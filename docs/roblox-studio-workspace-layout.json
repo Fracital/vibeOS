@@ -1,0 +1,1343 @@
+{
+  "version": 1,
+  "binary": {
+    "path": "RobloxStudioBeta.exe",
+    "version": "0.578.0.5780566",
+    "arch": "PE32 i386",
+    "imageBase": "0x00400000",
+    "qtitanDlls": {
+      "base": "QtitanBase.dll (ImageBase 0x10000000)",
+      "docking": "QtitanDocking.dll (ImageBase 0x10000000)",
+      "ribbon": "QtitanRibbon.dll (ImageBase 0x10000000)"
+    }
+  },
+  "window": {
+    "class": "RobloxMainWindow",
+    "baseClasses": [
+      "RobloxRibbonMainWindow",
+      "Qtitan::RibbonMainWindow",
+      "QMainWindow"
+    ],
+    "objectName": "RBXMainWindow",
+    "defaultSize": {
+      "width": 1280,
+      "height": 891
+    },
+    "minSize": {
+      "width": 640,
+      "height": 520
+    },
+    "dockOptionsMask": 7,
+    "dockOptions": [
+      "AnimatedDocks",
+      "AllowNestedDocks",
+      "AllowTabbedDocks"
+    ],
+    "unifiedTitleAndToolBarOnMac": false,
+    "centralWidget": {
+      "uiObjectName": "defaultCentralWidget",
+      "uiClass": "QWidget",
+      "replacedBy": "Qtitan::DockPanelManager internal container QWidget",
+      "documentLayoutClass": "Qtitan::DockDocumentTabbedLayoutPanel"
+    },
+    "statusBar": {
+      "objectName": "statusbar",
+      "class": "QStatusBar",
+      "styleSheet": "QStatusBar::item { border: none; } ",
+      "permanentLabelCount": 5,
+      "permanentLabelMarginPx": 5
+    },
+    "toolBar": {
+      "objectName": "commandToolBar",
+      "class": "QToolBar"
+    }
+  },
+  "panels": [
+    {
+      "id": "explorerWidgetPanel",
+      "dockWidgetId": 1,
+      "title": "Explorer",
+      "titleKey": "Studio.App.RBXMainWindow.Explorer",
+      "action": "toggleObjectExplorerDockAction",
+      "class": "RBX::Studio::ExplorerWidget",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Right",
+      "defaultAreaEnum": 2,
+      "defaultSize": {
+        "width": 200,
+        "height": 300
+      },
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint on ExplorerWidget at runtime)"
+    },
+    {
+      "id": "propertiesWidgetPanel",
+      "dockWidgetId": 2,
+      "title": "Properties",
+      "titleKey": "Studio.App.RBXMainWindow.Properties",
+      "action": "togglePropertiesDockAction",
+      "class": "PropertiesWidget::RobloxPropertiesWidget",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Right",
+      "defaultAreaEnum": 2,
+      "defaultSize": {
+        "width": 200,
+        "height": 300
+      },
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint on RobloxPropertiesWidget at runtime)"
+    },
+    {
+      "id": "outputWidgetPanel",
+      "dockWidgetId": 3,
+      "title": "Output",
+      "titleKey": "Studio.App.RBXMainWindow.Output",
+      "action": "toggleOutputWindowDockAction",
+      "class": "not statically determined (ctor 0x02ec59f0 without local RTTI store in first 0x180 bytes; inspect QObject::metaObject()->className() at runtime)",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Bottom",
+      "defaultAreaEnum": 8,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "basicObjectsPanel",
+      "dockWidgetId": 0,
+      "title": "Insert Basic Objects",
+      "titleKey": "Studio.App.RBXMainWindow.InsertBasicObjects",
+      "action": "toggleBasicObjectsDockAction",
+      "class": "ObjectInsertionContainerWidget",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "scriptReviewPanel",
+      "dockWidgetId": 4,
+      "title": "Script Performance",
+      "titleKey": "Studio.App.RBXMainWindow.ScriptPerformance",
+      "action": "toggleScriptPerformanceDockAction",
+      "class": "RobloxScriptReview",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "taskSchedulerPanel",
+      "dockWidgetId": 5,
+      "title": "Task Scheduler",
+      "titleKey": "Studio.App.RBXMainWindow.TaskScheduler",
+      "action": "toggleTaskSchedulerDockAction",
+      "class": "RobloxTaskScheduler",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "diagnosticsWidgetPanel",
+      "dockWidgetId": 6,
+      "title": "Performance",
+      "titleKey": "Studio.App.RBXMainWindow.Performance",
+      "action": "toggleDiagnosticsDockAction",
+      "class": "RobloxDiagnosticsView",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "findReplacePanel",
+      "dockWidgetId": 7,
+      "title": "Find All / Replace All",
+      "titleKey": "Studio.App.FindReplaceController.FindAllReplaceAll",
+      "action": "toggleFindReplaceWidgetAction",
+      "class": "FindReplaceViewController",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Bottom",
+      "defaultAreaEnum": 8,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "scriptAnalysisPanel",
+      "dockWidgetId": 9,
+      "title": "Script Analysis",
+      "titleKey": "Studio.App.RBXMainWindow.ScriptAnalysis",
+      "action": "toggleScriptAnalysisDockAction",
+      "class": "RbxQt::StyledObject<StudioScriptingAnalysisWidget,ScriptingAnalysisWidget>",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Bottom",
+      "defaultAreaEnum": 8,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "codeSnippetPanel",
+      "dockWidgetId": 10,
+      "title": "Code Snippet",
+      "titleKey": "Studio.App.RBXMainWindow.CodeSnippet",
+      "action": "toggleCodeSnippetsDockAction",
+      "class": "not statically determined (ctor 0x02e33470; inspect QObject::metaObject()->className() at runtime)",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Bottom",
+      "defaultAreaEnum": 8,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "teamCreatePanel",
+      "dockWidgetId": 11,
+      "title": "Team Create",
+      "titleKey": "Studio.App.RBXMainWindow.TeamCreate",
+      "action": "toggleTeamCreateDockAction",
+      "class": "RobloxTeamCreateWidget",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "scriptRecoveryPanel",
+      "dockWidgetId": 12,
+      "title": "Script Recovery",
+      "titleKey": "Studio.App.RBXMainWindow.ScriptRecovery",
+      "action": "toggleScriptRecoveryDockAction",
+      "class": "DEPRECATED_ScriptRecoveryWidget",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "teamCreateChatPanel",
+      "dockWidgetId": 14,
+      "title": "Chat",
+      "titleKey": "Studio.App.UpdateUIManager.Chat",
+      "action": "toggleChatDockAction",
+      "class": "QStackedWidget (objectName chatDockPanel)",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "internalDebugPanel",
+      "dockWidgetId": 15,
+      "title": "Internal Debug",
+      "titleKey": "Studio.App.RBXMainWindow.InternalDebug",
+      "action": "toggleStudioInternalDebuggerDockAction",
+      "class": "RBX::Studio::StudioInternalDebugWidget",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Left",
+      "defaultAreaEnum": 1,
+      "defaultSize": "not statically determined (QSize() invalid -1x-1; inspect Qtitan::DockWidgetPanel::sizeHint() at runtime)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "bulkImportPanel",
+      "dockWidgetId": null,
+      "title": "Bulk Import",
+      "titleKey": "Studio.App.RBXMainWindow.BulkImport",
+      "action": null,
+      "class": "bulkImportCppDockWidget (ctor 0x00aabf70)",
+      "panelClass": "Qtitan::DockWidgetPanel",
+      "defaultArea": "Floating",
+      "defaultAreaEnum": null,
+      "defaultSize": {
+        "width": 280,
+        "height": 300
+      },
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "startPageDocumentPanel",
+      "dockWidgetId": null,
+      "title": "Start Page",
+      "titleKey": "Studio.App.StartPageDocumentPanel.StartPage",
+      "action": null,
+      "class": "StartPageQmlView",
+      "panelClass": "StartPageDocumentPanel (inherits Qtitan::DockDocumentPanel)",
+      "defaultArea": "CenterDocument",
+      "defaultAreaEnum": null,
+      "defaultSize": "not statically determined (fills central Qtitan::DockDocumentTabbedLayoutPanel; StartPage.qml declares design size 1366x768 with SizeRootObjectToView)",
+      "minSize": "not statically determined (inspect QWidget::minimumSizeHint at runtime)"
+    },
+    {
+      "id": "pluginDockWidgetPanel",
+      "dockWidgetId": null,
+      "title": "Dynamic (per DockWidgetPluginGui)",
+      "titleKey": null,
+      "action": null,
+      "class": "PluginDockWidgetPanel (inherits Qtitan::DockWidgetPanel)",
+      "panelClass": "PluginDockWidgetPanel",
+      "defaultArea": "Dynamic (from DockWidgetPluginGuiInfo InitialDockState)",
+      "defaultAreaEnum": null,
+      "defaultSize": "not statically determined (from DockWidgetPluginGuiInfo per plugin)",
+      "minSize": "not statically determined (from DockWidgetPluginGuiInfo per plugin)"
+    }
+  ],
+  "windowLayoutOptionsMenu": {
+    "actionKey": "Studio.WindowManagement.DockPanelAction.WindowPosition",
+    "items": [
+      {
+        "key": "Studio.WindowManagement.DockPanelAction.Float",
+        "slot": "floatingChanged(bool)"
+      },
+      {
+        "key": "Studio.WindowManagement.DockPanelAction.Dock",
+        "slot": "dockableChanged(bool)"
+      },
+      {
+        "key": "Studio.WindowManagement.DockPanelAction.Collapse",
+        "slot": "autoHideChanged(bool)"
+      },
+      {
+        "key": "Studio.WindowManagement.DockPanelAction.Close",
+        "slot": "hideChanged(bool)"
+      }
+    ]
+  },
+  "ribbon": {
+    "xmlSource": "RobloxStudioRibbon.xml",
+    "keyTipsEnabled": false,
+    "frameThemeEnabled": false,
+    "titleBarVisible": false,
+    "tabs": [
+      {
+        "name": "Home",
+        "titleKey": "Studio.Common.Action.Home",
+        "contextual": false,
+        "groupCount": 9,
+        "groups": [
+          {
+            "name": "Clipboard",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Clipboard",
+            "itemCount": 4
+          },
+          {
+            "name": "Tools",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 8
+          },
+          {
+            "name": "Terrain",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Terrain",
+            "itemCount": 1
+          },
+          {
+            "name": "Insert",
+            "titleKey": "Studio.Common.Action.Insert",
+            "itemCount": 5
+          },
+          {
+            "name": "File",
+            "titleKey": "Studio.Common.Action.File",
+            "itemCount": 1
+          },
+          {
+            "name": "Edit",
+            "titleKey": "Studio.Common.Action.Edit",
+            "itemCount": 8
+          },
+          {
+            "name": "Test",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Test",
+            "itemCount": 4
+          },
+          {
+            "name": "Settings",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Settings",
+            "itemCount": 1
+          },
+          {
+            "name": "Team Test",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.TeamTest",
+            "itemCount": 3
+          }
+        ]
+      },
+      {
+        "name": "Model",
+        "titleKey": "Studio.App.RobloxRibbonMainWindow.Model",
+        "contextual": false,
+        "groupCount": 10,
+        "groups": [
+          {
+            "name": "Tools",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 9
+          },
+          {
+            "name": "Snap to Grid",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.SnapToGrid",
+            "itemCount": 7
+          },
+          {
+            "name": "Pivot",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.PivotGroup",
+            "itemCount": 3
+          },
+          {
+            "name": "Alignment",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.AlignToolGroup",
+            "itemCount": 1
+          },
+          {
+            "name": "UI",
+            "titleKey": "Studio.App.RBXMainWindow.UI",
+            "itemCount": 1
+          },
+          {
+            "name": "Parts",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Parts",
+            "itemCount": 9
+          },
+          {
+            "name": "Solid Modeling",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.SolidModeling",
+            "itemCount": 4
+          },
+          {
+            "name": "Constraints",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Constraints",
+            "itemCount": 8
+          },
+          {
+            "name": "Gameplay",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Gameplay",
+            "itemCount": 2
+          },
+          {
+            "name": "Advanced",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Advanced",
+            "itemCount": 6
+          }
+        ]
+      },
+      {
+        "name": "Avatar",
+        "titleKey": "Studio.App.RobloxRibbonMainWindow.Avatar",
+        "contextual": false,
+        "groupCount": 7,
+        "groups": [
+          {
+            "name": "Tools",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 9
+          },
+          {
+            "name": "Snap to Grid",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.SnapToGrid",
+            "itemCount": 7
+          },
+          {
+            "name": "Accessory",
+            "titleKey": "Studio.Common.Action.Accessory",
+            "itemCount": 2
+          },
+          {
+            "name": "File",
+            "titleKey": "Studio.Common.Action.File",
+            "itemCount": 1
+          },
+          {
+            "name": "Rig",
+            "titleKey": "Studio.Common.Action.Rig",
+            "itemCount": 1
+          },
+          {
+            "name": "Animation",
+            "titleKey": "Studio.Common.Action.Animation",
+            "itemCount": 1
+          },
+          {
+            "name": "AvatarUnification",
+            "titleKey": "Studio.Common.Action.AvatarUnification",
+            "itemCount": 2
+          }
+        ]
+      },
+      {
+        "name": "Test",
+        "titleKey": "Studio.App.RobloxRibbonMainWindow.Test",
+        "contextual": false,
+        "groupCount": 4,
+        "groups": [
+          {
+            "name": "Simulation",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Simulation",
+            "itemCount": 5
+          },
+          {
+            "name": "Clients and Servers",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.ClientsAndServers",
+            "itemCount": 6
+          },
+          {
+            "name": "Emulation",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Emulation",
+            "itemCount": 3
+          },
+          {
+            "name": "Audio",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Audio",
+            "itemCount": 1
+          }
+        ]
+      },
+      {
+        "name": "View",
+        "titleKey": "Studio.App.RobloxRibbonMainWindow.View",
+        "contextual": false,
+        "groupCount": 5,
+        "groups": [
+          {
+            "name": "Show",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Show",
+            "itemCount": 26
+          },
+          {
+            "name": "Layouts",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Layout",
+            "itemCount": 1
+          },
+          {
+            "name": "Actions",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Actions",
+            "itemCount": 5
+          },
+          {
+            "name": "Settings",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Settings",
+            "itemCount": 11
+          },
+          {
+            "name": "Stats",
+            "titleKey": "Studio.App.RBXMainWindow.Stats",
+            "itemCount": 6
+          }
+        ]
+      },
+      {
+        "name": "Plugins",
+        "titleKey": "Studio.App.RobloxRibbonMainWindow.Plugins",
+        "contextual": false,
+        "groupCount": 1,
+        "groups": [
+          {
+            "name": "Tools",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Tools",
+            "itemCount": 2
+          }
+        ]
+      },
+      {
+        "name": "UI",
+        "titleKey": "Studio.App.RBXMainWindow.UI",
+        "contextual": false,
+        "groupCount": 2,
+        "groups": [
+          {
+            "name": "",
+            "titleKey": "",
+            "itemCount": 1
+          },
+          {
+            "name": " ",
+            "titleKey": " ",
+            "itemCount": 7
+          }
+        ]
+      },
+      {
+        "name": "scriptMenu",
+        "titleKey": "Studio.App.RobloxRibbonMainWindow.Script",
+        "contextual": false,
+        "groupCount": 8,
+        "groups": [
+          {
+            "name": "Clipboard",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Clipboard",
+            "itemCount": 3
+          },
+          {
+            "name": "Navigate",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Navigate",
+            "itemCount": 2
+          },
+          {
+            "name": "Edit",
+            "titleKey": "Studio.Common.Action.Edit",
+            "itemCount": 3
+          },
+          {
+            "name": "Format",
+            "titleKey": "Studio.App.RBXMainWindow.Format",
+            "itemCount": 1
+          },
+          {
+            "name": "Test",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Test",
+            "itemCount": 5
+          },
+          {
+            "name": "Debugger",
+            "titleKey": "Studio.App.RBXMainWindow.Debugger",
+            "itemCount": 3
+          },
+          {
+            "name": "Debug Errors",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.DebugErrors",
+            "itemCount": 3
+          },
+          {
+            "name": "Script Actions",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Actions",
+            "itemCount": 8
+          }
+        ]
+      },
+      {
+        "name": "diffMenu",
+        "titleKey": "Studio.App.RobloxRibbonMainWindow.DiffMenu",
+        "contextual": false,
+        "groupCount": 2,
+        "groups": [
+          {
+            "name": "Navigate",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.Navigate",
+            "itemCount": 2
+          },
+          {
+            "name": "View",
+            "titleKey": "Studio.App.RobloxRibbonMainWindow.View",
+            "itemCount": 2
+          }
+        ]
+      }
+    ],
+    "qab": [
+      {
+        "id": "fileNewAction",
+        "action": "fileNewAction",
+        "defaultVisible": true
+      },
+      {
+        "id": "fileOpenAction",
+        "action": "fileOpenAction",
+        "defaultVisible": false
+      },
+      {
+        "id": "fileOpenRecentAction",
+        "action": "fileOpenRecentAction",
+        "defaultVisible": false
+      },
+      {
+        "id": "fileSaveAction",
+        "action": "fileSaveAction",
+        "defaultVisible": false
+      },
+      {
+        "id": "undoAction",
+        "action": "undoAction",
+        "defaultVisible": true
+      },
+      {
+        "id": "redoAction",
+        "action": "redoAction",
+        "defaultVisible": true
+      },
+      {
+        "id": "simulationPlayAction",
+        "action": "simulationPlayAction",
+        "defaultVisible": true
+      },
+      {
+        "id": "simulationResetAction",
+        "action": "simulationResetAction",
+        "defaultVisible": true
+      },
+      {
+        "id": "cutAction",
+        "action": "cutAction",
+        "defaultVisible": false
+      },
+      {
+        "id": "copyAction",
+        "action": "copyAction",
+        "defaultVisible": false
+      },
+      {
+        "id": "pasteAction",
+        "action": "pasteAction",
+        "defaultVisible": false
+      },
+      {
+        "id": "duplicateSelectionAction",
+        "action": "duplicateSelectionAction",
+        "defaultVisible": false
+      }
+    ],
+    "fileMenu": {
+      "systemButtonClass": "Qtitan::RibbonSystemButton",
+      "menuClass": "Qtitan::RibbonSystemMenu",
+      "recentFilesClass": "Qtitan::RibbonPageSystemRecentFileList",
+      "itemCount": 20,
+      "items": [
+        {
+          "id": "fileNewAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "fileOpenAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "fileOpenRecentAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "placeCloseAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "addseparator",
+          "kind": "separator",
+          "tag": "addseparator"
+        },
+        {
+          "id": "fileSaveAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "fileSaveAsAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "savePlaceToRobloxAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "savePlaceToRobloxAsAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "publishToRobloxAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "publishToRobloxAsAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "downloadPlaceCopyAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "addseparator",
+          "kind": "separator",
+          "tag": "addseparator"
+        },
+        {
+          "id": "Advanced",
+          "kind": "submenu",
+          "tag": "submenu"
+        },
+        {
+          "id": "addseparator",
+          "kind": "separator",
+          "tag": "addseparator"
+        },
+        {
+          "id": "gameSettingsAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "settingsAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "betaFeaturesAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "onlineHelpAction",
+          "kind": "action",
+          "tag": "addaction"
+        },
+        {
+          "id": "aboutRobloxAction",
+          "kind": "action",
+          "tag": "addaction"
+        }
+      ]
+    },
+    "heights": {
+      "titleBarHeightPx": 0,
+      "rowItemHeightFormula": "max(QFontMetrics(font).height(), QLineEdit::sizeHint().height(), QComboBox::sizeHint().height(), QComboBox(editable)::sizeHint().height(), QSpinBox::sizeHint().height()) + dpiScaled(4)",
+      "rowItemHeightPx": "not statically determined (depends on runtime QFontMetrics and widget sizeHints at 96 DPI; measure Qtitan::RibbonBar::rowItemHeight() at runtime)",
+      "tabBarHeightFormula": "rowItemHeight + 2 (or 2 when tab bar hidden)",
+      "tabBarHeightPx": "not statically determined (measure Qtitan::RibbonBar::tabBarHeight(true) at runtime)",
+      "groupCaptionHeightFormula": "TitleGroupsVisible ? (QFontMetrics::height() + (QFontMetrics::ascent() + QFontMetrics::descent()) / 3) : 0",
+      "groupCaptionHeightPx": "not statically determined (measure style()->pixelMetric(PM_RibbonHeightCaptionGroup) at runtime)",
+      "largeIconSizePx": 32,
+      "smallIconSizePx": 16,
+      "buttonIconSizePx": 16,
+      "menuButtonIndicatorPx": 14,
+      "minimizedBodyHeightPx": 0
+    }
+  },
+  "splitters": [
+    {
+      "class": "Qtitan::DockPanelSplitter",
+      "widthPx": 4,
+      "colorRole": "QPalette::Window (@clr-Shadow)",
+      "colorDark": "#404040",
+      "colorLight": "#EEEEEE",
+      "defaultSplitRatio": "not statically determined (computed dynamically by Qtitan::DockLayoutPanel from panel defaultSize/sizeHint; inspect QSplitter/DockPanelSplitter sizes at runtime)"
+    }
+  ],
+  "colors": {
+    "dark": {
+      "mainBackground": "#2E2E2E",
+      "ribbonBackground": "#2E2E2E",
+      "ribbonTabBar": "#353535",
+      "ribbonTabInactive": "#353535",
+      "ribbonTabActive": "#2E2E2E",
+      "ribbonTabHover": "#2E2E2E",
+      "ribbonTabTopBar": "#35B5FF",
+      "ribbonTabTextInactive": "#AAAAAA",
+      "ribbonTabTextActive": "#E5E5E5",
+      "ribbonGroupCaptionText": "#AAAAAA",
+      "ribbonGroupSeparator": "#222222",
+      "ribbonSystemButton": "#353535",
+      "ribbonSystemButtonHover": "#2E2E2E",
+      "ribbonButtonDefault": "#2E2E2E",
+      "ribbonButtonHover": "#252525",
+      "ribbonButtonSelected": "#1C1C1C",
+      "dockTitleBarActive": "#353535",
+      "dockTitleBarInactive": "#353535",
+      "dockTitleBarText": "#AAAAAA",
+      "dockTitleBarBorder": "#222222",
+      "tabBarBackground": "#2E2E2E",
+      "tabInactive": "#353535",
+      "tabActive": "#252525",
+      "tabHover": "#2A2A2A",
+      "splitterHandle": "#404040",
+      "statusBarBackground": "#2E2E2E",
+      "statusBarText": "#AAAAAA",
+      "menuBackground": "#2E2E2E",
+      "menuItemHover": "#424242",
+      "scrollBarExtentPx": 14,
+      "scrollBarHandle": "#383838",
+      "scrollBarBackground": "#292929"
+    },
+    "light": {
+      "mainBackground": "#FFFFFF",
+      "ribbonBackground": "#FFFFFF",
+      "ribbonTabBar": "#F3F3F3",
+      "ribbonTabInactive": "#F3F3F3",
+      "ribbonTabActive": "#FFFFFF",
+      "ribbonTabHover": "#FFFFFF",
+      "ribbonTabTopBar": "#FFFFFF",
+      "ribbonTabTextInactive": "#000000",
+      "ribbonTabTextActive": "#000000",
+      "ribbonGroupCaptionText": "#000000",
+      "ribbonGroupSeparator": "#CCCCCC",
+      "ribbonSystemButton": "#F3F3F3",
+      "ribbonSystemButtonHover": "#92B5EF",
+      "ribbonButtonDefault": "#FFFFFF",
+      "ribbonButtonHover": "#E4EEFE",
+      "ribbonButtonSelected": "#DBDBDB",
+      "dockTitleBarActive": "#E3E3E3",
+      "dockTitleBarInactive": "#E3E3E3",
+      "dockTitleBarText": "#000000",
+      "dockTitleBarBorder": "#B6B6B6",
+      "tabBarBackground": "#F2F2F2",
+      "tabInactive": "#F2F2F2",
+      "tabActive": "#FFFFFF",
+      "tabHover": "#E4EEFE",
+      "splitterHandle": "#EEEEEE",
+      "statusBarBackground": "#FFFFFF",
+      "statusBarText": "#000000",
+      "menuBackground": "#FFFFFF",
+      "menuItemHover": "#F5F5F5",
+      "scrollBarExtentPx": 14,
+      "scrollBarHandle": "#FFFFFF",
+      "scrollBarBackground": "#EEEEEE"
+    }
+  },
+  "fonts": {
+    "globalApplicationFont": {
+      "familyDefaultLatin": "Source Sans Pro",
+      "familyCjkFallbacks": {
+        "japanese": "Noto Sans CJK JP",
+        "simplifiedChinese": "Noto Sans CJK SC",
+        "hongKongChinese": "Noto Sans CJK HK",
+        "traditionalChinese": "Noto Sans CJK TC",
+        "korean": "Noto Sans CJK KR"
+      },
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "weight": 50,
+      "italic": false
+    },
+    "ribbonTabs": {
+      "family": "Source Sans Pro",
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "weight": 50,
+      "uppercaseTransform": true,
+      "address": "RobloxStudioBeta.exe!0x00bfe38e..0x00bfe4bc, 0x00eeefc0; QtitanBase.dll!0x10022a00 (toUpper at 0x10022aa3)",
+      "note": "OfficeStyle::font (QtitanRibbon.dll!0x100763e0) queries SPI_GETNONCLIENTMETRICS for RibbonBar, then 0x00eeefc0 overrides it with QApplication::font()"
+    },
+    "ribbonGroupHeaders": {
+      "family": "Source Sans Pro",
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "weight": 50,
+      "address": "RobloxStudioBeta.exe!0x00eeefc0; QtitanBase.dll!0x1001f1c0 (no QFont override)"
+    },
+    "quickAccessButtons": {
+      "family": "Source Sans Pro",
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "weight": 50,
+      "iconOnly": true,
+      "address": "RobloxStudioBeta.exe!0x00ef3750, 0x00eeefc0"
+    },
+    "fileSystemMenu": {
+      "family": "Source Sans Pro",
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "weightNormal": 50,
+      "weightHeaderAndBoldItems": 75,
+      "address": "RobloxStudioBeta.exe!0x00bfe38e..0x00bfe4bc; QtitanBase.dll!0x10020e82, 0x10021864, 0x10021d8c (setWeight(75))"
+    },
+    "dockTitleBars": {
+      "family": "Source Sans Pro",
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "weight": 50,
+      "buttonMarginPx": 4,
+      "titleMarginPx": 1,
+      "address": "QtitanDocking.dll!0x1001ff3d..0x1001ff50 (QApplication::font(\"QDockWidgetTitle\")); RobloxStudioBeta.exe!0x00bfe4bc (no class override); QtitanBase.dll!0x10016b60"
+    },
+    "tabStrips": {
+      "family": "Source Sans Pro",
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "tabHSpacePx": 12,
+      "source": "Inherited from QApplication::font()"
+    },
+    "statusBar": {
+      "family": "Source Sans Pro",
+      "pointSize": 9,
+      "pixelSizeAt96Dpi": 12,
+      "source": "Inherited from QApplication::font()"
+    }
+  },
+  "startPage": {
+    "entryQml": "qrc:/StartPage/StartPageMain.qml",
+    "mainQml": "qrc:/StartPage/StartPage.qml",
+    "designSize": {
+      "width": 1366,
+      "height": 768
+    },
+    "resizeMode": "QQuickView::SizeRootObjectToView",
+    "guestCapabilityLimit": {
+      "build": "0.578.0.5780566",
+      "backend": "QT_QUICK_BACKEND=software",
+      "classification": "guest capability limit (not an implementation defect; no fake EGL stub shipped)",
+      "symptom": "Start Page right template pane (91, 27, 933x680) stays black (#000000) while the blue left sidebar paints normally",
+      "mechanism": {
+        "qwindowsEglResolver": {
+          "function": "QWindowsEGLStaticContext::create",
+          "dll": "Plugins/Qt5/platforms/qwindows.dll",
+          "fileOffset": "0xdec30",
+          "libEglEntryPoints": [
+            "eglBindAPI",
+            "eglChooseConfig",
+            "eglCreateContext",
+            "eglCreatePbufferSurface",
+            "eglCreateWindowSurface",
+            "eglDestroyContext",
+            "eglDestroySurface",
+            "eglGetConfigAttrib",
+            "eglGetCurrentContext",
+            "eglGetCurrentDisplay",
+            "eglGetCurrentSurface",
+            "eglGetDisplay",
+            "eglGetError",
+            "eglGetPlatformDisplayEXT",
+            "eglGetProcAddress",
+            "eglInitialize",
+            "eglMakeCurrent",
+            "eglSwapBuffers",
+            "eglSwapInterval",
+            "eglTerminate"
+          ],
+          "followedBy": "libGLESv2 functions for GLES2 context"
+        },
+        "softwareRendererLimit": "QSGSoftwareRenderer (the only non-GPU scene-graph backend in Qt 5.15) renders pure Rectangle, Image, and Text items (the blue left sidebar), but ShaderEffect (used by QtGraphicalEffects DropShadow, OpacityMask, and GaussianBlur in StartPage.qml) is unsupported and requires a real GLSL vertex plus fragment shader pipeline.",
+        "qtOpenGlAlternative": "Switching QT_OPENGL to desktop or software only moves the probe from libEGL.dll + libGLESv2.dll to opengl32.dll or opengl32sw.dll, which still requires a full OpenGL 2.0+ GLSL compiler and rasterizer such as Mesa llvmpipe.",
+        "loadLibraryBehavior": "LoadLibrary(\"libEGL\") returns 0 with lastError = 126 (ERROR_MOD_NOT_FOUND), truthful Windows emulation of a missing DLL; guest logs \"Failed to load libEGL (System error 126.)\" and \"QWindowsEGLStaticContext::create: Failed to load and resolve libEGL functions\"."
+      },
+      "resolution": "No fix attempted; fake EGL stubs are prohibited."
+    },
+    "qmlPluginLoadOrder": [
+      {
+        "order": 1,
+        "dll": "Qml/QtQml/qmlplugin.dll",
+        "module": "QtQml",
+        "trigger": "StartPageMain.qml `import QtQuick 2.6` -> Qml/QtQuick.2/qmldir `depends QtQml 2.15`"
+      },
+      {
+        "order": 2,
+        "dll": "Qml/QtQuick/Window.2/windowplugin.dll",
+        "module": "QtQuick.Window",
+        "trigger": "StartPageMain.qml `import QtQuick.Controls 1.5` -> Qml/QtQuick/Controls/qmldir `depends QtQuick.Window 2.2`"
+      },
+      {
+        "order": 3,
+        "dll": "Qml/QtQuick/Layouts/qquicklayoutsplugin.dll",
+        "module": "QtQuick.Layouts",
+        "trigger": "StartPageMain.qml `import QtQuick.Controls 1.5` -> Qml/QtQuick/Controls/qmldir `depends QtQuick.Layouts 1.0` (also directly imported by StartPage.qml `import QtQuick.Layouts 1.3`)"
+      },
+      {
+        "order": 4,
+        "dll": "Qml/QtGraphicalEffects/private/qtgraphicaleffectsprivate.dll",
+        "module": "QtGraphicalEffects.private",
+        "trigger": "StartPageLogin.qml / TemplatePage.qml / GameWidget.qml `import QtGraphicalEffects 1.0` -> DropShadow.qml -> QtGraphicalEffects.private"
+      }
+    ],
+    "sidebar": {
+      "widthPx": 90,
+      "buttonWidthDarkPx": 88,
+      "buttonWidthLightPx": 90,
+      "buttonHeightPx": 90,
+      "iconSizePx": 28,
+      "iconSourceSizePx": 32,
+      "labelFontPixelSize": 16,
+      "labelTopMarginPx": 6,
+      "borderWidthDarkPx": 1,
+      "borderWidthLightPx": 0,
+      "items": [
+        {
+          "index": 0,
+          "objectName": "New",
+          "icon": "New",
+          "textKey": "Studio.Common.Action.New",
+          "page": "TemplatePage"
+        },
+        {
+          "index": 1,
+          "objectName": "MyGames",
+          "icon": "MyGame",
+          "textKey": "Studio.App.StartPage.MyGames",
+          "page": "MyGamesPage"
+        },
+        {
+          "index": 2,
+          "objectName": "Recent",
+          "icon": "Recent",
+          "textKey": "Studio.App.StartPage.Recent",
+          "page": "RecentGamesPage"
+        },
+        {
+          "index": 3,
+          "objectName": "Archive",
+          "icon": "Archive",
+          "textKey": "Studio.App.StartPage.Archive",
+          "page": "ArchivedGamesPage"
+        }
+      ]
+    },
+    "header": {
+      "upperHeightPx": 48,
+      "upperTabWidthPx": 160,
+      "selectedTabIndicatorHeightPx": 2,
+      "outerHorizontalMarginPx": 36,
+      "innerHorizontalMarginPx": 24,
+      "lowerRowItemHeightPx": 38,
+      "lowerVerticalMarginPx": 12,
+      "lowerBarSingleRowHeightPx": 62,
+      "refreshButtonWidthPx": 120,
+      "refreshButtonHeightPx": 32
+    },
+    "grid": {
+      "outerMarginPx": 36,
+      "topMarginWithLowerHeaderPx": 24,
+      "cellMarginPx": 24,
+      "cardWidthPx": 150,
+      "cellWidthPx": 174,
+      "cardRadiusPx": 3,
+      "cardTitleFontPixelSize": 16,
+      "cardCreatorFontPixelSize": 14,
+      "cardSubTextFontPixelSize": 14,
+      "pages": [
+        {
+          "pageIndex": 0,
+          "id": "templatePage",
+          "tabs": [
+            "templates_AllTemplates",
+            "templates_Theme",
+            "templates_Gameplay"
+          ],
+          "cardHeightPx": 178,
+          "cellHeightPx": 202,
+          "showLowerHeader": false
+        },
+        {
+          "pageIndex": 1,
+          "id": "myGamesPage",
+          "tabs": [
+            {
+              "id": "myGames_MyGames",
+              "cardHeightPx": 228,
+              "cellHeightPx": 252
+            },
+            {
+              "id": "myGames_GroupGames",
+              "cardHeightPx": 228,
+              "cellHeightPx": 252
+            },
+            {
+              "id": "myGames_SharedWithMe",
+              "cardHeightPx": 245,
+              "cellHeightPx": 269
+            }
+          ],
+          "showLowerHeader": true
+        },
+        {
+          "pageIndex": 2,
+          "id": "recentGamesPage",
+          "tabs": [
+            {
+              "id": "recentGames_RecentGames",
+              "cardHeightPx": 245,
+              "cellHeightPx": 269
+            }
+          ],
+          "showLowerHeader": true
+        },
+        {
+          "pageIndex": 3,
+          "id": "archivedGamesPage",
+          "tabs": [
+            {
+              "id": "archivedGames_MyGames",
+              "cardHeightPx": 228,
+              "cellHeightPx": 252
+            },
+            {
+              "id": "archivedGames_GroupGames",
+              "cardHeightPx": 228,
+              "cellHeightPx": 252
+            }
+          ],
+          "showLowerHeader": true
+        }
+      ]
+    },
+    "tableView": {
+      "rowHeightWithPresencePx": 48,
+      "rowHeightWithoutPresencePx": 40,
+      "fontPixelSize": 14
+    },
+    "qmlPluginLoadOrderNote": "Static traversal of StartPageMain.qml imports/qmldir depends gives declaration order; runtime LoadLibraryW log from guest capture is the true load order.",
+    "qmlPluginRuntimeLoadOrder": [
+      "Qml/QtQuick/Layouts/qquicklayoutsplugin.dll",
+      "Qml/QtGraphicalEffects/private/qtgraphicaleffectsprivate.dll",
+      "Qml/QtQuick/Window.2/windowplugin.dll",
+      "Qml/QtQml/qmlplugin.dll"
+    ]
+  },
+  "reconciliation": [
+    {
+      "metric": "Ribbon total height",
+      "decompiledValue": "titleBarHeight=0 + tabBarHeight(rowItemHeight+2) + bodyHeight(max(rowItemHeight*rowItemCount, groupSizeHint))",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x00eeefee; QtitanRibbon.dll!0x10013510, 0x1000f442, 0x10010190",
+      "measuredValue": "120 px (rows 0 to 119; 1 px #f3f3f3 row at y=120; central widget starts y=121)",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "Runtime rowItemHeight=24 px yields 26 px tab strip + 94 px ribbon body = 120 px total."
+    },
+    {
+      "metric": "Ribbon tab strip height",
+      "decompiledValue": "rowItemHeight + 2 (dynamic via QFontMetrics + control sizeHints + dpiScaled(4))",
+      "decompiledAddress": "QtitanRibbon.dll!0x1000b9f0, 0x1000f442, 0x100134a0",
+      "measuredValue": "26 px (rows 0 to 25, 1 px #e3e3e3 bottom border at y=25)",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "Matches rowItemHeight=24 px + 2 = 26 px."
+    },
+    {
+      "metric": "Ribbon body height",
+      "decompiledValue": "max(rowItemHeight * rowItemCount, max(group->sizeHint().height())) with PM_RibbonHeightCaptionGroup = fm.height() + (fm.ascent()+fm.descent())/3",
+      "decompiledAddress": "QtitanRibbon.dll!0x10010190; QtitanBase.dll!0x1002e386..0x1002e3b5",
+      "measuredValue": "94 px (rows 26 to 119)",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "3 rows * 24 px = 72 px + ~22 px group caption and padding = 94 px."
+    },
+    {
+      "metric": "Ribbon Light theme colors (body, tab strip, borders, FILE, active/inactive tabs)",
+      "decompiledValue": "body #FFFFFF, tab strip #F3F3F3, border #E3E3E3, active HOME #FFFFFF, inactive MODEL #F3F3F3, FILE hover #92B5EF",
+      "decompiledAddress": "QtitanRibbon.dll!0x1026e767 (/res/Office2016/styleconfig.xml L250-305); RobloxStudioBeta.exe!0x03fd7234 (LightTheme.json)",
+      "measuredValue": "body #ffffff, tab strip #f3f3f3, borders #e3e3e3, active HOME #ffffff, inactive MODEL #f3f3f3, FILE 56x25 px at x=0 fill #92b5ef",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png, .studio-verify/layout-file-menu.png, .studio-verify/layout-ribbon-model.png",
+      "verdict": "agree",
+      "explanation": "Exact hex match across all six surfaces."
+    },
+    {
+      "metric": "Active ribbon tab text color (Light theme)",
+      "decompiledValue": "RibbonTab HighlightedText @clr-BrightText (#000000) and LightTheme.json Ribbon.tabText-selected (#6692dc)",
+      "decompiledAddress": "QtitanRibbon.dll!0x1026e767 (L301); RobloxStudioBeta.exe!0x03fd7234 (LightTheme.json)",
+      "measuredValue": "#2b579a",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png, .studio-verify/layout-ribbon-model.png",
+      "verdict": "genuine divergence",
+      "explanation": "Divergence, cause not statically determined. Runtime check: log QPalette::color(HighlightedText) and QPainter::pen().color() inside CommonStylePrivate::drawRibbonTabShapeLabel (QtitanBase.dll!0x10022a00)."
+    },
+    {
+      "metric": "Collaborate button",
+      "decompiledValue": "Dynamic right-aligned RibbonBar action added via RibbonBar::addAction (not a static rect in XML)",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x00ef4432..0x00ef4676",
+      "measuredValue": "96x23 px at (805, 0), fill #008bea, white text",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "Runtime-positioned action widget inside RibbonBar tab row."
+    },
+    {
+      "metric": "Vertical splitter handle width and color",
+      "decompiledValue": "SplitterWidth = 4 px, DockPanelSplitter Window = @clr-Shadow (#EEEEEE Light)",
+      "decompiledAddress": "QtitanRibbon.dll!0x1026e767 (L118, L842); QtitanBase.dll!0x10022d00; RobloxStudioBeta.exe!0x03fd7234",
+      "measuredValue": "3 px wide (x=796 #b6b6b6, x=797 #eeeeee, x=798 #ffffff)",
+      "measuredSourcePng": ".studio-verify/layout-command-bar.png",
+      "verdict": "genuine divergence",
+      "explanation": "Divergence, cause not statically determined: styleconfig.xml sets SplitterWidth=4 (#eeeeee), while captured pixels show 1 px border (#b6b6b6) + 1 px #eeeeee + 1 px #ffffff = 3 px. Runtime check: inspect DockPanelSplitter::geometry() and style()->pixelMetric(QStyle::PM_SplitterWidth, nullptr, splitter)."
+    },
+    {
+      "metric": "Horizontal seam (Explorer / Properties)",
+      "decompiledValue": "SplitterWidth = 4 px (#EEEEEE) + 1 px DockTitleBar border (#B6B6B6)",
+      "decompiledAddress": "QtitanRibbon.dll!0x1026e767 (L118, L337, L842); RobloxStudioBeta.exe!0x03fd7234",
+      "measuredValue": "4 px #eeeeee band at y=354 to 357 + 2 px seam at rows 358 to 359",
+      "measuredSourcePng": ".studio-verify/layout-properties.png, .studio-verify/layout-command-bar.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "The 4 px #eeeeee band at y=354..357 is the SplitterWidth=4 DockPanelSplitter; rows 358..359 are the adjacent 1 px panel borders."
+    },
+    {
+      "metric": "Horizontal seam (Viewport / Output)",
+      "decompiledValue": "SplitterWidth = 4 px (#EEEEEE) + 1 px DockTitleBar border (#B6B6B6)",
+      "decompiledAddress": "QtitanRibbon.dll!0x1026e767 (L118, L337, L842); RobloxStudioBeta.exe!0x03fd7234",
+      "measuredValue": "2 px seam at rows 401 to 402",
+      "measuredSourcePng": ".studio-verify/layout-command-bar.png",
+      "verdict": "genuine divergence",
+      "explanation": "Divergence, cause not statically determined if no 4 px #eeeeee splitter band precedes rows 401..402. Runtime check: inspect DockPanelSplitter::geometry() between central document area and Output dock."
+    },
+    {
+      "metric": "Dock titlebar height and colors",
+      "decompiledValue": "Runtime DockTitleBar::minimumSizeHint() = max(contentH + 4, layoutH + 8) + layoutMargin/2; Active and Inactive Window = @clr-Titlebar (#E3E3E3), border = @clr-Border (#B6B6B6)",
+      "decompiledAddress": "QtitanDocking.dll!0x100207c0, 0x10020db0..0x10020f02; QtitanRibbon.dll!0x1026e767 (L333-346); RobloxStudioBeta.exe!0x03fd7234",
+      "measuredValue": "23 px (Explorer rows 93 to 115, Properties 360 to 382, Output 403 to 425), fill #e3e3e3, 1 px top border #b6b6b6, identical active/inactive",
+      "measuredSourcePng": ".studio-verify/layout-explorer.png, .studio-verify/layout-properties.png, .studio-verify/layout-command-bar.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "Colors match exactly and explain why active and inactive are both #e3e3e3 (styleconfig.xml L336 and L340 both map to @clr-Titlebar); 23 px is the runtime sizeHint() result from sub_10020DB0."
+    },
+    {
+      "metric": "Document tab strip height and colors",
+      "decompiledValue": "QTabBar Window = @clr-TabBar (#F2F2F2), Base = @clr-Tab:Selected (#FFFFFF), Dark/Shadow = @clr-Border (#B6B6B6), TabBarTabHSpace = 12",
+      "decompiledAddress": "QtitanRibbon.dll!0x1026e767 (L349-368); RobloxStudioBeta.exe!0x03fd7234",
+      "measuredValue": "26 px (rows 121 to 146), strip #f2f2f2, active tab #ffffff, tab border #b6b6b6",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png",
+      "verdict": "agree",
+      "explanation": "Exact hex match on strip, active tab, and border; 26 px matches runtime QTabBar::sizeHint() at 9 pt font."
+    },
+    {
+      "metric": "QAB icon sizes and horizontal pitch",
+      "decompiledValue": "SmallIconSize = 16 px, ButtonIconSize = 16 px, LargeIconSize = 32 px; icon-only buttons",
+      "decompiledAddress": "QtitanRibbon.dll!0x1026e767 (L120-122); RobloxStudioBeta.exe!0x00ef3750",
+      "measuredValue": "glyph bboxes 10x14, 13x12, 13x11 px at x=62, 86, 113; pitch 24 to 26 px",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "16x16 icon pixmaps have 1 to 3 px transparent padding around drawn glyphs (yielding 10x14 to 13x12 opaque bboxes), and QToolButton horizontal padding around 16 px icons gives 24 to 26 px pitch."
+    },
+    {
+      "metric": "Explorer and Properties default dock sizes",
+      "decompiledValue": "QSize(200, 300) for both explorerWidgetPanel (ID 1) and propertiesWidgetPanel (ID 2)",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x00d9ce6c..0x00d9ce79, 0x00d9ceeb..0x00d9cef8",
+      "measuredValue": "Explorer alone 223x556 px; split Explorer 223x276 px and Properties 223x278 px",
+      "measuredSourcePng": ".studio-verify/layout-explorer.png, .studio-verify/layout-properties.png, .studio-verify/layout-command-bar.png",
+      "verdict": "genuine divergence",
+      "explanation": "Docked heights stretch to fill the 555 px central height (50/50 split when stacked), but the +23 px width delta (223 vs 200 px) is not statically determined. Runtime check: log DockWidgetPanel::sizeHint(), minimumSizeHint(), and the saved QSettings layout blob loaded at 0x00da7ee1 (loadStateFromDevice)."
+    },
+    {
+      "metric": "Start Page sidebar width and colors",
+      "decompiledValue": "width 90 px, button height 90 px; LightTheme.json background #0074BD, buttonSelected #07588C",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x03ee7162 (StartPage.qml), 0x03ee1d47 (SidebarButton.qml), 0x03fd7234 (LightTheme.json)",
+      "measuredValue": "90 px (x=1 to 90), active New #07588c (90 px tall), inactive #0074bd",
+      "measuredSourcePng": ".studio-verify/layout-start-page.png",
+      "verdict": "agree",
+      "explanation": "Exact pixel and hex match. Start Page right-pane card grid (150x178, cellWidth 174, 24 px margin, 36 px outer margin, 48 px header, 62 px filter bar) was unmeasured because the right pane painted #000000."
+    },
+    {
+      "metric": "File system menu dimensions and divider",
+      "decompiledValue": "Dynamic sizeHint() in RibbonSystemMenu / RibbonPageSystemRecentFileList; divider @clr-Separator (#CCCCCC Light)",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x00ef5e60..0x00ef64ae, 0x03fd7234; QtitanRibbon.dll!0x10042fa0",
+      "measuredValue": "565x504 px: left command column 263 px, 2 px #cccccc divider at x=263 to 264, right Recent Games column 300 px",
+      "measuredSourcePng": ".studio-verify/layout-file-menu.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "Divider color matches #cccccc exactly; 565x504 (263 + 2 + 300) is runtime sizeHint()-computed."
+    },
+    {
+      "metric": "Start Page login logo mark",
+      "decompiledValue": "StartPageLogin.qml embedded resource",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x03ee20cb (StartPageLogin.qml)",
+      "measuredValue": "336x34 px at (342, 87)",
+      "measuredSourcePng": ".studio-verify/layout-start-page-auth.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "Rendered from embedded RobloxStudio logo image inside StartPageLogin.qml."
+    },
+    {
+      "metric": "Per-surface font cap heights (ribbon tabs, dock titlebar, File menu)",
+      "decompiledValue": "All surfaces inherit Source Sans Pro 9 pt (12 px at 96 DPI), weight 50 (File menu headers/bold items weight 75); ribbon tabs uppercase via QString::toUpper()",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x00bfe38e..0x00bfe4bc, 0x00eeefc0, 0x05837de4; QtitanDocking.dll!0x1001ff3d; QtitanBase.dll!0x10022aa3, 0x10020e82, 0x10021864",
+      "measuredValue": "ribbon tabs 9 px (HOME, MODEL, FILE), dock titlebar 12 px (Explorer bbox 51x12), File menu items 8 px (New 20x8, Recent Games 79x8)",
+      "measuredSourcePng": ".studio-verify/layout-ide-workspace.png, .studio-verify/layout-command-bar.png, .studio-verify/layout-file-menu.png",
+      "verdict": "agree-after-explanation",
+      "explanation": "All three surfaces use the same 9 pt (12 px em) font. Ribbon tabs are uppercase-only (9 px cap, 0 descender); Explorer includes lowercase p descender (~9 px cap + ~3 px descender = 12 px bbox); File menu 8 px vs 9 px is 1 px rasterizer rounding on a ~7.92 px nominal cap height."
+    },
+    {
+      "metric": "QML plugin load order",
+      "decompiledValue": "Static import/qmldir declaration order: qmlplugin.dll -> windowplugin.dll -> qquicklayoutsplugin.dll -> qtgraphicaleffectsprivate.dll",
+      "decompiledAddress": "RobloxStudioBeta.exe!0x03ee35b4 (StartPageMain.qml), 0x03ee7162 (StartPage.qml); staged Qml/*/qmldir",
+      "measuredValue": "Runtime LoadLibraryW order: qquicklayoutsplugin.dll -> qtgraphicaleffectsprivate.dll -> windowplugin.dll -> qmlplugin.dll",
+      "measuredSourcePng": "runtime guest capture log (reported by Start Page capture agent)",
+      "verdict": "genuine divergence",
+      "explanation": "Static traversal gives textual import/depends declaration order; runtime log gives actual QQmlTypeLoader LoadLibraryW execution order. Consumers must follow the runtime order."
+    }
+  ]
+}

@@ -1,0 +1,3044 @@
+{
+  "schemaVersion": 1,
+  "sourceRoot": "<staged-roblox-studio-dir>",
+  "summary": {
+    "totalPlugins": 57,
+    "builtInPluginsCount": 51,
+    "builtInStandalonePluginsCount": 6,
+    "totalSizeBytes": 32411907,
+    "mappedToRibbonCount": 32,
+    "unmappedCount": 25,
+    "signedPluginCount": 57,
+    "ribbonTabCoverage": {
+      "Model": [
+        "AlignmentTool",
+        "MaterialManager",
+        "MoveDragger",
+        "PivotEditor",
+        "RotateDragger",
+        "ScaleDragger",
+        "SelectDragger",
+        "UIEditor",
+        "CollisionGroupsEditor",
+        "TransformDragger"
+      ],
+      "Avatar": [
+        "AnimationClipEditor",
+        "AssetImporter",
+        "AvatarImporter",
+        "LayeredClothingEditor",
+        "MoveDragger",
+        "R15Migrator",
+        "RigGenerator",
+        "RobloxClassic",
+        "RotateDragger",
+        "ScaleDragger",
+        "SelectDragger",
+        "TransformDragger"
+      ],
+      "Home": [
+        "AssetImporter",
+        "AvatarImporter",
+        "GameSettings",
+        "MaterialGenerator",
+        "MaterialManager",
+        "MoveDragger",
+        "RotateDragger",
+        "ScaleDragger",
+        "SelectDragger",
+        "TerrainEditor",
+        "TerrainToolsV2",
+        "Toolbox",
+        "UIEditor",
+        "Debugger"
+      ],
+      "View": [
+        "AssetManager",
+        "DraftsWidget",
+        "TagEditor",
+        "TerrainEditor",
+        "TerrainToolsV2",
+        "Toolbox",
+        "ViewSelector",
+        "WindControl",
+        "Debugger"
+      ],
+      "Test": [
+        "DeviceEmulator",
+        "PlayerEmulator",
+        "Debugger"
+      ],
+      "File": [
+        "PublishPlaceAs"
+      ],
+      "UI": [
+        "UIEditor"
+      ],
+      "scriptMenu": [
+        "Debugger"
+      ],
+      "Plugins": [
+        "PluginManagement"
+      ]
+    }
+  },
+  "plugins": [
+    {
+      "fileName": "9SliceEditor.rbxm",
+      "stem": "9SliceEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/9SliceEditor.rbxm",
+      "sizeBytes": 880856,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1521
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "9SliceEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 146
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1349
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "AlignmentTool.rbxm",
+      "stem": "AlignmentTool",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/AlignmentTool.rbxm",
+      "sizeBytes": 563014,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1054
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "AlignmentTool"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 109
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 14
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 930
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Model"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "alignToolAction",
+          "tabId": "Model",
+          "groupId": "Alignment",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "AnimationClipEditor.rbxm",
+      "stem": "AnimationClipEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/AnimationClipEditor.rbxm",
+      "sizeBytes": 885963,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1373
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "AnimationClipEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 136
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 14
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1220
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "animationEditorAction",
+          "tabId": "Avatar",
+          "groupId": "Animation",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "AssetImporter.rbxm",
+      "stem": "AssetImporter",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/AssetImporter.rbxm",
+      "sizeBytes": 535839,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1021
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "AssetImporter"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 104
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 903
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "meshImporterAction",
+          "tabId": "Home",
+          "groupId": "File",
+          "type": "plugin"
+        },
+        {
+          "actionId": "meshImporterAction",
+          "tabId": "Avatar",
+          "groupId": "File",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "AssetManager.rbxm",
+      "stem": "AssetManager",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/AssetManager.rbxm",
+      "sizeBytes": 541273,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1018
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "AssetManager"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 104
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 900
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "toggleAssetManagerDockAction",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "AudioDiscovery.rbxm",
+      "stem": "AudioDiscovery",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/AudioDiscovery.rbxm",
+      "sizeBytes": 688933,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1246
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "AudioDiscovery"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 122
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1099
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 11
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "AvatarCompatibilityPreviewer.rbxm",
+      "stem": "AvatarCompatibilityPreviewer",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/AvatarCompatibilityPreviewer.rbxm",
+      "sizeBytes": 773375,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1343
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "AvatarCompatibilityPreviewer"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 124
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1193
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 13
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "AvatarImporter.rbxm",
+      "stem": "AvatarImporter",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/AvatarImporter.rbxm",
+      "sizeBytes": 483608,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 948
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "AvatarImporter"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 98
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 10
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 838
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "meshImporterAction",
+          "tabId": "Home",
+          "groupId": "File",
+          "type": "plugin"
+        },
+        {
+          "actionId": "meshImporterAction",
+          "tabId": "Avatar",
+          "groupId": "File",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "BootcampPlugin.rbxm",
+      "stem": "BootcampPlugin",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/BootcampPlugin.rbxm",
+      "sizeBytes": 858675,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1443
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "BootcampPlugin"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 139
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1278
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 13
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "BulkFaceImporter.rbxm",
+      "stem": "BulkFaceImporter",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/BulkFaceImporter.rbxm",
+      "sizeBytes": 832221,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1448
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "BulkFaceImporter"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 142
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1281
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "CageMeshMigrationTool.rbxm",
+      "stem": "CageMeshMigrationTool",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/CageMeshMigrationTool.rbxm",
+      "sizeBytes": 402745,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1196
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "CageMeshMigrationTool"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 97
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 10
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1088
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "CompositorDebugger.rbxm",
+      "stem": "CompositorDebugger",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/CompositorDebugger.rbxm",
+      "sizeBytes": 803373,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1390
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "CompositorDebugger"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 129
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1235
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 13
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "ConvertToPackage.rbxm",
+      "stem": "ConvertToPackage",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/ConvertToPackage.rbxm",
+      "sizeBytes": 492770,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 978
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "ConvertToPackage"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 105
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 859
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "DebugVisualizerUI.rbxm",
+      "stem": "DebugVisualizerUI",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/DebugVisualizerUI.rbxm",
+      "sizeBytes": 4202,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 8
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "DebugVisualizerUI"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 4
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 2
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "DeveloperInspector.rbxm",
+      "stem": "DeveloperInspector",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/DeveloperInspector.rbxm",
+      "sizeBytes": 675256,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1283
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "DeveloperInspector"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 113
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1155
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "DeveloperStorybook.rbxm",
+      "stem": "DeveloperStorybook",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/DeveloperStorybook.rbxm",
+      "sizeBytes": 751787,
+      "header": {
+        "version": 0,
+        "classCount": 6,
+        "instanceCount": 1497
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "DeveloperStorybook"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 118
+        },
+        {
+          "className": "LocalScript",
+          "instanceCount": 1
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 14
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1353
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 9
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "DeviceEmulator.rbxm",
+      "stem": "DeviceEmulator",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/DeviceEmulator.rbxm",
+      "sizeBytes": 486892,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1120
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "DeviceEmulator"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 113
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 993
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Test"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "deviceEmulatorToggleAction",
+          "tabId": "Test",
+          "groupId": "Emulation",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "DraftsWidget.rbxm",
+      "stem": "DraftsWidget",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/DraftsWidget.rbxm",
+      "sizeBytes": 476061,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 944
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "DraftsWidget"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 100
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 830
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "toggleDraftsDockAction",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "DynamicHeadExportTool.rbxm",
+      "stem": "DynamicHeadExportTool",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/DynamicHeadExportTool.rbxm",
+      "sizeBytes": 835573,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1463
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "DynamicHeadExportTool"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 143
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1295
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "ErrorReporterBuiltIn.rbxm",
+      "stem": "ErrorReporterBuiltIn",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/ErrorReporterBuiltIn.rbxm",
+      "sizeBytes": 801875,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1119
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "ErrorReporterBuiltIn"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 113
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 10
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 992
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 3
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "EventEmulator.rbxm",
+      "stem": "EventEmulator",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/EventEmulator.rbxm",
+      "sizeBytes": 458003,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 938
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "EventEmulator"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 98
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 826
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "GameSettings.rbxm",
+      "stem": "GameSettings",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/GameSettings.rbxm",
+      "sizeBytes": 710127,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1190
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "GameSettings"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 148
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1028
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Home"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "luaGameSettingsAction",
+          "tabId": "Home",
+          "groupId": "Settings",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "GuiDevEnv.rbxm",
+      "stem": "GuiDevEnv",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/GuiDevEnv.rbxm",
+      "sizeBytes": 454415,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 904
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "GuiDevEnv"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 93
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 10
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 800
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "InternalAvatarTools.rbxm",
+      "stem": "InternalAvatarTools",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/InternalAvatarTools.rbxm",
+      "sizeBytes": 446653,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 925
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "InternalAvatarTools"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 97
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 814
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "LayeredClothingEditor.rbxm",
+      "stem": "LayeredClothingEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/LayeredClothingEditor.rbxm",
+      "sizeBytes": 777756,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1301
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "LayeredClothingEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 133
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 16
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1150
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "layeredClothingEditorAction",
+          "tabId": "Avatar",
+          "groupId": "Accessory",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "LightGuides.rbxm",
+      "stem": "LightGuides",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/LightGuides.rbxm",
+      "sizeBytes": 43573,
+      "header": {
+        "version": 0,
+        "classCount": 3,
+        "instanceCount": 76
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "LightGuides"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 63
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "LocalizationTools.rbxm",
+      "stem": "LocalizationTools",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/LocalizationTools.rbxm",
+      "sizeBytes": 502688,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 954
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "LocalizationTools"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 100
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 840
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "ManageCollaborators.rbxm",
+      "stem": "ManageCollaborators",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/ManageCollaborators.rbxm",
+      "sizeBytes": 506265,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1018
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "ManageCollaborators"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 105
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 899
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "MaterialGenerator.rbxm",
+      "stem": "MaterialGenerator",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/MaterialGenerator.rbxm",
+      "sizeBytes": 848739,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1490
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "MaterialGenerator"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 146
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1319
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [
+        "Home"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "materialGeneratorAction",
+          "tabId": "Home",
+          "groupId": "Edit",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "MaterialManager.rbxm",
+      "stem": "MaterialManager",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/MaterialManager.rbxm",
+      "sizeBytes": 918110,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1598
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "MaterialManager"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 149
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1423
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "Model"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "materialManagerAction",
+          "tabId": "Home",
+          "groupId": "Edit",
+          "type": "plugin"
+        },
+        {
+          "actionId": "materialManagerAction",
+          "tabId": "Model",
+          "groupId": "Parts",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "MaterialPicker.rbxm",
+      "stem": "MaterialPicker",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/MaterialPicker.rbxm",
+      "sizeBytes": 798636,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1397
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "MaterialPicker"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 131
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 14
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1239
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "MoveDragger.rbxm",
+      "stem": "MoveDragger",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/MoveDragger.rbxm",
+      "sizeBytes": 123953,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 156
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "MoveDragger"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 17
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 2
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 136
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "Model",
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "advTranslateAction",
+          "tabId": "Home",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "advTranslateAction",
+          "tabId": "Model",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "advTranslateAction",
+          "tabId": "Avatar",
+          "groupId": "Tools",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "NestedPackagePublisher.rbxm",
+      "stem": "NestedPackagePublisher",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/NestedPackagePublisher.rbxm",
+      "sizeBytes": 489425,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1122
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "NestedPackagePublisher"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 114
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 994
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "PivotEditor.rbxm",
+      "stem": "PivotEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/PivotEditor.rbxm",
+      "sizeBytes": 564264,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1056
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "PivotEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 111
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 14
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 929
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Model"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "editPivotAction",
+          "tabId": "Model",
+          "groupId": "Pivot",
+          "type": null
+        },
+        {
+          "actionId": "togglePivotSnapAction",
+          "tabId": "Model",
+          "groupId": "Pivot",
+          "type": null
+        },
+        {
+          "actionId": "clearPivotAction",
+          "tabId": "Model",
+          "groupId": "Pivot",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "PlayerEmulator.rbxm",
+      "stem": "PlayerEmulator",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/PlayerEmulator.rbxm",
+      "sizeBytes": 480286,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 980
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "PlayerEmulator"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 107
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 859
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Test"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "playerEmulatorToggleAction",
+          "tabId": "Test",
+          "groupId": "Emulation",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "PublishPlaceAs.rbxm",
+      "stem": "PublishPlaceAs",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/PublishPlaceAs.rbxm",
+      "sizeBytes": 524039,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 988
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "PublishPlaceAs"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 102
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 872
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "File"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "publishToRobloxAsAction",
+          "tabId": "File",
+          "groupId": "SystemPopup",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "R15Migrator.rbxm",
+      "stem": "R15Migrator",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/R15Migrator.rbxm",
+      "sizeBytes": 602938,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1230
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "R15Migrator"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 121
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1095
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "r15migratorAction",
+          "tabId": "Avatar",
+          "groupId": "AvatarUnification",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "RigGenerator.rbxm",
+      "stem": "RigGenerator",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/RigGenerator.rbxm",
+      "sizeBytes": 829122,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1452
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "RigGenerator"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 142
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1285
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "rigBuilderAction",
+          "tabId": "Avatar",
+          "groupId": "Rig",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "RobloxClassic.rbxm",
+      "stem": "RobloxClassic",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/RobloxClassic.rbxm",
+      "sizeBytes": 485079,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1123
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "RobloxClassic"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 114
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 995
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "robloxClassicAction",
+          "tabId": "Avatar",
+          "groupId": "AvatarUnification",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "RotateDragger.rbxm",
+      "stem": "RotateDragger",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/RotateDragger.rbxm",
+      "sizeBytes": 127046,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 195
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "RotateDragger"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 21
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 2
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 171
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "Model",
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "advRotateAction",
+          "tabId": "Home",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "advRotateAction",
+          "tabId": "Model",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "advRotateAction",
+          "tabId": "Avatar",
+          "groupId": "Tools",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "ScaleDragger.rbxm",
+      "stem": "ScaleDragger",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/ScaleDragger.rbxm",
+      "sizeBytes": 126976,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 195
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "ScaleDragger"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 21
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 2
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 171
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "Model",
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "resizeAction",
+          "tabId": "Home",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "resizeAction",
+          "tabId": "Model",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "resizeAction",
+          "tabId": "Avatar",
+          "groupId": "Tools",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "SelectDragger.rbxm",
+      "stem": "SelectDragger",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/SelectDragger.rbxm",
+      "sizeBytes": 146087,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 233
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "SelectDragger"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 26
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 2
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 203
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "Model",
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "advArrowToolAction",
+          "tabId": "Home",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "advArrowToolAction",
+          "tabId": "Model",
+          "groupId": "Tools",
+          "type": null
+        },
+        {
+          "actionId": "advArrowToolAction",
+          "tabId": "Avatar",
+          "groupId": "Tools",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "StyleEditor.rbxm",
+      "stem": "StyleEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/StyleEditor.rbxm",
+      "sizeBytes": 824547,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1438
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "StyleEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 141
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1272
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "TagEditor.rbxm",
+      "stem": "TagEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/TagEditor.rbxm",
+      "sizeBytes": 586863,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1193
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "TagEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 113
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1066
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "toggleTagEditorDockAction",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "TerrainEditor.rbxm",
+      "stem": "TerrainEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/TerrainEditor.rbxm",
+      "sizeBytes": 922090,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1582
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "TerrainEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 154
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 14
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1401
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "toggleTerrainToolsDockAction",
+          "tabId": "Home",
+          "groupId": "Terrain",
+          "type": "plugin"
+        },
+        {
+          "actionId": "toggleTerrainToolsDockAliasAction",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "TerrainToolsV2.rbxm",
+      "stem": "TerrainToolsV2",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/TerrainToolsV2.rbxm",
+      "sizeBytes": 754313,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 1263
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "TerrainToolsV2"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 117
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 14
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1130
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "toggleTerrainToolsDockAction",
+          "tabId": "Home",
+          "groupId": "Terrain",
+          "type": "plugin"
+        },
+        {
+          "actionId": "toggleTerrainToolsDockAliasAction",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "Toolbox.rbxm",
+      "stem": "Toolbox",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/Toolbox.rbxm",
+      "sizeBytes": 1509968,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 2187
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "Toolbox"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 200
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1959
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 14
+        }
+      ],
+      "ribbonTabs": [
+        "Home",
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "luaToolboxAction",
+          "tabId": "Home",
+          "groupId": "Insert",
+          "type": "plugin"
+        },
+        {
+          "actionId": "luaToolboxAction",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "TutorialLinks.rbxm",
+      "stem": "TutorialLinks",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/TutorialLinks.rbxm",
+      "sizeBytes": 255391,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 511
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "TutorialLinks"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 45
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 453
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "UIEditor.rbxm",
+      "stem": "UIEditor",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/UIEditor.rbxm",
+      "sizeBytes": 44565,
+      "header": {
+        "version": 0,
+        "classCount": 3,
+        "instanceCount": 41
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "UIEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 4
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 36
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Model",
+        "Home",
+        "UI"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "RobloxUIEditor",
+          "tabId": "Model",
+          "groupId": "UI",
+          "type": "plugin"
+        },
+        {
+          "actionId": "toggleUIMenuAction",
+          "tabId": "Home",
+          "groupId": "Insert",
+          "type": null
+        },
+        {
+          "actionId": "createScreenGuiAction",
+          "tabId": "UI",
+          "groupId": "",
+          "type": "plugin"
+        },
+        {
+          "actionId": "createFrameAction",
+          "tabId": "UI",
+          "groupId": " ",
+          "type": "plugin"
+        },
+        {
+          "actionId": "createScrollingFrameAction",
+          "tabId": "UI",
+          "groupId": " ",
+          "type": "plugin"
+        },
+        {
+          "actionId": "createTextLabelAction",
+          "tabId": "UI",
+          "groupId": " ",
+          "type": "plugin"
+        },
+        {
+          "actionId": "createTextButtonAction",
+          "tabId": "UI",
+          "groupId": " ",
+          "type": "plugin"
+        },
+        {
+          "actionId": "createTextBoxAction",
+          "tabId": "UI",
+          "groupId": " ",
+          "type": "plugin"
+        },
+        {
+          "actionId": "createImageButtonAction",
+          "tabId": "UI",
+          "groupId": " ",
+          "type": "plugin"
+        },
+        {
+          "actionId": "createImageLabelAction",
+          "tabId": "UI",
+          "groupId": " ",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "ViewSelector.rbxm",
+      "stem": "ViewSelector",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/ViewSelector.rbxm",
+      "sizeBytes": 8501,
+      "header": {
+        "version": 0,
+        "classCount": 3,
+        "instanceCount": 3
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "ViewSelector"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 1
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 1
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "viewSelectorAction",
+          "tabId": "View",
+          "groupId": "Actions",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "WindControl.rbxm",
+      "stem": "WindControl",
+      "category": "BuiltInPlugins",
+      "relativePath": "BuiltInPlugins/Optimized_Embedded_Signature/WindControl.rbxm",
+      "sizeBytes": 838559,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1440
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "WindControl"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 139
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1276
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 12
+        }
+      ],
+      "ribbonTabs": [
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "toggleGlobalWindControlDockAction",
+          "tabId": "View",
+          "groupId": "Actions",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "CollisionGroupsEditor.rbxm",
+      "stem": "CollisionGroupsEditor",
+      "category": "BuiltInStandalonePlugins",
+      "relativePath": "BuiltInStandalonePlugins/Optimized_Embedded_Signature/CollisionGroupsEditor.rbxm",
+      "sizeBytes": 480053,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 946
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "CollisionGroupsEditor"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 98
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 832
+        },
+        {
+          "className": "Script",
+          "instanceCount": 3
+        },
+        {
+          "className": "StandalonePluginScripts",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Model"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "collisionGroupsEditorAction",
+          "tabId": "Model",
+          "groupId": "Advanced",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "Debugger.rbxm",
+      "stem": "Debugger",
+      "category": "BuiltInStandalonePlugins",
+      "relativePath": "BuiltInStandalonePlugins/Optimized_Embedded_Signature/Debugger.rbxm",
+      "sizeBytes": 529957,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1057
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "Debugger"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 121
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 920
+        },
+        {
+          "className": "Script",
+          "instanceCount": 3
+        },
+        {
+          "className": "StandalonePluginScripts",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Test",
+        "scriptMenu",
+        "Home",
+        "View"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "simulationPauseActionV2",
+          "tabId": "Test",
+          "groupId": "Simulation",
+          "type": "plugin"
+        },
+        {
+          "actionId": "simulationPauseActionV2",
+          "tabId": "scriptMenu",
+          "groupId": "Test",
+          "type": "plugin"
+        },
+        {
+          "actionId": "simulationResumeActionV2",
+          "tabId": "Home",
+          "groupId": "Test",
+          "type": "plugin"
+        },
+        {
+          "actionId": "simulationResumeActionV2",
+          "tabId": "Test",
+          "groupId": "Simulation",
+          "type": "plugin"
+        },
+        {
+          "actionId": "simulationResumeActionV2",
+          "tabId": "scriptMenu",
+          "groupId": "Test",
+          "type": "plugin"
+        },
+        {
+          "actionId": "stepIntoActionV2",
+          "tabId": "scriptMenu",
+          "groupId": "Debugger",
+          "type": "plugin"
+        },
+        {
+          "actionId": "stepOverActionV2",
+          "tabId": "scriptMenu",
+          "groupId": "Debugger",
+          "type": "plugin"
+        },
+        {
+          "actionId": "stepOutActionV2",
+          "tabId": "scriptMenu",
+          "groupId": "Debugger",
+          "type": "plugin"
+        },
+        {
+          "actionId": "callStackDockWidgetActionV2",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": "plugin"
+        },
+        {
+          "actionId": "breakpointsDockWidgetActionV2",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": "plugin"
+        },
+        {
+          "actionId": "watchDockWidgetActionV2",
+          "tabId": "View",
+          "groupId": "Show",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "ErrorReporter.rbxm",
+      "stem": "ErrorReporter",
+      "category": "BuiltInStandalonePlugins",
+      "relativePath": "BuiltInStandalonePlugins/Optimized_Embedded_Signature/ErrorReporter.rbxm",
+      "sizeBytes": 802143,
+      "header": {
+        "version": 0,
+        "classCount": 6,
+        "instanceCount": 1119
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "ErrorReporterStandalone"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 112
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 10
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 992
+        },
+        {
+          "className": "Script",
+          "instanceCount": 1
+        },
+        {
+          "className": "StandalonePluginScripts",
+          "instanceCount": 1
+        },
+        {
+          "className": "StringValue",
+          "instanceCount": 3
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    },
+    {
+      "fileName": "PluginManagement.rbxm",
+      "stem": "PluginManagement",
+      "category": "BuiltInStandalonePlugins",
+      "relativePath": "BuiltInStandalonePlugins/Optimized_Embedded_Signature/PluginManagement.rbxm",
+      "sizeBytes": 539072,
+      "header": {
+        "version": 0,
+        "classCount": 6,
+        "instanceCount": 1109
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Model",
+          "name": "PluginManagement"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 129
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "Model",
+          "instanceCount": 1
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 964
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StandalonePluginScripts",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Plugins"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "managePluginsAction",
+          "tabId": "Plugins",
+          "groupId": "Tools",
+          "type": null
+        }
+      ]
+    },
+    {
+      "fileName": "TransformDragger.rbxm",
+      "stem": "TransformDragger",
+      "category": "BuiltInStandalonePlugins",
+      "relativePath": "BuiltInStandalonePlugins/Optimized_Embedded_Signature/TransformDragger.rbxm",
+      "sizeBytes": 64587,
+      "header": {
+        "version": 0,
+        "classCount": 4,
+        "instanceCount": 19
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Model",
+          "name": "PrecisionDragger"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Model",
+          "instanceCount": 1
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 15
+        },
+        {
+          "className": "Script",
+          "instanceCount": 2
+        },
+        {
+          "className": "StandalonePluginScripts",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [
+        "Model",
+        "Avatar"
+      ],
+      "ribbonBindings": [
+        {
+          "actionId": "Transform",
+          "tabId": "Model",
+          "groupId": "Tools",
+          "type": "plugin"
+        },
+        {
+          "actionId": "Transform",
+          "tabId": "Avatar",
+          "groupId": "Tools",
+          "type": "plugin"
+        }
+      ]
+    },
+    {
+      "fileName": "UserInputPlayback.rbxm",
+      "stem": "UserInputPlayback",
+      "category": "BuiltInStandalonePlugins",
+      "relativePath": "BuiltInStandalonePlugins/Optimized_Embedded_Signature/UserInputPlayback.rbxm",
+      "sizeBytes": 512827,
+      "header": {
+        "version": 0,
+        "classCount": 5,
+        "instanceCount": 1162
+      },
+      "hasSignChunk": true,
+      "meta": {},
+      "topLevelInstances": [
+        {
+          "referent": 0,
+          "className": "Folder",
+          "name": "UserInputPlayback"
+        }
+      ],
+      "classNames": [
+        {
+          "className": "Folder",
+          "instanceCount": 119
+        },
+        {
+          "className": "LocalizationTable",
+          "instanceCount": 12
+        },
+        {
+          "className": "ModuleScript",
+          "instanceCount": 1027
+        },
+        {
+          "className": "Script",
+          "instanceCount": 3
+        },
+        {
+          "className": "StandalonePluginScripts",
+          "instanceCount": 1
+        }
+      ],
+      "ribbonTabs": [],
+      "ribbonBindings": []
+    }
+  ]
+}

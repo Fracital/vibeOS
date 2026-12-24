@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "subsystem": "script-editor",
+  "binary": {
+    "file": "RobloxStudioBeta.exe",
+    "arch": "PE32 i386",
+    "imageBase": "0x00400000",
+    "version": "0.578.0.5780566"
+  },
+  "wasmOverlap": {
+    "studioDecompDir": "/home/dev/src/holyWisp/src/studio_decomp",
+    "coveredInWasm": false,
+    "notes": "Only rbx_script_editor_service_desc_init (reflection descriptor) exists in studio_decomp; editor widget, buffer, and keystroke handling are not present."
+  },
+  "editorKind": "Qt5 QPlainTextEdit subclass (no Scintilla)",
+  "vtables": {
+    "RBX::ScriptEditor::PlainTextEdit": "0x03f5e7b4",
+    "RBX::ScriptEditor::DebuggerClientView": "0x03f5e8b8",
+    "RBX::ScriptEditor::ScriptEditor": "0x03f5eab4",
+    "StudioScriptEditor": "0x03f23da4",
+    "RobloxScriptDoc": "0x03f22c64"
+  },
+  "functions": [
+    {
+      "name": "StudioScriptEditor::StudioScriptEditor",
+      "address": "0x00b15580",
+      "signature": "void* __thiscall(void* this_plus_18, void* a1, void* a2)"
+    },
+    {
+      "name": "StudioScriptEditor::keyPressEvent",
+      "address": "0x00b16060",
+      "signature": "void __thiscall(StudioScriptEditor* this, QKeyEvent* ev)",
+      "vtableSlot": 21
+    },
+    {
+      "name": "RBX::ScriptEditor::ScriptEditor::keyPressEvent",
+      "address": "0x00e1ff30",
+      "signature": "int __thiscall(ScriptEditor* this, QKeyEvent* ev)",
+      "vtableSlot": 21
+    },
+    {
+      "name": "RBX::ScriptEditor::ScriptEditor::paintEvent",
+      "address": "0x00e23310",
+      "signature": "void __thiscall(ScriptEditor* this, QPaintEvent* ev)",
+      "vtableSlot": 27
+    },
+    {
+      "name": "RBX::ScriptEditor::ScriptEditor::insertFromMimeData",
+      "address": "0x00e1fc80",
+      "signature": "void __thiscall(ScriptEditor* this, const QMimeData* source)",
+      "vtableSlot": 52
+    },
+    {
+      "name": "QPlainTextEdit::keyPressEvent_thunk",
+      "address": "0x014c3a91",
+      "signature": "void __thiscall(QPlainTextEdit* this, QKeyEvent* ev)"
+    },
+    {
+      "name": "ScriptEditor_clearUndoCaller",
+      "address": "0x009cd5c0",
+      "signature": "not determined"
+    },
+    {
+      "name": "ScriptEditor_undoCaller",
+      "address": "0x009cdae0",
+      "signature": "not determined"
+    },
+    {
+      "name": "RobloxScriptDoc::doHandleAction",
+      "address": "0x00b03930",
+      "signature": "not determined"
+    }
+  ],
+  "dataStructures": [
+    {
+      "name": "QTextDocumentPrivate",
+      "module": "Qt5Gui.dll",
+      "imageBase": "0x10000000",
+      "totalSize": "not determined",
+      "fields": [
+        { "offset": "0x34", "name": "text", "type": "QString", "verifiedAt": "0x100f6a80" },
+        { "offset": "0x3C", "name": "undoStack", "type": "QVector<QTextUndoCommand>", "verifiedAt": "0x1000f660" },
+        { "offset": "0x40", "name": "undoEnabled", "type": "bool", "verifiedAt": "0x1000f680" },
+        { "offset": "0x44", "name": "undoState", "type": "int32_t", "verifiedAt": "0x1000f680" },
+        { "offset": "0x88", "name": "fragments", "type": "QFragmentMap<QTextFragmentData> (32-byte nodes)", "verifiedAt": "0x10011e50" },
+        { "offset": "0x8C", "name": "blocks", "type": "QFragmentMap<QTextBlockData> (blockCount at +0x0C)", "verifiedAt": "0x100e9440" }
+      ]
+    }
+  ],
+  "callEdges": [
+    { "from": "0x00b15580", "to": "0x00e1f3d0", "note": "StudioScriptEditor ctor -> ScriptEditor ctor" },
+    { "from": "0x00b16060", "to": "0x00e1ff30", "note": "StudioScriptEditor::keyPressEvent -> ScriptEditor::keyPressEvent" },
+    { "from": "0x00e1ff30", "to": "0x014c3a91", "note": "ScriptEditor::keyPressEvent -> QPlainTextEdit::keyPressEvent" },
+    { "from": "0x009cd5c0", "to": "0x0350f3f8", "note": "calls QTextDocument::clearUndoRedoStacks" },
+    { "from": "0x009cdae0", "to": "0x0350f3fc", "note": "calls QTextDocument::undo" }
+  ]
+}

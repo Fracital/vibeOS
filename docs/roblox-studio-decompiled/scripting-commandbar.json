@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "subsystem": "scripting-commandbar",
+  "binary": {
+    "file": "RobloxStudioBeta.exe",
+    "arch": "PE32 i386",
+    "imageBase": "0x00400000",
+    "version": "0.578.0.5780566"
+  },
+  "wasmOverlap": {
+    "studioDecompDir": "/home/dev/src/holyWisp/src/studio_decomp/engine_surfaces/luau_script_context.c",
+    "coveredInWasm": true,
+    "exportedFunctions": [
+      "rbx_script_debugger_set_breakpoint_impl",
+      "rbx_script_debugger_set_breakpoint_reg",
+      "rbx_script_context_desc_init",
+      "rbx_script_editor_service_desc_init",
+      "rbx_luau_require_handler"
+    ],
+    "notes": "Command Bar UI, StandardOut bus, and SystemOutputController are not in studio_decomp."
+  },
+  "securityIdentities": {
+    "GameScript": 2,
+    "CommandBar": 4,
+    "ElevatedStudioPlugin": 6
+  },
+  "vtables": {
+    "RBX::ScriptContext": "0x04a0c7e0",
+    "RBX::LSP::ScriptDocument": "0x03f4b038",
+    "SystemOutputController": "0x04d73178",
+    "OutputWidgetRibbon": "0x04d73a14"
+  },
+  "functions": [
+    { "name": "RobloxMainWindow::setupCommandBarSecurityCombo", "address": "0x00ed6310", "signature": "void __thiscall(RobloxMainWindow* this)" },
+    { "name": "RBX::LSP::ScriptDocument::ScriptDocument", "address": "0x00ce9d20", "signature": "ScriptDocument* __thiscall(ScriptDocument* this, void* doc, void* ctx, bool isCommandBar)" },
+    { "name": "DebuggerEvaluateCommandBar", "address": "0x0163d360", "signature": "int __thiscall(void* this, void* req, void* out)" },
+    { "name": "RBX::ScriptContext::classDescriptorInit", "address": "0x014d91e0", "signature": "void* __cdecl()" },
+    { "name": "RBX::ScriptContext::dumpheapCommandBarCheck", "address": "0x014ebf00", "signature": "not determined" },
+    { "name": "RobloxIDEDoc::doHandleAction", "address": "0x00c2da60", "signature": "not determined" },
+    { "name": "SystemOutputController::metaObject", "address": "0x031fa030", "signature": "const QMetaObject* __thiscall(SystemOutputController* this)" },
+    { "name": "SystemOutputController::qt_metacall", "address": "0x031fa050", "signature": "int __thiscall(SystemOutputController* this, QMetaObject::Call, int, void**)" },
+    { "name": "SystemOutputController::~SystemOutputController", "address": "0x02db09d0", "signature": "void __thiscall(SystemOutputController* this)" }
+  ],
+  "notDetermined": [
+    "Exact VA of Luau::compile / luau_load inside ScriptContext::executeInNewThread (stripped Luau symbols; requires tracing ScriptContext methods across 0x014d91e0..0x01510000).",
+    "Exact slot VA of SystemOutputController::onBatchViewUpdate (requires parsing QMetaObject stringdata table referenced by 0x031fa030)."
+  ],
+  "callEdges": [
+    { "from": "0x00c0b190", "to": "0x0350fa24", "note": "re-attaches CommandBar QToolBar (mainWindow+0x3FC) at BottomToolBarArea (8)" },
+    { "from": "0x00c2da60", "to": "0x00c2e417", "note": "dispatches executeScriptAction" }
+  ]
+}

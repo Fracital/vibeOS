@@ -1,0 +1,321 @@
+{
+  "version": 1,
+  "entryPoints": [
+    {
+      "name": "Ui_RBXMainWindow::retranslateUi (fileOpenAction setup)",
+      "address": "0x00ec9f90",
+      "actionOffset": "0x390",
+      "textKey": "Studio.App.MainWindow.OpenFromFilePrompt",
+      "textKeyAddress": "0x03f71f74",
+      "toolTipKey": "Studio.App.MainWindow.OpenExistingLocalFile",
+      "toolTipKeyAddress": "0x03f71fa0"
+    },
+    {
+      "name": "RobloxMainWindow::setupActions (connect fileOpenAction->triggered)",
+      "address": "0x00ed7b60",
+      "connectSite": "0x00ed8048"
+    },
+    {
+      "name": "RobloxMainWindow::fileOpen",
+      "address": "0x00ec15f0",
+      "filterBuilderAddress": "0x00c39e70",
+      "filterFormatterAddress": "0x014d0bb0"
+    },
+    {
+      "name": "RobloxMainWindow::onLoginSuccess (non-dialog startup open)",
+      "address": "0x00ec53a0",
+      "callSite": "0x00ec57ea"
+    },
+    {
+      "name": "RobloxMainWindow::handleFileOpen",
+      "address": "0x00ebff30"
+    },
+    {
+      "name": "RobloxMainWindow::createAndShowIDEDoc",
+      "address": "0x00ebf170"
+    },
+    {
+      "name": "RobloxIDEDoc::open (outer wrapper)",
+      "address": "0x00c47830"
+    },
+    {
+      "name": "RobloxIDEDoc::openPlaceSessionConfigWithStream",
+      "address": "0x00c47fd0",
+      "anchorAddress": "0x00c4880f"
+    },
+    {
+      "name": "LocalFileLoader (stream open and Serializer::load)",
+      "address": "0x00dbce10"
+    },
+    {
+      "name": "Serializer::load (format dispatcher)",
+      "address": "0x01665ef0",
+      "headerCheckAddress": "0x01665c60"
+    }
+  ],
+  "formats": [
+    {
+      "ext": ".rbxl",
+      "magic": "<roblox!\\x89\\xff\\x0d\\x0a\\x1a\\x0a",
+      "loaderAddress": "0x015874b0"
+    },
+    {
+      "ext": ".rbxlx",
+      "magic": "<",
+      "loaderAddress": "0x016fe030"
+    },
+    {
+      "ext": ".rbxp",
+      "magic": null,
+      "loaderAddress": "0x00db4a10"
+    }
+  ],
+  "chunkHandlers": [
+    {
+      "chunk": "envelope",
+      "address": "0x01589a00",
+      "purpose": "SerializerBinary::readChunk reads 16-byte header and decompresses plain, Zstd (0x01a67de0, magic 0xFD2FB528), or LZ4 block (0x029e7150) payloads"
+    },
+    {
+      "chunk": "INST",
+      "address": "0x015859b0",
+      "purpose": "SerializerBinary::readInst reads classId, typeName, objectFormat (0 or 1), idCount, interleaved zigzag-delta referents (0x0158a1d0), and creates instances or resolves DataModel services"
+    },
+    {
+      "chunk": "PROP",
+      "address": "0x01586e70",
+      "purpose": "SerializerBinary::readProp looks up PropertyDescriptor (0x02a014e0), skips unknown or non-serializable properties, and applies columnar values via 0x0158ab80"
+    },
+    {
+      "chunk": "PRNT",
+      "address": "0x015869c0",
+      "purpose": "SerializerBinary::readPrnt reads format (0), linkCount, child referents (oids), parent referents (pids), and attaches parent links via 0x0214e0b0 (-1 attaches to DataModel root)"
+    },
+    {
+      "chunk": "META",
+      "address": "0x01586650",
+      "purpose": "SerializerBinary::readMeta parses key/value string pairs into metadata map"
+    },
+    {
+      "chunk": "SSTR",
+      "address": "0x01587af0",
+      "purpose": "Inline in SerializerBinary::deserialize; reads version (0), count, and [16-byte MD5][length-prefixed string] entries; rejects duplicate SSTR"
+    },
+    {
+      "chunk": "SIGN",
+      "address": "0x01587010",
+      "purpose": "SerializerBinary::readSign parses signature count and (type, publicKeyId, value) entries when (flags & 2) != 0 and signingInfoOut != nullptr; rejects duplicate SIGN"
+    },
+    {
+      "chunk": "END\\0",
+      "address": "0x01588d83",
+      "purpose": "Inline loop exit in SerializerBinary::deserialize; discards END payload, runs finalization (0x015852a0), and returns success"
+    }
+  ],
+  "postOpen": {
+    "panels": [
+      {
+        "action": "showDocumentPanel",
+        "address": "0x00ebf854",
+        "detail": "Qtitan::DockPanelManager::showDockPanel(panel, true, false) in RobloxMainWindow::createAndShowIDEDoc"
+      },
+      {
+        "action": "showTabWidgets",
+        "address": "0x00ee6170",
+        "detail": "Called on RobloxIDEDoc activation (0x00c442e3); replaces Start Page (0x00ee5ba0 / 0x00ee5ca5), restores RibbonBar/QuickAccessBar/statusBar (0x00ef7260), ObjectBrowserVisible QSettings (0x03f6f424), dock panel visibility (0x00da1650), and queues maybeRestoreIDEState (0x03f3cddc)"
+      },
+      {
+        "action": "initializeExplorer",
+        "address": "0x00c3b980",
+        "detail": "Called in RobloxIDEDoc::open (0x00c48e25); logs \\tInitializing Explorer (0x03f3e924)"
+      },
+      {
+        "action": "cleanProfileVisibleDockPanels",
+        "source": "runtime-measured (.studio-verify/workspace-capture-report.json, .studio-verify/layout-ide-workspace.png, .studio-verify/docks-capture-report.json)",
+        "visibleByDefault": [],
+        "startPageHidden": true,
+        "viewportRect": "0,121,1024x555",
+        "detail": "Zero side/bottom dock panels (Explorer, Properties, Output, Toolbox, Command Bar) open by default on a clean profile; only RibbonBar (121px), document tab, central viewport (0x10060..0x1006c), and statusBar (32px) are visible until toggled from View tab"
+      }
+    ],
+    "camera": {
+      "serializedInCrossroads": true,
+      "currentCameraStringAddress": "0x03f480b0",
+      "createCameraAddress": "0x01b85090",
+      "cameraCtorAddress": "0x01af1d20",
+      "setCurrentCameraAddress": "0x01b86f40",
+      "lookAtAddress": "0x02bd4430",
+      "defaultFallbackResolvedStatically": true,
+      "defaultCFrame": {
+        "translation": [0, 20, 20],
+        "translationConstAddress": "0x04a87560",
+        "lookAtTarget": [0, 0, 0],
+        "lookAtUp": [0, 1, 0],
+        "lookAtUpConstAddress": "0x03e414f0",
+        "rotationRowMajor": [1, 0, 0, 0, 0.70710678, 0.70710678, 0, -0.70710678, 0.70710678]
+      },
+      "defaultFocus": {
+        "translation": [0, 0, -5],
+        "zConstLoadAddress": "0x01af1ea9",
+        "rotationRowMajor": [1, 0, 0, 0, 1, 0, 0, 0, 1]
+      },
+      "defaultFieldOfViewRad": 1.22173059,
+      "defaultFieldOfViewDeg": 70,
+      "defaultFieldOfViewAddress": "0x05860c9c",
+      "defaultCameraType": 2
+    },
+    "changeHistory": {
+      "resetWaypointsAddress": "0x01bb5680",
+      "resetWaypointsCallSite": "0x00dbd3b1",
+      "resetWaypointsAltCallSite": "0x00dce4de",
+      "setEnabledAddress": "0x01bb5cf0",
+      "setEnabledCallSite": "0x00c384f4",
+      "setEnabledArg": 1,
+      "serviceCreateAddress": "0x00a06000"
+    }
+  },
+  "capabilityDelta": {
+    "targetFile": "Places/Crossroads.rbxl",
+    "guestBuild": "0.578.0.5780566",
+    "loaderMorePermissiveThanGuest": true,
+    "guestBehavior": "Throws RobloxIDEDoc::DEPRECATED_onDataModelLoadException at chunk#1023[PROP] (typeIndex=49, Part.CustomPhysicalProperties, offset=1855, datasize=1855 << elasticity << PhysicalProperties 93/1678), shows modal 0x10088 Cannot load published place (Incident ID 80011219702535700), closes doc, and restores Start Page",
+    "ourLoaderBehavior": "Parses Crossroads.rbxl cleanly into 102 classes and 4617 instances (matching tooling/studio-place-parse.mjs and holyWisp C11) by skipping non-Name property payloads without failing on the newer PhysicalProperties bitfield encoding",
+    "divergence": {
+      "chunkIndex": 1023,
+      "typeIndex": 49,
+      "className": "Part",
+      "propertyName": "CustomPhysicalProperties",
+      "propertyTypeId": "0x19",
+      "instanceCount": 1678,
+      "chunkUncompressedLength": 1855,
+      "payloadLength": 1822,
+      "guestHandlerAddress": "0x0158a8d0",
+      "guestBranchAddress": "0x0158a953",
+      "guestDispatchAddress": "0x0158c860",
+      "guestExpectation": "Treats any non-zero customizeProp byte (cmp byte ptr [ebp-0Dh], 0 at 0x0158a953) as custom=true followed by 5 f32 floats (20 bytes: density 0x04a17448, friction 0x04a17454, elasticity 0x04a17464, frictionWeight 0x04a17474, elasticityWeight 0x04a17488)",
+      "fileEncoding": "Newer bitfield encoding: 1672 instances with flag 0x02 (default + v2/acoustic bit, 1 byte, 0 floats) and 6 instances (1381, 1386, 1391, 1400, 1401, 1674) with flag 0x03 (1 byte + 6 f32 floats = 25 bytes including acousticAbsorption=1.0); 1672*1 + 6*25 = 1822 bytes exact; at instance 93/1678 (chunk offset 1847, 8 bytes left) guest reads flag 0x80 from part 1674 float 1.0f, reads density (1851) and friction (1855), then hits EOF on elasticity at offset 1855"
+    }
+  },
+  "errors": [
+    {
+      "message": "Studio.App.MainWindow.LogInToOpenFiles",
+      "address": "0x03f6fa6c",
+      "trigger": "User not logged in when invoking RobloxMainWindow::fileOpen (0x00ec15f0 -> 0x00ebd930 -> QMessageBox::critical at 0x00ebd9e6)"
+    },
+    {
+      "message": "Studio.App.MainWindow.UnableToOpenDeletedFile1",
+      "address": "0x03f6fba4",
+      "trigger": "QFileInfo::exists returns false in RobloxMainWindow::handleFileOpen (0x00ebff57 -> showErrorMessageInternal at 0x00ec001f)"
+    },
+    {
+      "message": "Studio.App.MainWindow.UnableToLockFileForOpen",
+      "address": "0x03f3aaec",
+      "trigger": "File lock fails on open in 0x00c442a0 (0x00c444ae); opens read-only and logs Studio.App.IdeDoc.OpenPlaceFileReadOnly (0x03f3a664)"
+    },
+    {
+      "message": "Studio.App.MainWindow.WeCouldNotOpenPlaceName2",
+      "address": "0x03f6fc0c",
+      "trigger": "Exception caught in RobloxMainWindow::createAndShowIDEDoc (0x00ebfb28 -> 0x00ec2df0 -> modal QDialog 0x00ee5cd0 / 0x00ec3340); returns false"
+    },
+    {
+      "message": "Serializer::checkHeaderForXML can't read header",
+      "address": "0x04a28ca8",
+      "trigger": "Stream has fewer than 8 bytes in Serializer::checkHeaderForXML (0x01665cca)"
+    },
+    {
+      "message": "Can't read validation data",
+      "address": "0x04a28cd8",
+      "trigger": "Stream has 0 bytes in XML header check 0x01665e80 (0x01665ed3)"
+    },
+    {
+      "message": "Invalid XML",
+      "address": "0x04a28cf4",
+      "trigger": "First byte != '<' (0x3C) in XML branch of 0x01665ef0 / 0x01666100 / 0x01666190 / 0x01666230"
+    },
+    {
+      "message": "Not allowed to deserialize using the XML format",
+      "address": "0x04a28d00",
+      "trigger": "XML stream passed to 0x01666190 with disallow-XML flag (flags & 0x10) when byte_5856640 != 0 (0x01666213)"
+    },
+    {
+      "message": "SerializerPugi::deserializeImpl ill-formed XML.",
+      "address": "0x04a39c3c",
+      "trigger": "pugi::xml_document::load fails on malformed XML in 0x016fe030 (0x016fe110)"
+    },
+    {
+      "message": "Unrecognized format: %s",
+      "address": "0x04a184f4",
+      "trigger": "Binary header bytes 0..7 do not match <roblox! in 0x015874b0 (0x01589045)"
+    },
+    {
+      "message": "The file header is corrupted, unexpected signature: %s",
+      "address": "0x04a1850c",
+      "trigger": "Binary header bytes 8..13 do not match 89 FF 0D 0A 1A 0A in 0x015874b0 (0x01589000)"
+    },
+    {
+      "message": "Unrecognized version %d",
+      "address": "0x04a18544",
+      "trigger": "Binary header u16 version != 0 in 0x015874b0 (0x015875c0)"
+    },
+    {
+      "message": "Malformed data (%zu != %zu)",
+      "address": "0x04a171f8",
+      "trigger": "Decompressed chunk size != uncompressedLength in SerializerBinary::readChunk 0x01589a00 (0x01589bae)"
+    },
+    {
+      "message": "Unrecognized object format %d (expected %d or %d)",
+      "address": "0x04a181c4",
+      "trigger": "INST objectFormat not in {0, 1} in 0x015859b0 (0x01585acc)"
+    },
+    {
+      "message": "Unrecognized class %s",
+      "address": "0x04a18234",
+      "trigger": "INST class name missing from reflection table in 0x015859b0 (0x01585d4a)"
+    },
+    {
+      "message": "Unrecognized parent link format %d (expected %d)",
+      "address": "0x04a1837c",
+      "trigger": "PRNT format != 0 in 0x015869c0 (0x01586a86)"
+    },
+    {
+      "message": "Invalid object id %d/%zu while deserializing parents, %zu/%zu",
+      "address": "0x04a183e8",
+      "trigger": "PRNT child referent out of bounds in 0x015869c0 (0x01586e65)"
+    },
+    {
+      "message": "Invalid parent id %d/%zu while deserializing parents, %zu/%zu",
+      "address": "0x04a18428",
+      "trigger": "PRNT parent referent out of bounds (and != -1) in 0x015869c0 (0x01586dcb)"
+    },
+    {
+      "message": "chunk#%d[%.*s], type index %u out of bounds %zu",
+      "address": "0x04a18590",
+      "trigger": "INST or PROP typeIndex >= classCount in 0x015874b0 (0x01588144, 0x015885c0)"
+    },
+    {
+      "message": "chunk#%d[%.*s], duplicate type index %u",
+      "address": "0x04a185c0",
+      "trigger": "Duplicate INST chunk for same typeIndex in 0x015874b0 (0x01588063)"
+    },
+    {
+      "message": "chunk#%d[%.*s], unexpected second shared strings chunk",
+      "address": "0x04a186e0",
+      "trigger": "Duplicate SSTR chunk in 0x015874b0 (0x01588c3d)"
+    },
+    {
+      "message": "chunk#%d[%.*s], unknown shared string dictionary version: %d",
+      "address": "0x04a18734",
+      "trigger": "SSTR version != 0 in 0x015874b0 (0x01588b31)"
+    },
+    {
+      "message": "chunk#%d[%.*s], unexpected second signatures chunk",
+      "address": "0x04a187ec",
+      "trigger": "Duplicate SIGN chunk in 0x015874b0 (0x01588d44)"
+    },
+    {
+      "message": "Unexpected end of file after reading %d chunks",
+      "address": "0x04a18840",
+      "trigger": "Stream hit EOF/failbit before END\\0 chunk in 0x015874b0 (0x01587e75); partially written file rejected"
+    }
+  ]
+}

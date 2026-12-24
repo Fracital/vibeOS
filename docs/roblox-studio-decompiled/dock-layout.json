@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "subsystem": "dock-layout",
+  "binary": {
+    "file": "RobloxStudioBeta.exe",
+    "arch": "PE32 i386",
+    "imageBase": "0x00400000",
+    "version": "0.578.0.5780566"
+  },
+  "wasmOverlap": {
+    "studioDecompDir": "/home/dev/src/holyWisp/src/studio_decomp/ui/mainwindow_docks.c",
+    "coveredInWasm": false,
+    "notes": "ui/mainwindow_docks.c is on disk but not linked into studio_decomp.wasm; restoreLayout (0x00da7b30) and saveLayout (0x00da8680) are newly decompiled here."
+  },
+  "persistence": {
+    "backend": "QSettings (Windows Registry HKCU\\Software\\Roblox\\RobloxStudio)",
+    "keys": {
+      "revision": "LayoutSettings/Docking/Revision",
+      "mainWindowState": "LayoutSettings/<mainWindowStateKey>",
+      "qtitanDockState": "LayoutSettings/Docking/0/<mode>"
+    },
+    "modes": {
+      "0": "edit_",
+      "1": "play_",
+      "2": "pserv_"
+    },
+    "formats": {
+      "mainWindowState": "Qt QMainWindow::saveState QByteArray",
+      "qtitanDockState": "Qtitan::DockPanelManager::saveStateToDevice QByteArray via QBuffer"
+    }
+  },
+  "cleanProfileExplorerPropertiesRootCause": {
+    "gateA": "sub_DA7B30 is skipped in sub_EBF170 (0x00ebf6f1) when byte_5844098 == 0 (compiled default 0), and its only other caller sub_2EF7790 (0x02ef77ef) only fires when a plugin dock widget initializes with dword_589D7B0 == 4.",
+    "gateB": "Inside sub_DA7B30 (0x00da7dbd..0x00da7dd6), when saved QByteArray is empty, default view calls sub_DA8F40(1, true) [Explorer] and sub_DA8F40(2, true) [Properties] ONLY if byte_5844098 != 0 OR sub_EC4560(mainWindow + 0x498) == 0."
+  },
+  "functions": [
+    {
+      "name": "UpdateUIManager::initDockWidgetActions",
+      "address": "0x00d9cc70",
+      "signature": "void __thiscall(void* this)"
+    },
+    {
+      "name": "DockLayoutManager::restoreLayout",
+      "address": "0x00da7b30",
+      "signature": "bool __thiscall(Qtitan::DockPanelManager** this, unsigned int mode)"
+    },
+    {
+      "name": "DockLayoutManager::saveLayout",
+      "address": "0x00da8680",
+      "signature": "void __thiscall(void* this, int mode)"
+    },
+    {
+      "name": "DockLayoutManager::saveQtitanStateToSettings",
+      "address": "0x00d9c3e0",
+      "signature": "void __cdecl(Qtitan::DockPanelManager* mgr, int mode)"
+    },
+    {
+      "name": "DockLayoutManager::setDockWidgetVisible",
+      "address": "0x00da8f40",
+      "signature": "void __thiscall(void* this, int dockId, bool show)"
+    },
+    {
+      "name": "DockLayoutManager::revisionKey",
+      "address": "0x00da22a0",
+      "signature": "const QString* __cdecl()"
+    },
+    {
+      "name": "DockLayoutManager::mainWindowStateKey",
+      "address": "0x00da2b70",
+      "signature": "const QString* __cdecl()"
+    },
+    {
+      "name": "DockLayoutManager::dockStateKey",
+      "address": "0x00da1fc0",
+      "signature": "QString* __cdecl(QString* out, int mode)"
+    },
+    {
+      "name": "DockLayoutManager::initModeNameMap",
+      "address": "0x00521780",
+      "signature": "void __cdecl()"
+    },
+    {
+      "name": "StartPagePanel::isOpen",
+      "address": "0x00ec4560",
+      "signature": "bool __thiscall(Qtitan::DockWidgetPanel** this)"
+    },
+    {
+      "name": "UpdateUIManager::resetCommandBarToolbar",
+      "address": "0x00c0b190",
+      "signature": "void __thiscall(void* this)"
+    }
+  ],
+  "callEdges": [
+    { "from": "0x00ebf170", "to": "0x00da7b30", "note": "gated by byte_5844098 != 0 at 0x00ebf6f1" },
+    { "from": "0x02ef7790", "to": "0x00da7b30", "note": "gated by byte_5844098 == 0 && dword_589D7B0 == 4 at 0x02ef77da" },
+    { "from": "0x00da7b30", "to": "0x00da22a0", "note": "reads LayoutSettings/Docking/Revision" },
+    { "from": "0x00da7b30", "to": "0x00da2b70", "note": "reads QMainWindow state key" },
+    { "from": "0x00da7b30", "to": "0x00ec4560", "note": "clean-profile gate at 0x00da7dcf" },
+    { "from": "0x00da7b30", "to": "0x00da8f40", "note": "shows Explorer (1) at 0x00da7e90 and Properties (2) at 0x00da7e9b" },
+    { "from": "0x00da8680", "to": "0x00d9c3e0", "note": "saves Qtitan state via saveStateToDevice" }
+  ]
+}

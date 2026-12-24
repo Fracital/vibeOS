@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "subsystem": "datamodel-serialization",
+  "binary": {
+    "file": "RobloxStudioBeta.exe",
+    "arch": "PE32 i386",
+    "imageBase": "0x00400000",
+    "version": "0.578.0.5780566"
+  },
+  "wasmOverlap": {
+    "studioDecompDir": "/home/dev/src/holyWisp/src/studio_decomp/serializer",
+    "coveredInWasm": true,
+    "exportedFunctions": [
+      "hw_serializer_check_header_for_xml",
+      "hw_validate_xml_header",
+      "hw_serializer_load",
+      "hw_serializer_binary_deserialize",
+      "hw_rbxm_buf_read",
+      "hw_rbxm_buf_read_u32",
+      "hw_rbxm_buf_read_f32",
+      "hw_rbxm_buf_read_string",
+      "hw_rbxm_buf_read_interleaved_i32",
+      "hw_serializer_binary_read_chunk",
+      "hw_read_physical_properties",
+      "hw_serializer_binary_read_meta",
+      "hw_serializer_binary_read_inst",
+      "hw_serializer_binary_read_prop",
+      "hw_serializer_binary_read_prnt",
+      "hw_serializer_binary_read_sign"
+    ]
+  },
+  "acceptedSchema": {
+    "binaryHeaderVersion": [0],
+    "instObjectFormat": [0, 1],
+    "prntLinkFormat": [0],
+    "chunkCompression": ["plain (compressedLen==0)", "zstd (magic 0xFD2FB528)", "lz4 (default)"]
+  },
+  "chunkFourCCs": {
+    "INST": "0x04a17040",
+    "PROP": "0x04a17048",
+    "PRNT": "0x04a17050",
+    "META": "0x04a17058",
+    "SSTR": "0x04a17060",
+    "SIGN": "0x04a17068",
+    "END": "0x04a17070"
+  },
+  "functions": [
+    { "name": "Serializer::checkHeaderForXML", "address": "0x01665c60", "signature": "bool __cdecl(istream&)" },
+    { "name": "validateXmlHeader", "address": "0x01665e80", "signature": "bool __cdecl(istream&)" },
+    { "name": "Serializer::load", "address": "0x01665ef0", "signature": "void __cdecl(istream&, ...)" },
+    { "name": "RBX::SerializerBinary::deserialize", "address": "0x015874b0", "signature": "Result __cdecl(istream&, ...)" },
+    { "name": "RBX::SerializerBinary::readChunk", "address": "0x01589a00", "signature": "Result __cdecl(istream&, ChunkBuf*, ChunkHeader*)" },
+    { "name": "RBX::SerializerBinary::readInst", "address": "0x015859b0", "signature": "Result __cdecl(...)" },
+    { "name": "RBX::SerializerBinary::readProp", "address": "0x01586e70", "signature": "Result __cdecl(...)" },
+    { "name": "RBX::SerializerBinary::readPropValues", "address": "0x0158ab80", "signature": "Result __cdecl(...)" },
+    { "name": "RBX::SerializerBinary::readPrnt", "address": "0x015869c0", "signature": "Result __cdecl(...)" },
+    { "name": "RBX::SerializerBinary::readMeta", "address": "0x01586650", "signature": "Result __cdecl(...)" },
+    { "name": "RBX::SerializerBinary::readSign", "address": "0x01587010", "signature": "Result __cdecl(...)" },
+    { "name": "RBX::SerializerBinary::readInterleavedInt32", "address": "0x0158a1d0", "signature": "Result __cdecl(ChunkBuf*, std::vector<int32_t>*, uint32_t count)" },
+    { "name": "ZSTD_decompress", "address": "0x01a67de0", "signature": "size_t __cdecl(void* dst, size_t dstCap, const void* src, size_t srcSize)" },
+    { "name": "LZ4_decompress_safe", "address": "0x029e7150", "signature": "int __cdecl(const char* src, char* dst, int compSize, int maxDecompSize)" }
+  ],
+  "callEdges": [
+    { "from": "0x01665ef0", "to": "0x01665c60", "note": "detect binary vs XML" },
+    { "from": "0x01665ef0", "to": "0x015874b0", "note": "binary deserialize path" },
+    { "from": "0x015874b0", "to": "0x01589a00", "note": "read & decompress each chunk" },
+    { "from": "0x01589a00", "to": "0x01a67de0", "note": "Zstd when magic == 0xFD2FB528" },
+    { "from": "0x01589a00", "to": "0x029e7150", "note": "LZ4 fallback" },
+    { "from": "0x015874b0", "to": "0x015859b0", "note": "INST chunk" },
+    { "from": "0x015874b0", "to": "0x01586e70", "note": "PROP chunk" },
+    { "from": "0x01586e70", "to": "0x0158ab80", "note": "PROP value decoding" },
+    { "from": "0x015874b0", "to": "0x015869c0", "note": "PRNT chunk" },
+    { "from": "0x015869c0", "to": "0x0158a1d0", "note": "referent delta+zigzag decode" }
+  ]
+}

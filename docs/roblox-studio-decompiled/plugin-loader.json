@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "subsystem": "plugin-loader",
+  "binary": {
+    "file": "RobloxStudioBeta.exe",
+    "arch": "PE32 i386",
+    "imageBase": "0x00400000",
+    "version": "0.578.0.5780566"
+  },
+  "wasmOverlap": {
+    "studioDecompDir": "/home/dev/src/holyWisp/src/studio_decomp/plugins",
+    "coveredInWasm": true,
+    "exportedFunctions": [
+      "rbx_plugin_create_dock_widget_gui",
+      "rbx_plugin_dock_widget_panel_ctor",
+      "rbx_plugin_get_mouse",
+      "rbx_plugin_activate",
+      "rbx_plugin_deactivate",
+      "rbx_plugin_get_setting",
+      "rbx_plugin_set_setting",
+      "rbx_plugin_create_toolbar",
+      "rbx_plugin_manager_load_plugin_cb",
+      "rbx_plugin_manager_run_plugin_lambda",
+      "rbx_ota_plugin_paths_init",
+      "rbx_studio_game_state_apply",
+      "rbx_security_permission_name",
+      "rbx_security_permission_to_json",
+      "rbx_security_check_plugin_capability"
+    ]
+  },
+  "missingDirectoryFailurePoint": {
+    "function": "sub_BE3AA0",
+    "address": "0x00be3aa0",
+    "checkAddress": "0x00be3b3e",
+    "behavior": "Calls QDir::exists() on BuiltInPlugins/BuiltInStandalonePlugins path; if false (0x00be3b44), silently returns empty QFileInfoList (QListData::shared_null) with no log or error, causing DataModelPluginLoader (0x02f042e0) to log '0 plugins requested to load'."
+  },
+  "dataStructures": [
+    {
+      "name": "AppSettings",
+      "vtable": "0x03f6c628",
+      "totalSize": "not determined",
+      "fields": [
+        { "offset": "0x04", "name": "contentFolder", "type": "QString", "verifiedAt": "0x00eab7bf" },
+        { "offset": "0x08", "name": "builtInPluginsFolder", "type": "QString", "verifiedAt": "0x00eab86c" },
+        { "offset": "0x0C", "name": "builtInStandalonePluginsFolder", "type": "QString", "verifiedAt": "0x00eab933" },
+        { "offset": "0x10", "name": "baseUrl", "type": "QString", "verifiedAt": "0x00eabaea" }
+      ]
+    },
+    {
+      "name": "PluginLoadDescriptor",
+      "totalSize": "0x48 (72 bytes)",
+      "verifiedAt": "0x02f018d1, 0x02f0435d",
+      "fields": [
+        { "offset": "0x00", "name": "kind", "type": "uint32_t" },
+        { "offset": "0x04", "name": "nameOrPath", "type": "std::string (24 bytes)" },
+        { "offset": "0x20", "name": "flagsAndIds", "type": "uint32_t[4]" },
+        { "offset": "0x30", "name": "extraPath", "type": "std::string (24 bytes)" }
+      ]
+    }
+  ],
+  "functions": [
+    { "name": "AppSettings::AppSettings", "address": "0x00eab4c0", "signature": "AppSettings* __thiscall(AppSettings* this)" },
+    { "name": "enumeratePluginFiles", "address": "0x00be3aa0", "signature": "QFileInfoList* __cdecl(QFileInfoList* out, const QString* dirPath)" },
+    { "name": "verifyBuiltInPluginSignature", "address": "0x00be67b0", "signature": "bool __thiscall(void* this)" },
+    { "name": "PluginManager::loadPlugin", "address": "0x015c1c70", "signature": "int __stdcall(...)" },
+    { "name": "PluginManager::runPlugin_lambda", "address": "0x015bf040", "signature": "not determined" },
+    { "name": "buildBuiltInPluginBridgeTable", "address": "0x02eede90", "signature": "vector* __cdecl(vector* out)" },
+    { "name": "buildStandalonePluginBridgeTable", "address": "0x02eef680", "signature": "vector* __cdecl(vector* out)" },
+    { "name": "registerBuiltInPluginBridgeEntries", "address": "0x02edda60", "signature": "void __thiscall(void* this)" },
+    { "name": "registerStandalonePluginBridgeEntries", "address": "0x02eddef0", "signature": "void __thiscall(void* this)" },
+    { "name": "DataModelPluginLoader::loadPluginsForGameState", "address": "0x02f04050", "signature": "int __thiscall(void* this)" },
+    { "name": "copyPluginLoadDescriptors", "address": "0x02f01810", "signature": "vector* __thiscall(vector* dst, const vector* src)" },
+    { "name": "DataModelPluginLoader::dispatchBatch", "address": "0x02f042e0", "signature": "void __thiscall(void* this, PluginLoadDescriptor* begin, PluginLoadDescriptor* end, DataModel* dm)" },
+    { "name": "OtaPluginPaths::init", "address": "0x02f0b090", "signature": "int __thiscall(void* this, const wstring* baseDir)" }
+  ],
+  "callEdges": [
+    { "from": "0x02edda60", "to": "0x02eede90", "note": "loads 24 BuiltInPlugins ribbon bridge entries at 0x02eddbd1" },
+    { "from": "0x02eddef0", "to": "0x02eef680", "note": "loads 4 BuiltInStandalonePlugins ribbon bridge entries at 0x02ede019" },
+    { "from": "0x02f04050", "to": "0x02f01810", "note": "copies 72-byte plugin descriptor vector" },
+    { "from": "0x02f04050", "to": "0x02f042e0", "note": "logs plugin count and dispatches load" }
+  ]
+}
