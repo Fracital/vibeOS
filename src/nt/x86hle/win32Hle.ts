@@ -1837,13 +1837,14 @@ export class Win32HleSubsystem {
 	private readonly mainNetWaitDeadlines = new Map<number, number>();
 	private readonly mainInfiniteWaitDeadlines = new Map<
 		number,
-		{ key: string; startedAtMs: number; deadlineMs: number; loggedPark: boolean }
+		{ key: string; handles: number[]; startedAtMs: number; deadlineMs: number; loggedPark: boolean }
 	>();
 	// Bounded wall-clock deadline (ms) for INFINITE/near-infinite waits across any guest
 	// thread (main or cooperative worker) when no network stream is active. 15 s gives
-	// ample headroom over the 3-6 s OAuth login flow (and pauses during active streams)
-	// while preventing permanent stalls on never-signaled handles.
+	// ample headroom over the 3-6 s OAuth login flow, and mainInfiniteWaitMaxNetCapMs
+	// (25 s) caps total extension while background keep-alive streams stay open.
 	mainInfiniteWaitTimeoutMs = 15_000;
+	mainInfiniteWaitMaxNetCapMs = 25_000;
 	private readonly pid: number;
 	private readonly tid = 1204;
 	private readonly openProcessHandles = new Map<number, number>();
@@ -5331,6 +5332,47 @@ export class Win32HleSubsystem {
 		this.callbacks.onStderr?.(`${msg}\n`);
 	}
 
+	private logEventSignalDiagnostic(fn: 'SetEvent' | 'ResetEvent', handle: number, ok: boolean): void {
+		const h = handle >>> 0;
+		const curTid = this.threads.getCurrentTid() >>> 0;
+		const kind = this.threads.getSyncObjectKind(h) ?? 'unknown';
+		const threadsAny = this.threads as unknown as {
+			syncObjects?: Map<number, { futexSlot?: number }>;
+			futex?: Int32Array;
+			threadsByHandle?: Map<
+				number,
+				{
+					tid: number;
+					terminated?: boolean;
+					waitBlockedHandle?: number;
+					waitBlockedHandles?: number[];
+				}
+			>;
+		};
+		const obj = threadsAny.syncObjects?.get(h);
+		const futex = threadsAny.futex;
+		const signaled =
+			obj && typeof obj.futexSlot === 'number' && futex
+				? futex[obj.futexSlot] !== 0
+				: null;
+		const parkedTids = new Set<number>();
+		for (const [tid, entry] of this.mainInfiniteWaitDeadlines) {
+			if (entry.handles.includes(h)) parkedTids.add(tid >>> 0);
+		}
+		if (threadsAny.threadsByHandle) {
+			for (const t of threadsAny.threadsByHandle.values()) {
+				if (t.terminated) continue;
+				if (t.waitBlockedHandle === h || t.waitBlockedHandles?.includes(h)) {
+					parkedTids.add(t.tid >>> 0);
+				}
+			}
+		}
+		const parkedList = [...parkedTids].map((t) => `0x${t.toString(16)}`).join(',');
+		const msg = `[win32-event] ${fn} tid=0x${curTid.toString(16)} handle=${this.describeWaitHandle(h)} kind=${kind} ok=${ok} signaled=${signaled} parkedTids=[${parkedList}]`;
+		console.warn(msg);
+		this.callbacks.onStderr?.(`${msg}\n`);
+	}
+
 	// Returns true if the main thread should remain parked on an INFINITE/near-infinite wait,
 	// or false if the bounded wall-clock deadline has elapsed (after logging the handle).
 	// Never fires the deadline while a network stream is active.
@@ -5340,26 +5382,33 @@ export class Win32HleSubsystem {
 		handles: readonly number[],
 	): boolean {
 		const now = Date.now();
-		const key = `${fn}:${handles.map((h) => h >>> 0).join(',')}`;
+		const normHandles = handles.map((h) => h >>> 0);
+		const key = `${fn}:${normHandles.join(',')}`;
 		let entry = this.mainInfiniteWaitDeadlines.get(curTid);
 		if (!entry || entry.key !== key) {
 			entry = {
 				key,
+				handles: normHandles,
 				startedAtMs: now,
 				deadlineMs: now + this.mainInfiniteWaitTimeoutMs,
 				loggedPark: false,
 			};
 			this.mainInfiniteWaitDeadlines.set(curTid, entry);
 		}
-		if (this.net.hasActiveStreams()) {
-			// Pause the deadline while network I/O is still in flight so login/API waits cannot abort early.
-			entry.deadlineMs = now + this.mainInfiniteWaitTimeoutMs;
-			return true;
-		}
 		const elapsedMs = now - entry.startedAtMs;
 		if (!entry.loggedPark && elapsedMs >= Math.min(1000, this.mainInfiniteWaitTimeoutMs / 2)) {
 			entry.loggedPark = true;
 			this.logUnsignaledMainWait(fn, curTid, handles, elapsedMs, false);
+		}
+		if (this.net.hasActiveStreams()) {
+			// Extend the deadline while network I/O is in flight so 3-6 s login/API waits
+			// cannot abort early, but cap total wait at mainInfiniteWaitMaxNetCapMs so a
+			// long-lived background keep-alive stream cannot stretch the cap to 60+ s.
+			const hardCapMs = entry.startedAtMs + Math.max(this.mainInfiniteWaitTimeoutMs, this.mainInfiniteWaitMaxNetCapMs);
+			entry.deadlineMs = Math.min(hardCapMs, now + this.mainInfiniteWaitTimeoutMs);
+			if (now < entry.deadlineMs) {
+				return true;
+			}
 		}
 		if (now < entry.deadlineMs) {
 			return true;
@@ -11969,8 +12018,12 @@ export class Win32HleSubsystem {
 					!this.inCooperativeThread &&
 					this.threads.hasCooperativeWaiterForHandle(hEvent, this.threads.getCurrentTid());
 				const ok = this.threads.setEvent(hEvent);
+				this.logEventSignalDiagnostic('SetEvent', hEvent, ok);
 				if (ok && hadWaiter) {
 					this.yieldMainThread = true;
+				}
+				if (ok && (this.waitingForMessage || this.waitingForConsoleInput)) {
+					this.onWake?.();
 				}
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
@@ -11979,6 +12032,7 @@ export class Win32HleSubsystem {
 			case 'ResetEvent': {
 				const hEvent = this.readArg(cpu, 0);
 				const ok = this.threads.resetEvent(hEvent);
+				this.logEventSignalDiagnostic('ResetEvent', hEvent, ok);
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
 			}

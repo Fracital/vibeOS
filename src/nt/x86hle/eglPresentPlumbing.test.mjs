@@ -873,7 +873,87 @@ test('cooperative worker INFINITE wait on a never-signaled handle yields without
 	const rParked = await runWorkerWfso();
 	assert.equal(rParked.yielded, true, 'worker must yield while event is unsignaled');
 	await callWin32Api(kernel, 'kernel32.dll', 'SetEvent', [hEvent]);
+	assert.ok(
+		stderrLines.some(
+			(l) =>
+				l.includes('[win32-event] SetEvent') &&
+				l.includes('kind=event') &&
+				l.includes('signaled=true') &&
+				l.includes(`0x${workerTid.toString(16)}`),
+		),
+		`expected SetEvent diagnostic with parked worker TID, got: ${JSON.stringify(stderrLines)}`,
+	);
 	const rWoken = await runWorkerWfso();
 	assert.equal(rWoken.yielded, false, 'signaled event must resume worker immediately');
 	assert.equal(rWoken.ret, 0, 'signaled event must return WAIT_OBJECT_0');
+	await callWin32Api(kernel, 'kernel32.dll', 'ResetEvent', [hEvent]);
+	assert.ok(
+		stderrLines.some(
+			(l) => l.includes('[win32-event] ResetEvent') && l.includes('kind=event') && l.includes('signaled=false'),
+		),
+		`expected ResetEvent diagnostic, got: ${JSON.stringify(stderrLines)}`,
+	);
+});
+
+test('SetEvent arriving BEFORE WaitForSingleObjectEx is remembered and returns WAIT_OBJECT_0 immediately on both main and worker threads', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+	kernel.win32.interactiveMode = true;
+
+	// Create manual-reset event (unsignaled), then call SetEvent BEFORE any waiter enters WaitForSingleObjectEx.
+	const hEvent = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	assert.notEqual(hEvent, 0);
+	const setOk = await callWin32Api(kernel, 'kernel32.dll', 'SetEvent', [hEvent]);
+	assert.equal(setOk, 1);
+
+	// 1. Main thread enters WaitForSingleObjectEx(hEvent, INFINITE, FALSE) AFTER SetEvent: must return WAIT_OBJECT_0 immediately without parking.
+	const wfsoExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr;
+	const sp = 0x001f_f000;
+	kernel.cpu.eip = wfsoExThunk;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, 0x0040_1234);
+	kernel.mem.writeU32(sp + 4, hEvent >>> 0);
+	kernel.mem.writeU32(sp + 8, 0xffff_ffff);
+	kernel.mem.writeU32(sp + 12, 0);
+	kernel.win32.waitingForMessage = false;
+	await kernel.win32.dispatch(kernel.cpu, wfsoExThunk);
+	assert.equal(kernel.win32.waitingForMessage, false, 'pre-signaled manual-reset event must not park main thread');
+	assert.equal(kernel.cpu.regs[0] >>> 0, 0, 'pre-signaled manual-reset event must return WAIT_OBJECT_0 immediately');
+
+	// 2. Cooperative worker thread also enters WaitForSingleObjectEx on the same manual-reset event: must return WAIT_OBJECT_0 immediately without yielding.
+	const workerTidOut = kernel.mem.heapAlloc(4, true);
+	const workerProc = 0x0040_2300;
+	kernel.mem.writeBytes(workerProc, new Uint8Array([0x31, 0xc0, 0xc2, 0x04, 0x00]));
+	await callWin32Api(kernel, 'kernel32.dll', 'CreateThread', [0, 0, workerProc, 0, 4, workerTidOut]);
+	const workerTid = kernel.mem.readU32(workerTidOut) >>> 0;
+	const workerThread = kernel.win32.threads.getThreadByTid(workerTid);
+	assert.ok(workerThread);
+	const origTid = kernel.win32.threads.getCurrentTid();
+	kernel.win32.inCooperativeThread = true;
+	kernel.win32.yieldCooperativeThread = false;
+	workerThread.running = true;
+	kernel.win32.threads.setCurrentTid(workerTid);
+	kernel.cpu.eip = wfsoExThunk;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, 0x0040_1234);
+	kernel.mem.writeU32(sp + 4, hEvent >>> 0);
+	kernel.mem.writeU32(sp + 8, 0xffff_ffff);
+	kernel.mem.writeU32(sp + 12, 0);
+	try {
+		await kernel.win32.dispatch(kernel.cpu, wfsoExThunk);
+		assert.equal(kernel.win32.yieldCooperativeThread, false, 'pre-signaled event must not yield worker');
+		assert.equal(kernel.cpu.regs[0] >>> 0, 0, 'pre-signaled event must return WAIT_OBJECT_0 to worker immediately');
+	} finally {
+		workerThread.running = false;
+		kernel.win32.inCooperativeThread = false;
+		kernel.win32.threads.setCurrentTid(origTid);
+	}
 });
