@@ -244,8 +244,10 @@ test('parseRobloxStudioAuthUri and buildRobloxStudioNotificationEnvelope match R
 	);
 	assert.deepEqual(
 		parseRobloxStudioAuthUri('roblox-studio-auth://callback?code=c1&state=s1&userid=42'),
-		{ code: 'c1', state: 's1', userid: '42' },
+		{ code: 'c1', state: 's1' },
 	);
+	assert.equal(parseRobloxStudioAuthUri('roblox-studio-auth:/?code=only_code'), null);
+	assert.equal(parseRobloxStudioAuthUri('roblox-studio-auth:/?state=only_state'), null);
 	assert.deepEqual(
 		parseRobloxStudioAuthUri('roblox-studio-auth:/?code=hw_code_1_1797991276&state=RbxState_9f8e7d6c%2B5b4a%2F3210%3D-_'),
 		{ code: 'hw_code_1_1797991276', state: 'RbxState_9f8e7d6c+5b4a/3210=-_' },

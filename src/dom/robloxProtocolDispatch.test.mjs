@@ -40,6 +40,8 @@ const {
 	matchWin32ProtocolApp,
 	registerActiveWin32AppInstance,
 	dispatchWin32ProtocolUri,
+	isRobloxOAuthAuthorizeUrl,
+	runRobloxOAuthAuthorizeFlow,
 } = await import('./win32Runner.ts');
 const {
 	isWin32CustomSchemeUrl,
@@ -283,4 +285,45 @@ test('dispatchWin32ProtocolUri delivers into a live X86HleKernel RBX_STUDIO_NS p
 		unregister();
 		runner.dispose();
 	}
+});
+
+test('isRobloxOAuthAuthorizeUrl and runRobloxOAuthAuthorizeFlow handle 302 callback and fallback', async () => {
+	assert.equal(isRobloxOAuthAuthorizeUrl('https://roblox.in.net/oauth/v1/authorize?client_id=roblox-studio&state=abc'), true);
+	assert.equal(isRobloxOAuthAuthorizeUrl('"https://roblox.in.net/oauth/v1/authorize?state=abc"'), true);
+	assert.equal(isRobloxOAuthAuthorizeUrl('https://example.com/oauth/v1/authorize'), false);
+	assert.equal(isRobloxOAuthAuthorizeUrl('https://roblox.in.net/home'), false);
+
+	const delivered = [];
+	const fallbacks = [];
+	const res = await runRobloxOAuthAuthorizeFlow(
+		'https://roblox.in.net/oauth/v1/authorize?client_id=roblox-studio&state=s1',
+		{
+			fetchNoRedirect: async () =>
+				new Response(null, {
+					status: 302,
+					headers: { location: 'roblox-studio-auth-in:/?code=hw_code_test&state=s1' },
+				}),
+			dispatchProtocolUri: (uri) => {
+				delivered.push(uri);
+				return true;
+			},
+			onFallbackOpen: (url) => fallbacks.push(url),
+		},
+	);
+	assert.equal(res.ok, true);
+	assert.equal(res.status, 302);
+	assert.deepEqual(delivered, ['roblox-studio-auth-in:/?code=hw_code_test&state=s1']);
+	assert.deepEqual(fallbacks, []);
+
+	const fallbackRes = await runRobloxOAuthAuthorizeFlow(
+		'https://roblox.in.net/oauth/v1/authorize?client_id=roblox-studio&state=s2',
+		{
+			fetchNoRedirect: async () => new Response('login page', { status: 200 }),
+			dispatchProtocolUri: () => true,
+			onFallbackOpen: (url) => fallbacks.push(url),
+		},
+	);
+	assert.equal(fallbackRes.ok, false);
+	assert.equal(fallbackRes.status, 200);
+	assert.equal(fallbacks.length, 1);
 });

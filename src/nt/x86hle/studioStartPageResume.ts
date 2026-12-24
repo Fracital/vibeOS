@@ -1,0 +1,514 @@
+// Host-side Start Page resume driver for RobloxStudioBeta.exe (PE32 i386, ImageBase 0x00400000).
+//
+// Why this exists:
+// During login, RobloxMainWindow::showNativeStartPageWidgets (0x00ee5ba0) calls
+// StartPageQmlController::showStartPage() (0x02e75700) on the static singleton
+// StartPageQmlController (0x05f66528). When that first transition fires before
+// StartPageMain.qml finishes initializing startPage or before /v1/gametemplates
+// populates the template model, StartPageLogin stays on screen even after the
+// guest is authenticated and idle at MsgWaitForMultipleObjectsEx (0xf10003e0).
+//
+// Calling StartPageQmlController::showStartPage() (0x02e75700, __thiscall,
+// ECX = 0x05f66528) once the GUI thread is idle and the template model is ready
+// re-runs the real guest controller refreshes (0x8ce3f0, 0x8c3130->0x8c3270,
+// 0x8cd3b0, 0x8c2910->0x8c29d0) and emits showStartPageRequested() (0x31fe610).
+
+export const ROBLOX_SHOW_NATIVE_START_PAGE_WIDGETS_VA = 0x00ee5ba0;
+export const ROBLOX_SHOW_START_PAGE_VA = 0x02e75700;
+export const ROBLOX_SHOW_START_PAGE_REQUESTED_VA = 0x031fe610;
+export const ROBLOX_START_PAGE_QML_CONTROLLER_THIS = 0x05f66528;
+export const ROBLOX_TEMPLATE_CTRL_INSTANCE_VA = 0x008c3130;
+export const ROBLOX_TEMPLATE_CTRL_REFRESH_VA = 0x008c3270;
+export const ROBLOX_GUI_IDLE_EIP = 0xf10003e0;
+export const ROBLOX_START_PAGE_HWND = 0x10074;
+
+export interface StartPageRegionRect {
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+export interface StartPageRegionMetrics {
+	rect: StartPageRegionRect;
+	distinctColors: number;
+	nonWhite: number;
+	c303030: number;
+	c30a0e0: number;
+	c00a2ff: number;
+	cb0b0b0: number;
+}
+
+export interface StartPageSurfaceMetrics {
+	hwnd: number;
+	width: number;
+	height: number;
+	lowerNw: number;
+	cardRegion: StartPageRegionMetrics;
+	cardGridRegion: StartPageRegionMetrics;
+	spinnerPresent: boolean;
+}
+
+export interface StartPageResumeState {
+	status:
+		| 'waiting'
+		| 'refreshing-model'
+		| 'triggering'
+		| 'triggered'
+		| 'skipped-already-painted'
+		| 'error';
+	prebakedAuthenticated: boolean;
+	firstTransitionObserved: boolean;
+	guiIdleObserved: boolean;
+	modelPopulatedObserved: boolean;
+	modelRefreshAttempted: boolean;
+	triggered: boolean;
+	inFlight: boolean;
+	idleReachedMs: number | null;
+	modelPopulatedMs: number | null;
+	triggeredAtMs: number | null;
+	callDurationMs: number | null;
+	callInstructions: number | null;
+	callRetVal: number | null;
+	callReturnedNormally: boolean | null;
+	callEspDelta: number | null;
+	utf16BaseplateBefore: number;
+	utf16ClassicBaseplateBefore: number;
+	utf16BaseplateAfter: number;
+	utf16ClassicBaseplateAfter: number;
+	fbUpdatesBefore: number;
+	fbUpdatesAfter: number;
+	guiEipBefore: number;
+	guiEipAfter: number;
+	surfaceBefore: StartPageSurfaceMetrics | null;
+	surfaceAfter: StartPageSurfaceMetrics | null;
+	error: string | null;
+}
+
+export interface StartPageResumeKernelLike {
+	cpu: { eip: number; instructionCount: number };
+	mem: { u8?: Uint8Array; byteLength?: number; readU32(addr: number): number };
+	win32: {
+		exited: boolean;
+		waitingForMessage: boolean;
+		messageQueue: unknown[];
+		windows?: Map<number, { needsPaint?: boolean; hasUpdateRegion?: boolean; dirty?: boolean }>;
+	};
+	getWindowFramebuffer(
+		hwnd: number,
+	): { width: number; height: number; rgba: Uint8ClampedArray } | null;
+	invokeGuestThiscall(
+		entryAddr: number,
+		thisPtr: number,
+		args?: number[],
+		maxSteps?: number,
+	): Promise<{
+		retVal: number;
+		returnedNormally: boolean;
+		instructions: number;
+		espDelta: number;
+	}>;
+}
+
+export interface StartPageResumeOptions {
+	kernel: StartPageResumeKernelLike;
+	prebakedAuthenticated: boolean;
+	getFramebufferUpdates: () => number;
+	pollIntervalMs?: number;
+	modelPollTimeoutMs?: number;
+	maxCallSteps?: number;
+	onStateChange?: (state: StartPageResumeState) => void;
+	log?: (msg: string) => void;
+}
+
+export interface StudioStartPageResumeController {
+	start(): void;
+	stop(): void;
+	onGuestLog(line: string): void;
+	getState(): StartPageResumeState;
+	triggerNow(force?: boolean): Promise<StartPageResumeState>;
+}
+
+/**
+ * Count occurrences of an ASCII string encoded as UTF-16LE in guest RAM.
+ * Uses a fast first-two-byte prefilter over the backing Uint8Array.
+ */
+export function countUtf16LeInMemory(
+	mem: { u8?: Uint8Array; byteLength?: number },
+	needle: string,
+): number {
+	const u8 = mem.u8;
+	if (!u8 || needle.length === 0) return 0;
+	const byteLen = Math.min(u8.byteLength, mem.byteLength ?? u8.byteLength);
+	const patLen = needle.length * 2;
+	if (byteLen < patLen) return 0;
+
+	const pat = new Uint8Array(patLen);
+	for (let i = 0; i < needle.length; i++) {
+		const code = needle.charCodeAt(i);
+		pat[i * 2] = code & 0xff;
+		pat[i * 2 + 1] = (code >> 8) & 0xff;
+	}
+
+	const p0 = pat[0]!;
+	const p1 = pat[1]!;
+	const end = byteLen - patLen;
+	let hits = 0;
+	for (let i = 0; i <= end; i++) {
+		if (u8[i] !== p0 || u8[i + 1] !== p1) continue;
+		let match = true;
+		for (let j = 2; j < patLen; j++) {
+			if (u8[i + j] !== pat[j]) {
+				match = false;
+				break;
+			}
+		}
+		if (match) {
+			hits++;
+			i += 1;
+		}
+	}
+	return hits;
+}
+
+function measureRegion(
+	width: number,
+	height: number,
+	rgba: Uint8ClampedArray,
+	rect: StartPageRegionRect,
+): StartPageRegionMetrics {
+	const x0 = Math.max(0, Math.min(width, rect.x));
+	const y0 = Math.max(0, Math.min(height, rect.y));
+	const x1 = Math.max(x0, Math.min(width, rect.x + rect.w));
+	const y1 = Math.max(y0, Math.min(height, rect.y + rect.h));
+	const colors = new Set<number>();
+	let nonWhite = 0;
+	let c303030 = 0;
+	let c30a0e0 = 0;
+	let c00a2ff = 0;
+	let cb0b0b0 = 0;
+	for (let y = y0; y < y1; y++) {
+		const row = y * width * 4;
+		for (let x = x0; x < x1; x++) {
+			const i = row + x * 4;
+			const r = rgba[i]!;
+			const g = rgba[i + 1]!;
+			const b = rgba[i + 2]!;
+			const a = rgba[i + 3]!;
+			const rgb = (r << 16) | (g << 8) | b;
+			colors.add(rgb);
+			if (a > 0 && (r < 245 || g < 245 || b < 245)) nonWhite++;
+			if (rgb === 0x303030) c303030++;
+			if (rgb === 0x30a0e0) c30a0e0++;
+			if (rgb === 0x00a2ff) c00a2ff++;
+			if (rgb === 0xb0b0b0) cb0b0b0++;
+		}
+	}
+	return {
+		rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+		distinctColors: colors.size,
+		nonWhite,
+		c303030,
+		c30a0e0,
+		c00a2ff,
+		cb0b0b0,
+	};
+}
+
+export function measureStartPageSurface(
+	fb: { width: number; height: number; rgba: Uint8ClampedArray } | null,
+	hwnd = ROBLOX_START_PAGE_HWND,
+): StartPageSurfaceMetrics | null {
+	if (!fb || fb.width <= 0 || fb.height <= 0 || !fb.rgba) return null;
+	const { width, height, rgba } = fb;
+	let lowerNw = 0;
+	const startY = Math.min(height, 260);
+	for (let y = startY; y < height; y++) {
+		const row = y * width * 4;
+		for (let x = 0; x < width; x++) {
+			const i = row + x * 4;
+			if (rgba[i + 3]! > 0 && (rgba[i]! < 245 || rgba[i + 1]! < 245 || rgba[i + 2]! < 245)) {
+				lowerNw++;
+			}
+		}
+	}
+	const cardRegion = measureRegion(width, height, rgba, {
+		x: 252,
+		y: 230,
+		w: Math.max(0, width - 252),
+		h: Math.max(0, height - 230),
+	});
+	const cardGridRegion = measureRegion(width, height, rgba, {
+		x: 252,
+		y: 280,
+		w: Math.max(0, width - 252),
+		h: Math.max(0, height - 280),
+	});
+	const spinnerPresent =
+		cardRegion.c00a2ff > 0 ||
+		cardRegion.c30a0e0 > 0 ||
+		(lowerNw > 0 && lowerNw <= 4000);
+	return {
+		hwnd,
+		width,
+		height,
+		lowerNw,
+		cardRegion,
+		cardGridRegion,
+		spinnerPresent,
+	};
+}
+
+export function isGuiThreadIdleAtMsgWait(kernel: StartPageResumeKernelLike): boolean {
+	if (kernel.win32.exited) return false;
+	const eip = kernel.cpu.eip >>> 0;
+	const qLen = Array.isArray(kernel.win32.messageQueue) ? kernel.win32.messageQueue.length : 0;
+	return eip === ROBLOX_GUI_IDLE_EIP && Boolean(kernel.win32.waitingForMessage) && qLen === 0;
+}
+
+export function createStudioStartPageResumeController(
+	opts: StartPageResumeOptions,
+): StudioStartPageResumeController {
+	const {
+		kernel,
+		prebakedAuthenticated,
+		getFramebufferUpdates,
+		pollIntervalMs = 1500,
+		modelPollTimeoutMs = 45_000,
+		maxCallSteps = 450_000_000,
+		onStateChange,
+		log,
+	} = opts;
+
+	const tStart = Date.now();
+	let timer: ReturnType<typeof setInterval> | null = null;
+	let disposed = false;
+
+	const state: StartPageResumeState = {
+		status: 'waiting',
+		prebakedAuthenticated,
+		firstTransitionObserved: prebakedAuthenticated,
+		guiIdleObserved: false,
+		modelPopulatedObserved: false,
+		modelRefreshAttempted: false,
+		triggered: false,
+		inFlight: false,
+		idleReachedMs: null,
+		modelPopulatedMs: null,
+		triggeredAtMs: null,
+		callDurationMs: null,
+		callInstructions: null,
+		callRetVal: null,
+		callReturnedNormally: null,
+		callEspDelta: null,
+		utf16BaseplateBefore: 0,
+		utf16ClassicBaseplateBefore: 0,
+		utf16BaseplateAfter: 0,
+		utf16ClassicBaseplateAfter: 0,
+		fbUpdatesBefore: 0,
+		fbUpdatesAfter: 0,
+		guiEipBefore: 0,
+		guiEipAfter: 0,
+		surfaceBefore: null,
+		surfaceAfter: null,
+		error: null,
+	};
+
+	const emit = () => {
+		onStateChange?.({ ...state });
+	};
+
+	const refreshModelOnce = async (): Promise<void> => {
+		if (state.modelRefreshAttempted || state.inFlight || disposed) return;
+		state.modelRefreshAttempted = true;
+		state.inFlight = true;
+		state.status = 'refreshing-model';
+		emit();
+		try {
+			const inst = await kernel.invokeGuestThiscall(
+				ROBLOX_TEMPLATE_CTRL_INSTANCE_VA,
+				0,
+				[],
+				1_000_000,
+			);
+			if (inst.returnedNormally && inst.retVal > 0x10000) {
+				const ref = await kernel.invokeGuestThiscall(
+					ROBLOX_TEMPLATE_CTRL_REFRESH_VA,
+					inst.retVal,
+					[],
+					2_000_000,
+				);
+				log?.(
+					`[startpage-resume] TemplatePageController::refresh(0x${inst.retVal.toString(16)}) ret=0x${ref.retVal.toString(16)} insns=${ref.instructions} espDelta=${ref.espDelta}`,
+				);
+			}
+		} catch (err) {
+			log?.(
+				`[startpage-resume] TemplatePageController::refresh error: ${err instanceof Error ? err.message : String(err)}`,
+			);
+		} finally {
+			state.inFlight = false;
+			if (!state.triggered) state.status = 'waiting';
+			emit();
+		}
+	};
+
+	const triggerNow = async (force = false): Promise<StartPageResumeState> => {
+		if (disposed || kernel.win32.exited) return { ...state };
+		if (state.inFlight) return { ...state };
+		if (state.triggered && !force) return { ...state };
+
+		const surfBefore = measureStartPageSurface(kernel.getWindowFramebuffer(ROBLOX_START_PAGE_HWND));
+		if (!force && surfBefore && !surfBefore.spinnerPresent && surfBefore.lowerNw > 15_000) {
+			state.triggered = true;
+			state.status = 'skipped-already-painted';
+			state.surfaceBefore = surfBefore;
+			state.surfaceAfter = surfBefore;
+			emit();
+			stop();
+			return { ...state };
+		}
+
+		state.inFlight = true;
+		state.status = 'triggering';
+		state.surfaceBefore = surfBefore;
+		state.fbUpdatesBefore = getFramebufferUpdates();
+		state.guiEipBefore = kernel.cpu.eip >>> 0;
+		state.utf16BaseplateBefore = countUtf16LeInMemory(kernel.mem, 'Baseplate');
+		state.utf16ClassicBaseplateBefore = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+		emit();
+
+		const tCall0 = Date.now();
+		try {
+			const res = await kernel.invokeGuestThiscall(
+				ROBLOX_SHOW_START_PAGE_VA,
+				ROBLOX_START_PAGE_QML_CONTROLLER_THIS,
+				[],
+				maxCallSteps,
+			);
+			state.triggered = true;
+			state.triggeredAtMs = Date.now() - tStart;
+			state.callDurationMs = Date.now() - tCall0;
+			state.callInstructions = res.instructions;
+			state.callRetVal = res.retVal;
+			state.callReturnedNormally = res.returnedNormally;
+			state.callEspDelta = res.espDelta;
+			// Flush QSGSoftwareRenderLoop to 0x10074 via a real WM_PAINT cycle.
+			const qvWin = kernel.win32.windows?.get(ROBLOX_START_PAGE_HWND);
+			if (qvWin) {
+				qvWin.needsPaint = true;
+				qvWin.hasUpdateRegion = true;
+				qvWin.dirty = true;
+			}
+			state.fbUpdatesAfter = getFramebufferUpdates();
+			state.guiEipAfter = kernel.cpu.eip >>> 0;
+			state.utf16BaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Baseplate');
+			state.utf16ClassicBaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+			state.surfaceAfter = measureStartPageSurface(
+				kernel.getWindowFramebuffer(ROBLOX_START_PAGE_HWND),
+			);
+			state.status = 'triggered';
+			log?.(
+				`[startpage-resume] showStartPage(0x${ROBLOX_START_PAGE_QML_CONTROLLER_THIS.toString(16)}) done in ${state.callDurationMs}ms insns=${res.instructions} ret=0x${res.retVal.toString(16)} normal=${res.returnedNormally} fb=${state.fbUpdatesBefore}->${state.fbUpdatesAfter} utf16(BP=${state.utf16BaseplateBefore}->${state.utf16BaseplateAfter}, CBP=${state.utf16ClassicBaseplateBefore}->${state.utf16ClassicBaseplateAfter})`,
+			);
+		} catch (err) {
+			state.status = 'error';
+			state.error = err instanceof Error ? err.message : String(err);
+			log?.(`[startpage-resume] showStartPage() failed: ${state.error}`);
+		} finally {
+			state.inFlight = false;
+			emit();
+		}
+
+		// Keep polling briefly after trigger so diag captures post-paint surface and RAM updates.
+		setTimeout(() => {
+			if (disposed) return;
+			state.fbUpdatesAfter = getFramebufferUpdates();
+			state.guiEipAfter = kernel.cpu.eip >>> 0;
+			state.utf16BaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Baseplate');
+			state.utf16ClassicBaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+			state.surfaceAfter = measureStartPageSurface(
+				kernel.getWindowFramebuffer(ROBLOX_START_PAGE_HWND),
+			);
+			emit();
+		}, 4000);
+
+		stop();
+		return { ...state };
+	};
+
+	const pollTick = () => {
+		if (disposed || state.triggered || state.inFlight || kernel.win32.exited) return;
+
+		// Condition C: first transition already fired (either observed in guest logs or prebaked auth snapshot).
+		if (!state.firstTransitionObserved) return;
+
+		// Condition A: GUI thread idle at MsgWaitForMultipleObjectsEx (0xf10003e0) with empty queue.
+		if (!isGuiThreadIdleAtMsgWait(kernel)) return;
+		if (!state.guiIdleObserved) {
+			state.guiIdleObserved = true;
+			state.idleReachedMs = Date.now() - tStart;
+			emit();
+		}
+
+		// Condition B: template model populated in guest UTF-16LE QString memory.
+		const bpHits = countUtf16LeInMemory(kernel.mem, 'Baseplate');
+		const cbpHits = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+		state.utf16BaseplateBefore = bpHits;
+		state.utf16ClassicBaseplateBefore = cbpHits;
+
+		if (bpHits > 0 && cbpHits > 0) {
+			if (!state.modelPopulatedObserved) {
+				state.modelPopulatedObserved = true;
+				state.modelPopulatedMs = Date.now() - tStart;
+				emit();
+			}
+			void triggerNow(false);
+			return;
+		}
+
+		// If resuming a prebaked auth snapshot whose template RAM is empty (baked before
+		// /v1/gametemplates returned items), poke TemplatePageController::refresh once so
+		// the real guest fetches /v1/gametemplates and populates the model.
+		if (prebakedAuthenticated && !state.modelRefreshAttempted) {
+			void refreshModelOnce();
+			return;
+		}
+
+		// Fallback timeout so we never hang indefinitely if a specific template string is absent.
+		if (state.idleReachedMs !== null && Date.now() - tStart - state.idleReachedMs >= modelPollTimeoutMs) {
+			log?.(
+				`[startpage-resume] template model poll timed out after ${modelPollTimeoutMs}ms (BP=${bpHits}, CBP=${cbpHits}); invoking showStartPage()`,
+			);
+			void triggerNow(false);
+		}
+	};
+
+	const start = () => {
+		if (disposed || timer !== null) return;
+		timer = setInterval(pollTick, pollIntervalMs);
+	};
+
+	const stop = () => {
+		if (timer !== null) {
+			clearInterval(timer);
+			timer = null;
+		}
+	};
+
+	return {
+		start,
+		stop,
+		onGuestLog(line: string) {
+			if (
+				!state.firstTransitionObserved &&
+				line.includes('RobloxMainWindow::showNativeStartPageWidgets')
+			) {
+				state.firstTransitionObserved = true;
+				emit();
+			}
+		},
+		getState: () => ({ ...state }),
+		triggerNow,
+	};
+}

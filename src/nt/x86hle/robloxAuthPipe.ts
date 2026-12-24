@@ -216,6 +216,7 @@ export interface RobloxAuthDeliveryResult {
 	delivered: boolean;
 	pipeName?: string;
 	buildIdentifier?: string;
+	buildIdentifierSource?: 'option' | 'heap' | 'cmdline' | 'default';
 	bytesWritten?: number;
 	error?: number;
 	reason?: string;
@@ -243,7 +244,6 @@ export function parseRobloxStudioAuthUri(rawUri: string): RobloxLaunchAuthPayloa
 	// is preserved while '%2B', '%2F', '%3D', etc. are decoded properly.
 	let code: string | undefined;
 	let state: string | undefined;
-	let userid: string | undefined;
 	for (const part of query.split('&')) {
 		if (!part) continue;
 		const eq = part.indexOf('=');
@@ -253,14 +253,13 @@ export function parseRobloxStudioAuthUri(rawUri: string): RobloxLaunchAuthPayloa
 		const val = decodeQueryComponent(rawVal);
 		if (key === 'code') code = val;
 		else if (key === 'state') state = val;
-		else if (key === 'userid' || key === 'userId') userid = val;
 	}
-	if (!code && !state) return null;
-	const payload: RobloxLaunchAuthPayload = {};
-	if (code !== undefined) payload.code = code;
-	if (state !== undefined) payload.state = state;
-	if (userid !== undefined) payload.userid = userid;
-	return payload;
+	// sub_FCCE80 (0x00fccf53..0x00fccfd0) and sub_90D9D0 (0x0090da43) require
+	// ExternalPKCE mode (2): both `code` and `state` must be present and
+	// `userid` must be omitted (setting `userid` with `code`/`state` fails
+	// validation with "Got invalid Launch Auth Config!").
+	if (!code || !state) return null;
+	return { code, state };
 }
 
 export function buildRobloxStudioNotificationEnvelope(opts: {
@@ -303,6 +302,7 @@ export function readRobloxStudioBuildIdentifier(
 	mem: GuestMemory,
 	expectedPid?: number,
 ): string | null {
+	mem.refreshViews?.();
 	const u8 = mem.u8;
 	const limit = u8.byteLength - 64;
 	// Heap allocations for RobloxStudioBeta.exe live above the PE image (0x0640_0000+);
@@ -369,12 +369,22 @@ export function deliverRobloxStudioAuthCallback(
 	const pidMatch = ROBLOX_STUDIO_PIPE_REGEX.exec(pipeName);
 	const pid = pidMatch ? Number.parseInt(pidMatch[1], 10) : 0;
 
-	const buildIdentifier =
-		options.buildIdentifier ??
-		readRobloxStudioBuildIdentifier(kernel.mem, pid > 0 ? pid : undefined) ??
-		inferBuildIdentifierFromCommandLine(
-			options.commandLine ?? kernel.win32.env.get('VIBEOS_CMDLINE') ?? '',
-		);
+	let buildIdentifier: string;
+	let buildIdentifierSource: 'option' | 'heap' | 'cmdline' | 'default';
+	if (options.buildIdentifier) {
+		buildIdentifier = options.buildIdentifier;
+		buildIdentifierSource = 'option';
+	} else {
+		const heapBuildId = readRobloxStudioBuildIdentifier(kernel.mem, pid > 0 ? pid : undefined);
+		if (heapBuildId) {
+			buildIdentifier = heapBuildId;
+			buildIdentifierSource = 'heap';
+		} else {
+			const rawCmd = options.commandLine ?? kernel.win32.env.get('VIBEOS_CMDLINE') ?? '';
+			buildIdentifier = inferBuildIdentifierFromCommandLine(rawCmd);
+			buildIdentifierSource = /-baseUrl\s+/i.test(rawCmd) ? 'cmdline' : 'default';
+		}
+	}
 
 	const envelope = buildRobloxStudioNotificationEnvelope({
 		buildIdentifier,
@@ -388,6 +398,7 @@ export function deliverRobloxStudioAuthCallback(
 		delivered: writeRes.ok,
 		pipeName,
 		buildIdentifier,
+		buildIdentifierSource,
 		bytesWritten: writeRes.bytesWritten,
 		error: writeRes.error,
 		reason: writeRes.ok ? undefined : `pipe-write-error-${writeRes.error}`,

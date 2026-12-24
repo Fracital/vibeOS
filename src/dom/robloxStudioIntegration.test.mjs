@@ -38,7 +38,10 @@ registerHooks({
 
 const {
 	buildRobloxTestModeClientUrl,
+	computeRobloxWebView2AuthDialogSize,
+	createEmbeddedStageResizeSync,
 	createRobloxStudioViewportHost,
+	ROBLOX_STUDIO_HOST_GEOMETRY,
 } = await import('./win32Runner.ts');
 const {
 	onRobloxTestModeLaunch,
@@ -171,6 +174,121 @@ test('Seam 1: createStompWebView2Host routes navigation and closes cleanly', () 
 	assert.ok(events.some((e) => e[0] === 'nav-start' && e[1] === 7));
 });
 
+test('Roblox Studio host geometry contract, WebView2 auth dialog sizing formula, and late container reparenting', () => {
+	// Measured real Studio main window (0x10024) and login dialog (0x10078) geometry.
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.w32Class, 'Qt5159QWindowIcon');
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.clientWidth, 1024);
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.clientHeight, 708);
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.hostWidth, 1026);
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.hostHeight, 740);
+	assert.equal(
+		ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.footerText,
+		'Roblox Studio Version 0.578.0.5780566 https://roblox.in.net',
+	);
+
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.clientWidth, 480);
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.clientHeight, 173);
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.hostWidth, 482);
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.hostHeight, 205);
+	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.background, '#ffffff');
+	assert.deepEqual(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.icon, {
+		x: 39,
+		y: 40,
+		width: 46,
+		height: 45,
+		stroke: '#f06c6c',
+	});
+	assert.deepEqual(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.browserButton, {
+		label: 'Login via Browser',
+		x: 95,
+		y: 107,
+		width: 177,
+		height: 29,
+		fill: '#00a2ff',
+	});
+	assert.deepEqual(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.studioButton, {
+		label: 'Login via Studio',
+		x: 279,
+		y: 106,
+		width: 165,
+		height: 31,
+		gapAfterBrowserButton: 7,
+		fill: '#ffffff',
+		borderWidth: 1,
+	});
+	assert.equal(
+		ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.studioButton.x -
+			(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.browserButton.x +
+				ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.browserButton.width),
+		7,
+	);
+
+	// Decompiled WebView2 auth dialog (0x1007c) sizing formula:
+	// h = max((parentH / 10) * 8, 614), w = max((h / 10) * 6, 500)
+	assert.deepEqual(computeRobloxWebView2AuthDialogSize(708), { width: 500, height: 614 });
+	assert.deepEqual(computeRobloxWebView2AuthDialogSize(1000), { width: 500, height: 800 });
+	assert.deepEqual(computeRobloxWebView2AuthDialogSize(1200), { width: 576, height: 960 });
+	assert.deepEqual(computeRobloxWebView2AuthDialogSize(0), { width: 500, height: 614 });
+
+	// apps.ts launches roblox-studio at 1026x740 (1024x708 client + 2x32 frame chrome).
+	const appsSrc = fs.readFileSync(new URL('./apps.ts', import.meta.url), 'utf8');
+	assert.match(
+		appsSrc,
+		/id:\s*'roblox-studio'[\s\S]*?width:\s*1026,\s*height:\s*740,/,
+		'roblox-studio app entry must open at 1026x740 for a 1024x708 client surface',
+	);
+
+	// Hidden-until-NavigationCompleted WebView2 dialog (0x1007c) reparents iframe when container mounts.
+	const stageEl = makeFakeElement('div', { left: 0, top: 0, width: 1024, height: 708 });
+	const authDialogClientEl = makeFakeElement('div', { left: 0, top: 0, width: 500, height: 614 });
+	const fakeDoc = {
+		createElement: (tag) => {
+			const el = makeFakeElement(tag);
+			el.setAttribute = (k, v) => {
+				el[k] = v;
+			};
+			el.removeAttribute = (k) => {
+				delete el[k];
+			};
+			return el;
+		},
+	};
+	stageEl.ownerDocument = fakeDoc;
+	authDialogClientEl.ownerDocument = fakeDoc;
+	const origAppend = (parent) => (child) => {
+		if (child.parentElement) {
+			const idx = child.parentElement.children.indexOf(child);
+			if (idx >= 0) child.parentElement.children.splice(idx, 1);
+		}
+		child.parentNode = parent;
+		child.parentElement = parent;
+		parent.children.push(child);
+		return child;
+	};
+	stageEl.appendChild = origAppend(stageEl);
+	authDialogClientEl.appendChild = origAppend(authDialogClientEl);
+
+	let authDialogMounted = false;
+	const host = createStompWebView2Host({
+		getHostContainer: (hwnd) => (hwnd === 0x1007c && authDialogMounted ? authDialogClientEl : stageEl),
+	});
+	host.createSurface(9, 0x1007c, { left: 0, top: 0, right: 500, bottom: 614 }, false);
+	const iframe = host.getSurfaceIframe(9);
+	assert.ok(iframe);
+	assert.equal(iframe.style.display, 'none');
+	assert.equal(iframe.parentElement, stageEl);
+
+	// Dialog becomes visible after NavigationCompleted -> reparent into 0x1007c client container.
+	authDialogMounted = true;
+	host.syncContainers();
+	assert.equal(iframe.parentElement, authDialogClientEl);
+	assert.equal(stageEl.children.length, 0);
+	assert.equal(authDialogClientEl.children.length, 1);
+	host.setVisible(9, true);
+	assert.equal(iframe.style.display, 'block');
+	host.close(9);
+});
+
 test('Seam 3-5: createRobloxStudioViewportHost aligns overlay, forwards input, handles Toolbox drops, and disposes cleanly', async () => {
 	const requests = [];
 	const fetchImpl = async (input, init) => {
@@ -285,4 +403,188 @@ test('Seam 3-5: createRobloxStudioViewportHost aligns overlay, forwards input, h
 	} finally {
 		globalThis.document = prevDocument;
 	}
+});
+
+test('createEmbeddedStageResizeSync drives guest 0x10024 resize, re-centers 0x10078, logs clamps, and preserves 0x1007c', async () => {
+	const prevRO = globalThis.ResizeObserver;
+	const prevWin = globalThis.window;
+	let roCallback = null;
+	let roObserved = null;
+	let roDisconnected = false;
+	const winListeners = new Map();
+
+	globalThis.ResizeObserver = class FakeResizeObserver {
+		constructor(cb) {
+			roCallback = cb;
+		}
+		observe(el) {
+			roObserved = el;
+		}
+		disconnect() {
+			roDisconnected = true;
+		}
+	};
+	globalThis.window = {
+		addEventListener(type, fn) {
+			if (!winListeners.has(type)) winListeners.set(type, new Set());
+			winListeners.get(type).add(fn);
+		},
+		removeEventListener(type, fn) {
+			winListeners.get(type)?.delete(fn);
+		},
+	};
+
+	try {
+		let stageRect = { left: 0, top: 0, width: 1440, height: 900 };
+		const stage = {
+			getBoundingClientRect: () => ({ ...stageRect, right: stageRect.width, bottom: stageRect.height }),
+			ownerDocument: { defaultView: globalThis.window },
+		};
+
+		let mainW = 1024;
+		let mainH = 708;
+		let loginX = 272;
+		let loginY = 268;
+		const wv2Rect = { left: 100, top: 80, right: 600, bottom: 694 };
+		const resizeCalls = [];
+		const warnings = [];
+		const applied = [];
+		let recenterCalls = 0;
+		let renderTreeCalls = 0;
+
+		const kernel = {
+			async resizePrimaryWindow(w, h) {
+				resizeCalls.push([w, h]);
+				// Simulate guest clamping widths above 1600 to 1600 via WM_GETMINMAXINFO.
+				mainW = Math.min(w, 1600);
+				mainH = h;
+				loginX = Math.max(0, Math.round((mainW - 480) / 2));
+				loginY = Math.max(0, Math.round((mainH - 173) / 2));
+			},
+			getWindowTreeSnapshot() {
+				return {
+					windows: [
+						{
+							hwnd: 0x10024,
+							parentHwnd: 0,
+							className: 'Qt5159QWindowIcon',
+							text: 'Roblox Studio',
+							visible: true,
+							style: 0x9ecf0000,
+							rect: { left: 0, top: 0, right: mainW, bottom: mainH },
+							clientRect: { left: 0, top: 0, right: mainW, bottom: mainH },
+							children: [],
+						},
+						{
+							hwnd: 0x10078,
+							parentHwnd: 0x10024,
+							className: 'Qt5159QWindowIcon',
+							text: 'Roblox Studio',
+							visible: true,
+							style: 0x96cc0000,
+							rect: { left: loginX, top: loginY, right: loginX + 480, bottom: loginY + 173 },
+							clientRect: { left: 0, top: 0, right: 480, bottom: 173 },
+							children: [],
+						},
+						{
+							hwnd: 0x1007c,
+							parentHwnd: 0x10024,
+							className: 'Qt5159QWindowIcon',
+							text: 'Log in to Roblox',
+							visible: false,
+							style: 0x96cc0000,
+							rect: { ...wv2Rect },
+							clientRect: { left: 0, top: 0, right: 500, bottom: 614 },
+							children: [],
+						},
+					],
+				};
+			},
+		};
+
+		const renderer = {
+			renderWindowTree() {
+				renderTreeCalls += 1;
+			},
+			recenterEmbeddedWindows() {
+				recenterCalls += 1;
+			},
+		};
+
+		const sync = createEmbeddedStageResizeSync({
+			stage,
+			kernel,
+			renderer,
+			onResizeApplied: (res) => applied.push(res),
+			warn: (msg) => warnings.push(msg),
+		});
+
+		assert.equal(roObserved, stage, 'ResizeObserver observes stage element');
+		assert.equal(winListeners.get('resize')?.size, 1, 'window.resize fallback registered');
+
+		// 1. Initial sync pushes 1440x900 to 0x10024 and re-centers 0x10078.
+		sync.syncNow();
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(resizeCalls, [[1440, 900]]);
+		assert.equal(mainW, 1440);
+		assert.equal(mainH, 900);
+		assert.equal(loginX, 480);
+		assert.equal(loginY, 364);
+		assert.ok(recenterCalls >= 2, 'recenterEmbeddedWindows called before and after guest resize');
+		assert.equal(renderTreeCalls, 1);
+		assert.equal(applied[0].clamped, false);
+		assert.equal(warnings.length, 0);
+
+		// 2. ResizeObserver callback drives 1280x760 and preserves 0x1007c bounds.
+		stageRect = { left: 0, top: 0, width: 1280, height: 760 };
+		roCallback();
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(resizeCalls[1], [1280, 760]);
+		assert.equal(loginX, 400);
+		assert.equal(loginY, 294);
+		assert.deepEqual(kernel.getWindowTreeSnapshot().windows[2].rect, wv2Rect);
+
+		// 3. window.resize fallback with guest clamp (>1600) logs honestly instead of faking.
+		stageRect = { left: 0, top: 0, width: 1920, height: 1080 };
+		for (const fn of winListeners.get('resize')) fn();
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(resizeCalls[2], [1920, 1080]);
+		assert.equal(applied[2].clamped, true);
+		assert.equal(applied[2].actualWidth, 1600);
+		assert.equal(applied[2].actualHeight, 1080);
+		assert.equal(warnings.length, 1);
+		assert.match(warnings[0], /0x10024.*1920x1080 -> 1600x1080/);
+
+		// 4. dispose() disconnects ResizeObserver and removes window.resize listener.
+		sync.dispose();
+		assert.equal(roDisconnected, true);
+		assert.equal(winListeners.get('resize')?.size, 0);
+	} finally {
+		globalThis.ResizeObserver = prevRO;
+		globalThis.window = prevWin;
+	}
+});
+
+test('htmlRenderer enforces strict 1:1 child canvas sizing (no stretch) and 1:1 child pointer coordinate mapping', () => {
+	const htmlRendererSrc = fs.readFileSync(new URL('../nt/x86hle/htmlRenderer.ts', import.meta.url), 'utf8');
+	assert.doesNotMatch(
+		htmlRendererSrc,
+		/\.w32-snap-flush\s*>\s*\.w32-child-canvas\s*\{/,
+		'child canvases must never be CSS-stretched via .w32-snap-flush > .w32-child-canvas',
+	);
+	assert.doesNotMatch(
+		htmlRendererSrc,
+		/const\s+knownFlushed\s*=\s*rec\.flushedFullChildHwnds/,
+		'snapFlush must not latch across resize mismatches',
+	);
+	assert.match(
+		htmlRendererSrc,
+		/if\s*\(surface\.targetWidth !== undefined \|\| surface\.targetHeight !== undefined\)\s*\{\s*this\.fitCanvas\(surface,\s*entry\.hwnd,\s*undefined,\s*undefined\);/,
+		'syncChildControls must keep child canvases strictly 1:1 with their own guest surface',
+	);
+	assert.match(
+		htmlRendererSrc,
+		/const\s+rawX\s*=\s*Math\.floor\(ev\.clientX\s*-\s*rect\.left\);\s*const\s+rawY\s*=\s*Math\.floor\(ev\.clientY\s*-\s*rect\.top\);/,
+		'bindChildCanvasMouseEvents must map pointer offsets 1:1 without scale factors',
+	);
 });

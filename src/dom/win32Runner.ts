@@ -2,6 +2,7 @@ import type { DesktopAPI, DesktopWindow } from './types';
 import { iconUrl } from './types';
 import { openVibeosApp } from './appRegistry';
 import { getStompController, stompFetch } from './browser';
+import { transportFetch } from './stompFetch';
 import { getKernel } from './kernel';
 import {
 	recordWin32NetworkTransfer,
@@ -39,8 +40,12 @@ import {
 	type ChunkedBundleProgress,
 } from './chunkedAppBundle';
 import {
+	enableStudioDefaultDockLayoutFlags,
+} from '../nt/x86hle/robloxDockLayout';
+import {
 	decodeHleSnapshot,
 	restoreX86HleSnapshot,
+	restoreX86HleSnapshotAsync,
 	type HleSnapshot,
 	type HleSnapshotManifest,
 } from '../nt/x86hle/hleSnapshot';
@@ -55,12 +60,21 @@ import {
 	type DecodedAppSnapshot,
 } from '../nt/x86hle/appSnapshot';
 import { ensureOsWasmModulesInitialized } from '../nt/x86hle/osWasmInit';
-import { getInteractiveBootConfig, X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
+import { BundleOverlayFs, getInteractiveBootConfig, X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
 	deliverRobloxStudioAuthCallback,
 	onRobloxTestModeLaunch,
 	type RobloxStudioTestModeLaunchEvent,
 } from '../nt/x86hle/robloxAuthPipe';
+import {
+	handoffStudioPlaceToWebClient,
+	type NtVfsReaderLike,
+	type RobloxClientHandoffResult,
+} from '../nt/x86hle/robloxClientHandoff';
+import {
+	createGuestPlaceOpenHandler,
+	isStudioPlaceOpenDialog,
+} from '../nt/x86hle/robloxPlaceOpen';
 import {
 	computeOverlayRect,
 	RobloxViewportBridge,
@@ -98,8 +112,60 @@ async function createMainThreadHleKernel(
 	return new X86HleKernel(options);
 }
 
+export const ROBLOX_STUDIO_HOST_GEOMETRY = {
+	mainWindow: {
+		w32Class: 'Qt5159QWindowIcon',
+		clientWidth: 1024,
+		clientHeight: 708,
+		hostWidth: 1026,
+		hostHeight: 740,
+		footerText: 'Roblox Studio Version 0.578.0.5780566 https://roblox.in.net',
+	},
+	loginDialog: {
+		clientWidth: 480,
+		clientHeight: 173,
+		hostWidth: 482,
+		hostHeight: 205,
+		background: '#ffffff',
+		icon: { x: 39, y: 40, width: 46, height: 45, stroke: '#f06c6c' },
+		browserButton: {
+			label: 'Login via Browser',
+			x: 95,
+			y: 107,
+			width: 177,
+			height: 29,
+			fill: '#00a2ff',
+		},
+		studioButton: {
+			label: 'Login via Studio',
+			x: 279,
+			y: 106,
+			width: 165,
+			height: 31,
+			gapAfterBrowserButton: 7,
+			fill: '#ffffff',
+			borderWidth: 1,
+		},
+	},
+	webView2AuthDialog: {
+		minWidth: 500,
+		minHeight: 614,
+		hiddenUntilNavigationCompleted: true,
+	},
+} as const;
+
+// Real Roblox Studio WebView2 authorization dialog (0x1007c) sizing formula:
+// h = max((parentH / 10) * 8, 614), w = max((h / 10) * 6, 500) using C++ integer division.
+export function computeRobloxWebView2AuthDialogSize(parentHeight: number): { width: number; height: number } {
+	const safeParentH = Number.isFinite(parentHeight) ? Math.max(0, Math.trunc(parentHeight)) : 0;
+	const height = Math.max(Math.trunc(safeParentH / 10) * 8, ROBLOX_STUDIO_HOST_GEOMETRY.webView2AuthDialog.minHeight);
+	const width = Math.max(Math.trunc(height / 10) * 6, ROBLOX_STUDIO_HOST_GEOMETRY.webView2AuthDialog.minWidth);
+	return { width, height };
+}
+
 interface MountedWin32WebView2Host {
 	adapter: WebView2HostAdapter;
+	syncContainers: () => void;
 	dispose: () => void;
 }
 
@@ -109,6 +175,7 @@ function createWin32WebView2Host(
 		StompWebView2HostOptions,
 		'onNavigationStarting' | 'onNavigationCompleted' | 'onWebMessageFromPage' | 'onLaunchingExternalUriScheme'
 	> = {},
+	options: { appId?: string } = {},
 ): MountedWin32WebView2Host {
 	const activeControllers = new Set<number>();
 	const baseAdapter = createStompWebView2Host({
@@ -131,11 +198,21 @@ function createWin32WebView2Host(
 				.catch(() => null),
 		...callbacks,
 	});
+	const resolveSurfaceBounds = (bounds: WebView2Rect): WebView2Rect => {
+		const w = bounds.right - bounds.left;
+		const h = bounds.bottom - bounds.top;
+		if (options.appId === 'roblox-studio' && (w <= 0 || h <= 0)) {
+			const parentH = Math.round(stage.getBoundingClientRect().height) || ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.clientHeight;
+			const fallback = computeRobloxWebView2AuthDialogSize(parentH);
+			return { left: 0, top: 0, right: fallback.width, bottom: fallback.height };
+		}
+		return bounds;
+	};
 	const adapter: WebView2HostAdapter = {
 		...baseAdapter,
 		createSurface(controllerId, hwnd, bounds, visible) {
 			activeControllers.add(controllerId);
-			baseAdapter.createSurface(controllerId, hwnd, bounds, visible);
+			baseAdapter.createSurface(controllerId, hwnd, resolveSurfaceBounds(bounds), visible);
 		},
 		close(controllerId) {
 			activeControllers.delete(controllerId);
@@ -144,6 +221,9 @@ function createWin32WebView2Host(
 	};
 	return {
 		adapter,
+		syncContainers: () => {
+			baseAdapter.syncContainers?.();
+		},
 		dispose: () => {
 			for (const id of [...activeControllers]) {
 				baseAdapter.close(id);
@@ -721,9 +801,48 @@ function basenameOf(path: string): string {
 	return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
+async function readGuestFileBytesFromNt(
+	ntKernel: NtKernel,
+	guestPath: string,
+): Promise<Uint8Array | null> {
+	try {
+		const posixPath = ntKernel.objectManager.windowsToPosix(guestPath);
+		if (!(await ntKernel.fs.exists(posixPath))) return null;
+		return await ntKernel.fs.readFileBytes(posixPath);
+	} catch {
+		return null;
+	}
+}
+
+function scheduleStudioPlaceOpenForSelection(
+	ntKernel: NtKernel,
+	req: Win32FileDialogRequest,
+	chosen: string,
+	viewportHost?: MountedRobloxStudioViewportHost | null,
+): void {
+	if (!isStudioPlaceOpenDialog(req)) return;
+	const handler = createGuestPlaceOpenHandler({
+		readGuestFile: (guestPath) => readGuestFileBytesFromNt(ntKernel, guestPath),
+		onPlaceParsed: async (_path, _doc, raw) => {
+			if (viewportHost && !viewportHost.disposed) {
+				await viewportHost.bridge.sendSnapshot(raw);
+			}
+		},
+		onPlaceError: (guestPath, err) => {
+			console.warn('[win32] Roblox Studio place open parse failed for %s:', guestPath, err);
+		},
+	});
+	// Run after GetOpenFileNameW receives the chosen guest path so the real
+	// guest handleFileOpen and Serializer::load path runs unblocked.
+	queueMicrotask(() => {
+		void handler.handleSelectedPath(chosen).catch(() => {});
+	});
+}
+
 async function handleWin32FileDialog(
 	ntKernel: NtKernel,
 	req: Win32FileDialogRequest,
+	viewportHost?: MountedRobloxStudioViewportHost | null,
 ): Promise<string | null> {
 	const { showPortalFileChooser } = await import('../vgtk/platform/xdgPortal');
 	let currentFolder = '/home/user';
@@ -773,7 +892,9 @@ async function handleWin32FileDialog(
 			await ntKernel.fs.mkdir(parentDir, { recursive: true });
 		}
 	}
-	return ntKernel.objectManager.posixToWindows(chosenPosix);
+	const chosen = ntKernel.objectManager.posixToWindows(chosenPosix);
+	scheduleStudioPlaceOpenForSelection(ntKernel, req, chosen, viewportHost);
+	return chosen;
 }
 
 async function handleWin32BrowseFolder(
@@ -1584,12 +1705,118 @@ export function launchWin32Command(
 	return false;
 }
 
+export function isRobloxOAuthAuthorizeUrl(rawUrl: string): boolean {
+	const trimmed = rawUrl.trim().replace(/^"(.*)"$/, '$1').trim();
+	return /^https?:\/\/(?:[a-z0-9-]+\.)?roblox\.in\.net\/oauth\/v1\/authorize(?:\?|$|#)/i.test(trimmed);
+}
+
+export async function runRobloxOAuthAuthorizeFlow(
+	rawUrl: string,
+	options: {
+		fetchNoRedirect?: (url: string, signal?: AbortSignal) => Promise<Response>;
+		dispatchProtocolUri?: (uri: string) => boolean;
+		onFallbackOpen?: (url: string) => void;
+		signal?: AbortSignal;
+	} = {},
+): Promise<{ ok: boolean; callbackUri?: string; status?: number; error?: string }> {
+	const url = rawUrl.trim().replace(/^"(.*)"$/, '$1').trim();
+	if (!isRobloxOAuthAuthorizeUrl(url)) {
+		return { ok: false, error: 'not-roblox-oauth-url' };
+	}
+	const dispatch = options.dispatchProtocolUri ?? ((uri: string) => dispatchWin32ProtocolUri(uri));
+	const tryDeliverLocation = (status: number, location: string): { ok: boolean; callbackUri?: string; status?: number; error?: string } => {
+		const trimmedLoc = location.trim();
+		if (trimmedLoc && matchWin32ProtocolApp(trimmedLoc)) {
+			const delivered = dispatch(trimmedLoc);
+			if (delivered) {
+				console.info('[win32] delivered Roblox OAuth callback (%d -> %s)', status, trimmedLoc.split('?')[0]);
+				return { ok: true, callbackUri: trimmedLoc, status };
+			}
+			return { ok: false, callbackUri: trimmedLoc, status, error: 'pipe-delivery-failed' };
+		}
+		return {
+			ok: false,
+			status,
+			error: trimmedLoc ? `unexpected-location:${trimmedLoc}` : 'missing-location',
+		};
+	};
+	// stompFetch follows redirects. Studio needs the original Location, including
+	// on empty redirects whose transport body may not support getReader().
+	const request = (target: string, init: Parameters<typeof transportFetch>[2]) =>
+		transportFetch(async () => (await getStompController()).transport, target, init);
+	const readLocation = async (res: Response): Promise<string> => {
+		const header = res.headers.get('location')?.trim();
+		if (res.ok && !header) {
+			const body = await res.json().catch(() => null);
+			return typeof body?.location === 'string' ? body.location.trim() : '';
+		}
+		void res.body?.cancel().catch(() => {});
+		return res.status < 400 ? header ?? '' : '';
+	};
+	try {
+		options.signal?.throwIfAborted();
+		if (!options.fetchNoRedirect) {
+			const parsed = new URL(url);
+			const authzUrl = `${parsed.origin}/oauth/v1/authorizations`;
+			const post = {
+				method: 'POST',
+				headers: { 'Content-Type': 'text/plain' },
+				body: JSON.stringify(Object.fromEntries(parsed.searchParams)),
+			};
+			for (const send of [
+				() => fetch(authzUrl, { ...post, signal: options.signal, redirect: 'manual' }),
+				() => request(authzUrl, post),
+			]) {
+				let res: Response;
+				let location: string;
+				try {
+					res = await send();
+					location = await readLocation(res);
+				} catch (err) {
+					if (options.signal?.aborted || isAbortError(err)) throw err;
+					continue;
+				}
+				options.signal?.throwIfAborted();
+				if (location) return tryDeliverLocation(res.status, location);
+				if (res.ok) break;
+			}
+		}
+		const res = options.fetchNoRedirect
+			? await options.fetchNoRedirect(url, options.signal)
+			: await request(url, { method: 'GET' });
+		const location = await readLocation(res);
+		options.signal?.throwIfAborted();
+		if (location || (res.status >= 300 && res.status < 400)) {
+			return tryDeliverLocation(res.status, location);
+		}
+		options.onFallbackOpen?.(url);
+		return { ok: false, status: res.status, error: `unexpected-status:${res.status}` };
+	} catch (err) {
+		if (options.signal?.aborted || isAbortError(err)) {
+			return { ok: false, error: 'aborted' };
+		}
+		const message = err instanceof Error ? err.message : String(err);
+		console.warn('[win32] Roblox OAuth authorize request failed, falling back to browser:', message);
+		options.onFallbackOpen?.(url);
+		return { ok: false, error: message };
+	}
+}
+
 function handleWin32ShellExecute(
 	api: DesktopAPI,
 	req: Win32ShellExecuteRequest,
 	compatProfile?: Win32CompatProfile,
+	signal?: AbortSignal,
 ): boolean {
 	if (!req.file.trim()) return false;
+	const target = req.file.trim().replace(/^"(.*)"$/, '$1').trim();
+	if (isRobloxOAuthAuthorizeUrl(target) && activeWin32AppInstances.get('roblox-studio')?.size) {
+		void runRobloxOAuthAuthorizeFlow(target, {
+			signal,
+			onFallbackOpen: (url) => api.openBrowser(url),
+		});
+		return true;
+	}
 	return launchWin32Command(api, req.file, req.parameters, compatProfile ?? getActiveWin32CompatOverride());
 }
 
@@ -3027,13 +3254,25 @@ function measureRenderedOverflow(container: HTMLElement, baseW: number, baseH: n
 }
 
 function measureDesktopFrameChrome(targetWin: DesktopWindow): { frameW: number; frameH: number } {
-	const outerW = targetWin.element.offsetWidth;
-	const outerH = targetWin.element.offsetHeight;
-	const innerW = targetWin.content.clientWidth;
-	const innerH = targetWin.content.clientHeight;
-	const frameW = outerW > innerW && innerW > 0 ? outerW - innerW : 6;
-	const frameH = outerH > innerH && innerH > 0 ? outerH - innerH : 33;
+	const outerRect = targetWin.element.getBoundingClientRect();
+	const innerRect = targetWin.content.getBoundingClientRect();
+	const outerW = outerRect.width > 0 ? outerRect.width : targetWin.element.offsetWidth;
+	const outerH = outerRect.height > 0 ? outerRect.height : targetWin.element.offsetHeight;
+	const innerW = innerRect.width > 0 ? innerRect.width : targetWin.content.clientWidth;
+	const innerH = innerRect.height > 0 ? innerRect.height : targetWin.content.clientHeight;
+	const frameW = outerW > innerW && innerW > 0 ? Math.round(outerW - innerW) : 2;
+	const frameH = outerH > innerH && innerH > 0 ? Math.round(outerH - innerH) : 32;
 	return { frameW, frameH };
+}
+
+const ownedSecondaryRecenterers = new WeakMap<DesktopWindow, Set<() => void>>();
+
+function recenterOwnedSecondaryWindows(parentWin: DesktopWindow): void {
+	const recenterers = ownedSecondaryRecenterers.get(parentWin);
+	if (!recenterers) return;
+	for (const fn of recenterers) {
+		fn();
+	}
 }
 
 function createSecondaryDesktopWindowHost(
@@ -3050,6 +3289,7 @@ function createSecondaryDesktopWindowHost(
 	const initClientW = initBounds.width;
 	const initClientH = initBounds.height;
 	const initMenuBarH = snap.menu && snap.menu.items.length > 0 ? 19 : 0;
+	const isPureCanvasPopup = !snap.children || snap.children.length === 0;
 	const isResizable = (snap.style & WS_THICKFRAME) !== 0;
 	const isToolWindow =
 		((snap.exStyle ?? 0) & WS_EX_TOOLWINDOW) !== 0 ||
@@ -3071,14 +3311,22 @@ function createSecondaryDesktopWindowHost(
 
 	let closingFromGuest = false;
 	let closed = false;
+	let lastTargetW = initClientW + 2;
+	let lastTargetH = initClientH + initMenuBarH + 32;
+	const isOwnedPopup =
+		snap.parentHwnd !== 0 &&
+		(snap.style & 0x4000_0000) === 0 && // !WS_CHILD
+		(snap.style & 0x8000_0000) !== 0; // WS_POPUP
+
+	let recenterOverParent: (() => void) | null = null;
 
 	const fallbackIcon = getWindowsEraIcon(resolveWin32IconEra(osProfile), 'executable');
 	const dlgWin = resolveWin32HostApi(api).openWindow({
 		title: initTitle,
-		appId: `${spec.id}-dialog`,
+		appId: isOwnedPopup ? spec.id : `${spec.id}-dialog`,
 		icon: iconUrl(spec.icon ?? fallbackIcon),
-		width: initClientW + 8,
-		height: initClientH + initMenuBarH + 34,
+		width: initClientW + 2,
+		height: initClientH + initMenuBarH + 32,
 		minWidth: Math.min(initClientW, 160),
 		minHeight: Math.min(initClientH + initMenuBarH, 60),
 		position: 'center',
@@ -3087,6 +3335,10 @@ function createSecondaryDesktopWindowHost(
 			win.content.replaceChildren(hostContainer);
 			return () => {
 				closed = true;
+				if (recenterOverParent) {
+					ownedSecondaryRecenterers.get(parentWin)?.delete(recenterOverParent);
+					recenterOverParent = null;
+				}
 				if (!closingFromGuest) {
 					onUserClose();
 				}
@@ -3099,15 +3351,47 @@ function createSecondaryDesktopWindowHost(
 	}
 	dlgWin.setTransientFor(parentWin);
 
+	if (isOwnedPopup) {
+		recenterOverParent = (): void => {
+			if (closed) return;
+			const parentEl = parentWin.element;
+			const parentW = parentEl.offsetWidth || Math.round(parentEl.getBoundingClientRect().width);
+			const parentH = parentEl.offsetHeight || Math.round(parentEl.getBoundingClientRect().height);
+			if (parentW <= 0 || parentH <= 0) return;
+			const parentL = Number.parseFloat(parentEl.style.left);
+			const parentT = Number.parseFloat(parentEl.style.top);
+			const baseL = Number.isFinite(parentL) ? parentL : parentEl.offsetLeft;
+			const baseT = Number.isFinite(parentT) ? parentT : parentEl.offsetTop;
+			const dlgW = lastTargetW || dlgWin.element.offsetWidth;
+			const dlgH = lastTargetH || dlgWin.element.offsetHeight;
+			const nextL = Math.max(0, Math.round(baseL + (parentW - dlgW) / 2));
+			const nextT = Math.max(0, Math.round(baseT + (parentH - dlgH) / 2));
+			dlgWin.setBounds(nextL, nextT, dlgW, dlgH);
+		};
+		let set = ownedSecondaryRecenterers.get(parentWin);
+		if (!set) {
+			set = new Set();
+			ownedSecondaryRecenterers.set(parentWin, set);
+		}
+		set.add(recenterOverParent);
+	}
+
 	const applyClientSize = (width: number, height: number, menuBarHeight: number, initial: boolean): void => {
 		if (closed) return;
 		const baseW = Math.max(120, Math.round(width));
 		const baseH = Math.max(44, Math.round(height));
-		const fitted = measureRenderedOverflow(hostContainer, baseW, baseH);
+		const fitted = isPureCanvasPopup
+			? { width: baseW, height: baseH }
+			: measureRenderedOverflow(hostContainer, baseW, baseH);
 		const { frameW, frameH } = measureDesktopFrameChrome(dlgWin);
 		const targetW = fitted.width + frameW;
 		const targetH = fitted.height + Math.max(0, Math.round(menuBarHeight)) + frameH;
+		lastTargetW = targetW;
+		lastTargetH = targetH;
 		dlgWin.setSize(targetW, targetH, { initial });
+		if (initial && recenterOverParent) {
+			recenterOverParent();
+		}
 	};
 
 	queueMicrotask(() => {
@@ -3186,8 +3470,11 @@ function createHostWindowSync(
 		return { frameW, frameH };
 	};
 
+	let lastOwnedPopupPositionsKey = '';
 	const pushStageSizeToGuest = (): void => {
-		if (disposed || !activeKernel || !lastPrimaryThickFrame || lastPrimaryHwnd === 0) return;
+		if (disposed) return;
+		recenterOwnedSecondaryWindows(win);
+		if (!activeKernel || !lastPrimaryThickFrame || lastPrimaryHwnd === 0) return;
 		if (lastPrimaryPureCanvas && lastPrimaryExplicitSize) return;
 		const rect = stage.getBoundingClientRect();
 		const stageW = Math.round(rect.width);
@@ -3215,12 +3502,18 @@ function createHostWindowSync(
 		});
 	};
 
+	const winResizeFallback = (): void => {
+		pushStageSizeToGuest();
+	};
 	if (typeof ResizeObserver !== 'undefined') {
 		resizeObserver = new ResizeObserver(() => {
 			pushStageSizeToGuest();
 		});
 		resizeObserver.observe(stage);
+		resizeObserver.observe(win.element, { box: 'border-box' });
 	}
+	const ownerWin = stage.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+	ownerWin?.addEventListener('resize', winResizeFallback);
 
 	return {
 		attachKernel(kernel: Pick<X86HleKernel, 'resizePrimaryWindow'>): void {
@@ -3331,6 +3624,21 @@ function createHostWindowSync(
 				// Resizable Win32 apps using CW_USEDEFAULT (e.g. Notepad): sync the host stage size into the guest.
 				pushStageSizeToGuest();
 			}
+
+			const ownedPopupPositionsKey = tree.windows
+				.filter(
+					(w) =>
+						w.visible &&
+						w.parentHwnd === primary.hwnd &&
+						(w.style & 0x4000_0000) === 0 &&
+						(w.style & 0x8000_0000) !== 0,
+				)
+				.map((w) => `${w.hwnd}:${Math.round(w.rect.left)},${Math.round(w.rect.top)}`)
+				.join('|');
+			if (ownedPopupPositionsKey !== lastOwnedPopupPositionsKey || guestSizeChanged) {
+				lastOwnedPopupPositionsKey = ownedPopupPositionsKey;
+				recenterOwnedSecondaryWindows(win);
+			}
 		},
 		sawPrimaryWindow(): boolean {
 			return sawWindow;
@@ -3342,10 +3650,18 @@ function createHostWindowSync(
 				resizeObserver.disconnect();
 				resizeObserver = null;
 			}
+			ownerWin?.removeEventListener('resize', winResizeFallback);
 			activeKernel = null;
 		},
 	};
 }
+
+export {
+	createEmbeddedStageResizeSync,
+	type EmbeddedStageResizeResult,
+	type EmbeddedStageResizeSyncHandle,
+	type EmbeddedStageResizeSyncOptions,
+} from '../nt/x86hle/htmlRenderer';
 
 function domKeyToWin32Vk(ev: KeyboardEvent): number {
 	const k = ev.key;
@@ -4140,7 +4456,7 @@ export function buildRobloxTestModeClientUrl(event: RobloxStudioTestModeLaunchEv
 interface ActiveRobloxTestModeSession {
 	instanceId: string;
 	baseUrl: string;
-	clientWindow: DesktopWindow;
+	clientWindow: DesktopWindow | null;
 	stop: () => void;
 }
 
@@ -4149,59 +4465,91 @@ function startRobloxTestModeSession(
 	event: RobloxStudioTestModeLaunchEvent,
 	icon: string,
 	onStopped: (instanceId: string) => void,
+	ntKernel: NtVfsReaderLike | null = null,
 ): ActiveRobloxTestModeSession {
 	const baseUrl = (event.baseUrl ?? 'https://roblox.in.net').replace(/\/+$/, '');
-	const clientUrl = buildRobloxTestModeClientUrl(event);
 	let stopped = false;
-
-	// Notify local-rcc-ext on the configured Roblox host to bind a real server instance
-	// for Studio's temp .rbxl file before the WebClient.wasm window connects.
-	void stompFetch(`${baseUrl}/api/local-rcc/start`, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({
-			instanceId: event.instanceId,
-			parentSessionGuid: event.parentSessionGuid,
-			port: event.port ?? 53640,
-			task: event.task,
-			channel: event.channel,
-			localPlaceFile: event.localPlaceFile,
-			FFlagDebugLocalRccServerConnection: true,
-		}),
-	}).catch((err) => {
-		console.warn('[roblox-test-mode] local-rcc-ext start request failed:', err);
-	});
+	let clientWindow: DesktopWindow | null = null;
+	let handoffStop: (() => Promise<void>) | null = null;
 
 	const title = event.task
 		? `Roblox Test Mode (${event.task})`
 		: 'Roblox Test Mode';
-	const clientWindow = resolveWin32HostApi(api).openWebApp(title, clientUrl, icon, 1080, 720);
+
+	// Read Studio's real -localPlaceFile from the guest NT VFS, upload it to
+	// rcc_rooms (/rcc/places -> /rcc/rooms -> /rcc/rooms/<id>/join), and launch
+	// the real WebClient.wasm client at /play-frame.
+	void handoffStudioPlaceToWebClient(event, {
+		ntKernel,
+		fetchImpl: (input, init) => {
+			const hdrs: Record<string, string> = {};
+			if (init?.headers) {
+				if (init.headers instanceof Headers) {
+					init.headers.forEach((v, k) => {
+						hdrs[k] = v;
+					});
+				} else if (Array.isArray(init.headers)) {
+					for (const [k, v] of init.headers) hdrs[k] = v;
+				} else {
+					Object.assign(hdrs, init.headers);
+				}
+			}
+			return stompFetch(String(input), {
+				method: init?.method,
+				headers: hdrs,
+				body: init?.body ?? undefined,
+			});
+		},
+		fallbackPlace: 'baseplate',
+	})
+		.then((res: RobloxClientHandoffResult) => {
+			if (stopped) {
+				void res.stop();
+				return;
+			}
+			handoffStop = res.stop;
+			if (!res.ok || !res.playFrameUrl) {
+				console.warn('[roblox-test-mode] WebClient.wasm handoff failed:', res);
+				return;
+			}
+			console.info(
+				'[roblox-test-mode] WebClient.wasm ready (room=%s place=%s instances=%d fallback=%s)',
+				res.room?.id,
+				res.room?.place,
+				res.join?.instanceCount ?? 0,
+				String(Boolean(res.usedFallbackPlace)),
+			);
+			clientWindow = resolveWin32HostApi(api).openWebApp(title, res.playFrameUrl, icon, 1080, 720);
+		})
+		.catch((err) => {
+			console.warn('[roblox-test-mode] WebClient.wasm handoff error:', err);
+		});
 
 	const stop = (): void => {
 		if (stopped) return;
 		stopped = true;
 		onStopped(event.instanceId);
-		void stompFetch(`${baseUrl}/api/local-rcc/stop`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				instanceId: event.instanceId,
-				parentSessionGuid: event.parentSessionGuid,
-			}),
-		}).catch(() => {
-			// Best-effort teardown when the host endpoint is unreachable.
-		});
-		try {
-			clientWindow.close();
-		} catch {
-			// Window may already be closed by the user.
+		if (handoffStop) {
+			const fn = handoffStop;
+			handoffStop = null;
+			void fn();
+		}
+		if (clientWindow) {
+			try {
+				clientWindow.close();
+			} catch {
+				// Window may already be closed by the user.
+			}
+			clientWindow = null;
 		}
 	};
 
 	return {
 		instanceId: event.instanceId,
 		baseUrl,
-		clientWindow,
+		get clientWindow() {
+			return clientWindow;
+		},
 		stop,
 	};
 }
@@ -5192,7 +5540,7 @@ export function openEmulatedWin2kApp(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile, abortController.signal);
 								if (ok) {
 									delegatedToShell = true;
 									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
@@ -5512,6 +5860,7 @@ async function fetchAndDecodeHleMenuSnapshot(
 		}
 	}
 
+	await new Promise((r) => setTimeout(r, 0));
 	return decodeHleSnapshot(rawBytes);
 }
 
@@ -5737,9 +6086,15 @@ export function openBundledWin32App(
 							if (disposed) return;
 							const existing = activeTestModeSessions.get(event.instanceId);
 							if (existing) existing.stop();
-							const session = startRobloxTestModeSession(api, event, currentIcon, (id) => {
-								activeTestModeSessions.delete(id);
-							});
+							const session = startRobloxTestModeSession(
+								api,
+								event,
+								currentIcon,
+								(id) => {
+									activeTestModeSessions.delete(id);
+								},
+								activeKernel?.kernel ?? null,
+							);
 							activeTestModeSessions.set(event.instanceId, session);
 						})
 					: () => {};
@@ -5749,7 +6104,18 @@ export function openBundledWin32App(
 				deliverProtocolUri: (uri: string): boolean => {
 					if (disposed || !activeKernel) return false;
 					if (spec.id === 'roblox-studio') {
-						return deliverRobloxStudioAuthCallback(activeKernel, uri).delivered;
+						const res = deliverRobloxStudioAuthCallback(activeKernel, uri);
+						if (!res.delivered) {
+							console.warn('[win32] Roblox OAuth pipe delivery failed:', res);
+						} else {
+							console.info(
+								'[win32] Roblox OAuth pipe write ok (pipe=%s buildId=%s bytes=%d)',
+								res.pipeName,
+								res.buildIdentifier,
+								res.bytesWritten,
+							);
+						}
+						return res.delivered;
 					}
 					return false;
 				},
@@ -6103,13 +6469,18 @@ export function openBundledWin32App(
 							? [quoteWinArg(exeWinPath), ...launchArgs.map(quoteWinArg)].join(' ')
 							: quoteWinArg(exeWinPath);
 
-					if (spec.id === 'roblox-studio') {
+					const hasCliArgs = extraArgs.length > 0;
+					if (spec.id === 'roblox-studio' && !hasCliArgs) {
 						setBootStatus('Resuming Roblox Studio menu...', {
 							detail: 'Loading menu snapshot...',
 							progress: 0.05,
 							forceLog: true,
 						});
-						const [ntKernelResult, snapshotResult] = await Promise.allSettled([
+						const runtimeExtras = (spec.extraFiles ?? []).filter(
+							(e) => !/\.(dll|pack|exe)$/i.test(e.name),
+						);
+						const qmlDirs = (spec.extraDirs ?? []).filter((d) => /^qml$/i.test(d.name));
+						const [ntKernelResult, snapshotResult, runtimeExtrasResult, qmlFilesResult] = await Promise.allSettled([
 							getKernel().then((vibeKernel) =>
 								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
 							),
@@ -6132,6 +6503,11 @@ export function openBundledWin32App(
 									}
 								},
 							),
+							runWithConcurrency(runtimeExtras, 12, async (extra) => {
+								const data = await fetchStaticAsset(extra.url);
+								return [extra.name, data] as const;
+							}),
+							expandExtraDirs(qmlDirs, new Set<string>()),
 						]);
 						if (disposed || !renderer) return;
 						if (snapshotResult.status === 'rejected' && isAbortError(snapshotResult.reason)) {
@@ -6140,6 +6516,16 @@ export function openBundledWin32App(
 						if (ntKernelResult.status === 'rejected' && isAbortError(ntKernelResult.reason)) {
 							return;
 						}
+						if (runtimeExtrasResult.status === 'rejected' && !isAbortError(runtimeExtrasResult.reason)) {
+							console.warn('[win32] failed to stage Roblox Studio runtime extras:', runtimeExtrasResult.reason);
+						}
+						if (qmlFilesResult.status === 'rejected' && !isAbortError(qmlFilesResult.reason)) {
+							console.warn('[win32] failed to stage Roblox Studio Qml files:', qmlFilesResult.reason);
+						}
+						const runtimeFiles: Array<readonly [string, Uint8Array]> = [
+							...(runtimeExtrasResult.status === 'fulfilled' ? runtimeExtrasResult.value : []),
+							...(qmlFilesResult.status === 'fulfilled' ? qmlFilesResult.value : []),
+						];
 						if (
 							ntKernelResult.status === 'fulfilled' &&
 							snapshotResult.status === 'fulfilled' &&
@@ -6148,6 +6534,77 @@ export function openBundledWin32App(
 							try {
 								const ntKernel = ntKernelResult.value;
 								const decodedSnapshot = snapshotResult.value;
+								if (runtimeFiles.length > 0) {
+									const cwdPosix = ntKernel.objectManager.windowsToPosix(mountCwd).replace(/\/+$/, '');
+									const overlay =
+										ntKernel.fs instanceof BundleOverlayFs
+											? ntKernel.fs
+											: new BundleOverlayFs(ntKernel.fs);
+									if (ntKernel.fs !== overlay) {
+										(ntKernel as { fs: typeof ntKernel.fs }).fs = overlay;
+									}
+									const pendingWrites: Array<{ path: string; data: Uint8Array }> = [];
+									const dirsToCreate: string[] = [];
+									const seenDirs = new Set<string>();
+									const queueDir = (dirPath: string): void => {
+										const parts = dirPath.split('/').filter(Boolean);
+										let cur = '';
+										for (const part of parts) {
+											cur += `/${part}`;
+											if (!seenDirs.has(cur)) {
+												seenDirs.add(cur);
+												dirsToCreate.push(cur);
+											}
+										}
+									};
+									queueDir(cwdPosix);
+									for (const [relName, data] of runtimeFiles) {
+										const posixPath = /^[A-Za-z]:[\\/]/.test(relName)
+											? ntKernel.objectManager.windowsToPosix(relName)
+											: `${cwdPosix}/${relName.replace(/\\/g, '/').replace(/^\/+/, '')}`;
+										const slashIdx = posixPath.lastIndexOf('/');
+										if (slashIdx > 0) queueDir(posixPath.slice(0, slashIdx));
+										pendingWrites.push({ path: posixPath, data });
+									}
+									overlay.mountBatch(pendingWrites, dirsToCreate);
+									const pluginDirs = (spec.extraDirs ?? []).filter((d) =>
+										/^(builtinplugins|builtinstandaloneplugins|extracontent)$/i.test(d.name),
+									);
+									if (pluginDirs.length > 0) {
+										void expandExtraDirs(pluginDirs, new Set<string>())
+											.then((pluginFiles) => {
+												if (disposed || pluginFiles.length === 0) return;
+												const pluginWrites: Array<{ path: string; data: Uint8Array }> = [];
+												const pluginDirPaths: string[] = [];
+												const seenPluginDirs = new Set<string>();
+												for (const [relName, data] of pluginFiles) {
+													if (/\.d$/i.test(relName)) continue;
+													const posixPath = `${cwdPosix}/${relName.replace(/\\/g, '/').replace(/^\/+/, '')}`;
+													const slashIdx = posixPath.lastIndexOf('/');
+													if (slashIdx > 0) {
+														const parts = posixPath.slice(0, slashIdx).split('/').filter(Boolean);
+														let cur = '';
+														for (const part of parts) {
+															cur += `/${part}`;
+															if (!seenPluginDirs.has(cur)) {
+																seenPluginDirs.add(cur);
+																pluginDirPaths.push(cur);
+															}
+														}
+													}
+													pluginWrites.push({ path: posixPath, data });
+												}
+												if (pluginWrites.length > 0) {
+													overlay.mountBatch(pluginWrites, pluginDirPaths);
+												}
+											})
+											.catch((err) => {
+												if (!isAbortError(err)) {
+													console.warn('[win32] failed to stage Roblox Studio built-in plugins:', err);
+												}
+											});
+									}
+								}
 								const tRestore0 = performance.now();
 
 								let revealedOnce = false;
@@ -6155,6 +6612,7 @@ export function openBundledWin32App(
 									(tree) => {
 										if (disposed || !renderer) return;
 										renderer.renderWindowTree(tree);
+										activeWv2Host?.syncContainers();
 										hostSync.onWindowTree(tree);
 										if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
 											dismissBootOverlay();
@@ -6170,14 +6628,14 @@ export function openBundledWin32App(
 									},
 								);
 
-								const wv2Host = createWin32WebView2Host(stage);
+								const wv2Host = createWin32WebView2Host(stage, {}, { appId: spec.id });
 								activeWv2Host = wv2Host;
 								const hleKernel = await createMainThreadHleKernel({
 									kernel: ntKernel,
 									commandLine,
 									pid: processHandle.pid,
 									compatProfile: resolvedCompatProfile,
-									jitTiering: 'eager',
+									jitTiering: 'interp-only',
 									systemProvider: win32SystemProvider,
 									webView2HostAdapter: wv2Host.adapter,
 									memoryMb: spec.memoryMb ?? 256,
@@ -6220,7 +6678,7 @@ export function openBundledWin32App(
 										},
 										onFileDialog: (req) => {
 											if (disposed) return Promise.resolve(null);
-											return handleWin32FileDialog(ntKernel, req);
+											return handleWin32FileDialog(ntKernel, req, activeStudioViewportHost);
 										},
 										onFontDialog: (req) => {
 											if (disposed) return Promise.resolve(null);
@@ -6232,7 +6690,7 @@ export function openBundledWin32App(
 										},
 										onShellExecute: (req) => {
 											if (disposed) return false;
-											return handleWin32ShellExecute(api, req, resolvedCompatProfile);
+											return handleWin32ShellExecute(api, req, resolvedCompatProfile, abortController.signal);
 										},
 										onRunFileDialog: (req) => {
 											if (disposed) return Promise.resolve(null);
@@ -6256,10 +6714,24 @@ export function openBundledWin32App(
 								});
 
 								if (disposed || !renderer) return;
-								restoreX86HleSnapshot(hleKernel, decodedSnapshot, {
+								await restoreX86HleSnapshotAsync(hleKernel, decodedSnapshot, {
 									queueActivation: true,
 									emitCallbacks: false,
+									budgetMs: 8,
+									signal: abortController.signal,
+									onProgress: (p) => {
+										if (p.phase === 'pages' && p.total > 0) {
+											setBootStatus('Resuming Roblox Studio menu...', {
+												detail: `Restoring memory (${Math.round((p.done / p.total) * 100)}%)...`,
+												progress: 0.9 + (p.done / p.total) * 0.08,
+											});
+										}
+									},
 								});
+								if (disposed || !renderer) return;
+								if (exeBasename.toLowerCase() === 'robloxstudiobeta.exe') {
+									enableStudioDefaultDockLayoutFlags(hleKernel.mem);
+								}
 								activeKernel = hleKernel;
 								isConsoleApp = false;
 								detachRenderer = renderer.attachToKernel(hleKernel);
@@ -6453,6 +6925,7 @@ export function openBundledWin32App(
 						(tree) => {
 							if (disposed || !renderer) return;
 							renderer.renderWindowTree(tree);
+							activeWv2Host?.syncContainers();
 							hostSync.onWindowTree(tree);
 							if (tree.windows.some((w) => w.visible && w.parentHwnd === 0)) {
 								dismissBootOverlay();
@@ -6472,7 +6945,7 @@ export function openBundledWin32App(
 					const isShellLauncherStub = /^(control|write)\.exe$/i.test(exeBasename);
 					const bootConfig = getInteractiveBootConfig(exeBytes.byteLength);
 
-					const wv2Host = createWin32WebView2Host(stage);
+					const wv2Host = createWin32WebView2Host(stage, {}, { appId: spec.id });
 					activeWv2Host = wv2Host;
 					const hleKernel = await createMainThreadHleKernel({
 						kernel: ntKernel,
@@ -6522,7 +6995,7 @@ export function openBundledWin32App(
 							},
 							onFileDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
-								return handleWin32FileDialog(ntKernel, req);
+								return handleWin32FileDialog(ntKernel, req, activeStudioViewportHost);
 							},
 							onFontDialog: (req) => {
 								if (disposed) return Promise.resolve(null);
@@ -6534,7 +7007,7 @@ export function openBundledWin32App(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile, abortController.signal);
 								if (ok) {
 									delegatedToShell = true;
 									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
@@ -7671,7 +8144,7 @@ export function openWin32ExeFromVmDisk(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile, abortController.signal);
 								if (ok) {
 									delegatedToShell = true;
 									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
@@ -12746,7 +13219,7 @@ export function openPortableVapp(
 							},
 							onShellExecute: (req) => {
 								if (disposed) return false;
-								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile);
+								const ok = handleWin32ShellExecute(api, req, resolvedCompatProfile, abortController.signal);
 								if (ok) {
 									delegatedToShell = true;
 									if (isShellLauncherStub && !hostSync.sawPrimaryWindow()) {
