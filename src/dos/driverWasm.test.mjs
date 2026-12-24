@@ -465,13 +465,14 @@ test('Benchmark: 1024x768x32 SVGA and 640x480 Planar VGA (JS vs WASM32)', () => 
 	}
 
 	const vgaIters = 120;
+	const vgaRounds = 6;
 	let jsVgaKernelMs = 0;
 	let wasmVgaKernelMs = 0;
-	let jsVgaE2eMs = 0;
-	let wasmVgaE2eMs = 0;
+	const jsVgaE2eRounds = [];
+	const wasmVgaE2eRounds = [];
 
-	for (let round = 0; round < 4; round++) {
-		const n = vgaIters / 4;
+	for (let round = 0; round < vgaRounds; round++) {
+		const n = vgaIters / vgaRounds;
 		if ((round & 1) === 0) {
 			let t0 = performance.now();
 			for (let i = 0; i < n; i++) {
@@ -485,13 +486,19 @@ test('Benchmark: 1024x768x32 SVGA and 640x480 Planar VGA (JS vs WASM32)', () => 
 
 			setDriverWasmEnabled(false);
 			t0 = performance.now();
-			for (let i = 0; i < n; i++) vga.renderRgba(vgaTarget);
-			jsVgaE2eMs += performance.now() - t0;
+			for (let i = 0; i < n; i++) {
+				vga.paletteGen++;
+				vga.renderRgba(vgaTarget);
+			}
+			jsVgaE2eRounds.push(performance.now() - t0);
 
 			setDriverWasmEnabled(true);
 			t0 = performance.now();
-			for (let i = 0; i < n; i++) vga.renderRgba(vgaTarget);
-			wasmVgaE2eMs += performance.now() - t0;
+			for (let i = 0; i < n; i++) {
+				vga.paletteGen++;
+				vga.renderRgba(vgaTarget);
+			}
+			wasmVgaE2eRounds.push(performance.now() - t0);
 		} else {
 			let t0 = performance.now();
 			for (let i = 0; i < n; i++) accel.vgaBlitPlanar4(p0Off, p1Off, p2Off, p3Off, 0, dstOff, vgaByteCount);
@@ -505,17 +512,28 @@ test('Benchmark: 1024x768x32 SVGA and 640x480 Planar VGA (JS vs WASM32)', () => 
 
 			setDriverWasmEnabled(true);
 			t0 = performance.now();
-			for (let i = 0; i < n; i++) vga.renderRgba(vgaTarget);
-			wasmVgaE2eMs += performance.now() - t0;
+			for (let i = 0; i < n; i++) {
+				vga.paletteGen++;
+				vga.renderRgba(vgaTarget);
+			}
+			wasmVgaE2eRounds.push(performance.now() - t0);
 
 			setDriverWasmEnabled(false);
 			t0 = performance.now();
-			for (let i = 0; i < n; i++) vga.renderRgba(vgaTarget);
-			jsVgaE2eMs += performance.now() - t0;
+			for (let i = 0; i < n; i++) {
+				vga.paletteGen++;
+				vga.renderRgba(vgaTarget);
+			}
+			jsVgaE2eRounds.push(performance.now() - t0);
 		}
 	}
 
 	setDriverWasmEnabled(true);
+
+	const jsVgaE2eMs = jsVgaE2eRounds.reduce((a, b) => a + b, 0);
+	const wasmVgaE2eMs = wasmVgaE2eRounds.reduce((a, b) => a + b, 0);
+	const jsVgaE2eBestMs = Math.min(...jsVgaE2eRounds);
+	const wasmVgaE2eBestMs = Math.min(...wasmVgaE2eRounds);
 
 	const mbPerSec = (bytes, iters, ms) => (bytes * iters) / (1024 * 1024) / (ms / 1000);
 	const svgaJsKMs = jsSvgaKernelMs / svgaIters;
@@ -538,9 +556,12 @@ test('Benchmark: 1024x768x32 SVGA and 640x480 Planar VGA (JS vs WASM32)', () => 
 		`[driverWasm bench] VGA 640x480 planar kernel: JS ${vgaJsKMs.toFixed(3)} ms/frame (${mbPerSec(vgaFrameBytes, vgaIters, jsVgaKernelMs).toFixed(0)} MiB/s) vs WASM32 ${vgaWasmKMs.toFixed(3)} ms/frame (${mbPerSec(vgaFrameBytes, vgaIters, wasmVgaKernelMs).toFixed(0)} MiB/s) -> ${(vgaJsKMs / vgaWasmKMs).toFixed(2)}x`,
 	);
 	console.log(
-		`[driverWasm bench] VGA 640x480 planar renderRgba: JS ${vgaJsEMs.toFixed(3)} ms/frame (${mbPerSec(vgaFrameBytes, vgaIters, jsVgaE2eMs).toFixed(0)} MiB/s) vs WASM32 ${vgaWasmEMs.toFixed(3)} ms/frame (${mbPerSec(vgaFrameBytes, vgaIters, wasmVgaE2eMs).toFixed(0)} MiB/s) -> ${(vgaJsEMs / vgaWasmEMs).toFixed(2)}x`,
+		`[driverWasm bench] VGA 640x480 planar renderRgba: JS ${vgaJsEMs.toFixed(3)} ms/frame (best round ${jsVgaE2eBestMs.toFixed(2)}ms) vs WASM32 ${vgaWasmEMs.toFixed(3)} ms/frame (best round ${wasmVgaE2eBestMs.toFixed(2)}ms) -> ${(jsVgaE2eBestMs / wasmVgaE2eBestMs).toFixed(2)}x`,
 	);
 
 	assert.ok(wasmSvgaKernelMs > 0 && wasmVgaKernelMs > 0);
-	assert.ok(wasmVgaE2eMs < jsVgaE2eMs, 'Expected WASM32 planar VGA renderRgba to beat JS');
+	assert.ok(
+		wasmVgaE2eBestMs < jsVgaE2eBestMs,
+		`Expected WASM32 planar VGA renderRgba best round (${wasmVgaE2eBestMs.toFixed(2)}ms) to beat JS best round (${jsVgaE2eBestMs.toFixed(2)}ms)`,
+	);
 });

@@ -165,8 +165,8 @@ test('2. fastCopyNonZeroPages 16 MiB sparse RAM benchmark shows real speedup ove
 	}
 
 	// Paired rotated rounds on freshly-allocated zeroed 16 MiB buffers.
-	// Compare per-round medians instead of raw sums so a single GC or scheduler
-	// preemption spike on a shared CI runner does not invert the comparison.
+	// Compare best-of-N per-round timings so scheduler and page-fault noise on
+	// shared CI does not invert the comparison while real regressions still fail.
 	const rounds = 7;
 	const naiveRounds = [];
 	const turboRounds = [];
@@ -195,27 +195,23 @@ test('2. fastCopyNonZeroPages 16 MiB sparse RAM benchmark shows real speedup ove
 		}
 	}
 
-	const median = (arr) => {
-		const sorted = [...arr].sort((a, b) => a - b);
-		return sorted[sorted.length >> 1];
-	};
-	const naiveMedianMs = median(naiveRounds);
-	const turboMedianMs = median(turboRounds);
+	const naiveBestMs = Math.min(...naiveRounds);
+	const turboBestMs = Math.min(...turboRounds);
 	const naiveTotalMs = naiveRounds.reduce((a, b) => a + b, 0);
 	const turboTotalMs = turboRounds.reduce((a, b) => a + b, 0);
-	const speedup = naiveMedianMs / Math.max(0.001, turboMedianMs);
+	const speedup = naiveBestMs / Math.max(0.001, turboBestMs);
 	console.log(
 		`[bootTurboVds] 16 MiB sparse RAM (${rounds} rounds, ${populatedPages}/${totalPages} non-zero pages): ` +
-			`dst.set median=${naiveMedianMs.toFixed(2)}ms (total=${naiveTotalMs.toFixed(2)}ms), ` +
-			`fastCopyNonZeroPages median=${turboMedianMs.toFixed(2)}ms (total=${turboTotalMs.toFixed(2)}ms) (${speedup.toFixed(2)}x speedup)`,
+			`dst.set best=${naiveBestMs.toFixed(2)}ms (total=${naiveTotalMs.toFixed(2)}ms), ` +
+			`fastCopyNonZeroPages best=${turboBestMs.toFixed(2)}ms (total=${turboTotalMs.toFixed(2)}ms) (${speedup.toFixed(2)}x speedup)`,
 	);
 
 	assert.ok(lastStats !== null);
 	assert.equal(lastStats.copiedPages, populatedPages);
 	assert.equal(lastStats.skippedPages, totalPages - populatedPages);
 	assert.ok(
-		turboMedianMs < naiveMedianMs,
-		`expected fastCopyNonZeroPages median (${turboMedianMs.toFixed(2)}ms) to beat dst.set median (${naiveMedianMs.toFixed(2)}ms)`,
+		turboBestMs < naiveBestMs,
+		`expected fastCopyNonZeroPages best (${turboBestMs.toFixed(2)}ms) to beat dst.set best (${naiveBestMs.toFixed(2)}ms)`,
 	);
 });
 
