@@ -381,3 +381,84 @@ test('decodeHleSnapshotFromChunks restores bit-identical RAM and bitmaps across 
 	assert.equal(k2.mem.readU32(addrB), 0xdead_beef);
 	assert.equal(k2.cpu.regs[0], 0x7788_99aa);
 });
+
+test('synthetic HLE module handles do not collide with real PE DLLs at 0x10000000 after snapshot restore', async () => {
+	const k1 = await makeKernel('C:\\studio.exe');
+	// Simulate a real PE DLL mapped at the standard 0x1000_0000 ImageBase (e.g. libfbxsdk.dll)
+	// that does not export Direct3DCreate9.
+	const realDllBase = 0x1000_0000;
+	k1.win32.loadedModules.set('libfbxsdk.dll', realDllBase);
+	k1.win32.moduleNamesByHandle.set(realDllBase, 'libfbxsdk.dll');
+
+	const rawBytes = saveX86HleSnapshotBytes(k1, {
+		appId: 'handle-collision-test',
+		stage: 'running',
+		codec: 'none',
+	});
+	const decoded = decodeHleSnapshot(rawBytes);
+
+	const k2 = await makeKernel('C:\\studio.exe');
+	restoreX86HleSnapshot(k2, decoded);
+	k2.moduleLoader.registerExistingModule('libfbxsdk.dll', {
+		loadBase: realDllBase,
+		sizeOfImage: 0x0010_0000,
+		entryPoint: realDllBase + 0x1000,
+		stackTop: 0,
+		stackLimit: 0,
+		relocationsApplied: 0,
+		resolvedImports: [],
+		info: {
+			eLfanew: 0x80,
+			machine: 0x14c,
+			machineName: 'i386 (x86)',
+			numberOfSections: 0,
+			timeDateStamp: 0,
+			characteristics: 0x2102,
+			isDll: true,
+			isExecutable: true,
+			isPe32Plus: false,
+			entryPointRva: 0x1000,
+			imageBase: BigInt(realDllBase),
+			sectionAlignment: 0x1000,
+			fileAlignment: 0x200,
+			majorOsVersion: 6,
+			minorOsVersion: 0,
+			sizeOfImage: 0x0010_0000,
+			sizeOfHeaders: 0x400,
+			subsystem: 2,
+			subsystemName: 'WINDOWS_GUI',
+			dllCharacteristics: 0,
+			dataDirectories: [],
+			sections: [],
+			imports: [],
+		},
+	});
+
+	// Call LoadLibraryA("d3d9.dll") and GetProcAddress(hMod, "Direct3DCreate9") via HLE dispatch.
+	const strDll = 0x0050_0100;
+	const strProc = 0x0050_0140;
+	k2.mem.writeCString(strDll, 'd3d9.dll');
+	k2.mem.writeCString(strProc, 'Direct3DCreate9');
+
+	const loadLibThunk = k2.imports.register('kernel32.dll', 'LoadLibraryA').thunkAddr;
+	const getProcThunk = k2.imports.register('kernel32.dll', 'GetProcAddress').thunkAddr;
+
+	k2.cpu.regs[4] = 0x001f_e000;
+	k2.mem.writeU32(k2.cpu.regs[4], 0x0040_1234);
+	k2.mem.writeU32(k2.cpu.regs[4] + 4, strDll);
+	await k2.win32.dispatch(k2.cpu, loadLibThunk);
+	const hD3d9 = k2.cpu.regs[0] >>> 0;
+	assert.notEqual(hD3d9, 0);
+	assert.notEqual(hD3d9, realDllBase);
+
+	k2.cpu.regs[4] = 0x001f_e000;
+	k2.mem.writeU32(k2.cpu.regs[4], 0x0040_1238);
+	k2.mem.writeU32(k2.cpu.regs[4] + 4, hD3d9);
+	k2.mem.writeU32(k2.cpu.regs[4] + 8, strProc);
+	await k2.win32.dispatch(k2.cpu, getProcThunk);
+	const pDirect3DCreate9 = k2.cpu.regs[0] >>> 0;
+	assert.notEqual(pDirect3DCreate9, 0);
+	const resolved = k2.imports.resolve(pDirect3DCreate9);
+	assert.equal(resolved?.dllName.toLowerCase(), 'd3d9.dll');
+	assert.equal(resolved?.funcName, 'Direct3DCreate9');
+});
