@@ -18,6 +18,9 @@ const { HleImportRegistry } = await import('./peLoader.ts');
 const { NtKernel } = await import('../ntoskrnl.ts');
 const {
 	Win32HleSubsystem,
+	WM_CHAR,
+	WM_KEYDOWN,
+	WM_KEYUP,
 	WM_LBUTTONDOWN,
 	WM_LBUTTONUP,
 	WM_MOUSEMOVE,
@@ -378,6 +381,65 @@ test('htmlRenderer keeps native OS cursor (never passes a DOM target to setHostC
 		/cursor\s*:\s*url\(/,
 		'htmlRenderer must not apply custom url() cursors',
 	);
+});
+
+test('shifted key through WM_KEYDOWN(VK_SHIFT) + WM_KEYDOWN(vk) + WM_CHAR delivers exactly one WM_CHAR', async () => {
+	const { mem, win32, callApi } = makeSubsystem();
+	const { mainHwnd } = createWindowHierarchy(win32, 1024, 708);
+	const msgBuf = mem.heapAlloc(32, true);
+
+	const drainChars = async () => {
+		const chars = [];
+		for (let i = 0; i < 16; i++) {
+			const has = await callApi('user32.dll', 'PeekMessageW', [msgBuf, 0, 0, 0, 1]);
+			if (!has) break;
+			const msg = mem.readU32(msgBuf + 4);
+			const wParam = mem.readU32(msgBuf + 8);
+			await callApi('user32.dll', 'TranslateMessage', [msgBuf]);
+			if (msg === WM_CHAR) chars.push(String.fromCharCode(wParam & 0xffff));
+		}
+		return chars.join('');
+	};
+
+	// Case 1: Intervening message (e.g. WM_USER) between WM_KEYDOWN and host-posted WM_CHAR.
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYDOWN, wParam: 0x10, lParam: 0x002a_0001, time: 1, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYDOWN, wParam: 0x43, lParam: 0x002e_0001, time: 2, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: 0x0400 /* WM_USER */, wParam: 0, lParam: 0, time: 3, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_CHAR, wParam: 'C'.charCodeAt(0), lParam: 0x002e_0001, time: 4, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYUP, wParam: 0x43, lParam: 0xc02e_0001, time: 5, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYUP, wParam: 0x10, lParam: 0xc02a_0001, time: 6, ptX: 0, ptY: 0 });
+	assert.equal(await drainChars(), 'C', 'intervening WM_USER before host WM_CHAR must not double shifted C');
+
+	// Case 2: Guest runs TranslateMessage on WM_KEYDOWN before host posts trailing WM_CHAR (shifted ':').
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYDOWN, wParam: 0x10, lParam: 0x002a_0001, time: 10, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYDOWN, wParam: 0xba, lParam: 0x0027_0001, time: 11, ptX: 0, ptY: 0 });
+	// Guest pumps WM_KEYDOWN(VK_SHIFT) and WM_KEYDOWN(VK_OEM_1) before trailing WM_CHAR(':') arrives.
+	const firstPass = [];
+	for (let i = 0; i < 2; i++) {
+		const has = await callApi('user32.dll', 'PeekMessageW', [msgBuf, 0, 0, 0, 1]);
+		assert.equal(has, 1);
+		await callApi('user32.dll', 'TranslateMessage', [msgBuf]);
+	}
+	// Host now posts trailing WM_CHAR(':') for the same keystroke.
+	win32.postMessage({ hwnd: mainHwnd, message: WM_CHAR, wParam: ':'.charCodeAt(0), lParam: 0x0027_0001, time: 12, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYUP, wParam: 0xba, lParam: 0xc027_0001, time: 13, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_KEYUP, wParam: 0x10, lParam: 0xc02a_0001, time: 14, ptX: 0, ptY: 0 });
+	firstPass.push(await drainChars());
+	assert.equal(firstPass.join(''), ':', 'trailing host WM_CHAR after TranslateMessage must not double shifted colon');
+
+	// Case 3: Intentional repeated WM_CHAR-only typing ("oo") and repeated Shift+O ("OO") must not drop chars.
+	win32.postMessage({ hwnd: mainHwnd, message: WM_CHAR, wParam: 'o'.charCodeAt(0), lParam: 0, time: 20, ptX: 0, ptY: 0 });
+	win32.postMessage({ hwnd: mainHwnd, message: WM_CHAR, wParam: 'o'.charCodeAt(0), lParam: 0, time: 21, ptX: 0, ptY: 0 });
+	assert.equal(await drainChars(), 'oo', 'direct WM_CHAR repeated characters must both arrive');
+
+	for (let k = 0; k < 2; k++) {
+		win32.postMessage({ hwnd: mainHwnd, message: WM_KEYDOWN, wParam: 0x10, lParam: 0x002a_0001, time: 30 + k * 10, ptX: 0, ptY: 0 });
+		win32.postMessage({ hwnd: mainHwnd, message: WM_KEYDOWN, wParam: 0x4f, lParam: 0x0018_0001, time: 31 + k * 10, ptX: 0, ptY: 0 });
+		win32.postMessage({ hwnd: mainHwnd, message: WM_CHAR, wParam: 'O'.charCodeAt(0), lParam: 0x0018_0001, time: 32 + k * 10, ptX: 0, ptY: 0 });
+		win32.postMessage({ hwnd: mainHwnd, message: WM_KEYUP, wParam: 0x4f, lParam: 0xc018_0001, time: 33 + k * 10, ptX: 0, ptY: 0 });
+		win32.postMessage({ hwnd: mainHwnd, message: WM_KEYUP, wParam: 0x10, lParam: 0xc02a_0001, time: 34 + k * 10, ptX: 0, ptY: 0 });
+	}
+	assert.equal(await drainChars(), 'OO', 'two consecutive shifted O keystrokes must yield exactly OO');
 });
 
 test('htmlRenderer top-level getClientCoords measures rec.canvas 1:1 without clientArea scaling', () => {

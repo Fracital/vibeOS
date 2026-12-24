@@ -1823,7 +1823,9 @@ export class Win32HleSubsystem {
 	private mainModuleBase = 0x0040_0000;
 	private mainModulePath = 'C:\\app.exe';
 	private currentDir = 'C:\\';
-	private nextModuleHandle = 0x1000_0000;
+	// Allocate synthetic HLE module handles at 0x5000_0000 (above guest RAM and below 0x7000_0000 file handles)
+	// so they never collide with real PE DLLs mapped at the standard 0x1000_0000 ImageBase (e.g. libfbxsdk.dll).
+	private nextModuleHandle = 0x5000_0000;
 	private readonly startTimeMs = Date.now();
 	private virtualTimeOffsetMs = 0;
 	// Last guest instruction count folded into the shared guest timeline, so the
@@ -2069,6 +2071,9 @@ export class Win32HleSubsystem {
 	private readonly keyState = new Uint8Array(256);
 	// VK_MENU or VK_F10 while it is the only key pressed since it went down
 	private altTapVk = 0;
+	// Tracks a WM_CHAR synthesized by TranslateMessage from WM_KEYDOWN so a trailing
+	// host-posted WM_CHAR for the same keystroke cannot double the character in Qt5.
+	private lastTranslatedChar: { hwnd: number; vk: number; charCode: number; timeMs: number } | null = null;
 	private readonly clipboard = new Map<number, number>();
 	private clipboardOpen = false;
 	private captureHwnd = 0;
@@ -2844,6 +2849,16 @@ export class Win32HleSubsystem {
 					msg = { ...msg, hwnd: this.focusHwnd };
 				}
 			}
+			if (msg.message === WM_CHAR && this.lastTranslatedChar !== null) {
+				const prev = this.lastTranslatedChar;
+				const ch = msg.wParam & 0xffff;
+				if (prev.hwnd === msg.hwnd && prev.charCode === ch && Date.now() - prev.timeMs <= 150) {
+					// TranslateMessage already synthesized this WM_CHAR from the preceding WM_KEYDOWN.
+					this.lastTranslatedChar = null;
+					return;
+				}
+				this.lastTranslatedChar = null;
+			}
 		}
 		if (
 			msg.message === WM_KEYDOWN ||
@@ -2853,6 +2868,13 @@ export class Win32HleSubsystem {
 		) {
 			const vk = msg.wParam & 0xff;
 			const state = msg.message === WM_KEYDOWN || msg.message === 0x0104 ? 0x81 : 0x00;
+			if (
+				this.lastTranslatedChar !== null &&
+				((state === 0 && this.lastTranslatedChar.vk === vk) ||
+					(state !== 0 && vk !== 0x10 && vk !== 0x11 && vk !== 0x12))
+			) {
+				this.lastTranslatedChar = null;
+			}
 			// a lone Alt (or F10) press and release enters the menu bar; any key in between cancels it
 			if (state !== 0) this.altTapVk = vk === 0x12 || vk === 0x79 ? vk : 0;
 			this.keyState[vk] = state;
@@ -13600,8 +13622,14 @@ export class Win32HleSubsystem {
 	private ensureModuleHandle(dllLower: string): number {
 		let h = this.loadedModules.get(dllLower);
 		if (h === undefined) {
+			while (
+				this.moduleNamesByHandle.has(this.nextModuleHandle) ||
+				this.moduleLookup?.getModuleFileName?.(this.nextModuleHandle) != null
+			) {
+				this.nextModuleHandle = (this.nextModuleHandle + 0x0010_0000) >>> 0;
+			}
 			h = this.nextModuleHandle;
-			this.nextModuleHandle += 0x0010_0000;
+			this.nextModuleHandle = (this.nextModuleHandle + 0x0010_0000) >>> 0;
 			this.loadedModules.set(dllLower, h);
 			this.moduleNamesByHandle.set(h, dllLower);
 		}
@@ -15215,12 +15243,21 @@ export class Win32HleSubsystem {
 					if (message === WM_KEYDOWN) {
 						const hwnd = this.readPtr(cpu, lpMsg + 0);
 						const vk = isX64 ? this.readPtr(cpu, lpMsg + 16) : this.mem.readU32(lpMsg + 8);
-						// the host posts the WM_CHAR it decoded from the browser key (case, layout and
-						// shift applied) right behind the WM_KEYDOWN; a second one made from the VK
-						// doubled every character typed into a guest-code edit (Win95 WordPad's
-						// riched32 got "HHeElLlLoO")
-						const next = this.messageQueue[0];
-						if (next && next.hwnd === hwnd && (next.message === WM_CHAR || next.message === 0x0106 /* WM_SYSCHAR */)) {
+						// Check whether the host already queued a WM_CHAR / WM_SYSCHAR for this keystroke
+						// (even if an intervening WM_TIMER, WM_USER, or WM_KEYUP sits at messageQueue[0]).
+						let hasQueuedChar = false;
+						for (let qi = 0; qi < this.messageQueue.length; qi++) {
+							const qm = this.messageQueue[qi];
+							if (qm.hwnd !== hwnd) continue;
+							if (qm.message === WM_CHAR || qm.message === 0x0106 /* WM_SYSCHAR */) {
+								hasQueuedChar = true;
+								break;
+							}
+							if (qm.message === WM_KEYDOWN || qm.message === 0x0104 /* WM_SYSKEYDOWN */) {
+								break;
+							}
+						}
+						if (hasQueuedChar) {
 							this.returnStdcall(cpu, 1, 1);
 							return;
 						}
@@ -15235,6 +15272,12 @@ export class Win32HleSubsystem {
 							charCode = vk;
 						}
 						if (charCode !== 0) {
+							this.lastTranslatedChar = {
+								hwnd,
+								vk: vk & 0xff,
+								charCode,
+								timeMs: Date.now(),
+							};
 							this.messageQueue.unshift({
 								hwnd,
 								message: WM_CHAR,
