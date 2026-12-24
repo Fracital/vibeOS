@@ -176,6 +176,19 @@ const SO_SNDBUF = 0x1001;
 const SO_RCVBUF = 0x1002;
 const SO_SNDTIMEO = 0x1005;
 const SO_RCVTIMEO = 0x1006;
+export const DEFAULT_SOCKET_TIMEOUT_MS = 120_000;
+
+export function getDefaultSocketTimeoutMs(): number {
+	const nodeProc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+	const envRaw = nodeProc?.env?.SOCKET_TIMEOUT_MS;
+	const globalRaw = (globalThis as { __VIBE_SOCKET_TIMEOUT_MS?: unknown }).__VIBE_SOCKET_TIMEOUT_MS;
+	const raw = envRaw ?? (globalRaw !== undefined ? String(globalRaw) : undefined);
+	if (raw !== undefined) {
+		const parsed = Number(raw);
+		if (Number.isFinite(parsed) && parsed > 0) return Math.trunc(parsed);
+	}
+	return DEFAULT_SOCKET_TIMEOUT_MS;
+}
 const SO_ERROR = 0x1007;
 const SO_TYPE = 0x1008;
 const SO_EXCLUSIVEADDRUSE = (~SO_REUSEADDR) >>> 0;
@@ -782,6 +795,17 @@ export class Win32NetEngine {
 	private readonly sockets = new Map<number, GuestSocket>();
 	private readonly hostToIp = new Map<string, number>();
 	private readonly ipToHost = new Map<number, string>();
+
+	exportSyntheticDnsMap(): Array<[number, string]> {
+		return [...this.ipToHost.entries()];
+	}
+
+	importSyntheticDnsMap(entries: ReadonlyArray<[number, string]> | undefined): void {
+		if (!entries) return;
+		for (const [ip, host] of entries) {
+			this.ipToHost.set(ip >>> 0, host);
+		}
+	}
 	private nextVirtualIpCounter = 1;
 	private inetNtoaBufAddr = 0;
 	private hostentBufAddr = 0;
@@ -1239,6 +1263,7 @@ export class Win32NetEngine {
 	// deadline gone, and the caller reports the timeout from its re-check
 	private async blockOn(fn: string, socks: Waitable[], timeoutMs: number): Promise<boolean> {
 		if (timeoutMs === 0) return false;
+		const effectiveTimeoutMs = timeoutMs < 0 ? getDefaultSocketTimeoutMs() : timeoutMs;
 		const h = this.hooks;
 		if (h.yieldThread) {
 			const key = `${h.threadId?.() ?? 0}:${fn}`;
@@ -1246,7 +1271,7 @@ export class Win32NetEngine {
 			let entry = this.parkedCalls.get(key);
 			// a gap means this is a new call, not the parked one running again
 			if (!entry || now - entry.seen > 2000) {
-				entry = { deadline: timeoutMs < 0 ? Number.POSITIVE_INFINITY : now + timeoutMs, seen: now };
+				entry = { deadline: now + effectiveTimeoutMs, seen: now };
 				this.parkedCalls.set(key, entry);
 			}
 			entry.seen = now;
@@ -1265,7 +1290,7 @@ export class Win32NetEngine {
 			this.parkedCalls.delete(key);
 			if (now >= entry.deadline) return false;
 		}
-		await this.waitSockets(socks, timeoutMs);
+		await this.waitSockets(socks, effectiveTimeoutMs);
 		return false;
 	}
 
@@ -3526,7 +3551,7 @@ export class Win32NetEngine {
 							this.wantWrite.add(sock);
 							return fail(WSAEWOULDBLOCK);
 						}
-						const timeout = this.optInt(sock, SOL_SOCKET, SO_SNDTIMEO) || -1;
+						const timeout = this.optInt(sock, SOL_SOCKET, SO_SNDTIMEO) || getDefaultSocketTimeoutMs();
 						while (stream.bufferedAmount >= limit && !stream.closed) {
 							if (this.parkedTimedOut(resolvedFn)) return fail(WSAETIMEDOUT);
 							if (await this.blockOn(resolvedFn, [sock], timeout)) return true;
@@ -3675,7 +3700,7 @@ export class Win32NetEngine {
 					this.reenableAsync(sock, FD_READ);
 					return fail(WSAEWOULDBLOCK);
 				}
-				const timeout = this.optInt(sock, SOL_SOCKET, SO_RCVTIMEO) || -1;
+				const timeout = this.optInt(sock, SOL_SOCKET, SO_RCVTIMEO) || getDefaultSocketTimeoutMs();
 				for (;;) {
 					if (this.parkedTimedOut(resolvedFn)) return fail(WSAETIMEDOUT);
 					if (await this.blockOn(resolvedFn, [sock], timeout)) return true;
