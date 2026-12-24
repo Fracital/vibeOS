@@ -2019,6 +2019,44 @@ export class Win32HleSubsystem {
 		return (await this.directVfs.stat(rec.posixPath))?.size ?? 0;
 	}
 
+	private writeGuardViolations = 0;
+
+	public getWriteGuardViolations(): number {
+		return this.writeGuardViolations;
+	}
+
+	/**
+	 * Host-side write guard: verifies that host-to-guest byte writes never exceed
+	 * the intended length requested by the guest API. Enabled by default with
+	 * minimal overhead (one length comparison on the fast path). On overrun, logs
+	 * the API name, destination, intended length, and actual length via both
+	 * console.warn and callbacks.onStderr, and clamps the copy to intendedLen.
+	 */
+	public writeGuestBytesGuarded(
+		api: string,
+		dst: number,
+		data: Uint8Array,
+		intendedLen: number,
+	): number {
+		const dstU = dst >>> 0;
+		const intended = Math.max(0, intendedLen >>> 0);
+		const actual = data.byteLength;
+		if (actual > intended) {
+			this.writeGuardViolations++;
+			const msg = `[win32-write-guard] overrun api=${api} dst=0x${dstU.toString(16)} intended=${intended} actual=${actual}`;
+			console.warn(msg);
+			this.callbacks.onStderr?.(`${msg}\n`);
+			if (intended > 0) {
+				this.mem.writeBytes(dstU, data.subarray(0, intended));
+			}
+			return intended;
+		}
+		if (actual > 0) {
+			this.mem.writeBytes(dstU, data);
+		}
+		return actual;
+	}
+
 	// ReadFile on a disk file whose bytes are already cached, without a Promise;
 	// false leaves the call to the async handler (console, pipes, cold files)
 	private tryReadFileSync(cpu: X86Cpu): boolean {
@@ -2027,17 +2065,19 @@ export class Win32HleSubsystem {
 		if (!rec || this.isConsoleInputHandle(hFile) || this.pipes.isPipeOrDeviceHandle(hFile)) return false;
 		const lpOverlapped = this.readArg(cpu, 4);
 		if (lpOverlapped !== 0) return false;
-		const directData = rec.direct ? this.directVfs.readSync(rec.direct, rec.position, this.readArg(cpu, 2)) : null;
+		const nBytes = this.readArg(cpu, 2) >>> 0;
+		const directData = rec.direct ? this.directVfs.readSync(rec.direct, rec.position, nBytes) : null;
 		const res = rec.direct
 			? directData && { data: directData, bytesRead: directData.byteLength }
-			: this.fileReadCache.tryReadSync(rec.posixPath, rec.position, this.readArg(cpu, 2));
+			: this.fileReadCache.tryReadSync(rec.posixPath, rec.position, nBytes);
 		if (!res) return false;
 		const lpRead = this.readArg(cpu, 3);
+		let written = 0;
 		if (res.bytesRead > 0) {
-			this.mem.writeBytes(this.readArg(cpu, 1), res.data);
-			rec.position += res.bytesRead;
+			written = this.writeGuestBytesGuarded('ReadFile:sync', this.readArg(cpu, 1), res.data, nBytes);
+			rec.position += written;
 		}
-		if (lpRead !== 0) this.mem.writeU32(lpRead, res.bytesRead);
+		if (lpRead !== 0) this.mem.writeU32(lpRead, written);
 		this.returnStdcall(cpu, 1, 5);
 		return true;
 	}
@@ -2052,15 +2092,46 @@ export class Win32HleSubsystem {
 		number,
 		{ pfnwk: number; pv: number; pcbe: number; pendingThreads: number[]; closed: boolean }
 	>();
+	private readonly threadOrigins = new Map<
+		number,
+		{ origin: string; callbackAddr: number; trampAddr: number; pv: number; pcbe: number }
+	>();
 	private threadpoolTrampolinePage = 0;
 	private threadpoolTrampolineCursor = 0;
+	private tpTraceThunkAddr = 0;
+
+	private recordThreadOrigin(
+		tid: number,
+		origin: string,
+		callbackAddr: number,
+		trampAddr: number,
+		pv: number,
+		pcbe: number,
+	): void {
+		this.threadOrigins.set(tid >>> 0, {
+			origin,
+			callbackAddr: callbackAddr >>> 0,
+			trampAddr: trampAddr >>> 0,
+			pv: pv >>> 0,
+			pcbe: pcbe >>> 0,
+		});
+		const msg = `[win32-thread] origin=${origin} tid=0x${(tid >>> 0).toString(16)} tramp=0x${(trampAddr >>> 0).toString(16)} pfn=0x${(callbackAddr >>> 0).toString(16)} pv=0x${(pv >>> 0).toString(16)} pcbe=0x${(pcbe >>> 0).toString(16)}`;
+		console.warn(msg);
+		this.callbacks.onStderr?.(`${msg}\n`);
+	}
 
 	// Allocate a small x86 stdcall trampoline inside a PAGE_EXECUTE_READWRITE page so
 	// Threadpool work/simple callbacks (3-arg PTP_WORK_CALLBACK or 2-arg PTP_SIMPLE_CALLBACK)
 	// run on real cooperative guest threads without deadlocking or overflowing callbackDepth.
+	// Emits a pre-call trace thunk (__vibeTpTraceEntry) so trampoline entry logs guest EIP
+	// and top-of-stack before invoking pfn.
 	private allocThreadpoolTrampoline(pfn: number, args: readonly number[]): number {
-		// Code size: 5 bytes per push + 5 (mov eax, pfn) + 2 (call eax) + 2 (xor eax, eax) + 3 (ret 4)
-		const codeLen = args.length * 5 + 12;
+		if (pfn === 0 || !this.mem.isExecutableAddress(pfn)) return 0;
+		if (this.tpTraceThunkAddr === 0) {
+			this.tpTraceThunkAddr = this.imports.register('kernel32.dll', '__vibeTpTraceEntry').thunkAddr >>> 0;
+		}
+		// Code size: 7 (mov eax, traceThunk; call eax) + 5*args.length (push imm32) + 5 (mov eax, pfn) + 2 (call eax) + 2 (xor eax, eax) + 3 (ret 4)
+		const codeLen = 7 + args.length * 5 + 12;
 		const alignedLen = (codeLen + 15) & ~15;
 		if (
 			this.threadpoolTrampolinePage === 0 ||
@@ -2081,6 +2152,13 @@ export class Win32HleSubsystem {
 		const code = new Uint8Array(codeLen);
 		const dv = new DataView(code.buffer);
 		let off = 0;
+		// Log entry with live EIP and top-of-stack before pushing callback arguments.
+		code[off] = 0xb8; // mov eax, tpTraceThunkAddr
+		dv.setUint32(off + 1, this.tpTraceThunkAddr >>> 0, true);
+		off += 5;
+		code[off] = 0xff; // call eax
+		code[off + 1] = 0xd0;
+		off += 2;
 		// Push arguments right-to-left (stdcall).
 		for (let i = args.length - 1; i >= 0; i--) {
 			code[off] = 0x68; // push imm32
@@ -6826,7 +6904,7 @@ export class Win32HleSubsystem {
 				const newAddr = this.mem.heapAlloc(dwBytes, zeroInit);
 				if (newAddr !== 0 && lpMem !== 0 && oldSize > 0) {
 					const copyLen = Math.min(oldSize, dwBytes);
-					this.mem.writeBytes(newAddr, this.mem.readBytes(lpMem, copyLen));
+					this.writeGuestBytesGuarded('HeapReAlloc:sync', newAddr, this.mem.readBytes(lpMem, copyLen), copyLen);
 					this.mem.heapFree(lpMem);
 				}
 				this.returnStdcall(cpu, newAddr, 4);
@@ -6856,7 +6934,7 @@ export class Win32HleSubsystem {
 				const src = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
 				if (dst !== 0 && src !== 0 && len > 0) {
-					this.mem.writeBytes(dst, this.mem.readBytes(src, len));
+					this.writeGuestBytesGuarded(fn, dst, this.mem.readBytes(src, len), len);
 				}
 				this.returnStdcall(cpu, 0, 3);
 				return true;
@@ -6901,7 +6979,7 @@ export class Win32HleSubsystem {
 				const src = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
 				if (dst !== 0 && src !== 0 && len > 0) {
-					this.mem.writeBytes(dst, this.mem.readBytes(src, len));
+					this.writeGuestBytesGuarded(fn, dst, this.mem.readBytes(src, len), len);
 				}
 				this.returnStdcall(cpu, 0, 3);
 				return true;
@@ -6949,7 +7027,8 @@ export class Win32HleSubsystem {
 				const oldSize = ptr !== 0 ? this.mem.heapSize(ptr) : 0;
 				const newAddr = this.mem.heapAlloc(size, zeroInit);
 				if (newAddr !== 0 && ptr !== 0 && oldSize > 0) {
-					this.mem.writeBytes(newAddr, this.mem.readBytes(ptr, Math.min(oldSize, size)));
+					const copyLen = Math.min(oldSize, size);
+					this.writeGuestBytesGuarded('RtlReAllocateHeap', newAddr, this.mem.readBytes(ptr, copyLen), copyLen);
 					this.mem.heapFree(ptr);
 				}
 				this.returnStdcall(cpu, newAddr, 4);
@@ -8954,7 +9033,7 @@ export class Win32HleSubsystem {
 					const avail = Math.max(0, this.stdinBuffer.length - this.stdinPos);
 					if (avail > 0) {
 						const take = Math.min(avail, nBytes);
-						this.mem.writeBytes(lpBuffer, this.stdinBuffer.subarray(this.stdinPos, this.stdinPos + take));
+						this.writeGuestBytesGuarded('ReadFile:stdin', lpBuffer, this.stdinBuffer.subarray(this.stdinPos, this.stdinPos + take), nBytes);
 						this.stdinPos += take;
 						if (lpRead !== 0) this.mem.writeU32(lpRead, take);
 						this.returnStdcall(cpu, 1, 5);
@@ -8975,7 +9054,7 @@ export class Win32HleSubsystem {
 						const encoded = this.enc.encode(str);
 						const take = Math.min(encoded.length, nBytes);
 						if (take > 0) {
-							this.mem.writeBytes(lpBuffer, encoded.subarray(0, take));
+							this.writeGuestBytesGuarded('ReadFile:conhost', lpBuffer, encoded.subarray(0, take), nBytes);
 						}
 						if (lpRead !== 0) this.mem.writeU32(lpRead, take);
 						this.returnStdcall(cpu, 1, 5);
@@ -8988,12 +9067,13 @@ export class Win32HleSubsystem {
 				if (this.pipes.isPipeOrDeviceHandle(hFile)) {
 					const lpOverlapped = this.readArg(cpu, 4) >>> 0;
 					const res = this.pipes.readHandle(hFile, nBytes);
+					let written = 0;
 					if (res.data.length > 0) {
-						this.mem.writeBytes(lpBuffer, res.data);
+						written = this.writeGuestBytesGuarded('ReadFile:pipe', lpBuffer, res.data, nBytes);
 					}
-					if (lpRead !== 0) this.mem.writeU32(lpRead, res.data.length);
+					if (lpRead !== 0) this.mem.writeU32(lpRead, written);
 					if (lpOverlapped !== 0) {
-						if (res.ok && res.data.length === 0 && !res.eof) {
+						if (res.ok && written === 0 && !res.eof) {
 							// Overlapped ReadFile on an open pipe with 0 buffered bytes must report
 							// ERROR_IO_PENDING instead of completing synchronously with 0 bytes.
 							this.mem.writeU32(lpOverlapped, 0x0000_0103); // STATUS_PENDING
@@ -9004,7 +9084,7 @@ export class Win32HleSubsystem {
 						}
 						const ovStatus = res.ok ? 0 : (res.error === 109 ? 0xc000_014b : res.error);
 						this.mem.writeU32(lpOverlapped, ovStatus);
-						this.mem.writeU32(lpOverlapped + 4, res.data.length);
+						this.mem.writeU32(lpOverlapped + 4, written);
 						const hEvent = this.mem.readU32(lpOverlapped + 16) >>> 0;
 						if (hEvent !== 0) this.threads.setEvent(hEvent);
 					}
@@ -9028,7 +9108,7 @@ export class Win32HleSubsystem {
 						const avail = Math.max(0, crtStream.size - crtStream.pos);
 						const take = Math.min(avail, nBytes);
 						if (take > 0) {
-							this.mem.writeBytes(lpBuffer, crtStream.data.subarray(crtStream.pos, crtStream.pos + take));
+							this.writeGuestBytesGuarded('ReadFile:crt', lpBuffer, crtStream.data.subarray(crtStream.pos, crtStream.pos + take), nBytes);
 							crtStream.pos += take;
 						}
 						if (lpRead !== 0) this.mem.writeU32(lpRead, take);
@@ -9045,11 +9125,12 @@ export class Win32HleSubsystem {
 					? { data: directData, bytesRead: directData.byteLength }
 					: (await this.fileReadCache.read(rec.posixPath, rec.position, nBytes)) ??
 						(await this.kernel.NtReadFile(rec.ntHandle, nBytes, rec.position));
+				let written = 0;
 				if (res.bytesRead > 0) {
-					this.mem.writeBytes(lpBuffer, res.data);
-					rec.position += res.bytesRead;
+					written = this.writeGuestBytesGuarded('ReadFile:file', lpBuffer, res.data, nBytes);
+					rec.position += written;
 				}
-				if (lpRead !== 0) this.mem.writeU32(lpRead, res.bytesRead);
+				if (lpRead !== 0) this.mem.writeU32(lpRead, written);
 				this.returnStdcall(cpu, 1, 5);
 				return;
 			}
@@ -9754,12 +9835,28 @@ export class Win32HleSubsystem {
 				return;
 			}
 
+			case '__vibeTpTraceEntry': {
+				const curTid = this.threads.getCurrentTid() >>> 0;
+				const info = this.threadOrigins.get(curTid);
+				const esp = cpu.regs[4] >>> 0;
+				const retEip = this.mem.isMapped(esp, 4) ? this.mem.readU32(esp) >>> 0 : 0;
+				const topOfStack = this.mem.isMapped(esp + 4, 4) ? this.mem.readU32(esp + 4) >>> 0 : 0;
+				const msg = `[win32-tp-entry] tid=0x${curTid.toString(16)} origin=${info?.origin ?? 'unknown'} eip=0x${retEip.toString(16)} esp=0x${esp.toString(16)} topOfStack=0x${topOfStack.toString(16)} pfn=0x${(info?.callbackAddr ?? 0).toString(16)} pv=0x${(info?.pv ?? 0).toString(16)} pcbe=0x${(info?.pcbe ?? 0).toString(16)}`;
+				console.warn(msg);
+				this.callbacks.onStderr?.(`${msg}\n`);
+				this.returnStdcall(cpu, 0, 0);
+				return;
+			}
+
 			case 'CreateThreadpoolWork': {
 				// PTP_WORK CreateThreadpoolWork(PTP_WORK_CALLBACK pfnwk, PVOID pv, PTP_CALLBACK_ENVIRON pcbe)
 				const pfnwk = this.readArg(cpu, 0) >>> 0;
 				const pv = this.readArg(cpu, 1) >>> 0;
 				const pcbe = this.readArg(cpu, 2) >>> 0;
-				if (pfnwk === 0) {
+				if (pfnwk === 0 || !this.mem.isExecutableAddress(pfnwk)) {
+					const msg = `[win32-tp] CreateThreadpoolWork rejected invalid pfnwk=0x${pfnwk.toString(16)} pv=0x${pv.toString(16)} pcbe=0x${pcbe.toString(16)}`;
+					console.warn(msg);
+					this.callbacks.onStderr?.(`${msg}\n`);
 					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
 					this.returnStdcall(cpu, 0, 3);
 					return;
@@ -9785,15 +9882,35 @@ export class Win32HleSubsystem {
 				// VOID SubmitThreadpoolWork(PTP_WORK pwk)
 				const pwk = this.readArg(cpu, 0) >>> 0;
 				const work = this.threadpoolWorks.get(pwk);
-				if (work && work.pfnwk !== 0) {
-					// Run PTP_WORK_CALLBACK(Instance, Context, Work) on a real cooperative guest
-					// thread (matching QueueUserWorkItem) so long or blocking Win32 calls inside
-					// the callback cannot deadlock or overflow callbackDepth.
-					const tramp = this.allocThreadpoolTrampoline(work.pfnwk, [pwk, work.pv, pwk]);
-					if (tramp !== 0) {
-						const thread = this.threads.createThread(tramp, pwk, 0, 0);
-						work.pendingThreads.push(thread.handle);
-					}
+				if (!work) {
+					const msg = `[win32-tp] SubmitThreadpoolWork ignored unknown pwk=0x${pwk.toString(16)}`;
+					console.warn(msg);
+					this.callbacks.onStderr?.(`${msg}\n`);
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
+				if (work.pfnwk === 0 || !this.mem.isExecutableAddress(work.pfnwk)) {
+					const msg = `[win32-tp] SubmitThreadpoolWork rejected invalid pfnwk=0x${work.pfnwk.toString(16)} pwk=0x${pwk.toString(16)}`;
+					console.warn(msg);
+					this.callbacks.onStderr?.(`${msg}\n`);
+					this.returnStdcall(cpu, 0, 1);
+					return;
+				}
+				// Run PTP_WORK_CALLBACK(Instance, Context, Work) on a real cooperative guest
+				// thread (matching QueueUserWorkItem) so long or blocking Win32 calls inside
+				// the callback cannot deadlock or overflow callbackDepth.
+				const tramp = this.allocThreadpoolTrampoline(work.pfnwk, [pwk, work.pv, pwk]);
+				if (tramp !== 0) {
+					const thread = this.threads.createThread(tramp, pwk, 0, 0);
+					work.pendingThreads.push(thread.handle);
+					this.recordThreadOrigin(
+						thread.tid,
+						'SubmitThreadpoolWork',
+						work.pfnwk,
+						tramp,
+						work.pv,
+						work.pcbe,
+					);
 				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
@@ -9836,7 +9953,11 @@ export class Win32HleSubsystem {
 				// BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK pfns, PVOID pv, PTP_CALLBACK_ENVIRON pcbe)
 				const pfns = this.readArg(cpu, 0) >>> 0;
 				const pv = this.readArg(cpu, 1) >>> 0;
-				if (pfns === 0) {
+				const pcbe = this.readArg(cpu, 2) >>> 0;
+				if (pfns === 0 || !this.mem.isExecutableAddress(pfns)) {
+					const msg = `[win32-tp] TrySubmitThreadpoolCallback rejected invalid pfns=0x${pfns.toString(16)} pv=0x${pv.toString(16)} pcbe=0x${pcbe.toString(16)}`;
+					console.warn(msg);
+					this.callbacks.onStderr?.(`${msg}\n`);
 					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
 					this.returnStdcall(cpu, 0, 3);
 					return;
@@ -9846,7 +9967,8 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, 0, 3);
 					return;
 				}
-				this.threads.createThread(tramp, pv, 0, 0);
+				const thread = this.threads.createThread(tramp, pv, 0, 0);
+				this.recordThreadOrigin(thread.tid, 'TrySubmitThreadpoolCallback', pfns, tramp, pv, pcbe);
 				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
@@ -10248,7 +10370,7 @@ export class Win32HleSubsystem {
 				const newAddr = this.mem.heapAlloc(dwBytes, zeroInit);
 				if (newAddr !== 0 && lpMem !== 0 && oldSize > 0) {
 					const copyLen = Math.min(oldSize, dwBytes);
-					this.mem.writeBytes(newAddr, this.mem.readBytes(lpMem, copyLen));
+					this.writeGuestBytesGuarded('HeapReAlloc', newAddr, this.mem.readBytes(lpMem, copyLen), copyLen);
 					this.mem.heapFree(lpMem);
 				}
 				this.returnStdcall(cpu, newAddr, 4);
@@ -10287,7 +10409,8 @@ export class Win32HleSubsystem {
 				const oldSize = hMem !== 0 ? this.mem.heapSize(hMem) : 0;
 				const newAddr = this.mem.heapAlloc(Math.max(1, dwBytes), zeroInit);
 				if (newAddr !== 0 && hMem !== 0 && oldSize > 0) {
-					this.mem.writeBytes(newAddr, this.mem.readBytes(hMem, Math.min(oldSize, dwBytes)));
+					const copyLen = Math.min(oldSize, dwBytes);
+					this.writeGuestBytesGuarded(fn, newAddr, this.mem.readBytes(hMem, copyLen), copyLen);
 					this.mem.heapFree(hMem);
 				}
 				this.returnStdcall(cpu, newAddr, 3);
@@ -11854,7 +11977,7 @@ export class Win32HleSubsystem {
 				const src = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
 				if (dst !== 0 && src !== 0 && len > 0) {
-					this.mem.writeBytes(dst, this.mem.readBytes(src, len));
+					this.writeGuestBytesGuarded('RtlMoveMemory', dst, this.mem.readBytes(src, len), len);
 				}
 				this.returnStdcall(cpu, 0, 3);
 				return;
@@ -11880,6 +12003,7 @@ export class Win32HleSubsystem {
 				const dwCreationFlags = this.readArg(cpu, 4);
 				const lpThreadId = this.readArg(cpu, 5);
 				const thread = this.threads.createThread(lpStartAddress, lpParameter, dwStackSize, dwCreationFlags);
+				this.recordThreadOrigin(thread.tid, 'CreateThread', lpStartAddress, 0, lpParameter, 0);
 				if (lpThreadId !== 0) {
 					this.mem.writeU32(lpThreadId, thread.tid);
 				}
@@ -11891,12 +12015,16 @@ export class Win32HleSubsystem {
 				// BOOL QueueUserWorkItem(LPTHREAD_START_ROUTINE Function, PVOID Context, ULONG Flags)
 				const fnAddr = this.readArg(cpu, 0) >>> 0;
 				const context = this.readArg(cpu, 1) >>> 0;
-				if (fnAddr === 0) {
+				if (fnAddr === 0 || !this.mem.isExecutableAddress(fnAddr)) {
+					const msg = `[win32-tp] QueueUserWorkItem rejected invalid fnAddr=0x${fnAddr.toString(16)} context=0x${context.toString(16)}`;
+					console.warn(msg);
+					this.callbacks.onStderr?.(`${msg}\n`);
 					this.mem.setLastError(87); // ERROR_INVALID_PARAMETER
 					this.returnStdcall(cpu, 0, 3);
 					return;
 				}
-				this.threads.createThread(fnAddr, context, 0, 0);
+				const thread = this.threads.createThread(fnAddr, context, 0, 0);
+				this.recordThreadOrigin(thread.tid, 'QueueUserWorkItem', fnAddr, 0, context, 0);
 				this.returnStdcall(cpu, 1, 3);
 				return;
 			}
@@ -13942,7 +14070,7 @@ export class Win32HleSubsystem {
 						const allocSize = Math.max(4096, (len + 0xfff) & ~0xfff);
 						const ptr = this.mem.virtualAlloc(0, allocSize);
 						if (ptr !== 0) {
-							if (len > 0) this.mem.writeBytes(ptr, data.subarray(offsetLow, offsetLow + len));
+							if (len > 0) this.writeGuestBytesGuarded('MapViewOfFile', ptr, data.subarray(offsetLow, offsetLow + len), allocSize);
 							this.mappedViewSizes.set(ptr, allocSize);
 						}
 						this.returnStdcall(cpu, ptr, 5);
@@ -32786,7 +32914,7 @@ export class Win32HleSubsystem {
 				const src = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
 				if (dst !== 0 && src !== 0 && len > 0) {
-					this.mem.writeBytes(dst, this.mem.readBytes(src, len));
+					this.writeGuestBytesGuarded(fn, dst, this.mem.readBytes(src, len), len);
 				}
 				this.returnStdcall(cpu, 0, 3);
 				return;

@@ -1334,3 +1334,231 @@ test('CreateThreadpoolWork + SubmitThreadpoolWork + WaitForThreadpoolWorkCallbac
 	}
 	assert.equal(kernel.mem.readU32(out2) >>> 0, 0xcafe_babe, 'TrySubmitThreadpoolCallback must execute simple callback');
 });
+
+test('SubmitThreadpoolWork with unknown work pointer or null callback does not execute guest code and returns cleanly', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+	const beforeCount = kernel.win32.threads.getRunnableCooperativeThreads(kernel.win32.threads.getCurrentTid()).length;
+
+	// Unknown PTP_WORK pointer (not in threadpoolWorks): must log and return without creating a thread.
+	await callWin32Api(kernel, 'kernel32.dll', 'SubmitThreadpoolWork', [0x0040_9999]);
+	assert.equal(
+		kernel.win32.threads.getRunnableCooperativeThreads(kernel.win32.threads.getCurrentTid()).length,
+		beforeCount,
+		'unknown pwk must not spawn a guest thread',
+	);
+	assert.ok(stderrLines.some((l) => l.includes('SubmitThreadpoolWork ignored unknown pwk=0x409999')));
+
+	// NULL / non-executable callbacks must be rejected across CreateThreadpoolWork, TrySubmitThreadpoolCallback, QueueUserWorkItem.
+	assert.equal(await callWin32Api(kernel, 'kernel32.dll', 'CreateThreadpoolWork', [0, 0x1234, 0]), 0);
+	assert.equal(await callWin32Api(kernel, 'kernel32.dll', 'TrySubmitThreadpoolCallback', [0, 0x1234, 0]), 0);
+	assert.equal(await callWin32Api(kernel, 'kernel32.dll', 'QueueUserWorkItem', [0, 0x1234, 0]), 0);
+	assert.equal(
+		kernel.win32.threads.getRunnableCooperativeThreads(kernel.win32.threads.getCurrentTid()).length,
+		beforeCount,
+	);
+});
+
+test('Threadpool trampoline preserves exact stdcall argument order (Instance, Context, Work) and stack balance', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+
+	// Write a 3-arg stdcall callback that records all 3 args AND ESP before ret 12:
+	// mov edx, [esp+8]  ; Context = outBuf
+	// mov eax, [esp+4]  ; arg0 = Instance
+	// mov [edx+0], eax
+	// mov eax, [esp+8]  ; arg1 = Context
+	// mov [edx+4], eax
+	// mov eax, [esp+12] ; arg2 = Work
+	// mov [edx+8], eax
+	// mov [edx+12], esp
+	// ret 12
+	const cbAddr = await callWin32Api(kernel, 'kernel32.dll', 'VirtualAlloc', [0, 0x1000, 0x3000, 0x40]);
+	kernel.mem.writeBytes(
+		cbAddr,
+		new Uint8Array([
+			0x8b, 0x54, 0x24, 0x08, // mov edx, [esp+8]
+			0x8b, 0x44, 0x24, 0x04, // mov eax, [esp+4]
+			0x89, 0x02,             // mov [edx], eax
+			0x8b, 0x44, 0x24, 0x08, // mov eax, [esp+8]
+			0x89, 0x42, 0x04,       // mov [edx+4], eax
+			0x8b, 0x44, 0x24, 0x0c, // mov eax, [esp+12]
+			0x89, 0x42, 0x08,       // mov [edx+8], eax
+			0x89, 0x62, 0x0c,       // mov [edx+12], esp
+			0xc2, 0x0c, 0x00,       // ret 12
+		]),
+	);
+
+	const outBuf = kernel.mem.heapAlloc(16, true);
+	const pwk = await callWin32Api(kernel, 'kernel32.dll', 'CreateThreadpoolWork', [cbAddr, outBuf, 0x5555]);
+	await callWin32Api(kernel, 'kernel32.dll', 'SubmitThreadpoolWork', [pwk]);
+	await callWin32Api(kernel, 'kernel32.dll', 'WaitForThreadpoolWorkCallbacks', [pwk, 0]);
+
+	assert.equal(kernel.mem.readU32(outBuf + 0) >>> 0, pwk >>> 0, 'arg0 (Instance) must be pwk');
+	assert.equal(kernel.mem.readU32(outBuf + 4) >>> 0, outBuf >>> 0, 'arg1 (Context) must be pv');
+	assert.equal(kernel.mem.readU32(outBuf + 8) >>> 0, pwk >>> 0, 'arg2 (Work) must be pwk');
+	assert.notEqual(kernel.mem.readU32(outBuf + 12) >>> 0, 0, 'ESP must be recorded');
+	assert.ok(stderrLines.some((l) => l.includes('[win32-thread] origin=SubmitThreadpoolWork')));
+	assert.ok(stderrLines.some((l) => l.includes('[win32-tp-entry]') && l.includes('origin=SubmitThreadpoolWork')));
+});
+
+test('heapAlloc then heapFree preserves original bytes on stale read (no zeroing or poisoning)', () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({ kernel: ntKernel, compatProfile: 'win10', memoryMb: 16 });
+
+	const addr = kernel.mem.heapAlloc(32, false);
+	assert.notEqual(addr, 0);
+	const pattern = new Uint8Array(32);
+	for (let i = 0; i < 32; i++) pattern[i] = 0xa0 + i;
+	kernel.mem.writeBytes(addr, pattern);
+
+	assert.equal(kernel.mem.heapFree(addr), true);
+	const stale = kernel.mem.readBytes(addr, 32);
+	assert.deepEqual(stale, pattern, 'heapFree must not zero or poison freed memory');
+});
+
+test('HeapReAlloc preserves copied prefix and does not zero a reused tail without HEAP_ZERO_MEMORY', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({ kernel: ntKernel, compatProfile: 'win10', memoryMb: 16 });
+
+	// Pre-seed a 64-byte free bucket block with 0x5c so the next 64-byte non-zero alloc reuses it.
+	const seedBlock = kernel.mem.heapAlloc(64, false);
+	const fill64 = new Uint8Array(64).fill(0x5c);
+	kernel.mem.writeBytes(seedBlock, fill64);
+	assert.equal(kernel.mem.heapFree(seedBlock), true);
+
+	// Allocate a 16-byte source block and populate it with 0x11..0x20.
+	const src = kernel.mem.heapAlloc(16, false);
+	const prefix = new Uint8Array(16);
+	for (let i = 0; i < 16; i++) prefix[i] = 0x11 + i;
+	kernel.mem.writeBytes(src, prefix);
+
+	// Grow from 16 to 64 without HEAP_ZERO_MEMORY (dwFlags = 0).
+	const grown = await callWin32Api(kernel, 'kernel32.dll', 'HeapReAlloc', [0x0002_0000, 0, src, 64]);
+	assert.equal(grown >>> 0, seedBlock >>> 0, 'reused 64-byte free bucket block');
+
+	const gotPrefix = kernel.mem.readBytes(grown, 16);
+	const gotTail = kernel.mem.readBytes(grown + 16, 48);
+	assert.deepEqual(gotPrefix, prefix, 'copied prefix must match old content');
+	assert.deepEqual(gotTail, new Uint8Array(48).fill(0x5c), 'reused tail must not be zeroed when HEAP_ZERO_MEMORY is unset');
+});
+
+test('WriteFile and ReadFile respect exact lengths and host write guard logs and clamps overruns', async () => {
+	const files = new Map();
+	const dirs = new Set(['/', '/c', '/drive_c', '/C', '/nt', '/nt/c']);
+	const enc = new TextEncoder();
+	const dec = new TextDecoder();
+	const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+	const memFs = {
+		async readFile(p) {
+			const b = files.get(p);
+			if (!b) throw enoent(p);
+			return dec.decode(b);
+		},
+		async writeFile(p, d) {
+			files.set(p, enc.encode(d));
+		},
+		async readFileBytes(p) {
+			const b = files.get(p);
+			if (!b) throw enoent(p);
+			return new Uint8Array(b);
+		},
+		async writeFileBytes(p, d) {
+			files.set(p, new Uint8Array(d));
+		},
+		async readdir(p) {
+			if (!dirs.has(p)) throw enoent(p);
+			return [];
+		},
+		async mkdir(p) {
+			dirs.add(p);
+		},
+		async stat(p) {
+			if (dirs.has(p)) return { isDirectory: true, size: 0, mtimeMs: 1_700_000_000_000 };
+			const b = files.get(p);
+			if (b) return { isDirectory: false, size: b.length, mtimeMs: 1_700_000_000_000 };
+			throw enoent(p);
+		},
+		async exists(p) {
+			return dirs.has(p) || files.has(p);
+		},
+		async unlink(p) {
+			files.delete(p);
+		},
+	};
+	const ntKernel = new NtKernel(memFs);
+	const rootPosix = ntKernel.objectManager.windowsToPosix('C:\\').replace(/\/+$/, '') || '/';
+	dirs.add(rootPosix);
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+
+	const pathBuf = kernel.mem.heapAlloc(64, true);
+	kernel.mem.writeBytes(pathBuf, new TextEncoder().encode('C:\\guard_test.bin\0'));
+	// CreateFileA(lpFileName, GENERIC_READ|GENERIC_WRITE=0xc0000000, 0, 0, CREATE_ALWAYS=2, 0x80, 0)
+	const hFile = await callWin32Api(kernel, 'kernel32.dll', 'CreateFileA', [
+		pathBuf,
+		0xc000_0000,
+		0,
+		0,
+		2,
+		0x80,
+		0,
+	]);
+	assert.notEqual(hFile >>> 0, 0xffff_ffff);
+
+	// Write exactly 10 bytes from a 16-byte buffer containing trailing sentinels.
+	const srcBuf = kernel.mem.heapAlloc(16, false);
+	kernel.mem.writeBytes(srcBuf, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xee, 0xee, 0xee, 0xee, 0xee, 0xee]));
+	const writtenPtr = kernel.mem.heapAlloc(4, true);
+	const wOk = await callWin32Api(kernel, 'kernel32.dll', 'WriteFile', [hFile, srcBuf, 10, writtenPtr, 0]);
+	assert.equal(wOk, 1);
+	assert.equal(kernel.mem.readU32(writtenPtr), 10);
+
+	// Rewind to 0 via SetFilePointer(hFile, 0, 0, FILE_BEGIN=0).
+	await callWin32Api(kernel, 'kernel32.dll', 'SetFilePointer', [hFile, 0, 0, 0]);
+
+	// Read only 6 bytes into a 16-byte destination pre-filled with 0xdd sentinels.
+	const dstBuf = kernel.mem.heapAlloc(16, false);
+	kernel.mem.writeBytes(dstBuf, new Uint8Array(16).fill(0xdd));
+	const readPtr = kernel.mem.heapAlloc(4, true);
+	const rOk = await callWin32Api(kernel, 'kernel32.dll', 'ReadFile', [hFile, dstBuf, 6, readPtr, 0]);
+	assert.equal(rOk, 1);
+	assert.equal(kernel.mem.readU32(readPtr), 6);
+	assert.deepEqual(kernel.mem.readBytes(dstBuf, 6), new Uint8Array([1, 2, 3, 4, 5, 6]));
+	assert.deepEqual(kernel.mem.readBytes(dstBuf + 6, 10), new Uint8Array(10).fill(0xdd), 'bytes past nBytes must remain untouched');
+	assert.equal(kernel.win32.getWriteGuardViolations(), 0);
+
+	// Verify writeGuestBytesGuarded logs and clamps when actual > intendedLen.
+	const guardBuf = kernel.mem.heapAlloc(16, false);
+	kernel.mem.writeBytes(guardBuf, new Uint8Array(16).fill(0xcc));
+	const clamped = kernel.win32.writeGuestBytesGuarded('TestApi', guardBuf, new Uint8Array([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]), 4);
+	assert.equal(clamped, 4);
+	assert.deepEqual(kernel.mem.readBytes(guardBuf, 6), new Uint8Array([0x11, 0x22, 0x33, 0x44, 0xcc, 0xcc]));
+	assert.equal(kernel.win32.getWriteGuardViolations(), 1);
+	assert.ok(stderrLines.some((l) => l.includes('[win32-write-guard] overrun api=TestApi') && l.includes('intended=4 actual=6')));
+
+	await callWin32Api(kernel, 'kernel32.dll', 'CloseHandle', [hFile]);
+});
