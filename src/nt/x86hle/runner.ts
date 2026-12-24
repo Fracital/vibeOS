@@ -901,6 +901,10 @@ export class X86HleKernel {
 	private eipRingCount = 0;
 	private lastWildJumpTraceInsn = -1;
 	private wildJumpTraceCount = 0;
+	private runawayLoopEip = 0;
+	private runawayStartEsi = 0;
+	private runawayLastEsi = 0;
+	private runawaySweptBytes = 0;
 	private readonly suspendedGuiThreads = new Map<
 		number,
 		{
@@ -1070,6 +1074,9 @@ export class X86HleKernel {
 		this.mem = options.sharedMemory
 			? new SharedGuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 1024)
 			: new GuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 1024);
+		this.mem.onHeapDiagnostic = (line) => {
+			this.callbacks.onStderr?.(line);
+		};
 		this.imports = new HleImportRegistry();
 		this.moduleLoader = new ModuleLoader(this.mem, this.imports);
 		this.threads = new Win32ThreadManager(this.mem, {
@@ -2073,11 +2080,89 @@ export class X86HleKernel {
 		}
 	}
 
+	private emitVectorCrashWindow(label: string, baseAddr: number): void {
+		const base = baseAddr >>> 0;
+		const readWord = (addr: number): string =>
+			addr >= PAGE_SIZE && this.mem.isMapped(addr, 4)
+				? `0x${this.mem.readU32(addr).toString(16)}`
+				: 'unmapped';
+		const hdr =
+			`-0x20=${readWord((base - 0x20) >>> 0)} -0x18=${readWord((base - 0x18) >>> 0)} ` +
+			`-0x10=${readWord((base - 0x10) >>> 0)} -0x08=${readWord((base - 0x08) >>> 0)}`;
+		const beforeWords: string[] = [];
+		const afterWords: string[] = [];
+		for (let off = -128; off < 0; off += 4) {
+			beforeWords.push(readWord((base + off) >>> 0));
+		}
+		for (let off = 0; off < 128; off += 4) {
+			afterWords.push(readWord((base + off) >>> 0));
+		}
+		const line =
+			`[x86hle] vector-crash-window: ${label}=0x${base.toString(16)} ` +
+			`header(${hdr}) before128=[${beforeWords.join(',')}] after128=[${afterWords.join(',')}]`;
+		this.callbacks.onStderr?.(line + '\n');
+		console.error(line);
+	}
+
+	private emitHeapAuditDiagnostic(context: string): void {
+		const report = this.mem.auditHeapConsistency();
+		const broken = this.mem.getFirstBrokenCanary();
+		const line =
+			`[x86hle] heap-audit(${context}): ok=${report.ok} checked=${report.checkedBlocks} ` +
+			`live=${report.liveBlocks} free=${report.freeBlocks}` +
+			(report.violation ? ` violation=${report.violation.kind}:${report.violation.message}` : '') +
+			(broken
+				? ` firstBrokenCanary=0x${broken.addr.toString(16)}(${broken.side},size=${broken.size},allocSeq=${broken.allocSeq},freeCount=${broken.freeCount},lastTouchedSeq=${broken.lastTouchedSeq})`
+				: '');
+		this.callbacks.onStderr?.(line + '\n');
+		console.error(line);
+	}
+
+	private checkRunawayMonotonicWrite(): void {
+		const eip = this.cpu.eip >>> 0;
+		const esi = this.cpu.esi >>> 0;
+		if (
+			this.runawayLoopEip !== 0 &&
+			Math.abs(eip - this.runawayLoopEip) <= 64 &&
+			esi > this.runawayLastEsi &&
+			esi - this.runawayLastEsi <= 0x0100_0000
+		) {
+			this.runawaySweptBytes += esi - this.runawayLastEsi;
+			this.runawayLastEsi = esi;
+			if (this.runawaySweptBytes >= 32 * 1024 * 1024) {
+				const swept = this.runawaySweptBytes;
+				const line =
+					`[x86hle] runaway-write-detected: eip=0x${eip.toString(16)} ` +
+					`startAddr=0x${this.runawayStartEsi.toString(16)} endAddr=0x${esi.toString(16)} ` +
+					`bytes=${swept} insns=${this.cpu.instructionCount} ` +
+					`ecx=0x${(this.cpu.ecx >>> 0).toString(16)} edi=0x${(this.cpu.edi >>> 0).toString(16)}`;
+				this.callbacks.onStderr?.(line + '\n');
+				console.error(line);
+				this.emitVectorCrashWindow('esi', esi);
+				this.emitVectorCrashWindow('ecx', this.cpu.ecx >>> 0);
+				this.emitHeapAuditDiagnostic('runaway-write');
+				this.runawaySweptBytes = 0;
+				throw new GuestMemoryError(
+					`Runaway monotonic write sweep detected (eip=0x${eip.toString(16)}, bytes=${swept})`,
+					esi,
+				);
+			}
+		} else {
+			this.runawayLoopEip = eip;
+			this.runawayStartEsi = esi;
+			this.runawayLastEsi = esi;
+			this.runawaySweptBytes = 0;
+		}
+	}
+
 	private handleGuestExecutionError(err: unknown): never {
 		if (err instanceof X86DecodeError) {
 			this.emitWildJumpTrace(`X86DecodeError(${err.message},op=0x${(err.opcode >>> 0).toString(16)})`, err.eip, true);
 		} else if (err instanceof GuestMemoryError) {
 			this.emitWildJumpTrace(`GuestMemoryError(${err.message})`, this.cpu.eip, true);
+			this.emitVectorCrashWindow('esi', this.cpu.esi >>> 0);
+			this.emitVectorCrashWindow('ecx', this.cpu.ecx >>> 0);
+			this.emitHeapAuditDiagnostic('crash');
 		}
 		throw err;
 	}
@@ -2693,6 +2778,7 @@ export class X86HleKernel {
 					const burst = this.cpu.stepBurst(Math.min(remaining, 25_000), onSyncHle);
 					if (burst > 0) {
 						this.recordEipTrace(this.cpu.eip);
+						this.checkRunawayMonotonicWrite();
 						steps += burst;
 						const nowMs = performance.now();
 						if (nowMs >= deadline) {

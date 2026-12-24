@@ -520,6 +520,7 @@ interface GuestMemoryInternal {
 	imageBlocks: Map<number, VirtualAllocBlock>;
 	highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }>;
 	heapBlocks: Map<number, HleSnapshotHeapBlock>;
+	heapBlocksByRawAddr?: Map<number, HleSnapshotHeapBlock>;
 	freeHeapBuckets: HleSnapshotHeapBlock[][];
 	freeLargeHeapBlocks: HleSnapshotHeapBlock[];
 	freeLargeEndMap: Map<number, HleSnapshotHeapBlock>;
@@ -1760,6 +1761,7 @@ function restoreMemoryMetadata(
 		memInt.highMappings.push({ ...m });
 	}
 	memInt.heapBlocks.clear();
+	memInt.heapBlocksByRawAddr?.clear();
 	for (const bucket of memInt.freeHeapBuckets) bucket.length = 0;
 	memInt.freeLargeHeapBlocks.length = 0;
 	memInt.freeLargeEndMap.clear();
@@ -1783,12 +1785,15 @@ function restoreHeapBlockSlice(
 		const bucket = typeof v.bucket === 'number' ? v.bucket : heapBucketForSize(v.size);
 		v.bucket = bucket;
 		heapMap.set(k, v);
+		const rawAddr = ((v as { rawAddr?: number }).rawAddr ?? v.addr) >>> 0;
+		const rawSize = ((v as { rawSize?: number }).rawSize ?? v.size) >>> 0;
+		memInt.heapBlocksByRawAddr?.set(rawAddr, v);
 		if (v.free) {
 			if (bucket >= 0 && bucket < bucketCount) {
 				freeBuckets[bucket].push(v);
 			} else {
 				freeLarge.push(v);
-				freeLargeEnd.set((v.addr + v.size) >>> 0, v);
+				freeLargeEnd.set((rawAddr + rawSize) >>> 0, v);
 			}
 		}
 	}

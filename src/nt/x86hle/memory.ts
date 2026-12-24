@@ -66,11 +66,53 @@ function heapBucketForSize(size: number): number {
 	return 28 - Math.clz32((size - 1) >>> 0);
 }
 
+const HEAP_CANARY_WORDS = [0xcafe_babe, 0xdead_beef, 0x5a5a_5a5a, 0xa5a5_a5a5] as const;
+const HEAP_CANARY_BYTES = 16;
+
 interface HeapBlock {
 	addr: number;
 	size: number;
 	bucket: number;
 	free: boolean;
+	rawAddr?: number;
+	rawSize?: number;
+	hasCanary?: boolean;
+	requestedSize?: number;
+	allocSeq?: number;
+	freeCount?: number;
+	lastTouchedSeq?: number;
+}
+
+export interface HeapCanaryViolation {
+	addr: number;
+	size: number;
+	rawAddr: number;
+	rawSize: number;
+	side: 'head' | 'tail';
+	wordIndex: number;
+	expected: number;
+	actual: number;
+	allocSeq: number;
+	freeCount: number;
+	lastTouchedSeq: number;
+	backingVirtualBlock: string;
+	everReleased: boolean;
+}
+
+export interface HeapAuditViolation {
+	kind: 'overlap' | 'size-violation' | 'free-list-live' | 'free-list-duplicate' | 'canary-broken';
+	message: string;
+	blockA?: { addr: number; size: number; free: boolean; bucket: number; allocSeq: number };
+	blockB?: { addr: number; size: number; free: boolean; bucket: number; allocSeq: number };
+	canary?: HeapCanaryViolation;
+}
+
+export interface HeapAuditReport {
+	ok: boolean;
+	checkedBlocks: number;
+	liveBlocks: number;
+	freeBlocks: number;
+	violation: HeapAuditViolation | null;
 }
 
 export interface VirtualProtectBlockChange {
@@ -161,9 +203,81 @@ export class GuestMemory {
 	private readonly imageBlocks = new Map<number, VirtualAllocBlock>();
 	private readonly highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }> = [];
 	private readonly heapBlocks = new Map<number, HeapBlock>();
+	private readonly heapBlocksByRawAddr = new Map<number, HeapBlock>();
 	private readonly freeHeapBuckets: HeapBlock[][] = HEAP_SIZE_CLASSES.map(() => []);
 	private readonly freeLargeHeapBlocks: HeapBlock[] = [];
 	private readonly freeLargeEndMap = new Map<number, HeapBlock>();
+	private readonly quarantinedRanges: Array<{ start: number; end: number }> = [];
+	private heapOpSeq = 0;
+	private firstBrokenCanary: HeapCanaryViolation | null = null;
+	private runawayWriteThresholdBytes = 16 * 1024 * 1024;
+	private sweep0Start = 0;
+	private sweep0Last = 0;
+	private sweep0Bytes = 0;
+	private sweep1Start = 0;
+	private sweep1Last = 0;
+	private sweep1Bytes = 0;
+	onHeapDiagnostic?: (line: string) => void;
+
+	setRunawayWriteThresholdBytes(bytes: number): void {
+		this.runawayWriteThresholdBytes = Math.max(0, bytes >>> 0);
+		this.sweep0Start = 0;
+		this.sweep0Last = 0;
+		this.sweep0Bytes = 0;
+		this.sweep1Start = 0;
+		this.sweep1Last = 0;
+		this.sweep1Bytes = 0;
+	}
+
+	private recordMonotonicWrite(u: number): void {
+		const threshold = this.runawayWriteThresholdBytes;
+		if (threshold === 0) return;
+		const d0 = u - this.sweep0Last;
+		if (this.sweep0Last !== 0 && d0 > 0 && d0 <= 16) {
+			this.sweep0Last = u;
+			this.sweep0Bytes += d0;
+			if (this.sweep0Bytes >= threshold) {
+				const start = this.sweep0Start;
+				const swept = this.sweep0Bytes;
+				this.sweep0Bytes = 0;
+				const line = `[x86hle] runaway-write-detected: startAddr=0x${start.toString(16)} endAddr=0x${u.toString(16)} bytes=${swept}`;
+				this.onHeapDiagnostic?.(line + '\n');
+				console.error(line);
+				throw new GuestMemoryError(
+					`Runaway monotonic write sweep detected (start=0x${start.toString(16)}, end=0x${u.toString(16)}, bytes=${swept})`,
+					u,
+				);
+			}
+			return;
+		}
+		const d1 = u - this.sweep1Last;
+		if (this.sweep1Last !== 0 && d1 > 0 && d1 <= 16) {
+			this.sweep1Last = u;
+			this.sweep1Bytes += d1;
+			if (this.sweep1Bytes >= threshold) {
+				const start = this.sweep1Start;
+				const swept = this.sweep1Bytes;
+				this.sweep1Bytes = 0;
+				const line = `[x86hle] runaway-write-detected: startAddr=0x${start.toString(16)} endAddr=0x${u.toString(16)} bytes=${swept}`;
+				this.onHeapDiagnostic?.(line + '\n');
+				console.error(line);
+				throw new GuestMemoryError(
+					`Runaway monotonic write sweep detected (start=0x${start.toString(16)}, end=0x${u.toString(16)}, bytes=${swept})`,
+					u,
+				);
+			}
+			return;
+		}
+		if (this.sweep0Last === 0 || (this.sweep1Last !== 0 && this.sweep0Bytes <= this.sweep1Bytes)) {
+			this.sweep0Start = u;
+			this.sweep0Last = u;
+			this.sweep0Bytes = 0;
+		} else {
+			this.sweep1Start = u;
+			this.sweep1Last = u;
+			this.sweep1Bytes = 0;
+		}
+	}
 	private readonly guardRanges: Array<{ start: number; end: number }> = [];
 	private guardMin = 0xffff_ffff;
 	private guardMax = 0;
@@ -533,6 +647,9 @@ export class GuestMemory {
 		if (u + 4 <= this.u8.byteLength) {
 			if (this.guardRanges.length > 0 && u + 4 > this.guardMin && u < this.guardMax) {
 				this.checkGuard(u, 4);
+			}
+			if (this.runawayWriteThresholdBytes > 0) {
+				this.recordMonotonicWrite(u);
 			}
 			if ((u & 3) === 0) {
 				this.u32[u >>> 2] = value >>> 0;
@@ -1208,6 +1325,54 @@ export class GuestMemory {
 		return base;
 	}
 
+	private detachHeapBlocksInRange(start: number, end: number, op: 'MEM_RELEASE' | 'MEM_DECOMMIT'): number {
+		let liveDetached = 0;
+		let firstLiveAddr = 0;
+		const toDetach: HeapBlock[] = [];
+		for (const blk of this.heapBlocks.values()) {
+			const bStart = this.rawAddrOf(blk);
+			const bEnd = (bStart + this.rawSizeOf(blk)) >>> 0;
+			if (bStart < end && bEnd > start) {
+				toDetach.push(blk);
+			}
+		}
+		for (const blk of toDetach) {
+			if (!blk.free) {
+				liveDetached++;
+				if (firstLiveAddr === 0) firstLiveAddr = blk.addr;
+			}
+			blk.free = true;
+			this.heapBlocks.delete(blk.addr);
+			this.heapBlocksByRawAddr.delete(this.rawAddrOf(blk));
+			if (blk.bucket >= 0) {
+				const fb = this.freeHeapBuckets[blk.bucket];
+				const idx = fb.indexOf(blk);
+				if (idx >= 0) {
+					const last = fb.pop()!;
+					if (idx < fb.length) fb[idx] = last;
+				}
+			} else {
+				this.removeLargeFreeBlock(blk);
+			}
+		}
+		if (this.heapCursor !== 0 && this.heapCursor < end && this.heapLimit > start) {
+			this.heapCursor = 0;
+			this.heapLimit = 0;
+		}
+		if (liveDetached > 0) {
+			this.quarantinedRanges.push({
+				start: start & ~(ALLOC_GRANULARITY - 1),
+				end: alignUp(end, ALLOC_GRANULARITY),
+			});
+			const line =
+				`[x86hle] virtualFree-live-heap-overlap: op=${op} range=0x${start.toString(16)}..0x${end.toString(16)} ` +
+				`liveDetached=${liveDetached} firstBlock=0x${firstLiveAddr.toString(16)}`;
+			this.onHeapDiagnostic?.(line + '\n');
+			console.error(line);
+		}
+		return liveDetached;
+	}
+
 	virtualFree(addr: number, size = 0, freeType = MEM_RELEASE): boolean {
 		const reqAddr = addr >>> 0;
 		if (reqAddr < PAGE_SIZE) return false;
@@ -1220,13 +1385,25 @@ export class GuestMemory {
 				reqSize === 0 && pageBase === blk.base
 					? blk.size
 					: Math.min(alignUp((reqAddr - pageBase) + Math.max(1, reqSize), PAGE_SIZE), blk.base + blk.size - pageBase);
+			this.detachHeapBlocksInRange(pageBase, (pageBase + decommitSize) >>> 0, 'MEM_DECOMMIT');
 			this.decommitVirtualRange(blk, pageBase, decommitSize);
 			return true;
 		}
 		const granBase = reqAddr & ~(ALLOC_GRANULARITY - 1);
-		if (this.virtualBlocks.delete(granBase)) return true;
+		const granBlk = this.virtualBlocks.get(granBase);
+		if (granBlk) {
+			this.detachHeapBlocksInRange(granBlk.base, (granBlk.base + granBlk.size) >>> 0, 'MEM_RELEASE');
+			this.virtualBlocks.delete(granBase);
+			return true;
+		}
 		const pageBase = reqAddr & ~(PAGE_SIZE - 1);
-		return this.virtualBlocks.delete(pageBase);
+		const pageBlk = this.virtualBlocks.get(pageBase);
+		if (pageBlk) {
+			this.detachHeapBlocksInRange(pageBlk.base, (pageBlk.base + pageBlk.size) >>> 0, 'MEM_RELEASE');
+			this.virtualBlocks.delete(pageBase);
+			return true;
+		}
+		return false;
 	}
 
 	private overlapsVirtual(base: number, size: number): boolean {
@@ -1240,6 +1417,19 @@ export class GuestMemory {
 		for (const blk of this.imageBlocks.values()) {
 			const blkEnd = alignUp(blk.base + blk.size, ALLOC_GRANULARITY);
 			if (base < blkEnd && end > blk.base) {
+				return true;
+			}
+		}
+		for (const blk of this.heapBlocks.values()) {
+			if (blk.free) continue;
+			const bStart = this.rawAddrOf(blk);
+			const bEnd = alignUp(bStart + this.rawSizeOf(blk), ALLOC_GRANULARITY);
+			if (base < bEnd && end > bStart) {
+				return true;
+			}
+		}
+		for (const q of this.quarantinedRanges) {
+			if (base < q.end && end > q.start) {
 				return true;
 			}
 		}
@@ -1328,14 +1518,276 @@ export class GuestMemory {
 					}
 				}
 			}
+			if (conflictEnd === 0) {
+				for (const blk of this.heapBlocks.values()) {
+					if (blk.free) continue;
+					const bStart = this.rawAddrOf(blk);
+					const bEnd = alignUp(bStart + this.rawSizeOf(blk), ALLOC_GRANULARITY);
+					if (candidate < bEnd && candidate + reservedSpan > bStart) {
+						conflictEnd = bEnd;
+						break;
+					}
+				}
+			}
+			if (conflictEnd === 0) {
+				for (const q of this.quarantinedRanges) {
+					if (candidate < q.end && candidate + reservedSpan > q.start) {
+						conflictEnd = q.end;
+						break;
+					}
+				}
+			}
 			if (conflictEnd === 0) return candidate;
 			candidate = alignUp(conflictEnd, alignment);
 		}
 		return 0;
 	}
 
+	private rawAddrOf(blk: HeapBlock): number {
+		return (blk.rawAddr ?? blk.addr) >>> 0;
+	}
+
+	private rawSizeOf(blk: HeapBlock): number {
+		return (blk.rawSize ?? blk.size) >>> 0;
+	}
+
+	private writeBlockCanaries(blk: HeapBlock): void {
+		if (!blk.hasCanary) return;
+		const head = (blk.addr - HEAP_CANARY_BYTES) >>> 0;
+		const tail = (blk.addr + blk.size) >>> 0;
+		for (let i = 0; i < 4; i++) {
+			this.writeU32((head + i * 4) >>> 0, HEAP_CANARY_WORDS[i]);
+			this.writeU32((tail + i * 4) >>> 0, HEAP_CANARY_WORDS[i]);
+		}
+	}
+
+	checkBlockCanary(blk: HeapBlock): HeapCanaryViolation | null {
+		if (!blk.hasCanary) return null;
+		const head = (blk.addr - HEAP_CANARY_BYTES) >>> 0;
+		const tail = (blk.addr + blk.size) >>> 0;
+		const buildViolation = (
+			side: 'head' | 'tail',
+			wordIndex: number,
+			expected: number,
+			actual: number,
+		): HeapCanaryViolation => {
+			const rAddr = this.rawAddrOf(blk);
+			const rSize = this.rawSizeOf(blk);
+			const vblk = this.findContainingVirtualBlock(rAddr, 1);
+			const everReleased = this.quarantinedRanges.some(
+				(q) => rAddr < q.end && rAddr + rSize > q.start,
+			);
+			return {
+				addr: blk.addr >>> 0,
+				size: blk.size >>> 0,
+				rawAddr: rAddr,
+				rawSize: rSize,
+				side,
+				wordIndex,
+				expected,
+				actual,
+				allocSeq: blk.allocSeq ?? 0,
+				freeCount: blk.freeCount ?? 0,
+				lastTouchedSeq: blk.lastTouchedSeq ?? 0,
+				backingVirtualBlock: vblk
+					? `0x${vblk.base.toString(16)}+0x${vblk.size.toString(16)}(prot=0x${vblk.protect.toString(16)})`
+					: 'none',
+				everReleased,
+			};
+		};
+		if (this.isMapped(head, HEAP_CANARY_BYTES)) {
+			for (let i = 0; i < 4; i++) {
+				const actual = this.readU32((head + i * 4) >>> 0) >>> 0;
+				const expected = HEAP_CANARY_WORDS[i] >>> 0;
+				if (actual !== expected) {
+					return buildViolation('head', i, expected, actual);
+				}
+			}
+		}
+		if (this.isMapped(tail, HEAP_CANARY_BYTES)) {
+			for (let i = 0; i < 4; i++) {
+				const actual = this.readU32((tail + i * 4) >>> 0) >>> 0;
+				const expected = HEAP_CANARY_WORDS[i] >>> 0;
+				if (actual !== expected) {
+					return buildViolation('tail', i, expected, actual);
+				}
+			}
+		}
+		return null;
+	}
+
+	getFirstBrokenCanary(): HeapCanaryViolation | null {
+		return this.firstBrokenCanary;
+	}
+
+	auditHeapConsistency(): HeapAuditReport {
+		const blocks = Array.from(this.heapBlocks.values());
+		let liveBlocks = 0;
+		let freeBlocks = 0;
+		for (const b of blocks) {
+			if (b.free) freeBlocks++;
+			else liveBlocks++;
+		}
+
+		// 1. Check block sizes and live canaries.
+		for (const b of blocks) {
+			if (b.size <= 0) {
+				return {
+					ok: false,
+					checkedBlocks: blocks.length,
+					liveBlocks,
+					freeBlocks,
+					violation: {
+						kind: 'size-violation',
+						message: `block 0x${b.addr.toString(16)} has non-positive size ${b.size}`,
+						blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+					},
+				};
+			}
+			if (b.bucket >= 0 && b.size !== HEAP_SIZE_CLASSES[b.bucket]) {
+				return {
+					ok: false,
+					checkedBlocks: blocks.length,
+					liveBlocks,
+					freeBlocks,
+					violation: {
+						kind: 'size-violation',
+						message: `bucket ${b.bucket} block 0x${b.addr.toString(16)} size ${b.size} != ${HEAP_SIZE_CLASSES[b.bucket]}`,
+						blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+					},
+				};
+			}
+			if (!b.free && b.requestedSize !== undefined && b.requestedSize > b.size) {
+				return {
+					ok: false,
+					checkedBlocks: blocks.length,
+					liveBlocks,
+					freeBlocks,
+					violation: {
+						kind: 'size-violation',
+						message: `live block 0x${b.addr.toString(16)} size ${b.size} < requested ${b.requestedSize}`,
+						blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+					},
+				};
+			}
+			if (!b.free && b.hasCanary) {
+				const broken = this.checkBlockCanary(b);
+				if (broken) {
+					if (!this.firstBrokenCanary) this.firstBrokenCanary = broken;
+					return {
+						ok: false,
+						checkedBlocks: blocks.length,
+						liveBlocks,
+						freeBlocks,
+						violation: {
+							kind: 'canary-broken',
+							message: `broken ${broken.side} canary on block 0x${broken.addr.toString(16)} (size=${broken.size}, word=${broken.wordIndex}, expected=0x${broken.expected.toString(16)}, actual=0x${broken.actual.toString(16)}, allocSeq=${broken.allocSeq}, freeCount=${broken.freeCount}, lastTouchedSeq=${broken.lastTouchedSeq})`,
+							blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+							canary: broken,
+						},
+					};
+				}
+			}
+		}
+
+		// 2. Check free lists for live blocks or duplicates.
+		const seenFree = new Set<HeapBlock>();
+		for (let bi = 0; bi < this.freeHeapBuckets.length; bi++) {
+			for (const b of this.freeHeapBuckets[bi]) {
+				if (!b.free) {
+					return {
+						ok: false,
+						checkedBlocks: blocks.length,
+						liveBlocks,
+						freeBlocks,
+						violation: {
+							kind: 'free-list-live',
+							message: `live block 0x${b.addr.toString(16)} found in freeHeapBuckets[${bi}]`,
+							blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+						},
+					};
+				}
+				if (seenFree.has(b)) {
+					return {
+						ok: false,
+						checkedBlocks: blocks.length,
+						liveBlocks,
+						freeBlocks,
+						violation: {
+							kind: 'free-list-duplicate',
+							message: `duplicate free block 0x${b.addr.toString(16)} in freeHeapBuckets[${bi}]`,
+							blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+						},
+					};
+				}
+				seenFree.add(b);
+			}
+		}
+		for (const b of this.freeLargeHeapBlocks) {
+			if (!b.free) {
+				return {
+					ok: false,
+					checkedBlocks: blocks.length,
+					liveBlocks,
+					freeBlocks,
+					violation: {
+						kind: 'free-list-live',
+						message: `live block 0x${b.addr.toString(16)} found in freeLargeHeapBlocks`,
+						blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+					},
+				};
+			}
+			if (seenFree.has(b)) {
+				return {
+					ok: false,
+					checkedBlocks: blocks.length,
+					liveBlocks,
+					freeBlocks,
+					violation: {
+						kind: 'free-list-duplicate',
+						message: `duplicate free block 0x${b.addr.toString(16)} in freeLargeHeapBlocks`,
+						blockA: { addr: b.addr, size: b.size, free: b.free, bucket: b.bucket, allocSeq: b.allocSeq ?? 0 },
+					},
+				};
+			}
+			seenFree.add(b);
+		}
+
+		// 3. Sort all blocks by raw start address and check for overlaps.
+		blocks.sort((a, b) => this.rawAddrOf(a) - this.rawAddrOf(b));
+		for (let i = 1; i < blocks.length; i++) {
+			const prev = blocks[i - 1];
+			const cur = blocks[i];
+			const prevEnd = this.rawAddrOf(prev) + this.rawSizeOf(prev);
+			const curStart = this.rawAddrOf(cur);
+			if (prevEnd > curStart) {
+				return {
+					ok: false,
+					checkedBlocks: blocks.length,
+					liveBlocks,
+					freeBlocks,
+					violation: {
+						kind: 'overlap',
+						message: `block 0x${prev.addr.toString(16)} (raw 0x${this.rawAddrOf(prev).toString(16)}..0x${prevEnd.toString(16)}) overlaps block 0x${cur.addr.toString(16)} (raw 0x${curStart.toString(16)})`,
+						blockA: { addr: prev.addr, size: prev.size, free: prev.free, bucket: prev.bucket, allocSeq: prev.allocSeq ?? 0 },
+						blockB: { addr: cur.addr, size: cur.size, free: cur.free, bucket: cur.bucket, allocSeq: cur.allocSeq ?? 0 },
+					},
+				};
+			}
+		}
+
+		return {
+			ok: true,
+			checkedBlocks: blocks.length,
+			liveBlocks,
+			freeBlocks,
+			violation: null,
+		};
+	}
+
 	private removeLargeFreeBlock(blk: HeapBlock): void {
-		this.freeLargeEndMap.delete((blk.addr + blk.size) >>> 0);
+		const rawEnd = (this.rawAddrOf(blk) + this.rawSizeOf(blk)) >>> 0;
+		this.freeLargeEndMap.delete(rawEnd);
 		const idx = this.freeLargeHeapBlocks.indexOf(blk);
 		if (idx >= 0) {
 			const last = this.freeLargeHeapBlocks.pop()!;
@@ -1345,21 +1797,38 @@ export class GuestMemory {
 		}
 	}
 
-	private bumpHeapBlock(allocSize: number, bucket: number, zeroInit: boolean): number {
-		if (this.heapCursor === 0 || this.heapCursor + allocSize > this.heapLimit) {
-			const chunkSize = alignUp(Math.max(allocSize, 256 * 1024), PAGE_SIZE);
+	private bumpHeapBlock(allocSize: number, bucket: number, zeroInit: boolean, requestedSize: number): number {
+		const rawSize = allocSize + HEAP_CANARY_BYTES * 2;
+		if (this.heapCursor === 0 || this.heapCursor + rawSize > this.heapLimit) {
+			const chunkSize = alignUp(Math.max(rawSize, 256 * 1024), PAGE_SIZE);
 			const base = this.virtualAlloc(0, chunkSize);
 			if (base === 0) return 0;
 			this.heapCursor = base;
 			this.heapLimit = base + chunkSize;
 		}
 
-		const addr = this.heapCursor;
-		this.heapCursor += allocSize;
-		const blk: HeapBlock = { addr, size: allocSize, bucket, free: false };
-		this.heapBlocks.set(addr, blk);
-		if (zeroInit) this.zero(addr, allocSize);
-		return addr;
+		const rawAddr = this.heapCursor >>> 0;
+		this.heapCursor = (this.heapCursor + rawSize) >>> 0;
+		const userAddr = (rawAddr + HEAP_CANARY_BYTES) >>> 0;
+		const seq = ++this.heapOpSeq;
+		const blk: HeapBlock = {
+			addr: userAddr,
+			size: allocSize,
+			bucket,
+			free: false,
+			rawAddr,
+			rawSize,
+			hasCanary: true,
+			requestedSize,
+			allocSeq: seq,
+			freeCount: 0,
+			lastTouchedSeq: seq,
+		};
+		this.heapBlocks.set(userAddr, blk);
+		this.heapBlocksByRawAddr.set(rawAddr, blk);
+		if (zeroInit) this.zero(userAddr, allocSize);
+		this.writeBlockCanaries(blk);
+		return userAddr;
 	}
 
 	heapAlloc(size: number, zeroInit = false): number {
@@ -1373,44 +1842,70 @@ export class GuestMemory {
 			if (freeBucket.length > 0) {
 				const blk = freeBucket.pop()!;
 				blk.free = false;
+				blk.requestedSize = reqSize;
+				const seq = ++this.heapOpSeq;
+				blk.allocSeq = seq;
+				blk.lastTouchedSeq = seq;
 				if (zeroInit) this.zero(blk.addr, allocSize);
+				if (blk.hasCanary) this.writeBlockCanaries(blk);
 				return blk.addr;
 			}
-			return this.bumpHeapBlock(allocSize, bucket, zeroInit);
+			return this.bumpHeapBlock(allocSize, bucket, zeroInit, reqSize);
 		}
 
 		// Large block path (> 4096 bytes) with first-fit reuse and remainder splitting.
 		// Keep 16-byte alignment (Windows x64 MEMORY_ALLOCATION_ALIGNMENT) so subsequent
 		// bump allocations stay 16-byte aligned for SSE movdqa/movaps accesses.
 		const alignedSize = alignUp(reqSize, 16);
+		const neededRawWithCanary = alignedSize + HEAP_CANARY_BYTES * 2;
 		for (let i = 0; i < this.freeLargeHeapBlocks.length; i++) {
 			const blk = this.freeLargeHeapBlocks[i];
-			if (blk.size >= alignedSize) {
-				this.freeLargeEndMap.delete((blk.addr + blk.size) >>> 0);
+			const blkRawAddr = this.rawAddrOf(blk);
+			const blkRawSize = this.rawSizeOf(blk);
+			const canUseCanary = blk.hasCanary === true && blkRawSize >= neededRawWithCanary;
+			const neededRaw = canUseCanary ? neededRawWithCanary : alignedSize;
+			if (blkRawSize >= neededRaw && (canUseCanary || !blk.hasCanary)) {
+				this.freeLargeEndMap.delete((blkRawAddr + blkRawSize) >>> 0);
 				const last = this.freeLargeHeapBlocks.pop()!;
 				if (i < this.freeLargeHeapBlocks.length) {
 					this.freeLargeHeapBlocks[i] = last;
 				}
-				const remainder = blk.size - alignedSize;
-				if (remainder > HEAP_MAX_SMALL_SIZE) {
+				const remainderRaw = blkRawSize - neededRaw;
+				const minSplitRemainder = canUseCanary ? HEAP_MAX_SMALL_SIZE + HEAP_CANARY_BYTES * 2 : HEAP_MAX_SMALL_SIZE;
+				if (remainderRaw > minSplitRemainder) {
+					const remRawAddr = (blkRawAddr + neededRaw) >>> 0;
+					const remUserAddr = canUseCanary ? (remRawAddr + HEAP_CANARY_BYTES) >>> 0 : remRawAddr;
+					const remUserSize = canUseCanary ? remainderRaw - HEAP_CANARY_BYTES * 2 : remainderRaw;
 					const remBlk: HeapBlock = {
-						addr: (blk.addr + alignedSize) >>> 0,
-						size: remainder,
+						addr: remUserAddr,
+						size: remUserSize,
 						bucket: -1,
 						free: true,
+						rawAddr: remRawAddr,
+						rawSize: remainderRaw,
+						hasCanary: canUseCanary,
 					};
+					blk.rawSize = neededRaw;
 					blk.size = alignedSize;
 					this.heapBlocks.set(remBlk.addr, remBlk);
+					this.heapBlocksByRawAddr.set(remRawAddr, remBlk);
 					this.freeLargeHeapBlocks.push(remBlk);
-					this.freeLargeEndMap.set((remBlk.addr + remBlk.size) >>> 0, remBlk);
+					this.freeLargeEndMap.set((remRawAddr + remainderRaw) >>> 0, remBlk);
+				} else {
+					blk.size = canUseCanary ? blkRawSize - HEAP_CANARY_BYTES * 2 : blkRawSize;
 				}
 				blk.free = false;
+				blk.requestedSize = reqSize;
+				const seq = ++this.heapOpSeq;
+				blk.allocSeq = seq;
+				blk.lastTouchedSeq = seq;
 				if (zeroInit) this.zero(blk.addr, blk.size);
+				if (blk.hasCanary) this.writeBlockCanaries(blk);
 				return blk.addr;
 			}
 		}
 
-		return this.bumpHeapBlock(alignedSize, -1, zeroInit);
+		return this.bumpHeapBlock(alignedSize, -1, zeroInit, reqSize);
 	}
 
 	heapFree(addr: number): boolean {
@@ -1418,7 +1913,32 @@ export class GuestMemory {
 		if (u === 0) return true;
 		const blk = this.heapBlocks.get(u);
 		if (!blk || blk.free) return false;
+		if (blk.hasCanary) {
+			const broken = this.checkBlockCanary(blk);
+			if (broken) {
+				if (!this.firstBrokenCanary) this.firstBrokenCanary = broken;
+				const line =
+					`[x86hle] heap-canary-broken: side=${broken.side} addr=0x${broken.addr.toString(16)} ` +
+					`raw=0x${broken.rawAddr.toString(16)}+0x${broken.rawSize.toString(16)} ` +
+					`size=${broken.size} word=${broken.wordIndex} expected=0x${broken.expected.toString(16)} ` +
+					`actual=0x${broken.actual.toString(16)} vblk=${broken.backingVirtualBlock} ` +
+					`everReleased=${broken.everReleased} allocSeq=${broken.allocSeq} ` +
+					`freeCount=${broken.freeCount} lastTouchedSeq=${broken.lastTouchedSeq}`;
+				this.onHeapDiagnostic?.(line + '\n');
+				console.error(line);
+			}
+		}
 		blk.free = true;
+		blk.freeCount = (blk.freeCount ?? 0) + 1;
+		blk.lastTouchedSeq = ++this.heapOpSeq;
+
+		// If the backing virtualBlock was already released, detach this dead heap block
+		// completely instead of returning it to any free list.
+		if (!this.getVirtualBlock(this.rawAddrOf(blk))) {
+			this.heapBlocks.delete(blk.addr);
+			this.heapBlocksByRawAddr.delete(this.rawAddrOf(blk));
+			return true;
+		}
 
 		// O(1) push back into segregated size-class bucket
 		if (blk.bucket >= 0) {
@@ -1426,25 +1946,47 @@ export class GuestMemory {
 			return true;
 		}
 
-		// Large block free with O(1) forward and backward coalescing
-		const nextBlk = this.heapBlocks.get((blk.addr + blk.size) >>> 0);
-		if (nextBlk && nextBlk.free && nextBlk.bucket === -1) {
+		// Large block free with O(1) forward and backward coalescing on raw ranges
+		let curRawAddr = this.rawAddrOf(blk);
+		let curRawSize = this.rawSizeOf(blk);
+		const nextRawAddr = (curRawAddr + curRawSize) >>> 0;
+		const nextBlk = this.heapBlocksByRawAddr.get(nextRawAddr) ?? this.heapBlocks.get(nextRawAddr);
+		if (
+			nextBlk &&
+			nextBlk.free &&
+			nextBlk.bucket === -1 &&
+			Boolean(nextBlk.hasCanary) === Boolean(blk.hasCanary) &&
+			this.rawAddrOf(nextBlk) === nextRawAddr
+		) {
 			this.removeLargeFreeBlock(nextBlk);
 			this.heapBlocks.delete(nextBlk.addr);
-			blk.size += nextBlk.size;
+			this.heapBlocksByRawAddr.delete(this.rawAddrOf(nextBlk));
+			curRawSize += this.rawSizeOf(nextBlk);
+			blk.rawSize = curRawSize;
+			blk.size = blk.hasCanary ? curRawSize - HEAP_CANARY_BYTES * 2 : curRawSize;
 		}
 
-		const prevBlk = this.freeLargeEndMap.get(blk.addr);
-		if (prevBlk && prevBlk.free && prevBlk.bucket === -1) {
-			this.freeLargeEndMap.delete((prevBlk.addr + prevBlk.size) >>> 0);
+		const prevBlk = this.freeLargeEndMap.get(curRawAddr);
+		if (
+			prevBlk &&
+			prevBlk.free &&
+			prevBlk.bucket === -1 &&
+			Boolean(prevBlk.hasCanary) === Boolean(blk.hasCanary)
+		) {
+			const prevRawAddr = this.rawAddrOf(prevBlk);
+			const prevRawSize = this.rawSizeOf(prevBlk);
+			this.freeLargeEndMap.delete((prevRawAddr + prevRawSize) >>> 0);
 			this.heapBlocks.delete(blk.addr);
-			prevBlk.size += blk.size;
-			this.freeLargeEndMap.set((prevBlk.addr + prevBlk.size) >>> 0, prevBlk);
+			this.heapBlocksByRawAddr.delete(curRawAddr);
+			const mergedRawSize = prevRawSize + curRawSize;
+			prevBlk.rawSize = mergedRawSize;
+			prevBlk.size = prevBlk.hasCanary ? mergedRawSize - HEAP_CANARY_BYTES * 2 : mergedRawSize;
+			this.freeLargeEndMap.set((prevRawAddr + mergedRawSize) >>> 0, prevBlk);
 			return true;
 		}
 
 		this.freeLargeHeapBlocks.push(blk);
-		this.freeLargeEndMap.set((blk.addr + blk.size) >>> 0, blk);
+		this.freeLargeEndMap.set((curRawAddr + curRawSize) >>> 0, blk);
 		return true;
 	}
 
@@ -1468,6 +2010,42 @@ export class GuestMemory {
 			return this.heapAlloc(req, zeroInit);
 		}
 		if (req <= blk.size) {
+			// Shrink large blocks in place when the freed tail exceeds a large block threshold.
+			if (blk.bucket === -1) {
+				const alignedReq = alignUp(Math.max(1, req), 16);
+				const canUseCanary = blk.hasCanary === true;
+				const newRawSize = alignedReq + (canUseCanary ? HEAP_CANARY_BYTES * 2 : 0);
+				const oldRawSize = this.rawSizeOf(blk);
+				const tailRawSize = oldRawSize - newRawSize;
+				const minTail = canUseCanary ? HEAP_MAX_SMALL_SIZE + HEAP_CANARY_BYTES * 2 : HEAP_MAX_SMALL_SIZE;
+				if (tailRawSize > minTail) {
+					const rawAddr = this.rawAddrOf(blk);
+					const tailRawAddr = (rawAddr + newRawSize) >>> 0;
+					const tailUserAddr = canUseCanary ? (tailRawAddr + HEAP_CANARY_BYTES) >>> 0 : tailRawAddr;
+					const tailUserSize = canUseCanary ? tailRawSize - HEAP_CANARY_BYTES * 2 : tailRawSize;
+					blk.rawSize = newRawSize;
+					blk.size = alignedReq;
+					blk.requestedSize = req;
+					blk.lastTouchedSeq = ++this.heapOpSeq;
+					if (canUseCanary) this.writeBlockCanaries(blk);
+					const tailBlk: HeapBlock = {
+						addr: tailUserAddr,
+						size: tailUserSize,
+						bucket: -1,
+						free: true,
+						rawAddr: tailRawAddr,
+						rawSize: tailRawSize,
+						hasCanary: canUseCanary,
+					};
+					this.heapBlocks.set(tailBlk.addr, tailBlk);
+					this.heapBlocksByRawAddr.set(tailRawAddr, tailBlk);
+					this.freeLargeHeapBlocks.push(tailBlk);
+					this.freeLargeEndMap.set((tailRawAddr + tailRawSize) >>> 0, tailBlk);
+					return u;
+				}
+			}
+			blk.requestedSize = req;
+			blk.lastTouchedSeq = ++this.heapOpSeq;
 			return u;
 		}
 		const next = this.heapAlloc(req, zeroInit);
