@@ -1839,6 +1839,7 @@ export class Win32HleSubsystem {
 		number,
 		{ key: string; handles: number[]; startedAtMs: number; deadlineMs: number; loggedPark: boolean }
 	>();
+	private readonly mainWaitPollDiagLastMs = new Map<number, number>();
 	// Bounded wall-clock deadline (ms) for INFINITE/near-infinite waits across any guest
 	// thread (main or cooperative worker) when no network stream is active. 15 s gives
 	// ample headroom over the 3-6 s OAuth login flow, and mainInfiniteWaitMaxNetCapMs
@@ -5349,15 +5350,26 @@ export class Win32HleSubsystem {
 				}
 			>;
 		};
-		const obj = threadsAny.syncObjects?.get(h);
+		const obj = threadsAny.syncObjects?.get(h) as { futexSlot?: number; signaled?: boolean } | undefined;
 		const futex = threadsAny.futex;
-		const signaled =
+		const futexVal =
 			obj && typeof obj.futexSlot === 'number' && futex
-				? futex[obj.futexSlot] !== 0
+				? futex[obj.futexSlot]
 				: null;
+		const signaled =
+			obj && typeof obj.signaled === 'boolean'
+				? obj.signaled
+				: futexVal !== null
+					? futexVal !== 0
+					: null;
 		const parkedTids = new Set<number>();
+		let mainParkedOnHandle = false;
+		const mainTid = this.threads.mainTid >>> 0;
 		for (const [tid, entry] of this.mainInfiniteWaitDeadlines) {
-			if (entry.handles.includes(h)) parkedTids.add(tid >>> 0);
+			if (entry.handles.includes(h)) {
+				parkedTids.add(tid >>> 0);
+				if ((tid >>> 0) === mainTid) mainParkedOnHandle = true;
+			}
 		}
 		if (threadsAny.threadsByHandle) {
 			for (const t of threadsAny.threadsByHandle.values()) {
@@ -5368,7 +5380,40 @@ export class Win32HleSubsystem {
 			}
 		}
 		const parkedList = [...parkedTids].map((t) => `0x${t.toString(16)}`).join(',');
-		const msg = `[win32-event] ${fn} tid=0x${curTid.toString(16)} handle=${this.describeWaitHandle(h)} kind=${kind} ok=${ok} signaled=${signaled} parkedTids=[${parkedList}]`;
+		const msg = `[win32-event] ${fn} tid=0x${curTid.toString(16)} inCoop=${this.inCooperativeThread} handle=${this.describeWaitHandle(h)} kind=${kind} ok=${ok} futex=${futexVal} signaled=${signaled} mainParkedOnHandle=${mainParkedOnHandle} parkedTids=[${parkedList}]`;
+		console.warn(msg);
+		this.callbacks.onStderr?.(`${msg}\n`);
+	}
+
+	// Throttled (1 line per handle per 5 s) poll-side diagnostic whenever waitForSingleObject
+	// polls a handle tracked in mainInfiniteWaitDeadlines.
+	private maybeLogMainWaitPoll(curTid: number, handle: number, waitRes: number): void {
+		const h = handle >>> 0;
+		const entry = this.mainInfiniteWaitDeadlines.get(curTid);
+		if (!entry || !entry.handles.includes(h)) return;
+		const now = Date.now();
+		const last = this.mainWaitPollDiagLastMs.get(h) ?? 0;
+		if (now - last < 5000) return;
+		this.mainWaitPollDiagLastMs.set(h, now);
+		const kind =
+			this.threads.getSyncObjectKind(h) ??
+			(this.threads.getThreadByHandle(h) ? 'thread' : 'unknown');
+		const threadsAny = this.threads as unknown as {
+			syncObjects?: Map<number, { futexSlot?: number; signaled?: boolean }>;
+			futex?: Int32Array;
+		};
+		const obj = threadsAny.syncObjects?.get(h);
+		const futexVal =
+			obj && typeof obj.futexSlot === 'number' && threadsAny.futex
+				? threadsAny.futex[obj.futexSlot]
+				: null;
+		const signaled =
+			obj && typeof obj.signaled === 'boolean'
+				? obj.signaled
+				: futexVal !== null
+					? futexVal !== 0
+					: null;
+		const msg = `[win32-wait-poll] tid=0x${(curTid >>> 0).toString(16)} handle=${this.describeWaitHandle(h)} kind=${kind} waitRes=0x${(waitRes >>> 0).toString(16)} futex=${futexVal} signaled=${signaled}`;
 		console.warn(msg);
 		this.callbacks.onStderr?.(`${msg}\n`);
 	}
@@ -12022,7 +12067,7 @@ export class Win32HleSubsystem {
 				if (ok && hadWaiter) {
 					this.yieldMainThread = true;
 				}
-				if (ok && (this.waitingForMessage || this.waitingForConsoleInput)) {
+				if (ok && (this.waitingForMessage || this.waitingForConsoleInput || this.mainInfiniteWaitDeadlines.size > 0)) {
 					this.onWake?.();
 				}
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
@@ -12142,6 +12187,7 @@ export class Win32HleSubsystem {
 					dwMilliseconds,
 					this.threads.getCurrentTid(),
 				);
+				this.maybeLogMainWaitPoll(curTid, hHandle, waitRes);
 				if (waitRes === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
 					const coop = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid(), performance.now());
 					if (coop.length > 0) {

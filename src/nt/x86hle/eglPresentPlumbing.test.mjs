@@ -957,3 +957,117 @@ test('SetEvent arriving BEFORE WaitForSingleObjectEx is remembered and returns W
 		kernel.win32.threads.setCurrentTid(origTid);
 	}
 });
+
+test('main thread parked on event wakes via worker SetEvent in runFrame with WAIT_OBJECT_0, zero spin, no timeout; live HTTP stream pauses deadline up to hard cap', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+	kernel.win32.interactiveMode = true;
+	kernel.win32.mainInfiniteWaitTimeoutMs = 60;
+	kernel.win32.mainInfiniteWaitMaxNetCapMs = 150;
+	kernel['loadedImage'] = { sizeOfImage: 0x100000 };
+
+	const hwnd = await createChildQtWindow(kernel, 16, 12);
+	await callWin32Api(kernel, 'user32.dll', 'SetTimer', [hwnd, 1, 1000, 0]);
+	const hEvent = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	assert.notEqual(hEvent, 0);
+
+	const wfsoExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr;
+	const setEventThunk = kernel.imports.register('kernel32.dll', 'SetEvent').thunkAddr;
+
+	// Park main thread at WaitForSingleObjectEx(hEvent, INFINITE, FALSE) inside runFrame.
+	const mainRet = 0x0040_3000;
+	kernel.mem.writeBytes(mainRet, new Uint8Array([0xf4])); // HLT so runFrame stops right after return
+	const sp = 0x001f_f000;
+	kernel.cpu.eip = wfsoExThunk;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, mainRet);
+	kernel.mem.writeU32(sp + 4, hEvent >>> 0);
+	kernel.mem.writeU32(sp + 8, 0xffff_ffff);
+	kernel.mem.writeU32(sp + 12, 0);
+
+	const insnsBefore = kernel.cpu.instructionCount;
+	await kernel.runFrame(1000, 10);
+	assert.equal(kernel.win32.waitingForMessage, true, 'main thread must park on unsignaled event');
+	assert.ok(kernel.win32.waitHandleCount >= 1, 'parked main thread must set waitHandleCount >= 1');
+	assert.equal(kernel.cpu.eip >>> 0, wfsoExThunk >>> 0, 'EIP must stay at WaitForSingleObjectEx thunk while parked');
+
+	// Now spawn a cooperative worker thread that calls SetEvent(hEvent) and exits:
+	// push hEvent; mov eax, setEventThunk; call eax; xor eax, eax; ret 4
+	const workerProc = 0x0040_3100;
+	const code = new Uint8Array(24);
+	const dv = new DataView(code.buffer);
+	code[0] = 0x68; // push imm32
+	dv.setUint32(1, hEvent >>> 0, true);
+	code[5] = 0xb8; // mov eax, imm32
+	dv.setUint32(6, setEventThunk >>> 0, true);
+	code[10] = 0xff; // call eax
+	code[11] = 0xd0;
+	code[12] = 0x31; // xor eax, eax
+	code[13] = 0xc0;
+	code[14] = 0xc2; // ret 4
+	code[15] = 0x04;
+	code[16] = 0x00;
+	kernel.mem.writeBytes(workerProc, code);
+	const tidOut = kernel.mem.heapAlloc(4, true);
+	await callWin32Api(kernel, 'kernel32.dll', 'CreateThread', [0, 0, workerProc, 0, 0, tidOut]);
+
+	// Restore main thread call frame (callWin32Api touched regs[4]) and run next frame:
+	// runFrame runs the worker (which calls SetEvent), then immediately re-polls main thread -> WAIT_OBJECT_0!
+	kernel.cpu.eip = wfsoExThunk;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, mainRet);
+	kernel.mem.writeU32(sp + 4, hEvent >>> 0);
+	kernel.mem.writeU32(sp + 8, 0xffff_ffff);
+	kernel.mem.writeU32(sp + 12, 0);
+	await kernel.runFrame(1000, 10);
+
+	assert.equal(kernel.win32.waitingForMessage, false, 'main thread must wake immediately after worker SetEvent');
+	assert.equal(kernel.cpu.regs[0] >>> 0, 0, 'main thread must receive WAIT_OBJECT_0 from worker SetEvent');
+	assert.equal(
+		stderrLines.some((l) => l.includes('[win32-wait]') && l.includes('timeout')),
+		false,
+		'must wake via SetEvent without any deadline timeout firing',
+	);
+	assert.ok(kernel.cpu.instructionCount - insnsBefore < 50, 'zero spin during park/wake');
+
+	// Verify live HTTP stream pauses deadline past mainInfiniteWaitTimeoutMs (60 ms) without aborting early,
+	// while still capping total wait at mainInfiniteWaitMaxNetCapMs (150 ms).
+	const hEventNever = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	const origHasActiveStreams = kernel.win32.net.hasActiveStreams.bind(kernel.win32.net);
+	kernel.win32.net.hasActiveStreams = () => true;
+	let elapsedAtTimeout = 0;
+	const tNet0 = Date.now();
+	try {
+		while (Date.now() - tNet0 < 400) {
+			kernel.cpu.eip = wfsoExThunk;
+			kernel.cpu.regs[4] = sp;
+			kernel.mem.writeU32(sp, mainRet);
+			kernel.mem.writeU32(sp + 4, hEventNever >>> 0);
+			kernel.mem.writeU32(sp + 8, 0xffff_ffff);
+			kernel.mem.writeU32(sp + 12, 0);
+			kernel.win32.waitingForMessage = false;
+			await kernel.win32.dispatch(kernel.cpu, wfsoExThunk);
+			if (kernel.win32.waitingForMessage) {
+				await new Promise((r) => setTimeout(r, 15));
+				continue;
+			}
+			elapsedAtTimeout = Date.now() - tNet0;
+			break;
+		}
+	} finally {
+		kernel.win32.net.hasActiveStreams = origHasActiveStreams;
+	}
+	assert.equal(kernel.cpu.regs[0] >>> 0, 0x0000_0102, 'hard net cap must eventually return WAIT_TIMEOUT');
+	assert.ok(
+		elapsedAtTimeout >= 120,
+		`live HTTP stream must extend wait past 60 ms base timeout toward 150 ms cap, got ${elapsedAtTimeout} ms`,
+	);
+});
