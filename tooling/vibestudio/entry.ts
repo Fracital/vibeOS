@@ -1102,64 +1102,17 @@ export async function bootRobloxStudio(): Promise<void> {
 		// Forward guest OutputDebugStringA/W (Roblox Studio FLog lines) to the browser console and diag.guestLogs.
 		let startPageResumeCtrl: StudioStartPageResumeController | null = null;
 		const origDispatch = hleKernel.win32.dispatch.bind(hleKernel.win32);
-		const traceCounts = new Map<string, { fn: string; ret: number; mod: string; off: number; count: number; samples: Array<{ a0: number; a1: number; eax: number; lastErr: number; heapCur: number }> }>();
-		const traceLoadLibs: Array<{ fn: string; name: string; ret: number; lastErr: number; insns: number; mod: string; off: number }> = [];
-		const traceEgl: Array<{ fn: string; a0: number; a1: number; ret: number; insns: number }> = [];
-		const traceRing: Array<{ fn: string; ret: number; a0: number; a1: number; eax: number; esp: number }> = [];
-		const traceStacks: Array<{ fn: string; retHex: string; a0: number; ebpChain: string[]; stackCode: string[]; bufHex: string; bufAscii: string }> = [];
-		let traceSeenPreloaded = false;
-		const resolveAddrMod = (addr: number): { mod: string; off: number } => {
-			let bestName = '?';
-			let bestBase = -1;
-			for (const [name, base] of hleKernel.win32.loadedModules.entries()) {
-				const b = base >>> 0;
-				if (b > 0 && b <= addr && b > bestBase) {
-					bestBase = b;
-					bestName = name;
-				}
-			}
-			return { mod: bestName, off: bestBase >= 0 ? ((addr - bestBase) >>> 0) : addr };
-		};
-		const isHeapOrErrFn = (fn: string) =>
-			fn === 'malloc' || fn === 'free' || fn === '_msize' || fn === 'SetErrorMode' ||
-			fn === 'realloc' || fn === 'calloc' || fn === 'HeapAlloc' || fn === 'HeapFree' ||
-			fn === 'VirtualAlloc' || fn === 'LoadLibraryA' || fn === 'LoadLibraryW' ||
-			fn === 'LoadLibraryExA' || fn === 'LoadLibraryExW' || fn === 'GetProcAddress';
-		(diag as unknown as Record<string, unknown>).resetSpinTrace = () => {
-			traceCounts.clear();
-			traceRing.length = 0;
-		};
-		(diag as unknown as Record<string, unknown>).getSpinTrace = () => ({
-			insns: hleKernel.cpu.instructionCount,
-			eip: hleKernel.cpu.eip >>> 0,
-			esp: hleKernel.cpu.regs[4] >>> 0,
-			traceSeenPreloaded,
-			heapCursor: (hleKernel.mem as unknown as { heapCursor?: number }).heapCursor ?? -1,
-			heapBlocksCount: (hleKernel.mem as unknown as { heapBlocks?: Map<number, unknown> }).heapBlocks?.size ?? -1,
-			topCallers: [...traceCounts.values()]
-				.sort((a, b) => b.count - a.count)
-				.slice(0, 35)
-				.map((e) => ({ ...e, retHex: '0x' + e.ret.toString(16), offHex: '0x' + e.off.toString(16) })),
-			loadLibs: traceLoadLibs,
-			eglCalls: traceEgl,
-			stacks: traceStacks,
-			ring: traceRing.slice(-30).map((r) => ({ ...r, retHex: '0x' + r.ret.toString(16) })),
-			modules: [...hleKernel.win32.loadedModules.entries()]
-				.map(([n, b]) => ({ name: n, base: '0x' + (b >>> 0).toString(16) })),
-		});
 		hleKernel.win32.dispatch = async function (cpu, thunkAddr) {
 			const entry = hleKernel.imports.resolve(thunkAddr);
-			const fnName = entry?.funcName || '';
-			if (entry && (fnName === 'OutputDebugStringA' || fnName === 'OutputDebugStringW')) {
+			if (entry && (entry.funcName === 'OutputDebugStringA' || entry.funcName === 'OutputDebugStringW')) {
 				const strPtr = hleKernel.mem.readU32(cpu.regs[4] + 4);
 				if (strPtr) {
 					const line = (
-						fnName === 'OutputDebugStringW'
+						entry.funcName === 'OutputDebugStringW'
 							? hleKernel.mem.readWString(strPtr)
 							: hleKernel.mem.readCString(strPtr)
 					).trim();
 					if (line) {
-						if (line.includes('PluginLoaderCache: All plugins are preloaded')) traceSeenPreloaded = true;
 						diag.guestLogs.push(line);
 						if (diag.guestLogs.length > 500) diag.guestLogs.shift();
 						if (/plugin|toolbox|assetmanager|gst|dock/i.test(line)) {
@@ -1171,80 +1124,7 @@ export async function bootRobloxStudio(): Promise<void> {
 					}
 				}
 			}
-			const isLoadLib = fnName === 'LoadLibraryA' || fnName === 'LoadLibraryW' || fnName === 'LoadLibraryExA' || fnName === 'LoadLibraryExW';
-			const isEgl = fnName.startsWith('egl');
-			const doTrace = (traceSeenPreloaded || cpu.instructionCount >= 2_800_000_000) && (isHeapOrErrFn(fnName) || isEgl);
-			let preRet = 0, preEsp = 0, preA0 = 0, preA1 = 0, libStr = '';
-			if (isLoadLib || doTrace) {
-				preEsp = cpu.regs[4] >>> 0;
-				preRet = hleKernel.mem.readU32(preEsp) >>> 0;
-				preA0 = hleKernel.mem.readU32(preEsp + 4) >>> 0;
-				preA1 = hleKernel.mem.readU32(preEsp + 8) >>> 0;
-				if (isLoadLib && preA0) {
-					try {
-						libStr = fnName.endsWith('W') ? hleKernel.mem.readWString(preA0) : hleKernel.mem.readCString(preA0);
-					} catch {}
-				}
-			}
-			const res = await origDispatch(cpu, thunkAddr);
-			const eax = cpu.regs[0] >>> 0;
-			if (isLoadLib && traceLoadLibs.length < 300) {
-				const m = resolveAddrMod(preRet);
-				traceLoadLibs.push({ fn: fnName, name: libStr, ret: eax, lastErr: hleKernel.mem.getLastError(), insns: cpu.instructionCount, mod: m.mod, off: m.off });
-			}
-			if (isEgl && traceEgl.length < 100) {
-				traceEgl.push({ fn: fnName, a0: preA0, a1: preA1, ret: eax, insns: cpu.instructionCount });
-			}
-			if (doTrace) {
-				const key = `${fnName}@0x${preRet.toString(16)}`;
-				let rec = traceCounts.get(key);
-				if (!rec) {
-					const m = resolveAddrMod(preRet);
-					rec = { fn: fnName, ret: preRet, mod: m.mod, off: m.off, count: 0, samples: [] };
-					traceCounts.set(key, rec);
-				}
-				rec.count++;
-				if (rec.samples.length < 5) {
-					rec.samples.push({
-						a0: preA0,
-						a1: preA1,
-						eax,
-						lastErr: hleKernel.mem.getLastError(),
-						heapCur: (hleKernel.mem as unknown as { heapCursor?: number }).heapCursor ?? -1,
-					});
-				}
-				if (traceRing.length >= 60) traceRing.shift();
-				traceRing.push({ fn: fnName, ret: preRet, a0: preA0, a1: preA1, eax, esp: preEsp });
-				if (traceStacks.length < 6 && rec.count === 50 && (fnName === 'malloc' || fnName === 'free' || fnName === 'SetErrorMode')) {
-					const ebpChain: string[] = [];
-					let curEbp = cpu.regs[5] >>> 0;
-					for (let i = 0; i < 16 && curEbp >= 0x10000 && curEbp < 0x30000000; i++) {
-						const r = hleKernel.mem.readU32(curEbp + 4) >>> 0;
-						const m = resolveAddrMod(r);
-						ebpChain.push(`0x${r.toString(16)}(${m.mod}+0x${m.off.toString(16)})`);
-						const next = hleKernel.mem.readU32(curEbp) >>> 0;
-						if (next <= curEbp || next - curEbp > 0x100000) break;
-						curEbp = next;
-					}
-					const stackCode: string[] = [];
-					for (let i = 0; i < 96 && stackCode.length < 24; i++) {
-						const v = hleKernel.mem.readU32((preEsp + i * 4) >>> 0) >>> 0;
-						if (v >= 0x00401000 && v < 0x03510000) {
-							stackCode.push(`+${(i * 4).toString(16)}:0x${v.toString(16)}`);
-						}
-					}
-					let bufHex = '', bufAscii = '';
-					if (fnName === 'free' && preA0 >= 0x10000) {
-						try {
-							const bytes = hleKernel.mem.readBytes(preA0, 32);
-							bufHex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join(' ');
-							bufAscii = [...bytes].map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
-						} catch {}
-					}
-					traceStacks.push({ fn: fnName, retHex: '0x' + preRet.toString(16), a0: preA0, ebpChain, stackCode, bufHex, bufAscii });
-				}
-			}
-			return res;
+			return origDispatch(cpu, thunkAddr);
 		};
 		diag.getGuestInputState = () => hleKernel.win32.getMouseInputState();
 		diag.getWindowTree = () => hleKernel.getWindowTreeSnapshot();

@@ -19,7 +19,7 @@ const MENU_SNAP_DIR = path.join(ROOT, 'public/app-bundles/roblox-studio/menu-sna
 const OUT_PUBLIC_DIR = '/home/dev/.cache/vibeos-roblox-studio/auth-snapshot-staging';
 const ARTIFACTS_DIR = path.join(ROOT, '.studio-e2e-artifacts');
 const RAW_CHUNK_SIZE = 24 * 1024 * 1024;
-const CDP_PORT = 9344;
+const CDP_PORT = Number(process.env.CDP_PORT || 9344);
 const PROFILE_DIR = `/tmp/vibeos-chrome-bake-${process.pid}`;
 
 fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
@@ -333,7 +333,7 @@ async function main() {
 		let lastTransitionSec = null;
 		let firstModelPopulatedSec = null;
 		let fbAtStartPage = null;
-		const MAX_SEC = 420;
+		const MAX_SEC = 540;
 
 		while ((Date.now() - tStart) / 1000 < MAX_SEC) {
 			await sleep(5000);
@@ -347,7 +347,34 @@ async function main() {
 						const bs = typeof d.getBakeState === 'function' ? d.getBakeState() : null;
 						const gl = typeof d.getWebGL2Stats === 'function' ? d.getWebGL2Stats() : null;
 						const wt = typeof d.getWindowTree === 'function' ? d.getWindowTree() : null;
-						const visWins = (wt && wt.windows ? wt.windows : []).filter(w => w.visible).map(w => ({ hwnd: w.hwnd, text: w.text, rect: w.rect }));
+						const visWins = [];
+						const walkWins = (nodes, ox, oy) => {
+							for (const w of nodes || []) {
+								if (!w.visible) continue;
+								const r = w.rect || { left: 0, top: 0, right: 0, bottom: 0 };
+								const absRect = { left: ox + r.left, top: oy + r.top, right: ox + r.right, bottom: oy + r.bottom };
+								visWins.push({ hwnd: w.hwnd, text: w.text, rect: absRect });
+								if (w.children && w.children.length > 0) walkWins(w.children, absRect.left, absRect.top);
+							}
+						};
+						walkWins(wt && wt.windows ? wt.windows : [], 0, 0);
+						const qvDomEl = document.querySelector('[data-hwnd="65652"] canvas') || document.querySelector('[data-hwnd="65652"]');
+						const qvDomRect = qvDomEl ? qvDomEl.getBoundingClientRect() : null;
+						if (qvDomRect && qvDomRect.width > 0 && qvDomRect.height > 0) {
+							const idx74 = visWins.findIndex((w) => w.hwnd === 0x10074);
+							const domEntry = {
+								hwnd: 0x10074,
+								text: 'RobloxStudio',
+								rect: {
+									left: Math.round(qvDomRect.left),
+									top: Math.round(qvDomRect.top),
+									right: Math.round(qvDomRect.right),
+									bottom: Math.round(qvDomRect.bottom),
+								},
+							};
+							if (idx74 >= 0) visWins[idx74] = domEntry;
+							else visWins.push(domEntry);
+						}
 						return {
 							stage: d.stage,
 							error: d.error,
@@ -463,31 +490,39 @@ async function main() {
 				const gridPx = decodePngRegionStats(pngBuf, cardGridRegion);
 				const sidebarPx = decodePngRegionStats(pngBuf, sidebarRegion);
 				lastLowerNw = px.nonWhite;
-				if (px.spinnerBlue30a0e0 > 0) {
+				if (gridPx.spinnerBlue30a0e0 > 0) {
 					if (!spinnerSample0) {
-						spinnerSample0 = { t: elapsed, cx: px.spinnerBlueCx, cy: px.spinnerBlueCy };
+						spinnerSample0 = { t: elapsed, cx: gridPx.spinnerBlueCx, cy: gridPx.spinnerBlueCy };
 					} else if (elapsed - spinnerSample0.t >= 10) {
-						const dist = Math.hypot((px.spinnerBlueCx ?? 0) - (spinnerSample0.cx ?? 0), (px.spinnerBlueCy ?? 0) - (spinnerSample0.cy ?? 0));
+						const dist = Math.hypot((gridPx.spinnerBlueCx ?? 0) - (spinnerSample0.cx ?? 0), (gridPx.spinnerBlueCy ?? 0) - (spinnerSample0.cy ?? 0));
 						if (dist < 1) spinnerFrozen = true;
 					}
+				} else {
+					// Spinner is completely gone in the center/right card region; clear any pre-transition frozen latch.
+					spinnerFrozen = false;
 				}
 				if (!regionSample0) {
 					regionSample0 = { t: elapsed, hash: px.regionHash };
 				} else if (elapsed - regionSample0.t >= 10 && px.regionHash !== regionSample0.hash) {
 					regionChanged = true;
 				}
+				const shouldScanRam =
+					sidebarPx.nonWhite >= 100000 ||
+					px.nonWhite >= 40000;
 				const templateCheckRes = await cdp.send('Runtime.evaluate', {
 					expression: `(() => {
-						const txt = (document.body?.innerText || '') + ' ' + ((window.__RBX_STUDIO_RUNTIME__?.guestLogs || []).join(' '));
+						const d = window.__RBX_STUDIO_RUNTIME__;
+						const sr = d?.startPageResume;
+						const txt = (document.body?.innerText || '') + ' ' + ((d?.guestLogs || []).join(' '));
 						const hasBaseplate = /Baseplate/.test(txt);
 						const hasClassicBaseplate = /Classic Baseplate/.test(txt);
 						const has1818 = /\\b1818\\b/.test(txt);
 						const has189707 = /\\b189707\\b/.test(txt);
-							let utf16BaseplateHits = 0;
-							let utf16ClassicBaseplateHits = 0;
-							let cookieRamHits = 0;
-							if (typeof window.__RBX_STUDIO_RUNTIME__?.exportHleSnapshot === 'function') {
-								const bytes = window.__RBX_STUDIO_RUNTIME__.exportHleSnapshot();
+						let utf16BaseplateHits = sr ? Math.max(sr.utf16BaseplateBefore || 0, sr.utf16BaseplateAfter || 0) : 0;
+						let utf16ClassicBaseplateHits = sr ? Math.max(sr.utf16ClassicBaseplateBefore || 0, sr.utf16ClassicBaseplateAfter || 0) : 0;
+						let cookieRamHits = 0;
+						if (${shouldScanRam} && typeof d?.exportHleSnapshot === 'function') {
+							const bytes = d.exportHleSnapshot();
 								const countUtf16 = (str) => {
 									const pat = new Uint8Array(str.length * 2);
 									for (let i = 0; i < str.length; i++) {
@@ -574,9 +609,9 @@ async function main() {
 				const sidebarFinalOk = sidebarPx.nonWhite >= 118000 && sidebarPx.bluePixels >= 40000;
 				const sidebarIntermediateOk = sidebarPx.nonWhite >= 100000 && sidebarPx.bluePixels >= 20000;
 				const spinnerGoneOk =
-					px.spinnerText303030 === 0 &&
-					px.spinnerBlue30a0e0 === 0 &&
-					px.greyB0b0b0 === 0;
+					gridPx.spinnerText303030 === 0 &&
+					gridPx.spinnerBlue30a0e0 === 0 &&
+					gridPx.greyB0b0b0 === 0;
 				const templateModelOk =
 					fetched150IconsCount > 0 &&
 					tpl.utf16BaseplateHits > 0 &&
@@ -674,7 +709,7 @@ async function main() {
 		console.log(`[chrome-bake] exported raw HLE1 bytes=${rawBytes}`);
 		const chunks = [];
 		let totalGz = 0;
-		const SLICE = 12 * 1024 * 1024;
+		const SLICE = 4 * 1024 * 1024;
 		const fullBuf = Buffer.allocUnsafe(rawBytes);
 		for (let off = 0; off < rawBytes; off += SLICE) {
 			const end = Math.min(rawBytes, off + SLICE);
@@ -688,7 +723,10 @@ async function main() {
 					return btoa(s);
 				})()`,
 				returnByValue: true,
-			}, 30000);
+			}, 60000);
+			if (typeof b64Res?.result?.value !== 'string') {
+				throw new Error(`Slice export failed at off=${off}: ${JSON.stringify(b64Res?.exceptionDetails || b64Res)}`);
+			}
 			Buffer.from(b64Res.result.value, 'base64').copy(fullBuf, off);
 		}
 
