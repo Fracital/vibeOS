@@ -886,6 +886,11 @@ export class X86HleKernel {
 	private readonly missingDlls = new Set<string>();
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
+	// Per-frame cooperative slice controls so hot workers stay within the frame wall-clock
+	// budget and rotate fairly without starving the host event loop or sibling threads.
+	private activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
+	private activeCoopMaxInsns = 250_000;
+	private coopRoundRobinCursor = 0;
 	private readonly suspendedGuiThreads = new Map<
 		number,
 		{
@@ -2227,6 +2232,12 @@ export class X86HleKernel {
 				: maxInstructions;
 
 		this.win32.beginWindowTreeBatch();
+		const prevCoopDeadline = this.activeCoopDeadlineMs;
+		const prevCoopMaxInsns = this.activeCoopMaxInsns;
+		const eventLoopYieldIntervalMs = 12;
+		let nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
+		this.activeCoopDeadlineMs = deadline;
+		this.activeCoopMaxInsns = Math.min(200_000, Math.max(25_000, maxInstructions));
 		try {
 			if (this.win32.activeModalDialog) {
 				const ended = await this.win32.pumpModalDialogMessages();
@@ -2235,18 +2246,32 @@ export class X86HleKernel {
 				}
 			}
 
-			if (this.suspendedGuiThreads.size > 0 && !this.win32.exited && !this.win32.inCooperativeThread) {
+			if (
+				this.suspendedGuiThreads.size > 0 &&
+				!this.win32.exited &&
+				!this.win32.inCooperativeThread &&
+				performance.now() < deadline
+			) {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 
-			if (!this.win32.exited && !this.win32.inCooperativeThread) {
+			if (!this.win32.exited && !this.win32.inCooperativeThread && performance.now() < deadline) {
 				const coopThreads = this.threads.getRunnableCooperativeThreads(
 					this.threads.getCurrentTid(),
 					performance.now(),
 				);
-				for (const ct of coopThreads) {
-					if (this.suspendedGuiThreads.has(ct.tid)) continue;
-					await this.threads.runThreadCooperative(ct);
+				const count = coopThreads.length;
+				if (count > 0) {
+					const startIdx = this.coopRoundRobinCursor % count;
+					let ran = 0;
+					for (let i = 0; i < count; i++) {
+						if (this.win32.exited || performance.now() >= deadline) break;
+						const ct = coopThreads[(startIdx + i) % count];
+						if (this.suspendedGuiThreads.has(ct.tid)) continue;
+						await this.threads.runThreadCooperative(ct);
+						ran++;
+					}
+					this.coopRoundRobinCursor = (startIdx + Math.max(1, ran)) % count;
 				}
 			}
 
@@ -2315,8 +2340,16 @@ export class X86HleKernel {
 				steps < effectiveMaxInsns &&
 				this.cpu.instructionCount - startInsns < effectiveMaxInsns
 			) {
-				if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
-					break;
+				if ((steps & 0x1fff) === 0 && steps > 0) {
+					const nowMs = performance.now();
+					if (nowMs >= deadline) {
+						break;
+					}
+					if (nowMs >= nextEventLoopYieldMs) {
+						await yieldMacrotask();
+						nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
+						if (performance.now() >= deadline) break;
+					}
 				}
 				if (this.mem.isHleThunk(this.cpu.eip)) {
 					steps++;
@@ -2328,22 +2361,34 @@ export class X86HleKernel {
 				}
 				if (this.jit && !this.cpu.jit.aotCovers(this.cpu.eip >>> 0)) {
 					const remaining = Math.min(effectiveMaxInsns - steps, effectiveMaxInsns - (this.cpu.instructionCount - startInsns));
-					const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 100_000), undefined, onSyncHle);
+					const burst = this.jit.tryExecuteBurst(this.cpu, Math.min(remaining, 25_000), undefined, onSyncHle);
 					if (burst > 0) {
 						steps += burst;
-						if (performance.now() >= deadline) {
+						const nowMs = performance.now();
+						if (nowMs >= deadline) {
 							break;
+						}
+						if (nowMs >= nextEventLoopYieldMs) {
+							await yieldMacrotask();
+							nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
+							if (performance.now() >= deadline) break;
 						}
 						continue;
 					}
 				}
 				if (this.cpu.jitEnabled) {
 					const remaining = Math.min(effectiveMaxInsns - steps, effectiveMaxInsns - (this.cpu.instructionCount - startInsns));
-					const burst = this.cpu.stepBurst(Math.min(remaining, 100_000), onSyncHle);
+					const burst = this.cpu.stepBurst(Math.min(remaining, 25_000), onSyncHle);
 					if (burst > 0) {
 						steps += burst;
-						if (performance.now() >= deadline) {
+						const nowMs = performance.now();
+						if (nowMs >= deadline) {
 							break;
+						}
+						if (nowMs >= nextEventLoopYieldMs) {
+							await yieldMacrotask();
+							nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
+							if (performance.now() >= deadline) break;
 						}
 						continue;
 					}
@@ -2374,6 +2419,8 @@ export class X86HleKernel {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 		} finally {
+			this.activeCoopDeadlineMs = prevCoopDeadline;
+			this.activeCoopMaxInsns = prevCoopMaxInsns;
 			this.win32.endWindowTreeBatch();
 		}
 
@@ -2840,10 +2887,16 @@ export class X86HleKernel {
 
 		const maxGuard = 10_000_000;
 		const onSyncHle = this.getSyncHleHook();
+		const stdcallYieldIntervalMs = 12;
+		let nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
 		let guard = 0;
 		let retVal = 0;
 		try {
 			while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < maxGuard) {
+				if ((guard & 0x1fff) === 0 && guard > 0 && performance.now() >= nextStdcallYieldMs) {
+					await yieldMacrotask();
+					nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
+				}
 				if (this.mem.isHleThunk(this.cpu.eip)) {
 					guard++;
 					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
@@ -2855,19 +2908,27 @@ export class X86HleKernel {
 				if (this.jit) {
 					const burst = this.jit.tryExecuteBurst(
 						this.cpu,
-						Math.min(maxGuard - guard, 100_000),
+						Math.min(maxGuard - guard, 25_000),
 						WNDPROC_RETURN_SENTINEL,
 						onSyncHle,
 					);
 					if (burst > 0) {
 						guard += burst;
+						if (performance.now() >= nextStdcallYieldMs) {
+							await yieldMacrotask();
+							nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
+						}
 						continue;
 					}
 				}
 				if (this.cpu.jitEnabled) {
-					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
+					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 25_000), onSyncHle);
 					if (burst > 0) {
 						guard += burst;
+						if (performance.now() >= nextStdcallYieldMs) {
+							await yieldMacrotask();
+							nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
+						}
 						continue;
 					}
 				}
@@ -2946,7 +3007,8 @@ export class X86HleKernel {
 		this.win32.inCooperativeThread = true;
 		this.win32.yieldCooperativeThread = false;
 		this.win32.waitingForMessage = false;
-		const maxGuard = 2_000_000;
+		const maxGuard = Math.min(2_000_000, this.activeCoopMaxInsns);
+		const coopDeadline = Math.min(this.activeCoopDeadlineMs, performance.now() + 6);
 		const onSyncHle = this.getSyncHleHook(
 			() =>
 				thread.terminated ||
@@ -2966,6 +3028,9 @@ export class X86HleKernel {
 				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
 				guard < maxGuard
 			) {
+				if ((guard & 0x1fff) === 0 && guard > 0 && performance.now() >= coopDeadline) {
+					break;
+				}
 				if (this.mem.isHleThunk(this.cpu.eip)) {
 					guard++;
 					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
@@ -2977,19 +3042,25 @@ export class X86HleKernel {
 				if (this.jit) {
 					const burst = this.jit.tryExecuteBurst(
 						this.cpu,
-						Math.min(maxGuard - guard, 100_000),
+						Math.min(maxGuard - guard, 25_000),
 						WNDPROC_RETURN_SENTINEL,
 						onSyncHle,
 					);
 					if (burst > 0) {
 						guard += burst;
+						if (performance.now() >= coopDeadline) {
+							break;
+						}
 						continue;
 					}
 				}
 				if (this.cpu.jitEnabled) {
-					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
+					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 25_000), onSyncHle);
 					if (burst > 0) {
 						guard += burst;
+						if (performance.now() >= coopDeadline) {
+							break;
+						}
 						continue;
 					}
 				}
@@ -3053,7 +3124,7 @@ export class X86HleKernel {
 	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
 		if (this.suspendedGuiThreads.size === 0 || this.win32.exited) return;
 		const entries = Array.from(this.suspendedGuiThreads.entries());
-		const perThreadBudget = Math.max(1, Math.floor(maxInstructions / entries.length));
+		const perThreadBudget = Math.min(200_000, Math.max(1, Math.floor(maxInstructions / entries.length)));
 
 		for (const [tid, state] of entries) {
 			if (this.win32.exited) break;
@@ -3113,7 +3184,7 @@ export class X86HleKernel {
 					if (this.jit) {
 						const burst = this.jit.tryExecuteBurst(
 							this.cpu,
-							Math.min(perThreadBudget - steps, 100_000),
+							Math.min(perThreadBudget - steps, 25_000),
 							WNDPROC_RETURN_SENTINEL,
 							onSyncHle,
 						);
@@ -3126,7 +3197,7 @@ export class X86HleKernel {
 						}
 					}
 					if (this.cpu.jitEnabled) {
-						const burst = this.cpu.stepBurst(Math.min(perThreadBudget - steps, 100_000), onSyncHle);
+						const burst = this.cpu.stepBurst(Math.min(perThreadBudget - steps, 25_000), onSyncHle);
 						if (burst > 0) {
 							steps += burst;
 							if (performance.now() >= deadline) {
