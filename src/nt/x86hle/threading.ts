@@ -839,8 +839,14 @@ export class Win32ThreadManager {
 	): void {
 		const thread = this.threadsByTid.get(tid >>> 0);
 		if (!thread) return;
-		const clamped = Math.max(0, Math.min(delayMs, 100));
-		thread.waitBlockedUntilMs = clamped > 0 ? nowMs + clamped : 0;
+		if (!Number.isFinite(delayMs) || (delayMs >>> 0) >= 0xffff_fffe) {
+			// INFINITE / near-infinite wait: stay parked until explicitly woken by a signal,
+			// never released by a 100 ms timer clamp.
+			thread.waitBlockedUntilMs = Number.POSITIVE_INFINITY;
+		} else {
+			const finiteMs = Math.max(0, delayMs);
+			thread.waitBlockedUntilMs = finiteMs > 0 ? nowMs + finiteMs : 0;
+		}
 		if (typeof waitTarget === 'number') {
 			thread.waitBlockedHandle = waitTarget >>> 0;
 			thread.waitBlockedHandles = undefined;
@@ -867,6 +873,24 @@ export class Win32ThreadManager {
 			t.waitBlockedUntilMs = 0;
 			t.waitBlockedHandle = undefined;
 			t.waitBlockedHandles = undefined;
+		}
+	}
+
+	wakeCooperativeThreadsForHandle(handle: number): void {
+		const h = handle >>> 0;
+		for (const t of this.threadsByHandle.values()) {
+			const hasTarget =
+				t.waitBlockedHandle !== undefined ||
+				(t.waitBlockedHandles !== undefined && t.waitBlockedHandles.length > 0);
+			if (
+				!hasTarget ||
+				t.waitBlockedHandle === h ||
+				(t.waitBlockedHandles !== undefined && t.waitBlockedHandles.includes(h))
+			) {
+				t.waitBlockedUntilMs = 0;
+				t.waitBlockedHandle = undefined;
+				t.waitBlockedHandles = undefined;
+			}
 		}
 	}
 
@@ -947,21 +971,18 @@ export class Win32ThreadManager {
 		thread.terminated = true;
 		// Abandon any Win32 mutexes still owned by the exiting thread so waiters
 		// never deadlock on a stranded ownerTid.
-		let abandonedAny = false;
 		for (const obj of this.syncObjects.values()) {
 			if (obj.kind === 'mutex' && obj.ownerTid === thread.tid) {
 				obj.ownerTid = 0;
 				obj.recursionCount = 0;
 				this.futexStore(obj.futexSlot, 0);
 				this.futexNotify(obj.futexSlot, 1);
-				abandonedAny = true;
+				this.wakeCooperativeThreadsForHandle(obj.handle);
 			}
-		}
-		if (abandonedAny) {
-			this.wakeCooperativeThreads();
 		}
 		this.futexStore(thread.futexSlot, 1);
 		this.futexNotify(thread.futexSlot, 0x7fff_ffff);
+		this.wakeCooperativeThreadsForHandle(thread.handle);
 		if (thread.handleClosed) this.threadsByHandle.delete(thread.handle);
 	}
 
@@ -1036,7 +1057,7 @@ export class Win32ThreadManager {
 		this.futexStore(obj.futexSlot, 1);
 		this.emitEventDiagnostic('SetEvent', obj, true);
 		this.futexNotify(obj.futexSlot, obj.manualReset ? 0x7fff_ffff : 1);
-		this.wakeCooperativeThreads();
+		this.wakeCooperativeThreadsForHandle(obj.handle);
 		return true;
 	}
 
@@ -1091,7 +1112,7 @@ export class Win32ThreadManager {
 		obj.count += delta;
 		this.futexStore(obj.futexSlot, 1);
 		this.futexNotify(obj.futexSlot, delta);
-		this.wakeCooperativeThreads();
+		this.wakeCooperativeThreadsForHandle(obj.handle);
 		return { ok: true, previousCount };
 	}
 
@@ -1149,7 +1170,7 @@ export class Win32ThreadManager {
 		obj.ownerTid = 0;
 		this.futexStore(obj.futexSlot, 0);
 		this.futexNotify(obj.futexSlot, 1);
-		this.wakeCooperativeThreads();
+		this.wakeCooperativeThreadsForHandle(obj.handle);
 		return true;
 	}
 
