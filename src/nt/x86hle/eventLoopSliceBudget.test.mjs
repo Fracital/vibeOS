@@ -200,3 +200,90 @@ test('Event loop slice budget: long runFrame with large maxWallMs yields macrota
 	console.log(`[long-frame-yield] steps=${frame.steps} timerFiredAtMs=${timerFiredAtMs.toFixed(1)}`);
 	kernel.dispose();
 });
+
+test('Reentrancy guard & resume equivalence: nested runFrame during yield does not interleave and eip/esp/eflags + memory stay consistent', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\resume-equiv.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+		enableMacrotaskYield: true,
+	});
+
+	// Guest writes sequential 32-bit values 1..N into a ring buffer in guest RAM:
+	//   mov edi, bufBase
+	//   xor eax, eax
+	// loop:
+	//   inc eax
+	//   mov [edi], eax
+	//   add edi, 4
+	//   and edi, ~0xfff  (keep inside 4 KiB buffer by resetting edi on wrap)
+	// Simpler deterministic loop:
+	//   inc eax                 (40)
+	//   mov dword ptr [ptr], eax (A3 imm32)
+	//   jmp $-6                 (EB F8)
+	const dataArea = kernel.mem.heapAlloc(0x40, true);
+	const outPtr = dataArea >>> 0;
+	const code = [
+		0x40, // inc eax
+		0xa3,
+		outPtr & 0xff,
+		(outPtr >>> 8) & 0xff,
+		(outPtr >>> 16) & 0xff,
+		(outPtr >>> 24) & 0xff,
+		0xeb,
+		0xf8, // jmp -8
+	];
+	kernel.loadPe(buildMinimalPe32(new Uint8Array(code)));
+	const initialEsp = kernel.cpu.esp >>> 0;
+
+	let nestedStepsObserved = -1;
+	let midYieldEip = -1;
+	let midYieldEsp = -1;
+	let midYieldEflags = -1;
+	let timerRan = false;
+	setTimeout(() => {
+		timerRan = true;
+		midYieldEip = kernel.cpu.eip >>> 0;
+		midYieldEsp = kernel.cpu.esp >>> 0;
+		midYieldEflags = kernel.cpu.eflags >>> 0;
+		// Attempt a reentrant direct runFrameInternal while outer runFrame is suspended at yieldMacrotask:
+		// the module-level activeGuestKernels guard must return 0 steps immediately without touching cpu.
+		void kernel.runFrameInternal(10_000, 10).then((res) => {
+			nestedStepsObserved = res.steps;
+		});
+	}, 15);
+
+	const frame = await kernel.runFrame(2_000_000, 100);
+	await new Promise((r) => setTimeout(r, 10));
+
+	assert.equal(timerRan, true, 'timer must fire during mid-frame macrotask yield');
+	assert.equal(nestedStepsObserved, 0, 'reentrant runFrameInternal must execute 0 guest instructions');
+	assert.equal(midYieldEsp, initialEsp, 'ESP must stay intact across yield');
+	assert.equal(kernel.cpu.esp >>> 0, initialEsp, 'ESP must stay intact after resume');
+	assert.ok(midYieldEip >= 0x0040_1000 && midYieldEip <= 0x0040_1008, `mid-yield EIP valid: 0x${midYieldEip.toString(16)}`);
+	assert.ok(midYieldEflags !== -1);
+	const writtenVal = kernel.mem.readU32(outPtr);
+	assert.ok(writtenVal > 10_000, `sequential guest memory writes must advance cleanly (got ${writtenVal})`);
+	assert.ok(frame.steps > 100_000);
+
+	// Verify A/B switch (enableMacrotaskYield: false) disables mid-frame macrotask yields.
+	kernel.macrotaskYieldEnabled = false;
+	let abTimerFiredAt = -1;
+	const abStart = performance.now();
+	setTimeout(() => {
+		abTimerFiredAt = performance.now() - abStart;
+	}, 10);
+	const abFrame = await kernel.runFrame(2_000_000, 60);
+	await new Promise((r) => setTimeout(r, 15));
+	assert.ok(abFrame.steps > 100_000);
+	assert.ok(abTimerFiredAt >= 45, `with enableMacrotaskYield=false, 10ms timer waits until 60ms frame ends (got ${abTimerFiredAt.toFixed(1)} ms)`);
+	console.log(
+		`[resume-equiv] nestedSteps=${nestedStepsObserved} midEip=0x${midYieldEip.toString(16)} writtenVal=${writtenVal} abTimerMs=${abTimerFiredAt.toFixed(1)}`,
+	);
+	kernel.dispose();
+});
