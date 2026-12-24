@@ -44,11 +44,12 @@ function parseArgs(argv) {
 		maxFrames: 400,
 		insnsPerFrame: 5_000_000,
 		maxWallMsPerFrame: 500,
-		codec: 'brotli',
+		codec: 'gzip',
 		memoryMb: 256,
 		maxMemoryMb: 1024,
 		requirePipe: false,
 		baseUrl: 'https://roblox.in.net',
+		checkpoint: 'pre-qquick',
 	};
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
@@ -59,6 +60,7 @@ function parseArgs(argv) {
 		else if (a === '--max-wall-ms' && argv[i + 1]) opts.maxWallMsPerFrame = Number(argv[++i]);
 		else if (a === '--codec' && argv[i + 1]) opts.codec = argv[++i];
 		else if (a === '--base-url' && argv[i + 1]) opts.baseUrl = argv[++i];
+		else if (a === '--checkpoint' && argv[i + 1]) opts.checkpoint = argv[++i];
 		else if (a === '--require-pipe') opts.requirePipe = true;
 	}
 	return opts;
@@ -171,6 +173,10 @@ function collectStageFiles(stageDir) {
 	stageDirRec('content');
 	stageDirRec('PlatformContent');
 	stageDirRec('shaders');
+	stageDirRec('BuiltInPlugins');
+	stageDirRec('BuiltInStandalonePlugins');
+	stageDirRec('ExtraContent');
+	stageDirRec('Places');
 	return out;
 }
 
@@ -410,18 +416,23 @@ async function main() {
 
 	const studioCwd = 'C:\\RobloxStudio';
 	const studioCmd = `"${studioCwd}\\RobloxStudioBeta.exe" -baseUrl ${opts.baseUrl}`;
+	// Leave QT_QUICK_BACKEND and QSG_RHI_PREFER_SOFTWARE_RENDERER unset so Qt 5.15
+	// never bakes a QSGSoftwareContext singleton into the snapshot; use QT_OPENGL=angle
+	// so the browser host creates a real WebGL2-backed QSGContext after restore.
 	const studioEnv = {
 		QT_PLUGIN_PATH: `${studioCwd}\\Plugins\\Qt5`,
 		QML2_IMPORT_PATH: `${studioCwd}\\Qml`,
 		QT_QPA_PLATFORM: 'windows',
-		QT_QUICK_BACKEND: 'software',
-		QSG_RHI_PREFER_SOFTWARE_RENDERER: '1',
+		QT_OPENGL: 'angle',
+		QSG_RENDER_LOOP: 'basic',
+		RBX_QT_BYPASS_QFATAL_IN_QQMLNOTIFIER: '1',
 		QML_DISABLE_DISK_CACHE: '1',
 	};
 
 	const kernel = new X86HleKernel({
 		kernel: nt,
 		commandLine: studioCmd,
+		compatProfile: 'win10',
 		jitTiering: 'eager',
 		memoryMb: opts.memoryMb,
 		maxMemoryMb: opts.maxMemoryMb,
@@ -451,11 +462,37 @@ async function main() {
 		cwd: studioCwd,
 	});
 
+	let glContextInitCalls = 0;
+	let qquickCreated = false;
+	const origDispatch = kernel.win32.dispatch.bind(kernel.win32);
+	kernel.win32.dispatch = async function (cpu, thunkAddr) {
+		const entry = kernel.imports.resolve(thunkAddr);
+		if (entry) {
+			const fn = entry.funcName;
+			if (
+				fn === 'wglCreateContext' ||
+				fn === 'wglCreateContextAttribsARB' ||
+				fn === 'eglInitialize' ||
+				fn === 'eglCreateContext'
+			) {
+				glContextInitCalls += 1;
+				if (opts.checkpoint === 'pre-qquick') {
+					qquickCreated = true;
+				}
+			}
+		}
+		return origDispatch(cpu, thunkAddr);
+	};
+
 	let menuWindow = null;
 	let menuFb = null;
+	let preQQuickSnap = null;
 	const seenWinSig = new Map();
 	for (let frame = 0; frame < opts.maxFrames; frame++) {
-		const res = await kernel.runFrame(opts.insnsPerFrame, opts.maxWallMsPerFrame);
+		const sliceInsns = opts.checkpoint === 'pre-qquick' && splashHwnds.size > 0
+			? Math.min(opts.insnsPerFrame, 1_000_000)
+			: opts.insnsPerFrame;
+		const res = await kernel.runFrame(sliceInsns, opts.maxWallMsPerFrame);
 		const tree = kernel.getWindowTreeSnapshot();
 		for (const w of tree.windows) {
 			if (isSplashWindow(w)) {
@@ -471,18 +508,48 @@ async function main() {
 		}
 
 		const pipeName = kernel.win32.pipes.findListeningNamedPipe(/^RBX_STUDIO_NS-\d+$/i);
-		for (const w of tree.windows) {
-			if (!isMenuWindowCandidate(w, splashHwnds)) continue;
-			const fb = framebuffers.get(w.hwnd);
-			if (!fb) continue;
-			if (fb.width === 600 && fb.height === 300) continue;
-			if (isBlankUniform(fb.rgba, fb.width, fb.height)) continue;
-			const stats = framebufferStats(fb.rgba);
-			if (stats.nonZeroAlpha > 0 && stats.distinctSampled >= 4) {
-				if (!opts.requirePipe || Boolean(pipeName)) {
-					menuWindow = w;
-					menuFb = fb;
-					break;
+		if (opts.checkpoint === 'pre-qquick') {
+			// Checkpoint right after the splash window + RBX_STUDIO_NS-<pid> pipe are up
+			// (all DLLs, AppSettings.xml, GlobalSettings_13.xml, ClientAppSettings.json loaded)
+			// and BEFORE QQuickView (0x10074) initializes QSGContext / GL / EGL.
+			const mainWin = tree.windows.find((w) => {
+				if (splashHwnds.has(w.hwnd)) return false;
+				if ((w.parentHwnd || 0) !== 0) return false;
+				const ww = Math.max(0, w.rect.right - w.rect.left);
+				const wh = Math.max(0, w.rect.bottom - w.rect.top);
+				return /Qt5.*QWindow/i.test(w.className || '') && ww >= 640 && wh >= 480;
+			});
+			const splashWin = tree.windows.find((w) => splashHwnds.has(w.hwnd));
+			if ((mainWin || (splashWin && Boolean(pipeName))) && glContextInitCalls === 0) {
+				menuWindow = mainWin || splashWin;
+				menuFb = framebuffers.get(menuWindow.hwnd) || null;
+				preQQuickSnap = saveX86HleSnapshot(kernel, {
+					appId: 'roblox-studio',
+					stage: 'pre-qquick',
+					codec: opts.codec,
+				});
+				console.log(
+					`Reached pre-QQuickView checkpoint at frame ${frame + 1}: hwnd=0x${menuWindow.hwnd.toString(16)} title="${menuWindow.text}" pipe=${pipeName ?? 'none'} glContextInitCalls=${glContextInitCalls} windows=${tree.windows.length}`,
+				);
+				break;
+			}
+			if (qquickCreated && preQQuickSnap) {
+				break;
+			}
+		} else {
+			for (const w of tree.windows) {
+				if (!isMenuWindowCandidate(w, splashHwnds)) continue;
+				const fb = framebuffers.get(w.hwnd);
+				if (!fb) continue;
+				if (fb.width === 600 && fb.height === 300) continue;
+				if (isBlankUniform(fb.rgba, fb.width, fb.height)) continue;
+				const stats = framebufferStats(fb.rgba);
+				if (stats.nonZeroAlpha > 0 && stats.distinctSampled >= 4) {
+					if (!opts.requirePipe || Boolean(pipeName)) {
+						menuWindow = w;
+						menuFb = fb;
+						break;
+					}
 				}
 			}
 		}
@@ -496,17 +563,17 @@ async function main() {
 					return `0x${w.hwnd.toString(16)}(p=0x${(w.parentHwnd || 0).toString(16)},${fb ? `${fb.width}x${fb.height}` : '?'},${b})`;
 				})
 				.join(' ');
-			console.log(`[frame ${frame + 1}] running... insns=${res.instructions ?? '?'} windows=${tree.windows.length} splashHwnds=${splashHwnds.size} pipe=${pipeName ?? 'none'} sawSignal=${sawMenuSignal}${extra ? ` vis=[${extra}]` : ''}`);
+			console.log(`[frame ${frame + 1}] running... insns=${res.instructions ?? '?'} windows=${tree.windows.length} splashHwnds=${splashHwnds.size} pipe=${pipeName ?? 'none'} glInit=${glContextInitCalls} sawSignal=${sawMenuSignal}${extra ? ` vis=[${extra}]` : ''}`);
 		}
 
-		if (menuWindow && menuFb) {
+		if (menuWindow && (menuFb || opts.checkpoint === 'pre-qquick')) {
 			console.log(
-				`Reached menu window at frame ${frame + 1}: hwnd=0x${menuWindow.hwnd.toString(16)} title="${menuWindow.text}" size=${menuFb.width}x${menuFb.height} pipe=${pipeName ?? 'none'} sawSignal=${sawMenuSignal}`,
+				`Reached checkpoint (${opts.checkpoint}) at frame ${frame + 1}: hwnd=0x${menuWindow.hwnd.toString(16)} title="${menuWindow.text}" pipe=${pipeName ?? 'none'} glContextInitCalls=${glContextInitCalls} sawSignal=${sawMenuSignal}`,
 			);
 			break;
 		}
 		if (res.exited || res.halted) {
-			console.error(`RobloxStudioBeta.exe exited/halted before menu at frame ${frame + 1} (exitCode=${res.exitCode})`);
+			console.error(`RobloxStudioBeta.exe exited/halted before checkpoint at frame ${frame + 1} (exitCode=${res.exitCode})`);
 			console.error('stderr tail:', stderrChunks.join('').slice(-2000));
 			console.error('stdout tail:', stdoutChunks.join('').slice(-2000));
 			process.exit(2);
@@ -514,8 +581,8 @@ async function main() {
 		await new Promise((r) => setImmediate(r));
 	}
 
-	if (!menuWindow || !menuFb) {
-		console.error('Refusing to bake snapshot: RobloxStudioBeta.exe did not reach a painted non-splash menu window within maxFrames.');
+	if (!menuWindow || (!menuFb && opts.checkpoint !== 'pre-qquick')) {
+		console.error(`Refusing to bake snapshot: RobloxStudioBeta.exe did not reach checkpoint (${opts.checkpoint}) within maxFrames.`);
 		console.error('stderr tail:', stderrChunks.join('').slice(-2000));
 		console.error('stdout tail:', stdoutChunks.join('').slice(-2000));
 		process.exit(3);
@@ -523,25 +590,70 @@ async function main() {
 
 	fs.mkdirSync(opts.outDir, { recursive: true });
 	const pngPath = path.join(opts.outDir, 'studio-menu.png');
-	fs.writeFileSync(pngPath, encodeRgbaPng(menuFb.width, menuFb.height, menuFb.rgba));
+	if (menuFb) {
+		fs.writeFileSync(pngPath, encodeRgbaPng(menuFb.width, menuFb.height, menuFb.rgba));
+	}
 
-	const rawSnap = saveX86HleSnapshot(kernel, {
+	const rawSnap = preQQuickSnap || saveX86HleSnapshot(kernel, {
 		appId: 'roblox-studio',
-		stage: 'menu',
+		stage: opts.checkpoint === 'pre-qquick' ? 'pre-qquick' : 'menu',
 		codec: opts.codec,
 	});
 	const uncompressedBytes = encodeHleSnapshot(rawSnap);
-	const compress = compressFn(opts.codec);
-	const snapBytes = compress(uncompressedBytes);
 
-	const ext = opts.codec === 'brotli' ? 'br' : opts.codec === 'gzip' ? 'gz' : opts.codec === 'deflate' ? 'zz' : 'bin';
-	const { manifest, chunks } = splitSnapshotChunks(snapBytes, {
-		maxChunkBytes: MAX_CHUNK_BYTES,
-		baseName: `studio-menu.hle1.${ext}`,
-		appId: 'roblox-studio',
-		stage: 'menu',
-		codec: opts.codec,
-	});
+	let manifest;
+	let chunks;
+	let snapBytesTotal = 0;
+	if (opts.codec === 'gzip') {
+		const rawChunkSize = 24 * 1024 * 1024;
+		chunks = [];
+		for (let off = 0, idx = 0; off < uncompressedBytes.byteLength; off += rawChunkSize, idx++) {
+			const slice = uncompressedBytes.subarray(off, Math.min(uncompressedBytes.byteLength, off + rawChunkSize));
+			const gz = new Uint8Array(zlib.gzipSync(slice, { level: 6 }));
+			const name = `studio-menu.hle1.part${String(idx).padStart(3, '0')}.gz`;
+			chunks.push({ name, bytes: gz, byteLength: gz.byteLength, rawByteLength: slice.byteLength, codec: 'gzip' });
+			snapBytesTotal += gz.byteLength;
+		}
+		manifest = {
+			format: 'HLE1',
+			version: 1,
+			appId: 'roblox-studio',
+			stage: opts.checkpoint === 'pre-qquick' ? 'pre-qquick' : 'menu',
+			codec: 'gzip',
+			chunkedCodec: 'gzip-per-chunk',
+			qtQuickBackend: null,
+			qtOpenGl: 'angle',
+			glContextInitCalls,
+			totalBytes: snapBytesTotal,
+			rawBytes: uncompressedBytes.byteLength,
+			chunkSize: rawChunkSize,
+			chunks: chunks.map((c) => ({
+				name: c.name,
+				byteLength: c.byteLength,
+				rawByteLength: c.rawByteLength,
+				codec: c.codec,
+			})),
+		};
+	} else {
+		const compress = compressFn(opts.codec);
+		const snapBytes = compress(uncompressedBytes);
+		snapBytesTotal = snapBytes.byteLength;
+		const ext = opts.codec === 'brotli' ? 'br' : opts.codec === 'deflate' ? 'zz' : 'bin';
+		const split = splitSnapshotChunks(snapBytes, {
+			maxChunkBytes: MAX_CHUNK_BYTES,
+			baseName: `studio-menu.hle1.${ext}`,
+			appId: 'roblox-studio',
+			stage: opts.checkpoint === 'pre-qquick' ? 'pre-qquick' : 'menu',
+			codec: opts.codec,
+		});
+		manifest = {
+			...split.manifest,
+			qtQuickBackend: null,
+			qtOpenGl: 'angle',
+			glContextInitCalls,
+		};
+		chunks = split.chunks;
+	}
 	for (const chunk of chunks) {
 		fs.writeFileSync(path.join(opts.outDir, chunk.name), chunk.bytes);
 	}
@@ -549,14 +661,19 @@ async function main() {
 	fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 
 	// Verify restore into a fresh X86HleKernel.
-	const rejoined = joinSnapshotChunks(chunks.map((c) => c.bytes));
-	const decoded = decodeHleSnapshot(rejoined, { decompress: decompressFn(opts.codec) });
+	const rejoined = opts.codec === 'gzip'
+		? Buffer.concat(chunks.map((c) => zlib.gunzipSync(c.bytes)))
+		: joinSnapshotChunks(chunks.map((c) => c.bytes));
+	const decoded = opts.codec === 'gzip'
+		? decodeHleSnapshot(new Uint8Array(rejoined.buffer, rejoined.byteOffset, rejoined.byteLength))
+		: decodeHleSnapshot(rejoined, { decompress: decompressFn(opts.codec) });
 	const freshNt = new NtKernel(createMemoryFs());
 	await freshNt.init();
 	let restoredFb = null;
 	const freshKernel = new X86HleKernel({
 		kernel: freshNt,
 		commandLine: studioCmd,
+		compatProfile: 'win10',
 		jitTiering: 'eager',
 		memoryMb: opts.memoryMb,
 		maxMemoryMb: opts.maxMemoryMb,
@@ -570,26 +687,30 @@ async function main() {
 			},
 		},
 	});
+	await freshKernel.win32.gdi.fontsReady();
 	const t0 = performance.now();
 	restoreX86HleSnapshot(freshKernel, decoded, { queueActivation: true, emitCallbacks: true });
 	const restoreMs = Math.round((performance.now() - t0) * 100) / 100;
-	if (!restoredFb || restoredFb.width !== menuFb.width || restoredFb.height !== menuFb.height) {
+	if (menuFb && (!restoredFb || restoredFb.width !== menuFb.width || restoredFb.height !== menuFb.height)) {
 		console.error('Restore verification failed: menu framebuffer missing or dimension mismatch');
 		process.exit(4);
 	}
 
 	// Send one synthetic mouse move to confirm input path runs cleanly after restore.
-	freshKernel.injectMouseEvent(menuWindow.hwnd, 'move', Math.floor(menuFb.width / 2), Math.floor(menuFb.height / 2));
+	const mw = menuFb ? menuFb.width : Math.max(1, menuWindow.rect.right - menuWindow.rect.left);
+	const mh = menuFb ? menuFb.height : Math.max(1, menuWindow.rect.bottom - menuWindow.rect.top);
+	freshKernel.injectMouseEvent(menuWindow.hwnd, 'move', Math.floor(mw / 2), Math.floor(mh / 2));
 	await freshKernel.runFrame(250_000, 500);
 
-	console.log(`Baked menu snapshot to ${opts.outDir}`);
-	console.log(`  png: ${pngPath} (${menuFb.width}x${menuFb.height})`);
-	console.log(`  manifest: ${manifestPath} (${chunks.length} chunk(s), ${snapBytes.byteLength} bytes compressed, ${uncompressedBytes.byteLength} bytes uncompressed)`);
+	console.log(`Baked ${opts.checkpoint} snapshot to ${opts.outDir}`);
+	if (menuFb) console.log(`  png: ${pngPath} (${menuFb.width}x${menuFb.height})`);
+	console.log(`  manifest: ${manifestPath} (${chunks.length} chunk(s), ${snapBytesTotal} bytes compressed, ${uncompressedBytes.byteLength} bytes uncompressed, glContextInitCalls=${glContextInitCalls})`);
 	for (const chunk of chunks) {
 		console.log(`    chunk ${chunk.name}: ${chunk.bytes.byteLength} bytes`);
 	}
 	console.log(`  pages: ${decoded.header?.mem?.pageIndices?.length ?? 'n/a'}`);
 	console.log(`  restore: ${restoreMs} ms`);
+	process.exit(0);
 }
 
 main().catch((err) => {

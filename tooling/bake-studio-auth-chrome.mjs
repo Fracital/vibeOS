@@ -1,0 +1,758 @@
+#!/usr/bin/env node
+// Headless Chrome (SwiftShader WebGL2) baker for Roblox Studio auth-snapshot.
+// Intercepts /vibestudio-runtime/* to serve local dist/vibestudio-runtime/*,
+// completes real OAuth login via (663, 500) click on 0x10078, waits for
+// PluginLoaderCache + showNativeStartPageWidgets + WebGL2/ANGLE Start Page paint,
+// and writes the 24 MiB gzipped HLE1 chunks + studio-auth.manifest.json to
+// public/app-bundles/roblox-studio/auth-snapshot/.
+
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
+const DIST_RUNTIME_DIR = path.join(ROOT, 'dist/vibestudio-runtime');
+const MENU_SNAP_DIR = path.join(ROOT, 'public/app-bundles/roblox-studio/menu-snapshot');
+const OUT_PUBLIC_DIR = '/home/dev/.cache/vibeos-roblox-studio/auth-snapshot-staging';
+const ARTIFACTS_DIR = path.join(ROOT, '.studio-e2e-artifacts');
+const RAW_CHUNK_SIZE = 24 * 1024 * 1024;
+const CDP_PORT = 9344;
+const PROFILE_DIR = `/tmp/vibeos-chrome-bake-${process.pid}`;
+
+fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+fs.mkdirSync(OUT_PUBLIC_DIR, { recursive: true });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function sha256Hex(buf) {
+	return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function decodePngRegionStats(pngBuf, region = null) {
+	// Quick PNG IDAT decode for 8-bit RGBA/RGB screenshots from CDP
+	let pos = 8;
+	let width = 0, height = 0, colorType = 6;
+	const idats = [];
+	while (pos < pngBuf.length) {
+		const len = pngBuf.readUInt32BE(pos);
+		const type = pngBuf.toString('ascii', pos + 4, pos + 8);
+		const data = pngBuf.subarray(pos + 8, pos + 8 + len);
+		if (type === 'IHDR') {
+			width = data.readUInt32BE(0);
+			height = data.readUInt32BE(4);
+			colorType = data[9];
+		} else if (type === 'IDAT') {
+			idats.push(data);
+		}
+		pos += 12 + len;
+	}
+	const rx = Math.max(0, region ? region.x : 0);
+	const ry = Math.max(0, region ? region.y : 260);
+	const rxEnd = Math.min(width, region ? region.x + region.w : width);
+	const ryEnd = Math.min(height, region ? region.y + region.h : height);
+	const bpp = colorType === 6 ? 4 : 3;
+	const raw = zlib.inflateSync(Buffer.concat(idats));
+	const stride = width * bpp;
+	const prev = new Uint8Array(stride);
+	const cur = new Uint8Array(stride);
+	let nonWhite = 0;
+	let spinnerText303030 = 0;
+	let spinnerBlue30a0e0 = 0;
+	let spinnerBlueSumX = 0;
+	let spinnerBlueSumY = 0;
+	let greyB0b0b0 = 0;
+	let solidBlack = 0;
+	let bluePixels = 0;
+	const colorCounts = new Map();
+	const regionHasher = crypto.createHash('sha256');
+	const SPINNER_BLUE_TOL = 24;
+	const SPINNER_GRAY_TOL = 16;
+	for (let y = 0; y < height; y++) {
+		const filter = raw[y * (stride + 1)];
+		const rowStart = y * (stride + 1) + 1;
+		for (let i = 0; i < stride; i++) {
+			const x = raw[rowStart + i];
+			const a = i >= bpp ? cur[i - bpp] : 0;
+			const b = prev[i];
+			const c = i >= bpp ? prev[i - bpp] : 0;
+			let v = x;
+			if (filter === 1) v = (x + a) & 0xff;
+			else if (filter === 2) v = (x + b) & 0xff;
+			else if (filter === 3) v = (x + ((a + b) >> 1)) & 0xff;
+			else if (filter === 4) {
+				const p = a + b - c;
+				const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+				const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+				v = (x + pr) & 0xff;
+			}
+			cur[i] = v;
+		}
+		if (y >= ry && y < ryEnd) {
+			regionHasher.update(cur.subarray(rx * bpp, rxEnd * bpp));
+			for (let x = rx; x < rxEnd; x++) {
+				const r = cur[x * bpp], g = cur[x * bpp + 1], b = cur[x * bpp + 2];
+				if (r < 245 || g < 245 || b < 245) nonWhite++;
+				if (Math.abs(r - 0x30) <= SPINNER_GRAY_TOL && Math.abs(g - 0x30) <= SPINNER_GRAY_TOL && Math.abs(b - 0x30) <= SPINNER_GRAY_TOL) {
+					spinnerText303030++;
+				}
+				if (
+					(Math.abs(r - 0x30) <= SPINNER_BLUE_TOL && Math.abs(g - 0xa0) <= SPINNER_BLUE_TOL && Math.abs(b - 0xe0) <= SPINNER_BLUE_TOL) ||
+					(Math.abs(r - 0x00) <= SPINNER_BLUE_TOL && Math.abs(g - 0xa2) <= SPINNER_BLUE_TOL && Math.abs(b - 0xff) <= SPINNER_BLUE_TOL)
+				) {
+					spinnerBlue30a0e0++;
+					spinnerBlueSumX += x;
+					spinnerBlueSumY += y;
+				}
+				if (Math.abs(r - 0xb0) <= SPINNER_GRAY_TOL && Math.abs(g - 0xb0) <= SPINNER_GRAY_TOL && Math.abs(b - 0xb0) <= SPINNER_GRAY_TOL) {
+					greyB0b0b0++;
+				}
+				if (r === 0 && g === 0 && b === 0) solidBlack++;
+				if (b > r + 40 && b > g + 15 && b >= 120) bluePixels++;
+				const key = (r << 16) | (g << 8) | b;
+				colorCounts.set(key, (colorCounts.get(key) || 0) + 1);
+			}
+		}
+		prev.set(cur);
+	}
+	const top12Colors = [...colorCounts.entries()]
+		.sort((a, b) => b[1] - a[1])
+		.slice(0, 12)
+		.map(([k, cnt]) => ({ hex: '#' + k.toString(16).padStart(6, '0'), count: cnt }));
+	return {
+		rect: { x: rx, y: ry, w: rxEnd - rx, h: ryEnd - ry },
+		regionHash: regionHasher.digest('hex').slice(0, 16),
+		nonWhite,
+		spinnerText303030,
+		spinnerBlue30a0e0,
+		spinnerBlueCx: spinnerBlue30a0e0 > 0 ? spinnerBlueSumX / spinnerBlue30a0e0 : null,
+		spinnerBlueCy: spinnerBlue30a0e0 > 0 ? spinnerBlueSumY / spinnerBlue30a0e0 : null,
+		greyB0b0b0,
+		solidBlack,
+		bluePixels,
+		distinctColors: colorCounts.size,
+		top12Colors,
+	};
+}
+
+class CdpClient {
+	constructor(wsUrl) {
+		this.ws = new WebSocket(wsUrl);
+		this.nextId = 1;
+		this.pending = new Map();
+		this.handlers = new Map();
+		this.ready = new Promise((resolve, reject) => {
+			this.ws.addEventListener('open', resolve);
+			this.ws.addEventListener('error', reject);
+		});
+		this.ws.addEventListener('message', (ev) => {
+			const msg = JSON.parse(String(ev.data));
+			if (msg.id && this.pending.has(msg.id)) {
+				const { resolve, reject } = this.pending.get(msg.id);
+				this.pending.delete(msg.id);
+				if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+				else resolve(msg.result);
+			} else if (msg.method && this.handlers.has(msg.method)) {
+				for (const fn of this.handlers.get(msg.method)) fn(msg.params);
+			}
+		});
+	}
+	on(method, fn) {
+		if (!this.handlers.has(method)) this.handlers.set(method, []);
+		this.handlers.get(method).push(fn);
+	}
+	send(method, params = {}, timeoutMs = 30000) {
+		const id = this.nextId++;
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				if (this.pending.has(id)) {
+					this.pending.delete(id);
+					reject(new Error(`CDP timeout (${timeoutMs}ms) for ${method}`));
+				}
+			}, timeoutMs);
+			this.pending.set(id, {
+				resolve: (v) => { clearTimeout(timer); resolve(v); },
+				reject: (e) => { clearTimeout(timer); reject(e); },
+			});
+			this.ws.send(JSON.stringify({ id, method, params }));
+		});
+	}
+	close() { try { this.ws.close(); } catch {} }
+}
+
+async function main() {
+	const tStart = Date.now();
+	console.log(`[chrome-bake] loadavg start: ${os.loadavg().map((v) => v.toFixed(2)).join(', ')}`);
+	const runtimeJsPath = path.join(DIST_RUNTIME_DIR, 'vibestudio-runtime.js');
+	const runtimeSha = sha256Hex(fs.readFileSync(runtimeJsPath));
+	console.log(`[chrome-bake] local dist/vibestudio-runtime.js sha256=${runtimeSha}`);
+
+	const brave = spawn('/opt/brave.com/brave/brave', [
+		'--headless=new',
+		'--no-sandbox',
+		'--disable-dev-shm-usage',
+		'--disable-gpu-sandbox',
+		'--enable-unsafe-swiftshader',
+		'--use-angle=swiftshader-webgl',
+		'--window-size=1440,900',
+		`--remote-debugging-port=${CDP_PORT}`,
+		`--user-data-dir=${PROFILE_DIR}`,
+		'--no-first-run',
+		'--no-default-browser-check',
+		'--mute-audio',
+		'about:blank',
+	], { stdio: 'ignore' });
+
+	let cdp = null;
+	try {
+		let wsUrl = '';
+		for (let i = 0; i < 40; i++) {
+			await sleep(250);
+			try {
+				const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+				const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+				if (page) { wsUrl = page.webSocketDebuggerUrl; break; }
+			} catch {}
+		}
+		if (!wsUrl) throw new Error('Chrome CDP target did not appear');
+
+		cdp = new CdpClient(wsUrl);
+		await cdp.ready;
+		await cdp.send('Page.enable');
+		await cdp.send('Runtime.enable');
+		await cdp.send('Network.enable');
+		await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+		await cdp.send('Fetch.enable', {
+			patterns: [
+				{ urlPattern: 'https://roblox.in.net/vibestudio-runtime/*', requestStage: 'Request' },
+				{ urlPattern: 'https://roblox.in.net/roblox-studio/menu-snapshot/*', requestStage: 'Request' },
+			],
+		});
+
+		let fetched150IconsCount = 0;
+		const fetched150IconUrls = [];
+		cdp.on('Network.responseReceived', (p) => {
+			const u = p?.response?.url || '';
+			const status = p?.response?.status || 0;
+			if (status === 200 && /\/universes\/icons\b/i.test(u) && /[?&]size=150x150(?:&|$)/i.test(u)) {
+				fetched150IconsCount++;
+				if (fetched150IconUrls.length < 10) fetched150IconUrls.push(u);
+			}
+		});
+		cdp.on('Runtime.exceptionThrown', (p) => {
+			console.log('[chrome-bake] PAGE EXCEPTION:', JSON.stringify(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || p));
+		});
+		cdp.on('Runtime.consoleAPICalled', (p) => {
+			if (p.type === 'error' || p.type === 'warning') {
+				const txt = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+				if (txt) console.log(`[chrome-bake] console.${p.type}: ${txt.slice(0, 220)}`);
+			}
+		});
+		cdp.on('Fetch.requestPaused', async (params) => {
+			try {
+				const u = new URL(params.request.url);
+				let localPath = '';
+				let rel = '';
+				if (u.pathname.startsWith('/vibestudio-runtime/')) {
+					rel = u.pathname.replace(/^\/vibestudio-runtime\//, '');
+					localPath = path.join(DIST_RUNTIME_DIR, rel);
+				} else if (u.pathname.startsWith('/roblox-studio/menu-snapshot/')) {
+					rel = u.pathname.replace(/^\/roblox-studio\/menu-snapshot\//, '');
+					localPath = path.join(MENU_SNAP_DIR, rel);
+				}
+				if (localPath && fs.existsSync(localPath) && fs.statSync(localPath).isFile()) {
+					const body = fs.readFileSync(localPath);
+					const ct = rel.endsWith('.css')
+						? 'text/css'
+						: rel.endsWith('.json')
+							? 'application/json'
+							: rel.endsWith('.gz')
+								? 'application/octet-stream'
+								: 'application/javascript; charset=utf-8';
+					console.log(`[chrome-bake] intercepted ${u.pathname} (${body.length}B)`);
+					if (rel === 'studio-menu.manifest.json') {
+						try {
+							const mm = JSON.parse(body.toString('utf8'));
+							console.log(`[chrome-bake] verified local menu-snapshot manifest: stage=${mm.stage} rawBytes=${mm.rawBytes} qtOpenGl=${mm.qtOpenGl ?? null} qtQuickBackend=${mm.qtQuickBackend ?? null} glContextInitCalls=${mm.glContextInitCalls ?? null}`);
+						} catch {}
+					}
+					await cdp.send('Fetch.fulfillRequest', {
+						requestId: params.requestId,
+						responseCode: 200,
+						responseHeaders: [
+							{ name: 'Content-Type', value: ct },
+							{ name: 'Cache-Control', value: 'no-store' },
+							{ name: 'Access-Control-Allow-Origin', value: '*' },
+						],
+						body: body.toString('base64'),
+					});
+					return;
+				}
+			} catch (e) {
+				console.log('[chrome-bake] fetch intercept err:', e.message);
+			}
+			try { await cdp.send('Fetch.continueRequest', { requestId: params.requestId }); } catch {}
+		});
+
+		const snapArg = process.argv.find((a) => a.startsWith('--snapshot='))?.slice('--snapshot='.length) || 'menu';
+		const stageArg = process.argv.find((a) => a.startsWith('--stage='))?.slice('--stage='.length) || 'final';
+		if (stageArg !== 'final' && stageArg !== 'intermediate') {
+			throw new Error(`Invalid --stage=${stageArg}; expected final or intermediate`);
+		}
+		const url = `https://roblox.in.net/studiowin?snapshot=${snapArg}&t=${Date.now()}`;
+		console.log(`[chrome-bake] navigating to ${url} (stage=${stageArg})`);
+		await cdp.send('Page.navigate', { url });
+
+		let loginAttempts = 0;
+		const LOGIN_OFFSETS = [
+			[183, 121],
+			[240, 121],
+			[183, 135],
+			[120, 121],
+			[240, 135],
+		];
+		let seenGuid = snapArg === 'auth';
+		let seenPreloaded = snapArg === 'auth';
+		let seenPluginsPrepared = snapArg === 'auth';
+		let seenShowStartPage = snapArg === 'auth';
+		let prevQLen = Infinity;
+		let qLenAtWaitExit = null;
+		let spinnerSample0 = null;
+		let regionSample0 = null;
+		let spinnerFrozen = false;
+		let regionChanged = false;
+		let baked = false;
+		let lastState = null;
+		let lastLowerNw = 0;
+		let lastGateStats = null;
+		let startPageLogLine = null;
+		let startPageLogSec = null;
+		let showStartPageCount = 0;
+		let lastTransitionSec = null;
+		let firstModelPopulatedSec = null;
+		let fbAtStartPage = null;
+		const MAX_SEC = 420;
+
+		while ((Date.now() - tStart) / 1000 < MAX_SEC) {
+			await sleep(5000);
+			const elapsed = (Date.now() - tStart) / 1000;
+			let st = null;
+			try {
+				const res = await cdp.send('Runtime.evaluate', {
+					expression: `(() => {
+						const d = window.__RBX_STUDIO_RUNTIME__;
+						if (!d) return null;
+						const bs = typeof d.getBakeState === 'function' ? d.getBakeState() : null;
+						const gl = typeof d.getWebGL2Stats === 'function' ? d.getWebGL2Stats() : null;
+						const wt = typeof d.getWindowTree === 'function' ? d.getWindowTree() : null;
+						const visWins = (wt && wt.windows ? wt.windows : []).filter(w => w.visible).map(w => ({ hwnd: w.hwnd, text: w.text, rect: w.rect }));
+						return {
+							stage: d.stage,
+							error: d.error,
+							fbUpdates: d.framebufferUpdates,
+							lastOAuth: d.lastOAuthDelivery,
+							guestLogsCount: (d.guestLogs || []).length,
+							lastLog: (d.guestLogs || []).slice(-1)[0] || '',
+							lastLogs: (d.guestLogs || []).slice(-25),
+							hasGuid: (d.guestLogs || []).some(l => l.includes('Logged in User GUID')),
+							hasPluginsPreloaded: (d.guestLogs || []).some(l => l.includes('PluginLoaderCache: All plugins are preloaded')),
+							has6PluginsPrepared: (d.guestLogs || []).some(l => /plugins prepared/i.test(l)),
+							hasShowStartPage: (d.guestLogs || []).some(l => l.includes('showNativeStartPageWidgets')),
+							showStartPageLines: (d.guestLogs || []).filter(l => l.includes('showNativeStartPageWidgets')),
+							showStartPageLine: (d.guestLogs || []).find(l => l.includes('showNativeStartPageWidgets')) || null,
+							retriggerFired: Boolean(
+								d.startPageResume?.triggered ||
+								d.startPageRetriggered ||
+								(d.guestLogs || []).some(l => /showStartPage.*retrigger|re-trigger.*showStartPage/i.test(l)),
+							),
+							startPageResume: d.startPageResume ?? null,
+							hasTriggerFn: typeof d.triggerStartPageResume === 'function',
+							savingCookiesLine: (d.guestLogs || []).find(l => /Saving cached cookies|CredWriteW|RobloxStudioAuth/i.test(l)) || null,
+							hasPatchErr: (d.guestLogs || []).some(l => l.includes('No verified patch could be loaded')),
+							hasLocErr: (d.guestLogs || []).some(l => l.includes('CoreScriptLocalization.csv')),
+							bs,
+							gl,
+							visWins,
+						};
+					})()`,
+					returnByValue: true,
+				}, 15000);
+				st = res?.result?.value || null;
+			} catch (e) {
+				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] eval timeout/err: ${e.message}`);
+				continue;
+			}
+			if (!st) {
+				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] waiting for __RBX_STUDIO_RUNTIME__...`);
+				continue;
+			}
+			lastState = st;
+			if (st.hasGuid) seenGuid = true;
+			if (st.hasPluginsPreloaded) seenPreloaded = true;
+			if (st.has6PluginsPrepared) seenPluginsPrepared = true;
+			const curStartPageCount = Array.isArray(st.showStartPageLines) ? st.showStartPageLines.length : (st.hasShowStartPage ? 1 : 0);
+			if (curStartPageCount > showStartPageCount) {
+				showStartPageCount = curStartPageCount;
+				lastTransitionSec = Math.round(elapsed * 10) / 10;
+				if (!seenShowStartPage) {
+					seenShowStartPage = true;
+					startPageLogLine = st.showStartPageLine;
+					startPageLogSec = lastTransitionSec;
+					fbAtStartPage = st.fbUpdates;
+				}
+				console.log(`[chrome-bake ${elapsed.toFixed(1)}s] TRANSITION LOG (#${showStartPageCount}): ${st.showStartPageLines?.[curStartPageCount - 1] || st.showStartPageLine}`);
+			}
+			if (st.retriggerFired && (!lastTransitionSec || elapsed > lastTransitionSec)) {
+				lastTransitionSec = Math.round(elapsed * 10) / 10;
+			}
+			const loginWin = st.visWins.find((w) => w.hwnd === 0x10078);
+			if (loginWin && !seenGuid && loginAttempts < LOGIN_OFFSETS.length) {
+				const r = loginWin.rect || { left: 480, top: 379, right: 960, bottom: 552 };
+				const [ox, oy] = LOGIN_OFFSETS[loginAttempts];
+				const fx = r.left + 20, fy = r.top + 20;
+				const cx = r.left + ox, cy = r.top + oy;
+				loginAttempts++;
+				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] attempt #${loginAttempts}: 0x10078 rect=(${r.left},${r.top},${r.right - r.left}x${r.bottom - r.top}), focus (${fx},${fy}) then click (${cx},${cy})`);
+				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fx, y: fy });
+				await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fx, y: fy, button: 'left', clickCount: 1 });
+				await sleep(60);
+				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fx, y: fy, button: 'left', clickCount: 1 });
+				await sleep(120);
+				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
+				await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
+				await sleep(80);
+				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+			}
+			const bs = st.bs || {};
+			const guiInCond = bs.guiEip >= 0x00bed106 && bs.guiEip <= 0x00bed126;
+			const qLen = bs.msgQueueLen || 0;
+			if (seenPreloaded && !guiInCond && qLenAtWaitExit === null) qLenAtWaitExit = qLen;
+			const qDelta = qLen - prevQLen;
+			prevQLen = qLen;
+			console.log(
+				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
+			);
+			if (bs.exited) {
+				console.log('[chrome-bake] guestLogs tail:', JSON.stringify(st.lastLogs || [], null, 2));
+				throw new Error(`Guest exited early with exitCode=${bs.exitCode} at insns=${bs.instructionCount} guiEip=0x${(bs.guiEip || 0).toString(16)}`);
+			}
+			if (st.stage === 'error') {
+				throw new Error(`Runtime stage=error at ${elapsed.toFixed(0)}s: ${st.error || 'unknown'}`);
+			}
+			if (seenShowStartPage && seenPreloaded && !guiInCond && bs.cachedGfxMode !== 9 && qDelta <= 50 && (st.fbUpdates > 60 || snapArg === 'auth')) {
+				const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 20000);
+				const pngBuf = Buffer.from(shot.data, 'base64');
+				const pngPath = path.join(ARTIFACTS_DIR, 'chrome-bake-startpage.png');
+				fs.writeFileSync(pngPath, pngBuf);
+				const qvWin = st.visWins.find((w) => w.hwnd === 0x10074);
+				const qvW = qvWin && qvWin.rect ? Math.max(1, qvWin.rect.right - qvWin.rect.left) : 0;
+				const qvH = qvWin && qvWin.rect ? Math.max(1, qvWin.rect.bottom - qvWin.rect.top) : 0;
+				const cardRegion = qvWin && qvWin.rect
+					? { x: Math.max(0, qvWin.rect.left), y: Math.max(0, qvWin.rect.top + 260), w: qvW, h: Math.max(1, qvH - 260) }
+					: null;
+				// Separate card-grid region below the Start Page header and right of the left sidebar.
+				const cardGridRegion = qvWin && qvWin.rect
+					? { x: Math.max(0, qvWin.rect.left + 252), y: Math.max(0, qvWin.rect.top + 280), w: Math.max(1, qvW - 252), h: Math.max(1, qvH - 280) }
+					: null;
+				const sidebarRegion = qvWin && qvWin.rect
+					? { x: Math.max(0, qvWin.rect.left), y: Math.max(0, qvWin.rect.top + 230), w: Math.max(1, Math.min(252, qvW)), h: Math.max(1, qvH - 230) }
+					: null;
+				const px = decodePngRegionStats(pngBuf, cardRegion);
+				const gridPx = decodePngRegionStats(pngBuf, cardGridRegion);
+				const sidebarPx = decodePngRegionStats(pngBuf, sidebarRegion);
+				lastLowerNw = px.nonWhite;
+				if (px.spinnerBlue30a0e0 > 0) {
+					if (!spinnerSample0) {
+						spinnerSample0 = { t: elapsed, cx: px.spinnerBlueCx, cy: px.spinnerBlueCy };
+					} else if (elapsed - spinnerSample0.t >= 10) {
+						const dist = Math.hypot((px.spinnerBlueCx ?? 0) - (spinnerSample0.cx ?? 0), (px.spinnerBlueCy ?? 0) - (spinnerSample0.cy ?? 0));
+						if (dist < 1) spinnerFrozen = true;
+					}
+				}
+				if (!regionSample0) {
+					regionSample0 = { t: elapsed, hash: px.regionHash };
+				} else if (elapsed - regionSample0.t >= 10 && px.regionHash !== regionSample0.hash) {
+					regionChanged = true;
+				}
+				const templateCheckRes = await cdp.send('Runtime.evaluate', {
+					expression: `(() => {
+						const txt = (document.body?.innerText || '') + ' ' + ((window.__RBX_STUDIO_RUNTIME__?.guestLogs || []).join(' '));
+						const hasBaseplate = /Baseplate/.test(txt);
+						const hasClassicBaseplate = /Classic Baseplate/.test(txt);
+						const has1818 = /\\b1818\\b/.test(txt);
+						const has189707 = /\\b189707\\b/.test(txt);
+							let utf16BaseplateHits = 0;
+							let utf16ClassicBaseplateHits = 0;
+							let cookieRamHits = 0;
+							if (typeof window.__RBX_STUDIO_RUNTIME__?.exportHleSnapshot === 'function') {
+								const bytes = window.__RBX_STUDIO_RUNTIME__.exportHleSnapshot();
+								const countUtf16 = (str) => {
+									const pat = new Uint8Array(str.length * 2);
+									for (let i = 0; i < str.length; i++) {
+										const c = str.charCodeAt(i);
+										pat[i * 2] = c & 0xff;
+										pat[i * 2 + 1] = (c >> 8) & 0xff;
+									}
+									let hits = 0;
+									const p0 = pat[0], p1 = pat[1], plen = pat.length;
+									for (let i = 0, end = bytes.length - plen; i <= end; i++) {
+										if (bytes[i] === p0 && bytes[i + 1] === p1) {
+											let ok = true;
+											for (let j = 2; j < plen; j++) {
+												if (bytes[i + j] !== pat[j]) { ok = false; break; }
+											}
+											if (ok) { hits++; i += plen - 1; }
+										}
+									}
+									return hits;
+								};
+								const countAscii = (str) => {
+									const plen = str.length;
+									const p0 = str.charCodeAt(0), p1 = str.charCodeAt(1);
+									let hits = 0;
+									for (let i = 0, end = bytes.length - plen; i <= end; i++) {
+										if (bytes[i] === p0 && bytes[i + 1] === p1) {
+											let ok = true;
+											for (let j = 2; j < plen; j++) {
+												if (bytes[i + j] !== str.charCodeAt(j)) { ok = false; break; }
+											}
+											if (ok) { hits++; i += plen - 1; }
+										}
+									}
+									return hits;
+								};
+								utf16BaseplateHits = countUtf16('Baseplate');
+								utf16ClassicBaseplateHits = countUtf16('Classic Baseplate');
+								cookieRamHits = countUtf16('RobloxStudioAuth.ROBLOSECURITY') + countAscii('RobloxStudioAuth.ROBLOSECURITY');
+								const qsgMarkerHits = {
+									qtQuickBackendSoftware: countAscii('QT_QUICK_BACKEND=software') + countUtf16('QT_QUICK_BACKEND=software'),
+									qtOpenGlAngle: countAscii('QT_OPENGL=angle') + countUtf16('QT_OPENGL=angle'),
+									qsgDefaultContextStr: countAscii('QSGDefaultContext'),
+									qsgSoftwareContextStr: countAscii('QSGSoftwareContext'),
+								};
+								return { hasBaseplate, hasClassicBaseplate, has1818, has189707, utf16BaseplateHits, utf16ClassicBaseplateHits, cookieRamHits, qsgMarkerHits };
+							}
+							return { hasBaseplate, hasClassicBaseplate, has1818, has189707, utf16BaseplateHits, utf16ClassicBaseplateHits, cookieRamHits, qsgMarkerHits: null };
+					})()`,
+					returnByValue: true,
+				}, 30000).catch(() => null);
+				const tpl = templateCheckRes?.result?.value || {
+					hasBaseplate: false,
+					hasClassicBaseplate: false,
+					has1818: false,
+					has189707: false,
+					utf16BaseplateHits: 0,
+					utf16ClassicBaseplateHits: 0,
+					cookieRamHits: 0,
+				};
+				const cookieOk = snapArg === 'auth' || Boolean(st.savingCookiesLine) || tpl.cookieRamHits > 0;
+				if (tpl.utf16BaseplateHits > 0 && tpl.utf16ClassicBaseplateHits > 0 && firstModelPopulatedSec === null) {
+					firstModelPopulatedSec = Math.round(elapsed * 10) / 10;
+				}
+				if (
+					st.hasTriggerFn &&
+					!st.retriggerFired &&
+					!st.startPageResume?.inFlight &&
+					(bs.guiEip >>> 0) === 0xf10003e0 &&
+					qLen === 0 &&
+					tpl.utf16BaseplateHits > 0
+				) {
+					console.log(`[chrome-bake ${elapsed.toFixed(0)}s] invoking window.__vibeStudioDiag.triggerStartPageResume(true) at idle 0xf10003e0`);
+					await cdp.send('Runtime.evaluate', {
+						expression: `window.__vibeStudioDiag.triggerStartPageResume(true)`,
+						awaitPromise: true,
+						returnByValue: true,
+					}, 30000).catch((e) => console.log('[chrome-bake] triggerStartPageResume err:', e.message));
+				}
+				const transitionPostModelOk =
+					showStartPageCount > 1 ||
+					Boolean(st.retriggerFired) ||
+					(firstModelPopulatedSec !== null && lastTransitionSec !== null && lastTransitionSec >= firstModelPopulatedSec);
+				const qsgBackendOk = !tpl.qsgMarkerHits || tpl.qsgMarkerHits.qtQuickBackendSoftware === 0;
+				const sidebarFinalOk = sidebarPx.nonWhite >= 118000 && sidebarPx.bluePixels >= 40000;
+				const sidebarIntermediateOk = sidebarPx.nonWhite >= 100000 && sidebarPx.bluePixels >= 20000;
+				const spinnerGoneOk =
+					px.spinnerText303030 === 0 &&
+					px.spinnerBlue30a0e0 === 0 &&
+					px.greyB0b0b0 === 0;
+				const templateModelOk =
+					fetched150IconsCount > 0 &&
+					tpl.utf16BaseplateHits > 0 &&
+					tpl.utf16ClassicBaseplateHits > 0 &&
+					transitionPostModelOk &&
+					qsgBackendOk &&
+					sidebarFinalOk &&
+					spinnerGoneOk;
+				const intermediateGateOk =
+					stageArg === 'intermediate' &&
+					!spinnerFrozen &&
+					spinnerGoneOk &&
+					sidebarIntermediateOk &&
+					tpl.utf16BaseplateHits > 0 &&
+					tpl.utf16ClassicBaseplateHits > 0 &&
+					transitionPostModelOk &&
+					cookieOk;
+				const qsgBackendMode =
+					stageArg === 'intermediate' ? 'software-backend-expected' : (qsgBackendOk ? 'angle' : 'software');
+				lastGateStats = {
+					gateStage: stageArg,
+					cardRect: px.rect,
+					cardLowerNw: px.nonWhite,
+					cardDistinctColors: px.distinctColors,
+					cardGridRect: gridPx.rect,
+					cardGridNw: gridPx.nonWhite,
+					cardGridColors: gridPx.distinctColors,
+					cardGridSolidBlack: gridPx.solidBlack,
+					sidebarRect: sidebarPx.rect,
+					sidebarNw: sidebarPx.nonWhite,
+					sidebarBluePixels: sidebarPx.bluePixels,
+					sidebarColors: sidebarPx.distinctColors,
+					qsgBackendMode,
+					qsgMarkerHits: tpl.qsgMarkerHits || null,
+					c303030: px.spinnerText303030,
+					c30a0e0: px.spinnerBlue30a0e0,
+					cb0b0b0: px.greyB0b0b0,
+					solidBlack: px.solidBlack,
+					fetched150IconsCount,
+					utf16BaseplateHits: tpl.utf16BaseplateHits,
+					utf16ClassicBaseplateHits: tpl.utf16ClassicBaseplateHits,
+					cookieRamHits: tpl.cookieRamHits,
+					savingCookiesLine: st.savingCookiesLine,
+					startPageLogLine,
+					startPageLogSec,
+					fbUpdates: st.fbUpdates,
+					fbAtStartPage,
+					guiEip: '0x' + (bs.guiEip || 0).toString(16),
+					spinnerFrozen,
+					regionChanged,
+				};
+				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] stage=${stageArg} screenshot ${pngPath} rect=(${px.rect.x},${px.rect.y},${px.rect.w}x${px.rect.h}) gridRect=(${gridPx.rect.x},${gridPx.rect.y},${gridPx.rect.w}x${gridPx.rect.h}) gridNw=${gridPx.nonWhite} gridColors=${gridPx.distinctColors} gridBlack=${gridPx.solidBlack} sidebarRect=(${sidebarPx.rect.x},${sidebarPx.rect.y},${sidebarPx.rect.w}x${sidebarPx.rect.h}) sidebarNw=${sidebarPx.nonWhite} sidebarBlue=${sidebarPx.bluePixels} hash=${px.regionHash} regionChanged=${regionChanged} lowerNw=${px.nonWhite} #303030=${px.spinnerText303030} #30a0e0=${px.spinnerBlue30a0e0} #b0b0b0=${px.greyB0b0b0} solidBlack=${px.solidBlack} distinctColors=${px.distinctColors} spinnerFrozen=${spinnerFrozen} icons150=${fetched150IconsCount} qsgMode=${qsgBackendMode} cookieOk=${cookieOk} tpl=${JSON.stringify(tpl)} qLen=${qLen} qDeltaFromExit=${qLenAtWaitExit !== null ? qLen - qLenAtWaitExit : 0} fb=${st.fbUpdates} guiEip=0x${(bs.guiEip || 0).toString(16)}`);
+				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] top12Colors=${JSON.stringify(px.top12Colors)}`);
+				const finalGateOk =
+					stageArg === 'final' &&
+					px.nonWhite >= 40000 &&
+					px.distinctColors >= 40 &&
+					gridPx.nonWhite >= 40000 &&
+					gridPx.distinctColors >= 40 &&
+					spinnerGoneOk &&
+					px.solidBlack === 0 &&
+					!spinnerFrozen &&
+					regionChanged &&
+					templateModelOk &&
+					cookieOk;
+				if (finalGateOk || intermediateGateOk) {
+					console.log(`[chrome-bake ${elapsed.toFixed(0)}s] ${stageArg.toUpperCase()} GATE PASS!`);
+					baked = true;
+					break;
+				}
+			}
+		}
+
+		if (!baked) {
+			const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 20000);
+			const pngBuf = Buffer.from(shot.data, 'base64');
+			const pngPath = path.join(ARTIFACTS_DIR, 'chrome-bake-final.png');
+			fs.writeFileSync(pngPath, pngBuf);
+			const px = decodePngRegionStats(pngBuf, null);
+			lastLowerNw = px.nonWhite;
+			console.log(`[chrome-bake] final screenshot ${pngPath} rect=(${px.rect.x},${px.rect.y},${px.rect.w}x${px.rect.h}) lowerNw=${px.nonWhite} distinctColors=${px.distinctColors} spinnerFrozen=${spinnerFrozen}`);
+			throw new Error(`Chrome bake gate not met within ${MAX_SEC}s (lowerNw=${lastLowerNw}, distinctColors=${px.distinctColors}, spinnerFrozen=${spinnerFrozen})`);
+		}
+
+		// Export HLE1 snapshot from Chrome in 12 MiB base64 slices
+		console.log('[chrome-bake] exporting HLE1 snapshot from Chrome...');
+		const lenRes = await cdp.send('Runtime.evaluate', {
+			expression: `(() => {
+				window.__BAKE_BYTES__ = window.__RBX_STUDIO_RUNTIME__.exportHleSnapshot();
+				return window.__BAKE_BYTES__.byteLength;
+			})()`,
+			returnByValue: true,
+		}, 60000);
+		const rawBytes = lenRes.result.value;
+		console.log(`[chrome-bake] exported raw HLE1 bytes=${rawBytes}`);
+		const chunks = [];
+		let totalGz = 0;
+		const SLICE = 12 * 1024 * 1024;
+		const fullBuf = Buffer.allocUnsafe(rawBytes);
+		for (let off = 0; off < rawBytes; off += SLICE) {
+			const end = Math.min(rawBytes, off + SLICE);
+			const b64Res = await cdp.send('Runtime.evaluate', {
+				expression: `(() => {
+					const u = window.__BAKE_BYTES__.subarray(${off}, ${end});
+					let s = '';
+					for (let i = 0; i < u.length; i += 0x8000) {
+						s += String.fromCharCode.apply(null, u.subarray(i, Math.min(u.length, i + 0x8000)));
+					}
+					return btoa(s);
+				})()`,
+				returnByValue: true,
+			}, 30000);
+			Buffer.from(b64Res.result.value, 'base64').copy(fullBuf, off);
+		}
+
+		const snapBaseName = stageArg === 'intermediate' ? 'studio-auth-sidebar-only' : 'studio-auth';
+		const partRe = new RegExp(`^${snapBaseName}\\.hle1\\.part\\d+\\.gz$`);
+		// Clean old part*.gz files for this stage target
+		for (const f of fs.readdirSync(OUT_PUBLIC_DIR)) {
+			if (partRe.test(f)) fs.unlinkSync(path.join(OUT_PUBLIC_DIR, f));
+		}
+		let idx = 0;
+		for (let off = 0; off < rawBytes; off += RAW_CHUNK_SIZE) {
+			const partRaw = fullBuf.subarray(off, Math.min(rawBytes, off + RAW_CHUNK_SIZE));
+			const gz = zlib.gzipSync(partRaw, { level: 6 });
+			const name = `${snapBaseName}.hle1.part${String(idx).padStart(3, '0')}.gz`;
+			fs.writeFileSync(path.join(OUT_PUBLIC_DIR, name), gz);
+			chunks.push({
+				name,
+				byteLength: gz.byteLength,
+				rawByteLength: partRaw.byteLength,
+				codec: 'gzip',
+				sha256: sha256Hex(gz),
+			});
+			totalGz += gz.byteLength;
+			idx++;
+		}
+		const manifest = {
+			format: 'HLE1',
+			version: 1,
+			appId: 'roblox-studio',
+			stage: stageArg === 'intermediate' ? 'authenticated-sidebar-only' : 'authenticated',
+			targetState: stageArg === 'intermediate' ? 'start-page-software-sidebar-only' : 'start-page-angle-chrome',
+			qsgBackendMode: lastGateStats?.qsgBackendMode ?? (stageArg === 'intermediate' ? 'software-backend-expected' : 'angle'),
+			cardGridState: stageArg === 'intermediate' ? 'solid-black-software-backend' : 'rendered-angle-cards',
+			cardGridColors: lastGateStats?.cardGridColors ?? null,
+			cardGridSolidBlack: lastGateStats?.cardGridSolidBlack ?? null,
+			sidebarNonWhite: lastGateStats?.sidebarNw ?? null,
+			sidebarBluePixels: lastGateStats?.sidebarBluePixels ?? null,
+			fetched150IconsCount: lastGateStats?.fetched150IconsCount ?? 0,
+			codec: 'gzip',
+			chunkedCodec: 'gzip-per-chunk',
+			bakedAt: new Date().toISOString(),
+			runtimeBundleSha256: runtimeSha,
+			baseUrl: 'https://roblox.in.net',
+			qvLowerNw: lastLowerNw,
+			instructionCountAtCapture: lastState?.bs?.instructionCount || 0,
+			cachedGfxModeAtCapture: lastState?.bs?.cachedGfxMode ?? null,
+			guiEipAtCapture: lastState?.bs?.guiEip ?? null,
+			totalBytes: totalGz,
+			rawBytes,
+			chunkSize: RAW_CHUNK_SIZE,
+			chunks,
+		};
+		const manifestPath = path.join(OUT_PUBLIC_DIR, `${snapBaseName}.manifest.json`);
+		fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+		console.log(`[chrome-bake] SAVED ${manifestPath} (${chunks.length} chunks, ${totalGz} B gz, ${rawBytes} B raw, sha256=${sha256Hex(fs.readFileSync(manifestPath))})`);
+		console.log(`[chrome-bake] wallSec=${((Date.now() - tStart) / 1000).toFixed(1)} loadavg end: ${os.loadavg().map((v) => v.toFixed(2)).join(', ')}`);
+	} finally {
+		if (cdp) cdp.close();
+		try { brave.kill('SIGKILL'); } catch {}
+		try { fs.rmSync(PROFILE_DIR, { recursive: true, force: true }); } catch {}
+	}
+}
+
+main().catch((e) => {
+	console.error('[chrome-bake] FAILED:', e);
+	process.exit(1);
+});

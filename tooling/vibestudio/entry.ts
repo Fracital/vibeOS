@@ -1,0 +1,1488 @@
+// Standalone browser entry for https://roblox.in.net/studiowin.
+// Boots the real vibeOS X86HleKernel + NtKernel + Win32HtmlRenderer in the
+// browser and resumes the real prebaked RobloxStudioBeta.exe (PE32) HLE1 menu
+// snapshot. Zero fake UI, zero vibeOS desktop chrome.
+
+import {
+	createChunkedBundleResolver,
+	type ChunkedBundleManifest,
+} from '../../src/dom/chunkedAppBundle';
+import { NtKernel } from '../../src/nt/ntoskrnl';
+import type { NtFsLike, NtFsStat } from '../../src/nt/types';
+import type { DirectListingFs, DirectVfsEntry } from '../../src/nt/x86hle/directVfs';
+import {
+	decodeHleSnapshot,
+	decodeHleSnapshotFromChunks,
+	encodeHleSnapshot,
+	restoreX86HleSnapshot,
+	saveX86HleSnapshot,
+	type HleSnapshot,
+	type HleSnapshotManifest,
+} from '../../src/nt/x86hle/hleSnapshot';
+import { ensureOsWasmModulesInitialized } from '../../src/nt/x86hle/osWasmInit';
+import { initSurfaceWasmFromUrl } from '../../src/nt/x86hle/surfaceWasm';
+import {
+	loadVibeHleWasm,
+	VIBE_HLE_WASM_URL,
+	WasmHleEngine,
+} from '../../src/nt/x86hle/wasmHleEngine';
+import {
+	deliverRobloxStudioAuthCallback,
+	onRobloxTestModeLaunch,
+	type RobloxAuthDeliveryResult,
+	type RobloxStudioTestModeLaunchEvent,
+} from '../../src/nt/x86hle/robloxAuthPipe';
+import {
+	handoffStudioPlaceToWebClient,
+	type RobloxClientHandoffResult,
+} from '../../src/nt/x86hle/robloxClientHandoff';
+import { inspectManifestStudioPlugins } from '../../src/nt/x86hle/robloxStudioPlugins';
+import {
+	getInteractiveBootConfig,
+	X86HleKernel,
+	type X86HleRunResult,
+} from '../../src/nt/x86hle/runner';
+import { createFetchWinNetTransport } from '../../src/nt/x86hle/winNet';
+import {
+	enableStudioDefaultDockLayoutFlags,
+	enableStudioLocalCoreScriptsFlag,
+} from '../../src/nt/x86hle/robloxDockLayout';
+import {
+	probeAuthenticatedStudioUser,
+	resolveStudioSnapshotPlan,
+	type StudioAuthenticatedUser,
+	type StudioAuthMode,
+} from '../../src/nt/x86hle/studioSnapshotSelect';
+import {
+	createStudioStartPageResumeController,
+	type StartPageResumeState,
+	type StudioStartPageResumeController,
+} from '../../src/nt/x86hle/studioStartPageResume';
+import {
+	enableStudioOpenGLViewportFlags,
+	isHostWebGL2Available,
+} from '../../src/nt/x86hle/webgl2Bridge';
+import { createStompWebView2Host } from '../../src/nt/x86hle/webview2';
+import {
+	createEmbeddedStageResizeSync,
+	Win32HtmlRenderer,
+	type EmbeddedStageResizeResult,
+} from '../../src/nt/x86hle/htmlRenderer';
+import '../../src/nt/x86hle/hwndDomBridge.css';
+
+const STUDIO_BUNDLE_BASE_URL = '/roblox-studio';
+const STUDIO_BUNDLE_URL_PREFIX = '/roblox-studio/';
+const CACHE_NAME = 'vibestudio-snapshot-v2';
+export const VIBESTUDIO_BUILD_ID = 'vibestudio-auth-snapshot-2026-12-24';
+
+interface DiagState {
+	buildId: string;
+	snapshotUrl: string;
+	snapshotStage: string;
+	authMode: StudioAuthMode;
+	authenticatedUser: StudioAuthenticatedUser | null;
+	autoLoginTriggered: boolean;
+	crossOriginIsolated: boolean;
+	hasSharedArrayBuffer: boolean;
+	hasCacheStorage: boolean;
+	stage: string;
+	error: string | null;
+	chunksDone: number;
+	chunksTotal: number;
+	loadedBytes: number;
+	totalBytes: number;
+	rawBytes: number;
+	cacheHits: number;
+	decodeMs: number;
+	osWasmLoaded: number;
+	osWasmTotal: number;
+	engine: 'wasm' | 'ts';
+	wasmHleLoaded: boolean;
+	wasmSurfaceLoaded: boolean;
+	resumeMs: number;
+	windowCount: number;
+	visibleWindowCount: number;
+	framebufferUpdates: number;
+	lastFramebuffer: { hwnd: number; width: number; height: number } | null;
+	lastResize: EmbeddedStageResizeResult | null;
+	instructions: number;
+	exited: boolean;
+	exitCode: number | null;
+	windowTitles: string[];
+	lastShellExecute: { verb: string; file: string; parameters: string } | null;
+	lastOAuthDelivery: (RobloxAuthDeliveryResult & { status?: number; callbackPrefix?: string }) | null;
+	lastTestModeHandoff: {
+		ok: boolean;
+		stage: string;
+		instanceId: string;
+		task: string | null;
+		localPlaceFile: string | null;
+		roomId?: string;
+		place?: string;
+		instanceCount?: number;
+		playFrameUrl?: string;
+		usedFallbackPlace?: boolean;
+		error?: string;
+	} | null;
+	bundleFilesIndexed: number;
+	bundleFilesFetched: number;
+	builtInPluginsIndexed: number;
+	standalonePluginsIndexed: number;
+	hasRibbonXml: boolean;
+	guestLogs: string[];
+	pluginLogs: string[];
+	webView2Navigations: Array<{ controllerId: number; guestUrl: string; iframeUrl: string }>;
+	startPageResume?: StartPageResumeState | null;
+	triggerStartPageResume?: (force?: boolean) => Promise<StartPageResumeState>;
+	getGuestInputState?: () => ReturnType<X86HleKernel['win32']['getMouseInputState']>;
+	getWindowTree?: () => ReturnType<X86HleKernel['getWindowTreeSnapshot']>;
+	getWebGL2Stats?: () => ReturnType<X86HleKernel['win32']['graphics']['getWebGL2Stats']>;
+	getWasmStats?: () => {
+		totalBursts: number;
+		totalWasmInsns: number;
+		totalFastHleHits: number;
+		totalJsHleExits: number;
+		totalFaultExits: number;
+		totalFbUpdates: number;
+		fbWidth: number;
+		fbHeight: number;
+		fbPtr: number;
+		fbByteLen: number;
+	} | null;
+}
+
+function normalizePosix(p: string): string {
+	const cleaned = p.replace(/\\/g, '/').replace(/\/+/g, '/');
+	const parts = cleaned.split('/').filter((s) => s.length > 0 && s !== '.');
+	const out: string[] = [];
+	for (const part of parts) {
+		if (part === '..') out.pop();
+		else out.push(part);
+	}
+	return '/' + out.join('/');
+}
+
+function normalizeKey(p: string): string {
+	return normalizePosix(p).toLowerCase();
+}
+
+interface BundleBackedMemNtFs extends NtFsLike, DirectListingFs {
+	mountBundleManifest(
+		manifest: ChunkedBundleManifest,
+		rootPosix: string,
+		appDataGlobalSettingsPosix?: string,
+	): number;
+}
+
+function createMemNtFs(
+	bundleResolver: ReturnType<typeof createChunkedBundleResolver>,
+	onBundleFileFetched?: () => void,
+): BundleBackedMemNtFs {
+	const dirs = new Set<string>(['/']);
+	const files = new Map<string, { data: Uint8Array; mtime: number; displayName: string }>();
+	const deleted = new Set<string>();
+	const bundleFiles = new Map<string, { bundleUrl: string; size: number }>();
+	const bundleDirChildren = new Map<string, Map<string, string>>();
+
+	const ensureParentDirs = (pathKey: string): void => {
+		const parts = pathKey.split('/').filter(Boolean);
+		let cur = '';
+		for (let i = 0; i < parts.length - 1; i++) {
+			cur += '/' + parts[i];
+			dirs.add(cur);
+			deleted.delete(cur);
+		}
+	};
+
+	const registerBundlePath = (posixPath: string, bundleUrl: string, size: number): void => {
+		const normOrig = normalizePosix(posixPath);
+		const key = normOrig.toLowerCase();
+		bundleFiles.set(key, { bundleUrl, size });
+		const origParts = normOrig.split('/').filter(Boolean);
+		let curKey = '';
+		for (let i = 0; i < origParts.length; i++) {
+			const parentKey = curKey || '/';
+			const partOrig = origParts[i]!;
+			const partLower = partOrig.toLowerCase();
+			let children = bundleDirChildren.get(parentKey);
+			if (!children) {
+				children = new Map<string, string>();
+				bundleDirChildren.set(parentKey, children);
+			}
+			if (!children.has(partLower)) {
+				children.set(partLower, partOrig);
+			}
+			curKey += '/' + partLower;
+			if (i < origParts.length - 1 && !bundleDirChildren.has(curKey)) {
+				bundleDirChildren.set(curKey, new Map<string, string>());
+			}
+		}
+	};
+
+	const encoder = new TextEncoder();
+	const decoder = new TextDecoder();
+
+	return {
+		mountBundleManifest(
+			manifest: ChunkedBundleManifest,
+			rootPosix: string,
+			appDataGlobalSettingsPosix?: string,
+		): number {
+			const root = normalizePosix(rootPosix).replace(/\/+$/, '');
+			let count = 0;
+			let globalSettingsEntry: { bundleUrl: string; size: number } | null = null;
+			for (const entry of manifest.files) {
+				if (!entry || typeof entry.path !== 'string') continue;
+				const rel = entry.path.replace(/\\/g, '/').replace(/^\/+/, '');
+				if (!rel) continue;
+				const bundleUrl = `${STUDIO_BUNDLE_URL_PREFIX}${rel}`;
+				registerBundlePath(`${root}/${rel}`, bundleUrl, entry.size);
+				count += 1;
+				if (rel.toLowerCase() === 'globalsettings_13.xml') {
+					globalSettingsEntry = { bundleUrl, size: entry.size };
+				}
+			}
+			if (globalSettingsEntry && appDataGlobalSettingsPosix) {
+				registerBundlePath(
+					appDataGlobalSettingsPosix,
+					globalSettingsEntry.bundleUrl,
+					globalSettingsEntry.size,
+				);
+			}
+			return count;
+		},
+		async readFile(path: string): Promise<string> {
+			const bytes = await this.readFileBytes(path);
+			return decoder.decode(bytes);
+		},
+		async writeFile(path: string, data: string): Promise<void> {
+			const orig = normalizePosix(path);
+			const key = orig.toLowerCase();
+			ensureParentDirs(key);
+			deleted.delete(key);
+			const displayName = orig.slice(orig.lastIndexOf('/') + 1);
+			files.set(key, { data: encoder.encode(data), mtime: Date.now(), displayName });
+		},
+		async readFileBytes(path: string): Promise<Uint8Array> {
+			const key = normalizeKey(path);
+			const f = files.get(key);
+			if (f) return f.data.slice();
+			if (!deleted.has(key)) {
+				const bundled = bundleFiles.get(key);
+				if (bundled) {
+					const bytes = await bundleResolver.resolveUrl(bundled.bundleUrl);
+					if (bytes) {
+						onBundleFileFetched?.();
+						return bytes.slice();
+					}
+				}
+			}
+			throw new Error(`ENOENT: ${normalizePosix(path)}`);
+		},
+		async writeFileBytes(path: string, data: Uint8Array): Promise<void> {
+			const orig = normalizePosix(path);
+			const key = orig.toLowerCase();
+			ensureParentDirs(key);
+			deleted.delete(key);
+			const displayName = orig.slice(orig.lastIndexOf('/') + 1);
+			files.set(key, { data: data.slice(), mtime: Date.now(), displayName });
+		},
+		async readdir(path: string): Promise<string[]> {
+			const key = normalizeKey(path);
+			const prefix = key === '/' ? '/' : key + '/';
+			const names = new Map<string, string>();
+			const bundledChildren = bundleDirChildren.get(key);
+			if (bundledChildren) {
+				for (const [lower, orig] of bundledChildren.entries()) {
+					const childKey = prefix + lower;
+					if (!deleted.has(childKey)) {
+						names.set(lower, orig);
+					}
+				}
+			}
+			for (const d of dirs) {
+				if (d !== key && d.startsWith(prefix)) {
+					const rest = d.slice(prefix.length);
+					const slash = rest.indexOf('/');
+					const child = slash === -1 ? rest : rest.slice(0, slash);
+					if (child && !names.has(child)) names.set(child, child);
+				}
+			}
+			for (const [k, v] of files.entries()) {
+				if (k.startsWith(prefix)) {
+					const rest = k.slice(prefix.length);
+					const slash = rest.indexOf('/');
+					const child = slash === -1 ? rest : rest.slice(0, slash);
+					if (child && !names.has(child)) {
+						names.set(child, slash === -1 ? v.displayName : child);
+					}
+				}
+			}
+			return Array.from(names.values());
+		},
+		async listDirWithStats(posixDir: string): Promise<DirectVfsEntry[]> {
+			const key = normalizeKey(posixDir);
+			const prefix = key === '/' ? '/' : key + '/';
+			const entries = new Map<string, DirectVfsEntry>();
+			const bundledChildren = bundleDirChildren.get(key);
+			if (bundledChildren) {
+				for (const [lower, orig] of bundledChildren.entries()) {
+					const childKey = prefix + lower;
+					if (deleted.has(childKey)) continue;
+					const bf = bundleFiles.get(childKey);
+					if (bf) {
+						entries.set(lower, { name: orig, isDirectory: false, size: bf.size, mtimeMs: 0 });
+					} else if (bundleDirChildren.has(childKey)) {
+						entries.set(lower, { name: orig, isDirectory: true, size: 0, mtimeMs: 0 });
+					}
+				}
+			}
+			for (const d of dirs) {
+				if (d !== key && d.startsWith(prefix)) {
+					const rest = d.slice(prefix.length);
+					const slash = rest.indexOf('/');
+					const child = slash === -1 ? rest : rest.slice(0, slash);
+					if (child && !entries.has(child)) {
+						entries.set(child, { name: child, isDirectory: true, size: 0, mtimeMs: 0 });
+					}
+				}
+			}
+			for (const [k, v] of files.entries()) {
+				if (k.startsWith(prefix)) {
+					const rest = k.slice(prefix.length);
+					const slash = rest.indexOf('/');
+					const child = slash === -1 ? rest : rest.slice(0, slash);
+					if (child) {
+						if (slash === -1) {
+							entries.set(child, {
+								name: v.displayName,
+								isDirectory: false,
+								size: v.data.byteLength,
+								mtimeMs: v.mtime,
+							});
+						} else if (!entries.has(child)) {
+							entries.set(child, { name: child, isDirectory: true, size: 0, mtimeMs: 0 });
+						}
+					}
+				}
+			}
+			return Array.from(entries.values());
+		},
+		async mkdir(path: string, options?: { recursive?: boolean }): Promise<void> {
+			const key = normalizeKey(path);
+			deleted.delete(key);
+			if (options?.recursive) {
+				const parts = key.split('/').filter(Boolean);
+				let cur = '';
+				for (const part of parts) {
+					cur += '/' + part;
+					dirs.add(cur);
+					deleted.delete(cur);
+				}
+			} else {
+				dirs.add(key);
+			}
+		},
+		async rm(path: string, options?: { recursive?: boolean }): Promise<void> {
+			const key = normalizeKey(path);
+			files.delete(key);
+			if (bundleFiles.has(key) || bundleDirChildren.has(key)) {
+				deleted.add(key);
+			}
+			if (options?.recursive) {
+				const prefix = key === '/' ? '/' : key + '/';
+				for (const k of Array.from(files.keys())) {
+					if (k.startsWith(prefix)) files.delete(k);
+				}
+				for (const d of Array.from(dirs)) {
+					if (d === key || d.startsWith(prefix)) dirs.delete(d);
+				}
+				for (const k of bundleFiles.keys()) {
+					if (k === key || k.startsWith(prefix)) deleted.add(k);
+				}
+			} else {
+				dirs.delete(key);
+			}
+		},
+		async exists(path: string): Promise<boolean> {
+			const key = normalizeKey(path);
+			if (dirs.has(key) || files.has(key)) return true;
+			if (deleted.has(key)) return false;
+			return bundleFiles.has(key) || bundleDirChildren.has(key);
+		},
+		async stat(path: string): Promise<NtFsStat> {
+			const key = normalizeKey(path);
+			const f = files.get(key);
+			if (f) {
+				return {
+					size: f.data.byteLength,
+					mtimeMs: f.mtime,
+					isDirectory: false,
+					isFile: true,
+				};
+			}
+			if (dirs.has(key)) {
+				return {
+					size: 0,
+					mtimeMs: Date.now(),
+					isDirectory: true,
+					isFile: false,
+				};
+			}
+			if (!deleted.has(key)) {
+				const bundled = bundleFiles.get(key);
+				if (bundled) {
+					return {
+						size: bundled.size,
+						mtimeMs: 0,
+						isDirectory: false,
+						isFile: true,
+					};
+				}
+				if (bundleDirChildren.has(key)) {
+					return {
+						size: 0,
+						mtimeMs: 0,
+						isDirectory: true,
+						isFile: false,
+					};
+				}
+			}
+			throw new Error(`ENOENT: ${normalizePosix(path)}`);
+		},
+		async rename(oldPath: string, newPath: string): Promise<void> {
+			const srcKey = normalizeKey(oldPath);
+			const dstOrig = normalizePosix(newPath);
+			const dstKey = dstOrig.toLowerCase();
+			let data: Uint8Array | null = null;
+			let mtime = Date.now();
+			const f = files.get(srcKey);
+			if (f) {
+				data = f.data;
+				mtime = f.mtime;
+			} else if (!deleted.has(srcKey)) {
+				const bundled = bundleFiles.get(srcKey);
+				if (bundled) {
+					const bytes = await bundleResolver.resolveUrl(bundled.bundleUrl);
+					if (bytes) {
+						onBundleFileFetched?.();
+						data = bytes.slice();
+					}
+				}
+			}
+			if (!data) throw new Error(`ENOENT: ${normalizePosix(oldPath)}`);
+			ensureParentDirs(dstKey);
+			deleted.delete(dstKey);
+			const displayName = dstOrig.slice(dstOrig.lastIndexOf('/') + 1);
+			files.set(dstKey, { data, mtime, displayName });
+			files.delete(srcKey);
+			if (bundleFiles.has(srcKey)) deleted.add(srcKey);
+		},
+	};
+}
+
+function formatMb(bytes: number): string {
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function fetchAndDecodeMenuSnapshot(
+	manifestUrl: string,
+	diag: DiagState,
+	onStatus: (pct: number, msg: string, meta?: string) => void,
+): Promise<HleSnapshot> {
+	onStatus(6, 'Fetching Roblox Studio menu snapshot manifest...', manifestUrl);
+	const manifestRes = await fetch(manifestUrl, { cache: 'no-cache' });
+	if (!manifestRes.ok) {
+		throw new Error(`Snapshot manifest HTTP ${manifestRes.status} (${manifestUrl})`);
+	}
+	const manifest = (await manifestRes.json()) as HleSnapshotManifest & {
+		chunkedCodec?: 'gzip-per-chunk';
+		rawBytes?: number;
+	};
+	if (
+		!manifest ||
+		manifest.format !== 'HLE1' ||
+		!Array.isArray(manifest.chunks) ||
+		manifest.chunks.length === 0
+	) {
+		throw new Error('Invalid HLE1 snapshot manifest');
+	}
+
+	const baseDir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+	const totalBytes =
+		manifest.chunks.reduce((acc, c) => acc + (c.byteLength || 0), 0) || manifest.totalBytes || 0;
+	const chunksTotal = manifest.chunks.length;
+	const isGzipPerChunk = manifest.chunkedCodec === 'gzip-per-chunk';
+	diag.totalBytes = totalBytes;
+	diag.chunksTotal = chunksTotal;
+	diag.rawBytes = manifest.rawBytes || 0;
+
+	let cache: Cache | null = null;
+	if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
+		try {
+			cache = await caches.open(CACHE_NAME);
+		} catch {
+			cache = null;
+		}
+	}
+
+	const chunkBuffers = await Promise.all(
+		manifest.chunks.map(async (chunk) => {
+			const chunkUrl = `${baseDir}${chunk.name}`;
+			const chunkSha = (chunk as { sha256?: string }).sha256;
+			const cacheKey = chunkSha ? `${chunkUrl}?sha256=${chunkSha}` : chunkUrl;
+			let res: Response | undefined;
+			if (cache) {
+				try {
+					res = await cache.match(cacheKey);
+					if (res && res.ok) diag.cacheHits += 1;
+				} catch {
+					res = undefined;
+				}
+			}
+			if (!res || !res.ok) {
+				const fetched = await fetch(chunkUrl);
+				if (!fetched.ok) {
+					throw new Error(`HTTP ${fetched.status} fetching snapshot chunk ${chunkUrl}`);
+				}
+				if (cache) {
+					cache.put(cacheKey, fetched.clone()).catch(() => {});
+				}
+				res = fetched;
+			}
+			const compressed = new Uint8Array(await res.arrayBuffer());
+			diag.loadedBytes += compressed.byteLength;
+			diag.chunksDone += 1;
+			const frac = totalBytes > 0 ? diag.loadedBytes / totalBytes : diag.chunksDone / chunksTotal;
+			onStatus(
+				8 + Math.round(frac * 74),
+				`Downloading Roblox Studio menu snapshot (${diag.chunksDone}/${chunksTotal} chunks)...`,
+				`${formatMb(diag.loadedBytes)} / ${formatMb(totalBytes)} cacheHits=${diag.cacheHits}`,
+			);
+			if (isGzipPerChunk) {
+				const out = await new Response(
+					new Blob([compressed as BlobPart])
+						.stream()
+						.pipeThrough(
+							new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
+						),
+				).arrayBuffer();
+				return new Uint8Array(out);
+			}
+			return compressed;
+		}),
+	);
+
+	onStatus(86, 'Decompressing and decoding HLE1 snapshot...');
+	const tDecode0 = performance.now();
+	let decoded: HleSnapshot;
+	if (manifest.codec === 'gzip' && !isGzipPerChunk) {
+		const chunkStream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (const buf of chunkBuffers) controller.enqueue(buf);
+				controller.close();
+			},
+		});
+		const decompressed = await new Response(
+			chunkStream.pipeThrough(
+				new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
+			),
+		).arrayBuffer();
+		const rawBytes = new Uint8Array(decompressed);
+		diag.rawBytes = rawBytes.byteLength;
+		decoded = decodeHleSnapshot(rawBytes);
+	} else {
+		let total = 0;
+		for (const buf of chunkBuffers) total += buf.byteLength;
+		diag.rawBytes = total;
+		decoded = decodeHleSnapshotFromChunks(chunkBuffers);
+	}
+	diag.decodeMs = Math.round(performance.now() - tDecode0);
+	return decoded;
+}
+
+export async function bootRobloxStudio(): Promise<void> {
+	const stageEl = document.getElementById('studio-stage');
+	const loaderEl = document.getElementById('studio-loader');
+	const statusEl = document.getElementById('studio-status');
+	const fillEl = document.getElementById('studio-progress-fill');
+	const metaEl = document.getElementById('studio-meta');
+
+	const setStatus = (pct: number, msg: string, meta?: string): void => {
+		if (fillEl) fillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+		if (statusEl) statusEl.textContent = msg;
+		if (metaEl && meta !== undefined) metaEl.textContent = meta;
+	};
+
+	const dismissLoader = (): void => {
+		if (loaderEl) loaderEl.hidden = true;
+	};
+
+	const searchParams = new URLSearchParams(window.location.search);
+	const engineParam = searchParams.get('engine')?.toLowerCase() ?? '';
+	const globalEngine = String(
+		(window as unknown as Record<string, unknown>).__VIBESTUDIO_ENGINE__ ?? '',
+	).toLowerCase();
+	const pathLower = window.location.pathname.toLowerCase();
+	const isDefinitiveStudioRoute =
+		(pathLower === '/studio' || pathLower.startsWith('/studio/')) &&
+		!pathLower.startsWith('/studiowin') &&
+		!pathLower.startsWith('/studiomac');
+	const useWasmHleEngine =
+		engineParam === 'wasm' ||
+		(engineParam !== 'ts' && (globalEngine === 'wasm' || isDefinitiveStudioRoute));
+
+	const diag: DiagState = {
+		buildId: VIBESTUDIO_BUILD_ID,
+		snapshotUrl: '',
+		snapshotStage: '',
+		authMode: 'guest-prebaked-auth',
+		authenticatedUser: null,
+		autoLoginTriggered: false,
+		crossOriginIsolated: Boolean(window.crossOriginIsolated),
+		hasSharedArrayBuffer: typeof SharedArrayBuffer === 'function',
+		hasCacheStorage: typeof caches !== 'undefined',
+		stage: 'init',
+		error: null,
+		chunksDone: 0,
+		chunksTotal: 0,
+		loadedBytes: 0,
+		totalBytes: 0,
+		rawBytes: 0,
+		cacheHits: 0,
+		decodeMs: 0,
+		osWasmLoaded: 0,
+		osWasmTotal: 0,
+		engine: useWasmHleEngine ? 'wasm' : 'ts',
+		wasmHleLoaded: false,
+		wasmSurfaceLoaded: false,
+		resumeMs: 0,
+		windowCount: 0,
+		visibleWindowCount: 0,
+		framebufferUpdates: 0,
+		lastFramebuffer: null,
+		lastResize: null,
+		instructions: 0,
+		exited: false,
+		exitCode: null,
+		windowTitles: [],
+		lastShellExecute: null,
+		lastOAuthDelivery: null,
+		lastTestModeHandoff: null,
+		bundleFilesIndexed: 0,
+		bundleFilesFetched: 0,
+		builtInPluginsIndexed: 0,
+		standalonePluginsIndexed: 0,
+		hasRibbonXml: false,
+		guestLogs: [],
+		pluginLogs: [],
+		webView2Navigations: [],
+	};
+	(window as unknown as Record<string, unknown>).__RBX_STUDIO_RUNTIME__ = diag;
+	(window as unknown as Record<string, unknown>).__vibeStudioDiag = diag;
+
+	if (!stageEl) {
+		diag.stage = 'error';
+		diag.error = 'Missing #studio-stage container element';
+		return;
+	}
+	stageEl.dataset.buildId = VIBESTUDIO_BUILD_ID;
+
+	try {
+		diag.stage = 'loading_snapshot';
+		const bundleResolver = createChunkedBundleResolver({
+			routes: [
+				{
+					urlPrefix: STUDIO_BUNDLE_URL_PREFIX,
+					bundleBaseUrl: STUDIO_BUNDLE_BASE_URL,
+					bundleId: 'roblox-studio',
+				},
+			],
+		});
+		const memFs = createMemNtFs(bundleResolver, () => {
+			diag.bundleFilesFetched += 1;
+		});
+		const ntKernel = new NtKernel(memFs);
+		// Overlap account probe with NtKernel init, WASM module compilation, and bundle manifest fetch.
+		const ntInitPromise = ntKernel.init();
+		const osWasmPromise = ensureOsWasmModulesInitialized().catch(() => null);
+		const surfaceWasmPromise = initSurfaceWasmFromUrl('/vibedos-wasm/vibe-surface.wasm').catch(() => null);
+		const vibeHlePromise = useWasmHleEngine ? loadVibeHleWasm(VIBE_HLE_WASM_URL) : Promise.resolve(null);
+		const bundleManifestPromise = bundleResolver.getManifest(STUDIO_BUNDLE_BASE_URL).catch((err) => {
+			console.warn('[vibestudio] failed to load Roblox Studio bundle manifest:', err);
+			return null;
+		});
+		const authenticatedUser = await probeAuthenticatedStudioUser(
+			(url, init) => fetch(url, init),
+			window.location.origin,
+		);
+		const snapshotPlan = resolveStudioSnapshotPlan({
+			snapshotParam: searchParams.get('snapshot'),
+			user: authenticatedUser,
+		});
+		diag.authMode = snapshotPlan.authMode;
+		diag.authenticatedUser = snapshotPlan.user;
+		diag.snapshotUrl = snapshotPlan.manifestUrl;
+
+		const fetchSnapshotWithFallback = async (): Promise<HleSnapshot> => {
+			try {
+				return await fetchAndDecodeMenuSnapshot(snapshotPlan.manifestUrl, diag, setStatus);
+			} catch (primaryErr) {
+				if (!snapshotPlan.fallbackManifestUrl) throw primaryErr;
+				console.warn(
+					'[vibestudio] primary snapshot %s unavailable (%s), falling back to %s',
+					snapshotPlan.manifestUrl,
+					primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+					snapshotPlan.fallbackManifestUrl,
+				);
+				diag.chunksDone = 0;
+				diag.loadedBytes = 0;
+				diag.cacheHits = 0;
+				diag.snapshotUrl = snapshotPlan.fallbackManifestUrl;
+				diag.authMode = 'menu-manual';
+				return await fetchAndDecodeMenuSnapshot(snapshotPlan.fallbackManifestUrl, diag, setStatus);
+			}
+		};
+
+		const [_, osWasmResult, surfaceWasmResult, vibeHleExports, decodedSnapshot, bundleManifest] =
+			await Promise.all([
+				ntInitPromise,
+				osWasmPromise,
+				surfaceWasmPromise,
+				vibeHlePromise,
+				fetchSnapshotWithFallback(),
+				bundleManifestPromise,
+			]);
+		diag.snapshotStage = decodedSnapshot.header?.stage ?? 'unknown';
+		diag.wasmSurfaceLoaded = surfaceWasmResult !== null;
+		diag.wasmHleLoaded = vibeHleExports !== null;
+
+		if (bundleManifest) {
+			const studioRootPosix = ntKernel.objectManager.windowsToPosix('C:\\RobloxStudio');
+			const appDataGlobalSettingsPosix = ntKernel.objectManager.windowsToPosix(
+				'C:\\Users\\user\\AppData\\Local\\Roblox\\GlobalSettings_13.xml',
+			);
+			diag.bundleFilesIndexed = memFs.mountBundleManifest(
+				bundleManifest,
+				studioRootPosix,
+				appDataGlobalSettingsPosix,
+			);
+			const pluginSummary = inspectManifestStudioPlugins(bundleManifest);
+			diag.builtInPluginsIndexed = pluginSummary.builtInPlugins.length;
+			diag.standalonePluginsIndexed = pluginSummary.standalonePlugins.length;
+			diag.hasRibbonXml = pluginSummary.hasRibbonXml;
+			// Pre-warm CA bundle so TLS verification during OAuth token exchange has zero fetch stall.
+			void bundleResolver.resolveUrl(`${STUDIO_BUNDLE_URL_PREFIX}ssl/cacert.pem`).catch(() => {});
+		}
+
+		// Sync host theme (window.__vibeStudioTheme set by studio.astro: 'dark' | 'light', default 'light')
+		// into both Roblox Studio GlobalSettings_13.xml (UI Theme) and HKCU AppsUseLightTheme DWORD.
+		{
+			const rawTheme = String(
+				(globalThis as { __vibeStudioTheme?: unknown }).__vibeStudioTheme ?? '',
+			).toLowerCase();
+			const isDark = rawTheme === 'dark';
+			const uiTheme = isDark ? 'Dark' : 'Light';
+			const appsUseLightTheme = isDark ? 0 : 1;
+			ntKernel.registry.setValue(
+				'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize',
+				'AppsUseLightTheme',
+				{ type: 4 /* REG_DWORD */, data: appsUseLightTheme },
+			);
+			const globalSettingsXml =
+				'<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">\n' +
+				'\t<External>null</External>\n' +
+				'\t<External>nil</External>\n' +
+				'\t<Item class="RenderSettings" referent="RBX0">\n' +
+				'\t\t<Properties>\n' +
+				'\t\t\t<token name="GraphicsMode">4</token>\n' +
+				'\t\t</Properties>\n' +
+				'\t</Item>\n' +
+				'\t<Item class="Studio" referent="RBX1">\n' +
+				'\t\t<Properties>\n' +
+				`\t\t\t<string name="UI Theme">${uiTheme}</string>\n` +
+				'\t\t</Properties>\n' +
+				'\t</Item>\n' +
+				'</roblox>\n';
+			const appDataGlobalSettingsPosix = ntKernel.objectManager.windowsToPosix(
+				'C:\\Users\\user\\AppData\\Local\\Roblox\\GlobalSettings_13.xml',
+			);
+			const studioGlobalSettingsPosix = ntKernel.objectManager.windowsToPosix(
+				'C:\\RobloxStudio\\GlobalSettings_13.xml',
+			);
+			await memFs.writeFile(appDataGlobalSettingsPosix, globalSettingsXml);
+			await memFs.writeFile(studioGlobalSettingsPosix, globalSettingsXml);
+		}
+
+		if (osWasmResult) {
+			const values = Object.values(osWasmResult);
+			diag.osWasmTotal = values.length;
+			diag.osWasmLoaded = values.filter(Boolean).length;
+		}
+
+		setStatus(92, 'Restoring RobloxStudioBeta.exe (PE32) HLE1 state...');
+		diag.stage = 'restoring';
+		const tRestore0 = performance.now();
+
+		const renderer = new Win32HtmlRenderer(stageEl, {
+			theme: 'win10',
+			osProfile: 'win10',
+			embedded: true,
+			autoInjectStyles: true,
+			enableAudio: false,
+			onTitleChange: (title) => {
+				if (title) document.title = title;
+			},
+		});
+
+		const syncTreeStats = (tree: { windows: Array<{ visible: boolean; title?: string; text?: string }> }): void => {
+			diag.windowCount = tree.windows.length;
+			diag.visibleWindowCount = tree.windows.filter((w) => w.visible).length;
+			diag.windowTitles = tree.windows
+				.map((w) => w.text || w.title || '')
+				.filter((t) => t.length > 0);
+		};
+
+		const rewriteStudioWebView2Url = (rawUrl: string): string => {
+			try {
+				const parsed = new URL(rawUrl);
+				if (/^(?:[a-z0-9-]+\.)?roblox\.com$/i.test(parsed.hostname)) {
+					return `${window.location.origin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+				}
+			} catch {
+				// Keep non-URL schemes intact
+			}
+			return rawUrl;
+		};
+
+		const STUDIO_OAUTH_AUTHORIZE_RE =
+			/^https?:\/\/(?:[a-z0-9-]+\.)?roblox\.in\.net\/oauth\/v1\/authorize(?:\?|$|#)/i;
+
+		let kernelRef: X86HleKernel | null = null;
+
+		const runStudioOAuthAuthorize = (
+			targetUrl: string,
+			kernel: X86HleKernel,
+			source: 'ShellExecute' | 'WebView2',
+			controllerId?: number,
+		): void => {
+			void (async () => {
+				try {
+					const parsed = new URL(targetUrl);
+					const authzUrl = `${parsed.origin}/oauth/v1/authorizations`;
+					const res = await fetch(authzUrl, {
+						method: 'POST',
+						headers: { 'Content-Type': 'text/plain' },
+						body: JSON.stringify(Object.fromEntries(parsed.searchParams)),
+						credentials: 'include',
+						redirect: 'manual',
+					});
+					let loc = res.headers.get('location')?.trim() ?? '';
+					if (!loc && res.ok) {
+						const body = await res.json().catch(() => null);
+						if (typeof body?.location === 'string') loc = body.location.trim();
+					}
+					const callbackPrefix = loc ? loc.split('?')[0] : '';
+					if (!loc) {
+						diag.lastOAuthDelivery = {
+							delivered: false,
+							status: res.status,
+							reason: 'missing-oauth-location',
+						};
+						console.warn(
+							'[vibestudio] OAuth authorize POST returned no location (source=%s status=%d)',
+							source,
+							res.status,
+						);
+						return;
+					}
+					// In Path A ("Login via Studio"), EmbeddedWebBrowserWindows2 listens on
+					// ICoreWebView2::NavigationStarting for the roblox-studio-auth(-in):/ redirect.
+					if (source === 'WebView2' && controllerId !== undefined) {
+						const wv = kernel.win32.webview2.getWebViewByControllerId(controllerId);
+						if (wv) {
+							kernel.win32.webview2.dispatchNavigationStarting(wv.addr, kernel.mem, loc, false, true);
+							console.info(
+								'[vibestudio] WebView2 NavigationStarting dispatched (ctrl=%d callback=%s)',
+								controllerId,
+								callbackPrefix,
+							);
+						}
+					}
+					const delivery = deliverRobloxStudioAuthCallback(kernel, loc);
+					diag.lastOAuthDelivery = {
+						...delivery,
+						status: res.status,
+						callbackPrefix,
+					};
+					if (delivery.delivered) {
+						console.info(
+							'[vibestudio] OAuth pipe delivery ok (via=%s status=%d callback=%s pipe=%s buildId=%s source=%s bytes=%d)',
+							source,
+							res.status,
+							callbackPrefix,
+							delivery.pipeName,
+							delivery.buildIdentifier,
+							delivery.buildIdentifierSource,
+							delivery.bytesWritten,
+						);
+					} else {
+						console.warn('[vibestudio] OAuth pipe delivery failed (via=%s):', source, diag.lastOAuthDelivery);
+					}
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					diag.lastOAuthDelivery = { delivered: false, reason: msg };
+					console.error('[vibestudio] OAuth authorize flow error (via=%s):', source, err);
+				}
+			})();
+		};
+
+		const wv2Host = createStompWebView2Host({
+			getHostContainer: (hwnd) => {
+				if (!stageEl.isConnected) return null;
+				const direct =
+					stageEl.querySelector<HTMLElement>(`[data-hwnd="${hwnd}"] > .w32-client`) ??
+					stageEl.querySelector<HTMLElement>(`[data-hwnd="${hwnd}"]`);
+				if (direct) return direct;
+				// Child QWidget (e.g. EmbeddedWebBrowserWindows2 0x10080) mounts inside its parent QDialog (0x1007c).
+				const tree = kernelRef?.getWindowTreeSnapshot();
+				const findParentHwnd = (
+					nodes: Array<{ hwnd: number; parentHwnd: number; children?: Array<{ hwnd: number; parentHwnd: number; children?: unknown[] }> }>,
+				): number => {
+					for (const n of nodes) {
+						if (n.hwnd === hwnd) return n.parentHwnd;
+						if (n.children && n.children.length > 0) {
+							const found = findParentHwnd(n.children as typeof nodes);
+							if (found) return found;
+						}
+					}
+					return 0;
+				};
+				if (tree) {
+					const parentHwnd = findParentHwnd(tree.windows as Array<{ hwnd: number; parentHwnd: number; children?: Array<{ hwnd: number; parentHwnd: number; children?: unknown[] }> }>);
+					if (parentHwnd) {
+						const parentEl =
+							stageEl.querySelector<HTMLElement>(`[data-hwnd="${parentHwnd}"] > .w32-client`) ??
+							stageEl.querySelector<HTMLElement>(`[data-hwnd="${parentHwnd}"]`);
+						if (parentEl) return parentEl;
+					}
+				}
+				return stageEl;
+			},
+			stompProxyUrl: (url) => rewriteStudioWebView2Url(url),
+			onNavigationStarting: (controllerId, uri) => {
+				const iframeUrl = rewriteStudioWebView2Url(uri);
+				diag.webView2Navigations.push({ controllerId, guestUrl: uri, iframeUrl });
+				if (diag.webView2Navigations.length > 50) diag.webView2Navigations.shift();
+				console.info('[vibestudio] WebView2 Navigate (ctrl=%d): %s -> %s', controllerId, uri, iframeUrl);
+				if (/^roblox-studio-auth(?:-in)?:/i.test(uri) && kernelRef) {
+					const delivery = deliverRobloxStudioAuthCallback(kernelRef, uri);
+					diag.lastOAuthDelivery = { ...delivery, callbackPrefix: uri.split('?')[0] };
+					console.info('[vibestudio] WebView2 OAuth callback delivery:', delivery);
+					return true;
+				}
+				// Intercept Studio's OAuth authorize URL before setting iframe.src:
+				// /oauth/v1/authorize responds 302 -> roblox-studio-auth-in:/?code=...,
+				// which an iframe cannot read back and which triggers Chromium's
+				// external protocol handler (SIGTRAP in headless Chrome).
+				if (STUDIO_OAUTH_AUTHORIZE_RE.test(iframeUrl) && kernelRef) {
+					runStudioOAuthAuthorize(iframeUrl, kernelRef, 'WebView2', controllerId);
+					return true;
+				}
+				return false;
+			},
+			onLaunchingExternalUriScheme: (_controllerId, uri) => {
+				if (/^roblox-studio-auth(?:-in)?:/i.test(uri) && kernelRef) {
+					const delivery = deliverRobloxStudioAuthCallback(kernelRef, uri);
+					diag.lastOAuthDelivery = { ...delivery, callbackPrefix: uri.split('?')[0] };
+					console.info('[vibestudio] WebView2 external URI OAuth delivery:', delivery);
+					return true;
+				}
+				return false;
+			},
+		});
+
+		const hostWebGL2 = isHostWebGL2Available();
+		const hleKernel = new X86HleKernel({
+			kernel: ntKernel,
+			commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe"',
+			pid: 1200,
+			compatProfile: 'win10',
+			jitTiering: useWasmHleEngine ? 'interp-only' : 'eager',
+			memoryMb: useWasmHleEngine ? 16 : 256,
+			maxMemoryMb: 1024,
+			env: hostWebGL2 ? { QT_OPENGL: 'angle', QSG_RENDER_LOOP: 'basic' } : undefined,
+			netTransport: createFetchWinNetTransport((url, init) => {
+				const reqInit: RequestInit = { ...init };
+				try {
+					const parsed = new URL(url, window.location.origin);
+					if (parsed.origin === window.location.origin) {
+						reqInit.credentials = 'include';
+					}
+				} catch {
+					// keep default credentials for non-URL inputs
+				}
+				return fetch(url, reqInit);
+			}),
+			webView2HostAdapter: wv2Host,
+			callbacks: {
+				onStderr: (text) => {
+					if (text) console.warn('[studio-stderr]', text);
+				},
+				onShellExecute: (req) => {
+					diag.lastShellExecute = {
+						verb: req.verb,
+						file: req.file,
+						parameters: req.parameters,
+					};
+					const targetUrl = req.file.trim().replace(/^"(.*)"$/, '$1').trim();
+					console.info('[vibestudio] ShellExecute:', req.verb, targetUrl, req.parameters);
+					if (STUDIO_OAUTH_AUTHORIZE_RE.test(targetUrl)) {
+						runStudioOAuthAuthorize(targetUrl, hleKernel, 'ShellExecute');
+					}
+					return true;
+				},
+				onWindowTreeUpdate: (tree) => {
+					syncTreeStats(tree);
+					renderer.renderWindowTree(tree);
+					wv2Host.syncContainers?.();
+					const loginModalVisible = tree.windows.some((w) => w.hwnd === 0x10078 && w.visible);
+					if (
+						(!snapshotPlan.autoLogin || !loginModalVisible) &&
+						tree.windows.some((w) => w.visible && w.parentHwnd === 0)
+					) {
+						dismissLoader();
+					}
+				},
+				onFramebufferUpdate: (hwnd, width, height, rgba) => {
+					diag.framebufferUpdates += 1;
+					diag.lastFramebuffer = { hwnd, width, height };
+					renderer.updateFramebuffer(hwnd, width, height, rgba);
+				},
+				onExit: (exitCode) => {
+					diag.exited = true;
+					diag.exitCode = exitCode;
+				},
+			},
+		});
+
+		kernelRef = hleKernel;
+		let wasmEngine: WasmHleEngine | null = null;
+		if (useWasmHleEngine) {
+			if (!vibeHleExports) {
+				throw new Error(`WASM engine required for ${window.location.pathname} but ${VIBE_HLE_WASM_URL} did not load`);
+			}
+			const snapshotMemMb = Math.ceil((decodedSnapshot.header?.mem?.byteLength ?? 0) / (1024 * 1024));
+			const initialWasmMb = Math.min(1024, Math.max(320, snapshotMemMb));
+			wasmEngine = new WasmHleEngine(vibeHleExports, initialWasmMb, 1024);
+			wasmEngine.attachToKernel(hleKernel, { registerFastHle: true });
+		}
+
+		await hleKernel.win32.gdi.fontsReady();
+		restoreX86HleSnapshot(hleKernel, decodedSnapshot, {
+			queueActivation: true,
+			emitCallbacks: false,
+		});
+		const studioCwdPosix = ntKernel.objectManager.windowsToPosix('C:\\RobloxStudio');
+		const kernelCwdRef = hleKernel as unknown as {
+			mountedCwdWin: string | null;
+			mountedCwdPosix: string | null;
+		};
+		kernelCwdRef.mountedCwdWin = 'C:\\RobloxStudio';
+		kernelCwdRef.mountedCwdPosix = studioCwdPosix;
+		if (wasmEngine) {
+			wasmEngine.invalidateCode();
+			wasmEngine.registerFastThunksFromRegistry(hleKernel.imports);
+		}
+		if (hostWebGL2) {
+			enableStudioOpenGLViewportFlags(hleKernel.mem);
+		}
+		enableStudioDefaultDockLayoutFlags(hleKernel.mem);
+		enableStudioLocalCoreScriptsFlag(hleKernel.mem);
+		// Forward guest OutputDebugStringA/W (Roblox Studio FLog lines) to the browser console and diag.guestLogs.
+		let startPageResumeCtrl: StudioStartPageResumeController | null = null;
+		const origDispatch = hleKernel.win32.dispatch.bind(hleKernel.win32);
+		const traceCounts = new Map<string, { fn: string; ret: number; mod: string; off: number; count: number; samples: Array<{ a0: number; a1: number; eax: number; lastErr: number; heapCur: number }> }>();
+		const traceLoadLibs: Array<{ fn: string; name: string; ret: number; lastErr: number; insns: number; mod: string; off: number }> = [];
+		const traceEgl: Array<{ fn: string; a0: number; a1: number; ret: number; insns: number }> = [];
+		const traceRing: Array<{ fn: string; ret: number; a0: number; a1: number; eax: number; esp: number }> = [];
+		const traceStacks: Array<{ fn: string; retHex: string; a0: number; ebpChain: string[]; stackCode: string[]; bufHex: string; bufAscii: string }> = [];
+		let traceSeenPreloaded = false;
+		const resolveAddrMod = (addr: number): { mod: string; off: number } => {
+			let bestName = '?';
+			let bestBase = -1;
+			for (const [name, base] of hleKernel.win32.loadedModules.entries()) {
+				const b = base >>> 0;
+				if (b > 0 && b <= addr && b > bestBase) {
+					bestBase = b;
+					bestName = name;
+				}
+			}
+			return { mod: bestName, off: bestBase >= 0 ? ((addr - bestBase) >>> 0) : addr };
+		};
+		const isHeapOrErrFn = (fn: string) =>
+			fn === 'malloc' || fn === 'free' || fn === '_msize' || fn === 'SetErrorMode' ||
+			fn === 'realloc' || fn === 'calloc' || fn === 'HeapAlloc' || fn === 'HeapFree' ||
+			fn === 'VirtualAlloc' || fn === 'LoadLibraryA' || fn === 'LoadLibraryW' ||
+			fn === 'LoadLibraryExA' || fn === 'LoadLibraryExW' || fn === 'GetProcAddress';
+		(diag as unknown as Record<string, unknown>).resetSpinTrace = () => {
+			traceCounts.clear();
+			traceRing.length = 0;
+		};
+		(diag as unknown as Record<string, unknown>).getSpinTrace = () => ({
+			insns: hleKernel.cpu.instructionCount,
+			eip: hleKernel.cpu.eip >>> 0,
+			esp: hleKernel.cpu.regs[4] >>> 0,
+			traceSeenPreloaded,
+			heapCursor: (hleKernel.mem as unknown as { heapCursor?: number }).heapCursor ?? -1,
+			heapBlocksCount: (hleKernel.mem as unknown as { heapBlocks?: Map<number, unknown> }).heapBlocks?.size ?? -1,
+			topCallers: [...traceCounts.values()]
+				.sort((a, b) => b.count - a.count)
+				.slice(0, 35)
+				.map((e) => ({ ...e, retHex: '0x' + e.ret.toString(16), offHex: '0x' + e.off.toString(16) })),
+			loadLibs: traceLoadLibs,
+			eglCalls: traceEgl,
+			stacks: traceStacks,
+			ring: traceRing.slice(-30).map((r) => ({ ...r, retHex: '0x' + r.ret.toString(16) })),
+			modules: [...hleKernel.win32.loadedModules.entries()]
+				.map(([n, b]) => ({ name: n, base: '0x' + (b >>> 0).toString(16) })),
+		});
+		hleKernel.win32.dispatch = async function (cpu, thunkAddr) {
+			const entry = hleKernel.imports.resolve(thunkAddr);
+			const fnName = entry?.funcName || '';
+			if (entry && (fnName === 'OutputDebugStringA' || fnName === 'OutputDebugStringW')) {
+				const strPtr = hleKernel.mem.readU32(cpu.regs[4] + 4);
+				if (strPtr) {
+					const line = (
+						fnName === 'OutputDebugStringW'
+							? hleKernel.mem.readWString(strPtr)
+							: hleKernel.mem.readCString(strPtr)
+					).trim();
+					if (line) {
+						if (line.includes('PluginLoaderCache: All plugins are preloaded')) traceSeenPreloaded = true;
+						diag.guestLogs.push(line);
+						if (diag.guestLogs.length > 500) diag.guestLogs.shift();
+						if (/plugin|toolbox|assetmanager|gst|dock/i.test(line)) {
+							diag.pluginLogs.push(line);
+							if (diag.pluginLogs.length > 200) diag.pluginLogs.shift();
+						}
+						startPageResumeCtrl?.onGuestLog(line);
+						console.info('[studio-guest]', line);
+					}
+				}
+			}
+			const isLoadLib = fnName === 'LoadLibraryA' || fnName === 'LoadLibraryW' || fnName === 'LoadLibraryExA' || fnName === 'LoadLibraryExW';
+			const isEgl = fnName.startsWith('egl');
+			const doTrace = (traceSeenPreloaded || cpu.instructionCount >= 2_800_000_000) && (isHeapOrErrFn(fnName) || isEgl);
+			let preRet = 0, preEsp = 0, preA0 = 0, preA1 = 0, libStr = '';
+			if (isLoadLib || doTrace) {
+				preEsp = cpu.regs[4] >>> 0;
+				preRet = hleKernel.mem.readU32(preEsp) >>> 0;
+				preA0 = hleKernel.mem.readU32(preEsp + 4) >>> 0;
+				preA1 = hleKernel.mem.readU32(preEsp + 8) >>> 0;
+				if (isLoadLib && preA0) {
+					try {
+						libStr = fnName.endsWith('W') ? hleKernel.mem.readWString(preA0) : hleKernel.mem.readCString(preA0);
+					} catch {}
+				}
+			}
+			const res = await origDispatch(cpu, thunkAddr);
+			const eax = cpu.regs[0] >>> 0;
+			if (isLoadLib && traceLoadLibs.length < 300) {
+				const m = resolveAddrMod(preRet);
+				traceLoadLibs.push({ fn: fnName, name: libStr, ret: eax, lastErr: hleKernel.mem.getLastError(), insns: cpu.instructionCount, mod: m.mod, off: m.off });
+			}
+			if (isEgl && traceEgl.length < 100) {
+				traceEgl.push({ fn: fnName, a0: preA0, a1: preA1, ret: eax, insns: cpu.instructionCount });
+			}
+			if (doTrace) {
+				const key = `${fnName}@0x${preRet.toString(16)}`;
+				let rec = traceCounts.get(key);
+				if (!rec) {
+					const m = resolveAddrMod(preRet);
+					rec = { fn: fnName, ret: preRet, mod: m.mod, off: m.off, count: 0, samples: [] };
+					traceCounts.set(key, rec);
+				}
+				rec.count++;
+				if (rec.samples.length < 5) {
+					rec.samples.push({
+						a0: preA0,
+						a1: preA1,
+						eax,
+						lastErr: hleKernel.mem.getLastError(),
+						heapCur: (hleKernel.mem as unknown as { heapCursor?: number }).heapCursor ?? -1,
+					});
+				}
+				if (traceRing.length >= 60) traceRing.shift();
+				traceRing.push({ fn: fnName, ret: preRet, a0: preA0, a1: preA1, eax, esp: preEsp });
+				if (traceStacks.length < 6 && rec.count === 50 && (fnName === 'malloc' || fnName === 'free' || fnName === 'SetErrorMode')) {
+					const ebpChain: string[] = [];
+					let curEbp = cpu.regs[5] >>> 0;
+					for (let i = 0; i < 16 && curEbp >= 0x10000 && curEbp < 0x30000000; i++) {
+						const r = hleKernel.mem.readU32(curEbp + 4) >>> 0;
+						const m = resolveAddrMod(r);
+						ebpChain.push(`0x${r.toString(16)}(${m.mod}+0x${m.off.toString(16)})`);
+						const next = hleKernel.mem.readU32(curEbp) >>> 0;
+						if (next <= curEbp || next - curEbp > 0x100000) break;
+						curEbp = next;
+					}
+					const stackCode: string[] = [];
+					for (let i = 0; i < 96 && stackCode.length < 24; i++) {
+						const v = hleKernel.mem.readU32((preEsp + i * 4) >>> 0) >>> 0;
+						if (v >= 0x00401000 && v < 0x03510000) {
+							stackCode.push(`+${(i * 4).toString(16)}:0x${v.toString(16)}`);
+						}
+					}
+					let bufHex = '', bufAscii = '';
+					if (fnName === 'free' && preA0 >= 0x10000) {
+						try {
+							const bytes = hleKernel.mem.readBytes(preA0, 32);
+							bufHex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+							bufAscii = [...bytes].map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+						} catch {}
+					}
+					traceStacks.push({ fn: fnName, retHex: '0x' + preRet.toString(16), a0: preA0, ebpChain, stackCode, bufHex, bufAscii });
+				}
+			}
+			return res;
+		};
+		diag.getGuestInputState = () => hleKernel.win32.getMouseInputState();
+		diag.getWindowTree = () => hleKernel.getWindowTreeSnapshot();
+		diag.getBakeState = () => ({
+			guiEip: hleKernel.cpu.eip >>> 0,
+			exited: hleKernel.win32.exited,
+			exitCode: hleKernel.win32.exitCode,
+			cachedGfxMode: hleKernel.mem.readU32(0x05cb8b04),
+			msgQueueLen: Array.isArray(hleKernel.win32.messageQueue) ? hleKernel.win32.messageQueue.length : 0,
+			instructionCount: hleKernel.cpu.instructionCount,
+		});
+		diag.exportHleSnapshot = () => encodeHleSnapshot(saveX86HleSnapshot(hleKernel));
+		diag.getWebGL2Stats = () => hleKernel.win32.graphics.getWebGL2Stats();
+		diag.getWasmStats = () => {
+			if (!wasmEngine) return null;
+			const fb = wasmEngine.getFramebufferView();
+			return {
+				totalBursts: wasmEngine.totalBursts,
+				totalWasmInsns: wasmEngine.totalWasmInsns,
+				totalFastHleHits: wasmEngine.totalFastHleHits,
+				totalJsHleExits: wasmEngine.totalJsHleExits,
+				totalFaultExits: wasmEngine.totalFaultExits,
+				totalFbUpdates: wasmEngine.totalFbUpdates,
+				fbWidth: fb.width,
+				fbHeight: fb.height,
+				fbPtr: fb.ptr,
+				fbByteLen: fb.byteLen,
+			};
+		};
+		renderer.attachToKernel(hleKernel);
+		const restoredTree = hleKernel.getWindowTreeSnapshot();
+		syncTreeStats(restoredTree);
+		renderer.renderWindowTree(restoredTree);
+		const restoredHasLoginModal = restoredTree.windows.some((w) => w.hwnd === 0x10078 && w.visible);
+		if (snapshotPlan.autoLogin && restoredHasLoginModal) {
+			const displayName = snapshotPlan.user?.displayName || snapshotPlan.user?.name || 'Roblox';
+			setStatus(96, `Signing in to Roblox Studio as ${displayName}...`, `userId=${snapshotPlan.user?.id ?? 0}`);
+		} else {
+			dismissLoader();
+		}
+		renderer.focusPrimaryWindow();
+
+		const stageResizeSync = createEmbeddedStageResizeSync({
+			stage: stageEl,
+			kernel: hleKernel,
+			renderer,
+			onResizeApplied: (result) => {
+				diag.lastResize = result;
+			},
+		});
+
+		let activeClientOverlay: { el: HTMLDivElement; stop: () => Promise<void> } | null = null;
+		const closeActiveClientOverlay = (): void => {
+			if (!activeClientOverlay) return;
+			const cur = activeClientOverlay;
+			activeClientOverlay = null;
+			cur.el.remove();
+			void cur.stop();
+		};
+		const mountWebClientOverlay = (res: RobloxClientHandoffResult): void => {
+			closeActiveClientOverlay();
+			if (!res.ok || !res.playFrameUrl) return;
+			const wrap = document.createElement('div');
+			wrap.className = 'roblox-studio-client-overlay';
+			wrap.style.cssText =
+				'position:fixed;inset:24px;z-index:9999;display:flex;flex-direction:column;background:#0a0c10;border:1px solid #335fff;border-radius:8px;overflow:hidden;box-shadow:0 16px 48px rgba(0,0,0,0.65);';
+			const bar = document.createElement('div');
+			bar.style.cssText =
+				'display:flex;align-items:center;justify-content:space-between;padding:6px 12px;background:#14161b;color:#f7f7f8;font:600 13px/1.2 sans-serif;';
+			const titleEl = document.createElement('span');
+			titleEl.textContent = res.room?.title || 'Roblox Client (WebClient.wasm)';
+			const closeBtn = document.createElement('button');
+			closeBtn.type = 'button';
+			closeBtn.textContent = 'Stop Test';
+			closeBtn.style.cssText =
+				'padding:4px 10px;border:0;border-radius:4px;background:#e53935;color:#fff;font:600 12px sans-serif;cursor:pointer;';
+			closeBtn.addEventListener('click', closeActiveClientOverlay);
+			bar.append(titleEl, closeBtn);
+			const iframe = document.createElement('iframe');
+			iframe.src = res.playFrameUrl;
+			iframe.style.cssText = 'flex:1;width:100%;border:0;background:#000;';
+			iframe.setAttribute('allow', 'cross-origin-isolated; fullscreen; pointer-lock');
+			wrap.append(bar, iframe);
+			document.body.appendChild(wrap);
+			activeClientOverlay = { el: wrap, stop: res.stop };
+		};
+		const unregisterTestMode = onRobloxTestModeLaunch((event: RobloxStudioTestModeLaunchEvent) => {
+			void handoffStudioPlaceToWebClient(event, {
+				ntKernel,
+				fetchImpl: (input, init) => fetch(input, init),
+				baseUrlOverride: window.location.origin,
+				fallbackPlace: 'baseplate',
+			}).then((res) => {
+				diag.lastTestModeHandoff = {
+					ok: res.ok,
+					stage: res.stage,
+					instanceId: event.instanceId,
+					task: event.task,
+					localPlaceFile: event.localPlaceFile,
+					roomId: res.room?.id,
+					place: res.room?.place,
+					instanceCount: res.join?.instanceCount,
+					playFrameUrl: res.playFrameUrl,
+					usedFallbackPlace: res.usedFallbackPlace,
+					error: res.error,
+				};
+				if (res.ok && res.playFrameUrl) {
+					console.info(
+						'[vibestudio] Test Mode -> WebClient.wasm ready (room=%s place=%s instances=%d)',
+						res.room?.id,
+						res.room?.place,
+						res.join?.instanceCount ?? 0,
+					);
+					mountWebClientOverlay(res);
+				} else {
+					console.warn('[vibestudio] Test Mode -> WebClient.wasm handoff failed:', diag.lastTestModeHandoff);
+				}
+			});
+		});
+
+		window.addEventListener('beforeunload', () => {
+			startPageResumeCtrl?.stop();
+			unregisterTestMode();
+			closeActiveClientOverlay();
+			stageResizeSync.dispose();
+		});
+
+		diag.resumeMs = Math.round(performance.now() - tRestore0);
+		diag.stage = 'running';
+		console.info(
+			'[vibestudio] resumed RobloxStudioBeta.exe menu snapshot in %d ms (build=%s, windows=%d, visible=%d, osWasm=%d/%d, builtInPlugins=%d, standalonePlugins=%d, ribbonXml=%s)',
+			diag.resumeMs,
+			VIBESTUDIO_BUILD_ID,
+			diag.windowCount,
+			diag.visibleWindowCount,
+			diag.osWasmLoaded,
+			diag.osWasmTotal,
+			diag.builtInPluginsIndexed,
+			diag.standalonePluginsIndexed,
+			String(diag.hasRibbonXml),
+		);
+
+		const bootConfig = getInteractiveBootConfig(60 * 1024 * 1024);
+		hleKernel.stepLoop({
+			maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+			maxWallMs: bootConfig.maxWallMs,
+			bootMaxInstructionsPerFrame: 250_000,
+			bootMaxWallMs: 8,
+			frameIntervalMs: bootConfig.frameIntervalMs,
+			onExit: (result: X86HleRunResult) => {
+				startPageResumeCtrl?.stop();
+				stageResizeSync.dispose();
+				diag.exited = true;
+				diag.exitCode = result.exitCode;
+				diag.instructions = result.instructions;
+				diag.stage = 'exited';
+			},
+			onError: (err: unknown) => {
+				startPageResumeCtrl?.stop();
+				diag.stage = 'error';
+				diag.error = err instanceof Error ? err.message : String(err);
+				console.error('[vibestudio] runtime error:', err);
+			},
+		});
+
+		// Host-side Start Page resume action: runs after snapshot restore, theme XML write,
+		// mountedCwdWin setup, and once the guest GUI thread reaches idle at 0xf10003e0
+		// with the template model populated. Calls StartPageQmlController::showStartPage()
+		// (VA 0x02e75700, ECX = 0x05f66528) once per session.
+		startPageResumeCtrl = createStudioStartPageResumeController({
+			kernel: hleKernel,
+			prebakedAuthenticated:
+				diag.authMode === 'guest-prebaked-auth' || diag.snapshotStage === 'authenticated',
+			getFramebufferUpdates: () => diag.framebufferUpdates,
+			onStateChange: (st) => {
+				diag.startPageResume = st;
+			},
+			log: (msg) => {
+				console.info(msg);
+			},
+		});
+		diag.startPageResume = startPageResumeCtrl.getState();
+		diag.triggerStartPageResume = (force = false) => startPageResumeCtrl!.triggerNow(force);
+		startPageResumeCtrl.start();
+
+		// Drive the real guest main window (0x10024) to fill #studio-stage and re-center 0x10078.
+		stageResizeSync.syncNow();
+
+		// For signed-in roblox.in.net users (id > 1), automatically drive the real
+		// "Login via Browser" OAuth pipe flow on 0x10078 using their real session cookie.
+		if (snapshotPlan.autoLogin && restoredHasLoginModal) {
+			const triggerAutoLogin = () => {
+				if (diag.autoLoginTriggered || diag.stage !== 'running') return;
+				const tree = hleKernel.getWindowTreeSnapshot();
+				const loginWin = tree.windows.find((w) => w.hwnd === 0x10078 && w.visible);
+				if (!loginWin) {
+					dismissLoader();
+					return;
+				}
+				diag.autoLoginTriggered = true;
+				console.info(
+					'[vibestudio] auto-triggering real OAuth browser login for user=%s (id=%d)',
+					snapshotPlan.user?.name ?? 'unknown',
+					snapshotPlan.user?.id ?? 0,
+				);
+				hleKernel.injectMouseEvent(0x10078, 'move', 183, 121, 0);
+				hleKernel.injectMouseEvent(0x10078, 'ldown', 183, 121, 1);
+				setTimeout(() => {
+					hleKernel.injectMouseEvent(0x10078, 'lup', 183, 121, 0);
+				}, 80);
+				setTimeout(() => {
+					dismissLoader();
+				}, 25_000);
+			};
+			setTimeout(triggerAutoLogin, 900);
+		}
+
+		const updateInstr = () => {
+			if (diag.stage === 'running') {
+				try {
+					diag.instructions = hleKernel.cpu.instructionCount;
+				} catch {
+					// ignore
+				}
+				setTimeout(updateInstr, 500);
+			}
+		};
+		setTimeout(updateInstr, 500);
+	} catch (err) {
+		diag.stage = 'error';
+		diag.error = err instanceof Error ? err.message : String(err);
+		console.error('[vibestudio] boot failed:', err);
+		setStatus(
+			100,
+			`Studio load failed: ${diag.error}`,
+			`isolated=${diag.crossOriginIsolated} sab=${diag.hasSharedArrayBuffer}`,
+		);
+	}
+}
+
+void bootRobloxStudio();

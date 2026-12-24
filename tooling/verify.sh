@@ -8,6 +8,7 @@
 #   bash tooling/verify.sh build               # runs full build (prebuild + typecheck + astro + check + protect + version)
 #   bash tooling/verify.sh rust                # runs cargo test on rust/Cargo.toml
 #   bash tooling/verify.sh estrogen            # runs local estrogen fmt/lint/check if nightly commands exist
+#   bash tooling/verify.sh studio-e2e          # runs real Roblox Studio E2E smoke and regression harness
 
 set -euo pipefail
 
@@ -94,6 +95,15 @@ run_estrogen() {
 	"$ESTROGEN_BIN" check --prose --changelog
 }
 
+run_studio_e2e() {
+	local node_bin="/home/dev/.local/opt/node/bin/node"
+	if [[ ! -x "$node_bin" ]]; then
+		node_bin="node"
+	fi
+	echo "==> [studio-e2e] $node_bin --experimental-transform-types tooling/studio-e2e-smoke.mjs"
+	"$node_bin" --experimental-transform-types tooling/studio-e2e-smoke.mjs
+}
+
 if [[ $# -eq 0 ]]; then
 	STEPS=(lint typecheck build test)
 else
@@ -110,6 +120,7 @@ for step in "${STEPS[@]}"; do
 		test) run_test ;;
 		rust) run_rust ;;
 		estrogen) run_estrogen ;;
+		studio-e2e) run_studio_e2e ;;
 		all)
 			run_lint
 			run_typecheck
@@ -117,7 +128,7 @@ for step in "${STEPS[@]}"; do
 			run_test
 			;;
 		*)
-			echo "Unknown step: $step (expected: lint, typecheck, prebuild, astro, build, test, rust, estrogen, all)" >&2
+			echo "Unknown step: $step (expected: lint, typecheck, prebuild, astro, build, test, rust, estrogen, studio-e2e, all)" >&2
 			exit 2
 			;;
 	esac

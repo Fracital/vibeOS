@@ -27,6 +27,7 @@ export const launchBrowser = async (port, name) => {
 			'--no-first-run',
 			'--no-default-browser-check',
 			'--enable-unsafe-swiftshader',
+			'--use-angle=swiftshader-webgl',
 			'--window-size=1280,800',
 			'about:blank',
 		],
