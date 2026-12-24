@@ -41,6 +41,7 @@ import {
 } from './chunkedAppBundle';
 import {
 	enableStudioDefaultDockLayoutFlags,
+	enableStudioLocalCoreScriptsFlag,
 } from '../nt/x86hle/robloxDockLayout';
 import {
 	decodeHleSnapshot,
@@ -6779,6 +6780,7 @@ export function openBundledWin32App(
 								if (disposed || !renderer) return;
 								if (exeBasename.toLowerCase() === 'robloxstudiobeta.exe') {
 									enableStudioDefaultDockLayoutFlags(hleKernel.mem);
+									enableStudioLocalCoreScriptsFlag(hleKernel.mem);
 								}
 								activeKernel = hleKernel;
 								isConsoleApp = false;

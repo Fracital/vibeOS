@@ -264,6 +264,8 @@ export interface StartPageResumeOptions {
 	modelPollTimeoutMs?: number;
 	stagnantQueueThresholdTicks?: number;
 	boundedFallbackTicks?: number;
+	maxRetryAttempts?: number;
+	retryCooldownMs?: number;
 	maxCallSteps?: number;
 	onStateChange?: (state: StartPageResumeState) => void;
 	log?: (msg: string) => void;
@@ -536,6 +538,8 @@ export function isGuiThreadIdleAtMsgWait(kernel: StartPageResumeKernelLike): boo
 }
 
 export const START_PAGE_DEFAULT_BOUNDED_FALLBACK_TICKS = 8;
+export const START_PAGE_DEFAULT_MAX_RETRY_ATTEMPTS = 3;
+export const START_PAGE_DEFAULT_RETRY_COOLDOWN_MS = 6000;
 
 export function createStudioStartPageResumeController(
 	opts: StartPageResumeOptions,
@@ -547,6 +551,8 @@ export function createStudioStartPageResumeController(
 		pollIntervalMs = 1500,
 		modelPollTimeoutMs = 45_000,
 		boundedFallbackTicks = START_PAGE_DEFAULT_BOUNDED_FALLBACK_TICKS,
+		maxRetryAttempts = START_PAGE_DEFAULT_MAX_RETRY_ATTEMPTS,
+		retryCooldownMs = START_PAGE_DEFAULT_RETRY_COOLDOWN_MS,
 		maxCallSteps = 450_000_000,
 		onStateChange,
 		log,
@@ -557,6 +563,9 @@ export function createStudioStartPageResumeController(
 	let disposed = false;
 	let nonIdleTicks = 0;
 	let preTriggerExposeCount = 0;
+	let triggerAttempts = 0;
+	let lastTriggerAtMs = 0;
+	let qmlNotInitializedObserved = false;
 
 	const state: StartPageResumeState = {
 		status: 'waiting',
@@ -634,6 +643,10 @@ export function createStudioStartPageResumeController(
 		// Never invoke StartPageQmlController::showStartPage() before the guest has
 		// signalled its own RobloxMainWindow::showNativeStartPageWidgets transition.
 		if (!state.firstTransitionObserved) return { ...state };
+		// Never hijack tid 0x4b4 mid-execution; only enter showStartPage() when the
+		// GUI thread is parked at MsgWaitForMultipleObjectsEx (0xf10003e0) with
+		// waitingForMessage=true (unless explicitly forced by caller).
+		if (!force && !isGuiThreadParkedAtMsgWait(kernel)) return { ...state };
 		// Never invoke showStartPage() more than once; if the surface is still unpainted
 		// after a prior call, only request a WM_PAINT expose without re-entering guest code.
 		if (state.isStartPageShown) {
@@ -670,6 +683,9 @@ export function createStudioStartPageResumeController(
 
 		state.inFlight = true;
 		state.isStartPageShown = true;
+		triggerAttempts++;
+		lastTriggerAtMs = Date.now();
+		qmlNotInitializedObserved = false;
 		state.status = 'triggering';
 		state.surfaceBefore = surfBefore;
 		state.fbUpdatesBefore = getFramebufferUpdates();
@@ -718,6 +734,9 @@ export function createStudioStartPageResumeController(
 
 		// Keep polling briefly after trigger so diag captures post-paint surface and RAM updates,
 		// and re-request a WM_PAINT expose if QML finished its StackView swap after the first paint.
+		// If QML bailed out with "Cannot show start page. It isn't initialized." or the template
+		// model arrived only after an early trigger, release the one-shot latch and re-arm polling
+		// (bounded by maxRetryAttempts).
 		setTimeout(() => {
 			if (disposed) return;
 			const activeHwnd = resolveStartPageHwnd(kernel);
@@ -729,8 +748,26 @@ export function createStudioStartPageResumeController(
 				kernel.getWindowFramebuffer(activeHwnd),
 				activeHwnd,
 			);
-			if (!kernel.win32.exited && !isStartPageSurfacePainted(state.surfaceAfter)) {
+			const unpainted = !kernel.win32.exited && !isStartPageSurfacePainted(state.surfaceAfter);
+			if (unpainted) {
 				requestStartPageExpose(kernel, activeHwnd);
+				const modelArrivedAfterTrigger =
+					state.utf16BaseplateBefore === 0 &&
+					state.utf16BaseplateAfter > 0 &&
+					state.utf16ClassicBaseplateAfter > 0;
+				if (
+					triggerAttempts < maxRetryAttempts &&
+					(qmlNotInitializedObserved || modelArrivedAfterTrigger)
+				) {
+					state.isStartPageShown = false;
+					state.triggered = false;
+					state.status = 'waiting';
+					nonIdleTicks = 0;
+					log?.(
+						`[startpage-resume] releasing latch for retry ${triggerAttempts + 1}/${maxRetryAttempts} (qmlNotInit=${qmlNotInitializedObserved}, modelArrived=${modelArrivedAfterTrigger})`,
+					);
+					start();
+				}
 			}
 			emit();
 		}, 4000);
@@ -745,13 +782,22 @@ export function createStudioStartPageResumeController(
 		// Condition C: first transition already fired (either observed in guest logs or prebaked auth snapshot).
 		if (!state.firstTransitionObserved) return;
 
+		// Enforce cooldown between retry attempts so we never spam showStartPage().
+		if (lastTriggerAtMs > 0 && Date.now() - lastTriggerAtMs < retryCooldownMs) return;
+
 		// Condition A: GUI thread parked at MsgWaitForMultipleObjectsEx (0xf10003e0)
-		// with zero pending messages belonging to mainTid (0x4b4). Global
+		// with waitingForMessage === true. Never invoke showStartPage() while tid 0x4b4
+		// is actively executing guest code, because hijacking its live stack mid-dispatch
+		// deadlocks Qt locks on 0x70218/0x7021c.
+		if (!isGuiThreadParkedAtMsgWait(kernel)) {
+			nonIdleTicks = 0;
+			return;
+		}
+		// Prefer zero pending messages belonging to mainTid (0x4b4). Global
 		// win32.messageQueue entries targeting other threads are excluded by
-		// countGuiThreadQueuedMessages(). If the GUI thread remains non-idle for
-		// boundedFallbackTicks (default 8 ticks = 12 s at 1500 ms), proceed anyway
-		// so a single stuck GUI message can never block Start Page forever.
-		if (!isGuiThreadIdleAtMsgWait(kernel)) {
+		// countGuiThreadQueuedMessages(). If the GUI thread stays parked with a
+		// stuck GUI message for boundedFallbackTicks, proceed anyway.
+		if (countGuiThreadQueuedMessages(kernel) > 0) {
 			nonIdleTicks++;
 			if (preTriggerExposeCount < 3) {
 				const activeHwnd = resolveStartPageHwnd(kernel);
@@ -767,7 +813,7 @@ export function createStudioStartPageResumeController(
 				? kernel.win32.messageQueue.length
 				: 0;
 			log?.(
-				`[startpage-resume] bounded fallback reached after ${nonIdleTicks} non-idle ticks (guiQ=${guiQLen}, globalQ=${globalQLen}, eip=0x${(kernel.cpu.eip >>> 0).toString(16)}, waiting=${Boolean(kernel.win32.waitingForMessage)}); proceeding`,
+				`[startpage-resume] bounded fallback reached after ${nonIdleTicks} parked ticks with queued GUI msgs (guiQ=${guiQLen}, globalQ=${globalQLen}, eip=0x${(kernel.cpu.eip >>> 0).toString(16)}, waiting=${Boolean(kernel.win32.waitingForMessage)}); proceeding`,
 			);
 		} else {
 			nonIdleTicks = 0;
@@ -834,6 +880,26 @@ export function createStudioStartPageResumeController(
 				state.firstTransitionObserved = true;
 				requestStartPageExpose(kernel);
 				emit();
+			}
+			if (line.includes('Cannot show start page')) {
+				qmlNotInitializedObserved = true;
+				if (
+					!disposed &&
+					!kernel.win32.exited &&
+					!state.inFlight &&
+					state.isStartPageShown &&
+					triggerAttempts < maxRetryAttempts
+				) {
+					state.isStartPageShown = false;
+					state.triggered = false;
+					state.status = 'waiting';
+					nonIdleTicks = 0;
+					log?.(
+						`[startpage-resume] observed QML not-initialized bailout; releasing latch for retry ${triggerAttempts + 1}/${maxRetryAttempts}`,
+					);
+					start();
+					emit();
+				}
 			}
 		},
 		getState: () => ({ ...state }),

@@ -2819,29 +2819,6 @@ export class X86HleKernel {
 			) {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
-			// Spend remaining frame budget pumping runnable cooperative worker threads
-			// (such as Qt QSGRenderThread) while the main thread is parked in a wait.
-			while (
-				this.win32.waitingForMessage &&
-				!this.win32.exited &&
-				!this.win32.inCooperativeThread &&
-				performance.now() < deadline
-			) {
-				const coopThreads = this.threads.getRunnableCooperativeThreads(
-					this.threads.getCurrentTid(),
-					performance.now(),
-				);
-				let ranAny = false;
-				for (const ct of coopThreads) {
-					if (this.suspendedGuiThreads.has(ct.tid)) continue;
-					ranAny = true;
-					await this.threads.runThreadCooperative(ct);
-					if (!this.win32.waitingForMessage || this.win32.exited || performance.now() >= deadline) {
-						break;
-					}
-				}
-				if (!ranAny) break;
-			}
 		} catch (err) {
 			this.handleGuestExecutionError(err);
 		} finally {

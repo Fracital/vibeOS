@@ -517,8 +517,8 @@ test('pollTick fires immediately when non-GUI messages inflate global qLen, and 
 	assert.equal(env1.windows.get(ROBLOX_START_PAGE_ALT_HWND).needsPaint, true);
 	assert.ok(env1.getWakeCalls() >= 1, 'requestStartPageExpose must invoke win32.onWake()');
 
-	// Case 2: Stuck GUI message (targetTid === 0x4b4) + waitingForMessage=false -> bounded fallback fires after N ticks.
-	const env2 = makeEnv([{ hwnd: 0x10024, targetTid: ROBLOX_GUI_DEFAULT_MAIN_TID, message: 0x0400 }], false);
+	// Case 2: Stuck GUI message (targetTid === 0x4b4) while parked at MsgWait -> bounded fallback fires after N ticks.
+	const env2 = makeEnv([{ hwnd: 0x10024, targetTid: ROBLOX_GUI_DEFAULT_MAIN_TID, message: 0x0400 }], true);
 	const ctrl2 = createStudioStartPageResumeController({
 		kernel: env2.kernel,
 		prebakedAuthenticated: false,
@@ -531,8 +531,54 @@ test('pollTick fires immediately when non-GUI messages inflate global qLen, and 
 	await new Promise((r) => setTimeout(r, 120));
 	ctrl2.stop();
 
-	assert.equal(env2.calls.length, 1, 'bounded fallback must fire showStartPage() after boundedFallbackTicks');
+	assert.equal(env2.calls.length, 1, 'bounded fallback must fire showStartPage() after boundedFallbackTicks when parked');
 	assert.equal(ctrl2.getState().status, 'triggered');
+
+	// Case 2b: GUI thread actively running (waitingForMessage=false or non-MsgWait eip) must NEVER be hijacked.
+	const env2b = makeEnv([{ hwnd: 0x10024, targetTid: ROBLOX_GUI_DEFAULT_MAIN_TID, message: 0x0400 }], false);
+	const ctrl2b = createStudioStartPageResumeController({
+		kernel: env2b.kernel,
+		prebakedAuthenticated: false,
+		getFramebufferUpdates: () => 80,
+		pollIntervalMs: 15,
+		boundedFallbackTicks: 2,
+		modelPollTimeoutMs: 10,
+	});
+	ctrl2b.onGuestLog('2026-12-24T14:00:00.000Z [FLog::RobloxMainWindow] RobloxMainWindow::showNativeStartPageWidgets');
+	ctrl2b.start();
+	await new Promise((r) => setTimeout(r, 120));
+	// Also test waitingForMessage=true with a non-MsgWait EIP (mid-execution).
+	env2b.kernel.win32.waitingForMessage = true;
+	env2b.kernel.cpu.eip = 0xf10004ac;
+	await new Promise((r) => setTimeout(r, 80));
+	ctrl2b.stop();
+	assert.equal(env2b.calls.length, 0, 'pollTick must NEVER hijack a non-parked GUI thread via invokeGuestThiscall');
+
+	// Case 3: "Cannot show start page. It isn't initialized." releases the latch for a bounded retry.
+	const env3 = makeEnv([], true);
+	const ctrl3 = createStudioStartPageResumeController({
+		kernel: env3.kernel,
+		prebakedAuthenticated: false,
+		getFramebufferUpdates: () => 80,
+		pollIntervalMs: 15,
+		retryCooldownMs: 25,
+		maxRetryAttempts: 2,
+	});
+	ctrl3.onGuestLog('2026-12-24T14:00:00.000Z [FLog::RobloxMainWindow] RobloxMainWindow::showNativeStartPageWidgets');
+	ctrl3.start();
+	await new Promise((r) => setTimeout(r, 60));
+	assert.equal(env3.calls.length, 1, 'first trigger fires normally');
+
+	// Guest QML logs bailout because onStartPageModelsInitialized has not finished yet.
+	ctrl3.onGuestLog("Cannot show start page. It isn't initialized.");
+	await new Promise((r) => setTimeout(r, 90));
+	assert.equal(env3.calls.length, 2, 'latch must release on QML not-initialized log and fire retry');
+
+	// Another bailout after maxRetryAttempts=2 must NOT trigger a 3rd call.
+	ctrl3.onGuestLog("Cannot show start page. It isn't initialized.");
+	await new Promise((r) => setTimeout(r, 80));
+	ctrl3.stop();
+	assert.equal(env3.calls.length, 2, 'retry count must stay bounded by maxRetryAttempts');
 });
 
 test('roblox-studio app manifest configures QT_OPENGL=angle and QSG_RENDER_LOOP=threaded', () => {

@@ -19,6 +19,7 @@ const {
 	QtitanDockPanelArea,
 	STUDIO_DEFAULT_DOCK_CLIENT_APP_SETTINGS,
 	enableStudioDefaultDockLayoutFlags,
+	enableStudioLocalCoreScriptsFlag,
 	isStudioDefaultDockLayoutFlagEnabled,
 } = await import('./robloxDockLayout.ts');
 
@@ -85,4 +86,26 @@ test('vibestudio entry.ts and win32Runner.ts both enable default dock layout fla
 		/enableStudioDefaultDockLayoutFlags\(hleKernel\.mem\)/,
 		'src/dom/win32Runner.ts must call enableStudioDefaultDockLayoutFlags(hleKernel.mem) after Roblox Studio snapshot restore',
 	);
+	assert.match(
+		entrySrc,
+		/enableStudioLocalCoreScriptsFlag\(hleKernel\.mem\)/,
+		'tooling/vibestudio/entry.ts must call enableStudioLocalCoreScriptsFlag(hleKernel.mem) after snapshot restore',
+	);
+	assert.match(
+		runnerSrc,
+		/enableStudioLocalCoreScriptsFlag\(hleKernel\.mem\)/,
+		'src/dom/win32Runner.ts must call enableStudioLocalCoreScriptsFlag(hleKernel.mem) after Roblox Studio snapshot restore',
+	);
+});
+
+test('enableStudioLocalCoreScriptsFlag clears FFlagLoadCoreScriptsFromPatchOnly (0x05863b70) from 1 to 0', () => {
+	const mem = new GuestMemory(128, 128);
+	const va = ROBLOX_STUDIO_DOCK_LAYOUT_VAS.FFLAG_LOAD_CORE_SCRIPTS_FROM_PATCH_ONLY;
+	assert.equal(va, 0x05863b70);
+
+	mem.writeU8(va, 1);
+	assert.equal(mem.readU8(va), 1);
+
+	enableStudioLocalCoreScriptsFlag(mem);
+	assert.equal(mem.readU8(va), 0);
 });

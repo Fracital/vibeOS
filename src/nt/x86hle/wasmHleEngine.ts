@@ -723,31 +723,6 @@ export class WasmHleEngine {
 						break;
 					}
 				}
-				// While the main GUI thread is parked (e.g. WaitForSingleObjectEx on
-				// QSGRenderThread::sync), spend the remaining frame budget pumping runnable
-				// cooperative worker threads so render/IO threads run at full speed instead
-				// of starving to 1 slice per frame.
-				while (
-					kernel.win32.waitingForMessage &&
-					!kernel.win32.exited &&
-					!kernel.win32.inCooperativeThread &&
-					performance.now() < deadline
-				) {
-					const coopThreads = kernel.threads.getRunnableCooperativeThreads(
-						kernel.threads.getCurrentTid(),
-						performance.now(),
-					);
-					let ranAny = false;
-					for (const ct of coopThreads) {
-						if (kAny.suspendedGuiThread?.thread === ct) continue;
-						ranAny = true;
-						await kernel.threads.runThreadCooperative(ct);
-						if (!kernel.win32.waitingForMessage || kernel.win32.exited || performance.now() >= deadline) {
-							break;
-						}
-					}
-					if (!ranAny) break;
-				}
 			} finally {
 				kernel.win32.endWindowTreeBatch();
 			}

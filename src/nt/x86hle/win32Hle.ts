@@ -12846,11 +12846,14 @@ export class Win32HleSubsystem {
 					if (waitRes === 0x0000_0102) {
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
 						if (isNearInfinite && this.callbackDepth > 0) {
+							// INFINITE waits inside callbackDepth > 0 (such as Qt QWaitCondition::wait
+							// for QQmlThread QML compilation) must not prematurely return WAIT_TIMEOUT
+							// at 1.5s; 16 ms macrotask yields keep Chrome responsive up to 30s.
 							const cbLoopStartMs = performance.now();
 							let lastYieldMs = cbLoopStartMs;
 							for (let round = 0; round < 64 && waitRes === 0x0000_0102 && !this.exited; round++) {
 								const nowMs = performance.now();
-								if (nowMs - cbLoopStartMs >= 1500) break;
+								if (nowMs - cbLoopStartMs >= 30_000) break;
 								let coopRound = this.threads.getRunnableCooperativeThreads(curTid, nowMs);
 								if (coopRound.length === 0) {
 									const nextDelay = this.threads.getNextCooperativeWakeDelayMs(curTid, null, nowMs);
@@ -12879,7 +12882,7 @@ export class Win32HleSubsystem {
 									waitRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
 									if (waitRes !== 0x0000_0102) break;
 									const tNow = performance.now();
-									if (tNow - cbLoopStartMs >= 1500) break;
+									if (tNow - cbLoopStartMs >= 30_000) break;
 									if (tNow - lastYieldMs >= 16) {
 										await new Promise<void>((resolve) => setTimeout(resolve, 0));
 										lastYieldMs = performance.now();
@@ -13049,11 +13052,14 @@ export class Win32HleSubsystem {
 					if (res === 0x0000_0102) {
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
 						if (isNearInfinite && this.callbackDepth > 0) {
+							// INFINITE waits inside callbackDepth > 0 (such as Qt QWaitCondition::wait
+							// for QQmlThread QML compilation) must not prematurely return WAIT_TIMEOUT
+							// at 1.5s; 16 ms macrotask yields keep Chrome responsive up to 30s.
 							const cbLoopStartMs = performance.now();
 							let lastYieldMs = cbLoopStartMs;
 							for (let round = 0; round < 64 && res === 0x0000_0102 && !this.exited; round++) {
 								const nowMs = performance.now();
-								if (nowMs - cbLoopStartMs >= 1500) break;
+								if (nowMs - cbLoopStartMs >= 30_000) break;
 								let coopRound = this.threads.getRunnableCooperativeThreads(tid, nowMs);
 								if (coopRound.length === 0) {
 									const nextDelay = this.threads.getNextCooperativeWakeDelayMs(tid, null, nowMs);
@@ -13082,7 +13088,7 @@ export class Win32HleSubsystem {
 									res = await pollHandles();
 									if (res !== 0x0000_0102) break;
 									const tNow = performance.now();
-									if (tNow - cbLoopStartMs >= 1500) break;
+									if (tNow - cbLoopStartMs >= 30_000) break;
 									if (tNow - lastYieldMs >= 16) {
 										await new Promise<void>((resolve) => setTimeout(resolve, 0));
 										lastYieldMs = performance.now();
