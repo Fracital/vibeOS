@@ -271,3 +271,162 @@ test('Cooperative worker SEH handler returning ExceptionContinueSearch terminate
 	assert.equal(kernel.win32.exited, false);
 	kernel.dispose();
 });
+
+test('SEH handler modifying EAX, ESI, EDI, EBX and reading/restoring FloatSave and XMM0 is observed by resumed worker', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\coop-seh-ctx.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+	kernel.loadPe(buildMinimalPe32(new Uint8Array([0x90, 0xf4])));
+
+	const codeArea = kernel.mem.virtualAlloc(0, 0x2000, 0x3000, 0x40);
+	const dataArea = kernel.mem.heapAlloc(0x100, true);
+	const xmmInitPtr = (dataArea + 0x00) >>> 0;
+	const outRegsPtr = (dataArea + 0x20) >>> 0; // eax, esi, edi, ebx, fpuCwSeen, mxcsrSeen, xmm0Seen, xmm0After
+	const xmmOutPtr = (dataArea + 0x50) >>> 0;
+	const handlerAddr = (codeArea + 0x200) >>> 0;
+	const recoverAddr = (codeArea + 0x100) >>> 0;
+
+	// Seed 16 bytes for movdqu xmm0, [xmmInitPtr]
+	kernel.mem.writeU32(xmmInitPtr + 0, 0x1122_3344);
+	kernel.mem.writeU32(xmmInitPtr + 4, 0x5566_7788);
+	kernel.mem.writeU32(xmmInitPtr + 8, 0x99aa_bbcc);
+	kernel.mem.writeU32(xmmInitPtr + 12, 0xddee_ff00);
+
+	// Handler reads FloatSave.ControlWord (+0x1c), ExtendedRegisters.MXCSR (+0xe4),
+	// and ExtendedRegisters.XMM0[0] (+0x16c), modifies EAX/ESI/EDI/EBX/XMM0[0]/EIP, returns 0.
+	const hb = [];
+	hb.push(0x8b, 0x44, 0x24, 0x0c); // mov eax, [esp+12] (pContext)
+	// Read FloatSave.ControlWord at [eax+0x1c]
+	hb.push(0x8b, 0x48, 0x1c);
+	hb.push(0x89, 0x0d); pushU32(hb, outRegsPtr + 16);
+	// Read MXCSR at [eax+0xe4]
+	hb.push(0x8b, 0x88); pushU32(hb, 0xe4);
+	hb.push(0x89, 0x0d); pushU32(hb, outRegsPtr + 20);
+	// Read XMM0[0] at [eax+0x16c]
+	hb.push(0x8b, 0x88); pushU32(hb, 0x16c);
+	hb.push(0x89, 0x0d); pushU32(hb, outRegsPtr + 24);
+	// Modify XMM0[0] at [eax+0x16c] = 0xdead_beef
+	hb.push(0xc7, 0x80); pushU32(hb, 0x16c); pushU32(hb, 0xdead_beef);
+	// Modify EDI (+0x9c), ESI (+0xa0), EBX (+0xa4), EAX (+0xb0), EIP (+0xb8)
+	hb.push(0xc7, 0x80); pushU32(hb, 0x9c); pushU32(hb, 0x7777_0001); // edi
+	hb.push(0xc7, 0x80); pushU32(hb, 0xa0); pushU32(hb, 0x6666_0002); // esi
+	hb.push(0xc7, 0x80); pushU32(hb, 0xa4); pushU32(hb, 0x5555_0003); // ebx
+	hb.push(0xc7, 0x80); pushU32(hb, 0xb0); pushU32(hb, 0x4444_0004); // eax
+	hb.push(0xc7, 0x80); pushU32(hb, 0xb8); pushU32(hb, recoverAddr); // eip
+	hb.push(0x31, 0xc0); // xor eax, eax (ExceptionContinueExecution)
+	hb.push(0xc3);
+	for (let i = 0; i < hb.length; i++) kernel.mem.writeU8(handlerAddr + i, hb[i]);
+
+	// Recovery block stores restored EAX, ESI, EDI, EBX and XMM0[0] to memory and returns 0x55.
+	const rb = [];
+	rb.push(0xa3); pushU32(rb, outRegsPtr + 0);        // mov [outRegsPtr+0], eax
+	rb.push(0x89, 0x35); pushU32(rb, outRegsPtr + 4);  // mov [outRegsPtr+4], esi
+	rb.push(0x89, 0x3d); pushU32(rb, outRegsPtr + 8);  // mov [outRegsPtr+8], edi
+	rb.push(0x89, 0x1d); pushU32(rb, outRegsPtr + 12); // mov [outRegsPtr+12], ebx
+	// movdqu [xmmOutPtr], xmm0  (F3 0F 7F 05 <addr>)
+	rb.push(0xf3, 0x0f, 0x7f, 0x05); pushU32(rb, xmmOutPtr);
+	rb.push(0xb8); pushU32(rb, 0x55);
+	rb.push(0x83, 0xc4, 0x08);
+	rb.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < rb.length; i++) kernel.mem.writeU8(recoverAddr + i, rb[i]);
+
+	// Worker loads XMM0 from xmmInitPtr, installs SEH, then faults on [0xfffffffa].
+	const wb = [];
+	wb.push(0x68); pushU32(wb, handlerAddr);
+	wb.push(0x68); pushU32(wb, 0xffff_ffff);
+	wb.push(0x64, 0x89, 0x25); pushU32(wb, 0);
+	// movdqu xmm0, [xmmInitPtr] (F3 0F 6F 05 <addr>)
+	wb.push(0xf3, 0x0f, 0x6f, 0x05); pushU32(wb, xmmInitPtr);
+	wb.push(0xb8); pushU32(wb, 0xffff_fffa);
+	wb.push(0x8a, 0x00);
+	wb.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < wb.length; i++) kernel.mem.writeU8(codeArea + i, wb[i]);
+
+	const worker = kernel.threads.createThread(codeArea, 0, 0, false);
+	await kernel.runFrame(50_000, 50);
+
+	assert.equal(kernel.threads.getExitCodeThread(worker.handle).exitCode, 0x55);
+	assert.equal(kernel.mem.readU32(outRegsPtr + 0) >>> 0, 0x4444_0004, 'resumed EAX must match SEH CONTEXT');
+	assert.equal(kernel.mem.readU32(outRegsPtr + 4) >>> 0, 0x6666_0002, 'resumed ESI must match SEH CONTEXT');
+	assert.equal(kernel.mem.readU32(outRegsPtr + 8) >>> 0, 0x7777_0001, 'resumed EDI must match SEH CONTEXT');
+	assert.equal(kernel.mem.readU32(outRegsPtr + 12) >>> 0, 0x5555_0003, 'resumed EBX must match SEH CONTEXT');
+	assert.equal(kernel.mem.readU32(outRegsPtr + 16) >>> 0, 0x037f, 'SEH handler must see live FloatSave.ControlWord');
+	assert.equal(kernel.mem.readU32(outRegsPtr + 20) >>> 0, 0x1f80, 'SEH handler must see live ExtendedRegisters.MXCSR');
+	assert.equal(kernel.mem.readU32(outRegsPtr + 24) >>> 0, 0x1122_3344, 'SEH handler must see live XMM0 before fault');
+	assert.equal(kernel.mem.readU32(xmmOutPtr + 0) >>> 0, 0xdead_beef, 'resumed XMM0[0] must reflect SEH CONTEXT edit');
+	assert.equal(kernel.mem.readU32(xmmOutPtr + 4) >>> 0, 0x5566_7788, 'untouched XMM0[1] must be preserved across SEH');
+	kernel.dispose();
+});
+
+test('Null function pointer call (eip=0) on cooperative worker is delivered to guest SEH instead of killing thread', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\coop-null-call.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+	kernel.loadPe(buildMinimalPe32(new Uint8Array([0x90, 0xf4])));
+
+	const codeArea = kernel.mem.virtualAlloc(0, 0x2000, 0x3000, 0x40);
+	const dataArea = kernel.mem.heapAlloc(0x40, true);
+	const outExCode = (dataArea + 0x00) >>> 0;
+	const outExAddr = (dataArea + 0x04) >>> 0;
+	const outAccessType = (dataArea + 0x08) >>> 0;
+	const outFaultAddr = (dataArea + 0x0c) >>> 0;
+	const handlerAddr = (codeArea + 0x200) >>> 0;
+	const recoverAddr = (codeArea + 0x100) >>> 0;
+
+	const hb = [];
+	hb.push(0x8b, 0x44, 0x24, 0x04); // mov eax, [esp+4] (pExceptRec)
+	hb.push(0x8b, 0x08);             // ExceptionCode
+	hb.push(0x89, 0x0d); pushU32(hb, outExCode);
+	hb.push(0x8b, 0x48, 0x0c);       // ExceptionAddress
+	hb.push(0x89, 0x0d); pushU32(hb, outExAddr);
+	hb.push(0x8b, 0x48, 0x14);       // ExceptionInformation[0] (accessType = 8 DEP)
+	hb.push(0x89, 0x0d); pushU32(hb, outAccessType);
+	hb.push(0x8b, 0x48, 0x18);       // ExceptionInformation[1] (faultAddr = 0)
+	hb.push(0x89, 0x0d); pushU32(hb, outFaultAddr);
+	hb.push(0x8b, 0x44, 0x24, 0x0c); // mov eax, [esp+12] (pContext)
+	hb.push(0xc7, 0x80); pushU32(hb, 0xb8); pushU32(hb, recoverAddr);
+	hb.push(0x31, 0xc0);             // ExceptionContinueExecution
+	hb.push(0xc3);
+	for (let i = 0; i < hb.length; i++) kernel.mem.writeU8(handlerAddr + i, hb[i]);
+
+	const rb = [];
+	rb.push(0x83, 0xc4, 0x0c); // pop call return addr + 8-byte SEH frame
+	rb.push(0xb8); pushU32(rb, 0x88);
+	rb.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < rb.length; i++) kernel.mem.writeU8(recoverAddr + i, rb[i]);
+
+	// Worker installs SEH, zeroes eax, and executes `call eax` (eip=0x0).
+	const wb = [];
+	wb.push(0x68); pushU32(wb, handlerAddr);
+	wb.push(0x68); pushU32(wb, 0xffff_ffff);
+	wb.push(0x64, 0x89, 0x25); pushU32(wb, 0);
+	wb.push(0x31, 0xc0); // xor eax, eax
+	wb.push(0xff, 0xd0); // call eax  <-- lands at eip=0x0!
+	wb.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < wb.length; i++) kernel.mem.writeU8(codeArea + i, wb[i]);
+
+	const worker = kernel.threads.createThread(codeArea, 0, 0, false);
+	await kernel.runFrame(50_000, 50);
+
+	assert.equal(kernel.mem.readU32(outExCode) >>> 0, 0xc000_0005, 'null call must raise EXCEPTION_ACCESS_VIOLATION');
+	assert.equal(kernel.mem.readU32(outExAddr) >>> 0, 0, 'ExceptionAddress must be 0');
+	assert.equal(kernel.mem.readU32(outAccessType) >>> 0, 8, 'ExceptionInformation[0] must be 8 (DEP/NX fetch)');
+	assert.equal(kernel.mem.readU32(outFaultAddr) >>> 0, 0, 'ExceptionInformation[1] must be 0');
+	assert.equal(kernel.threads.getExitCodeThread(worker.handle).exitCode, 0x88, 'worker must recover cleanly from null call via SEH');
+	assert.equal(kernel.win32.exited, false);
+	kernel.dispose();
+});

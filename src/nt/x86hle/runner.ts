@@ -2114,6 +2114,7 @@ export class X86HleKernel {
 		const pExceptRec = scratchTop;
 		const pContext = (pExceptRec + 80) >>> 0;
 		const pDispCtx = (pContext + 716) >>> 0;
+		const pExceptPtrs = (pDispCtx + 16) >>> 0;
 
 		for (let i = 0; i < 0x340; i += 4) {
 			this.mem.writeU32((scratchTop + i) >>> 0, 0);
@@ -2128,8 +2129,19 @@ export class X86HleKernel {
 		this.mem.writeU32((pExceptRec + 20) >>> 0, accessType); // ExceptionInformation[0]
 		this.mem.writeU32((pExceptRec + 24) >>> 0, faultAddr); // ExceptionInformation[1]
 
-		// x86 CONTEXT (716 bytes, CONTEXT_FULL = 0x1003f)
+		// Real Win32 x86 CONTEXT (716 bytes = 0x2cc, CONTEXT_ALL = 0x0001_003f):
+		// 0x00 ContextFlags, 0x04..0x18 Dr0..Dr7, 0x1c..0x8b FloatSave (112B),
+		// 0x8c..0x98 SegGs..SegDs, 0x9c..0xb0 Edi..Eax, 0xb4 Ebp, 0xb8 Eip,
+		// 0xbc SegCs, 0xc0 EFlags, 0xc4 Esp, 0xc8 SegSs, 0xcc..0x2cb ExtendedRegisters (512B FXSAVE).
 		this.mem.writeU32(pContext, 0x0001_003f);
+		const fpuStatus =
+			((this.cpu.fpuStatusWord & ~0x3800) | ((this.cpu.fpuTop & 7) << 11)) & 0xffff;
+		const fpuControl = this.cpu.fpuControlWord & 0xffff;
+		const fpuTag = this.cpu.fpuTagWord & 0xffff;
+		// FloatSave (FLOATING_SAVE_AREA at pContext + 0x1c)
+		this.mem.writeU32((pContext + 0x1c) >>> 0, fpuControl); // ControlWord
+		this.mem.writeU32((pContext + 0x20) >>> 0, fpuStatus); // StatusWord
+		this.mem.writeU32((pContext + 0x24) >>> 0, fpuTag); // TagWord
 		this.mem.writeU32((pContext + 0x8c) >>> 0, 0x23); // SegGs
 		this.mem.writeU32((pContext + 0x90) >>> 0, 0x3b); // SegFs
 		this.mem.writeU32((pContext + 0x94) >>> 0, 0x23); // SegEs
@@ -2146,6 +2158,22 @@ export class X86HleKernel {
 		this.mem.writeU32((pContext + 0xc0) >>> 0, this.cpu.eflags >>> 0);
 		this.mem.writeU32((pContext + 0xc4) >>> 0, origEsp);
 		this.mem.writeU32((pContext + 0xc8) >>> 0, 0x23); // SegSs
+		// ExtendedRegisters (512-byte FXSAVE area at pContext + 0xcc)
+		this.mem.writeU16((pContext + 0xcc) >>> 0, fpuControl); // FCW
+		this.mem.writeU16((pContext + 0xce) >>> 0, fpuStatus); // FSW
+		let ftw = 0;
+		for (let i = 0; i < 8; i++) {
+			if (((fpuTag >>> (i * 2)) & 3) !== 3) ftw |= 1 << i;
+		}
+		this.mem.writeU8((pContext + 0xd0) >>> 0, ftw); // abridged FTW
+		this.mem.writeU32((pContext + 0xe4) >>> 0, this.cpu.mxcsr >>> 0); // MXCSR
+		this.mem.writeU32((pContext + 0xe8) >>> 0, 0x0000_ffff); // MXCSR_MASK
+		for (let i = 0; i < 32; i++) {
+			this.mem.writeU32((pContext + 0x16c + i * 4) >>> 0, this.cpu.xmmU32[i] >>> 0); // XMM0..XMM7
+		}
+
+		this.mem.writeU32(pExceptPtrs, pExceptRec);
+		this.mem.writeU32((pExceptPtrs + 4) >>> 0, pContext);
 
 		for (let depth = 0; depth < 64 && node !== 0 && node !== 0xffff_ffff; depth++) {
 			if (node < PAGE_SIZE || !this.mem.isMapped(node, 8)) break;
@@ -2166,7 +2194,7 @@ export class X86HleKernel {
 						200_000,
 					);
 					if ((disp >>> 0) === 0) {
-						// ExceptionContinueExecution: apply updated CONTEXT registers.
+						// ExceptionContinueExecution: restore general, FPU, and SSE state from CONTEXT.
 						this.cpu.edi = this.mem.readU32((pContext + 0x9c) >>> 0);
 						this.cpu.esi = this.mem.readU32((pContext + 0xa0) >>> 0);
 						this.cpu.ebx = this.mem.readU32((pContext + 0xa4) >>> 0);
@@ -2177,6 +2205,15 @@ export class X86HleKernel {
 						this.cpu.eip = this.mem.readU32((pContext + 0xb8) >>> 0);
 						this.cpu.eflags = this.mem.readU32((pContext + 0xc0) >>> 0) | 0;
 						this.cpu.esp = this.mem.readU32((pContext + 0xc4) >>> 0);
+						this.cpu.fpuControlWord = this.mem.readU32((pContext + 0x1c) >>> 0) & 0xffff;
+						const nextFsw = this.mem.readU32((pContext + 0x20) >>> 0) & 0xffff;
+						this.cpu.fpuStatusWord = nextFsw;
+						this.cpu.fpuTop = (nextFsw >>> 11) & 7;
+						this.cpu.fpuTagWord = this.mem.readU32((pContext + 0x24) >>> 0) & 0xffff;
+						this.cpu.mxcsr = this.mem.readU32((pContext + 0xe4) >>> 0) >>> 0;
+						for (let i = 0; i < 32; i++) {
+							this.cpu.xmmU32[i] = this.mem.readU32((pContext + 0x16c + i * 4) >>> 0);
+						}
 						return true;
 					}
 					if ((disp >>> 0) !== 1) {
