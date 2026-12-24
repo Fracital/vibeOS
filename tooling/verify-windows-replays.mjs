@@ -386,8 +386,13 @@ function main() {
 	}
 
 	let checkedFiles = 0;
+	let skippedCacheFiles = 0;
 	let totalApiCalls = 0;
 	let totalWindows = 0;
+
+	const firstMeta = index.editions?.[0]?.files?.["boot-sequence.replay.json"];
+	const cacheRoot = firstMeta?.path ? path.dirname(path.dirname(firstMeta.path)) : null;
+	const cachePresent = cacheRoot ? fs.existsSync(cacheRoot) : true;
 
 	for (const entry of index.editions ?? []) {
 		const ed = entry.edition;
@@ -412,6 +417,10 @@ function main() {
 				continue;
 			}
 			if (!fs.existsSync(meta.path)) {
+				if (!cachePresent) {
+					skippedCacheFiles++;
+					continue;
+				}
 				errors.push(`[${ed}] Replay file missing on disk: ${meta.path}`);
 				continue;
 			}
@@ -511,8 +520,9 @@ function main() {
 		process.exit(1);
 	}
 
+	const cacheNote = skippedCacheFiles > 0 ? ` (skipped ${skippedCacheFiles} local cache replays: ${cacheRoot} absent)` : "";
 	console.log(
-		`PASS: Verified ${checkedFiles} JSON+XML replays and ${pubStats.checkedSnapshots} public snapshots across ${editionMap.size} Windows editions (${totalWindows} replay HWNDs, ${totalApiCalls} Win32 API calls, ${pubStats.snapshotWindows} snapshot HWNDs, ${pubStats.hotResumeApps} hot-resume apps, SHA-256 + schema + shellHandles + nextHwnd + XML clean).`,
+		`PASS: Verified ${checkedFiles} JSON+XML replays and ${pubStats.checkedSnapshots} public snapshots across ${editionMap.size} Windows editions (${totalWindows} replay HWNDs, ${totalApiCalls} Win32 API calls, ${pubStats.snapshotWindows} snapshot HWNDs, ${pubStats.hotResumeApps} hot-resume apps, SHA-256 + schema + shellHandles + nextHwnd + XML clean)${cacheNote}.`,
 	);
 }
 

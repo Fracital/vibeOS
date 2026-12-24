@@ -10,10 +10,14 @@ import {
 
 const REPLAY_CACHE = "/home/dev/.cache/vibeos-replays";
 
-test("winReplayOracle validates real win11 boot & interactive replays", () => {
+test("winReplayOracle validates real win11 boot & interactive replays", (t) => {
 	const bootPath = path.join(REPLAY_CACHE, "win11", "boot-sequence.replay.json");
 	const bootXmlPath = path.join(REPLAY_CACHE, "win11", "boot-sequence.replay.xml");
 	const interPath = path.join(REPLAY_CACHE, "win11", "interactive-session.replay.json");
+	if (!fs.existsSync(bootPath) || !fs.existsSync(bootXmlPath) || !fs.existsSync(interPath)) {
+		t.skip(`replay cache absent under ${REPLAY_CACHE}/win11`);
+		return;
+	}
 
 	const bootDoc = JSON.parse(fs.readFileSync(bootPath, "utf8"));
 	const interDoc = JSON.parse(fs.readFileSync(interPath, "utf8"));
@@ -24,8 +28,12 @@ test("winReplayOracle validates real win11 boot & interactive replays", () => {
 	assert.equal(verifyReplayXmlHeader(bootXml, "win11", "boot-sequence"), true);
 });
 
-test("winReplayOracle catches live metric, HWND order, and API call order drift", () => {
+test("winReplayOracle catches live metric, HWND order, and API call order drift", (t) => {
 	const bootPath = path.join(REPLAY_CACHE, "win11", "boot-sequence.replay.json");
+	if (!fs.existsSync(bootPath)) {
+		t.skip(`replay cache absent: ${bootPath}`);
+		return;
+	}
 	const bootDoc = JSON.parse(fs.readFileSync(bootPath, "utf8"));
 
 	const clean = verifyLiveSessionAgainstReplay(bootDoc, {
