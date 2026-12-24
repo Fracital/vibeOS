@@ -3,14 +3,17 @@ import assert from 'node:assert/strict';
 import {
 	ROBLOX_GUI_IDLE_EIP,
 	ROBLOX_SHOW_START_PAGE_VA,
+	ROBLOX_START_PAGE_ALT_HWND,
 	ROBLOX_START_PAGE_HWND,
 	ROBLOX_START_PAGE_QML_CONTROLLER_THIS,
 	ROBLOX_TEMPLATE_CTRL_INSTANCE_VA,
 	ROBLOX_TEMPLATE_CTRL_REFRESH_VA,
 	countUtf16LeInMemory,
 	createStudioStartPageResumeController,
+	findStudioLoginModalWindow,
 	isGuiThreadIdleAtMsgWait,
 	measureStartPageSurface,
+	resolveStartPageHwnd,
 } from './studioStartPageResume.ts';
 
 function writeUtf16Le(buf, offset, text) {
@@ -187,4 +190,90 @@ test('prebaked auth snapshot with empty template RAM refreshes TemplatePageContr
 	assert.equal(calls[2].thisPtr, ROBLOX_START_PAGE_QML_CONTROLLER_THIS);
 	assert.equal(ctrl.getState().status, 'triggered');
 	ctrl.stop();
+});
+
+test('resolveStartPageHwnd targets 0x10078 in ANGLE/EGL boots and 0x10074 in software snapshots', async () => {
+	// ANGLE/EGL boot: QQuickView child is at 0x10078 (parentHwnd !== 0), login modal at 0x10080.
+	const qvRgba = new Uint8ClampedArray(1280 * 720 * 4);
+	qvRgba.fill(0xff);
+	const eglWindows = new Map([
+		[0x10024, { hwnd: 0x10024, parentHwnd: 0, visible: true, width: 1280, height: 760, className: 'Qt5159QWindowIcon' }],
+		[
+			0x10078,
+			{
+				hwnd: 0x10078,
+				parentHwnd: 0x1005c,
+				visible: true,
+				width: 1280,
+				height: 720,
+				className: 'Qt5159QWindowIcon',
+				lastFramebufferSource: 'present',
+				needsPaint: false,
+				hasUpdateRegion: false,
+				dirty: false,
+			},
+		],
+		[0x10080, { hwnd: 0x10080, parentHwnd: 0, visible: true, width: 480, height: 172, className: 'Qt5159QWindowIcon' }],
+	]);
+	const eglKernel = {
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+		mem: { u8: new Uint8Array(64), byteLength: 64, readU32: () => 0 },
+		win32: { exited: false, waitingForMessage: true, messageQueue: [], windows: eglWindows },
+		getWindowFramebuffer: (hwnd) => (hwnd === 0x10078 ? { width: 1280, height: 720, rgba: qvRgba } : null),
+		invokeGuestThiscall: async () => ({ retVal: 0, returnedNormally: true, instructions: 100, espDelta: 0 }),
+	};
+	assert.equal(resolveStartPageHwnd(eglKernel), ROBLOX_START_PAGE_ALT_HWND);
+
+	const ctrl = createStudioStartPageResumeController({
+		kernel: eglKernel,
+		prebakedAuthenticated: true,
+		getFramebufferUpdates: () => 10,
+	});
+	const st = await ctrl.triggerNow(true);
+	assert.equal(st.surfaceBefore?.hwnd, 0x10078);
+	assert.equal(st.surfaceAfter?.hwnd, 0x10078);
+	assert.equal(eglWindows.get(0x10078)?.needsPaint, true);
+	assert.equal(eglWindows.get(0x10078)?.dirty, true);
+	ctrl.stop();
+
+	// Software snapshot: QQuickView child is at 0x10074 and 0x10078 is the top-level login modal.
+	const swWindows = new Map([
+		[0x10024, { hwnd: 0x10024, parentHwnd: 0, visible: true, width: 1404, height: 763, className: 'Qt5159QWindowIcon' }],
+		[0x10074, { hwnd: 0x10074, parentHwnd: 0x10058, visible: true, width: 1402, height: 732, className: 'Qt5159QWindowIcon' }],
+		[0x10078, { hwnd: 0x10078, parentHwnd: 0, visible: true, width: 480, height: 172, className: 'Qt5159QWindowIcon' }],
+	]);
+	const swKernel = {
+		...eglKernel,
+		win32: { exited: false, waitingForMessage: true, messageQueue: [], windows: swWindows },
+		getWindowFramebuffer: (hwnd) =>
+			hwnd === 0x10074
+				? { width: 1402, height: 732, rgba: new Uint8ClampedArray(1402 * 732 * 4) }
+				: hwnd === 0x10078
+					? { width: 480, height: 172, rgba: new Uint8ClampedArray(480 * 172 * 4) }
+					: null,
+	};
+	assert.equal(resolveStartPageHwnd(swKernel), ROBLOX_START_PAGE_HWND);
+});
+
+test('findStudioLoginModalWindow distinguishes top-level login modal from child QQuickView at 0x10078', () => {
+	// ANGLE/EGL boot where 0x10078 is a WS_CHILD QQuickView: must NOT match as login modal.
+	const eglTree = [
+		{ hwnd: 0x10024, parentHwnd: 0, visible: true, width: 1280, height: 760, text: 'Roblox Studio' },
+		{ hwnd: 0x10078, parentHwnd: 0x1005c, visible: true, width: 1278, height: 720, text: 'RobloxStudio' },
+	];
+	assert.equal(findStudioLoginModalWindow(eglTree), undefined);
+
+	// ANGLE/EGL boot where login modal is top-level at 0x10080 alongside child QQuickView 0x10078.
+	const eglWithLogin = [
+		...eglTree,
+		{ hwnd: 0x10080, parentHwnd: 0, visible: true, width: 480, height: 172, text: 'Roblox Studio' },
+	];
+	assert.equal(findStudioLoginModalWindow(eglWithLogin)?.hwnd, 0x10080);
+
+	// Software snapshot where login modal is top-level at 0x10078.
+	const swWithLogin = [
+		{ hwnd: 0x10024, parentHwnd: 0, visible: true, width: 1404, height: 763, text: 'Roblox Studio' },
+		{ hwnd: 0x10078, parentHwnd: 0, visible: true, width: 480, height: 172, text: 'Roblox Studio' },
+	];
+	assert.equal(findStudioLoginModalWindow(swWithLogin)?.hwnd, 0x10078);
 });

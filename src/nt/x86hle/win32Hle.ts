@@ -1104,6 +1104,7 @@ export interface GuestWindow {
 	hMenu: number;
 	framebuffer: Uint8ClampedArray;
 	surface: GdiSurface;
+	lastFramebufferSource?: 'gdi' | 'present';
 	dirty: boolean;
 	needsPaint?: boolean;
 	hasUpdateRegion?: boolean;
@@ -2437,12 +2438,13 @@ export class Win32HleSubsystem {
 				const dc = this.gdi.getDc(frame.hwnd);
 				if (dc && dc.hwnd && !this.windows.has(frame.hwnd)) {
 					if (frame.api === 'opengl' && this.graphics.hasGlContextForDc(frame.hwnd)) {
+						const clamped = new Uint8ClampedArray(
+							frame.rgba.buffer,
+							frame.rgba.byteOffset,
+							frame.rgba.byteLength,
+						);
+						this.applyPresentedFrameToWindow(dc.hwnd, frame.width, frame.height, clamped);
 						if (this.callbacks.onFramebufferUpdate) {
-							const clamped = new Uint8ClampedArray(
-								frame.rgba.buffer,
-								frame.rgba.byteOffset,
-								frame.rgba.byteLength,
-							);
 							this.callbacks.onFramebufferUpdate(dc.hwnd, frame.width, frame.height, clamped);
 						}
 						return;
@@ -2452,12 +2454,13 @@ export class Win32HleSubsystem {
 					this.markDcDirty(frame.hwnd);
 					return;
 				}
+				const clamped = new Uint8ClampedArray(
+					frame.rgba.buffer,
+					frame.rgba.byteOffset,
+					frame.rgba.byteLength,
+				);
+				this.applyPresentedFrameToWindow(frame.hwnd, frame.width, frame.height, clamped);
 				if (this.callbacks.onFramebufferUpdate) {
-					const clamped = new Uint8ClampedArray(
-						frame.rgba.buffer,
-						frame.rgba.byteOffset,
-						frame.rgba.byteLength,
-					);
 					this.callbacks.onFramebufferUpdate(frame.hwnd, frame.width, frame.height, clamped);
 				}
 			},
@@ -2475,12 +2478,13 @@ export class Win32HleSubsystem {
 		this.ntdllRtl = new NtdllRtlRuntime(this.mem);
 		this.libernt = new LiberNtDllPack(this.imports, options.systemProvider, {
 			onPresent: (frame) => {
+				const clamped = new Uint8ClampedArray(
+					frame.rgba.buffer,
+					frame.rgba.byteOffset,
+					frame.rgba.byteLength,
+				);
+				this.applyPresentedFrameToWindow(frame.hwnd, frame.width, frame.height, clamped);
 				if (this.callbacks.onFramebufferUpdate) {
-					const clamped = new Uint8ClampedArray(
-						frame.rgba.buffer,
-						frame.rgba.byteOffset,
-						frame.rgba.byteLength,
-					);
 					this.callbacks.onFramebufferUpdate(frame.hwnd, frame.width, frame.height, clamped);
 				}
 			},
@@ -5197,9 +5201,49 @@ export class Win32HleSubsystem {
 		}
 		win.dirty = false;
 		win.surface.dirty = false;
+		win.lastFramebufferSource = 'gdi';
 		if (this.callbacks.onFramebufferUpdate) {
 			this.callbacks.onFramebufferUpdate(win.hwnd, win.width, win.height, win.framebuffer);
 		}
+	}
+
+	// Copy a top-down tightly packed RGBA presented frame (EGL/OpenGL/D3D) into the
+	// window's GDI backing surface so kernel.getWindowFramebuffer(hwnd) reflects the
+	// presented pixels rather than the initial COLOR_BTNFACE brush fill. When the
+	// presented frame size differs from the window surface, clip to the intersection
+	// row-by-row so Win32 window geometry and GDI DC bindings remain intact.
+	private applyPresentedFrameToWindow(
+		hwnd: number,
+		width: number,
+		height: number,
+		rgba: Uint8ClampedArray,
+	): void {
+		const win = this.windows.get(hwnd);
+		if (!win) return;
+		const srcW = Math.trunc(width);
+		const srcH = Math.trunc(height);
+		if (srcW <= 0 || srcH <= 0 || rgba.length < srcW * srcH * 4) return;
+		const dst = win.surface;
+		const dstW = dst.width;
+		const dstH = dst.height;
+		if (dstW <= 0 || dstH <= 0) return;
+		if (srcW === dstW && srcH === dstH) {
+			dst.rgba.set(rgba.subarray(0, dstW * dstH * 4));
+		} else {
+			const copyW = Math.min(srcW, dstW);
+			const copyH = Math.min(srcH, dstH);
+			const copyBytes = copyW * 4;
+			const srcStride = srcW * 4;
+			const dstStride = dstW * 4;
+			for (let row = 0; row < copyH; row++) {
+				const srcOff = row * srcStride;
+				dst.rgba.set(rgba.subarray(srcOff, srcOff + copyBytes), row * dstStride);
+			}
+		}
+		win.framebuffer = dst.rgba;
+		dst.dirty = false;
+		win.dirty = false;
+		win.lastFramebufferSource = 'present';
 	}
 
 	private isX64Cpu(cpu: X86Cpu): boolean {

@@ -55,6 +55,7 @@ import {
 } from '../../src/nt/x86hle/studioSnapshotSelect';
 import {
 	createStudioStartPageResumeController,
+	findStudioLoginModalWindow,
 	type StartPageResumeState,
 	type StudioStartPageResumeController,
 } from '../../src/nt/x86hle/studioStartPageResume';
@@ -137,6 +138,7 @@ interface DiagState {
 	getGuestInputState?: () => ReturnType<X86HleKernel['win32']['getMouseInputState']>;
 	getWindowTree?: () => ReturnType<X86HleKernel['getWindowTreeSnapshot']>;
 	getWebGL2Stats?: () => ReturnType<X86HleKernel['win32']['graphics']['getWebGL2Stats']>;
+	getEglStats?: () => ReturnType<X86HleKernel['win32']['libernt']['win3d']['getEglStats']>;
 	getWasmStats?: () => {
 		totalBursts: number;
 		totalWasmInsns: number;
@@ -1190,6 +1192,15 @@ export async function bootRobloxStudio(): Promise<void> {
 			String((globalThis as { __VIBE_QSG_RENDER_LOOP?: unknown }).__VIBE_QSG_RENDER_LOOP || '').trim() ||
 			'threaded';
 		const hostWebGL2 = isHostWebGL2Available();
+		const qtLoggingRules = 'qt.scenegraph.*=true;qt.quick.*=true;qt.qpa.gl=true';
+		const runtimeEnv: Record<string, string> = {
+			QSG_INFO: '1',
+			QT_LOGGING_RULES: qtLoggingRules,
+		};
+		if (hostWebGL2) {
+			runtimeEnv.QT_OPENGL = 'angle';
+			runtimeEnv.QSG_RENDER_LOOP = qsgRenderLoop;
+		}
 		const hleKernel = new X86HleKernel({
 			kernel: ntKernel,
 			commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe"',
@@ -1198,7 +1209,7 @@ export async function bootRobloxStudio(): Promise<void> {
 			jitTiering: useWasmHleEngine ? 'interp-only' : 'eager',
 			memoryMb: useWasmHleEngine ? 16 : 256,
 			maxMemoryMb: 1024,
-			env: hostWebGL2 ? { QT_OPENGL: 'angle', QSG_RENDER_LOOP: qsgRenderLoop } : undefined,
+			env: runtimeEnv,
 			netTransport: createFetchWinNetTransport((url, init) => {
 				const reqInit: RequestInit = { ...init };
 				try {
@@ -1214,7 +1225,15 @@ export async function bootRobloxStudio(): Promise<void> {
 			webView2HostAdapter: wv2Host,
 			callbacks: {
 				onStderr: (text) => {
-					if (text) console.warn('[studio-stderr]', text);
+					if (text) {
+						console.warn('[studio-stderr]', text);
+						for (const rawLine of text.split(/\r?\n/)) {
+							const line = rawLine.trim();
+							if (!line) continue;
+							diag.guestLogs.push(line);
+							if (diag.guestLogs.length > 2000) diag.guestLogs.shift();
+						}
+					}
 				},
 				onFileDialog: (req) => pickBrowserFile(req),
 				onBrowseFolder: async () => {
@@ -1248,7 +1267,7 @@ export async function bootRobloxStudio(): Promise<void> {
 					syncTreeStats(tree);
 					renderer.renderWindowTree(tree);
 					wv2Host.syncContainers?.();
-					const loginModalVisible = tree.windows.some((w) => w.hwnd === 0x10078 && w.visible);
+					const loginModalVisible = Boolean(findStudioLoginModalWindow(tree.windows));
 					if (
 						(!snapshotPlan.autoLogin || !loginModalVisible) &&
 						tree.windows.some((w) => w.visible && w.parentHwnd === 0)
@@ -1285,6 +1304,11 @@ export async function bootRobloxStudio(): Promise<void> {
 			queueActivation: true,
 			emitCallbacks: false,
 		});
+		// Re-apply runtime Qt/ANGLE env overrides after snapshot restore, because
+		// restoreX86HleSnapshot clears and overwrites kernel.win32.env with the baked env.
+		for (const [k, v] of Object.entries(runtimeEnv)) {
+			hleKernel.win32.env.set(k.toUpperCase(), v);
+		}
 		const studioCwdPosix = ntKernel.objectManager.windowsToPosix('C:\\RobloxStudio');
 		const kernelCwdRef = hleKernel as unknown as {
 			mountedCwdWin: string | null;
@@ -1316,7 +1340,7 @@ export async function bootRobloxStudio(): Promise<void> {
 					).trim();
 					if (line) {
 						diag.guestLogs.push(line);
-						if (diag.guestLogs.length > 500) diag.guestLogs.shift();
+						if (diag.guestLogs.length > 2000) diag.guestLogs.shift();
 						if (/plugin|toolbox|assetmanager|gst|dock/i.test(line)) {
 							diag.pluginLogs.push(line);
 							if (diag.pluginLogs.length > 200) diag.pluginLogs.shift();
@@ -1340,6 +1364,7 @@ export async function bootRobloxStudio(): Promise<void> {
 		});
 		diag.exportHleSnapshot = () => encodeHleSnapshot(saveX86HleSnapshot(hleKernel));
 		diag.getWebGL2Stats = () => hleKernel.win32.graphics.getWebGL2Stats();
+		diag.getEglStats = () => hleKernel.win32.libernt.win3d.getEglStats();
 		diag.getWasmStats = () => {
 			if (!wasmEngine) return null;
 			const fb = wasmEngine.getFramebufferView();
@@ -1360,7 +1385,7 @@ export async function bootRobloxStudio(): Promise<void> {
 		const restoredTree = hleKernel.getWindowTreeSnapshot();
 		syncTreeStats(restoredTree);
 		renderer.renderWindowTree(restoredTree);
-		const restoredHasLoginModal = restoredTree.windows.some((w) => w.hwnd === 0x10078 && w.visible);
+		const restoredHasLoginModal = Boolean(findStudioLoginModalWindow(restoredTree.windows));
 		if (snapshotPlan.autoLogin && restoredHasLoginModal) {
 			const displayName = snapshotPlan.user?.displayName || snapshotPlan.user?.name || 'Roblox';
 			setStatus(96, `Signing in to Roblox Studio as ${displayName}...`, `userId=${snapshotPlan.user?.id ?? 0}`);
@@ -1512,30 +1537,32 @@ export async function bootRobloxStudio(): Promise<void> {
 		diag.triggerStartPageResume = (force = false) => startPageResumeCtrl!.triggerNow(force);
 		startPageResumeCtrl.start();
 
-		// Drive the real guest main window (0x10024) to fill #studio-stage and re-center 0x10078.
+		// Drive the real guest main window (0x10024) to fill #studio-stage and re-center any login modal.
 		stageResizeSync.syncNow();
 
 		// For signed-in roblox.in.net users (id > 1), automatically drive the real
-		// "Login via Browser" OAuth pipe flow on 0x10078 using their real session cookie.
+		// "Login via Browser" OAuth pipe flow on the top-level login modal using their real session cookie.
 		if (snapshotPlan.autoLogin && restoredHasLoginModal) {
 			const triggerAutoLogin = () => {
 				if (diag.autoLoginTriggered || diag.stage !== 'running') return;
 				const tree = hleKernel.getWindowTreeSnapshot();
-				const loginWin = tree.windows.find((w) => w.hwnd === 0x10078 && w.visible);
+				const loginWin = findStudioLoginModalWindow(tree.windows);
 				if (!loginWin) {
 					dismissLoader();
 					return;
 				}
+				const loginHwnd = loginWin.hwnd;
 				diag.autoLoginTriggered = true;
 				console.info(
-					'[vibestudio] auto-triggering real OAuth browser login for user=%s (id=%d)',
+					'[vibestudio] auto-triggering real OAuth browser login on 0x%s for user=%s (id=%d)',
+					loginHwnd.toString(16),
 					snapshotPlan.user?.name ?? 'unknown',
 					snapshotPlan.user?.id ?? 0,
 				);
-				hleKernel.injectMouseEvent(0x10078, 'move', 183, 121, 0);
-				hleKernel.injectMouseEvent(0x10078, 'ldown', 183, 121, 1);
+				hleKernel.injectMouseEvent(loginHwnd, 'move', 183, 121, 0);
+				hleKernel.injectMouseEvent(loginHwnd, 'ldown', 183, 121, 1);
 				setTimeout(() => {
-					hleKernel.injectMouseEvent(0x10078, 'lup', 183, 121, 0);
+					hleKernel.injectMouseEvent(loginHwnd, 'lup', 183, 121, 0);
 				}, 80);
 				setTimeout(() => {
 					dismissLoader();

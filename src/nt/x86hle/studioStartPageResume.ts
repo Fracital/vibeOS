@@ -20,7 +20,64 @@ export const ROBLOX_START_PAGE_QML_CONTROLLER_THIS = 0x05f66528;
 export const ROBLOX_TEMPLATE_CTRL_INSTANCE_VA = 0x008c3130;
 export const ROBLOX_TEMPLATE_CTRL_REFRESH_VA = 0x008c3270;
 export const ROBLOX_GUI_IDLE_EIP = 0xf10003e0;
+// Software-backend snapshots allocate the Start Page QQuickView child at 0x10074,
+// while ANGLE/EGL boots allocate an extra pre-QQuick window and place it at 0x10078.
 export const ROBLOX_START_PAGE_HWND = 0x10074;
+export const ROBLOX_START_PAGE_ALT_HWND = 0x10078;
+export const ROBLOX_START_PAGE_CANDIDATE_HWNDS = [
+	ROBLOX_START_PAGE_ALT_HWND,
+	ROBLOX_START_PAGE_HWND,
+] as const;
+
+export interface StudioWindowTreeEntryLike {
+	hwnd: number;
+	parentHwnd?: number;
+	visible?: boolean;
+	width?: number;
+	height?: number;
+	className?: string;
+	text?: string;
+}
+
+/**
+ * Locate the top-level visible Roblox Studio OAuth login modal dialog.
+ * Never matches a WS_CHILD QQuickView (such as 0x10078 in ANGLE/EGL boots)
+ * because child windows have parentHwnd !== 0 and fill the stage.
+ */
+export function findStudioLoginModalWindow<T extends StudioWindowTreeEntryLike>(
+	windows: readonly T[],
+): T | undefined {
+	for (const w of windows) {
+		if (!w.visible) continue;
+		if ((w.parentHwnd ?? 0) !== 0) continue;
+		const width = w.width ?? 0;
+		const height = w.height ?? 0;
+		const title = w.text ?? '';
+		if (
+			width >= 420 &&
+			width <= 560 &&
+			height >= 140 &&
+			height <= 240 &&
+			/roblox\s*studio/i.test(title)
+		) {
+			return w;
+		}
+	}
+	for (const w of windows) {
+		if (!w.visible) continue;
+		if ((w.parentHwnd ?? 0) !== 0) continue;
+		const width = w.width ?? 0;
+		const height = w.height ?? 0;
+		if (
+			(w.hwnd === 0x10078 || w.hwnd === 0x1007c || w.hwnd === 0x10080) &&
+			(width === 0 || width < 700) &&
+			(height === 0 || height < 400)
+		) {
+			return w;
+		}
+	}
+	return undefined;
+}
 
 export interface StartPageRegionRect {
 	x: number;
@@ -85,6 +142,19 @@ export interface StartPageResumeState {
 	error: string | null;
 }
 
+export interface StartPageResumeWindowLike {
+	hwnd?: number;
+	parentHwnd?: number;
+	visible?: boolean;
+	width?: number;
+	height?: number;
+	className?: string;
+	lastFramebufferSource?: 'gdi' | 'present';
+	needsPaint?: boolean;
+	hasUpdateRegion?: boolean;
+	dirty?: boolean;
+}
+
 export interface StartPageResumeKernelLike {
 	cpu: { eip: number; instructionCount: number };
 	mem: { u8?: Uint8Array; byteLength?: number; readU32(addr: number): number };
@@ -92,7 +162,7 @@ export interface StartPageResumeKernelLike {
 		exited: boolean;
 		waitingForMessage: boolean;
 		messageQueue: unknown[];
-		windows?: Map<number, { needsPaint?: boolean; hasUpdateRegion?: boolean; dirty?: boolean }>;
+		windows?: Map<number, StartPageResumeWindowLike>;
 	};
 	getWindowFramebuffer(
 		hwnd: number,
@@ -108,6 +178,72 @@ export interface StartPageResumeKernelLike {
 		instructions: number;
 		espDelta: number;
 	}>;
+}
+
+/**
+ * Resolve the live Start Page QQuickView child HWND across both software-backend
+ * snapshots (0x10074) and ANGLE/EGL boots (0x10078 or later child QWindow).
+ */
+export function resolveStartPageHwnd(kernel: StartPageResumeKernelLike): number {
+	const windows = kernel.win32.windows;
+	if (windows && windows.size > 0) {
+		// 1. Prefer a live child window that has already received an EGL/GL present.
+		let bestPresentedHwnd = 0;
+		for (const [hwnd, win] of windows) {
+			if ((win.parentHwnd ?? 0) === 0) continue;
+			if (win.visible === false) continue;
+			if (win.lastFramebufferSource !== 'present') continue;
+			const w = win.width ?? 0;
+			const h = win.height ?? 0;
+			if ((w === 0 || w >= 400) && (h === 0 || h >= 300) && hwnd > bestPresentedHwnd) {
+				bestPresentedHwnd = hwnd;
+			}
+		}
+		if (bestPresentedHwnd !== 0) return bestPresentedHwnd;
+
+		// 2. Check known QQuickView candidate HWNDs (0x10078 first, then 0x10074),
+		// requiring a child window so a top-level login dialog at 0x10078 is never chosen.
+		for (const candidate of ROBLOX_START_PAGE_CANDIDATE_HWNDS) {
+			const win = windows.get(candidate);
+			if (!win) continue;
+			if ((win.parentHwnd ?? 0) === 0) continue;
+			if (win.visible !== false && kernel.getWindowFramebuffer(candidate)) {
+				return candidate;
+			}
+		}
+		for (const candidate of ROBLOX_START_PAGE_CANDIDATE_HWNDS) {
+			const win = windows.get(candidate);
+			if (!win) continue;
+			if ((win.parentHwnd ?? 0) === 0) continue;
+			return candidate;
+		}
+
+		// 3. Fallback: highest-HWND visible large Qt child QWindow.
+		let bestChildHwnd = 0;
+		for (const [hwnd, win] of windows) {
+			if ((win.parentHwnd ?? 0) === 0) continue;
+			if (win.visible === false) continue;
+			const w = win.width ?? 0;
+			const h = win.height ?? 0;
+			if (w < 400 || h < 300) continue;
+			if (win.className && !/qt.*qwindow/i.test(win.className)) continue;
+			if (hwnd > bestChildHwnd) bestChildHwnd = hwnd;
+		}
+		if (bestChildHwnd !== 0) return bestChildHwnd;
+	}
+
+	// Minimal mock kernel fallback without win32.windows: probe candidate framebuffers
+	// and pick the larger surface (QQuickView fills the stage; login modal is ~480x172).
+	const fb78 = kernel.getWindowFramebuffer(ROBLOX_START_PAGE_ALT_HWND);
+	const fb74 = kernel.getWindowFramebuffer(ROBLOX_START_PAGE_HWND);
+	if (fb78 && !fb74) return ROBLOX_START_PAGE_ALT_HWND;
+	if (fb74 && !fb78) return ROBLOX_START_PAGE_HWND;
+	if (fb78 && fb74) {
+		const area78 = fb78.width * fb78.height;
+		const area74 = fb74.width * fb74.height;
+		return area78 > area74 ? ROBLOX_START_PAGE_ALT_HWND : ROBLOX_START_PAGE_HWND;
+	}
+	return ROBLOX_START_PAGE_HWND;
 }
 
 export interface StartPageResumeOptions {
@@ -358,7 +494,11 @@ export function createStudioStartPageResumeController(
 		if (state.inFlight) return { ...state };
 		if (state.triggered && !force) return { ...state };
 
-		const surfBefore = measureStartPageSurface(kernel.getWindowFramebuffer(ROBLOX_START_PAGE_HWND));
+		const startPageHwnd = resolveStartPageHwnd(kernel);
+		const surfBefore = measureStartPageSurface(
+			kernel.getWindowFramebuffer(startPageHwnd),
+			startPageHwnd,
+		);
 		if (!force && surfBefore && !surfBefore.spinnerPresent && surfBefore.lowerNw > 15_000) {
 			state.triggered = true;
 			state.status = 'skipped-already-painted';
@@ -393,8 +533,9 @@ export function createStudioStartPageResumeController(
 			state.callRetVal = res.retVal;
 			state.callReturnedNormally = res.returnedNormally;
 			state.callEspDelta = res.espDelta;
-			// Flush QSGSoftwareRenderLoop to 0x10074 via a real WM_PAINT cycle.
-			const qvWin = kernel.win32.windows?.get(ROBLOX_START_PAGE_HWND);
+			// Flush the active QQuickView Start Page window via a real WM_PAINT cycle.
+			const activeHwnd = resolveStartPageHwnd(kernel);
+			const qvWin = kernel.win32.windows?.get(activeHwnd);
 			if (qvWin) {
 				qvWin.needsPaint = true;
 				qvWin.hasUpdateRegion = true;
@@ -405,11 +546,12 @@ export function createStudioStartPageResumeController(
 			state.utf16BaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Baseplate');
 			state.utf16ClassicBaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
 			state.surfaceAfter = measureStartPageSurface(
-				kernel.getWindowFramebuffer(ROBLOX_START_PAGE_HWND),
+				kernel.getWindowFramebuffer(activeHwnd),
+				activeHwnd,
 			);
 			state.status = 'triggered';
 			log?.(
-				`[startpage-resume] showStartPage(0x${ROBLOX_START_PAGE_QML_CONTROLLER_THIS.toString(16)}) done in ${state.callDurationMs}ms insns=${res.instructions} ret=0x${res.retVal.toString(16)} normal=${res.returnedNormally} fb=${state.fbUpdatesBefore}->${state.fbUpdatesAfter} utf16(BP=${state.utf16BaseplateBefore}->${state.utf16BaseplateAfter}, CBP=${state.utf16ClassicBaseplateBefore}->${state.utf16ClassicBaseplateAfter})`,
+				`[startpage-resume] showStartPage(0x${ROBLOX_START_PAGE_QML_CONTROLLER_THIS.toString(16)}) hwnd=0x${activeHwnd.toString(16)} done in ${state.callDurationMs}ms insns=${res.instructions} ret=0x${res.retVal.toString(16)} normal=${res.returnedNormally} fb=${state.fbUpdatesBefore}->${state.fbUpdatesAfter} utf16(BP=${state.utf16BaseplateBefore}->${state.utf16BaseplateAfter}, CBP=${state.utf16ClassicBaseplateBefore}->${state.utf16ClassicBaseplateAfter})`,
 			);
 		} catch (err) {
 			state.status = 'error';
@@ -423,12 +565,14 @@ export function createStudioStartPageResumeController(
 		// Keep polling briefly after trigger so diag captures post-paint surface and RAM updates.
 		setTimeout(() => {
 			if (disposed) return;
+			const activeHwnd = resolveStartPageHwnd(kernel);
 			state.fbUpdatesAfter = getFramebufferUpdates();
 			state.guiEipAfter = kernel.cpu.eip >>> 0;
 			state.utf16BaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Baseplate');
 			state.utf16ClassicBaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
 			state.surfaceAfter = measureStartPageSurface(
-				kernel.getWindowFramebuffer(ROBLOX_START_PAGE_HWND),
+				kernel.getWindowFramebuffer(activeHwnd),
+				activeHwnd,
 			);
 			emit();
 		}, 4000);

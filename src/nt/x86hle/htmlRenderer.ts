@@ -331,6 +331,7 @@ interface CachedFramebuffer {
 	height: number;
 	rgba: Uint8ClampedArray;
 	revision: number;
+	fromPresent?: boolean;
 }
 
 interface ChildCanvasRecord {
@@ -8268,12 +8269,69 @@ export class Win32HtmlRenderer {
 		}
 	}
 
-	updateFramebuffer(hwnd: number, width: number, height: number, rgba: Uint8ClampedArray | ArrayBuffer): void {
+	private getPresentedWindowFramebuffer(
+		hwnd: number,
+	): { width: number; height: number; rgba: Uint8ClampedArray } | null {
+		const win32 = this.attachedKernel?.win32 as
+			| {
+					libernt?: {
+						win3d?: {
+							getWindowFramebuffer?: (
+								h: number,
+							) => { width: number; height: number; rgba: Uint8Array } | undefined;
+						};
+					};
+					graphics?: {
+						getWindowFramebuffer?: (
+							h: number,
+						) => { width: number; height: number; rgba: Uint8Array } | undefined;
+					};
+			  }
+			| undefined;
+		const presented =
+			win32?.libernt?.win3d?.getWindowFramebuffer?.(hwnd) ??
+			win32?.graphics?.getWindowFramebuffer?.(hwnd);
+		if (
+			!presented ||
+			presented.width <= 0 ||
+			presented.height <= 0 ||
+			presented.rgba.byteLength < presented.width * presented.height * 4
+		) {
+			return null;
+		}
+		const rgba = new Uint8ClampedArray(
+			presented.rgba.buffer,
+			presented.rgba.byteOffset,
+			presented.rgba.byteLength,
+		);
+		return { width: presented.width, height: presented.height, rgba };
+	}
+
+	private isPresentedWindow(hwnd: number): boolean {
+		const win = this.attachedKernel?.win32?.getWindow?.(hwnd);
+		if (win?.lastFramebufferSource === 'present') return true;
+		if (win?.lastFramebufferSource === 'gdi') return false;
+		return this.getPresentedWindowFramebuffer(hwnd) !== null;
+	}
+
+	updateFramebuffer(
+		hwnd: number,
+		width: number,
+		height: number,
+		rgba: Uint8ClampedArray | ArrayBuffer,
+		source?: 'gdi' | 'present',
+	): void {
 		const pixels = rgba instanceof Uint8ClampedArray ? rgba : new Uint8ClampedArray(rgba);
 		const w = Math.max(1, Math.trunc(width));
 		const h = Math.max(1, Math.trunc(height));
 		const revision = this.fbRevision++;
-		this.fbCache.set(hwnd, { width: w, height: h, rgba: pixels, revision });
+		const fromPresent =
+			source === 'present'
+				? true
+				: source === 'gdi'
+					? false
+					: this.isPresentedWindow(hwnd);
+		this.fbCache.set(hwnd, { width: w, height: h, rgba: pixels, revision, fromPresent });
 		// Hidden or occluded custom child HWNDs keep their latest pixels in fbCache
 		// without allocating a backing canvas or scheduling a rAF blit until visible.
 		if (!this.windows.has(hwnd) && !this.childCanvases.has(hwnd)) {
@@ -9360,19 +9418,43 @@ export class Win32HtmlRenderer {
 		let cached = this.fbCache.get(snap.hwnd);
 		if (
 			this.attachedKernel &&
+			!cached?.fromPresent &&
 			(!cached || cached.width !== clientW || cached.height !== clientH)
 		) {
-			const liveFb = this.attachedKernel.getWindowFramebuffer(snap.hwnd);
-			if (
-				liveFb &&
-				liveFb.width > 0 &&
-				liveFb.height > 0 &&
-				liveFb.rgba.length >= liveFb.width * liveFb.height * 4 &&
-				(!cached || (liveFb.width === clientW && liveFb.height === clientH))
-			) {
-				const revision = this.fbRevision++;
-				cached = { width: liveFb.width, height: liveFb.height, rgba: liveFb.rgba, revision };
-				this.fbCache.set(snap.hwnd, cached);
+			if (this.isPresentedWindow(snap.hwnd)) {
+				if (!cached) {
+					const presentedFb = this.getPresentedWindowFramebuffer(snap.hwnd);
+					if (presentedFb) {
+						const revision = this.fbRevision++;
+						cached = {
+							width: presentedFb.width,
+							height: presentedFb.height,
+							rgba: presentedFb.rgba,
+							revision,
+							fromPresent: true,
+						};
+						this.fbCache.set(snap.hwnd, cached);
+					}
+				}
+			} else {
+				const liveFb = this.attachedKernel.getWindowFramebuffer(snap.hwnd);
+				if (
+					liveFb &&
+					liveFb.width > 0 &&
+					liveFb.height > 0 &&
+					liveFb.rgba.length >= liveFb.width * liveFb.height * 4 &&
+					(!cached || (liveFb.width === clientW && liveFb.height === clientH))
+				) {
+					const revision = this.fbRevision++;
+					cached = {
+						width: liveFb.width,
+						height: liveFb.height,
+						rgba: liveFb.rgba,
+						revision,
+						fromPresent: false,
+					};
+					this.fbCache.set(snap.hwnd, cached);
+				}
 			}
 		}
 		if (cached) {
@@ -10056,11 +10138,32 @@ export class Win32HtmlRenderer {
 		this.bindChildCanvasMouseEvents(childCanvas, hwnd);
 		let cached = this.fbCache.get(hwnd);
 		if (!cached && this.attachedKernel) {
-			const liveFb = this.attachedKernel.getWindowFramebuffer(hwnd);
-			if (liveFb && liveFb.width > 0 && liveFb.height > 0 && liveFb.rgba.length >= liveFb.width * liveFb.height * 4) {
-				const revision = this.fbRevision++;
-				cached = { width: liveFb.width, height: liveFb.height, rgba: liveFb.rgba, revision };
-				this.fbCache.set(hwnd, cached);
+			if (this.isPresentedWindow(hwnd)) {
+				const presentedFb = this.getPresentedWindowFramebuffer(hwnd);
+				if (presentedFb) {
+					const revision = this.fbRevision++;
+					cached = {
+						width: presentedFb.width,
+						height: presentedFb.height,
+						rgba: presentedFb.rgba,
+						revision,
+						fromPresent: true,
+					};
+					this.fbCache.set(hwnd, cached);
+				}
+			} else {
+				const liveFb = this.attachedKernel.getWindowFramebuffer(hwnd);
+				if (liveFb && liveFb.width > 0 && liveFb.height > 0 && liveFb.rgba.length >= liveFb.width * liveFb.height * 4) {
+					const revision = this.fbRevision++;
+					cached = {
+						width: liveFb.width,
+						height: liveFb.height,
+						rgba: liveFb.rgba,
+						revision,
+						fromPresent: false,
+					};
+					this.fbCache.set(hwnd, cached);
+				}
 			}
 		}
 		if (cached) {
@@ -11752,6 +11855,15 @@ export class Win32HtmlRenderer {
 
 		this.renderWindowTree(kernel.getWindowTreeSnapshot());
 		for (const win of kernel.win32.getAllWindows()) {
+			if (win.lastFramebufferSource === 'present') {
+				const presentedFb = this.getPresentedWindowFramebuffer(win.hwnd);
+				if (presentedFb) {
+					this.updateFramebuffer(win.hwnd, presentedFb.width, presentedFb.height, presentedFb.rgba, 'present');
+					continue;
+				}
+				this.updateFramebuffer(win.hwnd, win.width, win.height, win.framebuffer, 'present');
+				continue;
+			}
 			this.updateFramebuffer(win.hwnd, win.width, win.height, win.framebuffer);
 		}
 

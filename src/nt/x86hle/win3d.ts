@@ -31,6 +31,28 @@ export interface Win3dPresentedFrame {
 	rgba: Uint8Array;
 }
 
+export interface Win3dEglStats {
+	eglInitializeCount: number;
+	eglChooseConfigCount: number;
+	eglCreateWindowSurfaceCount: number;
+	eglCreateWindowSurfaceHwnds: number[];
+	eglMakeCurrentCount: number;
+	eglMakeCurrentTids: number[];
+	eglSwapBuffersCount: number;
+	eglSwapBuffersHwnds: number[];
+	eglDestroySurfaceCount: number;
+	eglGetErrorCount: number;
+	lastEglError: number;
+	webgl2Active: boolean;
+	shaderCompileCount: number;
+	shaderCompileErrors: string[];
+	drawCount: number;
+	lastGlError: number;
+	contextCreateCount: number;
+	contextLostCount: number;
+	swapBuffersCount: number;
+}
+
 export interface Win3dEngineOptions {
 	defaultWidth?: number;
 	defaultHeight?: number;
@@ -311,6 +333,17 @@ export class Win3dEngine {
 	private get eglCurrentApi(): number { return this.getEglThreadState().api; }
 	private set eglCurrentApi(v: number) { this.getEglThreadState().api = v; }
 	private eglLastError = EGL_SUCCESS;
+	private eglLastRecordedError = EGL_SUCCESS;
+	private eglInitializeCount = 0;
+	private eglChooseConfigCount = 0;
+	private eglCreateWindowSurfaceCount = 0;
+	private readonly eglCreateWindowSurfaceHwnds: number[] = [];
+	private eglMakeCurrentCount = 0;
+	private readonly eglMakeCurrentTids: number[] = [];
+	private eglSwapBuffersCount = 0;
+	private readonly eglSwapBuffersHwnds: number[] = [];
+	private eglDestroySurfaceCount = 0;
+	private eglGetErrorCount = 0;
 	private nextGlObjectId = 1;
 	private webgl2Backend: WebGL2EglBackend | null = null;
 
@@ -341,6 +374,45 @@ export class Win3dEngine {
 
 	hasRealWebGL2Backend(): boolean {
 		return isWebGL2Available();
+	}
+
+	private setEglError(err: number): void {
+		this.eglLastError = err;
+		if (err !== EGL_SUCCESS) {
+			this.eglLastRecordedError = err;
+		}
+	}
+
+	private recordUnique(arr: number[], value: number): void {
+		const v = value >>> 0;
+		if (arr.length < 32 && !arr.includes(v)) {
+			arr.push(v);
+		}
+	}
+
+	getEglStats(): Win3dEglStats {
+		const backend = this.webgl2Backend?.getStats();
+		return {
+			eglInitializeCount: this.eglInitializeCount,
+			eglChooseConfigCount: this.eglChooseConfigCount,
+			eglCreateWindowSurfaceCount: this.eglCreateWindowSurfaceCount,
+			eglCreateWindowSurfaceHwnds: [...this.eglCreateWindowSurfaceHwnds],
+			eglMakeCurrentCount: this.eglMakeCurrentCount,
+			eglMakeCurrentTids: [...this.eglMakeCurrentTids],
+			eglSwapBuffersCount: this.eglSwapBuffersCount,
+			eglSwapBuffersHwnds: [...this.eglSwapBuffersHwnds],
+			eglDestroySurfaceCount: this.eglDestroySurfaceCount,
+			eglGetErrorCount: this.eglGetErrorCount,
+			lastEglError: this.eglLastRecordedError,
+			webgl2Active: backend?.active ?? false,
+			shaderCompileCount: backend?.shaderCompileCount ?? 0,
+			shaderCompileErrors: backend ? [...backend.shaderCompileErrors] : [],
+			drawCount: backend?.drawCount ?? 0,
+			lastGlError: backend?.lastGlError ?? 0,
+			contextCreateCount: backend?.contextCreateCount ?? 0,
+			contextLostCount: backend?.contextLostCount ?? 0,
+			swapBuffersCount: backend?.swapBuffersCount ?? 0,
+		};
 	}
 
 	getWindowFramebuffer(hwnd: number): Win3dPresentedFrame | undefined {
@@ -843,19 +915,20 @@ export class Win3dEngine {
 				return true;
 			}
 			case 'eglInitialize': {
+				this.eglInitializeCount++;
 				const dpyHandle = readArg(cpu, 0) >>> 0;
 				const pMajor = readArg(cpu, 1);
 				const pMinor = readArg(cpu, 2);
 				const dpy = this.eglDisplays.get(dpyHandle);
 				if (!dpy) {
-					this.eglLastError = EGL_BAD_DISPLAY;
+					this.setEglError(EGL_BAD_DISPLAY);
 					returnStdcall(cpu, EGL_FALSE, 3);
 					return true;
 				}
 				dpy.initialized = true;
 				if (pMajor !== 0) mem.writeU32(pMajor, 1);
 				if (pMinor !== 0) mem.writeU32(pMinor, 5);
-				this.eglLastError = EGL_SUCCESS;
+				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, EGL_TRUE, 3);
 				return true;
 			}
@@ -880,12 +953,13 @@ export class Win3dEngine {
 			}
 			case 'eglChooseConfig': {
 				// (dpy, attrib_list, configs, config_size, num_config)
+				this.eglChooseConfigCount++;
 				const dpyHandle = readArg(cpu, 0) >>> 0;
 				const pConfigs = readArg(cpu, 2);
 				const configSize = readArg(cpu, 3) | 0;
 				const pNumConfig = readArg(cpu, 4);
 				if (!this.eglDisplays.has(dpyHandle)) {
-					this.eglLastError = EGL_BAD_DISPLAY;
+					this.setEglError(EGL_BAD_DISPLAY);
 					returnStdcall(cpu, EGL_FALSE, 5);
 					return true;
 				}
@@ -893,7 +967,7 @@ export class Win3dEngine {
 					mem.writeU32(pConfigs, this.eglDefaultConfig);
 				}
 				if (pNumConfig !== 0) mem.writeU32(pNumConfig, 1);
-				this.eglLastError = EGL_SUCCESS;
+				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, EGL_TRUE, 5);
 				return true;
 			}
@@ -946,10 +1020,12 @@ export class Win3dEngine {
 			}
 			case 'eglCreateWindowSurface': {
 				// (dpy, config, win, attrib_list)
+				this.eglCreateWindowSurfaceCount++;
 				const dpyHandle = readArg(cpu, 0) >>> 0;
 				const hwnd = readArg(cpu, 2) >>> 0;
+				this.recordUnique(this.eglCreateWindowSurfaceHwnds, hwnd);
 				if (!this.eglDisplays.has(dpyHandle)) {
-					this.eglLastError = EGL_BAD_DISPLAY;
+					this.setEglError(EGL_BAD_DISPLAY);
 					returnStdcall(cpu, 0, 4);
 					return true;
 				}
@@ -966,7 +1042,7 @@ export class Win3dEngine {
 					height,
 					rgba: new Uint8Array(width * height * 4),
 				});
-				this.eglLastError = EGL_SUCCESS;
+				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, handle, 4);
 				return true;
 			}
@@ -1042,22 +1118,24 @@ export class Win3dEngine {
 			}
 			case 'eglMakeCurrent': {
 				// (dpy, draw, read, ctx)
+				this.eglMakeCurrentCount++;
+				this.recordUnique(this.eglMakeCurrentTids, this.getCurrentTid?.() ?? 0);
 				const dpyHandle = readArg(cpu, 0) >>> 0;
 				const draw = readArg(cpu, 1) >>> 0;
 				const read = readArg(cpu, 2) >>> 0;
 				const ctxHandle = readArg(cpu, 3) >>> 0;
 				if (!this.eglDisplays.has(dpyHandle)) {
-					this.eglLastError = EGL_BAD_DISPLAY;
+					this.setEglError(EGL_BAD_DISPLAY);
 					returnStdcall(cpu, EGL_FALSE, 4);
 					return true;
 				}
 				if (ctxHandle !== 0 && !this.eglContexts.has(ctxHandle)) {
-					this.eglLastError = EGL_BAD_CONTEXT;
+					this.setEglError(EGL_BAD_CONTEXT);
 					returnStdcall(cpu, EGL_FALSE, 4);
 					return true;
 				}
 				if (draw !== 0 && !this.eglSurfaces.has(draw)) {
-					this.eglLastError = EGL_BAD_SURFACE;
+					this.setEglError(EGL_BAD_SURFACE);
 					returnStdcall(cpu, EGL_FALSE, 4);
 					return true;
 				}
@@ -1085,19 +1163,21 @@ export class Win3dEngine {
 						this.webgl2Backend.resize(surf.width, surf.height);
 					}
 				}
-				this.eglLastError = EGL_SUCCESS;
+				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, EGL_TRUE, 4);
 				return true;
 			}
 			case 'eglSwapBuffers': {
 				// (dpy, surface)
+				this.eglSwapBuffersCount++;
 				const surfHandle = readArg(cpu, 1) >>> 0;
 				const surf = this.eglSurfaces.get(surfHandle) ?? this.eglSurfaces.get(this.eglCurrentDrawSurface);
 				if (!surf) {
-					this.eglLastError = EGL_BAD_SURFACE;
+					this.setEglError(EGL_BAD_SURFACE);
 					returnStdcall(cpu, EGL_FALSE, 2);
 					return true;
 				}
+				this.recordUnique(this.eglSwapBuffersHwnds, surf.hwnd);
 				if (!surf.isPbuffer && surf.hwnd) {
 					const live = this.getWindowSize?.(surf.hwnd);
 					if (live && live.width > 0 && live.height > 0 && (live.width !== surf.width || live.height !== surf.height)) {
@@ -1116,7 +1196,7 @@ export class Win3dEngine {
 							height: frame.height,
 							rgba: frame.rgba,
 						});
-						this.eglLastError = EGL_SUCCESS;
+						this.setEglError(EGL_SUCCESS);
 						returnStdcall(cpu, EGL_TRUE, 2);
 						return true;
 					}
@@ -1129,7 +1209,7 @@ export class Win3dEngine {
 					height: surf.height,
 					rgba: surf.rgba,
 				});
-				this.eglLastError = EGL_SUCCESS;
+				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, EGL_TRUE, 2);
 				return true;
 			}
@@ -1172,19 +1252,21 @@ export class Win3dEngine {
 				return true;
 			}
 			case 'eglGetError': {
+				this.eglGetErrorCount++;
 				const err = this.eglLastError;
 				this.eglLastError = EGL_SUCCESS;
 				returnStdcall(cpu, err, 0);
 				return true;
 			}
 			case 'eglDestroySurface': {
+				this.eglDestroySurfaceCount++;
 				const surfHandle = readArg(cpu, 1) >>> 0;
 				this.eglSurfaces.delete(surfHandle);
 				for (const st of this.eglThreadStates.values()) {
 					if (st.drawSurface === surfHandle) st.drawSurface = 0;
 					if (st.readSurface === surfHandle) st.readSurface = 0;
 				}
-				this.eglLastError = EGL_SUCCESS;
+				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, EGL_TRUE, 2);
 				return true;
 			}

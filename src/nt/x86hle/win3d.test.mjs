@@ -15,12 +15,16 @@ const { GuestMemory } = await import('./memory.ts');
 const { X86Cpu } = await import('./cpu.ts');
 const { HleImportRegistry } = await import('./peLoader.ts');
 const { LiberNtDllPack } = await import('./liberntDlls.ts');
+const { WebGL2EglBackend } = await import('./webgl2EglBackend.ts');
 const {
 	Win3dEngine,
 	S_OK,
 	DXGI_ERROR_NOT_FOUND,
+	EGL_FALSE,
 	EGL_TRUE,
 	EGL_SUCCESS,
+	EGL_BAD_DISPLAY,
+	EGL_BAD_SURFACE,
 	EGL_RED_SIZE,
 	EGL_BUFFER_SIZE,
 	EGL_WIDTH,
@@ -607,4 +611,145 @@ test('libEGL.dll keeps eglMakeCurrent isolated per guest TID (GUI thread vs QSGR
 	assert.equal(presented.length, 1);
 	assert.equal(presented[0].hwnd, 0x10078);
 	assert.deepEqual(Array.from(presented[0].rgba.slice(0, 4)), [0, 128, 255, 255]);
+});
+
+test('Win3dEngine.getEglStats tracks EGL lifecycle counters, hwnds, tids, and lastEglError', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	let currentTid = 1204;
+	const engine = new Win3dEngine(imports, {
+		defaultWidth: 16,
+		defaultHeight: 16,
+		getCurrentTid: () => currentTid,
+	});
+	const callStdcall = (dll, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(engine.dispatch(dll, fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+
+	const dpy = callStdcall('libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(callStdcall('libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const pCfg = mem.heapAlloc(4, true);
+	const pNum = mem.heapAlloc(4, true);
+	assert.equal(callStdcall('libEGL.dll', 'eglChooseConfig', [dpy, 0, pCfg, 1, pNum]), EGL_TRUE);
+	const cfg = mem.readU32(pCfg);
+	const surf1 = callStdcall('libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, 0x10074, 0]);
+	const surf2 = callStdcall('libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, 0x10078, 0]);
+	const ctx = callStdcall('libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+
+	currentTid = 1248;
+	assert.equal(callStdcall('libEGL.dll', 'eglMakeCurrent', [dpy, surf1, surf1, ctx]), EGL_TRUE);
+	currentTid = 1204;
+	assert.equal(callStdcall('libEGL.dll', 'eglMakeCurrent', [dpy, surf2, surf2, ctx]), EGL_TRUE);
+
+	assert.equal(callStdcall('libEGL.dll', 'eglSwapBuffers', [dpy, surf1]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglSwapBuffers', [dpy, surf2]), EGL_TRUE);
+	assert.equal(callStdcall('libEGL.dll', 'eglDestroySurface', [dpy, surf2]), EGL_TRUE);
+
+	// Trigger EGL_BAD_SURFACE and read it via eglGetError; lastEglError preserves the recorded error.
+	assert.equal(callStdcall('libEGL.dll', 'eglSwapBuffers', [dpy, 0xdead_beef]), EGL_FALSE);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetError', []), EGL_BAD_SURFACE);
+
+	// Trigger EGL_BAD_DISPLAY as well.
+	assert.equal(callStdcall('libEGL.dll', 'eglInitialize', [0xbad0_0000, 0, 0]), EGL_FALSE);
+	assert.equal(callStdcall('libEGL.dll', 'eglGetError', []), EGL_BAD_DISPLAY);
+
+	const stats = engine.getEglStats();
+	assert.equal(stats.eglInitializeCount, 2);
+	assert.equal(stats.eglChooseConfigCount, 1);
+	assert.equal(stats.eglCreateWindowSurfaceCount, 2);
+	assert.deepEqual(stats.eglCreateWindowSurfaceHwnds, [0x10074, 0x10078]);
+	assert.equal(stats.eglMakeCurrentCount, 2);
+	assert.deepEqual(stats.eglMakeCurrentTids, [1248, 1204]);
+	assert.equal(stats.eglSwapBuffersCount, 3);
+	assert.deepEqual(stats.eglSwapBuffersHwnds, [0x10074, 0x10078]);
+	assert.equal(stats.eglDestroySurfaceCount, 1);
+	assert.equal(stats.eglGetErrorCount, 2);
+	assert.equal(stats.lastEglError, EGL_BAD_DISPLAY);
+});
+
+test('WebGL2EglBackend exposes shaderCompileCount, shaderCompileErrors, lastGlError, and swapBuffersCount', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let shaderSeq = 1;
+	let failNextShader = false;
+	let queuedError = 0x0502; // GL_INVALID_OPERATION
+	const glStub = {
+		PACK_ALIGNMENT: 0x0d05,
+		READ_FRAMEBUFFER: 0x8ca8,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		createShader: () => ({ id: shaderSeq++, ok: !failNextShader }),
+		compileShader: () => {},
+		getShaderParameter: (shader) => shader.ok,
+		getShaderInfoLog: (shader) => (shader.ok ? '' : 'ERROR: 0:1: syntax error'),
+		getError: () => {
+			const err = queuedError;
+			queuedError = 0;
+			return err;
+		},
+		drawArrays: () => {},
+		pixelStorei: () => {},
+		readPixels: (_x, _y, _w, _h, _fmt, _type, out) => {
+			out.fill(0x7f);
+		},
+		bindFramebuffer: () => {},
+	};
+
+	const backend = new WebGL2EglBackend(4, 4, glStub);
+	const callStdcall = (fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+
+	const shOk = callStdcall('glCreateShader', [0x8b31]);
+	callStdcall('glCompileShader', [shOk]);
+
+	failNextShader = true;
+	const shBad = callStdcall('glCreateShader', [0x8b30]);
+	callStdcall('glCompileShader', [shBad]);
+
+	callStdcall('glDrawArrays', [4, 0, 3]);
+	assert.equal(callStdcall('glGetError', []), 0x0502);
+	assert.equal(callStdcall('glGetError', []), 0);
+
+	const swapped = backend.swapBuffers(4, 4);
+	assert.ok(swapped);
+
+	assert.equal(backend.contextCreateCount, 1);
+	assert.equal(backend.contextLostCount, 0);
+	assert.equal(backend.shaderCompileCount, 2);
+	assert.deepEqual(backend.shaderCompileErrors, ['ERROR: 0:1: syntax error']);
+	assert.equal(backend.totalDraws, 1);
+	assert.equal(backend.lastGlError, 0x0502);
+	assert.equal(backend.swapBuffersCount, 1);
+
+	const stats = backend.getStats();
+	assert.equal(stats.active, true);
+	assert.equal(stats.shaderCompileCount, 2);
+	assert.deepEqual(stats.shaderCompileErrors, ['ERROR: 0:1: syntax error']);
+	assert.equal(stats.drawCount, 1);
+	assert.equal(stats.lastGlError, 0x0502);
+	assert.equal(stats.contextCreateCount, 1);
+	assert.equal(stats.contextLostCount, 0);
+	assert.equal(stats.swapBuffersCount, 1);
 });

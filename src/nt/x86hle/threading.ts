@@ -909,18 +909,22 @@ export class Win32ThreadManager {
 	// delay in ms if all cooperative threads are wait-blocked, or Infinity if none exist.
 	getNextCooperativeWakeDelayMs(
 		excludeTid?: number,
-		ignoreThread?: ManagedThread | null,
+		ignoreThread?: ManagedThread | ReadonlySet<number> | null,
 		nowMs = performance.now(),
 	): number {
 		let minDelay = Number.POSITIVE_INFINITY;
 		for (const t of this.threadsByHandle.values()) {
+			const ignored =
+				ignoreThread instanceof Set
+					? ignoreThread.has(t.tid)
+					: ignoreThread !== null && ignoreThread !== undefined && t === ignoreThread;
 			if (
 				t.workerBacked ||
 				t.suspended ||
 				t.terminated ||
 				t.running ||
 				t.tid === excludeTid ||
-				(ignoreThread && t === ignoreThread)
+				ignored
 			) {
 				continue;
 			}

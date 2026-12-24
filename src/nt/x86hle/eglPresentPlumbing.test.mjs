@@ -1,0 +1,486 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { registerHooks } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		const clean = specifier.split('?')[0];
+		if (clean.endsWith('.css') || specifier.includes('?raw') || specifier.includes('?inline')) {
+			return { shortCircuit: true, url: 'data:text/javascript,export default "";' };
+		}
+		if (specifier.startsWith('.') && context.parentURL?.startsWith('file:')) {
+			const dir = path.dirname(new URL(context.parentURL).pathname);
+			if (clean.endsWith('.js')) {
+				const jsPath = path.resolve(dir, clean);
+				const tsPath = path.resolve(dir, clean.slice(0, -3) + '.ts');
+				if (!fs.existsSync(jsPath) && fs.existsSync(tsPath)) {
+					return next(clean.slice(0, -3) + '.ts', context);
+				}
+			}
+			if (!/\.[a-z0-9]+$/i.test(clean)) {
+				const base = path.resolve(dir, clean);
+				if (fs.existsSync(base + '.ts')) {
+					return next(clean + '.ts', context);
+				}
+				if (fs.existsSync(path.join(base, 'index.ts'))) {
+					return next(clean + '/index.ts', context);
+				}
+			}
+		}
+		return next(specifier, context);
+	},
+});
+
+const { NtKernel } = await import('../ntoskrnl.ts');
+const { X86HleKernel } = await import('./runner.ts');
+const { Win32HtmlRenderer } = await import('./htmlRenderer.ts');
+
+function f32Bits(v) {
+	const buf = new ArrayBuffer(4);
+	new DataView(buf).setFloat32(0, v, true);
+	return new DataView(buf).getUint32(0, true);
+}
+
+class FakeClassList {
+	constructor(el) {
+		this.el = el;
+		this.set = new Set();
+	}
+	syncFromString(str) {
+		this.set = new Set(String(str || '').split(/\s+/).filter(Boolean));
+	}
+	syncToString() {
+		this.el._className = [...this.set].join(' ');
+	}
+	add(...names) {
+		for (const n of names) if (n) this.set.add(n);
+		this.syncToString();
+	}
+	remove(...names) {
+		for (const n of names) this.set.delete(n);
+		this.syncToString();
+	}
+	contains(name) {
+		return this.set.has(name);
+	}
+	toggle(name, force) {
+		if (force === undefined) {
+			if (this.set.has(name)) {
+				this.set.delete(name);
+				this.syncToString();
+				return false;
+			}
+			this.set.add(name);
+			this.syncToString();
+			return true;
+		}
+		if (force) this.set.add(name);
+		else this.set.delete(name);
+		this.syncToString();
+		return Boolean(force);
+	}
+}
+
+class FakeCanvasContext2D {
+	constructor(canvas) {
+		this.canvas = canvas;
+		this.lastPutData = null;
+		this.putCalls = 0;
+	}
+	createImageData(w, h) {
+		return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+	}
+	putImageData(imageData) {
+		this.putCalls += 1;
+		this.lastPutData = new Uint8ClampedArray(imageData.data);
+	}
+	drawImage() {}
+	clearRect() {}
+	fillRect() {}
+}
+
+class FakeElement {
+	constructor(doc, tagName) {
+		this.ownerDocument = doc;
+		this.tagName = tagName.toUpperCase();
+		this.children = [];
+		this.parentNode = null;
+		this.style = {};
+		this.dataset = {};
+		this._className = '';
+		this.classList = new FakeClassList(this);
+		this.listeners = new Map();
+		this.attributes = new Map();
+		this.textContent = '';
+		this.tabIndex = 0;
+		this.width = 0;
+		this.height = 0;
+		this._ctx = null;
+	}
+	get className() {
+		return this._className;
+	}
+	set className(val) {
+		this._className = String(val || '');
+		this.classList.syncFromString(this._className);
+	}
+	getContext(kind) {
+		if (kind !== '2d') return null;
+		if (!this._ctx) this._ctx = new FakeCanvasContext2D(this);
+		return this._ctx;
+	}
+	appendChild(child) {
+		if (child.parentNode) child.remove();
+		child.parentNode = this;
+		this.children.push(child);
+		return child;
+	}
+	append(...nodes) {
+		for (const n of nodes) this.appendChild(n);
+	}
+	insertBefore(child, ref) {
+		if (child.parentNode) child.remove();
+		const idx = ref ? this.children.indexOf(ref) : -1;
+		child.parentNode = this;
+		if (idx >= 0) this.children.splice(idx, 0, child);
+		else this.children.push(child);
+		return child;
+	}
+	remove() {
+		if (!this.parentNode) return;
+		const idx = this.parentNode.children.indexOf(this);
+		if (idx >= 0) this.parentNode.children.splice(idx, 1);
+		this.parentNode = null;
+	}
+	addEventListener(type, fn) {
+		if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+		this.listeners.get(type).add(fn);
+	}
+	removeEventListener(type, fn) {
+		this.listeners.get(type)?.delete(fn);
+	}
+	setAttribute(k, v) {
+		this.attributes.set(k, String(v));
+	}
+	getAttribute(k) {
+		return this.attributes.get(k) ?? null;
+	}
+	removeAttribute(k) {
+		this.attributes.delete(k);
+	}
+	focus() {}
+	contains(node) {
+		if (node === this) return true;
+		for (const c of this.children) {
+			if (c.contains && c.contains(node)) return true;
+		}
+		return false;
+	}
+	closest() {
+		return null;
+	}
+	querySelector() {
+		return null;
+	}
+	querySelectorAll() {
+		return [];
+	}
+	getBoundingClientRect() {
+		return { left: 0, top: 0, width: this.width || 320, height: this.height || 240, right: this.width || 320, bottom: this.height || 240 };
+	}
+}
+
+class FakeDocument {
+	constructor() {
+		this.head = new FakeElement(this, 'head');
+		this.body = new FakeElement(this, 'body');
+		this.defaultView = null;
+		this.hidden = false;
+	}
+	createElement(tag) {
+		return new FakeElement(this, tag);
+	}
+	createTextNode(text) {
+		const el = new FakeElement(this, '#text');
+		el.textContent = text;
+		return el;
+	}
+	addEventListener() {}
+	removeEventListener() {}
+	getElementById() {
+		return null;
+	}
+}
+
+function callLiberNtWin3d(kernel, dll, fn, args = []) {
+	const sp = 0x001f_f000;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, 0x0040_1234);
+	for (let i = 0; i < args.length; i++) {
+		kernel.mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+	}
+	const readArg = (c, idx) => kernel.mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+	const returnStdcall = (c, ret, argc) => {
+		c.regs[0] = ret >>> 0;
+		c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+	};
+	const handled = kernel.win32.libernt.win3d.dispatch(dll, fn, kernel.cpu, kernel.mem, readArg, returnStdcall);
+	assert.equal(handled, true, `expected ${dll}!${fn} to be dispatched`);
+	return kernel.cpu.regs[0] >>> 0;
+}
+
+async function callWin32Api(kernel, dll, fn, args = []) {
+	const thunkAddr = kernel.imports.register(dll, fn).thunkAddr;
+	const sp = 0x001f_f000;
+	kernel.cpu.regs[4] = sp;
+	kernel.mem.writeU32(sp, 0x0040_1234);
+	for (let i = 0; i < args.length; i++) {
+		kernel.mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+	}
+	await kernel.win32.dispatch(kernel.cpu, thunkAddr);
+	return kernel.cpu.regs[0] >>> 0;
+}
+
+async function createChildQtWindow(kernel, width, height) {
+	const clsPtr = kernel.mem.allocStaticStringW('Qt5159QWindowIcon');
+	const titlePtr = kernel.mem.allocStaticStringW('RobloxStudio');
+	const parentHwnd = await callWin32Api(kernel, 'user32.dll', 'CreateWindowExW', [
+		0,
+		clsPtr,
+		titlePtr,
+		0x10cf_0000, // WS_VISIBLE | WS_OVERLAPPEDWINDOW
+		0,
+		0,
+		width,
+		height,
+		0,
+		0,
+		0,
+		0,
+	]);
+	const childHwnd = await callWin32Api(kernel, 'user32.dll', 'CreateWindowExW', [
+		0,
+		clsPtr,
+		titlePtr,
+		0x5600_0000, // WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+		0,
+		0,
+		width,
+		height,
+		parentHwnd,
+		0,
+		0,
+		0,
+	]);
+	return childHwnd;
+}
+
+test('EGL present updates guest window GDI backing store so getWindowFramebuffer returns presented pixels', async () => {
+	const ntKernel = new NtKernel();
+	const updates = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onFramebufferUpdate: (hwnd, width, height, rgba) => {
+				updates.push({ hwnd, width, height, firstPixel: Array.from(rgba.slice(0, 4)) });
+			},
+		},
+	});
+
+	const hwnd = await createChildQtWindow(kernel, 16, 12);
+	const initialFb = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(initialFb);
+	assert.equal(initialFb.width, 16);
+	assert.equal(initialFb.height, 12);
+	// Initial GDI brush fill is COLOR_BTNFACE (#f0f0f0) on win10 profile.
+	assert.deepEqual(Array.from(initialFb.rgba.slice(0, 4)), [0xf0, 0xf0, 0xf0, 0xff]);
+
+	const EGL_TRUE = 1;
+	const GL_COLOR_BUFFER_BIT = 0x0000_4000;
+	const dpy = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const cfgOut = kernel.mem.heapAlloc(4, true);
+	const numCfg = kernel.mem.heapAlloc(4, true);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglChooseConfig', [dpy, 0, cfgOut, 1, numCfg]), EGL_TRUE);
+	const cfg = kernel.mem.readU32(cfgOut);
+	const surf = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, hwnd, 0]);
+	const ctx = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+
+	// Clear to teal-blue (R=16, G=128, B=240, A=255) and present via eglSwapBuffers.
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [
+		f32Bits(16 / 255),
+		f32Bits(128 / 255),
+		f32Bits(240 / 255),
+		f32Bits(1),
+	]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+
+	assert.equal(updates.length >= 1, true);
+	const fbAfter = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(fbAfter);
+	assert.deepEqual(Array.from(fbAfter.rgba.slice(0, 4)), [16, 128, 240, 255]);
+	const lastPx = (fbAfter.width * fbAfter.height - 1) * 4;
+	assert.deepEqual(Array.from(fbAfter.rgba.slice(lastPx, lastPx + 4)), [16, 128, 240, 255]);
+	const win = kernel.win32.getWindow(hwnd);
+	assert.ok(win);
+	assert.equal(win.framebuffer, win.surface.rgba);
+	assert.equal(win.lastFramebufferSource, 'present');
+});
+
+test('EGL present clips safely when presented frame size differs from window surface size', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+	});
+	const hwnd = await createChildQtWindow(kernel, 8, 6);
+	// Present a smaller 4x3 frame directly through the Win32GraphicsEngine onPresent path.
+	const src = new Uint8Array(4 * 3 * 4);
+	for (let i = 0; i < src.length; i += 4) {
+		src[i] = 0x22;
+		src[i + 1] = 0x88;
+		src[i + 2] = 0xcc;
+		src[i + 3] = 0xff;
+	}
+	kernel.win32.graphics['emitPresent']({
+		api: 'egl',
+		hwnd,
+		surface: 1,
+		width: 4,
+		height: 3,
+		rgba: src,
+	});
+
+	const fb = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(fb);
+	assert.equal(fb.width, 8);
+	assert.equal(fb.height, 6);
+	// Inside the 4x3 clipped intersection: presented pixel.
+	assert.deepEqual(Array.from(fb.rgba.slice(0, 4)), [0x22, 0x88, 0xcc, 0xff]);
+	const insideOff = (2 * 8 + 3) * 4;
+	assert.deepEqual(Array.from(fb.rgba.slice(insideOff, insideOff + 4)), [0x22, 0x88, 0xcc, 0xff]);
+	// Outside the 4x3 intersection: untouched initial brush color (#f0f0f0).
+	const outsideOff = (4 * 8 + 5) * 4;
+	assert.deepEqual(Array.from(fb.rgba.slice(outsideOff, outsideOff + 4)), [0xf0, 0xf0, 0xf0, 0xff]);
+});
+
+test('Win32HtmlRenderer resize and cache-miss refill do not overwrite an EGL-presented frame with the flat GDI surface', () => {
+	const doc = new FakeDocument();
+	const stage = doc.createElement('div');
+	const renderer = new Win32HtmlRenderer(stage, {
+		embedded: true,
+		autoInjectStyles: false,
+		enableAudio: false,
+	});
+
+	const hwnd = 0x10078;
+	const gdiRgba = new Uint8ClampedArray(20 * 10 * 4);
+	for (let i = 0; i < gdiRgba.length; i += 4) {
+		gdiRgba[i] = 0xf0;
+		gdiRgba[i + 1] = 0xf0;
+		gdiRgba[i + 2] = 0xf0;
+		gdiRgba[i + 3] = 0xff;
+	}
+	const presentedRgba = new Uint8ClampedArray(10 * 10 * 4);
+	for (let i = 0; i < presentedRgba.length; i += 4) {
+		presentedRgba[i] = 0x12;
+		presentedRgba[i + 1] = 0x99;
+		presentedRgba[i + 2] = 0xee;
+		presentedRgba[i + 3] = 0xff;
+	}
+
+	let gdiCalls = 0;
+	const mockWin = {
+		hwnd,
+		width: 20,
+		height: 10,
+		framebuffer: gdiRgba,
+		lastFramebufferSource: 'present',
+	};
+	const mockKernel = {
+		win32: {
+			getWindow: (h) => (h === hwnd ? mockWin : undefined),
+			getAllWindows: () => [],
+			setHostCursorTarget: () => {},
+			getMouseInputState: () => ({ windowOrigins: [] }),
+			libernt: {
+				win3d: {
+					getWindowFramebuffer: (h) =>
+						h === hwnd
+							? {
+									width: 10,
+									height: 10,
+									rgba: new Uint8Array(presentedRgba.buffer),
+								}
+							: undefined,
+				},
+			},
+		},
+		getWindowTreeSnapshot: () => ({ windows: [] }),
+		getWindowFramebuffer: (h) => {
+			if (h === hwnd) {
+				gdiCalls += 1;
+				return { width: 20, height: 10, rgba: gdiRgba };
+			}
+			return null;
+		},
+	};
+
+	renderer.attachToKernel(mockKernel);
+
+	// 1. Present a 10x10 EGL frame into fbCache.
+	renderer.updateFramebuffer(hwnd, 10, 10, presentedRgba, 'present');
+
+	// 2. Resize window to 20x10 and re-render window tree: cached.width !== clientW must NOT
+	// refill fbCache from the flat #f0f0f0 GDI backing store.
+	const resizedTree = {
+		windows: [
+			{
+				hwnd,
+				parentHwnd: 0,
+				className: 'Qt5159QWindowIcon',
+				isStandardControl: false,
+				text: 'Roblox Studio',
+				x: 0,
+				y: 0,
+				width: 20,
+				height: 10,
+				rect: { left: 0, top: 0, right: 20, bottom: 10 },
+				clientRect: { left: 0, top: 0, right: 20, bottom: 10 },
+				clientWidth: 20,
+				clientHeight: 10,
+				style: 0x1000_0000,
+				exStyle: 0,
+				controlId: 0,
+				visible: true,
+				enabled: true,
+				children: [],
+			},
+		],
+	};
+	renderer.renderWindowTree(resizedTree);
+	assert.equal(gdiCalls, 0, 'resize refill must not pull flat GDI surface for a presented window');
+	const cachedAfterResize = renderer['fbCache'].get(hwnd);
+	assert.ok(cachedAfterResize);
+	assert.equal(cachedAfterResize.fromPresent, true);
+	assert.deepEqual(Array.from(cachedAfterResize.rgba.slice(0, 4)), [0x12, 0x99, 0xee, 0xff]);
+
+	// 3. Cache-miss path: clear fbCache and re-render with a fresh tree snapshot; renderer
+	// must pull the presented frame from libernt.win3d (not the flat #f0f0f0 GDI surface).
+	renderer['fbCache'].clear();
+	renderer.renderWindowTree({ windows: [{ ...resizedTree.windows[0] }] });
+	assert.equal(gdiCalls, 0, 'cache-miss refill must not pull flat GDI surface for a presented window');
+	const cachedAfterMiss = renderer['fbCache'].get(hwnd);
+	assert.ok(cachedAfterMiss);
+	assert.equal(cachedAfterMiss.fromPresent, true);
+	assert.deepEqual(Array.from(cachedAfterMiss.rgba.slice(0, 4)), [0x12, 0x99, 0xee, 0xff]);
+
+	renderer.destroy();
+});

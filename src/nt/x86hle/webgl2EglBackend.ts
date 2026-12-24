@@ -134,6 +134,17 @@ interface ProgramUniformMap {
 	nextLoc: number;
 }
 
+export interface WebGL2EglBackendStats {
+	active: boolean;
+	shaderCompileCount: number;
+	shaderCompileErrors: string[];
+	drawCount: number;
+	lastGlError: number;
+	contextCreateCount: number;
+	contextLostCount: number;
+	swapBuffersCount: number;
+}
+
 export class WebGL2EglBackend {
 	private canvas: OffscreenCanvas | HTMLCanvasElement | null = null;
 	private gl: WebGL2RenderingContext | null = null;
@@ -170,14 +181,29 @@ export class WebGL2EglBackend {
 	private readbackRaw: Uint8Array | null = null;
 	private readbackFlipped: Uint8Array | null = null;
 	private drawCount = 0;
+	private _shaderCompileCount = 0;
+	private readonly _shaderCompileErrors: string[] = [];
+	private _lastGlError = 0;
+	private _contextCreateCount = 0;
+	private _contextLostCount = 0;
+	private _swapBuffersCount = 0;
 
 	constructor(width = 640, height = 480, injectedGl?: WebGL2RenderingContext) {
 		this.width = Math.max(1, Math.trunc(width));
 		this.height = Math.max(1, Math.trunc(height));
 		if (injectedGl) {
 			this.gl = injectedGl;
+			this._contextCreateCount++;
 		} else {
 			this.initContext(this.width, this.height);
+		}
+	}
+
+	private attachContextLostListener(canvas: OffscreenCanvas | HTMLCanvasElement): void {
+		if (typeof canvas.addEventListener === 'function') {
+			canvas.addEventListener('webglcontextlost', () => {
+				this._contextLostCount++;
+			});
 		}
 	}
 
@@ -197,6 +223,8 @@ export class WebGL2EglBackend {
 			if (gl) {
 				this.canvas = c;
 				this.gl = gl;
+				this._contextCreateCount++;
+				this.attachContextLostListener(c);
 				return;
 			}
 		}
@@ -208,6 +236,8 @@ export class WebGL2EglBackend {
 			if (gl) {
 				this.canvas = c;
 				this.gl = gl;
+				this._contextCreateCount++;
+				this.attachContextLostListener(c);
 			}
 		}
 	}
@@ -218,6 +248,43 @@ export class WebGL2EglBackend {
 
 	get totalDraws(): number {
 		return this.drawCount;
+	}
+
+	get shaderCompileCount(): number {
+		return this._shaderCompileCount;
+	}
+
+	get shaderCompileErrors(): string[] {
+		return [...this._shaderCompileErrors];
+	}
+
+	get lastGlError(): number {
+		return this._lastGlError;
+	}
+
+	get contextCreateCount(): number {
+		return this._contextCreateCount;
+	}
+
+	get contextLostCount(): number {
+		return this._contextLostCount;
+	}
+
+	get swapBuffersCount(): number {
+		return this._swapBuffersCount;
+	}
+
+	getStats(): WebGL2EglBackendStats {
+		return {
+			active: this.gl !== null,
+			shaderCompileCount: this._shaderCompileCount,
+			shaderCompileErrors: [...this._shaderCompileErrors],
+			drawCount: this.drawCount,
+			lastGlError: this._lastGlError,
+			contextCreateCount: this._contextCreateCount,
+			contextLostCount: this._contextLostCount,
+			swapBuffersCount: this._swapBuffersCount,
+		};
 	}
 
 	resize(width: number, height: number): void {
@@ -401,6 +468,7 @@ export class WebGL2EglBackend {
 			const srcOff = (this.height - 1 - y) * rowBytes;
 			dst.set(this.readbackRaw.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
 		}
+		this._swapBuffersCount++;
 		return { width: this.width, height: this.height, rgba: dst };
 	}
 
@@ -444,7 +512,9 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glGetError': {
-				returnStdcall(cpu, gl.getError() >>> 0, 0);
+				const err = gl.getError() >>> 0;
+				if (err !== 0) this._lastGlError = err;
+				returnStdcall(cpu, err, 0);
 				return true;
 			}
 			case 'glGetIntegerv': {
@@ -776,7 +846,17 @@ export class WebGL2EglBackend {
 			}
 			case 'glCompileShader': {
 				const shader = this.shaders.get(readArg(cpu, 0) >>> 0);
-				if (shader) gl.compileShader(shader);
+				if (shader) {
+					this._shaderCompileCount++;
+					gl.compileShader(shader);
+					if (typeof gl.getShaderParameter === 'function') {
+						const compiled = gl.getShaderParameter(shader, GL_COMPILE_STATUS);
+						if (!compiled && this._shaderCompileErrors.length < 32) {
+							const info = typeof gl.getShaderInfoLog === 'function' ? (gl.getShaderInfoLog(shader) ?? '') : '';
+							this._shaderCompileErrors.push(info.trim() || 'shader compilation failed');
+						}
+					}
+				}
 				returnStdcall(cpu, 0, 1);
 				return true;
 			}

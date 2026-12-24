@@ -27,6 +27,20 @@ fs.mkdirSync(OUT_PUBLIC_DIR, { recursive: true });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const QT_GUEST_LOG_RE =
+	/QSG|scenegraph|qt\.qpa\.gl|QQml|Could not create scene graph|Failed to create OpenGL context|shader compilation failed/i;
+
+function grepQtGuestLogs(logs, limit = 40) {
+	if (!Array.isArray(logs)) return [];
+	const matched = [];
+	for (const entry of logs) {
+		if (typeof entry === 'string' && QT_GUEST_LOG_RE.test(entry)) {
+			matched.push(entry);
+		}
+	}
+	return matched.slice(-Math.max(1, limit));
+}
+
 function sha256Hex(buf) {
 	return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -298,11 +312,15 @@ async function main() {
 
 		const snapArg = process.argv.find((a) => a.startsWith('--snapshot='))?.slice('--snapshot='.length) || 'menu';
 		const stageArg = process.argv.find((a) => a.startsWith('--stage='))?.slice('--stage='.length) || 'final';
+		const qsgLoopArg = process.argv.find((a) => a.startsWith('--qsg-render-loop='))?.slice('--qsg-render-loop='.length) || '';
+		const noExportArg = process.argv.includes('--no-export');
+		const outPngArg = process.argv.find((a) => a.startsWith('--out-png='))?.slice('--out-png='.length) || '';
 		if (stageArg !== 'final' && stageArg !== 'intermediate') {
 			throw new Error(`Invalid --stage=${stageArg}; expected final or intermediate`);
 		}
-		const url = `https://roblox.in.net/studiowin?snapshot=${snapArg}&t=${Date.now()}`;
-		console.log(`[chrome-bake] navigating to ${url} (stage=${stageArg})`);
+		const qsgParam = qsgLoopArg ? `&qsg_render_loop=${encodeURIComponent(qsgLoopArg)}` : '';
+		const url = `https://roblox.in.net/studiowin?snapshot=${snapArg}${qsgParam}&t=${Date.now()}`;
+		console.log(`[chrome-bake] navigating to ${url} (stage=${stageArg}${qsgLoopArg ? ` qsgRenderLoop=${qsgLoopArg}` : ''}${noExportArg ? ' noExport=true' : ''})`);
 		await cdp.send('Page.navigate', { url });
 
 		let loginAttempts = 0;
@@ -349,6 +367,7 @@ async function main() {
 						if (!d) return null;
 						const bs = typeof d.getBakeState === 'function' ? d.getBakeState() : null;
 						const gl = typeof d.getWebGL2Stats === 'function' ? d.getWebGL2Stats() : null;
+						const egl = typeof d.getEglStats === 'function' ? d.getEglStats() : null;
 						const wt = typeof d.getWindowTree === 'function' ? d.getWindowTree() : null;
 						const visWins = [];
 						const allWins = [];
@@ -414,6 +433,7 @@ async function main() {
 							hasLocErr: (d.guestLogs || []).some(l => l.includes('CoreScriptLocalization.csv')),
 							bs,
 							gl,
+							egl,
 							visWins,
 							allWins,
 						};
@@ -546,6 +566,15 @@ async function main() {
 			const glDraws = st.gl?.drawCallCount ?? 0;
 			const glSwaps = st.gl?.swapCount ?? 0;
 			const glShaders = st.gl?.shaderCompileCount ?? 0;
+			const egl = st.egl;
+			const eglErrCount = egl
+				? (egl.lastEglError && egl.lastEglError !== 0x3000 ? 1 : 0) +
+					(egl.lastGlError ? 1 : 0) +
+					(Array.isArray(egl.shaderCompileErrors) ? egl.shaderCompileErrors.length : 0)
+				: 0;
+			const eglSummary = egl
+				? `egl(ini=${egl.eglInitializeCount ?? 0},surf=${egl.eglCreateWindowSurfaceCount ?? 0},mc=${egl.eglMakeCurrentCount ?? 0},dr=${egl.drawCount ?? 0},sw=${egl.eglSwapBuffersCount ?? 0},sh=${egl.shaderCompileCount ?? 0},err=${eglErrCount})`
+				: 'egl=off';
 			if (glDraws > 0 && firstGlDrawInsn === null) {
 				firstGlDrawInsn = bs.instructionCount || 0;
 				console.log(`[chrome-bake ${elapsed.toFixed(1)}s] FIRST NON-ZERO gl.drawCallCount=${glDraws} at insns=${firstGlDrawInsn}`);
@@ -555,7 +584,7 @@ async function main() {
 				console.log(`[chrome-bake ${elapsed.toFixed(1)}s] FIRST NON-ZERO gl.swapCount=${glSwaps} at insns=${firstGlSwapInsn}`);
 			}
 			console.log(
-				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length}/${(st.allWins || []).length} gl=${glActive ? `active(sh=${glShaders},dr=${glDraws},sw=${glSwaps})` : 'off'} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
+				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length}/${(st.allWins || []).length} gl=${glActive ? `active(sh=${glShaders},dr=${glDraws},sw=${glSwaps})` : 'off'} ${eglSummary} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
 			);
 			if (st.allWins && st.allWins.length !== (globalThis.__lastAllWinsCount || 0)) {
 				globalThis.__lastAllWinsCount = st.allWins.length;
@@ -787,15 +816,79 @@ async function main() {
 			}
 		}
 
+		// Dump Qt/QSG diagnostic lines from guestLogs
+		try {
+			const qtLogRes = await cdp.send('Runtime.evaluate', {
+				expression: `(() => {
+					const d = window.__RBX_STUDIO_RUNTIME__;
+					return Array.isArray(d?.guestLogs) ? d.guestLogs : [];
+				})()`,
+				returnByValue: true,
+			}, 15000);
+			const qtMatches = grepQtGuestLogs(qtLogRes?.result?.value || [], 40);
+			console.log(`[chrome-bake] QT_GUEST_LOGS (last ${qtMatches.length} matches):`);
+			for (const line of qtMatches) {
+				console.log(`  [qt-log] ${line}`);
+			}
+		} catch (qtLogErr) {
+			console.log(`[chrome-bake] QT_GUEST_LOGS_ERR=${qtLogErr.message}`);
+		}
+
+		// Dump full guest thread census (TID, startAddr, EIP, wait state) via in-memory HLE1 header
+		try {
+			const tcRes = await cdp.send('Runtime.evaluate', {
+				expression: `(() => {
+					const d = window.__RBX_STUDIO_RUNTIME__;
+					if (!d || typeof d.exportHleSnapshot !== 'function') return JSON.stringify({ err: 'no exportHleSnapshot' });
+					const raw = d.exportHleSnapshot();
+					const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+					const hdrLen = dv.getUint32(8, true);
+					const hdr = JSON.parse(new TextDecoder().decode(raw.subarray(12, 12 + hdrLen)));
+					const threads = (hdr.threads?.threads || []).map((t) => ({
+						tid: '0x' + (t.tid >>> 0).toString(16),
+						startAddr: '0x' + (t.startAddr >>> 0).toString(16),
+						eip: t.savedContext ? '0x' + (t.savedContext.eip >>> 0).toString(16) : null,
+						esp: t.savedContext ? '0x' + (t.savedContext.esp >>> 0).toString(16) : null,
+						started: !!t.started,
+						suspended: !!t.suspended,
+						terminated: !!t.terminated,
+						lastError: t.lastError >>> 0,
+					}));
+					return JSON.stringify({
+						count: threads.length,
+						mainTid: '0x' + ((hdr.threads?.mainTid ?? 0) >>> 0).toString(16),
+						currentTid: '0x' + ((hdr.threads?.currentTid ?? 0) >>> 0).toString(16),
+						guiEip: '0x' + ((hdr.cpu?.eip ?? 0) >>> 0).toString(16),
+						envQsgRenderLoop: (hdr.win32?.env || []).find(([k]) => k === 'QSG_RENDER_LOOP')?.[1] ?? null,
+						coopWaitDeadlines: hdr.win32?.coopWaitDeadlines || [],
+						threads,
+					});
+				})()`,
+				returnByValue: true,
+			}, 60000);
+			console.log(`[chrome-bake] THREAD_CENSUS=${tcRes.result?.value || 'null'}`);
+		} catch (tcErr) {
+			console.log(`[chrome-bake] THREAD_CENSUS_ERR=${tcErr.message}`);
+		}
+
 		if (!baked) {
 			const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 20000);
 			const pngBuf = Buffer.from(shot.data, 'base64');
-			const pngPath = path.join(ARTIFACTS_DIR, 'chrome-bake-final.png');
+			const pngPath = outPngArg || path.join(ARTIFACTS_DIR, 'chrome-bake-final.png');
 			fs.writeFileSync(pngPath, pngBuf);
 			const px = decodePngRegionStats(pngBuf, null);
 			lastLowerNw = px.nonWhite;
 			console.log(`[chrome-bake] final screenshot ${pngPath} rect=(${px.rect.x},${px.rect.y},${px.rect.w}x${px.rect.h}) lowerNw=${px.nonWhite} distinctColors=${px.distinctColors} spinnerFrozen=${spinnerFrozen}`);
 			throw new Error(`Chrome bake gate not met within ${MAX_SEC}s (lowerNw=${lastLowerNw}, distinctColors=${px.distinctColors}, spinnerFrozen=${spinnerFrozen})`);
+		}
+
+		if (noExportArg) {
+			const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 20000);
+			const pngBuf = Buffer.from(shot.data, 'base64');
+			const pngPath = outPngArg || path.join(ARTIFACTS_DIR, 'chrome-bake-noexport.png');
+			fs.writeFileSync(pngPath, pngBuf);
+			console.log(`[chrome-bake] GATE PASSED (noExport=true, saved ${pngPath})`);
+			return;
 		}
 
 		// Export HLE1 snapshot from Chrome in 12 MiB base64 slices

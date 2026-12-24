@@ -886,10 +886,94 @@ export class X86HleKernel {
 	private readonly missingDlls = new Set<string>();
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
-	private suspendedGuiThread: {
+	private readonly suspendedGuiThreads = new Map<
+		number,
+		{
+			thread: ManagedThread;
+			ctx: CooperativeCpuContext;
+			waitingForMessage: boolean;
+		}
+	>();
+
+	private syncHasSuspendedGuiThread(): void {
+		this.win32.hasSuspendedGuiThread = this.suspendedGuiThreads.size > 0;
+	}
+
+	// Compatible accessor for callers (such as wasmHleEngine) that read or clear
+	// suspendedGuiThread directly, backed by the per-TID suspendedGuiThreads map.
+	get suspendedGuiThread(): {
 		thread: ManagedThread;
 		ctx: CooperativeCpuContext;
-	} | null = null;
+	} | null {
+		const first = this.suspendedGuiThreads.values().next().value;
+		return first ?? null;
+	}
+
+	set suspendedGuiThread(
+		value: {
+			thread: ManagedThread;
+			ctx: CooperativeCpuContext;
+		} | null,
+	) {
+		if (value === null) {
+			this.suspendedGuiThreads.clear();
+			this.syncHasSuspendedGuiThread();
+			return;
+		}
+		const tid = value.thread.tid >>> 0;
+		this.suspendedGuiThreads.set(tid, {
+			thread: value.thread,
+			ctx: value.ctx,
+			waitingForMessage: true,
+		});
+		value.thread.savedContext = value.ctx;
+		value.thread.contextInitialized = true;
+		this.syncHasSuspendedGuiThread();
+	}
+
+	exportSuspendedGuiThreads(): Array<{
+		tid: number;
+		ctx: CooperativeCpuContext;
+		waitingForMessage: boolean;
+	}> {
+		const out: Array<{
+			tid: number;
+			ctx: CooperativeCpuContext;
+			waitingForMessage: boolean;
+		}> = [];
+		for (const [tid, entry] of this.suspendedGuiThreads.entries()) {
+			if (entry.thread.terminated) continue;
+			out.push({
+				tid: tid >>> 0,
+				ctx: entry.ctx,
+				waitingForMessage: entry.waitingForMessage,
+			});
+		}
+		return out;
+	}
+
+	restoreSuspendedGuiThreads(
+		entries: Array<{
+			tid: number;
+			ctx: CooperativeCpuContext;
+			waitingForMessage?: boolean;
+		}>,
+	): void {
+		this.suspendedGuiThreads.clear();
+		for (const entry of entries) {
+			const tid = entry.tid >>> 0;
+			const thread = this.threads.getThreadByTid(tid);
+			if (!thread || thread.terminated) continue;
+			this.suspendedGuiThreads.set(tid, {
+				thread,
+				ctx: entry.ctx,
+				waitingForMessage: entry.waitingForMessage ?? true,
+			});
+			thread.savedContext = entry.ctx;
+			thread.contextInitialized = true;
+		}
+		this.syncHasSuspendedGuiThread();
+	}
 
 	private captureCpuContext(): CooperativeCpuContext {
 		return {
@@ -1105,7 +1189,8 @@ export class X86HleKernel {
 		this.pendingDllMains.length = 0;
 		this.pendingTlsCallbacks.length = 0;
 		this.aotPending.length = 0;
-		this.suspendedGuiThread = null;
+		this.suspendedGuiThreads.clear();
+		this.syncHasSuspendedGuiThread();
 		this.jit?.invalidateAll();
 		this.cpu.jit.clear();
 		this.win32.dispose();
@@ -1908,12 +1993,15 @@ export class X86HleKernel {
 		this.win32.yieldMainThread = false;
 		const pumpCooperativeThreads = async (): Promise<void> => {
 			if (this.win32.exited || this.win32.inCooperativeThread) return;
+			if (this.suspendedGuiThreads.size > 0) {
+				await this.pumpSuspendedGuiThread(100_000, Number.POSITIVE_INFINITY);
+			}
 			const coopThreads = this.threads.getRunnableCooperativeThreads(
 				this.threads.getCurrentTid(),
 				performance.now(),
 			);
 			for (const ct of coopThreads) {
-				if (this.suspendedGuiThread?.thread === ct) continue;
+				if (this.suspendedGuiThreads.has(ct.tid)) continue;
 				await this.threads.runThreadCooperative(ct);
 			}
 		};
@@ -2146,7 +2234,7 @@ export class X86HleKernel {
 				}
 			}
 
-			if (this.suspendedGuiThread && !this.win32.waitingForMessage) {
+			if (this.suspendedGuiThreads.size > 0 && !this.win32.exited && !this.win32.inCooperativeThread) {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 
@@ -2156,7 +2244,7 @@ export class X86HleKernel {
 					performance.now(),
 				);
 				for (const ct of coopThreads) {
-					if (this.suspendedGuiThread?.thread === ct) continue;
+					if (this.suspendedGuiThreads.has(ct.tid)) continue;
 					await this.threads.runThreadCooperative(ct);
 				}
 			}
@@ -2271,6 +2359,19 @@ export class X86HleKernel {
 				}
 			}
 			}
+
+			// When the main thread yields into a message wait, pump parked cooperative GUI
+			// threads (such as Qt QQmlThread) so messages or events posted before waiting
+			// are processed in the same frame instead of starving behind waitingForMessage.
+			if (
+				this.win32.waitingForMessage &&
+				!this.win32.exited &&
+				!this.win32.inCooperativeThread &&
+				this.suspendedGuiThreads.size > 0 &&
+				performance.now() < deadline
+			) {
+				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
+			}
 		} finally {
 			this.win32.endWindowTreeBatch();
 		}
@@ -2332,9 +2433,18 @@ export class X86HleKernel {
 		}
 		let delay = this.win32.getNextWakeDelayMs(now);
 		if (!this.win32.inCooperativeThread) {
+			let idleSuspendedTids: Set<number> | null = null;
+			for (const [tid, entry] of this.suspendedGuiThreads.entries()) {
+				if (entry.thread.terminated || entry.thread.suspended) continue;
+				if (!entry.waitingForMessage) {
+					return -1;
+				}
+				if (!idleSuspendedTids) idleSuspendedTids = new Set<number>();
+				idleSuspendedTids.add(tid);
+			}
 			const coopDelay = this.threads.getNextCooperativeWakeDelayMs(
 				this.threads.getCurrentTid(),
-				this.suspendedGuiThread?.thread,
+				idleSuspendedTids,
 			);
 			if (coopDelay < 0) return -1;
 			if (coopDelay < delay) delay = coopDelay;
@@ -2788,21 +2898,32 @@ export class X86HleKernel {
 	): Promise<number> {
 		const savedCtx = this.captureCpuContext();
 		const savedHalted = this.cpu.halted;
+		const savedWaitingForMessage = this.win32.waitingForMessage;
 
-		const suspended = this.suspendedGuiThread;
-		if (suspended && suspended.thread === thread) {
+		const suspended = this.suspendedGuiThreads.get(thread.tid);
+		if (suspended) {
 			this.restoreCpuContext(suspended.ctx);
 			this.cpu.halted = false;
-			this.suspendedGuiThread = null;
-			this.win32.hasSuspendedGuiThread = false;
+			this.suspendedGuiThreads.delete(thread.tid);
+			this.syncHasSuspendedGuiThread();
+			thread.savedContext = undefined;
 		} else if (thread.savedContext) {
 			this.restoreCpuContext(thread.savedContext);
 			this.cpu.halted = false;
 			thread.savedContext = undefined;
 		} else if (thread.contextInitialized) {
+			// A thread should never reach this branch because every non-terminal yield
+			// stores a restorable copy on thread.savedContext. If external state corruption
+			// or an older broken snapshot drops savedContext, do not return STILL_ACTIVE
+			// forever: report the lost context and terminate the thread so waiters unblock.
+			const msg = `[x86hle] Cooperative thread tid=0x${thread.tid.toString(16)} (start=0x${thread.startAddr.toString(16)}) lost savedContext after initialization; terminating with STATUS_UNSUCCESSFUL\n`;
+			this.callbacks.onStderr?.(msg);
+			console.error(msg.trimEnd());
+			const exitCode = 0xc000_0001; // STATUS_UNSUCCESSFUL
+			this.threads.exitThread(thread.tid, exitCode);
 			this.restoreCpuContext(savedCtx);
 			this.cpu.halted = savedHalted || this.win32.exited;
-			return 259 /* STILL_ACTIVE */;
+			return exitCode;
 		} else {
 			this.initializeThreadStaticTls(thread.tebAddr);
 			this.cpu.regs.fill(0);
@@ -2823,6 +2944,7 @@ export class X86HleKernel {
 		const prevYield = this.win32.yieldCooperativeThread;
 		this.win32.inCooperativeThread = true;
 		this.win32.yieldCooperativeThread = false;
+		this.win32.waitingForMessage = false;
 		const maxGuard = 2_000_000;
 		const onSyncHle = this.getSyncHleHook(
 			() =>
@@ -2882,13 +3004,16 @@ export class X86HleKernel {
 				}
 			}
 			if (this.win32.waitingForMessage && !thread.terminated && !this.win32.exited) {
-				this.suspendedGuiThread = {
+				const parkedCtx = this.captureCpuContext();
+				this.suspendedGuiThreads.set(thread.tid, {
 					thread,
-					ctx: this.captureCpuContext(),
-				};
-				this.win32.hasSuspendedGuiThread = true;
-				// Only the child GUI thread yielded; let the main thread continue running.
-				this.win32.waitingForMessage = false;
+					ctx: parkedCtx,
+					waitingForMessage: true,
+				});
+				// Keep a restorable copy on the thread itself so thread.savedContext is
+				// never undefined while thread.contextInitialized is true.
+				thread.savedContext = parkedCtx;
+				this.syncHasSuspendedGuiThread();
 				yielded = true;
 			} else if (
 				!thread.terminated &&
@@ -2900,15 +3025,21 @@ export class X86HleKernel {
 				// (whether yielded by stopWhen, a blocking WaitForSingleObject, or quantum limit).
 				thread.savedContext = this.captureCpuContext();
 				yielded = true;
+			} else if (!thread.terminated && (this.cpu.eip === WNDPROC_RETURN_SENTINEL || this.cpu.halted)) {
+				thread.savedContext = undefined;
+				if ((this.cpu.eax >>> 0) === 259 /* STILL_ACTIVE */) {
+					this.threads.exitThread(thread.tid, 259);
+				}
 			}
 		} finally {
 			this.win32.inCooperativeThread = prevInThread;
 			this.win32.yieldCooperativeThread = prevYield;
+			this.win32.waitingForMessage = savedWaitingForMessage;
 			this.win32.callbackDepth--;
 		}
 
 		const retVal =
-			yielded || this.suspendedGuiThread?.thread === thread
+			yielded || this.suspendedGuiThreads.has(thread.tid)
 				? 259 /* STILL_ACTIVE */
 				: thread.terminated
 					? thread.exitCode
@@ -2919,97 +3050,131 @@ export class X86HleKernel {
 	}
 
 	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
-		const state = this.suspendedGuiThread;
-		if (!state || state.thread.running) return;
+		if (this.suspendedGuiThreads.size === 0 || this.win32.exited) return;
+		const entries = Array.from(this.suspendedGuiThreads.entries());
+		const perThreadBudget = Math.max(1, Math.floor(maxInstructions / entries.length));
 
-		const savedCtx = this.captureCpuContext();
-		const savedHalted = this.cpu.halted;
-		const prevTid = this.threads.getCurrentTid();
-
-		state.thread.running = true;
-		this.restoreCpuContext(state.ctx);
-		this.threads.setCurrentTid(state.thread.tid);
-		this.cpu.halted = false;
-
-		this.win32.callbackDepth++;
-		const prevInThread = this.win32.inCooperativeThread;
-		this.win32.inCooperativeThread = true;
-		const onSyncHle = this.getSyncHleHook(() => state.thread.terminated);
-		let steps = 0;
-		try {
-			while (
-				!this.cpu.halted &&
-				!state.thread.terminated &&
-				!this.win32.exited &&
-				!this.win32.waitingForMessage &&
-				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
-				steps < maxInstructions
-			) {
-				if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
-					break;
+		for (const [tid, state] of entries) {
+			if (this.win32.exited) break;
+			if (this.suspendedGuiThreads.get(tid) !== state) continue;
+			if (state.thread.running || state.thread.terminated || state.thread.suspended) {
+				if (state.thread.terminated) {
+					state.thread.savedContext = undefined;
+					this.suspendedGuiThreads.delete(tid);
+					this.syncHasSuspendedGuiThread();
 				}
-				if (this.mem.isHleThunk(this.cpu.eip)) {
+				continue;
+			}
+			if (performance.now() >= deadline) break;
+
+			const savedCtx = this.captureCpuContext();
+			const savedHalted = this.cpu.halted;
+			const savedWaitingForMessage = this.win32.waitingForMessage;
+			const prevTid = this.threads.getCurrentTid();
+			const prevInThread = this.win32.inCooperativeThread;
+			const prevYield = this.win32.yieldCooperativeThread;
+
+			state.thread.running = true;
+			this.restoreCpuContext(state.ctx);
+			this.threads.setCurrentTid(state.thread.tid);
+			this.cpu.halted = false;
+			// Clear waitingForMessage for this child thread's slice while preserving the
+			// caller's waitingForMessage state (for example modal dialogs or main-thread wait).
+			this.win32.waitingForMessage = false;
+			this.win32.yieldCooperativeThread = false;
+			this.win32.callbackDepth++;
+			this.win32.inCooperativeThread = true;
+			const onSyncHle = this.getSyncHleHook(
+				() => state.thread.terminated || this.win32.yieldCooperativeThread,
+			);
+			let steps = 0;
+			try {
+				while (
+					!this.cpu.halted &&
+					!state.thread.terminated &&
+					!this.win32.exited &&
+					!this.win32.waitingForMessage &&
+					!this.win32.yieldCooperativeThread &&
+					this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
+					steps < perThreadBudget
+				) {
+					if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
+						break;
+					}
+					if (this.mem.isHleThunk(this.cpu.eip)) {
+						steps++;
+						if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
+							const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+							if (pending !== undefined) await pending;
+						}
+						continue;
+					}
+					if (this.jit) {
+						const burst = this.jit.tryExecuteBurst(
+							this.cpu,
+							Math.min(perThreadBudget - steps, 100_000),
+							WNDPROC_RETURN_SENTINEL,
+							onSyncHle,
+						);
+						if (burst > 0) {
+							steps += burst;
+							if (performance.now() >= deadline) {
+								break;
+							}
+							continue;
+						}
+					}
+					if (this.cpu.jitEnabled) {
+						const burst = this.cpu.stepBurst(Math.min(perThreadBudget - steps, 100_000), onSyncHle);
+						if (burst > 0) {
+							steps += burst;
+							if (performance.now() >= deadline) {
+								break;
+							}
+							continue;
+						}
+					}
 					steps++;
-					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
-					if (pending !== undefined) await pending;
-					continue;
-				}
-				if (this.jit) {
-					const burst = this.jit.tryExecuteBurst(
-						this.cpu,
-						Math.min(maxInstructions - steps, 100_000),
-						WNDPROC_RETURN_SENTINEL,
-						onSyncHle,
-					);
-					if (burst > 0) {
-						steps += burst;
-						if (performance.now() >= deadline) {
-							break;
+					const res = this.cpu.step();
+					if (res.kind === 'hle') {
+						if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
+							const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+							if (pending !== undefined) await pending;
 						}
-						continue;
+					} else if (res.kind === 'int3' || res.kind === 'halted') {
+						break;
 					}
 				}
-				if (this.cpu.jitEnabled) {
-					const burst = this.cpu.stepBurst(Math.min(maxInstructions - steps, 100_000), onSyncHle);
-					if (burst > 0) {
-						steps += burst;
-						if (performance.now() >= deadline) {
-							break;
-						}
-						continue;
-					}
-				}
-				steps++;
-				const res = this.cpu.step();
-				if (res.kind === 'hle') {
-					if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
-						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
-						if (pending !== undefined) await pending;
-					}
-				} else if (res.kind === 'int3' || res.kind === 'halted') {
-					break;
-				}
-			}
 
-			if (this.cpu.eip === WNDPROC_RETURN_SENTINEL || state.thread.terminated || this.win32.exited) {
-				if (!state.thread.terminated) {
-					this.threads.exitThread(state.thread.tid, this.cpu.eax >>> 0);
+				if (this.cpu.eip === WNDPROC_RETURN_SENTINEL || state.thread.terminated || this.win32.exited) {
+					if (!state.thread.terminated) {
+						this.threads.exitThread(state.thread.tid, this.cpu.eax >>> 0);
+					}
+					state.thread.savedContext = undefined;
+					this.suspendedGuiThreads.delete(tid);
+					this.syncHasSuspendedGuiThread();
+				} else if (this.win32.yieldCooperativeThread && !this.win32.waitingForMessage) {
+					// The thread blocked on a non-message cooperative wait (e.g. WaitForSingleObject);
+					// hand it back to the cooperative wait scheduler with its context saved.
+					state.thread.savedContext = this.captureCpuContext();
+					this.suspendedGuiThreads.delete(tid);
+					this.syncHasSuspendedGuiThread();
+				} else {
+					const parkedCtx = this.captureCpuContext();
+					state.ctx = parkedCtx;
+					state.waitingForMessage = this.win32.waitingForMessage;
+					state.thread.savedContext = parkedCtx;
 				}
-				this.suspendedGuiThread = null;
-				this.win32.hasSuspendedGuiThread = false;
-			} else {
-				state.ctx = this.captureCpuContext();
-				// The GUI thread yielded to wait for messages, but the main thread may still
-				// have background work (e.g. dxdiag.exe gathering system/DirectX data).
-				this.win32.waitingForMessage = false;
+			} finally {
+				this.win32.inCooperativeThread = prevInThread;
+				this.win32.yieldCooperativeThread = prevYield;
+				this.win32.waitingForMessage = savedWaitingForMessage;
+				this.win32.callbackDepth--;
+				state.thread.running = false;
+				this.threads.setCurrentTid(prevTid);
+				this.restoreCpuContext(savedCtx);
+				this.cpu.halted = savedHalted || this.win32.exited;
 			}
-		} finally {
-			this.win32.inCooperativeThread = prevInThread;
-			this.win32.callbackDepth--;
-			state.thread.running = false;
-			this.threads.setCurrentTid(prevTid);
-			this.restoreCpuContext(savedCtx);
-			this.cpu.halted = savedHalted || this.win32.exited;
 		}
 	}
 

@@ -101,7 +101,14 @@ export interface HleSnapshotThreadEntry {
 	workerBacked: boolean;
 	running?: boolean;
 	handleClosed?: boolean;
+	contextInitialized?: boolean;
 	savedContext?: HleSnapshotCpuContext;
+}
+
+export interface HleSnapshotSuspendedGuiThreadEntry {
+	tid: number;
+	ctx: HleSnapshotCpuContext;
+	waitingForMessage?: boolean;
 }
 
 export interface HleSnapshotThreadState {
@@ -113,6 +120,7 @@ export interface HleSnapshotThreadState {
 	nextFutexSlot: number;
 	futexValues: number[];
 	threads: HleSnapshotThreadEntry[];
+	suspendedGuiThreads?: HleSnapshotSuspendedGuiThreadEntry[];
 	syncObjects: Array<[number, Record<string, unknown>]>;
 	namedEvents: Array<[string, number]>;
 	namedSemaphores: Array<[string, number]>;
@@ -1205,10 +1213,35 @@ export function saveX86HleSnapshot(
 		writeOff += chunk.byteLength;
 	}
 
-	// 3. Thread table (Win32ThreadManager).
+	// 3. Thread table (Win32ThreadManager) and per-TID suspended GUI thread contexts.
+	const serializeCpuCtx = (ctx: CooperativeCpuContext): HleSnapshotCpuContext => ({
+		regs: Array.from(ctx.regs),
+		eip: ctx.eip >>> 0,
+		eflags: ctx.eflags >>> 0,
+		fsBase: ctx.fsBase >>> 0,
+		xmmU32: Array.from(ctx.xmmU32),
+		mxcsr: ctx.mxcsr >>> 0,
+		mmU32: Array.from(ctx.mmU32),
+		st: Array.from(ctx.st),
+		fpuTop: ctx.fpuTop,
+		fpuStatusWord: ctx.fpuStatusWord,
+		fpuControlWord: ctx.fpuControlWord,
+		fpuTagWord: ctx.fpuTagWord,
+	});
+	const exportedSuspended = kernel.exportSuspendedGuiThreads();
+	const suspendedByTid = new Map<number, CooperativeCpuContext>();
+	const suspendedGuiThreads: HleSnapshotSuspendedGuiThreadEntry[] = [];
+	for (const entry of exportedSuspended) {
+		suspendedByTid.set(entry.tid >>> 0, entry.ctx);
+		suspendedGuiThreads.push({
+			tid: entry.tid >>> 0,
+			ctx: serializeCpuCtx(entry.ctx),
+			waitingForMessage: entry.waitingForMessage,
+		});
+	}
 	const threads: HleSnapshotThreadEntry[] = [];
 	for (const t of threadsInt.threadsByHandle.values()) {
-		const saved = t.savedContext;
+		const saved = t.savedContext ?? suspendedByTid.get(t.tid >>> 0);
 		threads.push({
 			handle: t.handle >>> 0,
 			tid: t.tid >>> 0,
@@ -1228,24 +1261,8 @@ export function saveX86HleSnapshot(
 			workerBacked: t.workerBacked,
 			...(t.running !== undefined ? { running: t.running } : {}),
 			...(t.handleClosed !== undefined ? { handleClosed: t.handleClosed } : {}),
-			...(saved
-				? {
-						savedContext: {
-							regs: Array.from(saved.regs),
-							eip: saved.eip >>> 0,
-							eflags: saved.eflags >>> 0,
-							fsBase: saved.fsBase >>> 0,
-							xmmU32: Array.from(saved.xmmU32),
-							mxcsr: saved.mxcsr >>> 0,
-							mmU32: Array.from(saved.mmU32),
-							st: Array.from(saved.st),
-							fpuTop: saved.fpuTop,
-							fpuStatusWord: saved.fpuStatusWord,
-							fpuControlWord: saved.fpuControlWord,
-							fpuTagWord: saved.fpuTagWord,
-						},
-					}
-				: {}),
+			...(t.contextInitialized !== undefined ? { contextInitialized: t.contextInitialized } : {}),
+			...(saved ? { savedContext: serializeCpuCtx(saved) } : {}),
 		});
 	}
 
@@ -1348,6 +1365,7 @@ export function saveX86HleSnapshot(
 			nextFutexSlot: threadsInt.nextFutexSlot,
 			futexValues,
 			threads,
+			...(suspendedGuiThreads.length > 0 ? { suspendedGuiThreads } : {}),
 			syncObjects: Array.from(threadsInt.syncObjects.entries()).map(([h, obj]) => [
 				h >>> 0,
 				sanitizeForJson(obj as unknown as Record<string, unknown>),
@@ -1852,25 +1870,32 @@ function restorePostMemoryState(
 	for (let i = 0; i < header.threads.futexValues.length && i < kernel.threads.futex.length; i++) {
 		kernel.threads.futex[i] = header.threads.futexValues[i] | 0;
 	}
+	const deserializeCpuCtx = (raw: HleSnapshotCpuContext): CooperativeCpuContext => ({
+		regs: new Uint32Array(raw.regs),
+		eip: raw.eip >>> 0,
+		eflags: raw.eflags >>> 0,
+		fsBase: raw.fsBase >>> 0,
+		xmmU32: new Uint32Array(raw.xmmU32),
+		mxcsr: raw.mxcsr >>> 0,
+		mmU32: new Uint32Array(raw.mmU32),
+		st: new Float64Array(raw.st),
+		fpuTop: raw.fpuTop,
+		fpuStatusWord: raw.fpuStatusWord,
+		fpuControlWord: raw.fpuControlWord,
+		fpuTagWord: raw.fpuTagWord,
+	});
 	threadsInt.threadsByHandle.clear();
 	threadsInt.threadsByTid.clear();
 	for (const t of header.threads.threads) {
 		const savedContext: CooperativeCpuContext | undefined = t.savedContext
-			? {
-					regs: new Uint32Array(t.savedContext.regs),
-					eip: t.savedContext.eip >>> 0,
-					eflags: t.savedContext.eflags >>> 0,
-					fsBase: t.savedContext.fsBase >>> 0,
-					xmmU32: new Uint32Array(t.savedContext.xmmU32),
-					mxcsr: t.savedContext.mxcsr >>> 0,
-					mmU32: new Uint32Array(t.savedContext.mmU32),
-					st: new Float64Array(t.savedContext.st),
-					fpuTop: t.savedContext.fpuTop,
-					fpuStatusWord: t.savedContext.fpuStatusWord,
-					fpuControlWord: t.savedContext.fpuControlWord,
-					fpuTagWord: t.savedContext.fpuTagWord,
-				}
+			? deserializeCpuCtx(t.savedContext)
 			: undefined;
+		const contextInitialized =
+			t.contextInitialized !== undefined
+				? t.contextInitialized
+				: savedContext !== undefined
+					? true
+					: undefined;
 		const managed: ManagedThread = {
 			handle: t.handle >>> 0,
 			tid: t.tid >>> 0,
@@ -1890,6 +1915,7 @@ function restorePostMemoryState(
 			workerBacked: t.workerBacked,
 			...(t.running !== undefined ? { running: t.running } : {}),
 			...(t.handleClosed !== undefined ? { handleClosed: t.handleClosed } : {}),
+			...(contextInitialized !== undefined ? { contextInitialized } : {}),
 			...(savedContext ? { savedContext } : {}),
 		};
 		threadsInt.threadsByHandle.set(managed.handle, managed);
@@ -1902,6 +1928,13 @@ function restorePostMemoryState(
 			}
 		}
 	}
+	kernel.restoreSuspendedGuiThreads(
+		(header.threads.suspendedGuiThreads ?? []).map((entry) => ({
+			tid: entry.tid >>> 0,
+			ctx: deserializeCpuCtx(entry.ctx),
+			waitingForMessage: entry.waitingForMessage,
+		})),
+	);
 	threadsInt.syncObjects.clear();
 	// Deduplicate sync objects aliased via DuplicateHandle: both handles share
 	// the same underlying ManagedSyncObject (matching canonical .handle + .futexSlot)
