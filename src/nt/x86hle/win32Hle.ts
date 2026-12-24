@@ -2071,9 +2071,13 @@ export class Win32HleSubsystem {
 	private readonly keyState = new Uint8Array(256);
 	// VK_MENU or VK_F10 while it is the only key pressed since it went down
 	private altTapVk = 0;
-	// Tracks a WM_CHAR synthesized by TranslateMessage from WM_KEYDOWN so a trailing
-	// host-posted WM_CHAR for the same keystroke cannot double the character in Qt5.
-	private lastTranslatedChar: { hwnd: number; vk: number; charCode: number; timeMs: number } | null = null;
+	// Tracks active physical keydown slots keyed by (hwnd, vk, scanCode) so TranslateMessage
+	// and host-posted WM_CHAR deduplicate order-independently without dropping repeated keys.
+	private readonly activeKeydownChar = new Map<
+		string,
+		{ hwnd: number; vk: number; scanCode: number; charEmitted: boolean; source: 'none' | 'host' | 'translate'; timeMs: number }
+	>();
+	private lastKeydownKey: string | null = null;
 	private readonly clipboard = new Map<number, number>();
 	private clipboardOpen = false;
 	private captureHwnd = 0;
@@ -2784,6 +2788,45 @@ export class Win32HleSubsystem {
 		return all;
 	}
 
+	private applyKeyStateTransition(vk: number, isDown: boolean): void {
+		const vkByte = vk & 0xff;
+		const state = isDown ? 0x81 : 0x00;
+		// A lone Alt (or F10) press and release enters the menu bar; any key in between cancels it.
+		if (isDown) this.altTapVk = vkByte === 0x12 || vkByte === 0x79 ? vkByte : 0;
+		this.keyState[vkByte] = state;
+		// Mirror generic modifier VKs to left/right variants for games polling VK_LCONTROL/VK_LSHIFT/VK_LMENU.
+		if (vkByte === 0x10) {
+			this.keyState[0xa0] = state;
+			this.keyState[0xa1] = state;
+		} else if (vkByte === 0x11) {
+			this.keyState[0xa2] = state;
+			this.keyState[0xa3] = state;
+		} else if (vkByte === 0x12) {
+			this.keyState[0xa4] = state;
+			this.keyState[0xa5] = state;
+		}
+	}
+
+	private clearKeydownSlotsForVk(hwnd: number, vk: number): void {
+		const prefix = `${hwnd}:${vk & 0xff}:`;
+		for (const key of this.activeKeydownChar.keys()) {
+			if (key.startsWith(prefix)) {
+				this.activeKeydownChar.delete(key);
+				if (this.lastKeydownKey === key) this.lastKeydownKey = null;
+			}
+		}
+	}
+
+	private onDequeueKeyMessage(msg: Win32QueuedMessage): void {
+		if (msg.message === WM_KEYDOWN || msg.message === 0x0104 /* WM_SYSKEYDOWN */) {
+			this.applyKeyStateTransition(msg.wParam & 0xff, true);
+		} else if (msg.message === WM_KEYUP || msg.message === 0x0105 /* WM_SYSKEYUP */) {
+			const vk = msg.wParam & 0xff;
+			this.applyKeyStateTransition(vk, false);
+			this.clearKeydownSlotsForVk(msg.hwnd, vk);
+		}
+	}
+
 	postMessage(msg: Win32QueuedMessage): void {
 		const targetWin = this.windows.get(msg.hwnd);
 		if (msg.message === WM_COMMAND && this.handleShellMenuCommand(msg.wParam & 0xffff)) {
@@ -2849,15 +2892,19 @@ export class Win32HleSubsystem {
 					msg = { ...msg, hwnd: this.focusHwnd };
 				}
 			}
-			if (msg.message === WM_CHAR && this.lastTranslatedChar !== null) {
-				const prev = this.lastTranslatedChar;
-				const ch = msg.wParam & 0xffff;
-				if (prev.hwnd === msg.hwnd && prev.charCode === ch && Date.now() - prev.timeMs <= 150) {
-					// TranslateMessage already synthesized this WM_CHAR from the preceding WM_KEYDOWN.
-					this.lastTranslatedChar = null;
-					return;
+			if (msg.message === WM_CHAR || msg.message === 0x0106 /* WM_SYSCHAR */) {
+				// Order-independent dedup: if an active physical keydown slot already emitted a WM_CHAR
+				// (via TranslateMessage or a prior host WM_CHAR), drop the duplicate; otherwise claim it.
+				if (this.lastKeydownKey !== null) {
+					const slot = this.activeKeydownChar.get(this.lastKeydownKey);
+					if (slot && slot.hwnd === msg.hwnd && Date.now() - slot.timeMs <= 250) {
+						if (slot.charEmitted) {
+							return;
+						}
+						slot.charEmitted = true;
+						slot.source = 'host';
+					}
 				}
-				this.lastTranslatedChar = null;
 			}
 		}
 		if (
@@ -2867,27 +2914,35 @@ export class Win32HleSubsystem {
 			msg.message === 0x0105 /* WM_SYSKEYUP */
 		) {
 			const vk = msg.wParam & 0xff;
-			const state = msg.message === WM_KEYDOWN || msg.message === 0x0104 ? 0x81 : 0x00;
-			if (
-				this.lastTranslatedChar !== null &&
-				((state === 0 && this.lastTranslatedChar.vk === vk) ||
-					(state !== 0 && vk !== 0x10 && vk !== 0x11 && vk !== 0x12))
-			) {
-				this.lastTranslatedChar = null;
-			}
-			// a lone Alt (or F10) press and release enters the menu bar; any key in between cancels it
-			if (state !== 0) this.altTapVk = vk === 0x12 || vk === 0x79 ? vk : 0;
-			this.keyState[vk] = state;
-			// Mirror generic modifier VKs to left/right variants for games polling VK_LCONTROL/VK_LSHIFT/VK_LMENU.
-			if (vk === 0x10) {
-				this.keyState[0xa0] = state;
-				this.keyState[0xa1] = state;
-			} else if (vk === 0x11) {
-				this.keyState[0xa2] = state;
-				this.keyState[0xa3] = state;
-			} else if (vk === 0x12) {
-				this.keyState[0xa4] = state;
-				this.keyState[0xa5] = state;
+			const scanCode = (msg.lParam >>> 16) & 0xff;
+			const isDown = msg.message === WM_KEYDOWN || msg.message === 0x0104;
+			if (isDown) {
+				// Record a fresh physical keydown slot for non-modifier keys so repeated presses ("AAAA")
+				// each emit one character while TranslateMessage + host WM_CHAR collapse to one.
+				if (vk !== 0x10 && vk !== 0x11 && vk !== 0x12 && (vk < 0xa0 || vk > 0xa5)) {
+					const key = `${msg.hwnd}:${vk}:${scanCode}`;
+					this.activeKeydownChar.set(key, {
+						hwnd: msg.hwnd,
+						vk,
+						scanCode,
+						charEmitted: false,
+						source: 'none',
+						timeMs: Date.now(),
+					});
+					this.lastKeydownKey = key;
+				}
+				this.applyKeyStateTransition(vk, true);
+			} else {
+				// Do not clear keyState[vk] synchronously on WM_KEYUP while an earlier WM_KEYDOWN is
+				// still queued; otherwise TranslateMessage/GetKeyboardState sees VK_SHIFT=0 when
+				// processing the queued shifted WM_KEYDOWN. Dequeue updates keyState in order.
+				const hasPendingKeydown = this.messageQueue.some(
+					(qm) => qm.message === WM_KEYDOWN || qm.message === 0x0104,
+				);
+				if (!hasPendingKeydown) {
+					this.applyKeyStateTransition(vk, false);
+					this.clearKeydownSlotsForVk(msg.hwnd, vk);
+				}
 			}
 		} else if (
 			msg.message === WM_MOUSEMOVE ||
@@ -6601,10 +6656,19 @@ export class Win32HleSubsystem {
 		msgMax = 0,
 	): number {
 		const hasMsgRange = msgMin !== 0 || msgMax !== 0;
+		const charOnlyLookahead =
+			hasMsgRange &&
+			((msgMin === WM_CHAR && msgMax === WM_CHAR) ||
+				(msgMin === 0x0106 /* WM_SYSCHAR */ && msgMax === 0x0106));
 		for (let i = 0; i < this.messageQueue.length; i++) {
 			const m = this.messageQueue[i];
 			if (!this.messageBelongsToThread(m, tid)) continue;
 			if (hWndFilter !== 0 && m.hwnd !== hWndFilter) continue;
+			// Do not let PeekMessage(WM_CHAR) during WM_KEYDOWN(VK_SHIFT) steal a WM_CHAR
+			// belonging to a later queued WM_KEYDOWN in the same synchronous burst.
+			if (charOnlyLookahead && (m.message === WM_KEYDOWN || m.message === 0x0104 /* WM_SYSKEYDOWN */)) {
+				return -1;
+			}
 			if (hasMsgRange && (m.message < msgMin || m.message > msgMax)) continue;
 			return i;
 		}
@@ -15171,6 +15235,7 @@ export class Win32HleSubsystem {
 					ptX: this.cursorX,
 					ptY: this.cursorY,
 				};
+				this.onDequeueKeyMessage(msg);
 				this.writeMsgStruct(lpMsg, msg, this.isX64Cpu(cpu));
 				this.returnStdcall(cpu, msg.message === WM_QUIT ? 0 : 1, 4);
 				return;
@@ -15230,6 +15295,9 @@ export class Win32HleSubsystem {
 				}
 				this.consecutiveEmptyPeeks = 0;
 				const msg = (wRemoveMsg & 1) !== 0 ? this.messageQueue.splice(qIdx, 1)[0] : this.messageQueue[qIdx];
+				if ((wRemoveMsg & 1) !== 0 && msg) {
+					this.onDequeueKeyMessage(msg);
+				}
 				this.writeMsgStruct(lpMsg, msg, this.isX64Cpu(cpu));
 				this.returnStdcall(cpu, 1, 5);
 				return;
@@ -15243,6 +15311,16 @@ export class Win32HleSubsystem {
 					if (message === WM_KEYDOWN) {
 						const hwnd = this.readPtr(cpu, lpMsg + 0);
 						const vk = isX64 ? this.readPtr(cpu, lpMsg + 16) : this.mem.readU32(lpMsg + 8);
+						const lParamVal = isX64 ? this.readPtr(cpu, lpMsg + 24) : this.mem.readU32(lpMsg + 12);
+						const vkByte = vk & 0xff;
+						const scanCode = (lParamVal >>> 16) & 0xff;
+						const slotKey = `${hwnd}:${vkByte}:${scanCode}`;
+						const existingSlot = this.activeKeydownChar.get(slotKey);
+						if (existingSlot && existingSlot.charEmitted && existingSlot.source === 'host') {
+							// Host-posted WM_CHAR already claimed this physical keydown.
+							this.returnStdcall(cpu, 1, 1);
+							return;
+						}
 						// Check whether the host already queued a WM_CHAR / WM_SYSCHAR for this keystroke
 						// (even if an intervening WM_TIMER, WM_USER, or WM_KEYUP sits at messageQueue[0]).
 						let hasQueuedChar = false;
@@ -15258,13 +15336,17 @@ export class Win32HleSubsystem {
 							}
 						}
 						if (hasQueuedChar) {
+							if (existingSlot) {
+								existingSlot.charEmitted = true;
+								existingSlot.source = 'host';
+							}
 							this.returnStdcall(cpu, 1, 1);
 							return;
 						}
 						const shiftDown =
 							((this.keyState[0x10] | this.keyState[0xa0] | this.keyState[0xa1]) & 0x80) !== 0;
 						const capsOn = (this.keyState[0x14] & 0x01) !== 0;
-						const translated = translateVkToUsChar(vk & 0xff, shiftDown, capsOn);
+						const translated = translateVkToUsChar(vkByte, shiftDown, capsOn);
 						let charCode = 0;
 						if (translated !== null && translated.length > 0) {
 							charCode = translated.charCodeAt(0);
@@ -15272,17 +15354,20 @@ export class Win32HleSubsystem {
 							charCode = vk;
 						}
 						if (charCode !== 0) {
-							this.lastTranslatedChar = {
+							this.activeKeydownChar.set(slotKey, {
 								hwnd,
-								vk: vk & 0xff,
-								charCode,
+								vk: vkByte,
+								scanCode,
+								charEmitted: true,
+								source: 'translate',
 								timeMs: Date.now(),
-							};
+							});
+							this.lastKeydownKey = slotKey;
 							this.messageQueue.unshift({
 								hwnd,
 								message: WM_CHAR,
 								wParam: charCode,
-								lParam: isX64 ? this.readPtr(cpu, lpMsg + 24) : this.mem.readU32(lpMsg + 12),
+								lParam: lParamVal,
 								time: (Date.now() - this.startTimeMs) >>> 0,
 								ptX: this.cursorX,
 								ptY: this.cursorY,
