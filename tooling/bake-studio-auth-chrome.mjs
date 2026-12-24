@@ -663,9 +663,27 @@ async function main() {
 			console.log(
 				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length}/${(st.allWins || []).length} gl=${glActive ? `active(sh=${glShaders},dr=${glDraws},sw=${glSwaps})` : 'off'} ${eglSummary} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
 			);
-			if (st.allWins && st.allWins.length !== (globalThis.__lastAllWinsCount || 0)) {
+			if (st.allWins && (st.allWins.length !== (globalThis.__lastAllWinsCount || 0) || (egl?.eglCreateWindowSurfaceCount ?? 0) !== (globalThis.__lastEglSurfCount || 0))) {
 				globalThis.__lastAllWinsCount = st.allWins.length;
+				globalThis.__lastEglSurfCount = egl?.eglCreateWindowSurfaceCount ?? 0;
 				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] allWins=${JSON.stringify(st.allWins)}`);
+			}
+			if ((egl?.eglSwapBuffersCount ?? 0) >= 1 && !globalThis.__savedFirstEglSwapPng) {
+				globalThis.__savedFirstEglSwapPng = true;
+				try {
+					const shot1 = await cdp.send('Page.captureScreenshot', { format: 'png' }, 20000);
+					const buf1 = Buffer.from(shot1.data, 'base64');
+					const p1 = path.join(ARTIFACTS_DIR, 'chrome-bake-prelogin.png');
+					fs.writeFileSync(p1, buf1);
+					const px1 = decodePngRegionStats(buf1, null);
+					const domInfo = await cdp.send('Runtime.evaluate', {
+						expression: `JSON.stringify(Array.from(document.querySelectorAll('[data-hwnd]')).map(el => ({ hwnd: el.getAttribute('data-hwnd'), cls: el.className, r: el.getBoundingClientRect().toJSON(), canvases: el.querySelectorAll('canvas').length })))`,
+						returnByValue: true,
+					}, 10000);
+					console.log(`[chrome-bake ${elapsed.toFixed(1)}s] FIRST_EGL_SWAP_PNG=${p1} distinctColors=${px1.distinctColors} top=${JSON.stringify(px1.topColors?.slice(0, 6))} dom=${domInfo.result?.value}`);
+				} catch (e1) {
+					console.log(`[chrome-bake] FIRST_EGL_SWAP_PNG_ERR=${e1.message}`);
+				}
 			}
 			if (bs.exited) {
 				console.log('[chrome-bake] guestLogs tail:', JSON.stringify(st.lastLogs || [], null, 2));
@@ -675,7 +693,13 @@ async function main() {
 				throw new Error(`Runtime stage=error at ${elapsed.toFixed(0)}s: ${st.error || 'unknown'}`);
 			}
 			if (seenShowStartPage && (seenPreloaded || snapArg === 'menu') && !guiInCond && bs.cachedGfxMode !== 9 && qDelta <= 50 && (st.fbUpdates > 60 || snapArg === 'auth')) {
-				const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 20000);
+				let shot;
+				try {
+					shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, 45000);
+				} catch (shotErr) {
+					console.log(`[chrome-bake ${elapsed.toFixed(0)}s] screenshot timeout/err (continuing): ${shotErr.message}`);
+					continue;
+				}
 				const pngBuf = Buffer.from(shot.data, 'base64');
 				const pngPath = path.join(ARTIFACTS_DIR, 'chrome-bake-startpage.png');
 				fs.writeFileSync(pngPath, pngBuf);

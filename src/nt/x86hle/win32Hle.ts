@@ -19416,10 +19416,18 @@ export class Win32HleSubsystem {
 				// On Windows, a top-level window's previous parent is the desktop window,
 				// never NULL (NULL indicates failure and causes Qt's setParent_sys to fail).
 				const prev = win.parentHwnd !== 0 ? win.parentHwnd : HWND_DESKTOP;
+				const wasTopLevel = !this.isChildWindow(win);
 				const isDesktopTarget = hNewParent === 0 || (hNewParent >>> 0) === HWND_DESKTOP;
 				win.parentHwnd = isDesktopTarget ? 0 : hNewParent;
 				if (!isDesktopTarget && (hNewParent >>> 0) !== HWND_MESSAGE) {
 					win.style = (win.style | WS_CHILD) >>> 0;
+					if (wasTopLevel) {
+						const parentWin = this.windows.get(hNewParent);
+						if (parentWin && win.x === parentWin.x && win.y === parentWin.y) {
+							win.x = 0;
+							win.y = 0;
+						}
+					}
 				} else if (isDesktopTarget) {
 					win.style = (win.style & ~WS_CHILD) >>> 0;
 				}

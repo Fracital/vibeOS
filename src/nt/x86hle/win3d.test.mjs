@@ -753,3 +753,89 @@ test('WebGL2EglBackend exposes shaderCompileCount, shaderCompileErrors, lastGlEr
 	assert.equal(stats.contextLostCount, 0);
 	assert.equal(stats.swapBuffersCount, 1);
 });
+
+test('WebGL2EglBackend mirrors dual-target buffers across ARRAY_BUFFER and ELEMENT_ARRAY_BUFFER without WebGL2 target conflict', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextBufId = 1;
+	const created = [];
+	const deleted = [];
+	let boundArray = null;
+	let boundElement = null;
+	const glStub = {
+		createBuffer: () => {
+			const b = { id: nextBufId++, boundKind: null, bytes: null };
+			created.push(b);
+			return b;
+		},
+		deleteBuffer: (b) => {
+			if (b) deleted.push(b.id);
+		},
+		bindBuffer: (target, b) => {
+			if (b) {
+				const kind = target === 0x8893 ? 'element' : 'array';
+				if (b.boundKind && b.boundKind !== kind) {
+					throw new Error(`WebGL2 target conflict: buffer ${b.id} bound as ${b.boundKind} then ${kind}`);
+				}
+				b.boundKind = kind;
+			}
+			if (target === 0x8893) boundElement = b;
+			else if (target === 0x8892) boundArray = b;
+		},
+		bufferData: (target, data) => {
+			const b = target === 0x8893 ? boundElement : boundArray;
+			assert.ok(b, `bufferData target 0x${target.toString(16)} must have a bound buffer`);
+			b.bytes = typeof data === 'number' ? new Uint8Array(data) : new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+		},
+		bufferSubData: (target, offset, data) => {
+			const b = target === 0x8893 ? boundElement : boundArray;
+			assert.ok(b && b.bytes, `bufferSubData target 0x${target.toString(16)} must have allocated storage`);
+			b.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset);
+		},
+	};
+
+	const backend = new WebGL2EglBackend(4, 4, glStub);
+	const callStdcall = (fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+
+	const pBuf = mem.heapAlloc(4, true);
+	callStdcall('glGenBuffers', [1, pBuf]);
+	const guestBuf = mem.readU32(pBuf);
+	assert.ok(guestBuf > 0);
+
+	// Bind as ARRAY_BUFFER and upload initial bytes (Qt QSGBatchRenderer uploads vertices/indices on one VBO)
+	callStdcall('glBindBuffer', [0x8892, guestBuf]);
+	const payload = mem.heapAlloc(8, true);
+	mem.writeU32(payload, 0x00010000);
+	mem.writeU32(payload + 4, 0x00030002);
+	callStdcall('glBufferData', [0x8892, 8, payload, 0x88e4]);
+
+	// Now bind the same guest buffer ID to ELEMENT_ARRAY_BUFFER: must allocate a distinct mirror WebGLBuffer with identical bytes.
+	callStdcall('glBindBuffer', [0x8893, guestBuf]);
+	assert.ok(boundArray && boundElement);
+	assert.notEqual(boundArray.id, boundElement.id);
+	assert.deepEqual(Array.from(boundElement.bytes), [0, 0, 1, 0, 2, 0, 3, 0]);
+
+	// glBufferSubData on ARRAY_BUFFER must also update the ELEMENT_ARRAY_BUFFER mirror.
+	const patch = mem.heapAlloc(4, true);
+	mem.writeU32(patch, 0x00050004);
+	callStdcall('glBufferSubData', [0x8892, 4, 4, patch]);
+	assert.deepEqual(Array.from(boundArray.bytes), [0, 0, 1, 0, 4, 0, 5, 0]);
+	assert.deepEqual(Array.from(boundElement.bytes), [0, 0, 1, 0, 4, 0, 5, 0]);
+
+	// glDeleteBuffers must delete both the array buffer and the element mirror.
+	callStdcall('glDeleteBuffers', [1, pBuf]);
+	assert.ok(deleted.includes(boundArray.id));
+	assert.ok(deleted.includes(boundElement.id));
+});

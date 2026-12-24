@@ -107,7 +107,14 @@ class FakeElement {
 		this.tagName = tagName.toUpperCase();
 		this.children = [];
 		this.parentNode = null;
-		this.style = {};
+		this.style = {
+			getPropertyValue(k) {
+				return this[k] ?? '';
+			},
+			setProperty(k, v) {
+				this[k] = String(v);
+			},
+		};
 		this.dataset = {};
 		this._className = '';
 		this.classList = new FakeClassList(this);
@@ -1750,5 +1757,176 @@ test('Heap adjacency audit hook detects and dumps overlapping and adjacent block
 	assert.ok(
 		stderrLines.some((l) => l.includes('[win32-heap-audit] faultAddr=') && l.includes('eip=0x7c9d20') && l.includes('overlapLive=true')),
 		'audit hook must log faultAddr, eip, and overlapLive=true',
+	);
+});
+
+test('Orphaned messages for terminated threads are pruned so getNextWakeDelayMs stays Infinity and WaitMessage idles; mainTid posts trigger onWake', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({ kernel: ntKernel, compatProfile: 'win10', memoryMb: 16 });
+	kernel.win32.interactiveMode = true;
+
+	let wakeCount = 0;
+	kernel.win32.setWakeCallback(() => {
+		wakeCount++;
+	});
+
+	// Create a secondary thread and a window owned by that thread, then enqueue a message
+	// for both its targetTid and its window before terminating the thread.
+	const created = kernel.win32.threads.createThread(0x0040_1000, 0, 0, 0);
+	const deadTid = created.tid;
+	const deadHwnd = 0x10054;
+	kernel.win32.windows.set(deadHwnd, {
+		hwnd: deadHwnd,
+		parentHwnd: 0,
+		ownerTid: deadTid,
+		className: 'OrphanTestClass',
+		text: '',
+		x: 0,
+		y: 0,
+		width: 100,
+		height: 100,
+		style: 0,
+		exStyle: 0,
+		visible: false,
+		minimized: false,
+		maximized: false,
+		enabled: true,
+		wndProc: 0x0040_2000,
+		hMenu: 0,
+		hInstance: 0,
+		hbrBackground: 0,
+		hIcon: 0,
+		hCursor: 0,
+		needsPaint: false,
+		hasUpdateRegion: false,
+		dirty: false,
+		surface: { width: 100, height: 100, rgba: new Uint8ClampedArray(100 * 100 * 4), dirty: false },
+		framebuffer: new Uint8ClampedArray(100 * 100 * 4),
+		lastFramebufferSource: 'gdi',
+		gdiDrewSincePresent: false,
+		userData: 0,
+		dlgProc: 0,
+		dlgResult: 0,
+		extraBytes: new Uint8Array(0),
+		props: new Map(),
+	});
+
+	// Queue messages while thread is alive, then terminate it.
+	await callWin32Api(kernel, 'user32.dll', 'PostThreadMessageW', [deadTid, 0x0401, 1, 2]);
+	await callWin32Api(kernel, 'user32.dll', 'PostMessageW', [deadHwnd, 0x0402, 3, 4]);
+	assert.equal(kernel.win32.getNextWakeDelayMs(), 0, 'live secondary thread messages should wake stepLoop');
+
+	kernel.win32.threads.exitThread(deadTid, 0);
+
+	// Orphaned messages must be pruned so getNextWakeDelayMs no longer spins at 0 and WaitMessage idles.
+	assert.equal(kernel.win32.getNextWakeDelayMs(), Number.POSITIVE_INFINITY, 'orphaned messages must not force getNextWakeDelayMs to 0');
+	kernel.win32.waitingForMessage = false;
+	await callWin32Api(kernel, 'user32.dll', 'WaitMessage', []);
+	assert.equal(kernel.win32.waitingForMessage, true, 'main GUI thread WaitMessage must idle once orphans are pruned');
+
+	// Verify PostMessageW, SendNotifyMessageW, PostThreadMessageW, and attachHwndDomBridge wake mainTid.
+	const mainTid = kernel.win32.threads.mainTid;
+	const checkWake = async (fn) => {
+		kernel.win32.waitingForMessage = true;
+		const before = wakeCount;
+		await fn();
+		assert.equal(kernel.win32.waitingForMessage, false);
+		assert.equal(wakeCount, before + 1);
+	};
+
+	await checkWake(() => callWin32Api(kernel, 'user32.dll', 'PostMessageW', [0, 0x0410, 0, 0]));
+	await checkWake(() => callWin32Api(kernel, 'user32.dll', 'SendNotifyMessageW', [0, 0x0411, 0, 0]));
+	await checkWake(() => callWin32Api(kernel, 'user32.dll', 'PostThreadMessageW', [mainTid, 0x0412, 0, 0]));
+
+	let bridgeDispatch = null;
+	kernel.win32.attachHwndDomBridge({
+		syncCreate() {},
+		setCallbacks(cbs) {
+			bridgeDispatch = cbs.dispatchMessage;
+		},
+	});
+	assert.ok(bridgeDispatch, 'attachHwndDomBridge must register dispatchMessage');
+	await checkWake(() => {
+		bridgeDispatch({ hwnd: 0, message: 0x0413, wParam: 0, lParam: 0 });
+	});
+});
+
+test('Win32HtmlRenderer releases and reattaches child canvases when a window transitions across hostModeMismatch', () => {
+	const doc = new FakeDocument();
+	const container = doc.createElement('div');
+	doc.body.appendChild(container);
+	const renderer = new Win32HtmlRenderer(container, {
+		theme: 'win10',
+		osProfile: 'win10',
+		embedded: true,
+		autoInjectStyles: false,
+		enableAudio: false,
+	});
+
+	const makeChild = (hwnd, parentHwnd, w, h) => ({
+		hwnd,
+		parentHwnd,
+		className: 'Qt5159QWindowOwnDCIcon',
+		isStandardControl: false,
+		text: 'RobloxStudio',
+		rect: { left: 0, top: 0, right: w, bottom: h },
+		clientRect: { left: 0, top: 0, right: w, bottom: h },
+		style: 0x5600_0000,
+		exStyle: 0,
+		controlId: 0,
+		visible: true,
+		enabled: true,
+		menu: null,
+		children: [],
+	});
+
+	const splashWin = {
+		hwnd: 0x1001c,
+		parentHwnd: 0,
+		className: 'Qt5159QWindowIcon',
+		isStandardControl: false,
+		text: 'RobloxStudio',
+		rect: { left: 0, top: 0, right: 600, bottom: 300 },
+		clientRect: { left: 0, top: 0, right: 600, bottom: 300 },
+		style: 0x9000_0000,
+		exStyle: 0,
+		controlId: 0,
+		visible: true,
+		enabled: true,
+		menu: null,
+		children: [],
+	};
+	const mainWin = {
+		hwnd: 0x10020,
+		parentHwnd: 0,
+		className: 'Qt5159QWindowIcon',
+		isStandardControl: false,
+		text: 'Roblox Studio',
+		rect: { left: 0, top: 0, right: 1024, bottom: 701 },
+		clientRect: { left: 0, top: 0, right: 1024, bottom: 701 },
+		style: 0x10cf_0000,
+		exStyle: 0,
+		controlId: 0,
+		visible: true,
+		enabled: true,
+		menu: null,
+		children: [makeChild(0x10078, 0x10020, 1022, 699)],
+	};
+
+	// Frame 1: splash is primary, mainWin (with child 0x10078) is secondary.
+	renderer.renderWindowTree({ windows: [splashWin, mainWin], activeHwnd: 0x1001c });
+	// Frame 2: splash closes, mainWin promotes to primary (triggers hostModeMismatch).
+	renderer.renderWindowTree({ windows: [mainWin], activeHwnd: 0x10020 });
+
+	const childRec = renderer.childCanvases.get(0x10078);
+	assert.ok(childRec, 'child canvas record for 0x10078 must exist after hostModeMismatch promotion');
+	const newMainRec = renderer.windows.get(0x10020);
+	assert.ok(newMainRec, 'main window record for 0x10020 must exist');
+	const newChildWrap = newMainRec.controls.get(0x10078);
+	assert.ok(newChildWrap, 'new control wrapper for 0x10078 must exist in promoted primary window');
+	assert.equal(
+		childRec.canvas.parentNode,
+		newChildWrap,
+		'0x10078 child canvas must be attached to the live promoted wrapper, not stranded on the removed root',
 	);
 });

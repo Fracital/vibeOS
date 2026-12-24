@@ -157,6 +157,8 @@ export class WebGL2EglBackend {
 	private readonly programs = new Map<number, WebGLProgram>();
 	private readonly programUniforms = new Map<number, ProgramUniformMap>();
 	private readonly buffers = new Map<number, WebGLBuffer>();
+	private readonly elementBuffers = new Map<number, WebGLBuffer>();
+	private readonly bufferShadows = new Map<number, { data: Uint8Array; usage: number }>();
 	private readonly textures = new Map<number, WebGLTexture>();
 	private readonly framebuffers = new Map<number, WebGLFramebuffer>();
 	private readonly renderbuffers = new Map<number, WebGLRenderbuffer>();
@@ -435,6 +437,86 @@ export class WebGL2EglBackend {
 		const gl = this.gl;
 		if (!gl) return;
 		gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.get(this.boundArrayBufferId) ?? null);
+	}
+
+	// WebGL2 forbids binding the same WebGLBuffer to both GL_ARRAY_BUFFER and
+	// GL_ELEMENT_ARRAY_BUFFER (raising GL_INVALID_OPERATION 0x502), whereas OpenGL ES 2/3
+	// and Qt5 QSGBatchRenderer routinely pack vertices and indices into one shared buffer.
+	// Maintain a lazy GL_ELEMENT_ARRAY_BUFFER mirror synced via bufferShadows.
+	private resolveWebGlBuffer(target: number, id: number): WebGLBuffer | null {
+		const gl = this.gl;
+		if (!gl || id === 0) return null;
+		if (target === GL_ELEMENT_ARRAY_BUFFER) {
+			let eb = this.elementBuffers.get(id);
+			if (!eb && this.buffers.has(id)) {
+				const created = gl.createBuffer();
+				if (created) {
+					eb = created;
+					this.elementBuffers.set(id, eb);
+					const shadow = this.bufferShadows.get(id);
+					if (shadow) {
+						gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, eb);
+						gl.bufferData(GL_ELEMENT_ARRAY_BUFFER, shadow.data, shadow.usage);
+					}
+				}
+			}
+			return eb ?? null;
+		}
+		return this.buffers.get(id) ?? null;
+	}
+
+	private syncDualBufferData(target: number, data: Uint8Array | null, size: number, usage: number): void {
+		const gl = this.gl;
+		if (!gl) return;
+		const id = target === GL_ELEMENT_ARRAY_BUFFER ? this.boundElementArrayBufferId : this.boundArrayBufferId;
+		if (id === 0) return;
+		const copy = data ? new Uint8Array(data) : new Uint8Array(size);
+		this.bufferShadows.set(id, { data: copy, usage });
+		if (target === GL_ARRAY_BUFFER) {
+			const eb = this.elementBuffers.get(id);
+			if (eb) {
+				const prevEb = this.resolveWebGlBuffer(GL_ELEMENT_ARRAY_BUFFER, this.boundElementArrayBufferId);
+				gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, eb);
+				gl.bufferData(GL_ELEMENT_ARRAY_BUFFER, copy, usage);
+				gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevEb);
+			}
+		} else if (target === GL_ELEMENT_ARRAY_BUFFER) {
+			const ab = this.buffers.get(id);
+			if (ab) {
+				const prevAb = this.buffers.get(this.boundArrayBufferId) ?? null;
+				gl.bindBuffer(GL_ARRAY_BUFFER, ab);
+				gl.bufferData(GL_ARRAY_BUFFER, copy, usage);
+				gl.bindBuffer(GL_ARRAY_BUFFER, prevAb);
+			}
+		}
+	}
+
+	private syncDualBufferSubData(target: number, offset: number, bytes: Uint8Array): void {
+		const gl = this.gl;
+		if (!gl) return;
+		const id = target === GL_ELEMENT_ARRAY_BUFFER ? this.boundElementArrayBufferId : this.boundArrayBufferId;
+		if (id === 0) return;
+		const shadow = this.bufferShadows.get(id);
+		if (shadow && offset + bytes.length <= shadow.data.length) {
+			shadow.data.set(bytes, offset);
+		}
+		if (target === GL_ARRAY_BUFFER) {
+			const eb = this.elementBuffers.get(id);
+			if (eb) {
+				const prevEb = this.resolveWebGlBuffer(GL_ELEMENT_ARRAY_BUFFER, this.boundElementArrayBufferId);
+				gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, eb);
+				gl.bufferSubData(GL_ELEMENT_ARRAY_BUFFER, offset, bytes);
+				gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevEb);
+			}
+		} else if (target === GL_ELEMENT_ARRAY_BUFFER) {
+			const ab = this.buffers.get(id);
+			if (ab) {
+				const prevAb = this.buffers.get(this.boundArrayBufferId) ?? null;
+				gl.bindBuffer(GL_ARRAY_BUFFER, ab);
+				gl.bufferSubData(GL_ARRAY_BUFFER, offset, bytes);
+				gl.bindBuffer(GL_ARRAY_BUFFER, prevAb);
+			}
+		}
 	}
 
 	swapBuffers(width: number, height: number): { width: number; height: number; rgba: Uint8Array } | null {
@@ -953,6 +1035,11 @@ export class WebGL2EglBackend {
 				if (prog) {
 					gl.linkProgram(prog);
 					this.programUniforms.set(progId, { byId: new Map(), byName: new Map(), nextLoc: 1 });
+					const linked = gl.getProgramParameter(prog, GL_LINK_STATUS);
+					if (!linked) {
+						const info = (gl.getProgramInfoLog(prog) ?? '').trim();
+						console.warn(`[webgl2-egl] glLinkProgram failed prog=${progId}: ${info}`);
+					}
 				}
 				returnStdcall(cpu, 0, 1);
 				return true;
@@ -1208,6 +1295,12 @@ export class WebGL2EglBackend {
 							gl.deleteBuffer(buf);
 							this.buffers.delete(id);
 						}
+						const eb = this.elementBuffers.get(id);
+						if (eb) {
+							gl.deleteBuffer(eb);
+							this.elementBuffers.delete(id);
+						}
+						this.bufferShadows.delete(id);
 						if (this.boundArrayBufferId === id) this.boundArrayBufferId = 0;
 						if (this.boundElementArrayBufferId === id) this.boundElementArrayBufferId = 0;
 					}
@@ -1220,7 +1313,7 @@ export class WebGL2EglBackend {
 				const id = readArg(cpu, 1) >>> 0;
 				if (target === GL_ARRAY_BUFFER) this.boundArrayBufferId = id;
 				else if (target === GL_ELEMENT_ARRAY_BUFFER) this.boundElementArrayBufferId = id;
-				gl.bindBuffer(target, this.buffers.get(id) ?? null);
+				gl.bindBuffer(target, this.resolveWebGlBuffer(target, id));
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
@@ -1230,9 +1323,12 @@ export class WebGL2EglBackend {
 				const pData = readArg(cpu, 2) >>> 0;
 				const usage = readArg(cpu, 3) >>> 0;
 				if (pData !== 0 && size > 0) {
-					gl.bufferData(target, mem.readBytes(pData, size), usage);
+					const bytes = mem.readBytes(pData, size);
+					gl.bufferData(target, bytes, usage);
+					this.syncDualBufferData(target, bytes, size, usage);
 				} else {
 					gl.bufferData(target, size, usage);
+					this.syncDualBufferData(target, null, size, usage);
 				}
 				returnStdcall(cpu, 0, 4);
 				return true;
@@ -1243,7 +1339,9 @@ export class WebGL2EglBackend {
 				const size = Math.max(0, readArg(cpu, 2) | 0);
 				const pData = readArg(cpu, 3) >>> 0;
 				if (pData !== 0 && size > 0) {
-					gl.bufferSubData(target, offset, mem.readBytes(pData, size));
+					const bytes = mem.readBytes(pData, size);
+					gl.bufferSubData(target, offset, bytes);
+					this.syncDualBufferSubData(target, offset, bytes);
 				}
 				returnStdcall(cpu, 0, 4);
 				return true;
@@ -1853,7 +1951,7 @@ export class WebGL2EglBackend {
 					else gl.drawElements(mode, count, indexType, drawOffset);
 					if (touched) this.restoreArrayBuffer();
 					if (usedScratchIbo) {
-						gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buffers.get(this.boundElementArrayBufferId) ?? null);
+						gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.resolveWebGlBuffer(GL_ELEMENT_ARRAY_BUFFER, this.boundElementArrayBufferId));
 					}
 					this.drawCount++;
 				}

@@ -8142,6 +8142,9 @@ export class Win32HtmlRenderer {
 				rec !== undefined &&
 				(rec.isPrimaryEmbedded !== expectFillMode || (rec.externalHost !== null) !== shouldUseExternalHost);
 			if (rec && hostModeMismatch) {
+				for (const childHwnd of rec.controls.keys()) {
+					this.releaseChildCanvas(childHwnd);
+				}
 				rec.root.remove();
 				rec.externalHost?.close();
 				this.windows.delete(winSnap.hwnd);
@@ -8185,6 +8188,9 @@ export class Win32HtmlRenderer {
 			for (const w of tree.windows) liveTreeHwnds.add(w.hwnd);
 			for (const [hwnd, rec] of this.windows.entries()) {
 				if (rec.lastSyncPass !== pass) {
+					for (const childHwnd of rec.controls.keys()) {
+						this.releaseChildCanvas(childHwnd);
+					}
 					rec.root.remove();
 					rec.externalHost?.close();
 					this.windows.delete(hwnd);
@@ -10124,7 +10130,12 @@ export class Win32HtmlRenderer {
 
 	private ensureChildCanvas(wrap: HTMLElement, hwnd: number): ChildCanvasRecord {
 		const existing = this.childCanvases.get(hwnd);
-		if (existing) return existing;
+		if (existing) {
+			if (existing.canvas.parentElement !== wrap) {
+				wrap.appendChild(existing.canvas);
+			}
+			return existing;
+		}
 		const childCanvas = this.doc.createElement('canvas');
 		childCanvas.className = 'w32-child-canvas';
 		wrap.appendChild(childCanvas);
