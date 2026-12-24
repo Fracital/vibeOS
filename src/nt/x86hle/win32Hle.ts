@@ -1839,9 +1839,10 @@ export class Win32HleSubsystem {
 		number,
 		{ key: string; startedAtMs: number; deadlineMs: number; loggedPark: boolean }
 	>();
-	// Bounded wall-clock deadline (ms) for main-thread INFINITE/near-infinite waits at
-	// callbackDepth === 0 when no network stream is active. Long enough for the 3-6 s
-	// OAuth login flow while preventing permanent stalls on never-signaled handles.
+	// Bounded wall-clock deadline (ms) for INFINITE/near-infinite waits across any guest
+	// thread (main or cooperative worker) when no network stream is active. 15 s gives
+	// ample headroom over the 3-6 s OAuth login flow (and pauses during active streams)
+	// while preventing permanent stalls on never-signaled handles.
 	mainInfiniteWaitTimeoutMs = 15_000;
 	private readonly pid: number;
 	private readonly tid = 1204;
@@ -12022,6 +12023,10 @@ export class Win32HleSubsystem {
 								this.returnStdcall(cpu, 0x0000_0102, argCount);
 								return;
 							}
+						} else if (!this.shouldKeepMainInfiniteWaitParked(fn, curTid, [hHandle])) {
+							this.coopWaitDeadlines.delete(curTid);
+							this.returnStdcall(cpu, 0x0000_0102, argCount);
+							return;
 						}
 						// Yield cooperative thread back to caller with EIP still at WaitForSingleObject
 						// so the main thread can signal the event and resume us later.
@@ -12030,6 +12035,7 @@ export class Win32HleSubsystem {
 						return;
 					}
 					this.coopWaitDeadlines.delete(curTid);
+					this.mainInfiniteWaitDeadlines.delete(curTid);
 					this.returnStdcall(cpu, pollRes, argCount);
 					return;
 				}
@@ -12265,12 +12271,17 @@ export class Win32HleSubsystem {
 								this.returnStdcall(cpu, 0x0000_0102, argCount);
 								return;
 							}
+						} else if (!this.shouldKeepMainInfiniteWaitParked(fn, tid, handles)) {
+							this.coopWaitDeadlines.delete(tid);
+							this.returnStdcall(cpu, 0x0000_0102, argCount);
+							return;
 						}
 						this.threads.markCooperativeWaitBlocked(tid, Math.min(dwMilliseconds, 100), undefined, handles);
 						this.yieldCooperativeThread = true;
 						return;
 					}
 					this.coopWaitDeadlines.delete(tid);
+					this.mainInfiniteWaitDeadlines.delete(tid);
 				}
 				if (res === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
 					const coop = this.threads.getRunnableCooperativeThreads(tid, performance.now());

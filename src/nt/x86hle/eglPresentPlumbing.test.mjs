@@ -776,3 +776,104 @@ test('main-thread INFINITE wait on a never-signaled handle parks without spinnin
 	assert.ok(suspendedParked >= 1);
 	assert.equal(kernel.cpu.regs[0] >>> 0, 0x0000_0102, 'hasSuspendedGuiThread path must not stall forever');
 });
+
+test('cooperative worker INFINITE wait on a never-signaled handle yields without spinning, logs per-TID, returns WAIT_TIMEOUT within deadline, and wakes immediately on SetEvent', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+
+	kernel.win32.mainInfiniteWaitTimeoutMs = 80;
+	const evNamePtr = kernel.mem.allocStaticStringW('CoopWorkerStuckEvent');
+	const hEvent = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, evNamePtr]);
+	assert.notEqual(hEvent, 0);
+
+	// Create a cooperative worker TID distinct from main TID so per-TID tracking is exercised.
+	const workerTidOut = kernel.mem.heapAlloc(4, true);
+	const workerProc = 0x0040_2200;
+	kernel.mem.writeBytes(workerProc, new Uint8Array([0x31, 0xc0, 0xc2, 0x04, 0x00]));
+	const hThread = await callWin32Api(kernel, 'kernel32.dll', 'CreateThread', [
+		0,
+		0,
+		workerProc,
+		0,
+		0x0000_0004 /* CREATE_SUSPENDED */,
+		workerTidOut,
+	]);
+	assert.notEqual(hThread, 0);
+	const workerTid = kernel.mem.readU32(workerTidOut) >>> 0;
+	assert.notEqual(workerTid, kernel.win32.threads.getCurrentTid());
+
+	const wfsoThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObject').thunkAddr;
+	const sp = 0x001f_e800;
+	const retAddr = 0x0040_1234;
+	const workerThread = kernel.win32.threads.getThreadByTid(workerTid);
+	assert.ok(workerThread);
+	const origTid = kernel.win32.threads.getCurrentTid();
+	const runWorkerWfso = async () => {
+		kernel.win32.inCooperativeThread = true;
+		kernel.win32.yieldCooperativeThread = false;
+		workerThread.running = true;
+		kernel.win32.threads.setCurrentTid(workerTid);
+		kernel.cpu.eip = wfsoThunk;
+		kernel.cpu.regs[4] = sp;
+		kernel.mem.writeU32(sp, retAddr);
+		kernel.mem.writeU32(sp + 4, hEvent >>> 0);
+		kernel.mem.writeU32(sp + 8, 0xffff_ffff); // INFINITE
+		try {
+			await kernel.win32.dispatch(kernel.cpu, wfsoThunk);
+			return {
+				yielded: kernel.win32.yieldCooperativeThread,
+				ret: kernel.cpu.regs[0] >>> 0,
+			};
+		} finally {
+			workerThread.running = false;
+			kernel.win32.inCooperativeThread = false;
+			kernel.win32.threads.setCurrentTid(origTid);
+		}
+	};
+
+	const insnsBefore = kernel.cpu.instructionCount;
+	let yieldedCount = 0;
+	let lastRet = -1;
+	const t0 = Date.now();
+	while (Date.now() - t0 < 500) {
+		const r = await runWorkerWfso();
+		if (r.yielded) {
+			yieldedCount += 1;
+			await new Promise((res) => setTimeout(res, 15));
+			continue;
+		}
+		lastRet = r.ret;
+		break;
+	}
+	const insnsSpent = kernel.cpu.instructionCount - insnsBefore;
+
+	assert.ok(yieldedCount >= 1, `expected cooperative worker to yield before deadline, got ${yieldedCount}`);
+	assert.equal(lastRet, 0x0000_0102, 'cooperative worker INFINITE wait must return WAIT_TIMEOUT after deadline');
+	assert.equal(insnsSpent, 0, `expected 0 guest spin instructions during worker wait, got ${insnsSpent}`);
+	assert.ok(
+		stderrLines.some(
+			(l) =>
+				l.includes('[win32-wait]') &&
+				l.includes('timeout') &&
+				l.includes(`tid=0x${workerTid.toString(16)}`) &&
+				l.toLowerCase().includes('coopworkerstuckevent'),
+		),
+		`expected per-TID unsignaled handle log for worker 0x${workerTid.toString(16)}, got: ${JSON.stringify(stderrLines)}`,
+	);
+
+	// Signal check: while worker is parked on hEvent, SetEvent makes the next poll return WAIT_OBJECT_0 immediately.
+	const rParked = await runWorkerWfso();
+	assert.equal(rParked.yielded, true, 'worker must yield while event is unsignaled');
+	await callWin32Api(kernel, 'kernel32.dll', 'SetEvent', [hEvent]);
+	const rWoken = await runWorkerWfso();
+	assert.equal(rWoken.yielded, false, 'signaled event must resume worker immediately');
+	assert.equal(rWoken.ret, 0, 'signaled event must return WAIT_OBJECT_0');
+});
