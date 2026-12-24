@@ -2082,6 +2082,117 @@ export class X86HleKernel {
 		throw err;
 	}
 
+	/**
+	 * Deliver a 32-bit hardware GuestMemoryError as a Win32 EXCEPTION_ACCESS_VIOLATION
+	 * (0xc0000005) down the faulting thread's FS:[0] SEH registration chain using the
+	 * standard x86 EXCEPTION_RECORD (80B) + CONTEXT (716B, CONTEXT_FULL=0x1003f) layout.
+	 * Returns true if a handler returned ExceptionContinueExecution (0) and restored
+	 * execution context; returns false if unhandled.
+	 */
+	private async tryDeliverGuestAccessViolationSeh(
+		err: GuestMemoryError,
+		thread: ManagedThread | null,
+	): Promise<boolean> {
+		const faultEip = this.cpu.eip >>> 0;
+		const origEsp = this.cpu.esp >>> 0;
+		const faultAddr = err.addr >>> 0;
+		const accessType = /non-executable|fetch/i.test(err.message)
+			? 8
+			: /write/i.test(err.message)
+				? 1
+				: 0;
+
+		const fsBase = this.cpu.fsBase >>> 0;
+		if (fsBase < PAGE_SIZE || !this.mem.isMapped(fsBase, 4)) return false;
+		let node = this.mem.readU32(fsBase) >>> 0;
+		if (node === 0 || node === 0xffff_ffff) return false;
+
+		const scratchTop = origEsp > 0x2000 ? ((origEsp - 0x400) & ~0xf) >>> 0 : 0;
+		if (scratchTop < PAGE_SIZE || !this.mem.isMapped(scratchTop, 0x380)) return false;
+		if (thread && thread.stackLimit > 0 && scratchTop < (thread.stackLimit >>> 0)) return false;
+
+		const pExceptRec = scratchTop;
+		const pContext = (pExceptRec + 80) >>> 0;
+		const pDispCtx = (pContext + 716) >>> 0;
+
+		for (let i = 0; i < 0x340; i += 4) {
+			this.mem.writeU32((scratchTop + i) >>> 0, 0);
+		}
+
+		// EXCEPTION_RECORD (80 bytes)
+		this.mem.writeU32(pExceptRec, 0xc000_0005); // EXCEPTION_ACCESS_VIOLATION
+		this.mem.writeU32((pExceptRec + 4) >>> 0, 0); // ExceptionFlags
+		this.mem.writeU32((pExceptRec + 8) >>> 0, 0); // ExceptionRecord
+		this.mem.writeU32((pExceptRec + 12) >>> 0, faultEip); // ExceptionAddress
+		this.mem.writeU32((pExceptRec + 16) >>> 0, 2); // NumberParameters
+		this.mem.writeU32((pExceptRec + 20) >>> 0, accessType); // ExceptionInformation[0]
+		this.mem.writeU32((pExceptRec + 24) >>> 0, faultAddr); // ExceptionInformation[1]
+
+		// x86 CONTEXT (716 bytes, CONTEXT_FULL = 0x1003f)
+		this.mem.writeU32(pContext, 0x0001_003f);
+		this.mem.writeU32((pContext + 0x8c) >>> 0, 0x23); // SegGs
+		this.mem.writeU32((pContext + 0x90) >>> 0, 0x3b); // SegFs
+		this.mem.writeU32((pContext + 0x94) >>> 0, 0x23); // SegEs
+		this.mem.writeU32((pContext + 0x98) >>> 0, 0x23); // SegDs
+		this.mem.writeU32((pContext + 0x9c) >>> 0, this.cpu.edi >>> 0);
+		this.mem.writeU32((pContext + 0xa0) >>> 0, this.cpu.esi >>> 0);
+		this.mem.writeU32((pContext + 0xa4) >>> 0, this.cpu.ebx >>> 0);
+		this.mem.writeU32((pContext + 0xa8) >>> 0, this.cpu.edx >>> 0);
+		this.mem.writeU32((pContext + 0xac) >>> 0, this.cpu.ecx >>> 0);
+		this.mem.writeU32((pContext + 0xb0) >>> 0, this.cpu.eax >>> 0);
+		this.mem.writeU32((pContext + 0xb4) >>> 0, this.cpu.ebp >>> 0);
+		this.mem.writeU32((pContext + 0xb8) >>> 0, faultEip);
+		this.mem.writeU32((pContext + 0xbc) >>> 0, 0x1b); // SegCs
+		this.mem.writeU32((pContext + 0xc0) >>> 0, this.cpu.eflags >>> 0);
+		this.mem.writeU32((pContext + 0xc4) >>> 0, origEsp);
+		this.mem.writeU32((pContext + 0xc8) >>> 0, 0x23); // SegSs
+
+		for (let depth = 0; depth < 64 && node !== 0 && node !== 0xffff_ffff; depth++) {
+			if (node < PAGE_SIZE || !this.mem.isMapped(node, 8)) break;
+			const next = this.mem.readU32(node) >>> 0;
+			const handler = this.mem.readU32((node + 4) >>> 0) >>> 0;
+			if (handler !== 0 && this.validateCooperativeEntryAddress(handler) === null) {
+				this.cpu.esp = scratchTop;
+				try {
+					const disp = await this.cpu.callGuestCdeclAsync(
+						handler,
+						[pExceptRec, node, pContext, pDispCtx],
+						async (t) => {
+							if (!this.win32.tryDispatchSync(this.cpu, t)) {
+								const pending: Promise<void> | void = this.win32.dispatch(this.cpu, t);
+								if (pending !== undefined) await pending;
+							}
+						},
+						200_000,
+					);
+					if ((disp >>> 0) === 0) {
+						// ExceptionContinueExecution: apply updated CONTEXT registers.
+						this.cpu.edi = this.mem.readU32((pContext + 0x9c) >>> 0);
+						this.cpu.esi = this.mem.readU32((pContext + 0xa0) >>> 0);
+						this.cpu.ebx = this.mem.readU32((pContext + 0xa4) >>> 0);
+						this.cpu.edx = this.mem.readU32((pContext + 0xa8) >>> 0);
+						this.cpu.ecx = this.mem.readU32((pContext + 0xac) >>> 0);
+						this.cpu.eax = this.mem.readU32((pContext + 0xb0) >>> 0);
+						this.cpu.ebp = this.mem.readU32((pContext + 0xb4) >>> 0);
+						this.cpu.eip = this.mem.readU32((pContext + 0xb8) >>> 0);
+						this.cpu.eflags = this.mem.readU32((pContext + 0xc0) >>> 0) | 0;
+						this.cpu.esp = this.mem.readU32((pContext + 0xc4) >>> 0);
+						return true;
+					}
+					if ((disp >>> 0) !== 1) {
+						break;
+					}
+				} catch {
+					break;
+				}
+			}
+			if (next <= node) break;
+			node = next;
+		}
+		this.cpu.esp = origEsp;
+		return false;
+	}
+
 	private isEipInLoadedModule(eip: number): boolean {
 		if (this.loadedImage) {
 			const base = this.loadedImage.loadBase >>> 0;
@@ -3236,95 +3347,121 @@ export class X86HleKernel {
 		let yielded = false;
 		let retVal = 259 /* STILL_ACTIVE */;
 		try {
-			while (
-				!this.cpu.halted &&
-				!thread.terminated &&
-				!this.win32.exited &&
-				!this.win32.waitingForMessage &&
-				!this.win32.yieldCooperativeThread &&
-				!(stopWhen !== undefined && stopWhen()) &&
-				this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
-				guard < maxGuard
-			) {
-				if (this.mem.isHleThunk(this.cpu.eip)) {
-					guard++;
-					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
-						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
-						if (pending !== undefined) await pending;
-					}
-					continue;
-				}
-				if (this.jit) {
-					const burst = this.jit.tryExecuteBurst(
-						this.cpu,
-						Math.min(maxGuard - guard, 100_000),
-						WNDPROC_RETURN_SENTINEL,
-						onSyncHle,
-					);
-					if (burst > 0) {
-						guard += burst;
-						continue;
-					}
-				}
-				if (this.cpu.jitEnabled) {
-					this.recordEipTrace(this.cpu.eip);
-					this.checkWildJumpBeforeStep();
-					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
-					if (burst > 0) {
+			let sehRecoveries = 0;
+			let workerAborted = false;
+			while (!workerAborted) {
+				try {
+					while (
+						!this.cpu.halted &&
+						!thread.terminated &&
+						!this.win32.exited &&
+						!this.win32.waitingForMessage &&
+						!this.win32.yieldCooperativeThread &&
+						!(stopWhen !== undefined && stopWhen()) &&
+						this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
+						guard < maxGuard
+					) {
+						if (this.mem.isHleThunk(this.cpu.eip)) {
+							guard++;
+							if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
+								const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+								if (pending !== undefined) await pending;
+							}
+							continue;
+						}
+						if (this.jit) {
+							const burst = this.jit.tryExecuteBurst(
+								this.cpu,
+								Math.min(maxGuard - guard, 100_000),
+								WNDPROC_RETURN_SENTINEL,
+								onSyncHle,
+							);
+							if (burst > 0) {
+								guard += burst;
+								continue;
+							}
+						}
+						if (this.cpu.jitEnabled) {
+							this.recordEipTrace(this.cpu.eip);
+							this.checkWildJumpBeforeStep();
+							const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
+							if (burst > 0) {
+								this.recordEipTrace(this.cpu.eip);
+								guard += burst;
+								continue;
+							}
+						}
 						this.recordEipTrace(this.cpu.eip);
-						guard += burst;
-						continue;
+						this.checkWildJumpBeforeStep();
+						guard++;
+						const res = this.cpu.step();
+						if (res.kind === 'hle') {
+							if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
+								const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+								if (pending !== undefined) await pending;
+							}
+						} else if (res.kind === 'int3' || res.kind === 'halted') {
+							break;
+						}
 					}
-				}
-				this.recordEipTrace(this.cpu.eip);
-				this.checkWildJumpBeforeStep();
-				guard++;
-				const res = this.cpu.step();
-				if (res.kind === 'hle') {
-					if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
-						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
-						if (pending !== undefined) await pending;
-					}
-				} else if (res.kind === 'int3' || res.kind === 'halted') {
 					break;
+				} catch (err) {
+					if (err instanceof GuestMemoryError) {
+						if (sehRecoveries < 4 && (await this.tryDeliverGuestAccessViolationSeh(err, thread))) {
+							sehRecoveries++;
+							continue;
+						}
+						this.emitWildJumpTrace(`GuestMemoryError(${err.message})`, this.cpu.eip, true);
+						const msg = `[x86hle] Cooperative worker tid=0x${thread.tid.toString(16)} terminated on unhandled access violation (0xc0000005) at eip=0x${(this.cpu.eip >>> 0).toString(16)} addr=0x${(err.addr >>> 0).toString(16)}\n`;
+						this.callbacks.onStderr?.(msg);
+						console.error(msg.trimEnd());
+						thread.savedContext = undefined;
+						this.suspendedGuiThreads.delete(thread.tid);
+						this.syncHasSuspendedGuiThread();
+						this.threads.exitThread(thread.tid, 0xc000_0005);
+						retVal = 0xc000_0005;
+						workerAborted = true;
+						break;
+					}
+					this.handleGuestExecutionError(err);
 				}
 			}
-			if (this.win32.waitingForMessage && !thread.terminated && !this.win32.exited) {
-				const parkedCtx = this.captureCpuContext();
-				this.suspendedGuiThreads.set(thread.tid, {
-					thread,
-					ctx: parkedCtx,
-					waitingForMessage: true,
-				});
-				// Keep a restorable copy on the thread itself so thread.savedContext is
-				// never undefined while thread.contextInitialized is true.
-				thread.savedContext = parkedCtx;
-				this.syncHasSuspendedGuiThread();
-				yielded = true;
-			} else if (
-				!thread.terminated &&
-				!this.win32.exited &&
-				!this.cpu.halted &&
-				this.cpu.eip !== WNDPROC_RETURN_SENTINEL
-			) {
-				// Save cooperative thread state so it can resume from here on the next slice
-				// (whether yielded by stopWhen, a blocking WaitForSingleObject, or quantum limit).
-				thread.savedContext = this.captureCpuContext();
-				yielded = true;
-			} else if (!thread.terminated && (this.cpu.eip === WNDPROC_RETURN_SENTINEL || this.cpu.halted)) {
-				thread.savedContext = undefined;
-				if ((this.cpu.eax >>> 0) === 259 /* STILL_ACTIVE */) {
-					this.threads.exitThread(thread.tid, 259);
+			if (!workerAborted) {
+				if (this.win32.waitingForMessage && !thread.terminated && !this.win32.exited) {
+					const parkedCtx = this.captureCpuContext();
+					this.suspendedGuiThreads.set(thread.tid, {
+						thread,
+						ctx: parkedCtx,
+						waitingForMessage: true,
+					});
+					// Keep a restorable copy on the thread itself so thread.savedContext is
+					// never undefined while thread.contextInitialized is true.
+					thread.savedContext = parkedCtx;
+					this.syncHasSuspendedGuiThread();
+					yielded = true;
+				} else if (
+					!thread.terminated &&
+					!this.win32.exited &&
+					!this.cpu.halted &&
+					this.cpu.eip !== WNDPROC_RETURN_SENTINEL
+				) {
+					// Save cooperative thread state so it can resume from here on the next slice
+					// (whether yielded by stopWhen, a blocking WaitForSingleObject, or quantum limit).
+					thread.savedContext = this.captureCpuContext();
+					yielded = true;
+				} else if (!thread.terminated && (this.cpu.eip === WNDPROC_RETURN_SENTINEL || this.cpu.halted)) {
+					thread.savedContext = undefined;
+					if ((this.cpu.eax >>> 0) === 259 /* STILL_ACTIVE */) {
+						this.threads.exitThread(thread.tid, 259);
+					}
 				}
+				retVal =
+					yielded || this.suspendedGuiThreads.has(thread.tid)
+						? 259 /* STILL_ACTIVE */
+						: thread.terminated
+							? thread.exitCode
+							: (this.cpu.eax >>> 0);
 			}
-			retVal =
-				yielded || this.suspendedGuiThreads.has(thread.tid)
-					? 259 /* STILL_ACTIVE */
-					: thread.terminated
-						? thread.exitCode
-						: (this.cpu.eax >>> 0);
-		} catch (err) {
-			this.handleGuestExecutionError(err);
 		} finally {
 			this.win32.inCooperativeThread = prevInThread;
 			this.win32.yieldCooperativeThread = prevYield;
@@ -3394,89 +3531,114 @@ export class X86HleKernel {
 			);
 			let steps = 0;
 			try {
-				while (
-					!this.cpu.halted &&
-					!state.thread.terminated &&
-					!this.win32.exited &&
-					!this.win32.waitingForMessage &&
-					!this.win32.yieldCooperativeThread &&
-					this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
-					steps < perThreadBudget
-				) {
-					if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
-						break;
-					}
-					if (this.mem.isHleThunk(this.cpu.eip)) {
-						steps++;
-						if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
-							const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
-							if (pending !== undefined) await pending;
-						}
-						continue;
-					}
-					if (this.jit) {
-						const burst = this.jit.tryExecuteBurst(
-							this.cpu,
-							Math.min(perThreadBudget - steps, 25_000),
-							WNDPROC_RETURN_SENTINEL,
-							onSyncHle,
-						);
-						if (burst > 0) {
-							steps += burst;
-							if (performance.now() >= deadline) {
+				let sehRecoveries = 0;
+				let workerAborted = false;
+				while (!workerAborted) {
+					try {
+						while (
+							!this.cpu.halted &&
+							!state.thread.terminated &&
+							!this.win32.exited &&
+							!this.win32.waitingForMessage &&
+							!this.win32.yieldCooperativeThread &&
+							this.cpu.eip !== WNDPROC_RETURN_SENTINEL &&
+							steps < perThreadBudget
+						) {
+							if ((steps & 0x1fff) === 0 && steps > 0 && performance.now() >= deadline) {
 								break;
 							}
-							continue;
-						}
-					}
-					if (this.cpu.jitEnabled) {
-						this.recordEipTrace(this.cpu.eip);
-						this.checkWildJumpBeforeStep();
-						const burst = this.cpu.stepBurst(Math.min(perThreadBudget - steps, 25_000), onSyncHle);
-						if (burst > 0) {
+							if (this.mem.isHleThunk(this.cpu.eip)) {
+								steps++;
+								if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
+									const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
+									if (pending !== undefined) await pending;
+								}
+								continue;
+							}
+							if (this.jit) {
+								const burst = this.jit.tryExecuteBurst(
+									this.cpu,
+									Math.min(perThreadBudget - steps, 25_000),
+									WNDPROC_RETURN_SENTINEL,
+									onSyncHle,
+								);
+								if (burst > 0) {
+									steps += burst;
+									if (performance.now() >= deadline) {
+										break;
+									}
+									continue;
+								}
+							}
+							if (this.cpu.jitEnabled) {
+								this.recordEipTrace(this.cpu.eip);
+								this.checkWildJumpBeforeStep();
+								const burst = this.cpu.stepBurst(Math.min(perThreadBudget - steps, 25_000), onSyncHle);
+								if (burst > 0) {
+									this.recordEipTrace(this.cpu.eip);
+									steps += burst;
+									if (performance.now() >= deadline) {
+										break;
+									}
+									continue;
+								}
+							}
 							this.recordEipTrace(this.cpu.eip);
-							steps += burst;
-							if (performance.now() >= deadline) {
+							this.checkWildJumpBeforeStep();
+							steps++;
+							const res = this.cpu.step();
+							if (res.kind === 'hle') {
+								if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
+									const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
+									if (pending !== undefined) await pending;
+								}
+							} else if (res.kind === 'int3' || res.kind === 'halted') {
 								break;
 							}
-							continue;
 						}
-					}
-					this.recordEipTrace(this.cpu.eip);
-					this.checkWildJumpBeforeStep();
-					steps++;
-					const res = this.cpu.step();
-					if (res.kind === 'hle') {
-						if (!this.win32.tryDispatchSync(this.cpu, res.thunkAddr)) {
-							const pending: Promise<void> | void = this.win32.dispatch(this.cpu, res.thunkAddr);
-							if (pending !== undefined) await pending;
-						}
-					} else if (res.kind === 'int3' || res.kind === 'halted') {
 						break;
+					} catch (err) {
+						if (err instanceof GuestMemoryError) {
+							if (sehRecoveries < 4 && (await this.tryDeliverGuestAccessViolationSeh(err, state.thread))) {
+								sehRecoveries++;
+								continue;
+							}
+							this.emitWildJumpTrace(`GuestMemoryError(${err.message})`, this.cpu.eip, true);
+							const msg = `[x86hle] Suspended cooperative worker tid=0x${state.thread.tid.toString(16)} terminated on unhandled access violation (0xc0000005) at eip=0x${(this.cpu.eip >>> 0).toString(16)} addr=0x${(err.addr >>> 0).toString(16)}\n`;
+							this.callbacks.onStderr?.(msg);
+							console.error(msg.trimEnd());
+							state.thread.savedContext = undefined;
+							this.suspendedGuiThreads.delete(tid);
+							this.syncHasSuspendedGuiThread();
+							this.threads.exitThread(state.thread.tid, 0xc000_0005);
+							workerAborted = true;
+							break;
+						}
+						this.handleGuestExecutionError(err);
 					}
 				}
 
-				if (this.cpu.eip === WNDPROC_RETURN_SENTINEL || state.thread.terminated || this.win32.exited) {
-					if (!state.thread.terminated) {
-						this.threads.exitThread(state.thread.tid, this.cpu.eax >>> 0);
+				if (!workerAborted) {
+					if (this.cpu.eip === WNDPROC_RETURN_SENTINEL || state.thread.terminated || this.win32.exited) {
+						if (!state.thread.terminated) {
+							this.threads.exitThread(state.thread.tid, this.cpu.eax >>> 0);
+						}
+						state.thread.savedContext = undefined;
+						this.suspendedGuiThreads.delete(tid);
+						this.syncHasSuspendedGuiThread();
+					} else if (this.win32.yieldCooperativeThread && !this.win32.waitingForMessage) {
+						// The thread blocked on a non-message cooperative wait (e.g. WaitForSingleObject);
+						// hand it back to the cooperative wait scheduler with its context saved.
+						state.thread.savedContext = this.captureCpuContext();
+						this.suspendedGuiThreads.delete(tid);
+						this.syncHasSuspendedGuiThread();
+					} else {
+						const parkedCtx = this.captureCpuContext();
+						state.ctx = parkedCtx;
+						state.waitingForMessage = this.win32.waitingForMessage;
+						state.thread.savedContext = parkedCtx;
 					}
-					state.thread.savedContext = undefined;
-					this.suspendedGuiThreads.delete(tid);
-					this.syncHasSuspendedGuiThread();
-				} else if (this.win32.yieldCooperativeThread && !this.win32.waitingForMessage) {
-					// The thread blocked on a non-message cooperative wait (e.g. WaitForSingleObject);
-					// hand it back to the cooperative wait scheduler with its context saved.
-					state.thread.savedContext = this.captureCpuContext();
-					this.suspendedGuiThreads.delete(tid);
-					this.syncHasSuspendedGuiThread();
-				} else {
-					const parkedCtx = this.captureCpuContext();
-					state.ctx = parkedCtx;
-					state.waitingForMessage = this.win32.waitingForMessage;
-					state.thread.savedContext = parkedCtx;
 				}
-			} catch (err) {
-				this.handleGuestExecutionError(err);
 			} finally {
 				this.win32.inCooperativeThread = prevInThread;
 				this.win32.yieldCooperativeThread = prevYield;

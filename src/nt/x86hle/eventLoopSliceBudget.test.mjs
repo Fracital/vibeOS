@@ -489,15 +489,11 @@ test('Resume validation guard allows loaded PE module EIP (even in PAGE_READWRIT
 	kernel.mem.writeU8(crashCode + 6, 0xe0);
 	const w8 = kernel.threads.createThread(crashCode, 0, 0, false);
 	const t8 = kernel.threads.getThreadByTid(w8.tid);
-	let workerErr = null;
-	try {
-		await kernel.threads.runThreadCooperative(t8);
-	} catch (err) {
-		workerErr = err;
-	}
-	assert.ok(workerErr, 'crashing worker must propagate GuestMemoryError');
-	assert.equal(kernel.cpu.esp >>> 0, mainEspBefore, 'main thread ESP must be restored in finally after worker throw');
-	assert.equal(kernel.cpu.eip >>> 0, mainEipBefore, 'main thread EIP must be restored in finally after worker throw');
+	const ret8 = await kernel.threads.runThreadCooperative(t8);
+	assert.equal(ret8, 0xc000_0005, 'unhandled worker access violation must terminate only that worker with 0xc0000005');
+	assert.equal(t8.terminated, true);
+	assert.equal(kernel.cpu.esp >>> 0, mainEspBefore, 'main thread ESP must be restored in finally after worker fault');
+	assert.equal(kernel.cpu.eip >>> 0, mainEipBefore, 'main thread EIP must be restored in finally after worker fault');
 	kernel.dispose();
 });
 
