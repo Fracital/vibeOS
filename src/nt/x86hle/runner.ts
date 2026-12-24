@@ -6,7 +6,7 @@
 
 import type { NtFsLike, NtFsStat } from '../types';
 import type { NtKernel } from '../ntoskrnl';
-import { GuestMemory, PEB_ADDR, TEB_ADDR } from './memory';
+import { GuestMemory, GuestMemoryError, PAGE_READWRITE, PAGE_SIZE, PEB_ADDR, TEB_ADDR } from './memory';
 import {
 	HLE_OVERRIDE_DLLS,
 	HleImportRegistry,
@@ -16,7 +16,7 @@ import {
 	type LoadPeOptions,
 	mapResourceDataFile,
 } from './peLoader';
-import { X86Cpu } from './cpu';
+import { X86Cpu, X86DecodeError } from './cpu';
 import { X64Fault } from '../../dos/x64';
 import { X64HleCpu } from './x64Hle';
 import { classifyX64FaultStatus } from './guestException';
@@ -896,6 +896,11 @@ export class X86HleKernel {
 	private lastRenderedTreeVersion = -1;
 	private coopExecInProgress = false;
 	macrotaskYieldEnabled: boolean;
+	private readonly eipRing = new Uint32Array(32);
+	private eipRingIdx = 0;
+	private eipRingCount = 0;
+	private lastWildJumpTraceInsn = -1;
+	private wildJumpTraceCount = 0;
 	private readonly suspendedGuiThreads = new Map<
 		number,
 		{
@@ -1050,7 +1055,9 @@ export class X86HleKernel {
 		const trySync = (this.win32 as unknown as SyncDispatchCapable).tryDispatchSync;
 		if (typeof trySync !== 'function') return undefined;
 		return (cpu: X86Cpu, thunkAddr: number): boolean => {
+			this.recordEipTrace(thunkAddr);
 			if (!trySync.call(this.win32, cpu, thunkAddr)) return false;
+			this.recordEipTrace(cpu.eip);
 			if (this.win32.exited || this.win32.waitingForMessage || this.win32.waitingForConsoleInput || cpu.halted) return false;
 			if (stopCheck && stopCheck()) return false;
 			return true;
@@ -1994,17 +2001,98 @@ export class X86HleKernel {
 		return this.enqueueCpuTask(() => this.runLoadedInternal(maxSteps));
 	}
 
+	private recordEipTrace(eip: number): void {
+		const u = eip >>> 0;
+		const prevIdx = (this.eipRingIdx - 1) & 31;
+		if (this.eipRingCount > 0 && this.eipRing[prevIdx] === u) return;
+		this.eipRing[this.eipRingIdx] = u;
+		this.eipRingIdx = (this.eipRingIdx + 1) & 31;
+		if (this.eipRingCount < 32) this.eipRingCount++;
+	}
+
+	private getRecentEipTrace(): number[] {
+		const out: number[] = [];
+		const count = this.eipRingCount;
+		const start = count < 32 ? 0 : this.eipRingIdx;
+		for (let i = 0; i < count; i++) {
+			out.push(this.eipRing[(start + i) & 31] >>> 0);
+		}
+		return out;
+	}
+
+	private emitWildJumpTrace(reason: string, faultEip: number, isFatal = false): void {
+		const insns = this.cpu.instructionCount;
+		if (this.lastWildJumpTraceInsn === insns) return;
+		if (!isFatal && this.wildJumpTraceCount >= 8) return;
+		this.lastWildJumpTraceInsn = insns;
+		this.wildJumpTraceCount++;
+		const r = this.cpu.regs;
+		const esp = r[4] >>> 0;
+		const stackWords: string[] = [];
+		for (let i = 0; i < 8; i++) {
+			const addr = (esp + i * 4) >>> 0;
+			if (!this.mem.isMapped(addr, 4)) break;
+			stackWords.push(`0x${this.mem.readU32(addr).toString(16)}`);
+		}
+		const recent = this.getRecentEipTrace().map((e) => `0x${e.toString(16)}`);
+		const tid = this.threads.getCurrentTid() >>> 0;
+		const line =
+			`[x86hle] wild-jump trace: reason=${reason} tid=0x${tid.toString(16)} ` +
+			`faultEip=0x${(faultEip >>> 0).toString(16)} insns=${insns} ` +
+			`callbackDepth=${this.win32.callbackDepth} inCoop=${this.win32.inCooperativeThread} ` +
+			`regs(eax=0x${(r[0] >>> 0).toString(16)} ecx=0x${(r[1] >>> 0).toString(16)} ` +
+			`edx=0x${(r[2] >>> 0).toString(16)} ebx=0x${(r[3] >>> 0).toString(16)} ` +
+			`esp=0x${esp.toString(16)} ebp=0x${(r[5] >>> 0).toString(16)} ` +
+			`esi=0x${(r[6] >>> 0).toString(16)} edi=0x${(r[7] >>> 0).toString(16)} ` +
+			`eip=0x${(this.cpu.eip >>> 0).toString(16)} eflags=0x${(this.cpu.eflags >>> 0).toString(16)} ` +
+			`fsBase=0x${(this.cpu.fsBase >>> 0).toString(16)}) ` +
+			`stack=[${stackWords.join(',')}] ` +
+			`lastEips=[${recent.join(',')}]`;
+		this.callbacks.onStderr?.(line + '\n');
+		console.error(line);
+	}
+
+	private checkWildJumpBeforeStep(): void {
+		const eip = this.cpu.eip >>> 0;
+		if (eip === WNDPROC_RETURN_SENTINEL || this.mem.isHleThunk(eip)) return;
+		if (eip < PAGE_SIZE) {
+			this.emitWildJumpTrace('eip-null-page', eip, true);
+			throw new GuestMemoryError(
+				`Non-executable instruction fetch on page 0 (protect=0x${PAGE_READWRITE.toString(16)})`,
+				eip,
+			);
+		}
+		if (this.isEipInLoadedModule(eip)) return;
+		if (!this.mem.isMapped(eip, 1)) {
+			this.emitWildJumpTrace('eip-unmapped', eip);
+			return;
+		}
+		const vblk = this.mem.getVirtualBlock(eip);
+		if (vblk && (vblk.protect & 0xf0) === 0) {
+			this.emitWildJumpTrace(`eip-non-executable(protect=0x${vblk.protect.toString(16)})`, eip);
+		}
+	}
+
+	private handleGuestExecutionError(err: unknown): never {
+		if (err instanceof X86DecodeError) {
+			this.emitWildJumpTrace(`X86DecodeError(${err.message},op=0x${(err.opcode >>> 0).toString(16)})`, err.eip, true);
+		} else if (err instanceof GuestMemoryError) {
+			this.emitWildJumpTrace(`GuestMemoryError(${err.message})`, this.cpu.eip, true);
+		}
+		throw err;
+	}
+
 	private isEipInLoadedModule(eip: number): boolean {
-		for (const mod of this.moduleLoader.modulesByHandle.values()) {
-			const base = mod.loadBase >>> 0;
-			const size = mod.sizeOfImage >>> 0;
+		if (this.loadedImage) {
+			const base = this.loadedImage.loadBase >>> 0;
+			const size = this.loadedImage.sizeOfImage >>> 0;
 			if (size > 0 && eip >= base && eip < base + size) {
 				return true;
 			}
 		}
-		if (this.loadedImage) {
-			const base = this.loadedImage.loadBase >>> 0;
-			const size = this.loadedImage.sizeOfImage >>> 0;
+		for (const mod of this.moduleLoader.modulesByHandle.values()) {
+			const base = mod.loadBase >>> 0;
+			const size = mod.sizeOfImage >>> 0;
 			if (size > 0 && eip >= base && eip < base + size) {
 				return true;
 			}
@@ -2025,6 +2113,9 @@ export class X86HleKernel {
 		}
 		if (eip === WNDPROC_RETURN_SENTINEL || this.mem.isHleThunk(eip)) {
 			return null;
+		}
+		if (eip < 0x1000) {
+			return `eip-null-page (eip=0x${eip.toString(16)})`;
 		}
 		if (!this.mem.isMapped(eip, 1)) {
 			return `eip-unmapped (eip=0x${eip.toString(16)})`;
@@ -2155,13 +2246,17 @@ export class X86HleKernel {
 				nextDrain = steps + 100_000;
 			}
 			if (this.mem.isHleThunk(this.cpu.eip)) {
+				this.recordEipTrace(this.cpu.eip);
 				steps++;
 				if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
 					const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
 					if (pending !== undefined) await pending;
 				}
+				this.recordEipTrace(this.cpu.eip);
 				continue;
 			}
+			this.recordEipTrace(this.cpu.eip);
+			this.checkWildJumpBeforeStep();
 			const hasCoop = Number.isFinite(
 				this.threads.getNextCooperativeWakeDelayMs(this.threads.getCurrentTid()),
 			);
@@ -2169,6 +2264,7 @@ export class X86HleKernel {
 			if (this.jit && !this.cpu.jit.aotCovers(this.cpu.eip >>> 0)) {
 				const burst = this.jit.tryExecuteBurst(this.cpu, burstBudget, undefined, onSyncHle);
 				if (burst > 0) {
+					this.recordEipTrace(this.cpu.eip);
 					steps += burst;
 					continue;
 				}
@@ -2176,6 +2272,7 @@ export class X86HleKernel {
 			if (this.cpu.jitEnabled) {
 				const burst = this.cpu.stepBurst(burstBudget, onSyncHle);
 				if (burst > 0) {
+					this.recordEipTrace(this.cpu.eip);
 					steps += burst;
 					continue;
 				}
@@ -2193,6 +2290,8 @@ export class X86HleKernel {
 		}
 
 		return this.buildRunResult(steps);
+		} catch (err) {
+			this.handleGuestExecutionError(err);
 		} finally {
 			activeGuestKernels.delete(this);
 		}
@@ -2436,9 +2535,12 @@ export class X86HleKernel {
 					}
 				}
 				if (this.cpu.jitEnabled) {
+					this.recordEipTrace(this.cpu.eip);
+					this.checkWildJumpBeforeStep();
 					const remaining = Math.min(effectiveMaxInsns - steps, effectiveMaxInsns - (this.cpu.instructionCount - startInsns));
 					const burst = this.cpu.stepBurst(Math.min(remaining, 25_000), onSyncHle);
 					if (burst > 0) {
+						this.recordEipTrace(this.cpu.eip);
 						steps += burst;
 						const nowMs = performance.now();
 						if (nowMs >= deadline) {
@@ -2452,6 +2554,8 @@ export class X86HleKernel {
 						continue;
 					}
 				}
+				this.recordEipTrace(this.cpu.eip);
+				this.checkWildJumpBeforeStep();
 				steps++;
 				const res = this.cpu.step();
 				if (res.kind === 'hle') {
@@ -2477,6 +2581,8 @@ export class X86HleKernel {
 			) {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
+		} catch (err) {
+			this.handleGuestExecutionError(err);
 		} finally {
 			this.win32.endWindowTreeBatch();
 		}
@@ -2912,6 +3018,8 @@ export class X86HleKernel {
 				}
 			}
 			retVal = this.cpu.regs[0] >>> 0;
+		} catch (err) {
+			this.handleGuestExecutionError(err);
 		} finally {
 			this.win32.callbackDepth--;
 			this.restoreCpuContext(savedCtx);
@@ -2975,12 +3083,17 @@ export class X86HleKernel {
 					}
 				}
 				if (this.cpu.jitEnabled) {
+					this.recordEipTrace(this.cpu.eip);
+					this.checkWildJumpBeforeStep();
 					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 25_000), onSyncHle);
 					if (burst > 0) {
+						this.recordEipTrace(this.cpu.eip);
 						guard += burst;
 						continue;
 					}
 				}
+				this.recordEipTrace(this.cpu.eip);
+				this.checkWildJumpBeforeStep();
 				guard++;
 				const res = this.cpu.step();
 				if (res.kind === 'hle') {
@@ -2993,6 +3106,8 @@ export class X86HleKernel {
 				}
 			}
 			retVal = this.cpu.eax;
+		} catch (err) {
+			this.handleGuestExecutionError(err);
 		} finally {
 			this.win32.callbackDepth--;
 			// Restore full CPU context so host-initiated callbacks between frames
@@ -3136,12 +3251,17 @@ export class X86HleKernel {
 					}
 				}
 				if (this.cpu.jitEnabled) {
+					this.recordEipTrace(this.cpu.eip);
+					this.checkWildJumpBeforeStep();
 					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
 					if (burst > 0) {
+						this.recordEipTrace(this.cpu.eip);
 						guard += burst;
 						continue;
 					}
 				}
+				this.recordEipTrace(this.cpu.eip);
+				this.checkWildJumpBeforeStep();
 				guard++;
 				const res = this.cpu.step();
 				if (res.kind === 'hle') {
@@ -3181,6 +3301,8 @@ export class X86HleKernel {
 					this.threads.exitThread(thread.tid, 259);
 				}
 			}
+		} catch (err) {
+			this.handleGuestExecutionError(err);
 		} finally {
 			this.win32.inCooperativeThread = prevInThread;
 			this.win32.yieldCooperativeThread = prevYield;
@@ -3290,8 +3412,11 @@ export class X86HleKernel {
 						}
 					}
 					if (this.cpu.jitEnabled) {
+						this.recordEipTrace(this.cpu.eip);
+						this.checkWildJumpBeforeStep();
 						const burst = this.cpu.stepBurst(Math.min(perThreadBudget - steps, 25_000), onSyncHle);
 						if (burst > 0) {
+							this.recordEipTrace(this.cpu.eip);
 							steps += burst;
 							if (performance.now() >= deadline) {
 								break;
@@ -3299,6 +3424,8 @@ export class X86HleKernel {
 							continue;
 						}
 					}
+					this.recordEipTrace(this.cpu.eip);
+					this.checkWildJumpBeforeStep();
 					steps++;
 					const res = this.cpu.step();
 					if (res.kind === 'hle') {
@@ -3330,6 +3457,8 @@ export class X86HleKernel {
 					state.waitingForMessage = this.win32.waitingForMessage;
 					state.thread.savedContext = parkedCtx;
 				}
+			} catch (err) {
+				this.handleGuestExecutionError(err);
 			} finally {
 				this.win32.inCooperativeThread = prevInThread;
 				this.win32.yieldCooperativeThread = prevYield;
@@ -3483,6 +3612,8 @@ export class X86HleKernel {
 					instructions,
 					espDelta,
 				};
+			} catch (err) {
+				this.handleGuestExecutionError(err);
 			} finally {
 				this.win32.callbackDepth--;
 				this.cpu.regs[0] = savedEax;

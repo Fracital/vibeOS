@@ -276,7 +276,7 @@ test('Default cooperative preemption uses pre-Commit-T 2M guard without 6 ms wal
 
 	// Cooperative worker runs a 300,000-iteration countdown loop (600,000+ insns, > 200k and > 6 ms
 	// in interpreter) and exits with 0x99 in a SINGLE slice without being preempted.
-	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+	const codeArea = kernel.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
 	const dataArea = kernel.mem.heapAlloc(0x40, true);
 	const donePtr = dataArea >>> 0;
 	const pushU32 = (a, v) => a.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
@@ -424,5 +424,74 @@ test('Resume validation guard allows loaded PE module EIP (even in PAGE_READWRIT
 	assert.ok(stderrLines.some((l) => l.includes('eip-non-executable')));
 	assert.ok(stderrLines.some((l) => l.includes('eip-unmapped')));
 	assert.ok(stderrLines.some((l) => l.includes('esp-out-of-stack')));
+
+	// Case 4: null-page EIP (0x3c0) must be refused by resume guard too.
+	const w4 = kernel.threads.createThread(codeArea, 0, 0, false);
+	const t4 = kernel.threads.getThreadByTid(w4.tid);
+	t4.contextInitialized = true;
+	t4.savedContext = {
+		...t1.savedContext,
+		regs: new Uint32Array([0, 0, 0, 0, t4.stackBase, 0, 0, 0]),
+		eip: 0x0000_03c0,
+		fsBase: t4.tebAddr,
+	};
+	const ret4 = await kernel.threads.runThreadCooperative(t4);
+	assert.equal(ret4, 0xc000_0005, 'null-page EIP 0x3c0 must terminate with STATUS_ACCESS_VIOLATION');
+	assert.ok(stderrLines.some((l) => l.includes('eip-null-page')));
+	kernel.dispose();
+});
+
+test('Page 0 is non-executable RW data and wild-jump trace dumps last EIPs, registers, flags, and stack to stderr as GuestMemoryError', async () => {
+	const stderrLines = [];
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\wild-jump.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+		callbacks: {
+			onStderr: (line) => stderrLines.push(line),
+		},
+	});
+	// Guest code: mov eax, 0x3c0; mov ebx, 0x12345678; jmp eax
+	const code = new Uint8Array([
+		0xb8, 0xc0, 0x03, 0x00, 0x00, // mov eax, 0x3c0
+		0xbb, 0x78, 0x56, 0x34, 0x12, // mov ebx, 0x12345678
+		0xff, 0xe0,                   // jmp eax
+	]);
+	kernel.loadPe(buildMinimalPe32(code));
+
+	// Page 0 must be mapped as non-executable PAGE_READWRITE data, readable/writable, and non-freeable.
+	const p0 = kernel.mem.getVirtualBlock(0x3c0);
+	assert.ok(p0, 'page 0 must have a virtualBlocks entry');
+	assert.equal(p0.base, 0);
+	assert.equal(p0.size, 0x1000);
+	assert.equal(p0.protect, 0x04, 'page 0 must be PAGE_READWRITE (0x04)');
+	assert.equal(kernel.mem.isExecutableAddress(0x3c0), false, 'page 0 must never be executable');
+	assert.equal(kernel.mem.virtualFree(0x3c0), false, 'page 0 must not be freeable');
+	// Data read/write on page 0 must still succeed.
+	kernel.mem.writeU8(0x3c0, 0xff);
+	kernel.mem.writeU8(0x3c1, 0xff);
+	assert.equal(kernel.mem.readU8(0x3c0), 0xff);
+
+	let caught = null;
+	try {
+		await kernel.runFrame(100, 50);
+	} catch (err) {
+		caught = err;
+	}
+	assert.ok(caught, 'must fault on instruction fetch at 0x3c0');
+	assert.equal(caught.name, 'GuestMemoryError', `expected GuestMemoryError, got ${caught?.name}: ${caught?.message}`);
+	assert.equal(kernel.cpu.eip >>> 0, 0x3c0, 'must fault before executing any byte on page 0');
+	const traceLine = stderrLines.find((l) => l.includes('[x86hle] wild-jump trace:'));
+	assert.ok(traceLine, 'must emit [x86hle] wild-jump trace: to onStderr');
+	assert.ok(traceLine.includes('faultEip=0x3c0'), `expected faultEip=0x3c0 in: ${traceLine}`);
+	assert.ok(traceLine.includes('ebx=0x12345678'), `expected register dump in: ${traceLine}`);
+	assert.ok(traceLine.includes('eflags='), `expected flags dump in: ${traceLine}`);
+	assert.ok(traceLine.includes('lastEips=['), `expected lastEips ring in: ${traceLine}`);
+	assert.ok(traceLine.includes('0x401000'), `expected caller EIP 0x401000 in lastEips: ${traceLine}`);
 	kernel.dispose();
 });
