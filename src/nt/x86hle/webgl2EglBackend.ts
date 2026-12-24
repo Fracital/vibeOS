@@ -184,6 +184,8 @@ export class WebGL2EglBackend {
 	private _shaderCompileCount = 0;
 	private readonly _shaderCompileErrors: string[] = [];
 	private _lastGlError = 0;
+	private _lastGlFn = '';
+	private _loggedGlErrCount = 0;
 	private _contextCreateCount = 0;
 	private _contextLostCount = 0;
 	private _swapBuffersCount = 0;
@@ -481,6 +483,7 @@ export class WebGL2EglBackend {
 	): boolean {
 		const gl = this.gl;
 		if (!gl) return false;
+		if (fn !== 'glGetError') this._lastGlFn = fn;
 
 		switch (fn) {
 			case 'glGetString': {
@@ -513,7 +516,13 @@ export class WebGL2EglBackend {
 			}
 			case 'glGetError': {
 				const err = gl.getError() >>> 0;
-				if (err !== 0) this._lastGlError = err;
+				if (err !== 0) {
+					this._lastGlError = err;
+					if (this._loggedGlErrCount < 5) {
+						this._loggedGlErrCount++;
+						console.warn(`[webgl2-egl] glGetError() -> 0x${err.toString(16)} (${err}) after ${this._lastGlFn}`);
+					}
+				}
 				returnStdcall(cpu, err, 0);
 				return true;
 			}

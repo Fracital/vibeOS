@@ -235,6 +235,9 @@ async function main() {
 		cdp = new CdpClient(wsUrl);
 		await cdp.ready;
 		await cdp.send('Page.enable');
+		await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+			source: 'window.__VIBEOS_WINNET_DEBUG__ = true;',
+		});
 		await cdp.send('Runtime.enable');
 		await cdp.send('Network.enable');
 		await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
@@ -247,21 +250,73 @@ async function main() {
 
 		let fetched150IconsCount = 0;
 		const fetched150IconUrls = [];
+		const guestHttpLog = [];
+		const loggedReqIds = new Set();
 		cdp.on('Network.responseReceived', (p) => {
 			const u = p?.response?.url || '';
 			const status = p?.response?.status || 0;
+			const mime = p?.response?.mimeType || '';
+			const reqId = p?.requestId || '';
 			if (status === 200 && /\/universes\/icons\b/i.test(u) && /[?&]size=150x150(?:&|$)/i.test(u)) {
 				fetched150IconsCount++;
 				if (fetched150IconUrls.length < 10) fetched150IconUrls.push(u);
+			}
+			// Capture guest HTTP traffic (skip local runtime/snapshot chunks and static font/wasm blobs)
+			if (
+				u &&
+				!u.includes('/vibestudio-runtime/') &&
+				!u.includes('/menu-snapshot/') &&
+				!u.includes('/os-wasm/') &&
+				!u.startsWith('data:') &&
+				!u.startsWith('blob:')
+			) {
+				const entry = {
+					t: Number(((Date.now() - tStart) / 1000).toFixed(1)),
+					status,
+					mime,
+					url: u,
+					len: p?.response?.encodedDataLength ?? 0,
+				};
+				guestHttpLog.push(entry);
+				console.log(`[chrome-bake http ${entry.t}s] ${status} ${mime} ${u}`);
+				if (/gametemplates|universes\/icons|oauth|login|assetdelivery|thumbnails|rbxcdn|tr\.rbxcdn/i.test(u) && reqId && !loggedReqIds.has(reqId)) {
+					loggedReqIds.add(reqId);
+					if (/gametemplates/i.test(u)) {
+						void cdp.send('Network.getResponseBody', { requestId: reqId }, 5000).then((bodyRes) => {
+							const rawBody = bodyRes?.base64Encoded
+								? Buffer.from(bodyRes.body || '', 'base64').toString('utf8')
+								: String(bodyRes?.body || '');
+							let itemCount = null;
+							try {
+								const j = JSON.parse(rawBody);
+								if (Array.isArray(j?.data)) itemCount = j.data.length;
+								else if (Array.isArray(j)) itemCount = j.length;
+							} catch {}
+							console.log(`[chrome-bake gametemplates-body] status=${status} bytes=${rawBody.length} items=${itemCount} preview=${rawBody.slice(0, 400)}`);
+						}).catch((e) => {
+							console.log(`[chrome-bake gametemplates-body-err] ${e.message}`);
+						});
+					}
+				}
+			}
+		});
+		cdp.on('Network.loadingFailed', (p) => {
+			if (p?.errorText) {
+				console.log(`[chrome-bake http-fail ${((Date.now() - tStart) / 1000).toFixed(1)}s] reqId=${p.requestId} err=${p.errorText} blocked=${p.blockedReason || ''}`);
 			}
 		});
 		cdp.on('Runtime.exceptionThrown', (p) => {
 			console.log('[chrome-bake] PAGE EXCEPTION:', JSON.stringify(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || p));
 		});
 		cdp.on('Runtime.consoleAPICalled', (p) => {
-			if (p.type === 'error' || p.type === 'warning') {
-				const txt = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-				if (txt) console.log(`[chrome-bake] console.${p.type}: ${txt.slice(0, 220)}`);
+			const txt = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+			if (!txt) return;
+			if (
+				p.type === 'error' ||
+				p.type === 'warning' ||
+				/\[winNet #|\[startpage-resume\]|\[vibestudio\]|\[studio-guest\]|showNativeStartPageWidgets|Cannot show start page|gametemplates|QQuick|QSG|QQml|eglSwapBuffers|eglCreateWindowSurface|AuthorizationController|Login error|OAuth/i.test(txt)
+			) {
+				console.log(`[chrome-bake] console.${p.type}: ${txt.slice(0, 320)}`);
 			}
 		});
 		cdp.on('Fetch.requestPaused', async (params) => {
@@ -355,6 +410,8 @@ async function main() {
 		const MAX_SEC = maxSecArg ? Math.max(60, Number(maxSecArg.slice('--max-sec='.length)) || 1200) : 1200;
 		let firstGlSwapInsn = null;
 		let firstGlDrawInsn = null;
+		let seenGuestLogCount = 0;
+		let lastEglHwndsKey = '';
 
 		while ((Date.now() - tStart) / 1000 < MAX_SEC) {
 			await sleep(5000);
@@ -377,9 +434,12 @@ async function main() {
 								const absRect = { left: ox + r.left, top: oy + r.top, right: ox + r.right, bottom: oy + r.bottom };
 								allWins.push({
 									hwnd: '0x' + (w.hwnd >>> 0).toString(16),
+									parent: '0x' + ((w.parentHwnd || 0) >>> 0).toString(16),
 									cls: w.className || '',
 									text: w.text || '',
 									vis: Boolean(w.visible),
+									x: absRect.left,
+									y: absRect.top,
 									w: Math.max(0, r.right - r.left),
 									h: Math.max(0, r.bottom - r.top),
 								});
@@ -413,6 +473,7 @@ async function main() {
 							fbUpdates: d.framebufferUpdates,
 							lastOAuth: d.lastOAuthDelivery,
 							guestLogsCount: (d.guestLogs || []).length,
+							newGuestLogs: (d.guestLogs || []).slice(${seenGuestLogCount}),
 							lastLog: (d.guestLogs || []).slice(-1)[0] || '',
 							lastLogs: (d.guestLogs || []).slice(-25),
 							hasGuid: (d.guestLogs || []).some(l => l.includes('Logged in User GUID')),
@@ -450,6 +511,22 @@ async function main() {
 				continue;
 			}
 			lastState = st;
+			if (Array.isArray(st.newGuestLogs) && st.newGuestLogs.length > 0) {
+				for (const line of st.newGuestLogs) {
+					console.log(`[chrome-bake flog ${elapsed.toFixed(1)}s] ${String(line).slice(0, 320)}`);
+				}
+				seenGuestLogCount = st.guestLogsCount;
+			}
+			if (st.egl) {
+				const hwKey = JSON.stringify({
+					surf: (st.egl.eglCreateWindowSurfaceHwnds || []).map((h) => '0x' + (h >>> 0).toString(16)),
+					swap: (st.egl.eglSwapBuffersHwnds || []).map((h) => '0x' + (h >>> 0).toString(16)),
+				});
+				if (hwKey !== lastEglHwndsKey) {
+					lastEglHwndsKey = hwKey;
+					console.log(`[chrome-bake ${elapsed.toFixed(1)}s] EGL_HWNDS=${hwKey}`);
+				}
+			}
 			if (st.hasGuid) seenGuid = true;
 			if (st.hasPluginsPreloaded) seenPreloaded = true;
 			if (st.has6PluginsPrepared) seenPluginsPrepared = true;

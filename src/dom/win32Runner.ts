@@ -1775,7 +1775,7 @@ export async function runRobloxOAuthAuthorizeFlow(
 				body: JSON.stringify(Object.fromEntries(parsed.searchParams)),
 			};
 			for (const send of [
-				() => fetch(authzUrl, { ...post, signal: options.signal, redirect: 'manual' }),
+				() => fetch(authzUrl, { ...post, credentials: 'include', signal: options.signal, redirect: 'manual' }),
 				() => request(authzUrl, post),
 			]) {
 				let res: Response;
@@ -5730,6 +5730,8 @@ export function openEmulatedWinXpApp(
 	return openEmulatedWin2kApp(api, { ...spec, companionPaths, source: spec.source ?? 'winxp' }, args);
 }
 
+const ROBLOX_STUDIO_AUTH_SNAPSHOT_MANIFEST_URL =
+	'/app-bundles/roblox-studio/auth-snapshot/studio-auth.manifest.json';
 const ROBLOX_STUDIO_MENU_SNAPSHOT_MANIFEST_URL =
 	'/app-bundles/roblox-studio/menu-snapshot/studio-menu.manifest.json';
 
@@ -6507,25 +6509,47 @@ export function openBundledWin32App(
 							getKernel().then((vibeKernel) =>
 								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
 							),
-							fetchAndDecodeHleMenuSnapshot(
-								ROBLOX_STUDIO_MENU_SNAPSHOT_MANIFEST_URL,
-								abortController.signal,
-								(p) => {
-									if (p.phase === 'downloading') {
-										const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
-										setBootStatus('Resuming Roblox Studio menu...', {
-											detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
-											progress: 0.08 + frac * 0.78,
-										});
-									} else if (p.phase === 'decompressing') {
-										setBootStatus('Resuming Roblox Studio menu...', {
-											detail: 'Decompressing snapshot...',
-											progress: 0.9,
-											forceLog: true,
-										});
-									}
-								},
-							),
+							(async () => {
+								const authSnap = await fetchAndDecodeHleMenuSnapshot(
+									ROBLOX_STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
+									abortController.signal,
+									(p) => {
+										if (p.phase === 'downloading') {
+											const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
+											setBootStatus('Resuming Roblox Studio...', {
+												detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
+												progress: 0.08 + frac * 0.78,
+											});
+										} else if (p.phase === 'decompressing') {
+											setBootStatus('Resuming Roblox Studio...', {
+												detail: 'Decompressing snapshot...',
+												progress: 0.9,
+												forceLog: true,
+											});
+										}
+									},
+								);
+								if (authSnap) return authSnap;
+								return fetchAndDecodeHleMenuSnapshot(
+									ROBLOX_STUDIO_MENU_SNAPSHOT_MANIFEST_URL,
+									abortController.signal,
+									(p) => {
+										if (p.phase === 'downloading') {
+											const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
+											setBootStatus('Resuming Roblox Studio menu...', {
+												detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
+												progress: 0.08 + frac * 0.78,
+											});
+										} else if (p.phase === 'decompressing') {
+											setBootStatus('Resuming Roblox Studio menu...', {
+												detail: 'Decompressing snapshot...',
+												progress: 0.9,
+												forceLog: true,
+											});
+										}
+									},
+								);
+							})(),
 							runWithConcurrency(runtimeExtras, 12, async (extra) => {
 								const data = await fetchStaticAsset(extra.url);
 								return [extra.name, data] as const;

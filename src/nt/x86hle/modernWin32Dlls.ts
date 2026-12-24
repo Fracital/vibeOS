@@ -3699,6 +3699,31 @@ export class ModernWin32DllPack {
 				this.returnStdcall(cpu, ret, 0);
 				return true;
 			}
+			case '?snextc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHXZ': {
+				// __thiscall int basic_streambuf<char>::snextc() (0 stack args):
+				// advance get pointer by 1 and return next char or EOF (-1).
+				const self = cpu.ecx >>> 0;
+				let ret = 0xffffffff; // traits_type::eof()
+				if (self !== 0 && self < mem.byteLength - 0x34) {
+					const ignext = mem.readU32((self + 0x1c) >>> 0);
+					const igcount = mem.readU32((self + 0x2c) >>> 0);
+					if (ignext !== 0 && igcount !== 0) {
+						const cnt = mem.readU32(igcount) | 0;
+						const ptr = mem.readU32(ignext) >>> 0;
+						if (cnt > 0 && ptr !== 0 && ptr < mem.byteLength) {
+							const nextPtr = (ptr + 1) >>> 0;
+							const nextCnt = cnt - 1;
+							mem.writeU32(ignext, nextPtr);
+							mem.writeU32(igcount, nextCnt >>> 0);
+							if (nextCnt > 0 && nextPtr < mem.byteLength) {
+								ret = mem.readU8(nextPtr);
+							}
+						}
+					}
+				}
+				this.returnStdcall(cpu, ret, 0);
+				return true;
+			}
 			case '?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IAEXPAPAD0PAH001@Z': {
 				// __thiscall void basic_streambuf::_Init(gbeg, gnext, gcnt, pbeg, pnext, pcnt)
 				const self = cpu.ecx >>> 0;

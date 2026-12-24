@@ -3409,10 +3409,65 @@ export class Win32HleSubsystem {
 		this.onWake = cb;
 	}
 
+	private resolveMessageTargetTid(msg: Win32QueuedMessage): number {
+		if (msg.targetTid !== undefined && msg.targetTid !== 0) {
+			return msg.targetTid >>> 0;
+		}
+		if (msg.hwnd !== 0) {
+			const win = this.windows.get(msg.hwnd);
+			if (win && win.ownerTid !== undefined && win.ownerTid !== 0) {
+				return win.ownerTid >>> 0;
+			}
+		}
+		return 0;
+	}
+
+	private isThreadDeadForMessage(tid: number): boolean {
+		const t = tid >>> 0;
+		if (t === 0) return false;
+		const thread = this.threads.getThreadByTid(t);
+		if (!thread) {
+			return t !== (this.threads.mainTid >>> 0);
+		}
+		return thread.terminated;
+	}
+
+	public pruneOrphanedMessages(): number {
+		if (this.messageQueue.length === 0) return 0;
+		let writeIdx = 0;
+		let pruned = 0;
+		for (let i = 0; i < this.messageQueue.length; i++) {
+			const msg = this.messageQueue[i];
+			const targetTid = this.resolveMessageTargetTid(msg);
+			if (targetTid !== 0 && this.isThreadDeadForMessage(targetTid)) {
+				pruned++;
+				continue;
+			}
+			if (writeIdx !== i) {
+				this.messageQueue[writeIdx] = msg;
+			}
+			writeIdx++;
+		}
+		if (pruned > 0) {
+			this.messageQueue.length = writeIdx;
+		}
+		return pruned;
+	}
+
+	private notifyMainThreadMessagePosted(msg: Win32QueuedMessage): void {
+		const targetTid = this.resolveMessageTargetTid(msg);
+		const mainTid = this.threads.mainTid >>> 0;
+		if (targetTid !== 0 && targetTid !== mainTid) return;
+		const wasWaiting = this.waitingForMessage || this.waitingForConsoleInput;
+		this.waitingForMessage = false;
+		if (wasWaiting) this.onWake?.();
+	}
+
 	// Returns how many milliseconds the host stepLoop can sleep before the next
 	// message, paint, timer, hover check, sleep deadline, or handle poll is due.
 	// Infinity means the guest is completely idle until an external event arrives.
 	getNextWakeDelayMs(now = Date.now()): number {
+		this.pruneOrphanedMessages();
 		if (this.messageQueue.length > 0 || this.themeChangedPending || this.activeDialogResult !== null) {
 			return 0;
 		}
@@ -3428,6 +3483,10 @@ export class Win32HleSubsystem {
 		}
 		if (this.waitHandleCount > 0) {
 			minDelay = Math.min(minDelay, 50);
+		}
+		const coopDelay = this.threads.getNextCooperativeWakeDelayMs(this.threads.mainTid);
+		if (coopDelay < minDelay) {
+			minDelay = coopDelay;
 		}
 		for (const timer of this.timers.values()) {
 			minDelay = Math.min(minDelay, Math.max(0, timer.nextFireMs - nowVirtual));
@@ -5442,7 +5501,7 @@ export class Win32HleSubsystem {
 		if (typeof fullBridge.setCallbacks === 'function') {
 			fullBridge.setCallbacks({
 				dispatchMessage: (msg) => {
-					this.messageQueue.push({
+					const queued: Win32QueuedMessage = {
 						hwnd: msg.hwnd,
 						message: msg.message,
 						wParam: msg.wParam,
@@ -5450,8 +5509,11 @@ export class Win32HleSubsystem {
 						time: (Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) >>> 0,
 						ptX: this.cursorX,
 						ptY: this.cursorY,
-					});
-					this.waitingForMessage = false;
+					};
+					const targetTid = this.resolveMessageTargetTid(queued);
+					if (targetTid !== 0 && this.isThreadDeadForMessage(targetTid)) return;
+					this.messageQueue.push(queued);
+					this.notifyMainThreadMessagePosted(queued);
 				},
 				onTextInput: (hwnd, text) => {
 					const win = this.windows.get(hwnd);
@@ -7251,6 +7313,7 @@ export class Win32HleSubsystem {
 		msgMin = 0,
 		msgMax = 0,
 	): number {
+		this.pruneOrphanedMessages();
 		const hasMsgRange = msgMin !== 0 || msgMax !== 0;
 		const charOnlyLookahead =
 			hasMsgRange &&
@@ -16172,7 +16235,7 @@ export class Win32HleSubsystem {
 				const message = this.readArg(cpu, 1);
 				const wParam = this.readArg(cpu, 2);
 				const lParam = this.readArg(cpu, 3);
-				this.messageQueue.push({
+				const queued: Win32QueuedMessage = {
 					hwnd,
 					message,
 					wParam,
@@ -16180,7 +16243,12 @@ export class Win32HleSubsystem {
 					time: (Date.now() - this.startTimeMs) >>> 0,
 					ptX: this.cursorX,
 					ptY: this.cursorY,
-				});
+				};
+				const targetTid = this.resolveMessageTargetTid(queued);
+				if (targetTid === 0 || !this.isThreadDeadForMessage(targetTid)) {
+					this.messageQueue.push(queued);
+					this.notifyMainThreadMessagePosted(queued);
+				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
@@ -16505,6 +16573,7 @@ export class Win32HleSubsystem {
 
 			case 'WaitMessage': {
 				this.pumpExpiredTimers();
+				this.pruneOrphanedMessages();
 				// a cooperative thread runs at callbackDepth 1: the 9x to 7 explorer tray and
 				// desktop threads wait here, and returning at once spun them 2M instructions a tick
 				if (
@@ -18540,7 +18609,7 @@ export class Win32HleSubsystem {
 				const msg = this.readArg(cpu, 1);
 				const wParam = this.readArg(cpu, 2);
 				const lParam = this.readArg(cpu, 3);
-				this.messageQueue.push({
+				const queued: Win32QueuedMessage = {
 					hwnd,
 					message: msg,
 					wParam,
@@ -18548,7 +18617,12 @@ export class Win32HleSubsystem {
 					time: (Date.now() - this.startTimeMs) >>> 0,
 					ptX: this.cursorX,
 					ptY: this.cursorY,
-				});
+				};
+				const targetTid = this.resolveMessageTargetTid(queued);
+				if (targetTid === 0 || !this.isThreadDeadForMessage(targetTid)) {
+					this.messageQueue.push(queued);
+					this.notifyMainThreadMessagePosted(queued);
+				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
@@ -20313,7 +20387,7 @@ export class Win32HleSubsystem {
 			case 'PostThreadMessageA':
 			case 'PostThreadMessageW': {
 				const targetTid = this.readArg(cpu, 0) >>> 0;
-				this.messageQueue.push({
+				const queued: Win32QueuedMessage = {
 					hwnd: 0,
 					message: this.readArg(cpu, 1),
 					wParam: this.readArg(cpu, 2),
@@ -20322,7 +20396,11 @@ export class Win32HleSubsystem {
 					ptX: this.cursorX,
 					ptY: this.cursorY,
 					targetTid: targetTid || undefined,
-				});
+				};
+				if (targetTid === 0 || !this.isThreadDeadForMessage(targetTid)) {
+					this.messageQueue.push(queued);
+					this.notifyMainThreadMessagePosted(queued);
+				}
 				this.returnStdcall(cpu, 1, 4);
 				return;
 			}
@@ -20688,6 +20766,14 @@ export class Win32HleSubsystem {
 			case 'GetDpiForWindow': {
 				// UINT GetDpiForWindow(HWND hwnd) -> 96 DPI
 				this.returnStdcall(cpu, 96, 1);
+				return;
+			}
+
+			case 'GetAwarenessFromDpiAwarenessContext': {
+				// DPI_AWARENESS GetAwarenessFromDpiAwarenessContext(DPI_AWARENESS_CONTEXT value)
+				const ctx = this.readArg(cpu, 0) | 0;
+				const awareness = ctx === -1 || ctx === -5 ? 0 : ctx === -3 || ctx === -4 ? 2 : 1;
+				this.returnStdcall(cpu, awareness, 1);
 				return;
 			}
 
@@ -27893,7 +27979,8 @@ export class Win32HleSubsystem {
 		const isSeekPos = fn === '?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV12@V?$fpos@U_Mbstatet@@@2@@Z';
 		const isTellg = fn === '?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QAE?AV?$fpos@U_Mbstatet@@@2@XZ';
 		const isRead = fn === '?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV12@PAD_J@Z';
-		if (!isSeekDir && !isSeekPos && !isTellg && !isRead) return false;
+		const isIpfx = fn === '?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QAE_N_N@Z';
+		if (!isSeekDir && !isSeekPos && !isTellg && !isRead && !isIpfx) return false;
 
 		const isObj = cpu.ecx >>> 0;
 		const limit = this.mem.byteLength;
@@ -27916,6 +28003,31 @@ export class Win32HleSubsystem {
 		};
 
 		const { iosBase, sb, stream } = resolveBuf();
+		if (isIpfx) {
+			const noskip = (this.readArg(cpu, 0) & 0xff) !== 0;
+			let good = true;
+			if (stream) {
+				if (!noskip && stream.data) {
+					while (stream.pos < stream.size) {
+						const ch = stream.data[stream.pos];
+						if (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0b || ch === 0x0c || ch === 0x0d) {
+							stream.pos++;
+						} else {
+							break;
+						}
+					}
+				}
+				if (stream.pos >= stream.size) {
+					stream.eof = true;
+					good = false;
+				}
+			} else if (iosBase >= 0x1000 && iosBase + 0x14 <= limit) {
+				const rdstate = this.mem.readU32((iosBase + 0x0c) >>> 0);
+				if (rdstate !== 0) good = false;
+			}
+			this.returnStdcall(cpu, good ? 1 : 0, 1);
+			return true;
+		}
 		if (isSeekDir) {
 			const off = this.readArg(cpu, 0) | 0;
 			const dir = this.readArg(cpu, 2) | 0;
