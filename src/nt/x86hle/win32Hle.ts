@@ -2643,7 +2643,7 @@ export class Win32HleSubsystem {
 				// (such as TLS ClientHello / cert setup) instead of pausing in waitAnyActiveStream
 				// on a connected-but-unwritten socket after every 2M-instruction slice.
 				for (let slice = 0; slice < 8; slice++) {
-					const coop = this.threads.getRunnableCooperativeThreads(tid);
+					const coop = this.threads.getRunnableCooperativeThreads(tid, performance.now());
 					if (coop.length === 0) break;
 					this.lastCoopWaitPumpMs = performance.now();
 					const sliceStartMs = this.lastCoopWaitPumpMs;
@@ -2667,14 +2667,14 @@ export class Win32HleSubsystem {
 					// an outbound ClientHello/send() worker is never stalled behind a 150 ms
 					// inbound-bytes wait on an idle TLS socket. Always pump runnable threads
 					// after waitAnyActiveStream regardless of whether it returned true or false.
-					const hasRunnableCoop = this.threads.getRunnableCooperativeThreads(tid).length > 0;
+					const hasRunnableCoop = this.threads.getRunnableCooperativeThreads(tid, performance.now()).length > 0;
 					const capMs = hasRunnableCoop ? 10 : 150;
 					const netWaitMs = timeoutMs !== undefined ? Math.min(timeoutMs, capMs) : capMs;
 					await this.net.waitAnyActiveStream(netWaitMs);
-					const coop2 = this.threads.getRunnableCooperativeThreads(tid);
+					const coop2 = this.threads.getRunnableCooperativeThreads(tid, performance.now());
 					await pumpCoop(coop2);
 				} else if (this.netWokenThreadIds.size > 0) {
-					const coop2 = this.threads.getRunnableCooperativeThreads(tid);
+					const coop2 = this.threads.getRunnableCooperativeThreads(tid, performance.now());
 					await pumpCoop(coop2);
 				}
 				this.yieldMainThread = true;
@@ -11755,7 +11755,7 @@ export class Win32HleSubsystem {
 					this.threads.getCurrentTid(),
 				);
 				if (waitRes === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
-					const coop = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid());
+					const coop = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid(), performance.now());
 					if (coop.length > 0) {
 						this.lastCoopWaitPumpMs = performance.now();
 						for (const ct of coop) {
@@ -11777,7 +11777,7 @@ export class Win32HleSubsystem {
 					if (waitRes === 0x0000_0102 && this.net.hasActiveStreams()) {
 						const netWaitMs = Math.min(dwMilliseconds, 150);
 						if (await this.net.waitAnyActiveStream(netWaitMs)) {
-							const coop2 = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid());
+							const coop2 = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid(), performance.now());
 							for (const ct of coop2) {
 								await this.threads.runThreadCooperative(ct);
 							}
@@ -11900,7 +11900,7 @@ export class Win32HleSubsystem {
 					this.coopWaitDeadlines.delete(tid);
 				}
 				if (res === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
-					const coop = this.threads.getRunnableCooperativeThreads(tid);
+					const coop = this.threads.getRunnableCooperativeThreads(tid, performance.now());
 					if (coop.length > 0) {
 						this.lastCoopWaitPumpMs = performance.now();
 						for (const ct of coop) {
@@ -11918,7 +11918,7 @@ export class Win32HleSubsystem {
 					if (res === 0x0000_0102 && this.net.hasActiveStreams()) {
 						const netWaitMs = Math.min(dwMilliseconds, 150);
 						if (await this.net.waitAnyActiveStream(netWaitMs)) {
-							const coop2 = this.threads.getRunnableCooperativeThreads(tid);
+							const coop2 = this.threads.getRunnableCooperativeThreads(tid, performance.now());
 							for (const ct of coop2) {
 								await this.threads.runThreadCooperative(ct);
 							}
@@ -17946,7 +17946,7 @@ export class Win32HleSubsystem {
 					if (this.net.hasActiveStreams()) {
 						const netWaitMs = Math.min(dwMilliseconds, 150);
 						if (await this.net.waitAnyActiveStream(netWaitMs)) {
-							const coop2 = this.threads.getRunnableCooperativeThreads(curTid);
+							const coop2 = this.threads.getRunnableCooperativeThreads(curTid, performance.now());
 							for (const ct of coop2) {
 								await this.threads.runThreadCooperative(ct);
 							}

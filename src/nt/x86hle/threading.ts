@@ -507,7 +507,7 @@ export class Win32ThreadManager {
 			left -= step;
 			hooks.poll();
 			if (acquire()) return true;
-			for (const t of this.getRunnableCooperativeThreads(callerTid)) {
+			for (const t of this.getRunnableCooperativeThreads(callerTid, performance.now())) {
 				await this.runThreadCooperative(t, signalled);
 				if (acquire()) return true;
 			}
@@ -1047,7 +1047,7 @@ export class Win32ThreadManager {
 				// wait for its handle)
 				const done = (): boolean => thread.terminated || this.futexLoad(thread.futexSlot) === 1;
 				for (let round = 0; round < 64 && !done(); round++) {
-					const pending = this.getRunnableCooperativeThreads(callerTid);
+					const pending = this.getRunnableCooperativeThreads(callerTid, performance.now());
 					if (pending.length === 0) break;
 					for (const t of pending) {
 						await this.runThreadCooperative(t, done);
@@ -1093,7 +1093,7 @@ export class Win32ThreadManager {
 			if (this.cooperativeRunner) {
 				const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
 				if (timeoutMs > 0 || !anyRunning) {
-					const pendingThreads = this.getRunnableCooperativeThreads(callerTid);
+					const pendingThreads = this.getRunnableCooperativeThreads(callerTid, performance.now());
 					for (const t of pendingThreads) {
 						await this.runThreadCooperative(t, () => this.futexLoad(obj.futexSlot) === 1);
 						if (tryAcquireEvent()) return WAIT_OBJECT_0;
@@ -1133,7 +1133,7 @@ export class Win32ThreadManager {
 			if (this.cooperativeRunner) {
 				const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
 				if (timeoutMs > 0 || !anyRunning) {
-					const pendingThreads = this.getRunnableCooperativeThreads(callerTid);
+					const pendingThreads = this.getRunnableCooperativeThreads(callerTid, performance.now());
 					for (const t of pendingThreads) {
 						await this.runThreadCooperative(t, () => obj.count > 0);
 						if (tryAcquireSemaphore()) return WAIT_OBJECT_0;
