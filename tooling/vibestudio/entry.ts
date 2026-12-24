@@ -171,6 +171,12 @@ interface BundleBackedMemNtFs extends NtFsLike, DirectListingFs {
 		manifest: ChunkedBundleManifest,
 		rootPosix: string,
 		appDataGlobalSettingsPosix?: string,
+		excludePrefixes?: readonly string[],
+	): number;
+	mountDeferredPrefixes(
+		manifest: ChunkedBundleManifest,
+		rootPosix: string,
+		includePrefixes: readonly string[],
 	): number;
 }
 
@@ -227,18 +233,26 @@ function createMemNtFs(
 			manifest: ChunkedBundleManifest,
 			rootPosix: string,
 			appDataGlobalSettingsPosix?: string,
+			excludePrefixes?: readonly string[],
 		): number {
 			const root = normalizePosix(rootPosix).replace(/\/+$/, '');
+			const normalizedExcludes = (excludePrefixes ?? [])
+				.map((p) => p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase())
+				.filter(Boolean);
 			let count = 0;
 			let globalSettingsEntry: { bundleUrl: string; size: number } | null = null;
 			for (const entry of manifest.files) {
 				if (!entry || typeof entry.path !== 'string') continue;
 				const rel = entry.path.replace(/\\/g, '/').replace(/^\/+/, '');
 				if (!rel) continue;
+				const relLower = rel.toLowerCase();
+				if (normalizedExcludes.some((prefix) => relLower.startsWith(prefix))) {
+					continue;
+				}
 				const bundleUrl = `${STUDIO_BUNDLE_URL_PREFIX}${rel}`;
 				registerBundlePath(`${root}/${rel}`, bundleUrl, entry.size);
 				count += 1;
-				if (rel.toLowerCase() === 'globalsettings_13.xml') {
+				if (relLower === 'globalsettings_13.xml') {
 					globalSettingsEntry = { bundleUrl, size: entry.size };
 				}
 			}
@@ -248,6 +262,31 @@ function createMemNtFs(
 					globalSettingsEntry.bundleUrl,
 					globalSettingsEntry.size,
 				);
+			}
+			return count;
+		},
+		mountDeferredPrefixes(
+			manifest: ChunkedBundleManifest,
+			rootPosix: string,
+			includePrefixes: readonly string[],
+		): number {
+			const root = normalizePosix(rootPosix).replace(/\/+$/, '');
+			const normalizedIncludes = includePrefixes
+				.map((p) => p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase())
+				.filter(Boolean);
+			if (normalizedIncludes.length === 0) return 0;
+			let count = 0;
+			for (const entry of manifest.files) {
+				if (!entry || typeof entry.path !== 'string') continue;
+				const rel = entry.path.replace(/\\/g, '/').replace(/^\/+/, '');
+				if (!rel) continue;
+				const relLower = rel.toLowerCase();
+				if (!normalizedIncludes.some((prefix) => relLower.startsWith(prefix))) {
+					continue;
+				}
+				const bundleUrl = `${STUDIO_BUNDLE_URL_PREFIX}${rel}`;
+				registerBundlePath(`${root}/${rel}`, bundleUrl, entry.size);
+				count += 1;
 			}
 			return count;
 		},
@@ -490,7 +529,7 @@ async function fetchAndDecodeMenuSnapshot(
 	diag: DiagState,
 	onStatus: (pct: number, msg: string, meta?: string) => void,
 ): Promise<HleSnapshot> {
-	onStatus(6, 'Fetching Roblox Studio menu snapshot manifest...', manifestUrl);
+	onStatus(6, 'Fetching Roblox Studio snapshot manifest...', manifestUrl);
 	const manifestRes = await fetch(manifestUrl, { cache: 'no-cache' });
 	if (!manifestRes.ok) {
 		throw new Error(`Snapshot manifest HTTP ${manifestRes.status} (${manifestUrl})`);
@@ -556,7 +595,7 @@ async function fetchAndDecodeMenuSnapshot(
 			const frac = totalBytes > 0 ? diag.loadedBytes / totalBytes : diag.chunksDone / chunksTotal;
 			onStatus(
 				8 + Math.round(frac * 74),
-				`Downloading Roblox Studio menu snapshot (${diag.chunksDone}/${chunksTotal} chunks)...`,
+				`Downloading Roblox Studio snapshot (${diag.chunksDone}/${chunksTotal} chunks)...`,
 				`${formatMb(diag.loadedBytes)} / ${formatMb(totalBytes)} cacheHits=${diag.cacheHits}`,
 			);
 			if (isGzipPerChunk) {
@@ -757,20 +796,37 @@ export async function bootRobloxStudio(): Promise<void> {
 		diag.wasmSurfaceLoaded = surfaceWasmResult !== null;
 		diag.wasmHleLoaded = vibeHleExports !== null;
 
+		const DEFERRED_PLUGIN_PREFIXES = ['builtinplugins/', 'builtinstandaloneplugins/'] as const;
+		let deferredPluginsMounted = false;
 		if (bundleManifest) {
 			const studioRootPosix = ntKernel.objectManager.windowsToPosix('C:\\RobloxStudio');
 			const appDataGlobalSettingsPosix = ntKernel.objectManager.windowsToPosix(
 				'C:\\Users\\user\\AppData\\Local\\Roblox\\GlobalSettings_13.xml',
 			);
+			// Exclude BuiltInPlugins/ and BuiltInStandalonePlugins/ (114 .rbxm files, 41.8 MB) during
+			// menu/Start Page boot so PluginLoaderCache does not hash 41.8 MB via Qt5Core qHash before
+			// RobloxMainWindow (0x10024) and libEGL are reached; mount on demand via mountStudioPlugins().
 			diag.bundleFilesIndexed = memFs.mountBundleManifest(
 				bundleManifest,
 				studioRootPosix,
 				appDataGlobalSettingsPosix,
+				DEFERRED_PLUGIN_PREFIXES,
 			);
 			const pluginSummary = inspectManifestStudioPlugins(bundleManifest);
 			diag.builtInPluginsIndexed = pluginSummary.builtInPlugins.length;
 			diag.standalonePluginsIndexed = pluginSummary.standalonePlugins.length;
 			diag.hasRibbonXml = pluginSummary.hasRibbonXml;
+			(diag as Record<string, unknown>).mountStudioPlugins = (): number => {
+				if (deferredPluginsMounted) return 0;
+				deferredPluginsMounted = true;
+				const added = memFs.mountDeferredPrefixes(
+					bundleManifest,
+					studioRootPosix,
+					DEFERRED_PLUGIN_PREFIXES,
+				);
+				diag.bundleFilesIndexed += added;
+				return added;
+			};
 			// Pre-warm CA bundle so TLS verification during OAuth token exchange has zero fetch stall.
 			void bundleResolver.resolveUrl(`${STUDIO_BUNDLE_URL_PREFIX}ssl/cacert.pem`).catch(() => {});
 		}
@@ -1255,7 +1311,7 @@ export async function bootRobloxStudio(): Promise<void> {
 		diag.resumeMs = Math.round(performance.now() - tRestore0);
 		diag.stage = 'running';
 		console.info(
-			'[vibestudio] resumed RobloxStudioBeta.exe menu snapshot in %d ms (build=%s, windows=%d, visible=%d, osWasm=%d/%d, builtInPlugins=%d, standalonePlugins=%d, ribbonXml=%s)',
+			'[vibestudio] resumed RobloxStudioBeta.exe snapshot in %d ms (build=%s, windows=%d, visible=%d, osWasm=%d/%d, builtInPlugins=%d, standalonePlugins=%d, ribbonXml=%s)',
 			diag.resumeMs,
 			VIBESTUDIO_BUILD_ID,
 			diag.windowCount,

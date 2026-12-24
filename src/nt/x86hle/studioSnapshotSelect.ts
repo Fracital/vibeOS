@@ -1,8 +1,8 @@
-// Snapshot selection policy for Roblox Studio web runtime (/studio, /studiowin).
+// Snapshot selection policy for Roblox Studio web runtime (/studio, /studiowin, /studiomac).
 // Every user (signed-in id > 1, guest id === 1, or unauthenticated) receives
-// the pre-baked authenticated snapshot (studio-auth.manifest.json) so nobody
-// lands on the "Logging in..." menu shell unless ?snapshot=menu is explicitly
-// requested.
+// the pre-baked sidebar-painted authenticated snapshot
+// (studio-auth-sidebar-only.manifest.json) by default, and legacy ?snapshot=auth
+// maps to the same sidebar default unless ?snapshot=menu is explicitly requested.
 
 export const STUDIO_AUTH_SNAPSHOT_MANIFEST_URL =
 	'/roblox-studio/auth-snapshot/studio-auth.manifest.json';
@@ -82,7 +82,7 @@ export function resolveStudioSnapshotPlan(opts: {
 			user: opts.user,
 		};
 	}
-	if (param === 'sidebar') {
+	if (param === 'sidebar' || param === 'auth' || param === '') {
 		return {
 			manifestUrl: STUDIO_SIDEBAR_SNAPSHOT_MANIFEST_URL,
 			fallbackManifestUrl: STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
@@ -91,18 +91,9 @@ export function resolveStudioSnapshotPlan(opts: {
 			user: opts.user ?? { id: 1, name: 'Roblox', displayName: 'Roblox' },
 		};
 	}
-	if (param === 'auth') {
-		return {
-			manifestUrl: STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
-			fallbackManifestUrl: STUDIO_MENU_SNAPSHOT_MANIFEST_URL,
-			authMode: 'guest-prebaked-auth',
-			autoLogin: false,
-			user: opts.user ?? { id: 1, name: 'Roblox', displayName: 'Roblox' },
-		};
-	}
 	return {
-		manifestUrl: STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
-		fallbackManifestUrl: STUDIO_MENU_SNAPSHOT_MANIFEST_URL,
+		manifestUrl: STUDIO_SIDEBAR_SNAPSHOT_MANIFEST_URL,
+		fallbackManifestUrl: STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
 		authMode: 'guest-prebaked-auth',
 		autoLogin: false,
 		user: opts.user ?? { id: 1, name: 'Roblox', displayName: 'Roblox' },

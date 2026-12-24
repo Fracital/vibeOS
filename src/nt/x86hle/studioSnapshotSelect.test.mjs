@@ -9,38 +9,38 @@ import {
 	resolveStudioSnapshotPlan,
 } from './studioSnapshotSelect.ts';
 
-test('resolveStudioSnapshotPlan selects prebaked auth snapshot for guest id=1', () => {
+test('resolveStudioSnapshotPlan selects sidebar auth snapshot by default for guest id=1', () => {
 	const plan = resolveStudioSnapshotPlan({
 		user: { id: 1, name: 'Roblox', displayName: 'Roblox' },
 	});
-	assert.equal(plan.manifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
-	assert.equal(plan.fallbackManifestUrl, STUDIO_MENU_SNAPSHOT_MANIFEST_URL);
+	assert.equal(plan.manifestUrl, STUDIO_SIDEBAR_SNAPSHOT_MANIFEST_URL);
+	assert.equal(plan.fallbackManifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
 	assert.equal(plan.authMode, 'guest-prebaked-auth');
 	assert.equal(plan.autoLogin, false);
 	assert.deepEqual(plan.user, { id: 1, name: 'Roblox', displayName: 'Roblox' });
 });
 
-test('resolveStudioSnapshotPlan selects prebaked auth snapshot when user probe returns null', () => {
+test('resolveStudioSnapshotPlan selects sidebar auth snapshot when user probe returns null', () => {
 	const plan = resolveStudioSnapshotPlan({ user: null });
-	assert.equal(plan.manifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
-	assert.equal(plan.fallbackManifestUrl, STUDIO_MENU_SNAPSHOT_MANIFEST_URL);
+	assert.equal(plan.manifestUrl, STUDIO_SIDEBAR_SNAPSHOT_MANIFEST_URL);
+	assert.equal(plan.fallbackManifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
 	assert.equal(plan.authMode, 'guest-prebaked-auth');
 	assert.equal(plan.autoLogin, false);
 	assert.equal(plan.user?.id, 1);
 });
 
-test('resolveStudioSnapshotPlan selects prebaked auth snapshot for signed-in user id > 1', () => {
+test('resolveStudioSnapshotPlan selects sidebar auth snapshot for signed-in user id > 1', () => {
 	const plan = resolveStudioSnapshotPlan({
 		user: { id: 42069, name: 'vida', displayName: 'vida' },
 	});
-	assert.equal(plan.manifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
-	assert.equal(plan.fallbackManifestUrl, STUDIO_MENU_SNAPSHOT_MANIFEST_URL);
+	assert.equal(plan.manifestUrl, STUDIO_SIDEBAR_SNAPSHOT_MANIFEST_URL);
+	assert.equal(plan.fallbackManifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
 	assert.equal(plan.authMode, 'guest-prebaked-auth');
 	assert.equal(plan.autoLogin, false);
 	assert.deepEqual(plan.user, { id: 42069, name: 'vida', displayName: 'vida' });
 });
 
-test('resolveStudioSnapshotPlan honors ?snapshot=menu and ?snapshot=auth overrides', () => {
+test('resolveStudioSnapshotPlan honors ?snapshot=menu and maps legacy ?snapshot=auth to sidebar', () => {
 	const menuPlan = resolveStudioSnapshotPlan({
 		snapshotParam: 'menu',
 		user: { id: 1, name: 'Roblox', displayName: 'Roblox' },
@@ -53,7 +53,8 @@ test('resolveStudioSnapshotPlan honors ?snapshot=menu and ?snapshot=auth overrid
 		snapshotParam: 'auth',
 		user: { id: 99, name: 'alice', displayName: 'Alice' },
 	});
-	assert.equal(authPlan.manifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
+	assert.equal(authPlan.manifestUrl, STUDIO_SIDEBAR_SNAPSHOT_MANIFEST_URL);
+	assert.equal(authPlan.fallbackManifestUrl, STUDIO_AUTH_SNAPSHOT_MANIFEST_URL);
 	assert.equal(authPlan.authMode, 'guest-prebaked-auth');
 	assert.equal(authPlan.autoLogin, false);
 
