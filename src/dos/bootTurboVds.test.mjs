@@ -165,9 +165,11 @@ test('2. fastCopyNonZeroPages 16 MiB sparse RAM benchmark shows real speedup ove
 	}
 
 	// Paired rotated rounds on freshly-allocated zeroed 16 MiB buffers.
-	const rounds = 6;
-	let naiveTotalMs = 0;
-	let turboTotalMs = 0;
+	// Compare per-round medians instead of raw sums so a single GC or scheduler
+	// preemption spike on a shared CI runner does not invert the comparison.
+	const rounds = 7;
+	const naiveRounds = [];
+	const turboRounds = [];
 	let lastStats = null;
 
 	for (let r = 0; r < rounds; r++) {
@@ -177,34 +179,43 @@ test('2. fastCopyNonZeroPages 16 MiB sparse RAM benchmark shows real speedup ove
 		if (r % 2 === 0) {
 			const t0 = performance.now();
 			dstA.set(src);
-			naiveTotalMs += performance.now() - t0;
+			naiveRounds.push(performance.now() - t0);
 
 			const t1 = performance.now();
 			lastStats = fastCopyNonZeroPages(dstB, src, pageSize);
-			turboTotalMs += performance.now() - t1;
+			turboRounds.push(performance.now() - t1);
 		} else {
 			const t1 = performance.now();
 			lastStats = fastCopyNonZeroPages(dstB, src, pageSize);
-			turboTotalMs += performance.now() - t1;
+			turboRounds.push(performance.now() - t1);
 
 			const t0 = performance.now();
 			dstA.set(src);
-			naiveTotalMs += performance.now() - t0;
+			naiveRounds.push(performance.now() - t0);
 		}
 	}
 
-	const speedup = naiveTotalMs / Math.max(0.001, turboTotalMs);
+	const median = (arr) => {
+		const sorted = [...arr].sort((a, b) => a - b);
+		return sorted[sorted.length >> 1];
+	};
+	const naiveMedianMs = median(naiveRounds);
+	const turboMedianMs = median(turboRounds);
+	const naiveTotalMs = naiveRounds.reduce((a, b) => a + b, 0);
+	const turboTotalMs = turboRounds.reduce((a, b) => a + b, 0);
+	const speedup = naiveMedianMs / Math.max(0.001, turboMedianMs);
 	console.log(
 		`[bootTurboVds] 16 MiB sparse RAM (${rounds} rounds, ${populatedPages}/${totalPages} non-zero pages): ` +
-			`dst.set=${naiveTotalMs.toFixed(2)}ms, fastCopyNonZeroPages=${turboTotalMs.toFixed(2)}ms (${speedup.toFixed(2)}x speedup)`,
+			`dst.set median=${naiveMedianMs.toFixed(2)}ms (total=${naiveTotalMs.toFixed(2)}ms), ` +
+			`fastCopyNonZeroPages median=${turboMedianMs.toFixed(2)}ms (total=${turboTotalMs.toFixed(2)}ms) (${speedup.toFixed(2)}x speedup)`,
 	);
 
 	assert.ok(lastStats !== null);
 	assert.equal(lastStats.copiedPages, populatedPages);
 	assert.equal(lastStats.skippedPages, totalPages - populatedPages);
 	assert.ok(
-		turboTotalMs < naiveTotalMs,
-		`expected fastCopyNonZeroPages (${turboTotalMs.toFixed(2)}ms) to beat dst.set (${naiveTotalMs.toFixed(2)}ms)`,
+		turboMedianMs < naiveMedianMs,
+		`expected fastCopyNonZeroPages median (${turboMedianMs.toFixed(2)}ms) to beat dst.set median (${naiveMedianMs.toFixed(2)}ms)`,
 	);
 });
 
