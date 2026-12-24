@@ -2583,6 +2583,10 @@ const RENDERER_CSS = `
 	max-height: calc(100% - 30px);
 	overflow: auto;
 }
+.w32-window.w32-embedded-secondary.w32-borderless > .w32-client {
+	max-height: 100%;
+	overflow: hidden;
+}
 .w32-window.w32-embedded-primary > .w32-menubar {
 	width: 100%;
 	flex-shrink: 0;
@@ -5962,6 +5966,7 @@ export class Win32HtmlRenderer {
 	// windows whose newest framebuffer has not reached its canvas yet, flushed once per frame
 	private readonly pendingBlits = new Set<number>();
 	private blitFrame = 0;
+	private blitFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 	private activeContextMenuEl: HTMLElement | null = null;
 	private cachedStartMenu: {
 		profile: Win32CompatProfile;
@@ -8175,12 +8180,19 @@ export class Win32HtmlRenderer {
 		}
 
 		if (seenCount !== this.windows.size) {
+			const liveTreeHwnds = new Set<number>();
+			for (const w of tree.windows) liveTreeHwnds.add(w.hwnd);
 			for (const [hwnd, rec] of this.windows.entries()) {
 				if (rec.lastSyncPass !== pass) {
 					rec.root.remove();
 					rec.externalHost?.close();
 					this.windows.delete(hwnd);
-					this.fbCache.delete(hwnd);
+					// Only discard cached pixels when the HWND is destroyed. Hidden Qt popups
+					// (QMenu / Qt5159QWindowPopupSaveBits) are reused across ShowWindow cycles
+					// and paint into their backing store before becoming visible again.
+					if (!liveTreeHwnds.has(hwnd)) {
+						this.fbCache.delete(hwnd);
+					}
 					if (this.closedByUserHwnds.delete(hwnd)) {
 						this.closedByUserVersion++;
 					}
@@ -8280,8 +8292,24 @@ export class Win32HtmlRenderer {
 		if (this.blitFrame === 0) {
 			this.blitFrame = view.requestAnimationFrame(() => {
 				this.blitFrame = 0;
+				if (this.blitFallbackTimer !== null) {
+					clearTimeout(this.blitFallbackTimer);
+					this.blitFallbackTimer = null;
+				}
 				this.flushFramebuffers();
 			});
+			// In hidden or backgrounded tabs rAF is throttled to 0-1 Hz, which would stall
+			// pending blits; flush via a short timer fallback when the document is hidden.
+			if (this.doc.hidden && this.blitFallbackTimer === null) {
+				this.blitFallbackTimer = setTimeout(() => {
+					this.blitFallbackTimer = null;
+					if (this.blitFrame !== 0) {
+						this.doc.defaultView?.cancelAnimationFrame(this.blitFrame);
+						this.blitFrame = 0;
+					}
+					this.flushFramebuffers();
+				}, 32);
+			}
 		}
 	}
 
@@ -9329,7 +9357,24 @@ export class Win32HtmlRenderer {
 		}
 
 		if (rec.externalHost) this.fitCanvas(rec, snap.hwnd, clientW, clientH);
-		const cached = this.fbCache.get(snap.hwnd);
+		let cached = this.fbCache.get(snap.hwnd);
+		if (
+			this.attachedKernel &&
+			(!cached || cached.width !== clientW || cached.height !== clientH)
+		) {
+			const liveFb = this.attachedKernel.getWindowFramebuffer(snap.hwnd);
+			if (
+				liveFb &&
+				liveFb.width > 0 &&
+				liveFb.height > 0 &&
+				liveFb.rgba.length >= liveFb.width * liveFb.height * 4 &&
+				(!cached || (liveFb.width === clientW && liveFb.height === clientH))
+			) {
+				const revision = this.fbRevision++;
+				cached = { width: liveFb.width, height: liveFb.height, rgba: liveFb.rgba, revision };
+				this.fbCache.set(snap.hwnd, cached);
+			}
+		}
 		if (cached) {
 			if (cached.revision !== rec.lastBlittedRevision) {
 				this.blitToCanvas(rec, cached.width, cached.height, cached.rgba, cached.revision);
@@ -10009,7 +10054,15 @@ export class Win32HtmlRenderer {
 		};
 		this.childCanvases.set(hwnd, childRec);
 		this.bindChildCanvasMouseEvents(childCanvas, hwnd);
-		const cached = this.fbCache.get(hwnd);
+		let cached = this.fbCache.get(hwnd);
+		if (!cached && this.attachedKernel) {
+			const liveFb = this.attachedKernel.getWindowFramebuffer(hwnd);
+			if (liveFb && liveFb.width > 0 && liveFb.height > 0 && liveFb.rgba.length >= liveFb.width * liveFb.height * 4) {
+				const revision = this.fbRevision++;
+				cached = { width: liveFb.width, height: liveFb.height, rgba: liveFb.rgba, revision };
+				this.fbCache.set(hwnd, cached);
+			}
+		}
 		if (cached) {
 			this.blitToChildCanvas(childRec, cached.width, cached.height, cached.rgba, cached.revision);
 		}
@@ -11746,6 +11799,10 @@ export class Win32HtmlRenderer {
 		if (this.blitFrame !== 0) {
 			this.doc.defaultView?.cancelAnimationFrame(this.blitFrame);
 			this.blitFrame = 0;
+		}
+		if (this.blitFallbackTimer !== null) {
+			clearTimeout(this.blitFallbackTimer);
+			this.blitFallbackTimer = null;
 		}
 		this.pendingBlits.clear();
 		this.activeDragCleanup?.();

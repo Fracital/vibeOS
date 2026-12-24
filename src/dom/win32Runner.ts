@@ -44,6 +44,7 @@ import {
 } from '../nt/x86hle/robloxDockLayout';
 import {
 	decodeHleSnapshot,
+	decodeHleSnapshotFromChunks,
 	restoreX86HleSnapshot,
 	restoreX86HleSnapshotAsync,
 	type HleSnapshot,
@@ -873,13 +874,18 @@ async function handleWin32FileDialog(
 		currentName = base;
 	}
 
-	const res = await showPortalFileChooser({
-		mode: req.mode,
-		title: req.title || (req.mode === 'save' ? 'Save As' : 'Open'),
-		currentFolder,
-		...(currentName ? { currentName } : {}),
-		...(filters ? { filters } : {}),
-	});
+	let res;
+	try {
+		res = await showPortalFileChooser({
+			mode: req.mode,
+			title: req.title || (req.mode === 'save' ? 'Save As' : 'Open'),
+			currentFolder,
+			...(currentName ? { currentName } : {}),
+			...(filters ? { filters } : {}),
+		});
+	} catch {
+		return null;
+	}
 	if (res.canceled || res.filePaths.length === 0) {
 		return null;
 	}
@@ -914,11 +920,16 @@ async function handleWin32BrowseFolder(
 			// fall back to /home/user if initialDir cannot be resolved
 		}
 	}
-	const res = await showPortalFileChooser({
-		mode: 'select-folder',
-		title: req.title || 'Browse For Folder',
-		currentFolder,
-	});
+	let res;
+	try {
+		res = await showPortalFileChooser({
+			mode: 'select-folder',
+			title: req.title || 'Browse For Folder',
+			currentFolder,
+		});
+	} catch {
+		return null;
+	}
 	if (res.canceled || res.filePaths.length === 0) {
 		return null;
 	}
@@ -5779,8 +5790,16 @@ async function fetchAndDecodeHleMenuSnapshot(
 		}
 	}
 
-	const chunkBuffers = await Promise.all(
-		manifest.chunks.map(async (chunk) => {
+	// Limit concurrent chunk fetches and inflations so we never hold all compressed
+	// chunks and an extra contiguous rawBytes copy in RAM at once (~1 GB peak).
+	const chunkBuffers = new Array<Uint8Array>(chunksTotal);
+	let nextChunkIdx = 0;
+	const fetchConcurrency = Math.min(4, chunksTotal);
+	const fetchWorker = async (): Promise<void> => {
+		while (true) {
+			const idx = nextChunkIdx++;
+			if (idx >= chunksTotal) return;
+			const chunk = manifest.chunks[idx];
 			const chunkUrl = `${baseDir}${chunk.name}`;
 			const cacheKey = (() => {
 				try {
@@ -5828,40 +5847,44 @@ async function fetchAndDecodeHleMenuSnapshot(
 							new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
 						),
 				).arrayBuffer();
-				return new Uint8Array(out);
+				chunkBuffers[idx] = new Uint8Array(out);
+			} else {
+				chunkBuffers[idx] = compressed;
 			}
-			return compressed;
-		}),
-	);
+		}
+	};
+	await Promise.all(Array.from({ length: fetchConcurrency }, () => fetchWorker()));
 
 	onProgress?.({ loadedBytes, totalBytes, chunksDone, chunksTotal, phase: 'decompressing' });
-	let rawBytes: Uint8Array;
+	let decoded: HleSnapshot;
 	if (manifest.codec === 'gzip' && !isGzipPerChunk) {
+		let streamIdx = 0;
 		const chunkStream = new ReadableStream<Uint8Array>({
-			start(controller) {
-				for (const buf of chunkBuffers) {
-					controller.enqueue(buf);
+			pull(controller) {
+				if (streamIdx >= chunkBuffers.length) {
+					controller.close();
+					return;
 				}
-				controller.close();
+				const buf = chunkBuffers[streamIdx];
+				// Release each compressed chunk as soon as DecompressionStream pulls it.
+				chunkBuffers[streamIdx] = new Uint8Array(0);
+				streamIdx++;
+				controller.enqueue(buf);
 			},
 		});
 		const decompressed = await new Response(
 			chunkStream.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>),
 		).arrayBuffer();
-		rawBytes = new Uint8Array(decompressed);
+		chunkBuffers.length = 0;
+		await new Promise((r) => setTimeout(r, 0));
+		decoded = decodeHleSnapshot(new Uint8Array(decompressed));
 	} else {
-		let total = 0;
-		for (const buf of chunkBuffers) total += buf.byteLength;
-		rawBytes = new Uint8Array(total);
-		let off = 0;
-		for (const buf of chunkBuffers) {
-			rawBytes.set(buf, off);
-			off += buf.byteLength;
-		}
+		await new Promise((r) => setTimeout(r, 0));
+		decoded = decodeHleSnapshotFromChunks(chunkBuffers);
+		chunkBuffers.length = 0;
 	}
 
-	await new Promise((r) => setTimeout(r, 0));
-	return decodeHleSnapshot(rawBytes);
+	return decoded;
 }
 
 export function openBundledWin32App(
@@ -6628,6 +6651,7 @@ export function openBundledWin32App(
 									},
 								);
 
+								const bootConfig = getInteractiveBootConfig(60 * 1024 * 1024);
 								const wv2Host = createWin32WebView2Host(stage, {}, { appId: spec.id });
 								activeWv2Host = wv2Host;
 								const hleKernel = await createMainThreadHleKernel({
@@ -6635,7 +6659,7 @@ export function openBundledWin32App(
 									commandLine,
 									pid: processHandle.pid,
 									compatProfile: resolvedCompatProfile,
-									jitTiering: 'interp-only',
+									jitTiering: bootConfig.jitTiering,
 									systemProvider: win32SystemProvider,
 									webView2HostAdapter: wv2Host.adapter,
 									memoryMb: spec.memoryMb ?? 256,
@@ -6748,7 +6772,6 @@ export function openBundledWin32App(
 									restoredTree.windows.length,
 								);
 
-								const bootConfig = getInteractiveBootConfig(60 * 1024 * 1024);
 								stepLoopHandle = hleKernel.stepLoop({
 									maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
 									maxWallMs: bootConfig.maxWallMs,

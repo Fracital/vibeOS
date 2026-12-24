@@ -565,8 +565,16 @@ async function fetchAndDecodeMenuSnapshot(
 		}
 	}
 
-	const chunkBuffers = await Promise.all(
-		manifest.chunks.map(async (chunk) => {
+	// Bound concurrent chunk downloads and inflations so at most 4 compressed chunks
+	// sit in memory at once while building the ordered chunk array.
+	const chunkBuffers = new Array<Uint8Array>(chunksTotal);
+	let nextChunkIdx = 0;
+	const fetchConcurrency = Math.min(4, chunksTotal);
+	const fetchWorker = async (): Promise<void> => {
+		while (true) {
+			const idx = nextChunkIdx++;
+			if (idx >= chunksTotal) return;
+			const chunk = manifest.chunks[idx];
 			const chunkUrl = `${baseDir}${chunk.name}`;
 			const chunkSha = (chunk as { sha256?: string }).sha256;
 			const cacheKey = chunkSha ? `${chunkUrl}?sha256=${chunkSha}` : chunkUrl;
@@ -606,20 +614,29 @@ async function fetchAndDecodeMenuSnapshot(
 							new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
 						),
 				).arrayBuffer();
-				return new Uint8Array(out);
+				chunkBuffers[idx] = new Uint8Array(out);
+			} else {
+				chunkBuffers[idx] = compressed;
 			}
-			return compressed;
-		}),
-	);
+		}
+	};
+	await Promise.all(Array.from({ length: fetchConcurrency }, () => fetchWorker()));
 
 	onStatus(86, 'Decompressing and decoding HLE1 snapshot...');
 	const tDecode0 = performance.now();
 	let decoded: HleSnapshot;
 	if (manifest.codec === 'gzip' && !isGzipPerChunk) {
+		let streamIdx = 0;
 		const chunkStream = new ReadableStream<Uint8Array>({
-			start(controller) {
-				for (const buf of chunkBuffers) controller.enqueue(buf);
-				controller.close();
+			pull(controller) {
+				if (streamIdx >= chunkBuffers.length) {
+					controller.close();
+					return;
+				}
+				const buf = chunkBuffers[streamIdx];
+				chunkBuffers[streamIdx] = new Uint8Array(0);
+				streamIdx++;
+				controller.enqueue(buf);
 			},
 		});
 		const decompressed = await new Response(
@@ -627,6 +644,7 @@ async function fetchAndDecodeMenuSnapshot(
 				new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
 			),
 		).arrayBuffer();
+		chunkBuffers.length = 0;
 		const rawBytes = new Uint8Array(decompressed);
 		diag.rawBytes = rawBytes.byteLength;
 		decoded = decodeHleSnapshot(rawBytes);
@@ -635,6 +653,7 @@ async function fetchAndDecodeMenuSnapshot(
 		for (const buf of chunkBuffers) total += buf.byteLength;
 		diag.rawBytes = total;
 		decoded = decodeHleSnapshotFromChunks(chunkBuffers);
+		chunkBuffers.length = 0;
 	}
 	diag.decodeMs = Math.round(performance.now() - tDecode0);
 	return decoded;
@@ -1058,6 +1077,113 @@ export async function bootRobloxStudio(): Promise<void> {
 			},
 		});
 
+		const showStandaloneToast = (summary: string, body: string): void => {
+			try {
+				window.dispatchEvent(
+					new CustomEvent('vibeos:notify', {
+						detail: { summary, body, appName: 'Roblox Studio', urgency: 'normal' },
+					}),
+				);
+			} catch {
+				// Ignore dispatch errors in restricted contexts.
+			}
+			if (typeof document === 'undefined' || !document.body) return;
+			const toast = document.createElement('div');
+			toast.setAttribute('role', 'status');
+			toast.style.cssText =
+				'position:fixed;right:16px;bottom:16px;z-index:100000;max-width:340px;padding:10px 14px;border-radius:6px;background:rgba(20,22,27,0.94);color:#f7f7f8;border:1px solid #3f3f46;box-shadow:0 8px 24px rgba(0,0,0,0.45);font:500 12px/1.4 sans-serif;';
+			const strong = document.createElement('div');
+			strong.style.fontWeight = '600';
+			strong.textContent = summary;
+			const msg = document.createElement('div');
+			msg.style.opacity = '0.88';
+			msg.textContent = body;
+			toast.append(strong, msg);
+			document.body.appendChild(toast);
+			setTimeout(() => toast.remove(), 4500);
+		};
+
+		const hasActiveUserActivation = (kind: 'file' | 'folder'): boolean => {
+			const nav = navigator as Navigator & { userActivation?: { isActive?: boolean } };
+			if (nav.userActivation && nav.userActivation.isActive !== true) {
+				showStandaloneToast(
+					kind === 'folder' ? 'Folder picker blocked' : 'File picker blocked',
+					'Click inside the Studio window before opening a file dialog.',
+				);
+				return false;
+			}
+			return true;
+		};
+
+		const pickBrowserFile = async (
+			req: { mode: 'open' | 'save'; title?: string; defaultFile?: string; defaultExt?: string; filters?: ReadonlyArray<{ name: string; patterns: readonly string[] }> },
+		): Promise<string | null> => {
+			if (!hasActiveUserActivation('file')) return null;
+			const sanitizeName = (raw: string): string =>
+				raw.replace(/^.*[\\/]/, '').replace(/[^A-Za-z0-9._ -]/g, '_') || 'place.rbxl';
+			const docsWinDir = 'C:\\Users\\user\\Documents';
+			if (req.mode === 'save') {
+				const base = sanitizeName(
+					req.defaultFile || (req.defaultExt ? `untitled.${req.defaultExt.replace(/^\./, '')}` : 'untitled.rbxl'),
+				);
+				return `${docsWinDir}\\${base}`;
+			}
+			const acceptExts: string[] = [];
+			for (const f of req.filters ?? []) {
+				for (const p of f.patterns ?? []) {
+					const m = p.match(/(\.[A-Za-z0-9]+)$/);
+					if (m && !acceptExts.includes(m[1])) acceptExts.push(m[1]);
+				}
+			}
+			const winWithPicker = window as Window & {
+				showOpenFilePicker?: (opts?: { multiple?: boolean; types?: Array<{ description: string; accept: Record<string, string[]> }> }) => Promise<Array<{ getFile(): Promise<File> }>>;
+			};
+			let pickedFile: File | null = null;
+			if (typeof winWithPicker.showOpenFilePicker === 'function') {
+				try {
+					const handles = await winWithPicker.showOpenFilePicker({
+						multiple: false,
+						...(acceptExts.length > 0
+							? { types: [{ description: 'Roblox Files', accept: { 'application/octet-stream': acceptExts } }] }
+							: {}),
+					});
+					pickedFile = handles[0] ? await handles[0].getFile() : null;
+				} catch {
+					return null;
+				}
+			} else if (typeof document !== 'undefined' && document.body) {
+				pickedFile = await new Promise<File | null>((resolve) => {
+					const input = document.createElement('input');
+					input.type = 'file';
+					if (acceptExts.length > 0) input.accept = acceptExts.join(',');
+					input.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+					let done = false;
+					const finish = (file: File | null) => {
+						if (done) return;
+						done = true;
+						window.removeEventListener('focus', onFocusBack);
+						input.remove();
+						resolve(file);
+					};
+					const onFocusBack = () => {
+						setTimeout(() => finish(input.files?.[0] ?? null), 300);
+					};
+					input.addEventListener('change', () => finish(input.files?.[0] ?? null));
+					input.addEventListener('cancel', () => finish(null));
+					window.addEventListener('focus', onFocusBack);
+					document.body.appendChild(input);
+					input.click();
+				});
+			}
+			if (!pickedFile) return null;
+			const bytes = new Uint8Array(await pickedFile.arrayBuffer());
+			const safeName = sanitizeName(pickedFile.name);
+			const winPath = `${docsWinDir}\\${safeName}`;
+			const posixPath = ntKernel.objectManager.windowsToPosix(winPath);
+			await memFs.writeFileBytes(posixPath, bytes);
+			return winPath;
+		};
+
 		const hostWebGL2 = isHostWebGL2Available();
 		const hleKernel = new X86HleKernel({
 			kernel: ntKernel,
@@ -1084,6 +1210,21 @@ export async function bootRobloxStudio(): Promise<void> {
 			callbacks: {
 				onStderr: (text) => {
 					if (text) console.warn('[studio-stderr]', text);
+				},
+				onFileDialog: (req) => pickBrowserFile(req),
+				onBrowseFolder: async () => {
+					if (!hasActiveUserActivation('folder')) return null;
+					const winWithDir = window as Window & {
+						showDirectoryPicker?: () => Promise<{ name: string }>;
+					};
+					if (typeof winWithDir.showDirectoryPicker !== 'function') return null;
+					try {
+						const handle = await winWithDir.showDirectoryPicker();
+						const safeDir = (handle?.name || 'Documents').replace(/[^A-Za-z0-9._ -]/g, '_');
+						return `C:\\Users\\user\\Documents\\${safeDir}`;
+					} catch {
+						return null;
+					}
 				},
 				onShellExecute: (req) => {
 					diag.lastShellExecute = {
