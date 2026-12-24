@@ -429,6 +429,8 @@ export class Win32ThreadManager {
 	private readonly namedEvents = new Map<string, number>();
 	private readonly namedSemaphores = new Map<string, number>();
 	private readonly namedMutexes = new Map<string, number>();
+	private readonly eventDiagCount = new Map<number, number>();
+	private readonly eventDiagLastMs = new Map<number, number>();
 
 	private cooperativeRunner?: CooperativeThreadRunner;
 	private onDiagnostic?: (line: string) => void;
@@ -1063,9 +1065,17 @@ export class Win32ThreadManager {
 		obj: ManagedEvent,
 		signaled: boolean,
 	): void {
+		const h = obj.handle >>> 0;
+		const count = (this.eventDiagCount.get(h) ?? 0) + 1;
+		this.eventDiagCount.set(h, count);
+		const now = Date.now();
+		if (count > 8 && now - (this.eventDiagLastMs.get(h) ?? 0) < 5000) {
+			return;
+		}
+		this.eventDiagLastMs.set(h, now);
 		const parked = obj.manualReset ? this.getParkedTidsForHandle(obj.handle) : [];
 		const parkedStr = parked.map((tid) => `0x${tid.toString(16)}`).join(',');
-		const line = `[win32-event] ${op} handle=0x${(obj.handle >>> 0).toString(16).padStart(8, '0')} kind=${obj.manualReset ? 'manual-reset' : 'auto-reset'} signaled=${signaled} parkedTids=[${parkedStr}] callerTid=0x${(this.currentTid >>> 0).toString(16)}`;
+		const line = `[win32-event] ${op} handle=0x${h.toString(16).padStart(8, '0')} kind=${obj.manualReset ? 'manual-reset' : 'auto-reset'} signaled=${signaled} parkedTids=[${parkedStr}] callerTid=0x${(this.currentTid >>> 0).toString(16)}`;
 		console.warn(line);
 		this.onDiagnostic?.(line + '\n');
 	}

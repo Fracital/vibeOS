@@ -193,6 +193,7 @@ export class WebGL2EglBackend {
 	private readonly _shaderCompileErrors: string[] = [];
 	private _lastGlError = 0;
 	private _lastGlFn = '';
+	private readonly _recentGlCalls: string[] = [];
 	private _loggedGlErrCount = 0;
 	private _contextCreateCount = 0;
 	private _contextLostCount = 0;
@@ -578,7 +579,11 @@ export class WebGL2EglBackend {
 	): boolean {
 		const gl = this.gl;
 		if (!gl) return false;
-		if (fn !== 'glGetError') this._lastGlFn = fn;
+		if (fn !== 'glGetError') {
+			this._lastGlFn = fn;
+			if (this._recentGlCalls.length >= 8) this._recentGlCalls.shift();
+			this._recentGlCalls.push(fn);
+		}
 
 		switch (fn) {
 			case 'glGetString': {
@@ -615,7 +620,9 @@ export class WebGL2EglBackend {
 					this._lastGlError = err;
 					if (this._loggedGlErrCount < 5) {
 						this._loggedGlErrCount++;
-						console.warn(`[webgl2-egl] glGetError() -> 0x${err.toString(16)} (${err}) after ${this._lastGlFn}`);
+						console.warn(
+							`[webgl2-egl] glGetError() -> 0x${err.toString(16)} (${err}) after ${this._lastGlFn} recent=[${this._recentGlCalls.join(',')}]`,
+						);
 					}
 				}
 				returnStdcall(cpu, err, 0);

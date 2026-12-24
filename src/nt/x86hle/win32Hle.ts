@@ -1840,6 +1840,8 @@ export class Win32HleSubsystem {
 		{ key: string; handles: number[]; startedAtMs: number; deadlineMs: number; loggedPark: boolean }
 	>();
 	private readonly mainWaitPollDiagLastMs = new Map<number, number>();
+	private readonly eventSignalDiagCount = new Map<number, number>();
+	private readonly eventSignalDiagLastMs = new Map<number, number>();
 	// Bounded wall-clock deadline (ms) for main-thread INFINITE/near-infinite waits at
 	// callbackDepth === 0 when no network stream is active. Cooperative workers never use
 	// this safety net; they honor only the guest's own dwMilliseconds (or wait until signaled
@@ -5695,6 +5697,13 @@ export class Win32HleSubsystem {
 
 	private logEventSignalDiagnostic(fn: 'SetEvent' | 'ResetEvent', handle: number, ok: boolean): void {
 		const h = handle >>> 0;
+		const count = (this.eventSignalDiagCount.get(h) ?? 0) + 1;
+		this.eventSignalDiagCount.set(h, count);
+		const now = Date.now();
+		if (count > 8 && now - (this.eventSignalDiagLastMs.get(h) ?? 0) < 5000) {
+			return;
+		}
+		this.eventSignalDiagLastMs.set(h, now);
 		const curTid = this.threads.getCurrentTid() >>> 0;
 		const kind = this.threads.getSyncObjectKind(h) ?? 'unknown';
 		const threadsAny = this.threads as unknown as {
