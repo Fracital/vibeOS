@@ -941,6 +941,21 @@ export class Win32ThreadManager {
 		if (!thread) return;
 		thread.exitCode = exitCode >>> 0;
 		thread.terminated = true;
+		// Abandon any Win32 mutexes still owned by the exiting thread so waiters
+		// never deadlock on a stranded ownerTid.
+		let abandonedAny = false;
+		for (const obj of this.syncObjects.values()) {
+			if (obj.kind === 'mutex' && obj.ownerTid === thread.tid) {
+				obj.ownerTid = 0;
+				obj.recursionCount = 0;
+				this.futexStore(obj.futexSlot, 0);
+				this.futexNotify(obj.futexSlot, 1);
+				abandonedAny = true;
+			}
+		}
+		if (abandonedAny) {
+			this.wakeCooperativeThreads();
+		}
 		this.futexStore(thread.futexSlot, 1);
 		this.futexNotify(thread.futexSlot, 0x7fff_ffff);
 		if (thread.handleClosed) this.threadsByHandle.delete(thread.handle);

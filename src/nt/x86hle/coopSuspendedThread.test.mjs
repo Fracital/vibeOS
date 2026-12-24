@@ -812,3 +812,131 @@ test('Qt QWaitCondition pattern: main unlocks mutex and waits INFINITE on manual
 	);
 	kernel.dispose();
 });
+
+test('Two-thread mutex handoff across QWaitCondition-style wait: mutex changes hands cleanly between two waiters without stranding', async () => {
+	const nt = new NtKernel(createMemoryFs());
+	await nt.init();
+	const kernel = new X86HleKernel({
+		kernel: nt,
+		commandLine: 'C:\\Apps\\Test\\mutex-handoff.exe',
+		compatProfile: 'win10',
+		memoryMb: 16,
+		maxMemoryMb: 64,
+		jitTiering: 'interp-only',
+	});
+
+	const waitSingleThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObject').thunkAddr >>> 0;
+	const waitSingleExThunk = kernel.imports.register('kernel32.dll', 'WaitForSingleObjectEx').thunkAddr >>> 0;
+	const releaseMutexThunk = kernel.imports.register('kernel32.dll', 'ReleaseMutex').thunkAddr >>> 0;
+	const setEventThunk = kernel.imports.register('kernel32.dll', 'SetEvent').thunkAddr >>> 0;
+
+	const hMutex = kernel.threads.createMutex(true, null, kernel.threads.mainTid);
+	const hEvA = kernel.threads.createEvent(true, false, null);
+	const hEvB = kernel.threads.createEvent(true, false, null);
+
+	const dataArea = kernel.mem.heapAlloc(0x100, true);
+	const stageAddr = dataArea + 0x00;
+	const mainDoneAddr = dataArea + 0x04;
+	const tADoneAddr = dataArea + 0x08;
+	const tBDoneAddr = dataArea + 0x0c;
+
+	const pushU32 = (arr, v) =>
+		arr.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+
+	// Main thread: holds hMutex initially, releases it, waits on hEvA (signaled by Thread A),
+	// re-acquires hMutex, signals hEvB (waking Thread B), releases hMutex, waits on Thread B's completion via hMutex handoff.
+	const mainBytes = [];
+	mainBytes.push(0x68); pushU32(mainBytes, hMutex >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, releaseMutexThunk);
+	mainBytes.push(0xff, 0xd0);
+	// WaitForSingleObjectEx(hEvA, INFINITE, FALSE)
+	mainBytes.push(0x6a, 0x00);
+	mainBytes.push(0x68); pushU32(mainBytes, 0xffff_ffff);
+	mainBytes.push(0x68); pushU32(mainBytes, hEvA >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, waitSingleExThunk);
+	mainBytes.push(0xff, 0xd0);
+	// Re-acquire hMutex
+	mainBytes.push(0x68); pushU32(mainBytes, 0xffff_ffff);
+	mainBytes.push(0x68); pushU32(mainBytes, hMutex >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, waitSingleThunk);
+	mainBytes.push(0xff, 0xd0);
+	// Signal hEvB to wake Thread B and release hMutex so Thread B can acquire it
+	mainBytes.push(0x68); pushU32(mainBytes, hEvB >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, setEventThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0x68); pushU32(mainBytes, hMutex >>> 0);
+	mainBytes.push(0xb8); pushU32(mainBytes, releaseMutexThunk);
+	mainBytes.push(0xff, 0xd0);
+	mainBytes.push(0xc7, 0x05); pushU32(mainBytes, mainDoneAddr); pushU32(mainBytes, 0x1234_5678);
+	mainBytes.push(0xf4);
+
+	kernel.loadPe(buildMinimalPe32(new Uint8Array(mainBytes)));
+	kernel.win32.interactiveMode = true;
+
+	const codeArea = kernel.mem.virtualAlloc(0x1000, 0x40);
+
+	// Thread A: acquires hMutex, increments [stageAddr], signals hEvA, releases hMutex, exits 0xa1
+	const aBytes = [];
+	aBytes.push(0x68); pushU32(aBytes, 0xffff_ffff);
+	aBytes.push(0x68); pushU32(aBytes, hMutex >>> 0);
+	aBytes.push(0xb8); pushU32(aBytes, waitSingleThunk);
+	aBytes.push(0xff, 0xd0);
+	aBytes.push(0xff, 0x05); pushU32(aBytes, stageAddr); // inc dword ptr [stageAddr]
+	aBytes.push(0x68); pushU32(aBytes, hEvA >>> 0);
+	aBytes.push(0xb8); pushU32(aBytes, setEventThunk);
+	aBytes.push(0xff, 0xd0);
+	aBytes.push(0x68); pushU32(aBytes, hMutex >>> 0);
+	aBytes.push(0xb8); pushU32(aBytes, releaseMutexThunk);
+	aBytes.push(0xff, 0xd0);
+	aBytes.push(0xc7, 0x05); pushU32(aBytes, tADoneAddr); pushU32(aBytes, 0xaaaa_1111);
+	aBytes.push(0xb8); pushU32(aBytes, 0xa1);
+	aBytes.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < aBytes.length; i++) kernel.mem.writeU8(codeArea + i, aBytes[i]);
+
+	// Thread B: waits on hEvB, acquires hMutex, increments [stageAddr], releases hMutex, exits 0xb2
+	const bBytes = [];
+	bBytes.push(0x6a, 0x00);
+	bBytes.push(0x68); pushU32(bBytes, 0xffff_ffff);
+	bBytes.push(0x68); pushU32(bBytes, hEvB >>> 0);
+	bBytes.push(0xb8); pushU32(bBytes, waitSingleExThunk);
+	bBytes.push(0xff, 0xd0);
+	bBytes.push(0x68); pushU32(bBytes, 0xffff_ffff);
+	bBytes.push(0x68); pushU32(bBytes, hMutex >>> 0);
+	bBytes.push(0xb8); pushU32(bBytes, waitSingleThunk);
+	bBytes.push(0xff, 0xd0);
+	bBytes.push(0xff, 0x05); pushU32(bBytes, stageAddr); // inc dword ptr [stageAddr]
+	bBytes.push(0x68); pushU32(bBytes, hMutex >>> 0);
+	bBytes.push(0xb8); pushU32(bBytes, releaseMutexThunk);
+	bBytes.push(0xff, 0xd0);
+	bBytes.push(0xc7, 0x05); pushU32(bBytes, tBDoneAddr); pushU32(bBytes, 0xbbbb_2222);
+	bBytes.push(0xb8); pushU32(bBytes, 0xb2);
+	bBytes.push(0xc2, 0x04, 0x00);
+	for (let i = 0; i < bBytes.length; i++) kernel.mem.writeU8(codeArea + 0x100 + i, bBytes[i]);
+
+	const tA = kernel.threads.createThread(codeArea, 0, 0, false);
+	const tB = kernel.threads.createThread(codeArea + 0x100, 0, 0, false);
+
+	const insnsBefore = kernel.cpu.instructionCount;
+	let frames = 0;
+	while (
+		(kernel.mem.readU32(mainDoneAddr) === 0 ||
+			kernel.mem.readU32(tADoneAddr) === 0 ||
+			kernel.mem.readU32(tBDoneAddr) === 0) &&
+		frames < 8
+	) {
+		await kernel.runFrame(50_000, 50);
+		frames++;
+	}
+	const insnsAfter = kernel.cpu.instructionCount;
+	const insnsSpent = insnsAfter - insnsBefore;
+
+	assert.equal(kernel.mem.readU32(mainDoneAddr), 0x1234_5678, 'main thread must complete');
+	assert.equal(kernel.mem.readU32(tADoneAddr), 0xaaaa_1111, 'thread A must acquire and hand off mutex');
+	assert.equal(kernel.mem.readU32(tBDoneAddr), 0xbbbb_2222, 'thread B must wake and acquire mutex');
+	assert.equal(kernel.mem.readU32(stageAddr), 2, 'both workers must have entered critical section');
+	assert.equal(kernel.threads.getExitCodeThread(tA.handle).exitCode, 0xa1);
+	assert.equal(kernel.threads.getExitCodeThread(tB.handle).exitCode, 0xb2);
+	assert.ok(insnsSpent < 1000, `no spin burn during mutex handoff (spent ${insnsSpent} insns)`);
+	console.log(`[mutex-handoff] insnsSpent=${insnsSpent} frames=${frames} stage=${kernel.mem.readU32(stageAddr)}`);
+	kernel.dispose();
+});
