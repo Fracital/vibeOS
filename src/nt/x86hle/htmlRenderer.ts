@@ -668,6 +668,29 @@ const RENDERER_CSS = `
 	background: var(--w32-face);
 	overflow: hidden;
 }
+.w32-desktop.w32-embedded[data-studio-theme="light"] {
+	color-scheme: light;
+	--w32-studio-bg: var(--studio-bg, #ffffff);
+	--w32-studio-fg: var(--studio-fg, #191919);
+	--w32-studio-muted: var(--studio-muted, #b8b8b8);
+	--w32-studio-border: #d4d4d4;
+	--w32-face: var(--w32-studio-bg);
+	background: var(--w32-studio-bg);
+	color: var(--w32-studio-fg);
+}
+.w32-desktop.w32-embedded[data-studio-theme="dark"] {
+	color-scheme: dark;
+	--w32-studio-bg: var(--studio-bg, #2e2e2e);
+	--w32-studio-fg: var(--studio-fg, #ffffff);
+	--w32-studio-muted: var(--studio-muted, #aaaaaa);
+	--w32-studio-border: #3f3f3f;
+	--w32-face: var(--w32-studio-bg);
+	background: var(--w32-studio-bg);
+	color: var(--w32-studio-fg);
+}
+.w32-desktop.w32-embedded[data-studio-theme="dark"] .w32-window {
+	color-scheme: dark;
+}
 .w32-desktop.w32-desktop-shell {
 	background: transparent;
 	overflow: hidden;
@@ -2585,7 +2608,7 @@ const RENDERER_CSS = `
 .w32-window[data-w32-class^="Qt5"] > .w32-client,
 .w32-window.w32-embedded-primary.w32-pure-canvas[data-w32-class^="Qt5"],
 .w32-window.w32-embedded-primary.w32-pure-canvas[data-w32-class^="Qt5"] > .w32-client {
-	background: #ffffff;
+	background: var(--w32-studio-bg, var(--studio-bg, #ffffff));
 }
 .w32-window.w32-embedded-primary.w32-pure-canvas > .w32-client > .w32-gdi-canvas {
 	position: static;
@@ -6028,6 +6051,12 @@ export class Win32HtmlRenderer {
 		if (this.osProfile) {
 			this.desktopEl.dataset.w32Os = this.osProfile;
 		}
+		if (this.embedded) {
+			const hostStudioTheme = resolveHostStudioTheme(this.doc.defaultView, this.doc);
+			if (hostStudioTheme) {
+				this.setStudioTheme(hostStudioTheme);
+			}
+		}
 		this.container.appendChild(this.desktopEl);
 
 		this.docClickHandler = (ev: MouseEvent) => {
@@ -7930,6 +7959,10 @@ export class Win32HtmlRenderer {
 	setTheme(theme: Win32HtmlTheme): void {
 		this.desktopEl.classList.remove('w32-theme-win2k', 'w32-theme-wine');
 		this.desktopEl.classList.add(`w32-theme-${theme}`);
+	}
+
+	setStudioTheme(theme: VibeStudioColorScheme): void {
+		applyStudioThemePalette(this.desktopEl, getVibeStudioThemePalette(theme));
 	}
 
 	setHostMessageHandler(handler: ((msg: X86HleHostMessage) => void) | null): void {
@@ -11748,11 +11781,93 @@ export class Win32HtmlRenderer {
 	}
 }
 
+export type VibeStudioColorScheme = 'dark' | 'light';
+
+export interface VibeStudioThemePalette {
+	theme: VibeStudioColorScheme;
+	bg: string;
+	fg: string;
+	muted: string;
+	face: string;
+	border: string;
+	colorScheme: VibeStudioColorScheme;
+}
+
+const VIBE_STUDIO_THEME_PALETTES: Readonly<Record<VibeStudioColorScheme, VibeStudioThemePalette>> = {
+	light: {
+		theme: 'light',
+		bg: '#FFFFFF',
+		fg: '#191919',
+		muted: '#B8B8B8',
+		face: '#FFFFFF',
+		border: '#D4D4D4',
+		colorScheme: 'light',
+	},
+	dark: {
+		theme: 'dark',
+		bg: '#2E2E2E',
+		fg: '#FFFFFF',
+		muted: '#AAAAAA',
+		face: '#2E2E2E',
+		border: '#3F3F3F',
+		colorScheme: 'dark',
+	},
+};
+
+function normalizeStudioColorScheme(raw: unknown): VibeStudioColorScheme | null {
+	if (typeof raw !== 'string') return null;
+	const low = raw.trim().toLowerCase();
+	if (low === 'dark' || low === 'light') return low;
+	return null;
+}
+
+export function getVibeStudioThemePalette(theme: VibeStudioColorScheme): VibeStudioThemePalette {
+	return { ...VIBE_STUDIO_THEME_PALETTES[theme] };
+}
+
+export function resolveHostStudioTheme(
+	ownerWin?: (Window & { __vibeStudioTheme?: unknown }) | null,
+	ownerDoc?: Document | null,
+): VibeStudioColorScheme | null {
+	const fromWin = normalizeStudioColorScheme(ownerWin?.__vibeStudioTheme);
+	if (fromWin) return fromWin;
+	const fromGlobal = normalizeStudioColorScheme(
+		(globalThis as { __vibeStudioTheme?: unknown }).__vibeStudioTheme,
+	);
+	if (fromGlobal) return fromGlobal;
+	const docEl = ownerDoc?.documentElement;
+	const fromDataset = normalizeStudioColorScheme(
+		docEl?.dataset?.studioTheme ?? docEl?.getAttribute?.('data-studio-theme'),
+	);
+	if (fromDataset) return fromDataset;
+	return null;
+}
+
+function applyStudioThemePalette(el: HTMLElement, palette: VibeStudioThemePalette): void {
+	if (el.dataset) {
+		el.dataset.studioTheme = palette.theme;
+	}
+	if (el.style) {
+		el.style.colorScheme = palette.colorScheme;
+		el.style.setProperty?.('--studio-bg', palette.bg);
+		el.style.setProperty?.('--studio-fg', palette.fg);
+		el.style.setProperty?.('--studio-muted', palette.muted);
+		el.style.setProperty?.('--w32-studio-bg', palette.bg);
+		el.style.setProperty?.('--w32-studio-fg', palette.fg);
+		el.style.setProperty?.('--w32-studio-muted', palette.muted);
+		el.style.setProperty?.('--w32-studio-border', palette.border);
+		el.style.setProperty?.('--w32-face', palette.face);
+	}
+}
+
 export interface EmbeddedStageResizeResult {
 	requestedWidth: number;
 	requestedHeight: number;
 	actualWidth: number;
 	actualHeight: number;
+	devicePixelRatio: number;
+	pixelWidth: number;
+	pixelHeight: number;
 	clamped: boolean;
 	primaryHwnd: number;
 }
@@ -11762,8 +11877,10 @@ export interface EmbeddedStageResizeSyncOptions {
 	kernel: Pick<X86HleKernel, 'resizePrimaryWindow' | 'getWindowTreeSnapshot'>;
 	renderer: Pick<Win32HtmlRenderer, 'renderWindowTree' | 'recenterEmbeddedWindows'> & {
 		getPrimaryMenuBarHeight?: () => number;
+		setStudioTheme?: (theme: VibeStudioColorScheme) => void;
 	};
 	onResizeApplied?: (result: EmbeddedStageResizeResult) => void;
+	onThemeChange?: (palette: VibeStudioThemePalette) => void;
 	warn?: (message: string) => void;
 }
 
@@ -11772,28 +11889,94 @@ export interface EmbeddedStageResizeSyncHandle {
 	dispose(): void;
 }
 
+type StudioHostWindow = Window & {
+	__vibeStudioTheme?: unknown;
+	__vibeStudioResize?: (width: number, height: number, dpr?: number) => void;
+};
+
 /**
  * Drives the real guest primary window client size from a standalone embedded
- * stage element (for example `#studio-stage` on `/studiowin`) via
- * `ResizeObserver` plus a `window.resize` fallback. Keeps strict 1:1 guest-to-
- * host pixels (no CSS scaling) and re-centers embedded secondary dialogs (such
- * as the `0x10078` Studio login dialog) on every stage resize.
+ * stage element (for example `#studio-stage` on `/studio` or `/studiowin`) via
+ * `ResizeObserver`, a `window.resize` fallback, `devicePixelRatio` resolution
+ * media-query tracking, and the host `window.__vibeStudioResize` hook. Keeps
+ * strict 1:1 logical guest-to-host pixels while reporting physical pixel size
+ * and syncing `window.__vibeStudioTheme` / `data-studio-theme` palette changes.
  */
 export function createEmbeddedStageResizeSync(
 	options: EmbeddedStageResizeSyncOptions,
 ): EmbeddedStageResizeSyncHandle {
-	const { stage, kernel, renderer, onResizeApplied } = options;
+	const { stage, kernel, renderer, onResizeApplied, onThemeChange } = options;
 	const warn = options.warn ?? ((msg: string) => console.warn(msg));
+	const ownerWin = (stage.ownerDocument?.defaultView ??
+		(typeof window !== 'undefined' ? window : null)) as StudioHostWindow | null;
 	let disposed = false;
 	let resizePending = false;
 	let queuedResize = false;
 	let lastRequestedW = 0;
 	let lastRequestedH = 0;
+	let lastDpr = 0;
+	let lastTheme: VibeStudioColorScheme | null = null;
 	let lastLoggedClampKey = '';
+
+	const readDevicePixelRatio = (): number => {
+		const raw = ownerWin?.devicePixelRatio;
+		return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 1;
+	};
+
+	const syncTheme = (): void => {
+		if (disposed) return;
+		const resolved = resolveHostStudioTheme(ownerWin, stage.ownerDocument ?? null);
+		if (!resolved || resolved === lastTheme) return;
+		lastTheme = resolved;
+		const palette = getVibeStudioThemePalette(resolved);
+		applyStudioThemePalette(stage, palette);
+		renderer.setStudioTheme?.(resolved);
+		onThemeChange?.(palette);
+	};
+
+	let dprMediaQuery: MediaQueryList | null = null;
+	let armedDpr = 0;
+	const onDprChange = (): void => {
+		syncNow();
+	};
+	const clearDprWatcher = (): void => {
+		armedDpr = 0;
+		if (!dprMediaQuery) return;
+		if (typeof dprMediaQuery.removeEventListener === 'function') {
+			dprMediaQuery.removeEventListener('change', onDprChange);
+		} else if (typeof dprMediaQuery.removeListener === 'function') {
+			dprMediaQuery.removeListener(onDprChange);
+		}
+		dprMediaQuery = null;
+	};
+	const armDprWatcher = (dpr: number): void => {
+		if (dpr === armedDpr && dprMediaQuery) return;
+		clearDprWatcher();
+		if (!ownerWin || typeof ownerWin.matchMedia !== 'function') return;
+		// Display moves and browser zoom can change devicePixelRatio without
+		// firing ResizeObserver when CSS stage dimensions stay constant.
+		armedDpr = dpr;
+		dprMediaQuery = ownerWin.matchMedia(`(resolution: ${dpr}dppx)`);
+		if (typeof dprMediaQuery.addEventListener === 'function') {
+			dprMediaQuery.addEventListener('change', onDprChange);
+		} else if (typeof dprMediaQuery.addListener === 'function') {
+			dprMediaQuery.addListener(onDprChange);
+		}
+	};
 
 	const syncNow = (): void => {
 		if (disposed) return;
+		syncTheme();
 		renderer.recenterEmbeddedWindows();
+		const dpr = readDevicePixelRatio();
+		const dprChanged = dpr !== lastDpr;
+		if (dprChanged) {
+			armDprWatcher(dpr);
+			if (stage.dataset) {
+				stage.dataset.dpr = String(dpr);
+			}
+			stage.style?.setProperty?.('--w32-dpr', String(dpr));
+		}
 		const rect = stage.getBoundingClientRect();
 		const stageW = Math.round(rect.width);
 		const stageH = Math.round(rect.height);
@@ -11801,13 +11984,20 @@ export function createEmbeddedStageResizeSync(
 		const menuBarH = Math.max(0, Math.round(renderer.getPrimaryMenuBarHeight?.() ?? 0));
 		const targetW = Math.max(1, stageW);
 		const targetH = Math.max(1, stageH - menuBarH);
+		const pixelW = Math.max(1, Math.round(targetW * dpr));
+		const pixelH = Math.max(1, Math.round(targetH * dpr));
+		if (stage.dataset) {
+			stage.dataset.pixelWidth = String(pixelW);
+			stage.dataset.pixelHeight = String(pixelH);
+		}
 		if (resizePending) {
 			queuedResize = true;
 			return;
 		}
-		if (targetW === lastRequestedW && targetH === lastRequestedH) return;
+		if (targetW === lastRequestedW && targetH === lastRequestedH && !dprChanged) return;
 		lastRequestedW = targetW;
 		lastRequestedH = targetH;
+		lastDpr = dpr;
 		resizePending = true;
 		queuedResize = false;
 
@@ -11839,6 +12029,9 @@ export function createEmbeddedStageResizeSync(
 					requestedHeight: targetH,
 					actualWidth: actualW,
 					actualHeight: actualH,
+					devicePixelRatio: dpr,
+					pixelWidth: pixelW,
+					pixelHeight: pixelH,
 					clamped,
 					primaryHwnd: primary.hwnd,
 				});
@@ -11859,8 +12052,46 @@ export function createEmbeddedStageResizeSync(
 		});
 		resizeObserver.observe(stage);
 	}
-	const ownerWin = stage.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
 	ownerWin?.addEventListener('resize', syncNow);
+	armDprWatcher(readDevicePixelRatio());
+	syncTheme();
+
+	let prevStudioResize: ((width: number, height: number, dpr?: number) => void) | undefined;
+	let hookedStudioResize = false;
+	const onHostStudioResize = (width: number, height: number, dpr?: number): void => {
+		prevStudioResize?.(width, height, dpr);
+		syncNow();
+	};
+	if (ownerWin) {
+		prevStudioResize = ownerWin.__vibeStudioResize;
+		ownerWin.__vibeStudioResize = onHostStudioResize;
+		hookedStudioResize = true;
+	}
+
+	let themeObserver: MutationObserver | null = null;
+	const docEl = stage.ownerDocument?.documentElement ?? null;
+	if (typeof MutationObserver !== 'undefined' && docEl) {
+		themeObserver = new MutationObserver(() => {
+			syncTheme();
+		});
+		themeObserver.observe(docEl, {
+			attributes: true,
+			attributeFilter: ['data-studio-theme'],
+		});
+	}
+
+	let colorSchemeMediaQuery: MediaQueryList | null = null;
+	const onColorSchemeChange = (): void => {
+		syncTheme();
+	};
+	if (ownerWin && typeof ownerWin.matchMedia === 'function') {
+		colorSchemeMediaQuery = ownerWin.matchMedia('(prefers-color-scheme: dark)');
+		if (typeof colorSchemeMediaQuery.addEventListener === 'function') {
+			colorSchemeMediaQuery.addEventListener('change', onColorSchemeChange);
+		} else if (typeof colorSchemeMediaQuery.addListener === 'function') {
+			colorSchemeMediaQuery.addListener(onColorSchemeChange);
+		}
+	}
 
 	return {
 		syncNow,
@@ -11872,7 +12103,29 @@ export function createEmbeddedStageResizeSync(
 				resizeObserver.disconnect();
 				resizeObserver = null;
 			}
-			ownerWin?.removeEventListener('resize', syncNow);
+			clearDprWatcher();
+			if (themeObserver) {
+				themeObserver.disconnect();
+				themeObserver = null;
+			}
+			if (colorSchemeMediaQuery) {
+				if (typeof colorSchemeMediaQuery.removeEventListener === 'function') {
+					colorSchemeMediaQuery.removeEventListener('change', onColorSchemeChange);
+				} else if (typeof colorSchemeMediaQuery.removeListener === 'function') {
+					colorSchemeMediaQuery.removeListener(onColorSchemeChange);
+				}
+				colorSchemeMediaQuery = null;
+			}
+			if (ownerWin) {
+				ownerWin.removeEventListener('resize', syncNow);
+				if (hookedStudioResize && ownerWin.__vibeStudioResize === onHostStudioResize) {
+					if (prevStudioResize) {
+						ownerWin.__vibeStudioResize = prevStudioResize;
+					} else {
+						delete ownerWin.__vibeStudioResize;
+					}
+				}
+			}
 		},
 	};
 }
