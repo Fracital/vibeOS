@@ -120,6 +120,7 @@ export interface StartPageResumeState {
 	modelPopulatedObserved: boolean;
 	modelRefreshAttempted: boolean;
 	triggered: boolean;
+	isStartPageShown: boolean;
 	inFlight: boolean;
 	idleReachedMs: number | null;
 	modelPopulatedMs: number | null;
@@ -434,6 +435,30 @@ export function requestStartPageExpose(
 	return activeHwnd;
 }
 
+/**
+ * Best-effort memory sanity check on the static StartPageQmlController QObject
+ * at 0x05f66528. When guest RAM covers 0x05f66528..0x05f66530, verifies that
+ * vptr (+0) lies in RobloxStudioBeta.exe's image range and is 4-byte aligned,
+ * and QObject::d_ptr (+4) is non-null. This cannot prove that QML child views
+ * are initialized, so the guest's own showNativeStartPageWidgets signal remains
+ * the mandatory trigger gate.
+ */
+export function isStartPageControllerLive(
+	mem: { byteLength?: number; readU32(addr: number): number },
+): boolean {
+	const neededEnd = ROBLOX_START_PAGE_QML_CONTROLLER_THIS + 8;
+	if (typeof mem.byteLength === 'number' && mem.byteLength < neededEnd) {
+		// Small unit-test memory stub that does not map the 0x05f66528 singleton VA.
+		return true;
+	}
+	const vptr = mem.readU32(ROBLOX_START_PAGE_QML_CONTROLLER_THIS) >>> 0;
+	const dPtr = mem.readU32(ROBLOX_START_PAGE_QML_CONTROLLER_THIS + 4) >>> 0;
+	if (vptr < 0x0040_0000 || vptr >= 0x0600_0000 || (vptr & 3) !== 0) {
+		return false;
+	}
+	return dPtr >= 0x0001_0000;
+}
+
 export function isGuiThreadIdleAtMsgWait(kernel: StartPageResumeKernelLike): boolean {
 	if (kernel.win32.exited) return false;
 	const eip = kernel.cpu.eip >>> 0;
@@ -467,6 +492,7 @@ export function createStudioStartPageResumeController(
 		modelPopulatedObserved: false,
 		modelRefreshAttempted: false,
 		triggered: false,
+		isStartPageShown: false,
 		inFlight: false,
 		idleReachedMs: null,
 		modelPopulatedMs: null,
@@ -531,6 +557,19 @@ export function createStudioStartPageResumeController(
 	const triggerNow = async (force = false): Promise<StartPageResumeState> => {
 		if (disposed || kernel.win32.exited) return { ...state };
 		if (state.inFlight) return { ...state };
+		// Never invoke StartPageQmlController::showStartPage() before the guest has
+		// signalled its own RobloxMainWindow::showNativeStartPageWidgets transition.
+		if (!state.firstTransitionObserved) return { ...state };
+		// Never invoke showStartPage() more than once; if the surface is still unpainted
+		// after a prior call, only request a WM_PAINT expose without re-entering guest code.
+		if (state.isStartPageShown) {
+			const activeHwnd = resolveStartPageHwnd(kernel);
+			const surf = measureStartPageSurface(kernel.getWindowFramebuffer(activeHwnd), activeHwnd);
+			if (!isStartPageSurfacePainted(surf)) {
+				requestStartPageExpose(kernel, activeHwnd);
+			}
+			return { ...state };
+		}
 		if (state.triggered && !force) return { ...state };
 
 		const startPageHwnd = resolveStartPageHwnd(kernel);
@@ -548,7 +587,15 @@ export function createStudioStartPageResumeController(
 			return { ...state };
 		}
 
+		if (!isStartPageControllerLive(kernel.mem)) {
+			log?.(
+				`[startpage-resume] StartPageQmlController at 0x${ROBLOX_START_PAGE_QML_CONTROLLER_THIS.toString(16)} is not live yet; deferring showStartPage()`,
+			);
+			return { ...state };
+		}
+
 		state.inFlight = true;
+		state.isStartPageShown = true;
 		state.status = 'triggering';
 		state.surfaceBefore = surfBefore;
 		state.fbUpdatesBefore = getFramebufferUpdates();

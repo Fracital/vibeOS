@@ -41,6 +41,7 @@ const {
 	ROBLOX_START_PAGE_ALT_HWND,
 	ROBLOX_START_PAGE_QML_CONTROLLER_THIS,
 	createStudioStartPageResumeController,
+	isStartPageControllerLive,
 	isStartPageSurfacePainted,
 	measureStartPageSurface,
 	requestStartPageExpose,
@@ -299,28 +300,60 @@ test('studioStartPageResume does not skip flat #f0f0f0 surface and delivers post
 		getFramebufferUpdates: () => 1,
 	});
 
-	// 1. Observing showNativeStartPageWidgets immediately delivers a WM_PAINT expose to 0x10078.
-	ctrl.onGuestLog('2026-12-24T11:50:00.000Z [FLog::RobloxMainWindow] RobloxMainWindow::showNativeStartPageWidgets');
+	// 1. Before showNativeStartPageWidgets, triggerNow must NOT call showStartPage()
+	// even when the surface is flat #f0f0f0 (1 distinct color).
 	const qvWin = windows.get(ROBLOX_START_PAGE_ALT_HWND);
+	const stBeforeSignal = await ctrl.triggerNow(false);
+	assert.equal(stBeforeSignal.status, 'waiting');
+	assert.equal(stBeforeSignal.isStartPageShown, false);
+	assert.equal(calls.length, 0, 'must not call showStartPage() before showNativeStartPageWidgets');
+	const stForceBeforeSignal = await ctrl.triggerNow(true);
+	assert.equal(stForceBeforeSignal.status, 'waiting');
+	assert.equal(calls.length, 0, 'force=true must still wait for showNativeStartPageWidgets');
+
+	// 2. Observing showNativeStartPageWidgets immediately delivers a WM_PAINT expose to 0x10078.
+	ctrl.onGuestLog('2026-12-24T11:50:00.000Z [FLog::RobloxMainWindow] RobloxMainWindow::showNativeStartPageWidgets');
 	assert.equal(qvWin.needsPaint, true);
 	assert.equal(qvWin.hasUpdateRegion, true);
 	assert.equal(qvWin.dirty, true);
 
-	// 2. Clear flags and run triggerNow(false): must NOT skip flat #f0f0f0 as already painted.
+	// 3. Clear flags and run triggerNow(false): must NOT skip flat #f0f0f0 as already painted,
+	// and must call showStartPage() exactly once.
 	qvWin.needsPaint = false;
 	qvWin.hasUpdateRegion = false;
 	qvWin.dirty = false;
 	const st = await ctrl.triggerNow(false);
 	assert.equal(st.status, 'triggered');
+	assert.equal(st.isStartPageShown, true);
 	assert.equal(calls.length, 1);
 	assert.equal(calls[0].va, ROBLOX_SHOW_START_PAGE_VA);
 	assert.equal(calls[0].thisPtr, ROBLOX_START_PAGE_QML_CONTROLLER_THIS);
 	assert.equal(qvWin.needsPaint, true);
 	assert.equal(qvWin.hasUpdateRegion, true);
 	assert.equal(qvWin.dirty, true);
+
+	// 4. A second triggerNow (even with force=true) must NEVER call showStartPage() again,
+	// while still requesting a WM_PAINT expose if the surface remains unpainted.
+	qvWin.needsPaint = false;
+	await ctrl.triggerNow(false);
+	await ctrl.triggerNow(true);
+	assert.equal(calls.length, 1, 'showStartPage() must never be called more than once');
+	assert.equal(qvWin.needsPaint, true, 'subsequent triggerNow on unpainted surface only requests expose');
 	ctrl.stop();
 
-	// 3. Multi-color card grid surface IS recognized as painted.
+	// 5. Readiness check rejects zero/uninitialized QObject fields when full guest RAM is mapped.
+	const uninitMem = {
+		byteLength: ROBLOX_START_PAGE_QML_CONTROLLER_THIS + 16,
+		readU32: () => 0,
+	};
+	assert.equal(isStartPageControllerLive(uninitMem), false);
+	const liveMem = {
+		byteLength: ROBLOX_START_PAGE_QML_CONTROLLER_THIS + 16,
+		readU32: (addr) => (addr === ROBLOX_START_PAGE_QML_CONTROLLER_THIS ? 0x0410_2200 : 0x1234_0000),
+	};
+	assert.equal(isStartPageControllerLive(liveMem), true);
+
+	// 6. Multi-color card grid surface IS recognized as painted.
 	const paintedRgba = new Uint8ClampedArray(w * h * 4);
 	paintedRgba.fill(0xff);
 	for (let y = 280; y < 520; y++) {
