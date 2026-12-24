@@ -145,6 +145,7 @@ pub mod pnp_silent_drivers_exact;
 pub mod powershell_engine_exact;
 pub mod progman_winfile;
 pub mod progman_winfile_exact;
+pub mod roblox_client_native;
 pub mod runtime;
 pub mod services;
 pub mod setup;

@@ -2654,6 +2654,14 @@ name = "vibe-gl"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-hle-wasm"
+version = "0.1.0"
+dependencies = [
+ "vibe-cpu",
+ "vibe-surface-wasm",
+]
+
+[[package]]
 name = "vibe-holywisp"
 version = "0.1.0"
 
@@ -2862,6 +2870,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vibe-stdio-wasm"
+version = "0.1.0"
+
+[[package]]
+name = "vibe-surface-wasm"
 version = "0.1.0"
 
 [[package]]
