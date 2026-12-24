@@ -484,3 +484,197 @@ test('Win32HtmlRenderer resize and cache-miss refill do not overwrite an EGL-pre
 
 	renderer.destroy();
 });
+
+test('GDI flush (WM_ERASEBKGND + BeginPaint/EndPaint without GDI draws) on a presented EGL window does not clobber presented pixels', async () => {
+	const ntKernel = new NtKernel();
+	const updates = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onFramebufferUpdate: (hwnd, width, height, rgba) => {
+				updates.push({ hwnd, width, height, firstPixel: Array.from(rgba.slice(0, 4)) });
+			},
+		},
+	});
+
+	const hwnd = await createChildQtWindow(kernel, 16, 12);
+	const EGL_TRUE = 1;
+	const GL_COLOR_BUFFER_BIT = 0x0000_4000;
+	const dpy = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const cfgOut = kernel.mem.heapAlloc(4, true);
+	const numCfg = kernel.mem.heapAlloc(4, true);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglChooseConfig', [dpy, 0, cfgOut, 1, numCfg]), EGL_TRUE);
+	const cfg = kernel.mem.readU32(cfgOut);
+	const surf = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, hwnd, 0]);
+	const ctx = callLiberNtWin3d(kernel, 'libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClearColor', [
+		f32Bits(32 / 255),
+		f32Bits(160 / 255),
+		f32Bits(96 / 255),
+		f32Bits(1),
+	]);
+	callLiberNtWin3d(kernel, 'libGLESv2.dll', 'glClear', [GL_COLOR_BUFFER_BIT]);
+	assert.equal(callLiberNtWin3d(kernel, 'libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+
+	const updatesAfterPresent = updates.length;
+	const win = kernel.win32.getWindow(hwnd);
+	assert.ok(win);
+	assert.equal(win.lastFramebufferSource, 'present');
+
+	// Trigger DefWindowProcW(WM_ERASEBKGND) + BeginPaint/EndPaint with no GDI draw calls.
+	const hdc = await callWin32Api(kernel, 'user32.dll', 'GetDC', [hwnd]);
+	await callWin32Api(kernel, 'user32.dll', 'DefWindowProcW', [hwnd, 0x0014 /* WM_ERASEBKGND */, hdc, 0]);
+	win.dirty = true;
+	win.surface.dirty = true;
+	const psPtr = kernel.mem.heapAlloc(64, true);
+	await callWin32Api(kernel, 'user32.dll', 'BeginPaint', [hwnd, psPtr]);
+	await callWin32Api(kernel, 'user32.dll', 'EndPaint', [hwnd, psPtr]);
+	await callWin32Api(kernel, 'user32.dll', 'ReleaseDC', [hwnd, hdc]);
+
+	assert.equal(updates.length, updatesAfterPresent, 'empty GDI flush must not emit a GDI update over a live EGL present');
+	assert.equal(win.lastFramebufferSource, 'present');
+	const fb = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(fb);
+	assert.deepEqual(Array.from(fb.rgba.slice(0, 4)), [32, 160, 96, 255]);
+});
+
+test('GDI flush on a window that was never presented still paints and emits framebuffer updates as before', async () => {
+	const ntKernel = new NtKernel();
+	const updates = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onFramebufferUpdate: (hwnd, width, height, rgba) => {
+				updates.push({ hwnd, width, height, firstPixel: Array.from(rgba.slice(0, 4)) });
+			},
+		},
+	});
+
+	const hwnd = await createChildQtWindow(kernel, 16, 12);
+	const updatesBefore = updates.length;
+	const psPtr = kernel.mem.heapAlloc(64, true);
+	const hdc = await callWin32Api(kernel, 'user32.dll', 'BeginPaint', [hwnd, psPtr]);
+	const brush = await callWin32Api(kernel, 'gdi32.dll', 'CreateSolidBrush', [0x0033_6699]); // RGB(0x99, 0x66, 0x33)
+	const rcPtr = kernel.mem.heapAlloc(16, true);
+	kernel.mem.writeU32(rcPtr + 0, 0);
+	kernel.mem.writeU32(rcPtr + 4, 0);
+	kernel.mem.writeU32(rcPtr + 8, 16);
+	kernel.mem.writeU32(rcPtr + 12, 12);
+	await callWin32Api(kernel, 'user32.dll', 'FillRect', [hdc, rcPtr, brush]);
+	await callWin32Api(kernel, 'user32.dll', 'EndPaint', [hwnd, psPtr]);
+
+	assert.equal(updates.length > updatesBefore, true, 'GDI EndPaint must emit framebuffer update for non-EGL window');
+	const win = kernel.win32.getWindow(hwnd);
+	assert.equal(win.lastFramebufferSource, 'gdi');
+	const fb = kernel.getWindowFramebuffer(hwnd);
+	assert.ok(fb);
+	assert.deepEqual(Array.from(fb.rgba.slice(0, 4)), [0x99, 0x66, 0x33, 0xff]);
+});
+
+test('WS_CHILD QQuickView created with WS_VISIBLE under a hidden parent receives WM_PAINT only after parent is shown', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+	});
+
+	const clsPtr = kernel.mem.allocStaticStringW('Qt5159QWindowIcon');
+	const titlePtr = kernel.mem.allocStaticStringW('RobloxStudio');
+	// Parent created HIDDEN (no WS_VISIBLE).
+	const parentHwnd = await callWin32Api(kernel, 'user32.dll', 'CreateWindowExW', [
+		0,
+		clsPtr,
+		titlePtr,
+		0x00cf_0000, // WS_OVERLAPPEDWINDOW (hidden)
+		0,
+		0,
+		800,
+		600,
+		0,
+		0,
+		0,
+		0,
+	]);
+	// Intermediate container child created with WS_VISIBLE.
+	const containerHwnd = await callWin32Api(kernel, 'user32.dll', 'CreateWindowExW', [
+		0,
+		clsPtr,
+		titlePtr,
+		0x5600_0000, // WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+		0,
+		0,
+		800,
+		600,
+		parentHwnd,
+		0,
+		0,
+		0,
+	]);
+	// Nested QQuickView child created with WS_VISIBLE while top-level parent is still hidden.
+	const qvHwnd = await callWin32Api(kernel, 'user32.dll', 'CreateWindowExW', [
+		0,
+		clsPtr,
+		titlePtr,
+		0x5600_0000, // WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+		0,
+		0,
+		800,
+		600,
+		containerHwnd,
+		0,
+		0,
+		0,
+	]);
+	const qvWin = kernel.win32.getWindow(qvHwnd);
+	const parentWin = kernel.win32.getWindow(parentHwnd);
+	assert.ok(qvWin && parentWin);
+	// Write a minimal stdcall WndProc (xor eax, eax; ret 16) at 0x0040_2000 so ShowWindow's
+	// WM_SHOWWINDOW/WM_SIZE callbacks return cleanly and WM_PAINT synthesis applies.
+	const wndProcAddr = 0x0040_2000;
+	kernel.mem.writeBytes(wndProcAddr, new Uint8Array([0x31, 0xc0, 0xc2, 0x10, 0x00]));
+	parentWin.wndProc = wndProcAddr;
+	qvWin.wndProc = wndProcAddr;
+	qvWin.needsPaint = true;
+	qvWin.hasUpdateRegion = true;
+
+	// While parent is hidden, PeekMessageW for qvHwnd must NOT consume the early WM_PAINT.
+	const msgPtr = kernel.mem.heapAlloc(32, true);
+	const peekHidden = await callWin32Api(kernel, 'user32.dll', 'PeekMessageW', [
+		msgPtr,
+		qvHwnd,
+		0x000f /* WM_PAINT */,
+		0x000f /* WM_PAINT */,
+		1 /* PM_REMOVE */,
+	]);
+	assert.equal(peekHidden, 0, 'hidden-ancestor WS_CHILD must not consume WM_PAINT before parent is shown');
+	assert.equal(qvWin.needsPaint, true, 'needsPaint must remain set while parent is hidden');
+
+	// Clear needsPaint to also verify ShowWindow(parent, SW_SHOW) propagates paint flags
+	// down to nested generic WS_CHILD descendants.
+	qvWin.needsPaint = false;
+	qvWin.hasUpdateRegion = false;
+
+	await callWin32Api(kernel, 'user32.dll', 'ShowWindow', [parentHwnd, 5 /* SW_SHOW */]);
+	assert.equal(qvWin.needsPaint, true, 'ShowWindow must propagate needsPaint to nested WS_CHILD QQuickView');
+	assert.equal(qvWin.hasUpdateRegion, true, 'ShowWindow must propagate hasUpdateRegion to nested WS_CHILD QQuickView');
+
+	// Now that the ancestor chain is visible, PeekMessageW delivers WM_PAINT for qvHwnd.
+	const peekShown = await callWin32Api(kernel, 'user32.dll', 'PeekMessageW', [
+		msgPtr,
+		qvHwnd,
+		0x000f /* WM_PAINT */,
+		0x000f /* WM_PAINT */,
+		1 /* PM_REMOVE */,
+	]);
+	assert.equal(peekShown, 1, 'WS_CHILD QQuickView must receive WM_PAINT once parent is shown');
+	assert.equal(kernel.mem.readU32(msgPtr + 0), qvHwnd);
+	assert.equal(kernel.mem.readU32(msgPtr + 4), 0x000f /* WM_PAINT */);
+});

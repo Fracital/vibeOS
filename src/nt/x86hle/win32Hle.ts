@@ -1105,6 +1105,7 @@ export interface GuestWindow {
 	framebuffer: Uint8ClampedArray;
 	surface: GdiSurface;
 	lastFramebufferSource?: 'gdi' | 'present';
+	gdiDrewSincePresent?: boolean;
 	dirty: boolean;
 	needsPaint?: boolean;
 	hasUpdateRegion?: boolean;
@@ -4334,6 +4335,17 @@ export class Win32HleSubsystem {
 		return false;
 	}
 
+	private isDescendantOf(w: GuestWindow, ancestorHwnd: number): boolean {
+		let cur: GuestWindow | undefined = w;
+		let guard = 0;
+		while (cur && guard++ < 32) {
+			if (cur.parentHwnd === ancestorHwnd) return true;
+			if (cur.parentHwnd === 0) return false;
+			cur = this.windows.get(cur.parentHwnd);
+		}
+		return false;
+	}
+
 	private async paintOwnerDrawControl(w: GuestWindow): Promise<void> {
 		if (!this.callbacks.onInvokeWndProc) return;
 		const parent = this.windows.get(w.parentHwnd);
@@ -5185,11 +5197,38 @@ export class Win32HleSubsystem {
 		return this.suppressedPaintCount;
 	}
 
+	private hasLiveEglWindowSurface(hwnd: number): boolean {
+		const win3d = this.libernt?.win3d;
+		if (!win3d) return false;
+		const h = hwnd >>> 0;
+		const stats = win3d.getEglStats();
+		if (stats.eglCreateWindowSurfaceCount <= stats.eglDestroySurfaceCount) {
+			return false;
+		}
+		return (
+			stats.eglCreateWindowSurfaceHwnds.includes(h) ||
+			win3d.getWindowFramebuffer(h)?.api === 'egl'
+		);
+	}
+
 	private emitFramebuffer(win: GuestWindow): void {
 		if (win.domBacked) {
 			win.dirty = false;
 			win.surface.dirty = false;
 			this.hwndDomBridge?.recordSkippedFramebufferEmit(win.hwnd);
+			return;
+		}
+		// Do not clobber a live EGL-presented window with a flat GDI flush (for example
+		// an empty BeginPaint/EndPaint or WM_ERASEBKGND cycle) when no real GDI draw call
+		// has painted into this window since the last EGL present. If uncertain, prefer
+		// the EGL present so presented Qt Quick frames stay visible.
+		if (
+			win.lastFramebufferSource === 'present' &&
+			!win.gdiDrewSincePresent &&
+			this.hasLiveEglWindowSurface(win.hwnd)
+		) {
+			win.dirty = false;
+			win.surface.dirty = false;
 			return;
 		}
 		// Inside a runFrame batch, coalesce multiple paints/blits to the same HWND
@@ -5202,6 +5241,7 @@ export class Win32HleSubsystem {
 		win.dirty = false;
 		win.surface.dirty = false;
 		win.lastFramebufferSource = 'gdi';
+		win.gdiDrewSincePresent = false;
 		if (this.callbacks.onFramebufferUpdate) {
 			this.callbacks.onFramebufferUpdate(win.hwnd, win.width, win.height, win.framebuffer);
 		}
@@ -5244,6 +5284,7 @@ export class Win32HleSubsystem {
 		dst.dirty = false;
 		win.dirty = false;
 		win.lastFramebufferSource = 'present';
+		win.gdiDrewSincePresent = false;
 	}
 
 	private isX64Cpu(cpu: X86Cpu): boolean {
@@ -14568,11 +14609,20 @@ export class Win32HleSubsystem {
 							win.needsPaint = true;
 							win.hasUpdateRegion = true;
 							win.dirty = true;
-							for (const ch of this.windows.values()) {
-								if (ch.parentHwnd === hwnd && !ch.domBacked && this.isOwnerDrawControl(ch)) {
-									ch.needsPaint = true;
-									ch.hasUpdateRegion = true;
-								}
+						}
+						// Propagate paint flags to all visible descendant WS_CHILD windows (including
+						// generic Qt child windows like QQuickView, beyond direct owner-draw controls)
+						// so a child created with WS_VISIBLE under a hidden parent receives WM_PAINT
+						// and exposes once its ancestor chain becomes visible.
+						for (const ch of this.windows.values()) {
+							if (
+								ch.hwnd !== hwnd &&
+								!ch.domBacked &&
+								this.isDescendantOf(ch, hwnd) &&
+								this.isWindowChainVisible(ch)
+							) {
+								ch.needsPaint = true;
+								ch.hasUpdateRegion = true;
 							}
 						}
 						if (win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
@@ -14609,7 +14659,7 @@ export class Win32HleSubsystem {
 					} else if (this.isOwnerDrawControl(win) && this.isWindowChainVisible(win)) {
 						await this.paintOwnerDrawControl(win);
 					} else {
-						if (win.visible && win.needsPaint && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
+						if (this.isWindowChainVisible(win) && win.needsPaint && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 							win.needsPaint = false;
 							await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, WM_PAINT, 0, 0);
 						}
@@ -15385,7 +15435,7 @@ export class Win32HleSubsystem {
 						for (const w of this.windows.values()) {
 							if (hWndFilter !== 0 && w.hwnd !== hWndFilter) continue;
 							if (!this.windowBelongsToThread(w, curTid)) continue;
-							if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
+							if (this.isWindowChainVisible(w) && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
 								w.needsPaint = false;
 								const paintMsg = {
 									hwnd: w.hwnd,
@@ -15451,7 +15501,7 @@ export class Win32HleSubsystem {
 						for (const w of this.windows.values()) {
 							if (hWndFilter !== 0 && w.hwnd !== hWndFilter) continue;
 							if (!this.windowBelongsToThread(w, curTid)) continue;
-							if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
+							if (this.isWindowChainVisible(w) && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
 								if ((wRemoveMsg & 1) !== 0) {
 									w.needsPaint = false;
 								}
@@ -18163,7 +18213,7 @@ export class Win32HleSubsystem {
 				const hasPendingPaint = (): boolean => {
 					if (dwWakeMask !== 0 && (dwWakeMask & 0x0020 /* QS_PAINT */) === 0) return false;
 					for (const w of this.windows.values()) {
-						if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0 && this.windowBelongsToThread(w, curTid)) {
+						if (this.isWindowChainVisible(w) && w.needsPaint && !w.domBacked && w.wndProc !== 0 && this.windowBelongsToThread(w, curTid)) {
 							return true;
 						}
 					}
@@ -20017,10 +20067,21 @@ export class Win32HleSubsystem {
 				ret = 1;
 			} else {
 				const win = this.windows.get(hwnd);
-				const cls = win ? this.windowClasses.get(win.className.toLowerCase()) : undefined;
-				if (win && cls && cls.hBrush) {
-					this.gdi.fillRect(wParam, 0, 0, win.width, win.height, this.resolveClassBackgroundBrush(cls.hBrush));
+				if (
+					win &&
+					win.lastFramebufferSource === 'present' &&
+					!win.gdiDrewSincePresent &&
+					this.hasLiveEglWindowSurface(hwnd)
+				) {
+					// Preserve the live EGL-presented pixels instead of filling with the flat
+					// class background brush (#f0f0f0) on a post-present WM_ERASEBKGND.
 					ret = 1;
+				} else {
+					const cls = win ? this.windowClasses.get(win.className.toLowerCase()) : undefined;
+					if (win && cls && cls.hBrush) {
+						this.gdi.fillRect(wParam, 0, 0, win.width, win.height, this.resolveClassBackgroundBrush(cls.hBrush));
+						ret = 1;
+					}
 				}
 			}
 		} else if (msg === WM_GETTEXT) {
@@ -22801,7 +22862,10 @@ export class Win32HleSubsystem {
 		if (!dc) return;
 		if (dc.hwnd) {
 			const win = this.windows.get(dc.hwnd);
-			if (win) win.dirty = true;
+			if (win) {
+				win.dirty = true;
+				win.gdiDrewSincePresent = true;
+			}
 		}
 		if (dc.isMemoryDc) {
 			this.gdi.flushDibSectionToMem(hdc, this.mem);
