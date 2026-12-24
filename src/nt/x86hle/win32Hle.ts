@@ -12120,20 +12120,23 @@ export class Win32HleSubsystem {
 						// Match main-thread isNearInfinite (0xfffffffe is Boost's unbounded wait sentinel).
 						// Cooperative workers honor only finite guest dwMilliseconds; INFINITE waits
 						// stay parked until actually signaled (never woken by mainInfiniteWaitTimeoutMs).
+						let blockDelayMs = dwMilliseconds;
 						if (dwMilliseconds < 0xffff_fffe) {
 							const nowMs = Date.now() - this.startTimeMs + this.virtualTimeOffsetMs;
-							const deadline = this.coopWaitDeadlines.get(curTid);
+							let deadline = this.coopWaitDeadlines.get(curTid);
 							if (deadline === undefined) {
-								this.coopWaitDeadlines.set(curTid, nowMs + dwMilliseconds);
+								deadline = nowMs + dwMilliseconds;
+								this.coopWaitDeadlines.set(curTid, deadline);
 							} else if (nowMs >= deadline) {
 								this.coopWaitDeadlines.delete(curTid);
 								this.returnStdcall(cpu, 0x0000_0102, argCount);
 								return;
 							}
+							blockDelayMs = Math.max(1, deadline - nowMs);
 						}
 						// Yield cooperative thread back to caller with EIP still at WaitForSingleObject
 						// so the main thread can signal the event and resume us later.
-						this.threads.markCooperativeWaitBlocked(curTid, Math.min(dwMilliseconds, 100), undefined, hHandle >>> 0);
+						this.threads.markCooperativeWaitBlocked(curTid, blockDelayMs, undefined, hHandle >>> 0);
 						this.yieldCooperativeThread = true;
 						return;
 					}
@@ -12366,18 +12369,21 @@ export class Win32HleSubsystem {
 						// Match main-thread isNearInfinite (0xfffffffe is Boost's unbounded wait sentinel).
 						// Cooperative workers honor only finite guest dwMilliseconds; INFINITE waits
 						// stay parked until actually signaled (never woken by mainInfiniteWaitTimeoutMs).
+						let blockDelayMs = dwMilliseconds;
 						if (dwMilliseconds < 0xffff_fffe) {
 							const nowMs = Date.now() - this.startTimeMs + this.virtualTimeOffsetMs;
-							const deadline = this.coopWaitDeadlines.get(tid);
+							let deadline = this.coopWaitDeadlines.get(tid);
 							if (deadline === undefined) {
-								this.coopWaitDeadlines.set(tid, nowMs + dwMilliseconds);
+								deadline = nowMs + dwMilliseconds;
+								this.coopWaitDeadlines.set(tid, deadline);
 							} else if (nowMs >= deadline) {
 								this.coopWaitDeadlines.delete(tid);
 								this.returnStdcall(cpu, 0x0000_0102, argCount);
 								return;
 							}
+							blockDelayMs = Math.max(1, deadline - nowMs);
 						}
-						this.threads.markCooperativeWaitBlocked(tid, Math.min(dwMilliseconds, 100), undefined, handles);
+						this.threads.markCooperativeWaitBlocked(tid, blockDelayMs, undefined, handles);
 						this.yieldCooperativeThread = true;
 						return;
 					}

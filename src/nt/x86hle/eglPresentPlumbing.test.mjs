@@ -839,13 +839,19 @@ test('cooperative worker INFINITE wait never spuriously times out, finite wait h
 		}
 	};
 
-	// 1. INFINITE wait on a never-signaled event must stay parked well past mainInfiniteWaitTimeoutMs (50 ms).
+	// 1. INFINITE wait on a never-signaled event must set waitBlockedUntilMs = Infinity (no 100 ms clamp)
+	// and stay parked well past mainInfiniteWaitTimeoutMs (50 ms).
 	const insnsBefore = kernel.cpu.instructionCount;
 	let yieldedCount = 0;
 	const t0 = Date.now();
 	while (Date.now() - t0 < 120) {
 		const r = await runWorkerWfso(hEvent, 0xffff_ffff);
 		assert.equal(r.yielded, true, 'cooperative worker INFINITE wait must never spuriously time out');
+		assert.equal(
+			workerThread.waitBlockedUntilMs,
+			Number.POSITIVE_INFINITY,
+			'INFINITE cooperative wait must pass dwMilliseconds un-clamped so waitBlockedUntilMs is Infinity',
+		);
 		yieldedCount += 1;
 		await new Promise((res) => setTimeout(res, 15));
 	}
@@ -877,20 +883,29 @@ test('cooperative worker INFINITE wait never spuriously times out, finite wait h
 		'waking a cooperative worker via SetEvent must not trigger ResetEvent',
 	);
 
-	// 3. Finite dwMilliseconds wait on an unsignaled event returns WAIT_TIMEOUT when its own deadline expires.
+	// 3. Finite dwMilliseconds wait (e.g. 55 ms) returns WAIT_TIMEOUT once at its own deadline without double-sleeping.
 	const hFiniteEvent = await callWin32Api(kernel, 'kernel32.dll', 'CreateEventW', [0, 1, 0, 0]);
+	let finiteTimeoutCount = 0;
 	let finiteRet = -1;
 	const tFin = Date.now();
 	while (Date.now() - tFin < 300) {
-		const r = await runWorkerWfso(hFiniteEvent, 45);
+		const r = await runWorkerWfso(hFiniteEvent, 55);
 		if (r.yielded) {
+			assert.ok(
+				Number.isFinite(workerThread.waitBlockedUntilMs),
+				'finite cooperative wait must set a finite waitBlockedUntilMs',
+			);
 			await new Promise((res) => setTimeout(res, 15));
 			continue;
 		}
 		finiteRet = r.ret;
+		if (r.ret === 0x0000_0102) finiteTimeoutCount += 1;
 		break;
 	}
+	const finiteElapsed = Date.now() - tFin;
 	assert.equal(finiteRet, 0x0000_0102, 'cooperative worker finite wait must return WAIT_TIMEOUT at its own dwMilliseconds');
+	assert.equal(finiteTimeoutCount, 1, 'finite wait must observe WAIT_TIMEOUT exactly once');
+	assert.ok(finiteElapsed >= 45 && finiteElapsed < 160, `finite 55 ms wait should expire near 55 ms, got ${finiteElapsed} ms`);
 
 	// Verify ResetEvent diagnostic still logs when guest explicitly calls ResetEvent.
 	await callWin32Api(kernel, 'kernel32.dll', 'ResetEvent', [hEvent]);
