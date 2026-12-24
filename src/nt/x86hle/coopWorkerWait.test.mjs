@@ -144,12 +144,14 @@ test('Test 1: cooperative worker parked with INFINITE stays parked across 500 ms
 	const t0 = performance.now();
 	kernel.threads.markCooperativeWaitBlocked(worker.tid, INFINITE, t0, hNever);
 
-	// Even 500 ms later, the INFINITE-parked worker must NOT be runnable.
+	// Even 500 ms (or 120 s) later, the INFINITE-parked worker must NOT be runnable,
+	// while getNextCooperativeWakeDelayMs stays finite (60_000 ms) so callers checking
+	// Number.isFinite(...) still know a live cooperative thread exists.
 	assert.equal(kernel.threads.getRunnableCooperativeThreads(kernel.threads.mainTid, t0 + 500).length, 0);
-	assert.equal(
-		kernel.threads.getNextCooperativeWakeDelayMs(kernel.threads.mainTid, null, t0 + 500),
-		Number.POSITIVE_INFINITY,
-	);
+	assert.equal(kernel.threads.getRunnableCooperativeThreads(kernel.threads.mainTid, t0 + 120_000).length, 0);
+	const wakeDelay = kernel.threads.getNextCooperativeWakeDelayMs(kernel.threads.mainTid, null, t0 + 500);
+	assert.equal(wakeDelay, 60_000);
+	assert.equal(Number.isFinite(wakeDelay), true);
 	assert.equal(kernel.threads.hasCooperativeWaiterForHandle(hNever, kernel.threads.mainTid, t0 + 500), true);
 
 	// Signaling an unrelated handle must NOT wake the worker parked on hNever.

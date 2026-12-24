@@ -958,7 +958,12 @@ export class Win32ThreadManager {
 			}
 			const until = t.waitBlockedUntilMs ?? 0;
 			if (until <= nowMs) return -1;
-			const rem = until - nowMs;
+			// An INFINITE-parked cooperative thread is still alive (so callers checking
+			// Number.isFinite(getNextCooperativeWakeDelayMs(...)) know cooperative threads
+			// exist and must not return spurious WAIT_TIMEOUT), while its own
+			// waitBlockedUntilMs stays Infinity so getRunnableCooperativeThreads never
+			// wakes it on a timer.
+			const rem = Number.isFinite(until) ? until - nowMs : 60_000;
 			if (rem < minDelay) minDelay = rem;
 		}
 		return minDelay;

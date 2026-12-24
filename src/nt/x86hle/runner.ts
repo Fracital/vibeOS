@@ -299,6 +299,9 @@ export interface X86HleRunOptions {
 	screenHeight?: number;
 	resolveDllBytes?: (dllName: string) => Promise<Uint8Array | null>;
 	webView2HostAdapter?: WebView2HostAdapter;
+	// Enable mid-frame host event-loop macrotask yields during long slices (default true).
+	// Set false (or globalThis.__vibeDisableMacrotaskYield = true) for A/B comparison.
+	enableMacrotaskYield?: boolean;
 }
 
 /**
@@ -831,6 +834,11 @@ export class BundleOverlayFs implements NtFsLike {
 	}
 }
 
+// Module-level reentrancy guard: tracks X86HleKernel instances currently inside
+// an active guest execution region (including while suspended across an await or
+// macrotask yield) so no nested entry can execute guest instructions concurrently.
+const activeGuestKernels = new Set<X86HleKernel>();
+
 export class X86HleKernel {
 	readonly kernel: NtKernel;
 	readonly mem: GuestMemory;
@@ -891,6 +899,8 @@ export class X86HleKernel {
 	private activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
 	private activeCoopMaxInsns = 250_000;
 	private coopRoundRobinCursor = 0;
+	private coopExecInProgress = false;
+	macrotaskYieldEnabled: boolean;
 	private readonly suspendedGuiThreads = new Map<
 		number,
 		{
@@ -1054,6 +1064,7 @@ export class X86HleKernel {
 
 	constructor(options: X86HleRunOptions) {
 		this.kernel = options.kernel;
+		this.macrotaskYieldEnabled = options.enableMacrotaskYield ?? true;
 		this.mem = options.sharedMemory
 			? new SharedGuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 1024)
 			: new GuestMemory(options.memoryMb ?? 16, options.maxMemoryMb ?? 1024);
@@ -1988,10 +1999,21 @@ export class X86HleKernel {
 		return this.enqueueCpuTask(() => this.runLoadedInternal(maxSteps));
 	}
 
+	private shouldYieldMacrotask(): boolean {
+		if (!this.macrotaskYieldEnabled) return false;
+		const g = globalThis as { __vibeDisableMacrotaskYield?: boolean };
+		return !g.__vibeDisableMacrotaskYield;
+	}
+
 	private async runLoadedInternal(maxSteps = this.maxSteps): Promise<X86HleRunResult> {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
 		}
+		if (activeGuestKernels.has(this)) {
+			return this.buildRunResult(0);
+		}
+		activeGuestKernels.add(this);
+		try {
 		if (this.pendingTlsCallbacks.length > 0 || this.pendingDllMains.length > 0) {
 			await this.flushPendingDllMains();
 		}
@@ -2131,6 +2153,9 @@ export class X86HleKernel {
 		}
 
 		return this.buildRunResult(steps);
+		} finally {
+			activeGuestKernels.delete(this);
+		}
 	}
 
 	async runPe(bytes: Uint8Array, loadOptions: LoadPeOptions = {}, maxSteps = this.maxSteps): Promise<X86HleRunResult> {
@@ -2196,6 +2221,18 @@ export class X86HleKernel {
 		if (!this.loadedImage) {
 			throw new Error('No PE32 image loaded into X86HleKernel');
 		}
+		if (activeGuestKernels.has(this)) {
+			return {
+				steps: 0,
+				instructions: this.x64Cpu ? this.x64Cpu.instructionCount : this.cpu.instructionCount,
+				exited: this.win32.exited,
+				exitCode: this.win32.exitCode,
+				halted: this.x64Cpu ? this.x64Cpu.halted : this.cpu.halted,
+				dirtyWindows: [],
+			};
+		}
+		activeGuestKernels.add(this);
+		try {
 		if (this.pendingTlsCallbacks.length > 0 || this.pendingDllMains.length > 0) {
 			await this.flushPendingDllMains();
 		}
@@ -2345,7 +2382,7 @@ export class X86HleKernel {
 					if (nowMs >= deadline) {
 						break;
 					}
-					if (nowMs >= nextEventLoopYieldMs) {
+					if (this.shouldYieldMacrotask() && this.win32.callbackDepth === 0 && nowMs >= nextEventLoopYieldMs) {
 						await yieldMacrotask();
 						nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
 						if (performance.now() >= deadline) break;
@@ -2368,7 +2405,7 @@ export class X86HleKernel {
 						if (nowMs >= deadline) {
 							break;
 						}
-						if (nowMs >= nextEventLoopYieldMs) {
+						if (this.shouldYieldMacrotask() && this.win32.callbackDepth === 0 && nowMs >= nextEventLoopYieldMs) {
 							await yieldMacrotask();
 							nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
 							if (performance.now() >= deadline) break;
@@ -2385,7 +2422,7 @@ export class X86HleKernel {
 						if (nowMs >= deadline) {
 							break;
 						}
-						if (nowMs >= nextEventLoopYieldMs) {
+						if (this.shouldYieldMacrotask() && this.win32.callbackDepth === 0 && nowMs >= nextEventLoopYieldMs) {
 							await yieldMacrotask();
 							nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
 							if (performance.now() >= deadline) break;
@@ -2461,6 +2498,9 @@ export class X86HleKernel {
 			halted: this.x64Cpu ? this.x64Cpu.halted : this.cpu.halted,
 			dirtyWindows,
 		};
+		} finally {
+			activeGuestKernels.delete(this);
+		}
 	}
 
 	// Returns -1 when the guest still has active CPU work to do this frame,
@@ -2706,7 +2746,10 @@ export class X86HleKernel {
 		};
 
 		const tick = async () => {
-			if (!running || tickInFlight) return;
+			if (!running || tickInFlight || activeGuestKernels.has(this)) {
+				if (running && activeGuestKernels.has(this)) wakeQueued = true;
+				return;
+			}
 			tickInFlight = true;
 			wakeQueued = false;
 			try {
@@ -2887,16 +2930,10 @@ export class X86HleKernel {
 
 		const maxGuard = 10_000_000;
 		const onSyncHle = this.getSyncHleHook();
-		const stdcallYieldIntervalMs = 12;
-		let nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
 		let guard = 0;
 		let retVal = 0;
 		try {
 			while (!this.cpu.halted && !this.win32.exited && this.cpu.eip !== WNDPROC_RETURN_SENTINEL && guard < maxGuard) {
-				if ((guard & 0x1fff) === 0 && guard > 0 && performance.now() >= nextStdcallYieldMs) {
-					await yieldMacrotask();
-					nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
-				}
 				if (this.mem.isHleThunk(this.cpu.eip)) {
 					guard++;
 					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
@@ -2914,10 +2951,6 @@ export class X86HleKernel {
 					);
 					if (burst > 0) {
 						guard += burst;
-						if (performance.now() >= nextStdcallYieldMs) {
-							await yieldMacrotask();
-							nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
-						}
 						continue;
 					}
 				}
@@ -2925,10 +2958,6 @@ export class X86HleKernel {
 					const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 25_000), onSyncHle);
 					if (burst > 0) {
 						guard += burst;
-						if (performance.now() >= nextStdcallYieldMs) {
-							await yieldMacrotask();
-							nextStdcallYieldMs = performance.now() + stdcallYieldIntervalMs;
-						}
 						continue;
 					}
 				}
@@ -2958,10 +2987,15 @@ export class X86HleKernel {
 		thread: ManagedThread,
 		stopWhen?: () => boolean,
 	): Promise<number> {
+		if (this.coopExecInProgress) {
+			return 259 /* STILL_ACTIVE */;
+		}
+		this.coopExecInProgress = true;
 		const savedCtx = this.captureCpuContext();
 		const savedHalted = this.cpu.halted;
 		const savedWaitingForMessage = this.win32.waitingForMessage;
 
+		try {
 		const suspended = this.suspendedGuiThreads.get(thread.tid);
 		if (suspended) {
 			this.restoreCpuContext(suspended.ctx);
@@ -3119,6 +3153,9 @@ export class X86HleKernel {
 		this.restoreCpuContext(savedCtx);
 		this.cpu.halted = savedHalted || this.win32.exited;
 		return retVal;
+		} finally {
+			this.coopExecInProgress = false;
+		}
 	}
 
 	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
@@ -3341,7 +3378,7 @@ export class X86HleKernel {
 		if (!mod) return null;
 		const fn = this.moduleLoader.resolveExport(mod.loadBase, exportName, (dep) => this.resolveDllBytesSync(dep));
 		if (!fn) return null;
-		return this.invokeGuestStdcall(fn, args);
+		return this.enqueueCpuTask(() => this.invokeGuestStdcall(fn, args));
 	}
 
 	/**
