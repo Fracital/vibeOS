@@ -26,7 +26,7 @@ const { NtKernel } = await import('../src/nt/ntoskrnl.ts');
 const { X86HleKernel } = await import('../src/nt/x86hle/runner.ts');
 const { createDefaultWinNetTransport } = await import('../src/nt/x86hle/winNet.ts');
 const { decodeHleSnapshot, restoreX86HleSnapshot } = await import('../src/nt/x86hle/hleSnapshot.ts');
-const { enableStudioDefaultDockLayoutFlags } = await import('../src/nt/x86hle/robloxDockLayout.ts');
+const { enableStudioDefaultDockLayoutFlags, enableStudioLocalCoreScriptsFlag } = await import('../src/nt/x86hle/robloxDockLayout.ts');
 
 const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const STAGE_DIR = '/home/dev/.cache/vibeos-roblox-studio/stage';
@@ -348,6 +348,7 @@ async function main() {
 	});
 	restoreX86HleSnapshot(k, snap, { queueActivation: true, emitCallbacks: false });
 	enableStudioDefaultDockLayoutFlags(k.mem);
+	enableStudioLocalCoreScriptsFlag(k.mem);
 
 	const origDispatch = k.win32.dispatch.bind(k.win32);
 	k.win32.dispatch = async function (cpu, thunkAddr) {

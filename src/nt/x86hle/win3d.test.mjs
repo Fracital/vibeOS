@@ -839,3 +839,69 @@ test('WebGL2EglBackend mirrors dual-target buffers across ARRAY_BUFFER and ELEME
 	assert.ok(deleted.includes(boundArray.id));
 	assert.ok(deleted.includes(boundElement.id));
 });
+
+test('WebGL2EglBackend packs strided GL_UNPACK_ROW_LENGTH/SKIP_ROWS/SKIP_PIXELS uploads in JS without forwarding to WebGL2', () => {
+	const mem = new GuestMemory(128, 128);
+	const cpu = new X86Cpu(mem);
+	const pixelStoreCalls = [];
+	let uploaded = null;
+	const glStub = {
+		UNPACK_ALIGNMENT: 0x0cf5,
+		pixelStorei: (pname, param) => {
+			if (pname === 0x0cf2 || pname === 0x0cf3 || pname === 0x0cf4) {
+				throw new Error(`Must not forward unpack pname 0x${pname.toString(16)} to WebGL2`);
+			}
+			pixelStoreCalls.push([pname, param]);
+		},
+		texSubImage2D: (_target, _level, _x, _y, width, height, _format, _type, data) => {
+			uploaded = { width, height, bytes: Array.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)) };
+		},
+		getError: () => 0,
+	};
+
+	const backend = new WebGL2EglBackend(4, 4, glStub);
+	const callStdcall = (fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+
+	// 4x3 RGBA source texture (row stride = 4 px = 16 bytes); upload 2x2 sub-rect at (skipPixels=1, skipRows=1).
+	const srcPtr = mem.heapAlloc(4 * 3 * 4, true);
+	for (let y = 0; y < 3; y++) {
+		for (let x = 0; x < 4; x++) {
+			const off = srcPtr + (y * 4 + x) * 4;
+			mem.writeU8(off + 0, y * 10 + x);
+			mem.writeU8(off + 1, 0xa0);
+			mem.writeU8(off + 2, 0xb0);
+			mem.writeU8(off + 3, 0xff);
+		}
+	}
+
+	callStdcall('glPixelStorei', [0x0cf2, 4]); // GL_UNPACK_ROW_LENGTH
+	callStdcall('glPixelStorei', [0x0cf3, 1]); // GL_UNPACK_SKIP_ROWS
+	callStdcall('glPixelStorei', [0x0cf4, 1]); // GL_UNPACK_SKIP_PIXELS
+	callStdcall('glTexSubImage2D', [0x0de1, 0, 0, 0, 2, 2, 0x1908, 0x1401, srcPtr]);
+
+	assert.ok(uploaded);
+	assert.equal(uploaded.width, 2);
+	assert.equal(uploaded.height, 2);
+	assert.deepEqual(uploaded.bytes, [
+		11, 0xa0, 0xb0, 0xff, 12, 0xa0, 0xb0, 0xff,
+		21, 0xa0, 0xb0, 0xff, 22, 0xa0, 0xb0, 0xff,
+	]);
+	// Temporary UNPACK_ALIGNMENT=1 must be restored to 4.
+	assert.deepEqual(pixelStoreCalls, [
+		[0x0cf5, 1],
+		[0x0cf5, 4],
+	]);
+	assert.equal(callStdcall('glGetError', []), 0);
+});

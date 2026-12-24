@@ -46,6 +46,9 @@ const GL_FLOAT = 0x1406;
 const GL_UNSIGNED_SHORT_5_6_5 = 0x8363;
 const GL_UNSIGNED_SHORT_4_4_4_4 = 0x8033;
 const GL_UNSIGNED_SHORT_5_5_5_1 = 0x8034;
+const GL_UNPACK_ROW_LENGTH = 0x0cf2;
+const GL_UNPACK_SKIP_ROWS = 0x0cf3;
+const GL_UNPACK_SKIP_PIXELS = 0x0cf4;
 const GL_UNPACK_ALIGNMENT = 0x0cf5;
 const GL_PACK_ALIGNMENT = 0x0d05;
 const GL_INFO_LOG_LENGTH = 0x8b84;
@@ -176,6 +179,9 @@ export class WebGL2EglBackend {
 	private activeTextureUnit = 0;
 	private readonly boundTexture2DByUnit = new Map<number, number>();
 	private unpackAlignment = 4;
+	private unpackRowLength = 0;
+	private unpackSkipRows = 0;
+	private unpackSkipPixels = 0;
 	private packAlignment = 4;
 	private readonly attribs = new Map<number, ClientVertexAttribState>();
 	private readonly stringCache = new Map<string, number>();
@@ -364,16 +370,20 @@ export class WebGL2EglBackend {
 		}
 
 		const align = Math.max(1, this.unpackAlignment);
-		const rowBytes = width * bpp;
-		const alignedRow = Math.ceil(rowBytes / align) * align;
-		const totalBytes = height > 0 ? alignedRow * (height - 1) + rowBytes : 0;
+		const srcStride = this.unpackRowLength > 0 ? this.unpackRowLength : width;
+		const srcRowBytes = srcStride * bpp;
+		const srcAlignedRow = Math.ceil(srcRowBytes / align) * align;
+		const dstRowBytes = width * bpp;
+		const srcBase = (pPixels + this.unpackSkipRows * srcAlignedRow + this.unpackSkipPixels * bpp) >>> 0;
+		const srcTotalBytes = height > 0 ? srcAlignedRow * (height - 1) + dstRowBytes : 0;
+		const dstTotalBytes = dstRowBytes * height;
 
-		const raw = mem.readBytes(pPixels, totalBytes);
+		const raw = mem.readBytes(srcBase, srcTotalBytes);
 		if (format === GL_BGRA_EXT && type === GL_UNSIGNED_BYTE) {
-			const out = new Uint8Array(width * height * 4);
+			const out = new Uint8Array(dstTotalBytes);
 			for (let y = 0; y < height; y++) {
-				const rowOff = y * alignedRow;
-				const dstOff = y * width * 4;
+				const rowOff = y * srcAlignedRow;
+				const dstOff = y * dstRowBytes;
 				for (let x = 0; x < width; x++) {
 					const si = rowOff + x * 4;
 					const di = dstOff + x * 4;
@@ -386,9 +396,16 @@ export class WebGL2EglBackend {
 			return { internalformat: glInternal, format: GL_RGBA, type: GL_UNSIGNED_BYTE, data: out };
 		}
 
-		if (type === GL_FLOAT) {
-			const copy = new Uint8Array(totalBytes);
+		const copy = new Uint8Array(dstTotalBytes);
+		if (srcAlignedRow !== dstRowBytes) {
+			for (let y = 0; y < height; y++) {
+				const rowOff = y * srcAlignedRow;
+				copy.set(raw.subarray(rowOff, rowOff + dstRowBytes), y * dstRowBytes);
+			}
+		} else {
 			copy.set(raw);
+		}
+		if (type === GL_FLOAT) {
 			return { internalformat: glInternal, format: glFormat, type: glType, data: new Float32Array(copy.buffer) };
 		}
 		if (
@@ -397,13 +414,9 @@ export class WebGL2EglBackend {
 			type === GL_UNSIGNED_SHORT_4_4_4_4 ||
 			type === GL_UNSIGNED_SHORT_5_5_5_1
 		) {
-			const copy = new Uint8Array(totalBytes);
-			copy.set(raw);
 			return { internalformat: glInternal, format: glFormat, type: glType, data: new Uint16Array(copy.buffer) };
 		}
 
-		const copy = new Uint8Array(totalBytes);
-		copy.set(raw);
 		return { internalformat: glInternal, format: glFormat, type: glType, data: copy };
 	}
 
@@ -882,6 +895,23 @@ export class WebGL2EglBackend {
 			case 'glPixelStorei': {
 				const pname = readArg(cpu, 0) >>> 0;
 				const param = readArg(cpu, 1) | 0;
+				// Handle unpack stride/skip in JS inside normalizeTexUpload so WebGL2
+				// always receives tightly packed rows without GL_INVALID_OPERATION (0x502).
+				if (pname === GL_UNPACK_ROW_LENGTH) {
+					this.unpackRowLength = Math.max(0, param);
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				if (pname === GL_UNPACK_SKIP_ROWS) {
+					this.unpackSkipRows = Math.max(0, param);
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				if (pname === GL_UNPACK_SKIP_PIXELS) {
+					this.unpackSkipPixels = Math.max(0, param);
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
 				if (pname === GL_UNPACK_ALIGNMENT) this.unpackAlignment = param;
 				if (pname === GL_PACK_ALIGNMENT) this.packAlignment = param;
 				gl.pixelStorei(pname, param);
@@ -1419,9 +1449,10 @@ export class WebGL2EglBackend {
 				const type = readArg(cpu, 7) >>> 0;
 				const pPixels = readArg(cpu, 8) >>> 0;
 				const norm = this.normalizeTexUpload(mem, internalformat, width, height, format, type, pPixels);
-				if (format === GL_BGRA_EXT && this.unpackAlignment !== 4) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+				const restoreAlign = norm.data !== null && this.unpackAlignment !== 1;
+				if (restoreAlign) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 				gl.texImage2D(target, level, norm.internalformat, width, height, border, norm.format, norm.type, norm.data);
-				if (format === GL_BGRA_EXT && this.unpackAlignment !== 4) {
+				if (restoreAlign) {
 					gl.pixelStorei(gl.UNPACK_ALIGNMENT, this.unpackAlignment);
 				}
 				returnStdcall(cpu, 0, 9);
@@ -1439,9 +1470,10 @@ export class WebGL2EglBackend {
 				const pPixels = readArg(cpu, 8) >>> 0;
 				const norm = this.normalizeTexUpload(mem, format, width, height, format, type, pPixels);
 				if (norm.data) {
-					if (format === GL_BGRA_EXT && this.unpackAlignment !== 4) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+					const restoreAlign = this.unpackAlignment !== 1;
+					if (restoreAlign) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 					gl.texSubImage2D(target, level, xoffset, yoffset, width, height, norm.format, norm.type, norm.data);
-					if (format === GL_BGRA_EXT && this.unpackAlignment !== 4) {
+					if (restoreAlign) {
 						gl.pixelStorei(gl.UNPACK_ALIGNMENT, this.unpackAlignment);
 					}
 				}
