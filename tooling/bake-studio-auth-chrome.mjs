@@ -333,7 +333,10 @@ async function main() {
 		let lastTransitionSec = null;
 		let firstModelPopulatedSec = null;
 		let fbAtStartPage = null;
-		const MAX_SEC = 780;
+		const maxSecArg = process.argv.find((a) => a.startsWith('--max-sec='));
+		const MAX_SEC = maxSecArg ? Math.max(60, Number(maxSecArg.slice('--max-sec='.length)) || 1200) : 1200;
+		let firstGlSwapInsn = null;
+		let firstGlDrawInsn = null;
 
 		while ((Date.now() - tStart) / 1000 < MAX_SEC) {
 			await sleep(5000);
@@ -451,21 +454,87 @@ async function main() {
 				return rw >= 460 && rw <= 500 && rh >= 160 && rh <= 190 && /Roblox Studio/i.test(w.text || '');
 			});
 			if (loginWin && !seenGuid && loginAttempts < LOGIN_OFFSETS.length) {
-				const r = loginWin.rect || { left: 480, top: 379, right: 960, bottom: 552 };
-				const [ox, oy] = LOGIN_OFFSETS[loginAttempts];
-				const fx = r.left + 20, fy = r.top + 20;
-				const cx = r.left + ox, cy = r.top + oy;
-				loginAttempts++;
-				console.log(`[chrome-bake ${elapsed.toFixed(0)}s] attempt #${loginAttempts}: 0x${loginWin.hwnd.toString(16)} rect=(${r.left},${r.top},${r.right - r.left}x${r.bottom - r.top}), focus (${fx},${fy}) then click (${cx},${cy})`);
-				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fx, y: fy });
-				await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fx, y: fy, button: 'left', clickCount: 1 });
-				await sleep(60);
-				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fx, y: fy, button: 'left', clickCount: 1 });
-				await sleep(120);
-				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
-				await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-				await sleep(80);
-				await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+				// Locate 0x10080/0x10078 by its actual live DOM getBoundingClientRect() and find
+				// the centroid of the blue "Login via Browser" button pixels inside its canvas.
+				const loginTargetRes = await cdp.send('Runtime.evaluate', {
+					returnByValue: true,
+					expression: `(() => {
+						const hwndDec = String(${loginWin.hwnd});
+						const el = document.querySelector('[data-hwnd="' + hwndDec + '"] canvas')
+							|| document.querySelector('[data-hwnd="' + hwndDec + '"]');
+						if (!el) return null;
+						const r = el.getBoundingClientRect();
+						const c = el.tagName === 'CANVAS' ? el : el.querySelector('canvas');
+						let bx = r.left + Math.round(r.width * 0.38);
+						let by = r.top + Math.round(r.height * 0.70);
+						let blueFound = 0;
+						if (c && c.width > 0 && c.height > 0) {
+							const ctx = c.getContext('2d', { willReadFrequently: true });
+							if (ctx) {
+								const data = ctx.getImageData(0, 0, c.width, c.height).data;
+								let sx = 0, sy = 0;
+								for (let y = 0; y < c.height; y++) {
+									for (let x = 0; x < c.width; x++) {
+										const i = (y * c.width + x) * 4;
+										const R = data[i], G = data[i+1], B = data[i+2];
+										if (B >= 150 && B > R + 40 && G >= 70) {
+											sx += x; sy += y; blueFound++;
+										}
+									}
+								}
+								if (blueFound >= 200) {
+									bx = Math.round(r.left + (sx / blueFound) * (r.width / c.width));
+									by = Math.round(r.top + (sy / blueFound) * (r.height / c.height));
+								}
+							}
+						}
+						return {
+							domRect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+							cx: bx,
+							cy: by,
+							blueFound,
+						};
+					})()`,
+				}, 10000);
+				const lt = loginTargetRes?.result?.value;
+				if (lt && lt.domRect && lt.domRect.w > 0) {
+					const fx = lt.domRect.x + 20, fy = lt.domRect.y + 20;
+					const cx = lt.cx, cy = lt.cy;
+					loginAttempts++;
+					const tClick = Date.now();
+					console.log(`[chrome-bake ${elapsed.toFixed(0)}s] attempt #${loginAttempts}: 0x${loginWin.hwnd.toString(16)} domRect=(${lt.domRect.x},${lt.domRect.y},${lt.domRect.w}x${lt.domRect.h}) bluePixels=${lt.blueFound} -> focus (${fx},${fy}) click (${cx},${cy})`);
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fx, y: fy });
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fx, y: fy, button: 'left', clickCount: 1 });
+					await sleep(60);
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fx, y: fy, button: 'left', clickCount: 1 });
+					await sleep(100);
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx, y: cy });
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
+					await sleep(80);
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+					// Short 1s poll loop (up to 15s) waiting for login dialog to close or OAuth GUID.
+					for (let wIdx = 0; wIdx < 15; wIdx++) {
+						await sleep(1000);
+						const chk = await cdp.send('Runtime.evaluate', {
+							returnByValue: true,
+							expression: `(() => {
+								const d = window.__RBX_STUDIO_RUNTIME__;
+								const wt = d && typeof d.getWindowTree === 'function' ? d.getWindowTree() : null;
+								let stillVis = false;
+								const walk = (arr) => { for (const w of arr || []) { if (w.hwnd === ${loginWin.hwnd} && w.visible) stillVis = true; if (w.children) walk(w.children); } };
+								if (wt && wt.windows) walk(wt.windows);
+								const hasGuid = Boolean(d && (d.guestLogs || []).some(l => l.includes('Logged in User GUID')));
+								return { stillVis, hasGuid };
+							})()`,
+						}, 5000).catch(() => null);
+						const cv = chk?.result?.value;
+						if (cv && (!cv.stillVis || cv.hasGuid)) {
+							console.log(`[chrome-bake ${((Date.now() - tStart) / 1000).toFixed(1)}s] LOGIN DIALOG CLOSED after attempt #${loginAttempts} in ${((Date.now() - tClick) / 1000).toFixed(1)}s (stillVis=${cv.stillVis} hasGuid=${cv.hasGuid})`);
+							if (cv.hasGuid) seenGuid = true;
+							break;
+						}
+					}
+				}
 			}
 			const bs = st.bs || {};
 			const guiInCond = bs.guiEip >= 0x00bed106 && bs.guiEip <= 0x00bed126;
@@ -473,8 +542,20 @@ async function main() {
 			if (seenPreloaded && !guiInCond && qLenAtWaitExit === null) qLenAtWaitExit = qLen;
 			const qDelta = qLen - prevQLen;
 			prevQLen = qLen;
+			const glActive = Boolean(st.gl?.active);
+			const glDraws = st.gl?.drawCallCount ?? 0;
+			const glSwaps = st.gl?.swapCount ?? 0;
+			const glShaders = st.gl?.shaderCompileCount ?? 0;
+			if (glDraws > 0 && firstGlDrawInsn === null) {
+				firstGlDrawInsn = bs.instructionCount || 0;
+				console.log(`[chrome-bake ${elapsed.toFixed(1)}s] FIRST NON-ZERO gl.drawCallCount=${glDraws} at insns=${firstGlDrawInsn}`);
+			}
+			if (glSwaps > 0 && firstGlSwapInsn === null) {
+				firstGlSwapInsn = bs.instructionCount || 0;
+				console.log(`[chrome-bake ${elapsed.toFixed(1)}s] FIRST NON-ZERO gl.swapCount=${glSwaps} at insns=${firstGlSwapInsn}`);
+			}
 			console.log(
-				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length}/${(st.allWins || []).length} glInit=${st.gl?.glContextInitCalls ?? st.gl?.contextInitCalls ?? 0} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
+				`[chrome-bake ${elapsed.toFixed(0)}s] stage=${st.stage} insns=${bs.instructionCount || 0} guiEip=0x${(bs.guiEip || 0).toString(16)} gfxMode=${bs.cachedGfxMode} fb=${st.fbUpdates} qLen=${qLen} qDelta=${Number.isFinite(qDelta) ? qDelta : 0} wins=${st.visWins.length}/${(st.allWins || []).length} gl=${glActive ? `active(sh=${glShaders},dr=${glDraws},sw=${glSwaps})` : 'off'} guid=${st.hasGuid} preloaded=${st.hasPluginsPreloaded} startPage=${st.hasShowStartPage} patchErr=${st.hasPatchErr} locErr=${st.hasLocErr} load=${os.loadavg()[0].toFixed(2)}`,
 			);
 			if (st.allWins && st.allWins.length !== (globalThis.__lastAllWinsCount || 0)) {
 				globalThis.__lastAllWinsCount = st.allWins.length;
