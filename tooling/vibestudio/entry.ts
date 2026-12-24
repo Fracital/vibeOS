@@ -1201,6 +1201,7 @@ export async function bootRobloxStudio(): Promise<void> {
 		if (hostWebGL2) {
 			runtimeEnv.QT_OPENGL = 'angle';
 			runtimeEnv.QSG_RENDER_LOOP = qsgRenderLoop;
+			runtimeEnv.QML_FORCE_THREADED_RENDERER = '1';
 		}
 		const hleKernel = new X86HleKernel({
 			kernel: ntKernel,

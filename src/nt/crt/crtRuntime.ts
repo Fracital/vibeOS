@@ -157,6 +157,18 @@ export const ALL_CRT_FUNCTIONS: readonly string[] = [
 	...CRT_RUNTIME_FUNCTIONS,
 ];
 
+export function shouldBlockGuestQsgRenderLoopDowngrade(
+	name: string,
+	nextValue: string,
+	currentValue: string | undefined,
+): boolean {
+	return (
+		name.toUpperCase() === 'QSG_RENDER_LOOP' &&
+		nextValue.trim().toLowerCase() === 'basic' &&
+		currentValue?.trim().toLowerCase() === 'threaded'
+	);
+}
+
 export class UnifiedWindowsCrt {
 	readonly mem: GuestMemory;
 	readonly env: Map<string, string>;
@@ -932,7 +944,9 @@ export class UnifiedWindowsCrt {
 				}
 				const name = fn === '_wputenv_s' ? mem.readWString(namePtr) : mem.readCString(namePtr);
 				const val = fn === '_wputenv_s' ? mem.readWString(valPtr) : mem.readCString(valPtr);
-				this.setEnvPair(name, val);
+				if (!shouldBlockGuestQsgRenderLoopDowngrade(name, val, this.lookupEnv(name))) {
+					this.setEnvPair(name, val);
+				}
 				returnCdecl(cpu, mem, 0);
 				return true;
 			}
