@@ -2020,9 +2020,174 @@ export class Win32HleSubsystem {
 	}
 
 	private writeGuardViolations = 0;
+	private heapAuditAlerts = 0;
+	private readonly heapAuditRecords = new Map<
+		number,
+		{
+			addr: number;
+			size: number;
+			allocApi: string;
+			freedApi: string | null;
+			reallocFrom: number | null;
+			heapHandle: number;
+			live: boolean;
+		}
+	>();
 
 	public getWriteGuardViolations(): number {
 		return this.writeGuardViolations;
+	}
+
+	public getHeapAuditAlerts(): number {
+		return this.heapAuditAlerts;
+	}
+
+	public recordHeapAlloc(
+		addr: number,
+		size: number,
+		allocApi: string,
+		heapHandle = 0,
+		reallocFrom: number | null = null,
+	): void {
+		const u = addr >>> 0;
+		if (u === 0) return;
+		const effSize = Math.max(1, (this.mem.heapSize(u) || size) >>> 0);
+		this.heapAuditRecords.set(u, {
+			addr: u,
+			size: effSize,
+			allocApi,
+			freedApi: null,
+			reallocFrom: reallocFrom !== null ? reallocFrom >>> 0 : null,
+			heapHandle: heapHandle >>> 0,
+			live: true,
+		});
+	}
+
+	public recordHeapFree(addr: number, freedApi: string): void {
+		const u = addr >>> 0;
+		if (u === 0) return;
+		const existing = this.heapAuditRecords.get(u);
+		if (existing) {
+			existing.live = false;
+			existing.freedApi = freedApi;
+		} else {
+			const sz = this.mem.heapSize(u);
+			this.heapAuditRecords.set(u, {
+				addr: u,
+				size: Math.max(1, sz >>> 0),
+				allocApi: 'unknown',
+				freedApi,
+				reallocFrom: null,
+				heapHandle: 0,
+				live: false,
+			});
+		}
+	}
+
+	private checkVirtualFreeHeapOverlap(lpAddress: number, dwSize: number, dwFreeType: number): number {
+		const reqAddr = lpAddress >>> 0;
+		const isRelease = (dwFreeType & 0x8000) !== 0; // MEM_RELEASE
+		const isDecommit = (dwFreeType & 0x4000) !== 0; // MEM_DECOMMIT
+		if (!isRelease && !isDecommit) return 0;
+		const blk = this.mem.getVirtualBlock(reqAddr);
+		const rangeStart = isRelease && blk ? blk.base : reqAddr & ~0xfff;
+		const rangeEnd = isRelease && blk
+			? blk.base + blk.size
+			: rangeStart + Math.max(0x1000, ((dwSize >>> 0) + 0xfff) & ~0xfff);
+		let hits = 0;
+		for (const rec of this.heapAuditRecords.values()) {
+			if (!rec.live) continue;
+			const recEnd = (rec.addr + rec.size) >>> 0;
+			if (rec.addr < rangeEnd && recEnd > rangeStart) {
+				hits++;
+				this.heapAuditAlerts++;
+				const msg = `[win32-heap-audit] VirtualFree REFUSED (type=0x${(dwFreeType >>> 0).toString(16)}) range=0x${rangeStart.toString(16)}..0x${rangeEnd.toString(16)} overlaps live heap blk=0x${rec.addr.toString(16)} size=${rec.size} allocApi=${rec.allocApi}`;
+				console.warn(msg);
+				this.callbacks.onStderr?.(`${msg}\n`);
+			}
+		}
+		return hits;
+	}
+
+	/**
+	 * Host-side heap adjacency and overlap audit hook.
+	 * Dumps every live and free heap block that overlaps or adjoins the 64 bytes
+	 * below faultAddr ([faultAddr - 64, faultAddr]), plus any overlapping live blocks.
+	 */
+	public auditHeapAdjacency(
+		faultAddr: number,
+		faultEip = 0,
+	): {
+		faultAddr: number;
+		windowStart: number;
+		windowEnd: number;
+		matches: Array<{
+			addr: number;
+			size: number;
+			allocApi: string;
+			freedApi: string | null;
+			reallocFrom: number | null;
+			live: boolean;
+			adjacent: boolean;
+			overlapsWindow: boolean;
+			overlapsOtherLive: boolean;
+		}>;
+		overlaps: Array<{ a: number; b: number }>;
+	} {
+		const target = faultAddr >>> 0;
+		const windowStart = target >= 64 ? (target - 64) >>> 0 : 0;
+		const windowEnd = target;
+		const liveSorted = Array.from(this.heapAuditRecords.values())
+			.filter((r) => r.live)
+			.sort((a, b) => a.addr - b.addr);
+		const overlapSet = new Set<number>();
+		const overlaps: Array<{ a: number; b: number }> = [];
+		for (let i = 0; i < liveSorted.length; i++) {
+			const a = liveSorted[i];
+			const aEnd = (a.addr + a.size) >>> 0;
+			for (let j = i + 1; j < liveSorted.length; j++) {
+				const b = liveSorted[j];
+				if (b.addr >= aEnd) break;
+				overlapSet.add(a.addr);
+				overlapSet.add(b.addr);
+				overlaps.push({ a: a.addr, b: b.addr });
+			}
+		}
+		const matches: Array<{
+			addr: number;
+			size: number;
+			allocApi: string;
+			freedApi: string | null;
+			reallocFrom: number | null;
+			live: boolean;
+			adjacent: boolean;
+			overlapsWindow: boolean;
+			overlapsOtherLive: boolean;
+		}> = [];
+		for (const rec of this.heapAuditRecords.values()) {
+			const recEnd = (rec.addr + rec.size) >>> 0;
+			const overlapsWindow = rec.addr <= windowEnd && recEnd >= windowStart;
+			const adjacent = recEnd === windowStart || recEnd === target || rec.addr === target;
+			const overlapsOtherLive = overlapSet.has(rec.addr);
+			if (overlapsWindow || adjacent || overlapsOtherLive) {
+				matches.push({
+					addr: rec.addr,
+					size: rec.size,
+					allocApi: rec.allocApi,
+					freedApi: rec.freedApi,
+					reallocFrom: rec.reallocFrom,
+					live: rec.live,
+					adjacent,
+					overlapsWindow,
+					overlapsOtherLive,
+				});
+				if (overlapsOtherLive) this.heapAuditAlerts++;
+				const msg = `[win32-heap-audit] faultAddr=0x${target.toString(16)} eip=0x${(faultEip >>> 0).toString(16)} blk=0x${rec.addr.toString(16)} size=${rec.size} live=${rec.live} allocApi=${rec.allocApi} freedApi=${rec.freedApi ?? 'none'} adjacent=${adjacent} overlapLive=${overlapsOtherLive}`;
+				console.warn(msg);
+				this.callbacks.onStderr?.(`${msg}\n`);
+			}
+		}
+		return { faultAddr: target, windowStart, windowEnd, matches, overlaps };
 	}
 
 	/**
@@ -6888,23 +7053,28 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, this.mem.defaultHeapHandle, 0);
 				return true;
 			case 'HeapAlloc': {
+				const hHeap = this.readArg(cpu, 0);
 				const dwFlags = this.readArg(cpu, 1);
 				const dwBytes = this.readArg(cpu, 2);
 				const zeroInit = (dwFlags & 0x0000_0008) !== 0;
 				const addr = this.mem.heapAlloc(dwBytes, zeroInit);
+				if (addr !== 0) this.recordHeapAlloc(addr, dwBytes, 'HeapAlloc:sync', hHeap);
 				this.returnStdcall(cpu, addr, 3);
 				return true;
 			}
 			case 'HeapReAlloc': {
+				const hHeap = this.readArg(cpu, 0);
 				const dwFlags = this.readArg(cpu, 1);
 				const lpMem = this.readArg(cpu, 2);
 				const dwBytes = this.readArg(cpu, 3);
 				const zeroInit = (dwFlags & 0x0000_0008) !== 0;
 				const oldSize = lpMem !== 0 ? this.mem.heapSize(lpMem) : 0;
 				const newAddr = this.mem.heapAlloc(dwBytes, zeroInit);
+				if (newAddr !== 0) this.recordHeapAlloc(newAddr, dwBytes, 'HeapReAlloc:sync', hHeap, lpMem || null);
 				if (newAddr !== 0 && lpMem !== 0 && oldSize > 0) {
 					const copyLen = Math.min(oldSize, dwBytes);
 					this.writeGuestBytesGuarded('HeapReAlloc:sync', newAddr, this.mem.readBytes(lpMem, copyLen), copyLen);
+					this.recordHeapFree(lpMem, 'HeapReAlloc:sync');
 					this.mem.heapFree(lpMem);
 				}
 				this.returnStdcall(cpu, newAddr, 4);
@@ -6913,6 +7083,7 @@ export class Win32HleSubsystem {
 			case 'HeapFree': {
 				const lpMem = this.readArg(cpu, 2);
 				const ok = this.mem.heapFree(lpMem);
+				if (ok && lpMem !== 0) this.recordHeapFree(lpMem, 'HeapFree:sync');
 				this.returnStdcall(cpu, ok ? 1 : 0, 3);
 				return true;
 			}
@@ -7006,29 +7177,35 @@ export class Win32HleSubsystem {
 				this.returnStdcall(cpu, 1, 1);
 				return true;
 			case 'RtlAllocateHeap': {
+				const hHeap = this.readArg(cpu, 0);
 				const flags = this.readArg(cpu, 1);
 				const size = this.readArg(cpu, 2);
 				const zeroInit = (flags & 0x0000_0008) !== 0;
 				const addr = this.mem.heapAlloc(size, zeroInit);
+				if (addr !== 0) this.recordHeapAlloc(addr, size, 'RtlAllocateHeap:sync', hHeap);
 				this.returnStdcall(cpu, addr, 3);
 				return true;
 			}
 			case 'RtlFreeHeap': {
 				const ptr = this.readArg(cpu, 2);
 				const ok = this.mem.heapFree(ptr);
+				if (ok && ptr !== 0) this.recordHeapFree(ptr, 'RtlFreeHeap:sync');
 				this.returnStdcall(cpu, ok ? 1 : 0, 3);
 				return true;
 			}
 			case 'RtlReAllocateHeap': {
+				const hHeap = this.readArg(cpu, 0);
 				const flags = this.readArg(cpu, 1);
 				const ptr = this.readArg(cpu, 2);
 				const size = this.readArg(cpu, 3);
 				const zeroInit = (flags & 0x0000_0008) !== 0;
 				const oldSize = ptr !== 0 ? this.mem.heapSize(ptr) : 0;
 				const newAddr = this.mem.heapAlloc(size, zeroInit);
+				if (newAddr !== 0) this.recordHeapAlloc(newAddr, size, 'RtlReAllocateHeap:sync', hHeap, ptr || null);
 				if (newAddr !== 0 && ptr !== 0 && oldSize > 0) {
 					const copyLen = Math.min(oldSize, size);
 					this.writeGuestBytesGuarded('RtlReAllocateHeap', newAddr, this.mem.readBytes(ptr, copyLen), copyLen);
+					this.recordHeapFree(ptr, 'RtlReAllocateHeap:sync');
 					this.mem.heapFree(ptr);
 				}
 				this.returnStdcall(cpu, newAddr, 4);
@@ -10250,6 +10427,13 @@ export class Win32HleSubsystem {
 				const lpAddress = this.readArg(cpu, 0);
 				const dwSize = this.readArg(cpu, 1);
 				const dwFreeType = this.readArg(cpu, 2);
+				const overlapHits = this.checkVirtualFreeHeapOverlap(lpAddress, dwSize, dwFreeType);
+				if (overlapHits > 0) {
+					// Refuse to release or decommit a virtual range that still holds live heap
+					// blocks so a later VirtualAlloc cannot reuse and overlap live heap memory.
+					this.returnStdcall(cpu, 1, 3);
+					return;
+				}
 				const ok = this.mem.virtualFree(lpAddress, dwSize, dwFreeType);
 				this.returnStdcall(cpu, ok ? 1 : 0, 3);
 				return;
@@ -10353,24 +10537,29 @@ export class Win32HleSubsystem {
 			}
 
 			case 'HeapAlloc': {
+				const hHeap = this.readArg(cpu, 0);
 				const dwFlags = this.readArg(cpu, 1);
 				const dwBytes = this.readArg(cpu, 2);
 				const zeroInit = (dwFlags & 0x0000_0008) !== 0; // HEAP_ZERO_MEMORY
 				const addr = this.mem.heapAlloc(dwBytes, zeroInit);
+				if (addr !== 0) this.recordHeapAlloc(addr, dwBytes, 'HeapAlloc', hHeap);
 				this.returnStdcall(cpu, addr, 3);
 				return;
 			}
 
 			case 'HeapReAlloc': {
+				const hHeap = this.readArg(cpu, 0);
 				const dwFlags = this.readArg(cpu, 1);
 				const lpMem = this.readArg(cpu, 2);
 				const dwBytes = this.readArg(cpu, 3);
 				const zeroInit = (dwFlags & 0x0000_0008) !== 0;
 				const oldSize = lpMem !== 0 ? this.mem.heapSize(lpMem) : 0;
 				const newAddr = this.mem.heapAlloc(dwBytes, zeroInit);
+				if (newAddr !== 0) this.recordHeapAlloc(newAddr, dwBytes, 'HeapReAlloc', hHeap, lpMem || null);
 				if (newAddr !== 0 && lpMem !== 0 && oldSize > 0) {
 					const copyLen = Math.min(oldSize, dwBytes);
 					this.writeGuestBytesGuarded('HeapReAlloc', newAddr, this.mem.readBytes(lpMem, copyLen), copyLen);
+					this.recordHeapFree(lpMem, 'HeapReAlloc');
 					this.mem.heapFree(lpMem);
 				}
 				this.returnStdcall(cpu, newAddr, 4);
@@ -10380,6 +10569,7 @@ export class Win32HleSubsystem {
 			case 'HeapFree': {
 				const lpMem = this.readArg(cpu, 2);
 				const ok = this.mem.heapFree(lpMem);
+				if (ok && lpMem !== 0) this.recordHeapFree(lpMem, 'HeapFree');
 				this.returnStdcall(cpu, ok ? 1 : 0, 3);
 				return;
 			}
@@ -10396,6 +10586,7 @@ export class Win32HleSubsystem {
 				const dwBytes = this.readArg(cpu, 1);
 				const zeroInit = (uFlags & 0x0040) !== 0; // GMEM_ZEROINIT / LMEM_ZEROINIT
 				const addr = this.mem.heapAlloc(Math.max(1, dwBytes), zeroInit);
+				if (addr !== 0) this.recordHeapAlloc(addr, Math.max(1, dwBytes), fn, 0);
 				this.returnStdcall(cpu, addr, 2);
 				return;
 			}
@@ -10408,9 +10599,11 @@ export class Win32HleSubsystem {
 				const zeroInit = (uFlags & 0x0040) !== 0;
 				const oldSize = hMem !== 0 ? this.mem.heapSize(hMem) : 0;
 				const newAddr = this.mem.heapAlloc(Math.max(1, dwBytes), zeroInit);
+				if (newAddr !== 0) this.recordHeapAlloc(newAddr, Math.max(1, dwBytes), fn, 0, hMem || null);
 				if (newAddr !== 0 && hMem !== 0 && oldSize > 0) {
 					const copyLen = Math.min(oldSize, dwBytes);
 					this.writeGuestBytesGuarded(fn, newAddr, this.mem.readBytes(hMem, copyLen), copyLen);
+					this.recordHeapFree(hMem, fn);
 					this.mem.heapFree(hMem);
 				}
 				this.returnStdcall(cpu, newAddr, 3);
@@ -10434,7 +10627,10 @@ export class Win32HleSubsystem {
 			case 'GlobalFree':
 			case 'LocalFree': {
 				const hMem = this.readArg(cpu, 0);
-				if (hMem !== 0) this.mem.heapFree(hMem);
+				if (hMem !== 0) {
+					this.recordHeapFree(hMem, fn);
+					this.mem.heapFree(hMem);
+				}
 				this.returnStdcall(cpu, 0, 1); // NULL on success
 				return;
 			}
@@ -32934,14 +33130,20 @@ export class Win32HleSubsystem {
 			}
 
 			case 'RtlAllocateHeap': {
+				const hHeap = this.readArg(cpu, 0);
 				const flags = this.readArg(cpu, 1);
 				const bytes = this.readArg(cpu, 2);
-				this.returnStdcall(cpu, this.mem.heapAlloc(bytes, (flags & 8) !== 0), 3);
+				const addr = this.mem.heapAlloc(bytes, (flags & 8) !== 0);
+				if (addr !== 0) this.recordHeapAlloc(addr, bytes, 'RtlAllocateHeap', hHeap);
+				this.returnStdcall(cpu, addr, 3);
 				return;
 			}
 
 			case 'RtlFreeHeap': {
-				this.returnStdcall(cpu, this.mem.heapFree(this.readArg(cpu, 2)) ? 1 : 0, 3);
+				const ptr = this.readArg(cpu, 2);
+				const ok = this.mem.heapFree(ptr);
+				if (ok && ptr !== 0) this.recordHeapFree(ptr, 'RtlFreeHeap');
+				this.returnStdcall(cpu, ok ? 1 : 0, 3);
 				return;
 			}
 

@@ -1562,3 +1562,193 @@ test('WriteFile and ReadFile respect exact lengths and host write guard logs and
 
 	await callWin32Api(kernel, 'kernel32.dll', 'CloseHandle', [hFile]);
 });
+
+test('HeapReAlloc to a smaller size keeps the prefix and frees the old block tail', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({ kernel: ntKernel, compatProfile: 'win10', memoryMb: 16 });
+
+	const orig = await callWin32Api(kernel, 'kernel32.dll', 'HeapAlloc', [0x0002_0000, 0, 128]);
+	assert.notEqual(orig, 0);
+	const data = new Uint8Array(128);
+	for (let i = 0; i < 128; i++) data[i] = (i * 3 + 7) & 0xff;
+	kernel.mem.writeBytes(orig, data);
+
+	const shrunk = await callWin32Api(kernel, 'kernel32.dll', 'HeapReAlloc', [0x0002_0000, 0, orig, 32]);
+	assert.notEqual(shrunk, 0);
+	assert.notEqual(shrunk >>> 0, orig >>> 0, 'shrunk realloc allocates a new block before freeing the old one');
+	assert.deepEqual(kernel.mem.readBytes(shrunk, 32), data.subarray(0, 32), 'prefix must be preserved');
+	// Old block must be freed (a second heapFree returns false, and the next 128-byte alloc reuses orig).
+	assert.equal(kernel.mem.heapFree(orig), false, 'old block and its tail must already be freed');
+	const reused = await callWin32Api(kernel, 'kernel32.dll', 'HeapAlloc', [0x0002_0000, 0, 128]);
+	assert.equal(reused >>> 0, orig >>> 0, 'freed 128-byte block must be reusable');
+});
+
+test('Two custom heaps created by HeapCreate never produce overlapping live blocks', async () => {
+	const ntKernel = new NtKernel();
+	const kernel = new X86HleKernel({ kernel: ntKernel, compatProfile: 'win10', memoryMb: 16 });
+
+	const h1 = await callWin32Api(kernel, 'kernel32.dll', 'HeapCreate', [0, 0, 0]);
+	const h2 = await callWin32Api(kernel, 'kernel32.dll', 'HeapCreate', [0, 0, 0]);
+	assert.notEqual(h1, 0);
+	assert.notEqual(h2, 0);
+	assert.notEqual(h1, h2);
+
+	const blocks = [];
+	for (let i = 0; i < 16; i++) {
+		const size = (i % 4 === 0) ? 5000 : 64 + i * 16;
+		const a1 = await callWin32Api(kernel, 'kernel32.dll', 'HeapAlloc', [h1, 0, size]);
+		const a2 = await callWin32Api(kernel, 'kernel32.dll', 'HeapAlloc', [h2, 0, size]);
+		blocks.push({ addr: a1 >>> 0, size: kernel.mem.heapSize(a1) });
+		blocks.push({ addr: a2 >>> 0, size: kernel.mem.heapSize(a2) });
+	}
+	blocks.sort((a, b) => a.addr - b.addr);
+	for (let i = 1; i < blocks.length; i++) {
+		const prevEnd = blocks[i - 1].addr + blocks[i - 1].size;
+		assert.ok(blocks[i].addr >= prevEnd, `block 0x${blocks[i].addr.toString(16)} overlaps prev end 0x${prevEnd.toString(16)}`);
+	}
+	await callWin32Api(kernel, 'kernel32.dll', 'HeapDestroy', [h1]);
+	await callWin32Api(kernel, 'kernel32.dll', 'HeapDestroy', [h2]);
+});
+
+test('VirtualFree MEM_RELEASE on a range holding a live heap block is refused and prevents overlapping VirtualAlloc', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+
+	const livePtr = await callWin32Api(kernel, 'kernel32.dll', 'HeapAlloc', [0x0002_0000, 0, 64]);
+	assert.notEqual(livePtr, 0);
+	const vblk = kernel.mem.getVirtualBlock(livePtr);
+	assert.ok(vblk, 'heap chunk must live inside a VirtualAlloc block');
+
+	const beforeAlerts = kernel.win32.getHeapAuditAlerts();
+	// MEM_RELEASE = 0x8000 on the backing virtual block while livePtr is still live.
+	const freeRet = await callWin32Api(kernel, 'kernel32.dll', 'VirtualFree', [vblk.base, 0, 0x8000]);
+	assert.equal(freeRet, 1, 'VirtualFree returns TRUE so the guest does not crash');
+	assert.ok(kernel.win32.getHeapAuditAlerts() > beforeAlerts, 'audit hook must alert on VirtualFree over live heap block');
+	assert.ok(
+		stderrLines.some((l) => l.includes('[win32-heap-audit] VirtualFree REFUSED') && l.includes(`blk=0x${(livePtr >>> 0).toString(16)}`)),
+		'audit hook must log the VirtualFree REFUSED line with the live heap block address',
+	);
+	assert.ok(kernel.mem.getVirtualBlock(livePtr), 'backing virtual block must remain reserved after refused VirtualFree');
+	// A subsequent VirtualAlloc requesting the exact same range must fail (0), preventing overlap.
+	const overlapTry = await callWin32Api(kernel, 'kernel32.dll', 'VirtualAlloc', [vblk.base, vblk.size, 0x3000, 0x04]);
+	assert.equal(overlapTry, 0, 'VirtualAlloc at the refused range must not overlap the live heap block');
+	// A fresh VirtualAlloc(NULL, ...) must land outside the live heap block's virtual range.
+	const freshAlloc = await callWin32Api(kernel, 'kernel32.dll', 'VirtualAlloc', [0, 0x10000, 0x3000, 0x04]);
+	assert.notEqual(freshAlloc, 0);
+	assert.ok(
+		freshAlloc >= vblk.base + vblk.size || freshAlloc + 0x10000 <= vblk.base,
+		'fresh VirtualAlloc must not overlap the live heap virtual block',
+	);
+});
+
+test('MapViewOfFile at a non-zero file offset maps bytes starting at that offset into view base without overrun', async () => {
+	const files = new Map();
+	const dirs = new Set(['/', '/c', '/drive_c']);
+	const enc = new TextEncoder();
+	const dec = new TextDecoder();
+	const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT' });
+	const memFs = {
+		async readFile(p) {
+			const b = files.get(p);
+			if (!b) throw enoent(p);
+			return dec.decode(b);
+		},
+		async writeFile(p, d) {
+			files.set(p, enc.encode(d));
+		},
+		async readFileBytes(p) {
+			const b = files.get(p);
+			if (!b) throw enoent(p);
+			return new Uint8Array(b);
+		},
+		async writeFileBytes(p, d) {
+			files.set(p, new Uint8Array(d));
+		},
+		async readdir(p) {
+			if (!dirs.has(p)) throw enoent(p);
+			return [];
+		},
+		async mkdir(p) {
+			dirs.add(p);
+		},
+		async stat(p) {
+			if (dirs.has(p)) return { isDirectory: true, size: 0, mtimeMs: 1_700_000_000_000 };
+			const b = files.get(p);
+			if (b) return { isDirectory: false, size: b.length, mtimeMs: 1_700_000_000_000 };
+			throw enoent(p);
+		},
+		async exists(p) {
+			return dirs.has(p) || files.has(p);
+		},
+		async unlink(p) {
+			files.delete(p);
+		},
+	};
+	const ntKernel = new NtKernel(memFs);
+	const rootPosix = ntKernel.objectManager.windowsToPosix('C:\\').replace(/\/+$/, '') || '/';
+	dirs.add(rootPosix);
+	const filePosix = ntKernel.objectManager.windowsToPosix('C:\\mapped.bin');
+	const payload = new Uint8Array(0x12000);
+	for (let i = 0; i < payload.length; i++) payload[i] = (i * 7 + 3) & 0xff;
+	files.set(filePosix, payload);
+
+	const kernel = new X86HleKernel({ kernel: ntKernel, compatProfile: 'win10', memoryMb: 16 });
+	const pathBuf = kernel.mem.heapAlloc(64, true);
+	kernel.mem.writeBytes(pathBuf, enc.encode('C:\\mapped.bin\0'));
+	const hFile = await callWin32Api(kernel, 'kernel32.dll', 'CreateFileA', [pathBuf, 0x8000_0000, 1, 0, 3, 0x80, 0]);
+	assert.notEqual(hFile >>> 0, 0xffff_ffff);
+	const hMap = await callWin32Api(kernel, 'kernel32.dll', 'CreateFileMappingA', [hFile, 0, 0x02, 0, payload.length, 0]);
+	assert.notEqual(hMap, 0);
+
+	// Map 512 bytes starting at file offset 0x10000 (64 KiB).
+	const offset = 0x10000;
+	const mapLen = 512;
+	const viewPtr = await callWin32Api(kernel, 'kernel32.dll', 'MapViewOfFile', [hMap, 0x04, 0, offset, mapLen]);
+	assert.notEqual(viewPtr, 0);
+	assert.deepEqual(
+		kernel.mem.readBytes(viewPtr, mapLen),
+		payload.subarray(offset, offset + mapLen),
+		'mapped view must contain file bytes starting at offsetLow',
+	);
+	assert.equal(kernel.win32.getWriteGuardViolations(), 0);
+	await callWin32Api(kernel, 'kernel32.dll', 'UnmapViewOfFile', [viewPtr]);
+	await callWin32Api(kernel, 'kernel32.dll', 'CloseHandle', [hMap]);
+	await callWin32Api(kernel, 'kernel32.dll', 'CloseHandle', [hFile]);
+});
+
+test('Heap adjacency audit hook detects and dumps overlapping and adjacent blocks below a fault address', async () => {
+	const ntKernel = new NtKernel();
+	const stderrLines = [];
+	const kernel = new X86HleKernel({
+		kernel: ntKernel,
+		compatProfile: 'win10',
+		memoryMb: 16,
+		callbacks: {
+			onStderr: (text) => stderrLines.push(text),
+		},
+	});
+
+	const blkA = await callWin32Api(kernel, 'kernel32.dll', 'HeapAlloc', [0x0002_0000, 0, 64]);
+	const sizeA = kernel.mem.heapSize(blkA);
+	// Record a deliberately overlapping live block 16 bytes inside blkA to verify overlap detection.
+	const overlapAddr = (blkA + 16) >>> 0;
+	kernel.win32.recordHeapAlloc(overlapAddr, 64, 'DeliberateOverlapTest', 0);
+
+	const faultAddr = (blkA + sizeA) >>> 0;
+	const report = kernel.win32.auditHeapAdjacency(faultAddr, 0x007c_9d20);
+	assert.ok(report.overlaps.length >= 1, 'audit hook must report the deliberate overlap');
+	assert.ok(report.matches.some((m) => m.addr === (blkA >>> 0) && m.overlapsOtherLive && m.adjacent), 'blkA must be flagged adjacent and overlapping');
+	assert.ok(report.matches.some((m) => m.addr === overlapAddr && m.overlapsOtherLive), 'overlapAddr must be flagged overlapping');
+	assert.ok(
+		stderrLines.some((l) => l.includes('[win32-heap-audit] faultAddr=') && l.includes('eip=0x7c9d20') && l.includes('overlapLive=true')),
+		'audit hook must log faultAddr, eip, and overlapLive=true',
+	);
+});
