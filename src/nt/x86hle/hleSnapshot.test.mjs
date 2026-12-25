@@ -650,3 +650,28 @@ test('hleSnapshot rejects Uint32Array base64 payloads whose byte length is not a
 		/multiple of 4/,
 	);
 });
+
+test('hleSnapshot round-trips modernDlls mutexThreadLocks and mutexTypes across restore', async () => {
+	const k1 = await makeKernel('C:\\mutex.exe');
+	const m1 = k1.win32.modernDlls;
+	assert.ok(m1);
+	const mtx = 0x0080_1234;
+	m1.mutexLocks.set(mtx, 2);
+	m1.mutexThreadLocks.set(mtx, new Map([[0x4d8, 2]]));
+	m1.mutexTypes.set(mtx, 0x101); // recursive plain mutex
+	m1.condVars.add(0x0080_5678);
+
+	const snap = saveX86HleSnapshot(k1, { appId: 'mutex-test', stage: 'running', codec: 'none' });
+	const rawBytes = encodeHleSnapshot(snap);
+	const decoded = decodeHleSnapshot(rawBytes);
+
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	restoreX86HleSnapshot(k2, decoded);
+
+	const m2 = k2.win32.modernDlls;
+	assert.ok(m2);
+	assert.equal(m2.mutexLocks.get(mtx), 2);
+	assert.equal(m2.mutexThreadLocks.get(mtx)?.get(0x4d8), 2);
+	assert.equal(m2.mutexTypes.get(mtx), 0x101);
+	assert.equal(m2.condVars.has(0x0080_5678), true);
+});

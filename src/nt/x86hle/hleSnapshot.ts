@@ -334,6 +334,8 @@ export interface HleSnapshotHeader {
 		pipes: HleSnapshotPipesState;
 		timerPool?: SerializedTimerPoolState | null;
 		mutexLocks?: Array<[number, number]>;
+		mutexThreadLocks?: Array<[number, Array<[number, number]>]>;
+		mutexTypes?: Array<[number, number]>;
 		condVars?: number[];
 		windowTree: Win32WindowTreeSnapshot;
 	};
@@ -829,6 +831,8 @@ interface Win32Internal {
 	notifiedActiveHwnd: number;
 	modernDlls?: {
 		mutexLocks: Map<number, number>;
+		mutexThreadLocks?: Map<number, Map<number, number>>;
+		mutexTypes?: Map<number, number>;
 		condVars: Set<number>;
 	};
 	gdi: {
@@ -1582,6 +1586,24 @@ export function saveX86HleSnapshot(
 			...(win32Int.modernDlls
 				? {
 						mutexLocks: Array.from(win32Int.modernDlls.mutexLocks.entries()).map(([k, v]) => [k >>> 0, v | 0] as [number, number]),
+						...(win32Int.modernDlls.mutexThreadLocks
+							? {
+									mutexThreadLocks: Array.from(win32Int.modernDlls.mutexThreadLocks.entries()).map(
+										([mtx, perTid]) =>
+											[
+												mtx >>> 0,
+												Array.from(perTid.entries()).map(([tid, d]) => [tid >>> 0, d | 0] as [number, number]),
+											] as [number, Array<[number, number]>],
+									),
+								}
+							: {}),
+						...(win32Int.modernDlls.mutexTypes
+							? {
+									mutexTypes: Array.from(win32Int.modernDlls.mutexTypes.entries()).map(
+										([mtx, ty]) => [mtx >>> 0, ty >>> 0] as [number, number],
+									),
+								}
+							: {}),
 						condVars: Array.from(win32Int.modernDlls.condVars.values()).map((k) => k >>> 0),
 					}
 				: {}),
@@ -2496,13 +2518,35 @@ function restorePostMemoryState(
 		}
 	}
 
-	// Restore msvcp140 mutex lock counts and condition variable set so threads
-	// resumed inside locked std::mutex critical sections do not trip _Mtx_current_owns.
+	// Restore msvcp140 mutex lock counts, per-thread ownership, mutex types, and condition variable set so threads
+	// resumed inside locked std::mutex critical sections do not trip _Mtx_current_owns or _Throw_Cpp_error(4).
 	if (win32Int.modernDlls) {
 		win32Int.modernDlls.mutexLocks.clear();
 		if (Array.isArray(w.mutexLocks)) {
 			for (const [mtx, depth] of w.mutexLocks) {
 				win32Int.modernDlls.mutexLocks.set(mtx >>> 0, depth | 0);
+			}
+		}
+		if (win32Int.modernDlls.mutexThreadLocks) {
+			win32Int.modernDlls.mutexThreadLocks.clear();
+			if (Array.isArray(w.mutexThreadLocks)) {
+				for (const [mtx, entries] of w.mutexThreadLocks) {
+					const perTid = new Map<number, number>();
+					if (Array.isArray(entries)) {
+						for (const [tid, depth] of entries) {
+							perTid.set(tid >>> 0, depth | 0);
+						}
+					}
+					win32Int.modernDlls.mutexThreadLocks.set(mtx >>> 0, perTid);
+				}
+			}
+		}
+		if (win32Int.modernDlls.mutexTypes) {
+			win32Int.modernDlls.mutexTypes.clear();
+			if (Array.isArray(w.mutexTypes)) {
+				for (const [mtx, ty] of w.mutexTypes) {
+					win32Int.modernDlls.mutexTypes.set(mtx >>> 0, ty >>> 0);
+				}
 			}
 		}
 		win32Int.modernDlls.condVars.clear();
