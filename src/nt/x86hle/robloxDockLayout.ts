@@ -28,6 +28,8 @@
 //      restoration when byte_5844098 == 0 and the Start Page panel is open.
 
 import type { GuestMemory } from './memory';
+import type { NtFsLike } from '../types';
+import { checkToolboxPluginStat, type ToolboxPluginStatCheck } from './robloxStudioPlugins';
 
 export const ROBLOX_STUDIO_DOCK_LAYOUT_VAS = {
 	FFLAG_STUDIO_FIX_DOCS_ADDED_AFTER_RESTORE: 0x05844098,
@@ -59,6 +61,7 @@ export const ROBLOX_STUDIO_DOCK_LAYOUT_VAS = {
 	EXPLORER_WIDGET_CTOR: 0x02e06bb0,
 	PROPERTIES_WIDGET_CTOR: 0x00a0c290,
 	PLUGIN_DOCK_RESTORE_CALL: 0x02ef77ef,
+	BUILTIN_PLUGINS_DISABLE_SUBDIR_FLAG: 0x05837a44,
 } as const;
 
 export const ROBLOX_STUDIO_LAYOUT_REGISTRY = {
@@ -247,4 +250,121 @@ export function isStudioDefaultDockLayoutFlagEnabled(mem: GuestMemory): boolean 
  */
 export function enableStudioLocalCoreScriptsFlag(mem: GuestMemory): void {
 	mem.writeU8(ROBLOX_STUDIO_DOCK_LAYOUT_VAS.FFLAG_LOAD_CORE_SCRIPTS_FROM_PATCH_ONLY, 0);
+}
+
+export const CORE_SCRIPT_LOCALIZATION_REL_PATHS = Object.freeze([
+	'ExtraContent/translations/CoreScriptLocalization.csv',
+	'content/translations/CoreScriptLocalization.csv',
+] as const);
+
+export interface StudioBootHealthReport {
+	flags: {
+		fixDocsAddedAfterRestore: { va: number; value: number; enabled: boolean };
+		loadCoreScriptsFromPatchOnly: { va: number; value: number; localCoreScriptsActive: boolean };
+		builtInPluginsDisableSubdirFlag: {
+			va: number;
+			value: number;
+			appendsOptimizedEmbeddedSignature: boolean;
+		};
+	};
+	pluginDockRestoreCall: {
+		va: number;
+		hex: string;
+		callerVa: number;
+		note: string;
+	};
+	coreScriptLocalization: {
+		checkedPaths: string[];
+		readable: boolean;
+		matchedPath: string | null;
+		byteLength: number | null;
+		error: string | null;
+	};
+	toolboxPlugin: ToolboxPluginStatCheck;
+}
+
+function joinPosixPath(base: string, rel: string): string {
+	const left = base.replace(/\/+$/, '');
+	const right = rel.replace(/^\/+/, '');
+	return `${left}/${right}`;
+}
+
+/**
+ * Inspects live Roblox Studio 0.578 boot health indicators across guest memory
+ * and the mounted NtFsLike filesystem.
+ */
+export async function dumpStudioBootHealth(
+	mem: GuestMemory,
+	fs: Pick<NtFsLike, 'readFileBytes' | 'stat'>,
+	studioRootPosix = '/home/user/.wine/drive_c/RobloxStudio',
+): Promise<StudioBootHealthReport> {
+	const fixDocsVa = ROBLOX_STUDIO_DOCK_LAYOUT_VAS.FFLAG_STUDIO_FIX_DOCS_ADDED_AFTER_RESTORE;
+	const patchOnlyVa = ROBLOX_STUDIO_DOCK_LAYOUT_VAS.FFLAG_LOAD_CORE_SCRIPTS_FROM_PATCH_ONLY;
+	const subdirFlagVa = ROBLOX_STUDIO_DOCK_LAYOUT_VAS.BUILTIN_PLUGINS_DISABLE_SUBDIR_FLAG;
+	const restoreCallVa = ROBLOX_STUDIO_DOCK_LAYOUT_VAS.PLUGIN_DOCK_RESTORE_CALL;
+
+	const fixDocsVal = mem.readU8(fixDocsVa);
+	const patchOnlyVal = mem.readU8(patchOnlyVa);
+	const subdirFlagVal = mem.readU8(subdirFlagVa);
+
+	const checkedPaths = CORE_SCRIPT_LOCALIZATION_REL_PATHS.map((rel) =>
+		joinPosixPath(studioRootPosix, rel),
+	);
+	let readable = false;
+	let matchedPath: string | null = null;
+	let byteLength: number | null = null;
+	let locError: string | null = null;
+	for (const candidate of checkedPaths) {
+		try {
+			const bytes = await fs.readFileBytes(candidate);
+			if (bytes.byteLength > 0) {
+				readable = true;
+				matchedPath = candidate;
+				byteLength = bytes.byteLength;
+				locError = null;
+				break;
+			}
+		} catch (err) {
+			locError = err instanceof Error ? err.message : String(err);
+		}
+	}
+	if (!readable && locError === null) {
+		locError = 'CoreScriptLocalization.csv was empty or missing';
+	}
+
+	const toolboxPlugin = await checkToolboxPluginStat(fs, studioRootPosix);
+
+	return {
+		flags: {
+			fixDocsAddedAfterRestore: {
+				va: fixDocsVa,
+				value: fixDocsVal,
+				enabled: fixDocsVal !== 0,
+			},
+			loadCoreScriptsFromPatchOnly: {
+				va: patchOnlyVa,
+				value: patchOnlyVal,
+				localCoreScriptsActive: patchOnlyVal === 0,
+			},
+			builtInPluginsDisableSubdirFlag: {
+				va: subdirFlagVa,
+				value: subdirFlagVal,
+				appendsOptimizedEmbeddedSignature: subdirFlagVal === 0,
+			},
+		},
+		pluginDockRestoreCall: {
+			va: restoreCallVa,
+			hex: `0x${restoreCallVa.toString(16).padStart(8, '0')}`,
+			callerVa: 0x02ef7790,
+			note: 'Gated by byte_5844098 == 0 && dword_589D7B0 == 4 when a plugin dock widget initializes.',
+		},
+		coreScriptLocalization: {
+			checkedPaths,
+			readable,
+			matchedPath,
+			byteLength,
+			error: locError,
+		},
+		toolboxPlugin,
+	};
 }

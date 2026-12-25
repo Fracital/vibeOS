@@ -9,8 +9,10 @@ import {
 	ROBLOX_TEMPLATE_CTRL_INSTANCE_VA,
 	ROBLOX_TEMPLATE_CTRL_REFRESH_VA,
 	countUtf16LeInMemory,
+	countUtf8InMemory,
 	createStudioStartPageResumeController,
 	findStudioLoginModalWindow,
+	formatStartPageWindowGeometry,
 	isGuiThreadIdleAtMsgWait,
 	measureStartPageSurface,
 	resolveStartPageHwnd,
@@ -22,6 +24,11 @@ function writeUtf16Le(buf, offset, text) {
 		buf[offset + i * 2] = code & 0xff;
 		buf[offset + i * 2 + 1] = (code >> 8) & 0xff;
 	}
+}
+
+function writeUtf8(buf, offset, text) {
+	const encoded = new TextEncoder().encode(text);
+	buf.set(encoded, offset);
 }
 
 function makeMockKernel(opts = {}) {
@@ -276,4 +283,101 @@ test('findStudioLoginModalWindow distinguishes top-level login modal from child 
 		{ hwnd: 0x10078, parentHwnd: 0, visible: true, width: 480, height: 172, text: 'Roblox Studio' },
 	];
 	assert.equal(findStudioLoginModalWindow(swWithLogin)?.hwnd, 0x10078);
+});
+
+test('countUtf8InMemory counts exact UTF-8 strings and respects byteLength', () => {
+	const mem = new Uint8Array(1024);
+	assert.equal(countUtf8InMemory({ u8: mem }, 'Baseplate'), 0);
+	assert.equal(countUtf8InMemory({ u8: mem }, ''), 0);
+	// UTF-16LE bytes must not match UTF-8 search.
+	writeUtf16Le(mem, 16, 'Baseplate');
+	assert.equal(countUtf8InMemory({ u8: mem }, 'Baseplate'), 0);
+	writeUtf8(mem, 128, 'Baseplate');
+	writeUtf8(mem, 256, 'Classic Baseplate');
+	writeUtf8(mem, 600, 'Baseplate');
+	assert.equal(countUtf8InMemory({ u8: mem }, 'Baseplate'), 3);
+	assert.equal(countUtf8InMemory({ u8: mem }, 'Classic Baseplate'), 1);
+	// Clamped byteLength excludes the match at offset 600.
+	assert.equal(countUtf8InMemory({ u8: mem, byteLength: 512 }, 'Baseplate'), 2);
+});
+
+test('showStartPage logs utf16, utf8 before->after counts and live QQuickView vs MainWindow rects', async () => {
+	const memBuf = new Uint8Array(4096);
+	writeUtf16Le(memBuf, 64, 'Baseplate');
+	writeUtf16Le(memBuf, 128, 'Classic Baseplate');
+	const qvRgba = new Uint8ClampedArray(934 * 720 * 4);
+	qvRgba.fill(0xf3);
+	const windows = new Map([
+		[0x10020, { hwnd: 0x10020, parentHwnd: 0, visible: true, x: 0, y: 0, width: 1280, height: 760 }],
+		[0x10058, { hwnd: 0x10058, parentHwnd: 0x10020, visible: true, x: 0, y: 40, width: 1280, height: 720 }],
+		[
+			0x10078,
+			{
+				hwnd: 0x10078,
+				parentHwnd: 0x10058,
+				visible: true,
+				x: 0,
+				y: 0,
+				width: 934,
+				height: 720,
+				lastFramebufferSource: 'present',
+			},
+		],
+	]);
+	const logs = [];
+	const kernel = {
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+		mem: { u8: memBuf, byteLength: memBuf.byteLength, readU32: () => 0 },
+		win32: { exited: false, waitingForMessage: true, messageQueue: [], windows },
+		getWindowFramebuffer: (hwnd) =>
+			hwnd === 0x10078 ? { width: 934, height: 720, rgba: qvRgba } : null,
+		invokeGuestThiscall: async () => {
+			// Simulate UTF-16LE freeing and UTF-8 migration during showStartPage().
+			memBuf.fill(0);
+			writeUtf8(memBuf, 200, 'Baseplate');
+			writeUtf8(memBuf, 300, 'Classic Baseplate');
+			return { retVal: 0, returnedNormally: true, instructions: 500, espDelta: 0 };
+		},
+	};
+	const ctrl = createStudioStartPageResumeController({
+		kernel,
+		prebakedAuthenticated: true,
+		getFramebufferUpdates: () => 12,
+		log: (msg) => logs.push(msg),
+	});
+	const st = await ctrl.triggerNow(true);
+	assert.equal(st.utf16BaseplateBefore, 2);
+	assert.equal(st.utf16ClassicBaseplateBefore, 1);
+	assert.equal(st.utf16BaseplateAfter, 0);
+	assert.equal(st.utf16ClassicBaseplateAfter, 0);
+	assert.equal(st.utf8BaseplateBefore, 0);
+	assert.equal(st.utf8ClassicBaseplateBefore, 0);
+	assert.equal(st.utf8BaseplateAfter, 2);
+	assert.equal(st.utf8ClassicBaseplateAfter, 1);
+
+	const triggerLog = logs.find((l) => l.includes('showStartPage('));
+	assert.ok(triggerLog, 'expected showStartPage log line');
+	assert.match(triggerLog, /utf16\(BP=2->0, CBP=1->0\)/);
+	assert.match(triggerLog, /utf8\(BP=0->2, CBP=0->1\)/);
+	assert.match(triggerLog, /rects\[qv\(0x10078\)=0,0 934x720 fb=934x720; mw\(0x10020\)=0,0 1280x760; mw\(0x10058\)=0,40 1280x720; qvW\/mwW=73\.0%\]/);
+	ctrl.stop();
+});
+
+test('formatStartPageWindowGeometry walks ancestor chain when MainWindow is not at 0x10020/0x10058', () => {
+	const windows = new Map([
+		[0x10024, { hwnd: 0x10024, parentHwnd: 0, visible: true, x: 10, y: 20, width: 1280, height: 760 }],
+		[0x1005c, { hwnd: 0x1005c, parentHwnd: 0x10024, visible: true, x: 0, y: 30, width: 1278, height: 720 }],
+		[0x10078, { hwnd: 0x10078, parentHwnd: 0x1005c, visible: true, x: 0, y: 0, width: 936, height: 720 }],
+	]);
+	const kernel = {
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+		mem: { u8: new Uint8Array(64), byteLength: 64, readU32: () => 0 },
+		win32: { exited: false, waitingForMessage: true, messageQueue: [], windows },
+		getWindowFramebuffer: () => null,
+		invokeGuestThiscall: async () => ({ retVal: 0, returnedNormally: true, instructions: 0, espDelta: 0 }),
+	};
+	assert.equal(
+		formatStartPageWindowGeometry(kernel, 0x10078),
+		'rects[qv(0x10078)=0,0 936x720; parent(0x1005c)=0,30 1278x720; top(0x10024)=10,20 1280x760; qvW/mwW=73.1%]',
+	);
 });

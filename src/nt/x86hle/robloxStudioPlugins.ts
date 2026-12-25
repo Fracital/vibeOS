@@ -21,6 +21,7 @@ import type { NtFsLike } from '../types';
 export const STUDIO_BUILTIN_PLUGINS_REL_DIR = 'BuiltInPlugins/Optimized_Embedded_Signature';
 export const STUDIO_BUILTIN_STANDALONE_PLUGINS_REL_DIR =
 	'BuiltInStandalonePlugins/Optimized_Embedded_Signature';
+export const TOOLBOX_PLUGIN_REL_PATH = `${STUDIO_BUILTIN_PLUGINS_REL_DIR}/Toolbox.rbxm`;
 export const STUDIO_RIBBON_XML_REL_PATH = 'RobloxStudioRibbon.xml';
 export const STUDIO_APP_SETTINGS_REL_PATH = 'AppSettings.xml';
 
@@ -92,6 +93,73 @@ function joinPosix(base: string, rel: string): string {
 	return `${left}/${right}`;
 }
 
+export function isStrictFileStat(
+	st: unknown,
+): st is { isFile: true; isDirectory: false; size: number } {
+	if (!st || typeof st !== 'object') return false;
+	const rec = st as { isFile?: unknown; isDirectory?: unknown; size?: unknown };
+	return (
+		rec.isFile === true &&
+		rec.isDirectory === false &&
+		typeof rec.size === 'number' &&
+		Number.isFinite(rec.size) &&
+		rec.size >= 0
+	);
+}
+
+export interface ToolboxPluginStatCheck {
+	path: string;
+	exists: boolean;
+	ok: boolean;
+	isDirectoryType: string;
+	isFileType: string;
+	isDirectoryValue: unknown;
+	isFileValue: unknown;
+	size: number | null;
+	error: string | null;
+}
+
+export async function checkToolboxPluginStat(
+	fs: Pick<NtFsLike, 'stat'>,
+	studioRootPosix: string,
+): Promise<ToolboxPluginStatCheck> {
+	const filePosix = joinPosix(studioRootPosix, TOOLBOX_PLUGIN_REL_PATH);
+	try {
+		const st = await fs.stat(filePosix);
+		const rec = (st && typeof st === 'object' ? st : {}) as {
+			isDirectory?: unknown;
+			isFile?: unknown;
+			size?: unknown;
+		};
+		const ok = isStrictFileStat(st);
+		return {
+			path: filePosix,
+			exists: true,
+			ok,
+			isDirectoryType: typeof rec.isDirectory,
+			isFileType: typeof rec.isFile,
+			isDirectoryValue: rec.isDirectory,
+			isFileValue: rec.isFile,
+			size: typeof rec.size === 'number' && Number.isFinite(rec.size) ? rec.size : null,
+			error: ok
+				? null
+				: `Expected strict boolean NtFsStat (isDirectory===false, isFile===true); got isDirectory=${typeof rec.isDirectory}, isFile=${typeof rec.isFile}`,
+		};
+	} catch (err) {
+		return {
+			path: filePosix,
+			exists: false,
+			ok: false,
+			isDirectoryType: 'undefined',
+			isFileType: 'undefined',
+			isDirectoryValue: undefined,
+			isFileValue: undefined,
+			size: null,
+			error: err instanceof Error ? err.message : String(err),
+		};
+	}
+}
+
 async function scanMountedPluginDir(
 	fs: NtFsLike,
 	studioRootPosix: string,
@@ -113,7 +181,7 @@ async function scanMountedPluginDir(
 			const st = await fs.stat(filePosix);
 			// Require genuine boolean NtFsStat semantics (DirectVfs treats truthy isDirectory
 			// as FILE_ATTRIBUTE_DIRECTORY and skips the entry in QDir::entryInfoList(Files)).
-			if (st.isDirectory !== false || st.isFile !== true) continue;
+			if (!isStrictFileStat(st)) continue;
 			out.push({
 				fileName: name,
 				relativePath: `${relDir}/${name}`,
@@ -143,11 +211,11 @@ export async function discoverMountedStudioPlugins(
 		),
 		fs
 			.stat(joinPosix(studioRootPosix, STUDIO_RIBBON_XML_REL_PATH))
-			.then((st) => st.isFile === true && st.isDirectory === false && st.size > 0)
+			.then((st) => isStrictFileStat(st) && st.size > 0)
 			.catch(() => false),
 		fs
 			.stat(joinPosix(studioRootPosix, STUDIO_APP_SETTINGS_REL_PATH))
-			.then((st) => st.isFile === true && st.isDirectory === false && st.size > 0)
+			.then((st) => isStrictFileStat(st) && st.size > 0)
 			.catch(() => false),
 	]);
 	return {

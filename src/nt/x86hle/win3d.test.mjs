@@ -972,3 +972,254 @@ test('WebGL2EglBackend unbinds and restores FBO-attached textures during draw to
 	assert.equal(drawSawTex0, null, 'glDrawElements must unbind feedback-loop texture attached to bound FBO');
 	assert.ok(boundTexByUnit.get(0x84c0) !== null, 'glDrawElements must restore bound texture after draw');
 });
+
+test('WebGL2EglBackend unbinds unused feedback unit when active shader samples a different unit', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextFb = 1;
+	let nextTex = 1;
+	let nextProg = 1;
+	let activeUnit = 0x84c0;
+	let copyCalls = 0;
+	const boundTexByUnit = new Map();
+	let drawSawTex0 = undefined;
+	const samplerLoc = { name: 'qt_Texture' };
+	const glStub = {
+		TEXTURE_2D: 0x0de1,
+		ELEMENT_ARRAY_BUFFER: 0x8893,
+		STREAM_DRAW: 0x88e0,
+		UNPACK_ALIGNMENT: 0x0cf5,
+		createFramebuffer: () => ({ id: nextFb++ }),
+		deleteFramebuffer: () => {},
+		bindFramebuffer: () => {},
+		framebufferTexture2D: () => {},
+		createTexture: () => ({ id: nextTex++ }),
+		deleteTexture: () => {},
+		activeTexture: (unit) => {
+			activeUnit = unit;
+		},
+		bindTexture: (_target, tex) => {
+			boundTexByUnit.set(activeUnit, tex);
+		},
+		texImage2D: () => {},
+		texParameteri: () => {},
+		pixelStorei: () => {},
+		copyTexImage2D: () => {
+			copyCalls++;
+		},
+		createProgram: () => ({ id: nextProg++ }),
+		linkProgram: () => {},
+		deleteProgram: () => {},
+		useProgram: () => {},
+		getProgramParameter: (_prog, pname) => {
+			if (pname === 0x8b82) return true; // GL_LINK_STATUS
+			if (pname === 0x8b86) return 1; // GL_ACTIVE_UNIFORMS
+			return 0;
+		},
+		getActiveUniform: () => ({ name: 'qt_Texture', size: 1, type: 0x8b5e /* GL_SAMPLER_2D */ }),
+		getUniformLocation: (_prog, name) => (name === 'qt_Texture' ? samplerLoc : null),
+		getUniform: (_prog, loc) => (loc === samplerLoc ? 1 : 0),
+		createBuffer: () => ({ id: 1 }),
+		bindBuffer: () => {},
+		bufferData: () => {},
+		drawElements: () => {
+			drawSawTex0 = boundTexByUnit.get(0x84c0) ?? null;
+		},
+		getError: () => 0,
+	};
+
+	const backend = new WebGL2EglBackend(32, 24, glStub);
+	const callStdcall = (fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+
+	const progId = callStdcall('glCreateProgram', []);
+	callStdcall('glLinkProgram', [progId]);
+	callStdcall('glUseProgram', [progId]);
+
+	const pFb = mem.heapAlloc(4, true);
+	const pTex = mem.heapAlloc(4, true);
+	callStdcall('glGenFramebuffers', [1, pFb]);
+	callStdcall('glGenTextures', [1, pTex]);
+	const fbId = mem.readU32(pFb);
+	const texId = mem.readU32(pTex);
+
+	callStdcall('glActiveTexture', [0x84c0]);
+	callStdcall('glBindTexture', [0x0de1, texId]);
+	callStdcall('glTexImage2D', [0x0de1, 0, 0x1908, 16, 12, 0, 0x1908, 0x1401, 0]);
+	const originalTexObj = boundTexByUnit.get(0x84c0);
+
+	callStdcall('glBindFramebuffer', [0x8d40, fbId]);
+	callStdcall('glFramebufferTexture2D', [0x8d40, 0x8ce0, 0x0de1, texId, 0]);
+
+	const pIdx = mem.heapAlloc(12, true);
+	callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+	assert.equal(drawSawTex0, null, 'unused feedback unit should still be unbound to null');
+	assert.equal(copyCalls, 0, 'unused feedback unit must not allocate or copy ping-pong texture');
+	assert.equal(boundTexByUnit.get(0x84c0), originalTexObj, 'original texture must be restored after draw');
+});
+
+test('WebGL2EglBackend ping-pong copies FBO into scratch texture when active shader samples feedback unit and restores original texture', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextFb = 1;
+	let nextTex = 1;
+	let nextProg = 1;
+	let activeUnit = 0x84c0;
+	let activeUniformCalls = 0;
+	let samplerUnit = 0;
+	const copyFullCalls = [];
+	const copySubCalls = [];
+	const readFbBinds = [];
+	const boundTexByUnit = new Map();
+	let drawSawTex0 = undefined;
+	const samplerLoc = { name: 'source' };
+	const origWarn = console.warn;
+	const warnings = [];
+	console.warn = (...args) => warnings.push(args.join(' '));
+	try {
+		const glStub = {
+			TEXTURE_2D: 0x0de1,
+			ELEMENT_ARRAY_BUFFER: 0x8893,
+			STREAM_DRAW: 0x88e0,
+			UNPACK_ALIGNMENT: 0x0cf5,
+			createFramebuffer: () => ({ id: nextFb++ }),
+			deleteFramebuffer: () => {},
+			bindFramebuffer: (target, fb) => {
+				if (target === 0x8ca8) readFbBinds.push(fb?.id ?? 0);
+			},
+			framebufferTexture2D: () => {},
+			createTexture: () => ({ id: nextTex++ }),
+			deleteTexture: () => {},
+			activeTexture: (unit) => {
+				activeUnit = unit;
+			},
+			bindTexture: (_target, tex) => {
+				boundTexByUnit.set(activeUnit, tex);
+			},
+			texImage2D: () => {},
+			texParameteri: () => {},
+			pixelStorei: () => {},
+			copyTexImage2D: (target, level, fmt, x, y, w, h, border) => {
+				copyFullCalls.push({ target, level, fmt, x, y, w, h, border, tex: boundTexByUnit.get(activeUnit) });
+			},
+			copyTexSubImage2D: (target, level, xoff, yoff, x, y, w, h) => {
+				copySubCalls.push({ target, level, xoff, yoff, x, y, w, h, tex: boundTexByUnit.get(activeUnit) });
+			},
+			createProgram: () => ({ id: nextProg++ }),
+			linkProgram: () => {},
+			deleteProgram: () => {},
+			useProgram: () => {},
+			getProgramParameter: (_prog, pname) => {
+				if (pname === 0x8b82) return true; // GL_LINK_STATUS
+				if (pname === 0x8b86) return 1; // GL_ACTIVE_UNIFORMS
+				return 0;
+			},
+			getActiveUniform: () => {
+				activeUniformCalls++;
+				return { name: 'source', size: 1, type: 0x8b5e /* GL_SAMPLER_2D */ };
+			},
+			getUniformLocation: (_prog, name) => (name === 'source' ? samplerLoc : null),
+			getUniform: (_prog, loc) => (loc === samplerLoc ? samplerUnit : -1),
+			createBuffer: () => ({ id: 1 }),
+			bindBuffer: () => {},
+			bufferData: () => {},
+			drawElements: () => {
+				drawSawTex0 = boundTexByUnit.get(0x84c0) ?? null;
+			},
+			getError: () => 0,
+		};
+
+		const backend = new WebGL2EglBackend(32, 24, glStub);
+		const callStdcall = (fn, args = []) => {
+			const sp = 0x001f_f000;
+			cpu.regs[4] = sp;
+			mem.writeU32(sp, 0x0040_1234);
+			for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+			const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+			const returnStdcall = (c, ret, argc) => {
+				c.regs[0] = ret >>> 0;
+				c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+			};
+			assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+			return cpu.regs[0] >>> 0;
+		};
+
+		const progId = callStdcall('glCreateProgram', []);
+		callStdcall('glLinkProgram', [progId]);
+		callStdcall('glUseProgram', [progId]);
+
+		const pFb = mem.heapAlloc(4, true);
+		const pTex = mem.heapAlloc(4, true);
+		callStdcall('glGenFramebuffers', [1, pFb]);
+		callStdcall('glGenTextures', [1, pTex]);
+		const fbId = mem.readU32(pFb);
+		const texId = mem.readU32(pTex);
+
+		callStdcall('glActiveTexture', [0x84c0]);
+		callStdcall('glBindTexture', [0x0de1, texId]);
+		callStdcall('glTexImage2D', [0x0de1, 0, 0x1908, 16, 12, 0, 0x1908, 0x1401, 0]);
+		const originalTexObj = boundTexByUnit.get(0x84c0);
+
+		// Bind as DRAW_FRAMEBUFFER only to verify READ_FRAMEBUFFER swap and restore.
+		callStdcall('glBindFramebuffer', [0x8ca9, fbId]);
+		callStdcall('glFramebufferTexture2D', [0x8ca9, 0x8ce0, 0x0de1, texId, 0]);
+
+		const pIdx = mem.heapAlloc(12, true);
+		callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+
+		assert.ok(drawSawTex0 !== null, 'sampled feedback unit must bind scratch texture, not null');
+		assert.notEqual(drawSawTex0, originalTexObj, 'scratch texture must be distinct from FBO attachment');
+		assert.equal(boundTexByUnit.get(0x84c0), originalTexObj, 'original texture must be restored after draw');
+		assert.equal(copyFullCalls.length, 1);
+		assert.deepEqual(
+			{ fmt: copyFullCalls[0].fmt, w: copyFullCalls[0].w, h: copyFullCalls[0].h, tex: copyFullCalls[0].tex },
+			{ fmt: 0x1908, w: 16, h: 12, tex: drawSawTex0 },
+		);
+		assert.deepEqual(readFbBinds, [1, 0], 'READ_FRAMEBUFFER must switch to draw FBO for copy and restore');
+		assert.equal(activeUniformCalls, 1);
+		assert.ok(
+			warnings.some(
+				(w) =>
+					w.includes('[webgl2-egl-feedback]') &&
+					w.includes(`fb=${fbId}`) &&
+					w.includes(`texId=${texId}`) &&
+					w.includes('unit=0') &&
+					w.includes(`prog=${progId}`) &&
+					w.includes('sampled=true') &&
+					w.includes('w=16') &&
+					w.includes('h=12'),
+			),
+			`Expected [webgl2-egl-feedback] log, got: ${JSON.stringify(warnings)}`,
+		);
+
+		// Second draw with same dimensions uses cached sampler locations and copyTexSubImage2D.
+		callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+		assert.equal(activeUniformCalls, 1, 'sampler uniform reflection must be cached per linked program');
+		assert.equal(copyFullCalls.length, 1, 'scratch texture should not be reallocated for same dimensions');
+		assert.equal(copySubCalls.length, 1, 'subsequent draws at same size should use copyTexSubImage2D');
+		assert.equal(copySubCalls[0].w, 16);
+		assert.equal(copySubCalls[0].h, 12);
+		assert.equal(boundTexByUnit.get(0x84c0), originalTexObj);
+
+		// Re-linking invalidates the sampler cache so updated uniform reflection runs again.
+		samplerUnit = 2;
+		callStdcall('glLinkProgram', [progId]);
+		callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+		assert.equal(activeUniformCalls, 2, 'glLinkProgram must invalidate cached sampler uniform locations');
+		assert.equal(drawSawTex0, null, 'after uniform moves to unit 2, unit 0 should unbind to null');
+		assert.equal(boundTexByUnit.get(0x84c0), originalTexObj);
+	} finally {
+		console.warn = origWarn;
+	}
+});

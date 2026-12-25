@@ -63,6 +63,14 @@ const GL_ACTIVE_UNIFORMS = 0x8b86;
 const GL_ACTIVE_UNIFORM_MAX_LENGTH = 0x8b87;
 const GL_ACTIVE_ATTRIBUTES = 0x8b89;
 const GL_ACTIVE_ATTRIBUTE_MAX_LENGTH = 0x8b8a;
+const GL_TEXTURE_2D = 0x0de1;
+const GL_SAMPLER_2D = 0x8b5e;
+const GL_TEXTURE_MIN_FILTER = 0x2801;
+const GL_TEXTURE_MAG_FILTER = 0x2800;
+const GL_TEXTURE_WRAP_S = 0x2802;
+const GL_TEXTURE_WRAP_T = 0x2803;
+const GL_LINEAR = 0x2601;
+const GL_CLAMP_TO_EDGE = 0x812f;
 
 const f32ViewBuf = new ArrayBuffer(4);
 const f32ViewU32 = new Uint32Array(f32ViewBuf);
@@ -159,10 +167,17 @@ export class WebGL2EglBackend {
 	private readonly shaderSources = new Map<number, string>();
 	private readonly programs = new Map<number, WebGLProgram>();
 	private readonly programUniforms = new Map<number, ProgramUniformMap>();
+	private readonly programSamplerLocs = new Map<number, WebGLUniformLocation[]>();
 	private readonly buffers = new Map<number, WebGLBuffer>();
 	private readonly elementBuffers = new Map<number, WebGLBuffer>();
 	private readonly bufferShadows = new Map<number, { data: Uint8Array; usage: number }>();
 	private readonly textures = new Map<number, WebGLTexture>();
+	private readonly texMeta = new Map<number, { width: number; height: number; internalformat: number }>();
+	private feedbackScratchTex: WebGLTexture | null = null;
+	private feedbackScratchWidth = 0;
+	private feedbackScratchHeight = 0;
+	private feedbackScratchFormat = 0;
+	private _loggedFeedbackCount = 0;
 	private readonly framebuffers = new Map<number, WebGLFramebuffer>();
 	private readonly fbAttachments = new Map<number, Map<number, number>>();
 	private readonly renderbuffers = new Map<number, WebGLRenderbuffer>();
@@ -454,15 +469,76 @@ export class WebGL2EglBackend {
 		gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.get(this.boundArrayBufferId) ?? null);
 	}
 
+	private getSampledUnitsForCurrentProgram(): Set<number> {
+		const units = new Set<number>();
+		const gl = this.gl;
+		if (!gl || this.currentProgramId === 0) return units;
+		const prog = this.programs.get(this.currentProgramId);
+		if (!prog) return units;
+		let locs = this.programSamplerLocs.get(this.currentProgramId);
+		if (!locs) {
+			locs = [];
+			if (
+				typeof gl.getProgramParameter === 'function' &&
+				typeof gl.getActiveUniform === 'function' &&
+				typeof gl.getUniformLocation === 'function'
+			) {
+				const count = Number(gl.getProgramParameter(prog, GL_ACTIVE_UNIFORMS)) | 0;
+				for (let i = 0; i < count; i++) {
+					const info = gl.getActiveUniform(prog, i);
+					if (!info || info.type !== GL_SAMPLER_2D) continue;
+					if (info.size > 1) {
+						const baseName = info.name.replace(/\[0\]$/, '');
+						for (let j = 0; j < info.size; j++) {
+							const loc = gl.getUniformLocation(prog, `${baseName}[${j}]`);
+							if (loc !== null) locs.push(loc);
+						}
+					} else {
+						const loc = gl.getUniformLocation(prog, info.name);
+						if (loc !== null) locs.push(loc);
+					}
+				}
+			}
+			this.programSamplerLocs.set(this.currentProgramId, locs);
+		}
+		if (locs.length === 0 || typeof gl.getUniform !== 'function') return units;
+		for (const loc of locs) {
+			const val = gl.getUniform(prog, loc);
+			if (typeof val === 'number') {
+				units.add(val | 0);
+			} else if (val instanceof Int32Array || val instanceof Uint32Array || Array.isArray(val)) {
+				for (let i = 0; i < val.length; i++) units.add(Number(val[i]) | 0);
+			}
+		}
+		return units;
+	}
+
+	private normalizeCopyTexFormat(internalformat: number): number {
+		if (internalformat === GL_RGB || internalformat === 0x8051 /* GL_RGB8 */) return GL_RGB;
+		if (
+			internalformat === GL_ALPHA ||
+			internalformat === GL_LUMINANCE ||
+			internalformat === GL_LUMINANCE_ALPHA
+		) {
+			return internalformat;
+		}
+		return GL_RGBA;
+	}
+
 	// WebGL2 raises GL_INVALID_OPERATION (0x502) when a draw samples a texture
 	// that is simultaneously attached to the currently bound framebuffer.
-	// Temporarily unbind conflicting texture units for the duration of the draw.
+	// If the active shader does NOT sample the conflicting unit, unbind to null.
+	// If it DOES sample the conflicting unit (e.g., QtGraphicalEffects DropShadow /
+	// ShaderEffect), copy the bound FBO color attachment into a lazy scratch
+	// ping-pong WebGLTexture, bind it for the draw, and restore afterward.
 	private unbindFeedbackTextures(): Array<{ unit: number; texId: number }> | null {
 		const gl = this.gl;
 		if (!gl || this.boundFramebufferId === 0) return null;
 		const fbMap = this.fbAttachments.get(this.boundFramebufferId);
 		if (!fbMap || fbMap.size === 0) return null;
+		let sampledUnits: Set<number> | null = null;
 		let saved: Array<{ unit: number; texId: number }> | null = null;
+		let copiedThisDraw = false;
 		for (const [unit, texId] of this.boundTexture2DByUnit) {
 			if (texId === 0) continue;
 			let attached = false;
@@ -473,9 +549,63 @@ export class WebGL2EglBackend {
 				}
 			}
 			if (!attached) continue;
+			if (sampledUnits === null) {
+				sampledUnits = this.getSampledUnitsForCurrentProgram();
+			}
+			const sampled = sampledUnits.has(unit);
+			const meta = this.texMeta.get(texId);
+			const w = meta && meta.width > 0 ? meta.width : this.width;
+			const h = meta && meta.height > 0 ? meta.height : this.height;
+			if (this._loggedFeedbackCount < 16) {
+				this._loggedFeedbackCount++;
+				console.warn(
+					`[webgl2-egl-feedback] fb=${this.boundFramebufferId} texId=${texId} unit=${unit} prog=${this.currentProgramId} sampled=${sampled} w=${w} h=${h}`,
+				);
+			}
 			if (!saved) saved = [];
 			saved.push({ unit, texId });
 			gl.activeTexture(GL_TEXTURE0 + unit);
+			if (sampled && typeof gl.createTexture === 'function' && typeof gl.copyTexImage2D === 'function') {
+				const created = this.feedbackScratchTex === null;
+				if (created) {
+					this.feedbackScratchTex = gl.createTexture();
+				}
+				if (this.feedbackScratchTex) {
+					gl.bindTexture(gl.TEXTURE_2D, this.feedbackScratchTex);
+					if (created && typeof gl.texParameteri === 'function') {
+						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+					}
+					if (!copiedThisDraw) {
+						const fmt = this.normalizeCopyTexFormat(meta?.internalformat ?? GL_RGBA);
+						const needReadFbSwap = this.boundReadFramebufferId !== this.boundFramebufferId;
+						if (needReadFbSwap && typeof gl.bindFramebuffer === 'function') {
+							gl.bindFramebuffer(GL_READ_FRAMEBUFFER, this.framebuffers.get(this.boundFramebufferId) ?? null);
+						}
+						if (
+							!created &&
+							w === this.feedbackScratchWidth &&
+							h === this.feedbackScratchHeight &&
+							fmt === this.feedbackScratchFormat &&
+							typeof gl.copyTexSubImage2D === 'function'
+						) {
+							gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+						} else {
+							gl.copyTexImage2D(gl.TEXTURE_2D, 0, fmt, 0, 0, w, h, 0);
+							this.feedbackScratchWidth = w;
+							this.feedbackScratchHeight = h;
+							this.feedbackScratchFormat = fmt;
+						}
+						if (needReadFbSwap && typeof gl.bindFramebuffer === 'function') {
+							gl.bindFramebuffer(GL_READ_FRAMEBUFFER, this.framebuffers.get(this.boundReadFramebufferId) ?? null);
+						}
+						copiedThisDraw = true;
+					}
+					continue;
+				}
+			}
 			gl.bindTexture(gl.TEXTURE_2D, null);
 		}
 		if (saved) gl.activeTexture(GL_TEXTURE0 + this.activeTextureUnit);
@@ -1124,6 +1254,7 @@ export class WebGL2EglBackend {
 				if (prog) {
 					gl.linkProgram(prog);
 					this.programUniforms.set(progId, { byId: new Map(), byName: new Map(), nextLoc: 1 });
+					this.programSamplerLocs.delete(progId);
 					const linked = gl.getProgramParameter(prog, GL_LINK_STATUS);
 					if (!linked) {
 						const info = (gl.getProgramInfoLog(prog) ?? '').trim();
@@ -1146,6 +1277,7 @@ export class WebGL2EglBackend {
 					gl.deleteProgram(prog);
 					this.programs.delete(id);
 					this.programUniforms.delete(id);
+					this.programSamplerLocs.delete(id);
 				}
 				returnStdcall(cpu, 0, 1);
 				return true;
@@ -1459,6 +1591,7 @@ export class WebGL2EglBackend {
 						if (tex) {
 							gl.deleteTexture(tex);
 							this.textures.delete(id);
+							this.texMeta.delete(id);
 						}
 					}
 				}
@@ -1514,6 +1647,12 @@ export class WebGL2EglBackend {
 				if (restoreAlign) {
 					gl.pixelStorei(gl.UNPACK_ALIGNMENT, this.unpackAlignment);
 				}
+				if (target === GL_TEXTURE_2D && level === 0) {
+					const texId = this.boundTexture2DByUnit.get(this.activeTextureUnit) ?? 0;
+					if (texId !== 0) {
+						this.texMeta.set(texId, { width, height, internalformat: norm.internalformat });
+					}
+				}
 				returnStdcall(cpu, 0, 9);
 				return true;
 			}
@@ -1540,16 +1679,21 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glCopyTexImage2D': {
-				gl.copyTexImage2D(
-					readArg(cpu, 0) >>> 0,
-					readArg(cpu, 1) | 0,
-					readArg(cpu, 2) >>> 0,
-					readArg(cpu, 3) | 0,
-					readArg(cpu, 4) | 0,
-					readArg(cpu, 5) | 0,
-					readArg(cpu, 6) | 0,
-					readArg(cpu, 7) | 0,
-				);
+				const target = readArg(cpu, 0) >>> 0;
+				const level = readArg(cpu, 1) | 0;
+				const internalformat = readArg(cpu, 2) >>> 0;
+				const x = readArg(cpu, 3) | 0;
+				const y = readArg(cpu, 4) | 0;
+				const width = readArg(cpu, 5) | 0;
+				const height = readArg(cpu, 6) | 0;
+				const border = readArg(cpu, 7) | 0;
+				gl.copyTexImage2D(target, level, internalformat, x, y, width, height, border);
+				if (target === GL_TEXTURE_2D && level === 0) {
+					const texId = this.boundTexture2DByUnit.get(this.activeTextureUnit) ?? 0;
+					if (texId !== 0) {
+						this.texMeta.set(texId, { width, height, internalformat });
+					}
+				}
 				returnStdcall(cpu, 0, 8);
 				return true;
 			}

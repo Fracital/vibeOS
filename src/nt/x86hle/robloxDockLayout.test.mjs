@@ -21,6 +21,7 @@ const {
 	enableStudioDefaultDockLayoutFlags,
 	enableStudioLocalCoreScriptsFlag,
 	isStudioDefaultDockLayoutFlagEnabled,
+	dumpStudioBootHealth,
 } = await import('./robloxDockLayout.ts');
 
 test('all 14 built-in Studio dock actions register with Explorer and Properties on the right dock at 200x300 default', () => {
@@ -108,4 +109,65 @@ test('enableStudioLocalCoreScriptsFlag clears FFlagLoadCoreScriptsFromPatchOnly 
 
 	enableStudioLocalCoreScriptsFlag(mem);
 	assert.equal(mem.readU8(va), 0);
+});
+
+test('dumpStudioBootHealth reports flags, CoreScriptLocalization.csv readability, Toolbox.rbxm stat, and PLUGIN_DOCK_RESTORE_CALL metadata', async () => {
+	const mem = new GuestMemory(128, 128);
+	mem.writeU8(ROBLOX_STUDIO_DOCK_LAYOUT_VAS.FFLAG_STUDIO_FIX_DOCS_ADDED_AFTER_RESTORE, 1);
+	mem.writeU8(ROBLOX_STUDIO_DOCK_LAYOUT_VAS.FFLAG_LOAD_CORE_SCRIPTS_FROM_PATCH_ONLY, 0);
+	mem.writeU8(ROBLOX_STUDIO_DOCK_LAYOUT_VAS.BUILTIN_PLUGINS_DISABLE_SUBDIR_FLAG, 0);
+
+	const root = '/home/user/.wine/drive_c/RobloxStudio';
+	const csvPath = `${root}/ExtraContent/translations/CoreScriptLocalization.csv`;
+	const toolboxPath = `${root}/BuiltInPlugins/Optimized_Embedded_Signature/Toolbox.rbxm`;
+
+	const healthyFs = {
+		async readFileBytes(p) {
+			if (p === csvPath) return new Uint8Array([65, 66, 67]);
+			throw new Error(`ENOENT: ${p}`);
+		},
+		async stat(p) {
+			if (p === toolboxPath) {
+				return { isFile: true, isDirectory: false, size: 1509968, mtimeMs: 0 };
+			}
+			throw new Error(`ENOENT: ${p}`);
+		},
+	};
+
+	const healthy = await dumpStudioBootHealth(mem, healthyFs, root);
+	assert.equal(healthy.flags.fixDocsAddedAfterRestore.va, 0x05844098);
+	assert.equal(healthy.flags.fixDocsAddedAfterRestore.value, 1);
+	assert.equal(healthy.flags.fixDocsAddedAfterRestore.enabled, true);
+	assert.equal(healthy.flags.loadCoreScriptsFromPatchOnly.va, 0x05863b70);
+	assert.equal(healthy.flags.loadCoreScriptsFromPatchOnly.value, 0);
+	assert.equal(healthy.flags.loadCoreScriptsFromPatchOnly.localCoreScriptsActive, true);
+	assert.equal(healthy.flags.builtInPluginsDisableSubdirFlag.va, 0x05837a44);
+	assert.equal(healthy.flags.builtInPluginsDisableSubdirFlag.value, 0);
+	assert.equal(healthy.flags.builtInPluginsDisableSubdirFlag.appendsOptimizedEmbeddedSignature, true);
+	assert.equal(healthy.pluginDockRestoreCall.va, 0x02ef77ef);
+	assert.equal(healthy.pluginDockRestoreCall.hex, '0x02ef77ef');
+	assert.equal(healthy.pluginDockRestoreCall.callerVa, 0x02ef7790);
+	assert.equal(healthy.coreScriptLocalization.readable, true);
+	assert.equal(healthy.coreScriptLocalization.matchedPath, csvPath);
+	assert.equal(healthy.coreScriptLocalization.byteLength, 3);
+	assert.equal(healthy.toolboxPlugin.ok, true);
+	assert.equal(healthy.toolboxPlugin.isDirectoryType, 'boolean');
+	assert.equal(healthy.toolboxPlugin.isFileType, 'boolean');
+	assert.equal(healthy.toolboxPlugin.size, 1509968);
+
+	const brokenFs = {
+		async readFileBytes() {
+			return new Uint8Array(0);
+		},
+		async stat() {
+			return { size: 1509968, mtimeMs: 0, isDirectory: () => false, isFile: () => true };
+		},
+	};
+	const broken = await dumpStudioBootHealth(mem, brokenFs, root);
+	assert.equal(broken.coreScriptLocalization.readable, false);
+	assert.equal(broken.coreScriptLocalization.matchedPath, null);
+	assert.equal(broken.toolboxPlugin.exists, true);
+	assert.equal(broken.toolboxPlugin.ok, false);
+	assert.equal(broken.toolboxPlugin.isDirectoryType, 'function');
+	assert.equal(broken.toolboxPlugin.isFileType, 'function');
 });

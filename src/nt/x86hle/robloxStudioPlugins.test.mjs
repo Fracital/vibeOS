@@ -15,8 +15,10 @@ registerHooks({
 
 const { DirectVfs } = await import('./directVfs.ts');
 const {
+	checkToolboxPluginStat,
 	discoverMountedStudioPlugins,
 	inspectManifestStudioPlugins,
+	isStrictFileStat,
 	isStudioPluginFileName,
 	STUDIO_BUILTIN_PLUGINS_REL_DIR,
 	STUDIO_BUILTIN_STANDALONE_PLUGINS_REL_DIR,
@@ -177,6 +179,41 @@ test('discoverMountedStudioPlugins rejects broken function-valued NtFsStat (regr
 	};
 	const res = await discoverMountedStudioPlugins(brokenFs, '/home/user/.wine/drive_c/RobloxStudio');
 	assert.equal(res.builtInPlugins.length, 0);
+});
+
+test('isStrictFileStat and checkToolboxPluginStat enforce strict boolean NtFsStat', async () => {
+	assert.equal(isStrictFileStat({ isFile: true, isDirectory: false, size: 10 }), true);
+	assert.equal(isStrictFileStat(null), false);
+	assert.equal(isStrictFileStat(undefined), false);
+	assert.equal(isStrictFileStat({ isFile: () => true, isDirectory: () => false, size: 10 }), false);
+	assert.equal(isStrictFileStat({ isFile: 1, isDirectory: 0, size: 10 }), false);
+	assert.equal(isStrictFileStat({ isFile: true, isDirectory: true, size: 10 }), false);
+	assert.equal(isStrictFileStat({ isFile: true, isDirectory: false, size: -1 }), false);
+	assert.equal(isStrictFileStat({ isFile: true, isDirectory: false }), false);
+
+	const okRes = await checkToolboxPluginStat(
+		{ async stat() { return { isFile: true, isDirectory: false, size: 1509968, mtimeMs: 0 }; } },
+		'/home/user/.wine/drive_c/RobloxStudio',
+	);
+	assert.equal(okRes.ok, true);
+	assert.equal(okRes.exists, true);
+	assert.equal(okRes.error, null);
+
+	const nullStatRes = await checkToolboxPluginStat(
+		{ async stat() { return null; } },
+		'/home/user/.wine/drive_c/RobloxStudio',
+	);
+	assert.equal(nullStatRes.ok, false);
+	assert.equal(nullStatRes.exists, true);
+	assert.ok(nullStatRes.error);
+
+	const missingRes = await checkToolboxPluginStat(
+		{ async stat() { throw new Error('ENOENT'); } },
+		'/home/user/.wine/drive_c/RobloxStudio',
+	);
+	assert.equal(missingRes.ok, false);
+	assert.equal(missingRes.exists, false);
+	assert.equal(missingRes.error, 'ENOENT');
 });
 
 test('vibestudio entry.ts, bake-studio-menu-snapshot.mjs, and apps.ts keep BuiltInPlugins mounted with boolean NtFsStat', () => {

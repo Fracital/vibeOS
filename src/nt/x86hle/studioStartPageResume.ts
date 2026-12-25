@@ -135,6 +135,10 @@ export interface StartPageResumeState {
 	utf16ClassicBaseplateBefore: number;
 	utf16BaseplateAfter: number;
 	utf16ClassicBaseplateAfter: number;
+	utf8BaseplateBefore: number;
+	utf8ClassicBaseplateBefore: number;
+	utf8BaseplateAfter: number;
+	utf8ClassicBaseplateAfter: number;
 	fbUpdatesBefore: number;
 	fbUpdatesAfter: number;
 	guiEipBefore: number;
@@ -149,6 +153,8 @@ export interface StartPageResumeWindowLike {
 	parentHwnd?: number;
 	ownerTid?: number;
 	visible?: boolean;
+	x?: number;
+	y?: number;
 	width?: number;
 	height?: number;
 	className?: string;
@@ -319,6 +325,115 @@ export function countUtf16LeInMemory(
 		}
 	}
 	return hits;
+}
+
+/**
+ * Count occurrences of a string encoded as UTF-8 in guest RAM.
+ * Uses a fast first-byte prefilter over the backing Uint8Array.
+ */
+export function countUtf8InMemory(
+	mem: { u8?: Uint8Array; byteLength?: number },
+	needle: string,
+): number {
+	const u8 = mem.u8;
+	if (!u8 || needle.length === 0) return 0;
+	const byteLen = Math.min(u8.byteLength, mem.byteLength ?? u8.byteLength);
+	const pat = new TextEncoder().encode(needle);
+	const patLen = pat.byteLength;
+	if (patLen === 0 || byteLen < patLen) return 0;
+
+	const p0 = pat[0]!;
+	const end = byteLen - patLen;
+	let hits = 0;
+	for (let i = 0; i <= end; i++) {
+		if (u8[i] !== p0) continue;
+		let match = true;
+		for (let j = 1; j < patLen; j++) {
+			if (u8[i + j] !== pat[j]) {
+				match = false;
+				break;
+			}
+		}
+		if (match) {
+			hits++;
+			if (patLen > 1) i += patLen - 1;
+		}
+	}
+	return hits;
+}
+
+const ROBLOX_MAIN_WINDOW_PROBE_HWNDS = [0x10020, 0x10058] as const;
+
+/**
+ * Format live QQuickView window rect and framebuffer size alongside MainWindow
+ * (0x10020 / 0x10058 and ancestor chain if different) to diagnose width mismatches.
+ */
+export function formatStartPageWindowGeometry(
+	kernel: StartPageResumeKernelLike,
+	activeHwnd: number,
+): string {
+	const windows = kernel.win32.windows;
+	if (!windows || windows.size === 0) return 'rects[unavailable]';
+
+	const formatWin = (label: string, hwnd: number, win: StartPageResumeWindowLike): string => {
+		const x = win.x ?? 0;
+		const y = win.y ?? 0;
+		const w = win.width ?? 0;
+		const h = win.height ?? 0;
+		const fb = kernel.getWindowFramebuffer(hwnd);
+		const fbPart = fb ? ` fb=${fb.width}x${fb.height}` : '';
+		return `${label}(0x${hwnd.toString(16)})=${x},${y} ${w}x${h}${fbPart}`;
+	};
+
+	const parts: string[] = [];
+	const seen = new Set<number>();
+
+	const qvWin = windows.get(activeHwnd);
+	if (qvWin) {
+		parts.push(formatWin('qv', activeHwnd, qvWin));
+		seen.add(activeHwnd);
+	} else {
+		const fb = kernel.getWindowFramebuffer(activeHwnd);
+		const fbPart = fb ? ` fb=${fb.width}x${fb.height}` : '';
+		parts.push(`qv(0x${activeHwnd.toString(16)})=missing${fbPart}`);
+	}
+
+	let refMainWidth = 0;
+	for (const candidate of ROBLOX_MAIN_WINDOW_PROBE_HWNDS) {
+		if (seen.has(candidate)) continue;
+		const win = windows.get(candidate);
+		if (!win) continue;
+		parts.push(formatWin('mw', candidate, win));
+		seen.add(candidate);
+		if (refMainWidth === 0 && (win.width ?? 0) > 0) {
+			refMainWidth = win.width ?? 0;
+		}
+	}
+
+	// Walk ancestor chain from activeHwnd so ANGLE/EGL boots (e.g. 0x1005c -> 0x10024)
+	// are also reported when MainWindow is not at 0x10020/0x10058.
+	let cur = qvWin?.parentHwnd ?? 0;
+	let depth = 0;
+	while (cur !== 0 && depth < 6) {
+		if (seen.has(cur)) break;
+		const pWin = windows.get(cur);
+		if (!pWin) break;
+		const nextParent = pWin.parentHwnd ?? 0;
+		parts.push(formatWin(nextParent === 0 ? 'top' : 'parent', cur, pWin));
+		seen.add(cur);
+		if (nextParent === 0 && (pWin.width ?? 0) > 0) {
+			refMainWidth = pWin.width ?? 0;
+		}
+		cur = nextParent;
+		depth++;
+	}
+
+	const qvFb = kernel.getWindowFramebuffer(activeHwnd);
+	const qvWidth = (qvWin?.width ?? 0) || (qvFb?.width ?? 0);
+	if (qvWidth > 0 && refMainWidth > 0) {
+		parts.push(`qvW/mwW=${((qvWidth / refMainWidth) * 100).toFixed(1)}%`);
+	}
+	return `rects[${parts.join('; ')}]`;
 }
 
 function measureRegion(
@@ -589,6 +704,10 @@ export function createStudioStartPageResumeController(
 		utf16ClassicBaseplateBefore: 0,
 		utf16BaseplateAfter: 0,
 		utf16ClassicBaseplateAfter: 0,
+		utf8BaseplateBefore: 0,
+		utf8ClassicBaseplateBefore: 0,
+		utf8BaseplateAfter: 0,
+		utf8ClassicBaseplateAfter: 0,
 		fbUpdatesBefore: 0,
 		fbUpdatesAfter: 0,
 		guiEipBefore: 0,
@@ -692,6 +811,8 @@ export function createStudioStartPageResumeController(
 		state.guiEipBefore = kernel.cpu.eip >>> 0;
 		state.utf16BaseplateBefore = countUtf16LeInMemory(kernel.mem, 'Baseplate');
 		state.utf16ClassicBaseplateBefore = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+		state.utf8BaseplateBefore = countUtf8InMemory(kernel.mem, 'Baseplate');
+		state.utf8ClassicBaseplateBefore = countUtf8InMemory(kernel.mem, 'Classic Baseplate');
 		emit();
 
 		const tCall0 = Date.now();
@@ -715,13 +836,16 @@ export function createStudioStartPageResumeController(
 			state.guiEipAfter = kernel.cpu.eip >>> 0;
 			state.utf16BaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Baseplate');
 			state.utf16ClassicBaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+			state.utf8BaseplateAfter = countUtf8InMemory(kernel.mem, 'Baseplate');
+			state.utf8ClassicBaseplateAfter = countUtf8InMemory(kernel.mem, 'Classic Baseplate');
 			state.surfaceAfter = measureStartPageSurface(
 				kernel.getWindowFramebuffer(activeHwnd),
 				activeHwnd,
 			);
 			state.status = 'triggered';
+			const rectsSummary = formatStartPageWindowGeometry(kernel, activeHwnd);
 			log?.(
-				`[startpage-resume] showStartPage(0x${ROBLOX_START_PAGE_QML_CONTROLLER_THIS.toString(16)}) hwnd=0x${activeHwnd.toString(16)} done in ${state.callDurationMs}ms insns=${res.instructions} ret=0x${res.retVal.toString(16)} normal=${res.returnedNormally} fb=${state.fbUpdatesBefore}->${state.fbUpdatesAfter} utf16(BP=${state.utf16BaseplateBefore}->${state.utf16BaseplateAfter}, CBP=${state.utf16ClassicBaseplateBefore}->${state.utf16ClassicBaseplateAfter})`,
+				`[startpage-resume] showStartPage(0x${ROBLOX_START_PAGE_QML_CONTROLLER_THIS.toString(16)}) hwnd=0x${activeHwnd.toString(16)} done in ${state.callDurationMs}ms insns=${res.instructions} ret=0x${res.retVal.toString(16)} normal=${res.returnedNormally} fb=${state.fbUpdatesBefore}->${state.fbUpdatesAfter} utf16(BP=${state.utf16BaseplateBefore}->${state.utf16BaseplateAfter}, CBP=${state.utf16ClassicBaseplateBefore}->${state.utf16ClassicBaseplateAfter}) utf8(BP=${state.utf8BaseplateBefore}->${state.utf8BaseplateAfter}, CBP=${state.utf8ClassicBaseplateBefore}->${state.utf8ClassicBaseplateAfter}) ${rectsSummary}`,
 			);
 		} catch (err) {
 			state.status = 'error';
@@ -744,6 +868,8 @@ export function createStudioStartPageResumeController(
 			state.guiEipAfter = kernel.cpu.eip >>> 0;
 			state.utf16BaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Baseplate');
 			state.utf16ClassicBaseplateAfter = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+			state.utf8BaseplateAfter = countUtf8InMemory(kernel.mem, 'Baseplate');
+			state.utf8ClassicBaseplateAfter = countUtf8InMemory(kernel.mem, 'Classic Baseplate');
 			state.surfaceAfter = measureStartPageSurface(
 				kernel.getWindowFramebuffer(activeHwnd),
 				activeHwnd,

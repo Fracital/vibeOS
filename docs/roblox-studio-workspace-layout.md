@@ -257,15 +257,12 @@ All 29 Start Page QML files are embedded in Qt resource tree `0x03ee94f0` (`init
 3. **`Qml/QtQuick/Layouts/qquicklayoutsplugin.dll`** (`QtQuickLayoutsPlugin`): triggered by `Qml/QtQuick/Controls/qmldir` (`depends QtQuick.Layouts 1.0`), and directly imported by `StartPage.qml` line 2 `import QtQuick.Layouts 1.3`.
 4. **`Qml/QtGraphicalEffects/private/qtgraphicaleffectsprivate.dll`** (`QtGraphicalEffectsPrivatePlugin`): triggered by `StartPageLogin.qml` / `TemplatePage.qml` / `GameWidget.qml` `import QtGraphicalEffects 1.0` -> `DropShadow.qml` -> `QtGraphicalEffects.private`.
 
-### Known guest capability limit: black right template pane on build 0.578.0.5780566 under `QT_QUICK_BACKEND=software`
+### GLES2 / ShaderEffect rendering via `WebGL2EglBackend` (replacing the legacy software-only note)
 
-This is a guest capability limit of `RobloxStudioBeta.exe` build `0.578.0.5780566` running under `QT_QUICK_BACKEND=software` (not an implementation defect, and no fake EGL stub is shipped):
+On build `0.578.0.5780566`, `qwindows.dll` resolves 20 `libEGL` entry points in `QWindowsEGLStaticContext::create` (file offset `0xdec30`) followed immediately by `libGLESv2` functions for the GLES2 context:
 
-- `qwindows.dll` resolves 20 `libEGL` entry points in `QWindowsEGLStaticContext::create` (file offset `0xdec30`): `eglBindAPI`, `eglChooseConfig`, `eglCreateContext`, `eglCreatePbufferSurface`, `eglCreateWindowSurface`, `eglDestroyContext`, `eglDestroySurface`, `eglGetConfigAttrib`, `eglGetCurrentContext`, `eglGetCurrentDisplay`, `eglGetCurrentSurface`, `eglGetDisplay`, `eglGetError`, `eglGetPlatformDisplayEXT`, `eglGetProcAddress`, `eglInitialize`, `eglMakeCurrent`, `eglSwapBuffers`, `eglSwapInterval`, and `eglTerminate`, followed immediately by `libGLESv2` functions for the GLES2 context.
-- `QT_QUICK_BACKEND=software` is active and is the only non-GPU scene-graph backend in Qt 5.15.
-- `QSGSoftwareRenderer` renders pure `Rectangle`, `Image`, and `Text` items (which is why the blue Start Page left sidebar paints), but `ShaderEffect` (used by `QtGraphicalEffects` `DropShadow`, `OpacityMask`, and `GaussianBlur` in `StartPage.qml`) is unsupported in the Qt 5 software scene-graph backend and requires a real GLSL vertex plus fragment shader pipeline.
-- Switching `QT_OPENGL` to `desktop` or `software` only moves the probe from `libEGL.dll` + `libGLESv2.dll` to `opengl32.dll` or `opengl32sw.dll`, which still requires a full OpenGL 2.0+ GLSL compiler and rasterizer such as Mesa llvmpipe.
-- `LoadLibrary("libEGL")` returns `0` with `lastError = 126` (`ERROR_MOD_NOT_FOUND`), which is truthful Windows emulation of a missing DLL (replacing an earlier synthetic pseudo-module). The guest logs `"Failed to load libEGL (System error 126.)"` and `"QWindowsEGLStaticContext::create: Failed to load and resolve libEGL functions"`. No workaround or fake EGL stub is attempted, so the right template pane (`91, 27, 933x680`) remains unpainted (`#000000`) under `QT_QUICK_BACKEND=software`.
+- In browser environments where `OffscreenCanvas` or `HTMLCanvasElement` provides a genuine `WebGL2RenderingContext` (ANGLE + GPU or native browser SwiftShader), `WebGL2EglBackend` (`src/nt/x86hle/webgl2EglBackend.ts`) forwards guest OpenGL ES 2.0 / 3.0 calls directly to WebGL2, compiling real GLSL ES shaders for Qt 5 Quick `ShaderEffect` and `QtGraphicalEffects` (`DropShadow`, `OpacityMask`, `GaussianBlur`).
+- In headless Node (where no `WebGL2RenderingContext` exists), `isWebGL2Available()` returns `false` so `LoadLibrary("libEGL")` truthfully returns `ERROR_MOD_NOT_FOUND` (system error 126) instead of installing a fake EGL stub. Under `QT_QUICK_BACKEND=software`, `QSGSoftwareRenderer` still only paints pure `Rectangle`, `Image`, and `Text` items and leaves `ShaderEffect` regions unpainted (`#000000`).
 
 ---
 
