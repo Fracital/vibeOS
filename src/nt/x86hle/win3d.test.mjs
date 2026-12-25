@@ -1223,3 +1223,103 @@ test('WebGL2EglBackend ping-pong copies FBO into scratch texture when active sha
 		console.warn = origWarn;
 	}
 });
+
+test('Win3dEngine exportEglState/importEglState preserves displays, surfaces, contexts, per-TID current state, and counters', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	let tid1 = 1204;
+	const engine1 = new Win3dEngine(imports, {
+		defaultWidth: 32,
+		defaultHeight: 24,
+		getCurrentTid: () => tid1,
+	});
+	const makeCaller = (eng) => (dll, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(eng.dispatch(dll, fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+	const call1 = makeCaller(engine1);
+
+	const dpy = call1('libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(call1('libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const pCfg = mem.heapAlloc(4, true);
+	const pNum = mem.heapAlloc(4, true);
+	assert.equal(call1('libEGL.dll', 'eglChooseConfig', [dpy, 0, pCfg, 1, pNum]), EGL_TRUE);
+	const cfg = mem.readU32(pCfg);
+	const winSurf = call1('libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, 0x10080, 0]);
+	const pbufAttribs = mem.heapAlloc(20, true);
+	mem.writeU32(pbufAttribs + 0, EGL_WIDTH);
+	mem.writeU32(pbufAttribs + 4, 16);
+	mem.writeU32(pbufAttribs + 8, EGL_HEIGHT);
+	mem.writeU32(pbufAttribs + 12, 12);
+	mem.writeU32(pbufAttribs + 16, EGL_NONE);
+	const pbufSurf = call1('libEGL.dll', 'eglCreatePbufferSurface', [dpy, cfg, pbufAttribs]);
+	const ctx = call1('libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+
+	tid1 = 1248;
+	assert.equal(call1('libEGL.dll', 'eglMakeCurrent', [dpy, winSurf, winSurf, ctx]), EGL_TRUE);
+	tid1 = 1204;
+	assert.equal(call1('libEGL.dll', 'eglMakeCurrent', [dpy, pbufSurf, pbufSurf, ctx]), EGL_TRUE);
+
+	const serialized = JSON.parse(JSON.stringify(engine1.exportEglState()));
+	assert.equal(serialized.eglDisplays.length, 1);
+	assert.equal(serialized.eglSurfaces.length, 2);
+	assert.equal(serialized.eglContexts.length, 1);
+	assert.equal(serialized.eglCurrentByTid.length, 2);
+
+	const presented2 = [];
+	let tid2 = 1248;
+	const engine2 = new Win3dEngine(new HleImportRegistry(), {
+		defaultWidth: 32,
+		defaultHeight: 24,
+		onPresent: (f) => presented2.push(f),
+		getCurrentTid: () => tid2,
+	});
+	engine2.importEglState(serialized);
+	const call2 = makeCaller(engine2);
+
+	// Per-TID current state restored cleanly.
+	tid2 = 1248;
+	assert.equal(call2('libEGL.dll', 'eglGetCurrentDisplay', []), dpy);
+	assert.equal(call2('libEGL.dll', 'eglGetCurrentContext', []), ctx);
+
+	// eglMakeCurrent, eglQuerySurface, and eglSwapBuffers succeed immediately with zero EGL_BAD_DISPLAY.
+	assert.equal(call2('libEGL.dll', 'eglMakeCurrent', [dpy, winSurf, winSurf, ctx]), EGL_TRUE);
+	assert.equal(call2('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+
+	const pVal = mem.heapAlloc(4, true);
+	assert.equal(call2('libEGL.dll', 'eglQuerySurface', [dpy, winSurf, EGL_WIDTH, pVal]), EGL_TRUE);
+	assert.equal(mem.readU32(pVal), 32);
+	assert.equal(call2('libEGL.dll', 'eglQuerySurface', [dpy, winSurf, EGL_HEIGHT, pVal]), EGL_TRUE);
+	assert.equal(mem.readU32(pVal), 24);
+	assert.equal(call2('libEGL.dll', 'eglQuerySurface', [dpy, pbufSurf, EGL_WIDTH, pVal]), EGL_TRUE);
+	assert.equal(mem.readU32(pVal), 16);
+	assert.equal(call2('libEGL.dll', 'eglQuerySurface', [dpy, pbufSurf, EGL_HEIGHT, pVal]), EGL_TRUE);
+	assert.equal(mem.readU32(pVal), 12);
+
+	assert.equal(call2('libEGL.dll', 'eglSwapBuffers', [dpy, winSurf]), EGL_TRUE);
+	assert.equal(call2('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+	assert.equal(presented2.length, 1);
+	assert.equal(presented2[0].hwnd, 0x10080);
+
+	// Handle allocator stays past restored handles so new objects do not collide.
+	const newSurf = call2('libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, 0x10084, 0]);
+	assert.ok(newSurf !== 0 && newSurf !== winSurf && newSurf !== pbufSurf && newSurf !== dpy && newSurf !== ctx);
+	assert.equal(call2('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+
+	const stats = engine2.getEglStats();
+	assert.equal(stats.eglInitializeCount, 1);
+	assert.equal(stats.eglChooseConfigCount, 1);
+	assert.equal(stats.eglCreateWindowSurfaceCount, 2);
+	assert.equal(stats.eglMakeCurrentCount, 3);
+	assert.equal(stats.eglSwapBuffersCount, 1);
+});

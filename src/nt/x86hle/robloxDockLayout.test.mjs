@@ -97,6 +97,34 @@ test('vibestudio entry.ts and win32Runner.ts both enable default dock layout fla
 		/enableStudioLocalCoreScriptsFlag\(hleKernel\.mem\)/,
 		'src/dom/win32Runner.ts must call enableStudioLocalCoreScriptsFlag(hleKernel.mem) after Roblox Studio snapshot restore',
 	);
+	const fixDocsCalls = runnerSrc.match(/enableStudioDefaultDockLayoutFlags\(hleKernel\.mem\)/g) ?? [];
+	const localCoreCalls = runnerSrc.match(/enableStudioLocalCoreScriptsFlag\(hleKernel\.mem\)/g) ?? [];
+	assert.ok(
+		fixDocsCalls.length >= 2,
+		`src/dom/win32Runner.ts must call enableStudioDefaultDockLayoutFlags on both snapshot restore and fresh launch (found ${fixDocsCalls.length})`,
+	);
+	assert.ok(
+		localCoreCalls.length >= 2,
+		`src/dom/win32Runner.ts must call enableStudioLocalCoreScriptsFlag on both snapshot restore and fresh launch (found ${localCoreCalls.length})`,
+	);
+});
+
+test('win32Runner host sync pushes container size to resizable multi-child windows on first appearance and snapshot restore', async () => {
+	const fs = await import('node:fs');
+	const path = await import('node:path');
+	const repoRoot = path.resolve(new URL('../../..', import.meta.url).pathname);
+	const runnerSrc = fs.readFileSync(path.join(repoRoot, 'src/dom/win32Runner.ts'), 'utf8');
+
+	assert.match(
+		runnerSrc,
+		/if \(!isThickFrame \|\| \(isFirstAppearance && hasExplicitSize && isPureCanvas\)\)/,
+		'createHostWindowSync must only shrink the host window for fixed-size or single-canvas explicit-size apps, not multi-child resizable Qt windows',
+	);
+	assert.match(
+		runnerSrc,
+		/hostSync\.syncHostSizeNow\?\.\(\)/,
+		'snapshot restore path must force host stage size sync for restored RobloxStudioBeta.exe window',
+	);
 });
 
 test('enableStudioLocalCoreScriptsFlag clears FFlagLoadCoreScriptsFromPatchOnly (0x05863b70) from 1 to 0', () => {

@@ -21,6 +21,7 @@ const {
 const {
 	Win32NetEngine,
 	TLS_HANDSHAKE_SLOT_TIMEOUT_MS,
+	rewriteWinNetHost,
 	WINHTTP_QUERY_STATUS_CODE,
 	WINHTTP_QUERY_CONTENT_LENGTH,
 	WINHTTP_QUERY_RAW_HEADERS_CRLF,
@@ -902,4 +903,50 @@ test('WinHTTP async session reports each completion to the status callback with 
 
 test('TLS handshake slot timeout matches edge 120 s handshake_timeout_ms', () => {
 	assert.equal(TLS_HANDSHAKE_SLOT_TIMEOUT_MS, 120_000);
+});
+
+test('HTTP socket bridge strips stale framing headers and emits exact decoded Content-Length', async () => {
+	const decoded = new TextEncoder().encode('{"data":[{"id":1818,"name":"Baseplate"}]}');
+	const { mem, callStdcall } = createHarness({
+		async fetch(url) {
+			assert.equal(url, 'http://roblox.in.net/v1/gametemplates?limit=5');
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: {
+					'Content-Type': 'application/json; charset=utf-8',
+					'Transfer-Encoding': 'chunked',
+					'Content-Encoding': 'gzip',
+					'Content-Length': '12',
+				},
+				body: decoded,
+			};
+		},
+	});
+	assert.equal(rewriteWinNetHost('develop.roblox.in.net'), 'roblox.in.net');
+	assert.equal(rewriteWinNetHost('thumbnails.roblox.in.net'), 'roblox.in.net');
+
+	const sock = await callStdcall('ws2_32.dll', 'socket', [2, 1, 6]);
+	const sin = mem.heapAlloc(16, true);
+	mem.writeU16(sin, 2);
+	mem.writeU16(sin + 2, await callStdcall('ws2_32.dll', 'htons', [80]));
+	const ip = await callStdcall('ws2_32.dll', 'inet_addr', [mem.allocStaticStringA('127.0.0.1')]);
+	mem.writeU32(sin + 4, ip);
+	assert.equal(await callStdcall('ws2_32.dll', 'connect', [sock, sin, 16]), 0);
+
+	const reqText = 'GET /v1/gametemplates?limit=5 HTTP/1.1\r\nHost: develop.roblox.in.net\r\nConnection: close\r\n\r\n';
+	const reqBytes = new TextEncoder().encode(reqText);
+	const reqPtr = mem.heapAlloc(reqBytes.byteLength, true);
+	mem.writeBytes(reqPtr, reqBytes);
+	assert.equal(await callStdcall('ws2_32.dll', 'send', [sock, reqPtr, reqBytes.byteLength, 0]), reqBytes.byteLength);
+
+	const rxPtr = mem.heapAlloc(1024, true);
+	const got = await callStdcall('ws2_32.dll', 'recv', [sock, rxPtr, 1024, 0]);
+	const rawResp = new TextDecoder().decode(mem.readBytes(rxPtr, got));
+	assert.match(rawResp, /^HTTP\/1\.1 200 OK\r\n/);
+	assert.doesNotMatch(rawResp, /transfer-encoding:/i);
+	assert.doesNotMatch(rawResp, /content-encoding:/i);
+	assert.match(rawResp, new RegExp(`Content-Length: ${decoded.byteLength}\\r\\n`));
+	assert.ok(rawResp.endsWith(new TextDecoder().decode(decoded)));
+	assert.equal(await callStdcall('ws2_32.dll', 'closesocket', [sock]), 0);
 });

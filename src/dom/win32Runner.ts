@@ -3441,6 +3441,7 @@ function isAbortError(err: unknown): boolean {
 interface HostWindowSyncController {
 	attachKernel(kernel: Pick<X86HleKernel, 'resizePrimaryWindow'>): void;
 	onWindowTree(tree: Win32WindowTreeSnapshot): void;
+	syncHostSizeNow?(): void;
 	sawPrimaryWindow(): boolean;
 	dispose(): void;
 }
@@ -3483,7 +3484,7 @@ function createHostWindowSync(
 	};
 
 	let lastOwnedPopupPositionsKey = '';
-	const pushStageSizeToGuest = (): void => {
+	const pushStageSizeToGuest = (force = false): void => {
 		if (disposed) return;
 		recenterOwnedSecondaryWindows(win);
 		if (!activeKernel || !lastPrimaryThickFrame || lastPrimaryHwnd === 0) return;
@@ -3499,7 +3500,7 @@ function createHostWindowSync(
 			queuedResize = true;
 			return;
 		}
-		if (targetW === lastSentHostW && targetH === lastSentHostH) return;
+		if (!force && targetW === lastSentHostW && targetH === lastSentHostH) return;
 		if (targetW === lastGuestW && targetH === lastGuestH) return;
 		lastSentHostW = targetW;
 		lastSentHostH = targetH;
@@ -3624,17 +3625,19 @@ function createHostWindowSync(
 				});
 			}
 
-			if (!isThickFrame || (isFirstAppearance && hasExplicitSize)) {
+			if (!isThickFrame || (isFirstAppearance && hasExplicitSize && isPureCanvas)) {
 				// Fit the host vibeOS window tightly to the guest client + menu bar
-				// for fixed-size apps and on first appearance of apps that specify
-				// an explicit initial size (e.g. Solitaire, FreeCell, 3D Pinball, DOOM).
+				// for fixed-size apps and on first appearance of single-canvas apps that
+				// specify an explicit initial size (e.g. Solitaire, FreeCell, 3D Pinball, DOOM).
 				if (isFirstAppearance || guestSizeChanged) {
 					const { frameW, frameH } = measureFrameChrome();
 					win.setSize(clientW + frameW, clientH + menuBarH + frameH, { initial: isFirstAppearance });
 				}
 			} else if (isThickFrame && isFirstAppearance) {
-				// Resizable Win32 apps using CW_USEDEFAULT (e.g. Notepad): sync the host stage size into the guest.
-				pushStageSizeToGuest();
+				// Resizable Win32 apps (including restored multi-child frameworks like Qt /
+				// Roblox Studio whose snapshot records an explicit initial geometry): sync the
+				// host stage size into the guest so the primary window and child chain fill the viewport.
+				pushStageSizeToGuest(true);
 			}
 
 			const ownedPopupPositionsKey = tree.windows
@@ -3651,6 +3654,9 @@ function createHostWindowSync(
 				lastOwnedPopupPositionsKey = ownedPopupPositionsKey;
 				recenterOwnedSecondaryWindows(win);
 			}
+		},
+		syncHostSizeNow(): void {
+			pushStageSizeToGuest(true);
 		},
 		sawPrimaryWindow(): boolean {
 			return sawWindow;
@@ -6788,6 +6794,9 @@ export function openBundledWin32App(
 								hostSync.attachKernel(hleKernel);
 								const restoredTree = hleKernel.getWindowTreeSnapshot();
 								hostSync.onWindowTree(restoredTree);
+								if (exeBasename.toLowerCase() === 'robloxstudiobeta.exe') {
+									hostSync.syncHostSizeNow?.();
+								}
 								dismissBootOverlay();
 								previewLayer.dismiss();
 								renderer.focusPrimaryWindow();
@@ -7101,6 +7110,10 @@ export function openBundledWin32App(
 						cwd: mountCwd,
 					});
 					if (disposed || !renderer) return;
+					if (exeBasename.toLowerCase() === 'robloxstudiobeta.exe') {
+						enableStudioDefaultDockLayoutFlags(hleKernel.mem);
+						enableStudioLocalCoreScriptsFlag(hleKernel.mem);
+					}
 					setBootStatus(`Starting ${exeBasename}...`, {
 						detail: 'Executing guest entry point',
 						progress: null,
@@ -13335,6 +13348,10 @@ export function openPortableVapp(
 						}
 					}
 					if (disposed || !renderer) return;
+					if (exeBasename.toLowerCase() === 'robloxstudiobeta.exe') {
+						enableStudioDefaultDockLayoutFlags(hleKernel.mem);
+						enableStudioLocalCoreScriptsFlag(hleKernel.mem);
+					}
 
 					isConsoleApp = !restoredFromSnapshot && hleKernel.loadedImage?.info.subsystem === 3;
 					const promoteToGui = (tree?: ReturnType<X86HleKernel['getWindowTreeSnapshot']>): void => {

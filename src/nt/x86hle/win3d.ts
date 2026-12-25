@@ -53,6 +53,74 @@ export interface Win3dEglStats {
 	swapBuffersCount: number;
 }
 
+export interface Win3dEglDisplaySnapshot {
+	handle: number;
+	nativeDisplay: number;
+	initialized: boolean;
+}
+
+export interface Win3dEglSurfaceSnapshot {
+	handle: number;
+	display: number;
+	hwnd: number;
+	isPbuffer: boolean;
+	width: number;
+	height: number;
+}
+
+export interface Win3dEglContextSnapshot {
+	handle: number;
+	display: number;
+	clearColor: [number, number, number, number];
+	viewport: [number, number, number, number];
+	scissor: [number, number, number, number];
+	enabledCaps: number[];
+	boundBuffers: Array<[number, number]>;
+	boundTextures: Array<[number, number]>;
+	activeTextureUnit: number;
+	textureUnits: Array<[number, Array<[number, number]>]>;
+	vertexAttribs: Array<[number, EglVertexAttribState]>;
+	blendSrc: number;
+	blendDst: number;
+	depthMask: boolean;
+	depthFunc: number;
+	cullMode: number;
+	frontFace: number;
+	boundFramebuffer: number;
+	currentProgram: number;
+	glError: number;
+}
+
+export interface Win3dEglThreadStateSnapshot {
+	display: number;
+	drawSurface: number;
+	readSurface: number;
+	context: number;
+	api: number;
+	lastError: number;
+}
+
+export interface Win3dEglStateSnapshot {
+	nextHandle: number;
+	nextGlObjectId: number;
+	eglConfigs: number[];
+	eglDisplays: Win3dEglDisplaySnapshot[];
+	eglSurfaces: Win3dEglSurfaceSnapshot[];
+	eglContexts: Win3dEglContextSnapshot[];
+	eglCurrentByTid: Array<[number, Win3dEglThreadStateSnapshot]>;
+	eglLastRecordedError?: number;
+	eglInitializeCount?: number;
+	eglChooseConfigCount?: number;
+	eglCreateWindowSurfaceCount?: number;
+	eglCreateWindowSurfaceHwnds?: number[];
+	eglMakeCurrentCount?: number;
+	eglMakeCurrentTids?: number[];
+	eglSwapBuffersCount?: number;
+	eglSwapBuffersHwnds?: number[];
+	eglDestroySurfaceCount?: number;
+	eglGetErrorCount?: number;
+}
+
 export interface Win3dEngineOptions {
 	defaultWidth?: number;
 	defaultHeight?: number;
@@ -389,6 +457,253 @@ export class Win3dEngine {
 
 	hasRealWebGL2Backend(): boolean {
 		return isWebGL2Available();
+	}
+
+	private ensureWebGL2Backend(width: number, height: number): WebGL2EglBackend | null {
+		if (!isWebGL2Available()) return null;
+		const w = Math.max(1, width | 0);
+		const h = Math.max(1, height | 0);
+		if (!this.webgl2Backend) {
+			this.webgl2Backend = new WebGL2EglBackend(w, h);
+		} else {
+			this.webgl2Backend.resize(w, h);
+		}
+		return this.webgl2Backend;
+	}
+
+	exportEglState(): Win3dEglStateSnapshot {
+		const eglDisplays: Win3dEglDisplaySnapshot[] = [];
+		for (const dpy of this.eglDisplays.values()) {
+			eglDisplays.push({
+				handle: dpy.handle >>> 0,
+				nativeDisplay: dpy.nativeDisplay >>> 0,
+				initialized: Boolean(dpy.initialized),
+			});
+		}
+
+		const eglSurfaces: Win3dEglSurfaceSnapshot[] = [];
+		for (const surf of this.eglSurfaces.values()) {
+			eglSurfaces.push({
+				handle: surf.handle >>> 0,
+				display: surf.display >>> 0,
+				hwnd: surf.hwnd >>> 0,
+				isPbuffer: Boolean(surf.isPbuffer),
+				width: Math.max(1, surf.width | 0),
+				height: Math.max(1, surf.height | 0),
+			});
+		}
+
+		const eglContexts: Win3dEglContextSnapshot[] = [];
+		for (const ctx of this.eglContexts.values()) {
+			eglContexts.push({
+				handle: ctx.handle >>> 0,
+				display: ctx.display >>> 0,
+				clearColor: [ctx.clearColor[0], ctx.clearColor[1], ctx.clearColor[2], ctx.clearColor[3]],
+				viewport: [ctx.viewport[0], ctx.viewport[1], ctx.viewport[2], ctx.viewport[3]],
+				scissor: [ctx.scissor[0], ctx.scissor[1], ctx.scissor[2], ctx.scissor[3]],
+				enabledCaps: Array.from(ctx.enabledCaps.values()).map((c) => c >>> 0),
+				boundBuffers: Array.from(ctx.boundBuffers.entries()).map(([t, b]) => [t >>> 0, b >>> 0]),
+				boundTextures: Array.from(ctx.boundTextures.entries()).map(([t, tex]) => [t >>> 0, tex >>> 0]),
+				activeTextureUnit: ctx.activeTextureUnit | 0,
+				textureUnits: Array.from(ctx.textureUnits.entries()).map(([unit, map]) => [
+					unit | 0,
+					Array.from(map.entries()).map(([t, tex]) => [t >>> 0, tex >>> 0]),
+				]),
+				vertexAttribs: Array.from(ctx.vertexAttribs.entries()).map(([idx, attr]) => [
+					idx >>> 0,
+					{ ...attr },
+				]),
+				blendSrc: ctx.blendSrc >>> 0,
+				blendDst: ctx.blendDst >>> 0,
+				depthMask: Boolean(ctx.depthMask),
+				depthFunc: ctx.depthFunc >>> 0,
+				cullMode: ctx.cullMode >>> 0,
+				frontFace: ctx.frontFace >>> 0,
+				boundFramebuffer: ctx.boundFramebuffer >>> 0,
+				currentProgram: ctx.currentProgram >>> 0,
+				glError: ctx.glError >>> 0,
+			});
+		}
+
+		const eglCurrentByTid: Array<[number, Win3dEglThreadStateSnapshot]> = [];
+		for (const [tid, st] of this.eglThreadStates.entries()) {
+			eglCurrentByTid.push([
+				tid >>> 0,
+				{
+					display: st.display >>> 0,
+					drawSurface: st.drawSurface >>> 0,
+					readSurface: st.readSurface >>> 0,
+					context: st.context >>> 0,
+					api: st.api >>> 0,
+					lastError: st.lastError >>> 0,
+				},
+			]);
+		}
+
+		return {
+			nextHandle: this.nextHandle >>> 0,
+			nextGlObjectId: this.nextGlObjectId | 0,
+			eglConfigs: [this.eglDefaultConfig >>> 0],
+			eglDisplays,
+			eglSurfaces,
+			eglContexts,
+			eglCurrentByTid,
+			eglLastRecordedError: this.eglLastRecordedError >>> 0,
+			eglInitializeCount: this.eglInitializeCount | 0,
+			eglChooseConfigCount: this.eglChooseConfigCount | 0,
+			eglCreateWindowSurfaceCount: this.eglCreateWindowSurfaceCount | 0,
+			eglCreateWindowSurfaceHwnds: [...this.eglCreateWindowSurfaceHwnds],
+			eglMakeCurrentCount: this.eglMakeCurrentCount | 0,
+			eglMakeCurrentTids: [...this.eglMakeCurrentTids],
+			eglSwapBuffersCount: this.eglSwapBuffersCount | 0,
+			eglSwapBuffersHwnds: [...this.eglSwapBuffersHwnds],
+			eglDestroySurfaceCount: this.eglDestroySurfaceCount | 0,
+			eglGetErrorCount: this.eglGetErrorCount | 0,
+		};
+	}
+
+	importEglState(state: Win3dEglStateSnapshot | null | undefined): void {
+		if (!state) return;
+		this.eglDisplays.clear();
+		this.eglSurfaces.clear();
+		this.eglContexts.clear();
+		this.eglThreadStates.clear();
+		this.eglCreateWindowSurfaceHwnds.length = 0;
+		this.eglMakeCurrentTids.length = 0;
+		this.eglSwapBuffersHwnds.length = 0;
+
+		let maxHandle = state.nextHandle >>> 0;
+		const trackHandle = (h: number) => {
+			const v = h >>> 0;
+			if (v >= maxHandle) {
+				maxHandle = (v + 4) >>> 0;
+			}
+		};
+
+		for (const dpy of state.eglDisplays ?? []) {
+			const handle = dpy.handle >>> 0;
+			this.eglDisplays.set(handle, {
+				handle,
+				nativeDisplay: dpy.nativeDisplay >>> 0,
+				initialized: Boolean(dpy.initialized),
+			});
+			trackHandle(handle);
+		}
+
+		for (const surf of state.eglSurfaces ?? []) {
+			const handle = surf.handle >>> 0;
+			const width = Math.max(1, surf.width | 0);
+			const height = Math.max(1, surf.height | 0);
+			this.eglSurfaces.set(handle, {
+				handle,
+				display: surf.display >>> 0,
+				hwnd: surf.hwnd >>> 0,
+				isPbuffer: Boolean(surf.isPbuffer),
+				width,
+				height,
+				rgba: new Uint8Array(width * height * 4),
+			});
+			trackHandle(handle);
+		}
+
+		for (const ctx of state.eglContexts ?? []) {
+			const handle = ctx.handle >>> 0;
+			const textureUnits = new Map<number, Map<number, number>>();
+			for (const [unit, entries] of ctx.textureUnits ?? []) {
+				const unitMap = new Map<number, number>();
+				for (const [target, texId] of entries) {
+					unitMap.set(target >>> 0, texId >>> 0);
+				}
+				textureUnits.set(unit | 0, unitMap);
+			}
+			const vertexAttribs = new Map<number, EglVertexAttribState>();
+			for (const [idx, attr] of ctx.vertexAttribs ?? []) {
+				vertexAttribs.set(idx >>> 0, {
+					enabled: Boolean(attr.enabled),
+					size: attr.size | 0,
+					type: attr.type >>> 0,
+					normalized: Boolean(attr.normalized),
+					stride: attr.stride | 0,
+					pointer: attr.pointer >>> 0,
+					bufferId: attr.bufferId >>> 0,
+					divisor: attr.divisor >>> 0,
+				});
+			}
+			this.eglContexts.set(handle, {
+				handle,
+				display: ctx.display >>> 0,
+				clearColor: [
+					ctx.clearColor?.[0] ?? 0,
+					ctx.clearColor?.[1] ?? 0,
+					ctx.clearColor?.[2] ?? 0,
+					ctx.clearColor?.[3] ?? 0,
+				],
+				viewport: [
+					ctx.viewport?.[0] ?? 0,
+					ctx.viewport?.[1] ?? 0,
+					ctx.viewport?.[2] ?? 0,
+					ctx.viewport?.[3] ?? 0,
+				],
+				scissor: [
+					ctx.scissor?.[0] ?? 0,
+					ctx.scissor?.[1] ?? 0,
+					ctx.scissor?.[2] ?? 0,
+					ctx.scissor?.[3] ?? 0,
+				],
+				enabledCaps: new Set((ctx.enabledCaps ?? []).map((c) => c >>> 0)),
+				boundBuffers: new Map((ctx.boundBuffers ?? []).map(([t, b]) => [t >>> 0, b >>> 0])),
+				boundTextures: new Map((ctx.boundTextures ?? []).map(([t, tex]) => [t >>> 0, tex >>> 0])),
+				activeTextureUnit: ctx.activeTextureUnit | 0,
+				textureUnits,
+				vertexAttribs,
+				blendSrc: (ctx.blendSrc ?? 0x0302) >>> 0,
+				blendDst: (ctx.blendDst ?? 0x0303) >>> 0,
+				depthMask: ctx.depthMask !== false,
+				depthFunc: (ctx.depthFunc ?? 0x0201) >>> 0,
+				cullMode: (ctx.cullMode ?? 0x0405) >>> 0,
+				frontFace: (ctx.frontFace ?? 0x0901) >>> 0,
+				depthBuffer: new Float32Array(0),
+				boundFramebuffer: (ctx.boundFramebuffer ?? 0) >>> 0,
+				currentProgram: (ctx.currentProgram ?? 0) >>> 0,
+				glError: (ctx.glError ?? GL_NO_ERROR) >>> 0,
+			});
+			trackHandle(handle);
+		}
+
+		for (const [tid, st] of state.eglCurrentByTid ?? []) {
+			this.eglThreadStates.set(tid >>> 0, {
+				display: st.display >>> 0,
+				drawSurface: st.drawSurface >>> 0,
+				readSurface: st.readSurface >>> 0,
+				context: st.context >>> 0,
+				api: (st.api || EGL_OPENGL_ES_API) >>> 0,
+				lastError: (st.lastError ?? EGL_SUCCESS) >>> 0,
+			});
+		}
+
+		if (maxHandle > (this.nextHandle >>> 0)) {
+			this.nextHandle = maxHandle >>> 0;
+		}
+		if (typeof state.nextGlObjectId === 'number' && state.nextGlObjectId > 0) {
+			this.nextGlObjectId = Math.max(this.nextGlObjectId, state.nextGlObjectId | 0);
+		}
+		this.eglLastRecordedError = (state.eglLastRecordedError ?? EGL_SUCCESS) >>> 0;
+		this.eglInitializeCount = state.eglInitializeCount ?? 0;
+		this.eglChooseConfigCount = state.eglChooseConfigCount ?? 0;
+		this.eglCreateWindowSurfaceCount = state.eglCreateWindowSurfaceCount ?? 0;
+		for (const h of state.eglCreateWindowSurfaceHwnds ?? []) {
+			this.recordUnique(this.eglCreateWindowSurfaceHwnds, h);
+		}
+		this.eglMakeCurrentCount = state.eglMakeCurrentCount ?? 0;
+		for (const tid of state.eglMakeCurrentTids ?? []) {
+			this.recordUnique(this.eglMakeCurrentTids, tid);
+		}
+		this.eglSwapBuffersCount = state.eglSwapBuffersCount ?? 0;
+		for (const h of state.eglSwapBuffersHwnds ?? []) {
+			this.recordUnique(this.eglSwapBuffersHwnds, h);
+		}
+		this.eglDestroySurfaceCount = state.eglDestroySurfaceCount ?? 0;
+		this.eglGetErrorCount = state.eglGetErrorCount ?? 0;
 	}
 
 	private setEglError(err: number): void {
@@ -1174,12 +1489,8 @@ export class Win3dEngine {
 				if (ctx && surf && ctx.viewport[2] === 0 && ctx.viewport[3] === 0) {
 					ctx.viewport = [0, 0, surf.width, surf.height];
 				}
-				if (ctxHandle !== 0 && surf && isWebGL2Available()) {
-					if (!this.webgl2Backend) {
-						this.webgl2Backend = new WebGL2EglBackend(surf.width, surf.height);
-					} else {
-						this.webgl2Backend.resize(surf.width, surf.height);
-					}
+				if (ctxHandle !== 0 && surf) {
+					this.ensureWebGL2Backend(surf.width, surf.height);
 				}
 				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, EGL_TRUE, 4);
@@ -1202,6 +1513,9 @@ export class Win3dEngine {
 						surf.width = live.width;
 						surf.height = live.height;
 					}
+				}
+				if (this.eglCurrentContext !== 0 && !this.webgl2Backend) {
+					this.ensureWebGL2Backend(surf.width, surf.height);
 				}
 				if (this.webgl2Backend?.isReady) {
 					const frame = this.webgl2Backend.swapBuffers(surf.width, surf.height);
@@ -1379,6 +1693,10 @@ export class Win3dEngine {
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
+		if (this.eglCurrentContext !== 0 && !this.webgl2Backend && isWebGL2Available()) {
+			const surf = this.eglSurfaces.get(this.eglCurrentDrawSurface);
+			this.ensureWebGL2Backend(surf?.width ?? this.defaultWidth, surf?.height ?? this.defaultHeight);
+		}
 		if (this.webgl2Backend?.isReady) {
 			if (this.webgl2Backend.dispatch(fn, cpu, mem, readArg, returnStdcall)) {
 				return true;

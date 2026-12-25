@@ -20,6 +20,7 @@ import {
 	serializeTimerPoolState,
 	type SerializedTimerPoolState,
 } from './coverageKernel32Ext';
+import type { Win3dEglStateSnapshot } from './win3d';
 
 export const HLE_SNAPSHOT_MAGIC = 'HLE1\0\0\0\0';
 export const HLE_SNAPSHOT_VERSION = 1;
@@ -337,6 +338,7 @@ export interface HleSnapshotHeader {
 		mutexThreadLocks?: Array<[number, Array<[number, number]>]>;
 		mutexTypes?: Array<[number, number]>;
 		condVars?: number[];
+		eglState?: Win3dEglStateSnapshot;
 		windowTree: Win32WindowTreeSnapshot;
 	};
 	bitmaps: HleSnapshotBitmapRef[];
@@ -834,6 +836,12 @@ interface Win32Internal {
 		mutexThreadLocks?: Map<number, Map<number, number>>;
 		mutexTypes?: Map<number, number>;
 		condVars: Set<number>;
+	};
+	libernt?: {
+		win3d?: {
+			exportEglState(): Win3dEglStateSnapshot;
+			importEglState(state: Win3dEglStateSnapshot | null | undefined): void;
+		};
 	};
 	gdi: {
 		objects: Map<number, Record<string, unknown>>;
@@ -1607,6 +1615,7 @@ export function saveX86HleSnapshot(
 						condVars: Array.from(win32Int.modernDlls.condVars.values()).map((k) => k >>> 0),
 					}
 				: {}),
+			...(win32Int.libernt?.win3d ? { eglState: win32Int.libernt.win3d.exportEglState() } : {}),
 			windowTree: tree,
 		},
 		bitmaps,
@@ -2555,6 +2564,10 @@ function restorePostMemoryState(
 				win32Int.modernDlls.condVars.add(cond >>> 0);
 			}
 		}
+	}
+
+	if (w.eglState && win32Int.libernt?.win3d) {
+		win32Int.libernt.win3d.importEglState(w.eglState);
 	}
 
 	if (options.queueActivation) {

@@ -2985,14 +2985,14 @@ export class Win32NetEngine {
 				body: body.byteLength > 0 ? body : undefined,
 			});
 			const resLines: string[] = [`HTTP/1.1 ${res.status} ${res.statusText || defaultStatusText(res.status)}`];
-			let hasContentLength = false;
 			for (const [k, v] of Object.entries(res.headers)) {
-				if (k.toLowerCase() === 'content-length') hasContentLength = true;
+				const lower = k.toLowerCase();
+				if (lower === 'content-length' || lower === 'transfer-encoding' || lower === 'content-encoding') {
+					continue;
+				}
 				resLines.push(`${k}: ${v}`);
 			}
-			if (!hasContentLength) {
-				resLines.push(`Content-Length: ${res.body.byteLength}`);
-			}
+			resLines.push(`Content-Length: ${res.body.byteLength}`);
 			const headBytes = new TextEncoder().encode(`${resLines.join('\r\n')}\r\n\r\n`);
 			sock.recvBuf = concatUint8Arrays([sock.recvBuf.slice(sock.recvOffset), headBytes, res.body]);
 			sock.recvOffset = 0;

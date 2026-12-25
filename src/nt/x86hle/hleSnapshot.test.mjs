@@ -675,3 +675,60 @@ test('hleSnapshot round-trips modernDlls mutexThreadLocks and mutexTypes across 
 	assert.equal(m2.mutexTypes.get(mtx), 0x101);
 	assert.equal(m2.condVars.has(0x0080_5678), true);
 });
+
+test('hleSnapshot round-trips EGL state so eglMakeCurrent/eglQuerySurface/eglSwapBuffers succeed without EGL_BAD_DISPLAY', async () => {
+	const { EGL_TRUE, EGL_SUCCESS, EGL_WIDTH, EGL_HEIGHT } = await import('./win3d.ts');
+	const k1 = await makeKernel('C:\\studio.exe');
+	const win3d1 = k1.win32.libernt?.win3d;
+	assert.ok(win3d1);
+
+	const callEgl = (kernel, fn, args = []) => {
+		const sp = 0x001f_e000;
+		kernel.cpu.regs[4] = sp;
+		kernel.mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) kernel.mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => kernel.mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(kernel.win32.libernt.win3d.dispatch('libEGL.dll', fn, kernel.cpu, kernel.mem, readArg, returnStdcall), true);
+		return kernel.cpu.regs[0] >>> 0;
+	};
+
+	const dpy = callEgl(k1, 'eglGetDisplay', [0]);
+	assert.notEqual(dpy, 0);
+	assert.equal(callEgl(k1, 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const pCfg = k1.mem.heapAlloc(4, true);
+	const pNum = k1.mem.heapAlloc(4, true);
+	assert.equal(callEgl(k1, 'eglChooseConfig', [dpy, 0, pCfg, 1, pNum]), EGL_TRUE);
+	const cfg = k1.mem.readU32(pCfg);
+	const surf = callEgl(k1, 'eglCreateWindowSurface', [dpy, cfg, 0x10078, 0]);
+	const ctx = callEgl(k1, 'eglCreateContext', [dpy, cfg, 0, 0]);
+	assert.equal(callEgl(k1, 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+
+	const rawBytes = saveX86HleSnapshotBytes(k1, { appId: 'egl-snap-test', stage: 'running', codec: 'none' });
+	const decoded = decodeHleSnapshot(rawBytes);
+	assert.ok(decoded.header.win32.eglState);
+
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	restoreX86HleSnapshot(k2, decoded);
+
+	assert.equal(callEgl(k2, 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+	assert.equal(callEgl(k2, 'eglGetError', []), EGL_SUCCESS);
+
+	const pVal = k2.mem.heapAlloc(4, true);
+	assert.equal(callEgl(k2, 'eglQuerySurface', [dpy, surf, EGL_WIDTH, pVal]), EGL_TRUE);
+	assert.ok(k2.mem.readU32(pVal) > 0);
+	assert.equal(callEgl(k2, 'eglQuerySurface', [dpy, surf, EGL_HEIGHT, pVal]), EGL_TRUE);
+	assert.ok(k2.mem.readU32(pVal) > 0);
+
+	assert.equal(callEgl(k2, 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+	assert.equal(callEgl(k2, 'eglGetError', []), EGL_SUCCESS);
+
+	// Backward compatibility: older snapshots lacking win32.eglState still restore cleanly.
+	const legacyDecoded = decodeHleSnapshot(rawBytes);
+	delete legacyDecoded.header.win32.eglState;
+	const k3 = await makeKernel('C:\\placeholder.exe');
+	assert.doesNotThrow(() => restoreX86HleSnapshot(k3, legacyDecoded));
+});
