@@ -1528,6 +1528,9 @@ export class Win3dEngine {
 					}
 				}
 				if (ctxHandle !== 0 && surf) {
+					if (!surf.isPbuffer && this.webgl2Backend?.isReady) {
+						this.webgl2Backend.resize(surf.width, surf.height);
+					}
 					if (this.maybeEmitContextLostAfterRestore('eglMakeCurrent', surf.width, surf.height)) {
 						returnStdcall(cpu, EGL_FALSE, 4);
 						return true;
@@ -1707,6 +1710,9 @@ export class Win3dEngine {
 					if (live && live.width > 0 && live.height > 0) {
 						surf.width = live.width;
 						surf.height = live.height;
+					}
+					if (surf.handle === this.eglCurrentDrawSurface && this.webgl2Backend?.isReady) {
+						this.webgl2Backend.resize(surf.width, surf.height);
 					}
 				}
 				let val = 0;

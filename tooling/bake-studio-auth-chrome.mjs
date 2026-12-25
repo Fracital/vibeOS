@@ -261,6 +261,10 @@ async function main() {
 			patterns: [
 				{ urlPattern: `${baseUrl}/vibestudio-runtime/*`, requestStage: 'Request' },
 				{ urlPattern: `${baseUrl}/roblox-studio/menu-snapshot/*`, requestStage: 'Request' },
+				{ urlPattern: `${baseUrl}/vibedos-wasm/*`, requestStage: 'Request' },
+				{ urlPattern: `${baseUrl}/catalogs/*`, requestStage: 'Request' },
+				{ urlPattern: `${baseUrl}/roblox-studio/manifest.json`, requestStage: 'Request' },
+				{ urlPattern: `${baseUrl}/roblox-studio/chunks/*`, requestStage: 'Request' },
 			],
 		});
 
@@ -346,6 +350,18 @@ async function main() {
 				} else if (u.pathname.startsWith('/roblox-studio/menu-snapshot/')) {
 					rel = u.pathname.replace(/^\/roblox-studio\/menu-snapshot\//, '');
 					localPath = path.join(MENU_SNAP_DIR, rel);
+				} else if (u.pathname.startsWith('/vibedos-wasm/')) {
+					rel = u.pathname.replace(/^\/vibedos-wasm\//, '');
+					localPath = path.join(ROOT, 'dist/vibedos-wasm', rel);
+				} else if (u.pathname.startsWith('/catalogs/')) {
+					rel = u.pathname.replace(/^\/catalogs\//, '');
+					localPath = path.join(ROOT, 'dist/catalogs', rel);
+				} else if (u.pathname === '/roblox-studio/manifest.json') {
+					rel = 'manifest.json';
+					localPath = '/home/dev/.cache/vibeos-roblox-studio/bundle/manifest.json';
+				} else if (u.pathname.startsWith('/roblox-studio/chunks/')) {
+					rel = u.pathname.replace(/^\/roblox-studio\/chunks\//, '');
+					localPath = path.join('/home/dev/.cache/vibeos-roblox-studio/bundle/chunks', rel);
 				}
 				if (localPath && fs.existsSync(localPath) && fs.statSync(localPath).isFile()) {
 					const body = fs.readFileSync(localPath);
@@ -353,10 +369,14 @@ async function main() {
 						? 'text/css'
 						: rel.endsWith('.json')
 							? 'application/json'
-							: rel.endsWith('.gz')
-								? 'application/octet-stream'
-								: 'application/javascript; charset=utf-8';
-					console.log(`[chrome-bake] intercepted ${u.pathname} (${body.length}B)`);
+							: rel.endsWith('.wasm')
+								? 'application/wasm'
+								: rel.endsWith('.gz') || rel.endsWith('.br') || u.pathname.startsWith('/roblox-studio/chunks/')
+									? 'application/octet-stream'
+									: 'application/javascript; charset=utf-8';
+					if (!u.pathname.startsWith('/roblox-studio/chunks/')) {
+						console.log(`[chrome-bake] intercepted ${u.pathname} (${body.length}B)`);
+					}
 					if (rel === 'studio-menu.manifest.json') {
 						try {
 							const mm = JSON.parse(body.toString('utf8'));

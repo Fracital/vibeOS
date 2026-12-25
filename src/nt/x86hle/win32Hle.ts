@@ -1849,6 +1849,10 @@ export class Win32HleSubsystem {
 	// mainInfiniteWaitMaxNetCapMs (25 s) caps total extension while background streams stay open.
 	mainInfiniteWaitTimeoutMs = 15_000;
 	mainInfiniteWaitMaxNetCapMs = 25_000;
+	// Defer start-of-frame cooperative pumping briefly after the main thread calls
+	// SetEvent so QSGThreadedRenderLoop::polishAndSync can enqueue its return-barrier
+	// event in QWaitCondition::wait() before the render thread runs and calls wakeOne().
+	mainSignaledEventGraceFrames = 0;
 	private readonly pid: number;
 	private readonly tid = 1204;
 	private readonly openProcessHandles = new Map<number, number>();
@@ -10167,6 +10171,9 @@ export class Win32HleSubsystem {
 				const work = this.threadpoolWorks.get(pwk);
 				if (work && work.pendingThreads.length > 0) {
 					const curTid = this.threads.getCurrentTid();
+					if (!this.inCooperativeThread) {
+						this.mainSignaledEventGraceFrames = 0;
+					}
 					const remaining: number[] = [];
 					for (const hThread of work.pendingThreads) {
 						const t = this.threads.getThreadByHandle(hThread);
@@ -12296,6 +12303,9 @@ export class Win32HleSubsystem {
 			case 'ExitThread': {
 				const dwExitCode = this.readArg(cpu, 0);
 				const curTid = this.threads.getCurrentTid();
+				if (!this.inCooperativeThread) {
+					this.mainSignaledEventGraceFrames = 0;
+				}
 				this.threads.exitThread(curTid, dwExitCode);
 				if (curTid === this.threads.mainTid) {
 					this.exitCode = dwExitCode >>> 0;
@@ -12684,6 +12694,9 @@ export class Win32HleSubsystem {
 				// in QWaitCondition::wait(); preempting mid-critical-section causes a
 				// lost wake on the return barrier event. The main thread will yield
 				// cleanly when it enters WaitForSingleObjectEx or at frame end.
+				if (ok && !this.inCooperativeThread) {
+					this.mainSignaledEventGraceFrames = 2;
+				}
 				if (ok && (this.waitingForMessage || this.waitingForConsoleInput || this.mainInfiniteWaitDeadlines.size > 0)) {
 					this.onWake?.();
 				}
@@ -12714,6 +12727,9 @@ export class Win32HleSubsystem {
 				const dwMilliseconds = this.readArg(cpu, 1) >>> 0;
 				const bAlertable = isEx && this.readArg(cpu, 2) !== 0;
 				const curTid = this.threads.getCurrentTid();
+				if (!this.inCooperativeThread) {
+					this.mainSignaledEventGraceFrames = 0;
+				}
 				if (bAlertable && this.net.pendingCompletionRoutines > 0) {
 					this.net.runCompletionRoutines(cpu, (addr) => {
 						void this.dispatch(cpu, addr);
@@ -16317,6 +16333,9 @@ export class Win32HleSubsystem {
 				const wMsgFilterMin = this.readArg(cpu, 2) >>> 0;
 				const wMsgFilterMax = this.readArg(cpu, 3) >>> 0;
 				const curTid = this.threads.getCurrentTid();
+				if (!this.inCooperativeThread) {
+					this.mainSignaledEventGraceFrames = 0;
+				}
 				this.pumpExpiredTimers();
 				let qIdx = this.findQueuedMessageIndex(curTid, hWndFilter, wMsgFilterMin, wMsgFilterMax);
 				if (qIdx === -1) {
@@ -16383,6 +16402,9 @@ export class Win32HleSubsystem {
 				const wMsgFilterMax = this.readArg(cpu, 3) >>> 0;
 				const wRemoveMsg = this.readArg(cpu, 4) >>> 0;
 				const curTid = this.threads.getCurrentTid();
+				if (!this.inCooperativeThread) {
+					this.mainSignaledEventGraceFrames = 0;
+				}
 				this.pumpExpiredTimers();
 				let qIdx = this.findQueuedMessageIndex(curTid, hWndFilter, wMsgFilterMin, wMsgFilterMax);
 				if (qIdx === -1) {
@@ -19096,6 +19118,9 @@ export class Win32HleSubsystem {
 				const fWaitAll = isEx ? (dwFlags & 0x0001 /* MWMO_WAITALL */) !== 0 : this.readArg(cpu, 2) !== 0;
 				const bAlertable = isEx && (dwFlags & 0x0002 /* MWMO_ALERTABLE */) !== 0;
 				const curTid = this.threads.getCurrentTid();
+				if (!this.inCooperativeThread) {
+					this.mainSignaledEventGraceFrames = 0;
+				}
 				if (bAlertable && this.net.pendingCompletionRoutines > 0) {
 					this.net.runCompletionRoutines(cpu, (addr) => {
 						void this.dispatch(cpu, addr);

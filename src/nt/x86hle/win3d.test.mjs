@@ -1926,3 +1926,278 @@ test('WebGL2EglBackend.importGlState regenerates mipmaps for textures using mipm
 	b2.importGlState(snap);
 	assert.equal(mipmapCalls, 1, 'importGlState must call generateMipmap for GL_LINEAR_MIPMAP_LINEAR textures');
 });
+
+test('WebGL2EglBackend exportGlState/importGlState round-trips uniformValues and blendColor', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextObj = 1;
+	const replayed = { u2f: [], u4f: [], m4: [], blendColor: [] };
+	const makeGl = (capture) => ({
+		UNPACK_ALIGNMENT: 0x0cf5,
+		PACK_ALIGNMENT: 0x0d05,
+		READ_FRAMEBUFFER: 0x8ca8,
+		createProgram: () => ({ id: nextObj++ }),
+		linkProgram: () => {},
+		useProgram: () => {},
+		getProgramParameter: (_p, pname) => (pname === 0x8b82 ? true : 0),
+		getUniformLocation: (_p, name) => ({ name }),
+		uniform2f: (loc, x, y) => { if (capture) replayed.u2f.push([loc.name, x, y]); },
+		uniform4f: (loc, x, y, z, w) => { if (capture) replayed.u4f.push([loc.name, x, y, z, w]); },
+		uniformMatrix4fv: (loc, transpose, val) => {
+			if (capture) replayed.m4.push([loc.name, transpose, Array.from(val)]);
+		},
+		blendColor: (r, g, b, a) => { if (capture) replayed.blendColor.push([r, g, b, a]); },
+		bindBuffer: () => {},
+		bindFramebuffer: () => {},
+		activeTexture: () => {},
+		bindTexture: () => {},
+		getError: () => 0,
+	});
+	const f32Bits = (v) => {
+		const buf = new ArrayBuffer(4);
+		new Float32Array(buf)[0] = v;
+		return new Uint32Array(buf)[0] >>> 0;
+	};
+	const writeCStr = (s) => {
+		const p = mem.heapAlloc(s.length + 1, true);
+		for (let i = 0; i < s.length; i++) mem.writeU8(p + i, s.charCodeAt(i));
+		mem.writeU8(p + s.length, 0);
+		return p;
+	};
+	const b1 = new WebGL2EglBackend(16, 16, makeGl(false));
+	const call = (b, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(b.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+	const prog = call(b1, 'glCreateProgram', []);
+	call(b1, 'glLinkProgram', [prog]);
+	call(b1, 'glUseProgram', [prog]);
+	const locScale = call(b1, 'glGetUniformLocation', [prog, writeCStr('textureScale')]);
+	const locColor = call(b1, 'glGetUniformLocation', [prog, writeCStr('color')]);
+	const locMat = call(b1, 'glGetUniformLocation', [prog, writeCStr('qt_Matrix')]);
+	call(b1, 'glUniform2f', [locScale, f32Bits(0.25), f32Bits(0.5)]);
+	call(b1, 'glUniform4f', [locColor, f32Bits(1), f32Bits(0.5), f32Bits(0.25), f32Bits(1)]);
+	const pMat = mem.heapAlloc(64, true);
+	for (let i = 0; i < 16; i++) mem.writeF32(pMat + i * 4, i === 0 || i === 5 || i === 10 || i === 15 ? 1 : 0);
+	call(b1, 'glUniformMatrix4fv', [locMat, 1, 0, pMat]);
+	call(b1, 'glBlendColor', [f32Bits(0.2), f32Bits(0.4), f32Bits(0.6), f32Bits(0.8)]);
+
+	const snap = JSON.parse(JSON.stringify(b1.exportGlState()));
+	const b2 = new WebGL2EglBackend(16, 16, makeGl(true));
+	b2.importGlState(snap);
+	assert.deepEqual(replayed.u2f, [['textureScale', 0.25, 0.5]]);
+	assert.deepEqual(replayed.u4f, [['color', 1, 0.5, 0.25, 1]]);
+	assert.equal(replayed.m4.length, 1);
+	assert.equal(replayed.m4[0][0], 'qt_Matrix');
+	assert.equal(replayed.m4[0][1], false);
+	assert.equal(replayed.m4[0][2][0], 1);
+	assert.equal(replayed.m4[0][2][5], 1);
+	assert.equal(replayed.blendColor.length, 1);
+	assert.ok(Math.abs(replayed.blendColor[0][0] - 0.2) < 1e-5);
+	assert.ok(Math.abs(replayed.blendColor[0][3] - 0.8) < 1e-5);
+});
+
+test('Win3dEngine resizes WebGL2EglBackend on eglMakeCurrent/eglQuerySurface before draw when host window grows', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry();
+	const presented = [];
+	const liveSize = { width: 1022, height: 673 };
+	const glStub = {
+		UNPACK_ALIGNMENT: 0x0cf5,
+		PACK_ALIGNMENT: 0x0d05,
+		READ_FRAMEBUFFER: 0x8ca8,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		pixelStorei: () => {},
+		bindFramebuffer: () => {},
+		bindBuffer: () => {},
+		activeTexture: () => {},
+		bindTexture: () => {},
+		useProgram: () => {},
+		readPixels: (_x, _y, w, h, _fmt, _type, dst) => {
+			dst.fill(0xff, 0, w * h * 4);
+		},
+		getError: () => 0,
+	};
+	const call = (engine, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(engine.dispatch('libEGL.dll', fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+	const engine = new Win3dEngine(imports, {
+		getWindowSize: () => ({ ...liveSize }),
+		onPresent: (frame) => presented.push({ width: frame.width, height: frame.height }),
+		webgl2Backend: new WebGL2EglBackend(1022, 673, glStub),
+	});
+	const dpy = call(engine, 'eglGetDisplay', [0]);
+	call(engine, 'eglInitialize', [dpy, 0, 0]);
+	const pCfg = mem.heapAlloc(4, true);
+	const pNum = mem.heapAlloc(4, true);
+	call(engine, 'eglChooseConfig', [dpy, 0, pCfg, 1, pNum]);
+	const cfg = mem.readU32(pCfg);
+	const surf = call(engine, 'eglCreateWindowSurface', [dpy, cfg, 0x10078, 0]);
+	const ctx = call(engine, 'eglCreateContext', [dpy, cfg, 0, 0]);
+	call(engine, 'eglMakeCurrent', [dpy, surf, surf, ctx]);
+
+	const snap = JSON.parse(JSON.stringify(engine.exportEglState()));
+	const engine2 = new Win3dEngine(new HleImportRegistry(), {
+		getWindowSize: () => ({ ...liveSize }),
+		onPresent: (frame) => presented.push({ width: frame.width, height: frame.height }),
+		webgl2Backend: new WebGL2EglBackend(1022, 673, glStub),
+	});
+	engine2.importEglState(snap);
+
+	liveSize.width = 1438;
+	liveSize.height = 872;
+	call(engine2, 'eglMakeCurrent', [dpy, surf, surf, ctx]);
+	call(engine2, 'eglSwapBuffers', [dpy, surf]);
+	assert.deepEqual(presented[presented.length - 1], { width: 1438, height: 872 });
+});
+
+test('WebGL2EglBackend.glViewport resizes default FBO 0 canvas before draw but leaves offscreen FBOs untouched', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextFb = 1;
+	const glStub = {
+		UNPACK_ALIGNMENT: 0x0cf5,
+		PACK_ALIGNMENT: 0x0d05,
+		READ_FRAMEBUFFER: 0x8ca8,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		viewport: () => {},
+		createFramebuffer: () => ({ id: nextFb++ }),
+		bindFramebuffer: () => {},
+		pixelStorei: () => {},
+		readPixels: (_x, _y, w, h, _fmt, _type, dst) => {
+			dst.fill(0xff, 0, w * h * 4);
+		},
+		getError: () => 0,
+	};
+	const backend = new WebGL2EglBackend(1022, 673, glStub);
+	const call = (fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+	// Calling glViewport on a non-zero FBO must NOT resize the default canvas.
+	const pFb = mem.heapAlloc(4, true);
+	call('glGenFramebuffers', [1, pFb]);
+	const fbId = mem.readU32(pFb);
+	call('glBindFramebuffer', [0x8d40, fbId]);
+	call('glViewport', [0, 0, 512, 256]);
+	const fboFrame = backend.swapBuffers(1022, 673);
+	assert.equal(fboFrame.width, 1022);
+	assert.equal(fboFrame.height, 673);
+
+	// Calling glViewport(0, 0, 1438, 872) on default FBO 0 must resize immediately.
+	call('glBindFramebuffer', [0x8d40, 0]);
+	call('glViewport', [0, 0, 1438, 872]);
+	const resizedFrame = backend.swapBuffers(1438, 872);
+	assert.equal(resizedFrame.width, 1438);
+	assert.equal(resizedFrame.height, 872);
+});
+
+test('WebGL2EglBackend.exportGlState reads back GPU-populated GL_RGBA textures created with NULL pixels', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	const uploaded = [];
+	const expected = new Uint8Array([
+		10, 20, 30, 255, 40, 50, 60, 255,
+		70, 80, 90, 255, 100, 110, 120, 255,
+	]);
+	let nextTex = 1;
+	let nextFb = 1;
+	let attachedTex = null;
+	let deletedFbs = 0;
+	const makeGl = (recordUploads) => ({
+		UNPACK_ALIGNMENT: 0x0cf5,
+		PACK_ALIGNMENT: 0x0d05,
+		READ_FRAMEBUFFER: 0x8ca8,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		pixelStorei: () => {},
+		createTexture: () => ({ id: nextTex++ }),
+		bindTexture: () => {},
+		activeTexture: () => {},
+		texParameteri: () => {},
+		texImage2D: (_target, _lvl, internalformat, w, h, _border, fmt, type, pixels) => {
+			if (recordUploads && pixels) {
+				uploaded.push({ internalformat, w, h, fmt, type, data: Array.from(pixels) });
+			}
+		},
+		createFramebuffer: () => ({ id: nextFb++ }),
+		bindFramebuffer: () => {},
+		framebufferTexture2D: (_target, _att, _texTarget, tex) => {
+			attachedTex = tex;
+		},
+		checkFramebufferStatus: () => (attachedTex ? 0x8cd5 : 0x8cd6),
+		readPixels: (_x, _y, w, h, _fmt, _type, dst) => {
+			assert.equal(w, 2);
+			assert.equal(h, 2);
+			assert.ok(attachedTex);
+			dst.set(expected);
+		},
+		deleteFramebuffer: () => {
+			deletedFbs++;
+		},
+		useProgram: () => {},
+		bindBuffer: () => {},
+		getError: () => 0,
+	});
+	const b1 = new WebGL2EglBackend(16, 16, makeGl(false));
+	const call = (b, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(b.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+	const pTex = mem.heapAlloc(4, true);
+	call(b1, 'glGenTextures', [1, pTex]);
+	const texId = mem.readU32(pTex);
+	call(b1, 'glBindTexture', [0x0de1, texId]);
+	// Created with NULL pixels (like Qt5 glyph cache / FBO texture).
+	call(b1, 'glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, 0]);
+
+	const snap = JSON.parse(JSON.stringify(b1.exportGlState()));
+	assert.equal(deletedFbs, 1);
+	assert.ok(snap.textures.length === 1);
+	assert.ok(snap.textures[0].pixelsB64 && snap.textures[0].pixelsB64.length > 0);
+
+	const b2 = new WebGL2EglBackend(16, 16, makeGl(true));
+	b2.importGlState(snap);
+	assert.equal(uploaded.length, 1);
+	assert.deepEqual(uploaded[0].data, Array.from(expected));
+});

@@ -171,7 +171,13 @@ export interface StartPageResumeThreadsLike {
 
 export interface StartPageResumeKernelLike {
 	cpu: { eip: number; instructionCount: number };
-	mem: { u8?: Uint8Array; byteLength?: number; readU32(addr: number): number };
+	mem: {
+		u8?: Uint8Array;
+		byteLength?: number;
+		readU32(addr: number): number;
+		readU8?(addr: number): number;
+		writeU8?(addr: number, val: number): void;
+	};
 	threads?: StartPageResumeThreadsLike;
 	win32: {
 		exited: boolean;
@@ -524,6 +530,40 @@ export function measureStartPageSurface(
 	};
 }
 
+export const START_PAGE_MIN_SIDEBAR_BLUE_PIXELS = 2000;
+
+/**
+ * Returns true when the left navigation sidebar strip (x: 10..70, y: 120..400)
+ * shows the Start Page blue sidebar background, indicating the Start Page
+ * shell is already active even before template cards finish painting.
+ */
+export function isStartPageSidebarVisible(
+	fb: { width: number; height: number; rgba: Uint8ClampedArray } | null,
+): boolean {
+	if (!fb || fb.width < 70 || fb.height < 400 || !fb.rgba) return false;
+	const { width, height, rgba } = fb;
+	const y0 = Math.max(0, Math.min(height, 120));
+	const y1 = Math.max(y0, Math.min(height, 400));
+	const x0 = Math.max(0, Math.min(width, 10));
+	const x1 = Math.max(x0, Math.min(width, 70));
+	let bluePixels = 0;
+	for (let y = y0; y < y1; y++) {
+		const row = y * width * 4;
+		for (let x = x0; x < x1; x++) {
+			const i = row + x * 4;
+			const r = rgba[i]!;
+			const g = rgba[i + 1]!;
+			const b = rgba[i + 2]!;
+			const a = rgba[i + 3]!;
+			if (a > 0 && b > 120 && b > r + 40 && g > 50) {
+				bluePixels++;
+				if (bluePixels >= START_PAGE_MIN_SIDEBAR_BLUE_PIXELS) return true;
+			}
+		}
+	}
+	return false;
+}
+
 export const START_PAGE_MIN_PAINTED_DISTINCT_COLORS = 8;
 
 /**
@@ -677,6 +717,7 @@ export function createStudioStartPageResumeController(
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let disposed = false;
 	let nonIdleTicks = 0;
+	let idleEipTicks = 0;
 	let preTriggerExposeCount = 0;
 	let triggerAttempts = 0;
 	let lastTriggerAtMs = 0;
@@ -735,6 +776,24 @@ export function createStudioStartPageResumeController(
 				1_000_000,
 			);
 			if (inst.returnedNormally && inst.retVal > 0x10000) {
+				if (
+					prebakedAuthenticated &&
+					typeof kernel.mem.readU8 === 'function' &&
+					typeof kernel.mem.writeU8 === 'function'
+				) {
+					const modelPtr = kernel.mem.readU32((inst.retVal + 0x0c) >>> 0);
+					if (modelPtr > 0x10000) {
+						const isFetching = kernel.mem.readU8((modelPtr + 0x14) >>> 0);
+						const vecPtr = kernel.mem.readU32((modelPtr + 0x10) >>> 0);
+						const vecLen = vecPtr > 0x10000 ? kernel.mem.readU32((vecPtr + 4) >>> 0) : 0;
+						if (isFetching === 1 && vecLen === 0) {
+							kernel.mem.writeU8((modelPtr + 0x14) >>> 0, 0);
+							log?.(
+								`[startpage-resume] cleared stale TemplatePageModel.isFetching=1 (model=0x${modelPtr.toString(16)}, vecLen=0) before refresh`,
+							);
+						}
+					}
+				}
 				const ref = await kernel.invokeGuestThiscall(
 					ROBLOX_TEMPLATE_CTRL_REFRESH_VA,
 					inst.retVal,
@@ -751,7 +810,7 @@ export function createStudioStartPageResumeController(
 			);
 		} finally {
 			state.inFlight = false;
-			if (!state.triggered) state.status = 'waiting';
+			state.status = state.triggered ? 'triggered' : 'waiting';
 			emit();
 		}
 	};
@@ -765,7 +824,18 @@ export function createStudioStartPageResumeController(
 		// Never hijack tid 0x4b4 mid-execution; only enter showStartPage() when the
 		// GUI thread is parked at MsgWaitForMultipleObjectsEx (0xf10003e0) with
 		// waitingForMessage=true (unless explicitly forced by caller).
-		if (!force && !isGuiThreadParkedAtMsgWait(kernel)) return { ...state };
+		if (
+			!force &&
+			!isGuiThreadParkedAtMsgWait(kernel) &&
+			!(
+				prebakedAuthenticated &&
+				idleEipTicks >= 2 &&
+				(kernel.cpu.eip >>> 0) === ROBLOX_GUI_IDLE_EIP &&
+				countGuiThreadQueuedMessages(kernel) === 0
+			)
+		) {
+			return { ...state };
+		}
 		// Never invoke showStartPage() more than once; if the surface is still unpainted
 		// after a prior call, only request a WM_PAINT expose without re-entering guest code.
 		if (state.isStartPageShown) {
@@ -779,10 +849,8 @@ export function createStudioStartPageResumeController(
 		if (state.triggered && !force) return { ...state };
 
 		const startPageHwnd = resolveStartPageHwnd(kernel);
-		const surfBefore = measureStartPageSurface(
-			kernel.getWindowFramebuffer(startPageHwnd),
-			startPageHwnd,
-		);
+		const startPageFb = kernel.getWindowFramebuffer(startPageHwnd);
+		const surfBefore = measureStartPageSurface(startPageFb, startPageHwnd);
 		if (!force && isStartPageSurfacePainted(surfBefore)) {
 			state.triggered = true;
 			state.status = 'skipped-already-painted';
@@ -791,6 +859,28 @@ export function createStudioStartPageResumeController(
 			emit();
 			stop();
 			return { ...state };
+		}
+		if (!force && prebakedAuthenticated && isStartPageSidebarVisible(startPageFb)) {
+			const bpHits = countUtf16LeInMemory(kernel.mem, 'Baseplate');
+			const cbpHits = countUtf16LeInMemory(kernel.mem, 'Classic Baseplate');
+			if (bpHits > 0 && cbpHits > 0) {
+				requestStartPageExpose(kernel, startPageHwnd);
+				state.triggered = true;
+				state.isStartPageShown = true;
+				state.status = 'skipped-already-painted';
+				state.utf16BaseplateBefore = bpHits;
+				state.utf16ClassicBaseplateBefore = cbpHits;
+				state.utf16BaseplateAfter = bpHits;
+				state.utf16ClassicBaseplateAfter = cbpHits;
+				state.surfaceBefore = surfBefore;
+				state.surfaceAfter = surfBefore;
+				log?.(
+					`[startpage-resume] Start Page sidebar visible and template model populated (BP=${bpHits}, CBP=${cbpHits}); skipping showStartPage() to avoid wiping model and requesting expose`,
+				);
+				emit();
+				stop();
+				return { ...state };
+			}
 		}
 
 		if (!isStartPageControllerLive(kernel.mem)) {
@@ -915,9 +1005,22 @@ export function createStudioStartPageResumeController(
 		// with waitingForMessage === true. Never invoke showStartPage() while tid 0x4b4
 		// is actively executing guest code, because hijacking its live stack mid-dispatch
 		// deadlocks Qt locks on 0x70218/0x7021c.
-		if (!isGuiThreadParkedAtMsgWait(kernel)) {
-			nonIdleTicks = 0;
-			return;
+		const parkedAtMsgWait = isGuiThreadParkedAtMsgWait(kernel);
+		if (!parkedAtMsgWait) {
+			if (
+				prebakedAuthenticated &&
+				(kernel.cpu.eip >>> 0) === ROBLOX_GUI_IDLE_EIP &&
+				countGuiThreadQueuedMessages(kernel) === 0
+			) {
+				idleEipTicks++;
+			} else {
+				idleEipTicks = 0;
+				nonIdleTicks = 0;
+				return;
+			}
+			if (idleEipTicks < 2) return;
+		} else {
+			idleEipTicks = 0;
 		}
 		// Prefer zero pending messages belonging to mainTid (0x4b4). Global
 		// win32.messageQueue entries targeting other threads are excluded by

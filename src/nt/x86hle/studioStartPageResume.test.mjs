@@ -381,3 +381,168 @@ test('formatStartPageWindowGeometry walks ancestor chain when MainWindow is not 
 		'rects[qv(0x10078)=0,0 936x720; parent(0x1005c)=0,30 1278x720; top(0x10024)=10,20 1280x760; qvW/mwW=73.1%]',
 	);
 });
+
+test('post-showStartPage timer does not double-refresh TemplatePageController while fetch is in flight', async () => {
+	const memBuf = new Uint8Array(4096);
+	writeUtf16Le(memBuf, 100, 'Baseplate');
+	writeUtf16Le(memBuf, 200, 'Baseplate');
+	writeUtf16Le(memBuf, 300, 'Classic Baseplate');
+	const calls = [];
+	const kernel = {
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+		mem: {
+			u8: memBuf,
+			byteLength: memBuf.byteLength,
+			readU32: (addr) => (addr === ROBLOX_START_PAGE_QML_CONTROLLER_THIS ? 0x0500_0000 : 0),
+		},
+		win32: { exited: false, waitingForMessage: true, messageQueue: [], windows: new Map() },
+		getWindowFramebuffer: () => null,
+		invokeGuestThiscall: async (va, thisPtr) => {
+			calls.push({ va, thisPtr });
+			if (va === ROBLOX_SHOW_START_PAGE_VA) {
+				memBuf.fill(0);
+				return { retVal: 0, returnedNormally: true, instructions: 100, espDelta: 0 };
+			}
+			if (va === ROBLOX_TEMPLATE_CTRL_INSTANCE_VA) {
+				return { retVal: 0x0500_0000, returnedNormally: true, instructions: 10, espDelta: 0 };
+			}
+			return { retVal: 1, returnedNormally: true, instructions: 20, espDelta: 0 };
+		},
+	};
+	const ctrl = createStudioStartPageResumeController({
+		kernel,
+		prebakedAuthenticated: true,
+		getFramebufferUpdates: () => 1,
+	});
+	const st = await ctrl.triggerNow(true);
+	assert.equal(st.utf16BaseplateBefore, 3);
+	assert.equal(st.utf16BaseplateAfter, 0);
+	assert.equal(st.modelRefreshAttempted, false);
+
+	await new Promise((r) => setTimeout(r, 4200));
+	const after = ctrl.getState();
+	assert.equal(after.modelRefreshAttempted, false);
+	assert.equal(calls.some((c) => c.va === ROBLOX_TEMPLATE_CTRL_REFRESH_VA), false);
+	ctrl.stop();
+});
+
+test('skips showStartPage when prebaked sidebar is visible and template model is populated', async () => {
+	const width = 400;
+	const height = 420;
+	const rgba = new Uint8ClampedArray(width * height * 4);
+	// Fill entire canvas with flat #f5f5f5 (unpainted card grid)
+	for (let i = 0; i < rgba.length; i += 4) {
+		rgba[i] = 0xf5;
+		rgba[i + 1] = 0xf5;
+		rgba[i + 2] = 0xf5;
+		rgba[i + 3] = 0xff;
+	}
+	// Paint Start Page blue left sidebar strip (x: 0..80, y: 0..420)
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < 80; x++) {
+			const i = (y * width + x) * 4;
+			rgba[i] = 0x00;
+			rgba[i + 1] = 0x74;
+			rgba[i + 2] = 0xbd;
+			rgba[i + 3] = 0xff;
+		}
+	}
+	const bpBytes = Buffer.from('Baseplate', 'utf16le');
+	const cbpBytes = Buffer.from('Classic Baseplate', 'utf16le');
+	const ram = new Uint8Array(bpBytes.length + cbpBytes.length + 16);
+	ram.set(bpBytes, 0);
+	ram.set(cbpBytes, bpBytes.length + 4);
+	const logs = [];
+	const showCalls = [];
+	const postedMessages = [];
+	const kernel = {
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+		mem: {
+			u8: ram,
+			byteLength: ram.byteLength,
+			readU32: (addr) => (addr === ROBLOX_START_PAGE_QML_CONTROLLER_THIS ? 0x0500_0000 : 0),
+		},
+		win32: {
+			exited: false,
+			waitingForMessage: true,
+			messageQueue: postedMessages,
+			windows: new Map([[0x10078, { hwnd: 0x10078, width, height, visible: true }]]),
+		},
+		getWindowFramebuffer: () => ({ width, height, rgba }),
+		invokeGuestThiscall: async (va, thisPtr) => {
+			showCalls.push({ va, thisPtr });
+			return { retVal: 0, returnedNormally: true, instructions: 1, espDelta: 0 };
+		},
+	};
+	const ctrl = createStudioStartPageResumeController({
+		kernel,
+		prebakedAuthenticated: true,
+		getFramebufferUpdates: () => 1,
+		log: (m) => logs.push(m),
+	});
+	const st = await ctrl.triggerNow(false);
+	assert.equal(st.status, 'skipped-already-painted');
+	assert.equal(st.isStartPageShown, true);
+	assert.equal(st.triggered, true);
+	assert.equal(showCalls.length, 0);
+	assert.ok(st.utf16BaseplateAfter > 0);
+	assert.ok(st.utf16ClassicBaseplateAfter > 0);
+	assert.ok(logs.some((l) => l.includes('skipping showStartPage()')));
+	ctrl.stop();
+});
+
+test('refreshModelOnce clears stale TemplatePageModel.isFetching=1 when vecLen=0 and leaves it when vecLen>0', async () => {
+	const runCase = async (vecLen) => {
+		const ctrlPtr = 0x06b7_8f40;
+		const modelPtr = 0x13d3_e2a0;
+		const vecPtr = 0x13f1_de80;
+		const u8Map = new Map([[modelPtr + 0x14, 1]]);
+		const u32Map = new Map([
+			[ctrlPtr + 0x0c, modelPtr],
+			[modelPtr + 0x10, vecPtr],
+			[vecPtr + 4, vecLen],
+		]);
+		const logs = [];
+		let isFetchingAtRefresh = null;
+		const kernel = {
+			cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+			mem: {
+				u8: new Uint8Array(64),
+				byteLength: 64,
+				readU32: (addr) => u32Map.get(addr >>> 0) ?? 0,
+				readU8: (addr) => u8Map.get(addr >>> 0) ?? 0,
+				writeU8: (addr, val) => u8Map.set(addr >>> 0, val & 0xff),
+			},
+			win32: { exited: false, waitingForMessage: true, messageQueue: [], windows: new Map() },
+			getWindowFramebuffer: () => null,
+			invokeGuestThiscall: async (va) => {
+				if (va === ROBLOX_TEMPLATE_CTRL_INSTANCE_VA) {
+					return { retVal: ctrlPtr, returnedNormally: true, instructions: 10, espDelta: 0 };
+				}
+				if (va === ROBLOX_TEMPLATE_CTRL_REFRESH_VA) {
+					isFetchingAtRefresh = u8Map.get(modelPtr + 0x14);
+				}
+				return { retVal: 1, returnedNormally: true, instructions: 20, espDelta: 0 };
+			},
+		};
+		const ctrl = createStudioStartPageResumeController({
+			kernel,
+			prebakedAuthenticated: true,
+			getFramebufferUpdates: () => 1,
+			pollIntervalMs: 10,
+			log: (m) => logs.push(m),
+		});
+		ctrl.start();
+		await new Promise((r) => setTimeout(r, 80));
+		ctrl.stop();
+		return { isFetchingAtRefresh, logs };
+	};
+
+	const stale = await runCase(0);
+	assert.equal(stale.isFetchingAtRefresh, 0);
+	assert.ok(stale.logs.some((l) => l.includes('cleared stale TemplatePageModel.isFetching=1')));
+
+	const populated = await runCase(2);
+	assert.equal(populated.isFetchingAtRefresh, 1);
+	assert.equal(populated.logs.some((l) => l.includes('cleared stale TemplatePageModel.isFetching=1')), false);
+});

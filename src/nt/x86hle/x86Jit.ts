@@ -27,6 +27,16 @@ for (let i = 0; i < 256; i++) {
 	PARITY_TABLE[i] = bits === 0 ? 1 : 0;
 }
 
+// Precomputed 256-entry Castagnoli CRC32C lookup table (polynomial 0x82f63b78).
+const CRC32C_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+	let c = i;
+	for (let b = 0; b < 8; b++) {
+		c = (c & 1) !== 0 ? ((c >>> 1) ^ 0x82f6_3b78) >>> 0 : (c >>> 1);
+	}
+	CRC32C_TABLE[i] = c >>> 0;
+}
+
 // Reusable 16-byte scratch buffer for SSSE3 PSHUFB (avoids per-block heap allocation).
 const PSHUFB_SCRATCH = new Uint8Array(16);
 
@@ -62,6 +72,7 @@ type CompiledBlockFn = (
 	maxIters: number,
 	S: Uint8Array,
 	sseRound: (val: number, mxcsr: number) => number,
+	C: Uint32Array,
 ) => number;
 
 interface CompiledBlock {
@@ -1505,6 +1516,7 @@ class BlockCompiler {
 			op2 !== 0x2a &&
 			op2 !== 0x2c &&
 			op2 !== 0x2d &&
+			op2 !== 0x38 &&
 			op2 !== 0x51 &&
 			op2 !== 0x58 &&
 			op2 !== 0x59 &&
@@ -1805,7 +1817,38 @@ class BlockCompiler {
 				return true;
 			}
 
-			case 0x38: { // Three-byte 0x0F 0x38 (SSSE3 / SSE4.1)
+			case 0x38: { // Three-byte 0x0F 0x38 (SSSE3 / SSE4.1 / SSE4.2)
+				if (rep === 0xf2) {
+					if (!this.canFetch(1)) break;
+					const op3 = this.fetchU8();
+					if (op3 === 0xf0) { // CRC32 r32, r/m8 (F2 0F 38 F0)
+						const m = this.decodeModRm(useFs);
+						if (!m) { this.eip = insnEip; return false; }
+						const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+						const src = this.readRm(m, 8);
+						const dst = this.writeReg(m.reg);
+						const body = `${prefix}ua = ${this.readReg(m.reg)}; ub = ${src}; ${dst} = ((ua >>> 8) ^ C[(ua ^ ub) & 255]) >>> 0;`;
+						this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+						return true;
+					}
+					if (op3 === 0xf1) { // CRC32 r32, r/m16|32 (F2 [66] 0F 38 F1)
+						const m = this.decodeModRm(useFs);
+						if (!m) { this.eip = insnEip; return false; }
+						const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+						const dst = this.writeReg(m.reg);
+						if (op16) {
+							const src = this.readRm(m, 16);
+							const body = `${prefix}ua = ${this.readReg(m.reg)}; ub = ${src}; ua = ((ua >>> 8) ^ C[(ua ^ ub) & 255]) >>> 0; ua = ((ua >>> 8) ^ C[(ua ^ (ub >>> 8)) & 255]) >>> 0; ${dst} = ua;`;
+							this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+						} else {
+							const src = this.readRm(m, 32);
+							const body = `${prefix}ua = ${this.readReg(m.reg)}; ub = ${src}; ua = ((ua >>> 8) ^ C[(ua ^ ub) & 255]) >>> 0; ua = ((ua >>> 8) ^ C[(ua ^ (ub >>> 8)) & 255]) >>> 0; ua = ((ua >>> 8) ^ C[(ua ^ (ub >>> 16)) & 255]) >>> 0; ua = ((ua >>> 8) ^ C[(ua ^ (ub >>> 24)) & 255]) >>> 0; ${dst} = ua;`;
+							this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+						}
+						return true;
+					}
+					break;
+				}
 				if (rep !== 0 || !this.canFetch(1)) break;
 				const op3 = this.fetchU8();
 				if (op3 === 0x00) { // PSHUFB xmm1/mm1, xmm2/mm2/m128/m64
@@ -2161,7 +2204,7 @@ class BlockCompiler {
 				const i2 = (imm >>> 4) & 3;
 				const i3 = (imm >>> 6) & 3;
 				if (rep === 0xf3) { // PSHUFHW xmm, xmm/m128, imm8
-					const pick16 = (idx: number) => idx < 2 ? `((x${idx + 2}) & 65535)` : `((x${idx}) >>> 16)`;
+					const pick16 = (k: number) => k === 0 ? '(x2 & 65535)' : k === 1 ? '(x2 >>> 16)' : k === 2 ? '(x3 & 65535)' : '(x3 >>> 16)';
 					const picks = [i0, i1, i2, i3].map((k) => pick16(k));
 					const body = `${loadSrc} xmm[${dst}] = x0; xmm[${dst + 1}] = x1; xmm[${dst + 2}] = (${picks[0]} | (${picks[1]} << 16)) >>> 0; xmm[${dst + 3}] = (${picks[2]} | (${picks[3]} << 16)) >>> 0;`;
 					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
@@ -3418,7 +3461,7 @@ class BlockCompiler {
 			lines.push(`return bailInsns >= 0 ? bailInsns : ${insnCount};`);
 		}
 
-		const fn = new Function('regs', 'mem', 'cpu', 'P', 'maxIters', 'S', 'sseRound', lines.join('\n')) as CompiledBlockFn;
+		const fn = new Function('regs', 'mem', 'cpu', 'P', 'maxIters', 'S', 'sseRound', 'C', lines.join('\n')) as CompiledBlockFn;
 
 		return {
 			startEip: this.startEip,
@@ -3774,7 +3817,7 @@ export class X86HleJit {
 			const maxIters = block.isSelfLoop
 				? Math.max(1, (remaining / block.insnCount) | 0)
 				: 1;
-			const ran = block.fn(regs, mem, cpu, PARITY_TABLE, maxIters, PSHUFB_SCRATCH, sseRoundMxcsr);
+			const ran = block.fn(regs, mem, cpu, PARITY_TABLE, maxIters, PSHUFB_SCRATCH, sseRoundMxcsr, CRC32C_TABLE);
 			if (ran === 0) {
 				// Mid-block bailout on first instruction (e.g. DIV by 0): let interpreter throw.
 				break;

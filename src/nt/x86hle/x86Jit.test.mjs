@@ -891,3 +891,75 @@ test('x86Jit parity: PANDN/PEXTRW/PMOVMSKB/PSRLD/PSRAD/PSLLD/PSHUFB/PTEST/SHLD/S
 	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
 	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
 });
+
+test('x86Jit parity: PSHUFHW and Qt5 QDistanceField pack sequence (pshuflw/pshufhw/pshufd 0xd8 + packuswb + movd)', () => {
+	const code = [
+		0x66, 0x0f, 0x6f, 0x03,       // movdqa xmm0, [ebx] (4 dwords: 11, 22, 31, 40)
+		0xf2, 0x0f, 0x70, 0xc8, 0xd8, // pshuflw xmm1, xmm0, 0xd8
+		0xf3, 0x0f, 0x70, 0xc9, 0xd8, // pshufhw xmm1, xmm1, 0xd8
+		0x66, 0x0f, 0x70, 0xc9, 0xd8, // pshufd xmm1, xmm1, 0xd8
+		0x66, 0x0f, 0x67, 0xc9,       // packuswb xmm1, xmm1
+		0x66, 0x0f, 0x7e, 0x4b, 0x20, // movd [ebx+0x20], xmm1
+		// Also test standalone PSHUFHW without later zeroing xmm3:
+		0x66, 0x0f, 0x6f, 0x53, 0x10, // movdqa xmm2, [ebx+0x10]
+		0xf3, 0x0f, 0x70, 0xda, 0xd8, // pshufhw xmm3, xmm2, 0xd8
+		0x66, 0x0f, 0x7f, 0x5b, 0x30, // movdqa [ebx+0x30], xmm3
+		0xcc,                         // int3
+	];
+
+	const initMem = [
+		{
+			addr: DATA_BASE,
+			bytes: [
+				...u32le(11), ...u32le(22), ...u32le(31), ...u32le(40),
+				...u32le(0x1111_2222), ...u32le(0x3333_4444), ...u32le(0x5555_6666), ...u32le(0x7777_8888),
+				...u32le(0), ...u32le(0), ...u32le(0), ...u32le(0),
+				...u32le(0), ...u32le(0), ...u32le(0), ...u32le(0),
+			],
+		},
+	];
+
+	const { cpuInterp, cpuJit, memJit } = assertJitParity({
+		code,
+		initRegs: { [REG.EBX]: DATA_BASE },
+		initMem,
+		checkMemRanges: [[DATA_BASE + 0x20, 0x20]],
+	});
+
+	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
+	assert.deepEqual(Array.from(memJit.readBytes(DATA_BASE + 0x20, 4)), [11, 22, 31, 40]);
+	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
+});
+
+test('x86Jit parity: SSE4.2 CRC32 (r/m8, r/m16, r/m32)', () => {
+	const code = [
+		0xf2, 0x0f, 0x38, 0xf0, 0xc1,       // crc32 eax, cl
+		0xf2, 0x0f, 0x38, 0xf0, 0x03,       // crc32 eax, byte [ebx]
+		0x66, 0xf2, 0x0f, 0x38, 0xf1, 0xc2, // crc32 eax, dx
+		0x66, 0xf2, 0x0f, 0x38, 0xf1, 0x43, 0x02, // crc32 eax, word [ebx+2]
+		0xf2, 0x0f, 0x38, 0xf1, 0xf2,       // crc32 esi, edx
+		0xf2, 0x0f, 0x38, 0xf1, 0x73, 0x04, // crc32 esi, dword [ebx+4]
+		0xf2, 0x0f, 0x38, 0xf1, 0x43, 0x08, // crc32 eax, dword [ebx+8]
+		0xcc,                               // int3
+	];
+	const initMem = [
+		{
+			addr: DATA_BASE,
+			bytes: [0x5a, 0xa5, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12, 0xef, 0xbe, 0xad, 0xde],
+		},
+	];
+	const { cpuInterp, cpuJit } = assertJitParity({
+		code,
+		initRegs: {
+			[REG.EAX]: 0xffff_ffff,
+			[REG.ECX]: 0x0000_0042,
+			[REG.EDX]: 0x1234_5678,
+			[REG.ESI]: 0x1357_9bdf,
+			[REG.EBX]: DATA_BASE,
+		},
+		initMem,
+	});
+	assert.equal(cpuJit.regs[REG.EAX], cpuInterp.regs[REG.EAX], 'CRC32 eax mismatch');
+	assert.equal(cpuJit.regs[REG.ESI], cpuInterp.regs[REG.ESI], 'CRC32 esi mismatch');
+	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
+});

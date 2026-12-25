@@ -2389,6 +2389,7 @@ export class X86HleKernel {
 		this.win32.yieldMainThread = false;
 		const pumpCooperativeThreads = async (): Promise<void> => {
 			if (this.win32.exited || this.win32.inCooperativeThread) return;
+			if (this.win32.mainSignaledEventGraceFrames > 0) return;
 			if (this.suspendedGuiThreads.size > 0) {
 				await this.pumpSuspendedGuiThread(100_000, Number.POSITIVE_INFINITY);
 			}
@@ -2660,13 +2661,17 @@ export class X86HleKernel {
 			}
 
 			if (!this.win32.exited && !this.win32.inCooperativeThread) {
-				const coopThreads = this.threads.getRunnableCooperativeThreads(
-					this.threads.getCurrentTid(),
-					performance.now(),
-				);
-				for (const ct of coopThreads) {
-					if (this.suspendedGuiThreads.has(ct.tid)) continue;
-					await this.threads.runThreadCooperative(ct);
+				if (this.win32.mainSignaledEventGraceFrames > 0) {
+					this.win32.mainSignaledEventGraceFrames--;
+				} else {
+					const coopThreads = this.threads.getRunnableCooperativeThreads(
+						this.threads.getCurrentTid(),
+						performance.now(),
+					);
+					for (const ct of coopThreads) {
+						if (this.suspendedGuiThreads.has(ct.tid)) continue;
+						await this.threads.runThreadCooperative(ct);
+					}
 				}
 			}
 

@@ -1028,7 +1028,9 @@ export class Win32AudioEngine {
 			}
 
 			case 'timeSetEvent': {
-				this.returnStdcall(cpu, 1, 5);
+				// Returning 0 tells Qt5 QEventDispatcherWin32 to fall back to SetTimer / WM_TIMER
+				// instead of dropping <20ms precise timers (such as QUnifiedTimer animations).
+				this.returnStdcall(cpu, 0, 5);
 				return true;
 			}
 
