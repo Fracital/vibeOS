@@ -17460,6 +17460,7 @@ export class Win32HleSubsystem {
 					const moved = x !== win.x || y !== win.y;
 					win.hasExplicitSize = true;
 					this.resizeWindowSurface(win, x, y, w, h);
+					if (moved || sizeChanged) this.invalidateParentOnChildChange(win);
 					await this.sendWindowPosChanged(win, moved, sizeChanged, 0x0014 /* SWP_NOZORDER | SWP_NOACTIVATE */);
 					if (sizeChanged && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 						const lParam = ((h & 0xffff) << 16) | (w & 0xffff);
@@ -17525,6 +17526,9 @@ export class Win32HleSubsystem {
 					}
 					const moved = nx !== win.x || ny !== win.y;
 					this.resizeWindowSurface(win, nx, ny, nw, nh);
+					if ((uFlags & 0x0008) === 0 && (moved || sizeChanged || win.visible !== wasVisible)) {
+						this.invalidateParentOnChildChange(win);
+					}
 					await this.sendWindowPosChanged(win, moved, sizeChanged, uFlags >>> 0);
 					if (win.visible !== wasVisible && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, 0x0018 /* WM_SHOWWINDOW */, win.visible ? 1 : 0, 0);
@@ -19614,6 +19618,9 @@ export class Win32HleSubsystem {
 					}
 					const moved = nx !== win.x || ny !== win.y;
 					this.resizeWindowSurface(win, nx, ny, nw, nh);
+					if ((uFlags & 0x0008) === 0 && (moved || sizeChanged || win.visible !== wasVisible)) {
+						this.invalidateParentOnChildChange(win);
+					}
 					await this.sendWindowPosChanged(win, moved, sizeChanged, uFlags >>> 0);
 					if (win.visible !== wasVisible && win.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
 						await this.callbacks.onInvokeWndProc(win.wndProc, win.hwnd, 0x0018 /* WM_SHOWWINDOW */, win.visible ? 1 : 0, 0);
@@ -24038,6 +24045,16 @@ export class Win32HleSubsystem {
 			win.needsErase = true;
 			this.gdi.rebindWindowSurface(win.hwnd, nextSurface);
 		}
+	}
+
+	private invalidateParentOnChildChange(win: GuestWindow): void {
+		if (!this.isChildWindow(win)) return;
+		const parent = this.windows.get(win.parentHwnd);
+		if (!parent || parent.domBacked || !parent.visible) return;
+		parent.dirty = true;
+		parent.needsPaint = true;
+		parent.hasUpdateRegion = true;
+		if (parent.lastFramebufferSource !== 'present') parent.needsErase = true;
 	}
 
 	private syncDibDc(hdc: number): void {

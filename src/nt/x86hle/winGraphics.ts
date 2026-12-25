@@ -2720,8 +2720,31 @@ export class Win32GraphicsEngine {
 				this.currentGlDc = hdc;
 				this.currentGlHandle = hglrc;
 				if (hglrc !== 0 && !this.glContexts.has(hglrc)) {
-					const ctx = this.createGlContext(hdc, this.defaultWidth, this.defaultHeight);
+					const winSize = this.getWindowSize?.(hdc);
+					const w = winSize && winSize.width > 0 ? winSize.width : this.defaultWidth;
+					const h = winSize && winSize.height > 0 ? winSize.height : this.defaultHeight;
+					const ctx = this.createGlContext(hdc, w, h);
 					this.currentGlHandle = ctx.handle;
+				} else if (hglrc !== 0 && hdc !== 0) {
+					const existing = this.glContexts.get(hglrc);
+					if (existing) {
+						existing.hdc = hdc;
+						const winSize = this.getWindowSize?.(hdc);
+						if (winSize && winSize.width > 0 && winSize.height > 0) {
+							existing.webgl2?.resize(winSize.width, winSize.height);
+							if (existing.width !== winSize.width || existing.height !== winSize.height) {
+								existing.width = winSize.width;
+								existing.height = winSize.height;
+								existing.rgba = new Uint8Array(winSize.width * winSize.height * 4);
+								existing.depth = new Float32Array(winSize.width * winSize.height);
+								existing.depth.fill(existing.clearDepth);
+								existing.viewportX = 0;
+								existing.viewportY = 0;
+								existing.viewportW = winSize.width;
+								existing.viewportH = winSize.height;
+							}
+						}
+					}
 				}
 				returnStdcall(cpu, 1, 2);
 				return true;
@@ -6779,7 +6802,9 @@ export class Win32GraphicsEngine {
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
 		switch (fn) {
-			case 'XInputGetState': {
+			case 'XInputGetState':
+			case 'XInputGetStateEx':
+			case 'Ordinal#100': {
 				// (dwUserIndex, pState)
 				const userIndex = readArg(cpu, 0) >>> 0;
 				const pState = readArg(cpu, 1);
@@ -6803,6 +6828,22 @@ export class Win32GraphicsEngine {
 					}
 				}
 				returnStdcall(cpu, S_OK, 2);
+				return true;
+			}
+			case 'XInputGetBatteryInformation': {
+				// (dwUserIndex, devType, pBatteryInformation)
+				const userIndex = readArg(cpu, 0) >>> 0;
+				const pBatteryInfo = readArg(cpu, 2);
+				const pad = this.gamepads[userIndex];
+				if (!pad || !pad.connected) {
+					returnStdcall(cpu, ERROR_DEVICE_NOT_CONNECTED, 3);
+					return true;
+				}
+				if (pBatteryInfo !== 0) {
+					mem.writeU8(pBatteryInfo, 0); // BATTERY_TYPE_DISCONNECTED
+					mem.writeU8(pBatteryInfo + 1, 0); // BATTERY_LEVEL_EMPTY
+				}
+				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
 			case 'XInputSetState': {

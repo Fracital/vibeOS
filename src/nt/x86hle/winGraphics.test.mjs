@@ -646,3 +646,54 @@ test('OpenGL32 VAO and GL3 core entrypoints pop exact stdcall args without WebGL
 	callStdcall('opengl32.dll', 'glDepthRange', [...f64Pair(0.0), ...f64Pair(1.0)]);
 	assert.equal(cpu.regs[4], espBeforeFallback, 'GL3 fallback calls must preserve esp');
 });
+
+test('xinput1_4 Ordinal#100 (XInputGetStateEx) and XInputGetBatteryInformation preserve stdcall esp', () => {
+	const { callStdcall, cpu, mem } = createHarness();
+	const statePtr = mem.heapAlloc(16, true);
+	const battPtr = mem.heapAlloc(4, true);
+
+	const espBefore = cpu.regs[4];
+	assert.equal(callStdcall('xinput1_4.dll', 'Ordinal#100', [0, statePtr]), 0);
+	assert.equal(callStdcall('xinput1_4.dll', 'XInputGetBatteryInformation', [0, 0, battPtr]), 0);
+	assert.equal(callStdcall('xinput1_4.dll', 'Ordinal#100', [1, statePtr]), 1167);
+	assert.equal(callStdcall('xinput1_4.dll', 'XInputGetBatteryInformation', [1, 0, battPtr]), 1167);
+	assert.equal(cpu.regs[4], espBefore);
+});
+
+test('wglMakeCurrent rebinding existing hglrc updates target DC and resizes context', () => {
+	const sizes = new Map([
+		[0x1111, { width: 32, height: 24 }],
+		[0x2222, { width: 64, height: 48 }],
+	]);
+	const mem = new GuestMemory();
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry(mem);
+	const presented = [];
+	const gfx = new Win32GraphicsEngine(imports, {
+		onPresent: (f) => presented.push(f),
+		getWindowSize: (hdc) => sizes.get(hdc) ?? null,
+	});
+	const readArg = (c, i) => mem.readU32(c.regs[4] + 4 + i * 4) >>> 0;
+	const returnStdcall = (c, ret, argc) => {
+		c.regs[0] = ret >>> 0;
+		c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+	};
+	const callGl = (fn, args = []) => {
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+			mem.writeU32(cpu.regs[4], args[i] >>> 0);
+		}
+		cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+		mem.writeU32(cpu.regs[4], 0xdeadbeef);
+		gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {});
+		return cpu.regs[0] >>> 0;
+	};
+
+	const hglrc = callGl('wglCreateContext', [0x1111]);
+	assert.equal(callGl('wglMakeCurrent', [0x2222, hglrc]), 1);
+	callGl('wglSwapBuffers', [0]);
+	assert.equal(presented.length, 1);
+	assert.equal(presented[0].hwnd, 0x2222);
+	assert.equal(presented[0].width, 64);
+	assert.equal(presented[0].height, 48);
+});
