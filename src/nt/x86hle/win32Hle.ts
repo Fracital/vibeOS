@@ -13084,6 +13084,7 @@ export class Win32HleSubsystem {
 						}
 						if (keepWaiting) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, 1);
+							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + 16);
 							this.waitingForMessage = true;
 							return;
 						}
@@ -13236,6 +13237,7 @@ export class Win32HleSubsystem {
 							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread);
 						if (canParkInfinite || canParkFinite) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, 1);
+							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + 16);
 							this.waitingForMessage = true;
 							return;
 						}

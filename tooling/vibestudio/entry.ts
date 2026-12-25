@@ -1767,6 +1767,16 @@ export async function bootRobloxStudio(): Promise<void> {
 			avatar: { x: 553, y: 13 },
 			ui: { x: 349, y: 13 },
 		};
+		// Coordinates from RobloxStudioRibbon.xml <TabPage name="View"> -> <Group name="Show">
+		// (Ribbon content band y=26..106 on the top-level Roblox Studio window).
+		const VIEW_PANEL_COORDS: Record<string, { x: number; y: number }> = {
+			explorer: { x: 36, y: 62 },
+			properties: { x: 96, y: 62 },
+			toolbox: { x: 176, y: 64 },
+			output: { x: 276, y: 42 },
+			scripts: { x: 276, y: 64 },
+			debugger: { x: 380, y: 42 },
+		};
 		const applyInitialLaunchAction = (): void => {
 			if (diag.initialActionApplied || diag.stage !== 'running') return;
 			const viewKey = launchConfig.initialView?.toLowerCase() ?? '';
@@ -1810,19 +1820,22 @@ export async function bootRobloxStudio(): Promise<void> {
 				return;
 			}
 			if (panelKey) {
+				const viewTab = RIBBON_TAB_COORDS.view;
+				const panelBtn = VIEW_PANEL_COORDS[panelKey];
 				diag.initialActionApplied = true;
 				diag.initialActionTarget = `panel:${panelKey}`;
-				// Switch to VIEW tab so Toolbox / Explorer / Properties / Output / Debugger / Scripts
-				// controls are active in the real Studio Ribbon.
-				const viewTab = RIBBON_TAB_COORDS.view;
 				console.info(
-					'[vibestudio] applying initial panel=%s via real VIEW tab click (%d,%d) on 0x%s',
+					'[vibestudio] applying initial panel=%s via VIEW tab (%d,%d) + button (%s) on 0x%s',
 					panelKey,
 					viewTab.x,
 					viewTab.y,
+					panelBtn ? `${panelBtn.x},${panelBtn.y}` : 'none',
 					hwnd.toString(16),
 				);
 				clickMain(viewTab.x, viewTab.y, 400);
+				if (panelBtn) {
+					clickMain(panelBtn.x, panelBtn.y, 1100);
+				}
 				return;
 			}
 			const tabCoord = RIBBON_TAB_COORDS[viewKey];

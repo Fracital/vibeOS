@@ -3026,7 +3026,7 @@ export class X86HleKernel {
 				(bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && getBootBudgetPhase() !== 'steady') ||
 				isResizeSettling() ||
 				!this.win32.waitingForMessage ||
-				this.win32.hasQueuedMessages()
+				(this.win32.hasQueuedMessages() && this.win32.waitHandleCount === 0)
 			) {
 				yieldThenTick();
 				return;
