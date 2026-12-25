@@ -34,6 +34,83 @@ import { spawn } from 'node:child_process';
 
 const PAGE_SIZE = 4096;
 const HLE1_MAGIC = 'HLE1\0\0\0\0';
+const DEFAULT_MAX_HEADER_BYTES = 10 * 1024 * 1024; // 10485760 bytes
+
+function decodePageIndicesRle(raw) {
+	if (!Array.isArray(raw) || raw.length === 0) return [];
+	if (typeof raw[0] === 'number') return raw;
+	const out = [];
+	for (let i = 0; i < raw.length; i++) {
+		const entry = raw[i];
+		if (Array.isArray(entry) && entry.length === 2) {
+			const start = entry[0] >>> 0;
+			const count = entry[1] >>> 0;
+			for (let j = 0; j < count; j++) out.push(start + j);
+		}
+	}
+	return out;
+}
+
+function encodePageIndicesRle(pageIndices) {
+	const runs = [];
+	for (let i = 0; i < pageIndices.length; ) {
+		const start = pageIndices[i];
+		let count = 1;
+		while (i + count < pageIndices.length && pageIndices[i + count] === start + count) {
+			count++;
+		}
+		runs.push([start, count]);
+		i += count;
+	}
+	return runs;
+}
+
+function compactCommittedBits(raw) {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw === 'object' && typeof raw.b64 === 'string') {
+		return { __hleType: 'Uint32Array', b64: raw.b64 };
+	}
+	let arr;
+	if (Array.isArray(raw)) {
+		arr = new Uint32Array(raw);
+	} else if (typeof raw === 'object' && Array.isArray(raw.data)) {
+		arr = new Uint32Array(raw.data);
+	} else if (typeof raw === 'object') {
+		const keys = Object.keys(raw);
+		if (keys.length === 0) {
+			arr = new Uint32Array(0);
+		} else {
+			let maxIdx = -1;
+			for (let i = 0; i < keys.length; i++) {
+				const idx = Number(keys[i]);
+				if (Number.isInteger(idx) && idx >= 0 && idx > maxIdx) maxIdx = idx;
+			}
+			if (maxIdx < 0) return raw;
+			arr = new Uint32Array(maxIdx + 1);
+			for (let i = 0; i < keys.length; i++) {
+				const idx = Number(keys[i]);
+				if (Number.isInteger(idx) && idx >= 0) arr[idx] = Number(raw[keys[i]]) >>> 0;
+			}
+		}
+	} else {
+		return raw;
+	}
+	const bytes = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
+	return { __hleType: 'Uint32Array', b64: bytes.toString('base64') };
+}
+
+function compactBlockEntries(entries) {
+	if (!Array.isArray(entries)) return entries;
+	return entries.map(([k, v]) => {
+		if (!v || typeof v !== 'object') return [k, v];
+		const out = { base: v.base, size: v.size, protect: v.protect };
+		if (v.state !== undefined) out.state = v.state;
+		if (v.committedBits !== undefined) {
+			out.committedBits = compactCommittedBits(v.committedBits);
+		}
+		return [k, out];
+	});
+}
 
 function argValue(name, fallback) {
 	const eq = `--${name}=`;
@@ -162,7 +239,7 @@ export function shrinkHle1Container(full) {
 		}
 	}
 
-	const oldIndices = header.mem.pageIndices;
+	const oldIndices = decodePageIndicesRle(header.mem.pageIndices);
 	const newIndices = [];
 	const keptPages = [];
 	let droppedPages = 0;
@@ -203,7 +280,9 @@ export function shrinkHle1Container(full) {
 	}
 
 	const newPageBlob = Buffer.concat(keptPages);
-	header.mem.pageIndices = newIndices;
+	header.mem.pageIndices = encodePageIndicesRle(newIndices);
+	header.mem.virtualBlocks = compactBlockEntries(header.mem.virtualBlocks);
+	header.mem.imageBlocks = compactBlockEntries(header.mem.imageBlocks);
 
 	// 2. Compact header.mem.heapBlocks: omit redundant "bucket" (recomputed by
 	//    heapBucketForSize on restore) and "free":false (falsy by default).
@@ -254,10 +333,16 @@ async function main() {
 	const chunkSize = chunkMiB * 1024 * 1024;
 	const zstdLevel = Math.max(1, Math.min(19, Number(argValue('zstd-level', '19'))));
 	const brQuality = Math.max(1, Math.min(11, Number(argValue('br-quality', '6'))));
+	const maxHeaderBytes = Math.max(1, Number(argValue('max-header-bytes', String(DEFAULT_MAX_HEADER_BYTES))));
 	const keepRawBin = hasFlag('keep-raw-bin');
 
 	const { manifest: inManifest, manifestSha256: inSha, raw: inRaw, inputWireBytes } = loadInputHle1(inManifestPath);
 	const { raw: shrunkRaw, stats } = shrinkHle1Container(inRaw);
+	if (stats.newHeaderBytes >= maxHeaderBytes) {
+		throw new Error(
+			`HLE1 header size ${stats.newHeaderBytes} bytes exceeds budget (< ${maxHeaderBytes} bytes)`,
+		);
+	}
 
 	fs.mkdirSync(outDir, { recursive: true });
 	const manifestFileName = path.basename(inManifestPath);

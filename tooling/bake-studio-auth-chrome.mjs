@@ -13,6 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
+import { startStudioLocalMirror } from './studio-local-mirror.mjs';
+
 const ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const DIST_RUNTIME_DIR = path.join(ROOT, 'dist/vibestudio-runtime');
 const MENU_SNAP_DIR = path.join(ROOT, 'public/app-bundles/roblox-studio/menu-snapshot');
@@ -203,24 +205,38 @@ async function main() {
 	const runtimeSha = sha256Hex(fs.readFileSync(runtimeJsPath));
 	console.log(`[chrome-bake] local dist/vibestudio-runtime.js sha256=${runtimeSha}`);
 
-	const brave = spawn('/opt/brave.com/brave/brave', [
-		'--headless=new',
-		'--no-sandbox',
-		'--disable-dev-shm-usage',
-		'--disable-gpu-sandbox',
-		'--enable-unsafe-swiftshader',
-		'--use-angle=swiftshader-webgl',
-		'--window-size=1440,900',
-		`--remote-debugging-port=${CDP_PORT}`,
-		`--user-data-dir=${PROFILE_DIR}`,
-		'--no-first-run',
-		'--no-default-browser-check',
-		'--mute-audio',
-		'about:blank',
-	], { stdio: 'ignore' });
-
+	const useLocalMirror = process.argv.includes('--local-mirror');
+	let localMirror = null;
+	let baseUrl = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(/\/+$/, '');
+	let brave = null;
 	let cdp = null;
 	try {
+		if (useLocalMirror) {
+			localMirror = await startStudioLocalMirror({
+				host: '127.0.0.1',
+				port: 0,
+				rootDir: ROOT,
+			});
+			baseUrl = localMirror.baseUrl.replace(/\/+$/, '');
+			console.log(`[chrome-bake] local mirror listening on ${baseUrl}`);
+		}
+
+		brave = spawn('/opt/brave.com/brave/brave', [
+			'--headless=new',
+			'--no-sandbox',
+			'--disable-dev-shm-usage',
+			'--disable-gpu-sandbox',
+			'--enable-unsafe-swiftshader',
+			'--use-angle=swiftshader-webgl',
+			'--window-size=1440,900',
+			`--remote-debugging-port=${CDP_PORT}`,
+			`--user-data-dir=${PROFILE_DIR}`,
+			'--no-first-run',
+			'--no-default-browser-check',
+			'--mute-audio',
+			'about:blank',
+		], { stdio: 'ignore' });
+
 		let wsUrl = '';
 		for (let i = 0; i < 40; i++) {
 			await sleep(250);
@@ -241,11 +257,10 @@ async function main() {
 		await cdp.send('Runtime.enable');
 		await cdp.send('Network.enable');
 		await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
-const BASE_URL = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(/\/+$/, '');
 		await cdp.send('Fetch.enable', {
 			patterns: [
-				{ urlPattern: `${BASE_URL}/vibestudio-runtime/*`, requestStage: 'Request' },
-				{ urlPattern: `${BASE_URL}/roblox-studio/menu-snapshot/*`, requestStage: 'Request' },
+				{ urlPattern: `${baseUrl}/vibestudio-runtime/*`, requestStage: 'Request' },
+				{ urlPattern: `${baseUrl}/roblox-studio/menu-snapshot/*`, requestStage: 'Request' },
 			],
 		});
 
@@ -375,7 +390,7 @@ const BASE_URL = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(
 			throw new Error(`Invalid --stage=${stageArg}; expected final or intermediate`);
 		}
 		const qsgParam = qsgLoopArg ? `&qsg_render_loop=${encodeURIComponent(qsgLoopArg)}` : '';
-		const url = `${BASE_URL}/studiowin?snapshot=${snapArg}${qsgParam}&t=${Date.now()}`;
+		const url = `${baseUrl}/studiowin?snapshot=${snapArg}${qsgParam}&t=${Date.now()}`;
 		console.log(`[chrome-bake] navigating to ${url} (stage=${stageArg}${qsgLoopArg ? ` qsgRenderLoop=${qsgLoopArg}` : ''}${noExportArg ? ' noExport=true' : ''})`);
 		await cdp.send('Page.navigate', { url });
 
@@ -1079,7 +1094,7 @@ const BASE_URL = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(
 			chunkedCodec: 'gzip-per-chunk',
 			bakedAt: new Date().toISOString(),
 			runtimeBundleSha256: runtimeSha,
-			baseUrl: 'https://roblox.in.net',
+			baseUrl,
 			qvLowerNw: lastLowerNw,
 			instructionCountAtCapture: lastState?.bs?.instructionCount || 0,
 			cachedGfxModeAtCapture: lastState?.bs?.cachedGfxMode ?? null,
@@ -1095,7 +1110,8 @@ const BASE_URL = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(
 		console.log(`[chrome-bake] wallSec=${((Date.now() - tStart) / 1000).toFixed(1)} loadavg end: ${os.loadavg().map((v) => v.toFixed(2)).join(', ')}`);
 	} finally {
 		if (cdp) cdp.close();
-		try { brave.kill('SIGKILL'); } catch {}
+		if (brave) { try { brave.kill('SIGKILL'); } catch {} }
+		if (localMirror) { try { await localMirror.close(); } catch {} }
 		try { fs.rmSync(PROFILE_DIR, { recursive: true, force: true }); } catch {}
 	}
 }

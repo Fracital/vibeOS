@@ -52,6 +52,21 @@ export interface HleSnapshotHeapBlock {
 	free: boolean;
 }
 
+export type HleSnapshotSerializedUint32Array =
+	| { __hleType: 'Uint32Array'; b64: string }
+	| { __hleType: 'Uint32Array'; data: number[] }
+	| Record<string, number>
+	| Uint32Array
+	| number[];
+
+export interface HleSnapshotVirtualAllocBlock {
+	base: number;
+	size: number;
+	protect: number;
+	state?: number;
+	committedBits?: HleSnapshotSerializedUint32Array;
+}
+
 export interface HleSnapshotMemState {
 	byteLength: number;
 	stringCursor: number;
@@ -60,8 +75,8 @@ export interface HleSnapshotMemState {
 	heapCursor: number;
 	heapLimit: number;
 	is64BitTeb: boolean;
-	virtualBlocks: Array<[number, VirtualAllocBlock]>;
-	imageBlocks: Array<[number, VirtualAllocBlock]>;
+	virtualBlocks: Array<[number, HleSnapshotVirtualAllocBlock]>;
+	imageBlocks: Array<[number, HleSnapshotVirtualAllocBlock]>;
 	highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }>;
 	heapBlocks: Array<[number, HleSnapshotHeapBlock]>;
 	pageIndices: number[];
@@ -440,6 +455,121 @@ function isPlainJsonSafe(value: unknown): boolean {
 	return typeof value === 'object';
 }
 
+function encodeTypedArrayJson(
+	val: Uint32Array | Uint8Array,
+): { __hleType: 'Uint32Array' | 'Uint8Array'; b64: string } {
+	const bytes = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+	return {
+		__hleType: val instanceof Uint32Array ? 'Uint32Array' : 'Uint8Array',
+		b64: bytesToBase64(bytes),
+	};
+}
+
+function decodeUint32ArrayJson(raw: unknown): Uint32Array | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (raw instanceof Uint32Array) return raw;
+	if (Array.isArray(raw)) return new Uint32Array(raw as number[]);
+	if (typeof raw !== 'object') {
+		throw new Error(`Invalid serialized Uint32Array value: expected object or array, got ${typeof raw}`);
+	}
+	const rec = raw as Record<string, unknown>;
+	if (typeof rec.b64 === 'string') {
+		const bytes = base64ToBytes(rec.b64);
+		if (bytes.byteLength % 4 !== 0) {
+			throw new Error(`Invalid Uint32Array base64 byte length ${bytes.byteLength}: must be a multiple of 4`);
+		}
+		return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+	}
+	if (Array.isArray(rec.data)) {
+		return new Uint32Array(rec.data as number[]);
+	}
+	// Legacy plain-object {"0": ..., "1": ...} produced by JSON.stringify(Uint32Array).
+	const keys = Object.keys(rec);
+	if (keys.length === 0) return new Uint32Array(0);
+	let maxIdx = -1;
+	for (let i = 0; i < keys.length; i++) {
+		const idx = Number(keys[i]);
+		if (Number.isInteger(idx) && idx >= 0 && idx > maxIdx) {
+			maxIdx = idx;
+		}
+	}
+	if (maxIdx < 0) {
+		throw new Error('Invalid serialized Uint32Array plain object: no non-negative integer keys');
+	}
+	const out = new Uint32Array(maxIdx + 1);
+	for (let i = 0; i < keys.length; i++) {
+		const idx = Number(keys[i]);
+		if (Number.isInteger(idx) && idx >= 0) {
+			out[idx] = Number(rec[keys[i]]) >>> 0;
+		}
+	}
+	return out;
+}
+
+function serializeVirtualAllocBlock(block: VirtualAllocBlock): HleSnapshotVirtualAllocBlock {
+	const out: HleSnapshotVirtualAllocBlock = {
+		base: block.base,
+		size: block.size,
+		protect: block.protect,
+	};
+	if (block.state !== undefined) out.state = block.state;
+	if (block.committedBits !== undefined) {
+		out.committedBits = encodeTypedArrayJson(block.committedBits) as { __hleType: 'Uint32Array'; b64: string };
+	}
+	return out;
+}
+
+function restoreVirtualAllocBlock(raw: HleSnapshotVirtualAllocBlock): VirtualAllocBlock {
+	const out: VirtualAllocBlock = {
+		base: raw.base,
+		size: raw.size,
+		protect: raw.protect,
+	};
+	if (raw.state !== undefined) out.state = raw.state;
+	if (raw.committedBits !== undefined) {
+		const bits = decodeUint32ArrayJson(raw.committedBits);
+		if (bits !== undefined) out.committedBits = bits;
+	}
+	return out;
+}
+
+type PageIndexRun = [number, number];
+
+function encodePageIndicesRle(pageIndices: readonly number[]): PageIndexRun[] {
+	const runs: PageIndexRun[] = [];
+	const n = pageIndices.length;
+	for (let i = 0; i < n; ) {
+		const start = pageIndices[i];
+		let count = 1;
+		while (i + count < n && pageIndices[i + count] === start + count) {
+			count++;
+		}
+		runs.push([start, count]);
+		i += count;
+	}
+	return runs;
+}
+
+function decodePageIndicesRle(raw: unknown): number[] {
+	if (!Array.isArray(raw) || raw.length === 0) return [];
+	// Legacy flat number[] fallback.
+	if (typeof raw[0] === 'number') {
+		return raw as number[];
+	}
+	const out: number[] = [];
+	for (let i = 0; i < raw.length; i++) {
+		const entry = raw[i];
+		if (Array.isArray(entry) && entry.length === 2) {
+			const start = entry[0] >>> 0;
+			const count = entry[1] >>> 0;
+			for (let j = 0; j < count; j++) {
+				out.push(start + j);
+			}
+		}
+	}
+	return out;
+}
+
 function sanitizeForJson(obj: Record<string, unknown>, skipKeys?: ReadonlySet<string>): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
 	for (const [key, val] of Object.entries(obj)) {
@@ -450,9 +580,9 @@ function sanitizeForJson(obj: Record<string, unknown>, skipKeys?: ReadonlySet<st
 		} else if (val instanceof Map) {
 			out[key] = { __hleType: 'Map', entries: Array.from(val.entries()) };
 		} else if (val instanceof Uint32Array) {
-			out[key] = { __hleType: 'Uint32Array', data: Array.from(val) };
+			out[key] = encodeTypedArrayJson(val);
 		} else if (val instanceof Uint8Array) {
-			out[key] = { __hleType: 'Uint8Array', data: Array.from(val) };
+			out[key] = encodeTypedArrayJson(val);
 		} else if (Array.isArray(val)) {
 			out[key] = val.map((item) =>
 				item && typeof item === 'object' && !Array.isArray(item)
@@ -485,11 +615,25 @@ function hydrateFromJson(value: unknown): unknown {
 			(rec.entries as Array<[unknown, unknown]>).map(([k, v]) => [k, hydrateFromJson(v)]),
 		);
 	}
-	if (rec.__hleType === 'Uint32Array' && Array.isArray(rec.data)) {
-		return new Uint32Array(rec.data as number[]);
+	if (rec.__hleType === 'Uint32Array') {
+		if (typeof rec.b64 === 'string') {
+			const bytes = base64ToBytes(rec.b64);
+			if (bytes.byteLength % 4 !== 0) {
+				throw new Error(`Invalid Uint32Array base64 byte length ${bytes.byteLength}: must be a multiple of 4`);
+			}
+			return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+		}
+		if (Array.isArray(rec.data)) {
+			return new Uint32Array(rec.data as number[]);
+		}
 	}
-	if (rec.__hleType === 'Uint8Array' && Array.isArray(rec.data)) {
-		return new Uint8Array(rec.data as number[]);
+	if (rec.__hleType === 'Uint8Array') {
+		if (typeof rec.b64 === 'string') {
+			return base64ToBytes(rec.b64);
+		}
+		if (Array.isArray(rec.data)) {
+			return new Uint8Array(rec.data as number[]);
+		}
 	}
 	const out: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(rec)) {
@@ -1351,8 +1495,8 @@ export function saveX86HleSnapshot(
 			heapCursor: memInt.heapCursor >>> 0,
 			heapLimit: memInt.heapLimit >>> 0,
 			is64BitTeb: Boolean(memInt.is64BitTeb),
-			virtualBlocks: Array.from(memInt.virtualBlocks.entries()),
-			imageBlocks: Array.from(memInt.imageBlocks.entries()),
+			virtualBlocks: Array.from(memInt.virtualBlocks.entries(), ([k, v]) => [k, serializeVirtualAllocBlock(v)]),
+			imageBlocks: Array.from(memInt.imageBlocks.entries(), ([k, v]) => [k, serializeVirtualAllocBlock(v)]),
 			highMappings: memInt.highMappings.map((m) => ({ ...m })),
 			heapBlocks: Array.from(memInt.heapBlocks.entries()),
 			pageIndices,
@@ -1453,7 +1597,14 @@ export function saveX86HleSnapshot(
  * Serialize an HleSnapshot into an uncompressed HLE1 binary container.
  */
 export function encodeHleSnapshot(snapshot: HleSnapshot): Uint8Array {
-	const headerBytes = utf8Encoder.encode(JSON.stringify(snapshot.header));
+	const headerForWire = {
+		...snapshot.header,
+		mem: {
+			...snapshot.header.mem,
+			pageIndices: encodePageIndicesRle(snapshot.header.mem.pageIndices),
+		},
+	};
+	const headerBytes = utf8Encoder.encode(JSON.stringify(headerForWire));
 	const totalBytes =
 		8 + 4 + headerBytes.byteLength + 4 + snapshot.pageBlob.byteLength + 4 + snapshot.bitmapBlob.byteLength;
 	const out = new Uint8Array(totalBytes);
@@ -1510,6 +1661,7 @@ export function decodeHleSnapshot(
 	if (header.version !== HLE_SNAPSHOT_VERSION) {
 		throw new Error(`Unsupported HLE1 snapshot version ${header.version}`);
 	}
+	header.mem.pageIndices = decodePageIndicesRle(header.mem.pageIndices);
 
 	const pageBlobLen = view.getUint32(pos, true);
 	pos += 4;
@@ -1643,6 +1795,7 @@ export function decodeHleSnapshotFromChunks(chunks: Uint8Array[]): HleSnapshot {
 	if (header.version !== HLE_SNAPSHOT_VERSION) {
 		throw new Error(`Unsupported HLE1 snapshot version ${header.version}`);
 	}
+	header.mem.pageIndices = decodePageIndicesRle(header.mem.pageIndices);
 
 	const pageLenBytes = readBytesFromChunks(chunks, pos, 4);
 	const pageBlobLen = new DataView(pageLenBytes.buffer, pageLenBytes.byteOffset, 4).getUint32(0, true);
@@ -1739,7 +1892,7 @@ function restoreMemoryMetadata(
 
 	memInt.virtualBlocks.clear();
 	for (const [k, v] of header.mem.virtualBlocks) {
-		memInt.virtualBlocks.set(k, { ...v });
+		memInt.virtualBlocks.set(k, restoreVirtualAllocBlock(v));
 	}
 	// Ensure page 0 (0x0000_0000..0x0000_0fff) stays mapped as non-executable RW data
 	// even when restoring older snapshots that predated the page 0 block entry.
@@ -1754,7 +1907,7 @@ function restoreMemoryMetadata(
 	}
 	memInt.imageBlocks.clear();
 	for (const [k, v] of header.mem.imageBlocks) {
-		memInt.imageBlocks.set(k, { ...v });
+		memInt.imageBlocks.set(k, restoreVirtualAllocBlock(v));
 	}
 	memInt.highMappings.length = 0;
 	for (const m of header.mem.highMappings) {

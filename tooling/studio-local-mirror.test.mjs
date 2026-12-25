@@ -155,6 +155,89 @@ test('studio-local-mirror serves staged files and rejects path traversal', async
 	}
 });
 
+test('studio-local-mirror cross-checks /translations/ hits against manifest.json case-insensitively', async () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-mirror-trans-test-'));
+	const bundleDir = path.join(tmpDir, 'public', 'app-bundles', 'roblox-studio');
+	const stageDir = path.join(tmpDir, 'stage');
+	const contentTransDir = path.join(stageDir, 'content', 'translations');
+	const extraTransDir = path.join(stageDir, 'ExtraContent', 'translations');
+
+	fs.mkdirSync(bundleDir, { recursive: true });
+	fs.mkdirSync(contentTransDir, { recursive: true });
+	fs.mkdirSync(extraTransDir, { recursive: true });
+
+	fs.writeFileSync(
+		path.join(bundleDir, 'manifest.json'),
+		JSON.stringify({
+			version: 1,
+			files: [
+				{ path: 'Content\\Translations\\corescriptlocalization.csv' },
+				{ path: 'extracontent/translations/extraui.csv' },
+			],
+		}),
+		'utf8',
+	);
+	fs.writeFileSync(path.join(contentTransDir, 'CoreScriptLocalization.csv'), 'Key,en-us\n', 'utf8');
+	fs.writeFileSync(path.join(extraTransDir, 'ExtraUi.csv'), 'Key,en-us\nextra,1\n', 'utf8');
+	fs.writeFileSync(path.join(contentTransDir, 'Unmanifested.csv'), 'Key,en-us\nmissing,1\n', 'utf8');
+
+	const mirror = await startStudioLocalMirror({
+		host: '127.0.0.1',
+		port: 0,
+		rootDir: tmpDir,
+		stageDir,
+	});
+
+	try {
+		// Manifested via mixed-case backslash entry -> 200.
+		const resContentOk = await rawHttpGet(mirror.port, '/translations/CoreScriptLocalization.csv');
+		assert.equal(resContentOk.status, 200);
+		assert.equal(resContentOk.body.toString('utf8'), 'Key,en-us\n');
+
+		// Manifested via ExtraContent lowercase forward-slash entry -> 200.
+		const resExtraOk = await rawHttpGet(mirror.port, '/translations/ExtraUi.csv');
+		assert.equal(resExtraOk.status, 200);
+		assert.equal(resExtraOk.body.toString('utf8'), 'Key,en-us\nextra,1\n');
+
+		// Disk file exists but missing from manifest.json -> 500 JSON error + counter increment.
+		const resMissingManifest = await rawHttpGet(mirror.port, '/translations/Unmanifested.csv');
+		assert.equal(resMissingManifest.status, 500);
+		assert.match(String(resMissingManifest.headers['content-type']), /application\/json/);
+		const errBody = JSON.parse(resMissingManifest.body.toString('utf8'));
+		assert.equal(errBody.error, 'unmanifested_translation_file');
+		assert.equal(errBody.manifestKey, 'content/translations/unmanifested.csv');
+		assert.equal(mirror.stats.unmanifestedTranslationHits, 1);
+		assert.deepEqual(mirror.stats.unmanifestedTranslationKeys, [
+			'content/translations/unmanifested.csv',
+		]);
+
+		// Missing on disk -> 404 without incrementing unmanifested counter.
+		const resNotFound = await rawHttpGet(mirror.port, '/translations/DoesNotExist.csv');
+		assert.equal(resNotFound.status, 404);
+		assert.equal(mirror.stats.unmanifestedTranslationHits, 1);
+	} finally {
+		await mirror.close();
+	}
+
+	// Non-enforcing mode still counts unmanifested hits while serving 200.
+	const permissiveMirror = await startStudioLocalMirror({
+		host: '127.0.0.1',
+		port: 0,
+		rootDir: tmpDir,
+		stageDir,
+		enforceTranslationManifest: false,
+	});
+	try {
+		const resPermissive = await rawHttpGet(permissiveMirror.port, '/translations/Unmanifested.csv');
+		assert.equal(resPermissive.status, 200);
+		assert.equal(resPermissive.body.toString('utf8'), 'Key,en-us\nmissing,1\n');
+		assert.equal(permissiveMirror.stats.unmanifestedTranslationHits, 1);
+	} finally {
+		await permissiveMirror.close();
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
 test('verifyViewportProofPng rejects identical SHA-256 and uniform center, accepts distinct non-uniform PNG', () => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-proof-test-'));
 	const startPng = path.join(tmpDir, 'start.png');

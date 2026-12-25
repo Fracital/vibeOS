@@ -157,12 +157,96 @@ export function buildMirrorRoutes(options = {}) {
 				path.join(stageDir, 'content', 'translations'),
 				path.join(stageDir, 'ExtraContent', 'translations'),
 			],
+			manifestPrefixes: [
+				'content/translations/',
+				'extracontent/translations/',
+			],
 		},
 		{
 			exact: '/RobloxStudioRibbon.xml',
 			file: path.join(stageDir, 'RobloxStudioRibbon.xml'),
 		},
 	];
+}
+
+function normalizeManifestKey(rawPath) {
+	return String(rawPath).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+}
+
+function createBundleManifestChecker(bundleDir) {
+	const manifestPath = path.join(bundleDir, 'manifest.json');
+	let cachedMtimeMs = -1;
+	let cachedKeys = null;
+
+	return function checkManifestKey(manifestKey) {
+		let stat;
+		try {
+			stat = fs.statSync(manifestPath);
+		} catch (err) {
+			return {
+				ok: false,
+				error: 'manifest_unavailable',
+				message: `Could not stat manifest.json at ${manifestPath}: ${err.message}`,
+				manifestPath,
+				manifestKey,
+			};
+		}
+
+		if (cachedKeys === null || stat.mtimeMs !== cachedMtimeMs) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+				if (!Array.isArray(parsed?.files)) {
+					return {
+						ok: false,
+						error: 'manifest_invalid',
+						message: `manifest.json at ${manifestPath} is missing a files array`,
+						manifestPath,
+						manifestKey,
+					};
+				}
+				const keys = new Set();
+				for (const entry of parsed.files) {
+					const entryPath = typeof entry === 'string' ? entry : entry?.path;
+					if (typeof entryPath === 'string' && entryPath.length > 0) {
+						keys.add(normalizeManifestKey(entryPath));
+					}
+				}
+				cachedKeys = keys;
+				cachedMtimeMs = stat.mtimeMs;
+			} catch (err) {
+				return {
+					ok: false,
+					error: 'manifest_invalid',
+					message: `Could not parse manifest.json at ${manifestPath}: ${err.message}`,
+					manifestPath,
+					manifestKey,
+				};
+			}
+		}
+
+		if (!cachedKeys.has(manifestKey)) {
+			return {
+				ok: false,
+				error: 'unmanifested_translation_file',
+				message: `Translation file exists on disk but is missing from manifest.json (${manifestKey})`,
+				manifestPath,
+				manifestKey,
+			};
+		}
+
+		return { ok: true, manifestPath, manifestKey };
+	};
+}
+
+function sendJson(res, status, payload, isHead) {
+	const body = Buffer.from(JSON.stringify(payload), 'utf8');
+	res.writeHead(status, {
+		'Content-Type': 'application/json; charset=utf-8',
+		'Content-Length': body.length,
+		'Cache-Control': 'no-store',
+		'Access-Control-Allow-Origin': '*',
+	});
+	res.end(isHead ? undefined : body);
 }
 
 function sendText(res, status, message, isHead) {
@@ -206,9 +290,20 @@ function resolveRequestTarget(rawUrl, routes) {
 				return { ok: false, status: 404, reason: 'directory listing disabled' };
 			}
 			let sawForbidden = false;
-			for (const dir of route.dirs) {
+			for (let i = 0; i < route.dirs.length; i++) {
+				const dir = route.dirs[i];
 				const result = safeResolveUnder(dir, rel);
 				if (result.ok) {
+					const manifestPrefix = Array.isArray(route.manifestPrefixes)
+						? route.manifestPrefixes[i]
+						: null;
+					if (manifestPrefix) {
+						return {
+							...result,
+							urlPath: decoded,
+							manifestKey: normalizeManifestKey(manifestPrefix + rel),
+						};
+					}
 					return result;
 				}
 				if (result.status === 403) {
@@ -225,7 +320,17 @@ function resolveRequestTarget(rawUrl, routes) {
 }
 
 export function createStudioLocalMirrorServer(options = {}) {
-	const routes = buildMirrorRoutes(options);
+	const rootDir = path.resolve(options.rootDir || DEFAULT_ROOT);
+	const bundleDir = path.resolve(
+		options.bundleDir || path.join(rootDir, 'public', 'app-bundles', 'roblox-studio'),
+	);
+	const enforceTranslationManifest = options.enforceTranslationManifest !== false;
+	const checkManifestKey = createBundleManifestChecker(bundleDir);
+	const stats = {
+		unmanifestedTranslationHits: 0,
+		unmanifestedTranslationKeys: [],
+	};
+	const routes = buildMirrorRoutes({ ...options, rootDir, bundleDir });
 	const server = http.createServer((req, res) => {
 		const method = req.method || 'GET';
 		const isHead = method === 'HEAD';
@@ -249,6 +354,32 @@ export function createStudioLocalMirrorServer(options = {}) {
 			return;
 		}
 
+		if (resolved.manifestKey) {
+			const check = checkManifestKey(resolved.manifestKey);
+			if (!check.ok) {
+				stats.unmanifestedTranslationHits++;
+				if (!stats.unmanifestedTranslationKeys.includes(resolved.manifestKey)) {
+					stats.unmanifestedTranslationKeys.push(resolved.manifestKey);
+				}
+				if (enforceTranslationManifest) {
+					console.error(`[studio-local-mirror] ${check.message} (url=${resolved.urlPath})`);
+					sendJson(
+						res,
+						500,
+						{
+							error: check.error,
+							message: check.message,
+							urlPath: resolved.urlPath,
+							manifestKey: check.manifestKey,
+							manifestPath: check.manifestPath,
+						},
+						isHead,
+					);
+					return;
+				}
+			}
+		}
+
 		res.writeHead(200, {
 			'Content-Type': getContentType(resolved.filePath),
 			'Content-Length': resolved.size,
@@ -269,6 +400,7 @@ export function createStudioLocalMirrorServer(options = {}) {
 		});
 		stream.pipe(res);
 	});
+	server.stats = stats;
 	return server;
 }
 
@@ -293,7 +425,7 @@ export async function startStudioLocalMirror(options = {}) {
 			server.close(err => (err ? reject(err) : resolve()));
 		});
 
-	return { server, host, port: actualPort, baseUrl, close };
+	return { server, host, port: actualPort, baseUrl, stats: server.stats, close };
 }
 
 function sha256Hex(buffer) {

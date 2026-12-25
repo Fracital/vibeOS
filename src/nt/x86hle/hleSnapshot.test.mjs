@@ -462,3 +462,191 @@ test('synthetic HLE module handles do not collide with real PE DLLs at 0x1000000
 	assert.equal(resolved?.dllName.toLowerCase(), 'd3d9.dll');
 	assert.equal(resolved?.funcName, 'Direct3DCreate9');
 });
+
+test('hleSnapshot base64-encodes committedBits and RLE-encodes pageIndices with full round-trip fidelity', async () => {
+	const k1 = await makeKernel('C:\\compact.exe');
+	const vBase = 0x0300_0000;
+	const vBits = new Uint32Array([0x0000_00ff, 0xdead_beef, 0x8000_0001]);
+	const iBase = 0x0400_0000;
+	const iBits = new Uint32Array([0x1234_5678, 0xffff_0000]);
+	const plainBase = 0x0500_0000;
+
+	k1.mem.virtualBlocks.set(vBase, {
+		base: vBase,
+		size: 0x0006_0000,
+		protect: 0x04,
+		state: 0x1000,
+		committedBits: vBits,
+	});
+	k1.mem.virtualBlocks.set(plainBase, {
+		base: plainBase,
+		size: 0x1000,
+		protect: 0x04,
+		state: 0x1000,
+	});
+	k1.mem.imageBlocks.set(iBase, {
+		base: iBase,
+		size: 0x0004_0000,
+		protect: 0x20,
+		state: 0x1000,
+		committedBits: iBits,
+	});
+
+	// Write contiguous page runs so RLE compression is exercised.
+	for (let p = 0; p < 8; p++) {
+		k1.mem.writeU32(0x0050_0000 + p * PAGE_SIZE, 0xa000_0000 + p);
+	}
+	k1.mem.writeU32(0x0052_0000, 0xb000_0001);
+	k1.mem.writeU32(0x0052_1000, 0xb000_0002);
+
+	const snap = saveX86HleSnapshot(k1, { appId: 'compact-test', stage: 'running', codec: 'none' });
+	const expectedPages = [...snap.header.mem.pageIndices];
+	const rawBytes = encodeHleSnapshot(snap);
+
+	// Inspect raw wire JSON header directly.
+	const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+	const headerLen = view.getUint32(8, true);
+	const wireHeader = JSON.parse(dec.decode(rawBytes.subarray(12, 12 + headerLen)));
+
+	const wireV = new Map(wireHeader.mem.virtualBlocks).get(vBase);
+	assert.equal(wireV.committedBits.__hleType, 'Uint32Array');
+	assert.equal(typeof wireV.committedBits.b64, 'string');
+	assert.equal(wireV.committedBits.data, undefined);
+
+	const wirePlain = new Map(wireHeader.mem.virtualBlocks).get(plainBase);
+	assert.equal(Object.hasOwn(wirePlain, 'committedBits'), false);
+
+	const wireI = new Map(wireHeader.mem.imageBlocks).get(iBase);
+	assert.equal(wireI.committedBits.__hleType, 'Uint32Array');
+	assert.equal(typeof wireI.committedBits.b64, 'string');
+
+	// Verify RLE format [start, count] runs and smaller length than flat list.
+	assert.ok(Array.isArray(wireHeader.mem.pageIndices));
+	assert.ok(Array.isArray(wireHeader.mem.pageIndices[0]));
+	assert.equal(wireHeader.mem.pageIndices[0].length, 2);
+	assert.ok(wireHeader.mem.pageIndices.length < expectedPages.length);
+
+	// Verify decode + restore round-trip.
+	const decoded = decodeHleSnapshot(rawBytes);
+	assert.deepEqual(decoded.header.mem.pageIndices, expectedPages);
+
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	restoreX86HleSnapshot(k2, decoded);
+
+	const restoredV = k2.mem.virtualBlocks.get(vBase);
+	assert.ok(restoredV?.committedBits instanceof Uint32Array);
+	assert.deepEqual(Array.from(restoredV.committedBits), Array.from(vBits));
+
+	const restoredPlain = k2.mem.virtualBlocks.get(plainBase);
+	assert.ok(restoredPlain);
+	assert.equal(restoredPlain.committedBits, undefined);
+
+	const restoredI = k2.mem.imageBlocks.get(iBase);
+	assert.ok(restoredI?.committedBits instanceof Uint32Array);
+	assert.deepEqual(Array.from(restoredI.committedBits), Array.from(iBits));
+});
+
+test('hleSnapshot restores legacy plain-object and data-array committedBits and flat pageIndices', async () => {
+	const k1 = await makeKernel('C:\\legacy.exe');
+	const snap = saveX86HleSnapshot(k1, { appId: 'legacy-test', stage: 'running', codec: 'none' });
+	const expectedPages = [...snap.header.mem.pageIndices];
+
+	const vPlainBase = 0x0600_0000;
+	const vDataBase = 0x0610_0000;
+	const iPlainBase = 0x0620_0000;
+
+	const legacyHeader = structuredClone(snap.header);
+	legacyHeader.mem.pageIndices = expectedPages; // flat legacy number[]
+	legacyHeader.mem.virtualBlocks.push([
+		vPlainBase,
+		{
+			base: vPlainBase,
+			size: 0x10000,
+			protect: 0x04,
+			state: 0x1000,
+			committedBits: { '0': 0x11223344, '1': 0x55667788 },
+		},
+	]);
+	legacyHeader.mem.virtualBlocks.push([
+		vDataBase,
+		{
+			base: vDataBase,
+			size: 0x10000,
+			protect: 0x04,
+			state: 0x1000,
+			committedBits: { __hleType: 'Uint32Array', data: [0xaabbccdd, 0x0000000f] },
+		},
+	]);
+	legacyHeader.mem.imageBlocks.push([
+		iPlainBase,
+		{
+			base: iPlainBase,
+			size: 0x10000,
+			protect: 0x20,
+			state: 0x1000,
+			committedBits: { '0': 0x99887766, '2': 0x01020304 },
+		},
+	]);
+
+	// Build raw HLE1 bytes manually with legacy JSON header (bypassing RLE rewrite).
+	const headerBytes = enc.encode(JSON.stringify(legacyHeader));
+	const total = 8 + 4 + headerBytes.byteLength + 4 + snap.pageBlob.byteLength + 4 + snap.bitmapBlob.byteLength;
+	const raw = new Uint8Array(total);
+	const view = new DataView(raw.buffer);
+	let pos = 0;
+	for (let i = 0; i < 8; i++) raw[pos++] = HLE_SNAPSHOT_MAGIC.charCodeAt(i);
+	view.setUint32(pos, headerBytes.byteLength, true); pos += 4;
+	raw.set(headerBytes, pos); pos += headerBytes.byteLength;
+	view.setUint32(pos, snap.pageBlob.byteLength, true); pos += 4;
+	raw.set(snap.pageBlob, pos); pos += snap.pageBlob.byteLength;
+	view.setUint32(pos, snap.bitmapBlob.byteLength, true); pos += 4;
+	raw.set(snap.bitmapBlob, pos);
+
+	const decoded = decodeHleSnapshot(raw);
+	assert.deepEqual(decoded.header.mem.pageIndices, expectedPages);
+
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	restoreX86HleSnapshot(k2, decoded);
+
+	const restoredVPlain = k2.mem.virtualBlocks.get(vPlainBase);
+	assert.ok(restoredVPlain?.committedBits instanceof Uint32Array);
+	assert.deepEqual(Array.from(restoredVPlain.committedBits), [0x11223344, 0x55667788]);
+
+	const restoredVData = k2.mem.virtualBlocks.get(vDataBase);
+	assert.ok(restoredVData?.committedBits instanceof Uint32Array);
+	assert.deepEqual(Array.from(restoredVData.committedBits), [0xaabbccdd, 0x0000000f]);
+
+	const restoredIPlain = k2.mem.imageBlocks.get(iPlainBase);
+	assert.ok(restoredIPlain?.committedBits instanceof Uint32Array);
+	assert.deepEqual(Array.from(restoredIPlain.committedBits), [0x99887766, 0, 0x01020304]);
+
+	// Verify page 0 guard is preserved even when absent from legacy header.
+	const page0 = k2.mem.virtualBlocks.get(0);
+	assert.ok(page0);
+	assert.equal(page0.protect, 0x04);
+});
+
+test('hleSnapshot rejects Uint32Array base64 payloads whose byte length is not a multiple of 4', async () => {
+	const k1 = await makeKernel('C:\\bad-b64.exe');
+	const snap = saveX86HleSnapshot(k1, { appId: 'bad-b64', stage: 'running', codec: 'none' });
+	const badBase = 0x0700_0000;
+	snap.header.mem.virtualBlocks.push([
+		badBase,
+		{
+			base: badBase,
+			size: 0x1000,
+			protect: 0x04,
+			state: 0x1000,
+			// Buffer.from([1, 2, 3]).toString('base64') === 'AQID' (3 bytes, not divisible by 4)
+			committedBits: { __hleType: 'Uint32Array', b64: 'AQID' },
+		},
+	]);
+
+	const rawBytes = encodeHleSnapshot(snap);
+	const decoded = decodeHleSnapshot(rawBytes);
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	assert.throws(
+		() => restoreX86HleSnapshot(k2, decoded),
+		/multiple of 4/,
+	);
+});

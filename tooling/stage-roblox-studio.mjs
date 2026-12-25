@@ -36,6 +36,7 @@ function parseArgs(argv) {
 		chunkBytes: DEFAULT_CHUNK_BYTES,
 		dryRun: false,
 		verify: false,
+		keepPlaces: false,
 	};
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
@@ -51,6 +52,8 @@ function parseArgs(argv) {
 			opts.dryRun = true;
 		} else if (arg === '--verify') {
 			opts.verify = true;
+		} else if (arg === '--keep-places') {
+			opts.keepPlaces = true;
 		} else if (arg === '--help' || arg === '-h') {
 			console.log(
 				[
@@ -61,6 +64,7 @@ function parseArgs(argv) {
 					'  --places <dir>       Optional Places directory (default: sibling ../Places)',
 					`  --out <dir>          Output bundle directory (default: ${DEFAULT_OUT_DIR})`,
 					`  --chunk-bytes <n>    Max chunk size in bytes, < 25 MiB (default: ${DEFAULT_CHUNK_BYTES})`,
+					'  --keep-places        Preserve existing Places/ entries from out/manifest.json',
 					'  --dry-run            Compute manifest stats without writing chunk files',
 					'  --verify             Verify every chunk SHA-256 and size against manifest.json',
 				].join('\n'),
@@ -93,8 +97,8 @@ function collectFiles(rootDir, prefix = '') {
 		if (entry.isDirectory()) {
 			results.push(...collectFiles(fullPath, relPath));
 		} else if (entry.isFile()) {
-			// Skip ISO images explicitly to keep bundle Cloudflare Pages safe.
-			if (/\.iso$/i.test(entry.name)) continue;
+			// Skip ISO images and IDA databases to keep bundle Cloudflare Pages safe.
+			if (/\.(iso|i64)$/i.test(entry.name)) continue;
 			const st = statSync(fullPath);
 			results.push({ fullPath, relPath, size: st.size });
 		}
@@ -235,11 +239,41 @@ function main() {
 
 	const knownChunks = new Map();
 	const manifestFiles = [];
+	const seenPaths = new Set();
 	let totalBytes = 0;
 
 	for (const entry of allFiles) {
 		totalBytes += entry.size;
+		seenPaths.add(entry.relPath);
 		manifestFiles.push(chunkFile(entry, opts.chunkBytes, chunksDir, knownChunks, opts.dryRun));
+	}
+
+	let keptPlaces = 0;
+	if (opts.keepPlaces) {
+		const existingManifestPath = join(opts.out, 'manifest.json');
+		if (existsSync(existingManifestPath)) {
+			const existingManifest = JSON.parse(readFileSync(existingManifestPath, 'utf8'));
+			const existingChunksDir = join(opts.out, existingManifest.chunkDir || 'chunks');
+			for (const entry of existingManifest.files || []) {
+				if (!entry || typeof entry.path !== 'string' || !entry.path.startsWith('Places/')) continue;
+				if (seenPaths.has(entry.path)) continue;
+				for (const ref of entry.chunks || []) {
+					if (!knownChunks.has(ref.hash)) {
+						const chunkPath = join(existingChunksDir, `${ref.hash}.bin`);
+						if (!existsSync(chunkPath)) {
+							throw new Error(
+								`Missing chunk ${ref.hash}.bin required to preserve ${entry.path}`,
+							);
+						}
+						knownChunks.set(ref.hash, ref.size);
+					}
+				}
+				seenPaths.add(entry.path);
+				manifestFiles.push(entry);
+				totalBytes += entry.size;
+				keptPlaces++;
+			}
+		}
 	}
 
 	let uniqueChunkBytes = 0;
@@ -300,6 +334,7 @@ function main() {
 				manifestBytes: Buffer.byteLength(manifestJson, 'utf8'),
 				hasAppSettings: manifest.hasAppSettings,
 				hasCrossroadsPlace: manifest.hasCrossroadsPlace,
+				keptPlaces,
 			},
 			null,
 			2,
