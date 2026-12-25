@@ -411,6 +411,7 @@ async function main() {
 		let spinnerSample0 = null;
 		let regionSample0 = null;
 		let spinnerFrozen = false;
+		let spinnerFallbackFired = false;
 		let regionChanged = false;
 		let baked = false;
 		let lastState = null;
@@ -846,17 +847,31 @@ async function main() {
 				if (tpl.utf16BaseplateHits > 0 && tpl.utf16ClassicBaseplateHits > 0 && firstModelPopulatedSec === null) {
 					firstModelPopulatedSec = Math.round(elapsed * 10) / 10;
 				}
+				const idleModelReady =
+					(bs.guiEip >>> 0) === 0xf10003e0 &&
+					qLen === 0 &&
+					tpl.utf16BaseplateHits > 0;
+				const eglSwaps = Number(st.egl?.eglSwapBuffersCount || 0);
+				const frozenStartPageReady =
+					!spinnerFallbackFired &&
+					st.hasShowStartPage &&
+					showStartPageCount <= 1 &&
+					eglSwaps >= 3 &&
+					qLen <= 1 &&
+					elapsed >= 180 &&
+					(spinnerFrozen || (bs.guiEip >>> 0) === 0x2b4c7c0);
 				if (
 					st.hasTriggerFn &&
 					!st.retriggerFired &&
 					!st.startPageResume?.inFlight &&
-					(bs.guiEip >>> 0) === 0xf10003e0 &&
-					qLen === 0 &&
-					tpl.utf16BaseplateHits > 0
+					(idleModelReady || frozenStartPageReady)
 				) {
-					console.log(`[chrome-bake ${elapsed.toFixed(0)}s] invoking window.__vibeStudioDiag.triggerStartPageResume(true) at idle 0xf10003e0`);
+					if (frozenStartPageReady) spinnerFallbackFired = true;
+					console.log(
+						`[chrome-bake ${elapsed.toFixed(0)}s] invoking triggerStartPageResume(true) (${idleModelReady ? 'idle 0xf10003e0' : 'spinnerFrozen fallback'})`,
+					);
 					await cdp.send('Runtime.evaluate', {
-						expression: `window.__vibeStudioDiag.triggerStartPageResume(true)`,
+						expression: `(window.__RBX_STUDIO_RUNTIME__?.triggerStartPageResume || window.__vibeStudioDiag?.triggerStartPageResume)?.(true)`,
 						awaitPromise: true,
 						returnByValue: true,
 					}, 30000).catch((e) => console.log('[chrome-bake] triggerStartPageResume err:', e.message));

@@ -1873,3 +1873,56 @@ test('WebGL2EglBackend lazily shadows glTexImage2D(NULL) textures when populated
 	assert.equal(uploaded[0].h, 2);
 	assert.deepEqual(uploaded[0].bytes.slice(4, 8), [0x11, 0x22, 0x33, 0xff]);
 });
+
+test('WebGL2EglBackend.importGlState regenerates mipmaps for textures using mipmap min filters', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextObj = 1;
+	let mipmapCalls = 0;
+	const makeGl = () => ({
+		UNPACK_ALIGNMENT: 0x0cf5,
+		PACK_ALIGNMENT: 0x0d05,
+		READ_FRAMEBUFFER: 0x8ca8,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		createTexture: () => ({ id: nextObj++ }),
+		bindTexture: () => {},
+		activeTexture: () => {},
+		pixelStorei: () => {},
+		texImage2D: () => {},
+		texParameteri: () => {},
+		generateMipmap: () => {
+			mipmapCalls++;
+		},
+		bindBuffer: () => {},
+		bindFramebuffer: () => {},
+		useProgram: () => {},
+		getError: () => 0,
+	});
+	const b1 = new WebGL2EglBackend(16, 16, makeGl());
+	const call = (b, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(b.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+	const pTex = mem.heapAlloc(4, true);
+	call(b1, 'glGenTextures', [1, pTex]);
+	const tex = mem.readU32(pTex);
+	call(b1, 'glBindTexture', [0x0de1, tex]);
+	const pPx = mem.heapAlloc(16, true);
+	mem.writeU32(pPx, 0xffffffff);
+	call(b1, 'glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, pPx]);
+	call(b1, 'glTexParameteri', [0x0de1, 0x2801 /* GL_TEXTURE_MIN_FILTER */, 0x2703 /* GL_LINEAR_MIPMAP_LINEAR */]);
+	const snap = JSON.parse(JSON.stringify(b1.exportGlState()));
+	const b2 = new WebGL2EglBackend(16, 16, makeGl());
+	b2.importGlState(snap);
+	assert.equal(mipmapCalls, 1, 'importGlState must call generateMipmap for GL_LINEAR_MIPMAP_LINEAR textures');
+});

@@ -691,11 +691,20 @@ export class WebGL2EglBackend {
 			}
 			if (t.params.length > 0 && typeof gl.texParameteri === 'function') {
 				const pmap = new Map<number, number>();
+				let needsMipmap = false;
 				for (const [pname, val] of t.params) {
 					pmap.set(pname, val);
 					gl.texParameteri(GL_TEXTURE_2D, pname, val);
+					// Textures with GL_NEAREST_MIPMAP_NEAREST..GL_LINEAR_MIPMAP_LINEAR (0x2700..0x2703)
+					// sample as solid (0,0,0,1) black in WebGL2 unless mipmaps are generated.
+					if (pname === GL_TEXTURE_MIN_FILTER && val >= 0x2700 && val <= 0x2703) {
+						needsMipmap = true;
+					}
 				}
 				this.texParams.set(t.id, pmap);
+				if (needsMipmap && t.width > 0 && t.height > 0 && pixels && typeof gl.generateMipmap === 'function') {
+					gl.generateMipmap(GL_TEXTURE_2D);
+				}
 			}
 		}
 
