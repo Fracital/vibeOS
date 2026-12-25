@@ -165,6 +165,83 @@ export interface WebGL2EglBackendStats {
 	swapBuffersCount: number;
 }
 
+export interface WebGL2EglSnapshotState {
+	width: number;
+	height: number;
+	nextId: number;
+	shaders: Array<{ id: number; type: number; source: string; compiled: boolean; live: boolean }>;
+	programs: Array<{
+		id: number;
+		attachedShaders: number[];
+		attribBindings: Array<[number, string]>;
+		linked: boolean;
+		uniformNames: Array<[number, string]>;
+		nextLoc: number;
+		uniform1i: Array<[number, number]>;
+	}>;
+	buffers: Array<{ id: number; usage: number; dataB64: string; elementBound?: boolean }>;
+	textures: Array<{
+		id: number;
+		internalformat: number;
+		format: number;
+		type: number;
+		width: number;
+		height: number;
+		pixelsB64: string | null;
+		params: Array<[number, number]>;
+	}>;
+	renderbuffers: Array<{ id: number; internalformat: number; width: number; height: number }>;
+	framebuffers: Array<{
+		id: number;
+		texAttachments: Array<[number, number]>;
+		rbAttachments: Array<[number, number]>;
+	}>;
+	currentProgramId: number;
+	boundArrayBufferId: number;
+	boundElementArrayBufferId: number;
+	boundFramebufferId: number;
+	boundReadFramebufferId: number;
+	boundRenderbufferId: number;
+	activeTextureUnit: number;
+	boundTexture2DByUnit: Array<[number, number]>;
+	unpackAlignment: number;
+	packAlignment: number;
+	attribs: Array<[number, ClientVertexAttribState]>;
+	viewport: [number, number, number, number] | null;
+	scissor: [number, number, number, number] | null;
+	clearColor: [number, number, number, number] | null;
+	enabledCaps: number[];
+	blendFunc: [number, number, number, number] | null;
+	blendEquation: [number, number] | null;
+}
+
+function u8ToB64(bytes: Uint8Array): string {
+	let binary = '';
+	const step = 0x8000;
+	for (let i = 0; i < bytes.length; i += step) {
+		binary += String.fromCharCode(...bytes.subarray(i, i + step));
+	}
+	return btoa(binary);
+}
+
+function b64ToU8(b64: string): Uint8Array {
+	const bin = atob(b64);
+	const out = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+	return out;
+}
+
+function glPixelByteSize(format: number, type: number): number {
+	let comps = 4;
+	if (format === GL_ALPHA || format === GL_LUMINANCE || format === GL_RED) comps = 1;
+	else if (format === GL_LUMINANCE_ALPHA || format === GL_RG) comps = 2;
+	else if (format === GL_RGB) comps = 3;
+	if (type === GL_UNSIGNED_SHORT_5_6_5 || type === GL_UNSIGNED_SHORT_4_4_4_4 || type === GL_UNSIGNED_SHORT_5_5_5_1) return 2;
+	if (type === GL_FLOAT) return comps * 4;
+	if (type === GL_UNSIGNED_SHORT || type === GL_SHORT) return comps * 2;
+	return comps;
+}
+
 export class WebGL2EglBackend {
 	private canvas: OffscreenCanvas | HTMLCanvasElement | null = null;
 	private gl: WebGL2RenderingContext | null = null;
@@ -174,19 +251,38 @@ export class WebGL2EglBackend {
 
 	private readonly shaders = new Map<number, WebGLShader>();
 	private readonly shaderSources = new Map<number, string>();
+	private readonly shaderTypes = new Map<number, number>();
+	private readonly shaderCompiled = new Set<number>();
 	private readonly programs = new Map<number, WebGLProgram>();
 	private readonly programUniforms = new Map<number, ProgramUniformMap>();
 	private readonly programSamplerLocs = new Map<number, WebGLUniformLocation[]>();
+	private readonly programAttachedShaders = new Map<number, number[]>();
+	private readonly programAttribBindings = new Map<number, Array<[number, string]>>();
+	private readonly programLinked = new Set<number>();
+	private readonly programUniform1i = new Map<number, Map<number, number>>();
 	private readonly buffers = new Map<number, WebGLBuffer>();
 	private readonly elementBuffers = new Map<number, WebGLBuffer>();
 	private readonly bufferShadows = new Map<number, { data: Uint8Array; usage: number }>();
 	private readonly textures = new Map<number, WebGLTexture>();
 	private readonly texMeta = new Map<number, { width: number; height: number; internalformat: number }>();
+	private readonly texPixels = new Map<
+		number,
+		{ internalformat: number; format: number; type: number; width: number; height: number; pixels: Uint8Array | null }
+	>();
+	private readonly texParams = new Map<number, Map<number, number>>();
 	private readonly feedbackScratchTexByKey = new Map<string, FeedbackScratchEntry>();
 	private _loggedFeedbackCount = 0;
 	private readonly framebuffers = new Map<number, WebGLFramebuffer>();
 	private readonly fbAttachments = new Map<number, Map<number, number>>();
+	private readonly fbRenderbufferAttachments = new Map<number, Map<number, number>>();
 	private readonly renderbuffers = new Map<number, WebGLRenderbuffer>();
+	private readonly renderbufferMeta = new Map<number, { internalformat: number; width: number; height: number }>();
+	private viewportState: [number, number, number, number] | null = null;
+	private scissorState: [number, number, number, number] | null = null;
+	private clearColorState: [number, number, number, number] | null = null;
+	private readonly enabledCaps = new Set<number>();
+	private blendFuncState: [number, number, number, number] | null = null;
+	private blendEquationState: [number, number] | null = null;
 	private readonly vaos = new Map<number, WebGLVertexArrayObject>();
 	private readonly scratchVbos = new Map<number, WebGLBuffer>();
 	private scratchIbo: WebGLBuffer | null = null;
@@ -330,6 +426,369 @@ export class WebGL2EglBackend {
 			contextLostCount: this._contextLostCount,
 			swapBuffersCount: this._swapBuffersCount,
 		};
+	}
+
+	exportGlState(): WebGL2EglSnapshotState {
+		const referencedShaders = new Set<number>();
+		for (const sids of this.programAttachedShaders.values()) {
+			for (const sid of sids) referencedShaders.add(sid);
+		}
+		const shaderIds = new Set<number>([...this.shaders.keys(), ...referencedShaders]);
+		const shaders: WebGL2EglSnapshotState['shaders'] = [];
+		for (const id of shaderIds) {
+			const type = this.shaderTypes.get(id);
+			if (type === undefined) continue;
+			shaders.push({
+				id,
+				type,
+				source: this.shaderSources.get(id) ?? '',
+				compiled: this.shaderCompiled.has(id),
+				live: this.shaders.has(id),
+			});
+		}
+
+		const programs: WebGL2EglSnapshotState['programs'] = [];
+		for (const id of this.programs.keys()) {
+			const umap = this.programUniforms.get(id);
+			const uniformNames: Array<[number, string]> = [];
+			if (umap) {
+				for (const [name, locId] of umap.byName.entries()) {
+					uniformNames.push([locId, name]);
+				}
+			}
+			const u1i = this.programUniform1i.get(id);
+			programs.push({
+				id,
+				attachedShaders: [...(this.programAttachedShaders.get(id) ?? [])],
+				attribBindings: [...(this.programAttribBindings.get(id) ?? [])],
+				linked: this.programLinked.has(id),
+				uniformNames,
+				nextLoc: umap?.nextLoc ?? 1,
+				uniform1i: u1i ? Array.from(u1i.entries()) : [],
+			});
+		}
+
+		const buffers: WebGL2EglSnapshotState['buffers'] = [];
+		for (const id of this.buffers.keys()) {
+			const sh = this.bufferShadows.get(id);
+			buffers.push({
+				id,
+				usage: sh?.usage ?? 0x88e4 /* GL_STATIC_DRAW */,
+				dataB64: sh && sh.data.byteLength > 0 ? u8ToB64(sh.data) : '',
+				...(this.elementBuffers.has(id) ? { elementBound: true } : {}),
+			});
+		}
+
+		const textures: WebGL2EglSnapshotState['textures'] = [];
+		for (const id of this.textures.keys()) {
+			const px = this.texPixels.get(id);
+			const meta = this.texMeta.get(id);
+			const params = this.texParams.get(id);
+			textures.push({
+				id,
+				internalformat: px?.internalformat ?? meta?.internalformat ?? GL_RGBA,
+				format: px?.format ?? GL_RGBA,
+				type: px?.type ?? GL_UNSIGNED_BYTE,
+				width: px?.width ?? meta?.width ?? 0,
+				height: px?.height ?? meta?.height ?? 0,
+				pixelsB64: px?.pixels ? u8ToB64(px.pixels) : null,
+				params: params ? Array.from(params.entries()) : [],
+			});
+		}
+
+		const renderbuffers: WebGL2EglSnapshotState['renderbuffers'] = [];
+		for (const id of this.renderbuffers.keys()) {
+			const meta = this.renderbufferMeta.get(id);
+			renderbuffers.push({
+				id,
+				internalformat: meta?.internalformat ?? 0x8058 /* GL_RGBA8 */,
+				width: meta?.width ?? 0,
+				height: meta?.height ?? 0,
+			});
+		}
+
+		const framebuffers: WebGL2EglSnapshotState['framebuffers'] = [];
+		for (const id of this.framebuffers.keys()) {
+			const ta = this.fbAttachments.get(id);
+			const ra = this.fbRenderbufferAttachments.get(id);
+			framebuffers.push({
+				id,
+				texAttachments: ta ? Array.from(ta.entries()) : [],
+				rbAttachments: ra ? Array.from(ra.entries()) : [],
+			});
+		}
+
+		return {
+			width: this.width,
+			height: this.height,
+			nextId: this.nextId,
+			shaders,
+			programs,
+			buffers,
+			textures,
+			renderbuffers,
+			framebuffers,
+			currentProgramId: this.currentProgramId,
+			boundArrayBufferId: this.boundArrayBufferId,
+			boundElementArrayBufferId: this.boundElementArrayBufferId,
+			boundFramebufferId: this.boundFramebufferId,
+			boundReadFramebufferId: this.boundReadFramebufferId,
+			boundRenderbufferId: this.boundRenderbufferId,
+			activeTextureUnit: this.activeTextureUnit,
+			boundTexture2DByUnit: Array.from(this.boundTexture2DByUnit.entries()),
+			unpackAlignment: this.unpackAlignment,
+			packAlignment: this.packAlignment,
+			attribs: Array.from(this.attribs.entries(), ([k, v]) => [k, { ...v }]),
+			viewport: this.viewportState ? [...this.viewportState] : null,
+			scissor: this.scissorState ? [...this.scissorState] : null,
+			clearColor: this.clearColorState ? [...this.clearColorState] : null,
+			enabledCaps: Array.from(this.enabledCaps),
+			blendFunc: this.blendFuncState ? [...this.blendFuncState] : null,
+			blendEquation: this.blendEquationState ? [...this.blendEquationState] : null,
+		};
+	}
+
+	importGlState(state: WebGL2EglSnapshotState): void {
+		const gl = this.gl;
+		if (!gl) return;
+		this.resize(state.width, state.height);
+		this.nextId = Math.max(1, state.nextId | 0);
+
+		this.shaders.clear();
+		this.shaderSources.clear();
+		this.shaderTypes.clear();
+		this.shaderCompiled.clear();
+		this.programs.clear();
+		this.programUniforms.clear();
+		this.programSamplerLocs.clear();
+		this.programAttachedShaders.clear();
+		this.programAttribBindings.clear();
+		this.programLinked.clear();
+		this.programUniform1i.clear();
+		this.buffers.clear();
+		this.elementBuffers.clear();
+		this.bufferShadows.clear();
+		this.textures.clear();
+		this.texMeta.clear();
+		this.texPixels.clear();
+		this.texParams.clear();
+		this.feedbackScratchTexByKey.clear();
+		this.framebuffers.clear();
+		this.fbAttachments.clear();
+		this.fbRenderbufferAttachments.clear();
+		this.renderbuffers.clear();
+		this.renderbufferMeta.clear();
+
+		// 1. Shaders (keep retired shaders temporarily so programs can link).
+		const allShaders = new Map<number, WebGLShader>();
+		const tempShaderIds: number[] = [];
+		for (const s of state.shaders) {
+			const shader = gl.createShader(s.type);
+			if (!shader) continue;
+			allShaders.set(s.id, shader);
+			this.shaderTypes.set(s.id, s.type);
+			this.shaderSources.set(s.id, s.source);
+			if (s.source) gl.shaderSource(shader, s.source);
+			if (s.compiled) {
+				gl.compileShader(shader);
+				this.shaderCompiled.add(s.id);
+			}
+			if (s.live) {
+				this.shaders.set(s.id, shader);
+			} else {
+				tempShaderIds.push(s.id);
+			}
+		}
+
+		// 2. Programs + uniform location maps + uniform1i replay.
+		for (const p of state.programs) {
+			const prog = gl.createProgram();
+			if (!prog) continue;
+			this.programs.set(p.id, prog);
+			this.programAttachedShaders.set(p.id, [...p.attachedShaders]);
+			this.programAttribBindings.set(p.id, [...p.attribBindings]);
+			for (const [idx, name] of p.attribBindings) {
+				gl.bindAttribLocation(prog, idx, name);
+			}
+			for (const sid of p.attachedShaders) {
+				const sh = allShaders.get(sid);
+				if (sh) gl.attachShader(prog, sh);
+			}
+			if (p.linked) {
+				gl.linkProgram(prog);
+				this.programLinked.add(p.id);
+			}
+			const umap: ProgramUniformMap = { byId: new Map(), byName: new Map(), nextLoc: Math.max(1, p.nextLoc | 0) };
+			if (p.linked && typeof gl.getUniformLocation === 'function') {
+				for (const [locId, name] of p.uniformNames) {
+					const loc = gl.getUniformLocation(prog, name);
+					if (loc !== null) {
+						umap.byId.set(locId, loc);
+						umap.byName.set(name, locId);
+					}
+					if (locId >= umap.nextLoc) umap.nextLoc = locId + 1;
+				}
+			}
+			this.programUniforms.set(p.id, umap);
+			if (p.uniform1i.length > 0 && typeof gl.useProgram === 'function' && typeof gl.uniform1i === 'function') {
+				gl.useProgram(prog);
+				const u1i = new Map<number, number>();
+				for (const [locId, val] of p.uniform1i) {
+					u1i.set(locId, val);
+					const loc = umap.byId.get(locId);
+					if (loc) gl.uniform1i(loc, val);
+				}
+				this.programUniform1i.set(p.id, u1i);
+			}
+		}
+		for (const sid of tempShaderIds) {
+			const sh = allShaders.get(sid);
+			if (sh && typeof gl.deleteShader === 'function') gl.deleteShader(sh);
+		}
+
+		// 3. Buffers (ARRAY_BUFFER + ELEMENT_ARRAY_BUFFER dual-target mirror).
+		for (const b of state.buffers) {
+			const buf = gl.createBuffer();
+			if (!buf) continue;
+			const bytes = b.dataB64 ? b64ToU8(b.dataB64) : new Uint8Array(0);
+			this.buffers.set(b.id, buf);
+			this.bufferShadows.set(b.id, { data: bytes, usage: b.usage });
+			if (bytes.byteLength > 0) {
+				gl.bindBuffer(GL_ARRAY_BUFFER, buf);
+				gl.bufferData(GL_ARRAY_BUFFER, bytes, b.usage);
+			}
+			if (b.elementBound) {
+				const ebuf = gl.createBuffer();
+				if (ebuf) {
+					this.elementBuffers.set(b.id, ebuf);
+					if (bytes.byteLength > 0) {
+						gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebuf);
+						gl.bufferData(GL_ELEMENT_ARRAY_BUFFER, bytes, b.usage);
+					}
+				}
+			}
+		}
+
+		// 4. Textures.
+		if (typeof gl.pixelStorei === 'function') gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+		for (const t of state.textures) {
+			const tex = gl.createTexture();
+			if (!tex) continue;
+			this.textures.set(t.id, tex);
+			const pixels = t.pixelsB64 ? b64ToU8(t.pixelsB64) : null;
+			this.texMeta.set(t.id, { width: t.width, height: t.height, internalformat: t.internalformat });
+			this.texPixels.set(t.id, {
+				internalformat: t.internalformat,
+				format: t.format,
+				type: t.type,
+				width: t.width,
+				height: t.height,
+				pixels,
+			});
+			gl.bindTexture(GL_TEXTURE_2D, tex);
+			if (t.width > 0 && t.height > 0 && typeof gl.texImage2D === 'function') {
+				gl.texImage2D(GL_TEXTURE_2D, 0, t.internalformat, t.width, t.height, 0, t.format, t.type, pixels);
+			}
+			if (t.params.length > 0 && typeof gl.texParameteri === 'function') {
+				const pmap = new Map<number, number>();
+				for (const [pname, val] of t.params) {
+					pmap.set(pname, val);
+					gl.texParameteri(GL_TEXTURE_2D, pname, val);
+				}
+				this.texParams.set(t.id, pmap);
+			}
+		}
+
+		// 5. Renderbuffers and framebuffers.
+		for (const r of state.renderbuffers) {
+			const rb = gl.createRenderbuffer();
+			if (!rb) continue;
+			this.renderbuffers.set(r.id, rb);
+			this.renderbufferMeta.set(r.id, { internalformat: r.internalformat, width: r.width, height: r.height });
+			if (r.width > 0 && r.height > 0 && typeof gl.bindRenderbuffer === 'function' && typeof gl.renderbufferStorage === 'function') {
+				gl.bindRenderbuffer(GL_RENDERBUFFER, rb);
+				gl.renderbufferStorage(GL_RENDERBUFFER, r.internalformat, r.width, r.height);
+			}
+		}
+		for (const fbState of state.framebuffers) {
+			const fb = gl.createFramebuffer();
+			if (!fb) continue;
+			this.framebuffers.set(fbState.id, fb);
+			gl.bindFramebuffer(GL_FRAMEBUFFER, fb);
+			if (fbState.texAttachments.length > 0) {
+				const ta = new Map<number, number>();
+				for (const [att, texId] of fbState.texAttachments) {
+					ta.set(att, texId);
+					if (typeof gl.framebufferTexture2D === 'function') {
+						gl.framebufferTexture2D(GL_FRAMEBUFFER, att, GL_TEXTURE_2D, this.textures.get(texId) ?? null, 0);
+					}
+				}
+				this.fbAttachments.set(fbState.id, ta);
+			}
+			if (fbState.rbAttachments.length > 0) {
+				const ra = new Map<number, number>();
+				for (const [att, rbId] of fbState.rbAttachments) {
+					ra.set(att, rbId);
+					if (typeof gl.framebufferRenderbuffer === 'function') {
+						gl.framebufferRenderbuffer(GL_FRAMEBUFFER, att, GL_RENDERBUFFER, this.renderbuffers.get(rbId) ?? null);
+					}
+				}
+				this.fbRenderbufferAttachments.set(fbState.id, ra);
+			}
+		}
+
+		// 6. Bindings, vertex attribs, and pipeline state.
+		this.currentProgramId = state.currentProgramId;
+		if (typeof gl.useProgram === 'function') gl.useProgram(this.programs.get(state.currentProgramId) ?? null);
+		this.boundArrayBufferId = state.boundArrayBufferId;
+		this.boundElementArrayBufferId = state.boundElementArrayBufferId;
+		gl.bindBuffer(GL_ARRAY_BUFFER, this.buffers.get(state.boundArrayBufferId) ?? null);
+		gl.bindBuffer(GL_ELEMENT_ARRAY_BUFFER, this.elementBuffers.get(state.boundElementArrayBufferId) ?? null);
+		this.boundFramebufferId = state.boundFramebufferId;
+		this.boundReadFramebufferId = state.boundReadFramebufferId;
+		gl.bindFramebuffer(GL_FRAMEBUFFER, this.framebuffers.get(state.boundFramebufferId) ?? null);
+		if (state.boundReadFramebufferId !== state.boundFramebufferId) {
+			gl.bindFramebuffer(GL_READ_FRAMEBUFFER, this.framebuffers.get(state.boundReadFramebufferId) ?? null);
+		}
+		this.boundRenderbufferId = state.boundRenderbufferId;
+		if (typeof gl.bindRenderbuffer === 'function') {
+			gl.bindRenderbuffer(GL_RENDERBUFFER, this.renderbuffers.get(state.boundRenderbufferId) ?? null);
+		}
+		this.boundTexture2DByUnit.clear();
+		for (const [unit, texId] of state.boundTexture2DByUnit) {
+			this.boundTexture2DByUnit.set(unit, texId);
+			if (typeof gl.activeTexture === 'function') gl.activeTexture(GL_TEXTURE0 + unit);
+			gl.bindTexture(GL_TEXTURE_2D, this.textures.get(texId) ?? null);
+		}
+		this.activeTextureUnit = state.activeTextureUnit;
+		if (typeof gl.activeTexture === 'function') gl.activeTexture(GL_TEXTURE0 + state.activeTextureUnit);
+		this.unpackAlignment = state.unpackAlignment || 4;
+		this.packAlignment = state.packAlignment || 4;
+		if (typeof gl.pixelStorei === 'function') {
+			gl.pixelStorei(gl.UNPACK_ALIGNMENT, this.unpackAlignment);
+			gl.pixelStorei(gl.PACK_ALIGNMENT, this.packAlignment);
+		}
+		this.attribs.clear();
+		for (const [idx, attr] of state.attribs) this.attribs.set(idx, { ...attr });
+		this.viewportState = state.viewport ? [...state.viewport] : null;
+		if (this.viewportState && typeof gl.viewport === 'function') gl.viewport(...this.viewportState);
+		this.scissorState = state.scissor ? [...state.scissor] : null;
+		if (this.scissorState && typeof gl.scissor === 'function') gl.scissor(...this.scissorState);
+		this.clearColorState = state.clearColor ? [...state.clearColor] : null;
+		if (this.clearColorState && typeof gl.clearColor === 'function') gl.clearColor(...this.clearColorState);
+		this.enabledCaps.clear();
+		for (const cap of state.enabledCaps) {
+			this.enabledCaps.add(cap);
+			if (typeof gl.enable === 'function') gl.enable(cap);
+		}
+		this.blendFuncState = state.blendFunc ? [...state.blendFunc] : null;
+		if (this.blendFuncState && typeof gl.blendFuncSeparate === 'function') {
+			gl.blendFuncSeparate(...this.blendFuncState);
+		}
+		this.blendEquationState = state.blendEquation ? [...state.blendEquation] : null;
+		if (this.blendEquationState && typeof gl.blendEquationSeparate === 'function') {
+			gl.blendEquationSeparate(...this.blendEquationState);
+		}
 	}
 
 	resize(width: number, height: number): void {
@@ -758,12 +1217,13 @@ export class WebGL2EglBackend {
 	swapBuffers(width: number, height: number): { width: number; height: number; rgba: Uint8Array } | null {
 		const gl = this.gl;
 		if (!gl) return null;
-		const w = Math.max(1, Math.trunc(width));
-		const h = Math.max(1, Math.trunc(height));
-		if (w !== this.width || h !== this.height) {
-			this.resize(w, h);
-		}
-		const byteLen = this.width * this.height * 4;
+		const reqW = Math.max(1, Math.trunc(width));
+		const reqH = Math.max(1, Math.trunc(height));
+		// Read from the existing canvas size BEFORE resizing: mutating canvas.width/height
+		// clears the WebGL2 default framebuffer to (0,0,0,0) and wipes the just-drawn frame.
+		const readW = Math.min(reqW, this.width);
+		const readH = Math.min(reqH, this.height);
+		const byteLen = readW * readH * 4;
 		if (!this.readbackRaw || this.readbackRaw.byteLength !== byteLen) {
 			this.readbackRaw = new Uint8Array(byteLen);
 			this.readbackFlipped = new Uint8Array(byteLen);
@@ -773,7 +1233,7 @@ export class WebGL2EglBackend {
 			gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
 		}
 		gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
-		gl.readPixels(0, 0, this.width, this.height, gl.RGBA, gl.UNSIGNED_BYTE, this.readbackRaw);
+		gl.readPixels(0, 0, readW, readH, gl.RGBA, gl.UNSIGNED_BYTE, this.readbackRaw);
 		if (this.packAlignment !== 4) {
 			gl.pixelStorei(gl.PACK_ALIGNMENT, this.packAlignment);
 		}
@@ -782,14 +1242,17 @@ export class WebGL2EglBackend {
 		}
 
 		// Flip Y from OpenGL bottom-left origin to Win32/DOM top-left origin.
-		const rowBytes = this.width * 4;
+		const rowBytes = readW * 4;
 		const dst = this.readbackFlipped!;
-		for (let y = 0; y < this.height; y++) {
-			const srcOff = (this.height - 1 - y) * rowBytes;
+		for (let y = 0; y < readH; y++) {
+			const srcOff = (readH - 1 - y) * rowBytes;
 			dst.set(this.readbackRaw.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
 		}
+		if (reqW !== this.width || reqH !== this.height) {
+			this.resize(reqW, reqH);
+		}
 		this._swapBuffersCount++;
-		return { width: this.width, height: this.height, rgba: dst };
+		return { width: readW, height: readH, rgba: dst };
 	}
 
 	dispatch(
@@ -954,22 +1417,32 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glViewport': {
-				gl.viewport(readArg(cpu, 0) | 0, readArg(cpu, 1) | 0, readArg(cpu, 2) | 0, readArg(cpu, 3) | 0);
+				const x = readArg(cpu, 0) | 0;
+				const y = readArg(cpu, 1) | 0;
+				const w = readArg(cpu, 2) | 0;
+				const h = readArg(cpu, 3) | 0;
+				this.viewportState = [x, y, w, h];
+				gl.viewport(x, y, w, h);
 				returnStdcall(cpu, 0, 4);
 				return true;
 			}
 			case 'glScissor': {
-				gl.scissor(readArg(cpu, 0) | 0, readArg(cpu, 1) | 0, readArg(cpu, 2) | 0, readArg(cpu, 3) | 0);
+				const x = readArg(cpu, 0) | 0;
+				const y = readArg(cpu, 1) | 0;
+				const w = readArg(cpu, 2) | 0;
+				const h = readArg(cpu, 3) | 0;
+				this.scissorState = [x, y, w, h];
+				gl.scissor(x, y, w, h);
 				returnStdcall(cpu, 0, 4);
 				return true;
 			}
 			case 'glClearColor': {
-				gl.clearColor(
-					bitsToF32(readArg(cpu, 0)),
-					bitsToF32(readArg(cpu, 1)),
-					bitsToF32(readArg(cpu, 2)),
-					bitsToF32(readArg(cpu, 3)),
-				);
+				const r = bitsToF32(readArg(cpu, 0));
+				const g = bitsToF32(readArg(cpu, 1));
+				const b = bitsToF32(readArg(cpu, 2));
+				const a = bitsToF32(readArg(cpu, 3));
+				this.clearColorState = [r, g, b, a];
+				gl.clearColor(r, g, b, a);
 				returnStdcall(cpu, 0, 4);
 				return true;
 			}
@@ -989,12 +1462,16 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glEnable': {
-				gl.enable(readArg(cpu, 0) >>> 0);
+				const cap = readArg(cpu, 0) >>> 0;
+				this.enabledCaps.add(cap);
+				gl.enable(cap);
 				returnStdcall(cpu, 0, 1);
 				return true;
 			}
 			case 'glDisable': {
-				gl.disable(readArg(cpu, 0) >>> 0);
+				const cap = readArg(cpu, 0) >>> 0;
+				this.enabledCaps.delete(cap);
+				gl.disable(cap);
 				returnStdcall(cpu, 0, 1);
 				return true;
 			}
@@ -1003,27 +1480,35 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glBlendFunc': {
-				gl.blendFunc(readArg(cpu, 0) >>> 0, readArg(cpu, 1) >>> 0);
+				const s = readArg(cpu, 0) >>> 0;
+				const d = readArg(cpu, 1) >>> 0;
+				this.blendFuncState = [s, d, s, d];
+				gl.blendFunc(s, d);
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
 			case 'glBlendFuncSeparate': {
-				gl.blendFuncSeparate(
-					readArg(cpu, 0) >>> 0,
-					readArg(cpu, 1) >>> 0,
-					readArg(cpu, 2) >>> 0,
-					readArg(cpu, 3) >>> 0,
-				);
+				const sr = readArg(cpu, 0) >>> 0;
+				const dr = readArg(cpu, 1) >>> 0;
+				const sa = readArg(cpu, 2) >>> 0;
+				const da = readArg(cpu, 3) >>> 0;
+				this.blendFuncState = [sr, dr, sa, da];
+				gl.blendFuncSeparate(sr, dr, sa, da);
 				returnStdcall(cpu, 0, 4);
 				return true;
 			}
 			case 'glBlendEquation': {
-				gl.blendEquation(readArg(cpu, 0) >>> 0);
+				const m = readArg(cpu, 0) >>> 0;
+				this.blendEquationState = [m, m];
+				gl.blendEquation(m);
 				returnStdcall(cpu, 0, 1);
 				return true;
 			}
 			case 'glBlendEquationSeparate': {
-				gl.blendEquationSeparate(readArg(cpu, 0) >>> 0, readArg(cpu, 1) >>> 0);
+				const mr = readArg(cpu, 0) >>> 0;
+				const ma = readArg(cpu, 1) >>> 0;
+				this.blendEquationState = [mr, ma];
+				gl.blendEquationSeparate(mr, ma);
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
@@ -1177,6 +1662,7 @@ export class WebGL2EglBackend {
 				}
 				const id = this.nextId++;
 				this.shaders.set(id, shader);
+				this.shaderTypes.set(id, type);
 				returnStdcall(cpu, id, 1);
 				return true;
 			}
@@ -1206,8 +1692,10 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glCompileShader': {
-				const shader = this.shaders.get(readArg(cpu, 0) >>> 0);
+				const shaderId = readArg(cpu, 0) >>> 0;
+				const shader = this.shaders.get(shaderId);
 				if (shader) {
+					this.shaderCompiled.add(shaderId);
 					this._shaderCompileCount++;
 					gl.compileShader(shader);
 					if (typeof gl.getShaderParameter === 'function') {
@@ -1229,7 +1717,18 @@ export class WebGL2EglBackend {
 				if (shader) {
 					gl.deleteShader(shader);
 					this.shaders.delete(id);
-					this.shaderSources.delete(id);
+					let stillAttached = false;
+					for (const sids of this.programAttachedShaders.values()) {
+						if (sids.includes(id)) {
+							stillAttached = true;
+							break;
+						}
+					}
+					if (!stillAttached) {
+						this.shaderSources.delete(id);
+						this.shaderTypes.delete(id);
+						this.shaderCompiled.delete(id);
+					}
 				}
 				returnStdcall(cpu, 0, 1);
 				return true;
@@ -1288,16 +1787,35 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glAttachShader': {
-				const prog = this.programs.get(readArg(cpu, 0) >>> 0);
-				const shader = this.shaders.get(readArg(cpu, 1) >>> 0);
-				if (prog && shader) gl.attachShader(prog, shader);
+				const progId = readArg(cpu, 0) >>> 0;
+				const shaderId = readArg(cpu, 1) >>> 0;
+				const prog = this.programs.get(progId);
+				const shader = this.shaders.get(shaderId);
+				if (prog && shader) {
+					gl.attachShader(prog, shader);
+					let list = this.programAttachedShaders.get(progId);
+					if (!list) {
+						list = [];
+						this.programAttachedShaders.set(progId, list);
+					}
+					if (!list.includes(shaderId)) list.push(shaderId);
+				}
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
 			case 'glDetachShader': {
-				const prog = this.programs.get(readArg(cpu, 0) >>> 0);
-				const shader = this.shaders.get(readArg(cpu, 1) >>> 0);
-				if (prog && shader) gl.detachShader(prog, shader);
+				const progId = readArg(cpu, 0) >>> 0;
+				const shaderId = readArg(cpu, 1) >>> 0;
+				const prog = this.programs.get(progId);
+				const shader = this.shaders.get(shaderId);
+				if (prog && shader) {
+					gl.detachShader(prog, shader);
+					const list = this.programAttachedShaders.get(progId);
+					if (list) {
+						const idx = list.indexOf(shaderId);
+						if (idx >= 0) list.splice(idx, 1);
+					}
+				}
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
@@ -1306,8 +1824,10 @@ export class WebGL2EglBackend {
 				const prog = this.programs.get(progId);
 				if (prog) {
 					gl.linkProgram(prog);
+					this.programLinked.add(progId);
 					this.programUniforms.set(progId, { byId: new Map(), byName: new Map(), nextLoc: 1 });
 					this.programSamplerLocs.delete(progId);
+					this.programUniform1i.delete(progId);
 					const linked = gl.getProgramParameter(prog, GL_LINK_STATUS);
 					if (!linked) {
 						const info = (gl.getProgramInfoLog(prog) ?? '').trim();
@@ -1331,6 +1851,10 @@ export class WebGL2EglBackend {
 					this.programs.delete(id);
 					this.programUniforms.delete(id);
 					this.programSamplerLocs.delete(id);
+					this.programAttachedShaders.delete(id);
+					this.programAttribBindings.delete(id);
+					this.programLinked.delete(id);
+					this.programUniform1i.delete(id);
 				}
 				returnStdcall(cpu, 0, 1);
 				return true;
@@ -1390,11 +1914,19 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glBindAttribLocation': {
-				const prog = this.programs.get(readArg(cpu, 0) >>> 0);
+				const progId = readArg(cpu, 0) >>> 0;
+				const prog = this.programs.get(progId);
 				const index = readArg(cpu, 1) >>> 0;
 				const pName = readArg(cpu, 2) >>> 0;
 				if (prog && pName !== 0) {
-					gl.bindAttribLocation(prog, index, mem.readCString(pName, 256));
+					const name = mem.readCString(pName, 256);
+					gl.bindAttribLocation(prog, index, name);
+					let bindings = this.programAttribBindings.get(progId);
+					if (!bindings) {
+						bindings = [];
+						this.programAttribBindings.set(progId, bindings);
+					}
+					bindings.push([index, name]);
 				}
 				returnStdcall(cpu, 0, 3);
 				return true;
@@ -1433,8 +1965,18 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glUniform1i': {
-				const loc = this.getUniformLocationObj(readArg(cpu, 0) | 0);
-				if (loc) gl.uniform1i(loc, readArg(cpu, 1) | 0);
+				const locId = readArg(cpu, 0) | 0;
+				const val = readArg(cpu, 1) | 0;
+				const loc = this.getUniformLocationObj(locId);
+				if (loc) {
+					gl.uniform1i(loc, val);
+					let u1i = this.programUniform1i.get(this.currentProgramId);
+					if (!u1i) {
+						u1i = new Map<number, number>();
+						this.programUniform1i.set(this.currentProgramId, u1i);
+					}
+					u1i.set(locId, val);
+				}
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
@@ -1492,14 +2034,25 @@ export class WebGL2EglBackend {
 			case 'glUniform2iv':
 			case 'glUniform3iv':
 			case 'glUniform4iv': {
-				const loc = this.getUniformLocationObj(readArg(cpu, 0) | 0);
+				const locId = readArg(cpu, 0) | 0;
+				const loc = this.getUniformLocationObj(locId);
 				const count = Math.max(0, readArg(cpu, 1) | 0);
 				const pVal = readArg(cpu, 2) >>> 0;
 				const comps = Number(fn[9]);
 				if (loc && pVal !== 0 && count > 0) {
 					const arr = new Int32Array(count * comps);
 					for (let i = 0; i < arr.length; i++) arr[i] = mem.readU32(pVal + i * 4) | 0;
-					if (comps === 1) gl.uniform1iv(loc, arr);
+					if (comps === 1) {
+						gl.uniform1iv(loc, arr);
+						if (count === 1) {
+							let u1i = this.programUniform1i.get(this.currentProgramId);
+							if (!u1i) {
+								u1i = new Map<number, number>();
+								this.programUniform1i.set(this.currentProgramId, u1i);
+							}
+							u1i.set(locId, arr[0]);
+						}
+					}
 					else if (comps === 2) gl.uniform2iv(loc, arr);
 					else if (comps === 3) gl.uniform3iv(loc, arr);
 					else gl.uniform4iv(loc, arr);
@@ -1645,6 +2198,8 @@ export class WebGL2EglBackend {
 							gl.deleteTexture(tex);
 							this.textures.delete(id);
 							this.texMeta.delete(id);
+							this.texPixels.delete(id);
+							this.texParams.delete(id);
 						}
 						this.deleteFeedbackScratchForTex(id);
 					}
@@ -1670,7 +2225,21 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glTexParameteri': {
-				gl.texParameteri(readArg(cpu, 0) >>> 0, readArg(cpu, 1) >>> 0, readArg(cpu, 2) | 0);
+				const target = readArg(cpu, 0) >>> 0;
+				const pname = readArg(cpu, 1) >>> 0;
+				const param = readArg(cpu, 2) | 0;
+				gl.texParameteri(target, pname, param);
+				if (target === GL_TEXTURE_2D) {
+					const texId = this.boundTexture2DByUnit.get(this.activeTextureUnit) ?? 0;
+					if (texId !== 0) {
+						let pmap = this.texParams.get(texId);
+						if (!pmap) {
+							pmap = new Map<number, number>();
+							this.texParams.set(texId, pmap);
+						}
+						pmap.set(pname, param);
+					}
+				}
 				returnStdcall(cpu, 0, 3);
 				return true;
 			}
@@ -1705,6 +2274,17 @@ export class WebGL2EglBackend {
 					const texId = this.boundTexture2DByUnit.get(this.activeTextureUnit) ?? 0;
 					if (texId !== 0) {
 						this.texMeta.set(texId, { width, height, internalformat: norm.internalformat });
+						const pxCopy = norm.data
+							? new Uint8Array(norm.data.buffer, norm.data.byteOffset, norm.data.byteLength).slice()
+							: null;
+						this.texPixels.set(texId, {
+							internalformat: norm.internalformat,
+							format: norm.format,
+							type: norm.type,
+							width,
+							height,
+							pixels: pxCopy,
+						});
 					}
 				}
 				returnStdcall(cpu, 0, 9);
@@ -1727,6 +2307,39 @@ export class WebGL2EglBackend {
 					gl.texSubImage2D(target, level, xoffset, yoffset, width, height, norm.format, norm.type, norm.data);
 					if (restoreAlign) {
 						gl.pixelStorei(gl.UNPACK_ALIGNMENT, this.unpackAlignment);
+					}
+					if (target === GL_TEXTURE_2D && level === 0) {
+						const texId = this.boundTexture2DByUnit.get(this.activeTextureUnit) ?? 0;
+						const entry = texId !== 0 ? this.texPixels.get(texId) : undefined;
+						if (
+							entry &&
+							entry.format === norm.format &&
+							entry.type === norm.type &&
+							entry.width > 0 &&
+							entry.height > 0 &&
+							xoffset >= 0 &&
+							yoffset >= 0 &&
+							xoffset + width <= entry.width &&
+							yoffset + height <= entry.height
+						) {
+							const bpp = glPixelByteSize(norm.format, norm.type);
+							// Lazily allocate the shadow buffer on first glTexSubImage2D so atlas/glyph
+							// textures created with glTexImage2D(..., NULL) are preserved across snapshots
+							// without bloating unuploaded FBO render-target textures.
+							if (!entry.pixels) {
+								entry.pixels = new Uint8Array(entry.width * entry.height * bpp);
+							}
+							const src = new Uint8Array(norm.data.buffer, norm.data.byteOffset, norm.data.byteLength);
+							const rowBytes = width * bpp;
+							const dstStride = entry.width * bpp;
+							for (let row = 0; row < height; row++) {
+								const sOff = row * rowBytes;
+								const dOff = (yoffset + row) * dstStride + xoffset * bpp;
+								if (sOff + rowBytes <= src.byteLength && dOff + rowBytes <= entry.pixels.byteLength) {
+									entry.pixels.set(src.subarray(sOff, sOff + rowBytes), dOff);
+								}
+							}
+						}
 					}
 				}
 				returnStdcall(cpu, 0, 9);
@@ -1791,6 +2404,7 @@ export class WebGL2EglBackend {
 							this.framebuffers.delete(id);
 						}
 						this.fbAttachments.delete(id);
+						this.fbRenderbufferAttachments.delete(id);
 						this.deleteFeedbackScratchForFb(id);
 						if (this.boundFramebufferId === id) this.boundFramebufferId = 0;
 						if (this.boundReadFramebufferId === id) this.boundReadFramebufferId = 0;
@@ -1833,6 +2447,16 @@ export class WebGL2EglBackend {
 				const attachment = readArg(cpu, 1) >>> 0;
 				const rbTarget = readArg(cpu, 2) >>> 0;
 				const rbId = readArg(cpu, 3) >>> 0;
+				const fbId = target === GL_READ_FRAMEBUFFER ? this.boundReadFramebufferId : this.boundFramebufferId;
+				if (fbId !== 0) {
+					let map = this.fbRenderbufferAttachments.get(fbId);
+					if (!map) {
+						map = new Map<number, number>();
+						this.fbRenderbufferAttachments.set(fbId, map);
+					}
+					if (rbId === 0) map.delete(attachment);
+					else map.set(attachment, rbId);
+				}
 				gl.framebufferRenderbuffer(target, attachment, rbTarget, this.renderbuffers.get(rbId) ?? null);
 				returnStdcall(cpu, 0, 4);
 				return true;
@@ -1888,6 +2512,7 @@ export class WebGL2EglBackend {
 						if (rb) {
 							gl.deleteRenderbuffer(rb);
 							this.renderbuffers.delete(id);
+							this.renderbufferMeta.delete(id);
 						}
 						if (this.boundRenderbufferId === id) this.boundRenderbufferId = 0;
 					}
@@ -1910,6 +2535,9 @@ export class WebGL2EglBackend {
 				const height = readArg(cpu, 3) | 0;
 				if (internalformat === 0x1908 /* GL_RGBA */) internalformat = gl.RGBA8;
 				else if (internalformat === 0x1907 /* GL_RGB */) internalformat = gl.RGB8;
+				if (this.boundRenderbufferId !== 0) {
+					this.renderbufferMeta.set(this.boundRenderbufferId, { internalformat, width, height });
+				}
 				gl.renderbufferStorage(target, internalformat, width, height);
 				returnStdcall(cpu, 0, 4);
 				return true;

@@ -10,7 +10,7 @@
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
 import { HleImportRegistry } from './peLoader';
-import { isWebGL2Available, WebGL2EglBackend } from './webgl2EglBackend';
+import { isWebGL2Available, WebGL2EglBackend, type WebGL2EglSnapshotState } from './webgl2EglBackend';
 import {
 	rasterizeTriangleScreen,
 	type RasterTarget,
@@ -119,6 +119,7 @@ export interface Win3dEglStateSnapshot {
 	eglSwapBuffersHwnds?: number[];
 	eglDestroySurfaceCount?: number;
 	eglGetErrorCount?: number;
+	webgl2?: WebGL2EglSnapshotState;
 }
 
 export interface Win3dEngineOptions {
@@ -432,6 +433,7 @@ export class Win3dEngine {
 	private nextGlObjectId = 1;
 	private webgl2Backend: WebGL2EglBackend | null = null;
 	private pendingContextLostAfterRestore = false;
+	private pendingWebgl2State: WebGL2EglSnapshotState | null = null;
 
 	// SHCore state
 	private processDpiAwareness = 2; // PROCESS_PER_MONITOR_DPI_AWARE
@@ -466,13 +468,18 @@ export class Win3dEngine {
 	}
 
 	private ensureWebGL2Backend(width: number, height: number): WebGL2EglBackend | null {
-		if (!isWebGL2Available()) return null;
 		const w = Math.max(1, width | 0);
 		const h = Math.max(1, height | 0);
 		if (!this.webgl2Backend) {
+			if (!isWebGL2Available()) return null;
 			this.webgl2Backend = new WebGL2EglBackend(w, h);
 		} else {
 			this.webgl2Backend.resize(w, h);
+		}
+		if (this.pendingWebgl2State && this.webgl2Backend.isReady) {
+			const glState = this.pendingWebgl2State;
+			this.pendingWebgl2State = null;
+			this.webgl2Backend.importGlState(glState);
 		}
 		return this.webgl2Backend;
 	}
@@ -565,6 +572,9 @@ export class Win3dEngine {
 			eglSwapBuffersHwnds: [...this.eglSwapBuffersHwnds],
 			eglDestroySurfaceCount: this.eglDestroySurfaceCount | 0,
 			eglGetErrorCount: this.eglGetErrorCount | 0,
+			...(this.webgl2Backend?.isReady && this.webgl2Backend.hasGlObjects
+				? { webgl2: this.webgl2Backend.exportGlState() }
+				: {}),
 		};
 	}
 
@@ -711,7 +721,18 @@ export class Win3dEngine {
 		this.eglDestroySurfaceCount = state.eglDestroySurfaceCount ?? 0;
 		this.eglGetErrorCount = state.eglGetErrorCount ?? 0;
 		const hasRestoredContexts = (state.eglContexts?.length ?? 0) > 0;
-		this.pendingContextLostAfterRestore = hasRestoredContexts && !(this.webgl2Backend?.hasGlObjects ?? false);
+		if (state.webgl2) {
+			if (this.webgl2Backend?.isReady) {
+				this.pendingWebgl2State = null;
+				this.webgl2Backend.importGlState(state.webgl2);
+			} else {
+				this.pendingWebgl2State = state.webgl2;
+			}
+			this.pendingContextLostAfterRestore = false;
+		} else {
+			this.pendingWebgl2State = null;
+			this.pendingContextLostAfterRestore = hasRestoredContexts && !(this.webgl2Backend?.hasGlObjects ?? false);
+		}
 	}
 
 	private maybeEmitContextLostAfterRestore(
