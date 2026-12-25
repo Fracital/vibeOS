@@ -1246,6 +1246,18 @@ test('VirtualAlloc PAGE_READWRITE then VirtualProtect PAGE_EXECUTE_READWRITE mak
 	assert.equal(ok2, 1);
 	assert.equal(kernel.mem.readU32(oldProtPtr), 0x40);
 	assert.equal(kernel.mem.isExecutableAddress(base), true);
+
+	// Sub-range VirtualProtect must track per-page permissions without clobbering sibling pages.
+	const ok3 = await callWin32Api(kernel, 'kernel32.dll', 'VirtualProtect', [
+		base + 0x1000,
+		0x1000,
+		0x04 /* PAGE_READWRITE */,
+		oldProtPtr,
+	]);
+	assert.equal(ok3, 1);
+	assert.equal(kernel.mem.readU32(oldProtPtr), 0x20);
+	assert.equal(kernel.mem.isExecutableAddress(base), true, 'first page must remain executable');
+	assert.equal(kernel.mem.isExecutableAddress(base + 0x1000), false, 'second page must now be non-executable');
 });
 
 test('VirtualProtect refuses page 0 with ERROR_INVALID_PARAMETER', async () => {

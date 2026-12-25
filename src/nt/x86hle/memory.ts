@@ -200,6 +200,7 @@ export class GuestMemory {
 	private virtualCursor = DYNAMIC_ALLOC_BASE;
 	private imageCursor = IMAGE_ALLOC_BASE;
 	private readonly virtualBlocks = new Map<number, VirtualAllocBlock>();
+	private readonly pageProtects = new Map<number, number>();
 	private readonly imageBlocks = new Map<number, VirtualAllocBlock>();
 	private readonly highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }> = [];
 	private readonly heapBlocks = new Map<number, HeapBlock>();
@@ -1182,17 +1183,47 @@ export class GuestMemory {
 		return this.findContainingVirtualBlock(u, 1) ?? undefined;
 	}
 
+	getPageProtect(addr: number): number | undefined {
+		const u = addr >>> 0;
+		const override = this.pageProtects.get(u >>> 12);
+		if (override !== undefined) return override;
+		return this.findContainingVirtualBlock(u, 1)?.protect;
+	}
+
+	exportPageProtects(): Array<[number, number]> {
+		return Array.from(this.pageProtects.entries());
+	}
+
+	importPageProtects(entries?: Array<[number, number]>): void {
+		this.pageProtects.clear();
+		if (!entries) return;
+		for (const [pageIdx, protect] of entries) {
+			this.pageProtects.set(pageIdx >>> 0, protect >>> 0);
+		}
+	}
+
+	private clearPageProtectsInRange(start: number, end: number): void {
+		if (this.pageProtects.size === 0 || end <= start) return;
+		const firstPage = (start >>> 0) >>> 12;
+		const lastPage = ((end - 1) >>> 0) >>> 12;
+		for (let p = firstPage; p <= lastPage; p++) {
+			this.pageProtects.delete(p);
+		}
+	}
+
 	isExecutableAddress(addr: number): boolean {
 		const u = addr >>> 0;
 		if (u < PAGE_SIZE) return false;
 		if (!this.isMapped(u, 1)) return false;
-		const blk = this.findContainingVirtualBlock(u, 1);
-		if (blk && (blk.protect & 0xf0) === 0) return false;
+		const prot = this.getPageProtect(u);
+		if (prot !== undefined && (prot & 0xf0) === 0) return false;
 		return true;
 	}
 
 	/**
 	 * Update protection on every virtualBlocks entry overlapping [addr, addr + size).
+	 * Sub-block ranges are stored per-page in pageProtects so flipping one page does
+	 * not clobber adjacent pages in the same allocation (e.g. QV4 JIT code/data pages).
 	 * Refuses any range touching page 0 (addr < PAGE_SIZE) by returning false without
 	 * mutating any block. Preserves every block's base and size.
 	 */
@@ -1215,17 +1246,37 @@ export class GuestMemory {
 			return false;
 		}
 		overlapping.sort((a, b) => a.base - b.base);
+		const firstOldProtect = this.getPageProtect(reqStart) ?? (overlapping.length > 0 ? overlapping[0].protect : PAGE_READWRITE);
 		const oldProtects: VirtualProtectBlockChange[] = [];
 		for (const blk of overlapping) {
-			oldProtects.push({
-				base: blk.base,
-				size: blk.size,
-				oldProtect: blk.protect,
-			});
-			blk.protect = nextProtect;
+			const blkEnd = blk.base + blk.size;
+			const coversWholeBlock = reqStart <= blk.base && reqEnd >= blkEnd;
+			if (coversWholeBlock) {
+				const oldProtect = this.getPageProtect(blk.base) ?? blk.protect;
+				oldProtects.push({ base: blk.base, size: blk.size, oldProtect });
+				blk.protect = nextProtect;
+				this.clearPageProtectsInRange(blk.base, blkEnd);
+			} else {
+				const subStart = Math.max(reqStart, blk.base) & ~(PAGE_SIZE - 1);
+				const subEnd = Math.min(alignUp(reqEnd, PAGE_SIZE), blkEnd);
+				const oldProtect = this.getPageProtect(subStart) ?? blk.protect;
+				oldProtects.push({ base: subStart, size: subEnd - subStart, oldProtect });
+				const firstPage = subStart >>> 12;
+				const lastPage = (subEnd - 1) >>> 12;
+				for (let p = firstPage; p <= lastPage; p++) {
+					this.pageProtects.set(p, nextProtect);
+				}
+			}
+		}
+		if (overlapping.length === 0) {
+			const firstPage = (reqStart & ~(PAGE_SIZE - 1)) >>> 12;
+			const lastPage = (alignUp(reqEnd, PAGE_SIZE) - 1) >>> 12;
+			for (let p = firstPage; p <= lastPage; p++) {
+				this.pageProtects.set(p, nextProtect);
+			}
 		}
 		return {
-			oldProtect: oldProtects.length > 0 ? oldProtects[0].oldProtect : PAGE_READWRITE,
+			oldProtect: firstOldProtect,
 			oldProtects,
 		};
 	}
@@ -1393,6 +1444,7 @@ export class GuestMemory {
 		const granBlk = this.virtualBlocks.get(granBase);
 		if (granBlk) {
 			this.detachHeapBlocksInRange(granBlk.base, (granBlk.base + granBlk.size) >>> 0, 'MEM_RELEASE');
+			this.clearPageProtectsInRange(granBlk.base, (granBlk.base + granBlk.size) >>> 0);
 			this.virtualBlocks.delete(granBase);
 			return true;
 		}
@@ -1400,6 +1452,7 @@ export class GuestMemory {
 		const pageBlk = this.virtualBlocks.get(pageBase);
 		if (pageBlk) {
 			this.detachHeapBlocksInRange(pageBlk.base, (pageBlk.base + pageBlk.size) >>> 0, 'MEM_RELEASE');
+			this.clearPageProtectsInRange(pageBlk.base, (pageBlk.base + pageBlk.size) >>> 0);
 			this.virtualBlocks.delete(pageBase);
 			return true;
 		}

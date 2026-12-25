@@ -77,6 +77,7 @@ export interface HleSnapshotMemState {
 	heapLimit: number;
 	is64BitTeb: boolean;
 	virtualBlocks: Array<[number, HleSnapshotVirtualAllocBlock]>;
+	pageProtects?: Array<[number, number]>;
 	imageBlocks: Array<[number, HleSnapshotVirtualAllocBlock]>;
 	highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }>;
 	heapBlocks: Array<[number, HleSnapshotHeapBlock]>;
@@ -1508,6 +1509,7 @@ export function saveX86HleSnapshot(
 			heapLimit: memInt.heapLimit >>> 0,
 			is64BitTeb: Boolean(memInt.is64BitTeb),
 			virtualBlocks: Array.from(memInt.virtualBlocks.entries(), ([k, v]) => [k, serializeVirtualAllocBlock(v)]),
+			...(mem.exportPageProtects().length > 0 ? { pageProtects: mem.exportPageProtects() } : {}),
 			imageBlocks: Array.from(memInt.imageBlocks.entries(), ([k, v]) => [k, serializeVirtualAllocBlock(v)]),
 			highMappings: memInt.highMappings.map((m) => ({ ...m })),
 			heapBlocks: Array.from(memInt.heapBlocks.entries()),
@@ -1925,6 +1927,7 @@ function restoreMemoryMetadata(
 	for (const [k, v] of header.mem.virtualBlocks) {
 		memInt.virtualBlocks.set(k, restoreVirtualAllocBlock(v));
 	}
+	kernel.mem.importPageProtects(header.mem.pageProtects);
 	// Ensure page 0 (0x0000_0000..0x0000_0fff) stays mapped as non-executable RW data
 	// even when restoring older snapshots that predated the page 0 block entry.
 	const page0 = memInt.virtualBlocks.get(0);

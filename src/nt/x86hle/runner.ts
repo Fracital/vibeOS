@@ -2074,9 +2074,9 @@ export class X86HleKernel {
 			this.emitWildJumpTrace('eip-unmapped', eip);
 			return;
 		}
-		const vblk = this.mem.getVirtualBlock(eip);
-		if (vblk && (vblk.protect & 0xf0) === 0) {
-			this.emitWildJumpTrace(`eip-non-executable(protect=0x${vblk.protect.toString(16)})`, eip);
+		const prot = this.mem.getPageProtect(eip);
+		if (prot !== undefined && (prot & 0xf0) === 0) {
+			this.emitWildJumpTrace(`eip-non-executable(protect=0x${prot.toString(16)})`, eip);
 		}
 	}
 
@@ -2347,9 +2347,9 @@ export class X86HleKernel {
 		if (this.isEipInLoadedModule(eip)) {
 			return null;
 		}
-		const vblk = this.mem.getVirtualBlock(eip);
-		if (vblk && (vblk.protect & 0xf0) === 0) {
-			return `eip-non-executable (eip=0x${eip.toString(16)}, protect=0x${vblk.protect.toString(16)})`;
+		const prot = this.mem.getPageProtect(eip);
+		if (prot !== undefined && (prot & 0xf0) === 0) {
+			return `eip-non-executable (eip=0x${eip.toString(16)}, protect=0x${prot.toString(16)})`;
 		}
 		return null;
 	}
