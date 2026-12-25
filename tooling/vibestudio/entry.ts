@@ -94,6 +94,8 @@ interface DiagState {
 		directPlaceLaunch: boolean;
 	} | null;
 	directPlaceState?: 'idle' | 'loading-prebaked' | 'opening-from-startpage' | 'ready';
+	initialActionApplied: boolean;
+	initialActionTarget: string | null;
 	crossOriginIsolated: boolean;
 	hasSharedArrayBuffer: boolean;
 	hasCacheStorage: boolean;
@@ -857,6 +859,8 @@ export async function bootRobloxStudio(): Promise<void> {
 		autoLoginTriggered: false,
 		launchConfig,
 		directPlaceState: directPlaceLaunch ? 'loading-prebaked' : 'idle',
+		initialActionApplied: false,
+		initialActionTarget: null,
 		crossOriginIsolated: Boolean(window.crossOriginIsolated),
 		hasSharedArrayBuffer: typeof SharedArrayBuffer === 'function',
 		hasCacheStorage: typeof caches !== 'undefined',
@@ -1752,6 +1756,90 @@ export async function bootRobloxStudio(): Promise<void> {
 		// Drive the real guest main window (0x10024) to fill #studio-stage and re-center any login modal.
 		stageResizeSync.syncNow();
 
+		// Deep-link IDE view/panel driver for /studiowin/view/<tab> and /studiowin/<panel>.
+		// Sends real mouse/keyboard input to RobloxStudioBeta.exe's top-level window (no fake UI).
+		const RIBBON_TAB_COORDS: Record<string, { x: number; y: number }> = {
+			home: { x: 282, y: 13 },
+			model: { x: 349, y: 13 },
+			test: { x: 418, y: 13 },
+			view: { x: 482, y: 13 },
+			plugins: { x: 553, y: 13 },
+			avatar: { x: 553, y: 13 },
+			ui: { x: 349, y: 13 },
+		};
+		const applyInitialLaunchAction = (): void => {
+			if (diag.initialActionApplied || diag.stage !== 'running') return;
+			const viewKey = launchConfig.initialView?.toLowerCase() ?? '';
+			const panelKey = launchConfig.initialPanel?.toLowerCase() ?? '';
+			if (!viewKey && !panelKey) return;
+
+			const tree = hleKernel.getWindowTreeSnapshot();
+			const mainWin =
+				tree.windows.find((w) => w.parentHwnd === 0 && w.visible && /roblox studio/i.test(w.text || '')) ??
+				tree.windows.find((w) => w.parentHwnd === 0 && w.visible);
+			if (!mainWin) return;
+			const hwnd = mainWin.hwnd;
+
+			const clickMain = (x: number, y: number, delayMs = 0): void => {
+				const run = () => {
+					hleKernel.injectMouseEvent(hwnd, 'move', x, y, 0);
+					hleKernel.injectMouseEvent(hwnd, 'ldown', x, y, 1);
+					window.setTimeout(() => {
+						hleKernel.injectMouseEvent(hwnd, 'lup', x, y, 0);
+					}, 60);
+				};
+				if (delayMs > 0) window.setTimeout(run, delayMs);
+				else run();
+			};
+			const tapKey = (vk: number, delayMs = 0): void => {
+				const run = () => {
+					hleKernel.injectKeyEvent(hwnd, 'down', vk, 0);
+					window.setTimeout(() => {
+						hleKernel.injectKeyEvent(hwnd, 'up', vk, 0);
+					}, 60);
+				};
+				if (delayMs > 0) window.setTimeout(run, delayMs);
+				else run();
+			};
+
+			if (panelKey === 'play') {
+				diag.initialActionApplied = true;
+				diag.initialActionTarget = 'panel:play';
+				console.info('[vibestudio] applying initial panel=play (F5) on 0x%s', hwnd.toString(16));
+				tapKey(0x74 /* VK_F5 */, 400);
+				return;
+			}
+			if (panelKey) {
+				diag.initialActionApplied = true;
+				diag.initialActionTarget = `panel:${panelKey}`;
+				// Switch to VIEW tab so Toolbox / Explorer / Properties / Output / Debugger / Scripts
+				// controls are active in the real Studio Ribbon.
+				const viewTab = RIBBON_TAB_COORDS.view;
+				console.info(
+					'[vibestudio] applying initial panel=%s via real VIEW tab click (%d,%d) on 0x%s',
+					panelKey,
+					viewTab.x,
+					viewTab.y,
+					hwnd.toString(16),
+				);
+				clickMain(viewTab.x, viewTab.y, 400);
+				return;
+			}
+			const tabCoord = RIBBON_TAB_COORDS[viewKey];
+			if (tabCoord) {
+				diag.initialActionApplied = true;
+				diag.initialActionTarget = `view:${viewKey}`;
+				console.info(
+					'[vibestudio] applying initial view=%s via real Ribbon tab click (%d,%d) on 0x%s',
+					viewKey,
+					tabCoord.x,
+					tabCoord.y,
+					hwnd.toString(16),
+				);
+				clickMain(tabCoord.x, tabCoord.y, 400);
+			}
+		};
+
 		// Direct-to-map zero-flash launch: when using the Start Page snapshot for a
 		// direct /studiowin/<placeId|slug> route, keep #studio-loader opaque over
 		// #studio-stage, trigger the real template click on 0x10078, and reveal only
@@ -1767,6 +1855,9 @@ export async function bootRobloxStudio(): Promise<void> {
 				diag.directPlaceState = 'ready';
 				console.info('[vibestudio] revealing direct place stage (%s)', reason);
 				dismissLoader(true);
+				if (reason !== 'missing-qml-window') {
+					applyInitialLaunchAction();
+				}
 			};
 			const fallbackRevealTimer = window.setTimeout(() => {
 				revealDirectPlace('timeout');
@@ -1824,6 +1915,23 @@ export async function bootRobloxStudio(): Promise<void> {
 					pollReady();
 				}, 80);
 			}, 1500);
+		} else if (launchConfig.initialView || launchConfig.initialPanel) {
+			if (usedPrebakedPlaceSnapshot) {
+				window.setTimeout(() => applyInitialLaunchAction(), 600);
+			} else {
+				const pollActionReady = (): void => {
+					if (diag.initialActionApplied || diag.stage !== 'running') return;
+					const ideLogReady = diag.guestLogs.some((line) =>
+						/RobloxIDEDoc::activate|openPlaceSessionConfigWithStream\s*-\s*end|RobloxMainWindow::showTabWidgets/i.test(line),
+					);
+					if (ideLogReady) {
+						applyInitialLaunchAction();
+						return;
+					}
+					window.setTimeout(pollActionReady, 500);
+				};
+				window.setTimeout(pollActionReady, 1000);
+			}
 		}
 
 		// For signed-in roblox.in.net users (id > 1), automatically drive the real

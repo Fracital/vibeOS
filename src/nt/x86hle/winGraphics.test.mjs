@@ -697,3 +697,24 @@ test('wglMakeCurrent rebinding existing hglrc updates target DC and resizes cont
 	assert.equal(presented[0].width, 64);
 	assert.equal(presented[0].height, 48);
 });
+
+test('glGetIntegerv reports accurate GL 3.3 core/compat caps and zero bindings', () => {
+	const { callStdcall, mem } = createHarness();
+	const hglrc = callStdcall('opengl32.dll', 'wglCreateContext', [0x1234]);
+	assert.equal(callStdcall('opengl32.dll', 'wglMakeCurrent', [0x1234, hglrc]), 1);
+	const out = mem.heapAlloc(16, true);
+	const query = (pname) => {
+		mem.writeU32(out, 0xdeadbeef);
+		mem.writeU32(out + 4, 0xdeadbeef);
+		callStdcall('opengl32.dll', 'glGetIntegerv', [pname, out]);
+		return [mem.readU32(out), mem.readU32(out + 4)];
+	};
+	assert.equal(query(0x8ca6)[0], 0); // GL_FRAMEBUFFER_BINDING
+	assert.deepEqual(query(0x0d3a), [2048, 2048]); // GL_MAX_VIEWPORT_DIMS
+	assert.equal(query(0x84e8)[0], 2048); // GL_MAX_RENDERBUFFER_SIZE
+	assert.equal(query(0x8869)[0], 16); // GL_MAX_VERTEX_ATTRIBS
+	assert.equal(query(0x8b4a)[0], 1024); // GL_MAX_VERTEX_UNIFORM_COMPONENTS
+	assert.equal(query(0x8b49)[0], 1024); // GL_MAX_FRAGMENT_UNIFORM_COMPONENTS
+	assert.equal(query(0x9126)[0], 2); // GL_CONTEXT_PROFILE_MASK
+	assert.equal(query(0x821d)[0], 10); // GL_NUM_EXTENSIONS
+});

@@ -386,6 +386,8 @@ interface ControlRenderCache {
 	headerItems: Win32WindowSnapshot['headerItems'];
 	// True when the child HWND covered the parent client area, so the flush class was applied.
 	snapFlush: boolean;
+	// CSS clip-path inset() applied when a child overflows its parent bounds.
+	clipPath: string;
 }
 
 interface WindowDomRecord extends ChildCanvasRecord {
@@ -9940,9 +9942,13 @@ export class Win32HtmlRenderer {
 			occRight: number;
 			occBottom: number;
 			visible: boolean;
+			hasVisibleArea: boolean;
 			snapFlush: boolean;
 			opaqueOccluder: boolean;
 		}> = [];
+
+		const rootClipRight = parentW > 0 ? parentW : Number.POSITIVE_INFINITY;
+		const rootClipBottom = parentH > 0 ? parentH : Number.POSITIVE_INFINITY;
 
 		const walk = (
 			nodes: Win32WindowSnapshot[],
@@ -9951,6 +9957,10 @@ export class Win32HtmlRenderer {
 			offsetY: number,
 			parentVisible: boolean,
 			parentSnappedFlush = false,
+			clipLeft = 0,
+			clipTop = 0,
+			clipRight = rootClipRight,
+			clipBottom = rootClipBottom,
 		) => {
 			let radioGroupIdx = 0;
 			for (const child of nodes) {
@@ -10006,6 +10016,7 @@ export class Win32HtmlRenderer {
 						progress: undefined,
 						headerItems: undefined,
 						snapFlush: false,
+						clipPath: '',
 					};
 					rec.controlCaches.set(child.hwnd, cache);
 				}
@@ -10050,6 +10061,33 @@ export class Win32HtmlRenderer {
 				const effOffY = snapFlush ? 0 : offsetY;
 				this.updateControlElement(el, effChild, effOffX, effOffY, effectiveVisible, radioGroupIdx, inShellTaskbar, cache);
 
+				const effLeft = snapFlush ? 0 : rawLeft;
+				const effTop = snapFlush ? 0 : rawTop;
+				const effRight = snapFlush ? parentW : rawLeft + Math.max(0, rawW);
+				const effBottom = snapFlush ? parentH : rawTop + Math.max(0, rawH);
+				const insetTop = rawW > 0 && rawH > 0 ? Math.max(0, Math.round(clipTop - effTop)) : 0;
+				const insetRight = rawW > 0 && rawH > 0 ? Math.max(0, Math.round(effRight - clipRight)) : 0;
+				const insetBottom = rawW > 0 && rawH > 0 ? Math.max(0, Math.round(effBottom - clipBottom)) : 0;
+				const insetLeft = rawW > 0 && rawH > 0 ? Math.max(0, Math.round(clipLeft - effLeft)) : 0;
+				const clipPath =
+					insetTop > 0 || insetRight > 0 || insetBottom > 0 || insetLeft > 0
+						? `inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px)`
+						: '';
+				if (cache.clipPath !== clipPath) {
+					cache.clipPath = clipPath;
+					if (clipPath) {
+						el.style.setProperty('clip-path', clipPath);
+					} else {
+						el.style.removeProperty('clip-path');
+					}
+				}
+
+				const visLeft = Math.max(rawLeft, clipLeft);
+				const visTop = Math.max(rawTop, clipTop);
+				const visRight = Math.min(rawLeft + rawW, clipRight);
+				const visBottom = Math.min(rawTop + rawH, clipBottom);
+				const hasVisibleArea = visRight > visLeft && visBottom > visTop;
+
 				if (this.isCanvasBackedControl(child)) {
 					const left = snapFlush ? 0 : rawLeft;
 					const top = snapFlush ? 0 : rawTop;
@@ -10057,9 +10095,9 @@ export class Win32HtmlRenderer {
 					const bottom = snapFlush ? parentH : rawTop + rawH;
 					// Every .w32-child-canvas uses getContext('2d', { alpha: false }), so only
 					// WS_EX_TRANSPARENT (0x20) prevents a visible child from occluding lower layers.
-					// Use the child's actual guest rect (rawLeft/rawTop/rawW/rawH) for occlusion
-					// testing so a snapFlush child never falsely occludes window-edge siblings
-					// (such as Qt's FILE / Roblox top bar) outside its real guest bounds.
+					// Use the child's actual guest rect clipped to its ancestor bounds for occlusion
+					// testing so neither a snapFlush child nor a negative-offset dock child falsely
+					// occludes window-edge siblings outside its visible parent-clipped area.
 					const isTransparent = (child.exStyle & 0x0000_0020) !== 0;
 					canvasEntries.push({
 						hwnd: child.hwnd,
@@ -10068,13 +10106,14 @@ export class Win32HtmlRenderer {
 						top,
 						right,
 						bottom,
-						occLeft: rawLeft,
-						occTop: rawTop,
-						occRight: rawLeft + rawW,
-						occBottom: rawTop + rawH,
+						occLeft: visLeft,
+						occTop: visTop,
+						occRight: visRight,
+						occBottom: visBottom,
 						visible: effectiveVisible,
+						hasVisibleArea,
 						snapFlush,
-						opaqueOccluder: effectiveVisible && !isTransparent && rawW > 0 && rawH > 0,
+						opaqueOccluder: effectiveVisible && hasVisibleArea && !isTransparent && rawW > 0 && rawH > 0,
 					});
 				}
 
@@ -10086,6 +10125,10 @@ export class Win32HtmlRenderer {
 						snapFlush ? 0 : offsetY + child.rect.top,
 						effectiveVisible,
 						snapFlush,
+						Math.max(clipLeft, effLeft),
+						Math.max(clipTop, effTop),
+						Math.min(clipRight, effRight),
+						Math.min(clipBottom, effBottom),
 					);
 				}
 			}
@@ -10115,7 +10158,7 @@ export class Win32HtmlRenderer {
 						occluders.push(entry);
 					}
 				}
-				if (entry.visible && !occluded) {
+				if (entry.visible && entry.hasVisibleArea && !occluded) {
 					const surface = this.ensureChildCanvas(entry.el, entry.hwnd);
 					// Never stretch child canvases to parentW x parentH: keep every child
 					// canvas strictly 1:1 with its own guest framebuffer dimensions.

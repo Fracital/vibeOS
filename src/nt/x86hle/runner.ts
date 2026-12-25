@@ -3387,10 +3387,22 @@ export class X86HleKernel {
 		const savedCtx = this.captureCpuContext();
 		const savedHalted = this.cpu.halted;
 		const savedWaitingForMessage = this.win32.waitingForMessage;
+		const savedWaitHandleCount = this.win32.waitHandleCount;
+		const savedSleepUntilMs = this.win32.sleepUntilMs;
 
 		try {
 		const suspended = this.suspendedGuiThreads.get(thread.tid);
 		if (suspended) {
+			if (
+				!stopWhen &&
+				suspended.msgOnlyWait &&
+				thread.tid !== this.threads.mainTid &&
+				!this.win32.hasWakeableMessageForThread(thread.tid)
+			) {
+				// Avoid waking Qt worker dispatchers parked in MsgWaitForMultipleObjectsEx(0, NULL, INFINITE)
+				// when no message, timer, or paint event is pending for that thread.
+				return 259 /* STILL_ACTIVE */;
+			}
 			const invalidReason = this.validateCooperativeResumeContext(thread, suspended.ctx);
 			if (invalidReason !== null) {
 				const msg = `[x86hle] Refusing to resume suspended worker tid=0x${thread.tid.toString(16)}: ${invalidReason}\n`;
@@ -3592,6 +3604,8 @@ export class X86HleKernel {
 				if (this.win32.waitingForMessage && !thread.terminated && !this.win32.exited) {
 					const parkedCtx = this.captureCpuContext();
 					const msgOnlyWait = this.win32.waitHandleCount === 0 && this.win32.sleepUntilMs === 0;
+					this.win32.waitHandleCount = 0;
+					this.win32.sleepUntilMs = 0;
 					this.suspendedGuiThreads.set(thread.tid, {
 						thread,
 						ctx: parkedCtx,
@@ -3630,6 +3644,8 @@ export class X86HleKernel {
 			this.win32.inCooperativeThread = prevInThread;
 			this.win32.yieldCooperativeThread = prevYield;
 			this.win32.waitingForMessage = savedWaitingForMessage;
+			this.win32.waitHandleCount = savedWaitHandleCount;
+			this.win32.sleepUntilMs = savedSleepUntilMs;
 			this.win32.callbackDepth--;
 			// Always restore the caller's CPU context (even on worker throw) so a
 			// crashing cooperative worker never leaks its stack/EIP onto the main thread.
@@ -3733,6 +3749,8 @@ export class X86HleKernel {
 			const savedCtx = this.captureCpuContext();
 			const savedHalted = this.cpu.halted;
 			const savedWaitingForMessage = this.win32.waitingForMessage;
+			const savedWaitHandleCount = this.win32.waitHandleCount;
+			const savedSleepUntilMs = this.win32.sleepUntilMs;
 			const prevTid = this.threads.getCurrentTid();
 			const prevInThread = this.win32.inCooperativeThread;
 			const prevYield = this.win32.yieldCooperativeThread;
@@ -3857,6 +3875,11 @@ export class X86HleKernel {
 						const parkedCtx = this.captureCpuContext();
 						state.ctx = parkedCtx;
 						state.waitingForMessage = this.win32.waitingForMessage;
+						if (this.win32.waitingForMessage) {
+							state.msgOnlyWait = this.win32.waitHandleCount === 0 && this.win32.sleepUntilMs === 0;
+							this.win32.waitHandleCount = 0;
+							this.win32.sleepUntilMs = 0;
+						}
 						state.thread.savedContext = parkedCtx;
 					}
 				}
@@ -3864,6 +3887,8 @@ export class X86HleKernel {
 				this.win32.inCooperativeThread = prevInThread;
 				this.win32.yieldCooperativeThread = prevYield;
 				this.win32.waitingForMessage = savedWaitingForMessage;
+				this.win32.waitHandleCount = savedWaitHandleCount;
+				this.win32.sleepUntilMs = savedSleepUntilMs;
 				this.win32.callbackDepth--;
 				state.thread.running = false;
 				this.threads.setCurrentTid(prevTid);

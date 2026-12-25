@@ -3607,6 +3607,10 @@ export class Win32GraphicsEngine {
 					'GL_ARB_shader_objects',
 					'GL_ARB_texture_non_power_of_two',
 					'GL_EXT_bgra',
+					'GL_ARB_uniform_buffer_object',
+					'GL_ARB_instanced_arrays',
+					'GL_ARB_map_buffer_range',
+					'GL_ARB_sampler_objects',
 				];
 				const text = exts[idx] ?? '';
 				const key = 0x71000 + idx;
@@ -3632,6 +3636,28 @@ export class Win32GraphicsEngine {
 					} else if (pname === 0x0d33) {
 						// GL_MAX_TEXTURE_SIZE
 						mem.writeU32(params, 2048);
+					} else if (pname === 0x0d3a) {
+						// GL_MAX_VIEWPORT_DIMS
+						mem.writeU32(params, 2048);
+						mem.writeU32(params + 4, 2048);
+					} else if (pname === 0x84e8) {
+						// GL_MAX_RENDERBUFFER_SIZE
+						mem.writeU32(params, 2048);
+					} else if (pname === 0x8869) {
+						// GL_MAX_VERTEX_ATTRIBS
+						mem.writeU32(params, 16);
+					} else if (pname === 0x8b4a || pname === 0x8b49) {
+						// GL_MAX_VERTEX_UNIFORM_COMPONENTS / GL_MAX_FRAGMENT_UNIFORM_COMPONENTS
+						mem.writeU32(params, 1024);
+					} else if (pname === 0x8ca6 || pname === 0x8ca7 || pname === 0x8ca8 || pname === 0x8ca9) {
+						// GL_FRAMEBUFFER_BINDING / RENDERBUFFER_BINDING / DRAW / READ_FRAMEBUFFER_BINDING
+						mem.writeU32(params, 0);
+					} else if (pname === 0x8574 || pname === 0x8894 || pname === 0x8895 || pname === 0x8b8d || pname === 0x85b5) {
+						// GL_ARRAY_BUFFER_BINDING / ELEMENT_ARRAY_BUFFER_BINDING / CURRENT_PROGRAM / VERTEX_ARRAY_BINDING
+						mem.writeU32(params, pname === 0x85b5 ? ctx.boundVao : 0);
+					} else if (pname === 0x9126) {
+						// GL_CONTEXT_PROFILE_MASK -> GL_CONTEXT_COMPATIBILITY_PROFILE_BIT (2)
+						mem.writeU32(params, 2);
 					} else if (pname === 0x0d56) {
 						// GL_DEPTH_BITS
 						mem.writeU32(params, 24);
@@ -3646,9 +3672,9 @@ export class Win32GraphicsEngine {
 					} else if (pname === 0x821c /* GL_MINOR_VERSION */) {
 						mem.writeU32(params, 3);
 					} else if (pname === 0x821d /* GL_NUM_EXTENSIONS */) {
-						mem.writeU32(params, 6);
+						mem.writeU32(params, 10);
 					} else {
-						mem.writeU32(params, 8);
+						mem.writeU32(params, 0);
 					}
 				}
 				returnStdcall(cpu, 0, 2);

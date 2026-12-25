@@ -826,3 +826,162 @@ test('Non-client metrics follow the era: classic 19 px caption, Luna 26, Aero 22
 		assert.equal(mem.readI32(rc + 12), 200 + cxFrame, `${profile} bottom`);
 	}
 });
+
+test('Win32HtmlRenderer: clips negative-offset dock children and grandchildren to ancestor bounds', async () => {
+	const { Win32HtmlRenderer } = await import('./htmlRenderer.ts');
+
+	const makeStyle = () => {
+		const map = new Map();
+		return {
+			_map: map,
+			setProperty(k, v) { map.set(k, String(v)); },
+			getPropertyValue(k) { return map.get(k) ?? ''; },
+			removeProperty(k) { map.delete(k); },
+		};
+	};
+
+	const makeClassList = (el) => ({
+		_set: new Set(),
+		add(...cs) { cs.forEach((c) => this._set.add(c)); el.className = [...this._set].join(' '); },
+		remove(...cs) { cs.forEach((c) => this._set.delete(c)); el.className = [...this._set].join(' '); },
+		contains(c) { return this._set.has(c); },
+		toggle(c, force) {
+			const on = force === undefined ? !this._set.has(c) : Boolean(force);
+			if (on) this._set.add(c);
+			else this._set.delete(c);
+			el.className = [...this._set].join(' ');
+			return on;
+		},
+	});
+
+	const makeEl = (tag, doc) => {
+		const el = {
+			tagName: tag.toUpperCase(),
+			ownerDocument: doc,
+			style: makeStyle(),
+			dataset: {},
+			children: [],
+			parentElement: null,
+			_className: '',
+			classList: null,
+			set className(v) {
+				this._className = v;
+				this.classList._set = new Set(v.split(/\s+/).filter(Boolean));
+			},
+			get className() { return this._className; },
+			appendChild(child) {
+				child.parentElement = el;
+				el.children.push(child);
+				return child;
+			},
+			remove() {
+				if (el.parentElement) {
+					const idx = el.parentElement.children.indexOf(el);
+					if (idx >= 0) el.parentElement.children.splice(idx, 1);
+					el.parentElement = null;
+				}
+			},
+			setAttribute() {},
+			removeAttribute() {},
+			addEventListener() {},
+			removeEventListener() {},
+			querySelector() { return null; },
+			querySelectorAll() { return []; },
+			getContext() { return null; },
+			contains() { return false; },
+			closest() { return null; },
+		};
+		el.classList = makeClassList(el);
+		return el;
+	};
+
+	const doc = {
+		defaultView: null,
+		head: null,
+		body: null,
+		createElement(tag) { return makeEl(tag, doc); },
+		createTextNode(text) { return { nodeType: 3, textContent: text }; },
+		getElementById() { return null; },
+		addEventListener() {},
+		removeEventListener() {},
+	};
+	doc.head = makeEl('head', doc);
+	doc.body = makeEl('body', doc);
+
+	const container = makeEl('div', doc);
+	const renderer = new Win32HtmlRenderer(container, {
+		embedded: true,
+		autoInjectStyles: false,
+		enableAudio: false,
+	});
+
+	const mkWin = (hwnd, parentHwnd, rect, children = [], opts = {}) => ({
+		hwnd,
+		parentHwnd,
+		className: opts.className ?? 'Qt5QWindowIcon',
+		text: opts.text ?? '',
+		style: opts.style ?? 0x5000_0000,
+		exStyle: opts.exStyle ?? 0,
+		visible: opts.visible ?? true,
+		enabled: true,
+		isStandardControl: false,
+		controlId: 0,
+		rect,
+		clientRect: { left: 0, top: 0, right: rect.right - rect.left, bottom: rect.bottom - rect.top },
+		children,
+	});
+
+	// Geometry from #1953:
+	// 0x100b8 dock column (1217, 0, 223x725) inside 1440x725 client area
+	//   0x100b0 Explorer (-4, -30, 227, 364) -> overflows left 4, top 30, right 4
+	//     0x10024 child (0, 0, 223, 361) -> still overflows dock left 4, top 30
+	//   0x100b4 Properties (-4, 333, 227, 729) -> overflows left 4, right 4, bottom 4
+	//     0x10028 child (0, 0, 223, 363) -> overflows dock left 4
+	//   0x100c0 normal child (10, 10, 100, 100) -> no overflow, no clip-path
+	const controlsLayer = makeEl('div', doc);
+	const rec = {
+		isPrimaryEmbedded: true,
+		isShellTaskbar: false,
+		controlSyncPass: 0,
+		controls: new Map(),
+		controlCaches: new Map(),
+		controlsLayer,
+		flushedFullChildHwnds: new Set(),
+	};
+
+	const dock = mkWin(0x100b8, 0x1005c, { left: 1217, top: 0, right: 1440, bottom: 725 }, [
+		mkWin(0x100b0, 0x100b8, { left: -4, top: -30, right: 227, bottom: 364 }, [
+			mkWin(0x10024, 0x100b0, { left: 0, top: 0, right: 223, bottom: 361 }),
+		]),
+		mkWin(0x100b4, 0x100b8, { left: -4, top: 333, right: 227, bottom: 729 }, [
+			mkWin(0x10028, 0x100b4, { left: 0, top: 0, right: 223, bottom: 363 }),
+		]),
+	]);
+	const normal = mkWin(0x100c0, 0x1005c, { left: 10, top: 10, right: 110, bottom: 110 });
+
+	renderer.syncChildControls(rec, 0x1005c, [normal, dock], 1440, 725);
+
+	const elDock = rec.controls.get(0x100b8);
+	const elExplorer = rec.controls.get(0x100b0);
+	const elExplorerInner = rec.controls.get(0x10024);
+	const elProps = rec.controls.get(0x100b4);
+	const elPropsInner = rec.controls.get(0x10028);
+	const elNormal = rec.controls.get(0x100c0);
+
+	assert.equal(elDock.style.getPropertyValue('clip-path'), '');
+	assert.equal(elExplorer.style.getPropertyValue('left'), '1213px');
+	assert.equal(elExplorer.style.getPropertyValue('top'), '-30px');
+	assert.equal(elExplorer.style.getPropertyValue('clip-path'), 'inset(30px 4px 0px 4px)');
+	assert.equal(elExplorerInner.style.getPropertyValue('clip-path'), 'inset(30px 0px 0px 4px)');
+	assert.equal(elProps.style.getPropertyValue('clip-path'), 'inset(0px 4px 4px 4px)');
+	assert.equal(elPropsInner.style.getPropertyValue('clip-path'), 'inset(0px 0px 0px 4px)');
+	assert.equal(elNormal.style.getPropertyValue('clip-path'), '');
+
+	// When the child moves back inside its parent, clip-path is cleared cleanly.
+	dock.children[0].rect = { left: 0, top: 0, right: 223, bottom: 364 };
+	renderer.syncChildControls(rec, 0x1005c, [normal, dock], 1440, 725);
+	assert.equal(elExplorer.style.getPropertyValue('clip-path'), '');
+	assert.equal(elExplorerInner.style.getPropertyValue('clip-path'), '');
+
+	renderer.destroy();
+});
