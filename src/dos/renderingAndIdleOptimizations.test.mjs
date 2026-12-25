@@ -23,8 +23,10 @@ const { VibeDosWorkerRuntime } = await import('./worker.ts');
 const { CatalogExtentBlockDevice } = await import('./catalogExtentBlockDevice.ts');
 const { trackXfwmInput, lastPointer } = await import('../dom/xfwmBehavior.ts');
 
-test('1. VGA text mode renderDirtyFrame skips identical frames and reports narrow dirty scanline bands', () => {
+test('1. VGA text mode renderDirtyFrame skips identical frames and reports narrow dirty scanline bands', (t) => {
 	const vm = new VibeDosMachine();
+	let now = 532;
+	t.mock.method(performance, 'now', () => now);
 	const target = new Uint8ClampedArray(720 * 400 * 4);
 
 	// First frame renders the full 720x400 screen.
@@ -45,7 +47,7 @@ test('1. VGA text mode renderDirtyFrame skips identical frames and reports narro
 	vm.memory.ram[0xB8000] = prevByte;
 	vm.vga.dirty = true;
 	const identical = vm.renderDirtyFrame(target, false, false);
-	assert.equal(identical, null);
+	assert.ok(identical === null, 'identical VRAM should not redraw within a blink phase');
 
 	// Changing a single character on row 5 produces only a 16px dirty band [80, 96).
 	const row5Cell = 5 * 80 + 10;
@@ -63,6 +65,7 @@ test('1. VGA text mode renderDirtyFrame skips identical frames and reports narro
 	// Flush cursor hide once.
 	vm.renderDirtyFrame(target, false, true);
 	// Next blink check with hidden cursor and no blinking cells produces 0 uploads.
+	now = 1065;
 	const hiddenBlink = vm.renderDirtyFrame(target, false, true);
 	assert.equal(hiddenBlink, null);
 });
