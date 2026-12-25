@@ -1758,8 +1758,7 @@ export async function bootRobloxStudio(): Promise<void> {
 		// after the IDE / 3D viewport paints (with a safe fallback timeout).
 		if (directPlaceLaunch && !usedPrebakedPlaceSnapshot) {
 			const baselineWindows = diag.windowCount;
-			const baselineFb = diag.framebufferUpdates;
-			const baselineEglSwaps = hleKernel.win32.libernt.win3d.getEglStats()?.swapBuffersCalls ?? 0;
+			let ideReadyFbBaseline: number | null = null;
 			let clickTriggered = false;
 			let revealed = false;
 			const revealDirectPlace = (reason: string): void => {
@@ -1771,29 +1770,26 @@ export async function bootRobloxStudio(): Promise<void> {
 			};
 			const fallbackRevealTimer = window.setTimeout(() => {
 				revealDirectPlace('timeout');
-			}, 120_000);
+			}, 180_000);
 			const pollReady = (): void => {
 				if (revealed || diag.stage !== 'running') {
 					window.clearTimeout(fallbackRevealTimer);
 					return;
 				}
-				const eglSwaps = hleKernel.win32.libernt.win3d.getEglStats()?.swapBuffersCalls ?? 0;
 				const ideLogReady = diag.guestLogs.some((line) =>
-					/RobloxIDEDoc|StudioDataModel|OpenPlace.*succeeded|ViewportFrame/i.test(line),
+					/RobloxIDEDoc::activate|openPlaceSessionConfigWithStream\s*-\s*end|RobloxMainWindow::showTabWidgets/i.test(line),
 				);
+				const hasPlaceTitle = diag.windowTitles.some((t) => /\bPlace\d+\b/i.test(t));
+				const newIdeWindow = diag.windowCount >= Math.max(10, baselineWindows + 1) && (ideLogReady || hasPlaceTitle);
+				if (ideLogReady && ideReadyFbBaseline === null) {
+					ideReadyFbBaseline = diag.framebufferUpdates;
+				}
 				if (
-					diag.windowCount > baselineWindows ||
-					(eglSwaps >= baselineEglSwaps + 2 && diag.framebufferUpdates >= baselineFb + 2) ||
-					(ideLogReady && diag.framebufferUpdates > baselineFb)
+					newIdeWindow ||
+					(ideReadyFbBaseline !== null && diag.framebufferUpdates >= ideReadyFbBaseline + 2)
 				) {
 					window.clearTimeout(fallbackRevealTimer);
-					revealDirectPlace(
-						diag.windowCount > baselineWindows
-							? 'new-window'
-							: ideLogReady
-								? 'ide-log'
-								: 'egl-swap',
-					);
+					revealDirectPlace(newIdeWindow ? 'ide-window' : 'ide-log-painted');
 					return;
 				}
 				window.setTimeout(pollReady, 250);
