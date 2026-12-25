@@ -145,6 +145,15 @@ interface ProgramUniformMap {
 	nextLoc: number;
 }
 
+interface FeedbackScratchEntry {
+	tex: WebGLTexture;
+	fbId: number;
+	texId: number;
+	width: number;
+	height: number;
+	format: number;
+}
+
 export interface WebGL2EglBackendStats {
 	active: boolean;
 	shaderCompileCount: number;
@@ -173,10 +182,7 @@ export class WebGL2EglBackend {
 	private readonly bufferShadows = new Map<number, { data: Uint8Array; usage: number }>();
 	private readonly textures = new Map<number, WebGLTexture>();
 	private readonly texMeta = new Map<number, { width: number; height: number; internalformat: number }>();
-	private feedbackScratchTex: WebGLTexture | null = null;
-	private feedbackScratchWidth = 0;
-	private feedbackScratchHeight = 0;
-	private feedbackScratchFormat = 0;
+	private readonly feedbackScratchTexByKey = new Map<string, FeedbackScratchEntry>();
 	private _loggedFeedbackCount = 0;
 	private readonly framebuffers = new Map<number, WebGLFramebuffer>();
 	private readonly fbAttachments = new Map<number, Map<number, number>>();
@@ -271,6 +277,18 @@ export class WebGL2EglBackend {
 
 	get isReady(): boolean {
 		return this.gl !== null;
+	}
+
+	get hasGlObjects(): boolean {
+		return (
+			this.shaders.size > 0 ||
+			this.programs.size > 0 ||
+			this.buffers.size > 0 ||
+			this.textures.size > 0 ||
+			this.framebuffers.size > 0 ||
+			this.renderbuffers.size > 0 ||
+			this.vaos.size > 0
+		);
 	}
 
 	get totalDraws(): number {
@@ -525,12 +543,33 @@ export class WebGL2EglBackend {
 		return GL_RGBA;
 	}
 
+	private deleteFeedbackScratchForFb(fbId: number): void {
+		const gl = this.gl;
+		for (const [key, entry] of this.feedbackScratchTexByKey) {
+			if (entry.fbId === fbId) {
+				if (gl) gl.deleteTexture(entry.tex);
+				this.feedbackScratchTexByKey.delete(key);
+			}
+		}
+	}
+
+	private deleteFeedbackScratchForTex(texId: number): void {
+		const gl = this.gl;
+		for (const [key, entry] of this.feedbackScratchTexByKey) {
+			if (entry.texId === texId) {
+				if (gl) gl.deleteTexture(entry.tex);
+				this.feedbackScratchTexByKey.delete(key);
+			}
+		}
+	}
+
 	// WebGL2 raises GL_INVALID_OPERATION (0x502) when a draw samples a texture
 	// that is simultaneously attached to the currently bound framebuffer.
 	// If the active shader does NOT sample the conflicting unit, unbind to null.
 	// If it DOES sample the conflicting unit (e.g., QtGraphicalEffects DropShadow /
-	// ShaderEffect), copy the bound FBO color attachment into a lazy scratch
-	// ping-pong WebGLTexture, bind it for the draw, and restore afterward.
+	// OpacityMask / ShaderEffect), copy the bound FBO color attachment into a lazy
+	// per-(fbId, texId) scratch ping-pong WebGLTexture so nested layers never
+	// clobber each other, bind it for the draw, and restore afterward.
 	private unbindFeedbackTextures(): Array<{ unit: number; texId: number }> | null {
 		const gl = this.gl;
 		if (!gl || this.boundFramebufferId === 0) return null;
@@ -538,7 +577,7 @@ export class WebGL2EglBackend {
 		if (!fbMap || fbMap.size === 0) return null;
 		let sampledUnits: Set<number> | null = null;
 		let saved: Array<{ unit: number; texId: number }> | null = null;
-		let copiedThisDraw = false;
+		let copiedKeysThisDraw: Set<string> | null = null;
 		for (const [unit, texId] of this.boundTexture2DByUnit) {
 			if (texId === 0) continue;
 			let attached = false;
@@ -566,19 +605,32 @@ export class WebGL2EglBackend {
 			saved.push({ unit, texId });
 			gl.activeTexture(GL_TEXTURE0 + unit);
 			if (sampled && typeof gl.createTexture === 'function' && typeof gl.copyTexImage2D === 'function') {
-				const created = this.feedbackScratchTex === null;
+				const key = `${this.boundFramebufferId}:${texId}`;
+				let entry = this.feedbackScratchTexByKey.get(key) ?? null;
+				const created = entry === null;
 				if (created) {
-					this.feedbackScratchTex = gl.createTexture();
+					const tex = gl.createTexture();
+					if (tex) {
+						entry = {
+							tex,
+							fbId: this.boundFramebufferId,
+							texId,
+							width: 0,
+							height: 0,
+							format: 0,
+						};
+						this.feedbackScratchTexByKey.set(key, entry);
+					}
 				}
-				if (this.feedbackScratchTex) {
-					gl.bindTexture(gl.TEXTURE_2D, this.feedbackScratchTex);
+				if (entry) {
+					gl.bindTexture(gl.TEXTURE_2D, entry.tex);
 					if (created && typeof gl.texParameteri === 'function') {
 						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 						gl.texParameteri(gl.TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 					}
-					if (!copiedThisDraw) {
+					if (!copiedKeysThisDraw?.has(key)) {
 						const fmt = this.normalizeCopyTexFormat(meta?.internalformat ?? GL_RGBA);
 						const needReadFbSwap = this.boundReadFramebufferId !== this.boundFramebufferId;
 						if (needReadFbSwap && typeof gl.bindFramebuffer === 'function') {
@@ -586,22 +638,23 @@ export class WebGL2EglBackend {
 						}
 						if (
 							!created &&
-							w === this.feedbackScratchWidth &&
-							h === this.feedbackScratchHeight &&
-							fmt === this.feedbackScratchFormat &&
+							w === entry.width &&
+							h === entry.height &&
+							fmt === entry.format &&
 							typeof gl.copyTexSubImage2D === 'function'
 						) {
 							gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
 						} else {
 							gl.copyTexImage2D(gl.TEXTURE_2D, 0, fmt, 0, 0, w, h, 0);
-							this.feedbackScratchWidth = w;
-							this.feedbackScratchHeight = h;
-							this.feedbackScratchFormat = fmt;
+							entry.width = w;
+							entry.height = h;
+							entry.format = fmt;
 						}
 						if (needReadFbSwap && typeof gl.bindFramebuffer === 'function') {
 							gl.bindFramebuffer(GL_READ_FRAMEBUFFER, this.framebuffers.get(this.boundReadFramebufferId) ?? null);
 						}
-						copiedThisDraw = true;
+						if (!copiedKeysThisDraw) copiedKeysThisDraw = new Set<string>();
+						copiedKeysThisDraw.add(key);
 					}
 					continue;
 				}
@@ -1593,6 +1646,7 @@ export class WebGL2EglBackend {
 							this.textures.delete(id);
 							this.texMeta.delete(id);
 						}
+						this.deleteFeedbackScratchForTex(id);
 					}
 				}
 				returnStdcall(cpu, 0, 2);
@@ -1737,6 +1791,7 @@ export class WebGL2EglBackend {
 							this.framebuffers.delete(id);
 						}
 						this.fbAttachments.delete(id);
+						this.deleteFeedbackScratchForFb(id);
 						if (this.boundFramebufferId === id) this.boundFramebufferId = 0;
 						if (this.boundReadFramebufferId === id) this.boundReadFramebufferId = 0;
 					}

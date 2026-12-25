@@ -1,0 +1,34 @@
+{
+  "name": "@sysce/vibeos",
+  "version": "0.1.0",
+  "description": "vibeOS desktop and browser-native DOS/Windows virtualization platform",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "homepage": "https://vibeos.fracit.al",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fracital/vibeOS.git"
+  },
+  "license": "MIT",
+  "keywords": [
+    "vibeos",
+    "vibedos",
+    "vibebox",
+    "desktop",
+    "wasm",
+    "windows",
+    "dos"
+  ]
+}

@@ -25,6 +25,7 @@ const {
 	EGL_SUCCESS,
 	EGL_BAD_DISPLAY,
 	EGL_BAD_SURFACE,
+	EGL_CONTEXT_LOST,
 	EGL_RED_SIZE,
 	EGL_BUFFER_SIZE,
 	EGL_WIDTH,
@@ -1322,4 +1323,294 @@ test('Win3dEngine exportEglState/importEglState preserves displays, surfaces, co
 	assert.equal(stats.eglCreateWindowSurfaceCount, 2);
 	assert.equal(stats.eglMakeCurrentCount, 3);
 	assert.equal(stats.eglSwapBuffersCount, 1);
+});
+
+test('Win3dEngine emits EGL_CONTEXT_LOST (0x300e) once on eglMakeCurrent after importEglState onto empty WebGL2EglBackend', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	const makeCaller = (eng) => (dll, fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(eng.dispatch(dll, fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+	const makeGlStub = () => ({
+		PACK_ALIGNMENT: 0x0d05,
+		READ_FRAMEBUFFER: 0x8ca8,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		createShader: () => ({ id: 1 }),
+		pixelStorei: () => {},
+		readPixels: (_x, _y, _w, _h, _fmt, _type, out) => {
+			out.fill(0x22);
+		},
+		bindFramebuffer: () => {},
+		getError: () => 0,
+	});
+
+	const engine1 = new Win3dEngine(new HleImportRegistry(), {
+		defaultWidth: 1402,
+		defaultHeight: 735,
+		getCurrentTid: () => 1248,
+	});
+	const call1 = makeCaller(engine1);
+	const dpy = call1('libEGL.dll', 'eglGetDisplay', [0]);
+	assert.equal(call1('libEGL.dll', 'eglInitialize', [dpy, 0, 0]), EGL_TRUE);
+	const pCfg = mem.heapAlloc(4, true);
+	const pNum = mem.heapAlloc(4, true);
+	assert.equal(call1('libEGL.dll', 'eglChooseConfig', [dpy, 0, pCfg, 1, pNum]), EGL_TRUE);
+	const cfg = mem.readU32(pCfg);
+	const surf = call1('libEGL.dll', 'eglCreateWindowSurface', [dpy, cfg, 0x20001, 0]);
+	const ctx = call1('libEGL.dll', 'eglCreateContext', [dpy, cfg, 0, 0]);
+	assert.equal(call1('libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+
+	const snapshot = JSON.parse(JSON.stringify(engine1.exportEglState()));
+	const origWarn = console.warn;
+	const warnings = [];
+	console.warn = (...args) => warnings.push(args.join(' '));
+	try {
+		const presented = [];
+		const emptyBackend = new WebGL2EglBackend(640, 480, makeGlStub());
+		assert.equal(emptyBackend.hasGlObjects, false);
+
+		const engine2 = new Win3dEngine(new HleImportRegistry(), {
+			defaultWidth: 1402,
+			defaultHeight: 735,
+			getWindowSize: () => ({ width: 1402, height: 735 }),
+			getCurrentTid: () => 1248,
+			onPresent: (f) => presented.push(f),
+			webgl2Backend: emptyBackend,
+		});
+		engine2.importEglState(snapshot);
+		const call2 = makeCaller(engine2);
+
+		// Releasing context (ctx=0) must NOT consume the one-shot EGL_CONTEXT_LOST.
+		assert.equal(call2('libEGL.dll', 'eglMakeCurrent', [dpy, 0, 0, 0]), EGL_TRUE);
+		assert.equal(call2('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+
+		// First real eglMakeCurrent onto the fresh empty backend emits EGL_CONTEXT_LOST (0x300e).
+		assert.equal(call2('libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_FALSE);
+		assert.equal(call2('libEGL.dll', 'eglGetError', []), EGL_CONTEXT_LOST);
+		assert.equal(engine2.getEglStats().lastEglError, EGL_CONTEXT_LOST);
+		assert.ok(
+			warnings.some((w) => w.includes('[egl-context-lost]') && w.includes('1402x735')),
+			`Expected [egl-context-lost] warning with live size, got: ${JSON.stringify(warnings)}`,
+		);
+
+		// Subsequent eglMakeCurrent and eglSwapBuffers succeed cleanly (one-shot).
+		assert.equal(call2('libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+		assert.equal(call2('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+		assert.equal(call2('libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+		assert.equal(call2('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+		assert.equal(presented.length, 1);
+		assert.equal(presented[0].width, 1402);
+		assert.equal(presented[0].height, 735);
+
+		// If the guest skips eglMakeCurrent and calls eglSwapBuffers directly after restore, emit once there.
+		const emptyBackend2 = new WebGL2EglBackend(640, 480, makeGlStub());
+		const engine3 = new Win3dEngine(new HleImportRegistry(), {
+			defaultWidth: 1402,
+			defaultHeight: 735,
+			getWindowSize: () => ({ width: 1402, height: 735 }),
+			getCurrentTid: () => 1248,
+			webgl2Backend: emptyBackend2,
+		});
+		engine3.importEglState(snapshot);
+		const call3 = makeCaller(engine3);
+		assert.equal(call3('libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_FALSE);
+		assert.equal(call3('libEGL.dll', 'eglGetError', []), EGL_CONTEXT_LOST);
+		assert.equal(call3('libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+		assert.equal(call3('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+
+		// If the WebGL2 backend already holds live GL objects, do NOT emit EGL_CONTEXT_LOST.
+		const populatedBackend = new WebGL2EglBackend(1402, 735, makeGlStub());
+		const callPop = makeCaller(new Win3dEngine(new HleImportRegistry(), { webgl2Backend: populatedBackend }));
+		callPop('libGLESv2.dll', 'glCreateShader', [0x8b31]);
+		assert.equal(populatedBackend.hasGlObjects, true);
+		const engine4 = new Win3dEngine(new HleImportRegistry(), {
+			defaultWidth: 1402,
+			defaultHeight: 735,
+			getCurrentTid: () => 1248,
+			webgl2Backend: populatedBackend,
+		});
+		engine4.importEglState(snapshot);
+		const call4 = makeCaller(engine4);
+		assert.equal(call4('libEGL.dll', 'eglMakeCurrent', [dpy, surf, surf, ctx]), EGL_TRUE);
+		assert.equal(call4('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+	} finally {
+		console.warn = origWarn;
+	}
+});
+
+test('WebGL2EglBackend isolates per-(fbId, texId) ping-pong scratch textures across nested multi-FBO draws', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextFb = 1;
+	let nextTex = 1;
+	let nextProg = 1;
+	let activeUnit = 0x84c0;
+	const createdTextures = [];
+	const deletedTextures = [];
+	const copyFullCalls = [];
+	const copySubCalls = [];
+	const boundTexByUnit = new Map();
+	const drawSawTex0 = [];
+	const samplerLoc = { name: 'source' };
+	const origWarn = console.warn;
+	console.warn = () => {};
+	try {
+		const glStub = {
+			TEXTURE_2D: 0x0de1,
+			ELEMENT_ARRAY_BUFFER: 0x8893,
+			STREAM_DRAW: 0x88e0,
+			UNPACK_ALIGNMENT: 0x0cf5,
+			createFramebuffer: () => ({ id: nextFb++ }),
+			deleteFramebuffer: () => {},
+			bindFramebuffer: () => {},
+			framebufferTexture2D: () => {},
+			createTexture: () => {
+				const t = { id: nextTex++ };
+				createdTextures.push(t);
+				return t;
+			},
+			deleteTexture: (t) => {
+				if (t) deletedTextures.push(t.id);
+			},
+			activeTexture: (unit) => {
+				activeUnit = unit;
+			},
+			bindTexture: (_target, tex) => {
+				boundTexByUnit.set(activeUnit, tex);
+			},
+			texImage2D: () => {},
+			texParameteri: () => {},
+			pixelStorei: () => {},
+			copyTexImage2D: (_target, _level, fmt, _x, _y, w, h) => {
+				copyFullCalls.push({ texId: boundTexByUnit.get(activeUnit)?.id ?? 0, fmt, w, h });
+			},
+			copyTexSubImage2D: (_target, _level, _xo, _yo, _x, _y, w, h) => {
+				copySubCalls.push({ texId: boundTexByUnit.get(activeUnit)?.id ?? 0, w, h });
+			},
+			createProgram: () => ({ id: nextProg++ }),
+			linkProgram: () => {},
+			deleteProgram: () => {},
+			useProgram: () => {},
+			getProgramParameter: (_prog, pname) => {
+				if (pname === 0x8b82) return true; // GL_LINK_STATUS
+				if (pname === 0x8b86) return 1; // GL_ACTIVE_UNIFORMS
+				return 0;
+			},
+			getActiveUniform: () => ({ name: 'source', size: 1, type: 0x8b5e /* GL_SAMPLER_2D */ }),
+			getUniformLocation: (_prog, name) => (name === 'source' ? samplerLoc : null),
+			getUniform: (_prog, loc) => (loc === samplerLoc ? 0 : -1),
+			createBuffer: () => ({ id: 1 }),
+			bindBuffer: () => {},
+			bufferData: () => {},
+			drawElements: () => {
+				drawSawTex0.push(boundTexByUnit.get(0x84c0)?.id ?? 0);
+			},
+			getError: () => 0,
+		};
+
+		const backend = new WebGL2EglBackend(1402, 735, glStub);
+		const callStdcall = (fn, args = []) => {
+			const sp = 0x001f_f000;
+			cpu.regs[4] = sp;
+			mem.writeU32(sp, 0x0040_1234);
+			for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+			const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+			const returnStdcall = (c, ret, argc) => {
+				c.regs[0] = ret >>> 0;
+				c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+			};
+			assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+			return cpu.regs[0] >>> 0;
+		};
+
+		const progId = callStdcall('glCreateProgram', []);
+		callStdcall('glLinkProgram', [progId]);
+		callStdcall('glUseProgram', [progId]);
+
+		const pFbs = mem.heapAlloc(8, true);
+		const pTexs = mem.heapAlloc(8, true);
+		callStdcall('glGenFramebuffers', [2, pFbs]);
+		callStdcall('glGenTextures', [2, pTexs]);
+		const fbOuter = mem.readU32(pFbs);
+		const fbInner = mem.readU32(pFbs + 4);
+		const texOuter = mem.readU32(pTexs);
+		const texInner = mem.readU32(pTexs + 4);
+
+		callStdcall('glActiveTexture', [0x84c0]);
+		callStdcall('glBindTexture', [0x0de1, texOuter]);
+		callStdcall('glTexImage2D', [0x0de1, 0, 0x1908, 1402, 735, 0, 0x1908, 0x1401, 0]);
+		const outerTexGlId = boundTexByUnit.get(0x84c0).id;
+		callStdcall('glBindFramebuffer', [0x8d40, fbOuter]);
+		callStdcall('glFramebufferTexture2D', [0x8d40, 0x8ce0, 0x0de1, texOuter, 0]);
+
+		callStdcall('glBindTexture', [0x0de1, texInner]);
+		callStdcall('glTexImage2D', [0x0de1, 0, 0x1908, 256, 256, 0, 0x1908, 0x1401, 0]);
+		const innerTexGlId = boundTexByUnit.get(0x84c0).id;
+		callStdcall('glBindFramebuffer', [0x8d40, fbInner]);
+		callStdcall('glFramebufferTexture2D', [0x8d40, 0x8ce0, 0x0de1, texInner, 0]);
+
+		const pIdx = mem.heapAlloc(12, true);
+
+		// Draw 1: outer layer (1402x735)
+		callStdcall('glBindFramebuffer', [0x8d40, fbOuter]);
+		callStdcall('glBindTexture', [0x0de1, texOuter]);
+		callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+		assert.equal(boundTexByUnit.get(0x84c0).id, outerTexGlId);
+
+		// Draw 2: nested inner layer (256x256)
+		callStdcall('glBindFramebuffer', [0x8d40, fbInner]);
+		callStdcall('glBindTexture', [0x0de1, texInner]);
+		callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+		assert.equal(boundTexByUnit.get(0x84c0).id, innerTexGlId);
+
+		// Draw 3: back to outer layer (1402x735) -> must reuse outer scratch with copyTexSubImage2D, no reallocation!
+		callStdcall('glBindFramebuffer', [0x8d40, fbOuter]);
+		callStdcall('glBindTexture', [0x0de1, texOuter]);
+		callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+		assert.equal(boundTexByUnit.get(0x84c0).id, outerTexGlId);
+
+		// Draw 4: back to inner layer (256x256) -> must reuse inner scratch with copyTexSubImage2D, no reallocation!
+		callStdcall('glBindFramebuffer', [0x8d40, fbInner]);
+		callStdcall('glBindTexture', [0x0de1, texInner]);
+		callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+		assert.equal(boundTexByUnit.get(0x84c0).id, innerTexGlId);
+
+		const [scratchOuterId, scratchInnerId] = drawSawTex0;
+		assert.notEqual(scratchOuterId, 0);
+		assert.notEqual(scratchInnerId, 0);
+		assert.notEqual(scratchOuterId, scratchInnerId, 'outer and inner FBOs must use distinct scratch textures');
+		assert.equal(drawSawTex0[2], scratchOuterId);
+		assert.equal(drawSawTex0[3], scratchInnerId);
+		assert.equal(copyFullCalls.length, 2, 'each (fbId, texId) pair should allocate its scratch texture only once');
+		assert.deepEqual(copyFullCalls, [
+			{ texId: scratchOuterId, fmt: 0x1908, w: 1402, h: 735 },
+			{ texId: scratchInnerId, fmt: 0x1908, w: 256, h: 256 },
+		]);
+		assert.deepEqual(copySubCalls, [
+			{ texId: scratchOuterId, w: 1402, h: 735 },
+			{ texId: scratchInnerId, w: 256, h: 256 },
+		]);
+
+		// Deleting fbOuter deletes its scratch texture without touching fbInner's scratch texture.
+		callStdcall('glDeleteFramebuffers', [1, pFbs]);
+		assert.ok(deletedTextures.includes(scratchOuterId), 'glDeleteFramebuffers must free outer scratch texture');
+		assert.ok(!deletedTextures.includes(scratchInnerId), 'glDeleteFramebuffers must not free inner scratch texture');
+
+		// Deleting texInner deletes its scratch texture.
+		callStdcall('glDeleteTextures', [1, pTexs + 4]);
+		assert.ok(deletedTextures.includes(scratchInnerId), 'glDeleteTextures must free inner scratch texture');
+	} finally {
+		console.warn = origWarn;
+	}
 });

@@ -7,6 +7,13 @@ import { NtObjectManager, DEFAULT_WINE_PREFIX } from './objectManager';
 import { NtRegistry } from './registry';
 import { formatPeSummary, parsePeImage, PeParseError } from './pe';
 import {
+	UnkernelBridge,
+	UNKERNEL_DEFAULT_SDK_URL,
+	UNKERNEL_DEFAULT_VERSION,
+	UNKERNEL_DEFAULT_WASM_URL,
+	type UnkernelBridgeStatus,
+} from './unkernelBridge';
+import {
 	FileAttributes,
 	INVALID_HANDLE_VALUE,
 	NtAccessMask,
@@ -36,12 +43,27 @@ interface NtKeyObject {
 	keyPath: string;
 }
 
-// Matches public/unkernel/SOURCE in this repository.
-export const VENDORED_UNKERNEL_VERSION = '0.3.0-261208-e33fa0c';
-export const UNKERNEL_WASM_URL = '/unkernel/unkernel.wasm';
-export const UNKERNEL_SDK_URL = '/unkernel/web.mjs';
+// Matches public/unkernel/SOURCE when staged in this repository.
+export const VENDORED_UNKERNEL_VERSION = UNKERNEL_DEFAULT_VERSION;
+export const UNKERNEL_WASM_URL = UNKERNEL_DEFAULT_WASM_URL;
+export const UNKERNEL_SDK_URL = UNKERNEL_DEFAULT_SDK_URL;
 
-export function probeUnkernelRuntime(): UnkernelRuntimeInfo {
+export function probeUnkernelRuntime(bridge?: UnkernelBridge | null): UnkernelRuntimeInfo {
+	if (bridge) {
+		const st = bridge.getStatus();
+		if (st.state !== 'unprobed') {
+			return {
+				unkernelVersion: st.version,
+				assetsPresentInRepo: st.wasmPresent && st.sdkPresent,
+				wasmUrl: st.wasmUrl,
+				sdkUrl: st.sdkUrl,
+				ntKernelWasmBuilt: st.ntKernelWasmBuilt,
+				mode: 'nt-compat-ts',
+				detail: st.detail,
+			};
+		}
+	}
+
 	const g = globalThis as unknown as {
 		window?: unknown;
 		WebAssembly?: unknown;
@@ -66,6 +88,7 @@ export class NtKernel {
 	readonly objectManager: NtObjectManager;
 	readonly registry: NtRegistry;
 	private readonly processes = new Map<number, NtProcessRecord>();
+	private unkernelBridge: UnkernelBridge | null = null;
 	private nextPid = 1200;
 	private initialized = false;
 
@@ -74,6 +97,21 @@ export class NtKernel {
 		this.objectManager = new NtObjectManager(prefix);
 		this.registry = new NtRegistry(this.objectManager.prefix);
 		this.seedSystemProcesses();
+	}
+
+	attachUnkernelBridge(bridge: UnkernelBridge | null): void {
+		this.unkernelBridge = bridge;
+	}
+
+	getUnkernelBridge(): UnkernelBridge | null {
+		return this.unkernelBridge;
+	}
+
+	getUnkernelStatus(): UnkernelBridgeStatus {
+		if (this.unkernelBridge) {
+			return this.unkernelBridge.getStatus();
+		}
+		return new UnkernelBridge().getStatus();
 	}
 
 	private seedSystemProcesses(): void {
@@ -325,7 +363,7 @@ export class NtKernel {
 				processorCount,
 				systemRoot,
 				winePrefix: this.objectManager.prefix,
-				unkernel: probeUnkernelRuntime(),
+				unkernel: probeUnkernelRuntime(this.unkernelBridge),
 			},
 		};
 	}
@@ -410,7 +448,7 @@ export class NtKernel {
 			return 193;
 		}
 
-		const unkernel = probeUnkernelRuntime();
+		const unkernel = probeUnkernelRuntime(this.unkernelBridge);
 		const winPath = this.objectManager.posixToWindows(posixPath);
 		const lines: string[] = [
 			`LiberNT PE Loader (${unkernel.mode})`,

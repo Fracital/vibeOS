@@ -127,6 +127,7 @@ export interface Win3dEngineOptions {
 	onPresent?: (frame: Win3dPresentedFrame) => void;
 	getWindowSize?: (hwnd: number) => { width: number; height: number } | null;
 	getCurrentTid?: () => number;
+	webgl2Backend?: WebGL2EglBackend;
 }
 
 // Common HRESULT / status constants
@@ -143,6 +144,7 @@ export const EGL_BAD_CONFIG = 0x3005;
 export const EGL_BAD_CONTEXT = 0x3006;
 export const EGL_BAD_DISPLAY = 0x3008;
 export const EGL_BAD_SURFACE = 0x300d;
+export const EGL_CONTEXT_LOST = 0x300e;
 export const EGL_BUFFER_SIZE = 0x3020;
 export const EGL_ALPHA_SIZE = 0x3021;
 export const EGL_BLUE_SIZE = 0x3022;
@@ -429,6 +431,7 @@ export class Win3dEngine {
 	private eglGetErrorCount = 0;
 	private nextGlObjectId = 1;
 	private webgl2Backend: WebGL2EglBackend | null = null;
+	private pendingContextLostAfterRestore = false;
 
 	// SHCore state
 	private processDpiAwareness = 2; // PROCESS_PER_MONITOR_DPI_AWARE
@@ -449,6 +452,9 @@ export class Win3dEngine {
 		this.onPresent = options.onPresent;
 		this.getWindowSize = options.getWindowSize;
 		this.getCurrentTid = options.getCurrentTid;
+		if (options.webgl2Backend) {
+			this.webgl2Backend = options.webgl2Backend;
+		}
 	}
 
 	getImportRegistry(): HleImportRegistry {
@@ -704,6 +710,24 @@ export class Win3dEngine {
 		}
 		this.eglDestroySurfaceCount = state.eglDestroySurfaceCount ?? 0;
 		this.eglGetErrorCount = state.eglGetErrorCount ?? 0;
+		const hasRestoredContexts = (state.eglContexts?.length ?? 0) > 0;
+		this.pendingContextLostAfterRestore = hasRestoredContexts && !(this.webgl2Backend?.hasGlObjects ?? false);
+	}
+
+	private maybeEmitContextLostAfterRestore(
+		where: 'eglMakeCurrent' | 'eglSwapBuffers',
+		width: number,
+		height: number,
+	): boolean {
+		if (!this.pendingContextLostAfterRestore) return false;
+		const backend = this.webgl2Backend?.isReady ? this.webgl2Backend : this.ensureWebGL2Backend(width, height);
+		if (!backend?.isReady || backend.hasGlObjects) return false;
+		this.pendingContextLostAfterRestore = false;
+		this.setEglError(EGL_CONTEXT_LOST);
+		console.warn(
+			`[egl-context-lost] emitting EGL_CONTEXT_LOST (0x300e) on ${where} after snapshot restore onto empty WebGL2 backend (size=${width}x${height}, tid=0x${(this.getCurrentTid?.() ?? 0).toString(16)})`,
+		);
+		return true;
 	}
 
 	private setEglError(err: number): void {
@@ -1472,10 +1496,6 @@ export class Win3dEngine {
 					returnStdcall(cpu, EGL_FALSE, 4);
 					return true;
 				}
-				this.eglCurrentDisplay = dpyHandle;
-				this.eglCurrentDrawSurface = draw;
-				this.eglCurrentReadSurface = read;
-				this.eglCurrentContext = ctxHandle;
 				const ctx = this.eglContexts.get(ctxHandle);
 				const surf = this.eglSurfaces.get(draw);
 				if (surf && !surf.isPbuffer && surf.hwnd) {
@@ -1486,11 +1506,19 @@ export class Win3dEngine {
 						surf.rgba = new Uint8Array(surf.width * surf.height * 4);
 					}
 				}
+				if (ctxHandle !== 0 && surf) {
+					if (this.maybeEmitContextLostAfterRestore('eglMakeCurrent', surf.width, surf.height)) {
+						returnStdcall(cpu, EGL_FALSE, 4);
+						return true;
+					}
+					this.ensureWebGL2Backend(surf.width, surf.height);
+				}
+				this.eglCurrentDisplay = dpyHandle;
+				this.eglCurrentDrawSurface = draw;
+				this.eglCurrentReadSurface = read;
+				this.eglCurrentContext = ctxHandle;
 				if (ctx && surf && ctx.viewport[2] === 0 && ctx.viewport[3] === 0) {
 					ctx.viewport = [0, 0, surf.width, surf.height];
-				}
-				if (ctxHandle !== 0 && surf) {
-					this.ensureWebGL2Backend(surf.width, surf.height);
 				}
 				this.setEglError(EGL_SUCCESS);
 				returnStdcall(cpu, EGL_TRUE, 4);
@@ -1516,6 +1544,10 @@ export class Win3dEngine {
 				}
 				if (this.eglCurrentContext !== 0 && !this.webgl2Backend) {
 					this.ensureWebGL2Backend(surf.width, surf.height);
+				}
+				if (this.maybeEmitContextLostAfterRestore('eglSwapBuffers', surf.width, surf.height)) {
+					returnStdcall(cpu, EGL_FALSE, 2);
+					return true;
 				}
 				if (this.webgl2Backend?.isReady) {
 					const frame = this.webgl2Backend.swapBuffers(surf.width, surf.height);
