@@ -4333,8 +4333,9 @@ export class ModernWin32DllPack {
 				this.returnStdcall(cpu, self, 1);
 				return true;
 			}
-			case '?_Init@locale@std@@CAPAV_Locimp@12@_N@Z': {
-				// __cdecl locale::_Locimp *locale::_Init(bool)
+			case '?_Init@locale@std@@CAPAV_Locimp@12@_N@Z':
+			case '?_Getgloballocale@locale@std@@CAPAV_Locimp@12@XZ': {
+				// __cdecl locale::_Locimp *locale::_Init(bool) / locale::_Getgloballocale()
 				if (this.defaultLocimp === 0) {
 					this.defaultLocimp = this.allocLocimp(mem);
 				}

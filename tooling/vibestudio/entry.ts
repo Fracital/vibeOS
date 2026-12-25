@@ -943,7 +943,15 @@ export async function bootRobloxStudio(): Promise<void> {
 		diag.snapshotUrl = snapshotPlan.manifestUrl;
 
 		const fetchSnapshotWithFallback = async (): Promise<HleSnapshot> => {
-			if (directPlaceLaunch && launchConfig.placeId && /^\d+$/.test(launchConfig.placeId)) {
+			const hasPrebakedPlaceSnapshot =
+				Boolean(rawLaunch?.hasPrebakedSnapshot) ||
+				searchParams.get('placeSnapshot') === '1';
+			if (
+				directPlaceLaunch &&
+				hasPrebakedPlaceSnapshot &&
+				launchConfig.placeId &&
+				/^\d+$/.test(launchConfig.placeId)
+			) {
 				const placeManifestUrl = `${STUDIO_BUNDLE_URL_PREFIX}place-snapshots/${launchConfig.placeId}/studio-place-${launchConfig.placeId}.manifest.json`;
 				try {
 					diag.snapshotUrl = placeManifestUrl;
@@ -965,8 +973,10 @@ export async function bootRobloxStudio(): Promise<void> {
 					diag.rawBytes = 0;
 					diag.cacheHits = 0;
 					diag.snapshotUrl = snapshotPlan.manifestUrl;
-					diag.directPlaceState = 'opening-from-startpage';
 				}
+			}
+			if (directPlaceLaunch) {
+				diag.directPlaceState = 'opening-from-startpage';
 			}
 			try {
 				return await fetchAndDecodeMenuSnapshot(snapshotPlan.manifestUrl, diag, setStatus);

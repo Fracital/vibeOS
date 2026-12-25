@@ -1361,3 +1361,17 @@ test('msvcp140!_Cnd_wait releases mutex while waiting and restores recursive loc
 	assert.equal(callCdecl('msvcp140.dll', '_Mtx_current_owns', [mtx]), 1, 'waiter must reacquire mutex on wakeup');
 	assert.equal(mem.readU32(mtx), 2, 'recursive lock depth must be preserved across _Cnd_wait');
 });
+
+test('msvcp140!locale::_Getgloballocale returns a persistent valid _Locimp pointer', () => {
+	const { mem, callCdecl } = createHarness();
+	const locimp1 = callCdecl('msvcp140.dll', '?_Getgloballocale@locale@std@@CAPAV_Locimp@12@XZ', []);
+	assert.notEqual(locimp1, 0, '_Getgloballocale must return non-null _Locimp*');
+	assert.notEqual(mem.readU32(locimp1), 0, '_Locimp vtable pointer must be initialized');
+	assert.ok(mem.readU32(locimp1 + 4) >= 1, '_Locimp refcount must be at least 1');
+
+	const locimp2 = callCdecl('msvcp140.dll', '?_Getgloballocale@locale@std@@CAPAV_Locimp@12@XZ', []);
+	assert.equal(locimp2, locimp1, '_Getgloballocale must return the same persistent _Locimp*');
+
+	const initLocimp = callCdecl('msvcp140.dll', '?_Init@locale@std@@CAPAV_Locimp@12@_N@Z', [1]);
+	assert.equal(initLocimp, locimp1, '_Init and _Getgloballocale must share the global _Locimp*');
+});

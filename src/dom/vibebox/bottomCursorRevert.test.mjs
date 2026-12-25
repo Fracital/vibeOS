@@ -151,7 +151,7 @@ test('vibeDosHost.ts preserves guest cursor on bottom edge moves and transient n
 	const src = fs.readFileSync(path.join(root, 'src/dom/vibebox/vibeDosHost.ts'), 'utf8');
 	assert.match(
 		src,
-		/if \(edge === 'enter' \|\| edge === 'move' \|\| edge === 'down'\) \{\s*this\.pointerInsideContainer = true;\s*\}/
+		/if \(edge === 'enter' \|\| edge === 'move' \|\| edge === 'down'\) \{\s*(?:const wasInsideContainer = this\.pointerInsideContainer;\s*)?this\.pointerInsideContainer = true;/
 	);
 	assert.match(src, /this\.canvas\.style\.setProperty\('cursor', cursor, 'important'\)/);
 	assert.match(src, /this\.container\.style\.setProperty\('cursor', cursor, 'important'\)/);
