@@ -5772,6 +5772,8 @@ async function fetchAndDecodeHleMenuSnapshot(
 	const manifest = (await manifestRes.json()) as HleSnapshotManifest & {
 		chunkedCodec?: 'gzip-per-chunk';
 		rawBytes?: number;
+		bakedAt?: string;
+		chunks: Array<HleSnapshotManifest['chunks'][number] & { sha256?: string }>;
 	};
 	if (
 		!manifest ||
@@ -5784,6 +5786,7 @@ async function fetchAndDecodeHleMenuSnapshot(
 	}
 
 	const baseDir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+	const manifestVersion = manifest.bakedAt ? manifest.bakedAt.replace(/[^0-9A-Za-z]/g, '') : '';
 	const totalBytes = manifest.chunks.reduce((acc, c) => acc + (c.byteLength || 0), 0) || manifest.totalBytes || 0;
 	const chunksTotal = manifest.chunks.length;
 	const isGzipPerChunk = manifest.chunkedCodec === 'gzip-per-chunk';
@@ -5809,7 +5812,10 @@ async function fetchAndDecodeHleMenuSnapshot(
 			const idx = nextChunkIdx++;
 			if (idx >= chunksTotal) return;
 			const chunk = manifest.chunks[idx];
-			const chunkUrl = `${baseDir}${chunk.name}`;
+			const chunkVersion = chunk.sha256 ? chunk.sha256.slice(0, 16) : manifestVersion;
+			const chunkUrl = chunkVersion
+				? `${baseDir}${chunk.name}?v=${encodeURIComponent(chunkVersion)}`
+				: `${baseDir}${chunk.name}`;
 			const cacheKey = (() => {
 				try {
 					const base =
@@ -5823,28 +5829,50 @@ async function fetchAndDecodeHleMenuSnapshot(
 			})();
 
 			let res: Response | undefined;
+			let fromCache = false;
 			if (cache) {
 				try {
 					res = await cache.match(cacheKey);
+					fromCache = Boolean(res && res.ok);
 				} catch {
 					res = undefined;
 				}
 			}
-			if (!res || !res.ok) {
-				const fetched = await fetch(chunkUrl, { signal });
+			let compressed: Uint8Array | null = null;
+			if (res && res.ok) {
+				const buf = new Uint8Array(await res.arrayBuffer());
+				if (!fromCache || !chunk.byteLength || buf.byteLength === chunk.byteLength) {
+					compressed = buf;
+				} else if (cache) {
+					try {
+						void cache.delete(cacheKey).catch(() => {});
+					} catch {
+						// Ignore CacheStorage delete errors.
+					}
+				}
+			}
+			if (!compressed) {
+				const fetched = await fetch(chunkUrl, fromCache ? { cache: 'reload', signal } : { signal });
 				if (!fetched.ok) {
 					throw new Error(`HTTP ${fetched.status} fetching snapshot chunk ${chunkUrl}`);
 				}
+				const buf = new Uint8Array(await fetched.arrayBuffer());
+				if (chunk.byteLength && buf.byteLength !== chunk.byteLength) {
+					throw new Error(
+						`Snapshot chunk size mismatch for ${chunkUrl}: got ${buf.byteLength}, expected ${chunk.byteLength}`,
+					);
+				}
 				if (cache) {
 					try {
-						void cache.put(cacheKey, fetched.clone()).catch(() => {});
+						void cache
+							.put(cacheKey, new Response(buf.slice(), { headers: fetched.headers }))
+							.catch(() => {});
 					} catch {
 						// Ignore CacheStorage quota or opaque-response errors.
 					}
 				}
-				res = fetched;
+				compressed = buf;
 			}
-			const compressed = new Uint8Array(await res.arrayBuffer());
 			loadedBytes += compressed.byteLength;
 			chunksDone++;
 			onProgress?.({ loadedBytes, totalBytes, chunksDone, chunksTotal, phase: 'downloading' });

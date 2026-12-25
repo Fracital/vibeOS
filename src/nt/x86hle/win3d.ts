@@ -721,7 +721,7 @@ export class Win3dEngine {
 	): boolean {
 		if (!this.pendingContextLostAfterRestore) return false;
 		const backend = this.webgl2Backend?.isReady ? this.webgl2Backend : this.ensureWebGL2Backend(width, height);
-		if (!backend?.isReady || backend.hasGlObjects) return false;
+		if (!backend?.isReady) return false;
 		this.pendingContextLostAfterRestore = false;
 		this.setEglError(EGL_CONTEXT_LOST);
 		console.warn(

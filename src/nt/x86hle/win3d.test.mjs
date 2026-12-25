@@ -1429,6 +1429,29 @@ test('Win3dEngine emits EGL_CONTEXT_LOST (0x300e) once on eglMakeCurrent after i
 		assert.equal(call3('libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
 		assert.equal(call3('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
 
+		// Even if pre-swap GL calls populate hasGlObjects on the fresh backend after importEglState(),
+		// eglSwapBuffers must still emit EGL_CONTEXT_LOST once without blitting a blank frame.
+		const preSwapPresented = [];
+		const preSwapBackend = new WebGL2EglBackend(640, 480, makeGlStub());
+		const engine3b = new Win3dEngine(new HleImportRegistry(), {
+			defaultWidth: 1402,
+			defaultHeight: 735,
+			getWindowSize: () => ({ width: 1402, height: 735 }),
+			getCurrentTid: () => 1248,
+			onPresent: (f) => preSwapPresented.push(f),
+			webgl2Backend: preSwapBackend,
+		});
+		engine3b.importEglState(snapshot);
+		const call3b = makeCaller(engine3b);
+		call3b('libGLESv2.dll', 'glCreateShader', [0x8b31]);
+		assert.equal(preSwapBackend.hasGlObjects, true);
+		assert.equal(call3b('libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_FALSE);
+		assert.equal(call3b('libEGL.dll', 'eglGetError', []), EGL_CONTEXT_LOST);
+		assert.equal(preSwapPresented.length, 0, 'EGL_CONTEXT_LOST must not present a blank frame');
+		assert.equal(call3b('libEGL.dll', 'eglSwapBuffers', [dpy, surf]), EGL_TRUE);
+		assert.equal(call3b('libEGL.dll', 'eglGetError', []), EGL_SUCCESS);
+		assert.equal(preSwapPresented.length, 1);
+
 		// If the WebGL2 backend already holds live GL objects, do NOT emit EGL_CONTEXT_LOST.
 		const populatedBackend = new WebGL2EglBackend(1402, 735, makeGlStub());
 		const callPop = makeCaller(new Win3dEngine(new HleImportRegistry(), { webgl2Backend: populatedBackend }));
