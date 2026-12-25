@@ -289,6 +289,7 @@ export interface StudioStartPageResumeController {
 	onGuestLog(line: string): void;
 	getState(): StartPageResumeState;
 	triggerNow(force?: boolean): Promise<StartPageResumeState>;
+	refreshTemplateModel(force?: boolean): Promise<void>;
 }
 
 /**
@@ -762,8 +763,8 @@ export function createStudioStartPageResumeController(
 		onStateChange?.({ ...state });
 	};
 
-	const refreshModelOnce = async (): Promise<void> => {
-		if (state.modelRefreshAttempted || state.inFlight || disposed) return;
+	const refreshModelOnce = async (force = false): Promise<void> => {
+		if ((!force && state.modelRefreshAttempted) || state.inFlight || disposed) return;
 		state.modelRefreshAttempted = true;
 		state.inFlight = true;
 		state.status = 'refreshing-model';
@@ -786,10 +787,10 @@ export function createStudioStartPageResumeController(
 						const isFetching = kernel.mem.readU8((modelPtr + 0x14) >>> 0);
 						const vecPtr = kernel.mem.readU32((modelPtr + 0x10) >>> 0);
 						const vecLen = vecPtr > 0x10000 ? kernel.mem.readU32((vecPtr + 4) >>> 0) : 0;
-						if (isFetching === 1 && vecLen === 0) {
+						if (isFetching === 1 && (force || vecLen === 0)) {
 							kernel.mem.writeU8((modelPtr + 0x14) >>> 0, 0);
 							log?.(
-								`[startpage-resume] cleared stale TemplatePageModel.isFetching=1 (model=0x${modelPtr.toString(16)}, vecLen=0) before refresh`,
+								`[startpage-resume] cleared stale TemplatePageModel.isFetching=1 (model=0x${modelPtr.toString(16)}, vecLen=${vecLen}, force=${force}) before refresh`,
 							);
 						}
 					}
@@ -1009,8 +1010,7 @@ export function createStudioStartPageResumeController(
 		if (!parkedAtMsgWait) {
 			if (
 				prebakedAuthenticated &&
-				(kernel.cpu.eip >>> 0) === ROBLOX_GUI_IDLE_EIP &&
-				countGuiThreadQueuedMessages(kernel) === 0
+				(kernel.cpu.eip >>> 0) === ROBLOX_GUI_IDLE_EIP
 			) {
 				idleEipTicks++;
 			} else {
@@ -1133,5 +1133,6 @@ export function createStudioStartPageResumeController(
 		},
 		getState: () => ({ ...state }),
 		triggerNow,
+		refreshTemplateModel: (force = true) => refreshModelOnce(force),
 	};
 }

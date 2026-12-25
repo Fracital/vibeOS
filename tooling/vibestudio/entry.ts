@@ -136,6 +136,7 @@ interface DiagState {
 	webView2Navigations: Array<{ controllerId: number; guestUrl: string; iframeUrl: string }>;
 	startPageResume?: StartPageResumeState | null;
 	triggerStartPageResume?: (force?: boolean) => Promise<StartPageResumeState>;
+	refreshTemplateModel?: (force?: boolean) => Promise<void>;
 	getGuestInputState?: () => ReturnType<X86HleKernel['win32']['getMouseInputState']>;
 	getWindowTree?: () => ReturnType<X86HleKernel['getWindowTreeSnapshot']>;
 	getWebGL2Stats?: () => ReturnType<X86HleKernel['win32']['graphics']['getWebGL2Stats']>;
@@ -1208,9 +1209,10 @@ export async function bootRobloxStudio(): Promise<void> {
 			commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe"',
 			pid: 1200,
 			compatProfile: 'win10',
-			jitTiering: useWasmHleEngine ? 'interp-only' : 'eager',
+			jitTiering: useWasmHleEngine ? 'interp-only' : 'background',
+			jitDeferJs: !useWasmHleEngine,
 			memoryMb: useWasmHleEngine ? 16 : 256,
-			maxMemoryMb: 1024,
+			maxMemoryMb: 1536,
 			env: runtimeEnv,
 			netTransport: createFetchWinNetTransport((url, init) => {
 				const reqInit: RequestInit = { ...init };
@@ -1538,6 +1540,7 @@ export async function bootRobloxStudio(): Promise<void> {
 		});
 		diag.startPageResume = startPageResumeCtrl.getState();
 		diag.triggerStartPageResume = (force = false) => startPageResumeCtrl!.triggerNow(force);
+		diag.refreshTemplateModel = (force = true) => startPageResumeCtrl!.refreshTemplateModel(force);
 		startPageResumeCtrl.start();
 
 		// Drive the real guest main window (0x10024) to fill #studio-stage and re-center any login modal.

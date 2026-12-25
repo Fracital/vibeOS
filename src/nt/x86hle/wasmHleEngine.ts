@@ -582,7 +582,7 @@ export class WasmHleEngine {
 			captureCpuContext?: () => unknown;
 			restoreCpuContext?: (ctx: unknown) => void;
 			tickTimers?: (nowMs?: number) => number;
-			suspendedGuiThread?: { thread: unknown } | null;
+			suspendedGuiThreads?: Map<number, { thread: unknown }>;
 			pumpSuspendedGuiThread?: (maxInstructions: number, deadline: number) => Promise<void>;
 			lastRenderedTreeVersion?: number;
 			invokeGuestStdcall?: (fnAddr: number, args: number[], maxGuard?: number) => Promise<number>;
@@ -664,16 +664,13 @@ export class WasmHleEngine {
 						kernel.win32.waitingForMessage = true;
 					}
 				}
-				if (kAny.suspendedGuiThread && !kernel.win32.waitingForMessage) {
-					await kAny.pumpSuspendedGuiThread?.(maxInstructions, deadline);
-				}
 				if (!kernel.win32.exited && !kernel.win32.inCooperativeThread) {
 					const coopThreads = kernel.threads.getRunnableCooperativeThreads(
 						kernel.threads.getCurrentTid(),
 						performance.now(),
 					);
 					for (const ct of coopThreads) {
-						if (kAny.suspendedGuiThread?.thread === ct) continue;
+						if (kAny.suspendedGuiThreads?.has(ct.tid)) continue;
 						await kernel.threads.runThreadCooperative(ct);
 					}
 				}
@@ -722,6 +719,15 @@ export class WasmHleEngine {
 					} else if (burst.exitReason === HLE_EXIT_INT3 || burst.exitReason === HLE_EXIT_HALTED) {
 						break;
 					}
+				}
+				if (
+					kernel.win32.waitingForMessage &&
+					!kernel.win32.exited &&
+					!kernel.win32.inCooperativeThread &&
+					(kAny.suspendedGuiThreads?.size ?? 0) > 0 &&
+					performance.now() < deadline
+				) {
+					await kAny.pumpSuspendedGuiThread?.(maxInstructions, deadline);
 				}
 			} finally {
 				kernel.win32.endWindowTreeBatch();
