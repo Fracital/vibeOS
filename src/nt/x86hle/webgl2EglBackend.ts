@@ -164,6 +164,7 @@ export class WebGL2EglBackend {
 	private readonly bufferShadows = new Map<number, { data: Uint8Array; usage: number }>();
 	private readonly textures = new Map<number, WebGLTexture>();
 	private readonly framebuffers = new Map<number, WebGLFramebuffer>();
+	private readonly fbAttachments = new Map<number, Map<number, number>>();
 	private readonly renderbuffers = new Map<number, WebGLRenderbuffer>();
 	private readonly vaos = new Map<number, WebGLVertexArrayObject>();
 	private readonly scratchVbos = new Map<number, WebGLBuffer>();
@@ -453,6 +454,44 @@ export class WebGL2EglBackend {
 		gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.get(this.boundArrayBufferId) ?? null);
 	}
 
+	// WebGL2 raises GL_INVALID_OPERATION (0x502) when a draw samples a texture
+	// that is simultaneously attached to the currently bound framebuffer.
+	// Temporarily unbind conflicting texture units for the duration of the draw.
+	private unbindFeedbackTextures(): Array<{ unit: number; texId: number }> | null {
+		const gl = this.gl;
+		if (!gl || this.boundFramebufferId === 0) return null;
+		const fbMap = this.fbAttachments.get(this.boundFramebufferId);
+		if (!fbMap || fbMap.size === 0) return null;
+		let saved: Array<{ unit: number; texId: number }> | null = null;
+		for (const [unit, texId] of this.boundTexture2DByUnit) {
+			if (texId === 0) continue;
+			let attached = false;
+			for (const attTexId of fbMap.values()) {
+				if (attTexId === texId) {
+					attached = true;
+					break;
+				}
+			}
+			if (!attached) continue;
+			if (!saved) saved = [];
+			saved.push({ unit, texId });
+			gl.activeTexture(GL_TEXTURE0 + unit);
+			gl.bindTexture(gl.TEXTURE_2D, null);
+		}
+		if (saved) gl.activeTexture(GL_TEXTURE0 + this.activeTextureUnit);
+		return saved;
+	}
+
+	private restoreFeedbackTextures(saved: Array<{ unit: number; texId: number }> | null): void {
+		const gl = this.gl;
+		if (!gl || !saved || saved.length === 0) return;
+		for (const { unit, texId } of saved) {
+			gl.activeTexture(GL_TEXTURE0 + unit);
+			gl.bindTexture(gl.TEXTURE_2D, this.textures.get(texId) ?? null);
+		}
+		gl.activeTexture(GL_TEXTURE0 + this.activeTextureUnit);
+	}
+
 	// WebGL2 forbids binding the same WebGLBuffer to both GL_ARRAY_BUFFER and
 	// GL_ELEMENT_ARRAY_BUFFER (raising GL_INVALID_OPERATION 0x502), whereas OpenGL ES 2/3
 	// and Qt5 QSGBatchRenderer routinely pack vertices and indices into one shared buffer.
@@ -584,7 +623,18 @@ export class WebGL2EglBackend {
 			if (this._recentGlCalls.length >= 8) this._recentGlCalls.shift();
 			this._recentGlCalls.push(fn);
 		}
+		return this.dispatchInner(fn, cpu, mem, readArg, returnStdcall);
+	}
 
+	private dispatchInner(
+		fn: string,
+		cpu: X86Cpu,
+		mem: GuestMemory,
+		readArg: ReadArgFn,
+		returnStdcall: ReturnStdcallFn,
+	): boolean {
+		const gl = this.gl;
+		if (!gl) return false;
 		switch (fn) {
 			case 'glGetString': {
 				const name = readArg(cpu, 0) >>> 0;
@@ -981,7 +1031,9 @@ export class WebGL2EglBackend {
 						const compiled = gl.getShaderParameter(shader, GL_COMPILE_STATUS);
 						if (!compiled && this._shaderCompileErrors.length < 32) {
 							const info = typeof gl.getShaderInfoLog === 'function' ? (gl.getShaderInfoLog(shader) ?? '') : '';
-							this._shaderCompileErrors.push(info.trim() || 'shader compilation failed');
+							const msg = info.trim() || 'shader compilation failed';
+							this._shaderCompileErrors.push(msg);
+							console.warn(`[webgl2-egl] shader compilation failed: ${msg}`);
 						}
 					}
 				}
@@ -1540,6 +1592,7 @@ export class WebGL2EglBackend {
 							gl.deleteFramebuffer(fb);
 							this.framebuffers.delete(id);
 						}
+						this.fbAttachments.delete(id);
 						if (this.boundFramebufferId === id) this.boundFramebufferId = 0;
 						if (this.boundReadFramebufferId === id) this.boundReadFramebufferId = 0;
 					}
@@ -1562,6 +1615,16 @@ export class WebGL2EglBackend {
 				const textarget = readArg(cpu, 2) >>> 0;
 				const texId = readArg(cpu, 3) >>> 0;
 				const level = readArg(cpu, 4) | 0;
+				const fbId = target === GL_READ_FRAMEBUFFER ? this.boundReadFramebufferId : this.boundFramebufferId;
+				if (fbId !== 0) {
+					let map = this.fbAttachments.get(fbId);
+					if (!map) {
+						map = new Map<number, number>();
+						this.fbAttachments.set(fbId, map);
+					}
+					if (texId === 0) map.delete(attachment);
+					else map.set(attachment, texId);
+				}
 				gl.framebufferTexture2D(target, attachment, textarget, this.textures.get(texId) ?? null, level);
 				returnStdcall(cpu, 0, 5);
 				return true;
@@ -1576,7 +1639,14 @@ export class WebGL2EglBackend {
 				return true;
 			}
 			case 'glCheckFramebufferStatus': {
-				returnStdcall(cpu, gl.checkFramebufferStatus(readArg(cpu, 0) >>> 0) >>> 0, 1);
+				const target = readArg(cpu, 0) >>> 0;
+				const status = gl.checkFramebufferStatus(target) >>> 0;
+				if (status !== 0x8cd5 /* GL_FRAMEBUFFER_COMPLETE */) {
+					console.warn(
+						`[webgl2-egl] glCheckFramebufferStatus(0x${target.toString(16)}) -> 0x${status.toString(16)} fb=${this.boundFramebufferId}`,
+					);
+				}
+				returnStdcall(cpu, status, 1);
 				return true;
 			}
 			case 'glBlitFramebuffer': {
@@ -1941,8 +2011,10 @@ export class WebGL2EglBackend {
 				const primCount = isInstanced ? Math.max(0, readArg(cpu, 3) | 0) : 1;
 				if (count > 0 && primCount > 0) {
 					const touched = this.prepareClientSideAttribs(mem, first + count - 1);
+					const unboundFeedback = this.unbindFeedbackTextures();
 					if (isInstanced) gl.drawArraysInstanced(mode, first, count, primCount);
 					else gl.drawArrays(mode, first, count);
+					if (unboundFeedback) this.restoreFeedbackTextures(unboundFeedback);
 					if (touched) this.restoreArrayBuffer();
 					this.drawCount++;
 				}
@@ -1986,8 +2058,10 @@ export class WebGL2EglBackend {
 						maxIdx = count - 1;
 					}
 					const touched = this.prepareClientSideAttribs(mem, maxIdx);
+					const unboundFeedback = this.unbindFeedbackTextures();
 					if (isInstanced) gl.drawElementsInstanced(mode, count, indexType, drawOffset, primCount);
 					else gl.drawElements(mode, count, indexType, drawOffset);
+					if (unboundFeedback) this.restoreFeedbackTextures(unboundFeedback);
 					if (touched) this.restoreArrayBuffer();
 					if (usedScratchIbo) {
 						gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.resolveWebGlBuffer(GL_ELEMENT_ARRAY_BUFFER, this.boundElementArrayBufferId));

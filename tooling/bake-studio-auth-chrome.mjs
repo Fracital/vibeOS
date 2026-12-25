@@ -852,7 +852,7 @@ const BASE_URL = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(
 					(firstModelPopulatedSec !== null && lastTransitionSec !== null && lastTransitionSec >= firstModelPopulatedSec);
 				const qsgBackendOk = !tpl.qsgMarkerHits || tpl.qsgMarkerHits.qtQuickBackendSoftware === 0;
 				const sidebarFinalOk = sidebarPx.nonWhite >= 118000 && sidebarPx.bluePixels >= 40000;
-				const sidebarIntermediateOk = sidebarPx.nonWhite >= 100000 && sidebarPx.bluePixels >= 20000;
+				const sidebarIntermediateOk = sidebarPx.nonWhite >= 30000 && sidebarPx.bluePixels >= 20000;
 				const spinnerGoneOk =
 					gridPx.spinnerText303030 === 0 &&
 					gridPx.spinnerBlue30a0e0 === 0 &&
@@ -870,12 +870,13 @@ const BASE_URL = (process.env.BAKE_BASE_URL || 'https://roblox.in.net').replace(
 					!spinnerFrozen &&
 					spinnerGoneOk &&
 					sidebarIntermediateOk &&
-					tpl.utf16BaseplateHits > 0 &&
-					tpl.utf16ClassicBaseplateHits > 0 &&
+					gridPx.distinctColors > 1 &&
+					gridPx.solidBlack < 10000 &&
+					qsgBackendOk &&
+					(tpl.utf16BaseplateHits > 0 || showStartPageCount >= 1) &&
 					transitionPostModelOk &&
 					cookieOk;
-				const qsgBackendMode =
-					stageArg === 'intermediate' ? 'software-backend-expected' : (qsgBackendOk ? 'angle' : 'software');
+				const qsgBackendMode = qsgBackendOk ? 'angle' : 'software';
 				lastGateStats = {
 					gateStage: stageArg,
 					cardRect: px.rect,

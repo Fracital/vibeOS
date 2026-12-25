@@ -905,3 +905,70 @@ test('WebGL2EglBackend packs strided GL_UNPACK_ROW_LENGTH/SKIP_ROWS/SKIP_PIXELS 
 	]);
 	assert.equal(callStdcall('glGetError', []), 0);
 });
+
+test('WebGL2EglBackend unbinds and restores FBO-attached textures during draw to prevent feedback loop 0x502', () => {
+	const mem = new GuestMemory(8, 32);
+	const cpu = new X86Cpu(mem);
+	let nextFb = 1;
+	let nextTex = 1;
+	let activeUnit = 0x84c0;
+	const boundTexByUnit = new Map();
+	let drawSawTex0 = undefined;
+	const glStub = {
+		TEXTURE_2D: 0x0de1,
+		ELEMENT_ARRAY_BUFFER: 0x8893,
+		STREAM_DRAW: 0x88e0,
+		createFramebuffer: () => ({ id: nextFb++ }),
+		deleteFramebuffer: () => {},
+		bindFramebuffer: () => {},
+		framebufferTexture2D: () => {},
+		createTexture: () => ({ id: nextTex++ }),
+		deleteTexture: () => {},
+		activeTexture: (unit) => {
+			activeUnit = unit;
+		},
+		bindTexture: (_target, tex) => {
+			boundTexByUnit.set(activeUnit, tex);
+		},
+		createBuffer: () => ({ id: 1 }),
+		bindBuffer: () => {},
+		bufferData: () => {},
+		drawElements: () => {
+			drawSawTex0 = boundTexByUnit.get(0x84c0) ?? null;
+		},
+		getError: () => 0,
+	};
+
+	const backend = new WebGL2EglBackend(4, 4, glStub);
+	const callStdcall = (fn, args = []) => {
+		const sp = 0x001f_f000;
+		cpu.regs[4] = sp;
+		mem.writeU32(sp, 0x0040_1234);
+		for (let i = 0; i < args.length; i++) mem.writeU32(sp + 4 + i * 4, args[i] >>> 0);
+		const readArg = (c, idx) => mem.readU32((c.regs[4] + 4 + idx * 4) >>> 0);
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		assert.equal(backend.dispatch(fn, cpu, mem, readArg, returnStdcall), true);
+		return cpu.regs[0] >>> 0;
+	};
+
+	const pFb = mem.heapAlloc(4, true);
+	const pTex = mem.heapAlloc(4, true);
+	callStdcall('glGenFramebuffers', [1, pFb]);
+	callStdcall('glGenTextures', [1, pTex]);
+	const fbId = mem.readU32(pFb);
+	const texId = mem.readU32(pTex);
+
+	callStdcall('glBindFramebuffer', [0x8d40, fbId]);
+	callStdcall('glFramebufferTexture2D', [0x8d40, 0x8ce0, 0x0de1, texId, 0]);
+	callStdcall('glActiveTexture', [0x84c0]);
+	callStdcall('glBindTexture', [0x0de1, texId]);
+	assert.ok(boundTexByUnit.get(0x84c0) !== null);
+
+	const pIdx = mem.heapAlloc(12, true);
+	callStdcall('glDrawElements', [0x5, 6, 0x1403, pIdx]);
+	assert.equal(drawSawTex0, null, 'glDrawElements must unbind feedback-loop texture attached to bound FBO');
+	assert.ok(boundTexByUnit.get(0x84c0) !== null, 'glDrawElements must restore bound texture after draw');
+});
