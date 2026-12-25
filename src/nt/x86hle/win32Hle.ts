@@ -2370,6 +2370,8 @@ export class Win32HleSubsystem {
 	private cxxCatchReturnThunk = 0;
 	private lastCxxExceptionObj = 0;
 	private lastCxxThrowInfo = 0;
+	private lastCxxExceptionBytes: Uint8Array | null = null;
+	private lastCxxExceptionHeapPtr = 0;
 	private readonly cxxCatchStack: Array<{
 		frameEbp: number;
 		savedEsp: number;
@@ -2970,7 +2972,7 @@ export class Win32HleSubsystem {
 						await this.threads.runThreadCooperative(ct);
 					}
 				};
-				const coopBudgetMs = 400;
+				const coopBudgetMs = this.interactiveMode ? 32 : 400;
 				const coopStartMs = performance.now();
 				let anyCoopBusy = false;
 				const wakeSeqStart = this.netWakeSeq;
@@ -3146,6 +3148,21 @@ export class Win32HleSubsystem {
 				if (this.lastKeydownKey === key) this.lastKeydownKey = null;
 			}
 		}
+	}
+
+	hasQueuedMessages(): boolean {
+		return this.messageQueue.length > 0;
+	}
+
+	hasWakeableMessageForThread(tid: number): boolean {
+		this.pumpExpiredTimers();
+		if (this.findQueuedMessageIndex(tid) !== -1) return true;
+		for (const w of this.windows.values()) {
+			if (this.isWindowChainVisible(w) && w.needsPaint && !w.domBacked && w.wndProc !== 0 && this.windowBelongsToThread(w, tid)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private onDequeueKeyMessage(msg: Win32QueuedMessage): void {
@@ -6765,10 +6782,30 @@ export class Win32HleSubsystem {
 			if (dll === 'msvcp140.dll' && this.tryDispatchMsvcIstream(cpu, fn)) return true;
 			if (this.modernDlls.needsAsyncDispatch(dll, fn)) return false;
 			if (this.modernDlls.dispatch(cpu, dll, fn)) return true;
+			if (
+				dll === 'vcruntime140.dll' &&
+				(fn === '__RTDynamicCast' || fn === '__RTtypeid' || fn === '__RTCastToVoid') &&
+				this.startupApis.dispatch(cpu, 'msvcrt.dll', fn)
+			) {
+				return true;
+			}
+			if (dll === 'vcruntime140.dll' && this.tryDispatchSyncCrt(cpu, fn)) return true;
 			if (dll === 'userenv.dll') {
 				return this.tryDispatchUserEnv(cpu, fn);
 			}
 			return false;
+		}
+		if (
+			dll === 'msvcrt.dll' ||
+			dll === 'crtdll.dll' ||
+			dll === 'pncrt.dll' ||
+			dll.startsWith('ucrtbase') ||
+			dll.startsWith('msvcr') ||
+			dll.startsWith('api-ms-win-crt-')
+		) {
+			const crtFn = fn.startsWith('_o_') ? fn.slice(3) : fn;
+			if (this.startupApis.dispatch(cpu, 'msvcrt.dll', crtFn)) return true;
+			return this.tryDispatchSyncCrt(cpu, crtFn);
 		}
 		if (
 			dll === 'dpapi.dll' ||
@@ -7366,6 +7403,209 @@ export class Win32HleSubsystem {
 		return true;
 	}
 
+	private tryDispatchSyncCrt(cpu: X86Cpu, fn: string): boolean {
+		switch (fn) {
+			case 'malloc':
+				this.returnCdecl(cpu, this.mem.heapAlloc(this.readArg(cpu, 0), false));
+				return true;
+			case 'calloc': {
+				const total = (this.readArg(cpu, 0) * this.readArg(cpu, 1)) >>> 0;
+				this.returnCdecl(cpu, this.mem.heapAlloc(total, true));
+				return true;
+			}
+			case 'realloc':
+				this.returnCdecl(cpu, this.mem.heapRealloc(this.readArg(cpu, 0), this.readArg(cpu, 1), false));
+				return true;
+			case 'free':
+				this.mem.heapFree(this.readArg(cpu, 0));
+				this.returnCdecl(cpu, 0);
+				return true;
+			case '_msize': {
+				const ptr = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, ptr === 0 ? 0 : this.mem.heapSize(ptr));
+				return true;
+			}
+			case '_expand': {
+				const ptr = this.readArg(cpu, 0);
+				const size = this.readArg(cpu, 1) >>> 0;
+				const cur = ptr === 0 ? 0 : this.mem.heapSize(ptr);
+				this.returnCdecl(cpu, cur > 0 && size <= cur ? ptr : 0);
+				return true;
+			}
+			case 'memcpy':
+			case 'memmove': {
+				const dst = this.readArg(cpu, 0);
+				const src = this.readArg(cpu, 1);
+				const len = this.readArg(cpu, 2);
+				if (len > 0) {
+					this.mem.writeBytes(dst, this.mem.readBytes(src, len));
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+			case 'memset': {
+				const dst = this.readArg(cpu, 0);
+				const val = this.readArg(cpu, 1) & 0xff;
+				const len = this.readArg(cpu, 2);
+				if (len > 0) {
+					const fill = new Uint8Array(len);
+					fill.fill(val);
+					this.mem.writeBytes(dst, fill);
+				}
+				this.returnCdecl(cpu, dst);
+				return true;
+			}
+			case 'memcmp': {
+				const a = this.readArg(cpu, 0);
+				const b = this.readArg(cpu, 1);
+				const len = this.readArg(cpu, 2);
+				this.returnCdecl(cpu, this.mem.compareBlock(a, b, len) >>> 0);
+				return true;
+			}
+			case 'memchr': {
+				const ptr = this.readArg(cpu, 0);
+				const ch = this.readArg(cpu, 1) & 0xff;
+				const len = this.readArg(cpu, 2);
+				this.returnCdecl(cpu, this.mem.memchrFast(ptr, ch, len));
+				return true;
+			}
+			case 'strlen': {
+				const str = this.readArg(cpu, 0);
+				this.returnCdecl(cpu, str === 0 ? 0 : this.mem.strlenFast(str));
+				return true;
+			}
+			case 'strcmp': {
+				const aPtr = this.readArg(cpu, 0) >>> 0;
+				const bPtr = this.readArg(cpu, 1) >>> 0;
+				if (aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if (aPtr === 0 || bPtr === 0) return false;
+				const lenA = this.mem.strlenFast(aPtr);
+				const lenB = this.mem.strlenFast(bPtr);
+				const minLen = Math.min(lenA, lenB);
+				const diff = this.mem.compareBlock(aPtr, bPtr, minLen);
+				if (diff !== 0) {
+					this.returnCdecl(cpu, (diff < 0 ? -1 : 1) >>> 0);
+					return true;
+				}
+				this.returnCdecl(cpu, (lenA < lenB ? -1 : lenA > lenB ? 1 : 0) >>> 0);
+				return true;
+			}
+			case 'strncmp': {
+				const aPtr = this.readArg(cpu, 0) >>> 0;
+				const bPtr = this.readArg(cpu, 1) >>> 0;
+				const n = this.readArg(cpu, 2) >>> 0;
+				if (n === 0 || aPtr === bPtr) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if (aPtr === 0 || bPtr === 0) return false;
+				const lenA = this.mem.strlenFast(aPtr, n);
+				const lenB = this.mem.strlenFast(bPtr, n);
+				const minLen = Math.min(lenA, lenB);
+				const diff = this.mem.compareBlock(aPtr, bPtr, minLen);
+				if (diff !== 0) {
+					this.returnCdecl(cpu, (diff < 0 ? -1 : 1) >>> 0);
+					return true;
+				}
+				this.returnCdecl(cpu, (lenA < lenB ? -1 : lenA > lenB ? 1 : 0) >>> 0);
+				return true;
+			}
+			case 'strchr':
+			case 'strrchr': {
+				const strPtr = this.readArg(cpu, 0) >>> 0;
+				const chCode = this.readArg(cpu, 1) & 0xff;
+				if (strPtr === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				const len = this.mem.strlenFast(strPtr);
+				if (chCode === 0) {
+					this.returnCdecl(cpu, (strPtr + len) >>> 0);
+					return true;
+				}
+				if (len === 0) {
+					this.returnCdecl(cpu, 0);
+					return true;
+				}
+				if (fn === 'strchr') {
+					this.returnCdecl(cpu, this.mem.memchrFast(strPtr, chCode, len));
+				} else {
+					const phys = this.mem.toPhysical(strPtr, len);
+					if (phys < 0) {
+						this.returnCdecl(cpu, 0);
+					} else {
+						const idx = this.mem.u8.lastIndexOf(chCode, phys + len - 1);
+						this.returnCdecl(cpu, idx >= phys ? (strPtr + (idx - phys)) >>> 0 : 0);
+					}
+				}
+				return true;
+			}
+			case 'tolower': {
+				const c = this.readArg(cpu, 0) & 0xff;
+				this.returnCdecl(cpu, c >= 65 && c <= 90 ? c + 32 : c);
+				return true;
+			}
+			case 'toupper': {
+				const c = this.readArg(cpu, 0) & 0xff;
+				this.returnCdecl(cpu, c >= 97 && c <= 122 ? c - 32 : c);
+				return true;
+			}
+			case 'floor':
+			case 'ceil':
+			case 'trunc':
+			case 'fabs':
+			case 'sqrt':
+			case 'sin':
+			case 'cos':
+			case 'tan':
+			case 'log':
+			case 'log10':
+			case 'exp': {
+				const x = this.mem.readF64((cpu.esp + 4) >>> 0);
+				let r = 0;
+				if (fn === 'floor') r = Math.floor(x);
+				else if (fn === 'ceil') r = Math.ceil(x);
+				else if (fn === 'trunc') r = Math.trunc(x);
+				else if (fn === 'fabs') r = Math.abs(x);
+				else if (fn === 'sqrt') r = Math.sqrt(x);
+				else if (fn === 'sin') r = Math.sin(x);
+				else if (fn === 'cos') r = Math.cos(x);
+				else if (fn === 'tan') r = Math.tan(x);
+				else if (fn === 'log') r = Math.log(x);
+				else if (fn === 'log10') r = Math.log10(x);
+				else if (fn === 'exp') r = Math.exp(x);
+				cpu.fpuPush(r);
+				this.returnCdecl(cpu, 0);
+				return true;
+			}
+			case '_dclass':
+			case '_ldclass': {
+				const lo = this.readArg(cpu, 0) >>> 0;
+				const hi = this.readArg(cpu, 1) >>> 0;
+				const exp = (hi >>> 20) & 0x7ff;
+				const mant = (hi & 0xf_ffff) | lo;
+				if (exp === 0x7ff) this.returnCdecl(cpu, mant ? 2 : 1);
+				else if (exp === 0) this.returnCdecl(cpu, mant ? 0xffff_fffe : 0);
+				else this.returnCdecl(cpu, 0xffff_ffff);
+				return true;
+			}
+			case '_fdclass': {
+				const bits = this.readArg(cpu, 0) >>> 0;
+				const exp = (bits >>> 23) & 0xff;
+				const mant = bits & 0x7f_ffff;
+				if (exp === 0xff) this.returnCdecl(cpu, mant ? 2 : 1);
+				else if (exp === 0) this.returnCdecl(cpu, mant ? 0xffff_fffe : 0);
+				else this.returnCdecl(cpu, 0xffff_ffff);
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
 	private tryDispatchSyncUser32(cpu: X86Cpu, fn: string): boolean {
 		switch (fn) {
 			case 'PeekMessageA':
@@ -7425,6 +7665,43 @@ export class Win32HleSubsystem {
 				const right = this.mem.readI32(lprc + 8);
 				const bottom = this.mem.readI32(lprc + 12);
 				this.returnStdcall(cpu, x >= left && x < right && y >= top && y < bottom ? 1 : 0, 3);
+				return true;
+			}
+			case 'GetCapture': {
+				this.returnStdcall(cpu, this.captureHwnd, 0);
+				return true;
+			}
+			case 'GetDpiForWindow':
+			case 'GetSystemDpiForProcess': {
+				this.returnStdcall(cpu, 96, 1);
+				return true;
+			}
+			case 'GetWindowLongA':
+			case 'GetWindowLongW': {
+				const hwnd = this.readArg(cpu, 0);
+				const nIndex = this.readArg(cpu, 1) | 0;
+				const win = this.windows.get(hwnd);
+				if (!win) {
+					this.returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				let val = 0;
+				if (nIndex === -4) {
+					val =
+						win.wndProc !== 0
+							? win.wndProc
+							: this.imports.register(
+									'user32.dll',
+									fn.endsWith('W') ? 'DefWindowProcW' : 'DefWindowProcA',
+								).thunkAddr;
+				} else if (nIndex === -16) val = win.style;
+				else if (nIndex === -20) val = win.exStyle;
+				else if (nIndex === -21) val = win.userData;
+				else if (nIndex === -12) val = win.controlId;
+				else if (nIndex === -6) val = this.mainModuleBase;
+				else if (nIndex === -8) val = win.parentHwnd;
+				else val = win.extraBytes.get(nIndex) ?? 0;
+				this.returnStdcall(cpu, val, 2);
 				return true;
 			}
 			case 'SetRect': {
@@ -23767,6 +24044,86 @@ export class Win32HleSubsystem {
 		if (hdc !== 0) this.gdi.syncDibSection(hdc, this.mem);
 	}
 
+	// Direct Uint32Array row copy for SRCCOPY between two 32-bit memory DIB sections with no clip region.
+	// Skips full-surface syncDibSection and flushDibSectionToMem round-trips.
+	private tryBitBltDib32ToDib32(
+		hdcDst: number,
+		dx: number,
+		dy: number,
+		cx: number,
+		cy: number,
+		hdcSrc: number,
+		sx: number,
+		sy: number,
+		rop: number,
+	): boolean | null {
+		if ((rop >>> 0) !== 0x00cc_0020 || hdcDst === 0 || hdcSrc === 0) return null;
+		const dstDc = this.gdi.getDc(hdcDst);
+		const srcDc = this.gdi.getDc(hdcSrc);
+		if (!dstDc || !srcDc || !dstDc.isMemoryDc || dstDc.clipRects !== null) return null;
+		const dstObj = this.gdi.getObject(dstDc.selectedBitmap);
+		const srcObj = this.gdi.getObject(srcDc.selectedBitmap);
+		if (
+			!dstObj || dstObj.kind !== 'bitmap' || !dstObj.dibBitsAddr ||
+			!srcObj || srcObj.kind !== 'bitmap' || !srcObj.dibBitsAddr
+		) {
+			return null;
+		}
+		if ((dstObj.bpp || 32) !== 32 || (srcObj.bpp || 32) !== 32) return null;
+		if (dstObj.dibBitfields || srcObj.dibBitfields) return null;
+		if ((dstObj.dibBitsAddr & 3) !== 0 || (srcObj.dibBitsAddr & 3) !== 0) return null;
+		const dstW = dstObj.surface.width;
+		const dstH = dstObj.surface.height;
+		const srcW = srcObj.surface.width;
+		const srcH = srcObj.surface.height;
+		const dstBase = dstObj.dibBitsAddr >>> 0;
+		const srcBase = srcObj.dibBitsAddr >>> 0;
+		const memLen = this.mem.u8.length;
+		if (dstBase + dstW * dstH * 4 > memLen || srcBase + srcW * srcH * 4 > memLen) return null;
+		const w = cx | 0;
+		const h = cy | 0;
+		if (w <= 0 || h <= 0) return true;
+		const x = ((dx | 0) - dstDc.windowOrgX + dstDc.viewportOrgX) | 0;
+		const y = ((dy | 0) - dstDc.windowOrgY + dstDc.viewportOrgY) | 0;
+		const srcOx = ((sx | 0) - srcDc.windowOrgX + srcDc.viewportOrgX) | 0;
+		const srcOy = ((sy | 0) - srcDc.windowOrgY + srcDc.viewportOrgY) | 0;
+		const rowStart = Math.max(0, -y, -srcOy);
+		const rowEnd = Math.min(h, dstH - y, srcH - srcOy);
+		const colStart = Math.max(0, -x, -srcOx);
+		const colEnd = Math.min(w, dstW - x, srcW - srcOx);
+		if (rowStart >= rowEnd || colStart >= colEnd) return true;
+		const span = colEnd - colStart;
+		const dstCol0 = x + colStart;
+		const srcCol0 = srcOx + colStart;
+		const dstTopDown = dstObj.dibTopDown === true;
+		const srcTopDown = srcObj.dibTopDown === true;
+		const dstBaseU32 = dstBase >>> 2;
+		const srcBaseU32 = srcBase >>> 2;
+		const u32 = this.mem.u32;
+		const sameBuffer = dstBase === srcBase;
+		const revRows = sameBuffer && (y + rowStart > srcOy + rowStart);
+		if (revRows) {
+			for (let row = rowEnd - 1; row >= rowStart; row--) {
+				const dMemRow = dstTopDown ? y + row : dstH - 1 - (y + row);
+				const sMemRow = srcTopDown ? srcOy + row : srcH - 1 - (srcOy + row);
+				const dOff = dstBaseU32 + dMemRow * dstW + dstCol0;
+				const sOff = srcBaseU32 + sMemRow * srcW + srcCol0;
+				u32.copyWithin(dOff, sOff, sOff + span);
+			}
+		} else {
+			for (let row = rowStart; row < rowEnd; row++) {
+				const dMemRow = dstTopDown ? y + row : dstH - 1 - (y + row);
+				const sMemRow = srcTopDown ? srcOy + row : srcH - 1 - (srcOy + row);
+				const dOff = dstBaseU32 + dMemRow * dstW + dstCol0;
+				const sOff = srcBaseU32 + sMemRow * srcW + srcCol0;
+				if (sameBuffer) u32.copyWithin(dOff, sOff, sOff + span);
+				else u32.set(u32.subarray(sOff, sOff + span), dOff);
+			}
+		}
+		dstObj.surface.dirty = true;
+		return true;
+	}
+
 	// the activation messages USER sends when a top-level window is shown or made active;
 	// games such as Cave Story spin in GetMessage until WM_ACTIVATE(WA_ACTIVE) marks them
 	// active, and others pause on WA_INACTIVE
@@ -25956,6 +26313,11 @@ export class Win32HleSubsystem {
 				const sx = this.readArg(cpu, 6) | 0;
 				const sy = this.readArg(cpu, 7) | 0;
 				const rop = this.readArg(cpu, 8);
+				const dibMemOk = this.tryBitBltDib32ToDib32(hdcDst, dx, dy, cx, cy, hdcSrc, sx, sy, rop);
+				if (dibMemOk !== null) {
+					this.returnStdcall(cpu, dibMemOk ? 1 : 0, 9);
+					return;
+				}
 				const directOk = this.gdi.bitBltFromDibDirect(hdcDst, dx, dy, cx, cy, hdcSrc, sx, sy, rop, this.mem);
 				let ok: boolean;
 				if (directOk !== null) {
@@ -27924,19 +28286,49 @@ export class Win32HleSubsystem {
 	private tryUnwindCxxException(cpu: X86Cpu, pObjIn: number, pThrowInfoIn: number): boolean {
 		let pObj = pObjIn >>> 0;
 		let pThrowInfo = pThrowInfoIn >>> 0;
-		if (pObj !== 0 && pThrowInfo !== 0) {
+		const isRethrow = pObj === 0 && pThrowInfo === 0;
+		if (!isRethrow) {
 			this.lastCxxExceptionObj = pObj;
 			this.lastCxxThrowInfo = pThrowInfo;
+			this.lastCxxExceptionBytes = null;
 		} else {
-			// C++ rethrow: `throw;` passes (NULL, NULL) to _CxxThrowException
-			pObj = this.lastCxxExceptionObj;
+			// C++ rethrow: `throw;` passes (NULL, NULL) to _CxxThrowException.
+			// Use a heap-backed snapshot when available because cleanup frames can
+			// overwrite the original stack slot (for example PlaceOpenException at
+			// 0x1f8980 during RobloxIDEDoc::cleanupPriorToDeleteLater).
 			pThrowInfo = this.lastCxxThrowInfo;
+			if (this.lastCxxExceptionBytes && this.lastCxxExceptionBytes.length > 0) {
+				if (
+					this.lastCxxExceptionHeapPtr === 0 ||
+					this.mem.heapSize(this.lastCxxExceptionHeapPtr) < this.lastCxxExceptionBytes.length
+				) {
+					this.lastCxxExceptionHeapPtr = this.mem.heapAlloc(
+						Math.max(this.lastCxxExceptionBytes.length, 64),
+						true,
+					);
+				}
+				if (this.lastCxxExceptionHeapPtr !== 0) {
+					this.mem.writeBytes(this.lastCxxExceptionHeapPtr, this.lastCxxExceptionBytes);
+					pObj = this.lastCxxExceptionHeapPtr >>> 0;
+				} else {
+					pObj = this.lastCxxExceptionObj;
+				}
+			} else {
+				pObj = this.lastCxxExceptionObj;
+			}
 		}
 		const limit = this.mem.byteLength;
 		const inBounds = (addr: number, size = 4): boolean => addr >= 0x1000 && addr + size <= limit;
 
 		// Collect catchable type descriptors from pThrowInfo -> pCatchableTypeArray
-		const catchableTypes: Array<{ pType: number; typeName: string; size: number }> = [];
+		const catchableTypes: Array<{
+			pType: number;
+			typeName: string;
+			size: number;
+			mdisp: number;
+			pdisp: number;
+			vdisp: number;
+		}> = [];
 		if (inBounds(pThrowInfo, 16)) {
 			const pCta = this.mem.readU32((pThrowInfo + 12) >>> 0);
 			if (inBounds(pCta, 8)) {
@@ -27945,10 +28337,26 @@ export class Win32HleSubsystem {
 					const pCt = this.mem.readU32((pCta + 4 + i * 4) >>> 0);
 					if (!inBounds(pCt, 28)) continue;
 					const pType = this.mem.readU32((pCt + 4) >>> 0);
+					const mdisp = this.mem.readI32((pCt + 8) >>> 0);
+					const pdisp = this.mem.readI32((pCt + 12) >>> 0);
+					const vdisp = this.mem.readI32((pCt + 16) >>> 0);
 					const size = this.mem.readU32((pCt + 20) >>> 0);
 					const typeName = inBounds(pType, 16) ? this.mem.readCString((pType + 8) >>> 0, 256) : '';
-					catchableTypes.push({ pType, typeName, size });
+					catchableTypes.push({ pType, typeName, size, mdisp, pdisp, vdisp });
 				}
+			}
+		}
+		if (!isRethrow && pObj !== 0 && inBounds(pObj, 4)) {
+			let maxObjSize = 64;
+			for (const ct of catchableTypes) {
+				if (ct.size > maxObjSize) maxObjSize = ct.size;
+			}
+			const snapSize = Math.min(maxObjSize, 1024);
+			if (inBounds(pObj, snapSize)) {
+				this.lastCxxExceptionBytes = new Uint8Array(this.mem.readBytes(pObj, snapSize));
+			} else {
+				const avail = Math.min(snapSize, Math.max(4, limit - pObj));
+				this.lastCxxExceptionBytes = new Uint8Array(this.mem.readBytes(pObj, avail));
 			}
 		}
 
@@ -27998,6 +28406,9 @@ export class Win32HleSubsystem {
 							if (!inBounds(addrHandler, 4)) continue;
 
 							let matchedSize = 4;
+							let matchedMdisp = 0;
+							let matchedPdisp = -1;
+							let matchedVdisp = 0;
 							let matched = hType === 0; // catch (...)
 							if (!matched && inBounds(hType, 16)) {
 								const hName = this.mem.readCString((hType + 8) >>> 0, 256);
@@ -28005,6 +28416,9 @@ export class Win32HleSubsystem {
 									if (ct.pType === hType || (hName.length > 0 && ct.typeName === hName)) {
 										matched = true;
 										matchedSize = ct.size || 4;
+										matchedMdisp = ct.mdisp;
+										matchedPdisp = ct.pdisp;
+										matchedVdisp = ct.vdisp;
 										break;
 									}
 								}
@@ -28012,14 +28426,41 @@ export class Win32HleSubsystem {
 							if (!matched) continue;
 
 							const frameEbp = (node + 12) >>> 0;
-							const savedEsp = inBounds((node - 4) >>> 0, 4) ? this.mem.readU32((node - 4) >>> 0) : node;
+							const origSavedEsp = inBounds((node - 4) >>> 0, 4) ? this.mem.readU32((node - 4) >>> 0) : node;
+							// MSVC catch funclets share the parent frame's local slots below ebp
+							// (for example [ebp-0x5c] temporary std::string objects) and nested
+							// catch funclets can dip past ebp-0x100 (seen at ebp-0xfc on tid=0x520).
+							// Place the synthetic return thunk well below both frameEbp and
+							// origSavedEsp so the funclet cannot overwrite it before `ret`, while
+							// restoring origSavedEsp on __CxxCatchReturn.
+							const safeCatchEsp = (frameEbp - 0x400) >>> 0;
+							const belowOrig =
+								origSavedEsp > 0 && origSavedEsp <= frameEbp && origSavedEsp >= ((frameEbp - 0x4000) >>> 0)
+									? ((origSavedEsp - 0x100) >>> 0)
+									: safeCatchEsp;
+							const catchEsp = Math.min(safeCatchEsp, belowOrig) >>> 0;
 							if (dispCatchObj !== 0 && pObj !== 0) {
 								const catchSlot = (frameEbp + dispCatchObj) >>> 0;
+								// Apply full MSVC PMD { mdisp, pdisp, vdisp } adjustment so virtual
+								// base catches (e.g. boost::exception_detail::clone_base) bind to
+								// the right subobject vtable instead of offset 0.
+								let catchObjPtr = (pObj + matchedMdisp) >>> 0;
+								if (matchedPdisp >= 0) {
+									const vbptrAddr = (pObj + matchedPdisp) >>> 0;
+									if (inBounds(vbptrAddr, 4)) {
+										const vbtable = this.mem.readU32(vbptrAddr) >>> 0;
+										const voffAddr = (vbtable + matchedVdisp) >>> 0;
+										if (inBounds(voffAddr, 4)) {
+											const voff = this.mem.readI32(voffAddr);
+											catchObjPtr = (vbptrAddr + voff + matchedMdisp) >>> 0;
+										}
+									}
+								}
 								if ((adjectives & 8) !== 0) {
-									if (inBounds(catchSlot, 4)) this.mem.writeU32(catchSlot, pObj);
-								} else if (inBounds(catchSlot, matchedSize) && inBounds(pObj, matchedSize)) {
+									if (inBounds(catchSlot, 4)) this.mem.writeU32(catchSlot, catchObjPtr);
+								} else if (inBounds(catchSlot, matchedSize) && inBounds(catchObjPtr, matchedSize)) {
 									for (let b = 0; b < matchedSize; b++) {
-										this.mem.writeU8((catchSlot + b) >>> 0, this.mem.readU8((pObj + b) >>> 0));
+										this.mem.writeU8((catchSlot + b) >>> 0, this.mem.readU8((catchObjPtr + b) >>> 0));
 									}
 								}
 							}
@@ -28029,9 +28470,9 @@ export class Win32HleSubsystem {
 							}
 							this.mem.writeU32(cpu.fsBase >>> 0, node);
 							this.mem.writeU32((node + 8) >>> 0, catchHigh >>> 0);
-							this.cxxCatchStack.push({ frameEbp, savedEsp, node, nextState: tryLow - 1 });
+							this.cxxCatchStack.push({ frameEbp, savedEsp: origSavedEsp, node, nextState: tryLow - 1 });
 							cpu.ebp = frameEbp;
-							cpu.esp = (savedEsp - 4) >>> 0;
+							cpu.esp = (catchEsp - 4) >>> 0;
 							this.mem.writeU32(cpu.esp, this.cxxCatchReturnThunk);
 							cpu.eip = addrHandler;
 							return true;

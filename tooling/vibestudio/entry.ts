@@ -84,6 +84,16 @@ interface DiagState {
 	authMode: StudioAuthMode;
 	authenticatedUser: StudioAuthenticatedUser | null;
 	autoLoginTriggered: boolean;
+	launchConfig?: {
+		placeId: string | null;
+		placeSlug: string | null;
+		placeName: string | null;
+		templateIndex: number | null;
+		initialView: string | null;
+		initialPanel: string | null;
+		directPlaceLaunch: boolean;
+	} | null;
+	directPlaceState?: 'idle' | 'loading-prebaked' | 'opening-from-startpage' | 'ready';
 	crossOriginIsolated: boolean;
 	hasSharedArrayBuffer: boolean;
 	hasCacheStorage: boolean;
@@ -96,6 +106,8 @@ interface DiagState {
 	rawBytes: number;
 	cacheHits: number;
 	decodeMs: number;
+	fetchGunzipMs?: number;
+	manifestMs?: number;
 	osWasmLoaded: number;
 	osWasmTotal: number;
 	engine: 'wasm' | 'ts';
@@ -534,6 +546,7 @@ async function fetchAndDecodeMenuSnapshot(
 	onStatus: (pct: number, msg: string, meta?: string) => void,
 ): Promise<HleSnapshot> {
 	onStatus(6, 'Fetching Roblox Studio snapshot manifest...', manifestUrl);
+	const tManifest0 = performance.now();
 	const manifestRes = await fetch(manifestUrl, { cache: 'no-cache' });
 	if (!manifestRes.ok) {
 		throw new Error(`Snapshot manifest HTTP ${manifestRes.status} (${manifestUrl})`);
@@ -541,14 +554,16 @@ async function fetchAndDecodeMenuSnapshot(
 	const manifest = (await manifestRes.json()) as HleSnapshotManifest & {
 		chunkedCodec?: 'gzip-per-chunk';
 		rawBytes?: number;
+		bakedAt?: string;
 	};
+	diag.manifestMs = Math.round(performance.now() - tManifest0);
 	if (
 		!manifest ||
-		manifest.format !== 'HLE1' ||
+		(manifest.format !== 'HLE1' && manifest.format !== 'HLE2') ||
 		!Array.isArray(manifest.chunks) ||
 		manifest.chunks.length === 0
 	) {
-		throw new Error('Invalid HLE1 snapshot manifest');
+		throw new Error('Invalid HLE1/HLE2 snapshot manifest');
 	}
 
 	const baseDir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
@@ -569,39 +584,147 @@ async function fetchAndDecodeMenuSnapshot(
 		}
 	}
 
-	// Bound concurrent chunk downloads and inflations so at most 4 compressed chunks
+	// Bound concurrent chunk downloads and inflations so at most 6 compressed chunks
 	// sit in memory at once while building the ordered chunk array.
+	const tFetch0 = performance.now();
 	const chunkBuffers = new Array<Uint8Array>(chunksTotal);
 	let nextChunkIdx = 0;
-	const fetchConcurrency = Math.min(4, chunksTotal);
+	const fetchConcurrency = Math.min(6, chunksTotal);
+	const inflateGzipChunk = async (compressed: Uint8Array): Promise<Uint8Array> => {
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(compressed);
+				controller.close();
+			},
+		});
+		const out = await new Response(
+			stream.pipeThrough(
+				new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
+			),
+		).arrayBuffer();
+		return new Uint8Array(out);
+	};
 	const fetchWorker = async (): Promise<void> => {
 		while (true) {
 			const idx = nextChunkIdx++;
 			if (idx >= chunksTotal) return;
-			const chunk = manifest.chunks[idx];
-			const chunkUrl = `${baseDir}${chunk.name}`;
-			const chunkSha = (chunk as { sha256?: string }).sha256;
-			const cacheKey = chunkSha ? `${chunkUrl}?sha256=${chunkSha}` : chunkUrl;
-			let res: Response | undefined;
+			const chunk = manifest.chunks[idx] as {
+				name: string;
+				byteLength: number;
+				rawByteLength?: number;
+				sha256?: string;
+			};
+			const baseChunkUrl = `${baseDir}${chunk.name}`;
+			const chunkSha = typeof chunk.sha256 === 'string' && chunk.sha256.length > 0
+				? chunk.sha256
+				: undefined;
+			const expectedCompressedLen = Number(chunk.byteLength) || 0;
+			const expectedRawLen = Number(chunk.rawByteLength) || 0;
+			const cacheBust = chunkSha
+				? `sha=${chunkSha.slice(0, 12)}`
+				: manifest.bakedAt
+					? `v=${encodeURIComponent(manifest.bakedAt)}`
+					: '';
+			const fetchUrl = cacheBust ? `${baseChunkUrl}?${cacheBust}` : baseChunkUrl;
+			const cacheKey = chunkSha ? `${baseChunkUrl}?sha256=${chunkSha}` : fetchUrl;
+
+			let compressed: Uint8Array | null = null;
+			let inflated: Uint8Array | null = null;
+			let fromCache = false;
+
 			if (cache) {
 				try {
-					res = await cache.match(cacheKey);
-					if (res && res.ok) diag.cacheHits += 1;
+					const cachedRes = await cache.match(cacheKey);
+					if (cachedRes && cachedRes.ok) {
+						const candidate = new Uint8Array(await cachedRes.arrayBuffer());
+						const sizeOk = expectedCompressedLen > 0
+							? candidate.byteLength === expectedCompressedLen
+							: candidate.byteLength > 0;
+						if (sizeOk) {
+							if (isGzipPerChunk) {
+								try {
+									const out = await inflateGzipChunk(candidate);
+									if (expectedRawLen === 0 || out.byteLength === expectedRawLen) {
+										compressed = candidate;
+										inflated = out;
+										fromCache = true;
+									} else {
+										console.warn(
+											'[vibestudio] evicting stale cached chunk %s (rawByteLength %d != %d)',
+											chunk.name,
+											out.byteLength,
+											expectedRawLen,
+										);
+										cache.delete(cacheKey).catch(() => {});
+									}
+								} catch {
+									cache.delete(cacheKey).catch(() => {});
+								}
+							} else {
+								compressed = candidate;
+								fromCache = true;
+							}
+						} else {
+							console.warn(
+								'[vibestudio] evicting stale cached chunk %s (byteLength %d != %d)',
+								chunk.name,
+								candidate.byteLength,
+								expectedCompressedLen,
+							);
+							cache.delete(cacheKey).catch(() => {});
+						}
+					}
 				} catch {
-					res = undefined;
+					// Ignore CacheStorage errors and fall through to network fetch.
 				}
 			}
-			if (!res || !res.ok) {
-				const fetched = await fetch(chunkUrl);
-				if (!fetched.ok) {
-					throw new Error(`HTTP ${fetched.status} fetching snapshot chunk ${chunkUrl}`);
+
+			if (!compressed) {
+				let lastErr: Error | null = null;
+				for (let attempt = 0; attempt < 2; attempt++) {
+					const fetched = await fetch(fetchUrl, attempt > 0 ? { cache: 'reload' } : undefined);
+					if (!fetched.ok) {
+						lastErr = new Error(`HTTP ${fetched.status} fetching snapshot chunk ${fetchUrl}`);
+						continue;
+					}
+					const candidate = new Uint8Array(await fetched.arrayBuffer());
+					if (expectedCompressedLen > 0 && candidate.byteLength !== expectedCompressedLen) {
+						lastErr = new Error(
+							`Snapshot chunk ${chunk.name} byteLength mismatch (got ${candidate.byteLength}, expected ${expectedCompressedLen})`,
+						);
+						continue;
+					}
+					if (isGzipPerChunk) {
+						try {
+							const out = await inflateGzipChunk(candidate);
+							if (expectedRawLen > 0 && out.byteLength !== expectedRawLen) {
+								lastErr = new Error(
+									`Snapshot chunk ${chunk.name} rawByteLength mismatch (got ${out.byteLength}, expected ${expectedRawLen})`,
+								);
+								continue;
+							}
+							inflated = out;
+						} catch (err) {
+							lastErr = err instanceof Error ? err : new Error(String(err));
+							continue;
+						}
+					}
+					compressed = candidate;
+					if (cache) {
+						const toCache = new Response(candidate.slice(), {
+							status: 200,
+							headers: { 'Content-Type': 'application/octet-stream' },
+						});
+						cache.put(cacheKey, toCache).catch(() => {});
+					}
+					break;
 				}
-				if (cache) {
-					cache.put(cacheKey, fetched.clone()).catch(() => {});
+				if (!compressed) {
+					throw lastErr ?? new Error(`Failed to fetch snapshot chunk ${fetchUrl}`);
 				}
-				res = fetched;
 			}
-			const compressed = new Uint8Array(await res.arrayBuffer());
+
+			if (fromCache) diag.cacheHits += 1;
 			diag.loadedBytes += compressed.byteLength;
 			diag.chunksDone += 1;
 			const frac = totalBytes > 0 ? diag.loadedBytes / totalBytes : diag.chunksDone / chunksTotal;
@@ -610,21 +733,11 @@ async function fetchAndDecodeMenuSnapshot(
 				`Downloading Roblox Studio snapshot (${diag.chunksDone}/${chunksTotal} chunks)...`,
 				`${formatMb(diag.loadedBytes)} / ${formatMb(totalBytes)} cacheHits=${diag.cacheHits}`,
 			);
-			if (isGzipPerChunk) {
-				const out = await new Response(
-					new Blob([compressed as BlobPart])
-						.stream()
-						.pipeThrough(
-							new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>,
-						),
-				).arrayBuffer();
-				chunkBuffers[idx] = new Uint8Array(out);
-			} else {
-				chunkBuffers[idx] = compressed;
-			}
+			chunkBuffers[idx] = isGzipPerChunk ? inflated! : compressed;
 		}
 	};
 	await Promise.all(Array.from({ length: fetchConcurrency }, () => fetchWorker()));
+	diag.fetchGunzipMs = Math.round(performance.now() - tFetch0);
 
 	onStatus(86, 'Decompressing and decoding HLE1 snapshot...');
 	const tDecode0 = performance.now();
@@ -670,13 +783,54 @@ export async function bootRobloxStudio(): Promise<void> {
 	const fillEl = document.getElementById('studio-progress-fill');
 	const metaEl = document.getElementById('studio-meta');
 
+	const rawLaunch = (window as unknown as { __VIBESTUDIO_LAUNCH__?: Record<string, unknown> })
+		.__VIBESTUDIO_LAUNCH__;
+	const launchConfig = {
+		placeId: rawLaunch?.placeId != null && String(rawLaunch.placeId).trim() !== ''
+			? String(rawLaunch.placeId).trim()
+			: null,
+		placeSlug: typeof rawLaunch?.placeSlug === 'string' && rawLaunch.placeSlug.trim() !== ''
+			? rawLaunch.placeSlug.trim()
+			: null,
+		placeName: typeof rawLaunch?.placeName === 'string' && rawLaunch.placeName.trim() !== ''
+			? rawLaunch.placeName.trim()
+			: null,
+		templateIndex: typeof rawLaunch?.templateIndex === 'number' && Number.isFinite(rawLaunch.templateIndex)
+			? Math.trunc(rawLaunch.templateIndex)
+			: null,
+		initialView: typeof rawLaunch?.initialView === 'string' && rawLaunch.initialView.trim() !== ''
+			? rawLaunch.initialView.trim()
+			: null,
+		initialPanel: typeof rawLaunch?.initialPanel === 'string' && rawLaunch.initialPanel.trim() !== ''
+			? rawLaunch.initialPanel.trim()
+			: null,
+		directPlaceLaunch: Boolean(rawLaunch?.directPlaceLaunch),
+	};
+	const directPlaceLaunch = launchConfig.directPlaceLaunch;
+	const directOpeningLabel = launchConfig.placeName
+		? `Opening ${launchConfig.placeName}...`
+		: launchConfig.placeId
+			? `Opening Place ${launchConfig.placeId}...`
+			: 'Opening Roblox Place...';
+	let loaderReleaseAllowed = !directPlaceLaunch;
+	let usedPrebakedPlaceSnapshot = false;
+	if (directPlaceLaunch && typeof document !== 'undefined') {
+		document.documentElement.dataset.directPlaceLaunch = '1';
+		if (loaderEl) loaderEl.hidden = false;
+	}
+
 	const setStatus = (pct: number, msg: string, meta?: string): void => {
 		if (fillEl) fillEl.style.width = `${Math.max(4, Math.min(100, pct))}%`;
-		if (statusEl) statusEl.textContent = msg;
+		if (statusEl) statusEl.textContent = directPlaceLaunch && pct < 99 ? directOpeningLabel : msg;
 		if (metaEl && meta !== undefined) metaEl.textContent = meta;
 	};
 
-	const dismissLoader = (): void => {
+	const dismissLoader = (force = false): void => {
+		if (!force && !loaderReleaseAllowed) return;
+		loaderReleaseAllowed = true;
+		if (typeof document !== 'undefined') {
+			delete document.documentElement.dataset.directPlaceLaunch;
+		}
 		if (loaderEl) loaderEl.hidden = true;
 	};
 
@@ -701,6 +855,8 @@ export async function bootRobloxStudio(): Promise<void> {
 		authMode: 'guest-prebaked-auth',
 		authenticatedUser: null,
 		autoLoginTriggered: false,
+		launchConfig,
+		directPlaceState: directPlaceLaunch ? 'loading-prebaked' : 'idle',
 		crossOriginIsolated: Boolean(window.crossOriginIsolated),
 		hasSharedArrayBuffer: typeof SharedArrayBuffer === 'function',
 		hasCacheStorage: typeof caches !== 'undefined',
@@ -787,6 +943,31 @@ export async function bootRobloxStudio(): Promise<void> {
 		diag.snapshotUrl = snapshotPlan.manifestUrl;
 
 		const fetchSnapshotWithFallback = async (): Promise<HleSnapshot> => {
+			if (directPlaceLaunch && launchConfig.placeId && /^\d+$/.test(launchConfig.placeId)) {
+				const placeManifestUrl = `${STUDIO_BUNDLE_URL_PREFIX}place-snapshots/${launchConfig.placeId}/studio-place-${launchConfig.placeId}.manifest.json`;
+				try {
+					diag.snapshotUrl = placeManifestUrl;
+					diag.directPlaceState = 'loading-prebaked';
+					const snap = await fetchAndDecodeMenuSnapshot(placeManifestUrl, diag, setStatus);
+					usedPrebakedPlaceSnapshot = true;
+					return snap;
+				} catch (placeErr) {
+					console.info(
+						'[vibestudio] pre-baked place snapshot %s unavailable (%s), falling back to %s',
+						placeManifestUrl,
+						placeErr instanceof Error ? placeErr.message : String(placeErr),
+						snapshotPlan.manifestUrl,
+					);
+					diag.chunksDone = 0;
+					diag.chunksTotal = 0;
+					diag.loadedBytes = 0;
+					diag.totalBytes = 0;
+					diag.rawBytes = 0;
+					diag.cacheHits = 0;
+					diag.snapshotUrl = snapshotPlan.manifestUrl;
+					diag.directPlaceState = 'opening-from-startpage';
+				}
+			}
 			try {
 				return await fetchAndDecodeMenuSnapshot(snapshotPlan.manifestUrl, diag, setStatus);
 			} catch (primaryErr) {
@@ -798,7 +979,10 @@ export async function bootRobloxStudio(): Promise<void> {
 					snapshotPlan.fallbackManifestUrl,
 				);
 				diag.chunksDone = 0;
+				diag.chunksTotal = 0;
 				diag.loadedBytes = 0;
+				diag.totalBytes = 0;
+				diag.rawBytes = 0;
 				diag.cacheHits = 0;
 				diag.snapshotUrl = snapshotPlan.fallbackManifestUrl;
 				diag.authMode = 'menu-manual';
@@ -1209,8 +1393,8 @@ export async function bootRobloxStudio(): Promise<void> {
 			commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe"',
 			pid: 1200,
 			compatProfile: 'win10',
-			jitTiering: useWasmHleEngine ? 'interp-only' : 'background',
-			jitDeferJs: !useWasmHleEngine,
+			jitTiering: useWasmHleEngine ? 'interp-only' : 'eager',
+			jitDeferJs: false,
 			memoryMb: useWasmHleEngine ? 16 : 256,
 			maxMemoryMb: 1536,
 			env: runtimeEnv,
@@ -1308,6 +1492,15 @@ export async function bootRobloxStudio(): Promise<void> {
 			queueActivation: true,
 			emitCallbacks: false,
 		});
+		// Tune JS JIT hotThreshold for Studio's large codebase (measured peak 1.14 MIPS at 24 vs 0.21-0.84 at 8-16).
+		if (!useWasmHleEngine) {
+			hleKernel.cpu.jit.hotThreshold = 24;
+		}
+		// Release decompressed snapshot backing buffers immediately so ~1.1 GB is GC-eligible.
+		if (decodedSnapshot.pageChunks) decodedSnapshot.pageChunks.length = 0;
+		decodedSnapshot.pageBlob = new Uint8Array(0);
+		decodedSnapshot.bitmapBlob = new Uint8Array(0);
+		if (decodedSnapshot.heapBlob) decodedSnapshot.heapBlob = new Uint8Array(0);
 		// Re-apply runtime Qt/ANGLE env overrides after snapshot restore, because
 		// restoreX86HleSnapshot clears and overwrites kernel.win32.env with the baked env.
 		for (const [k, v] of Object.entries(runtimeEnv)) {
@@ -1394,8 +1587,11 @@ export async function bootRobloxStudio(): Promise<void> {
 		if (snapshotPlan.autoLogin && restoredHasLoginModal) {
 			const displayName = snapshotPlan.user?.displayName || snapshotPlan.user?.name || 'Roblox';
 			setStatus(96, `Signing in to Roblox Studio as ${displayName}...`, `userId=${snapshotPlan.user?.id ?? 0}`);
+		} else if (directPlaceLaunch && !usedPrebakedPlaceSnapshot) {
+			setStatus(95, directOpeningLabel, `placeId=${launchConfig.placeId ?? ''}`);
 		} else {
-			dismissLoader();
+			diag.directPlaceState = directPlaceLaunch ? 'ready' : 'idle';
+			dismissLoader(true);
 		}
 		renderer.focusPrimaryWindow();
 
@@ -1545,6 +1741,84 @@ export async function bootRobloxStudio(): Promise<void> {
 
 		// Drive the real guest main window (0x10024) to fill #studio-stage and re-center any login modal.
 		stageResizeSync.syncNow();
+
+		// Direct-to-map zero-flash launch: when using the Start Page snapshot for a
+		// direct /studiowin/<placeId|slug> route, keep #studio-loader opaque over
+		// #studio-stage, trigger the real template click on 0x10078, and reveal only
+		// after the IDE / 3D viewport paints (with a safe fallback timeout).
+		if (directPlaceLaunch && !usedPrebakedPlaceSnapshot) {
+			const baselineWindows = diag.windowCount;
+			const baselineFb = diag.framebufferUpdates;
+			const baselineEglSwaps = hleKernel.win32.libernt.win3d.getEglStats()?.swapBuffersCalls ?? 0;
+			let clickTriggered = false;
+			let revealed = false;
+			const revealDirectPlace = (reason: string): void => {
+				if (revealed) return;
+				revealed = true;
+				diag.directPlaceState = 'ready';
+				console.info('[vibestudio] revealing direct place stage (%s)', reason);
+				dismissLoader(true);
+			};
+			const fallbackRevealTimer = window.setTimeout(() => {
+				revealDirectPlace('timeout');
+			}, 120_000);
+			const pollReady = (): void => {
+				if (revealed || diag.stage !== 'running') {
+					window.clearTimeout(fallbackRevealTimer);
+					return;
+				}
+				const eglSwaps = hleKernel.win32.libernt.win3d.getEglStats()?.swapBuffersCalls ?? 0;
+				const ideLogReady = diag.guestLogs.some((line) =>
+					/RobloxIDEDoc|StudioDataModel|OpenPlace.*succeeded|ViewportFrame/i.test(line),
+				);
+				if (
+					diag.windowCount > baselineWindows ||
+					(eglSwaps >= baselineEglSwaps + 2 && diag.framebufferUpdates >= baselineFb + 2) ||
+					(ideLogReady && diag.framebufferUpdates > baselineFb)
+				) {
+					window.clearTimeout(fallbackRevealTimer);
+					revealDirectPlace(
+						diag.windowCount > baselineWindows
+							? 'new-window'
+							: ideLogReady
+								? 'ide-log'
+								: 'egl-swap',
+					);
+					return;
+				}
+				window.setTimeout(pollReady, 250);
+			};
+			window.setTimeout(() => {
+				if (clickTriggered || diag.stage !== 'running') return;
+				clickTriggered = true;
+				const tree = hleKernel.getWindowTreeSnapshot();
+				const qmlWin = tree.windows.find((w) => w.hwnd === 0x10078 && w.visible);
+				if (!qmlWin) {
+					revealDirectPlace('missing-qml-window');
+					return;
+				}
+				const idx = launchConfig.templateIndex !== null && launchConfig.templateIndex >= 0
+					? launchConfig.templateIndex
+					: 0;
+				const col = idx % 7;
+				const row = Math.floor(idx / 7);
+				const cardX = 205 + col * 172;
+				const cardY = 220 + row * 226;
+				console.info(
+					'[vibestudio] directPlaceLaunch clicking template idx=%d at (%d,%d) on 0x10078 (placeId=%s)',
+					idx,
+					cardX,
+					cardY,
+					launchConfig.placeId ?? 'unknown',
+				);
+				hleKernel.injectMouseEvent(0x10078, 'move', cardX, cardY, 0);
+				hleKernel.injectMouseEvent(0x10078, 'ldown', cardX, cardY, 1);
+				window.setTimeout(() => {
+					hleKernel.injectMouseEvent(0x10078, 'lup', cardX, cardY, 0);
+					pollReady();
+				}, 80);
+			}, 1500);
+		}
 
 		// For signed-in roblox.in.net users (id > 1), automatically drive the real
 		// "Login via Browser" OAuth pipe flow on the top-level login modal using their real session cookie.

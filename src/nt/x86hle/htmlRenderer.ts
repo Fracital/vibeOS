@@ -44,6 +44,7 @@ const WS_MAXIMIZEBOX = 0x0001_0000;
 const WS_CHILD = 0x4000_0000;
 const WS_POPUP = 0x8000_0000;
 const WS_EX_CLIENTEDGE = 0x0000_0200;
+const WS_EX_LAYERED = 0x0008_0000;
 
 // control classes the HLE draws as HTML stand-ins. A window of one of these classes that is
 // not an HLE standard control was registered by guest code (a real comctl32.dll loaded into
@@ -393,6 +394,7 @@ interface WindowDomRecord extends ChildCanvasRecord {
 	everShown?: boolean;
 	isPrimaryEmbedded: boolean;
 	isBorderlessPopup: boolean;
+	isLayered?: boolean;
 	isShellTaskbar: boolean;
 	externalHost: Win32SecondaryWindowHost | null;
 	lastExternalTitle: string;
@@ -2627,8 +2629,16 @@ const RENDERER_CSS = `
 }
 .w32-window.w32-borderless {
 	border: none;
+	border-radius: 0;
 	box-shadow: none;
 	padding: 0;
+}
+.w32-window.w32-layered,
+.w32-window.w32-layered > .w32-client {
+	background: transparent !important;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
 }
 .w32-titlebar {
 	height: 18px;
@@ -8638,7 +8648,7 @@ export class Win32HtmlRenderer {
 			rec.canvas.style.height = `${height}px`;
 		}
 		if (!rec.ctx) {
-			rec.ctx = rec.canvas.getContext('2d', { alpha: false });
+			rec.ctx = rec.canvas.getContext('2d', { alpha: Boolean(rec.isLayered) });
 		}
 		if (!rec.ctx) return;
 		const expectedLen = width * height * 4;
@@ -8715,6 +8725,7 @@ export class Win32HtmlRenderer {
 		const clsLower = snap.className.toLowerCase();
 		const isShellChromeless = !this.embedded && isChromelessShellWindow(snap);
 		const borderlessPopup = !isPrimaryEmbedded && isBorderlessPopup(snap);
+		const isLayered = !isPrimaryEmbedded && (snap.exStyle & WS_EX_LAYERED) !== 0;
 		const isProgman = clsLower === 'progman' || clsLower === 'workerw';
 		const isTaskbar = clsLower === 'shell_traywnd' || clsLower === 'shell_secondarytraywnd';
 		const isShellPopup = clsLower === 'dv2controlhost' || clsLower === 'basebar' || clsLower === 'launchertipwnd';
@@ -8722,6 +8733,9 @@ export class Win32HtmlRenderer {
 			root.classList.add('w32-borderless', 'w32-shell-window');
 		} else if (borderlessPopup) {
 			root.classList.add('w32-borderless');
+		}
+		if (isLayered) {
+			root.classList.add('w32-layered');
 		}
 		if (isProgman) {
 			root.classList.add('w32-shell-progman');
@@ -8912,6 +8926,7 @@ export class Win32HtmlRenderer {
 			hwnd: snap.hwnd,
 			isPrimaryEmbedded,
 			isBorderlessPopup: borderlessPopup,
+			isLayered,
 			isShellTaskbar: isTaskbar,
 			externalHost,
 			lastExternalTitle: '',
@@ -9304,14 +9319,16 @@ export class Win32HtmlRenderer {
 		const clientH = Math.max(1, Math.round(snap.clientRect.bottom - snap.clientRect.top));
 		const rectLeft = Math.round(snap.rect.left);
 		const rectTop = Math.round(snap.rect.top);
+		const isLayered = !rec.isPrimaryEmbedded && (snap.exStyle & WS_EX_LAYERED) !== 0;
 		const isPureCanvas = rec.isPrimaryEmbedded && snap.children.length === 0;
 		const hasMenu = Boolean(snap.menu && snap.menu.items.length > 0);
 		const useDeskDims =
 			!rec.isPrimaryEmbedded && !rec.userMoved && (this.embedded || (this.desktopShell && rec.isShellTaskbar));
 		const winKey =
 			`${snap.visible ? 1 : 0}|${snap.text}|${snap.className}|${clientW}x${clientH}|${rectLeft},${rectTop}|` +
-			`${isPureCanvas ? 1 : 0}|${rec.userMoved ? 1 : 0}|${hasMenu ? 1 : 0}|${useDeskDims ? `${deskW}x${deskH}` : ''}`;
+			`${isPureCanvas ? 1 : 0}|${rec.userMoved ? 1 : 0}|${hasMenu ? 1 : 0}|${isLayered ? 1 : 0}|${useDeskDims ? `${deskW}x${deskH}` : ''}`;
 
+		let popupBecameVisible = false;
 		if (winKey !== rec.lastWinKey) {
 			// Batch layout reads before any style or text writes to prevent forced synchronous reflows.
 			let menuBarH = 0;
@@ -9327,6 +9344,10 @@ export class Win32HtmlRenderer {
 			}
 
 			rec.lastWinKey = winKey;
+			if (Boolean(rec.isLayered) !== isLayered) {
+				rec.isLayered = isLayered;
+				rec.root.classList.toggle('w32-layered', isLayered);
+			}
 
 			const wasHidden = !rec.everShown || rec.root.style.display === 'none';
 			const nextDisplay = snap.visible ? 'flex' : 'none';
@@ -9335,6 +9356,7 @@ export class Win32HtmlRenderer {
 			}
 			if (snap.visible && wasHidden) {
 				rec.everShown = true;
+				popupBecameVisible = rec.isBorderlessPopup;
 				if (isActivatingWindow(snap)) {
 					this.focusWindow(snap.hwnd);
 				} else if (rec.isBorderlessPopup) {
@@ -9425,7 +9447,7 @@ export class Win32HtmlRenderer {
 		if (
 			this.attachedKernel &&
 			!cached?.fromPresent &&
-			(!cached || cached.width !== clientW || cached.height !== clientH)
+			(!cached || cached.width !== clientW || cached.height !== clientH || popupBecameVisible)
 		) {
 			if (this.isPresentedWindow(snap.hwnd)) {
 				if (!cached) {

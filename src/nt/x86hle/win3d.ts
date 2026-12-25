@@ -2747,30 +2747,82 @@ export class Win3dEngine {
 		const uvAttrib = ctx.vertexAttribs.get(1);
 		const colAttrib = ctx.vertexAttribs.get(2);
 
-		const readAttribFloat = (attr: EglVertexAttribState, vertIdx: number, comp: number): number => {
-			if (comp >= attr.size || attr.size <= 0 || vertIdx < 0) return comp === 3 ? 1 : 0;
-			const compBytes = attr.type === 0x1401 /* GL_UNSIGNED_BYTE */ ? 1 : attr.type === 0x1402 || attr.type === 0x1403 ? 2 : 4;
-			const stride = attr.stride > 0 ? attr.stride : attr.size * compBytes;
-			const byteOff = attr.pointer + vertIdx * stride + comp * compBytes;
+		const makeAttribReader = (attr: EglVertexAttribState | undefined) => {
+			if (!attr || attr.size <= 0) {
+				return (_vertIdx: number, comp: number): number => (comp === 3 ? 1 : 0);
+			}
+			const size = attr.size;
+			const type = attr.type;
+			const normalized = attr.normalized;
+			const pointer = attr.pointer;
+			const compBytes = type === 0x1401 /* GL_UNSIGNED_BYTE */ ? 1 : type === 0x1402 || type === 0x1403 ? 2 : 4;
+			const stride = attr.stride > 0 ? attr.stride : size * compBytes;
 			if (attr.bufferId !== 0) {
 				const buf = this.eglBuffers.get(attr.bufferId);
-				if (!buf || byteOff < 0 || byteOff + compBytes > buf.data.length) return comp === 3 ? 1 : 0;
+				if (!buf) {
+					return (_vertIdx: number, comp: number): number => (comp === 3 ? 1 : 0);
+				}
+				const len = buf.data.length;
 				const dv = new DataView(buf.data.buffer, buf.data.byteOffset, buf.data.byteLength);
-				if (attr.type === 0x1401) return attr.normalized ? dv.getUint8(byteOff) / 255 : dv.getUint8(byteOff);
-				if (attr.type === 0x1402) return attr.normalized ? dv.getInt16(byteOff, true) / 32767 : dv.getInt16(byteOff, true);
-				if (attr.type === 0x1403) return attr.normalized ? dv.getUint16(byteOff, true) / 65535 : dv.getUint16(byteOff, true);
-				return dv.getFloat32(byteOff, true);
+				if (type === 0x1401) {
+					return (vertIdx: number, comp: number): number => {
+						if (comp >= size || vertIdx < 0) return comp === 3 ? 1 : 0;
+						const byteOff = pointer + vertIdx * stride + comp;
+						if (byteOff < 0 || byteOff >= len) return comp === 3 ? 1 : 0;
+						const v = dv.getUint8(byteOff);
+						return normalized ? v / 255 : v;
+					};
+				}
+				if (type === 0x1402) {
+					return (vertIdx: number, comp: number): number => {
+						if (comp >= size || vertIdx < 0) return comp === 3 ? 1 : 0;
+						const byteOff = pointer + vertIdx * stride + comp * 2;
+						if (byteOff < 0 || byteOff + 2 > len) return comp === 3 ? 1 : 0;
+						const v = dv.getInt16(byteOff, true);
+						return normalized ? v / 32767 : v;
+					};
+				}
+				if (type === 0x1403) {
+					return (vertIdx: number, comp: number): number => {
+						if (comp >= size || vertIdx < 0) return comp === 3 ? 1 : 0;
+						const byteOff = pointer + vertIdx * stride + comp * 2;
+						if (byteOff < 0 || byteOff + 2 > len) return comp === 3 ? 1 : 0;
+						const v = dv.getUint16(byteOff, true);
+						return normalized ? v / 65535 : v;
+					};
+				}
+				return (vertIdx: number, comp: number): number => {
+					if (comp >= size || vertIdx < 0) return comp === 3 ? 1 : 0;
+					const byteOff = pointer + vertIdx * stride + comp * 4;
+					if (byteOff < 0 || byteOff + 4 > len) return comp === 3 ? 1 : 0;
+					return dv.getFloat32(byteOff, true);
+				};
 			}
-			if (attr.pointer === 0 || byteOff < 0) return comp === 3 ? 1 : 0;
-			const guestAddr = byteOff >>> 0;
-			if (attr.type === 0x1401) return attr.normalized ? mem.readU8(guestAddr) / 255 : mem.readU8(guestAddr);
-			if (attr.type === 0x1402) {
-				const raw = mem.readU16(guestAddr);
-				const s16 = raw >= 0x8000 ? raw - 0x10000 : raw;
-				return attr.normalized ? s16 / 32767 : s16;
+			if (pointer === 0) {
+				return (_vertIdx: number, comp: number): number => (comp === 3 ? 1 : 0);
 			}
-			if (attr.type === 0x1403) return attr.normalized ? mem.readU16(guestAddr) / 65535 : mem.readU16(guestAddr);
-			return mem.readF32(guestAddr);
+			return (vertIdx: number, comp: number): number => {
+				if (comp >= size || vertIdx < 0) return comp === 3 ? 1 : 0;
+				const byteOff = pointer + vertIdx * stride + comp * compBytes;
+				if (byteOff < 0) return comp === 3 ? 1 : 0;
+				const guestAddr = byteOff >>> 0;
+				if (type === 0x1401) return normalized ? mem.readU8(guestAddr) / 255 : mem.readU8(guestAddr);
+				if (type === 0x1402) {
+					const raw = mem.readU16(guestAddr);
+					const s16 = raw >= 0x8000 ? raw - 0x10000 : raw;
+					return normalized ? s16 / 32767 : s16;
+				}
+				if (type === 0x1403) return normalized ? mem.readU16(guestAddr) / 65535 : mem.readU16(guestAddr);
+				return mem.readF32(guestAddr);
+			};
+		};
+		const readPos = makeAttribReader(posAttrib);
+		const readUv = makeAttribReader(uvAttrib);
+		const readCol = makeAttribReader(colAttrib);
+		const readAttribFloat = (attr: EglVertexAttribState, vertIdx: number, comp: number): number => {
+			if (attr === posAttrib) return readPos(vertIdx, comp);
+			if (attr === uvAttrib) return readUv(vertIdx, comp);
+			return readCol(vertIdx, comp);
 		};
 
 		const prog = this.eglPrograms.get(ctx.currentProgram);

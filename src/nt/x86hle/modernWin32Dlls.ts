@@ -689,9 +689,7 @@ export class ModernWin32DllPack {
 		const mem = cpu.mem;
 		const mtx = this.readArg(cpu, 1) >>> 0;
 		const curTid = this.getCurrentTid();
-		if (mtx !== 0) {
-			this.ensureMutexOwnedByTid(mem, mtx, curTid);
-		}
+		const savedDepth = mtx !== 0 ? this.releaseMutexForWait(mem, mtx, curTid) : 0;
 		let timeoutMs: number | undefined;
 		if (funcName === '_Cnd_timedwait') {
 			const xt = this.readArg(cpu, 2);
@@ -707,9 +705,12 @@ export class ModernWin32DllPack {
 			}
 		}
 		this.returnCdecl(cpu, 0);
-		await this.onCondWaitCb?.(timeoutMs);
-		if (mtx !== 0) {
-			this.ensureMutexOwnedByTid(mem, mtx, curTid);
+		try {
+			await this.onCondWaitCb?.(timeoutMs);
+		} finally {
+			if (mtx !== 0) {
+				this.reacquireMutexAfterWait(mem, mtx, curTid, savedDepth);
+			}
 		}
 		return true;
 	}
@@ -751,6 +752,40 @@ export class ModernWin32DllPack {
 			perTid.set(tid, 1);
 			this.syncMutexTotalDepth(mem, mtx);
 		}
+	}
+
+	private releaseMutexForWait(mem: GuestMemory, mtx: number, tid: number): number {
+		let perTid = this.mutexThreadLocks.get(mtx);
+		const prevDepth = perTid?.get(tid) ?? 0;
+		if (perTid && prevDepth > 0) {
+			perTid.set(tid, 0);
+			this.syncMutexTotalDepth(mem, mtx);
+			return prevDepth;
+		}
+		if (!perTid) {
+			perTid = new Map<number, number>();
+			this.mutexThreadLocks.set(mtx, perTid);
+		}
+		// Fallback for locks acquired before an HLE1 snapshot restore (no per-tid entry yet).
+		if (perTid.size === 0) {
+			const fallbackDepth = this.mutexLocks.get(mtx) ?? mem.readU32(mtx);
+			if (fallbackDepth > 0) {
+				this.mutexLocks.set(mtx, 0);
+				mem.writeU32(mtx, 0);
+				return fallbackDepth;
+			}
+		}
+		return 1;
+	}
+
+	private reacquireMutexAfterWait(mem: GuestMemory, mtx: number, tid: number, depth: number): void {
+		let perTid = this.mutexThreadLocks.get(mtx);
+		if (!perTid) {
+			perTid = new Map<number, number>();
+			this.mutexThreadLocks.set(mtx, perTid);
+		}
+		perTid.set(tid, Math.max(1, depth));
+		this.syncMutexTotalDepth(mem, mtx);
 	}
 
 	private unlockMutexForTid(mem: GuestMemory, mtx: number, tid: number): void {
@@ -894,8 +929,20 @@ export class ModernWin32DllPack {
 				0x50, 0x89, 0xd9, 0x8b, 0x03, 0xff, 0x50, 0x0c, 0x83, 0xf8, 0xff, 0x74, 0x05, 0x46, 0x4f, 0x45,
 				0xeb, 0xc2, 0x89, 0xe8, 0x31, 0xd2, 0x5d, 0x5f, 0x5e, 0x5b, 0xc2, 0x0c, 0x00,
 			]);
-			this.streambufXsputnStubAddr = mem.heapAlloc(code.length, false);
-			mem.writeBytes(this.streambufXsputnStubAddr, code);
+			const stubAddr = mem.virtualAlloc(
+				0,
+				0x1000,
+				0x3000 /* MEM_COMMIT | MEM_RESERVE */,
+				0x04 /* PAGE_READWRITE */,
+			);
+			if (stubAddr !== 0) {
+				mem.writeBytes(stubAddr, code);
+				mem.virtualProtect(stubAddr, 0x1000, 0x20 /* PAGE_EXECUTE_READ */);
+				this.streambufXsputnStubAddr = stubAddr;
+			} else {
+				this.streambufXsputnStubAddr = mem.heapAlloc(code.length, false);
+				mem.writeBytes(this.streambufXsputnStubAddr, code);
+			}
 		}
 		return this.streambufXsputnStubAddr;
 	}

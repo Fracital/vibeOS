@@ -869,6 +869,113 @@ class BlockCompiler {
 			case 0x0f:
 				return this.decodeTwoByte(insnEip, useFs, op16, rep);
 
+			case 0xd9: { // x87 FPU: FLD/FST/FSTP m32fp, FLD1, FLDZ
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (m.isMem) {
+					this.usesMem = true;
+					this.usesFloatTemps = true;
+					if (m.reg === 0) {
+						this.insns.push({
+							body: `a = ${m.addrExpr}; cpu.fpuPush(${this.readMemF32('a')});`,
+							flagCode: '',
+							readsFlags: false,
+							writesAllArith: false,
+						});
+						return true;
+					}
+					if (m.reg === 2) {
+						this.insns.push({
+							body: `a = ${m.addrExpr}; ${this.writeMemF32('a', 'cpu.fpuGet(0)')}`,
+							flagCode: '',
+							readsFlags: false,
+							writesAllArith: false,
+						});
+						return true;
+					}
+					if (m.reg === 3) {
+						this.insns.push({
+							body: `a = ${m.addrExpr}; fa = cpu.fpuPop(); ${this.writeMemF32('a', 'fa')}`,
+							flagCode: '',
+							readsFlags: false,
+							writesAllArith: false,
+						});
+						return true;
+					}
+					this.eip = insnEip;
+					return false;
+				}
+				const modrmByte = (m.mod << 6) | (m.reg << 3) | m.rm;
+				if (modrmByte === 0xe8) { // FLD1
+					this.insns.push({ body: 'cpu.fpuPush(1.0);', flagCode: '', readsFlags: false, writesAllArith: false });
+					return true;
+				}
+				if (modrmByte === 0xee) { // FLDZ
+					this.insns.push({ body: 'cpu.fpuPush(0.0);', flagCode: '', readsFlags: false, writesAllArith: false });
+					return true;
+				}
+				this.eip = insnEip;
+				return false;
+			}
+
+			case 0xdc: { // x87 FPU: FADD/FMUL/FSUB/FSUBR/FDIV/FDIVR m64fp
+				const m = this.decodeModRm(useFs);
+				if (!m || !m.isMem) { this.eip = insnEip; return false; }
+				let expr: string | null = null;
+				if (m.reg === 0) expr = 'fa + fb';
+				else if (m.reg === 1) expr = 'fa * fb';
+				else if (m.reg === 4) expr = 'fa - fb';
+				else if (m.reg === 5) expr = 'fb - fa';
+				else if (m.reg === 6) expr = 'fa / fb';
+				else if (m.reg === 7) expr = 'fb / fa';
+				if (!expr) { this.eip = insnEip; return false; }
+				this.usesMem = true;
+				this.usesFloatTemps = true;
+				this.insns.push({
+					body: `a = ${m.addrExpr}; fb = ${this.readMemF64('a')}; fa = cpu.fpuGet(0); cpu.fpuSet(0, ${expr});`,
+					flagCode: '',
+					readsFlags: false,
+					writesAllArith: false,
+				});
+				return true;
+			}
+
+			case 0xdd: { // x87 FPU: FLD/FST/FSTP m64fp
+				const m = this.decodeModRm(useFs);
+				if (!m || !m.isMem) { this.eip = insnEip; return false; }
+				this.usesMem = true;
+				this.usesFloatTemps = true;
+				if (m.reg === 0) {
+					this.insns.push({
+						body: `a = ${m.addrExpr}; cpu.fpuPush(${this.readMemF64('a')});`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
+					return true;
+				}
+				if (m.reg === 2) {
+					this.insns.push({
+						body: `a = ${m.addrExpr}; ${this.writeMemF64('a', 'cpu.fpuGet(0)')}`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
+					return true;
+				}
+				if (m.reg === 3) {
+					this.insns.push({
+						body: `a = ${m.addrExpr}; fa = cpu.fpuPop(); ${this.writeMemF64('a', 'fa')}`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
+					return true;
+				}
+				this.eip = insnEip;
+				return false;
+			}
+
 			case 0x68: { // PUSH imm32/16
 				if (op16) {
 					if (!this.canFetch(2)) { this.eip = insnEip; return false; }
@@ -2589,6 +2696,43 @@ class BlockCompiler {
 				return true;
 			}
 
+			case 0xa3: // BT r/m, r
+			case 0xab: // BTS r/m, r
+			case 0xb3: // BTR r/m, r
+			case 0xbb: { // BTC r/m, r
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				this.usesFlags = true;
+				this.writesFlags = true;
+				const opKind = op2 === 0xa3 ? 0 : op2 === 0xab ? 1 : op2 === 0xb3 ? 2 : 3;
+				const bitMask = op16 ? 15 : 31;
+				const bitReg = op16 ? this.getReg16Expr(m.reg) : this.readReg(m.reg);
+				if (!m.isMem) {
+					const val = op16 ? this.getReg16Expr(m.rm) : this.readReg(m.rm);
+					let write = '';
+					if (opKind === 1) {
+						write = op16 ? this.setReg16Stmt(m.rm, 't | (1 << ub)') : `${this.touchReg(m.rm)} = (t | (1 << ub)) | 0;`;
+					} else if (opKind === 2) {
+						write = op16 ? this.setReg16Stmt(m.rm, 't & ~(1 << ub)') : `${this.touchReg(m.rm)} = (t & ~(1 << ub)) | 0;`;
+					} else if (opKind === 3) {
+						write = op16 ? this.setReg16Stmt(m.rm, 't ^ (1 << ub)') : `${this.touchReg(m.rm)} = (t ^ (1 << ub)) | 0;`;
+					}
+					const body = `ub = (${bitReg}) & ${bitMask}; t = ${val}; ${write}`;
+					const flagCode = 'ef = (ef & -2) | ((t >>> ub) & 1);';
+					this.insns.push({ body, flagCode, readsFlags: true, writesAllArith: false });
+				} else {
+					const byteOffShift = op16 ? '((f << 16) >> 19)' : '(f >> 3)';
+					let write = '';
+					if (opKind === 1) write = this.writeMem8('a', 't | (1 << ub)');
+					else if (opKind === 2) write = this.writeMem8('a', 't & ~(1 << ub)');
+					else if (opKind === 3) write = this.writeMem8('a', 't ^ (1 << ub)');
+					const body = `f = (${bitReg}) | 0; ub = f & 7; a = (${m.addrExpr} + ${byteOffShift}) >>> 0; t = ${this.readMem8('a')}; ${write}`;
+					const flagCode = 'ef = (ef & -2) | ((t >>> ub) & 1);';
+					this.insns.push({ body, flagCode, readsFlags: true, writesAllArith: false });
+				}
+				return true;
+			}
+
 			case 0xba: { // Group 8: BT/BTS/BTR/BTC r/m, imm8
 				const m = this.decodeModRm(useFs);
 				if (!m || !this.canFetch(1) || m.reg < 4 || m.reg > 7) { this.eip = insnEip; return false; }
@@ -3355,113 +3499,124 @@ class BlockCompiler {
 			}
 		}
 
+		// Track whether any instruction body can break/bail early so straight-line
+		// blocks skip `bailInsns` and `do { ... } while (false)`.
+		let needsLoopWrap = this.isSelfLoop;
+		let needsBail = false;
+		for (let i = 0; i < insnCount; i++) {
+			const b = this.insns[i].body;
+			if (!b) continue;
+			if (!needsLoopWrap && b.indexOf('break') !== -1) needsLoopWrap = true;
+			if (!needsBail && b.indexOf('bailInsns') !== -1) needsBail = true;
+		}
+
 		const lines: string[] = ['"use strict";'];
 		// Load all registers touched by this block so mid-block bailouts preserve unmodified values.
 		const allRegsMask = this.readMask | this.writeMask;
 		for (let r = 0; r < 8; r++) {
 			if ((allRegsMask & (1 << r)) !== 0) {
-				lines.push(`let r${r} = regs[${r}] | 0;`);
+				lines.push(`let r${r}=regs[${r}]|0;`);
 			}
 		}
 		if (this.usesFlags) {
-			lines.push('let ef = cpu.eflags | 0;');
+			lines.push('let ef=cpu.eflags|0;');
 		}
 		if (this.usesFs) {
-			lines.push('const fsBase = cpu.fsBase >>> 0;');
+			lines.push('const fsBase=cpu.fsBase>>>0;');
 		}
 		if (this.usesMem) {
-			lines.push('const u8 = mem.u8, u16 = mem.u16, u32 = mem.u32, view = mem.view, memLen = u8.byteLength;');
+			lines.push('const u8=mem.u8,u16=mem.u16,u32=mem.u32,view=mem.view,memLen=u8.byteLength;');
 		}
 		if (this.usesMm) {
-			lines.push('const mm = cpu.mmU32;');
+			lines.push('const mm=cpu.mmU32;');
 		}
 		if (this.usesMmU8) {
-			lines.push('const mu8 = cpu.mmU8;');
+			lines.push('const mu8=cpu.mmU8;');
 		}
 		if (this.usesMmU16) {
-			lines.push('const mu16 = cpu.mmU16;');
+			lines.push('const mu16=cpu.mmU16;');
 		}
 		if (this.usesXmm) {
-			lines.push('const xmm = cpu.xmmU32;');
-			lines.push('let x0 = 0, x1 = 0, x2 = 0, x3 = 0;');
+			lines.push('const xmm=cpu.xmmU32;let x0=0,x1=0,x2=0,x3=0;');
 		}
 		if (this.usesXmmF) {
-			lines.push('const xf32 = cpu.xmmF32, xf64 = cpu.xmmF64;');
+			lines.push('const xf32=cpu.xmmF32,xf64=cpu.xmmF64;');
 		}
 		if (this.usesXmmU8) {
-			lines.push('const xu8 = cpu.xmmU8;');
+			lines.push('const xu8=cpu.xmmU8;');
 		}
 		if (this.usesXmmI8) {
-			lines.push('const xi8 = cpu.xmmI8;');
+			lines.push('const xi8=cpu.xmmI8;');
 		}
 		if (this.usesXmmU16) {
-			lines.push('const xu16 = cpu.xmmU16;');
+			lines.push('const xu16=cpu.xmmU16;');
 		}
 		if (this.usesXmmI16) {
-			lines.push('const xi16 = cpu.xmmI16;');
+			lines.push('const xi16=cpu.xmmI16;');
 		}
 		if (this.usesXmmI32) {
-			lines.push('const xi32 = cpu.xmmI32;');
+			lines.push('const xi32=cpu.xmmI32;');
 		}
 		if (this.usesFloatTemps) {
-			lines.push('let fa = 0, fb = 0;');
+			lines.push('let fa=0,fb=0;');
 		}
-		lines.push('let a = 0, t = 0, ua = 0, ub = 0, f = 0;');
-		lines.push(`let nextEip = ${endEip};`);
-		lines.push('let bailInsns = -1;');
-
-		const bodyLines: string[] = [];
-		for (let i = 0; i < insnCount; i++) {
-			const insn = this.insns[i];
-			if (insn.body) bodyLines.push(insn.body);
-			if (insn.flagCode) bodyLines.push(insn.flagCode);
+		lines.push(`let a=0,t=0,ua=0,ub=0,f=0,nextEip=${endEip};`);
+		if (needsBail) {
+			lines.push('let bailInsns=-1;');
 		}
 
 		// Disable self-loop unrolling if the loop writes memory that could modify itself?
 		// Normal Win32 code never modifies its own loop body; we keep self-loop for blocks
 		// with no memory writes OR small safe loops. Actually, even loops that write to stack/heap
-		// are huge wins (e.g. array fills, pixel blits, checksums, sorting)! Only skip self-loop
-		// if the caller explicitly invalidates, which cannot happen inside the loop unless SMC writes
-		// into [startEip, endEip). We guard nothing extra when !hasMemWrite; when hasMemWrite,
-		// we still self-loop because SMC in Win32 user code doesn't overwrite its own active 20-byte loop.
+		// are huge wins (e.g. array fills, pixel blits, checksums, sorting)!
 		if (this.isSelfLoop) {
-			// Replace the last instruction's `nextEip = cond ? start : break` with tight loop control
-			lines.push('let iters = 0;');
+			lines.push('let iters=0;');
 			const fillFast = this.emitXmmFillFastPath();
 			if (fillFast) lines.push(fillFast);
-			lines.push('while (iters < maxIters) {');
-			// All instructions except the final branch, plus the branch itself:
-			for (let i = 0; i < bodyLines.length; i++) {
-				lines.push(bodyLines[i]);
+			lines.push('while(iters<maxIters){');
+			for (let i = 0; i < insnCount; i++) {
+				const insn = this.insns[i];
+				if (insn.body) lines.push(insn.body);
+				if (insn.flagCode) lines.push(insn.flagCode);
 			}
-			lines.push('iters++;');
-			lines.push(`if (nextEip !== ${this.startEip}) break;`);
-			lines.push('}');
+			lines.push(`iters++;if(nextEip!==${this.startEip})break;}`);
+		} else if (needsLoopWrap) {
+			lines.push('do{');
+			for (let i = 0; i < insnCount; i++) {
+				const insn = this.insns[i];
+				if (insn.body) lines.push(insn.body);
+				if (insn.flagCode) lines.push(insn.flagCode);
+			}
+			lines.push('}while(false);');
 		} else {
-			lines.push('do {');
-			for (let i = 0; i < bodyLines.length; i++) {
-				lines.push(bodyLines[i]);
+			for (let i = 0; i < insnCount; i++) {
+				const insn = this.insns[i];
+				if (insn.body) lines.push(insn.body);
+				if (insn.flagCode) lines.push(insn.flagCode);
 			}
-			lines.push('} while (false);');
 		}
 
 		// Write back modified registers and CPU state.
 		for (let r = 0; r < 8; r++) {
 			if ((this.writeMask & (1 << r)) !== 0) {
-				lines.push(`regs[${r}] = r${r} >>> 0;`);
+				lines.push(`regs[${r}]=r${r}>>>0;`);
 			}
 		}
 		if (this.writesFlags) {
-			lines.push('cpu.eflags = ef | 0;');
+			lines.push('cpu.eflags=ef|0;');
 		}
-		lines.push('cpu.eip = nextEip >>> 0;');
+		lines.push('cpu.eip=nextEip>>>0;');
 		if (this.isSelfLoop) {
-			lines.push(`return bailInsns >= 0 ? (iters * ${insnCount} + bailInsns) : (iters * ${insnCount});`);
+			lines.push(needsBail
+				? `return bailInsns>=0?(iters*${insnCount}+bailInsns):(iters*${insnCount});`
+				: `return iters*${insnCount};`);
 		} else {
-			lines.push(`return bailInsns >= 0 ? bailInsns : ${insnCount};`);
+			lines.push(needsBail
+				? `return bailInsns>=0?bailInsns:${insnCount};`
+				: `return ${insnCount};`);
 		}
 
-		const fn = new Function('regs', 'mem', 'cpu', 'P', 'maxIters', 'S', 'sseRound', 'C', lines.join('\n')) as CompiledBlockFn;
+		const fn = new Function('regs', 'mem', 'cpu', 'P', 'maxIters', 'S', 'sseRound', 'C', lines.join('')) as CompiledBlockFn;
 
 		return {
 			startEip: this.startEip,
@@ -3478,7 +3633,7 @@ class BlockCompiler {
 	}
 }
 
-const JS_FAST_TABLE_SIZE = 4096;
+const JS_FAST_TABLE_SIZE = 16384;
 const JS_FAST_TABLE_MASK = JS_FAST_TABLE_SIZE - 1;
 
 export class X86HleJit {
@@ -3689,6 +3844,7 @@ export class X86HleJit {
 
 		this.blocks.set(addr, block);
 		this.fastBlocks[(addr ^ (addr >>> 12)) & JS_FAST_TABLE_MASK] = block;
+		this.execCounts.delete(addr);
 		this.blocksCompiledCount++;
 
 		const firstPage = block.startEip >>> 12;
@@ -3707,7 +3863,7 @@ export class X86HleJit {
 			const tgt = this.blocks.get(block.staticTarget);
 			if (tgt && tgt.valid) {
 				block.nextTarget = tgt;
-			} else if (block.staticTarget < addr) {
+			} else if (block.staticTarget < addr && !this.failedAddrs.has(block.staticTarget)) {
 				// Backward branch (loop target): compile eagerly on next entry.
 				this.execCounts.set(block.staticTarget, this.hotThreshold);
 			}
@@ -3734,6 +3890,7 @@ export class X86HleJit {
 
 		const regs = cpu.regs;
 		const mem = cpu.mem;
+		const hasAot = this.aotModules.length > 0;
 		let executed = 0;
 		let curBlock: CompiledBlock | null = null;
 
@@ -3750,7 +3907,7 @@ export class X86HleJit {
 			if (eip === CALLBACK_RETURN_SENTINEL) break;
 
 			// Tier-0 AOT WebAssembly fast path: zero cold-compile stutter for pre-compiled PE32 modules.
-			if (this.aotModules.length > 0) {
+			if (hasAot) {
 				let aotMod: LoadedAotModule | null = null;
 				let aotBlockIdx = -1;
 				for (let i = 0; i < this.aotModules.length; i++) {
@@ -3792,11 +3949,11 @@ export class X86HleJit {
 				if (!block) {
 					if (this.failedAddrs.has(eip)) break;
 					const count = (this.execCounts.get(eip) ?? 0) + 1;
+					this.execCounts.set(eip, count);
 					if (count < this.hotThreshold) {
-						this.execCounts.set(eip, count);
 						break;
 					}
-					if (this.deferCompile) {
+					if (this.deferCompile && count < this.hotThreshold * 4) {
 						if (!this.compileQueue.has(eip)) {
 							// keep the queue to the blocks that are still warm
 							if (this.compileQueue.size >= 16384) {
@@ -3808,6 +3965,7 @@ export class X86HleJit {
 						}
 						break;
 					}
+					this.compileQueue.delete(eip);
 					block = this.compileBlock(mem, eip);
 					if (!block) break;
 				}
@@ -3832,7 +3990,11 @@ export class X86HleJit {
 				if (block.nextFallthrough && block.nextFallthrough.valid) {
 					curBlock = block.nextFallthrough;
 				} else {
-					const ft: CompiledBlock | null = this.blocks.get(nextEip) ?? null;
+					const fastSlot = (nextEip ^ (nextEip >>> 12)) & JS_FAST_TABLE_MASK;
+					const fast = this.fastBlocks[fastSlot];
+					const ft: CompiledBlock | null = (fast !== null && fast.valid && fast.startEip === nextEip)
+						? fast
+						: (this.blocks.get(nextEip) ?? null);
 					if (ft && ft.valid) {
 						block.nextFallthrough = ft;
 						curBlock = ft;
@@ -3844,7 +4006,11 @@ export class X86HleJit {
 				if (block.nextTarget && block.nextTarget.valid) {
 					curBlock = block.nextTarget;
 				} else {
-					const tgt: CompiledBlock | null = this.blocks.get(nextEip) ?? null;
+					const fastSlot = (nextEip ^ (nextEip >>> 12)) & JS_FAST_TABLE_MASK;
+					const fast = this.fastBlocks[fastSlot];
+					const tgt: CompiledBlock | null = (fast !== null && fast.valid && fast.startEip === nextEip)
+						? fast
+						: (this.blocks.get(nextEip) ?? null);
 					if (tgt && tgt.valid) {
 						block.nextTarget = tgt;
 						curBlock = tgt;

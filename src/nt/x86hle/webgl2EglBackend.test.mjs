@@ -163,3 +163,211 @@ test('WebGL2EglBackend marshals GLSL shaders, uniforms, BGRA textures, client-si
 	assert.equal(mem.readU32(outInt), 2);
 	call('glPointSize', [0x3f800000]);
 });
+
+test('WebGL2EglBackend caches GL state, avoids sync stalls, and reuses scratch buffers/textures', () => {
+	const counts = {
+		finish: 0,
+		flush: 0,
+		getUniform: 0,
+		useProgram: 0,
+		bindBuffer: 0,
+		bindTexture: 0,
+		activeTexture: 0,
+		enable: 0,
+		disable: 0,
+		viewport: 0,
+		blendFunc: 0,
+		texParameteri: 0,
+		texImage2D: 0,
+		texSubImage2D: 0,
+		bufferData: 0,
+		bufferSubData: 0,
+		enableVertexAttribArray: 0,
+		vertexAttribPointer: 0,
+		uniform1i: 0,
+		uniform4f: 0,
+		uniformMatrix4fv: 0,
+		pixelStorei: 0,
+	};
+	let nextHandle = 1;
+	const mockGl = {
+		ARRAY_BUFFER: 0x8892,
+		ELEMENT_ARRAY_BUFFER: 0x8893,
+		STREAM_DRAW: 0x88e0,
+		FRAMEBUFFER: 0x8d40,
+		READ_FRAMEBUFFER: 0x8ca8,
+		TEXTURE_2D: 0x0de1,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		PACK_ALIGNMENT: 0x0d05,
+		UNPACK_ALIGNMENT: 0x0cf5,
+		getError: () => 0,
+		finish: () => { counts.finish++; },
+		flush: () => { counts.flush++; },
+		createShader: () => ({ id: nextHandle++ }),
+		shaderSource: () => {},
+		compileShader: () => {},
+		getShaderParameter: () => true,
+		createProgram: () => ({ id: nextHandle++ }),
+		attachShader: () => {},
+		linkProgram: () => {},
+		getProgramParameter: (_p, pname) => (pname === 0x8b86 /* GL_ACTIVE_UNIFORMS */ ? 1 : true),
+		getActiveUniform: () => ({ name: 'uTex', size: 1, type: 0x8b5e /* GL_SAMPLER_2D */ }),
+		getUniformLocation: (_p, name) => ({ name }),
+		getUniform: () => { counts.getUniform++; return 0; },
+		useProgram: () => { counts.useProgram++; },
+		uniform1i: () => { counts.uniform1i++; },
+		uniform4f: () => { counts.uniform4f++; },
+		uniformMatrix4fv: () => { counts.uniformMatrix4fv++; },
+		createBuffer: () => ({ id: nextHandle++ }),
+		bindBuffer: () => { counts.bindBuffer++; },
+		bufferData: () => { counts.bufferData++; },
+		bufferSubData: () => { counts.bufferSubData++; },
+		createTexture: () => ({ id: nextHandle++ }),
+		activeTexture: () => { counts.activeTexture++; },
+		bindTexture: () => { counts.bindTexture++; },
+		texParameteri: () => { counts.texParameteri++; },
+		texImage2D: () => { counts.texImage2D++; },
+		texSubImage2D: () => { counts.texSubImage2D++; },
+		copyTexImage2D: () => {},
+		copyTexSubImage2D: () => {},
+		createFramebuffer: () => ({ id: nextHandle++ }),
+		bindFramebuffer: () => {},
+		framebufferTexture2D: () => {},
+		enable: () => { counts.enable++; },
+		disable: () => { counts.disable++; },
+		viewport: () => { counts.viewport++; },
+		blendFunc: () => { counts.blendFunc++; },
+		enableVertexAttribArray: () => { counts.enableVertexAttribArray++; },
+		vertexAttribPointer: () => { counts.vertexAttribPointer++; },
+		drawElements: () => {},
+		pixelStorei: () => { counts.pixelStorei++; },
+		readPixels: () => {},
+	};
+
+	const mem = new GuestMemory(4);
+	const cpu = new X86Cpu(mem);
+	const backend = new WebGL2EglBackend(4, 4, mockGl);
+	let lastRet = 0;
+	const call = (fn, args = []) => {
+		backend.dispatch(fn, cpu, mem, (_c, i) => args[i] ?? 0, (_c, ret) => { lastRet = ret >>> 0; });
+		return lastRet;
+	};
+	const arena = mem.virtualAlloc(0, 4096, 0x3000, 0x04);
+
+	// glFinish avoids hard sync stall by delegating to gl.flush().
+	call('glFinish');
+	assert.equal(counts.finish, 0);
+	assert.equal(counts.flush, 1);
+
+	// Program + redundant state calls.
+	const prog = call('glCreateProgram');
+	call('glLinkProgram', [prog]);
+	call('glUseProgram', [prog]);
+	call('glUseProgram', [prog]);
+	assert.equal(counts.useProgram, 1);
+
+	call('glEnable', [0x0be2 /* GL_BLEND */]);
+	call('glEnable', [0x0be2 /* GL_BLEND */]);
+	assert.equal(counts.enable, 1);
+	call('glDisable', [0x0be2 /* GL_BLEND */]);
+	call('glDisable', [0x0be2 /* GL_BLEND */]);
+	assert.equal(counts.disable, 1);
+
+	call('glViewport', [0, 0, 4, 4]);
+	call('glViewport', [0, 0, 4, 4]);
+	assert.equal(counts.viewport, 1);
+
+	call('glBlendFunc', [1, 0x0303]);
+	call('glBlendFunc', [1, 0x0303]);
+	assert.equal(counts.blendFunc, 1);
+
+	// Redundant uniforms are skipped; changed uniforms upload.
+	const uTexName = mem.allocStaticStringA('uTex');
+	const uTexLoc = call('glGetUniformLocation', [prog, uTexName]);
+	call('glUniform1i', [uTexLoc, 0]);
+	call('glUniform1i', [uTexLoc, 0]);
+	assert.equal(counts.uniform1i, 1);
+
+	const uColName = mem.allocStaticStringA('uCol');
+	const uColLoc = call('glGetUniformLocation', [prog, uColName]);
+	call('glUniform4f', [uColLoc, 0x3f800000, 0, 0, 0x3f800000]);
+	call('glUniform4f', [uColLoc, 0x3f800000, 0, 0, 0x3f800000]);
+	assert.equal(counts.uniform4f, 1);
+	call('glUniform4f', [uColLoc, 0, 0, 0, 0x3f800000]);
+	assert.equal(counts.uniform4f, 2);
+
+	const uMatName = mem.allocStaticStringA('uMat');
+	const uMatLoc = call('glGetUniformLocation', [prog, uMatName]);
+	const matPtr = arena + 64;
+	mem.writeF32(matPtr, 1.0);
+	call('glUniformMatrix4fv', [uMatLoc, 1, 0, matPtr]);
+	call('glUniformMatrix4fv', [uMatLoc, 1, 0, matPtr]);
+	assert.equal(counts.uniformMatrix4fv, 1);
+	mem.writeF32(matPtr, 3.0);
+	call('glUniformMatrix4fv', [uMatLoc, 1, 0, matPtr]);
+	assert.equal(counts.uniformMatrix4fv, 2);
+
+	// Texture binding, texParameteri, and texSubImage2D reuse on same-size upload.
+	const texIdPtr = arena + 200;
+	call('glGenTextures', [1, texIdPtr]);
+	const texId = mem.readU32(texIdPtr);
+	call('glActiveTexture', [0x84c0]);
+	call('glActiveTexture', [0x84c0]);
+	assert.equal(counts.activeTexture, 1);
+	call('glBindTexture', [0x0de1, texId]);
+	call('glBindTexture', [0x0de1, texId]);
+	assert.equal(counts.bindTexture, 1);
+	call('glTexParameteri', [0x0de1, 0x2801, 0x2601]);
+	call('glTexParameteri', [0x0de1, 0x2801, 0x2601]);
+	assert.equal(counts.texParameteri, 1);
+
+	const pxPtr = arena + 256;
+	mem.writeBytes(pxPtr, new Uint8Array(16).fill(128));
+	call('glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, pxPtr]);
+	call('glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, pxPtr]);
+	assert.equal(counts.texImage2D, 1);
+	assert.equal(counts.texSubImage2D, 1);
+
+	// Buffer binding + vertex attrib caching.
+	const bufIdPtr = arena + 320;
+	call('glGenBuffers', [1, bufIdPtr]);
+	const bufId = mem.readU32(bufIdPtr);
+	call('glBindBuffer', [0x8892, bufId]);
+	call('glBindBuffer', [0x8892, bufId]);
+	assert.equal(counts.bindBuffer, 1);
+	call('glEnableVertexAttribArray', [0]);
+	call('glEnableVertexAttribArray', [0]);
+	assert.equal(counts.enableVertexAttribArray, 1);
+	call('glVertexAttribPointer', [0, 2, 0x1406, 0, 8, 0]);
+	call('glVertexAttribPointer', [0, 2, 0x1406, 0, 8, 0]);
+	assert.equal(counts.vertexAttribPointer, 1);
+
+	// Feedback draw reads cached sampler unit 0 without calling gl.getUniform().
+	const fbIdPtr = arena + 340;
+	call('glGenFramebuffers', [1, fbIdPtr]);
+	const fbId = mem.readU32(fbIdPtr);
+	call('glBindFramebuffer', [0x8d40, fbId]);
+	call('glFramebufferTexture2D', [0x8d40, 0x8ce0, 0x0de1, texId, 0]);
+
+	// Client-side scratch VBO/IBO reuse bufferSubData on second draw.
+	call('glBindBuffer', [0x8892, 0]);
+	const vertsPtr = arena + 512;
+	const idxPtr = arena + 640;
+	mem.writeU16(idxPtr, 0);
+	mem.writeU16(idxPtr + 2, 1);
+	mem.writeU16(idxPtr + 4, 2);
+	call('glVertexAttribPointer', [0, 2, 0x1406, 0, 8, vertsPtr]);
+	call('glDrawElements', [4, 3, 0x1403, idxPtr]);
+	assert.equal(counts.getUniform, 0);
+	const bufDataAfterFirst = counts.bufferData;
+	call('glDrawElements', [4, 3, 0x1403, idxPtr]);
+	assert.equal(counts.getUniform, 0);
+	assert.equal(counts.bufferData, bufDataAfterFirst);
+	assert.equal(counts.bufferSubData, 2);
+
+	// swapBuffers skips redundant pixelStorei(PACK_ALIGNMENT, 4).
+	const pixelStoreiBefore = counts.pixelStorei;
+	backend.swapBuffers(4, 4);
+	assert.equal(counts.pixelStorei, pixelStoreiBefore);
+});

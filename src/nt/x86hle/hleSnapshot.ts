@@ -23,8 +23,22 @@ import {
 import type { Win3dEglStateSnapshot } from './win3d';
 
 export const HLE_SNAPSHOT_MAGIC = 'HLE1\0\0\0\0';
+export const HLE2_SNAPSHOT_MAGIC = 'HLE2\0\0\0\0';
 export const HLE_SNAPSHOT_VERSION = 1;
+export const HLE2_SNAPSHOT_VERSION = 2;
 export const DEFAULT_MAX_CHUNK_BYTES = 20 * 1024 * 1024; // 20 MiB (< 25 MiB Cloudflare Pages limit)
+
+const HLE2_HEAP_RECORD_STRIDE = 40; // 10 x u32 per heapBlock entry
+const HLE2_HEAP_FLAG_FREE = 0x01;
+const HLE2_HEAP_FLAG_HAS_CANARY_PRESENT = 0x02;
+const HLE2_HEAP_FLAG_HAS_CANARY_VALUE = 0x04;
+const HLE2_HEAP_FLAG_BUCKET_PRESENT = 0x08;
+const HLE2_HEAP_FLAG_RAW_ADDR_PRESENT = 0x20;
+const HLE2_HEAP_FLAG_RAW_SIZE_PRESENT = 0x40;
+const HLE2_HEAP_FLAG_REQ_SIZE_PRESENT = 0x80;
+const HLE2_HEAP_FLAG_ALLOC_SEQ_PRESENT = 0x100;
+const HLE2_HEAP_FLAG_FREE_COUNT_PRESENT = 0x200;
+const HLE2_HEAP_FLAG_LAST_TOUCHED_PRESENT = 0x400;
 
 export type HleCompressionCodec = 'none' | 'gzip' | 'deflate' | 'brotli';
 
@@ -51,6 +65,13 @@ export interface HleSnapshotHeapBlock {
 	size: number;
 	bucket?: number;
 	free: boolean;
+	rawAddr?: number;
+	rawSize?: number;
+	hasCanary?: boolean;
+	requestedSize?: number;
+	allocSeq?: number;
+	freeCount?: number;
+	lastTouchedSeq?: number;
 }
 
 export type HleSnapshotSerializedUint32Array =
@@ -350,6 +371,8 @@ export interface HleSnapshot {
 	header: HleSnapshotHeader;
 	pageBlob: Uint8Array;
 	bitmapBlob: Uint8Array;
+	/** Optional binary-encoded heapBlocks section for HLE2 snapshots. */
+	heapBlob?: Uint8Array;
 	/** Optional zero-copy chunked backing for pageBlob (avoids concatenating 400+ MB buffers). */
 	pageChunks?: Uint8Array[];
 }
@@ -385,7 +408,7 @@ export interface HleSnapshotChunkMeta {
 }
 
 export interface HleSnapshotManifest {
-	format: 'HLE1';
+	format: 'HLE1' | 'HLE2';
 	version: number;
 	appId: string;
 	stage?: 'menu' | 'login' | 'running' | 'custom';
@@ -1252,12 +1275,177 @@ function restorePipes(
 	}
 }
 
+export function isHle2SnapshotMagic(bytes: Uint8Array): boolean {
+	if (bytes.byteLength < 8) return false;
+	for (let i = 0; i < 8; i++) {
+		if (bytes[i] !== HLE2_SNAPSHOT_MAGIC.charCodeAt(i)) return false;
+	}
+	return true;
+}
+
 export function isHleSnapshotMagic(bytes: Uint8Array): boolean {
 	if (bytes.byteLength < 8) return false;
+	if (isHle2SnapshotMagic(bytes)) return true;
 	for (let i = 0; i < 8; i++) {
 		if (bytes[i] !== HLE_SNAPSHOT_MAGIC.charCodeAt(i)) return false;
 	}
 	return true;
+}
+
+/**
+ * Encode `mem.heapBlocks` entries into a compact, lossless HLE2 binary blob:
+ * [u32 count][u32 stride=40][count * 10 u32 records][u32 keyOverrideCount][overrides...]
+ */
+export function encodeHeapBlocksBinary(entries: Array<[number, HleSnapshotHeapBlock]>): Uint8Array {
+	const count = entries.length;
+	const keyOverrides: Array<[number, number]> = [];
+	for (let i = 0; i < count; i++) {
+		const [k, blk] = entries[i];
+		if ((k >>> 0) !== (blk.addr >>> 0)) {
+			keyOverrides.push([i, k >>> 0]);
+		}
+	}
+	const totalBytes = 8 + count * HLE2_HEAP_RECORD_STRIDE + 4 + keyOverrides.length * 8;
+	const out = new Uint8Array(totalBytes);
+	const u32 = new Uint32Array(out.buffer, out.byteOffset, totalBytes >>> 2);
+	u32[0] = count >>> 0;
+	u32[1] = HLE2_HEAP_RECORD_STRIDE;
+
+	let w = 2;
+	for (let i = 0; i < count; i++) {
+		const blk = entries[i][1];
+		let flags = blk.free ? HLE2_HEAP_FLAG_FREE : 0;
+		if (blk.hasCanary !== undefined) {
+			flags |= HLE2_HEAP_FLAG_HAS_CANARY_PRESENT;
+			if (blk.hasCanary) flags |= HLE2_HEAP_FLAG_HAS_CANARY_VALUE;
+		}
+		if (blk.bucket !== undefined) {
+			flags |= HLE2_HEAP_FLAG_BUCKET_PRESENT | ((blk.bucket & 0xff) << 16);
+		}
+		let rawAddr = 0;
+		if (blk.rawAddr !== undefined) {
+			flags |= HLE2_HEAP_FLAG_RAW_ADDR_PRESENT;
+			rawAddr = blk.rawAddr >>> 0;
+		}
+		let rawSize = 0;
+		if (blk.rawSize !== undefined) {
+			flags |= HLE2_HEAP_FLAG_RAW_SIZE_PRESENT;
+			rawSize = blk.rawSize >>> 0;
+		}
+		let reqSize = 0;
+		if (blk.requestedSize !== undefined) {
+			flags |= HLE2_HEAP_FLAG_REQ_SIZE_PRESENT;
+			reqSize = blk.requestedSize >>> 0;
+		}
+		let allocSeq = 0;
+		if (blk.allocSeq !== undefined) {
+			flags |= HLE2_HEAP_FLAG_ALLOC_SEQ_PRESENT;
+			allocSeq = blk.allocSeq >>> 0;
+		}
+		let freeCount = 0;
+		if (blk.freeCount !== undefined) {
+			flags |= HLE2_HEAP_FLAG_FREE_COUNT_PRESENT;
+			freeCount = blk.freeCount >>> 0;
+		}
+		let lastTouchedSeq = 0;
+		if (blk.lastTouchedSeq !== undefined) {
+			flags |= HLE2_HEAP_FLAG_LAST_TOUCHED_PRESENT;
+			lastTouchedSeq = blk.lastTouchedSeq >>> 0;
+		}
+		u32[w] = flags >>> 0;
+		u32[w + 1] = blk.addr >>> 0;
+		u32[w + 2] = blk.size >>> 0;
+		u32[w + 3] = rawAddr;
+		u32[w + 4] = rawSize;
+		u32[w + 5] = reqSize;
+		u32[w + 6] = allocSeq;
+		u32[w + 7] = freeCount;
+		u32[w + 8] = lastTouchedSeq;
+		u32[w + 9] = 0;
+		w += 10;
+	}
+	u32[w++] = keyOverrides.length >>> 0;
+	for (let i = 0; i < keyOverrides.length; i++) {
+		u32[w++] = keyOverrides[i][0] >>> 0;
+		u32[w++] = keyOverrides[i][1] >>> 0;
+	}
+	return out;
+}
+
+function getAlignedHeapU32(blob: Uint8Array): { u32: Uint32Array; count: number; strideWords: number; overrideOffset: number } {
+	if (blob.byteLength < 12) {
+		throw new Error('Truncated HLE2 heapBlob header');
+	}
+	const aligned = (blob.byteOffset & 3) === 0 ? blob : blob.slice();
+	const u32 = new Uint32Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >>> 2);
+	const count = u32[0] >>> 0;
+	const strideBytes = u32[1] >>> 0;
+	if (strideBytes !== HLE2_HEAP_RECORD_STRIDE) {
+		throw new Error(`Unsupported HLE2 heapBlob record stride ${strideBytes}`);
+	}
+	const strideWords = strideBytes >>> 2;
+	const overrideOffset = 2 + count * strideWords;
+	if (overrideOffset >= u32.length) {
+		throw new Error('Truncated HLE2 heapBlob records');
+	}
+	const overrideCount = u32[overrideOffset] >>> 0;
+	if (overrideOffset + 1 + overrideCount * 2 > u32.length) {
+		throw new Error('Truncated HLE2 heapBlob key overrides');
+	}
+	return { u32, count, strideWords, overrideOffset };
+}
+
+/**
+ * Decode an HLE2 binary `heapBlob` back into `[key, HleSnapshotHeapBlock]` tuples.
+ */
+export function decodeHeapBlocksBinary(blob: Uint8Array): Array<[number, HleSnapshotHeapBlock]> {
+	const { u32, count, strideWords, overrideOffset } = getAlignedHeapU32(blob);
+	const out = new Array<[number, HleSnapshotHeapBlock]>(count);
+	let w = 2;
+	for (let i = 0; i < count; i++) {
+		const flags = u32[w] >>> 0;
+		const addr = u32[w + 1] >>> 0;
+		const size = u32[w + 2] >>> 0;
+		const blk: HleSnapshotHeapBlock = {
+			addr,
+			size,
+			free: (flags & HLE2_HEAP_FLAG_FREE) !== 0,
+		};
+		if ((flags & HLE2_HEAP_FLAG_BUCKET_PRESENT) !== 0) {
+			blk.bucket = ((flags >>> 16) << 24) >> 24;
+		}
+		if ((flags & HLE2_HEAP_FLAG_RAW_ADDR_PRESENT) !== 0) {
+			blk.rawAddr = u32[w + 3] >>> 0;
+		}
+		if ((flags & HLE2_HEAP_FLAG_RAW_SIZE_PRESENT) !== 0) {
+			blk.rawSize = u32[w + 4] >>> 0;
+		}
+		if ((flags & HLE2_HEAP_FLAG_REQ_SIZE_PRESENT) !== 0) {
+			blk.requestedSize = u32[w + 5] >>> 0;
+		}
+		if ((flags & HLE2_HEAP_FLAG_ALLOC_SEQ_PRESENT) !== 0) {
+			blk.allocSeq = u32[w + 6] >>> 0;
+		}
+		if ((flags & HLE2_HEAP_FLAG_FREE_COUNT_PRESENT) !== 0) {
+			blk.freeCount = u32[w + 7] >>> 0;
+		}
+		if ((flags & HLE2_HEAP_FLAG_LAST_TOUCHED_PRESENT) !== 0) {
+			blk.lastTouchedSeq = u32[w + 8] >>> 0;
+		}
+		if ((flags & HLE2_HEAP_FLAG_HAS_CANARY_PRESENT) !== 0) {
+			blk.hasCanary = (flags & HLE2_HEAP_FLAG_HAS_CANARY_VALUE) !== 0;
+		}
+		out[i] = [addr, blk];
+		w += strideWords;
+	}
+	const overrideCount = u32[overrideOffset] >>> 0;
+	let ow = overrideOffset + 1;
+	for (let i = 0; i < overrideCount; i++) {
+		const idx = u32[ow++] >>> 0;
+		const key = u32[ow++] >>> 0;
+		if (idx < count) out[idx][0] = key;
+	}
+	return out;
 }
 
 /**
@@ -1627,30 +1815,54 @@ export function saveX86HleSnapshot(
 }
 
 /**
- * Serialize an HleSnapshot into an uncompressed HLE1 binary container.
+ * Serialize an HleSnapshot into an uncompressed HLE1 (default) or HLE2 binary container.
+ * HLE2 moves `mem.heapBlocks` out of JSON into a compact binary section.
  */
-export function encodeHleSnapshot(snapshot: HleSnapshot): Uint8Array {
+export function encodeHleSnapshot(
+	snapshot: HleSnapshot,
+	options: { format?: 'HLE1' | 'HLE2' } = {},
+): Uint8Array {
+	const useHle2 = options.format === 'HLE2';
 	const headerForWire = {
 		...snapshot.header,
+		version: useHle2 ? HLE2_SNAPSHOT_VERSION : HLE_SNAPSHOT_VERSION,
 		mem: {
 			...snapshot.header.mem,
 			pageIndices: encodePageIndicesRle(snapshot.header.mem.pageIndices),
+			...(useHle2 ? { heapBlocks: [] } : {}),
 		},
 	};
 	const headerBytes = utf8Encoder.encode(JSON.stringify(headerForWire));
+	const heapBlob = useHle2
+		? (snapshot.heapBlob && snapshot.heapBlob.byteLength > 0
+			? snapshot.heapBlob
+			: encodeHeapBlocksBinary(snapshot.header.mem.heapBlocks))
+		: null;
 	const totalBytes =
-		8 + 4 + headerBytes.byteLength + 4 + snapshot.pageBlob.byteLength + 4 + snapshot.bitmapBlob.byteLength;
+		8 +
+		4 + headerBytes.byteLength +
+		(heapBlob ? 4 + heapBlob.byteLength : 0) +
+		4 + snapshot.pageBlob.byteLength +
+		4 + snapshot.bitmapBlob.byteLength;
 	const out = new Uint8Array(totalBytes);
 	const view = new DataView(out.buffer);
+	const magic = useHle2 ? HLE2_SNAPSHOT_MAGIC : HLE_SNAPSHOT_MAGIC;
 	let pos = 0;
 
 	for (let i = 0; i < 8; i++) {
-		out[pos++] = HLE_SNAPSHOT_MAGIC.charCodeAt(i);
+		out[pos++] = magic.charCodeAt(i);
 	}
 	view.setUint32(pos, headerBytes.byteLength, true);
 	pos += 4;
 	out.set(headerBytes, pos);
 	pos += headerBytes.byteLength;
+
+	if (heapBlob) {
+		view.setUint32(pos, heapBlob.byteLength, true);
+		pos += 4;
+		out.set(heapBlob, pos);
+		pos += heapBlob.byteLength;
+	}
 
 	view.setUint32(pos, snapshot.pageBlob.byteLength, true);
 	pos += 4;
@@ -1665,11 +1877,18 @@ export function encodeHleSnapshot(snapshot: HleSnapshot): Uint8Array {
 }
 
 /**
- * Decode an HLE1 binary container (optionally passing a decompress function for gzip/deflate/brotli).
+ * Convenience wrapper: serialize an HleSnapshot as HLE2 (binary heapBlocks section).
+ */
+export function encodeHle2Snapshot(snapshot: HleSnapshot): Uint8Array {
+	return encodeHleSnapshot(snapshot, { format: 'HLE2' });
+}
+
+/**
+ * Decode an HLE1 or HLE2 binary container (optionally passing a decompress function for gzip/deflate/brotli).
  */
 export function decodeHleSnapshot(
 	rawOrCompressed: Uint8Array,
-	options: { decompress?: (bytes: Uint8Array) => Uint8Array } = {},
+	options: { decompress?: (bytes: Uint8Array) => Uint8Array; decodeHeapBlocks?: boolean } = {},
 ): HleSnapshot {
 	let data = rawOrCompressed;
 	if (!isHleSnapshotMagic(data)) {
@@ -1681,6 +1900,7 @@ export function decodeHleSnapshot(
 	if (!isHleSnapshotMagic(data) || data.byteLength < 20) {
 		throw new Error('Invalid HLE1 snapshot magic header');
 	}
+	const isHle2 = isHle2SnapshotMagic(data);
 
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 	let pos = 8;
@@ -1691,10 +1911,28 @@ export function decodeHleSnapshot(
 	}
 	const header = JSON.parse(utf8Decoder.decode(data.subarray(pos, pos + headerLen))) as HleSnapshotHeader;
 	pos += headerLen;
-	if (header.version !== HLE_SNAPSHOT_VERSION) {
+	if (isHle2) {
+		if (header.version !== HLE2_SNAPSHOT_VERSION && header.version !== HLE_SNAPSHOT_VERSION) {
+			throw new Error(`Unsupported HLE2 snapshot version ${header.version}`);
+		}
+	} else if (header.version !== HLE_SNAPSHOT_VERSION) {
 		throw new Error(`Unsupported HLE1 snapshot version ${header.version}`);
 	}
 	header.mem.pageIndices = decodePageIndicesRle(header.mem.pageIndices);
+
+	let heapBlob: Uint8Array | undefined;
+	if (isHle2) {
+		const heapBlobLen = view.getUint32(pos, true);
+		pos += 4;
+		if (pos + heapBlobLen + 8 > data.byteLength) {
+			throw new Error('Truncated HLE2 heap blob');
+		}
+		heapBlob = data.subarray(pos, pos + heapBlobLen);
+		pos += heapBlobLen;
+		if (options.decodeHeapBlocks !== false) {
+			header.mem.heapBlocks = decodeHeapBlocksBinary(heapBlob);
+		}
+	}
 
 	const pageBlobLen = view.getUint32(pos, true);
 	pos += 4;
@@ -1711,7 +1949,7 @@ export function decodeHleSnapshot(
 	}
 	const bitmapBlob = data.subarray(pos, pos + bitmapBlobLen);
 
-	return { header, pageBlob, bitmapBlob };
+	return heapBlob ? { header, pageBlob, bitmapBlob, heapBlob } : { header, pageBlob, bitmapBlob };
 }
 
 function readBytesFromChunks(chunks: Uint8Array[], startOff: number, byteLen: number): Uint8Array {
@@ -1747,6 +1985,39 @@ function readBytesFromChunks(chunks: Uint8Array[], startOff: number, byteLen: nu
 	return out;
 }
 
+function decodeUtf8FromChunks(chunks: Uint8Array[], startOff: number, byteLen: number): string {
+	if (byteLen <= 0) return '';
+	let cursor = 0;
+	for (let i = 0; i < chunks.length; i++) {
+		const chunk = chunks[i];
+		const end = cursor + chunk.byteLength;
+		if (startOff >= cursor && startOff + byteLen <= end) {
+			const rel = startOff - cursor;
+			return utf8Decoder.decode(chunk.subarray(rel, rel + byteLen));
+		}
+		cursor = end;
+	}
+	const streamDecoder = new TextDecoder();
+	let out = '';
+	let remaining = byteLen;
+	let wantStart = startOff;
+	cursor = 0;
+	for (let i = 0; i < chunks.length && remaining > 0; i++) {
+		const chunk = chunks[i];
+		const end = cursor + chunk.byteLength;
+		if (wantStart < end) {
+			const rel = Math.max(0, wantStart - cursor);
+			const take = Math.min(remaining, chunk.byteLength - rel);
+			remaining -= take;
+			wantStart += take;
+			out += streamDecoder.decode(chunk.subarray(rel, rel + take), { stream: remaining > 0 });
+		}
+		cursor = end;
+	}
+	out += streamDecoder.decode();
+	return out;
+}
+
 function sliceChunksRange(chunks: Uint8Array[], startOff: number, byteLen: number): Uint8Array[] {
 	const out: Uint8Array[] = [];
 	if (byteLen <= 0) return out;
@@ -1775,15 +2046,26 @@ function copyPageRangeFromChunks(
 	dst: Uint8Array,
 	dstOff: number,
 	byteLen: number,
-): void {
-	let lo = 0;
-	let hi = pageChunks.length - 1;
-	while (lo < hi) {
-		const mid = (lo + hi + 1) >>> 1;
-		if (chunkOffsets[mid] <= srcOff) lo = mid;
-		else hi = mid - 1;
+	hintIdx = -1,
+): number {
+	let idx: number;
+	if (
+		hintIdx >= 0 &&
+		hintIdx < pageChunks.length &&
+		srcOff >= chunkOffsets[hintIdx] &&
+		srcOff < chunkOffsets[hintIdx] + pageChunks[hintIdx].byteLength
+	) {
+		idx = hintIdx;
+	} else {
+		let lo = 0;
+		let hi = pageChunks.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >>> 1;
+			if (chunkOffsets[mid] <= srcOff) lo = mid;
+			else hi = mid - 1;
+		}
+		idx = lo;
 	}
-	let idx = lo;
 	let curSrc = srcOff;
 	let curDst = dstOff;
 	let remaining = byteLen;
@@ -1795,8 +2077,9 @@ function copyPageRangeFromChunks(
 		curSrc += take;
 		curDst += take;
 		remaining -= take;
-		idx++;
+		if (rel + take >= chunk.byteLength) idx++;
 	}
+	return idx;
 }
 
 /**
@@ -1815,6 +2098,7 @@ export function decodeHleSnapshotFromChunks(chunks: Uint8Array[]): HleSnapshot {
 	if (!isHleSnapshotMagic(prefix)) {
 		throw new Error('Invalid HLE1 snapshot magic header');
 	}
+	const isHle2 = isHle2SnapshotMagic(prefix);
 	const prefixView = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
 	let pos = 8;
 	const headerLen = prefixView.getUint32(pos, true);
@@ -1822,13 +2106,29 @@ export function decodeHleSnapshotFromChunks(chunks: Uint8Array[]): HleSnapshot {
 	if (pos + headerLen + 8 > totalLen) {
 		throw new Error('Truncated HLE1 header');
 	}
-	const headerBytes = readBytesFromChunks(chunks, pos, headerLen);
-	const header = JSON.parse(utf8Decoder.decode(headerBytes)) as HleSnapshotHeader;
+	const headerJson = decodeUtf8FromChunks(chunks, pos, headerLen);
+	const header = JSON.parse(headerJson) as HleSnapshotHeader;
 	pos += headerLen;
-	if (header.version !== HLE_SNAPSHOT_VERSION) {
+	if (isHle2) {
+		if (header.version !== HLE2_SNAPSHOT_VERSION && header.version !== HLE_SNAPSHOT_VERSION) {
+			throw new Error(`Unsupported HLE2 snapshot version ${header.version}`);
+		}
+	} else if (header.version !== HLE_SNAPSHOT_VERSION) {
 		throw new Error(`Unsupported HLE1 snapshot version ${header.version}`);
 	}
 	header.mem.pageIndices = decodePageIndicesRle(header.mem.pageIndices);
+
+	let heapBlob: Uint8Array | undefined;
+	if (isHle2) {
+		const heapLenBytes = readBytesFromChunks(chunks, pos, 4);
+		const heapBlobLen = new DataView(heapLenBytes.buffer, heapLenBytes.byteOffset, 4).getUint32(0, true);
+		pos += 4;
+		if (pos + heapBlobLen + 8 > totalLen) {
+			throw new Error('Truncated HLE2 heap blob');
+		}
+		heapBlob = readBytesFromChunks(chunks, pos, heapBlobLen);
+		pos += heapBlobLen;
+	}
 
 	const pageLenBytes = readBytesFromChunks(chunks, pos, 4);
 	const pageBlobLen = new DataView(pageLenBytes.buffer, pageLenBytes.byteOffset, 4).getUint32(0, true);
@@ -1848,7 +2148,9 @@ export function decodeHleSnapshotFromChunks(chunks: Uint8Array[]): HleSnapshot {
 	const bitmapBlob = readBytesFromChunks(chunks, pos, bitmapBlobLen);
 
 	const pageBlob = pageChunks.length === 1 ? pageChunks[0] : new Uint8Array(0);
-	return { header, pageBlob, bitmapBlob, pageChunks };
+	return heapBlob
+		? { header, pageBlob, bitmapBlob, heapBlob, pageChunks }
+		: { header, pageBlob, bitmapBlob, pageChunks };
 }
 
 /**
@@ -1954,17 +2256,110 @@ function restoreMemoryMetadata(
 	memInt.freeLargeEndMap.clear();
 }
 
+function restoreHeapBlocksFromBinary(
+	memInt: GuestMemoryInternal,
+	u32: Uint32Array,
+	strideWords: number,
+	overrideMap: Map<number, number> | null,
+	start: number,
+	end: number,
+	memU32?: Uint32Array,
+	memLimit?: number,
+): void {
+	const QML_POOL_CHUNK_SIZE = 28688;
+	const heapMap = memInt.heapBlocks;
+	const heapByRaw = memInt.heapBlocksByRawAddr;
+	const freeBuckets = memInt.freeHeapBuckets;
+	const bucketCount = freeBuckets.length;
+	const freeLarge = memInt.freeLargeHeapBlocks;
+	const freeLargeEnd = memInt.freeLargeEndMap;
+	const doHeal = memU32 !== undefined && memLimit !== undefined;
+	let w = 2 + start * strideWords;
+	for (let i = start; i < end; i++) {
+		const flags = u32[w] >>> 0;
+		const addr = u32[w + 1] >>> 0;
+		const size = u32[w + 2] >>> 0;
+		const free = (flags & HLE2_HEAP_FLAG_FREE) !== 0;
+		const bucket = (flags & HLE2_HEAP_FLAG_BUCKET_PRESENT) !== 0
+			? (((flags >>> 16) << 24) >> 24)
+			: heapBucketForSize(size);
+		let rawAddr = addr;
+		let rawSize = size;
+		let blk: HleSnapshotHeapBlock;
+		if ((flags & (HLE2_HEAP_FLAG_RAW_ADDR_PRESENT | HLE2_HEAP_FLAG_RAW_SIZE_PRESENT | HLE2_HEAP_FLAG_REQ_SIZE_PRESENT | HLE2_HEAP_FLAG_ALLOC_SEQ_PRESENT | HLE2_HEAP_FLAG_FREE_COUNT_PRESENT | HLE2_HEAP_FLAG_LAST_TOUCHED_PRESENT | HLE2_HEAP_FLAG_HAS_CANARY_PRESENT)) === 0) {
+			blk = { addr, size, bucket, free };
+		} else {
+			rawAddr = (flags & HLE2_HEAP_FLAG_RAW_ADDR_PRESENT) !== 0 ? u32[w + 3] >>> 0 : addr;
+			rawSize = (flags & HLE2_HEAP_FLAG_RAW_SIZE_PRESENT) !== 0 ? u32[w + 4] >>> 0 : size;
+			blk = {
+				addr,
+				size,
+				bucket,
+				free,
+				rawAddr,
+				rawSize,
+				requestedSize: (flags & HLE2_HEAP_FLAG_REQ_SIZE_PRESENT) !== 0 ? u32[w + 5] >>> 0 : undefined,
+				allocSeq: (flags & HLE2_HEAP_FLAG_ALLOC_SEQ_PRESENT) !== 0 ? u32[w + 6] >>> 0 : undefined,
+				freeCount: (flags & HLE2_HEAP_FLAG_FREE_COUNT_PRESENT) !== 0 ? u32[w + 7] >>> 0 : undefined,
+				lastTouchedSeq: (flags & HLE2_HEAP_FLAG_LAST_TOUCHED_PRESENT) !== 0 ? u32[w + 8] >>> 0 : undefined,
+				hasCanary: (flags & HLE2_HEAP_FLAG_HAS_CANARY_PRESENT) !== 0 ? (flags & HLE2_HEAP_FLAG_HAS_CANARY_VALUE) !== 0 : undefined,
+			};
+		}
+		const key = overrideMap !== null ? (overrideMap.get(i) ?? addr) : addr;
+		heapMap.set(key, blk);
+		if (heapByRaw !== undefined) heapByRaw.set(rawAddr, blk);
+		if (free) {
+			if (bucket >= 0 && bucket < bucketCount) {
+				freeBuckets[bucket].push(blk);
+			} else {
+				freeLarge.push(blk);
+				freeLargeEnd.set((rawAddr + rawSize) >>> 0, blk);
+			}
+		} else if (doHeal && size === QML_POOL_CHUNK_SIZE) {
+			if ((key & 3) === 0 && key + 0x24 <= memLimit) {
+				const wIdx = key >>> 2;
+				if (memU32[wIdx] === 0xffffffff && memU32[wIdx + 1] === 0xffffffff) {
+					const slot0Pool = memU32[wIdx + 8];
+					if (slot0Pool >= 0x00100000 && slot0Pool + 0x10 <= memLimit) {
+						memU32[wIdx] = 0;
+						memU32[wIdx + 1] = 0;
+					}
+				}
+			}
+		}
+		w += strideWords;
+	}
+}
+
+function buildHeapOverrideMap(u32: Uint32Array, overrideOffset: number): Map<number, number> | null {
+	const overrideCount = u32[overrideOffset] >>> 0;
+	if (overrideCount === 0) return null;
+	const map = new Map<number, number>();
+	let ow = overrideOffset + 1;
+	for (let i = 0; i < overrideCount; i++) {
+		const idx = u32[ow++] >>> 0;
+		const key = u32[ow++] >>> 0;
+		map.set(idx, key);
+	}
+	return map;
+}
+
 function restoreHeapBlockSlice(
 	memInt: GuestMemoryInternal,
 	heapBlocks: HleSnapshotMemState['heapBlocks'],
 	start: number,
 	end: number,
+	memU32?: Uint32Array,
+	memLimit?: number,
 ): void {
+	const QML_POOL_CHUNK_SIZE = 28688;
 	const heapMap = memInt.heapBlocks;
+	const heapByRaw = memInt.heapBlocksByRawAddr;
 	const freeBuckets = memInt.freeHeapBuckets;
 	const bucketCount = freeBuckets.length;
 	const freeLarge = memInt.freeLargeHeapBlocks;
 	const freeLargeEnd = memInt.freeLargeEndMap;
+	const doHeal = memU32 !== undefined && memLimit !== undefined;
 	for (let i = start; i < end; i++) {
 		const entry = heapBlocks[i];
 		const k = entry[0];
@@ -1974,7 +2369,7 @@ function restoreHeapBlockSlice(
 		heapMap.set(k, v);
 		const rawAddr = ((v as { rawAddr?: number }).rawAddr ?? v.addr) >>> 0;
 		const rawSize = ((v as { rawSize?: number }).rawSize ?? v.size) >>> 0;
-		memInt.heapBlocksByRawAddr?.set(rawAddr, v);
+		if (heapByRaw !== undefined) heapByRaw.set(rawAddr, v);
 		if (v.free) {
 			if (bucket >= 0 && bucket < bucketCount) {
 				freeBuckets[bucket].push(v);
@@ -1982,28 +2377,22 @@ function restoreHeapBlockSlice(
 				freeLarge.push(v);
 				freeLargeEnd.set((rawAddr + rawSize) >>> 0, v);
 			}
+		} else if (doHeal && v.size === QML_POOL_CHUNK_SIZE) {
+			// Repair Qt5Qml 28,688-byte (0x7008) pool chunks whose (prev, rem) header was
+			// overwritten with 0xffffffff by pre-fix qt_memfill32_sse2 64-byte overruns.
+			const addr = k >>> 0;
+			if ((addr & 3) === 0 && addr + 0x24 <= memLimit) {
+				const wIdx = addr >>> 2;
+				if (memU32[wIdx] === 0xffffffff && memU32[wIdx + 1] === 0xffffffff) {
+					const slot0Pool = memU32[wIdx + 8];
+					if (slot0Pool >= 0x00100000 && slot0Pool + 0x10 <= memLimit) {
+						memU32[wIdx] = 0;
+						memU32[wIdx + 1] = 0;
+					}
+				}
+			}
 		}
 	}
-}
-
-function healCorruptedQmlPoolChunks(mem: X86HleKernel['mem'], memInt: GuestMemoryInternal): number {
-	// Repair Qt5Qml 28,688-byte (0x7008) pool chunks whose (prev, rem) header was
-	// overwritten with 0xffffffff by pre-fix qt_memfill32_sse2 64-byte overruns.
-	const QML_POOL_CHUNK_SIZE = 28688;
-	const limit = mem.byteLength >>> 0;
-	let healed = 0;
-	for (const [rawAddr, blk] of memInt.heapBlocks.entries()) {
-		if (blk.free || blk.size !== QML_POOL_CHUNK_SIZE) continue;
-		const addr = rawAddr >>> 0;
-		if (addr + 0x24 > limit) continue;
-		if (mem.readU32(addr) !== 0xffffffff || mem.readU32((addr + 4) >>> 0) !== 0xffffffff) continue;
-		const slot0Pool = mem.readU32((addr + 0x20) >>> 0);
-		if (slot0Pool < 0x00100000 || slot0Pool + 0x10 > limit) continue;
-		mem.writeU32(addr, 0);
-		mem.writeU32((addr + 4) >>> 0, 0);
-		healed++;
-	}
-	return healed;
 }
 
 function restorePostMemoryState(
@@ -2621,9 +3010,9 @@ export function restoreX86HleSnapshot(
 ): HleSnapshotHeader {
 	const snapshot =
 		snapshotOrBytes instanceof Uint8Array
-			? decodeHleSnapshot(snapshotOrBytes, { decompress: options.decompress })
+			? decodeHleSnapshot(snapshotOrBytes, { decompress: options.decompress, decodeHeapBlocks: false })
 			: snapshotOrBytes;
-	const { header, pageBlob, bitmapBlob, pageChunks } = snapshot;
+	const { header, pageBlob, bitmapBlob, pageChunks, heapBlob } = snapshot;
 
 	const mem = kernel.mem;
 	const memInt = mem as unknown as GuestMemoryInternal;
@@ -2644,6 +3033,7 @@ export function restoreX86HleSnapshot(
 		}
 		blobLen = off;
 	}
+	let chunkHint = 0;
 	for (let i = 0; i < pageCount; ) {
 		const startIdx = pageIndices[i];
 		let runLen = 1;
@@ -2655,7 +3045,7 @@ export function restoreX86HleSnapshot(
 		const byteLen = runLen * PAGE_SIZE;
 		if (dstOff + byteLen <= memLen && srcOff + byteLen <= blobLen) {
 			if (chunkOffsets && pageChunks) {
-				copyPageRangeFromChunks(pageChunks, chunkOffsets, srcOff, u8, dstOff, byteLen);
+				chunkHint = copyPageRangeFromChunks(pageChunks, chunkOffsets, srcOff, u8, dstOff, byteLen, chunkHint);
 			} else {
 				u8.set(pageBlob.subarray(srcOff, srcOff + byteLen), dstOff);
 			}
@@ -2665,7 +3055,7 @@ export function restoreX86HleSnapshot(
 				const pSrc = (i + j) * PAGE_SIZE;
 				if (pDst + PAGE_SIZE <= memLen && pSrc + PAGE_SIZE <= blobLen) {
 					if (chunkOffsets && pageChunks) {
-						copyPageRangeFromChunks(pageChunks, chunkOffsets, pSrc, u8, pDst, PAGE_SIZE);
+						chunkHint = copyPageRangeFromChunks(pageChunks, chunkOffsets, pSrc, u8, pDst, PAGE_SIZE, chunkHint);
 					} else {
 						u8.set(pageBlob.subarray(pSrc, pSrc + PAGE_SIZE), pDst);
 					}
@@ -2676,8 +3066,13 @@ export function restoreX86HleSnapshot(
 	}
 
 	restoreMemoryMetadata(kernel, header);
-	restoreHeapBlockSlice(memInt, header.mem.heapBlocks, 0, header.mem.heapBlocks.length);
-	healCorruptedQmlPoolChunks(kernel.mem, memInt);
+	if (heapBlob && heapBlob.byteLength > 0) {
+		const parsed = getAlignedHeapU32(heapBlob);
+		const overrideMap = buildHeapOverrideMap(parsed.u32, parsed.overrideOffset);
+		restoreHeapBlocksFromBinary(memInt, parsed.u32, parsed.strideWords, overrideMap, 0, parsed.count, mem.u32, mem.byteLength >>> 0);
+	} else {
+		restoreHeapBlockSlice(memInt, header.mem.heapBlocks, 0, header.mem.heapBlocks.length, mem.u32, mem.byteLength >>> 0);
+	}
 	restorePostMemoryState(kernel, header, bitmapBlob, options);
 
 	return header;
@@ -2705,9 +3100,9 @@ export async function restoreX86HleSnapshotAsync(
 
 	const snapshot =
 		snapshotOrBytes instanceof Uint8Array
-			? decodeHleSnapshot(snapshotOrBytes, { decompress: options.decompress })
+			? decodeHleSnapshot(snapshotOrBytes, { decompress: options.decompress, decodeHeapBlocks: false })
 			: snapshotOrBytes;
-	const { header, pageBlob, bitmapBlob, pageChunks } = snapshot;
+	const { header, pageBlob, bitmapBlob, pageChunks, heapBlob } = snapshot;
 
 	const mem = kernel.mem;
 	const memInt = mem as unknown as GuestMemoryInternal;
@@ -2730,6 +3125,7 @@ export async function restoreX86HleSnapshotAsync(
 		blobLen = off;
 	}
 
+	let chunkHint = 0;
 	for (let i = 0; i < pageCount; ) {
 		const startIdx = pageIndices[i];
 		let runLen = 1;
@@ -2745,7 +3141,7 @@ export async function restoreX86HleSnapshotAsync(
 		const byteLen = runLen * PAGE_SIZE;
 		if (dstOff + byteLen <= memLen && srcOff + byteLen <= blobLen) {
 			if (chunkOffsets && pageChunks) {
-				copyPageRangeFromChunks(pageChunks, chunkOffsets, srcOff, u8, dstOff, byteLen);
+				chunkHint = copyPageRangeFromChunks(pageChunks, chunkOffsets, srcOff, u8, dstOff, byteLen, chunkHint);
 			} else {
 				u8.set(pageBlob.subarray(srcOff, srcOff + byteLen), dstOff);
 			}
@@ -2755,7 +3151,7 @@ export async function restoreX86HleSnapshotAsync(
 				const pSrc = (i + j) * PAGE_SIZE;
 				if (pDst + PAGE_SIZE <= memLen && pSrc + PAGE_SIZE <= blobLen) {
 					if (chunkOffsets && pageChunks) {
-						copyPageRangeFromChunks(pageChunks, chunkOffsets, pSrc, u8, pDst, PAGE_SIZE);
+						chunkHint = copyPageRangeFromChunks(pageChunks, chunkOffsets, pSrc, u8, pDst, PAGE_SIZE, chunkHint);
 					} else {
 						u8.set(pageBlob.subarray(pSrc, pSrc + PAGE_SIZE), pDst);
 					}
@@ -2773,20 +3169,38 @@ export async function restoreX86HleSnapshotAsync(
 	options.onProgress?.({ phase: 'pages', done: pageCount, total: pageCount });
 
 	restoreMemoryMetadata(kernel, header);
-	const heapBlocks = header.mem.heapBlocks;
-	const heapTotal = heapBlocks.length;
-	for (let i = 0; i < heapTotal; i += HEAP_BLOCK_SLICE_STRIDE) {
-		const end = Math.min(heapTotal, i + HEAP_BLOCK_SLICE_STRIDE);
-		restoreHeapBlockSlice(memInt, heapBlocks, i, end);
-		if (end < heapTotal && performance.now() - sliceStart >= budgetMs) {
-			options.onProgress?.({ phase: 'heap', done: end, total: heapTotal });
-			await yieldToMain();
-			checkAbort();
-			sliceStart = performance.now();
+	const memU32 = mem.u32;
+	const memLimit = mem.byteLength >>> 0;
+	if (heapBlob && heapBlob.byteLength > 0) {
+		const parsed = getAlignedHeapU32(heapBlob);
+		const overrideMap = buildHeapOverrideMap(parsed.u32, parsed.overrideOffset);
+		const heapTotal = parsed.count;
+		for (let i = 0; i < heapTotal; i += HEAP_BLOCK_SLICE_STRIDE) {
+			const end = Math.min(heapTotal, i + HEAP_BLOCK_SLICE_STRIDE);
+			restoreHeapBlocksFromBinary(memInt, parsed.u32, parsed.strideWords, overrideMap, i, end, memU32, memLimit);
+			if (end < heapTotal && performance.now() - sliceStart >= budgetMs) {
+				options.onProgress?.({ phase: 'heap', done: end, total: heapTotal });
+				await yieldToMain();
+				checkAbort();
+				sliceStart = performance.now();
+			}
 		}
+		options.onProgress?.({ phase: 'heap', done: heapTotal, total: heapTotal });
+	} else {
+		const heapBlocks = header.mem.heapBlocks;
+		const heapTotal = heapBlocks.length;
+		for (let i = 0; i < heapTotal; i += HEAP_BLOCK_SLICE_STRIDE) {
+			const end = Math.min(heapTotal, i + HEAP_BLOCK_SLICE_STRIDE);
+			restoreHeapBlockSlice(memInt, heapBlocks, i, end, memU32, memLimit);
+			if (end < heapTotal && performance.now() - sliceStart >= budgetMs) {
+				options.onProgress?.({ phase: 'heap', done: end, total: heapTotal });
+				await yieldToMain();
+				checkAbort();
+				sliceStart = performance.now();
+			}
+		}
+		options.onProgress?.({ phase: 'heap', done: heapTotal, total: heapTotal });
 	}
-	options.onProgress?.({ phase: 'heap', done: heapTotal, total: heapTotal });
-	healCorruptedQmlPoolChunks(kernel.mem, memInt);
 
 	if (performance.now() - sliceStart >= budgetMs) {
 		await yieldToMain();

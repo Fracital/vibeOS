@@ -914,7 +914,8 @@ test('computeVibeDosCanvasCursorPolicy enforces strict mutual exclusion and poin
 	assert.equal(normalNoCss.showOverlay, false);
 	assert.equal(normalNoCss.cursor, 'default');
 
-	// Pointer leave / blur (over = false): overlay hidden and cursor resets to default (no stale url()).
+	// Pointer leave / blur while live (over = false): overlay hidden, guest CSS cursor preserved
+	// so crossing onto the bottom statusbar chin or re-entering never flashes host OS 'default'.
 	const afterLeave = computeVibeDosCanvasCursorPolicy({
 		live: true,
 		over: false,
@@ -930,8 +931,27 @@ test('computeVibeDosCanvasCursorPolicy enforces strict mutual exclusion and poin
 		cssCursor: 'url("/vibedos-boot/cursors-xp/arrow.png") 0 0, default',
 	});
 	assert.equal(afterLeave.showOverlay, false);
-	assert.equal(afterLeave.cursor, 'default');
+	assert.equal(afterLeave.cursor, 'url("/vibedos-boot/cursors-xp/arrow.png") 0 0, default');
 	assert.equal(afterLeave.hideHostCursor, false);
+
+	// Paused / stopped (live = false): overlay hidden and cursor resets to 'default'.
+	const afterPause = computeVibeDosCanvasCursorPolicy({
+		live: false,
+		over: true,
+		locked: false,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: true,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: false,
+		hasSystemCursor: true,
+		hasPickedBitmap: true,
+		cssCursor: 'url("/vibedos-boot/cursors-xp/arrow.png") 0 0, default',
+	});
+	assert.equal(afterPause.showOverlay, false);
+	assert.equal(afterPause.cursor, 'default');
+	assert.equal(afterPause.hideHostCursor, false);
 
 	// Explicit desktop Pointer Lock (locked = true, guestRawCapture = false): overlay active and CSS cursor MUST be 'none'.
 	const desktopLock = computeVibeDosCanvasCursorPolicy({

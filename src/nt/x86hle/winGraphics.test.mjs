@@ -595,3 +595,54 @@ test('D3D11 ID3D11DeviceContext: DrawIndexed, scissor rects, UpdateSubresource, 
 	assert.equal(callCom(ctx, 14, [mem.readU32(ppIb2), 0, 1, 0, pMapped]), 0); // Map
 	assert.equal(mem.readU32(mem.readU32(pMapped)), 0x11223344);
 });
+
+test('OpenGL32 VAO and GL3 core entrypoints pop exact stdcall args without WebGL2', () => {
+	const { callStdcall, cpu, mem } = createHarness();
+	const hglrc = callStdcall('opengl32.dll', 'wglCreateContext', [0x1234]);
+	assert.equal(callStdcall('opengl32.dll', 'wglMakeCurrent', [0x1234, hglrc]), 1);
+
+	const vaoPtr = mem.heapAlloc(8, true);
+	const espBeforeGen = cpu.regs[4];
+	callStdcall('opengl32.dll', 'glGenVertexArrays', [2, vaoPtr]);
+	assert.equal(cpu.regs[4], espBeforeGen, 'glGenVertexArrays must pop 2 args');
+	const vao1 = mem.readU32(vaoPtr);
+	const vao2 = mem.readU32(vaoPtr + 4);
+	assert.notEqual(vao1, 0);
+	assert.notEqual(vao2, 0);
+	assert.notEqual(vao1, vao2);
+
+	assert.equal(callStdcall('opengl32.dll', 'glIsVertexArray', [vao1]), 1);
+	assert.equal(callStdcall('opengl32.dll', 'glIsVertexArray', [0]), 0);
+
+	const espBeforeBind = cpu.regs[4];
+	callStdcall('opengl32.dll', 'glBindVertexArray', [vao1]);
+	assert.equal(cpu.regs[4], espBeforeBind, 'glBindVertexArray must pop 1 arg');
+
+	const espBeforeDel = cpu.regs[4];
+	callStdcall('opengl32.dll', 'glDeleteVertexArrays', [1, vaoPtr]);
+	assert.equal(cpu.regs[4], espBeforeDel, 'glDeleteVertexArrays must pop 2 args');
+	assert.equal(callStdcall('opengl32.dll', 'glIsVertexArray', [vao1]), 0);
+	assert.equal(callStdcall('opengl32.dll', 'glIsVertexArray', [vao2]), 1);
+
+	// GL3 shader/program/FBO and fallback stdcall arities
+	const prog = callStdcall('opengl32.dll', 'glCreateProgram', []);
+	const sh = callStdcall('opengl32.dll', 'glCreateShader', [0x8b31]);
+	assert.notEqual(prog, 0);
+	assert.notEqual(sh, 0);
+	const statusPtr = mem.heapAlloc(4, true);
+	callStdcall('opengl32.dll', 'glGetShaderiv', [sh, 0x8b81, statusPtr]);
+	assert.equal(mem.readU32(statusPtr), 1);
+	mem.writeU32(statusPtr, 0);
+	callStdcall('opengl32.dll', 'glGetProgramiv', [prog, 0x8b82, statusPtr]);
+	assert.equal(mem.readU32(statusPtr), 1);
+	assert.equal(callStdcall('opengl32.dll', 'glCheckFramebufferStatus', [0x8d40]), 0x8cd5);
+
+	// Verify GL3 fallback table pops exact stdcall stack counts
+	const espBeforeFallback = cpu.regs[4];
+	callStdcall('opengl32.dll', 'glBindBuffer', [0x8892, 1]);
+	callStdcall('opengl32.dll', 'glDrawBuffer', [0x0405]);
+	callStdcall('opengl32.dll', 'glPointSize', [0x3f800000]);
+	callStdcall('opengl32.dll', 'glVertexAttribPointer', [0, 3, 0x1406, 0, 12, 0]);
+	callStdcall('opengl32.dll', 'glDepthRange', [...f64Pair(0.0), ...f64Pair(1.0)]);
+	assert.equal(cpu.regs[4], espBeforeFallback, 'GL3 fallback calls must preserve esp');
+});

@@ -674,21 +674,59 @@ def(U32, 'GetLayeredWindowAttributes', 4, (c) => {
 	if (c.arg(3) !== 0) c.mem.writeU32(c.arg(3), v[2]);
 	c.ok();
 });
+const ULW_COLORKEY = 0x0000_0001;
+const ULW_ALPHA = 0x0000_0002;
+const SWP_NOSIZE = 0x0001;
+const SWP_NOMOVE = 0x0002;
+const SWP_NOZORDER = 0x0004;
+const SWP_NOREDRAW = 0x0008;
+const SWP_NOACTIVATE = 0x0010;
+
 async function blitLayeredWindow(
 	c: CoverageCall,
 	hwnd: number,
+	pptDst: number,
 	psize: number,
 	hdcSrc: number,
 	pptSrc: number,
+	crKey: number,
+	pblend: number,
+	dwFlags: number,
 	prcDirty = 0,
 ): Promise<void> {
-	if (hwnd === 0 || hdcSrc === 0) return;
-	let w = 0;
-	let h = 0;
-	if (psize !== 0) {
+	if (hwnd === 0) return;
+	const existing = c.host.windows?.get?.(hwnd >>> 0);
+	let dstX = existing ? existing.x : 0;
+	let dstY = existing ? existing.y : 0;
+	let w = existing ? existing.width : 0;
+	let h = existing ? existing.height : 0;
+	const hasMove = pptDst !== 0;
+	const hasSize = psize !== 0;
+	if (hasMove) {
+		dstX = c.mem.readI32(pptDst);
+		dstY = c.mem.readI32(pptDst + 4);
+	}
+	if (hasSize) {
 		w = c.mem.readI32(psize);
 		h = c.mem.readI32(psize + 4);
 	}
+	// Layered popups (e.g. Qt QMenu / QWindowsLayeredWindow) are often created at 1x1
+	// and resized/positioned via UpdateLayeredWindow before their first visible blit.
+	const needMove = hasMove && (!existing || existing.x !== dstX || existing.y !== dstY);
+	const needSize = hasSize && w > 0 && h > 0 && (!existing || existing.width !== w || existing.height !== h);
+	if (needMove || needSize) {
+		let swpFlags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW;
+		if (!needMove) swpFlags |= SWP_NOMOVE;
+		if (!needSize) swpFlags |= SWP_NOSIZE;
+		await c.callHle(U32, 'SetWindowPos', [hwnd, 0, dstX, dstY, w, h, swpFlags]);
+	}
+	if (dwFlags & (ULW_COLORKEY | ULW_ALPHA)) {
+		const prev = layered.get(hwnd) ?? [0, 255, 0];
+		const key = dwFlags & ULW_COLORKEY ? crKey : prev[0];
+		const alpha = dwFlags & ULW_ALPHA && pblend !== 0 ? c.mem.readU8(pblend + 2) & 0xff : prev[1];
+		layered.set(hwnd, [key, alpha, dwFlags & (ULW_COLORKEY | ULW_ALPHA)]);
+	}
+	if (hdcSrc === 0) return;
 	if (w <= 0 || h <= 0) {
 		const win = c.host.windows?.get?.(hwnd >>> 0);
 		if (win) {
@@ -723,7 +761,17 @@ async function blitLayeredWindow(
 }
 
 def(U32, 'UpdateLayeredWindow', 9, async (c) => {
-	await blitLayeredWindow(c, c.arg(0), c.arg(3), c.arg(4), c.arg(5));
+	await blitLayeredWindow(
+		c,
+		c.arg(0),
+		c.arg(2),
+		c.arg(3),
+		c.arg(4),
+		c.arg(5),
+		c.arg(6),
+		c.arg(7),
+		c.arg(8),
+	);
 	c.ok();
 });
 def(U32, 'UpdateLayeredWindowIndirect', 2, async (c) => {
@@ -732,9 +780,13 @@ def(U32, 'UpdateLayeredWindowIndirect', 2, async (c) => {
 		await blitLayeredWindow(
 			c,
 			c.arg(0),
+			c.mem.readU32(info + 8),
 			c.mem.readU32(info + 12),
 			c.mem.readU32(info + 16),
 			c.mem.readU32(info + 20),
+			c.mem.readU32(info + 24),
+			c.mem.readU32(info + 28),
+			c.mem.readU32(info + 32),
 			c.mem.readU32(info + 36),
 		);
 	}

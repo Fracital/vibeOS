@@ -894,6 +894,9 @@ export class X86HleKernel {
 	private readonly missingDlls = new Set<string>();
 	private readonly timers = new Map<string, RegisteredTimer>();
 	private lastRenderedTreeVersion = -1;
+	private activeCoopMaxGuard = 2_000_000;
+	private activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
+	private coopRoundRobinCursor = 0;
 	private coopExecInProgress = false;
 	macrotaskYieldEnabled: boolean;
 	private readonly eipRing = new Uint32Array(32);
@@ -911,6 +914,7 @@ export class X86HleKernel {
 			thread: ManagedThread;
 			ctx: CooperativeCpuContext;
 			waitingForMessage: boolean;
+			msgOnlyWait?: boolean;
 		}
 	>();
 
@@ -2616,6 +2620,9 @@ export class X86HleKernel {
 
 		this.maybePromoteJit();
 		await this.awaitInitialAot();
+		const mainWasWaiting =
+			this.win32.waitingForMessage || this.win32.waitingForConsoleInput || this.cpu.halted;
+		const hadQueuedInput = this.win32.hasQueuedMessages();
 		this.win32.interactiveMode = true;
 		this.win32.waitingForMessage = false;
 		this.win32.waitingForConsoleInput = false;
@@ -2660,18 +2667,13 @@ export class X86HleKernel {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
 			}
 
-			if (!this.win32.exited && !this.win32.inCooperativeThread) {
+			const deferCoopUntilAfterMain =
+				hasVisibleWindow && maxWallMs < 100 && (!mainWasWaiting || hadQueuedInput);
+			if (!deferCoopUntilAfterMain && !this.win32.exited && !this.win32.inCooperativeThread) {
 				if (this.win32.mainSignaledEventGraceFrames > 0) {
 					this.win32.mainSignaledEventGraceFrames--;
 				} else {
-					const coopThreads = this.threads.getRunnableCooperativeThreads(
-						this.threads.getCurrentTid(),
-						performance.now(),
-					);
-					for (const ct of coopThreads) {
-						if (this.suspendedGuiThreads.has(ct.tid)) continue;
-						await this.threads.runThreadCooperative(ct);
-					}
+					await this.pumpRunnableCooperativeThreads(hasVisibleWindow && maxWallMs < 100);
 				}
 			}
 
@@ -2823,6 +2825,15 @@ export class X86HleKernel {
 				performance.now() < deadline
 			) {
 				await this.pumpSuspendedGuiThread(maxInstructions, deadline);
+			}
+
+			if (deferCoopUntilAfterMain && !this.win32.exited && !this.win32.inCooperativeThread) {
+				if (this.win32.mainSignaledEventGraceFrames > 0) {
+					this.win32.mainSignaledEventGraceFrames--;
+				} else {
+					const mainBusy = !this.win32.waitingForMessage && !this.cpu.halted;
+					await this.pumpRunnableCooperativeThreads(true, mainBusy);
+				}
 			}
 		} catch (err) {
 			this.handleGuestExecutionError(err);
@@ -3006,12 +3017,16 @@ export class X86HleKernel {
 					return;
 				}
 			}
-			// During pre-window cold boot, large-image splash startup, or an active
-			// post-resize settle burst, yield via macrotask instead of waiting on a
-			// 16.67 ms vsync callback that stalls in headless or backgrounded tabs.
+			// During pre-window cold boot, large-image splash startup, an active
+			// post-resize settle burst, or while the guest is actively working / has
+			// queued messages, yield via macrotask instead of waiting on a 16.67 ms
+			// vsync callback that cuts interactive throughput in half and stalls in
+			// headless or backgrounded tabs.
 			if (
 				(bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && getBootBudgetPhase() !== 'steady') ||
-				isResizeSettling()
+				isResizeSettling() ||
+				!this.win32.waitingForMessage ||
+				this.win32.hasQueuedMessages()
 			) {
 				yieldThenTick();
 				return;
@@ -3464,7 +3479,9 @@ export class X86HleKernel {
 		// 2,000,000-insn guard with no wall-clock preemption is now the default.
 		void gCoop.__vibeLegacyCoopPreemption;
 		const noCoopPreempt = Boolean(gCoop.__vibeNoCoopPreempt);
-		const maxGuard = noCoopPreempt ? Number.POSITIVE_INFINITY : 2_000_000;
+		const maxGuard = noCoopPreempt ? Number.POSITIVE_INFINITY : this.activeCoopMaxGuard;
+		const coopDeadline = noCoopPreempt ? Number.POSITIVE_INFINITY : this.activeCoopDeadlineMs;
+		const burstCap = Number.isFinite(coopDeadline) ? 25_000 : 100_000;
 		const onSyncHle = this.getSyncHleHook(
 			() =>
 				thread.terminated ||
@@ -3500,25 +3517,28 @@ export class X86HleKernel {
 						if (this.jit) {
 							const burst = this.jit.tryExecuteBurst(
 								this.cpu,
-								Math.min(maxGuard - guard, 100_000),
+								Math.min(maxGuard - guard, burstCap),
 								WNDPROC_RETURN_SENTINEL,
 								onSyncHle,
 							);
 							if (burst > 0) {
 								guard += burst;
+								if (performance.now() >= coopDeadline) break;
 								continue;
 							}
 						}
 						if (this.cpu.jitEnabled) {
 							this.recordEipTrace(this.cpu.eip);
 							this.checkWildJumpBeforeStep();
-							const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, 100_000), onSyncHle);
+							const burst = this.cpu.stepBurst(Math.min(maxGuard - guard, burstCap), onSyncHle);
 							if (burst > 0) {
 								this.recordEipTrace(this.cpu.eip);
 								guard += burst;
+								if (performance.now() >= coopDeadline) break;
 								continue;
 							}
 						}
+						if (performance.now() >= coopDeadline) break;
 						this.recordEipTrace(this.cpu.eip);
 						this.checkWildJumpBeforeStep();
 						guard++;
@@ -3540,7 +3560,21 @@ export class X86HleKernel {
 							continue;
 						}
 						this.emitWildJumpTrace(`GuestMemoryError(${err.message})`, this.cpu.eip, true);
-						const msg = `[x86hle] Cooperative worker tid=0x${thread.tid.toString(16)} terminated on unhandled access violation (0xc0000005) at eip=0x${(this.cpu.eip >>> 0).toString(16)} addr=0x${(err.addr >>> 0).toString(16)}\n`;
+						const faultEip = this.cpu.eip >>> 0;
+						let faultMod = 'none';
+						for (const mod of this.moduleLoader.modulesByHandle.values()) {
+							if (faultEip >= mod.loadBase && faultEip < mod.loadBase + mod.sizeOfImage) {
+								faultMod = `${mod.name}+0x${(faultEip - mod.loadBase).toString(16)}`;
+								break;
+							}
+						}
+						let codeHex = '';
+						const dumpStart = (faultEip - 16) >>> 0;
+						for (let i = 0; i < 32; i++) {
+							if (!this.mem.isMapped((dumpStart + i) >>> 0, 1)) break;
+							codeHex += this.mem.readU8((dumpStart + i) >>> 0).toString(16).padStart(2, '0');
+						}
+						const msg = `[x86hle] Cooperative worker tid=0x${thread.tid.toString(16)} terminated on unhandled access violation (0xc0000005) at eip=0x${faultEip.toString(16)} (${faultMod}) addr=0x${(err.addr >>> 0).toString(16)} code[-16..+16]=${codeHex}\n`;
 						this.callbacks.onStderr?.(msg);
 						console.error(msg.trimEnd());
 						thread.savedContext = undefined;
@@ -3557,10 +3591,12 @@ export class X86HleKernel {
 			if (!workerAborted) {
 				if (this.win32.waitingForMessage && !thread.terminated && !this.win32.exited) {
 					const parkedCtx = this.captureCpuContext();
+					const msgOnlyWait = this.win32.waitHandleCount === 0 && this.win32.sleepUntilMs === 0;
 					this.suspendedGuiThreads.set(thread.tid, {
 						thread,
 						ctx: parkedCtx,
 						waitingForMessage: true,
+						msgOnlyWait,
 					});
 					// Keep a restorable copy on the thread itself so thread.savedContext is
 					// never undefined while thread.contextInitialized is true.
@@ -3607,6 +3643,54 @@ export class X86HleKernel {
 		}
 	}
 
+	private async pumpRunnableCooperativeThreads(
+		interactiveBounded: boolean,
+		mainBusy = false,
+	): Promise<void> {
+		const coopThreads = this.threads.getRunnableCooperativeThreads(
+			this.threads.getCurrentTid(),
+			performance.now(),
+		);
+		const eligible = coopThreads.filter((ct) => !this.suspendedGuiThreads.has(ct.tid));
+		const count = eligible.length;
+		if (count === 0) return;
+
+		const prevMaxGuard = this.activeCoopMaxGuard;
+		const prevDeadline = this.activeCoopDeadlineMs;
+		try {
+			if (!interactiveBounded || (!mainBusy && count === 1)) {
+				this.activeCoopMaxGuard = 2_000_000;
+				this.activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
+				for (const ct of eligible) {
+					if (this.win32.exited) break;
+					await this.threads.runThreadCooperative(ct);
+				}
+				return;
+			}
+
+			// In interactive GUI frames, bound background cooperative workers (such as
+			// OpenSSL/BoringSSL bn_mul_mont TLS handshakes) in round-robin order so they
+			// never starve the GUI thread or QSGRenderThread.
+			const perThreadMaxGuard = mainBusy ? 50_000 : 250_000;
+			const perThreadWallMs = mainBusy ? 4 : 16;
+			const startIdx = this.coopRoundRobinCursor % count;
+			let ran = 0;
+			for (let i = 0; i < count; i++) {
+				if (this.win32.exited) break;
+				const ct = eligible[(startIdx + i) % count];
+				this.activeCoopMaxGuard = perThreadMaxGuard;
+				this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
+				await this.threads.runThreadCooperative(ct);
+				ran++;
+				if (mainBusy) break;
+			}
+			this.coopRoundRobinCursor = (startIdx + Math.max(1, ran)) % count;
+		} finally {
+			this.activeCoopMaxGuard = prevMaxGuard;
+			this.activeCoopDeadlineMs = prevDeadline;
+		}
+	}
+
 	private async pumpSuspendedGuiThread(maxInstructions: number, deadline: number): Promise<void> {
 		if (this.suspendedGuiThreads.size === 0 || this.win32.exited) return;
 		const entries = Array.from(this.suspendedGuiThreads.entries());
@@ -3624,6 +3708,15 @@ export class X86HleKernel {
 				continue;
 			}
 			if (performance.now() >= deadline) break;
+			if (
+				state.msgOnlyWait &&
+				state.thread.tid !== this.threads.mainTid &&
+				!this.win32.hasWakeableMessageForThread(tid)
+			) {
+				// Avoid waking Qt worker dispatchers parked in MsgWaitForMultipleObjectsEx(0, NULL, INFINITE)
+				// when no message, timer, or paint event is pending for that thread.
+				continue;
+			}
 
 			const invalidReason = this.validateCooperativeResumeContext(state.thread, state.ctx);
 			if (invalidReason !== null) {

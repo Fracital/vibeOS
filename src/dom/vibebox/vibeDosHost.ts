@@ -644,8 +644,12 @@ export function computeVibeDosCanvasCursorPolicy(
 	// Never show a virtual DOM cursor overlay in normal mouse-integration mode: only use the
 	// virtual overlay during explicit desktop Pointer Lock (locked && !guestRawCapture), where
 	// the browser hides the OS cursor. Never return cursor: 'none' outside explicit Pointer Lock.
+	// Keep the guest CSS cursor across pointerleave/blur while live so hovering the bottom
+	// statusbar chin or re-entering the iframe never flashes or sticks on host OS 'default'.
+	// Only reset to 'default' when paused/stopped or when no valid CSS cursor is available.
 	const showOverlay = showDom && input.locked && !input.guestRawCapture;
-	const effectiveCss = showDom && !input.locked ? input.cssCursor : null;
+	const canApplyCss = input.live && input.hostDomCursorActive && effectiveHasBitmap && !input.locked;
+	const effectiveCss = canApplyCss ? input.cssCursor : null;
 	const cursor = showOverlay ? 'none' : (effectiveCss ?? (input.locked ? 'none' : 'default'));
 	return {
 		allowGuestHide,
@@ -3723,7 +3727,11 @@ class VibeDosHostApp {
 			edge: 'enter' | 'move' | 'down' | 'up' = 'move'
 		): void => {
 			if (edge === 'enter' || edge === 'move' || edge === 'down') {
+				const wasInsideContainer = this.pointerInsideContainer;
 				this.pointerInsideContainer = true;
+				if (!wasInsideContainer) {
+					this.updateCanvasCursor();
+				}
 			}
 			// the visible cursor follows the host pointer first, whatever the guest is doing
 			this.lastPointerClientX = event.clientX;
@@ -3800,7 +3808,10 @@ class VibeDosHostApp {
 		};
 
 		this.onCanvasPointerEnter = (event: PointerEvent) => {
-			this.pointerInsideContainer = true;
+			if (!this.pointerInsideContainer) {
+				this.pointerInsideContainer = true;
+				this.updateCanvasCursor();
+			}
 			forwardMouse(event, 'enter');
 		};
 		this.onCanvasPointerLeave = (event: PointerEvent) => {

@@ -772,6 +772,9 @@ interface GlContext {
 	texture2D: boolean;
 	boundTexture2D: number;
 	nextTextureId: number;
+	nextGlObjectId: number;
+	vaos: Set<number>;
+	boundVao: number;
 	textures: Map<number, SoftwareTexture>;
 	unpackAlignment: number;
 	lastError: number;
@@ -2352,6 +2355,9 @@ export class Win32GraphicsEngine {
 			texture2D: false,
 			boundTexture2D: 0,
 			nextTextureId: 1,
+			nextGlObjectId: 1,
+			vaos: new Set(),
+			boundVao: 0,
 			textures: new Map(),
 			unpackAlignment: 4,
 			lastError: 0,
@@ -3625,6 +3631,98 @@ export class Win32GraphicsEngine {
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
+			case 'glGenVertexArrays': {
+				const n = Math.max(0, readArg(cpu, 0) | 0);
+				const idsPtr = readArg(cpu, 1) >>> 0;
+				const ctx = this.getOrCreateActiveGlContext();
+				if (idsPtr !== 0) {
+					for (let i = 0; i < n; i++) {
+						const id = ctx.nextGlObjectId++;
+						ctx.vaos.add(id);
+						mem.writeU32(idsPtr + i * 4, id);
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glDeleteVertexArrays': {
+				const n = Math.max(0, readArg(cpu, 0) | 0);
+				const idsPtr = readArg(cpu, 1) >>> 0;
+				const ctx = this.getOrCreateActiveGlContext();
+				if (idsPtr !== 0) {
+					for (let i = 0; i < n; i++) {
+						const id = mem.readU32(idsPtr + i * 4) >>> 0;
+						ctx.vaos.delete(id);
+						if (ctx.boundVao === id) ctx.boundVao = 0;
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glBindVertexArray': {
+				const ctx = this.getOrCreateActiveGlContext();
+				ctx.boundVao = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glIsVertexArray': {
+				const ctx = this.getOrCreateActiveGlContext();
+				const id = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, id !== 0 && ctx.vaos.has(id) ? 1 : 0, 1);
+				return true;
+			}
+			case 'glGenBuffers':
+			case 'glGenFramebuffers':
+			case 'glGenRenderbuffers':
+			case 'glGenQueries':
+			case 'glGenSamplers': {
+				const n = Math.max(0, readArg(cpu, 0) | 0);
+				const idsPtr = readArg(cpu, 1) >>> 0;
+				const ctx = this.getOrCreateActiveGlContext();
+				if (idsPtr !== 0) {
+					for (let i = 0; i < n; i++) {
+						mem.writeU32(idsPtr + i * 4, ctx.nextGlObjectId++);
+					}
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glCreateShader': {
+				const ctx = this.getOrCreateActiveGlContext();
+				returnStdcall(cpu, ctx.nextGlObjectId++, 1);
+				return true;
+			}
+			case 'glCreateProgram': {
+				const ctx = this.getOrCreateActiveGlContext();
+				returnStdcall(cpu, ctx.nextGlObjectId++, 0);
+				return true;
+			}
+			case 'glGetShaderiv':
+			case 'glGetProgramiv': {
+				const pname = readArg(cpu, 1) >>> 0;
+				const params = readArg(cpu, 2) >>> 0;
+				if (params !== 0) {
+					// GL_COMPILE_STATUS (0x8b81), GL_LINK_STATUS (0x8b82), GL_VALIDATE_STATUS (0x8b83)
+					const val = pname === 0x8b81 || pname === 0x8b82 || pname === 0x8b83 ? 1 : 0;
+					mem.writeU32(params, val);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glGetShaderInfoLog':
+			case 'glGetProgramInfoLog': {
+				const maxLen = readArg(cpu, 1) | 0;
+				const lengthPtr = readArg(cpu, 2) >>> 0;
+				const infoLog = readArg(cpu, 3) >>> 0;
+				if (lengthPtr !== 0) mem.writeU32(lengthPtr, 0);
+				if (infoLog !== 0 && maxLen > 0) mem.writeU8(infoLog, 0);
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glCheckFramebufferStatus': {
+				returnStdcall(cpu, 0x8cd5 /* GL_FRAMEBUFFER_COMPLETE */, 1);
+				return true;
+			}
 			case 'glGetError': {
 				const ctx = this.getOrCreateActiveGlContext();
 				const err = ctx.lastError;
@@ -3632,8 +3730,77 @@ export class Win32GraphicsEngine {
 				returnStdcall(cpu, err, 0);
 				return true;
 			}
-			default:
+			default: {
+				// Keep software opengl32.dll stdcall stack balanced for GL3/GLES2
+				// entrypoints when WebGL2 is unavailable (e.g. headless Node) or no
+				// WebGL2 bridge is bound on the active context.
+				const gl3FallbackArity: Record<string, number> = {
+					glActiveTexture: 1, glAttachShader: 2, glBeginQuery: 2,
+					glBindAttribLocation: 3, glBindBuffer: 2, glBindBufferBase: 3,
+					glBindBufferRange: 5, glBindFragDataLocation: 3, glBindFramebuffer: 2,
+					glBindRenderbuffer: 2, glBindSampler: 2, glBindVertexArray: 1,
+					glBlendColor: 4, glBlendEquation: 1, glBlendEquationSeparate: 2,
+					glBlendFuncSeparate: 4, glBlitFramebuffer: 10, glBufferData: 4,
+					glBufferSubData: 4, glCheckFramebufferStatus: 1, glClearBufferfi: 4,
+					glClearBufferfv: 3, glClearBufferiv: 3, glClearBufferuiv: 3,
+					glClearDepthf: 1, glClientWaitSync: 4, glColorMaski: 5,
+					glCompileShader: 1, glCompressedTexImage2D: 8, glCompressedTexSubImage2D: 9,
+					glCopyTexImage2D: 8, glCreateProgram: 0, glCreateShader: 1,
+					glDebugMessageCallback: 2, glDebugMessageCallbackARB: 2,
+					glDebugMessageControl: 6, glDebugMessageControlARB: 6,
+					glDeleteBuffers: 2, glDeleteFramebuffers: 2, glDeleteProgram: 1,
+					glDeleteQueries: 2, glDeleteRenderbuffers: 2, glDeleteSamplers: 2,
+					glDeleteShader: 1, glDeleteSync: 1, glDeleteVertexArrays: 2,
+					glDepthRange: 4, glDepthRangef: 2, glDetachShader: 2,
+					glDisableVertexAttribArray: 1, glDrawArraysInstanced: 4, glDrawBuffer: 1,
+					glDrawBuffers: 2, glDrawElementsInstanced: 5, glDrawRangeElements: 6,
+					glEnableVertexAttribArray: 1, glEndQuery: 1, glFenceSync: 2,
+					glFlushMappedBufferRange: 3, glFramebufferRenderbuffer: 4,
+					glFramebufferTexture2D: 5, glFramebufferTextureLayer: 5,
+					glGenBuffers: 2, glGenerateMipmap: 1, glGenFramebuffers: 2,
+					glGenQueries: 2, glGenRenderbuffers: 2, glGenSamplers: 2,
+					glGenVertexArrays: 2, glGetActiveAttrib: 7, glGetActiveUniform: 7,
+					glGetAttachedShaders: 4, glGetAttribLocation: 2, glGetBooleanv: 2,
+					glGetBufferParameteriv: 3, glGetFloatv: 2, glGetFragDataLocation: 2,
+					glGetFramebufferAttachmentParameteriv: 4, glGetProgramInfoLog: 4,
+					glGetProgramiv: 3, glGetQueryObjecti64v: 3, glGetQueryObjectiv: 3,
+					glGetQueryObjectui64v: 3, glGetQueryObjectuiv: 3,
+					glGetRenderbufferParameteriv: 3, glGetShaderInfoLog: 4,
+					glGetShaderPrecisionFormat: 4, glGetShaderSource: 4, glGetShaderiv: 3,
+					glGetSynciv: 5, glGetTexParameterfv: 3, glGetTexParameteriv: 3,
+					glGetUniformBlockIndex: 2, glGetUniformLocation: 2, glGetUniformfv: 3,
+					glGetUniformiv: 3, glGetVertexAttribPointerv: 3, glGetVertexAttribfv: 3,
+					glGetVertexAttribiv: 3, glHint: 2, glInvalidateFramebuffer: 3,
+					glIsBuffer: 1, glIsEnabled: 1, glIsFramebuffer: 1, glIsProgram: 1,
+					glIsRenderbuffer: 1, glIsShader: 1, glIsSync: 1, glIsTexture: 1,
+					glIsVertexArray: 1, glLineWidth: 1, glLinkProgram: 1,
+					glMapBuffer: 2, glMapBufferRange: 4, glObjectLabel: 4, glPointSize: 1,
+					glPopDebugGroup: 0, glPushDebugGroup: 4, glQueryCounter: 2,
+					glReleaseShaderCompiler: 0, glRenderbufferStorage: 4,
+					glRenderbufferStorageMultisample: 5, glSampleCoverage: 2,
+					glSamplerParameterf: 3, glSamplerParameteri: 3, glShaderBinary: 5,
+					glShaderSource: 4, glStencilFuncSeparate: 4, glStencilMaskSeparate: 2,
+					glStencilOpSeparate: 4, glTexImage3D: 10, glTexParameteriv: 3,
+					glTexStorage2D: 5, glTexStorage3D: 6, glTexSubImage3D: 11,
+					glUniform1f: 2, glUniform1fv: 3, glUniform1i: 2, glUniform1iv: 3,
+					glUniform1uiv: 3, glUniform2f: 3, glUniform2fv: 3, glUniform2i: 3,
+					glUniform2iv: 3, glUniform2uiv: 3, glUniform3f: 4, glUniform3fv: 3,
+					glUniform3i: 4, glUniform3iv: 3, glUniform3uiv: 3, glUniform4f: 5,
+					glUniform4fv: 3, glUniform4i: 5, glUniform4iv: 3, glUniform4uiv: 3,
+					glUniformBlockBinding: 3, glUniformMatrix2fv: 4, glUniformMatrix3fv: 4,
+					glUniformMatrix4fv: 4, glUnmapBuffer: 1, glUseProgram: 1,
+					glValidateProgram: 1, glVertexAttrib1f: 2, glVertexAttrib1fv: 2,
+					glVertexAttrib2f: 3, glVertexAttrib2fv: 2, glVertexAttrib3f: 4,
+					glVertexAttrib3fv: 2, glVertexAttrib4f: 5, glVertexAttrib4fv: 2,
+					glVertexAttribDivisor: 2, glVertexAttribIPointer: 5,
+					glVertexAttribPointer: 6, glWaitSync: 4,
+				};
+				if (fn in gl3FallbackArity) {
+					returnStdcall(cpu, 0, gl3FallbackArity[fn]);
+					return true;
+				}
 				return false;
+			}
 		}
 	}
 

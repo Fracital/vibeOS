@@ -1286,3 +1286,78 @@ test('all audited [[noreturn]] msvcp140/vcruntime140/CRT handlers unwind or halt
 		assert.notEqual(subCpu.eip >>> 0, retAddr, `${dll}!${fn} must not return to caller`);
 	}
 });
+
+test('msvcp140!basic_streambuf::xsputn stub executes from a dedicated PAGE_EXECUTE_READ page', () => {
+	const { mem, cpu, callStdcall, pack } = createHarness();
+	const sb = mem.heapAlloc(0x40, true);
+	const str = mem.heapAlloc(16, true);
+	mem.writeBytes(str, new TextEncoder().encode('hello'));
+	// Leave put area pointers null so xsputn routes to ensureStreambufXsputnStub.
+	cpu.ecx = sb;
+	const retAddr = 0x0040_3000;
+	const espBefore = cpu.esp;
+	cpu.esp = (cpu.esp - 4) >>> 0;
+	mem.writeU32(cpu.esp, 0); // count high dword
+	cpu.esp = (cpu.esp - 4) >>> 0;
+	mem.writeU32(cpu.esp, 5); // count low dword
+	cpu.esp = (cpu.esp - 4) >>> 0;
+	mem.writeU32(cpu.esp, str); // const char* ptr
+	cpu.esp = (cpu.esp - 4) >>> 0;
+	mem.writeU32(cpu.esp, retAddr);
+	const handled = pack.dispatch(cpu, 'msvcp140.dll', '?xsputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MAE_JPBD_J@Z');
+	assert.equal(handled, true);
+	const stubAddr = cpu.eip >>> 0;
+	assert.notEqual(stubAddr, 0);
+	assert.notEqual(stubAddr, retAddr);
+	assert.equal(mem.getPageProtect(stubAddr), 0x20, 'xsputn stub must reside on a PAGE_EXECUTE_READ page');
+	assert.equal(mem.getPageProtect(sb), 0x04, 'neighboring heap allocation must stay PAGE_READWRITE');
+	cpu.esp = espBefore;
+	assert.ok(callStdcall);
+});
+
+test('msvcp140!_Cnd_wait releases mutex while waiting and restores recursive lock depth on wakeup', async () => {
+	let currentTid = 101;
+	let observedMtxWordDuringWait = -1;
+	let observedWorkerTrylockDuringWait = -1;
+	let observedMainOwnsDuringWait = -1;
+
+	const { mem, cpu, pack, callCdecl } = createHarness({
+		getCurrentThreadId: () => currentTid,
+		onCondWait: async () => {
+			// Switch to a second thread while the waiter is parked in _Cnd_wait.
+			currentTid = 202;
+			observedMtxWordDuringWait = mem.readU32(mtx);
+			observedMainOwnsDuringWait = 0;
+			observedWorkerTrylockDuringWait = callCdecl('msvcp140.dll', '_Mtx_trylock', [mtx]);
+			assert.equal(callCdecl('msvcp140.dll', '_Mtx_current_owns', [mtx]), 1);
+			assert.equal(callCdecl('msvcp140.dll', '_Mtx_unlock', [mtx]), 0);
+			currentTid = 101;
+		},
+	});
+	const cond = mem.heapAlloc(64, true);
+	const mtx = mem.heapAlloc(64, true);
+
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_init_in_situ', [mtx, 0x101]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_lock', [mtx]), 0);
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_lock', [mtx]), 0);
+	assert.equal(mem.readU32(mtx), 2);
+
+	const espBefore = cpu.esp;
+	cpu.esp = (cpu.esp - 4) >>> 0;
+	mem.writeU32(cpu.esp, mtx);
+	cpu.esp = (cpu.esp - 4) >>> 0;
+	mem.writeU32(cpu.esp, cond);
+	cpu.esp = (cpu.esp - 4) >>> 0;
+	mem.writeU32(cpu.esp, 0x0040_2000);
+	const handled = await pack.dispatchAsync(cpu, 'msvcp140.dll', '_Cnd_wait');
+	assert.equal(handled, true);
+	assert.equal(cpu.eax >>> 0, 0);
+	assert.equal(cpu.eip >>> 0, 0x0040_2000);
+	cpu.esp = espBefore;
+
+	assert.equal(observedMtxWordDuringWait, 0, 'mutex must be unlocked while thread waits in _Cnd_wait');
+	assert.equal(observedMainOwnsDuringWait, 0);
+	assert.equal(observedWorkerTrylockDuringWait, 0, 'another thread must be able to _Mtx_trylock while waiter sleeps');
+	assert.equal(callCdecl('msvcp140.dll', '_Mtx_current_owns', [mtx]), 1, 'waiter must reacquire mutex on wakeup');
+	assert.equal(mem.readU32(mtx), 2, 'recursive lock depth must be preserved across _Cnd_wait');
+});

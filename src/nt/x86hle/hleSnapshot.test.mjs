@@ -17,16 +17,22 @@ const { X86HleKernel } = await import('./runner.ts');
 const { TEB_ADDR, PAGE_SIZE } = await import('./memory.ts');
 const {
 	HLE_SNAPSHOT_MAGIC,
+	HLE2_SNAPSHOT_MAGIC,
 	HLE_SNAPSHOT_VERSION,
+	HLE2_SNAPSHOT_VERSION,
 	saveX86HleSnapshot,
 	saveX86HleSnapshotBytes,
 	encodeHleSnapshot,
+	encodeHle2Snapshot,
+	encodeHeapBlocksBinary,
+	decodeHeapBlocksBinary,
 	decodeHleSnapshot,
 	decodeHleSnapshotFromChunks,
 	restoreX86HleSnapshot,
 	splitSnapshotChunks,
 	joinSnapshotChunks,
 	isHleSnapshotMagic,
+	isHle2SnapshotMagic,
 } = await import('./hleSnapshot.ts');
 
 const enc = new TextEncoder();
@@ -731,4 +737,76 @@ test('hleSnapshot round-trips EGL state so eglMakeCurrent/eglQuerySurface/eglSwa
 	delete legacyDecoded.header.win32.eglState;
 	const k3 = await makeKernel('C:\\placeholder.exe');
 	assert.doesNotThrow(() => restoreX86HleSnapshot(k3, legacyDecoded));
+});
+
+test('HLE2 binary heapBlocks section round-trips losslessly (including key overrides and optional fields) and restores via chunked path', async () => {
+	const entries = [
+		[0x0800_0000, { addr: 0x0800_0000, size: 256, bucket: 4, free: false }],
+		[0x0800_0110, {
+			addr: 0x0800_0110,
+			size: 64,
+			bucket: 2,
+			free: true,
+			rawAddr: 0x0800_0100,
+			rawSize: 96,
+			hasCanary: true,
+			requestedSize: 49,
+			allocSeq: 123456,
+			freeCount: 7,
+			lastTouchedSeq: 654321,
+		}],
+		[0x0800_0200, {
+			addr: 0x0800_0210,
+			size: 8192,
+			bucket: -1,
+			free: false,
+			hasCanary: false,
+			rawAddr: 0x0800_0200,
+			rawSize: 8224,
+		}],
+	];
+	const bin = encodeHeapBlocksBinary(entries);
+	const decodedEntries = decodeHeapBlocksBinary(bin);
+	assert.deepEqual(decodedEntries, entries);
+
+	// Full snapshot HLE2 round-trip (single buffer and arbitrary chunk boundaries).
+	const k1 = await makeKernel('C:\\hle2-test.exe');
+	const p1 = k1.mem.heapAlloc(48, true);
+	const p2 = k1.mem.heapAlloc(5000, false);
+	k1.mem.writeU32(p1, 0xdead_beef);
+	k1.mem.writeU32(p2, 0xcafe_babe);
+	const snap = saveX86HleSnapshot(k1, { appId: 'hle2-test' });
+	const hle2Bytes = encodeHle2Snapshot(snap);
+	assert.equal(isHleSnapshotMagic(hle2Bytes), true);
+	assert.equal(isHle2SnapshotMagic(hle2Bytes), true);
+	assert.equal(dec.decode(hle2Bytes.subarray(0, 8)), HLE2_SNAPSHOT_MAGIC);
+
+	const d2 = decodeHleSnapshot(hle2Bytes);
+	assert.equal(d2.header.version, HLE2_SNAPSHOT_VERSION);
+	assert.deepEqual(d2.header.mem.heapBlocks, snap.header.mem.heapBlocks);
+
+	// Also verify HLE1 encode/decode remains untouched as default.
+	const hle1Bytes = encodeHleSnapshot(snap);
+	assert.equal(isHle2SnapshotMagic(hle1Bytes), false);
+	assert.equal(dec.decode(hle1Bytes.subarray(0, 8)), HLE_SNAPSHOT_MAGIC);
+	const d1 = decodeHleSnapshot(hle1Bytes);
+	assert.equal(d1.header.version, HLE_SNAPSHOT_VERSION);
+	assert.deepEqual(d1.header.mem.heapBlocks, snap.header.mem.heapBlocks);
+
+	// Chunked HLE2 decode + direct binary restore (without materializing header.mem.heapBlocks array).
+	const split = [
+		hle2Bytes.subarray(0, 17),
+		hle2Bytes.subarray(17, 1024),
+		hle2Bytes.subarray(1024, Math.floor(hle2Bytes.byteLength / 2)),
+		hle2Bytes.subarray(Math.floor(hle2Bytes.byteLength / 2)),
+	];
+	const chunkDecoded = decodeHleSnapshotFromChunks(split);
+	assert.ok(chunkDecoded.heapBlob && chunkDecoded.heapBlob.byteLength > 0);
+	assert.equal(chunkDecoded.header.mem.heapBlocks.length, 0);
+
+	const k2 = await makeKernel('C:\\placeholder.exe');
+	restoreX86HleSnapshot(k2, chunkDecoded);
+	assert.equal(k2.mem.readU32(p1), 0xdead_beef);
+	assert.equal(k2.mem.readU32(p2), 0xcafe_babe);
+	assert.equal(k2.mem.heapBlocks.size, k1.mem.heapBlocks.size);
 });
