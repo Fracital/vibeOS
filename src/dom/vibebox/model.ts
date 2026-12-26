@@ -141,6 +141,7 @@ export function isSnapshotCompatibleWithEngine(
 // GDI traps of src/dos/win32kHle.ts) is on unless the VM's settings turn it off
 export const GUEST_KERNEL_HLE_PRESETS: ReadonlySet<string> = new Set([
 	'vibedos-win2k',
+	'vibedos-win2k-smp',
 	'vibedos-winxp',
 	'vibedos-winxp-x64',
 	'vibedos-tinyvista',
@@ -793,6 +794,36 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'win2k.vext.br',
 				url: edgeExtentUrl('win2k'),
+				size: 2147483648,
+				async: true,
+				fixedChunkSize: 262144,
+				useParts: false,
+			},
+		},
+	},
+	{
+		key: 'vibedos-win2k-smp',
+		name: 'Windows 2000 (SMP 4-CPU)',
+		group: 'Windows',
+		osFamily: 'win2k',
+		osLabel: 'Windows 2000 Pro SMP (32-bit)',
+		description:
+			'Windows 2000 Professional SP4 upgraded to MPS Multiprocessor PC HAL (halmps.dll) with patched ntkrnlmp.exe removing the 2-CPU Pro license cap (up to 32 CPUs) and 2 GB RAM.',
+		engine: 'vibedos',
+		cpuCount: 4,
+		memoryMb: 2048,
+		vgaMemoryMb: 32,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		acpi: true,
+		bootOrder: ['hda', 'fda', 'cdrom'],
+		stateImageUrl: 'https://pages.eli.gift/vibedos/states/win2k-smp.vds.br',
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'win2k-smp.vext.br',
+				url: edgeExtentUrl('win2k-smp'),
 				size: 2147483648,
 				async: true,
 				fixedChunkSize: 262144,
@@ -1672,7 +1703,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 ];
 
 // Legacy built-in non-vibeDOS preset IDs pruned from persisted stores during migration.
-const LEGACY_BUILTIN_PRESET_IDS = new Set<string>(["vibedos-win2k-smp","unkernel-alpine","unkernel-debian","unkernel-ubuntu","doswasmx-win95","doswasmx-win31","doswasmx-win101","doswasmx-msdos","doswasmx-freedos","doswasmx-dos","freedos","msdos4","windows1","kolibri","linux","linux3","msdos622","windows31","windows95","windows98","windows2000","windowsxp","floppybird","tetros","invaders","pillman","bootrogue","dino","bootchess","doof","archlinux","copy-skiffos","serenity","redox","helenos","fiwix","haiku","beos","drdos","quantixos","chip4504","forthos","chimaeraos","freegem","xcom","psychdos","86dos","oberon","gentleos16","gentleos32","windows2","linux4","basiclinux","xpud","elks","dsl","xwoaf","minix","unix-v7","mu","openbsd","netbsd","sortix","solos","bootbasic","bootlogo","bootos","sectorlisp","sectorforth","stillalive","hello-v86","duskos","windows-me","windowsnt4","windowsnt35","windowsnt3","windows30","tilck","sanos","386bsd","freebsd","reactos","skift","snowdrop","cpm386","openwrt","qnx","qnx6","9front","9legacy","plan9","mobius","android","android4","tinycore","slitaz","freenos","syllable","toaruos","nopeos","soso","pcmos","jx","house","bleskos","boneos","mikeos","bluejay","t3xforth","nanoshell","catk","mcp","ibm-exploring","leetos","newos","newos-notion","aros-broadway","icaros","tinyaros","dancy","curios","os64","ipxe","netboot.xyz","squeaknos","chokanji4","archhurd","prettyos","vanadium","xenus","mojo","bsdos","asuro"]);
+const LEGACY_BUILTIN_PRESET_IDS = new Set<string>(["unkernel-alpine","unkernel-debian","unkernel-ubuntu","doswasmx-win95","doswasmx-win31","doswasmx-win101","doswasmx-msdos","doswasmx-freedos","doswasmx-dos","freedos","msdos4","windows1","kolibri","linux","linux3","msdos622","windows31","windows95","windows98","windows2000","windowsxp","floppybird","tetros","invaders","pillman","bootrogue","dino","bootchess","doof","archlinux","copy-skiffos","serenity","redox","helenos","fiwix","haiku","beos","drdos","quantixos","chip4504","forthos","chimaeraos","freegem","xcom","psychdos","86dos","oberon","gentleos16","gentleos32","windows2","linux4","basiclinux","xpud","elks","dsl","xwoaf","minix","unix-v7","mu","openbsd","netbsd","sortix","solos","bootbasic","bootlogo","bootos","sectorlisp","sectorforth","stillalive","hello-v86","duskos","windows-me","windowsnt4","windowsnt35","windowsnt3","windows30","tilck","sanos","386bsd","freebsd","reactos","skift","snowdrop","cpm386","openwrt","qnx","qnx6","9front","9legacy","plan9","mobius","android","android4","tinycore","slitaz","freenos","syllable","toaruos","nopeos","soso","pcmos","jx","house","bleskos","boneos","mikeos","bluejay","t3xforth","nanoshell","catk","mcp","ibm-exploring","leetos","newos","newos-notion","aros-broadway","icaros","tinyaros","dancy","curios","os64","ipxe","netboot.xyz","squeaknos","chokanji4","archhurd","prettyos","vanadium","xenus","mojo","bsdos","asuro"]);
 
 const LEGACY_VM_ALIASES: Record<string, string> = {
 	windows1: 'vibedos-win101',
@@ -1688,6 +1719,9 @@ const LEGACY_VM_ALIASES: Record<string, string> = {
 	winnt351: 'vibedos-winnt35',
 	windowsnt3: 'vibedos-winnt31',
 	windows2000: 'vibedos-win2k',
+	'win2k-smp': 'vibedos-win2k-smp',
+	win2ksmp: 'vibedos-win2k-smp',
+	windows2000smp: 'vibedos-win2k-smp',
 	windowsxp: 'vibedos-winxp',
 	winxpx64: 'vibedos-winxp-x64',
 	windowsxpx64: 'vibedos-winxp-x64',
@@ -2222,6 +2256,7 @@ export class VibeBoxStore {
 			'vibedos-tinyvista',
 			'vibedos-winxp-x64',
 			'vibedos-winxp',
+			'vibedos-win2k-smp',
 			'vibedos-win2k',
 			'vibedos-winnt4',
 			'vibedos-winnt35',

@@ -96,12 +96,31 @@ const REAL_MODE_WINDOWS_PRESETS = new Set([
 	'vibedos-win30',
 ]);
 
+const ALWAYS_NATIVE_WIN_PRESETS = new Set([
+	'vibedos-tinyvista',
+	'vibedos-wince3',
+	'vibedos-wince420',
+	'vibedos-wince500',
+	'vibedos-wince600',
+	'vibedos-wince700',
+	'vibedos-wince800',
+	'vibedos-dos330',
+	'vibedos-dos60',
+]);
+
+// Presets with empty `storage: {}` boot through VibeNativeWinSession/WASM directly
+// rather than hanging inside VibeRustSession or VibeDosSession with no boot disk.
+export function isAlwaysNativeWinPreset(vm: Pick<VmConfig, 'presetKey'>): boolean {
+	return Boolean(vm.presetKey && ALWAYS_NATIVE_WIN_PRESETS.has(vm.presetKey));
+}
+
 // In browser wasm32, vibe-core-mt.wasm with VibeWasmJitHost hits a BSOD on Windows XP
 // (IRQL_NOT_LESS_OR_EQUAL 0x0000000A), whereas VibeDosSession runs DosWasmJit / X64WasmJit
 // and vibe-hot.wasm cleanly. Default browser Windows VMs (Win3.1 through Win11, including
 // Windows XP) to VibeDosSession while keeping real-mode Windows 1.x/2.x/3.0, non-Windows
 // presets, and explicit `vibeDosEngine: 'rust'` requests on VibeRustSession.
 export function shouldPreferBrowserWasmJit(vm: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	if (isAlwaysNativeWinPreset(vm)) return false;
 	if (isVibeNativeHost()) return false;
 	try {
 		if (localStorage.getItem('vibebox.rustEngine.force') === '1') return false;
@@ -144,6 +163,9 @@ export function createVmSession(
 	cold = false,
 	requestedEngine?: SwitchableNativeEngine
 ): VmSession {
+	if (isAlwaysNativeWinPreset(vm)) {
+		return new VibeNativeWinSession(vm);
+	}
 	const configuredEngine =
 		requestedEngine ??
 		(vm.vibeDosEngine === 'v86' ||

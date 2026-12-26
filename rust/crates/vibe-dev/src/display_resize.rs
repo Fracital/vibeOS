@@ -50,7 +50,7 @@ const GW_CHILD: u64 = 5;
 const HWND_TOPMOST: u64 = u64::MAX;
 
 const SMTO_ABORTIFHUNG: u64 = 0x0002;
-const SMTO_TIMEOUT_MS: u64 = 50;
+const SMTO_TIMEOUT_MS: u64 = 25;
 
 const SWP_NOZORDER: u64 = 0x0004;
 const SWP_NOREDRAW: u64 = 0x0008;
@@ -83,7 +83,7 @@ fn resize_log_enabled() -> bool {
 /// cannot permanently wedge future resize requests.
 const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
 /// Tight per-step instruction budget during post-resize shell realignment and redraw.
-const SHELL_STEP_TIMEOUT_INSTRS: u64 = 100_000_000;
+const SHELL_STEP_TIMEOUT_INSTRS: u64 = 25_000_000;
 
 /// Standard VBE and common maximized-desktop modes supported by Windows display drivers
 /// (fallback order when an exact arbitrary window size is rejected with DISP_CHANGE_BADMODE).
@@ -1187,6 +1187,7 @@ impl DisplayResizer {
 
 		let ret_val = if saved.is_64bit { cpu.gpr[RAX] } else { cpu.gpr[RAX] & 0xFFFF_FFFF };
 		let ret_bool = (ret_val & 0xFFFF_FFFF) != 0;
+		let str_va = saved.str_va();
 
 		match &mut saved.phase {
 			CallPhase::ChangeDisplay => {
@@ -1491,10 +1492,44 @@ impl DisplayResizer {
 						state.step = ShellStep::QueryWallpaper;
 					}
 					ShellStep::QueryWallpaper => {
-						state.step = ShellStep::ClearWallpaper;
+						let queried = if ret_bool {
+							read_queried_wallpaper(cpu, &hw.ram, str_va)
+						} else {
+							None
+						};
+						if resize_log_enabled() {
+							eprintln!("[display-resize] QueryWallpaper ret_bool={ret_bool} path={queried:?}");
+						}
+						match queried {
+							Some(path) => {
+								let lower = path.to_ascii_lowercase();
+								let is_bmp = !lower.ends_with(".jpg") && !lower.ends_with(".jpeg");
+								if is_bmp {
+									self.saved_wallpaper = Some(path);
+									state.step = ShellStep::ClearWallpaper;
+								} else {
+									self.saved_wallpaper = None;
+									state.step = ShellStep::RedrawAfterWallpaper;
+								}
+							}
+							None => {
+								if ret_bool {
+									self.saved_wallpaper = None;
+								}
+								state.step = if state.hwnd_tray != 0 {
+									ShellStep::RedrawTray
+								} else {
+									ShellStep::Done
+								};
+							}
+						}
 					}
 					ShellStep::ClearWallpaper => {
-						state.step = ShellStep::RestoreWallpaper;
+						state.step = if ret_bool {
+							ShellStep::RestoreWallpaper
+						} else {
+							ShellStep::RedrawAfterWallpaper
+						};
 					}
 					ShellStep::RestoreWallpaper => {
 						state.step = ShellStep::RedrawAfterWallpaper;
@@ -1692,6 +1727,26 @@ fn record_shell_export(shell: &mut User32ShellApi, fname: &str, fn_va: u64, is_w
 		"SystemParametersInfoA" if is_win9x => shell.system_params_info_va = fn_va,
 		_ => {}
 	}
+}
+
+fn read_queried_wallpaper(cpu: &Cpu, ram: &Ram, str_va: u64) -> Option<String> {
+	let mut first = [0u8; 2];
+	if !read_guest_virt(cpu, ram, str_va, &mut first) || u16::from_le_bytes(first) == 0 {
+		return None;
+	}
+	let mut raw_w = [0u8; 400];
+	if !read_guest_virt(cpu, ram, str_va, &mut raw_w) {
+		return None;
+	}
+	let mut units = Vec::with_capacity(200);
+	for chunk in raw_w.chunks_exact(2) {
+		let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+		if u == 0 {
+			break;
+		}
+		units.push(u);
+	}
+	(!units.is_empty()).then(|| String::from_utf16_lossy(&units))
 }
 
 fn write_class_name(cpu: &Cpu, hw: &mut Hw, va: u64, name: &str, is_win9x: bool) -> bool {
@@ -2054,7 +2109,7 @@ fn dispatch_shell_step(
 				continue;
 			}
 			ShellStep::FindWorkerW => {
-				if shell.find_window_va == 0 {
+				if shell.find_window_va == 0 || shell.set_window_pos_va == 0 {
 					st.step = ShellStep::GetForeground;
 					continue;
 				}
@@ -2064,6 +2119,10 @@ fn dispatch_shell_step(
 				return dispatch_win32_call(cpu, hw, saved, shell.find_window_va, &[str_va, 0]);
 			}
 			ShellStep::CheckWorkerVisible => {
+				if st.hwnd_worker == 0 || shell.set_window_pos_va == 0 {
+					st.step = ShellStep::GetForeground;
+					continue;
+				}
 				if shell.is_window_visible_va == 0 {
 					st.step = ShellStep::PosWorkerW;
 					continue;
@@ -2072,7 +2131,7 @@ fn dispatch_shell_step(
 				return dispatch_win32_call(cpu, hw, saved, shell.is_window_visible_va, &[hwnd]);
 			}
 			ShellStep::PosWorkerW => {
-				if shell.set_window_pos_va == 0 {
+				if st.hwnd_worker == 0 || shell.set_window_pos_va == 0 {
 					st.step = ShellStep::GetForeground;
 					continue;
 				}
@@ -2122,38 +2181,19 @@ fn dispatch_shell_step(
 			ShellStep::ClearWallpaper => {
 				// Windows XP's xxxSetDeskWallpaper short-circuits when the new path equals the
 				// current path, leaving the solid background color after resize. Only refresh
-				// when SPI_GETDESKWALLPAPER actually returned a non-empty .bmp path (NT 4.0 does
-				// not implement SPI_GETDESKWALLPAPER and returns empty, so never overwrite its
-				// wallpaper with a hardcoded XP path).
+				// when QueryWallpaper returned a non-empty .bmp path (already stored in
+				// saved_wallpaper by on_ret_trap).
 				if is_win9x || shell.system_params_info_va == 0 {
 					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
 				}
-				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
-				let mut raw_w = [0u8; 400];
-				let got = read_guest_virt(cpu, &hw.ram, str_va, &mut raw_w);
-				let mut units = Vec::with_capacity(200);
-				if got {
-					for chunk in raw_w.chunks_exact(2) {
-						let u = u16::from_le_bytes([chunk[0], chunk[1]]);
-						if u == 0 {
-							break;
-						}
-						units.push(u);
-					}
-				}
-				let queried = String::from_utf16_lossy(&units);
-				let lower = queried.to_ascii_lowercase();
-				let queried_is_bmp = !units.is_empty() && !lower.ends_with(".jpg") && !lower.ends_with(".jpeg");
-				if queried_is_bmp {
-					*saved_wallpaper = Some(queried.clone());
-				}
-				if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
-					eprintln!("[display-resize] QueryWallpaper='{queried}' target={saved_wallpaper:?}");
-				}
-				if !queried_is_bmp {
-					st.step = ShellStep::RedrawAfterWallpaper;
+				if saved_wallpaper.is_none() {
+					st.step = if st.hwnd_tray != 0 { ShellStep::RedrawTray } else { ShellStep::Done };
 					continue;
+				}
+				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
+				if resize_log_enabled() {
+					eprintln!("[display-resize] ClearWallpaper target={saved_wallpaper:?}");
 				}
 				let _ = write_guest_virt(cpu, hw, str_va, &[0u8, 0u8]);
 				return dispatch_win32_call(
@@ -5632,5 +5672,134 @@ mod tests {
 			.expect("probe_known_user32 should discover headerless Win98 USER32.dll via CR3");
 		assert!(live.is_win9x);
 		assert_eq!(live.change_display_va, base + 0x3275);
+	}
+
+	#[test]
+	fn shell_step_skips_worker_and_wallpaper_round_trips() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.sys.cpl = 3;
+		m.cpu.sys.cr0 = 0x0000_0001; // PE, no paging (identity)
+
+		let call_rsp = 0x0020_0000u64;
+		let make_saved = |step: ShellStep, hwnd_tray: u64, hwnd_worker: u64| SavedCall {
+			gpr: [0; 16],
+			rip: 0x0010_0000,
+			rflags: 0x202,
+			width: 1280,
+			height: 720,
+			bpp: 32,
+			include_bpp: true,
+			is_64bit: false,
+			is_win9x: false,
+			is_shell: true,
+			use_stack_trampoline: false,
+			call_rsp,
+			ret_va: 0x0010_0100,
+			frame_size: 0x220,
+			prev_xres: 1024,
+			prev_yres: 768,
+			aborted: false,
+			phase: CallPhase::ShellRealign(ShellRealignState {
+				actual_w: 1280,
+				actual_h: 720,
+				actual_bpp: 32,
+				hwnd_progman: 0,
+				hwnd_defview: 0,
+				hwnd_listview: 0,
+				hwnd_tray,
+				hwnd_worker,
+				hwnd_fg: 0,
+				tb_h: 30,
+				step,
+			}),
+		};
+
+		// 1. FindWorkerW skips straight to GetForeground when set_window_pos_va is 0.
+		let mut saved = make_saved(ShellStep::FindWorkerW, 0, 0);
+		let shell_no_swp = User32ShellApi {
+			find_window_va: 0x1001,
+			..Default::default()
+		};
+		let mut saved_wp = None;
+		assert!(!dispatch_shell_step(&mut m.cpu, &mut m.board.hw, &mut saved, 0x7700_0000, 0, &shell_no_swp, &mut saved_wp));
+		match saved.phase {
+			CallPhase::ShellRealign(st) => assert_eq!(st.step, ShellStep::Done),
+			_ => panic!("expected ShellRealign"),
+		}
+
+		// 2. CheckWorkerVisible and PosWorkerW skip when hwnd_worker is 0.
+		let shell_with_swp = User32ShellApi {
+			find_window_va: 0x1001,
+			is_window_visible_va: 0x1002,
+			set_window_pos_va: 0x1003,
+			..Default::default()
+		};
+		let mut saved = make_saved(ShellStep::CheckWorkerVisible, 0, 0);
+		assert!(!dispatch_shell_step(&mut m.cpu, &mut m.board.hw, &mut saved, 0x7700_0000, 0, &shell_with_swp, &mut saved_wp));
+		let mut saved = make_saved(ShellStep::PosWorkerW, 0, 0);
+		assert!(!dispatch_shell_step(&mut m.cpu, &mut m.board.hw, &mut saved, 0x7700_0000, 0, &shell_with_swp, &mut saved_wp));
+
+		// 3. QueryWallpaper returning empty string skips ClearWallpaper/RestoreWallpaper/RedrawAfterWallpaper.
+		let mut resizer = DisplayResizer::default();
+		resizer.saved_wallpaper = Some("C:\\old.bmp".to_string());
+		resizer.target = Some(User32Target {
+			base_va: 0x7700_0000,
+			is_64bit: false,
+			is_win9x: false,
+			change_display_va: 0x7701_0000,
+			ret_va: 0x0010_0100,
+			ret_phys: [0, 0, 0],
+			ret_orig: [0x90, 0x90, 0x90],
+			ret_armed: false,
+			hooks: Vec::new(),
+			unmapped_hooks: Vec::new(),
+			shell: User32ShellApi {
+				redraw_window_va: 0x7702_0000,
+				..Default::default()
+			},
+			get_proc_addr_va: 0,
+		});
+		let saved = make_saved(ShellStep::QueryWallpaper, 0x1234, 0);
+		assert!(write_guest_virt(&m.cpu, &mut m.board.hw, saved.str_va(), &[0u8, 0u8]));
+		resizer.in_flight = Some(saved);
+		m.cpu.gpr[RAX] = 1; // TRUE
+		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
+		assert!(resizer.saved_wallpaper.is_none());
+		// Should have jumped straight to RedrawTray with hwnd_tray = 0x1234.
+		assert_eq!(m.cpu.rip, 0x7702_0000);
+		match resizer.in_flight.as_ref().unwrap().phase {
+			CallPhase::ShellRealign(ref st) => assert_eq!(st.step, ShellStep::RedrawTray),
+			_ => panic!("expected ShellRealign"),
+		}
+
+		// 4. QueryWallpaper returning false with no tray skips straight to Done.
+		let mut saved = make_saved(ShellStep::QueryWallpaper, 0, 0);
+		saved.phase = CallPhase::ShellRealign(ShellRealignState {
+			actual_w: 1280,
+			actual_h: 720,
+			actual_bpp: 32,
+			hwnd_progman: 0,
+			hwnd_defview: 0,
+			hwnd_listview: 0,
+			hwnd_tray: 0,
+			hwnd_worker: 0,
+			hwnd_fg: 0,
+			tb_h: 30,
+			step: ShellStep::QueryWallpaper,
+		});
+		resizer.in_flight = Some(saved);
+		m.cpu.gpr[RAX] = 0; // FALSE
+		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
+		assert!(resizer.in_flight.is_none());
 	}
 }

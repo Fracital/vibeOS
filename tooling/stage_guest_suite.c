@@ -378,13 +378,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         : (file_exists("C:\\VIBEOS\\vibe_electron_win32_x86.exe")
             ? "C:\\VIBEOS\\vibe_electron_win32_x86.exe"
             : NULL);
-    int hasTrident = file_exists("C:\\WINNT\\system32\\shdocvw.dll")
-        || file_exists("C:\\WINNT\\system32\\mshtml.dll")
-        || file_exists("C:\\WINDOWS\\system32\\shdocvw.dll")
-        || file_exists("C:\\WINDOWS\\system32\\mshtml.dll");
-    const char *claudeTgt = (hasTrident && elecHost && file_exists("C:\\VIBEOS\\electron-apps\\claude\\app.asar"))
-        ? elecHost
-        : (file_exists("C:\\VIBEOS\\claude.exe") ? "C:\\VIBEOS\\claude.exe" : (elecHost ? elecHost : "C:\\VIBEOS\\claude.exe"));
+    const char *claudeTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\claude\\app.asar")
+        ? elecHost : "C:\\VIBEOS\\claude.exe";
     const char *claudeArgs = (claudeTgt == elecHost)
         ? "\"C:\\VIBEOS\\electron-apps\\claude\\app.asar\"" : "";
     const char *agTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\antigravity\\app.asar")

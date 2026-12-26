@@ -689,6 +689,117 @@ const VBE_CONTEXT_MENU_CSS = [
 	'  margin: 4px 6px;',
 	'  background: #dcdcdc;',
 	'}',
+	/* Classic Win95/98/NT4/Me/2000 system and edit context menus */
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win9x"],`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win31"],`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win101"] {`,
+	'  padding: 2px;',
+	'  background: #c0c0c0;',
+	'  color: #000000;',
+	'  border: 0;',
+	'  border-radius: 0;',
+	'  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;',
+	'  font-family: "MS Sans Serif", Tahoma, Arial, sans-serif;',
+	'  font-size: 11px;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-era="winme"],`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-era="win2000"] {`,
+	'  background: #d4d0c8;',
+	'  font-family: Tahoma, "MS Sans Serif", Arial, sans-serif;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win9x"] .${VBE_CONTEXT_MENU_CLASS}-item,`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win31"] .${VBE_CONTEXT_MENU_CLASS}-item,`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win101"] .${VBE_CONTEXT_MENU_CLASS}-item {`,
+	'  padding: 3px 16px;',
+	'  border-radius: 0;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win9x"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled),`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win31"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled),`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win101"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled) {`,
+	'  background: #000080;',
+	'  color: #ffffff;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-era="winme"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled),`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-era="win2000"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled) {`,
+	'  background: #0a246a;',
+	'  color: #ffffff;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win9x"] .${VBE_CONTEXT_MENU_CLASS}-item:disabled,`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win31"] .${VBE_CONTEXT_MENU_CLASS}-item:disabled,`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win101"] .${VBE_CONTEXT_MENU_CLASS}-item:disabled {`,
+	'  color: #808080;',
+	'  text-shadow: 1px 1px 0 #ffffff;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win9x"] .${VBE_CONTEXT_MENU_CLASS}-sep,`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win31"] .${VBE_CONTEXT_MENU_CLASS}-sep,`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win101"] .${VBE_CONTEXT_MENU_CLASS}-sep {`,
+	'  height: 0;',
+	'  margin: 3px 2px;',
+	'  background: transparent;',
+	'  border-top: 1px solid #808080;',
+	'  border-bottom: 1px solid #ffffff;',
+	'}',
+	/* Windows XP Luna */
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="winxp"] {`,
+	'  padding: 2px;',
+	'  background: #ffffff;',
+	'  color: #000000;',
+	'  border: 1px solid #aca899;',
+	'  border-radius: 0;',
+	'  box-shadow: 2px 2px 3px rgba(0, 0, 0, 0.25);',
+	'  font-family: Tahoma, Arial, sans-serif;',
+	'  font-size: 11px;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="winxp"] .${VBE_CONTEXT_MENU_CLASS}-item {`,
+	'  padding: 3px 16px;',
+	'  border-radius: 0;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="winxp"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled) {`,
+	'  background: #316ac5;',
+	'  color: #ffffff;',
+	'}',
+	/* Windows 7 Aero / Vista */
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win7"] {`,
+	'  padding: 2px;',
+	'  background: #f0f0f0;',
+	'  color: #000000;',
+	'  border: 1px solid #979797;',
+	'  border-radius: 0;',
+	'  box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.22);',
+	'  font-family: "Segoe UI", Tahoma, Arial, sans-serif;',
+	'  font-size: 12px;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win7"] .${VBE_CONTEXT_MENU_CLASS}-item {`,
+	'  padding: 3px 16px;',
+	'  border-radius: 2px;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win7"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled) {`,
+	'  background: #e8f4fc;',
+	'  color: #000000;',
+	'  box-shadow: inset 0 0 0 1px #a8d8eb;',
+	'}',
+	/* Windows 8.1 / 10 flat square menus */
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win81"],`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win10"] {`,
+	'  padding: 2px 0;',
+	'  background: #f2f2f2;',
+	'  color: #000000;',
+	'  border: 1px solid #cccccc;',
+	'  border-radius: 0;',
+	'  box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.2);',
+	'  font-family: "Segoe UI", Tahoma, Arial, sans-serif;',
+	'  font-size: 12px;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win81"] .${VBE_CONTEXT_MENU_CLASS}-item,`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win10"] .${VBE_CONTEXT_MENU_CLASS}-item {`,
+	'  padding: 4px 16px;',
+	'  border-radius: 0;',
+	'}',
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win81"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled),`,
+	`.${VBE_CONTEXT_MENU_CLASS}[data-vbe-era="win10"] .${VBE_CONTEXT_MENU_CLASS}-item:hover:not(:disabled) {`,
+	'  background: #91c9f7;',
+	'  color: #000000;',
+	'}',
 ].join('\n');
 
 const guardedContextMenuDocs = new WeakSet<Document>();
@@ -717,7 +828,8 @@ export function showCustomContextMenu(
 	doc: Document,
 	clientX: number,
 	clientY: number,
-	items: readonly CustomContextMenuItem[]
+	items: readonly CustomContextMenuItem[],
+	eraMeta?: { readonly era?: WindowsChromeEra; readonly editionKey?: string }
 ): HTMLElement | null {
 	const host = doc.body ?? doc.documentElement;
 	if (!host) return null;
@@ -727,6 +839,12 @@ export function showCustomContextMenu(
 	const menu = doc.createElement('div');
 	menu.className = VBE_CONTEXT_MENU_CLASS;
 	menu.setAttribute('role', 'menu');
+	if (eraMeta?.era) {
+		menu.dataset.vbeEra = eraMeta.era;
+	}
+	if (eraMeta?.editionKey) {
+		menu.dataset.era = eraMeta.editionKey;
+	}
 
 	const close = (): void => {
 		menu.remove();
@@ -872,7 +990,10 @@ export function buildStandardEditContextMenuItems(
 	];
 }
 
-export function installCustomContextMenuGuard(targetDoc: Document): () => void {
+export function installCustomContextMenuGuard(
+	targetDoc: Document,
+	eraMeta?: { readonly era?: WindowsChromeEra; readonly editionKey?: string }
+): () => void {
 	if (guardedContextMenuDocs.has(targetDoc)) {
 		return () => {};
 	}
@@ -882,7 +1003,7 @@ export function installCustomContextMenuGuard(targetDoc: Document): () => void {
 		ev.preventDefault();
 		const me = ev as MouseEvent;
 		const items = buildStandardEditContextMenuItems(targetDoc, ev.target);
-		showCustomContextMenu(targetDoc, me.clientX ?? 8, me.clientY ?? 8, items);
+		showCustomContextMenu(targetDoc, me.clientX ?? 8, me.clientY ?? 8, items, eraMeta);
 	};
 	targetDoc.addEventListener('contextmenu', onContextMenu);
 	return () => {
@@ -1496,7 +1617,8 @@ const OVERLAY_CSS = `
 	object-fit: contain;
 	flex-shrink: 0;
 	margin-right: 6px;
-	pointer-events: none;
+	pointer-events: auto;
+	cursor: var(--vbe-cursor-arrow, default);
 }
 .vbe-titlebar-title {
 	flex: 1 1 auto;
@@ -1700,6 +1822,11 @@ const OVERLAY_CSS = `
 	border: 0;
 	box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;
 }
+.vbe-era-win9x[data-vbe-edition-key="winme"],
+.vbe-era-win9x[data-vbe-edition-key="win2000"] {
+	background: #d4d0c8;
+	box-shadow: inset -1px -1px #404040, inset 1px 1px #d4d0c8, inset -2px -2px #808080, inset 2px 2px #ffffff;
+}
 .vbe-era-win9x .vbe-titlebar {
 	height: 20px;
 	padding: 0 2px 0 3px;
@@ -1710,6 +1837,12 @@ const OVERLAY_CSS = `
 .vbe-era-win9x[data-vbe-edition-key="win95"] .vbe-titlebar,
 .vbe-era-win9x[data-vbe-edition-key="winnt4"] .vbe-titlebar {
 	background: #000080;
+	color: #ffffff;
+}
+.vbe-era-win9x[data-vbe-edition-key="winme"] .vbe-titlebar,
+.vbe-era-win9x[data-vbe-edition-key="win2000"] .vbe-titlebar {
+	background: linear-gradient(90deg, #0a246a 0%, #a6caf0 100%);
+	color: #ffffff;
 }
 .vbe-era-win9x.vbe-inactive .vbe-titlebar {
 	background: linear-gradient(90deg, #808080 0%, #b5b5b5 100%);
@@ -1718,12 +1851,21 @@ const OVERLAY_CSS = `
 .vbe-era-win9x.vbe-inactive[data-vbe-edition-key="win95"] .vbe-titlebar,
 .vbe-era-win9x.vbe-inactive[data-vbe-edition-key="winnt4"] .vbe-titlebar {
 	background: #808080;
+	color: #c0c0c0;
+}
+.vbe-era-win9x.vbe-inactive[data-vbe-edition-key="winme"] .vbe-titlebar,
+.vbe-era-win9x.vbe-inactive[data-vbe-edition-key="win2000"] .vbe-titlebar {
+	background: linear-gradient(90deg, #808080 0%, #c0c0c0 100%);
+	color: #d4d0c8;
 }
 .vbe-era-win9x .vbe-titlebar-title {
 	font-family: "MS Sans Serif", Tahoma, Arial, sans-serif;
 	font-weight: 700;
 	font-size: 11px;
 	letter-spacing: 0;
+}
+.vbe-era-win9x[data-vbe-edition-key="win2000"] .vbe-titlebar-title {
+	font-family: Tahoma, "MS Sans Serif", Arial, sans-serif;
 }
 .vbe-era-win9x .vbe-cap-btn {
 	width: 16px;
@@ -1733,6 +1875,11 @@ const OVERLAY_CSS = `
 	border: 0;
 	box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
 	margin-left: 0;
+}
+.vbe-era-win9x[data-vbe-edition-key="winme"] .vbe-cap-btn,
+.vbe-era-win9x[data-vbe-edition-key="win2000"] .vbe-cap-btn {
+	background: #d4d0c8;
+	box-shadow: inset -1px -1px #404040, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #d4d0c8;
 }
 .vbe-era-win9x .vbe-cap-close {
 	margin-left: 2px;
@@ -1776,10 +1923,10 @@ const OVERLAY_CSS = `
 	border-bottom-color: #5b75c4;
 }
 .vbe-era-winxp .vbe-titlebar-title {
-	font-family: Tahoma, "Segoe UI", Arial, sans-serif;
+	font-family: "Trebuchet MS", Tahoma, "Segoe UI", Arial, sans-serif;
 	font-weight: 700;
 	font-size: 13px;
-	text-shadow: 1px 1px #0f1089;
+	text-shadow: 1px 1px #0a1883;
 }
 .vbe-era-winxp.vbe-inactive .vbe-titlebar-title {
 	text-shadow: none;
@@ -1835,9 +1982,14 @@ const OVERLAY_CSS = `
 }
 .vbe-era-win7.vbe-inactive {
 	background-color: rgba(215, 228, 242, 0.42);
+	border-color: rgba(0, 0, 0, 0.46);
 	box-shadow:
 		inset 0 0 0 1px rgba(255, 255, 255, 0.52),
 		0 4px 14px rgba(0, 0, 0, 0.26);
+}
+.vbe-era-win7.vbe-inactive .vbe-titlebar-title {
+	color: rgba(0, 0, 0, 0.68);
+	text-shadow: 0 0 6px rgba(255, 255, 255, 0.72);
 }
 .vbe-era-win7 .vbe-titlebar {
 	height: 30px;
@@ -1951,6 +2103,10 @@ const OVERLAY_CSS = `
 }
 .vbe-era-win81.vbe-inactive .vbe-titlebar {
 	background: #ebebeb;
+	color: #666666;
+}
+.vbe-era-win81.vbe-inactive .vbe-cap-btn {
+	color: #666666;
 }
 .vbe-era-win81 .vbe-titlebar-title {
 	position: absolute;
@@ -2008,7 +2164,7 @@ const OVERLAY_CSS = `
 	border-bottom: 1px solid #e5e5e5;
 }
 .vbe-era-win10.vbe-inactive .vbe-titlebar {
-	color: #777777;
+	color: #999999;
 }
 .vbe-era-win10 .vbe-titlebar-title {
 	font-family: "Segoe UI", Tahoma, Arial, sans-serif;
@@ -2022,7 +2178,7 @@ const OVERLAY_CSS = `
 	transition: background-color 80ms ease, color 80ms ease;
 }
 .vbe-era-win10.vbe-inactive .vbe-cap-btn {
-	color: #777777;
+	color: #999999;
 }
 .vbe-era-win10 .vbe-cap-btn:hover {
 	background: #e5e5e5;
@@ -2043,7 +2199,7 @@ const OVERLAY_CSS = `
 	box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
 }
 .vbe-era-win11.vbe-inactive {
-	background: rgba(247, 247, 247, 0.96);
+	background: rgba(248, 248, 248, 0.96);
 	box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);
 }
 .vbe-era-win11 .vbe-titlebar {
@@ -2054,8 +2210,8 @@ const OVERLAY_CSS = `
 	border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }
 .vbe-era-win11.vbe-inactive .vbe-titlebar {
-	background: rgba(247, 247, 247, 0.98);
-	color: #707070;
+	background: rgba(248, 248, 248, 0.98);
+	color: #888888;
 }
 .vbe-era-win11 .vbe-titlebar-title {
 	font-family: "Segoe UI Variable", "Segoe UI", Tahoma, Arial, sans-serif;
@@ -2069,7 +2225,7 @@ const OVERLAY_CSS = `
 	transition: background-color 80ms ease, color 80ms ease;
 }
 .vbe-era-win11.vbe-inactive .vbe-cap-btn {
-	color: #707070;
+	color: #888888;
 }
 .vbe-era-win11 .vbe-cap-btn:hover {
 	background: rgba(0, 0, 0, 0.05);
@@ -2528,6 +2684,10 @@ export class ElectronWindowsHost {
 
 		this.minTray = this.doc.createElement('div');
 		this.minTray.className = 'vbe-min-tray';
+		this.minTray.addEventListener('contextmenu', (ev) => {
+			ev.preventDefault();
+			ev.stopPropagation();
+		});
 		this.overlay.appendChild(this.minTray);
 
 		container.appendChild(this.overlay);
@@ -2728,7 +2888,10 @@ export class ElectronWindowsHost {
 			}
 			injectWindowsCursorIntoIframe(iframe, win.editionId, win.cursorVars);
 			if (loadedDoc) {
-				const cleanupCtx = installCustomContextMenuGuard(loadedDoc);
+				const cleanupCtx = installCustomContextMenuGuard(loadedDoc, {
+					era: win.metrics.era,
+					editionKey: win.metrics.editionKey,
+				});
 				win.cleanupFns.push(cleanupCtx);
 			}
 		};
@@ -3102,6 +3265,9 @@ export class ElectronWindowsHost {
 		el.dataset.vbeEdition = String(metrics.editionId);
 		el.dataset.vbeEditionKey = metrics.editionKey;
 		el.dataset.vbeEra = metrics.era;
+		el.dataset.era = metrics.editionKey;
+		this.overlay.dataset.era = metrics.editionKey;
+		this.overlay.dataset.vbeEra = metrics.era;
 
 		const initialCursorVars = defaultEditionCursorCssVars(metrics.editionId);
 		applyEditionCursorVarsToElement(el, initialCursorVars);
@@ -3218,6 +3384,26 @@ export class ElectronWindowsHost {
 			});
 
 		// Suppress native browser context menus on .vbe-window (show Titlebar or Edit menu).
+		const buildSystemMenuItems = (): CustomContextMenuItem[] => [
+			{
+				label: 'Restore',
+				disabled: !managed.maximized && !managed.minimized,
+				onSelect: () => this.restoreWindow(winId),
+			},
+			{
+				label: 'Minimize',
+				disabled: managed.minimized,
+				onSelect: () => this.minimizeWindow(winId),
+			},
+			{
+				label: 'Maximize',
+				disabled: managed.maximized,
+				onSelect: () => this.toggleMaximizeWindow(winId),
+			},
+			{ separator: true },
+			{ label: 'Close', onSelect: () => this.closeWindow(winId) },
+		];
+		const eraMenuMeta = { era: metrics.era, editionKey: metrics.editionKey };
 		const onWindowContextMenu = (ev: Event): void => {
 			if (ev.defaultPrevented) return;
 			ev.preventDefault();
@@ -3227,32 +3413,42 @@ export class ElectronWindowsHost {
 				target && typeof titlebar.contains === 'function' && titlebar.contains(target)
 			);
 			const items: CustomContextMenuItem[] = inTitlebar
-				? [
-						{
-							label: 'Restore',
-							disabled: !managed.maximized && !managed.minimized,
-							onSelect: () => this.restoreWindow(winId),
-						},
-						{
-							label: 'Minimize',
-							disabled: managed.minimized,
-							onSelect: () => this.minimizeWindow(winId),
-						},
-						{
-							label: 'Maximize',
-							disabled: managed.maximized,
-							onSelect: () => this.toggleMaximizeWindow(winId),
-						},
-						{ separator: true },
-						{ label: 'Close', onSelect: () => this.closeWindow(winId) },
-					]
+				? buildSystemMenuItems()
 				: buildStandardEditContextMenuItems(this.doc, ev.target);
-			showCustomContextMenu(this.doc, me.clientX ?? 8, me.clientY ?? 8, items);
+			showCustomContextMenu(this.doc, me.clientX ?? 8, me.clientY ?? 8, items, eraMenuMeta);
 		};
 		el.addEventListener('contextmenu', onWindowContextMenu);
 		managed.cleanupFns.push(() => {
 			el.removeEventListener('contextmenu', onWindowContextMenu);
 			dismissCustomContextMenu(this.doc);
+		});
+
+		// Clicking the 16x16 app icon on the left opens the era-authentic system menu; double-clicking closes.
+		const onIconPointerDown = (ev: PointerEvent): void => {
+			ev.stopPropagation();
+			this.focusWindow(winId);
+		};
+		const onIconClick = (ev: MouseEvent): void => {
+			ev.stopPropagation();
+			ev.preventDefault();
+			const rect = typeof icon.getBoundingClientRect === 'function'
+				? icon.getBoundingClientRect()
+				: { left: managed.bounds.x + 4, bottom: managed.bounds.y + metrics.titlebarHeight };
+			showCustomContextMenu(this.doc, rect.left, rect.bottom, buildSystemMenuItems(), eraMenuMeta);
+		};
+		const onIconDblClick = (ev: MouseEvent): void => {
+			ev.stopPropagation();
+			ev.preventDefault();
+			dismissCustomContextMenu(this.doc);
+			this.closeWindow(winId);
+		};
+		icon.addEventListener('pointerdown', onIconPointerDown);
+		icon.addEventListener('click', onIconClick);
+		icon.addEventListener('dblclick', onIconDblClick);
+		managed.cleanupFns.push(() => {
+			icon.removeEventListener('pointerdown', onIconPointerDown);
+			icon.removeEventListener('click', onIconClick);
+			icon.removeEventListener('dblclick', onIconDblClick);
 		});
 
 		// Add 8-edge resize handles with edition-authentic resize cursor shapes.
@@ -3293,7 +3489,7 @@ export class ElectronWindowsHost {
 		// Capture phase ensures clicking inner widgets/canvases that call stopPropagation still raises this window.
 		const onWinPointerDown = (ev: PointerEvent): void => {
 			const target = ev.target as Partial<Element> | null;
-			if (typeof target?.closest === 'function' && target.closest('.vbe-cap-buttons')) {
+			if (typeof target?.closest === 'function' && target.closest('.vbe-caption-buttons')) {
 				return;
 			}
 			this.focusWindow(winId);

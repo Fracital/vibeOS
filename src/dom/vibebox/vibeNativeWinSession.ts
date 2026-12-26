@@ -4193,6 +4193,21 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		this.mouseEnabled = enabled;
 	}
 
+	sendMouse(x: number, y: number, buttons: number): void {
+		if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
+		const maxX = Math.max(0, this.width - 1);
+		const maxY = Math.max(0, this.height - 1);
+		const gx = Math.max(0, Math.min(maxX, Math.round(x)));
+		const gy = Math.max(0, Math.min(maxY, Math.round(y)));
+		const btn = buttons & 7;
+		this.buttons = btn;
+		if (this.wasm.vibe_native_win_mouse(this.handle, gx, gy, btn) !== 0) {
+			this.schedulePaint();
+		}
+		this.syncWasmCursor();
+		this.pollExeCoExecEvents();
+	}
+
 	lockMouse(): void {
 		// Native desktop uses direct absolute pointer coordinates.
 	}

@@ -48,6 +48,12 @@ export function detectWindowsBootSplashKind(vm: {
 	osType?: string;
 }): WindowsBootSplashKind | null {
 	const hay = `${vm.id ?? ''} ${vm.name ?? ''} ${vm.presetKey ?? ''} ${vm.osLabel ?? ''} ${vm.osType ?? ''}`.toLowerCase();
+	if (hay.includes('wince') || hay.includes('windows ce') || hay.includes('embedded compact')) {
+		return null;
+	}
+	if (hay.includes('vista')) {
+		return null;
+	}
 	if (hay.includes('win11') || hay.includes('tiny11') || hay.includes('windows 11')) return 'win11';
 	if (/win10(?!\d)/.test(hay) || hay.includes('tiny10') || /windows\s*10(?!\d)/.test(hay)) return 'win10';
 	if (hay.includes('win81') || hay.includes('tiny81') || hay.includes('windows 8.1') || hay.includes('windows 8')) {
@@ -634,20 +640,17 @@ const readImagePixels = (img: HTMLImageElement): Uint8ClampedArray | null => {
 	return cx.getImageData(0, 0, c.width, c.height).data;
 };
 
-// Shared DPR-aware aspect-ratio-preserving fitter for all boot splashes (canvas or 4:3 frame).
-// Uses whole device pixels when within 1% of an integer multiple so 1x/2x fits stay razor-sharp,
-// and switches to smooth scaling (never jagged pixelated resampling) at any fractional scale.
+// Shared DPR-aware viewport fitter for all boot splashes (canvas, 4:3 frame, or centered card).
+// Always fills 100% of the vibeBox viewport with no black borders or clipping, and switches to
+// smooth scaling (never jagged pixelated resampling) when downscaling below 75% of native pixels.
 function fitSplashBox(stage: HTMLElement, box: HTMLElement, width: number, height: number): boolean {
+	box.style.width = '100%';
+	box.style.height = '100%';
 	const cw = stage.clientWidth;
 	const ch = stage.clientHeight;
 	if (cw <= 0 || ch <= 0) return false;
 	const dpr = window.devicePixelRatio || 1;
 	const raw = Math.min(cw / width, ch / height) * dpr;
-	const whole = Math.round(raw);
-	const isIntegerScale = whole >= 1 && Math.abs(raw - whole) <= raw * 0.01;
-	const scale = (isIntegerScale ? whole : raw) / dpr;
-	box.style.width = `${Math.round(width * scale)}px`;
-	box.style.height = `${Math.round(height * scale)}px`;
 	box.classList.toggle('vb-splash-screen-down', raw < 0.75);
 	return true;
 }

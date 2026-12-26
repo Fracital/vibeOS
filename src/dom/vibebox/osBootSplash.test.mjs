@@ -75,6 +75,13 @@ test('detectWindowsBootSplashKind recognizes all 16 Windows OS presets and rejec
 		[{ id: 'vm-custom-xp', name: 'My Workbox', presetKey: 'vibedos-winxp', osFamily: 'win2k' }, 'winxp'],
 		[{ id: 'vm-custom-10', name: 'Custom Box', osFamily: 'win10', osLabel: 'Windows 10 (64-bit)' }, 'win10'],
 		[{ id: 'vm-custom-7', name: 'Renamed VM', osFamily: 'win7' }, 'win7'],
+		[{ id: 'vibedos-tinyvista', name: 'Windows Vista (TinyVista Rev02)', osFamily: 'win7', osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)' }, null],
+		[{ id: 'vibedos-wince3', name: 'Windows CE 3.0', osFamily: 'win2k', osLabel: 'Windows CE 3.0 (Platform Builder)' }, null],
+		[{ id: 'vibedos-wince420', name: 'Windows CE 4.20', osFamily: 'win2k', osLabel: 'Windows CE 4.20' }, null],
+		[{ id: 'vibedos-wince500', name: 'Windows CE 5.00', osFamily: 'win2k', osLabel: 'Windows CE 5.00' }, null],
+		[{ id: 'vibedos-wince600', name: 'Windows CE 6.00', osFamily: 'win2k', osLabel: 'Windows CE 6.00' }, null],
+		[{ id: 'vibedos-wince700', name: 'Windows Embedded Compact 7 (CE 7.00)', osFamily: 'win2k', osLabel: 'Windows Embedded Compact 7 (CE 7.00)' }, null],
+		[{ id: 'vibedos-wince800', name: 'Windows Embedded Compact 2013 (CE 8.00)', osFamily: 'win2k', osLabel: 'Windows Embedded Compact 2013 (CE 8.00)' }, null],
 		[{ id: 'vibedos-msdos', name: 'MS-DOS 6.22', osFamily: 'dos' }, null],
 		[{ id: 'vibedos-reactos', name: 'ReactOS', osFamily: 'reactos' }, null],
 		[{ id: 'vibedos-tinycore', name: 'TinyCore Linux', osFamily: 'linux' }, null],
@@ -273,6 +280,9 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 			assert.equal(ctrl.element.style.display, '', `${kind} root clears display:none on show`);
 			assert.equal(stage.hidden, false, `${kind} stage unhides on show`);
 			assert.equal(stage.style.display, '', `${kind} stage clears display:none on show`);
+			const splashBox = stage.children[0];
+			assert.equal(splashBox.style.width, '100%', `${kind} splash fills viewport width`);
+			assert.equal(splashBox.style.height, '100%', `${kind} splash fills viewport height`);
 			assert.equal(ctrl.element.getAttribute('data-mode'), 'resume', `${kind} tracks resume mode`);
 			ctrl.setSuspendMode(true);
 			assert.equal(ctrl.element.getAttribute('data-mode'), 'suspend', `${kind} tracks suspend mode`);

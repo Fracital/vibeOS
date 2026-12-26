@@ -1497,7 +1497,6 @@ typedef struct {
     VibeLoopbackServer loopback;
     int loopback_running;
     int supermium_launched;
-    int coexec_dispatched;
 } VibeAppState;
 
 static VibeAppState g_app;
@@ -1657,161 +1656,6 @@ static void vibe_find_html_entry(VibeAppState *app) {
     }
 }
 
-static int vibe_has_ci(const char *hay, const char *ndl) {
-    if (!hay || !ndl) return 0;
-    for (; *hay; hay++) {
-        const char *h = hay;
-        const char *n = ndl;
-        for (; *n && *h; h++, n++) {
-            char a = (*h >= 'A' && *h <= 'Z') ? (char)(*h + 32) : *h;
-            char b = (*n >= 'A' && *n <= 'Z') ? (char)(*n + 32) : *n;
-            if (a != b) break;
-        }
-        if (!*n) return 1;
-    }
-    return 0;
-}
-
-static const char *vibe_detect_app_in_str(const char *s) {
-    if (!s || !s[0]) return NULL;
-    if (vibe_has_ci(s, "claude")) return "claude";
-    if (vibe_has_ci(s, "antigravity") || vibe_has_ci(s, "jetski")) return "antigravity";
-    if (vibe_has_ci(s, "cursor")) return "cursor";
-    if (vibe_has_ci(s, "vscode") || vibe_has_ci(s, "vs code") || vibe_has_ci(s, "visual studio code")) {
-        return "vscode";
-    }
-    return NULL;
-}
-
-static const char *vibe_detect_coexec_app_id(const VibeAppState *app) {
-    const char *id;
-    /* Check explicit ASAR path/argv first so a mismatched package.json never hijacks Claude -> VS Code. */
-    id = vibe_detect_app_in_str(app->asar_path);
-    if (id) return id;
-    id = vibe_detect_app_in_str(app->pkg.name);
-    if (id) return id;
-    return vibe_detect_app_in_str(app->pkg.product_name);
-}
-
-static const char *vibe_display_title_for_app_id(const char *app_id) {
-    if (!app_id) return NULL;
-    if (strcmp(app_id, "claude") == 0) return "Claude";
-    if (strcmp(app_id, "antigravity") == 0) return "Antigravity";
-    if (strcmp(app_id, "cursor") == 0) return "Cursor";
-    if (strcmp(app_id, "vscode") == 0) return "VS Code";
-    return NULL;
-}
-
-#if defined(__i386__)
-static EXCEPTION_DISPOSITION __cdecl vibe_coexec_seh(
-    EXCEPTION_RECORD *rec,
-    void *frame,
-    CONTEXT *ctx,
-    void *disp
-) {
-    (void)rec;
-    (void)disp;
-    ctx->Eip = ((DWORD *)frame)[2];
-    return ExceptionContinueExecution;
-}
-
-static void vibe_emit_coexec_port(const char *app_id) {
-    volatile struct {
-        DWORD next;
-        DWORD handler;
-        DWORD recover_eip;
-    } reg;
-    DWORD saved_next = 0;
-
-    if (!app_id || !*app_id) return;
-    reg.handler = (DWORD)(void *)vibe_coexec_seh;
-    /* Wrap OUT 0x051B in an FS:[0] SEH frame so Ring-3 NT never raises a crash dialog on IOPB deny. */
-    __asm__ __volatile__(
-        "movl $2f, %[rec]\n\t"
-        "movl %%fs:0, %[tmp]\n\t"
-        "movl %[tmp], %[nxt]\n\t"
-        "movl %[regp], %%fs:0\n\t"
-        "cld\n\t"
-        "movl %[ptr], %%esi\n\t"
-        "movw $0x051B, %%dx\n\t"
-        "1:\n\t"
-        "lodsb\n\t"
-        "outb %%al, %%dx\n\t"
-        "testb %%al, %%al\n\t"
-        "jnz 1b\n\t"
-        "2:\n\t"
-        "movl %[tmp], %%fs:0\n\t"
-        : [tmp] "=&r"(saved_next), [nxt] "=m"(reg.next), [rec] "=m"(reg.recover_eip)
-        : [regp] "r"(&reg), [ptr] "r"(app_id)
-        : "eax", "edx", "esi", "cc", "memory"
-    );
-}
-#elif defined(__x86_64__)
-typedef PVOID (WINAPI *PFN_AddVeh)(ULONG, PVECTORED_EXCEPTION_HANDLER);
-typedef ULONG (WINAPI *PFN_RemoveVeh)(PVOID);
-static volatile DWORD64 g_coexec_recover_rip = 0;
-
-static LONG CALLBACK vibe_coexec_veh(PEXCEPTION_POINTERS ep) {
-    if (ep && ep->ExceptionRecord &&
-        ep->ExceptionRecord->ExceptionCode == EXCEPTION_PRIV_INSTRUCTION &&
-        g_coexec_recover_rip != 0) {
-        ep->ContextRecord->Rip = g_coexec_recover_rip;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
-static void vibe_emit_coexec_port(const char *app_id) {
-    HMODULE h_k32;
-    PFN_AddVeh pfn_add;
-    PFN_RemoveVeh pfn_rm;
-    PVOID handle;
-
-    if (!app_id || !*app_id) return;
-    h_k32 = GetModuleHandleA("kernel32.dll");
-    pfn_add = h_k32 ? (PFN_AddVeh)(void *)GetProcAddress(h_k32, "AddVectoredExceptionHandler") : NULL;
-    pfn_rm = h_k32 ? (PFN_RemoveVeh)(void *)GetProcAddress(h_k32, "RemoveVectoredExceptionHandler") : NULL;
-    if (!pfn_add || !pfn_rm) return;
-    handle = pfn_add(1, vibe_coexec_veh);
-    if (!handle) return;
-    __asm__ __volatile__(
-        "lea 2f(%%rip), %%rax\n\t"
-        "movq %%rax, %[rec]\n\t"
-        "cld\n\t"
-        "movq %[ptr], %%rsi\n\t"
-        "movw $0x051B, %%dx\n\t"
-        "1:\n\t"
-        "lodsb\n\t"
-        "outb %%al, %%dx\n\t"
-        "testb %%al, %%al\n\t"
-        "jnz 1b\n\t"
-        "2:\n\t"
-        "movq $0, %[rec]\n\t"
-        : [rec] "=m"(g_coexec_recover_rip)
-        : [ptr] "r"(app_id)
-        : "rax", "rdx", "rsi", "cc", "memory"
-    );
-    pfn_rm(handle);
-}
-#else
-static void vibe_emit_coexec_port(const char *app_id) {
-    (void)app_id;
-}
-#endif
-
-static int vibe_try_coexec_fallback(HWND hwnd, VibeAppState *app) {
-    const char *coexec_id;
-    if (app->supermium_launched || app->coexec_dispatched) return 0;
-    coexec_id = vibe_detect_coexec_app_id(app);
-    if (!coexec_id) return 0;
-    app->coexec_dispatched = 1;
-    snprintf(app->status_line, sizeof(app->status_line),
-             "Engine: Host co-exec dispatch (%s via port 0x051B)", coexec_id);
-    vibe_emit_coexec_port(coexec_id);
-    PostMessageA(hwnd, WM_CLOSE, 0, 0);
-    return 1;
-}
-
 static void vibe_cleanup_webbrowser(VibeAppState *app);
 
 static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
@@ -1827,9 +1671,6 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     int wlen;
 
     if (!app->html_path[0]) {
-        if (vibe_try_coexec_fallback(hwnd, app)) {
-            return 0;
-        }
         vibe_copy_str(app->status_line, sizeof(app->status_line),
                       "Engine: Native Win32 GDI fallback (no HTML entry)");
         return 0;
@@ -1841,12 +1682,9 @@ static int vibe_try_init_webbrowser(HWND hwnd, VibeAppState *app) {
     app->h_mshtml = LoadLibraryA("mshtml.dll");
 
     if (!app->h_ole32 || !app->h_oleaut32 || (!app->h_shdocvw && !app->h_mshtml)) {
-        vibe_cleanup_webbrowser(app);
-        if (vibe_try_coexec_fallback(hwnd, app)) {
-            return 0;
-        }
         vibe_copy_str(app->status_line, sizeof(app->status_line),
                       "Engine: Native Win32 GDI fallback (mshtml/shdocvw unavailable)");
+        vibe_cleanup_webbrowser(app);
         return 0;
     }
 
@@ -2075,8 +1913,6 @@ static void vibe_paint_gdi(HWND hwnd, HDC hdc, VibeAppState *app) {
     size_t first;
     size_t max_vis;
 
-    if (app->coexec_dispatched) return;
-
     GetClientRect(hwnd, &rc);
 
     br_bg = CreateSolidBrush(RGB(236, 233, 216));
@@ -2187,9 +2023,7 @@ static LRESULT CALLBACK vibe_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         g_app.font_mono = CreateFontA(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                       DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Courier New");
-        if (!vibe_try_init_webbrowser(hwnd, &g_app) && !g_app.supermium_launched) {
-            vibe_try_coexec_fallback(hwnd, &g_app);
-        }
+        vibe_try_init_webbrowser(hwnd, &g_app);
         return 0;
 
     case WM_SIZE:
@@ -2343,14 +2177,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     wc.lpszClassName = "VibeElectronWin32Host";
     RegisterClassA(&wc);
 
-    {
-        const char *coexec_id = vibe_detect_coexec_app_id(&g_app);
-        const char *display_title = vibe_display_title_for_app_id(coexec_id);
-        snprintf(title, sizeof(title), "%s",
-                 display_title ? display_title :
-                 (g_app.pkg.product_name[0] ? g_app.pkg.product_name :
-                 (g_app.pkg.name[0] ? g_app.pkg.name : "vibeOS Electron Host")));
-    }
+    snprintf(title, sizeof(title), "%s",
+             g_app.pkg.product_name[0] ? g_app.pkg.product_name :
+             (g_app.pkg.name[0] ? g_app.pkg.name : "vibeOS Electron Host"));
 
     hwnd = CreateWindowA(
         "VibeElectronWin32Host",
@@ -2362,12 +2191,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     if (!hwnd) {
         vibe_asar_free(&g_app.archive);
         return 1;
-    }
-
-    if (g_app.coexec_dispatched) {
-        DestroyWindow(hwnd);
-        vibe_asar_free(&g_app.archive);
-        return 0;
     }
 
     ShowWindow(hwnd, nCmdShow);
