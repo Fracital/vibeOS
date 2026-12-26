@@ -581,3 +581,299 @@ test('lazy restore-safe materialization for unknown FBO/texture/buffer/VAO/sampl
 		setWebGL2ContextFactory(null);
 	}
 });
+
+test('boundTextures is keyed by (activeTextureUnit, target) so glTexSubImage2D allocates per unit', () => {
+	const GL_TEXTURE0 = 0x84c0;
+	const GL_TEXTURE1 = 0x84c1;
+	const GL_TEXTURE_2D = 0x0de1;
+	const GL_RGBA = 0x1908;
+	const GL_UNSIGNED_BYTE = 0x1401;
+
+	let activeUnit = 0;
+	const calls = [];
+	const boundByUnit = new Map();
+	let texSeq = 1;
+	const fakeGl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		MAX_SAMPLES: 0x8d57,
+		UNPACK_ALIGNMENT: 0x0cf5,
+		UNPACK_ROW_LENGTH: 0x0cf2,
+		UNPACK_SKIP_ROWS: 0x0cf3,
+		UNPACK_SKIP_PIXELS: 0x0cf4,
+		getParameter(p) {
+			if (p === 0x1f00) return 'V';
+			if (p === 0x1f01) return 'R';
+			if (p === 0x0cf5) return 1;
+			return 0;
+		},
+		getError() { return 0; },
+		pixelStorei() {},
+		activeTexture(unitEnum) {
+			activeUnit = unitEnum - GL_TEXTURE0;
+			calls.push(['activeTexture', activeUnit]);
+		},
+		createTexture() {
+			return { texObj: texSeq++ };
+		},
+		bindTexture(target, obj) {
+			boundByUnit.set(`${activeUnit}:${target}`, obj?.texObj ?? 0);
+			calls.push(['bindTexture', activeUnit, target, obj?.texObj ?? 0]);
+		},
+		texImage2D(target, level, ifmt, w, h) {
+			const texObj = boundByUnit.get(`${activeUnit}:${target}`) ?? 0;
+			calls.push(['texImage2D', activeUnit, texObj, w, h, level, ifmt]);
+		},
+		texSubImage2D(target, level, xo, yo, w, h) {
+			const texObj = boundByUnit.get(`${activeUnit}:${target}`) ?? 0;
+			calls.push(['texSubImage2D', activeUnit, texObj, xo, yo, w, h, level]);
+		},
+	};
+	setWebGL2ContextFactory(() => ({ gl: fakeGl, canvas: { width: 8, height: 8 } }));
+	try {
+		const mem = new GuestMemory(8);
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry();
+		const gfx = new Win32GraphicsEngine(imports, { defaultWidth: 8, defaultHeight: 8 });
+		const { readArg, returnStdcall, callStdcall } = makeStdcallHelper(mem);
+		const dispatch = (fn, args = []) =>
+			callStdcall(cpu, () => gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {}), args);
+
+		const ctx = dispatch('wglCreateContext', [0x5006]);
+		dispatch('wglMakeCurrent', [0x5006, ctx]);
+
+		// Unit 0: bind tex 10 and allocate it with glTexImage2D
+		dispatch('glActiveTexture', [GL_TEXTURE0]);
+		dispatch('glBindTexture', [GL_TEXTURE_2D, 10]);
+		dispatch('glTexImage2D', [GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0]);
+
+		// Unit 1: bind unallocated tex 20
+		dispatch('glActiveTexture', [GL_TEXTURE1]);
+		dispatch('glBindTexture', [GL_TEXTURE_2D, 20]);
+
+		// Switch back to unit 0 and sub-upload: must NOT lazily allocate tex 20
+		const pPixels = mem.heapAlloc(16 * 4, true);
+		dispatch('glActiveTexture', [GL_TEXTURE0]);
+		dispatch('glTexSubImage2D', [GL_TEXTURE_2D, 0, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, pPixels]);
+		const allocsBeforeUnit1 = calls.filter((c) => c[0] === 'texImage2D');
+		assert.equal(allocsBeforeUnit1.length, 1, 'unit 0 glTexSubImage2D must not reallocate an already allocated texture');
+
+		// Switch to unit 1 and sub-upload: must lazily allocate tex 20 (texObj 2) on unit 1
+		dispatch('glActiveTexture', [GL_TEXTURE1]);
+		dispatch('glTexSubImage2D', [GL_TEXTURE_2D, 0, 0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, pPixels]);
+		const allocsAfterUnit1 = calls.filter((c) => c[0] === 'texImage2D');
+		assert.equal(allocsAfterUnit1.length, 2, 'unit 1 glTexSubImage2D must allocate unallocated tex 20');
+		assert.equal(allocsAfterUnit1[1][1], 1);
+		assert.equal(allocsAfterUnit1[1][2], 2);
+		assert.equal(allocsAfterUnit1[1][3], 2);
+		assert.equal(allocsAfterUnit1[1][4], 2);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('exportWglState -> importWglState round-trips FBO attachments, renderbuffers, textures, buffers, samplers, and legacy snapshots', () => {
+	const GL_FRAMEBUFFER = 0x8d40;
+	const GL_RENDERBUFFER = 0x8d41;
+	const GL_COLOR_ATTACHMENT0 = 0x8ce0;
+	const GL_DEPTH_ATTACHMENT = 0x8d00;
+	const GL_TEXTURE_2D = 0x0de1;
+	const GL_TEXTURE_CUBE_MAP = 0x8513;
+	const GL_TEXTURE_2D_ARRAY = 0x8c1a;
+	const GL_RGBA8 = 0x8058;
+	const GL_DEPTH_COMPONENT24 = 0x81a6;
+	const GL_ARRAY_BUFFER = 0x8892;
+	const GL_TEXTURE_MIN_FILTER = 0x2801;
+	const GL_LINEAR = 0x2601;
+	const GL_TEXTURE_MAX_LOD = 0x813b;
+	const GL_TEXTURE_MAG_FILTER = 0x2800;
+
+	const makeFakeGl = (calls) => {
+		let seq = 1;
+		return {
+			VENDOR: 0x1f00,
+			RENDERER: 0x1f01,
+			MAX_SAMPLES: 0x8d57,
+			RGBA: 0x1908,
+			UNSIGNED_BYTE: 0x1401,
+			getParameter(p) {
+				if (p === 0x1f00) return 'V';
+				if (p === 0x1f01) return 'R';
+				if (p === 0x8d57) return 4;
+				return 0;
+			},
+			getError() { return 0; },
+			createBuffer() { return { kind: 'buf', seq: seq++ }; },
+			deleteBuffer() {},
+			bindBuffer(t, b) { calls.push(['bindBuffer', t, Boolean(b)]); },
+			bufferData(t, d) { calls.push(['bufferData', t, d instanceof Uint8Array ? Array.from(d) : d]); },
+			createTexture() { return { kind: 'tex', seq: seq++ }; },
+			deleteTexture() {},
+			bindTexture(t, tx) { calls.push(['bindTexture', t, Boolean(tx)]); },
+			texImage2D(t, lv, ifmt, w, h) { calls.push(['texImage2D', t, lv, ifmt, w, h]); },
+			texStorage2D(t, lvs, ifmt, w, h) { calls.push(['texStorage2D', t, lvs, ifmt, w, h]); },
+			texStorage3D(t, lvs, ifmt, w, h, d) { calls.push(['texStorage3D', t, lvs, ifmt, w, h, d]); },
+			texParameteri(t, p, v) { calls.push(['texParameteri', t, p, v]); },
+			texParameterf(t, p, v) { calls.push(['texParameterf', t, p, v]); },
+			createRenderbuffer() { return { kind: 'rb', seq: seq++ }; },
+			deleteRenderbuffer() {},
+			bindRenderbuffer(t, r) { calls.push(['bindRenderbuffer', t, Boolean(r)]); },
+			renderbufferStorage(t, ifmt, w, h) { calls.push(['renderbufferStorage', t, ifmt, w, h]); },
+			renderbufferStorageMultisample(t, s, ifmt, w, h) { calls.push(['renderbufferStorageMultisample', t, s, ifmt, w, h]); },
+			createSampler() { return { kind: 'samp', seq: seq++ }; },
+			deleteSampler() {},
+			samplerParameteri(s, p, v) { calls.push(['samplerParameteri', Boolean(s), p, v]); },
+			samplerParameterf(s, p, v) { calls.push(['samplerParameterf', Boolean(s), p, v]); },
+			createFramebuffer() { return { kind: 'fbo', seq: seq++ }; },
+			deleteFramebuffer() {},
+			bindFramebuffer(t, f) { calls.push(['bindFramebuffer', t, Boolean(f)]); },
+			framebufferTexture2D(fbt, att, tt, tx, lv) { calls.push(['framebufferTexture2D', fbt, att, tt, Boolean(tx), lv]); },
+			framebufferTextureLayer(fbt, att, tx, lv, ly) { calls.push(['framebufferTextureLayer', fbt, att, Boolean(tx), lv, ly]); },
+			framebufferRenderbuffer(fbt, att, rbt, rb) { calls.push(['framebufferRenderbuffer', fbt, att, rbt, Boolean(rb)]); },
+			drawBuffers(bufs) { calls.push(['drawBuffers', [...bufs]]); },
+			checkFramebufferStatus() { return 0x8cd5; },
+			readPixels(_x, _y, _w, _h, _f, _t, out) { out[0] = 11; out[1] = 22; out[2] = 33; out[3] = 44; },
+			drawArrays() {},
+			useProgram() {},
+			createQuery() { return { kind: 'query', seq: seq++ }; },
+			createVertexArray() { return { kind: 'vao', seq: seq++ }; },
+			deleteVertexArray() {},
+			bindVertexArray() {},
+		};
+	};
+
+	const calls1 = [];
+	const calls2 = [];
+	let currentCalls = calls1;
+	setWebGL2ContextFactory(() => ({ gl: makeFakeGl(currentCalls), canvas: { width: 16, height: 16 } }));
+	try {
+		const mem = new GuestMemory(8);
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry();
+		const gfx1 = new Win32GraphicsEngine(imports, { defaultWidth: 16, defaultHeight: 16 });
+		const { readArg, returnStdcall, callStdcall } = makeStdcallHelper(mem);
+		const dispatch1 = (fn, args = []) =>
+			callStdcall(cpu, () => gfx1.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {}), args);
+
+		const ctx = dispatch1('wglCreateContext', [0x5010]);
+		dispatch1('wglMakeCurrent', [0x5010, ctx]);
+
+		// Buffer with shadow bytes
+		const pOut = mem.heapAlloc(16, true);
+		dispatch1('glGenBuffers', [1, pOut]);
+		const bufId = mem.readU32(pOut);
+		const pBytes = mem.heapAlloc(4, true);
+		mem.writeU8(pBytes, 1); mem.writeU8(pBytes + 1, 2); mem.writeU8(pBytes + 2, 3); mem.writeU8(pBytes + 3, 4);
+		dispatch1('glBindBuffer', [GL_ARRAY_BUFFER, bufId]);
+		dispatch1('glBufferData', [GL_ARRAY_BUFFER, 4, pBytes, 0x88e4]);
+
+		// Mutable 2D texture + cubemap + immutable 3D texture
+		dispatch1('glGenTextures', [1, pOut]);
+		const tex2dId = mem.readU32(pOut);
+		dispatch1('glBindTexture', [GL_TEXTURE_2D, tex2dId]);
+		dispatch1('glTexStorage2D', [GL_TEXTURE_2D, 3, GL_RGBA8, 64, 32]);
+		dispatch1('glTexParameteri', [GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR]);
+		const f32Bits = new Uint32Array(new Float32Array([4.5]).buffer)[0];
+		dispatch1('glTexParameterf', [GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, f32Bits]);
+
+		dispatch1('glGenTextures', [1, pOut]);
+		const cubeId = mem.readU32(pOut);
+		dispatch1('glBindTexture', [GL_TEXTURE_CUBE_MAP, cubeId]);
+		dispatch1('glTexImage2D', [0x8515, 0, GL_RGBA8, 128, 128, 0, 0x1908, 0x1401, 0]);
+
+		dispatch1('glGenTextures', [1, pOut]);
+		const arrId = mem.readU32(pOut);
+		dispatch1('glBindTexture', [GL_TEXTURE_2D_ARRAY, arrId]);
+		dispatch1('glTexStorage3D', [GL_TEXTURE_2D_ARRAY, 2, GL_RGBA8, 16, 16, 4]);
+
+		// Renderbuffer (multisample)
+		dispatch1('glGenRenderbuffers', [1, pOut]);
+		const rbId = mem.readU32(pOut);
+		dispatch1('glBindRenderbuffer', [GL_RENDERBUFFER, rbId]);
+		dispatch1('glRenderbufferStorageMultisample', [GL_RENDERBUFFER, 4, GL_DEPTH_COMPONENT24, 64, 32]);
+
+		// Sampler with int & float params
+		dispatch1('glGenSamplers', [1, pOut]);
+		const sampId = mem.readU32(pOut);
+		dispatch1('glSamplerParameteri', [sampId, GL_TEXTURE_MAG_FILTER, GL_LINEAR]);
+		dispatch1('glSamplerParameterf', [sampId, GL_TEXTURE_MAX_LOD, f32Bits]);
+
+		// Framebuffer with texture2d, textureLayer, renderbuffer, and drawBuffers
+		dispatch1('glGenFramebuffers', [1, pOut]);
+		const fboId = mem.readU32(pOut);
+		dispatch1('glBindFramebuffer', [GL_FRAMEBUFFER, fboId]);
+		dispatch1('glFramebufferTexture2D', [GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex2dId, 0]);
+		dispatch1('glFramebufferTextureLayer', [GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + 1, arrId, 1, 2]);
+		dispatch1('glFramebufferRenderbuffer', [GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbId]);
+		mem.writeU32(pOut, GL_COLOR_ATTACHMENT0);
+		mem.writeU32(pOut + 4, GL_COLOR_ATTACHMENT0 + 1);
+		dispatch1('glDrawBuffers', [2, pOut]);
+
+		// Debug logging checks: query in useProgMISSING, retEip on bindFbo(created=1), px on any non-zero FBO
+		dispatch1('glGenQueries', [1, pOut]);
+		const queryId = mem.readU32(pOut);
+		dispatch1('glUseProgram', [queryId]);
+		dispatch1('glBindFramebuffer', [GL_FRAMEBUFFER, 532]);
+		dispatch1('glDrawArrays', [4, 0, 3]);
+		const dbg = gfx1.getWebGL2Stats()?.frameDebug ?? [];
+		assert.ok(dbg.some((l) => l.includes(`useProgMISSING(${queryId},`) && l.includes('in=[query]')), `expected query in useProgMISSING, got ${JSON.stringify(dbg)}`);
+		assert.ok(dbg.some((l) => l.includes('bindFbo(0x8d40,532,known=0,created=1,ret=0xdeadbeef)')), `expected retEip on bindFbo(created=1), got ${JSON.stringify(dbg)}`);
+		assert.ok(dbg.some((l) => l.includes('fbo=532') && l.includes('px=[11,22,33,44]')), `expected px on first draw for fbo=532, got ${JSON.stringify(dbg)}`);
+
+		// Export + JSON round-trip
+		const exported = gfx1.exportWglState();
+		const roundTripped = JSON.parse(JSON.stringify(exported));
+		assert.equal(roundTripped.bridgeState.buffers.length, 1);
+		assert.deepEqual(roundTripped.bridgeState.buffers[0].shadow, [1, 2, 3, 4]);
+		assert.equal(roundTripped.bridgeState.textures.length, 3);
+		assert.equal(roundTripped.bridgeState.renderbuffers.length, 1);
+		assert.equal(roundTripped.bridgeState.renderbuffers[0].samples, 4);
+		assert.equal(roundTripped.bridgeState.samplers.length, 1);
+		assert.ok(roundTripped.bridgeState.framebuffers.some((f) => f.id === fboId && f.attachments.length === 3));
+
+		// Import into fresh engine
+		currentCalls = calls2;
+		const gfx2 = new Win32GraphicsEngine(imports, { defaultWidth: 16, defaultHeight: 16 });
+		gfx2.importWglState(roundTripped);
+		assert.ok(calls2.some((c) => c[0] === 'bufferData' && c[1] === GL_ARRAY_BUFFER && Array.isArray(c[2]) && c[2].join(',') === '1,2,3,4'));
+		assert.ok(calls2.some((c) => c[0] === 'texStorage2D' && c[1] === GL_TEXTURE_2D && c[2] === 3 && c[3] === GL_RGBA8));
+		assert.ok(calls2.some((c) => c[0] === 'texStorage3D' && c[1] === GL_TEXTURE_2D_ARRAY && c[6] === 4));
+		assert.ok(calls2.some((c) => c[0] === 'texImage2D' && c[1] === 0x851a && c[4] === 128));
+		assert.ok(calls2.some((c) => c[0] === 'texParameterf' && c[2] === GL_TEXTURE_MAX_LOD && c[3] === 4.5));
+		assert.ok(calls2.some((c) => c[0] === 'renderbufferStorageMultisample' && c[2] === 4 && c[3] === GL_DEPTH_COMPONENT24));
+		assert.ok(calls2.some((c) => c[0] === 'samplerParameteri' && c[2] === GL_TEXTURE_MAG_FILTER && c[3] === GL_LINEAR));
+		assert.ok(calls2.some((c) => c[0] === 'samplerParameterf' && c[2] === GL_TEXTURE_MAX_LOD && c[3] === 4.5));
+		assert.ok(calls2.some((c) => c[0] === 'framebufferTexture2D' && c[2] === GL_COLOR_ATTACHMENT0));
+		assert.ok(calls2.some((c) => c[0] === 'framebufferTextureLayer' && c[2] === GL_COLOR_ATTACHMENT0 + 1 && c[5] === 2));
+		assert.ok(calls2.some((c) => c[0] === 'framebufferRenderbuffer' && c[2] === GL_DEPTH_ATTACHMENT));
+		assert.ok(calls2.some((c) => c[0] === 'drawBuffers' && c[1].length === 2));
+
+		// Re-export matches structure
+		const reexported = gfx2.exportWglState();
+		assert.equal(reexported.bridgeState.buffers.length, 1);
+		assert.equal(reexported.bridgeState.textures.length, 3);
+		assert.equal(reexported.bridgeState.renderbuffers.length, 1);
+		assert.equal(reexported.bridgeState.samplers.length, 1);
+		assert.ok(reexported.bridgeState.framebuffers.some((f) => f.id === fboId && f.attachments.length === 3));
+
+		// Backward compatibility: legacy snapshot without optional fields imports cleanly
+		const legacySnap = {
+			nextGlHandle: 0x5000_0005,
+			currentGlHandle: 0x5000_0001,
+			currentGlDc: 0x5010,
+			contexts: [{ handle: 0x5000_0001, hdc: 0x5010, width: 16, height: 16, nextGlObjectId: 10, sharedGroupId: 0x5000_0001 }],
+			shaders: [],
+			programs: [],
+			vaos: [1],
+			boundVao: 1,
+			nextGlObjectId: 10,
+			bridgeState: { nextId: 10, shaders: [], programs: [], vaos: [1], boundVao: 1 },
+		};
+		gfx2.importWglState(legacySnap);
+		assert.deepEqual(gfx2.exportWglState().bridgeState.vaos, [1]);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});

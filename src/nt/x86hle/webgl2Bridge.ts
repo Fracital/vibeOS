@@ -69,6 +69,7 @@ const GL_QUERY_RESULT = 0x8866;
 const GL_QUERY_RESULT_AVAILABLE = 0x8867;
 const GL_TEXTURE_2D_MULTISAMPLE = 0x9100;
 const GL_TEXTURE_2D = 0x0de1;
+const GL_TEXTURE0 = 0x84c0;
 const GL_FRAMEBUFFER_SRGB = 0x8db9;
 const GL_MULTISAMPLE = 0x809d;
 const GL_TEXTURE_CUBE_MAP_SEAMLESS = 0x884f;
@@ -410,6 +411,31 @@ function mapInternalFormat(internalFormat: number, format: number, type: number)
 	}
 }
 
+function inferFormatAndType(internalFormat: number): { format: number; type: number } {
+	switch (internalFormat) {
+		case 0x8229: return { format: GL_RED, type: GL_UNSIGNED_BYTE }; // R8
+		case 0x822d: return { format: GL_RED, type: GL_HALF_FLOAT }; // R16F
+		case 0x822e: return { format: GL_RED, type: GL_FLOAT }; // R32F
+		case 0x822b: return { format: GL_RG, type: GL_UNSIGNED_BYTE }; // RG8
+		case 0x822f: return { format: GL_RG, type: GL_HALF_FLOAT }; // RG16F
+		case 0x8230: return { format: GL_RG, type: GL_FLOAT }; // RG32F
+		case 0x8051: case 0x8c41: return { format: GL_RGB, type: GL_UNSIGNED_BYTE }; // RGB8 / SRGB8
+		case 0x881b: return { format: GL_RGB, type: GL_HALF_FLOAT }; // RGB16F
+		case 0x8815: return { format: GL_RGB, type: GL_FLOAT }; // RGB32F
+		case 0x8c3a: return { format: GL_RGB, type: 0x8c3b }; // R11F_G11F_B10F
+		case 0x8c3d: return { format: GL_RGB, type: 0x8c3e }; // RGB9_E5
+		case 0x8059: return { format: GL_RGBA, type: 0x8368 }; // RGB10_A2
+		case 0x881a: return { format: GL_RGBA, type: GL_HALF_FLOAT }; // RGBA16F
+		case 0x8814: return { format: GL_RGBA, type: GL_FLOAT }; // RGBA32F
+		case 0x81a5: return { format: GL_DEPTH_COMPONENT, type: GL_UNSIGNED_SHORT }; // DEPTH_COMPONENT16
+		case 0x81a6: return { format: GL_DEPTH_COMPONENT, type: GL_UNSIGNED_INT }; // DEPTH_COMPONENT24
+		case 0x8cac: return { format: GL_DEPTH_COMPONENT, type: GL_FLOAT }; // DEPTH_COMPONENT32F
+		case 0x88f0: return { format: GL_DEPTH_STENCIL, type: GL_UNSIGNED_INT_24_8 }; // DEPTH24_STENCIL8
+		case 0x8cad: return { format: GL_DEPTH_STENCIL, type: 0x8dad }; // DEPTH32F_STENCIL8
+		default: return { format: GL_RGBA, type: GL_UNSIGNED_BYTE };
+	}
+}
+
 function bytesPerPixel(format: number, type: number): number {
 	if (type === GL_UNSIGNED_INT_24_8) return 4;
 	if (type === 0x8363 /* UNSIGNED_SHORT_5_6_5 */ || type === 0x8033 /* UNSIGNED_SHORT_4_4_4_4 */ || type === 0x8034 /* UNSIGNED_SHORT_5_5_5_1 */) return 2;
@@ -507,12 +533,77 @@ export interface WglContextSnapshot {
 	sharedGroupId: number;
 }
 
+export interface WglFramebufferAttachmentSnapshot {
+	attachment: number;
+	kind: 'texture2d' | 'textureLayer' | 'renderbuffer';
+	target: number;
+	objectId: number;
+	level?: number;
+	layer?: number;
+}
+
+export interface WglFramebufferSnapshot {
+	id: number;
+	attachments: WglFramebufferAttachmentSnapshot[];
+	drawBuffers?: number[];
+}
+
+export interface WglRenderbufferSnapshot {
+	id: number;
+	target: number;
+	internalFormat: number;
+	width: number;
+	height: number;
+	samples: number;
+}
+
+export interface WglTextureParamSnapshot {
+	pname: number;
+	value: number;
+	isFloat?: boolean;
+}
+
+export interface WglTextureSnapshot {
+	id: number;
+	target: number;
+	internalFormat: number;
+	width: number;
+	height: number;
+	depth?: number;
+	levels: number;
+	storage?: 'immutable2d' | 'immutable3d' | 'mutable2d';
+	params: WglTextureParamSnapshot[];
+}
+
+export interface WglBufferSnapshot {
+	id: number;
+	target: number;
+	size: number;
+	shadow?: number[] | Uint8Array;
+}
+
+export interface WglSamplerParamSnapshot {
+	pname: number;
+	value: number;
+	isFloat?: boolean;
+}
+
+export interface WglSamplerSnapshot {
+	id: number;
+	params: WglSamplerParamSnapshot[];
+}
+
 export interface WglBridgeStateSnapshot {
 	nextId: number;
 	shaders: WglShaderSnapshot[];
 	programs: WglProgramSnapshot[];
 	vaos: number[];
 	boundVao: number;
+	framebuffers?: WglFramebufferSnapshot[];
+	renderbuffers?: WglRenderbufferSnapshot[];
+	textures?: WglTextureSnapshot[];
+	buffers?: WglBufferSnapshot[];
+	samplers?: WglSamplerSnapshot[];
 }
 
 export interface WglStateSnapshot {
@@ -571,20 +662,45 @@ export class WebGL2OpenGLBridge {
 
 	private readonly textures = new Map<number, WebGLTexture>();
 	private readonly allocatedTextures = new Set<number>();
-	private readonly boundTextures = new Map<number, number>();
+	private readonly boundTextures = new Map<string, number>();
+	private readonly textureMeta = new Map<number, {
+		target: number;
+		internalFormat: number;
+		width: number;
+		height: number;
+		depth?: number;
+		levels: number;
+		storage?: 'immutable2d' | 'immutable3d' | 'mutable2d';
+		params: Map<number, { value: number; isFloat?: boolean }>;
+	}>();
+	private activeTextureUnit = 0;
 	private readonly framebuffers = new Map<number, WebGLFramebuffer>();
+	private readonly framebufferMeta = new Map<number, {
+		attachments: Map<number, WglFramebufferAttachmentSnapshot>;
+		drawBuffers?: number[];
+	}>();
 	private readonly renderbuffers = new Map<number, WebGLRenderbuffer>();
+	private readonly renderbufferMeta = new Map<number, {
+		target: number;
+		internalFormat: number;
+		width: number;
+		height: number;
+		samples: number;
+	}>();
+	private boundRenderbuffer = 0;
 	private readonly shaders = new Map<number, ShaderRecord>();
 	private readonly programs = new Map<number, ProgramRecord>();
 	private readonly vaos = new Map<number, WebGLVertexArrayObject>();
 	private readonly queries = new Map<number, WebGLQuery>();
 	private readonly syncs = new Map<number, WebGLSync | true>();
 	private readonly samplers = new Map<number, WebGLSampler>();
+	private readonly samplerMeta = new Map<number, Map<number, { value: number; isFloat?: boolean }>>();
 
 	private activeProgramId = 0;
 	private boundVao = 0;
 	private boundDrawFbo = 0;
 	private boundReadFbo = 0;
+	private readonly loggedDrawFboPx = new Set<number>();
 	private lastGlFn = '';
 	private loggedP551 = false;
 	private readonly stringCache = new Map<number, number>();
@@ -680,12 +796,88 @@ export class WebGL2OpenGLBridge {
 			});
 		}
 		const vaos = Array.from(this.vaos.keys()).map((id) => id >>> 0);
+		const framebuffers: WglFramebufferSnapshot[] = [];
+		for (const id of this.framebuffers.keys()) {
+			const meta = this.framebufferMeta.get(id);
+			const fbSnap: WglFramebufferSnapshot = {
+				id: id >>> 0,
+				attachments: meta
+					? Array.from(meta.attachments.values()).map((a) => ({ ...a }))
+					: [],
+			};
+			if (meta?.drawBuffers) fbSnap.drawBuffers = [...meta.drawBuffers];
+			framebuffers.push(fbSnap);
+		}
+		const renderbuffers: WglRenderbufferSnapshot[] = [];
+		for (const id of this.renderbuffers.keys()) {
+			const meta = this.renderbufferMeta.get(id);
+			renderbuffers.push({
+				id: id >>> 0,
+				target: (meta?.target ?? 0) >>> 0,
+				internalFormat: (meta?.internalFormat ?? 0) >>> 0,
+				width: meta?.width ?? 0,
+				height: meta?.height ?? 0,
+				samples: meta?.samples ?? 0,
+			});
+		}
+		const textures: WglTextureSnapshot[] = [];
+		for (const id of this.textures.keys()) {
+			const meta = this.textureMeta.get(id);
+			const texSnap: WglTextureSnapshot = {
+				id: id >>> 0,
+				target: (meta?.target ?? 0) >>> 0,
+				internalFormat: (meta?.internalFormat ?? 0) >>> 0,
+				width: meta?.width ?? 0,
+				height: meta?.height ?? 0,
+				levels: meta?.levels ?? 0,
+				params: meta
+					? Array.from(meta.params.entries()).map(([pname, p]) => ({
+						pname: pname >>> 0,
+						value: p.value,
+						...(p.isFloat ? { isFloat: true } : {}),
+					}))
+					: [],
+			};
+			if (meta?.depth !== undefined) texSnap.depth = meta.depth;
+			if (meta?.storage !== undefined) texSnap.storage = meta.storage;
+			textures.push(texSnap);
+		}
+		const buffers: WglBufferSnapshot[] = [];
+		for (const id of this.buffers.keys()) {
+			const shadow = this.bufferShadow.get(id);
+			const bufSnap: WglBufferSnapshot = {
+				id: id >>> 0,
+				target: (this.bufferTargets.get(id) ?? 0) >>> 0,
+				size: this.bufferSizes.get(id) ?? 0,
+			};
+			if (shadow) bufSnap.shadow = Array.from(shadow);
+			buffers.push(bufSnap);
+		}
+		const samplers: WglSamplerSnapshot[] = [];
+		for (const id of this.samplers.keys()) {
+			const pmap = this.samplerMeta.get(id);
+			samplers.push({
+				id: id >>> 0,
+				params: pmap
+					? Array.from(pmap.entries()).map(([pname, p]) => ({
+						pname: pname >>> 0,
+						value: p.value,
+						...(p.isFloat ? { isFloat: true } : {}),
+					}))
+					: [],
+			});
+		}
 		return {
 			nextId: this.computeMaxObjectId() + 1,
 			shaders,
 			programs,
 			vaos,
 			boundVao: this.boundVao >>> 0,
+			framebuffers,
+			renderbuffers,
+			textures,
+			buffers,
+			samplers,
 		};
 	}
 
@@ -819,6 +1011,210 @@ export class WebGL2OpenGLBridge {
 			const vao = gl.createVertexArray?.();
 			if (vao) this.vaos.set(id, vao);
 		}
+		if (state.buffers !== undefined) {
+			for (const buf of this.buffers.values()) gl.deleteBuffer?.(buf);
+			this.buffers.clear();
+			this.bufferSizes.clear();
+			this.bufferShadow.clear();
+			this.bufferTargets.clear();
+			this.boundBuffers.clear();
+			for (const b of state.buffers) {
+				const id = b.id >>> 0;
+				if (id === 0) continue;
+				trackId(id);
+				const buf = gl.createBuffer?.();
+				if (!buf) continue;
+				this.buffers.set(id, buf);
+				const target = (b.target ?? 0) >>> 0;
+				const size = Math.max(0, b.size | 0);
+				if (target !== 0) this.bufferTargets.set(id, target);
+				this.bufferSizes.set(id, size);
+				let shadowBytes: Uint8Array | undefined;
+				if (b.shadow instanceof Uint8Array) {
+					shadowBytes = new Uint8Array(b.shadow);
+				} else if (Array.isArray(b.shadow)) {
+					shadowBytes = new Uint8Array(b.shadow);
+				}
+				if (shadowBytes) this.bufferShadow.set(id, shadowBytes);
+				if (target !== 0 && (shadowBytes?.byteLength || size > 0)) {
+					gl.bindBuffer?.(target, buf);
+					if (shadowBytes && shadowBytes.byteLength > 0) {
+						gl.bufferData?.(target, shadowBytes, 0x88e8 /* GL_DYNAMIC_DRAW */);
+					} else {
+						gl.bufferData?.(target, size, 0x88e8 /* GL_DYNAMIC_DRAW */);
+					}
+				}
+			}
+		}
+		if (state.textures !== undefined) {
+			for (const tex of this.textures.values()) gl.deleteTexture?.(tex);
+			this.textures.clear();
+			this.allocatedTextures.clear();
+			this.boundTextures.clear();
+			this.textureMeta.clear();
+			for (const t of state.textures) {
+				const id = t.id >>> 0;
+				if (id === 0) continue;
+				trackId(id);
+				const tex = gl.createTexture?.();
+				if (!tex) continue;
+				this.textures.set(id, tex);
+				const target = (t.target ?? 0) >>> 0;
+				const internalFormat = (t.internalFormat ?? 0) >>> 0;
+				const width = Math.max(0, t.width | 0);
+				const height = Math.max(0, t.height | 0);
+				const depth = t.depth !== undefined ? Math.max(0, t.depth | 0) : undefined;
+				const levels = Math.max(0, t.levels | 0);
+				const params = new Map<number, { value: number; isFloat?: boolean }>();
+				for (const p of t.params ?? []) {
+					params.set(p.pname >>> 0, { value: p.value, ...(p.isFloat ? { isFloat: true } : {}) });
+				}
+				this.textureMeta.set(id, {
+					target,
+					internalFormat,
+					width,
+					height,
+					...(depth !== undefined ? { depth } : {}),
+					levels,
+					...(t.storage !== undefined ? { storage: t.storage } : {}),
+					params,
+				});
+				if (target !== 0) {
+					gl.bindTexture?.(target, tex);
+					if (width > 0 && height > 0) {
+						if (t.storage === 'immutable3d' && depth && depth > 0 && typeof gl.texStorage3D === 'function') {
+							gl.texStorage3D(target, Math.max(1, levels), internalFormat, width, height, depth);
+							this.allocatedTextures.add(id);
+						} else if (t.storage === 'immutable2d' && typeof gl.texStorage2D === 'function') {
+							gl.texStorage2D(target, Math.max(1, levels), internalFormat, width, height);
+							this.allocatedTextures.add(id);
+						} else if (typeof gl.texImage2D === 'function') {
+							const { format, type } = inferFormatAndType(internalFormat);
+							if (target === 0x8513 /* GL_TEXTURE_CUBE_MAP */) {
+								for (let face = 0x8515; face <= 0x851a; face++) {
+									gl.texImage2D(face, 0, internalFormat, width, height, 0, format, type, null);
+								}
+							} else {
+								gl.texImage2D(target, 0, internalFormat, width, height, 0, format, type, null);
+							}
+							this.allocatedTextures.add(id);
+						}
+					}
+					for (const [pname, p] of params.entries()) {
+						if (p.isFloat) gl.texParameterf?.(target, pname, p.value);
+						else gl.texParameteri?.(target, pname, p.value | 0);
+					}
+				}
+			}
+		}
+		if (state.renderbuffers !== undefined) {
+			for (const rb of this.renderbuffers.values()) gl.deleteRenderbuffer?.(rb);
+			this.renderbuffers.clear();
+			this.renderbufferMeta.clear();
+			this.boundRenderbuffer = 0;
+			for (const r of state.renderbuffers) {
+				const id = r.id >>> 0;
+				if (id === 0) continue;
+				trackId(id);
+				const rb = gl.createRenderbuffer?.();
+				if (!rb) continue;
+				this.renderbuffers.set(id, rb);
+				const target = (r.target ?? 0x8d41) >>> 0;
+				const internalFormat = (r.internalFormat ?? 0) >>> 0;
+				const width = Math.max(0, r.width | 0);
+				const height = Math.max(0, r.height | 0);
+				const samples = Math.max(0, r.samples | 0);
+				this.renderbufferMeta.set(id, { target, internalFormat, width, height, samples });
+				if (width > 0 && height > 0 && internalFormat !== 0) {
+					gl.bindRenderbuffer?.(target, rb);
+					if (samples > 1 && typeof gl.renderbufferStorageMultisample === 'function') {
+						gl.renderbufferStorageMultisample(target, samples, internalFormat, width, height);
+					} else {
+						gl.renderbufferStorage?.(target, internalFormat, width, height);
+					}
+				}
+			}
+		}
+		if (state.samplers !== undefined) {
+			for (const s of this.samplers.values()) gl.deleteSampler?.(s);
+			this.samplers.clear();
+			this.samplerMeta.clear();
+			for (const sp of state.samplers) {
+				const id = sp.id >>> 0;
+				if (id === 0) continue;
+				trackId(id);
+				const s = gl.createSampler?.();
+				if (!s) continue;
+				this.samplers.set(id, s);
+				const pmap = new Map<number, { value: number; isFloat?: boolean }>();
+				for (const p of sp.params ?? []) {
+					pmap.set(p.pname >>> 0, { value: p.value, ...(p.isFloat ? { isFloat: true } : {}) });
+					if (p.isFloat) gl.samplerParameterf?.(s, p.pname >>> 0, p.value);
+					else gl.samplerParameteri?.(s, p.pname >>> 0, p.value | 0);
+				}
+				this.samplerMeta.set(id, pmap);
+			}
+		}
+		if (state.framebuffers !== undefined) {
+			for (const fb of this.framebuffers.values()) gl.deleteFramebuffer?.(fb);
+			this.framebuffers.clear();
+			this.framebufferMeta.clear();
+			for (const f of state.framebuffers) {
+				const id = f.id >>> 0;
+				if (id === 0) continue;
+				trackId(id);
+				const fb = gl.createFramebuffer?.();
+				if (!fb) continue;
+				this.framebuffers.set(id, fb);
+				const attachments = new Map<number, WglFramebufferAttachmentSnapshot>();
+				const meta: { attachments: Map<number, WglFramebufferAttachmentSnapshot>; drawBuffers?: number[] } = {
+					attachments,
+				};
+				if (f.drawBuffers) meta.drawBuffers = [...f.drawBuffers];
+				this.framebufferMeta.set(id, meta);
+				gl.bindFramebuffer?.(0x8d40 /* GL_FRAMEBUFFER */, fb);
+				for (const att of f.attachments ?? []) {
+					const attEnum = att.attachment >>> 0;
+					const copy: WglFramebufferAttachmentSnapshot = {
+						attachment: attEnum,
+						kind: att.kind,
+						target: att.target >>> 0,
+						objectId: att.objectId >>> 0,
+						...(att.level !== undefined ? { level: att.level | 0 } : {}),
+						...(att.layer !== undefined ? { layer: att.layer | 0 } : {}),
+					};
+					attachments.set(attEnum, copy);
+					if (copy.kind === 'texture2d') {
+						gl.framebufferTexture2D?.(
+							0x8d40,
+							attEnum,
+							copy.target,
+							this.ensureTexture(copy.objectId),
+							copy.level ?? 0,
+						);
+					} else if (copy.kind === 'textureLayer') {
+						gl.framebufferTextureLayer?.(
+							0x8d40,
+							attEnum,
+							this.ensureTexture(copy.objectId),
+							copy.level ?? 0,
+							copy.layer ?? 0,
+						);
+					} else if (copy.kind === 'renderbuffer') {
+						gl.framebufferRenderbuffer?.(
+							0x8d40,
+							attEnum,
+							copy.target || 0x8d41,
+							this.ensureRenderbuffer(copy.objectId),
+						);
+					}
+				}
+				if (meta.drawBuffers && meta.drawBuffers.length > 0) {
+					gl.drawBuffers?.(meta.drawBuffers);
+				}
+			}
+			gl.bindFramebuffer?.(0x8d40 /* GL_FRAMEBUFFER */, null);
+		}
 		this.boundVao = state.boundVao >>> 0;
 		if (this.boundVao !== 0 && this.vaos.has(this.boundVao)) {
 			gl.bindVertexArray?.(this.vaos.get(this.boundVao) ?? null);
@@ -844,18 +1240,27 @@ export class WebGL2OpenGLBridge {
 		this.textures.clear();
 		this.allocatedTextures.clear();
 		this.boundTextures.clear();
+		this.textureMeta.clear();
+		this.activeTextureUnit = 0;
 		for (const buf of this.buffers.values()) {
 			gl.deleteBuffer?.(buf);
 		}
 		this.buffers.clear();
+		this.bufferSizes.clear();
+		this.bufferShadow.clear();
+		this.bufferTargets.clear();
+		this.boundBuffers.clear();
 		for (const fb of this.framebuffers.values()) {
 			gl.deleteFramebuffer?.(fb);
 		}
 		this.framebuffers.clear();
+		this.framebufferMeta.clear();
 		for (const rb of this.renderbuffers.values()) {
 			gl.deleteRenderbuffer?.(rb);
 		}
 		this.renderbuffers.clear();
+		this.renderbufferMeta.clear();
+		this.boundRenderbuffer = 0;
 		for (const vao of this.vaos.values()) {
 			gl.deleteVertexArray?.(vao);
 		}
@@ -868,7 +1273,9 @@ export class WebGL2OpenGLBridge {
 			gl.deleteSampler?.(s);
 		}
 		this.samplers.clear();
+		this.samplerMeta.clear();
 		this.syncs.clear();
+		this.loggedDrawFboPx.clear();
 	}
 
 	resize(width: number, height: number): void {
@@ -998,6 +1405,10 @@ export class WebGL2OpenGLBridge {
 	private trackAllocatedId(id: number): void {
 		const v = id >>> 0;
 		if (v >= this.nextId) this.nextId = v + 1;
+	}
+
+	private boundTextureKey(target: number, unit = this.activeTextureUnit): string {
+		return `${unit}:${target >>> 0}`;
 	}
 
 	private ensureTexture(id: number): WebGLTexture | null {
@@ -1735,7 +2146,9 @@ export class WebGL2OpenGLBridge {
 						(this.framebuffers.has(progId) ? 'fbo ' : '') +
 						(this.vaos.has(progId) ? 'vao ' : '') +
 						(this.samplers.has(progId) ? 'samp ' : '') +
-						(this.renderbuffers.has(progId) ? 'rb ' : '');
+						(this.renderbuffers.has(progId) ? 'rb ' : '') +
+						(this.queries.has(progId) ? 'query ' : '') +
+						(this.syncs.has(progId) ? 'sync ' : '');
 					this.logFrameDebug(`useProgMISSING(${progId},ret=0x${retEip.toString(16)},in=[${inWhat.trim()}],nextId=${this.nextId},tail=[${keys}])`);
 				}
 				gl.useProgram(prog ? prog.glProgram : null);
@@ -2312,7 +2725,11 @@ export class WebGL2OpenGLBridge {
 
 			// --- Textures & Samplers ---
 			case 'glActiveTexture': {
-				gl.activeTexture(readArg(cpu, 0) >>> 0);
+				const texEnum = readArg(cpu, 0) >>> 0;
+				if (texEnum >= GL_TEXTURE0 && texEnum < GL_TEXTURE0 + 128) {
+					this.activeTextureUnit = texEnum - GL_TEXTURE0;
+				}
+				gl.activeTexture(texEnum);
 				returnStdcall(cpu, 0, 1);
 				return true;
 			}
@@ -2341,6 +2758,7 @@ export class WebGL2OpenGLBridge {
 							gl.deleteTexture(tex);
 							this.textures.delete(id);
 							this.allocatedTextures.delete(id);
+							this.textureMeta.delete(id);
 						}
 					}
 				}
@@ -2355,7 +2773,7 @@ export class WebGL2OpenGLBridge {
 				let target = readArg(cpu, 0) >>> 0;
 				if (target === GL_TEXTURE_2D_MULTISAMPLE) target = GL_TEXTURE_2D;
 				const id = readArg(cpu, 1) >>> 0;
-				this.boundTextures.set(target, id);
+				this.boundTextures.set(this.boundTextureKey(target), id);
 				gl.bindTexture(target, this.ensureTexture(id));
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -2388,8 +2806,21 @@ export class WebGL2OpenGLBridge {
 				}
 				gl.texImage2D(target, level, internalFormat, width, height, border, format, type, conv.data);
 				const bindTarget = target >= 0x8515 && target <= 0x851a ? 0x8513 : target;
-				const texId = this.boundTextures.get(bindTarget) ?? 0;
-				if (texId !== 0) this.allocatedTextures.add(texId);
+				const texId = this.boundTextures.get(this.boundTextureKey(bindTarget)) ?? 0;
+				if (texId !== 0) {
+					this.allocatedTextures.add(texId);
+					const prev = this.textureMeta.get(texId);
+					const params = prev?.params ?? new Map();
+					this.textureMeta.set(texId, {
+						target: bindTarget,
+						internalFormat,
+						width,
+						height,
+						levels: Math.max(prev?.levels ?? 0, level + 1),
+						storage: 'mutable2d',
+						params,
+					});
+				}
 				this.logGlError(`texImage2D(t=0x${target.toString(16)},lv=${level},ifmt=0x${internalFormat.toString(16)},${width}x${height},fmt=0x${format.toString(16)},ty=0x${type.toString(16)})`);
 				returnStdcall(cpu, 0, 9);
 				return true;
@@ -2408,7 +2839,7 @@ export class WebGL2OpenGLBridge {
 				const conv = convertTexturePixels(mem, pixels, width, height, 1, rawFormat, type);
 				if (conv.data) {
 					const bindTarget = target >= 0x8515 && target <= 0x851a ? 0x8513 : target;
-					const texId = this.boundTextures.get(bindTarget) ?? 0;
+					const texId = this.boundTextures.get(this.boundTextureKey(bindTarget)) ?? 0;
 					const hasPs = typeof gl.pixelStorei === 'function';
 					const prevAlign = hasPs ? (gl.getParameter(gl.UNPACK_ALIGNMENT) as number) : 1;
 					const prevRowLen = hasPs ? (gl.getParameter(gl.UNPACK_ROW_LENGTH) as number) : 0;
@@ -2513,8 +2944,20 @@ export class WebGL2OpenGLBridge {
 				const height = readArg(cpu, 4) | 0;
 				gl.texStorage2D(target, levels, internalFormat, width, height);
 				const bindTarget = target >= 0x8515 && target <= 0x851a ? 0x8513 : target;
-				const texId = this.boundTextures.get(bindTarget) ?? 0;
-				if (texId !== 0) this.allocatedTextures.add(texId);
+				const texId = this.boundTextures.get(this.boundTextureKey(bindTarget)) ?? 0;
+				if (texId !== 0) {
+					this.allocatedTextures.add(texId);
+					const prev = this.textureMeta.get(texId);
+					this.textureMeta.set(texId, {
+						target: bindTarget,
+						internalFormat,
+						width,
+						height,
+						levels,
+						storage: 'immutable2d',
+						params: prev?.params ?? new Map(),
+					});
+				}
 				this.logGlError(`texStorage2D(t=0x${target.toString(16)},lv=${levels},fmt=0x${internalFormat.toString(16)},${width}x${height})`);
 				returnStdcall(cpu, 0, 5);
 				return true;
@@ -2527,6 +2970,21 @@ export class WebGL2OpenGLBridge {
 				const height = readArg(cpu, 4) | 0;
 				const depth = readArg(cpu, 5) | 0;
 				gl.texStorage3D(target, levels, internalFormat, width, height, depth);
+				const texId = this.boundTextures.get(this.boundTextureKey(target)) ?? 0;
+				if (texId !== 0) {
+					this.allocatedTextures.add(texId);
+					const prev = this.textureMeta.get(texId);
+					this.textureMeta.set(texId, {
+						target,
+						internalFormat,
+						width,
+						height,
+						depth,
+						levels,
+						storage: 'immutable3d',
+						params: prev?.params ?? new Map(),
+					});
+				}
 				this.logGlError(`texStorage3D(t=0x${target.toString(16)},lv=${levels},fmt=0x${internalFormat.toString(16)},${width}x${height}x${depth})`);
 				returnStdcall(cpu, 0, 6);
 				return true;
@@ -2557,6 +3015,15 @@ export class WebGL2OpenGLBridge {
 						param = 0x812f;
 					}
 					gl.texParameteri(target, pname, param);
+					const texId = this.boundTextures.get(this.boundTextureKey(target)) ?? 0;
+					if (texId !== 0) {
+						let meta = this.textureMeta.get(texId);
+						if (!meta) {
+							meta = { target, internalFormat: 0, width: 0, height: 0, levels: 0, params: new Map() };
+							this.textureMeta.set(texId, meta);
+						}
+						meta.params.set(pname, { value: param });
+					}
 				}
 				returnStdcall(cpu, 0, 3);
 				return true;
@@ -2568,6 +3035,15 @@ export class WebGL2OpenGLBridge {
 				const param = u32ToF32(readArg(cpu, 2));
 				if (pname !== 0x8501 && pname !== 0x1004) {
 					gl.texParameterf(target, pname, param);
+					const texId = this.boundTextures.get(this.boundTextureKey(target)) ?? 0;
+					if (texId !== 0) {
+						let meta = this.textureMeta.get(texId);
+						if (!meta) {
+							meta = { target, internalFormat: 0, width: 0, height: 0, levels: 0, params: new Map() };
+							this.textureMeta.set(texId, meta);
+						}
+						meta.params.set(pname, { value: param, isFloat: true });
+					}
 				}
 				returnStdcall(cpu, 0, 3);
 				return true;
@@ -2607,6 +3083,7 @@ export class WebGL2OpenGLBridge {
 						if (s) {
 							gl.deleteSampler(s);
 							this.samplers.delete(id);
+							this.samplerMeta.delete(id);
 						}
 					}
 				}
@@ -2621,14 +3098,36 @@ export class WebGL2OpenGLBridge {
 				return true;
 			}
 			case 'glSamplerParameteri': {
-				const s = this.samplers.get(readArg(cpu, 0) >>> 0);
-				if (s) gl.samplerParameteri(s, readArg(cpu, 1) >>> 0, readArg(cpu, 2) | 0);
+				const id = readArg(cpu, 0) >>> 0;
+				const pname = readArg(cpu, 1) >>> 0;
+				const param = readArg(cpu, 2) | 0;
+				const s = this.samplers.get(id);
+				if (s) {
+					gl.samplerParameteri(s, pname, param);
+					let pmap = this.samplerMeta.get(id);
+					if (!pmap) {
+						pmap = new Map();
+						this.samplerMeta.set(id, pmap);
+					}
+					pmap.set(pname, { value: param });
+				}
 				returnStdcall(cpu, 0, 3);
 				return true;
 			}
 			case 'glSamplerParameterf': {
-				const s = this.samplers.get(readArg(cpu, 0) >>> 0);
-				if (s) gl.samplerParameterf(s, readArg(cpu, 1) >>> 0, u32ToF32(readArg(cpu, 2)));
+				const id = readArg(cpu, 0) >>> 0;
+				const pname = readArg(cpu, 1) >>> 0;
+				const param = u32ToF32(readArg(cpu, 2));
+				const s = this.samplers.get(id);
+				if (s) {
+					gl.samplerParameterf(s, pname, param);
+					let pmap = this.samplerMeta.get(id);
+					if (!pmap) {
+						pmap = new Map();
+						this.samplerMeta.set(id, pmap);
+					}
+					pmap.set(pname, { value: param, isFloat: true });
+				}
 				returnStdcall(cpu, 0, 3);
 				return true;
 			}
@@ -2658,6 +3157,7 @@ export class WebGL2OpenGLBridge {
 						if (fb) {
 							gl.deleteFramebuffer(fb);
 							this.framebuffers.delete(id);
+							this.framebufferMeta.delete(id);
 						}
 					}
 				}
@@ -2676,7 +3176,14 @@ export class WebGL2OpenGLBridge {
 				const hasFbo = id === 0 || this.framebuffers.has(id);
 				const fbo = this.ensureFramebuffer(id);
 				gl.bindFramebuffer(target, fbo);
-				this.logFrameDebug(`bindFbo(0x${target.toString(16)},${id},known=${+hasFbo}${!hasFbo && fbo ? ',created=1' : ''})`);
+				const retTag = !hasFbo && fbo
+					? (() => {
+						const esp = cpu.regs[4] >>> 0;
+						const retEip = mem.isMapped(esp, 4) ? mem.readU32(esp) >>> 0 : 0;
+						return `,created=1,ret=0x${retEip.toString(16)}`;
+					})()
+					: '';
+				this.logFrameDebug(`bindFbo(0x${target.toString(16)},${id},known=${+hasFbo}${retTag})`);
 				this.logGlError(`bindFbo(0x${target.toString(16)},${id},known=${+hasFbo})`);
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -2707,6 +3214,16 @@ export class WebGL2OpenGLBridge {
 					this.ensureTexture(texId),
 					level,
 				);
+				const fboId = fbTarget === 0x8ca8 /* READ_FRAMEBUFFER */ ? this.boundReadFbo : this.boundDrawFbo;
+				if (fboId !== 0) {
+					let meta = this.framebufferMeta.get(fboId);
+					if (!meta) {
+						meta = { attachments: new Map() };
+						this.framebufferMeta.set(fboId, meta);
+					}
+					if (texId === 0) meta.attachments.delete(attachment);
+					else meta.attachments.set(attachment, { attachment, kind: 'texture2d', target: texTarget, objectId: texId, level });
+				}
 				this.logGlError(`fbTex2D(att=0x${attachment.toString(16)},t=0x${texTarget.toString(16)},tex=${texId},lvl=${level})`);
 				returnStdcall(cpu, 0, 5);
 				return true;
@@ -2724,6 +3241,16 @@ export class WebGL2OpenGLBridge {
 					level,
 					layer,
 				);
+				const fboId = fbTarget === 0x8ca8 /* READ_FRAMEBUFFER */ ? this.boundReadFbo : this.boundDrawFbo;
+				if (fboId !== 0) {
+					let meta = this.framebufferMeta.get(fboId);
+					if (!meta) {
+						meta = { attachments: new Map() };
+						this.framebufferMeta.set(fboId, meta);
+					}
+					if (texId === 0) meta.attachments.delete(attachment);
+					else meta.attachments.set(attachment, { attachment, kind: 'textureLayer', target: 0, objectId: texId, level, layer });
+				}
 				this.logGlError(`fbTexLayer(att=0x${attachment.toString(16)},tex=${texId},lvl=${level},layer=${layer})`);
 				returnStdcall(cpu, 0, 5);
 				return true;
@@ -2739,6 +3266,16 @@ export class WebGL2OpenGLBridge {
 					rbTarget,
 					this.ensureRenderbuffer(rbId),
 				);
+				const fboId = fbTarget === 0x8ca8 /* READ_FRAMEBUFFER */ ? this.boundReadFbo : this.boundDrawFbo;
+				if (fboId !== 0) {
+					let meta = this.framebufferMeta.get(fboId);
+					if (!meta) {
+						meta = { attachments: new Map() };
+						this.framebufferMeta.set(fboId, meta);
+					}
+					if (rbId === 0) meta.attachments.delete(attachment);
+					else meta.attachments.set(attachment, { attachment, kind: 'renderbuffer', target: rbTarget, objectId: rbId });
+				}
 				this.logGlError(`fbRb(att=0x${attachment.toString(16)},rb=${rbId})`);
 				returnStdcall(cpu, 0, 4);
 				return true;
@@ -2756,6 +3293,14 @@ export class WebGL2OpenGLBridge {
 						bufs.push(raw === 0x0402 || raw === 0x0400 || (isDefaultFb && raw === 0x8ce0) ? 0x0405 : raw);
 					}
 					gl.drawBuffers(bufs);
+					if (!isDefaultFb) {
+						let meta = this.framebufferMeta.get(this.boundDrawFbo);
+						if (!meta) {
+							meta = { attachments: new Map() };
+							this.framebufferMeta.set(this.boundDrawFbo, meta);
+						}
+						meta.drawBuffers = [...bufs];
+					}
 					this.logFrameDebug(`drawBuffers(fbo=${this.boundDrawFbo},[${bufs.map((b) => '0x' + b.toString(16)).join(',')}])`);
 					this.logGlError(`drawBuffers(fbo=${this.boundDrawFbo},[${bufs.map((b) => '0x' + b.toString(16)).join(',')}])`);
 				}
@@ -2820,6 +3365,7 @@ export class WebGL2OpenGLBridge {
 						if (rb) {
 							gl.deleteRenderbuffer(rb);
 							this.renderbuffers.delete(id);
+							this.renderbufferMeta.delete(id);
 						}
 					}
 				}
@@ -2829,6 +3375,7 @@ export class WebGL2OpenGLBridge {
 			case 'glBindRenderbuffer': {
 				const target = readArg(cpu, 0) >>> 0;
 				const id = readArg(cpu, 1) >>> 0;
+				this.boundRenderbuffer = id;
 				gl.bindRenderbuffer(target, this.ensureRenderbuffer(id));
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -2838,12 +3385,14 @@ export class WebGL2OpenGLBridge {
 				return true;
 			}
 			case 'glRenderbufferStorage': {
-				gl.renderbufferStorage(
-					readArg(cpu, 0) >>> 0,
-					mapInternalFormat(readArg(cpu, 1) >>> 0, 0, 0),
-					readArg(cpu, 2) | 0,
-					readArg(cpu, 3) | 0,
-				);
+				const target = readArg(cpu, 0) >>> 0;
+				const internalFormat = mapInternalFormat(readArg(cpu, 1) >>> 0, 0, 0);
+				const w = readArg(cpu, 2) | 0;
+				const h = readArg(cpu, 3) | 0;
+				gl.renderbufferStorage(target, internalFormat, w, h);
+				if (this.boundRenderbuffer !== 0) {
+					this.renderbufferMeta.set(this.boundRenderbuffer, { target, internalFormat, width: w, height: h, samples: 0 });
+				}
 				returnStdcall(cpu, 0, 4);
 				return true;
 			}
@@ -2855,6 +3404,9 @@ export class WebGL2OpenGLBridge {
 				const h = readArg(cpu, 4) | 0;
 				if (samples > 1) gl.renderbufferStorageMultisample(target, samples, internalFormat, w, h);
 				else gl.renderbufferStorage(target, internalFormat, w, h);
+				if (this.boundRenderbuffer !== 0) {
+					this.renderbufferMeta.set(this.boundRenderbuffer, { target, internalFormat, width: w, height: h, samples });
+				}
 				returnStdcall(cpu, 0, 5);
 				return true;
 			}
@@ -2881,7 +3433,8 @@ export class WebGL2OpenGLBridge {
 							: 0x8cd5;
 					const stTag = st === 0x8cd5 ? '' : `,fboSt=0x${st.toString(16)}`;
 					let pxTag = '';
-					if (typeof gl.readPixels === 'function' && (this.boundDrawFbo === 487 || this.boundDrawFbo === 531)) {
+					if (typeof gl.readPixels === 'function' && !this.loggedDrawFboPx.has(this.boundDrawFbo)) {
+						this.loggedDrawFboPx.add(this.boundDrawFbo);
 						const px = new Uint8Array(4);
 						gl.readPixels(Math.floor(this.width / 2), Math.floor(this.height / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
 						pxTag = `,px=[${px}]`;

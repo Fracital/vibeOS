@@ -28,19 +28,107 @@ import {
 import {
 	WebGL2OpenGLBridge,
 	type WglBridgeStateSnapshot,
+	type WglBufferSnapshot,
 	type WglContextSnapshot,
+	type WglFramebufferSnapshot,
 	type WglProgramSnapshot,
+	type WglRenderbufferSnapshot,
+	type WglSamplerSnapshot,
 	type WglShaderSnapshot,
 	type WglStateSnapshot,
+	type WglTextureSnapshot,
 } from './webgl2Bridge';
 
 export type {
 	WglBridgeStateSnapshot,
+	WglBufferSnapshot,
 	WglContextSnapshot,
+	WglFramebufferSnapshot,
 	WglProgramSnapshot,
+	WglRenderbufferSnapshot,
+	WglSamplerSnapshot,
 	WglShaderSnapshot,
 	WglStateSnapshot,
+	WglTextureSnapshot,
 };
+
+function cloneWglExtendedBridgeState(src: WglBridgeStateSnapshot): Pick<
+	WglBridgeStateSnapshot,
+	'framebuffers' | 'renderbuffers' | 'textures' | 'buffers' | 'samplers'
+> {
+	const out: Pick<
+		WglBridgeStateSnapshot,
+		'framebuffers' | 'renderbuffers' | 'textures' | 'buffers' | 'samplers'
+	> = {};
+	if (src.framebuffers !== undefined) {
+		out.framebuffers = src.framebuffers.map((f) => ({
+			id: f.id >>> 0,
+			attachments: (f.attachments ?? []).map((a) => ({
+				attachment: a.attachment >>> 0,
+				kind: a.kind,
+				target: a.target >>> 0,
+				objectId: a.objectId >>> 0,
+				...(a.level !== undefined ? { level: a.level | 0 } : {}),
+				...(a.layer !== undefined ? { layer: a.layer | 0 } : {}),
+			})),
+			...(f.drawBuffers !== undefined ? { drawBuffers: f.drawBuffers.map((b) => b >>> 0) } : {}),
+		}));
+	}
+	if (src.renderbuffers !== undefined) {
+		out.renderbuffers = src.renderbuffers.map((r) => ({
+			id: r.id >>> 0,
+			target: (r.target ?? 0) >>> 0,
+			internalFormat: (r.internalFormat ?? 0) >>> 0,
+			width: r.width | 0,
+			height: r.height | 0,
+			samples: r.samples | 0,
+		}));
+	}
+	if (src.textures !== undefined) {
+		out.textures = src.textures.map((t) => ({
+			id: t.id >>> 0,
+			target: (t.target ?? 0) >>> 0,
+			internalFormat: (t.internalFormat ?? 0) >>> 0,
+			width: t.width | 0,
+			height: t.height | 0,
+			...(t.depth !== undefined ? { depth: t.depth | 0 } : {}),
+			levels: t.levels | 0,
+			...(t.storage !== undefined ? { storage: t.storage } : {}),
+			params: (t.params ?? []).map((p) => ({
+				pname: p.pname >>> 0,
+				value: p.value,
+				...(p.isFloat ? { isFloat: true } : {}),
+			})),
+		}));
+	}
+	if (src.buffers !== undefined) {
+		out.buffers = src.buffers.map((b) => ({
+			id: b.id >>> 0,
+			target: (b.target ?? 0) >>> 0,
+			size: b.size | 0,
+			...(b.shadow !== undefined
+				? {
+					shadow: b.shadow instanceof Uint8Array
+						? Array.from(b.shadow)
+						: Array.isArray(b.shadow)
+							? [...b.shadow]
+							: undefined,
+				}
+				: {}),
+		}));
+	}
+	if (src.samplers !== undefined) {
+		out.samplers = src.samplers.map((s) => ({
+			id: s.id >>> 0,
+			params: (s.params ?? []).map((p) => ({
+				pname: p.pname >>> 0,
+				value: p.value,
+				...(p.isFloat ? { isFloat: true } : {}),
+			})),
+		}));
+	}
+	return out;
+}
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -2494,6 +2582,7 @@ export class Win32GraphicsEngine {
 				})),
 				vaos: [...this.pendingWglBridgeState.vaos],
 				boundVao: this.pendingWglBridgeState.boundVao >>> 0,
+				...cloneWglExtendedBridgeState(this.pendingWglBridgeState),
 			};
 		}
 
@@ -2649,6 +2738,26 @@ export class Win32GraphicsEngine {
 			}
 		}
 
+		const extBridgeState = sourceBridge ? cloneWglExtendedBridgeState(sourceBridge) : {};
+		if (extBridgeState.framebuffers) {
+			for (const f of extBridgeState.framebuffers) {
+				trackId(f.id);
+				for (const a of f.attachments) trackId(a.objectId);
+			}
+		}
+		if (extBridgeState.renderbuffers) {
+			for (const r of extBridgeState.renderbuffers) trackId(r.id);
+		}
+		if (extBridgeState.textures) {
+			for (const t of extBridgeState.textures) trackId(t.id);
+		}
+		if (extBridgeState.buffers) {
+			for (const b of extBridgeState.buffers) trackId(b.id);
+		}
+		if (extBridgeState.samplers) {
+			for (const s of extBridgeState.samplers) trackId(s.id);
+		}
+
 		const nextId = maxId + 1;
 		const bridgeState: WglBridgeStateSnapshot = {
 			nextId,
@@ -2656,6 +2765,7 @@ export class Win32GraphicsEngine {
 			programs,
 			vaos,
 			boundVao,
+			...extBridgeState,
 		};
 		this.pendingWglBridgeState = bridgeState;
 
@@ -3297,11 +3407,15 @@ export class Win32GraphicsEngine {
 								if (id !== 0) shadersById.set(id, s);
 							}
 							let hasNewEntries = false;
+							const collidedShaders: number[] = [];
 							for (const s of oldState.shaders) {
 								const id = s.id >>> 0;
-								if (id !== 0 && !shadersById.has(id)) {
+								if (id === 0) continue;
+								if (!shadersById.has(id)) {
 									shadersById.set(id, s);
 									hasNewEntries = true;
+								} else {
+									collidedShaders.push(id);
 								}
 							}
 							const programsById = new Map<number, WglProgramSnapshot>();
@@ -3309,11 +3423,15 @@ export class Win32GraphicsEngine {
 								const id = p.id >>> 0;
 								if (id !== 0) programsById.set(id, p);
 							}
+							const collidedPrograms: number[] = [];
 							for (const p of oldState.programs) {
 								const id = p.id >>> 0;
-								if (id !== 0 && !programsById.has(id)) {
+								if (id === 0) continue;
+								if (!programsById.has(id)) {
 									programsById.set(id, p);
 									hasNewEntries = true;
+								} else {
+									collidedPrograms.push(id);
 								}
 							}
 							const vaoSet = new Set<number>();
@@ -3321,12 +3439,21 @@ export class Win32GraphicsEngine {
 								const id = rawId >>> 0;
 								if (id !== 0) vaoSet.add(id);
 							}
+							const collidedVaos: number[] = [];
 							for (const rawId of oldState.vaos) {
 								const id = rawId >>> 0;
-								if (id !== 0 && !vaoSet.has(id)) {
+								if (id === 0) continue;
+								if (!vaoSet.has(id)) {
 									vaoSet.add(id);
 									hasNewEntries = true;
+								} else {
+									collidedVaos.push(id);
 								}
+							}
+							if (collidedShaders.length > 0 || collidedPrograms.length > 0 || collidedVaos.length > 0) {
+								console.warn(
+									`[wglShareLists] ID collision merging hglrc=0x${hglrc2.toString(16)} into hglrc=0x${hglrc1.toString(16)}; keeping primary IDs (shaders=[${collidedShaders.join(',')}], programs=[${collidedPrograms.join(',')}], vaos=[${collidedVaos.join(',')}])`,
+								);
 							}
 							const mergedNextId = Math.max(
 								primaryState.nextId >>> 0,
@@ -3336,6 +3463,32 @@ export class Win32GraphicsEngine {
 							if ((oldState.nextId >>> 0) > (primaryState.nextId >>> 0)) {
 								hasNewEntries = true;
 							}
+							const mergeById = <T extends { id: number }>(
+								primary: T[] | undefined,
+								secondary: T[] | undefined,
+							): T[] | undefined => {
+								if (primary === undefined && secondary === undefined) return undefined;
+								const byId = new Map<number, T>();
+								for (const item of primary ?? []) {
+									const id = item.id >>> 0;
+									if (id !== 0) byId.set(id, item);
+								}
+								for (const item of secondary ?? []) {
+									const id = item.id >>> 0;
+									if (id === 0) continue;
+									if (!byId.has(id)) {
+										byId.set(id, item);
+										hasNewEntries = true;
+									}
+								}
+								return Array.from(byId.values());
+							};
+							const mergedFramebuffers = mergeById(primaryState.framebuffers, oldState.framebuffers);
+							const mergedRenderbuffers = mergeById(primaryState.renderbuffers, oldState.renderbuffers);
+							const mergedTextures = mergeById(primaryState.textures, oldState.textures);
+							const mergedBuffers = mergeById(primaryState.buffers, oldState.buffers);
+							const mergedSamplers = mergeById(primaryState.samplers, oldState.samplers);
+
 							if (hasNewEntries) {
 								const mergedState: WglBridgeStateSnapshot = {
 									nextId: mergedNextId,
@@ -3343,6 +3496,11 @@ export class Win32GraphicsEngine {
 									programs: Array.from(programsById.values()),
 									vaos: Array.from(vaoSet.values()),
 									boundVao: (primaryState.boundVao >>> 0) || (oldState.boundVao >>> 0),
+									...(mergedFramebuffers !== undefined ? { framebuffers: mergedFramebuffers } : {}),
+									...(mergedRenderbuffers !== undefined ? { renderbuffers: mergedRenderbuffers } : {}),
+									...(mergedTextures !== undefined ? { textures: mergedTextures } : {}),
+									...(mergedBuffers !== undefined ? { buffers: mergedBuffers } : {}),
+									...(mergedSamplers !== undefined ? { samplers: mergedSamplers } : {}),
 								};
 								ctx1.webgl2.importWglState(mergedState);
 							}

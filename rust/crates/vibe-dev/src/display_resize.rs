@@ -63,6 +63,7 @@ const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 const RDW_INVALIDATE: u64 = 0x0001;
 const RDW_ERASE: u64 = 0x0004;
 const RDW_ALLCHILDREN: u64 = 0x0080;
+#[cfg(test)]
 const RDW_UPDATENOW: u64 = 0x0100;
 #[cfg(test)]
 const RDW_ERASENOW: u64 = 0x0200;
@@ -75,7 +76,7 @@ const MAX_PHYS_SCAN_RAM: usize = 1024 * 1024 * 1024;
 /// cannot permanently wedge future resize requests.
 const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
 /// Tight per-step instruction budget during post-resize shell realignment and redraw.
-const SHELL_STEP_TIMEOUT_INSTRS: u64 = 500_000_000;
+const SHELL_STEP_TIMEOUT_INSTRS: u64 = 100_000_000;
 
 /// Standard VBE and common maximized-desktop modes supported by Windows display drivers
 /// (fallback order when an exact arbitrary window size is rejected with DISP_CHANGE_BADMODE).
@@ -287,6 +288,7 @@ struct SavedCall {
 	include_bpp: bool,
 	is_64bit: bool,
 	is_win9x: bool,
+	#[allow(dead_code)]
 	is_shell: bool,
 	use_stack_trampoline: bool,
 	call_rsp: u64,
@@ -747,6 +749,28 @@ impl DisplayResizer {
 				return;
 			}
 			self.in_flight_instrs = self.in_flight_instrs.saturating_add(executed);
+			if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some()
+				&& executed > 0
+				&& (self.in_flight_instrs / 25_000_000)
+					> (self.in_flight_instrs.saturating_sub(executed) / 25_000_000)
+			{
+				let phase_dbg = match &saved.phase {
+					CallPhase::ChangeDisplay => "ChangeDisplay".to_string(),
+					CallPhase::ShellRealign(st) => format!("ShellRealign({:?})", st.step),
+				};
+				eprintln!(
+					"[display-resize] in-flight {phase_dbg} @ {}M insns: cpl={} mode={:?} rip={:#x} rsp={:#x} halted={} svga={}x{}x{}",
+					self.in_flight_instrs / 1_000_000,
+					cpu.sys.cpl,
+					cpu.mode,
+					cpu.rip,
+					cpu.gpr[RSP],
+					cpu.sys.halted,
+					hw.svga.xres,
+					hw.svga.yres,
+					hw.svga.bpp
+				);
+			}
 			let timeout = match saved.phase {
 				CallPhase::ChangeDisplay => IN_FLIGHT_TIMEOUT_INSTRS,
 				CallPhase::ShellRealign(_) => SHELL_STEP_TIMEOUT_INSTRS,
@@ -1109,6 +1133,7 @@ impl DisplayResizer {
 			self.disarm_ret(hw);
 			return false;
 		};
+		let step_instrs = self.in_flight_instrs;
 		self.in_flight_instrs = 0;
 		if saved.aborted {
 			self.note("timed-out call hit TRAP_RET; restoring registers and disarming".to_string());
@@ -1276,6 +1301,12 @@ impl DisplayResizer {
 				true
 			}
 			CallPhase::ShellRealign(state) => {
+				if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+					eprintln!(
+						"[display-resize] shell step {:?} returned {:#x} after {} insns",
+						state.step, ret_val, step_instrs
+					);
+				}
 				let rect_va = if saved.is_64bit { saved.call_rsp + 0x48 } else { saved.call_rsp + 0x20 };
 				let mut resolved_any = false;
 				match state.step {
@@ -1351,7 +1382,11 @@ impl DisplayResizer {
 					}
 					ShellStep::FindProgman => {
 						state.hwnd_progman = ret_val;
-						state.step = if ret_val != 0 { ShellStep::PosProgman } else { ShellStep::FindWorkerW };
+						// Skip PosProgman: calling SetWindowPos directly on Progman stalls inside
+						// win32k on both Win10 (tiny10) and Win11 (tiny11) even with
+						// SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING. Send WM_DISPLAYCHANGE via
+						// NotifyProgman and reposition DefView/ListView directly instead.
+						state.step = if ret_val != 0 { ShellStep::NotifyProgman } else { ShellStep::FindWorkerW };
 					}
 					ShellStep::PosProgman => {
 						state.step = ShellStep::NotifyProgman;
@@ -1676,6 +1711,14 @@ fn dispatch_win32_call(cpu: &mut Cpu, hw: &mut Hw, saved: &SavedCall, func_va: u
 	// Clear DF before calling into Win32 while keeping original interrupt/status flags.
 	cpu.rflags = saved.rflags & !(1 << 10);
 	cpu.rip = func_va;
+	if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+		if let CallPhase::ShellRealign(ref st) = saved.phase {
+			eprintln!(
+				"[display-resize] shell step {:?} -> call {:#x} args={args:x?}",
+				st.step, func_va
+			);
+		}
+	}
 	true
 }
 
@@ -1691,7 +1734,6 @@ fn dispatch_shell_step(
 	saved_wallpaper: &mut Option<String>,
 ) -> bool {
 	let is_win9x = saved.is_win9x;
-	let is_shell = saved.is_shell;
 	let rect_va = saved.rect_va();
 	let str_va = saved.str_va();
 
@@ -1703,11 +1745,16 @@ fn dispatch_shell_step(
 		let h = st.actual_h as u64;
 		let bpp = st.actual_bpp as u64;
 		let lparam = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
+		// Always pass SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING: even inside Explorer.EXE, the
+		// hooked thread is often not the thread that owns Shell_TrayWnd / Progman / DefView /
+		// ListView, and a synchronous cross-thread SetWindowPos or WM_WINDOWPOSCHANGING
+		// handshake can deadlock or stall for >100M instructions.
 		let swp_shell = SWP_NOZORDER
 			| SWP_NOREDRAW
 			| SWP_NOACTIVATE
 			| SWP_SHOWWINDOW
-			| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
+			| SWP_NOSENDCHANGING
+			| SWP_ASYNCWINDOWPOS;
 		let rdw_shell = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME;
 
 		match st.step {
@@ -1812,6 +1859,10 @@ fn dispatch_shell_step(
 			}
 			ShellStep::NotifyTray => {
 				let hwnd = st.hwnd_tray;
+				let nva = shell.notify_va();
+				if nva != 0 {
+					return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
+				}
 				if shell.send_msg_timeout_va != 0 {
 					return dispatch_win32_call(
 						cpu,
@@ -1821,12 +1872,8 @@ fn dispatch_shell_step(
 						&[hwnd, WM_DISPLAYCHANGE, bpp, lparam, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
 					);
 				}
-				let nva = shell.notify_va();
-				if nva == 0 {
-					st.step = ShellStep::PosTray;
-					continue;
-				}
-				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
+				st.step = ShellStep::PosTray;
+				continue;
 			}
 			ShellStep::PosTray => {
 				if shell.set_window_pos_va == 0 {
@@ -1840,7 +1887,7 @@ fn dispatch_shell_step(
 					| SWP_SHOWWINDOW
 					| SWP_FRAMECHANGED
 					| SWP_NOSENDCHANGING
-					| if is_shell { 0 } else { SWP_ASYNCWINDOWPOS };
+					| SWP_ASYNCWINDOWPOS;
 				return dispatch_win32_call(
 					cpu,
 					hw,
@@ -1875,6 +1922,10 @@ fn dispatch_shell_step(
 			}
 			ShellStep::NotifyProgman => {
 				let hwnd = st.hwnd_progman;
+				let nva = shell.notify_va();
+				if nva != 0 {
+					return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
+				}
 				if shell.send_msg_timeout_va != 0 {
 					return dispatch_win32_call(
 						cpu,
@@ -1884,12 +1935,8 @@ fn dispatch_shell_step(
 						&[hwnd, WM_DISPLAYCHANGE, bpp, lparam, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
 					);
 				}
-				let nva = shell.notify_va();
-				if nva == 0 {
-					st.step = ShellStep::GetDefView;
-					continue;
-				}
-				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, WM_DISPLAYCHANGE, bpp, lparam]);
+				st.step = ShellStep::GetDefView;
+				continue;
 			}
 			ShellStep::GetDefView => {
 				if shell.get_window_va == 0 {
@@ -1946,6 +1993,10 @@ fn dispatch_shell_step(
 					st.step = ShellStep::FindWorkerW;
 					continue;
 				}
+				let nva = shell.notify_va();
+				if nva != 0 {
+					return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, LVM_ARRANGE, 0, 0]);
+				}
 				if shell.send_msg_timeout_va != 0 {
 					return dispatch_win32_call(
 						cpu,
@@ -1955,12 +2006,8 @@ fn dispatch_shell_step(
 						&[hwnd, LVM_ARRANGE, 0, 0, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
 					);
 				}
-				let nva = shell.notify_va();
-				if nva == 0 {
-					st.step = ShellStep::FindWorkerW;
-					continue;
-				}
-				return dispatch_win32_call(cpu, hw, saved, nva, &[hwnd, LVM_ARRANGE, 0, 0]);
+				st.step = ShellStep::FindWorkerW;
+				continue;
 			}
 			ShellStep::FindWorkerW => {
 				if shell.find_window_va == 0 {
@@ -1986,7 +2033,7 @@ fn dispatch_shell_step(
 					continue;
 				}
 				let hwnd = st.hwnd_worker;
-				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS;
+				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
 				return dispatch_win32_call(cpu, hw, saved, shell.set_window_pos_va, &[hwnd, 0, 0, 0, w, h, flags]);
 			}
 			ShellStep::GetForeground => {
@@ -2003,7 +2050,7 @@ fn dispatch_shell_step(
 			ShellStep::PosFg => {
 				let work_h = h.saturating_sub(st.tb_h as u64);
 				let hwnd = st.hwnd_fg;
-				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
 				return dispatch_win32_call(
 					cpu,
 					hw,
@@ -2100,13 +2147,14 @@ fn dispatch_shell_step(
 					st.step = ShellStep::Done;
 					return false;
 				}
-				let redraw_flags = if saved.is_64bit { rdw_shell } else { rdw_shell | RDW_UPDATENOW };
+				// Omit RDW_UPDATENOW on both 32-bit and 64-bit: a synchronous cross-thread
+				// repaint of Shell_TrayWnd or the desktop stalls inside win32k on tiny10.
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.redraw_window_va,
-					&[0, 0, 0, redraw_flags],
+					&[0, 0, 0, rdw_shell],
 				);
 			}
 			ShellStep::RedrawTray => {
@@ -2114,14 +2162,13 @@ fn dispatch_shell_step(
 					st.step = ShellStep::Done;
 					return false;
 				}
-				let redraw_flags = if saved.is_64bit { rdw_shell } else { rdw_shell | RDW_UPDATENOW };
 				let hwnd = st.hwnd_tray;
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.redraw_window_va,
-					&[hwnd, 0, 0, redraw_flags],
+					&[hwnd, 0, 0, rdw_shell],
 				);
 			}
 			ShellStep::Done => return false,
