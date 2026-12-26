@@ -22,8 +22,9 @@ trap 'rm -rf "${WORK_ROOT}"' EXIT
 build_version() {
   local ver="$1"
   local ver_hex="$2"
-  local core_dir="$3"
-  local crt_dir="$4"
+  local coreos_dir="$3"
+  local core_dir="$4"
+  local crt_dir="$5"
   local out_wasm="${OUT_DIR}/vibe-wince${ver}.wasm"
   local obj_dir="${WORK_ROOT}/ce${ver}"
   local log_dir="${obj_dir}/logs"
@@ -60,17 +61,27 @@ build_version() {
     -I"${HERE}/shim"
   )
 
-  # Do not add crt_dir/h so our freestanding wasm32 shims always take precedence.
+  # Append crt_dir/H with -idirafter so our freestanding wasm32 shims always win,
+  # while verbatim .inl template includes (tcscat_s.inl, etc.) resolve cleanly.
+  local hdir
+  for hdir in "${crt_dir}/H" "${crt_dir}/h"; do
+    [[ -d "${hdir}" ]] && cflags+=(-idirafter "${hdir}")
+  done
 
   local -a candidates=()
   local sub
   for sub in DLL dll; do
     if [[ -d "${core_dir}/${sub}" ]]; then
-      for f in muldiv.c random.c; do
+      for f in muldiv.c random.c dlist.c slist_common.c timeutil.c; do
         [[ -f "${core_dir}/${sub}/${f}" ]] && candidates+=("${core_dir}/${sub}/${f}")
       done
     fi
   done
+
+  # CE600 stores the shared doubly-linked list helper under STORAGE/FSDMGR/dlist.c
+  if [[ -f "${coreos_dir}/STORAGE/FSDMGR/dlist.c" ]]; then
+    candidates+=("${coreos_dir}/STORAGE/FSDMGR/dlist.c")
+  fi
 
   local sdir mdir cdir
   for sdir in "${crt_dir}/STRING" "${crt_dir}/string"; do
@@ -79,10 +90,13 @@ build_version() {
         memccpy.c memchr.c memicmp.c \
         strcat.c strchr.c strcmp.c strcspn.c strlen.c strlwr.c \
         strncat.c strncmp.c strncpy.c strpbrk.c strrchr.c strspn.c strstr.c strupr.c \
+        strtok.c strtok_s.c \
         _stricmp.c stricmp.c _strnicmp.c strnicmp.c _strnset.c strnset.c _strrev.c strrev.c _strset.c strset.c \
+        strnset_s.c strset_s.c \
         wcscat.c wcschr.c wcscmp.c wcscpy.c wcscspn.c wcsicmp.c wcslen.c wcslwr.c \
         wcsncat.c wcsncmp.c wcsncpy.c wcsnicmp.c wcspbrk.c wcsrchr.c wcsrev.c wcsspn.c wcsstr.c wcsupr.c \
-        _wcsnset.c wcsnset.c _wcsset.c wcsset.c \
+        wcstok.c wcstok_s.c \
+        _wcsnset.c wcsnset.c _wcsset.c wcsset.c wcsnset_s.c wcsset_s.c \
         strlen_s.c wcslen_s.c strcat_s.c strcpy_s.c strncat_s.c strncpy_s.c \
         wcscat_s.c wcscpy_s.c wcsncat_s.c wcsncpy_s.c memcpy_s.c memmove_s.c
       do
@@ -217,16 +231,19 @@ build_version() {
 
 echo "=== Building WINCE600 -> vibe-wince600.wasm ==="
 build_version 600 0x0600 \
+  /home/dev/src/WINCE600/PRIVATE/WINCEOS/COREOS \
   /home/dev/src/WINCE600/PRIVATE/WINCEOS/COREOS/CORE \
   /home/dev/src/WINCE600/PRIVATE/WINCEOS/COREOS/CORE/CORELIBC/CRTW32
 
 echo "=== Building WINCE700 -> vibe-wince700.wasm ==="
 build_version 700 0x0700 \
+  /home/dev/src/WINCE700/private/winceos/COREOS \
   /home/dev/src/WINCE700/private/winceos/COREOS/core \
   /home/dev/src/WINCE700/private/winceos/COREOS/core/corelibc/crtw32
 
 echo "=== Building WINCE800 -> vibe-wince800.wasm ==="
 build_version 800 0x0800 \
+  /home/dev/src/WINCE800/private/winceos/COREOS \
   /home/dev/src/WINCE800/private/winceos/COREOS/core \
   /home/dev/src/WINCE800/private/winceos/COREOS/core/corelibc/crtw32
 

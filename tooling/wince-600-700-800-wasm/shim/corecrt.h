@@ -286,6 +286,35 @@ typedef size_t rsize_t;
 #ifndef _RETURN_DEST_NOT_NULL_TERMINATED
 #define _RETURN_DEST_NOT_NULL_TERMINATED(s, n) return EINVAL
 #endif
+#ifndef _RETURN_NO_ERROR
+#define _RETURN_NO_ERROR return 0
+#endif
+#ifndef _RETURN_EINVAL
+#define _RETURN_EINVAL return EINVAL
+#endif
+#ifndef _RETURN_ERROR
+#define _RETURN_ERROR(s, e) return (e)
+#endif
+#ifndef _VALIDATE_POINTER_ERROR_RETURN
+#define _VALIDATE_POINTER_ERROR_RETURN(p, e, r) \
+    do { if (!(p)) { return (r); } } while (0)
+#endif
+#ifndef _VALIDATE_CONDITION_ERROR_RETURN
+#define _VALIDATE_CONDITION_ERROR_RETURN(expr, e, r) \
+    do { if (!(expr)) { return (r); } } while (0)
+#endif
+#ifndef _VALIDATE_STRING
+#define _VALIDATE_STRING(s, n) \
+    do { if (!(s) || (n) == 0) { return EINVAL; } } while (0)
+#endif
+#ifndef _VALIDATE_POINTER_RESET_STRING
+#define _VALIDATE_POINTER_RESET_STRING(p, s, n) \
+    do { if (!(p)) { if ((s) && (n) > 0) (s)[0] = 0; return EINVAL; } } while (0)
+#endif
+#ifndef _VALIDATE_STRING_ERROR
+#define _VALIDATE_STRING_ERROR(s, n, r) \
+    do { if (!(s) || (n) == 0) { return (r); } } while (0)
+#endif
 
 #ifndef _CRT_INTERNAL_LOCAL_SCANF_OPTIONS
 #define _CRT_INTERNAL_LOCAL_SCANF_OPTIONS 0
@@ -400,7 +429,9 @@ typedef void* _locale_t;
 #ifndef _DEBUG
 #define _ASSERTE(x) ((void)0)
 #define _ASSERT(x) ((void)0)
+#define _ASSERT_EXPR(x, m) ((void)0)
 #define _RPT0(t, m) ((void)0)
+#define _CrtGetCheckCount() (0)
 #endif
 
 #ifndef __CLR_OR_THIS_CALL
@@ -412,6 +443,81 @@ typedef void* _locale_t;
 
 #ifndef _CRT_SECURITYCRITICAL_ATTRIBUTE
 #define _CRT_SECURITYCRITICAL_ATTRIBUTE
+#endif
+#ifndef SECURITYSAFECRITICAL_ATTRIBUTE
+#define SECURITYSAFECRITICAL_ATTRIBUTE
+#endif
+#ifndef __checkReturn
+#define __checkReturn
+#endif
+#ifndef __in
+#define __in
+#endif
+#ifndef __out
+#define __out
+#endif
+#ifndef __inout
+#define __inout
+#endif
+#ifndef __in_opt
+#define __in_opt
+#endif
+#ifndef __in_z
+#define __in_z
+#endif
+#ifndef __in_z_opt
+#define __in_z_opt
+#endif
+#ifndef __out_z
+#define __out_z
+#endif
+#ifndef __inout_z
+#define __inout_z
+#endif
+#ifndef __in_ecount_z
+#define __in_ecount_z(x)
+#endif
+#ifndef __out_opt
+#define __out_opt
+#endif
+#ifndef __inout_opt
+#define __inout_opt
+#endif
+#ifndef __in_ecount
+#define __in_ecount(x)
+#endif
+#ifndef __in_ecount_opt
+#define __in_ecount_opt(x)
+#endif
+#ifndef __out_ecount
+#define __out_ecount(x)
+#endif
+#ifndef __out_ecount_z
+#define __out_ecount_z(x)
+#endif
+#ifndef __out_ecount_opt
+#define __out_ecount_opt(x)
+#endif
+#ifndef __inout_ecount
+#define __inout_ecount(x)
+#endif
+#ifndef __inout_ecount_z
+#define __inout_ecount_z(x)
+#endif
+#ifndef __inout_ecount_opt
+#define __inout_ecount_opt(x)
+#endif
+#ifndef __in_bcount
+#define __in_bcount(x)
+#endif
+#ifndef __out_bcount
+#define __out_bcount(x)
+#endif
+#ifndef __inout_bcount
+#define __inout_bcount(x)
+#endif
+#ifndef _CRT_USE_WINAPI_FAMILY_DESKTOP_APP
+#define _CRT_USE_WINAPI_FAMILY_DESKTOP_APP 0
 #endif
 
 #ifndef _CRT_SECURE_CPP_OVERLOAD_STANDARD_NAMES_COUNT

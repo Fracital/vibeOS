@@ -14,10 +14,20 @@
 static int g_errno = 0;
 static DWORD g_last_error = 0;
 static DWORD g_tick_count = 1;
+static char *g_strtok_ctx = 0;
+static wchar_t *g_wcstok_ctx = 0;
 static unsigned char g_scratch[65536];
 
 int *__cdecl _errno(void) {
     return &g_errno;
+}
+
+char **__cdecl __crt_get_storage_strtok(void) {
+    return &g_strtok_ctx;
+}
+
+wchar_t **__cdecl __crt_get_storage_wcstok(void) {
+    return &g_wcstok_ctx;
 }
 
 DWORD WINAPI GetLastError(void) {
