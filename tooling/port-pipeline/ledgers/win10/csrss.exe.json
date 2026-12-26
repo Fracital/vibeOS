@@ -6,7 +6,7 @@
   "ntfsPath": "Windows/System32/csrss.exe",
   "vextSource": "win10.vext.br",
   "wofCompression": "LZX",
-  "idaAttached": false,
+  "idaAttached": true,
   "generatedAt": "2026-12-26T05:35:12.438Z",
   "pe": {
     "sha256": "52ffee3d36c8362d74a44ba16f87ca250ae44714db54f0dda6614ec26145b0f9",
@@ -27,13 +27,13 @@
     "algorithm": "sha256",
     "hashedFunctions": 0,
     "uniqueKeys": 0,
-    "totalFunctions": 0
+    "totalFunctions": 9
   },
   "summary": {
     "sourceFiles": 0,
     "rcFiles": 0,
-    "functions": 0,
-    "idaCfgFunctions": 0,
+    "functions": 9,
+    "idaCfgFunctions": 9,
     "hashedFunctions": 0,
     "wndProcs": 0,
     "wmMessages": 0,
@@ -45,7 +45,107 @@
     "imports": 13,
     "exports": 0
   },
-  "functions": [],
+  "functions": [
+    {
+      "name": "_NtProcessStartup@4",
+      "file": "ida:0x4012a0",
+      "line": 0,
+      "signature": "_NtProcessStartup@4()",
+      "isWndProc": false,
+      "va": "0x4012a0",
+      "size": 18,
+      "insn_count": 6,
+      "cfg_hash": "4f829f8058780fc3"
+    },
+    {
+      "name": "_NtProcessStartup_AfterSecurityCookieInitialized@4",
+      "file": "ida:0x4012c0",
+      "line": 0,
+      "signature": "_NtProcessStartup_AfterSecurityCookieInitialized@4()",
+      "isWndProc": false,
+      "va": "0x4012c0",
+      "size": 653,
+      "insn_count": 234,
+      "cfg_hash": "d302d8345c645744"
+    },
+    {
+      "name": "_main",
+      "file": "ida:0x401550",
+      "line": 0,
+      "signature": "_main()",
+      "isWndProc": false,
+      "va": "0x401550",
+      "size": 174,
+      "insn_count": 63,
+      "cfg_hash": "adfb81fc9f429d97"
+    },
+    {
+      "name": "_NtRecordEnvironmentPointers@8",
+      "file": "ida:0x401600",
+      "line": 0,
+      "signature": "_NtRecordEnvironmentPointers@8()",
+      "isWndProc": false,
+      "va": "0x401600",
+      "size": 55,
+      "insn_count": 17,
+      "cfg_hash": "ca208b20ecf27e4a"
+    },
+    {
+      "name": "_NtStartupCountEnvironmentStrings@4",
+      "file": "ida:0x401640",
+      "line": 0,
+      "signature": "_NtStartupCountEnvironmentStrings@4()",
+      "isWndProc": false,
+      "va": "0x401640",
+      "size": 37,
+      "insn_count": 15,
+      "cfg_hash": "2dbbae3d63f2def5"
+    },
+    {
+      "name": "___security_init_cookie",
+      "file": "ida:0x401670",
+      "line": 0,
+      "signature": "___security_init_cookie()",
+      "isWndProc": false,
+      "va": "0x401670",
+      "size": 51,
+      "insn_count": 15,
+      "cfg_hash": "133f46886f136d5e"
+    },
+    {
+      "name": "___security_init_cookie_ex",
+      "file": "ida:0x4016a3",
+      "line": 0,
+      "signature": "___security_init_cookie_ex()",
+      "isWndProc": false,
+      "va": "0x4016a3",
+      "size": 219,
+      "insn_count": 74,
+      "cfg_hash": "a74677b9d7c03064"
+    },
+    {
+      "name": "__aullshr",
+      "file": "ida:0x40177e",
+      "line": 0,
+      "signature": "__aullshr()",
+      "isWndProc": false,
+      "va": "0x40177e",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "f8b02393cef31022"
+    },
+    {
+      "name": "@_guard_check_icall_nop@4",
+      "file": "ida:0x401790",
+      "line": 0,
+      "signature": "@_guard_check_icall_nop@4()",
+      "isWndProc": false,
+      "va": "0x401790",
+      "size": 3,
+      "insn_count": 1,
+      "cfg_hash": "ed87a8891203cc3a"
+    }
+  ],
   "wmMessages": [],
   "commandIds": [],
   "resources": {
