@@ -642,6 +642,37 @@ fn screen_dimensions(m: &Machine) -> (u32, u32) {
 	}
 }
 
+fn write_json_str(out: &mut String, s: &str) {
+	out.push('"');
+	let bytes = s.as_bytes();
+	let mut start = 0usize;
+	for (i, &b) in bytes.iter().enumerate() {
+		if b == b'"' || b == b'\\' || b < 0x20 {
+			if start < i {
+				out.push_str(&s[start..i]);
+			}
+			match b {
+				b'"' => out.push_str("\\\""),
+				b'\\' => out.push_str("\\\\"),
+				0x08 => out.push_str("\\b"),
+				0x0C => out.push_str("\\f"),
+				b'\n' => out.push_str("\\n"),
+				b'\r' => out.push_str("\\r"),
+				b'\t' => out.push_str("\\t"),
+				_ => {
+					use std::fmt::Write;
+					let _ = write!(out, "\\u{:04x}", b);
+				}
+			}
+			start = i + 1;
+		}
+	}
+	if start < bytes.len() {
+		out.push_str(&s[start..]);
+	}
+	out.push('"');
+}
+
 fn should_skip_legacy_window_scan(m: &Machine) -> bool {
 	!m.cpu.sys.protected()
 		|| (!m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode())
@@ -694,22 +725,47 @@ pub unsafe extern "C" fn vibe_guest_windows(h: *mut Host, scan: u32) -> u32 {
 	};
 	// None means the list was caught mid-update: keep the last one
 	if let Some(list) = guest_windows::enumerate(&m.board.hw.ram, &root, guest_windows::Options::default()) {
-		let windows: Vec<serde_json::Value> = list
-			.iter()
-			.map(|wi| {
-				serde_json::json!({
-					"hwnd": wi.hwnd, "parent": wi.parent, "owner": wi.owner,
-					"x": wi.x, "y": wi.y, "width": wi.width, "height": wi.height,
-					"clientX": wi.client_x, "clientY": wi.client_y,
-					"clientWidth": wi.client_width, "clientHeight": wi.client_height,
-					"zOrder": wi.z_order, "depth": wi.depth, "visible": wi.visible,
-					"minimized": wi.minimized, "maximized": wi.maximized, "popup": wi.popup,
-					"child": wi.child, "active": wi.active, "style": wi.style, "exStyle": wi.ex_style,
-					"title": wi.title, "className": wi.class_name,
-				})
-			})
-			.collect();
-		h.windows_json = serde_json::json!({ "era": root.era.name(), "windows": windows }).to_string();
+		// Reuse h.windows_json capacity directly to avoid per-poll serde_json::Value/Map allocations.
+		use std::fmt::Write;
+		h.windows_json.clear();
+		h.windows_json.push_str("{\"era\":");
+		write_json_str(&mut h.windows_json, root.era.name());
+		h.windows_json.push_str(",\"windows\":[");
+		for (i, wi) in list.iter().enumerate() {
+			if i > 0 {
+				h.windows_json.push(',');
+			}
+			let _ = write!(
+				h.windows_json,
+				"{{\"hwnd\":{},\"parent\":{},\"owner\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{},\"clientX\":{},\"clientY\":{},\"clientWidth\":{},\"clientHeight\":{},\"zOrder\":{},\"depth\":{},\"visible\":{},\"minimized\":{},\"maximized\":{},\"popup\":{},\"child\":{},\"active\":{},\"style\":{},\"exStyle\":{},\"title\":",
+				wi.hwnd,
+				wi.parent,
+				wi.owner,
+				wi.x,
+				wi.y,
+				wi.width,
+				wi.height,
+				wi.client_x,
+				wi.client_y,
+				wi.client_width,
+				wi.client_height,
+				wi.z_order,
+				wi.depth,
+				wi.visible,
+				wi.minimized,
+				wi.maximized,
+				wi.popup,
+				wi.child,
+				wi.active,
+				wi.style,
+				wi.ex_style,
+			);
+			write_json_str(&mut h.windows_json, &wi.title);
+			h.windows_json.push_str(",\"className\":");
+			write_json_str(&mut h.windows_json, &wi.class_name);
+			h.windows_json.push('}');
+		}
+		h.windows_json.push_str("]}");
 	}
 	h.windows_json.len() as u32
 }
@@ -1046,33 +1102,41 @@ pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
 		return 0;
 	}
 	let (w_i32, h_i32) = (sw as i32, sh as i32);
-	if let Some(root) = h.windows_root {
-		if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&m.board.hw.ram, &root) {
-			h.windows_root = None;
-			h.last_root_scan = None;
-		}
-	}
 	if m.cpu.sys.long_mode() || m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT {
 		h.windows_root = None;
-	} else if h.windows_root.is_none() {
-		let now = Instant::now();
-		if h.last_root_scan.is_none_or(|t| now.saturating_duration_since(t) >= ROOT_SCAN_BACKOFF) {
-			h.last_root_scan = Some(now);
-			if let Some(root) = guest_windows::detect(&m.board.hw.ram, w_i32, h_i32, false) {
-				h.windows_root = Some(root);
-				m.set_host_dom_cursor_active(h.host_dom_cursor_active, h.windows_root.as_ref());
+	} else {
+		if let Some(root) = h.windows_root {
+			if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&m.board.hw.ram, &root) {
+				h.windows_root = None;
+				h.last_root_scan = None;
+			}
+		}
+		if h.windows_root.is_none() {
+			let now = Instant::now();
+			if h.last_root_scan.is_none_or(|t| now.saturating_duration_since(t) >= ROOT_SCAN_BACKOFF) {
+				h.last_root_scan = Some(now);
+				if let Some(root) = guest_windows::detect(&m.board.hw.ram, w_i32, h_i32, false) {
+					h.windows_root = Some(root);
+					m.set_host_dom_cursor_active(h.host_dom_cursor_active, h.windows_root.as_ref());
+				}
 			}
 		}
 	}
 	let root = h.windows_root;
 	if let Some(shape) = m.poll_cursor_suppression(root.as_ref()) {
-		h.cursor_json = serde_json::json!({
-			"resourceId": shape.resource_id,
-			"name": shape.name,
-			"hidden": shape.hidden,
-			"animated": shape.animated,
-		})
-		.to_string();
+		// Reuse h.cursor_json capacity directly to avoid per-frame serde_json::Value/String allocations.
+		use std::fmt::Write;
+		h.cursor_json.clear();
+		let _ = write!(h.cursor_json, "{{\"resourceId\":{},\"name\":", shape.resource_id);
+		match shape.name {
+			Some(name) => write_json_str(&mut h.cursor_json, name),
+			None => h.cursor_json.push_str("null"),
+		}
+		let _ = write!(
+			h.cursor_json,
+			",\"hidden\":{},\"animated\":{}}}",
+			shape.hidden, shape.animated
+		);
 		h.cursor_json.len() as u32
 	} else {
 		h.cursor_json.clear();
@@ -1460,20 +1524,25 @@ pub unsafe extern "C" fn vibe_win32k_cursor(h: *mut Host) -> u32 {
 	let w = &m.board.win32k;
 	let c = w.cursor();
 	let shape = c.shape.as_ref().filter(|s| c.visible && !s.empty && w.is_pointer_trapped());
-	let mut out = Vec::with_capacity(32 + shape.map(|s| s.rgba.len()).unwrap_or(0));
-	for v in [c.visible as u32, c.x as u32, c.y as u32, c.serial] {
-		out.extend_from_slice(&v.to_le_bytes());
-	}
-	match shape {
-		Some(s) => {
-			for v in [s.width, s.height, s.hot_x as u32, s.hot_y as u32] {
-				out.extend_from_slice(&v.to_le_bytes());
-			}
-			out.extend_from_slice(&s.rgba);
+	// Reuse WIN32K_BUF capacity directly to avoid per-call Vec allocation for cursor RGBA frames.
+	WIN32K_BUF.with(|b| {
+		let mut out = b.borrow_mut();
+		out.clear();
+		out.reserve(32 + shape.map(|s| s.rgba.len()).unwrap_or(0));
+		for v in [c.visible as u32, c.x as u32, c.y as u32, c.serial] {
+			out.extend_from_slice(&v.to_le_bytes());
 		}
-		None => out.extend_from_slice(&[0u8; 16]),
-	}
-	win32k_buf(out)
+		match shape {
+			Some(s) => {
+				for v in [s.width, s.height, s.hot_x as u32, s.hot_y as u32] {
+					out.extend_from_slice(&v.to_le_bytes());
+				}
+				out.extend_from_slice(&s.rgba);
+			}
+			None => out.extend_from_slice(&[0u8; 16]),
+		}
+		out.len() as u32
+	})
 }
 
 /// Address of the bytes vibe_win32k_status and vibe_win32k_cursor produced.

@@ -1,0 +1,715 @@
+/* Serial Experiments Lain (PSX web port) GTK3 CSD layout and styling for vibeOS.
+   Reads live --vgtk-color-* tokens first, then --gtk-* palette tokens, falling back
+   to Arc-Dark so both dark and light GTK themes render cleanly. */
+
+.vo-lain-root {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
+	font-size: var(--gtk-font-size, 12px);
+	user-select: none;
+	box-sizing: border-box;
+}
+
+.vo-lain-root *,
+.vo-lain-root *::before,
+.vo-lain-root *::after {
+	box-sizing: border-box;
+}
+
+/* Compact GTK3 CSD headerbar (40px, fits cleanly down to 680px width) */
+.vo-lain-headerbar {
+	display: grid;
+	grid-template-columns: minmax(72px, 1fr) auto minmax(0, 1fr);
+	align-items: center;
+	gap: 8px;
+	height: 40px;
+	min-height: 40px;
+	padding: 0 8px 0 10px;
+	background: var(--vgtk-color-headerbar_bg_color, var(--vgtk-color-theme_bg_color, var(--gtk-header-bg, #2f343f)));
+	color: var(--vgtk-color-headerbar_fg_color, var(--vgtk-color-theme_fg_color, var(--gtk-header-fg, var(--gtk-fg, #d3dae3))));
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	flex-shrink: 0;
+}
+
+.vo-lain-header-left {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+}
+
+.vo-lain-app-icon {
+	width: 18px;
+	height: 18px;
+	object-fit: contain;
+	flex-shrink: 0;
+}
+
+.vo-lain-app-title {
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 1.2;
+	color: inherit;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
+
+/* Segmented GTK StackSwitcher (Main / Notes / Start / Options / Guide) */
+.vo-lain-nav {
+	display: inline-flex;
+	align-items: stretch;
+	height: 26px;
+	border-radius: 3px;
+	flex-shrink: 0;
+}
+
+.vo-lain-nav-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 26px;
+	padding: 0 11px;
+	margin: 0;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-button-border, var(--gtk-borders, #232731)));
+	border-radius: 0;
+	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: inherit;
+	font-size: 11.5px;
+	font-weight: 500;
+	line-height: 1;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.vo-lain-nav-btn + .vo-lain-nav-btn {
+	margin-left: -1px;
+}
+
+.vo-lain-nav-btn:first-child {
+	border-top-left-radius: 3px;
+	border-bottom-left-radius: 3px;
+}
+
+.vo-lain-nav-btn:last-child {
+	border-top-right-radius: 3px;
+	border-bottom-right-radius: 3px;
+}
+
+.vo-lain-nav-btn:hover:not(.active):not(:disabled) {
+	background: var(--vgtk-color-button_hover_bg_color, color-mix(in srgb, var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) 8%, var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552))));
+	z-index: 1;
+}
+
+.vo-lain-nav-btn:focus-visible {
+	outline: 1px solid var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	outline-offset: -2px;
+	z-index: 2;
+}
+
+.vo-lain-nav-btn.active {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	border-color: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 78%, #000000);
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	box-shadow: inset 0 1px 2px rgb(0 0 0 / 22%);
+	font-weight: 600;
+	z-index: 2;
+}
+
+.vo-lain-nav-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* Right headerbar actions and CSD window controls */
+.vo-lain-header-right {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 3px;
+	min-width: 0;
+}
+
+.vo-lain-header-btn {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	min-width: 26px;
+	height: 26px;
+	padding: 0 6px;
+	border-radius: 3px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: inherit;
+	font-family: inherit;
+	font-size: 11px;
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	flex-shrink: 0;
+}
+
+.vo-lain-header-btn:hover:not(:disabled) {
+	background: color-mix(in srgb, currentColor 10%, transparent);
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, rgb(0 0 0 / 22%)));
+}
+
+.vo-lain-header-btn:active:not(:disabled),
+.vo-lain-header-btn.active,
+.vo-lain-header-btn[aria-expanded='true'],
+.vo-lain-header-btn[aria-pressed='true'] {
+	background: color-mix(in srgb, currentColor 16%, transparent);
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, rgb(0 0 0 / 28%)));
+	box-shadow: inset 0 1px 2px rgb(0 0 0 / 18%);
+}
+
+.vo-lain-header-btn:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.vo-lain-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 15px;
+	height: 15px;
+	padding: 0 4px;
+	border-radius: 999px;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	font-size: 9.5px;
+	font-weight: 700;
+	line-height: 1;
+	font-variant-numeric: tabular-nums;
+}
+
+.vo-lain-csd-sep {
+	width: 1px;
+	height: 16px;
+	margin: 0 4px;
+	background: color-mix(in srgb, currentColor 16%, transparent);
+	flex-shrink: 0;
+}
+
+.vo-lain-win-controls {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: 2px;
+	flex-shrink: 0;
+}
+
+.vo-lain-win-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	min-width: 0;
+	min-height: 0;
+	padding: 0;
+	margin: 0;
+	border: 0;
+	border-radius: 50%;
+	background: transparent;
+	color: color-mix(in srgb, currentColor 82%, transparent);
+	cursor: pointer;
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+.vo-lain-win-btn:hover {
+	background: color-mix(in srgb, currentColor 14%, transparent);
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #ffffff));
+}
+
+.vo-lain-win-btn:active {
+	background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.vo-lain-win-btn.vo-lain-win-close {
+	width: 18px;
+	height: 18px;
+	margin-left: 2px;
+	background: #d9595c;
+	color: #2b2e38;
+}
+
+.vo-lain-win-btn.vo-lain-win-close:hover {
+	background: #e56b6e;
+	color: #1f222a;
+}
+
+.vo-lain-win-btn.vo-lain-win-close:active {
+	background: #c6484b;
+}
+
+/* Main stage keeping the game iframe mounted underneath overlay panels */
+.vo-lain-stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	background: #000000;
+}
+
+.vo-lain-frame {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
+	background: #000000;
+}
+
+/* Stacked native GTK scrollable panel covering .vo-lain-stage */
+.vo-lain-overlay-panel {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+	overflow-y: auto;
+	overflow-x: hidden;
+	padding: 18px 20px 24px;
+	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	user-select: text;
+}
+
+.vo-lain-overlay-panel[hidden] {
+	display: none;
+}
+
+.vo-lain-panel-inner {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	width: 100%;
+	max-width: 720px;
+	margin: 0 auto;
+}
+
+.vo-lain-panel-title {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 700;
+	line-height: 1.25;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+
+.vo-lain-panel-subtitle {
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.45;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, color-mix(in srgb, currentColor 65%, transparent)));
+}
+
+.vo-lain-section-title {
+	margin: 4px 0 0;
+	font-size: 12.5px;
+	font-weight: 700;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+
+/* Options sub-tabs (General & Language, Controls, Save Data, Save Editor) */
+.vo-lain-subtabs {
+	display: flex;
+	align-items: stretch;
+	gap: 2px;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	overflow-x: auto;
+	flex-shrink: 0;
+}
+
+.vo-lain-subtab {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 30px;
+	padding: 0 12px;
+	border: 1px solid transparent;
+	border-bottom: 0;
+	border-radius: 3px 3px 0 0;
+	background: transparent;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, color-mix(in srgb, currentColor 68%, transparent)));
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	user-select: none;
+	transition: background-color 110ms ease, color 110ms ease;
+}
+
+.vo-lain-subtab:hover:not(.active) {
+	background: color-mix(in srgb, currentColor 6%, transparent);
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+
+.vo-lain-subtab.active {
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #353945));
+	border-color: var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-weight: 600;
+	box-shadow: inset 0 -2px var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+}
+
+/* GTK ListBox cards with crisp 1px borders */
+.vo-lain-listbox {
+	display: flex;
+	flex-direction: column;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #353945));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3))));
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	border-radius: 4px;
+	overflow: hidden;
+}
+
+.vo-lain-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 14px;
+	min-height: 44px;
+	padding: 10px 14px;
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+}
+
+.vo-lain-row:first-child {
+	border-top: 0;
+}
+
+.vo-lain-row-stack {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 8px;
+}
+
+.vo-lain-row-meta {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	flex: 1;
+}
+
+.vo-lain-row-title {
+	font-size: 12.5px;
+	font-weight: 600;
+	line-height: 1.3;
+	color: inherit;
+}
+
+.vo-lain-row-desc {
+	font-size: 11px;
+	line-height: 1.4;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, color-mix(in srgb, currentColor 65%, transparent)));
+}
+
+.vo-lain-row-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex-shrink: 0;
+	flex-wrap: wrap;
+}
+
+/* Language grid and radio-style selection buttons */
+.vo-lain-lang-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+	gap: 6px;
+	width: 100%;
+}
+
+.vo-lain-lang-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: flex-start;
+	gap: 7px;
+	height: 30px;
+	padding: 0 10px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-button-border, var(--gtk-borders, #232731)));
+	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	user-select: none;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vo-lain-lang-btn:hover:not(.active):not(:disabled) {
+	background: var(--vgtk-color-button_hover_bg_color, color-mix(in srgb, var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) 8%, var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552))));
+}
+
+.vo-lain-lang-btn.active {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	border-color: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 78%, #000000);
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	font-weight: 600;
+}
+
+/* Keybind capture chips */
+.vo-lain-key-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 88px;
+	height: 26px;
+	padding: 0 10px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-button-border, var(--gtk-borders, #232731)));
+	background: var(--vgtk-color-entry_bg, var(--gtk-entry-bg, var(--vgtk-color-theme_base_color, #2a2e38)));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, var(--vgtk-color-theme_fg_color, #d3dae3)));
+	font-family: var(--gtk-mono-font, 'Inconsolata', 'Roboto Mono', monospace);
+	font-size: 11.5px;
+	font-weight: 600;
+	line-height: 1;
+	cursor: pointer;
+	user-select: none;
+	white-space: nowrap;
+}
+
+.vo-lain-key-btn:hover:not(.listening):not(:disabled) {
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	background: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 12%, var(--vgtk-color-entry_bg, var(--gtk-entry-bg, #2a2e38)));
+}
+
+.vo-lain-key-btn.listening {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	border-color: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 78%, #000000);
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 35%, transparent);
+}
+
+.vo-lain-key-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* GTK SpinButton controls (SSkn Level / GaTE Level) */
+.vo-lain-spin {
+	display: inline-flex;
+	align-items: stretch;
+	height: 28px;
+	border: 1px solid var(--vgtk-color-entry_border, var(--vgtk-color-borders, var(--gtk-entry-border, var(--gtk-borders, #232731))));
+	border-radius: 3px;
+	background: var(--vgtk-color-entry_bg, var(--gtk-entry-bg, var(--vgtk-color-theme_base_color, #2a2e38)));
+	overflow: hidden;
+	flex-shrink: 0;
+}
+
+.vo-lain-spin-val {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 44px;
+	padding: 0 8px;
+	background: transparent;
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, var(--vgtk-color-theme_fg_color, #d3dae3)));
+	font-family: var(--gtk-mono-font, 'Inconsolata', 'Roboto Mono', monospace);
+	font-size: 12px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	text-align: center;
+	border: 0;
+	user-select: text;
+}
+
+.vo-lain-spin-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	padding: 0;
+	border: 0;
+	border-left: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	line-height: 1;
+	cursor: pointer;
+	user-select: none;
+}
+
+.vo-lain-spin-btn:hover:not(:disabled) {
+	background: var(--vgtk-color-button_hover_bg_color, color-mix(in srgb, var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) 8%, var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552))));
+}
+
+.vo-lain-spin-btn:active:not(:disabled) {
+	background: color-mix(in srgb, currentColor 14%, var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552)));
+}
+
+.vo-lain-spin-btn:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+/* Standard, suggested, and destructive GTK buttons */
+.vo-lain-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-width: 28px;
+	height: 28px;
+	padding: 0 12px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-button-border, var(--gtk-borders, #232731)));
+	background: var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 500;
+	line-height: 1;
+	white-space: nowrap;
+	cursor: pointer;
+	user-select: none;
+}
+
+.vo-lain-btn:hover:not(:disabled) {
+	background: var(--vgtk-color-button_hover_bg_color, color-mix(in srgb, var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) 8%, var(--vgtk-color-button_bg_color, var(--gtk-button-bg, #404552))));
+}
+
+.vo-lain-btn:active:not(:disabled) {
+	box-shadow: inset 0 1px 2px rgb(0 0 0 / 22%);
+}
+
+.vo-lain-btn:disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+
+.vo-lain-btn-suggested {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	border-color: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 78%, #000000);
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	font-weight: 600;
+}
+
+.vo-lain-btn-suggested:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) 90%, #ffffff);
+}
+
+.vo-lain-btn-destructive {
+	background: #d94a4a;
+	border-color: #b43636;
+	color: #ffffff;
+	font-weight: 600;
+}
+
+.vo-lain-btn-destructive:hover:not(:disabled) {
+	background: #e55858;
+}
+
+/* Status / toast line */
+.vo-lain-status {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 24px;
+	padding: 5px 10px;
+	border-radius: 3px;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #353945));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-size: 11.5px;
+	line-height: 1.35;
+}
+
+.vo-lain-status[hidden] {
+	display: none;
+}
+
+/* Collapsible bottom GTK Console drawer */
+.vo-lain-console-drawer {
+	display: flex;
+	flex-direction: column;
+	max-height: 36vh;
+	min-height: 120px;
+	height: 180px;
+	background: var(--vgtk-color-theme_base_color, var(--gtk-base, #2c303a));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, var(--vgtk-color-theme_fg_color, #d3dae3)));
+	border-top: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	flex-shrink: 0;
+	resize: vertical;
+	overflow: hidden;
+}
+
+.vo-lain-console-drawer[hidden] {
+	display: none;
+}
+
+.vo-lain-console-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	height: 28px;
+	min-height: 28px;
+	padding: 0 10px;
+	background: var(--vgtk-color-headerbar_bg_color, var(--gtk-header-bg, #2f343f));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #232731));
+	font-size: 11px;
+	font-weight: 600;
+	flex-shrink: 0;
+	user-select: none;
+}
+
+.vo-lain-console-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	overflow-x: auto;
+	padding: 6px 10px;
+	font-family: var(--gtk-mono-font, 'Inconsolata', 'Roboto Mono', monospace);
+	font-size: 11px;
+	line-height: 1.45;
+	user-select: text;
+}
+
+.vo-lain-console-entry {
+	padding: 2px 0;
+	border-bottom: 1px solid color-mix(in srgb, var(--vgtk-color-borders, var(--gtk-borders, #232731)) 60%, transparent);
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.vo-lain-console-entry:last-child {
+	border-bottom: 0;
+}
+
+/* Narrow-width safety down to 680px */
+@media (max-width: 720px) {
+	.vo-lain-headerbar {
+		gap: 6px;
+		padding: 0 6px 0 8px;
+	}
+
+	.vo-lain-nav-btn {
+		padding: 0 8px;
+		font-size: 11px;
+	}
+
+	.vo-lain-overlay-panel {
+		padding: 14px 12px 18px;
+	}
+}

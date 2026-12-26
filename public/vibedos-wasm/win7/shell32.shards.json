@@ -1,0 +1,22 @@
+{
+  "stem": "shell32",
+  "totalBytes": 37050783,
+  "shardCount": 3,
+  "shards": [
+    {
+      "file": "shell32.part00.wasm",
+      "bytes": 16587429,
+      "sha256": "ad8dd0400c75245e5a94f40d740c5f940ae3e8d84173f93a62619ed769699a0e"
+    },
+    {
+      "file": "shell32.part01.wasm",
+      "bytes": 16487977,
+      "sha256": "efde7ab1c7ca16d47a904ddffd29b48f1cb6df1cb3293c8726b272f9e9a71894"
+    },
+    {
+      "file": "shell32.part02.wasm",
+      "bytes": 3975377,
+      "sha256": "ada23166936ec59271bcc77bd76bf8579818a4301ffde350bd2319643d1f8de9"
+    }
+  ]
+}

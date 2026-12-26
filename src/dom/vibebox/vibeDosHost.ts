@@ -3889,6 +3889,7 @@ class VibeDosHostApp {
 			event.preventDefault();
 		};
 		this.bindCanvasListeners(this.canvas);
+		this.container.addEventListener('contextmenu', this.onCanvasContextMenu);
 		// Wheel input: a notch is 100 px in Chromium (deltaMode 0), 3 lines in Firefox (deltaMode
 		// 1) and a page in page mode; smaller trackpad deltas add up until they make a notch.
 		this.container.addEventListener(
@@ -3996,6 +3997,9 @@ class VibeDosHostApp {
 		}
 
 		window.addEventListener('pagehide', () => {
+			if (this.onCanvasContextMenu) {
+				this.container.removeEventListener('contextmenu', this.onCanvasContextMenu);
+			}
 			this.containerResizeObserver?.disconnect();
 			this.containerResizeObserver = null;
 			this.clearHelloRetry();

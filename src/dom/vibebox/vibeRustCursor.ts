@@ -888,6 +888,7 @@ export class RustCursor {
 	private appliedShapeKey: string | null = null;
 	private pendingShapeKey: string | null = null;
 	private lastTargetEl: HTMLElement | null = null;
+	private lastCursorEls: HTMLElement[] = [];
 	private guardedDoc: Document | null = null;
 
 	// `windows`: the guest is a Windows that draws an arrow (DOS keeps the browser's own pointer
@@ -947,10 +948,15 @@ export class RustCursor {
 		this.appliedShapeKey = null;
 		detachDocumentGuard(this.guardedDoc, this);
 		this.guardedDoc = null;
-		if (this.lastTargetEl) {
+		if (this.lastCursorEls.length > 0) {
+			for (const prev of this.lastCursorEls) {
+				clearStyleCursor(prev);
+			}
+			this.lastCursorEls = [];
+		} else if (this.lastTargetEl) {
 			clearStyleCursor(this.lastTargetEl);
-			this.lastTargetEl = null;
 		}
+		this.lastTargetEl = null;
 	}
 
 	refresh(): void {
@@ -1180,10 +1186,25 @@ export class RustCursor {
 
 	private setElementCursor(el: HTMLElement, value: string): void {
 		this.lastAppliedCss = value;
-		if (this.lastTargetEl && this.lastTargetEl !== el) {
+		const nextEls: HTMLElement[] = [el];
+		if (typeof el.closest === 'function') {
+			const screen = el.closest<HTMLElement>('.vibebox-screen');
+			if (screen && !nextEls.includes(screen)) nextEls.push(screen);
+			const viewport = el.closest<HTMLElement>('.vibebox-viewport');
+			if (viewport && !nextEls.includes(viewport)) nextEls.push(viewport);
+			const central = el.closest<HTMLElement>('.vibebox-runtime-central');
+			if (central && !nextEls.includes(central)) nextEls.push(central);
+			const runtime = el.closest<HTMLElement>('.vibebox-runtime');
+			if (runtime && !nextEls.includes(runtime)) nextEls.push(runtime);
+		}
+		for (const prev of this.lastCursorEls) {
+			if (!nextEls.includes(prev)) clearStyleCursor(prev);
+		}
+		if (this.lastTargetEl && !nextEls.includes(this.lastTargetEl)) {
 			clearStyleCursor(this.lastTargetEl);
 		}
 		this.lastTargetEl = el;
+		this.lastCursorEls = nextEls;
 		const doc = attachDocumentGuard(el, this);
 		if (doc && this.guardedDoc && this.guardedDoc !== doc) {
 			detachDocumentGuard(this.guardedDoc, this);
@@ -1191,16 +1212,8 @@ export class RustCursor {
 		if (doc) this.guardedDoc = doc;
 		// Use inline !important on the canvas and enclosing VM viewport containers so
 		// stylesheet rules or 1px bottom letterbox gaps never revert to the host vibeOS cursor.
-		this.applyStyleCursor(el, value);
-		if (typeof el.closest === 'function') {
-			const screen = el.closest<HTMLElement>('.vibebox-screen');
-			if (screen) this.applyStyleCursor(screen, value);
-			const viewport = el.closest<HTMLElement>('.vibebox-viewport');
-			if (viewport) this.applyStyleCursor(viewport, value);
-			const central = el.closest<HTMLElement>('.vibebox-runtime-central');
-			if (central) this.applyStyleCursor(central, value);
-			const runtime = el.closest<HTMLElement>('.vibebox-runtime');
-			if (runtime) this.applyStyleCursor(runtime, value);
+		for (const node of nextEls) {
+			this.applyStyleCursor(node, value);
 		}
 	}
 

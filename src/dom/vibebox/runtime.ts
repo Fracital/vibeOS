@@ -6351,6 +6351,12 @@ export function launchVmRuntime(
 				focusVmDisplay();
 			};
 
+			const onViewportContextMenu = (ev: MouseEvent): void => {
+				ev.preventDefault();
+			};
+			viewport.addEventListener('contextmenu', onViewportContextMenu);
+			screenEl.addEventListener('contextmenu', onViewportContextMenu);
+
 			viewport.addEventListener('pointerdown', activateVmInput);
 
 			viewport.addEventListener('click', (ev) => {
@@ -6961,6 +6967,8 @@ export function launchVmRuntime(
 				unsubSessionGpu?.();
 				unsubSessionGpu = null;
 				unsubStore();
+				viewport.removeEventListener('contextmenu', onViewportContextMenu);
+				screenEl.removeEventListener('contextmenu', onViewportContextMenu);
 				screenEl.removeEventListener('paste', onScreenPaste);
 				micCapture?.stop();
 				micCapture = null;

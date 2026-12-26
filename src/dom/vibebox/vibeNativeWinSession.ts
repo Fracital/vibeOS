@@ -1800,6 +1800,11 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	private width = 1024;
 	private height = 768;
 	private buttons = 0;
+	private lastGuestX = 0;
+	private lastGuestY = 0;
+	private lastSentX = -1;
+	private lastSentY = -1;
+	private lastSentButtons = -1;
 	private paintedFrames = 0;
 	private cachedImageData: ImageData | null = null;
 	private cachedImageW = 0;
@@ -3625,11 +3630,9 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		};
 		const pointerButtonBit = (button: number): number => (button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : 0);
 		let windowDragBound = false;
-		let lastGuestX = 0;
-		let lastGuestY = 0;
-		let lastSentX = -1;
-		let lastSentY = -1;
-		let lastSentButtons = -1;
+		this.lastSentX = -1;
+		this.lastSentY = -1;
+		this.lastSentButtons = -1;
 
 		const deliverMouseCoords = (
 			gx: number,
@@ -3639,14 +3642,14 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			extraDirty = false
 		): boolean => {
 			if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused) return false;
-			const changed = gx !== lastSentX || gy !== lastSentY || nextButtons !== lastSentButtons;
+			const changed = gx !== this.lastSentX || gy !== this.lastSentY || nextButtons !== this.lastSentButtons;
 			let dirty = extraDirty;
 			if (changed) {
-				lastGuestX = gx;
-				lastGuestY = gy;
-				lastSentX = gx;
-				lastSentY = gy;
-				lastSentButtons = nextButtons;
+				this.lastGuestX = gx;
+				this.lastGuestY = gy;
+				this.lastSentX = gx;
+				this.lastSentY = gy;
+				this.lastSentButtons = nextButtons;
 				if (this.wasm.vibe_native_win_mouse(this.handle, gx, gy, nextButtons) !== 0) {
 					dirty = true;
 				}
@@ -3691,7 +3694,12 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		const queueMouseMove = (ev: MouseEvent, nextButtons: number): void => {
 			const pos = resolveGuestMouse(ev, nextButtons);
 			if (!pos) return;
-			if (!this.hasPendingMove && pos.gx === lastSentX && pos.gy === lastSentY && nextButtons === lastSentButtons) {
+			if (
+				!this.hasPendingMove &&
+				pos.gx === this.lastSentX &&
+				pos.gy === this.lastSentY &&
+				nextButtons === this.lastSentButtons
+			) {
 				return;
 			}
 			this.pendingMoveX = pos.gx;
@@ -3794,9 +3802,12 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			const pendingDirty = flushPendingMove(false);
 			if (this.buttons !== 0) {
 				this.buttons = 0;
-				lastSentButtons = 0;
+				this.lastSentButtons = 0;
 				if (this.mouseEnabled && this.wasm && this.handle && this.running && !this.paused) {
-					if (this.wasm.vibe_native_win_mouse(this.handle, lastGuestX, lastGuestY, 0) !== 0 || pendingDirty) {
+					if (
+						this.wasm.vibe_native_win_mouse(this.handle, this.lastGuestX, this.lastGuestY, 0) !== 0 ||
+						pendingDirty
+					) {
 						this.schedulePaint();
 					}
 				}
@@ -4195,16 +4206,27 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 
 	sendMouse(x: number, y: number, buttons: number): void {
 		if (!this.mouseEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		// Cancel any queued rAF pointermove so it cannot overwrite this explicit event.
+		this.cancelPendingMove();
 		const maxX = Math.max(0, this.width - 1);
 		const maxY = Math.max(0, this.height - 1);
 		const gx = Math.max(0, Math.min(maxX, Math.round(x)));
 		const gy = Math.max(0, Math.min(maxY, Math.round(y)));
 		const btn = buttons & 7;
 		this.buttons = btn;
+		this.lastGuestX = gx;
+		this.lastGuestY = gy;
+		this.lastSentX = gx;
+		this.lastSentY = gy;
+		this.lastSentButtons = btn;
 		if (this.wasm.vibe_native_win_mouse(this.handle, gx, gy, btn) !== 0) {
 			this.schedulePaint();
 		}
 		this.syncWasmCursor();
+		this.syncWallpaperPreset();
+		this.syncWasmVolume();
+		this.pollHostLaunch();
 		this.pollExeCoExecEvents();
 	}
 
@@ -4243,6 +4265,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {}
 
 	requestGuestResize(width: number, height: number): void {
+		if (!Number.isFinite(width) || !Number.isFinite(height)) return;
 		const w = Math.max(320, Math.min(2560, Math.round(width)));
 		const h = Math.max(200, Math.min(2560, Math.round(height)));
 		if (!this.wasm || !this.handle) {

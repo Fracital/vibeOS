@@ -1,0 +1,22 @@
+{
+  "stem": "win32kfull",
+  "totalBytes": 40967002,
+  "shardCount": 3,
+  "shards": [
+    {
+      "file": "win32kfull.part00.wasm",
+      "bytes": 16249328,
+      "sha256": "6db855ae6c00164df0303ff6a0c190fc337b9971433868867d6d9fe7fb952b21"
+    },
+    {
+      "file": "win32kfull.part01.wasm",
+      "bytes": 16340943,
+      "sha256": "41b83ab2a85271780333053fe1ba6a98b1d6a2623dcb9a2c324b9a3ee744460e"
+    },
+    {
+      "file": "win32kfull.part02.wasm",
+      "bytes": 8376731,
+      "sha256": "798ccaf0175e4b2a089bdda6cf17ddf494a1305e80fcc8a232ee88b1da18c157"
+    }
+  ]
+}

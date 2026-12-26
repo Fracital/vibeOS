@@ -789,7 +789,18 @@ impl Emitter {
 				self.w.u8(op::I32_EQZ);
 				self.w.u8(op::IF);
 				self.w.u8(op::VOID);
-				self.emit_exit(bail_eip, EXIT_SMC, extra_depth + 2);
+				// Only return EXIT_SMC when fill_tlb actually flagged a protected code page;
+				// non-RAM/MMIO/unmapped or failed page_ptr_mut returns 0 without setting EXIT_SMC.
+				self.w.lget(L_STATE);
+				self.w.load32(ST_EXIT_REASON);
+				self.w.u32c(EXIT_SMC);
+				self.w.u8(op::I32_EQ);
+				self.w.u8(op::IF);
+				self.w.u8(op::VOID);
+				self.emit_exit(bail_eip, EXIT_SMC, extra_depth + 3);
+				self.w.u8(op::ELSE);
+				self.emit_exit(bail_eip, EXIT_TLB_MISS_W, extra_depth + 3);
+				self.w.u8(op::END);
 				self.w.u8(op::END);
 				self.w.u8(op::END);
 			}

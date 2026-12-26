@@ -1,5 +1,6 @@
 import type { DesktopAPI, DesktopWindow } from './types';
 import { launchBrowser } from './browser';
+import { openLainGame } from './lainGame';
 import { loadAppBundleCatalog, registerElectronWindowsLauncherDelegate } from './vibebox/electronWindowsBridge';
 import { isExplorerWasmEnabled, mountExplorerWasmShell } from './vibebox/explorerWasmHost';
 import { registerInVmAppLauncherDelegate } from './vibebox/inVmAppHost';
@@ -2605,7 +2606,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Game', 'AdventureGame'],
 			keywords: ['lain', 'serial experiments lain', 'psx', 'ps1', 'playstation', '3d', 'laingame', 'game'],
 			launch: () => {
-				api.openWebApp('Serial Experiments Lain (PSX)', 'https://3d.laingame.net/game.html', gameIcon('lain-psx.png'), 960, 720);
+				openLainGame(api, gameIcon('lain-psx.png'));
 			},
 		},
 		{
