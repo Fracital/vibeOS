@@ -10,6 +10,7 @@ import {
 import { NtKernel } from '../../src/nt/ntoskrnl';
 import type { NtFsLike, NtFsStat } from '../../src/nt/types';
 import type { DirectListingFs, DirectVfsEntry } from '../../src/nt/x86hle/directVfs';
+import { bindStudioAotModules } from '../../src/nt/x86hle/aotWasmLoader';
 import {
 	decodeHleSnapshot,
 	decodeHleSnapshotFromChunks,
@@ -96,6 +97,10 @@ interface DiagState {
 	directPlaceState?: 'idle' | 'loading-prebaked' | 'opening-from-startpage' | 'ready';
 	initialActionApplied: boolean;
 	initialActionTarget: string | null;
+	aotModulesLoaded: number;
+	aotBlocksCount: number;
+	aotInsns: number;
+	aotHitPct: number;
 	crossOriginIsolated: boolean;
 	hasSharedArrayBuffer: boolean;
 	hasCacheStorage: boolean;
@@ -861,6 +866,10 @@ export async function bootRobloxStudio(): Promise<void> {
 		directPlaceState: directPlaceLaunch ? 'loading-prebaked' : 'idle',
 		initialActionApplied: false,
 		initialActionTarget: null,
+		aotModulesLoaded: 0,
+		aotBlocksCount: 0,
+		aotInsns: 0,
+		aotHitPct: 0,
 		crossOriginIsolated: Boolean(window.crossOriginIsolated),
 		hasSharedArrayBuffer: typeof SharedArrayBuffer === 'function',
 		hasCacheStorage: typeof caches !== 'undefined',
@@ -1097,7 +1106,7 @@ export async function bootRobloxStudio(): Promise<void> {
 			diag.osWasmLoaded = values.filter(Boolean).length;
 		}
 
-		setStatus(92, 'Restoring RobloxStudioBeta.exe (PE32) HLE1 state...');
+		setStatus(92, 'Restoring RobloxStudioBeta.exe (PE32) snapshot...');
 		diag.stage = 'restoring';
 		const tRestore0 = performance.now();
 
@@ -1506,7 +1515,7 @@ export async function bootRobloxStudio(): Promise<void> {
 			queueActivation: true,
 			emitCallbacks: false,
 		});
-		// Tune JS JIT hotThreshold for Studio's large codebase (measured peak 1.14 MIPS at 24 vs 0.21-0.84 at 8-16).
+		// Keep hotThreshold=24 for Studio's large codebase (2.35M insns / 0.29 MIPS vs 1.72M / 0.21 MIPS at 8 during Baseplate IDE open).
 		if (!useWasmHleEngine) {
 			hleKernel.cpu.jit.hotThreshold = 24;
 		}
@@ -1759,13 +1768,13 @@ export async function bootRobloxStudio(): Promise<void> {
 		// Deep-link IDE view/panel driver for /studiowin/view/<tab> and /studiowin/<panel>.
 		// Sends real mouse/keyboard input to RobloxStudioBeta.exe's top-level window (no fake UI).
 		const RIBBON_TAB_COORDS: Record<string, { x: number; y: number }> = {
-			home: { x: 282, y: 13 },
-			model: { x: 349, y: 13 },
-			test: { x: 418, y: 13 },
-			view: { x: 482, y: 13 },
-			plugins: { x: 553, y: 13 },
-			avatar: { x: 553, y: 13 },
-			ui: { x: 349, y: 13 },
+			home: { x: 255, y: 13 },
+			model: { x: 318, y: 13 },
+			test: { x: 378, y: 13 },
+			view: { x: 436, y: 13 },
+			plugins: { x: 506, y: 13 },
+			avatar: { x: 506, y: 13 },
+			ui: { x: 318, y: 13 },
 		};
 		// Coordinates from RobloxStudioRibbon.xml <TabPage name="View"> -> <Group name="Show">
 		// (Ribbon content band y=26..106 on the top-level Roblox Studio window).
@@ -1857,7 +1866,11 @@ export async function bootRobloxStudio(): Promise<void> {
 		// direct /studiowin/<placeId|slug> route, keep #studio-loader opaque over
 		// #studio-stage, trigger the real template click on 0x10078, and reveal only
 		// after the IDE / 3D viewport paints (with a safe fallback timeout).
-		if (directPlaceLaunch && !usedPrebakedPlaceSnapshot) {
+		const autoOpenBaseplateForAction =
+			!directPlaceLaunch &&
+			!usedPrebakedPlaceSnapshot &&
+			Boolean(launchConfig.initialView || launchConfig.initialPanel);
+		if ((directPlaceLaunch || autoOpenBaseplateForAction) && !usedPrebakedPlaceSnapshot) {
 			const baselineWindows = diag.windowCount;
 			let ideReadyFbBaseline: number | null = null;
 			let clickTriggered = false;
@@ -1978,10 +1991,41 @@ export async function bootRobloxStudio(): Promise<void> {
 			setTimeout(triggerAutoLogin, 900);
 		}
 
+		// Bind pre-compiled Studio AOT .wasm.br modules (9 real PE32 binaries, 32 parts,
+		// 1,898,541 blocks, 28.27 MiB Brotli) against restored PE modules. Enabled by default;
+		// pass ?aot=0 to disable.
+		if (!useWasmHleEngine && searchParams.get('aot') !== '0') {
+			void bindStudioAotModules({
+				indexUrl: `${STUDIO_BUNDLE_URL_PREFIX}aot/aot-index.json`,
+				loadedModules: hleKernel.win32.loadedModules,
+				mem: hleKernel.mem,
+				attachModule: (mod) => hleKernel.cpu.jit.attachAotModule(mod),
+				fetchImpl: (input, init) => fetch(input, init),
+			}).then((aotRes) => {
+				diag.aotModulesLoaded = aotRes.modulesLoaded;
+				diag.aotBlocksCount = aotRes.blocksCount;
+				if (aotRes.modulesLoaded > 0) {
+					console.info(
+						'[vibestudio] bound %d AOT WASM module(s) (%d blocks): %s',
+						aotRes.modulesLoaded,
+						aotRes.blocksCount,
+						aotRes.matchedNames.join(', '),
+					);
+				}
+			});
+		}
+
 		const updateInstr = () => {
 			if (diag.stage === 'running') {
 				try {
 					diag.instructions = hleKernel.cpu.instructionCount;
+					const jitStats = hleKernel.cpu.jit.getStats();
+					diag.aotModulesLoaded = jitStats.aotModulesLoaded ?? diag.aotModulesLoaded;
+					diag.aotInsns = jitStats.aotInsns ?? 0;
+					const totalJit = (jitStats.jitInsns ?? 0) + (jitStats.interpInsns ?? 0);
+					diag.aotHitPct = totalJit > 0
+						? Math.round((diag.aotInsns / totalJit) * 10000) / 100
+						: 0;
 				} catch {
 					// ignore
 				}

@@ -718,3 +718,45 @@ test('glGetIntegerv reports accurate GL 3.3 core/compat caps and zero bindings',
 	assert.equal(query(0x9126)[0], 2); // GL_CONTEXT_PROFILE_MASK
 	assert.equal(query(0x821d)[0], 10); // GL_NUM_EXTENSIONS
 });
+
+test('wglMakeCurrent restores missing saved hglrc under exact handle with window size', () => {
+	const sizes = new Map([[0x401a4, { width: 1212, height: 699 }]]);
+	const mem = new GuestMemory();
+	const cpu = new X86Cpu(mem);
+	const imports = new HleImportRegistry(mem);
+	const presented = [];
+	const gfx = new Win32GraphicsEngine(imports, {
+		onPresent: (f) => presented.push(f),
+		getWindowSize: (hdc) => sizes.get(hdc) ?? null,
+	});
+	const readArg = (c, i) => mem.readU32(c.regs[4] + 4 + i * 4) >>> 0;
+	const returnStdcall = (c, ret, argc) => {
+		c.regs[0] = ret >>> 0;
+		c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+	};
+	const callGl = (fn, args = []) => {
+		for (let i = args.length - 1; i >= 0; i--) {
+			cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+			mem.writeU32(cpu.regs[4], args[i] >>> 0);
+		}
+		cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+		mem.writeU32(cpu.regs[4], 0xdeadbeef);
+		gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {});
+		return cpu.regs[0] >>> 0;
+	};
+
+	const savedHglrc = 0x50000002;
+	assert.equal(callGl('wglMakeCurrent', [0x401a4, savedHglrc]), 1);
+	assert.equal(callGl('wglGetCurrentContext', []), savedHglrc);
+	assert.equal(callGl('wglGetCurrentDC', []), 0x401a4);
+	callGl('wglSwapBuffers', [0]);
+	assert.equal(presented.length, 1);
+	assert.equal(presented[0].hwnd, 0x401a4);
+	assert.equal(presented[0].width, 1212);
+	assert.equal(presented[0].height, 699);
+
+	// Subsequent wglCreateContext must not collide with the restored handle
+	const nextHglrc = callGl('wglCreateContext', [0x401a4]);
+	assert.notEqual(nextHglrc, savedHglrc);
+	assert.ok(nextHglrc > savedHglrc);
+});

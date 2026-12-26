@@ -398,6 +398,190 @@ function bindCompiledModule(
 	return bound;
 }
 
+export interface StudioAotIndexPart {
+	part: number;
+	url: string;
+	rvaStart?: number;
+	rvaEnd?: number;
+	blocks?: number;
+	wasmBytes?: number;
+	compressedBytes?: number;
+}
+
+export interface StudioAotIndexEntry {
+	name: string;
+	sha256?: string;
+	url?: string;
+	parts?: StudioAotIndexPart[];
+	part?: number;
+	loadBase?: number;
+	preferredImageBase?: number;
+	blockCount?: number;
+	wasmBytes?: number;
+}
+
+export interface StudioAotIndex {
+	schemaVersion?: number;
+	generatedAt?: string;
+	baseUrl?: string;
+	modules: StudioAotIndexEntry[] | Record<string, StudioAotIndexEntry>;
+}
+
+export interface StudioAotBindResult {
+	indexLoaded: boolean;
+	modulesLoaded: number;
+	blocksCount: number;
+	matchedNames: string[];
+}
+
+/**
+ * Bind pre-compiled Studio AOT `.wasm` / `.wasm.br` modules listed in `indexUrl`
+ * (supports both flat array and `AotCatalogIndex` `Record<sha, entry>` with `parts[]`)
+ * against a restored `GuestMemory` and `X86HleJit`. Caches raw `.wasm` responses in
+ * `CacheStorage` for Chromium's wasm code cache. Fails silently when the index is
+ * not staged yet (never throws).
+ */
+export async function bindStudioAotModules(options: {
+	indexUrl: string;
+	loadedModules: Map<string, number>;
+	mem: GuestMemory;
+	attachModule: (mod: LoadedAotModule) => void;
+	fetchImpl?: typeof fetch;
+	cacheStorage?: Cache | null;
+	decodeBrotli?: (bytes: Uint8Array) => Uint8Array;
+	maxParts?: number;
+}): Promise<StudioAotBindResult> {
+	const fetchFn = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+	if (!fetchFn) {
+		return { indexLoaded: false, modulesLoaded: 0, blocksCount: 0, matchedNames: [] };
+	}
+	let index: StudioAotIndex | null = null;
+	try {
+		const res = await fetchFn(options.indexUrl, { cache: 'no-cache' });
+		if (!res.ok) {
+			return { indexLoaded: false, modulesLoaded: 0, blocksCount: 0, matchedNames: [] };
+		}
+		index = (await res.json()) as StudioAotIndex;
+	} catch {
+		return { indexLoaded: false, modulesLoaded: 0, blocksCount: 0, matchedNames: [] };
+	}
+	const entryList: StudioAotIndexEntry[] = !index || !index.modules
+		? []
+		: Array.isArray(index.modules)
+			? index.modules
+			: Object.values(index.modules);
+	if (entryList.length === 0) {
+		return { indexLoaded: true, modulesLoaded: 0, blocksCount: 0, matchedNames: [] };
+	}
+
+	const baseDir = options.indexUrl.slice(0, options.indexUrl.lastIndexOf('/') + 1);
+	const lowerLoaded = new Map<string, number>();
+	for (const [k, v] of options.loadedModules.entries()) {
+		lowerLoaded.set(k.toLowerCase(), v >>> 0);
+	}
+	const sharedMaxPages = options.mem.isShared
+		? Math.max(1, Math.ceil(options.mem.maxBytes / WASM_PAGE_SIZE))
+		: undefined;
+	const cache = options.cacheStorage !== undefined ? options.cacheStorage : await openAotCacheStorage();
+	const decodeBr = options.decodeBrotli ?? brotliDecode;
+
+	const workItems: Array<{ entry: StudioAotIndexEntry; loadBase: number; partIdx: number; partUrl: string }> = [];
+	for (const entry of entryList) {
+		if (!entry || typeof entry.name !== 'string') continue;
+		const baseName = entry.name.toLowerCase();
+		const loadBase = lowerLoaded.get(baseName) ?? (typeof entry.loadBase === 'number' ? entry.loadBase >>> 0 : 0);
+		if (loadBase === 0) continue;
+		if (Array.isArray(entry.parts) && entry.parts.length > 0) {
+			for (const p of entry.parts) {
+				if (p && typeof p.url === 'string') {
+					workItems.push({ entry, loadBase, partIdx: p.part ?? 0, partUrl: p.url });
+				}
+			}
+		} else if (typeof entry.url === 'string') {
+			workItems.push({ entry, loadBase, partIdx: entry.part ?? 0, partUrl: entry.url });
+		}
+	}
+	const limitedItems = options.maxParts && options.maxParts > 0 ? workItems.slice(0, options.maxParts) : workItems;
+
+	let modulesLoaded = 0;
+	let blocksCount = 0;
+	const matchedNames: string[] = [];
+
+	const fetchConcurrency = Math.min(6, limitedItems.length);
+	let nextIdx = 0;
+	const worker = async (): Promise<void> => {
+		while (true) {
+			const idx = nextIdx++;
+			if (idx >= limitedItems.length) return;
+			const { entry, loadBase, partIdx, partUrl } = limitedItems[idx];
+			const baseName = entry.name.toLowerCase();
+			const rawUrl = partUrl.startsWith('http') || partUrl.startsWith('/')
+				? partUrl
+				: `${baseDir}${partUrl}`;
+			const isBrotli = partUrl.toLowerCase().endsWith('.br');
+			const fetchUrl = entry.sha256 ? `${rawUrl}?sha=${entry.sha256.slice(0, 12)}` : rawUrl;
+			const cacheKey = entry.sha256 ? `${rawUrl}?sha256=${entry.sha256}&p=${partIdx}` : rawUrl;
+
+			try {
+				let mod: WebAssembly.Module | null = null;
+				if (cache) {
+					try {
+						const hit = await cache.match(cacheKey);
+						if (hit && hit.ok) {
+							if (typeof WebAssembly.compileStreaming === 'function' && !sharedMaxPages) {
+								mod = await WebAssembly.compileStreaming(hit);
+							} else {
+								const raw = new Uint8Array(await hit.arrayBuffer());
+								const patched = sharedMaxPages ? patchWasmMemoryImportForShared(raw, sharedMaxPages) : raw;
+								mod = await WebAssembly.compile(patched as BufferSource);
+							}
+						}
+					} catch {
+						mod = null;
+					}
+				}
+				if (!mod) {
+					const res = await fetchFn(fetchUrl);
+					if (!res.ok) continue;
+					const wire = new Uint8Array(await res.arrayBuffer());
+					if (wire.byteLength < 8) continue;
+					// Only decode Brotli manually if the bytes are not already raw WASM (\0asm).
+					const isRawWasm = wire[0] === 0x00 && wire[1] === 0x61 && wire[2] === 0x73 && wire[3] === 0x6d;
+					const raw = isBrotli && !isRawWasm ? decodeBr(wire) : wire;
+					if (raw.byteLength < 8) continue;
+					if (cache) {
+						cache
+							.put(
+								cacheKey,
+								new Response(raw.slice(), { headers: { 'Content-Type': 'application/wasm' } }),
+							)
+							.catch(() => {});
+					}
+					const patched = sharedMaxPages ? patchWasmMemoryImportForShared(raw, sharedMaxPages) : raw;
+					mod = await WebAssembly.compile(patched as BufferSource);
+				}
+				const bound = bindCompiledModule(
+					mod,
+					options.mem,
+					loadBase,
+					entry.sha256 ?? baseName,
+					partIdx,
+				);
+				if (!bound) continue;
+				options.attachModule(bound);
+				modulesLoaded += 1;
+				blocksCount += bound.blockCount;
+				if (!matchedNames.includes(entry.name)) matchedNames.push(entry.name);
+			} catch {
+				// Non-fatal: X86HleJit executes normally without this AOT module.
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: fetchConcurrency }, () => worker()));
+
+	return { indexLoaded: true, modulesLoaded, blocksCount, matchedNames };
+}
+
 export async function instantiateAotModule(
 	wasmBytes: Uint8Array,
 	mem: GuestMemory,

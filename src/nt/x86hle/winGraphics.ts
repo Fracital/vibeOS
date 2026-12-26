@@ -2319,8 +2319,18 @@ export class Win32GraphicsEngine {
 	// =======================================================================
 	// 1. opengl32.dll & glu32.dll
 	// =======================================================================
-	private createGlContext(hdc: number, width: number, height: number): GlContext {
-		const handle = this.nextGlHandle++;
+	private createGlContext(
+		hdc: number,
+		width: number,
+		height: number,
+		explicitHandle?: number,
+	): GlContext {
+		const handle = explicitHandle !== undefined && explicitHandle !== 0
+			? explicitHandle >>> 0
+			: this.nextGlHandle++;
+		if (handle >= this.nextGlHandle) {
+			this.nextGlHandle = (handle + 1) >>> 0;
+		}
 		const w = Math.max(1, width);
 		const h = Math.max(1, height);
 		const depth = new Float32Array(w * h);
@@ -2723,7 +2733,7 @@ export class Win32GraphicsEngine {
 					const winSize = this.getWindowSize?.(hdc);
 					const w = winSize && winSize.width > 0 ? winSize.width : this.defaultWidth;
 					const h = winSize && winSize.height > 0 ? winSize.height : this.defaultHeight;
-					const ctx = this.createGlContext(hdc, w, h);
+					const ctx = this.createGlContext(hdc, w, h, hglrc);
 					this.currentGlHandle = ctx.handle;
 				} else if (hglrc !== 0 && hdc !== 0) {
 					const existing = this.glContexts.get(hglrc);

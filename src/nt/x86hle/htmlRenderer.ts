@@ -6038,6 +6038,9 @@ export class Win32HtmlRenderer {
 	private attachedKernel: X86HleKernel | null = null;
 	private remoteKernel = false;
 	private activeDragCleanup: (() => void) | null = null;
+	private pendingMove: { hwnd: number; x: number; y: number; buttons: number } | null = null;
+	private moveFlushRaf = 0;
+	private moveFlushTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly docClickHandler: (ev: MouseEvent) => void;
 	private readonly docKeyHandler: (ev: KeyboardEvent) => void;
 
@@ -6075,6 +6078,9 @@ export class Win32HtmlRenderer {
 				this.setStudioTheme(hostStudioTheme);
 			}
 		}
+		this.desktopEl.addEventListener('contextmenu', (ev: MouseEvent) => {
+			ev.preventDefault();
+		});
 		this.container.appendChild(this.desktopEl);
 
 		this.docClickHandler = (ev: MouseEvent) => {
@@ -8527,6 +8533,75 @@ export class Win32HtmlRenderer {
 		if (revision !== undefined) rec.lastBlittedRevision = revision;
 	}
 
+	private queuePointerMove(hwnd: number, x: number, y: number, buttons: number): void {
+		if (this.pendingMove && this.pendingMove.hwnd !== hwnd) {
+			this.flushPendingMove();
+		}
+		this.pendingMove = { hwnd, x, y, buttons };
+		if (this.moveFlushRaf !== 0 || this.moveFlushTimer !== null) return;
+		const win = this.doc.defaultView;
+		if (win && typeof win.requestAnimationFrame === 'function') {
+			this.moveFlushRaf = win.requestAnimationFrame(() => {
+				this.moveFlushRaf = 0;
+				this.flushPendingMove();
+			});
+		} else {
+			this.moveFlushTimer = setTimeout(() => {
+				this.moveFlushTimer = null;
+				this.flushPendingMove();
+			}, 16);
+		}
+	}
+
+	private flushPendingMove(): void {
+		if (this.moveFlushRaf !== 0) {
+			this.doc.defaultView?.cancelAnimationFrame(this.moveFlushRaf);
+			this.moveFlushRaf = 0;
+		}
+		if (this.moveFlushTimer !== null) {
+			clearTimeout(this.moveFlushTimer);
+			this.moveFlushTimer = null;
+		}
+		const pending = this.pendingMove;
+		if (!pending) return;
+		this.pendingMove = null;
+		this.emitHostMessage({
+			type: 'mouse-event',
+			hwnd: pending.hwnd,
+			kind: 'move',
+			x: pending.x,
+			y: pending.y,
+			buttons: pending.buttons,
+		});
+	}
+
+	private cancelPendingMove(onlyHwnd?: number): void {
+		if (onlyHwnd !== undefined && this.pendingMove && this.pendingMove.hwnd !== onlyHwnd) {
+			return;
+		}
+		if (this.moveFlushRaf !== 0) {
+			this.doc.defaultView?.cancelAnimationFrame(this.moveFlushRaf);
+			this.moveFlushRaf = 0;
+		}
+		if (this.moveFlushTimer !== null) {
+			clearTimeout(this.moveFlushTimer);
+			this.moveFlushTimer = null;
+		}
+		this.pendingMove = null;
+	}
+
+	private emitPointerLeave(hwnd: number): void {
+		this.cancelPendingMove(hwnd);
+		this.emitHostMessage({
+			type: 'mouse-event',
+			hwnd,
+			kind: 'move',
+			x: -1,
+			y: -1,
+			buttons: 0,
+		});
+	}
+
 	private bindChildCanvasMouseEvents(canvas: HTMLCanvasElement, hwnd: number): void {
 		const getCoords = (ev: MouseEvent): { x: number; y: number } => {
 			const rect = canvas.getBoundingClientRect();
@@ -8544,6 +8619,7 @@ export class Win32HtmlRenderer {
 		};
 		canvas.addEventListener('contextmenu', (ev) => {
 			ev.preventDefault();
+			ev.stopPropagation();
 		});
 		canvas.addEventListener('pointerdown', (ev: PointerEvent) => {
 			ev.preventDefault();
@@ -8551,9 +8627,11 @@ export class Win32HtmlRenderer {
 			if (topWinEl) {
 				const topHwnd = Number(topWinEl.dataset.hwnd);
 				if (topHwnd) {
-					this.focusWindow(topHwnd);
 					const topRec = this.windows.get(topHwnd);
-					topRec?.root.focus({ preventScroll: true });
+					if (!topRec?.isBorderlessPopup) {
+						this.focusWindow(topHwnd);
+						topRec?.root.focus({ preventScroll: true });
+					}
 				}
 			}
 			ev.stopPropagation();
@@ -8566,6 +8644,7 @@ export class Win32HtmlRenderer {
 			let kind: X86HleMouseKind = 'ldown';
 			if (ev.button === 1) kind = 'mdown';
 			else if (ev.button === 2) kind = 'rdown';
+			this.flushPendingMove();
 			this.emitHostMessage({
 				type: 'mouse-event',
 				hwnd,
@@ -8586,6 +8665,7 @@ export class Win32HtmlRenderer {
 			let kind: X86HleMouseKind = 'lup';
 			if (ev.button === 1) kind = 'mup';
 			else if (ev.button === 2) kind = 'rup';
+			this.flushPendingMove();
 			this.emitHostMessage({
 				type: 'mouse-event',
 				hwnd,
@@ -8599,14 +8679,13 @@ export class Win32HtmlRenderer {
 		canvas.addEventListener('pointercancel', onChildPointerUp);
 		canvas.addEventListener('pointermove', (ev: PointerEvent) => {
 			const { x, y } = getCoords(ev);
-			this.emitHostMessage({
-				type: 'mouse-event',
-				hwnd,
-				kind: 'move',
-				x,
-				y,
-				buttons: mouseButtonsToWin32Mk(ev),
-			});
+			this.queuePointerMove(hwnd, x, y, mouseButtonsToWin32Mk(ev));
+		});
+		canvas.addEventListener('pointerleave', (ev: PointerEvent) => {
+			if (typeof canvas.hasPointerCapture === 'function' && canvas.hasPointerCapture(ev.pointerId)) {
+				return;
+			}
+			this.emitPointerLeave(hwnd);
 		});
 		canvas.addEventListener(
 			'wheel',
@@ -8616,6 +8695,7 @@ export class Win32HtmlRenderer {
 				const rawDelta = Math.round((-ev.deltaY / 100) * 120);
 				const wheelDelta = rawDelta === 0 ? (ev.deltaY < 0 ? 120 : ev.deltaY > 0 ? -120 : 0) : rawDelta;
 				if (wheelDelta === 0) return;
+				this.flushPendingMove();
 				this.emitHostMessage({
 					type: 'mouse-event',
 					hwnd,
@@ -8963,7 +9043,9 @@ export class Win32HtmlRenderer {
 
 	private bindWindowEvents(rec: WindowDomRecord): void {
 		rec.root.addEventListener('mousedown', () => {
-			this.focusWindow(rec.hwnd);
+			if (!rec.isBorderlessPopup) {
+				this.focusWindow(rec.hwnd);
+			}
 		});
 
 		// Titlebar dragging (pointer events with capture + container clamping)
@@ -9067,7 +9149,11 @@ export class Win32HtmlRenderer {
 			ev.preventDefault();
 			ev.stopPropagation();
 			const target = ev.target as HTMLElement | null;
-			if (target === rec.canvas || target?.classList.contains('w32-child-canvas')) {
+			if (
+				target === rec.canvas ||
+				target?.classList.contains('w32-child-canvas') ||
+				target?.classList.contains('w32-gdi-canvas')
+			) {
 				return;
 			}
 			const ctrlEl = target?.closest<HTMLElement>('.w32-ctrl[data-hwnd]');
@@ -9075,12 +9161,14 @@ export class Win32HtmlRenderer {
 			const rect = (ctrlEl ?? rec.clientArea).getBoundingClientRect();
 			const x = Math.max(0, Math.floor(ev.clientX - rect.left));
 			const y = Math.max(0, Math.floor(ev.clientY - rect.top));
+			this.flushPendingMove();
 			this.emitHostMessage({ type: 'mouse-event', hwnd: targetHwnd, kind: 'rdown', x, y, buttons: MK_RBUTTON });
 			this.emitHostMessage({ type: 'mouse-event', hwnd: targetHwnd, kind: 'rup', x, y, buttons: 0 });
 		});
 
 		rec.canvas.addEventListener('contextmenu', (ev) => {
 			ev.preventDefault();
+			ev.stopPropagation();
 		});
 
 		const getCanvasClientCoords = (ev: PointerEvent | MouseEvent): { x: number; y: number } => {
@@ -9106,8 +9194,10 @@ export class Win32HtmlRenderer {
 
 		rec.canvas.addEventListener('pointerdown', (ev: PointerEvent) => {
 			ev.preventDefault();
-			this.focusWindow(rec.hwnd);
-			rec.root.focus();
+			if (!rec.isBorderlessPopup) {
+				this.focusWindow(rec.hwnd);
+				rec.root.focus();
+			}
 			try {
 				rec.canvas.setPointerCapture(ev.pointerId);
 			} catch {
@@ -9117,6 +9207,7 @@ export class Win32HtmlRenderer {
 			let kind: X86HleMouseKind = 'ldown';
 			if (ev.button === 1) kind = 'mdown';
 			else if (ev.button === 2) kind = 'rdown';
+			this.flushPendingMove();
 			this.emitHostMessage({
 				type: 'mouse-event',
 				hwnd: rec.hwnd,
@@ -9138,6 +9229,7 @@ export class Win32HtmlRenderer {
 			let kind: X86HleMouseKind = 'lup';
 			if (ev.button === 1) kind = 'mup';
 			else if (ev.button === 2) kind = 'rup';
+			this.flushPendingMove();
 			this.emitHostMessage({
 				type: 'mouse-event',
 				hwnd: rec.hwnd,
@@ -9152,14 +9244,14 @@ export class Win32HtmlRenderer {
 
 		rec.canvas.addEventListener('pointermove', (ev: PointerEvent) => {
 			const { x, y } = getCanvasClientCoords(ev);
-			this.emitHostMessage({
-				type: 'mouse-event',
-				hwnd: rec.hwnd,
-				kind: 'move',
-				x,
-				y,
-				buttons: mouseButtonsToWin32Mk(ev),
-			});
+			this.queuePointerMove(rec.hwnd, x, y, mouseButtonsToWin32Mk(ev));
+		});
+
+		rec.canvas.addEventListener('pointerleave', (ev: PointerEvent) => {
+			if (typeof rec.canvas.hasPointerCapture === 'function' && rec.canvas.hasPointerCapture(ev.pointerId)) {
+				return;
+			}
+			this.emitPointerLeave(rec.hwnd);
 		});
 
 		rec.canvas.addEventListener(
@@ -9170,6 +9262,7 @@ export class Win32HtmlRenderer {
 				const rawDelta = Math.round((-ev.deltaY / 100) * 120);
 				const wheelDelta = rawDelta === 0 ? (ev.deltaY < 0 ? 120 : ev.deltaY > 0 ? -120 : 0) : rawDelta;
 				if (wheelDelta === 0) return;
+				this.flushPendingMove();
 				this.emitHostMessage({
 					type: 'mouse-event',
 					hwnd: rec.hwnd,
@@ -11993,6 +12086,7 @@ export class Win32HtmlRenderer {
 			this.blitFallbackTimer = null;
 		}
 		this.pendingBlits.clear();
+		this.cancelPendingMove();
 		this.activeDragCleanup?.();
 		this.activeDragCleanup = null;
 		this.attachedKernel = null;

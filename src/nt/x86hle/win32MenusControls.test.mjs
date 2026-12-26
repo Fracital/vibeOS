@@ -985,3 +985,313 @@ test('Win32HtmlRenderer: clips negative-offset dock children and grandchildren t
 
 	renderer.destroy();
 });
+
+test('Win32HtmlRenderer: contextmenu prevention, no duplicate right-click, move coalescing, flush-before-click, and pointerleave', async () => {
+	const hadPointerEvent = 'PointerEvent' in globalThis;
+	const origPointerEvent = globalThis.PointerEvent;
+	if (!hadPointerEvent) {
+		globalThis.PointerEvent = class PointerEvent {};
+	}
+	try {
+	const { Win32HtmlRenderer } = await import('./htmlRenderer.ts');
+
+	const makeStyle = () => {
+		const map = new Map();
+		return {
+			setProperty(k, v) { map.set(k, String(v)); },
+			getPropertyValue(k) { return map.get(k) ?? ''; },
+			removeProperty(k) { map.delete(k); },
+		};
+	};
+
+	const makeClassList = (el) => ({
+		_set: new Set(),
+		add(...cs) { cs.forEach((c) => this._set.add(c)); el._className = [...this._set].join(' '); },
+		remove(...cs) { cs.forEach((c) => this._set.delete(c)); el._className = [...this._set].join(' '); },
+		contains(c) { return this._set.has(c); },
+		toggle(c, force) {
+			const on = force === undefined ? !this._set.has(c) : Boolean(force);
+			if (on) this._set.add(c);
+			else this._set.delete(c);
+			el._className = [...this._set].join(' ');
+			return on;
+		},
+	});
+
+	const makeEl = (tag, doc) => {
+		const listeners = new Map();
+		const el = {
+			tagName: tag.toUpperCase(),
+			ownerDocument: doc,
+			style: makeStyle(),
+			dataset: {},
+			children: [],
+			parentElement: null,
+			width: 400,
+			height: 300,
+			_className: '',
+			classList: null,
+			set className(v) {
+				this._className = v;
+				this.classList._set = new Set(v.split(/\s+/).filter(Boolean));
+			},
+			get className() { return this._className; },
+			appendChild(child) {
+				child.parentElement = el;
+				el.children.push(child);
+				return child;
+			},
+			remove() {
+				if (el.parentElement) {
+					const idx = el.parentElement.children.indexOf(el);
+					if (idx >= 0) el.parentElement.children.splice(idx, 1);
+					el.parentElement = null;
+				}
+			},
+			setAttribute() {},
+			removeAttribute() {},
+			addEventListener(type, fn) {
+				const list = listeners.get(type) ?? [];
+				list.push(fn);
+				listeners.set(type, list);
+			},
+			removeEventListener(type, fn) {
+				const list = listeners.get(type);
+				if (!list) return;
+				const idx = list.indexOf(fn);
+				if (idx >= 0) list.splice(idx, 1);
+			},
+			dispatch(type, ev = {}) {
+				let stopped = false;
+				let prevented = false;
+				const event = {
+					type,
+					target: ev.target ?? el,
+					clientX: ev.clientX ?? 0,
+					clientY: ev.clientY ?? 0,
+					button: ev.button ?? 0,
+					buttons: ev.buttons ?? 0,
+					pointerId: ev.pointerId ?? 1,
+					deltaY: ev.deltaY ?? 0,
+					defaultPrevented: false,
+					preventDefault() { prevented = true; event.defaultPrevented = true; },
+					stopPropagation() { stopped = true; },
+					get _stopped() { return stopped; },
+					get _prevented() { return prevented; },
+				};
+				for (const fn of listeners.get(type) ?? []) {
+					fn(event);
+				}
+				return event;
+			},
+			getBoundingClientRect() {
+				return { left: 10, top: 20, right: 410, bottom: 320, width: 400, height: 300 };
+			},
+			hasPointerCapture() { return false; },
+			setPointerCapture() {},
+			releasePointerCapture() {},
+			focus() {},
+			querySelector() { return null; },
+			querySelectorAll() { return []; },
+			getContext() { return null; },
+			contains(node) { return node === el || el.children.includes(node); },
+			closest(sel) {
+				if (sel === '.w32-window[data-hwnd]') return el.classList.contains('w32-window') ? el : el.parentElement?.closest?.(sel) ?? null;
+				if (sel === '.w32-ctrl[data-hwnd]') return el.classList.contains('w32-ctrl') ? el : null;
+				return null;
+			},
+		};
+		el.classList = makeClassList(el);
+		return el;
+	};
+
+	const rafQueue = [];
+	let nextRafId = 1;
+	const win = {
+		requestAnimationFrame(cb) {
+			const id = nextRafId++;
+			rafQueue.push({ id, cb });
+			return id;
+		},
+		cancelAnimationFrame(id) {
+			const idx = rafQueue.findIndex((r) => r.id === id);
+			if (idx >= 0) rafQueue.splice(idx, 1);
+		},
+	};
+	const flushRaf = () => {
+		const batch = rafQueue.splice(0, rafQueue.length);
+		for (const item of batch) item.cb(16);
+	};
+
+	const doc = {
+		defaultView: win,
+		head: null,
+		body: null,
+		createElement(tag) { return makeEl(tag, doc); },
+		createTextNode(text) { return { nodeType: 3, textContent: text }; },
+		getElementById() { return null; },
+		addEventListener() {},
+		removeEventListener() {},
+	};
+	doc.head = makeEl('head', doc);
+	doc.body = makeEl('body', doc);
+
+	const emitted = [];
+	const container = makeEl('div', doc);
+	const renderer = new Win32HtmlRenderer(container, {
+		embedded: true,
+		autoInjectStyles: false,
+		enableAudio: false,
+		onHostMessage: (msg) => emitted.push(msg),
+	});
+
+	// 1. Desktop surface prevents browser context menu without emitting guest clicks.
+	const deskCtxEv = renderer.desktopEl.dispatch('contextmenu');
+	assert.equal(deskCtxEv.defaultPrevented, true);
+	assert.equal(emitted.length, 0);
+
+	// 2. Bind root window record + canvas and verify contextmenu + no duplicate rdown/rup.
+	const root = makeEl('div', doc);
+	root.className = 'w32-window';
+	root.dataset.hwnd = '4096';
+	const clientArea = makeEl('div', doc);
+	clientArea.className = 'w32-client';
+	const canvas = makeEl('canvas', doc);
+	canvas.className = 'w32-gdi-canvas';
+	root.appendChild(clientArea);
+	clientArea.appendChild(canvas);
+	const rec = {
+		hwnd: 0x1000,
+		isPrimaryEmbedded: true,
+		isBorderlessPopup: false,
+		isLayered: false,
+		isShellTaskbar: false,
+		externalHost: null,
+		lastExternalTitle: '',
+		lastExternalSizeKey: '',
+		root,
+		titleBar: null,
+		titleText: null,
+		menuBar: null,
+		clientArea,
+		controlsLayer: makeEl('div', doc),
+		controls: new Map(),
+		controlCaches: new Map(),
+		controlSyncPass: 0,
+		dragOffsetX: 0,
+		dragOffsetY: 0,
+		userMoved: false,
+		menuSignature: '',
+		lastMenuRef: null,
+		lastWinKey: '',
+		lastPureCanvas: false,
+		lastSyncPass: 0,
+		keyMenuSeq: 0,
+		canvas,
+		ctx: null,
+		imageData: null,
+		lastBlittedRevision: -1,
+	};
+	renderer.windows.set(0x1000, rec);
+	renderer.bindWindowEvents(rec);
+
+	const canvasCtxEv = canvas.dispatch('contextmenu', { clientX: 50, clientY: 60 });
+	assert.equal(canvasCtxEv.defaultPrevented, true);
+	assert.equal(canvasCtxEv._stopped, true);
+	// Even if bubbled to root, root skips .w32-gdi-canvas so no duplicate rdown/rup fire.
+	const rootBubbleEv = root.dispatch('contextmenu', { target: canvas, clientX: 50, clientY: 60 });
+	assert.equal(rootBubbleEv.defaultPrevented, true);
+	assert.equal(emitted.length, 0);
+
+	// Non-canvas target on root emits a single rdown+rup pair.
+	const ctrlCtxEv = root.dispatch('contextmenu', { target: clientArea, clientX: 40, clientY: 50 });
+	assert.equal(ctrlCtxEv.defaultPrevented, true);
+	assert.equal(ctrlCtxEv._stopped, true);
+	assert.deepEqual(
+		emitted.map((m) => [m.kind, m.hwnd, m.x, m.y, m.buttons]),
+		[
+			['rdown', 0x1000, 30, 30, 2],
+			['rup', 0x1000, 30, 30, 0],
+		],
+	);
+
+	// 3. Coalesce rapid pointermove events per animation frame and emit only the latest point.
+	emitted.length = 0;
+	canvas.dispatch('pointermove', { clientX: 20, clientY: 30 });
+	canvas.dispatch('pointermove', { clientX: 30, clientY: 40 });
+	canvas.dispatch('pointermove', { clientX: 45, clientY: 55 });
+	assert.equal(emitted.length, 0);
+	flushRaf();
+	assert.deepEqual(emitted, [
+		{ type: 'mouse-event', hwnd: 0x1000, kind: 'move', x: 35, y: 35, buttons: 0 },
+	]);
+
+	// 4. Flush pending pointermove immediately before pointerdown and pointerup.
+	emitted.length = 0;
+	canvas.dispatch('pointermove', { clientX: 100, clientY: 120 });
+	canvas.dispatch('pointerdown', { clientX: 102, clientY: 122, button: 0, buttons: 1 });
+	assert.deepEqual(
+		emitted.map((m) => [m.kind, m.x, m.y]),
+		[
+			['move', 90, 100],
+			['ldown', 92, 102],
+		],
+	);
+
+	emitted.length = 0;
+	canvas.dispatch('pointermove', { clientX: 110, clientY: 130 });
+	canvas.dispatch('pointerup', { clientX: 112, clientY: 132, button: 0, buttons: 0 });
+	assert.deepEqual(
+		emitted.map((m) => [m.kind, m.x, m.y]),
+		[
+			['move', 100, 110],
+			['lup', 102, 112],
+		],
+	);
+
+	// 5. Child canvas contextmenu prevention and pointerleave un-highlight.
+	const childCanvas = makeEl('canvas', doc);
+	childCanvas.className = 'w32-child-canvas';
+	renderer.bindChildCanvasMouseEvents(childCanvas, 0x2000);
+	const childCtxEv = childCanvas.dispatch('contextmenu');
+	assert.equal(childCtxEv.defaultPrevented, true);
+	assert.equal(childCtxEv._stopped, true);
+
+	emitted.length = 0;
+	childCanvas.dispatch('pointermove', { clientX: 25, clientY: 35 });
+	childCanvas.dispatch('pointerleave', { pointerId: 1 });
+	flushRaf();
+	assert.deepEqual(emitted, [
+		{ type: 'mouse-event', hwnd: 0x2000, kind: 'move', x: -1, y: -1, buttons: 0 },
+	]);
+
+	// 6. Borderless popup does not steal activeHwnd on pointerdown.
+	renderer.activeHwnd = 0x1000;
+	const popupRoot = makeEl('div', doc);
+	popupRoot.className = 'w32-window w32-borderless';
+	popupRoot.dataset.hwnd = '12288';
+	const popupCanvas = makeEl('canvas', doc);
+	popupCanvas.className = 'w32-gdi-canvas';
+	popupRoot.appendChild(popupCanvas);
+	const popupRec = {
+		...rec,
+		hwnd: 0x3000,
+		isPrimaryEmbedded: false,
+		isBorderlessPopup: true,
+		root: popupRoot,
+		canvas: popupCanvas,
+	};
+	renderer.windows.set(0x3000, popupRec);
+	renderer.bindWindowEvents(popupRec);
+	popupCanvas.dispatch('pointerdown', { clientX: 20, clientY: 25, button: 0, buttons: 1 });
+	assert.equal(renderer.activeHwnd, 0x1000);
+
+	renderer.destroy();
+	} finally {
+		if (!hadPointerEvent) {
+			delete globalThis.PointerEvent;
+		} else {
+			globalThis.PointerEvent = origPointerEvent;
+		}
+	}
+});
