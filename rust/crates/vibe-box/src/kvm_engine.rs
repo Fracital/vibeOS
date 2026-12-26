@@ -1054,6 +1054,18 @@ impl KvmEngine {
 
 		let kfpu = fpu_to_kvm(&c.fpu);
 		let _ = self.kvm.set_fpu(&kfpu);
+		if self.kvm.has_xcrs() && c.sys.xcr0 != 0 {
+			let mut xcrs = abi::KvmXcrs::default();
+			xcrs.nr_xcrs = 1;
+			xcrs.xcrs[0] = abi::KvmXcr {
+				xcr: 0,
+				reserved: 0,
+				value: c.sys.xcr0 | 1,
+			};
+			if let Err(e) = self.kvm.set_xcrs(&xcrs) {
+				eprintln!("[kvm] optional xcr0 sync skipped (xcr0={:#x}): {e}", c.sys.xcr0);
+			}
+		}
 
 		let regs = abi::KvmRegs {
 			rax: c.gpr[0],
@@ -1689,6 +1701,14 @@ impl KvmEngine {
 
 		if let Ok(kfpu) = self.kvm.get_fpu() {
 			kvm_to_fpu(&kfpu, &mut c.fpu);
+		}
+		if self.kvm.has_xcrs() {
+			if let Ok(xcrs) = self.kvm.get_xcrs() {
+				let n = (xcrs.nr_xcrs as usize).min(abi::KVM_MAX_XCRS);
+				if let Some(xcr0) = xcrs.xcrs[..n].iter().find(|e| e.xcr == 0) {
+					c.sys.xcr0 = xcr0.value;
+				}
+			}
 		}
 		self.sync_hyperv_msrs_from_kvm();
 		Ok(())

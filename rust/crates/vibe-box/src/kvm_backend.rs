@@ -64,6 +64,9 @@ pub mod abi {
 	pub const KVM_ENABLE_CAP: u64 = 0x4068_aea3;
 	pub const KVM_GET_XSAVE: u64 = 0x9000_aea4;
 	pub const KVM_SET_XSAVE: u64 = 0x5000_aea5;
+	pub const KVM_GET_XCRS: u64 = 0x8188_aea6;
+	pub const KVM_SET_XCRS: u64 = 0x4188_aea7;
+	pub const KVM_MAX_XCRS: usize = 16;
 
 	pub const KVM_IRQCHIP_PIC_MASTER: u32 = 0;
 	pub const KVM_IRQCHIP_PIC_SLAVE: u32 = 1;
@@ -104,6 +107,7 @@ pub mod abi {
 	pub const KVM_CAP_HYPERV_VAPIC: u64 = 45;
 	pub const KVM_CAP_HYPERV_SPIN: u64 = 46;
 	pub const KVM_CAP_XSAVE: u64 = 55;
+	pub const KVM_CAP_XCRS: u64 = 56;
 	pub const KVM_CAP_SYNC_REGS: u64 = 74;
 	pub const KVM_CAP_HYPERV_TIME: u64 = 96;
 	pub const KVM_CAP_X2APIC_API: u64 = 129;
@@ -431,6 +435,34 @@ pub mod abi {
 	#[derive(Clone, Copy, Debug, Default)]
 	pub struct KvmMpState {
 		pub mp_state: u32,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmXcr {
+		pub xcr: u32,
+		pub reserved: u32,
+		pub value: u64,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug)]
+	pub struct KvmXcrs {
+		pub nr_xcrs: u32,
+		pub flags: u32,
+		pub xcrs: [KvmXcr; KVM_MAX_XCRS],
+		pub padding: [u64; 16],
+	}
+
+	impl Default for KvmXcrs {
+		fn default() -> Self {
+			Self {
+				nr_xcrs: 0,
+				flags: 0,
+				xcrs: [KvmXcr::default(); KVM_MAX_XCRS],
+				padding: [0; 16],
+			}
+		}
 	}
 
 	#[repr(C)]
@@ -851,6 +883,7 @@ pub struct KvmSession {
 	has_vcpu_events: bool,
 	has_adjust_clock: bool,
 	has_xsave: bool,
+	has_xcrs: bool,
 	has_sync_regs: bool,
 	has_hyperv: bool,
 	has_hyperv_time: bool,
@@ -945,6 +978,8 @@ impl KvmSession {
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_ADJUST_CLOCK) } > 0;
 		let has_xsave =
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_XSAVE) } > 0;
+		let has_xcrs =
+			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_XCRS) } > 0;
 		let has_sync_regs =
 			unsafe { abi::ioctl(kvm_fd, abi::KVM_CHECK_EXTENSION, abi::KVM_CAP_SYNC_REGS) } > 0;
 		let has_hyperv =
@@ -1027,6 +1062,7 @@ impl KvmSession {
 			has_vcpu_events,
 			has_adjust_clock,
 			has_xsave,
+			has_xcrs,
 			has_sync_regs,
 			has_hyperv,
 			has_hyperv_time,
@@ -1180,6 +1216,11 @@ impl KvmSession {
 	#[inline]
 	pub fn has_xsave(&self) -> bool {
 		self.has_xsave
+	}
+
+	#[inline]
+	pub fn has_xcrs(&self) -> bool {
+		self.has_xcrs
 	}
 
 	#[inline]
@@ -1532,6 +1573,23 @@ impl KvmSession {
 		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_XSAVE, xs) };
 		if rc < 0 {
 			return Err(format!("KVM_SET_XSAVE failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(())
+	}
+
+	pub fn get_xcrs(&self) -> Result<abi::KvmXcrs, String> {
+		let mut xcrs = abi::KvmXcrs::default();
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_GET_XCRS, &mut xcrs) };
+		if rc < 0 {
+			return Err(format!("KVM_GET_XCRS failed: {}", std::io::Error::last_os_error()));
+		}
+		Ok(xcrs)
+	}
+
+	pub fn set_xcrs(&mut self, xcrs: &abi::KvmXcrs) -> Result<(), String> {
+		let rc = unsafe { abi::ioctl(self.vcpu_fd, abi::KVM_SET_XCRS, xcrs) };
+		if rc < 0 {
+			return Err(format!("KVM_SET_XCRS failed: {}", std::io::Error::last_os_error()));
 		}
 		Ok(())
 	}
