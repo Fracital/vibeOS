@@ -340,3 +340,45 @@ test('winmm timeKillEvent from an earlier callback skips later killed timers in 
 	assert.equal(win32.audio.isTimerActive(tKilledOneshot), false);
 	assert.equal(win32.audio.isTimerActive(tKilledPeriodic), false);
 });
+
+test('winmm timeSetEvent does not reuse an ID held by a pending oneshot timer', async () => {
+	const invoked = [];
+	let tPending = 0;
+	let tNew = 0;
+	let callFn = null;
+	let audio = null;
+
+	const { call, win32 } = await createSubsystem({
+		onInvokeStdcall: async (addr, args) => {
+			invoked.push({ addr, id: args[0], user: args[2] });
+			if (args[2] === 1) {
+				// Simulate nextTimerId wrapping back onto the pending oneshot ID.
+				audio.nextTimerId = tPending;
+				tNew = (await callFn(W, 'timeSetEvent', [100, 1, 0x2003, 3, 0])).eax;
+			}
+			return 0;
+		},
+	});
+	callFn = call;
+	audio = win32.audio;
+
+	const TIME_ONESHOT = 0x0000;
+	const TIME_CALLBACK_FUNCTION = 0x0000;
+
+	const tFirst = (await call(W, 'timeSetEvent', [10, 1, 0x2001, 1, TIME_ONESHOT | TIME_CALLBACK_FUNCTION])).eax;
+	tPending = (await call(W, 'timeSetEvent', [10, 1, 0x2002, 2, TIME_ONESHOT | TIME_CALLBACK_FUNCTION])).eax;
+
+	win32.audio.advanceVirtualTime(20);
+	win32.virtualTimeOffsetMs += 20;
+	await win32.pumpMultimediaCallbackTimers();
+
+	assert.ok(tNew > 0);
+	assert.notEqual(tNew, tPending);
+	assert.deepEqual(invoked, [
+		{ addr: 0x2001, id: tFirst, user: 1 },
+		{ addr: 0x2002, id: tPending, user: 2 },
+	]);
+	assert.equal(win32.audio.isTimerActive(tPending), false);
+	assert.equal(win32.audio.isTimerActive(tNew), true);
+	assert.equal((await call(W, 'timeKillEvent', [tNew])).eax, 0);
+});

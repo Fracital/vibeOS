@@ -1116,7 +1116,7 @@ export class Win32AudioEngine {
 				const delayMs = Math.max(1, uDelay);
 				let id = this.nextTimerId++;
 				if (this.nextTimerId > 0x7fff_ffff) this.nextTimerId = 1;
-				while (id === 0 || this.mmTimers.has(id)) {
+				while (id === 0 || this.mmTimers.has(id) || this.pendingOneshotTimers.has(id)) {
 					id = this.nextTimerId++;
 					if (this.nextTimerId > 0x7fff_ffff) this.nextTimerId = 1;
 				}

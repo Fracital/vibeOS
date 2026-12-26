@@ -23,8 +23,9 @@ build_version() {
   local ver="$1"
   local ver_hex="$2"
   local coreos_dir="$3"
-  local core_dir="$4"
-  local crt_dir="$5"
+  local crt_dir="$4"
+  shift 4
+  local -a expected_rels=("$@")
   local out_wasm="${OUT_DIR}/vibe-wince${ver}.wasm"
   local obj_dir="${WORK_ROOT}/ce${ver}"
   local log_dir="${obj_dir}/logs"
@@ -68,139 +69,51 @@ build_version() {
     [[ -d "${hdir}" ]] && cflags+=(-idirafter "${hdir}")
   done
 
-  local -a candidates=()
-  local sub
-  for sub in DLL dll; do
-    if [[ -d "${core_dir}/${sub}" ]]; then
-      for f in muldiv.c random.c dlist.c slist_common.c timeutil.c; do
-        [[ -f "${core_dir}/${sub}/${f}" ]] && candidates+=("${core_dir}/${sub}/${f}")
-      done
-    fi
-  done
-
-  # CE600 stores the shared doubly-linked list helper under STORAGE/FSDMGR/dlist.c
-  if [[ -f "${coreos_dir}/STORAGE/FSDMGR/dlist.c" ]]; then
-    candidates+=("${coreos_dir}/STORAGE/FSDMGR/dlist.c")
-  fi
-
-  local sdir mdir cdir
-  for sdir in "${crt_dir}/STRING" "${crt_dir}/string"; do
-    if [[ -d "${sdir}" ]]; then
-      for f in \
-        memccpy.c memchr.c memicmp.c \
-        strcat.c strchr.c strcmp.c strcspn.c strlen.c strlwr.c \
-        strncat.c strncmp.c strncpy.c strpbrk.c strrchr.c strspn.c strstr.c strupr.c \
-        strtok.c strtok_s.c \
-        _stricmp.c stricmp.c _strnicmp.c strnicmp.c _strnset.c strnset.c _strrev.c strrev.c _strset.c strset.c \
-        strnset_s.c strset_s.c \
-        wcscat.c wcschr.c wcscmp.c wcscpy.c wcscspn.c wcsicmp.c wcslen.c wcslwr.c \
-        wcsncat.c wcsncmp.c wcsncpy.c wcsnicmp.c wcspbrk.c wcsrchr.c wcsrev.c wcsspn.c wcsstr.c wcsupr.c \
-        wcstok.c wcstok_s.c \
-        _wcsnset.c wcsnset.c _wcsset.c wcsset.c wcsnset_s.c wcsset_s.c \
-        strlen_s.c wcslen_s.c strcat_s.c strcpy_s.c strncat_s.c strncpy_s.c \
-        wcscat_s.c wcscpy_s.c wcsncat_s.c wcsncpy_s.c memcpy_s.c memmove_s.c
-      do
-        [[ -f "${sdir}/${f}" ]] && candidates+=("${sdir}/${f}")
-      done
-    fi
-  done
-
-  for mdir in "${crt_dir}/MISC" "${crt_dir}/misc"; do
-    if [[ -d "${mdir}" ]]; then
-      for f in \
-        abs.c labs.c div.c ldiv.c \
-        byteswap.c bswap.c countlead.c countonebits.c countonebits64.c \
-        mulhigh.c mulunsignedhigh.c rotl.c rotr.c qsort.c bsearch.c
-      do
-        [[ -f "${mdir}/${f}" ]] && candidates+=("${mdir}/${f}")
-      done
-    fi
-  done
-
-  for cdir in "${crt_dir}/CONVERT" "${crt_dir}/convert"; do
-    if [[ -d "${cdir}" ]]; then
-      for f in \
-        _atoi64.c atox.c _wtol.c _wtoll.c swab.c xtoa.c xtow.c
-      do
-        [[ -f "${cdir}/${f}" ]] && candidates+=("${cdir}/${f}")
-      done
-    fi
-  done
-
   local -a objs=()
   local ok=0
-  local skip=0
   local idx=0
-  local src base obj err
+  local rel src base obj err
 
-  for src in "${candidates[@]}"; do
+  # Fail-closed compilation: every expected module must exist and compile cleanly.
+  for rel in "${expected_rels[@]}"; do
+    src="${coreos_dir}/${rel}"
+    if [[ ! -f "${src}" ]]; then
+      echo "ERROR [ce${ver}]: missing expected source: ${src}" >&2
+      exit 1
+    fi
     base="$(basename "${src}")"
     obj="${obj_dir}/${idx}_${base%.c}.o"
     err="${log_dir}/${idx}_${base%.c}.err"
     idx=$((idx + 1))
-    if "${CLANG}" "${cflags[@]}" -c "${src}" -o "${obj}" 2>"${err}"; then
-      # Quick check: skip any object file that references undefined external symbols
-      # other than those provided by our runtime or sibling compiled objects.
-      objs+=("${obj}")
-      ok=$((ok + 1))
-    else
-      skip=$((skip + 1))
-      echo "  [ce${ver} skip] ${base}: $(head -n 1 "${err}")"
+    if ! "${CLANG}" "${cflags[@]}" -c "${src}" -o "${obj}" 2>"${err}"; then
+      echo "ERROR [ce${ver}]: failed to compile ${rel}:" >&2
+      cat "${err}" >&2
+      exit 1
     fi
+    objs+=("${obj}")
+    ok=$((ok + 1))
   done
 
-  # Compile runtime with exact compiled count
+  local expected_count="${#expected_rels[@]}"
+  if (( ok != expected_count )); then
+    echo "ERROR [ce${ver}]: compiled ${ok} modules, expected ${expected_count}" >&2
+    exit 1
+  fi
+  if (( ok < 20 )); then
+    echo "ERROR [ce${ver}]: too few real modules compiled (${ok})" >&2
+    exit 1
+  fi
+
+  # Compile runtime with exact expected module count and perform strict zero-import link.
   local rt_obj="${obj_dir}/00_wince_rt.o"
   "${CLANG}" "${cflags[@]}" \
     -DVIBE_WINCE_SOURCE_VERSION="${ver}" \
     -DVIBE_WINCE_COMPILED_MODULES="${ok}" \
     -c "${HERE}/wince_rt.c" -o "${rt_obj}"
 
-  # Try strict zero-import link; if any object pulls an external symbol, drop only the offending object(s) and relink.
-  local attempt=0
-  while (( attempt < 20 )); do
-    attempt=$((attempt + 1))
-    if "${WASM_LD}" --no-entry --export-all --strip-debug -o "${out_wasm}" "${rt_obj}" "${objs[@]}" 2>"${log_dir}/link.err"; then
-      break
-    fi
-    local undef_sym
-    undef_sym="$(sed -n 's/.*undefined symbol: \([^ ]*\).*/\1/p' "${log_dir}/link.err" | head -n 1)"
-    if [[ -z "${undef_sym}" ]]; then
-      echo "ERROR [ce${ver}]: link failed:" >&2
-      cat "${log_dir}/link.err" >&2
-      exit 1
-    fi
-    local removed=0
-    local -a next_objs=()
-    local o
-    for o in "${objs[@]}"; do
-      if grep -q "$(basename "${o}")" "${log_dir}/link.err"; then
-        echo "  [ce${ver} drop-undef] $(basename "${o}") (needs ${undef_sym})"
-        rm -f "${o}"
-        ok=$((ok - 1))
-        skip=$((skip + 1))
-        removed=1
-      else
-        next_objs+=("${o}")
-      fi
-    done
-    if [[ "${removed}" -eq 0 ]]; then
-      echo "ERROR [ce${ver}]: unresolved symbol ${undef_sym} could not be isolated:" >&2
-      cat "${log_dir}/link.err" >&2
-      exit 1
-    fi
-    objs=("${next_objs[@]}")
-  done
-
-  # Recompile runtime with exact final module count and do final link
-  "${CLANG}" "${cflags[@]}" \
-    -DVIBE_WINCE_SOURCE_VERSION="${ver}" \
-    -DVIBE_WINCE_COMPILED_MODULES="${ok}" \
-    -c "${HERE}/wince_rt.c" -o "${rt_obj}"
-  "${WASM_LD}" --no-entry --export-all --strip-debug -o "${out_wasm}" "${rt_obj}" "${objs[@]}"
-
-  if (( ok < 20 )); then
-    echo "ERROR [ce${ver}]: too few real modules compiled (${ok})" >&2
+  if ! "${WASM_LD}" --no-entry --export-all --strip-debug -o "${out_wasm}" "${rt_obj}" "${objs[@]}" 2>"${log_dir}/link.err"; then
+    echo "ERROR [ce${ver}]: strict zero-import link failed:" >&2
+    cat "${log_dir}/link.err" >&2
     exit 1
   fi
 
@@ -214,38 +127,254 @@ build_version() {
   "${WASM_VALIDATE}" "${out_wasm}"
   "${NODE}" -e "
     const fs = require('fs');
-    const buf = fs.readFileSync(process.argv[1]);
+    const [wasmPath, verStr, expModStr] = process.argv.slice(1);
+    const buf = fs.readFileSync(wasmPath);
     if (!WebAssembly.validate(buf)) { console.error('WebAssembly.validate FAILED'); process.exit(1); }
     const mod = new WebAssembly.Module(buf);
     const imports = WebAssembly.Module.imports(mod);
+    if (imports.length !== 0) { console.error('Expected 0 imports, got ' + imports.length); process.exit(1); }
     const exports = WebAssembly.Module.exports(mod).map(e => e.name);
     const inst = new WebAssembly.Instance(mod);
     const srcVer = inst.exports.wince_source_version();
     const modCnt = inst.exports.wince_module_count();
-    console.log('  [ce' + process.argv[2] + ' OK] ' + buf.length + ' B, imports=' + imports.length + ', exports=' + exports.length + ', srcVer=' + srcVer + ', modules=' + modCnt);
-  " "${out_wasm}" "${ver}"
+    if (srcVer !== Number(verStr)) { console.error('Unexpected srcVer: ' + srcVer); process.exit(1); }
+    if (modCnt !== Number(expModStr)) { console.error('Unexpected modCnt: ' + modCnt); process.exit(1); }
+    console.log('  [ce' + verStr + ' OK] ' + buf.length + ' B, imports=' + imports.length + ', exports=' + exports.length + ', srcVer=' + srcVer + ', modules=' + modCnt);
+  " "${out_wasm}" "${ver}" "${ok}"
 
   rm -rf "${obj_dir}"
-  echo "  [ce${ver}] compiled=${ok} skipped=${skip} -> ${out_wasm} (${size_bytes} bytes)"
+  echo "  [ce${ver}] compiled=${ok}/${expected_count} skipped=0 -> ${out_wasm} (${size_bytes} bytes)"
 }
+
+CE600_MODULES=(
+  CORE/DLL/muldiv.c
+  CORE/DLL/random.c
+  STORAGE/FSDMGR/dlist.c
+  CORE/CORELIBC/CRTW32/STRING/memccpy.c
+  CORE/CORELIBC/CRTW32/STRING/memicmp.c
+  CORE/CORELIBC/CRTW32/STRING/strcat.c
+  CORE/CORELIBC/CRTW32/STRING/strchr.c
+  CORE/CORELIBC/CRTW32/STRING/strcmp.c
+  CORE/CORELIBC/CRTW32/STRING/strcspn.c
+  CORE/CORELIBC/CRTW32/STRING/strlwr.c
+  CORE/CORELIBC/CRTW32/STRING/strncat.c
+  CORE/CORELIBC/CRTW32/STRING/strncmp.c
+  CORE/CORELIBC/CRTW32/STRING/strncpy.c
+  CORE/CORELIBC/CRTW32/STRING/strpbrk.c
+  CORE/CORELIBC/CRTW32/STRING/strrchr.c
+  CORE/CORELIBC/CRTW32/STRING/strspn.c
+  CORE/CORELIBC/CRTW32/STRING/strstr.c
+  CORE/CORELIBC/CRTW32/STRING/strupr.c
+  CORE/CORELIBC/CRTW32/STRING/strtok.c
+  CORE/CORELIBC/CRTW32/STRING/strtok_s.c
+  CORE/CORELIBC/CRTW32/STRING/_stricmp.c
+  CORE/CORELIBC/CRTW32/STRING/_strnicmp.c
+  CORE/CORELIBC/CRTW32/STRING/_strnset.c
+  CORE/CORELIBC/CRTW32/STRING/_strrev.c
+  CORE/CORELIBC/CRTW32/STRING/_strset.c
+  CORE/CORELIBC/CRTW32/STRING/strnset_s.c
+  CORE/CORELIBC/CRTW32/STRING/strset_s.c
+  CORE/CORELIBC/CRTW32/STRING/wcscat.c
+  CORE/CORELIBC/CRTW32/STRING/wcschr.c
+  CORE/CORELIBC/CRTW32/STRING/wcscmp.c
+  CORE/CORELIBC/CRTW32/STRING/wcscpy.c
+  CORE/CORELIBC/CRTW32/STRING/wcscspn.c
+  CORE/CORELIBC/CRTW32/STRING/wcsicmp.c
+  CORE/CORELIBC/CRTW32/STRING/wcslen.c
+  CORE/CORELIBC/CRTW32/STRING/wcslwr.c
+  CORE/CORELIBC/CRTW32/STRING/wcsncat.c
+  CORE/CORELIBC/CRTW32/STRING/wcsncmp.c
+  CORE/CORELIBC/CRTW32/STRING/wcsncpy.c
+  CORE/CORELIBC/CRTW32/STRING/wcsnicmp.c
+  CORE/CORELIBC/CRTW32/STRING/wcspbrk.c
+  CORE/CORELIBC/CRTW32/STRING/wcsrchr.c
+  CORE/CORELIBC/CRTW32/STRING/wcsrev.c
+  CORE/CORELIBC/CRTW32/STRING/wcsspn.c
+  CORE/CORELIBC/CRTW32/STRING/wcsstr.c
+  CORE/CORELIBC/CRTW32/STRING/wcsupr.c
+  CORE/CORELIBC/CRTW32/STRING/wcstok.c
+  CORE/CORELIBC/CRTW32/STRING/wcstok_s.c
+  CORE/CORELIBC/CRTW32/STRING/_wcsnset.c
+  CORE/CORELIBC/CRTW32/STRING/_wcsset.c
+  CORE/CORELIBC/CRTW32/STRING/wcsnset_s.c
+  CORE/CORELIBC/CRTW32/STRING/wcsset_s.c
+  CORE/CORELIBC/CRTW32/STRING/strlen_s.c
+  CORE/CORELIBC/CRTW32/STRING/wcslen_s.c
+  CORE/CORELIBC/CRTW32/STRING/strcat_s.c
+  CORE/CORELIBC/CRTW32/STRING/strcpy_s.c
+  CORE/CORELIBC/CRTW32/STRING/wcscat_s.c
+  CORE/CORELIBC/CRTW32/STRING/wcscpy_s.c
+  CORE/CORELIBC/CRTW32/STRING/memcpy_s.c
+  CORE/CORELIBC/CRTW32/STRING/memmove_s.c
+  CORE/CORELIBC/CRTW32/MISC/labs.c
+  CORE/CORELIBC/CRTW32/MISC/div.c
+  CORE/CORELIBC/CRTW32/MISC/ldiv.c
+  CORE/CORELIBC/CRTW32/MISC/byteswap.c
+  CORE/CORELIBC/CRTW32/MISC/countlead.c
+  CORE/CORELIBC/CRTW32/MISC/countonebits.c
+  CORE/CORELIBC/CRTW32/MISC/countonebits64.c
+  CORE/CORELIBC/CRTW32/MISC/mulhigh.c
+  CORE/CORELIBC/CRTW32/MISC/mulunsignedhigh.c
+  CORE/CORELIBC/CRTW32/MISC/qsort.c
+  CORE/CORELIBC/CRTW32/CONVERT/_atoi64.c
+  CORE/CORELIBC/CRTW32/CONVERT/atox.c
+  CORE/CORELIBC/CRTW32/CONVERT/_wtol.c
+  CORE/CORELIBC/CRTW32/CONVERT/_wtoll.c
+  CORE/CORELIBC/CRTW32/CONVERT/swab.c
+)
+
+CE700_MODULES=(
+  core/dll/muldiv.c
+  core/dll/random.c
+  core/dll/dlist.c
+  core/corelibc/crtw32/string/memccpy.c
+  core/corelibc/crtw32/string/memicmp.c
+  core/corelibc/crtw32/string/strcat.c
+  core/corelibc/crtw32/string/strchr.c
+  core/corelibc/crtw32/string/strcmp.c
+  core/corelibc/crtw32/string/strcspn.c
+  core/corelibc/crtw32/string/strlwr.c
+  core/corelibc/crtw32/string/strncat.c
+  core/corelibc/crtw32/string/strncmp.c
+  core/corelibc/crtw32/string/strncpy.c
+  core/corelibc/crtw32/string/strpbrk.c
+  core/corelibc/crtw32/string/strrchr.c
+  core/corelibc/crtw32/string/strspn.c
+  core/corelibc/crtw32/string/strstr.c
+  core/corelibc/crtw32/string/strupr.c
+  core/corelibc/crtw32/string/strtok.c
+  core/corelibc/crtw32/string/strtok_s.c
+  core/corelibc/crtw32/string/_stricmp.c
+  core/corelibc/crtw32/string/_strnicmp.c
+  core/corelibc/crtw32/string/_strnset.c
+  core/corelibc/crtw32/string/_strrev.c
+  core/corelibc/crtw32/string/_strset.c
+  core/corelibc/crtw32/string/strnset_s.c
+  core/corelibc/crtw32/string/strset_s.c
+  core/corelibc/crtw32/string/wcscat.c
+  core/corelibc/crtw32/string/wcschr.c
+  core/corelibc/crtw32/string/wcscmp.c
+  core/corelibc/crtw32/string/wcscpy.c
+  core/corelibc/crtw32/string/wcscspn.c
+  core/corelibc/crtw32/string/wcsicmp.c
+  core/corelibc/crtw32/string/wcslen.c
+  core/corelibc/crtw32/string/wcslwr.c
+  core/corelibc/crtw32/string/wcsncat.c
+  core/corelibc/crtw32/string/wcsncmp.c
+  core/corelibc/crtw32/string/wcsncpy.c
+  core/corelibc/crtw32/string/wcsnicmp.c
+  core/corelibc/crtw32/string/wcspbrk.c
+  core/corelibc/crtw32/string/wcsrchr.c
+  core/corelibc/crtw32/string/wcsrev.c
+  core/corelibc/crtw32/string/wcsspn.c
+  core/corelibc/crtw32/string/wcsstr.c
+  core/corelibc/crtw32/string/wcsupr.c
+  core/corelibc/crtw32/string/wcstok.c
+  core/corelibc/crtw32/string/wcstok_s.c
+  core/corelibc/crtw32/string/_wcsnset.c
+  core/corelibc/crtw32/string/_wcsset.c
+  core/corelibc/crtw32/string/wcsnset_s.c
+  core/corelibc/crtw32/string/wcsset_s.c
+  core/corelibc/crtw32/string/strlen_s.c
+  core/corelibc/crtw32/string/wcslen_s.c
+  core/corelibc/crtw32/string/strcat_s.c
+  core/corelibc/crtw32/string/strcpy_s.c
+  core/corelibc/crtw32/string/wcscat_s.c
+  core/corelibc/crtw32/string/wcscpy_s.c
+  core/corelibc/crtw32/string/memcpy_s.c
+  core/corelibc/crtw32/string/memmove_s.c
+  core/corelibc/crtw32/misc/labs.c
+  core/corelibc/crtw32/misc/div.c
+  core/corelibc/crtw32/misc/ldiv.c
+  core/corelibc/crtw32/misc/byteswap.c
+  core/corelibc/crtw32/misc/countlead.c
+  core/corelibc/crtw32/misc/countonebits.c
+  core/corelibc/crtw32/misc/countonebits64.c
+  core/corelibc/crtw32/misc/mulhigh.c
+  core/corelibc/crtw32/misc/mulunsignedhigh.c
+  core/corelibc/crtw32/misc/qsort.c
+  core/corelibc/crtw32/misc/bsearch.c
+  core/corelibc/crtw32/convert/swab.c
+)
+
+CE800_MODULES=(
+  core/dll/muldiv.c
+  core/dll/random.c
+  core/dll/dlist.c
+  core/dll/slist_common.c
+  core/dll/timeutil.c
+  core/corelibc/crtw32/string/memccpy.c
+  core/corelibc/crtw32/string/memchr.c
+  core/corelibc/crtw32/string/strcat.c
+  core/corelibc/crtw32/string/strchr.c
+  core/corelibc/crtw32/string/strcmp.c
+  core/corelibc/crtw32/string/strcspn.c
+  core/corelibc/crtw32/string/strlen.c
+  core/corelibc/crtw32/string/strncat.c
+  core/corelibc/crtw32/string/strncmp.c
+  core/corelibc/crtw32/string/strncpy.c
+  core/corelibc/crtw32/string/strpbrk.c
+  core/corelibc/crtw32/string/strrchr.c
+  core/corelibc/crtw32/string/strspn.c
+  core/corelibc/crtw32/string/strstr.c
+  core/corelibc/crtw32/string/strtok_s.c
+  core/corelibc/crtw32/string/strnset.c
+  core/corelibc/crtw32/string/strrev.c
+  core/corelibc/crtw32/string/strset.c
+  core/corelibc/crtw32/string/strnset_s.c
+  core/corelibc/crtw32/string/strset_s.c
+  core/corelibc/crtw32/string/wcscat.c
+  core/corelibc/crtw32/string/wcschr.c
+  core/corelibc/crtw32/string/wcscmp.c
+  core/corelibc/crtw32/string/wcscspn.c
+  core/corelibc/crtw32/string/wcslen.c
+  core/corelibc/crtw32/string/wcsncat.c
+  core/corelibc/crtw32/string/wcsncmp.c
+  core/corelibc/crtw32/string/wcsncpy.c
+  core/corelibc/crtw32/string/wcspbrk.c
+  core/corelibc/crtw32/string/wcsrchr.c
+  core/corelibc/crtw32/string/wcsrev.c
+  core/corelibc/crtw32/string/wcsspn.c
+  core/corelibc/crtw32/string/wcsstr.c
+  core/corelibc/crtw32/string/wcstok_s.c
+  core/corelibc/crtw32/string/wcsnset.c
+  core/corelibc/crtw32/string/wcsset.c
+  core/corelibc/crtw32/string/wcsnset_s.c
+  core/corelibc/crtw32/string/wcsset_s.c
+  core/corelibc/crtw32/string/strlen_s.c
+  core/corelibc/crtw32/string/wcslen_s.c
+  core/corelibc/crtw32/string/strcat_s.c
+  core/corelibc/crtw32/string/strcpy_s.c
+  core/corelibc/crtw32/string/wcscat_s.c
+  core/corelibc/crtw32/string/wcscpy_s.c
+  core/corelibc/crtw32/string/memcpy_s.c
+  core/corelibc/crtw32/string/memmove_s.c
+  core/corelibc/crtw32/misc/labs.c
+  core/corelibc/crtw32/misc/div.c
+  core/corelibc/crtw32/misc/ldiv.c
+  core/corelibc/crtw32/misc/bswap.c
+  core/corelibc/crtw32/misc/qsort.c
+  core/corelibc/crtw32/misc/bsearch.c
+  core/corelibc/crtw32/convert/swab.c
+)
 
 echo "=== Building WINCE600 -> vibe-wince600.wasm ==="
 build_version 600 0x0600 \
   /home/dev/src/WINCE600/PRIVATE/WINCEOS/COREOS \
-  /home/dev/src/WINCE600/PRIVATE/WINCEOS/COREOS/CORE \
-  /home/dev/src/WINCE600/PRIVATE/WINCEOS/COREOS/CORE/CORELIBC/CRTW32
+  /home/dev/src/WINCE600/PRIVATE/WINCEOS/COREOS/CORE/CORELIBC/CRTW32 \
+  "${CE600_MODULES[@]}"
 
 echo "=== Building WINCE700 -> vibe-wince700.wasm ==="
 build_version 700 0x0700 \
   /home/dev/src/WINCE700/private/winceos/COREOS \
-  /home/dev/src/WINCE700/private/winceos/COREOS/core \
-  /home/dev/src/WINCE700/private/winceos/COREOS/core/corelibc/crtw32
+  /home/dev/src/WINCE700/private/winceos/COREOS/core/corelibc/crtw32 \
+  "${CE700_MODULES[@]}"
 
 echo "=== Building WINCE800 -> vibe-wince800.wasm ==="
 build_version 800 0x0800 \
   /home/dev/src/WINCE800/private/winceos/COREOS \
-  /home/dev/src/WINCE800/private/winceos/COREOS/core \
-  /home/dev/src/WINCE800/private/winceos/COREOS/core/corelibc/crtw32
+  /home/dev/src/WINCE800/private/winceos/COREOS/core/corelibc/crtw32 \
+  "${CE800_MODULES[@]}"
 
 echo "=== Done ==="
 df -h /
