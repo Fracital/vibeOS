@@ -10,7 +10,7 @@
 //     -baseUrl <url> -channel <ch> -task StartServer|StartPlayer
 //     -localPlaceFile <path.rbxl|.rbxlx> -port <port>
 // - Studio never spawns RobloxPlayerBeta.exe (0 string references in binary).
-// - On https://roblox.in.net, holyWisp's rcc_rooms C11 server accepts the real
+// - On https://roblox.int.eli.gift, holyWisp's rcc_rooms C11 server accepts the real
 //   place bytes at POST /rcc/places/<name>, creates a live room at
 //   POST /rcc/rooms, mints a join ticket at POST /rcc/rooms/<id>/join, and
 //   boots the real WebClient.wasm (0.745.0.7451145) at /play-frame connected
@@ -203,7 +203,7 @@ export async function handoffStudioPlaceToWebClient(
 	event: RobloxStudioTestModeLaunchEvent,
 	options: RobloxClientHandoffOptions = {},
 ): Promise<RobloxClientHandoffResult> {
-	const baseUrl = (options.baseUrlOverride ?? event.baseUrl ?? 'https://roblox.in.net').replace(/\/+$/, '');
+	const baseUrl = (options.baseUrlOverride ?? event.baseUrl ?? 'https://roblox.int.eli.gift').replace(/\/+$/, '');
 	const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
 	const noopStop = async (): Promise<void> => {};
 

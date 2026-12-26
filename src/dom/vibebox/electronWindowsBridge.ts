@@ -80,7 +80,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		minHeight: 300,
 		guestPath: 'C:\\Program Files\\Microsoft VS Code\\Code.exe',
 		backgroundColor: '#1e1e1e',
-		aliases: ['vscode', 'code', 'code.exe', 'visual studio code'],
+		aliases: ['vscode', 'code', 'code.exe', 'vs code', 'visual studio code'],
 	}),
 	claude: Object.freeze({
 		id: 'claude',
@@ -108,7 +108,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		minHeight: 300,
 		guestPath: 'C:\\Program Files\\Claude\\Claude.exe',
 		backgroundColor: '#151515',
-		aliases: ['claude', 'claude.exe', 'claude desktop'],
+		aliases: ['claude', 'claude.exe', 'claude desktop', 'claude ai', 'claude assistant', 'claude ai assistant'],
 	}),
 	cursor: Object.freeze({
 		id: 'cursor',
@@ -130,7 +130,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		minHeight: 300,
 		guestPath: 'C:\\Program Files\\Cursor\\Cursor.exe',
 		backgroundColor: '#181818',
-		aliases: ['cursor', 'cursor.exe'],
+		aliases: ['cursor', 'cursor.exe', 'cursor ai', 'cursor ai code editor'],
 	}),
 	opencode: Object.freeze({
 		id: 'opencode',
@@ -152,7 +152,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		minHeight: 300,
 		guestPath: 'C:\\Program Files\\OpenCode\\OpenCode.exe',
 		backgroundColor: '#080808',
-		aliases: ['opencode', 'opencode.exe', 'open code'],
+		aliases: ['opencode', 'opencode.exe', 'open code', 'opencode ai', 'opencode ai coding agent'],
 	}),
 	antigravity: Object.freeze({
 		id: 'antigravity',
@@ -177,7 +177,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		minHeight: 300,
 		guestPath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
 		backgroundColor: '#131314',
-		aliases: ['antigravity', 'antigravity.exe', 'antigravity 2.0', 'jetski'],
+		aliases: ['antigravity', 'antigravity.exe', 'antigravity 2.0', 'antigravity agentic workspace', 'jetski'],
 	}),
 	vesktop: Object.freeze({
 		id: 'vesktop',
@@ -199,7 +199,7 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		minHeight: 300,
 		guestPath: 'C:\\Program Files\\Vesktop\\Vesktop.exe',
 		backgroundColor: '#313338',
-		aliases: ['vesktop', 'vesktop.exe', 'discord', 'discord.exe'],
+		aliases: ['vesktop', 'vesktop.exe', 'discord', 'discord.exe', 'vesktop discord client'],
 	}),
 	'prism-launcher': Object.freeze({
 		id: 'prism-launcher',
@@ -1317,10 +1317,20 @@ function buildVabBundleSpec(id: VabBundleAppId, preset?: KnownVabBundlePreset): 
 	});
 }
 
+function normalizeElectronLookupToken(appIdOrCommand: string): string {
+	return appIdOrCommand
+		.replace(/[\u0000-\u001f\u007f]+/g, '')
+		.trim()
+		.replace(/^["']|["']$/g, '')
+		.trim()
+		.toLowerCase()
+		.replace(/\s*\((vibeos(?:\s+suite)?|vibebox|vibedos(?:\s+suite)?)\)\s*$/i, '')
+		.trim();
+}
+
 export function resolveVabBundleApp(appIdOrAlias: string): ElectronWindowsAppSpec | null {
-	const raw = appIdOrAlias.trim().replace(/^["']|["']$/g, '');
-	if (!raw) return null;
-	const lower = raw.toLowerCase();
+	const lower = normalizeElectronLookupToken(appIdOrAlias);
+	if (!lower) return null;
 	const basename = lower.split(/[\\/]/).pop() ?? lower;
 	const baseWithoutVer = lower.includes('@') ? lower.slice(0, lower.indexOf('@')) : lower;
 
@@ -1345,9 +1355,8 @@ export function resolveVabBundleApp(appIdOrAlias: string): ElectronWindowsAppSpe
 }
 
 export function resolveElectronWindowsApp(appIdOrCommand: string): ElectronWindowsAppSpec | null {
-	const raw = appIdOrCommand.trim().replace(/^["']|["']$/g, '');
-	if (!raw) return null;
-	const lower = raw.toLowerCase();
+	const lower = normalizeElectronLookupToken(appIdOrCommand);
+	if (!lower) return null;
 	if (lower in ELECTRON_WINDOWS_APPS) {
 		return ELECTRON_WINDOWS_APPS[lower as ElectronWindowsBuiltinAppId];
 	}
@@ -1358,7 +1367,7 @@ export function resolveElectronWindowsApp(appIdOrCommand: string): ElectronWindo
 			if (alias === lower || alias === basename) return spec;
 		}
 	}
-	return resolveVabBundleApp(raw);
+	return resolveVabBundleApp(lower);
 }
 
 export function computeElectronResizeBounds(

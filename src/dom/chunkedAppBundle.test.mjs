@@ -72,7 +72,7 @@ test('matchChunkedBundleUrl matches roblox-studio and roblox-player paths and ig
 test('createChunkedBundleResolver reassembles multi-chunk files, verifies SHA-256, and caches in memory', async () => {
 	const exePayload = new Uint8Array(25);
 	for (let i = 0; i < exePayload.length; i++) exePayload[i] = (i * 17 + 3) & 0xff;
-	const xmlPayload = new TextEncoder().encode('<Settings><BaseUrl>https://roblox.in.net</BaseUrl></Settings>');
+	const xmlPayload = new TextEncoder().encode('<Settings><BaseUrl>https://roblox.int.eli.gift</BaseUrl></Settings>');
 	const { manifest, chunks } = makeFixtureBundle(
 		{
 			'RobloxStudioBeta.exe': exePayload,

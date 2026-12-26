@@ -48,6 +48,9 @@ const BDA_TIMER_MIDNIGHT: usize = 0x470;
 const BDA_EBDA_SEG: usize = 0x40E;
 const BDA_KBD_BUF_PTR_START: usize = 0x480;
 const BDA_KBD_BUF_PTR_END: usize = 0x482;
+const BDA_KBD_SHIFT3: usize = 0x496;
+const BDA_KBD_E1_PREFIX: u8 = 0x01;
+const BDA_KBD_E0_PREFIX: u8 = 0x02;
 
 const SCANCODE_TO_ASCII: [u8; 0x59] = {
 	let mut t = [0u8; 0x59];
@@ -720,9 +723,16 @@ impl Bios {
 
 	fn int09(&mut self, hw: &mut Hw) {
 		let sc = hw.chip.in8(0x60);
-		if sc == 0xE0 || sc == 0xE1 {
+		if sc == 0xE0 {
+			hw.ram[BDA_KBD_SHIFT3] |= BDA_KBD_E0_PREFIX;
 			return;
 		}
+		if sc == 0xE1 {
+			hw.ram[BDA_KBD_SHIFT3] |= BDA_KBD_E1_PREFIX;
+			return;
+		}
+		let e0 = hw.ram[BDA_KBD_SHIFT3] & BDA_KBD_E0_PREFIX != 0;
+		hw.ram[BDA_KBD_SHIFT3] &= !(BDA_KBD_E0_PREFIX | BDA_KBD_E1_PREFIX);
 		let mut s1 = hw.ram[BDA_KBD_SHIFT1];
 		let mut s2 = hw.ram[BDA_KBD_SHIFT2];
 		match sc {
@@ -780,6 +790,11 @@ impl Bios {
 				let alt = s1 & 8 != 0;
 				let caps = s1 & 0x40 != 0;
 				let un = *SCANCODE_TO_ASCII.get(sc as usize).unwrap_or(&0);
+				let is_e0_nav = e0
+					&& matches!(
+						sc,
+						0x47 | 0x48 | 0x49 | 0x4B | 0x4D | 0x4F | 0x50 | 0x51 | 0x52 | 0x53
+					);
 				let ascii = if alt {
 					0
 				} else if ctrl {
@@ -792,6 +807,8 @@ impl Bios {
 						(_, 0x1B) => 0x1D,
 						_ => 0,
 					}
+				} else if is_e0_nav {
+					0xE0
 				} else {
 					let letter = un.is_ascii_lowercase();
 					let use_shift = if letter { shifted != caps } else { shifted };
@@ -1669,11 +1686,19 @@ impl Bios {
 
 	// ---- INT 16h / 1Ah / 33h / 74h ----
 
+	fn legacy_key(k: u16) -> u16 {
+		if (k & 0xFF) == 0xE0 && (k >> 8) != 0 {
+			k & 0xFF00
+		} else {
+			k
+		}
+	}
+
 	fn int16(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
 		let ah = hi(cpu, AX);
 		match ah {
 			0x00 | 0x10 => match self.pop_key(hw) {
-				Some(k) => set16(cpu, AX, k),
+				Some(k) => set16(cpu, AX, if ah == 0x00 { Self::legacy_key(k) } else { k }),
 				None => {
 					// back to the trap, IF on so IRQ 1 can deliver a key, and wait
 					cpu.rip = (cpu.rip.wrapping_sub(3)) & 0xFFFF;
@@ -1683,7 +1708,7 @@ impl Bios {
 			},
 			0x01 | 0x11 => match self.peek_key(hw) {
 				Some(k) => {
-					set16(cpu, AX, k);
+					set16(cpu, AX, if ah == 0x01 { Self::legacy_key(k) } else { k });
 					Self::set_zf(cpu, hw, false);
 				}
 				None => Self::set_zf(cpu, hw, true),
@@ -2353,5 +2378,68 @@ mod tests {
 			.filter(|(a, b)| a != b)
 			.count();
 		assert_eq!(diff_pixels, 0, "expected 0.00% pixel corruption after mouse sweep on resized MS-DOS");
+	}
+
+	#[test]
+	fn int09_int16_e0_extended_arrow_and_nav_keys() {
+		let mut m = make_test_machine();
+		// Set up a valid real-mode stack so set_zf can patch stacked FLAGS.
+		m.cpu.seg[SS].selector = 0x2000;
+		m.cpu.seg[SS].base = 0x20000;
+		m.cpu.gpr[SP] = 0x0100;
+
+		let call_int16 = |m: &mut Machine, ah: u8| -> (u16, bool) {
+			set_hi(&mut m.cpu, AX, ah);
+			m.board.bios.int16(&mut m.cpu, &mut m.board.hw);
+			let zf = (m.cpu.rflags & 0x40) != 0;
+			(r16(&m.cpu, AX), zf)
+		};
+
+		let push_and_int09 = |m: &mut Machine, sc: u8| {
+			m.board.hw.chip.push_scancode(sc);
+			m.board.bios.int09(&mut m.board.hw);
+		};
+
+		let arrows: [u8; 4] = [0x48, 0x50, 0x4B, 0x4D]; // Up, Down, Left, Right
+
+		for &sc in &arrows {
+			// Extended make: 0xE0 prefix followed by scancode.
+			push_and_int09(&mut m, 0xE0);
+			assert_ne!(m.board.hw.ram[BDA_KBD_SHIFT3] & BDA_KBD_E0_PREFIX, 0);
+			push_and_int09(&mut m, sc);
+			assert_eq!(m.board.hw.ram[BDA_KBD_SHIFT3] & BDA_KBD_E0_PREFIX, 0);
+
+			// Legacy peek (AH=01h) returns AL=0x00, AH=sc.
+			let (legacy_peek, zf) = call_int16(&mut m, 0x01);
+			assert!(!zf);
+			assert_eq!(legacy_peek, (sc as u16) << 8);
+
+			// Enhanced peek (AH=11h) returns AL=0xE0, AH=sc.
+			let (enh_peek, zf) = call_int16(&mut m, 0x11);
+			assert!(!zf);
+			assert_eq!(enh_peek, ((sc as u16) << 8) | 0xE0);
+
+			// Enhanced read (AH=10h) returns AL=0xE0, AH=sc.
+			let (enh_read, _) = call_int16(&mut m, 0x10);
+			assert_eq!(enh_read, ((sc as u16) << 8) | 0xE0);
+
+			// Extended break clears prefix cleanly and does not enqueue.
+			push_and_int09(&mut m, 0xE0);
+			push_and_int09(&mut m, sc | 0x80);
+			assert_eq!(m.board.hw.ram[BDA_KBD_SHIFT3] & BDA_KBD_E0_PREFIX, 0);
+			let (_, empty_zf) = call_int16(&mut m, 0x11);
+			assert!(empty_zf);
+
+			// Legacy read (AH=00h) returns AL=0x00, AH=sc.
+			push_and_int09(&mut m, 0xE0);
+			push_and_int09(&mut m, sc);
+			let (legacy_read, _) = call_int16(&mut m, 0x00);
+			assert_eq!(legacy_read, (sc as u16) << 8);
+
+			// Non-extended (no 0xE0 prefix) still returns AL=0x00 on both AH=00h and AH=10h.
+			push_and_int09(&mut m, sc);
+			let (numpad_enh, _) = call_int16(&mut m, 0x10);
+			assert_eq!(numpad_enh, (sc as u16) << 8);
+		}
 	}
 }

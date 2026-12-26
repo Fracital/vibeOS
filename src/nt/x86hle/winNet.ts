@@ -302,11 +302,13 @@ function defaultStatusText(status: number): string {
 	return HTTP_STATUS_TEXT[status] ?? 'OK';
 }
 
-export const ROBLOX_HOST_REWRITE_TARGET = 'roblox.in.net';
+export const ROBLOX_HOST_REWRITE_TARGET = 'roblox.int.eli.gift';
 
 export const ROBLOX_EXPLICIT_HOST_REWRITES: Readonly<Record<string, string>> = {
 	'apis.roblox.com': ROBLOX_HOST_REWRITE_TARGET,
 	'games.roblox.com': ROBLOX_HOST_REWRITE_TARGET,
+	'apis.roblox.int.eli.gift': ROBLOX_HOST_REWRITE_TARGET,
+	'games.roblox.int.eli.gift': ROBLOX_HOST_REWRITE_TARGET,
 	'apis.roblox.in.net': ROBLOX_HOST_REWRITE_TARGET,
 	'games.roblox.in.net': ROBLOX_HOST_REWRITE_TARGET,
 };
@@ -317,7 +319,13 @@ export function rewriteWinNetHost(rawHost: string): string {
 	if (host in ROBLOX_EXPLICIT_HOST_REWRITES) {
 		return ROBLOX_EXPLICIT_HOST_REWRITES[host];
 	}
-	if (host === 'roblox.com' || host.endsWith('.roblox.com') || host.endsWith('.roblox.in.net')) {
+	if (
+		host === 'roblox.com' ||
+		host.endsWith('.roblox.com') ||
+		host.endsWith('.roblox.int.eli.gift') ||
+		host === 'roblox.in.net' ||
+		host.endsWith('.roblox.in.net')
+	) {
 		return ROBLOX_HOST_REWRITE_TARGET;
 	}
 	return rawHost;

@@ -239,14 +239,60 @@ test('short/unprefixed/exe guest aliases resolve cleanly to real apps and NT-ker
 });
 
 test('suite-qualified display names resolve cleanly without Unknown in-VM app id errors', () => {
-	const vscode = resolveHostLaunchTarget('Visual Studio Code (vibeOS Suite)');
-	assert.deepEqual(vscode, { kind: 'alias', appId: 'vscode' });
-	const vscodeNul = resolveHostLaunchTarget('Visual Studio Code (vibeOS Suite)\0');
-	assert.deepEqual(vscodeNul, { kind: 'alias', appId: 'vscode' });
-	const vscodeDosSuite = resolveHostLaunchTarget('Visual Studio Code (vibeDOS Suite)');
-	assert.deepEqual(vscodeDosSuite, { kind: 'alias', appId: 'vscode' });
-	const supermium = resolveHostLaunchTarget('Supermium (vibeOS Suite)');
-	assert.deepEqual(supermium, { kind: 'alias', appId: 'supermium' });
+	const suiteAliases = [
+		['Claude AI Assistant (vibeOS Suite)', 'claude'],
+		['Claude AI Assistant (vibeOS Suite)\0', 'claude'],
+		['Claude AI Assistant (vibeDOS Suite)', 'claude'],
+		['Claude AI (vibeOS Suite)', 'claude'],
+		['Claude Assistant (vibeOS Suite)', 'claude'],
+		['Claude (vibeOS Suite)', 'claude'],
+		['Visual Studio Code (vibeOS Suite)', 'vscode'],
+		['Visual Studio Code (vibeOS Suite)\0', 'vscode'],
+		['Visual Studio Code (vibeDOS Suite)', 'vscode'],
+		['VS Code (vibeOS Suite)', 'vscode'],
+		['Antigravity (vibeOS Suite)', 'antigravity'],
+		['Antigravity 2.0 (vibeOS Suite)', 'antigravity'],
+		['Antigravity Agentic Workspace (vibeOS Suite)', 'antigravity'],
+		['OpenCode (vibeOS Suite)', 'opencode'],
+		['Open Code (vibeOS Suite)', 'opencode'],
+		['OpenCode AI Coding Agent (vibeOS Suite)', 'opencode'],
+		['Cursor (vibeOS Suite)', 'cursor'],
+		['Cursor AI (vibeOS Suite)', 'cursor'],
+		['Cursor AI Code Editor (vibeOS Suite)', 'cursor'],
+		['Discord (vibeOS Suite)', 'vesktop'],
+		['Vesktop (vibeOS Suite)', 'vesktop'],
+		['Vesktop Discord Client (vibeOS Suite)', 'vesktop'],
+		['Supermium (vibeOS Suite)', 'supermium'],
+		['Supermium Web Browser (vibeOS Suite)', 'supermium'],
+		['Microsoft Edge (Legacy) (vibeOS Suite)', 'msedge'],
+		['Microsoft Edge (vibeOS Suite)', 'msedge'],
+		['Prism Launcher (vibeOS Suite)', 'game-minecraft-launcher'],
+		['Minecraft Launcher (vibeOS Suite)', 'game-minecraft-launcher'],
+		['Roblox (vibeOS Suite)', 'roblox-player'],
+		['Roblox Player (vibeOS Suite)', 'roblox-player'],
+		['Roblox Studio (vibeOS Suite)', 'roblox-studio'],
+	];
+
+	for (const [input, expected] of suiteAliases) {
+		assert.deepEqual(
+			resolveHostLaunchTarget(input),
+			{ kind: 'alias', appId: expected },
+			`${input} should resolve to ${expected}`
+		);
+		const res = resolvesInAppsTs(input);
+		assert.equal(res.ok, true, `${input} failed in apps.ts: ${res.reason}`);
+		assert.equal(res.target, expected, `${input} resolved to ${res.target}, expected ${expected}`);
+	}
+
+	assert.equal(resolveElectronWindowsApp('Claude AI Assistant (vibeOS Suite)')?.id, 'claude');
+	assert.equal(resolveElectronWindowsApp('Claude AI (vibeOS Suite)')?.id, 'claude');
+	assert.equal(resolveElectronWindowsApp('Claude Assistant (vibeOS Suite)')?.id, 'claude');
+	assert.equal(resolveElectronWindowsApp('VS Code (vibeOS Suite)')?.id, 'vscode');
+	assert.equal(resolveElectronWindowsApp('Antigravity 2.0 (vibeOS Suite)')?.id, 'antigravity');
+	assert.equal(resolveElectronWindowsApp('OpenCode AI Coding Agent (vibeOS Suite)')?.id, 'opencode');
+	assert.equal(resolveElectronWindowsApp('Cursor AI Code Editor (vibeOS Suite)')?.id, 'cursor');
+	assert.equal(resolveElectronWindowsApp('Discord (vibeOS Suite)')?.id, 'vesktop');
+
 	const madonion = resolveHostLaunchTarget('MadOnion 3DMark');
 	assert.equal(madonion?.kind, 'vapp');
 	assert.equal(madonion?.appId, 'vapp-madonion');

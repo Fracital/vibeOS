@@ -293,13 +293,13 @@ test('WasmHleEngine keeps GuestMemory views attached after framebuffer growth an
 		kernel.mem.writeBytes(objBase + 0x18, nameBytes);
 		kernel.mem.writeU32(objBase + 0x18 + 16, nameBytes.length);
 		kernel.mem.writeU32(objBase + 0x18 + 20, 15);
-		const buildStr = 'https://roblox.in.net-Studio';
+		const buildStr = 'https://roblox.int.eli.gift-Studio';
 		const buildBuf = 0x0040_1000;
 		const buildBytes = new TextEncoder().encode(buildStr);
 		kernel.mem.writeBytes(buildBuf, buildBytes);
 		kernel.mem.writeU32(objBase + 0x30, buildBuf);
 		kernel.mem.writeU32(objBase + 0x30 + 16, buildBytes.length);
-		kernel.mem.writeU32(objBase + 0x30 + 20, 31);
+		kernel.mem.writeU32(objBase + 0x30 + 20, 47);
 
 		// Create listening pipe \\.\pipe\RBX_STUDIO_NS-1200.
 		const pipeHandle = kernel.win32.pipes.createNamedPipe(

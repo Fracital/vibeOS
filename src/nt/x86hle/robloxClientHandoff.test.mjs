@@ -19,11 +19,11 @@ function makeBinaryPlace(extra = [0xff, 0xaa, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 const SAMPLE_EVENT = {
 	exePath: 'C:\\RobloxStudio\\RobloxStudioBeta.exe',
 	rawParameters:
-		'-parentPid 1200 -parentSessionGuid {1111-2222} -instanceId inst-42 -baseUrl https://roblox.in.net -task StartServer -localPlaceFile C:\\RobloxStudio\\Places\\baseplate.rbxlx -port 53640',
+		'-parentPid 1200 -parentSessionGuid {1111-2222} -instanceId inst-42 -baseUrl https://roblox.int.eli.gift -task StartServer -localPlaceFile C:\\RobloxStudio\\Places\\baseplate.rbxlx -port 53640',
 	parentPid: 1200,
 	parentSessionGuid: '{1111-2222}',
 	instanceId: 'inst-42',
-	baseUrl: 'https://roblox.in.net',
+	baseUrl: 'https://roblox.int.eli.gift',
 	channel: 'production',
 	task: 'StartServer',
 	localPlaceFile: 'C:\\RobloxStudio\\Places\\baseplate.rbxlx',
@@ -57,7 +57,7 @@ test('sanitizeRccPlaceToken strips directory traversal and appends canonical ext
 
 test('buildRobloxPlayFrameUrl constructs exact /play-frame URL with wss wt-relay and ws room endpoints', () => {
 	const raw = buildRobloxPlayFrameUrl({
-		baseUrl: 'https://roblox.in.net/',
+		baseUrl: 'https://roblox.int.eli.gift/',
 		roomId: 'room-abc',
 		ticket: 'deadbeef1234',
 		placeId: 'studio_inst-42',
@@ -65,7 +65,7 @@ test('buildRobloxPlayFrameUrl constructs exact /play-frame URL with wss wt-relay
 		creator: 'Roblox Studio',
 	});
 	const u = new URL(raw);
-	assert.equal(u.origin, 'https://roblox.in.net');
+	assert.equal(u.origin, 'https://roblox.int.eli.gift');
 	assert.equal(u.pathname, '/play-frame');
 	assert.equal(u.searchParams.get('roomId'), 'room-abc');
 	assert.equal(u.searchParams.get('ticket'), 'deadbeef1234');
@@ -73,7 +73,7 @@ test('buildRobloxPlayFrameUrl constructs exact /play-frame URL with wss wt-relay
 	assert.equal(u.searchParams.get('placeId'), '1818');
 	const numericUrl = new URL(
 		buildRobloxPlayFrameUrl({
-			baseUrl: 'https://roblox.in.net/',
+			baseUrl: 'https://roblox.int.eli.gift/',
 			roomId: 'room-abc',
 			ticket: 'deadbeef1234',
 			placeId: 130115623709809,
@@ -82,11 +82,11 @@ test('buildRobloxPlayFrameUrl constructs exact /play-frame URL with wss wt-relay
 	assert.equal(numericUrl.searchParams.get('placeId'), '130115623709809');
 	assert.equal(
 		u.searchParams.get('wsRelayUrl'),
-		'wss://roblox.in.net/rcc/rooms/room-abc/ws?ticket=deadbeef1234',
+		'wss://roblox.int.eli.gift/rcc/rooms/room-abc/ws?ticket=deadbeef1234',
 	);
 	assert.equal(
 		u.searchParams.get('wtRelayUrl'),
-		'wss://roblox.in.net/wt-relay?room=room-abc&ticket=deadbeef1234',
+		'wss://roblox.int.eli.gift/wt-relay?room=room-abc&ticket=deadbeef1234',
 	);
 });
 
@@ -179,7 +179,7 @@ test('handoffStudioPlaceToWebClient reads guest VFS place, uploads to /rcc/place
 	assert.equal(result.uploadedPlace?.name, 'studio_inst-42');
 	assert.equal(result.room?.id, 'rm-777');
 	assert.equal(result.join?.ticket, 'tok999');
-	assert.ok(result.playFrameUrl?.startsWith('https://roblox.in.net/play-frame?'));
+	assert.ok(result.playFrameUrl?.startsWith('https://roblox.int.eli.gift/play-frame?'));
 
 	await result.stop();
 	assert.deepEqual(

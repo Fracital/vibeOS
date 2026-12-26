@@ -196,7 +196,8 @@ fn main() {
     let cfg64 = discover_cfg_64(&pe64, &opts);
     let cfg_ms = t_cfg.elapsed().as_secs_f64() * 1000.0;
 
-    let (lifted, lift_ms, mut manifest) = if pe64.machine == 0x8664 {
+    let machine = pe64.machine;
+    let mut manifest = if machine == 0x8664 {
         let t_lift = std::time::Instant::now();
         let lifted = lift_program_to_c_64(&pe64, &cfg64);
         let lift_ms = t_lift.elapsed().as_secs_f64() * 1000.0;
@@ -241,7 +242,7 @@ fn main() {
 
         let manifest = serde_json::json!({
             "input": pe64.path,
-            "machine": format!("0x{:04X}", pe64.machine),
+            "machine": format!("0x{:04X}", machine),
             "is_64bit": true,
             "image_base": format!("0x{:016X}", pe64.image_base),
             "entry_va": format!("0x{:016X}", cfg64.entry_va),
@@ -269,7 +270,7 @@ fn main() {
                 "delay_load": t.delay_load,
             })).collect::<Vec<_>>(),
         });
-        (lifted, lift_ms, manifest)
+        manifest
     } else {
         let pe = pe64.try_to_pe32().unwrap_or_else(|e| {
             eprintln!(
@@ -326,7 +327,7 @@ fn main() {
 
         let manifest = serde_json::json!({
             "input": pe.path,
-            "machine": format!("0x{:04X}", pe64.machine),
+            "machine": format!("0x{:04X}", machine),
             "is_64bit": false,
             "image_base": format!("0x{:08X}", pe.image_base),
             "entry_va": format!("0x{:08X}", cfg.entry_va),
@@ -354,9 +355,8 @@ fn main() {
                 "delay_load": t.delay_load,
             })).collect::<Vec<_>>(),
         });
-        (lifted, lift_ms, manifest)
+        manifest
     };
-    let _ = (lifted, lift_ms);
 
     if !no_compile {
         match compile_c_to_wasm(&c_path, &wasm_path, keep_intermediates, no_baseline) {

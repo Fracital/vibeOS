@@ -28,7 +28,7 @@ export interface ComClientRect {
 	height: number;
 }
 
-export const ROBLOX_BASE_URL = 'https://roblox.in.net';
+export const ROBLOX_BASE_URL = 'https://roblox.int.eli.gift';
 export const ROBLOX_STOMP_ORIGIN = 'https://stomp.fracit.al';
 
 export const ROBLOX_STUDIO_EMBED_PATHS = Object.freeze({
@@ -78,6 +78,7 @@ export function isRobloxOriginUrl(rawUrl: string, baseUrl = ROBLOX_BASE_URL): bo
 		const base = new URL(baseUrl);
 		return (
 			target.origin === base.origin ||
+			/(^|\.)roblox\.int\.eli\.gift$/i.test(target.hostname) ||
 			/(^|\.)roblox\.in\.net$/i.test(target.hostname) ||
 			/(^|\.)roblox\.fracit\.al$/i.test(target.hostname)
 		);

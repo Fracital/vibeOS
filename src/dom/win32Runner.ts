@@ -121,7 +121,7 @@ export const ROBLOX_STUDIO_HOST_GEOMETRY = {
 		clientHeight: 708,
 		hostWidth: 1026,
 		hostHeight: 740,
-		footerText: 'Roblox Studio Version 0.578.0.5780566 https://roblox.in.net',
+		footerText: 'Roblox Studio Version 0.578.0.5780566 https://roblox.int.eli.gift',
 	},
 	loginDialog: {
 		clientWidth: 480,
@@ -1719,7 +1719,7 @@ export function launchWin32Command(
 
 export function isRobloxOAuthAuthorizeUrl(rawUrl: string): boolean {
 	const trimmed = rawUrl.trim().replace(/^"(.*)"$/, '$1').trim();
-	return /^https?:\/\/(?:[a-z0-9-]+\.)?roblox\.in\.net\/oauth\/v1\/authorize(?:\?|$|#)/i.test(trimmed);
+	return /^https?:\/\/(?:[a-z0-9-]+\.)?roblox\.int\.eli\.gift\/oauth\/v1\/authorize(?:\?|$|#)/i.test(trimmed);
 }
 
 export async function runRobloxOAuthAuthorizeFlow(
@@ -4453,7 +4453,7 @@ interface Win32WorkerSessionContext {
 // A GUI program in its own worker (src/dom/win32SessionWorker.ts): one core per program,
 // so a busy guest never stalls the desktop. The exit rules match the page-thread path.
 export function buildRobloxTestModeClientUrl(event: RobloxStudioTestModeLaunchEvent): string {
-	const rawBase = (event.baseUrl ?? 'https://roblox.in.net').replace(/\/+$/, '');
+	const rawBase = (event.baseUrl ?? 'https://roblox.int.eli.gift').replace(/\/+$/, '');
 	const url = new URL(`${rawBase}/play`);
 	url.searchParams.set('FFlagDebugLocalRccServerConnection', 'True');
 	url.searchParams.set('parentSessionGuid', event.parentSessionGuid);
@@ -4485,7 +4485,7 @@ function startRobloxTestModeSession(
 	onStopped: (instanceId: string) => void,
 	ntKernel: NtVfsReaderLike | null = null,
 ): ActiveRobloxTestModeSession {
-	const baseUrl = (event.baseUrl ?? 'https://roblox.in.net').replace(/\/+$/, '');
+	const baseUrl = (event.baseUrl ?? 'https://roblox.int.eli.gift').replace(/\/+$/, '');
 	let stopped = false;
 	let clientWindow: DesktopWindow | null = null;
 	let handoffStop: (() => Promise<void>) | null = null;

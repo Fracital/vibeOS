@@ -260,7 +260,7 @@ test('parseRobloxStudioAuthUri and buildRobloxStudioNotificationEnvelope match R
 	assert.equal(parseRobloxStudioAuthUri('roblox-studio-auth:/?unrelated=1'), null);
 
 	const json = buildRobloxStudioNotificationEnvelope({
-		buildIdentifier: 'https://roblox.in.net-Studio',
+		buildIdentifier: 'https://roblox.int.eli.gift-Studio',
 		event: ROBLOX_STUDIO_AUTH_EVENT,
 		message: JSON.stringify({ code: 'abc123', state: 'xyz789' }),
 		processId: 1200,
@@ -268,7 +268,7 @@ test('parseRobloxStudioAuthUri and buildRobloxStudioNotificationEnvelope match R
 	const parsed = JSON.parse(json);
 	assert.deepEqual(parsed, {
 		SchemaVersion: ROBLOX_STUDIO_SCHEMA_VERSION,
-		BuildIdentifier: 'https://roblox.in.net-Studio',
+		BuildIdentifier: 'https://roblox.int.eli.gift-Studio',
 		Event: 'ExternalLoginFlow',
 		Message: '{"code":"abc123","state":"xyz789"}',
 		ProcessContext: ROBLOX_STUDIO_PROCESS_CONTEXT_EXTERNAL,
@@ -277,8 +277,8 @@ test('parseRobloxStudioAuthUri and buildRobloxStudioNotificationEnvelope match R
 	});
 
 	assert.equal(
-		inferBuildIdentifierFromCommandLine('"C:\\RobloxStudio\\RobloxStudioBeta.exe" -baseUrl https://roblox.in.net/'),
-		'https://roblox.in.net-Studio',
+		inferBuildIdentifierFromCommandLine('"C:\\RobloxStudio\\RobloxStudioBeta.exe" -baseUrl https://roblox.int.eli.gift/'),
+		'https://roblox.int.eli.gift-Studio',
 	);
 });
 
@@ -286,7 +286,7 @@ test('deliverRobloxStudioAuthCallback delivers end-to-end into X86HleKernel pipe
 	const kernel = new NtKernel(createMemoryFs());
 	const runner = new X86HleKernel({
 		kernel,
-		commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe" -baseUrl https://roblox.in.net',
+		commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe" -baseUrl https://roblox.int.eli.gift',
 		pid: 1200,
 		memoryMb: 128,
 		maxMemoryMb: 256,
@@ -296,8 +296,8 @@ test('deliverRobloxStudioAuthCallback delivers end-to-end into X86HleKernel pipe
 	const notifierAddr = runner.mem.heapAlloc(0x60);
 	runner.mem.writeU32(notifierAddr + 0x14, 1200);
 	writeMsvcStdString32(runner.mem, notifierAddr + 0x18, 'RBX_STUDIO_NS');
-	writeMsvcStdString32(runner.mem, notifierAddr + 0x30, 'https://custom.roblox.in.net-Studio');
-	assert.equal(readRobloxStudioBuildIdentifier(runner.mem, 1200), 'https://custom.roblox.in.net-Studio');
+	writeMsvcStdString32(runner.mem, notifierAddr + 0x30, 'https://custom.roblox.int.eli.gift-Studio');
+	assert.equal(readRobloxStudioBuildIdentifier(runner.mem, 1200), 'https://custom.roblox.int.eli.gift-Studio');
 
 	// Guest creates QLocalServer named pipe and starts overlapped ConnectNamedPipe with a real Win32 event
 	const hEvent = runner.win32.threads.createEvent(true, false);
@@ -330,7 +330,7 @@ test('deliverRobloxStudioAuthCallback delivers end-to-end into X86HleKernel pipe
 	);
 	assert.equal(result.delivered, true);
 	assert.equal(result.pipeName, 'rbx_studio_ns-1200');
-	assert.equal(result.buildIdentifier, 'https://custom.roblox.in.net-Studio');
+	assert.equal(result.buildIdentifier, 'https://custom.roblox.int.eli.gift-Studio');
 	assert.equal(runner.mem.readU32(ovPtr), 0); // STATUS_SUCCESS
 
 	// Event is now signaled so Qt's QWinEventNotifier / MsgWaitForMultipleObjectsEx wakes immediately
@@ -342,7 +342,7 @@ test('deliverRobloxStudioAuthCallback delivers end-to-end into X86HleKernel pipe
 	assert.equal(rd.ok, true);
 	const env = JSON.parse(new TextDecoder().decode(rd.data));
 	assert.equal(env.SchemaVersion, 1);
-	assert.equal(env.BuildIdentifier, 'https://custom.roblox.in.net-Studio');
+	assert.equal(env.BuildIdentifier, 'https://custom.roblox.int.eli.gift-Studio');
 	assert.equal(env.Event, 'ExternalLoginFlow');
 	assert.equal(env.ProcessContext, 2);
 	assert.equal(env.Channel, 0);
@@ -353,15 +353,15 @@ test('deliverRobloxStudioAuthCallback delivers end-to-end into X86HleKernel pipe
 });
 
 test('CreateProcessW intercepts Studio Test Mode spawns by -parentSessionGuid and -instanceId and wires rbxProcessesServer', async () => {
-	assert.equal(parseRobloxStudioTestModeArgs('RobloxStudioBeta.exe', '-baseUrl https://roblox.in.net'), null);
+	assert.equal(parseRobloxStudioTestModeArgs('RobloxStudioBeta.exe', '-baseUrl https://roblox.int.eli.gift'), null);
 	const parsed = parseRobloxStudioTestModeArgs(
 		'C:\\AnyName\\CustomBinary.exe',
-		'-parentPid 1200 -parentSessionGuid {1111-2222} -instanceId inst-42 -baseUrl https://roblox.in.net -channel production -task StartServer -port 53640',
+		'-parentPid 1200 -parentSessionGuid {1111-2222} -instanceId inst-42 -baseUrl https://roblox.int.eli.gift -channel production -task StartServer -port 53640',
 	);
 	assert.equal(parsed?.parentPid, 1200);
 	assert.equal(parsed?.parentSessionGuid, '{1111-2222}');
 	assert.equal(parsed?.instanceId, 'inst-42');
-	assert.equal(parsed?.baseUrl, 'https://roblox.in.net');
+	assert.equal(parsed?.baseUrl, 'https://roblox.int.eli.gift');
 	assert.equal(parsed?.channel, 'production');
 	assert.equal(parsed?.task, 'StartServer');
 	assert.equal(parsed?.port, 53640);
@@ -379,7 +379,7 @@ test('CreateProcessW intercepts Studio Test Mode spawns by -parentSessionGuid an
 
 	try {
 		const cmdLine =
-			'"C:\\AnyPath\\Anything.exe" -parentPid 1200 -parentSessionGuid {aaaa-bbbb} -instanceId child-7 -baseUrl https://roblox.in.net -channel production';
+			'"C:\\AnyPath\\Anything.exe" -parentPid 1200 -parentSessionGuid {aaaa-bbbb} -instanceId child-7 -baseUrl https://roblox.int.eli.gift -channel production';
 		const cmdPtr = runner.mem.heapAlloc((cmdLine.length + 1) * 2);
 		runner.mem.writeWString(cmdPtr, cmdLine);
 		const piPtr = runner.mem.heapAlloc(16);
@@ -408,7 +408,7 @@ test('CreateProcessW intercepts Studio Test Mode spawns by -parentSessionGuid an
 		assert.equal(events.length, 1);
 		assert.equal(events[0].parentSessionGuid, '{aaaa-bbbb}');
 		assert.equal(events[0].instanceId, 'child-7');
-		assert.equal(events[0].baseUrl, 'https://roblox.in.net');
+		assert.equal(events[0].baseUrl, 'https://roblox.int.eli.gift');
 		assert.equal(events[0].channel, 'production');
 		assert.equal(events[0].syntheticPid, dwPid);
 

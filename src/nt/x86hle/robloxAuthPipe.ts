@@ -4,7 +4,7 @@
 // - NotificationManager constructs UIThreadNotifier (0xfc5b62, 0xfc6142) with
 //   process name "RBX_STUDIO_NS" (0x3f843ac), pid = GetCurrentProcessId(),
 //   and BuildIdentifier = "<baseUrl>-<appName>" (0xfc72c0..0xfc7304, e.g.
-//   "https://roblox.in.net-Studio").
+//   "https://roblox.int.eli.gift-Studio").
 // - UIThreadNotifier::startListening (0xfc7e90) formats "{}-{}" ->
 //   "RBX_STUDIO_NS-<pid>" and calls QLocalServer::listen(), creating the Win32
 //   overlapped byte-stream named pipe "\\\\.\\pipe\\RBX_STUDIO_NS-<pid>".
@@ -347,7 +347,7 @@ export function readRobloxStudioBuildIdentifier(
 
 export function inferBuildIdentifierFromCommandLine(commandLine: string): string {
 	const m = /-baseUrl\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(commandLine);
-	const rawBase = (m?.[1] ?? m?.[2] ?? m?.[3] ?? 'https://roblox.in.net').replace(/\/+$/, '');
+	const rawBase = (m?.[1] ?? m?.[2] ?? m?.[3] ?? 'https://roblox.int.eli.gift').replace(/\/+$/, '');
 	return `${rawBase}-Studio`;
 }
 

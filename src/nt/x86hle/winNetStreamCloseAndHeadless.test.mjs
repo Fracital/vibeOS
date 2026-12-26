@@ -601,7 +601,7 @@ test('WispMux handshakeTimeoutMs fails stalled relay handshakes with 0x43 (WSAET
 		undefined,
 		{ handshakeTimeoutMs: 40, vlan: false },
 	);
-	const stream = mux.openStream('roblox.in.net', 443, 'tcp');
+	const stream = mux.openStream('roblox.int.eli.gift', 443, 'tcp');
 	const t0 = Date.now();
 	await stream.waitEstablished(2_000);
 	const elapsed = Date.now() - t0;
@@ -678,27 +678,35 @@ test('WispMux surfaces relay WISP_CLOSE 0x48 immediately as WSAEACCES on connect
 	fakeWs?.close();
 });
 
-test('rewriteWinNetUrl and createFetchWinNetTransport rewrite Roblox cloud hosts to roblox.in.net and strip stale Host header', async () => {
+test('rewriteWinNetUrl and createFetchWinNetTransport rewrite Roblox cloud hosts to roblox.int.eli.gift and strip stale Host header', async () => {
 	const { rewriteWinNetUrl, createFetchWinNetTransport } = await import('./winNet.ts');
 	assert.equal(
 		rewriteWinNetUrl('https://apis.roblox.com/oauth/v1/token'),
-		'https://roblox.in.net/oauth/v1/token',
+		'https://roblox.int.eli.gift/oauth/v1/token',
 	);
 	assert.equal(
 		rewriteWinNetUrl('https://games.roblox.com/v2/groups/1/games'),
-		'https://roblox.in.net/v2/groups/1/games',
+		'https://roblox.int.eli.gift/v2/groups/1/games',
 	);
 	assert.equal(
 		rewriteWinNetUrl('https://apis.roblox.com/user-settings/plugin-permissions?type=HttpService'),
-		'https://roblox.in.net/user-settings/plugin-permissions?type=HttpService',
+		'https://roblox.int.eli.gift/user-settings/plugin-permissions?type=HttpService',
+	);
+	assert.equal(
+		rewriteWinNetUrl('https://apis.roblox.int.eli.gift/oauth/v1/token'),
+		'https://roblox.int.eli.gift/oauth/v1/token',
+	);
+	assert.equal(
+		rewriteWinNetUrl('https://games.roblox.int.eli.gift/v2/groups/1/games'),
+		'https://roblox.int.eli.gift/v2/groups/1/games',
 	);
 	assert.equal(
 		rewriteWinNetUrl('https://apis.roblox.in.net/oauth/v1/token'),
-		'https://roblox.in.net/oauth/v1/token',
+		'https://roblox.int.eli.gift/oauth/v1/token',
 	);
 	assert.equal(
 		rewriteWinNetUrl('https://games.roblox.in.net/v2/groups/1/games'),
-		'https://roblox.in.net/v2/groups/1/games',
+		'https://roblox.int.eli.gift/v2/groups/1/games',
 	);
 	assert.equal(rewriteWinNetUrl('https://example.com/unchanged'), 'https://example.com/unchanged');
 
@@ -712,7 +720,7 @@ test('rewriteWinNetUrl and createFetchWinNetTransport rewrite Roblox cloud hosts
 		headers: { Host: 'apis.roblox.com', 'Content-Type': 'application/x-www-form-urlencoded' },
 	});
 	assert.equal(res.status, 200);
-	assert.equal(seen[0].u, 'https://roblox.in.net/oauth/v1/token');
+	assert.equal(seen[0].u, 'https://roblox.int.eli.gift/oauth/v1/token');
 	assert.equal('Host' in (seen[0].headers ?? {}), false);
 });
 
@@ -846,13 +854,13 @@ test('WispMux transparently reconnects with bounded backoff on code 1001/1006 ed
 	);
 
 	// Stream 1: sent ClientHello (0x16), 0 bytes received -> MUST recover transparently.
-	const stRecover = mux.openStream('roblox.in.net', 443, 'tcp');
+	const stRecover = mux.openStream('roblox.int.eli.gift', 443, 'tcp');
 	await stRecover.waitEstablished(200);
 	const clientHello = new Uint8Array([0x16, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00]);
 	stRecover.send(clientHello);
 
 	// Stream 2: already received server bytes -> MUST NOT replay (closes cleanly on drop).
-	const stMidSession = mux.openStream('roblox.in.net', 443, 'tcp');
+	const stMidSession = mux.openStream('roblox.int.eli.gift', 443, 'tcp');
 	await stMidSession.waitEstablished(200);
 	const midReply = new Uint8Array(5 + 3);
 	midReply[0] = 0x02;

@@ -524,6 +524,8 @@ impl Svga {
 	/// Immediately ends any brief VBE disable hold (for example when switching back to legacy VGA).
 	pub fn clear_mode_switch_hold(&mut self) {
 		self.disable_hold_frames = 0;
+		self.has_committed_mode = false;
+		self.invalidate_render_cache();
 	}
 
 	fn invalidate_render_cache(&mut self) {
@@ -973,6 +975,7 @@ impl Svga {
 					self.commit_geometry();
 					self.mark_full_dirty();
 				} else if was_enabled && v & DISPI_ENABLED == 0 {
+					self.flush_dirty_pages();
 					self.disable_hold_frames = SVGA_DISABLE_HOLD_FRAMES;
 				}
 			}
@@ -1010,7 +1013,14 @@ impl Svga {
 				self.mark_full_dirty();
 			}
 			DISPI_INDEX_LEGACY_MODE => {
+				self.enable &= !DISPI_ENABLED;
 				self.disable_hold_frames = 0;
+				self.has_committed_mode = false;
+				self.bank = 0;
+				self.x_offset = 0;
+				self.y_offset = 0;
+				self.clear_dirty_pages();
+				self.invalidate_render_cache();
 				self.pending_legacy_mode = Some(v as u8);
 			}
 			DISPI_INDEX_CURRENT_VBE_MODE => self.current_vbe_mode = v,
@@ -1219,6 +1229,7 @@ impl Svga {
 		} else {
 			self.has_committed_mode = false;
 			self.disable_hold_frames = 0;
+			self.invalidate_render_cache();
 		}
 		self.mark_full_dirty();
 	}
@@ -1766,6 +1777,7 @@ impl Svga {
 		} else {
 			self.has_committed_mode = false;
 			self.disable_hold_frames = 0;
+			self.invalidate_render_cache();
 		}
 		self.mark_full_dirty();
 	}
@@ -2382,5 +2394,119 @@ mod tests {
 		let mut out = Vec::new();
 		s.convert_rows(&mut out, 0, 0);
 		let _ = s.rect_hash(u32::MAX, u32::MAX, 16, 16);
+	}
+
+	#[test]
+	fn svga_1024x768x8_to_text03_to_svga_renders_clean_non_striped_frame() {
+		let mut s = Svga::new(16 << 20);
+		let write_reg = |s: &mut Svga, idx: u16, val: u16| {
+			s.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			s.io_write(DISPI_DATA_PORT, 2, val as u32);
+		};
+
+		// Set known 8bpp palette colors for 3 horizontal bands.
+		s.set_palette_entry(1, 0xFF, 0x00, 0x00); // red
+		s.set_palette_entry(2, 0x00, 0xFF, 0x00); // green
+		s.set_palette_entry(3, 0x00, 0x00, 0xFF); // blue
+		let expected_color = |y: usize| -> u32 {
+			if y < 256 {
+				rgba(0xFF, 0x00, 0x00)
+			} else if y < 512 {
+				rgba(0x00, 0xFF, 0x00)
+			} else {
+				rgba(0x00, 0x00, 0xFF)
+			}
+		};
+
+		// Enter 1024x768x8 LFB mode.
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 1024);
+		write_reg(&mut s, DISPI_INDEX_YRES, 768);
+		write_reg(&mut s, DISPI_INDEX_BPP, 8);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+
+		// Paint 3 clean horizontal bands across all 768 scanlines.
+		let row_buf_r = vec![1u8; 1024];
+		let row_buf_g = vec![2u8; 1024];
+		let row_buf_b = vec![3u8; 1024];
+		for y in 0..768usize {
+			let src = if y < 256 {
+				&row_buf_r
+			} else if y < 512 {
+				&row_buf_g
+			} else {
+				&row_buf_b
+			};
+			s.lfb_write((y * 1024) as u32, src);
+		}
+
+		// Simulate active panning and non-zero bank before switching to text mode.
+		write_reg(&mut s, DISPI_INDEX_BANK, 5);
+		write_reg(&mut s, DISPI_INDEX_X_OFFSET, 16);
+		write_reg(&mut s, DISPI_INDEX_Y_OFFSET, 24);
+		write_reg(&mut s, DISPI_INDEX_VIRT_WIDTH, 1280);
+
+		let mut out = Vec::new();
+		assert_eq!(s.render(&mut out), (1024, 768));
+
+		// Switch to VGA text mode 0x03 via DISPI_INDEX_LEGACY_MODE directly (even if ENABLE wasn't cleared first).
+		write_reg(&mut s, DISPI_INDEX_LEGACY_MODE, 0x03);
+		assert_eq!(s.take_legacy_mode(), Some(0x03));
+		assert!(!s.is_enabled());
+		assert!(!s.banked_enabled());
+		assert!(!s.is_active_for_render());
+		assert_eq!(s.bank, 0);
+		assert_eq!(s.x_offset, 0);
+		assert_eq!(s.y_offset, 0);
+		assert!(!s.render_cache[0].valid && !s.render_cache[1].valid);
+
+		// Return to SVGA 1024x768x8 with NOCLEARMEM (preserving the painted bands).
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 1024);
+		write_reg(&mut s, DISPI_INDEX_YRES, 768);
+		write_reg(&mut s, DISPI_INDEX_BPP, 8);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED | DISPI_NOCLEARMEM);
+		assert_eq!(s.virt_width, 1024);
+		assert_eq!(s.bank, 0);
+		assert_eq!(s.x_offset, 0);
+		assert_eq!(s.y_offset, 0);
+
+		assert_eq!(s.render(&mut out), (1024, 768));
+		for y in 0..768usize {
+			let want = expected_color(y);
+			let row = &out[y * 1024..(y + 1) * 1024];
+			assert!(
+				row.iter().all(|&px| px == want),
+				"scanline {y} corrupted after SVGA->text03->SVGA switch"
+			);
+		}
+
+		// Also verify standard disable -> legacy mode -> clear_mode_switch_hold() -> re-enable path.
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		assert!(s.is_active_for_render());
+		s.clear_mode_switch_hold();
+		assert!(!s.is_active_for_render());
+		assert!(!s.render_cache[0].valid && !s.render_cache[1].valid);
+
+		// Re-enable with clear (no DISPI_NOCLEARMEM) and repaint to verify clean frame.
+		write_reg(&mut s, DISPI_INDEX_XRES, 1024);
+		write_reg(&mut s, DISPI_INDEX_YRES, 768);
+		write_reg(&mut s, DISPI_INDEX_BPP, 8);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (1024, 768));
+		assert!(out.iter().all(|&px| px == OPAQUE_BLACK));
+
+		// import_state with disabled flags must invalidate render cache.
+		s.import_state(&json!({
+			"lfbBase": LFB_BASE_DEFAULT,
+			"xres": 1024,
+			"yres": 768,
+			"bpp": 8,
+			"enableFlags": 0,
+			"virtWidth": 1024,
+			"virtHeight": 768,
+		}));
+		assert!(!s.is_active_for_render());
+		assert!(!s.render_cache[0].valid && !s.render_cache[1].valid);
 	}
 }

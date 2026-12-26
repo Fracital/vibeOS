@@ -85,6 +85,7 @@ pub fn emit_vibe_cpu64_header() -> String {
     r#"#ifndef VIBE_CPU64_H
 #define VIBE_CPU64_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct VibeXmm {
@@ -152,7 +153,8 @@ fn emit_preamble(out: &mut String, pe: &LoadedPe32, cfg: &ProgramCfg) {
     }
 
     out.push_str(
-        r#"#include <stdint.h>
+        r#"#include <stddef.h>
+#include <stdint.h>
 
 typedef struct VibeCpu {
     uint32_t eax;      /* offset  0 */

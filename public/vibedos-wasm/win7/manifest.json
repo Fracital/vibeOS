@@ -1,0 +1,242 @@
+[
+  {
+    "name": "advapi32",
+    "file": "/vibedos-wasm/win7/advapi32.wasm",
+    "bytes": 20667,
+    "sha256": "3cd037d305406db7cf992486d5cba731eecae5090c94748489597b3b4eabfd7e",
+    "peSha256": "c8d0226f39a9de3b871e84bb6b14975cbbe16a34adaacbc33acf726ee6e17104",
+    "validated": true
+  },
+  {
+    "name": "calc",
+    "file": "/vibedos-wasm/win7/calc.wasm",
+    "bytes": 413122,
+    "sha256": "299d005d7445e46f5488945fb959cec7fcbcea5b9f50c4249320108b57a4c3b9",
+    "peSha256": "20f7530727ff461de43af16a42d60f12cd5c79a808e8dbeb8ab98159bd325ece",
+    "validated": true
+  },
+  {
+    "name": "cmd",
+    "file": "/vibedos-wasm/win7/cmd.wasm",
+    "bytes": 478542,
+    "sha256": "acd6cabcdac390fc70e624e71b00739227b02974d47005e66ec0c3ef4d7939e6",
+    "peSha256": "8deab32f7297bcbc22caa7baeb2ddb6bf36e73d9a7f68b6737c1e4c75e213cb9",
+    "validated": true
+  },
+  {
+    "name": "comctl32",
+    "file": "/vibedos-wasm/win7/comctl32.wasm",
+    "bytes": 224646,
+    "sha256": "a0a7ed2f504401847e53659ac30e2fd613524bd5f9814502743b9cfd1ecf3101",
+    "peSha256": "fe8b64e9d5c947608a4aa894b3b471680c4477c3736208baaf6bd257c9a9b883",
+    "validated": true
+  },
+  {
+    "name": "conhost",
+    "file": "/vibedos-wasm/win7/conhost.wasm",
+    "bytes": 33993,
+    "sha256": "4dabd8586799c5832809974e4119df2deac3e05b974651abd40cffc7fca091f7",
+    "peSha256": "91722232861e35712b4c515247b23a942b908909118f1708dd97fd6cf37cc2fa",
+    "validated": true
+  },
+  {
+    "name": "control",
+    "file": "/vibedos-wasm/win7/control.wasm",
+    "bytes": 34463,
+    "sha256": "c1307bea2a5b26d5144e8a4fea6c34675cf43bae4cc813c86e881622d356741b",
+    "peSha256": "9678f973ddb06f3f77cddfe8c9f3152beb87aef5ef048b36966a2be787f5ad70",
+    "validated": true
+  },
+  {
+    "name": "csrss",
+    "file": "/vibedos-wasm/win7/csrss.wasm",
+    "bytes": 4065,
+    "sha256": "3b0313a5a3f662be7a41713f8f947e18a7089c868003a7ff21ab215d1ff11a82",
+    "peSha256": "f9112b88fec5ef10a7aedf88dcee61956d1fcde7cb42197216e8265578713786",
+    "validated": true
+  },
+  {
+    "name": "dwm",
+    "file": "/vibedos-wasm/win7/dwm.wasm",
+    "bytes": 199898,
+    "sha256": "084197b95861bde2b373badb45472b07f7aca46f19e9a41dcdc0e1949134f4e7",
+    "peSha256": "526f07768471f4457cbeab7093af0b0242044c89a80a347db47f44ebadeea68d",
+    "validated": true
+  },
+  {
+    "name": "dwmapi",
+    "file": "/vibedos-wasm/win7/dwmapi.wasm",
+    "bytes": 16918,
+    "sha256": "229bdcf6f963f676de15d73f413fbbc445744311b15a7cc999aab8e1df4215a5",
+    "peSha256": "6fae64cb9748304090113903a5ae9e7154be16ba2eea7ab3ef04ab9d79b81380",
+    "validated": true
+  },
+  {
+    "name": "dwmcore",
+    "file": "/vibedos-wasm/win7/dwmcore.wasm",
+    "bytes": 57274,
+    "sha256": "2d61dc940748de7fbd9e54067ecbc352c043249d07a15120df9daf5ffff898cf",
+    "peSha256": "191f59b72a411c01bc5f563a8b62cf9231d883ec3a8fef9f45395c91f1148e31",
+    "validated": true
+  },
+  {
+    "name": "explorer",
+    "file": "/vibedos-wasm/win7/explorer.wasm",
+    "bytes": 194037,
+    "sha256": "dafde0e9f8eac5c4018e168d7c8320eee3a1998c21c3186cfcff00edf53e6f41",
+    "peSha256": "5a13d3dc56a479dd514d8d1a32233d3b4ea13b6a6ac26d138a25696a5e4eec0c",
+    "validated": true
+  },
+  {
+    "name": "gdi32",
+    "file": "/vibedos-wasm/win7/gdi32.wasm",
+    "bytes": 2090,
+    "sha256": "099037c00acd5f2b1dd0fdc93b213cf1e2a6b6718ed7dddad85e8cf65d41e102",
+    "peSha256": "4324ba5767539a372cccdb35ba879dda9a149e43e6e93bda0ddd66423f5b8268",
+    "validated": true
+  },
+  {
+    "name": "hal",
+    "file": "/vibedos-wasm/win7/hal.wasm",
+    "bytes": 401,
+    "sha256": "7fd14712f5ba849bd9aa42f0f54382f3b890048ac44f94dfa17f2a8c7448d98f",
+    "peSha256": "c11efd050e0f772c1284c3a4b920f7069a171deff23673dccc8262e785e093a1",
+    "validated": true
+  },
+  {
+    "name": "iexplore",
+    "file": "/vibedos-wasm/win7/iexplore.wasm",
+    "bytes": 157760,
+    "sha256": "cee679c72e1cb9649442e45c09dbb6372d14561b6ff1267dbbc886987f0ce8f2",
+    "peSha256": "04c66a2139e7e531da18bb4f240798b1b69c2b240c39ba9ff102e5a9ef8a79ba",
+    "validated": true
+  },
+  {
+    "name": "kernel32",
+    "file": "/vibedos-wasm/win7/kernel32.wasm",
+    "bytes": 198912,
+    "sha256": "800e19522c8fcc2cf47549aa1b42b3f6b0e996694a327c81b4c569f0e108c85f",
+    "peSha256": "ad30100868eb91760d03356330c6f68a5159d48d3c51a8a8a4fab644b86369b5",
+    "validated": true
+  },
+  {
+    "name": "kernelbase",
+    "file": "/vibedos-wasm/win7/kernelbase.wasm",
+    "bytes": 191166,
+    "sha256": "6becd004252a579c264b3c59e8397ac77e776fc194e4e3d7dc81f3e766ea0949",
+    "peSha256": "776a1ce170d3054cab68e00fbf26148184c2c4fe4529db6966359f0fb01db1ae",
+    "validated": true
+  },
+  {
+    "name": "mspaint",
+    "file": "/vibedos-wasm/win7/mspaint.wasm",
+    "bytes": 8545,
+    "sha256": "016a66f23270aaf54625aa54d9f5c81eb69d631091635b97cda24b7c2ff6e63b",
+    "peSha256": "0ed49ca80d2a71a7be4905a8a1042f25b0bd4f87da9c63dd8bb4949e18b51cf6",
+    "validated": true
+  },
+  {
+    "name": "notepad",
+    "file": "/vibedos-wasm/win7/notepad.wasm",
+    "bytes": 182097,
+    "sha256": "6afa2da4543eec863cb00f69993f8e049a22b0757081b588d9e3367b807438bd",
+    "peSha256": "5d957628d36423fbc32e1038be711e673c25b9daa8a02520b97c7ac63ffa1af1",
+    "validated": true
+  },
+  {
+    "name": "ntdll",
+    "file": "/vibedos-wasm/win7/ntdll.wasm",
+    "bytes": 401,
+    "sha256": "0a4b086384aaa07861bf84ecd54d05452519a820436114bfa67c8486cd1b949b",
+    "peSha256": "3e6eae61cb3751b05547c3a316420dddf472774bfa562bf9bf976f8430a2afd1",
+    "validated": true
+  },
+  {
+    "name": "ntoskrnl",
+    "file": "/vibedos-wasm/win7/ntoskrnl.wasm",
+    "bytes": 376820,
+    "sha256": "d3554e084a0c36a5a3e9cb94428763c9bfb8f44ebf6c3f4c105dfb2f1ae36e59",
+    "peSha256": "c01d4ce8939415b5cdc528ad700a82e67ed27146b1c6deae88d397f7bafba126",
+    "validated": true
+  },
+  {
+    "name": "regedit",
+    "file": "/vibedos-wasm/win7/regedit.wasm",
+    "bytes": 292154,
+    "sha256": "38bc45a1b74af3f3a106faf155a64f9edda5be038449f5d7d883750e4740a64b",
+    "peSha256": "f318c94a46dbca88eefc3e28be51d27e5f91029dc062f56faaa995f0b5f8e518",
+    "validated": true
+  },
+  {
+    "name": "shell32",
+    "file": "/vibedos-wasm/win7/shell32.wasm",
+    "bytes": 120198,
+    "sha256": "3c7f1c5876f86509b0b9030f086099abbfc4fbd1f52db6ebdef3a2733b42a3d6",
+    "peSha256": "419db5cb061eaa5dcc4e6c91e02889c3681da9f69d663a891fbdc3df591a9247",
+    "validated": true
+  },
+  {
+    "name": "smss",
+    "file": "/vibedos-wasm/win7/smss.wasm",
+    "bytes": 185461,
+    "sha256": "804fac880e19928550f9b1d6ced46dc343910e66dee2a233ae8ccc34159b7bf0",
+    "peSha256": "88f7b3db5d931389a737891e16d7069135959da03e9ec0fffe609561837fa74f",
+    "validated": true
+  },
+  {
+    "name": "snippingtool",
+    "file": "/vibedos-wasm/win7/snippingtool.wasm",
+    "bytes": 234205,
+    "sha256": "e9848417d2af98c39cd8a501eee9eabee3e8f54556413147f4bf8e70a67ac497",
+    "peSha256": "3ff3940078c8cee44e40083f71f9e2093d266cf3b3fcd9125e253403bfac2a79",
+    "validated": true
+  },
+  {
+    "name": "taskmgr",
+    "file": "/vibedos-wasm/win7/taskmgr.wasm",
+    "bytes": 103456,
+    "sha256": "b0310fcb27936c4604a45fdac1fa47d84a4659decdc7fc365602168681d4c7d4",
+    "peSha256": "7b3876d3ec09bdd06e1153ce460c534fa8483da6457f21d43eb6e525703bd261",
+    "validated": true
+  },
+  {
+    "name": "udwm",
+    "file": "/vibedos-wasm/win7/udwm.wasm",
+    "bytes": 16632,
+    "sha256": "c80bdf11791f954b2049fcdbbabfd6a9646a64ca024c17740c6a237f4a21822c",
+    "peSha256": "28472e8bee46dcae961c7afef71efd5675ecd05492a92631ccb4ef62dfd10f7a",
+    "validated": true
+  },
+  {
+    "name": "user32",
+    "file": "/vibedos-wasm/win7/user32.wasm",
+    "bytes": 37529,
+    "sha256": "a34ab78557469edc9a718452eb42824c0b17056ec420ff62519e79f200e75d7f",
+    "peSha256": "2a65e884d3714611022a957a682d85927a6edec17525d1a80d5e2c5e3d7aa40d",
+    "validated": true
+  },
+  {
+    "name": "uxtheme",
+    "file": "/vibedos-wasm/win7/uxtheme.wasm",
+    "bytes": 249304,
+    "sha256": "e789eae544be2f7b0dd46a407925ff51f43d4bd79aee34d4ab16a981c8cceb67",
+    "peSha256": "13b0c0576a0158fbee6c216136f8c66373c8e6592895d3d824ec67147b9190e9",
+    "validated": true
+  },
+  {
+    "name": "win32k",
+    "file": "/vibedos-wasm/win7/win32k.wasm",
+    "bytes": 328281,
+    "sha256": "137b74d2936f7d2ead0ffe04f489bc6219f4d9b174ce6484a9cce81f24c48fe5",
+    "peSha256": "8e65839fa4ac1c8c68286ce06751d6a0e7c000d793af6363af545cb758d66bd7",
+    "validated": true
+  },
+  {
+    "name": "wordpad",
+    "file": "/vibedos-wasm/win7/wordpad.wasm",
+    "bytes": 8839,
+    "sha256": "57e8b8b8ccec3d8e86f1fe68c69c2ca57ce278b0287404390f285a8b337fd674",
+    "peSha256": "d3d4cd5622bf194a26a5639e09f02b2768a7897a168f2dfdbbb4b56d2de183f8",
+    "validated": true
+  }
+]

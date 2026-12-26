@@ -321,7 +321,10 @@ impl LocalApic {
 	}
 
 	fn effective_tpr_class(&self) -> u32 {
-		(self.tpr >> 4) & 0xF
+		// CR8 aliases APIC.TPR[7:4]; read CR8 directly to match LocalApic.getEffectiveTprClass
+		// in src/dos/apic.ts (where getCr8 is always wired) so lowering CR8 is never shadowed
+		// by a stale MMIO TPR write.
+		(self.cr8 as u32) & 0xF
 	}
 
 	/// The vector the CPU would take next, or -1 (getPendingVector).
@@ -440,10 +443,7 @@ impl LocalApic {
 	pub fn write32(&mut self, ram: &mut [u8], offset: u32, v: u32) {
 		match offset & 0xFF0 {
 			0x020 => self.apic_id = (v >> 24) & 0xFF,
-			0x080 => {
-				self.tpr = v & 0xFF;
-				self.cr8 = ((v >> 4) & 0xF) as u8;
-			}
+			0x080 => self.tpr = v & 0xFF,
 			0x0B0 => {
 				if let Some(page) = self.assist.as_mut() {
 					page.disarm(ram, None);

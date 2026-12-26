@@ -92,7 +92,7 @@ test('matchWin32ProtocolApp matches single-slash and double-slash Roblox Studio 
 		{ appId: 'roblox-player', uri: 'roblox-player://launch' },
 	);
 
-	assert.equal(matchWin32ProtocolApp('https://roblox.in.net/oauth/v1/authorize'), null);
+	assert.equal(matchWin32ProtocolApp('https://roblox.int.eli.gift/oauth/v1/authorize'), null);
 	assert.equal(matchWin32ProtocolApp('mailto:user@example.com'), null);
 	assert.equal(matchWin32ProtocolApp('javascript:alert(1)'), null);
 	assert.equal(matchWin32ProtocolApp('roblox-studio-auth:no-slash'), null);
@@ -173,7 +173,7 @@ test('browser custom scheme forwarding routes roblox-studio schemes and ignores 
 	assert.equal(isWin32CustomSchemeUrl('roblox-studio-auth://?code=1'), true);
 	assert.equal(isWin32CustomSchemeUrl('roblox-studio:/launch'), true);
 	assert.equal(isWin32CustomSchemeUrl('roblox-studio://launch'), true);
-	assert.equal(isWin32CustomSchemeUrl('https://roblox.in.net/'), false);
+	assert.equal(isWin32CustomSchemeUrl('https://roblox.int.eli.gift/'), false);
 	assert.equal(isWin32CustomSchemeUrl('javascript:void(0)'), false);
 	assert.equal(isWin32CustomSchemeUrl('ftp://example.com/file'), false);
 	assert.equal(isWin32CustomSchemeUrl('mailto:dev@example.com'), false);
@@ -195,7 +195,7 @@ test('browser custom scheme forwarding routes roblox-studio schemes and ignores 
 		false,
 	);
 	assert.equal(
-		tryForwardCustomSchemeNavigation(fakeApi, 'https://roblox.in.net/oauth/v1/authorize', launcher),
+		tryForwardCustomSchemeNavigation(fakeApi, 'https://roblox.int.eli.gift/oauth/v1/authorize', launcher),
 		false,
 	);
 
@@ -235,7 +235,7 @@ test('dispatchWin32ProtocolUri delivers into a live X86HleKernel RBX_STUDIO_NS p
 
 	const runner = new X86HleKernel({
 		kernel: new NtKernel(memFs),
-		commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe" -baseUrl https://roblox.in.net',
+		commandLine: '"C:\\RobloxStudio\\RobloxStudioBeta.exe" -baseUrl https://roblox.int.eli.gift',
 		pid: 1200,
 		memoryMb: 64,
 		maxMemoryMb: 128,
@@ -279,7 +279,7 @@ test('dispatchWin32ProtocolUri delivers into a live X86HleKernel RBX_STUDIO_NS p
 		assert.equal(rd.ok, true);
 		const env = JSON.parse(new TextDecoder().decode(rd.data));
 		assert.equal(env.Event, 'ExternalLoginFlow');
-		assert.equal(env.BuildIdentifier, 'https://roblox.in.net-Studio');
+		assert.equal(env.BuildIdentifier, 'https://roblox.int.eli.gift-Studio');
 		assert.deepEqual(JSON.parse(env.Message), { code: 'live_code', state: 'live_state' });
 	} finally {
 		unregister();
@@ -288,15 +288,15 @@ test('dispatchWin32ProtocolUri delivers into a live X86HleKernel RBX_STUDIO_NS p
 });
 
 test('isRobloxOAuthAuthorizeUrl and runRobloxOAuthAuthorizeFlow handle 302 callback and fallback', async () => {
-	assert.equal(isRobloxOAuthAuthorizeUrl('https://roblox.in.net/oauth/v1/authorize?client_id=roblox-studio&state=abc'), true);
-	assert.equal(isRobloxOAuthAuthorizeUrl('"https://roblox.in.net/oauth/v1/authorize?state=abc"'), true);
+	assert.equal(isRobloxOAuthAuthorizeUrl('https://roblox.int.eli.gift/oauth/v1/authorize?client_id=roblox-studio&state=abc'), true);
+	assert.equal(isRobloxOAuthAuthorizeUrl('"https://roblox.int.eli.gift/oauth/v1/authorize?state=abc"'), true);
 	assert.equal(isRobloxOAuthAuthorizeUrl('https://example.com/oauth/v1/authorize'), false);
-	assert.equal(isRobloxOAuthAuthorizeUrl('https://roblox.in.net/home'), false);
+	assert.equal(isRobloxOAuthAuthorizeUrl('https://roblox.int.eli.gift/home'), false);
 
 	const delivered = [];
 	const fallbacks = [];
 	const res = await runRobloxOAuthAuthorizeFlow(
-		'https://roblox.in.net/oauth/v1/authorize?client_id=roblox-studio&state=s1',
+		'https://roblox.int.eli.gift/oauth/v1/authorize?client_id=roblox-studio&state=s1',
 		{
 			fetchNoRedirect: async () =>
 				new Response(null, {
@@ -316,7 +316,7 @@ test('isRobloxOAuthAuthorizeUrl and runRobloxOAuthAuthorizeFlow handle 302 callb
 	assert.deepEqual(fallbacks, []);
 
 	const fallbackRes = await runRobloxOAuthAuthorizeFlow(
-		'https://roblox.in.net/oauth/v1/authorize?client_id=roblox-studio&state=s2',
+		'https://roblox.int.eli.gift/oauth/v1/authorize?client_id=roblox-studio&state=s2',
 		{
 			fetchNoRedirect: async () => new Response('login page', { status: 200 }),
 			dispatchProtocolUri: () => true,

@@ -2591,9 +2591,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Game'],
 			keywords: ['roblox', 'luau', 'rbxl', 'rbxlx', 'holywisp', 'webclient', 'game', 'games'],
 			launch: () => {
-				const info = cachedSiteInfo('https://roblox.in.net/');
+				const info = cachedSiteInfo('https://roblox.int.eli.gift/');
 				const icon = gameIcon(ROBLOX_WEB_ICON);
-				api.openWebApp(info?.title || 'Roblox (Web)', info?.startUrl || 'https://roblox.in.net/', icon, 1080, 720);
+				api.openWebApp(info?.title || 'Roblox (Web)', info?.startUrl || 'https://roblox.int.eli.gift/', icon, 1080, 720);
 			},
 		},
 		{
@@ -2612,7 +2612,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'roblox-studio',
 			name: 'Roblox Studio',
 			genericName: '3D Game Engine & IDE',
-			comment: 'Launch authentic RobloxStudioBeta.exe (PE32) via vibe-win with STomp WebView bridge for https://roblox.in.net',
+			comment: 'Launch authentic RobloxStudioBeta.exe (PE32) via vibe-win with STomp WebView bridge for https://roblox.int.eli.gift',
 			icon: (() => {
 				provideIcon(ROBLOX_STUDIO_ICON, ROBLOX_STUDIO_ICON);
 				return ROBLOX_STUDIO_ICON;
@@ -2695,7 +2695,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							QSG_RENDER_LOOP: 'threaded',
 							QML_DISABLE_DISK_CACHE: '1',
 						},
-						args: ['-baseUrl', 'https://roblox.in.net'],
+						args: ['-baseUrl', 'https://roblox.int.eli.gift'],
 						icon: ROBLOX_STUDIO_ICON,
 						preferGui: true,
 						memoryMb: 256,
@@ -2712,7 +2712,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'roblox-player',
 			name: 'Roblox Player',
 			genericName: '3D Game Client',
-			comment: 'Launch authentic RobloxPlayerBeta.exe (PE32+ x64) via vibe-win for https://roblox.in.net',
+			comment: 'Launch authentic RobloxPlayerBeta.exe (PE32+ x64) via vibe-win for https://roblox.int.eli.gift',
 			icon: (() => {
 				provideIcon(ROBLOX_PLAYER_ICON, ROBLOX_PLAYER_ICON);
 				return ROBLOX_PLAYER_ICON;
@@ -2747,7 +2747,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							{ url: '/roblox-player/PlatformContent', name: 'PlatformContent' },
 							{ url: '/roblox-player/ExtraContent', name: 'ExtraContent' },
 						],
-						args: ['-baseUrl', 'https://roblox.in.net'],
+						args: ['-baseUrl', 'https://roblox.int.eli.gift'],
 						icon: ROBLOX_PLAYER_ICON,
 						preferGui: true,
 						memoryMb: 256,

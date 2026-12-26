@@ -909,7 +909,7 @@ test('HTTP socket bridge strips stale framing headers and emits exact decoded Co
 	const decoded = new TextEncoder().encode('{"data":[{"id":1818,"name":"Baseplate"}]}');
 	const { mem, callStdcall } = createHarness({
 		async fetch(url) {
-			assert.equal(url, 'http://roblox.in.net/v1/gametemplates?limit=5');
+			assert.equal(url, 'http://roblox.int.eli.gift/v1/gametemplates?limit=5');
 			return {
 				status: 200,
 				statusText: 'OK',
@@ -923,8 +923,10 @@ test('HTTP socket bridge strips stale framing headers and emits exact decoded Co
 			};
 		},
 	});
-	assert.equal(rewriteWinNetHost('develop.roblox.in.net'), 'roblox.in.net');
-	assert.equal(rewriteWinNetHost('thumbnails.roblox.in.net'), 'roblox.in.net');
+	assert.equal(rewriteWinNetHost('develop.roblox.int.eli.gift'), 'roblox.int.eli.gift');
+	assert.equal(rewriteWinNetHost('thumbnails.roblox.int.eli.gift'), 'roblox.int.eli.gift');
+	assert.equal(rewriteWinNetHost('develop.roblox.in.net'), 'roblox.int.eli.gift');
+	assert.equal(rewriteWinNetHost('thumbnails.roblox.in.net'), 'roblox.int.eli.gift');
 
 	const sock = await callStdcall('ws2_32.dll', 'socket', [2, 1, 6]);
 	const sin = mem.heapAlloc(16, true);
@@ -934,7 +936,7 @@ test('HTTP socket bridge strips stale framing headers and emits exact decoded Co
 	mem.writeU32(sin + 4, ip);
 	assert.equal(await callStdcall('ws2_32.dll', 'connect', [sock, sin, 16]), 0);
 
-	const reqText = 'GET /v1/gametemplates?limit=5 HTTP/1.1\r\nHost: develop.roblox.in.net\r\nConnection: close\r\n\r\n';
+	const reqText = 'GET /v1/gametemplates?limit=5 HTTP/1.1\r\nHost: develop.roblox.int.eli.gift\r\nConnection: close\r\n\r\n';
 	const reqBytes = new TextEncoder().encode(reqText);
 	const reqPtr = mem.heapAlloc(reqBytes.byteLength, true);
 	mem.writeBytes(reqPtr, reqBytes);

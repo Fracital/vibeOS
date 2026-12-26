@@ -621,3 +621,84 @@ impl Device for InPortMouse {
 		self.import(v);
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::device::{IrqSink, PhysMem};
+
+	fn test_ctx<'a>(ram: &'a mut [u8], irq: &'a mut IrqSink) -> DevCtx<'a> {
+		DevCtx { mem: PhysMem { ram }, irq, dma: None, now_ns: 0 }
+	}
+
+	#[test]
+	fn serial_mouse_left_click_sets_left_bit_never_right() {
+		let mut ram = vec![0u8; 64];
+		let mut irq = IrqSink::default();
+		let mut mouse = SerialMouse::default();
+
+		{
+			let mut ctx = test_ctx(&mut ram, &mut irq);
+			mouse.out8(&mut ctx, 0x3F8 + 4, 0x0B); // DTR + RTS + OUT2
+			let _ = mouse.in8(&mut ctx, 0x3F8); // drain 'M'
+			mouse.out8(&mut ctx, 0x3F8 + 1, 0x01); // enable RDA IRQ
+
+			// Left button down (buttons = 1)
+			mouse.on_pointer_move(&mut ctx, 0.0, 0.0, 1, MAX_UNACCEL_MOUSE_STEP as f64);
+			let b0 = mouse.in8(&mut ctx, 0x3F8);
+			let b1 = mouse.in8(&mut ctx, 0x3F8);
+			let b2 = mouse.in8(&mut ctx, 0x3F8);
+			assert_eq!(b0 & 0x40, 0x40, "sync bit must be set");
+			assert_eq!(b0 & 0x20, 0x20, "left button bit (0x20) must be set on buttons=1");
+			assert_eq!(b0 & 0x10, 0x00, "right button bit (0x10) must be clear on buttons=1");
+			assert_eq!((b1, b2), (0, 0));
+
+			// Left button up (buttons = 0)
+			mouse.on_pointer_move(&mut ctx, 0.0, 0.0, 0, MAX_UNACCEL_MOUSE_STEP as f64);
+			let up0 = mouse.in8(&mut ctx, 0x3F8);
+			let _ = mouse.in8(&mut ctx, 0x3F8);
+			let _ = mouse.in8(&mut ctx, 0x3F8);
+			assert_eq!(up0, 0x40, "both buttons must be clear on release");
+
+			// Right button down (buttons = 2)
+			mouse.on_pointer_move(&mut ctx, 0.0, 0.0, 2, MAX_UNACCEL_MOUSE_STEP as f64);
+			let rb0 = mouse.in8(&mut ctx, 0x3F8);
+			assert_eq!(rb0 & 0x10, 0x10, "right button bit (0x10) must be set on buttons=2");
+			assert_eq!(rb0 & 0x20, 0x00, "left button bit (0x20) must be clear on buttons=2");
+		}
+	}
+
+	#[test]
+	fn inport_mouse_left_click_sets_left_bit_never_right() {
+		let mut ram = vec![0u8; 64];
+		let mut irq = IrqSink::default();
+		let mut mouse = InPortMouse::default();
+
+		{
+			let mut ctx = test_ctx(&mut ram, &mut irq);
+			// Select mode register (addr 7) and enable data interrupt without HOLD
+			mouse.out8(&mut ctx, 0x23C, 0x07);
+			mouse.out8(&mut ctx, 0x23D, 0x08);
+			// Select status register (addr 0)
+			mouse.out8(&mut ctx, 0x23C, 0x00);
+
+			// Left button down (buttons = 1)
+			mouse.on_pointer_move(&mut ctx, 0.0, 0.0, 1);
+			let status = mouse.in8(0x23D);
+			assert_eq!(status & 0x04, 0x04, "InPort left button bit (0x04) must be set on buttons=1");
+			assert_eq!(status & 0x20, 0x20, "InPort left changed bit (0x20) must be set");
+			assert_eq!(status & 0x01, 0x00, "InPort right button bit (0x01) must be clear on buttons=1");
+			assert_eq!(status & 0x08, 0x00, "InPort right changed bit (0x08) must be clear on buttons=1");
+
+			// Latch on HOLD 0->1, then release HOLD and verify right button (buttons = 2)
+			mouse.out8(&mut ctx, 0x23C, 0x07);
+			mouse.out8(&mut ctx, 0x23D, 0x28);
+			mouse.out8(&mut ctx, 0x23D, 0x08);
+			mouse.out8(&mut ctx, 0x23C, 0x00);
+			mouse.on_pointer_move(&mut ctx, 0.0, 0.0, 2);
+			let rstatus = mouse.in8(0x23D);
+			assert_eq!(rstatus & 0x01, 0x01, "InPort right button bit (0x01) must be set on buttons=2");
+			assert_eq!(rstatus & 0x04, 0x00, "InPort left button bit (0x04) must be clear on buttons=2");
+		}
+	}
+}

@@ -128,7 +128,7 @@ test('Seam 2: buildRobloxTestModeClientUrl and onRobloxTestModeLaunch lifecycle'
 	const unregister = onRobloxTestModeLaunch((ev) => received.push(ev));
 
 	const event = {
-		baseUrl: 'https://roblox.in.net/',
+		baseUrl: 'https://roblox.int.eli.gift/',
 		instanceId: 'inst-42',
 		parentSessionGuid: 'guid-99',
 		port: 53641,
@@ -141,7 +141,7 @@ test('Seam 2: buildRobloxTestModeClientUrl and onRobloxTestModeLaunch lifecycle'
 	assert.equal(received[0].instanceId, 'inst-42');
 
 	const url = new URL(buildRobloxTestModeClientUrl(event));
-	assert.equal(url.origin, 'https://roblox.in.net');
+	assert.equal(url.origin, 'https://roblox.int.eli.gift');
 	assert.equal(url.pathname, '/play');
 	assert.equal(url.searchParams.get('FFlagDebugLocalRccServerConnection'), 'True');
 	assert.equal(url.searchParams.get('parentSessionGuid'), 'guid-99');
@@ -167,7 +167,7 @@ test('Seam 1: createStompWebView2Host routes navigation and closes cleanly', () 
 	});
 
 	host.createSurface(7, 0x100, { left: 0, top: 0, right: 640, bottom: 480 }, true);
-	host.navigate(7, 'https://roblox.in.net/toolbox', new Map());
+	host.navigate(7, 'https://roblox.int.eli.gift/toolbox', new Map());
 	host.postWebMessage(7, '{"ready":true}', true);
 	host.close(7);
 
@@ -183,7 +183,7 @@ test('Roblox Studio host geometry contract, WebView2 auth dialog sizing formula,
 	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.hostHeight, 740);
 	assert.equal(
 		ROBLOX_STUDIO_HOST_GEOMETRY.mainWindow.footerText,
-		'Roblox Studio Version 0.578.0.5780566 https://roblox.in.net',
+		'Roblox Studio Version 0.578.0.5780566 https://roblox.int.eli.gift',
 	);
 
 	assert.equal(ROBLOX_STUDIO_HOST_GEOMETRY.loginDialog.clientWidth, 480);

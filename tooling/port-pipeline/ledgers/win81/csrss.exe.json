@@ -3,7 +3,7 @@
   "binary": "csrss.exe",
   "sourceKind": "pe-rsrc",
   "sourcePath": "/home/dev/vibeos-decomp/win81/pe/csrss.exe",
-  "idaAttached": false,
+  "idaAttached": true,
   "generatedAt": "2026-12-26T05:33:01.218Z",
   "pe": {
     "sha256": "cb41e9d0e8107aa9337dbd1c56f22461131ad0952a2472b4477e2649d16ecb15",
@@ -23,13 +23,13 @@
     "algorithm": "sha256",
     "hashedFunctions": 0,
     "uniqueKeys": 0,
-    "totalFunctions": 0
+    "totalFunctions": 13
   },
   "summary": {
     "sourceFiles": 0,
     "rcFiles": 0,
-    "functions": 0,
-    "idaCfgFunctions": 0,
+    "functions": 13,
+    "idaCfgFunctions": 13,
     "hashedFunctions": 0,
     "wndProcs": 0,
     "wmMessages": 0,
@@ -41,7 +41,151 @@
     "imports": 16,
     "exports": 0
   },
-  "functions": [],
+  "functions": [
+    {
+      "name": "NtProcessStartup",
+      "file": "ida:0x140001160",
+      "line": 0,
+      "signature": "NtProcessStartup()",
+      "isWndProc": false,
+      "va": "0x140001160",
+      "size": 27,
+      "insn_count": 8,
+      "cfg_hash": "70eb246ad447244e"
+    },
+    {
+      "name": "NtProcessStartup_AfterSecurityCookieInitialized",
+      "file": "ida:0x140001190",
+      "line": 0,
+      "signature": "NtProcessStartup_AfterSecurityCookieInitialized()",
+      "isWndProc": false,
+      "va": "0x140001190",
+      "size": 795,
+      "insn_count": 239,
+      "cfg_hash": "a93eabe4e093d57a"
+    },
+    {
+      "name": "main",
+      "file": "ida:0x1400014c0",
+      "line": 0,
+      "signature": "main()",
+      "isWndProc": false,
+      "va": "0x1400014c0",
+      "size": 235,
+      "insn_count": 56,
+      "cfg_hash": "6784fa7a06078a29"
+    },
+    {
+      "name": "__security_check_cookie",
+      "file": "ida:0x1400015c0",
+      "line": 0,
+      "signature": "__security_check_cookie()",
+      "isWndProc": false,
+      "va": "0x1400015c0",
+      "size": 30,
+      "insn_count": 8,
+      "cfg_hash": "3180e1486ec1de89"
+    },
+    {
+      "name": "__report_gsfailure",
+      "file": "ida:0x1400015e4",
+      "line": 0,
+      "signature": "__report_gsfailure()",
+      "isWndProc": false,
+      "va": "0x1400015e4",
+      "size": 328,
+      "insn_count": 57,
+      "cfg_hash": "1259460039e5844c"
+    },
+    {
+      "name": "__security_init_cookie",
+      "file": "ida:0x140001734",
+      "line": 0,
+      "signature": "__security_init_cookie()",
+      "isWndProc": false,
+      "va": "0x140001734",
+      "size": 67,
+      "insn_count": 13,
+      "cfg_hash": "408a94fce7af0198"
+    },
+    {
+      "name": "__security_init_cookie_ex",
+      "file": "ida:0x140001780",
+      "line": 0,
+      "signature": "__security_init_cookie_ex()",
+      "isWndProc": false,
+      "va": "0x140001780",
+      "size": 140,
+      "insn_count": 31,
+      "cfg_hash": "4e2da2664abd7423"
+    },
+    {
+      "name": "NtTerminateProcess_0",
+      "file": "ida:0x140001812",
+      "line": 0,
+      "signature": "NtTerminateProcess_0()",
+      "isWndProc": false,
+      "va": "0x140001812",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "73f83a80670a821d"
+    },
+    {
+      "name": "RtlCaptureContext_0",
+      "file": "ida:0x14000181e",
+      "line": 0,
+      "signature": "RtlCaptureContext_0()",
+      "isWndProc": false,
+      "va": "0x14000181e",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "73f83a80670a821d"
+    },
+    {
+      "name": "RtlLookupFunctionEntry_0",
+      "file": "ida:0x14000182a",
+      "line": 0,
+      "signature": "RtlLookupFunctionEntry_0()",
+      "isWndProc": false,
+      "va": "0x14000182a",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "73f83a80670a821d"
+    },
+    {
+      "name": "RtlVirtualUnwind_0",
+      "file": "ida:0x140001836",
+      "line": 0,
+      "signature": "RtlVirtualUnwind_0()",
+      "isWndProc": false,
+      "va": "0x140001836",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "73f83a80670a821d"
+    },
+    {
+      "name": "RtlUnhandledExceptionFilter_0",
+      "file": "ida:0x140001842",
+      "line": 0,
+      "signature": "RtlUnhandledExceptionFilter_0()",
+      "isWndProc": false,
+      "va": "0x140001842",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "73f83a80670a821d"
+    },
+    {
+      "name": "_guard_check_icall_nop",
+      "file": "ida:0x140001850",
+      "line": 0,
+      "signature": "_guard_check_icall_nop()",
+      "isWndProc": false,
+      "va": "0x140001850",
+      "size": 3,
+      "insn_count": 1,
+      "cfg_hash": "241041b071baf362"
+    }
+  ],
   "wmMessages": [],
   "commandIds": [],
   "resources": {

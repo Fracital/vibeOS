@@ -742,6 +742,7 @@ struct VgaRenderCacheSlot {
 	cap: usize,
 	w: u32,
 	h: u32,
+	mode: u8,
 	s0: u32,
 	s_mid: u32,
 	s_last: u32,
@@ -855,8 +856,14 @@ impl Vga {
 		self.mode == 0x13 && self.seq_regs[4] & 0x08 == 0
 	}
 
+	fn invalidate_render_cache(&mut self) {
+		for s in &mut self.render_cache {
+			s.valid = false;
+		}
+	}
+
 	fn is_text_font_plane_access(&self) -> bool {
-		if !self.is_text_mode() {
+		if !self.is_text_mode() || (self.gc_regs[6] & 0x01 != 0) {
 			return false;
 		}
 		let mem_map = (self.gc_regs[6] >> 2) & 3;
@@ -1198,6 +1205,8 @@ impl Vga {
 		self.dirty = true;
 		self.full_dirty = true;
 		self.last_text_vram_hash_valid = false;
+		self.invalidate_render_cache();
+		self.frame = FrameKind::Black;
 
 		// CGA color select defaults: bright white foreground in 06h, palette 1 bright in 04h/05h
 		self.cga_background = if self.mode == 0x06 { 15 } else { 0 };
@@ -1210,7 +1219,9 @@ impl Vga {
 			}
 		}
 		if self.is_text_mode() {
-			self.load_default_font_into_plane2();
+			if clear_vram {
+				self.load_default_font_into_plane2();
+			}
 		} else {
 			self.custom_font_loaded = false;
 		}
@@ -1581,7 +1592,7 @@ impl Vga {
 			0x3CF => {
 				let idx = (self.gc_index & 15) as usize;
 				self.gc_regs[idx] = v;
-				if idx == 6 {
+				if matches!(idx, 5 | 6) {
 					self.dirty = true;
 					self.full_dirty = true;
 				}
@@ -1597,7 +1608,7 @@ impl Vga {
 				} else if idx == 0x0E || idx == 0x0F {
 					self.bda_pos_pending = true;
 				}
-				if matches!(idx, 0x07 | 0x08 | 0x09 | 0x0C | 0x0D | 0x12 | 0x13 | 0x18) {
+				if matches!(idx, 0x01 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0C | 0x0D | 0x12 | 0x13 | 0x17 | 0x18) {
 					self.full_dirty = true;
 				}
 				self.dirty = true;
@@ -1756,6 +1767,10 @@ impl Vga {
 	/// Line compare in scanlines divided by the scan height, the first row of the split screen.
 	fn split_row(&self) -> u32 {
 		let line_compare = self.crtc_regs[0x18] as u32 | ((self.crtc_regs[0x07] as u32 & 0x10) << 4) | ((self.crtc_regs[0x09] as u32 & 0x40) << 3);
+		// Line compare == 0x3FF disables split-screen wrap even if max_scan briefly still holds a text-mode height.
+		if self.is_planar_mode() && line_compare >= 0x3FF {
+			return self.height.max(1024);
+		}
 		(line_compare + 1) / self.scan_div()
 	}
 
@@ -1779,12 +1794,14 @@ impl Vga {
 		if !dirty && n > 0 && out.len() == n {
 			let ptr = out.as_ptr() as usize;
 			let cap = out.capacity();
+			let mode = self.mode;
 			if self.render_cache.iter().any(|s| {
 				s.valid
 					&& s.ptr == ptr
 					&& s.cap == cap
 					&& s.w == w
 					&& s.h == h
+					&& s.mode == mode
 					&& out[0] == s.s0
 					&& out[n / 2] == s.s_mid
 					&& out[n - 1] == s.s_last
@@ -1793,9 +1810,7 @@ impl Vga {
 			}
 		}
 		if dirty {
-			for s in &mut self.render_cache {
-				s.valid = false;
-			}
+			self.invalidate_render_cache();
 		}
 		size_frame(out, n);
 		let me = &*self;
@@ -1814,6 +1829,7 @@ impl Vga {
 				cap: out.capacity(),
 				w,
 				h,
+				mode: self.mode,
 				s0: out[0],
 				s_mid: out[n / 2],
 				s_last: out[n - 1],
@@ -2253,6 +2269,7 @@ impl Vga {
 		self.dirty = true;
 		self.full_dirty = true;
 		self.last_text_vram_hash_valid = false;
+		self.invalidate_render_cache();
 		// vga.ts reads the BDA cursor baseline from the restored RAM here
 		self.bda_pos_pending = true;
 		self.bda_shape_pending = true;
@@ -2552,5 +2569,81 @@ mod tests {
 		// Blink transition at 533 ms must trigger prepare_if_dirty.
 		assert!(vga.prepare_if_dirty(&ram, 600.0));
 		assert!(!vga.prepare_if_dirty(&ram, 616.0));
+	}
+
+	#[test]
+	fn mode12_to_mode03_to_mode12_renders_clean_non_striped_planar_frame() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		let mut out = Vec::new();
+
+		// 1. Enter Mode 0x12 (640x480 planar) and paint distinct horizontal bands across all 4 planes.
+		vga.set_mode(&mut ram, 0x12);
+		for y in 0..480u32 {
+			let color = match y {
+				0..=159 => 0x0F,   // bright white (planes 0..3)
+				160..=319 => 0x04, // red (plane 2 only, exercises font-load preservation)
+				_ => 0x01,         // blue (plane 0)
+			};
+			for bx in 0..80usize {
+				let off = y as usize * 80 + bx;
+				for p in 0..4 {
+					vga.planes[p][off] = if color & (1 << p) != 0 { 0xFF } else { 0x00 };
+				}
+			}
+		}
+		let (w1, h1) = vga.render(&ram, 0.0, &mut out);
+		assert_eq!((w1, h1), (640, 480));
+		let expected_white = out[0];
+		let expected_red = out[200 * 640];
+		let expected_blue = out[400 * 640];
+		assert_ne!(expected_white, OPAQUE_BLACK);
+		assert_ne!(expected_red, OPAQUE_BLACK);
+		assert_ne!(expected_blue, OPAQUE_BLACK);
+
+		// 2. Switch to MS-DOS text mode 0x83 (preserve VRAM) and back to Mode 0x92 (preserve VRAM).
+		vga.set_mode(&mut ram, 0x83);
+		assert_eq!((vga.width, vga.height), (720, 400));
+		vga.set_mode(&mut ram, 0x92);
+		let (w2, h2) = vga.render(&ram, 16.0, &mut out);
+		assert_eq!((w2, h2), (640, 480));
+		assert_eq!(vga.crtc_regs[0x09], 0x40, "max_scan_line restored for Mode 0x12");
+		assert_eq!(vga.crtc_regs[0x13], 0x28, "offset/pitch restored to 80 bytes/row");
+		assert_eq!(vga.crtc_regs[0x17], 0xE3, "mode_control restored without CGA interleaving");
+		assert_eq!(vga.seq_regs[4], 0x06, "sequencer memory mode restored to unchained planar");
+		assert_eq!(vga.gc_regs[5], 0x00, "GC mode register restored");
+		assert_eq!(vga.gc_regs[6], 0x05, "GC misc register restored to A000 graphics");
+
+		// Verify every single scanline matches cleanly (no horizontal striping, blackout, or plane 2 font clobber).
+		for y in 0..480usize {
+			let expected = match y {
+				0..=159 => expected_white,
+				160..=319 => expected_red,
+				_ => expected_blue,
+			};
+			assert_eq!(out[y * 640], expected, "scanline {y} left edge mismatch after 0x12->0x83->0x92");
+			assert_eq!(out[y * 640 + 320], expected, "scanline {y} center mismatch after 0x12->0x83->0x92");
+		}
+
+		// 3. Even if CRTC 0x09 momentarily holds text-mode 0x4F while line_compare is 0x3FF, no split-screen wrap occurs.
+		vga.out8(0x3D4, 0x09);
+		vga.out8(0x3D5, 0x4F);
+		vga.out8(0x3D4, 0x18);
+		vga.out8(0x3D5, 0xFF);
+		let _ = vga.render(&ram, 32.0, &mut out);
+		assert_eq!(out[64 * 640], expected_white, "row 64 must remain in top white band");
+		assert_eq!(out[200 * 640], expected_red, "row 200 must not wrap back to row 0");
+		assert_eq!(out[400 * 640], expected_blue, "row 400 must remain blue");
+
+		// 4. GC05 write and CRTC 0x17 write must both mark dirty + full_dirty.
+		vga.dirty = false;
+		let _ = vga.take_full_dirty();
+		vga.out8(0x3CE, 0x05);
+		vga.out8(0x3CF, 0x02);
+		assert!(vga.dirty && vga.take_full_dirty(), "GC05 write must invalidate full_dirty");
+		vga.dirty = false;
+		vga.out8(0x3D4, 0x17);
+		vga.out8(0x3D5, 0xE3);
+		assert!(vga.dirty && vga.take_full_dirty(), "CRTC 0x17 write must invalidate full_dirty");
 	}
 }
