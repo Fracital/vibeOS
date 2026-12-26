@@ -289,6 +289,9 @@ typedef size_t rsize_t;
 #ifndef _RETURN_NO_ERROR
 #define _RETURN_NO_ERROR return 0
 #endif
+#ifndef _RETURN_TRUNCATE
+#define _RETURN_TRUNCATE return STRUNCATE
+#endif
 #ifndef _RETURN_EINVAL
 #define _RETURN_EINVAL return EINVAL
 #endif

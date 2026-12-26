@@ -125,6 +125,11 @@ build_version() {
   fi
 
   "${WASM_VALIDATE}" "${out_wasm}"
+  if grep -qa "signature_mismatch:" "${out_wasm}"; then
+    echo "ERROR [ce${ver}]: ${out_wasm} contains wasm-ld signature_mismatch thunks:" >&2
+    strings "${out_wasm}" | grep "signature_mismatch:" >&2 || true
+    exit 1
+  fi
   "${NODE}" -e "
     const fs = require('fs');
     const [wasmPath, verStr, expModStr] = process.argv.slice(1);
@@ -158,8 +163,10 @@ CE600_MODULES=(
   CORE/CORELIBC/CRTW32/STRING/strcspn.c
   CORE/CORELIBC/CRTW32/STRING/strlwr.c
   CORE/CORELIBC/CRTW32/STRING/strncat.c
+  CORE/CORELIBC/CRTW32/STRING/strncat_s.c
   CORE/CORELIBC/CRTW32/STRING/strncmp.c
   CORE/CORELIBC/CRTW32/STRING/strncpy.c
+  CORE/CORELIBC/CRTW32/STRING/strncpy_s.c
   CORE/CORELIBC/CRTW32/STRING/strpbrk.c
   CORE/CORELIBC/CRTW32/STRING/strrchr.c
   CORE/CORELIBC/CRTW32/STRING/strspn.c
@@ -183,8 +190,10 @@ CE600_MODULES=(
   CORE/CORELIBC/CRTW32/STRING/wcslen.c
   CORE/CORELIBC/CRTW32/STRING/wcslwr.c
   CORE/CORELIBC/CRTW32/STRING/wcsncat.c
+  CORE/CORELIBC/CRTW32/STRING/wcsncat_s.c
   CORE/CORELIBC/CRTW32/STRING/wcsncmp.c
   CORE/CORELIBC/CRTW32/STRING/wcsncpy.c
+  CORE/CORELIBC/CRTW32/STRING/wcsncpy_s.c
   CORE/CORELIBC/CRTW32/STRING/wcsnicmp.c
   CORE/CORELIBC/CRTW32/STRING/wcspbrk.c
   CORE/CORELIBC/CRTW32/STRING/wcsrchr.c
@@ -215,7 +224,10 @@ CE600_MODULES=(
   CORE/CORELIBC/CRTW32/MISC/countonebits64.c
   CORE/CORELIBC/CRTW32/MISC/mulhigh.c
   CORE/CORELIBC/CRTW32/MISC/mulunsignedhigh.c
+  CORE/CORELIBC/CRTW32/MISC/encptr.c
+  CORE/CORELIBC/CRTW32/MISC/purevirt.c
   CORE/CORELIBC/CRTW32/MISC/qsort.c
+  CORE/CORELIBC/CRTW32/MISC/qsort_s.c
   CORE/CORELIBC/CRTW32/CONVERT/_atoi64.c
   CORE/CORELIBC/CRTW32/CONVERT/atox.c
   CORE/CORELIBC/CRTW32/CONVERT/_wtol.c
@@ -235,8 +247,10 @@ CE700_MODULES=(
   core/corelibc/crtw32/string/strcspn.c
   core/corelibc/crtw32/string/strlwr.c
   core/corelibc/crtw32/string/strncat.c
+  core/corelibc/crtw32/string/strncat_s.c
   core/corelibc/crtw32/string/strncmp.c
   core/corelibc/crtw32/string/strncpy.c
+  core/corelibc/crtw32/string/strncpy_s.c
   core/corelibc/crtw32/string/strpbrk.c
   core/corelibc/crtw32/string/strrchr.c
   core/corelibc/crtw32/string/strspn.c
@@ -260,8 +274,10 @@ CE700_MODULES=(
   core/corelibc/crtw32/string/wcslen.c
   core/corelibc/crtw32/string/wcslwr.c
   core/corelibc/crtw32/string/wcsncat.c
+  core/corelibc/crtw32/string/wcsncat_s.c
   core/corelibc/crtw32/string/wcsncmp.c
   core/corelibc/crtw32/string/wcsncpy.c
+  core/corelibc/crtw32/string/wcsncpy_s.c
   core/corelibc/crtw32/string/wcsnicmp.c
   core/corelibc/crtw32/string/wcspbrk.c
   core/corelibc/crtw32/string/wcsrchr.c
@@ -292,8 +308,21 @@ CE700_MODULES=(
   core/corelibc/crtw32/misc/countonebits64.c
   core/corelibc/crtw32/misc/mulhigh.c
   core/corelibc/crtw32/misc/mulunsignedhigh.c
+  core/corelibc/crtw32/misc/encptr.c
+  core/corelibc/crtw32/misc/purevirt.c
   core/corelibc/crtw32/misc/qsort.c
+  core/corelibc/crtw32/misc/qsort_s.c
   core/corelibc/crtw32/misc/bsearch.c
+  core/corelibc/crtw32/misc/bsearch_s.c
+  core/corelibc/crtw32/convert/_wchartodigit.c
+  core/corelibc/crtw32/convert/strtol.c
+  core/corelibc/crtw32/convert/strtoq.c
+  core/corelibc/crtw32/convert/atox.c
+  core/corelibc/crtw32/convert/atoi64.c
+  core/corelibc/crtw32/convert/wcstol.c
+  core/corelibc/crtw32/convert/wcstoq.c
+  core/corelibc/crtw32/convert/wtoi64.c
+  core/corelibc/crtw32/convert/wtox.c
   core/corelibc/crtw32/convert/swab.c
 )
 
@@ -311,14 +340,17 @@ CE800_MODULES=(
   core/corelibc/crtw32/string/strcspn.c
   core/corelibc/crtw32/string/strlen.c
   core/corelibc/crtw32/string/strncat.c
+  core/corelibc/crtw32/string/strncat_s.c
   core/corelibc/crtw32/string/strncmp.c
   core/corelibc/crtw32/string/strncpy.c
+  core/corelibc/crtw32/string/strncpy_s.c
   core/corelibc/crtw32/string/strpbrk.c
   core/corelibc/crtw32/string/strrchr.c
   core/corelibc/crtw32/string/strspn.c
   core/corelibc/crtw32/string/strstr.c
   core/corelibc/crtw32/string/strtok_s.c
   core/corelibc/crtw32/string/strnset.c
+  core/corelibc/crtw32/string/strncnt.c
   core/corelibc/crtw32/string/strrev.c
   core/corelibc/crtw32/string/strset.c
   core/corelibc/crtw32/string/strnset_s.c
@@ -329,8 +361,10 @@ CE800_MODULES=(
   core/corelibc/crtw32/string/wcscspn.c
   core/corelibc/crtw32/string/wcslen.c
   core/corelibc/crtw32/string/wcsncat.c
+  core/corelibc/crtw32/string/wcsncat_s.c
   core/corelibc/crtw32/string/wcsncmp.c
   core/corelibc/crtw32/string/wcsncpy.c
+  core/corelibc/crtw32/string/wcsncpy_s.c
   core/corelibc/crtw32/string/wcspbrk.c
   core/corelibc/crtw32/string/wcsrchr.c
   core/corelibc/crtw32/string/wcsrev.c
@@ -338,6 +372,7 @@ CE800_MODULES=(
   core/corelibc/crtw32/string/wcsstr.c
   core/corelibc/crtw32/string/wcstok_s.c
   core/corelibc/crtw32/string/wcsnset.c
+  core/corelibc/crtw32/string/wcsncnt.c
   core/corelibc/crtw32/string/wcsset.c
   core/corelibc/crtw32/string/wcsnset_s.c
   core/corelibc/crtw32/string/wcsset_s.c
@@ -353,8 +388,15 @@ CE800_MODULES=(
   core/corelibc/crtw32/misc/div.c
   core/corelibc/crtw32/misc/ldiv.c
   core/corelibc/crtw32/misc/bswap.c
+  core/corelibc/crtw32/misc/lfind.c
+  core/corelibc/crtw32/misc/lfind_s.c
+  core/corelibc/crtw32/misc/llabs.c
   core/corelibc/crtw32/misc/qsort.c
+  core/corelibc/crtw32/misc/qsort_s.c
+  core/corelibc/crtw32/misc/stdlldiv.c
   core/corelibc/crtw32/misc/bsearch.c
+  core/corelibc/crtw32/misc/bsearch_s.c
+  core/corelibc/crtw32/convert/wchtodig.c
   core/corelibc/crtw32/convert/swab.c
 )
 

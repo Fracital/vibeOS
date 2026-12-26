@@ -1821,7 +1821,9 @@ impl KvmEngine {
 		kregs.rdx = regs[3] as u64;
 		kregs.rsi = regs[4] as u64;
 		kregs.rdi = regs[5] as u64;
-		let _ = self.kvm.set_regs(&kregs);
+		if let Err(err) = self.kvm.set_regs(&kregs) {
+			eprintln!("[kvm-mouse] warning: set_regs failed after vmware_backdoor: {err}");
+		}
 		Some(regs[0])
 	}
 
