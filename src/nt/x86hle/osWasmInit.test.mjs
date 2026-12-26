@@ -44,6 +44,8 @@ const wasmFiles = {
 	'/vibedos-wasm/vibe-cfb.wasm': readFileSync(fileURLToPath(new URL('vibe-cfb.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-iexplore.wasm': readFileSync(fileURLToPath(new URL('vibe-iexplore.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-win31.wasm': readFileSync(fileURLToPath(new URL('vibe-win31.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-win31-apps.wasm': readFileSync(fileURLToPath(new URL('vibe-win31-apps.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-win31-drivers.wasm': readFileSync(fileURLToPath(new URL('vibe-win31-drivers.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-win95-shell.wasm': readFileSync(fileURLToPath(new URL('vibe-win95-shell.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-crypto.wasm': readFileSync(fileURLToPath(new URL('vibe-crypto.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-audio-dsp.wasm': readFileSync(fileURLToPath(new URL('vibe-audio-dsp.wasm', wasmDir))),
@@ -61,6 +63,15 @@ const wasmFiles = {
 	'/vibedos-wasm/vibe-jvm.wasm': readFileSync(fileURLToPath(new URL('vibe-jvm.wasm', wasmDir))),
 	'/vibedos-wasm/vibe-webview2.wasm': readFileSync(fileURLToPath(new URL('vibe-webview2.wasm', wasmDir))),
 	'/vibedos-wasm/msdos-wasm-asm.wasm': readFileSync(fileURLToPath(new URL('msdos-wasm-asm.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-dos330.wasm': readFileSync(fileURLToPath(new URL('vibe-dos330.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-dos60.wasm': readFileSync(fileURLToPath(new URL('vibe-dos60.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-dos-utils.wasm': readFileSync(fileURLToPath(new URL('vibe-dos-utils.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-nt35.wasm': readFileSync(fileURLToPath(new URL('vibe-nt35.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-win2k.wasm': readFileSync(fileURLToPath(new URL('vibe-win2k.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-nt-admin.wasm': readFileSync(fileURLToPath(new URL('vibe-nt-admin.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-wince.wasm': readFileSync(fileURLToPath(new URL('vibe-wince.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-wince-apps.wasm': readFileSync(fileURLToPath(new URL('vibe-wince-apps.wasm', wasmDir))),
+	'/vibedos-wasm/vibe-win10.wasm': readFileSync(fileURLToPath(new URL('vibe-win10.wasm', wasmDir))),
 };
 
 const ALL_TRUE_STATUS = {
@@ -86,6 +97,8 @@ const ALL_TRUE_STATUS = {
 	cfb: true,
 	iexplore: true,
 	win31: true,
+	win31Apps: true,
+	win31Drivers: true,
 	win95Shell: true,
 	crypto: true,
 	audioDsp: true,
@@ -103,6 +116,15 @@ const ALL_TRUE_STATUS = {
 	jvm: true,
 	webview2: true,
 	msdos: true,
+	dos330: true,
+	dos60: true,
+	dosUtils: true,
+	nt35: true,
+	win2k: true,
+	ntAdmin: true,
+	winCe: true,
+	winCeApps: true,
+	win10: true,
 };
 
 const ALL_FALSE_STATUS = {
@@ -128,6 +150,8 @@ const ALL_FALSE_STATUS = {
 	cfb: false,
 	iexplore: false,
 	win31: false,
+	win31Apps: false,
+	win31Drivers: false,
 	win95Shell: false,
 	crypto: false,
 	audioDsp: false,
@@ -145,6 +169,15 @@ const ALL_FALSE_STATUS = {
 	jvm: false,
 	webview2: false,
 	msdos: false,
+	dos330: false,
+	dos60: false,
+	dosUtils: false,
+	nt35: false,
+	win2k: false,
+	ntAdmin: false,
+	winCe: false,
+	winCeApps: false,
+	win10: false,
 };
 
 function resetAll() {
@@ -357,7 +390,7 @@ test('initCrtNumWasmFromUrl HTTP 500 falls back cleanly and warns once', async (
 	assert.match(warnings[0], /vibe-crt-num\.wasm/);
 });
 
-test('initOsWasmModules initializes all 37 WASM modules in parallel', async () => {
+test('initOsWasmModules initializes all 50 WASM modules in parallel', async () => {
 	resetAll();
 	await withMockFetch(makeLocalFetch(), async () => {
 		const status = await osWasmInit.initOsWasmModules();
@@ -472,6 +505,8 @@ test('global and localStorage opt-out flags disable URL init for every OS WASM m
 		'vibebox.cfbWasm',
 		'vibebox.iexploreWasm',
 		'vibebox.win31Wasm',
+		'vibebox.win31AppsWasm',
+		'vibebox.win31DriversWasm',
 		'vibebox.win95ShellWasm',
 		'vibebox.cryptoWasm',
 		'vibebox.audioDspWasm',
@@ -489,6 +524,15 @@ test('global and localStorage opt-out flags disable URL init for every OS WASM m
 		'vibebox.jvmWasm',
 		'vibebox.webview2Wasm',
 		'vibebox.msdosWasm',
+		'vibebox.dos330Wasm',
+		'vibebox.dos60Wasm',
+		'vibebox.dosUtilsWasm',
+		'vibebox.nt35Wasm',
+		'vibebox.win2kWasm',
+		'vibebox.ntAdminWasm',
+		'vibebox.winCeWasm',
+		'vibebox.winCeAppsWasm',
+		'vibebox.win10Wasm',
 	]);
 	globalThis.localStorage = { getItem: (k) => (disabledFlags.has(k) ? '0' : null) };
 	let fetchCount = 0;

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "CARDFILE.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/CARDFILE.EXE",
+  "size": 36528,
+  "sha256": "c7641f9ee1ad01de41e64cd4947b62588f72e8074ea5d67dca8239571bb934aa",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 196,
+    "exeFlags": "0x46",
+    "expectedWinVer": "0xb",
+    "entryPoint": "1:12c",
+    "initialStack": "7:0",
+    "segmentCount": 7,
+    "moduleRefCount": 3,
+    "moduleName": "CARDFILE",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.416Z"
+}

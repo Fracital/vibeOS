@@ -1,0 +1,146 @@
+{
+  "binary": "hplaser.drv",
+  "source_file": "HPLASER.DRV",
+  "sha256": "0133b9901d1335560d8012951d764cdcfd43a14fc394a977c9800b3f7c50533d",
+  "machine": "NE",
+  "entry_ea": "0xf47",
+  "segment_count": 5,
+  "function_count": 19,
+  "analysis_seconds": 0.84,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x54",
+      "size": 30,
+      "name": "CONTROL",
+      "insn_count": 14,
+      "cfg_hash": "82f189c8df216e76"
+    },
+    {
+      "va": "0x4e0",
+      "size": 3,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x539",
+      "size": 259,
+      "name": "ENABLE",
+      "insn_count": 81,
+      "cfg_hash": "370d03ba21d50748"
+    },
+    {
+      "va": "0x63c",
+      "size": 24,
+      "name": "DISABLE",
+      "insn_count": 11,
+      "cfg_hash": "c23cb5137a624dcc"
+    },
+    {
+      "va": "0xe6c",
+      "size": 82,
+      "name": "DIALOGFN",
+      "insn_count": 14,
+      "cfg_hash": "93baf989b13b9606"
+    },
+    {
+      "va": "0xf44",
+      "size": 3,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0xf47",
+      "size": 100,
+      "name": "BITBLT",
+      "insn_count": 40,
+      "cfg_hash": "b282b14a52080e50"
+    },
+    {
+      "va": "0xfab",
+      "size": 76,
+      "name": "PIXEL",
+      "insn_count": 32,
+      "cfg_hash": "4456336c6fc4477c"
+    },
+    {
+      "va": "0x1340",
+      "size": 76,
+      "name": "SCANLR",
+      "insn_count": 32,
+      "cfg_hash": "cfd90342771aa705"
+    },
+    {
+      "va": "0x138c",
+      "size": 67,
+      "name": "ENUMOBJ",
+      "insn_count": 26,
+      "cfg_hash": "a51a7521dccc46c9"
+    },
+    {
+      "va": "0x13cf",
+      "size": 64,
+      "name": "COLORINFO",
+      "insn_count": 25,
+      "cfg_hash": "8a8f8c7aad7d4242"
+    },
+    {
+      "va": "0x2055",
+      "size": 1,
+      "name": "GETMODULEHANDLE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x205b",
+      "size": 1,
+      "name": "RESERVED5",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x205c",
+      "size": 1,
+      "name": "LSTRCPY",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2072",
+      "size": 1,
+      "name": "DMBITBLT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2073",
+      "size": 1,
+      "name": "DMCOLORINFO",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2074",
+      "size": 1,
+      "name": "DMENUMOBJ",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2076",
+      "size": 1,
+      "name": "DMPIXEL",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2079",
+      "size": 1,
+      "name": "DMSCANLR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

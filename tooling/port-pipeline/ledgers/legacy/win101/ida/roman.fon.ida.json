@@ -1,0 +1,12 @@
+{
+  "binary": "roman.fon",
+  "source_file": "ROMAN.FON",
+  "sha256": "3f80d72d3ba5b194610de82dbf3e4198db4a5b554c9e89d403bf55b8c068458e",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 0.34,
+  "ida_version": "9.4",
+  "functions": []
+}

@@ -1,0 +1,10 @@
+[package]
+name = "vibe-dos60-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "MS-DOS 6.00 kernel, HIMEM XMS, EMM386 LIM 4.0, DBLSPACE CVF/MRCF, SMARTDRV, MEMMAKER optimizer, DOSSHELL, and INT 33h mouse driver compiled to standalone zero-import wasm32"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

@@ -194,6 +194,7 @@ test('dumpStudioBootHealth reports flags, CoreScriptLocalization.csv readability
 	const broken = await dumpStudioBootHealth(mem, brokenFs, root);
 	assert.equal(broken.coreScriptLocalization.readable, false);
 	assert.equal(broken.coreScriptLocalization.matchedPath, null);
+	assert.match(broken.coreScriptLocalization.error ?? '', /empty file:/);
 	assert.equal(broken.toolboxPlugin.exists, true);
 	assert.equal(broken.toolboxPlugin.ok, false);
 	assert.equal(broken.toolboxPlugin.isDirectoryType, 'function');

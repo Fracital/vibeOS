@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "krnl386.exe",
+  "guestPath": "WINDOWS/SYSTEM/KRNL386.EXE",
+  "size": 60336,
+  "sha256": "7510811cb7e98fc3926c031665d46e59244093830b8a4188b85b56ccd3d448fb",
+  "sourcePacks": [
+    "krnl386.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [],
+  "exports": [
+    {
+      "ordinal": 173,
+      "name": "__ROMBIOS"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "HPLASER.DRV",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/HPLASER.DRV",
+  "size": 15600,
+  "sha256": "0133b9901d1335560d8012951d764cdcfd43a14fc394a977c9800b3f7c50533d",
+  "format": "NE",
+  "header": {
+    "neOffset": 64,
+    "linkerVersion": "4.0",
+    "flags": "0x8005",
+    "isLibrary": true,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "0:0",
+    "initialStack": "0:0",
+    "segmentCount": 2,
+    "moduleRefCount": 3,
+    "moduleName": "HPLASER",
+    "importedModules": [
+      "KERNEL",
+      "USER",
+      "GDI"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.418Z"
+}

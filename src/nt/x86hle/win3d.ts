@@ -1752,6 +1752,31 @@ export class Win3dEngine {
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
+		// While EGL_CONTEXT_LOST is pending after snapshot restore, short-circuit draw/upload
+		// calls before touching the empty browser WebGL2 context so Chromium logs zero
+		// WebGL: INVALID_OPERATION / 0x502 warnings.
+		if (this.pendingContextLostAfterRestore) {
+			if (fn === 'glBufferData' || fn === 'glBufferSubData' || fn === 'glDrawArrays') {
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			if (fn === 'glDrawElements') {
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			if (fn === 'glVertexAttribPointer') {
+				returnStdcall(cpu, 0, 6);
+				return true;
+			}
+			if (fn === 'glTexSubImage2D') {
+				returnStdcall(cpu, 0, 9);
+				return true;
+			}
+			if (fn === 'glPixelStorei') {
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+		}
 		if (this.eglCurrentContext !== 0 && !this.webgl2Backend && isWebGL2Available()) {
 			const surf = this.eglSurfaces.get(this.eglCurrentDrawSurface);
 			this.ensureWebGL2Backend(surf?.width ?? this.defaultWidth, surf?.height ?? this.defaultHeight);

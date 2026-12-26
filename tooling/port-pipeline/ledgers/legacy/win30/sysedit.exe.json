@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "sysedit.exe",
+  "guestPath": "WINDOWS/SYSTEM/SYSEDIT.EXE",
+  "size": 17344,
+  "sha256": "73dc8177d18148f8d306debc761a72c6bc7aaae455e08c00b773ced1fbf569fa",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "sysedit.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "name": "ABOUTDLGPROC"
+    },
+    {
+      "ordinal": 2,
+      "name": "FINDDLGPROC"
+    },
+    {
+      "ordinal": 3,
+      "name": "MPFRAMEWNDPROC"
+    },
+    {
+      "ordinal": 4,
+      "name": "PRINTDLGPROC"
+    },
+    {
+      "ordinal": 5,
+      "name": "FILEOPENDLGPROC"
+    },
+    {
+      "ordinal": 6,
+      "name": "MPMDICHILDWNDPROC"
+    },
+    {
+      "ordinal": 7,
+      "name": "ABORTPROC"
+    },
+    {
+      "ordinal": 8,
+      "name": "SAVEASDLGPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

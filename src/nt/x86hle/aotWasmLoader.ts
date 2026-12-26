@@ -416,6 +416,8 @@ export interface StudioAotIndexEntry {
 	part?: number;
 	loadBase?: number;
 	preferredImageBase?: number;
+	timeDateStamp?: number;
+	sizeOfImage?: number;
 	blockCount?: number;
 	wasmBytes?: number;
 }
@@ -491,6 +493,32 @@ export async function bindStudioAotModules(options: {
 		const baseName = entry.name.toLowerCase();
 		const loadBase = lowerLoaded.get(baseName) ?? (typeof entry.loadBase === 'number' ? entry.loadBase >>> 0 : 0);
 		if (loadBase === 0) continue;
+		// Verify PE header identity (timeDateStamp + sizeOfImage) when present in the index
+		// so a stale AOT module is never bound to a different binary version.
+		if (entry.timeDateStamp !== undefined || entry.sizeOfImage !== undefined) {
+			if (options.mem.isMapped(loadBase, 0x400) && options.mem.readU16(loadBase) === 0x5a4d) {
+				const eLfanew = options.mem.readU32(loadBase + 0x3c) >>> 0;
+				const peOff = (loadBase + eLfanew) >>> 0;
+				if (options.mem.isMapped(peOff, 0x58) && options.mem.readU32(peOff) === 0x0000_4550) {
+					const actualTimeDateStamp = options.mem.readU32(peOff + 4 + 4) >>> 0;
+					const actualSizeOfImage = options.mem.readU32(peOff + 24 + 56) >>> 0;
+					if (
+						(entry.timeDateStamp !== undefined && actualTimeDateStamp !== (entry.timeDateStamp >>> 0)) ||
+						(entry.sizeOfImage !== undefined && actualSizeOfImage !== (entry.sizeOfImage >>> 0))
+					) {
+						console.warn(
+							'[vibestudio-aot] skipping %s: PE identity mismatch (guest ts=0x%s size=0x%s, aot ts=0x%s size=0x%s)',
+							entry.name,
+							actualTimeDateStamp.toString(16),
+							actualSizeOfImage.toString(16),
+							(entry.timeDateStamp ?? 0).toString(16),
+							(entry.sizeOfImage ?? 0).toString(16),
+						);
+						continue;
+					}
+				}
+			}
+		}
 		if (Array.isArray(entry.parts) && entry.parts.length > 0) {
 			for (const p of entry.parts) {
 				if (p && typeof p.url === 'string') {
@@ -507,7 +535,8 @@ export async function bindStudioAotModules(options: {
 	let blocksCount = 0;
 	const matchedNames: string[] = [];
 
-	const fetchConcurrency = Math.min(6, limitedItems.length);
+	const hostConc = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4;
+	const fetchConcurrency = Math.min(8, Math.max(4, hostConc), limitedItems.length);
 	let nextIdx = 0;
 	const worker = async (): Promise<void> => {
 		while (true) {

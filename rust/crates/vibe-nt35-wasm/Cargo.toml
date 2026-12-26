@@ -1,0 +1,10 @@
+[package]
+name = "vibe-nt35-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows NT 3.5 build 782 (Daytona) kernel, i8042/mouclass/kbdclass drivers, classic chrome renderer, and bundled applet cores compiled to standalone zero-import wasm32"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

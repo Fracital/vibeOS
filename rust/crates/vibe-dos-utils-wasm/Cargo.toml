@@ -1,0 +1,10 @@
+[package]
+name = "vibe-dos-utils-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "MS-DOS 3.30 & 6.00 interactive apps and drivers (EDIT/QBASIC, DOSSHELL, DEFRAG, SCANDISK, ANSI.SYS, MSCDEX ISO9660) as standalone zero-import wasm32"
+
+[lib]
+crate-type = ["cdylib", "rlib"]

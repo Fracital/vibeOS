@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "write.exe",
+  "guestPath": "WINDOWS/WRITE.EXE",
+  "size": 211168,
+  "sha256": "5a32c49c4451b85177e640db42fcf1b575df0fd4eaa7ebf2f255984fd49ffda1",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br",
+    "write.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 28,
+      "name": "FPRCONTINUE"
+    },
+    {
+      "ordinal": 11,
+      "name": "DIALOGPAGEMARK"
+    },
+    {
+      "ordinal": 27,
+      "name": "FCHECKPOPUPRECT"
+    },
+    {
+      "ordinal": 14,
+      "name": "DIALOGCHARFORMATS"
+    },
+    {
+      "ordinal": 25,
+      "name": "BROADCASTALLENUM"
+    },
+    {
+      "ordinal": 21,
+      "name": "DIALOGDIVISION"
+    },
+    {
+      "ordinal": 22,
+      "name": "DIALOGBADMARGINS"
+    },
+    {
+      "ordinal": 8,
+      "name": "DIALOGCANCELPRINT"
+    },
+    {
+      "ordinal": 4,
+      "name": "PAGEINFOWNDPROC"
+    },
+    {
+      "ordinal": 2,
+      "name": "MDOCWNDPROC"
+    },
+    {
+      "ordinal": 10,
+      "name": "DIALOGSETPAGE"
+    },
+    {
+      "ordinal": 15,
+      "name": "DIALOGPARAFORMATS"
+    },
+    {
+      "ordinal": 6,
+      "name": "DIALOGSAVEAS"
+    },
+    {
+      "ordinal": 17,
+      "name": "DIALOGFIND"
+    },
+    {
+      "ordinal": 29,
+      "name": "DIALOGWORDCVT"
+    },
+    {
+      "ordinal": 19,
+      "name": "DIALOGRUNNINGHEAD"
+    },
+    {
+      "ordinal": 7,
+      "name": "DIALOGPRINT"
+    },
+    {
+      "ordinal": 1,
+      "name": "MMWWNDPROC"
+    },
+    {
+      "ordinal": 3,
+      "name": "RULERWNDPROC"
+    },
+    {
+      "ordinal": 13,
+      "name": "DIALOGHELP"
+    },
+    {
+      "ordinal": 16,
+      "name": "DIALOGGOTO"
+    },
+    {
+      "ordinal": 9,
+      "name": "DIALOGREPAGINATE"
+    },
+    {
+      "ordinal": 24,
+      "name": "FONTSIZEENUM"
+    },
+    {
+      "ordinal": 5,
+      "name": "DIALOGOPEN"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

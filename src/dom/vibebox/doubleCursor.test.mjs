@@ -1142,3 +1142,43 @@ test('XP_LOGICAL_CURSOR_LAYOUT targets XP win32k 0xbf800000..0xbfa00000 VA range
 	st.setLayout(XP_LOGICAL_CURSOR_LAYOUT);
 	assert.ok(st);
 });
+
+test('computeVibeDosCanvasCursorPolicy suppresses host cursor when Win 3.1 software cursor is active with no host bitmap', async () => {
+	const win31SoftwareNoBitmap = computeVibeDosCanvasCursorPolicy({
+		live: true,
+		over: true,
+		locked: false,
+		guestRawCapture: false,
+		hostDomCursorActive: true,
+		guestMouseActive: true,
+		guestSoftwareCursor: true,
+		guestHasHardwareCursor: false,
+		guestCursorHidden: false,
+		hasSystemCursor: false,
+		hasPickedBitmap: false,
+		cssCursor: null,
+	});
+	assert.equal(win31SoftwareNoBitmap.guestDrawsOwn, true);
+	assert.equal(win31SoftwareNoBitmap.hideHostCursor, true);
+	assert.equal(win31SoftwareNoBitmap.cursor, 'none');
+
+	const { readFileSync } = await import('node:fs');
+	const hostSrc = readFileSync(new URL('./vibeDosHost.ts', import.meta.url), 'utf8');
+	assert.match(hostSrc, /case 'guest-cursor-image': \{\s*this\.stopGuestCursorAnim\(\);/);
+});
+
+test('vibeDosHost.ts uses desynchronized opaque 2D canvas and updates native size before forwarding pending resize on restore', async () => {
+	const { readFileSync } = await import('node:fs');
+	const hostSrc = readFileSync(new URL('./vibeDosHost.ts', import.meta.url), 'utf8');
+	assert.match(hostSrc, /getContext\('2d',\s*\{\s*alpha:\s*false,\s*desynchronized:\s*true\s*\}\)/);
+	assert.match(
+		hostSrc,
+		/case 'restore-state-result': \{[\s\S]*?this\.handleNativeResize\(msg\.width, msg\.height, true\);[\s\S]*?this\.forwardPendingGuestResize\(\);/
+	);
+
+	const bridgeSrc = readFileSync(new URL('./vibeDosBridge.ts', import.meta.url), 'utf8');
+	assert.match(
+		bridgeSrc,
+		/'restore-state-result': \(msg\) => \{[\s\S]*?this\.nativeWidth = msg\.width;[\s\S]*?this\.flushPendingGuestResize\(false\);/
+	);
+});

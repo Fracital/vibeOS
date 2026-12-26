@@ -1,0 +1,811 @@
+{
+  "binary": "reversi.exe",
+  "source_file": "REVERSI.EXE",
+  "sha256": "6e3391aaf8c15b61429b7e1c347d678b439f357739787c58499b06494895b43b",
+  "machine": "NE",
+  "entry_ea": "0x211c",
+  "segment_count": 5,
+  "function_count": 114,
+  "analysis_seconds": 1.04,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x0",
+      "size": 54,
+      "name": "ABOUT",
+      "insn_count": 25,
+      "cfg_hash": "7105c06b1ead2803"
+    },
+    {
+      "va": "0x36",
+      "size": 54,
+      "name": "ILLEGAL",
+      "insn_count": 25,
+      "cfg_hash": "7105c06b1ead2803"
+    },
+    {
+      "va": "0x6c",
+      "size": 169,
+      "name": "sub_6C",
+      "insn_count": 55,
+      "cfg_hash": "b3ce259eaa2d7b50"
+    },
+    {
+      "va": "0x115",
+      "size": 284,
+      "name": "sub_115",
+      "insn_count": 109,
+      "cfg_hash": "bf60f0c0b8f3a501"
+    },
+    {
+      "va": "0x231",
+      "size": 449,
+      "name": "sub_231",
+      "insn_count": 153,
+      "cfg_hash": "258d5df6e4f725eb"
+    },
+    {
+      "va": "0x3f2",
+      "size": 55,
+      "name": "sub_3F2",
+      "insn_count": 21,
+      "cfg_hash": "0d08ad45ad704183"
+    },
+    {
+      "va": "0x429",
+      "size": 253,
+      "name": "sub_429",
+      "insn_count": 97,
+      "cfg_hash": "0b65521ed6a9b694"
+    },
+    {
+      "va": "0x526",
+      "size": 75,
+      "name": "sub_526",
+      "insn_count": 35,
+      "cfg_hash": "f568552b888ef944"
+    },
+    {
+      "va": "0x571",
+      "size": 179,
+      "name": "sub_571",
+      "insn_count": 68,
+      "cfg_hash": "70c506be6d5efbf6"
+    },
+    {
+      "va": "0x624",
+      "size": 455,
+      "name": "sub_624",
+      "insn_count": 166,
+      "cfg_hash": "75a106fc6c25fee1"
+    },
+    {
+      "va": "0x7eb",
+      "size": 203,
+      "name": "sub_7EB",
+      "insn_count": 67,
+      "cfg_hash": "fd0baffb502c26f7"
+    },
+    {
+      "va": "0x8b6",
+      "size": 586,
+      "name": "sub_8B6",
+      "insn_count": 194,
+      "cfg_hash": "c67e36e272fe66c0"
+    },
+    {
+      "va": "0xb00",
+      "size": 185,
+      "name": "sub_B00",
+      "insn_count": 64,
+      "cfg_hash": "3da92e2b9deb05c2"
+    },
+    {
+      "va": "0xbb9",
+      "size": 129,
+      "name": "sub_BB9",
+      "insn_count": 50,
+      "cfg_hash": "899e4e922980d1b9"
+    },
+    {
+      "va": "0xc3a",
+      "size": 653,
+      "name": "sub_C3A",
+      "insn_count": 249,
+      "cfg_hash": "00bedab2541c8e38"
+    },
+    {
+      "va": "0xec7",
+      "size": 700,
+      "name": "sub_EC7",
+      "insn_count": 270,
+      "cfg_hash": "de030e45d658dfa2"
+    },
+    {
+      "va": "0x1183",
+      "size": 171,
+      "name": "sub_1183",
+      "insn_count": 67,
+      "cfg_hash": "f1f60b3fe99b112d"
+    },
+    {
+      "va": "0x122e",
+      "size": 46,
+      "name": "sub_122E",
+      "insn_count": 16,
+      "cfg_hash": "823def7f42c3cea5"
+    },
+    {
+      "va": "0x125c",
+      "size": 99,
+      "name": "INVERSEMESSAGE",
+      "insn_count": 41,
+      "cfg_hash": "92f1e18a20987a78"
+    },
+    {
+      "va": "0x12bf",
+      "size": 79,
+      "name": "sub_12BF",
+      "insn_count": 30,
+      "cfg_hash": "9115fb20014373a6"
+    },
+    {
+      "va": "0x130e",
+      "size": 34,
+      "name": "sub_130E",
+      "insn_count": 14,
+      "cfg_hash": "89ed6620e232909e"
+    },
+    {
+      "va": "0x1330",
+      "size": 191,
+      "name": "sub_1330",
+      "insn_count": 70,
+      "cfg_hash": "dc065838f7bf353d"
+    },
+    {
+      "va": "0x13ef",
+      "size": 401,
+      "name": "sub_13EF",
+      "insn_count": 142,
+      "cfg_hash": "87245d28ca188e5d"
+    },
+    {
+      "va": "0x1580",
+      "size": 435,
+      "name": "sub_1580",
+      "insn_count": 154,
+      "cfg_hash": "f275239324f8d405"
+    },
+    {
+      "va": "0x1733",
+      "size": 246,
+      "name": "sub_1733",
+      "insn_count": 89,
+      "cfg_hash": "6ddadbfc5d063d9e"
+    },
+    {
+      "va": "0x1829",
+      "size": 41,
+      "name": "sub_1829",
+      "insn_count": 17,
+      "cfg_hash": "de60b1ba4b3b0df6"
+    },
+    {
+      "va": "0x1852",
+      "size": 41,
+      "name": "sub_1852",
+      "insn_count": 17,
+      "cfg_hash": "de60b1ba4b3b0df6"
+    },
+    {
+      "va": "0x187b",
+      "size": 801,
+      "name": "sub_187B",
+      "insn_count": 292,
+      "cfg_hash": "29a413140edfaf6d"
+    },
+    {
+      "va": "0x1b9c",
+      "size": 46,
+      "name": "sub_1B9C",
+      "insn_count": 18,
+      "cfg_hash": "823def7f42c3cea5"
+    },
+    {
+      "va": "0x1bca",
+      "size": 648,
+      "name": "REVERSIWNDPROC",
+      "insn_count": 224,
+      "cfg_hash": "afca1297a52a37cb"
+    },
+    {
+      "va": "0x1e52",
+      "size": 328,
+      "name": "sub_1E52",
+      "insn_count": 135,
+      "cfg_hash": "da9d5125a57f623c"
+    },
+    {
+      "va": "0x1f9a",
+      "size": 6,
+      "name": "sub_1F9A",
+      "insn_count": 2,
+      "cfg_hash": "a8bd29bb8822b919"
+    },
+    {
+      "va": "0x1fa0",
+      "size": 35,
+      "name": "sub_1FA0",
+      "insn_count": 19,
+      "cfg_hash": "cce4250275d90ce7"
+    },
+    {
+      "va": "0x1fc3",
+      "size": 17,
+      "name": "sub_1FC3",
+      "insn_count": 6,
+      "cfg_hash": "bd8ed30f0ab2e181"
+    },
+    {
+      "va": "0x1fd4",
+      "size": 46,
+      "name": "sub_1FD4",
+      "insn_count": 24,
+      "cfg_hash": "9226814f1f888e80"
+    },
+    {
+      "va": "0x2002",
+      "size": 108,
+      "name": "sub_2002",
+      "insn_count": 45,
+      "cfg_hash": "cd7414fcdec6daec"
+    },
+    {
+      "va": "0x206e",
+      "size": 60,
+      "name": "sub_206E",
+      "insn_count": 29,
+      "cfg_hash": "bd0f9bca7b6e0288"
+    },
+    {
+      "va": "0x20aa",
+      "size": 36,
+      "name": "sub_20AA",
+      "insn_count": 15,
+      "cfg_hash": "027745d7cba02e1b"
+    },
+    {
+      "va": "0x20ce",
+      "size": 31,
+      "name": "sub_20CE",
+      "insn_count": 14,
+      "cfg_hash": "90307ec86dadc04c"
+    },
+    {
+      "va": "0x211c",
+      "size": 58,
+      "name": "start",
+      "insn_count": 24,
+      "cfg_hash": "ed21e1479888af72"
+    },
+    {
+      "va": "0x225e",
+      "size": 54,
+      "name": "sub_225E",
+      "insn_count": 21,
+      "cfg_hash": "7745bea9498205ea"
+    },
+    {
+      "va": "0x2294",
+      "size": 18,
+      "name": "sub_2294",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x2326",
+      "size": 16,
+      "name": "sub_2326",
+      "insn_count": 8,
+      "cfg_hash": "7c916e92b09dfaf7"
+    },
+    {
+      "va": "0x2336",
+      "size": 11,
+      "name": "sub_2336",
+      "insn_count": 6,
+      "cfg_hash": "d774c37e8c787c9a"
+    },
+    {
+      "va": "0x2341",
+      "size": 18,
+      "name": "sub_2341",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x2353",
+      "size": 18,
+      "name": "sub_2353",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x2e30",
+      "size": 1,
+      "name": "FATALEXIT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e31",
+      "size": 1,
+      "name": "LOCALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e32",
+      "size": 1,
+      "name": "LOCALREALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e33",
+      "size": 1,
+      "name": "LOCALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e34",
+      "size": 1,
+      "name": "LOCALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e35",
+      "size": 1,
+      "name": "GLOBALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e36",
+      "size": 1,
+      "name": "GLOBALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e37",
+      "size": 1,
+      "name": "GLOBALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e38",
+      "size": 1,
+      "name": "GLOBALCOMPACT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e39",
+      "size": 1,
+      "name": "WAITEVENT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e3a",
+      "size": 1,
+      "name": "GETMODULEUSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e3b",
+      "size": 1,
+      "name": "MAKEPROCINSTANCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e3c",
+      "size": 1,
+      "name": "GETINSTANCEDATA",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e3d",
+      "size": 1,
+      "name": "INITTASK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e40",
+      "size": 1,
+      "name": "SETBKMODE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e41",
+      "size": 1,
+      "name": "LINETO",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e42",
+      "size": 1,
+      "name": "MOVETO",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e43",
+      "size": 1,
+      "name": "ELLIPSE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e44",
+      "size": 1,
+      "name": "PATBLT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e45",
+      "size": 1,
+      "name": "TEXTOUT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e46",
+      "size": 1,
+      "name": "SELECTOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e47",
+      "size": 1,
+      "name": "CREATEBITMAP",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e48",
+      "size": 1,
+      "name": "CREATEPATTERNBRUSH",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e49",
+      "size": 1,
+      "name": "CREATESOLIDBRUSH",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e4a",
+      "size": 1,
+      "name": "DELETEOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e4b",
+      "size": 1,
+      "name": "GETDEVICECAPS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e4c",
+      "size": 1,
+      "name": "GETSTOCKOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e4d",
+      "size": 1,
+      "name": "GETTEXTEXTENT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e4e",
+      "size": 1,
+      "name": "GETTEXTMETRICS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e50",
+      "size": 1,
+      "name": "INITAPP",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e51",
+      "size": 1,
+      "name": "POSTQUITMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e52",
+      "size": 1,
+      "name": "SETTIMER",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e53",
+      "size": 1,
+      "name": "KILLTIMER",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e54",
+      "size": 1,
+      "name": "SETCAPTURE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e55",
+      "size": 1,
+      "name": "RELEASECAPTURE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e56",
+      "size": 1,
+      "name": "SETFOCUS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e57",
+      "size": 1,
+      "name": "CLIENTTOSCREEN",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e58",
+      "size": 1,
+      "name": "ISICONIC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e59",
+      "size": 1,
+      "name": "GETCLIENTRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e5a",
+      "size": 1,
+      "name": "SETWINDOWTEXT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e5b",
+      "size": 1,
+      "name": "BEGINPAINT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e5c",
+      "size": 1,
+      "name": "ENDPAINT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e5d",
+      "size": 1,
+      "name": "CREATEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e5e",
+      "size": 1,
+      "name": "SHOWWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e5f",
+      "size": 1,
+      "name": "REGISTERCLASS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e60",
+      "size": 1,
+      "name": "GETDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e61",
+      "size": 1,
+      "name": "RELEASEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e62",
+      "size": 1,
+      "name": "SETCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e63",
+      "size": 1,
+      "name": "SETCURSORPOS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e64",
+      "size": 1,
+      "name": "SHOWCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e65",
+      "size": 1,
+      "name": "DIALOGBOX",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e66",
+      "size": 1,
+      "name": "ENDDIALOG",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e67",
+      "size": 1,
+      "name": "GETKEYSTATE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e68",
+      "size": 1,
+      "name": "DEFWINDOWPROC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e69",
+      "size": 1,
+      "name": "PEEKMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e6a",
+      "size": 1,
+      "name": "TRANSLATEMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e6b",
+      "size": 1,
+      "name": "DISPATCHMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e6c",
+      "size": 1,
+      "name": "UPDATEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e6d",
+      "size": 1,
+      "name": "CHANGEMENU",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e6e",
+      "size": 1,
+      "name": "CHECKMENUITEM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e6f",
+      "size": 1,
+      "name": "ENABLEMENUITEM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e70",
+      "size": 1,
+      "name": "GETSYSTEMMENU",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e71",
+      "size": 1,
+      "name": "GETMENU",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e72",
+      "size": 1,
+      "name": "HILITEMENUITEM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e73",
+      "size": 1,
+      "name": "LOADCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e74",
+      "size": 1,
+      "name": "LOADICON",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e75",
+      "size": 1,
+      "name": "LOADSTRING",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2e76",
+      "size": 1,
+      "name": "GETSYSTEMMETRICS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

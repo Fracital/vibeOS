@@ -13,23 +13,34 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const wasmDir = join(repoRoot, 'public', 'vibedos-wasm');
 const manifestPath = join(wasmDir, 'manifest.json');
 
+function walkWasmFiles(baseDir, currentDir = baseDir, relPrefix = '') {
+	const results = [];
+	for (const entry of readdirSync(currentDir)) {
+		const fullPath = join(currentDir, entry);
+		let st;
+		try {
+			st = statSync(fullPath);
+		} catch {
+			continue;
+		}
+		const relPath = relPrefix ? `${relPrefix}/${entry}` : entry;
+		if (st.isDirectory()) {
+			results.push(...walkWasmFiles(baseDir, fullPath, relPath));
+		} else if (st.isFile() && WASM_FILE_RE.test(entry)) {
+			results.push({ fullPath, relPath });
+		}
+	}
+	return results;
+}
+
 export function buildWasmManifest(dir = wasmDir) {
 	const entries = new Map();
 
 	if (existsSync(dir)) {
-		const names = readdirSync(dir)
-			.filter((name) => WASM_FILE_RE.test(name))
-			.filter((name) => {
-				try {
-					return statSync(join(dir, name)).isFile();
-				} catch {
-					return false;
-				}
-			});
-		for (const name of names) {
-			const bytes = readFileSync(join(dir, name));
+		for (const { fullPath, relPath } of walkWasmFiles(dir)) {
+			const bytes = readFileSync(fullPath);
 			const hash = createHash('sha256').update(bytes).digest('hex').slice(0, HASH_PREFIX_LEN);
-			entries.set(`/vibedos-wasm/${name}`, hash);
+			entries.set(`/vibedos-wasm/${relPath}`, hash);
 		}
 	}
 

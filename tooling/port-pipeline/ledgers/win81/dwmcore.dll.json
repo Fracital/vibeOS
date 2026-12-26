@@ -1,0 +1,977 @@
+{
+  "schemaVersion": 2,
+  "binary": "dwmcore.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/dwmcore.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.270Z",
+  "pe": {
+    "sha256": "1c23d8006f2fd5dd61cb357885c3fda0829fe7d79fff925147861256da49c38b",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1414545344,
+    "sizeOfImage": 2277376,
+    "imageBase": "0x180000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 51
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 51,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 197,
+    "exports": 51
+  },
+  "functions": [
+    {
+      "name": "MIL3DCalcBrushToIdealSampleSpace",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MIL3DCalcBrushToIdealSampleSpace()",
+      "isWndProc": false
+    },
+    {
+      "name": "MIL3DCalcProjected2DBounds",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MIL3DCalcProjected2DBounds()",
+      "isWndProc": false
+    },
+    {
+      "name": "MILCreateFactory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MILCreateFactory()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_AppendCommandData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_AppendCommandData()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_BeginCommand",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_BeginCommand()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_CommitChannel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_CommitChannel()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_EndCommand",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_EndCommand()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_FreeSyncCommandReplay",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_FreeSyncCommandReplay()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_GetMarshalType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_GetMarshalType()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_SendSyncCommand",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_SendSyncCommand()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_SetNotificationWindow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_SetNotificationWindow()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilChannel_SetReceiveBroadcastMessages",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilChannel_SetReceiveBroadcastMessages()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCommandTransport_AddRef",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCommandTransport_AddRef()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCommandTransport_Release",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCommandTransport_Release()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCompositionEngine_DeinitializePartitionManager",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCompositionEngine_DeinitializePartitionManager()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCompositionEngine_GetComposedEventId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCompositionEngine_GetComposedEventId()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCompositionEngine_GetFeedbackReader",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCompositionEngine_GetFeedbackReader()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCompositionEngine_InitializePartitionManager",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCompositionEngine_InitializePartitionManager()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCompositionEngine_UpdateSchedulerSettings",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCompositionEngine_UpdateSchedulerSettings()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilComposition_PeekNextMessage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilComposition_PeekNextMessage()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilComposition_SyncFlush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilComposition_SyncFlush()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilComposition_WaitForNextMessage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilComposition_WaitForNextMessage()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilConnectionManager_NotifyHostEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilConnectionManager_NotifyHostEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilConnection_CreateChannel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilConnection_CreateChannel()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilConnection_DestroyChannel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilConnection_DestroyChannel()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilConnection_GetChannelKernelHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilConnection_GetChannelKernelHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCoreClientIsDwm",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCoreClientIsDwm()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilCrossThreadPacketTransport_Create",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilCrossThreadPacketTransport_Create()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilResource_CreateOrAddRefOnChannel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilResource_CreateOrAddRefOnChannel()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilResource_DuplicateHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilResource_DuplicateHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilResource_DuplicateHandleOnTarget",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilResource_DuplicateHandleOnTarget()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilResource_ReleaseOnChannel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilResource_ReleaseOnChannel()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilResource_SendCommand",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilResource_SendCommand()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilResource_SendCommandBitmapSource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilResource_SendCommandBitmapSource()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilResource_SendCommandBitmapSourceEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilResource_SendCommandBitmapSourceEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_AddRef",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_AddRef()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_Close",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_Close()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_Create",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_Create()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_CreateFromPacketTransport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_CreateFromPacketTransport()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_CreateTransportParameters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_CreateTransportParameters()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_DisconnectTransport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_DisconnectTransport()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_InitializeConnectionManager",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_InitializeConnectionManager()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_Open",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_Open()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_PostPacket",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_PostPacket()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_Release",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_Release()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilTransport_ShutDownConnectionManager",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilTransport_ShutDownConnectionManager()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilUtility_GetTileBrushMapping",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilUtility_GetTileBrushMapping()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilVersionCheck",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilVersionCheck()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilVisualTarget_AttachToHwnd",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilVisualTarget_AttachToHwnd()",
+      "isWndProc": false
+    },
+    {
+      "name": "MilVisualTarget_DetachFromHwnd",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MilVisualTarget_DetachFromHwnd()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetMilPerfInstrumentationFlags",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetMilPerfInstrumentationFlags()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "swprintf_s",
+        "_finite",
+        "memmove",
+        "_purecall",
+        "_isnan",
+        "strstr",
+        "_lock",
+        "ceilf",
+        "cosf",
+        "floor",
+        "floorf",
+        "fmod",
+        "fmodf",
+        "wcsstr",
+        "wcschr",
+        "wcstol",
+        "free",
+        "malloc",
+        "_XcptFilter",
+        "_amsg_exit",
+        "_initterm",
+        "logf",
+        "memcmp",
+        "memcpy",
+        "wcscpy_s",
+        "??_U@YAPEAX_K@Z",
+        "memset",
+        "sin",
+        "sinf",
+        "sqrt",
+        "sqrtf",
+        "_unlock",
+        "__dllonexit",
+        "__C_specific_handler",
+        "_onexit",
+        "??_V@YAXPEAX@Z",
+        "_vsnwprintf",
+        "tan"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "SetEvent",
+        "ResetEvent",
+        "ReleaseSRWLockShared",
+        "AcquireSRWLockShared",
+        "AcquireSRWLockExclusive",
+        "InitializeSRWLock",
+        "SleepEx",
+        "WaitForSingleObject",
+        "DeleteCriticalSection",
+        "OpenEventW",
+        "CreateEventW",
+        "EnterCriticalSection",
+        "Sleep",
+        "SetWaitableTimer",
+        "CreateWaitableTimerExW",
+        "LeaveCriticalSection",
+        "InitializeCriticalSectionAndSpinCount",
+        "ReleaseSRWLockExclusive"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-1.dll",
+      "functions": [
+        "SetUnhandledExceptionFilter",
+        "SetLastError",
+        "UnhandledExceptionFilter",
+        "GetLastError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-2.dll",
+      "functions": [
+        "TerminateProcess",
+        "TerminateThread",
+        "GetCurrentThread",
+        "ResumeThread",
+        "SetThreadPriority",
+        "GetCurrentProcessId",
+        "GetCurrentProcess",
+        "GetCurrentThreadId",
+        "ExitProcess",
+        "CreateThread"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "CloseHandle",
+        "DuplicateHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventRegister",
+        "EventUnregister",
+        "EventEnabled",
+        "EventWrite"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegOpenKeyExW",
+        "RegQueryValueExW",
+        "RegCloseKey"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-2.dll",
+      "functions": [
+        "OpenFileMappingW",
+        "MapViewOfFile",
+        "CreateFileMappingW",
+        "UnmapViewOfFile"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceFrequency",
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-interlocked-l1-2-0.dll",
+      "functions": [
+        "InterlockedPushEntrySList",
+        "QueryDepthSList",
+        "InterlockedFlushSList",
+        "InitializeSListHead"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-1.dll",
+      "functions": [
+        "GetSystemTimeAsFileTime",
+        "GetTickCount",
+        "GetVersionExW",
+        "GetSystemInfo",
+        "GetTickCount64"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetModuleFileNameA",
+        "FreeLibrary",
+        "GetProcAddress",
+        "DisableThreadLibraryCalls",
+        "GetModuleHandleW",
+        "LoadResource",
+        "LockResource"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-1.dll",
+      "functions": [
+        "OutputDebugStringW",
+        "IsDebuggerPresent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-2-0.dll",
+      "functions": [
+        "RtlCaptureStackBackTrace",
+        "RtlLookupFunctionEntry",
+        "RtlVirtualUnwind",
+        "RtlCaptureContext"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-2-0.dll",
+      "functions": [
+        "HeapReAlloc",
+        "HeapFree",
+        "GetProcessHeap",
+        "HeapAlloc"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "NtOpenDirectoryObject",
+        "NtQueryDirectoryObject",
+        "WinSqmIsOptedIn",
+        "RtlFreeHeap",
+        "RtlAllocateHeap",
+        "ZwAlpcCancelMessage",
+        "ZwAlpcSendWaitReceivePort",
+        "ZwAlpcConnectPort",
+        "RtlWaitOnAddress",
+        "TpAllocAlpcCompletion",
+        "AlpcGetMessageAttribute",
+        "RtlWakeAddressAll",
+        "TpWaitForAlpcCompletion",
+        "ZwAlpcDisconnectPort",
+        "ZwClose",
+        "TpReleaseAlpcCompletion",
+        "ZwAlpcQueryInformation",
+        "AlpcInitializeMessageAttribute",
+        "vDbgPrintEx",
+        "RtlClearBits",
+        "RtlFindClearBitsAndSet",
+        "RtlSetBits",
+        "RtlInitializeBitMap",
+        "DbgPrompt",
+        "DbgPrintEx",
+        "WinSqmAddToStream",
+        "RtlNtStatusToDosError",
+        "NtQueryInformationProcess",
+        "RtlInterlockedFlushSList",
+        "RtlEnumerateGenericTableWithoutSplaying",
+        "RtlDeleteElementGenericTable",
+        "RtlInsertElementGenericTable",
+        "RtlLookupElementGenericTable",
+        "RtlInitializeGenericTable",
+        "NtQuerySystemInformation",
+        "NtUnmapViewOfSection",
+        "NtMapViewOfSection",
+        "NtCreateSection",
+        "RtlInitUnicodeString"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+      "functions": [
+        "WaitForMultipleObjects",
+        "RaiseFailFastException",
+        "PulseEvent",
+        "LoadLibraryW",
+        "FindResourceW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-obsolete-l1-1-0.dll",
+      "functions": [
+        "LocalFree"
+      ]
+    },
+    {
+      "dll": "api-ms-win-dx-d3dkmt-l1-1-0.dll",
+      "functions": [
+        "#1004",
+        "GdiEntry13",
+        "D3DKMTCloseAdapter",
+        "D3DKMTQueryAdapterInfo",
+        "D3DKMTOpenAdapterFromGdiDisplayName"
+      ]
+    },
+    {
+      "dll": "dcomp.dll",
+      "functions": [
+        "#516",
+        "#509",
+        "#508",
+        "#1025",
+        "#506",
+        "#503",
+        "#500",
+        "#1009",
+        "#1022",
+        "#1020",
+        "#507",
+        "#1023",
+        "#1021",
+        "#517",
+        "#1003",
+        "#1004",
+        "#1006",
+        "#1007",
+        "#1011",
+        "#1012",
+        "#1013",
+        "#1000",
+        "#1002",
+        "#1001",
+        "#512",
+        "#518",
+        "#511",
+        "#519",
+        "#515",
+        "#514",
+        "#513",
+        "#510",
+        "#1008"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": [
+        "CompareStringOrdinal"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI",
+        "DelayLoadFailureHook"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "rva": "0x11e590",
+      "name": "MIL3DCalcBrushToIdealSampleSpace"
+    },
+    {
+      "ordinal": 2,
+      "rva": "0x11e640",
+      "name": "MIL3DCalcProjected2DBounds"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x1f5b0",
+      "name": "MilChannel_AppendCommandData"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0x1f730",
+      "name": "MilChannel_BeginCommand"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x17170",
+      "name": "MilChannel_CommitChannel"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0x1f770",
+      "name": "MilChannel_EndCommand"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0xf8360",
+      "name": "MilChannel_FreeSyncCommandReplay"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0x1c860",
+      "name": "MilChannel_GetMarshalType"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x26940",
+      "name": "MilChannel_SendSyncCommand"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0xf8430",
+      "name": "MilChannel_SetNotificationWindow"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0x9a050",
+      "name": "MilChannel_SetReceiveBroadcastMessages"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0xf84d0",
+      "name": "MilCommandTransport_AddRef"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0xf8510",
+      "name": "MilCommandTransport_Release"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0x95f40",
+      "name": "MilCompositionEngine_DeinitializePartitionManager"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0x9a370",
+      "name": "MilCompositionEngine_GetComposedEventId"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0xa4910",
+      "name": "MilCompositionEngine_GetFeedbackReader"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0x9ec90",
+      "name": "MilCompositionEngine_InitializePartitionManager"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0x9a5e0",
+      "name": "MilCompositionEngine_UpdateSchedulerSettings"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x55bc0",
+      "name": "MilComposition_PeekNextMessage"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0xf8550",
+      "name": "MilComposition_SyncFlush"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x17250",
+      "name": "MilComposition_WaitForNextMessage"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x8230",
+      "name": "MilConnectionManager_NotifyHostEvent"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x99850",
+      "name": "MilConnection_CreateChannel"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0x92b40",
+      "name": "MilConnection_DestroyChannel"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0x7ac00",
+      "name": "MilConnection_GetChannelKernelHandle"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x68a0",
+      "name": "MilCoreClientIsDwm"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0xf85a0",
+      "name": "MilCrossThreadPacketTransport_Create"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x1f330",
+      "name": "MilResource_CreateOrAddRefOnChannel"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x4e100",
+      "name": "MilResource_DuplicateHandle"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x7ac30",
+      "name": "MilResource_DuplicateHandleOnTarget"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x1ec10",
+      "name": "MilResource_ReleaseOnChannel"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0x1b9e0",
+      "name": "MilResource_SendCommand"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0xf8630",
+      "name": "MilResource_SendCommandBitmapSource"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x551c0",
+      "name": "MilResource_SendCommandBitmapSourceEx"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x7ae20",
+      "name": "MilTransport_AddRef"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0xf8760",
+      "name": "MilTransport_Close"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0xa3370",
+      "name": "MilTransport_Create"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0xf87d0",
+      "name": "MilTransport_CreateFromPacketTransport"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0xf8880",
+      "name": "MilTransport_CreateTransportParameters"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x93380",
+      "name": "MilTransport_DisconnectTransport"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0xa3a10",
+      "name": "MilTransport_InitializeConnectionManager"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0xf8930",
+      "name": "MilTransport_Open"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0xf89d0",
+      "name": "MilTransport_PostPacket"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x4bca0",
+      "name": "MilTransport_Release"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x93bf0",
+      "name": "MilTransport_ShutDownConnectionManager"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0xf8a70",
+      "name": "MilUtility_GetTileBrushMapping"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x99b80",
+      "name": "MilVersionCheck"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0xf9060",
+      "name": "MilVisualTarget_AttachToHwnd"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0xf9160",
+      "name": "MilVisualTarget_DetachFromHwnd"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0xf9010",
+      "name": "SetMilPerfInstrumentationFlags"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0xf81b0",
+      "name": "MILCreateFactory"
+    }
+  ],
+  "ntfsSourcePath": "Windows/System32/dwmcore.dll"
+}

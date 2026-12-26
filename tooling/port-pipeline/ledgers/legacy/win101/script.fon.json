@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "SCRIPT.FON",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/SCRIPT.FON",
+  "size": 5744,
+  "sha256": "362926439c38808e0c2516838a730526f2201329e651a16c4ff0121dc61c9c3e",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x8004",
+    "isLibrary": true,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "0:0",
+    "initialStack": "0:0",
+    "segmentCount": 0,
+    "moduleRefCount": 0,
+    "moduleName": "SCRIPT",
+    "importedModules": []
+  },
+  "generatedAt": "2026-12-26T05:33:39.424Z"
+}

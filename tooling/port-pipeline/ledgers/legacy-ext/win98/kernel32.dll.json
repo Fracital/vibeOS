@@ -1,0 +1,4257 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "kernel32.dll",
+  "guestPath": "WINDOWS/SYSTEM/KERNEL32.DLL",
+  "sourceKind": "vext-fat16-selective",
+  "sourcePacks": [
+    "kernel32-dll.vpack.br"
+  ],
+  "size": 471040,
+  "sha256": "9c8d574f84bfbbb6521dac54d0bfaf7a4c8fee07e468525cdb9da7db418e6c7e",
+  "format": "PE32",
+  "pe": {
+    "sha256": "9c8d574f84bfbbb6521dac54d0bfaf7a4c8fee07e468525cdb9da7db418e6c7e",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 924828339,
+    "sizeOfImage": 471040,
+    "imageBase": "0xbff70000"
+  },
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924828339,
+    "sizeOfImage": 471040,
+    "imageBase": "0xbff70000",
+    "entryPoint": "0x14b6f",
+    "subsystem": 2,
+    "characteristics": "0x210f",
+    "sectionCount": 5,
+    "sections": [
+      "_FREQASM",
+      ".text",
+      "_INIT",
+      ".data",
+      ".rsrc"
+    ],
+    "importedDlls": []
+  },
+  "summary": {
+    "sections": 5,
+    "importedDlls": 0,
+    "imports": 0,
+    "exports": 865
+  },
+  "imports": [],
+  "exports": [
+    {
+      "ordinal": 1,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 2,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x13d4"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0x1424d"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0x217b6"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0x118ba"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0x1f733"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0x10bda"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0xc576"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0x3b53d"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0x1319"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0xe4e8"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x2f5e2"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0x2cf62"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x2cfc0"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x2cf9a"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x22b66"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0x2b09c"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0x2b37a"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x2b43a"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0x2af8b"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x2af8f"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x2af93"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x2af97"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x2b3db"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0x2b0de"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0x4916"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x2971c"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x2b39e"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0x2af87"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0x2afae"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0x1f74"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0x1fab"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x16a4"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0x157a"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0x16a1"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0x155d"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x169e"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x1414"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0x1639"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x169b"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0x21c5"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0x21ee"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0x3161f",
+      "name": "AddAtomA"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0x22d2"
+    },
+    {
+      "ordinal": 52,
+      "rva": "0x3c8a4"
+    },
+    {
+      "ordinal": 53,
+      "rva": "0x3c8dd"
+    },
+    {
+      "ordinal": 54,
+      "rva": "0x23951"
+    },
+    {
+      "ordinal": 55,
+      "rva": "0x23983"
+    },
+    {
+      "ordinal": 56,
+      "rva": "0x371f"
+    },
+    {
+      "ordinal": 57,
+      "rva": "0x2f615"
+    },
+    {
+      "ordinal": 58,
+      "rva": "0x2f65e"
+    },
+    {
+      "ordinal": 59,
+      "rva": "0x2ade4"
+    },
+    {
+      "ordinal": 60,
+      "rva": "0x2ae15"
+    },
+    {
+      "ordinal": 61,
+      "rva": "0x2b362"
+    },
+    {
+      "ordinal": 62,
+      "rva": "0x2adfe"
+    },
+    {
+      "ordinal": 63,
+      "rva": "0x2ae33"
+    },
+    {
+      "ordinal": 64,
+      "rva": "0x2ae5f"
+    },
+    {
+      "ordinal": 65,
+      "rva": "0x2ae75"
+    },
+    {
+      "ordinal": 66,
+      "rva": "0x2b4f9"
+    },
+    {
+      "ordinal": 67,
+      "rva": "0x2b540"
+    },
+    {
+      "ordinal": 68,
+      "rva": "0x2220"
+    },
+    {
+      "ordinal": 69,
+      "rva": "0x227c"
+    },
+    {
+      "ordinal": 70,
+      "rva": "0x3795"
+    },
+    {
+      "ordinal": 71,
+      "rva": "0x25b79"
+    },
+    {
+      "ordinal": 72,
+      "rva": "0x6a4c"
+    },
+    {
+      "ordinal": 73,
+      "rva": "0x6a60"
+    },
+    {
+      "ordinal": 74,
+      "rva": "0x2ed94"
+    },
+    {
+      "ordinal": 75,
+      "rva": "0x2eda0"
+    },
+    {
+      "ordinal": 76,
+      "rva": "0x2edc0"
+    },
+    {
+      "ordinal": 77,
+      "rva": "0x6a6c"
+    },
+    {
+      "ordinal": 78,
+      "rva": "0x6afc"
+    },
+    {
+      "ordinal": 79,
+      "rva": "0x2ee10"
+    },
+    {
+      "ordinal": 80,
+      "rva": "0x2ee38"
+    },
+    {
+      "ordinal": 81,
+      "rva": "0x2ee60"
+    },
+    {
+      "ordinal": 82,
+      "rva": "0x2ee8c"
+    },
+    {
+      "ordinal": 83,
+      "rva": "0x6b54"
+    },
+    {
+      "ordinal": 84,
+      "rva": "0x2eea0"
+    },
+    {
+      "ordinal": 85,
+      "rva": "0x2eea8"
+    },
+    {
+      "ordinal": 86,
+      "rva": "0x42a1"
+    },
+    {
+      "ordinal": 87,
+      "rva": "0x2e000"
+    },
+    {
+      "ordinal": 88,
+      "rva": "0x2e040"
+    },
+    {
+      "ordinal": 89,
+      "rva": "0x25f0"
+    },
+    {
+      "ordinal": 90,
+      "rva": "0x273f"
+    },
+    {
+      "ordinal": 91,
+      "rva": "0x2b516"
+    },
+    {
+      "ordinal": 92,
+      "rva": "0x2144a"
+    },
+    {
+      "ordinal": 93,
+      "rva": "0x1e58b"
+    },
+    {
+      "ordinal": 94,
+      "rva": "0x4379b"
+    },
+    {
+      "ordinal": 95,
+      "rva": "0x43775"
+    },
+    {
+      "ordinal": 96,
+      "rva": "0x43778"
+    },
+    {
+      "ordinal": 97,
+      "rva": "0x41b4"
+    },
+    {
+      "ordinal": 98,
+      "rva": "0x41ed"
+    },
+    {
+      "ordinal": 99,
+      "rva": "0x1e260"
+    },
+    {
+      "ordinal": 100,
+      "rva": "0x221ad"
+    },
+    {
+      "ordinal": 101,
+      "rva": "0x2ca8a"
+    },
+    {
+      "ordinal": 102,
+      "rva": "0x2e284"
+    },
+    {
+      "ordinal": 103,
+      "rva": "0x2e2eb"
+    },
+    {
+      "ordinal": 104,
+      "rva": "0x1831"
+    },
+    {
+      "ordinal": 105,
+      "rva": "0x43bc5"
+    },
+    {
+      "ordinal": 106,
+      "rva": "0x43a5a"
+    },
+    {
+      "ordinal": 107,
+      "rva": "0x439ec"
+    },
+    {
+      "ordinal": 108,
+      "rva": "0x43d75"
+    },
+    {
+      "ordinal": 109,
+      "rva": "0x43def"
+    },
+    {
+      "ordinal": 110,
+      "rva": "0x43dc1"
+    },
+    {
+      "ordinal": 111,
+      "rva": "0x43d9b"
+    },
+    {
+      "ordinal": 112,
+      "rva": "0x43dae"
+    },
+    {
+      "ordinal": 113,
+      "rva": "0x43d88"
+    },
+    {
+      "ordinal": 114,
+      "rva": "0x43e02"
+    },
+    {
+      "ordinal": 115,
+      "rva": "0x43e15"
+    },
+    {
+      "ordinal": 116,
+      "rva": "0x43dd8"
+    },
+    {
+      "ordinal": 117,
+      "rva": "0x43b1b"
+    },
+    {
+      "ordinal": 118,
+      "rva": "0x3946d",
+      "name": "AddAtomW"
+    },
+    {
+      "ordinal": 119,
+      "rva": "0x43b68"
+    },
+    {
+      "ordinal": 120,
+      "rva": "0x232fc"
+    },
+    {
+      "ordinal": 121,
+      "rva": "0x2ee4"
+    },
+    {
+      "ordinal": 122,
+      "rva": "0x26da0"
+    },
+    {
+      "ordinal": 123,
+      "rva": "0x332e3",
+      "name": "AllocConsole"
+    },
+    {
+      "ordinal": 124,
+      "rva": "0x235fe",
+      "name": "AllocLSCallback"
+    },
+    {
+      "ordinal": 125,
+      "rva": "0x23631",
+      "name": "AllocSLCallback"
+    },
+    {
+      "ordinal": 126,
+      "rva": "0x32620",
+      "name": "AreFileApisANSI"
+    },
+    {
+      "ordinal": 127,
+      "rva": "0x394fd",
+      "name": "BackupRead"
+    },
+    {
+      "ordinal": 128,
+      "rva": "0x394e2",
+      "name": "BackupSeek"
+    },
+    {
+      "ordinal": 129,
+      "rva": "0x394fd",
+      "name": "BackupWrite"
+    },
+    {
+      "ordinal": 130,
+      "rva": "0x2eeb7",
+      "name": "Beep"
+    },
+    {
+      "ordinal": 131,
+      "rva": "0x39488",
+      "name": "BeginUpdateResourceA"
+    },
+    {
+      "ordinal": 132,
+      "rva": "0x39488",
+      "name": "BeginUpdateResourceW"
+    },
+    {
+      "ordinal": 133,
+      "rva": "0x31b6d",
+      "name": "BuildCommDCBA"
+    },
+    {
+      "ordinal": 134,
+      "rva": "0x31b98",
+      "name": "BuildCommDCBAndTimeoutsA"
+    },
+    {
+      "ordinal": 135,
+      "rva": "0x394a3",
+      "name": "BuildCommDCBAndTimeoutsW"
+    },
+    {
+      "ordinal": 136,
+      "rva": "0x39488",
+      "name": "BuildCommDCBW"
+    },
+    {
+      "ordinal": 137,
+      "rva": "0x31a94",
+      "name": "CallNamedPipeA"
+    },
+    {
+      "ordinal": 138,
+      "rva": "0x394fd",
+      "name": "CallNamedPipeW"
+    },
+    {
+      "ordinal": 139,
+      "rva": "0x23461",
+      "name": "Callback12"
+    },
+    {
+      "ordinal": 140,
+      "rva": "0x2346e",
+      "name": "Callback16"
+    },
+    {
+      "ordinal": 141,
+      "rva": "0x2347b",
+      "name": "Callback20"
+    },
+    {
+      "ordinal": 142,
+      "rva": "0x23488",
+      "name": "Callback24"
+    },
+    {
+      "ordinal": 143,
+      "rva": "0x23495",
+      "name": "Callback28"
+    },
+    {
+      "ordinal": 144,
+      "rva": "0x234a2",
+      "name": "Callback32"
+    },
+    {
+      "ordinal": 145,
+      "rva": "0x234af",
+      "name": "Callback36"
+    },
+    {
+      "ordinal": 146,
+      "rva": "0x234bc",
+      "name": "Callback40"
+    },
+    {
+      "ordinal": 147,
+      "rva": "0x234c9",
+      "name": "Callback44"
+    },
+    {
+      "ordinal": 148,
+      "rva": "0x234d6",
+      "name": "Callback48"
+    },
+    {
+      "ordinal": 149,
+      "rva": "0x23448",
+      "name": "Callback4"
+    },
+    {
+      "ordinal": 150,
+      "rva": "0x234e3",
+      "name": "Callback52"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0x234f0",
+      "name": "Callback56"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0x234fd",
+      "name": "Callback60"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0x2350a",
+      "name": "Callback64"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0x23454",
+      "name": "Callback8"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0x2f224",
+      "name": "CancelDeviceWakeupRequest"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0x2c8d0",
+      "name": "CancelIo"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0x29a13",
+      "name": "CancelWaitableTimer"
+    },
+    {
+      "ordinal": 158,
+      "rva": "0x379a9",
+      "name": "ClearCommBreak"
+    },
+    {
+      "ordinal": 159,
+      "rva": "0x30dcf",
+      "name": "ClearCommError"
+    },
+    {
+      "ordinal": 160,
+      "rva": "0xe06d",
+      "name": "CloseHandle"
+    },
+    {
+      "ordinal": 161,
+      "rva": "0x39464",
+      "name": "CloseProfileUserMapping"
+    },
+    {
+      "ordinal": 162,
+      "rva": "0x29ceb",
+      "name": "CloseSystemHandle"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0x3849d",
+      "name": "CommConfigDialogA"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x394a3",
+      "name": "CommConfigDialogW"
+    },
+    {
+      "ordinal": 165,
+      "rva": "0x71f7",
+      "name": "CompareFileTime"
+    },
+    {
+      "ordinal": 166,
+      "rva": "0x31c7c",
+      "name": "CompareStringA"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0x394e2",
+      "name": "CompareStringW"
+    },
+    {
+      "ordinal": 168,
+      "rva": "0x39488",
+      "name": "ConnectNamedPipe"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0x247dc",
+      "name": "ContinueDebugEvent"
+    },
+    {
+      "ordinal": 170,
+      "rva": "0x43f9a",
+      "name": "ConvertDefaultLocale"
+    },
+    {
+      "ordinal": 171,
+      "rva": "0x25d18",
+      "name": "ConvertThreadToFiber"
+    },
+    {
+      "ordinal": 172,
+      "rva": "0x14955",
+      "name": "ConvertToGlobalHandle"
+    },
+    {
+      "ordinal": 173,
+      "rva": "0x31a1c",
+      "name": "CopyFileA"
+    },
+    {
+      "ordinal": 174,
+      "rva": "0x394e2",
+      "name": "CopyFileExA"
+    },
+    {
+      "ordinal": 175,
+      "rva": "0x394e2",
+      "name": "CopyFileExW"
+    },
+    {
+      "ordinal": 176,
+      "rva": "0x394a3",
+      "name": "CopyFileW"
+    },
+    {
+      "ordinal": 177,
+      "rva": "0x32a63",
+      "name": "CreateConsoleScreenBuffer"
+    },
+    {
+      "ordinal": 178,
+      "rva": "0x7f3d",
+      "name": "CreateDirectoryA"
+    },
+    {
+      "ordinal": 179,
+      "rva": "0x3192b",
+      "name": "CreateDirectoryExA"
+    },
+    {
+      "ordinal": 180,
+      "rva": "0x394a3",
+      "name": "CreateDirectoryExW"
+    },
+    {
+      "ordinal": 181,
+      "rva": "0x39488",
+      "name": "CreateDirectoryW"
+    },
+    {
+      "ordinal": 182,
+      "rva": "0x7590",
+      "name": "CreateEventA"
+    },
+    {
+      "ordinal": 183,
+      "rva": "0x394be",
+      "name": "CreateEventW"
+    },
+    {
+      "ordinal": 184,
+      "rva": "0x25c1b",
+      "name": "CreateFiber"
+    },
+    {
+      "ordinal": 185,
+      "rva": "0x7adb",
+      "name": "CreateFileA"
+    },
+    {
+      "ordinal": 186,
+      "rva": "0x769a",
+      "name": "CreateFileMappingA"
+    },
+    {
+      "ordinal": 187,
+      "rva": "0x394e2",
+      "name": "CreateFileMappingW"
+    },
+    {
+      "ordinal": 188,
+      "rva": "0x394fd",
+      "name": "CreateFileW"
+    },
+    {
+      "ordinal": 189,
+      "rva": "0x394be",
+      "name": "CreateIoCompletionPort"
+    },
+    {
+      "ordinal": 190,
+      "rva": "0x30b17",
+      "name": "CreateKernelThread"
+    },
+    {
+      "ordinal": 191,
+      "rva": "0x7252",
+      "name": "CreateMailslotA"
+    },
+    {
+      "ordinal": 192,
+      "rva": "0x394be",
+      "name": "CreateMailslotW"
+    },
+    {
+      "ordinal": 193,
+      "rva": "0x755a",
+      "name": "CreateMutexA"
+    },
+    {
+      "ordinal": 194,
+      "rva": "0x394a3",
+      "name": "CreateMutexW"
+    },
+    {
+      "ordinal": 195,
+      "rva": "0x3950f",
+      "name": "CreateNamedPipeA"
+    },
+    {
+      "ordinal": 196,
+      "rva": "0x3950f",
+      "name": "CreateNamedPipeW"
+    },
+    {
+      "ordinal": 197,
+      "rva": "0x3100c",
+      "name": "CreatePipe"
+    },
+    {
+      "ordinal": 198,
+      "rva": "0x7741",
+      "name": "CreateProcessA"
+    },
+    {
+      "ordinal": 199,
+      "rva": "0x39518",
+      "name": "CreateProcessW"
+    },
+    {
+      "ordinal": 200,
+      "rva": "0x394fd",
+      "name": "CreateRemoteThread"
+    },
+    {
+      "ordinal": 201,
+      "rva": "0x75ed",
+      "name": "CreateSemaphoreA"
+    },
+    {
+      "ordinal": 202,
+      "rva": "0x394be",
+      "name": "CreateSemaphoreW"
+    },
+    {
+      "ordinal": 203,
+      "rva": "0x361fd",
+      "name": "CreateSocketHandle"
+    },
+    {
+      "ordinal": 204,
+      "rva": "0x394c7",
+      "name": "CreateTapePartition"
+    },
+    {
+      "ordinal": 205,
+      "rva": "0x6f66",
+      "name": "CreateThread"
+    },
+    {
+      "ordinal": 206,
+      "rva": "0x3bdea",
+      "name": "CreateToolhelp32Snapshot"
+    },
+    {
+      "ordinal": 207,
+      "rva": "0x7618",
+      "name": "CreateWaitableTimerA"
+    },
+    {
+      "ordinal": 208,
+      "rva": "0x394e2",
+      "name": "CreateWaitableTimerW"
+    },
+    {
+      "ordinal": 209,
+      "rva": "0x2487f",
+      "name": "DebugActiveProcess"
+    },
+    {
+      "ordinal": 210,
+      "rva": "0x68a0",
+      "name": "DebugBreak"
+    },
+    {
+      "ordinal": 211,
+      "rva": "0x31988",
+      "name": "DefineDosDeviceA"
+    },
+    {
+      "ordinal": 212,
+      "rva": "0x394a3",
+      "name": "DefineDosDeviceW"
+    },
+    {
+      "ordinal": 213,
+      "rva": "0x2b3cb",
+      "name": "DeleteAtom"
+    },
+    {
+      "ordinal": 214,
+      "rva": "0x1abfa",
+      "name": "DeleteCriticalSection"
+    },
+    {
+      "ordinal": 215,
+      "rva": "0x25ce4",
+      "name": "DeleteFiber"
+    },
+    {
+      "ordinal": 216,
+      "rva": "0x319f5",
+      "name": "DeleteFileA"
+    },
+    {
+      "ordinal": 217,
+      "rva": "0x3946d",
+      "name": "DeleteFileW"
+    },
+    {
+      "ordinal": 218,
+      "rva": "0x70a1",
+      "name": "DeviceIoControl"
+    },
+    {
+      "ordinal": 219,
+      "rva": "0x25b49",
+      "name": "DisableThreadLibraryCalls"
+    },
+    {
+      "ordinal": 220,
+      "rva": "0x3946d",
+      "name": "DisconnectNamedPipe"
+    },
+    {
+      "ordinal": 221,
+      "rva": "0x30fe9",
+      "name": "DosDateTimeToFileTime"
+    },
+    {
+      "ordinal": 222,
+      "rva": "0x30d57",
+      "name": "DuplicateHandle"
+    },
+    {
+      "ordinal": 223,
+      "rva": "0x39488",
+      "name": "EndUpdateResourceA"
+    },
+    {
+      "ordinal": 224,
+      "rva": "0x39488",
+      "name": "EndUpdateResourceW"
+    },
+    {
+      "ordinal": 225,
+      "rva": "0xb98d",
+      "name": "EnterCriticalSection"
+    },
+    {
+      "ordinal": 226,
+      "rva": "0x46fd4",
+      "name": "EnumCalendarInfoA"
+    },
+    {
+      "ordinal": 227,
+      "rva": "0x46fee",
+      "name": "EnumCalendarInfoExA"
+    },
+    {
+      "ordinal": 228,
+      "rva": "0x394be",
+      "name": "EnumCalendarInfoExW"
+    },
+    {
+      "ordinal": 229,
+      "rva": "0x394be",
+      "name": "EnumCalendarInfoW"
+    },
+    {
+      "ordinal": 230,
+      "rva": "0x470fb",
+      "name": "EnumDateFormatsA"
+    },
+    {
+      "ordinal": 231,
+      "rva": "0x47111",
+      "name": "EnumDateFormatsExA"
+    },
+    {
+      "ordinal": 232,
+      "rva": "0x394a3",
+      "name": "EnumDateFormatsExW"
+    },
+    {
+      "ordinal": 233,
+      "rva": "0x394a3",
+      "name": "EnumDateFormatsW"
+    },
+    {
+      "ordinal": 234,
+      "rva": "0x314cb",
+      "name": "EnumResourceLanguagesA"
+    },
+    {
+      "ordinal": 235,
+      "rva": "0x31581",
+      "name": "EnumResourceLanguagesW"
+    },
+    {
+      "ordinal": 236,
+      "rva": "0x3149c",
+      "name": "EnumResourceNamesA"
+    },
+    {
+      "ordinal": 237,
+      "rva": "0x31551",
+      "name": "EnumResourceNamesW"
+    },
+    {
+      "ordinal": 238,
+      "rva": "0x2fb23",
+      "name": "EnumResourceTypesA"
+    },
+    {
+      "ordinal": 239,
+      "rva": "0x301fa",
+      "name": "EnumResourceTypesW"
+    },
+    {
+      "ordinal": 240,
+      "rva": "0x46e4d",
+      "name": "EnumSystemCodePagesA"
+    },
+    {
+      "ordinal": 241,
+      "rva": "0x39488",
+      "name": "EnumSystemCodePagesW"
+    },
+    {
+      "ordinal": 242,
+      "rva": "0x46d95",
+      "name": "EnumSystemLocalesA"
+    },
+    {
+      "ordinal": 243,
+      "rva": "0x39488",
+      "name": "EnumSystemLocalesW"
+    },
+    {
+      "ordinal": 244,
+      "rva": "0x47008",
+      "name": "EnumTimeFormatsA"
+    },
+    {
+      "ordinal": 245,
+      "rva": "0x394a3",
+      "name": "EnumTimeFormatsW"
+    },
+    {
+      "ordinal": 246,
+      "rva": "0x394b5",
+      "name": "EraseTape"
+    },
+    {
+      "ordinal": 247,
+      "rva": "0x37a03",
+      "name": "EscapeCommFunction"
+    },
+    {
+      "ordinal": 248,
+      "rva": "0x1d4f8",
+      "name": "ExitProcess"
+    },
+    {
+      "ordinal": 249,
+      "rva": "0x19f08",
+      "name": "ExitThread"
+    },
+    {
+      "ordinal": 250,
+      "rva": "0x313ff",
+      "name": "ExpandEnvironmentStringsA"
+    },
+    {
+      "ordinal": 251,
+      "rva": "0x394a3",
+      "name": "ExpandEnvironmentStringsW"
+    },
+    {
+      "ordinal": 252,
+      "rva": "0x2bcb",
+      "name": "FT_Exit0"
+    },
+    {
+      "ordinal": 253,
+      "rva": "0x2c11",
+      "name": "FT_Exit12"
+    },
+    {
+      "ordinal": 254,
+      "rva": "0x2c29",
+      "name": "FT_Exit16"
+    },
+    {
+      "ordinal": 255,
+      "rva": "0x2c41",
+      "name": "FT_Exit20"
+    },
+    {
+      "ordinal": 256,
+      "rva": "0x2c59",
+      "name": "FT_Exit24"
+    },
+    {
+      "ordinal": 257,
+      "rva": "0x2c71",
+      "name": "FT_Exit28"
+    },
+    {
+      "ordinal": 258,
+      "rva": "0x2c89",
+      "name": "FT_Exit32"
+    },
+    {
+      "ordinal": 259,
+      "rva": "0x2ca1",
+      "name": "FT_Exit36"
+    },
+    {
+      "ordinal": 260,
+      "rva": "0x2be1",
+      "name": "FT_Exit4"
+    },
+    {
+      "ordinal": 261,
+      "rva": "0x2cb9",
+      "name": "FT_Exit40"
+    },
+    {
+      "ordinal": 262,
+      "rva": "0x2cd1",
+      "name": "FT_Exit44"
+    },
+    {
+      "ordinal": 263,
+      "rva": "0x2ce9",
+      "name": "FT_Exit48"
+    },
+    {
+      "ordinal": 264,
+      "rva": "0x2d01",
+      "name": "FT_Exit52"
+    },
+    {
+      "ordinal": 265,
+      "rva": "0x2d19",
+      "name": "FT_Exit56"
+    },
+    {
+      "ordinal": 266,
+      "rva": "0x2bf9",
+      "name": "FT_Exit8"
+    },
+    {
+      "ordinal": 267,
+      "rva": "0x268d",
+      "name": "FT_Prolog"
+    },
+    {
+      "ordinal": 268,
+      "rva": "0x2960",
+      "name": "FT_Thunk"
+    },
+    {
+      "ordinal": 269,
+      "rva": "0x31367",
+      "name": "FatalAppExitA"
+    },
+    {
+      "ordinal": 270,
+      "rva": "0x39488",
+      "name": "FatalAppExitW"
+    },
+    {
+      "ordinal": 271,
+      "rva": "0x24eae",
+      "name": "FatalExit"
+    },
+    {
+      "ordinal": 272,
+      "rva": "0x7221",
+      "name": "FileTimeToDosDateTime"
+    },
+    {
+      "ordinal": 273,
+      "rva": "0x7eb9",
+      "name": "FileTimeToLocalFileTime"
+    },
+    {
+      "ordinal": 274,
+      "rva": "0x7f11",
+      "name": "FileTimeToSystemTime"
+    },
+    {
+      "ordinal": 275,
+      "rva": "0x32e43",
+      "name": "FillConsoleOutputAttribute"
+    },
+    {
+      "ordinal": 276,
+      "rva": "0x32da9",
+      "name": "FillConsoleOutputCharacterA"
+    },
+    {
+      "ordinal": 277,
+      "rva": "0x394d0",
+      "name": "FillConsoleOutputCharacterW"
+    },
+    {
+      "ordinal": 278,
+      "rva": "0x3164e",
+      "name": "FindAtomA"
+    },
+    {
+      "ordinal": 279,
+      "rva": "0x3946d",
+      "name": "FindAtomW"
+    },
+    {
+      "ordinal": 280,
+      "rva": "0x64c0",
+      "name": "FindClose"
+    },
+    {
+      "ordinal": 281,
+      "rva": "0xe06d",
+      "name": "FindCloseChangeNotification"
+    },
+    {
+      "ordinal": 282,
+      "rva": "0x7ca6",
+      "name": "FindFirstChangeNotificationA"
+    },
+    {
+      "ordinal": 283,
+      "rva": "0x394a3",
+      "name": "FindFirstChangeNotificationW"
+    },
+    {
+      "ordinal": 284,
+      "rva": "0x7b57",
+      "name": "FindFirstFileA"
+    },
+    {
+      "ordinal": 285,
+      "rva": "0x394f4",
+      "name": "FindFirstFileExA"
+    },
+    {
+      "ordinal": 286,
+      "rva": "0x394f4",
+      "name": "FindFirstFileExW"
+    },
+    {
+      "ordinal": 287,
+      "rva": "0x3949a",
+      "name": "FindFirstFileW"
+    },
+    {
+      "ordinal": 288,
+      "rva": "0x1af2b",
+      "name": "FindNextChangeNotification"
+    },
+    {
+      "ordinal": 289,
+      "rva": "0x7b8f",
+      "name": "FindNextFileA"
+    },
+    {
+      "ordinal": 290,
+      "rva": "0x39488",
+      "name": "FindNextFileW"
+    },
+    {
+      "ordinal": 291,
+      "rva": "0x10a2a",
+      "name": "FindResourceA"
+    },
+    {
+      "ordinal": 292,
+      "rva": "0x3145a",
+      "name": "FindResourceExA"
+    },
+    {
+      "ordinal": 293,
+      "rva": "0x3150d",
+      "name": "FindResourceExW"
+    },
+    {
+      "ordinal": 294,
+      "rva": "0x30109",
+      "name": "FindResourceW"
+    },
+    {
+      "ordinal": 295,
+      "rva": "0x32edd",
+      "name": "FlushConsoleInputBuffer"
+    },
+    {
+      "ordinal": 296,
+      "rva": "0x2c947",
+      "name": "FlushFileBuffers"
+    },
+    {
+      "ordinal": 297,
+      "rva": "0x24f25",
+      "name": "FlushInstructionCache"
+    },
+    {
+      "ordinal": 298,
+      "rva": "0x2aa4f",
+      "name": "FlushViewOfFile"
+    },
+    {
+      "ordinal": 299,
+      "rva": "0x394d0",
+      "name": "FoldStringA"
+    },
+    {
+      "ordinal": 300,
+      "rva": "0x394d0",
+      "name": "FoldStringW"
+    },
+    {
+      "ordinal": 301,
+      "rva": "0x1bca7",
+      "name": "FormatMessageA"
+    },
+    {
+      "ordinal": 302,
+      "rva": "0x394fd",
+      "name": "FormatMessageW"
+    },
+    {
+      "ordinal": 303,
+      "rva": "0x33379",
+      "name": "FreeConsole"
+    },
+    {
+      "ordinal": 304,
+      "rva": "0x2600d",
+      "name": "FreeEnvironmentStringsA"
+    },
+    {
+      "ordinal": 305,
+      "rva": "0x3946d",
+      "name": "FreeEnvironmentStringsW"
+    },
+    {
+      "ordinal": 306,
+      "rva": "0x2387a",
+      "name": "FreeLSCallback"
+    },
+    {
+      "ordinal": 307,
+      "rva": "0x1e0cd",
+      "name": "FreeLibrary"
+    },
+    {
+      "ordinal": 308,
+      "rva": "0x25b34",
+      "name": "FreeLibraryAndExitThread"
+    },
+    {
+      "ordinal": 309,
+      "rva": "0x22f43",
+      "name": "FreeResource"
+    },
+    {
+      "ordinal": 310,
+      "rva": "0x238b5",
+      "name": "FreeSLCallback"
+    },
+    {
+      "ordinal": 311,
+      "rva": "0x32562",
+      "name": "GenerateConsoleCtrlEvent"
+    },
+    {
+      "ordinal": 312,
+      "rva": "0x1e150",
+      "name": "GetACP"
+    },
+    {
+      "ordinal": 313,
+      "rva": "0x3167d",
+      "name": "GetAtomNameA"
+    },
+    {
+      "ordinal": 314,
+      "rva": "0x394a3",
+      "name": "GetAtomNameW"
+    },
+    {
+      "ordinal": 315,
+      "rva": "0x39488",
+      "name": "GetBinaryType"
+    },
+    {
+      "ordinal": 316,
+      "rva": "0x39488",
+      "name": "GetBinaryTypeA"
+    },
+    {
+      "ordinal": 317,
+      "rva": "0x39488",
+      "name": "GetBinaryTypeW"
+    },
+    {
+      "ordinal": 318,
+      "rva": "0x7dce",
+      "name": "GetCPInfo"
+    },
+    {
+      "ordinal": 319,
+      "rva": "0x7df1",
+      "name": "GetCPInfoExA"
+    },
+    {
+      "ordinal": 320,
+      "rva": "0x394a3",
+      "name": "GetCPInfoExW"
+    },
+    {
+      "ordinal": 321,
+      "rva": "0x463ec",
+      "name": "GetCalendarInfoA"
+    },
+    {
+      "ordinal": 322,
+      "rva": "0x394e2",
+      "name": "GetCalendarInfoW"
+    },
+    {
+      "ordinal": 323,
+      "rva": "0x386d4",
+      "name": "GetCommConfig"
+    },
+    {
+      "ordinal": 324,
+      "rva": "0x30dfb",
+      "name": "GetCommMask"
+    },
+    {
+      "ordinal": 325,
+      "rva": "0x30e3d",
+      "name": "GetCommModemStatus"
+    },
+    {
+      "ordinal": 326,
+      "rva": "0x30e1a",
+      "name": "GetCommProperties"
+    },
+    {
+      "ordinal": 327,
+      "rva": "0x30e5c",
+      "name": "GetCommState"
+    },
+    {
+      "ordinal": 328,
+      "rva": "0x30e7f",
+      "name": "GetCommTimeouts"
+    },
+    {
+      "ordinal": 329,
+      "rva": "0x1c5da",
+      "name": "GetCommandLineA"
+    },
+    {
+      "ordinal": 330,
+      "rva": "0x25faa",
+      "name": "GetCommandLineW"
+    },
+    {
+      "ordinal": 331,
+      "rva": "0x3949a",
+      "name": "GetCompressedFileSizeA"
+    },
+    {
+      "ordinal": 332,
+      "rva": "0x3949a",
+      "name": "GetCompressedFileSizeW"
+    },
+    {
+      "ordinal": 333,
+      "rva": "0x7cc6",
+      "name": "GetComputerNameA"
+    },
+    {
+      "ordinal": 334,
+      "rva": "0x39488",
+      "name": "GetComputerNameW"
+    },
+    {
+      "ordinal": 335,
+      "rva": "0x36023",
+      "name": "GetConsoleCP"
+    },
+    {
+      "ordinal": 336,
+      "rva": "0x330a2",
+      "name": "GetConsoleCursorInfo"
+    },
+    {
+      "ordinal": 337,
+      "rva": "0x3275e",
+      "name": "GetConsoleMode"
+    },
+    {
+      "ordinal": 338,
+      "rva": "0x36044",
+      "name": "GetConsoleOutputCP"
+    },
+    {
+      "ordinal": 339,
+      "rva": "0x32887",
+      "name": "GetConsoleScreenBufferInfo"
+    },
+    {
+      "ordinal": 340,
+      "rva": "0x328d1",
+      "name": "GetConsoleTitleA"
+    },
+    {
+      "ordinal": 341,
+      "rva": "0x39488",
+      "name": "GetConsoleTitleW"
+    },
+    {
+      "ordinal": 342,
+      "rva": "0x31cc7",
+      "name": "GetCurrencyFormatA"
+    },
+    {
+      "ordinal": 343,
+      "rva": "0x394e2",
+      "name": "GetCurrencyFormatW"
+    },
+    {
+      "ordinal": 344,
+      "rva": "0x79d5",
+      "name": "GetCurrentDirectoryA"
+    },
+    {
+      "ordinal": 345,
+      "rva": "0x39488",
+      "name": "GetCurrentDirectoryW"
+    },
+    {
+      "ordinal": 346,
+      "rva": "0x26347",
+      "name": "GetCurrentProcess"
+    },
+    {
+      "ordinal": 347,
+      "rva": "0x14948",
+      "name": "GetCurrentProcessId"
+    },
+    {
+      "ordinal": 348,
+      "rva": "0x25a88",
+      "name": "GetCurrentThread"
+    },
+    {
+      "ordinal": 349,
+      "rva": "0x113ec",
+      "name": "GetCurrentThreadId"
+    },
+    {
+      "ordinal": 350,
+      "rva": "0x7f6f",
+      "name": "GetDateFormatA"
+    },
+    {
+      "ordinal": 351,
+      "rva": "0x394e2",
+      "name": "GetDateFormatW"
+    },
+    {
+      "ordinal": 352,
+      "rva": "0x2e6fb",
+      "name": "GetDaylightFlag"
+    },
+    {
+      "ordinal": 353,
+      "rva": "0x3855a",
+      "name": "GetDefaultCommConfigA"
+    },
+    {
+      "ordinal": 354,
+      "rva": "0x394a3",
+      "name": "GetDefaultCommConfigW"
+    },
+    {
+      "ordinal": 355,
+      "rva": "0x31c11",
+      "name": "GetDevicePowerState"
+    },
+    {
+      "ordinal": 356,
+      "rva": "0x7a0f",
+      "name": "GetDiskFreeSpaceA"
+    },
+    {
+      "ordinal": 357,
+      "rva": "0x7a4f",
+      "name": "GetDiskFreeSpaceExA"
+    },
+    {
+      "ordinal": 358,
+      "rva": "0x394be",
+      "name": "GetDiskFreeSpaceExW"
+    },
+    {
+      "ordinal": 359,
+      "rva": "0x394d0",
+      "name": "GetDiskFreeSpaceW"
+    },
+    {
+      "ordinal": 360,
+      "rva": "0x7917",
+      "name": "GetDriveTypeA"
+    },
+    {
+      "ordinal": 361,
+      "rva": "0x3946d",
+      "name": "GetDriveTypeW"
+    },
+    {
+      "ordinal": 362,
+      "rva": "0x1abbc",
+      "name": "GetEnvironmentStrings"
+    },
+    {
+      "ordinal": 363,
+      "rva": "0x1abbc",
+      "name": "GetEnvironmentStringsA"
+    },
+    {
+      "ordinal": 364,
+      "rva": "0x39464",
+      "name": "GetEnvironmentStringsW"
+    },
+    {
+      "ordinal": 365,
+      "rva": "0x31392",
+      "name": "GetEnvironmentVariableA"
+    },
+    {
+      "ordinal": 366,
+      "rva": "0x394a3",
+      "name": "GetEnvironmentVariableW"
+    },
+    {
+      "ordinal": 367,
+      "rva": "0x2b31c",
+      "name": "GetErrorMode"
+    },
+    {
+      "ordinal": 368,
+      "rva": "0x30aab",
+      "name": "GetExitCodeProcess"
+    },
+    {
+      "ordinal": 369,
+      "rva": "0x30b41",
+      "name": "GetExitCodeThread"
+    },
+    {
+      "ordinal": 370,
+      "rva": "0x7b30",
+      "name": "GetFileAttributesA"
+    },
+    {
+      "ordinal": 371,
+      "rva": "0x2d391",
+      "name": "GetFileAttributesExA"
+    },
+    {
+      "ordinal": 372,
+      "rva": "0x394a3",
+      "name": "GetFileAttributesExW"
+    },
+    {
+      "ordinal": 373,
+      "rva": "0x3947f",
+      "name": "GetFileAttributesW"
+    },
+    {
+      "ordinal": 374,
+      "rva": "0x2c9e2",
+      "name": "GetFileInformationByHandle"
+    },
+    {
+      "ordinal": 375,
+      "rva": "0x6fb1",
+      "name": "GetFileSize"
+    },
+    {
+      "ordinal": 376,
+      "rva": "0x715c",
+      "name": "GetFileTime"
+    },
+    {
+      "ordinal": 377,
+      "rva": "0x5881",
+      "name": "GetFileType"
+    },
+    {
+      "ordinal": 378,
+      "rva": "0x7a90",
+      "name": "GetFullPathNameA"
+    },
+    {
+      "ordinal": 379,
+      "rva": "0x394be",
+      "name": "GetFullPathNameW"
+    },
+    {
+      "ordinal": 380,
+      "rva": "0x3635f",
+      "name": "GetHandleContext"
+    },
+    {
+      "ordinal": 381,
+      "rva": "0x39488",
+      "name": "GetHandleInformation"
+    },
+    {
+      "ordinal": 382,
+      "rva": "0x237d1",
+      "name": "GetLSCallbackTarget"
+    },
+    {
+      "ordinal": 383,
+      "rva": "0x237aa",
+      "name": "GetLSCallbackTemplate"
+    },
+    {
+      "ordinal": 384,
+      "rva": "0x33237",
+      "name": "GetLargestConsoleWindowSize"
+    },
+    {
+      "ordinal": 385,
+      "rva": "0x1516b",
+      "name": "GetLastError"
+    },
+    {
+      "ordinal": 386,
+      "rva": "0x71d4",
+      "name": "GetLocalTime"
+    },
+    {
+      "ordinal": 387,
+      "rva": "0x120c6",
+      "name": "GetLocaleInfoA"
+    },
+    {
+      "ordinal": 388,
+      "rva": "0x394be",
+      "name": "GetLocaleInfoW"
+    },
+    {
+      "ordinal": 389,
+      "rva": "0x31308",
+      "name": "GetLogicalDriveStringsA"
+    },
+    {
+      "ordinal": 390,
+      "rva": "0x39488",
+      "name": "GetLogicalDriveStringsW"
+    },
+    {
+      "ordinal": 391,
+      "rva": "0x4b4c",
+      "name": "GetLogicalDrives"
+    },
+    {
+      "ordinal": 392,
+      "rva": "0x30ceb",
+      "name": "GetLongPathNameA"
+    },
+    {
+      "ordinal": 393,
+      "rva": "0x394a3",
+      "name": "GetLongPathNameW"
+    },
+    {
+      "ordinal": 394,
+      "rva": "0x3116a",
+      "name": "GetMailslotInfo"
+    },
+    {
+      "ordinal": 395,
+      "rva": "0x76f7",
+      "name": "GetModuleFileNameA"
+    },
+    {
+      "ordinal": 396,
+      "rva": "0x394a3",
+      "name": "GetModuleFileNameW"
+    },
+    {
+      "ordinal": 397,
+      "rva": "0x7716",
+      "name": "GetModuleHandleA"
+    },
+    {
+      "ordinal": 398,
+      "rva": "0x3946d",
+      "name": "GetModuleHandleW"
+    },
+    {
+      "ordinal": 399,
+      "rva": "0x36604",
+      "name": "GetNamedPipeHandleStateA"
+    },
+    {
+      "ordinal": 400,
+      "rva": "0x394fd",
+      "name": "GetNamedPipeHandleStateW"
+    },
+    {
+      "ordinal": 401,
+      "rva": "0x3106d",
+      "name": "GetNamedPipeInfo"
+    },
+    {
+      "ordinal": 402,
+      "rva": "0x7e17",
+      "name": "GetNumberFormatA"
+    },
+    {
+      "ordinal": 403,
+      "rva": "0x394e2",
+      "name": "GetNumberFormatW"
+    },
+    {
+      "ordinal": 404,
+      "rva": "0x32f32",
+      "name": "GetNumberOfConsoleInputEvents"
+    },
+    {
+      "ordinal": 405,
+      "rva": "0x330f0",
+      "name": "GetNumberOfConsoleMouseButtons"
+    },
+    {
+      "ordinal": 406,
+      "rva": "0x2100f",
+      "name": "GetOEMCP"
+    },
+    {
+      "ordinal": 407,
+      "rva": "0x30b83",
+      "name": "GetOverlappedResult"
+    },
+    {
+      "ordinal": 408,
+      "rva": "0x2e3b3",
+      "name": "GetPriorityClass"
+    },
+    {
+      "ordinal": 409,
+      "rva": "0x3087f",
+      "name": "GetPrivateProfileIntA"
+    },
+    {
+      "ordinal": 410,
+      "rva": "0x394be",
+      "name": "GetPrivateProfileIntW"
+    },
+    {
+      "ordinal": 411,
+      "rva": "0x3172b",
+      "name": "GetPrivateProfileSectionA"
+    },
+    {
+      "ordinal": 412,
+      "rva": "0x31879",
+      "name": "GetPrivateProfileSectionNamesA"
+    },
+    {
+      "ordinal": 413,
+      "rva": "0x394a3",
+      "name": "GetPrivateProfileSectionNamesW"
+    },
+    {
+      "ordinal": 414,
+      "rva": "0x394be",
+      "name": "GetPrivateProfileSectionW"
+    },
+    {
+      "ordinal": 415,
+      "rva": "0x7844",
+      "name": "GetPrivateProfileStringA"
+    },
+    {
+      "ordinal": 416,
+      "rva": "0x394e2",
+      "name": "GetPrivateProfileStringW"
+    },
+    {
+      "ordinal": 417,
+      "rva": "0x317c4",
+      "name": "GetPrivateProfileStructA"
+    },
+    {
+      "ordinal": 418,
+      "rva": "0x394d0",
+      "name": "GetPrivateProfileStructW"
+    },
+    {
+      "ordinal": 419,
+      "rva": "0x6da8",
+      "name": "GetProcAddress"
+    },
+    {
+      "ordinal": 420,
+      "rva": "0x31c30",
+      "name": "GetProcessAffinityMask"
+    },
+    {
+      "ordinal": 421,
+      "rva": "0x20ec1",
+      "name": "GetProcessFlags"
+    },
+    {
+      "ordinal": 422,
+      "rva": "0x1cae1",
+      "name": "GetProcessHeap"
+    },
+    {
+      "ordinal": 423,
+      "rva": "0x39488",
+      "name": "GetProcessHeaps"
+    },
+    {
+      "ordinal": 424,
+      "rva": "0x39488",
+      "name": "GetProcessPriorityBoost"
+    },
+    {
+      "ordinal": 425,
+      "rva": "0x39488",
+      "name": "GetProcessShutdownParameters"
+    },
+    {
+      "ordinal": 426,
+      "rva": "0x394d0",
+      "name": "GetProcessTimes"
+    },
+    {
+      "ordinal": 427,
+      "rva": "0x2634d",
+      "name": "GetProcessVersion"
+    },
+    {
+      "ordinal": 428,
+      "rva": "0x394a3",
+      "name": "GetProcessWorkingSetSize"
+    },
+    {
+      "ordinal": 429,
+      "rva": "0x2b2f3",
+      "name": "GetProductName"
+    },
+    {
+      "ordinal": 430,
+      "rva": "0x3084d",
+      "name": "GetProfileIntA"
+    },
+    {
+      "ordinal": 431,
+      "rva": "0x394a3",
+      "name": "GetProfileIntW"
+    },
+    {
+      "ordinal": 432,
+      "rva": "0x316b1",
+      "name": "GetProfileSectionA"
+    },
+    {
+      "ordinal": 433,
+      "rva": "0x394a3",
+      "name": "GetProfileSectionW"
+    },
+    {
+      "ordinal": 434,
+      "rva": "0x77d0",
+      "name": "GetProfileStringA"
+    },
+    {
+      "ordinal": 435,
+      "rva": "0x394d0",
+      "name": "GetProfileStringW"
+    },
+    {
+      "ordinal": 436,
+      "rva": "0x2f6a2",
+      "name": "GetQueuedCompletionStatus"
+    },
+    {
+      "ordinal": 437,
+      "rva": "0x2381c",
+      "name": "GetSLCallbackTarget"
+    },
+    {
+      "ordinal": 438,
+      "rva": "0x237f4",
+      "name": "GetSLCallbackTemplate"
+    },
+    {
+      "ordinal": 439,
+      "rva": "0x30ca2",
+      "name": "GetShortPathNameA"
+    },
+    {
+      "ordinal": 440,
+      "rva": "0x394a3",
+      "name": "GetShortPathNameW"
+    },
+    {
+      "ordinal": 441,
+      "rva": "0x77ad",
+      "name": "GetStartupInfoA"
+    },
+    {
+      "ordinal": 442,
+      "rva": "0x3946d",
+      "name": "GetStartupInfoW"
+    },
+    {
+      "ordinal": 443,
+      "rva": "0x5770",
+      "name": "GetStdHandle"
+    },
+    {
+      "ordinal": 444,
+      "rva": "0x7d3d",
+      "name": "GetStringTypeA"
+    },
+    {
+      "ordinal": 445,
+      "rva": "0x31c56",
+      "name": "GetStringTypeExA"
+    },
+    {
+      "ordinal": 446,
+      "rva": "0x394d0",
+      "name": "GetStringTypeExW"
+    },
+    {
+      "ordinal": 447,
+      "rva": "0x394be",
+      "name": "GetStringTypeW"
+    },
+    {
+      "ordinal": 448,
+      "rva": "0x44013",
+      "name": "GetSystemDefaultLCID"
+    },
+    {
+      "ordinal": 449,
+      "rva": "0x43ff7",
+      "name": "GetSystemDefaultLangID"
+    },
+    {
+      "ordinal": 450,
+      "rva": "0x7942",
+      "name": "GetSystemDirectoryA"
+    },
+    {
+      "ordinal": 451,
+      "rva": "0x39488",
+      "name": "GetSystemDirectoryW"
+    },
+    {
+      "ordinal": 452,
+      "rva": "0x2640a",
+      "name": "GetSystemInfo"
+    },
+    {
+      "ordinal": 453,
+      "rva": "0x31bee",
+      "name": "GetSystemPowerStatus"
+    },
+    {
+      "ordinal": 454,
+      "rva": "0x30f0e",
+      "name": "GetSystemTime"
+    },
+    {
+      "ordinal": 455,
+      "rva": "0x394a3",
+      "name": "GetSystemTimeAdjustment"
+    },
+    {
+      "ordinal": 456,
+      "rva": "0x30d34",
+      "name": "GetSystemTimeAsFileTime"
+    },
+    {
+      "ordinal": 457,
+      "rva": "0x394c7",
+      "name": "GetTapeParameters"
+    },
+    {
+      "ordinal": 458,
+      "rva": "0x394d9",
+      "name": "GetTapePosition"
+    },
+    {
+      "ordinal": 459,
+      "rva": "0x39476",
+      "name": "GetTapeStatus"
+    },
+    {
+      "ordinal": 460,
+      "rva": "0x318f2",
+      "name": "GetTempFileNameA"
+    },
+    {
+      "ordinal": 461,
+      "rva": "0x394be",
+      "name": "GetTempFileNameW"
+    },
+    {
+      "ordinal": 462,
+      "rva": "0x318b8",
+      "name": "GetTempPathA"
+    },
+    {
+      "ordinal": 463,
+      "rva": "0x39488",
+      "name": "GetTempPathW"
+    },
+    {
+      "ordinal": 464,
+      "rva": "0x30c35",
+      "name": "GetThreadContext"
+    },
+    {
+      "ordinal": 465,
+      "rva": "0x2eeb1",
+      "name": "GetThreadLocale"
+    },
+    {
+      "ordinal": 466,
+      "rva": "0x2e37a",
+      "name": "GetThreadPriority"
+    },
+    {
+      "ordinal": 467,
+      "rva": "0x39488",
+      "name": "GetThreadPriorityBoost"
+    },
+    {
+      "ordinal": 468,
+      "rva": "0x30b60",
+      "name": "GetThreadSelectorEntry"
+    },
+    {
+      "ordinal": 469,
+      "rva": "0x394d0",
+      "name": "GetThreadTimes"
+    },
+    {
+      "ordinal": 470,
+      "rva": "0x6a38",
+      "name": "GetTickCount"
+    },
+    {
+      "ordinal": 471,
+      "rva": "0x7d07",
+      "name": "GetTimeFormatA"
+    },
+    {
+      "ordinal": 472,
+      "rva": "0x394e2",
+      "name": "GetTimeFormatW"
+    },
+    {
+      "ordinal": 473,
+      "rva": "0x30f73",
+      "name": "GetTimeZoneInformation"
+    },
+    {
+      "ordinal": 474,
+      "rva": "0xbb35",
+      "name": "GetUserDefaultLCID"
+    },
+    {
+      "ordinal": 475,
+      "rva": "0x43ffe",
+      "name": "GetUserDefaultLangID"
+    },
+    {
+      "ordinal": 476,
+      "rva": "0x22f1b",
+      "name": "GetVersion"
+    },
+    {
+      "ordinal": 477,
+      "rva": "0x2160b",
+      "name": "GetVersionExA"
+    },
+    {
+      "ordinal": 478,
+      "rva": "0x3946d",
+      "name": "GetVersionExW"
+    },
+    {
+      "ordinal": 479,
+      "rva": "0x7c1c",
+      "name": "GetVolumeInformationA"
+    },
+    {
+      "ordinal": 480,
+      "rva": "0x39506",
+      "name": "GetVolumeInformationW"
+    },
+    {
+      "ordinal": 481,
+      "rva": "0x7978",
+      "name": "GetWindowsDirectoryA"
+    },
+    {
+      "ordinal": 482,
+      "rva": "0x39488",
+      "name": "GetWindowsDirectoryW"
+    },
+    {
+      "ordinal": 483,
+      "rva": "0x30a85",
+      "name": "GetWriteWatch"
+    },
+    {
+      "ordinal": 484,
+      "rva": "0x748b",
+      "name": "GlobalAddAtomA"
+    },
+    {
+      "ordinal": 485,
+      "rva": "0x3946d",
+      "name": "GlobalAddAtomW"
+    },
+    {
+      "ordinal": 486,
+      "rva": "0x48b4",
+      "name": "GlobalAlloc"
+    },
+    {
+      "ordinal": 487,
+      "rva": "0x48e7",
+      "name": "GlobalCompact"
+    },
+    {
+      "ordinal": 488,
+      "rva": "0x2b3e7",
+      "name": "GlobalDeleteAtom"
+    },
+    {
+      "ordinal": 489,
+      "rva": "0x315c5",
+      "name": "GlobalFindAtomA"
+    },
+    {
+      "ordinal": 490,
+      "rva": "0x3946d",
+      "name": "GlobalFindAtomW"
+    },
+    {
+      "ordinal": 491,
+      "rva": "0x3096b",
+      "name": "GlobalFix"
+    },
+    {
+      "ordinal": 492,
+      "rva": "0x30949",
+      "name": "GlobalFlags"
+    },
+    {
+      "ordinal": 493,
+      "rva": "0x6e3d",
+      "name": "GlobalFree"
+    },
+    {
+      "ordinal": 494,
+      "rva": "0x315f4",
+      "name": "GlobalGetAtomNameA"
+    },
+    {
+      "ordinal": 495,
+      "rva": "0x394a3",
+      "name": "GlobalGetAtomNameW"
+    },
+    {
+      "ordinal": 496,
+      "rva": "0x6df9",
+      "name": "GlobalHandle"
+    },
+    {
+      "ordinal": 497,
+      "rva": "0x6dd7",
+      "name": "GlobalLock"
+    },
+    {
+      "ordinal": 498,
+      "rva": "0x309b9",
+      "name": "GlobalMemoryStatus"
+    },
+    {
+      "ordinal": 499,
+      "rva": "0x30905",
+      "name": "GlobalReAlloc"
+    },
+    {
+      "ordinal": 500,
+      "rva": "0x30927",
+      "name": "GlobalSize"
+    },
+    {
+      "ordinal": 501,
+      "rva": "0x48c8",
+      "name": "GlobalUnWire"
+    },
+    {
+      "ordinal": 502,
+      "rva": "0x30992",
+      "name": "GlobalUnfix"
+    },
+    {
+      "ordinal": 503,
+      "rva": "0x6e1b",
+      "name": "GlobalUnlock"
+    },
+    {
+      "ordinal": 504,
+      "rva": "0x48c3",
+      "name": "GlobalWire"
+    },
+    {
+      "ordinal": 505,
+      "rva": "0x3c4da",
+      "name": "Heap32First"
+    },
+    {
+      "ordinal": 506,
+      "rva": "0x3c3ef",
+      "name": "Heap32ListFirst"
+    },
+    {
+      "ordinal": 507,
+      "rva": "0x3c459",
+      "name": "Heap32ListNext"
+    },
+    {
+      "ordinal": 508,
+      "rva": "0x3c56c",
+      "name": "Heap32Next"
+    },
+    {
+      "ordinal": 509,
+      "rva": "0x6ec4",
+      "name": "HeapAlloc"
+    },
+    {
+      "ordinal": 510,
+      "rva": "0x39488",
+      "name": "HeapCompact"
+    },
+    {
+      "ordinal": 511,
+      "rva": "0x18bf2",
+      "name": "HeapCreate"
+    },
+    {
+      "ordinal": 512,
+      "rva": "0x6ea3",
+      "name": "HeapDestroy"
+    },
+    {
+      "ordinal": 513,
+      "rva": "0x6f10",
+      "name": "HeapFree"
+    },
+    {
+      "ordinal": 514,
+      "rva": "0x3946d",
+      "name": "HeapLock"
+    },
+    {
+      "ordinal": 515,
+      "rva": "0x6ee5",
+      "name": "HeapReAlloc"
+    },
+    {
+      "ordinal": 516,
+      "rva": "0x3949a",
+      "name": "HeapSetFlags"
+    },
+    {
+      "ordinal": 517,
+      "rva": "0x6f3b",
+      "name": "HeapSize"
+    },
+    {
+      "ordinal": 518,
+      "rva": "0x3946d",
+      "name": "HeapUnlock"
+    },
+    {
+      "ordinal": 519,
+      "rva": "0x394ac",
+      "name": "HeapValidate"
+    },
+    {
+      "ordinal": 520,
+      "rva": "0x39488",
+      "name": "HeapWalk"
+    },
+    {
+      "ordinal": 521,
+      "rva": "0x2b436",
+      "name": "InitAtomTable"
+    },
+    {
+      "ordinal": 522,
+      "rva": "0x142b1",
+      "name": "InitializeCriticalSection"
+    },
+    {
+      "ordinal": 523,
+      "rva": "0x2973f",
+      "name": "InitializeCriticalSectionAndSpinCount"
+    },
+    {
+      "ordinal": 524,
+      "rva": "0x4395",
+      "name": "InterlockedCompareExchange"
+    },
+    {
+      "ordinal": 525,
+      "rva": "0x4361",
+      "name": "InterlockedDecrement"
+    },
+    {
+      "ordinal": 526,
+      "rva": "0x4388",
+      "name": "InterlockedExchange"
+    },
+    {
+      "ordinal": 527,
+      "rva": "0x43ca",
+      "name": "InterlockedExchangeAdd"
+    },
+    {
+      "ordinal": 528,
+      "rva": "0x4338",
+      "name": "InterlockedIncrement"
+    },
+    {
+      "ordinal": 529,
+      "rva": "0x44019",
+      "name": "InvalidateNLSCache"
+    },
+    {
+      "ordinal": 530,
+      "rva": "0xce18",
+      "name": "IsBadCodePtr"
+    },
+    {
+      "ordinal": 531,
+      "rva": "0xb9c9",
+      "name": "IsBadHugeReadPtr"
+    },
+    {
+      "ordinal": 532,
+      "rva": "0xa5be",
+      "name": "IsBadHugeWritePtr"
+    },
+    {
+      "ordinal": 533,
+      "rva": "0xb9c9",
+      "name": "IsBadReadPtr"
+    },
+    {
+      "ordinal": 534,
+      "rva": "0xbaba",
+      "name": "IsBadStringPtrA"
+    },
+    {
+      "ordinal": 535,
+      "rva": "0x2d952",
+      "name": "IsBadStringPtrW"
+    },
+    {
+      "ordinal": 536,
+      "rva": "0xa5be",
+      "name": "IsBadWritePtr"
+    },
+    {
+      "ordinal": 537,
+      "rva": "0x1af78",
+      "name": "IsDBCSLeadByte"
+    },
+    {
+      "ordinal": 538,
+      "rva": "0x47d81",
+      "name": "IsDBCSLeadByteEx"
+    },
+    {
+      "ordinal": 539,
+      "rva": "0x246f6",
+      "name": "IsDebuggerPresent"
+    },
+    {
+      "ordinal": 540,
+      "rva": "0x2373d",
+      "name": "IsLSCallback"
+    },
+    {
+      "ordinal": 541,
+      "rva": "0x3946d",
+      "name": "IsProcessorFeaturePresent"
+    },
+    {
+      "ordinal": 542,
+      "rva": "0x23771",
+      "name": "IsSLCallback"
+    },
+    {
+      "ordinal": 543,
+      "rva": "0x2f4ea",
+      "name": "IsSystemResumeAutomatic"
+    },
+    {
+      "ordinal": 544,
+      "rva": "0x47c0c",
+      "name": "IsValidCodePage"
+    },
+    {
+      "ordinal": 545,
+      "rva": "0x43e2c",
+      "name": "IsValidLocale"
+    },
+    {
+      "ordinal": 546,
+      "rva": "0x180a",
+      "name": "K32Thk1632Epilog"
+    },
+    {
+      "ordinal": 547,
+      "rva": "0x17e5",
+      "name": "K32Thk1632Prolog"
+    },
+    {
+      "ordinal": 548,
+      "rva": "0x393bf",
+      "name": "K32_NtCreateFile"
+    },
+    {
+      "ordinal": 549,
+      "rva": "0x393f2",
+      "name": "K32_RtlNtStatusToDosError"
+    },
+    {
+      "ordinal": 550,
+      "rva": "0x7d63",
+      "name": "LCMapStringA"
+    },
+    {
+      "ordinal": 551,
+      "rva": "0x394e2",
+      "name": "LCMapStringW"
+    },
+    {
+      "ordinal": 552,
+      "rva": "0xb9b2",
+      "name": "LeaveCriticalSection"
+    },
+    {
+      "ordinal": 553,
+      "rva": "0x76d0",
+      "name": "LoadLibraryA"
+    },
+    {
+      "ordinal": 554,
+      "rva": "0x21318",
+      "name": "LoadLibraryExA"
+    },
+    {
+      "ordinal": 555,
+      "rva": "0x394a3",
+      "name": "LoadLibraryExW"
+    },
+    {
+      "ordinal": 556,
+      "rva": "0x3946d",
+      "name": "LoadLibraryW"
+    },
+    {
+      "ordinal": 557,
+      "rva": "0x30d78",
+      "name": "LoadModule"
+    },
+    {
+      "ordinal": 558,
+      "rva": "0x10b22",
+      "name": "LoadResource"
+    },
+    {
+      "ordinal": 559,
+      "rva": "0x22bc7",
+      "name": "PulseEvent"
+    },
+    {
+      "ordinal": 560,
+      "rva": "0x48b4",
+      "name": "LocalAlloc"
+    },
+    {
+      "ordinal": 561,
+      "rva": "0x27d9",
+      "name": "QT_Thunk"
+    },
+    {
+      "ordinal": 562,
+      "rva": "0x2a0e5",
+      "name": "LocalCompact"
+    },
+    {
+      "ordinal": 563,
+      "rva": "0x7ee5",
+      "name": "LocalFileTimeToFileTime"
+    },
+    {
+      "ordinal": 564,
+      "rva": "0x2a0f9",
+      "name": "LocalFlags"
+    },
+    {
+      "ordinal": 565,
+      "rva": "0x49d0",
+      "name": "LocalFree"
+    },
+    {
+      "ordinal": 566,
+      "rva": "0x309dc",
+      "name": "LocalHandle"
+    },
+    {
+      "ordinal": 567,
+      "rva": "0x3082b",
+      "name": "LocalLock"
+    },
+    {
+      "ordinal": 568,
+      "rva": "0x6e5f",
+      "name": "LocalReAlloc"
+    },
+    {
+      "ordinal": 569,
+      "rva": "0x30a20",
+      "name": "LocalShrink"
+    },
+    {
+      "ordinal": 570,
+      "rva": "0x6e81",
+      "name": "LocalSize"
+    },
+    {
+      "ordinal": 571,
+      "rva": "0x309fe",
+      "name": "LocalUnlock"
+    },
+    {
+      "ordinal": 572,
+      "rva": "0x2c654",
+      "name": "LockFile"
+    },
+    {
+      "ordinal": 573,
+      "rva": "0x394e2",
+      "name": "LockFileEx"
+    },
+    {
+      "ordinal": 574,
+      "rva": "0x22f48",
+      "name": "LockResource"
+    },
+    {
+      "ordinal": 575,
+      "rva": "0x18fff",
+      "name": "MakeCriticalSectionGlobal"
+    },
+    {
+      "ordinal": 576,
+      "rva": "0x1a1b",
+      "name": "MapHInstLS"
+    },
+    {
+      "ordinal": 577,
+      "rva": "0x1a16",
+      "name": "MapHInstLS_PN"
+    },
+    {
+      "ordinal": 578,
+      "rva": "0x1a43",
+      "name": "MapHInstSL"
+    },
+    {
+      "ordinal": 579,
+      "rva": "0x1a3c",
+      "name": "MapHInstSL_PN"
+    },
+    {
+      "ordinal": 580,
+      "rva": "0x1a94",
+      "name": "MapHModuleLS"
+    },
+    {
+      "ordinal": 581,
+      "rva": "0x1aa3",
+      "name": "MapHModuleSL"
+    },
+    {
+      "ordinal": 582,
+      "rva": "0x1f16",
+      "name": "MapLS"
+    },
+    {
+      "ordinal": 583,
+      "rva": "0x1afc",
+      "name": "MapSL"
+    },
+    {
+      "ordinal": 584,
+      "rva": "0x1ab3",
+      "name": "MapSLFix"
+    },
+    {
+      "ordinal": 585,
+      "rva": "0x120a9",
+      "name": "MapViewOfFile"
+    },
+    {
+      "ordinal": 586,
+      "rva": "0x11e80",
+      "name": "MapViewOfFileEx"
+    },
+    {
+      "ordinal": 587,
+      "rva": "0x3c78d",
+      "name": "Module32First"
+    },
+    {
+      "ordinal": 588,
+      "rva": "0x3c800",
+      "name": "Module32Next"
+    },
+    {
+      "ordinal": 589,
+      "rva": "0x31a44",
+      "name": "MoveFileA"
+    },
+    {
+      "ordinal": 590,
+      "rva": "0x31a6c",
+      "name": "MoveFileExA"
+    },
+    {
+      "ordinal": 591,
+      "rva": "0x394a3",
+      "name": "MoveFileExW"
+    },
+    {
+      "ordinal": 592,
+      "rva": "0x39488",
+      "name": "MoveFileW"
+    },
+    {
+      "ordinal": 593,
+      "rva": "0x2335f",
+      "name": "MulDiv"
+    },
+    {
+      "ordinal": 594,
+      "rva": "0x7d81",
+      "name": "MultiByteToWideChar"
+    },
+    {
+      "ordinal": 595,
+      "rva": "0x498c0",
+      "name": "NotifyNLSUserCache"
+    },
+    {
+      "ordinal": 596,
+      "rva": "0x75c6",
+      "name": "OpenEventA"
+    },
+    {
+      "ordinal": 597,
+      "rva": "0x394a3",
+      "name": "OpenEventW"
+    },
+    {
+      "ordinal": 598,
+      "rva": "0x311a6",
+      "name": "OpenFile"
+    },
+    {
+      "ordinal": 599,
+      "rva": "0x312e1",
+      "name": "OpenFileMappingA"
+    },
+    {
+      "ordinal": 600,
+      "rva": "0x394a3",
+      "name": "OpenFileMappingW"
+    },
+    {
+      "ordinal": 601,
+      "rva": "0x31296",
+      "name": "OpenMutexA"
+    },
+    {
+      "ordinal": 602,
+      "rva": "0x394a3",
+      "name": "OpenMutexW"
+    },
+    {
+      "ordinal": 603,
+      "rva": "0x25d6c",
+      "name": "OpenProcess"
+    },
+    {
+      "ordinal": 604,
+      "rva": "0x39464",
+      "name": "OpenProfileUserMapping"
+    },
+    {
+      "ordinal": 605,
+      "rva": "0x312c1",
+      "name": "OpenSemaphoreA"
+    },
+    {
+      "ordinal": 606,
+      "rva": "0x394a3",
+      "name": "OpenSemaphoreW"
+    },
+    {
+      "ordinal": 607,
+      "rva": "0x29d63",
+      "name": "OpenVxDHandle"
+    },
+    {
+      "ordinal": 608,
+      "rva": "0x764e",
+      "name": "OpenWaitableTimerA"
+    },
+    {
+      "ordinal": 609,
+      "rva": "0x394a3",
+      "name": "OpenWaitableTimerW"
+    },
+    {
+      "ordinal": 610,
+      "rva": "0x3142f",
+      "name": "OutputDebugStringA"
+    },
+    {
+      "ordinal": 611,
+      "rva": "0x3946d",
+      "name": "OutputDebugStringW"
+    },
+    {
+      "ordinal": 612,
+      "rva": "0x329a7",
+      "name": "PeekConsoleInputA"
+    },
+    {
+      "ordinal": 613,
+      "rva": "0x394be",
+      "name": "PeekConsoleInputW"
+    },
+    {
+      "ordinal": 614,
+      "rva": "0x310a9",
+      "name": "PeekNamedPipe"
+    },
+    {
+      "ordinal": 615,
+      "rva": "0x394be",
+      "name": "PostQueuedCompletionStatus"
+    },
+    {
+      "ordinal": 616,
+      "rva": "0x394b5",
+      "name": "PrepareTape"
+    },
+    {
+      "ordinal": 617,
+      "rva": "0x3c578",
+      "name": "Process32First"
+    },
+    {
+      "ordinal": 618,
+      "rva": "0x3c600",
+      "name": "Process32Next"
+    },
+    {
+      "ordinal": 619,
+      "rva": "0x37b89",
+      "name": "PurgeComm"
+    },
+    {
+      "ordinal": 620,
+      "rva": "0x319c2",
+      "name": "QueryDosDeviceA"
+    },
+    {
+      "ordinal": 621,
+      "rva": "0x394a3",
+      "name": "QueryDosDeviceW"
+    },
+    {
+      "ordinal": 622,
+      "rva": "0x39488",
+      "name": "QueryNumberOfEventLogRecords"
+    },
+    {
+      "ordinal": 623,
+      "rva": "0x39488",
+      "name": "QueryOldestEventLogRecord"
+    },
+    {
+      "ordinal": 624,
+      "rva": "0x31b27",
+      "name": "QueryPerformanceCounter"
+    },
+    {
+      "ordinal": 625,
+      "rva": "0x31b4a",
+      "name": "QueryPerformanceFrequency"
+    },
+    {
+      "ordinal": 626,
+      "rva": "0x26821",
+      "name": "QueueUserAPC"
+    },
+    {
+      "ordinal": 627,
+      "rva": "0x30acb",
+      "name": "RaiseException"
+    },
+    {
+      "ordinal": 628,
+      "rva": "0x326a6",
+      "name": "ReadConsoleA"
+    },
+    {
+      "ordinal": 629,
+      "rva": "0x329f3",
+      "name": "ReadConsoleInputA"
+    },
+    {
+      "ordinal": 630,
+      "rva": "0x394be",
+      "name": "ReadConsoleInputW"
+    },
+    {
+      "ordinal": 631,
+      "rva": "0x33128",
+      "name": "ReadConsoleOutputA"
+    },
+    {
+      "ordinal": 632,
+      "rva": "0x32d12",
+      "name": "ReadConsoleOutputAttribute"
+    },
+    {
+      "ordinal": 633,
+      "rva": "0x32c7b",
+      "name": "ReadConsoleOutputCharacterA"
+    },
+    {
+      "ordinal": 634,
+      "rva": "0x394d0",
+      "name": "ReadConsoleOutputCharacterW"
+    },
+    {
+      "ordinal": 635,
+      "rva": "0x394d0",
+      "name": "ReadConsoleOutputW"
+    },
+    {
+      "ordinal": 636,
+      "rva": "0x394d0",
+      "name": "ReadConsoleW"
+    },
+    {
+      "ordinal": 637,
+      "rva": "0x39506",
+      "name": "ReadDirectoryChangesW"
+    },
+    {
+      "ordinal": 638,
+      "rva": "0x7039",
+      "name": "ReadFile"
+    },
+    {
+      "ordinal": 639,
+      "rva": "0x311e2",
+      "name": "ReadFileEx"
+    },
+    {
+      "ordinal": 640,
+      "rva": "0x394d0",
+      "name": "ReadFileScatter"
+    },
+    {
+      "ordinal": 641,
+      "rva": "0x24a07",
+      "name": "ReadProcessMemory"
+    },
+    {
+      "ordinal": 642,
+      "rva": "0x1e54d",
+      "name": "RegisterServiceProcess"
+    },
+    {
+      "ordinal": 643,
+      "rva": "0x3afa5",
+      "name": "RegisterSysMsgHandler"
+    },
+    {
+      "ordinal": 644,
+      "rva": "0x14fc3",
+      "name": "ReinitializeCriticalSection"
+    },
+    {
+      "ordinal": 645,
+      "rva": "0x22c37",
+      "name": "ReleaseMutex"
+    },
+    {
+      "ordinal": 646,
+      "rva": "0x6f90",
+      "name": "ReleaseSemaphore"
+    },
+    {
+      "ordinal": 647,
+      "rva": "0x31968",
+      "name": "RemoveDirectoryA"
+    },
+    {
+      "ordinal": 648,
+      "rva": "0x3946d",
+      "name": "RemoveDirectoryW"
+    },
+    {
+      "ordinal": 649,
+      "rva": "0x2f0e7",
+      "name": "RequestDeviceWakeup"
+    },
+    {
+      "ordinal": 650,
+      "rva": "0x2f023",
+      "name": "RequestWakeupLatency"
+    },
+    {
+      "ordinal": 651,
+      "rva": "0x22bff",
+      "name": "ResetEvent"
+    },
+    {
+      "ordinal": 652,
+      "rva": "0x49908",
+      "name": "ResetNLSUserInfoCache"
+    },
+    {
+      "ordinal": 653,
+      "rva": "0x29e67",
+      "name": "ResetWriteWatch"
+    },
+    {
+      "ordinal": 654,
+      "rva": "0x20faf",
+      "name": "ResumeThread"
+    },
+    {
+      "ordinal": 655,
+      "rva": "0x30770",
+      "name": "RtlFillMemory"
+    },
+    {
+      "ordinal": 656,
+      "rva": "0x7e40",
+      "name": "RtlMoveMemory"
+    },
+    {
+      "ordinal": 657,
+      "rva": "0x18388",
+      "name": "RtlUnwind"
+    },
+    {
+      "ordinal": 658,
+      "rva": "0x7e7d",
+      "name": "RtlZeroMemory"
+    },
+    {
+      "ordinal": 659,
+      "rva": "0x1e03",
+      "name": "SMapLS"
+    },
+    {
+      "ordinal": 660,
+      "rva": "0x1ebc",
+      "name": "SMapLS_IP_EBP_12"
+    },
+    {
+      "ordinal": 661,
+      "rva": "0x1eb2",
+      "name": "SMapLS_IP_EBP_16"
+    },
+    {
+      "ordinal": 662,
+      "rva": "0x1ead",
+      "name": "SMapLS_IP_EBP_20"
+    },
+    {
+      "ordinal": 663,
+      "rva": "0x1ea8",
+      "name": "SMapLS_IP_EBP_24"
+    },
+    {
+      "ordinal": 664,
+      "rva": "0x1ea3",
+      "name": "SMapLS_IP_EBP_28"
+    },
+    {
+      "ordinal": 665,
+      "rva": "0x1e9e",
+      "name": "SMapLS_IP_EBP_32"
+    },
+    {
+      "ordinal": 666,
+      "rva": "0x1e99",
+      "name": "SMapLS_IP_EBP_36"
+    },
+    {
+      "ordinal": 667,
+      "rva": "0x1e94",
+      "name": "SMapLS_IP_EBP_40"
+    },
+    {
+      "ordinal": 668,
+      "rva": "0x1eb7",
+      "name": "SMapLS_IP_EBP_8"
+    },
+    {
+      "ordinal": 669,
+      "rva": "0x1e7f",
+      "name": "SUnMapLS"
+    },
+    {
+      "ordinal": 670,
+      "rva": "0x1e7c",
+      "name": "SUnMapLS_IP_EBP_12"
+    },
+    {
+      "ordinal": 671,
+      "rva": "0x1e72",
+      "name": "SUnMapLS_IP_EBP_16"
+    },
+    {
+      "ordinal": 672,
+      "rva": "0x1e6d",
+      "name": "SUnMapLS_IP_EBP_20"
+    },
+    {
+      "ordinal": 673,
+      "rva": "0x1e68",
+      "name": "SUnMapLS_IP_EBP_24"
+    },
+    {
+      "ordinal": 674,
+      "rva": "0x1e63",
+      "name": "SUnMapLS_IP_EBP_28"
+    },
+    {
+      "ordinal": 675,
+      "rva": "0x1e5e",
+      "name": "SUnMapLS_IP_EBP_32"
+    },
+    {
+      "ordinal": 676,
+      "rva": "0x1e59",
+      "name": "SUnMapLS_IP_EBP_36"
+    },
+    {
+      "ordinal": 677,
+      "rva": "0x1e54",
+      "name": "SUnMapLS_IP_EBP_40"
+    },
+    {
+      "ordinal": 678,
+      "rva": "0x1e77",
+      "name": "SUnMapLS_IP_EBP_8"
+    },
+    {
+      "ordinal": 679,
+      "rva": "0x3317e",
+      "name": "ScrollConsoleScreenBufferA"
+    },
+    {
+      "ordinal": 680,
+      "rva": "0x394d0",
+      "name": "ScrollConsoleScreenBufferW"
+    },
+    {
+      "ordinal": 681,
+      "rva": "0x7bb5",
+      "name": "SearchPathA"
+    },
+    {
+      "ordinal": 682,
+      "rva": "0x394e2",
+      "name": "SearchPathW"
+    },
+    {
+      "ordinal": 683,
+      "rva": "0x4660e",
+      "name": "SetCalendarInfoA"
+    },
+    {
+      "ordinal": 684,
+      "rva": "0x394be",
+      "name": "SetCalendarInfoW"
+    },
+    {
+      "ordinal": 685,
+      "rva": "0x37bd1",
+      "name": "SetCommBreak"
+    },
+    {
+      "ordinal": 686,
+      "rva": "0x38715",
+      "name": "SetCommConfig"
+    },
+    {
+      "ordinal": 687,
+      "rva": "0x37bdf",
+      "name": "SetCommMask"
+    },
+    {
+      "ordinal": 688,
+      "rva": "0x30ea2",
+      "name": "SetCommState"
+    },
+    {
+      "ordinal": 689,
+      "rva": "0x30ec3",
+      "name": "SetCommTimeouts"
+    },
+    {
+      "ordinal": 690,
+      "rva": "0x31bce",
+      "name": "SetComputerNameA"
+    },
+    {
+      "ordinal": 691,
+      "rva": "0x3946d",
+      "name": "SetComputerNameW"
+    },
+    {
+      "ordinal": 692,
+      "rva": "0x32b1c",
+      "name": "SetConsoleActiveScreenBuffer"
+    },
+    {
+      "ordinal": 693,
+      "rva": "0x3946d",
+      "name": "SetConsoleCP"
+    },
+    {
+      "ordinal": 694,
+      "rva": "0x32b4c",
+      "name": "SetConsoleCtrlHandler"
+    },
+    {
+      "ordinal": 695,
+      "rva": "0x327d9",
+      "name": "SetConsoleCursorInfo"
+    },
+    {
+      "ordinal": 696,
+      "rva": "0x3283a",
+      "name": "SetConsoleCursorPosition"
+    },
+    {
+      "ordinal": 697,
+      "rva": "0x326da",
+      "name": "SetConsoleMode"
+    },
+    {
+      "ordinal": 698,
+      "rva": "0x3946d",
+      "name": "SetConsoleOutputCP"
+    },
+    {
+      "ordinal": 699,
+      "rva": "0x331d6",
+      "name": "SetConsoleScreenBufferSize"
+    },
+    {
+      "ordinal": 700,
+      "rva": "0x32f74",
+      "name": "SetConsoleTextAttribute"
+    },
+    {
+      "ordinal": 701,
+      "rva": "0x32920",
+      "name": "SetConsoleTitleA"
+    },
+    {
+      "ordinal": 702,
+      "rva": "0x3946d",
+      "name": "SetConsoleTitleW"
+    },
+    {
+      "ordinal": 703,
+      "rva": "0x33292",
+      "name": "SetConsoleWindowInfo"
+    },
+    {
+      "ordinal": 704,
+      "rva": "0x39488",
+      "name": "SetCriticalSectionSpinCount"
+    },
+    {
+      "ordinal": 705,
+      "rva": "0x79ae",
+      "name": "SetCurrentDirectoryA"
+    },
+    {
+      "ordinal": 706,
+      "rva": "0x3946d",
+      "name": "SetCurrentDirectoryW"
+    },
+    {
+      "ordinal": 707,
+      "rva": "0x2e70b",
+      "name": "SetDaylightFlag"
+    },
+    {
+      "ordinal": 708,
+      "rva": "0x38617",
+      "name": "SetDefaultCommConfigA"
+    },
+    {
+      "ordinal": 709,
+      "rva": "0x394a3",
+      "name": "SetDefaultCommConfigW"
+    },
+    {
+      "ordinal": 710,
+      "rva": "0x2c7f8",
+      "name": "SetEndOfFile"
+    },
+    {
+      "ordinal": 711,
+      "rva": "0x313d7",
+      "name": "SetEnvironmentVariableA"
+    },
+    {
+      "ordinal": 712,
+      "rva": "0x39488",
+      "name": "SetEnvironmentVariableW"
+    },
+    {
+      "ordinal": 713,
+      "rva": "0x14a5f",
+      "name": "SetErrorMode"
+    },
+    {
+      "ordinal": 714,
+      "rva": "0x22b8f",
+      "name": "SetEvent"
+    },
+    {
+      "ordinal": 715,
+      "rva": "0x32608",
+      "name": "SetFileApisToANSI"
+    },
+    {
+      "ordinal": 716,
+      "rva": "0x32614",
+      "name": "SetFileApisToOEM"
+    },
+    {
+      "ordinal": 717,
+      "rva": "0x7b10",
+      "name": "SetFileAttributesA"
+    },
+    {
+      "ordinal": 718,
+      "rva": "0x39488",
+      "name": "SetFileAttributesW"
+    },
+    {
+      "ordinal": 719,
+      "rva": "0x713b",
+      "name": "SetFilePointer"
+    },
+    {
+      "ordinal": 720,
+      "rva": "0x719b",
+      "name": "SetFileTime"
+    },
+    {
+      "ordinal": 721,
+      "rva": "0x3632b",
+      "name": "SetHandleContext"
+    },
+    {
+      "ordinal": 722,
+      "rva": "0x2c63c",
+      "name": "SetHandleCount"
+    },
+    {
+      "ordinal": 723,
+      "rva": "0x394a3",
+      "name": "SetHandleInformation"
+    },
+    {
+      "ordinal": 724,
+      "rva": "0xffd2",
+      "name": "SetLastError"
+    },
+    {
+      "ordinal": 725,
+      "rva": "0x30f52",
+      "name": "SetLocalTime"
+    },
+    {
+      "ordinal": 726,
+      "rva": "0x44029",
+      "name": "SetLocaleInfoA"
+    },
+    {
+      "ordinal": 727,
+      "rva": "0x394a3",
+      "name": "SetLocaleInfoW"
+    },
+    {
+      "ordinal": 728,
+      "rva": "0x36b87",
+      "name": "SetMailslotInfo"
+    },
+    {
+      "ordinal": 729,
+      "rva": "0x2f33e",
+      "name": "SetMessageWaitingIndicator"
+    },
+    {
+      "ordinal": 730,
+      "rva": "0x3103d",
+      "name": "SetNamedPipeHandleState"
+    },
+    {
+      "ordinal": 731,
+      "rva": "0x1f579",
+      "name": "SetPriorityClass"
+    },
+    {
+      "ordinal": 732,
+      "rva": "0x39488",
+      "name": "SetProcessAffinityMask"
+    },
+    {
+      "ordinal": 733,
+      "rva": "0x39488",
+      "name": "SetProcessPriorityBoost"
+    },
+    {
+      "ordinal": 734,
+      "rva": "0x39488",
+      "name": "SetProcessShutdownParameters"
+    },
+    {
+      "ordinal": 735,
+      "rva": "0x394a3",
+      "name": "SetProcessWorkingSetSize"
+    },
+    {
+      "ordinal": 736,
+      "rva": "0x57b4",
+      "name": "SetStdHandle"
+    },
+    {
+      "ordinal": 737,
+      "rva": "0x2f574",
+      "name": "SetSystemPowerState"
+    },
+    {
+      "ordinal": 738,
+      "rva": "0x30f31",
+      "name": "SetSystemTime"
+    },
+    {
+      "ordinal": 739,
+      "rva": "0x39488",
+      "name": "SetSystemTimeAdjustment"
+    },
+    {
+      "ordinal": 740,
+      "rva": "0x394b5",
+      "name": "SetTapeParameters"
+    },
+    {
+      "ordinal": 741,
+      "rva": "0x394eb",
+      "name": "SetTapePosition"
+    },
+    {
+      "ordinal": 742,
+      "rva": "0x264fa",
+      "name": "SetThreadAffinityMask"
+    },
+    {
+      "ordinal": 743,
+      "rva": "0x30c5b",
+      "name": "SetThreadContext"
+    },
+    {
+      "ordinal": 744,
+      "rva": "0x2f471",
+      "name": "SetThreadExecutionState"
+    },
+    {
+      "ordinal": 745,
+      "rva": "0x39488",
+      "name": "SetThreadIdealProcessor"
+    },
+    {
+      "ordinal": 746,
+      "rva": "0x3946d",
+      "name": "SetThreadLocale"
+    },
+    {
+      "ordinal": 747,
+      "rva": "0x1f4fc",
+      "name": "SetThreadPriority"
+    },
+    {
+      "ordinal": 748,
+      "rva": "0x39488",
+      "name": "SetThreadPriorityBoost"
+    },
+    {
+      "ordinal": 749,
+      "rva": "0x30f99",
+      "name": "SetTimeZoneInformation"
+    },
+    {
+      "ordinal": 750,
+      "rva": "0x2da56",
+      "name": "SetUnhandledExceptionFilter"
+    },
+    {
+      "ordinal": 751,
+      "rva": "0x31aff",
+      "name": "SetVolumeLabelA"
+    },
+    {
+      "ordinal": 752,
+      "rva": "0x39488",
+      "name": "SetVolumeLabelW"
+    },
+    {
+      "ordinal": 753,
+      "rva": "0x7679",
+      "name": "SetWaitableTimer"
+    },
+    {
+      "ordinal": 754,
+      "rva": "0x3795d",
+      "name": "SetupComm"
+    },
+    {
+      "ordinal": 755,
+      "rva": "0x394c7",
+      "name": "SignalObjectAndWait"
+    },
+    {
+      "ordinal": 756,
+      "rva": "0x3b103",
+      "name": "SignalSysMsgHandlers"
+    },
+    {
+      "ordinal": 757,
+      "rva": "0x2fa9f",
+      "name": "SizeofResource"
+    },
+    {
+      "ordinal": 758,
+      "rva": "0x22d08",
+      "name": "Sleep"
+    },
+    {
+      "ordinal": 759,
+      "rva": "0x18b8d",
+      "name": "SleepEx"
+    },
+    {
+      "ordinal": 760,
+      "rva": "0x25add",
+      "name": "SuspendThread"
+    },
+    {
+      "ordinal": 761,
+      "rva": "0x24671",
+      "name": "SwitchToFiber"
+    },
+    {
+      "ordinal": 762,
+      "rva": "0x39464",
+      "name": "SwitchToThread"
+    },
+    {
+      "ordinal": 763,
+      "rva": "0x30fbd",
+      "name": "SystemTimeToFileTime"
+    },
+    {
+      "ordinal": 764,
+      "rva": "0x394a3",
+      "name": "SystemTimeToTzSpecificLocalTime"
+    },
+    {
+      "ordinal": 765,
+      "rva": "0x25dd3",
+      "name": "TerminateProcess"
+    },
+    {
+      "ordinal": 766,
+      "rva": "0x25a8e",
+      "name": "TerminateThread"
+    },
+    {
+      "ordinal": 767,
+      "rva": "0x3c69c",
+      "name": "Thread32First"
+    },
+    {
+      "ordinal": 768,
+      "rva": "0x3c709",
+      "name": "Thread32Next"
+    },
+    {
+      "ordinal": 769,
+      "rva": "0x2ebe",
+      "name": "ThunkConnect32"
+    },
+    {
+      "ordinal": 770,
+      "rva": "0x1c5f2",
+      "name": "TlsAlloc"
+    },
+    {
+      "ordinal": 771,
+      "rva": "0x1c5f2",
+      "name": "TlsAllocInternal"
+    },
+    {
+      "ordinal": 772,
+      "rva": "0x2e1d3",
+      "name": "TlsFree"
+    },
+    {
+      "ordinal": 773,
+      "rva": "0x2e1d3",
+      "name": "TlsFreeInternal"
+    },
+    {
+      "ordinal": 774,
+      "rva": "0x24645",
+      "name": "TlsGetValue"
+    },
+    {
+      "ordinal": 775,
+      "rva": "0x24617",
+      "name": "TlsSetValue"
+    },
+    {
+      "ordinal": 776,
+      "rva": "0x3bdad",
+      "name": "Toolhelp32ReadProcessMemory"
+    },
+    {
+      "ordinal": 777,
+      "rva": "0x310fc",
+      "name": "TransactNamedPipe"
+    },
+    {
+      "ordinal": 778,
+      "rva": "0x37c6f",
+      "name": "TransmitCommChar"
+    },
+    {
+      "ordinal": 779,
+      "rva": "0x3946d",
+      "name": "TryEnterCriticalSection"
+    },
+    {
+      "ordinal": 780,
+      "rva": "0x23a01",
+      "name": "UTRegister"
+    },
+    {
+      "ordinal": 781,
+      "rva": "0x23a2c",
+      "name": "UTUnRegister"
+    },
+    {
+      "ordinal": 782,
+      "rva": "0x1f22",
+      "name": "UnMapLS"
+    },
+    {
+      "ordinal": 783,
+      "rva": "0x1b89",
+      "name": "UnMapSLFixArray"
+    },
+    {
+      "ordinal": 784,
+      "rva": "0x2db34",
+      "name": "UnhandledExceptionFilter"
+    },
+    {
+      "ordinal": 785,
+      "rva": "0x20bb0",
+      "name": "UninitializeCriticalSection"
+    },
+    {
+      "ordinal": 786,
+      "rva": "0x2c6f0",
+      "name": "UnlockFile"
+    },
+    {
+      "ordinal": 787,
+      "rva": "0x394d0",
+      "name": "UnlockFileEx"
+    },
+    {
+      "ordinal": 788,
+      "rva": "0x13d49",
+      "name": "UnmapViewOfFile"
+    },
+    {
+      "ordinal": 789,
+      "rva": "0x394e2",
+      "name": "UpdateResourceA"
+    },
+    {
+      "ordinal": 790,
+      "rva": "0x394e2",
+      "name": "UpdateResourceW"
+    },
+    {
+      "ordinal": 791,
+      "rva": "0x232f3",
+      "name": "VerLanguageNameA"
+    },
+    {
+      "ordinal": 792,
+      "rva": "0x394a3",
+      "name": "VerLanguageNameW"
+    },
+    {
+      "ordinal": 793,
+      "rva": "0xfff0",
+      "name": "VirtualAlloc"
+    },
+    {
+      "ordinal": 794,
+      "rva": "0x394d0",
+      "name": "VirtualAllocEx"
+    },
+    {
+      "ordinal": 795,
+      "rva": "0x141cb",
+      "name": "VirtualFree"
+    },
+    {
+      "ordinal": 796,
+      "rva": "0x394be",
+      "name": "VirtualFreeEx"
+    },
+    {
+      "ordinal": 797,
+      "rva": "0x39491",
+      "name": "VirtualLock"
+    },
+    {
+      "ordinal": 798,
+      "rva": "0x30a42",
+      "name": "VirtualProtect"
+    },
+    {
+      "ordinal": 799,
+      "rva": "0x29e7c",
+      "name": "VirtualProtectEx"
+    },
+    {
+      "ordinal": 800,
+      "rva": "0x30a62",
+      "name": "VirtualQuery"
+    },
+    {
+      "ordinal": 801,
+      "rva": "0x152a3",
+      "name": "VirtualQueryEx"
+    },
+    {
+      "ordinal": 802,
+      "rva": "0x2a09a",
+      "name": "VirtualUnlock"
+    },
+    {
+      "ordinal": 803,
+      "rva": "0x30ee4",
+      "name": "WaitCommEvent"
+    },
+    {
+      "ordinal": 804,
+      "rva": "0x30c81",
+      "name": "WaitForDebugEvent"
+    },
+    {
+      "ordinal": 805,
+      "rva": "0xc7ac",
+      "name": "WaitForMultipleObjects"
+    },
+    {
+      "ordinal": 806,
+      "rva": "0x753a",
+      "name": "WaitForMultipleObjectsEx"
+    },
+    {
+      "ordinal": 807,
+      "rva": "0xc8bd",
+      "name": "WaitForSingleObject"
+    },
+    {
+      "ordinal": 808,
+      "rva": "0x22caf",
+      "name": "WaitForSingleObjectEx"
+    },
+    {
+      "ordinal": 809,
+      "rva": "0x363b4",
+      "name": "WaitNamedPipeA"
+    },
+    {
+      "ordinal": 810,
+      "rva": "0x39488",
+      "name": "WaitNamedPipeW"
+    },
+    {
+      "ordinal": 811,
+      "rva": "0x7d9f",
+      "name": "WideCharToMultiByte"
+    },
+    {
+      "ordinal": 812,
+      "rva": "0x30da8",
+      "name": "WinExec"
+    },
+    {
+      "ordinal": 813,
+      "rva": "0x32663",
+      "name": "WriteConsoleA"
+    },
+    {
+      "ordinal": 814,
+      "rva": "0x32fc2",
+      "name": "WriteConsoleInputA"
+    },
+    {
+      "ordinal": 815,
+      "rva": "0x394be",
+      "name": "WriteConsoleInputW"
+    },
+    {
+      "ordinal": 816,
+      "rva": "0x32b88",
+      "name": "WriteConsoleOutputA"
+    },
+    {
+      "ordinal": 817,
+      "rva": "0x3300f",
+      "name": "WriteConsoleOutputAttribute"
+    },
+    {
+      "ordinal": 818,
+      "rva": "0x32be1",
+      "name": "WriteConsoleOutputCharacterA"
+    },
+    {
+      "ordinal": 819,
+      "rva": "0x394d0",
+      "name": "WriteConsoleOutputCharacterW"
+    },
+    {
+      "ordinal": 820,
+      "rva": "0x394d0",
+      "name": "WriteConsoleOutputW"
+    },
+    {
+      "ordinal": 821,
+      "rva": "0x394d0",
+      "name": "WriteConsoleW"
+    },
+    {
+      "ordinal": 822,
+      "rva": "0x6fd1",
+      "name": "WriteFile"
+    },
+    {
+      "ordinal": 823,
+      "rva": "0x3123a",
+      "name": "WriteFileEx"
+    },
+    {
+      "ordinal": 824,
+      "rva": "0x394d0",
+      "name": "WriteFileGather"
+    },
+    {
+      "ordinal": 825,
+      "rva": "0x3177b",
+      "name": "WritePrivateProfileSectionA"
+    },
+    {
+      "ordinal": 826,
+      "rva": "0x394a3",
+      "name": "WritePrivateProfileSectionW"
+    },
+    {
+      "ordinal": 827,
+      "rva": "0x78c3",
+      "name": "WritePrivateProfileStringA"
+    },
+    {
+      "ordinal": 828,
+      "rva": "0x394be",
+      "name": "WritePrivateProfileStringW"
+    },
+    {
+      "ordinal": 829,
+      "rva": "0x31823",
+      "name": "WritePrivateProfileStructA"
+    },
+    {
+      "ordinal": 830,
+      "rva": "0x394d0",
+      "name": "WritePrivateProfileStructW"
+    },
+    {
+      "ordinal": 831,
+      "rva": "0x24af5",
+      "name": "WriteProcessMemory"
+    },
+    {
+      "ordinal": 832,
+      "rva": "0x316f1",
+      "name": "WriteProfileSectionA"
+    },
+    {
+      "ordinal": 833,
+      "rva": "0x39488",
+      "name": "WriteProfileSectionW"
+    },
+    {
+      "ordinal": 834,
+      "rva": "0x308bc",
+      "name": "WriteProfileStringA"
+    },
+    {
+      "ordinal": 835,
+      "rva": "0x394a3",
+      "name": "WriteProfileStringW"
+    },
+    {
+      "ordinal": 836,
+      "rva": "0x394c7",
+      "name": "WriteTapemark"
+    },
+    {
+      "ordinal": 837,
+      "rva": "0x437aa",
+      "name": "_DebugOut"
+    },
+    {
+      "ordinal": 838,
+      "rva": "0x4385d",
+      "name": "_DebugPrintf"
+    },
+    {
+      "ordinal": 839,
+      "rva": "0x74e4",
+      "name": "_hread"
+    },
+    {
+      "ordinal": 840,
+      "rva": "0x307d7",
+      "name": "_hwrite"
+    },
+    {
+      "ordinal": 841,
+      "rva": "0x2b5bb",
+      "name": "_lclose"
+    },
+    {
+      "ordinal": 842,
+      "rva": "0x307ad",
+      "name": "_lcreat"
+    },
+    {
+      "ordinal": 843,
+      "rva": "0x2b5cc",
+      "name": "_llseek"
+    },
+    {
+      "ordinal": 844,
+      "rva": "0x74ba",
+      "name": "_lopen"
+    },
+    {
+      "ordinal": 845,
+      "rva": "0x74e4",
+      "name": "_lread"
+    },
+    {
+      "ordinal": 846,
+      "rva": "0x307d7",
+      "name": "_lwrite"
+    },
+    {
+      "ordinal": 847,
+      "rva": "0x4385d",
+      "name": "dprintf"
+    },
+    {
+      "ordinal": 848,
+      "rva": "0x736f",
+      "name": "lstrcat"
+    },
+    {
+      "ordinal": 849,
+      "rva": "0x736f",
+      "name": "lstrcatA"
+    },
+    {
+      "ordinal": 850,
+      "rva": "0x741a",
+      "name": "lstrcatW"
+    },
+    {
+      "ordinal": 851,
+      "rva": "0x7284",
+      "name": "lstrcmp"
+    },
+    {
+      "ordinal": 852,
+      "rva": "0x7284",
+      "name": "lstrcmpA"
+    },
+    {
+      "ordinal": 853,
+      "rva": "0x39488",
+      "name": "lstrcmpW"
+    },
+    {
+      "ordinal": 854,
+      "rva": "0x72be",
+      "name": "lstrcmpi"
+    },
+    {
+      "ordinal": 855,
+      "rva": "0x72be",
+      "name": "lstrcmpiA"
+    },
+    {
+      "ordinal": 856,
+      "rva": "0x39488",
+      "name": "lstrcmpiW"
+    },
+    {
+      "ordinal": 857,
+      "rva": "0x72f8",
+      "name": "lstrcpy"
+    },
+    {
+      "ordinal": 858,
+      "rva": "0x72f8",
+      "name": "lstrcpyA"
+    },
+    {
+      "ordinal": 859,
+      "rva": "0x73e0",
+      "name": "lstrcpyW"
+    },
+    {
+      "ordinal": 860,
+      "rva": "0x7332",
+      "name": "lstrcpyn"
+    },
+    {
+      "ordinal": 861,
+      "rva": "0x7332",
+      "name": "lstrcpynA"
+    },
+    {
+      "ordinal": 862,
+      "rva": "0x394a3",
+      "name": "lstrcpynW"
+    },
+    {
+      "ordinal": 863,
+      "rva": "0x73a9",
+      "name": "lstrlen"
+    },
+    {
+      "ordinal": 864,
+      "rva": "0x73a9",
+      "name": "lstrlenA"
+    },
+    {
+      "ordinal": 865,
+      "rva": "0x7454",
+      "name": "lstrlenW"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:36:15.206551Z"
+}

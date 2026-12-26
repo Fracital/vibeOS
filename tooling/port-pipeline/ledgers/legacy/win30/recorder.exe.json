@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "recorder.exe",
+  "guestPath": "WINDOWS/RECORDER.EXE",
+  "size": 40096,
+  "sha256": "aba68331ee13e3c0709fc145b8b2f8666eba95f28d27e47fb21fd51703349049",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "RECORDER",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 2,
+      "name": "DLGOPEN"
+    },
+    {
+      "ordinal": 11,
+      "name": "DLGINTERRUPT"
+    },
+    {
+      "ordinal": 12,
+      "name": "DLGCMDS"
+    },
+    {
+      "ordinal": 7,
+      "name": "ENUMPROC"
+    },
+    {
+      "ordinal": 6,
+      "name": "DLGEDIT"
+    },
+    {
+      "ordinal": 10,
+      "name": "DLGPBERROR"
+    },
+    {
+      "ordinal": 4,
+      "name": "DLGRECORD"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "calc.exe",
+  "guestPath": "WINDOWS/CALC.EXE",
+  "sourceKind": "vext-fat16-selective",
+  "sourcePacks": [
+    "calc.vpack.br"
+  ],
+  "size": 94208,
+  "sha256": "cb71fcc9726f756421519a215c39cf89efd930c9ae0fa5bbb59b64050faef52b",
+  "format": "PE32",
+  "pe": {
+    "sha256": "cb71fcc9726f756421519a215c39cf89efd930c9ae0fa5bbb59b64050faef52b",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 889040820,
+    "sizeOfImage": 94208,
+    "imageBase": "0x1000000"
+  },
+  "header": {
+    "peOffset": 200,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 889040820,
+    "sizeOfImage": 94208,
+    "imageBase": "0x1000000",
+    "entryPoint": "0x119e0",
+    "subsystem": 2,
+    "characteristics": "0x30f",
+    "sectionCount": 3,
+    "sections": [
+      ".text",
+      ".data",
+      ".rsrc"
+    ],
+    "importedDlls": [
+      "SHELL32.dll",
+      "MSVCRT.dll",
+      "ADVAPI32.dll",
+      "KERNEL32.dll",
+      "GDI32.dll",
+      "USER32.dll"
+    ]
+  },
+  "summary": {
+    "sections": 3,
+    "importedDlls": 6,
+    "imports": 116,
+    "exports": 0
+  },
+  "imports": [
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "ShellAboutA"
+      ]
+    },
+    {
+      "dll": "MSVCRT.dll",
+      "functions": [
+        "_exit",
+        "_strrev",
+        "_CxxThrowException",
+        "__CxxFrameHandler",
+        "_EH_prolog",
+        "_controlfp",
+        "??1type_info@@UAE@XZ",
+        "??3@YAXPAX@Z",
+        "_except_handler3",
+        "__set_app_type",
+        "__p__fmode",
+        "__p__commode",
+        "_adjust_fdiv",
+        "__setusermatherr",
+        "_initterm",
+        "__getmainargs",
+        "_acmdln",
+        "exit",
+        "_XcptFilter",
+        "toupper",
+        "memmove",
+        "strchr"
+      ]
+    },
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegOpenKeyExA",
+        "RegQueryValueExA",
+        "RegCloseKey"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "LocalReAlloc",
+        "LocalAlloc",
+        "GetCommandLineA",
+        "GetProfileIntA",
+        "GetStartupInfoA",
+        "GetModuleHandleA",
+        "LoadLibraryA",
+        "GetProcAddress",
+        "GlobalCompact",
+        "GlobalReAlloc",
+        "GlobalAlloc",
+        "GlobalFree",
+        "lstrcmpA",
+        "Sleep",
+        "WriteProfileStringA",
+        "GlobalLock",
+        "GlobalSize",
+        "GlobalUnlock",
+        "CloseHandle",
+        "CreateEventA",
+        "CreateThread",
+        "ResetEvent",
+        "SetEvent",
+        "WaitForSingleObject",
+        "lstrcpyA",
+        "LocalFree",
+        "lstrlenA",
+        "lstrcatA",
+        "GetProfileStringA"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "SetBkColor",
+        "SetTextColor"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "MessageBoxA",
+        "DispatchMessageA",
+        "TranslateMessage",
+        "TranslateAcceleratorA",
+        "IsChild",
+        "IsDialogMessageA",
+        "GetMessageA",
+        "LoadAcceleratorsA",
+        "CreateWindowExA",
+        "LoadStringA",
+        "CharNextA",
+        "RegisterClassExA",
+        "GetSysColorBrush",
+        "LoadCursorA",
+        "LoadIconA",
+        "InvalidateRect",
+        "UpdateWindow",
+        "ShowWindow",
+        "SetDlgItemTextA",
+        "CheckMenuRadioItem",
+        "GetSubMenu",
+        "GetMenu",
+        "SetWindowPos",
+        "OffsetRect",
+        "MapWindowPoints",
+        "GetClientRect",
+        "EnableWindow",
+        "GetDlgItem",
+        "CreateDialogParamA",
+        "DestroyWindow",
+        "GetWindowRect",
+        "SetCursor",
+        "CheckRadioButton",
+        "SetFocus",
+        "MessageBeep",
+        "SendMessageA",
+        "EndDialog",
+        "DialogBoxParamA",
+        "SetWindowTextA",
+        "CloseClipboard",
+        "GetClipboardData",
+        "OpenClipboard",
+        "DestroyMenu",
+        "TrackPopupMenuEx",
+        "LoadMenuA",
+        "DefWindowProcA",
+        "ChildWindowFromPoint",
+        "ScreenToClient",
+        "PostQuitMessage",
+        "WinHelpA",
+        "EnableMenuItem",
+        "IsClipboardFormatAvailable",
+        "GetDlgCtrlID",
+        "DrawTextA",
+        "DrawEdge",
+        "GetSysColor",
+        "CheckDlgButton",
+        "SetDlgItemInt",
+        "GetWindowTextA"
+      ]
+    }
+  ],
+  "exports": [],
+  "generatedAt": "2026-12-26T05:36:15.206551Z"
+}

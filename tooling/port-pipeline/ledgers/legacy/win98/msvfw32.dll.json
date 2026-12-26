@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "MSVFW32.DLL",
+  "guestPath": "WINDOWS/SYSTEM/MSVFW32.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-008.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/MSVFW32.DLL",
+  "size": 143360,
+  "sha256": "99aede3932bbe98733f9b1c896c6e715809885ba981cb440963368798f449165",
+  "format": "PE32",
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885510,
+    "sizeOfImage": 147456,
+    "imageBase": "0x79630000",
+    "entryPoint": "0x1034",
+    "subsystem": 2,
+    "characteristics": "0x210e",
+    "sectionCount": 5,
+    "sections": [
+      ".text",
+      ".data",
+      ".idata",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "KERNEL32.dll",
+      "USER32.dll",
+      "ADVAPI32.dll",
+      "GDI32.dll",
+      "WINMM.dll",
+      "DCIMAN32.dll",
+      "COMCTL32.dll",
+      "SHELL32.dll",
+      "MPR.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.570Z"
+}

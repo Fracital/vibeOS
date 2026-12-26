@@ -1,0 +1,491 @@
+{
+  "schemaVersion": 2,
+  "binary": "dwm.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/dwm.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.297Z",
+  "pe": {
+    "sha256": "e30953278af244cbf40991a1002f82783add42ec13a583c51864c0d8cabd8005",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1414544598,
+    "sizeOfImage": 143360,
+    "imageBase": "0x140000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 285,
+    "exports": 0
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "?terminate@@YAXXZ",
+        "_commode",
+        "_fmode",
+        "_acmdln",
+        "_initterm",
+        "__setusermatherr",
+        "_ismbblead",
+        "_cexit",
+        "_exit",
+        "exit",
+        "__set_app_type",
+        "__getmainargs",
+        "_amsg_exit",
+        "_XcptFilter",
+        "memmove",
+        "memcpy",
+        "memset",
+        "_onexit",
+        "__C_specific_handler",
+        "__dllonexit",
+        "_unlock",
+        "_lock",
+        "_wtof",
+        "_wcsnicmp",
+        "_wcsupr_s",
+        "wcschr",
+        "wcsncpy_s",
+        "wcsrchr",
+        "??_U@YAPEAX_K@Z",
+        "??_V@YAXPEAX@Z",
+        "_wcsicmp",
+        "_purecall",
+        "_vsnwprintf",
+        "sqrt"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "WaitForMultipleObjectsEx",
+        "InitializeSRWLock",
+        "ReleaseSRWLockShared",
+        "CreateMutexW",
+        "DeleteCriticalSection",
+        "Sleep",
+        "InitializeCriticalSection",
+        "ReleaseMutex",
+        "AcquireSRWLockShared",
+        "SetEvent",
+        "LeaveCriticalSection",
+        "CreateEventW",
+        "WaitForSingleObject",
+        "ReleaseSRWLockExclusive",
+        "AcquireSRWLockExclusive",
+        "EnterCriticalSection"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-1.dll",
+      "functions": [
+        "GetTickCount64",
+        "GetSystemTimeAsFileTime",
+        "GetTickCount",
+        "GetSystemInfo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-1.dll",
+      "functions": [
+        "GetLastError",
+        "SetUnhandledExceptionFilter",
+        "SetErrorMode",
+        "UnhandledExceptionFilter",
+        "SetLastError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-2-0.dll",
+      "functions": [
+        "HeapFree",
+        "HeapAlloc",
+        "HeapSetInformation",
+        "HeapReAlloc",
+        "GetProcessHeap"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-2.dll",
+      "functions": [
+        "GetExitCodeThread",
+        "GetStartupInfoW",
+        "GetThreadId",
+        "SetPriorityClass",
+        "SetThreadPriority",
+        "TerminateThread",
+        "TerminateProcess",
+        "GetCurrentProcess",
+        "CreateThread",
+        "OpenProcess",
+        "GetCurrentThread",
+        "GetCurrentProcessId",
+        "ExitProcess",
+        "GetCurrentThreadId",
+        "ProcessIdToSessionId",
+        "ResumeThread"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-2-0.dll",
+      "functions": [
+        "CheckTokenMembership"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetModuleHandleW",
+        "GetProcAddress",
+        "LoadStringW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegOpenKeyExW",
+        "RegQueryValueExW",
+        "RegGetValueW",
+        "RegSetValueExW",
+        "RegCloseKey"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-2-0.dll",
+      "functions": [
+        "RtlCompareMemory",
+        "RtlVirtualUnwind",
+        "RtlLookupFunctionEntry",
+        "RtlCaptureContext",
+        "RtlCaptureStackBackTrace"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-1.dll",
+      "functions": [
+        "IsDebuggerPresent"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "ZwQueryWnfStateNameInformation",
+        "ZwUpdateWnfStateData",
+        "EtwEventWriteNoRegistration",
+        "NtOpenEvent",
+        "NtWaitForSingleObject",
+        "NtAlpcConnectPort",
+        "NtAlpcSendWaitReceivePort",
+        "RtlQueryResourcePolicy",
+        "NtOpenProcess",
+        "PssNtCaptureSnapshot",
+        "NtClose",
+        "RtlUpcaseUnicodeChar",
+        "NtRequestWaitReplyPort",
+        "NtConnectPort",
+        "NtRequestPort",
+        "NtReplyWaitReceivePort",
+        "NtCompleteConnectPort",
+        "NtAcceptConnectPort",
+        "WinSqmIsOptedIn",
+        "DbgPrompt",
+        "NtQuerySystemInformation",
+        "DbgPrintEx",
+        "WinSqmAddToStreamEx",
+        "NtReplyPort",
+        "NtCreateWaitablePort",
+        "RtlInitUnicodeString",
+        "NtQueryInformationProcess",
+        "RtlInsertElementGenericTable",
+        "RtlIsGenericTableEmpty",
+        "RtlLookupElementGenericTable",
+        "RtlInitializeGenericTable",
+        "NtSetInformationProcess",
+        "RtlFreeSid",
+        "RtlAllocateAndInitializeSid",
+        "EtwEventEnabled",
+        "EtwEventRegister",
+        "EtwEventUnregister",
+        "RtlEnumerateGenericTableWithoutSplaying",
+        "RtlDeleteElementGenericTable",
+        "WinSqmIncrementDWORD",
+        "WinSqmAddToStream",
+        "EtwEventWrite",
+        "PssNtFreeSnapshot"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-obsolete-l1-2-0.dll",
+      "functions": [
+        "CompareStringA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-obsolete-l1-1-0.dll",
+      "functions": [
+        "LocalFree",
+        "LocalAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-legacy-l1-1-0.dll",
+      "functions": [
+        "QueueUserWorkItem"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+      "functions": [
+        "LoadLibraryW"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "WerSetFlags",
+        "SetProcessWorkingSetSize"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "FillRect",
+        "IsIconic",
+        "SetTimer",
+        "GetUpdateRgn",
+        "CreateWindowInBand",
+        "InternalGetWindowText",
+        "ClientToScreen",
+        "EndPaint",
+        "RegisterGhostWindow",
+        "SetThreadDesktop",
+        "GetAncestor",
+        "IsDialogMessageW",
+        "OpenDesktopW",
+        "EndTask",
+        "GetCaretBlinkTime",
+        "IsWindow",
+        "GetWindowLongW",
+        "FlashWindowEx",
+        "EnumWindows",
+        "LogicalToPhysicalPoint",
+        "GetMonitorInfoW",
+        "AdjustWindowRectEx",
+        "MonitorFromWindow",
+        "GetClassNameW",
+        "SetClassLongPtrW",
+        "OffsetRect",
+        "GetWindowRect",
+        "RegisterFrostWindow",
+        "GhostWindowFromHungWindow",
+        "GetWindowThreadProcessId",
+        "GetThreadDesktop",
+        "SetWindowTextW",
+        "UpdateWindow",
+        "InternalGetWindowIcon",
+        "SendMessageW",
+        "GetUserObjectInformationW",
+        "SystemParametersInfoW",
+        "GetPropW",
+        "CloseDesktop",
+        "OpenThreadDesktop",
+        "GetGuiResources",
+        "UnregisterSessionPort",
+        "RegisterSessionPort",
+        "CheckProcessSession",
+        "RegisterWindowMessageW",
+        "DwmStopRedirection",
+        "DwmStartRedirection",
+        "DispatchMessageW",
+        "TranslateMessage",
+        "IsWindowVisible",
+        "SetWindowLongPtrW",
+        "PostThreadMessageW",
+        "CreateDialogParamW",
+        "GetSysColorBrush",
+        "ShowWindow",
+        "SetWindowPos",
+        "GetDCEx",
+        "GetWindowTextW",
+        "GetWindowBand",
+        "InvalidateRect",
+        "HungWindowFromGhostWindow",
+        "BeginPaint",
+        "GetClientRect",
+        "GetWindowLongPtrW",
+        "GetWindowInfo",
+        "IsHungAppWindow",
+        "GetTitleBarInfo",
+        "RegisterErrorReportingDialog",
+        "MonitorFromPoint",
+        "SetForegroundWindow",
+        "MessageBeep",
+        "IsWindowEnabled",
+        "PeekMessageW",
+        "RegisterPowerSettingNotification",
+        "GetSystemMetrics",
+        "ReleaseDC",
+        "GetDC",
+        "DestroyWindow",
+        "UnregisterPowerSettingNotification",
+        "DefWindowProcW",
+        "IsZoomed",
+        "DestroyIcon",
+        "KillTimer",
+        "EnumDisplayDevicesW",
+        "EnumDisplaySettingsW",
+        "MsgWaitForMultipleObjectsEx",
+        "PostMessageW",
+        "RegisterClassExW",
+        "CreateWindowExW",
+        "ChangeWindowMessageFilterEx",
+        "PostQuitMessage",
+        "GetWindow"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "CombineRgn",
+        "D3DKMTSetProcessSchedulingPriorityClass",
+        "CreateCompatibleBitmap",
+        "DeleteObject",
+        "GetDIBits",
+        "CreateDIBSection",
+        "GetRandomRgn",
+        "GetStockObject",
+        "CreateRectRgn",
+        "GdiAlphaBlend",
+        "OffsetRgn",
+        "GetDeviceCaps",
+        "CreateCompatibleDC",
+        "SelectClipRgn",
+        "SelectObject",
+        "GetRgnBox",
+        "DeleteDC",
+        "BitBlt"
+      ]
+    },
+    {
+      "dll": "IMM32.dll",
+      "functions": [
+        "ImmDisableIME"
+      ]
+    },
+    {
+      "dll": "dwmredir.dll",
+      "functions": [
+        "DwmRedirectionManagerShouldRemainOnHibernate",
+        "DwmRedirectionManagerShutdown",
+        "DwmShutdownTransport",
+        "DwmInitializeTransport",
+        "DwmRedirectionManagerEnableMMCSS",
+        "DwmVersionCheck",
+        "DwmRedirectionManagerLockMemoryAllocations",
+        "DwmRedirectionManagerWaitForMultipleObjects",
+        "DwmRedirectionManagerFailMessage",
+        "DwmRedirectionManagerDispatchMessage",
+        "DwmRenderDesktopForDDA"
+      ]
+    },
+    {
+      "dll": "dwmcore.dll",
+      "functions": [
+        "MilComposition_WaitForNextMessage",
+        "MilChannel_CommitChannel",
+        "MilCompositionEngine_UpdateSchedulerSettings",
+        "MilConnection_DestroyChannel",
+        "MilConnection_CreateChannel",
+        "MilChannel_GetMarshalType",
+        "MilComposition_PeekNextMessage",
+        "MilResource_SendCommand"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "DuplicateHandle",
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventWrite"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-psapi-l1-1-0.dll",
+      "functions": [
+        "QueryFullProcessImageNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-obsolete-l1-1-0.dll",
+      "functions": [
+        "lstrcmpiW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-legacy-l1-1-0.dll",
+      "functions": [
+        "PathFindFileNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-wow64-l1-1-0.dll",
+      "functions": [
+        "IsWow64Process"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI",
+        "DelayLoadFailureHook"
+      ]
+    }
+  ],
+  "exports": [],
+  "ntfsSourcePath": "Windows/System32/dwm.exe"
+}

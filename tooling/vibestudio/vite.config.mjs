@@ -4,6 +4,7 @@ import { defineConfig } from '../../node_modules/vite/dist/node/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../..');
+const isWorkerBuild = process.env.VIBESTUDIO_BUILD_TARGET === 'worker';
 
 export default defineConfig({
 	root: here,
@@ -15,17 +16,17 @@ export default defineConfig({
 	},
 	build: {
 		outDir: path.join(repoRoot, 'dist/vibestudio-runtime'),
-		emptyOutDir: true,
+		emptyOutDir: !isWorkerBuild,
 		target: 'es2022',
 		minify: true,
 		sourcemap: false,
 		cssCodeSplit: false,
 		assetsInlineLimit: 0,
 		lib: {
-			entry: path.join(here, 'entry.ts'),
-			name: 'VibeStudioRuntime',
+			entry: path.join(here, isWorkerBuild ? 'worker.ts' : 'entry.ts'),
+			name: isWorkerBuild ? 'VibeStudioWorker' : 'VibeStudioRuntime',
 			formats: ['es'],
-			fileName: () => 'vibestudio-runtime.js',
+			fileName: () => (isWorkerBuild ? 'vibestudio-worker.js' : 'vibestudio-runtime.js'),
 			cssFileName: 'vibestudio-runtime',
 		},
 		rollupOptions: {

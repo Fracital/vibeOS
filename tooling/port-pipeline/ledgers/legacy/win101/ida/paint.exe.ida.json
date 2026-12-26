@@ -1,0 +1,1238 @@
+{
+  "binary": "paint.exe",
+  "source_file": "PAINT.EXE",
+  "sha256": "bd02abf3584f15c4e27d3851153d1a13fd03b3ced2fc645d4789aa001d482a1e",
+  "machine": "NE",
+  "entry_ea": "0x1024c",
+  "segment_count": 36,
+  "function_count": 175,
+  "analysis_seconds": 4.06,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x1196",
+      "size": 36,
+      "name": "PAINT_142",
+      "insn_count": 15,
+      "cfg_hash": "c50808215b28bb66"
+    },
+    {
+      "va": "0x11ba",
+      "size": 40,
+      "name": "PAINT_141",
+      "insn_count": 17,
+      "cfg_hash": "ea993b1eaf6622f4"
+    },
+    {
+      "va": "0x11e2",
+      "size": 28,
+      "name": "PAINT_18",
+      "insn_count": 15,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x16e6",
+      "size": 96,
+      "name": "FACECALLBACK",
+      "insn_count": 37,
+      "cfg_hash": "d3c53bed8e0efaaf"
+    },
+    {
+      "va": "0x1817",
+      "size": 131,
+      "name": "PAINT_77",
+      "insn_count": 352,
+      "cfg_hash": "171373fa84e3f9ce"
+    },
+    {
+      "va": "0x1a8a",
+      "size": 150,
+      "name": "PAINT_143",
+      "insn_count": 48,
+      "cfg_hash": "36b60916c837a91e"
+    },
+    {
+      "va": "0x1b20",
+      "size": 105,
+      "name": "PAINT_136",
+      "insn_count": 36,
+      "cfg_hash": "f7e2b2a2f81e0606"
+    },
+    {
+      "va": "0x1b89",
+      "size": 32,
+      "name": "PAINT_125",
+      "insn_count": 13,
+      "cfg_hash": "6c14e1c22e7d9a8f"
+    },
+    {
+      "va": "0x300c",
+      "size": 3,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x3518",
+      "size": 239,
+      "name": "PAINT_16",
+      "insn_count": 101,
+      "cfg_hash": "038839eda9278348"
+    },
+    {
+      "va": "0x412d",
+      "size": 34,
+      "name": "PATEDITWNDPROC",
+      "insn_count": 15,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x4450",
+      "size": 4,
+      "name": "PAINT_134",
+      "insn_count": 4,
+      "cfg_hash": "4e9d11f1151e52b6"
+    },
+    {
+      "va": "0x4454",
+      "size": 28,
+      "name": "sub_4454",
+      "insn_count": 8,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x4476",
+      "size": 40,
+      "name": "PAINT_133",
+      "insn_count": 20,
+      "cfg_hash": "127cf34e329f0ace"
+    },
+    {
+      "va": "0x449e",
+      "size": 83,
+      "name": "PAINT_131",
+      "insn_count": 33,
+      "cfg_hash": "8b7d15566cd12354"
+    },
+    {
+      "va": "0x44f1",
+      "size": 39,
+      "name": "PAINT_130",
+      "insn_count": 16,
+      "cfg_hash": "996292f8ac3c812d"
+    },
+    {
+      "va": "0x4518",
+      "size": 67,
+      "name": "PAINT_27",
+      "insn_count": 29,
+      "cfg_hash": "8b2cf343e2455769"
+    },
+    {
+      "va": "0x455b",
+      "size": 210,
+      "name": "PAINT_132",
+      "insn_count": 47,
+      "cfg_hash": "27d1d53df94b8397"
+    },
+    {
+      "va": "0x4666",
+      "size": 35,
+      "name": "PAINT_138",
+      "insn_count": 17,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0x4799",
+      "size": 67,
+      "name": "PAINT_66",
+      "insn_count": 29,
+      "cfg_hash": "d06c696232a300a7"
+    },
+    {
+      "va": "0x4958",
+      "size": 3,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x49a1",
+      "size": 101,
+      "name": "PAINT_68",
+      "insn_count": 45,
+      "cfg_hash": "fbbe3be81f64cfc2"
+    },
+    {
+      "va": "0x4aab",
+      "size": 115,
+      "name": "PAINT_135",
+      "insn_count": 47,
+      "cfg_hash": "43f12a7a217c77d3"
+    },
+    {
+      "va": "0x4bf4",
+      "size": 3,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x4bf7",
+      "size": 118,
+      "name": "PAINT_60",
+      "insn_count": 55,
+      "cfg_hash": "20f763cfd0947473"
+    },
+    {
+      "va": "0x4d9d",
+      "size": 35,
+      "name": "PAINT_19",
+      "insn_count": 14,
+      "cfg_hash": "5b6e79a102d6bbff"
+    },
+    {
+      "va": "0x54a0",
+      "size": 3,
+      "name": "nullsub_4",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x5926",
+      "size": 34,
+      "name": "CANVASWNDPROC",
+      "insn_count": 15,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x5a30",
+      "size": 77,
+      "name": "PAINT_108",
+      "insn_count": 34,
+      "cfg_hash": "af59551f2721516d"
+    },
+    {
+      "va": "0x5bc2",
+      "size": 34,
+      "name": "ZOOMOUTWNDPROC",
+      "insn_count": 15,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x5c90",
+      "size": 3,
+      "name": "nullsub_5",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x7026",
+      "size": 34,
+      "name": "ZOOMINWNDPROC",
+      "insn_count": 15,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x70fc",
+      "size": 3,
+      "name": "nullsub_6",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x70ff",
+      "size": 108,
+      "name": "PAINT_62",
+      "insn_count": 39,
+      "cfg_hash": "0de377f1db3e6085"
+    },
+    {
+      "va": "0x716b",
+      "size": 244,
+      "name": "PAINT_35",
+      "insn_count": 89,
+      "cfg_hash": "12e297a2beaba4bd"
+    },
+    {
+      "va": "0x725f",
+      "size": 113,
+      "name": "PAINT_63",
+      "insn_count": 42,
+      "cfg_hash": "970167f523b162a2"
+    },
+    {
+      "va": "0x72d0",
+      "size": 43,
+      "name": "PAINT_17",
+      "insn_count": 21,
+      "cfg_hash": "ffecdf1ba925a896"
+    },
+    {
+      "va": "0x7325",
+      "size": 122,
+      "name": "PAINT_48",
+      "insn_count": 86,
+      "cfg_hash": "dc93cee13d99b61c"
+    },
+    {
+      "va": "0x739f",
+      "size": 22,
+      "name": "PAINT_47",
+      "insn_count": 11,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x73b5",
+      "size": 22,
+      "name": "PAINT_126",
+      "insn_count": 11,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x73cb",
+      "size": 22,
+      "name": "PAINT_128",
+      "insn_count": 11,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x73e1",
+      "size": 22,
+      "name": "PAINT_127",
+      "insn_count": 11,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x7443",
+      "size": 131,
+      "name": "PAINT_49",
+      "insn_count": 54,
+      "cfg_hash": "7647bddd9c296d17"
+    },
+    {
+      "va": "0x76b2",
+      "size": 75,
+      "name": "PAINT_24",
+      "insn_count": 40,
+      "cfg_hash": "ee3d6be6180f4adf"
+    },
+    {
+      "va": "0x76fd",
+      "size": 97,
+      "name": "PAINT_26",
+      "insn_count": 33,
+      "cfg_hash": "8b10b1c048da0d0e"
+    },
+    {
+      "va": "0x775e",
+      "size": 51,
+      "name": "PAINT_25",
+      "insn_count": 23,
+      "cfg_hash": "0d6002d9293f7a2d"
+    },
+    {
+      "va": "0x809f",
+      "size": 34,
+      "name": "PALETTEWNDPROC",
+      "insn_count": 15,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x8194",
+      "size": 3,
+      "name": "nullsub_7",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x8197",
+      "size": 35,
+      "name": "PAINT_50",
+      "insn_count": 19,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0x8231",
+      "size": 182,
+      "name": "PAINT_31",
+      "insn_count": 63,
+      "cfg_hash": "8f40e22a4affcbe4"
+    },
+    {
+      "va": "0x8440",
+      "size": 88,
+      "name": "PAINT_37",
+      "insn_count": 37,
+      "cfg_hash": "2889f390c8195c63"
+    },
+    {
+      "va": "0x890c",
+      "size": 3,
+      "name": "nullsub_8",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x91bd",
+      "size": 211,
+      "name": "PAINT_44",
+      "insn_count": 98,
+      "cfg_hash": "a758d2d2d488eb14"
+    },
+    {
+      "va": "0x9290",
+      "size": 38,
+      "name": "PAINT_84",
+      "insn_count": 44,
+      "cfg_hash": "8226b0be24ec1023"
+    },
+    {
+      "va": "0x92b6",
+      "size": 8,
+      "name": "PAINT_33",
+      "insn_count": 7,
+      "cfg_hash": "e9e27517a23c6af9"
+    },
+    {
+      "va": "0x9360",
+      "size": 3,
+      "name": "nullsub_9",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0xa11b",
+      "size": 109,
+      "name": "PAINT_40",
+      "insn_count": 33,
+      "cfg_hash": "e5850db4d4d6cd5e"
+    },
+    {
+      "va": "0xa2ab",
+      "size": 56,
+      "name": "COPYFILENAME",
+      "insn_count": 20,
+      "cfg_hash": "2b864d83ecd0b109"
+    },
+    {
+      "va": "0xa537",
+      "size": 83,
+      "name": "PAINT_81",
+      "insn_count": 39,
+      "cfg_hash": "4edf783c565bfd6d"
+    },
+    {
+      "va": "0xa58a",
+      "size": 118,
+      "name": "PAINT_71",
+      "insn_count": 40,
+      "cfg_hash": "cde8e8d20036d313"
+    },
+    {
+      "va": "0xabf1",
+      "size": 90,
+      "name": "TRACKFILECHANGED",
+      "insn_count": 35,
+      "cfg_hash": "00ce7faa5a963c02"
+    },
+    {
+      "va": "0xac4b",
+      "size": 79,
+      "name": "PAINT_64",
+      "insn_count": 33,
+      "cfg_hash": "0539feab95e6fcf9"
+    },
+    {
+      "va": "0xac9a",
+      "size": 137,
+      "name": "PAINT_80",
+      "insn_count": 60,
+      "cfg_hash": "3f3b29be5c8c7e76"
+    },
+    {
+      "va": "0xae2c",
+      "size": 3,
+      "name": "nullsub_10",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0xae30",
+      "size": 115,
+      "name": "ABORTTEST",
+      "insn_count": 23,
+      "cfg_hash": "2f7d8a7c94cb5fb0"
+    },
+    {
+      "va": "0xb11c",
+      "size": 278,
+      "name": "PAINT_34",
+      "insn_count": 94,
+      "cfg_hash": "99a63cf26271cab7"
+    },
+    {
+      "va": "0xbad0",
+      "size": 3,
+      "name": "nullsub_11",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0xbed0",
+      "size": 39,
+      "name": "PAINT_100",
+      "insn_count": 17,
+      "cfg_hash": "dc1172dfa11cc159"
+    },
+    {
+      "va": "0xc1d0",
+      "size": 39,
+      "name": "PAINT_95",
+      "insn_count": 17,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0xc1f7",
+      "size": 40,
+      "name": "PAINT_94",
+      "insn_count": 20,
+      "cfg_hash": "645445d451372aec"
+    },
+    {
+      "va": "0xc430",
+      "size": 39,
+      "name": "PAINT_91",
+      "insn_count": 17,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0xc457",
+      "size": 40,
+      "name": "PAINT_90",
+      "insn_count": 20,
+      "cfg_hash": "645445d451372aec"
+    },
+    {
+      "va": "0xc7a0",
+      "size": 39,
+      "name": "PAINT_89",
+      "insn_count": 17,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0xc7c7",
+      "size": 40,
+      "name": "PAINT_88",
+      "insn_count": 20,
+      "cfg_hash": "645445d451372aec"
+    },
+    {
+      "va": "0xcb30",
+      "size": 39,
+      "name": "PAINT_93",
+      "insn_count": 17,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0xcb57",
+      "size": 40,
+      "name": "PAINT_92",
+      "insn_count": 20,
+      "cfg_hash": "645445d451372aec"
+    },
+    {
+      "va": "0xd198",
+      "size": 3,
+      "name": "nullsub_12",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0xe35b",
+      "size": 102,
+      "name": "PAINT_57",
+      "insn_count": 40,
+      "cfg_hash": "2532ae2eb41f0fee"
+    },
+    {
+      "va": "0xe500",
+      "size": 141,
+      "name": "PAINT_56",
+      "insn_count": 43,
+      "cfg_hash": "0fa815ed94f95744"
+    },
+    {
+      "va": "0xe665",
+      "size": 121,
+      "name": "PAINT_59",
+      "insn_count": 43,
+      "cfg_hash": "efabc785cda5e6d4"
+    },
+    {
+      "va": "0xef3f",
+      "size": 113,
+      "name": "PAINT_75",
+      "insn_count": 31,
+      "cfg_hash": "a208e01ad886b4a3"
+    },
+    {
+      "va": "0xefb0",
+      "size": 124,
+      "name": "PAINT_54",
+      "insn_count": 42,
+      "cfg_hash": "7733fc2f195547de"
+    },
+    {
+      "va": "0xfcc0",
+      "size": 853,
+      "name": "sub_FCC0",
+      "insn_count": 323,
+      "cfg_hash": "735666c48dd4bdb0"
+    },
+    {
+      "va": "0x10015",
+      "size": 64,
+      "name": "sub_10015",
+      "insn_count": 23,
+      "cfg_hash": "726ee5fc73ef9783"
+    },
+    {
+      "va": "0x10055",
+      "size": 45,
+      "name": "PAINT_122",
+      "insn_count": 25,
+      "cfg_hash": "7f8ca7db0627edb8"
+    },
+    {
+      "va": "0x10082",
+      "size": 38,
+      "name": "PAINT_121",
+      "insn_count": 21,
+      "cfg_hash": "39b00a13bc9ec98c"
+    },
+    {
+      "va": "0x100ce",
+      "size": 38,
+      "name": "PAINT_43",
+      "insn_count": 20,
+      "cfg_hash": "cb8f00cf120f5da6"
+    },
+    {
+      "va": "0x100f4",
+      "size": 38,
+      "name": "PAINT_32",
+      "insn_count": 20,
+      "cfg_hash": "cb8f00cf120f5da6"
+    },
+    {
+      "va": "0x1013b",
+      "size": 41,
+      "name": "PAINT_82",
+      "insn_count": 22,
+      "cfg_hash": "a67127bc740e7e69"
+    },
+    {
+      "va": "0x10164",
+      "size": 41,
+      "name": "PAINT_120",
+      "insn_count": 22,
+      "cfg_hash": "a67127bc740e7e69"
+    },
+    {
+      "va": "0x1018d",
+      "size": 44,
+      "name": "PAINT_83",
+      "insn_count": 24,
+      "cfg_hash": "099d6a9ea853c15b"
+    },
+    {
+      "va": "0x101b9",
+      "size": 26,
+      "name": "PAINT_123",
+      "insn_count": 17,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x101d3",
+      "size": 36,
+      "name": "PAINT_29",
+      "insn_count": 19,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x101f7",
+      "size": 36,
+      "name": "PAINT_28",
+      "insn_count": 19,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x1024c",
+      "size": 58,
+      "name": "start",
+      "insn_count": 24,
+      "cfg_hash": "ed21e1479888af72"
+    },
+    {
+      "va": "0x1038e",
+      "size": 18,
+      "name": "sub_1038E",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x10420",
+      "size": 16,
+      "name": "sub_10420",
+      "insn_count": 8,
+      "cfg_hash": "7c916e92b09dfaf7"
+    },
+    {
+      "va": "0x10430",
+      "size": 161,
+      "name": "sub_10430",
+      "insn_count": 73,
+      "cfg_hash": "0d580a0741f685e2"
+    },
+    {
+      "va": "0x104d1",
+      "size": 100,
+      "name": "sub_104D1",
+      "insn_count": 46,
+      "cfg_hash": "aec7ce736b4def8a"
+    },
+    {
+      "va": "0x10535",
+      "size": 11,
+      "name": "sub_10535",
+      "insn_count": 6,
+      "cfg_hash": "d774c37e8c787c9a"
+    },
+    {
+      "va": "0x10540",
+      "size": 54,
+      "name": "sub_10540",
+      "insn_count": 21,
+      "cfg_hash": "7745bea9498205ea"
+    },
+    {
+      "va": "0x10576",
+      "size": 18,
+      "name": "sub_10576",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x10588",
+      "size": 38,
+      "name": "sub_10588",
+      "insn_count": 19,
+      "cfg_hash": "70bae55d8531fb40"
+    },
+    {
+      "va": "0x105ae",
+      "size": 18,
+      "name": "sub_105AE",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x11730",
+      "size": 1,
+      "name": "SETBKMODE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11738",
+      "size": 1,
+      "name": "MOVETO",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1173c",
+      "size": 1,
+      "name": "ROUNDRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1173d",
+      "size": 1,
+      "name": "PATBLT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11740",
+      "size": 1,
+      "name": "BITBLT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11745",
+      "size": 1,
+      "name": "SELECTOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11746",
+      "size": 1,
+      "name": "CREATEBITMAP",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11747",
+      "size": 1,
+      "name": "CREATECOMPATIBLEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1174a",
+      "size": 1,
+      "name": "CREATEPATTERNBRUSH",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1174b",
+      "size": 1,
+      "name": "CREATEPEN",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1174c",
+      "size": 1,
+      "name": "DELETEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1174d",
+      "size": 1,
+      "name": "DELETEOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1174e",
+      "size": 1,
+      "name": "ENUMFONTS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11750",
+      "size": 1,
+      "name": "GETBKMODE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11751",
+      "size": 1,
+      "name": "GETDCORG",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11755",
+      "size": 1,
+      "name": "GETSTOCKOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1175d",
+      "size": 1,
+      "name": "SETBRUSHORG",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1175e",
+      "size": 1,
+      "name": "UNREALIZEOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11770",
+      "size": 1,
+      "name": "FATALEXIT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11771",
+      "size": 1,
+      "name": "LOCALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11772",
+      "size": 1,
+      "name": "LOCALREALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11773",
+      "size": 1,
+      "name": "LOCALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11774",
+      "size": 1,
+      "name": "LOCALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11775",
+      "size": 1,
+      "name": "GLOBALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11777",
+      "size": 1,
+      "name": "GLOBALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11778",
+      "size": 1,
+      "name": "GLOBALLOCK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1177a",
+      "size": 1,
+      "name": "GLOBALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1177d",
+      "size": 1,
+      "name": "GLOBALCOMPACT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1177e",
+      "size": 1,
+      "name": "WAITEVENT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1177f",
+      "size": 1,
+      "name": "GETMODULEUSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11780",
+      "size": 1,
+      "name": "MAKEPROCINSTANCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11781",
+      "size": 1,
+      "name": "FREEPROCINSTANCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11782",
+      "size": 1,
+      "name": "GETINSTANCEDATA",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11783",
+      "size": 1,
+      "name": "CATCH",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11784",
+      "size": 1,
+      "name": "THROW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1178a",
+      "size": 1,
+      "name": "RESERVED1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1178c",
+      "size": 1,
+      "name": "RESERVED3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1178d",
+      "size": 1,
+      "name": "LSTRCPY",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1178e",
+      "size": 1,
+      "name": "LSTRCAT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1178f",
+      "size": 1,
+      "name": "LSTRLEN",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11790",
+      "size": 1,
+      "name": "INITTASK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117a0",
+      "size": 1,
+      "name": "MESSAGEBOX",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117a1",
+      "size": 1,
+      "name": "INITAPP",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117a3",
+      "size": 1,
+      "name": "GETCURSORPOS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117ac",
+      "size": 1,
+      "name": "GETWINDOWRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117b0",
+      "size": 1,
+      "name": "SETWINDOWTEXT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117b3",
+      "size": 1,
+      "name": "CREATEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117b4",
+      "size": 1,
+      "name": "SHOWWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117b5",
+      "size": 1,
+      "name": "GETPARENT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117b7",
+      "size": 1,
+      "name": "DESTROYWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117b9",
+      "size": 1,
+      "name": "MOVEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117bc",
+      "size": 1,
+      "name": "GETDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117bd",
+      "size": 1,
+      "name": "RELEASEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117be",
+      "size": 1,
+      "name": "SETCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117bf",
+      "size": 1,
+      "name": "SETCURSORPOS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117c3",
+      "size": 1,
+      "name": "PTINRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117c5",
+      "size": 1,
+      "name": "INVERTRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117c8",
+      "size": 1,
+      "name": "ENDDIALOG",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117d4",
+      "size": 1,
+      "name": "GETMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117d7",
+      "size": 1,
+      "name": "TRANSLATEMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117d8",
+      "size": 1,
+      "name": "DISPATCHMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117d9",
+      "size": 1,
+      "name": "UPDATEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117e6",
+      "size": 1,
+      "name": "GETMENU",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117e7",
+      "size": 1,
+      "name": "CREATECARET",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117e9",
+      "size": 1,
+      "name": "SETCARETPOS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117ea",
+      "size": 1,
+      "name": "HIDECARET",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117eb",
+      "size": 1,
+      "name": "SHOWCARET",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117ec",
+      "size": 1,
+      "name": "LOADCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117ef",
+      "size": 1,
+      "name": "LOADSTRING",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117f0",
+      "size": 1,
+      "name": "LOADACCELERATORS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x117f1",
+      "size": 1,
+      "name": "TRANSLATEACCELERATOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

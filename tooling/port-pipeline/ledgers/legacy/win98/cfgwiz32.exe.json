@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "CFGWIZ32.EXE",
+  "guestPath": "WINDOWS/SYSTEM/CFGWIZ32.EXE",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-015.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/CFGWIZ32.EXE",
+  "size": 65536,
+  "sha256": "aee4d5066150d414ed9c1c13b86f628770254846e8f6c236f19178a207ddcc59",
+  "format": "PE32",
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924834955,
+    "sizeOfImage": 73728,
+    "imageBase": "0x400000",
+    "entryPoint": "0x3380",
+    "subsystem": 2,
+    "characteristics": "0x10e",
+    "sectionCount": 6,
+    "sections": [
+      ".text",
+      ".rdata",
+      ".data",
+      ".idata",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "KERNEL32.dll",
+      "USER32.dll",
+      "ADVAPI32.dll",
+      "COMCTL32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.338Z"
+}

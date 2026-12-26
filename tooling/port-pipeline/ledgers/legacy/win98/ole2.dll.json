@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "OLE2.DLL",
+  "guestPath": "WINDOWS/SYSTEM/OLE2.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-008.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/OLE2.DLL",
+  "size": 39760,
+  "sha256": "e85edc7f9022a45fa8517aa4323b768361d2e728d6f7b872d8a8d6d1bd2a6522",
+  "format": "NE",
+  "header": {
+    "neOffset": 128,
+    "linkerVersion": "5.30",
+    "flags": "0x8309",
+    "isLibrary": true,
+    "targetOs": 2,
+    "exeFlags": "0x8",
+    "expectedWinVer": "0x400",
+    "entryPoint": "2:54",
+    "initialStack": "0:0",
+    "segmentCount": 4,
+    "moduleRefCount": 5,
+    "moduleName": "OLE2",
+    "importedModules": [
+      "KERNEL",
+      "SHELL",
+      "COMPOBJ",
+      "GDI",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.631Z"
+}

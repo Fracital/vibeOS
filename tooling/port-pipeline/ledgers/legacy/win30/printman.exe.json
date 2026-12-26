@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "printman.exe",
+  "guestPath": "WINDOWS/PRINTMAN.EXE",
+  "size": 33968,
+  "sha256": "8fdd0d11b14e61d846b316d517594cd4c5864550d70b5a11cb4bc4e53ea2db40",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "COMM",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

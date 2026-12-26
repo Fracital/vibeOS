@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "MPR.DLL",
+  "guestPath": "WINDOWS/SYSTEM/MPR.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-000.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/MPR.DLL",
+  "size": 57344,
+  "sha256": "614c1b0539c81c53cd5c4f380bc03112300b1d4288311b664a9de276605e8291",
+  "format": "PE32",
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885456,
+    "sizeOfImage": 57344,
+    "imageBase": "0x7fbf0000",
+    "entryPoint": "0x18d9",
+    "subsystem": 2,
+    "characteristics": "0x210e",
+    "sectionCount": 6,
+    "sections": [
+      ".text",
+      ".data",
+      ".idata",
+      ".instanc",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "KERNEL32.dll",
+      "USER32.dll",
+      "ADVAPI32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.516Z"
+}

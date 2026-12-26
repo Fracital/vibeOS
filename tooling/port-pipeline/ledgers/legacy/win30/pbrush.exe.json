@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "pbrush.exe",
+  "guestPath": "WINDOWS/PBRUSH.EXE",
+  "size": 161200,
+  "sha256": "ff9f708e94c2f072011a214d43c3f9fecf37d2869bccf39c25d0b1ef360f8472",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "pbrush.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "PBRUSH",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 27,
+      "name": "PALWNDPROC"
+    },
+    {
+      "ordinal": 20,
+      "name": "SIZEMENU"
+    },
+    {
+      "ordinal": 16,
+      "name": "FULLWP"
+    },
+    {
+      "ordinal": 26,
+      "name": "NULLWP"
+    },
+    {
+      "ordinal": 1,
+      "name": "PARENTWP"
+    },
+    {
+      "ordinal": 3,
+      "name": "TOOLWP"
+    },
+    {
+      "ordinal": 7,
+      "name": "CLEARDLG"
+    },
+    {
+      "ordinal": 2,
+      "name": "PAINTWP"
+    },
+    {
+      "ordinal": 17,
+      "name": "ZOOMOTWP"
+    },
+    {
+      "ordinal": 4,
+      "name": "SIZEWP"
+    },
+    {
+      "ordinal": 25,
+      "name": "TILTBLT"
+    },
+    {
+      "ordinal": 14,
+      "name": "ABORTDLG"
+    },
+    {
+      "ordinal": 6,
+      "name": "ABOUTDLG"
+    },
+    {
+      "ordinal": 12,
+      "name": "COLORDLG"
+    },
+    {
+      "ordinal": 5,
+      "name": "COLORWP"
+    },
+    {
+      "ordinal": 18,
+      "name": "PRINTDLG"
+    },
+    {
+      "ordinal": 13,
+      "name": "FONTMENU"
+    },
+    {
+      "ordinal": 11,
+      "name": "BRUSHDLG"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

@@ -1,0 +1,1871 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "gdi32.dll",
+  "guestPath": "WINDOWS/SYSTEM/GDI32.DLL",
+  "sourceKind": "vext-fat16-selective",
+  "sourcePacks": [
+    "gdi32-dll.vpack.br"
+  ],
+  "size": 155648,
+  "sha256": "8d19211138ad53f473bd276832af1d75289f074a2428f5f814c2ae53fe0bbe21",
+  "format": "PE32",
+  "pe": {
+    "sha256": "8d19211138ad53f473bd276832af1d75289f074a2428f5f814c2ae53fe0bbe21",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 893305458,
+    "sizeOfImage": 155648,
+    "imageBase": "0xbff20000"
+  },
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 893305458,
+    "sizeOfImage": 155648,
+    "imageBase": "0xbff20000",
+    "entryPoint": "0x2f58",
+    "subsystem": 2,
+    "characteristics": "0x210e",
+    "sectionCount": 6,
+    "sections": [
+      ".text",
+      ".data",
+      ".idata",
+      "_GPFIX",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "KERNEL32.dll",
+      "ADVAPI32.dll"
+    ]
+  },
+  "summary": {
+    "sections": 6,
+    "importedDlls": 2,
+    "imports": 114,
+    "exports": 339
+  },
+  "imports": [
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "SetLastError",
+        "SMapLS_IP_EBP_12",
+        "SMapLS_IP_EBP_20",
+        "SMapLS_IP_EBP_16",
+        "SMapLS_IP_EBP_24",
+        "SMapLS_IP_EBP_28",
+        "MapHInstLS",
+        "#38",
+        "#89",
+        "FT_Exit12",
+        "FT_Exit20",
+        "FT_Exit16",
+        "FT_Exit4",
+        "FT_Exit24",
+        "SMapLS_IP_EBP_8",
+        "FT_Exit32",
+        "FT_Exit8",
+        "MapSL",
+        "SUnMapLS_IP_EBP_12",
+        "SUnMapLS_IP_EBP_20",
+        "SUnMapLS_IP_EBP_16",
+        "SUnMapLS_IP_EBP_24",
+        "SUnMapLS_IP_EBP_28",
+        "#41",
+        "#90",
+        "SUnMapLS_IP_EBP_8",
+        "FT_Thunk",
+        "#39",
+        "SUnMapLS",
+        "#86",
+        "#51",
+        "#93",
+        "GetProfileStringA",
+        "UnmapViewOfFile",
+        "MapViewOfFile",
+        "GlobalUnlock",
+        "GlobalLock",
+        "VirtualAlloc",
+        "HeapAlloc",
+        "VirtualFree",
+        "HeapFree",
+        "GetLocaleInfoA",
+        "IsBadReadPtr",
+        "IsBadWritePtr",
+        "CloseHandle",
+        "#18",
+        "SMapLS",
+        "GlobalFree",
+        "GlobalAlloc",
+        "#49",
+        "#48",
+        "#23",
+        "#43",
+        "UnMapSLFixArray",
+        "K32Thk1632Prolog",
+        "K32Thk1632Epilog",
+        "MapSLFix",
+        "HeapReAlloc",
+        "HeapSize",
+        "FreeLibrary",
+        "GetProcAddress",
+        "LoadLibraryA",
+        "GetModuleHandleA",
+        "RtlMoveMemory",
+        "MulDiv",
+        "LocalFree",
+        "LocalAlloc",
+        "#69",
+        "ReadFile",
+        "#68",
+        "CreateProcessA",
+        "lstrcatA",
+        "GetSystemDirectoryA",
+        "Sleep",
+        "GetProcessFlags",
+        "OpenEventA",
+        "OpenMutexA",
+        "GetCurrentProcessId",
+        "WaitForSingleObject",
+        "ReleaseMutex",
+        "SetEvent",
+        "#96",
+        "lstrlenA",
+        "lstrcpyA",
+        "GetLastError",
+        "DeleteFileA",
+        "#17",
+        "GlobalHandle",
+        "IsBadCodePtr",
+        "lstrcmpiA",
+        "GetFileSize",
+        "RtlZeroMemory",
+        "#45",
+        "#97",
+        "#98",
+        "CreateFileMappingA",
+        "CreateFileA",
+        "#46",
+        "SearchPathA",
+        "GetWindowsDirectoryA",
+        "ConvertToGlobalHandle",
+        "LockResource",
+        "LoadResource",
+        "FindResourceA",
+        "EnumResourceNamesA",
+        "GetSystemDefaultLCID",
+        "HeapCreate",
+        "GetOEMCP",
+        "RtlUnwind"
+      ]
+    },
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegSetValueExA",
+        "RegCreateKeyExA",
+        "RegCloseKey",
+        "RegOpenKeyA",
+        "RegQueryValueExA"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 100,
+      "rva": "0x2b43"
+    },
+    {
+      "ordinal": 101,
+      "rva": "0x2bda"
+    },
+    {
+      "ordinal": 102,
+      "rva": "0x2b7f"
+    },
+    {
+      "ordinal": 103,
+      "rva": "0x2bd2"
+    },
+    {
+      "ordinal": 104,
+      "rva": "0x2c13"
+    },
+    {
+      "ordinal": 105,
+      "rva": "0x284e",
+      "name": "AbortDoc"
+    },
+    {
+      "ordinal": 106,
+      "rva": "0x27fe",
+      "name": "AbortPath"
+    },
+    {
+      "ordinal": 107,
+      "rva": "0x2c61",
+      "name": "AddFontResourceA"
+    },
+    {
+      "ordinal": 108,
+      "rva": "0x7949",
+      "name": "AddFontResourceW"
+    },
+    {
+      "ordinal": 109,
+      "rva": "0x7976",
+      "name": "AngleArc"
+    },
+    {
+      "ordinal": 110,
+      "rva": "0x1e61",
+      "name": "AnimatePalette"
+    },
+    {
+      "ordinal": 111,
+      "rva": "0x222c",
+      "name": "Arc"
+    },
+    {
+      "ordinal": 112,
+      "rva": "0x7988",
+      "name": "ArcTo"
+    },
+    {
+      "ordinal": 113,
+      "rva": "0x2802",
+      "name": "BeginPath"
+    },
+    {
+      "ordinal": 114,
+      "rva": "0x2293",
+      "name": "BitBlt"
+    },
+    {
+      "ordinal": 115,
+      "rva": "0x3e8d",
+      "name": "ByeByeGDI"
+    },
+    {
+      "ordinal": 116,
+      "rva": "0x7949",
+      "name": "CancelDC"
+    },
+    {
+      "ordinal": 117,
+      "rva": "0x2145",
+      "name": "CheckColorsInGamut"
+    },
+    {
+      "ordinal": 118,
+      "rva": "0x7835",
+      "name": "ChoosePixelFormat"
+    },
+    {
+      "ordinal": 119,
+      "rva": "0x2230",
+      "name": "Chord"
+    },
+    {
+      "ordinal": 120,
+      "rva": "0x24d0",
+      "name": "CloseEnhMetaFile"
+    },
+    {
+      "ordinal": 121,
+      "rva": "0x2806",
+      "name": "CloseFigure"
+    },
+    {
+      "ordinal": 122,
+      "rva": "0x24e0",
+      "name": "CloseMetaFile"
+    },
+    {
+      "ordinal": 123,
+      "rva": "0x248c",
+      "name": "ColorCorrectPalette"
+    },
+    {
+      "ordinal": 124,
+      "rva": "0x271b",
+      "name": "ColorMatchToTarget"
+    },
+    {
+      "ordinal": 125,
+      "rva": "0x4a14",
+      "name": "CombineRgn"
+    },
+    {
+      "ordinal": 126,
+      "rva": "0x795b",
+      "name": "CombineTransform"
+    },
+    {
+      "ordinal": 127,
+      "rva": "0x25fc",
+      "name": "CopyEnhMetaFileA"
+    },
+    {
+      "ordinal": 128,
+      "rva": "0x7952",
+      "name": "CopyEnhMetaFileW"
+    },
+    {
+      "ordinal": 129,
+      "rva": "0x25f8",
+      "name": "CopyMetaFileA"
+    },
+    {
+      "ordinal": 130,
+      "rva": "0x7952",
+      "name": "CopyMetaFileW"
+    },
+    {
+      "ordinal": 131,
+      "rva": "0x1451",
+      "name": "CreateBitmap"
+    },
+    {
+      "ordinal": 132,
+      "rva": "0x14a5",
+      "name": "CreateBitmapIndirect"
+    },
+    {
+      "ordinal": 133,
+      "rva": "0x3267",
+      "name": "CreateBrushIndirect"
+    },
+    {
+      "ordinal": 134,
+      "rva": "0x219d",
+      "name": "CreateColorSpaceA"
+    },
+    {
+      "ordinal": 135,
+      "rva": "0x7949",
+      "name": "CreateColorSpaceW"
+    },
+    {
+      "ordinal": 136,
+      "rva": "0x2d2d",
+      "name": "CreateCompatibleBitmap"
+    },
+    {
+      "ordinal": 137,
+      "rva": "0x24d8",
+      "name": "CreateCompatibleDC"
+    },
+    {
+      "ordinal": 138,
+      "rva": "0x30dc",
+      "name": "CreateDCA"
+    },
+    {
+      "ordinal": 139,
+      "rva": "0x7964",
+      "name": "CreateDCW"
+    },
+    {
+      "ordinal": 140,
+      "rva": "0x3323",
+      "name": "CreateDIBPatternBrush"
+    },
+    {
+      "ordinal": 141,
+      "rva": "0x334a",
+      "name": "CreateDIBPatternBrushPt"
+    },
+    {
+      "ordinal": 142,
+      "rva": "0x3152",
+      "name": "CreateDIBSection"
+    },
+    {
+      "ordinal": 143,
+      "rva": "0x31fe",
+      "name": "CreateDIBitmap"
+    },
+    {
+      "ordinal": 144,
+      "rva": "0x31ea",
+      "name": "CreateDiscardableBitmap"
+    },
+    {
+      "ordinal": 145,
+      "rva": "0x5071",
+      "name": "CreateEllipticRgn"
+    },
+    {
+      "ordinal": 146,
+      "rva": "0x5085",
+      "name": "CreateEllipticRgnIndirect"
+    },
+    {
+      "ordinal": 147,
+      "rva": "0x2062",
+      "name": "CreateEnhMetaFileA"
+    },
+    {
+      "ordinal": 148,
+      "rva": "0x7964",
+      "name": "CreateEnhMetaFileW"
+    },
+    {
+      "ordinal": 149,
+      "rva": "0x2621",
+      "name": "CreateFontA"
+    },
+    {
+      "ordinal": 150,
+      "rva": "0x267f",
+      "name": "CreateFontIndirectA"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0x7949",
+      "name": "CreateFontIndirectW"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0x79a3",
+      "name": "CreateFontW"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0x24cc",
+      "name": "CreateHalftonePalette"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0x26bc",
+      "name": "CreateHatchBrush"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0x30f9",
+      "name": "CreateICA"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0x7964",
+      "name": "CreateICW"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0x21a1",
+      "name": "CreateMetaFileA"
+    },
+    {
+      "ordinal": 158,
+      "rva": "0x7949",
+      "name": "CreateMetaFileW"
+    },
+    {
+      "ordinal": 159,
+      "rva": "0x21a5",
+      "name": "CreatePalette"
+    },
+    {
+      "ordinal": 160,
+      "rva": "0x24dc",
+      "name": "CreatePatternBrush"
+    },
+    {
+      "ordinal": 161,
+      "rva": "0x23a2",
+      "name": "CreatePen"
+    },
+    {
+      "ordinal": 162,
+      "rva": "0x26dd",
+      "name": "CreatePenIndirect"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0x400f",
+      "name": "CreatePolyPolygonRgn"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x1983",
+      "name": "CreatePolygonRgn"
+    },
+    {
+      "ordinal": 165,
+      "rva": "0x507b",
+      "name": "CreateRectRgn"
+    },
+    {
+      "ordinal": 166,
+      "rva": "0x508c",
+      "name": "CreateRectRgnIndirect"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0x50db",
+      "name": "CreateRoundRectRgn"
+    },
+    {
+      "ordinal": 168,
+      "rva": "0x2bd6",
+      "name": "CreateScalableFontResourceA"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0x7964",
+      "name": "CreateScalableFontResourceW"
+    },
+    {
+      "ordinal": 170,
+      "rva": "0x23c3",
+      "name": "CreateSolidBrush"
+    },
+    {
+      "ordinal": 171,
+      "rva": "0x1c28",
+      "name": "DPtoLP"
+    },
+    {
+      "ordinal": 172,
+      "rva": "0x2832",
+      "name": "DeleteColorSpace"
+    },
+    {
+      "ordinal": 173,
+      "rva": "0x283a",
+      "name": "DeleteDC"
+    },
+    {
+      "ordinal": 174,
+      "rva": "0x282e",
+      "name": "DeleteEnhMetaFile"
+    },
+    {
+      "ordinal": 175,
+      "rva": "0x14b1",
+      "name": "DeleteMetaFile"
+    },
+    {
+      "ordinal": 176,
+      "rva": "0x2842",
+      "name": "DeleteObject"
+    },
+    {
+      "ordinal": 177,
+      "rva": "0x7869",
+      "name": "DescribePixelFormat"
+    },
+    {
+      "ordinal": 178,
+      "rva": "0x7976",
+      "name": "DeviceCapabilitiesEx"
+    },
+    {
+      "ordinal": 179,
+      "rva": "0x7976",
+      "name": "DeviceCapabilitiesExA"
+    },
+    {
+      "ordinal": 180,
+      "rva": "0x7976",
+      "name": "DeviceCapabilitiesExW"
+    },
+    {
+      "ordinal": 181,
+      "rva": "0x1954",
+      "name": "DrawEscape"
+    },
+    {
+      "ordinal": 182,
+      "rva": "0x275b",
+      "name": "Ellipse"
+    },
+    {
+      "ordinal": 183,
+      "rva": "0x7949",
+      "name": "EnableEUDC"
+    },
+    {
+      "ordinal": 184,
+      "rva": "0x2852",
+      "name": "EndDoc"
+    },
+    {
+      "ordinal": 185,
+      "rva": "0x2856",
+      "name": "EndPage"
+    },
+    {
+      "ordinal": 186,
+      "rva": "0x280a",
+      "name": "EndPath"
+    },
+    {
+      "ordinal": 187,
+      "rva": "0x3daf",
+      "name": "EnumEnhMetaFile"
+    },
+    {
+      "ordinal": 188,
+      "rva": "0x355c",
+      "name": "EnumFontFamiliesA"
+    },
+    {
+      "ordinal": 189,
+      "rva": "0x3578",
+      "name": "EnumFontFamiliesExA"
+    },
+    {
+      "ordinal": 190,
+      "rva": "0x796d",
+      "name": "EnumFontFamiliesExW"
+    },
+    {
+      "ordinal": 191,
+      "rva": "0x7964",
+      "name": "EnumFontFamiliesW"
+    },
+    {
+      "ordinal": 192,
+      "rva": "0x3540",
+      "name": "EnumFontsA"
+    },
+    {
+      "ordinal": 193,
+      "rva": "0x7964",
+      "name": "EnumFontsW"
+    },
+    {
+      "ordinal": 194,
+      "rva": "0x5300",
+      "name": "EnumICMProfilesA"
+    },
+    {
+      "ordinal": 195,
+      "rva": "0x795b",
+      "name": "EnumICMProfilesW"
+    },
+    {
+      "ordinal": 196,
+      "rva": "0x394a",
+      "name": "EnumMetaFile"
+    },
+    {
+      "ordinal": 197,
+      "rva": "0x1445",
+      "name": "EnumObjects"
+    },
+    {
+      "ordinal": 198,
+      "rva": "0x28a2",
+      "name": "EqualRgn"
+    },
+    {
+      "ordinal": 199,
+      "rva": "0x1557",
+      "name": "Escape"
+    },
+    {
+      "ordinal": 200,
+      "rva": "0x2763",
+      "name": "ExcludeClipRect"
+    },
+    {
+      "ordinal": 201,
+      "rva": "0x200d",
+      "name": "ExtCreatePen"
+    },
+    {
+      "ordinal": 202,
+      "rva": "0x27cb",
+      "name": "ExtCreateRegion"
+    },
+    {
+      "ordinal": 203,
+      "rva": "0x1671",
+      "name": "ExtEscape"
+    },
+    {
+      "ordinal": 204,
+      "rva": "0x2358",
+      "name": "ExtFloodFill"
+    },
+    {
+      "ordinal": 205,
+      "rva": "0x2717",
+      "name": "ExtSelectClipRgn"
+    },
+    {
+      "ordinal": 206,
+      "rva": "0x1cb8",
+      "name": "ExtTextOutA"
+    },
+    {
+      "ordinal": 207,
+      "rva": "0x1cb2",
+      "name": "ExtTextOutW"
+    },
+    {
+      "ordinal": 208,
+      "rva": "0x280e",
+      "name": "FillPath"
+    },
+    {
+      "ordinal": 209,
+      "rva": "0x51b8",
+      "name": "FillRgn"
+    },
+    {
+      "ordinal": 210,
+      "rva": "0x5373",
+      "name": "FixBrushOrgEx"
+    },
+    {
+      "ordinal": 211,
+      "rva": "0x2812",
+      "name": "FlattenPath"
+    },
+    {
+      "ordinal": 212,
+      "rva": "0x237f",
+      "name": "FloodFill"
+    },
+    {
+      "ordinal": 213,
+      "rva": "0x51c1",
+      "name": "FrameRgn"
+    },
+    {
+      "ordinal": 214,
+      "rva": "0x14f8",
+      "name": "GdiComment"
+    },
+    {
+      "ordinal": 215,
+      "rva": "0x34bd",
+      "name": "GdiFlush"
+    },
+    {
+      "ordinal": 216,
+      "rva": "0x34b7",
+      "name": "GdiGetBatchLimit"
+    },
+    {
+      "ordinal": 217,
+      "rva": "0x7976",
+      "name": "GdiPlayDCScript"
+    },
+    {
+      "ordinal": 218,
+      "rva": "0x796d",
+      "name": "GdiPlayJournal"
+    },
+    {
+      "ordinal": 219,
+      "rva": "0x797f",
+      "name": "GdiPlayScript"
+    },
+    {
+      "ordinal": 220,
+      "rva": "0x34af",
+      "name": "GdiSetBatchLimit"
+    },
+    {
+      "ordinal": 221,
+      "rva": "0x2826",
+      "name": "GetArcDirection"
+    },
+    {
+      "ordinal": 222,
+      "rva": "0x488e",
+      "name": "GetAspectRatioFilterEx"
+    },
+    {
+      "ordinal": 223,
+      "rva": "0x1499",
+      "name": "GetBitmapBits"
+    },
+    {
+      "ordinal": 224,
+      "rva": "0x1e8e",
+      "name": "GetBitmapDimensionEx"
+    },
+    {
+      "ordinal": 225,
+      "rva": "0x4838",
+      "name": "GetBkColor"
+    },
+    {
+      "ordinal": 226,
+      "rva": "0x47b9",
+      "name": "GetBkMode"
+    },
+    {
+      "ordinal": 227,
+      "rva": "0x28f5",
+      "name": "GetBoundsRect"
+    },
+    {
+      "ordinal": 228,
+      "rva": "0x53fd",
+      "name": "GetBrushOrgEx"
+    },
+    {
+      "ordinal": 229,
+      "rva": "0x3054",
+      "name": "GetCharABCWidthsA"
+    },
+    {
+      "ordinal": 230,
+      "rva": "0x7964",
+      "name": "GetCharABCWidthsFloatA"
+    },
+    {
+      "ordinal": 231,
+      "rva": "0x7964",
+      "name": "GetCharABCWidthsFloatW"
+    },
+    {
+      "ordinal": 232,
+      "rva": "0x7964",
+      "name": "GetCharABCWidthsW"
+    },
+    {
+      "ordinal": 233,
+      "rva": "0x7964",
+      "name": "GetCharWidth32A"
+    },
+    {
+      "ordinal": 234,
+      "rva": "0x7964",
+      "name": "GetCharWidth32W"
+    },
+    {
+      "ordinal": 235,
+      "rva": "0x3032",
+      "name": "GetCharWidthA"
+    },
+    {
+      "ordinal": 236,
+      "rva": "0x7964",
+      "name": "GetCharWidthFloatA"
+    },
+    {
+      "ordinal": 237,
+      "rva": "0x7964",
+      "name": "GetCharWidthFloatW"
+    },
+    {
+      "ordinal": 238,
+      "rva": "0x3043",
+      "name": "GetCharWidthW"
+    },
+    {
+      "ordinal": 239,
+      "rva": "0x3799",
+      "name": "GetCharacterPlacementA"
+    },
+    {
+      "ordinal": 240,
+      "rva": "0x7976",
+      "name": "GetCharacterPlacementW"
+    },
+    {
+      "ordinal": 241,
+      "rva": "0x1e1c",
+      "name": "GetClipBox"
+    },
+    {
+      "ordinal": 242,
+      "rva": "0x4e9c",
+      "name": "GetClipRgn"
+    },
+    {
+      "ordinal": 243,
+      "rva": "0x7952",
+      "name": "GetColorAdjustment"
+    },
+    {
+      "ordinal": 244,
+      "rva": "0x24d4",
+      "name": "GetColorSpace"
+    },
+    {
+      "ordinal": 245,
+      "rva": "0x4798",
+      "name": "GetCurrentObject"
+    },
+    {
+      "ordinal": 246,
+      "rva": "0x4894",
+      "name": "GetCurrentPositionEx"
+    },
+    {
+      "ordinal": 247,
+      "rva": "0x489a",
+      "name": "GetDCOrgEx"
+    },
+    {
+      "ordinal": 248,
+      "rva": "0x20d9",
+      "name": "GetDIBColorTable"
+    },
+    {
+      "ordinal": 249,
+      "rva": "0x1439",
+      "name": "GetDIBits"
+    },
+    {
+      "ordinal": 250,
+      "rva": "0x16ef",
+      "name": "GetDeviceCaps"
+    },
+    {
+      "ordinal": 251,
+      "rva": "0x2587",
+      "name": "GetDeviceGammaRamp"
+    },
+    {
+      "ordinal": 252,
+      "rva": "0x21a9",
+      "name": "GetEnhMetaFileA"
+    },
+    {
+      "ordinal": 253,
+      "rva": "0x14ed",
+      "name": "GetEnhMetaFileBits"
+    },
+    {
+      "ordinal": 254,
+      "rva": "0x14e1",
+      "name": "GetEnhMetaFileDescriptionA"
+    },
+    {
+      "ordinal": 255,
+      "rva": "0x795b",
+      "name": "GetEnhMetaFileDescriptionW"
+    },
+    {
+      "ordinal": 256,
+      "rva": "0x209d",
+      "name": "GetEnhMetaFileHeader"
+    },
+    {
+      "ordinal": 257,
+      "rva": "0x14d5",
+      "name": "GetEnhMetaFilePaletteEntries"
+    },
+    {
+      "ordinal": 258,
+      "rva": "0x7949",
+      "name": "GetEnhMetaFileW"
+    },
+    {
+      "ordinal": 259,
+      "rva": "0x13e8",
+      "name": "GetFontData"
+    },
+    {
+      "ordinal": 260,
+      "rva": "0x2a9a",
+      "name": "GetFontLanguageInfo"
+    },
+    {
+      "ordinal": 261,
+      "rva": "0x7964",
+      "name": "GetFontResourceInfo"
+    },
+    {
+      "ordinal": 262,
+      "rva": "0x13df",
+      "name": "GetGlyphOutline"
+    },
+    {
+      "ordinal": 263,
+      "rva": "0x13df",
+      "name": "GetGlyphOutlineA"
+    },
+    {
+      "ordinal": 264,
+      "rva": "0x797f",
+      "name": "GetGlyphOutlineW"
+    },
+    {
+      "ordinal": 265,
+      "rva": "0x34a7",
+      "name": "GetGraphicsMode"
+    },
+    {
+      "ordinal": 266,
+      "rva": "0x21ca",
+      "name": "GetICMProfileA"
+    },
+    {
+      "ordinal": 267,
+      "rva": "0x795b",
+      "name": "GetICMProfileW"
+    },
+    {
+      "ordinal": 268,
+      "rva": "0x13cd",
+      "name": "GetKerningPairs"
+    },
+    {
+      "ordinal": 269,
+      "rva": "0x13cd",
+      "name": "GetKerningPairsA"
+    },
+    {
+      "ordinal": 270,
+      "rva": "0x795b",
+      "name": "GetKerningPairsW"
+    },
+    {
+      "ordinal": 271,
+      "rva": "0x7949",
+      "name": "GetLayout"
+    },
+    {
+      "ordinal": 272,
+      "rva": "0x2176",
+      "name": "GetLogColorSpaceA"
+    },
+    {
+      "ordinal": 273,
+      "rva": "0x795b",
+      "name": "GetLogColorSpaceW"
+    },
+    {
+      "ordinal": 274,
+      "rva": "0x47bf",
+      "name": "GetMapMode"
+    },
+    {
+      "ordinal": 275,
+      "rva": "0x5a06",
+      "name": "GetMetaFileA"
+    },
+    {
+      "ordinal": 276,
+      "rva": "0x5a14",
+      "name": "GetMetaFileBitsEx"
+    },
+    {
+      "ordinal": 277,
+      "rva": "0x7949",
+      "name": "GetMetaFileW"
+    },
+    {
+      "ordinal": 278,
+      "rva": "0x4e98",
+      "name": "GetMetaRgn"
+    },
+    {
+      "ordinal": 279,
+      "rva": "0x257f",
+      "name": "GetMiterLimit"
+    },
+    {
+      "ordinal": 280,
+      "rva": "0x245b",
+      "name": "GetNearestColor"
+    },
+    {
+      "ordinal": 281,
+      "rva": "0x26c0",
+      "name": "GetNearestPaletteIndex"
+    },
+    {
+      "ordinal": 282,
+      "rva": "0x148d",
+      "name": "GetObjectA"
+    },
+    {
+      "ordinal": 283,
+      "rva": "0x4da1",
+      "name": "GetObjectType"
+    },
+    {
+      "ordinal": 284,
+      "rva": "0x795b",
+      "name": "GetObjectW"
+    },
+    {
+      "ordinal": 285,
+      "rva": "0x13d6",
+      "name": "GetOutlineTextMetricsA"
+    },
+    {
+      "ordinal": 286,
+      "rva": "0x795b",
+      "name": "GetOutlineTextMetricsW"
+    },
+    {
+      "ordinal": 287,
+      "rva": "0x20d1",
+      "name": "GetPaletteEntries"
+    },
+    {
+      "ordinal": 288,
+      "rva": "0x1501",
+      "name": "GetPath"
+    },
+    {
+      "ordinal": 289,
+      "rva": "0x2332",
+      "name": "GetPixel"
+    },
+    {
+      "ordinal": 290,
+      "rva": "0x78a5",
+      "name": "GetPixelFormat"
+    },
+    {
+      "ordinal": 291,
+      "rva": "0x47c5",
+      "name": "GetPolyFillMode"
+    },
+    {
+      "ordinal": 292,
+      "rva": "0x47cb",
+      "name": "GetROP2"
+    },
+    {
+      "ordinal": 293,
+      "rva": "0x4eae",
+      "name": "GetRandomRgn"
+    },
+    {
+      "ordinal": 294,
+      "rva": "0x28d2",
+      "name": "GetRasterizerCaps"
+    },
+    {
+      "ordinal": 295,
+      "rva": "0x492b",
+      "name": "GetRegionData"
+    },
+    {
+      "ordinal": 296,
+      "rva": "0x4bc3",
+      "name": "GetRgnBox"
+    },
+    {
+      "ordinal": 297,
+      "rva": "0x4913",
+      "name": "GetStockObject"
+    },
+    {
+      "ordinal": 298,
+      "rva": "0x47d1",
+      "name": "GetStretchBltMode"
+    },
+    {
+      "ordinal": 299,
+      "rva": "0x20d5",
+      "name": "GetSystemPaletteEntries"
+    },
+    {
+      "ordinal": 300,
+      "rva": "0x24c8",
+      "name": "GetSystemPaletteUse"
+    },
+    {
+      "ordinal": 301,
+      "rva": "0x4820",
+      "name": "GetTextAlign"
+    },
+    {
+      "ordinal": 302,
+      "rva": "0x2846",
+      "name": "GetTextCharacterExtra"
+    },
+    {
+      "ordinal": 303,
+      "rva": "0x284a",
+      "name": "GetTextCharset"
+    },
+    {
+      "ordinal": 304,
+      "rva": "0x97ba",
+      "name": "GetTextCharsetInfo"
+    },
+    {
+      "ordinal": 305,
+      "rva": "0x483e",
+      "name": "GetTextColor"
+    },
+    {
+      "ordinal": 306,
+      "rva": "0x13c4",
+      "name": "GetTextExtentExPointA"
+    },
+    {
+      "ordinal": 307,
+      "rva": "0x797f",
+      "name": "GetTextExtentExPointW"
+    },
+    {
+      "ordinal": 308,
+      "rva": "0x1edc",
+      "name": "GetTextExtentPoint32A"
+    },
+    {
+      "ordinal": 309,
+      "rva": "0x1ed0",
+      "name": "GetTextExtentPoint32W"
+    },
+    {
+      "ordinal": 310,
+      "rva": "0x1ed6",
+      "name": "GetTextExtentPointA"
+    },
+    {
+      "ordinal": 311,
+      "rva": "0x1ee2",
+      "name": "GetTextExtentPointW"
+    },
+    {
+      "ordinal": 312,
+      "rva": "0x2ca6",
+      "name": "GetTextFaceA"
+    },
+    {
+      "ordinal": 313,
+      "rva": "0x795b",
+      "name": "GetTextFaceW"
+    },
+    {
+      "ordinal": 314,
+      "rva": "0x1481",
+      "name": "GetTextMetricsA"
+    },
+    {
+      "ordinal": 315,
+      "rva": "0x7952",
+      "name": "GetTextMetricsW"
+    },
+    {
+      "ordinal": 316,
+      "rva": "0x48a0",
+      "name": "GetViewportExtEx"
+    },
+    {
+      "ordinal": 317,
+      "rva": "0x48a6",
+      "name": "GetViewportOrgEx"
+    },
+    {
+      "ordinal": 318,
+      "rva": "0x54bb",
+      "name": "GetWinMetaFileBits"
+    },
+    {
+      "ordinal": 319,
+      "rva": "0x48ac",
+      "name": "GetWindowExtEx"
+    },
+    {
+      "ordinal": 320,
+      "rva": "0x48b2",
+      "name": "GetWindowOrgEx"
+    },
+    {
+      "ordinal": 321,
+      "rva": "0x7952",
+      "name": "GetWorldTransform"
+    },
+    {
+      "ordinal": 322,
+      "rva": "0x275f",
+      "name": "IntersectClipRect"
+    },
+    {
+      "ordinal": 323,
+      "rva": "0x51ca",
+      "name": "InvertRgn"
+    },
+    {
+      "ordinal": 324,
+      "rva": "0x1c22",
+      "name": "LPtoDP"
+    },
+    {
+      "ordinal": 325,
+      "rva": "0x140c",
+      "name": "LineDDA"
+    },
+    {
+      "ordinal": 326,
+      "rva": "0x271f",
+      "name": "LineTo"
+    },
+    {
+      "ordinal": 327,
+      "rva": "0x799a",
+      "name": "MaskBlt"
+    },
+    {
+      "ordinal": 328,
+      "rva": "0x795b",
+      "name": "ModifyWorldTransform"
+    },
+    {
+      "ordinal": 329,
+      "rva": "0x1f99",
+      "name": "MoveToEx"
+    },
+    {
+      "ordinal": 330,
+      "rva": "0x2723",
+      "name": "OffsetClipRgn"
+    },
+    {
+      "ordinal": 331,
+      "rva": "0x272b",
+      "name": "OffsetRgn"
+    },
+    {
+      "ordinal": 332,
+      "rva": "0x1f9f",
+      "name": "OffsetViewportOrgEx"
+    },
+    {
+      "ordinal": 333,
+      "rva": "0x1fa5",
+      "name": "OffsetWindowOrgEx"
+    },
+    {
+      "ordinal": 334,
+      "rva": "0x51af",
+      "name": "PaintRgn"
+    },
+    {
+      "ordinal": 335,
+      "rva": "0x2268",
+      "name": "PatBlt"
+    },
+    {
+      "ordinal": 336,
+      "rva": "0x2816",
+      "name": "PathToRegion"
+    },
+    {
+      "ordinal": 337,
+      "rva": "0x2228",
+      "name": "Pie"
+    },
+    {
+      "ordinal": 338,
+      "rva": "0x3dd7",
+      "name": "PlayEnhMetaFile"
+    },
+    {
+      "ordinal": 339,
+      "rva": "0x3136",
+      "name": "PlayEnhMetaFileRecord"
+    },
+    {
+      "ordinal": 340,
+      "rva": "0x28aa",
+      "name": "PlayMetaFile"
+    },
+    {
+      "ordinal": 341,
+      "rva": "0x1430",
+      "name": "PlayMetaFileRecord"
+    },
+    {
+      "ordinal": 342,
+      "rva": "0x7991",
+      "name": "PlgBlt"
+    },
+    {
+      "ordinal": 343,
+      "rva": "0x1a2d",
+      "name": "PolyBezier"
+    },
+    {
+      "ordinal": 344,
+      "rva": "0x1a15",
+      "name": "PolyBezierTo"
+    },
+    {
+      "ordinal": 345,
+      "rva": "0x7964",
+      "name": "PolyDraw"
+    },
+    {
+      "ordinal": 346,
+      "rva": "0x3fd1",
+      "name": "PolyPolygon"
+    },
+    {
+      "ordinal": 347,
+      "rva": "0x301b",
+      "name": "PolyPolyline"
+    },
+    {
+      "ordinal": 348,
+      "rva": "0x795b",
+      "name": "PolyTextOutA"
+    },
+    {
+      "ordinal": 349,
+      "rva": "0x795b",
+      "name": "PolyTextOutW"
+    },
+    {
+      "ordinal": 350,
+      "rva": "0x1a27",
+      "name": "Polygon"
+    },
+    {
+      "ordinal": 351,
+      "rva": "0x1a1b",
+      "name": "Polyline"
+    },
+    {
+      "ordinal": 352,
+      "rva": "0x1a21",
+      "name": "PolylineTo"
+    },
+    {
+      "ordinal": 353,
+      "rva": "0x2733",
+      "name": "PtInRegion"
+    },
+    {
+      "ordinal": 354,
+      "rva": "0x2727",
+      "name": "PtVisible"
+    },
+    {
+      "ordinal": 355,
+      "rva": "0x2ff4",
+      "name": "RealizePalette"
+    },
+    {
+      "ordinal": 356,
+      "rva": "0x278b",
+      "name": "RectInRegion"
+    },
+    {
+      "ordinal": 357,
+      "rva": "0x50b4",
+      "name": "RectVisible"
+    },
+    {
+      "ordinal": 358,
+      "rva": "0x2757",
+      "name": "Rectangle"
+    },
+    {
+      "ordinal": 359,
+      "rva": "0x2c65",
+      "name": "RemoveFontResourceA"
+    },
+    {
+      "ordinal": 360,
+      "rva": "0x7949",
+      "name": "RemoveFontResourceW"
+    },
+    {
+      "ordinal": 361,
+      "rva": "0x25f4",
+      "name": "ResetDCA"
+    },
+    {
+      "ordinal": 362,
+      "rva": "0x7952",
+      "name": "ResetDCW"
+    },
+    {
+      "ordinal": 363,
+      "rva": "0x28ae",
+      "name": "ResizePalette"
+    },
+    {
+      "ordinal": 364,
+      "rva": "0x2882",
+      "name": "RestoreDC"
+    },
+    {
+      "ordinal": 365,
+      "rva": "0x21f8",
+      "name": "RoundRect"
+    },
+    {
+      "ordinal": 366,
+      "rva": "0x283e",
+      "name": "SaveDC"
+    },
+    {
+      "ordinal": 367,
+      "rva": "0x1f47",
+      "name": "ScaleViewportExtEx"
+    },
+    {
+      "ordinal": 368,
+      "rva": "0x1f41",
+      "name": "ScaleWindowExtEx"
+    },
+    {
+      "ordinal": 369,
+      "rva": "0x2872",
+      "name": "SelectClipPath"
+    },
+    {
+      "ordinal": 370,
+      "rva": "0x2886",
+      "name": "SelectClipRgn"
+    },
+    {
+      "ordinal": 371,
+      "rva": "0x24fe",
+      "name": "SelectObject"
+    },
+    {
+      "ordinal": 372,
+      "rva": "0x2fee",
+      "name": "SelectPalette"
+    },
+    {
+      "ordinal": 373,
+      "rva": "0x13f1",
+      "name": "SetAbortProc"
+    },
+    {
+      "ordinal": 374,
+      "rva": "0x2876",
+      "name": "SetArcDirection"
+    },
+    {
+      "ordinal": 375,
+      "rva": "0x145d",
+      "name": "SetBitmapBits"
+    },
+    {
+      "ordinal": 376,
+      "rva": "0x1fab",
+      "name": "SetBitmapDimensionEx"
+    },
+    {
+      "ordinal": 377,
+      "rva": "0x513c",
+      "name": "SetBkColor"
+    },
+    {
+      "ordinal": 378,
+      "rva": "0x288a",
+      "name": "SetBkMode"
+    },
+    {
+      "ordinal": 379,
+      "rva": "0x293e",
+      "name": "SetBoundsRect"
+    },
+    {
+      "ordinal": 380,
+      "rva": "0x5373",
+      "name": "SetBrushOrgEx"
+    },
+    {
+      "ordinal": 381,
+      "rva": "0x7952",
+      "name": "SetColorAdjustment"
+    },
+    {
+      "ordinal": 382,
+      "rva": "0x287e",
+      "name": "SetColorSpace"
+    },
+    {
+      "ordinal": 383,
+      "rva": "0x20c9",
+      "name": "SetDIBColorTable"
+    },
+    {
+      "ordinal": 384,
+      "rva": "0x1427",
+      "name": "SetDIBits"
+    },
+    {
+      "ordinal": 385,
+      "rva": "0x1469",
+      "name": "SetDIBitsToDevice"
+    },
+    {
+      "ordinal": 386,
+      "rva": "0x258b",
+      "name": "SetDeviceGammaRamp"
+    },
+    {
+      "ordinal": 387,
+      "rva": "0x14bd",
+      "name": "SetEnhMetaFileBits"
+    },
+    {
+      "ordinal": 388,
+      "rva": "0x7949",
+      "name": "SetFontEnumeration"
+    },
+    {
+      "ordinal": 389,
+      "rva": "0x348e",
+      "name": "SetGraphicsMode"
+    },
+    {
+      "ordinal": 390,
+      "rva": "0x287a",
+      "name": "SetICMMode"
+    },
+    {
+      "ordinal": 391,
+      "rva": "0x2583",
+      "name": "SetICMProfileA"
+    },
+    {
+      "ordinal": 392,
+      "rva": "0x7952",
+      "name": "SetICMProfileW"
+    },
+    {
+      "ordinal": 393,
+      "rva": "0x7952",
+      "name": "SetLayout"
+    },
+    {
+      "ordinal": 394,
+      "rva": "0x2d78",
+      "name": "SetMagicColors"
+    },
+    {
+      "ordinal": 395,
+      "rva": "0x289e",
+      "name": "SetMapMode"
+    },
+    {
+      "ordinal": 396,
+      "rva": "0x2467",
+      "name": "SetMapperFlags"
+    },
+    {
+      "ordinal": 397,
+      "rva": "0x1475",
+      "name": "SetMetaFileBitsEx"
+    },
+    {
+      "ordinal": 398,
+      "rva": "0x282a",
+      "name": "SetMetaRgn"
+    },
+    {
+      "ordinal": 399,
+      "rva": "0x203c",
+      "name": "SetMiterLimit"
+    },
+    {
+      "ordinal": 400,
+      "rva": "0x3e6b",
+      "name": "SetObjectOwner"
+    },
+    {
+      "ordinal": 401,
+      "rva": "0x20cd",
+      "name": "SetPaletteEntries"
+    },
+    {
+      "ordinal": 402,
+      "rva": "0x2309",
+      "name": "SetPixel"
+    },
+    {
+      "ordinal": 403,
+      "rva": "0x78d5",
+      "name": "SetPixelFormat"
+    },
+    {
+      "ordinal": 404,
+      "rva": "0x3116",
+      "name": "SetPixelV"
+    },
+    {
+      "ordinal": 405,
+      "rva": "0x289a",
+      "name": "SetPolyFillMode"
+    },
+    {
+      "ordinal": 406,
+      "rva": "0x2892",
+      "name": "SetROP2"
+    },
+    {
+      "ordinal": 407,
+      "rva": "0x50e5",
+      "name": "SetRectRgn"
+    },
+    {
+      "ordinal": 408,
+      "rva": "0x2896",
+      "name": "SetStretchBltMode"
+    },
+    {
+      "ordinal": 409,
+      "rva": "0x24fa",
+      "name": "SetSystemPaletteUse"
+    },
+    {
+      "ordinal": 410,
+      "rva": "0x2502",
+      "name": "SetTextAlign"
+    },
+    {
+      "ordinal": 411,
+      "rva": "0x28a6",
+      "name": "SetTextCharacterExtra"
+    },
+    {
+      "ordinal": 412,
+      "rva": "0x5135",
+      "name": "SetTextColor"
+    },
+    {
+      "ordinal": 413,
+      "rva": "0x272f",
+      "name": "SetTextJustification"
+    },
+    {
+      "ordinal": 414,
+      "rva": "0x1fb1",
+      "name": "SetViewportExtEx"
+    },
+    {
+      "ordinal": 415,
+      "rva": "0x1fb7",
+      "name": "SetViewportOrgEx"
+    },
+    {
+      "ordinal": 416,
+      "rva": "0x5733",
+      "name": "SetWinMetaFileBits"
+    },
+    {
+      "ordinal": 417,
+      "rva": "0x1fbd",
+      "name": "SetWindowExtEx"
+    },
+    {
+      "ordinal": 418,
+      "rva": "0x1fc3",
+      "name": "SetWindowOrgEx"
+    },
+    {
+      "ordinal": 419,
+      "rva": "0x7952",
+      "name": "SetWorldTransform"
+    },
+    {
+      "ordinal": 420,
+      "rva": "0x1403",
+      "name": "StartDocA"
+    },
+    {
+      "ordinal": 421,
+      "rva": "0x7952",
+      "name": "StartDocW"
+    },
+    {
+      "ordinal": 422,
+      "rva": "0x27fa",
+      "name": "StartPage"
+    },
+    {
+      "ordinal": 423,
+      "rva": "0x22ca",
+      "name": "StretchBlt"
+    },
+    {
+      "ordinal": 424,
+      "rva": "0x141e",
+      "name": "StretchDIBits"
+    },
+    {
+      "ordinal": 425,
+      "rva": "0x281a",
+      "name": "StrokeAndFillPath"
+    },
+    {
+      "ordinal": 426,
+      "rva": "0x281e",
+      "name": "StrokePath"
+    },
+    {
+      "ordinal": 427,
+      "rva": "0x790d",
+      "name": "SwapBuffers"
+    },
+    {
+      "ordinal": 428,
+      "rva": "0x254c",
+      "name": "TextOutA"
+    },
+    {
+      "ordinal": 429,
+      "rva": "0x2548",
+      "name": "TextOutW"
+    },
+    {
+      "ordinal": 430,
+      "rva": "0x35fc",
+      "name": "TranslateCharsetInfo"
+    },
+    {
+      "ordinal": 431,
+      "rva": "0x2836",
+      "name": "UnrealizeObject"
+    },
+    {
+      "ordinal": 432,
+      "rva": "0x24b0",
+      "name": "UpdateColors"
+    },
+    {
+      "ordinal": 433,
+      "rva": "0x84d8",
+      "name": "UpdateICMRegKeyA"
+    },
+    {
+      "ordinal": 434,
+      "rva": "0x7964",
+      "name": "UpdateICMRegKeyW"
+    },
+    {
+      "ordinal": 435,
+      "rva": "0x2822",
+      "name": "WidenPath"
+    },
+    {
+      "ordinal": 436,
+      "rva": "0x73e1",
+      "name": "gdiPlaySpoolStream"
+    },
+    {
+      "ordinal": 437,
+      "rva": "0x1f2c8",
+      "name": "pfnRealizePalette"
+    },
+    {
+      "ordinal": 438,
+      "rva": "0x1f2c4",
+      "name": "pfnSelectPalette"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:36:15.206551Z"
+}

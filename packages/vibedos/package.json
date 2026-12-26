@@ -1,0 +1,36 @@
+{
+  "name": "vibedos",
+  "version": "0.1.0",
+  "description": "vibeDOS x86/x86-64 DOS and Windows virtualization engine for WebAssembly and native hosts",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "homepage": "https://vibeos.fracit.al",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fracital/vibeOS.git"
+  },
+  "license": "MIT",
+  "keywords": [
+    "vibedos",
+    "vibeos",
+    "vibebox",
+    "wasm",
+    "x86",
+    "x86-64",
+    "emulator",
+    "dos",
+    "windows"
+  ]
+}

@@ -186,16 +186,20 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 	}
 });
 
-test('createVmSession routes Windows XP and other browser Windows VMs to real VibeDosSession by default', () => {
+test('createVmSession routes browser Windows VMs (including Windows XP) to VibeDosSession by default', () => {
 	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
 	const xp = vmsByPreset.get('vibedos-winxp');
 	assert.ok(xp, 'missing preset vibedos-winxp');
 	assert.equal(shouldPreferNativeWasmOs(xp), false, 'expected vibedos-winxp to boot real Windows XP by default');
+	assert.equal(shouldPreferBrowserWasmJit(xp), true, 'expected vibedos-winxp to prefer browser WASM JIT by default');
 	assert.ok(createVmSession(xp) instanceof VibeDosSession, 'expected vibedos-winxp to create VibeDosSession by default in browser');
+	assert.ok(createVmSession(xp, false, 'rust') instanceof VibeRustSession, 'expected explicit rust override to create VibeRustSession for vibedos-winxp');
 
 	const xp64 = vmsByPreset.get('vibedos-winxp-x64') ?? { ...xp, id: 'test-xp-x64', presetKey: 'vibedos-winxp-x64' };
 	assert.equal(shouldPreferNativeWasmOs(xp64), false, 'expected vibedos-winxp-x64 to boot real Windows XP x64 by default');
+	assert.equal(shouldPreferBrowserWasmJit(xp64), true, 'expected vibedos-winxp-x64 to prefer browser WASM JIT by default');
 	assert.ok(createVmSession(xp64) instanceof VibeDosSession, 'expected vibedos-winxp-x64 to create VibeDosSession by default in browser');
+	assert.ok(createVmSession(xp64, false, 'rust') instanceof VibeRustSession, 'expected explicit rust override to create VibeRustSession for vibedos-winxp-x64');
 
 	// Opt-in via vibebox.nativeWasmOs.force=1 enables VibeNativeWinSession for Windows XP.
 	localStorage.setItem('vibebox.nativeWasmOs.force', '1');
@@ -265,6 +269,7 @@ test('createVmSession honors explicit engine requests, rustEngine.force, and 64-
 	assert.ok(createVmSession(xp, false, 'rust') instanceof VibeRustSession);
 	assert.ok(createVmSession(xp, false, 'ts') instanceof VibeDosSession);
 	assert.ok(createVmSession(xp, false, 'native') instanceof VibeNativeWinSession);
+	assert.ok(createVmSession({ ...win11, vibeDosEngine: 'rust' }) instanceof VibeRustSession);
 
 	// localStorage override routes browser Windows VMs back to Rust when requested.
 	localStorage.setItem('vibebox.rustEngine.force', '1');

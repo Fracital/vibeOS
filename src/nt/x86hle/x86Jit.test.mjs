@@ -963,3 +963,139 @@ test('x86Jit parity: SSE4.2 CRC32 (r/m8, r/m16, r/m32)', () => {
 	assert.equal(cpuJit.regs[REG.ESI], cpuInterp.regs[REG.ESI], 'CRC32 esi mismatch');
 	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
 });
+
+test('x86Jit parity: SSE/SSE2/SSE3 3D math (CVTDQ2PS/CVTPS2DQ/CVTTPS2DQ, RSQRT/RCP, HADD/HSUB, MOVHPS/MOVLHPS/MOVSHDUP, MOVMSK, PINSRW, MOVNT)', () => {
+	const f32 = (v) => {
+		const b = new ArrayBuffer(4);
+		new DataView(b).setFloat32(0, v, true);
+		return [...new Uint8Array(b)];
+	};
+	const f64 = (v) => {
+		const b = new ArrayBuffer(8);
+		new DataView(b).setFloat64(0, v, true);
+		return [...new Uint8Array(b)];
+	};
+
+	const code = [
+		// Load floats & ints into XMM0..XMM3
+		0x0f, 0x28, 0x03,             // movaps xmm0, [ebx] (1.5, -2.5, 4.0, 9.0)
+		0x0f, 0x28, 0x4b, 0x10,       // movaps xmm1, [ebx+0x10] (10, -20, 30, -40 as i32)
+		0x0f, 0x5b, 0xd1,             // cvtdq2ps xmm2, xmm1
+		0x66, 0x0f, 0x5b, 0xd8,       // cvtps2dq xmm3, xmm0
+		0xf3, 0x0f, 0x5b, 0xe0,       // cvttps2dq xmm4, xmm0
+		0xf3, 0x0f, 0x5b, 0x6b, 0x20, // cvttps2dq xmm5, [ebx+0x20] (incl. NaN, huge overflow, -3.75, 2.9)
+		0x0f, 0x52, 0xf0,             // rsqrtps xmm6, xmm0
+		0xf3, 0x0f, 0x52, 0xf0,       // rsqrtss xmm6, xmm0
+		0x0f, 0x53, 0xf8,             // rcpps xmm7, xmm0
+		0xf3, 0x0f, 0x53, 0xf8,       // rcpss xmm7, xmm0
+		// Store non-temporal outputs
+		0x0f, 0x2b, 0x73, 0x40,       // movntps [ebx+0x40], xmm6
+		0x66, 0x0f, 0xe7, 0x5b, 0x50, // movntdq [ebx+0x50], xmm3
+		0x0f, 0xc3, 0x43, 0x60,       // movnti [ebx+0x60], eax
+		// HADDPS / HSUBPS / HADDPD / HSUBPD
+		0xf2, 0x0f, 0x7c, 0xd0,       // haddps xmm2, xmm0
+		0xf2, 0x0f, 0x7d, 0xd0,       // hsubps xmm2, xmm0
+		0x66, 0x0f, 0x7c, 0x53, 0x30, // haddpd xmm2, [ebx+0x30]
+		0x66, 0x0f, 0x7d, 0x53, 0x30, // hsubpd xmm2, [ebx+0x30]
+		// MOVHPS / MOVLHPS / MOVSHDUP
+		0x0f, 0x16, 0x43, 0x30,       // movhps xmm0, [ebx+0x30]
+		0x0f, 0x17, 0x43, 0x68,       // movhps [ebx+0x68], xmm0
+		0x0f, 0x16, 0xc1,             // movlhps xmm0, xmm1
+		0xf3, 0x0f, 0x16, 0x4b, 0x00, // movshdup xmm1, [ebx]
+		// MOVMSKPS / MOVMSKPD
+		0x0f, 0x50, 0xc8,             // movmskps ecx, xmm0
+		0x66, 0x0f, 0x50, 0xd2,       // movmskpd edx, xmm2
+		// PINSRW (xmm reg, xmm mem, mm reg)
+		0x66, 0x0f, 0xc4, 0xc8, 0x03, // pinsrw xmm1, eax, 3
+		0x66, 0x0f, 0xc4, 0x4b, 0x60, 0x05, // pinsrw xmm1, word [ebx+0x60], 5
+		0x0f, 0xc4, 0xc0, 0x02,       // pinsrw mm0, eax, 2
+		0xcc,                         // int3
+	];
+
+	const initMem = [
+		{
+			addr: DATA_BASE,
+			bytes: [
+				...f32(1.5), ...f32(-2.5), ...f32(4.0), ...f32(9.0),
+				...u32le(10), ...u32le(-20 >>> 0), ...u32le(30), ...u32le(-40 >>> 0),
+				...f32(Number.NaN), ...f32(1e20), ...f32(-3.75), ...f32(2.9),
+				...f64(3.25), ...f64(-1.75),
+				...new Array(0x50).fill(0),
+			],
+		},
+	];
+
+	const { cpuInterp, cpuJit } = assertJitParity({
+		code,
+		initRegs: { [REG.EBX]: DATA_BASE, [REG.EAX]: 0xdead_beef },
+		initMem,
+		checkMemRanges: [[DATA_BASE + 0x40, 0x38]],
+	});
+
+	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
+	assert.deepEqual(Array.from(cpuJit.mmU32), Array.from(cpuInterp.mmU32), 'MMX mmU32 mismatch');
+	assert.equal(cpuJit.regs[REG.ECX], cpuInterp.regs[REG.ECX], 'MOVMSKPS ecx mismatch');
+	assert.equal(cpuJit.regs[REG.EDX], cpuInterp.regs[REG.EDX], 'MOVMSKPD edx mismatch');
+	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
+});
+
+test('x86Jit parity: CMPPS/CMPPD/CMPSS/CMPSD (all 8 predicates incl. NaN) and packed FP memory ops', () => {
+	const f32 = (v) => {
+		const b = new ArrayBuffer(4);
+		new DataView(b).setFloat32(0, v, true);
+		return [...new Uint8Array(b)];
+	};
+	const f64 = (v) => {
+		const b = new ArrayBuffer(8);
+		new DataView(b).setFloat64(0, v, true);
+		return [...new Uint8Array(b)];
+	};
+
+	const code = [
+		0x0f, 0x28, 0x03,             // movaps xmm0, [ebx] (1.0, 2.0, 3.0, NaN)
+		// Packed FP memory fast path (single bounds check + aligned scratch)
+		0x0f, 0x58, 0x43, 0x10,       // addps xmm0, [ebx+0x10]
+		0x0f, 0x5c, 0x43, 0x10,       // subps xmm0, [ebx+0x10]
+		0x0f, 0x59, 0x43, 0x10,       // mulps xmm0, [ebx+0x10]
+		0x0f, 0x5e, 0x43, 0x10,       // divps xmm0, [ebx+0x10]
+		0x0f, 0x5d, 0x43, 0x10,       // minps xmm0, [ebx+0x10]
+		0x0f, 0x5f, 0x43, 0x10,       // maxps xmm0, [ebx+0x10]
+		0x0f, 0x51, 0x4b, 0x10,       // sqrtps xmm1, [ebx+0x10]
+		// CMPPS predicates 0..7 on xmm2..xmm7
+		0x0f, 0x28, 0x13,             // movaps xmm2, [ebx]
+		0x0f, 0xc2, 0x53, 0x10, 0x00, // cmpps xmm2, [ebx+0x10], 0 (EQ)
+		0x0f, 0x28, 0x1b,             // movaps xmm3, [ebx]
+		0x0f, 0xc2, 0x5b, 0x10, 0x01, // cmpps xmm3, [ebx+0x10], 1 (LT)
+		0x0f, 0x28, 0x23,             // movaps xmm4, [ebx]
+		0x0f, 0xc2, 0x63, 0x10, 0x03, // cmpps xmm4, [ebx+0x10], 3 (UNORD)
+		0x0f, 0x28, 0x2b,             // movaps xmm5, [ebx]
+		0x0f, 0xc2, 0x6b, 0x10, 0x04, // cmpps xmm5, [ebx+0x10], 4 (NEQ)
+		0x0f, 0x28, 0x33,             // movaps xmm6, [ebx]
+		0x0f, 0xc2, 0x73, 0x10, 0x07, // cmpps xmm6, [ebx+0x10], 7 (ORD)
+		// CMPSS, CMPSD, CMPPD
+		0xf3, 0x0f, 0xc2, 0x43, 0x10, 0x02, // cmpss xmm0, [ebx+0x10], 2 (LE)
+		0xf2, 0x0f, 0xc2, 0x7b, 0x20, 0x05, // cmpsd xmm7, [ebx+0x20], 5 (NLT)
+		0x66, 0x0f, 0xc2, 0x7b, 0x20, 0x06, // cmppd xmm7, [ebx+0x20], 6 (NLE)
+		0xcc,                               // int3
+	];
+
+	const initMem = [
+		{
+			addr: DATA_BASE,
+			bytes: [
+				...f32(1.0), ...f32(2.0), ...f32(3.0), ...f32(Number.NaN),
+				...f32(1.0), ...f32(4.0), ...f32(2.0), ...f32(9.0),
+				...f64(2.5), ...f64(Number.NaN),
+			],
+		},
+	];
+
+	const { cpuInterp, cpuJit } = assertJitParity({
+		code,
+		initRegs: { [REG.EBX]: DATA_BASE },
+		initMem,
+	});
+
+	assert.deepEqual(Array.from(cpuJit.xmmU32), Array.from(cpuInterp.xmmU32), 'XMM xmmU32 mismatch');
+	assert.equal(cpuJit.jitStats.interpInsns, 1, `Expected only int3 interpreted, got ${cpuJit.jitStats.interpInsns}`);
+});

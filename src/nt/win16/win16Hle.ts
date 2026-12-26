@@ -45,6 +45,20 @@ import {
 	type NeImage,
 	type NeMenuItemTemplate,
 } from './neLoader';
+import {
+	WIN31_DRIVERS_IN_CAP,
+	WIN31_DRIVERS_OUT_CAP,
+	getWin31DriversWasmExports,
+	isWin31DriversWasmEnabled,
+} from '../win31/wasmWin31DriversLoader';
+import {
+	getWin31WasmExports,
+	isWin31WasmEnabled,
+} from '../win31/wasmWin31Loader';
+import {
+	getWin16WasmExports,
+	isWin16WasmEnabled,
+} from './wasmWin16Loader';
 import { win16ApiByName, win16ApiByOrdinal } from './win16ApiTable';
 
 // Win16 protected-mode memory layout in DosMemory (4+ MiB flat RAM).
@@ -1079,6 +1093,104 @@ export function resolveWin16OrdinalName(moduleName: string, ordinal: number): st
 	return table ? (table[ordinal] ?? null) : null;
 }
 
+const WIN31_INI_BUF_CAP = 8192;
+const WIN31_INI_META_CAP = 512;
+const win16TextEncoder = new TextEncoder();
+const win16TextDecoder = new TextDecoder('latin1');
+
+const SZDD_MAGIC = [0x53, 0x5a, 0x44, 0x44, 0x88, 0xf0, 0x27, 0x33];
+const SZDD_HEADER_LEN = 14;
+const SZDD_RING_LEN = 4096;
+const SZDD_RING_INIT_POS = SZDD_RING_LEN - 16;
+
+function isSzddBytes(input: Uint8Array): boolean {
+	if (input.length < SZDD_HEADER_LEN) return false;
+	for (let i = 0; i < 8; i++) {
+		if (input[i] !== SZDD_MAGIC[i]) return false;
+	}
+	return true;
+}
+
+// Exact TS fallback matching vibe-win31-drivers.wasm CORE/LZ SZDD decompressor bit-for-bit.
+export function win16DecompressSzddTs(input: Uint8Array): Uint8Array | null {
+	if (!isSzddBytes(input) || input[8] !== 0x41) return null;
+	const expected =
+		(input[10] | (input[11] << 8) | (input[12] << 16) | (input[13] << 24)) >>> 0;
+	const outCap = Math.min(WIN31_DRIVERS_OUT_CAP, expected > 0 ? expected : WIN31_DRIVERS_OUT_CAP);
+	const out = new Uint8Array(outCap);
+	const ring = new Uint8Array(SZDD_RING_LEN);
+	ring.fill(0x20);
+	let rpos = SZDD_RING_INIT_POS;
+	let ip = SZDD_HEADER_LEN;
+	let op = 0;
+	let flags = 0;
+
+	while (ip < input.length) {
+		flags >>>= 1;
+		if ((flags & 0x100) === 0) {
+			flags = input[ip++] | 0xff00;
+			if (ip >= input.length) break;
+		}
+		if ((flags & 1) !== 0) {
+			const b = input[ip++];
+			if (op < out.length) out[op] = b;
+			op++;
+			ring[rpos] = b;
+			rpos = (rpos + 1) & (SZDD_RING_LEN - 1);
+		} else {
+			if (ip + 1 >= input.length) break;
+			const b0 = input[ip++];
+			const b1 = input[ip++];
+			let matchPos = b0 | ((b1 & 0xf0) << 4);
+			const matchLen = (b1 & 0x0f) + 3;
+			for (let k = 0; k < matchLen; k++) {
+				const b = ring[matchPos & (SZDD_RING_LEN - 1)];
+				matchPos = (matchPos + 1) | 0;
+				if (op < out.length) out[op] = b;
+				op++;
+				ring[rpos] = b;
+				rpos = (rpos + 1) & (SZDD_RING_LEN - 1);
+				if (expected > 0 && op >= expected) break;
+			}
+		}
+		if (op >= out.length || (expected > 0 && op >= expected)) break;
+	}
+	return out.subarray(0, Math.min(op, out.length));
+}
+
+// Accelerates SZDD (LZEXPAND / LZRead / LZCopy) decompression via vibe-win31-drivers.wasm
+// or vibe-win16.wasm, with exact TS fallback.
+export function win16DecompressSzdd(input: Uint8Array): Uint8Array | null {
+	if (!isSzddBytes(input)) return null;
+	if (isWin31DriversWasmEnabled() && input.length <= WIN31_DRIVERS_IN_CAP) {
+		const exp = getWin31DriversWasmExports();
+		if (exp) {
+			const inPtr = exp.win31_drivers_in_ptr() >>> 0;
+			const outPtr = exp.win31_drivers_out_ptr() >>> 0;
+			new Uint8Array(exp.memory.buffer, inPtr, input.length).set(input);
+			if (exp.lz_is_szdd(input.length) === 1) {
+				const n = exp.lz_szdd_decompress(input.length);
+				if (n >= 0) return new Uint8Array(exp.memory.buffer, outPtr, n).slice();
+				return null;
+			}
+		}
+	}
+	if (isWin16WasmEnabled()) {
+		const exp = getWin16WasmExports();
+		if (exp && input.length <= (exp.win16_lz_in_cap() >>> 0)) {
+			const inPtr = exp.win16_lz_in_ptr() >>> 0;
+			const outPtr = exp.win16_lz_out_ptr() >>> 0;
+			new Uint8Array(exp.memory.buffer, inPtr, input.length).set(input);
+			if (exp.win16_lz_is_szdd(input.length) === 1) {
+				const n = exp.win16_lz_decompress(input.length);
+				if (n >= 0) return new Uint8Array(exp.memory.buffer, outPtr, n).slice();
+				return null;
+			}
+		}
+	}
+	return win16DecompressSzddTs(input);
+}
+
 // ---------------------------------------------------------------------------
 // Win16Hle: Complete Win16 HLE subsystem bridging into GdiSubsystem
 // ---------------------------------------------------------------------------
@@ -1181,6 +1293,119 @@ export class Win16Hle {
 	// Clipboard & INI profiles
 	private clipboardData = new Map<number, number>();
 	private readonly profileStore = new Map<string, string>();
+	private readonly iniFileBuffers = new Map<string, Uint8Array>();
+
+	private buildIniBuffer(file: string): Uint8Array {
+		const cached = this.iniFileBuffers.get(file);
+		if (cached) return cached;
+		const sections = new Map<string, string[]>();
+		const prefix = `${file}|`;
+		for (const [k, v] of this.profileStore.entries()) {
+			if (!k.startsWith(prefix)) continue;
+			const rest = k.slice(prefix.length);
+			const sep = rest.indexOf('|');
+			if (sep < 0) continue;
+			const sec = rest.slice(0, sep);
+			const key = rest.slice(sep + 1);
+			let lines = sections.get(sec);
+			if (!lines) {
+				lines = [];
+				sections.set(sec, lines);
+			}
+			lines.push(`${key}=${v}`);
+		}
+		let text = '';
+		for (const [sec, lines] of sections.entries()) {
+			text += `[${sec}]\r\n`;
+			for (const line of lines) text += `${line}\r\n`;
+		}
+		const bytes = win16TextEncoder.encode(text);
+		this.iniFileBuffers.set(file, bytes);
+		return bytes;
+	}
+
+	readProfileString(file: string, section: string, key: string): string | null {
+		const normFile = file.toLowerCase();
+		const normSec = section.toLowerCase();
+		const normKey = key.toLowerCase();
+		if (isWin31WasmEnabled()) {
+			const exp = getWin31WasmExports();
+			if (exp) {
+				const iniBytes = this.buildIniBuffer(normFile);
+				const secBytes = win16TextEncoder.encode(normSec);
+				const keyBytes = win16TextEncoder.encode(normKey);
+				if (
+					iniBytes.length <= WIN31_INI_BUF_CAP &&
+					secBytes.length + keyBytes.length <= WIN31_INI_META_CAP
+				) {
+					const inPtr = exp.win31_in_ptr() >>> 0;
+					const metaPtr = exp.win31_meta_ptr() >>> 0;
+					const outPtr = exp.win31_out_ptr() >>> 0;
+					new Uint8Array(exp.memory.buffer, inPtr, iniBytes.length).set(iniBytes);
+					new Uint8Array(exp.memory.buffer, metaPtr, secBytes.length).set(secBytes);
+					new Uint8Array(exp.memory.buffer, metaPtr + secBytes.length, keyBytes.length).set(keyBytes);
+					const n = exp.win31_ini_get(iniBytes.length, secBytes.length, keyBytes.length) >>> 0;
+					if (n > 0) {
+						return win16TextDecoder.decode(new Uint8Array(exp.memory.buffer, outPtr, n));
+					}
+					// win31_ini_get returns 0 for both empty value and missing key.
+					return this.profileStore.get(`${normFile}|${normSec}|${normKey}`) ?? null;
+				}
+			}
+		}
+		return this.profileStore.get(`${normFile}|${normSec}|${normKey}`) ?? null;
+	}
+
+	writeProfileString(file: string, section: string, key: string, value: string | null): void {
+		const normFile = file.toLowerCase();
+		const normSec = section.toLowerCase();
+		const normKey = key.toLowerCase();
+		const storeKey = `${normFile}|${normSec}|${normKey}`;
+		if (value !== null) {
+			this.profileStore.set(storeKey, value);
+		} else {
+			this.profileStore.delete(storeKey);
+		}
+		if (isWin31WasmEnabled()) {
+			const exp = getWin31WasmExports();
+			if (exp) {
+				const iniBytes = this.buildIniBuffer(normFile);
+				const secBytes = win16TextEncoder.encode(normSec);
+				const keyBytes = win16TextEncoder.encode(normKey);
+				const valBytes = value !== null ? win16TextEncoder.encode(value) : null;
+				const metaLen = secBytes.length + keyBytes.length + (valBytes ? valBytes.length : 0);
+				if (iniBytes.length <= WIN31_INI_BUF_CAP && metaLen <= WIN31_INI_META_CAP) {
+					const inPtr = exp.win31_in_ptr() >>> 0;
+					const metaPtr = exp.win31_meta_ptr() >>> 0;
+					const outPtr = exp.win31_out_ptr() >>> 0;
+					new Uint8Array(exp.memory.buffer, inPtr, iniBytes.length).set(iniBytes);
+					new Uint8Array(exp.memory.buffer, metaPtr, secBytes.length).set(secBytes);
+					new Uint8Array(exp.memory.buffer, metaPtr + secBytes.length, keyBytes.length).set(keyBytes);
+					if (valBytes) {
+						new Uint8Array(
+							exp.memory.buffer,
+							metaPtr + secBytes.length + keyBytes.length,
+							valBytes.length,
+						).set(valBytes);
+					}
+					const newLen = exp.win31_ini_set(
+						iniBytes.length,
+						secBytes.length,
+						keyBytes.length,
+						valBytes ? valBytes.length : 0,
+					);
+					if (newLen >= 0) {
+						this.iniFileBuffers.set(
+							normFile,
+							new Uint8Array(exp.memory.buffer, outPtr, newLen).slice(),
+						);
+						return;
+					}
+				}
+			}
+		}
+		this.iniFileBuffers.delete(normFile);
+	}
 	private readonly startTimeMs = Date.now();
 	private dosClockSkewMs = 0;
 	private lastDosTimeSec = -1;
@@ -2430,10 +2655,10 @@ export class Win16Hle {
 				const lpDef = this.pPtr(ss, argBase, 18, 8);
 				const lpRet = this.pPtr(ss, argBase, 18, 12);
 				const nSize = this.pU16(ss, argBase, 18, 16);
-				const appStr = this.mem.readCString(lpApp.selector, lpApp.offset).toLowerCase();
-				const keyStr = this.mem.readCString(lpKey.selector, lpKey.offset).toLowerCase();
+				const appStr = this.mem.readCString(lpApp.selector, lpApp.offset);
+				const keyStr = this.mem.readCString(lpKey.selector, lpKey.offset);
 				const defStr = lpDef.selector ? this.mem.readCString(lpDef.selector, lpDef.offset) : '';
-				const val = this.profileStore.get(`win.ini|${appStr}|${keyStr}`) ?? defStr;
+				const val = this.readProfileString('win.ini', appStr, keyStr) ?? defStr;
 				const written = this.mem.writeCString(lpRet.selector, lpRet.offset, val, nSize);
 				return { argBytes: 18, retVal: written };
 			}
@@ -2442,12 +2667,10 @@ export class Win16Hle {
 				const lpKey = this.pPtr(ss, argBase, 12, 4);
 				const lpVal = this.pPtr(ss, argBase, 12, 8);
 				if (lpApp.selector && lpKey.selector) {
-					const k = `win.ini|${this.mem.readCString(lpApp.selector, lpApp.offset).toLowerCase()}|${this.mem.readCString(lpKey.selector, lpKey.offset).toLowerCase()}`;
-					if (lpVal.selector) {
-						this.profileStore.set(k, this.mem.readCString(lpVal.selector, lpVal.offset));
-					} else {
-						this.profileStore.delete(k);
-					}
+					const appStr = this.mem.readCString(lpApp.selector, lpApp.offset);
+					const keyStr = this.mem.readCString(lpKey.selector, lpKey.offset);
+					const valStr = lpVal.selector ? this.mem.readCString(lpVal.selector, lpVal.offset) : null;
+					this.writeProfileString('win.ini', appStr, keyStr, valStr);
 				}
 				return { argBytes: 12, retVal: 1 };
 			}
@@ -2469,10 +2692,11 @@ export class Win16Hle {
 				const lpRet = this.pPtr(ss, argBase, 22, 12);
 				const nSize = this.pU16(ss, argBase, 22, 16);
 				const lpFile = this.pPtr(ss, argBase, 22, 18);
-				const file = this.mem.readCString(lpFile.selector, lpFile.offset).toLowerCase();
-				const k = `${file}|${this.mem.readCString(lpApp.selector, lpApp.offset).toLowerCase()}|${this.mem.readCString(lpKey.selector, lpKey.offset).toLowerCase()}`;
+				const file = this.mem.readCString(lpFile.selector, lpFile.offset);
+				const appStr = this.mem.readCString(lpApp.selector, lpApp.offset);
+				const keyStr = this.mem.readCString(lpKey.selector, lpKey.offset);
 				const defStr = lpDef.selector ? this.mem.readCString(lpDef.selector, lpDef.offset) : '';
-				const val = this.profileStore.get(k) ?? defStr;
+				const val = this.readProfileString(file, appStr, keyStr) ?? defStr;
 				const written = this.mem.writeCString(lpRet.selector, lpRet.offset, val, nSize);
 				return { argBytes: 22, retVal: written };
 			}
@@ -2482,13 +2706,11 @@ export class Win16Hle {
 				const lpVal = this.pPtr(ss, argBase, 16, 8);
 				const lpFile = this.pPtr(ss, argBase, 16, 12);
 				if (lpApp.selector && lpKey.selector && lpFile.selector) {
-					const file = this.mem.readCString(lpFile.selector, lpFile.offset).toLowerCase();
-					const k = `${file}|${this.mem.readCString(lpApp.selector, lpApp.offset).toLowerCase()}|${this.mem.readCString(lpKey.selector, lpKey.offset).toLowerCase()}`;
-					if (lpVal.selector) {
-						this.profileStore.set(k, this.mem.readCString(lpVal.selector, lpVal.offset));
-					} else {
-						this.profileStore.delete(k);
-					}
+					const file = this.mem.readCString(lpFile.selector, lpFile.offset);
+					const appStr = this.mem.readCString(lpApp.selector, lpApp.offset);
+					const keyStr = this.mem.readCString(lpKey.selector, lpKey.offset);
+					const valStr = lpVal.selector ? this.mem.readCString(lpVal.selector, lpVal.offset) : null;
+					this.writeProfileString(file, appStr, keyStr, valStr);
 				}
 				return { argBytes: 16, retVal: 1 };
 			}
@@ -4238,28 +4460,46 @@ export class Win16Hle {
 			}
 			case 'GetSystemMetrics': {
 				const idx = this.pI16(ss, argBase, 2, 0);
+				if (idx >= 0 && isWin31WasmEnabled()) {
+					const exp = getWin31WasmExports();
+					if (exp) {
+						return { argBytes: 2, retVal: exp.win31_get_system_metric(idx) & 0xffff };
+					}
+				}
 				const metrics: Record<number, number> = {
 					0: 640, // SM_CXSCREEN
 					1: 480, // SM_CYSCREEN
 					2: 16, // SM_CXVSCROLL
 					3: 16, // SM_CYHSCROLL
-					4: 20, // SM_CYCAPTION
+					4: 19, // SM_CYCAPTION
 					5: 1, // SM_CXBORDER
 					6: 1, // SM_CYBORDER
-					7: 3, // SM_CXDLGFRAME
-					8: 3, // SM_CYDLGFRAME
+					7: 4, // SM_CXDLGFRAME
+					8: 4, // SM_CYDLGFRAME
+					9: 16, // SM_CYVTHUMB
+					10: 16, // SM_CXHTHUMB
 					11: 32, // SM_CXICON
 					12: 32, // SM_CYICON
 					13: 32, // SM_CXCURSOR
 					14: 32, // SM_CYCURSOR
-					15: 19, // SM_CYMENU
+					15: 18, // SM_CYMENU
 					16: 640, // SM_CXFULLSCREEN
-					17: 460, // SM_CYFULLSCREEN
+					17: 461, // SM_CYFULLSCREEN
 					19: 1, // SM_MOUSEPRESENT
 					20: 16, // SM_CYVSCROLL
 					21: 16, // SM_CXHSCROLL
+					28: 112, // SM_CXMIN
+					29: 27, // SM_CYMIN
+					30: 18, // SM_CXSIZE
+					31: 18, // SM_CYSIZE
 					32: 4, // SM_CXFRAME
 					33: 4, // SM_CYFRAME
+					34: 112, // SM_CXMINTRACK
+					35: 27, // SM_CYMINTRACK
+					36: 4, // SM_CXDOUBLECLK
+					37: 4, // SM_CYDOUBLECLK
+					38: 75, // SM_CXICONSPACING
+					39: 75, // SM_CYICONSPACING
 				};
 				return { argBytes: 2, retVal: (metrics[idx] ?? 0) & 0xffff };
 			}

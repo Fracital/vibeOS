@@ -28,6 +28,7 @@ mod engine;
 use vibe_jit::fastmem;
 mod hot_rust;
 mod ipc;
+mod knwp2_transport;
 mod kvm_backend;
 mod kvm_engine;
 mod legacy;
@@ -40,6 +41,7 @@ mod native_win_fx;
 mod net_backend;
 #[allow(dead_code)]
 mod parity_crawler;
+mod pe_ncomp;
 mod pe_rsrc_loader;
 mod profile;
 mod resnap;
@@ -105,6 +107,7 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "winxp", label: "Windows XP", state: "https://pages.eli.gift/vibedos/states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
 	Preset { name: "winxp-x64", label: "Windows XP x64", state: "https://pages.eli.gift/vibedos/states/winxp-x64.vds.br", disks: &[], vext: Some("winxp-x64"), cpus: 1, memory_mb: 1024 },
 	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 2, memory_mb: 512 },
+	Preset { name: "tinyvista", label: "Windows Vista (TinyVista Rev02)", state: "", disks: &[(0x80, "/home/dev/Windows-TinyVista-Rev02-eXPerience_with_programs.iso")], vext: None, cpus: 4, memory_mb: 1024 },
 	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("win7"), cpus: 4, memory_mb: 2048 },
 	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disks: &[], vext: Some("win81"), cpus: 4, memory_mb: 2048 },
 	Preset { name: "tiny10", label: "Windows 10 (Tiny 10)", state: "https://pages.eli.gift/vibedos/states/tiny10.vds.br", disks: &[], vext: Some("win10"), cpus: 4, memory_mb: 2048 },

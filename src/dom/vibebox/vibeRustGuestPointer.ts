@@ -48,6 +48,7 @@ export class RustGuestPointer {
 	private lastY: number | null = null;
 	private lastButtons = 0;
 	private lastShapeKey = '';
+	private lastTargetKey: string | null = null;
 	private hostDomCursorActive = true;
 	private rustManagesDisplayDrv = false;
 	private readonly machine: GuestMouseMachineLike;
@@ -80,6 +81,40 @@ export class RustGuestPointer {
 		this.lastY = null;
 		this.lastButtons = 0;
 		this.lastShapeKey = '';
+		this.lastTargetKey = null;
+	}
+
+	private win16Cpu() {
+		return {
+			ldtr: { base: this.core.reg(REG_LDTR_BASE) >>> 0 },
+			mmu: {
+				cr0: this.core.reg(REG_CR0) >>> 0,
+				cr3: this.core.reg(REG_CR3) >>> 0,
+				cr4: this.core.reg(REG_CR4) >>> 0,
+			},
+		};
+	}
+
+	private buildCursorImage(
+		id: number,
+		image: { width: number; height: number; hotX: number; hotY: number; rgba: Uint8Array | null }
+	): Extract<RustCursorReport, { type: 'cursorImage' }> | null {
+		const width = Math.trunc(image.width);
+		const height = Math.trunc(image.height);
+		if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+			return null;
+		}
+		const hotX = Number.isFinite(image.hotX) ? Math.max(0, Math.min(width - 1, Math.trunc(image.hotX))) : 0;
+		const hotY = Number.isFinite(image.hotY) ? Math.max(0, Math.min(height - 1, Math.trunc(image.hotY))) : 0;
+		return {
+			type: 'cursorImage',
+			id,
+			width,
+			height,
+			hotX,
+			hotY,
+			rgba: image.rgba ? image.rgba.slice() : null,
+		};
 	}
 
 	setRustManagesDisplayDrv(active: boolean): void {
@@ -90,19 +125,26 @@ export class RustGuestPointer {
 		const next = Boolean(active);
 		if (this.hostDomCursorActive === next) return;
 		this.hostDomCursorActive = next;
+		this.sync.setHostDomCursorActive(next);
+		this.lastShapeKey = '';
 		if (!next) {
 			const ram = this.core.ram();
+			const cr4 = this.core.reg(REG_CR4);
+			if (this.xpCursor.isLocated()) {
+				this.xpCursor.restoreCursorLevels(ram);
+			}
 			if (this.ntCursor.isLocated()) {
-				this.ntCursor.restoreSystemCursors(ram, this.core.reg(REG_CR4));
+				this.ntCursor.restoreSystemCursors(ram, cr4);
 			}
 			if (!this.rustManagesDisplayDrv) {
-				this.win16Cursor.restoreWin16Cursors(ram);
+				this.win16Cursor.restoreWin16Cursors(ram, this.win16Cpu());
 			}
 		}
 	}
 
 	// the host pointer at guest pixel (x, y) with PS/2 button bits
 	pointer(x: number, y: number, buttons: number): void {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
 		const { width, height } = this.core.screen();
 		if (width <= 0 || height <= 0) return;
 		const tx = Math.max(0, Math.min(width - 1, Math.round(x)));
@@ -147,6 +189,7 @@ export class RustGuestPointer {
 	// wheel notches, positive scrolling down (toward the user) as DOM deltaY
 	// false when the guest never enabled the IntelliMouse wheel protocol
 	wheel(notches: number): boolean {
+		if (!Number.isFinite(notches)) return false;
 		const n = Math.max(-127, Math.min(127, Math.trunc(notches)));
 		return n !== 0 && this.core.wheel(n, this.lastButtons);
 	}
@@ -160,42 +203,39 @@ export class RustGuestPointer {
 	cursor(): RustCursorReport | null {
 		const ram = this.core.ram();
 		const { width, height } = this.core.screen();
-		const target = this.sync.getTarget() ?? (width > 0 ? this.sync.detect(ram, width, height) : null);
-		if (!target) return null;
+		const target = this.sync.getTarget() ?? (width > 0 && height > 0 ? this.sync.detect(ram, width, height) : null);
+		if (!target) {
+			this.lastTargetKey = null;
+			return null;
+		}
+		const targetKey = `${target.kind}|${target.addr}`;
+		if (targetKey !== this.lastTargetKey) {
+			this.lastTargetKey = targetKey;
+			this.lastShapeKey = '';
+		}
 		const cr4 = this.core.reg(REG_CR4);
 		// Win 1.x/2.x/3.x/9x/ME: read the active CURSORSHAPE, decode and cache its real AND/XOR
 		// bitmap for the instant host DOM cursor, and blank the guest RAM AND/XOR mask so
 		// DISPLAY.DRV paints zero cursor pixels into VGA VRAM.
 		if (target.kind === 'win16-user') {
+			const cpu = this.win16Cpu();
 			if (!this.hostDomCursorActive) {
-				this.win16Cursor.restoreWin16Cursors(ram);
+				if (!this.rustManagesDisplayDrv) {
+					this.win16Cursor.restoreWin16Cursors(ram, cpu);
+				}
 				return null;
 			}
-			const cpu = {
-				ldtr: { base: this.core.reg(REG_LDTR_BASE) >>> 0 },
-				mmu: {
-					cr0: this.core.reg(REG_CR0) >>> 0,
-					cr3: this.core.reg(REG_CR3) >>> 0,
-					cr4: cr4 >>> 0,
-				},
-			};
 			const hit = this.win16Cursor.read(ram, cpu, target.addr, true, this.rustManagesDisplayDrv);
 			if (!hit) return null;
-			const { image } = hit;
-			const key = `win16|${hit.handle}|${hit.shapePa}|${image.width}x${image.height}|${image.hotX},${image.hotY}`;
+			const report = this.buildCursorImage(hit.handle, hit.image);
+			if (!report) return null;
+			const key = `win16|${hit.handle}|${hit.shapePa}|${report.width}x${report.height}|${report.hotX},${report.hotY}`;
 			if (key === this.lastShapeKey) return null;
 			this.lastShapeKey = key;
-			return {
-				type: 'cursorImage',
-				id: hit.handle,
-				width: image.width,
-				height: image.height,
-				hotX: image.hotX,
-				hotY: image.hotY,
-				rgba: image.rgba.slice(),
-			};
+			return report;
 		}
 		if (target.kind === 'winnt31-gpsi') {
+			if (!this.hostDomCursorActive) return null;
 			const key = 'nt4|arrow|false';
 			if (key === this.lastShapeKey) return null;
 			this.lastShapeKey = key;
@@ -212,36 +252,36 @@ export class RustGuestPointer {
 			// win32k cannot paint a duplicate software cursor into the framebuffer.
 			this.ntCursor.setLayout(XP_LOGICAL_CURSOR_LAYOUT);
 			this.ntCursor.noteCr3(this.core.reg(REG_CR3));
-			this.ntCursor.read(ram, cr4, target.addr);
+			const logicalShape = this.ntCursor.read(ram, cr4, target.addr);
+			if (!shape && logicalShape) shape = logicalShape;
 			if (this.hostDomCursorActive) {
-				this.ntCursor.blankSystemCursors(ram, cr4);
+				if (this.ntCursor.isLocated()) {
+					this.ntCursor.blankSystemCursors(ram, cr4);
+				}
 				if (shape && shape.name === null && shape.level >= 0) {
 					const custom = this.ntCursor.blankActiveCustomCursor(ram, cr4);
 					if (custom) {
-						const key = `ntcustom|xp|${custom.handle}|${custom.width}x${custom.height}|${custom.hotX},${custom.hotY}`;
-						if (key === this.lastShapeKey) return null;
-						this.lastShapeKey = key;
-						return {
-							type: 'cursorImage',
-							id: custom.handle,
-							width: custom.width,
-							height: custom.height,
-							hotX: custom.hotX,
-							hotY: custom.hotY,
-							rgba: custom.rgba.slice(),
-						};
+						const report = this.buildCursorImage(custom.handle, custom);
+						if (report) {
+							const key = `ntcustom|xp|${custom.handle}|${report.width}x${report.height}|${report.hotX},${report.hotY}`;
+							if (key === this.lastShapeKey) return null;
+							this.lastShapeKey = key;
+							return report;
+						}
 					}
 				}
+				// Match vibeDosWorkerEntry.ts and rust/crates/vibe-dev/src/mouse.rs: keep
+				// iCursorLevel >= 0 when gasyscur bitmaps are blanked so win32k calls GreSetPointer.
+				this.xpCursor.syncCursorLevelSuppression(
+					ram,
+					cr4,
+					!this.ntCursor.hasBlankedCursors()
+				);
 			} else {
 				this.ntCursor.restoreSystemCursors(ram, cr4);
+				this.xpCursor.syncCursorLevelSuppression(ram, cr4, false);
+				return null;
 			}
-			// Match vibeDosWorkerEntry.ts and rust/crates/vibe-dev/src/mouse.rs: keep
-			// iCursorLevel >= 0 when gasyscur bitmaps are blanked so win32k calls GreSetPointer.
-			this.xpCursor.syncCursorLevelSuppression(
-				ram,
-				cr4,
-				this.hostDomCursorActive && !this.ntCursor.hasBlankedCursors()
-			);
 		} else if (target.kind === 'winnt4-user' || target.kind === 'winnt-win32k') {
 			set = target.kind === 'winnt4-user' ? 'nt4' : 'win2k';
 			this.ntCursor.setLayout(target.kind === 'winnt4-user' ? NT4_LOGICAL_CURSOR_LAYOUT : WIN2K_LOGICAL_CURSOR_LAYOUT);
@@ -252,26 +292,23 @@ export class RustGuestPointer {
 			}
 			shape = this.ntCursor.read(ram, cr4, target.addr);
 			// NT 4.0 and 2000 paint their pointer into the framebuffer: blank all system cursor
-			// images in guest RAM while the host draws the cursor.
-			if (shape) {
+			// images in guest RAM while the host draws the cursor, even if gpcurLogCurrent was NULL.
+			if (this.ntCursor.isLocated()) {
 				this.ntCursor.blankSystemCursors(ram, cr4);
+			}
+			if (shape) {
 				// When an application displays a custom non-system cursor, decode and cache its
 				// bitmap for the host DOM cursor, then blank its AND/XOR mask in guest RAM.
 				if (shape.name === null && shape.level >= 0) {
 					const custom = this.ntCursor.blankActiveCustomCursor(ram, cr4);
 					if (custom) {
-						const key = `ntcustom|${set}|${custom.handle}|${custom.width}x${custom.height}|${custom.hotX},${custom.hotY}`;
-						if (key === this.lastShapeKey) return null;
-						this.lastShapeKey = key;
-						return {
-							type: 'cursorImage',
-							id: custom.handle,
-							width: custom.width,
-							height: custom.height,
-							hotX: custom.hotX,
-							hotY: custom.hotY,
-							rgba: custom.rgba.slice(),
-						};
+						const report = this.buildCursorImage(custom.handle, custom);
+						if (report) {
+							const key = `ntcustom|${set}|${custom.handle}|${report.width}x${report.height}|${report.hotX},${report.hotY}`;
+							if (key === this.lastShapeKey) return null;
+							this.lastShapeKey = key;
+							return report;
+						}
 					}
 				}
 			}

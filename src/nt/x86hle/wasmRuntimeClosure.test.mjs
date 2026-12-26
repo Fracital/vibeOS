@@ -28,6 +28,12 @@ const manifestDiskPath = fileURLToPath(new URL('manifest.json', wasmDirUrl));
 
 const OS_WASM_KEYS = Object.keys(osWasmInit.OS_WASM_PATHS).filter((k) => k !== 'explorer');
 const ALL_TRUE_STATUS = Object.fromEntries(OS_WASM_KEYS.map((k) => [k, true]));
+const REQUIRED_WIN_ERA_KEYS = [
+	'win31', 'win31Apps', 'win31Drivers', 'win16', 'ne', 'iexplore',
+	'dos330', 'dos60', 'dosUtils',
+	'nt35', 'win2k', 'ntAdmin',
+	'winCe', 'winCeApps', 'win10',
+];
 const CORE_WASM_PATHS = [
 	'/vibedos-wasm/vibe-ddraw.wasm',
 	'/vibedos-wasm/vibe-gdi.wasm',
@@ -379,4 +385,40 @@ test('main-thread win32Runner and worker hleSessionWorker await OS WASM init at 
 
 	const workerSrc = readFileSync(`${repoRoot}src/nt/x86hle/hleSessionWorker.ts`, 'utf8');
 	assert.match(workerSrc, /const osWasmReady = ensureOsWasmModulesInitialized\(\);[\s\S]*?await osWasmReady;[\s\S]*?new X86HleKernel\(/);
+});
+
+test('all 50 OS WASM modules (incl. win31, dos330/60, nt35, win2k, ntAdmin, winCe, win10) are wired and present', () => {
+	assert.equal(OS_WASM_KEYS.length, 50, `expected 50 boot-initialized OS WASM modules, got ${OS_WASM_KEYS.length}`);
+	const manifest = buildWasmManifest();
+	for (const key of REQUIRED_WIN_ERA_KEYS) {
+		assert.ok(OS_WASM_KEYS.includes(key), `missing ${key} in OS_WASM_PATHS`);
+		const urlPath = osWasmInit.OS_WASM_PATHS[key];
+		assert.ok(urlPath in manifest, `missing ${urlPath} in manifest`);
+		assert.ok(wasmBytes[urlPath].byteLength > 0, `empty wasm binary for ${urlPath}`);
+	}
+	assert.equal(osWasmInit.OS_WASM_PATHS.win31Apps, '/vibedos-wasm/vibe-win31-apps.wasm');
+	assert.equal(osWasmInit.OS_WASM_PATHS.win31Drivers, '/vibedos-wasm/vibe-win31-drivers.wasm');
+});
+
+test('vibeNativeWinSession initializes full OS WASM suite and routes app launches across all Windows eras', () => {
+	const sessionSrc = readFileSync(`${repoRoot}src/dom/vibebox/vibeNativeWinSession.ts`, 'utf8');
+	assert.match(sessionSrc, /import \{ ensureOsWasmModulesInitialized \} from '\.\.\/\.\.\/nt\/x86hle\/osWasmInit';/);
+	assert.match(sessionSrc, /import \{ resolveXpAppRoute, type XpAppRoute \} from '\.\/xpWasmAppRouter';/);
+	assert.match(sessionSrc, /async start\([\s\S]*?ensureOsWasmModulesInitialized\(\{ resolveUrl: assetUrl \}\);/);
+	assert.match(sessionSrc, /private launchNativeCommandSync\(cmd: string\): number \{[\s\S]*?const appRoute = resolveXpAppRoute\(cmd\);/);
+	assert.match(sessionSrc, /if \(appRoute\.mode === 'wasm'\) \{[\s\S]*?this\.mountComWebViewForApp\(cmd/);
+	assert.match(sessionSrc, /if \(appRoute\.mode === 'emulate'\) \{[\s\S]*?this\.pollExeCoExecEvents\(\);/);
+
+	const eras = [
+		'win101', 'win203', 'win30', 'win31',
+		'win95', 'win98', 'winme',
+		'winnt31', 'winnt351', 'winnt4',
+		'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11',
+	];
+	for (const era of eras) {
+		assert.ok(
+			new RegExp(`text\\.includes\\('${era === 'winnt31' || era === 'winnt351' ? 'winnt3' : era}'\\)`).test(sessionSrc),
+			`expected ${era} to be mapped in nativeWinEditionIdForVm`,
+		);
+	}
 });

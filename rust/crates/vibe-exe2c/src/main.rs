@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process;
-use vibe_exe2c::cfg::{discover_cfg, CfgOptions};
+use vibe_exe2c::cfg::{cfg64_to_cfg32, discover_cfg_64, seed_from_ida_json, CfgOptions64};
 use vibe_exe2c::compile::{compile_c_to_wasm, CLANG_FLAGS, WASM_LD_FLAGS, WASM_OPT_FLAGS};
 use vibe_exe2c::lift::lift_program_to_c;
-use vibe_exe2c::pe_loader::LoadedPe32;
+use vibe_exe2c::lift::lift_program_to_c_64;
+use vibe_exe2c::pe_loader::LoadedPe;
 
 fn parse_hex_u32(s: &str) -> Result<u32, String> {
     let trimmed = s.trim();
@@ -24,9 +26,13 @@ fn usage() {
            --out-manifest <path>     Output JSON manifest (IAT thunks, lifted funcs, stats)\n\
            --entry <hex>             Seed entry VA (default: PE AddressOfEntryPoint + ImageBase)\n\
            --hot-pcs <hex,hex,...>   Comma-separated additional hot PC seed VAs\n\
+           --exports                 Seed all executable PE export VAs into CFG discovery\n\
            --max-funcs <N>           Max lifted functions (default: 256)\n\
            --max-insns <N>           Max decoded instructions (default: 100000)\n\
+           --unlimited               Remove default func/insn/block CFG limits\n\
+           --ida-json <path>         Optional IDA oracle JSON path (functions/hot_pcs/jump_tables)\n\
            --no-compile              Only emit C99 (skip clang/wasm-ld/wasm-opt)\n\
+           --no-baseline             Skip redundant -O0 raw.o/raw.wasm baseline compile\n\
            --keep-intermediates      Keep .raw.o/.raw.wasm/.lto.o/.lto.wasm files"
     );
 }
@@ -44,9 +50,13 @@ fn main() {
     let mut out_manifest: Option<PathBuf> = None;
     let mut entry_va: u32 = 0;
     let mut hot_pcs: Vec<u32> = Vec::new();
+    let mut seed_exports = false;
     let mut max_funcs: usize = 256;
     let mut max_insns: usize = 100_000;
+    let mut unlimited = false;
+    let mut ida_json: Option<PathBuf> = None;
     let mut no_compile = false;
+    let mut no_baseline = false;
     let mut keep_intermediates = false;
 
     let mut i = 1;
@@ -86,6 +96,7 @@ fn main() {
                     }
                 }
             }
+            "--exports" => seed_exports = true,
             "--max-funcs" => {
                 i += 1;
                 max_funcs = args[i].parse().unwrap_or_else(|e| {
@@ -100,7 +111,17 @@ fn main() {
                     process::exit(1);
                 });
             }
+            "--unlimited" => unlimited = true,
+            "--ida-json" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing value for --ida-json");
+                    process::exit(1);
+                }
+                ida_json = Some(PathBuf::from(&args[i]));
+            }
             "--no-compile" => no_compile = true,
+            "--no-baseline" => no_baseline = true,
             "--keep-intermediates" => keep_intermediates = true,
             other => {
                 if other.starts_with('-') {
@@ -133,90 +154,212 @@ fn main() {
     let wasm_path = out_wasm.unwrap_or_else(|| c_path.with_extension("wasm"));
 
     let t_load = std::time::Instant::now();
-    let pe = LoadedPe32::from_file(&input_path).unwrap_or_else(|e| {
+    let pe64 = LoadedPe::from_file(&input_path).unwrap_or_else(|e| {
         eprintln!("error: {}", e);
         process::exit(1);
     });
     let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
 
-    let opts = CfgOptions {
-        entry_va,
-        hot_pcs,
-        max_funcs,
-        max_insns,
-        max_blocks_per_func: 1024,
+    let mut opts = CfgOptions64 {
+        entry_va: entry_va as u64,
+        hot_pcs: hot_pcs.iter().map(|&pc| pc as u64).collect(),
+        jump_tables: BTreeMap::new(),
+        max_funcs: if unlimited { usize::MAX } else { max_funcs },
+        max_insns: if unlimited { usize::MAX } else { max_insns },
+        max_blocks_per_func: if unlimited { usize::MAX } else { 1024 },
     };
 
+    let mut exports_seeded = 0usize;
+    if seed_exports {
+        let export_vas = pe64.exec_export_vas();
+        exports_seeded = export_vas.len();
+        opts.hot_pcs.extend(export_vas);
+    }
+
+    let mut ida_seeds_count = 0usize;
+    if let Some(ref ida_path) = ida_json {
+        let raw = std::fs::read_to_string(ida_path).unwrap_or_else(|e| {
+            eprintln!("error: failed to read --ida-json {}: {}", ida_path.display(), e);
+            process::exit(1);
+        });
+        let seeds = seed_from_ida_json(&raw).unwrap_or_else(|e| {
+            eprintln!("error: failed to parse --ida-json {}: {}", ida_path.display(), e);
+            process::exit(1);
+        });
+        ida_seeds_count = seeds.entry_points.len() + seeds.jump_tables.len();
+        opts.apply_ida_seeds(&seeds);
+    }
+
+    let total_exports = pe64.exports.len();
+
     let t_cfg = std::time::Instant::now();
-    let cfg = discover_cfg(&pe, &opts);
+    let cfg64 = discover_cfg_64(&pe64, &opts);
     let cfg_ms = t_cfg.elapsed().as_secs_f64() * 1000.0;
 
-    let t_lift = std::time::Instant::now();
-    let lifted = lift_program_to_c(&pe, &cfg);
-    let lift_ms = t_lift.elapsed().as_secs_f64() * 1000.0;
+    let (lifted, lift_ms, mut manifest) = if pe64.machine == 0x8664 {
+        let t_lift = std::time::Instant::now();
+        let lifted = lift_program_to_c_64(&pe64, &cfg64);
+        let lift_ms = t_lift.elapsed().as_secs_f64() * 1000.0;
 
-    if let Some(parent) = c_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Some(parent) = c_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
         }
-    }
-    std::fs::write(&c_path, &lifted.c_source).unwrap_or_else(|e| {
-        eprintln!("error: failed to write {}: {}", c_path.display(), e);
-        process::exit(1);
-    });
+        std::fs::write(&c_path, &lifted.c_source).unwrap_or_else(|e| {
+            eprintln!("error: failed to write {}: {}", c_path.display(), e);
+            process::exit(1);
+        });
 
-    println!(
-        "vibe-exe2c: {} (image_base=0x{:08X}, entry_va=0x{:08X}, total_iat={})",
-        pe.path,
-        pe.image_base,
-        cfg.entry_va,
-        pe.thunks.len()
-    );
-    println!(
-        "  cfg: funcs={} blocks={} insns={} lifted_insns={} fallbacks={} used_thunks={} truncated={}",
-        cfg.functions.len(),
-        cfg.total_blocks,
-        cfg.total_insns,
-        lifted.stats.lifted_insns,
-        lifted.stats.fallback_insns,
-        cfg.used_thunks.len(),
-        cfg.truncated_by_limit
-    );
-    println!(
-        "  c99: {} ({} bytes, {} lines) load={:.1}ms cfg={:.1}ms lift={:.1}ms",
-        c_path.display(),
-        lifted.c_source.len(),
-        lifted.stats.c_lines,
-        load_ms,
-        cfg_ms,
-        lift_ms
-    );
+        println!(
+            "vibe-exe2c: {} (machine=0x{:04X}, image_base=0x{:016X}, entry_va=0x{:016X}, total_iat={})",
+            pe64.path,
+            pe64.machine,
+            pe64.image_base,
+            cfg64.entry_va,
+            pe64.thunks.len()
+        );
+        println!(
+            "  cfg: funcs={} blocks={} insns={} lifted_insns={} fallbacks={} used_thunks={} truncated={}",
+            cfg64.functions.len(),
+            cfg64.total_blocks,
+            cfg64.total_insns,
+            lifted.stats.lifted_insns,
+            lifted.stats.fallback_insns,
+            cfg64.used_thunks.len(),
+            cfg64.truncated_by_limit
+        );
+        println!(
+            "  c99: {} ({} bytes, {} lines) load={:.1}ms cfg={:.1}ms lift={:.1}ms",
+            c_path.display(),
+            lifted.c_source.len(),
+            lifted.stats.c_lines,
+            load_ms,
+            cfg_ms,
+            lift_ms
+        );
 
-    let mut manifest = serde_json::json!({
-        "input": pe.path,
-        "image_base": format!("0x{:08X}", pe.image_base),
-        "entry_va": format!("0x{:08X}", cfg.entry_va),
-        "total_iat_entries": pe.thunks.len(),
-        "lifted_funcs": cfg.functions.keys().map(|v| format!("0x{:08X}", v)).collect::<Vec<_>>(),
-        "blocks": cfg.total_blocks,
-        "insns": cfg.total_insns,
-        "lifted_insns": lifted.stats.lifted_insns,
-        "fallback_insns": lifted.stats.fallback_insns,
-        "truncated_by_limit": cfg.truncated_by_limit,
-        "c_path": c_path.display().to_string(),
-        "c_bytes": lifted.c_source.len(),
-        "c_lines": lifted.stats.c_lines,
-        "thunks": cfg.used_thunks.values().map(|t| serde_json::json!({
-            "thunk_id": t.thunk_id,
-            "iat_va": format!("0x{:08X}", t.iat_va),
-            "dll": t.dll,
-            "name": t.name,
-            "delay_load": t.delay_load,
-        })).collect::<Vec<_>>(),
-    });
+        let manifest = serde_json::json!({
+            "input": pe64.path,
+            "machine": format!("0x{:04X}", pe64.machine),
+            "is_64bit": true,
+            "image_base": format!("0x{:016X}", pe64.image_base),
+            "entry_va": format!("0x{:016X}", cfg64.entry_va),
+            "total_iat_entries": pe64.thunks.len(),
+            "total_exports": total_exports,
+            "exports_seeded": exports_seeded,
+            "ida_seeds": ida_seeds_count,
+            "lifted_funcs": cfg64.functions.keys().map(|v| format!("0x{:016X}", v)).collect::<Vec<_>>(),
+            "blocks": cfg64.total_blocks,
+            "insns": cfg64.total_insns,
+            "lifted_insns": lifted.stats.lifted_insns,
+            "fallback_insns": lifted.stats.fallback_insns,
+            "fallback_mnemonics": lifted.stats.fallback_mnemonics,
+            "truncated_by_limit": cfg64.truncated_by_limit,
+            "unlimited": unlimited,
+            "ida_json": ida_json.as_ref().map(|p| p.display().to_string()),
+            "c_path": c_path.display().to_string(),
+            "c_bytes": lifted.c_source.len(),
+            "c_lines": lifted.stats.c_lines,
+            "thunks": cfg64.used_thunks.values().map(|t| serde_json::json!({
+                "thunk_id": t.thunk_id,
+                "iat_va": format!("0x{:016X}", t.iat_va),
+                "dll": t.dll,
+                "name": t.name,
+                "delay_load": t.delay_load,
+            })).collect::<Vec<_>>(),
+        });
+        (lifted, lift_ms, manifest)
+    } else {
+        let pe = pe64.try_to_pe32().unwrap_or_else(|e| {
+            eprintln!(
+                "error: {} (CFG discovery completed: funcs={} blocks={} insns={})",
+                e,
+                cfg64.functions.len(),
+                cfg64.total_blocks,
+                cfg64.total_insns
+            );
+            process::exit(1);
+        });
+        let cfg = cfg64_to_cfg32(cfg64);
+
+        let t_lift = std::time::Instant::now();
+        let lifted = lift_program_to_c(&pe, &cfg);
+        let lift_ms = t_lift.elapsed().as_secs_f64() * 1000.0;
+
+        if let Some(parent) = c_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        std::fs::write(&c_path, &lifted.c_source).unwrap_or_else(|e| {
+            eprintln!("error: failed to write {}: {}", c_path.display(), e);
+            process::exit(1);
+        });
+
+        println!(
+            "vibe-exe2c: {} (image_base=0x{:08X}, entry_va=0x{:08X}, total_iat={})",
+            pe.path,
+            pe.image_base,
+            cfg.entry_va,
+            pe.thunks.len()
+        );
+        println!(
+            "  cfg: funcs={} blocks={} insns={} lifted_insns={} fallbacks={} used_thunks={} truncated={}",
+            cfg.functions.len(),
+            cfg.total_blocks,
+            cfg.total_insns,
+            lifted.stats.lifted_insns,
+            lifted.stats.fallback_insns,
+            cfg.used_thunks.len(),
+            cfg.truncated_by_limit
+        );
+        println!(
+            "  c99: {} ({} bytes, {} lines) load={:.1}ms cfg={:.1}ms lift={:.1}ms",
+            c_path.display(),
+            lifted.c_source.len(),
+            lifted.stats.c_lines,
+            load_ms,
+            cfg_ms,
+            lift_ms
+        );
+
+        let manifest = serde_json::json!({
+            "input": pe.path,
+            "machine": format!("0x{:04X}", pe64.machine),
+            "is_64bit": false,
+            "image_base": format!("0x{:08X}", pe.image_base),
+            "entry_va": format!("0x{:08X}", cfg.entry_va),
+            "total_iat_entries": pe.thunks.len(),
+            "total_exports": total_exports,
+            "exports_seeded": exports_seeded,
+            "ida_seeds": ida_seeds_count,
+            "lifted_funcs": cfg.functions.keys().map(|v| format!("0x{:08X}", v)).collect::<Vec<_>>(),
+            "blocks": cfg.total_blocks,
+            "insns": cfg.total_insns,
+            "lifted_insns": lifted.stats.lifted_insns,
+            "fallback_insns": lifted.stats.fallback_insns,
+            "fallback_mnemonics": lifted.stats.fallback_mnemonics,
+            "truncated_by_limit": cfg.truncated_by_limit,
+            "unlimited": unlimited,
+            "ida_json": ida_json.as_ref().map(|p| p.display().to_string()),
+            "c_path": c_path.display().to_string(),
+            "c_bytes": lifted.c_source.len(),
+            "c_lines": lifted.stats.c_lines,
+            "thunks": cfg.used_thunks.values().map(|t| serde_json::json!({
+                "thunk_id": t.thunk_id,
+                "iat_va": format!("0x{:08X}", t.iat_va),
+                "dll": t.dll,
+                "name": t.name,
+                "delay_load": t.delay_load,
+            })).collect::<Vec<_>>(),
+        });
+        (lifted, lift_ms, manifest)
+    };
+    let _ = (lifted, lift_ms);
 
     if !no_compile {
-        match compile_c_to_wasm(&c_path, &wasm_path, keep_intermediates) {
+        match compile_c_to_wasm(&c_path, &wasm_path, keep_intermediates, no_baseline) {
             Ok(rep) => {
                 println!(
                     "  wasm: {} raw={}B lto={}B opt={}B clang={:.1}ms ld={:.1}ms opt={:.1}ms total={:.1}ms",
@@ -231,6 +374,7 @@ fn main() {
                 );
                 manifest["compile"] = serde_json::json!({
                     "wasm_path": wasm_path.display().to_string(),
+                    "no_baseline": no_baseline,
                     "clang": rep.clang_path,
                     "clang_flags": CLANG_FLAGS,
                     "wasm_ld": rep.wasm_ld_path,

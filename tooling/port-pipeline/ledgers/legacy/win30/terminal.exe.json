@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "terminal.exe",
+  "guestPath": "WINDOWS/TERMINAL.EXE",
+  "size": 141696,
+  "sha256": "6b258dc6d28449c8e906dea01e502aefecaf4d33dbcae3fa89491a7a3d0ffeb3",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "terminal.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 43,
+      "name": "ABORTDLGPROC"
+    },
+    {
+      "ordinal": 11,
+      "name": "DBABOUT"
+    },
+    {
+      "ordinal": 5,
+      "name": "DBMYCONTROLS"
+    },
+    {
+      "ordinal": 25,
+      "name": "DBTXTX"
+    },
+    {
+      "ordinal": 18,
+      "name": "DBPRTSETUP"
+    },
+    {
+      "ordinal": 53,
+      "name": "NEXTFONTNAME"
+    },
+    {
+      "ordinal": 51,
+      "name": "DBPORTINIT"
+    },
+    {
+      "ordinal": 27,
+      "name": "DBCOMM"
+    },
+    {
+      "ordinal": 52,
+      "name": "NEXTFLASH"
+    },
+    {
+      "ordinal": 22,
+      "name": "DBEMUL"
+    },
+    {
+      "ordinal": 26,
+      "name": "DBBINX"
+    },
+    {
+      "ordinal": 1,
+      "name": "DC_WNDPROC"
+    },
+    {
+      "ordinal": 24,
+      "name": "DBFKEY"
+    },
+    {
+      "ordinal": 2,
+      "name": "TF_WNDPROC"
+    },
+    {
+      "ordinal": 13,
+      "name": "DBFILEOPEN"
+    },
+    {
+      "ordinal": 21,
+      "name": "DBPHON"
+    },
+    {
+      "ordinal": 16,
+      "name": "DBDIALING"
+    },
+    {
+      "ordinal": 54,
+      "name": "NEXTFONTSIZE"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

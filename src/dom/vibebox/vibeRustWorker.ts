@@ -575,6 +575,15 @@ function ram(): Uint8Array {
 	return ramView;
 }
 
+function syncWin16DisplayCursor(): void {
+	if (!x || !h || (cursorEraSet !== 'win31' && cursorEraSet !== 'win9x')) return;
+	const rustSync = typeof x.vibe_sync_win16_display_cursor === 'function';
+	pointer.setRustManagesDisplayDrv(rustSync);
+	if (rustSync && hostDomCursorActive) {
+		x.vibe_sync_win16_display_cursor!(h);
+	}
+}
+
 const pointer = new RustGuestPointer({
 	ram,
 	screen: () => {
@@ -590,11 +599,11 @@ const pointer = new RustGuestPointer({
 	mouseDelta: (dx, dy, buttons) => {
 		if (x!.vibe_mouse_move_rel) x!.vibe_mouse_move_rel(h, dx, dy, buttons & 7);
 		else x!.vibe_send_mouse(h, dx | 0, dy | 0, buttons & 7);
-		if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') x!.vibe_sync_win16_display_cursor?.(h);
+		syncWin16DisplayCursor();
 	},
 	mouseAbs: (ax, ay, buttons) => {
 		if (x!.vibe_mouse_move_abs) x!.vibe_mouse_move_abs(h, ax, ay, buttons & 7);
-		if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') x!.vibe_sync_win16_display_cursor?.(h);
+		syncWin16DisplayCursor();
 	},
 	setPos: (px, py) => {
 		x!.vibe_mouse_set_pos?.(h, px, py);
@@ -710,9 +719,7 @@ function pollCursor(now: number, force = false): void {
 			}
 		}
 	} else if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') {
-		const rustSync = typeof x!.vibe_sync_win16_display_cursor === 'function';
-		pointer.setRustManagesDisplayDrv(rustSync);
-		if (rustSync) x!.vibe_sync_win16_display_cursor!(h);
+		syncWin16DisplayCursor();
 	}
 	if (shouldSkipLegacyCursorScan()) return;
 	const report = pointer.cursor();
@@ -993,11 +1000,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	lastAudioPollMs = 0;
 	needsCursorEraseNudge = hostDomCursorActive;
 	x!.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
-	if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
-		const rustSync = typeof x!.vibe_sync_win16_display_cursor === 'function';
-		pointer.setRustManagesDisplayDrv(rustSync);
-		if (rustSync) x!.vibe_sync_win16_display_cursor!(h);
-	}
+	syncWin16DisplayCursor();
 	splashHoldSinceMs = 0;
 	splashLastSampleMs = 0;
 	splashDesktopSamples = 0;
@@ -1145,6 +1148,7 @@ function present(now: number): void {
 	if (holdState === 'release') {
 		ex.vibe_display_invalidate(h);
 	}
+	syncWin16DisplayCursor();
 	const t0 = performance.now();
 	const n = ex.vibe_display_present(h);
 	let dv = memView();
@@ -1583,9 +1587,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			if (hostDomCursorActive) needsCursorEraseNudge = true;
 			if (x && h && !restoring) {
 				x.vibe_set_host_dom_cursor_active?.(h, hostDomCursorActive ? 1 : 0);
-				if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
-					x.vibe_sync_win16_display_cursor?.(h);
-				}
+				syncWin16DisplayCursor();
 				if (hostDomCursorActive) maybeNudgeEraseBakedCursor();
 			}
 			break;
@@ -1601,9 +1603,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorIconSetForEra(cursorEraSet);
 			if (x && h && !restoring) {
 				x.vibe_set_rust_cursor_suppression?.(h, usesJsCursorBlanking() ? 0 : 1);
-				if (hostDomCursorActive && (cursorEraSet === 'win31' || cursorEraSet === 'win9x')) {
-					x.vibe_sync_win16_display_cursor?.(h);
-				}
+				syncWin16DisplayCursor();
 			}
 			break;
 		case 'mouseButton':

@@ -580,3 +580,169 @@ test('60 FPS taskbar perf: 200 rapid clicks and hovers run with zero DOM rebuild
 		globalThis.window = prevWin;
 	}
 });
+
+test('Win32HtmlRenderer caches DOMRect, dispatches leading-edge pointermove, uses desynchronized canvas, and applies CSS containment', async () => {
+	const fs = await import('node:fs');
+	const src = fs.readFileSync(new URL('./htmlRenderer.ts', import.meta.url), 'utf8');
+	for (const selector of ['.w32-window', '.w32-client', '.w32-controls-layer', '.w32-custom-child']) {
+		const re = new RegExp(`\\${selector}\\s*\\{[^}]*contain:\\s*layout\\s+style\\s+paint;`, 's');
+		assert.match(src, re, `${selector} must declare contain: layout style paint;`);
+	}
+
+	let rectReadCount = 0;
+	let resizeCallback = null;
+	const getContextCalls = [];
+	let createImageDataCalls = 0;
+	let putImageDataCalls = 0;
+	const hostEvents = [];
+
+	class FakeResizeObserver {
+		constructor(cb) {
+			resizeCallback = cb;
+			this.targets = new Set();
+		}
+		observe(el) {
+			this.targets.add(el);
+		}
+		unobserve(el) {
+			this.targets.delete(el);
+		}
+		disconnect() {
+			this.targets.clear();
+		}
+	}
+
+	const { doc, container } = createInstrumentedDom();
+	doc.defaultView = {
+		ResizeObserver: FakeResizeObserver,
+		addEventListener() {},
+		removeEventListener() {},
+	};
+
+	const origCreate = doc.createElement.bind(doc);
+	doc.createElement = (tag) => {
+		const el = origCreate(tag);
+		if (tag.toLowerCase() === 'canvas') {
+			el.getBoundingClientRect = () => {
+				rectReadCount++;
+				return { left: 10, top: 20, right: 210, bottom: 120, width: 200, height: 100 };
+			};
+			el.getContext = (type, opts) => {
+				getContextCalls.push({ type, opts });
+				return {
+					createImageData(w, h) {
+						createImageDataCalls++;
+						return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+					},
+					putImageData() {
+						putImageDataCalls++;
+					},
+					drawImage() {},
+				};
+			};
+		}
+		return el;
+	};
+
+	const renderer = new Win32HtmlRenderer(container, {
+		embedded: true,
+		autoInjectStyles: false,
+		enableAudio: false,
+		onHostMessage: (msg) => hostEvents.push(msg),
+	});
+
+	const tree = {
+		windows: [
+			{
+				hwnd: 0x3001,
+				parentHwnd: 0,
+				className: 'TestMain',
+				isStandardControl: false,
+				text: 'Studio',
+				rect: { left: 0, top: 0, right: 200, bottom: 100 },
+				clientRect: { left: 0, top: 0, right: 200, bottom: 100 },
+				style: 0x10cf0000,
+				exStyle: 0,
+				controlId: 0,
+				visible: true,
+				enabled: true,
+				menu: null,
+				children: [],
+			},
+		],
+	};
+	renderer.renderWindowTree(tree);
+	const rec = renderer.windows.get(0x3001);
+	assert.ok(rec);
+
+	// 1. Canvas context uses desynchronized: true, reuses ImageData, skips 0-dim and identical frames.
+	const pxA = new Uint8ClampedArray(200 * 100 * 4);
+	pxA[0] = 255;
+	renderer.blitToCanvas(rec, 0, 0, pxA);
+	assert.equal(putImageDataCalls, 0, '0x0 blit must be skipped');
+
+	renderer.blitToCanvas(rec, 200, 100, pxA, 1);
+	assert.equal(getContextCalls.length, 1);
+	assert.equal(getContextCalls[0].type, '2d');
+	assert.equal(getContextCalls[0].opts.desynchronized, true);
+	assert.equal(createImageDataCalls, 1);
+	assert.equal(putImageDataCalls, 1);
+
+	// Same pixels with a bumped revision should skip putImageData.
+	renderer.blitToCanvas(rec, 200, 100, pxA, 2);
+	assert.equal(createImageDataCalls, 1, 'ImageData must be reused');
+	assert.equal(putImageDataCalls, 1, 'unchanged pixels must skip putImageData');
+
+	// Changed pixels reuse the cached ImageData and blit once.
+	const pxB = new Uint8ClampedArray(pxA);
+	pxB[0] = 128;
+	renderer.blitToCanvas(rec, 200, 100, pxB, 3);
+	assert.equal(createImageDataCalls, 1, 'ImageData must be reused on changed frame');
+	assert.equal(putImageDataCalls, 2);
+
+	// 2. Cached DOMRect: 10 pointermove events read getBoundingClientRect once.
+	rectReadCount = 0;
+	const moveListeners = [...(rec.canvas.listeners.get('pointermove') ?? [])];
+	const downListeners = [...(rec.canvas.listeners.get('pointerdown') ?? [])];
+	assert.ok(moveListeners.length > 0 && downListeners.length > 0);
+	const dispatchMove = (cx, cy) => {
+		for (const fn of moveListeners) {
+			fn({ clientX: cx, clientY: cy, buttons: 0, button: 0, pointerId: 1 });
+		}
+	};
+	for (let i = 0; i < 10; i++) {
+		dispatchMove(10 + i, 20 + i);
+	}
+	assert.equal(rectReadCount, 1, '10 pointermoves must call getBoundingClientRect only once');
+
+	// 3. Leading-edge immediate dispatch + coalesced trailing move flushed before pointerdown.
+	assert.equal(hostEvents.length, 1, 'first hover move must dispatch immediately');
+	assert.equal(hostEvents[0].kind, 'move');
+	assert.equal(hostEvents[0].x, 0);
+	assert.equal(hostEvents[0].y, 0);
+
+	for (const fn of downListeners) {
+		fn({
+			clientX: 19,
+			clientY: 29,
+			buttons: 1,
+			button: 0,
+			pointerId: 1,
+			preventDefault() {},
+			stopPropagation() {},
+		});
+	}
+	assert.equal(hostEvents.length, 3, 'pending trailing hover must flush before pointerdown');
+	assert.equal(hostEvents[1].kind, 'move');
+	assert.equal(hostEvents[1].x, 9);
+	assert.equal(hostEvents[1].y, 9);
+	assert.equal(hostEvents[2].kind, 'ldown');
+
+	// ResizeObserver invalidates cached canvas rect.
+	assert.ok(resizeCallback, 'ResizeObserver callback registered');
+	resizeCallback([{ target: rec.canvas }]);
+	dispatchMove(15, 25);
+	assert.equal(rectReadCount, 2, 'ResizeObserver must invalidate cached canvas DOMRect');
+
+	renderer.destroy();
+});

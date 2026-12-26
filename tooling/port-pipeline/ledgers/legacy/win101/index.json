@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "generatedAt": "2026-12-26T05:33:39.430Z",
+  "sourceImages": [
+    {
+      "path": "scripts/v86/images/windows101.img",
+      "size": 1474560,
+      "sha256": "bcf92b918e6c6fecb7a8cc8faa418746cc675fc349b16ba45f4ff1cc5f993f0d",
+      "filesystem": "FAT12"
+    },
+    {
+      "path": "public/vibedos-disks/win101-extras.img",
+      "size": 2064384,
+      "sha256": "fa0ea7f8a1042d9c7534c0c34614dcff1f340bdacd54e1315a7bfda5b451c319",
+      "filesystem": "FAT12 (MBR)",
+      "note": "10 real Win1.01 files byte-identical to windows101.img (including ACCESS/WORDPAD.EXE == WRITE.EXE); remaining 1248/1264/1280-byte EXEs are vibeOS launcher stubs and were NOT extracted as real OS binaries."
+    }
+  ],
+  "totalExtracted": 34,
+  "formatCounts": {
+    "NE": 27,
+    "RAW_BINARY": 6,
+    "PLACEHOLDER_1B": 1
+  },
+  "binaries": [
+    {
+      "binary": "CALC.EXE",
+      "size": 24992,
+      "format": "NE",
+      "sha256": "f4a59c1c1d142257a7714a56ef5d2d1b3e11be3e99228809c631e8976f64cfe2",
+      "moduleName": "CALC"
+    },
+    {
+      "binary": "CALENDAR.EXE",
+      "size": 37360,
+      "format": "NE",
+      "sha256": "eeddb61dfc110c174d55faaa7816a83b225012c6c680daf9ff796656f7a54acb",
+      "moduleName": "CALENDAR"
+    },
+    {
+      "binary": "CARDFILE.EXE",
+      "size": 36528,
+      "format": "NE",
+      "sha256": "c7641f9ee1ad01de41e64cd4947b62588f72e8074ea5d67dca8239571bb934aa",
+      "moduleName": "CARDFILE"
+    },
+    {
+      "binary": "CLIPBRD.EXE",
+      "size": 9696,
+      "format": "NE",
+      "sha256": "a5c9ab1e75851173ed444fbe9ec00b4830a28936e3f34ee9eb4545413274bbde",
+      "moduleName": "CLIPBRD"
+    },
+    {
+      "binary": "CLOCK.EXE",
+      "size": 7920,
+      "format": "NE",
+      "sha256": "b5dfd9689cc016912fb9511571afcebf157844dcd0b113c88914aad061e9ff5d",
+      "moduleName": "CLOCK"
+    },
+    {
+      "binary": "COMMAND.COM",
+      "size": 25276,
+      "format": "RAW_BINARY",
+      "sha256": "cd76da9fa330349af658e9568b0b0b0d6789cc0ad73d0c10d3465cded69e9f05",
+      "moduleName": null
+    },
+    {
+      "binary": "CONTROL.EXE",
+      "size": 53360,
+      "format": "NE",
+      "sha256": "c67237a35240a8c1c47da2e9bd4496a555ef2ad5863672ec2f815cfc29dd5f5c",
+      "moduleName": "CONTROL"
+    },
+    {
+      "binary": "COURA.FON",
+      "size": 8720,
+      "format": "NE",
+      "sha256": "40ad94eb70f42e5d748316e487fb70442e148190301f5bfd5a8ac9fa9f680ea5",
+      "moduleName": "COURA"
+    },
+    {
+      "binary": "COURB.FON",
+      "size": 12304,
+      "format": "NE",
+      "sha256": "4123546d1f2cec8f19274d6e9a844a9692f4e2dc8317571d1509562619af35fd",
+      "moduleName": "COURB"
+    },
+    {
+      "binary": "HELVA.FON",
+      "size": 8032,
+      "format": "NE",
+      "sha256": "a94af26b82b543256156d7e015d837164377db1490847b7f49db2c0832368ef2",
+      "moduleName": "HELVA"
+    },
+    {
+      "binary": "HELVB.FON",
+      "size": 10480,
+      "format": "NE",
+      "sha256": "f28ffbd16761ef2c1e2a3ff319ad354293b0eb8556df5532ea18ec70e6005fdb",
+      "moduleName": "HELVB"
+    },
+    {
+      "binary": "HIFONTS.FON",
+      "size": 7472,
+      "format": "NE",
+      "sha256": "853385b91fe7f9460a09c164b9f0e459865057f73759f2503ae3cccd3379acda",
+      "moduleName": "FONTS"
+    },
+    {
+      "binary": "HPLASER.DRV",
+      "size": 15600,
+      "format": "NE",
+      "sha256": "0133b9901d1335560d8012951d764cdcfd43a14fc394a977c9800b3f7c50533d",
+      "moduleName": "HPLASER"
+    },
+    {
+      "binary": "IO.SYS",
+      "size": 22357,
+      "format": "RAW_BINARY",
+      "sha256": "635e3f44a2613b85077cd66bdb85c40f0735a03273b4f953275c7da041a12d65",
+      "moduleName": null
+    },
+    {
+      "binary": "LOFONTS.FON",
+      "size": 5552,
+      "format": "NE",
+      "sha256": "e06d0363b39d7eb650f1aa3a1c9acad9739f2cf3a9995e680dc22c17e4abb163",
+      "moduleName": "FONTS"
+    },
+    {
+      "binary": "MODERN.FON",
+      "size": 9680,
+      "format": "NE",
+      "sha256": "5d69ba77f9f20f2cdec845debf1e4912e40352f46ef5db8c1170167b3e600949",
+      "moduleName": "MODERN"
+    },
+    {
+      "binary": "MSDOS.EXE",
+      "size": 1,
+      "format": "PLACEHOLDER_1B",
+      "sha256": "ae3f4619b0413d70d3004b9131c3752153074e45725be13b9a148978895e359e",
+      "moduleName": null
+    },
+    {
+      "binary": "MSDOS.SYS",
+      "size": 30128,
+      "format": "RAW_BINARY",
+      "sha256": "09cd823f8817c87406fbfc3aab49e39421e3ea90f815ff6d934a586aeeb56dcb",
+      "moduleName": null
+    },
+    {
+      "binary": "MSDOSD.EXE",
+      "size": 5934,
+      "format": "NE",
+      "sha256": "aea0bb5c0b43e1e44f7c62a392438b83f52e8d8c02ffc82ff4189fe95b470042",
+      "moduleName": "MSDOSD"
+    },
+    {
+      "binary": "NOTEPAD.EXE",
+      "size": 18544,
+      "format": "NE",
+      "sha256": "71f5a1024e488b69ccd22d64b75a9fb83c8258502bc6e7892573f2b50b6d89e5",
+      "moduleName": "NOTEPAD"
+    },
+    {
+      "binary": "PAINT.EXE",
+      "size": 89584,
+      "format": "NE",
+      "sha256": "bd02abf3584f15c4e27d3851153d1a13fd03b3ced2fc645d4789aa001d482a1e",
+      "moduleName": "PAINT"
+    },
+    {
+      "binary": "REVERSI.EXE",
+      "size": 14816,
+      "format": "NE",
+      "sha256": "6e3391aaf8c15b61429b7e1c347d678b439f357739787c58499b06494895b43b",
+      "moduleName": "REVERSI"
+    },
+    {
+      "binary": "ROMAN.FON",
+      "size": 27264,
+      "format": "NE",
+      "sha256": "3f80d72d3ba5b194610de82dbf3e4198db4a5b554c9e89d403bf55b8c068458e",
+      "moduleName": "ROMAN"
+    },
+    {
+      "binary": "SCRIPT.FON",
+      "size": 5744,
+      "format": "NE",
+      "sha256": "362926439c38808e0c2516838a730526f2201329e651a16c4ff0121dc61c9c3e",
+      "moduleName": "SCRIPT"
+    },
+    {
+      "binary": "SPOOLER.EXE",
+      "size": 13216,
+      "format": "NE",
+      "sha256": "0a7b20d719e95544f60bbe2b0c967c382dcd1cd23dea21d8d8883b5e50c71a12",
+      "moduleName": "SPOOLER"
+    },
+    {
+      "binary": "TERMINAL.EXE",
+      "size": 43968,
+      "format": "NE",
+      "sha256": "593a3ef0b081988162b557d6ee19b2adf00f67d0afb09874f20f2c57fec807f7",
+      "moduleName": "TERMINAL"
+    },
+    {
+      "binary": "TMSRA.FON",
+      "size": 8208,
+      "format": "NE",
+      "sha256": "86830ae154676292623268281150e9f7d5696059cc2df424ef781e6b3693bce4",
+      "moduleName": "TMSRA"
+    },
+    {
+      "binary": "TMSRB.FON",
+      "size": 10784,
+      "format": "NE",
+      "sha256": "ae9045940c342dd31fb861f79278390482b94192c577c635484d4059c41a243a",
+      "moduleName": "TMSRB"
+    },
+    {
+      "binary": "WIN.CNF",
+      "size": 1936,
+      "format": "RAW_BINARY",
+      "sha256": "e4d4b0a9ace92c5bb718d197569e4ab2b1d422eacdafe4f23a61bb0e834d8b27",
+      "moduleName": null
+    },
+    {
+      "binary": "WIN.COM",
+      "size": 4867,
+      "format": "RAW_BINARY",
+      "sha256": "0f121c320b859defb3b9367ceddaa0ffd44aa82c75a02c9fe8d23842ef0c64d5",
+      "moduleName": null
+    },
+    {
+      "binary": "WIN100.BIN",
+      "size": 183936,
+      "format": "NE",
+      "sha256": "e004a9709a69af4c30b33794ea991e004e83c730121ec2f3b3262234c6c4c6d9",
+      "moduleName": "KERNEL"
+    },
+    {
+      "binary": "WIN100.OVL",
+      "size": 220160,
+      "format": "RAW_BINARY",
+      "sha256": "93c30915e77b6ac68ee996e87cae55e06cce156ecf0b91ebbd67f2e815c539c4",
+      "moduleName": null
+    },
+    {
+      "binary": "WINOLDAP.MOD",
+      "size": 19392,
+      "format": "NE",
+      "sha256": "81b094ff659790975628cb5929940bd0d5e50e006c7aa00fcb854f954234f829",
+      "moduleName": "WINOLDAP"
+    },
+    {
+      "binary": "WRITE.EXE",
+      "size": 188464,
+      "format": "NE",
+      "sha256": "d4d123a0bb186fa6c2c6740e57ef5d97d0c5a45b67a1a30daa743006b7215c5e",
+      "moduleName": "WRITE"
+    }
+  ]
+}

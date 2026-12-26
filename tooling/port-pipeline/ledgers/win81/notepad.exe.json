@@ -1,0 +1,337 @@
+{
+  "schemaVersion": 2,
+  "binary": "notepad.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/notepad.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.518Z",
+  "pe": {
+    "sha256": "93567e0d260eb35839616c261277e77c949b4edb814a8d30d5a0d17244b1f5fe",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1414548968,
+    "sizeOfImage": 241664,
+    "imageBase": "0x140000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 216,
+    "exports": 0
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegQueryValueExW",
+        "RegCreateKeyW",
+        "RegCloseKey",
+        "RegOpenKeyExW",
+        "DuplicateEncryptionInfoFile",
+        "IsTextUnicode",
+        "RegSetValueExW"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "UnmapViewOfFile",
+        "FindNLSString",
+        "GlobalAlloc",
+        "GetLocalTime",
+        "GetDateFormatW",
+        "GetTimeFormatW",
+        "GlobalLock",
+        "GlobalUnlock",
+        "GetUserDefaultUILanguage",
+        "LocalReAlloc",
+        "MultiByteToWideChar",
+        "MapViewOfFile",
+        "CreateFileMappingW",
+        "GetFileInformationByHandle",
+        "SetEndOfFile",
+        "DeleteFileW",
+        "GetACP",
+        "GetFileAttributesW",
+        "WriteFile",
+        "SetLastError",
+        "WideCharToMultiByte",
+        "GetLastError",
+        "LocalSize",
+        "GetFullPathNameW",
+        "FoldStringW",
+        "LocalUnlock",
+        "LocalLock",
+        "FormatMessageW",
+        "FindClose",
+        "FindFirstFileW",
+        "lstrcmpW",
+        "GetCurrentProcessId",
+        "GetModuleHandleExW",
+        "GetModuleFileNameW",
+        "HeapSetInformation",
+        "GetProcessHeap",
+        "HeapFree",
+        "GetProcAddress",
+        "HeapAlloc",
+        "GetTickCount",
+        "GetSystemTimeAsFileTime",
+        "GetCommandLineW",
+        "lstrlenW",
+        "MulDiv",
+        "GetLocaleInfoW",
+        "GlobalFree",
+        "LocalAlloc",
+        "CloseHandle",
+        "ReadFile",
+        "CreateFileW",
+        "GetCurrentThreadId",
+        "SetErrorMode",
+        "lstrcmpiW",
+        "LocalFree",
+        "QueryPerformanceCounter",
+        "GetModuleHandleW",
+        "TerminateProcess",
+        "Sleep",
+        "GetStartupInfoW",
+        "UnhandledExceptionFilter",
+        "SetUnhandledExceptionFilter",
+        "GetCurrentProcess"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "CreateDCW",
+        "StartPage",
+        "StartDocW",
+        "SetAbortProc",
+        "DeleteDC",
+        "EndDoc",
+        "AbortDoc",
+        "EndPage",
+        "GetTextMetricsW",
+        "SetBkMode",
+        "LPtoDP",
+        "SetWindowExtEx",
+        "SetViewportExtEx",
+        "SetMapMode",
+        "GetTextExtentPoint32W",
+        "TextOutW",
+        "EnumFontsW",
+        "GetTextFaceW",
+        "SelectObject",
+        "DeleteObject",
+        "CreateFontIndirectW",
+        "GetDeviceCaps"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "WinHelpW",
+        "GetCursorPos",
+        "ScreenToClient",
+        "ChildWindowFromPoint",
+        "GetParent",
+        "GetWindowPlacement",
+        "CharUpperW",
+        "GetSystemMenu",
+        "LoadAcceleratorsW",
+        "SetWindowLongW",
+        "RegisterWindowMessageW",
+        "LoadCursorW",
+        "CreateWindowExW",
+        "SetWindowPlacement",
+        "LoadImageW",
+        "RegisterClassExW",
+        "SetScrollPos",
+        "InvalidateRect",
+        "UpdateWindow",
+        "GetWindowTextLengthW",
+        "GetWindowLongW",
+        "PeekMessageW",
+        "GetWindowTextW",
+        "EnableWindow",
+        "CreateDialogParamW",
+        "DrawTextExW",
+        "GetDlgCtrlID",
+        "SendDlgItemMessageW",
+        "EndDialog",
+        "GetDlgItemTextW",
+        "SetDlgItemTextW",
+        "CloseClipboard",
+        "IsClipboardFormatAvailable",
+        "OpenClipboard",
+        "GetMenuState",
+        "SetWindowTextW",
+        "UnhookWinEvent",
+        "DispatchMessageW",
+        "TranslateMessage",
+        "TranslateAcceleratorW",
+        "IsDialogMessageW",
+        "GetMessageW",
+        "SetWinEventHook",
+        "CharNextW",
+        "GetKeyboardLayout",
+        "GetForegroundWindow",
+        "MessageBeep",
+        "DestroyWindow",
+        "PostQuitMessage",
+        "IsIconic",
+        "LoadStringW",
+        "SetActiveWindow",
+        "SetCursor",
+        "ReleaseDC",
+        "GetDC",
+        "ShowWindow",
+        "GetClientRect",
+        "CheckMenuItem",
+        "MessageBoxW",
+        "GetFocus",
+        "LoadIconW",
+        "DialogBoxParamW",
+        "SetFocus",
+        "GetSubMenu",
+        "EnableMenuItem",
+        "GetMenu",
+        "PostMessageW",
+        "MoveWindow",
+        "SendMessageW",
+        "DefWindowProcW"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_wtol",
+        "memcpy",
+        "memset",
+        "_vsnwprintf",
+        "strchr",
+        "_commode",
+        "iswctype",
+        "_XcptFilter",
+        "_amsg_exit",
+        "__getmainargs",
+        "__set_app_type",
+        "?terminate@@YAXXZ",
+        "wcscmp",
+        "_fmode",
+        "_acmdln",
+        "__C_specific_handler",
+        "_initterm",
+        "__setusermatherr",
+        "_ismbblead",
+        "_cexit",
+        "_exit",
+        "exit"
+      ]
+    },
+    {
+      "dll": "COMDLG32.dll",
+      "functions": [
+        "GetOpenFileNameW",
+        "GetSaveFileNameW",
+        "ReplaceTextW",
+        "FindTextW",
+        "PageSetupDlgW",
+        "ChooseFontW",
+        "GetFileTitleW",
+        "PrintDlgExW",
+        "CommDlgExtendedError"
+      ]
+    },
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "SHCreateItemFromParsingName",
+        "ShellAboutW",
+        "DragQueryFileW",
+        "SHAddToRecentDocs",
+        "DragAcceptFiles",
+        "DragFinish"
+      ]
+    },
+    {
+      "dll": "WINSPOOL.DRV",
+      "functions": [
+        "OpenPrinterW",
+        "ClosePrinter",
+        "GetPrinterDriverW"
+      ]
+    },
+    {
+      "dll": "ole32.dll",
+      "functions": [
+        "CoUninitialize",
+        "CoInitializeEx",
+        "CoCreateInstance",
+        "CoTaskMemAlloc",
+        "CoTaskMemFree"
+      ]
+    },
+    {
+      "dll": "SHLWAPI.dll",
+      "functions": [
+        "SHStrDupW",
+        "PathIsFileSpecW"
+      ]
+    },
+    {
+      "dll": "COMCTL32.dll",
+      "functions": [
+        "CreateStatusWindowW",
+        "#345"
+      ]
+    },
+    {
+      "dll": "OLEAUT32.dll",
+      "functions": [
+        "#6",
+        "#2"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlVirtualUnwind",
+        "RtlLookupFunctionEntry",
+        "RtlCaptureContext",
+        "WinSqmAddToStream"
+      ]
+    }
+  ],
+  "exports": [],
+  "ntfsSourcePath": "Windows/System32/notepad.exe"
+}

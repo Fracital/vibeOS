@@ -956,6 +956,53 @@ pub extern "C" fn ne_patch_relocation(
 	}
 }
 
+/// Finds an exported entry by ordinal in the most recently parsed NE image.
+/// Returns the index in `ENTRIES_OUT`, or `u32::MAX` if not found.
+#[unsafe(no_mangle)]
+pub extern "C" fn ne_find_entry_by_ordinal(ordinal: u32) -> u32 {
+	unsafe {
+		let count = (*core::ptr::addr_of!(HEADER_OUT)).parsed_entries as usize;
+		let entries = &*core::ptr::addr_of!(ENTRIES_OUT);
+		let mut i = 0usize;
+		while i < count {
+			if entries[i].ordinal == ordinal {
+				return i as u32;
+			}
+			i += 1;
+		}
+		u32::MAX
+	}
+}
+
+/// Finds an integer-typed, integer-named resource entry in the most recently parsed NE image.
+/// Returns the index in `RES_ENTRIES_OUT`, or `u32::MAX` if not found.
+#[unsafe(no_mangle)]
+pub extern "C" fn ne_find_int_resource(type_id: u32, res_id: u32) -> u32 {
+	unsafe {
+		let gcount = (*core::ptr::addr_of!(HEADER_OUT)).parsed_res_groups as usize;
+		let groups = &*core::ptr::addr_of!(RES_GROUPS_OUT);
+		let entries = &*core::ptr::addr_of!(RES_ENTRIES_OUT);
+		let mut g = 0usize;
+		while g < gcount {
+			let grp = groups[g];
+			if grp.is_int_id != 0 && grp.id_or_off == type_id {
+				let start = grp.entry_start as usize;
+				let end = start + grp.entry_count as usize;
+				let mut e = start;
+				while e < end {
+					if entries[e].is_int_id != 0 && entries[e].id_or_off == res_id {
+						return e as u32;
+					}
+					e += 1;
+				}
+				return u32::MAX;
+			}
+			g += 1;
+		}
+		u32::MAX
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

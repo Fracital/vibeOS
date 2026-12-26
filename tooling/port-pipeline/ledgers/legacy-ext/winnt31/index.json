@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 2,
+  "os": "winnt31",
+  "filesystem": "FAT16",
+  "totalPacksInVext": 62,
+  "packsFetched": 12,
+  "compressedBytesFetched": 21248836,
+  "binaryCount": 8,
+  "missingTargets": [
+    "explorer.exe",
+    "mspaint.exe",
+    "win32k.sys"
+  ],
+  "generatedAt": "2026-12-26T05:36:23.488056Z",
+  "binaries": [
+    {
+      "binary": "kernel32.dll",
+      "guestPath": "WINNT/SYSTEM32/KERNEL32.DLL",
+      "format": "PE32",
+      "size": 351300,
+      "sha256": "640af46e83aafb1d75f6cd5de9a603fd1a9ac878e51f65586a706f6036ba156f",
+      "timeDateStamp": 742942112,
+      "sizeOfImage": 360448,
+      "importedDlls": 1,
+      "imports": 229,
+      "exports": 543,
+      "sourcePacks": [
+        "kernel32-dll.vpack.br",
+        "winnt31-base-004.vpack.br"
+      ]
+    },
+    {
+      "binary": "user32.dll",
+      "guestPath": "WINNT/SYSTEM32/USER32.DLL",
+      "format": "PE32",
+      "size": 257396,
+      "sha256": "a2908597e1cb49c8fb5a18d24206bd5c740f0b50e83d825d56e74d8ef62c27fe",
+      "timeDateStamp": 742870751,
+      "sizeOfImage": 258048,
+      "importedDlls": 3,
+      "imports": 177,
+      "exports": 582,
+      "sourcePacks": [
+        "user32-dll.vpack.br",
+        "winnt31-base-003.vpack.br"
+      ]
+    },
+    {
+      "binary": "gdi32.dll",
+      "guestPath": "WINNT/SYSTEM32/GDI32.DLL",
+      "format": "PE32",
+      "size": 237668,
+      "sha256": "32d1ea06e52d661cc09dce3d43fe07b1b4abadfcf9b00ef01a10271b0f5cc16b",
+      "timeDateStamp": 743552859,
+      "sizeOfImage": 253952,
+      "importedDlls": 3,
+      "imports": 71,
+      "exports": 337,
+      "sourcePacks": [
+        "gdi32-dll.vpack.br",
+        "winnt31-base-004.vpack.br"
+      ]
+    },
+    {
+      "binary": "notepad.exe",
+      "guestPath": "WINNT/SYSTEM32/NOTEPAD.EXE",
+      "format": "PE32",
+      "size": 57252,
+      "sha256": "5dca0b92d275aa2f27ac97badd3dfd3c890d4d0862d2b5095250d1801f426127",
+      "timeDateStamp": 741829163,
+      "sizeOfImage": 73728,
+      "importedDlls": 5,
+      "imports": 149,
+      "exports": 0,
+      "sourcePacks": [
+        "notepad.vpack.br",
+        "winnt31-base-005.vpack.br"
+      ]
+    },
+    {
+      "binary": "calc.exe",
+      "guestPath": "WINNT/SYSTEM32/CALC.EXE",
+      "format": "PE32",
+      "size": 73556,
+      "sha256": "be38d653d5890213492fad46002d30c9407df2a744dced58c9234747249ac62c",
+      "timeDateStamp": 741829146,
+      "sizeOfImage": 94208,
+      "importedDlls": 4,
+      "imports": 104,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "winnt31-base-006.vpack.br"
+      ]
+    },
+    {
+      "binary": "ntoskrnl.exe",
+      "guestPath": "WINNT/SYSTEM32/NTOSKRNL.EXE",
+      "format": "PE32",
+      "size": 788964,
+      "sha256": "3a73765d37b3254ae711a9043cdcd03ba1d22a3ca6b12737775224dbc99a305f",
+      "timeDateStamp": 743555304,
+      "sizeOfImage": 794624,
+      "importedDlls": 1,
+      "imports": 43,
+      "exports": 618,
+      "sourcePacks": [
+        "winnt31-base-000.vpack.br",
+        "winnt31-base-003.vpack.br"
+      ]
+    },
+    {
+      "binary": "progman.exe",
+      "guestPath": "WINNT/SYSTEM32/PROGMAN.EXE",
+      "format": "PE32",
+      "size": 191300,
+      "sha256": "db3f0b2164fb861d9209059788997a68c7e73395fd0204d2dfa606c840c6cbda",
+      "timeDateStamp": 743200758,
+      "sizeOfImage": 212992,
+      "importedDlls": 6,
+      "imports": 334,
+      "exports": 0,
+      "sourcePacks": [
+        "progman.vpack.br",
+        "winnt31-base-003.vpack.br"
+      ]
+    },
+    {
+      "binary": "winfile.exe",
+      "guestPath": "WINNT/SYSTEM32/WINFILE.EXE",
+      "format": "PE32",
+      "size": 250372,
+      "sha256": "d438b9646fde6b86fed300dae3b761a54411e236aaf1bc69fcb4cb967d6f1b3e",
+      "timeDateStamp": 741829185,
+      "sizeOfImage": 286720,
+      "importedDlls": 7,
+      "imports": 262,
+      "exports": 0,
+      "sourcePacks": [
+        "winfile.vpack.br",
+        "winnt31-base-005.vpack.br"
+      ]
+    }
+  ]
+}

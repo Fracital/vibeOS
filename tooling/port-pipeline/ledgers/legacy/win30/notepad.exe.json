@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "notepad.exe",
+  "guestPath": "WINDOWS/NOTEPAD.EXE",
+  "size": 31936,
+  "sha256": "bace902375ec5bc88490724a13e49860f1bd938fca5ba97ef13115b1a0dd107e",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "notepad.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

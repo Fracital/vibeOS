@@ -1,0 +1,869 @@
+{
+  "schemaVersion": 2,
+  "binary": "hal.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/hal.dll",
+  "ntfsPath": "Windows/System32/hal.dll",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:12.251Z",
+  "pe": {
+    "sha256": "15516a42ce8bc083eae125038c8320e4bd3231556c3621851b921b515340b018",
+    "fileSize": 384840,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 3263608666,
+    "sizeOfImage": 425984,
+    "imageBase": "0x80010000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 286,
+    "exports": 123
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntoskrnl.exe",
+      "functions": [
+        "KeFindConfigurationNextEntry",
+        "KeInitializeEvent",
+        "KeFindConfigurationEntry",
+        "DbgPrint",
+        "PoSetHiberRange",
+        "MmSizeOfMdl",
+        "ObReferenceObjectSafe",
+        "ExAllocatePoolWithTag",
+        "ExFreePoolWithTag",
+        "KeGetCurrentThread",
+        "ObfDereferenceObject",
+        "ExQueueWorkItem",
+        "MmFreeContiguousMemory",
+        "RtlMoveMemory",
+        "ZwQueryValueKey",
+        "ZwClose",
+        "ZwOpenKey",
+        "KeInsertDeviceQueue",
+        "IoAllocateMdl",
+        "ObReferenceObjectByPointer",
+        "KeInitializeSpinLock",
+        "KeSetEvent",
+        "KeWaitForSingleObject",
+        "KeRemoveDeviceQueue",
+        "MmAllocateContiguousNodeMemory",
+        "MmGetPhysicalAddress",
+        "IoFreeMdl",
+        "MmUnmapLockedPages",
+        "ObInsertObject",
+        "RtlNumberOfClearBits",
+        "ObCreateObject",
+        "RtlClearBits",
+        "RtlFindClearBitsAndSet",
+        "KeInitializeDeviceQueue",
+        "PoFxActivateComponent",
+        "PoFxStartDevicePowerManagement",
+        "KeQueryGroupAffinity",
+        "PoFxRegisterCoreDevice",
+        "IoBuildPartialMdl",
+        "KeTryToAcquireSpinLockAtDpcLevel",
+        "KeFlushIoBuffers",
+        "KefReleaseSpinLockFromDpcLevel",
+        "KefAcquireSpinLockAtDpcLevel",
+        "MmMapLockedPagesSpecifyCache",
+        "RtlRbInsertNodeEx",
+        "RtlFindMostSignificantBit",
+        "RtlInitUnicodeString",
+        "RtlRbRemoveNode",
+        "ObCreateObjectType",
+        "RtlSetAllBits",
+        "MmMapLockedPagesWithReservedMapping",
+        "KeQueryMaximumProcessorCountEx",
+        "MmBuildMdlForNonPagedPool",
+        "MmAllocatePagesForMdl",
+        "MmAllocateMappingAddress",
+        "KeGetRecommendedSharedDataAlignment",
+        "MmUnmapReservedMapping",
+        "MmFreeMappingAddress",
+        "MmFreePagesFromMdl",
+        "RtlInitializeBitMap",
+        "InterlockedPushEntrySList",
+        "KeAcquireInStackQueuedSpinLockAtDpcLevel",
+        "KeReleaseInStackQueuedSpinLockFromDpcLevel",
+        "InterlockedPopEntrySList",
+        "KeInsertQueueDpc",
+        "KeInitializeDpc",
+        "RtlCopyUnicodeString",
+        "strncpy_s",
+        "KeSetSystemGroupAffinityThread",
+        "wcscpy_s",
+        "KeProcessorGroupAffinity",
+        "KeRevertToUserGroupAffinityThread",
+        "_stricmp",
+        "RtlTimeFieldsToTime",
+        "ExLocalTimeToSystemTime",
+        "RtlTimeToTimeFields",
+        "ExSystemTimeToLocalTime",
+        "KeRegisterBugCheckReasonCallback",
+        "DbgPrintEx",
+        "swprintf_s",
+        "RtlRaiseException",
+        "KeQueryInterruptTime",
+        "KeIsEmptyAffinityEx",
+        "KeAddProcessorAffinityEx",
+        "KeSubtractAffinityEx",
+        "HalPrivateDispatchTable",
+        "wcsncmp",
+        "KeInitializeAffinityEx",
+        "KeGetProcessorNumberFromIndex",
+        "KeAndGroupAffinityEx",
+        "KeAddProcessorGroupAffinity",
+        "KeQueryActiveProcessorAffinity",
+        "KeAddGroupAffinityEx",
+        "KeAndAffinityEx",
+        "KeGetProcessorIndexFromNumber",
+        "KeInitializeEnumerationContext",
+        "KeEnumerateNextProcessor",
+        "KeRemoveProcessorAffinityEx",
+        "KiDeliverApc",
+        "KiDispatchInterrupt",
+        "KiCheckForSListAddress",
+        "KeInitializeEnumerationContextFromGroup",
+        "IoSetDevicePropertyData",
+        "RtlInitString",
+        "ZwQueryLicenseValue",
+        "EmClientQueryRuleState",
+        "KiIpiServiceRoutine",
+        "HalDispatchTable",
+        "PoFxCompleteIdleCondition",
+        "ObfReferenceObjectWithTag",
+        "ZwCreateKey",
+        "ZwSetValueKey",
+        "RtlFindNextForwardRunClear",
+        "RtlSetBits",
+        "RtlTestBit",
+        "RtlClearAllBits",
+        "KeInitializeInterrupt",
+        "RtlCmEncodeMemIoResource",
+        "IoReportHalResourceUsage",
+        "KeRegisterBugCheckCallback",
+        "atoi",
+        "strstr",
+        "EtwSetInformation",
+        "EtwRegister",
+        "RtlFindClearBits",
+        "strncmp",
+        "RtlAreBitsClear",
+        "MmLockPagableSectionByHandle",
+        "IoDeleteDevice",
+        "IoCreateDriver",
+        "IoReportDetectedDevice",
+        "IoGetDeviceObjectPointer",
+        "IoAttachDeviceToDeviceStack",
+        "IoRegisterPlugPlayNotification",
+        "ObfReferenceObject",
+        "IoCreateDevice",
+        "IofCallDriver",
+        "IofCompleteRequest",
+        "PoStartNextPowerIrp",
+        "KeQueryActiveProcessorCountEx",
+        "MmLockPagableDataSection",
+        "InbvCheckDisplayOwnership",
+        "KiBugCheckData",
+        "IoGetStackLimits",
+        "EtwEventEnabled",
+        "RtlSetBit",
+        "IoBuildDeviceIoControlRequest",
+        "PoSetFixedWakeSource",
+        "EtwWrite",
+        "KeSaveStateForHibernate",
+        "KeIpiGenericCall",
+        "PoDisableSleepStates",
+        "_wcsicmp",
+        "KeSetTimerEx",
+        "KeSetProfileIrql",
+        "KeInitializeTimer",
+        "EtwWriteTransfer",
+        "KeQuerySystemTime",
+        "KeProfileInterruptWithSource",
+        "KeQueryInterruptTimePrecise",
+        "KeQuerySystemTimePrecise",
+        "KeFindFirstSetRightGroupAffinity",
+        "WRITE_REGISTER_USHORT",
+        "READ_REGISTER_ULONG",
+        "WRITE_REGISTER_ULONG",
+        "WRITE_REGISTER_UCHAR",
+        "READ_REGISTER_USHORT",
+        "READ_REGISTER_UCHAR",
+        "ZwQueryKey",
+        "ZwEnumerateValueKey",
+        "wcstoul",
+        "_strupr",
+        "wcsnlen",
+        "KeCheckProcessorAffinityEx",
+        "KeOrAffinityEx",
+        "KeCopyAffinityEx",
+        "wcsncpy_s",
+        "RtlNumberOfSetBitsUlongPtr",
+        "IoGetDeviceAttachmentBaseRef",
+        "RtlClearBit",
+        "ExRundownCompleted",
+        "ExWaitForRundownProtectionRelease",
+        "ExReInitializeRundownProtection",
+        "ExInitializeRundownProtection",
+        "ExAcquirePushLockExclusiveEx",
+        "ExReleasePushLockExclusiveEx",
+        "ExReleasePushLockSharedEx",
+        "ExAcquirePushLockSharedEx",
+        "ExAcquireRundownProtection",
+        "ExReleaseRundownProtection",
+        "IoReadPartitionTable",
+        "IoSetPartitionInformation",
+        "IoWritePartitionTable",
+        "NtQuerySystemInformation",
+        "KeInitializeTimerEx",
+        "WheaReportHwError",
+        "WheaInitializeRecordHeader",
+        "KePollFreezeExecution",
+        "KeQueryDpcWatchdogInformation",
+        "WheaLogInternalEvent",
+        "WheaGetErrorSource",
+        "KeGetCurrentProcessorNumberEx",
+        "WheaConfigureErrorSource",
+        "KeHwPolicyLocateResource",
+        "KeInitializeMutex",
+        "KeQueryTimeIncrement",
+        "KeTickCount",
+        "memset",
+        "IoConnectInterruptEx",
+        "MmMapIoSpaceEx",
+        "ExReleaseFastMutex",
+        "ExAcquireFastMutex",
+        "KeReleaseInStackQueuedSpinLock",
+        "KfReleaseSpinLock",
+        "KeSystemFullyCacheCoherent",
+        "KfAcquireSpinLock",
+        "IoQueryInterface",
+        "KeAcquireInStackQueuedSpinLock",
+        "ExRealTimeIsUniversal",
+        "KeInitializeSecondaryInterruptServices",
+        "KeDispatchSecondaryInterrupt",
+        "KeForceEnableNx",
+        "KeConnectInterruptForHal",
+        "KdPowerTransitionEx",
+        "KeSynchronizeTimeToQpc",
+        "KeLoadMTRR",
+        "KeDynamicPartitioningSupported",
+        "MmUnlockPreChargedPagedPool",
+        "MmReturnChargesToLockPagedPool",
+        "MmObtainChargesToLockPagedPool",
+        "MmLockPreChargedPagedPool",
+        "RtlUnsignedMultiplyHigh",
+        "KeStallWhileFrozen",
+        "PoGetProcessorIdleAccounting",
+        "KeClockTimerPowerChange",
+        "KeGetNextClockTickDuration",
+        "KeGetClockTimerResolution",
+        "KeGetClockOwner",
+        "KeClockInterruptNotify",
+        "KeInvalidateRangeAllCachesNoIpi",
+        "KiMcaExceptionHandlerWrapper",
+        "ZwDeleteValueKey",
+        "MmUnmapIoSpace",
+        "RtlEqualString",
+        "KeBugCheckEx",
+        "MmUnlockPagableImageSection",
+        "EmpProviderRegister",
+        "RtlUnwind",
+        "ExReleaseSpinLockExclusive",
+        "qsort",
+        "ExReleaseSpinLockShared",
+        "ExAcquireSpinLockShared",
+        "ExAcquireSpinLockExclusive",
+        "ObReferenceObjectByHandle",
+        "ZwOpenFile",
+        "IoBuildSynchronousFsdRequest",
+        "IoGetAttachedDeviceReference",
+        "RtlCompareMemory",
+        "ExRegisterCallback",
+        "ExCreateCallback",
+        "ZwPowerInformation",
+        "MmFreeContiguousMemorySpecifyCache",
+        "RtlFindLeastSignificantBit",
+        "MmAllocateContiguousMemorySpecifyCacheNode",
+        "PsGetCurrentProcessId",
+        "KeCountSetBitsGroupAffinity",
+        "KeRemoveProcessorGroupAffinity",
+        "KdGetDebugDevice",
+        "KeWriteProtectPAT",
+        "_alldiv",
+        "_alldvrm",
+        "_allmul",
+        "_allshl",
+        "_allshr",
+        "_aulldiv",
+        "_aulldvrm",
+        "_aullrem",
+        "_aullshr",
+        "memcmp",
+        "memcpy",
+        "_alloca_probe"
+      ]
+    },
+    {
+      "dll": "kdcom.dll",
+      "functions": [
+        "KdInitialize"
+      ]
+    },
+    {
+      "dll": "PSHED.dll",
+      "functions": [
+        "PshedGetErrorSourceInfo",
+        "PshedRetrieveErrorInfo",
+        "PshedMarkHiberPhase",
+        "PshedIsSystemWheaEnabled"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "name": "ExAcquireFastMutex",
+      "forwarder": "ntoskrnl.ExAcquireFastMutex"
+    },
+    {
+      "ordinal": 2,
+      "name": "ExReleaseFastMutex",
+      "forwarder": "ntoskrnl.ExReleaseFastMutex"
+    },
+    {
+      "ordinal": 3,
+      "name": "ExTryToAcquireFastMutex",
+      "forwarder": "ntoskrnl.ExTryToAcquireFastMutex"
+    },
+    {
+      "ordinal": 4,
+      "name": "HalClearSoftwareInterrupt"
+    },
+    {
+      "ordinal": 5,
+      "name": "HalRequestClockInterrupt"
+    },
+    {
+      "ordinal": 6,
+      "name": "HalRequestSoftwareInterrupt"
+    },
+    {
+      "ordinal": 7,
+      "name": "HalSystemVectorDispatchEntry"
+    },
+    {
+      "ordinal": 8,
+      "name": "KeAcquireInStackQueuedSpinLock",
+      "forwarder": "ntoskrnl.KeAcquireInStackQueuedSpinLock"
+    },
+    {
+      "ordinal": 9,
+      "name": "KeAcquireInStackQueuedSpinLockRaiseToSynch",
+      "forwarder": "ntoskrnl.KeAcquireInStackQueuedSpinLockRaiseToSynch"
+    },
+    {
+      "ordinal": 10,
+      "name": "KeAcquireQueuedSpinLock",
+      "forwarder": "ntoskrnl.KeAcquireQueuedSpinLock"
+    },
+    {
+      "ordinal": 11,
+      "name": "KeAcquireQueuedSpinLockRaiseToSynch",
+      "forwarder": "ntoskrnl.KeAcquireQueuedSpinLockRaiseToSynch"
+    },
+    {
+      "ordinal": 12,
+      "name": "KeAcquireSpinLockRaiseToSynch",
+      "forwarder": "ntoskrnl.KeAcquireSpinLockRaiseToSynch"
+    },
+    {
+      "ordinal": 13,
+      "name": "KeReleaseInStackQueuedSpinLock",
+      "forwarder": "ntoskrnl.KeReleaseInStackQueuedSpinLock"
+    },
+    {
+      "ordinal": 14,
+      "name": "KeReleaseQueuedSpinLock",
+      "forwarder": "ntoskrnl.KeReleaseQueuedSpinLock"
+    },
+    {
+      "ordinal": 15,
+      "name": "KeTryToAcquireQueuedSpinLock",
+      "forwarder": "ntoskrnl.KeTryToAcquireQueuedSpinLock"
+    },
+    {
+      "ordinal": 16,
+      "name": "KeTryToAcquireQueuedSpinLockRaiseToSynch",
+      "forwarder": "ntoskrnl.KeTryToAcquireQueuedSpinLockRaiseToSynch"
+    },
+    {
+      "ordinal": 17,
+      "name": "KfAcquireSpinLock",
+      "forwarder": "ntoskrnl.KfAcquireSpinLock"
+    },
+    {
+      "ordinal": 18,
+      "name": "KfLowerIrql"
+    },
+    {
+      "ordinal": 19,
+      "name": "KfRaiseIrql"
+    },
+    {
+      "ordinal": 20,
+      "name": "KfReleaseSpinLock",
+      "forwarder": "ntoskrnl.KfReleaseSpinLock"
+    },
+    {
+      "ordinal": 21,
+      "name": "HalAcpiGetTableEx"
+    },
+    {
+      "ordinal": 22,
+      "name": "HalAcquireDisplayOwnership"
+    },
+    {
+      "ordinal": 23,
+      "name": "HalAdjustResourceList"
+    },
+    {
+      "ordinal": 24,
+      "name": "HalAllProcessorsStarted"
+    },
+    {
+      "ordinal": 25,
+      "name": "HalAllocateAdapterChannel"
+    },
+    {
+      "ordinal": 26,
+      "name": "HalAllocateCommonBuffer"
+    },
+    {
+      "ordinal": 27,
+      "name": "HalAllocateCrashDumpRegisters"
+    },
+    {
+      "ordinal": 28,
+      "name": "HalAllocateHardwareCounters"
+    },
+    {
+      "ordinal": 29,
+      "name": "HalAssignSlotResources"
+    },
+    {
+      "ordinal": 30,
+      "name": "HalBeginSystemInterrupt"
+    },
+    {
+      "ordinal": 31,
+      "name": "HalBugCheckSystem"
+    },
+    {
+      "ordinal": 32,
+      "name": "HalCalibratePerformanceCounter"
+    },
+    {
+      "ordinal": 33,
+      "name": "HalConvertDeviceIdtToIrql"
+    },
+    {
+      "ordinal": 34,
+      "name": "HalDisableInterrupt"
+    },
+    {
+      "ordinal": 35,
+      "name": "HalDisplayString"
+    },
+    {
+      "ordinal": 36,
+      "name": "HalDmaAllocateCrashDumpRegistersEx"
+    },
+    {
+      "ordinal": 37,
+      "name": "HalDmaFreeCrashDumpRegistersEx"
+    },
+    {
+      "ordinal": 38,
+      "name": "HalEnableInterrupt"
+    },
+    {
+      "ordinal": 39,
+      "name": "HalEndSystemInterrupt"
+    },
+    {
+      "ordinal": 40,
+      "name": "HalEnumerateEnvironmentVariablesEx"
+    },
+    {
+      "ordinal": 41,
+      "name": "HalEnumerateProcessors"
+    },
+    {
+      "ordinal": 42,
+      "name": "HalFlushCommonBuffer"
+    },
+    {
+      "ordinal": 43,
+      "name": "HalFreeCommonBuffer"
+    },
+    {
+      "ordinal": 44,
+      "name": "HalFreeHardwareCounters"
+    },
+    {
+      "ordinal": 45,
+      "name": "HalGetAdapter"
+    },
+    {
+      "ordinal": 46,
+      "name": "HalGetBusData"
+    },
+    {
+      "ordinal": 47,
+      "name": "HalGetBusDataByOffset"
+    },
+    {
+      "ordinal": 48,
+      "name": "HalGetEnvironmentVariable"
+    },
+    {
+      "ordinal": 49,
+      "name": "HalGetEnvironmentVariableEx"
+    },
+    {
+      "ordinal": 50,
+      "name": "HalGetInterruptTargetInformation"
+    },
+    {
+      "ordinal": 51,
+      "name": "HalGetInterruptVector"
+    },
+    {
+      "ordinal": 52,
+      "name": "HalGetMemoryCachingRequirements"
+    },
+    {
+      "ordinal": 53,
+      "name": "HalGetMessageRoutingInfo"
+    },
+    {
+      "ordinal": 54,
+      "name": "HalGetProcessorIdByNtNumber"
+    },
+    {
+      "ordinal": 55,
+      "name": "HalGetVectorInput"
+    },
+    {
+      "ordinal": 56,
+      "name": "HalHandleNMI"
+    },
+    {
+      "ordinal": 57,
+      "name": "HalInitSystem"
+    },
+    {
+      "ordinal": 58,
+      "name": "HalInitializeBios"
+    },
+    {
+      "ordinal": 59,
+      "name": "HalInitializeOnResume"
+    },
+    {
+      "ordinal": 60,
+      "name": "HalInitializeProcessor"
+    },
+    {
+      "ordinal": 61,
+      "name": "HalMakeBeep"
+    },
+    {
+      "ordinal": 62,
+      "name": "HalProcessorIdle"
+    },
+    {
+      "ordinal": 63,
+      "name": "HalQueryDisplayParameters"
+    },
+    {
+      "ordinal": 64,
+      "name": "HalQueryEnvironmentVariableInfoEx"
+    },
+    {
+      "ordinal": 65,
+      "name": "HalQueryMaximumProcessorCount"
+    },
+    {
+      "ordinal": 66,
+      "name": "HalQueryRealTimeClock"
+    },
+    {
+      "ordinal": 67,
+      "name": "HalReadDmaCounter"
+    },
+    {
+      "ordinal": 68,
+      "name": "HalRegisterDynamicProcessor"
+    },
+    {
+      "ordinal": 69,
+      "name": "HalRegisterErrataCallbacks"
+    },
+    {
+      "ordinal": 70,
+      "name": "HalReportResourceUsage"
+    },
+    {
+      "ordinal": 71,
+      "name": "HalRequestIpi"
+    },
+    {
+      "ordinal": 72,
+      "name": "HalRequestIpiSpecifyVector"
+    },
+    {
+      "ordinal": 73,
+      "name": "HalReturnToFirmware"
+    },
+    {
+      "ordinal": 74,
+      "name": "HalSendSoftwareInterrupt"
+    },
+    {
+      "ordinal": 75,
+      "name": "HalSetBusData"
+    },
+    {
+      "ordinal": 76,
+      "name": "HalSetBusDataByOffset"
+    },
+    {
+      "ordinal": 77,
+      "name": "HalSetDisplayParameters"
+    },
+    {
+      "ordinal": 78,
+      "name": "HalSetEnvironmentVariable"
+    },
+    {
+      "ordinal": 79,
+      "name": "HalSetEnvironmentVariableEx"
+    },
+    {
+      "ordinal": 80,
+      "name": "HalSetProfileInterval"
+    },
+    {
+      "ordinal": 81,
+      "name": "HalSetRealTimeClock"
+    },
+    {
+      "ordinal": 82,
+      "name": "HalStartDynamicProcessor"
+    },
+    {
+      "ordinal": 83,
+      "name": "HalStartNextProcessor"
+    },
+    {
+      "ordinal": 84,
+      "name": "HalStartProfileInterrupt"
+    },
+    {
+      "ordinal": 85,
+      "name": "HalStopProfileInterrupt"
+    },
+    {
+      "ordinal": 86,
+      "name": "HalTranslateBusAddress"
+    },
+    {
+      "ordinal": 87,
+      "name": "HalpMcaExceptionHandler"
+    },
+    {
+      "ordinal": 88,
+      "name": "IoFlushAdapterBuffers"
+    },
+    {
+      "ordinal": 89,
+      "name": "IoFreeAdapterChannel"
+    },
+    {
+      "ordinal": 90,
+      "name": "IoFreeMapRegisters"
+    },
+    {
+      "ordinal": 91,
+      "name": "IoMapTransfer"
+    },
+    {
+      "ordinal": 92,
+      "name": "IoReadPartitionTable"
+    },
+    {
+      "ordinal": 93,
+      "name": "IoSetPartitionInformation"
+    },
+    {
+      "ordinal": 94,
+      "name": "IoWritePartitionTable"
+    },
+    {
+      "ordinal": 95,
+      "name": "KdComPortInUse"
+    },
+    {
+      "ordinal": 96,
+      "name": "KdHvComPortInUse"
+    },
+    {
+      "ordinal": 97,
+      "name": "KeAcquireSpinLock",
+      "forwarder": "ntoskrnl.KeAcquireSpinLock"
+    },
+    {
+      "ordinal": 98,
+      "name": "KeFlushWriteBuffer"
+    },
+    {
+      "ordinal": 99,
+      "name": "KeGetCurrentIrql"
+    },
+    {
+      "ordinal": 100,
+      "name": "KeLowerIrql"
+    },
+    {
+      "ordinal": 101,
+      "name": "KeQueryPerformanceCounter"
+    },
+    {
+      "ordinal": 102,
+      "name": "KeRaiseIrql"
+    },
+    {
+      "ordinal": 103,
+      "name": "KeRaiseIrqlToDpcLevel"
+    },
+    {
+      "ordinal": 104,
+      "name": "KeRaiseIrqlToSynchLevel"
+    },
+    {
+      "ordinal": 105,
+      "name": "KeReleaseSpinLock",
+      "forwarder": "ntoskrnl.KeReleaseSpinLock"
+    },
+    {
+      "ordinal": 106,
+      "name": "KeStallExecutionProcessor"
+    },
+    {
+      "ordinal": 107,
+      "name": "READ_PORT_BUFFER_UCHAR"
+    },
+    {
+      "ordinal": 108,
+      "name": "READ_PORT_BUFFER_ULONG"
+    },
+    {
+      "ordinal": 109,
+      "name": "READ_PORT_BUFFER_USHORT"
+    },
+    {
+      "ordinal": 110,
+      "name": "READ_PORT_UCHAR"
+    },
+    {
+      "ordinal": 111,
+      "name": "READ_PORT_ULONG"
+    },
+    {
+      "ordinal": 112,
+      "name": "READ_PORT_USHORT"
+    },
+    {
+      "ordinal": 113,
+      "name": "WRITE_PORT_BUFFER_UCHAR"
+    },
+    {
+      "ordinal": 114,
+      "name": "WRITE_PORT_BUFFER_ULONG"
+    },
+    {
+      "ordinal": 115,
+      "name": "WRITE_PORT_BUFFER_USHORT"
+    },
+    {
+      "ordinal": 116,
+      "name": "WRITE_PORT_UCHAR"
+    },
+    {
+      "ordinal": 117,
+      "name": "WRITE_PORT_ULONG"
+    },
+    {
+      "ordinal": 118,
+      "name": "WRITE_PORT_USHORT"
+    },
+    {
+      "ordinal": 119,
+      "name": "x86BiosAllocateBuffer"
+    },
+    {
+      "ordinal": 120,
+      "name": "x86BiosCall"
+    },
+    {
+      "ordinal": 121,
+      "name": "x86BiosFreeBuffer"
+    },
+    {
+      "ordinal": 122,
+      "name": "x86BiosReadMemory"
+    },
+    {
+      "ordinal": 123,
+      "name": "x86BiosWriteMemory"
+    }
+  ]
+}

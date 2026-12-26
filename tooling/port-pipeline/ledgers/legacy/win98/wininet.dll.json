@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "WININET.DLL",
+  "guestPath": "WINDOWS/SYSTEM/WININET.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-010.vpack.br",
+    "explorer.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/WININET.DLL",
+  "size": 459024,
+  "sha256": "bc28b292c670946f5a56152a5eb40013a4d3e7ae5b4340d3b59f491fe7436fe7",
+  "format": "PE32",
+  "header": {
+    "peOffset": 192,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885551,
+    "sizeOfImage": 458752,
+    "imageBase": "0x76280000",
+    "entryPoint": "0x1304",
+    "subsystem": 2,
+    "characteristics": "0x2306",
+    "sectionCount": 4,
+    "sections": [
+      ".text",
+      ".data",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "SHLWAPI.dll",
+      "ADVAPI32.dll",
+      "KERNEL32.dll",
+      "USER32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.818Z"
+}

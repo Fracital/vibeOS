@@ -25,7 +25,22 @@ import {
 	wasmRasterizeLineScreen,
 	wasmRasterizeTriangleScreen,
 } from './winGraphicsWasm';
-import { WebGL2OpenGLBridge } from './webgl2Bridge';
+import {
+	WebGL2OpenGLBridge,
+	type WglBridgeStateSnapshot,
+	type WglContextSnapshot,
+	type WglProgramSnapshot,
+	type WglShaderSnapshot,
+	type WglStateSnapshot,
+} from './webgl2Bridge';
+
+export type {
+	WglBridgeStateSnapshot,
+	WglContextSnapshot,
+	WglProgramSnapshot,
+	WglShaderSnapshot,
+	WglStateSnapshot,
+};
 
 export type ReadArgFn = (cpu: X86Cpu, index: number) => number;
 export type ReturnStdcallFn = (cpu: X86Cpu, retVal: number, argCount: number) => void;
@@ -773,6 +788,7 @@ interface GlContext {
 	boundTexture2D: number;
 	nextTextureId: number;
 	nextGlObjectId: number;
+	sharedGroupId: number;
 	vaos: Set<number>;
 	boundVao: number;
 	textures: Map<number, SoftwareTexture>;
@@ -2061,6 +2077,31 @@ export class Win32GraphicsEngine {
 	private currentGlHandle = 0;
 	private currentGlDc = 0;
 	private readonly glStringCache = new Map<number, number>();
+	private readonly glShaders = new Map<number, { id: number; type: number; source: string; compiled: boolean }>();
+	private readonly glPrograms = new Map<number, {
+		id: number;
+		attachedShaders: number[];
+		attribLocations: Map<string, number>;
+		fragDataLocations: Map<string, number>;
+		linked: boolean;
+	}>();
+	private readonly glVaos = new Set<number>();
+	private glBoundVao = 0;
+	private pendingWglBridgeState: WglBridgeStateSnapshot | null = null;
+	private totalGlCalls = 0;
+	private readonly recentGlCalls: string[] = [];
+	private readonly lastGlProcMisses: string[] = [];
+
+	private recordGlCall(fn: string, a0?: number, a1?: number): void {
+		this.totalGlCalls++;
+		const entry = a0 === undefined
+			? fn
+			: a1 === undefined
+				? `${fn}(0x${(a0 >>> 0).toString(16)})`
+				: `${fn}(0x${(a0 >>> 0).toString(16)},0x${(a1 >>> 0).toString(16)})`;
+		if (this.recentGlCalls.length >= 800) this.recentGlCalls.shift();
+		this.recentGlCalls.push(entry);
+	}
 
 	// COM vtable cache (key = `${dll}!${ifaceName}` -> guest vtable addr)
 	private readonly vtableCache = new Map<string, number>();
@@ -2324,6 +2365,7 @@ export class Win32GraphicsEngine {
 		width: number,
 		height: number,
 		explicitHandle?: number,
+		shareFrom?: GlContext | null,
 	): GlContext {
 		const handle = explicitHandle !== undefined && explicitHandle !== 0
 			? explicitHandle >>> 0
@@ -2335,6 +2377,13 @@ export class Win32GraphicsEngine {
 		const h = Math.max(1, height);
 		const depth = new Float32Array(w * h);
 		depth.fill(1.0);
+		const sharedWebgl2 = shareFrom?.webgl2;
+		const bridge = sharedWebgl2 ?? (WebGL2OpenGLBridge.tryCreate(w, h) ?? undefined);
+		if (!sharedWebgl2 && bridge && this.pendingWglBridgeState) {
+			bridge.importWglState(this.pendingWglBridgeState);
+			this.pendingWglBridgeState = null;
+		}
+		const pendingNextId = this.pendingWglBridgeState?.nextId ?? 1;
 		const ctx: GlContext = {
 			handle,
 			hdc,
@@ -2364,11 +2413,12 @@ export class Win32GraphicsEngine {
 			frontFace: GL_CCW,
 			texture2D: false,
 			boundTexture2D: 0,
-			nextTextureId: 1,
-			nextGlObjectId: 1,
+			nextTextureId: shareFrom ? shareFrom.nextTextureId : 1,
+			nextGlObjectId: Math.max(shareFrom ? shareFrom.nextGlObjectId : 1, pendingNextId),
+			sharedGroupId: shareFrom ? shareFrom.sharedGroupId : handle,
 			vaos: new Set(),
 			boundVao: 0,
-			textures: new Map(),
+			textures: shareFrom ? shareFrom.textures : new Map(),
 			unpackAlignment: 4,
 			lastError: 0,
 			matrixMode: GL_MODELVIEW,
@@ -2387,10 +2437,324 @@ export class Win32GraphicsEngine {
 			vertexPtr: { size: 4, type: GL_FLOAT, stride: 0, ptr: 0 },
 			colorPtr: { size: 4, type: GL_FLOAT, stride: 0, ptr: 0 },
 			texCoordPtr: { size: 2, type: GL_FLOAT, stride: 0, ptr: 0 },
-			webgl2: WebGL2OpenGLBridge.tryCreate(w, h) ?? undefined,
+			webgl2: bridge,
 		};
 		this.glContexts.set(handle, ctx);
 		return ctx;
+	}
+
+	private computeMaxGlObjectId(extraNextId = 1): number {
+		let maxId = Math.max(0, (extraNextId >>> 0) - 1);
+		const track = (id: number) => {
+			const v = id >>> 0;
+			if (v > maxId) maxId = v;
+		};
+		for (const ctx of this.glContexts.values()) {
+			track(Math.max(0, ctx.nextGlObjectId - 1));
+			for (const id of ctx.vaos) track(id);
+		}
+		for (const id of this.glShaders.keys()) track(id);
+		for (const [id, prog] of this.glPrograms.entries()) {
+			track(id);
+			for (const sid of prog.attachedShaders) track(sid);
+		}
+		for (const id of this.glVaos) track(id);
+		return maxId;
+	}
+
+	exportWglState(): WglStateSnapshot {
+		const contexts: WglContextSnapshot[] = [];
+		let activeBridge: WebGL2OpenGLBridge | undefined = this.glContexts.get(this.currentGlHandle)?.webgl2;
+		for (const ctx of this.glContexts.values()) {
+			if (!activeBridge && ctx.webgl2) {
+				activeBridge = ctx.webgl2;
+			}
+			contexts.push({
+				handle: ctx.handle >>> 0,
+				hdc: ctx.hdc >>> 0,
+				width: Math.max(1, ctx.width | 0),
+				height: Math.max(1, ctx.height | 0),
+				nextGlObjectId: Math.max(1, ctx.nextGlObjectId >>> 0),
+				sharedGroupId: ctx.sharedGroupId >>> 0,
+			});
+		}
+
+		let bridgeState: WglBridgeStateSnapshot | undefined;
+		if (activeBridge) {
+			bridgeState = activeBridge.exportWglState();
+		} else if (this.pendingWglBridgeState) {
+			bridgeState = {
+				nextId: this.pendingWglBridgeState.nextId >>> 0,
+				shaders: this.pendingWglBridgeState.shaders.map((s) => ({ ...s })),
+				programs: this.pendingWglBridgeState.programs.map((p) => ({
+					...p,
+					attachedShaders: [...p.attachedShaders],
+					attribLocations: p.attribLocations.map(([k, v]) => [k, v >>> 0] as [string, number]),
+					fragDataLocations: p.fragDataLocations.map(([k, v]) => [k, v >>> 0] as [string, number]),
+				})),
+				vaos: [...this.pendingWglBridgeState.vaos],
+				boundVao: this.pendingWglBridgeState.boundVao >>> 0,
+			};
+		}
+
+		if (bridgeState) {
+			const maxId = Math.max(this.computeMaxGlObjectId(bridgeState.nextId), Math.max(0, bridgeState.nextId - 1));
+			const nextGlObjectId = maxId + 1;
+			bridgeState.nextId = nextGlObjectId;
+			return {
+				nextGlHandle: this.nextGlHandle >>> 0,
+				currentGlHandle: this.currentGlHandle >>> 0,
+				currentGlDc: this.currentGlDc >>> 0,
+				contexts,
+				shaders: bridgeState.shaders.map((s) => ({ ...s })),
+				programs: bridgeState.programs.map((p) => ({
+					...p,
+					attachedShaders: [...p.attachedShaders],
+					attribLocations: p.attribLocations.map(([k, v]) => [k, v >>> 0] as [string, number]),
+					fragDataLocations: p.fragDataLocations.map(([k, v]) => [k, v >>> 0] as [string, number]),
+				})),
+				vaos: [...bridgeState.vaos],
+				boundVao: bridgeState.boundVao >>> 0,
+				nextGlObjectId,
+				bridgeState,
+			};
+		}
+
+		const shaders: WglShaderSnapshot[] = [];
+		for (const rec of this.glShaders.values()) {
+			shaders.push({
+				id: rec.id >>> 0,
+				type: rec.type >>> 0,
+				source: rec.source,
+				compiled: rec.compiled,
+			});
+		}
+		const programs: WglProgramSnapshot[] = [];
+		for (const rec of this.glPrograms.values()) {
+			programs.push({
+				id: rec.id >>> 0,
+				attachedShaders: rec.attachedShaders.map((s) => s >>> 0),
+				attribLocations: Array.from(rec.attribLocations.entries()).map(([k, v]) => [k, v >>> 0] as [string, number]),
+				fragDataLocations: Array.from(rec.fragDataLocations.entries()).map(([k, v]) => [k, v >>> 0] as [string, number]),
+				linked: rec.linked,
+			});
+		}
+		const vaos = Array.from(this.glVaos.values()).map((id) => id >>> 0);
+		const nextGlObjectId = this.computeMaxGlObjectId(1) + 1;
+		return {
+			nextGlHandle: this.nextGlHandle >>> 0,
+			currentGlHandle: this.currentGlHandle >>> 0,
+			currentGlDc: this.currentGlDc >>> 0,
+			contexts,
+			shaders,
+			programs,
+			vaos,
+			boundVao: this.glBoundVao >>> 0,
+			nextGlObjectId,
+		};
+	}
+
+	importWglState(state: WglStateSnapshot | null | undefined): void {
+		if (!state) return;
+
+		const disposed = new Set<WebGL2OpenGLBridge>();
+		for (const ctx of this.glContexts.values()) {
+			if (ctx.webgl2 && !disposed.has(ctx.webgl2)) {
+				disposed.add(ctx.webgl2);
+				ctx.webgl2.dispose();
+			}
+		}
+		this.glContexts.clear();
+		this.glShaders.clear();
+		this.glPrograms.clear();
+		this.glVaos.clear();
+		this.glBoundVao = 0;
+
+		const sourceBridge = state.bridgeState;
+		const rawShaders = sourceBridge?.shaders ?? state.shaders ?? [];
+		const rawPrograms = sourceBridge?.programs ?? state.programs ?? [];
+		const rawVaos = sourceBridge?.vaos ?? state.vaos ?? [];
+		const boundVao = (sourceBridge?.boundVao ?? state.boundVao ?? 0) >>> 0;
+
+		let maxId = Math.max(
+			0,
+			(state.nextGlObjectId ?? 1) - 1,
+			(sourceBridge?.nextId ?? 1) - 1,
+		);
+		const trackId = (id: number) => {
+			const v = id >>> 0;
+			if (v > maxId) maxId = v;
+		};
+
+		const shaders: WglShaderSnapshot[] = [];
+		for (const s of rawShaders) {
+			const id = s.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			const copy: WglShaderSnapshot = {
+				id,
+				type: s.type >>> 0,
+				source: typeof s.source === 'string' ? s.source : '',
+				compiled: Boolean(s.compiled),
+			};
+			shaders.push(copy);
+			this.glShaders.set(id, { ...copy });
+		}
+
+		const programs: WglProgramSnapshot[] = [];
+		for (const p of rawPrograms) {
+			const id = p.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			const attachedShaders = (p.attachedShaders ?? []).map((sid) => {
+				const v = sid >>> 0;
+				trackId(v);
+				return v;
+			});
+			const attribLocations: Array<[string, number]> = (p.attribLocations ?? []).map(([k, v]) => [k, v >>> 0]);
+			const fragDataLocations: Array<[string, number]> = (p.fragDataLocations ?? []).map(([k, v]) => [k, v >>> 0]);
+			const copy: WglProgramSnapshot = {
+				id,
+				attachedShaders,
+				attribLocations,
+				fragDataLocations,
+				linked: Boolean(p.linked),
+			};
+			programs.push(copy);
+			this.glPrograms.set(id, {
+				id,
+				attachedShaders: [...attachedShaders],
+				attribLocations: new Map(attribLocations),
+				fragDataLocations: new Map(fragDataLocations),
+				linked: copy.linked,
+			});
+		}
+
+		const vaos: number[] = [];
+		for (const rawVao of rawVaos) {
+			const id = rawVao >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			vaos.push(id);
+			this.glVaos.add(id);
+		}
+		this.glBoundVao = boundVao;
+
+		let maxHandle = Math.max(0x5000_0001, state.nextGlHandle >>> 0);
+		for (const c of state.contexts ?? []) {
+			const h = c.handle >>> 0;
+			if (h >= maxHandle) maxHandle = (h + 1) >>> 0;
+			if ((c.nextGlObjectId >>> 0) > maxId + 1) {
+				maxId = (c.nextGlObjectId >>> 0) - 1;
+			}
+		}
+
+		const nextId = maxId + 1;
+		const bridgeState: WglBridgeStateSnapshot = {
+			nextId,
+			shaders,
+			programs,
+			vaos,
+			boundVao,
+		};
+		this.pendingWglBridgeState = bridgeState;
+
+		this.nextGlHandle = maxHandle;
+		this.currentGlHandle = state.currentGlHandle >>> 0;
+		this.currentGlDc = state.currentGlDc >>> 0;
+
+		const groupBridges = new Map<number, WebGL2OpenGLBridge>();
+		const groupTextures = new Map<number, Map<number, SoftwareTexture>>();
+		let appliedBridgeState = false;
+		for (const c of state.contexts ?? []) {
+			const handle = c.handle >>> 0;
+			if (handle === 0) continue;
+			const groupId = (c.sharedGroupId >>> 0) || handle;
+			const w = Math.max(1, c.width | 0);
+			const h = Math.max(1, c.height | 0);
+			let bridge = groupBridges.get(groupId);
+			if (!bridge) {
+				const created = WebGL2OpenGLBridge.tryCreate(w, h);
+				if (created) {
+					created.importWglState(bridgeState);
+					appliedBridgeState = true;
+					bridge = created;
+					groupBridges.set(groupId, bridge);
+				}
+			}
+			let textures = groupTextures.get(groupId);
+			if (!textures) {
+				textures = new Map();
+				groupTextures.set(groupId, textures);
+			}
+			const depth = new Float32Array(w * h);
+			depth.fill(1.0);
+			this.glContexts.set(handle, {
+				handle,
+				hdc: c.hdc >>> 0,
+				width: w,
+				height: h,
+				rgba: new Uint8Array(w * h * 4),
+				depth,
+				clearColor: [0, 0, 0, 1],
+				clearDepth: 1.0,
+				viewportX: 0,
+				viewportY: 0,
+				viewportW: w,
+				viewportH: h,
+				scissorX: 0,
+				scissorY: 0,
+				scissorW: w,
+				scissorH: h,
+				scissorTest: false,
+				depthTest: false,
+				depthMask: true,
+				depthFunc: GL_LESS,
+				blend: false,
+				blendSrc: GL_ONE,
+				blendDst: GL_ZERO,
+				cullFace: false,
+				cullMode: GL_BACK,
+				frontFace: GL_CCW,
+				texture2D: false,
+				boundTexture2D: 0,
+				nextTextureId: 1,
+				nextGlObjectId: Math.max(nextId, c.nextGlObjectId >>> 0),
+				sharedGroupId: groupId,
+				vaos: new Set(vaos),
+				boundVao,
+				textures,
+				unpackAlignment: 4,
+				lastError: 0,
+				matrixMode: GL_MODELVIEW,
+				modelviewStack: [mat4Identity()],
+				projectionStack: [mat4Identity()],
+				textureStack: [mat4Identity()],
+				curColor: [1, 1, 1, 1],
+				curTexCoord: [0, 0],
+				curNormal: [0, 0, 1],
+				inBegin: false,
+				beginMode: GL_TRIANGLES,
+				beginVerts: [],
+				vertexArrayEnabled: false,
+				colorArrayEnabled: false,
+				texCoordArrayEnabled: false,
+				vertexPtr: { size: 4, type: GL_FLOAT, stride: 0, ptr: 0 },
+				colorPtr: { size: 4, type: GL_FLOAT, stride: 0, ptr: 0 },
+				texCoordPtr: { size: 2, type: GL_FLOAT, stride: 0, ptr: 0 },
+				webgl2: bridge,
+			});
+		}
+		if (appliedBridgeState) {
+			this.pendingWglBridgeState = null;
+		}
+	}
+
+	private isBridgeReferenced(bridge: WebGL2OpenGLBridge, exclude?: GlContext): boolean {
+		for (const other of this.glContexts.values()) {
+			if (other !== exclude && other.webgl2 === bridge) return true;
+		}
+		return false;
 	}
 
 	hasGlContextForDc(hdc: number): boolean {
@@ -2410,18 +2774,22 @@ export class Win32GraphicsEngine {
 		swapCount: number;
 		shaderCompileCount: number;
 		shaderCompileErrors: string[];
+		programLinkErrors: string[];
+		glErrors: string[];
+		frameDebug: string[];
+		totalGlCalls: number;
+		missingWglProcs: string[];
+		recentGlCalls: string[];
 	} | null {
 		const ctx = this.glContexts.get(this.currentGlHandle);
 		const bridge = ctx?.webgl2;
 		if (!bridge) return null;
+		const stats = bridge.getStats();
 		return {
-			active: true,
-			width: bridge.width,
-			height: bridge.height,
-			drawCallCount: bridge.drawCallCount,
-			swapCount: bridge.swapCount,
-			shaderCompileCount: bridge.shaderCompileCount,
-			shaderCompileErrors: [...bridge.shaderCompileErrors],
+			...stats,
+			totalGlCalls: this.totalGlCalls,
+			missingWglProcs: [...this.lastGlProcMisses],
+			recentGlCalls: [...this.recentGlCalls],
 		};
 	}
 
@@ -2706,6 +3074,44 @@ export class Win32GraphicsEngine {
 		readArg: ReadArgFn,
 		returnStdcall: ReturnStdcallFn,
 	): boolean {
+		if (fn.startsWith('gl') || fn.startsWith('wgl') || fn === 'SwapBuffers') {
+			const a0 =
+				fn === 'glGetString' ||
+				fn === 'glGetIntegerv' ||
+				fn === 'glBindVertexArray' ||
+				fn === 'wglMakeCurrent' ||
+				fn === 'wglCreateContext' ||
+				fn === 'wglCreateContextAttribsARB' ||
+				fn === 'wglShareLists' ||
+				fn === 'SwapBuffers' ||
+				fn === 'wglSwapBuffers' ||
+				fn === 'glCheckFramebufferStatus' ||
+				fn === 'glClear' ||
+				fn === 'glViewport' ||
+				fn === 'glCreateShader' ||
+				fn === 'glShaderSource' ||
+				fn === 'glCompileShader' ||
+				fn === 'glDeleteShader' ||
+				fn === 'glAttachShader' ||
+				fn === 'glLinkProgram' ||
+				fn === 'glDeleteProgram' ||
+				fn === 'glShaderBinary' ||
+				fn === 'glProgramBinary'
+					? readArg(cpu, 0)
+					: undefined;
+			const a1 =
+				fn === 'wglMakeCurrent' ||
+				fn === 'wglCreateContextAttribsARB' ||
+				fn === 'wglShareLists' ||
+				fn === 'glGetStringi' ||
+				fn === 'glGenVertexArrays' ||
+				fn === 'glAttachShader' ||
+				fn === 'glShaderSource' ||
+				fn === 'glShaderBinary'
+					? readArg(cpu, 1)
+					: undefined;
+			this.recordGlCall(fn, a0, a1);
+		}
 		if (fn.startsWith('gl')) {
 			const activeCtx = this.glContexts.get(this.currentGlHandle);
 			if (activeCtx?.webgl2) {
@@ -2740,7 +3146,22 @@ export class Win32GraphicsEngine {
 					if (existing) {
 						existing.hdc = hdc;
 						const winSize = this.getWindowSize?.(hdc);
-						if (winSize && winSize.width > 0 && winSize.height > 0) {
+						const targetW = winSize && winSize.width > 1 ? winSize.width : existing.width;
+						const targetH = winSize && winSize.height > 1 ? winSize.height : existing.height;
+						if (!existing.webgl2 && this.pendingWglBridgeState) {
+							const bridge = WebGL2OpenGLBridge.tryCreate(targetW, targetH);
+							if (bridge) {
+								bridge.importWglState(this.pendingWglBridgeState);
+								this.pendingWglBridgeState = null;
+								existing.webgl2 = bridge;
+								for (const other of this.glContexts.values()) {
+									if (other !== existing && other.sharedGroupId === existing.sharedGroupId && !other.webgl2) {
+										other.webgl2 = bridge;
+									}
+								}
+							}
+						}
+						if (winSize && winSize.width > 1 && winSize.height > 1) {
 							existing.webgl2?.resize(winSize.width, winSize.height);
 							if (existing.width !== winSize.width || existing.height !== winSize.height) {
 								existing.width = winSize.width;
@@ -2760,8 +3181,12 @@ export class Win32GraphicsEngine {
 				return true;
 			}
 			case 'wglDeleteContext': {
-				const hglrc = readArg(cpu, 0);
+				const hglrc = readArg(cpu, 0) >>> 0;
+				const ctx = this.glContexts.get(hglrc);
 				this.glContexts.delete(hglrc);
+				if (ctx?.webgl2 && !this.isBridgeReferenced(ctx.webgl2)) {
+					ctx.webgl2.dispose();
+				}
 				if (this.currentGlHandle === hglrc) {
 					this.currentGlHandle = 0;
 				}
@@ -2784,16 +3209,21 @@ export class Win32GraphicsEngine {
 					return true;
 				}
 				const entry = this.imports.register('opengl32.dll', procName);
+				if (!entry.thunkAddr && this.lastGlProcMisses.length < 32 && !this.lastGlProcMisses.includes(procName)) {
+					this.lastGlProcMisses.push(procName);
+				}
 				returnStdcall(cpu, entry.thunkAddr, 1);
 				return true;
 			}
 			case 'wglCreateContextAttribsARB': {
 				// (hdc, hShareContext, attribList)
 				const hdc = readArg(cpu, 0);
+				const hShareContext = readArg(cpu, 1) >>> 0;
+				const shareFrom = hShareContext !== 0 ? (this.glContexts.get(hShareContext) ?? null) : null;
 				const winSize = this.getWindowSize?.(hdc);
 				const w = winSize?.width ?? this.defaultWidth;
 				const h = winSize?.height ?? this.defaultHeight;
-				const ctx = this.createGlContext(hdc, w, h);
+				const ctx = this.createGlContext(hdc, w, h, undefined, shareFrom);
 				returnStdcall(cpu, ctx.handle, 3);
 				return true;
 			}
@@ -2845,6 +3275,37 @@ export class Win32GraphicsEngine {
 				return true;
 			}
 			case 'wglShareLists': {
+				// (hglrc1, hglrc2)
+				const hglrc1 = readArg(cpu, 0) >>> 0;
+				const hglrc2 = readArg(cpu, 1) >>> 0;
+				const ctx1 = this.glContexts.get(hglrc1);
+				const ctx2 = this.glContexts.get(hglrc2);
+				if (!ctx1 || !ctx2) {
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				if (ctx1 !== ctx2) {
+					if (ctx1.webgl2 && ctx1.webgl2 !== ctx2.webgl2) {
+						const oldBridge = ctx2.webgl2;
+						ctx2.webgl2 = ctx1.webgl2;
+						const nextObj = Math.max(ctx1.nextGlObjectId, ctx2.nextGlObjectId);
+						ctx1.nextGlObjectId = nextObj;
+						ctx2.nextGlObjectId = nextObj;
+						if (oldBridge && !this.isBridgeReferenced(oldBridge, ctx2)) {
+							oldBridge.dispose();
+						}
+					} else if (ctx2.webgl2 && !ctx1.webgl2) {
+						ctx1.webgl2 = ctx2.webgl2;
+						const nextObj = Math.max(ctx1.nextGlObjectId, ctx2.nextGlObjectId);
+						ctx1.nextGlObjectId = nextObj;
+						ctx2.nextGlObjectId = nextObj;
+					}
+					ctx2.sharedGroupId = ctx1.sharedGroupId;
+					ctx2.textures = ctx1.textures;
+					const nextTex = Math.max(ctx1.nextTextureId, ctx2.nextTextureId);
+					ctx1.nextTextureId = nextTex;
+					ctx2.nextTextureId = nextTex;
+				}
 				returnStdcall(cpu, 1, 2);
 				return true;
 			}
@@ -3700,6 +4161,7 @@ export class Win32GraphicsEngine {
 					for (let i = 0; i < n; i++) {
 						const id = ctx.nextGlObjectId++;
 						ctx.vaos.add(id);
+						this.glVaos.add(id);
 						mem.writeU32(idsPtr + i * 4, id);
 					}
 				}
@@ -3714,7 +4176,9 @@ export class Win32GraphicsEngine {
 					for (let i = 0; i < n; i++) {
 						const id = mem.readU32(idsPtr + i * 4) >>> 0;
 						ctx.vaos.delete(id);
+						this.glVaos.delete(id);
 						if (ctx.boundVao === id) ctx.boundVao = 0;
+						if (this.glBoundVao === id) this.glBoundVao = 0;
 					}
 				}
 				returnStdcall(cpu, 0, 2);
@@ -3722,7 +4186,9 @@ export class Win32GraphicsEngine {
 			}
 			case 'glBindVertexArray': {
 				const ctx = this.getOrCreateActiveGlContext();
-				ctx.boundVao = readArg(cpu, 0) >>> 0;
+				const id = readArg(cpu, 0) >>> 0;
+				ctx.boundVao = id;
+				this.glBoundVao = id;
 				returnStdcall(cpu, 0, 1);
 				return true;
 			}
@@ -3750,12 +4216,125 @@ export class Win32GraphicsEngine {
 			}
 			case 'glCreateShader': {
 				const ctx = this.getOrCreateActiveGlContext();
-				returnStdcall(cpu, ctx.nextGlObjectId++, 1);
+				const type = readArg(cpu, 0) >>> 0;
+				const id = ctx.nextGlObjectId++;
+				this.glShaders.set(id, { id, type, source: '', compiled: false });
+				returnStdcall(cpu, id, 1);
+				return true;
+			}
+			case 'glShaderSource': {
+				const id = readArg(cpu, 0) >>> 0;
+				const count = readArg(cpu, 1) | 0;
+				const ppStrings = readArg(cpu, 2) >>> 0;
+				const pLengths = readArg(cpu, 3) >>> 0;
+				const rec = this.glShaders.get(id);
+				if (rec && count > 0 && ppStrings !== 0) {
+					let combined = '';
+					for (let i = 0; i < count; i++) {
+						const pStr = mem.readU32(ppStrings + i * 4) >>> 0;
+						if (pStr === 0) continue;
+						const len = pLengths !== 0 ? mem.readI32(pLengths + i * 4) : -1;
+						if (len >= 0) {
+							const bytes = mem.readBytes(pStr, len);
+							combined += new TextDecoder('latin1').decode(bytes);
+						} else {
+							combined += mem.readCString(pStr, 512 * 1024);
+						}
+					}
+					rec.source = combined;
+				}
+				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			case 'glCompileShader': {
+				const id = readArg(cpu, 0) >>> 0;
+				const rec = this.glShaders.get(id);
+				if (rec) rec.compiled = true;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glDeleteShader': {
+				const id = readArg(cpu, 0) >>> 0;
+				this.glShaders.delete(id);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glIsShader': {
+				const id = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, this.glShaders.has(id) ? 1 : 0, 1);
 				return true;
 			}
 			case 'glCreateProgram': {
 				const ctx = this.getOrCreateActiveGlContext();
-				returnStdcall(cpu, ctx.nextGlObjectId++, 0);
+				const id = ctx.nextGlObjectId++;
+				this.glPrograms.set(id, {
+					id,
+					attachedShaders: [],
+					attribLocations: new Map(),
+					fragDataLocations: new Map(),
+					linked: false,
+				});
+				returnStdcall(cpu, id, 0);
+				return true;
+			}
+			case 'glAttachShader': {
+				const progId = readArg(cpu, 0) >>> 0;
+				const shaderId = readArg(cpu, 1) >>> 0;
+				const prog = this.glPrograms.get(progId);
+				if (prog && !prog.attachedShaders.includes(shaderId)) {
+					prog.attachedShaders.push(shaderId);
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glDetachShader': {
+				const progId = readArg(cpu, 0) >>> 0;
+				const shaderId = readArg(cpu, 1) >>> 0;
+				const prog = this.glPrograms.get(progId);
+				if (prog) {
+					prog.attachedShaders = prog.attachedShaders.filter((s) => s !== shaderId);
+				}
+				returnStdcall(cpu, 0, 2);
+				return true;
+			}
+			case 'glBindAttribLocation': {
+				const progId = readArg(cpu, 0) >>> 0;
+				const index = readArg(cpu, 1) >>> 0;
+				const pName = readArg(cpu, 2) >>> 0;
+				const prog = this.glPrograms.get(progId);
+				if (prog && pName !== 0) {
+					prog.attribLocations.set(mem.readCString(pName, 256), index);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glBindFragDataLocation': {
+				const progId = readArg(cpu, 0) >>> 0;
+				const colorNumber = readArg(cpu, 1) >>> 0;
+				const pName = readArg(cpu, 2) >>> 0;
+				const prog = this.glPrograms.get(progId);
+				if (prog && pName !== 0) {
+					prog.fragDataLocations.set(mem.readCString(pName, 256), colorNumber);
+				}
+				returnStdcall(cpu, 0, 3);
+				return true;
+			}
+			case 'glLinkProgram': {
+				const progId = readArg(cpu, 0) >>> 0;
+				const prog = this.glPrograms.get(progId);
+				if (prog) prog.linked = true;
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glDeleteProgram': {
+				const progId = readArg(cpu, 0) >>> 0;
+				this.glPrograms.delete(progId);
+				returnStdcall(cpu, 0, 1);
+				return true;
+			}
+			case 'glIsProgram': {
+				const progId = readArg(cpu, 0) >>> 0;
+				returnStdcall(cpu, this.glPrograms.has(progId) ? 1 : 0, 1);
 				return true;
 			}
 			case 'glGetShaderiv':

@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "RPCRT4.DLL",
+  "guestPath": "WINDOWS/SYSTEM/RPCRT4.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-000.vpack.br",
+    "explorer.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/RPCRT4.DLL",
+  "size": 339968,
+  "sha256": "f5719c28ce60526cb4873332073c21148ce4c74427197aa6a4438c2951af9c5a",
+  "format": "PE32",
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885456,
+    "sizeOfImage": 335872,
+    "imageBase": "0x7fb90000",
+    "entryPoint": "0x15a4",
+    "subsystem": 3,
+    "characteristics": "0x230a",
+    "sectionCount": 7,
+    "sections": [
+      ".text",
+      ".orpc",
+      ".rdata",
+      ".data",
+      ".idata",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "ADVAPI32.dll",
+      "KERNEL32.dll",
+      "USER32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.740Z"
+}

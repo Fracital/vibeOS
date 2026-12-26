@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "NETAPI.DLL",
+  "guestPath": "WINDOWS/SYSTEM/NETAPI.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-021.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/NETAPI.DLL",
+  "size": 106704,
+  "sha256": "865189d6692397d731cdcf49f29aa1b590f2dfa9498293eda5be5d7fb44e121b",
+  "format": "NE",
+  "header": {
+    "neOffset": 128,
+    "linkerVersion": "5.60",
+    "flags": "0x8301",
+    "isLibrary": true,
+    "targetOs": 2,
+    "exeFlags": "0x8",
+    "expectedWinVer": "0x400",
+    "entryPoint": "3:5e",
+    "initialStack": "0:0",
+    "segmentCount": 26,
+    "moduleRefCount": 2,
+    "moduleName": "NETAPI",
+    "importedModules": [
+      "KERNEL",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.596Z"
+}

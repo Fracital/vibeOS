@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 2,
+  "binary": "csrss.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win7/pe/csrss.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:49.853Z",
+  "pe": {
+    "sha256": "f9112b88fec5ef10a7aedf88dcee61956d1fcde7cb42197216e8265578713786",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1247526669,
+    "sizeOfImage": 20480,
+    "imageBase": "0x4a680000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 13
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlSetHeapInformation",
+        "RtlSetProcessIsCritical",
+        "NtTerminateThread",
+        "NtSetInformationProcess",
+        "RtlSetUnhandledExceptionFilter",
+        "NtTerminateProcess",
+        "RtlFreeAnsiString",
+        "RtlAllocateHeap",
+        "isspace",
+        "RtlUnicodeStringToAnsiString",
+        "RtlNormalizeProcessParams"
+      ]
+    },
+    {
+      "dll": "CSRSRV.dll",
+      "functions": [
+        "CsrUnhandledExceptionFilter",
+        "CsrServerInitialization"
+      ]
+    }
+  ]
+}

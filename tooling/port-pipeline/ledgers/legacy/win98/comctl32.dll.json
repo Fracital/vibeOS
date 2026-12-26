@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "COMCTL32.DLL",
+  "guestPath": "WINDOWS/SYSTEM/COMCTL32.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "comctl32-dll.vpack.br",
+    "explorer.vpack.br",
+    "win98-base-000.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/COMCTL32.DLL",
+  "size": 577808,
+  "sha256": "2b2f3147fd6c95d939b01b50390732a359866322c4feaaeeccaa8c70c12f8aae",
+  "format": "PE32",
+  "header": {
+    "peOffset": 200,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885453,
+    "sizeOfImage": 573440,
+    "imageBase": "0xbfe90000",
+    "entryPoint": "0x2275e",
+    "subsystem": 2,
+    "characteristics": "0x2306",
+    "sectionCount": 4,
+    "sections": [
+      ".text",
+      ".data",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "GDI32.dll",
+      "KERNEL32.dll",
+      "USER32.dll",
+      "ADVAPI32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.364Z"
+}

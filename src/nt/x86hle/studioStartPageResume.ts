@@ -716,6 +716,7 @@ export function createStudioStartPageResumeController(
 
 	const tStart = Date.now();
 	let timer: ReturnType<typeof setInterval> | null = null;
+	let postTriggerTimer: ReturnType<typeof setTimeout> | null = null;
 	let disposed = false;
 	let nonIdleTicks = 0;
 	let idleEipTicks = 0;
@@ -765,6 +766,7 @@ export function createStudioStartPageResumeController(
 
 	const refreshModelOnce = async (force = false): Promise<void> => {
 		if ((!force && state.modelRefreshAttempted) || state.inFlight || disposed) return;
+		const prevStatus = state.status;
 		state.modelRefreshAttempted = true;
 		state.inFlight = true;
 		state.status = 'refreshing-model';
@@ -811,7 +813,13 @@ export function createStudioStartPageResumeController(
 			);
 		} finally {
 			state.inFlight = false;
-			state.status = state.triggered ? 'triggered' : 'waiting';
+			if (state.status === 'refreshing-model') {
+				state.status = state.triggered
+					? 'triggered'
+					: prevStatus === 'refreshing-model'
+						? 'waiting'
+						: prevStatus;
+			}
 			emit();
 		}
 	};
@@ -952,8 +960,13 @@ export function createStudioStartPageResumeController(
 		// If QML bailed out with "Cannot show start page. It isn't initialized." or the template
 		// model arrived only after an early trigger, release the one-shot latch and re-arm polling
 		// (bounded by maxRetryAttempts).
-		setTimeout(() => {
-			if (disposed) return;
+		if (postTriggerTimer !== null) {
+			clearTimeout(postTriggerTimer);
+			postTriggerTimer = null;
+		}
+		postTriggerTimer = setTimeout(() => {
+			postTriggerTimer = null;
+			if (disposed || kernel.win32.exited) return;
 			const activeHwnd = resolveStartPageHwnd(kernel);
 			state.fbUpdatesAfter = getFramebufferUpdates();
 			state.guiEipAfter = kernel.cpu.eip >>> 0;
@@ -965,7 +978,7 @@ export function createStudioStartPageResumeController(
 				kernel.getWindowFramebuffer(activeHwnd),
 				activeHwnd,
 			);
-			const unpainted = !kernel.win32.exited && !isStartPageSurfacePainted(state.surfaceAfter);
+			const unpainted = !isStartPageSurfacePainted(state.surfaceAfter);
 			if (unpainted) {
 				requestStartPageExpose(kernel, activeHwnd);
 				const modelArrivedAfterTrigger =
@@ -973,6 +986,8 @@ export function createStudioStartPageResumeController(
 					state.utf16BaseplateAfter > 0 &&
 					state.utf16ClassicBaseplateAfter > 0;
 				if (
+					state.isStartPageShown &&
+					state.status !== 'error' &&
 					triggerAttempts < maxRetryAttempts &&
 					(qmlNotInitializedObserved || modelArrivedAfterTrigger)
 				) {
@@ -988,6 +1003,9 @@ export function createStudioStartPageResumeController(
 			}
 			emit();
 		}, 4000);
+		if (typeof postTriggerTimer === 'object' && postTriggerTimer !== null && 'unref' in postTriggerTimer) {
+			(postTriggerTimer as { unref(): void }).unref();
+		}
 
 		stop();
 		return { ...state };

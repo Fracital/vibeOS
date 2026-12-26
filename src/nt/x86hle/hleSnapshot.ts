@@ -21,6 +21,7 @@ import {
 	type SerializedTimerPoolState,
 } from './coverageKernel32Ext';
 import type { Win3dEglStateSnapshot } from './win3d';
+import type { WglStateSnapshot } from './webgl2Bridge';
 
 export const HLE_SNAPSHOT_MAGIC = 'HLE1\0\0\0\0';
 export const HLE2_SNAPSHOT_MAGIC = 'HLE2\0\0\0\0';
@@ -361,6 +362,7 @@ export interface HleSnapshotHeader {
 		mutexTypes?: Array<[number, number]>;
 		condVars?: number[];
 		eglState?: Win3dEglStateSnapshot;
+		wglState?: WglStateSnapshot;
 		windowTree: Win32WindowTreeSnapshot;
 	};
 	bitmaps: HleSnapshotBitmapRef[];
@@ -866,6 +868,10 @@ interface Win32Internal {
 			exportEglState(): Win3dEglStateSnapshot;
 			importEglState(state: Win3dEglStateSnapshot | null | undefined): void;
 		};
+	};
+	graphics?: {
+		exportWglState(): WglStateSnapshot;
+		importWglState(state: WglStateSnapshot | null | undefined): void;
 	};
 	gdi: {
 		objects: Map<number, Record<string, unknown>>;
@@ -1806,6 +1812,7 @@ export function saveX86HleSnapshot(
 					}
 				: {}),
 			...(win32Int.libernt?.win3d ? { eglState: win32Int.libernt.win3d.exportEglState() } : {}),
+			...(win32Int.graphics ? { wglState: win32Int.graphics.exportWglState() } : {}),
 			windowTree: tree,
 		},
 		bitmaps,
@@ -2960,6 +2967,9 @@ function restorePostMemoryState(
 
 	if (w.eglState && win32Int.libernt?.win3d) {
 		win32Int.libernt.win3d.importEglState(w.eglState);
+	}
+	if (w.wglState && win32Int.graphics) {
+		win32Int.graphics.importWglState(w.wglState);
 	}
 
 	if (options.queueActivation) {

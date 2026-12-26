@@ -1,0 +1,12 @@
+{
+  "binary": "helvb.fon",
+  "source_file": "HELVB.FON",
+  "sha256": "f28ffbd16761ef2c1e2a3ff319ad354293b0eb8556df5532ea18ec70e6005fdb",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 0.88,
+  "ida_version": "9.4",
+  "functions": []
+}

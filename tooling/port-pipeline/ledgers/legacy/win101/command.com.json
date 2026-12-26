@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "COMMAND.COM",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/COMMAND.COM",
+  "size": 25276,
+  "sha256": "cd76da9fa330349af658e9568b0b0b0d6789cc0ad73d0c10d3465cded69e9f05",
+  "format": "RAW_BINARY",
+  "header": null,
+  "generatedAt": "2026-12-26T05:33:39.417Z"
+}

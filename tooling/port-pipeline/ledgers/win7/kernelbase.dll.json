@@ -1,0 +1,4861 @@
+{
+  "schemaVersion": 2,
+  "binary": "kernelbase.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win7/pe/kernelbase.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:50.096Z",
+  "pe": {
+    "sha256": "776a1ce170d3054cab68e00fbf26148184c2c4fe4529db6966359f0fb01db1ae",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1247533742,
+    "sizeOfImage": 303104,
+    "imageBase": "0xdce0000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 628
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 628,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 406
+  },
+  "functions": [
+    {
+      "name": "AccessCheck",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AccessCheck()",
+      "isWndProc": false
+    },
+    {
+      "name": "AccessCheckAndAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AccessCheckAndAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "AccessCheckByType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AccessCheckByType()",
+      "isWndProc": false
+    },
+    {
+      "name": "AccessCheckByTypeAndAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AccessCheckByTypeAndAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "AccessCheckByTypeResultList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AccessCheckByTypeResultList()",
+      "isWndProc": false
+    },
+    {
+      "name": "AccessCheckByTypeResultListAndAuditAlarmByHandleW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AccessCheckByTypeResultListAndAuditAlarmByHandleW()",
+      "isWndProc": false
+    },
+    {
+      "name": "AccessCheckByTypeResultListAndAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AccessCheckByTypeResultListAndAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "AcquireSRWLockExclusive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AcquireSRWLockExclusive()",
+      "isWndProc": false
+    },
+    {
+      "name": "AcquireSRWLockShared",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AcquireSRWLockShared()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAccessAllowedAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAccessAllowedAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAccessAllowedAceEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAccessAllowedAceEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAccessAllowedObjectAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAccessAllowedObjectAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAccessDeniedAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAccessDeniedAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAccessDeniedAceEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAccessDeniedAceEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAccessDeniedObjectAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAccessDeniedObjectAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAuditAccessAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAuditAccessAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAuditAccessAceEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAuditAccessAceEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddAuditAccessObjectAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddAuditAccessObjectAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddMandatoryAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddMandatoryAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "AdjustTokenGroups",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AdjustTokenGroups()",
+      "isWndProc": false
+    },
+    {
+      "name": "AdjustTokenPrivileges",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AdjustTokenPrivileges()",
+      "isWndProc": false
+    },
+    {
+      "name": "AllocateAndInitializeSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AllocateAndInitializeSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "AllocateLocallyUniqueId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AllocateLocallyUniqueId()",
+      "isWndProc": false
+    },
+    {
+      "name": "AreAllAccessesGranted",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AreAllAccessesGranted()",
+      "isWndProc": false
+    },
+    {
+      "name": "AreAnyAccessesGranted",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AreAnyAccessesGranted()",
+      "isWndProc": false
+    },
+    {
+      "name": "AreFileApisANSI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AreFileApisANSI()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseDllFreeResourceId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseDllFreeResourceId()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseDllMapResourceIdW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseDllMapResourceIdW()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseGetProcessDllPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseGetProcessDllPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseGetProcessExePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseGetProcessExePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseInvalidateDllSearchPathCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseInvalidateDllSearchPathCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseInvalidateProcessSearchPathCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseInvalidateProcessSearchPathCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseReleaseProcessDllPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseReleaseProcessDllPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "BaseReleaseProcessExePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BaseReleaseProcessExePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "Beep",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Beep()",
+      "isWndProc": false
+    },
+    {
+      "name": "BemCopyReference",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BemCopyReference()",
+      "isWndProc": false
+    },
+    {
+      "name": "BemCreateContractFrom",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BemCreateContractFrom()",
+      "isWndProc": false
+    },
+    {
+      "name": "BemCreateReference",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BemCreateReference()",
+      "isWndProc": false
+    },
+    {
+      "name": "BemFreeContract",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BemFreeContract()",
+      "isWndProc": false
+    },
+    {
+      "name": "BemFreeReference",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BemFreeReference()",
+      "isWndProc": false
+    },
+    {
+      "name": "CallbackMayRunLong",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CallbackMayRunLong()",
+      "isWndProc": false
+    },
+    {
+      "name": "CancelIoEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CancelIoEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "CancelThreadpoolIo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CancelThreadpoolIo()",
+      "isWndProc": false
+    },
+    {
+      "name": "CancelWaitableTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CancelWaitableTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "ChangeTimerQueueTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ChangeTimerQueueTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckGroupPolicyEnabled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CheckGroupPolicyEnabled()",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckTokenMembership",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CheckTokenMembership()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThreadpool",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThreadpool()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThreadpoolCleanupGroup",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThreadpoolCleanupGroup()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThreadpoolCleanupGroupMembers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThreadpoolCleanupGroupMembers()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThreadpoolIo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThreadpoolIo()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThreadpoolTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThreadpoolTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThreadpoolWait",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThreadpoolWait()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThreadpoolWork",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThreadpoolWork()",
+      "isWndProc": false
+    },
+    {
+      "name": "CompareFileTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CompareFileTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "CompareStringA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CompareStringA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CompareStringEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CompareStringEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "CompareStringOrdinal",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CompareStringOrdinal()",
+      "isWndProc": false
+    },
+    {
+      "name": "CompareStringW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CompareStringW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ConnectNamedPipe",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ConnectNamedPipe()",
+      "isWndProc": false
+    },
+    {
+      "name": "ConvertDefaultLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ConvertDefaultLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "ConvertToAutoInheritPrivateObjectSecurity",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ConvertToAutoInheritPrivateObjectSecurity()",
+      "isWndProc": false
+    },
+    {
+      "name": "CopySid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CopySid()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDirectoryA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDirectoryA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDirectoryW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDirectoryW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEventA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEventA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEventExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEventExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEventExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEventExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEventW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEventW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFileMappingNumaW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFileMappingNumaW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFileMappingW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFileMappingW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateIoCompletionPort",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateIoCompletionPort()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMutexA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMutexA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMutexExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMutexExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMutexExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMutexExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMutexW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMutexW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateNamedPipeW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateNamedPipeW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePipe",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePipe()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePrivateObjectSecurity",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePrivateObjectSecurity()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePrivateObjectSecurityEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePrivateObjectSecurityEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePrivateObjectSecurityWithMultipleInheritance",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePrivateObjectSecurityWithMultipleInheritance()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateRemoteThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateRemoteThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateRemoteThreadEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateRemoteThreadEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateRestrictedToken",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateRestrictedToken()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateSemaphoreExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateSemaphoreExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateThreadpool",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateThreadpool()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateThreadpoolCleanupGroup",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateThreadpoolCleanupGroup()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateThreadpoolIo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateThreadpoolIo()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateThreadpoolTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateThreadpoolTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateThreadpoolWait",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateThreadpoolWait()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateThreadpoolWork",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateThreadpoolWork()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateTimerQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateTimerQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateTimerQueueTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateTimerQueueTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateWaitableTimerExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateWaitableTimerExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateWellKnownSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateWellKnownSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "DebugBreak",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DebugBreak()",
+      "isWndProc": false
+    },
+    {
+      "name": "DecodePointer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DecodePointer()",
+      "isWndProc": false
+    },
+    {
+      "name": "DecodeSystemPointer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DecodeSystemPointer()",
+      "isWndProc": false
+    },
+    {
+      "name": "DefineDosDeviceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DefineDosDeviceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteCriticalSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteCriticalSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteProcThreadAttributeList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteProcThreadAttributeList()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteTimerQueueEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteTimerQueueEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteTimerQueueTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteTimerQueueTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteVolumeMountPointW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteVolumeMountPointW()",
+      "isWndProc": false
+    },
+    {
+      "name": "DestroyPrivateObjectSecurity",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DestroyPrivateObjectSecurity()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeviceIoControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeviceIoControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "DisableThreadLibraryCalls",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DisableThreadLibraryCalls()",
+      "isWndProc": false
+    },
+    {
+      "name": "DisassociateCurrentThreadFromCallback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DisassociateCurrentThreadFromCallback()",
+      "isWndProc": false
+    },
+    {
+      "name": "DisconnectNamedPipe",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DisconnectNamedPipe()",
+      "isWndProc": false
+    },
+    {
+      "name": "DuplicateHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DuplicateHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "DuplicateToken",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DuplicateToken()",
+      "isWndProc": false
+    },
+    {
+      "name": "DuplicateTokenEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DuplicateTokenEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "EncodePointer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EncodePointer()",
+      "isWndProc": false
+    },
+    {
+      "name": "EncodeSystemPointer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EncodeSystemPointer()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnterCriticalSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnterCriticalSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumCalendarInfoExEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumCalendarInfoExEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumCalendarInfoExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumCalendarInfoExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumCalendarInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumCalendarInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumDateFormatsExEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumDateFormatsExEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumDateFormatsExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumDateFormatsExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumDateFormatsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumDateFormatsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumLanguageGroupLocalesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumLanguageGroupLocalesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumSystemCodePagesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumSystemCodePagesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumSystemLanguageGroupsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumSystemLanguageGroupsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumSystemLocalesA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumSystemLocalesA()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumSystemLocalesEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumSystemLocalesEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumSystemLocalesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumSystemLocalesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumTimeFormatsEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumTimeFormatsEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumTimeFormatsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumTimeFormatsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumUILanguagesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumUILanguagesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EqualDomainSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EqualDomainSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "EqualPrefixSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EqualPrefixSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "EqualSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EqualSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExitProcess",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExitProcess()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExitThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExitThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExpandEnvironmentStringsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExpandEnvironmentStringsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExpandEnvironmentStringsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExpandEnvironmentStringsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FatalAppExitA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FatalAppExitA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FatalAppExitW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FatalAppExitW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FileTimeToLocalFileTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FileTimeToLocalFileTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "FileTimeToSystemTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FileTimeToSystemTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindClose",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindClose()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindCloseChangeNotification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindCloseChangeNotification()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstChangeNotificationA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstChangeNotificationA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstChangeNotificationW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstChangeNotificationW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstFileExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstFileExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstFileExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstFileExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstFreeAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstFreeAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindFirstVolumeW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindFirstVolumeW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNLSString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindNLSString()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNLSStringEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindNLSStringEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNextChangeNotification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindNextChangeNotification()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNextFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindNextFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNextFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindNextFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindNextVolumeW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindNextVolumeW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindResourceExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindResourceExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindStringOrdinal",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindStringOrdinal()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindVolumeClose",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindVolumeClose()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlsAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlsAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlsFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlsFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlsGetValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlsGetValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlsSetValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlsSetValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlushFileBuffers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlushFileBuffers()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlushProcessWriteBuffers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlushProcessWriteBuffers()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlushViewOfFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlushViewOfFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "FoldStringW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FoldStringW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FormatMessageA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FormatMessageA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FormatMessageW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FormatMessageW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeEnvironmentStringsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeEnvironmentStringsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeEnvironmentStringsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeEnvironmentStringsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeLibrary",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeLibrary()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeLibraryAndExitThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeLibraryAndExitThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeLibraryWhenCallbackReturns",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeLibraryWhenCallbackReturns()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetACP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetACP()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetAce",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetAce()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetAclInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetAclInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCPFileNameFromRegistry",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCPFileNameFromRegistry()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCPHashNode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCPHashNode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCPInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCPInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCPInfoExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCPInfoExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCalendar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCalendar()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCalendarInfoEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCalendarInfoEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCalendarInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCalendarInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCommandLineA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCommandLineA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCommandLineW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCommandLineW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetComputerNameExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetComputerNameExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetComputerNameExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetComputerNameExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrencyFormatEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrencyFormatEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrencyFormatW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrencyFormatW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentDirectoryA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentDirectoryA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentDirectoryW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentDirectoryW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentProcess",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentProcess()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentProcessId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentProcessId()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentThreadId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentThreadId()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDiskFreeSpaceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDiskFreeSpaceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDiskFreeSpaceExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDiskFreeSpaceExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDiskFreeSpaceExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDiskFreeSpaceExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDiskFreeSpaceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDiskFreeSpaceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDriveTypeA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDriveTypeA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDriveTypeW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDriveTypeW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDynamicTimeZoneInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDynamicTimeZoneInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnvironmentStrings",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnvironmentStrings()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnvironmentStringsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnvironmentStringsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnvironmentStringsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnvironmentStringsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnvironmentVariableA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnvironmentVariableA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnvironmentVariableW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnvironmentVariableW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEraNameCountedString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEraNameCountedString()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetErrorMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetErrorMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetExitCodeProcess",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetExitCodeProcess()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetExitCodeThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetExitCodeThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFallbackDisplayName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFallbackDisplayName()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileAttributesA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileAttributesA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileAttributesExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileAttributesExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileAttributesExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileAttributesExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileAttributesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileAttributesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileInformationByHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileInformationByHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileMUIInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileMUIInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileMUIPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileMUIPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileSecurityW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileSecurityW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileSizeEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileSizeEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileType()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFinalPathNameByHandleA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFinalPathNameByHandleA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFinalPathNameByHandleW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFinalPathNameByHandleW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFullPathNameA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFullPathNameA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFullPathNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFullPathNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetHandleInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetHandleInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetKernelObjectSecurity",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetKernelObjectSecurity()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLastError",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLastError()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLengthSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLengthSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLocalTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLocalTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLocaleInfoA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLocaleInfoA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLocaleInfoEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLocaleInfoEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLocaleInfoHelper",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLocaleInfoHelper()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLocaleInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLocaleInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLogicalDriveStringsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLogicalDriveStringsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLogicalDrives",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLogicalDrives()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLogicalProcessorInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLogicalProcessorInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLogicalProcessorInformationEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLogicalProcessorInformationEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLongPathNameA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLongPathNameA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLongPathNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLongPathNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetModuleFileNameA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetModuleFileNameA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetModuleFileNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetModuleFileNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetModuleHandleA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetModuleHandleA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetModuleHandleExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetModuleHandleExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetModuleHandleExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetModuleHandleExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetModuleHandleW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetModuleHandleW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNLSVersion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNLSVersion()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNLSVersionEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNLSVersionEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNamedLocaleHashNode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNamedLocaleHashNode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNamedPipeAttribute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNamedPipeAttribute()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNamedPipeClientComputerNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNamedPipeClientComputerNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNumberFormatEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNumberFormatEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNumberFormatW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNumberFormatW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetOEMCP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetOEMCP()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetOverlappedResult",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetOverlappedResult()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPriorityClass",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPriorityClass()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPrivateObjectSecurity",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPrivateObjectSecurity()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessHeap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessHeap()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessHeaps",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessHeaps()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessId()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessIdOfThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessIdOfThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessPreferredUILanguages",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessPreferredUILanguages()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessTimes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessTimes()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessVersion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessVersion()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPtrCalData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPtrCalData()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPtrCalDataArray",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPtrCalDataArray()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetQueuedCompletionStatus",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetQueuedCompletionStatus()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetQueuedCompletionStatusEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetQueuedCompletionStatusEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSecurityDescriptorControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSecurityDescriptorControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSecurityDescriptorDacl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSecurityDescriptorDacl()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSecurityDescriptorGroup",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSecurityDescriptorGroup()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSecurityDescriptorLength",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSecurityDescriptorLength()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSecurityDescriptorOwner",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSecurityDescriptorOwner()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSecurityDescriptorRMControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSecurityDescriptorRMControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSecurityDescriptorSacl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSecurityDescriptorSacl()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetShortPathNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetShortPathNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSidIdentifierAuthority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSidIdentifierAuthority()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSidLengthRequired",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSidLengthRequired()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSidSubAuthority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSidSubAuthority()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSidSubAuthorityCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSidSubAuthorityCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStartupInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStartupInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStdHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStdHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStringTableEntry",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStringTableEntry()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStringTypeA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStringTypeA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStringTypeExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStringTypeExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStringTypeW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStringTypeW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemDefaultLCID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemDefaultLCID()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemDefaultLangID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemDefaultLangID()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemDefaultLocaleName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemDefaultLocaleName()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemDefaultUILanguage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemDefaultUILanguage()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemDirectoryA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemDirectoryA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemDirectoryW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemDirectoryW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemPreferredUILanguages",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemPreferredUILanguages()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemTimeAdjustment",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemTimeAdjustment()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemTimeAsFileTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemTimeAsFileTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemWindowsDirectoryA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemWindowsDirectoryA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemWindowsDirectoryW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemWindowsDirectoryW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTempFileNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTempFileNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThreadId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThreadId()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThreadLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThreadLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThreadPreferredUILanguages",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThreadPreferredUILanguages()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThreadPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThreadPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThreadPriorityBoost",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThreadPriorityBoost()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThreadUILanguage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThreadUILanguage()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTickCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTickCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTickCount64",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTickCount64()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTimeZoneInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTimeZoneInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTimeZoneInformationForYear",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTimeZoneInformationForYear()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTokenInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTokenInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUILanguageInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUILanguageInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserDefaultLCID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserDefaultLCID()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserDefaultLangID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserDefaultLangID()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserDefaultLocaleName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserDefaultLocaleName()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserDefaultUILanguage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserDefaultUILanguage()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserInfoWord",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserInfoWord()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserPreferredUILanguages",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserPreferredUILanguages()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetVersion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetVersion()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetVersionExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetVersionExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetVersionExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetVersionExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetVolumeInformationByHandleW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetVolumeInformationByHandleW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetVolumeInformationW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetVolumeInformationW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetVolumePathNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetVolumePathNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWindowsAccountDomainSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWindowsAccountDomainSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWindowsDirectoryA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWindowsDirectoryA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWindowsDirectoryW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWindowsDirectoryW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GlobalAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GlobalAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "GlobalFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GlobalFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "GlobalMemoryStatusEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GlobalMemoryStatusEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapCompact",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapCompact()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapCreate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapCreate()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapDestroy",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapDestroy()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapLock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapLock()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapQueryInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapQueryInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapReAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapReAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapSetInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapSetInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapSummary",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapSummary()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapUnlock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapUnlock()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapValidate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapValidate()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapWalk",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapWalk()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImpersonateAnonymousToken",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImpersonateAnonymousToken()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImpersonateLoggedOnUser",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImpersonateLoggedOnUser()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImpersonateNamedPipeClient",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImpersonateNamedPipeClient()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImpersonateSelf",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImpersonateSelf()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeAcl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeAcl()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeCriticalSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeCriticalSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeCriticalSectionAndSpinCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeCriticalSectionAndSpinCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeCriticalSectionEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeCriticalSectionEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeProcThreadAttributeList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeProcThreadAttributeList()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeSListHead",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeSListHead()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeSRWLock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeSRWLock()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeSecurityDescriptor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeSecurityDescriptor()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedCompareExchange",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedCompareExchange()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedCompareExchange64",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedCompareExchange64()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedDecrement",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedDecrement()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedExchange",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedExchange()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedExchangeAdd",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedExchangeAdd()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedFlushSList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedFlushSList()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedIncrement",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedIncrement()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedPopEntrySList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedPopEntrySList()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedPushEntrySList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedPushEntrySList()",
+      "isWndProc": false
+    },
+    {
+      "name": "InterlockedPushListSList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InterlockedPushListSList()",
+      "isWndProc": false
+    },
+    {
+      "name": "InternalLcidToName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InternalLcidToName()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumCalendarInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumCalendarInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumDateFormats",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumDateFormats()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumLanguageGroupLocales",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumLanguageGroupLocales()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumSystemCodePages",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumSystemCodePages()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumSystemLanguageGroups",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumSystemLanguageGroups()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumSystemLocales",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumSystemLocales()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumTimeFormats",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumTimeFormats()",
+      "isWndProc": false
+    },
+    {
+      "name": "Internal_EnumUILanguages",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Internal_EnumUILanguages()",
+      "isWndProc": false
+    },
+    {
+      "name": "InvalidateTzSpecificCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InvalidateTzSpecificCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsDBCSLeadByte",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsDBCSLeadByte()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsDBCSLeadByteEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsDBCSLeadByteEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsDebuggerPresent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsDebuggerPresent()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsNLSDefinedString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsNLSDefinedString()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsProcessInJob",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsProcessInJob()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsThreadpoolTimerSet",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsThreadpoolTimerSet()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsTokenRestricted",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsTokenRestricted()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidAcl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidAcl()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidCodePage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidCodePage()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidLanguageGroup",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidLanguageGroup()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidLocaleName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidLocaleName()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidRelativeSecurityDescriptor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidRelativeSecurityDescriptor()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidSecurityDescriptor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidSecurityDescriptor()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsWellKnownSid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsWellKnownSid()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsWow64Process",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsWow64Process()",
+      "isWndProc": false
+    },
+    {
+      "name": "KernelBaseGetGlobalData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export KernelBaseGetGlobalData()",
+      "isWndProc": false
+    },
+    {
+      "name": "LCIDToLocaleName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LCIDToLocaleName()",
+      "isWndProc": false
+    },
+    {
+      "name": "LCMapStringA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LCMapStringA()",
+      "isWndProc": false
+    },
+    {
+      "name": "LCMapStringEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LCMapStringEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "LCMapStringW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LCMapStringW()",
+      "isWndProc": false
+    },
+    {
+      "name": "LeaveCriticalSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LeaveCriticalSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "LeaveCriticalSectionWhenCallbackReturns",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LeaveCriticalSectionWhenCallbackReturns()",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadLibraryExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LoadLibraryExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadLibraryExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LoadLibraryExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LoadResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadStringA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LoadStringA()",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadStringBaseExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LoadStringBaseExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadStringByReference",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LoadStringByReference()",
+      "isWndProc": false
+    },
+    {
+      "name": "LoadStringW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LoadStringW()",
+      "isWndProc": false
+    },
+    {
+      "name": "LocalAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LocalAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "LocalFileTimeToFileTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LocalFileTimeToFileTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "LocalFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LocalFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "LocalLock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LocalLock()",
+      "isWndProc": false
+    },
+    {
+      "name": "LocalReAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LocalReAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "LocalUnlock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LocalUnlock()",
+      "isWndProc": false
+    },
+    {
+      "name": "LocaleNameToLCID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LocaleNameToLCID()",
+      "isWndProc": false
+    },
+    {
+      "name": "LockFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LockFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "LockFileEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LockFileEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "LockResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LockResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "MakeAbsoluteSD",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MakeAbsoluteSD()",
+      "isWndProc": false
+    },
+    {
+      "name": "MakeAbsoluteSD2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MakeAbsoluteSD2()",
+      "isWndProc": false
+    },
+    {
+      "name": "MakeSelfRelativeSD",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MakeSelfRelativeSD()",
+      "isWndProc": false
+    },
+    {
+      "name": "MapGenericMask",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MapGenericMask()",
+      "isWndProc": false
+    },
+    {
+      "name": "MapViewOfFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MapViewOfFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "MapViewOfFileEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MapViewOfFileEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "MapViewOfFileExNuma",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MapViewOfFileExNuma()",
+      "isWndProc": false
+    },
+    {
+      "name": "MultiByteToWideChar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MultiByteToWideChar()",
+      "isWndProc": false
+    },
+    {
+      "name": "NeedCurrentDirectoryForExePathA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NeedCurrentDirectoryForExePathA()",
+      "isWndProc": false
+    },
+    {
+      "name": "NeedCurrentDirectoryForExePathW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NeedCurrentDirectoryForExePathW()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsCheckPolicy",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsCheckPolicy()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsDispatchAnsiEnumProc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsDispatchAnsiEnumProc()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsEventDataDescCreate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsEventDataDescCreate()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsGetACPFromLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsGetACPFromLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsGetCacheUpdateCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsGetCacheUpdateCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsIsUserDefaultLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsIsUserDefaultLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsUpdateLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsUpdateLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsUpdateSystemLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsUpdateSystemLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsValidateLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsValidateLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "NlsWriteEtwEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NlsWriteEtwEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "NotifyMountMgr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NotifyMountMgr()",
+      "isWndProc": false
+    },
+    {
+      "name": "NotifyRedirectedStringChange",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NotifyRedirectedStringChange()",
+      "isWndProc": false
+    },
+    {
+      "name": "ObjectCloseAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ObjectCloseAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ObjectDeleteAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ObjectDeleteAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ObjectOpenAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ObjectOpenAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ObjectPrivilegeAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ObjectPrivilegeAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenEventA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenEventA()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenEventW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenEventW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenFileMappingW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenFileMappingW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenMutexW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenMutexW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenProcess",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenProcess()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenProcessToken",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenProcessToken()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenRegKey",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenRegKey()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenSemaphoreW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenSemaphoreW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenThreadToken",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenThreadToken()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenWaitableTimerW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenWaitableTimerW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OutputDebugStringA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OutputDebugStringA()",
+      "isWndProc": false
+    },
+    {
+      "name": "OutputDebugStringW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OutputDebugStringW()",
+      "isWndProc": false
+    },
+    {
+      "name": "PeekNamedPipe",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PeekNamedPipe()",
+      "isWndProc": false
+    },
+    {
+      "name": "PostQueuedCompletionStatus",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PostQueuedCompletionStatus()",
+      "isWndProc": false
+    },
+    {
+      "name": "PrivilegeCheck",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PrivilegeCheck()",
+      "isWndProc": false
+    },
+    {
+      "name": "PrivilegedServiceAuditAlarmW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PrivilegedServiceAuditAlarmW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ProcessIdToSessionId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ProcessIdToSessionId()",
+      "isWndProc": false
+    },
+    {
+      "name": "PulseEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PulseEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueryDepthSList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueryDepthSList()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueryDosDeviceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueryDosDeviceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueryPerformanceCounter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueryPerformanceCounter()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueryPerformanceFrequency",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueryPerformanceFrequency()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueryProcessAffinityUpdateMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueryProcessAffinityUpdateMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "QuerySecurityAccessMask",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QuerySecurityAccessMask()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueryThreadpoolStackInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueryThreadpoolStackInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueueUserAPC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueueUserAPC()",
+      "isWndProc": false
+    },
+    {
+      "name": "RaiseException",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RaiseException()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReadFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadFileEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReadFileEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadFileScatter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReadFileScatter()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadProcessMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReadProcessMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "RegisterWaitForSingleObjectEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RegisterWaitForSingleObjectEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReleaseMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReleaseMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReleaseMutexWhenCallbackReturns",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReleaseMutexWhenCallbackReturns()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReleaseSRWLockExclusive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReleaseSRWLockExclusive()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReleaseSRWLockShared",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReleaseSRWLockShared()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReleaseSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReleaseSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReleaseSemaphoreWhenCallbackReturns",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReleaseSemaphoreWhenCallbackReturns()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveDirectoryA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveDirectoryA()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveDirectoryW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveDirectoryW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ResetEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "ResolveLocaleName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ResolveLocaleName()",
+      "isWndProc": false
+    },
+    {
+      "name": "ResumeThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ResumeThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "RevertToSelf",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RevertToSelf()",
+      "isWndProc": false
+    },
+    {
+      "name": "SearchPathW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SearchPathW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetAclInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetAclInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetCalendarInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetCalendarInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetCriticalSectionSpinCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetCriticalSectionSpinCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetCurrentDirectoryA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetCurrentDirectoryA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetCurrentDirectoryW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetCurrentDirectoryW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetEndOfFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetEndOfFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetEnvironmentStringsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetEnvironmentStringsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetEnvironmentVariableA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetEnvironmentVariableA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetEnvironmentVariableW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetEnvironmentVariableW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetErrorMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetErrorMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetEventWhenCallbackReturns",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetEventWhenCallbackReturns()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileApisToANSI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileApisToANSI()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileApisToOEM",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileApisToOEM()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileAttributesA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileAttributesA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileAttributesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileAttributesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileInformationByHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileInformationByHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFilePointer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFilePointer()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFilePointerEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFilePointerEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileSecurityW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileSecurityW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFileValidData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFileValidData()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetHandleCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetHandleCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetHandleInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetHandleInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetKernelObjectSecurity",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetKernelObjectSecurity()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetLastError",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetLastError()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetLocalTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetLocalTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetLocaleInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetLocaleInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetNamedPipeHandleState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetNamedPipeHandleState()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPriorityClass",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPriorityClass()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPrivateObjectSecurity",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPrivateObjectSecurity()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPrivateObjectSecurityEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPrivateObjectSecurityEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetProcessAffinityUpdateMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetProcessAffinityUpdateMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetProcessShutdownParameters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetProcessShutdownParameters()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSecurityAccessMask",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSecurityAccessMask()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSecurityDescriptorControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSecurityDescriptorControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSecurityDescriptorDacl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSecurityDescriptorDacl()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSecurityDescriptorGroup",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSecurityDescriptorGroup()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSecurityDescriptorOwner",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSecurityDescriptorOwner()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSecurityDescriptorRMControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSecurityDescriptorRMControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSecurityDescriptorSacl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSecurityDescriptorSacl()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetStdHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetStdHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetStdHandleEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetStdHandleEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadLocale",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadLocale()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadPriorityBoost",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadPriorityBoost()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadStackGuarantee",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadStackGuarantee()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadToken",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadToken()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadpoolStackInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadpoolStackInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadpoolThreadMaximum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadpoolThreadMaximum()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadpoolThreadMinimum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadpoolThreadMinimum()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadpoolTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadpoolTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThreadpoolWait",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThreadpoolWait()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTokenInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetTokenInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWaitableTimer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWaitableTimer()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWaitableTimerEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWaitableTimerEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SizeofResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SizeofResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "Sleep",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Sleep()",
+      "isWndProc": false
+    },
+    {
+      "name": "SleepEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SleepEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SpecialMBToWC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SpecialMBToWC()",
+      "isWndProc": false
+    },
+    {
+      "name": "StartThreadpoolIo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StartThreadpoolIo()",
+      "isWndProc": false
+    },
+    {
+      "name": "SubmitThreadpoolWork",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SubmitThreadpoolWork()",
+      "isWndProc": false
+    },
+    {
+      "name": "SuspendThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SuspendThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "SwitchToThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SwitchToThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "SystemTimeToFileTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SystemTimeToFileTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "SystemTimeToTzSpecificLocalTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SystemTimeToTzSpecificLocalTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "TerminateProcess",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TerminateProcess()",
+      "isWndProc": false
+    },
+    {
+      "name": "TerminateThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TerminateThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "TlsAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TlsAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "TlsFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TlsFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "TlsGetValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TlsGetValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "TlsSetValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TlsSetValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "TransactNamedPipe",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TransactNamedPipe()",
+      "isWndProc": false
+    },
+    {
+      "name": "TryAcquireSRWLockExclusive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TryAcquireSRWLockExclusive()",
+      "isWndProc": false
+    },
+    {
+      "name": "TryAcquireSRWLockShared",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TryAcquireSRWLockShared()",
+      "isWndProc": false
+    },
+    {
+      "name": "TryEnterCriticalSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TryEnterCriticalSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "TrySubmitThreadpoolCallback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TrySubmitThreadpoolCallback()",
+      "isWndProc": false
+    },
+    {
+      "name": "TzSpecificLocalTimeToSystemTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TzSpecificLocalTimeToSystemTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "UnlockFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UnlockFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "UnlockFileEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UnlockFileEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "UnmapViewOfFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UnmapViewOfFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "UnregisterWaitEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UnregisterWaitEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "UpdateProcThreadAttribute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UpdateProcThreadAttribute()",
+      "isWndProc": false
+    },
+    {
+      "name": "VerLanguageNameA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VerLanguageNameA()",
+      "isWndProc": false
+    },
+    {
+      "name": "VerLanguageNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VerLanguageNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualAllocEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualAllocEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualAllocExNuma",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualAllocExNuma()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualFreeEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualFreeEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualProtect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualProtect()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualProtectEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualProtectEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualQuery",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualQuery()",
+      "isWndProc": false
+    },
+    {
+      "name": "VirtualQueryEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VirtualQueryEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForMultipleObjectsEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForMultipleObjectsEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForSingleObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForSingleObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForSingleObjectEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForSingleObjectEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForThreadpoolIoCallbacks",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForThreadpoolIoCallbacks()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForThreadpoolTimerCallbacks",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForThreadpoolTimerCallbacks()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForThreadpoolWaitCallbacks",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForThreadpoolWaitCallbacks()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForThreadpoolWorkCallbacks",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForThreadpoolWorkCallbacks()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitNamedPipeW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitNamedPipeW()",
+      "isWndProc": false
+    },
+    {
+      "name": "WideCharToMultiByte",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WideCharToMultiByte()",
+      "isWndProc": false
+    },
+    {
+      "name": "Wow64DisableWow64FsRedirection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Wow64DisableWow64FsRedirection()",
+      "isWndProc": false
+    },
+    {
+      "name": "Wow64RevertWow64FsRedirection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Wow64RevertWow64FsRedirection()",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WriteFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteFileEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WriteFileEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteFileGather",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WriteFileGather()",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteProcessMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WriteProcessMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcmp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcmp()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcmpA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcmpA()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcmpW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcmpW()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcmpi",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcmpi()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcmpiA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcmpiA()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcmpiW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcmpiW()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcpyn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcpyn()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcpynA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcpynA()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrcpynW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrcpynW()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrlen",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrlen()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrlenA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrlenA()",
+      "isWndProc": false
+    },
+    {
+      "name": "lstrlenW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export lstrlenW()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlUnicodeStringToAnsiString",
+        "RtlAnsiStringToUnicodeString",
+        "_vsnwprintf",
+        "memset",
+        "RtlFreeAnsiString",
+        "RtlFreeHeap",
+        "RtlDeleteCriticalSection",
+        "RtlInitializeCriticalSection",
+        "RtlAllocateHeap",
+        "CsrVerifyRegion",
+        "CsrClientConnectToServer",
+        "RtlCreateTagHeap",
+        "NtQueryInformationProcess",
+        "NtSetInformationProcess",
+        "NtClose",
+        "NtSetInformationFile",
+        "NtCreateIoCompletion",
+        "NtSetIoCompletion",
+        "RtlSetLastWin32Error",
+        "SbSelectProcedure",
+        "NtRemoveIoCompletion",
+        "RtlDeactivateActivationContextUnsafeFast",
+        "NtRemoveIoCompletionEx",
+        "RtlActivateActivationContextUnsafeFast",
+        "NtCreateNamedPipeFile",
+        "NtOpenFile",
+        "NtWaitForSingleObject",
+        "NtFsControlFile",
+        "NtCreateEvent",
+        "NtQueryInformationFile",
+        "_allmul",
+        "RtlSetDaclSecurityDescriptor",
+        "RtlCreateSecurityDescriptor",
+        "RtlDefaultNpAcl",
+        "RtlDosPathNameToNtPathName_U",
+        "RtlAppendUnicodeStringToString",
+        "_wcsnicmp",
+        "RtlPrefixString",
+        "RtlInitUnicodeString",
+        "RtlFreeUnicodeString",
+        "RtlDetermineDosPathNameType_U",
+        "RtlCreateUnicodeString",
+        "memcpy",
+        "NtDeviceIoControlFile",
+        "NtCreateFile",
+        "RtlTimeToTimeFields",
+        "RtlTimeFieldsToTime",
+        "NtQuerySystemInformation",
+        "RtlAcquirePrivilege",
+        "RtlInitializeSRWLock",
+        "RtlReleaseSRWLockExclusive",
+        "RtlAcquireSRWLockExclusive",
+        "RtlCutoverTimeToSystemTime",
+        "RtlReleaseSRWLockShared",
+        "RtlAcquireSRWLockShared",
+        "RtlReleasePrivilege",
+        "NtSetSystemTime",
+        "RtlUnicodeStringToInteger",
+        "wcschr",
+        "wcscpy_s",
+        "RtlpCheckDynamicTimeZoneInformation",
+        "_stricmp",
+        "_wcsicmp",
+        "RtlDeregisterWaitEx",
+        "RtlCreateTimerQueue",
+        "NtDelayExecution",
+        "RtlCreateTimer",
+        "RtlUpdateTimer",
+        "RtlDeleteTimer",
+        "RtlDeleteTimerQueueEx",
+        "RtlRegisterWait",
+        "wcsrchr",
+        "NtQueryValueKey",
+        "NtOpenKey",
+        "RtlxAnsiStringToUnicodeSize",
+        "NlsMbCodePageTag",
+        "RtlxOemStringToUnicodeSize",
+        "NlsMbOemCodePageTag",
+        "RtlxUnicodeStringToOemSize",
+        "RtlxUnicodeStringToAnsiSize",
+        "LdrEnumerateLoadedModules",
+        "NtAllocateVirtualMemory",
+        "_alloca_probe",
+        "RtlReleasePebLock",
+        "RtlQueryEnvironmentVariable",
+        "RtlAcquirePebLock",
+        "RtlLeaveCriticalSection",
+        "RtlEnterCriticalSection",
+        "wcsncmp",
+        "RtlUnicodeStringToOemString",
+        "RtlOemStringToUnicodeString",
+        "RtlRaiseException",
+        "NtDuplicateObject",
+        "NtQueryObject",
+        "NtSetInformationObject",
+        "NtQueryVolumeInformationFile",
+        "NtLockFile",
+        "NtUnlockFile",
+        "RtlNtStatusToDosError",
+        "NtReadFile",
+        "NtWriteFile",
+        "NtCancelIoFileEx",
+        "NtReadFileScatter",
+        "NtWriteFileGather",
+        "RtlWow64EnableFsRedirectionEx",
+        "memmove",
+        "NtFlushBuffersFile",
+        "NtCreateSection",
+        "NtOpenSection",
+        "NtMapViewOfSection",
+        "NtFlushVirtualMemory",
+        "RtlFlushSecureMemoryCache",
+        "NtUnmapViewOfSection",
+        "NtReadVirtualMemory",
+        "NtFlushInstructionCache",
+        "NtWriteVirtualMemory",
+        "NtProtectVirtualMemory",
+        "NtFreeVirtualMemory",
+        "NtQueryVirtualMemory",
+        "NtQuerySystemInformationEx",
+        "RtlGetCurrentProcessorNumberEx",
+        "NtOpenProcess",
+        "RtlExitUserProcess",
+        "NtTerminateProcess",
+        "RtlReportSilentProcessExit",
+        "NtRaiseHardError",
+        "RtlRaiseStatus",
+        "RtlInitUnicodeStringEx",
+        "CsrClientCallServer",
+        "RtlQueryEnvironmentVariable_U",
+        "strchr",
+        "RtlInitAnsiStringEx",
+        "RtlUpcaseUnicodeChar",
+        "CsrFreeCaptureBuffer",
+        "RtlCopyUnicodeString",
+        "RtlUpcaseUnicodeString",
+        "CsrAllocateMessagePointer",
+        "CsrAllocateCaptureBuffer",
+        "RtlEqualUnicodeString",
+        "RtlCompareMemory",
+        "NtQueryDirectoryObject",
+        "NtQuerySymbolicLinkObject",
+        "NtOpenSymbolicLinkObject",
+        "NtOpenDirectoryObject",
+        "RtlSetEnvironmentStrings",
+        "RtlSetEnvironmentVariable",
+        "RtlSetEnvironmentVar",
+        "RtlExpandEnvironmentStrings",
+        "RtlUnicodeToOemN",
+        "RtlUnicodeToMultiByteSize",
+        "RtlExpandEnvironmentStrings_U",
+        "RtlInitializeCriticalSectionAndSpinCount",
+        "RtlInitializeCriticalSectionEx",
+        "NtSetEvent",
+        "NtClearEvent",
+        "NtPulseEvent",
+        "NtCreateSemaphore",
+        "NtReleaseSemaphore",
+        "NtCreateMutant",
+        "NtReleaseMutant",
+        "NtCreateTimer",
+        "NtSetTimerEx",
+        "NtCancelTimer",
+        "NtOpenEvent",
+        "NtOpenSemaphore",
+        "NtOpenMutant",
+        "NtWaitForMultipleObjects",
+        "NtOpenTimer",
+        "LdrDisableThreadCalloutsForDll",
+        "LdrUnlockLoaderLock",
+        "LdrLockLoaderLock",
+        "LdrGetDllHandle",
+        "LdrAddRefDll",
+        "RtlComputePrivatizedDllName_U",
+        "RtlPcToFileHeader",
+        "LdrGetProcedureAddress",
+        "RtlInitString",
+        "RtlGetVersion",
+        "LdrAccessResource",
+        "RtlReAllocateHeap",
+        "LdrAddLoadAsDataTable",
+        "RtlGetActiveActivationContext",
+        "LdrGetDllHandleByMapping",
+        "RtlImageNtHeaderEx",
+        "RtlDosSearchPath_Ustr",
+        "LdrGetDllHandleByName",
+        "RtlDosApplyFileIsolationRedirection_Ustr",
+        "LdrLoadDll",
+        "LdrUnloadAlternateResourceModule",
+        "LdrRemoveLoadAsDataTable",
+        "RtlImageNtHeader",
+        "LdrUnloadDll",
+        "RtlExitUserThread",
+        "LdrFindResource_U",
+        "RtlFreeSid",
+        "RtlSetSaclSecurityDescriptor",
+        "RtlAddMandatoryAce",
+        "RtlAddAccessAllowedAce",
+        "RtlCreateAcl",
+        "RtlLengthSid",
+        "RtlAllocateAndInitializeSid",
+        "DbgPrint",
+        "NtOpenThread",
+        "NtSetInformationThread",
+        "NtQueryInformationThread",
+        "NtTerminateThread",
+        "TpCheckTerminateWorker",
+        "RtlCaptureStackBackTrace",
+        "NtSuspendThread",
+        "NtResumeThread",
+        "RtlClearBits",
+        "RtlAreBitsSet",
+        "NtQueueApcThread",
+        "#8",
+        "RtlQueryInformationActivationContext",
+        "RtlFlsAlloc",
+        "RtlProcessFlsData",
+        "RtlFlsFree",
+        "NtYieldExecution",
+        "RtlFreeActivationContextStack",
+        "RtlReleaseActivationContext",
+        "RtlActivateActivationContextEx",
+        "RtlAllocateActivationContextStack",
+        "NtCreateThreadEx",
+        "TpCaptureCaller",
+        "RtlFindClearBitsAndSet",
+        "RtlFormatMessageEx",
+        "RtlInitAnsiString",
+        "RtlFindMessage",
+        "RtlLoadString",
+        "RtlUnicodeToMultiByteN",
+        "RtlUnlockHeap",
+        "RtlFreeHandle",
+        "RtlIsValidHandle",
+        "RtlLockHeap",
+        "RtlSetUserValueHeap",
+        "RtlAllocateHandle",
+        "RtlCreateHeap",
+        "RtlDestroyHeap",
+        "RtlQueryHeapInformation",
+        "RtlValidateHeap",
+        "RtlGetProcessHeaps",
+        "RtlCompactHeap",
+        "RtlWalkHeap",
+        "RtlSetHeapInformation",
+        "RtlInitializeHandleTable",
+        "RtlIsDosDeviceName_U",
+        "RtlAnsiCharToUnicodeChar",
+        "RtlIntegerToChar",
+        "wcsncpy_s",
+        "RtlGetCurrentDirectory_U",
+        "RtlSetThreadErrorMode",
+        "toupper",
+        "RtlReleaseRelativeName",
+        "RtlDosPathNameToRelativeNtPathName_U",
+        "RtlDosPathNameToRelativeNtPathName_U_WithStatus",
+        "NtQueryAttributesFile",
+        "RtlDosPathNameToNtPathName_U_WithStatus",
+        "NtQueryFullAttributesFile",
+        "NtNotifyChangeDirectoryFile",
+        "NtQueryDirectoryFile",
+        "RtlGetFullPathName_UEx",
+        "RtlSetCurrentDirectory_U",
+        "#1",
+        "NtQueryEaFile",
+        "NtIsProcessInJob",
+        "NtDuplicateToken",
+        "NtAllocateLocallyUniqueId",
+        "NtAccessCheck",
+        "NtAccessCheckByType",
+        "NtAccessCheckByTypeResultList",
+        "NtOpenProcessToken",
+        "NtOpenThreadToken",
+        "NtQueryInformationToken",
+        "NtSetInformationToken",
+        "NtAdjustPrivilegesToken",
+        "NtAdjustGroupsToken",
+        "NtPrivilegeCheck",
+        "NtAccessCheckAndAuditAlarm",
+        "NtAccessCheckByTypeAndAuditAlarm",
+        "NtAccessCheckByTypeResultListAndAuditAlarm",
+        "NtAccessCheckByTypeResultListAndAuditAlarmByHandle",
+        "NtOpenObjectAuditAlarm",
+        "NtPrivilegeObjectAuditAlarm",
+        "NtCloseObjectAuditAlarm",
+        "NtDeleteObjectAuditAlarm",
+        "NtPrivilegedServiceAuditAlarm",
+        "RtlValidSid",
+        "RtlEqualSid",
+        "RtlEqualPrefixSid",
+        "RtlLengthRequiredSid",
+        "RtlInitializeSid",
+        "RtlIdentifierAuthoritySid",
+        "RtlSubAuthoritySid",
+        "RtlSubAuthorityCountSid",
+        "RtlCopySid",
+        "RtlAreAllAccessesGranted",
+        "RtlAreAnyAccessesGranted",
+        "RtlMapGenericMask",
+        "RtlValidAcl",
+        "RtlQueryInformationAcl",
+        "RtlSetInformationAcl",
+        "RtlAddAce",
+        "RtlDeleteAce",
+        "RtlGetAce",
+        "RtlAddAccessAllowedAceEx",
+        "RtlAddAccessDeniedAce",
+        "RtlAddAccessDeniedAceEx",
+        "RtlAddAuditAccessAce",
+        "RtlAddAuditAccessAceEx",
+        "RtlAddAccessAllowedObjectAce",
+        "RtlAddAccessDeniedObjectAce",
+        "RtlAddAuditAccessObjectAce",
+        "RtlFirstFreeAce",
+        "RtlValidSecurityDescriptor",
+        "RtlValidRelativeSecurityDescriptor",
+        "RtlLengthSecurityDescriptor",
+        "RtlGetControlSecurityDescriptor",
+        "RtlSetControlSecurityDescriptor",
+        "RtlGetDaclSecurityDescriptor",
+        "RtlGetSaclSecurityDescriptor",
+        "RtlSetOwnerSecurityDescriptor",
+        "RtlGetOwnerSecurityDescriptor",
+        "RtlSetGroupSecurityDescriptor",
+        "RtlGetGroupSecurityDescriptor",
+        "RtlNewSecurityObject",
+        "RtlConvertToAutoInheritSecurityObject",
+        "RtlNewSecurityObjectEx",
+        "RtlNewSecurityObjectWithMultipleInheritance",
+        "RtlSetSecurityObject",
+        "RtlSetSecurityObjectEx",
+        "RtlQuerySecurityObject",
+        "RtlDeleteSecurityObject",
+        "RtlAbsoluteToSelfRelativeSD",
+        "RtlSelfRelativeToAbsoluteSD",
+        "NtSetSecurityObject",
+        "NtQuerySecurityObject",
+        "RtlImpersonateSelf",
+        "NtImpersonateAnonymousToken",
+        "NtFilterToken",
+        "RtlSelfRelativeToAbsoluteSD2",
+        "RtlGetSecurityDescriptorRMControl",
+        "RtlSetSecurityDescriptorRMControl",
+        "RtlUnhandledExceptionFilter",
+        "RtlGetLocaleFileMappingAddress",
+        "NtGetNlsSectionPtr",
+        "RtlNormalizeString",
+        "wcspbrk",
+        "RtlLcidToLocaleName",
+        "EtwEventUnregister",
+        "EtwEventEnabled",
+        "EtwEventRegister",
+        "NtSetDefaultLocale",
+        "RtlLocaleNameToLcid",
+        "NtEnumerateValueKey",
+        "RtlpMuiFreeLangRegistryInfo",
+        "RtlCultureNameToLCID",
+        "qsort",
+        "RtlpIsQualifiedLanguage",
+        "RtlpGetLCIDFromLangInfoNode",
+        "RtlpGetNameFromLangInfoNode",
+        "NtQueryInstallUILanguage",
+        "RtlLCIDToCultureName",
+        "RtlpLoadUserUIByPolicy",
+        "RtlpLoadMachineUIByPolicy",
+        "RtlpCreateProcessRegistryInfo",
+        "RtlpInitializeLangRegistryInfo",
+        "LdrFindResourceEx_U",
+        "RtlGetFileMUIPath",
+        "RtlGetUILanguageInfo",
+        "RtlpGetSystemDefaultUILanguage",
+        "RtlGetThreadPreferredUILanguages",
+        "RtlGetProcessPreferredUILanguages",
+        "RtlpQueryDefaultUILanguage",
+        "RtlGetSystemPreferredUILanguages",
+        "RtlGetUserPreferredUILanguages",
+        "NtCreateKey",
+        "NtSetValueKey",
+        "NtDeleteKey",
+        "NtEnumerateKey",
+        "RtlIntegerToUnicodeString",
+        "RtlAppendUnicodeToString",
+        "EtwEventWrite",
+        "RtlOpenCurrentUser",
+        "NtQueryDefaultLocale",
+        "NtNotifyChangeKey",
+        "swprintf_s",
+        "CsrCaptureMessageBuffer",
+        "RtlUTF8ToUnicodeN",
+        "RtlUnicodeToUTF8N",
+        "NtDeleteValueKey",
+        "RtlUnwind",
+        "DbgPrintEx",
+        "RtlSetLastWin32ErrorAndNtStatusFromNtStatus",
+        "TpAllocPool",
+        "TpSetPoolMinThreads",
+        "TpSetPoolStackInformation",
+        "TpQueryPoolStackInformation",
+        "TpAllocCleanupGroup",
+        "TpSimpleTryPost",
+        "TpAllocWork",
+        "TpAllocTimer",
+        "TpAllocWait",
+        "TpAllocIoCompletion",
+        "TpCallbackMayRunLong",
+        "NtQueryMultipleValueKey"
+      ]
+    }
+  ]
+}

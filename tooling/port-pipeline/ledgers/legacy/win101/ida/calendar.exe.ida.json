@@ -1,0 +1,748 @@
+{
+  "binary": "calendar.exe",
+  "source_file": "CALENDAR.EXE",
+  "sha256": "eeddb61dfc110c174d55faaa7816a83b225012c6c680daf9ff796656f7a54acb",
+  "machine": "NE",
+  "entry_ea": "0x47c",
+  "segment_count": 13,
+  "function_count": 105,
+  "analysis_seconds": 0.64,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x16c",
+      "size": 3,
+      "name": "sub_16C",
+      "insn_count": 2,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x348",
+      "size": 35,
+      "name": "CALENDAR_41",
+      "insn_count": 10,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0x36b",
+      "size": 49,
+      "name": "CALENDAR_40",
+      "insn_count": 13,
+      "cfg_hash": "eb920630e2258a3d"
+    },
+    {
+      "va": "0x6c4",
+      "size": 1,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x6d0",
+      "size": 133,
+      "name": "CALENDAR_39",
+      "insn_count": 46,
+      "cfg_hash": "b397462a283fa61e"
+    },
+    {
+      "va": "0xa6c",
+      "size": 3,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x10c6",
+      "size": 1,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x12a5",
+      "size": 1,
+      "name": "nullsub_4",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1310",
+      "size": 1,
+      "name": "nullsub_5",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x144d",
+      "size": 1,
+      "name": "nullsub_6",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1472",
+      "size": 1,
+      "name": "nullsub_7",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1473",
+      "size": 49,
+      "name": "CALENDAR_20",
+      "insn_count": 21,
+      "cfg_hash": "179317612e836199"
+    },
+    {
+      "va": "0x14ce",
+      "size": 1,
+      "name": "nullsub_8",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1514",
+      "size": 107,
+      "name": "CALENDAR_23",
+      "insn_count": 42,
+      "cfg_hash": "c612dbff1d8fb1eb"
+    },
+    {
+      "va": "0x15b3",
+      "size": 1,
+      "name": "nullsub_9",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x165b",
+      "size": 1,
+      "name": "nullsub_10",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1787",
+      "size": 1,
+      "name": "nullsub_11",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x180c",
+      "size": 1,
+      "name": "nullsub_12",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x183d",
+      "size": 1,
+      "name": "nullsub_13",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x183e",
+      "size": 22,
+      "name": "CALENDAR_21",
+      "insn_count": 6,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x18c5",
+      "size": 1,
+      "name": "nullsub_14",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1d66",
+      "size": 1,
+      "name": "nullsub_15",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1da9",
+      "size": 1,
+      "name": "nullsub_16",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1dc6",
+      "size": 1,
+      "name": "nullsub_17",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1dfc",
+      "size": 1,
+      "name": "nullsub_18",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1e9c",
+      "size": 87,
+      "name": "CALENDAR_19",
+      "insn_count": 32,
+      "cfg_hash": "3d7e27c71f299f26"
+    },
+    {
+      "va": "0x2382",
+      "size": 1,
+      "name": "nullsub_19",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2864",
+      "size": 1,
+      "name": "nullsub_20",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2adb",
+      "size": 1,
+      "name": "nullsub_21",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2b32",
+      "size": 1,
+      "name": "nullsub_22",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2c50",
+      "size": 1,
+      "name": "nullsub_23",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2c87",
+      "size": 1,
+      "name": "nullsub_24",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2cad",
+      "size": 1,
+      "name": "nullsub_25",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x30e9",
+      "size": 1,
+      "name": "nullsub_26",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x30fd",
+      "size": 1,
+      "name": "nullsub_27",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x31e3",
+      "size": 1,
+      "name": "nullsub_28",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x33d4",
+      "size": 3,
+      "name": "sub_33D4",
+      "insn_count": 2,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x354b",
+      "size": 1,
+      "name": "nullsub_29",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x381d",
+      "size": 9,
+      "name": "sub_381D",
+      "insn_count": 3,
+      "cfg_hash": "7f4434657a56be3f"
+    },
+    {
+      "va": "0x39cf",
+      "size": 3,
+      "name": "sub_39CF",
+      "insn_count": 2,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x3ab8",
+      "size": 1,
+      "name": "nullsub_30",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3d98",
+      "size": 3,
+      "name": "sub_3D98",
+      "insn_count": 2,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x3dda",
+      "size": 1,
+      "name": "nullsub_31",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3e4d",
+      "size": 1,
+      "name": "nullsub_32",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3fd6",
+      "size": 7,
+      "name": "sub_3FD6",
+      "insn_count": 2,
+      "cfg_hash": "ab51fed77f7fc402"
+    },
+    {
+      "va": "0x416c",
+      "size": 1,
+      "name": "nullsub_33",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x4211",
+      "size": 1,
+      "name": "nullsub_34",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x4220",
+      "size": 1,
+      "name": "nullsub_35",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x42b4",
+      "size": 8,
+      "name": "sub_42B4",
+      "insn_count": 3,
+      "cfg_hash": "615eaa7dcd7af2c6"
+    },
+    {
+      "va": "0x4aac",
+      "size": 1,
+      "name": "nullsub_36",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x4c58",
+      "size": 15,
+      "name": "sub_4C58",
+      "insn_count": 4,
+      "cfg_hash": "4bde84bd906b1b80"
+    },
+    {
+      "va": "0x4cbc",
+      "size": 1,
+      "name": "nullsub_37",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x5214",
+      "size": 1,
+      "name": "nullsub_38",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x539b",
+      "size": 30,
+      "name": "CALENDAR_25",
+      "insn_count": 12,
+      "cfg_hash": "be39a5b4ea1e8506"
+    },
+    {
+      "va": "0x54df",
+      "size": 1,
+      "name": "nullsub_39",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x553b",
+      "size": 3,
+      "name": "sub_553B",
+      "insn_count": 2,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x5993",
+      "size": 3,
+      "name": "sub_5993",
+      "insn_count": 2,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x5ab4",
+      "size": 7,
+      "name": "sub_5AB4",
+      "insn_count": 2,
+      "cfg_hash": "ab51fed77f7fc402"
+    },
+    {
+      "va": "0x62c1",
+      "size": 1,
+      "name": "nullsub_40",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x6334",
+      "size": 37,
+      "name": "sub_6334",
+      "insn_count": 23,
+      "cfg_hash": "48ec06066bf2e4e8"
+    },
+    {
+      "va": "0x635c",
+      "size": 51,
+      "name": "sub_635C",
+      "insn_count": 35,
+      "cfg_hash": "20e1032121410718"
+    },
+    {
+      "va": "0x63a7",
+      "size": 6,
+      "name": "FNDATE",
+      "insn_count": 2,
+      "cfg_hash": "a8bd29bb8822b919"
+    },
+    {
+      "va": "0x63ad",
+      "size": 6,
+      "name": "FNCONTROLS",
+      "insn_count": 2,
+      "cfg_hash": "a8bd29bb8822b919"
+    },
+    {
+      "va": "0x63bf",
+      "size": 6,
+      "name": "FNABOUT",
+      "insn_count": 2,
+      "cfg_hash": "a8bd29bb8822b919"
+    },
+    {
+      "va": "0x63e0",
+      "size": 260,
+      "name": "CALENDAR_36",
+      "insn_count": 98,
+      "cfg_hash": "43dcac30786a6540"
+    },
+    {
+      "va": "0x64e4",
+      "size": 107,
+      "name": "CALENDAR_38",
+      "insn_count": 51,
+      "cfg_hash": "2e381f9afbf705fa"
+    },
+    {
+      "va": "0x6550",
+      "size": 391,
+      "name": "CALENDAR_29",
+      "insn_count": 141,
+      "cfg_hash": "f0de90a4d0d4399d"
+    },
+    {
+      "va": "0x672d",
+      "size": 201,
+      "name": "CALENDAR_30",
+      "insn_count": 84,
+      "cfg_hash": "b307e171429141f1"
+    },
+    {
+      "va": "0x67f6",
+      "size": 171,
+      "name": "CALENDAR_33",
+      "insn_count": 76,
+      "cfg_hash": "82e2f07f748cb50a"
+    },
+    {
+      "va": "0x68a1",
+      "size": 79,
+      "name": "CALENDAR_44",
+      "insn_count": 42,
+      "cfg_hash": "e3af72dc604e10b6"
+    },
+    {
+      "va": "0x68f0",
+      "size": 243,
+      "name": "CALENDAR_32",
+      "insn_count": 96,
+      "cfg_hash": "69fcec412b0d406d"
+    },
+    {
+      "va": "0x69e3",
+      "size": 198,
+      "name": "CALENDAR_34",
+      "insn_count": 92,
+      "cfg_hash": "098942c10a342e39"
+    },
+    {
+      "va": "0x6aa9",
+      "size": 50,
+      "name": "sub_6AA9",
+      "insn_count": 20,
+      "cfg_hash": "f998316fae08cb36"
+    },
+    {
+      "va": "0x6adb",
+      "size": 105,
+      "name": "sub_6ADB",
+      "insn_count": 47,
+      "cfg_hash": "ac8d2cd743b47588"
+    },
+    {
+      "va": "0x6b44",
+      "size": 184,
+      "name": "CALENDAR_45",
+      "insn_count": 81,
+      "cfg_hash": "b22d77901bd460fd"
+    },
+    {
+      "va": "0x6c00",
+      "size": 275,
+      "name": "CALENDAR_31",
+      "insn_count": 120,
+      "cfg_hash": "f8c24a6447417f92"
+    },
+    {
+      "va": "0x6d13",
+      "size": 36,
+      "name": "sub_6D13",
+      "insn_count": 17,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x6d40",
+      "size": 278,
+      "name": "CALENDAR_28",
+      "insn_count": 131,
+      "cfg_hash": "db12652079f18743"
+    },
+    {
+      "va": "0x6e56",
+      "size": 125,
+      "name": "CALENDAR_42",
+      "insn_count": 51,
+      "cfg_hash": "1b29e9d9902c0473"
+    },
+    {
+      "va": "0x6ed3",
+      "size": 64,
+      "name": "sub_6ED3",
+      "insn_count": 29,
+      "cfg_hash": "9af787ba275d153d"
+    },
+    {
+      "va": "0x6f13",
+      "size": 76,
+      "name": "sub_6F13",
+      "insn_count": 32,
+      "cfg_hash": "18b8cc6670f55961"
+    },
+    {
+      "va": "0x7579",
+      "size": 1,
+      "name": "GLOBALLOCK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x757d",
+      "size": 1,
+      "name": "MAKEPROCINSTANCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x757e",
+      "size": 1,
+      "name": "FREEPROCINSTANCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x757f",
+      "size": 1,
+      "name": "GETPROFILEINT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7580",
+      "size": 1,
+      "name": "GETPROFILESTRING",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7581",
+      "size": 1,
+      "name": "FINDRESOURCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7582",
+      "size": 1,
+      "name": "LOADRESOURCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7584",
+      "size": 1,
+      "name": "RESERVED1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7585",
+      "size": 1,
+      "name": "RESERVED2",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7586",
+      "size": 1,
+      "name": "RESERVED3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x758f",
+      "size": 1,
+      "name": "LSTRLEN",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75a8",
+      "size": 1,
+      "name": "CREATEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75a9",
+      "size": 1,
+      "name": "CREATESOLIDBRUSH",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75b8",
+      "size": 1,
+      "name": "GETCLIENTRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75b9",
+      "size": 1,
+      "name": "ENABLEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75c1",
+      "size": 1,
+      "name": "BEAR51",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75cc",
+      "size": 1,
+      "name": "GETDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75d0",
+      "size": 1,
+      "name": "FILLRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75d3",
+      "size": 1,
+      "name": "DIALOGBOX",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75d7",
+      "size": 1,
+      "name": "GETDLGITEM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75d8",
+      "size": 1,
+      "name": "SETDLGITEMTEXT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75d9",
+      "size": 1,
+      "name": "GETDLGITEMTEXT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x75e0",
+      "size": 1,
+      "name": "DLGDIRLIST",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7600",
+      "size": 1,
+      "name": "LOADSTRING",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

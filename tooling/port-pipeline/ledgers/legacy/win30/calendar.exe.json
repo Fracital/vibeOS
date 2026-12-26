@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "calendar.exe",
+  "guestPath": "WINDOWS/CALENDAR.EXE",
+  "size": 64352,
+  "sha256": "424740e492c6fa827e179c66e1cd8e80429890ff0258d64b3bb7577c8d77e292",
+  "sourcePacks": [
+    "calendar.vpack.br",
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 17,
+      "name": "FNPAGESETUP"
+    },
+    {
+      "ordinal": 16,
+      "name": "CDLGFNOPEN"
+    },
+    {
+      "ordinal": 6,
+      "name": "FNREMOVE"
+    },
+    {
+      "ordinal": 13,
+      "name": "FNACKALARMS"
+    },
+    {
+      "ordinal": 12,
+      "name": "FNABOUT"
+    },
+    {
+      "ordinal": 11,
+      "name": "FNMARKDAY"
+    },
+    {
+      "ordinal": 8,
+      "name": "FNCONTROLS"
+    },
+    {
+      "ordinal": 15,
+      "name": "FNPROCABORTPRINT"
+    },
+    {
+      "ordinal": 3,
+      "name": "FNSAVEAS"
+    },
+    {
+      "ordinal": 7,
+      "name": "FNDATE"
+    },
+    {
+      "ordinal": 5,
+      "name": "DLGFNPRINTSETUP"
+    },
+    {
+      "ordinal": 4,
+      "name": "FNPRINT"
+    },
+    {
+      "ordinal": 10,
+      "name": "FNDAYSETTINGS"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

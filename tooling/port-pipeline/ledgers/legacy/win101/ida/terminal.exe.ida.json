@@ -1,0 +1,734 @@
+{
+  "binary": "terminal.exe",
+  "source_file": "TERMINAL.EXE",
+  "sha256": "593a3ef0b081988162b557d6ee19b2adf00f67d0afb09874f20f2c57fec807f7",
+  "machine": "NE",
+  "entry_ea": "0x1ac",
+  "segment_count": 10,
+  "function_count": 103,
+  "analysis_seconds": 1.23,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x0",
+      "size": 36,
+      "name": "TERMINAL_53",
+      "insn_count": 19,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x24",
+      "size": 36,
+      "name": "TERMINAL_52",
+      "insn_count": 19,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x48",
+      "size": 184,
+      "name": "sub_48",
+      "insn_count": 69,
+      "cfg_hash": "be875e5e721fa6c6"
+    },
+    {
+      "va": "0x100",
+      "size": 127,
+      "name": "TERMINAL_55",
+      "insn_count": 52,
+      "cfg_hash": "88032c96b5b56ea9"
+    },
+    {
+      "va": "0x1ac",
+      "size": 58,
+      "name": "start",
+      "insn_count": 24,
+      "cfg_hash": "ed21e1479888af72"
+    },
+    {
+      "va": "0x2ee",
+      "size": 18,
+      "name": "sub_2EE",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x380",
+      "size": 16,
+      "name": "sub_380",
+      "insn_count": 8,
+      "cfg_hash": "7c916e92b09dfaf7"
+    },
+    {
+      "va": "0x390",
+      "size": 161,
+      "name": "sub_390",
+      "insn_count": 73,
+      "cfg_hash": "0d580a0741f685e2"
+    },
+    {
+      "va": "0x431",
+      "size": 100,
+      "name": "sub_431",
+      "insn_count": 46,
+      "cfg_hash": "aec7ce736b4def8a"
+    },
+    {
+      "va": "0x495",
+      "size": 11,
+      "name": "sub_495",
+      "insn_count": 6,
+      "cfg_hash": "d774c37e8c787c9a"
+    },
+    {
+      "va": "0x4a0",
+      "size": 54,
+      "name": "sub_4A0",
+      "insn_count": 21,
+      "cfg_hash": "7745bea9498205ea"
+    },
+    {
+      "va": "0x4d6",
+      "size": 18,
+      "name": "sub_4D6",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x4e8",
+      "size": 38,
+      "name": "sub_4E8",
+      "insn_count": 19,
+      "cfg_hash": "70bae55d8531fb40"
+    },
+    {
+      "va": "0x50e",
+      "size": 18,
+      "name": "sub_50E",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x8fc",
+      "size": 5,
+      "name": "sub_8FC",
+      "insn_count": 4,
+      "cfg_hash": "f44a8625fcd853e7"
+    },
+    {
+      "va": "0x9ff",
+      "size": 223,
+      "name": "FNCALLBACK2",
+      "insn_count": 76,
+      "cfg_hash": "8ff42a8fa371136e"
+    },
+    {
+      "va": "0xade",
+      "size": 71,
+      "name": "FNCALLBACK1",
+      "insn_count": 28,
+      "cfg_hash": "b1103c8421c3b289"
+    },
+    {
+      "va": "0xed3",
+      "size": 26,
+      "name": "TERMWNDPROC",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x11bc",
+      "size": 3,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1850",
+      "size": 3,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x2200",
+      "size": 3,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x260c",
+      "size": 3,
+      "name": "nullsub_4",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x260f",
+      "size": 19,
+      "name": "TERMINAL_44",
+      "insn_count": 11,
+      "cfg_hash": "45c6a8d8db9797e7"
+    },
+    {
+      "va": "0x2a28",
+      "size": 3,
+      "name": "nullsub_5",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x2d47",
+      "size": 26,
+      "name": "TERMINAL_45",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x310f",
+      "size": 54,
+      "name": "TERMINAL_42",
+      "insn_count": 23,
+      "cfg_hash": "94822b2f8dcd7101"
+    },
+    {
+      "va": "0x3145",
+      "size": 54,
+      "name": "TERMINAL_37",
+      "insn_count": 21,
+      "cfg_hash": "94822b2f8dcd7101"
+    },
+    {
+      "va": "0x317b",
+      "size": 40,
+      "name": "TERMINAL_33",
+      "insn_count": 21,
+      "cfg_hash": "645445d451372aec"
+    },
+    {
+      "va": "0x31a3",
+      "size": 61,
+      "name": "TERMINAL_43",
+      "insn_count": 24,
+      "cfg_hash": "69c6eea3f6459f09"
+    },
+    {
+      "va": "0x31e0",
+      "size": 32,
+      "name": "TERMINAL_32",
+      "insn_count": 14,
+      "cfg_hash": "6c14e1c22e7d9a8f"
+    },
+    {
+      "va": "0x32ba",
+      "size": 116,
+      "name": "TERMINAL_54",
+      "insn_count": 61,
+      "cfg_hash": "1cafbd6a4accb728"
+    },
+    {
+      "va": "0x33e6",
+      "size": 29,
+      "name": "TERMINAL_35",
+      "insn_count": 13,
+      "cfg_hash": "6c6cb6b48605e0df"
+    },
+    {
+      "va": "0x3510",
+      "size": 51,
+      "name": "TERMINAL_38",
+      "insn_count": 25,
+      "cfg_hash": "20e1032121410718"
+    },
+    {
+      "va": "0x3543",
+      "size": 21,
+      "name": "TERMINAL_40",
+      "insn_count": 11,
+      "cfg_hash": "6b479fa67a121854"
+    },
+    {
+      "va": "0x35ac",
+      "size": 1,
+      "name": "nullsub_6",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x35ad",
+      "size": 28,
+      "name": "TERMINAL_39",
+      "insn_count": 17,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x3b68",
+      "size": 116,
+      "name": "TERMINAL_48",
+      "insn_count": 81,
+      "cfg_hash": "89b5a3700b7e0699"
+    },
+    {
+      "va": "0x3d58",
+      "size": 24,
+      "name": "PRINTPROC",
+      "insn_count": 11,
+      "cfg_hash": "c23cb5137a624dcc"
+    },
+    {
+      "va": "0x3fd8",
+      "size": 3,
+      "name": "nullsub_7",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x432c",
+      "size": 132,
+      "name": "TERMINAL_21",
+      "insn_count": 23,
+      "cfg_hash": "5617bb2cb3257dba"
+    },
+    {
+      "va": "0x44d4",
+      "size": 113,
+      "name": "TERMINAL_20",
+      "insn_count": 41,
+      "cfg_hash": "96049f670d820625"
+    },
+    {
+      "va": "0x473f",
+      "size": 119,
+      "name": "TERMINAL_30",
+      "insn_count": 67,
+      "cfg_hash": "7f4c140418fd4112"
+    },
+    {
+      "va": "0x4a16",
+      "size": 38,
+      "name": "TERMINAL_47",
+      "insn_count": 58,
+      "cfg_hash": "7ca4992f49e20e27"
+    },
+    {
+      "va": "0x4fd4",
+      "size": 1,
+      "name": "nullsub_8",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x524d",
+      "size": 88,
+      "name": "TERMINAL_60",
+      "insn_count": 33,
+      "cfg_hash": "a7784fc8b464398f"
+    },
+    {
+      "va": "0x567c",
+      "size": 3,
+      "name": "nullsub_9",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x5710",
+      "size": 3,
+      "name": "nullsub_10",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x5aa4",
+      "size": 3,
+      "name": "nullsub_11",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x60f5",
+      "size": 35,
+      "name": "TERMINAL_26",
+      "insn_count": 17,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0x650a",
+      "size": 1,
+      "name": "nullsub_12",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x6644",
+      "size": 1,
+      "name": "nullsub_13",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x66bc",
+      "size": 1,
+      "name": "nullsub_14",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x66f8",
+      "size": 1,
+      "name": "nullsub_15",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x679e",
+      "size": 1,
+      "name": "nullsub_16",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x679f",
+      "size": 6,
+      "name": "sub_679F",
+      "insn_count": 3,
+      "cfg_hash": "d6c57b1e9ace9fcb"
+    },
+    {
+      "va": "0x67a5",
+      "size": 6,
+      "name": "sub_67A5",
+      "insn_count": 3,
+      "cfg_hash": "d6c57b1e9ace9fcb"
+    },
+    {
+      "va": "0x67ab",
+      "size": 6,
+      "name": "sub_67AB",
+      "insn_count": 3,
+      "cfg_hash": "d6c57b1e9ace9fcb"
+    },
+    {
+      "va": "0x67b1",
+      "size": 6,
+      "name": "sub_67B1",
+      "insn_count": 3,
+      "cfg_hash": "d6c57b1e9ace9fcb"
+    },
+    {
+      "va": "0x67e0",
+      "size": 1,
+      "name": "nullsub_17",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x67ec",
+      "size": 7,
+      "name": "sub_67EC",
+      "insn_count": 2,
+      "cfg_hash": "ab51fed77f7fc402"
+    },
+    {
+      "va": "0x6892",
+      "size": 1,
+      "name": "nullsub_18",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x68ac",
+      "size": 1,
+      "name": "nullsub_19",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x6bf3",
+      "size": 1,
+      "name": "nullsub_20",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x6c5e",
+      "size": 64,
+      "name": "TERMINAL_51",
+      "insn_count": 28,
+      "cfg_hash": "6787502dca1f0335"
+    },
+    {
+      "va": "0x6cbe",
+      "size": 56,
+      "name": "sub_6CBE",
+      "insn_count": 46,
+      "cfg_hash": "691841fdb7901e2c"
+    },
+    {
+      "va": "0x6df0",
+      "size": 77,
+      "name": "TERMINAL_18",
+      "insn_count": 113,
+      "cfg_hash": "a8fb64c65ab5a118"
+    },
+    {
+      "va": "0x6e3d",
+      "size": 51,
+      "name": "TERMINAL_16",
+      "insn_count": 71,
+      "cfg_hash": "b2deaeedd4103e88"
+    },
+    {
+      "va": "0x70d0",
+      "size": 56,
+      "name": "sub_70D0",
+      "insn_count": 25,
+      "cfg_hash": "177fa0fbecb36d8e"
+    },
+    {
+      "va": "0x726d",
+      "size": 61,
+      "name": "TERMINAL_23",
+      "insn_count": 23,
+      "cfg_hash": "a7d2722cf78a0cc7"
+    },
+    {
+      "va": "0x72aa",
+      "size": 31,
+      "name": "FNANSWER",
+      "insn_count": 13,
+      "cfg_hash": "3386766b090a22f6"
+    },
+    {
+      "va": "0x73ab",
+      "size": 75,
+      "name": "FNDISCON",
+      "insn_count": 23,
+      "cfg_hash": "42286796560d56cf"
+    },
+    {
+      "va": "0x73f6",
+      "size": 75,
+      "name": "TERMINAL_22",
+      "insn_count": 22,
+      "cfg_hash": "9f491f5b03a597d5"
+    },
+    {
+      "va": "0x74da",
+      "size": 214,
+      "name": "FNCAPTURE",
+      "insn_count": 21,
+      "cfg_hash": "58bb1e71a103627a"
+    },
+    {
+      "va": "0x75b0",
+      "size": 33,
+      "name": "FNPHONE",
+      "insn_count": 14,
+      "cfg_hash": "1d11675182f653cd"
+    },
+    {
+      "va": "0x7cc5",
+      "size": 31,
+      "name": "FNTERM",
+      "insn_count": 13,
+      "cfg_hash": "3386766b090a22f6"
+    },
+    {
+      "va": "0x8029",
+      "size": 31,
+      "name": "FNCOMM",
+      "insn_count": 13,
+      "cfg_hash": "3386766b090a22f6"
+    },
+    {
+      "va": "0x851e",
+      "size": 124,
+      "name": "TERMINAL_14",
+      "insn_count": 49,
+      "cfg_hash": "5fe3cc7b64647209"
+    },
+    {
+      "va": "0x9ae0",
+      "size": 1,
+      "name": "FATALEXIT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9ae1",
+      "size": 1,
+      "name": "LOCALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9ae2",
+      "size": 1,
+      "name": "LOCALREALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9ae3",
+      "size": 1,
+      "name": "LOCALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9ae4",
+      "size": 1,
+      "name": "LOCALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9ae5",
+      "size": 1,
+      "name": "GLOBALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9ae6",
+      "size": 1,
+      "name": "GLOBALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9ae9",
+      "size": 1,
+      "name": "GLOBALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9aea",
+      "size": 1,
+      "name": "GLOBALCOMPACT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9aec",
+      "size": 1,
+      "name": "WAITEVENT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9af2",
+      "size": 1,
+      "name": "RESERVED3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9afb",
+      "size": 1,
+      "name": "INITTASK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b0a",
+      "size": 1,
+      "name": "ENUMFONTS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b11",
+      "size": 1,
+      "name": "INITAPP",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b15",
+      "size": 1,
+      "name": "GETTICKCOUNT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b16",
+      "size": 1,
+      "name": "GETTIMERRESOLUTION",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b27",
+      "size": 1,
+      "name": "SETSCROLLRANGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b2a",
+      "size": 1,
+      "name": "RELEASEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b32",
+      "size": 1,
+      "name": "ENDDIALOG",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b39",
+      "size": 1,
+      "name": "CHECKDLGBUTTON",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b40",
+      "size": 1,
+      "name": "PEEKMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b42",
+      "size": 1,
+      "name": "TRANSLATEMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b43",
+      "size": 1,
+      "name": "DISPATCHMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b5a",
+      "size": 1,
+      "name": "TRANSLATEACCELERATOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b60",
+      "size": 1,
+      "name": "GETCOMMERROR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x9b61",
+      "size": 1,
+      "name": "READCOMM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

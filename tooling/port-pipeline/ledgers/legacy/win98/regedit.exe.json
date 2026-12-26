@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "REGEDIT.EXE",
+  "guestPath": "WINDOWS/REGEDIT.EXE",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "regedit.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/REGEDIT.EXE",
+  "size": 118784,
+  "sha256": "48e275ce7f89917a8638b78727fd894b02c9a63140007e6eab03e832308cb81b",
+  "format": "PE32",
+  "header": {
+    "peOffset": 40392,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 893818927,
+    "sizeOfImage": 135168,
+    "imageBase": "0x400000",
+    "entryPoint": "0xb747",
+    "subsystem": 2,
+    "characteristics": "0x10e",
+    "sectionCount": 5,
+    "sections": [
+      ".text",
+      ".data",
+      ".idata",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "USER32.dll",
+      "KERNEL32.dll",
+      "GDI32.dll",
+      "SHELL32.dll",
+      "COMCTL32.dll",
+      "ADVAPI32.dll",
+      "comdlg32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.201Z"
+}

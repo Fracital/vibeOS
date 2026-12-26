@@ -1084,6 +1084,8 @@ mod tests {
 		assert_eq!(cursor_era_for_preset("Windows XP"), Some("xp"));
 
 		assert_eq!(cursor_era_for_preset("winvista"), Some("win7"));
+		assert_eq!(cursor_era_for_preset("tinyvista"), Some("win7"));
+		assert_eq!(cursor_era_for_preset("Windows Vista (TinyVista Rev02)"), Some("win7"));
 		assert_eq!(cursor_era_for_preset("win7"), Some("win7"));
 		assert_eq!(cursor_era_for_preset("tiny7"), Some("win7"));
 		assert_eq!(cursor_era_for_preset("Windows 7 (Tiny 7)"), Some("win7"));

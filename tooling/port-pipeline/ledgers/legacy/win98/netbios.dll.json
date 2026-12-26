@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "NETBIOS.DLL",
+  "guestPath": "WINDOWS/SYSTEM/NETBIOS.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-008.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/NETBIOS.DLL",
+  "size": 28672,
+  "sha256": "261233b88f3cf607416fd23386d46eb0644b9a047c1228c6fe7b08591f5172e4",
+  "format": "PE32",
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885459,
+    "sizeOfImage": 32768,
+    "imageBase": "0x7f840000",
+    "entryPoint": "0x1536",
+    "subsystem": 2,
+    "characteristics": "0xa18e",
+    "sectionCount": 7,
+    "sections": [
+      ".text",
+      ".bss",
+      ".rdata",
+      ".edata",
+      ".data",
+      ".idata",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "KERNEL32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.596Z"
+}

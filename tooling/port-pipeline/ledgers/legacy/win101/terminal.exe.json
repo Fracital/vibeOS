@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "TERMINAL.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/TERMINAL.EXE",
+  "size": 43968,
+  "sha256": "593a3ef0b081988162b557d6ee19b2adf00f67d0afb09874f20f2c57fec807f7",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "1:1ac",
+    "initialStack": "7:0",
+    "segmentCount": 7,
+    "moduleRefCount": 3,
+    "moduleName": "TERMINAL",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.424Z"
+}

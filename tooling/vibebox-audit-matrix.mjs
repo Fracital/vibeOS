@@ -54,6 +54,15 @@ const ESTIMATED_RSS_MB = {
 	tiny11: 4096,
 };
 
+const FIXED_RES_PRESETS = new Set([
+	'win101',
+	'win95',
+	'win98',
+	'winme',
+	'winnt31',
+	'winnt35',
+]);
+
 const ERROR_PATTERN =
 	/\b(BSOD|bugcheck|BUGCHECK|GPF|general protection|PAGE_FAULT|KERNEL_DATA_INPAGE|INACCESSIBLE_BOOT_DEVICE|fatal error|panic(?:ked)?|segfault|abort(?:ed)?|timed out after|giving up USER32|USER\.EXE)\b/i;
 
@@ -442,12 +451,12 @@ function runOneLocal(binPath, preset, opts) {
 	return new Promise((resolvePromise) => {
 		mkdirSync(opts.outDir, { recursive: true });
 		const pngPath = join(opts.outDir, `${preset}.png`);
+		const isFixedRes = FIXED_RES_PRESETS.has(preset.toLowerCase());
 		const vibeArgs = [
 			'run',
 			'--interp',
 			preset,
-			'--resize',
-			opts.resize,
+			...(isFixedRes ? [] : ['--resize', opts.resize]),
 			'--frames',
 			String(opts.frames),
 			'--png',
@@ -519,6 +528,7 @@ function runOneLocal(binPath, preset, opts) {
 			resolvePromise({
 				preset,
 				status,
+				fixedRes: isFixedRes,
 				resizeMismatch,
 				wallMs,
 				frameMs: parsed.frameMs,
@@ -643,6 +653,7 @@ function formatTable(results) {
 	const sep = '-'.repeat(header.length + 24);
 	const rows = results.map((r) => {
 		const notes = [
+			r.fixedRes ? 'fixed-res' : null,
 			r.alignedResize ? `aligned=${r.alignedResize}` : null,
 			r.resizeMismatch ? `resize-mismatch(${r.pngDims}!=${r.alignedResize})` : null,
 			r.resizeActiveSeen ? 'resize-active' : null,

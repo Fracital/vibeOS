@@ -1,0 +1,12 @@
+{
+  "binary": "hifonts.fon",
+  "source_file": "HIFONTS.FON",
+  "sha256": "853385b91fe7f9460a09c164b9f0e459865057f73759f2503ae3cccd3379acda",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 0.67,
+  "ida_version": "9.4",
+  "functions": []
+}

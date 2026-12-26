@@ -1,0 +1,217 @@
+{
+  "schemaVersion": 2,
+  "binary": "powershell.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win11/pe/powershell.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:54.272Z",
+  "pe": {
+    "sha256": "529ee9d30eef7e331b24e66d68205ab4554b6eb3487193d53ed3a840ca7dde5d",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 690350702,
+    "sizeOfImage": 450560,
+    "imageBase": "0x140000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 124
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_onexit",
+        "__dllonexit",
+        "_unlock",
+        "_lock",
+        "_commode",
+        "?terminate@@YAXXZ",
+        "??1type_info@@UEAA@XZ",
+        "__C_specific_handler",
+        "_initterm",
+        "__setusermatherr",
+        "_cexit",
+        "_exit",
+        "exit",
+        "__set_app_type",
+        "__wgetmainargs",
+        "_fmode",
+        "_vsnwprintf",
+        "_wcsicmp",
+        "_wcsnicmp",
+        "fclose",
+        "_wfopen",
+        "_itow_s",
+        "wcstoul",
+        "wcschr",
+        "__uncaught_exception",
+        "_amsg_exit",
+        "_XcptFilter",
+        "memmove",
+        "memcpy",
+        "__CxxFrameHandler3",
+        "_CxxThrowException",
+        "?what@exception@@UEBAPEBDXZ",
+        "??1exception@@UEAA@XZ",
+        "??0exception@@QEAA@AEBV0@@Z",
+        "??0exception@@QEAA@AEBQEBDH@Z",
+        "??0exception@@QEAA@AEBQEBD@Z",
+        "_callnewh",
+        "malloc",
+        "wcsncmp",
+        "wcsrchr",
+        "free",
+        "_purecall",
+        "??3@YAXPEAX@Z",
+        "memcpy_s",
+        "??_V@YAXPEAX@Z",
+        "__CxxFrameHandler4",
+        "memset"
+      ]
+    },
+    {
+      "dll": "ATL.DLL",
+      "functions": [
+        "#30"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "CreateFileMappingW",
+        "FreeLibrary",
+        "LoadResource",
+        "FindResourceExW",
+        "LCIDToLocaleName",
+        "UnmapViewOfFile",
+        "GetVersionExW",
+        "GetLocaleInfoW",
+        "GetUserDefaultUILanguage",
+        "GetLocaleInfoEx",
+        "GetSystemDefaultUILanguage",
+        "SearchPathW",
+        "Sleep",
+        "MapViewOfFile",
+        "IsWow64Process",
+        "SetConsoleTitleW",
+        "GetTickCount",
+        "GetSystemTimeAsFileTime",
+        "GetCurrentThreadId",
+        "GetCurrentProcessId",
+        "GetModuleFileNameW",
+        "TerminateProcess",
+        "SetUnhandledExceptionFilter",
+        "UnhandledExceptionFilter",
+        "RtlVirtualUnwind",
+        "RtlLookupFunctionEntry",
+        "RtlCaptureContext",
+        "SleepConditionVariableSRW",
+        "WakeAllConditionVariable",
+        "LoadLibraryExW",
+        "GetModuleHandleExW",
+        "GetStartupInfoW",
+        "GetFileType",
+        "FindFirstFileW",
+        "ReleaseSRWLockExclusive",
+        "VerifyVersionInfoW",
+        "CompareStringW",
+        "GetProcAddress",
+        "SetLastError",
+        "GetModuleHandleW",
+        "GetCurrentProcess",
+        "GetStdHandle",
+        "WriteFile",
+        "VerSetConditionMask",
+        "ExpandEnvironmentStringsW",
+        "LocalFree",
+        "WriteConsoleW",
+        "AcquireSRWLockExclusive",
+        "SetThreadUILanguage",
+        "SetErrorMode",
+        "QueryPerformanceCounter",
+        "FindClose",
+        "CreateFileW",
+        "GetFileAttributesW",
+        "FormatMessageW",
+        "CloseHandle",
+        "GetLastError"
+      ]
+    },
+    {
+      "dll": "OLEAUT32.dll",
+      "functions": [
+        "#7",
+        "#26",
+        "#9",
+        "#2",
+        "#15",
+        "#6"
+      ]
+    },
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegQueryValueExW",
+        "RegEnumKeyExW",
+        "RegGetValueW",
+        "RegCloseKey",
+        "RegOpenKeyExW"
+      ]
+    },
+    {
+      "dll": "OLE32.dll",
+      "functions": [
+        "CoInitialize",
+        "PropVariantClear",
+        "CoInitializeEx",
+        "CoCreateInstance",
+        "CoUninitialize",
+        "CoTaskMemAlloc"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "LoadStringW"
+      ]
+    },
+    {
+      "dll": "mscoree.dll",
+      "functions": [
+        "CorBindToRuntimeEx"
+      ]
+    }
+  ]
+}

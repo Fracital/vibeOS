@@ -1,0 +1,1387 @@
+{
+  "schemaVersion": 2,
+  "binary": "hal.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/hal.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.390Z",
+  "pe": {
+    "sha256": "898637660689dc5cf91e3536109eb439a21f6f65bfd22e6f857fb75605fc22a8",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1401662952,
+    "sizeOfImage": 458752,
+    "imageBase": "0x80010000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 90
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 90,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 234,
+    "exports": 90
+  },
+  "functions": [
+    {
+      "name": "HalAcpiGetTableEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAcpiGetTableEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAcquireDisplayOwnership",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAcquireDisplayOwnership()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAdjustResourceList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAdjustResourceList()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAllProcessorsStarted",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAllProcessorsStarted()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAllocateAdapterChannel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAllocateAdapterChannel()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAllocateCommonBuffer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAllocateCommonBuffer()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAllocateCrashDumpRegisters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAllocateCrashDumpRegisters()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAllocateHardwareCounters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAllocateHardwareCounters()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalAssignSlotResources",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalAssignSlotResources()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalBugCheckSystem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalBugCheckSystem()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalCalibratePerformanceCounter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalCalibratePerformanceCounter()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalClearSoftwareInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalClearSoftwareInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalConvertDeviceIdtToIrql",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalConvertDeviceIdtToIrql()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalDisableInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalDisableInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalDisplayString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalDisplayString()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalDmaAllocateCrashDumpRegistersEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalDmaAllocateCrashDumpRegistersEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalDmaFreeCrashDumpRegistersEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalDmaFreeCrashDumpRegistersEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalEnableInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalEnableInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalEnumerateEnvironmentVariablesEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalEnumerateEnvironmentVariablesEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalEnumerateProcessors",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalEnumerateProcessors()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalFlushCommonBuffer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalFlushCommonBuffer()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalFreeCommonBuffer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalFreeCommonBuffer()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalFreeHardwareCounters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalFreeHardwareCounters()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetAdapter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetAdapter()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetBusData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetBusData()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetBusDataByOffset",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetBusDataByOffset()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetEnvironmentVariable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetEnvironmentVariable()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetEnvironmentVariableEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetEnvironmentVariableEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetInterruptTargetInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetInterruptTargetInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetInterruptVector",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetInterruptVector()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetMemoryCachingRequirements",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetMemoryCachingRequirements()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetMessageRoutingInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetMessageRoutingInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetProcessorIdByNtNumber",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetProcessorIdByNtNumber()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalGetVectorInput",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalGetVectorInput()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalHandleMcheck",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalHandleMcheck()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalHandleNMI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalHandleNMI()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalInitSystem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalInitSystem()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalInitializeBios",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalInitializeBios()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalInitializeOnResume",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalInitializeOnResume()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalInitializeProcessor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalInitializeProcessor()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalIsHyperThreadingEnabled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalIsHyperThreadingEnabled()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalMakeBeep",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalMakeBeep()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalPerformEndOfInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalPerformEndOfInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalProcessorIdle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalProcessorIdle()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalQueryDisplayParameters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalQueryDisplayParameters()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalQueryEnvironmentVariableInfoEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalQueryEnvironmentVariableInfoEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalQueryMaximumProcessorCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalQueryMaximumProcessorCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalQueryRealTimeClock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalQueryRealTimeClock()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalReadDmaCounter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalReadDmaCounter()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalRegisterDynamicProcessor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalRegisterDynamicProcessor()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalRegisterErrataCallbacks",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalRegisterErrataCallbacks()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalReportResourceUsage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalReportResourceUsage()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalRequestClockInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalRequestClockInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalRequestDeferredRecoveryServiceInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalRequestDeferredRecoveryServiceInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalRequestIpi",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalRequestIpi()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalRequestIpiSpecifyVector",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalRequestIpiSpecifyVector()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalRequestSoftwareInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalRequestSoftwareInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalReturnToFirmware",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalReturnToFirmware()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSendNMI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSendNMI()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSendSoftwareInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSendSoftwareInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSetBusData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSetBusData()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSetBusDataByOffset",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSetBusDataByOffset()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSetDisplayParameters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSetDisplayParameters()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSetEnvironmentVariable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSetEnvironmentVariable()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSetEnvironmentVariableEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSetEnvironmentVariableEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSetProfileInterval",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSetProfileInterval()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSetRealTimeClock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSetRealTimeClock()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalStartDynamicProcessor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalStartDynamicProcessor()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalStartNextProcessor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalStartNextProcessor()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalStartProfileInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalStartProfileInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalStopProfileInterrupt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalStopProfileInterrupt()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalSystemVectorDispatchEntry",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalSystemVectorDispatchEntry()",
+      "isWndProc": false
+    },
+    {
+      "name": "HalTranslateBusAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HalTranslateBusAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "IoFlushAdapterBuffers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IoFlushAdapterBuffers()",
+      "isWndProc": false
+    },
+    {
+      "name": "IoFreeAdapterChannel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IoFreeAdapterChannel()",
+      "isWndProc": false
+    },
+    {
+      "name": "IoFreeMapRegisters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IoFreeMapRegisters()",
+      "isWndProc": false
+    },
+    {
+      "name": "IoMapTransfer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IoMapTransfer()",
+      "isWndProc": false
+    },
+    {
+      "name": "IoReadPartitionTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IoReadPartitionTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "IoSetPartitionInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IoSetPartitionInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "IoWritePartitionTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IoWritePartitionTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "KdComPortInUse",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export KdComPortInUse()",
+      "isWndProc": false
+    },
+    {
+      "name": "KdHvComPortInUse",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export KdHvComPortInUse()",
+      "isWndProc": false
+    },
+    {
+      "name": "KeFlushWriteBuffer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export KeFlushWriteBuffer()",
+      "isWndProc": false
+    },
+    {
+      "name": "KeQueryPerformanceCounter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export KeQueryPerformanceCounter()",
+      "isWndProc": false
+    },
+    {
+      "name": "KeStallExecutionProcessor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export KeStallExecutionProcessor()",
+      "isWndProc": false
+    },
+    {
+      "name": "x86BiosAllocateBuffer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export x86BiosAllocateBuffer()",
+      "isWndProc": false
+    },
+    {
+      "name": "x86BiosCall",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export x86BiosCall()",
+      "isWndProc": false
+    },
+    {
+      "name": "x86BiosFreeBuffer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export x86BiosFreeBuffer()",
+      "isWndProc": false
+    },
+    {
+      "name": "x86BiosReadMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export x86BiosReadMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "x86BiosWriteMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export x86BiosWriteMemory()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntoskrnl.exe",
+      "functions": [
+        "MmUnmapIoSpace",
+        "MmMapIoSpace",
+        "EmpProviderRegister",
+        "KeBugCheckEx",
+        "RtlEqualString",
+        "DbgPrint",
+        "ExFreePoolWithTag",
+        "KeReleaseInStackQueuedSpinLock",
+        "KeReleaseSpinLock",
+        "KeAcquireInStackQueuedSpinLock",
+        "IoFreeMdl",
+        "KfRaiseIrql",
+        "MmSizeOfMdl",
+        "KeLowerIrql",
+        "PoSetHiberRange",
+        "KeAcquireSpinLockRaiseToDpc",
+        "ExQueueWorkItem",
+        "ExAllocatePoolWithTag",
+        "MmFreeContiguousMemory",
+        "ZwQueryValueKey",
+        "ZwClose",
+        "ZwOpenKey",
+        "IoBuildPartialMdl",
+        "IoAdapterObjectType",
+        "ObCreateObject",
+        "ObInsertObject",
+        "MmMapLockedPagesSpecifyCache",
+        "RtlNumberOfClearBits",
+        "RtlFindClearBitsAndSet",
+        "ObfDereferenceObject",
+        "RtlClearBits",
+        "ObReferenceObjectByPointer",
+        "KeInitializeSpinLock",
+        "IoAllocateMdl",
+        "KeSetEvent",
+        "KeWaitForSingleObject",
+        "KeInsertDeviceQueue",
+        "MmUnmapLockedPages",
+        "MmGetPhysicalAddress",
+        "MmAllocateContiguousNodeMemory",
+        "KeInitializeDeviceQueue",
+        "KeQueryGroupAffinity",
+        "PoFxActivateComponent",
+        "PoFxRegisterCoreDevice",
+        "PoFxStartDevicePowerManagement",
+        "KeRemoveDeviceQueue",
+        "KeGetRecommendedSharedDataAlignment",
+        "KeAcquireInStackQueuedSpinLockAtDpcLevel",
+        "KeGetCurrentProcessorNumberEx",
+        "InitializeSListHead",
+        "ExpInterlockedPushEntrySList",
+        "RtlSetAllBits",
+        "ExpInterlockedPopEntrySList",
+        "RtlInitializeBitMap",
+        "MmAllocatePagesForMdl",
+        "MmBuildMdlForNonPagedPool",
+        "MmFreeMappingAddress",
+        "MmMapLockedPagesWithReservedMapping",
+        "MmAllocateMappingAddress",
+        "MmUnmapReservedMapping",
+        "KeQueryMaximumProcessorCountEx",
+        "MmFreePagesFromMdl",
+        "KeReleaseInStackQueuedSpinLockFromDpcLevel",
+        "RtlInitUnicodeString",
+        "KeInitializeDpc",
+        "KeReleaseSpinLockFromDpcLevel",
+        "KeInsertQueueDpc",
+        "RtlCopyUnicodeString",
+        "KeAcquireSpinLockAtDpcLevel",
+        "_stricmp",
+        "KeSetSystemGroupAffinityThread",
+        "KeProcessorGroupAffinity",
+        "wcscpy_s",
+        "KeRevertToUserGroupAffinityThread",
+        "strncpy_s",
+        "RtlTimeFieldsToTime",
+        "ExSystemTimeToLocalTime",
+        "RtlTimeToTimeFields",
+        "ExLocalTimeToSystemTime",
+        "swprintf_s",
+        "RtlRaiseException",
+        "DbgPrintEx",
+        "HalPrivateDispatchTable",
+        "IoConnectInterruptEx",
+        "KeEnumerateNextProcessor",
+        "IoSetDevicePropertyData",
+        "KeGetProcessorIndexFromNumber",
+        "KeInitializeEnumerationContextFromGroup",
+        "ZwQueryLicenseValue",
+        "KeRemoveProcessorAffinityEx",
+        "KeGetProcessorNumberFromIndex",
+        "KeQueryActiveProcessorAffinity",
+        "KeInitializeAffinityEx",
+        "KeAddProcessorGroupAffinity",
+        "EmClientQueryRuleState",
+        "RtlInitString",
+        "KeAddProcessorAffinityEx",
+        "KeAddGroupAffinityEx",
+        "KeInitializeEnumerationContext",
+        "KeAndGroupAffinityEx",
+        "KeIsEmptyAffinityEx",
+        "KeAndAffinityEx",
+        "HalDispatchTable",
+        "ZwCreateKey",
+        "KeDispatchSecondaryInterrupt",
+        "ZwSetValueKey",
+        "KeInitializeSecondaryInterruptServices",
+        "KeFindConfigurationEntry",
+        "PoFxCompleteIdleCondition",
+        "RtlFindSetBitsAndClear",
+        "RtlNumberOfSetBitsUlongPtr",
+        "RtlSetBits",
+        "RtlTestBit",
+        "MmSystemRangeStart",
+        "WheaDeferredRecoveryService",
+        "KeInitializeInterrupt",
+        "IoReportHalResourceUsage",
+        "RtlCmEncodeMemIoResource",
+        "strstr",
+        "atoi",
+        "KeRegisterBugCheckCallback",
+        "MmUnlockPagableImageSection",
+        "RtlFindClearBits",
+        "MmLockPagableSectionByHandle",
+        "RtlAreBitsClear",
+        "RtlCopyMemoryNonTemporal",
+        "IoRegisterPlugPlayNotification",
+        "IoDeleteDevice",
+        "EtwRegister",
+        "IoGetDeviceObjectPointer",
+        "PoStartNextPowerIrp",
+        "KeQueryActiveProcessorCountEx",
+        "IofCompleteRequest",
+        "IoAttachDeviceToDeviceStack",
+        "ObfReferenceObject",
+        "IoCreateDriver",
+        "IoCreateDevice",
+        "IoReportDetectedDevice",
+        "IofCallDriver",
+        "MmLockPagableDataSection",
+        "KiBugCheckData",
+        "InbvCheckDisplayOwnership",
+        "KdPowerTransition",
+        "IoBuildDeviceIoControlRequest",
+        "PoSetFixedWakeSource",
+        "IoGetStackLimits",
+        "EtwEventEnabled",
+        "RtlSetBit",
+        "EtwWrite",
+        "RtlClearAllBits",
+        "_wcsicmp",
+        "KeInitializeTimer",
+        "KeSetTimerEx",
+        "KeSetProfileIrql",
+        "KeProfileInterruptWithSource",
+        "KeFindFirstSetRightGroupAffinity",
+        "KeQueryPrcbAddress",
+        "KeQuerySystemTimePrecise",
+        "KeQueryInterruptTimePrecise",
+        "wcstoul",
+        "ZwEnumerateValueKey",
+        "ZwQueryKey",
+        "_strupr",
+        "KeSetTargetProcessorDpcEx",
+        "RtlCompareMemory",
+        "IoGetDeviceProperty",
+        "_snwscanf_s",
+        "KeInvalidateRangeAllCaches",
+        "IoSetPartitionInformation",
+        "IoReadPartitionTable",
+        "IoWritePartitionTable",
+        "RtlFindFirstRunClear",
+        "RtlFindNextForwardRunClear",
+        "RtlIntegerToUnicodeString",
+        "KeIpiGenericCall",
+        "WheaReportHwError",
+        "WheaGetErrorSource",
+        "KeTryToAcquireSpinLockAtDpcLevel",
+        "KeInitializeTimerEx",
+        "MmGetSystemRoutineAddress",
+        "RtlQueryRegistryValues",
+        "WheaInitializeRecordHeader",
+        "WheaConfigureErrorSource",
+        "KeHwPolicyLocateResource",
+        "WheaAttemptPhysicalPageOffline",
+        "WheaInitializeDeferredRecoveryObject",
+        "WheaRequestDeferredRecovery",
+        "KeInitializeMutex",
+        "KeQueryTimeIncrement",
+        "longjmp",
+        "KeFindConfigurationNextEntry",
+        "ExRealTimeIsUniversal",
+        "KeForceEnableNx",
+        "KeLoadMTRR",
+        "KeStallWhileFrozen",
+        "PoGetProcessorIdleAccounting",
+        "KeGetClockOwner",
+        "KeGetNextClockTickDuration",
+        "KeGetClockTimerResolution",
+        "KeClockTimerPowerChange",
+        "KeClockInterruptNotify",
+        "ZwDeleteValueKey",
+        "KeInitializeEvent",
+        "ExAcquireFastMutex",
+        "strncmp",
+        "ObfReferenceObjectWithTag",
+        "ExReleaseFastMutex",
+        "ExAcquireSpinLockExclusive",
+        "ExReleaseSpinLockShared",
+        "qsort",
+        "ExReleaseSpinLockExclusive",
+        "ExAcquireSpinLockShared",
+        "IoBuildSynchronousFsdRequest",
+        "ObReferenceObjectByHandle",
+        "IoGetAttachedDeviceReference",
+        "ZwOpenFile",
+        "ZwPowerInformation",
+        "ExRegisterCallback",
+        "ExCreateCallback",
+        "wcsncpy_s",
+        "wcsncmp",
+        "KeSaveStateForHibernate",
+        "PsGetCurrentProcessId",
+        "KeCountSetBitsGroupAffinity",
+        "KeRemoveProcessorGroupAffinity",
+        "KeWriteProtectPAT",
+        "__chkstk",
+        "_setjmp",
+        "strcmp"
+      ]
+    },
+    {
+      "dll": "kdcom.dll",
+      "functions": [
+        "KdRestore"
+      ]
+    },
+    {
+      "dll": "PSHED.dll",
+      "functions": [
+        "PshedIsSystemWheaEnabled",
+        "PshedRetrieveErrorInfo",
+        "PshedMarkHiberPhase",
+        "PshedGetErrorSourceInfo"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "rva": "0x1b570",
+      "name": "HalAcpiGetTableEx"
+    },
+    {
+      "ordinal": 2,
+      "rva": "0x1b578",
+      "name": "HalAcquireDisplayOwnership"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x1c2a8",
+      "name": "HalAdjustResourceList"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0x66648",
+      "name": "HalAllProcessorsStarted"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x25620",
+      "name": "HalAllocateAdapterChannel"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0x6ce0",
+      "name": "HalAllocateCommonBuffer"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0x2582c",
+      "name": "HalAllocateCrashDumpRegisters"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0x60758",
+      "name": "HalAllocateHardwareCounters"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x62264",
+      "name": "HalAssignSlotResources"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0x37144",
+      "name": "HalBugCheckSystem"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0xfd64",
+      "name": "HalCalibratePerformanceCounter"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0x1b578",
+      "name": "HalClearSoftwareInterrupt"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0x5ca00",
+      "name": "HalConvertDeviceIdtToIrql"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0xbfa4",
+      "name": "HalDisableInterrupt"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0x1b578",
+      "name": "HalDisplayString"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0xffe0",
+      "name": "HalDmaAllocateCrashDumpRegistersEx"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0x10104",
+      "name": "HalDmaFreeCrashDumpRegistersEx"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0xc0c0",
+      "name": "HalEnableInterrupt"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x2aff8",
+      "name": "HalEnumerateEnvironmentVariablesEx"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0x1a594",
+      "name": "HalEnumerateProcessors"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x1c3d0",
+      "name": "HalFlushCommonBuffer"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x25cbc",
+      "name": "HalFreeCommonBuffer"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x607a4",
+      "name": "HalFreeHardwareCounters"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0x5cf08",
+      "name": "HalGetAdapter"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0x190c0",
+      "name": "HalGetBusData"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x8870",
+      "name": "HalGetBusDataByOffset"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0x2b2ec",
+      "name": "HalGetEnvironmentVariable"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x2b374",
+      "name": "HalGetEnvironmentVariableEx"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x19cd0",
+      "name": "HalGetInterruptTargetInformation"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x2c340",
+      "name": "HalGetInterruptVector"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x1a1c0",
+      "name": "HalGetMemoryCachingRequirements"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0xae20",
+      "name": "HalGetMessageRoutingInfo"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0xb028",
+      "name": "HalGetProcessorIdByNtNumber"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x1b528",
+      "name": "HalGetVectorInput"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x37c90",
+      "name": "HalHandleMcheck"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0x37ea4",
+      "name": "HalHandleNMI"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0x57064",
+      "name": "HalInitSystem"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0x105d0",
+      "name": "HalInitializeBios"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0x10214",
+      "name": "HalInitializeOnResume"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x136d0",
+      "name": "HalInitializeProcessor"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0x1b538",
+      "name": "HalIsHyperThreadingEnabled"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0x2f398",
+      "name": "HalMakeBeep"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0x8610",
+      "name": "HalPerformEndOfInterrupt"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x1b820",
+      "name": "HalProcessorIdle"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x1b578",
+      "name": "HalQueryDisplayParameters"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0x2b4c8",
+      "name": "HalQueryEnvironmentVariableInfoEx"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x14720",
+      "name": "HalQueryMaximumProcessorCount"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0xa520",
+      "name": "HalQueryRealTimeClock"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0x2591c",
+      "name": "HalReadDmaCounter"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0x2aff0",
+      "name": "HalRegisterDynamicProcessor"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0x69a24",
+      "name": "HalRegisterErrataCallbacks"
+    },
+    {
+      "ordinal": 52,
+      "rva": "0x666e4",
+      "name": "HalReportResourceUsage"
+    },
+    {
+      "ordinal": 53,
+      "rva": "0x5a60",
+      "name": "HalRequestClockInterrupt"
+    },
+    {
+      "ordinal": 54,
+      "rva": "0x2d1e4",
+      "name": "HalRequestDeferredRecoveryServiceInterrupt"
+    },
+    {
+      "ordinal": 55,
+      "rva": "0x6010",
+      "name": "HalRequestIpi"
+    },
+    {
+      "ordinal": 56,
+      "rva": "0x2d20c",
+      "name": "HalRequestIpiSpecifyVector"
+    },
+    {
+      "ordinal": 57,
+      "rva": "0x5f20",
+      "name": "HalRequestSoftwareInterrupt"
+    },
+    {
+      "ordinal": 58,
+      "rva": "0x2f74c",
+      "name": "HalReturnToFirmware"
+    },
+    {
+      "ordinal": 59,
+      "rva": "0x2d2b0",
+      "name": "HalSendNMI"
+    },
+    {
+      "ordinal": 60,
+      "rva": "0x64d0",
+      "name": "HalSendSoftwareInterrupt"
+    },
+    {
+      "ordinal": 61,
+      "rva": "0x35f38",
+      "name": "HalSetBusData"
+    },
+    {
+      "ordinal": 62,
+      "rva": "0x19f60",
+      "name": "HalSetBusDataByOffset"
+    },
+    {
+      "ordinal": 63,
+      "rva": "0x1b578",
+      "name": "HalSetDisplayParameters"
+    },
+    {
+      "ordinal": 64,
+      "rva": "0x2b5a4",
+      "name": "HalSetEnvironmentVariable"
+    },
+    {
+      "ordinal": 65,
+      "rva": "0x2b668",
+      "name": "HalSetEnvironmentVariableEx"
+    },
+    {
+      "ordinal": 66,
+      "rva": "0x2c04c",
+      "name": "HalSetProfileInterval"
+    },
+    {
+      "ordinal": 67,
+      "rva": "0x9440",
+      "name": "HalSetRealTimeClock"
+    },
+    {
+      "ordinal": 68,
+      "rva": "0x2ca70",
+      "name": "HalStartDynamicProcessor"
+    },
+    {
+      "ordinal": 69,
+      "rva": "0xe9e0",
+      "name": "HalStartNextProcessor"
+    },
+    {
+      "ordinal": 70,
+      "rva": "0x9950",
+      "name": "HalStartProfileInterrupt"
+    },
+    {
+      "ordinal": 71,
+      "rva": "0x9b30",
+      "name": "HalStopProfileInterrupt"
+    },
+    {
+      "ordinal": 72,
+      "rva": "0x1c2a8",
+      "name": "HalSystemVectorDispatchEntry"
+    },
+    {
+      "ordinal": 73,
+      "rva": "0x1053c",
+      "name": "HalTranslateBusAddress"
+    },
+    {
+      "ordinal": 74,
+      "rva": "0xff34",
+      "name": "IoFlushAdapterBuffers"
+    },
+    {
+      "ordinal": 75,
+      "rva": "0x257cc",
+      "name": "IoFreeAdapterChannel"
+    },
+    {
+      "ordinal": 76,
+      "rva": "0x257fc",
+      "name": "IoFreeMapRegisters"
+    },
+    {
+      "ordinal": 77,
+      "rva": "0xfe3c",
+      "name": "IoMapTransfer"
+    },
+    {
+      "ordinal": 78,
+      "rva": "0x62234",
+      "name": "IoReadPartitionTable"
+    },
+    {
+      "ordinal": 79,
+      "rva": "0x62244",
+      "name": "IoSetPartitionInformation"
+    },
+    {
+      "ordinal": 80,
+      "rva": "0x62254",
+      "name": "IoWritePartitionTable"
+    },
+    {
+      "ordinal": 81,
+      "rva": "0x4a2e8",
+      "name": "KdComPortInUse"
+    },
+    {
+      "ordinal": 82,
+      "rva": "0x4a2e0",
+      "name": "KdHvComPortInUse"
+    },
+    {
+      "ordinal": 83,
+      "rva": "0x1b578",
+      "name": "KeFlushWriteBuffer"
+    },
+    {
+      "ordinal": 84,
+      "rva": "0x5340",
+      "name": "KeQueryPerformanceCounter"
+    },
+    {
+      "ordinal": 85,
+      "rva": "0x5590",
+      "name": "KeStallExecutionProcessor"
+    },
+    {
+      "ordinal": 86,
+      "rva": "0x1a35c",
+      "name": "x86BiosAllocateBuffer"
+    },
+    {
+      "ordinal": 87,
+      "rva": "0x10a9c",
+      "name": "x86BiosCall"
+    },
+    {
+      "ordinal": 88,
+      "rva": "0x1a39c",
+      "name": "x86BiosFreeBuffer"
+    },
+    {
+      "ordinal": 89,
+      "rva": "0x112a8",
+      "name": "x86BiosReadMemory"
+    },
+    {
+      "ordinal": 90,
+      "rva": "0x10e50",
+      "name": "x86BiosWriteMemory"
+    }
+  ],
+  "ntfsSourcePath": "Windows/System32/hal.dll"
+}

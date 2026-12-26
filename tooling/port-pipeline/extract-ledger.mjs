@@ -9,6 +9,7 @@
 //   node tooling/port-pipeline/extract-ledger.mjs --pe=/path/to/app.exe [--binary=app.exe] [--ida-funcs=funcs.json]
 //   node tooling/port-pipeline/extract-ledger.mjs --vab=<bundle-id> [--binary=app.exe] [--ida-funcs=funcs.json]
 
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -882,13 +883,24 @@ function parsePeBinary(buf) {
 		throw new Error('Missing PE\\0\\0 signature');
 	}
 
+	const sha256 = createHash('sha256').update(buf).digest('hex');
+	const machine = buf.readUInt16LE(peOff + 4);
+	const machineHex = `0x${machine.toString(16)}`;
 	const numSections = buf.readUInt16LE(peOff + 6);
+	const timeDateStamp = buf.readUInt32LE(peOff + 8);
 	const optHeaderSize = buf.readUInt16LE(peOff + 20);
 	const optOff = peOff + 24;
-	const magic = buf.readUInt16LE(optOff);
+	const magic = optOff + 2 <= buf.length ? buf.readUInt16LE(optOff) : 0;
 	const isPe64 = magic === 0x20b;
+	const format = isPe64 ? 'PE32+' : (magic === 0x10b ? 'PE32' : `unknown(0x${magic.toString(16)})`);
+	const imageBase = isPe64
+		? (optOff + 32 <= buf.length ? `0x${buf.readBigUInt64LE(optOff + 24).toString(16)}` : null)
+		: (optOff + 32 <= buf.length ? `0x${buf.readUInt32LE(optOff + 28).toString(16)}` : null);
+	const sizeOfImage = optOff + 60 <= buf.length ? buf.readUInt32LE(optOff + 56) : null;
 	const ddBase = optOff + (isPe64 ? 112 : 96);
-	const numDd = buf.readUInt32LE(optOff + (isPe64 ? 108 : 92));
+	const numDd = optOff + (isPe64 ? 112 : 96) <= buf.length
+		? buf.readUInt32LE(optOff + (isPe64 ? 108 : 92))
+		: 0;
 
 	const readDd = (idx) => {
 		if (idx >= numDd || ddBase + (idx + 1) * 8 > buf.length) return { rva: 0, size: 0 };
@@ -914,9 +926,9 @@ function parsePeBinary(buf) {
 
 	const rvaToOff = (rva) => {
 		for (const sec of sections) {
-			const span = Math.max(sec.virtualSize, sec.rawSize);
-			if (rva >= sec.virtualAddress && rva < sec.virtualAddress + span) {
-				const off = sec.rawPtr + (rva - sec.virtualAddress);
+			const rel = rva - sec.virtualAddress;
+			if (rel >= 0 && rel < sec.rawSize) {
+				const off = sec.rawPtr + rel;
 				if (off >= 0 && off < buf.length) return off;
 			}
 		}
@@ -1057,7 +1069,17 @@ function parsePeBinary(buf) {
 		walkDir(rsrcBase, 0, {});
 	}
 
-	return { imports, exportedFunctions, dialogs, menus, strings };
+	const meta = {
+		sha256,
+		machine: machineHex,
+		machineId: machine,
+		format,
+		timeDateStamp,
+		sizeOfImage,
+		imageBase,
+	};
+
+	return { meta, imports, exportedFunctions, dialogs, menus, strings };
 }
 
 function parsePeStringBlock(slice, blockId) {
@@ -1294,22 +1316,89 @@ function parsePeDialogResource(slice, id) {
 	};
 }
 
+function normalizeHexVa(raw) {
+	if (raw === undefined || raw === null || raw === '') return null;
+	if (typeof raw === 'bigint') return `0x${raw.toString(16)}`;
+	if (typeof raw === 'number' && Number.isFinite(raw)) return `0x${Math.trunc(raw).toString(16)}`;
+	const s = String(raw).trim();
+	if (!s) return null;
+	return s.startsWith('0x') || s.startsWith('0X') ? `0x${s.slice(2).toLowerCase()}` : s;
+}
+
+function normalizeJumpTables(raw) {
+	if (!Array.isArray(raw)) return null;
+	return raw
+		.filter((jt) => jt && typeof jt === 'object')
+		.map((jt) => {
+			const entry = {};
+			const va = normalizeHexVa(jt.branch_va ?? jt.src_va ?? jt.va ?? jt.addr ?? jt.ea);
+			if (va !== null) entry.va = va;
+			if (Array.isArray(jt.targets)) {
+				entry.targets = jt.targets.map((t) => normalizeHexVa(t)).filter((t) => t !== null);
+			}
+			if (typeof jt.size === 'number' && Number.isFinite(jt.size)) entry.size = jt.size;
+			if (typeof jt.default === 'string' || typeof jt.default === 'number' || typeof jt.default === 'bigint') {
+				const defVa = normalizeHexVa(jt.default);
+				if (defVa !== null) entry.default = defVa;
+			}
+			return entry;
+		});
+}
+
+function normalizeIatSyms(raw) {
+	if (!Array.isArray(raw)) return null;
+	return [...new Set(raw.map((s) => String(s || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+function computeDeltaDedupKey(machine, relocStrippedCfgHash, iatSyms) {
+	if (!machine || !relocStrippedCfgHash) return null;
+	const normMachine = String(machine).trim().toLowerCase();
+	const normHash = String(relocStrippedCfgHash).trim().toLowerCase();
+	if (!normMachine || !normHash) return null;
+	const normSyms = normalizeIatSyms(iatSyms) || [];
+	const canonical = JSON.stringify({
+		machine: normMachine,
+		reloc_stripped_cfg_hash: normHash,
+		iat_syms: normSyms,
+	});
+	return {
+		machine: normMachine,
+		reloc_stripped_cfg_hash: normHash,
+		iat_syms: normSyms,
+		key: createHash('sha256').update(canonical).digest('hex'),
+	};
+}
+
 function loadIdaFunctions(idaPath) {
 	if (!idaPath) return [];
 	const parsed = JSON.parse(readFileSync(idaPath, 'utf8'));
 	const list = Array.isArray(parsed) ? parsed : (parsed.funcs || parsed.functions || []);
 	return list
 		.map((f) => {
-			const name = String(f.name || f.symbol || '').trim();
+			if (!f || typeof f !== 'object') return null;
+			const va = normalizeHexVa(f.va ?? f.addr ?? f.ea);
+			const rawName = String(f.name || f.symbol || '').trim();
+			const name = rawName || (va ? `sub_${va.slice(2)}` : '');
 			if (!name) return null;
 			const sig = String(f.signature || f.prototype || `${name}()`).trim();
-			return {
+			const entry = {
 				name,
-				file: f.file || (f.addr || f.ea ? `ida:${f.addr || f.ea}` : '<ida-pro>'),
+				file: f.file || (va ? `ida:${va}` : '<ida-pro>'),
 				line: Number(f.line || 0),
 				signature: sig,
 				isWndProc: Boolean(f.isWndProc) || isLikelyWndProc(name, sig),
 			};
+			if (va !== null) entry.va = va;
+			if (typeof f.size === 'number' && Number.isFinite(f.size)) entry.size = f.size;
+			if (typeof f.cfg_hash === 'string' && f.cfg_hash.trim()) entry.cfg_hash = f.cfg_hash.trim().toLowerCase();
+			if (typeof f.reloc_stripped_cfg_hash === 'string' && f.reloc_stripped_cfg_hash.trim()) {
+				entry.reloc_stripped_cfg_hash = f.reloc_stripped_cfg_hash.trim().toLowerCase();
+			}
+			const jumpTables = normalizeJumpTables(f.jump_tables);
+			if (jumpTables !== null) entry.jump_tables = jumpTables;
+			const iatSyms = normalizeIatSyms(f.iat_syms);
+			if (iatSyms !== null) entry.iat_syms = iatSyms;
+			return entry;
 		})
 		.filter(Boolean);
 }
@@ -1317,7 +1406,15 @@ function loadIdaFunctions(idaPath) {
 function extractPeLedger(buf, binary, sourceKind, sourcePath, idaFuncsPath) {
 	const pe = parsePeBinary(buf);
 	const idaFuncs = loadIdaFunctions(idaFuncsPath);
-	const functions = idaFuncs.length > 0 ? idaFuncs : pe.exportedFunctions;
+	const rawFunctions = idaFuncs.length > 0 ? idaFuncs : pe.exportedFunctions;
+	const functions = rawFunctions.map((fn) => {
+		const hashSource = fn.reloc_stripped_cfg_hash || null;
+		const dedup = hashSource
+			? computeDeltaDedupKey(pe.meta.machine, hashSource, fn.iat_syms || [])
+			: null;
+		if (!dedup) return fn;
+		return { ...fn, deltaDedup: dedup };
+	});
 
 	// Collect numeric menu command IDs from RT_MENU into commandIds
 	const cmdSet = new Map();
@@ -1341,18 +1438,31 @@ function extractPeLedger(buf, binary, sourceKind, sourcePath, idaFuncsPath) {
 
 	const commandIds = [...cmdSet.values()].sort((a, b) => a.id.localeCompare(b.id));
 	const totalImports = pe.imports.reduce((sum, imp) => sum + imp.functions.length, 0);
+	const hashedFunctions = functions.filter((f) => Boolean(f.deltaDedup?.key)).length;
+	const uniqueDedupKeys = new Set(functions.map((f) => f.deltaDedup?.key).filter(Boolean)).size;
+	const idaCfgFunctions = functions.filter((f) => Boolean(f.cfg_hash || f.reloc_stripped_cfg_hash)).length;
 
 	return {
-		schemaVersion: 1,
+		schemaVersion: 2,
 		binary,
 		sourceKind,
 		sourcePath,
 		idaAttached: idaFuncs.length > 0,
 		generatedAt: new Date().toISOString(),
+		pe: pe.meta,
+		deltaDedup: {
+			schema: ['machine', 'reloc_stripped_cfg_hash', 'iat_syms'],
+			algorithm: 'sha256',
+			hashedFunctions,
+			uniqueKeys: uniqueDedupKeys,
+			totalFunctions: functions.length,
+		},
 		summary: {
 			sourceFiles: 0,
 			rcFiles: 0,
 			functions: functions.length,
+			idaCfgFunctions,
+			hashedFunctions,
 			wndProcs: functions.filter((f) => f.isWndProc).length,
 			wmMessages: 0,
 			commandIds: commandIds.length,
@@ -1417,6 +1527,7 @@ function readVabBinaries(vabArg, bundlesDir) {
 
 function parseArgs(argv) {
 	const opts = {
+		help: false,
 		nt51Core: false,
 		nt51Specs: [],
 		pePath: null,
@@ -1428,7 +1539,8 @@ function parseArgs(argv) {
 		bundlesDir: DEFAULT_BUNDLES_DIR,
 	};
 	for (const arg of argv) {
-		if (arg === '--nt51-core') opts.nt51Core = true;
+		if (arg === '--help' || arg === '-h') opts.help = true;
+		else if (arg === '--nt51-core') opts.nt51Core = true;
 		else if (arg.startsWith('--nt51=')) opts.nt51Specs.push(arg.slice('--nt51='.length));
 		else if (arg.startsWith('--pe=')) opts.pePath = arg.slice('--pe='.length);
 		else if (arg.startsWith('--vab=')) opts.vabId = arg.slice('--vab='.length);
@@ -1439,6 +1551,32 @@ function parseArgs(argv) {
 		else if (arg.startsWith('--bundles-dir=')) opts.bundlesDir = resolve(arg.slice('--bundles-dir='.length));
 	}
 	return opts;
+}
+
+function printUsage(stream = process.stdout) {
+	stream.write(
+		[
+			'Usage: node tooling/port-pipeline/extract-ledger.mjs <mode> [options]',
+			'',
+			'Modes:',
+			'  --nt51-core                 Extract ledgers for core NT 5.1 components',
+			'  --nt51=<binary>:<path>      Extract ledger from an NT 5.1 source directory',
+			'  --pe=<path>                 Extract PE ledger (sha256, machine, timeDateStamp, sizeOfImage, imageBase)',
+			'  --vab=<bundle-id|path>      Extract PE ledger(s) from a VAB1 app bundle',
+			'',
+			'Options:',
+			'  --binary=<name>             Override output binary name',
+			'  --ida-funcs=<path>          Optional IDA JSON ({ va, size, cfg_hash, reloc_stripped_cfg_hash, jump_tables, iat_syms })',
+			'  --out-dir=<dir>             Output directory (default: tooling/port-ledgers)',
+			'  --nt51-root=<dir>           NT 5.1 source root',
+			'  --bundles-dir=<dir>         VAB1 bundles directory',
+			'  --help, -h                  Show this help and exit',
+			'',
+			'Delta-dedup cache key schema (per PE function with reloc_stripped_cfg_hash):',
+			'  sha256(canonical_json({ machine, reloc_stripped_cfg_hash, iat_syms }))',
+			'',
+		].join('\n'),
+	);
 }
 
 function writeLedger(outDir, ledger) {
@@ -1460,6 +1598,10 @@ function printLedgerSummary(ledger, outPath) {
 
 function main() {
 	const opts = parseArgs(process.argv.slice(2));
+	if (opts.help) {
+		printUsage(process.stdout);
+		return;
+	}
 	const tasks = [];
 
 	if (opts.nt51Core) {

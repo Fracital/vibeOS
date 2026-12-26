@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "MSDOS.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/MSDOS.EXE",
+  "size": 1,
+  "sha256": "ae3f4619b0413d70d3004b9131c3752153074e45725be13b9a148978895e359e",
+  "format": "PLACEHOLDER_1B",
+  "header": null,
+  "generatedAt": "2026-12-26T05:33:39.420Z"
+}

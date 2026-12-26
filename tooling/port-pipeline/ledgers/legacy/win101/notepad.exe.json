@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "NOTEPAD.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/NOTEPAD.EXE",
+  "size": 18544,
+  "sha256": "71f5a1024e488b69ccd22d64b75a9fb83c8258502bc6e7892573f2b50b6d89e5",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "1:afc",
+    "initialStack": "a:0",
+    "segmentCount": 10,
+    "moduleRefCount": 4,
+    "moduleName": "NOTEPAD",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER",
+      "KEYBOARD"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.420Z"
+}

@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 2,
+  "binary": "calc.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win11/pe/calc.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:53.685Z",
+  "pe": {
+    "sha256": "9c2c8a8588fe6db09c09337e78437cb056cd557db1bcf5240112cbfb7b600efb",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 2074166586,
+    "sizeOfImage": 45056,
+    "imageBase": "0x140000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 33
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "ShellExecuteW"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "GetCurrentThreadId",
+        "GetSystemTimeAsFileTime",
+        "GetTickCount",
+        "RtlCaptureContext",
+        "GetCurrentProcessId",
+        "RtlVirtualUnwind",
+        "UnhandledExceptionFilter",
+        "SetUnhandledExceptionFilter",
+        "GetCurrentProcess",
+        "TerminateProcess",
+        "QueryPerformanceCounter",
+        "RtlLookupFunctionEntry"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "__setusermatherr",
+        "_initterm",
+        "__C_specific_handler",
+        "_wcmdln",
+        "_fmode",
+        "_commode",
+        "?terminate@@YAXXZ",
+        "_cexit",
+        "__wgetmainargs",
+        "_amsg_exit",
+        "_XcptFilter",
+        "exit",
+        "__set_app_type",
+        "_exit"
+      ]
+    },
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "EventSetInformation",
+        "EventWriteTransfer",
+        "EventRegister"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "Sleep"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "GetStartupInfoW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetModuleHandleW"
+      ]
+    }
+  ]
+}

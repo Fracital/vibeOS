@@ -107,6 +107,16 @@ if (!isMainThread) {
 							rmSync(join(outDir, f));
 						}
 					}
+					let timeDateStamp = 0;
+					let sizeOfImage = 0;
+					if (peBytes.byteLength >= 0x40 && peBytes[0] === 0x4d && peBytes[1] === 0x5a) {
+						const dv = new DataView(peBytes.buffer, peBytes.byteOffset, peBytes.byteLength);
+						const eLfanew = dv.getUint32(0x3c, true);
+						if (eLfanew + 0x58 <= peBytes.byteLength && dv.getUint32(eLfanew, true) === 0x0000_4550) {
+							timeDateStamp = dv.getUint32(eLfanew + 4 + 4, true) >>> 0;
+							sizeOfImage = dv.getUint32(eLfanew + 24 + 56, true) >>> 0;
+						}
+					}
 					res = {
 						kind: 'ok',
 						entry: {
@@ -121,6 +131,8 @@ if (!isMainThread) {
 							wasmBytes: parts.reduce((a, p) => a + p.wasmBytes, 0),
 							compressedBytes: parts.reduce((a, p) => a + p.compressedBytes, 0),
 							preferredImageBase: compiled.preferredImageBase,
+							timeDateStamp,
+							sizeOfImage,
 							hasRelocs: compiled.hasRelocs,
 							relocCandidates: compiled.relocCandidates,
 							relocCandidatesKept: compiled.relocCandidatesKept,

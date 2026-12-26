@@ -34,6 +34,15 @@ fn main() {
 		println!("cargo:rustc-link-lib=brotlidec");
 	}
 	println!("cargo:rustc-link-lib=m");
+	println!("cargo::rustc-check-cfg=cfg(has_knwp2)");
+	let knwp2_dir = std::path::Path::new("/home/dev/src/krunkbots/c/knwp2");
+	let knwp2_lib = knwp2_dir.join("libknwp2.a");
+	if knwp2_lib.is_file() {
+		println!("cargo:rerun-if-changed={}", knwp2_lib.display());
+		println!("cargo:rustc-link-search=native={}", knwp2_dir.display());
+		println!("cargo:rustc-link-lib=static=knwp2");
+		println!("cargo:rustc-cfg=has_knwp2");
+	}
 
 	let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 	let repo_root = manifest.join("../../..").canonicalize().ok();

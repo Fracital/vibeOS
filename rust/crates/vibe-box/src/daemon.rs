@@ -2530,6 +2530,61 @@ mod tests {
 	}
 
 	#[test]
+	fn oracle_trace_v1_record_serializes_and_validates() {
+		let delta = OracleMemDelta::from_bytes(0x0040_2000, &[0xde, 0xad, 0xbe, 0xef]);
+		assert_eq!(delta.addr, "0x402000");
+		assert_eq!(delta.hex, "deadbeef");
+
+		let hash = oracle_cpu_post_hash(0x0040_1000, 0x0001_0000, 3, 42);
+		let record = OracleTraceV1Record::new(
+			0x0040_1000,
+			"kernel32.dll!GetModuleHandleW",
+			[0, 1, 2, 3, 4, 5],
+			0x0040_0000,
+			vec![delta],
+			hash,
+		);
+		let v = serde_json::to_value(&record).unwrap();
+		assert_eq!(v["pc"], "0x401000");
+		assert_eq!(v["thunk"], "kernel32.dll!GetModuleHandleW");
+		assert_eq!(v["args"].as_array().unwrap().len(), 6);
+		assert_eq!(v["ret"], 0x0040_0000);
+		assert_eq!(v["out_mem_deltas"][0]["addr"], "0x402000");
+		assert_eq!(v["out_mem_deltas"][0]["hex"], "deadbeef");
+		let hash_str = v["cpu_post_hash"].as_str().unwrap();
+		assert_eq!(hash_str.len(), 16);
+		assert!(hash_str.chars().all(|c| c.is_ascii_hexdigit()));
+
+		// Round-trip validation through verify-port.mjs --diff-oracle when available.
+		let verify_script = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.join("../../../tooling/port-pipeline/verify-port.mjs");
+		if verify_script.exists() {
+			let tmp_path = std::env::temp_dir()
+				.join(format!("vibebox-oracle-trace-v1-test-{}.json", std::process::id()));
+			let payload = serde_json::to_string_pretty(&json!({ "entries": [record] })).unwrap();
+			std::fs::write(&tmp_path, payload).unwrap();
+			let output = Command::new("node")
+				.arg(&verify_script)
+				.arg("--diff-oracle")
+				.arg(&tmp_path)
+				.output();
+			let _ = std::fs::remove_file(&tmp_path);
+			let out = output.expect("failed to execute node verify-port.mjs");
+			assert!(
+				out.status.success(),
+				"verify-port.mjs --diff-oracle failed:\nstdout: {}\nstderr: {}",
+				String::from_utf8_lossy(&out.stdout),
+				String::from_utf8_lossy(&out.stderr)
+			);
+			assert!(
+				String::from_utf8_lossy(&out.stdout).contains("[PASS] Oracle Trace Schema v1 valid"),
+				"unexpected stdout: {}",
+				String::from_utf8_lossy(&out.stdout)
+			);
+		}
+	}
+
+	#[test]
 	fn base64_vectors() {
 		assert_eq!(base64_encode(b""), "");
 		assert_eq!(base64_encode(b"f"), "Zg==");
@@ -2939,6 +2994,10 @@ impl VmWorker {
 			.and_then(|v| v.as_str())
 			.unwrap_or("")
 			.to_ascii_lowercase();
+		let schema_v1 = params
+			.get("schema_v1")
+			.and_then(|v| v.as_bool())
+			.unwrap_or(false);
 		let eng = self.engine.as_mut().ok_or("VM engine unavailable")?;
 		let stats = eng.extra_stats();
 		let probe = eng.profile_probe();
@@ -2947,7 +3006,7 @@ impl VmWorker {
 			.filter(|l| filter.is_empty() || l.to_ascii_lowercase().contains(&filter))
 			.map(|s| s.to_string())
 			.collect();
-		Ok(json!({
+		let mut resp = json!({
 			"vm_id": self.vm_id,
 			"filter": filter,
 			"lines": lines,
@@ -2957,6 +3016,131 @@ impl VmWorker {
 			"cr3": format!("0x{:x}", probe.cr3),
 			"cpl": probe.cpl,
 			"instructions": self.total_instructions,
-		}))
+		});
+		if schema_v1 {
+			let cpu_hash = oracle_cpu_post_hash(probe.rip, probe.cr3, probe.cpl, self.total_instructions);
+			let records: Vec<OracleTraceV1Record> = if lines.is_empty() {
+				let label = if filter.is_empty() {
+					"dbg_trace_dll"
+				} else {
+					filter.as_str()
+				};
+				vec![OracleTraceV1Record::new(
+					probe.rip,
+					label,
+					[0; 6],
+					0,
+					Vec::new(),
+					cpu_hash,
+				)]
+			} else {
+				lines
+					.iter()
+					.filter_map(|line| {
+						let thunk = line.trim();
+						if thunk.is_empty() {
+							None
+						} else {
+							Some(OracleTraceV1Record::new(
+								probe.rip,
+								thunk,
+								[0; 6],
+								0,
+								Vec::new(),
+								cpu_hash,
+							))
+						}
+					})
+					.collect()
+			};
+			let records = if records.is_empty() {
+				vec![OracleTraceV1Record::new(
+					probe.rip,
+					"dbg_trace_dll",
+					[0; 6],
+					0,
+					Vec::new(),
+					cpu_hash,
+				)]
+			} else {
+				records
+			};
+			if let Some(obj) = resp.as_object_mut() {
+				obj.insert("schema_version".to_string(), json!(1));
+				obj.insert(
+					"oracle_trace_v1".to_string(),
+					serde_json::to_value(&records)
+						.map_err(|e| format!("failed to serialize oracle_trace_v1: {e}"))?,
+				);
+			}
+		}
+		Ok(resp)
 	}
+}
+
+/// Memory delta entry for Oracle Trace Schema v1 (`out_mem_deltas[]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OracleMemDelta {
+	pub addr: String,
+	pub hex: String,
+}
+
+impl OracleMemDelta {
+	pub fn from_bytes(addr: u64, bytes: &[u8]) -> Self {
+		let mut hex = String::with_capacity(bytes.len() * 2);
+		for b in bytes {
+			hex.push_str(&format!("{b:02x}"));
+		}
+		Self {
+			addr: format!("0x{addr:x}"),
+			hex,
+		}
+	}
+}
+
+/// Oracle Trace Schema v1 record compatible with `tooling/port-pipeline/verify-port.mjs --diff-oracle`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OracleTraceV1Record {
+	pub pc: String,
+	pub thunk: String,
+	pub args: [u64; 6],
+	pub ret: u64,
+	pub out_mem_deltas: Vec<OracleMemDelta>,
+	pub cpu_post_hash: String,
+}
+
+impl OracleTraceV1Record {
+	pub fn new(
+		pc: u64,
+		thunk: impl Into<String>,
+		args: [u64; 6],
+		ret: u64,
+		out_mem_deltas: Vec<OracleMemDelta>,
+		cpu_post_hash: u64,
+	) -> Self {
+		Self {
+			pc: format!("0x{pc:x}"),
+			thunk: thunk.into(),
+			args,
+			ret,
+			out_mem_deltas,
+			cpu_post_hash: format!("{cpu_post_hash:016x}"),
+		}
+	}
+}
+
+/// Compute a deterministic 64-bit FNV-1a post-call CPU state hash for Oracle Trace Schema v1.
+pub fn oracle_cpu_post_hash(rip: u64, cr3: u64, cpl: u8, instructions: u64) -> u64 {
+	let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+	let mut mix = |bytes: &[u8]| {
+		for &b in bytes {
+			h ^= b as u64;
+			h = h.wrapping_mul(0x0000_0100_0000_01b3);
+		}
+	};
+	mix(&rip.to_le_bytes());
+	mix(&cr3.to_le_bytes());
+	mix(&[cpl]);
+	mix(&instructions.to_le_bytes());
+	h
 }

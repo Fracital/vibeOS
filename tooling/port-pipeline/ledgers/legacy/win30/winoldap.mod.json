@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "winoldap.mod",
+  "guestPath": "WINDOWS/SYSTEM/WINOLDAP.MOD",
+  "size": 41904,
+  "sha256": "39e8ae182dad94f0d7987e6c0b7620fd3bcd2a4bfcaff8e685dc1568c0188b8b",
+  "sourcePacks": [
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "SYSTEM",
+      "functions": []
+    },
+    {
+      "dll": "COMM",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

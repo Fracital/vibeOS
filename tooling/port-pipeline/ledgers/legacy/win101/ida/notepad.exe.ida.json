@@ -1,0 +1,251 @@
+{
+  "binary": "notepad.exe",
+  "source_file": "NOTEPAD.EXE",
+  "sha256": "71f5a1024e488b69ccd22d64b75a9fb83c8258502bc6e7892573f2b50b6d89e5",
+  "machine": "NE",
+  "entry_ea": "0xafc",
+  "segment_count": 14,
+  "function_count": 34,
+  "analysis_seconds": 1.05,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x481",
+      "size": 26,
+      "name": "NPWNDPROC",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x7d5",
+      "size": 98,
+      "name": "NOTEPAD_28",
+      "insn_count": 29,
+      "cfg_hash": "6b1af235faecde3f"
+    },
+    {
+      "va": "0x9e6",
+      "size": 86,
+      "name": "NOTEPAD_29",
+      "insn_count": 57,
+      "cfg_hash": "6aa5c8ce1a0576b6"
+    },
+    {
+      "va": "0xa3c",
+      "size": 63,
+      "name": "NOTEPAD_30",
+      "insn_count": 31,
+      "cfg_hash": "a93cb886aec7a9c2"
+    },
+    {
+      "va": "0xa7b",
+      "size": 70,
+      "name": "NOTEPAD_31",
+      "insn_count": 28,
+      "cfg_hash": "bf526f17d49e110a"
+    },
+    {
+      "va": "0xd44",
+      "size": 1,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x11c0",
+      "size": 115,
+      "name": "FNABORTPROC",
+      "insn_count": 49,
+      "cfg_hash": "0959ed5651a54d1b"
+    },
+    {
+      "va": "0x1233",
+      "size": 144,
+      "name": "FNABORTDLGPROC",
+      "insn_count": 20,
+      "cfg_hash": "bacaf11aeb4566fe"
+    },
+    {
+      "va": "0x1cf0",
+      "size": 54,
+      "name": "NOTEPAD_15",
+      "insn_count": 23,
+      "cfg_hash": "dc9f306645684425"
+    },
+    {
+      "va": "0x1f50",
+      "size": 124,
+      "name": "FNFIND",
+      "insn_count": 14,
+      "cfg_hash": "20b35c6e53420a15"
+    },
+    {
+      "va": "0x206f",
+      "size": 94,
+      "name": "NOTEPAD_17",
+      "insn_count": 29,
+      "cfg_hash": "94c85ded2ed9cd4a"
+    },
+    {
+      "va": "0x2214",
+      "size": 3,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x2630",
+      "size": 133,
+      "name": "NOTEPAD_20",
+      "insn_count": 46,
+      "cfg_hash": "b397462a283fa61e"
+    },
+    {
+      "va": "0x29cc",
+      "size": 3,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x29cf",
+      "size": 73,
+      "name": "NOTEPAD_32",
+      "insn_count": 28,
+      "cfg_hash": "2ff72c89a12877c1"
+    },
+    {
+      "va": "0x2c24",
+      "size": 103,
+      "name": "NOTEPAD_25",
+      "insn_count": 49,
+      "cfg_hash": "f86d120e9931e6b9"
+    },
+    {
+      "va": "0x3134",
+      "size": 1,
+      "name": "LOCALLOCK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x313e",
+      "size": 1,
+      "name": "MAKEPROCINSTANCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x313f",
+      "size": 1,
+      "name": "FREEPROCINSTANCE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3143",
+      "size": 1,
+      "name": "RESERVED1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3144",
+      "size": 1,
+      "name": "RESERVED2",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3145",
+      "size": 1,
+      "name": "RESERVED3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x314c",
+      "size": 1,
+      "name": "LSTRCPY",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x314d",
+      "size": 1,
+      "name": "LSTRLEN",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3153",
+      "size": 1,
+      "name": "DELETEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3169",
+      "size": 1,
+      "name": "SETWINDOWTEXT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3174",
+      "size": 1,
+      "name": "DIALOGBOX",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3177",
+      "size": 1,
+      "name": "ISDIALOGMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3178",
+      "size": 1,
+      "name": "GETDLGITEM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3187",
+      "size": 1,
+      "name": "SENDMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3188",
+      "size": 1,
+      "name": "TRANSLATEMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x3194",
+      "size": 1,
+      "name": "GETMENU",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x31a0",
+      "size": 1,
+      "name": "ANSITOOEM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x31a1",
+      "size": 1,
+      "name": "OEMTOANSI",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

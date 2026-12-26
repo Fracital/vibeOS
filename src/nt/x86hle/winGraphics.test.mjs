@@ -760,3 +760,393 @@ test('wglMakeCurrent restores missing saved hglrc under exact handle with window
 	assert.notEqual(nextHglrc, savedHglrc);
 	assert.ok(nextHglrc > savedHglrc);
 });
+
+function makeFakeWebGL2Factory() {
+	let contextCount = 0;
+	const instances = [];
+	const factory = (width, height) => {
+		const id = ++contextCount;
+		const deletedShaders = [];
+		const deletedPrograms = [];
+		const shaders = new Set();
+		const programs = new Set();
+		const textures = new Set();
+		let nextObj = 1;
+		const canvas = { width, height };
+		const gl = {
+			VENDOR: 0x1f00,
+			RENDERER: 0x1f01,
+			COMPILE_STATUS: 0x8b81,
+			LINK_STATUS: 0x8b82,
+			RGBA: 0x1908,
+			UNSIGNED_BYTE: 0x1401,
+			READ_FRAMEBUFFER: 0x8ca8,
+			READ_FRAMEBUFFER_BINDING: 0x8caa,
+			MAX_SAMPLES: 0x8d57,
+			PACK_ALIGNMENT: 0x0d05,
+			UNPACK_ALIGNMENT: 0x0cf5,
+			getParameter(p) {
+				if (p === 0x1f00) return `Vendor${id}`;
+				if (p === 0x1f01) return `Renderer${id}`;
+				if (p === 0x8d57) return 4;
+				if (p === 0x0d05 || p === 0x0cf5) return 4;
+				return null;
+			},
+			createShader() {
+				const s = { id: nextObj++, ctxId: id };
+				shaders.add(s);
+				return s;
+			},
+			deleteShader(s) {
+				deletedShaders.push(s);
+				shaders.delete(s);
+			},
+			shaderSource() {},
+			compileShader() {},
+			getShaderParameter(_s, p) { return p === 0x8b81 ? true : 0; },
+			getShaderInfoLog() { return ''; },
+			createProgram() {
+				const p = { id: nextObj++, ctxId: id, attached: [] };
+				programs.add(p);
+				return p;
+			},
+			deleteProgram(p) {
+				deletedPrograms.push(p);
+				programs.delete(p);
+			},
+			attachShader(p, s) {
+				if (p && s && s.ctxId === p.ctxId) p.attached.push(s);
+			},
+			linkProgram() {},
+			getProgramParameter(_p, param) { return param === 0x8b82 ? true : 0; },
+			getProgramInfoLog() { return ''; },
+			createTexture() {
+				const t = { id: nextObj++, ctxId: id };
+				textures.add(t);
+				return t;
+			},
+			deleteTexture(t) { textures.delete(t); },
+			bindTexture() {},
+			bindFramebuffer() {},
+			readPixels() {},
+			pixelStorei() {},
+		};
+		const rec = { id, canvas, gl, shaders, programs, textures, deletedShaders, deletedPrograms };
+		instances.push(rec);
+		return { gl, canvas };
+	};
+	return { factory, instances };
+}
+
+test('wglCreateContextAttribsARB shares WebGL2 bridge and resists deleting first context', async () => {
+	const { setWebGL2ContextFactory } = await import('./webgl2Bridge.ts');
+	const { factory, instances } = makeFakeWebGL2Factory();
+	setWebGL2ContextFactory(factory);
+	try {
+		const sizes = new Map([
+			[0x1001, { width: 100, height: 100 }],
+			[0x10070, { width: 1210, height: 699 }],
+			[0x10099, { width: 1, height: 1 }],
+		]);
+		const mem = new GuestMemory();
+		const cpu = new X86Cpu(mem);
+		const imports = new HleImportRegistry(mem);
+		const gfx = new Win32GraphicsEngine(imports, {
+			getWindowSize: (hdc) => sizes.get(hdc) ?? null,
+		});
+		const readArg = (c, i) => mem.readU32(c.regs[4] + 4 + i * 4) >>> 0;
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		const callGl = (fn, args = []) => {
+			for (let i = args.length - 1; i >= 0; i--) {
+				cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+				mem.writeU32(cpu.regs[4], args[i] >>> 0);
+			}
+			cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+			mem.writeU32(cpu.regs[4], 0xdeadbeef);
+			gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {});
+			return cpu.regs[0] >>> 0;
+		};
+
+		const ctx1 = callGl('wglCreateContextAttribsARB', [0x1001, 0, 0]);
+		assert.equal(instances.length, 1);
+		assert.equal(callGl('wglMakeCurrent', [0x1001, ctx1]), 1);
+
+		const sh1 = callGl('glCreateShader', [0x8b31]);
+		assert.ok(sh1 > 0);
+		assert.equal(callGl('glIsShader', [sh1]), 1);
+		const prog1 = callGl('glCreateProgram', []);
+		assert.ok(prog1 > 0);
+		const texOut = mem.heapAlloc(4, true);
+		callGl('glGenTextures', [1, texOut]);
+		const tex1 = mem.readU32(texOut);
+		assert.ok(tex1 > 0);
+
+		// Create ctx2 sharing with ctx1 on 0x10070 (1210x699)
+		const ctx2 = callGl('wglCreateContextAttribsARB', [0x10070, ctx1, 0]);
+		assert.equal(instances.length, 1, 'shared context must reuse existing WebGL2OpenGLBridge');
+		assert.equal(callGl('wglMakeCurrent', [0x10070, ctx2]), 1);
+		assert.equal(callGl('glIsShader', [sh1]), 1, 'shader created in ctx1 must be visible in ctx2');
+		assert.equal(callGl('glIsProgram', [prog1]), 1, 'program created in ctx1 must be visible in ctx2');
+		assert.equal(callGl('glIsTexture', [tex1]), 1, 'texture created in ctx1 must be visible in ctx2');
+
+		const stats = gfx.getWebGL2Stats();
+		assert.equal(stats?.width, 1210);
+		assert.equal(stats?.height, 699);
+		assert.deepEqual(stats?.programLinkErrors, []);
+
+		// Dummy 1x1 window must not shrink the bridge
+		assert.equal(callGl('wglMakeCurrent', [0x10099, ctx2]), 1);
+		assert.equal(gfx.getWebGL2Stats()?.width, 1210);
+		assert.equal(gfx.getWebGL2Stats()?.height, 699);
+
+		// Deleting ctx1 must keep ctx2's shared bridge alive
+		assert.equal(callGl('wglDeleteContext', [ctx1]), 1);
+		assert.equal(instances[0].deletedShaders.length, 0);
+		assert.equal(instances[0].deletedPrograms.length, 0);
+		assert.equal(callGl('wglMakeCurrent', [0x10070, ctx2]), 1);
+		assert.equal(callGl('glIsShader', [sh1]), 1);
+
+		// Deleting ctx2 (last owner) disposes the shared bridge
+		assert.equal(callGl('wglDeleteContext', [ctx2]), 1);
+		assert.equal(instances[0].deletedShaders.length, 1);
+		assert.equal(instances[0].deletedPrograms.length, 1);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('wglShareLists links existing contexts and disposes unused duplicate bridge', async () => {
+	const { setWebGL2ContextFactory } = await import('./webgl2Bridge.ts');
+	const { factory, instances } = makeFakeWebGL2Factory();
+	setWebGL2ContextFactory(factory);
+	try {
+		const mem = new GuestMemory();
+		const cpu = new X86Cpu(mem);
+		const imports = new HleImportRegistry(mem);
+		const gfx = new Win32GraphicsEngine(imports, {
+			defaultWidth: 320,
+			defaultHeight: 240,
+		});
+		const readArg = (c, i) => mem.readU32(c.regs[4] + 4 + i * 4) >>> 0;
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		const callGl = (fn, args = []) => {
+			for (let i = args.length - 1; i >= 0; i--) {
+				cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+				mem.writeU32(cpu.regs[4], args[i] >>> 0);
+			}
+			cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+			mem.writeU32(cpu.regs[4], 0xdeadbeef);
+			gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {});
+			return cpu.regs[0] >>> 0;
+		};
+
+		const ctx1 = callGl('wglCreateContext', [0x101]);
+		const ctx2 = callGl('wglCreateContext', [0x102]);
+		assert.equal(instances.length, 2);
+
+		callGl('wglMakeCurrent', [0x101, ctx1]);
+		const sh1 = callGl('glCreateShader', [0x8b30]);
+		assert.ok(sh1 > 0);
+
+		callGl('wglMakeCurrent', [0x102, ctx2]);
+		const unusedSh2 = callGl('glCreateShader', [0x8b31]);
+		assert.ok(unusedSh2 > 0);
+		assert.equal(instances[1].deletedShaders.length, 0);
+
+		assert.equal(callGl('wglShareLists', [ctx1, ctx2]), 1);
+		assert.equal(instances[1].deletedShaders.length, 1, 'unused ctx2 bridge should be disposed');
+		assert.equal(callGl('glIsShader', [sh1]), 1, 'ctx2 should now see ctx1 shader');
+
+		assert.equal(callGl('wglShareLists', [ctx1, 0x99999]), 0);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('exportWglState/importWglState replays headless shaders under exact IDs (0x4b, 0x73) and links programs with 0 errors', async () => {
+	const { setWebGL2ContextFactory } = await import('./webgl2Bridge.ts');
+
+	// Phase 1: Headless recording (no WebGL2 factory)
+	setWebGL2ContextFactory(null);
+	const bakeMem = new GuestMemory();
+	const bakeCpu = new X86Cpu(bakeMem);
+	bakeCpu.regs[4] = 0x0040_0000;
+	const bakeImports = new HleImportRegistry(bakeMem);
+	const bakeGfx = new Win32GraphicsEngine(bakeImports, {
+		defaultWidth: 640,
+		defaultHeight: 480,
+	});
+	const readArg = (c, i) => bakeMem.readU32((c.regs[4] + 4 + i * 4) >>> 0) >>> 0;
+	const returnStdcall = (c, ret, argc) => {
+		c.regs[0] = ret >>> 0;
+		c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+	};
+	const callBakeGl = (fn, args = []) => {
+		for (let i = args.length - 1; i >= 0; i--) {
+			bakeCpu.regs[4] = (bakeCpu.regs[4] - 4) >>> 0;
+			bakeMem.writeU32(bakeCpu.regs[4], args[i] >>> 0);
+		}
+		bakeCpu.regs[4] = (bakeCpu.regs[4] - 4) >>> 0;
+		bakeMem.writeU32(bakeCpu.regs[4], 0xdeadbeef);
+		bakeGfx.dispatch('opengl32.dll', fn, bakeCpu, bakeMem, readArg, returnStdcall, () => {});
+		return bakeCpu.regs[0] >>> 0;
+	};
+	const uploadAndCompileShader = (mem, callGl, type, src) => {
+		const id = callGl('glCreateShader', [type]);
+		const strAddr = mem.allocStaticStringA(src);
+		const ppStrings = mem.heapAlloc(4, true);
+		mem.writeU32(ppStrings, strAddr);
+		callGl('glShaderSource', [id, 1, ppStrings, 0]);
+		callGl('glCompileShader', [id]);
+		return id;
+	};
+
+	const ctxHandle = callBakeGl('wglCreateContext', [0x2001]);
+	callBakeGl('wglMakeCurrent', [0x2001, ctxHandle]);
+
+	const vsSrc = '#version 150\nin vec3 aPos;\nvoid main() { gl_Position = vec4(aPos, 1.0); }';
+	const fsSrc = '#version 150\nout vec4 outColor;\nvoid main() { outColor = vec4(1.0, 0.5, 0.2, 1.0); }';
+
+	// Advance object IDs so we hit 0x4b (vertex) and 0x73 (fragment)
+	let tempId = 0;
+	const toDelete = [];
+	while (tempId < 0x4a) {
+		tempId = callBakeGl('glCreateShader', [0x8b31]);
+		toDelete.push(tempId);
+	}
+	const sh4b = uploadAndCompileShader(bakeMem, callBakeGl, 0x8b31 /* GL_VERTEX_SHADER */, vsSrc);
+	assert.equal(sh4b, 0x4b);
+	for (const d of toDelete) callBakeGl('glDeleteShader', [d]);
+
+	const fillers = [];
+	while (tempId < 0x72) {
+		tempId = callBakeGl('glCreateShader', [0x8b30]);
+		fillers.push(tempId);
+	}
+	const sh73 = uploadAndCompileShader(bakeMem, callBakeGl, 0x8b30 /* GL_FRAGMENT_SHADER */, fsSrc);
+	assert.equal(sh73, 0x73);
+	for (const d of fillers) callBakeGl('glDeleteShader', [d]);
+
+	// Create a program with attrib + fragData bindings and link it
+	const progId = callBakeGl('glCreateProgram', []);
+	callBakeGl('glAttachShader', [progId, sh4b]);
+	callBakeGl('glAttachShader', [progId, sh73]);
+	const attrName = bakeMem.allocStaticStringA('aPos');
+	callBakeGl('glBindAttribLocation', [progId, 0, attrName]);
+	const fragName = bakeMem.allocStaticStringA('outColor');
+	callBakeGl('glBindFragDataLocation', [progId, 0, fragName]);
+	callBakeGl('glLinkProgram', [progId]);
+
+	// Create and bind a VAO
+	const vaoOut = bakeMem.heapAlloc(4, true);
+	callBakeGl('glGenVertexArrays', [1, vaoOut]);
+	const vaoId = bakeMem.readU32(vaoOut);
+	callBakeGl('glBindVertexArray', [vaoId]);
+
+	const exported = bakeGfx.exportWglState();
+	assert.equal(exported.contexts.length, 1);
+	assert.equal(exported.contexts[0].handle, ctxHandle);
+	assert.equal(exported.contexts[0].sharedGroupId, ctxHandle);
+	assert.ok(exported.shaders.some((s) => s.id === 0x4b && s.compiled && s.source.includes('aPos')));
+	assert.ok(exported.shaders.some((s) => s.id === 0x73 && s.compiled && s.source.includes('outColor')));
+	assert.ok(exported.shaders.every((s) => !toDelete.includes(s.id) && !fillers.includes(s.id)));
+	assert.ok(exported.programs.some((p) => p.id === progId && p.linked && p.attachedShaders.includes(0x4b) && p.attachedShaders.includes(0x73)));
+	assert.ok(exported.vaos.includes(vaoId));
+	assert.equal(exported.boundVao, vaoId);
+	assert.ok(exported.nextGlObjectId > vaoId);
+
+	// Phase 2: Restore into a fresh engine while WebGL2 is still null, then lazily create bridge on wglMakeCurrent
+	const serialized = JSON.parse(JSON.stringify(exported));
+	const restoreMem = new GuestMemory();
+	const restoreCpu = new X86Cpu(restoreMem);
+	restoreCpu.regs[4] = 0x0040_0000;
+	const restoreImports = new HleImportRegistry(restoreMem);
+	const restoreGfx = new Win32GraphicsEngine(restoreImports, {
+		defaultWidth: 640,
+		defaultHeight: 480,
+	});
+	// Old snapshot without wglState must be a safe no-op
+	restoreGfx.importWglState(undefined);
+	restoreGfx.importWglState(serialized);
+
+	const compiledSources = [];
+	const boundAttribs = [];
+	const attachedPairs = [];
+	const linkedPrograms = [];
+	let objSeq = 1;
+	const fakeGl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		COMPILE_STATUS: 0x8b81,
+		LINK_STATUS: 0x8b82,
+		MAX_SAMPLES: 0x8d57,
+		getParameter(p) {
+			if (p === 0x1f00) return 'TestVendor';
+			if (p === 0x1f01) return 'TestWebGL2';
+			return 4;
+		},
+		createShader(type) { return { obj: objSeq++, type, src: '', compiled: false }; },
+		deleteShader() {},
+		shaderSource(sh, src) { sh.src = src; compiledSources.push({ type: sh.type, src }); },
+		compileShader(sh) { sh.compiled = true; },
+		getShaderParameter(sh, p) { return p === 0x8b81 ? sh.compiled : 0; },
+		getShaderInfoLog() { return ''; },
+		createProgram() { return { obj: objSeq++, attached: [], linked: false }; },
+		deleteProgram() {},
+		attachShader(p, s) { p.attached.push(s); attachedPairs.push([p.obj, s.type]); },
+		bindAttribLocation(_p, loc, name) { boundAttribs.push([loc, name]); },
+		linkProgram(p) {
+			p.linked = p.attached.some((s) => s.compiled);
+			linkedPrograms.push(p);
+		},
+		getProgramParameter(p, param) { return param === 0x8b82 ? p.linked : 0; },
+		getProgramInfoLog(p) { return p.linked ? '' : 'No compiled shaders.\n'; },
+		createVertexArray() { return { obj: objSeq++ }; },
+		deleteVertexArray() {},
+		bindVertexArray() {},
+	};
+	setWebGL2ContextFactory(() => ({ gl: fakeGl, canvas: { width: 640, height: 480 } }));
+	try {
+		const readRestoreArg = (c, i) => restoreMem.readU32((c.regs[4] + 4 + i * 4) >>> 0) >>> 0;
+		const callRestoreGl = (fn, args = []) => {
+			for (let i = args.length - 1; i >= 0; i--) {
+				restoreCpu.regs[4] = (restoreCpu.regs[4] - 4) >>> 0;
+				restoreMem.writeU32(restoreCpu.regs[4], args[i] >>> 0);
+			}
+			restoreCpu.regs[4] = (restoreCpu.regs[4] - 4) >>> 0;
+			restoreMem.writeU32(restoreCpu.regs[4], 0xdeadbeef);
+			restoreGfx.dispatch('opengl32.dll', fn, restoreCpu, restoreMem, readRestoreArg, returnStdcall, () => {});
+			return restoreCpu.regs[0] >>> 0;
+		};
+
+		// Trigger lazy WebGL2OpenGLBridge creation and replay
+		assert.equal(callRestoreGl('wglMakeCurrent', [0x2001, ctxHandle]), 1);
+		assert.equal(callRestoreGl('glIsShader', [0x4b]), 1, 'shader 0x4b must be restored under exact ID');
+		assert.equal(callRestoreGl('glIsShader', [0x73]), 1, 'shader 0x73 must be restored under exact ID');
+		assert.equal(callRestoreGl('glIsProgram', [progId]), 1, 'program must be restored under exact ID');
+		assert.equal(callRestoreGl('glIsVertexArray', [vaoId]), 1, 'VAO must be restored under exact ID');
+		assert.ok(compiledSources.every((s) => s.src.startsWith('#version 300 es\n')));
+		assert.ok(boundAttribs.some(([loc, name]) => loc === 0 && name === 'aPos'));
+		assert.ok(linkedPrograms.length >= 1 && linkedPrograms.every((p) => p.linked));
+
+		// Attach restored shader 0x73 and 0x4b to a brand new program and link cleanly
+		const newProg = callRestoreGl('glCreateProgram', []);
+		assert.ok(newProg >= exported.nextGlObjectId, `new program id ${newProg} must not collide with restored ids (< ${exported.nextGlObjectId})`);
+		callRestoreGl('glAttachShader', [newProg, 0x4b]);
+		callRestoreGl('glAttachShader', [newProg, 0x73]);
+		callRestoreGl('glLinkProgram', [newProg]);
+
+		const stats = restoreGfx.getWebGL2Stats();
+		assert.equal(stats?.active, true);
+		assert.deepEqual(stats?.shaderCompileErrors, []);
+		assert.deepEqual(stats?.programLinkErrors, []);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});

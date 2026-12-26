@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "SHELL.DLL",
+  "guestPath": "WINDOWS/SYSTEM/SHELL.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "shell-dll.vpack.br",
+    "win98-base-018.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/SHELL.DLL",
+  "size": 126704,
+  "sha256": "5b20c16c9f3556959615b4235a6306593bd44b765d39e2dc0fd94b8b9cc51db5",
+  "format": "NE",
+  "header": {
+    "neOffset": 128,
+    "linkerVersion": "5.60",
+    "flags": "0x8301",
+    "isLibrary": true,
+    "targetOs": 2,
+    "exeFlags": "0x8",
+    "expectedWinVer": "0x400",
+    "entryPoint": "1:0",
+    "initialStack": "0:0",
+    "segmentCount": 6,
+    "moduleRefCount": 5,
+    "moduleName": "SHELL",
+    "importedModules": [
+      "KERNEL",
+      "USER",
+      "GDI",
+      "KEYBOARD",
+      "COMMCTRL"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.771Z"
+}

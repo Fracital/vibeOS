@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 2,
+  "binary": "control.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/control.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.190Z",
+  "pe": {
+    "sha256": "b3705873c8ccf1a5ef93318327e56374216536a0697f6517fe28560131965e6e",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1414549184,
+    "sizeOfImage": 135168,
+    "imageBase": "0x140000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 49,
+    "exports": 0
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegOpenKeyExW",
+        "RegCloseKey",
+        "RegEnumValueW"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "GetCommandLineW",
+        "GetModuleHandleW",
+        "lstrlenW",
+        "GetStartupInfoW",
+        "HeapSetInformation",
+        "ExpandEnvironmentStringsW",
+        "GetCurrentProcess",
+        "UnhandledExceptionFilter",
+        "TerminateProcess",
+        "GetTickCount",
+        "GetSystemTimeAsFileTime",
+        "Sleep",
+        "SetUnhandledExceptionFilter",
+        "QueryPerformanceCounter",
+        "GetCurrentProcessId",
+        "GetCurrentThreadId"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "AllowSetForegroundWindow"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_fmode",
+        "__C_specific_handler",
+        "_initterm",
+        "?terminate@@YAXXZ",
+        "_ismbblead",
+        "_cexit",
+        "_exit",
+        "exit",
+        "__set_app_type",
+        "__getmainargs",
+        "_amsg_exit",
+        "_XcptFilter",
+        "_vsnwprintf",
+        "__setusermatherr",
+        "_commode",
+        "_acmdln",
+        "memset"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlLookupFunctionEntry",
+        "RtlVirtualUnwind",
+        "RtlCaptureContext"
+      ]
+    },
+    {
+      "dll": "ole32.dll",
+      "functions": [
+        "CoCreateInstance",
+        "CoTaskMemFree",
+        "CoTaskMemAlloc",
+        "CoInitializeEx",
+        "CoUninitialize"
+      ]
+    },
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "ShellExecuteExW"
+      ]
+    },
+    {
+      "dll": "SHLWAPI.dll",
+      "functions": [
+        "StrTrimW",
+        "#158",
+        "#437"
+      ]
+    }
+  ],
+  "exports": [],
+  "ntfsSourcePath": "Windows/System32/control.exe"
+}

@@ -1769,6 +1769,7 @@ export class Win32HleSubsystem {
 	readonly threads: Win32ThreadManager;
 	readonly net: Win32NetEngine;
 	readonly graphics: Win32GraphicsEngine;
+	private readonly wglCurrentContextByTid = new Map<number, number>();
 	readonly libernt: LiberNtDllPack;
 	readonly ntdllRtl: NtdllRtlRuntime;
 	private ntdllBridgeImpl: NtdllHleBridge | null = null;
@@ -3152,6 +3153,30 @@ export class Win32HleSubsystem {
 
 	hasQueuedMessages(): boolean {
 		return this.messageQueue.length > 0;
+	}
+
+	hasActiveWglContext(tid: number): boolean {
+		return this.wglCurrentContextByTid.has(tid >>> 0);
+	}
+
+	private recordWglContextCall(cpu: X86Cpu, dll: string, fn: string): void {
+		if (dll !== 'opengl32.dll') return;
+		if (fn === 'wglMakeCurrent') {
+			const hglrc = this.readArg(cpu, 1) >>> 0;
+			const tid = this.threads.getCurrentTid() >>> 0;
+			if (hglrc !== 0) {
+				this.wglCurrentContextByTid.set(tid, hglrc);
+			} else {
+				this.wglCurrentContextByTid.delete(tid);
+			}
+		} else if (fn === 'wglDeleteContext') {
+			const hglrc = this.readArg(cpu, 0) >>> 0;
+			if (hglrc !== 0) {
+				for (const [tid, ctx] of this.wglCurrentContextByTid) {
+					if (ctx === hglrc) this.wglCurrentContextByTid.delete(tid);
+				}
+			}
+		}
 	}
 
 	hasWakeableMessageForThread(tid: number): boolean {
@@ -5729,6 +5754,7 @@ export class Win32HleSubsystem {
 	}
 
 	private logEventSignalDiagnostic(fn: 'SetEvent' | 'ResetEvent', handle: number, ok: boolean): void {
+		if (!Boolean((globalThis as { __VIBE_TRACE_EVENTS__?: boolean }).__VIBE_TRACE_EVENTS__)) return;
 		const h = handle >>> 0;
 		const count = (this.eventSignalDiagCount.get(h) ?? 0) + 1;
 		this.eventSignalDiagCount.set(h, count);
@@ -6891,6 +6917,7 @@ export class Win32HleSubsystem {
 			dll === 'xinput1_4.dll' ||
 			dll === 'xinput9_1_0.dll'
 		) {
+			this.recordWglContextCall(cpu, dll, fn);
 			return this.graphics.dispatch(
 				dll,
 				fn,
@@ -8591,6 +8618,7 @@ export class Win32HleSubsystem {
 			dll === 'xinput1_4.dll' ||
 			dll === 'xinput9_1_0.dll'
 		) {
+			this.recordWglContextCall(cpu, dll, fn);
 			if (
 				this.graphics.dispatch(
 					dll,
@@ -13112,29 +13140,40 @@ export class Win32HleSubsystem {
 				);
 				this.maybeLogMainWaitPoll(curTid, hHandle, waitRes);
 				if (waitRes === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
-					const coop = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid(), performance.now());
+					const coopNowMs = performance.now();
+					const coop = this.threads.getRunnableCooperativeThreads(this.threads.getCurrentTid(), coopNowMs);
 					if (coop.length > 0) {
-						let lastYieldMs = performance.now();
+						coop.sort((a, b) => {
+							const aExp = this.threads.isCooperativeWaitExpired(a, coopNowMs) ? 0 : 1;
+							const bExp = this.threads.isCooperativeWaitExpired(b, coopNowMs) ? 0 : 1;
+							if (aExp !== bExp) return aExp - bExp;
+							const aSig = a.recentlySignaled ? 0 : 1;
+							const bSig = b.recentlySignaled ? 0 : 1;
+							return aSig - bSig;
+						});
+						let lastYieldMs = coopNowMs;
 						this.lastCoopWaitPumpMs = lastYieldMs;
 						for (const ct of coop) {
+							ct.recentlySignaled = false;
 							await this.threads.runThreadCooperative(ct);
+							if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+								this.net.runCompletionRoutines(cpu, (addr) => {
+									void this.dispatch(cpu, addr);
+								});
+								this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+								return;
+							}
+							waitRes = await this.threads.waitForSingleObject(
+								hHandle,
+								0,
+								this.threads.getCurrentTid(),
+							);
+							if (waitRes !== 0x0000_0102) break;
 							if (performance.now() - lastYieldMs >= 16) {
 								await new Promise<void>((resolve) => setTimeout(resolve, 0));
 								lastYieldMs = performance.now();
 							}
 						}
-						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
-							this.net.runCompletionRoutines(cpu, (addr) => {
-								void this.dispatch(cpu, addr);
-							});
-							this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
-							return;
-						}
-						waitRes = await this.threads.waitForSingleObject(
-							hHandle,
-							0,
-							this.threads.getCurrentTid(),
-						);
 					}
 					if (waitRes === 0x0000_0102 && this.net.hasActiveStreams()) {
 						const netWaitMs = Math.min(dwMilliseconds, 150);
@@ -13327,25 +13366,36 @@ export class Win32HleSubsystem {
 					this.coopWaitDeadlines.delete(tid);
 				}
 				if (res === 0x0000_0102 && !this.inCooperativeThread && dwMilliseconds > 0) {
-					const coop = this.threads.getRunnableCooperativeThreads(tid, performance.now());
+					const coopNowMs = performance.now();
+					const coop = this.threads.getRunnableCooperativeThreads(tid, coopNowMs);
 					if (coop.length > 0) {
-						let lastYieldMs = performance.now();
+						coop.sort((a, b) => {
+							const aExp = this.threads.isCooperativeWaitExpired(a, coopNowMs) ? 0 : 1;
+							const bExp = this.threads.isCooperativeWaitExpired(b, coopNowMs) ? 0 : 1;
+							if (aExp !== bExp) return aExp - bExp;
+							const aSig = a.recentlySignaled ? 0 : 1;
+							const bSig = b.recentlySignaled ? 0 : 1;
+							return aSig - bSig;
+						});
+						let lastYieldMs = coopNowMs;
 						this.lastCoopWaitPumpMs = lastYieldMs;
 						for (const ct of coop) {
+							ct.recentlySignaled = false;
 							await this.threads.runThreadCooperative(ct);
+							if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+								this.net.runCompletionRoutines(cpu, (addr) => {
+									void this.dispatch(cpu, addr);
+								});
+								this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
+								return;
+							}
+							res = await pollHandles();
+							if (res !== 0x0000_0102) break;
 							if (performance.now() - lastYieldMs >= 16) {
 								await new Promise<void>((resolve) => setTimeout(resolve, 0));
 								lastYieldMs = performance.now();
 							}
 						}
-						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
-							this.net.runCompletionRoutines(cpu, (addr) => {
-								void this.dispatch(cpu, addr);
-							});
-							this.returnStdcall(cpu, 0x0000_00c0, argCount); // WAIT_IO_COMPLETION
-							return;
-						}
-						res = await pollHandles();
 					}
 					if (res === 0x0000_0102 && this.net.hasActiveStreams()) {
 						const netWaitMs = Math.min(dwMilliseconds, 150);
@@ -19469,23 +19519,43 @@ export class Win32HleSubsystem {
 				}
 				// Advance runnable cooperative worker threads so background work can signal handles or post messages.
 				if (!this.inCooperativeThread && dwMilliseconds > 0) {
-					const coop = this.threads.getRunnableCooperativeThreads(curTid, performance.now());
+					const coopNowMs = performance.now();
+					const coop = this.threads.getRunnableCooperativeThreads(curTid, coopNowMs);
 					if (coop.length > 0) {
-						this.lastCoopWaitPumpMs = performance.now();
+						coop.sort((a, b) => {
+							const aExp = this.threads.isCooperativeWaitExpired(a, coopNowMs) ? 0 : 1;
+							const bExp = this.threads.isCooperativeWaitExpired(b, coopNowMs) ? 0 : 1;
+							if (aExp !== bExp) return aExp - bExp;
+							const aSig = a.recentlySignaled ? 0 : 1;
+							const bSig = b.recentlySignaled ? 0 : 1;
+							return aSig - bSig;
+						});
+						const pumpStartMs = coopNowMs;
+						let lastYieldMs = coopNowMs;
+						this.lastCoopWaitPumpMs = lastYieldMs;
 						for (const ct of coop) {
+							ct.recentlySignaled = false;
 							await this.threads.runThreadCooperative(ct);
-						}
-						if (bAlertable && this.net.pendingCompletionRoutines > 0) {
-							this.net.runCompletionRoutines(cpu, (addr) => {
-								void this.dispatch(cpu, addr);
-							});
-							this.returnStdcall(cpu, 0x0000_00c0, 5); // WAIT_IO_COMPLETION
-							return;
-						}
-						ready = await pollMsgWait();
-						if (ready !== null) {
-							this.returnStdcall(cpu, ready, 5);
-							return;
+							if (bAlertable && this.net.pendingCompletionRoutines > 0) {
+								this.net.runCompletionRoutines(cpu, (addr) => {
+									void this.dispatch(cpu, addr);
+								});
+								this.returnStdcall(cpu, 0x0000_00c0, 5); // WAIT_IO_COMPLETION
+								return;
+							}
+							ready = await pollMsgWait();
+							if (ready !== null) {
+								this.returnStdcall(cpu, ready, 5);
+								return;
+							}
+							const nowAfter = performance.now();
+							if (this.interactiveMode && nowAfter - pumpStartMs >= 100) {
+								break;
+							}
+							if (nowAfter - lastYieldMs >= 16) {
+								await new Promise<void>((resolve) => setTimeout(resolve, 0));
+								lastYieldMs = performance.now();
+							}
 						}
 					}
 					if (this.net.hasActiveStreams()) {

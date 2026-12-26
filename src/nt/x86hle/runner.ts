@@ -294,6 +294,7 @@ export interface X86HleRunOptions {
 	netTransport?: WinNetTransport;
 	systemProvider?: LiberNtSystemProvider;
 	pid?: number;
+	cpuCount?: number;
 	compatProfile?: Win32CompatProfile;
 	screenWidth?: number;
 	screenHeight?: number;
@@ -897,6 +898,8 @@ export class X86HleKernel {
 	private activeCoopMaxGuard = 2_000_000;
 	private activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
 	private coopRoundRobinCursor = 0;
+	private coopPriorityRoundRobinCursor = 0;
+	private coopExpiredRoundRobinCursor = 0;
 	private coopExecInProgress = false;
 	macrotaskYieldEnabled: boolean;
 	private readonly eipRing = new Uint32Array(32);
@@ -1158,6 +1161,7 @@ export class X86HleKernel {
 			netTransport: options.netTransport,
 			systemProvider: options.systemProvider,
 			pid: options.pid,
+			cpuCount: options.cpuCount,
 			compatProfile: options.compatProfile,
 			screenWidth: options.screenWidth,
 			screenHeight: options.screenHeight,
@@ -2403,6 +2407,7 @@ export class X86HleKernel {
 			);
 			for (const ct of coopThreads) {
 				if (this.suspendedGuiThreads.has(ct.tid)) continue;
+				ct.recentlySignaled = false;
 				await this.threads.runThreadCooperative(ct);
 			}
 		};
@@ -2962,8 +2967,16 @@ export class X86HleKernel {
 			const hasPendingPaint = this.win32
 				.getAllWindows()
 				.some((w) => w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0);
-			if (this.win32.waitingForMessage && !hasPendingPaint) {
+			if (this.win32.waitingForMessage && !hasPendingPaint && !this.win32.hasQueuedMessages()) {
 				this.resizeSettleUntilMs = 0;
+				return false;
+			}
+			return true;
+		};
+		const isInputPriority = (): boolean => {
+			if (this.inputPriorityUntilMs <= 0) return false;
+			if (performance.now() >= this.inputPriorityUntilMs) {
+				this.inputPriorityUntilMs = 0;
 				return false;
 			}
 			return true;
@@ -3025,6 +3038,7 @@ export class X86HleKernel {
 			if (
 				(bootMaxWallMs !== undefined && bootMaxWallMs > maxWallMs && getBootBudgetPhase() !== 'steady') ||
 				isResizeSettling() ||
+				isInputPriority() ||
 				!this.win32.waitingForMessage ||
 				(this.win32.hasQueuedMessages() && this.win32.waitHandleCount === 0)
 			) {
@@ -3663,9 +3677,11 @@ export class X86HleKernel {
 		interactiveBounded: boolean,
 		mainBusy = false,
 	): Promise<void> {
+		this.threads.getTimerHooks()?.poll();
+		const nowMs = performance.now();
 		const coopThreads = this.threads.getRunnableCooperativeThreads(
 			this.threads.getCurrentTid(),
-			performance.now(),
+			nowMs,
 		);
 		const eligible = coopThreads.filter((ct) => !this.suspendedGuiThreads.has(ct.tid));
 		const count = eligible.length;
@@ -3679,28 +3695,92 @@ export class X86HleKernel {
 				this.activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
 				for (const ct of eligible) {
 					if (this.win32.exited) break;
+					ct.recentlySignaled = false;
 					await this.threads.runThreadCooperative(ct);
 				}
 				return;
 			}
 
-			// In interactive GUI frames, bound background cooperative workers (such as
-			// OpenSSL/BoringSSL bn_mul_mont TLS handshakes) in round-robin order so they
-			// never starve the GUI thread or QSGRenderThread.
-			const perThreadMaxGuard = mainBusy ? 50_000 : 250_000;
-			const perThreadWallMs = mainBusy ? 4 : 16;
-			const startIdx = this.coopRoundRobinCursor % count;
-			let ran = 0;
-			for (let i = 0; i < count; i++) {
-				if (this.win32.exited) break;
-				const ct = eligible[(startIdx + i) % count];
-				this.activeCoopMaxGuard = perThreadMaxGuard;
-				this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
-				await this.threads.runThreadCooperative(ct);
-				ran++;
-				if (mainBusy) break;
+			// In interactive GUI frames, strictly prevent starvation across all runnable
+			// cooperative threads:
+			// 1. Expired finite waits run first (round-robin) so a timed-out waiter
+			//    always wakes promptly to return WAIT_TIMEOUT.
+			// 2. Priority threads (recentlySignaled or owning an active WGL/EGL context)
+			//    rotate via coopPriorityRoundRobinCursor and are bounded when mainBusy
+			//    so 12+ signaled workers cannot starve normal or expired threads.
+			// 3. Normal background workers rotate via coopRoundRobinCursor.
+			const isPriorityThread = (ct: typeof eligible[number]): boolean => {
+				if (ct.recentlySignaled) return true;
+				if (this.win32.hasActiveWglContext(ct.tid)) return true;
+				const eglOwner = this.win32.libernt?.win3d?.getEglStats?.();
+				if (eglOwner && (eglOwner as { currentContextTid?: number }).currentContextTid === ct.tid) {
+					return true;
+				}
+				return false;
+			};
+			const expiredThreads: typeof eligible = [];
+			const priorityThreads: typeof eligible = [];
+			const normalThreads: typeof eligible = [];
+			for (const ct of eligible) {
+				if (this.threads.isCooperativeWaitExpired(ct, nowMs)) expiredThreads.push(ct);
+				else if (isPriorityThread(ct)) priorityThreads.push(ct);
+				else normalThreads.push(ct);
 			}
-			this.coopRoundRobinCursor = (startIdx + Math.max(1, ran)) % count;
+			const pumpStartMs = performance.now();
+			const frameCoopWallBudgetMs = mainBusy ? 16 : 48;
+			if (expiredThreads.length > 0 && !this.win32.exited) {
+				const startIdx = this.coopExpiredRoundRobinCursor % expiredThreads.length;
+				const maxExpired = mainBusy ? Math.min(2, expiredThreads.length) : expiredThreads.length;
+				const perThreadMaxGuard = mainBusy ? 50_000 : 250_000;
+				const perThreadWallMs = mainBusy ? 4 : 12;
+				let ran = 0;
+				for (let i = 0; i < maxExpired; i++) {
+					if (this.win32.exited) break;
+					const ct = expiredThreads[(startIdx + i) % expiredThreads.length];
+					ct.recentlySignaled = false;
+					this.activeCoopMaxGuard = perThreadMaxGuard;
+					this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
+					await this.threads.runThreadCooperative(ct);
+					ran++;
+				}
+				this.coopExpiredRoundRobinCursor = (startIdx + Math.max(1, ran)) % expiredThreads.length;
+			}
+			if (priorityThreads.length > 0 && !this.win32.exited) {
+				const startIdx = this.coopPriorityRoundRobinCursor % priorityThreads.length;
+				const maxPriority = mainBusy ? Math.min(4, priorityThreads.length) : priorityThreads.length;
+				const perThreadMaxGuard = 250_000;
+				const perThreadWallMs = mainBusy ? 6 : 12;
+				let ran = 0;
+				for (let i = 0; i < maxPriority; i++) {
+					if (this.win32.exited) break;
+					if (ran > 0 && performance.now() - pumpStartMs >= frameCoopWallBudgetMs) break;
+					const ct = priorityThreads[(startIdx + i) % priorityThreads.length];
+					ct.recentlySignaled = false;
+					this.activeCoopMaxGuard = perThreadMaxGuard;
+					this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
+					await this.threads.runThreadCooperative(ct);
+					ran++;
+				}
+				this.coopPriorityRoundRobinCursor = (startIdx + Math.max(1, ran)) % priorityThreads.length;
+			}
+			if (normalThreads.length > 0 && !this.win32.exited) {
+				const perThreadMaxGuard = mainBusy ? 50_000 : 250_000;
+				const perThreadWallMs = mainBusy ? 4 : 16;
+				const startIdx = this.coopRoundRobinCursor % normalThreads.length;
+				let ran = 0;
+				for (let i = 0; i < normalThreads.length; i++) {
+					if (this.win32.exited) break;
+					if (ran > 0 && performance.now() - pumpStartMs >= frameCoopWallBudgetMs) break;
+					const ct = normalThreads[(startIdx + i) % normalThreads.length];
+					ct.recentlySignaled = false;
+					this.activeCoopMaxGuard = perThreadMaxGuard;
+					this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
+					await this.threads.runThreadCooperative(ct);
+					ran++;
+					if (mainBusy) break;
+				}
+				this.coopRoundRobinCursor = (startIdx + Math.max(1, ran)) % normalThreads.length;
+			}
 		} finally {
 			this.activeCoopMaxGuard = prevMaxGuard;
 			this.activeCoopDeadlineMs = prevDeadline;
@@ -3926,6 +4006,8 @@ export class X86HleKernel {
 			ptX: 0,
 			ptY: 0,
 		});
+		this.inputPriorityUntilMs = performance.now() + 250;
+		this.win32.yieldMainThread = true;
 		this.activeStepLoopWake?.();
 	}
 
@@ -3979,6 +4061,8 @@ export class X86HleKernel {
 			ptX: ix,
 			ptY: iy,
 		});
+		this.inputPriorityUntilMs = performance.now() + 250;
+		this.win32.yieldMainThread = true;
 		this.activeStepLoopWake?.();
 	}
 
@@ -4123,15 +4207,20 @@ export class X86HleKernel {
 	}
 
 	private resizeSettleUntilMs = 0;
+	private inputPriorityUntilMs = 0;
 
 	async resizeWindow(hwnd: number, width: number, height: number): Promise<void> {
-		this.resizeSettleUntilMs = performance.now() + 5000;
+		this.resizeSettleUntilMs = performance.now() + 1500;
+		this.inputPriorityUntilMs = performance.now() + 250;
+		this.win32.yieldMainThread = true;
 		await this.enqueueCpuTask(() => this.win32.resizeWindowFromHost(hwnd, width, height));
 		this.activeStepLoopWake?.();
 	}
 
 	async resizePrimaryWindow(width: number, height: number): Promise<void> {
-		this.resizeSettleUntilMs = performance.now() + 5000;
+		this.resizeSettleUntilMs = performance.now() + 1500;
+		this.inputPriorityUntilMs = performance.now() + 250;
+		this.win32.yieldMainThread = true;
 		await this.enqueueCpuTask(async () => {
 			const primary = selectPrimaryWin32Window(this.win32.getWindowTreeSnapshot().windows);
 			if (!primary) return;

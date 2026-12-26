@@ -864,4 +864,134 @@ test('Win16 HLE supports Win 2.0 WRITE.EXE primitives: indirect LMEM_MOVEABLE ha
 	assert.ok(procAddr.retVal !== 0, 'GetProcAddress(KERNEL, #310) must resolve to LocalHandleDelta thunk');
 });
 
+test('WASM-accelerated Win16 HLE paths match TS fallbacks bit-for-bit', async () => {
+	const { readFileSync } = await import('node:fs');
+	const { resolve, dirname } = await import('node:path');
+	const { fileURLToPath } = await import('node:url');
+
+	const here = dirname(fileURLToPath(import.meta.url));
+	const wasmDir = resolve(here, '..', '..', '..', 'public', 'vibedos-wasm');
+
+	const win16Loader = await import('./wasmWin16Loader.ts');
+	const win31Loader = await import('../win31/wasmWin31Loader.ts');
+	const win31AppsLoader = await import('../win31/wasmWin31AppsLoader.ts');
+	const win31DriversLoader = await import('../win31/wasmWin31DriversLoader.ts');
+
+	const apiTable = await import('./win16ApiTable.ts');
+	const hlpFile = await import('./hlpFile.ts');
+	const win16Hle = await import('./win16Hle.ts');
+
+	// Reset loaders to test TS fallback first
+	win16Loader.resetWin16WasmForTest();
+	win31Loader.resetWin31WasmForTest();
+	win31AppsLoader.resetWin31AppsWasmForTest();
+	win31DriversLoader.resetWin31DriversWasmForTest();
+
+	// 1. win16ApiTable ordinal resolution: TS vs vibe-win16.wasm
+	const samples = [
+		['KERNEL', 3],
+		['KERNEL', 15],
+		['KERNEL', 58],
+		['KERNEL', 128],
+		['USER', 1],
+		['USER', 41],
+		['USER', 179],
+		['GDI', 33],
+		['GDI', 66],
+		['KEYBOARD', 5],
+		['SHELL', 22],
+		['COMMDLG', 1],
+		['SOUND', 1],
+		['SYSTEM', 6],
+	];
+	const tsSigs = samples.map(([m, o]) => apiTable.win16ApiByOrdinal(m, o));
+	assert.equal(apiTable.win16WasmResolveOrdinalName('KERNEL', 3), null);
+
+	await win16Loader.initWin16WasmFromBytes(readFileSync(resolve(wasmDir, 'vibe-win16.wasm')));
+	for (let i = 0; i < samples.length; i++) {
+		const [m, o] = samples[i];
+		assert.deepEqual(apiTable.win16ApiByOrdinal(m, o), tsSigs[i], `${m}!#${o} signature parity`);
+		assert.equal(
+			apiTable.win16WasmResolveOrdinalName(m, o)?.toUpperCase(),
+			tsSigs[i].name.toUpperCase(),
+			`${m}!#${o} WASM name parity`,
+		);
+	}
+	assert.equal(apiTable.win16WasmResolveOrdinalName('DDEML', 1), 'WEP');
+	assert.equal(apiTable.win16WasmResolveOrdinalName('DDEML', 2)?.toUpperCase(), 'DDEINITIALIZE');
+
+	// 2. GetSystemMetrics + INI read/write: TS fallback vs vibe-win31.wasm
+	const neBuf = buildSyntheticNeBinary();
+	const runner = new Win16NeRunner(neBuf, { exeName: 'WIN31TEST.EXE' });
+	const hle = runner.hle;
+	const ss = runner.cpu.ss;
+	const scratch = hle.mem.allocBlock(512, false).selector;
+	const callApi = (mod, name, argsWords) => {
+		const totalBytes = argsWords.length * 2;
+		const argBase = (runner.cpu.sp - totalBytes - 0x40) & 0xffff;
+		for (let i = 0; i < argsWords.length; i++) {
+			hle.mem.writeU16(ss, (argBase + totalBytes - (i + 1) * 2) & 0xffff, argsWords[i] & 0xffff);
+		}
+		return hle.dispatchApi(mod, name, ss, argBase, runner.cpu.cs, runner.cpu.eip, (argBase - 4) & 0xffff);
+	};
+
+	const metricIndices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 999];
+	const tsMetrics = metricIndices.map((idx) => callApi('USER', 'GetSystemMetrics', [idx]).retVal);
+
+	hle.mem.writeCString(scratch, 0x00, 'intl', 32);
+	hle.mem.writeCString(scratch, 0x20, 'sdecimal', 32);
+	hle.mem.writeCString(scratch, 0x40, '?', 32);
+	const tsProfileLen = callApi('KERNEL', 'GetProfileString', [scratch, 0x00, scratch, 0x20, scratch, 0x40, scratch, 0x80, 64]).retVal;
+	const tsProfileVal = hle.mem.readCString(scratch, 0x80);
+
+	await win31Loader.initWin31WasmFromBytes(readFileSync(resolve(wasmDir, 'vibe-win31.wasm')));
+	for (let i = 0; i < metricIndices.length; i++) {
+		const idx = metricIndices[i];
+		assert.equal(
+			callApi('USER', 'GetSystemMetrics', [idx]).retVal,
+			tsMetrics[i],
+			`GetSystemMetrics(${idx}) WASM vs TS parity`,
+		);
+	}
+	const wasmProfileLen = callApi('KERNEL', 'GetProfileString', [scratch, 0x00, scratch, 0x20, scratch, 0x40, scratch, 0x80, 64]).retVal;
+	assert.equal(wasmProfileLen, tsProfileLen);
+	assert.equal(hle.mem.readCString(scratch, 0x80), tsProfileVal);
+
+	// Private profile write -> read -> delete roundtrip under WASM
+	hle.mem.writeCString(scratch, 0x00, 'App', 32);
+	hle.mem.writeCString(scratch, 0x20, 'Theme', 32);
+	hle.mem.writeCString(scratch, 0x40, 'Classic', 32);
+	hle.mem.writeCString(scratch, 0x60, 'TEST.INI', 32);
+	assert.equal(callApi('KERNEL', 'WritePrivateProfileString', [scratch, 0x00, scratch, 0x20, scratch, 0x40, scratch, 0x60]).retVal, 1);
+	hle.mem.writeCString(scratch, 0xc0, 'fallback', 32);
+	assert.equal(callApi('KERNEL', 'GetPrivateProfileString', [scratch, 0x00, scratch, 0x20, scratch, 0xc0, scratch, 0x80, 64, scratch, 0x60]).retVal, 7);
+	assert.equal(hle.mem.readCString(scratch, 0x80), 'Classic');
+	assert.equal(callApi('KERNEL', 'WritePrivateProfileString', [scratch, 0x00, scratch, 0x20, 0, 0, scratch, 0x60]).retVal, 1);
+	assert.equal(callApi('KERNEL', 'GetPrivateProfileString', [scratch, 0x00, scratch, 0x20, scratch, 0xc0, scratch, 0x80, 64, scratch, 0x60]).retVal, 8);
+	assert.equal(hle.mem.readCString(scratch, 0x80), 'fallback');
+
+	// 3. SZDD decompression: TS vs vibe-win31-drivers.wasm vs vibe-win16.wasm
+	const szdd = new Uint8Array([
+		0x53, 0x5a, 0x44, 0x44, 0x88, 0xf0, 0x27, 0x33,
+		0x41, 0x65, 6, 0, 0, 0,
+		0b0000_0111, 0x41, 0x42, 0x43, 0xf0, 0xf0,
+	]);
+	const tsSzdd = win16Hle.win16DecompressSzddTs(szdd);
+	assert.deepEqual(Array.from(tsSzdd), [0x41, 0x42, 0x43, 0x41, 0x42, 0x43]);
+	// vibe-win16.wasm path
+	win31DriversLoader.resetWin31DriversWasmForTest();
+	assert.deepEqual(Array.from(win16Hle.win16DecompressSzdd(szdd)), Array.from(tsSzdd));
+	// vibe-win31-drivers.wasm path
+	await win31DriversLoader.initWin31DriversWasmFromBytes(readFileSync(resolve(wasmDir, 'vibe-win31-drivers.wasm')));
+	assert.deepEqual(Array.from(win16Hle.win16DecompressSzdd(szdd)), Array.from(tsSzdd));
+
+	// 4. WinHelp Zeck LZ77: TS vs vibe-win31-apps.wasm
+	const zeck = new Uint8Array([0x03, 0x41, 0x42, 0xee, 0xf0]);
+	const tsZeck = hlpFile.hlpZeckDecompressTs(zeck, 32);
+	assert.deepEqual(Array.from(tsZeck), [0x41, 0x42, 0x41, 0x42, 0x41]);
+	assert.deepEqual(Array.from(hlpFile.hlpZeckDecompress(zeck, 32)), Array.from(tsZeck));
+	await win31AppsLoader.initWin31AppsWasmFromBytes(readFileSync(resolve(wasmDir, 'vibe-win31-apps.wasm')));
+	assert.deepEqual(Array.from(hlpFile.hlpZeckDecompress(zeck, 32)), Array.from(tsZeck));
+});
+
 

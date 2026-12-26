@@ -1,0 +1,3941 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "generatedAt": "2026-12-26T05:33:40.850Z",
+  "vext": {
+    "totalPacks": 100,
+    "cachedPacks": 24,
+    "extentCount": 11453,
+    "diskMiB": 300
+  },
+  "totalCatalogedFromCache": 324,
+  "totalExtracted": 23,
+  "extractedBytes": 4543280,
+  "formatCounts": {
+    "MZ": 7,
+    "RAW_BINARY": 8,
+    "PE32": 242,
+    "NE": 67
+  },
+  "binaries": [
+    {
+      "binary": "IO.SYS",
+      "guestPath": "IO.SYS",
+      "size": 222390,
+      "format": "MZ",
+      "machine": null,
+      "sha256": "2db8f238742c374f264ead1c44f87d69af42c24688a3a80f7d9657bc952d5d20",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSDOS.SYS",
+      "guestPath": "MSDOS.SYS",
+      "size": 1676,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "de19e8de692b1f9e05fabd109995435d6abea690413fc70b4f3c0f20b7736e94",
+      "extracted": false,
+      "sourcePacks": [
+        "registry-hives.vpack.br",
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "ARP.EXE",
+      "guestPath": "WINDOWS/ARP.EXE",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8195db32a6c78f196f2e399a24cde48f96f80f9234added7fb646c79ee8b8732",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "ASPI2HLP.SYS",
+      "guestPath": "WINDOWS/ASPI2HLP.SYS",
+      "size": 1105,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "07629c938c1c2ce784153755717abe38f76309f0ec3ffd71e22d8c9c635233e9",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "CLSPACK.EXE",
+      "guestPath": "WINDOWS/CLSPACK.EXE",
+      "size": 57344,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "99b21e883b208e1faf4425c04bed60961ad274c768814dcb079ab6ff7370b291",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "CMD640X.SYS",
+      "guestPath": "WINDOWS/CMD640X.SYS",
+      "size": 24626,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "955e8de4779f74e49c860255f4df6ee67540eb60c77ef05f7edab56901bb917f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "CMD640X2.SYS",
+      "guestPath": "WINDOWS/CMD640X2.SYS",
+      "size": 20901,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "6ddf37d5693f66ba5cf6d6a61b192cf1123616ffa3941536613a1ebae18b7fd2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "DBLBUFF.SYS",
+      "guestPath": "WINDOWS/DBLBUFF.SYS",
+      "size": 2614,
+      "format": "MZ",
+      "machine": null,
+      "sha256": "451e0d393d893bba756bda68be07c602abfcf42fbc4b03a124a1fc693677463b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "DIALER.EXE",
+      "guestPath": "WINDOWS/DIALER.EXE",
+      "size": 68992,
+      "format": "NE",
+      "machine": null,
+      "sha256": "035b5b7a3190be8fb769325a44eaeb5c139d8d2e9f69da06dc470c669e9c98f0",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "DOSREP.EXE",
+      "guestPath": "WINDOWS/DOSREP.EXE",
+      "size": 89147,
+      "format": "MZ",
+      "machine": null,
+      "sha256": "6055d46118f114961778044ac84fcdee646c28458d2e92cc5bdf7823f1d987dc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "DRWATSON.EXE",
+      "guestPath": "WINDOWS/DRWATSON.EXE",
+      "size": 139264,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c0ecdfb315f4f343b7d3d5d2035b425940fdae8a31a273b3b6482f7dcfe5ddd0",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "EXPLORER.EXE",
+      "guestPath": "WINDOWS/EXPLORER.EXE",
+      "size": 180224,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "3884c936c6973cf97c00d4f09d69ef4af98278a545ce061e42d5d417d0f632d5",
+      "extracted": true,
+      "sourcePacks": [
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "EXTRAC32.EXE",
+      "guestPath": "WINDOWS/EXTRAC32.EXE",
+      "size": 103424,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "40c7562a61c3a32c8489f7b997c35d7ea777ccc6462785471d31869842aa1d54",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "GRPCONV.EXE",
+      "guestPath": "WINDOWS/GRPCONV.EXE",
+      "size": 55488,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "5238fe79b423122d55b57ac850388b9898fa10d1ff897f03554c4ddca01b779e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "HH.EXE",
+      "guestPath": "WINDOWS/HH.EXE",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "16e65c1a6db5074f4bb79fc42fb79c24185e6ed5304e86e4190706a6b05d2cf6",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "IFSHLP.SYS",
+      "guestPath": "WINDOWS/IFSHLP.SYS",
+      "size": 3708,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "3272ceb4eb7f5e3fb6e87ad6f0130d3710ebc300890114cb592c770777e89476",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "INETMIB1.DLL",
+      "guestPath": "WINDOWS/INETMIB1.DLL",
+      "size": 53248,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a19d4149864b621fc2ea2299576119c18f3a2986ad043fbe482b9635c82345ca",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "JVIEW.EXE",
+      "guestPath": "WINDOWS/JVIEW.EXE",
+      "size": 180224,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0bb24fce0bb85b396fd2b83c718ba30d3e35f04128e52c02c99a76a2469fb178",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "KODAKIMG.EXE",
+      "guestPath": "WINDOWS/KODAKIMG.EXE",
+      "size": 528384,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a6e369940d4dd73cc9d52605ce64c8caca7355f4b37d5ff6a786a1d5f1902629",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "KODAKPRV.EXE",
+      "guestPath": "WINDOWS/KODAKPRV.EXE",
+      "size": 114688,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "576331b784c641583b6e91e6ee204720a3978680ca60744ca4838d0212ebab8c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "LOGOS.SYS",
+      "guestPath": "WINDOWS/LOGOS.SYS",
+      "size": 129078,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "3b92127d4a978197abc0ff9d6f34602489888f66f1fdafdcadc4e50378e68062",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "LOGOW.SYS",
+      "guestPath": "WINDOWS/LOGOW.SYS",
+      "size": 129080,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "c41fd273003dd55dedbabc10b11fb9778ddbe881d1dffc5c2d6d021089d115de",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MORICONS.DLL",
+      "guestPath": "WINDOWS/MORICONS.DLL",
+      "size": 84416,
+      "format": "NE",
+      "machine": null,
+      "sha256": "d91a99ae044e255ecfc540483763e35c7d43e43809a62d430f043aa557c18919",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSNCREAT.EXE",
+      "guestPath": "WINDOWS/MSNCREAT.EXE",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0404ec850f890934e1347365167952654b88b37ca0339ec1bb4635a07644ca94",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSNMGSR1.EXE",
+      "guestPath": "WINDOWS/MSNMGSR1.EXE",
+      "size": 65536,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0313f88f62c20509d649ce1734d679db14af7e00415a06a44037126c98c15887",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSOWS409.DLL",
+      "guestPath": "WINDOWS/MSOWS409.DLL",
+      "size": 122936,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "4ffd237942dd4348b61ddc536a5777c5310cacf35049ebe00f0942902bb185b1",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "NBTSTAT.EXE",
+      "guestPath": "WINDOWS/NBTSTAT.EXE",
+      "size": 34543,
+      "format": "MZ",
+      "machine": null,
+      "sha256": "d64d9feb128689c58ddcf1df3e5159ad859ae8c8317c4dc6fceb13c9c724a112",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "NDDEAPI.DLL",
+      "guestPath": "WINDOWS/NDDEAPI.DLL",
+      "size": 14032,
+      "format": "NE",
+      "machine": null,
+      "sha256": "65487d026b4fed1e47dee50934c11fabb752dea6ebb559ab694fdd55e7159431",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "NDDENB.DLL",
+      "guestPath": "WINDOWS/NDDENB.DLL",
+      "size": 10976,
+      "format": "NE",
+      "machine": null,
+      "sha256": "6d34659dea33670bdfffe2584b06aaf40ce1f4fd95978818127369479f421e9d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "NDISHLP.SYS",
+      "guestPath": "WINDOWS/NDISHLP.SYS",
+      "size": 6140,
+      "format": "RAW_BINARY",
+      "machine": null,
+      "sha256": "178a0116b585a4ad68391152c5f77496b9dd6148f83cb880a59394fdd59d934c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETDDE.EXE",
+      "guestPath": "WINDOWS/NETDDE.EXE",
+      "size": 56880,
+      "format": "NE",
+      "machine": null,
+      "sha256": "03cb2d8b0f6eb41dfc3bf483f142e7bb737e8d8eb57a7f1134100817b1256fa8",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETSTAT.EXE",
+      "guestPath": "WINDOWS/NETSTAT.EXE",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "fa69ee3ead8fed9273f8feca204665c2c98b38d5c106dcceebc5414d901b872b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETWATCH.EXE",
+      "guestPath": "WINDOWS/NETWATCH.EXE",
+      "size": 73728,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "855c3bc63a5c272f2400f1f9f3762bcf8927e638081b0e2f2766e00bfee3cf60",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-022.vpack.br"
+      ]
+    },
+    {
+      "binary": "PIDSET.EXE",
+      "guestPath": "WINDOWS/PIDSET.EXE",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "37e2ceb0a8aa79ee95829ffdd261940dc3f4111b480c87a49e23ff360f6c58b3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "REGEDIT.EXE",
+      "guestPath": "WINDOWS/REGEDIT.EXE",
+      "size": 118784,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "48e275ce7f89917a8638b78727fd894b02c9a63140007e6eab03e832308cb81b",
+      "extracted": true,
+      "sourcePacks": [
+        "regedit.vpack.br"
+      ]
+    },
+    {
+      "binary": "ROUTE.EXE",
+      "guestPath": "WINDOWS/ROUTE.EXE",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "4389c5222bc2eb051edfb0a18e0d1378aa5b72ad74d08149f0d6cf6619769870",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RSRCMTR.EXE",
+      "guestPath": "WINDOWS/RSRCMTR.EXE",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "87b265a7f306e20c09fdbc1a699e014342c38d39dc1693805eb528f2da6996c0",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-022.vpack.br"
+      ]
+    },
+    {
+      "binary": "RUNDLL.EXE",
+      "guestPath": "WINDOWS/RUNDLL.EXE",
+      "size": 4960,
+      "format": "NE",
+      "machine": null,
+      "sha256": "6d2780a4b360bb12d7bb79aea230e5842d9bda337ba6af5184f211170d6de4bd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "RUNDLL32.EXE",
+      "guestPath": "WINDOWS/RUNDLL32.EXE",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "58e0e4509b3f5ea3127fc1cd43723776ab56c1be4311d3b5c428a8225bc6caf5",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "SETDEBUG.EXE",
+      "guestPath": "WINDOWS/SETDEBUG.EXE",
+      "size": 57344,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e0da14cc1a1a98861966e7fe3b70ce396972da755997dc831b084f03b8e9ba84",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "SETVER.EXE",
+      "guestPath": "WINDOWS/SETVER.EXE",
+      "size": 18939,
+      "format": "MZ",
+      "machine": null,
+      "sha256": "785471f06149ed8216656b03f441760357e831a88155e3e4e54fb5054f4d60c2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "SIGVERIF.EXE",
+      "guestPath": "WINDOWS/SIGVERIF.EXE",
+      "size": 131072,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ac72cf90469942d7085bdc86906e30c89d9bcd8d11df085b834318606793dbd1",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "SNMPAPI.DLL",
+      "guestPath": "WINDOWS/SNMPAPI.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2f30d6ffe5ae11ef4aa9927eb97902b93f210107327b0dabba1291ffefd00faf",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "SYSMON.EXE",
+      "guestPath": "WINDOWS/SYSMON.EXE",
+      "size": 81920,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f9546f127d1ef2d071f9d6e3dfaac145c8b679cb8c251416e29974074a30a2c0",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-022.vpack.br"
+      ]
+    },
+    {
+      "binary": "ACCTRES.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ACCTRES.DLL",
+      "size": 69632,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "cbae51737be74d3277c47092b3fcb09c3046220917574c6d359dc694116360ae",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "APPWIZ.CPL",
+      "guestPath": "WINDOWS/SYSTEM/APPWIZ.CPL",
+      "size": 72192,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "773c590661814971743408f68ad099996e5b59ac38002f88e7ec7d41fad9b62b",
+      "extracted": true,
+      "sourcePacks": [
+        "appwiz-cpl.vpack.br"
+      ]
+    },
+    {
+      "binary": "ATMUI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ATMUI.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a50b42f4bab89e851a9b3da47acdd4c14a5899f4201a54f34b0d1fe984218c6a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "AWFXEX32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/AWFXEX32.EXE",
+      "size": 90112,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "50afb134aaaff18a6d07218978b0c12542d6056c61ebcd53ec95c6ebeb4b0b40",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "Baseball.dll",
+      "guestPath": "WINDOWS/SYSTEM/Baseball.dll",
+      "size": 913408,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e223a3af18f9b8052a7efacb0fdce0ed934efcd8b63c10e2120ce1a18eefe863",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "BPCPOST.EXE",
+      "guestPath": "WINDOWS/SYSTEM/BPCPOST.EXE",
+      "size": 69632,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "98d72cc3e9ec4c1ca58cb08f2fe9f6c8c10c2d823febc4a57440f833cd9ced87",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "CARDS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CARDS.DLL",
+      "size": 148528,
+      "format": "NE",
+      "machine": null,
+      "sha256": "07ed76ebed79520a92e2a2ad5dfdbb230929322e75ef85b053ff54d5a8be6a02",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "CFGMGR32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CFGMGR32.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "269bbe3e503a92d1e3678c2e5a6779d9c6e5351bdcc6ec3df7e59dd457917aea",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "CFGWIZ32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/CFGWIZ32.EXE",
+      "size": 65536,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "aee4d5066150d414ed9c1c13b86f628770254846e8f6c236f19178a207ddcc59",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "CHOOSUSR.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CHOOSUSR.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0a22b8f372f758d664fd143774b51cfa5ad313c94ed93acf8beed4fce1dcc475",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "CLICONFG.EXE",
+      "guestPath": "WINDOWS/SYSTEM/CLICONFG.EXE",
+      "size": 37136,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ba61f70d57705d2df3afc65d4249d1ab52bcbe2edb6ef1f3cfaffea18e2b12d6",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "CLUSALGO.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CLUSALGO.DLL",
+      "size": 73728,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d7e4c2bdf2f949f84f64d400fa83163f2cf16dc908917bf3a0879d6a0cd28233",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "CMDL32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/CMDL32.EXE",
+      "size": 49152,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0c5e09c485b8302102ed22d98ebb56675501ec56ffec4447a3a911f5fbb4417a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "CMMGR32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/CMMGR32.EXE",
+      "size": 12288,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "83c58ed870b2e43c06d0feb6100e850b58478abe0cf2fc085b73757e5fbcf372",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "CMMON32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/CMMON32.EXE",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "781ad236960e3d72666710939acda7f7959c0d7624760aa3b841fd4b2851f444",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "CMSTP.EXE",
+      "guestPath": "WINDOWS/SYSTEM/CMSTP.EXE",
+      "size": 49152,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e4fc7f8bd2f1642b23c2819ff68ca58f4ccdc72588bf17134a4dab82801a18d8",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "COMCTL32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/COMCTL32.DLL",
+      "size": 577808,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2b2f3147fd6c95d939b01b50390732a359866322c4feaaeeccaa8c70c12f8aae",
+      "extracted": true,
+      "sourcePacks": [
+        "comctl32-dll.vpack.br",
+        "explorer.vpack.br",
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "COMMCTRL.DLL",
+      "guestPath": "WINDOWS/SYSTEM/COMMCTRL.DLL",
+      "size": 155136,
+      "format": "NE",
+      "machine": null,
+      "sha256": "39bbfafa8b759ebfcf6a00ee878fa494581a9144891bbd788bded61441de13f9",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "CTL3D.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CTL3D.DLL",
+      "size": 26768,
+      "format": "NE",
+      "machine": null,
+      "sha256": "b8e49ee96df4c5c88a76425ac38def02d65cdc4dfdc6f76ce1bfb30c034e32f7",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "CTL3D32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CTL3D32.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e2b5aae10eb11b8c59acc382fe6db95fcd08f7da7311af05ae8c04dc8a83bc2b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "CTL3DV2.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CTL3DV2.DLL",
+      "size": 27632,
+      "format": "NE",
+      "machine": null,
+      "sha256": "128f259a06b050beb488f80cee093d3deb4a2b4a4e03460ce3075d3cd0b580e6",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "CVT16.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CVT16.DLL",
+      "size": 4896,
+      "format": "NE",
+      "machine": null,
+      "sha256": "121b265b1f0c7a8d38b9e862062c99e2ba08283210e999cee300fdc40fd515eb",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "CVT32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/CVT32.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f5199c318c71a4d9d79a93a0bd6e65e1f5b0bc11d2d59c4e584f4c68d2d6d10c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "DATACLEN.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DATACLEN.DLL",
+      "size": 69632,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c661c6a9592876d2a0cb21ffd27e0443d83140ed29cfeb1e3995558c93c2afcd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "DDEML.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DDEML.DLL",
+      "size": 32240,
+      "format": "NE",
+      "machine": null,
+      "sha256": "1452b614c5cdc1ff95436f5ac6d8ec0405b0e0d2abdf2ce0276c5d59280738b4",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "DDHELP.EXE",
+      "guestPath": "WINDOWS/SYSTEM/DDHELP.EXE",
+      "size": 49152,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "7005491ce81a1b6688b7d7f0074882063686c5633b35508edc21dfaa2cc79cfc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "DDRAWEX.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DDRAWEX.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "df12c53cad7c40f748f78bded2230d206c1a092787f29f0aed1b51a1a5917891",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "DEVMGR32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DEVMGR32.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "4e53a5a2d769c0c37ff28dad7b68affee89a22a21eac21a7696618be8c86970a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "DHCPCSVC.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DHCPCSVC.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "854e6a0f5aa6d782409484d10175a0e2997a06a198342de04e704f303059053a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "DIBENG.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DIBENG.DLL",
+      "size": 202800,
+      "format": "NE",
+      "machine": null,
+      "sha256": "b7c0b676cd8c9960da4c53deae8de846d1251e9534ef4e4b2f05c988306dd2bd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "DISKCOPY.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DISKCOPY.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "1349632de148cb65653cb58b01d7c54b0ef4206a455337a661fc9373bb62d465",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "DLLHOST.EXE",
+      "guestPath": "WINDOWS/SYSTEM/DLLHOST.EXE",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6eee1c525cf3d6d923f82fc1057d53c5875352320adc7209c4224c34e0b4e123",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "DOCPROP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DOCPROP.DLL",
+      "size": 73728,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "b8fe1e160156451f5bb437f05d23e283e32f548c8f1ba893f02157fb47942d62",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "DPLAYSVR.EXE",
+      "guestPath": "WINDOWS/SYSTEM/DPLAYSVR.EXE",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "05cc87837eeaf204d327cfd3127524b81a37bd5e334009e4801dddd8429909e3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "DSKAPI16.DLL",
+      "guestPath": "WINDOWS/SYSTEM/DSKAPI16.DLL",
+      "size": 194876,
+      "format": "NE",
+      "machine": null,
+      "sha256": "b388586478bbe623a8922e6f9b5540db9d890b8fe80b597db5bb005118c5e7cd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "DSSSIG.EXE",
+      "guestPath": "WINDOWS/SYSTEM/DSSSIG.EXE",
+      "size": 24336,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "60da193febd326c0a4e18c7cc899db2348c47d90da3ca0be73a752cad77c5336",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "DXAPI.SYS",
+      "guestPath": "WINDOWS/SYSTEM/DXAPI.SYS",
+      "size": 2384,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f2fd646b194f3c257cc5d35d0040f0f07e1a00bc2a412f74ba051e319eb6da3e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-012.vpack.br"
+      ]
+    },
+    {
+      "binary": "ENABLE3.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ENABLE3.DLL",
+      "size": 6192,
+      "format": "NE",
+      "machine": null,
+      "sha256": "363aecc3202dc40eedc2bb33ae23d85ad3be45c1530ef5b59db9cf74f5c8c441",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "ENUMFILE.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ENUMFILE.DLL",
+      "size": 4176,
+      "format": "NE",
+      "machine": null,
+      "sha256": "84a196c8ef5f79ed3cba0c13cdc50ae91f69d91c827a0b83c5bb19bc88f75c33",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "FONTREG.EXE",
+      "guestPath": "WINDOWS/SYSTEM/FONTREG.EXE",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "334563958645ddc7633a3f4a5e94dd49680c5fa70689fbb5d5e02dbd082c9f26",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "FTSRCH.DLL",
+      "guestPath": "WINDOWS/SYSTEM/FTSRCH.DLL",
+      "size": 249856,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0acbcf0c1c1b9319d130762c2eae292b3bf1a28e092c6819c62a382c71d0fd2a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "GDI.EXE",
+      "guestPath": "WINDOWS/SYSTEM/GDI.EXE",
+      "size": 345584,
+      "format": "NE",
+      "machine": null,
+      "sha256": "cc6c5c227108e7ace5ce72b42f810f718ce8c2413acda9edfe5a6c946678a16f",
+      "extracted": true,
+      "sourcePacks": [
+        "gdi.vpack.br",
+        "progman.vpack.br",
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "GLU32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/GLU32.DLL",
+      "size": 140224,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "14998348f8e3b722a315c035fb5afea647eaadc0ec1b0ec7d4309aa586ac0aac",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "GROUPPOL.DLL",
+      "guestPath": "WINDOWS/SYSTEM/GROUPPOL.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "48a2dc8c0523d95bb336e225f744e97fb9c7cf036c33f3edb5c35dd19d8d0e28",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "HID.DLL",
+      "guestPath": "WINDOWS/SYSTEM/HID.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "3441a2bdb5d289684c8d1bd1c0481bb73ac2bc6d045da2b1d5b8f627196b3f4d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "ICCVID.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ICCVID.DLL",
+      "size": 110592,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "3210e942d5494efd09b1ced5eb4bfe7fc8373ac081222293cf1a0774e80fee65",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "ICM32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ICM32.DLL",
+      "size": 245520,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6b02e4106f283c06581f4a8871a1fdb1cbf7482a033e34e2c0e4b9333dde0ec3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "ICMP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ICMP.DLL",
+      "size": 9600,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ab7370781a00d2a7eec80491d6bca4d3c5c1fd1d08e869b24fc6502b28936110",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "ICMUI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ICMUI.DLL",
+      "size": 65536,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "45ae6e62a62688d69a0b7d64a2dca491c7bc2930260b097ae8a225c686a90308",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "ICMUPG.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ICMUPG.DLL",
+      "size": 8576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8c4dc153bb9388472ceb483b41153b604662e9372d4c289b75eb93fa0b2d5389",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "ICWSCRPT.EXE",
+      "guestPath": "WINDOWS/SYSTEM/ICWSCRPT.EXE",
+      "size": 167936,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "97287bedf39f6037df0c3998cc50002c23e825c1eec3d646daac3d066e74a455",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "IE4UINIT.EXE",
+      "guestPath": "WINDOWS/SYSTEM/IE4UINIT.EXE",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c3e6f64779cc818fed7f1b63ecd374655ede873387e550358a3f6445cb365c18",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "IMM32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/IMM32.DLL",
+      "size": 16384,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d9a5aa2431f0a603e23b6acc5ef9c254d983580cd779998c85b1fefcf5ea81a0",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "INETCOMM.DLL",
+      "guestPath": "WINDOWS/SYSTEM/INETCOMM.DLL",
+      "size": 532480,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "03c52d0c07a56855ca2582676c43bca57ec417bad6f83ec3cdba62bf8d0c8b54",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "INETRES.DLL",
+      "guestPath": "WINDOWS/SYSTEM/INETRES.DLL",
+      "size": 53248,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "81751e5cfac63d23582f89e73e252d05fa170e83dba94bcd1ceeb83e8529c368",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "INTERNAT.EXE",
+      "guestPath": "WINDOWS/SYSTEM/INTERNAT.EXE",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9e3942f179c57239dbc4efcf44e87da50af0b1c0c601c427e6df7908b8ad373a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "IOSCLASS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/IOSCLASS.DLL",
+      "size": 10992,
+      "format": "NE",
+      "machine": null,
+      "sha256": "1ab7e60dc79c7182ea9aeb30b8f33b43c1998e72affacf6e5821259605619c22",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "IPCFGDLL.DLL",
+      "guestPath": "WINDOWS/SYSTEM/IPCFGDLL.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "4cdb162735532408803a6801924458852cbfa244fa7174937e029485e65dd07b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "IPHLPAPI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/IPHLPAPI.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "19d6e8bea565e0dcc720d98f997cf9aa5903e8fac45020f14193bfd7ec35d7a4",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "IR32_32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/IR32_32.DLL",
+      "size": 221184,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "77b1b019b55e339dc96221b1a0ac42da9d54a71ad32b24a91954013a0e0b107e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "ISDNUI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ISDNUI.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "b00a334ef94ef8f1d37b1ec25a21e9c0139c52d0600cc7af3b1ab2ac97c92c51",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "JDBGMGR.EXE",
+      "guestPath": "WINDOWS/SYSTEM/JDBGMGR.EXE",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e89179797e8d404102b8fecbbeace1e5fa687dd7a94b930e15c762e8161b165d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "KEYBOARD.DRV",
+      "guestPath": "WINDOWS/SYSTEM/KEYBOARD.DRV",
+      "size": 12688,
+      "format": "NE",
+      "machine": null,
+      "sha256": "d50964b1e31373f161081227a435deeeca22143b1d0bfde0310a85468e892628",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "LIGHTS.EXE",
+      "guestPath": "WINDOWS/SYSTEM/LIGHTS.EXE",
+      "size": 49152,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f70fb50081de999cfcfec477c51e69f609810c397368169827dffac5a38b6b3d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "LINKINFO.DLL",
+      "guestPath": "WINDOWS/SYSTEM/LINKINFO.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f98ddbd73fcc12f63fca9f5316e01351e56ef13fbf150454c4a76c20e2c884ba",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "LMSCRIPT.EXE",
+      "guestPath": "WINDOWS/SYSTEM/LMSCRIPT.EXE",
+      "size": 4809,
+      "format": "MZ",
+      "machine": null,
+      "sha256": "a890cdcb88e6873f44c524bc33b20dd5658df73f6fd15506fa749b33bacb2198",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "LOADWC.EXE",
+      "guestPath": "WINDOWS/SYSTEM/LOADWC.EXE",
+      "size": 29472,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "841c06a532574dadd577793105be68d90b19946c009a615474c4f97f0d71ed86",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "LOCPRXY2.EXE",
+      "guestPath": "WINDOWS/SYSTEM/LOCPRXY2.EXE",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e01fe1a27cfaec98acb0d3834d07afd557fc30ca14f9f23824aa1ef811d72bb6",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "LZ32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/LZ32.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0086c7aa3e84ad59eae148292adad415bcc0ac5afb62cc827576777391e9887d",
+      "extracted": true,
+      "sourcePacks": [
+        "lz32-dll.vpack.br"
+      ]
+    },
+    {
+      "binary": "mapi32.dll",
+      "guestPath": "WINDOWS/SYSTEM/mapi32.dll",
+      "size": 131072,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "25e8b50f6e644a1ee8e592db8f5f9beea8ce28469436cf3939a5adf04f4a7435",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-012.vpack.br"
+      ]
+    },
+    {
+      "binary": "MAPISTUB.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MAPISTUB.DLL",
+      "size": 131072,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "25e8b50f6e644a1ee8e592db8f5f9beea8ce28469436cf3939a5adf04f4a7435",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MCIAVI.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MCIAVI.DRV",
+      "size": 67744,
+      "format": "NE",
+      "machine": null,
+      "sha256": "47d7bf9027ac4a247f36cb8805b6dd7912f5885579da822c799c0ae2b27c1338",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MCICDA.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MCICDA.DRV",
+      "size": 12992,
+      "format": "NE",
+      "machine": null,
+      "sha256": "dbb386508d965f4cfd14c8e09267752064a12c0fdd797825390905a650716972",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MCIPIONR.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MCIPIONR.DRV",
+      "size": 13712,
+      "format": "NE",
+      "machine": null,
+      "sha256": "d428ddda08c5f6fb7b275a51ca1b00c42cd6b6360f7f675b0b48623802f9eb38",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "MCIQTZ.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MCIQTZ.DRV",
+      "size": 11776,
+      "format": "NE",
+      "machine": null,
+      "sha256": "ba7edc45da2b5433077185762ae7ca3103bcb69730139a25c83f4de88780b853",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MCISEQ.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MCISEQ.DRV",
+      "size": 18736,
+      "format": "NE",
+      "machine": null,
+      "sha256": "bf9cf819d7c1d50cfdf1a287e841bbbbb3648226f1f24101bc1d57ad34d3dc05",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MCIVISCA.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MCIVISCA.DRV",
+      "size": 95792,
+      "format": "NE",
+      "machine": null,
+      "sha256": "e6066f79f4dc046753a88b5de469ce278ebe6455bda7a29e98d9cb3e142f115b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "MCIWAVE.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MCIWAVE.DRV",
+      "size": 22016,
+      "format": "NE",
+      "machine": null,
+      "sha256": "59e6e914b7faf3add4535a4b09302595307718f931d4dedc9eb3de877ee9f761",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MF3216.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MF3216.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6b2fe16fec03e0a79c1daa1337030049ac66e4421e1d5c2ba999398a2c646ed4",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MFC30.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MFC30.DLL",
+      "size": 335872,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "07eeb7e8d7b2fdba0a250e0f19a2d5336a0ff83ae70b7b0f8623fb86e066041a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MFC40.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MFC40.DLL",
+      "size": 933888,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "cdf791ae0d7c5ab3c2722dfa17c5abfb1694bccc9dd5a8ebdafa058ee84a9001",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br",
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MFC42.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MFC42.DLL",
+      "size": 995383,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "62be9be47fb4b3d2dda8ccdc65628cff6c201f6a8f00034a4eb538c5a800d86f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "MFCANS32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MFCANS32.DLL",
+      "size": 159744,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "46ce5809fd89b47712aabeaeaa471d3e810e0ddecd5648b75b082086b3bd6f77",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MFCD30.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MFCD30.DLL",
+      "size": 69632,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "67b9ed6a4004934e61e7fff51ea70ce46e3d5e3e8062aa1d5c7c789ab5df1d94",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MFCN30.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MFCN30.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e25090433c73c0bb764a0ed77f9202f1eac8402ddce29ee9f22081a49811df88",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MFCO30.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MFCO30.DLL",
+      "size": 151552,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "1942e92643a0d6e1cff3b163b909a94bd2afe8848e262e0c94538c9115f0e96d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MIDIMAP.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MIDIMAP.DRV",
+      "size": 16624,
+      "format": "NE",
+      "machine": null,
+      "sha256": "f60f6f29b7d54adcfa611fa468f5cdf454a2906806b104e6bd39958354a86242",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MOBSYNC.EXE",
+      "guestPath": "WINDOWS/SYSTEM/MOBSYNC.EXE",
+      "size": 126976,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "368e3ab43c7ef67d470e658d60e3a6a0576b18d3a738519d850af315d77889b9",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MODEMUI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MODEMUI.DLL",
+      "size": 38032,
+      "format": "NE",
+      "machine": null,
+      "sha256": "3774e41adbd090d913db63ca211ac0eee05406d4689917b9d8067094d33c8b15",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "MOUSE.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MOUSE.DRV",
+      "size": 7712,
+      "format": "NE",
+      "machine": null,
+      "sha256": "fd2bbdc1e4bfd4bfaac749f6138c934b6bf5626ea6958b3209a23a6e1e434b90",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "MPR.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MPR.DLL",
+      "size": 57344,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "614c1b0539c81c53cd5c4f380bc03112300b1d4288311b664a9de276605e8291",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "MPREXE.EXE",
+      "guestPath": "WINDOWS/SYSTEM/MPREXE.EXE",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "b22395ef666c2de074fe04ca5459ce201dd458b7dfe2fff5cd680ca5b3356f4f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSAB32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSAB32.DLL",
+      "size": 94208,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8a4c1be05c828e20182028f2f984ee5c643350ac517119aaec3aa7178cfa6e8a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSACM.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MSACM.DRV",
+      "size": 23440,
+      "format": "NE",
+      "machine": null,
+      "sha256": "0542a6e9afbd0e31dff9734148925b07f042cec753d0d81c9dabc26c65e1dcba",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSAFD.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSAFD.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "04b3bab191b3ab355e6b389f3117edc6d985b3c3cbf075f5ffefb1d5885db129",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSCMS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSCMS.DLL",
+      "size": 69632,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "94aa64990ebd95138fc95522e7e972be80517e34992c7535c9eaa24b78e27131",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSH261.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MSH261.DRV",
+      "size": 167184,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "cbd8abc4d1bc1d7f9e135acee17b9bb4acd8a5b39985f63a050172f82507e6ad",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSH263.DRV",
+      "guestPath": "WINDOWS/SYSTEM/MSH263.DRV",
+      "size": 257808,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f6b2e517a3477ea0beb14183b0c76251d73a72a2eeccd4127846d5788d5ca872",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSHTA.EXE",
+      "guestPath": "WINDOWS/SYSTEM/MSHTA.EXE",
+      "size": 42400,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "188155d35f034bfe3eaa882cbc308ea441219ee86ca56cff814c1742f6e437db",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSIEFTP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSIEFTP.DLL",
+      "size": 266016,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "29b7170b9bd7add165fea783b08b5eb45d84e88827293a8f07b1e5b83048342a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSIMG32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSIMG32.DLL",
+      "size": 53248,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8d71f9f167e862206654ba0d584b41b4faf5be3c68d8d8e95689e2a08c6d9ad8",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSNET32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSNET32.DLL",
+      "size": 77824,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "cfac7c3c5cb860364e288fade9221805e7f9c72450453e100f57b3a2cad9b85e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSNP32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSNP32.DLL",
+      "size": 81920,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9c95177ecccb5c993fef1f31bc394c8a788e1d9f098da9975538537526e9513b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSOEACCT.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSOEACCT.DLL",
+      "size": 184320,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2a1d492b91d3973828170db070f07400a0b37a0b0d03af248979abd93bd6c98c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSOERT2.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSOERT2.DLL",
+      "size": 73728,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9a61f6dd085deeae6fadb591a873c46092942d51139df94fa6d459494d549f88",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSPCIC.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSPCIC.DLL",
+      "size": 37072,
+      "format": "NE",
+      "machine": null,
+      "sha256": "60797540f0b2f9728896a8ead2c0bf47ca00726c58e107a760b5a90b85e3ff08",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSPP32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSPP32.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d334dc0cc0875a06c8a364e1a8d217b45661c6689a0898a358b6e0e1ed7eeea4",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSR2C.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSR2C.DLL",
+      "size": 86016,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2be00d49236cdf23859f704624e815916ac9b230786825b94d4e1b46b88cdb12",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSR2CENU.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSR2CENU.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "dbd81315b8d91563c5730a46f24e6eeaeeca1f3090f35c1c36fc9d56da675bf7",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSRLE32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSRLE32.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "028685a2784ea74bdbf3ee61a908885b849410bc994cc016c4f2e87c730d62cc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSSHRUI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSSHRUI.DLL",
+      "size": 94208,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "bd52f07710335fa9fe209d7bcd7e6b0640a62dfec63b7ebdb2d1d5be40591d17",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSTASK.EXE",
+      "guestPath": "WINDOWS/SYSTEM/MSTASK.EXE",
+      "size": 118784,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "db7dab1cafaed966db8bbe90d3af16090703592456ef4df956342f2e801ae008",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSTCP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSTCP.DLL",
+      "size": 39568,
+      "format": "NE",
+      "machine": null,
+      "sha256": "873d8eb8536c1230725636eca9d9638186b7d296476bdf99ce8c5f67c9091bfc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSTINIT.EXE",
+      "guestPath": "WINDOWS/SYSTEM/MSTINIT.EXE",
+      "size": 16384,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "28a1d90984994967bcd650642991dbcfeb7cf8540fc74b31409ab439018a8283",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSVBVM50.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSVBVM50.DLL",
+      "size": 1355776,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2b4e7d1d324cf6edb44083c181ca5087ada2af15f241a53e3bcd1c29f4c154ff",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSVCRT40.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSVCRT40.DLL",
+      "size": 344064,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c8cdbeb8013c72c25d92453693fd3598df0ad5c4f01995a6bb5243ceb6226470",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSVFW32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSVFW32.DLL",
+      "size": 143360,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "99aede3932bbe98733f9b1c896c6e715809885ba981cb440963368798f449165",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSVIDC32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSVIDC32.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "50717e3e61da79de26856b8d6fe2a635c4e3546b066b7caefac44f80561d4bfc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSVIDEO.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSVIDEO.DLL",
+      "size": 113648,
+      "format": "NE",
+      "machine": null,
+      "sha256": "62b5c272150d7c01404eb73b04b30c9c3d6a551562777d5b2e674a655e80f222",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSWDAT10.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSWDAT10.DLL",
+      "size": 831760,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "0e5b70b339ab551c6bab24bfcb4f022dbc15b3395c4df6dad8dbf650910f5b5f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSWSOCK.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSWSOCK.DLL",
+      "size": 86016,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "1394d74eec7db452a12941ccf3bc164fbd1a9ee06da45b162aaa4fd270fdffec",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSWSOSP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSWSOSP.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ba042dc82e4634ad60c09cbcab6ae5098c50ad7340306840c7a197609849b58f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSWSTR10.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSWSTR10.DLL",
+      "size": 614672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2c8db3f6f9ac2889e5089b38552e8475a96784b68c27e81a660a0fdff97b9e0e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "MSXBDE40.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MSXBDE40.DLL",
+      "size": 229648,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "449a922a3226d183488cf4a3b188819ac0fb12a39e78b8aa94940c4a394f7d5f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "MTXDM.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MTXDM.DLL",
+      "size": 29456,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ae3da779437a904a2f8e75120525fe88003566630e67c14ab0a27fc388e591a7",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "MTXOCI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MTXOCI.DLL",
+      "size": 69904,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2fed0bb78d734e1ffb62138d3d3f6b0e360c7c3500fef69dc5f868b7044d2ef5",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "MYDOCS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/MYDOCS.DLL",
+      "size": 73728,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8b34ad8f149277de2977f5e92277f33153bf7b1ccf3990d95d27517802c1c4aa",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "NDISWMI.SYS",
+      "guestPath": "WINDOWS/SYSTEM/NDISWMI.SYS",
+      "size": 16480,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "b5ee4057caf3f825a0dbc874248adcd65dd1ef25c7c10ead751625357944ca16",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "NDSWAN32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/NDSWAN32.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2529703a81f7f2b2fcf1e3031706114ede00ff270da46145b639bb073235517f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "NE2000.SYS",
+      "guestPath": "WINDOWS/SYSTEM/NE2000.SYS",
+      "size": 16304,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "564e07995fb4e09b6263f521c8ddf0d33597581bec9ff40ae58d7b0920d4cd68",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETAPI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/NETAPI.DLL",
+      "size": 106704,
+      "format": "NE",
+      "machine": null,
+      "sha256": "865189d6692397d731cdcf49f29aa1b590f2dfa9498293eda5be5d7fb44e121b",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETBIOS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/NETBIOS.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "261233b88f3cf607416fd23386d46eb0644b9a047c1228c6fe7b08591f5172e4",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETDI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/NETDI.DLL",
+      "size": 317872,
+      "format": "NE",
+      "machine": null,
+      "sha256": "49163bcd7274a5fa21232b6c74dd5080e50cc06f7cc24c9fa93fcf9b6a3ffa28",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETOS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/NETOS.DLL",
+      "size": 27680,
+      "format": "NE",
+      "machine": null,
+      "sha256": "72ceccf2cfbfbc2c8c29401fbe9aba29b161e764829e745ead0296b83621d22f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-012.vpack.br"
+      ]
+    },
+    {
+      "binary": "NETPPTP.SYS",
+      "guestPath": "WINDOWS/SYSTEM/NETPPTP.SYS",
+      "size": 56352,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a66245477f110a1745c88a4da0ff5e3d09fb915a2b2f108a796c93429b7143c3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "OCCACHE.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OCCACHE.DLL",
+      "size": 107472,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e59e22917b3d20570186e3f513f16272e0e603d09eb9300b1a741d2d7d340401",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br",
+        "appwiz-cpl.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBC16GT.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBC16GT.DLL",
+      "size": 26224,
+      "format": "NE",
+      "machine": null,
+      "sha256": "0858d241b65229d2de540738c65528369d4f7ce8736fcd2006ae40be01a112f8",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBC32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBC32.DLL",
+      "size": 203024,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "63907d81bdefb4b14029ee81c8bf36bddc2fe4160364858293062e737681443b",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-008.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBC32GT.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBC32GT.DLL",
+      "size": 6656,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9bb11fdbfd976e6cbc9def8e9695d8226f3f5048816502125a80db58187055be",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCAD32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/ODBCAD32.EXE",
+      "size": 9216,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "60370a6d8a133338751750e6589bf2a390045ce12b2ebba4307551e6edbb2563",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCBCP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCBCP.DLL",
+      "size": 24848,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e43cc19189e122850e9a464e3febf597bc14af1ba26a5c9e38356d1f0ec8dc90",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCCONF.EXE",
+      "guestPath": "WINDOWS/SYSTEM/ODBCCONF.EXE",
+      "size": 53315,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ec641f2a4fb34cb0c5ade40319990ba467bd9061561c44d54c6908203a74672c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCCP32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCCP32.DLL",
+      "size": 87312,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2dbf8c6d2662484213fd73e59788356c949f1038941757f618efb033241906cc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCCR32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCCR32.DLL",
+      "size": 183568,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "4550a36c52aa80ffe6ad6b80426ee28388901b7b3fa57a2f43586269e3e7f149",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCCU32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCCU32.DLL",
+      "size": 184592,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "06bfd3186fa2aadfd491e808228605a5e9c9834f4196b57c980837c5b712f8a2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCINT.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCINT.DLL",
+      "size": 70928,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "05a839e1bd5457d475f4b7f254131d6c234f674f4a801175ecc82842406e68aa",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCJI32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCJI32.DLL",
+      "size": 38160,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "aeb521db1f9c02cbbb0ea26976045da1d4ed3e635a8d7456685d1027233bad76",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCJT32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCJT32.DLL",
+      "size": 311056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d329a7991e859057db617926bf8a340d0f9b9fac6796ce7308aad49759f83cc6",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODBCTRAC.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODBCTRAC.DLL",
+      "size": 141072,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "db66a2d7e03916e4ac83f54531d93dbc231eaa5bbfba20ea7009c5b143927065",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODDBSE32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODDBSE32.DLL",
+      "size": 5904,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e6b4b83a74ed043516e60dd759e3403c1d530aa933609f88b8d158cb59d4b156",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODEXL32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODEXL32.DLL",
+      "size": 5904,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "35e155d81613020df280ac1103a15129705bfea0444cd89ae6d5734b2506e1ee",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODFOX32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODFOX32.DLL",
+      "size": 5904,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9ed21a71479e5950af13f8d4ec049d6488311fcae5f36e4710fcd312e9218cd8",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODPDX32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODPDX32.DLL",
+      "size": 5904,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a615b7d3145578d28b4a340040b2a41f0b78b268379a3f40b9a534187be2fa42",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "ODTEXT32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/ODTEXT32.DLL",
+      "size": 5904,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f9b715e568315b1693c1433b56beb80d1de43e7ed7c204eb57bf294afe5152bd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OEMREG.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OEMREG.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "40387217918d59190cc38cf66fb68c0d3ab3ce61c0c3ad46273d55edbec9a6dd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "OIADM400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OIADM400.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c9ffc78ad7a709de993175a94338476c04c9b7110d779a311283f8a0d8e5bcb1",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OICOM400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OICOM400.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "1dc9458e0ec8124dcef4c175d66abab95af660a279f856ad2009cd395ef8fad9",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OIFIL400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OIFIL400.DLL",
+      "size": 118784,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "b99c40579b13011da47b035b5323eeea123c120c08de36ac02a9d5595eb186f2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OIGFS400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OIGFS400.DLL",
+      "size": 151552,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9107f0496864edeb15600455de99bca540905e83090900f8be18e283097eb7c5",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OIPRT400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OIPRT400.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "004ba335ccc8e29674df04375d1f966e5f434b5f1c672ccba633fca34621e5d4",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OISLB400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OISLB400.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c813c8bd9b2e9a94a2c4afe21a5edc0430eba8406af7c8f5e398cafa5589c7d5",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OISSQ400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OISSQ400.DLL",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d3db826fc2b7de84b801dfa25b198a2c5a3b051f16a8f3ebef81572fa3dea55a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OITWA400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OITWA400.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e74306fbc6900826058f8b33fa28e6428170bca07e3b3ec01336dfe06ab6dffd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OIUI400.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OIUI400.DLL",
+      "size": 65536,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "7c752da57e7f0ad4b9da43173b05c0fb001a9f21f303c6da917ab7ae82fec24d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLE2.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLE2.DLL",
+      "size": 39760,
+      "format": "NE",
+      "machine": null,
+      "sha256": "e85edc7f9022a45fa8517aa4323b768361d2e728d6f7b872d8a8d6d1bd2a6522",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLE2CONV.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLE2CONV.DLL",
+      "size": 57328,
+      "format": "NE",
+      "machine": null,
+      "sha256": "c2f403cad70ed326f122dd2cce487f3407ea5b7a5391ebe19a81e28929a4ebac",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLE2DISP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLE2DISP.DLL",
+      "size": 169440,
+      "format": "NE",
+      "machine": null,
+      "sha256": "4b1344c7aa5408e486f68228c7185d09281bca245ad13dd239e9100fc9d6c922",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLE2NLS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLE2NLS.DLL",
+      "size": 153040,
+      "format": "NE",
+      "machine": null,
+      "sha256": "17ac4f0de4746cbe0a0e9fe306ec34173dde1e20064999e5195c0f3ec05ccaae",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLE32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLE32.DLL",
+      "size": 790528,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "bb487eb6c5ade54d5ae0352f75cec84b4f1cbbb8d9fca5b3718d813b4a0c938d",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-000.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLEACC.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLEACC.DLL",
+      "size": 172032,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "7bc7ecdf927f3e661cf1052067bee7d9f29f17946dc8f6c16aeadb2873c28832",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLEACCRC.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLEACCRC.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "26daa52de8959bbb87c325b8ddb8009b2881deac77eec7e87d336f4f2c211638",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLEAUT32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLEAUT32.DLL",
+      "size": 598288,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "790d4d7835d16892c774afa65985611d60744487f12a72e341ae0b6801fcfb7c",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-008.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLECLI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLECLI.DLL",
+      "size": 82944,
+      "format": "NE",
+      "machine": null,
+      "sha256": "5b672d0861d5580c9086b0a12284ab8c7e4d4250b09e96a16ef603a49bdca0e9",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLECLI32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLECLI32.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "389e6033437b1702d26b4e450063f3344d989e4f219f56c8ae16976b85bc6185",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLECNV32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLECNV32.DLL",
+      "size": 49152,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d692988606ec53655573f77d57c0d641bac7bdc2c6c5caaab7158ed083352a28",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLEDLG.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLEDLG.DLL",
+      "size": 155648,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "b35a8a7f7541b2e202626d3b2e80d1c1cf8bd8854c8b836d7d1355f766165922",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLEPRO32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLEPRO32.DLL",
+      "size": 164112,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a39aaadd6b4343db4792404b6c6d5945bd33dca7b4dac7e4892d93ae27e98681",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLESVR.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLESVR.DLL",
+      "size": 24064,
+      "format": "NE",
+      "machine": null,
+      "sha256": "61cfc0793781693f973f5d26b493b65eb516aed202d435638ee090b2752f1442",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLESVR32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLESVR32.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "db3877c2f50d71880c67d09520e6b1587c5a100ce32a3cbcea431ebd12af8290",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "OLETHK32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OLETHK32.DLL",
+      "size": 86016,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ccccbdc8085b8acb0d0f10895a28131043d195d6bb12286153b518bfda493b0c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "OPENGL32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/OPENGL32.DLL",
+      "size": 753808,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d4bbfb2aaf8aa9e17efa6062131958a3b10ff2cf2dc8f8a28287e37d4a849893",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "PANMAP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PANMAP.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "53fe42fb273567548c7cd120350f62d8ebe9680890b3d7543b937d7e059ad16a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "PID.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PID.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c3f312ec0505a16d843eee32f741b930914e7d1ad1a2c930a9781dc009e9e975",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "PIFMGR.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PIFMGR.DLL",
+      "size": 82832,
+      "format": "NE",
+      "machine": null,
+      "sha256": "f52cf96864edccd7f4923d03e90130285441c9e4e1871760d0b1e6f2c9abf2d6",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "PKPD.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PKPD.DLL",
+      "size": 48880,
+      "format": "NE",
+      "machine": null,
+      "sha256": "a0616046a4b6a291c38273d05c18c7317da212aa307152361a3c45454c9f3e9d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "PKPD32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PKPD32.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8ff4758551e011fd2c5b3dc0a3c6963b3f43295f623a6f20df1a2849e3a91962",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "PLUSTAB.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PLUSTAB.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "fc7f521234ab491cf63acdf3e3ccd614f615578f7b4402207f6fe43ca1a10f6c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "PMSPL.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PMSPL.DLL",
+      "size": 26576,
+      "format": "NE",
+      "machine": null,
+      "sha256": "a11bfe64f5373e758bbed53570fa47d59ed0ed5488a36c93b0ba2aa21da028be",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "PNGFILT.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PNGFILT.DLL",
+      "size": 60064,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "983cd3aefdae991e93b646a595567ac0349dd2543642da811385209d8df1554e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "POWER.DRV",
+      "guestPath": "WINDOWS/SYSTEM/POWER.DRV",
+      "size": 1920,
+      "format": "NE",
+      "machine": null,
+      "sha256": "f0e890aa645f09f7436ee9966b1230994150e09ae930acdad46fce6e9cf06e04",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "POWEROLD.DLL",
+      "guestPath": "WINDOWS/SYSTEM/POWEROLD.DLL",
+      "size": 57344,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "eea44708ccad5601bd0920c82015918fc3e7418d4f3aad4d404e15992e45b602",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-016.vpack.br"
+      ]
+    },
+    {
+      "binary": "POWRPROF.DLL",
+      "guestPath": "WINDOWS/SYSTEM/POWRPROF.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e5ddd333b2ce4c2eabe7b9f12710ac3b13d00f6c738f3d1bafc1feb750b6971d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "PSBASE.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PSBASE.DLL",
+      "size": 66320,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a1f995fcbb257e074907c5e750577f41a55b19ff7297d68ef6ab2d7de56469d5",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "PSTOREC.DLL",
+      "guestPath": "WINDOWS/SYSTEM/PSTOREC.DLL",
+      "size": 65536,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "79ced7faad494a464f88373c0b1e9232f9e45b37a38f90e26a83cac8956af20f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "PSTORES.EXE",
+      "guestPath": "WINDOWS/SYSTEM/PSTORES.EXE",
+      "size": 81680,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "3e3336402b7b32534884116e471ab7af3b8c48954999e489ca52dfd5a1bb3395",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "QCAP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/QCAP.DLL",
+      "size": 176128,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "de1e60231198f030b80646fbdf6bee31e4716b5e83668294bf380ba9fbf04f04",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "QCUT.DLL",
+      "guestPath": "WINDOWS/SYSTEM/QCUT.DLL",
+      "size": 200704,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c5351c13c122f543a06144d4f6f4a7657924a051627af08e467025c21c480bfc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "QDV.DLL",
+      "guestPath": "WINDOWS/SYSTEM/QDV.DLL",
+      "size": 212992,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "84d18d9e5656c9ab1efe91a1c098d39eb37453c828e03a5c3e725355bfa3e04d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "QDVD.DLL",
+      "guestPath": "WINDOWS/SYSTEM/QDVD.DLL",
+      "size": 278528,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d6bc100f130484808d3bd7f156d5fbc32c06025bd4a1b0ce4f287711199f490a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "QOSNAME.DLL",
+      "guestPath": "WINDOWS/SYSTEM/QOSNAME.DLL",
+      "size": 20480,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "3ed707bbe5720a0f79e8190d7ebf2d3659e703178f981efecb827d93e205cc53",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "QUARTZ.DLL",
+      "guestPath": "WINDOWS/SYSTEM/QUARTZ.DLL",
+      "size": 770048,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "430abe3a286a2d51e476755d44cd3bc362c41a19dc5db1be8a4cfe414454cbfb",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RAPILIB.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RAPILIB.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "66644148755533d11472ad7a2ea32618bcb88fdef03ec7eaff4b8bc90c0f210c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RASAPI16.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RASAPI16.DLL",
+      "size": 1632,
+      "format": "NE",
+      "machine": null,
+      "sha256": "d46e0e490f21ccab605b45aa0db61e1bd436098bd3f0bf8c447b023006a4a1ce",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "RASAPI32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RASAPI32.DLL",
+      "size": 217088,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "cb4537606f097cb78bf8f9485101923e01d4bff715e12cbe432045f69af0053f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "REDIR32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/REDIR32.EXE",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "3206bb626c15dd158816144f9cbe6832b3a63ecd913e6b03dd33c89b91b6c9ce",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "REGSVR32.EXE",
+      "guestPath": "WINDOWS/SYSTEM/REGSVR32.EXE",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "5122b6fa5d7449444f37996fae884af42f94e6255954f7dd1eacb2e31302ed38",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "RICHED32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RICHED32.DLL",
+      "size": 188416,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "dcf26e0b616b269d57e488a092b1f0480d8b61dbcfbae486398dac1b87498610",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNAAPP.EXE",
+      "guestPath": "WINDOWS/SYSTEM/RNAAPP.EXE",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "69e1c9e64505d71b82dfd7296a6e20100bc558b0e33e156a0206be2ca5e2ffb2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNANP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RNANP.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a935121ef63929e1cf0569fd8b983de1dab7347132dd70f181f68ed51f47eba7",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNAPH.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RNAPH.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "c437b34c61841b17ea5f0da6e21597bf3919c348bce598ff58b62dcbc675fab6",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNASETUP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RNASETUP.DLL",
+      "size": 8608,
+      "format": "NE",
+      "machine": null,
+      "sha256": "ed0c4ed0a9776a27134cf986532be68615c5f25e5dd3c4781a264b4a6edad5c2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNASMM.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RNASMM.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "80ac4642d9bf5ffac31d50b1fff98e04bec1eee4d22b70855f8a5a923d329c93",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNATHUNK.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RNATHUNK.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "fc7681e4345d9f81baef476797a3ff30807f4521284ad86f44075a6af1dadbe3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNAUI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RNAUI.DLL",
+      "size": 139264,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9acd7241296807cd6566b54b0c4cba5631687e6c394e275a82b2ee23da4dc4f3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RNR20.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RNR20.DLL",
+      "size": 61440,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "7e8640dcba7fdab693581cea1aa7cb12075e03884a45e48f8a88566a9a60966e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCLTC1.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCLTC1.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9c8742c1fd40fcc93ae356cc315efbab393d607c3dbde899a2558c912b887557",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCLTC3.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCLTC3.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a612da16b516f10ab9d9107a2ad4c7b79ef741ba875124225c109a6ede5fc810",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCLTCCM.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCLTCCM.DLL",
+      "size": 45056,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f208923e5da79020a6ee31f81bfaed0180683f6535aaa08536a99c24c7493971",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCLTS3.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCLTS3.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "03de3ab93b10e26bf7a98b3e61df98d19966286049a518abfff689c1080a77a8",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCLTSCM.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCLTSCM.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "4688597f61e596288db7f500bcb8e22151a1d2657ffebbc4b2a70458e8b8a2ed",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCLTSPX.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCLTSPX.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8444bc0e0888f7dd3e4219402243d14d4d1682ff4ee68025e61e380b1abb35d9",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCMQCL.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCMQCL.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "77c3fa8af903f36600f49b84482b9a2c0cb5482b21a156f60a11239b77887a49",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "RPCRT4.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RPCRT4.DLL",
+      "size": 339968,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f5719c28ce60526cb4873332073c21148ce4c74427197aa6a4438c2951af9c5a",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-000.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "RSRC16.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RSRC16.DLL",
+      "size": 1312,
+      "format": "NE",
+      "machine": null,
+      "sha256": "0812777d48b2aa1b4459a1525875178657834c36568859b6be10b97819a2978d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-022.vpack.br"
+      ]
+    },
+    {
+      "binary": "RSRC32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RSRC32.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6c0389041c5117af547e8f85a365bec64c3a1c85a0ca6e3d85cc6ed226e63cde",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-022.vpack.br"
+      ]
+    },
+    {
+      "binary": "RSVP.EXE",
+      "guestPath": "WINDOWS/SYSTEM/RSVP.EXE",
+      "size": 94208,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6890f70721dd1002e72f8766edd4a3d1f47a731dff0642720ad1a48d176b7046",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RSVPSP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/RSVPSP.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "677cbb84a1644637bb3c2077d25178fd4d70cdb95389eb478804d50094dfa2da",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "RTL8029.SYS",
+      "guestPath": "WINDOWS/SYSTEM/RTL8029.SYS",
+      "size": 26112,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "9e7d851edbd471f7c3168300fcbf0bf2326db6bf939afce8c2af5cfda90a097e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "RUNONCE.EXE",
+      "guestPath": "WINDOWS/SYSTEM/RUNONCE.EXE",
+      "size": 36864,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "8ac00f498831f1edd36881524dfd7583638f71328ff9fe1eaa1fa6d6b0bc45b0",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "SAGE.EXE",
+      "guestPath": "WINDOWS/SYSTEM/SAGE.EXE",
+      "size": 12288,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6c7a788ffeadd077bd711f269f569f9b26c230791dc14a0f4d326d59cee18360",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "SECUR32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SECUR32.DLL",
+      "size": 40960,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "1397c488a15186a3845dfb2d88b86039fe6389cba8fa7a5c0c401486c82f5680",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "SERIALUI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SERIALUI.DLL",
+      "size": 12048,
+      "format": "NE",
+      "machine": null,
+      "sha256": "b3207725c6a9bc325744add821993d1e753c6fd8d6482a78dc26b354ba49d95e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-001.vpack.br"
+      ]
+    },
+    {
+      "binary": "SETUPAPI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SETUPAPI.DLL",
+      "size": 409600,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "66c66f6a59223a826713158a0bb12e0be5a5f7f415ab10f9f7b462bf219e6a55",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "SHD401LC.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SHD401LC.DLL",
+      "size": 61440,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "83b31c7c7f95e0ab815b30b05a074098fdf15ce57ff87b98526292df8eb71d11",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br",
+        "appwiz-cpl.vpack.br"
+      ]
+    },
+    {
+      "binary": "SHELL.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SHELL.DLL",
+      "size": 126704,
+      "format": "NE",
+      "machine": null,
+      "sha256": "5b20c16c9f3556959615b4235a6306593bd44b765d39e2dc0fd94b8b9cc51db5",
+      "extracted": true,
+      "sourcePacks": [
+        "shell-dll.vpack.br",
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "SMMSCRPT.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SMMSCRPT.DLL",
+      "size": 61440,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "7eeefca8dd5934466f5ddf98ae0b4ae36d3653146930d54426b5e6f441175894",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "SMMSETUP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SMMSETUP.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "05d0151c067cfb4fda6385cf119eba2aa1e9554b3d5671d3daef9d9f12a8f3d2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-013.vpack.br"
+      ]
+    },
+    {
+      "binary": "SPOOLSS.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SPOOLSS.DLL",
+      "size": 118784,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "2bf4763d7f8d5c29962b4989a4c4d39957dbab250d283fb90ae37e6c1b3b7d73",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "STREAMCI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/STREAMCI.DLL",
+      "size": 20480,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "318c9ebd4c2e3c8a3b66da05c0348570025696a30eb70b15d575cf276c0fc97c",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "SVRAPI.DLL",
+      "guestPath": "WINDOWS/SYSTEM/SVRAPI.DLL",
+      "size": 32768,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6a9f153a74a678faf8ed25f84bb1cb8c1f71b79b442f12a4aecce64fb7038931",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "SYSTEM.DRV",
+      "guestPath": "WINDOWS/SYSTEM/SYSTEM.DRV",
+      "size": 2288,
+      "format": "NE",
+      "machine": null,
+      "sha256": "dba236e6d778b52491a5aa155e25657f3d6860d01625e842b337d11aee58b7b3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "THEMES.CPL",
+      "guestPath": "WINDOWS/SYSTEM/THEMES.CPL",
+      "size": 15360,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "7810c123a04f16e12dfd0bea3fe3789e347bee3a50a9a1a666db03108a036b4d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "TOOLHELP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/TOOLHELP.DLL",
+      "size": 12112,
+      "format": "NE",
+      "machine": null,
+      "sha256": "574a60e5a998c12f1c701073f15a3594e1709c4136c512cce94087407f2e83f1",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "UNAM4IE.EXE",
+      "guestPath": "WINDOWS/SYSTEM/UNAM4IE.EXE",
+      "size": 77824,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "5c813a42dc2f891832262cddea5c5f79628f40d6d4f4d987e0ebd7b8865092f5",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "Underwater.dll",
+      "guestPath": "WINDOWS/SYSTEM/Underwater.dll",
+      "size": 946176,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f5fe5ffc6e6ec1d8d47db1586ecf9bef1447b80fadbe3f11321924f8e13827c1",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "VDOWAVE.DRV",
+      "guestPath": "WINDOWS/SYSTEM/VDOWAVE.DRV",
+      "size": 82432,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "f708cb31198356ea81597f8af171965d57dd8fd52b6ad781ea1fb5766ae3805a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "VER.DLL",
+      "guestPath": "WINDOWS/SYSTEM/VER.DLL",
+      "size": 12496,
+      "format": "NE",
+      "machine": null,
+      "sha256": "29d3955b2f49bef1a1fdbad4934f6f129b13804900f9df9161e1a9116045e8fe",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "VGA.DRV",
+      "guestPath": "WINDOWS/SYSTEM/VGA.DRV",
+      "size": 52080,
+      "format": "NE",
+      "machine": null,
+      "sha256": "f32f27681625443bec80237b75f9fefb9aaa257cb47165c51a57d9eb7236af71",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "VIDX16.DLL",
+      "guestPath": "WINDOWS/SYSTEM/VIDX16.DLL",
+      "size": 10240,
+      "format": "NE",
+      "machine": null,
+      "sha256": "dda333e15d7bae20e0b24f4f2f42f566c6a148b3d1770b7c50c193ded2433c76",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "VLB32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/VLB32.DLL",
+      "size": 65536,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "ed29a7f135ad462789c76d6f896c040ef75d1c0322630a6f9912cbe3aafb195b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br"
+      ]
+    },
+    {
+      "binary": "VMHELPER.DLL",
+      "guestPath": "WINDOWS/SYSTEM/VMHELPER.DLL",
+      "size": 258048,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "5f481e5eae0d252aab4842d78a34699d9f61750dd9948b0ec1a79910824bdb0d",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "W95INF16.DLL",
+      "guestPath": "WINDOWS/SYSTEM/W95INF16.DLL",
+      "size": 2272,
+      "format": "NE",
+      "machine": null,
+      "sha256": "337d2fb5252fc532b7bf67476b5979d158ca2ac589e49c6810e2e1afebe296af",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "W95INF32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/W95INF32.DLL",
+      "size": 4608,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "5ba701cd8d0ae26bf2a8110e22bfaafde41d133e319b2258f9963d023f896499",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "WALIGN.EXE",
+      "guestPath": "WINDOWS/SYSTEM/WALIGN.EXE",
+      "size": 49152,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "a37aa3a344078b78a666e2cd86d54a2f4c90b3fe331f94c4cbb36762f03577cd",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "WDMAUD.DRV",
+      "guestPath": "WINDOWS/SYSTEM/WDMAUD.DRV",
+      "size": 11776,
+      "format": "NE",
+      "machine": null,
+      "sha256": "a1f886e3823af4bc625f2fa9fcdba00714e859ff15bac1f94bc9afb17bf709ff",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "WEBVW.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WEBVW.DLL",
+      "size": 245760,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "615ccb11ff4e6c209f4b678d67d519d9f0b8328431b181dbc6db7eadf942976b",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "WILDLB32.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WILDLB32.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "bf1885b45a7243143a10a3f68d194c62fedad5245705256f7b9df173b7ebbedb",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-022.vpack.br"
+      ]
+    },
+    {
+      "binary": "WININET.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WININET.DLL",
+      "size": 459024,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "bc28b292c670946f5a56152a5eb40013a4d3e7ae5b4340d3b59f491fe7436fe7",
+      "extracted": true,
+      "sourcePacks": [
+        "win98-base-010.vpack.br",
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINNET16.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WINNET16.DLL",
+      "size": 2144,
+      "format": "NE",
+      "machine": null,
+      "sha256": "56e0e7997ce2be3907a3e07a4cdfc76a0bcbd8dbe1f9f64297cb1141c0e73e9f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINSPOOL.DRV",
+      "guestPath": "WINDOWS/SYSTEM/WINSPOOL.DRV",
+      "size": 23040,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "615b069c9ee4e99264490ed76a7681ef9af76b9dcd5e6a85c7c8561444d25ec3",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINTRUST.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WINTRUST.DLL",
+      "size": 57344,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e380aeb302bc4e019e37686d8fe1c2927c1afa05861c4529175b15d4fef8b09f",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "WS2HELP.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WS2HELP.DLL",
+      "size": 24576,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "534cca3f6affd9e735056977274782192ab4f49f71131bd1e90726d1c779e614",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "WS2THK.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WS2THK.DLL",
+      "size": 28672,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "35b71d8878dd468d9d5631b59838e12577883fb92171c53bd9fb3d4c511bfe67",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "WSASRV.EXE",
+      "guestPath": "WINDOWS/SYSTEM/WSASRV.EXE",
+      "size": 7024,
+      "format": "NE",
+      "machine": null,
+      "sha256": "ae36273c39d084c70b14e05b7d96e5fc1e4a4e964d9695ffb6d4aa81f9525b23",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "WSCTHUNK.DLL",
+      "guestPath": "WINDOWS/SYSTEM/WSCTHUNK.DLL",
+      "size": 5840,
+      "format": "NE",
+      "machine": null,
+      "sha256": "3f14b0c99a9825da30d9057d48b9a0e243ae7622ecd731f56e40b7a7b71406da",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-015.vpack.br"
+      ]
+    },
+    {
+      "binary": "XENROLL.DLL",
+      "guestPath": "WINDOWS/SYSTEM/XENROLL.DLL",
+      "size": 102400,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "e2309053ba196e64c332c9f21fea9d590c7af288ffc77796b035c9b309ba28ff",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "XFILEXR.DLL",
+      "guestPath": "WINDOWS/SYSTEM/XFILEXR.DLL",
+      "size": 167936,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "6c72d9fda4b2cd6afea4013b5edfbcfb07cd8e07465a8608454aa274d35302bc",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "TOUR98.EXE",
+      "guestPath": "WINDOWS/TOUR98.EXE",
+      "size": 188416,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "db460c27bc4f73e510cd3e45b7a2284374e1171d22518f68b0cab1607672306e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br",
+        "registry-hives.vpack.br"
+      ]
+    },
+    {
+      "binary": "TWAIN_32.DLL",
+      "guestPath": "WINDOWS/TWAIN_32.DLL",
+      "size": 94208,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "789f742b0789e795714687e8cb6b75dc03a15c829b68cd21dc827fa1264e121a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "TWAIN.DLL",
+      "guestPath": "WINDOWS/TWAIN.DLL",
+      "size": 87328,
+      "format": "NE",
+      "machine": null,
+      "sha256": "60fb575af747f2ad21bfed6d20528469168c1d7258d9b969cc79b5febc239557",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "TWUNK_16.EXE",
+      "guestPath": "WINDOWS/TWUNK_16.EXE",
+      "size": 48560,
+      "format": "NE",
+      "machine": null,
+      "sha256": "94ad5215dd020fff94744b7f3641abe2baaa11f96a6b0fcd35291e6ed64d1622",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-020.vpack.br"
+      ]
+    },
+    {
+      "binary": "UPWIZUN.EXE",
+      "guestPath": "WINDOWS/UPWIZUN.EXE",
+      "size": 57344,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "73fad262409f2ed533a58543a18077b5b1a688941a3cf1a709eedb52550ef3c5",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "WELCOME.EXE",
+      "guestPath": "WINDOWS/WELCOME.EXE",
+      "size": 278528,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "3481f812e482dd548714f5394e28139bd0ab23bf0c53454c22c03b3f85cea1d2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINHELP.EXE",
+      "guestPath": "WINDOWS/WINHELP.EXE",
+      "size": 2416,
+      "format": "NE",
+      "machine": null,
+      "sha256": "9ea3630920e7d2e903a6101d7cb0ff1cc2bc02b6d9efdb724037a83ea35d407e",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINHLP32.EXE",
+      "guestPath": "WINDOWS/WINHLP32.EXE",
+      "size": 319488,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d18e766a5dec37a21775eb1933b67fd211e82cd4f8f83ca0824d9d443838fb0a",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "WININIT.EXE",
+      "guestPath": "WINDOWS/WININIT.EXE",
+      "size": 41973,
+      "format": "MZ",
+      "machine": null,
+      "sha256": "d9874c322be3c3fc5d6a6df63c38a185067e9a7ae80effeeb2d1377a48afd5a2",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-018.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINPOPUP.EXE",
+      "guestPath": "WINDOWS/WINPOPUP.EXE",
+      "size": 27600,
+      "format": "NE",
+      "machine": null,
+      "sha256": "775f06d665e0a1dd43f337714bc46113dd23b5a55460c009012fffd79b1aa6d9",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-021.vpack.br",
+        "progman.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINREP.EXE",
+      "guestPath": "WINDOWS/WINREP.EXE",
+      "size": 438272,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "d28d264886fd5f37800e4a26b4a820083c48f00d265ecc3638e45311514b9978",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    },
+    {
+      "binary": "WINSOCK.DLL",
+      "guestPath": "WINDOWS/WINSOCK.DLL",
+      "size": 21504,
+      "format": "NE",
+      "machine": null,
+      "sha256": "7a2f80af2cbc5a9be0741169393f350387c7b65ae364740445008b08dfdd93ef",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-008.vpack.br"
+      ]
+    },
+    {
+      "binary": "WJVIEW.EXE",
+      "guestPath": "WINDOWS/WJVIEW.EXE",
+      "size": 176128,
+      "format": "PE32",
+      "machine": "0x14c",
+      "sha256": "b324667c9608aca9183aace289ceabf125de1b76b2d72a1e32f62ee577de37ce",
+      "extracted": false,
+      "sourcePacks": [
+        "win98-base-010.vpack.br"
+      ]
+    }
+  ]
+}

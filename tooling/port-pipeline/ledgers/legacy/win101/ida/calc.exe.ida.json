@@ -1,0 +1,76 @@
+{
+  "binary": "calc.exe",
+  "source_file": "CALC.EXE",
+  "sha256": "f4a59c1c1d142257a7714a56ef5d2d1b3e11be3e99228809c631e8976f64cfe2",
+  "machine": "NE",
+  "entry_ea": "0x225c",
+  "segment_count": 5,
+  "function_count": 9,
+  "analysis_seconds": 0.85,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x168",
+      "size": 54,
+      "name": "ABOUT",
+      "insn_count": 22,
+      "cfg_hash": "b4c9997ac3d1ad4c"
+    },
+    {
+      "va": "0x97a",
+      "size": 26,
+      "name": "CALCWNDPROC",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x1ca0",
+      "size": 1,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2867",
+      "size": 2,
+      "name": "CALC_4",
+      "insn_count": 2,
+      "cfg_hash": "06e3f8246a15efc2"
+    },
+    {
+      "va": "0x3706",
+      "size": 22,
+      "name": "sub_3706",
+      "insn_count": 9,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x37d8",
+      "size": 2,
+      "name": "sub_37D8",
+      "insn_count": 2,
+      "cfg_hash": "06e3f8246a15efc2"
+    },
+    {
+      "va": "0x410c",
+      "size": 1,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x4994",
+      "size": 1,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x4b64",
+      "size": 49,
+      "name": "sub_4B64",
+      "insn_count": 14,
+      "cfg_hash": "28741ef6f37e3a3e"
+    }
+  ]
+}

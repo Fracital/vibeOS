@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "SPOOLER.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/SPOOLER.EXE",
+  "size": 13216,
+  "sha256": "0a7b20d719e95544f60bbe2b0c967c382dcd1cd23dea21d8d8883b5e50c71a12",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "1:210c",
+    "initialStack": "2:0",
+    "segmentCount": 2,
+    "moduleRefCount": 3,
+    "moduleName": "SPOOLER",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.424Z"
+}

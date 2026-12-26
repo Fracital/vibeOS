@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 2,
+  "binary": "control.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win7/pe/control.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:49.827Z",
+  "pe": {
+    "sha256": "9678f973ddb06f3f77cddfe8c9f3152beb87aef5ef048b36966a2be787f5ad70",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1247528414,
+    "sizeOfImage": 126976,
+    "imageBase": "0x1000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 52
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegEnumValueW",
+        "RegOpenKeyExW",
+        "RegCloseKey"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "HeapSetInformation",
+        "ExpandEnvironmentStringsW",
+        "lstrlenW",
+        "GetModuleHandleW",
+        "GetStartupInfoW",
+        "GetCommandLineW",
+        "GetCurrentProcess",
+        "TerminateProcess",
+        "GetSystemTimeAsFileTime",
+        "GetCurrentProcessId",
+        "GetCurrentThreadId",
+        "GetTickCount",
+        "QueryPerformanceCounter",
+        "GetModuleHandleA",
+        "SetUnhandledExceptionFilter",
+        "GetStartupInfoA",
+        "InterlockedCompareExchange",
+        "Sleep",
+        "InterlockedExchange",
+        "UnhandledExceptionFilter"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "AllowSetForegroundWindow"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_controlfp",
+        "_vsnwprintf",
+        "memset",
+        "__getmainargs",
+        "_cexit",
+        "_exit",
+        "_except_handler4_common",
+        "__p__commode",
+        "?terminate@@YAXXZ",
+        "__set_app_type",
+        "__p__fmode",
+        "__setusermatherr",
+        "_amsg_exit",
+        "_initterm",
+        "_acmdln",
+        "exit",
+        "_ismbblead",
+        "_XcptFilter"
+      ]
+    },
+    {
+      "dll": "ole32.dll",
+      "functions": [
+        "CoInitializeEx",
+        "CoCreateInstance",
+        "CoUninitialize",
+        "CoTaskMemAlloc",
+        "CoGetMalloc",
+        "CoTaskMemFree"
+      ]
+    },
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "ShellExecuteExW"
+      ]
+    },
+    {
+      "dll": "SHLWAPI.dll",
+      "functions": [
+        "#158",
+        "#437",
+        "StrTrimW"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1356 @@
+{
+  "schemaVersion": 2,
+  "binary": "uxtheme.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/uxtheme.dll",
+  "ntfsPath": "Windows/System32/uxtheme.dll",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:13.088Z",
+  "pe": {
+    "sha256": "ab58bde6388155a8141eb21360522b33a4c549ed1c494f6c7f47f4a3f862a607",
+    "fileSize": 483328,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 4238517503,
+    "sizeOfImage": 507904,
+    "imageBase": "0x71b00000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 317,
+    "exports": 192
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_CIcos",
+        "_CIsqrt",
+        "_vsnwprintf",
+        "_CIatan",
+        "_ftol2",
+        "_ftol2_sse",
+        "_CIfmod",
+        "memcmp",
+        "memcpy",
+        "rand_s",
+        "?terminate@@YAXXZ",
+        "fputws",
+        "fflush",
+        "floor",
+        "_CIpow",
+        "memmove",
+        "__CxxFrameHandler3",
+        "_except_handler4_common",
+        "_onexit",
+        "__dllonexit",
+        "_unlock",
+        "_lock",
+        "_initterm",
+        "malloc",
+        "_amsg_exit",
+        "_XcptFilter",
+        "wcstol",
+        "memmove_s",
+        "_wsplitpath_s",
+        "_wtof",
+        "wcschr",
+        "free",
+        "_purecall",
+        "rand",
+        "memcpy_s",
+        "fwprintf",
+        "memset"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": []
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "functions": [
+        "InitializeCriticalSectionEx",
+        "InitializeCriticalSection",
+        "DeleteCriticalSection",
+        "EnterCriticalSection",
+        "AcquireSRWLockShared",
+        "CreateMutexExW",
+        "InitializeCriticalSectionAndSpinCount",
+        "AcquireSRWLockExclusive",
+        "CreateMutexW",
+        "LeaveCriticalSection",
+        "ReleaseSRWLockExclusive",
+        "InitializeSRWLock",
+        "ReleaseSemaphore",
+        "WaitForSingleObjectEx",
+        "OpenSemaphoreW",
+        "WaitForSingleObject",
+        "CreateSemaphoreExW",
+        "ReleaseSRWLockShared",
+        "ReleaseMutex"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "functions": [
+        "HeapReAlloc",
+        "HeapAlloc",
+        "GetProcessHeap",
+        "HeapFree",
+        "HeapDestroy",
+        "HeapCreate"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "UnhandledExceptionFilter",
+        "GetLastError",
+        "SetUnhandledExceptionFilter",
+        "SetLastError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "GetCurrentProcessId",
+        "GetCurrentThreadId",
+        "TlsFree",
+        "TlsSetValue",
+        "OpenThreadToken",
+        "TlsGetValue",
+        "GetCurrentThread",
+        "CreateThread",
+        "TerminateProcess",
+        "GetCurrentProcess",
+        "OpenProcessToken",
+        "TlsAlloc",
+        "SetThreadToken"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "functions": [
+        "FormatMessageW",
+        "GetACP"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "functions": [
+        "IsDebuggerPresent",
+        "DebugBreak",
+        "OutputDebugStringW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "DuplicateHandle",
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetSystemInfo",
+        "GetSystemDirectoryW",
+        "GetSystemTimeAsFileTime",
+        "GetSystemTime",
+        "GetVersionExW",
+        "GetTickCount"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-1.dll",
+      "functions": [
+        "LoadLibraryW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "functions": [
+        "FindFirstFileW",
+        "CreateFileW",
+        "GetFileAttributesW",
+        "ReadFile",
+        "FindClose",
+        "FindNextFileW",
+        "GetFileSize",
+        "GetFullPathNameW",
+        "GetFileTime",
+        "SetFilePointer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": []
+    },
+    {
+      "dll": "api-ms-win-core-util-l1-1-0.dll",
+      "functions": [
+        "EncodePointer",
+        "DecodePointer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-error-l1-1-0.dll",
+      "functions": [
+        "RoOriginateErrorW",
+        "RoOriginateError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegGetValueW",
+        "RegQueryValueExW",
+        "RegCreateKeyExW",
+        "RegDeleteValueW",
+        "RegSetValueExW",
+        "RegCloseKey",
+        "RegOpenKeyExW",
+        "RegOpenCurrentUser"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "functions": [
+        "SetKernelObjectSecurity",
+        "ImpersonateLoggedOnUser",
+        "CopySid",
+        "GetLengthSid",
+        "IsValidSid",
+        "CheckTokenMembership",
+        "GetTokenInformation",
+        "RevertToSelf"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": [
+        "LocalFree",
+        "LocalAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-l1-2-0.dll",
+      "functions": [
+        "SetThreadpoolTimer",
+        "CloseThreadpoolTimer",
+        "WaitForThreadpoolTimerCallbacks"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "SleepConditionVariableSRW",
+        "Sleep",
+        "InitOnceComplete",
+        "InitOnceBeginInitialize",
+        "WakeAllConditionVariable"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "functions": [
+        "CreateFileMappingW",
+        "MapViewOfFile",
+        "VirtualAlloc",
+        "VirtualFree",
+        "UnmapViewOfFile",
+        "OpenFileMappingW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceFrequency",
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l2-1-0.dll",
+      "functions": [
+        "CharNextW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "functions": [
+        "ExpandEnvironmentStringsW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "functions": [
+        "SystemTimeToFileTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sidebyside-l1-1-0.dll",
+      "functions": [
+        "ReleaseActCtx",
+        "CreateActCtxW",
+        "DeactivateActCtx",
+        "ActivateActCtx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-atoms-l1-1-0.dll",
+      "functions": [
+        "DeleteAtom",
+        "GetAtomNameW",
+        "AddAtomW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-0.dll",
+      "functions": [
+        "MulDiv"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-obsolete-l1-1-0.dll",
+      "functions": [
+        "lstrcmpW",
+        "lstrlenW",
+        "lstrcmpiW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-obsolete-l1-1-0.dll",
+      "functions": [
+        "StrRStrIW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-obsolete-l1-2-0.dll",
+      "functions": [
+        "GetUserDefaultUILanguage"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "wcstok_s",
+        "strchr",
+        "SbSelectProcedure",
+        "wcsspn",
+        "wcstoul",
+        "NtCreateSection",
+        "NtOpenSection",
+        "NtClose",
+        "NtConnectPort",
+        "RtlInitUnicodeString",
+        "NtRequestWaitReplyPort",
+        "RtlInitializeCriticalSection",
+        "RtlGetThreadLangIdByIndex",
+        "EtwEventSetInformation",
+        "EtwEventUnregister",
+        "EtwEventRegister",
+        "RtlAcquireSRWLockExclusive",
+        "RtlReleaseSRWLockExclusive",
+        "RtlAcquireSRWLockShared",
+        "RtlReleaseSRWLockShared",
+        "RtlInitializeSRWLock",
+        "EtwEventWriteTransfer",
+        "bsearch_s"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": []
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "TrackMouseEvent",
+        "CallWindowProcW",
+        "SetWindowLongW",
+        "GetWindowLongW",
+        "DefWindowProcW",
+        "GetDCEx",
+        "IsChild",
+        "GetWindowThreadProcessId",
+        "PostMessageW",
+        "#2525",
+        "#2527",
+        "GetDesktopWindow",
+        "ReleaseDC",
+        "GetDC",
+        "SetSysColors",
+        "SetProcessDPIAware",
+        "GetClassNameW",
+        "EnumDesktopsW",
+        "CloseDesktop",
+        "EnumDesktopWindows",
+        "OpenDesktopW",
+        "EnumChildWindows",
+        "GetWindow",
+        "RemovePropW",
+        "SetPropW",
+        "#2705",
+        "#2706",
+        "SetWindowPos",
+        "IsTopLevelWindow",
+        "GetSysColor",
+        "SystemParametersInfoW",
+        "SendNotifyMessageW",
+        "GetPropW",
+        "InflateRect",
+        "DrawTextW",
+        "DrawTextExW",
+        "GetGUIThreadInfo",
+        "GetUserObjectInformationW",
+        "GetProcessWindowStation",
+        "CopyRect",
+        "GetSystemMetrics",
+        "PtInRect",
+        "WindowFromDC",
+        "RedrawWindow",
+        "KillTimer",
+        "SetTimer",
+        "EqualRect",
+        "OffsetRect",
+        "MapWindowPoints",
+        "GetWindowRect",
+        "IsRectEmpty",
+        "IntersectRect",
+        "SetRect",
+        "FillRect",
+        "IsWindow",
+        "IsThreadDesktopComposited",
+        "GetClassLongW",
+        "GetClientRect",
+        "GetSystemMetricsForDpi",
+        "GetAncestor",
+        "SendMessageW",
+        "MonitorFromWindow",
+        "GetMonitorInfoW",
+        "IsZoomed",
+        "GetTitleBarInfo",
+        "GetSystemMenu",
+        "GetMenuItemInfoW",
+        "GetIconInfo",
+        "CreateIconIndirect",
+        "GetParent",
+        "GetWindowInfo",
+        "IsIconic",
+        "GetForegroundWindow",
+        "GetWindowRgnBox",
+        "InvalidateRect",
+        "IsWindowInDestroy",
+        "SetWindowRgn",
+        "SetRectEmpty",
+        "CalcMenuBar",
+        "InternalGetWindowText",
+        "GetWindowTextW",
+        "GetWindowDC",
+        "LoadIconW",
+        "DestroyIcon",
+        "SetCapture",
+        "MsgWaitForMultipleObjectsEx",
+        "PeekMessageW",
+        "ReleaseCapture",
+        "DispatchMessageW",
+        "GetCapture",
+        "ClientToScreen",
+        "DrawEdge",
+        "DrawIconEx",
+        "IsWindowVisible",
+        "IsWindowRedirectedForPrint",
+        "PaintMenuBar",
+        "GetSysColorBrush",
+        "ValidateRect",
+        "DefFrameProcW",
+        "IsServerSideWindow",
+        "MonitorFromRect",
+        "GetMessagePos",
+        "GetKeyState",
+        "GetMenuBarInfo",
+        "GetMenuItemCount",
+        "DrawMenuBar",
+        "#2707",
+        "GetDpiForSystem",
+        "SetMenuItemInfoW",
+        "CopyImage",
+        "RegisterUserApiHook",
+        "RegisterDManipHook",
+        "#2708",
+        "SystemParametersInfoA",
+        "SystemParametersInfoForDpi",
+        "AdjustWindowRectEx",
+        "GetWindowPlacement",
+        "FindWindowW",
+        "GetShellWindow",
+        "SetWindowsHookExW",
+        "UnhookWindowsHookEx",
+        "AllowSetForegroundWindow",
+        "CallNextHookEx",
+        "IsMenu",
+        "GetMenuInfo",
+        "SendMessageTimeoutW",
+        "GetThreadDesktop",
+        "IsProcessDPIAware",
+        "EnumDisplayDevicesW",
+        "EnumDisplaySettingsW",
+        "DisplayConfigGetDeviceInfo",
+        "#2703",
+        "#2711",
+        "EnumDisplayMonitors",
+        "GetDpiForMonitorInternal"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "name": null
+    },
+    {
+      "ordinal": 2,
+      "name": null,
+      "forwarder": "SHUNIMPL.#440"
+    },
+    {
+      "ordinal": 3,
+      "name": null,
+      "forwarder": "SHUNIMPL.#441"
+    },
+    {
+      "ordinal": 4,
+      "name": null,
+      "forwarder": "SHUNIMPL.#445"
+    },
+    {
+      "ordinal": 5,
+      "name": "BeginPanningFeedback"
+    },
+    {
+      "ordinal": 6,
+      "name": "EndPanningFeedback"
+    },
+    {
+      "ordinal": 7,
+      "name": null
+    },
+    {
+      "ordinal": 8,
+      "name": null
+    },
+    {
+      "ordinal": 9,
+      "name": null
+    },
+    {
+      "ordinal": 10,
+      "name": null
+    },
+    {
+      "ordinal": 11,
+      "name": null,
+      "forwarder": "SHUNIMPL.#190"
+    },
+    {
+      "ordinal": 12,
+      "name": "UpdatePanningFeedback"
+    },
+    {
+      "ordinal": 13,
+      "name": null,
+      "forwarder": "SHUNIMPL.#444"
+    },
+    {
+      "ordinal": 14,
+      "name": null
+    },
+    {
+      "ordinal": 15,
+      "name": null
+    },
+    {
+      "ordinal": 16,
+      "name": null
+    },
+    {
+      "ordinal": 17,
+      "name": null
+    },
+    {
+      "ordinal": 18,
+      "name": null,
+      "forwarder": "SHUNIMPL.#189"
+    },
+    {
+      "ordinal": 19,
+      "name": null,
+      "forwarder": "SHUNIMPL.#188"
+    },
+    {
+      "ordinal": 20,
+      "name": null,
+      "forwarder": "SHUNIMPL.#395"
+    },
+    {
+      "ordinal": 21,
+      "name": null,
+      "forwarder": "SHUNIMPL.#396"
+    },
+    {
+      "ordinal": 22,
+      "name": null,
+      "forwarder": "SHUNIMPL.#397"
+    },
+    {
+      "ordinal": 23,
+      "name": null,
+      "forwarder": "SHUNIMPL.#398"
+    },
+    {
+      "ordinal": 24,
+      "name": null,
+      "forwarder": "SHUNIMPL.#399"
+    },
+    {
+      "ordinal": 25,
+      "name": null,
+      "forwarder": "SHUNIMPL.#400"
+    },
+    {
+      "ordinal": 26,
+      "name": null,
+      "forwarder": "SHUNIMPL.#215"
+    },
+    {
+      "ordinal": 27,
+      "name": null,
+      "forwarder": "SHUNIMPL.#401"
+    },
+    {
+      "ordinal": 28,
+      "name": null,
+      "forwarder": "SHUNIMPL.#402"
+    },
+    {
+      "ordinal": 29,
+      "name": null,
+      "forwarder": "SHUNIMPL.#213"
+    },
+    {
+      "ordinal": 30,
+      "name": null,
+      "forwarder": "SHUNIMPL.#403"
+    },
+    {
+      "ordinal": 31,
+      "name": null,
+      "forwarder": "SHUNIMPL.#431"
+    },
+    {
+      "ordinal": 32,
+      "name": null,
+      "forwarder": "SHUNIMPL.#406"
+    },
+    {
+      "ordinal": 33,
+      "name": null
+    },
+    {
+      "ordinal": 34,
+      "name": null,
+      "forwarder": "SHUNIMPL.#407"
+    },
+    {
+      "ordinal": 35,
+      "name": null,
+      "forwarder": "SHUNIMPL.#408"
+    },
+    {
+      "ordinal": 36,
+      "name": null
+    },
+    {
+      "ordinal": 37,
+      "name": "BeginBufferedAnimation"
+    },
+    {
+      "ordinal": 38,
+      "name": "BeginBufferedPaint"
+    },
+    {
+      "ordinal": 39,
+      "name": "BufferedPaintClear"
+    },
+    {
+      "ordinal": 40,
+      "name": "BufferedPaintInit"
+    },
+    {
+      "ordinal": 41,
+      "name": "BufferedPaintRenderAnimation"
+    },
+    {
+      "ordinal": 42,
+      "name": "BufferedPaintSetAlpha"
+    },
+    {
+      "ordinal": 43,
+      "name": null
+    },
+    {
+      "ordinal": 44,
+      "name": null
+    },
+    {
+      "ordinal": 45,
+      "name": null
+    },
+    {
+      "ordinal": 46,
+      "name": null
+    },
+    {
+      "ordinal": 47,
+      "name": "DrawThemeBackgroundEx"
+    },
+    {
+      "ordinal": 48,
+      "name": null
+    },
+    {
+      "ordinal": 49,
+      "name": null
+    },
+    {
+      "ordinal": 50,
+      "name": null
+    },
+    {
+      "ordinal": 51,
+      "name": "BufferedPaintStopAllAnimations"
+    },
+    {
+      "ordinal": 52,
+      "name": "BufferedPaintUnInit"
+    },
+    {
+      "ordinal": 53,
+      "name": "CloseThemeData"
+    },
+    {
+      "ordinal": 54,
+      "name": "DllCanUnloadNow"
+    },
+    {
+      "ordinal": 55,
+      "name": "DllGetActivationFactory"
+    },
+    {
+      "ordinal": 56,
+      "name": "DllGetClassObject"
+    },
+    {
+      "ordinal": 57,
+      "name": "DrawThemeBackground"
+    },
+    {
+      "ordinal": 58,
+      "name": "DrawThemeEdge"
+    },
+    {
+      "ordinal": 59,
+      "name": "DrawThemeIcon"
+    },
+    {
+      "ordinal": 60,
+      "name": null
+    },
+    {
+      "ordinal": 61,
+      "name": "OpenThemeDataEx"
+    },
+    {
+      "ordinal": 62,
+      "name": null,
+      "forwarder": "SHUNIMPL.#409"
+    },
+    {
+      "ordinal": 63,
+      "name": null,
+      "forwarder": "SHUNIMPL.#404"
+    },
+    {
+      "ordinal": 64,
+      "name": null
+    },
+    {
+      "ordinal": 65,
+      "name": null
+    },
+    {
+      "ordinal": 66,
+      "name": null,
+      "forwarder": "SHUNIMPL.#405"
+    },
+    {
+      "ordinal": 67,
+      "name": null
+    },
+    {
+      "ordinal": 68,
+      "name": null
+    },
+    {
+      "ordinal": 69,
+      "name": null
+    },
+    {
+      "ordinal": 70,
+      "name": "DrawThemeParentBackground"
+    },
+    {
+      "ordinal": 71,
+      "name": "DrawThemeParentBackgroundEx"
+    },
+    {
+      "ordinal": 72,
+      "name": null
+    },
+    {
+      "ordinal": 73,
+      "name": null
+    },
+    {
+      "ordinal": 74,
+      "name": null
+    },
+    {
+      "ordinal": 75,
+      "name": null
+    },
+    {
+      "ordinal": 76,
+      "name": null
+    },
+    {
+      "ordinal": 77,
+      "name": null,
+      "forwarder": "SHUNIMPL.#432"
+    },
+    {
+      "ordinal": 78,
+      "name": null,
+      "forwarder": "SHUNIMPL.#433"
+    },
+    {
+      "ordinal": 79,
+      "name": null,
+      "forwarder": "SHUNIMPL.#434"
+    },
+    {
+      "ordinal": 80,
+      "name": null,
+      "forwarder": "SHUNIMPL.#435"
+    },
+    {
+      "ordinal": 81,
+      "name": null,
+      "forwarder": "SHUNIMPL.#430"
+    },
+    {
+      "ordinal": 82,
+      "name": null,
+      "forwarder": "SHUNIMPL.#436"
+    },
+    {
+      "ordinal": 83,
+      "name": null,
+      "forwarder": "SHUNIMPL.#437"
+    },
+    {
+      "ordinal": 84,
+      "name": null
+    },
+    {
+      "ordinal": 85,
+      "name": null
+    },
+    {
+      "ordinal": 86,
+      "name": null
+    },
+    {
+      "ordinal": 87,
+      "name": null,
+      "forwarder": "SHUNIMPL.#438"
+    },
+    {
+      "ordinal": 88,
+      "name": null,
+      "forwarder": "SHUNIMPL.#439"
+    },
+    {
+      "ordinal": 89,
+      "name": "DrawThemeText"
+    },
+    {
+      "ordinal": 90,
+      "name": null
+    },
+    {
+      "ordinal": 91,
+      "name": null
+    },
+    {
+      "ordinal": 92,
+      "name": null
+    },
+    {
+      "ordinal": 93,
+      "name": null
+    },
+    {
+      "ordinal": 94,
+      "name": null
+    },
+    {
+      "ordinal": 95,
+      "name": "GetImmersiveColorFromColorSetEx"
+    },
+    {
+      "ordinal": 96,
+      "name": null
+    },
+    {
+      "ordinal": 97,
+      "name": null
+    },
+    {
+      "ordinal": 98,
+      "name": "GetImmersiveUserColorSetPreference"
+    },
+    {
+      "ordinal": 99,
+      "name": null
+    },
+    {
+      "ordinal": 100,
+      "name": null
+    },
+    {
+      "ordinal": 101,
+      "name": null
+    },
+    {
+      "ordinal": 102,
+      "name": null
+    },
+    {
+      "ordinal": 103,
+      "name": null
+    },
+    {
+      "ordinal": 104,
+      "name": null
+    },
+    {
+      "ordinal": 105,
+      "name": null
+    },
+    {
+      "ordinal": 106,
+      "name": null
+    },
+    {
+      "ordinal": 107,
+      "name": null
+    },
+    {
+      "ordinal": 108,
+      "name": null
+    },
+    {
+      "ordinal": 109,
+      "name": null
+    },
+    {
+      "ordinal": 110,
+      "name": null
+    },
+    {
+      "ordinal": 111,
+      "name": null
+    },
+    {
+      "ordinal": 112,
+      "name": null
+    },
+    {
+      "ordinal": 113,
+      "name": null
+    },
+    {
+      "ordinal": 114,
+      "name": "DrawThemeTextEx"
+    },
+    {
+      "ordinal": 115,
+      "name": null
+    },
+    {
+      "ordinal": 116,
+      "name": null
+    },
+    {
+      "ordinal": 117,
+      "name": null
+    },
+    {
+      "ordinal": 118,
+      "name": null
+    },
+    {
+      "ordinal": 119,
+      "name": null
+    },
+    {
+      "ordinal": 120,
+      "name": "GetUserColorPreference"
+    },
+    {
+      "ordinal": 121,
+      "name": "GetColorFromPreference"
+    },
+    {
+      "ordinal": 122,
+      "name": null
+    },
+    {
+      "ordinal": 123,
+      "name": null
+    },
+    {
+      "ordinal": 124,
+      "name": null
+    },
+    {
+      "ordinal": 125,
+      "name": null
+    },
+    {
+      "ordinal": 126,
+      "name": null
+    },
+    {
+      "ordinal": 127,
+      "name": null
+    },
+    {
+      "ordinal": 128,
+      "name": null
+    },
+    {
+      "ordinal": 129,
+      "name": "EnableThemeDialogTexture"
+    },
+    {
+      "ordinal": 130,
+      "name": null
+    },
+    {
+      "ordinal": 131,
+      "name": null
+    },
+    {
+      "ordinal": 132,
+      "name": null
+    },
+    {
+      "ordinal": 133,
+      "name": null
+    },
+    {
+      "ordinal": 134,
+      "name": "EnableTheming"
+    },
+    {
+      "ordinal": 135,
+      "name": null
+    },
+    {
+      "ordinal": 136,
+      "name": null
+    },
+    {
+      "ordinal": 137,
+      "name": null
+    },
+    {
+      "ordinal": 138,
+      "name": "EndBufferedAnimation"
+    },
+    {
+      "ordinal": 139,
+      "name": "EndBufferedPaint"
+    },
+    {
+      "ordinal": 140,
+      "name": "GetBufferedPaintBits"
+    },
+    {
+      "ordinal": 141,
+      "name": "GetBufferedPaintDC"
+    },
+    {
+      "ordinal": 142,
+      "name": "GetBufferedPaintTargetDC"
+    },
+    {
+      "ordinal": 143,
+      "name": "GetBufferedPaintTargetRect"
+    },
+    {
+      "ordinal": 144,
+      "name": "GetCurrentThemeName"
+    },
+    {
+      "ordinal": 145,
+      "name": "GetThemeAnimationProperty"
+    },
+    {
+      "ordinal": 146,
+      "name": "GetThemeAnimationTransform"
+    },
+    {
+      "ordinal": 147,
+      "name": "GetThemeAppProperties"
+    },
+    {
+      "ordinal": 148,
+      "name": "GetThemeBackgroundContentRect"
+    },
+    {
+      "ordinal": 149,
+      "name": "GetThemeBackgroundExtent"
+    },
+    {
+      "ordinal": 150,
+      "name": "GetThemeBackgroundRegion"
+    },
+    {
+      "ordinal": 151,
+      "name": "GetThemeBitmap"
+    },
+    {
+      "ordinal": 152,
+      "name": "GetThemeBool"
+    },
+    {
+      "ordinal": 153,
+      "name": "GetThemeColor"
+    },
+    {
+      "ordinal": 154,
+      "name": "GetThemeDocumentationProperty"
+    },
+    {
+      "ordinal": 155,
+      "name": "GetThemeEnumValue"
+    },
+    {
+      "ordinal": 156,
+      "name": "GetThemeFilename"
+    },
+    {
+      "ordinal": 157,
+      "name": "GetThemeFont"
+    },
+    {
+      "ordinal": 158,
+      "name": "GetThemeInt"
+    },
+    {
+      "ordinal": 159,
+      "name": "GetThemeIntList"
+    },
+    {
+      "ordinal": 160,
+      "name": "GetThemeMargins"
+    },
+    {
+      "ordinal": 161,
+      "name": "GetThemeMetric"
+    },
+    {
+      "ordinal": 162,
+      "name": "GetThemePartSize"
+    },
+    {
+      "ordinal": 163,
+      "name": "GetThemePosition"
+    },
+    {
+      "ordinal": 164,
+      "name": "GetThemePropertyOrigin"
+    },
+    {
+      "ordinal": 165,
+      "name": "GetThemeRect"
+    },
+    {
+      "ordinal": 166,
+      "name": "GetThemeStream"
+    },
+    {
+      "ordinal": 167,
+      "name": "GetThemeString"
+    },
+    {
+      "ordinal": 168,
+      "name": "GetThemeSysBool"
+    },
+    {
+      "ordinal": 169,
+      "name": "GetThemeSysColor"
+    },
+    {
+      "ordinal": 170,
+      "name": "GetThemeSysColorBrush"
+    },
+    {
+      "ordinal": 171,
+      "name": "GetThemeSysFont"
+    },
+    {
+      "ordinal": 172,
+      "name": "GetThemeSysInt"
+    },
+    {
+      "ordinal": 173,
+      "name": "GetThemeSysSize"
+    },
+    {
+      "ordinal": 174,
+      "name": "GetThemeSysString"
+    },
+    {
+      "ordinal": 175,
+      "name": "GetThemeTextExtent"
+    },
+    {
+      "ordinal": 176,
+      "name": "GetThemeTextMetrics"
+    },
+    {
+      "ordinal": 177,
+      "name": "GetThemeTimingFunction"
+    },
+    {
+      "ordinal": 178,
+      "name": "GetThemeTransitionDuration"
+    },
+    {
+      "ordinal": 179,
+      "name": "GetWindowTheme"
+    },
+    {
+      "ordinal": 180,
+      "name": "HitTestThemeBackground"
+    },
+    {
+      "ordinal": 181,
+      "name": "IsAppThemed"
+    },
+    {
+      "ordinal": 182,
+      "name": "IsCompositionActive"
+    },
+    {
+      "ordinal": 183,
+      "name": "IsThemeActive"
+    },
+    {
+      "ordinal": 184,
+      "name": "IsThemeBackgroundPartiallyTransparent"
+    },
+    {
+      "ordinal": 185,
+      "name": "IsThemeDialogTextureEnabled"
+    },
+    {
+      "ordinal": 186,
+      "name": "IsThemePartDefined"
+    },
+    {
+      "ordinal": 187,
+      "name": "OpenThemeData"
+    },
+    {
+      "ordinal": 188,
+      "name": "OpenThemeDataForDpi"
+    },
+    {
+      "ordinal": 189,
+      "name": "SetThemeAppProperties"
+    },
+    {
+      "ordinal": 190,
+      "name": "SetWindowTheme"
+    },
+    {
+      "ordinal": 191,
+      "name": "SetWindowThemeAttribute"
+    },
+    {
+      "ordinal": 192,
+      "name": "ThemeInitApiHook"
+    }
+  ]
+}

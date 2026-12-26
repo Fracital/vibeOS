@@ -1,0 +1,605 @@
+{
+  "schemaVersion": 2,
+  "binary": "camstudio.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/tmp/vista-prog/camstudio.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:34:53.484Z",
+  "pe": {
+    "sha256": "6e205d2ebd260b323b6bd6ae911e6a8ad028426a0979bcd256bfaa1e6425090a",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 708992537,
+    "sizeOfImage": 81920,
+    "imageBase": "0x400000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 83,
+    "imports": 96
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": [
+      {
+        "id": "65408",
+        "numericId": 65408,
+        "text": "'%s' is not a valid integer value"
+      },
+      {
+        "id": "65409",
+        "numericId": 65409,
+        "text": "'%s' is not a valid floating point value"
+      },
+      {
+        "id": "65410",
+        "numericId": 65410,
+        "text": "'%s' is not a valid date"
+      },
+      {
+        "id": "65411",
+        "numericId": 65411,
+        "text": "'%s' is not a valid time"
+      },
+      {
+        "id": "65412",
+        "numericId": 65412,
+        "text": "'%s' is not a valid date and time"
+      },
+      {
+        "id": "65413",
+        "numericId": 65413,
+        "text": "Invalid argument to time encode"
+      },
+      {
+        "id": "65414",
+        "numericId": 65414,
+        "text": "Invalid argument to date encode"
+      },
+      {
+        "id": "65415",
+        "numericId": 65415,
+        "text": "Out of memory"
+      },
+      {
+        "id": "65416",
+        "numericId": 65416,
+        "text": "I/O error %d"
+      },
+      {
+        "id": "65417",
+        "numericId": 65417,
+        "text": "File not found"
+      },
+      {
+        "id": "65418",
+        "numericId": 65418,
+        "text": "Invalid filename"
+      },
+      {
+        "id": "65419",
+        "numericId": 65419,
+        "text": "Too many open files"
+      },
+      {
+        "id": "65420",
+        "numericId": 65420,
+        "text": "File access denied"
+      },
+      {
+        "id": "65421",
+        "numericId": 65421,
+        "text": "Read beyond end of file"
+      },
+      {
+        "id": "65422",
+        "numericId": 65422,
+        "text": "Disk full"
+      },
+      {
+        "id": "65423",
+        "numericId": 65423,
+        "text": "Invalid numeric input"
+      },
+      {
+        "id": "65424",
+        "numericId": 65424,
+        "text": "Division by zero"
+      },
+      {
+        "id": "65425",
+        "numericId": 65425,
+        "text": "Range check error"
+      },
+      {
+        "id": "65426",
+        "numericId": 65426,
+        "text": "Integer overflow"
+      },
+      {
+        "id": "65427",
+        "numericId": 65427,
+        "text": "Invalid floating point operation"
+      },
+      {
+        "id": "65428",
+        "numericId": 65428,
+        "text": "Floating point division by zero"
+      },
+      {
+        "id": "65429",
+        "numericId": 65429,
+        "text": "Floating point overflow"
+      },
+      {
+        "id": "65430",
+        "numericId": 65430,
+        "text": "Floating point underflow"
+      },
+      {
+        "id": "65431",
+        "numericId": 65431,
+        "text": "Invalid pointer operation"
+      },
+      {
+        "id": "65432",
+        "numericId": 65432,
+        "text": "Invalid class typecast"
+      },
+      {
+        "id": "65433",
+        "numericId": 65433,
+        "text": "Access violation at address %p. %s of address %p"
+      },
+      {
+        "id": "65434",
+        "numericId": 65434,
+        "text": "Stack overflow"
+      },
+      {
+        "id": "65435",
+        "numericId": 65435,
+        "text": "Control-C hit"
+      },
+      {
+        "id": "65436",
+        "numericId": 65436,
+        "text": "Privileged instruction"
+      },
+      {
+        "id": "65437",
+        "numericId": 65437,
+        "text": "Operation aborted"
+      },
+      {
+        "id": "65438",
+        "numericId": 65438,
+        "text": "Exception %s in module %s at %p.\n%s%s"
+      },
+      {
+        "id": "65439",
+        "numericId": 65439,
+        "text": "Application Error"
+      },
+      {
+        "id": "65440",
+        "numericId": 65440,
+        "text": "Format '%s' invalid or incompatible with argument"
+      },
+      {
+        "id": "65441",
+        "numericId": 65441,
+        "text": "No argument for format '%s'"
+      },
+      {
+        "id": "65442",
+        "numericId": 65442,
+        "text": "Invalid variant type conversion"
+      },
+      {
+        "id": "65443",
+        "numericId": 65443,
+        "text": "Invalid variant operation"
+      },
+      {
+        "id": "65444",
+        "numericId": 65444,
+        "text": "Variant method calls not supported"
+      },
+      {
+        "id": "65445",
+        "numericId": 65445,
+        "text": "Read"
+      },
+      {
+        "id": "65446",
+        "numericId": 65446,
+        "text": "Write"
+      },
+      {
+        "id": "65447",
+        "numericId": 65447,
+        "text": "Format result longer than 4096 characters"
+      },
+      {
+        "id": "65448",
+        "numericId": 65448,
+        "text": "Format string too long"
+      },
+      {
+        "id": "65449",
+        "numericId": 65449,
+        "text": "Error creating variant array"
+      },
+      {
+        "id": "65450",
+        "numericId": 65450,
+        "text": "Variant is not an array"
+      },
+      {
+        "id": "65451",
+        "numericId": 65451,
+        "text": "Variant array index out of bounds"
+      },
+      {
+        "id": "65452",
+        "numericId": 65452,
+        "text": "External exception %x"
+      },
+      {
+        "id": "65472",
+        "numericId": 65472,
+        "text": "Jan"
+      },
+      {
+        "id": "65473",
+        "numericId": 65473,
+        "text": "Feb"
+      },
+      {
+        "id": "65474",
+        "numericId": 65474,
+        "text": "Mar"
+      },
+      {
+        "id": "65475",
+        "numericId": 65475,
+        "text": "Apr"
+      },
+      {
+        "id": "65476",
+        "numericId": 65476,
+        "text": "May"
+      },
+      {
+        "id": "65477",
+        "numericId": 65477,
+        "text": "Jun"
+      },
+      {
+        "id": "65478",
+        "numericId": 65478,
+        "text": "Jul"
+      },
+      {
+        "id": "65479",
+        "numericId": 65479,
+        "text": "Aug"
+      },
+      {
+        "id": "65480",
+        "numericId": 65480,
+        "text": "Sep"
+      },
+      {
+        "id": "65481",
+        "numericId": 65481,
+        "text": "Oct"
+      },
+      {
+        "id": "65482",
+        "numericId": 65482,
+        "text": "Nov"
+      },
+      {
+        "id": "65483",
+        "numericId": 65483,
+        "text": "Dec"
+      },
+      {
+        "id": "65488",
+        "numericId": 65488,
+        "text": "January"
+      },
+      {
+        "id": "65489",
+        "numericId": 65489,
+        "text": "February"
+      },
+      {
+        "id": "65490",
+        "numericId": 65490,
+        "text": "March"
+      },
+      {
+        "id": "65491",
+        "numericId": 65491,
+        "text": "April"
+      },
+      {
+        "id": "65492",
+        "numericId": 65492,
+        "text": "May"
+      },
+      {
+        "id": "65493",
+        "numericId": 65493,
+        "text": "June"
+      },
+      {
+        "id": "65494",
+        "numericId": 65494,
+        "text": "July"
+      },
+      {
+        "id": "65495",
+        "numericId": 65495,
+        "text": "August"
+      },
+      {
+        "id": "65496",
+        "numericId": 65496,
+        "text": "September"
+      },
+      {
+        "id": "65497",
+        "numericId": 65497,
+        "text": "October"
+      },
+      {
+        "id": "65498",
+        "numericId": 65498,
+        "text": "November"
+      },
+      {
+        "id": "65499",
+        "numericId": 65499,
+        "text": "December"
+      },
+      {
+        "id": "65504",
+        "numericId": 65504,
+        "text": "Sun"
+      },
+      {
+        "id": "65505",
+        "numericId": 65505,
+        "text": "Mon"
+      },
+      {
+        "id": "65506",
+        "numericId": 65506,
+        "text": "Tue"
+      },
+      {
+        "id": "65507",
+        "numericId": 65507,
+        "text": "Wed"
+      },
+      {
+        "id": "65508",
+        "numericId": 65508,
+        "text": "Thu"
+      },
+      {
+        "id": "65509",
+        "numericId": 65509,
+        "text": "Fri"
+      },
+      {
+        "id": "65510",
+        "numericId": 65510,
+        "text": "Sat"
+      },
+      {
+        "id": "65511",
+        "numericId": 65511,
+        "text": "Sunday"
+      },
+      {
+        "id": "65512",
+        "numericId": 65512,
+        "text": "Monday"
+      },
+      {
+        "id": "65513",
+        "numericId": 65513,
+        "text": "Tuesday"
+      },
+      {
+        "id": "65514",
+        "numericId": 65514,
+        "text": "Wednesday"
+      },
+      {
+        "id": "65515",
+        "numericId": 65515,
+        "text": "Thursday"
+      },
+      {
+        "id": "65516",
+        "numericId": 65516,
+        "text": "Friday"
+      },
+      {
+        "id": "65517",
+        "numericId": 65517,
+        "text": "Saturday"
+      }
+    ]
+  },
+  "imports": [
+    {
+      "dll": "kernel32.dll",
+      "functions": [
+        "DeleteCriticalSection",
+        "LeaveCriticalSection",
+        "EnterCriticalSection",
+        "InitializeCriticalSection",
+        "VirtualFree",
+        "VirtualAlloc",
+        "LocalFree",
+        "LocalAlloc",
+        "WideCharToMultiByte",
+        "TlsSetValue",
+        "TlsGetValue",
+        "MultiByteToWideChar",
+        "GetModuleHandleA",
+        "GetLastError",
+        "GetCommandLineA",
+        "WriteFile",
+        "SetFilePointer",
+        "SetEndOfFile",
+        "RtlUnwind",
+        "ReadFile",
+        "RaiseException",
+        "GetStdHandle",
+        "GetFileSize",
+        "GetSystemTime",
+        "GetFileType",
+        "ExitProcess",
+        "CreateFileA",
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "user32.dll",
+      "functions": [
+        "MessageBoxA"
+      ]
+    },
+    {
+      "dll": "oleaut32.dll",
+      "functions": [
+        "VariantChangeTypeEx",
+        "VariantCopyInd",
+        "VariantClear",
+        "SysStringLen",
+        "SysAllocStringLen"
+      ]
+    },
+    {
+      "dll": "advapi32.dll",
+      "functions": [
+        "RegQueryValueExA",
+        "RegOpenKeyExA",
+        "RegCloseKey",
+        "OpenProcessToken",
+        "LookupPrivilegeValueA"
+      ]
+    },
+    {
+      "dll": "kernel32.dll",
+      "functions": [
+        "WriteFile",
+        "VirtualQuery",
+        "VirtualProtect",
+        "VirtualFree",
+        "VirtualAlloc",
+        "Sleep",
+        "SizeofResource",
+        "SetLastError",
+        "SetFilePointer",
+        "SetErrorMode",
+        "SetEndOfFile",
+        "RemoveDirectoryA",
+        "ReadFile",
+        "LockResource",
+        "LoadResource",
+        "LoadLibraryA",
+        "IsDBCSLeadByte",
+        "GetWindowsDirectoryA",
+        "GetVersionExA",
+        "GetUserDefaultLangID",
+        "GetSystemInfo",
+        "GetSystemDefaultLCID",
+        "GetProcAddress",
+        "GetModuleHandleA",
+        "GetModuleFileNameA",
+        "GetLocaleInfoA",
+        "GetLastError",
+        "GetFullPathNameA",
+        "GetFileSize",
+        "GetFileAttributesA",
+        "GetExitCodeProcess",
+        "GetEnvironmentVariableA",
+        "GetCurrentProcess",
+        "GetCommandLineA",
+        "GetACP",
+        "InterlockedExchange",
+        "FormatMessageA",
+        "FindResourceA",
+        "DeleteFileA",
+        "CreateProcessA",
+        "CreateFileA",
+        "CreateDirectoryA",
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "user32.dll",
+      "functions": [
+        "TranslateMessage",
+        "SetWindowLongA",
+        "PeekMessageA",
+        "MsgWaitForMultipleObjects",
+        "MessageBoxA",
+        "LoadStringA",
+        "ExitWindowsEx",
+        "DispatchMessageA",
+        "DestroyWindow",
+        "CreateWindowExA",
+        "CallWindowProcA",
+        "CharPrevA"
+      ]
+    },
+    {
+      "dll": "comctl32.dll",
+      "functions": [
+        "InitCommonControls"
+      ]
+    },
+    {
+      "dll": "advapi32.dll",
+      "functions": [
+        "AdjustTokenPrivileges"
+      ]
+    }
+  ]
+}

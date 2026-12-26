@@ -1,0 +1,7444 @@
+{
+  "schemaVersion": 2,
+  "binary": "shell32.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/shell32.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.666Z",
+  "pe": {
+    "sha256": "27fb61ac6490b44e8ab99d84adcb0f15c1fbf77a1c7232be582ce0b8d2675039",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1414544704,
+    "sizeOfImage": 22122496,
+    "imageBase": "0x180000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 354
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 354,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 1,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 1270,
+    "exports": 700
+  },
+  "functions": [
+    {
+      "name": "AppCompat_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AppCompat_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "AssocCreateForClasses",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AssocCreateForClasses()",
+      "isWndProc": false
+    },
+    {
+      "name": "AssocGetDetailsOfPropKey",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AssocGetDetailsOfPropKey()",
+      "isWndProc": false
+    },
+    {
+      "name": "CDefFolderMenu_Create2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CDefFolderMenu_Create2()",
+      "isWndProc": false
+    },
+    {
+      "name": "CIDLData_CreateFromIDArray",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CIDLData_CreateFromIDArray()",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckEscapesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CheckEscapesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CommandLineToArgvW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CommandLineToArgvW()",
+      "isWndProc": false
+    },
+    {
+      "name": "Control_RunDLL",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Control_RunDLL()",
+      "isWndProc": false
+    },
+    {
+      "name": "Control_RunDLLA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Control_RunDLLA()",
+      "isWndProc": false
+    },
+    {
+      "name": "Control_RunDLLAsUserW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Control_RunDLLAsUserW()",
+      "isWndProc": false
+    },
+    {
+      "name": "Control_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Control_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateStorageItemFromShellItem_FullTrustCaller()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller_ForPackage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateStorageItemFromShellItem_FullTrustCaller_ForPackage()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller_ForPackage_WithProcessHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateStorageItemFromShellItem_FullTrustCaller_ForPackage_WithProcessHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller_UseImplicitFlagsAndPackage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateStorageItemFromShellItem_FullTrustCaller_UseImplicitFlagsAndPackage()",
+      "isWndProc": false
+    },
+    {
+      "name": "DAD_AutoScroll",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DAD_AutoScroll()",
+      "isWndProc": false
+    },
+    {
+      "name": "DAD_DragEnterEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DAD_DragEnterEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "DAD_DragEnterEx2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DAD_DragEnterEx2()",
+      "isWndProc": false
+    },
+    {
+      "name": "DAD_DragLeave",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DAD_DragLeave()",
+      "isWndProc": false
+    },
+    {
+      "name": "DAD_DragMove",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DAD_DragMove()",
+      "isWndProc": false
+    },
+    {
+      "name": "DAD_SetDragImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DAD_SetDragImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "DAD_ShowDragImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DAD_ShowDragImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllCanUnloadNow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllCanUnloadNow()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllGetActivationFactory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllGetActivationFactory()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllGetClassObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllGetClassObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllGetVersion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllGetVersion()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllInstall",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllInstall()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllRegisterServer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllRegisterServer()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllUnregisterServer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllUnregisterServer()",
+      "isWndProc": false
+    },
+    {
+      "name": "DoEnvironmentSubstA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DoEnvironmentSubstA()",
+      "isWndProc": false
+    },
+    {
+      "name": "DoEnvironmentSubstW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DoEnvironmentSubstW()",
+      "isWndProc": false
+    },
+    {
+      "name": "DragAcceptFiles",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DragAcceptFiles()",
+      "isWndProc": false
+    },
+    {
+      "name": "DragFinish",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DragFinish()",
+      "isWndProc": false
+    },
+    {
+      "name": "DragQueryFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DragQueryFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "DragQueryFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DragQueryFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "DragQueryFileAorW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DragQueryFileAorW()",
+      "isWndProc": false
+    },
+    {
+      "name": "DragQueryFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DragQueryFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "DragQueryPoint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DragQueryPoint()",
+      "isWndProc": false
+    },
+    {
+      "name": "DriveType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DriveType()",
+      "isWndProc": false
+    },
+    {
+      "name": "DuplicateIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DuplicateIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractAssociatedIconA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractAssociatedIconA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractAssociatedIconExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractAssociatedIconExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractAssociatedIconExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractAssociatedIconExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractAssociatedIconW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractAssociatedIconW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractIconA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractIconA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractIconEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractIconEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractIconExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractIconExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractIconExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractIconExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtractIconW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtractIconW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindExecutableA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindExecutableA()",
+      "isWndProc": false
+    },
+    {
+      "name": "FindExecutableW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FindExecutableW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeIconList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeIconList()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentProcessExplicitAppUserModelID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentProcessExplicitAppUserModelID()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFileNameFromBrowse",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFileNameFromBrowse()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemPersistedStorageItemList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemPersistedStorageItemList()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILAppendID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILAppendID()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILClone",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILClone()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILCloneFirst",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILCloneFirst()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILCombine",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILCombine()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILCreateFromPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILCreateFromPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILCreateFromPathA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILCreateFromPathA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILCreateFromPathW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILCreateFromPathW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILFindChild",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILFindChild()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILFindLastID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILFindLastID()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILGetNext",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILGetNext()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILGetSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILGetSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILIsEqual",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILIsEqual()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILIsParent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILIsParent()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILLoadFromStreamEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILLoadFromStreamEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILRemoveLastID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILRemoveLastID()",
+      "isWndProc": false
+    },
+    {
+      "name": "ILSaveToStream",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ILSaveToStream()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitNetworkAddressControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitNetworkAddressControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "InternalExtractIconListA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InternalExtractIconListA()",
+      "isWndProc": false
+    },
+    {
+      "name": "InternalExtractIconListW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InternalExtractIconListW()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsLFNDrive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsLFNDrive()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsLFNDriveA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsLFNDriveA()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsLFNDriveW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsLFNDriveW()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsNetDrive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsNetDrive()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsUserAnAdmin",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsUserAnAdmin()",
+      "isWndProc": false
+    },
+    {
+      "name": "LaunchMSHelp_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LaunchMSHelp_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenAs_RunDLL",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenAs_RunDLL()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenAs_RunDLLA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenAs_RunDLLA()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenAs_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenAs_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenRegStream",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenRegStream()",
+      "isWndProc": false
+    },
+    {
+      "name": "Options_RunDLL",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Options_RunDLL()",
+      "isWndProc": false
+    },
+    {
+      "name": "Options_RunDLLA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Options_RunDLLA()",
+      "isWndProc": false
+    },
+    {
+      "name": "Options_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Options_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathCleanupSpec",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathCleanupSpec()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathCleanupSpecWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathCleanupSpecWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathGetShortPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathGetShortPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathIsExe",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathIsExe()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathIsExeWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathIsExeWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathIsSlowA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathIsSlowA()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathIsSlowW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathIsSlowW()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathMakeUniqueName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathMakeUniqueName()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathQualify",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathQualify()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathResolve",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathResolve()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathYetAnotherMakeUniqueName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathYetAnotherMakeUniqueName()",
+      "isWndProc": false
+    },
+    {
+      "name": "PickIconDlg",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PickIconDlg()",
+      "isWndProc": false
+    },
+    {
+      "name": "PifMgr_CloseProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PifMgr_CloseProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "PifMgr_GetProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PifMgr_GetProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "PifMgr_OpenProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PifMgr_OpenProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "PifMgr_SetProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PifMgr_SetProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "PrepareDiscForBurnRunDllW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PrepareDiscForBurnRunDllW()",
+      "isWndProc": false
+    },
+    {
+      "name": "PrintersGetCommand_RunDLL",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PrintersGetCommand_RunDLL()",
+      "isWndProc": false
+    },
+    {
+      "name": "PrintersGetCommand_RunDLLA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PrintersGetCommand_RunDLLA()",
+      "isWndProc": false
+    },
+    {
+      "name": "PrintersGetCommand_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PrintersGetCommand_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ReadCabinetState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ReadCabinetState()",
+      "isWndProc": false
+    },
+    {
+      "name": "RealDriveType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RealDriveType()",
+      "isWndProc": false
+    },
+    {
+      "name": "RealShellExecuteA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RealShellExecuteA()",
+      "isWndProc": false
+    },
+    {
+      "name": "RealShellExecuteExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RealShellExecuteExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "RealShellExecuteExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RealShellExecuteExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "RealShellExecuteW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RealShellExecuteW()",
+      "isWndProc": false
+    },
+    {
+      "name": "RegenerateUserEnvironment",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RegenerateUserEnvironment()",
+      "isWndProc": false
+    },
+    {
+      "name": "RestartDialog",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RestartDialog()",
+      "isWndProc": false
+    },
+    {
+      "name": "RestartDialogEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RestartDialogEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "RunAsNewUser_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RunAsNewUser_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHAddDefaultPropertiesByExt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHAddDefaultPropertiesByExt()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHAddFromPropSheetExtArray",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHAddFromPropSheetExtArray()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHAddToRecentDocs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHAddToRecentDocs()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHAppBarMessage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHAppBarMessage()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHAssocEnumHandlers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHAssocEnumHandlers()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHAssocEnumHandlersForProtocolByApplication",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHAssocEnumHandlersForProtocolByApplication()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHBindToFolderIDListParent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHBindToFolderIDListParent()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHBindToFolderIDListParentEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHBindToFolderIDListParentEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHBindToObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHBindToObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHBindToParent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHBindToParent()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHBrowseForFolder",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHBrowseForFolder()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHBrowseForFolderA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHBrowseForFolderA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHBrowseForFolderW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHBrowseForFolderW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCLSIDFromString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCLSIDFromString()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHChangeNotification_Lock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHChangeNotification_Lock()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHChangeNotification_Unlock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHChangeNotification_Unlock()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHChangeNotify",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHChangeNotify()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHChangeNotifyDeregister",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHChangeNotifyDeregister()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHChangeNotifyRegister",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHChangeNotifyRegister()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHChangeNotifyRegisterThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHChangeNotifyRegisterThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHChangeNotifySuspendResume",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHChangeNotifySuspendResume()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCloneSpecialIDList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCloneSpecialIDList()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCoCreateInstance",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCoCreateInstance()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCoCreateInstanceWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCoCreateInstanceWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateAssociationRegistration",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateAssociationRegistration()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDataObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDataObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDefaultContextMenu",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDefaultContextMenu()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDefaultExtractIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDefaultExtractIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDefaultPropertiesOp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDefaultPropertiesOp()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDirectory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDirectory()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDirectoryExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDirectoryExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDirectoryExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDirectoryExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateDirectoryExWWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateDirectoryExWWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateFileExtractIconW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateFileExtractIconW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateItemFromIDList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateItemFromIDList()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateItemFromParsingName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateItemFromParsingName()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateItemFromRelativeName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateItemFromRelativeName()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateItemInKnownFolder",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateItemInKnownFolder()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateItemWithParent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateItemWithParent()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateLocalServerRunDll",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateLocalServerRunDll()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateProcessAsUserW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateProcessAsUserW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreatePropSheetExtArray",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreatePropSheetExtArray()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateQueryCancelAutoPlayMoniker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateQueryCancelAutoPlayMoniker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateShellFolderView",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateShellFolderView()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateShellFolderViewEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateShellFolderViewEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateShellItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateShellItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateShellItemArray",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateShellItemArray()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateShellItemArrayFromDataObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateShellItemArrayFromDataObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateShellItemArrayFromIDLists",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateShellItemArrayFromIDLists()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateShellItemArrayFromShellItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateShellItemArrayFromShellItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHCreateStdEnumFmtEtc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHCreateStdEnumFmtEtc()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHDefExtractIconA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHDefExtractIconA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHDefExtractIconW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHDefExtractIconW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHDestroyPropSheetExtArray",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHDestroyPropSheetExtArray()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHDoDragDrop",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHDoDragDrop()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHEmptyRecycleBinA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHEmptyRecycleBinA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHEmptyRecycleBinW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHEmptyRecycleBinW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHEnableServiceObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHEnableServiceObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHEnumerateUnreadMailAccountsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHEnumerateUnreadMailAccountsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHEvaluateSystemCommandTemplate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHEvaluateSystemCommandTemplate()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHExtractIconsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHExtractIconsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFileOperation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFileOperation()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFileOperationA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFileOperationA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFileOperationW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFileOperationW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFindFiles",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFindFiles()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFind_InitMenuPopup",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFind_InitMenuPopup()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFlushSFCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFlushSFCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFormatDrive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFormatDrive()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHFreeNameMappings",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHFreeNameMappings()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetAttributesFromDataObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetAttributesFromDataObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDataFromIDListA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDataFromIDListA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDataFromIDListW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDataFromIDListW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDesktopFolder",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDesktopFolder()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDesktopFolderWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDesktopFolderWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDiskFreeSpaceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDiskFreeSpaceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDiskFreeSpaceExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDiskFreeSpaceExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDiskFreeSpaceExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDiskFreeSpaceExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetDriveMedia",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetDriveMedia()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFileInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFileInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFileInfoA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFileInfoA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFileInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFileInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFileInfoWWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFileInfoWWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderLocation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderLocation()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderLocationWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderLocationWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathAWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathAWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathAndSubDirA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathAndSubDirA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathAndSubDirW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathAndSubDirW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathAndSubDirWWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathAndSubDirWWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetFolderPathWWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetFolderPathWWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetIDListFromObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetIDListFromObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetIconOverlayIndexA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetIconOverlayIndexA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetIconOverlayIndexW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetIconOverlayIndexW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetImageList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetImageList()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetInstanceExplorer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetInstanceExplorer()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetInstanceExplorerWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetInstanceExplorerWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetItemFromDataObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetItemFromDataObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetItemFromObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetItemFromObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetKnownFolderIDList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetKnownFolderIDList()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetKnownFolderItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetKnownFolderItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetKnownFolderPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetKnownFolderPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetKnownFolderPathWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetKnownFolderPathWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetLocalizedName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetLocalizedName()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetMalloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetMalloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetNameFromIDList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetNameFromIDList()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetNewLinkInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetNewLinkInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetNewLinkInfoA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetNewLinkInfoA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetNewLinkInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetNewLinkInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetPathFromIDList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetPathFromIDList()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetPathFromIDListA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetPathFromIDListA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetPathFromIDListEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetPathFromIDListEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetPathFromIDListW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetPathFromIDListW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetPropertyStoreForWindow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetPropertyStoreForWindow()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetPropertyStoreFromIDList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetPropertyStoreFromIDList()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetPropertyStoreFromParsingName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetPropertyStoreFromParsingName()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetRealIDL",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetRealIDL()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSetFolderCustomSettings",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSetFolderCustomSettings()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSetSettings",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSetSettings()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSettings",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSettings()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSpecialFolderLocation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSpecialFolderLocation()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSpecialFolderPathA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSpecialFolderPathA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSpecialFolderPathAWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSpecialFolderPathAWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSpecialFolderPathW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSpecialFolderPathW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetSpecialFolderPathWWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetSpecialFolderPathWWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetStockIconInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetStockIconInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetTemporaryPropertyForItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetTemporaryPropertyForItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHGetUnreadMailCountW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHGetUnreadMailCountW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHHandleUpdateImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHHandleUpdateImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHHelpShortcuts_RunDLL",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHHelpShortcuts_RunDLL()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHHelpShortcuts_RunDLLA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHHelpShortcuts_RunDLLA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHHelpShortcuts_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHHelpShortcuts_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHILCreateFromPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHILCreateFromPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHInvokePrinterCommandA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHInvokePrinterCommandA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHInvokePrinterCommandW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHInvokePrinterCommandW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHIsFileAvailableOffline",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHIsFileAvailableOffline()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHLimitInputEdit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHLimitInputEdit()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHLoadInProc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHLoadInProc()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHLoadNonloadedIconOverlayIdentifiers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHLoadNonloadedIconOverlayIdentifiers()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHMapPIDLToSystemImageListIndex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHMapPIDLToSystemImageListIndex()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHMultiFileProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHMultiFileProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHObjectProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHObjectProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHOpenFolderAndSelectItems",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHOpenFolderAndSelectItems()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHOpenPropSheetW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHOpenPropSheetW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHOpenWithDialog",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHOpenWithDialog()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHParseDisplayName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHParseDisplayName()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHPathPrepareForWriteA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHPathPrepareForWriteA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHPathPrepareForWriteW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHPathPrepareForWriteW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHPropStgCreate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHPropStgCreate()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHPropStgReadMultiple",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHPropStgReadMultiple()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHPropStgWriteMultiple",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHPropStgWriteMultiple()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHQueryRecycleBinA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHQueryRecycleBinA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHQueryRecycleBinW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHQueryRecycleBinW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHQueryUserNotificationState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHQueryUserNotificationState()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHRemoveLocalizedName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHRemoveLocalizedName()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHReplaceFromPropSheetExtArray",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHReplaceFromPropSheetExtArray()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHResolveLibrary",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHResolveLibrary()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHRestricted",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHRestricted()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetDefaultProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetDefaultProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetFolderPathA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetFolderPathA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetFolderPathW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetFolderPathW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetInstanceExplorer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetInstanceExplorer()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetKnownFolderPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetKnownFolderPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetKnownFolderPathWorker",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetKnownFolderPathWorker()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetLocalizedName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetLocalizedName()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetTemporaryPropertyForItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetTemporaryPropertyForItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSetUnreadMailCountW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSetUnreadMailCountW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHShellFolderView_Message",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHShellFolderView_Message()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHShowManageLibraryUI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHShowManageLibraryUI()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHSimpleIDListFromPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHSimpleIDListFromPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHStartNetConnectionDialogW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHStartNetConnectionDialogW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHTestTokenMembership",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHTestTokenMembership()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHUpdateImageA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHUpdateImageA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHUpdateImageW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHUpdateImageW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHUpdateRecycleBinIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHUpdateRecycleBinIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "SHValidateUNC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SHValidateUNC()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetCurrentProcessExplicitAppUserModelID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetCurrentProcessExplicitAppUserModelID()",
+      "isWndProc": false
+    },
+    {
+      "name": "SheChangeDirA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SheChangeDirA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SheChangeDirExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SheChangeDirExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SheGetDirA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SheGetDirA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SheSetCurDrive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SheSetCurDrive()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellAboutA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellAboutA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellAboutW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellAboutW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExec_RunDLL",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExec_RunDLL()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExec_RunDLLA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExec_RunDLLA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExec_RunDLLW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExec_RunDLLW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExecuteA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExecuteA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExecuteEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExecuteEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExecuteExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExecuteExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExecuteExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExecuteExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellExecuteW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellExecuteW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellHookProc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellHookProc()",
+      "isWndProc": true
+    },
+    {
+      "name": "ShellMessageBoxA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellMessageBoxA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShellMessageBoxW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShellMessageBoxW()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_GetCachedImageIndex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_GetCachedImageIndex()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_GetCachedImageIndexA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_GetCachedImageIndexA()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_GetCachedImageIndexW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_GetCachedImageIndexW()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_GetImageLists",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_GetImageLists()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_MergeMenus",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_MergeMenus()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_NotifyIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_NotifyIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_NotifyIconA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_NotifyIconA()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_NotifyIconGetRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_NotifyIconGetRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "Shell_NotifyIconW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Shell_NotifyIconW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SignalFileOpen",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SignalFileOpen()",
+      "isWndProc": false
+    },
+    {
+      "name": "StgMakeUniqueName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StgMakeUniqueName()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrChrA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrChrA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrChrIA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrChrIA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrChrIW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrChrIW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrChrW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrChrW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrCmpNA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrCmpNA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrCmpNIA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrCmpNIA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrCmpNIW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrCmpNIW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrCmpNW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrCmpNW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrNCmpA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrNCmpA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrNCmpIA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrNCmpIA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrNCmpIW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrNCmpIW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrNCmpW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrNCmpW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRChrA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRChrA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRChrIA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRChrIA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRChrIW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRChrIW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRChrW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRChrW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRStrA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRStrA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRStrIA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRStrIA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRStrIW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRStrIW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrRStrW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrRStrW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrStrA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrStrA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrStrIA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrStrIA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrStrIW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrStrIW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrStrW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrStrW()",
+      "isWndProc": false
+    },
+    {
+      "name": "WOWShellExecute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WOWShellExecute()",
+      "isWndProc": false
+    },
+    {
+      "name": "WaitForExplorerRestartW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WaitForExplorerRestartW()",
+      "isWndProc": false
+    },
+    {
+      "name": "Win32DeleteFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Win32DeleteFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "WriteCabinetState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WriteCabinetState()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_vsnprintf",
+        "wcstoul",
+        "swscanf_s",
+        "wcstol",
+        "wcsncmp",
+        "_itow",
+        "_ltow_s",
+        "wcspbrk",
+        "isalpha",
+        "memmove_s",
+        "realloc",
+        "_i64tow_s",
+        "wcstok_s",
+        "malloc",
+        "memcpy_s",
+        "_wcsnicmp",
+        "_get_errno",
+        "_set_errno",
+        "_strnicmp",
+        "_wcsicmp",
+        "memmove",
+        "wcschr",
+        "wcsstr",
+        "_wtoi",
+        "_ui64tow_s",
+        "free",
+        "_CxxThrowException",
+        "__CxxFrameHandler3",
+        "_XcptFilter",
+        "memset",
+        "memcpy",
+        "memcmp",
+        "pow",
+        "srand",
+        "rand",
+        "wcsspn",
+        "_wcstoui64",
+        "_itow_s",
+        "_wcslwr_s",
+        "_amsg_exit",
+        "_initterm",
+        "__C_specific_handler",
+        "_lock",
+        "_unlock",
+        "__dllonexit",
+        "_onexit",
+        "??1type_info@@UEAA@XZ",
+        "_vsnwprintf_s",
+        "qsort",
+        "_wcsupr",
+        "??0exception@@QEAA@AEBQEBD@Z",
+        "??1exception@@UEAA@XZ",
+        "??0exception@@QEAA@AEBV0@@Z",
+        "??0exception@@QEAA@XZ",
+        "?what@exception@@UEBAPEBDXZ",
+        "wcsrchr",
+        "??0exception@@QEAA@AEBQEBDH@Z",
+        "iswalnum",
+        "iswspace",
+        "iswcntrl",
+        "_resetstkoflw",
+        "iswprint",
+        "_vsnwprintf",
+        "isdigit",
+        "ceilf",
+        "expf",
+        "floor",
+        "floorf",
+        "log",
+        "logf",
+        "sqrt",
+        "sqrtf",
+        "calloc",
+        "ceil",
+        "wcscmp"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-l1-1-0.dll",
+      "functions": [
+        "RoGetActivationFactory",
+        "RoActivateInstance"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-error-l1-1-1.dll",
+      "functions": [
+        "RoOriginateError",
+        "RoTransformErrorW",
+        "GetRestrictedErrorInfo",
+        "RoReportFailedDelegate",
+        "IsErrorPropagationEnabled",
+        "SetRestrictedErrorInfo",
+        "RoGetMatchingRestrictedErrorInfo",
+        "RoTransformError",
+        "RoOriginateErrorW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegSetKeySecurity",
+        "RegQueryValueExW",
+        "RegEnumKeyExW",
+        "RegDeleteTreeW",
+        "RegQueryValueExA",
+        "RegGetValueW",
+        "RegOpenKeyExW",
+        "RegCloseKey",
+        "RegCreateKeyExW",
+        "RegSetValueExW",
+        "RegEnumValueW",
+        "RegQueryInfoKeyA",
+        "RegDeleteValueW",
+        "RegNotifyChangeKeyValue",
+        "RegQueryInfoKeyW",
+        "RegGetKeySecurity",
+        "RegOpenCurrentUser",
+        "RegOpenKeyExA",
+        "RegDeleteKeyExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-1.dll",
+      "functions": [
+        "GetCPInfoExW",
+        "GetThreadLocale",
+        "EnumSystemLocalesEx",
+        "FindNLSString",
+        "GetOEMCP",
+        "GetThreadUILanguage",
+        "IsValidLocaleName",
+        "GetCPInfo",
+        "GetLocaleInfoW",
+        "IsDBCSLeadByte",
+        "GetSystemPreferredUILanguages",
+        "GetUserDefaultLangID",
+        "GetSystemDefaultLangID",
+        "VerLanguageNameW",
+        "GetUserDefaultLCID",
+        "GetACP",
+        "SetThreadPreferredUILanguages",
+        "GetThreadPreferredUILanguages",
+        "ResolveLocaleName",
+        "GetSystemDefaultLCID",
+        "LocaleNameToLCID",
+        "GetUserPreferredUILanguages",
+        "GetUserGeoID",
+        "LCMapStringEx",
+        "GetLocaleInfoEx",
+        "LCMapStringW",
+        "FormatMessageW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "FreeLibrary",
+        "DisableThreadLibraryCalls",
+        "LockResource",
+        "FreeResource",
+        "LoadStringA",
+        "GetModuleHandleExW",
+        "FreeLibraryAndExitThread",
+        "FindStringOrdinal",
+        "SizeofResource",
+        "LoadLibraryExW",
+        "FindResourceExW",
+        "GetModuleHandleW",
+        "GetModuleFileNameW",
+        "LoadStringW",
+        "LoadLibraryExA",
+        "LoadResource",
+        "GetProcAddress"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-1.dll",
+      "functions": [
+        "GetWindowsDirectoryW",
+        "GetSystemTime",
+        "GetSystemDirectoryW",
+        "GlobalMemoryStatusEx",
+        "GetSystemTimeAsFileTime",
+        "GetSystemTimePreciseAsFileTime",
+        "GetComputerNameExW",
+        "GetOsSafeBootMode",
+        "GetProductInfo",
+        "GetTickCount64",
+        "GetVersionExW",
+        "GetSystemInfo",
+        "GetPhysicallyInstalledSystemMemory",
+        "GetLocalTime",
+        "GetSystemWindowsDirectoryW",
+        "GetTickCount"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-2.dll",
+      "functions": [
+        "VirtualProtect",
+        "VirtualQuery",
+        "ReadProcessMemory",
+        "VirtualFree",
+        "OpenFileMappingW",
+        "PrefetchVirtualMemory",
+        "UnmapViewOfFile",
+        "MapViewOfFile",
+        "CreateFileMappingW",
+        "VirtualAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-2-1.dll",
+      "functions": [
+        "GetTempFileNameW",
+        "GetVolumeInformationW",
+        "GetDriveTypeW",
+        "DefineDosDeviceW",
+        "CompareFileTime",
+        "CreateFile2",
+        "FindNextVolumeW",
+        "FindVolumeClose",
+        "FindFirstFileExW",
+        "SetFileInformationByHandle",
+        "FindClose",
+        "FileTimeToLocalFileTime",
+        "GetVolumePathNameW",
+        "FlushFileBuffers",
+        "CreateFileW",
+        "GetFileSizeEx",
+        "LocalFileTimeToFileTime",
+        "FindFirstChangeNotificationW",
+        "GetTempPathW",
+        "FindNextFileW",
+        "GetFileInformationByHandle",
+        "FindNextChangeNotification",
+        "SetFileTime",
+        "SetFilePointerEx",
+        "FindCloseChangeNotification",
+        "FindFirstVolumeW",
+        "SetEndOfFile",
+        "QueryDosDeviceW",
+        "GetDiskFreeSpaceExW",
+        "GetCompressedFileSizeW",
+        "GetVolumeNameForVolumeMountPointW",
+        "ReadFile",
+        "GetFileSize",
+        "FindFirstFileW",
+        "GetVolumePathNamesForVolumeNameW",
+        "GetLogicalDrives",
+        "GetShortPathNameW",
+        "GetDiskFreeSpaceW",
+        "GetFileTime",
+        "GetFullPathNameW",
+        "GetFileAttributesExW",
+        "GetFileAttributesW",
+        "GetLongPathNameW",
+        "DeleteFileW",
+        "SetFilePointer",
+        "WriteFile",
+        "SetFileAttributesW",
+        "CreateDirectoryW",
+        "RemoveDirectoryW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-1.dll",
+      "functions": [
+        "SetUnhandledExceptionFilter",
+        "GetLastError",
+        "UnhandledExceptionFilter",
+        "SetLastError",
+        "SetErrorMode",
+        "RaiseException"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "DuplicateHandle",
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": [
+        "CompareStringOrdinal",
+        "GetStringTypeW",
+        "MultiByteToWideChar",
+        "WideCharToMultiByte",
+        "CompareStringW",
+        "GetStringTypeExW",
+        "CompareStringEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "WaitForSingleObjectEx",
+        "ReleaseSRWLockExclusive",
+        "InitOnceExecuteOnce",
+        "AcquireSRWLockExclusive",
+        "ReleaseSRWLockShared",
+        "AcquireSRWLockShared",
+        "WaitForSingleObject",
+        "SetEvent",
+        "ResetEvent",
+        "InitOnceBeginInitialize",
+        "CreateMutexW",
+        "InitializeSRWLock",
+        "TryEnterCriticalSection",
+        "InitializeCriticalSectionEx",
+        "CreateMutexExW",
+        "OpenEventW",
+        "ReleaseSemaphore",
+        "DeleteCriticalSection",
+        "CreateEventExW",
+        "Sleep",
+        "OpenSemaphoreW",
+        "InitializeCriticalSection",
+        "WaitForMultipleObjectsEx",
+        "ReleaseMutex",
+        "TryAcquireSRWLockExclusive",
+        "LeaveCriticalSection",
+        "CreateWaitableTimerExW",
+        "EnterCriticalSection",
+        "OpenMutexW",
+        "CreateEventW",
+        "SetWaitableTimer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l2-1-0.dll",
+      "functions": [
+        "CharPrevW",
+        "CharNextW",
+        "CharUpperW",
+        "IsCharAlphaW",
+        "CharUpperBuffW",
+        "CharLowerW",
+        "CharLowerBuffW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-2.dll",
+      "functions": [
+        "TerminateThread",
+        "GetThreadPriority",
+        "GetCurrentThreadId",
+        "SetPriorityClass",
+        "CreateThread",
+        "TlsSetValue",
+        "FlushInstructionCache",
+        "GetCurrentProcessId",
+        "CreateProcessW",
+        "TlsAlloc",
+        "GetExitCodeProcess",
+        "DeleteProcThreadAttributeList",
+        "UpdateProcThreadAttribute",
+        "ProcessIdToSessionId",
+        "OpenProcessToken",
+        "GetThreadId",
+        "InitializeProcThreadAttributeList",
+        "CreateProcessAsUserW",
+        "ResumeThread",
+        "GetProcessId",
+        "TlsFree",
+        "GetExitCodeThread",
+        "OpenProcess",
+        "SetThreadToken",
+        "GetCurrentProcess",
+        "TlsGetValue",
+        "OpenThread",
+        "ExitProcess",
+        "TerminateProcess",
+        "OpenThreadToken",
+        "GetProcessTimes",
+        "GetCurrentThread",
+        "SetThreadPriority"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l2-1-1.dll",
+      "functions": [
+        "ReplaceFileW",
+        "CopyFile2",
+        "ReadDirectoryChangesW",
+        "MoveFileExW",
+        "GetFileInformationByHandleEx",
+        "CreateHardLinkW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-2-0.dll",
+      "functions": [
+        "GetEnvironmentVariableW",
+        "ExpandEnvironmentStringsW",
+        "GetCommandLineW",
+        "SetEnvironmentVariableW",
+        "SearchPathW",
+        "GetCurrentDirectoryW",
+        "GetEnvironmentStringsW",
+        "FreeEnvironmentStringsW",
+        "SetCurrentDirectoryW",
+        "ExpandEnvironmentStringsA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-2-0.dll",
+      "functions": [
+        "CheckTokenMembership",
+        "GetSecurityDescriptorSacl",
+        "IsWellKnownSid",
+        "GetSecurityDescriptorGroup",
+        "GetSidSubAuthorityCount",
+        "SetSecurityDescriptorControl",
+        "SetSecurityDescriptorDacl",
+        "InitializeSecurityDescriptor",
+        "GetFileSecurityW",
+        "AddAccessDeniedAceEx",
+        "AddAccessAllowedAceEx",
+        "AddAce",
+        "CopySid",
+        "GetAclInformation",
+        "GetLengthSid",
+        "AccessCheck",
+        "DuplicateTokenEx",
+        "SetSecurityDescriptorOwner",
+        "GetSecurityDescriptorDacl",
+        "SetFileSecurityW",
+        "EqualSid",
+        "AdjustTokenPrivileges",
+        "InitializeAcl",
+        "DeleteAce",
+        "GetSecurityDescriptorOwner",
+        "IsValidSid",
+        "GetSidIdentifierAuthority",
+        "GetKernelObjectSecurity",
+        "QuerySecurityAccessMask",
+        "CreateWellKnownSid",
+        "DuplicateToken",
+        "ImpersonateLoggedOnUser",
+        "CheckTokenCapability",
+        "SetTokenInformation",
+        "FreeSid",
+        "AllocateAndInitializeSid",
+        "AddAccessAllowedAce",
+        "GetAce",
+        "InitializeSid",
+        "GetSidSubAuthority",
+        "GetTokenInformation",
+        "RevertToSelf",
+        "GetSidLengthRequired",
+        "GetSecurityDescriptorControl",
+        "ImpersonateSelf"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-util-l1-1-0.dll",
+      "functions": [
+        "EncodePointer",
+        "DecodePointer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-l1-2-0.dll",
+      "functions": [
+        "WaitForThreadpoolWaitCallbacks",
+        "CreateThreadpoolTimer",
+        "SetThreadpoolTimer",
+        "CreateThreadpoolWait",
+        "WaitForThreadpoolTimerCallbacks",
+        "CloseThreadpoolTimer",
+        "SetThreadpoolWait",
+        "CloseThreadpoolWait",
+        "CreateThreadpoolWork",
+        "SubmitThreadpoolWork",
+        "FreeLibraryWhenCallbackReturns",
+        "CallbackMayRunLong",
+        "TrySubmitThreadpoolCallback",
+        "CloseThreadpoolWork"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-2-0.dll",
+      "functions": [
+        "HeapDestroy",
+        "HeapReAlloc",
+        "HeapFree",
+        "GetProcessHeap",
+        "HeapAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-path-l1-1-0.dll",
+      "functions": [
+        "PathCchRemoveBackslash",
+        "PathIsUNCEx",
+        "PathCchAddBackslash",
+        "PathCchAddBackslashEx",
+        "PathCchAddExtension",
+        "PathCchFindExtension",
+        "PathCchRemoveBackslashEx",
+        "PathCchCanonicalizeEx",
+        "PathCchCanonicalize",
+        "PathCchRenameExtension",
+        "PathCchStripToRoot",
+        "PathCchAppendEx",
+        "PathAllocCombine",
+        "PathCchAppend",
+        "PathCchCombine",
+        "PathCchStripPrefix",
+        "PathCchRemoveFileSpec"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-io-l1-1-1.dll",
+      "functions": [
+        "CancelIoEx",
+        "GetQueuedCompletionStatus",
+        "GetOverlappedResult",
+        "DeviceIoControl",
+        "CreateIoCompletionPort",
+        "CancelSynchronousIo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-datetime-l1-1-1.dll",
+      "functions": [
+        "GetDateFormatW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "functions": [
+        "SystemTimeToTzSpecificLocalTime",
+        "SystemTimeToFileTime",
+        "TzSpecificLocalTimeToSystemTime",
+        "FileTimeToSystemTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-psapi-l1-1-0.dll",
+      "functions": [
+        "QueryFullProcessImageNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-realtime-l1-1-0.dll",
+      "functions": [
+        "QueryUnbiasedInterruptTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter",
+        "QueryPerformanceFrequency"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-version-l1-1-0.dll",
+      "functions": [
+        "GetFileVersionInfoSizeExW",
+        "GetFileVersionInfoExW",
+        "VerQueryValueW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventWrite",
+        "EventEnabled"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-1.dll",
+      "functions": [
+        "OutputDebugStringW",
+        "OutputDebugStringA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-classicprovider-l1-1-0.dll",
+      "functions": [
+        "TraceMessage"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-interlocked-l1-2-0.dll",
+      "functions": [
+        "InterlockedPopEntrySList",
+        "InterlockedPushEntrySList"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-2-0.dll",
+      "functions": [
+        "RtlLookupFunctionEntry",
+        "RtlVirtualUnwind",
+        "RtlCaptureContext"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-obsolete-l1-1-0.dll",
+      "functions": [
+        "StrChrA",
+        "StrCmpLogicalW",
+        "StrStrIW",
+        "StrStrW",
+        "StrStrIA",
+        "StrPBrkW",
+        "StrChrIA",
+        "StrSpnW",
+        "StrChrIW",
+        "StrChrW",
+        "StrCmpNA",
+        "StrStrA",
+        "StrToIntW",
+        "StrCmpNIA",
+        "StrCmpNIW",
+        "StrCmpNW",
+        "StrCmpICW",
+        "StrCmpNCW",
+        "StrCmpCW",
+        "StrDupA",
+        "StrRChrA",
+        "StrRChrIA",
+        "StrCpyNXW",
+        "StrRChrIW",
+        "StrRChrW",
+        "QISearch",
+        "StrCmpIW",
+        "StrToIntExW",
+        "SHLoadIndirectString",
+        "StrDupW",
+        "StrRStrIA",
+        "StrCmpNICW",
+        "StrStrNIW",
+        "StrCmpW",
+        "StrCSpnW",
+        "StrTrimW",
+        "StrCmpICA",
+        "StrToIntA",
+        "StrToInt64ExA",
+        "StrRStrIW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-obsolete-l1-1-0.dll",
+      "functions": [
+        "LocalSize",
+        "GlobalReAlloc",
+        "LocalReAlloc",
+        "GlobalLock",
+        "GlobalAlloc",
+        "LocalFree",
+        "LocalAlloc",
+        "GlobalUnlock",
+        "GlobalFree",
+        "GlobalFlags",
+        "GlobalSize"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-obsolete-l1-1-0.dll",
+      "functions": [
+        "lstrcmpW",
+        "lstrcmpA",
+        "lstrlenA",
+        "lstrcmpiW",
+        "lstrlenW",
+        "lstrcmpiA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-stringansi-l1-1-0.dll",
+      "functions": [
+        "CharPrevA",
+        "CharNextA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-obsolete-l1-2-0.dll",
+      "functions": [
+        "LCIDToLocaleName",
+        "GetNumberFormatW",
+        "EnumUILanguagesW",
+        "GetUserDefaultUILanguage"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-privateprofile-l1-1-1.dll",
+      "functions": [
+        "GetProfileSectionW",
+        "WritePrivateProfileStringW",
+        "WritePrivateProfileSectionW",
+        "GetPrivateProfileSectionW",
+        "GetPrivateProfileStringW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-atoms-l1-1-0.dll",
+      "functions": [
+        "FindAtomW",
+        "GlobalDeleteAtom",
+        "GlobalAddAtomW",
+        "GlobalGetAtomNameW",
+        "GetAtomNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-url-l1-1-0.dll",
+      "functions": [
+        "UrlCompareW",
+        "UrlUnescapeA",
+        "UrlGetLocationW",
+        "UrlCreateFromPathW",
+        "UrlGetPartW",
+        "PathCreateFromUrlW",
+        "HashData",
+        "UrlEscapeW",
+        "UrlApplySchemeW",
+        "UrlFixupW",
+        "ParseURLW",
+        "UrlIsW",
+        "PathIsURLW",
+        "UrlCanonicalizeW",
+        "UrlUnescapeW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registryuserspecific-l1-1-0.dll",
+      "functions": [
+        "SHRegGetBoolUSValueW",
+        "SHRegCloseUSKey",
+        "SHRegQueryUSValueW",
+        "SHRegOpenUSKeyW",
+        "SHRegEnumUSKeyW",
+        "SHRegGetUSValueW",
+        "SHRegOpenUSKeyA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-private-l1-1-1.dll",
+      "functions": [
+        "CheckElevationEnabled"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-wow64-l1-1-0.dll",
+      "functions": [
+        "Wow64RevertWow64FsRedirection",
+        "IsWow64Process",
+        "Wow64DisableWow64FsRedirection"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sidebyside-l1-1-0.dll",
+      "functions": [
+        "DeactivateActCtx",
+        "QueryActCtxW",
+        "ReleaseActCtx",
+        "ActivateActCtx",
+        "CreateActCtxW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-windowserrorreporting-l1-1-0.dll",
+      "functions": [
+        "WerpNotifyUseStringResource"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l2-1-0.dll",
+      "functions": [
+        "GetNumberFormatEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI",
+        "DelayLoadFailureHook"
+      ]
+    },
+    {
+      "dll": "api-ms-win-shell-shellcom-l1-1-0.dll",
+      "functions": [
+        "SHCoCreateInstance"
+      ]
+    },
+    {
+      "dll": "api-ms-win-shell-shellfolders-l1-1-0.dll",
+      "functions": [
+        "SHSetKnownFolderPath",
+        "SHCreateDirectoryExW",
+        "SHGetFolderLocation",
+        "PathIsExe",
+        "SHGetKnownFolderPath",
+        "SHGetFolderPathW",
+        "SHGetFolderPathAndSubDirW",
+        "SHGetFolderPathA",
+        "SHGetSpecialFolderPathW",
+        "PathCleanupSpec",
+        "SHGetDesktopFolder",
+        "SHGetInstanceExplorer",
+        "SHGetSpecialFolderPathA",
+        "SHGetFileInfoW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-legacy-l1-1-0.dll",
+      "functions": [
+        "PathFindFileNameW",
+        "PathParseIconLocationW",
+        "PathUnExpandEnvStringsW",
+        "SHExpandEnvironmentStringsW",
+        "PathRenameExtensionW",
+        "PathIsUNCServerShareW",
+        "PathIsUNCServerW",
+        "PathFindExtensionW",
+        "PathGetCharTypeW",
+        "PathIsFileSpecW",
+        "PathStripPathW",
+        "SHExpandEnvironmentStringsA",
+        "PathGetArgsW",
+        "PathRemoveBlanksW",
+        "PathSkipRootW",
+        "PathIsRelativeW",
+        "PathIsValidCharW",
+        "PathRelativePathToW",
+        "PathAddExtensionW",
+        "PathIsRootW",
+        "PathCombineW",
+        "PathRemoveExtensionW",
+        "PathCommonPrefixW",
+        "PathIsPrefixW",
+        "PathStripToRootW",
+        "PathMatchSpecW",
+        "PathRemoveFileSpecW",
+        "PathQuoteSpacesW",
+        "PathGetDriveNumberA",
+        "IsCharSpaceW",
+        "PathIsSameRootW",
+        "PathIsUNCW",
+        "PathAppendW",
+        "PathFileExistsW",
+        "PathAddBackslashW",
+        "PathMatchSpecExW",
+        "PathRemoveBackslashW",
+        "PathAppendA",
+        "PathFindNextComponentW",
+        "PathRemoveFileSpecA",
+        "PathIsRootA",
+        "PathUnquoteSpacesW",
+        "PathGetDriveNumberW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+      "functions": [
+        "DosDateTimeToFileTime",
+        "PowerCreateRequest",
+        "WaitForMultipleObjects",
+        "GetShortPathNameA",
+        "PowerSetRequest",
+        "PowerClearRequest",
+        "WTSGetActiveConsoleSessionId",
+        "LoadLibraryW",
+        "GetComputerNameW",
+        "SetVolumeLabelW",
+        "CopyFileW",
+        "GetSystemWow64DirectoryW",
+        "MoveFileW",
+        "FindResourceW",
+        "RegisterWaitForSingleObject",
+        "UnregisterWait",
+        "CreateSemaphoreW",
+        "MulDiv",
+        "GetSystemPowerStatus",
+        "FileTimeToDosDateTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-legacy-l1-1-0.dll",
+      "functions": [
+        "QueueUserWorkItem",
+        "CreateTimerQueueTimer",
+        "DeleteTimerQueueTimer",
+        "UnregisterWaitEx"
+      ]
+    },
+    {
+      "dll": "KERNELBASE.dll",
+      "functions": [
+        "GetStateFolder",
+        "ClosePackageInfo",
+        "GetPackageInfo",
+        "OpenPackageInfoByFullName",
+        "PackageIdFromFullName",
+        "ParseApplicationUserModelId",
+        "GetSystemAppDataKey",
+        "PackageNameAndPublisherIdFromFamilyName",
+        "OpenStateExplicit",
+        "OpenState",
+        "GetPackagesByPackageFamily",
+        "PackageFamilyNameFromFullName",
+        "CloseState",
+        "GetPackageFullName",
+        "GetPackageFamilyName",
+        "FormatApplicationUserModelId",
+        "GetPackageApplicationIds",
+        "GetCurrentPackageInfo",
+        "NotifyRedirectedStringChange"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "AnimateWindow",
+        "GetClassLongW",
+        "QueryDisplayConfig",
+        "GetDisplayConfigBufferSizes",
+        "DefWindowProcA",
+        "IsWinEventHookInstalled",
+        "GetProcessDefaultLayout",
+        "GetClipboardFormatNameW",
+        "GetMenuInfo",
+        "EmptyClipboard",
+        "GetWindowCompositionAttribute",
+        "UnhookWinEvent",
+        "DrawTextExW",
+        "SetShellWindow",
+        "DisplayConfigGetDeviceInfo",
+        "SetSysColors",
+        "wsprintfW",
+        "DdeInitializeW",
+        "DdeUninitialize",
+        "DdeNameService",
+        "DdeDisconnect",
+        "DdeQueryStringW",
+        "DdeFreeStringHandle",
+        "DdeCreateStringHandleW",
+        "DdeCreateDataHandle",
+        "DdeGetLastError",
+        "DdeGetData",
+        "DdeQueryConvInfo",
+        "WaitMessage",
+        "LockWindowUpdate",
+        "GetClassLongPtrW",
+        "SetShellWindowEx",
+        "EnumDisplayMonitors",
+        "CreateAcceleratorTableW",
+        "GetMessageTime",
+        "WindowFromPoint",
+        "ClientToScreen",
+        "IsRectEmpty",
+        "SetParent",
+        "UnregisterPowerSettingNotification",
+        "RegisterPowerSettingNotification",
+        "GetClipboardAccessToken",
+        "CheckProcessForClipboardAccess",
+        "AddClipboardFormatListener",
+        "GetClipboardSequenceNumber",
+        "RemoveClipboardFormatListener",
+        "InSendMessageEx",
+        "GetClassInfoExW",
+        "CopyAcceleratorTableW",
+        "SetMenuInfo",
+        "CreateWindowExW",
+        "GetLastInputInfo",
+        "BringWindowToTop",
+        "PackDDElParam",
+        "FreeDDElParam",
+        "UnpackDDElParam",
+        "SetCapture",
+        "GetUpdateRect",
+        "ReleaseCapture",
+        "TrackMouseEvent",
+        "GetCapture",
+        "CallNextHookEx",
+        "CallWindowProcW",
+        "SetScrollPos",
+        "ShowScrollBar",
+        "SetScrollInfo",
+        "SetWindowRgn",
+        "SetWindowsHookExW",
+        "IsWindowUnicode",
+        "GetDialogBaseUnits",
+        "TrackPopupMenuEx",
+        "SetCoalescableTimer",
+        "SubtractRect",
+        "CreateWindowIndirect",
+        "SetLayeredWindowAttributes",
+        "GetWindowDC",
+        "GetSystemMenu",
+        "IsDialogMessageW",
+        "AttachThreadInput",
+        "FindWindowExW",
+        "AdjustWindowRectEx",
+        "SystemParametersInfoA",
+        "WinHelpW",
+        "RegisterWindowMessageA",
+        "GetClassWord",
+        "SetRectEmpty",
+        "SwitchToThisWindow",
+        "DialogBoxParamW",
+        "EnumChildWindows",
+        "CloseClipboard",
+        "SetClipboardData",
+        "GetClipboardData",
+        "OpenClipboard",
+        "EnumPropsExW",
+        "SetClipboardViewer",
+        "TranslateAcceleratorW",
+        "CreateMenu",
+        "EndMenu",
+        "DestroyAcceleratorTable",
+        "UpdateWindow",
+        "SetGestureConfig",
+        "CloseGestureInfoHandle",
+        "GetGestureInfo",
+        "DrawEdge",
+        "ChangeClipboardChain",
+        "CheckMenuItem",
+        "CheckMenuRadioItem",
+        "AppendMenuW",
+        "LoadAcceleratorsW",
+        "NotifyWinEvent",
+        "CloseDesktop",
+        "OpenInputDesktop",
+        "CreateWindowInBand",
+        "SetActiveWindow",
+        "MsgWaitForMultipleObjects",
+        "RegisterDeviceNotificationW",
+        "UnregisterDeviceNotification",
+        "SendMessageCallbackW",
+        "SendNotifyMessageW",
+        "EndDeferWindowPos",
+        "BeginDeferWindowPos",
+        "DeferWindowPos",
+        "SetDlgItemTextA",
+        "AllowSetForegroundWindow",
+        "FindWindowW",
+        "MessageBoxW",
+        "RedrawWindow",
+        "RegisterShellHookWindow",
+        "DeregisterShellHookWindow",
+        "SetTaskmanWindow",
+        "GetTaskmanWindow",
+        "GetWindowPlacement",
+        "GetClassInfoW",
+        "GetWindowTextLengthW",
+        "CopyImage",
+        "MapDialogRect",
+        "GetWindowBand",
+        "BroadcastSystemMessageW",
+        "IsWindowEnabled",
+        "DrawIconEx",
+        "IsProcessDPIAware",
+        "IsSETEnabled",
+        "SendMessageTimeoutW",
+        "EqualRect",
+        "IntersectRect",
+        "MonitorFromWindow",
+        "GetAsyncKeyState",
+        "#2521",
+        "UpdateLayeredWindow",
+        "GetCursorPos",
+        "GetDoubleClickTime",
+        "GetDesktopWindow",
+        "UnionRect",
+        "OffsetRect",
+        "EnumDisplayDevicesW",
+        "SetWindowCompositionAttribute",
+        "RegisterClassExW",
+        "GetScrollInfo",
+        "IsIconic",
+        "GetLastActivePopup",
+        "CopyIcon",
+        "EnumWindows",
+        "GetPropW",
+        "GetClassNameW",
+        "RemovePropW",
+        "SetPropW",
+        "PtInRect",
+        "GetSysColorBrush",
+        "SetMenuItemInfoW",
+        "IsMenu",
+        "GetMenuStringW",
+        "MessageBeep",
+        "GetMenuItemID",
+        "SetMenuDefaultItem",
+        "ModifyMenuW",
+        "GetMenuState",
+        "CountClipboardFormats",
+        "IsHungAppWindow",
+        "GetClipboardOwner",
+        "EnableMenuItem",
+        "ExitWindowsEx",
+        "GetShellWindow",
+        "LoadImageW",
+        "RemoveMenu",
+        "GetSubMenu",
+        "LoadMenuW",
+        "CopyRect",
+        "MonitorFromPoint",
+        "GetUserObjectInformationW",
+        "GetThreadDesktop",
+        "GetProcessWindowStation",
+        "ChangeWindowMessageFilterEx",
+        "RegisterWindowMessageW",
+        "RegisterClipboardFormatW",
+        "TrackPopupMenu",
+        "GetForegroundWindow",
+        "InsertMenuItemW",
+        "GetMenuItemInfoW",
+        "InsertMenuW",
+        "GetMenuItemCount",
+        "GetWindow",
+        "GetMessagePos",
+        "GetWindowThreadProcessId",
+        "#2529",
+        "GetMenuDefaultItem",
+        "WaitForInputIdle",
+        "CreatePopupMenu",
+        "KillTimer",
+        "GetAncestor",
+        "PostQuitMessage",
+        "SetForegroundWindow",
+        "ShutdownBlockReasonDestroy",
+        "ShutdownBlockReasonCreate",
+        "DestroyMenu",
+        "DeleteMenu",
+        "SetTimer",
+        "PostMessageW",
+        "SetProcessDPIAware",
+        "GetMessageW",
+        "DestroyWindow",
+        "PostThreadMessageW",
+        "ActivateKeyboardLayout",
+        "SystemParametersInfoW",
+        "MsgWaitForMultipleObjectsEx",
+        "PeekMessageW",
+        "TranslateMessage",
+        "DispatchMessageW",
+        "GetKeyboardLayout",
+        "SetWindowLongW",
+        "DrawIcon",
+        "SetCursor",
+        "SetWindowPos",
+        "MoveWindow",
+        "AdjustWindowRect",
+        "SetRect",
+        "GetMonitorInfoW",
+        "MonitorFromRect",
+        "SetWindowTextW",
+        "SetDlgItemTextW",
+        "GetWindowTextW",
+        "MapWindowPoints",
+        "GetDlgItemTextW",
+        "TabbedTextOutW",
+        "IsWindow",
+        "GetSysColor",
+        "LoadBitmapW",
+        "IsWindowVisible",
+        "RegisterClassW",
+        "LoadCursorW",
+        "EnableWindow",
+        "GetFocus",
+        "IsDlgButtonChecked",
+        "EndDialog",
+        "CheckDlgButton",
+        "ShowWindow",
+        "EnumDisplaySettingsW",
+        "GetDlgCtrlID",
+        "SetDlgItemInt",
+        "GetDlgItemInt",
+        "InvalidateRect",
+        "CheckRadioButton",
+        "DrawTextW",
+        "EndPaint",
+        "FillRect",
+        "FrameRect",
+        "SendDlgItemMessageW",
+        "GetClientRect",
+        "BeginPaint",
+        "DefWindowProcW",
+        "GetKeyState",
+        "GetNextDlgTabItem",
+        "ReleaseDC",
+        "DrawFocusRect",
+        "InflateRect",
+        "ScreenToClient",
+        "GetWindowRect",
+        "GetDC",
+        "SetFocus",
+        "SetWindowLongPtrW",
+        "GetParent",
+        "GetWindowLongW",
+        "GetWindowLongPtrW",
+        "LookupIconIdFromDirectory",
+        "CreateIconIndirect",
+        "GetIconInfo",
+        "DestroyIcon",
+        "PrivateExtractIconsW",
+        "LoadIconW",
+        "GetDlgItem",
+        "SendMessageW",
+        "GetSystemMetrics",
+        "GetPointerDevices",
+        "#2548",
+        "MessageBoxIndirectW",
+        "CreateDialogParamW",
+        "IsChild",
+        "ChildWindowFromPoint",
+        "SetMenu",
+        "LockSetForegroundWindow",
+        "ShowCaret",
+        "HideCaret",
+        "UnhookWindowsHookEx",
+        "GetCursor",
+        "SetWinEventHook"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "timeGetTime",
+        "GetPrivateProfileSectionNamesW",
+        "CheckAllowDecryptedRemoteDestinationPolicy",
+        "GetBinaryTypeW",
+        "CheckElevation",
+        "EnumResourceNamesW"
+      ]
+    },
+    {
+      "dll": "SHLWAPI.dll",
+      "functions": [
+        "ColorHLSToRGB",
+        "#220",
+        "#221",
+        "#200",
+        "#195",
+        "#363",
+        "#187",
+        "ColorRGBToHLS",
+        "#211",
+        "#210",
+        "#208",
+        "#201",
+        "#639",
+        "#533",
+        "#464",
+        "#178",
+        "#240",
+        "#279",
+        "IntlStrEqWorkerW",
+        "#479",
+        "#167",
+        "#546",
+        "#580",
+        "#583",
+        "#283",
+        "#282",
+        "#284",
+        "#235",
+        "#233",
+        "AssocIsDangerous",
+        "#571",
+        "PathIsDirectoryA",
+        "#536",
+        "#616",
+        "StrFormatByteSizeEx",
+        "#354",
+        "#292",
+        "PathCompactPathW",
+        "#269",
+        "#317",
+        "SHSkipJunction",
+        "#295",
+        "PathSetDlgItemPathW",
+        "#186",
+        "#617",
+        "#572",
+        "#17",
+        "#18",
+        "#21",
+        "#20",
+        "#466",
+        "#22",
+        "#19",
+        "#509",
+        "#537",
+        "#271",
+        "#231",
+        "#177",
+        "#621",
+        "#575",
+        "PathIsContentTypeW",
+        "#331",
+        "#267",
+        "#581",
+        "PathIsDirectoryEmptyW",
+        "#472",
+        "#365",
+        "#163",
+        "#268",
+        "#23",
+        "#316",
+        "#173",
+        "#478",
+        "#204",
+        "#179",
+        "#481",
+        "#545",
+        "#164",
+        "#288",
+        "#237",
+        "#433",
+        "PathFindSuffixArrayW",
+        "PathCompactPathExW",
+        "#236",
+        "#381",
+        "#407",
+        "#409",
+        "AssocQueryStringByKeyW",
+        "#626",
+        "#512",
+        "#513",
+        "#197",
+        "#193",
+        "#538",
+        "#384",
+        "#484",
+        "#172",
+        "#540",
+        "#239",
+        "AssocQueryStringW",
+        "#225",
+        "#445",
+        "PathMakePrettyW",
+        "#448",
+        "PathFindOnPathW",
+        "#4",
+        "#452",
+        "GetMenuPosFromID",
+        "#192",
+        "#6",
+        "#511",
+        "AssocGetPerceivedType",
+        "#519",
+        "#517",
+        "#516",
+        "#544",
+        "PathRemoveArgsW",
+        "#635",
+        "#446",
+        "#294",
+        "#355",
+        "#348",
+        "#266",
+        "#515",
+        "#471",
+        "PathIsDirectoryW",
+        "AssocQueryKeyW",
+        "AssocCreate",
+        "#168",
+        "StrFormatByteSizeW",
+        "#278",
+        "SHAutoComplete",
+        "#388",
+        "#165",
+        "PathMakeSystemFolderW",
+        "#24"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "wcscspn",
+        "wcsncpy_s",
+        "strchr",
+        "#1",
+        "SbSelectProcedure",
+        "RtlQueryResourcePolicy",
+        "RtlFlushHeaps",
+        "NtOpenThreadToken",
+        "EtwLogTraceEvent",
+        "RtlUnsubscribeWnfNotificationWaitForCompletion",
+        "RtlSubscribeWnfStateChangeNotification",
+        "RtlQueryWnfStateData",
+        "RtlCompareUnicodeString",
+        "RtlAllocateHeap",
+        "RtlNtStatusToDosErrorNoTeb",
+        "RtlGetLastWin32Error",
+        "NtSetInformationToken",
+        "NtOpenProcessToken",
+        "NtQueryInformationToken",
+        "RtlQueryRegistryValuesEx",
+        "RtlCheckRegistryKey",
+        "NtQuerySystemInformation",
+        "NtQueryObject",
+        "RtlDowncaseUnicodeString",
+        "RtlOemStringToUnicodeString",
+        "RtlInitString",
+        "RtlDosPathNameToNtPathName_U",
+        "NtSetSecurityObject",
+        "NtQuerySecurityObject",
+        "ShipAssert",
+        "RtlIsTextUnicode",
+        "RtlFreeAnsiString",
+        "RtlUnicodeStringToAnsiString",
+        "NtQueryDirectoryFile",
+        "RtlRandomEx",
+        "RtlCreateUnicodeString",
+        "NtSetInformationThread",
+        "NtQueryInformationThread",
+        "WinSqmAddToStreamEx",
+        "RtlCreateServiceSid",
+        "RtlLengthRequiredSid",
+        "WinSqmIsOptedIn",
+        "RtlGetNtProductType",
+        "EtwEventRegister",
+        "EtwEventUnregister",
+        "EtwUnregisterTraceGuids",
+        "EtwRegisterTraceGuidsW",
+        "EtwGetTraceEnableFlags",
+        "EtwGetTraceEnableLevel",
+        "EtwGetTraceLoggerHandle",
+        "NtPowerInformation",
+        "WinSqmSetDWORD",
+        "NtQueryInformationProcess",
+        "NtQueryAttributesFile",
+        "RtlDosPathNameToRelativeNtPathName_U",
+        "WinSqmIncrementDWORD",
+        "RtlDllShutdownInProgress",
+        "RtlMapGenericMask",
+        "EtwTraceMessage",
+        "WinSqmAddToStream",
+        "EtwEventEnabled",
+        "RtlDestroyEnvironment",
+        "RtlSetCurrentEnvironment",
+        "RtlCreateEnvironment",
+        "RtlExpandEnvironmentStrings_U",
+        "RtlSetEnvironmentVariable",
+        "RtlQueryEnvironmentVariable_U",
+        "RtlInitUnicodeStringEx",
+        "RtlGetLastNtStatus",
+        "RtlFreeUnicodeString",
+        "RtlReleaseRelativeName",
+        "RtlDosPathNameToRelativeNtPathName_U_WithStatus",
+        "RtlInitializeResource",
+        "RtlAcquireResourceExclusive",
+        "RtlReleaseResource",
+        "RtlDeleteResource",
+        "RtlAcquireSRWLockExclusive",
+        "RtlReleaseSRWLockExclusive",
+        "NtQueryVolumeInformationFile",
+        "RtlFreeHeap",
+        "RtlDosPathNameToNtPathName_U_WithStatus",
+        "NtOpenFile",
+        "NtSetInformationFile",
+        "RtlUnicodeStringToOemString",
+        "NtFsControlFile",
+        "NtClose",
+        "NtCreateFile",
+        "RtlNtStatusToDosError",
+        "NtQueryInformationFile",
+        "RtlPrefixString",
+        "RtlInitUnicodeString",
+        "EtwEventWrite",
+        "wcscat_s"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "CreateBitmap",
+        "GetCurrentDpiInfo",
+        "TextOutA",
+        "GetTextExtentPoint32A",
+        "CreateFontW",
+        "GetPixel",
+        "CreateDIBitmap",
+        "GetDIBits",
+        "ExtTextOutW",
+        "GetDIBColorTable",
+        "SetDIBits",
+        "GetObjectType",
+        "GetWindowOrgEx",
+        "GetRegionData",
+        "GetRgnBox",
+        "CombineRgn",
+        "SaveDC",
+        "RestoreDC",
+        "CreateRectRgnIndirect",
+        "SetDCBrushColor",
+        "PlgBlt",
+        "ExtSelectClipRgn",
+        "GetViewportOrgEx",
+        "DeleteMetaFile",
+        "PlayMetaFile",
+        "SetMetaFileBitsEx",
+        "LPtoDP",
+        "GetEnhMetaFileBits",
+        "GetClipBox",
+        "SelectClipRgn",
+        "IntersectClipRect",
+        "GetClipRgn",
+        "CreateRectRgn",
+        "SetViewportExtEx",
+        "SetViewportOrgEx",
+        "SetWindowExtEx",
+        "SetMapMode",
+        "GetTextAlign",
+        "CreatePolygonRgn",
+        "LineTo",
+        "MoveToEx",
+        "SetTextAlign",
+        "Rectangle",
+        "CreatePen",
+        "GetCurrentObject",
+        "GetTextColor",
+        "StretchBlt",
+        "SetStretchBltMode",
+        "CreateDIBSection",
+        "GdiTransparentBlt",
+        "DeleteObject",
+        "GdiAlphaBlend",
+        "GetDeviceCaps",
+        "GetTextExtentPointW",
+        "SetWindowOrgEx",
+        "OffsetWindowOrgEx",
+        "SetBkMode",
+        "SetLayout",
+        "GetLayout",
+        "CreateCompatibleBitmap",
+        "GetTextFaceW",
+        "EnumFontFamiliesExW",
+        "CreateDCW",
+        "GetTextExtentPoint32W",
+        "CreateFontIndirectW",
+        "PatBlt",
+        "DeleteDC",
+        "BitBlt",
+        "CreateCompatibleDC",
+        "GetTextMetricsW",
+        "GetObjectW",
+        "SelectObject",
+        "SetBkColor",
+        "SetTextColor",
+        "GetStockObject",
+        "CreateSolidBrush",
+        "GetNearestColor",
+        "TranslateCharsetInfo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-registration-l1-1-0.dll",
+      "functions": [
+        "RoGetActivatableClassRegistration"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-errorprivate-l1-1-1.dll",
+      "functions": [
+        "RoReportCapabilityCheckFailure"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "functions": [
+        "ApiSetQueryApiSetPresence"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-private-l1-1-0.dll",
+      "functions": [
+        "NlsCheckPolicy"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-job-l2-1-0.dll",
+      "functions": [
+        "AssignProcessToJobObject",
+        "SetInformationJobObject",
+        "CreateJobObjectW"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 2,
+      "rva": "0x110530",
+      "name": "SHChangeNotifyRegister"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x56bcc0",
+      "name": "SHDefExtractIconA"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0x1142b0",
+      "name": "SHChangeNotifyDeregister"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x214e3a",
+      "forwarder": "SHUNIMPL.#35"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0xc6f30",
+      "name": "SHDefExtractIconW"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0x214e47",
+      "forwarder": "SHUNIMPL.#192"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0x214e55",
+      "forwarder": "SHUNIMPL.#193"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x1bd0",
+      "name": "PifMgr_OpenProperties"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0x1bd0",
+      "name": "PifMgr_GetProperties"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0x1bd0",
+      "name": "PifMgr_SetProperties"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0x5737c0"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0x4a50b0",
+      "name": "PifMgr_CloseProperties"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0x573840",
+      "name": "SHStartNetConnectionDialogW"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0x5706f0"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0xfd2b0",
+      "name": "ILFindLastID"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0xfd340",
+      "name": "ILRemoveLastID"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0xfd1a0",
+      "name": "ILClone"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x104cb0",
+      "name": "ILCloneFirst"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0xfd1a0"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x102cf0",
+      "name": "ILIsEqual"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x55d720",
+      "name": "DAD_DragEnterEx2"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x3c90",
+      "name": "ILIsParent"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0x3c3aa0",
+      "name": "ILFindChild"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0xf7df0",
+      "name": "ILCombine"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x214e63",
+      "forwarder": "SHUNIMPL.#36"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0xfe560",
+      "name": "ILSaveToStream"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x1bbd50",
+      "name": "SHILCreateFromPath"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x542ef0"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x214e70",
+      "forwarder": "shlwapi.PathBuildRootW"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x214e87",
+      "forwarder": "shlwapi.PathFindExtensionW"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0x214ea2",
+      "forwarder": "shlwapi.PathAddBackslashW"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0x214ebc",
+      "forwarder": "shlwapi.PathRemoveBlanksW"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x214ed6",
+      "forwarder": "shlwapi.PathFindFileNameW"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x543340"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0x542ca0"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0x214ef0",
+      "forwarder": "shlwapi.PathCombineW"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0x214f05",
+      "forwarder": "shlwapi.PathStripPathW"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0x214f1c",
+      "forwarder": "shlwapi.PathIsUNCW"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x214f2f",
+      "forwarder": "shlwapi.PathIsRelativeW"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0x542c40",
+      "name": "IsLFNDriveA"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0xa4640",
+      "name": "IsLFNDriveW"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0x542ed0",
+      "name": "PathIsExe"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x549c90"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x542cf0"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0x214f47",
+      "forwarder": "shlwapi.PathMatchSpecW"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x5432f0",
+      "name": "PathMakeUniqueName"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0x214f5e",
+      "forwarder": "shlwapi.PathSetDlgItemPathW"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0x543320",
+      "name": "PathQualify"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0x214f7a",
+      "forwarder": "shlwapi.PathStripToRootW"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0x1cdca0",
+      "name": "PathResolve"
+    },
+    {
+      "ordinal": 52,
+      "rva": "0x214f93",
+      "forwarder": "shlwapi.PathGetArgsW"
+    },
+    {
+      "ordinal": 53,
+      "rva": "0x214fa8",
+      "forwarder": "SHUNIMPL.#388"
+    },
+    {
+      "ordinal": 54,
+      "rva": "0x55e6b0"
+    },
+    {
+      "ordinal": 55,
+      "rva": "0x214fb6",
+      "forwarder": "shlwapi.PathQuoteSpacesW"
+    },
+    {
+      "ordinal": 56,
+      "rva": "0x214fcf",
+      "forwarder": "shlwapi.PathUnquoteSpacesW"
+    },
+    {
+      "ordinal": 57,
+      "rva": "0x214fea",
+      "forwarder": "shlwapi.PathGetDriveNumberW"
+    },
+    {
+      "ordinal": 58,
+      "rva": "0x531bb0"
+    },
+    {
+      "ordinal": 59,
+      "rva": "0x55e6d0",
+      "name": "RestartDialog"
+    },
+    {
+      "ordinal": 60,
+      "rva": "0x55e660"
+    },
+    {
+      "ordinal": 61,
+      "rva": "0x3bb070"
+    },
+    {
+      "ordinal": 62,
+      "rva": "0x4a4990",
+      "name": "PickIconDlg"
+    },
+    {
+      "ordinal": 63,
+      "rva": "0x56eda0",
+      "name": "GetFileNameFromBrowse"
+    },
+    {
+      "ordinal": 64,
+      "rva": "0x1393e0",
+      "name": "DriveType"
+    },
+    {
+      "ordinal": 65,
+      "rva": "0x175250"
+    },
+    {
+      "ordinal": 66,
+      "rva": "0x8bdd40",
+      "name": "IsNetDrive"
+    },
+    {
+      "ordinal": 67,
+      "rva": "0x19bc40",
+      "name": "Shell_MergeMenus"
+    },
+    {
+      "ordinal": 68,
+      "rva": "0x11e950",
+      "name": "SHGetSetSettings"
+    },
+    {
+      "ordinal": 69,
+      "rva": "0x573520"
+    },
+    {
+      "ordinal": 70,
+      "rva": "0x49c3c0"
+    },
+    {
+      "ordinal": 71,
+      "rva": "0x3bb7b0",
+      "name": "Shell_GetImageLists"
+    },
+    {
+      "ordinal": 72,
+      "rva": "0x56bd50",
+      "name": "Shell_GetCachedImageIndex"
+    },
+    {
+      "ordinal": 73,
+      "rva": "0x5baba0",
+      "name": "SHShellFolderView_Message"
+    },
+    {
+      "ordinal": 74,
+      "rva": "0x49b5e0",
+      "name": "SHCreateStdEnumFmtEtc"
+    },
+    {
+      "ordinal": 75,
+      "rva": "0x38fef0",
+      "name": "PathYetAnotherMakeUniqueName"
+    },
+    {
+      "ordinal": 76,
+      "rva": "0x4a5d50"
+    },
+    {
+      "ordinal": 77,
+      "rva": "0x1dade0",
+      "name": "SHMapPIDLToSystemImageListIndex"
+    },
+    {
+      "ordinal": 78,
+      "rva": "0x215006",
+      "forwarder": "SHUNIMPL.#37"
+    },
+    {
+      "ordinal": 79,
+      "rva": "0x215013",
+      "forwarder": "SHUNIMPL.#38"
+    },
+    {
+      "ordinal": 80,
+      "rva": "0x5d53b0",
+      "name": "SHOpenPropSheetW"
+    },
+    {
+      "ordinal": 81,
+      "rva": "0x175250",
+      "name": "OpenAs_RunDLL"
+    },
+    {
+      "ordinal": 82,
+      "rva": "0x215020",
+      "forwarder": "SHUNIMPL.#39"
+    },
+    {
+      "ordinal": 83,
+      "rva": "0x542320",
+      "name": "CIDLData_CreateFromIDArray"
+    },
+    {
+      "ordinal": 84,
+      "rva": "0x21502d",
+      "forwarder": "SHUNIMPL.#40"
+    },
+    {
+      "ordinal": 85,
+      "rva": "0x114b40",
+      "name": "OpenRegStream"
+    },
+    {
+      "ordinal": 86,
+      "rva": "0x21503a",
+      "forwarder": "SHUNIMPL.#41"
+    },
+    {
+      "ordinal": 87,
+      "rva": "0x215047",
+      "forwarder": "SHUNIMPL.#42"
+    },
+    {
+      "ordinal": 88,
+      "rva": "0x55d940",
+      "name": "SHDoDragDrop"
+    },
+    {
+      "ordinal": 89,
+      "rva": "0x1c6ce0",
+      "name": "SHCloneSpecialIDList"
+    },
+    {
+      "ordinal": 90,
+      "rva": "0x532d30",
+      "name": "SHFindFiles"
+    },
+    {
+      "ordinal": 91,
+      "rva": "0x532c10"
+    },
+    {
+      "ordinal": 92,
+      "rva": "0x542e40",
+      "name": "PathGetShortPath"
+    },
+    {
+      "ordinal": 93,
+      "rva": "0x2c6130"
+    },
+    {
+      "ordinal": 94,
+      "rva": "0x134010"
+    },
+    {
+      "ordinal": 95,
+      "rva": "0x115030"
+    },
+    {
+      "ordinal": 96,
+      "rva": "0x215054",
+      "forwarder": "SHUNIMPL.#43"
+    },
+    {
+      "ordinal": 97,
+      "rva": "0x1bd0"
+    },
+    {
+      "ordinal": 98,
+      "rva": "0x2dbb0",
+      "name": "SHGetRealIDL"
+    },
+    {
+      "ordinal": 99,
+      "rva": "0x1f120"
+    },
+    {
+      "ordinal": 100,
+      "rva": "0x100580",
+      "name": "SHRestricted"
+    },
+    {
+      "ordinal": 101,
+      "rva": "0x215061",
+      "forwarder": "SHUNIMPL.#1"
+    },
+    {
+      "ordinal": 102,
+      "rva": "0xf71b0",
+      "name": "SHCoCreateInstance"
+    },
+    {
+      "ordinal": 103,
+      "rva": "0x3bba20",
+      "name": "SignalFileOpen"
+    },
+    {
+      "ordinal": 104,
+      "rva": "0x21506d",
+      "forwarder": "SHUNIMPL.#2"
+    },
+    {
+      "ordinal": 105,
+      "rva": "0x215079",
+      "forwarder": "SHUNIMPL.#3"
+    },
+    {
+      "ordinal": 106,
+      "rva": "0x215085",
+      "forwarder": "SHUNIMPL.#4"
+    },
+    {
+      "ordinal": 107,
+      "rva": "0x215091",
+      "forwarder": "SHUNIMPL.#5"
+    },
+    {
+      "ordinal": 108,
+      "rva": "0x21509d",
+      "forwarder": "SHUNIMPL.#6"
+    },
+    {
+      "ordinal": 109,
+      "rva": "0x2150a9",
+      "forwarder": "SHUNIMPL.#7"
+    },
+    {
+      "ordinal": 110,
+      "rva": "0x2150b5",
+      "forwarder": "SHUNIMPL.#8"
+    },
+    {
+      "ordinal": 111,
+      "rva": "0x2150c1",
+      "forwarder": "SHUNIMPL.#9"
+    },
+    {
+      "ordinal": 112,
+      "rva": "0x2150cd",
+      "forwarder": "SHUNIMPL.#10"
+    },
+    {
+      "ordinal": 113,
+      "rva": "0x2150da",
+      "forwarder": "SHUNIMPL.#11"
+    },
+    {
+      "ordinal": 114,
+      "rva": "0x2150e7",
+      "forwarder": "SHUNIMPL.#12"
+    },
+    {
+      "ordinal": 115,
+      "rva": "0x2150f4",
+      "forwarder": "SHUNIMPL.#13"
+    },
+    {
+      "ordinal": 116,
+      "rva": "0x215101",
+      "forwarder": "SHUNIMPL.#14"
+    },
+    {
+      "ordinal": 117,
+      "rva": "0x21510e",
+      "forwarder": "SHUNIMPL.#15"
+    },
+    {
+      "ordinal": 118,
+      "rva": "0x21511b",
+      "forwarder": "SHUNIMPL.#16"
+    },
+    {
+      "ordinal": 119,
+      "rva": "0xa4640",
+      "name": "IsLFNDrive"
+    },
+    {
+      "ordinal": 120,
+      "rva": "0x215128",
+      "forwarder": "SHUNIMPL.#17"
+    },
+    {
+      "ordinal": 121,
+      "rva": "0x215135",
+      "forwarder": "SHUNIMPL.#44"
+    },
+    {
+      "ordinal": 122,
+      "rva": "0x215142",
+      "forwarder": "SHUNIMPL.#45"
+    },
+    {
+      "ordinal": 123,
+      "rva": "0x21514f",
+      "forwarder": "SHUNIMPL.#46"
+    },
+    {
+      "ordinal": 124,
+      "rva": "0x21515c",
+      "forwarder": "SHUNIMPL.#18"
+    },
+    {
+      "ordinal": 125,
+      "rva": "0x175250",
+      "name": "OpenAs_RunDLLA"
+    },
+    {
+      "ordinal": 126,
+      "rva": "0x215169",
+      "forwarder": "SHUNIMPL.#47"
+    },
+    {
+      "ordinal": 127,
+      "rva": "0x215176",
+      "forwarder": "SHUNIMPL.#371"
+    },
+    {
+      "ordinal": 128,
+      "rva": "0xf6cd0"
+    },
+    {
+      "ordinal": 129,
+      "rva": "0x1bd0",
+      "name": "DAD_AutoScroll"
+    },
+    {
+      "ordinal": 130,
+      "rva": "0x215184",
+      "forwarder": "SHUNIMPL.#48"
+    },
+    {
+      "ordinal": 131,
+      "rva": "0x3290",
+      "name": "DAD_DragEnterEx"
+    },
+    {
+      "ordinal": 132,
+      "rva": "0x55d810",
+      "name": "DAD_DragLeave"
+    },
+    {
+      "ordinal": 133,
+      "rva": "0x4bbcd0",
+      "name": "OpenAs_RunDLLW"
+    },
+    {
+      "ordinal": 134,
+      "rva": "0x55d850",
+      "name": "DAD_DragMove"
+    },
+    {
+      "ordinal": 135,
+      "rva": "0x4be000",
+      "name": "PrepareDiscForBurnRunDllW"
+    },
+    {
+      "ordinal": 136,
+      "rva": "0x3290",
+      "name": "DAD_SetDragImage"
+    },
+    {
+      "ordinal": 137,
+      "rva": "0x3290",
+      "name": "DAD_ShowDragImage"
+    },
+    {
+      "ordinal": 138,
+      "rva": "0x4c83b0",
+      "name": "PrintersGetCommand_RunDLL"
+    },
+    {
+      "ordinal": 139,
+      "rva": "0x4c83b0",
+      "name": "PrintersGetCommand_RunDLLA"
+    },
+    {
+      "ordinal": 140,
+      "rva": "0x215191",
+      "forwarder": "SHUNIMPL.#19"
+    },
+    {
+      "ordinal": 141,
+      "rva": "0x21519e",
+      "forwarder": "SHUNIMPL.#20"
+    },
+    {
+      "ordinal": 142,
+      "rva": "0x2151ab",
+      "forwarder": "SHUNIMPL.#21"
+    },
+    {
+      "ordinal": 143,
+      "rva": "0x2151b8",
+      "forwarder": "SHUNIMPL.#22"
+    },
+    {
+      "ordinal": 144,
+      "rva": "0x2151c5",
+      "forwarder": "SHUNIMPL.#23"
+    },
+    {
+      "ordinal": 145,
+      "rva": "0x2151d2",
+      "forwarder": "shlwapi.PathFindOnPathW"
+    },
+    {
+      "ordinal": 146,
+      "rva": "0x2151ea",
+      "forwarder": "SHUNIMPL.#49"
+    },
+    {
+      "ordinal": 147,
+      "rva": "0x1713e0",
+      "name": "SHCLSIDFromString"
+    },
+    {
+      "ordinal": 148,
+      "rva": "0x2151f7",
+      "forwarder": "SHUNIMPL.#50"
+    },
+    {
+      "ordinal": 149,
+      "rva": "0x5c56f0",
+      "name": "SHFind_InitMenuPopup"
+    },
+    {
+      "ordinal": 150,
+      "rva": "0x4c8470",
+      "name": "PrintersGetCommand_RunDLLW"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0x215204",
+      "forwarder": "SHUNIMPL.#51"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0x171670",
+      "name": "ILGetSize"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0x15f900",
+      "name": "ILGetNext"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0x5705a0",
+      "name": "ILAppendID"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0x1910",
+      "name": "ILFree"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0x1910"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0x309d60",
+      "name": "ILCreateFromPath"
+    },
+    {
+      "ordinal": 158,
+      "rva": "0x215211",
+      "forwarder": "SHUNIMPL.#389"
+    },
+    {
+      "ordinal": 159,
+      "rva": "0x21521f",
+      "forwarder": "shlwapi.PathIsDirectoryW"
+    },
+    {
+      "ordinal": 160,
+      "rva": "0x5736b0"
+    },
+    {
+      "ordinal": 161,
+      "rva": "0x215238",
+      "forwarder": "SHUNIMPL.#214"
+    },
+    {
+      "ordinal": 162,
+      "rva": "0x29ca60",
+      "name": "SHSimpleIDListFromPath"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0x215246",
+      "forwarder": "SHUNIMPL.#52"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x4a4500",
+      "name": "Win32DeleteFile"
+    },
+    {
+      "ordinal": 165,
+      "rva": "0x171630",
+      "name": "SHCreateDirectory"
+    },
+    {
+      "ordinal": 166,
+      "rva": "0x215253",
+      "forwarder": "SHUNIMPL.#53"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0x57a1c0",
+      "name": "SHAddFromPropSheetExtArray"
+    },
+    {
+      "ordinal": 168,
+      "rva": "0x57a250",
+      "name": "SHCreatePropSheetExtArray"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0x57a400",
+      "name": "SHDestroyPropSheetExtArray"
+    },
+    {
+      "ordinal": 170,
+      "rva": "0x57a470",
+      "name": "SHReplaceFromPropSheetExtArray"
+    },
+    {
+      "ordinal": 171,
+      "rva": "0xa4890",
+      "name": "PathCleanupSpec"
+    },
+    {
+      "ordinal": 172,
+      "rva": "0x571f50"
+    },
+    {
+      "ordinal": 173,
+      "rva": "0x56dc90",
+      "name": "SHValidateUNC"
+    },
+    {
+      "ordinal": 174,
+      "rva": "0x5baaf0",
+      "name": "SHCreateShellFolderViewEx"
+    },
+    {
+      "ordinal": 175,
+      "rva": "0x1716e0"
+    },
+    {
+      "ordinal": 176,
+      "rva": "0x171640",
+      "name": "SHSetInstanceExplorer"
+    },
+    {
+      "ordinal": 177,
+      "rva": "0x215260",
+      "forwarder": "SHUNIMPL.#54"
+    },
+    {
+      "ordinal": 178,
+      "rva": "0x52a330",
+      "name": "SHObjectProperties"
+    },
+    {
+      "ordinal": 179,
+      "rva": "0x5723d0",
+      "name": "SHGetNewLinkInfoA"
+    },
+    {
+      "ordinal": 180,
+      "rva": "0x5724e0",
+      "name": "SHGetNewLinkInfoW"
+    },
+    {
+      "ordinal": 181,
+      "rva": "0x1c7d50"
+    },
+    {
+      "ordinal": 182,
+      "rva": "0x214e21",
+      "name": "ShellMessageBoxW",
+      "forwarder": "shlwapi.ShellMessageBoxW"
+    },
+    {
+      "ordinal": 183,
+      "rva": "0x214e08",
+      "name": "ShellMessageBoxA",
+      "forwarder": "shlwapi.ShellMessageBoxA"
+    },
+    {
+      "ordinal": 184,
+      "rva": "0x1bd0"
+    },
+    {
+      "ordinal": 185,
+      "rva": "0x21526d",
+      "forwarder": "SHUNIMPL.#390"
+    },
+    {
+      "ordinal": 186,
+      "rva": "0x570710"
+    },
+    {
+      "ordinal": 187,
+      "rva": "0x21527b",
+      "forwarder": "SHUNIMPL.#235"
+    },
+    {
+      "ordinal": 188,
+      "rva": "0x18c520"
+    },
+    {
+      "ordinal": 189,
+      "rva": "0x570680",
+      "name": "ILCreateFromPathA"
+    },
+    {
+      "ordinal": 190,
+      "rva": "0x309d60",
+      "name": "ILCreateFromPathW"
+    },
+    {
+      "ordinal": 191,
+      "rva": "0x584490",
+      "name": "SHUpdateImageA"
+    },
+    {
+      "ordinal": 192,
+      "rva": "0x584500",
+      "name": "SHUpdateImageW"
+    },
+    {
+      "ordinal": 193,
+      "rva": "0x5843f0",
+      "name": "SHHandleUpdateImage"
+    },
+    {
+      "ordinal": 194,
+      "rva": "0x57a260"
+    },
+    {
+      "ordinal": 195,
+      "rva": "0x1910",
+      "name": "SHFree"
+    },
+    {
+      "ordinal": 196,
+      "rva": "0x2947e0",
+      "name": "SHAlloc"
+    },
+    {
+      "ordinal": 197,
+      "rva": "0x215289",
+      "forwarder": "SHUNIMPL.#55"
+    },
+    {
+      "ordinal": 198,
+      "rva": "0x215296",
+      "forwarder": "SHUNIMPL.#56"
+    },
+    {
+      "ordinal": 199,
+      "rva": "0x3ebc10",
+      "name": "RealShellExecuteA"
+    },
+    {
+      "ordinal": 200,
+      "rva": "0x1cb8d0"
+    },
+    {
+      "ordinal": 201,
+      "rva": "0x1c7b90"
+    },
+    {
+      "ordinal": 202,
+      "rva": "0x2152a3",
+      "forwarder": "SHUNIMPL.#57"
+    },
+    {
+      "ordinal": 203,
+      "rva": "0x52fda0"
+    },
+    {
+      "ordinal": 204,
+      "rva": "0x533d60"
+    },
+    {
+      "ordinal": 205,
+      "rva": "0x4c87b0"
+    },
+    {
+      "ordinal": 206,
+      "rva": "0x1abe20"
+    },
+    {
+      "ordinal": 207,
+      "rva": "0x3ebc10",
+      "name": "RealShellExecuteExA"
+    },
+    {
+      "ordinal": 208,
+      "rva": "0x3ebc10",
+      "name": "RealShellExecuteExW"
+    },
+    {
+      "ordinal": 209,
+      "rva": "0x5313e0"
+    },
+    {
+      "ordinal": 210,
+      "rva": "0x5318c0"
+    },
+    {
+      "ordinal": 211,
+      "rva": "0x3f63c0"
+    },
+    {
+      "ordinal": 212,
+      "rva": "0x4c8670"
+    },
+    {
+      "ordinal": 213,
+      "rva": "0x4c89d0"
+    },
+    {
+      "ordinal": 214,
+      "rva": "0x4c8ad0"
+    },
+    {
+      "ordinal": 215,
+      "rva": "0x573840"
+    },
+    {
+      "ordinal": 216,
+      "rva": "0x2152b0",
+      "forwarder": "SHUNIMPL.#24"
+    },
+    {
+      "ordinal": 217,
+      "rva": "0x2152bd",
+      "forwarder": "SHUNIMPL.#25"
+    },
+    {
+      "ordinal": 218,
+      "rva": "0x2152ca",
+      "forwarder": "SHUNIMPL.#26"
+    },
+    {
+      "ordinal": 219,
+      "rva": "0x2152d7",
+      "forwarder": "SHUNIMPL.#27"
+    },
+    {
+      "ordinal": 220,
+      "rva": "0x2152e4",
+      "forwarder": "SHUNIMPL.#28"
+    },
+    {
+      "ordinal": 221,
+      "rva": "0x2152f1",
+      "forwarder": "SHUNIMPL.#29"
+    },
+    {
+      "ordinal": 222,
+      "rva": "0x2152fe",
+      "forwarder": "SHUNIMPL.#30"
+    },
+    {
+      "ordinal": 223,
+      "rva": "0x21530b",
+      "forwarder": "SHUNIMPL.#31"
+    },
+    {
+      "ordinal": 224,
+      "rva": "0x215318",
+      "forwarder": "SHUNIMPL.#32"
+    },
+    {
+      "ordinal": 225,
+      "rva": "0x215325",
+      "forwarder": "SHUNIMPL.#33"
+    },
+    {
+      "ordinal": 226,
+      "rva": "0x3ebc10",
+      "name": "RealShellExecuteW"
+    },
+    {
+      "ordinal": 227,
+      "rva": "0x215332",
+      "forwarder": "SHUNIMPL.#34"
+    },
+    {
+      "ordinal": 228,
+      "rva": "0x52a0e0",
+      "name": "SHHelpShortcuts_RunDLL"
+    },
+    {
+      "ordinal": 229,
+      "rva": "0x52a0e0",
+      "name": "SHHelpShortcuts_RunDLLA"
+    },
+    {
+      "ordinal": 230,
+      "rva": "0x21533f",
+      "forwarder": "SHUNIMPL.#372"
+    },
+    {
+      "ordinal": 231,
+      "rva": "0x5846e0",
+      "name": "SHSetFolderPathA"
+    },
+    {
+      "ordinal": 232,
+      "rva": "0x584760",
+      "name": "SHSetFolderPathW"
+    },
+    {
+      "ordinal": 233,
+      "rva": "0x21534d",
+      "forwarder": "SHUNIMPL.#58"
+    },
+    {
+      "ordinal": 234,
+      "rva": "0x21535a",
+      "forwarder": "SHUNIMPL.#59"
+    },
+    {
+      "ordinal": 235,
+      "rva": "0x215367",
+      "forwarder": "SHUNIMPL.#212"
+    },
+    {
+      "ordinal": 236,
+      "rva": "0x572d10"
+    },
+    {
+      "ordinal": 237,
+      "rva": "0x3290"
+    },
+    {
+      "ordinal": 238,
+      "rva": "0x52a170",
+      "name": "SHHelpShortcuts_RunDLLW"
+    },
+    {
+      "ordinal": 239,
+      "rva": "0x543200",
+      "name": "PathIsSlowW"
+    },
+    {
+      "ordinal": 240,
+      "rva": "0x5431a0",
+      "name": "PathIsSlowA"
+    },
+    {
+      "ordinal": 241,
+      "rva": "0x3bc910"
+    },
+    {
+      "ordinal": 242,
+      "rva": "0x215375",
+      "forwarder": "SHUNIMPL.#373"
+    },
+    {
+      "ordinal": 243,
+      "rva": "0x215383",
+      "forwarder": "SHUNIMPL.#374"
+    },
+    {
+      "ordinal": 244,
+      "rva": "0x14b7f0"
+    },
+    {
+      "ordinal": 245,
+      "rva": "0x128590",
+      "name": "SHTestTokenMembership"
+    },
+    {
+      "ordinal": 246,
+      "rva": "0x215391",
+      "forwarder": "SHUNIMPL.#375"
+    },
+    {
+      "ordinal": 247,
+      "rva": "0x21539f",
+      "forwarder": "SHUNIMPL.#376"
+    },
+    {
+      "ordinal": 248,
+      "rva": "0x2153ad",
+      "forwarder": "SHUNIMPL.#377"
+    },
+    {
+      "ordinal": 249,
+      "rva": "0x2153bb",
+      "forwarder": "shlwapi.PathParseIconLocationW"
+    },
+    {
+      "ordinal": 250,
+      "rva": "0x2153da",
+      "forwarder": "shlwapi.PathRemoveExtensionW"
+    },
+    {
+      "ordinal": 251,
+      "rva": "0x2153f7",
+      "forwarder": "shlwapi.PathRemoveArgsW"
+    },
+    {
+      "ordinal": 252,
+      "rva": "0x21540f",
+      "forwarder": "api-ms-win-core-url-l1.PathIsURLW"
+    },
+    {
+      "ordinal": 253,
+      "rva": "0x215431",
+      "forwarder": "SHUNIMPL.#378"
+    },
+    {
+      "ordinal": 254,
+      "rva": "0x55e640"
+    },
+    {
+      "ordinal": 255,
+      "rva": "0x53be50",
+      "name": "AppCompat_RunDLLW"
+    },
+    {
+      "ordinal": 256,
+      "rva": "0x191bc0",
+      "name": "SHCreateShellFolderView"
+    },
+    {
+      "ordinal": 257,
+      "rva": "0x1bd0"
+    },
+    {
+      "ordinal": 258,
+      "rva": "0x1f62e0"
+    },
+    {
+      "ordinal": 259,
+      "rva": "0x3290"
+    },
+    {
+      "ordinal": 260,
+      "rva": "0x54ee70"
+    },
+    {
+      "ordinal": 261,
+      "rva": "0x5c7b80"
+    },
+    {
+      "ordinal": 262,
+      "rva": "0x5c7f00"
+    },
+    {
+      "ordinal": 263,
+      "rva": "0x163f50",
+      "name": "AssocCreateForClasses"
+    },
+    {
+      "ordinal": 264,
+      "rva": "0x54eea0"
+    },
+    {
+      "ordinal": 265,
+      "rva": "0x3b3020"
+    },
+    {
+      "ordinal": 266,
+      "rva": "0x56de00"
+    },
+    {
+      "ordinal": 267,
+      "rva": "0x53e5b0",
+      "name": "AssocGetDetailsOfPropKey"
+    },
+    {
+      "ordinal": 268,
+      "rva": "0x542b70",
+      "name": "CheckEscapesW"
+    },
+    {
+      "ordinal": 269,
+      "rva": "0x176db0",
+      "name": "CommandLineToArgvW"
+    },
+    {
+      "ordinal": 270,
+      "rva": "0x5c6e70"
+    },
+    {
+      "ordinal": 271,
+      "rva": "0x573860"
+    },
+    {
+      "ordinal": 272,
+      "rva": "0x549bf0",
+      "name": "Control_RunDLL"
+    },
+    {
+      "ordinal": 273,
+      "rva": "0x549bf0",
+      "name": "Control_RunDLLA"
+    },
+    {
+      "ordinal": 274,
+      "rva": "0x549c70",
+      "name": "Control_RunDLLAsUserW"
+    },
+    {
+      "ordinal": 275,
+      "rva": "0x549cb0",
+      "name": "Control_RunDLLW"
+    },
+    {
+      "ordinal": 276,
+      "rva": "0x1460",
+      "name": "DllCanUnloadNow"
+    },
+    {
+      "ordinal": 277,
+      "rva": "0x519a0",
+      "name": "DllGetActivationFactory"
+    },
+    {
+      "ordinal": 278,
+      "rva": "0xf6cd0",
+      "name": "DllGetClassObject"
+    },
+    {
+      "ordinal": 279,
+      "rva": "0x8bdc60",
+      "name": "DllGetVersion"
+    },
+    {
+      "ordinal": 280,
+      "rva": "0x2a1600",
+      "name": "DllInstall"
+    },
+    {
+      "ordinal": 281,
+      "rva": "0x1bd0",
+      "name": "DllRegisterServer"
+    },
+    {
+      "ordinal": 282,
+      "rva": "0x1bd0",
+      "name": "DllUnregisterServer"
+    },
+    {
+      "ordinal": 283,
+      "rva": "0x49caa0",
+      "name": "DoEnvironmentSubstA"
+    },
+    {
+      "ordinal": 284,
+      "rva": "0x3bdfd0",
+      "name": "DoEnvironmentSubstW"
+    },
+    {
+      "ordinal": 285,
+      "rva": "0x3c11a0",
+      "name": "DragAcceptFiles"
+    },
+    {
+      "ordinal": 286,
+      "rva": "0x4a5a50",
+      "name": "DragFinish"
+    },
+    {
+      "ordinal": 287,
+      "rva": "0x4a5a70",
+      "name": "DragQueryFile"
+    },
+    {
+      "ordinal": 288,
+      "rva": "0x4a5a70",
+      "name": "DragQueryFileA"
+    },
+    {
+      "ordinal": 289,
+      "rva": "0x4a5aa0",
+      "name": "DragQueryFileAorW"
+    },
+    {
+      "ordinal": 290,
+      "rva": "0x4a5d30",
+      "name": "DragQueryFileW"
+    },
+    {
+      "ordinal": 291,
+      "rva": "0x4a5ef0",
+      "name": "DragQueryPoint"
+    },
+    {
+      "ordinal": 292,
+      "rva": "0x18c350",
+      "name": "DuplicateIcon"
+    },
+    {
+      "ordinal": 293,
+      "rva": "0x49c4a0",
+      "name": "ExtractAssociatedIconA"
+    },
+    {
+      "ordinal": 294,
+      "rva": "0x49c590",
+      "name": "ExtractAssociatedIconExA"
+    },
+    {
+      "ordinal": 295,
+      "rva": "0x49c680",
+      "name": "ExtractAssociatedIconExW"
+    },
+    {
+      "ordinal": 296,
+      "rva": "0x49c870",
+      "name": "ExtractAssociatedIconW"
+    },
+    {
+      "ordinal": 297,
+      "rva": "0x49c8e0",
+      "name": "ExtractIconA"
+    },
+    {
+      "ordinal": 298,
+      "rva": "0x49c960",
+      "name": "ExtractIconEx"
+    },
+    {
+      "ordinal": 299,
+      "rva": "0x49c960",
+      "name": "ExtractIconExA"
+    },
+    {
+      "ordinal": 300,
+      "rva": "0x1c6d50",
+      "name": "ExtractIconExW"
+    },
+    {
+      "ordinal": 301,
+      "rva": "0x295690",
+      "name": "ExtractIconW"
+    },
+    {
+      "ordinal": 302,
+      "rva": "0x56d760",
+      "name": "FindExecutableA"
+    },
+    {
+      "ordinal": 303,
+      "rva": "0x56d830",
+      "name": "FindExecutableW"
+    },
+    {
+      "ordinal": 304,
+      "rva": "0x175250",
+      "name": "FreeIconList"
+    },
+    {
+      "ordinal": 305,
+      "rva": "0x547ea0",
+      "name": "GetCurrentProcessExplicitAppUserModelID"
+    },
+    {
+      "ordinal": 306,
+      "rva": "0x1f6970",
+      "name": "InitNetworkAddressControl"
+    },
+    {
+      "ordinal": 307,
+      "rva": "0x1bd0",
+      "name": "InternalExtractIconListA"
+    },
+    {
+      "ordinal": 308,
+      "rva": "0x1bd0",
+      "name": "InternalExtractIconListW"
+    },
+    {
+      "ordinal": 309,
+      "rva": "0x4a7d10",
+      "name": "LaunchMSHelp_RunDLLW"
+    },
+    {
+      "ordinal": 310,
+      "rva": "0x85dbc0",
+      "name": "Options_RunDLL"
+    },
+    {
+      "ordinal": 311,
+      "rva": "0x85dbc0",
+      "name": "Options_RunDLLA"
+    },
+    {
+      "ordinal": 312,
+      "rva": "0x85dc10",
+      "name": "Options_RunDLLW"
+    },
+    {
+      "ordinal": 313,
+      "rva": "0xa47b0",
+      "name": "PathCleanupSpecWorker"
+    },
+    {
+      "ordinal": 314,
+      "rva": "0xece90",
+      "name": "PathIsExeWorker"
+    },
+    {
+      "ordinal": 315,
+      "rva": "0x4a6a00",
+      "name": "RegenerateUserEnvironment"
+    },
+    {
+      "ordinal": 316,
+      "rva": "0x4a8e70",
+      "name": "RunAsNewUser_RunDLLW"
+    },
+    {
+      "ordinal": 317,
+      "rva": "0x579d30",
+      "name": "SHAddDefaultPropertiesByExt"
+    },
+    {
+      "ordinal": 318,
+      "rva": "0x2e0730",
+      "name": "SHAddToRecentDocs"
+    },
+    {
+      "ordinal": 319,
+      "rva": "0x18cc10",
+      "name": "SHAppBarMessage"
+    },
+    {
+      "ordinal": 320,
+      "rva": "0x391020",
+      "name": "SHAssocEnumHandlers"
+    },
+    {
+      "ordinal": 321,
+      "rva": "0xda930",
+      "name": "SHAssocEnumHandlersForProtocolByApplication"
+    },
+    {
+      "ordinal": 322,
+      "rva": "0xfe440",
+      "name": "SHBindToFolderIDListParent"
+    },
+    {
+      "ordinal": 323,
+      "rva": "0xfd380",
+      "name": "SHBindToFolderIDListParentEx"
+    },
+    {
+      "ordinal": 324,
+      "rva": "0xf82e0",
+      "name": "SHBindToObject"
+    },
+    {
+      "ordinal": 325,
+      "rva": "0x16fc00",
+      "name": "SHBindToParent"
+    },
+    {
+      "ordinal": 326,
+      "rva": "0x581cf0",
+      "name": "SHBrowseForFolder"
+    },
+    {
+      "ordinal": 327,
+      "rva": "0x581cf0",
+      "name": "SHBrowseForFolderA"
+    },
+    {
+      "ordinal": 328,
+      "rva": "0x581ee0",
+      "name": "SHBrowseForFolderW"
+    },
+    {
+      "ordinal": 329,
+      "rva": "0x170960",
+      "name": "SHChangeNotify"
+    },
+    {
+      "ordinal": 330,
+      "rva": "0x19c1f0",
+      "name": "SHChangeNotifyRegisterThread"
+    },
+    {
+      "ordinal": 331,
+      "rva": "0x1287f0",
+      "name": "SHChangeNotifySuspendResume"
+    },
+    {
+      "ordinal": 332,
+      "rva": "0xf7120",
+      "name": "SHCoCreateInstanceWorker"
+    },
+    {
+      "ordinal": 333,
+      "rva": "0x142990",
+      "name": "SHCreateAssociationRegistration"
+    },
+    {
+      "ordinal": 334,
+      "rva": "0x16b380",
+      "name": "SHCreateDataObject"
+    },
+    {
+      "ordinal": 335,
+      "rva": "0x166ac0",
+      "name": "SHCreateDefaultContextMenu"
+    },
+    {
+      "ordinal": 336,
+      "rva": "0x154810",
+      "name": "SHCreateDefaultExtractIcon"
+    },
+    {
+      "ordinal": 337,
+      "rva": "0x579de0",
+      "name": "SHCreateDefaultPropertiesOp"
+    },
+    {
+      "ordinal": 338,
+      "rva": "0x599130",
+      "name": "SHCreateDirectoryExA"
+    },
+    {
+      "ordinal": 339,
+      "rva": "0x171650",
+      "name": "SHCreateDirectoryExW"
+    },
+    {
+      "ordinal": 340,
+      "rva": "0xe4ae0",
+      "name": "SHCreateDirectoryExWWorker"
+    },
+    {
+      "ordinal": 341,
+      "rva": "0xfc550",
+      "name": "SHCreateItemFromIDList"
+    },
+    {
+      "ordinal": 342,
+      "rva": "0x118890",
+      "name": "SHCreateItemFromParsingName"
+    },
+    {
+      "ordinal": 343,
+      "rva": "0x14c910",
+      "name": "SHCreateItemFromRelativeName"
+    },
+    {
+      "ordinal": 344,
+      "rva": "0x14ca70",
+      "name": "SHCreateItemInKnownFolder"
+    },
+    {
+      "ordinal": 345,
+      "rva": "0xe2240",
+      "name": "SHCreateItemWithParent"
+    },
+    {
+      "ordinal": 346,
+      "rva": "0x9d770",
+      "name": "SHCreateLocalServerRunDll"
+    },
+    {
+      "ordinal": 347,
+      "rva": "0x4ca190",
+      "name": "SHCreateProcessAsUserW"
+    },
+    {
+      "ordinal": 348,
+      "rva": "0x2e0e10",
+      "name": "SHCreateQueryCancelAutoPlayMoniker"
+    },
+    {
+      "ordinal": 349,
+      "rva": "0x11030",
+      "name": "SHCreateShellItem"
+    },
+    {
+      "ordinal": 350,
+      "rva": "0x14880",
+      "name": "SHCreateShellItemArray"
+    },
+    {
+      "ordinal": 351,
+      "rva": "0x168b30",
+      "name": "SHCreateShellItemArrayFromDataObject"
+    },
+    {
+      "ordinal": 352,
+      "rva": "0x142170",
+      "name": "SHCreateShellItemArrayFromIDLists"
+    },
+    {
+      "ordinal": 353,
+      "rva": "0x14730",
+      "name": "SHCreateShellItemArrayFromShellItem"
+    },
+    {
+      "ordinal": 354,
+      "rva": "0x5c3920",
+      "name": "SHEmptyRecycleBinA"
+    },
+    {
+      "ordinal": 355,
+      "rva": "0x5c39c0",
+      "name": "SHEmptyRecycleBinW"
+    },
+    {
+      "ordinal": 356,
+      "rva": "0x18c330",
+      "name": "SHEnableServiceObject"
+    },
+    {
+      "ordinal": 357,
+      "rva": "0x532940",
+      "name": "SHEnumerateUnreadMailAccountsW"
+    },
+    {
+      "ordinal": 358,
+      "rva": "0xdd210",
+      "name": "SHEvaluateSystemCommandTemplate"
+    },
+    {
+      "ordinal": 359,
+      "rva": "0x2c5ae0",
+      "name": "SHExtractIconsW"
+    },
+    {
+      "ordinal": 360,
+      "rva": "0x5991b0",
+      "name": "SHFileOperation"
+    },
+    {
+      "ordinal": 361,
+      "rva": "0x5991b0",
+      "name": "SHFileOperationA"
+    },
+    {
+      "ordinal": 362,
+      "rva": "0x132fc0",
+      "name": "SHFileOperationW"
+    },
+    {
+      "ordinal": 363,
+      "rva": "0x53c240",
+      "name": "SHFormatDrive"
+    },
+    {
+      "ordinal": 364,
+      "rva": "0x5993e0",
+      "name": "SHFreeNameMappings"
+    },
+    {
+      "ordinal": 365,
+      "rva": "0x5721c0",
+      "name": "SHGetDataFromIDListA"
+    },
+    {
+      "ordinal": 366,
+      "rva": "0x1921c0",
+      "name": "SHGetDataFromIDListW"
+    },
+    {
+      "ordinal": 367,
+      "rva": "0x171720",
+      "name": "SHGetDesktopFolder"
+    },
+    {
+      "ordinal": 368,
+      "rva": "0xf7a80",
+      "name": "SHGetDesktopFolderWorker"
+    },
+    {
+      "ordinal": 369,
+      "rva": "0x5722c0",
+      "name": "SHGetDiskFreeSpaceA"
+    },
+    {
+      "ordinal": 370,
+      "rva": "0x5722c0",
+      "name": "SHGetDiskFreeSpaceExA"
+    },
+    {
+      "ordinal": 371,
+      "rva": "0x572330",
+      "name": "SHGetDiskFreeSpaceExW"
+    },
+    {
+      "ordinal": 372,
+      "rva": "0x2e0560",
+      "name": "SHGetDriveMedia"
+    },
+    {
+      "ordinal": 373,
+      "rva": "0x296080",
+      "name": "SHGetFileInfo"
+    },
+    {
+      "ordinal": 374,
+      "rva": "0x296080",
+      "name": "SHGetFileInfoA"
+    },
+    {
+      "ordinal": 375,
+      "rva": "0x296400",
+      "name": "SHGetFileInfoW"
+    },
+    {
+      "ordinal": 376,
+      "rva": "0x295d90",
+      "name": "SHGetFileInfoWWorker"
+    },
+    {
+      "ordinal": 377,
+      "rva": "0x1c3720",
+      "name": "SHGetFolderLocation"
+    },
+    {
+      "ordinal": 378,
+      "rva": "0x117110",
+      "name": "SHGetFolderLocationWorker"
+    },
+    {
+      "ordinal": 379,
+      "rva": "0x2afa40",
+      "name": "SHGetFolderPathA"
+    },
+    {
+      "ordinal": 380,
+      "rva": "0x2afa60",
+      "name": "SHGetFolderPathAWorker"
+    },
+    {
+      "ordinal": 381,
+      "rva": "0x5845e0",
+      "name": "SHGetFolderPathAndSubDirA"
+    },
+    {
+      "ordinal": 382,
+      "rva": "0x13aad0",
+      "name": "SHGetFolderPathAndSubDirW"
+    },
+    {
+      "ordinal": 383,
+      "rva": "0x13aa20",
+      "name": "SHGetFolderPathAndSubDirWWorker"
+    },
+    {
+      "ordinal": 384,
+      "rva": "0xe4820",
+      "name": "SHGetFolderPathEx"
+    },
+    {
+      "ordinal": 385,
+      "rva": "0xe4ac0",
+      "name": "SHGetFolderPathW"
+    },
+    {
+      "ordinal": 386,
+      "rva": "0xe4a30",
+      "name": "SHGetFolderPathWWorker"
+    },
+    {
+      "ordinal": 387,
+      "rva": "0xfbd80",
+      "name": "SHGetIDListFromObject"
+    },
+    {
+      "ordinal": 388,
+      "rva": "0x5cb540",
+      "name": "SHGetIconOverlayIndexA"
+    },
+    {
+      "ordinal": 389,
+      "rva": "0x5cb5b0",
+      "name": "SHGetIconOverlayIndexW"
+    },
+    {
+      "ordinal": 390,
+      "rva": "0x171610",
+      "name": "SHGetInstanceExplorer"
+    },
+    {
+      "ordinal": 391,
+      "rva": "0x171620",
+      "name": "SHGetInstanceExplorerWorker"
+    },
+    {
+      "ordinal": 392,
+      "rva": "0x297800",
+      "name": "SHGetItemFromDataObject"
+    },
+    {
+      "ordinal": 393,
+      "rva": "0x3a810",
+      "name": "SHGetItemFromObject"
+    },
+    {
+      "ordinal": 394,
+      "rva": "0x3ba0",
+      "name": "SHGetKnownFolderIDList"
+    },
+    {
+      "ordinal": 395,
+      "rva": "0xe2b50",
+      "name": "SHGetKnownFolderItem"
+    },
+    {
+      "ordinal": 396,
+      "rva": "0xe45f0",
+      "name": "SHGetKnownFolderPath"
+    },
+    {
+      "ordinal": 397,
+      "rva": "0xe4550",
+      "name": "SHGetKnownFolderPathWorker"
+    },
+    {
+      "ordinal": 398,
+      "rva": "0x2ada50",
+      "name": "SHGetLocalizedName"
+    },
+    {
+      "ordinal": 399,
+      "rva": "0x17bb50",
+      "name": "SHGetMalloc"
+    },
+    {
+      "ordinal": 400,
+      "rva": "0xe0670",
+      "name": "SHGetNameFromIDList"
+    },
+    {
+      "ordinal": 401,
+      "rva": "0x5723d0",
+      "name": "SHGetNewLinkInfo"
+    },
+    {
+      "ordinal": 402,
+      "rva": "0x532ff0",
+      "name": "SHGetPathFromIDList"
+    },
+    {
+      "ordinal": 403,
+      "rva": "0x532ff0",
+      "name": "SHGetPathFromIDListA"
+    },
+    {
+      "ordinal": 404,
+      "rva": "0xdff90",
+      "name": "SHGetPathFromIDListEx"
+    },
+    {
+      "ordinal": 405,
+      "rva": "0x13c2a0",
+      "name": "SHGetPathFromIDListW"
+    },
+    {
+      "ordinal": 406,
+      "rva": "0xfeb40",
+      "name": "SHGetPropertyStoreForWindow"
+    },
+    {
+      "ordinal": 407,
+      "rva": "0x572510",
+      "name": "SHGetPropertyStoreFromIDList"
+    },
+    {
+      "ordinal": 408,
+      "rva": "0x5725b0",
+      "name": "SHGetPropertyStoreFromParsingName"
+    },
+    {
+      "ordinal": 409,
+      "rva": "0x5cb8e0",
+      "name": "SHGetSettings"
+    },
+    {
+      "ordinal": 410,
+      "rva": "0x1170e0",
+      "name": "SHGetSpecialFolderLocation"
+    },
+    {
+      "ordinal": 411,
+      "rva": "0x57a510",
+      "name": "SHGetSpecialFolderPathA"
+    },
+    {
+      "ordinal": 412,
+      "rva": "0x5846a0",
+      "name": "SHGetSpecialFolderPathAWorker"
+    },
+    {
+      "ordinal": 413,
+      "rva": "0x1716e0",
+      "name": "SHGetSpecialFolderPathW"
+    },
+    {
+      "ordinal": 414,
+      "rva": "0x1716a0",
+      "name": "SHGetSpecialFolderPathWWorker"
+    },
+    {
+      "ordinal": 415,
+      "rva": "0x50890",
+      "name": "SHGetStockIconInfo"
+    },
+    {
+      "ordinal": 416,
+      "rva": "0x16d8a0",
+      "name": "SHGetTemporaryPropertyForItem"
+    },
+    {
+      "ordinal": 417,
+      "rva": "0x533100",
+      "name": "SHGetUnreadMailCountW"
+    },
+    {
+      "ordinal": 418,
+      "rva": "0x4c8ba0",
+      "name": "SHInvokePrinterCommandA"
+    },
+    {
+      "ordinal": 419,
+      "rva": "0x4c8c80",
+      "name": "SHInvokePrinterCommandW"
+    },
+    {
+      "ordinal": 420,
+      "rva": "0x533340",
+      "name": "SHIsFileAvailableOffline"
+    },
+    {
+      "ordinal": 421,
+      "rva": "0x147b70",
+      "name": "SHLoadInProc"
+    },
+    {
+      "ordinal": 422,
+      "rva": "0x5d4d60",
+      "name": "SHLoadNonloadedIconOverlayIdentifiers"
+    },
+    {
+      "ordinal": 423,
+      "rva": "0x572720",
+      "name": "SHOpenFolderAndSelectItems"
+    },
+    {
+      "ordinal": 424,
+      "rva": "0x4bbf50",
+      "name": "SHOpenWithDialog"
+    },
+    {
+      "ordinal": 425,
+      "rva": "0xe7650",
+      "name": "SHParseDisplayName"
+    },
+    {
+      "ordinal": 426,
+      "rva": "0x5d6d70",
+      "name": "SHPathPrepareForWriteA"
+    },
+    {
+      "ordinal": 427,
+      "rva": "0x12b300",
+      "name": "SHPathPrepareForWriteW"
+    },
+    {
+      "ordinal": 428,
+      "rva": "0x5c3a40",
+      "name": "SHQueryRecycleBinA"
+    },
+    {
+      "ordinal": 429,
+      "rva": "0x29d660",
+      "name": "SHQueryRecycleBinW"
+    },
+    {
+      "ordinal": 430,
+      "rva": "0x17bb80",
+      "name": "SHQueryUserNotificationState"
+    },
+    {
+      "ordinal": 431,
+      "rva": "0x572870",
+      "name": "SHRemoveLocalizedName"
+    },
+    {
+      "ordinal": 432,
+      "rva": "0x893d80",
+      "name": "SHResolveLibrary"
+    },
+    {
+      "ordinal": 433,
+      "rva": "0x579f20",
+      "name": "SHSetDefaultProperties"
+    },
+    {
+      "ordinal": 434,
+      "rva": "0x57a520",
+      "name": "SHSetKnownFolderPath"
+    },
+    {
+      "ordinal": 435,
+      "rva": "0x8848f0",
+      "name": "SHSetKnownFolderPathWorker"
+    },
+    {
+      "ordinal": 436,
+      "rva": "0x2b5220",
+      "name": "SHSetLocalizedName"
+    },
+    {
+      "ordinal": 437,
+      "rva": "0x37c2c0",
+      "name": "SHSetTemporaryPropertyForItem"
+    },
+    {
+      "ordinal": 438,
+      "rva": "0x533740",
+      "name": "SHSetUnreadMailCountW"
+    },
+    {
+      "ordinal": 439,
+      "rva": "0x893dc0",
+      "name": "SHShowManageLibraryUI"
+    },
+    {
+      "ordinal": 440,
+      "rva": "0x1c4660",
+      "name": "SHUpdateRecycleBinIcon"
+    },
+    {
+      "ordinal": 441,
+      "rva": "0xdd6a0",
+      "name": "SetCurrentProcessExplicitAppUserModelID"
+    },
+    {
+      "ordinal": 442,
+      "rva": "0x4a50c0",
+      "name": "SheChangeDirA"
+    },
+    {
+      "ordinal": 443,
+      "rva": "0x4a5140",
+      "name": "SheChangeDirExW"
+    },
+    {
+      "ordinal": 444,
+      "rva": "0x4a5670",
+      "name": "SheGetDirA"
+    },
+    {
+      "ordinal": 445,
+      "rva": "0x4a58c0",
+      "name": "SheSetCurDrive"
+    },
+    {
+      "ordinal": 446,
+      "rva": "0x5db140",
+      "name": "ShellAboutA"
+    },
+    {
+      "ordinal": 447,
+      "rva": "0x5db250",
+      "name": "ShellAboutW"
+    },
+    {
+      "ordinal": 448,
+      "rva": "0x4ca1b0",
+      "name": "ShellExec_RunDLL"
+    },
+    {
+      "ordinal": 449,
+      "rva": "0x4ca1b0",
+      "name": "ShellExec_RunDLLA"
+    },
+    {
+      "ordinal": 450,
+      "rva": "0x4ca260",
+      "name": "ShellExec_RunDLLW"
+    },
+    {
+      "ordinal": 451,
+      "rva": "0x4ca390",
+      "name": "ShellExecuteA"
+    },
+    {
+      "ordinal": 452,
+      "rva": "0x4ca420",
+      "name": "ShellExecuteEx"
+    },
+    {
+      "ordinal": 453,
+      "rva": "0x4ca420",
+      "name": "ShellExecuteExA"
+    },
+    {
+      "ordinal": 454,
+      "rva": "0x173c0",
+      "name": "ShellExecuteExW"
+    },
+    {
+      "ordinal": 455,
+      "rva": "0xb7fc0",
+      "name": "ShellExecuteW"
+    },
+    {
+      "ordinal": 456,
+      "rva": "0x1bd0",
+      "name": "ShellHookProc"
+    },
+    {
+      "ordinal": 457,
+      "rva": "0x56bd60",
+      "name": "Shell_GetCachedImageIndexA"
+    },
+    {
+      "ordinal": 458,
+      "rva": "0x17db00",
+      "name": "Shell_GetCachedImageIndexW"
+    },
+    {
+      "ordinal": 459,
+      "rva": "0x57a540",
+      "name": "Shell_NotifyIcon"
+    },
+    {
+      "ordinal": 460,
+      "rva": "0x57a540",
+      "name": "Shell_NotifyIconA"
+    },
+    {
+      "ordinal": 461,
+      "rva": "0x3c2c10",
+      "name": "Shell_NotifyIconGetRect"
+    },
+    {
+      "ordinal": 462,
+      "rva": "0x18ce70",
+      "name": "Shell_NotifyIconW"
+    },
+    {
+      "ordinal": 463,
+      "rva": "0x3c9270",
+      "name": "StrChrA"
+    },
+    {
+      "ordinal": 464,
+      "rva": "0x3c9280",
+      "name": "StrChrIA"
+    },
+    {
+      "ordinal": 465,
+      "rva": "0x3c9290",
+      "name": "StrChrIW"
+    },
+    {
+      "ordinal": 466,
+      "rva": "0x3152a0",
+      "name": "StrChrW"
+    },
+    {
+      "ordinal": 467,
+      "rva": "0x3c92a0",
+      "name": "StrCmpNA"
+    },
+    {
+      "ordinal": 468,
+      "rva": "0x3c92b0",
+      "name": "StrCmpNIA"
+    },
+    {
+      "ordinal": 469,
+      "rva": "0x3c92c0",
+      "name": "StrCmpNIW"
+    },
+    {
+      "ordinal": 470,
+      "rva": "0x3c92d0",
+      "name": "StrCmpNW"
+    },
+    {
+      "ordinal": 471,
+      "rva": "0x4a3c80",
+      "name": "StrNCmpA"
+    },
+    {
+      "ordinal": 472,
+      "rva": "0x4a3d30",
+      "name": "StrNCmpIA"
+    },
+    {
+      "ordinal": 473,
+      "rva": "0x4a3de0",
+      "name": "StrNCmpIW"
+    },
+    {
+      "ordinal": 474,
+      "rva": "0x4a3ea0",
+      "name": "StrNCmpW"
+    },
+    {
+      "ordinal": 475,
+      "rva": "0x3c92e0",
+      "name": "StrRChrA"
+    },
+    {
+      "ordinal": 476,
+      "rva": "0x3c92f0",
+      "name": "StrRChrIA"
+    },
+    {
+      "ordinal": 477,
+      "rva": "0x3c9300",
+      "name": "StrRChrIW"
+    },
+    {
+      "ordinal": 478,
+      "rva": "0x3c9310",
+      "name": "StrRChrW"
+    },
+    {
+      "ordinal": 479,
+      "rva": "0x4a3f80",
+      "name": "StrRStrA"
+    },
+    {
+      "ordinal": 480,
+      "rva": "0x3c9320",
+      "name": "StrRStrIA"
+    },
+    {
+      "ordinal": 481,
+      "rva": "0x3c9330",
+      "name": "StrRStrIW"
+    },
+    {
+      "ordinal": 482,
+      "rva": "0x4a4040",
+      "name": "StrRStrW"
+    },
+    {
+      "ordinal": 483,
+      "rva": "0x3c9340",
+      "name": "StrStrA"
+    },
+    {
+      "ordinal": 484,
+      "rva": "0x3c9350",
+      "name": "StrStrIA"
+    },
+    {
+      "ordinal": 485,
+      "rva": "0x3c9360",
+      "name": "StrStrIW"
+    },
+    {
+      "ordinal": 486,
+      "rva": "0x3c9370",
+      "name": "StrStrW"
+    },
+    {
+      "ordinal": 487,
+      "rva": "0x4ca500",
+      "name": "WOWShellExecute"
+    },
+    {
+      "ordinal": 488,
+      "rva": "0x55ecf0",
+      "name": "WaitForExplorerRestartW"
+    },
+    {
+      "ordinal": 520,
+      "rva": "0x21543f",
+      "forwarder": "SHUNIMPL.#60"
+    },
+    {
+      "ordinal": 521,
+      "rva": "0x21544c",
+      "forwarder": "SHUNIMPL.#61"
+    },
+    {
+      "ordinal": 522,
+      "rva": "0x215459",
+      "forwarder": "SHUNIMPL.#62"
+    },
+    {
+      "ordinal": 523,
+      "rva": "0x215466",
+      "forwarder": "SHUNIMPL.#63"
+    },
+    {
+      "ordinal": 524,
+      "rva": "0x577de0",
+      "name": "RealDriveType"
+    },
+    {
+      "ordinal": 525,
+      "rva": "0x215473",
+      "forwarder": "SHUNIMPL.#234"
+    },
+    {
+      "ordinal": 526,
+      "rva": "0x2b8620",
+      "name": "SHFlushSFCache"
+    },
+    {
+      "ordinal": 640,
+      "rva": "0x215481",
+      "forwarder": "SHUNIMPL.#64"
+    },
+    {
+      "ordinal": 641,
+      "rva": "0x21548e",
+      "forwarder": "SHUNIMPL.#65"
+    },
+    {
+      "ordinal": 643,
+      "rva": "0x21549b",
+      "forwarder": "SHUNIMPL.#66"
+    },
+    {
+      "ordinal": 644,
+      "rva": "0x13c2e0",
+      "name": "SHChangeNotification_Lock"
+    },
+    {
+      "ordinal": 645,
+      "rva": "0x13c2c0",
+      "name": "SHChangeNotification_Unlock"
+    },
+    {
+      "ordinal": 646,
+      "rva": "0x2154a8",
+      "forwarder": "SHUNIMPL.#67"
+    },
+    {
+      "ordinal": 648,
+      "rva": "0x2154b5",
+      "forwarder": "SHUNIMPL.#379"
+    },
+    {
+      "ordinal": 650,
+      "rva": "0x2154c3",
+      "forwarder": "shlwapi.PathIsSameRootW"
+    },
+    {
+      "ordinal": 651,
+      "rva": "0x49b9f0"
+    },
+    {
+      "ordinal": 652,
+      "rva": "0x3c0fe0",
+      "name": "WriteCabinetState"
+    },
+    {
+      "ordinal": 653,
+      "rva": "0x2154db",
+      "forwarder": "SHUNIMPL.#68"
+    },
+    {
+      "ordinal": 654,
+      "rva": "0x2dab10",
+      "name": "ReadCabinetState"
+    },
+    {
+      "ordinal": 660,
+      "rva": "0x17c3f0"
+    },
+    {
+      "ordinal": 680,
+      "rva": "0x572cf0",
+      "name": "IsUserAnAdmin"
+    },
+    {
+      "ordinal": 681,
+      "rva": "0x2154e8",
+      "forwarder": "SHUNIMPL.#428"
+    },
+    {
+      "ordinal": 682,
+      "rva": "0x5db590",
+      "name": "StgMakeUniqueName"
+    },
+    {
+      "ordinal": 683,
+      "rva": "0x3f7360"
+    },
+    {
+      "ordinal": 684,
+      "rva": "0x3f7360"
+    },
+    {
+      "ordinal": 685,
+      "rva": "0x8be140",
+      "name": "SHPropStgCreate"
+    },
+    {
+      "ordinal": 688,
+      "rva": "0x8be2c0",
+      "name": "SHPropStgReadMultiple"
+    },
+    {
+      "ordinal": 689,
+      "rva": "0x8be420",
+      "name": "SHPropStgWriteMultiple"
+    },
+    {
+      "ordinal": 690,
+      "rva": "0x8bdfc0"
+    },
+    {
+      "ordinal": 691,
+      "rva": "0x2154f6",
+      "forwarder": "SHUNIMPL.#216"
+    },
+    {
+      "ordinal": 700,
+      "rva": "0x215504",
+      "forwarder": "SHUNIMPL.#380"
+    },
+    {
+      "ordinal": 701,
+      "rva": "0x541470",
+      "name": "CDefFolderMenu_Create2"
+    },
+    {
+      "ordinal": 702,
+      "rva": "0x29aa70"
+    },
+    {
+      "ordinal": 703,
+      "rva": "0x215512",
+      "forwarder": "SHLWAPI.#269"
+    },
+    {
+      "ordinal": 704,
+      "rva": "0x21551f",
+      "forwarder": "SHLWAPI.#270"
+    },
+    {
+      "ordinal": 707,
+      "rva": "0x21552c",
+      "forwarder": "SHUNIMPL.#69"
+    },
+    {
+      "ordinal": 708,
+      "rva": "0x215539",
+      "forwarder": "SHUNIMPL.#70"
+    },
+    {
+      "ordinal": 709,
+      "rva": "0xdd030",
+      "name": "SHGetSetFolderCustomSettings"
+    },
+    {
+      "ordinal": 711,
+      "rva": "0xc21e0"
+    },
+    {
+      "ordinal": 712,
+      "rva": "0x215546",
+      "forwarder": "SHUNIMPL.#71"
+    },
+    {
+      "ordinal": 713,
+      "rva": "0x543290"
+    },
+    {
+      "ordinal": 714,
+      "rva": "0x2bfca0"
+    },
+    {
+      "ordinal": 715,
+      "rva": "0x215553",
+      "forwarder": "SHUNIMPL.#191"
+    },
+    {
+      "ordinal": 716,
+      "rva": "0x5d5390",
+      "name": "SHMultiFileProperties"
+    },
+    {
+      "ordinal": 719,
+      "rva": "0x85e850"
+    },
+    {
+      "ordinal": 720,
+      "rva": "0x215561",
+      "forwarder": "SHUNIMPL.#72"
+    },
+    {
+      "ordinal": 721,
+      "rva": "0x21556e",
+      "forwarder": "SHUNIMPL.#73"
+    },
+    {
+      "ordinal": 722,
+      "rva": "0x21557b",
+      "forwarder": "SHUNIMPL.#236"
+    },
+    {
+      "ordinal": 723,
+      "rva": "0x1711b0"
+    },
+    {
+      "ordinal": 724,
+      "rva": "0x215589",
+      "forwarder": "SHUNIMPL.#381"
+    },
+    {
+      "ordinal": 725,
+      "rva": "0x215597",
+      "forwarder": "SHUNIMPL.#74"
+    },
+    {
+      "ordinal": 726,
+      "rva": "0x2155a4",
+      "forwarder": "SHUNIMPL.#75"
+    },
+    {
+      "ordinal": 727,
+      "rva": "0x3b150",
+      "name": "SHGetImageList"
+    },
+    {
+      "ordinal": 730,
+      "rva": "0x55e6e0",
+      "name": "RestartDialogEx"
+    },
+    {
+      "ordinal": 731,
+      "rva": "0x1aadf0"
+    },
+    {
+      "ordinal": 732,
+      "rva": "0x1ccf40"
+    },
+    {
+      "ordinal": 733,
+      "rva": "0x16f580"
+    },
+    {
+      "ordinal": 740,
+      "rva": "0x296d50"
+    },
+    {
+      "ordinal": 743,
+      "rva": "0x571e20",
+      "name": "SHCreateFileExtractIconW"
+    },
+    {
+      "ordinal": 744,
+      "rva": "0x559570"
+    },
+    {
+      "ordinal": 745,
+      "rva": "0x2155b1",
+      "forwarder": "SHUNIMPL.#382"
+    },
+    {
+      "ordinal": 747,
+      "rva": "0x5cc7d0",
+      "name": "SHLimitInputEdit"
+    },
+    {
+      "ordinal": 748,
+      "rva": "0x5cc780"
+    },
+    {
+      "ordinal": 749,
+      "rva": "0x2155bf",
+      "forwarder": "SHUNIMPL.#76"
+    },
+    {
+      "ordinal": 750,
+      "rva": "0x532e20",
+      "name": "SHGetAttributesFromDataObject"
+    },
+    {
+      "ordinal": 751,
+      "rva": "0x533940"
+    },
+    {
+      "ordinal": 752,
+      "rva": "0x573300"
+    },
+    {
+      "ordinal": 753,
+      "rva": "0x1c4920"
+    },
+    {
+      "ordinal": 754,
+      "rva": "0x5cca20"
+    },
+    {
+      "ordinal": 755,
+      "rva": "0x11ec50"
+    },
+    {
+      "ordinal": 756,
+      "rva": "0x2155cc",
+      "forwarder": "SHUNIMPL.#77"
+    },
+    {
+      "ordinal": 757,
+      "rva": "0xe0290"
+    },
+    {
+      "ordinal": 758,
+      "rva": "0x5c0b30"
+    },
+    {
+      "ordinal": 759,
+      "rva": "0x5c0bc0"
+    },
+    {
+      "ordinal": 760,
+      "rva": "0x599010"
+    },
+    {
+      "ordinal": 761,
+      "rva": "0x5843b0"
+    },
+    {
+      "ordinal": 762,
+      "rva": "0x2155d9",
+      "forwarder": "SHUNIMPL.#383"
+    },
+    {
+      "ordinal": 763,
+      "rva": "0x5595a0"
+    },
+    {
+      "ordinal": 764,
+      "rva": "0x176540"
+    },
+    {
+      "ordinal": 765,
+      "rva": "0x57d770"
+    },
+    {
+      "ordinal": 766,
+      "rva": "0x2155e7",
+      "forwarder": "SHUNIMPL.#385"
+    },
+    {
+      "ordinal": 767,
+      "rva": "0x1d7230"
+    },
+    {
+      "ordinal": 777,
+      "rva": "0x53e9e0"
+    },
+    {
+      "ordinal": 778,
+      "rva": "0x53e630"
+    },
+    {
+      "ordinal": 779,
+      "rva": "0x5316d0"
+    },
+    {
+      "ordinal": 781,
+      "rva": "0x57baa0"
+    },
+    {
+      "ordinal": 782,
+      "rva": "0x56ee00"
+    },
+    {
+      "ordinal": 786,
+      "rva": "0x2155f5",
+      "forwarder": "SHUNIMPL.#237"
+    },
+    {
+      "ordinal": 787,
+      "rva": "0x3bc6b0"
+    },
+    {
+      "ordinal": 788,
+      "rva": "0x1ee650"
+    },
+    {
+      "ordinal": 789,
+      "rva": "0x135530"
+    },
+    {
+      "ordinal": 790,
+      "rva": "0x572700"
+    },
+    {
+      "ordinal": 791,
+      "rva": "0x2df3b0"
+    },
+    {
+      "ordinal": 792,
+      "rva": "0x13ea10"
+    },
+    {
+      "ordinal": 810,
+      "rva": "0x5c7bb0"
+    },
+    {
+      "ordinal": 811,
+      "rva": "0x5c7a10"
+    },
+    {
+      "ordinal": 812,
+      "rva": "0x8c1440"
+    },
+    {
+      "ordinal": 813,
+      "rva": "0x8c14f0"
+    },
+    {
+      "ordinal": 814,
+      "rva": "0x4c2c0"
+    },
+    {
+      "ordinal": 815,
+      "rva": "0x4c390"
+    },
+    {
+      "ordinal": 816,
+      "rva": "0x1d9c10"
+    },
+    {
+      "ordinal": 817,
+      "rva": "0xbe6f0"
+    },
+    {
+      "ordinal": 818,
+      "rva": "0x4d1d0"
+    },
+    {
+      "ordinal": 819,
+      "rva": "0x1eb0f0"
+    },
+    {
+      "ordinal": 820,
+      "rva": "0x215603",
+      "forwarder": "SHUNIMPL.#249"
+    },
+    {
+      "ordinal": 821,
+      "rva": "0x215611",
+      "forwarder": "SHUNIMPL.#250"
+    },
+    {
+      "ordinal": 822,
+      "rva": "0x21561f",
+      "forwarder": "SHUNIMPL.#251"
+    },
+    {
+      "ordinal": 823,
+      "rva": "0x1a30f0"
+    },
+    {
+      "ordinal": 824,
+      "rva": "0x1a57f0"
+    },
+    {
+      "ordinal": 825,
+      "rva": "0x1618f0"
+    },
+    {
+      "ordinal": 826,
+      "rva": "0x21562d",
+      "forwarder": "SHUNIMPL.#252"
+    },
+    {
+      "ordinal": 827,
+      "rva": "0x21563b",
+      "forwarder": "SHUNIMPL.#253"
+    },
+    {
+      "ordinal": 828,
+      "rva": "0x541a90"
+    },
+    {
+      "ordinal": 829,
+      "rva": "0x541db0"
+    },
+    {
+      "ordinal": 830,
+      "rva": "0x4c410"
+    },
+    {
+      "ordinal": 831,
+      "rva": "0x532570"
+    },
+    {
+      "ordinal": 832,
+      "rva": "0x215649",
+      "forwarder": "SHUNIMPL.#387"
+    },
+    {
+      "ordinal": 833,
+      "rva": "0x117220"
+    },
+    {
+      "ordinal": 834,
+      "rva": "0x215657",
+      "forwarder": "SHUNIMPL.#254"
+    },
+    {
+      "ordinal": 835,
+      "rva": "0x215665",
+      "forwarder": "SHUNIMPL.#255"
+    },
+    {
+      "ordinal": 836,
+      "rva": "0x215673",
+      "forwarder": "SHUNIMPL.#256"
+    },
+    {
+      "ordinal": 837,
+      "rva": "0x215681",
+      "forwarder": "SHUNIMPL.#257"
+    },
+    {
+      "ordinal": 838,
+      "rva": "0x21568f",
+      "forwarder": "SHUNIMPL.#258"
+    },
+    {
+      "ordinal": 839,
+      "rva": "0x21569d",
+      "forwarder": "SHUNIMPL.#259"
+    },
+    {
+      "ordinal": 840,
+      "rva": "0x5730e0"
+    },
+    {
+      "ordinal": 841,
+      "rva": "0x2156ab",
+      "forwarder": "SHUNIMPL.#424"
+    },
+    {
+      "ordinal": 842,
+      "rva": "0x2156b9",
+      "forwarder": "SHUNIMPL.#425"
+    },
+    {
+      "ordinal": 843,
+      "rva": "0x2156c7",
+      "forwarder": "SHUNIMPL.#386"
+    },
+    {
+      "ordinal": 844,
+      "rva": "0x8ee8b0"
+    },
+    {
+      "ordinal": 845,
+      "rva": "0x8ee370"
+    },
+    {
+      "ordinal": 846,
+      "rva": "0xe2100",
+      "name": "ILLoadFromStreamEx"
+    },
+    {
+      "ordinal": 847,
+      "rva": "0x4c4e0"
+    },
+    {
+      "ordinal": 848,
+      "rva": "0x57d7c0"
+    },
+    {
+      "ordinal": 849,
+      "rva": "0x3a290"
+    },
+    {
+      "ordinal": 850,
+      "rva": "0xe0420"
+    },
+    {
+      "ordinal": 851,
+      "rva": "0x4dab0"
+    },
+    {
+      "ordinal": 852,
+      "rva": "0x2156d5",
+      "forwarder": "SHUNIMPL.#391"
+    },
+    {
+      "ordinal": 854,
+      "rva": "0x2156e3",
+      "forwarder": "SHUNIMPL.#260"
+    },
+    {
+      "ordinal": 856,
+      "rva": "0x2156f1",
+      "forwarder": "SHUNIMPL.#423"
+    },
+    {
+      "ordinal": 857,
+      "rva": "0x2156ff",
+      "forwarder": "SHUNIMPL.#426"
+    },
+    {
+      "ordinal": 858,
+      "rva": "0x21570d",
+      "forwarder": "SHUNIMPL.#392"
+    },
+    {
+      "ordinal": 859,
+      "rva": "0x38b1b0"
+    },
+    {
+      "ordinal": 860,
+      "rva": "0x129650"
+    },
+    {
+      "ordinal": 861,
+      "rva": "0x21571b",
+      "forwarder": "SHUNIMPL.#261"
+    },
+    {
+      "ordinal": 862,
+      "rva": "0x371e60"
+    },
+    {
+      "ordinal": 863,
+      "rva": "0x215729",
+      "forwarder": "SHUNIMPL.#262"
+    },
+    {
+      "ordinal": 864,
+      "rva": "0x56fa60"
+    },
+    {
+      "ordinal": 865,
+      "rva": "0xc62a0"
+    },
+    {
+      "ordinal": 866,
+      "rva": "0xff160"
+    },
+    {
+      "ordinal": 867,
+      "rva": "0x215737",
+      "forwarder": "SHUNIMPL.#263"
+    },
+    {
+      "ordinal": 868,
+      "rva": "0x215745",
+      "forwarder": "SHUNIMPL.#264"
+    },
+    {
+      "ordinal": 869,
+      "rva": "0x215753",
+      "forwarder": "SHUNIMPL.#384"
+    },
+    {
+      "ordinal": 870,
+      "rva": "0x3c4bc0"
+    },
+    {
+      "ordinal": 871,
+      "rva": "0x3786e0"
+    },
+    {
+      "ordinal": 872,
+      "rva": "0x215761",
+      "forwarder": "SHUNIMPL.#265"
+    },
+    {
+      "ordinal": 873,
+      "rva": "0x1d2ff0"
+    },
+    {
+      "ordinal": 874,
+      "rva": "0x373170"
+    },
+    {
+      "ordinal": 875,
+      "rva": "0x373040"
+    },
+    {
+      "ordinal": 876,
+      "rva": "0x56aad0"
+    },
+    {
+      "ordinal": 877,
+      "rva": "0x56afc0"
+    },
+    {
+      "ordinal": 878,
+      "rva": "0x56ae30"
+    },
+    {
+      "ordinal": 880,
+      "rva": "0xb2680"
+    },
+    {
+      "ordinal": 881,
+      "rva": "0x5c4ae0"
+    },
+    {
+      "ordinal": 882,
+      "rva": "0x5c4c40"
+    },
+    {
+      "ordinal": 883,
+      "rva": "0x8bd0e0"
+    },
+    {
+      "ordinal": 884,
+      "rva": "0x55dab0"
+    },
+    {
+      "ordinal": 885,
+      "rva": "0x1cc2e0"
+    },
+    {
+      "ordinal": 886,
+      "rva": "0x5334f0"
+    },
+    {
+      "ordinal": 887,
+      "rva": "0x582c70"
+    },
+    {
+      "ordinal": 888,
+      "rva": "0x5ccaa0"
+    },
+    {
+      "ordinal": 889,
+      "rva": "0x175250"
+    },
+    {
+      "ordinal": 890,
+      "rva": "0x175250"
+    },
+    {
+      "ordinal": 891,
+      "rva": "0x2ce0b0"
+    },
+    {
+      "ordinal": 892,
+      "rva": "0x1c37d0"
+    },
+    {
+      "ordinal": 893,
+      "rva": "0x3919d0"
+    },
+    {
+      "ordinal": 894,
+      "rva": "0xdb730"
+    },
+    {
+      "ordinal": 895,
+      "rva": "0x1c42e0"
+    },
+    {
+      "ordinal": 896,
+      "rva": "0x546270"
+    },
+    {
+      "ordinal": 897,
+      "rva": "0x5da1d0"
+    },
+    {
+      "ordinal": 898,
+      "rva": "0x571f80"
+    },
+    {
+      "ordinal": 899,
+      "rva": "0x1ccf70"
+    },
+    {
+      "ordinal": 900,
+      "rva": "0x38dfd0"
+    },
+    {
+      "ordinal": 901,
+      "rva": "0x2af140"
+    },
+    {
+      "ordinal": 902,
+      "rva": "0x21576f",
+      "forwarder": "SHUNIMPL.#473"
+    },
+    {
+      "ordinal": 903,
+      "rva": "0x3b2fe0"
+    },
+    {
+      "ordinal": 904,
+      "rva": "0x1bb030"
+    },
+    {
+      "ordinal": 905,
+      "rva": "0x13aaf0"
+    },
+    {
+      "ordinal": 906,
+      "rva": "0x1c3490"
+    },
+    {
+      "ordinal": 907,
+      "rva": "0x56f9e0"
+    },
+    {
+      "ordinal": 909,
+      "rva": "0x14be80"
+    },
+    {
+      "ordinal": 910,
+      "rva": "0x54e680"
+    },
+    {
+      "ordinal": 911,
+      "rva": "0x4d490"
+    },
+    {
+      "ordinal": 912,
+      "rva": "0x557930"
+    },
+    {
+      "ordinal": 913,
+      "rva": "0x558440"
+    },
+    {
+      "ordinal": 914,
+      "rva": "0x4c710"
+    },
+    {
+      "ordinal": 915,
+      "rva": "0x198630"
+    },
+    {
+      "ordinal": 916,
+      "rva": "0xb1930"
+    },
+    {
+      "ordinal": 919,
+      "rva": "0x529ee0",
+      "name": "GetSystemPersistedStorageItemList"
+    },
+    {
+      "ordinal": 920,
+      "rva": "0x529d00"
+    },
+    {
+      "ordinal": 921,
+      "rva": "0x529db0",
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller"
+    },
+    {
+      "ordinal": 922,
+      "rva": "0x10cd00"
+    },
+    {
+      "ordinal": 923,
+      "rva": "0x57980"
+    },
+    {
+      "ordinal": 924,
+      "rva": "0x2d07b0"
+    },
+    {
+      "ordinal": 925,
+      "rva": "0xc2920",
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller_ForPackage"
+    },
+    {
+      "ordinal": 926,
+      "rva": "0xda940"
+    },
+    {
+      "ordinal": 927,
+      "rva": "0x59daf0"
+    },
+    {
+      "ordinal": 928,
+      "rva": "0x5c2a50"
+    },
+    {
+      "ordinal": 929,
+      "rva": "0x5b0a0",
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller_ForPackage_WithProcessHandle"
+    },
+    {
+      "ordinal": 930,
+      "rva": "0x390130"
+    },
+    {
+      "ordinal": 931,
+      "rva": "0x529dd0",
+      "name": "CreateStorageItemFromShellItem_FullTrustCaller_UseImplicitFlagsAndPackage"
+    },
+    {
+      "ordinal": 932,
+      "rva": "0x51b770"
+    },
+    {
+      "ordinal": 933,
+      "rva": "0x51b630"
+    },
+    {
+      "ordinal": 934,
+      "rva": "0x3723f0"
+    }
+  ],
+  "ntfsSourcePath": "Windows/System32/shell32.dll"
+}

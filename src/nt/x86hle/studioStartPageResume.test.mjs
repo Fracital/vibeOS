@@ -546,3 +546,30 @@ test('refreshModelOnce clears stale TemplatePageModel.isFetching=1 when vecLen=0
 	assert.equal(populated.isFetchingAtRefresh, 1);
 	assert.equal(populated.logs.some((l) => l.includes('cleared stale TemplatePageModel.isFetching=1')), false);
 });
+
+test('refreshTemplateModel preserves prior error status when triggered refresh completes', async () => {
+	const kernel = {
+		cpu: { eip: ROBLOX_GUI_IDLE_EIP, instructionCount: 1 },
+		mem: { u8: new Uint8Array(64), byteLength: 64, readU32: () => 0 },
+		win32: { exited: false, waitingForMessage: true, messageQueue: [], windows: new Map() },
+		getWindowFramebuffer: () => null,
+		invokeGuestThiscall: async (va) => {
+			if (va === ROBLOX_SHOW_START_PAGE_VA) {
+				throw new Error('simulated guest fault');
+			}
+			return { retVal: 0, returnedNormally: true, instructions: 10, espDelta: 0 };
+		},
+	};
+	const ctrl = createStudioStartPageResumeController({
+		kernel,
+		prebakedAuthenticated: true,
+		getFramebufferUpdates: () => 1,
+	});
+	const errState = await ctrl.triggerNow(true);
+	assert.equal(errState.status, 'error');
+	assert.equal(errState.error, 'simulated guest fault');
+
+	await ctrl.refreshTemplateModel(true);
+	assert.equal(ctrl.getState().status, 'error');
+	ctrl.stop();
+});

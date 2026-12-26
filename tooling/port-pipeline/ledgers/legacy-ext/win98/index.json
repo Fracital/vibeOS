@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "filesystem": "FAT16",
+  "totalPacksInVext": 100,
+  "packsFetched": 16,
+  "compressedBytesFetched": 48081170,
+  "binaryCount": 9,
+  "missingTargets": [
+    "ntoskrnl.exe",
+    "win32k.sys"
+  ],
+  "generatedAt": "2026-12-26T05:36:15.206551Z",
+  "binaries": [
+    {
+      "binary": "explorer.exe",
+      "guestPath": "WINDOWS/EXPLORER.EXE",
+      "format": "PE32",
+      "size": 180224,
+      "sha256": "3884c936c6973cf97c00d4f09d69ef4af98278a545ce061e42d5d417d0f632d5",
+      "timeDateStamp": 890258642,
+      "sizeOfImage": 180224,
+      "importedDlls": 6,
+      "imports": 274,
+      "exports": 0,
+      "sourcePacks": [
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "kernel32.dll",
+      "guestPath": "WINDOWS/SYSTEM/KERNEL32.DLL",
+      "format": "PE32",
+      "size": 471040,
+      "sha256": "9c8d574f84bfbbb6521dac54d0bfaf7a4c8fee07e468525cdb9da7db418e6c7e",
+      "timeDateStamp": 924828339,
+      "sizeOfImage": 471040,
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 865,
+      "sourcePacks": [
+        "kernel32-dll.vpack.br"
+      ]
+    },
+    {
+      "binary": "user32.dll",
+      "guestPath": "WINDOWS/SYSTEM/USER32.DLL",
+      "format": "PE32",
+      "size": 69632,
+      "sha256": "cf868d4cb683e68e8797ec53b2d9a5c7047d022301f9e71631b0d69e71c314a7",
+      "timeDateStamp": 924885453,
+      "sizeOfImage": 69632,
+      "importedDlls": 3,
+      "imports": 102,
+      "exports": 648,
+      "sourcePacks": [
+        "user32-dll.vpack.br"
+      ]
+    },
+    {
+      "binary": "gdi32.dll",
+      "guestPath": "WINDOWS/SYSTEM/GDI32.DLL",
+      "format": "PE32",
+      "size": 155648,
+      "sha256": "8d19211138ad53f473bd276832af1d75289f074a2428f5f814c2ae53fe0bbe21",
+      "timeDateStamp": 893305458,
+      "sizeOfImage": 155648,
+      "importedDlls": 2,
+      "imports": 114,
+      "exports": 339,
+      "sourcePacks": [
+        "gdi32-dll.vpack.br"
+      ]
+    },
+    {
+      "binary": "notepad.exe",
+      "guestPath": "WINDOWS/NOTEPAD.EXE",
+      "format": "PE32",
+      "size": 53248,
+      "sha256": "e7b01ab85a35ba6f577067d13efa522dc3d605de7712340e4acaf7065f866340",
+      "timeDateStamp": 893817189,
+      "sizeOfImage": 53248,
+      "importedDlls": 6,
+      "imports": 138,
+      "exports": 0,
+      "sourcePacks": [
+        "notepad.vpack.br"
+      ]
+    },
+    {
+      "binary": "calc.exe",
+      "guestPath": "WINDOWS/CALC.EXE",
+      "format": "PE32",
+      "size": 94208,
+      "sha256": "cb71fcc9726f756421519a215c39cf89efd930c9ae0fa5bbb59b64050faef52b",
+      "timeDateStamp": 889040820,
+      "sizeOfImage": 94208,
+      "importedDlls": 6,
+      "imports": 116,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br"
+      ]
+    },
+    {
+      "binary": "mspaint.exe",
+      "guestPath": "Program Files/Accessories/MSPAINT.EXE",
+      "format": "PE32",
+      "size": 344064,
+      "sha256": "03d4b606ed6dfc833f6d67aca4a9a62e8c4b0244083ffdb6cfc2290e3882c452",
+      "timeDateStamp": 886007538,
+      "sizeOfImage": 348160,
+      "importedDlls": 10,
+      "imports": 899,
+      "exports": 0,
+      "sourcePacks": [
+        "explorer.vpack.br",
+        "mspaint.vpack.br"
+      ]
+    },
+    {
+      "binary": "progman.exe",
+      "guestPath": "WINDOWS/PROGMAN.EXE",
+      "format": "NE",
+      "size": 113456,
+      "sha256": "00988d9fbed85241621a9ecbf2d35617874c0cb4036695bf13b961a42f17fabf",
+      "timeDateStamp": 0,
+      "sizeOfImage": 113456,
+      "importedDlls": 5,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "progman.vpack.br",
+        "win98-base-017.vpack.br"
+      ]
+    },
+    {
+      "binary": "winfile.exe",
+      "guestPath": "WINDOWS/WINFILE.EXE",
+      "format": "NE",
+      "size": 155424,
+      "sha256": "3b2affe67c2e9f6087a8ddbc45a87c94d2718fb197d30946659db91a4663179b",
+      "timeDateStamp": 0,
+      "sizeOfImage": 155424,
+      "importedDlls": 8,
+      "imports": 0,
+      "exports": 1,
+      "sourcePacks": [
+        "progman.vpack.br",
+        "win98-base-018.vpack.br",
+        "winfile.vpack.br"
+      ]
+    }
+  ]
+}

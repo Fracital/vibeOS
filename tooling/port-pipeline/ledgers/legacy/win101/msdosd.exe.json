@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "MSDOSD.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/MSDOSD.EXE",
+  "size": 5934,
+  "sha256": "aea0bb5c0b43e1e44f7c62a392438b83f52e8d8c02ffc82ff4189fe95b470042",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x8005",
+    "isLibrary": true,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "0:0",
+    "initialStack": "0:0",
+    "segmentCount": 2,
+    "moduleRefCount": 1,
+    "moduleName": "MSDOSD",
+    "importedModules": [
+      "KERNEL"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.420Z"
+}

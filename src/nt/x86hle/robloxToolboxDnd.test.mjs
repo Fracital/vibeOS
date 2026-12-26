@@ -308,3 +308,41 @@ test('ToolboxDragController enforces idle -> dragging -> dropped | cancelled lif
 	assert.equal(controller.getState(), 'cancelled');
 	assert.throws(() => controller.commitDrop(), /cancelled/);
 });
+
+test('mapCanvasPointerToQogre and translateWheelEvent avoid -0 and accurately flag right-edge clamping', () => {
+	const rect = { left: 100, top: 50, width: 400, height: 300 };
+	const qogre = { width: 400, height: 300 };
+
+	// Slightly outside left/top edge by < 0.5px must clamp to positive 0, never -0.
+	const nearLow = mapCanvasPointerToQogre({ x: 99.9, y: 49.9 }, rect, qogre, 2);
+	assert.equal(Object.is(nearLow.x, 0), true);
+	assert.equal(Object.is(nearLow.y, 0), true);
+	assert.equal(Object.is(nearLow.logicalX, 0), true);
+	assert.equal(Object.is(nearLow.logicalY, 0), true);
+	assert.equal(nearLow.clamped, true);
+
+	// Sub-pixel inside the last valid pixel (399.4 -> rounds to 399) is not clamped at DPR 1.
+	const insideEdge = mapCanvasPointerToQogre({ x: 499.4, y: 349.4 }, rect, qogre, 1);
+	assert.equal(insideEdge.logicalX, 399);
+	assert.equal(insideEdge.logicalY, 299);
+	assert.equal(insideEdge.clamped, false);
+
+	// Exact right/bottom boundary (relX=400 -> rounds to 400 > 399) is clamped.
+	const pastEdge = mapCanvasPointerToQogre({ x: 500, y: 350 }, rect, qogre, 1);
+	assert.equal(pastEdge.logicalX, 399);
+	assert.equal(pastEdge.logicalY, 299);
+	assert.equal(pastEdge.clamped, true);
+
+	// Wheel delta of 0 must yield +0, never -0 after sign inversion.
+	const wheel = translateWheelEvent(
+		{ clientX: 150, clientY: 100, deltaX: 0, deltaY: 0, deltaMode: 0 },
+		rect,
+		qogre,
+	);
+	assert.equal(Object.is(wheel.angleDeltaX, 0), true);
+	assert.equal(Object.is(wheel.angleDeltaY, 0), true);
+
+	// Negative zero assetId normalizes to +0.
+	const payload = buildStudioMimePayload(makeBinaryHeader(true), 'rbxm', -0);
+	assert.equal(Object.is(payload.assetId, 0), true);
+});

@@ -40,6 +40,11 @@ for (let i = 0; i < 256; i++) {
 // Reusable 16-byte scratch buffer for SSSE3 PSHUFB (avoids per-block heap allocation).
 const PSHUFB_SCRATCH = new Uint8Array(16);
 
+// Reusable 16-byte scratch views for aligned packed f32/f64 memory loads.
+const FLOAT_SCRATCH_U32 = new Uint32Array(4);
+const FLOAT_SCRATCH_F32 = new Float32Array(FLOAT_SCRATCH_U32.buffer);
+const FLOAT_SCRATCH_F64 = new Float64Array(FLOAT_SCRATCH_U32.buffer);
+
 // Round-to-int matching X86Cpu.sseRound(val, 4) (uses MXCSR RC bits 13..14).
 function sseRoundMxcsr(val: number, mxcsr: number): number {
 	if (!Number.isFinite(val)) return val;
@@ -73,6 +78,9 @@ type CompiledBlockFn = (
 	S: Uint8Array,
 	sseRound: (val: number, mxcsr: number) => number,
 	C: Uint32Array,
+	FU: Uint32Array,
+	FF: Float32Array,
+	FD: Float64Array,
 ) => number;
 
 interface CompiledBlock {
@@ -392,6 +400,27 @@ class BlockCompiler {
 		}
 		const src = m.rm * 4;
 		return `x0 = xmm[${src}]; x1 = xmm[${src + 1}]; x2 = xmm[${src + 2}]; x3 = xmm[${src + 3}];`;
+	}
+
+	private readXmmF32ToVars(m: DecodedModRm): string {
+		this.usesXmmF = true;
+		if (m.isMem) {
+			this.usesMem = true;
+			return `let b0 = 0, b1 = 0, b2 = 0, b3 = 0; a = ${m.addrExpr}; if (a + 16 <= memLen) { if ((a & 3) === 0) { const qi = a >>> 2; FU[0] = u32[qi]; FU[1] = u32[qi + 1]; FU[2] = u32[qi + 2]; FU[3] = u32[qi + 3]; b0 = FF[0]; b1 = FF[1]; b2 = FF[2]; b3 = FF[3]; } else { b0 = view.getFloat32(a, true); b1 = view.getFloat32(a + 4, true); b2 = view.getFloat32(a + 8, true); b3 = view.getFloat32(a + 12, true); } } else { b0 = mem.readF32(a); b1 = mem.readF32((a + 4) >>> 0); b2 = mem.readF32((a + 8) >>> 0); b3 = mem.readF32((a + 12) >>> 0); }`;
+		}
+		const src = m.rm * 4;
+		return `const b0 = xf32[${src}], b1 = xf32[${src + 1}], b2 = xf32[${src + 2}], b3 = xf32[${src + 3}];`;
+	}
+
+	private readXmmF64ToTemps(m: DecodedModRm): string {
+		this.usesXmmF = true;
+		this.usesFloatTemps = true;
+		if (m.isMem) {
+			this.usesMem = true;
+			return `a = ${m.addrExpr}; if (a + 16 <= memLen) { if ((a & 3) === 0) { const qi = a >>> 2; FU[0] = u32[qi]; FU[1] = u32[qi + 1]; FU[2] = u32[qi + 2]; FU[3] = u32[qi + 3]; fa = FD[0]; fb = FD[1]; } else { fa = view.getFloat64(a, true); fb = view.getFloat64(a + 8, true); } } else { fa = mem.readF64(a); fb = mem.readF64((a + 8) >>> 0); }`;
+		}
+		const src = m.rm * 2;
+		return `fa = xf64[${src}]; fb = xf64[${src + 1}];`;
 	}
 
 	private writeXmm128FromReg(m: DecodedModRm, srcReg: number): string {
@@ -1614,30 +1643,37 @@ class BlockCompiler {
 		if (!this.canFetch(1)) { this.eip = insnEip; return false; }
 		const op2 = this.fetchU8();
 
-		// When F2/F3 prefix is present, only lower the explicit SSE/SSE2 opcodes below.
+		// When F2/F3 prefix is present, only lower the explicit SSE/SSE2/SSE3 opcodes below.
 		if (
 			rep !== 0 &&
 			op2 !== 0x10 &&
 			op2 !== 0x11 &&
 			op2 !== 0x12 &&
+			op2 !== 0x16 &&
 			op2 !== 0x2a &&
 			op2 !== 0x2c &&
 			op2 !== 0x2d &&
 			op2 !== 0x38 &&
 			op2 !== 0x51 &&
+			op2 !== 0x52 &&
+			op2 !== 0x53 &&
 			op2 !== 0x58 &&
 			op2 !== 0x59 &&
 			op2 !== 0x5a &&
+			op2 !== 0x5b &&
 			op2 !== 0x5c &&
 			op2 !== 0x5d &&
 			op2 !== 0x5e &&
 			op2 !== 0x5f &&
 			op2 !== 0x6f &&
 			op2 !== 0x70 &&
+			op2 !== 0x7c &&
+			op2 !== 0x7d &&
 			op2 !== 0x7e &&
 			op2 !== 0x7f &&
 			op2 !== 0xbc &&
 			op2 !== 0xbd &&
+			op2 !== 0xc2 &&
 			op2 !== 0xe6
 		) {
 			this.eip = insnEip;
@@ -1834,6 +1870,40 @@ class BlockCompiler {
 				return true;
 			}
 
+			case 0x16: { // MOVHPS / MOVHPD / MOVLHPS / MOVSHDUP (F3)
+				if (rep === 0xf2) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				this.usesXmm = true;
+				const dst = m.reg * 4;
+				if (rep === 0xf3) { // MOVSHDUP xmm1, xmm2/m128
+					const loadSrc = this.readXmm128ToTemps(m);
+					const body = `${loadSrc} xmm[${dst}] = x1; xmm[${dst + 1}] = x1; xmm[${dst + 2}] = x3; xmm[${dst + 3}] = x3;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else if (m.isMem) { // MOVHPS / MOVHPD xmm1, m64
+					const body = `a = ${m.addrExpr}; ua = (${this.readMem32('a')}) >>> 0; ub = (${this.readMem32('((a + 4) >>> 0)')}) >>> 0; xmm[${dst + 2}] = ua; xmm[${dst + 3}] = ub;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else { // MOVLHPS xmm1, xmm2
+					const src = m.rm * 4;
+					const body = `ua = xmm[${src}]; ub = xmm[${src + 1}]; xmm[${dst + 2}] = ua; xmm[${dst + 3}] = ub;`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0x17: { // MOVHPS / MOVHPD m64, xmm
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				this.usesXmm = true;
+				const src = m.reg * 4;
+				const body = m.isMem
+					? `a = ${m.addrExpr}; ${this.writeMem32('a', `xmm[${src + 2}]`)} ub = (a + 4) >>> 0; ${this.writeMem32('ub', `xmm[${src + 3}]`)}`
+					: `xmm[${m.rm * 4 + 2}] = xmm[${src + 2}]; xmm[${m.rm * 4 + 3}] = xmm[${src + 3}];`;
+				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				return true;
+			}
+
 			case 0x1f: { // Multi-byte NOP
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
@@ -1852,6 +1922,18 @@ class BlockCompiler {
 			}
 
 			case 0x29: { // MOVAPS / MOVAPD xmm/m128, xmm
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				this.insns.push({ body: this.writeXmm128FromReg(m, m.reg), flagCode: '', readsFlags: false, writesAllArith: false });
+				if (m.simpleBase !== undefined && m.simpleDisp !== undefined) {
+					this.fillStores.push({ baseReg: m.simpleBase, disp: m.simpleDisp, srcReg: m.reg, idx: this.insns.length - 1 });
+					this.fillStepOk = true;
+				}
+				return true;
+			}
+
+			case 0x2b: { // MOVNTPS / MOVNTPD m128, xmm
 				if (rep !== 0) break;
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
@@ -1992,6 +2074,20 @@ class BlockCompiler {
 				break;
 			}
 
+			case 0x50: { // MOVMSKPS / MOVMSKPD r32, xmm
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m || m.isMem) { this.eip = insnEip; return false; }
+				this.usesXmm = true;
+				const src4 = m.rm * 4;
+				const dst = this.writeReg(m.reg);
+				const body = op16
+					? `${dst} = (((xmm[${src4 + 1}] >>> 31) & 1) | (((xmm[${src4 + 3}] >>> 31) & 1) << 1)) | 0;`
+					: `${dst} = (((xmm[${src4}] >>> 31) & 1) | (((xmm[${src4 + 1}] >>> 31) & 1) << 1) | (((xmm[${src4 + 2}] >>> 31) & 1) << 2) | (((xmm[${src4 + 3}] >>> 31) & 1) << 3)) | 0;`;
+				this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				return true;
+			}
+
 			case 0x51: { // SQRTSS (F3) / SQRTSD (F2) / SQRTPS (NP) / SQRTPD (66)
 				const m = this.decodeModRm(useFs);
 				if (!m) { this.eip = insnEip; return false; }
@@ -2007,16 +2103,50 @@ class BlockCompiler {
 					this.insns.push({ body: `${prefix}xf64[${dst2}] = Math.sqrt(${src});`, flagCode: '', readsFlags: false, writesAllArith: false });
 				} else if (op16) {
 					const dst2 = m.reg * 2;
-					const loadSrc = m.isMem
-						? `${prefix}fa = ${this.readMemF64('a')}; fb = ${this.readMemF64('((a + 8) >>> 0)')};`
-						: `fa = xf64[${m.rm * 2}]; fb = xf64[${m.rm * 2 + 1}];`;
-					this.usesFloatTemps = true;
+					const loadSrc = this.readXmmF64ToTemps(m);
 					this.insns.push({ body: `${loadSrc} xf64[${dst2}] = Math.sqrt(fa); xf64[${dst2 + 1}] = Math.sqrt(fb);`, flagCode: '', readsFlags: false, writesAllArith: false });
 				} else {
 					const dst4 = m.reg * 4;
-					const body = m.isMem
-						? `${prefix}xf32[${dst4}] = Math.sqrt(${this.readMemF32('a')}); xf32[${dst4 + 1}] = Math.sqrt(${this.readMemF32('((a + 4) >>> 0)')}); xf32[${dst4 + 2}] = Math.sqrt(${this.readMemF32('((a + 8) >>> 0)')}); xf32[${dst4 + 3}] = Math.sqrt(${this.readMemF32('((a + 12) >>> 0)')});`
-						: `xf32[${dst4}] = Math.sqrt(xf32[${m.rm * 4}]); xf32[${dst4 + 1}] = Math.sqrt(xf32[${m.rm * 4 + 1}]); xf32[${dst4 + 2}] = Math.sqrt(xf32[${m.rm * 4 + 2}]); xf32[${dst4 + 3}] = Math.sqrt(xf32[${m.rm * 4 + 3}]);`;
+					const loadSrc = this.readXmmF32ToVars(m);
+					const body = `{ ${loadSrc} xf32[${dst4}] = Math.sqrt(b0); xf32[${dst4 + 1}] = Math.sqrt(b1); xf32[${dst4 + 2}] = Math.sqrt(b2); xf32[${dst4 + 3}] = Math.sqrt(b3); }`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0x52: { // RSQRTSS (F3) / RSQRTPS (NP)
+				if (rep !== 0 && rep !== 0xf3) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				this.usesXmmF = true;
+				if (rep === 0xf3) {
+					const dst4 = m.reg * 4;
+					const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+					const src = m.isMem ? this.readMemF32('a') : `xf32[${m.rm * 4}]`;
+					this.insns.push({ body: `${prefix}xf32[${dst4}] = 1 / Math.sqrt(${src});`, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					const dst4 = m.reg * 4;
+					const loadSrc = this.readXmmF32ToVars(m);
+					const body = `{ ${loadSrc} xf32[${dst4}] = 1 / Math.sqrt(b0); xf32[${dst4 + 1}] = 1 / Math.sqrt(b1); xf32[${dst4 + 2}] = 1 / Math.sqrt(b2); xf32[${dst4 + 3}] = 1 / Math.sqrt(b3); }`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0x53: { // RCPSS (F3) / RCPPS (NP)
+				if (rep !== 0 && rep !== 0xf3) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				this.usesXmmF = true;
+				if (rep === 0xf3) {
+					const dst4 = m.reg * 4;
+					const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+					const src = m.isMem ? this.readMemF32('a') : `xf32[${m.rm * 4}]`;
+					this.insns.push({ body: `${prefix}xf32[${dst4}] = 1 / (${src});`, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					const dst4 = m.reg * 4;
+					const loadSrc = this.readXmmF32ToVars(m);
+					const body = `{ ${loadSrc} xf32[${dst4}] = 1 / b0; xf32[${dst4 + 1}] = 1 / b1; xf32[${dst4 + 2}] = 1 / b2; xf32[${dst4 + 3}] = 1 / b3; }`;
 					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
 				}
 				return true;
@@ -2080,17 +2210,12 @@ class BlockCompiler {
 					}
 				} else if (op16) { // packed f64 (2 lanes)
 					const dst2 = m.reg * 2;
-					this.usesFloatTemps = true;
-					const loadSrc = m.isMem
-						? `a = ${m.addrExpr}; fa = ${this.readMemF64('a')}; fb = ${this.readMemF64('((a + 8) >>> 0)')};`
-						: `fa = xf64[${m.rm * 2}]; fb = xf64[${m.rm * 2 + 1}];`;
+					const loadSrc = this.readXmmF64ToTemps(m);
 					const body = `${loadSrc} xf64[${dst2}] = ${binOp(`xf64[${dst2}]`, 'fa')}; xf64[${dst2 + 1}] = ${binOp(`xf64[${dst2 + 1}]`, 'fb')};`;
 					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
 				} else { // packed f32 (4 lanes)
 					const dst4 = m.reg * 4;
-					const loadSrc = m.isMem
-						? `a = ${m.addrExpr}; const b0 = ${this.readMemF32('a')}, b1 = ${this.readMemF32('((a + 4) >>> 0)')}, b2 = ${this.readMemF32('((a + 8) >>> 0)')}, b3 = ${this.readMemF32('((a + 12) >>> 0)')};`
-						: `const b0 = xf32[${m.rm * 4}], b1 = xf32[${m.rm * 4 + 1}], b2 = xf32[${m.rm * 4 + 2}], b3 = xf32[${m.rm * 4 + 3}];`;
+					const loadSrc = this.readXmmF32ToVars(m);
 					const body = `{ ${loadSrc} xf32[${dst4}] = ${binOp(`xf32[${dst4}]`, 'b0')}; xf32[${dst4 + 1}] = ${binOp(`xf32[${dst4 + 1}]`, 'b1')}; xf32[${dst4 + 2}] = ${binOp(`xf32[${dst4 + 2}]`, 'b2')}; xf32[${dst4 + 3}] = ${binOp(`xf32[${dst4 + 3}]`, 'b3')}; }`;
 					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
 				}
@@ -2126,6 +2251,34 @@ class BlockCompiler {
 						: `fa = xf32[${m.rm * 4}]; fb = xf32[${m.rm * 4 + 1}];`;
 					const body = `${loadSrc} xf64[${dst2}] = fa; xf64[${dst2 + 1}] = fb;`;
 					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0x5b: { // CVTDQ2PS (NP) / CVTPS2DQ (66) / CVTTPS2DQ (F3)
+				if (rep === 0xf2) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				const dst4 = m.reg * 4;
+				if (rep === 0xf3) { // CVTTPS2DQ
+					this.usesXmm = true;
+					const loadSrc = this.readXmmF32ToVars(m);
+					const c = (v: string, i: number) => `f = Math.trunc(${v}); xmm[${dst4 + i}] = (!Number.isFinite(f) || f < -2147483648 || f > 2147483647) ? 2147483648 : (f | 0) >>> 0;`;
+					this.insns.push({ body: `{ ${loadSrc} ${c('b0', 0)} ${c('b1', 1)} ${c('b2', 2)} ${c('b3', 3)} }`, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else if (op16) { // CVTPS2DQ
+					this.usesXmm = true;
+					const loadSrc = this.readXmmF32ToVars(m);
+					const c = (v: string, i: number) => `f = sseRound(${v}, mx); xmm[${dst4 + i}] = (!Number.isFinite(f) || f < -2147483648 || f > 2147483647) ? 2147483648 : (f | 0) >>> 0;`;
+					this.insns.push({ body: `{ ${loadSrc} const mx = cpu.mxcsr; ${c('b0', 0)} ${c('b1', 1)} ${c('b2', 2)} ${c('b3', 3)} }`, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else { // CVTDQ2PS
+					this.usesXmmF = true;
+					const loadSrc = this.readXmm128ToTemps(m);
+					this.insns.push({
+						body: `${loadSrc} xf32[${dst4}] = x0 | 0; xf32[${dst4 + 1}] = x1 | 0; xf32[${dst4 + 2}] = x2 | 0; xf32[${dst4 + 3}] = x3 | 0;`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
 				}
 				return true;
 			}
@@ -2558,6 +2711,26 @@ class BlockCompiler {
 				return true;
 			}
 
+			case 0x7c: // HADDPS (F2) / HADDPD (66)
+			case 0x7d: { // HSUBPS (F2) / HSUBPD (66)
+				if (rep !== 0xf2 && !op16) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				const opCh = op2 === 0x7c ? '+' : '-';
+				if (rep === 0xf2) { // HADDPS / HSUBPS
+					const dst4 = m.reg * 4;
+					const loadSrc = this.readXmmF32ToVars(m);
+					const body = `{ ${loadSrc} const a0 = xf32[${dst4}], a1 = xf32[${dst4 + 1}], a2 = xf32[${dst4 + 2}], a3 = xf32[${dst4 + 3}]; xf32[${dst4}] = a0 ${opCh} a1; xf32[${dst4 + 1}] = a2 ${opCh} a3; xf32[${dst4 + 2}] = b0 ${opCh} b1; xf32[${dst4 + 3}] = b2 ${opCh} b3; }`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else { // HADDPD / HSUBPD
+					const dst2 = m.reg * 2;
+					const loadSrc = this.readXmmF64ToTemps(m);
+					const body = `${loadSrc} { const a0 = xf64[${dst2}], a1 = xf64[${dst2 + 1}]; xf64[${dst2}] = a0 ${opCh} a1; xf64[${dst2 + 1}] = fa ${opCh} fb; }`;
+					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
 			case 0x7e: { // MOVD r/m32, xmm (66) / MOVQ xmm, xmm/m64 (F3) / MOVD r/m32, mm (NP)
 				if (rep === 0xf2) break;
 				const m = this.decodeModRm(useFs);
@@ -2875,6 +3048,82 @@ class BlockCompiler {
 				return true;
 			}
 
+			case 0xc2: { // CMPPS / CMPPD / CMPSS / CMPSD
+				const m = this.decodeModRm(useFs);
+				if (!m || !this.canFetch(1)) { this.eip = insnEip; return false; }
+				const pred = this.fetchU8() & 7;
+				const cmpExpr = (a: string, b: string) => {
+					switch (pred) {
+						case 0: return `(${a} === ${b})`;
+						case 1: return `(${a} < ${b})`;
+						case 2: return `(${a} <= ${b})`;
+						case 3: return `(Number.isNaN(${a}) || Number.isNaN(${b}))`;
+						case 4: return `!(${a} === ${b})`;
+						case 5: return `!(${a} < ${b})`;
+						case 6: return `!(${a} <= ${b})`;
+						default: return `(!Number.isNaN(${a}) && !Number.isNaN(${b}))`;
+					}
+				};
+				this.usesXmm = true;
+				this.usesXmmF = true;
+				const dst4 = m.reg * 4;
+				const dst2 = m.reg * 2;
+				if (rep === 0xf3) { // CMPSS
+					const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+					const src = m.isMem ? this.readMemF32('a') : `xf32[${m.rm * 4}]`;
+					this.usesFloatTemps = true;
+					this.insns.push({ body: `${prefix}fa = xf32[${dst4}]; fb = ${src}; xmm[${dst4}] = ${cmpExpr('fa', 'fb')} ? 4294967295 : 0;`, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else if (rep === 0xf2) { // CMPSD
+					const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+					const src = m.isMem ? this.readMemF64('a') : `xf64[${m.rm * 2}]`;
+					this.usesFloatTemps = true;
+					this.insns.push({ body: `${prefix}fa = xf64[${dst2}]; fb = ${src}; t = ${cmpExpr('fa', 'fb')} ? 4294967295 : 0; xmm[${dst4}] = t; xmm[${dst4 + 1}] = t;`, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else if (op16) { // CMPPD
+					const loadSrc = this.readXmmF64ToTemps(m);
+					this.insns.push({
+						body: `${loadSrc} { const m0 = ${cmpExpr(`xf64[${dst2}]`, 'fa')} ? 4294967295 : 0, m1 = ${cmpExpr(`xf64[${dst2 + 1}]`, 'fb')} ? 4294967295 : 0; xmm[${dst4}] = m0; xmm[${dst4 + 1}] = m0; xmm[${dst4 + 2}] = m1; xmm[${dst4 + 3}] = m1; }`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
+				} else { // CMPPS
+					const loadSrc = this.readXmmF32ToVars(m);
+					this.insns.push({
+						body: `{ ${loadSrc} const m0 = ${cmpExpr(`xf32[${dst4}]`, 'b0')} ? 4294967295 : 0, m1 = ${cmpExpr(`xf32[${dst4 + 1}]`, 'b1')} ? 4294967295 : 0, m2 = ${cmpExpr(`xf32[${dst4 + 2}]`, 'b2')} ? 4294967295 : 0, m3 = ${cmpExpr(`xf32[${dst4 + 3}]`, 'b3')} ? 4294967295 : 0; xmm[${dst4}] = m0; xmm[${dst4 + 1}] = m1; xmm[${dst4 + 2}] = m2; xmm[${dst4 + 3}] = m3; }`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
+				}
+				return true;
+			}
+
+			case 0xc3: { // MOVNTI m32, r32
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+				this.insns.push({ body: `${prefix}${this.writeRm(m, 32, this.readReg(m.reg))}`, flagCode: '', readsFlags: false, writesAllArith: false });
+				return true;
+			}
+
+			case 0xc4: { // PINSRW xmm/mm, r32/m16, imm8
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m || !this.canFetch(1)) { this.eip = insnEip; return false; }
+				const imm = this.fetchU8();
+				const prefix = m.isMem ? `a = ${m.addrExpr}; ` : '';
+				const val = m.isMem ? this.readMem16('a') : `(${this.readReg(m.rm)} & 65535)`;
+				if (op16) {
+					this.usesXmmU16 = true;
+					this.insns.push({ body: `${prefix}xu16[${m.reg * 8 + (imm & 7)}] = ${val};`, flagCode: '', readsFlags: false, writesAllArith: false });
+				} else {
+					this.usesMmU16 = true;
+					this.insns.push({ body: `${prefix}mu16[${m.reg * 4 + (imm & 3)}] = ${val};`, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
 			case 0xc5: { // PEXTRW r32, xmm/mm, imm8
 				if (rep !== 0) break;
 				const m = this.decodeModRm(useFs);
@@ -3055,6 +3304,24 @@ class BlockCompiler {
 						: `fa = xf64[${m.rm * 2}]; fb = xf64[${m.rm * 2 + 1}];`;
 					const body = `${loadSrc} f = Math.trunc(fa); xmm[${dst4}] = (!Number.isFinite(f) || f < -2147483648 || f > 2147483647) ? 2147483648 : (f | 0) >>> 0; f = Math.trunc(fb); xmm[${dst4 + 1}] = (!Number.isFinite(f) || f < -2147483648 || f > 2147483647) ? 2147483648 : (f | 0) >>> 0; xmm[${dst4 + 2}] = 0; xmm[${dst4 + 3}] = 0;`;
 					this.insns.push({ body, flagCode: '', readsFlags: false, writesAllArith: false });
+				}
+				return true;
+			}
+
+			case 0xe7: { // MOVNTDQ m128, xmm (66) / MOVNTQ m64, mm (NP)
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m) { this.eip = insnEip; return false; }
+				if (op16) {
+					this.insns.push({ body: this.writeXmm128FromReg(m, m.reg), flagCode: '', readsFlags: false, writesAllArith: false });
+					if (m.simpleBase !== undefined && m.simpleDisp !== undefined) {
+						this.fillStores.push({ baseReg: m.simpleBase, disp: m.simpleDisp, srcReg: m.reg, idx: this.insns.length - 1 });
+						this.fillStepOk = true;
+					}
+				} else {
+					this.usesMm = true;
+					const src = m.reg * 2;
+					this.insns.push({ body: this.writeMm64FromExprs(m, `mm[${src}]`, `mm[${src + 1}]`), flagCode: '', readsFlags: false, writesAllArith: false });
 				}
 				return true;
 			}
@@ -3649,7 +3916,7 @@ class BlockCompiler {
 				: `return ${insnCount};`);
 		}
 
-		const fn = new Function('regs', 'mem', 'cpu', 'P', 'maxIters', 'S', 'sseRound', 'C', lines.join('')) as CompiledBlockFn;
+		const fn = new Function('regs', 'mem', 'cpu', 'P', 'maxIters', 'S', 'sseRound', 'C', 'FU', 'FF', 'FD', lines.join('')) as CompiledBlockFn;
 
 		return {
 			startEip: this.startEip,
@@ -3668,15 +3935,26 @@ class BlockCompiler {
 
 const JS_FAST_TABLE_SIZE = 16384;
 const JS_FAST_TABLE_MASK = JS_FAST_TABLE_SIZE - 1;
+const AOT_FAST_TABLE_SIZE = 16384;
+const AOT_FAST_TABLE_MASK = AOT_FAST_TABLE_SIZE - 1;
+const EMPTY_EIP_TAG = 0xffff_ffff;
+const AOT_MISS_MOD_IDX = -2;
+const AOT_MAX_BLOCK_BYTES = 512;
 
 export class X86HleJit {
 	hotThreshold: number;
 	private readonly blocks = new Map<number, CompiledBlock>();
 	private readonly fastBlocks: (CompiledBlock | null)[] = new Array<CompiledBlock | null>(JS_FAST_TABLE_SIZE).fill(null);
+	private readonly fastBlockTags = new Uint32Array(JS_FAST_TABLE_SIZE).fill(EMPTY_EIP_TAG);
 	private readonly execCounts = new Map<number, number>();
 	private readonly failedAddrs = new Set<number>();
 	private readonly compiledPages = new Map<number, Set<number>>();
 	private readonly aotModules: LoadedAotModule[] = [];
+	private readonly aotFastEips = new Uint32Array(AOT_FAST_TABLE_SIZE).fill(EMPTY_EIP_TAG);
+	private readonly aotFastModIdx = new Int32Array(AOT_FAST_TABLE_SIZE).fill(-1);
+	private readonly aotFastBlockIdx = new Int32Array(AOT_FAST_TABLE_SIZE).fill(-1);
+	private aotMinVa = EMPTY_EIP_TAG;
+	private aotMaxVa = 0;
 
 	private blocksCompiledCount = 0;
 	private jitInsnsCount = 0;
@@ -3691,6 +3969,49 @@ export class X86HleJit {
 
 	constructor(hotThreshold = 8) {
 		this.hotThreshold = Math.max(1, hotThreshold | 0);
+	}
+
+	private resetAotFastCache(): void {
+		this.aotFastEips.fill(EMPTY_EIP_TAG);
+		this.aotFastModIdx.fill(-1);
+		this.aotFastBlockIdx.fill(-1);
+		let minVa = EMPTY_EIP_TAG;
+		let maxVa = 0;
+		const mods = this.aotModules;
+		for (let i = 0; i < mods.length; i++) {
+			const m = mods[i];
+			if (m.codeStartVa < minVa) minVa = m.codeStartVa;
+			if (m.codeEndVa > maxVa) maxVa = m.codeEndVa;
+		}
+		this.aotMinVa = minVa;
+		this.aotMaxVa = maxVa;
+	}
+
+	private lookupAotFast(eip: number): { modIdx: number; blockIdx: number } | null {
+		if (eip < this.aotMinVa || eip >= this.aotMaxVa) return null;
+		const slot = (eip ^ (eip >>> 12)) & AOT_FAST_TABLE_MASK;
+		if (this.aotFastEips[slot] === eip) {
+			const modIdx = this.aotFastModIdx[slot];
+			return modIdx >= 0 ? { modIdx, blockIdx: this.aotFastBlockIdx[slot] } : null;
+		}
+		const mods = this.aotModules;
+		let foundMod = AOT_MISS_MOD_IDX;
+		let foundBlock = -1;
+		for (let i = 0; i < mods.length; i++) {
+			const m = mods[i];
+			if (eip >= m.codeStartVa && eip < m.codeEndVa) {
+				const idx = m.lookupBlock(eip);
+				if (idx >= 0) {
+					foundMod = i;
+					foundBlock = idx;
+					break;
+				}
+			}
+		}
+		this.aotFastEips[slot] = eip;
+		this.aotFastModIdx[slot] = foundMod;
+		this.aotFastBlockIdx[slot] = foundBlock;
+		return foundMod >= 0 ? { modIdx: foundMod, blockIdx: foundBlock } : null;
 	}
 
 	get blocksCompiled(): number {
@@ -3719,24 +4040,28 @@ export class X86HleJit {
 		} else {
 			this.aotModules.push(mod);
 		}
+		this.resetAotFastCache();
 	}
 
 	detachAotModule(loadBase: number): void {
 		const base = loadBase >>> 0;
+		let changed = false;
 		for (let i = this.aotModules.length - 1; i >= 0; i--) {
-			if (this.aotModules[i].loadBase === base) this.aotModules.splice(i, 1);
+			if (this.aotModules[i].loadBase === base) {
+				this.aotModules.splice(i, 1);
+				changed = true;
+			}
 		}
+		if (changed) this.resetAotFastCache();
 	}
 
 	// true when an attached AOT module has a block starting at eip; the runner then skips the
 	// wasm JIT, which would otherwise compile (and run) its own copy of code AOT already has
 	aotCovers(eip: number): boolean {
-		const mods = this.aotModules;
-		for (let i = 0; i < mods.length; i++) {
-			const m = mods[i];
-			if (eip >= m.codeStartVa && eip < m.codeEndVa && m.lookupBlock(eip) >= 0) return true;
-		}
-		return false;
+		if (this.aotModules.length === 0) return false;
+		const addr = eip >>> 0;
+		if (addr < this.aotMinVa || addr >= this.aotMaxVa) return false;
+		return this.lookupAotFast(addr) !== null;
 	}
 
 	getAotModules(): readonly LoadedAotModule[] {
@@ -3748,7 +4073,10 @@ export class X86HleJit {
 	}
 
 	hasBlock(eip: number): boolean {
-		return this.blocks.has(eip >>> 0);
+		const addr = eip >>> 0;
+		const slot = (addr ^ (addr >>> 12)) & JS_FAST_TABLE_MASK;
+		if (this.fastBlockTags[slot] === addr) return true;
+		return this.blocks.has(addr);
 	}
 
 	clear(): void {
@@ -3759,10 +4087,12 @@ export class X86HleJit {
 		}
 		this.blocks.clear();
 		this.fastBlocks.fill(null);
+		this.fastBlockTags.fill(EMPTY_EIP_TAG);
 		this.execCounts.clear();
 		this.failedAddrs.clear();
 		this.compiledPages.clear();
 		this.aotModules.length = 0;
+		this.resetAotFastCache();
 	}
 
 	get pendingCompiles(): number {
@@ -3804,12 +4134,49 @@ export class X86HleJit {
 
 	invalidateRange(addr: number, len: number): void {
 		if (len <= 0) return;
-		for (let i = 0; i < this.aotModules.length; i++) {
-			this.aotModules[i].invalidateRange(addr, len);
-		}
-		if (this.blocks.size === 0) return;
 		const start = addr >>> 0;
 		const end = (start + (len >>> 0)) >>> 0;
+		if (this.aotModules.length > 0 && end > this.aotMinVa && start < this.aotMaxVa) {
+			for (let i = 0; i < this.aotModules.length; i++) {
+				this.aotModules[i].invalidateRange(start, len);
+			}
+			// Surgically clear only AOT fast-cache slots whose cached EIP could overlap
+			// [start, end) (including up to AOT_MAX_BLOCK_BYTES preceding start).
+			const invStart = start > AOT_MAX_BLOCK_BYTES ? ((start - AOT_MAX_BLOCK_BYTES) >>> 0) : 0;
+			const invEnd = end;
+			const invLen = (invEnd - invStart) >>> 0;
+			const aotFastEips = this.aotFastEips;
+			const aotFastModIdx = this.aotFastModIdx;
+			const aotFastBlockIdx = this.aotFastBlockIdx;
+			if (invLen > 0 && invLen <= 1024) {
+				for (let a = invStart; a !== invEnd; a = (a + 1) >>> 0) {
+					const s = (a ^ (a >>> 12)) & AOT_FAST_TABLE_MASK;
+					const ce = aotFastEips[s];
+					if (ce !== EMPTY_EIP_TAG && ce >= invStart && ce < invEnd) {
+						aotFastEips[s] = EMPTY_EIP_TAG;
+						aotFastModIdx[s] = -1;
+						aotFastBlockIdx[s] = -1;
+					}
+				}
+			} else {
+				for (let s = 0; s < AOT_FAST_TABLE_SIZE; s++) {
+					const ce = aotFastEips[s];
+					if (ce !== EMPTY_EIP_TAG && ce >= invStart && ce < invEnd) {
+						aotFastEips[s] = EMPTY_EIP_TAG;
+						aotFastModIdx[s] = -1;
+						aotFastBlockIdx[s] = -1;
+					}
+				}
+			}
+		}
+		if (this.blocks.size === 0) {
+			if (this.failedAddrs.size > 0) {
+				for (const fa of this.failedAddrs) {
+					if (fa >= start && fa < end) this.failedAddrs.delete(fa);
+				}
+			}
+			return;
+		}
 		const firstPage = start >>> 12;
 		const lastPage = ((end > 0 ? end - 1 : 0) >>> 12);
 
@@ -3817,7 +4184,7 @@ export class X86HleJit {
 		for (let p = firstPage; p <= lastPage; p++) {
 			const pageBlocks = this.compiledPages.get(p);
 			if (!pageBlocks) continue;
-			for (const blockStart of Array.from(pageBlocks)) {
+			for (const blockStart of pageBlocks) {
 				const blk = this.blocks.get(blockStart);
 				if (!blk) {
 					pageBlocks.delete(blockStart);
@@ -3829,7 +4196,10 @@ export class X86HleJit {
 					blk.nextFallthrough = null;
 					this.blocks.delete(blockStart);
 					const slot = (blockStart ^ (blockStart >>> 12)) & JS_FAST_TABLE_MASK;
-					if (this.fastBlocks[slot] === blk) this.fastBlocks[slot] = null;
+					if (this.fastBlocks[slot] === blk) {
+						this.fastBlocks[slot] = null;
+						this.fastBlockTags[slot] = EMPTY_EIP_TAG;
+					}
 					this.execCounts.delete(blockStart);
 					this.failedAddrs.delete(blockStart);
 					const bFirst = blk.startEip >>> 12;
@@ -3848,7 +4218,7 @@ export class X86HleJit {
 
 		// Clear any failedAddrs inside the modified range as well.
 		if (this.failedAddrs.size > 0) {
-			for (const fa of Array.from(this.failedAddrs)) {
+			for (const fa of this.failedAddrs) {
 				if (fa >= start && fa < end) this.failedAddrs.delete(fa);
 			}
 		}
@@ -3876,7 +4246,9 @@ export class X86HleJit {
 		}
 
 		this.blocks.set(addr, block);
-		this.fastBlocks[(addr ^ (addr >>> 12)) & JS_FAST_TABLE_MASK] = block;
+		const fastSlot = (addr ^ (addr >>> 12)) & JS_FAST_TABLE_MASK;
+		this.fastBlocks[fastSlot] = block;
+		this.fastBlockTags[fastSlot] = addr;
 		this.execCounts.delete(addr);
 		this.blocksCompiledCount++;
 
@@ -3923,45 +4295,70 @@ export class X86HleJit {
 
 		const regs = cpu.regs;
 		const mem = cpu.mem;
-		const hasAot = this.aotModules.length > 0;
+		const aotMods = this.aotModules;
+		const aotLen = aotMods.length;
+		const hasAot = aotLen > 0;
+		const aotMinVa = this.aotMinVa;
+		const aotMaxVa = this.aotMaxVa;
+		const aotFastEips = this.aotFastEips;
+		const aotFastModIdx = this.aotFastModIdx;
+		const aotFastBlockIdx = this.aotFastBlockIdx;
+		const fastBlocks = this.fastBlocks;
+		const fastBlockTags = this.fastBlockTags;
+		const blocks = this.blocks;
+		const failedAddrs = this.failedAddrs;
+		const execCounts = this.execCounts;
 		let executed = 0;
 		let curBlock: CompiledBlock | null = null;
+		let eip = cpu.eip >>> 0;
 
 		while (executed < maxSteps && !cpu.halted) {
-			const eip = cpu.eip >>> 0;
 			if (eip >= HLE_THUNK_BASE && eip < HLE_THUNK_LIMIT) {
 				if (onSyncHle && onSyncHle(cpu, eip)) {
 					executed++;
 					curBlock = null;
+					eip = cpu.eip >>> 0;
 					continue;
 				}
 				break;
 			}
 			if (eip === CALLBACK_RETURN_SENTINEL) break;
 
-			// Tier-0 AOT WebAssembly fast path: zero cold-compile stutter for pre-compiled PE32 modules.
-			if (hasAot) {
-				let aotMod: LoadedAotModule | null = null;
+			// Tier-0 AOT WebAssembly fast path: direct-mapped O(1) cache avoids linear
+			// module scans and Map.get() on every block transition.
+			if (hasAot && eip >= aotMinVa && eip < aotMaxVa) {
+				const aotSlot = (eip ^ (eip >>> 12)) & AOT_FAST_TABLE_MASK;
+				let aotModIdx = -1;
 				let aotBlockIdx = -1;
-				for (let i = 0; i < this.aotModules.length; i++) {
-					const m = this.aotModules[i];
-					if (eip >= m.codeStartVa && eip < m.codeEndVa) {
-						const idx = m.lookupBlock(eip);
-						if (idx >= 0) {
-							aotMod = m;
-							aotBlockIdx = idx;
-							break;
+				if (aotFastEips[aotSlot] === eip) {
+					aotModIdx = aotFastModIdx[aotSlot];
+					if (aotModIdx >= 0) aotBlockIdx = aotFastBlockIdx[aotSlot];
+				} else {
+					aotModIdx = AOT_MISS_MOD_IDX;
+					for (let i = 0; i < aotLen; i++) {
+						const m = aotMods[i];
+						if (eip >= m.codeStartVa && eip < m.codeEndVa) {
+							const idx = m.lookupBlock(eip);
+							if (idx >= 0) {
+								aotModIdx = i;
+								aotBlockIdx = idx;
+								break;
+							}
 						}
 					}
+					aotFastEips[aotSlot] = eip;
+					aotFastModIdx[aotSlot] = aotModIdx;
+					aotFastBlockIdx[aotSlot] = aotBlockIdx;
 				}
-				if (aotMod !== null && aotBlockIdx >= 0) {
-					const ran = aotMod.executeBurst(cpu, aotBlockIdx, maxSteps - executed);
+				if (aotModIdx >= 0 && aotBlockIdx >= 0) {
+					const ran = aotMods[aotModIdx].executeBurst(cpu, aotBlockIdx, maxSteps - executed);
 					if (ran > 0) {
 						executed += ran;
 						cpu.instructionCount += ran;
 						this.jitInsnsCount += ran;
 						this.aotInsnsCount += ran;
 						curBlock = null;
+						eip = cpu.eip >>> 0;
 						continue;
 					}
 				}
@@ -3970,19 +4367,20 @@ export class X86HleJit {
 			let block: CompiledBlock | null = curBlock as CompiledBlock | null;
 			if (block === null || !block.valid || block.startEip !== eip) {
 				const fastSlot = (eip ^ (eip >>> 12)) & JS_FAST_TABLE_MASK;
-				const fast = this.fastBlocks[fastSlot];
-				if (fast !== null && fast.valid && fast.startEip === eip) {
-					block = fast;
+				if (fastBlockTags[fastSlot] === eip) {
+					const fast = fastBlocks[fastSlot];
+					block = (fast !== null && fast.valid) ? fast : null;
 				} else {
-					block = this.blocks.get(eip) ?? null;
+					block = blocks.get(eip) ?? null;
 					if (block !== null && block.valid) {
-						this.fastBlocks[fastSlot] = block;
+						fastBlocks[fastSlot] = block;
+						fastBlockTags[fastSlot] = eip;
 					}
 				}
 				if (!block) {
-					if (this.failedAddrs.has(eip)) break;
-					const count = (this.execCounts.get(eip) ?? 0) + 1;
-					this.execCounts.set(eip, count);
+					if (failedAddrs.has(eip)) break;
+					const count = (execCounts.get(eip) ?? 0) + 1;
+					execCounts.set(eip, count);
 					if (count < this.hotThreshold) {
 						break;
 					}
@@ -4008,7 +4406,7 @@ export class X86HleJit {
 			const maxIters = block.isSelfLoop
 				? Math.max(1, (remaining / block.insnCount) | 0)
 				: 1;
-			const ran = block.fn(regs, mem, cpu, PARITY_TABLE, maxIters, PSHUFB_SCRATCH, sseRoundMxcsr, CRC32C_TABLE);
+			const ran = block.fn(regs, mem, cpu, PARITY_TABLE, maxIters, PSHUFB_SCRATCH, sseRoundMxcsr, CRC32C_TABLE, FLOAT_SCRATCH_U32, FLOAT_SCRATCH_F32, FLOAT_SCRATCH_F64);
 			if (ran === 0) {
 				// Mid-block bailout on first instruction (e.g. DIV by 0): let interpreter throw.
 				break;
@@ -4019,16 +4417,25 @@ export class X86HleJit {
 
 			// Direct block chaining to avoid Map lookups on hot edges.
 			const nextEip = cpu.eip >>> 0;
+			eip = nextEip;
 			if (nextEip === block.staticFallthrough) {
 				if (block.nextFallthrough && block.nextFallthrough.valid) {
 					curBlock = block.nextFallthrough;
 				} else {
 					const fastSlot = (nextEip ^ (nextEip >>> 12)) & JS_FAST_TABLE_MASK;
-					const fast = this.fastBlocks[fastSlot];
-					const ft: CompiledBlock | null = (fast !== null && fast.valid && fast.startEip === nextEip)
-						? fast
-						: (this.blocks.get(nextEip) ?? null);
-					if (ft && ft.valid) {
+					let ft: CompiledBlock | null = null;
+					if (fastBlockTags[fastSlot] === nextEip) {
+						const fast = fastBlocks[fastSlot];
+						if (fast !== null && fast.valid) ft = fast;
+					} else {
+						const mapped = blocks.get(nextEip) ?? null;
+						if (mapped !== null && mapped.valid) {
+							ft = mapped;
+							fastBlocks[fastSlot] = mapped;
+							fastBlockTags[fastSlot] = nextEip;
+						}
+					}
+					if (ft !== null) {
 						block.nextFallthrough = ft;
 						curBlock = ft;
 					} else {
@@ -4040,11 +4447,19 @@ export class X86HleJit {
 					curBlock = block.nextTarget;
 				} else {
 					const fastSlot = (nextEip ^ (nextEip >>> 12)) & JS_FAST_TABLE_MASK;
-					const fast = this.fastBlocks[fastSlot];
-					const tgt: CompiledBlock | null = (fast !== null && fast.valid && fast.startEip === nextEip)
-						? fast
-						: (this.blocks.get(nextEip) ?? null);
-					if (tgt && tgt.valid) {
+					let tgt: CompiledBlock | null = null;
+					if (fastBlockTags[fastSlot] === nextEip) {
+						const fast = fastBlocks[fastSlot];
+						if (fast !== null && fast.valid) tgt = fast;
+					} else {
+						const mapped = blocks.get(nextEip) ?? null;
+						if (mapped !== null && mapped.valid) {
+							tgt = mapped;
+							fastBlocks[fastSlot] = mapped;
+							fastBlockTags[fastSlot] = nextEip;
+						}
+					}
+					if (tgt !== null) {
 						block.nextTarget = tgt;
 						curBlock = tgt;
 					} else {

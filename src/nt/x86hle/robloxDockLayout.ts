@@ -314,6 +314,7 @@ export async function dumpStudioBootHealth(
 	let matchedPath: string | null = null;
 	let byteLength: number | null = null;
 	let locError: string | null = null;
+	const locErrors: string[] = [];
 	for (const candidate of checkedPaths) {
 		try {
 			const bytes = await fs.readFileBytes(candidate);
@@ -324,12 +325,16 @@ export async function dumpStudioBootHealth(
 				locError = null;
 				break;
 			}
+			locErrors.push(`empty file: ${candidate}`);
 		} catch (err) {
-			locError = err instanceof Error ? err.message : String(err);
+			locErrors.push(err instanceof Error ? err.message : String(err));
 		}
 	}
-	if (!readable && locError === null) {
-		locError = 'CoreScriptLocalization.csv was empty or missing';
+	if (!readable) {
+		locError =
+			locErrors.length > 0
+				? locErrors.join('; ')
+				: 'CoreScriptLocalization.csv was empty or missing';
 	}
 
 	const toolboxPlugin = await checkToolboxPluginStat(fs, studioRootPosix);

@@ -2597,6 +2597,18 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			},
 		},
 		{
+			id: 'game-lain-psx',
+			name: 'Serial Experiments Lain (PSX)',
+			genericName: 'PSX Adventure Game',
+			comment: 'Play Serial Experiments Lain (PSX) 3D web player directly',
+			icon: gameIcon('lain-psx.png'),
+			categories: ['Game', 'AdventureGame'],
+			keywords: ['lain', 'serial experiments lain', 'psx', 'ps1', 'playstation', '3d', 'laingame', 'game'],
+			launch: () => {
+				api.openWebApp('Serial Experiments Lain (PSX)', 'https://3d.laingame.net/game.html', gameIcon('lain-psx.png'), 960, 720);
+			},
+		},
+		{
 			id: 'roblox-studio',
 			name: 'Roblox Studio',
 			genericName: '3D Game Engine & IDE',
@@ -4222,6 +4234,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'game-minecraft-1122',
 		'game-minecraft-launcher',
 		'game-roblox',
+		'game-lain-psx',
 		'roblox-studio',
 		'roblox-player',
 		'vm-floppybird',

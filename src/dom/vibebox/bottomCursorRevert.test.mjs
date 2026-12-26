@@ -64,6 +64,9 @@ test('vibebox.css protects the bottom of the VM viewport from mini-toolbar and c
 	assert.match(css, /\.vibebox-runtime-central \{[\s\S]*?cursor:\s*inherit;/);
 	assert.match(css, /\.vibebox-viewport \{[\s\S]*?cursor:\s*inherit;/);
 	assert.match(css, /\.vibebox-screen \{[\s\S]*?cursor:\s*inherit;/);
+	assert.match(css, /\.vibebox-runner-frame \{[\s\S]*?cursor:\s*inherit;/);
+	assert.match(css, /\.vibebox-led \{[\s\S]*?cursor:\s*inherit;/);
+	assert.match(css, /\.vibebox-led\.vibebox-led-clickable \{[\s\S]*?cursor:\s*inherit;/);
 	assert.match(css, /\.vo-window:has\(\.vibebox-runtime\) > \.vo-resize-bottom \{[\s\S]*?bottom:\s*-9px;[\s\S]*?height:\s*9px;/);
 });
 

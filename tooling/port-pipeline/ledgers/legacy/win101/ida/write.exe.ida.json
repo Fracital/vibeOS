@@ -1,0 +1,2022 @@
+{
+  "binary": "write.exe",
+  "source_file": "WRITE.EXE",
+  "sha256": "d4d123a0bb186fa6c2c6740e57ef5d97d0c5a45b67a1a30daa743006b7215c5e",
+  "machine": "NE",
+  "entry_ea": "0x39",
+  "segment_count": 85,
+  "function_count": 287,
+  "analysis_seconds": 1.66,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x79",
+      "size": 48,
+      "name": "WRITE_375",
+      "insn_count": 24,
+      "cfg_hash": "6c4a64f1a41a35a7"
+    },
+    {
+      "va": "0xbc",
+      "size": 24,
+      "name": "WRITE_384",
+      "insn_count": 9,
+      "cfg_hash": "14d7a5dd10135657"
+    },
+    {
+      "va": "0xd4",
+      "size": 9,
+      "name": "WRITE_385",
+      "insn_count": 3,
+      "cfg_hash": "af9f124fd8271ec9"
+    },
+    {
+      "va": "0x128",
+      "size": 20,
+      "name": "WRITE_387",
+      "insn_count": 7,
+      "cfg_hash": "f3bc4928cb7852d7"
+    },
+    {
+      "va": "0x1ed",
+      "size": 114,
+      "name": "WRITE_110",
+      "insn_count": 50,
+      "cfg_hash": "a595dff2be8422b8"
+    },
+    {
+      "va": "0x25f",
+      "size": 115,
+      "name": "WRITE_328",
+      "insn_count": 56,
+      "cfg_hash": "f8887d3b256ec03c"
+    },
+    {
+      "va": "0x2d2",
+      "size": 52,
+      "name": "WRITE_106",
+      "insn_count": 28,
+      "cfg_hash": "b11c4a0643f2a897"
+    },
+    {
+      "va": "0x3ba",
+      "size": 24,
+      "name": "WRITE_209",
+      "insn_count": 15,
+      "cfg_hash": "43fcf333035bfbce"
+    },
+    {
+      "va": "0x3d2",
+      "size": 24,
+      "name": "WRITE_208",
+      "insn_count": 15,
+      "cfg_hash": "43fcf333035bfbce"
+    },
+    {
+      "va": "0x3ea",
+      "size": 65,
+      "name": "WRITE_388",
+      "insn_count": 26,
+      "cfg_hash": "26a34dceb07f6db7"
+    },
+    {
+      "va": "0x43d",
+      "size": 1,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x450",
+      "size": 1,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xd9d",
+      "size": 115,
+      "name": "WRITE_278",
+      "insn_count": 50,
+      "cfg_hash": "287bdb6cdb5d1ad5"
+    },
+    {
+      "va": "0xe40",
+      "size": 54,
+      "name": "WRITE_44",
+      "insn_count": 33,
+      "cfg_hash": "3049984a5069ca51"
+    },
+    {
+      "va": "0xe76",
+      "size": 54,
+      "name": "WRITE_90",
+      "insn_count": 32,
+      "cfg_hash": "4363dec1787c0a39"
+    },
+    {
+      "va": "0xeac",
+      "size": 58,
+      "name": "WRITE_56",
+      "insn_count": 35,
+      "cfg_hash": "3ed47f1a8613d258"
+    },
+    {
+      "va": "0xf20",
+      "size": 4,
+      "name": "WRITE_57",
+      "insn_count": 3,
+      "cfg_hash": "4e9d11f1151e52b6"
+    },
+    {
+      "va": "0xf24",
+      "size": 35,
+      "name": "sub_F24",
+      "insn_count": 19,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0xf6a",
+      "size": 39,
+      "name": "WRITE_107",
+      "insn_count": 22,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0xfb4",
+      "size": 96,
+      "name": "WRITE_108",
+      "insn_count": 47,
+      "cfg_hash": "a83a43dcae3fadc5"
+    },
+    {
+      "va": "0x1014",
+      "size": 49,
+      "name": "WRITE_373",
+      "insn_count": 23,
+      "cfg_hash": "664696d8c402e6b8"
+    },
+    {
+      "va": "0x1045",
+      "size": 54,
+      "name": "WRITE_45",
+      "insn_count": 32,
+      "cfg_hash": "f55c96b3683222d3"
+    },
+    {
+      "va": "0x107b",
+      "size": 33,
+      "name": "WRITE_258",
+      "insn_count": 18,
+      "cfg_hash": "1d11675182f653cd"
+    },
+    {
+      "va": "0x109c",
+      "size": 53,
+      "name": "WRITE_33",
+      "insn_count": 26,
+      "cfg_hash": "8a1db608027fbf79"
+    },
+    {
+      "va": "0x10d1",
+      "size": 53,
+      "name": "WRITE_190",
+      "insn_count": 26,
+      "cfg_hash": "8a1db608027fbf79"
+    },
+    {
+      "va": "0x1106",
+      "size": 41,
+      "name": "WRITE_203",
+      "insn_count": 25,
+      "cfg_hash": "d42dd78c7dff07b0"
+    },
+    {
+      "va": "0x112f",
+      "size": 41,
+      "name": "WRITE_202",
+      "insn_count": 25,
+      "cfg_hash": "d42dd78c7dff07b0"
+    },
+    {
+      "va": "0x1158",
+      "size": 41,
+      "name": "WRITE_47",
+      "insn_count": 25,
+      "cfg_hash": "d42dd78c7dff07b0"
+    },
+    {
+      "va": "0x1181",
+      "size": 41,
+      "name": "WRITE_171",
+      "insn_count": 25,
+      "cfg_hash": "d42dd78c7dff07b0"
+    },
+    {
+      "va": "0x11aa",
+      "size": 46,
+      "name": "WRITE_91",
+      "insn_count": 26,
+      "cfg_hash": "823def7f42c3cea5"
+    },
+    {
+      "va": "0x11d8",
+      "size": 47,
+      "name": "WRITE_72",
+      "insn_count": 26,
+      "cfg_hash": "32ab415b0c9271be"
+    },
+    {
+      "va": "0x1233",
+      "size": 34,
+      "name": "WRITE_38",
+      "insn_count": 14,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x1255",
+      "size": 27,
+      "name": "WRITE_41",
+      "insn_count": 12,
+      "cfg_hash": "7066ba30ca8f30f8"
+    },
+    {
+      "va": "0x1270",
+      "size": 55,
+      "name": "WRITE_136",
+      "insn_count": 27,
+      "cfg_hash": "0d08ad45ad704183"
+    },
+    {
+      "va": "0x12a7",
+      "size": 87,
+      "name": "WRITE_164",
+      "insn_count": 45,
+      "cfg_hash": "5c6845f0938a3666"
+    },
+    {
+      "va": "0x12fe",
+      "size": 51,
+      "name": "WRITE_349",
+      "insn_count": 26,
+      "cfg_hash": "a89c156658b03c9c"
+    },
+    {
+      "va": "0x144a",
+      "size": 135,
+      "name": "WRITE_159",
+      "insn_count": 51,
+      "cfg_hash": "1aa5d12f6c6131f2"
+    },
+    {
+      "va": "0x1507",
+      "size": 70,
+      "name": "WRITE_220",
+      "insn_count": 34,
+      "cfg_hash": "14b3719a9c3c59da"
+    },
+    {
+      "va": "0x154d",
+      "size": 64,
+      "name": "WRITE_351",
+      "insn_count": 28,
+      "cfg_hash": "5d7fc18a068f0fc2"
+    },
+    {
+      "va": "0x158d",
+      "size": 64,
+      "name": "WRITE_315",
+      "insn_count": 28,
+      "cfg_hash": "5d7fc18a068f0fc2"
+    },
+    {
+      "va": "0x15cd",
+      "size": 40,
+      "name": "WRITE_186",
+      "insn_count": 20,
+      "cfg_hash": "66384d92a10488cf"
+    },
+    {
+      "va": "0x15f5",
+      "size": 51,
+      "name": "WRITE_137",
+      "insn_count": 26,
+      "cfg_hash": "a89c156658b03c9c"
+    },
+    {
+      "va": "0x1690",
+      "size": 57,
+      "name": "WRITE_162",
+      "insn_count": 28,
+      "cfg_hash": "15aa08ec28296ab0"
+    },
+    {
+      "va": "0x16c9",
+      "size": 57,
+      "name": "WRITE_104",
+      "insn_count": 31,
+      "cfg_hash": "d6019bd4872f8d74"
+    },
+    {
+      "va": "0x1748",
+      "size": 108,
+      "name": "WRITE_166",
+      "insn_count": 54,
+      "cfg_hash": "2cc721fd056fcb4e"
+    },
+    {
+      "va": "0x17b4",
+      "size": 113,
+      "name": "WRITE_248",
+      "insn_count": 45,
+      "cfg_hash": "a0514a69d14d629e"
+    },
+    {
+      "va": "0x1aa4",
+      "size": 3,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x22cc",
+      "size": 1,
+      "name": "nullsub_4",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x24cb",
+      "size": 45,
+      "name": "WRITE_242",
+      "insn_count": 21,
+      "cfg_hash": "d7dc5495b94e060e"
+    },
+    {
+      "va": "0x2a66",
+      "size": 28,
+      "name": "WRITE_63",
+      "insn_count": 12,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x30f9",
+      "size": 54,
+      "name": "WRITE_345",
+      "insn_count": 22,
+      "cfg_hash": "146efcd9c9cfcd21"
+    },
+    {
+      "va": "0x3130",
+      "size": 35,
+      "name": "FONTSIZEENUM",
+      "insn_count": 17,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0x3734",
+      "size": 3,
+      "name": "nullsub_5",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x38e0",
+      "size": 30,
+      "name": "WRITE_226",
+      "insn_count": 17,
+      "cfg_hash": "82f189c8df216e76"
+    },
+    {
+      "va": "0x3a50",
+      "size": 220,
+      "name": "WRITE_141",
+      "insn_count": 60,
+      "cfg_hash": "fb513d10995a4af2"
+    },
+    {
+      "va": "0x3b2c",
+      "size": 60,
+      "name": "WRITE_138",
+      "insn_count": 29,
+      "cfg_hash": "1719736168cd12eb"
+    },
+    {
+      "va": "0x3b68",
+      "size": 70,
+      "name": "WRITE_266",
+      "insn_count": 32,
+      "cfg_hash": "1ca4e4ec810a8825"
+    },
+    {
+      "va": "0x3bae",
+      "size": 126,
+      "name": "WRITE_224",
+      "insn_count": 53,
+      "cfg_hash": "49db6f7611a4b947"
+    },
+    {
+      "va": "0x3c2c",
+      "size": 60,
+      "name": "WRITE_205",
+      "insn_count": 29,
+      "cfg_hash": "8bb89af0da6264db"
+    },
+    {
+      "va": "0x3c68",
+      "size": 89,
+      "name": "WRITE_88",
+      "insn_count": 33,
+      "cfg_hash": "8a64313c2cea9318"
+    },
+    {
+      "va": "0x3cc1",
+      "size": 79,
+      "name": "WRITE_201",
+      "insn_count": 29,
+      "cfg_hash": "529d777504d6c026"
+    },
+    {
+      "va": "0x3d10",
+      "size": 239,
+      "name": "WRITE_239",
+      "insn_count": 87,
+      "cfg_hash": "b132bc2200096211"
+    },
+    {
+      "va": "0x3ef8",
+      "size": 3,
+      "name": "nullsub_6",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x428c",
+      "size": 3,
+      "name": "nullsub_7",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x44d0",
+      "size": 3,
+      "name": "nullsub_8",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x44d3",
+      "size": 153,
+      "name": "WRITE_312",
+      "insn_count": 59,
+      "cfg_hash": "c045bb798a0e05d1"
+    },
+    {
+      "va": "0x456c",
+      "size": 71,
+      "name": "WRITE_294",
+      "insn_count": 80,
+      "cfg_hash": "12e2d631b7031471"
+    },
+    {
+      "va": "0x45b3",
+      "size": 32,
+      "name": "WRITE_87",
+      "insn_count": 24,
+      "cfg_hash": "2c1e55bba13e927b"
+    },
+    {
+      "va": "0x47fd",
+      "size": 102,
+      "name": "WRITE_237",
+      "insn_count": 33,
+      "cfg_hash": "d2a5c3974cab614a"
+    },
+    {
+      "va": "0x4a50",
+      "size": 3,
+      "name": "nullsub_9",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x4a60",
+      "size": 42,
+      "name": "WRITE_270",
+      "insn_count": 21,
+      "cfg_hash": "4529c48eb74003a1"
+    },
+    {
+      "va": "0x4c10",
+      "size": 33,
+      "name": "MDOCWNDPROC",
+      "insn_count": 14,
+      "cfg_hash": "1d11675182f653cd"
+    },
+    {
+      "va": "0x4f98",
+      "size": 23,
+      "name": "sub_4F98",
+      "insn_count": 7,
+      "cfg_hash": "7f28558630273f38"
+    },
+    {
+      "va": "0x50da",
+      "size": 184,
+      "name": "WRITE_277",
+      "insn_count": 114,
+      "cfg_hash": "dee168dc1c463028"
+    },
+    {
+      "va": "0x5192",
+      "size": 107,
+      "name": "WRITE_153",
+      "insn_count": 38,
+      "cfg_hash": "8a76683828881e30"
+    },
+    {
+      "va": "0x51fd",
+      "size": 38,
+      "name": "WRITE_330",
+      "insn_count": 15,
+      "cfg_hash": "70bae55d8531fb40"
+    },
+    {
+      "va": "0x5254",
+      "size": 80,
+      "name": "WRITE_276",
+      "insn_count": 33,
+      "cfg_hash": "f0207e53ed9b1fcc"
+    },
+    {
+      "va": "0x52f0",
+      "size": 89,
+      "name": "WRITE_130",
+      "insn_count": 67,
+      "cfg_hash": "d2e7d8ae90d57085"
+    },
+    {
+      "va": "0x5349",
+      "size": 94,
+      "name": "WRITE_131",
+      "insn_count": 74,
+      "cfg_hash": "b615890b40793703"
+    },
+    {
+      "va": "0x53a7",
+      "size": 77,
+      "name": "WRITE_142",
+      "insn_count": 36,
+      "cfg_hash": "0ffd2789703a3cc2"
+    },
+    {
+      "va": "0x547c",
+      "size": 23,
+      "name": "WRITE_243",
+      "insn_count": 15,
+      "cfg_hash": "7f28558630273f38"
+    },
+    {
+      "va": "0x54b7",
+      "size": 34,
+      "name": "WRITE_217",
+      "insn_count": 18,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x54d9",
+      "size": 52,
+      "name": "WRITE_336",
+      "insn_count": 23,
+      "cfg_hash": "bf3834879323b54b"
+    },
+    {
+      "va": "0x5675",
+      "size": 107,
+      "name": "WRITE_234",
+      "insn_count": 45,
+      "cfg_hash": "6a14613a878569a7"
+    },
+    {
+      "va": "0x5c5e",
+      "size": 62,
+      "name": "WRITE_43",
+      "insn_count": 78,
+      "cfg_hash": "82fc348b536c2a3f"
+    },
+    {
+      "va": "0x6068",
+      "size": 3,
+      "name": "nullsub_10",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x60e9",
+      "size": 74,
+      "name": "WRITE_371",
+      "insn_count": 26,
+      "cfg_hash": "79020ca3356afcf2"
+    },
+    {
+      "va": "0x6410",
+      "size": 86,
+      "name": "WRITE_128",
+      "insn_count": 45,
+      "cfg_hash": "79962be1448d9fa2"
+    },
+    {
+      "va": "0x64a1",
+      "size": 95,
+      "name": "WRITE_368",
+      "insn_count": 35,
+      "cfg_hash": "7d4afaaed75cc6fc"
+    },
+    {
+      "va": "0x6500",
+      "size": 84,
+      "name": "WRITE_244",
+      "insn_count": 70,
+      "cfg_hash": "32229f39f6c17e8f"
+    },
+    {
+      "va": "0x65d0",
+      "size": 38,
+      "name": "WRITE_215",
+      "insn_count": 17,
+      "cfg_hash": "326057843d3d560f"
+    },
+    {
+      "va": "0x6a50",
+      "size": 123,
+      "name": "WRITE_49",
+      "insn_count": 137,
+      "cfg_hash": "da9aa48491728336"
+    },
+    {
+      "va": "0x6acb",
+      "size": 113,
+      "name": "WRITE_53",
+      "insn_count": 43,
+      "cfg_hash": "c8aa567264755d6a"
+    },
+    {
+      "va": "0x6b3c",
+      "size": 123,
+      "name": "WRITE_213",
+      "insn_count": 297,
+      "cfg_hash": "0ff47ef302444341"
+    },
+    {
+      "va": "0x6bb7",
+      "size": 98,
+      "name": "WRITE_65",
+      "insn_count": 40,
+      "cfg_hash": "e605985d9ddad137"
+    },
+    {
+      "va": "0x6c19",
+      "size": 99,
+      "name": "WRITE_42",
+      "insn_count": 44,
+      "cfg_hash": "8918493ce409a9a9"
+    },
+    {
+      "va": "0x6c7c",
+      "size": 56,
+      "name": "WRITE_127",
+      "insn_count": 61,
+      "cfg_hash": "ea630f1c3fa6a742"
+    },
+    {
+      "va": "0x6d68",
+      "size": 3,
+      "name": "nullsub_11",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x6d6b",
+      "size": 85,
+      "name": "WRITE_214",
+      "insn_count": 34,
+      "cfg_hash": "88fc3620dc178f4a"
+    },
+    {
+      "va": "0x6dc0",
+      "size": 72,
+      "name": "WRITE_383",
+      "insn_count": 146,
+      "cfg_hash": "9e9535e17140ca34"
+    },
+    {
+      "va": "0x6e08",
+      "size": 34,
+      "name": "MMWWNDPROC",
+      "insn_count": 15,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x75fd",
+      "size": 117,
+      "name": "WRITE_177",
+      "insn_count": 84,
+      "cfg_hash": "9da9604018231516"
+    },
+    {
+      "va": "0x7672",
+      "size": 28,
+      "name": "WRITE_175",
+      "insn_count": 15,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x773a",
+      "size": 49,
+      "name": "WRITE_176",
+      "insn_count": 24,
+      "cfg_hash": "eb920630e2258a3d"
+    },
+    {
+      "va": "0x7b14",
+      "size": 92,
+      "name": "WRITE_283",
+      "insn_count": 35,
+      "cfg_hash": "4e9a3db90c76c5a4"
+    },
+    {
+      "va": "0x7b79",
+      "size": 56,
+      "name": "WRITE_281",
+      "insn_count": 23,
+      "cfg_hash": "8b3d58307616fc9a"
+    },
+    {
+      "va": "0x81bb",
+      "size": 115,
+      "name": "WRITE_200",
+      "insn_count": 43,
+      "cfg_hash": "00b839867a1c98f0"
+    },
+    {
+      "va": "0x822e",
+      "size": 39,
+      "name": "WRITE_32",
+      "insn_count": 17,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0x867b",
+      "size": 63,
+      "name": "WRITE_207",
+      "insn_count": 30,
+      "cfg_hash": "a93cb886aec7a9c2"
+    },
+    {
+      "va": "0x86c0",
+      "size": 31,
+      "name": "WRITE_274",
+      "insn_count": 14,
+      "cfg_hash": "3386766b090a22f6"
+    },
+    {
+      "va": "0x889d",
+      "size": 28,
+      "name": "WRITE_124",
+      "insn_count": 13,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x898f",
+      "size": 121,
+      "name": "WRITE_122",
+      "insn_count": 63,
+      "cfg_hash": "a9fc38eb1382315a"
+    },
+    {
+      "va": "0x8d14",
+      "size": 1,
+      "name": "nullsub_12",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x8d15",
+      "size": 64,
+      "name": "WRITE_380",
+      "insn_count": 26,
+      "cfg_hash": "f4fc0efe5993d561"
+    },
+    {
+      "va": "0x9030",
+      "size": 135,
+      "name": "WRITE_337",
+      "insn_count": 67,
+      "cfg_hash": "1aeb647417b3a90e"
+    },
+    {
+      "va": "0x9960",
+      "size": 99,
+      "name": "WRITE_318",
+      "insn_count": 40,
+      "cfg_hash": "0f2a16f19ae6e6c0"
+    },
+    {
+      "va": "0x9d4e",
+      "size": 34,
+      "name": "WRITE_82",
+      "insn_count": 14,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x9e6a",
+      "size": 33,
+      "name": "WRITE_81",
+      "insn_count": 13,
+      "cfg_hash": "1d11675182f653cd"
+    },
+    {
+      "va": "0xa040",
+      "size": 64,
+      "name": "WRITE_198",
+      "insn_count": 26,
+      "cfg_hash": "6431981bfda8e8a1"
+    },
+    {
+      "va": "0xa080",
+      "size": 65,
+      "name": "WRITE_67",
+      "insn_count": 22,
+      "cfg_hash": "deb422a51aecfbe4"
+    },
+    {
+      "va": "0xa0c1",
+      "size": 138,
+      "name": "WRITE_257",
+      "insn_count": 51,
+      "cfg_hash": "b518fc8bf3b32f55"
+    },
+    {
+      "va": "0xa300",
+      "size": 33,
+      "name": "WRITE_126",
+      "insn_count": 14,
+      "cfg_hash": "1d11675182f653cd"
+    },
+    {
+      "va": "0xa597",
+      "size": 27,
+      "name": "WRITE_125",
+      "insn_count": 15,
+      "cfg_hash": "7066ba30ca8f30f8"
+    },
+    {
+      "va": "0xb08c",
+      "size": 103,
+      "name": "WRITE_169",
+      "insn_count": 39,
+      "cfg_hash": "ed03851b27acf404"
+    },
+    {
+      "va": "0xb0f3",
+      "size": 159,
+      "name": "DIALOGBADMARGINS",
+      "insn_count": 24,
+      "cfg_hash": "018728c45a50bf68"
+    },
+    {
+      "va": "0xb2b9",
+      "size": 95,
+      "name": "WRITE_268",
+      "insn_count": 37,
+      "cfg_hash": "7c643ab7bbbc94b8"
+    },
+    {
+      "va": "0xbb20",
+      "size": 27,
+      "name": "DIALOGTABS",
+      "insn_count": 13,
+      "cfg_hash": "7066ba30ca8f30f8"
+    },
+    {
+      "va": "0xbe24",
+      "size": 55,
+      "name": "DIALOGDIVISION",
+      "insn_count": 24,
+      "cfg_hash": "0d08ad45ad704183"
+    },
+    {
+      "va": "0xc49d",
+      "size": 27,
+      "name": "DIALOGPARAFORMATS",
+      "insn_count": 13,
+      "cfg_hash": "7066ba30ca8f30f8"
+    },
+    {
+      "va": "0xc68e",
+      "size": 47,
+      "name": "DIALOGPRINT",
+      "insn_count": 20,
+      "cfg_hash": "32ab415b0c9271be"
+    },
+    {
+      "va": "0xcbe0",
+      "size": 56,
+      "name": "WRITE_290",
+      "insn_count": 23,
+      "cfg_hash": "8b3d58307616fc9a"
+    },
+    {
+      "va": "0xccc2",
+      "size": 213,
+      "name": "DIALOGREPAGINATE",
+      "insn_count": 32,
+      "cfg_hash": "48c608f12216deb5"
+    },
+    {
+      "va": "0xce68",
+      "size": 32,
+      "name": "DIALOGSETPAGE",
+      "insn_count": 15,
+      "cfg_hash": "6c14e1c22e7d9a8f"
+    },
+    {
+      "va": "0xd194",
+      "size": 47,
+      "name": "DIALOGPAGEMARK",
+      "insn_count": 17,
+      "cfg_hash": "32ab415b0c9271be"
+    },
+    {
+      "va": "0xd270",
+      "size": 54,
+      "name": "sub_D270",
+      "insn_count": 22,
+      "cfg_hash": "146efcd9c9cfcd21"
+    },
+    {
+      "va": "0xd2a6",
+      "size": 51,
+      "name": "WRITE_172",
+      "insn_count": 23,
+      "cfg_hash": "20e1032121410718"
+    },
+    {
+      "va": "0xd2d9",
+      "size": 58,
+      "name": "WRITE_170",
+      "insn_count": 26,
+      "cfg_hash": "b8359f21843a4835"
+    },
+    {
+      "va": "0xd313",
+      "size": 58,
+      "name": "WRITE_168",
+      "insn_count": 26,
+      "cfg_hash": "b8359f21843a4835"
+    },
+    {
+      "va": "0xd34d",
+      "size": 55,
+      "name": "WRITE_173",
+      "insn_count": 22,
+      "cfg_hash": "0d08ad45ad704183"
+    },
+    {
+      "va": "0xd6d9",
+      "size": 96,
+      "name": "WRITE_154",
+      "insn_count": 38,
+      "cfg_hash": "e8a428db3f100fec"
+    },
+    {
+      "va": "0xd772",
+      "size": 143,
+      "name": "DIALOGCONFIRM",
+      "insn_count": 23,
+      "cfg_hash": "2876cb3e5e77226e"
+    },
+    {
+      "va": "0xd801",
+      "size": 49,
+      "name": "WRITE_182",
+      "insn_count": 32,
+      "cfg_hash": "145df9ec1203ed47"
+    },
+    {
+      "va": "0xe11f",
+      "size": 104,
+      "name": "WRITE_151",
+      "insn_count": 47,
+      "cfg_hash": "c39f88b36ef32a68"
+    },
+    {
+      "va": "0xe187",
+      "size": 68,
+      "name": "WRITE_260",
+      "insn_count": 32,
+      "cfg_hash": "983a4576459ff837"
+    },
+    {
+      "va": "0xe8e4",
+      "size": 3,
+      "name": "nullsub_13",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0xec85",
+      "size": 43,
+      "name": "WRITE_62",
+      "insn_count": 18,
+      "cfg_hash": "ffecdf1ba925a896"
+    },
+    {
+      "va": "0xecb0",
+      "size": 86,
+      "name": "WRITE_121",
+      "insn_count": 37,
+      "cfg_hash": "5098cb9232c3bd30"
+    },
+    {
+      "va": "0xed06",
+      "size": 36,
+      "name": "WRITE_167",
+      "insn_count": 20,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0xed2a",
+      "size": 56,
+      "name": "WRITE_353",
+      "insn_count": 27,
+      "cfg_hash": "5d566034263b4635"
+    },
+    {
+      "va": "0xed62",
+      "size": 93,
+      "name": "WRITE_252",
+      "insn_count": 43,
+      "cfg_hash": "a4a4b5475fab6c70"
+    },
+    {
+      "va": "0xedbf",
+      "size": 31,
+      "name": "WRITE_66",
+      "insn_count": 15,
+      "cfg_hash": "3386766b090a22f6"
+    },
+    {
+      "va": "0xf026",
+      "size": 40,
+      "name": "WRITE_35",
+      "insn_count": 18,
+      "cfg_hash": "645445d451372aec"
+    },
+    {
+      "va": "0xf4e6",
+      "size": 44,
+      "name": "WRITE_48",
+      "insn_count": 23,
+      "cfg_hash": "98a9412e04af86d7"
+    },
+    {
+      "va": "0xf777",
+      "size": 39,
+      "name": "WRITE_50",
+      "insn_count": 17,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0xf838",
+      "size": 3,
+      "name": "nullsub_14",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0xfb68",
+      "size": 3,
+      "name": "nullsub_15",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1045e",
+      "size": 39,
+      "name": "WRITE_86",
+      "insn_count": 17,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0x104f0",
+      "size": 1,
+      "name": "nullsub_16",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x104f1",
+      "size": 35,
+      "name": "WRITE_40",
+      "insn_count": 19,
+      "cfg_hash": "e632a0054b1f32e1"
+    },
+    {
+      "va": "0x108eb",
+      "size": 202,
+      "name": "WRITE_77",
+      "insn_count": 71,
+      "cfg_hash": "052c03e55e27c0cb"
+    },
+    {
+      "va": "0x10b60",
+      "size": 206,
+      "name": "WRITE_204",
+      "insn_count": 133,
+      "cfg_hash": "676daa1eb5cfa5a6"
+    },
+    {
+      "va": "0x10ff5",
+      "size": 137,
+      "name": "WRITE_52",
+      "insn_count": 53,
+      "cfg_hash": "906c2cf0bfd5d86c"
+    },
+    {
+      "va": "0x11211",
+      "size": 93,
+      "name": "WRITE_54",
+      "insn_count": 41,
+      "cfg_hash": "df554dd23dd5dc99"
+    },
+    {
+      "va": "0x11270",
+      "size": 38,
+      "name": "DIALOGCHARFORMATS",
+      "insn_count": 16,
+      "cfg_hash": "70bae55d8531fb40"
+    },
+    {
+      "va": "0x126b4",
+      "size": 174,
+      "name": "WRITE_231",
+      "insn_count": 65,
+      "cfg_hash": "9b0433c1dbcefa96"
+    },
+    {
+      "va": "0x1277f",
+      "size": 122,
+      "name": "WRITE_189",
+      "insn_count": 49,
+      "cfg_hash": "a27651d766ef13d4"
+    },
+    {
+      "va": "0x1291f",
+      "size": 43,
+      "name": "WRITE_230",
+      "insn_count": 19,
+      "cfg_hash": "ffecdf1ba925a896"
+    },
+    {
+      "va": "0x12af0",
+      "size": 3,
+      "name": "nullsub_17",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x12dd4",
+      "size": 1,
+      "name": "nullsub_18",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x12de0",
+      "size": 134,
+      "name": "DIALOGHELP",
+      "insn_count": 31,
+      "cfg_hash": "f0dfc18a5a317d2f"
+    },
+    {
+      "va": "0x12e70",
+      "size": 54,
+      "name": "DIALOGGOTO",
+      "insn_count": 23,
+      "cfg_hash": "146efcd9c9cfcd21"
+    },
+    {
+      "va": "0x14891",
+      "size": 139,
+      "name": "WRITE_39",
+      "insn_count": 56,
+      "cfg_hash": "127de6f59f760675"
+    },
+    {
+      "va": "0x14980",
+      "size": 3,
+      "name": "nullsub_19",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x14983",
+      "size": 48,
+      "name": "WRITE_255",
+      "insn_count": 22,
+      "cfg_hash": "6c4a64f1a41a35a7"
+    },
+    {
+      "va": "0x14aec",
+      "size": 3,
+      "name": "nullsub_20",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x14c5a",
+      "size": 118,
+      "name": "WRITE_356",
+      "insn_count": 51,
+      "cfg_hash": "66f74eabfd7b3665"
+    },
+    {
+      "va": "0x153dc",
+      "size": 3,
+      "name": "nullsub_21",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1550c",
+      "size": 3,
+      "name": "nullsub_22",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x15580",
+      "size": 41,
+      "name": "WRITE_264",
+      "insn_count": 24,
+      "cfg_hash": "85f93650dfd1d8e3"
+    },
+    {
+      "va": "0x15629",
+      "size": 105,
+      "name": "WRITE_58",
+      "insn_count": 39,
+      "cfg_hash": "b0691afeec8d2780"
+    },
+    {
+      "va": "0x15692",
+      "size": 165,
+      "name": "WRITE_265",
+      "insn_count": 58,
+      "cfg_hash": "f975f5567c412c09"
+    },
+    {
+      "va": "0x15794",
+      "size": 3,
+      "name": "nullsub_23",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x15abf",
+      "size": 140,
+      "name": "WRITE_195",
+      "insn_count": 63,
+      "cfg_hash": "9f32c027fa57d349"
+    },
+    {
+      "va": "0x16a62",
+      "size": 30,
+      "name": "WRITE_299",
+      "insn_count": 13,
+      "cfg_hash": "82f189c8df216e76"
+    },
+    {
+      "va": "0x16e80",
+      "size": 37,
+      "name": "WRITE_73",
+      "insn_count": 20,
+      "cfg_hash": "48ec06066bf2e4e8"
+    },
+    {
+      "va": "0x16ea5",
+      "size": 28,
+      "name": "WRITE_183",
+      "insn_count": 15,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x16ec1",
+      "size": 37,
+      "name": "WRITE_271",
+      "insn_count": 15,
+      "cfg_hash": "48ec06066bf2e4e8"
+    },
+    {
+      "va": "0x17210",
+      "size": 128,
+      "name": "WRITE_340",
+      "insn_count": 49,
+      "cfg_hash": "d53e159b8c13c4cf"
+    },
+    {
+      "va": "0x17290",
+      "size": 194,
+      "name": "WRITE_132",
+      "insn_count": 113,
+      "cfg_hash": "77093960832d4cd1"
+    },
+    {
+      "va": "0x17490",
+      "size": 3,
+      "name": "nullsub_24",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x17b70",
+      "size": 61,
+      "name": "WRITE_282",
+      "insn_count": 27,
+      "cfg_hash": "1ef056e8e509771f"
+    },
+    {
+      "va": "0x18200",
+      "size": 3,
+      "name": "nullsub_25",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x18bd0",
+      "size": 47,
+      "name": "WRITE_69",
+      "insn_count": 22,
+      "cfg_hash": "0dc4774c3cacb096"
+    },
+    {
+      "va": "0x19435",
+      "size": 36,
+      "name": "WRITE_323",
+      "insn_count": 16,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x19938",
+      "size": 3,
+      "name": "nullsub_26",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x19b0c",
+      "size": 3,
+      "name": "nullsub_27",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x19cac",
+      "size": 44,
+      "name": "WRITE_71",
+      "insn_count": 21,
+      "cfg_hash": "b6c0d6edcd6cafae"
+    },
+    {
+      "va": "0x19d20",
+      "size": 62,
+      "name": "WRITE_325",
+      "insn_count": 28,
+      "cfg_hash": "29aafd13aae4d369"
+    },
+    {
+      "va": "0x19e30",
+      "size": 58,
+      "name": "WRITE_326",
+      "insn_count": 19,
+      "cfg_hash": "9f9a24361f50787b"
+    },
+    {
+      "va": "0x19ea4",
+      "size": 58,
+      "name": "WRITE_327",
+      "insn_count": 22,
+      "cfg_hash": "56ece9aeb8ed18ea"
+    },
+    {
+      "va": "0x1a958",
+      "size": 3,
+      "name": "nullsub_28",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1a95b",
+      "size": 99,
+      "name": "DIALOGCANCELPRINT",
+      "insn_count": 37,
+      "cfg_hash": "3bc133c840afea09"
+    },
+    {
+      "va": "0x1adb0",
+      "size": 3,
+      "name": "nullsub_29",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1b1b0",
+      "size": 84,
+      "name": "WRITE_303",
+      "insn_count": 50,
+      "cfg_hash": "322764cbafe9d13c"
+    },
+    {
+      "va": "0x1b390",
+      "size": 49,
+      "name": "WRITE_298",
+      "insn_count": 18,
+      "cfg_hash": "eb920630e2258a3d"
+    },
+    {
+      "va": "0x1bb11",
+      "size": 36,
+      "name": "WRITE_196",
+      "insn_count": 17,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x1bbb8",
+      "size": 35,
+      "name": "WRITE_129",
+      "insn_count": 16,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0x1cc20",
+      "size": 41,
+      "name": "RULERWNDPROC",
+      "insn_count": 15,
+      "cfg_hash": "85f93650dfd1d8e3"
+    },
+    {
+      "va": "0x1d161",
+      "size": 53,
+      "name": "DIALOGRUNNINGHEAD",
+      "insn_count": 21,
+      "cfg_hash": "8d9b875e2aac6f64"
+    },
+    {
+      "va": "0x1d4b4",
+      "size": 3,
+      "name": "nullsub_30",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1d90a",
+      "size": 142,
+      "name": "WRITE_113",
+      "insn_count": 61,
+      "cfg_hash": "f0129e491afa5258"
+    },
+    {
+      "va": "0x1db92",
+      "size": 39,
+      "name": "FCHECKPOPUPRECT",
+      "insn_count": 16,
+      "cfg_hash": "246a442650fac0d9"
+    },
+    {
+      "va": "0x1dc4c",
+      "size": 3,
+      "name": "nullsub_31",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1dc4f",
+      "size": 66,
+      "name": "WRITE_114",
+      "insn_count": 28,
+      "cfg_hash": "258d67be4604834d"
+    },
+    {
+      "va": "0x1dc91",
+      "size": 63,
+      "name": "WRITE_115",
+      "insn_count": 26,
+      "cfg_hash": "73051db2e10b8e31"
+    },
+    {
+      "va": "0x1ddf0",
+      "size": 218,
+      "name": "WRITE_193",
+      "insn_count": 174,
+      "cfg_hash": "d991df2761b74a06"
+    },
+    {
+      "va": "0x1e0e9",
+      "size": 92,
+      "name": "WRITE_116",
+      "insn_count": 145,
+      "cfg_hash": "c7d4809226dd79e6"
+    },
+    {
+      "va": "0x1e145",
+      "size": 49,
+      "name": "WRITE_118",
+      "insn_count": 84,
+      "cfg_hash": "1e267e6e160079c1"
+    },
+    {
+      "va": "0x1ee54",
+      "size": 1,
+      "name": "nullsub_32",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1f674",
+      "size": 3,
+      "name": "nullsub_33",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1fe3c",
+      "size": 3,
+      "name": "nullsub_34",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1fe8c",
+      "size": 98,
+      "name": "WRITE_286",
+      "insn_count": 41,
+      "cfg_hash": "ea218ad6ab7ea883"
+    },
+    {
+      "va": "0x1feee",
+      "size": 220,
+      "name": "WRITE_285",
+      "insn_count": 87,
+      "cfg_hash": "c39443bf91296799"
+    },
+    {
+      "va": "0x207e0",
+      "size": 92,
+      "name": "WRITE_146",
+      "insn_count": 31,
+      "cfg_hash": "e80d2d1de1a00c40"
+    },
+    {
+      "va": "0x20991",
+      "size": 107,
+      "name": "WRITE_34",
+      "insn_count": 62,
+      "cfg_hash": "640ca559f7d182c0"
+    },
+    {
+      "va": "0x2151a",
+      "size": 74,
+      "name": "WRITE_61",
+      "insn_count": 32,
+      "cfg_hash": "b19c1a1dd5446c63"
+    },
+    {
+      "va": "0x21570",
+      "size": 48,
+      "name": "WRITE_358",
+      "insn_count": 45,
+      "cfg_hash": "0458e0bc7a9365ba"
+    },
+    {
+      "va": "0x21a40",
+      "size": 47,
+      "name": "WRITE_311",
+      "insn_count": 22,
+      "cfg_hash": "32ab415b0c9271be"
+    },
+    {
+      "va": "0x21b59",
+      "size": 42,
+      "name": "WRITE_310",
+      "insn_count": 18,
+      "cfg_hash": "4529c48eb74003a1"
+    },
+    {
+      "va": "0x21caa",
+      "size": 136,
+      "name": "WRITE_309",
+      "insn_count": 56,
+      "cfg_hash": "44437c42c38676dc"
+    },
+    {
+      "va": "0x220ba",
+      "size": 26,
+      "name": "WRITE_240",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x22829",
+      "size": 33,
+      "name": "WRITE_93",
+      "insn_count": 11,
+      "cfg_hash": "1d11675182f653cd"
+    },
+    {
+      "va": "0x23534",
+      "size": 3,
+      "name": "nullsub_35",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x23537",
+      "size": 68,
+      "name": "WRITE_378",
+      "insn_count": 76,
+      "cfg_hash": "058e6c15b6925abd"
+    },
+    {
+      "va": "0x23b27",
+      "size": 126,
+      "name": "DIALOGOPEN",
+      "insn_count": 19,
+      "cfg_hash": "c4d2ee246049c2cb"
+    },
+    {
+      "va": "0x23f3f",
+      "size": 130,
+      "name": "WRITE_292",
+      "insn_count": 73,
+      "cfg_hash": "8c53e88314e528cb"
+    },
+    {
+      "va": "0x23fc1",
+      "size": 28,
+      "name": "DIALOGSAVEAS",
+      "insn_count": 14,
+      "cfg_hash": "70549cdde15fd036"
+    },
+    {
+      "va": "0x24562",
+      "size": 133,
+      "name": "WRITE_362",
+      "insn_count": 49,
+      "cfg_hash": "383176c66ad70ab0"
+    },
+    {
+      "va": "0x245e7",
+      "size": 56,
+      "name": "WRITE_350",
+      "insn_count": 24,
+      "cfg_hash": "8b3d58307616fc9a"
+    },
+    {
+      "va": "0x2461f",
+      "size": 89,
+      "name": "WRITE_92",
+      "insn_count": 66,
+      "cfg_hash": "d4510d789c0bf10f"
+    },
+    {
+      "va": "0x24678",
+      "size": 106,
+      "name": "WRITE_335",
+      "insn_count": 44,
+      "cfg_hash": "fe53ded688498ed4"
+    },
+    {
+      "va": "0x24a10",
+      "size": 80,
+      "name": "BROADCASTCHILDENUM",
+      "insn_count": 34,
+      "cfg_hash": "7ecb6dbbfe25099b"
+    },
+    {
+      "va": "0x24a60",
+      "size": 81,
+      "name": "WRITE_75",
+      "insn_count": 34,
+      "cfg_hash": "eeb10cc6036ebaf3"
+    },
+    {
+      "va": "0x24e60",
+      "size": 90,
+      "name": "WRITE_361",
+      "insn_count": 37,
+      "cfg_hash": "2a82d515035604d7"
+    },
+    {
+      "va": "0x24f9c",
+      "size": 1,
+      "name": "nullsub_36",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x25020",
+      "size": 24,
+      "name": "WRITE_84",
+      "insn_count": 13,
+      "cfg_hash": "c23cb5137a624dcc"
+    },
+    {
+      "va": "0x25038",
+      "size": 44,
+      "name": "WRITE_184",
+      "insn_count": 19,
+      "cfg_hash": "b6c0d6edcd6cafae"
+    },
+    {
+      "va": "0x25c80",
+      "size": 35,
+      "name": "WRITE_306",
+      "insn_count": 23,
+      "cfg_hash": "2c435ce344a08eba"
+    },
+    {
+      "va": "0x27851",
+      "size": 1,
+      "name": "LOCALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27853",
+      "size": 1,
+      "name": "LOCALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27854",
+      "size": 1,
+      "name": "LOCALCOMPACT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27855",
+      "size": 1,
+      "name": "GLOBALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27857",
+      "size": 1,
+      "name": "GLOBALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27858",
+      "size": 1,
+      "name": "GLOBALLOCK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2786b",
+      "size": 1,
+      "name": "GETTEMPFILENAME",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27870",
+      "size": 1,
+      "name": "SETBKCOLOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27874",
+      "size": 1,
+      "name": "SETTEXTCOLOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2787c",
+      "size": 1,
+      "name": "PATBLT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27883",
+      "size": 1,
+      "name": "SELECTOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27884",
+      "size": 1,
+      "name": "CREATEBITMAP",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27887",
+      "size": 1,
+      "name": "CREATECOMPATIBLEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x2788e",
+      "size": 1,
+      "name": "DELETEOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278a3",
+      "size": 1,
+      "name": "SETTIMER",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278ad",
+      "size": 1,
+      "name": "ENABLEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278ae",
+      "size": 1,
+      "name": "ISWINDOWENABLED",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278b0",
+      "size": 1,
+      "name": "SETWINDOWTEXT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278b3",
+      "size": 1,
+      "name": "CREATEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278b6",
+      "size": 1,
+      "name": "ISWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278b8",
+      "size": 1,
+      "name": "DESTROYWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278be",
+      "size": 1,
+      "name": "GETACTIVEWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278c2",
+      "size": 1,
+      "name": "GETDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278c4",
+      "size": 1,
+      "name": "SETCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278c6",
+      "size": 1,
+      "name": "SHOWCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278c7",
+      "size": 1,
+      "name": "SETRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278d0",
+      "size": 1,
+      "name": "DIALOGBOX",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278d2",
+      "size": 1,
+      "name": "CREATEDIALOG",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278e0",
+      "size": 1,
+      "name": "GETKEYSTATE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278e2",
+      "size": 1,
+      "name": "GETMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278e4",
+      "size": 1,
+      "name": "SENDMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278e5",
+      "size": 1,
+      "name": "TRANSLATEMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278e6",
+      "size": 1,
+      "name": "DISPATCHMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278e8",
+      "size": 1,
+      "name": "INVALIDATERECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278e9",
+      "size": 1,
+      "name": "VALIDATERECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278ec",
+      "size": 1,
+      "name": "OPENCLIPBOARD",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278ed",
+      "size": 1,
+      "name": "CLOSECLIPBOARD",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x278fa",
+      "size": 1,
+      "name": "LOADCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x27910",
+      "size": 1,
+      "name": "ANSITOOEM",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

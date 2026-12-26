@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "CALENDAR.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/CALENDAR.EXE",
+  "size": 37360,
+  "sha256": "eeddb61dfc110c174d55faaa7816a83b225012c6c680daf9ff796656f7a54acb",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 196,
+    "exeFlags": "0x46",
+    "expectedWinVer": "0x6c5",
+    "entryPoint": "1:47c",
+    "initialStack": "a:0",
+    "segmentCount": 10,
+    "moduleRefCount": 3,
+    "moduleName": "CALENDAR",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.416Z"
+}

@@ -1,0 +1,645 @@
+{
+  "schemaVersion": 2,
+  "binary": "dwmcore.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/dwmcore.dll",
+  "ntfsPath": "Windows/System32/dwmcore.dll",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:13.209Z",
+  "pe": {
+    "sha256": "aae368256ae19e9f284bb1bfac2bb44a9b82b9dfcb8266fae0710b04f87b3769",
+    "fileSize": 3096576,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1176311473,
+    "sizeOfImage": 3125248,
+    "imageBase": "0x10000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 282,
+    "exports": 6
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcp_win.dll",
+      "functions": [
+        "?_Random_device@std@@YAIXZ"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-string-l1-1-0.dll",
+      "functions": [
+        "memset",
+        "memmove_s",
+        "wcsncmp"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-math-l1-1-0.dll",
+      "functions": [
+        "fmaxf",
+        "_isnan",
+        "_finite",
+        "fminf"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "functions": [
+        "_initterm",
+        "_initterm_e"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "functions": [
+        "_o__hypot",
+        "_o__initialize_narrow_environment",
+        "_o__initialize_onexit_table",
+        "_o__invalid_parameter_noinfo",
+        "_o__invalid_parameter_noinfo_noreturn",
+        "_o__purecall",
+        "_o__recalloc",
+        "_o__register_onexit_function",
+        "_o__seh_filter_dll",
+        "_o__execute_onexit_table",
+        "memmove",
+        "_o_abort",
+        "_o_ceil",
+        "_o_floor",
+        "_o_free",
+        "_o_log2f",
+        "_o_modf",
+        "_o_qsort",
+        "_o_rand",
+        "_o_strcpy_s",
+        "_o_strtoul",
+        "_o_toupper",
+        "_o_wcscpy_s",
+        "wcschr",
+        "wcsstr",
+        "_except_handler4_common",
+        "_o__errno",
+        "_o__crt_atexit",
+        "_o__configure_narrow_argv",
+        "_o__CItan",
+        "_o__CIsqrt",
+        "_o__CIsin",
+        "_o__CIpow",
+        "_o__CIlog10",
+        "_o__CIlog",
+        "_o__CIfmod",
+        "_o__CIexp",
+        "_o__CIcos",
+        "_o__CIatan2",
+        "_o__CIatan",
+        "_o__CIasin",
+        "_o__CIacos",
+        "_o__cexit",
+        "_o___stdio_common_vswprintf_s",
+        "_o___stdio_common_vswprintf",
+        "_o___stdio_common_vsprintf",
+        "_o___std_type_info_destroy_list",
+        "__CxxFrameHandler3",
+        "_CxxThrowException",
+        "memcmp",
+        "memcpy"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetModuleFileNameA",
+        "GetProcAddress",
+        "FreeLibrary",
+        "GetModuleHandleW",
+        "GetModuleHandleExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "functions": [
+        "DeleteCriticalSection",
+        "LeaveCriticalSection",
+        "SetWaitableTimer",
+        "CreateEventExW",
+        "CreateSemaphoreExW",
+        "ReleaseMutex",
+        "WaitForSingleObjectEx",
+        "CancelWaitableTimer",
+        "OpenSemaphoreW",
+        "InitializeCriticalSectionEx",
+        "OpenEventW",
+        "InitializeSRWLock",
+        "SetWaitableTimerEx",
+        "ReleaseSRWLockShared",
+        "WaitForSingleObject",
+        "ReleaseSemaphore",
+        "ResetEvent",
+        "AcquireSRWLockExclusive",
+        "InitializeCriticalSection",
+        "InitializeCriticalSectionAndSpinCount",
+        "AcquireSRWLockShared",
+        "ReleaseSRWLockExclusive",
+        "SleepEx",
+        "CreateEventW",
+        "EnterCriticalSection",
+        "SetEvent",
+        "CreateMutexExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "functions": [
+        "GetProcessHeap",
+        "HeapFree",
+        "HeapAlloc",
+        "HeapReAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "SetLastError",
+        "UnhandledExceptionFilter",
+        "GetLastError",
+        "SetUnhandledExceptionFilter",
+        "RaiseException"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-l1-2-0.dll",
+      "functions": [
+        "SubmitThreadpoolWork",
+        "CloseThreadpoolWork",
+        "WaitForThreadpoolWorkCallbacks",
+        "CreateThreadpoolTimer",
+        "SetThreadpoolTimer",
+        "CreateThreadpoolWork",
+        "CloseThreadpoolTimer",
+        "WaitForThreadpoolTimerCallbacks"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "SetThreadPriority",
+        "ResumeThread",
+        "GetCurrentThread",
+        "GetCurrentProcess",
+        "TerminateThread",
+        "ProcessIdToSessionId",
+        "TerminateProcess",
+        "TlsGetValue",
+        "TlsAlloc",
+        "TlsFree",
+        "CreateThread",
+        "GetCurrentProcessId",
+        "GetCurrentThreadId",
+        "OpenProcessToken",
+        "GetThreadId",
+        "TlsSetValue"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "functions": [
+        "FormatMessageW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "functions": [
+        "DebugBreak",
+        "OutputDebugStringA",
+        "OutputDebugStringW",
+        "IsDebuggerPresent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "DuplicateHandle",
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-0.dll",
+      "functions": [
+        "PulseEvent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-3.dll",
+      "functions": [
+        "SetThreadDescription"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-1.dll",
+      "functions": [
+        "WaitForMultipleObjects",
+        "CreateWaitableTimerW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventUnregister",
+        "EventSetInformation",
+        "EventWriteTransfer",
+        "EventActivityIdControl",
+        "EventProviderEnabled",
+        "EventEnabled",
+        "EventRegister"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetTickCount64",
+        "GetSystemInfo",
+        "GetVersionExW",
+        "GetSystemTimeAsFileTime",
+        "GetTickCount"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "EtwCheckCoverage",
+        "NtPowerInformation",
+        "RtlPublishWnfStateData",
+        "NtSetInformationProcess",
+        "RtlUnsubscribeWnfStateChangeNotification",
+        "RtlSubscribeWnfStateChangeNotification",
+        "RtlInsertElementGenericTable",
+        "RtlInitializeGenericTable",
+        "RtlDeleteElementGenericTable",
+        "RtlEnumerateGenericTableWithoutSplaying",
+        "RtlFreeHeap",
+        "RtlLookupElementGenericTable",
+        "RtlAcquireSRWLockExclusive",
+        "RtlReleaseSRWLockExclusive",
+        "NtQuerySystemInformation",
+        "RtlInitializeSRWLock",
+        "RtlAllocateHeap",
+        "DbgPrintEx",
+        "NtCreateSection",
+        "NtMapViewOfSection",
+        "NtUnmapViewOfSection",
+        "DbgPrompt",
+        "RtlInitUnicodeString",
+        "NtOpenDirectoryObject",
+        "NtQueryDirectoryObject",
+        "RtlInitializeBitMap",
+        "RtlSetBits"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-2-0.dll",
+      "functions": [
+        "RtlCompareMemory"
+      ]
+    },
+    {
+      "dll": "api-ms-win-power-base-l1-1-0.dll",
+      "functions": [
+        "CallNtPowerInformation"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-2.dll",
+      "functions": [
+        "RaiseFailFastException"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-realtime-l1-1-0.dll",
+      "functions": [
+        "QueryThreadCycleTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-psapi-l1-1-0.dll",
+      "functions": [
+        "K32GetProcessMemoryInfo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-0.dll",
+      "functions": [
+        "GetSystemTimePreciseAsFileTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter",
+        "QueryPerformanceFrequency"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "Sleep",
+        "InitOnceBeginInitialize",
+        "InitOnceComplete"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "functions": [
+        "UnmapViewOfFile",
+        "CreateFileMappingW",
+        "OpenFileMappingW",
+        "MapViewOfFile"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": [
+        "CompareStringOrdinal"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-1.dll",
+      "functions": [
+        "LoadLibraryW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": [
+        "LocalAlloc",
+        "LocalFree"
+      ]
+    },
+    {
+      "dll": "OLEAUT32.dll",
+      "functions": [
+        "#6"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-error-l1-1-0.dll",
+      "functions": [
+        "SetRestrictedErrorInfo",
+        "GetRestrictedErrorInfo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegGetValueA",
+        "RegOpenKeyExW",
+        "RegCloseKey",
+        "RegQueryValueExW",
+        "RegGetValueW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-interlocked-l1-1-0.dll",
+      "functions": [
+        "QueryDepthSList",
+        "InitializeSListHead",
+        "InterlockedPopEntrySList",
+        "InterlockedPushEntrySList",
+        "InterlockedFlushSList"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-string-l1-1-0.dll",
+      "functions": [
+        "WindowsCreateStringReference"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-l1-1-0.dll",
+      "functions": [
+        "RoGetActivationFactory"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-1-0.dll",
+      "functions": [
+        "RtlCaptureStackBackTrace"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-3.dll",
+      "functions": [
+        "TerminateProcessOnMemoryExhaustion"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "IsProcessorFeaturePresent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-dx-d3dkmt-l1-1-0.dll",
+      "functions": [
+        "GdiEntry13",
+        "#1004",
+        "D3DKMTQueryAdapterInfo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-dx-d3dkmt-l1-1-3.dll",
+      "functions": [
+        "#1015"
+      ]
+    },
+    {
+      "dll": "dxgi.dll",
+      "functions": [
+        "CreateDXGIFactory2",
+        "CreateDXGIFactory1"
+      ]
+    },
+    {
+      "dll": "d2d1.dll",
+      "functions": [
+        "#1",
+        "#5",
+        "#4",
+        "#2",
+        "#3"
+      ]
+    },
+    {
+      "dll": "win32u.dll",
+      "functions": [
+        "NtDCompositionGetFrameSurfaceUpdates",
+        "NtCloseCompositionInputSink",
+        "NtSetCompositionSurfaceDirectFlipState",
+        "NtSetCompositionSurfaceIndependentFlipInfo",
+        "NtSetCompositionSurfaceStatistics",
+        "NtValidateCompositionSurfaceHandle",
+        "NtQueryCompositionSurfaceRenderingRealization",
+        "NtSetCompositionSurfaceAnalogExclusive",
+        "NtDCompositionGetFrameLegacyTokens",
+        "NtTokenManagerThread",
+        "NtQueryCompositionSurfaceBinding",
+        "NtOpenCompositionSurfaceSwapChainHandleInfo",
+        "NtTokenManagerOpenSectionAndEvents",
+        "NtOpenCompositionSurfaceDirtyRegion",
+        "NtOpenCompositionSurfaceSectionInfo",
+        "NtDCompositionGetConnectionBatch",
+        "NtQueryCompositionSurfaceHDRMetaData",
+        "NtSetCompositionSurfaceBufferUsage",
+        "NtDCompositionDiscardFrame",
+        "NtDCompositionGetFrameStatistics",
+        "NtDCompositionUpdatePointerCapture",
+        "NtDCompositionRetireFrame",
+        "NtDCompositionConfirmFrame",
+        "NtQueryCompositionInputSink",
+        "NtQueryCompositionInputSinkLuid",
+        "NtDCompositionBeginFrame",
+        "NtQueryCompositionInputQueueAndTransform",
+        "NtTokenManagerConfirmOutstandingAnalogToken",
+        "NtTokenManagerGetAnalogExclusiveTokenEvent",
+        "NtTokenManagerGetAnalogExclusiveSurfaceUpdates",
+        "NtDCompositionSubmitDWMBatch",
+        "NtDCompositionCreateConnection",
+        "NtDCompositionDestroyConnection",
+        "NtUpdateInputSinkTransforms",
+        "NtDCompositionReferenceSharedResourceOnDwmChannel",
+        "NtDCompositionDestroyChannel",
+        "NtDCompositionCreateDwmChannel",
+        "NtDuplicateCompositionInputSink",
+        "NtQueryCompositionInputIsImplicit"
+      ]
+    },
+    {
+      "dll": "dcomp.dll",
+      "functions": []
+    },
+    {
+      "dll": "CoreMessaging.dll",
+      "functions": [
+        "CoreUICreateEx",
+        "CoreUICallSend",
+        "CoreUICallReceive",
+        "CoreUICreate",
+        "CoreUICallCreateEndpointHost",
+        "CoreUICallCreateConversationHost"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-lsalookup-l2-1-0.dll",
+      "functions": [
+        "LookupPrivilegeValueW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "functions": [
+        "PrivilegeCheck"
+      ]
+    },
+    {
+      "dll": "RPCRT4.dll",
+      "functions": [
+        "RpcBindingFromStringBindingW",
+        "NdrClientCall4",
+        "RpcStringFreeW",
+        "RpcStringBindingComposeW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    },
+    {
+      "dll": "d3d11.dll",
+      "functions": [
+        "D3D11CreateDevice"
+      ]
+    },
+    {
+      "dll": "D3DCOMPILER_47.dll",
+      "functions": [
+        "D3DCreateLinker",
+        "D3DLoadModule",
+        "D3DCreateFunctionLinkingGraph"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "functions": [
+        "ApiSetQueryApiSetPresence"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "name": "MilCompositionEngine_GetComposedEventId"
+    },
+    {
+      "ordinal": 2,
+      "name": "MilCompositionEngine_Initialize"
+    },
+    {
+      "ordinal": 3,
+      "name": "MilCompositionEngine_Uninitialize"
+    },
+    {
+      "ordinal": 4,
+      "name": "MilConnection_CreateChannel"
+    },
+    {
+      "ordinal": 5,
+      "name": "MilTransport_AddRef"
+    },
+    {
+      "ordinal": 6,
+      "name": "MilTransport_Release"
+    }
+  ]
+}

@@ -1,0 +1,3053 @@
+{
+  "schemaVersion": 2,
+  "os": "win95",
+  "binary": "user32.dll",
+  "guestPath": "WINDOWS/SYSTEM/USER32.DLL",
+  "sourceKind": "vext-fat16-selective",
+  "sourcePacks": [
+    "user32-dll.vpack.br"
+  ],
+  "size": 44544,
+  "sha256": "4362e3011d1011fc118fa79bf1d565a63a94591ef543b9c73191e4b99220464f",
+  "format": "PE32",
+  "pe": {
+    "sha256": "4362e3011d1011fc118fa79bf1d565a63a94591ef543b9c73191e4b99220464f",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 805168227,
+    "sizeOfImage": 61440,
+    "imageBase": "0xbff60000"
+  },
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 805168227,
+    "sizeOfImage": 61440,
+    "imageBase": "0xbff60000",
+    "entryPoint": "0x37b0",
+    "subsystem": 2,
+    "characteristics": "0x210e",
+    "sectionCount": 6,
+    "sections": [
+      ".text",
+      ".data",
+      ".idata",
+      ".edata",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "KERNEL32.dll",
+      "GDI32.dll"
+    ]
+  },
+  "summary": {
+    "sections": 6,
+    "importedDlls": 2,
+    "imports": 86,
+    "exports": 580
+  },
+  "imports": [
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "SMapLS_IP_EBP_12",
+        "SMapLS_IP_EBP_32",
+        "SMapLS_IP_EBP_28",
+        "MapHInstLS",
+        "#89",
+        "FT_Exit12",
+        "FT_Exit20",
+        "FT_Exit16",
+        "FT_Exit4",
+        "FT_Exit24",
+        "SMapLS_IP_EBP_8",
+        "FT_Exit32",
+        "FT_Exit8",
+        "FT_Exit28",
+        "MapSL",
+        "SUnMapLS_IP_EBP_12",
+        "SUnMapLS_IP_EBP_20",
+        "SUnMapLS_IP_EBP_16",
+        "SUnMapLS_IP_EBP_32",
+        "SUnMapLS_IP_EBP_28",
+        "#41",
+        "#90",
+        "SUnMapLS_IP_EBP_8",
+        "FT_Thunk",
+        "SUnMapLS",
+        "MapHInstLS_PN",
+        "#38",
+        "#39",
+        "#97",
+        "#86",
+        "#51",
+        "#92",
+        "#93",
+        "GetProcAddress",
+        "LoadLibraryA",
+        "GetCurrentThreadId",
+        "GlobalFree",
+        "WideCharToMultiByte",
+        "SMapLS_IP_EBP_20",
+        "SMapLS_IP_EBP_16",
+        "CompareStringA",
+        "IsValidLocale",
+        "LCMapStringA",
+        "SetLastError",
+        "LocalFree",
+        "LocalAlloc",
+        "IsBadWritePtr",
+        "IsBadStringPtrA",
+        "lstrlenA",
+        "GetUserDefaultLCID",
+        "IsBadReadPtr",
+        "IsDBCSLeadByteEx",
+        "GetStringTypeA",
+        "FreeLibrary",
+        "GetModuleHandleA",
+        "#98",
+        "MapLS",
+        "#16",
+        "FT_Prolog",
+        "#12",
+        "FT_Exit48",
+        "#33",
+        "#11",
+        "#15",
+        "#13",
+        "#10",
+        "Callback16",
+        "#46",
+        "GlobalLock",
+        "UnMapSLFixArray",
+        "K32Thk1632Prolog",
+        "Callback20",
+        "K32Thk1632Epilog",
+        "MapSLFix",
+        "GlobalUnlock",
+        "SMapLS",
+        "#45",
+        "#43",
+        "#17",
+        "GlobalAlloc",
+        "#14"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "SetWinMetaFileBits",
+        "GetWinMetaFileBits",
+        "SetMetaFileBitsEx",
+        "PlayEnhMetaFile",
+        "TranslateCharsetInfo"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "rva": "0x12a1",
+      "name": "ActivateKeyboardLayout"
+    },
+    {
+      "ordinal": 2,
+      "rva": "0x4ec0",
+      "name": "AdjustWindowRect"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x152f",
+      "name": "AdjustWindowRectEx"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0x1d8c",
+      "name": "AnyPopup"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x3c0b",
+      "name": "AppendMenuA"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0x102f",
+      "name": "AppendMenuW"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0x2357",
+      "name": "ArrangeIconicWindows"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0x2487",
+      "name": "AttachThreadInput"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x232f",
+      "name": "BeginDeferWindowPos"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0x173f",
+      "name": "BeginPaint"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0x2399",
+      "name": "BringWindowToTop"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0x3e1e",
+      "name": "BroadcastSystemMessage"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0x101d",
+      "name": "CalcChildScroll"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0x3e29",
+      "name": "CallMsgFilter"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0x3e29",
+      "name": "CallMsgFilterA"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0x101d",
+      "name": "CallMsgFilterW"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0x3e32",
+      "name": "CallNextHookEx"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0x4e40",
+      "name": "CallWindowProcA"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x1038",
+      "name": "CallWindowProcW"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0x2f79",
+      "name": "CascadeChildWindows"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x2999",
+      "name": "CascadeWindows"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x1f6e",
+      "name": "ChangeClipboardChain"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x303e",
+      "name": "ChangeDisplaySettingsA"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0x101d",
+      "name": "ChangeDisplaySettingsW"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0x114d",
+      "name": "ChangeMenuA"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x1038",
+      "name": "ChangeMenuW"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0x4040",
+      "name": "CharLowerA"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x419c",
+      "name": "CharLowerBuffA"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x101d",
+      "name": "CharLowerBuffW"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x1014",
+      "name": "CharLowerW"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x406a",
+      "name": "CharNextA"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0x40a1",
+      "name": "CharNextExA"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0x1026",
+      "name": "CharNextExW"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x1014",
+      "name": "CharNextW"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x40f5",
+      "name": "CharPrevA"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0x413d",
+      "name": "CharPrevExA"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0x102f",
+      "name": "CharPrevExW"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0x101d",
+      "name": "CharPrevW"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0x4af8",
+      "name": "CharToOemA"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x4afd",
+      "name": "CharToOemBuffA"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0x1026",
+      "name": "CharToOemBuffW"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0x101d",
+      "name": "CharToOemW"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0x4055",
+      "name": "CharUpperA"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x41c2",
+      "name": "CharUpperBuffA"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x101d",
+      "name": "CharUpperBuffW"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0x1014",
+      "name": "CharUpperW"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x1681",
+      "name": "CheckDlgButton"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0x2b96",
+      "name": "CheckMenuItem"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0x2bc4",
+      "name": "CheckMenuRadioItem"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0x16a0",
+      "name": "CheckRadioButton"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0x4ea3",
+      "name": "ChildWindowFromPoint"
+    },
+    {
+      "ordinal": 52,
+      "rva": "0x1e0c",
+      "name": "ChildWindowFromPointEx"
+    },
+    {
+      "ordinal": 53,
+      "rva": "0x1000",
+      "name": "ClientThreadConnect"
+    },
+    {
+      "ordinal": 54,
+      "rva": "0x465f",
+      "name": "ClientToScreen"
+    },
+    {
+      "ordinal": 55,
+      "rva": "0x1cea",
+      "name": "ClipCursor"
+    },
+    {
+      "ordinal": 56,
+      "rva": "0x2b48",
+      "name": "CloseClipboard"
+    },
+    {
+      "ordinal": 57,
+      "rva": "0x1014",
+      "name": "CloseDesktop"
+    },
+    {
+      "ordinal": 58,
+      "rva": "0x238d",
+      "name": "CloseWindow"
+    },
+    {
+      "ordinal": 59,
+      "rva": "0x1014",
+      "name": "CloseWindowStation"
+    },
+    {
+      "ordinal": 60,
+      "rva": "0x10a5",
+      "name": "CopyAcceleratorTableA"
+    },
+    {
+      "ordinal": 61,
+      "rva": "0x1026",
+      "name": "CopyAcceleratorTableW"
+    },
+    {
+      "ordinal": 62,
+      "rva": "0x4f65",
+      "name": "CopyIcon"
+    },
+    {
+      "ordinal": 63,
+      "rva": "0x4f70",
+      "name": "CopyImage"
+    },
+    {
+      "ordinal": 64,
+      "rva": "0x4993",
+      "name": "CopyRect"
+    },
+    {
+      "ordinal": 65,
+      "rva": "0x4413",
+      "name": "CountClipboardFormats"
+    },
+    {
+      "ordinal": 66,
+      "rva": "0x10ae",
+      "name": "CreateAcceleratorTableA"
+    },
+    {
+      "ordinal": 67,
+      "rva": "0x101d",
+      "name": "CreateAcceleratorTableW"
+    },
+    {
+      "ordinal": 68,
+      "rva": "0x1d58",
+      "name": "CreateCaret"
+    },
+    {
+      "ordinal": 69,
+      "rva": "0x12c2",
+      "name": "CreateCursor"
+    },
+    {
+      "ordinal": 70,
+      "rva": "0x1041",
+      "name": "CreateDesktopA"
+    },
+    {
+      "ordinal": 71,
+      "rva": "0x1041",
+      "name": "CreateDesktopW"
+    },
+    {
+      "ordinal": 72,
+      "rva": "0x1189",
+      "name": "CreateDialogIndirectParamA"
+    },
+    {
+      "ordinal": 73,
+      "rva": "0x1038",
+      "name": "CreateDialogIndirectParamW"
+    },
+    {
+      "ordinal": 74,
+      "rva": "0x2d94",
+      "name": "CreateDialogParamA"
+    },
+    {
+      "ordinal": 75,
+      "rva": "0x1038",
+      "name": "CreateDialogParamW"
+    },
+    {
+      "ordinal": 76,
+      "rva": "0x1308",
+      "name": "CreateIcon"
+    },
+    {
+      "ordinal": 77,
+      "rva": "0x4f3d",
+      "name": "CreateIconFromResource"
+    },
+    {
+      "ordinal": 78,
+      "rva": "0x27fc",
+      "name": "CreateIconFromResourceEx"
+    },
+    {
+      "ordinal": 79,
+      "rva": "0x13c5",
+      "name": "CreateIconIndirect"
+    },
+    {
+      "ordinal": 80,
+      "rva": "0x4edd",
+      "name": "CreateMDIWindowA"
+    },
+    {
+      "ordinal": 81,
+      "rva": "0x1065",
+      "name": "CreateMDIWindowW"
+    },
+    {
+      "ordinal": 82,
+      "rva": "0x207a",
+      "name": "CreateMenu"
+    },
+    {
+      "ordinal": 83,
+      "rva": "0x207e",
+      "name": "CreatePopupMenu"
+    },
+    {
+      "ordinal": 84,
+      "rva": "0x51cf",
+      "name": "CreateWindowExA"
+    },
+    {
+      "ordinal": 85,
+      "rva": "0x106e",
+      "name": "CreateWindowExW"
+    },
+    {
+      "ordinal": 86,
+      "rva": "0x102f",
+      "name": "CreateWindowStationA"
+    },
+    {
+      "ordinal": 87,
+      "rva": "0x102f",
+      "name": "CreateWindowStationW"
+    },
+    {
+      "ordinal": 88,
+      "rva": "0x209a",
+      "name": "DdeAbandonTransaction"
+    },
+    {
+      "ordinal": 89,
+      "rva": "0x2149",
+      "name": "DdeAccessData"
+    },
+    {
+      "ordinal": 90,
+      "rva": "0x211b",
+      "name": "DdeAddData"
+    },
+    {
+      "ordinal": 91,
+      "rva": "0x10d2",
+      "name": "DdeClientTransaction"
+    },
+    {
+      "ordinal": 92,
+      "rva": "0x21ea",
+      "name": "DdeCmpStringHandles"
+    },
+    {
+      "ordinal": 93,
+      "rva": "0x10e4",
+      "name": "DdeConnect"
+    },
+    {
+      "ordinal": 94,
+      "rva": "0x10ed",
+      "name": "DdeConnectList"
+    },
+    {
+      "ordinal": 95,
+      "rva": "0x20de",
+      "name": "DdeCreateDataHandle"
+    },
+    {
+      "ordinal": 96,
+      "rva": "0x218c",
+      "name": "DdeCreateStringHandleA"
+    },
+    {
+      "ordinal": 97,
+      "rva": "0x1026",
+      "name": "DdeCreateStringHandleW"
+    },
+    {
+      "ordinal": 98,
+      "rva": "0x24bd",
+      "name": "DdeDisconnect"
+    },
+    {
+      "ordinal": 99,
+      "rva": "0x24b9",
+      "name": "DdeDisconnectList"
+    },
+    {
+      "ordinal": 100,
+      "rva": "0x248b",
+      "name": "DdeEnableCallback"
+    },
+    {
+      "ordinal": 101,
+      "rva": "0x24c5",
+      "name": "DdeFreeDataHandle"
+    },
+    {
+      "ordinal": 102,
+      "rva": "0x21f2",
+      "name": "DdeFreeStringHandle"
+    },
+    {
+      "ordinal": 103,
+      "rva": "0x2117",
+      "name": "DdeGetData"
+    },
+    {
+      "ordinal": 104,
+      "rva": "0x2173",
+      "name": "DdeGetLastError"
+    },
+    {
+      "ordinal": 105,
+      "rva": "0x1014",
+      "name": "DdeImpersonateClient"
+    },
+    {
+      "ordinal": 106,
+      "rva": "0x2ee8",
+      "name": "DdeInitializeA"
+    },
+    {
+      "ordinal": 107,
+      "rva": "0x102f",
+      "name": "DdeInitializeW"
+    },
+    {
+      "ordinal": 108,
+      "rva": "0x21f6",
+      "name": "DdeKeepStringHandle"
+    },
+    {
+      "ordinal": 109,
+      "rva": "0x20b7",
+      "name": "DdeNameService"
+    },
+    {
+      "ordinal": 110,
+      "rva": "0x2092",
+      "name": "DdePostAdvise"
+    },
+    {
+      "ordinal": 111,
+      "rva": "0x10db",
+      "name": "DdeQueryConvInfo"
+    },
+    {
+      "ordinal": 112,
+      "rva": "0x2422",
+      "name": "DdeQueryNextServer"
+    },
+    {
+      "ordinal": 113,
+      "rva": "0x21b8",
+      "name": "DdeQueryStringA"
+    },
+    {
+      "ordinal": 114,
+      "rva": "0x1038",
+      "name": "DdeQueryStringW"
+    },
+    {
+      "ordinal": 115,
+      "rva": "0x2533",
+      "name": "DdeReconnect"
+    },
+    {
+      "ordinal": 116,
+      "rva": "0x1026",
+      "name": "DdeSetQualityOfService"
+    },
+    {
+      "ordinal": 117,
+      "rva": "0x2096",
+      "name": "DdeSetUserHandle"
+    },
+    {
+      "ordinal": 118,
+      "rva": "0x24c1",
+      "name": "DdeUnaccessData"
+    },
+    {
+      "ordinal": 119,
+      "rva": "0x24b5",
+      "name": "DdeUninitialize"
+    },
+    {
+      "ordinal": 120,
+      "rva": "0x4d9b",
+      "name": "DefDlgProcA"
+    },
+    {
+      "ordinal": 121,
+      "rva": "0x102f",
+      "name": "DefDlgProcW"
+    },
+    {
+      "ordinal": 122,
+      "rva": "0x519b",
+      "name": "DefFrameProcA"
+    },
+    {
+      "ordinal": 123,
+      "rva": "0x1038",
+      "name": "DefFrameProcW"
+    },
+    {
+      "ordinal": 124,
+      "rva": "0x5163",
+      "name": "DefMDIChildProcA"
+    },
+    {
+      "ordinal": 125,
+      "rva": "0x102f",
+      "name": "DefMDIChildProcW"
+    },
+    {
+      "ordinal": 126,
+      "rva": "0x512b",
+      "name": "DefWindowProcA"
+    },
+    {
+      "ordinal": 127,
+      "rva": "0x102f",
+      "name": "DefWindowProcW"
+    },
+    {
+      "ordinal": 128,
+      "rva": "0x14a6",
+      "name": "DeferWindowPos"
+    },
+    {
+      "ordinal": 129,
+      "rva": "0x2228",
+      "name": "DeleteMenu"
+    },
+    {
+      "ordinal": 130,
+      "rva": "0x23c5",
+      "name": "DestroyAcceleratorTable"
+    },
+    {
+      "ordinal": 131,
+      "rva": "0x1d80",
+      "name": "DestroyCaret"
+    },
+    {
+      "ordinal": 132,
+      "rva": "0x4f21",
+      "name": "DestroyCursor"
+    },
+    {
+      "ordinal": 133,
+      "rva": "0x4f21",
+      "name": "DestroyIcon"
+    },
+    {
+      "ordinal": 134,
+      "rva": "0x23b9",
+      "name": "DestroyMenu"
+    },
+    {
+      "ordinal": 135,
+      "rva": "0x2391",
+      "name": "DestroyWindow"
+    },
+    {
+      "ordinal": 136,
+      "rva": "0x117d",
+      "name": "DialogBoxIndirectParamA"
+    },
+    {
+      "ordinal": 137,
+      "rva": "0x1038",
+      "name": "DialogBoxIndirectParamW"
+    },
+    {
+      "ordinal": 138,
+      "rva": "0x2dc9",
+      "name": "DialogBoxParamA"
+    },
+    {
+      "ordinal": 139,
+      "rva": "0x1038",
+      "name": "DialogBoxParamW"
+    },
+    {
+      "ordinal": 140,
+      "rva": "0x3e5f",
+      "name": "DispatchMessageA"
+    },
+    {
+      "ordinal": 141,
+      "rva": "0x1014",
+      "name": "DispatchMessageW"
+    },
+    {
+      "ordinal": 142,
+      "rva": "0x1e36",
+      "name": "DlgDirListA"
+    },
+    {
+      "ordinal": 143,
+      "rva": "0x1e32",
+      "name": "DlgDirListComboBoxA"
+    },
+    {
+      "ordinal": 144,
+      "rva": "0x1038",
+      "name": "DlgDirListComboBoxW"
+    },
+    {
+      "ordinal": 145,
+      "rva": "0x1038",
+      "name": "DlgDirListW"
+    },
+    {
+      "ordinal": 146,
+      "rva": "0x1e65",
+      "name": "DlgDirSelectComboBoxExA"
+    },
+    {
+      "ordinal": 147,
+      "rva": "0x102f",
+      "name": "DlgDirSelectComboBoxExW"
+    },
+    {
+      "ordinal": 148,
+      "rva": "0x1e69",
+      "name": "DlgDirSelectExA"
+    },
+    {
+      "ordinal": 149,
+      "rva": "0x102f",
+      "name": "DlgDirSelectExW"
+    },
+    {
+      "ordinal": 150,
+      "rva": "0x2a55",
+      "name": "DragDetect"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0x2a75",
+      "name": "DragObject"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0x141c",
+      "name": "DrawAnimatedRects"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0x4efe",
+      "name": "DrawCaption"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0x2f95",
+      "name": "DrawCaptionTempA"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0x1041",
+      "name": "DrawCaptionTempW"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0x19f5",
+      "name": "DrawEdge"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0x1ff2",
+      "name": "DrawFocusRect"
+    },
+    {
+      "ordinal": 158,
+      "rva": "0x1000",
+      "name": "DrawFrame"
+    },
+    {
+      "ordinal": 159,
+      "rva": "0x19ef",
+      "name": "DrawFrameControl"
+    },
+    {
+      "ordinal": 160,
+      "rva": "0x4fcb",
+      "name": "DrawIcon"
+    },
+    {
+      "ordinal": 161,
+      "rva": "0x1d20",
+      "name": "DrawIconEx"
+    },
+    {
+      "ordinal": 162,
+      "rva": "0x23b5",
+      "name": "DrawMenuBar"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0x2e40",
+      "name": "DrawStateA"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x1065",
+      "name": "DrawStateW"
+    },
+    {
+      "ordinal": 165,
+      "rva": "0x3c2a",
+      "name": "DrawTextA"
+    },
+    {
+      "ordinal": 166,
+      "rva": "0x1e94",
+      "name": "DrawTextExA"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0x1041",
+      "name": "DrawTextExW"
+    },
+    {
+      "ordinal": 168,
+      "rva": "0x1038",
+      "name": "DrawTextW"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0x1000",
+      "name": "EditWndProc"
+    },
+    {
+      "ordinal": 170,
+      "rva": "0x1d90",
+      "name": "EmptyClipboard"
+    },
+    {
+      "ordinal": 171,
+      "rva": "0x2b9e",
+      "name": "EnableMenuItem"
+    },
+    {
+      "ordinal": 172,
+      "rva": "0x2210",
+      "name": "EnableScrollBar"
+    },
+    {
+      "ordinal": 173,
+      "rva": "0x1f66",
+      "name": "EnableWindow"
+    },
+    {
+      "ordinal": 174,
+      "rva": "0x2395",
+      "name": "EndDeferWindowPos"
+    },
+    {
+      "ordinal": 175,
+      "rva": "0x1abe",
+      "name": "EndDialog"
+    },
+    {
+      "ordinal": 176,
+      "rva": "0x1790",
+      "name": "EndPaint"
+    },
+    {
+      "ordinal": 177,
+      "rva": "0x2f2d",
+      "name": "EndTask"
+    },
+    {
+      "ordinal": 178,
+      "rva": "0x4c6b",
+      "name": "EnumChildWindows"
+    },
+    {
+      "ordinal": 179,
+      "rva": "0x233f",
+      "name": "EnumClipboardFormats"
+    },
+    {
+      "ordinal": 180,
+      "rva": "0x1026",
+      "name": "EnumDesktopWindows"
+    },
+    {
+      "ordinal": 181,
+      "rva": "0x1026",
+      "name": "EnumDesktopsA"
+    },
+    {
+      "ordinal": 182,
+      "rva": "0x1026",
+      "name": "EnumDesktopsW"
+    },
+    {
+      "ordinal": 183,
+      "rva": "0x3066",
+      "name": "EnumDisplaySettingsA"
+    },
+    {
+      "ordinal": 184,
+      "rva": "0x1026",
+      "name": "EnumDisplaySettingsW"
+    },
+    {
+      "ordinal": 185,
+      "rva": "0x301f",
+      "name": "EnumPropsA"
+    },
+    {
+      "ordinal": 186,
+      "rva": "0x2ea9",
+      "name": "EnumPropsExA"
+    },
+    {
+      "ordinal": 187,
+      "rva": "0x1026",
+      "name": "EnumPropsExW"
+    },
+    {
+      "ordinal": 188,
+      "rva": "0x101d",
+      "name": "EnumPropsW"
+    },
+    {
+      "ordinal": 189,
+      "rva": "0x4c73",
+      "name": "EnumThreadWindows"
+    },
+    {
+      "ordinal": 190,
+      "rva": "0x101d",
+      "name": "EnumWindowStationsA"
+    },
+    {
+      "ordinal": 191,
+      "rva": "0x101d",
+      "name": "EnumWindowStationsW"
+    },
+    {
+      "ordinal": 192,
+      "rva": "0x4c5e",
+      "name": "EnumWindows"
+    },
+    {
+      "ordinal": 193,
+      "rva": "0x4ace",
+      "name": "EqualRect"
+    },
+    {
+      "ordinal": 194,
+      "rva": "0x1f72",
+      "name": "ExcludeUpdateRgn"
+    },
+    {
+      "ordinal": 195,
+      "rva": "0x21ee",
+      "name": "ExitWindowsEx"
+    },
+    {
+      "ordinal": 196,
+      "rva": "0x2038",
+      "name": "FillRect"
+    },
+    {
+      "ordinal": 197,
+      "rva": "0x4e98",
+      "name": "FindWindowA"
+    },
+    {
+      "ordinal": 198,
+      "rva": "0x1584",
+      "name": "FindWindowExA"
+    },
+    {
+      "ordinal": 199,
+      "rva": "0x102f",
+      "name": "FindWindowExW"
+    },
+    {
+      "ordinal": 200,
+      "rva": "0x101d",
+      "name": "FindWindowW"
+    },
+    {
+      "ordinal": 201,
+      "rva": "0x1f62",
+      "name": "FlashWindow"
+    },
+    {
+      "ordinal": 202,
+      "rva": "0x202c",
+      "name": "FrameRect"
+    },
+    {
+      "ordinal": 203,
+      "rva": "0x10b7",
+      "name": "FreeDDElParam"
+    },
+    {
+      "ordinal": 204,
+      "rva": "0x47aa",
+      "name": "GetActiveWindow"
+    },
+    {
+      "ordinal": 205,
+      "rva": "0x23b1",
+      "name": "GetAsyncKeyState"
+    },
+    {
+      "ordinal": 206,
+      "rva": "0x47b1",
+      "name": "GetCapture"
+    },
+    {
+      "ordinal": 207,
+      "rva": "0x4406",
+      "name": "GetCaretBlinkTime"
+    },
+    {
+      "ordinal": 208,
+      "rva": "0x1daa",
+      "name": "GetCaretPos"
+    },
+    {
+      "ordinal": 209,
+      "rva": "0x3b6f",
+      "name": "GetClassInfoA"
+    },
+    {
+      "ordinal": 210,
+      "rva": "0x11b9",
+      "name": "GetClassInfoExA"
+    },
+    {
+      "ordinal": 211,
+      "rva": "0x1026",
+      "name": "GetClassInfoExW"
+    },
+    {
+      "ordinal": 212,
+      "rva": "0x1026",
+      "name": "GetClassInfoW"
+    },
+    {
+      "ordinal": 213,
+      "rva": "0x4bf4",
+      "name": "GetClassLongA"
+    },
+    {
+      "ordinal": 214,
+      "rva": "0x101d",
+      "name": "GetClassLongW"
+    },
+    {
+      "ordinal": 215,
+      "rva": "0x1714",
+      "name": "GetClassNameA"
+    },
+    {
+      "ordinal": 216,
+      "rva": "0x1026",
+      "name": "GetClassNameW"
+    },
+    {
+      "ordinal": 217,
+      "rva": "0x4bed",
+      "name": "GetClassWord"
+    },
+    {
+      "ordinal": 218,
+      "rva": "0x45ad",
+      "name": "GetClientRect"
+    },
+    {
+      "ordinal": 219,
+      "rva": "0x224c",
+      "name": "GetClipCursor"
+    },
+    {
+      "ordinal": 220,
+      "rva": "0x1165",
+      "name": "GetClipboardData"
+    },
+    {
+      "ordinal": 221,
+      "rva": "0x1710",
+      "name": "GetClipboardFormatNameA"
+    },
+    {
+      "ordinal": 222,
+      "rva": "0x1026",
+      "name": "GetClipboardFormatNameW"
+    },
+    {
+      "ordinal": 223,
+      "rva": "0x4754",
+      "name": "GetClipboardOwner"
+    },
+    {
+      "ordinal": 224,
+      "rva": "0x475b",
+      "name": "GetClipboardViewer"
+    },
+    {
+      "ordinal": 225,
+      "rva": "0x2076",
+      "name": "GetCursor"
+    },
+    {
+      "ordinal": 226,
+      "rva": "0x1db0",
+      "name": "GetCursorPos"
+    },
+    {
+      "ordinal": 227,
+      "rva": "0x235f",
+      "name": "GetDC"
+    },
+    {
+      "ordinal": 228,
+      "rva": "0x1fa6",
+      "name": "GetDCEx"
+    },
+    {
+      "ordinal": 229,
+      "rva": "0x4746",
+      "name": "GetDesktopWindow"
+    },
+    {
+      "ordinal": 230,
+      "rva": "0x43c1",
+      "name": "GetDialogBaseUnits"
+    },
+    {
+      "ordinal": 231,
+      "rva": "0x4550",
+      "name": "GetDlgCtrlID"
+    },
+    {
+      "ordinal": 232,
+      "rva": "0x4516",
+      "name": "GetDlgItem"
+    },
+    {
+      "ordinal": 233,
+      "rva": "0x3d57",
+      "name": "GetDlgItemInt"
+    },
+    {
+      "ordinal": 234,
+      "rva": "0x1657",
+      "name": "GetDlgItemTextA"
+    },
+    {
+      "ordinal": 235,
+      "rva": "0x102f",
+      "name": "GetDlgItemTextW"
+    },
+    {
+      "ordinal": 236,
+      "rva": "0x43f9",
+      "name": "GetDoubleClickTime"
+    },
+    {
+      "ordinal": 237,
+      "rva": "0x47b8",
+      "name": "GetFocus"
+    },
+    {
+      "ordinal": 238,
+      "rva": "0x478a",
+      "name": "GetForegroundWindow"
+    },
+    {
+      "ordinal": 239,
+      "rva": "0x1377",
+      "name": "GetIconInfo"
+    },
+    {
+      "ordinal": 240,
+      "rva": "0x1009",
+      "name": "GetInputDesktop"
+    },
+    {
+      "ordinal": 241,
+      "rva": "0x1d98",
+      "name": "GetInputState"
+    },
+    {
+      "ordinal": 242,
+      "rva": "0x1026",
+      "name": "GetInternalWindowPos"
+    },
+    {
+      "ordinal": 243,
+      "rva": "0x2c50",
+      "name": "GetKBCodePage"
+    },
+    {
+      "ordinal": 244,
+      "rva": "0x1841",
+      "name": "GetKeyNameTextA"
+    },
+    {
+      "ordinal": 245,
+      "rva": "0x1026",
+      "name": "GetKeyNameTextW"
+    },
+    {
+      "ordinal": 246,
+      "rva": "0x23ad",
+      "name": "GetKeyState"
+    },
+    {
+      "ordinal": 247,
+      "rva": "0x252f",
+      "name": "GetKeyboardLayout"
+    },
+    {
+      "ordinal": 248,
+      "rva": "0x150c",
+      "name": "GetKeyboardLayoutList"
+    },
+    {
+      "ordinal": 249,
+      "rva": "0x181e",
+      "name": "GetKeyboardLayoutNameA"
+    },
+    {
+      "ordinal": 250,
+      "rva": "0x1014",
+      "name": "GetKeyboardLayoutNameW"
+    },
+    {
+      "ordinal": 251,
+      "rva": "0x1822",
+      "name": "GetKeyboardState"
+    },
+    {
+      "ordinal": 252,
+      "rva": "0x2c64",
+      "name": "GetKeyboardType"
+    },
+    {
+      "ordinal": 253,
+      "rva": "0x2337",
+      "name": "GetLastActivePopup"
+    },
+    {
+      "ordinal": 254,
+      "rva": "0x22db",
+      "name": "GetMenu"
+    },
+    {
+      "ordinal": 255,
+      "rva": "0x1aa2",
+      "name": "GetMenuCheckMarkDimensions"
+    },
+    {
+      "ordinal": 256,
+      "rva": "0x22df",
+      "name": "GetMenuContextHelpId"
+    },
+    {
+      "ordinal": 257,
+      "rva": "0x1929",
+      "name": "GetMenuDefaultItem"
+    },
+    {
+      "ordinal": 258,
+      "rva": "0x23bd",
+      "name": "GetMenuItemCount"
+    },
+    {
+      "ordinal": 259,
+      "rva": "0x2b74",
+      "name": "GetMenuItemID"
+    },
+    {
+      "ordinal": 260,
+      "rva": "0x1141",
+      "name": "GetMenuItemInfoA"
+    },
+    {
+      "ordinal": 261,
+      "rva": "0x102f",
+      "name": "GetMenuItemInfoW"
+    },
+    {
+      "ordinal": 262,
+      "rva": "0x197e",
+      "name": "GetMenuItemRect"
+    },
+    {
+      "ordinal": 263,
+      "rva": "0x2b9a",
+      "name": "GetMenuState"
+    },
+    {
+      "ordinal": 264,
+      "rva": "0x194f",
+      "name": "GetMenuStringA"
+    },
+    {
+      "ordinal": 265,
+      "rva": "0x1038",
+      "name": "GetMenuStringW"
+    },
+    {
+      "ordinal": 266,
+      "rva": "0x4cbd",
+      "name": "GetMessageA"
+    },
+    {
+      "ordinal": 267,
+      "rva": "0x47ed",
+      "name": "GetMessageExtraInfo"
+    },
+    {
+      "ordinal": 268,
+      "rva": "0x47df",
+      "name": "GetMessagePos"
+    },
+    {
+      "ordinal": 269,
+      "rva": "0x47e6",
+      "name": "GetMessageTime"
+    },
+    {
+      "ordinal": 270,
+      "rva": "0x102f",
+      "name": "GetMessageW"
+    },
+    {
+      "ordinal": 271,
+      "rva": "0x2305",
+      "name": "GetNextDlgGroupItem"
+    },
+    {
+      "ordinal": 272,
+      "rva": "0x2309",
+      "name": "GetNextDlgTabItem"
+    },
+    {
+      "ordinal": 273,
+      "rva": "0x3097",
+      "name": "GetNextQueueWindow"
+    },
+    {
+      "ordinal": 274,
+      "rva": "0x4762",
+      "name": "GetOpenClipboardWindow"
+    },
+    {
+      "ordinal": 275,
+      "rva": "0x2333",
+      "name": "GetParent"
+    },
+    {
+      "ordinal": 276,
+      "rva": "0x261d",
+      "name": "GetPriorityClipboardFormat"
+    },
+    {
+      "ordinal": 277,
+      "rva": "0x1009",
+      "name": "GetProcessWindowStation"
+    },
+    {
+      "ordinal": 278,
+      "rva": "0x23f1",
+      "name": "GetPropA"
+    },
+    {
+      "ordinal": 279,
+      "rva": "0x101d",
+      "name": "GetPropW"
+    },
+    {
+      "ordinal": 280,
+      "rva": "0x22d7",
+      "name": "GetQueueStatus"
+    },
+    {
+      "ordinal": 281,
+      "rva": "0x1b12",
+      "name": "GetScrollInfo"
+    },
+    {
+      "ordinal": 282,
+      "rva": "0x1c9e",
+      "name": "GetScrollPos"
+    },
+    {
+      "ordinal": 283,
+      "rva": "0x3c89",
+      "name": "GetScrollRange"
+    },
+    {
+      "ordinal": 284,
+      "rva": "0x474d",
+      "name": "GetShellWindow"
+    },
+    {
+      "ordinal": 285,
+      "rva": "0x1a4c",
+      "name": "GetSubMenu"
+    },
+    {
+      "ordinal": 286,
+      "rva": "0x437e",
+      "name": "GetSysColor"
+    },
+    {
+      "ordinal": 287,
+      "rva": "0x439f",
+      "name": "GetSysColorBrush"
+    },
+    {
+      "ordinal": 288,
+      "rva": "0x1a5c",
+      "name": "GetSystemMenu"
+    },
+    {
+      "ordinal": 289,
+      "rva": "0x488b",
+      "name": "GetSystemMetrics"
+    },
+    {
+      "ordinal": 290,
+      "rva": "0x275a",
+      "name": "GetTabbedTextExtentA"
+    },
+    {
+      "ordinal": 291,
+      "rva": "0x1038",
+      "name": "GetTabbedTextExtentW"
+    },
+    {
+      "ordinal": 292,
+      "rva": "0x38c9",
+      "name": "GetThreadDesktop"
+    },
+    {
+      "ordinal": 293,
+      "rva": "0x233b",
+      "name": "GetTopWindow"
+    },
+    {
+      "ordinal": 294,
+      "rva": "0x17d1",
+      "name": "GetUpdateRect"
+    },
+    {
+      "ordinal": 295,
+      "rva": "0x2214",
+      "name": "GetUpdateRgn"
+    },
+    {
+      "ordinal": 296,
+      "rva": "0x1038",
+      "name": "GetUserObjectInformationA"
+    },
+    {
+      "ordinal": 297,
+      "rva": "0x1038",
+      "name": "GetUserObjectInformationW"
+    },
+    {
+      "ordinal": 298,
+      "rva": "0x1038",
+      "name": "GetUserObjectSecurity"
+    },
+    {
+      "ordinal": 299,
+      "rva": "0x1a54",
+      "name": "GetWindow"
+    },
+    {
+      "ordinal": 300,
+      "rva": "0x22e3",
+      "name": "GetWindowContextHelpId"
+    },
+    {
+      "ordinal": 301,
+      "rva": "0x235b",
+      "name": "GetWindowDC"
+    },
+    {
+      "ordinal": 302,
+      "rva": "0x4b27",
+      "name": "GetWindowLongA"
+    },
+    {
+      "ordinal": 303,
+      "rva": "0x101d",
+      "name": "GetWindowLongW"
+    },
+    {
+      "ordinal": 304,
+      "rva": "0x2ae2",
+      "name": "GetWindowPlacement"
+    },
+    {
+      "ordinal": 305,
+      "rva": "0x456d",
+      "name": "GetWindowRect"
+    },
+    {
+      "ordinal": 306,
+      "rva": "0x1f76",
+      "name": "GetWindowRgn"
+    },
+    {
+      "ordinal": 307,
+      "rva": "0x1718",
+      "name": "GetWindowTextA"
+    },
+    {
+      "ordinal": 308,
+      "rva": "0x22d3",
+      "name": "GetWindowTextLengthA"
+    },
+    {
+      "ordinal": 309,
+      "rva": "0x1014",
+      "name": "GetWindowTextLengthW"
+    },
+    {
+      "ordinal": 310,
+      "rva": "0x1026",
+      "name": "GetWindowTextW"
+    },
+    {
+      "ordinal": 311,
+      "rva": "0x23ed",
+      "name": "GetWindowThreadProcessId"
+    },
+    {
+      "ordinal": 312,
+      "rva": "0x4b20",
+      "name": "GetWindowWord"
+    },
+    {
+      "ordinal": 313,
+      "rva": "0x2e02",
+      "name": "GrayStringA"
+    },
+    {
+      "ordinal": 314,
+      "rva": "0x105c",
+      "name": "GrayStringW"
+    },
+    {
+      "ordinal": 315,
+      "rva": "0x23cd",
+      "name": "HideCaret"
+    },
+    {
+      "ordinal": 316,
+      "rva": "0x1d5c",
+      "name": "HiliteMenuItem"
+    },
+    {
+      "ordinal": 317,
+      "rva": "0x101d",
+      "name": "ImpersonateDdeClientWindow"
+    },
+    {
+      "ordinal": 318,
+      "rva": "0x1d88",
+      "name": "InSendMessage"
+    },
+    {
+      "ordinal": 319,
+      "rva": "0x4a33",
+      "name": "InflateRect"
+    },
+    {
+      "ordinal": 320,
+      "rva": "0x3895",
+      "name": "InitSharedTable"
+    },
+    {
+      "ordinal": 321,
+      "rva": "0x1014",
+      "name": "InitTask"
+    },
+    {
+      "ordinal": 322,
+      "rva": "0x111d",
+      "name": "InsertMenuA"
+    },
+    {
+      "ordinal": 323,
+      "rva": "0x1129",
+      "name": "InsertMenuItemA"
+    },
+    {
+      "ordinal": 324,
+      "rva": "0x102f",
+      "name": "InsertMenuItemW"
+    },
+    {
+      "ordinal": 325,
+      "rva": "0x1038",
+      "name": "InsertMenuW"
+    },
+    {
+      "ordinal": 326,
+      "rva": "0x1026",
+      "name": "InternalGetWindowText"
+    },
+    {
+      "ordinal": 327,
+      "rva": "0x4a57",
+      "name": "IntersectRect"
+    },
+    {
+      "ordinal": 328,
+      "rva": "0x2032",
+      "name": "InvalidateRect"
+    },
+    {
+      "ordinal": 329,
+      "rva": "0x221c",
+      "name": "InvalidateRgn"
+    },
+    {
+      "ordinal": 330,
+      "rva": "0x1fe6",
+      "name": "InvertRect"
+    },
+    {
+      "ordinal": 331,
+      "rva": "0x4290",
+      "name": "IsCharAlphaA"
+    },
+    {
+      "ordinal": 332,
+      "rva": "0x4256",
+      "name": "IsCharAlphaNumericA"
+    },
+    {
+      "ordinal": 333,
+      "rva": "0x1014",
+      "name": "IsCharAlphaNumericW"
+    },
+    {
+      "ordinal": 334,
+      "rva": "0x1014",
+      "name": "IsCharAlphaW"
+    },
+    {
+      "ordinal": 335,
+      "rva": "0x41e8",
+      "name": "IsCharLowerA"
+    },
+    {
+      "ordinal": 336,
+      "rva": "0x1014",
+      "name": "IsCharLowerW"
+    },
+    {
+      "ordinal": 337,
+      "rva": "0x4222",
+      "name": "IsCharUpperA"
+    },
+    {
+      "ordinal": 338,
+      "rva": "0x1014",
+      "name": "IsCharUpperW"
+    },
+    {
+      "ordinal": 339,
+      "rva": "0x1f6a",
+      "name": "IsChild"
+    },
+    {
+      "ordinal": 340,
+      "rva": "0x480f",
+      "name": "IsClipboardFormatAvailable"
+    },
+    {
+      "ordinal": 341,
+      "rva": "0x4d7c",
+      "name": "IsDialogMessage"
+    },
+    {
+      "ordinal": 342,
+      "rva": "0x4d7c",
+      "name": "IsDialogMessageA"
+    },
+    {
+      "ordinal": 343,
+      "rva": "0x101d",
+      "name": "IsDialogMessageW"
+    },
+    {
+      "ordinal": 344,
+      "rva": "0x18a4",
+      "name": "IsDlgButtonChecked"
+    },
+    {
+      "ordinal": 345,
+      "rva": "0x2f12",
+      "name": "IsHungThread"
+    },
+    {
+      "ordinal": 346,
+      "rva": "0x4697",
+      "name": "IsIconic"
+    },
+    {
+      "ordinal": 347,
+      "rva": "0x23a5",
+      "name": "IsMenu"
+    },
+    {
+      "ordinal": 348,
+      "rva": "0x49b9",
+      "name": "IsRectEmpty"
+    },
+    {
+      "ordinal": 349,
+      "rva": "0x44bf",
+      "name": "IsWindow"
+    },
+    {
+      "ordinal": 350,
+      "rva": "0x46e1",
+      "name": "IsWindowEnabled"
+    },
+    {
+      "ordinal": 351,
+      "rva": "0x38c4",
+      "name": "IsWindowUnicode"
+    },
+    {
+      "ordinal": 352,
+      "rva": "0x4706",
+      "name": "IsWindowVisible"
+    },
+    {
+      "ordinal": 353,
+      "rva": "0x46bc",
+      "name": "IsZoomed"
+    },
+    {
+      "ordinal": 354,
+      "rva": "0x1ac2",
+      "name": "KillTimer"
+    },
+    {
+      "ordinal": 355,
+      "rva": "0x124d",
+      "name": "LoadAcceleratorsA"
+    },
+    {
+      "ordinal": 356,
+      "rva": "0x101d",
+      "name": "LoadAcceleratorsW"
+    },
+    {
+      "ordinal": 357,
+      "rva": "0x4fb8",
+      "name": "LoadBitmapA"
+    },
+    {
+      "ordinal": 358,
+      "rva": "0x101d",
+      "name": "LoadBitmapW"
+    },
+    {
+      "ordinal": 359,
+      "rva": "0x4f8f",
+      "name": "LoadCursorA"
+    },
+    {
+      "ordinal": 360,
+      "rva": "0x4fa5",
+      "name": "LoadCursorFromFileA"
+    },
+    {
+      "ordinal": 361,
+      "rva": "0x1014",
+      "name": "LoadCursorFromFileW"
+    },
+    {
+      "ordinal": 362,
+      "rva": "0x101d",
+      "name": "LoadCursorW"
+    },
+    {
+      "ordinal": 363,
+      "rva": "0x4f79",
+      "name": "LoadIconA"
+    },
+    {
+      "ordinal": 364,
+      "rva": "0x101d",
+      "name": "LoadIconW"
+    },
+    {
+      "ordinal": 365,
+      "rva": "0x120e",
+      "name": "LoadImageA"
+    },
+    {
+      "ordinal": 366,
+      "rva": "0x1041",
+      "name": "LoadImageW"
+    },
+    {
+      "ordinal": 367,
+      "rva": "0x1278",
+      "name": "LoadKeyboardLayoutA"
+    },
+    {
+      "ordinal": 368,
+      "rva": "0x101d",
+      "name": "LoadKeyboardLayoutW"
+    },
+    {
+      "ordinal": 369,
+      "rva": "0x1249",
+      "name": "LoadMenuA"
+    },
+    {
+      "ordinal": 370,
+      "rva": "0x1159",
+      "name": "LoadMenuIndirectA"
+    },
+    {
+      "ordinal": 371,
+      "rva": "0x1014",
+      "name": "LoadMenuIndirectW"
+    },
+    {
+      "ordinal": 372,
+      "rva": "0x101d",
+      "name": "LoadMenuW"
+    },
+    {
+      "ordinal": 373,
+      "rva": "0x4b0c",
+      "name": "LoadStringA"
+    },
+    {
+      "ordinal": 374,
+      "rva": "0x102f",
+      "name": "LoadStringW"
+    },
+    {
+      "ordinal": 375,
+      "rva": "0x1014",
+      "name": "LockWindowStation"
+    },
+    {
+      "ordinal": 376,
+      "rva": "0x239d",
+      "name": "LockWindowUpdate"
+    },
+    {
+      "ordinal": 377,
+      "rva": "0x4f2c",
+      "name": "LookupIconIdFromDirectory"
+    },
+    {
+      "ordinal": 378,
+      "rva": "0x2c21",
+      "name": "LookupIconIdFromDirectoryEx"
+    },
+    {
+      "ordinal": 379,
+      "rva": "0x16c1",
+      "name": "MapDialogRect"
+    },
+    {
+      "ordinal": 380,
+      "rva": "0x1a58",
+      "name": "MapVirtualKeyA"
+    },
+    {
+      "ordinal": 381,
+      "rva": "0x1faa",
+      "name": "MapVirtualKeyExA"
+    },
+    {
+      "ordinal": 382,
+      "rva": "0x1026",
+      "name": "MapVirtualKeyExW"
+    },
+    {
+      "ordinal": 383,
+      "rva": "0x101d",
+      "name": "MapVirtualKeyW"
+    },
+    {
+      "ordinal": 384,
+      "rva": "0x258b",
+      "name": "MapWindowPoints"
+    },
+    {
+      "ordinal": 385,
+      "rva": "0x19cb",
+      "name": "MenuItemFromPoint"
+    },
+    {
+      "ordinal": 386,
+      "rva": "0x23c1",
+      "name": "MessageBeep"
+    },
+    {
+      "ordinal": 387,
+      "rva": "0x38d9",
+      "name": "MessageBoxA"
+    },
+    {
+      "ordinal": 388,
+      "rva": "0x2bec",
+      "name": "MessageBoxExA"
+    },
+    {
+      "ordinal": 389,
+      "rva": "0x38f3",
+      "name": "MessageBoxExW"
+    },
+    {
+      "ordinal": 390,
+      "rva": "0x3d71",
+      "name": "MessageBoxIndirectA"
+    },
+    {
+      "ordinal": 391,
+      "rva": "0x1014",
+      "name": "MessageBoxIndirectW"
+    },
+    {
+      "ordinal": 392,
+      "rva": "0x39a4",
+      "name": "MessageBoxW"
+    },
+    {
+      "ordinal": 393,
+      "rva": "0x1026",
+      "name": "ModifyAccess"
+    },
+    {
+      "ordinal": 394,
+      "rva": "0x1111",
+      "name": "ModifyMenuA"
+    },
+    {
+      "ordinal": 395,
+      "rva": "0x1038",
+      "name": "ModifyMenuW"
+    },
+    {
+      "ordinal": 396,
+      "rva": "0x14dc",
+      "name": "MoveWindow"
+    },
+    {
+      "ordinal": 397,
+      "rva": "0x18f7",
+      "name": "MsgWaitForMultipleObjects"
+    },
+    {
+      "ordinal": 398,
+      "rva": "0x22cf",
+      "name": "OemKeyScan"
+    },
+    {
+      "ordinal": 399,
+      "rva": "0x4b02",
+      "name": "OemToCharA"
+    },
+    {
+      "ordinal": 400,
+      "rva": "0x4b07",
+      "name": "OemToCharBuffA"
+    },
+    {
+      "ordinal": 401,
+      "rva": "0x1026",
+      "name": "OemToCharBuffW"
+    },
+    {
+      "ordinal": 402,
+      "rva": "0x101d",
+      "name": "OemToCharW"
+    },
+    {
+      "ordinal": 403,
+      "rva": "0x4a0f",
+      "name": "OffsetRect"
+    },
+    {
+      "ordinal": 404,
+      "rva": "0x2c70",
+      "name": "OpenClipboard"
+    },
+    {
+      "ordinal": 405,
+      "rva": "0x102f",
+      "name": "OpenDesktopA"
+    },
+    {
+      "ordinal": 406,
+      "rva": "0x102f",
+      "name": "OpenDesktopW"
+    },
+    {
+      "ordinal": 407,
+      "rva": "0x2389",
+      "name": "OpenIcon"
+    },
+    {
+      "ordinal": 408,
+      "rva": "0x1026",
+      "name": "OpenInputDesktop"
+    },
+    {
+      "ordinal": 409,
+      "rva": "0x1026",
+      "name": "OpenWindowStationA"
+    },
+    {
+      "ordinal": 410,
+      "rva": "0x1026",
+      "name": "OpenWindowStationW"
+    },
+    {
+      "ordinal": 411,
+      "rva": "0x10c9",
+      "name": "PackDDElParam"
+    },
+    {
+      "ordinal": 412,
+      "rva": "0x23d5",
+      "name": "PaintDesktop"
+    },
+    {
+      "ordinal": 413,
+      "rva": "0x4d8d",
+      "name": "PeekMessageA"
+    },
+    {
+      "ordinal": 414,
+      "rva": "0x1038",
+      "name": "PeekMessageW"
+    },
+    {
+      "ordinal": 415,
+      "rva": "0x24a9",
+      "name": "PlaySoundEvent"
+    },
+    {
+      "ordinal": 416,
+      "rva": "0x4c88",
+      "name": "PostMessageA"
+    },
+    {
+      "ordinal": 417,
+      "rva": "0x102f",
+      "name": "PostMessageW"
+    },
+    {
+      "ordinal": 418,
+      "rva": "0x2381",
+      "name": "PostQuitMessage"
+    },
+    {
+      "ordinal": 419,
+      "rva": "0x4c7f",
+      "name": "PostThreadMessageA"
+    },
+    {
+      "ordinal": 420,
+      "rva": "0x102f",
+      "name": "PostThreadMessageW"
+    },
+    {
+      "ordinal": 421,
+      "rva": "0x49dd",
+      "name": "PtInRect"
+    },
+    {
+      "ordinal": 422,
+      "rva": "0x228d",
+      "name": "RedrawWindow"
+    },
+    {
+      "ordinal": 423,
+      "rva": "0x3b0d",
+      "name": "RegisterClassA"
+    },
+    {
+      "ordinal": 424,
+      "rva": "0x2d11",
+      "name": "RegisterClassExA"
+    },
+    {
+      "ordinal": 425,
+      "rva": "0x1014",
+      "name": "RegisterClassExW"
+    },
+    {
+      "ordinal": 426,
+      "rva": "0x1014",
+      "name": "RegisterClassW"
+    },
+    {
+      "ordinal": 427,
+      "rva": "0x4b1b",
+      "name": "RegisterClipboardFormatA"
+    },
+    {
+      "ordinal": 428,
+      "rva": "0x1014",
+      "name": "RegisterClipboardFormatW"
+    },
+    {
+      "ordinal": 429,
+      "rva": "0x2ff8",
+      "name": "RegisterHotKey"
+    },
+    {
+      "ordinal": 430,
+      "rva": "0x101d",
+      "name": "RegisterLogonProcess"
+    },
+    {
+      "ordinal": 431,
+      "rva": "0x2f5c",
+      "name": "RegisterNetworkCapabilities"
+    },
+    {
+      "ordinal": 432,
+      "rva": "0x24dc",
+      "name": "RegisterSystemThread"
+    },
+    {
+      "ordinal": 433,
+      "rva": "0x1014",
+      "name": "RegisterTasklist"
+    },
+    {
+      "ordinal": 434,
+      "rva": "0x13fb",
+      "name": "RegisterWindowMessageA"
+    },
+    {
+      "ordinal": 435,
+      "rva": "0x1014",
+      "name": "RegisterWindowMessageW"
+    },
+    {
+      "ordinal": 436,
+      "rva": "0x1d94",
+      "name": "ReleaseCapture"
+    },
+    {
+      "ordinal": 437,
+      "rva": "0x1f52",
+      "name": "ReleaseDC"
+    },
+    {
+      "ordinal": 438,
+      "rva": "0x2224",
+      "name": "RemoveMenu"
+    },
+    {
+      "ordinal": 439,
+      "rva": "0x23f5",
+      "name": "RemovePropA"
+    },
+    {
+      "ordinal": 440,
+      "rva": "0x101d",
+      "name": "RemovePropW"
+    },
+    {
+      "ordinal": 441,
+      "rva": "0x24b1",
+      "name": "ReplyMessage"
+    },
+    {
+      "ordinal": 442,
+      "rva": "0x493f",
+      "name": "ReuseDDElParam"
+    },
+    {
+      "ordinal": 443,
+      "rva": "0x4627",
+      "name": "ScreenToClient"
+    },
+    {
+      "ordinal": 444,
+      "rva": "0x1c15",
+      "name": "ScrollDC"
+    },
+    {
+      "ordinal": 445,
+      "rva": "0x3bdd",
+      "name": "ScrollWindow"
+    },
+    {
+      "ordinal": 446,
+      "rva": "0x1b88",
+      "name": "ScrollWindowEx"
+    },
+    {
+      "ordinal": 447,
+      "rva": "0x4da8",
+      "name": "SendDlgItemMessageA"
+    },
+    {
+      "ordinal": 448,
+      "rva": "0x1038",
+      "name": "SendDlgItemMessageW"
+    },
+    {
+      "ordinal": 449,
+      "rva": "0x4db6",
+      "name": "SendMessageA"
+    },
+    {
+      "ordinal": 450,
+      "rva": "0x3e44",
+      "name": "SendMessageCallbackA"
+    },
+    {
+      "ordinal": 451,
+      "rva": "0x1041",
+      "name": "SendMessageCallbackW"
+    },
+    {
+      "ordinal": 452,
+      "rva": "0x3e4d",
+      "name": "SendMessageTimeoutA"
+    },
+    {
+      "ordinal": 453,
+      "rva": "0x104a",
+      "name": "SendMessageTimeoutW"
+    },
+    {
+      "ordinal": 454,
+      "rva": "0x102f",
+      "name": "SendMessageW"
+    },
+    {
+      "ordinal": 455,
+      "rva": "0x4e77",
+      "name": "SendNotifyMessageA"
+    },
+    {
+      "ordinal": 456,
+      "rva": "0x102f",
+      "name": "SendNotifyMessageW"
+    },
+    {
+      "ordinal": 457,
+      "rva": "0x234b",
+      "name": "SetActiveWindow"
+    },
+    {
+      "ordinal": 458,
+      "rva": "0x234f",
+      "name": "SetCapture"
+    },
+    {
+      "ordinal": 459,
+      "rva": "0x23c9",
+      "name": "SetCaretBlinkTime"
+    },
+    {
+      "ordinal": 460,
+      "rva": "0x1f8a",
+      "name": "SetCaretPos"
+    },
+    {
+      "ordinal": 461,
+      "rva": "0x4c1e",
+      "name": "SetClassLongA"
+    },
+    {
+      "ordinal": 462,
+      "rva": "0x1026",
+      "name": "SetClassLongW"
+    },
+    {
+      "ordinal": 463,
+      "rva": "0x4c03",
+      "name": "SetClassWord"
+    },
+    {
+      "ordinal": 464,
+      "rva": "0x1171",
+      "name": "SetClipboardData"
+    },
+    {
+      "ordinal": 465,
+      "rva": "0x2343",
+      "name": "SetClipboardViewer"
+    },
+    {
+      "ordinal": 466,
+      "rva": "0x2b5a",
+      "name": "SetCursor"
+    },
+    {
+      "ordinal": 467,
+      "rva": "0x1f86",
+      "name": "SetCursorPos"
+    },
+    {
+      "ordinal": 468,
+      "rva": "0x492f",
+      "name": "SetDebugErrorLevel"
+    },
+    {
+      "ordinal": 469,
+      "rva": "0x1014",
+      "name": "SetDeskWallpaper"
+    },
+    {
+      "ordinal": 470,
+      "rva": "0x1026",
+      "name": "SetDesktopBitmap"
+    },
+    {
+      "ordinal": 471,
+      "rva": "0x160f",
+      "name": "SetDlgItemInt"
+    },
+    {
+      "ordinal": 472,
+      "rva": "0x1631",
+      "name": "SetDlgItemTextA"
+    },
+    {
+      "ordinal": 473,
+      "rva": "0x1026",
+      "name": "SetDlgItemTextW"
+    },
+    {
+      "ordinal": 474,
+      "rva": "0x2c6c",
+      "name": "SetDoubleClickTime"
+    },
+    {
+      "ordinal": 475,
+      "rva": "0x2347",
+      "name": "SetFocus"
+    },
+    {
+      "ordinal": 476,
+      "rva": "0x237d",
+      "name": "SetForegroundWindow"
+    },
+    {
+      "ordinal": 477,
+      "rva": "0x102f",
+      "name": "SetInternalWindowPos"
+    },
+    {
+      "ordinal": 478,
+      "rva": "0x181a",
+      "name": "SetKeyboardState"
+    },
+    {
+      "ordinal": 479,
+      "rva": "0x4922",
+      "name": "SetLastErrorEx"
+    },
+    {
+      "ordinal": 480,
+      "rva": "0x101d",
+      "name": "SetLogonNotifyWindow"
+    },
+    {
+      "ordinal": 481,
+      "rva": "0x1f7e",
+      "name": "SetMenu"
+    },
+    {
+      "ordinal": 482,
+      "rva": "0x1ac6",
+      "name": "SetMenuContextHelpId"
+    },
+    {
+      "ordinal": 483,
+      "rva": "0x2220",
+      "name": "SetMenuDefaultItem"
+    },
+    {
+      "ordinal": 484,
+      "rva": "0x1a7a",
+      "name": "SetMenuItemBitmaps"
+    },
+    {
+      "ordinal": 485,
+      "rva": "0x1135",
+      "name": "SetMenuItemInfoA"
+    },
+    {
+      "ordinal": 486,
+      "rva": "0x102f",
+      "name": "SetMenuItemInfoW"
+    },
+    {
+      "ordinal": 487,
+      "rva": "0x47fe",
+      "name": "SetMessageExtraInfo"
+    },
+    {
+      "ordinal": 488,
+      "rva": "0x4ff9",
+      "name": "SetMessageQueue"
+    },
+    {
+      "ordinal": 489,
+      "rva": "0x1a50",
+      "name": "SetParent"
+    },
+    {
+      "ordinal": 490,
+      "rva": "0x1014",
+      "name": "SetProcessWindowStation"
+    },
+    {
+      "ordinal": 491,
+      "rva": "0x4c3e",
+      "name": "SetPropA"
+    },
+    {
+      "ordinal": 492,
+      "rva": "0x1026",
+      "name": "SetPropW"
+    },
+    {
+      "ordinal": 493,
+      "rva": "0x4954",
+      "name": "SetRect"
+    },
+    {
+      "ordinal": 494,
+      "rva": "0x4976",
+      "name": "SetRectEmpty"
+    },
+    {
+      "ordinal": 495,
+      "rva": "0x1ae1",
+      "name": "SetScrollInfo"
+    },
+    {
+      "ordinal": 496,
+      "rva": "0x3d24",
+      "name": "SetScrollPos"
+    },
+    {
+      "ordinal": 497,
+      "rva": "0x3cca",
+      "name": "SetScrollRange"
+    },
+    {
+      "ordinal": 498,
+      "rva": "0x23a1",
+      "name": "SetShellWindow"
+    },
+    {
+      "ordinal": 499,
+      "rva": "0x2867",
+      "name": "SetSysColors"
+    },
+    {
+      "ordinal": 500,
+      "rva": "0x28fd",
+      "name": "SetSysColorsTemp"
+    },
+    {
+      "ordinal": 501,
+      "rva": "0x301b",
+      "name": "SetSystemCursor"
+    },
+    {
+      "ordinal": 502,
+      "rva": "0x38d1",
+      "name": "SetThreadDesktop"
+    },
+    {
+      "ordinal": 503,
+      "rva": "0x2e82",
+      "name": "SetTimer"
+    },
+    {
+      "ordinal": 504,
+      "rva": "0x102f",
+      "name": "SetUserObjectInformationA"
+    },
+    {
+      "ordinal": 505,
+      "rva": "0x102f",
+      "name": "SetUserObjectInformationW"
+    },
+    {
+      "ordinal": 506,
+      "rva": "0x1026",
+      "name": "SetUserObjectSecurity"
+    },
+    {
+      "ordinal": 507,
+      "rva": "0x1aba",
+      "name": "SetWindowContextHelpId"
+    },
+    {
+      "ordinal": 508,
+      "rva": "0x101d",
+      "name": "SetWindowFullScreenState"
+    },
+    {
+      "ordinal": 509,
+      "rva": "0x4bcd",
+      "name": "SetWindowLongA"
+    },
+    {
+      "ordinal": 510,
+      "rva": "0x1026",
+      "name": "SetWindowLongW"
+    },
+    {
+      "ordinal": 511,
+      "rva": "0x2aa2",
+      "name": "SetWindowPlacement"
+    },
+    {
+      "ordinal": 512,
+      "rva": "0x1476",
+      "name": "SetWindowPos"
+    },
+    {
+      "ordinal": 513,
+      "rva": "0x2218",
+      "name": "SetWindowRgn"
+    },
+    {
+      "ordinal": 514,
+      "rva": "0x1508",
+      "name": "SetWindowTextA"
+    },
+    {
+      "ordinal": 515,
+      "rva": "0x101d",
+      "name": "SetWindowTextW"
+    },
+    {
+      "ordinal": 516,
+      "rva": "0x4bb2",
+      "name": "SetWindowWord"
+    },
+    {
+      "ordinal": 517,
+      "rva": "0x38ab",
+      "name": "SetWindowsHookA"
+    },
+    {
+      "ordinal": 518,
+      "rva": "0x1108",
+      "name": "SetWindowsHookExA"
+    },
+    {
+      "ordinal": 519,
+      "rva": "0x102f",
+      "name": "SetWindowsHookExW"
+    },
+    {
+      "ordinal": 520,
+      "rva": "0x101d",
+      "name": "SetWindowsHookW"
+    },
+    {
+      "ordinal": 521,
+      "rva": "0x23d1",
+      "name": "ShowCaret"
+    },
+    {
+      "ordinal": 522,
+      "rva": "0x2c68",
+      "name": "ShowCursor"
+    },
+    {
+      "ordinal": 523,
+      "rva": "0x1f56",
+      "name": "ShowOwnedPopups"
+    },
+    {
+      "ordinal": 524,
+      "rva": "0x222c",
+      "name": "ShowScrollBar"
+    },
+    {
+      "ordinal": 525,
+      "rva": "0x1f5a",
+      "name": "ShowWindow"
+    },
+    {
+      "ordinal": 526,
+      "rva": "0x1f5e",
+      "name": "ShowWindowAsync"
+    },
+    {
+      "ordinal": 527,
+      "rva": "0x39be",
+      "name": "SubtractRect"
+    },
+    {
+      "ordinal": 528,
+      "rva": "0x2385",
+      "name": "SwapMouseButton"
+    },
+    {
+      "ordinal": 529,
+      "rva": "0x1014",
+      "name": "SwitchDesktop"
+    },
+    {
+      "ordinal": 530,
+      "rva": "0x1fcb",
+      "name": "SwitchToThisWindow"
+    },
+    {
+      "ordinal": 531,
+      "rva": "0x24f5",
+      "name": "SysErrorBox"
+    },
+    {
+      "ordinal": 532,
+      "rva": "0x1195",
+      "name": "SystemParametersInfoA"
+    },
+    {
+      "ordinal": 533,
+      "rva": "0x102f",
+      "name": "SystemParametersInfoW"
+    },
+    {
+      "ordinal": 534,
+      "rva": "0x26ac",
+      "name": "TabbedTextOutA"
+    },
+    {
+      "ordinal": 535,
+      "rva": "0x1053",
+      "name": "TabbedTextOutW"
+    },
+    {
+      "ordinal": 536,
+      "rva": "0x2f75",
+      "name": "TileChildWindows"
+    },
+    {
+      "ordinal": 537,
+      "rva": "0x2993",
+      "name": "TileWindows"
+    },
+    {
+      "ordinal": 538,
+      "rva": "0x18c1",
+      "name": "ToAscii"
+    },
+    {
+      "ordinal": 539,
+      "rva": "0x1867",
+      "name": "ToAsciiEx"
+    },
+    {
+      "ordinal": 540,
+      "rva": "0x1041",
+      "name": "ToUnicode"
+    },
+    {
+      "ordinal": 541,
+      "rva": "0x3c6c",
+      "name": "TrackPopupMenu"
+    },
+    {
+      "ordinal": 542,
+      "rva": "0x1b39",
+      "name": "TrackPopupMenuEx"
+    },
+    {
+      "ordinal": 543,
+      "rva": "0x4d22",
+      "name": "TranslateAccelerator"
+    },
+    {
+      "ordinal": 544,
+      "rva": "0x4d22",
+      "name": "TranslateAcceleratorA"
+    },
+    {
+      "ordinal": 545,
+      "rva": "0x1026",
+      "name": "TranslateAcceleratorW"
+    },
+    {
+      "ordinal": 546,
+      "rva": "0x4d57",
+      "name": "TranslateMDISysAccel"
+    },
+    {
+      "ordinal": 547,
+      "rva": "0x4ce9",
+      "name": "TranslateMessage"
+    },
+    {
+      "ordinal": 548,
+      "rva": "0x10ff",
+      "name": "UnhookWindowsHook"
+    },
+    {
+      "ordinal": 549,
+      "rva": "0x2f16",
+      "name": "UnhookWindowsHookEx"
+    },
+    {
+      "ordinal": 550,
+      "rva": "0x3a85",
+      "name": "UnionRect"
+    },
+    {
+      "ordinal": 551,
+      "rva": "0x24ad",
+      "name": "UnloadKeyboardLayout"
+    },
+    {
+      "ordinal": 552,
+      "rva": "0x1014",
+      "name": "UnlockWindowStation"
+    },
+    {
+      "ordinal": 553,
+      "rva": "0x10c0",
+      "name": "UnpackDDElParam"
+    },
+    {
+      "ordinal": 554,
+      "rva": "0x134e",
+      "name": "UnregisterClassA"
+    },
+    {
+      "ordinal": 555,
+      "rva": "0x101d",
+      "name": "UnregisterClassW"
+    },
+    {
+      "ordinal": 556,
+      "rva": "0x3023",
+      "name": "UnregisterHotKey"
+    },
+    {
+      "ordinal": 557,
+      "rva": "0x23a9",
+      "name": "UpdateWindow"
+    },
+    {
+      "ordinal": 558,
+      "rva": "0x1000",
+      "name": "UserClientDllInitialize"
+    },
+    {
+      "ordinal": 559,
+      "rva": "0x2466",
+      "name": "UserSignalProc"
+    },
+    {
+      "ordinal": 560,
+      "rva": "0x1fec",
+      "name": "ValidateRect"
+    },
+    {
+      "ordinal": 561,
+      "rva": "0x1f7a",
+      "name": "ValidateRgn"
+    },
+    {
+      "ordinal": 562,
+      "rva": "0x2353",
+      "name": "VkKeyScanA"
+    },
+    {
+      "ordinal": 563,
+      "rva": "0x18a0",
+      "name": "VkKeyScanExA"
+    },
+    {
+      "ordinal": 564,
+      "rva": "0x101d",
+      "name": "VkKeyScanExW"
+    },
+    {
+      "ordinal": 565,
+      "rva": "0x1014",
+      "name": "VkKeyScanW"
+    },
+    {
+      "ordinal": 566,
+      "rva": "0x32d0",
+      "name": "WNDPROC_CALLBACK"
+    },
+    {
+      "ordinal": 567,
+      "rva": "0x241e",
+      "name": "WaitForInputIdle"
+    },
+    {
+      "ordinal": 568,
+      "rva": "0x1d84",
+      "name": "WaitMessage"
+    },
+    {
+      "ordinal": 569,
+      "rva": "0x10f6",
+      "name": "WinHelpA"
+    },
+    {
+      "ordinal": 570,
+      "rva": "0x102f",
+      "name": "WinHelpW"
+    },
+    {
+      "ordinal": 571,
+      "rva": "0x252b",
+      "name": "WinOldAppHackoMatic"
+    },
+    {
+      "ordinal": 572,
+      "rva": "0x2363",
+      "name": "WindowFromDC"
+    },
+    {
+      "ordinal": 573,
+      "rva": "0x1dee",
+      "name": "WindowFromPoint"
+    },
+    {
+      "ordinal": 574,
+      "rva": "0x1009",
+      "name": "YieldTask"
+    },
+    {
+      "ordinal": 575,
+      "rva": "0x108e",
+      "name": "keybd_event"
+    },
+    {
+      "ordinal": 576,
+      "rva": "0x109c",
+      "name": "mouse_event"
+    },
+    {
+      "ordinal": 577,
+      "rva": "0x4b11",
+      "name": "wsprintfA"
+    },
+    {
+      "ordinal": 578,
+      "rva": "0x1012",
+      "name": "wsprintfW"
+    },
+    {
+      "ordinal": 579,
+      "rva": "0x4b16",
+      "name": "wvsprintfA"
+    },
+    {
+      "ordinal": 580,
+      "rva": "0x1026",
+      "name": "wvsprintfW"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:36:12.235035Z"
+}

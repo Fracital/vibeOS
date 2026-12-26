@@ -2568,17 +2568,24 @@ export class VibeDosSession implements VmSession {
 		},
 
 		'restore-state-result': (msg) => {
-			if (msg.ok) {
-				this.seamlessFrameInFlight = false;
-				this.seamlessFrameRequestedAt = 0;
-				this.lastSentGuestResize = null;
-				this.flushPendingGuestResize(true);
-			}
 			if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
 				this.nativeWidth = msg.width;
 				this.nativeHeight = msg.height;
 				this.nativeMode = msg.width === 720 && msg.height === 400 ? 0x03 : 0x13;
 				this.callbacks.onScreenSize?.(msg.width, msg.height, this.isNativeGraphical());
+				if (
+					this.pendingGuestResize &&
+					this.pendingGuestResize.width === msg.width &&
+					this.pendingGuestResize.height === msg.height
+				) {
+					this.pendingGuestResize = null;
+				}
+			}
+			if (msg.ok) {
+				this.seamlessFrameInFlight = false;
+				this.seamlessFrameRequestedAt = 0;
+				this.lastSentGuestResize = null;
+				this.flushPendingGuestResize(false);
 			}
 			if (msg.ok) {
 				this.pendingRestoreStateRequests.resolve(msg.requestId, undefined);

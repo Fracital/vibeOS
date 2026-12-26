@@ -96,11 +96,11 @@ const REAL_MODE_WINDOWS_PRESETS = new Set([
 	'vibedos-win30',
 ]);
 
-// In browser wasm32, vibe-core.wasm runs interpreted vibe-cpu (vibe-jit is native-only),
-// whereas VibeDosSession compiles hot x86/x64 blocks to native browser WASM via DosWasmJit
-// and X64WasmJit plus direct-call guestKernelHle traps. Default browser Windows VMs
-// (Win3.1 through Win11) to VibeDosSession while keeping 64-bit vibeDOS Native on Rust
-// (native vibe-jit) and non-Windows presets on vibe-core.wasm.
+// In browser wasm32, vibe-core-mt.wasm with VibeWasmJitHost hits a BSOD on Windows XP
+// (IRQL_NOT_LESS_OR_EQUAL 0x0000000A), whereas VibeDosSession runs DosWasmJit / X64WasmJit
+// and vibe-hot.wasm cleanly. Default browser Windows VMs (Win3.1 through Win11, including
+// Windows XP) to VibeDosSession while keeping real-mode Windows 1.x/2.x/3.0, non-Windows
+// presets, and explicit `vibeDosEngine: 'rust'` requests on VibeRustSession.
 export function shouldPreferBrowserWasmJit(vm: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
 	if (isVibeNativeHost()) return false;
 	try {
@@ -136,15 +136,22 @@ export function shouldPreferNativeWasmOs(vm: VmConfig): boolean {
 	}
 }
 
-// Windows XP boots real Windows XP (VibeDosSession / vibe-core.wasm) by default in the
-// browser. VibeNativeWinSession is only used when explicitly selected or when
-// localStorage['vibebox.nativeWasmOs.force'] === '1'.
+// Windows XP boots real Windows XP (VibeDosSession / DosWasmJit + vibe-hot.wasm)
+// by default in the browser. VibeNativeWinSession is only used when explicitly selected or
+// when localStorage['vibebox.nativeWasmOs.force'] === '1'.
 export function createVmSession(
 	vm: VmConfig,
 	cold = false,
 	requestedEngine?: SwitchableNativeEngine
 ): VmSession {
-	const configuredEngine = requestedEngine ?? (vm.vibeDosEngine === 'v86' || vm.vibeDosEngine === 'v86_64' || vm.vibeDosEngine === 'v64' ? vm.vibeDosEngine : undefined);
+	const configuredEngine =
+		requestedEngine ??
+		(vm.vibeDosEngine === 'v86' ||
+		vm.vibeDosEngine === 'v86_64' ||
+		vm.vibeDosEngine === 'v64' ||
+		vm.vibeDosEngine === 'rust'
+			? vm.vibeDosEngine
+			: undefined);
 	if (configuredEngine === 'v64') {
 		return createV64Session(vm, { createFallback: () => new VibeDosSession(vm) });
 	}

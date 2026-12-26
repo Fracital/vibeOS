@@ -276,3 +276,117 @@ test('wasmJit: adaptive background mode engages after 256 compiled blocks even w
 	assert.equal(s1.compiledBlocks, 256, 'must cap synchronous compiles at 256 and switch to adaptive async mode');
 	assert.equal(s1.asyncQueued, 0, '2-hit/1-hit cold blocks after 256 must not queue under raised threshold=64');
 });
+
+test('x86Jit: direct-mapped AOT fast cache hits, caches negative misses, and invalidates surgically', () => {
+	const mem = new GuestMemory(16, 32);
+	const cpu = new X86Cpu(mem);
+	const jit = cpu.jit;
+	jit.hotThreshold = 1;
+
+	let lookupCalls = 0;
+	let burstCalls = 0;
+	let invalidatedCalls = 0;
+	const hitVa = 0x1000_1000;
+	const otherVa = 0x1000_5000;
+	const missVa = 0x1000_2000;
+	const validSet = new Set([hitVa, otherVa]);
+
+	const fakeMod = {
+		sha256: 'test',
+		part: 0,
+		loadBase: 0x1000_0000,
+		codeStartVa: 0x1000_0000,
+		codeEndVa: 0x1001_0000,
+		lookupBlock(eip) {
+			lookupCalls++;
+			return validSet.has(eip >>> 0) ? (eip >>> 0) : -1;
+		},
+		executeBurst(c, _blockIdx, _maxSteps) {
+			burstCalls++;
+			c.halted = true;
+			return 3;
+		},
+		invalidateRange(addr, len) {
+			invalidatedCalls++;
+			const start = addr >>> 0;
+			const end = (start + (len >>> 0)) >>> 0;
+			for (const va of validSet) {
+				if (va >= start && va < end) validSet.delete(va);
+			}
+		},
+	};
+
+	jit.attachAotModule(fakeMod);
+
+	// Repeated positive lookups on hitVa and otherVa must only call lookupBlock once each.
+	assert.equal(jit.aotCovers(hitVa), true);
+	assert.equal(jit.aotCovers(hitVa), true);
+	assert.equal(jit.aotCovers(otherVa), true);
+	assert.equal(jit.aotCovers(otherVa), true);
+	assert.equal(lookupCalls, 2, 'positive AOT cache hits must avoid repeated lookupBlock calls');
+
+	// Repeated negative lookups on missVa must also only call lookupBlock once.
+	assert.equal(jit.aotCovers(missVa), false);
+	assert.equal(jit.aotCovers(missVa), false);
+	assert.equal(lookupCalls, 3, 'negative AOT cache hits must avoid repeated lookupBlock calls');
+
+	// Outside AOT VA range must bypass lookupBlock completely.
+	assert.equal(jit.aotCovers(0x0040_1000), false);
+	assert.equal(lookupCalls, 3, 'out-of-range EIPs must skip AOT lookup entirely');
+
+	// runJitBurst must execute via cached modIdx/blockIdx without extra lookupBlock calls.
+	cpu.eip = hitVa;
+	cpu.halted = false;
+	const ran = jit.runJitBurst(cpu, 10);
+	assert.equal(ran, 3);
+	assert.equal(burstCalls, 1);
+	assert.equal(lookupCalls, 3, 'runJitBurst must reuse direct-mapped AOT cache entry');
+
+	// Surgical invalidateRange on hitVa clears hitVa only, leaving otherVa cached.
+	jit.invalidateRange(hitVa, 16);
+	assert.equal(invalidatedCalls, 1);
+	assert.equal(jit.aotCovers(otherVa), true);
+	assert.equal(lookupCalls, 3, 'unrelated page cache slot must remain warm after surgical invalidateRange');
+	assert.equal(jit.aotCovers(hitVa), false);
+	assert.equal(lookupCalls, 4, 'invalidated slot must re-probe after surgical invalidateRange');
+});
+
+test('wasmJit: surgical page-indexed invalidateRange preserves unrelated pages', () => {
+	const mem = new GuestMemory(16, 32);
+	const jit = new WasmJitCache(1, 4096, { background: false });
+	const cpu = new X86Cpu(mem);
+
+	const addrA = 0x0040_1000;
+	const addrB = 0x0040_4000;
+	mem.writeBytes(addrA, new Uint8Array([0xb8, 0x01, 0x00, 0x00, 0x00, 0xf4])); // mov eax, 1; hlt
+	mem.writeBytes(addrB, new Uint8Array([0xb8, 0x02, 0x00, 0x00, 0x00, 0xf4])); // mov eax, 2; hlt
+
+	cpu.eip = addrA;
+	cpu.halted = false;
+	jit.tryExecuteBurst(cpu, 10);
+	assert.equal(cpu.regs[REG.EAX], 1);
+
+	cpu.eip = addrB;
+	cpu.halted = false;
+	jit.tryExecuteBurst(cpu, 10);
+	assert.equal(cpu.regs[REG.EAX], 2);
+
+	const compiledBefore = jit.getStats().compiledBlocks;
+	assert.equal(compiledBefore, 2);
+
+	// Patch addrA only (mov eax, 42; hlt). addrB must remain cached (no recompile).
+	mem.writeBytes(addrA, new Uint8Array([0xb8, 0x2a, 0x00, 0x00, 0x00, 0xf4]));
+	jit.invalidateRange(addrA, 6);
+
+	cpu.eip = addrB;
+	cpu.halted = false;
+	jit.tryExecuteBurst(cpu, 10);
+	assert.equal(cpu.regs[REG.EAX], 2);
+	assert.equal(jit.getStats().compiledBlocks, compiledBefore, 'unrelated page block must not be evicted or recompiled');
+
+	cpu.eip = addrA;
+	cpu.halted = false;
+	jit.tryExecuteBurst(cpu, 10);
+	assert.equal(cpu.regs[REG.EAX], 42, 'patched block must execute updated instructions');
+	assert.equal(jit.getStats().compiledBlocks, compiledBefore + 1, 'only patched block should recompile');
+});

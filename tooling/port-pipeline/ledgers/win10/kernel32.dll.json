@@ -1,0 +1,8332 @@
+{
+  "schemaVersion": 2,
+  "binary": "kernel32.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/kernel32.dll",
+  "ntfsPath": "Windows/System32/kernel32.dll",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:12.567Z",
+  "pe": {
+    "sha256": "65f8c61b71fe474552fda1e6a812fd5a34514095a46bab9cee2c88204333b6b6",
+    "fileSize": 636696,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 2195783900,
+    "sizeOfImage": 622592,
+    "imageBase": "0x68900000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 1226,
+    "exports": 1602
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-1-0.dll",
+      "functions": [
+        "RtlCaptureStackBackTrace",
+        "RtlUnwind",
+        "RtlCaptureContext"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-2-0.dll",
+      "functions": [
+        "RtlPcToFileHeader"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlpConvertCultureNamesToLCIDs",
+        "RtlSizeHeap",
+        "RtlLCIDToCultureName",
+        "RtlUnicodeStringToInteger",
+        "_wcslwr",
+        "RtlGetUILanguageInfo",
+        "EtwEventEnabled",
+        "RtlpConvertLCIDsToCultureNames",
+        "NtEnumerateKey",
+        "RtlIntegerToUnicodeString",
+        "RtlTimeToTimeFields",
+        "RtlTimeFieldsToTime",
+        "_aullshr",
+        "RtlUnhandledExceptionFilter",
+        "NtTerminateProcess",
+        "wcsncmp",
+        "wcsncpy",
+        "LdrFindResourceEx_U",
+        "RtlReadThreadProfilingData",
+        "TpSetPoolMinThreads",
+        "RtlSetLastWin32ErrorAndNtStatusFromNtStatus",
+        "TpSetPoolStackInformation",
+        "TpAllocWait",
+        "NtDeleteValueKey",
+        "NtSetValueKey",
+        "towlower",
+        "NtQueryInstallUILanguage",
+        "EtwEventUnregister",
+        "EtwEventWrite",
+        "EtwEventRegister",
+        "RtlExpandEnvironmentStrings_U",
+        "RtlPublishWnfStateData",
+        "_wtol",
+        "memmove_s",
+        "RtlGUIDFromString",
+        "memmove",
+        "TpAllocTimer",
+        "RtlQueryThreadProfiling",
+        "RtlDisableThreadProfiling",
+        "RtlNtStatusToDosErrorNoTeb",
+        "RtlEnableThreadProfiling",
+        "NtMapUserPhysicalPagesScatter",
+        "RtlDecodeSystemPointer",
+        "bsearch",
+        "RtlComputeImportTableHash",
+        "RtlFindActivationContextSectionGuid",
+        "RtlQueryActivationContextApplicationSettings",
+        "RtlSubAuthorityCountSid",
+        "LdrResFindResourceDirectory",
+        "RtlQueryInformationActivationContext",
+        "RtlSetThreadPreferredUILanguages",
+        "RtlMultiAppendUnicodeStringBuffer",
+        "swprintf_s",
+        "RtlImageNtHeaderEx",
+        "NtMapViewOfSection",
+        "NtCreateSection",
+        "RtlDosPathNameToNtPathName_U_WithStatus",
+        "RtlGetActiveActivationContext",
+        "RtlDeactivateActivationContext",
+        "RtlActivateActivationContext",
+        "RtlZombifyActivationContext",
+        "RtlReleaseActivationContext",
+        "RtlAddRefActivationContext",
+        "RtlCreateActivationContext",
+        "RtlGetLengthWithoutLastFullDosOrNtPathElement",
+        "RtlpApplyLengthFunction",
+        "RtlGetFullPathName_U",
+        "RtlDoesFileExists_U",
+        "RtlDetermineDosPathNameType_U",
+        "RtlpEnsureBufferSize",
+        "DbgPrintEx",
+        "NtUnmapViewOfSection",
+        "RtlQueryPackageClaims",
+        "tolower",
+        "atol",
+        "TpAllocIoCompletion",
+        "isdigit",
+        "RtlDestroyEnvironment",
+        "RtlCreateEnvironmentEx",
+        "RtlCreateEnvironment",
+        "NtQueryEvent",
+        "RtlCreateUnicodeString",
+        "NtRaiseHardError",
+        "RtlFreeAnsiString",
+        "RtlFreeOemString",
+        "RtlGetCurrentDirectory_U",
+        "wcsrchr",
+        "_wcsnicmp",
+        "RtlUnicodeStringToOemString",
+        "NtQueryVolumeInformationFile",
+        "CsrFreeCaptureBuffer",
+        "CsrAllocateMessagePointer",
+        "CsrAllocateCaptureBuffer",
+        "RtlEqualUnicodeString",
+        "RtlUnicodeStringToAnsiString",
+        "RtlExitUserThread",
+        "RtlAddIntegrityLabelToBoundaryDescriptor",
+        "RtlQueryProtectedPolicy",
+        "NtReplacePartitionUnit",
+        "RtlCompareUnicodeString",
+        "RtlExitUserProcess",
+        "EtwEventWriteNoRegistration",
+        "RtlInitUnicodeStringEx",
+        "RtlQueryPackageIdentity",
+        "LdrUnloadDll",
+        "LdrGetProcedureAddress",
+        "LdrLoadDll",
+        "RtlAppendUnicodeToString",
+        "RtlAppendUnicodeStringToString",
+        "RtlFormatCurrentUserKeyPath",
+        "NtQueryValueKey",
+        "RtlEqualSid",
+        "RtlSubAuthoritySid",
+        "RtlInitializeSid",
+        "NtQueryInformationToken",
+        "NtOpenProcessToken",
+        "NtSetInformationThread",
+        "NtOpenThreadToken",
+        "RtlReleaseSRWLockExclusive",
+        "RtlQueryRegistryValuesEx",
+        "NtOpenKey",
+        "RtlAcquireSRWLockExclusive",
+        "RtlAnsiStringToUnicodeString",
+        "RtlxAnsiStringToUnicodeSize",
+        "RtlInitAnsiStringEx",
+        "NtIsSystemResumeAutomatic",
+        "NtInitiatePowerAction",
+        "RtlIsNameLegalDOS8Dot3",
+        "RtlGetCurrentProcessorNumberEx",
+        "NtWaitForSingleObject",
+        "NtCreateEvent",
+        "RtlSetSearchPathMode",
+        "LdrGetDllDirectory",
+        "RtlUnlockHeap",
+        "RtlGetUserInfoHeap",
+        "RtlLockHeap",
+        "RtlDeregisterSecureMemoryCacheCallback",
+        "RtlRegisterSecureMemoryCacheCallback",
+        "RtlCompactHeap",
+        "NtFsControlFile",
+        "NtOpenFile",
+        "NtClose",
+        "_wcsicmp",
+        "LdrAddRefDll",
+        "NtQueryInformationFile",
+        "NtSetInformationFile",
+        "wcscpy_s",
+        "RtlGetActiveConsoleId",
+        "RtlDeactivateActivationContextUnsafeFast",
+        "RtlActivateActivationContextUnsafeFast",
+        "RtlNtStatusToDosError",
+        "RtlFreeUnicodeString",
+        "NtSetInformationDebugObject",
+        "DbgUiGetThreadDebugObject",
+        "DbgUiIssueRemoteBreakin",
+        "NtSetSystemInformation",
+        "NtQueryInformationProcess",
+        "RtlSetCurrentTransaction",
+        "RtlGetCurrentTransaction",
+        "RtlSetLastWin32Error",
+        "CsrClientCallServer",
+        "LdrDisableThreadCalloutsForDll",
+        "RtlGetSuiteMask",
+        "LdrQueryImageFileExecutionOptions",
+        "RtlInitUnicodeString",
+        "TpAllocWork",
+        "TpCallbackMayRunLong",
+        "TpAllocCleanupGroup",
+        "TpQueryPoolStackInformation",
+        "toupper",
+        "TpAllocPool",
+        "CsrVerifyRegion",
+        "RtlCharToInteger",
+        "RtlInitAnsiString",
+        "RtlUpcaseUnicodeChar",
+        "RtlUnicodeToMultiByteSize",
+        "RtlCreateAtomTable",
+        "RtlDestroyAtomTable",
+        "RtlAddAtomToAtomTable",
+        "NtAddAtomEx",
+        "RtlLookupAtomInAtomTable",
+        "NtFindAtom",
+        "RtlDeleteAtomFromAtomTable",
+        "NtDeleteAtom",
+        "RtlQueryAtomInAtomTable",
+        "NtQueryInformationAtom",
+        "NtCreateKey",
+        "NtFlushKey",
+        "_memicmp",
+        "wcscspn",
+        "wcsncpy_s",
+        "RtlEnterCriticalSection",
+        "RtlLeaveCriticalSection",
+        "RtlxUnicodeStringToAnsiSize",
+        "RtlDnsHostNameToComputerName",
+        "RtlCreateUnicodeStringFromAsciiz",
+        "RtlPrefixString",
+        "wcsstr",
+        "wcschr",
+        "NtCreateFile",
+        "NtQueryInformationJobObject",
+        "NtCreateJobObject",
+        "NtOpenJobObject",
+        "NtAssignProcessToJobObject",
+        "NtTerminateJobObject",
+        "RtlAcquirePrivilege",
+        "NtSetInformationJobObject",
+        "RtlReleasePrivilege",
+        "NtCreateJobSet",
+        "NtQueryEaFile",
+        "NtQuerySecurityObject",
+        "RtlLengthSecurityDescriptor",
+        "NtSetEaFile",
+        "NtSetSecurityObject",
+        "NtSetInformationProcess",
+        "RtlQueryElevationFlags",
+        "NtQuerySection",
+        "LdrOpenImageFileOptionsKey",
+        "LdrQueryImageFileKeyOption",
+        "RtlRaiseStatus",
+        "strncpy_s",
+        "CsrCaptureMessageString",
+        "RtlGetLongestNtPathLength",
+        "RtlUnicodeToMultiByteN",
+        "RtlMultiByteToUnicodeN",
+        "RtlMultiByteToUnicodeSize",
+        "RtlPrefixUnicodeString",
+        "NtEnumerateValueKey",
+        "RtlCopyUnicodeString",
+        "RtlDosPathNameToNtPathName_U",
+        "NtLockFile",
+        "NtUnlockFile",
+        "NtAllocateVirtualMemory",
+        "NtReadFile",
+        "RtlIsTextUnicode",
+        "NtWriteFile",
+        "NtFreeVirtualMemory",
+        "RtlEqualString",
+        "RtlDosPathNameToRelativeNtPathName_U",
+        "RtlReleaseRelativeName",
+        "RtlRegisterWait",
+        "RtlDeregisterWait",
+        "RtlSetIoCompletionCallback",
+        "NtQueryVirtualMemory",
+        "RtlImageDirectoryEntryToData",
+        "NtProtectVirtualMemory",
+        "RtlCreateBoundaryDescriptor",
+        "RtlGetThreadErrorMode",
+        "NtCreateMailslotFile",
+        "RtlExtendedLargeIntegerDivide",
+        "RtlDestroyQueryDebugBuffer",
+        "RtlCreateQueryDebugBuffer",
+        "RtlQueryProcessDebugInformation",
+        "NtQueryDirectoryFile",
+        "strcpy_s",
+        "RtlFindActivationContextSectionString",
+        "LdrSetDllDirectory",
+        "RtlSwitchedVVI",
+        "LdrFindResource_U",
+        "NtGetDevicePowerState",
+        "NtPowerInformation",
+        "NtQueryWnfStateData",
+        "NtSetThreadExecutionState",
+        "RtlInitString",
+        "NtQuerySystemEnvironmentValueEx",
+        "NtSetSystemEnvironmentValueEx",
+        "NtSetVolumeInformationFile",
+        "NtDeviceIoControlFile",
+        "NtQueryInformationThread",
+        "RtlIsValidHandle",
+        "RtlSetUserValueHeap",
+        "RtlReAllocateHeap",
+        "RtlAllocateHandle",
+        "RtlFreeHandle",
+        "RtlQueryWnfStateData",
+        "RtlSubscribeWnfStateChangeNotification",
+        "RtlUnsubscribeWnfStateChangeNotification",
+        "strchr",
+        "RtlOemStringToUnicodeString",
+        "RtlSetEnvironmentStrings",
+        "RtlAllocateAndInitializeSid",
+        "RtlFreeSid",
+        "NtQueryFullAttributesFile",
+        "NtQueryAttributesFile",
+        "strrchr",
+        "RtlQueryEnvironmentVariable_U",
+        "wcscat_s",
+        "TpCaptureCaller",
+        "RtlWow64EnableFsRedirection",
+        "_stricmp",
+        "NtQueryTimerResolution",
+        "NtSetTimerResolution",
+        "RtlConvertSidToUnicodeString",
+        "RtlGetAppContainerSidType",
+        "RtlQueryEnvironmentVariable",
+        "RtlGetAppContainerParent",
+        "RtlSetEnvironmentVariable",
+        "CsrCaptureMessageMultiUnicodeStringsInPlace",
+        "wcsnlen",
+        "strcat_s",
+        "strnlen",
+        "NlsMbCodePageTag",
+        "RtlRunOnceExecuteOnce",
+        "RtlInitializeCriticalSection",
+        "RtlGetThreadPreferredUILanguages",
+        "NtReadVirtualMemory",
+        "LdrResSearchResource",
+        "_strnicmp",
+        "strncmp",
+        "RtlTryAcquirePebLock",
+        "RtlReleasePebLock",
+        "RtlEncodeSystemPointer",
+        "RtlGetNtSystemRoot",
+        "NtWaitForMultipleObjects",
+        "NtClearEvent",
+        "RtlWerpReportException",
+        "DbgPrint",
+        "RtlGetDeviceFamilyInfoEnum",
+        "RtlHashUnicodeString",
+        "NtApphelpCacheControl",
+        "RtlGetFullPathName_UEx",
+        "ZwClose",
+        "ZwOpenFile",
+        "ZwOpenKey",
+        "ZwEnumerateKey",
+        "ZwQueryValueKey",
+        "ZwCreateFile",
+        "ZwQueryInformationFile",
+        "ZwCreateSection",
+        "ZwQueryDirectoryFile",
+        "RtlNtPathNameToDosPathName",
+        "RtlGetNativeSystemInformation",
+        "ZwQuerySystemInformation",
+        "ZwUnmapViewOfSection",
+        "ZwMapViewOfSection",
+        "VerSetConditionMask",
+        "RtlVerifyVersionInfo",
+        "RtlGetVersion",
+        "RtlGetCurrentServiceSessionId",
+        "_vsnwprintf",
+        "RtlSetProtectedPolicy",
+        "LdrSetDllManifestProber",
+        "RtlSetThreadPoolStartFunc",
+        "RtlImageNtHeader",
+        "NtQuerySystemInformation",
+        "RtlFreeHeap",
+        "RtlSetDaclSecurityDescriptor",
+        "RtlSetGroupSecurityDescriptor",
+        "RtlSetOwnerSecurityDescriptor",
+        "RtlCreateSecurityDescriptor",
+        "RtlAddAccessAllowedAce",
+        "RtlCreateAcl",
+        "RtlAllocateHeap",
+        "_CIcos",
+        "_CIsin",
+        "_alldiv",
+        "_allmul",
+        "_allshl",
+        "_chkstk",
+        "_ftol2_sse",
+        "floor",
+        "memcmp",
+        "memcpy",
+        "memset"
+      ]
+    },
+    {
+      "dll": "KERNELBASE.dll",
+      "functions": [
+        "LocalUnlock",
+        "GetPtrCalDataArray",
+        "GetUserOverrideString",
+        "GetPtrCalData",
+        "Internal_EnumCalendarInfo",
+        "Internal_EnumLanguageGroupLocales",
+        "Internal_EnumSystemCodePages",
+        "Internal_EnumDateFormats",
+        "Internal_EnumUILanguages",
+        "Internal_EnumSystemLanguageGroups",
+        "NlsValidateLocale",
+        "LocalReAlloc",
+        "PackageIdFromFullName",
+        "GetPackageFullName",
+        "GetCurrentPackageFullName",
+        "ClosePackageInfo",
+        "AppXGetOSMaxVersionTested",
+        "GetPackageTargetPlatformProperty",
+        "GetTargetPlatformContext",
+        "OpenPackageInfoByFullNameForUser",
+        "Internal_EnumTimeFormats",
+        "GetNamedLocaleHashNode",
+        "GetUserOverrideWord",
+        "GetLocaleInfoHelper",
+        "GetCalendar",
+        "BaseDllFreeResourceId",
+        "BaseDllMapResourceIdW",
+        "CheckAllowDecryptedRemoteDestinationPolicy",
+        "PrivCopyFileExW",
+        "NotifyMountMgr",
+        "LocalLock",
+        "LocalAlloc",
+        "HeapSummary",
+        "GlobalAlloc",
+        "GetUserDefaultUILanguage",
+        "GetSystemDefaultUILanguage",
+        "GetStringTypeA",
+        "GetProcAddressForCaller",
+        "BaseGetNamedObjectDirectory",
+        "LCIDToLocaleName",
+        "AppContainerFreeMemory",
+        "AppContainerLookupMoniker",
+        "BasepNotifyTrackingService",
+        "MoveFileWithProgressTransactedW",
+        "BasepAdjustObjectAttributesForPrivateNamespace",
+        "GetEightBitStringToUnicodeStringRoutine",
+        "GetStringTableEntry",
+        "CheckGroupPolicyEnabled",
+        "OpenRegKey",
+        "InternalLcidToName",
+        "NlsIsUserDefaultLocale",
+        "EnumUILanguagesW",
+        "EnumSystemLocalesEx",
+        "EnumSystemLanguageGroupsW",
+        "EnumLanguageGroupLocalesW",
+        "CreateProcessAsUserA",
+        "CreateProcessAsUserW",
+        "CreateProcessInternalW",
+        "CreateProcessInternalA",
+        "AreFileApisANSI",
+        "AppXReleaseAppXContext",
+        "AppXPostSuccessExtension",
+        "AppXPreCreationExtension",
+        "GetNamedPipeAttribute",
+        "CompareStringA",
+        "GetUnicodeStringToEightBitSizeRoutine",
+        "GetUnicodeStringToEightBitStringRoutine",
+        "LoadStringBaseExW",
+        "GlobalFree",
+        "KernelBaseGetGlobalData",
+        "GetRegistryExtensionFlags",
+        "GetVolumeNameForVolumeMountPointW",
+        "BaseFormatObjectAttributes",
+        "MapViewOfFileExNuma",
+        "PulseEvent",
+        "SetFileApisToANSI",
+        "SetFileApisToOEM",
+        "Sleep",
+        "lstrcmpW",
+        "lstrcmpiW",
+        "lstrcpynA",
+        "lstrcpynW",
+        "lstrlenA",
+        "lstrlenW",
+        "FatalAppExitA",
+        "FatalAppExitW",
+        "GetEraNameCountedString",
+        "GetSystemDefaultLocaleName",
+        "GetUserDefaultLocaleName"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "TlsAlloc",
+        "TlsFree",
+        "TlsGetValue",
+        "TlsSetValue",
+        "SetProcessAffinityUpdateMode",
+        "QueryProcessAffinityUpdateMode",
+        "GetProcessVersion",
+        "GetThreadPriorityBoost",
+        "CreateRemoteThread",
+        "GetThreadPriority",
+        "InitializeProcThreadAttributeList",
+        "GetThreadId",
+        "GetStartupInfoW",
+        "OpenThread",
+        "GetProcessId",
+        "GetProcessIdOfThread",
+        "GetPriorityClass",
+        "GetExitCodeThread",
+        "CreateRemoteThreadEx",
+        "CreateProcessW",
+        "CreateProcessA",
+        "GetExitCodeProcess",
+        "OpenProcessToken",
+        "GetCurrentProcessId",
+        "GetCurrentProcess",
+        "UpdateProcThreadAttribute",
+        "DeleteProcThreadAttributeList",
+        "ResumeThread",
+        "TerminateThread",
+        "TerminateProcess",
+        "SwitchToThread",
+        "SuspendThread",
+        "SetThreadStackGuarantee",
+        "SetThreadPriorityBoost",
+        "SetThreadPriority",
+        "SetProcessShutdownParameters",
+        "GetProcessTimes",
+        "SetPriorityClass",
+        "QueueUserAPC",
+        "ProcessIdToSessionId"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-3.dll",
+      "functions": [
+        "SetThreadIdealProcessor",
+        "GetProcessShutdownParameters",
+        "GetProcessInformation",
+        "SetProcessInformation"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-2.dll",
+      "functions": [
+        "SetProcessPriorityBoost",
+        "GetProcessPriorityBoost",
+        "GetThreadInformation",
+        "GetSystemTimes",
+        "SetThreadInformation",
+        "GetThreadIOPendingFlag"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "GetThreadIdealProcessorEx",
+        "GetProcessHandleCount",
+        "SetThreadIdealProcessorEx",
+        "IsProcessorFeaturePresent",
+        "OpenProcess",
+        "FlushInstructionCache",
+        "SetThreadContext",
+        "SetProcessMitigationPolicy",
+        "GetProcessMitigationPolicy",
+        "GetThreadContext",
+        "GetThreadTimes"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegSaveKeyExA",
+        "RegRestoreKeyW",
+        "RegGetValueW",
+        "RegRestoreKeyA",
+        "RegQueryValueExW",
+        "RegQueryValueExA",
+        "RegQueryInfoKeyW",
+        "RegQueryInfoKeyA",
+        "RegOpenUserClassesRoot",
+        "RegOpenKeyExA",
+        "RegOpenCurrentUser",
+        "RegNotifyChangeKeyValue",
+        "RegLoadAppKeyW",
+        "RegSetValueExA",
+        "RegLoadKeyW",
+        "RegLoadKeyA",
+        "RegGetValueA",
+        "RegGetKeySecurity",
+        "RegFlushKey",
+        "RegEnumValueW",
+        "RegEnumValueA",
+        "RegEnumKeyExW",
+        "RegEnumKeyExA",
+        "RegDisablePredefinedCacheEx",
+        "RegDeleteValueW",
+        "RegDeleteValueA",
+        "RegOpenKeyExW",
+        "RegSaveKeyExW",
+        "RegUnLoadKeyW",
+        "RegUnLoadKeyA",
+        "RegLoadMUIStringW",
+        "RegSetValueExW",
+        "RegDeleteTreeW",
+        "RegLoadMUIStringA",
+        "RegDeleteTreeA",
+        "RegDeleteKeyExW",
+        "RegDeleteKeyExA",
+        "RegCreateKeyExW",
+        "RegCreateKeyExA",
+        "RegCopyTreeW",
+        "RegCloseKey",
+        "RegSetKeySecurity"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "functions": [
+        "HeapSetInformation",
+        "HeapWalk",
+        "HeapQueryInformation",
+        "HeapUnlock",
+        "HeapReAlloc",
+        "HeapAlloc",
+        "GetProcessHeap",
+        "HeapFree",
+        "GetProcessHeaps",
+        "HeapCompact",
+        "HeapCreate",
+        "HeapDestroy",
+        "HeapLock",
+        "HeapValidate"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": [
+        "LocalFree"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-1.dll",
+      "functions": [
+        "SetProcessWorkingSetSizeEx",
+        "QueryMemoryResourceNotification",
+        "ResetWriteWatch",
+        "GetWriteWatch",
+        "SetSystemFileCacheSize",
+        "GetSystemFileCacheSize",
+        "GetProcessWorkingSetSizeEx",
+        "GetLargePageMinimum",
+        "VirtualUnlock",
+        "CreateMemoryResourceNotification",
+        "VirtualLock",
+        "CreateFileMappingNumaW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "functions": [
+        "WriteProcessMemory",
+        "VirtualQuery",
+        "VirtualProtectEx",
+        "VirtualProtect",
+        "CreateFileMappingW",
+        "VirtualFreeEx",
+        "VirtualFree",
+        "VirtualQueryEx",
+        "VirtualAllocEx",
+        "FlushViewOfFile",
+        "UnmapViewOfFile",
+        "MapViewOfFile",
+        "MapViewOfFileEx",
+        "OpenFileMappingW",
+        "ReadProcessMemory",
+        "VirtualAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-2.dll",
+      "functions": [
+        "GetMemoryErrorHandlingCapabilities",
+        "AllocateUserPhysicalPages",
+        "AllocateUserPhysicalPagesNuma",
+        "FreeUserPhysicalPages",
+        "UnregisterBadMemoryNotification",
+        "RegisterBadMemoryNotification",
+        "VirtualAllocExNuma",
+        "MapUserPhysicalPages"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "CloseHandle",
+        "SetHandleInformation",
+        "GetHandleInformation",
+        "DuplicateHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "functions": [
+        "SleepEx",
+        "WaitForMultipleObjectsEx",
+        "WaitForSingleObject",
+        "WaitForSingleObjectEx",
+        "EnterCriticalSection",
+        "LeaveCriticalSection",
+        "InitializeCriticalSection",
+        "DeleteCriticalSection",
+        "SetWaitableTimer",
+        "SetEvent",
+        "ResetEvent",
+        "ReleaseSemaphore",
+        "ReleaseMutex",
+        "OpenWaitableTimerW",
+        "OpenSemaphoreW",
+        "OpenMutexW",
+        "OpenEventW",
+        "OpenEventA",
+        "InitializeCriticalSectionEx",
+        "InitializeCriticalSectionAndSpinCount",
+        "CancelWaitableTimer",
+        "CreateEventA",
+        "CreateEventExA",
+        "CreateEventExW",
+        "CreateEventW",
+        "CreateMutexA",
+        "CreateMutexExA",
+        "CreateMutexExW",
+        "CreateMutexW",
+        "CreateSemaphoreExW",
+        "CreateWaitableTimerExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-1.dll",
+      "functions": [
+        "CreateSemaphoreW",
+        "WaitForMultipleObjects"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "InitOnceExecuteOnce",
+        "DeleteSynchronizationBarrier",
+        "InitializeSynchronizationBarrier",
+        "EnterSynchronizationBarrier",
+        "SignalObjectAndWait"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "functions": [
+        "LockFileEx",
+        "QueryDosDeviceW",
+        "ReadFile",
+        "ReadFileEx",
+        "RemoveDirectoryA",
+        "RemoveDirectoryW",
+        "SetEndOfFile",
+        "LockFile",
+        "GetFileType",
+        "SetFileAttributesW",
+        "GetFileTime",
+        "GetFileSizeEx",
+        "GetFileSize",
+        "LocalFileTimeToFileTime",
+        "GetFileAttributesW",
+        "GetFileAttributesExW",
+        "GetFileAttributesExA",
+        "GetFileAttributesA",
+        "GetDriveTypeW",
+        "GetDriveTypeA",
+        "GetDiskFreeSpaceW",
+        "GetDiskFreeSpaceExW",
+        "GetDiskFreeSpaceExA",
+        "GetDiskFreeSpaceA",
+        "FlushFileBuffers",
+        "FindVolumeClose",
+        "FindNextVolumeW",
+        "FindNextFileW",
+        "FindNextFileA",
+        "FindNextChangeNotification",
+        "FindFirstVolumeW",
+        "FindFirstFileW",
+        "FindFirstFileExW",
+        "FindFirstFileExA",
+        "FindFirstFileA",
+        "FindFirstChangeNotificationW",
+        "FindFirstChangeNotificationA",
+        "FindCloseChangeNotification",
+        "FindClose",
+        "FileTimeToLocalFileTime",
+        "DeleteVolumeMountPointW",
+        "DeleteFileW",
+        "DeleteFileA",
+        "DefineDosDeviceW",
+        "CreateFileW",
+        "CreateFileA",
+        "CreateDirectoryW",
+        "CreateDirectoryA",
+        "CompareFileTime",
+        "SetFileInformationByHandle",
+        "SetFilePointer",
+        "SetFilePointerEx",
+        "SetFileTime",
+        "SetFileValidData",
+        "UnlockFile",
+        "UnlockFileEx",
+        "WriteFile",
+        "WriteFileEx",
+        "WriteFileGather",
+        "GetVolumePathNameW",
+        "GetVolumeInformationW",
+        "GetVolumeInformationByHandleW",
+        "GetTempFileNameW",
+        "GetLogicalDriveStringsW",
+        "GetFullPathNameW",
+        "GetFullPathNameA",
+        "GetFinalPathNameByHandleW",
+        "GetFileInformationByHandle",
+        "GetFinalPathNameByHandleA",
+        "SetFileAttributesA",
+        "ReadFileScatter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-2-0.dll",
+      "functions": [
+        "GetTempPathW",
+        "CreateFile2",
+        "GetVolumePathNamesForVolumeNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-2-2.dll",
+      "functions": [
+        "FindFirstFileNameW",
+        "GetVolumeInformationA",
+        "GetTempFileNameA",
+        "FindNextFileNameW",
+        "FindFirstStreamW",
+        "GetTempPathA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-2-1.dll",
+      "functions": [
+        "GetCompressedFileSizeA",
+        "SetFileIoOverlappedRange",
+        "GetCompressedFileSizeW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-io-l1-1-0.dll",
+      "functions": [
+        "CancelIoEx",
+        "CreateIoCompletionPort",
+        "GetOverlappedResult",
+        "GetQueuedCompletionStatus",
+        "PostQueuedCompletionStatus",
+        "GetQueuedCompletionStatusEx",
+        "DeviceIoControl"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-io-l1-1-1.dll",
+      "functions": [
+        "CancelSynchronousIo",
+        "CancelIo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-job-l1-1-0.dll",
+      "functions": [
+        "IsProcessInJob"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-legacy-l1-1-0.dll",
+      "functions": [
+        "UnregisterWaitEx",
+        "CreateTimerQueue",
+        "QueueUserWorkItem",
+        "DeleteTimerQueueTimer",
+        "CreateTimerQueueTimer",
+        "DeleteTimerQueueEx",
+        "ChangeTimerQueueTimer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-private-l1-1-0.dll",
+      "functions": [
+        "RegisterWaitForSingleObjectEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-2.dll",
+      "functions": [
+        "EnumResourceNamesW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetModuleHandleA",
+        "GetModuleFileNameW",
+        "GetModuleFileNameA",
+        "LoadLibraryExA",
+        "LoadLibraryExW",
+        "GetModuleHandleExA",
+        "LoadResource",
+        "LockResource",
+        "FreeResource",
+        "SizeofResource",
+        "EnumResourceNamesExA",
+        "EnumResourceTypesExA",
+        "EnumResourceTypesExW",
+        "FreeLibrary",
+        "FreeLibraryAndExitThread",
+        "GetProcAddress",
+        "GetModuleHandleW",
+        "EnumResourceLanguagesExW",
+        "EnumResourceLanguagesExA",
+        "FindResourceExW",
+        "DisableThreadLibraryCalls",
+        "FindStringOrdinal",
+        "EnumResourceNamesExW",
+        "GetModuleHandleExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-1.dll",
+      "functions": [
+        "FindResourceW",
+        "LoadLibraryW",
+        "LoadLibraryA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l2-1-0.dll",
+      "functions": [
+        "LoadPackagedLibrary"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-namedpipe-l1-2-2.dll",
+      "functions": [
+        "CallNamedPipeW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-namedpipe-l1-1-0.dll",
+      "functions": [
+        "SetNamedPipeHandleState",
+        "WaitNamedPipeW",
+        "ConnectNamedPipe",
+        "CreateNamedPipeW",
+        "CreatePipe",
+        "DisconnectNamedPipe",
+        "GetNamedPipeClientComputerNameW",
+        "PeekNamedPipe",
+        "TransactNamedPipe"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-namedpipe-l1-2-1.dll",
+      "functions": [
+        "GetNamedPipeHandleStateW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-datetime-l1-1-0.dll",
+      "functions": [
+        "GetTimeFormatW",
+        "GetDateFormatW",
+        "GetDateFormatA",
+        "GetTimeFormatA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-datetime-l1-1-1.dll",
+      "functions": [
+        "GetTimeFormatEx",
+        "GetDateFormatEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-datetime-l1-1-2.dll",
+      "functions": [
+        "GetDurationFormatEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-0.dll",
+      "functions": [
+        "EnumSystemFirmwareTables",
+        "GetSystemFirmwareTable",
+        "SetSystemTime",
+        "GetSystemTimePreciseAsFileTime",
+        "GetNativeSystemInfo",
+        "GetProductInfo",
+        "SetComputerNameExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetSystemTime",
+        "GetSystemTimeAdjustment",
+        "GetSystemTimeAsFileTime",
+        "GetSystemInfo",
+        "GetWindowsDirectoryA",
+        "GetVersion",
+        "GetVersionExA",
+        "GetLocalTime",
+        "GetComputerNameExW",
+        "GetComputerNameExA",
+        "GetLogicalProcessorInformationEx",
+        "GetLogicalProcessorInformation",
+        "GetVersionExW",
+        "GetWindowsDirectoryW",
+        "GetTickCount",
+        "GlobalMemoryStatusEx",
+        "SetLocalTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-3.dll",
+      "functions": [
+        "SetComputerNameA",
+        "SetComputerNameW",
+        "SetComputerNameExA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-1.dll",
+      "functions": [
+        "DnsHostnameToComputerNameExW",
+        "SetComputerNameEx2W",
+        "GetPhysicallyInstalledSystemMemory"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "functions": [
+        "SystemTimeToTzSpecificLocalTime",
+        "GetTimeZoneInformation",
+        "GetTimeZoneInformationForYear",
+        "GetDynamicTimeZoneInformation",
+        "FileTimeToSystemTime",
+        "SetTimeZoneInformation",
+        "SystemTimeToFileTime",
+        "TzSpecificLocalTimeToSystemTime",
+        "SetDynamicTimeZoneInformation"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "functions": [
+        "SetCalendarInfoW",
+        "SetLocaleInfoW",
+        "GetUserDefaultLCID",
+        "GetUserDefaultLangID",
+        "GetThreadUILanguage",
+        "GetThreadLocale",
+        "GetSystemDefaultLCID",
+        "GetSystemDefaultLangID",
+        "GetProcessPreferredUILanguages",
+        "GetOEMCP",
+        "VerLanguageNameA",
+        "VerLanguageNameW",
+        "SetThreadLocale",
+        "LCMapStringW",
+        "GetFileMUIInfo",
+        "GetFileMUIPath",
+        "GetLocaleInfoEx",
+        "GetNLSVersionEx",
+        "GetSystemPreferredUILanguages",
+        "GetThreadPreferredUILanguages",
+        "GetUILanguageInfo",
+        "GetUserPreferredUILanguages",
+        "IdnToAscii",
+        "IdnToUnicode",
+        "IsValidLocaleName",
+        "LCMapStringEx",
+        "LocaleNameToLCID",
+        "LCMapStringA",
+        "IsNLSDefinedString",
+        "IsValidLocale",
+        "IsValidLanguageGroup",
+        "IsDBCSLeadByteEx",
+        "ResolveLocaleName",
+        "IsDBCSLeadByte",
+        "FindNLSStringEx",
+        "IsValidCodePage",
+        "ConvertDefaultLocale",
+        "GetCalendarInfoEx",
+        "GetCalendarInfoW",
+        "EnumSystemLocalesA",
+        "EnumSystemLocalesW",
+        "FindNLSString",
+        "FormatMessageA",
+        "FormatMessageW",
+        "GetACP",
+        "GetCPInfo",
+        "SetProcessPreferredUILanguages",
+        "GetCPInfoExW",
+        "GetNLSVersion",
+        "IsValidNLSVersion",
+        "SetThreadPreferredUILanguages",
+        "SetThreadUILanguage",
+        "GetLocaleInfoA",
+        "GetLocaleInfoW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processsnapshot-l1-1-0.dll",
+      "functions": [
+        "PssWalkMarkerSeekToBeginning",
+        "PssWalkMarkerSetPosition",
+        "PssWalkMarkerGetPosition",
+        "PssWalkMarkerFree",
+        "PssWalkMarkerCreate",
+        "PssDuplicateSnapshot",
+        "PssWalkSnapshot",
+        "PssQuerySnapshot",
+        "PssFreeSnapshot",
+        "PssCaptureSnapshot"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "functions": [
+        "SetEnvironmentStringsW",
+        "GetEnvironmentStringsW",
+        "GetCurrentDirectoryA",
+        "GetEnvironmentVariableA",
+        "SearchPathW",
+        "GetStdHandle",
+        "SetCurrentDirectoryA",
+        "SetCurrentDirectoryW",
+        "SetEnvironmentVariableA",
+        "SetEnvironmentVariableW",
+        "SetStdHandle",
+        "SetStdHandleEx",
+        "GetCurrentDirectoryW",
+        "GetEnvironmentStrings",
+        "GetEnvironmentVariableW",
+        "ExpandEnvironmentStringsA",
+        "ExpandEnvironmentStringsW",
+        "FreeEnvironmentStringsA",
+        "FreeEnvironmentStringsW",
+        "GetCommandLineA",
+        "GetCommandLineW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-2-0.dll",
+      "functions": [
+        "NeedCurrentDirectoryForExePathA",
+        "NeedCurrentDirectoryForExePathW",
+        "SearchPathA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": [
+        "FoldStringW",
+        "CompareStringW",
+        "CompareStringOrdinal",
+        "GetStringTypeExW",
+        "GetStringTypeW",
+        "MultiByteToWideChar",
+        "WideCharToMultiByte",
+        "CompareStringEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-1.dll",
+      "functions": [
+        "CheckRemoteDebuggerPresent",
+        "WaitForDebugEvent",
+        "DebugActiveProcessStop",
+        "DebugActiveProcess"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "functions": [
+        "OutputDebugStringW",
+        "IsDebuggerPresent",
+        "OutputDebugStringA",
+        "DebugBreak"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "SetUnhandledExceptionFilter",
+        "SetErrorMode",
+        "GetLastError",
+        "UnhandledExceptionFilter",
+        "RaiseException",
+        "SetLastError",
+        "GetErrorMode"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-3.dll",
+      "functions": [
+        "SetThreadErrorMode",
+        "GetThreadErrorMode"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-fibers-l1-1-0.dll",
+      "functions": [
+        "FlsAlloc",
+        "FlsFree",
+        "FlsGetValue",
+        "FlsSetValue"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-util-l1-1-0.dll",
+      "functions": [
+        "Beep"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceFrequency",
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "functions": [
+        "FreeSid",
+        "EqualSid",
+        "AllocateAndInitializeSid",
+        "AccessCheck",
+        "DuplicateToken"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-2-0.dll",
+      "functions": [
+        "GetAppContainerAce",
+        "CheckTokenMembershipEx",
+        "CheckTokenCapability",
+        "AddResourceAttributeAce",
+        "AddScopedPolicyIDAce",
+        "SetCachedSigningLevel",
+        "GetCachedSigningLevel"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-appcontainer-l1-1-0.dll",
+      "functions": [
+        "GetAppContainerNamedObjectPath"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-comm-l1-1-0.dll",
+      "functions": [
+        "GetCommProperties",
+        "GetCommModemStatus",
+        "GetCommMask",
+        "EscapeCommFunction",
+        "GetCommState",
+        "GetCommTimeouts",
+        "PurgeComm",
+        "SetCommBreak",
+        "SetCommConfig",
+        "ClearCommError",
+        "ClearCommBreak",
+        "SetCommState",
+        "SetCommMask",
+        "SetCommTimeouts",
+        "SetupComm",
+        "TransmitCommChar",
+        "WaitCommEvent",
+        "GetCommConfig"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-realtime-l1-1-0.dll",
+      "functions": [
+        "QueryThreadCycleTime",
+        "QueryIdleProcessorCycleTime",
+        "QueryIdleProcessorCycleTimeEx",
+        "QueryUnbiasedInterruptTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-wow64-l1-1-1.dll",
+      "functions": [
+        "GetSystemWow64DirectoryW",
+        "GetSystemWow64Directory2W",
+        "IsWow64Process2",
+        "GetSystemWow64DirectoryA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-wow64-l1-1-0.dll",
+      "functions": [
+        "Wow64RevertWow64FsRedirection",
+        "IsWow64Process",
+        "Wow64DisableWow64FsRedirection"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-systemtopology-l1-1-1.dll",
+      "functions": [
+        "GetNumaProximityNodeEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-systemtopology-l1-1-0.dll",
+      "functions": [
+        "GetNumaHighestNodeNumber",
+        "GetNumaNodeProcessorMaskEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processtopology-l1-1-0.dll",
+      "functions": [
+        "GetThreadGroupAffinity",
+        "SetThreadGroupAffinity",
+        "GetProcessGroupAffinity"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-namespace-l1-1-0.dll",
+      "functions": [
+        "CreateBoundaryDescriptorW",
+        "CreatePrivateNamespaceW",
+        "AddSIDToBoundaryDescriptor",
+        "DeleteBoundaryDescriptor",
+        "OpenPrivateNamespaceW",
+        "ClosePrivateNamespace"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l2-1-2.dll",
+      "functions": [
+        "CopyFileW",
+        "CreateHardLinkA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l2-1-0.dll",
+      "functions": [
+        "ReOpenFile",
+        "CopyFileExW",
+        "MoveFileExW",
+        "MoveFileWithProgressW",
+        "CreateDirectoryExW",
+        "GetFileInformationByHandleEx",
+        "CreateHardLinkW",
+        "CreateSymbolicLinkW",
+        "ReadDirectoryChangesW",
+        "CopyFile2",
+        "ReplaceFileW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l2-1-3.dll",
+      "functions": [
+        "ReadDirectoryChangesExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l2-1-1.dll",
+      "functions": [
+        "OpenFileById"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-xstate-l2-1-0.dll",
+      "functions": [
+        "GetXStateFeaturesMask",
+        "LocateXStateFeature",
+        "SetXStateFeaturesMask",
+        "CopyContext",
+        "GetEnabledXStateFeatures",
+        "InitializeContext"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-xstate-l2-1-1.dll",
+      "functions": [
+        "InitializeContext2"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l2-1-0.dll",
+      "functions": [
+        "EnumTimeFormatsW",
+        "EnumSystemCodePagesW",
+        "EnumDateFormatsW",
+        "EnumCalendarInfoW",
+        "EnumCalendarInfoExW",
+        "EnumCalendarInfoExEx",
+        "EnumDateFormatsExEx",
+        "GetNumberFormatEx",
+        "GetCurrencyFormatEx",
+        "EnumTimeFormatsEx",
+        "EnumDateFormatsExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-normalization-l1-1-0.dll",
+      "functions": [
+        "VerifyScripts",
+        "GetStringScripts",
+        "NormalizeString",
+        "IsNormalizedString",
+        "IdnToNameprepUnicode"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-fibers-l2-1-0.dll",
+      "functions": [
+        "ConvertThreadToFiber",
+        "DeleteFiber",
+        "CreateFiber",
+        "SwitchToFiber",
+        "ConvertFiberToThread"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-fibers-l2-1-1.dll",
+      "functions": [
+        "CreateFiberEx",
+        "ConvertThreadToFiberEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-private-l1-1-0.dll",
+      "functions": [
+        "NlsGetCacheUpdateCount",
+        "NlsCheckPolicy",
+        "NlsWriteEtwEvent",
+        "NlsEventDataDescCreate",
+        "NlsUpdateSystemLocale",
+        "NlsUpdateLocale"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sidebyside-l1-1-0.dll",
+      "functions": [
+        "ReleaseActCtx",
+        "ActivateActCtx",
+        "QueryActCtxSettingsW",
+        "QueryActCtxW",
+        "GetCurrentActCtx",
+        "FindActCtxSectionStringW",
+        "FindActCtxSectionGuid",
+        "DeactivateActCtx",
+        "CreateActCtxW",
+        "ZombifyActCtx",
+        "AddRefActCtx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-appcompat-l1-1-0.dll",
+      "functions": [
+        "BaseFlushAppcompatCache",
+        "BaseDumpAppcompatCache",
+        "BaseInitAppcompatCacheSupport",
+        "BaseCleanupAppcompatCacheSupport",
+        "BaseCheckAppcompatCacheEx",
+        "BaseCheckAppcompatCache",
+        "BaseUpdateAppcompatCache"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-windowserrorreporting-l1-1-0.dll",
+      "functions": [
+        "WerRegisterMemoryBlock",
+        "GetApplicationRecoveryCallback",
+        "WerUnregisterMemoryBlock",
+        "WerRegisterFile",
+        "WerUnregisterFile",
+        "WerUnregisterRuntimeExceptionModule",
+        "WerRegisterRuntimeExceptionModule",
+        "GetApplicationRestartSettings"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-windowserrorreporting-l1-1-1.dll",
+      "functions": [
+        "WerUnregisterAdditionalProcess",
+        "WerRegisterExcludedMemoryBlock",
+        "WerUnregisterExcludedMemoryBlock",
+        "WerRegisterCustomMetadata",
+        "WerRegisterAdditionalProcess",
+        "WerUnregisterCustomMetadata"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-windowserrorreporting-l1-1-2.dll",
+      "functions": [
+        "WerUnregisterAppLocalDump",
+        "WerRegisterAppLocalDump"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "functions": [
+        "AllocConsole",
+        "GetConsoleCP",
+        "GetConsoleMode",
+        "GetConsoleOutputCP",
+        "GetNumberOfConsoleInputEvents",
+        "ReadConsoleA",
+        "ReadConsoleInputA",
+        "ReadConsoleInputW",
+        "WriteConsoleW",
+        "WriteConsoleA",
+        "SetConsoleMode",
+        "SetConsoleCtrlHandler",
+        "ReadConsoleW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-console-l1-2-0.dll",
+      "functions": [
+        "AttachConsole",
+        "PeekConsoleInputA",
+        "PeekConsoleInputW",
+        "FreeConsole"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-console-l1-2-1.dll",
+      "functions": [
+        "ResizePseudoConsole",
+        "CreatePseudoConsole",
+        "ClosePseudoConsole"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-console-l2-1-0.dll",
+      "functions": [
+        "CreateConsoleScreenBuffer",
+        "FillConsoleOutputCharacterA",
+        "FillConsoleOutputAttribute",
+        "FillConsoleOutputCharacterW",
+        "FlushConsoleInputBuffer",
+        "GetConsoleCursorInfo",
+        "GenerateConsoleCtrlEvent",
+        "WriteConsoleOutputW",
+        "GetConsoleScreenBufferInfo",
+        "GetConsoleScreenBufferInfoEx",
+        "WriteConsoleOutputCharacterW",
+        "GetLargestConsoleWindowSize",
+        "ReadConsoleOutputA",
+        "ReadConsoleOutputAttribute",
+        "ReadConsoleOutputCharacterA",
+        "ReadConsoleOutputCharacterW",
+        "ReadConsoleOutputW",
+        "ScrollConsoleScreenBufferA",
+        "ScrollConsoleScreenBufferW",
+        "SetConsoleActiveScreenBuffer",
+        "SetConsoleCP",
+        "SetConsoleCursorInfo",
+        "SetConsoleCursorPosition",
+        "SetConsoleOutputCP",
+        "SetConsoleScreenBufferInfoEx",
+        "SetConsoleScreenBufferSize",
+        "WriteConsoleOutputCharacterA",
+        "SetConsoleTextAttribute",
+        "WriteConsoleOutputAttribute",
+        "WriteConsoleOutputA",
+        "SetConsoleWindowInfo",
+        "WriteConsoleInputA",
+        "WriteConsoleInputW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-console-l2-2-0.dll",
+      "functions": [
+        "GetConsoleOriginalTitleA",
+        "GetConsoleTitleW",
+        "GetConsoleOriginalTitleW",
+        "SetConsoleTitleA",
+        "SetConsoleTitleW",
+        "GetConsoleTitleA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-console-l3-2-0.dll",
+      "functions": [
+        "AddConsoleAliasW",
+        "ExpungeConsoleCommandHistoryA",
+        "ExpungeConsoleCommandHistoryW",
+        "GetConsoleAliasA",
+        "GetConsoleAliasExesA",
+        "GetConsoleAliasExesLengthA",
+        "GetConsoleAliasExesLengthW",
+        "GetConsoleAliasExesW",
+        "GetConsoleAliasW",
+        "GetConsoleAliasesA",
+        "GetConsoleAliasesLengthA",
+        "GetConsoleAliasesLengthW",
+        "GetConsoleAliasesW",
+        "GetConsoleCommandHistoryA",
+        "GetConsoleCommandHistoryLengthA",
+        "GetConsoleCommandHistoryLengthW",
+        "GetConsoleCommandHistoryW",
+        "AddConsoleAliasA",
+        "GetConsoleFontSize",
+        "GetConsoleHistoryInfo",
+        "GetConsoleProcessList",
+        "GetConsoleSelectionInfo",
+        "GetConsoleWindow",
+        "GetCurrentConsoleFont",
+        "GetCurrentConsoleFontEx",
+        "GetNumberOfConsoleMouseButtons",
+        "SetConsoleDisplayMode",
+        "SetConsoleHistoryInfo",
+        "SetConsoleNumberOfCommandsA",
+        "SetConsoleNumberOfCommandsW",
+        "SetCurrentConsoleFontEx",
+        "GetConsoleDisplayMode"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-psapi-l1-1-0.dll",
+      "functions": [
+        "K32EnumPageFilesW",
+        "K32GetWsChanges",
+        "K32GetDeviceDriverFileNameW",
+        "K32GetDeviceDriverBaseNameW",
+        "K32InitializeProcessForWsWatch",
+        "K32QueryWorkingSetEx",
+        "K32EnumDeviceDrivers",
+        "K32GetMappedFileNameW",
+        "K32GetWsChangesEx",
+        "K32QueryWorkingSet",
+        "K32GetProcessImageFileNameW",
+        "QueryFullProcessImageNameW",
+        "K32EmptyWorkingSet",
+        "K32EnumProcessModules",
+        "K32EnumProcessModulesEx",
+        "K32GetModuleBaseNameW",
+        "K32GetModuleInformation",
+        "K32GetModuleFileNameExW",
+        "K32GetProcessMemoryInfo",
+        "K32GetPerformanceInfo",
+        "K32EnumProcesses"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-psapi-ansi-l1-1-0.dll",
+      "functions": [
+        "K32GetMappedFileNameA",
+        "K32GetModuleFileNameExA",
+        "K32GetDeviceDriverBaseNameA",
+        "K32GetDeviceDriverFileNameA",
+        "QueryFullProcessImageNameA",
+        "K32EnumPageFilesA",
+        "K32GetProcessImageFileNameA",
+        "K32GetModuleBaseNameA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventUnregister",
+        "EventRegister",
+        "EventSetInformation",
+        "EventWriteTransfer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-appcompat-l1-1-1.dll",
+      "functions": [
+        "BaseFreeAppCompatDataForProcess",
+        "BaseReadAppCompatDataForProcess"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "name": "BaseThreadInitThunk"
+    },
+    {
+      "ordinal": 2,
+      "name": "InterlockedPushListSList",
+      "forwarder": "NTDLL.RtlInterlockedPushListSList"
+    },
+    {
+      "ordinal": 3,
+      "name": "AcquireSRWLockExclusive",
+      "forwarder": "NTDLL.RtlAcquireSRWLockExclusive"
+    },
+    {
+      "ordinal": 4,
+      "name": "AcquireSRWLockShared",
+      "forwarder": "NTDLL.RtlAcquireSRWLockShared"
+    },
+    {
+      "ordinal": 5,
+      "name": "ActivateActCtx"
+    },
+    {
+      "ordinal": 6,
+      "name": "ActivateActCtxWorker"
+    },
+    {
+      "ordinal": 7,
+      "name": "AddAtomA"
+    },
+    {
+      "ordinal": 8,
+      "name": "AddAtomW"
+    },
+    {
+      "ordinal": 9,
+      "name": "AddConsoleAliasA"
+    },
+    {
+      "ordinal": 10,
+      "name": "AddConsoleAliasW"
+    },
+    {
+      "ordinal": 11,
+      "name": "AddDllDirectory",
+      "forwarder": "api-ms-win-core-libraryloader-l1-1-0.AddDllDirectory"
+    },
+    {
+      "ordinal": 12,
+      "name": "AddIntegrityLabelToBoundaryDescriptor"
+    },
+    {
+      "ordinal": 13,
+      "name": "AddLocalAlternateComputerNameA"
+    },
+    {
+      "ordinal": 14,
+      "name": "AddLocalAlternateComputerNameW"
+    },
+    {
+      "ordinal": 15,
+      "name": "AddRefActCtx"
+    },
+    {
+      "ordinal": 16,
+      "name": "AddRefActCtxWorker"
+    },
+    {
+      "ordinal": 17,
+      "name": "AddResourceAttributeAce"
+    },
+    {
+      "ordinal": 18,
+      "name": "AddSIDToBoundaryDescriptor"
+    },
+    {
+      "ordinal": 19,
+      "name": "AddScopedPolicyIDAce"
+    },
+    {
+      "ordinal": 20,
+      "name": "AddSecureMemoryCacheCallback"
+    },
+    {
+      "ordinal": 21,
+      "name": "AddVectoredContinueHandler",
+      "forwarder": "NTDLL.RtlAddVectoredContinueHandler"
+    },
+    {
+      "ordinal": 22,
+      "name": "AddVectoredExceptionHandler",
+      "forwarder": "NTDLL.RtlAddVectoredExceptionHandler"
+    },
+    {
+      "ordinal": 23,
+      "name": "AdjustCalendarDate"
+    },
+    {
+      "ordinal": 24,
+      "name": "AllocConsole"
+    },
+    {
+      "ordinal": 25,
+      "name": "AllocateUserPhysicalPages"
+    },
+    {
+      "ordinal": 26,
+      "name": "AllocateUserPhysicalPagesNuma"
+    },
+    {
+      "ordinal": 27,
+      "name": "AppPolicyGetClrCompat",
+      "forwarder": "kernelbase.AppPolicyGetClrCompat"
+    },
+    {
+      "ordinal": 28,
+      "name": "AppPolicyGetCreateFileAccess",
+      "forwarder": "kernelbase.AppPolicyGetCreateFileAccess"
+    },
+    {
+      "ordinal": 29,
+      "name": "AppPolicyGetLifecycleManagement",
+      "forwarder": "kernelbase.AppPolicyGetLifecycleManagement"
+    },
+    {
+      "ordinal": 30,
+      "name": "AppPolicyGetMediaFoundationCodecLoading",
+      "forwarder": "kernelbase.AppPolicyGetMediaFoundationCodecLoading"
+    },
+    {
+      "ordinal": 31,
+      "name": "AppPolicyGetProcessTerminationMethod",
+      "forwarder": "kernelbase.AppPolicyGetProcessTerminationMethod"
+    },
+    {
+      "ordinal": 32,
+      "name": "AppPolicyGetShowDeveloperDiagnostic",
+      "forwarder": "kernelbase.AppPolicyGetShowDeveloperDiagnostic"
+    },
+    {
+      "ordinal": 33,
+      "name": "AppPolicyGetThreadInitializationType",
+      "forwarder": "kernelbase.AppPolicyGetThreadInitializationType"
+    },
+    {
+      "ordinal": 34,
+      "name": "AppPolicyGetWindowingModel",
+      "forwarder": "kernelbase.AppPolicyGetWindowingModel"
+    },
+    {
+      "ordinal": 35,
+      "name": "AppXGetOSMaxVersionTested",
+      "forwarder": "kernelbase.AppXGetOSMaxVersionTested"
+    },
+    {
+      "ordinal": 36,
+      "name": "ApplicationRecoveryFinished"
+    },
+    {
+      "ordinal": 37,
+      "name": "ApplicationRecoveryInProgress"
+    },
+    {
+      "ordinal": 38,
+      "name": "AreFileApisANSI"
+    },
+    {
+      "ordinal": 39,
+      "name": "AssignProcessToJobObject"
+    },
+    {
+      "ordinal": 40,
+      "name": "AttachConsole"
+    },
+    {
+      "ordinal": 41,
+      "name": "BackupRead"
+    },
+    {
+      "ordinal": 42,
+      "name": "BackupSeek"
+    },
+    {
+      "ordinal": 43,
+      "name": "BackupWrite"
+    },
+    {
+      "ordinal": 44,
+      "name": "BaseCheckAppcompatCache"
+    },
+    {
+      "ordinal": 45,
+      "name": "BaseCheckAppcompatCacheEx"
+    },
+    {
+      "ordinal": 46,
+      "name": "BaseCheckAppcompatCacheExWorker"
+    },
+    {
+      "ordinal": 47,
+      "name": "BaseCheckAppcompatCacheWorker"
+    },
+    {
+      "ordinal": 48,
+      "name": "BaseCheckElevation"
+    },
+    {
+      "ordinal": 49,
+      "name": "BaseCleanupAppcompatCacheSupport"
+    },
+    {
+      "ordinal": 50,
+      "name": "BaseCleanupAppcompatCacheSupportWorker"
+    },
+    {
+      "ordinal": 51,
+      "name": "BaseDestroyVDMEnvironment"
+    },
+    {
+      "ordinal": 52,
+      "name": "BaseDllReadWriteIniFile"
+    },
+    {
+      "ordinal": 53,
+      "name": "BaseDumpAppcompatCache"
+    },
+    {
+      "ordinal": 54,
+      "name": "BaseDumpAppcompatCacheWorker"
+    },
+    {
+      "ordinal": 55,
+      "name": "BaseElevationPostProcessing"
+    },
+    {
+      "ordinal": 56,
+      "name": "BaseFlushAppcompatCache"
+    },
+    {
+      "ordinal": 57,
+      "name": "BaseFlushAppcompatCacheWorker"
+    },
+    {
+      "ordinal": 58,
+      "name": "BaseFormatObjectAttributes"
+    },
+    {
+      "ordinal": 59,
+      "name": "BaseFormatTimeOut"
+    },
+    {
+      "ordinal": 60,
+      "name": "BaseFreeAppCompatDataForProcessWorker"
+    },
+    {
+      "ordinal": 61,
+      "name": "BaseGenerateAppCompatData"
+    },
+    {
+      "ordinal": 62,
+      "name": "BaseGetNamedObjectDirectory"
+    },
+    {
+      "ordinal": 63,
+      "name": "BaseInitAppcompatCacheSupport"
+    },
+    {
+      "ordinal": 64,
+      "name": "BaseInitAppcompatCacheSupportWorker"
+    },
+    {
+      "ordinal": 65,
+      "name": "BaseIsAppcompatInfrastructureDisabled"
+    },
+    {
+      "ordinal": 66,
+      "name": "BaseIsAppcompatInfrastructureDisabledWorker"
+    },
+    {
+      "ordinal": 67,
+      "name": "BaseIsDosApplication"
+    },
+    {
+      "ordinal": 68,
+      "name": "BaseQueryModuleData"
+    },
+    {
+      "ordinal": 69,
+      "name": "BaseReadAppCompatDataForProcessWorker"
+    },
+    {
+      "ordinal": 70,
+      "name": "BaseSetLastNTError"
+    },
+    {
+      "ordinal": 71,
+      "name": "BaseUpdateAppcompatCache"
+    },
+    {
+      "ordinal": 72,
+      "name": "BaseUpdateAppcompatCacheWorker"
+    },
+    {
+      "ordinal": 73,
+      "name": "BaseUpdateVDMEntry"
+    },
+    {
+      "ordinal": 74,
+      "name": "BaseVerifyUnicodeString"
+    },
+    {
+      "ordinal": 75,
+      "name": "BaseWriteErrorElevationRequiredEvent"
+    },
+    {
+      "ordinal": 76,
+      "name": "Basep8BitStringToDynamicUnicodeString"
+    },
+    {
+      "ordinal": 77,
+      "name": "BasepAllocateActivationContextActivationBlock"
+    },
+    {
+      "ordinal": 78,
+      "name": "BasepAnsiStringToDynamicUnicodeString"
+    },
+    {
+      "ordinal": 79,
+      "name": "BasepAppContainerEnvironmentExtension"
+    },
+    {
+      "ordinal": 80,
+      "name": "BasepAppXExtension"
+    },
+    {
+      "ordinal": 81,
+      "name": "BasepCheckAppCompat"
+    },
+    {
+      "ordinal": 82,
+      "name": "BasepCheckWebBladeHashes"
+    },
+    {
+      "ordinal": 83,
+      "name": "BasepCheckWinSaferRestrictions"
+    },
+    {
+      "ordinal": 84,
+      "name": "BasepConstructSxsCreateProcessMessage"
+    },
+    {
+      "ordinal": 85,
+      "name": "BasepCopyEncryption"
+    },
+    {
+      "ordinal": 86,
+      "name": "BasepFreeActivationContextActivationBlock"
+    },
+    {
+      "ordinal": 87,
+      "name": "BasepFreeAppCompatData"
+    },
+    {
+      "ordinal": 88,
+      "name": "BasepGetAppCompatData"
+    },
+    {
+      "ordinal": 89,
+      "name": "BasepGetComputerNameFromNtPath"
+    },
+    {
+      "ordinal": 90,
+      "name": "BasepGetExeArchType"
+    },
+    {
+      "ordinal": 91,
+      "name": "BasepInitAppCompatData"
+    },
+    {
+      "ordinal": 92,
+      "name": "BasepIsProcessAllowed"
+    },
+    {
+      "ordinal": 93,
+      "name": "BasepMapModuleHandle"
+    },
+    {
+      "ordinal": 94,
+      "name": "BasepNotifyLoadStringResource"
+    },
+    {
+      "ordinal": 95,
+      "name": "BasepPostSuccessAppXExtension"
+    },
+    {
+      "ordinal": 96,
+      "name": "BasepProcessInvalidImage"
+    },
+    {
+      "ordinal": 97,
+      "name": "BasepQueryAppCompat"
+    },
+    {
+      "ordinal": 98,
+      "name": "BasepQueryModuleChpeSettings"
+    },
+    {
+      "ordinal": 99,
+      "name": "BasepReleaseAppXContext"
+    },
+    {
+      "ordinal": 100,
+      "name": "BasepReleaseSxsCreateProcessUtilityStruct"
+    },
+    {
+      "ordinal": 101,
+      "name": "BasepReportFault"
+    },
+    {
+      "ordinal": 102,
+      "name": "BasepSetFileEncryptionCompression"
+    },
+    {
+      "ordinal": 103,
+      "name": "Beep"
+    },
+    {
+      "ordinal": 104,
+      "name": "BeginUpdateResourceA"
+    },
+    {
+      "ordinal": 105,
+      "name": "BeginUpdateResourceW"
+    },
+    {
+      "ordinal": 106,
+      "name": "BindIoCompletionCallback"
+    },
+    {
+      "ordinal": 107,
+      "name": "BuildCommDCBA"
+    },
+    {
+      "ordinal": 108,
+      "name": "BuildCommDCBAndTimeoutsA"
+    },
+    {
+      "ordinal": 109,
+      "name": "BuildCommDCBAndTimeoutsW"
+    },
+    {
+      "ordinal": 110,
+      "name": "BuildCommDCBW"
+    },
+    {
+      "ordinal": 111,
+      "name": "CallNamedPipeA"
+    },
+    {
+      "ordinal": 112,
+      "name": "CallNamedPipeW"
+    },
+    {
+      "ordinal": 113,
+      "name": "CallbackMayRunLong"
+    },
+    {
+      "ordinal": 114,
+      "name": "CancelDeviceWakeupRequest"
+    },
+    {
+      "ordinal": 115,
+      "name": "CancelIo"
+    },
+    {
+      "ordinal": 116,
+      "name": "CancelIoEx"
+    },
+    {
+      "ordinal": 117,
+      "name": "CancelSynchronousIo"
+    },
+    {
+      "ordinal": 118,
+      "name": "CancelThreadpoolIo",
+      "forwarder": "NTDLL.TpCancelAsyncIoOperation"
+    },
+    {
+      "ordinal": 119,
+      "name": "CancelTimerQueueTimer"
+    },
+    {
+      "ordinal": 120,
+      "name": "CancelWaitableTimer"
+    },
+    {
+      "ordinal": 121,
+      "name": "CeipIsOptedIn",
+      "forwarder": "kernelbase.CeipIsOptedIn"
+    },
+    {
+      "ordinal": 122,
+      "name": "ChangeTimerQueueTimer"
+    },
+    {
+      "ordinal": 123,
+      "name": "CheckAllowDecryptedRemoteDestinationPolicy"
+    },
+    {
+      "ordinal": 124,
+      "name": "CheckElevation"
+    },
+    {
+      "ordinal": 125,
+      "name": "CheckElevationEnabled"
+    },
+    {
+      "ordinal": 126,
+      "name": "CheckForReadOnlyResource"
+    },
+    {
+      "ordinal": 127,
+      "name": "CheckForReadOnlyResourceFilter"
+    },
+    {
+      "ordinal": 128,
+      "name": "CheckNameLegalDOS8Dot3A"
+    },
+    {
+      "ordinal": 129,
+      "name": "CheckNameLegalDOS8Dot3W"
+    },
+    {
+      "ordinal": 130,
+      "name": "CheckRemoteDebuggerPresent"
+    },
+    {
+      "ordinal": 131,
+      "name": "CheckTokenCapability"
+    },
+    {
+      "ordinal": 132,
+      "name": "CheckTokenMembershipEx"
+    },
+    {
+      "ordinal": 133,
+      "name": "ClearCommBreak"
+    },
+    {
+      "ordinal": 134,
+      "name": "ClearCommError"
+    },
+    {
+      "ordinal": 135,
+      "name": "CloseConsoleHandle"
+    },
+    {
+      "ordinal": 136,
+      "name": "CloseHandle"
+    },
+    {
+      "ordinal": 137,
+      "name": "ClosePackageInfo",
+      "forwarder": "kernelbase.ClosePackageInfo"
+    },
+    {
+      "ordinal": 138,
+      "name": "ClosePrivateNamespace"
+    },
+    {
+      "ordinal": 139,
+      "name": "CloseProfileUserMapping"
+    },
+    {
+      "ordinal": 140,
+      "name": "ClosePseudoConsole"
+    },
+    {
+      "ordinal": 141,
+      "name": "CloseState",
+      "forwarder": "kernelbase.CloseState"
+    },
+    {
+      "ordinal": 142,
+      "name": "CloseThreadpool",
+      "forwarder": "NTDLL.TpReleasePool"
+    },
+    {
+      "ordinal": 143,
+      "name": "CloseThreadpoolCleanupGroup",
+      "forwarder": "NTDLL.TpReleaseCleanupGroup"
+    },
+    {
+      "ordinal": 144,
+      "name": "CloseThreadpoolCleanupGroupMembers",
+      "forwarder": "NTDLL.TpReleaseCleanupGroupMembers"
+    },
+    {
+      "ordinal": 145,
+      "name": "CloseThreadpoolIo",
+      "forwarder": "NTDLL.TpReleaseIoCompletion"
+    },
+    {
+      "ordinal": 146,
+      "name": "CloseThreadpoolTimer",
+      "forwarder": "NTDLL.TpReleaseTimer"
+    },
+    {
+      "ordinal": 147,
+      "name": "CloseThreadpoolWait",
+      "forwarder": "NTDLL.TpReleaseWait"
+    },
+    {
+      "ordinal": 148,
+      "name": "CloseThreadpoolWork",
+      "forwarder": "NTDLL.TpReleaseWork"
+    },
+    {
+      "ordinal": 149,
+      "name": "CmdBatNotification"
+    },
+    {
+      "ordinal": 150,
+      "name": "CommConfigDialogA"
+    },
+    {
+      "ordinal": 151,
+      "name": "CommConfigDialogW"
+    },
+    {
+      "ordinal": 152,
+      "name": "CompareCalendarDates"
+    },
+    {
+      "ordinal": 153,
+      "name": "CompareFileTime"
+    },
+    {
+      "ordinal": 154,
+      "name": "CompareStringA"
+    },
+    {
+      "ordinal": 155,
+      "name": "CompareStringEx"
+    },
+    {
+      "ordinal": 156,
+      "name": "CompareStringOrdinal"
+    },
+    {
+      "ordinal": 157,
+      "name": "CompareStringW"
+    },
+    {
+      "ordinal": 158,
+      "name": "ConnectNamedPipe"
+    },
+    {
+      "ordinal": 159,
+      "name": "ConsoleMenuControl"
+    },
+    {
+      "ordinal": 160,
+      "name": "ContinueDebugEvent"
+    },
+    {
+      "ordinal": 161,
+      "name": "ConvertCalDateTimeToSystemTime"
+    },
+    {
+      "ordinal": 162,
+      "name": "ConvertDefaultLocale"
+    },
+    {
+      "ordinal": 163,
+      "name": "ConvertFiberToThread"
+    },
+    {
+      "ordinal": 164,
+      "name": "ConvertNLSDayOfWeekToWin32DayOfWeek"
+    },
+    {
+      "ordinal": 165,
+      "name": "ConvertSystemTimeToCalDateTime"
+    },
+    {
+      "ordinal": 166,
+      "name": "ConvertThreadToFiber"
+    },
+    {
+      "ordinal": 167,
+      "name": "ConvertThreadToFiberEx"
+    },
+    {
+      "ordinal": 168,
+      "name": "CopyContext"
+    },
+    {
+      "ordinal": 169,
+      "name": "CopyFile2"
+    },
+    {
+      "ordinal": 170,
+      "name": "CopyFileA"
+    },
+    {
+      "ordinal": 171,
+      "name": "CopyFileExA"
+    },
+    {
+      "ordinal": 172,
+      "name": "CopyFileExW"
+    },
+    {
+      "ordinal": 173,
+      "name": "CopyFileTransactedA"
+    },
+    {
+      "ordinal": 174,
+      "name": "CopyFileTransactedW"
+    },
+    {
+      "ordinal": 175,
+      "name": "CopyFileW"
+    },
+    {
+      "ordinal": 176,
+      "name": "CopyLZFile"
+    },
+    {
+      "ordinal": 177,
+      "name": "CreateActCtxA"
+    },
+    {
+      "ordinal": 178,
+      "name": "CreateActCtxW"
+    },
+    {
+      "ordinal": 179,
+      "name": "CreateActCtxWWorker"
+    },
+    {
+      "ordinal": 180,
+      "name": "CreateBoundaryDescriptorA"
+    },
+    {
+      "ordinal": 181,
+      "name": "CreateBoundaryDescriptorW"
+    },
+    {
+      "ordinal": 182,
+      "name": "CreateConsoleScreenBuffer"
+    },
+    {
+      "ordinal": 183,
+      "name": "CreateDirectoryA"
+    },
+    {
+      "ordinal": 184,
+      "name": "CreateDirectoryExA"
+    },
+    {
+      "ordinal": 185,
+      "name": "CreateDirectoryExW"
+    },
+    {
+      "ordinal": 186,
+      "name": "CreateDirectoryTransactedA"
+    },
+    {
+      "ordinal": 187,
+      "name": "CreateDirectoryTransactedW"
+    },
+    {
+      "ordinal": 188,
+      "name": "CreateDirectoryW"
+    },
+    {
+      "ordinal": 189,
+      "name": "CreateEnclave",
+      "forwarder": "api-ms-win-core-enclave-l1-1-0.CreateEnclave"
+    },
+    {
+      "ordinal": 190,
+      "name": "CreateEventA"
+    },
+    {
+      "ordinal": 191,
+      "name": "CreateEventExA"
+    },
+    {
+      "ordinal": 192,
+      "name": "CreateEventExW"
+    },
+    {
+      "ordinal": 193,
+      "name": "CreateEventW"
+    },
+    {
+      "ordinal": 194,
+      "name": "CreateFiber"
+    },
+    {
+      "ordinal": 195,
+      "name": "CreateFiberEx"
+    },
+    {
+      "ordinal": 196,
+      "name": "CreateFile2"
+    },
+    {
+      "ordinal": 197,
+      "name": "CreateFileA"
+    },
+    {
+      "ordinal": 198,
+      "name": "CreateFileMappingA"
+    },
+    {
+      "ordinal": 199,
+      "name": "CreateFileMappingFromApp",
+      "forwarder": "api-ms-win-core-memory-l1-1-1.CreateFileMappingFromApp"
+    },
+    {
+      "ordinal": 200,
+      "name": "CreateFileMappingNumaA"
+    },
+    {
+      "ordinal": 201,
+      "name": "CreateFileMappingNumaW"
+    },
+    {
+      "ordinal": 202,
+      "name": "CreateFileMappingW"
+    },
+    {
+      "ordinal": 203,
+      "name": "CreateFileTransactedA"
+    },
+    {
+      "ordinal": 204,
+      "name": "CreateFileTransactedW"
+    },
+    {
+      "ordinal": 205,
+      "name": "CreateFileW"
+    },
+    {
+      "ordinal": 206,
+      "name": "CreateHardLinkA"
+    },
+    {
+      "ordinal": 207,
+      "name": "CreateHardLinkTransactedA"
+    },
+    {
+      "ordinal": 208,
+      "name": "CreateHardLinkTransactedW"
+    },
+    {
+      "ordinal": 209,
+      "name": "CreateHardLinkW"
+    },
+    {
+      "ordinal": 210,
+      "name": "CreateIoCompletionPort"
+    },
+    {
+      "ordinal": 211,
+      "name": "CreateJobObjectA"
+    },
+    {
+      "ordinal": 212,
+      "name": "CreateJobObjectW"
+    },
+    {
+      "ordinal": 213,
+      "name": "CreateJobSet"
+    },
+    {
+      "ordinal": 214,
+      "name": "CreateMailslotA"
+    },
+    {
+      "ordinal": 215,
+      "name": "CreateMailslotW"
+    },
+    {
+      "ordinal": 216,
+      "name": "CreateMemoryResourceNotification"
+    },
+    {
+      "ordinal": 217,
+      "name": "CreateMutexA"
+    },
+    {
+      "ordinal": 218,
+      "name": "CreateMutexExA"
+    },
+    {
+      "ordinal": 219,
+      "name": "CreateMutexExW"
+    },
+    {
+      "ordinal": 220,
+      "name": "CreateMutexW"
+    },
+    {
+      "ordinal": 221,
+      "name": "CreateNamedPipeA"
+    },
+    {
+      "ordinal": 222,
+      "name": "CreateNamedPipeW"
+    },
+    {
+      "ordinal": 223,
+      "name": "CreatePipe"
+    },
+    {
+      "ordinal": 224,
+      "name": "CreatePrivateNamespaceA"
+    },
+    {
+      "ordinal": 225,
+      "name": "CreatePrivateNamespaceW"
+    },
+    {
+      "ordinal": 226,
+      "name": "CreateProcessA"
+    },
+    {
+      "ordinal": 227,
+      "name": "CreateProcessAsUserA"
+    },
+    {
+      "ordinal": 228,
+      "name": "CreateProcessAsUserW"
+    },
+    {
+      "ordinal": 229,
+      "name": "CreateProcessInternalA"
+    },
+    {
+      "ordinal": 230,
+      "name": "CreateProcessInternalW"
+    },
+    {
+      "ordinal": 231,
+      "name": "CreateProcessW"
+    },
+    {
+      "ordinal": 232,
+      "name": "CreatePseudoConsole"
+    },
+    {
+      "ordinal": 233,
+      "name": "CreateRemoteThread"
+    },
+    {
+      "ordinal": 234,
+      "name": "CreateRemoteThreadEx",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.CreateRemoteThreadEx"
+    },
+    {
+      "ordinal": 235,
+      "name": "CreateSemaphoreA"
+    },
+    {
+      "ordinal": 236,
+      "name": "CreateSemaphoreExA"
+    },
+    {
+      "ordinal": 237,
+      "name": "CreateSemaphoreExW"
+    },
+    {
+      "ordinal": 238,
+      "name": "CreateSemaphoreW"
+    },
+    {
+      "ordinal": 239,
+      "name": "CreateSocketHandle"
+    },
+    {
+      "ordinal": 240,
+      "name": "CreateSymbolicLinkA"
+    },
+    {
+      "ordinal": 241,
+      "name": "CreateSymbolicLinkTransactedA"
+    },
+    {
+      "ordinal": 242,
+      "name": "CreateSymbolicLinkTransactedW"
+    },
+    {
+      "ordinal": 243,
+      "name": "CreateSymbolicLinkW"
+    },
+    {
+      "ordinal": 244,
+      "name": "CreateTapePartition"
+    },
+    {
+      "ordinal": 245,
+      "name": "CreateThread"
+    },
+    {
+      "ordinal": 246,
+      "name": "CreateThreadpool"
+    },
+    {
+      "ordinal": 247,
+      "name": "CreateThreadpoolCleanupGroup"
+    },
+    {
+      "ordinal": 248,
+      "name": "CreateThreadpoolIo"
+    },
+    {
+      "ordinal": 249,
+      "name": "CreateThreadpoolTimer"
+    },
+    {
+      "ordinal": 250,
+      "name": "CreateThreadpoolWait"
+    },
+    {
+      "ordinal": 251,
+      "name": "CreateThreadpoolWork"
+    },
+    {
+      "ordinal": 252,
+      "name": "CreateTimerQueue"
+    },
+    {
+      "ordinal": 253,
+      "name": "CreateTimerQueueTimer"
+    },
+    {
+      "ordinal": 254,
+      "name": "CreateToolhelp32Snapshot"
+    },
+    {
+      "ordinal": 255,
+      "name": "CreateWaitableTimerA"
+    },
+    {
+      "ordinal": 256,
+      "name": "CreateWaitableTimerExA"
+    },
+    {
+      "ordinal": 257,
+      "name": "CreateWaitableTimerExW"
+    },
+    {
+      "ordinal": 258,
+      "name": "CreateWaitableTimerW"
+    },
+    {
+      "ordinal": 259,
+      "name": "CtrlRoutine",
+      "forwarder": "kernelbase.CtrlRoutine"
+    },
+    {
+      "ordinal": 260,
+      "name": "DeactivateActCtx"
+    },
+    {
+      "ordinal": 261,
+      "name": "DeactivateActCtxWorker"
+    },
+    {
+      "ordinal": 262,
+      "name": "DebugActiveProcess"
+    },
+    {
+      "ordinal": 263,
+      "name": "DebugActiveProcessStop"
+    },
+    {
+      "ordinal": 264,
+      "name": "DebugBreak"
+    },
+    {
+      "ordinal": 265,
+      "name": "DebugBreakProcess"
+    },
+    {
+      "ordinal": 266,
+      "name": "DebugSetProcessKillOnExit"
+    },
+    {
+      "ordinal": 267,
+      "name": "DecodePointer",
+      "forwarder": "NTDLL.RtlDecodePointer"
+    },
+    {
+      "ordinal": 268,
+      "name": "DecodeSystemPointer",
+      "forwarder": "NTDLL.RtlDecodeSystemPointer"
+    },
+    {
+      "ordinal": 269,
+      "name": "DefineDosDeviceA"
+    },
+    {
+      "ordinal": 270,
+      "name": "DefineDosDeviceW"
+    },
+    {
+      "ordinal": 271,
+      "name": "DelayLoadFailureHook"
+    },
+    {
+      "ordinal": 272,
+      "name": "DeleteAtom"
+    },
+    {
+      "ordinal": 273,
+      "name": "DeleteBoundaryDescriptor"
+    },
+    {
+      "ordinal": 274,
+      "name": "DeleteCriticalSection",
+      "forwarder": "NTDLL.RtlDeleteCriticalSection"
+    },
+    {
+      "ordinal": 275,
+      "name": "DeleteFiber"
+    },
+    {
+      "ordinal": 276,
+      "name": "DeleteFileA"
+    },
+    {
+      "ordinal": 277,
+      "name": "DeleteFileTransactedA"
+    },
+    {
+      "ordinal": 278,
+      "name": "DeleteFileTransactedW"
+    },
+    {
+      "ordinal": 279,
+      "name": "DeleteFileW"
+    },
+    {
+      "ordinal": 280,
+      "name": "DeleteProcThreadAttributeList",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.DeleteProcThreadAttributeList"
+    },
+    {
+      "ordinal": 281,
+      "name": "DeleteSynchronizationBarrier"
+    },
+    {
+      "ordinal": 282,
+      "name": "DeleteTimerQueue"
+    },
+    {
+      "ordinal": 283,
+      "name": "DeleteTimerQueueEx"
+    },
+    {
+      "ordinal": 284,
+      "name": "DeleteTimerQueueTimer"
+    },
+    {
+      "ordinal": 285,
+      "name": "DeleteVolumeMountPointA"
+    },
+    {
+      "ordinal": 286,
+      "name": "DeleteVolumeMountPointW"
+    },
+    {
+      "ordinal": 287,
+      "name": "DeviceIoControl"
+    },
+    {
+      "ordinal": 288,
+      "name": "DisableThreadLibraryCalls"
+    },
+    {
+      "ordinal": 289,
+      "name": "DisableThreadProfiling"
+    },
+    {
+      "ordinal": 290,
+      "name": "DisassociateCurrentThreadFromCallback",
+      "forwarder": "NTDLL.TpDisassociateCallback"
+    },
+    {
+      "ordinal": 291,
+      "name": "DiscardVirtualMemory",
+      "forwarder": "api-ms-win-core-memory-l1-1-2.DiscardVirtualMemory"
+    },
+    {
+      "ordinal": 292,
+      "name": "DisconnectNamedPipe"
+    },
+    {
+      "ordinal": 293,
+      "name": "DnsHostnameToComputerNameA"
+    },
+    {
+      "ordinal": 294,
+      "name": "DnsHostnameToComputerNameExW"
+    },
+    {
+      "ordinal": 295,
+      "name": "DnsHostnameToComputerNameW"
+    },
+    {
+      "ordinal": 296,
+      "name": "DosDateTimeToFileTime"
+    },
+    {
+      "ordinal": 297,
+      "name": "DosPathToSessionPathA"
+    },
+    {
+      "ordinal": 298,
+      "name": "DosPathToSessionPathW"
+    },
+    {
+      "ordinal": 299,
+      "name": "DuplicateConsoleHandle"
+    },
+    {
+      "ordinal": 300,
+      "name": "DuplicateEncryptionInfoFileExt"
+    },
+    {
+      "ordinal": 301,
+      "name": "DuplicateHandle"
+    },
+    {
+      "ordinal": 302,
+      "name": "EnableThreadProfiling"
+    },
+    {
+      "ordinal": 303,
+      "name": "EncodePointer",
+      "forwarder": "NTDLL.RtlEncodePointer"
+    },
+    {
+      "ordinal": 304,
+      "name": "EncodeSystemPointer",
+      "forwarder": "NTDLL.RtlEncodeSystemPointer"
+    },
+    {
+      "ordinal": 305,
+      "name": "EndUpdateResourceA"
+    },
+    {
+      "ordinal": 306,
+      "name": "EndUpdateResourceW"
+    },
+    {
+      "ordinal": 307,
+      "name": "EnterCriticalSection",
+      "forwarder": "NTDLL.RtlEnterCriticalSection"
+    },
+    {
+      "ordinal": 308,
+      "name": "EnterSynchronizationBarrier"
+    },
+    {
+      "ordinal": 309,
+      "name": "EnumCalendarInfoA"
+    },
+    {
+      "ordinal": 310,
+      "name": "EnumCalendarInfoExA"
+    },
+    {
+      "ordinal": 311,
+      "name": "EnumCalendarInfoExEx"
+    },
+    {
+      "ordinal": 312,
+      "name": "EnumCalendarInfoExW"
+    },
+    {
+      "ordinal": 313,
+      "name": "EnumCalendarInfoW"
+    },
+    {
+      "ordinal": 314,
+      "name": "EnumDateFormatsA"
+    },
+    {
+      "ordinal": 315,
+      "name": "EnumDateFormatsExA"
+    },
+    {
+      "ordinal": 316,
+      "name": "EnumDateFormatsExEx"
+    },
+    {
+      "ordinal": 317,
+      "name": "EnumDateFormatsExW"
+    },
+    {
+      "ordinal": 318,
+      "name": "EnumDateFormatsW"
+    },
+    {
+      "ordinal": 319,
+      "name": "EnumLanguageGroupLocalesA"
+    },
+    {
+      "ordinal": 320,
+      "name": "EnumLanguageGroupLocalesW"
+    },
+    {
+      "ordinal": 321,
+      "name": "EnumResourceLanguagesA"
+    },
+    {
+      "ordinal": 322,
+      "name": "EnumResourceLanguagesExA"
+    },
+    {
+      "ordinal": 323,
+      "name": "EnumResourceLanguagesExW"
+    },
+    {
+      "ordinal": 324,
+      "name": "EnumResourceLanguagesW"
+    },
+    {
+      "ordinal": 325,
+      "name": "EnumResourceNamesA"
+    },
+    {
+      "ordinal": 326,
+      "name": "EnumResourceNamesExA"
+    },
+    {
+      "ordinal": 327,
+      "name": "EnumResourceNamesExW"
+    },
+    {
+      "ordinal": 328,
+      "name": "EnumResourceNamesW"
+    },
+    {
+      "ordinal": 329,
+      "name": "EnumResourceTypesA"
+    },
+    {
+      "ordinal": 330,
+      "name": "EnumResourceTypesExA"
+    },
+    {
+      "ordinal": 331,
+      "name": "EnumResourceTypesExW"
+    },
+    {
+      "ordinal": 332,
+      "name": "EnumResourceTypesW"
+    },
+    {
+      "ordinal": 333,
+      "name": "EnumSystemCodePagesA"
+    },
+    {
+      "ordinal": 334,
+      "name": "EnumSystemCodePagesW"
+    },
+    {
+      "ordinal": 335,
+      "name": "EnumSystemFirmwareTables"
+    },
+    {
+      "ordinal": 336,
+      "name": "EnumSystemGeoID"
+    },
+    {
+      "ordinal": 337,
+      "name": "EnumSystemGeoNames"
+    },
+    {
+      "ordinal": 338,
+      "name": "EnumSystemLanguageGroupsA"
+    },
+    {
+      "ordinal": 339,
+      "name": "EnumSystemLanguageGroupsW"
+    },
+    {
+      "ordinal": 340,
+      "name": "EnumSystemLocalesA"
+    },
+    {
+      "ordinal": 341,
+      "name": "EnumSystemLocalesEx"
+    },
+    {
+      "ordinal": 342,
+      "name": "EnumSystemLocalesW"
+    },
+    {
+      "ordinal": 343,
+      "name": "EnumTimeFormatsA"
+    },
+    {
+      "ordinal": 344,
+      "name": "EnumTimeFormatsEx"
+    },
+    {
+      "ordinal": 345,
+      "name": "EnumTimeFormatsW"
+    },
+    {
+      "ordinal": 346,
+      "name": "EnumUILanguagesA"
+    },
+    {
+      "ordinal": 347,
+      "name": "EnumUILanguagesW"
+    },
+    {
+      "ordinal": 348,
+      "name": "EnumerateLocalComputerNamesA"
+    },
+    {
+      "ordinal": 349,
+      "name": "EnumerateLocalComputerNamesW"
+    },
+    {
+      "ordinal": 350,
+      "name": "EraseTape"
+    },
+    {
+      "ordinal": 351,
+      "name": "EscapeCommFunction"
+    },
+    {
+      "ordinal": 352,
+      "name": "ExitProcess"
+    },
+    {
+      "ordinal": 353,
+      "name": "ExitThread",
+      "forwarder": "NTDLL.RtlExitUserThread"
+    },
+    {
+      "ordinal": 354,
+      "name": "ExitVDM"
+    },
+    {
+      "ordinal": 355,
+      "name": "ExpandEnvironmentStringsA"
+    },
+    {
+      "ordinal": 356,
+      "name": "ExpandEnvironmentStringsW"
+    },
+    {
+      "ordinal": 357,
+      "name": "ExpungeConsoleCommandHistoryA"
+    },
+    {
+      "ordinal": 358,
+      "name": "ExpungeConsoleCommandHistoryW"
+    },
+    {
+      "ordinal": 359,
+      "name": "FatalAppExitA"
+    },
+    {
+      "ordinal": 360,
+      "name": "FatalAppExitW"
+    },
+    {
+      "ordinal": 361,
+      "name": "FatalExit"
+    },
+    {
+      "ordinal": 362,
+      "name": "FileTimeToDosDateTime"
+    },
+    {
+      "ordinal": 363,
+      "name": "FileTimeToLocalFileTime"
+    },
+    {
+      "ordinal": 364,
+      "name": "FileTimeToSystemTime"
+    },
+    {
+      "ordinal": 365,
+      "name": "FillConsoleOutputAttribute"
+    },
+    {
+      "ordinal": 366,
+      "name": "FillConsoleOutputCharacterA"
+    },
+    {
+      "ordinal": 367,
+      "name": "FillConsoleOutputCharacterW"
+    },
+    {
+      "ordinal": 368,
+      "name": "FindActCtxSectionGuid"
+    },
+    {
+      "ordinal": 369,
+      "name": "FindActCtxSectionGuidWorker"
+    },
+    {
+      "ordinal": 370,
+      "name": "FindActCtxSectionStringA"
+    },
+    {
+      "ordinal": 371,
+      "name": "FindActCtxSectionStringW"
+    },
+    {
+      "ordinal": 372,
+      "name": "FindActCtxSectionStringWWorker"
+    },
+    {
+      "ordinal": 373,
+      "name": "FindAtomA"
+    },
+    {
+      "ordinal": 374,
+      "name": "FindAtomW"
+    },
+    {
+      "ordinal": 375,
+      "name": "FindClose"
+    },
+    {
+      "ordinal": 376,
+      "name": "FindCloseChangeNotification"
+    },
+    {
+      "ordinal": 377,
+      "name": "FindFirstChangeNotificationA"
+    },
+    {
+      "ordinal": 378,
+      "name": "FindFirstChangeNotificationW"
+    },
+    {
+      "ordinal": 379,
+      "name": "FindFirstFileA"
+    },
+    {
+      "ordinal": 380,
+      "name": "FindFirstFileExA"
+    },
+    {
+      "ordinal": 381,
+      "name": "FindFirstFileExW"
+    },
+    {
+      "ordinal": 382,
+      "name": "FindFirstFileNameTransactedW"
+    },
+    {
+      "ordinal": 383,
+      "name": "FindFirstFileNameW"
+    },
+    {
+      "ordinal": 384,
+      "name": "FindFirstFileTransactedA"
+    },
+    {
+      "ordinal": 385,
+      "name": "FindFirstFileTransactedW"
+    },
+    {
+      "ordinal": 386,
+      "name": "FindFirstFileW"
+    },
+    {
+      "ordinal": 387,
+      "name": "FindFirstStreamTransactedW"
+    },
+    {
+      "ordinal": 388,
+      "name": "FindFirstStreamW",
+      "forwarder": "api-ms-win-core-file-l1-2-2.FindFirstStreamW"
+    },
+    {
+      "ordinal": 389,
+      "name": "FindFirstVolumeA"
+    },
+    {
+      "ordinal": 390,
+      "name": "FindFirstVolumeMountPointA"
+    },
+    {
+      "ordinal": 391,
+      "name": "FindFirstVolumeMountPointW"
+    },
+    {
+      "ordinal": 392,
+      "name": "FindFirstVolumeW"
+    },
+    {
+      "ordinal": 393,
+      "name": "FindNLSString"
+    },
+    {
+      "ordinal": 394,
+      "name": "FindNLSStringEx"
+    },
+    {
+      "ordinal": 395,
+      "name": "FindNextChangeNotification"
+    },
+    {
+      "ordinal": 396,
+      "name": "FindNextFileA"
+    },
+    {
+      "ordinal": 397,
+      "name": "FindNextFileNameW"
+    },
+    {
+      "ordinal": 398,
+      "name": "FindNextFileW"
+    },
+    {
+      "ordinal": 399,
+      "name": "FindNextStreamW",
+      "forwarder": "api-ms-win-core-file-l1-2-2.FindNextStreamW"
+    },
+    {
+      "ordinal": 400,
+      "name": "FindNextVolumeA"
+    },
+    {
+      "ordinal": 401,
+      "name": "FindNextVolumeMountPointA"
+    },
+    {
+      "ordinal": 402,
+      "name": "FindNextVolumeMountPointW"
+    },
+    {
+      "ordinal": 403,
+      "name": "FindNextVolumeW"
+    },
+    {
+      "ordinal": 404,
+      "name": "FindPackagesByPackageFamily",
+      "forwarder": "kernelbase.FindPackagesByPackageFamily"
+    },
+    {
+      "ordinal": 405,
+      "name": "FindResourceA"
+    },
+    {
+      "ordinal": 406,
+      "name": "FindResourceExA"
+    },
+    {
+      "ordinal": 407,
+      "name": "FindResourceExW"
+    },
+    {
+      "ordinal": 408,
+      "name": "FindResourceW"
+    },
+    {
+      "ordinal": 409,
+      "name": "FindStringOrdinal"
+    },
+    {
+      "ordinal": 410,
+      "name": "FindVolumeClose"
+    },
+    {
+      "ordinal": 411,
+      "name": "FindVolumeMountPointClose"
+    },
+    {
+      "ordinal": 412,
+      "name": "FlsAlloc"
+    },
+    {
+      "ordinal": 413,
+      "name": "FlsFree"
+    },
+    {
+      "ordinal": 414,
+      "name": "FlsGetValue"
+    },
+    {
+      "ordinal": 415,
+      "name": "FlsSetValue"
+    },
+    {
+      "ordinal": 416,
+      "name": "FlushConsoleInputBuffer"
+    },
+    {
+      "ordinal": 417,
+      "name": "FlushFileBuffers"
+    },
+    {
+      "ordinal": 418,
+      "name": "FlushInstructionCache"
+    },
+    {
+      "ordinal": 419,
+      "name": "FlushProcessWriteBuffers",
+      "forwarder": "NTDLL.NtFlushProcessWriteBuffers"
+    },
+    {
+      "ordinal": 420,
+      "name": "FlushViewOfFile"
+    },
+    {
+      "ordinal": 421,
+      "name": "FoldStringA"
+    },
+    {
+      "ordinal": 422,
+      "name": "FoldStringW"
+    },
+    {
+      "ordinal": 423,
+      "name": "FormatApplicationUserModelId",
+      "forwarder": "kernelbase.FormatApplicationUserModelId"
+    },
+    {
+      "ordinal": 424,
+      "name": "FormatMessageA"
+    },
+    {
+      "ordinal": 425,
+      "name": "FormatMessageW"
+    },
+    {
+      "ordinal": 426,
+      "name": "FreeConsole"
+    },
+    {
+      "ordinal": 427,
+      "name": "FreeEnvironmentStringsA"
+    },
+    {
+      "ordinal": 428,
+      "name": "FreeEnvironmentStringsW"
+    },
+    {
+      "ordinal": 429,
+      "name": "FreeLibrary"
+    },
+    {
+      "ordinal": 430,
+      "name": "FreeLibraryAndExitThread"
+    },
+    {
+      "ordinal": 431,
+      "name": "FreeLibraryWhenCallbackReturns",
+      "forwarder": "NTDLL.TpCallbackUnloadDllOnCompletion"
+    },
+    {
+      "ordinal": 432,
+      "name": "FreeMemoryJobObject"
+    },
+    {
+      "ordinal": 433,
+      "name": "FreeResource"
+    },
+    {
+      "ordinal": 434,
+      "name": "FreeUserPhysicalPages"
+    },
+    {
+      "ordinal": 435,
+      "name": "GenerateConsoleCtrlEvent"
+    },
+    {
+      "ordinal": 436,
+      "name": "GetACP"
+    },
+    {
+      "ordinal": 437,
+      "name": "GetActiveProcessorCount"
+    },
+    {
+      "ordinal": 438,
+      "name": "GetActiveProcessorGroupCount"
+    },
+    {
+      "ordinal": 439,
+      "name": "GetAppContainerAce"
+    },
+    {
+      "ordinal": 440,
+      "name": "GetAppContainerNamedObjectPath"
+    },
+    {
+      "ordinal": 441,
+      "name": "GetApplicationRecoveryCallback"
+    },
+    {
+      "ordinal": 442,
+      "name": "GetApplicationRecoveryCallbackWorker"
+    },
+    {
+      "ordinal": 443,
+      "name": "GetApplicationRestartSettings"
+    },
+    {
+      "ordinal": 444,
+      "name": "GetApplicationRestartSettingsWorker"
+    },
+    {
+      "ordinal": 445,
+      "name": "GetApplicationUserModelId",
+      "forwarder": "kernelbase.GetApplicationUserModelId"
+    },
+    {
+      "ordinal": 446,
+      "name": "GetAtomNameA"
+    },
+    {
+      "ordinal": 447,
+      "name": "GetAtomNameW"
+    },
+    {
+      "ordinal": 448,
+      "name": "GetBinaryType"
+    },
+    {
+      "ordinal": 449,
+      "name": "GetBinaryTypeA"
+    },
+    {
+      "ordinal": 450,
+      "name": "GetBinaryTypeW"
+    },
+    {
+      "ordinal": 451,
+      "name": "GetCPInfo"
+    },
+    {
+      "ordinal": 452,
+      "name": "GetCPInfoExA"
+    },
+    {
+      "ordinal": 453,
+      "name": "GetCPInfoExW"
+    },
+    {
+      "ordinal": 454,
+      "name": "GetCachedSigningLevel"
+    },
+    {
+      "ordinal": 455,
+      "name": "GetCalendarDateFormat"
+    },
+    {
+      "ordinal": 456,
+      "name": "GetCalendarDateFormatEx"
+    },
+    {
+      "ordinal": 457,
+      "name": "GetCalendarDaysInMonth"
+    },
+    {
+      "ordinal": 458,
+      "name": "GetCalendarDifferenceInDays"
+    },
+    {
+      "ordinal": 459,
+      "name": "GetCalendarInfoA"
+    },
+    {
+      "ordinal": 460,
+      "name": "GetCalendarInfoEx"
+    },
+    {
+      "ordinal": 461,
+      "name": "GetCalendarInfoW"
+    },
+    {
+      "ordinal": 462,
+      "name": "GetCalendarMonthsInYear"
+    },
+    {
+      "ordinal": 463,
+      "name": "GetCalendarSupportedDateRange"
+    },
+    {
+      "ordinal": 464,
+      "name": "GetCalendarWeekNumber"
+    },
+    {
+      "ordinal": 465,
+      "name": "GetComPlusPackageInstallStatus"
+    },
+    {
+      "ordinal": 466,
+      "name": "GetCommConfig"
+    },
+    {
+      "ordinal": 467,
+      "name": "GetCommMask"
+    },
+    {
+      "ordinal": 468,
+      "name": "GetCommModemStatus"
+    },
+    {
+      "ordinal": 469,
+      "name": "GetCommProperties"
+    },
+    {
+      "ordinal": 470,
+      "name": "GetCommState"
+    },
+    {
+      "ordinal": 471,
+      "name": "GetCommTimeouts"
+    },
+    {
+      "ordinal": 472,
+      "name": "GetCommandLineA"
+    },
+    {
+      "ordinal": 473,
+      "name": "GetCommandLineW"
+    },
+    {
+      "ordinal": 474,
+      "name": "GetCompressedFileSizeA"
+    },
+    {
+      "ordinal": 475,
+      "name": "GetCompressedFileSizeTransactedA"
+    },
+    {
+      "ordinal": 476,
+      "name": "GetCompressedFileSizeTransactedW"
+    },
+    {
+      "ordinal": 477,
+      "name": "GetCompressedFileSizeW"
+    },
+    {
+      "ordinal": 478,
+      "name": "GetComputerNameA"
+    },
+    {
+      "ordinal": 479,
+      "name": "GetComputerNameExA"
+    },
+    {
+      "ordinal": 480,
+      "name": "GetComputerNameExW"
+    },
+    {
+      "ordinal": 481,
+      "name": "GetComputerNameW"
+    },
+    {
+      "ordinal": 482,
+      "name": "GetConsoleAliasA"
+    },
+    {
+      "ordinal": 483,
+      "name": "GetConsoleAliasExesA"
+    },
+    {
+      "ordinal": 484,
+      "name": "GetConsoleAliasExesLengthA"
+    },
+    {
+      "ordinal": 485,
+      "name": "GetConsoleAliasExesLengthW"
+    },
+    {
+      "ordinal": 486,
+      "name": "GetConsoleAliasExesW"
+    },
+    {
+      "ordinal": 487,
+      "name": "GetConsoleAliasW"
+    },
+    {
+      "ordinal": 488,
+      "name": "GetConsoleAliasesA"
+    },
+    {
+      "ordinal": 489,
+      "name": "GetConsoleAliasesLengthA"
+    },
+    {
+      "ordinal": 490,
+      "name": "GetConsoleAliasesLengthW"
+    },
+    {
+      "ordinal": 491,
+      "name": "GetConsoleAliasesW"
+    },
+    {
+      "ordinal": 492,
+      "name": "GetConsoleCP"
+    },
+    {
+      "ordinal": 493,
+      "name": "GetConsoleCharType"
+    },
+    {
+      "ordinal": 494,
+      "name": "GetConsoleCommandHistoryA"
+    },
+    {
+      "ordinal": 495,
+      "name": "GetConsoleCommandHistoryLengthA"
+    },
+    {
+      "ordinal": 496,
+      "name": "GetConsoleCommandHistoryLengthW"
+    },
+    {
+      "ordinal": 497,
+      "name": "GetConsoleCommandHistoryW"
+    },
+    {
+      "ordinal": 498,
+      "name": "GetConsoleCursorInfo"
+    },
+    {
+      "ordinal": 499,
+      "name": "GetConsoleCursorMode"
+    },
+    {
+      "ordinal": 500,
+      "name": "GetConsoleDisplayMode"
+    },
+    {
+      "ordinal": 501,
+      "name": "GetConsoleFontInfo"
+    },
+    {
+      "ordinal": 502,
+      "name": "GetConsoleFontSize"
+    },
+    {
+      "ordinal": 503,
+      "name": "GetConsoleHardwareState"
+    },
+    {
+      "ordinal": 504,
+      "name": "GetConsoleHistoryInfo"
+    },
+    {
+      "ordinal": 505,
+      "name": "GetConsoleInputExeNameA",
+      "forwarder": "kernelbase.GetConsoleInputExeNameA"
+    },
+    {
+      "ordinal": 506,
+      "name": "GetConsoleInputExeNameW",
+      "forwarder": "kernelbase.GetConsoleInputExeNameW"
+    },
+    {
+      "ordinal": 507,
+      "name": "GetConsoleInputWaitHandle"
+    },
+    {
+      "ordinal": 508,
+      "name": "GetConsoleKeyboardLayoutNameA"
+    },
+    {
+      "ordinal": 509,
+      "name": "GetConsoleKeyboardLayoutNameW"
+    },
+    {
+      "ordinal": 510,
+      "name": "GetConsoleMode"
+    },
+    {
+      "ordinal": 511,
+      "name": "GetConsoleNlsMode"
+    },
+    {
+      "ordinal": 512,
+      "name": "GetConsoleOriginalTitleA"
+    },
+    {
+      "ordinal": 513,
+      "name": "GetConsoleOriginalTitleW"
+    },
+    {
+      "ordinal": 514,
+      "name": "GetConsoleOutputCP"
+    },
+    {
+      "ordinal": 515,
+      "name": "GetConsoleProcessList"
+    },
+    {
+      "ordinal": 516,
+      "name": "GetConsoleScreenBufferInfo"
+    },
+    {
+      "ordinal": 517,
+      "name": "GetConsoleScreenBufferInfoEx"
+    },
+    {
+      "ordinal": 518,
+      "name": "GetConsoleSelectionInfo"
+    },
+    {
+      "ordinal": 519,
+      "name": "GetConsoleTitleA"
+    },
+    {
+      "ordinal": 520,
+      "name": "GetConsoleTitleW"
+    },
+    {
+      "ordinal": 521,
+      "name": "GetConsoleWindow"
+    },
+    {
+      "ordinal": 522,
+      "name": "GetCurrencyFormatA"
+    },
+    {
+      "ordinal": 523,
+      "name": "GetCurrencyFormatEx"
+    },
+    {
+      "ordinal": 524,
+      "name": "GetCurrencyFormatW"
+    },
+    {
+      "ordinal": 525,
+      "name": "GetCurrentActCtx"
+    },
+    {
+      "ordinal": 526,
+      "name": "GetCurrentActCtxWorker"
+    },
+    {
+      "ordinal": 527,
+      "name": "GetCurrentApplicationUserModelId",
+      "forwarder": "kernelbase.GetCurrentApplicationUserModelId"
+    },
+    {
+      "ordinal": 528,
+      "name": "GetCurrentConsoleFont"
+    },
+    {
+      "ordinal": 529,
+      "name": "GetCurrentConsoleFontEx"
+    },
+    {
+      "ordinal": 530,
+      "name": "GetCurrentDirectoryA"
+    },
+    {
+      "ordinal": 531,
+      "name": "GetCurrentDirectoryW"
+    },
+    {
+      "ordinal": 532,
+      "name": "GetCurrentPackageFamilyName",
+      "forwarder": "kernelbase.GetCurrentPackageFamilyName"
+    },
+    {
+      "ordinal": 533,
+      "name": "GetCurrentPackageFullName",
+      "forwarder": "kernelbase.GetCurrentPackageFullName"
+    },
+    {
+      "ordinal": 534,
+      "name": "GetCurrentPackageId",
+      "forwarder": "kernelbase.GetCurrentPackageId"
+    },
+    {
+      "ordinal": 535,
+      "name": "GetCurrentPackageInfo",
+      "forwarder": "kernelbase.GetCurrentPackageInfo"
+    },
+    {
+      "ordinal": 536,
+      "name": "GetCurrentPackagePath",
+      "forwarder": "kernelbase.GetCurrentPackagePath"
+    },
+    {
+      "ordinal": 537,
+      "name": "GetCurrentProcess"
+    },
+    {
+      "ordinal": 538,
+      "name": "GetCurrentProcessId"
+    },
+    {
+      "ordinal": 539,
+      "name": "GetCurrentProcessorNumber",
+      "forwarder": "NTDLL.RtlGetCurrentProcessorNumber"
+    },
+    {
+      "ordinal": 540,
+      "name": "GetCurrentProcessorNumberEx",
+      "forwarder": "NTDLL.RtlGetCurrentProcessorNumberEx"
+    },
+    {
+      "ordinal": 541,
+      "name": "GetCurrentThread"
+    },
+    {
+      "ordinal": 542,
+      "name": "GetCurrentThreadId"
+    },
+    {
+      "ordinal": 543,
+      "name": "GetCurrentThreadStackLimits",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.GetCurrentThreadStackLimits"
+    },
+    {
+      "ordinal": 544,
+      "name": "GetDateFormatA"
+    },
+    {
+      "ordinal": 545,
+      "name": "GetDateFormatAWorker"
+    },
+    {
+      "ordinal": 546,
+      "name": "GetDateFormatEx"
+    },
+    {
+      "ordinal": 547,
+      "name": "GetDateFormatW"
+    },
+    {
+      "ordinal": 548,
+      "name": "GetDateFormatWWorker"
+    },
+    {
+      "ordinal": 549,
+      "name": "GetDefaultCommConfigA"
+    },
+    {
+      "ordinal": 550,
+      "name": "GetDefaultCommConfigW"
+    },
+    {
+      "ordinal": 551,
+      "name": "GetDevicePowerState"
+    },
+    {
+      "ordinal": 552,
+      "name": "GetDiskFreeSpaceA"
+    },
+    {
+      "ordinal": 553,
+      "name": "GetDiskFreeSpaceExA"
+    },
+    {
+      "ordinal": 554,
+      "name": "GetDiskFreeSpaceExW"
+    },
+    {
+      "ordinal": 555,
+      "name": "GetDiskFreeSpaceW"
+    },
+    {
+      "ordinal": 556,
+      "name": "GetDiskSpaceInformationA",
+      "forwarder": "api-ms-win-core-file-l1-2-3.GetDiskSpaceInformationA"
+    },
+    {
+      "ordinal": 557,
+      "name": "GetDiskSpaceInformationW",
+      "forwarder": "api-ms-win-core-file-l1-2-3.GetDiskSpaceInformationW"
+    },
+    {
+      "ordinal": 558,
+      "name": "GetDllDirectoryA"
+    },
+    {
+      "ordinal": 559,
+      "name": "GetDllDirectoryW"
+    },
+    {
+      "ordinal": 560,
+      "name": "GetDriveTypeA"
+    },
+    {
+      "ordinal": 561,
+      "name": "GetDriveTypeW"
+    },
+    {
+      "ordinal": 562,
+      "name": "GetDurationFormat"
+    },
+    {
+      "ordinal": 563,
+      "name": "GetDurationFormatEx"
+    },
+    {
+      "ordinal": 564,
+      "name": "GetDynamicTimeZoneInformation"
+    },
+    {
+      "ordinal": 565,
+      "name": "GetEnabledXStateFeatures"
+    },
+    {
+      "ordinal": 566,
+      "name": "GetEncryptedFileVersionExt"
+    },
+    {
+      "ordinal": 567,
+      "name": "GetEnvironmentStrings"
+    },
+    {
+      "ordinal": 568,
+      "name": "GetEnvironmentStringsA"
+    },
+    {
+      "ordinal": 569,
+      "name": "GetEnvironmentStringsW"
+    },
+    {
+      "ordinal": 570,
+      "name": "GetEnvironmentVariableA"
+    },
+    {
+      "ordinal": 571,
+      "name": "GetEnvironmentVariableW"
+    },
+    {
+      "ordinal": 572,
+      "name": "GetEraNameCountedString"
+    },
+    {
+      "ordinal": 573,
+      "name": "GetErrorMode"
+    },
+    {
+      "ordinal": 574,
+      "name": "GetExitCodeProcess"
+    },
+    {
+      "ordinal": 575,
+      "name": "GetExitCodeThread"
+    },
+    {
+      "ordinal": 576,
+      "name": "GetExpandedNameA"
+    },
+    {
+      "ordinal": 577,
+      "name": "GetExpandedNameW"
+    },
+    {
+      "ordinal": 578,
+      "name": "GetFileAttributesA"
+    },
+    {
+      "ordinal": 579,
+      "name": "GetFileAttributesExA"
+    },
+    {
+      "ordinal": 580,
+      "name": "GetFileAttributesExW"
+    },
+    {
+      "ordinal": 581,
+      "name": "GetFileAttributesTransactedA"
+    },
+    {
+      "ordinal": 582,
+      "name": "GetFileAttributesTransactedW"
+    },
+    {
+      "ordinal": 583,
+      "name": "GetFileAttributesW"
+    },
+    {
+      "ordinal": 584,
+      "name": "GetFileBandwidthReservation"
+    },
+    {
+      "ordinal": 585,
+      "name": "GetFileInformationByHandle"
+    },
+    {
+      "ordinal": 586,
+      "name": "GetFileInformationByHandleEx"
+    },
+    {
+      "ordinal": 587,
+      "name": "GetFileMUIInfo"
+    },
+    {
+      "ordinal": 588,
+      "name": "GetFileMUIPath"
+    },
+    {
+      "ordinal": 589,
+      "name": "GetFileSize"
+    },
+    {
+      "ordinal": 590,
+      "name": "GetFileSizeEx"
+    },
+    {
+      "ordinal": 591,
+      "name": "GetFileTime"
+    },
+    {
+      "ordinal": 592,
+      "name": "GetFileType"
+    },
+    {
+      "ordinal": 593,
+      "name": "GetFinalPathNameByHandleA"
+    },
+    {
+      "ordinal": 594,
+      "name": "GetFinalPathNameByHandleW"
+    },
+    {
+      "ordinal": 595,
+      "name": "GetFirmwareEnvironmentVariableA"
+    },
+    {
+      "ordinal": 596,
+      "name": "GetFirmwareEnvironmentVariableExA"
+    },
+    {
+      "ordinal": 597,
+      "name": "GetFirmwareEnvironmentVariableExW"
+    },
+    {
+      "ordinal": 598,
+      "name": "GetFirmwareEnvironmentVariableW"
+    },
+    {
+      "ordinal": 599,
+      "name": "GetFirmwareType"
+    },
+    {
+      "ordinal": 600,
+      "name": "GetFullPathNameA"
+    },
+    {
+      "ordinal": 601,
+      "name": "GetFullPathNameTransactedA"
+    },
+    {
+      "ordinal": 602,
+      "name": "GetFullPathNameTransactedW"
+    },
+    {
+      "ordinal": 603,
+      "name": "GetFullPathNameW"
+    },
+    {
+      "ordinal": 604,
+      "name": "GetGeoInfoA"
+    },
+    {
+      "ordinal": 605,
+      "name": "GetGeoInfoEx"
+    },
+    {
+      "ordinal": 606,
+      "name": "GetGeoInfoW"
+    },
+    {
+      "ordinal": 607,
+      "name": "GetHandleContext"
+    },
+    {
+      "ordinal": 608,
+      "name": "GetHandleInformation"
+    },
+    {
+      "ordinal": 609,
+      "name": "GetLargePageMinimum"
+    },
+    {
+      "ordinal": 610,
+      "name": "GetLargestConsoleWindowSize"
+    },
+    {
+      "ordinal": 611,
+      "name": "GetLastError"
+    },
+    {
+      "ordinal": 612,
+      "name": "GetLocalTime"
+    },
+    {
+      "ordinal": 613,
+      "name": "GetLocaleInfoA"
+    },
+    {
+      "ordinal": 614,
+      "name": "GetLocaleInfoEx"
+    },
+    {
+      "ordinal": 615,
+      "name": "GetLocaleInfoW"
+    },
+    {
+      "ordinal": 616,
+      "name": "GetLogicalDriveStringsA"
+    },
+    {
+      "ordinal": 617,
+      "name": "GetLogicalDriveStringsW"
+    },
+    {
+      "ordinal": 618,
+      "name": "GetLogicalDrives"
+    },
+    {
+      "ordinal": 619,
+      "name": "GetLogicalProcessorInformation"
+    },
+    {
+      "ordinal": 620,
+      "name": "GetLogicalProcessorInformationEx",
+      "forwarder": "api-ms-win-core-sysinfo-l1-1-0.GetLogicalProcessorInformationEx"
+    },
+    {
+      "ordinal": 621,
+      "name": "GetLongPathNameA"
+    },
+    {
+      "ordinal": 622,
+      "name": "GetLongPathNameTransactedA"
+    },
+    {
+      "ordinal": 623,
+      "name": "GetLongPathNameTransactedW"
+    },
+    {
+      "ordinal": 624,
+      "name": "GetLongPathNameW"
+    },
+    {
+      "ordinal": 625,
+      "name": "GetMailslotInfo"
+    },
+    {
+      "ordinal": 626,
+      "name": "GetMaximumProcessorCount"
+    },
+    {
+      "ordinal": 627,
+      "name": "GetMaximumProcessorGroupCount"
+    },
+    {
+      "ordinal": 628,
+      "name": "GetMemoryErrorHandlingCapabilities"
+    },
+    {
+      "ordinal": 629,
+      "name": "GetModuleFileNameA"
+    },
+    {
+      "ordinal": 630,
+      "name": "GetModuleFileNameW"
+    },
+    {
+      "ordinal": 631,
+      "name": "GetModuleHandleA"
+    },
+    {
+      "ordinal": 632,
+      "name": "GetModuleHandleExA"
+    },
+    {
+      "ordinal": 633,
+      "name": "GetModuleHandleExW"
+    },
+    {
+      "ordinal": 634,
+      "name": "GetModuleHandleW"
+    },
+    {
+      "ordinal": 635,
+      "name": "GetNLSVersion"
+    },
+    {
+      "ordinal": 636,
+      "name": "GetNLSVersionEx"
+    },
+    {
+      "ordinal": 637,
+      "name": "GetNamedPipeAttribute"
+    },
+    {
+      "ordinal": 638,
+      "name": "GetNamedPipeClientComputerNameA"
+    },
+    {
+      "ordinal": 639,
+      "name": "GetNamedPipeClientComputerNameW"
+    },
+    {
+      "ordinal": 640,
+      "name": "GetNamedPipeClientProcessId"
+    },
+    {
+      "ordinal": 641,
+      "name": "GetNamedPipeClientSessionId"
+    },
+    {
+      "ordinal": 642,
+      "name": "GetNamedPipeHandleStateA"
+    },
+    {
+      "ordinal": 643,
+      "name": "GetNamedPipeHandleStateW"
+    },
+    {
+      "ordinal": 644,
+      "name": "GetNamedPipeInfo",
+      "forwarder": "api-ms-win-core-namedpipe-l1-2-1.GetNamedPipeInfo"
+    },
+    {
+      "ordinal": 645,
+      "name": "GetNamedPipeServerProcessId"
+    },
+    {
+      "ordinal": 646,
+      "name": "GetNamedPipeServerSessionId"
+    },
+    {
+      "ordinal": 647,
+      "name": "GetNativeSystemInfo"
+    },
+    {
+      "ordinal": 648,
+      "name": "GetNextVDMCommand"
+    },
+    {
+      "ordinal": 649,
+      "name": "GetNumaAvailableMemoryNode"
+    },
+    {
+      "ordinal": 650,
+      "name": "GetNumaAvailableMemoryNodeEx"
+    },
+    {
+      "ordinal": 651,
+      "name": "GetNumaHighestNodeNumber"
+    },
+    {
+      "ordinal": 652,
+      "name": "GetNumaNodeNumberFromHandle"
+    },
+    {
+      "ordinal": 653,
+      "name": "GetNumaNodeProcessorMask"
+    },
+    {
+      "ordinal": 654,
+      "name": "GetNumaNodeProcessorMaskEx"
+    },
+    {
+      "ordinal": 655,
+      "name": "GetNumaProcessorNode"
+    },
+    {
+      "ordinal": 656,
+      "name": "GetNumaProcessorNodeEx"
+    },
+    {
+      "ordinal": 657,
+      "name": "GetNumaProximityNode"
+    },
+    {
+      "ordinal": 658,
+      "name": "GetNumaProximityNodeEx"
+    },
+    {
+      "ordinal": 659,
+      "name": "GetNumberFormatA"
+    },
+    {
+      "ordinal": 660,
+      "name": "GetNumberFormatEx"
+    },
+    {
+      "ordinal": 661,
+      "name": "GetNumberFormatW"
+    },
+    {
+      "ordinal": 662,
+      "name": "GetNumberOfConsoleFonts"
+    },
+    {
+      "ordinal": 663,
+      "name": "GetNumberOfConsoleInputEvents"
+    },
+    {
+      "ordinal": 664,
+      "name": "GetNumberOfConsoleMouseButtons"
+    },
+    {
+      "ordinal": 665,
+      "name": "GetOEMCP"
+    },
+    {
+      "ordinal": 666,
+      "name": "GetOverlappedResult"
+    },
+    {
+      "ordinal": 667,
+      "name": "GetOverlappedResultEx",
+      "forwarder": "api-ms-win-core-io-l1-1-1.GetOverlappedResultEx"
+    },
+    {
+      "ordinal": 668,
+      "name": "GetPackageApplicationIds",
+      "forwarder": "kernelbase.GetPackageApplicationIds"
+    },
+    {
+      "ordinal": 669,
+      "name": "GetPackageFamilyName",
+      "forwarder": "kernelbase.GetPackageFamilyName"
+    },
+    {
+      "ordinal": 670,
+      "name": "GetPackageFullName",
+      "forwarder": "kernelbase.GetPackageFullName"
+    },
+    {
+      "ordinal": 671,
+      "name": "GetPackageId",
+      "forwarder": "kernelbase.GetPackageId"
+    },
+    {
+      "ordinal": 672,
+      "name": "GetPackageInfo",
+      "forwarder": "kernelbase.GetPackageInfo"
+    },
+    {
+      "ordinal": 673,
+      "name": "GetPackagePath",
+      "forwarder": "kernelbase.GetPackagePath"
+    },
+    {
+      "ordinal": 674,
+      "name": "GetPackagePathByFullName",
+      "forwarder": "kernelbase.GetPackagePathByFullName"
+    },
+    {
+      "ordinal": 675,
+      "name": "GetPackagesByPackageFamily",
+      "forwarder": "kernelbase.GetPackagesByPackageFamily"
+    },
+    {
+      "ordinal": 676,
+      "name": "GetPhysicallyInstalledSystemMemory"
+    },
+    {
+      "ordinal": 677,
+      "name": "GetPriorityClass"
+    },
+    {
+      "ordinal": 678,
+      "name": "GetPrivateProfileIntA"
+    },
+    {
+      "ordinal": 679,
+      "name": "GetPrivateProfileIntW"
+    },
+    {
+      "ordinal": 680,
+      "name": "GetPrivateProfileSectionA"
+    },
+    {
+      "ordinal": 681,
+      "name": "GetPrivateProfileSectionNamesA"
+    },
+    {
+      "ordinal": 682,
+      "name": "GetPrivateProfileSectionNamesW"
+    },
+    {
+      "ordinal": 683,
+      "name": "GetPrivateProfileSectionW"
+    },
+    {
+      "ordinal": 684,
+      "name": "GetPrivateProfileStringA"
+    },
+    {
+      "ordinal": 685,
+      "name": "GetPrivateProfileStringW"
+    },
+    {
+      "ordinal": 686,
+      "name": "GetPrivateProfileStructA"
+    },
+    {
+      "ordinal": 687,
+      "name": "GetPrivateProfileStructW"
+    },
+    {
+      "ordinal": 688,
+      "name": "GetProcAddress"
+    },
+    {
+      "ordinal": 689,
+      "name": "GetProcessAffinityMask"
+    },
+    {
+      "ordinal": 690,
+      "name": "GetProcessDEPPolicy"
+    },
+    {
+      "ordinal": 691,
+      "name": "GetProcessDefaultCpuSets",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-3.GetProcessDefaultCpuSets"
+    },
+    {
+      "ordinal": 692,
+      "name": "GetProcessGroupAffinity"
+    },
+    {
+      "ordinal": 693,
+      "name": "GetProcessHandleCount"
+    },
+    {
+      "ordinal": 694,
+      "name": "GetProcessHeap"
+    },
+    {
+      "ordinal": 695,
+      "name": "GetProcessHeaps"
+    },
+    {
+      "ordinal": 696,
+      "name": "GetProcessId"
+    },
+    {
+      "ordinal": 697,
+      "name": "GetProcessIdOfThread"
+    },
+    {
+      "ordinal": 698,
+      "name": "GetProcessInformation"
+    },
+    {
+      "ordinal": 699,
+      "name": "GetProcessIoCounters"
+    },
+    {
+      "ordinal": 700,
+      "name": "GetProcessMitigationPolicy",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-1.GetProcessMitigationPolicy"
+    },
+    {
+      "ordinal": 701,
+      "name": "GetProcessPreferredUILanguages"
+    },
+    {
+      "ordinal": 702,
+      "name": "GetProcessPriorityBoost"
+    },
+    {
+      "ordinal": 703,
+      "name": "GetProcessShutdownParameters"
+    },
+    {
+      "ordinal": 704,
+      "name": "GetProcessTimes"
+    },
+    {
+      "ordinal": 705,
+      "name": "GetProcessVersion"
+    },
+    {
+      "ordinal": 706,
+      "name": "GetProcessWorkingSetSize"
+    },
+    {
+      "ordinal": 707,
+      "name": "GetProcessWorkingSetSizeEx"
+    },
+    {
+      "ordinal": 708,
+      "name": "GetProcessorSystemCycleTime",
+      "forwarder": "api-ms-win-core-sysinfo-l1-2-2.GetProcessorSystemCycleTime"
+    },
+    {
+      "ordinal": 709,
+      "name": "GetProductInfo"
+    },
+    {
+      "ordinal": 710,
+      "name": "GetProfileIntA"
+    },
+    {
+      "ordinal": 711,
+      "name": "GetProfileIntW"
+    },
+    {
+      "ordinal": 712,
+      "name": "GetProfileSectionA"
+    },
+    {
+      "ordinal": 713,
+      "name": "GetProfileSectionW"
+    },
+    {
+      "ordinal": 714,
+      "name": "GetProfileStringA"
+    },
+    {
+      "ordinal": 715,
+      "name": "GetProfileStringW"
+    },
+    {
+      "ordinal": 716,
+      "name": "GetQueuedCompletionStatus"
+    },
+    {
+      "ordinal": 717,
+      "name": "GetQueuedCompletionStatusEx"
+    },
+    {
+      "ordinal": 718,
+      "name": "GetShortPathNameA"
+    },
+    {
+      "ordinal": 719,
+      "name": "GetShortPathNameW"
+    },
+    {
+      "ordinal": 720,
+      "name": "GetStagedPackagePathByFullName",
+      "forwarder": "kernelbase.GetStagedPackagePathByFullName"
+    },
+    {
+      "ordinal": 721,
+      "name": "GetStartupInfoA"
+    },
+    {
+      "ordinal": 722,
+      "name": "GetStartupInfoW"
+    },
+    {
+      "ordinal": 723,
+      "name": "GetStateFolder",
+      "forwarder": "kernelbase.GetStateFolder"
+    },
+    {
+      "ordinal": 724,
+      "name": "GetStdHandle"
+    },
+    {
+      "ordinal": 725,
+      "name": "GetStringScripts"
+    },
+    {
+      "ordinal": 726,
+      "name": "GetStringTypeA"
+    },
+    {
+      "ordinal": 727,
+      "name": "GetStringTypeExA"
+    },
+    {
+      "ordinal": 728,
+      "name": "GetStringTypeExW"
+    },
+    {
+      "ordinal": 729,
+      "name": "GetStringTypeW"
+    },
+    {
+      "ordinal": 730,
+      "name": "GetSystemAppDataKey",
+      "forwarder": "kernelbase.GetSystemAppDataKey"
+    },
+    {
+      "ordinal": 731,
+      "name": "GetSystemCpuSetInformation",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-3.GetSystemCpuSetInformation"
+    },
+    {
+      "ordinal": 732,
+      "name": "GetSystemDEPPolicy"
+    },
+    {
+      "ordinal": 733,
+      "name": "GetSystemDefaultLCID"
+    },
+    {
+      "ordinal": 734,
+      "name": "GetSystemDefaultLangID"
+    },
+    {
+      "ordinal": 735,
+      "name": "GetSystemDefaultLocaleName"
+    },
+    {
+      "ordinal": 736,
+      "name": "GetSystemDefaultUILanguage"
+    },
+    {
+      "ordinal": 737,
+      "name": "GetSystemDirectoryA"
+    },
+    {
+      "ordinal": 738,
+      "name": "GetSystemDirectoryW"
+    },
+    {
+      "ordinal": 739,
+      "name": "GetSystemFileCacheSize"
+    },
+    {
+      "ordinal": 740,
+      "name": "GetSystemFirmwareTable"
+    },
+    {
+      "ordinal": 741,
+      "name": "GetSystemInfo"
+    },
+    {
+      "ordinal": 742,
+      "name": "GetSystemPowerStatus"
+    },
+    {
+      "ordinal": 743,
+      "name": "GetSystemPreferredUILanguages"
+    },
+    {
+      "ordinal": 744,
+      "name": "GetSystemRegistryQuota"
+    },
+    {
+      "ordinal": 745,
+      "name": "GetSystemTime"
+    },
+    {
+      "ordinal": 746,
+      "name": "GetSystemTimeAdjustment"
+    },
+    {
+      "ordinal": 747,
+      "name": "GetSystemTimeAsFileTime"
+    },
+    {
+      "ordinal": 748,
+      "name": "GetSystemTimePreciseAsFileTime"
+    },
+    {
+      "ordinal": 749,
+      "name": "GetSystemTimes"
+    },
+    {
+      "ordinal": 750,
+      "name": "GetSystemWindowsDirectoryA"
+    },
+    {
+      "ordinal": 751,
+      "name": "GetSystemWindowsDirectoryW"
+    },
+    {
+      "ordinal": 752,
+      "name": "GetSystemWow64DirectoryA"
+    },
+    {
+      "ordinal": 753,
+      "name": "GetSystemWow64DirectoryW"
+    },
+    {
+      "ordinal": 754,
+      "name": "GetTapeParameters"
+    },
+    {
+      "ordinal": 755,
+      "name": "GetTapePosition"
+    },
+    {
+      "ordinal": 756,
+      "name": "GetTapeStatus"
+    },
+    {
+      "ordinal": 757,
+      "name": "GetTempFileNameA"
+    },
+    {
+      "ordinal": 758,
+      "name": "GetTempFileNameW"
+    },
+    {
+      "ordinal": 759,
+      "name": "GetTempPathA"
+    },
+    {
+      "ordinal": 760,
+      "name": "GetTempPathW"
+    },
+    {
+      "ordinal": 761,
+      "name": "GetThreadContext"
+    },
+    {
+      "ordinal": 762,
+      "name": "GetThreadDescription",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-3.GetThreadDescription"
+    },
+    {
+      "ordinal": 763,
+      "name": "GetThreadErrorMode"
+    },
+    {
+      "ordinal": 764,
+      "name": "GetThreadGroupAffinity"
+    },
+    {
+      "ordinal": 765,
+      "name": "GetThreadIOPendingFlag"
+    },
+    {
+      "ordinal": 766,
+      "name": "GetThreadId"
+    },
+    {
+      "ordinal": 767,
+      "name": "GetThreadIdealProcessorEx"
+    },
+    {
+      "ordinal": 768,
+      "name": "GetThreadInformation"
+    },
+    {
+      "ordinal": 769,
+      "name": "GetThreadLocale"
+    },
+    {
+      "ordinal": 770,
+      "name": "GetThreadPreferredUILanguages"
+    },
+    {
+      "ordinal": 771,
+      "name": "GetThreadPriority"
+    },
+    {
+      "ordinal": 772,
+      "name": "GetThreadPriorityBoost"
+    },
+    {
+      "ordinal": 773,
+      "name": "GetThreadSelectedCpuSets",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-3.GetThreadSelectedCpuSets"
+    },
+    {
+      "ordinal": 774,
+      "name": "GetThreadSelectorEntry"
+    },
+    {
+      "ordinal": 775,
+      "name": "GetThreadTimes"
+    },
+    {
+      "ordinal": 776,
+      "name": "GetThreadUILanguage"
+    },
+    {
+      "ordinal": 777,
+      "name": "GetTickCount64"
+    },
+    {
+      "ordinal": 778,
+      "name": "GetTickCount"
+    },
+    {
+      "ordinal": 779,
+      "name": "GetTimeFormatA"
+    },
+    {
+      "ordinal": 780,
+      "name": "GetTimeFormatAWorker"
+    },
+    {
+      "ordinal": 781,
+      "name": "GetTimeFormatEx"
+    },
+    {
+      "ordinal": 782,
+      "name": "GetTimeFormatW"
+    },
+    {
+      "ordinal": 783,
+      "name": "GetTimeFormatWWorker"
+    },
+    {
+      "ordinal": 784,
+      "name": "GetTimeZoneInformation"
+    },
+    {
+      "ordinal": 785,
+      "name": "GetTimeZoneInformationForYear"
+    },
+    {
+      "ordinal": 786,
+      "name": "GetUILanguageInfo"
+    },
+    {
+      "ordinal": 787,
+      "name": "GetUserDefaultGeoName"
+    },
+    {
+      "ordinal": 788,
+      "name": "GetUserDefaultLCID"
+    },
+    {
+      "ordinal": 789,
+      "name": "GetUserDefaultLangID"
+    },
+    {
+      "ordinal": 790,
+      "name": "GetUserDefaultLocaleName"
+    },
+    {
+      "ordinal": 791,
+      "name": "GetUserDefaultUILanguage"
+    },
+    {
+      "ordinal": 792,
+      "name": "GetUserGeoID"
+    },
+    {
+      "ordinal": 793,
+      "name": "GetUserPreferredUILanguages"
+    },
+    {
+      "ordinal": 794,
+      "name": "GetVDMCurrentDirectories"
+    },
+    {
+      "ordinal": 795,
+      "name": "GetVersion"
+    },
+    {
+      "ordinal": 796,
+      "name": "GetVersionExA"
+    },
+    {
+      "ordinal": 797,
+      "name": "GetVersionExW"
+    },
+    {
+      "ordinal": 798,
+      "name": "GetVolumeInformationA"
+    },
+    {
+      "ordinal": 799,
+      "name": "GetVolumeInformationByHandleW"
+    },
+    {
+      "ordinal": 800,
+      "name": "GetVolumeInformationW"
+    },
+    {
+      "ordinal": 801,
+      "name": "GetVolumeNameForVolumeMountPointA"
+    },
+    {
+      "ordinal": 802,
+      "name": "GetVolumeNameForVolumeMountPointW"
+    },
+    {
+      "ordinal": 803,
+      "name": "GetVolumePathNameA"
+    },
+    {
+      "ordinal": 804,
+      "name": "GetVolumePathNameW"
+    },
+    {
+      "ordinal": 805,
+      "name": "GetVolumePathNamesForVolumeNameA"
+    },
+    {
+      "ordinal": 806,
+      "name": "GetVolumePathNamesForVolumeNameW"
+    },
+    {
+      "ordinal": 807,
+      "name": "GetWindowsDirectoryA"
+    },
+    {
+      "ordinal": 808,
+      "name": "GetWindowsDirectoryW"
+    },
+    {
+      "ordinal": 809,
+      "name": "GetWriteWatch"
+    },
+    {
+      "ordinal": 810,
+      "name": "GetXStateFeaturesMask"
+    },
+    {
+      "ordinal": 811,
+      "name": "GlobalAddAtomA"
+    },
+    {
+      "ordinal": 812,
+      "name": "GlobalAddAtomExA"
+    },
+    {
+      "ordinal": 813,
+      "name": "GlobalAddAtomExW"
+    },
+    {
+      "ordinal": 814,
+      "name": "GlobalAddAtomW"
+    },
+    {
+      "ordinal": 815,
+      "name": "GlobalAlloc"
+    },
+    {
+      "ordinal": 816,
+      "name": "GlobalCompact"
+    },
+    {
+      "ordinal": 817,
+      "name": "GlobalDeleteAtom"
+    },
+    {
+      "ordinal": 818,
+      "name": "GlobalFindAtomA"
+    },
+    {
+      "ordinal": 819,
+      "name": "GlobalFindAtomW"
+    },
+    {
+      "ordinal": 820,
+      "name": "GlobalFix"
+    },
+    {
+      "ordinal": 821,
+      "name": "GlobalFlags"
+    },
+    {
+      "ordinal": 822,
+      "name": "GlobalFree"
+    },
+    {
+      "ordinal": 823,
+      "name": "GlobalGetAtomNameA"
+    },
+    {
+      "ordinal": 824,
+      "name": "GlobalGetAtomNameW"
+    },
+    {
+      "ordinal": 825,
+      "name": "GlobalHandle"
+    },
+    {
+      "ordinal": 826,
+      "name": "GlobalLock"
+    },
+    {
+      "ordinal": 827,
+      "name": "GlobalMemoryStatus"
+    },
+    {
+      "ordinal": 828,
+      "name": "GlobalMemoryStatusEx"
+    },
+    {
+      "ordinal": 829,
+      "name": "GlobalReAlloc"
+    },
+    {
+      "ordinal": 830,
+      "name": "GlobalSize"
+    },
+    {
+      "ordinal": 831,
+      "name": "GlobalUnWire"
+    },
+    {
+      "ordinal": 832,
+      "name": "GlobalUnfix"
+    },
+    {
+      "ordinal": 833,
+      "name": "GlobalUnlock"
+    },
+    {
+      "ordinal": 834,
+      "name": "GlobalWire"
+    },
+    {
+      "ordinal": 835,
+      "name": "Heap32First"
+    },
+    {
+      "ordinal": 836,
+      "name": "Heap32ListFirst"
+    },
+    {
+      "ordinal": 837,
+      "name": "Heap32ListNext"
+    },
+    {
+      "ordinal": 838,
+      "name": "Heap32Next"
+    },
+    {
+      "ordinal": 839,
+      "name": "HeapAlloc",
+      "forwarder": "NTDLL.RtlAllocateHeap"
+    },
+    {
+      "ordinal": 840,
+      "name": "HeapCompact"
+    },
+    {
+      "ordinal": 841,
+      "name": "HeapCreate"
+    },
+    {
+      "ordinal": 842,
+      "name": "HeapDestroy"
+    },
+    {
+      "ordinal": 843,
+      "name": "HeapFree"
+    },
+    {
+      "ordinal": 844,
+      "name": "HeapLock"
+    },
+    {
+      "ordinal": 845,
+      "name": "HeapQueryInformation"
+    },
+    {
+      "ordinal": 846,
+      "name": "HeapReAlloc",
+      "forwarder": "NTDLL.RtlReAllocateHeap"
+    },
+    {
+      "ordinal": 847,
+      "name": "HeapSetInformation"
+    },
+    {
+      "ordinal": 848,
+      "name": "HeapSize",
+      "forwarder": "NTDLL.RtlSizeHeap"
+    },
+    {
+      "ordinal": 849,
+      "name": "HeapSummary"
+    },
+    {
+      "ordinal": 850,
+      "name": "HeapUnlock"
+    },
+    {
+      "ordinal": 851,
+      "name": "HeapValidate"
+    },
+    {
+      "ordinal": 852,
+      "name": "HeapWalk"
+    },
+    {
+      "ordinal": 853,
+      "name": "IdnToAscii"
+    },
+    {
+      "ordinal": 854,
+      "name": "IdnToNameprepUnicode"
+    },
+    {
+      "ordinal": 855,
+      "name": "IdnToUnicode"
+    },
+    {
+      "ordinal": 856,
+      "name": "InitAtomTable"
+    },
+    {
+      "ordinal": 857,
+      "name": "InitOnceBeginInitialize",
+      "forwarder": "api-ms-win-core-synch-l1-2-0.InitOnceBeginInitialize"
+    },
+    {
+      "ordinal": 858,
+      "name": "InitOnceComplete",
+      "forwarder": "api-ms-win-core-synch-l1-2-0.InitOnceComplete"
+    },
+    {
+      "ordinal": 859,
+      "name": "InitOnceExecuteOnce",
+      "forwarder": "api-ms-win-core-synch-l1-2-0.InitOnceExecuteOnce"
+    },
+    {
+      "ordinal": 860,
+      "name": "InitOnceInitialize",
+      "forwarder": "NTDLL.RtlRunOnceInitialize"
+    },
+    {
+      "ordinal": 861,
+      "name": "InitializeConditionVariable",
+      "forwarder": "NTDLL.RtlInitializeConditionVariable"
+    },
+    {
+      "ordinal": 862,
+      "name": "InitializeContext2"
+    },
+    {
+      "ordinal": 863,
+      "name": "InitializeContext"
+    },
+    {
+      "ordinal": 864,
+      "name": "InitializeCriticalSection",
+      "forwarder": "NTDLL.RtlInitializeCriticalSection"
+    },
+    {
+      "ordinal": 865,
+      "name": "InitializeCriticalSectionAndSpinCount"
+    },
+    {
+      "ordinal": 866,
+      "name": "InitializeCriticalSectionEx"
+    },
+    {
+      "ordinal": 867,
+      "name": "InitializeEnclave",
+      "forwarder": "api-ms-win-core-enclave-l1-1-0.InitializeEnclave"
+    },
+    {
+      "ordinal": 868,
+      "name": "InitializeProcThreadAttributeList",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.InitializeProcThreadAttributeList"
+    },
+    {
+      "ordinal": 869,
+      "name": "InitializeSListHead",
+      "forwarder": "NTDLL.RtlInitializeSListHead"
+    },
+    {
+      "ordinal": 870,
+      "name": "InitializeSRWLock",
+      "forwarder": "NTDLL.RtlInitializeSRWLock"
+    },
+    {
+      "ordinal": 871,
+      "name": "InitializeSynchronizationBarrier"
+    },
+    {
+      "ordinal": 872,
+      "name": "InstallELAMCertificateInfo",
+      "forwarder": "api-ms-win-core-sysinfo-l1-2-1.InstallELAMCertificateInfo"
+    },
+    {
+      "ordinal": 873,
+      "name": "InterlockedCompareExchange64",
+      "forwarder": "NTDLL.RtlInterlockedCompareExchange64"
+    },
+    {
+      "ordinal": 874,
+      "name": "InterlockedCompareExchange"
+    },
+    {
+      "ordinal": 875,
+      "name": "InterlockedDecrement"
+    },
+    {
+      "ordinal": 876,
+      "name": "InterlockedExchange"
+    },
+    {
+      "ordinal": 877,
+      "name": "InterlockedExchangeAdd"
+    },
+    {
+      "ordinal": 878,
+      "name": "InterlockedFlushSList",
+      "forwarder": "NTDLL.RtlInterlockedFlushSList"
+    },
+    {
+      "ordinal": 879,
+      "name": "InterlockedIncrement"
+    },
+    {
+      "ordinal": 880,
+      "name": "InterlockedPopEntrySList",
+      "forwarder": "NTDLL.RtlInterlockedPopEntrySList"
+    },
+    {
+      "ordinal": 881,
+      "name": "InterlockedPushEntrySList",
+      "forwarder": "NTDLL.RtlInterlockedPushEntrySList"
+    },
+    {
+      "ordinal": 882,
+      "name": "InterlockedPushListSListEx",
+      "forwarder": "NTDLL.RtlInterlockedPushListSListEx"
+    },
+    {
+      "ordinal": 883,
+      "name": "InvalidateConsoleDIBits"
+    },
+    {
+      "ordinal": 884,
+      "name": "IsBadCodePtr"
+    },
+    {
+      "ordinal": 885,
+      "name": "IsBadHugeReadPtr"
+    },
+    {
+      "ordinal": 886,
+      "name": "IsBadHugeWritePtr"
+    },
+    {
+      "ordinal": 887,
+      "name": "IsBadReadPtr"
+    },
+    {
+      "ordinal": 888,
+      "name": "IsBadStringPtrA"
+    },
+    {
+      "ordinal": 889,
+      "name": "IsBadStringPtrW"
+    },
+    {
+      "ordinal": 890,
+      "name": "IsBadWritePtr"
+    },
+    {
+      "ordinal": 891,
+      "name": "IsCalendarLeapDay"
+    },
+    {
+      "ordinal": 892,
+      "name": "IsCalendarLeapMonth"
+    },
+    {
+      "ordinal": 893,
+      "name": "IsCalendarLeapYear"
+    },
+    {
+      "ordinal": 894,
+      "name": "IsDBCSLeadByte"
+    },
+    {
+      "ordinal": 895,
+      "name": "IsDBCSLeadByteEx"
+    },
+    {
+      "ordinal": 896,
+      "name": "IsDebuggerPresent"
+    },
+    {
+      "ordinal": 897,
+      "name": "IsEnclaveTypeSupported",
+      "forwarder": "api-ms-win-core-enclave-l1-1-0.IsEnclaveTypeSupported"
+    },
+    {
+      "ordinal": 898,
+      "name": "IsNLSDefinedString"
+    },
+    {
+      "ordinal": 899,
+      "name": "IsNativeVhdBoot"
+    },
+    {
+      "ordinal": 900,
+      "name": "IsNormalizedString"
+    },
+    {
+      "ordinal": 901,
+      "name": "IsProcessCritical",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-2.IsProcessCritical"
+    },
+    {
+      "ordinal": 902,
+      "name": "IsProcessInJob"
+    },
+    {
+      "ordinal": 903,
+      "name": "IsProcessorFeaturePresent"
+    },
+    {
+      "ordinal": 904,
+      "name": "IsSystemResumeAutomatic"
+    },
+    {
+      "ordinal": 905,
+      "name": "IsThreadAFiber"
+    },
+    {
+      "ordinal": 906,
+      "name": "IsThreadpoolTimerSet",
+      "forwarder": "NTDLL.TpIsTimerSet"
+    },
+    {
+      "ordinal": 907,
+      "name": "IsValidCalDateTime"
+    },
+    {
+      "ordinal": 908,
+      "name": "IsValidCodePage"
+    },
+    {
+      "ordinal": 909,
+      "name": "IsValidLanguageGroup"
+    },
+    {
+      "ordinal": 910,
+      "name": "IsValidLocale"
+    },
+    {
+      "ordinal": 911,
+      "name": "IsValidLocaleName"
+    },
+    {
+      "ordinal": 912,
+      "name": "IsValidNLSVersion"
+    },
+    {
+      "ordinal": 913,
+      "name": "IsWow64GuestMachineSupported",
+      "forwarder": "api-ms-win-core-wow64-l1-1-2.IsWow64GuestMachineSupported"
+    },
+    {
+      "ordinal": 914,
+      "name": "IsWow64Process2",
+      "forwarder": "api-ms-win-core-wow64-l1-1-1.IsWow64Process2"
+    },
+    {
+      "ordinal": 915,
+      "name": "IsWow64Process"
+    },
+    {
+      "ordinal": 916,
+      "name": "K32EmptyWorkingSet"
+    },
+    {
+      "ordinal": 917,
+      "name": "K32EnumDeviceDrivers"
+    },
+    {
+      "ordinal": 918,
+      "name": "K32EnumPageFilesA"
+    },
+    {
+      "ordinal": 919,
+      "name": "K32EnumPageFilesW"
+    },
+    {
+      "ordinal": 920,
+      "name": "K32EnumProcessModules"
+    },
+    {
+      "ordinal": 921,
+      "name": "K32EnumProcessModulesEx"
+    },
+    {
+      "ordinal": 922,
+      "name": "K32EnumProcesses"
+    },
+    {
+      "ordinal": 923,
+      "name": "K32GetDeviceDriverBaseNameA"
+    },
+    {
+      "ordinal": 924,
+      "name": "K32GetDeviceDriverBaseNameW"
+    },
+    {
+      "ordinal": 925,
+      "name": "K32GetDeviceDriverFileNameA"
+    },
+    {
+      "ordinal": 926,
+      "name": "K32GetDeviceDriverFileNameW"
+    },
+    {
+      "ordinal": 927,
+      "name": "K32GetMappedFileNameA"
+    },
+    {
+      "ordinal": 928,
+      "name": "K32GetMappedFileNameW"
+    },
+    {
+      "ordinal": 929,
+      "name": "K32GetModuleBaseNameA"
+    },
+    {
+      "ordinal": 930,
+      "name": "K32GetModuleBaseNameW"
+    },
+    {
+      "ordinal": 931,
+      "name": "K32GetModuleFileNameExA"
+    },
+    {
+      "ordinal": 932,
+      "name": "K32GetModuleFileNameExW"
+    },
+    {
+      "ordinal": 933,
+      "name": "K32GetModuleInformation"
+    },
+    {
+      "ordinal": 934,
+      "name": "K32GetPerformanceInfo"
+    },
+    {
+      "ordinal": 935,
+      "name": "K32GetProcessImageFileNameA"
+    },
+    {
+      "ordinal": 936,
+      "name": "K32GetProcessImageFileNameW"
+    },
+    {
+      "ordinal": 937,
+      "name": "K32GetProcessMemoryInfo"
+    },
+    {
+      "ordinal": 938,
+      "name": "K32GetWsChanges"
+    },
+    {
+      "ordinal": 939,
+      "name": "K32GetWsChangesEx"
+    },
+    {
+      "ordinal": 940,
+      "name": "K32InitializeProcessForWsWatch"
+    },
+    {
+      "ordinal": 941,
+      "name": "K32QueryWorkingSet"
+    },
+    {
+      "ordinal": 942,
+      "name": "K32QueryWorkingSetEx"
+    },
+    {
+      "ordinal": 943,
+      "name": "LCIDToLocaleName"
+    },
+    {
+      "ordinal": 944,
+      "name": "LCMapStringA"
+    },
+    {
+      "ordinal": 945,
+      "name": "LCMapStringEx"
+    },
+    {
+      "ordinal": 946,
+      "name": "LCMapStringW"
+    },
+    {
+      "ordinal": 947,
+      "name": "LZClose"
+    },
+    {
+      "ordinal": 948,
+      "name": "LZCloseFile"
+    },
+    {
+      "ordinal": 949,
+      "name": "LZCopy"
+    },
+    {
+      "ordinal": 950,
+      "name": "LZCreateFileW"
+    },
+    {
+      "ordinal": 951,
+      "name": "LZDone"
+    },
+    {
+      "ordinal": 952,
+      "name": "LZInit"
+    },
+    {
+      "ordinal": 953,
+      "name": "LZOpenFileA"
+    },
+    {
+      "ordinal": 954,
+      "name": "LZOpenFileW"
+    },
+    {
+      "ordinal": 955,
+      "name": "LZRead"
+    },
+    {
+      "ordinal": 956,
+      "name": "LZSeek"
+    },
+    {
+      "ordinal": 957,
+      "name": "LZStart"
+    },
+    {
+      "ordinal": 958,
+      "name": "LeaveCriticalSection",
+      "forwarder": "NTDLL.RtlLeaveCriticalSection"
+    },
+    {
+      "ordinal": 959,
+      "name": "LeaveCriticalSectionWhenCallbackReturns",
+      "forwarder": "NTDLL.TpCallbackLeaveCriticalSectionOnCompletion"
+    },
+    {
+      "ordinal": 960,
+      "name": "LoadAppInitDlls"
+    },
+    {
+      "ordinal": 961,
+      "name": "LoadEnclaveData",
+      "forwarder": "api-ms-win-core-enclave-l1-1-0.LoadEnclaveData"
+    },
+    {
+      "ordinal": 962,
+      "name": "LoadLibraryA"
+    },
+    {
+      "ordinal": 963,
+      "name": "LoadLibraryExA"
+    },
+    {
+      "ordinal": 964,
+      "name": "LoadLibraryExW"
+    },
+    {
+      "ordinal": 965,
+      "name": "LoadLibraryW"
+    },
+    {
+      "ordinal": 966,
+      "name": "LoadModule"
+    },
+    {
+      "ordinal": 967,
+      "name": "LoadPackagedLibrary"
+    },
+    {
+      "ordinal": 968,
+      "name": "LoadResource"
+    },
+    {
+      "ordinal": 969,
+      "name": "LoadStringBaseExW"
+    },
+    {
+      "ordinal": 970,
+      "name": "LoadStringBaseW"
+    },
+    {
+      "ordinal": 971,
+      "name": "LocalAlloc"
+    },
+    {
+      "ordinal": 972,
+      "name": "LocalCompact"
+    },
+    {
+      "ordinal": 973,
+      "name": "LocalFileTimeToFileTime"
+    },
+    {
+      "ordinal": 974,
+      "name": "LocalFileTimeToLocalSystemTime",
+      "forwarder": "api-ms-win-core-timezone-l1-1-1.LocalFileTimeToLocalSystemTime"
+    },
+    {
+      "ordinal": 975,
+      "name": "LocalFlags"
+    },
+    {
+      "ordinal": 976,
+      "name": "LocalFree"
+    },
+    {
+      "ordinal": 977,
+      "name": "LocalHandle"
+    },
+    {
+      "ordinal": 978,
+      "name": "LocalLock"
+    },
+    {
+      "ordinal": 979,
+      "name": "LocalReAlloc"
+    },
+    {
+      "ordinal": 980,
+      "name": "LocalShrink"
+    },
+    {
+      "ordinal": 981,
+      "name": "LocalSize"
+    },
+    {
+      "ordinal": 982,
+      "name": "LocalSystemTimeToLocalFileTime",
+      "forwarder": "api-ms-win-core-timezone-l1-1-1.LocalSystemTimeToLocalFileTime"
+    },
+    {
+      "ordinal": 983,
+      "name": "LocalUnlock"
+    },
+    {
+      "ordinal": 984,
+      "name": "LocaleNameToLCID"
+    },
+    {
+      "ordinal": 985,
+      "name": "LocateXStateFeature"
+    },
+    {
+      "ordinal": 986,
+      "name": "LockFile"
+    },
+    {
+      "ordinal": 987,
+      "name": "LockFileEx"
+    },
+    {
+      "ordinal": 988,
+      "name": "LockResource"
+    },
+    {
+      "ordinal": 989,
+      "name": "MapUserPhysicalPages"
+    },
+    {
+      "ordinal": 990,
+      "name": "MapUserPhysicalPagesScatter"
+    },
+    {
+      "ordinal": 991,
+      "name": "MapViewOfFile"
+    },
+    {
+      "ordinal": 992,
+      "name": "MapViewOfFileEx"
+    },
+    {
+      "ordinal": 993,
+      "name": "MapViewOfFileExNuma"
+    },
+    {
+      "ordinal": 994,
+      "name": "MapViewOfFileFromApp",
+      "forwarder": "api-ms-win-core-memory-l1-1-1.MapViewOfFileFromApp"
+    },
+    {
+      "ordinal": 995,
+      "name": "Module32First"
+    },
+    {
+      "ordinal": 996,
+      "name": "Module32FirstW"
+    },
+    {
+      "ordinal": 997,
+      "name": "Module32Next"
+    },
+    {
+      "ordinal": 998,
+      "name": "Module32NextW"
+    },
+    {
+      "ordinal": 999,
+      "name": "MoveFileA"
+    },
+    {
+      "ordinal": 1000,
+      "name": "MoveFileExA"
+    },
+    {
+      "ordinal": 1001,
+      "name": "MoveFileExW"
+    },
+    {
+      "ordinal": 1002,
+      "name": "MoveFileTransactedA"
+    },
+    {
+      "ordinal": 1003,
+      "name": "MoveFileTransactedW"
+    },
+    {
+      "ordinal": 1004,
+      "name": "MoveFileW"
+    },
+    {
+      "ordinal": 1005,
+      "name": "MoveFileWithProgressA"
+    },
+    {
+      "ordinal": 1006,
+      "name": "MoveFileWithProgressW"
+    },
+    {
+      "ordinal": 1007,
+      "name": "MulDiv"
+    },
+    {
+      "ordinal": 1008,
+      "name": "MultiByteToWideChar"
+    },
+    {
+      "ordinal": 1009,
+      "name": "NeedCurrentDirectoryForExePathA"
+    },
+    {
+      "ordinal": 1010,
+      "name": "NeedCurrentDirectoryForExePathW"
+    },
+    {
+      "ordinal": 1011,
+      "name": "NlsCheckPolicy"
+    },
+    {
+      "ordinal": 1012,
+      "name": "NlsEventDataDescCreate"
+    },
+    {
+      "ordinal": 1013,
+      "name": "NlsGetCacheUpdateCount"
+    },
+    {
+      "ordinal": 1014,
+      "name": "NlsUpdateLocale"
+    },
+    {
+      "ordinal": 1015,
+      "name": "NlsUpdateSystemLocale"
+    },
+    {
+      "ordinal": 1016,
+      "name": "NlsWriteEtwEvent"
+    },
+    {
+      "ordinal": 1017,
+      "name": "NormalizeString"
+    },
+    {
+      "ordinal": 1018,
+      "name": "NotifyMountMgr"
+    },
+    {
+      "ordinal": 1019,
+      "name": "NotifyUILanguageChange"
+    },
+    {
+      "ordinal": 1020,
+      "name": "NtVdm64CreateProcessInternalW"
+    },
+    {
+      "ordinal": 1021,
+      "name": "OOBEComplete"
+    },
+    {
+      "ordinal": 1022,
+      "name": "OfferVirtualMemory",
+      "forwarder": "api-ms-win-core-memory-l1-1-2.OfferVirtualMemory"
+    },
+    {
+      "ordinal": 1023,
+      "name": "OpenConsoleW"
+    },
+    {
+      "ordinal": 1024,
+      "name": "OpenConsoleWStub"
+    },
+    {
+      "ordinal": 1025,
+      "name": "OpenEventA"
+    },
+    {
+      "ordinal": 1026,
+      "name": "OpenEventW"
+    },
+    {
+      "ordinal": 1027,
+      "name": "OpenFile"
+    },
+    {
+      "ordinal": 1028,
+      "name": "OpenFileById"
+    },
+    {
+      "ordinal": 1029,
+      "name": "OpenFileMappingA"
+    },
+    {
+      "ordinal": 1030,
+      "name": "OpenFileMappingW"
+    },
+    {
+      "ordinal": 1031,
+      "name": "OpenJobObjectA"
+    },
+    {
+      "ordinal": 1032,
+      "name": "OpenJobObjectW"
+    },
+    {
+      "ordinal": 1033,
+      "name": "OpenMutexA"
+    },
+    {
+      "ordinal": 1034,
+      "name": "OpenMutexW"
+    },
+    {
+      "ordinal": 1035,
+      "name": "OpenPackageInfoByFullName",
+      "forwarder": "kernelbase.OpenPackageInfoByFullName"
+    },
+    {
+      "ordinal": 1036,
+      "name": "OpenPrivateNamespaceA"
+    },
+    {
+      "ordinal": 1037,
+      "name": "OpenPrivateNamespaceW"
+    },
+    {
+      "ordinal": 1038,
+      "name": "OpenProcess"
+    },
+    {
+      "ordinal": 1039,
+      "name": "OpenProcessToken",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.OpenProcessToken"
+    },
+    {
+      "ordinal": 1040,
+      "name": "OpenProfileUserMapping"
+    },
+    {
+      "ordinal": 1041,
+      "name": "OpenSemaphoreA"
+    },
+    {
+      "ordinal": 1042,
+      "name": "OpenSemaphoreW"
+    },
+    {
+      "ordinal": 1043,
+      "name": "OpenState",
+      "forwarder": "kernelbase.OpenState"
+    },
+    {
+      "ordinal": 1044,
+      "name": "OpenStateExplicit",
+      "forwarder": "kernelbase.OpenStateExplicit"
+    },
+    {
+      "ordinal": 1045,
+      "name": "OpenThread"
+    },
+    {
+      "ordinal": 1046,
+      "name": "OpenThreadToken",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.OpenThreadToken"
+    },
+    {
+      "ordinal": 1047,
+      "name": "OpenWaitableTimerA"
+    },
+    {
+      "ordinal": 1048,
+      "name": "OpenWaitableTimerW"
+    },
+    {
+      "ordinal": 1049,
+      "name": "OutputDebugStringA"
+    },
+    {
+      "ordinal": 1050,
+      "name": "OutputDebugStringW"
+    },
+    {
+      "ordinal": 1051,
+      "name": "PackageFamilyNameFromFullName",
+      "forwarder": "kernelbase.PackageFamilyNameFromFullName"
+    },
+    {
+      "ordinal": 1052,
+      "name": "PackageFamilyNameFromId",
+      "forwarder": "kernelbase.PackageFamilyNameFromId"
+    },
+    {
+      "ordinal": 1053,
+      "name": "PackageFullNameFromId",
+      "forwarder": "kernelbase.PackageFullNameFromId"
+    },
+    {
+      "ordinal": 1054,
+      "name": "PackageIdFromFullName",
+      "forwarder": "kernelbase.PackageIdFromFullName"
+    },
+    {
+      "ordinal": 1055,
+      "name": "PackageNameAndPublisherIdFromFamilyName",
+      "forwarder": "kernelbase.PackageNameAndPublisherIdFromFamilyName"
+    },
+    {
+      "ordinal": 1056,
+      "name": "ParseApplicationUserModelId",
+      "forwarder": "kernelbase.ParseApplicationUserModelId"
+    },
+    {
+      "ordinal": 1057,
+      "name": "PeekConsoleInputA"
+    },
+    {
+      "ordinal": 1058,
+      "name": "PeekConsoleInputW"
+    },
+    {
+      "ordinal": 1059,
+      "name": "PeekNamedPipe"
+    },
+    {
+      "ordinal": 1060,
+      "name": "PostQueuedCompletionStatus"
+    },
+    {
+      "ordinal": 1061,
+      "name": "PowerClearRequest"
+    },
+    {
+      "ordinal": 1062,
+      "name": "PowerCreateRequest"
+    },
+    {
+      "ordinal": 1063,
+      "name": "PowerSetRequest"
+    },
+    {
+      "ordinal": 1064,
+      "name": "PrefetchVirtualMemory",
+      "forwarder": "api-ms-win-core-memory-l1-1-1.PrefetchVirtualMemory"
+    },
+    {
+      "ordinal": 1065,
+      "name": "PrepareTape"
+    },
+    {
+      "ordinal": 1066,
+      "name": "PrivCopyFileExW"
+    },
+    {
+      "ordinal": 1067,
+      "name": "PrivMoveFileIdentityW"
+    },
+    {
+      "ordinal": 1068,
+      "name": "Process32First"
+    },
+    {
+      "ordinal": 1069,
+      "name": "Process32FirstW"
+    },
+    {
+      "ordinal": 1070,
+      "name": "Process32Next"
+    },
+    {
+      "ordinal": 1071,
+      "name": "Process32NextW"
+    },
+    {
+      "ordinal": 1072,
+      "name": "ProcessIdToSessionId"
+    },
+    {
+      "ordinal": 1073,
+      "name": "PssCaptureSnapshot"
+    },
+    {
+      "ordinal": 1074,
+      "name": "PssDuplicateSnapshot"
+    },
+    {
+      "ordinal": 1075,
+      "name": "PssFreeSnapshot"
+    },
+    {
+      "ordinal": 1076,
+      "name": "PssQuerySnapshot"
+    },
+    {
+      "ordinal": 1077,
+      "name": "PssWalkMarkerCreate"
+    },
+    {
+      "ordinal": 1078,
+      "name": "PssWalkMarkerFree"
+    },
+    {
+      "ordinal": 1079,
+      "name": "PssWalkMarkerGetPosition"
+    },
+    {
+      "ordinal": 1080,
+      "name": "PssWalkMarkerRewind"
+    },
+    {
+      "ordinal": 1081,
+      "name": "PssWalkMarkerSeek"
+    },
+    {
+      "ordinal": 1082,
+      "name": "PssWalkMarkerSeekToBeginning"
+    },
+    {
+      "ordinal": 1083,
+      "name": "PssWalkMarkerSetPosition"
+    },
+    {
+      "ordinal": 1084,
+      "name": "PssWalkMarkerTell"
+    },
+    {
+      "ordinal": 1085,
+      "name": "PssWalkSnapshot"
+    },
+    {
+      "ordinal": 1086,
+      "name": "PulseEvent"
+    },
+    {
+      "ordinal": 1087,
+      "name": "PurgeComm"
+    },
+    {
+      "ordinal": 1088,
+      "name": "QueryActCtxSettingsW"
+    },
+    {
+      "ordinal": 1089,
+      "name": "QueryActCtxSettingsWWorker"
+    },
+    {
+      "ordinal": 1090,
+      "name": "QueryActCtxW"
+    },
+    {
+      "ordinal": 1091,
+      "name": "QueryActCtxWWorker"
+    },
+    {
+      "ordinal": 1092,
+      "name": "QueryDepthSList",
+      "forwarder": "NTDLL.RtlQueryDepthSList"
+    },
+    {
+      "ordinal": 1093,
+      "name": "QueryDosDeviceA"
+    },
+    {
+      "ordinal": 1094,
+      "name": "QueryDosDeviceW"
+    },
+    {
+      "ordinal": 1095,
+      "name": "QueryFullProcessImageNameA"
+    },
+    {
+      "ordinal": 1096,
+      "name": "QueryFullProcessImageNameW"
+    },
+    {
+      "ordinal": 1097,
+      "name": "QueryIdleProcessorCycleTime"
+    },
+    {
+      "ordinal": 1098,
+      "name": "QueryIdleProcessorCycleTimeEx"
+    },
+    {
+      "ordinal": 1099,
+      "name": "QueryInformationJobObject"
+    },
+    {
+      "ordinal": 1100,
+      "name": "QueryIoRateControlInformationJobObject"
+    },
+    {
+      "ordinal": 1101,
+      "name": "QueryMemoryResourceNotification"
+    },
+    {
+      "ordinal": 1102,
+      "name": "QueryPerformanceCounter"
+    },
+    {
+      "ordinal": 1103,
+      "name": "QueryPerformanceFrequency"
+    },
+    {
+      "ordinal": 1104,
+      "name": "QueryProcessAffinityUpdateMode"
+    },
+    {
+      "ordinal": 1105,
+      "name": "QueryProcessCycleTime"
+    },
+    {
+      "ordinal": 1106,
+      "name": "QueryProtectedPolicy",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-2.QueryProtectedPolicy"
+    },
+    {
+      "ordinal": 1107,
+      "name": "QueryThreadCycleTime"
+    },
+    {
+      "ordinal": 1108,
+      "name": "QueryThreadProfiling"
+    },
+    {
+      "ordinal": 1109,
+      "name": "QueryThreadpoolStackInformation"
+    },
+    {
+      "ordinal": 1110,
+      "name": "QueryUnbiasedInterruptTime"
+    },
+    {
+      "ordinal": 1111,
+      "name": "QueueUserAPC"
+    },
+    {
+      "ordinal": 1112,
+      "name": "QueueUserWorkItem"
+    },
+    {
+      "ordinal": 1113,
+      "name": "QuirkGetData2Worker"
+    },
+    {
+      "ordinal": 1114,
+      "name": "QuirkGetDataWorker"
+    },
+    {
+      "ordinal": 1115,
+      "name": "QuirkIsEnabled2Worker"
+    },
+    {
+      "ordinal": 1116,
+      "name": "QuirkIsEnabled3Worker"
+    },
+    {
+      "ordinal": 1117,
+      "name": "QuirkIsEnabledForPackage2Worker"
+    },
+    {
+      "ordinal": 1118,
+      "name": "QuirkIsEnabledForPackage3Worker"
+    },
+    {
+      "ordinal": 1119,
+      "name": "QuirkIsEnabledForPackage4Worker"
+    },
+    {
+      "ordinal": 1120,
+      "name": "QuirkIsEnabledForPackageWorker"
+    },
+    {
+      "ordinal": 1121,
+      "name": "QuirkIsEnabledForProcessWorker"
+    },
+    {
+      "ordinal": 1122,
+      "name": "QuirkIsEnabledWorker"
+    },
+    {
+      "ordinal": 1123,
+      "name": "RaiseException"
+    },
+    {
+      "ordinal": 1124,
+      "name": "RaiseFailFastException",
+      "forwarder": "kernelbase.RaiseFailFastException"
+    },
+    {
+      "ordinal": 1125,
+      "name": "RaiseInvalid16BitExeError"
+    },
+    {
+      "ordinal": 1126,
+      "name": "ReOpenFile"
+    },
+    {
+      "ordinal": 1127,
+      "name": "ReadConsoleA"
+    },
+    {
+      "ordinal": 1128,
+      "name": "ReadConsoleInputA"
+    },
+    {
+      "ordinal": 1129,
+      "name": "ReadConsoleInputExA",
+      "forwarder": "kernelbase.ReadConsoleInputExA"
+    },
+    {
+      "ordinal": 1130,
+      "name": "ReadConsoleInputExW",
+      "forwarder": "kernelbase.ReadConsoleInputExW"
+    },
+    {
+      "ordinal": 1131,
+      "name": "ReadConsoleInputW"
+    },
+    {
+      "ordinal": 1132,
+      "name": "ReadConsoleOutputA"
+    },
+    {
+      "ordinal": 1133,
+      "name": "ReadConsoleOutputAttribute"
+    },
+    {
+      "ordinal": 1134,
+      "name": "ReadConsoleOutputCharacterA"
+    },
+    {
+      "ordinal": 1135,
+      "name": "ReadConsoleOutputCharacterW"
+    },
+    {
+      "ordinal": 1136,
+      "name": "ReadConsoleOutputW"
+    },
+    {
+      "ordinal": 1137,
+      "name": "ReadConsoleW"
+    },
+    {
+      "ordinal": 1138,
+      "name": "ReadDirectoryChangesExW"
+    },
+    {
+      "ordinal": 1139,
+      "name": "ReadDirectoryChangesW"
+    },
+    {
+      "ordinal": 1140,
+      "name": "ReadFile"
+    },
+    {
+      "ordinal": 1141,
+      "name": "ReadFileEx"
+    },
+    {
+      "ordinal": 1142,
+      "name": "ReadFileScatter"
+    },
+    {
+      "ordinal": 1143,
+      "name": "ReadProcessMemory"
+    },
+    {
+      "ordinal": 1144,
+      "name": "ReadThreadProfilingData"
+    },
+    {
+      "ordinal": 1145,
+      "name": "ReclaimVirtualMemory",
+      "forwarder": "api-ms-win-core-memory-l1-1-2.ReclaimVirtualMemory"
+    },
+    {
+      "ordinal": 1146,
+      "name": "RegCloseKey"
+    },
+    {
+      "ordinal": 1147,
+      "name": "RegCopyTreeW"
+    },
+    {
+      "ordinal": 1148,
+      "name": "RegCreateKeyExA"
+    },
+    {
+      "ordinal": 1149,
+      "name": "RegCreateKeyExW"
+    },
+    {
+      "ordinal": 1150,
+      "name": "RegDeleteKeyExA"
+    },
+    {
+      "ordinal": 1151,
+      "name": "RegDeleteKeyExW"
+    },
+    {
+      "ordinal": 1152,
+      "name": "RegDeleteTreeA"
+    },
+    {
+      "ordinal": 1153,
+      "name": "RegDeleteTreeW"
+    },
+    {
+      "ordinal": 1154,
+      "name": "RegDeleteValueA"
+    },
+    {
+      "ordinal": 1155,
+      "name": "RegDeleteValueW"
+    },
+    {
+      "ordinal": 1156,
+      "name": "RegDisablePredefinedCacheEx"
+    },
+    {
+      "ordinal": 1157,
+      "name": "RegEnumKeyExA"
+    },
+    {
+      "ordinal": 1158,
+      "name": "RegEnumKeyExW"
+    },
+    {
+      "ordinal": 1159,
+      "name": "RegEnumValueA"
+    },
+    {
+      "ordinal": 1160,
+      "name": "RegEnumValueW"
+    },
+    {
+      "ordinal": 1161,
+      "name": "RegFlushKey"
+    },
+    {
+      "ordinal": 1162,
+      "name": "RegGetKeySecurity"
+    },
+    {
+      "ordinal": 1163,
+      "name": "RegGetValueA"
+    },
+    {
+      "ordinal": 1164,
+      "name": "RegGetValueW"
+    },
+    {
+      "ordinal": 1165,
+      "name": "RegLoadKeyA"
+    },
+    {
+      "ordinal": 1166,
+      "name": "RegLoadKeyW"
+    },
+    {
+      "ordinal": 1167,
+      "name": "RegLoadMUIStringA"
+    },
+    {
+      "ordinal": 1168,
+      "name": "RegLoadMUIStringW"
+    },
+    {
+      "ordinal": 1169,
+      "name": "RegNotifyChangeKeyValue"
+    },
+    {
+      "ordinal": 1170,
+      "name": "RegOpenCurrentUser"
+    },
+    {
+      "ordinal": 1171,
+      "name": "RegOpenKeyExA"
+    },
+    {
+      "ordinal": 1172,
+      "name": "RegOpenKeyExW"
+    },
+    {
+      "ordinal": 1173,
+      "name": "RegOpenUserClassesRoot"
+    },
+    {
+      "ordinal": 1174,
+      "name": "RegQueryInfoKeyA"
+    },
+    {
+      "ordinal": 1175,
+      "name": "RegQueryInfoKeyW"
+    },
+    {
+      "ordinal": 1176,
+      "name": "RegQueryValueExA"
+    },
+    {
+      "ordinal": 1177,
+      "name": "RegQueryValueExW"
+    },
+    {
+      "ordinal": 1178,
+      "name": "RegRestoreKeyA"
+    },
+    {
+      "ordinal": 1179,
+      "name": "RegRestoreKeyW"
+    },
+    {
+      "ordinal": 1180,
+      "name": "RegSaveKeyExA"
+    },
+    {
+      "ordinal": 1181,
+      "name": "RegSaveKeyExW"
+    },
+    {
+      "ordinal": 1182,
+      "name": "RegSetKeySecurity"
+    },
+    {
+      "ordinal": 1183,
+      "name": "RegSetValueExA"
+    },
+    {
+      "ordinal": 1184,
+      "name": "RegSetValueExW"
+    },
+    {
+      "ordinal": 1185,
+      "name": "RegUnLoadKeyA"
+    },
+    {
+      "ordinal": 1186,
+      "name": "RegUnLoadKeyW"
+    },
+    {
+      "ordinal": 1187,
+      "name": "RegisterApplicationRecoveryCallback"
+    },
+    {
+      "ordinal": 1188,
+      "name": "RegisterApplicationRestart"
+    },
+    {
+      "ordinal": 1189,
+      "name": "RegisterBadMemoryNotification"
+    },
+    {
+      "ordinal": 1190,
+      "name": "RegisterConsoleIME"
+    },
+    {
+      "ordinal": 1191,
+      "name": "RegisterConsoleOS2"
+    },
+    {
+      "ordinal": 1192,
+      "name": "RegisterConsoleVDM"
+    },
+    {
+      "ordinal": 1193,
+      "name": "RegisterWaitForInputIdle"
+    },
+    {
+      "ordinal": 1194,
+      "name": "RegisterWaitForSingleObject"
+    },
+    {
+      "ordinal": 1195,
+      "name": "RegisterWaitForSingleObjectEx"
+    },
+    {
+      "ordinal": 1196,
+      "name": "RegisterWaitUntilOOBECompleted"
+    },
+    {
+      "ordinal": 1197,
+      "name": "RegisterWowBaseHandlers"
+    },
+    {
+      "ordinal": 1198,
+      "name": "RegisterWowExec"
+    },
+    {
+      "ordinal": 1199,
+      "name": "ReleaseActCtx"
+    },
+    {
+      "ordinal": 1200,
+      "name": "ReleaseActCtxWorker"
+    },
+    {
+      "ordinal": 1201,
+      "name": "ReleaseMutex"
+    },
+    {
+      "ordinal": 1202,
+      "name": "ReleaseMutexWhenCallbackReturns",
+      "forwarder": "NTDLL.TpCallbackReleaseMutexOnCompletion"
+    },
+    {
+      "ordinal": 1203,
+      "name": "ReleaseSRWLockExclusive",
+      "forwarder": "NTDLL.RtlReleaseSRWLockExclusive"
+    },
+    {
+      "ordinal": 1204,
+      "name": "ReleaseSRWLockShared",
+      "forwarder": "NTDLL.RtlReleaseSRWLockShared"
+    },
+    {
+      "ordinal": 1205,
+      "name": "ReleaseSemaphore"
+    },
+    {
+      "ordinal": 1206,
+      "name": "ReleaseSemaphoreWhenCallbackReturns",
+      "forwarder": "NTDLL.TpCallbackReleaseSemaphoreOnCompletion"
+    },
+    {
+      "ordinal": 1207,
+      "name": "RemoveDirectoryA"
+    },
+    {
+      "ordinal": 1208,
+      "name": "RemoveDirectoryTransactedA"
+    },
+    {
+      "ordinal": 1209,
+      "name": "RemoveDirectoryTransactedW"
+    },
+    {
+      "ordinal": 1210,
+      "name": "RemoveDirectoryW"
+    },
+    {
+      "ordinal": 1211,
+      "name": "RemoveDllDirectory",
+      "forwarder": "api-ms-win-core-libraryloader-l1-1-0.RemoveDllDirectory"
+    },
+    {
+      "ordinal": 1212,
+      "name": "RemoveLocalAlternateComputerNameA"
+    },
+    {
+      "ordinal": 1213,
+      "name": "RemoveLocalAlternateComputerNameW"
+    },
+    {
+      "ordinal": 1214,
+      "name": "RemoveSecureMemoryCacheCallback"
+    },
+    {
+      "ordinal": 1215,
+      "name": "RemoveVectoredContinueHandler",
+      "forwarder": "NTDLL.RtlRemoveVectoredContinueHandler"
+    },
+    {
+      "ordinal": 1216,
+      "name": "RemoveVectoredExceptionHandler",
+      "forwarder": "NTDLL.RtlRemoveVectoredExceptionHandler"
+    },
+    {
+      "ordinal": 1217,
+      "name": "ReplaceFile"
+    },
+    {
+      "ordinal": 1218,
+      "name": "ReplaceFileA"
+    },
+    {
+      "ordinal": 1219,
+      "name": "ReplaceFileW"
+    },
+    {
+      "ordinal": 1220,
+      "name": "ReplacePartitionUnit"
+    },
+    {
+      "ordinal": 1221,
+      "name": "RequestDeviceWakeup"
+    },
+    {
+      "ordinal": 1222,
+      "name": "RequestWakeupLatency"
+    },
+    {
+      "ordinal": 1223,
+      "name": "ResetEvent"
+    },
+    {
+      "ordinal": 1224,
+      "name": "ResetWriteWatch"
+    },
+    {
+      "ordinal": 1225,
+      "name": "ResizePseudoConsole"
+    },
+    {
+      "ordinal": 1226,
+      "name": "ResolveDelayLoadedAPI",
+      "forwarder": "NTDLL.LdrResolveDelayLoadedAPI"
+    },
+    {
+      "ordinal": 1227,
+      "name": "ResolveDelayLoadsFromDll",
+      "forwarder": "NTDLL.LdrResolveDelayLoadsFromDll"
+    },
+    {
+      "ordinal": 1228,
+      "name": "ResolveLocaleName"
+    },
+    {
+      "ordinal": 1229,
+      "name": "RestoreLastError",
+      "forwarder": "NTDLL.RtlRestoreLastWin32Error"
+    },
+    {
+      "ordinal": 1230,
+      "name": "ResumeThread"
+    },
+    {
+      "ordinal": 1231,
+      "name": "RtlCaptureContext"
+    },
+    {
+      "ordinal": 1232,
+      "name": "RtlCaptureStackBackTrace"
+    },
+    {
+      "ordinal": 1233,
+      "name": "RtlFillMemory"
+    },
+    {
+      "ordinal": 1234,
+      "name": "RtlMoveMemory",
+      "forwarder": "NTDLL.RtlMoveMemory"
+    },
+    {
+      "ordinal": 1235,
+      "name": "RtlPcToFileHeader"
+    },
+    {
+      "ordinal": 1236,
+      "name": "RtlUnwind"
+    },
+    {
+      "ordinal": 1237,
+      "name": "RtlZeroMemory",
+      "forwarder": "NTDLL.RtlZeroMemory"
+    },
+    {
+      "ordinal": 1238,
+      "name": "ScrollConsoleScreenBufferA"
+    },
+    {
+      "ordinal": 1239,
+      "name": "ScrollConsoleScreenBufferW"
+    },
+    {
+      "ordinal": 1240,
+      "name": "SearchPathA"
+    },
+    {
+      "ordinal": 1241,
+      "name": "SearchPathW"
+    },
+    {
+      "ordinal": 1242,
+      "name": "SetCachedSigningLevel"
+    },
+    {
+      "ordinal": 1243,
+      "name": "SetCalendarInfoA"
+    },
+    {
+      "ordinal": 1244,
+      "name": "SetCalendarInfoW"
+    },
+    {
+      "ordinal": 1245,
+      "name": "SetComPlusPackageInstallStatus"
+    },
+    {
+      "ordinal": 1246,
+      "name": "SetCommBreak"
+    },
+    {
+      "ordinal": 1247,
+      "name": "SetCommConfig"
+    },
+    {
+      "ordinal": 1248,
+      "name": "SetCommMask"
+    },
+    {
+      "ordinal": 1249,
+      "name": "SetCommState"
+    },
+    {
+      "ordinal": 1250,
+      "name": "SetCommTimeouts"
+    },
+    {
+      "ordinal": 1251,
+      "name": "SetComputerNameA"
+    },
+    {
+      "ordinal": 1252,
+      "name": "SetComputerNameEx2W"
+    },
+    {
+      "ordinal": 1253,
+      "name": "SetComputerNameExA"
+    },
+    {
+      "ordinal": 1254,
+      "name": "SetComputerNameExW"
+    },
+    {
+      "ordinal": 1255,
+      "name": "SetComputerNameW"
+    },
+    {
+      "ordinal": 1256,
+      "name": "SetConsoleActiveScreenBuffer"
+    },
+    {
+      "ordinal": 1257,
+      "name": "SetConsoleCP"
+    },
+    {
+      "ordinal": 1258,
+      "name": "SetConsoleCtrlHandler"
+    },
+    {
+      "ordinal": 1259,
+      "name": "SetConsoleCursor"
+    },
+    {
+      "ordinal": 1260,
+      "name": "SetConsoleCursorInfo"
+    },
+    {
+      "ordinal": 1261,
+      "name": "SetConsoleCursorMode"
+    },
+    {
+      "ordinal": 1262,
+      "name": "SetConsoleCursorPosition"
+    },
+    {
+      "ordinal": 1263,
+      "name": "SetConsoleDisplayMode"
+    },
+    {
+      "ordinal": 1264,
+      "name": "SetConsoleFont"
+    },
+    {
+      "ordinal": 1265,
+      "name": "SetConsoleHardwareState"
+    },
+    {
+      "ordinal": 1266,
+      "name": "SetConsoleHistoryInfo"
+    },
+    {
+      "ordinal": 1267,
+      "name": "SetConsoleIcon"
+    },
+    {
+      "ordinal": 1268,
+      "name": "SetConsoleInputExeNameA",
+      "forwarder": "kernelbase.SetConsoleInputExeNameA"
+    },
+    {
+      "ordinal": 1269,
+      "name": "SetConsoleInputExeNameW",
+      "forwarder": "kernelbase.SetConsoleInputExeNameW"
+    },
+    {
+      "ordinal": 1270,
+      "name": "SetConsoleKeyShortcuts"
+    },
+    {
+      "ordinal": 1271,
+      "name": "SetConsoleLocalEUDC"
+    },
+    {
+      "ordinal": 1272,
+      "name": "SetConsoleMaximumWindowSize"
+    },
+    {
+      "ordinal": 1273,
+      "name": "SetConsoleMenuClose"
+    },
+    {
+      "ordinal": 1274,
+      "name": "SetConsoleMode"
+    },
+    {
+      "ordinal": 1275,
+      "name": "SetConsoleNlsMode"
+    },
+    {
+      "ordinal": 1276,
+      "name": "SetConsoleNumberOfCommandsA"
+    },
+    {
+      "ordinal": 1277,
+      "name": "SetConsoleNumberOfCommandsW"
+    },
+    {
+      "ordinal": 1278,
+      "name": "SetConsoleOS2OemFormat"
+    },
+    {
+      "ordinal": 1279,
+      "name": "SetConsoleOutputCP"
+    },
+    {
+      "ordinal": 1280,
+      "name": "SetConsolePalette"
+    },
+    {
+      "ordinal": 1281,
+      "name": "SetConsoleScreenBufferInfoEx"
+    },
+    {
+      "ordinal": 1282,
+      "name": "SetConsoleScreenBufferSize"
+    },
+    {
+      "ordinal": 1283,
+      "name": "SetConsoleTextAttribute"
+    },
+    {
+      "ordinal": 1284,
+      "name": "SetConsoleTitleA"
+    },
+    {
+      "ordinal": 1285,
+      "name": "SetConsoleTitleW"
+    },
+    {
+      "ordinal": 1286,
+      "name": "SetConsoleWindowInfo"
+    },
+    {
+      "ordinal": 1287,
+      "name": "SetCriticalSectionSpinCount",
+      "forwarder": "NTDLL.RtlSetCriticalSectionSpinCount"
+    },
+    {
+      "ordinal": 1288,
+      "name": "SetCurrentConsoleFontEx"
+    },
+    {
+      "ordinal": 1289,
+      "name": "SetCurrentDirectoryA"
+    },
+    {
+      "ordinal": 1290,
+      "name": "SetCurrentDirectoryW"
+    },
+    {
+      "ordinal": 1291,
+      "name": "SetDefaultCommConfigA"
+    },
+    {
+      "ordinal": 1292,
+      "name": "SetDefaultCommConfigW"
+    },
+    {
+      "ordinal": 1293,
+      "name": "SetDefaultDllDirectories",
+      "forwarder": "api-ms-win-core-libraryloader-l1-1-0.SetDefaultDllDirectories"
+    },
+    {
+      "ordinal": 1294,
+      "name": "SetDllDirectoryA"
+    },
+    {
+      "ordinal": 1295,
+      "name": "SetDllDirectoryW"
+    },
+    {
+      "ordinal": 1296,
+      "name": "SetDynamicTimeZoneInformation"
+    },
+    {
+      "ordinal": 1297,
+      "name": "SetEndOfFile"
+    },
+    {
+      "ordinal": 1298,
+      "name": "SetEnvironmentStringsA"
+    },
+    {
+      "ordinal": 1299,
+      "name": "SetEnvironmentStringsW"
+    },
+    {
+      "ordinal": 1300,
+      "name": "SetEnvironmentVariableA"
+    },
+    {
+      "ordinal": 1301,
+      "name": "SetEnvironmentVariableW"
+    },
+    {
+      "ordinal": 1302,
+      "name": "SetErrorMode"
+    },
+    {
+      "ordinal": 1303,
+      "name": "SetEvent"
+    },
+    {
+      "ordinal": 1304,
+      "name": "SetEventWhenCallbackReturns",
+      "forwarder": "NTDLL.TpCallbackSetEventOnCompletion"
+    },
+    {
+      "ordinal": 1305,
+      "name": "SetFileApisToANSI"
+    },
+    {
+      "ordinal": 1306,
+      "name": "SetFileApisToOEM"
+    },
+    {
+      "ordinal": 1307,
+      "name": "SetFileAttributesA"
+    },
+    {
+      "ordinal": 1308,
+      "name": "SetFileAttributesTransactedA"
+    },
+    {
+      "ordinal": 1309,
+      "name": "SetFileAttributesTransactedW"
+    },
+    {
+      "ordinal": 1310,
+      "name": "SetFileAttributesW"
+    },
+    {
+      "ordinal": 1311,
+      "name": "SetFileBandwidthReservation"
+    },
+    {
+      "ordinal": 1312,
+      "name": "SetFileCompletionNotificationModes"
+    },
+    {
+      "ordinal": 1313,
+      "name": "SetFileInformationByHandle"
+    },
+    {
+      "ordinal": 1314,
+      "name": "SetFileIoOverlappedRange"
+    },
+    {
+      "ordinal": 1315,
+      "name": "SetFilePointer"
+    },
+    {
+      "ordinal": 1316,
+      "name": "SetFilePointerEx"
+    },
+    {
+      "ordinal": 1317,
+      "name": "SetFileShortNameA"
+    },
+    {
+      "ordinal": 1318,
+      "name": "SetFileShortNameW"
+    },
+    {
+      "ordinal": 1319,
+      "name": "SetFileTime"
+    },
+    {
+      "ordinal": 1320,
+      "name": "SetFileValidData"
+    },
+    {
+      "ordinal": 1321,
+      "name": "SetFirmwareEnvironmentVariableA"
+    },
+    {
+      "ordinal": 1322,
+      "name": "SetFirmwareEnvironmentVariableExA"
+    },
+    {
+      "ordinal": 1323,
+      "name": "SetFirmwareEnvironmentVariableExW"
+    },
+    {
+      "ordinal": 1324,
+      "name": "SetFirmwareEnvironmentVariableW"
+    },
+    {
+      "ordinal": 1325,
+      "name": "SetHandleContext"
+    },
+    {
+      "ordinal": 1326,
+      "name": "SetHandleCount"
+    },
+    {
+      "ordinal": 1327,
+      "name": "SetHandleInformation"
+    },
+    {
+      "ordinal": 1328,
+      "name": "SetInformationJobObject"
+    },
+    {
+      "ordinal": 1329,
+      "name": "SetIoRateControlInformationJobObject"
+    },
+    {
+      "ordinal": 1330,
+      "name": "SetLastConsoleEventActive",
+      "forwarder": "kernelbase.SetLastConsoleEventActive"
+    },
+    {
+      "ordinal": 1331,
+      "name": "SetLastError"
+    },
+    {
+      "ordinal": 1332,
+      "name": "SetLocalPrimaryComputerNameA"
+    },
+    {
+      "ordinal": 1333,
+      "name": "SetLocalPrimaryComputerNameW"
+    },
+    {
+      "ordinal": 1334,
+      "name": "SetLocalTime"
+    },
+    {
+      "ordinal": 1335,
+      "name": "SetLocaleInfoA"
+    },
+    {
+      "ordinal": 1336,
+      "name": "SetLocaleInfoW"
+    },
+    {
+      "ordinal": 1337,
+      "name": "SetMailslotInfo"
+    },
+    {
+      "ordinal": 1338,
+      "name": "SetMessageWaitingIndicator"
+    },
+    {
+      "ordinal": 1339,
+      "name": "SetNamedPipeAttribute"
+    },
+    {
+      "ordinal": 1340,
+      "name": "SetNamedPipeHandleState"
+    },
+    {
+      "ordinal": 1341,
+      "name": "SetPriorityClass"
+    },
+    {
+      "ordinal": 1342,
+      "name": "SetProcessAffinityMask"
+    },
+    {
+      "ordinal": 1343,
+      "name": "SetProcessAffinityUpdateMode"
+    },
+    {
+      "ordinal": 1344,
+      "name": "SetProcessDEPPolicy"
+    },
+    {
+      "ordinal": 1345,
+      "name": "SetProcessDefaultCpuSets",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-3.SetProcessDefaultCpuSets"
+    },
+    {
+      "ordinal": 1346,
+      "name": "SetProcessInformation"
+    },
+    {
+      "ordinal": 1347,
+      "name": "SetProcessMitigationPolicy",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-1.SetProcessMitigationPolicy"
+    },
+    {
+      "ordinal": 1348,
+      "name": "SetProcessPreferredUILanguages"
+    },
+    {
+      "ordinal": 1349,
+      "name": null
+    },
+    {
+      "ordinal": 1350,
+      "name": "SetProcessShutdownParameters"
+    },
+    {
+      "ordinal": 1351,
+      "name": "SetProcessWorkingSetSize"
+    },
+    {
+      "ordinal": 1352,
+      "name": "SetProcessWorkingSetSizeEx"
+    },
+    {
+      "ordinal": 1353,
+      "name": "SetProtectedPolicy",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-2.SetProtectedPolicy"
+    },
+    {
+      "ordinal": 1354,
+      "name": "SetSearchPathMode"
+    },
+    {
+      "ordinal": 1355,
+      "name": "SetStdHandle"
+    },
+    {
+      "ordinal": 1356,
+      "name": "SetStdHandleEx"
+    },
+    {
+      "ordinal": 1357,
+      "name": "SetSystemFileCacheSize"
+    },
+    {
+      "ordinal": 1358,
+      "name": "SetSystemPowerState"
+    },
+    {
+      "ordinal": 1359,
+      "name": "SetSystemTime"
+    },
+    {
+      "ordinal": 1360,
+      "name": "SetSystemTimeAdjustment"
+    },
+    {
+      "ordinal": 1361,
+      "name": "SetTapeParameters"
+    },
+    {
+      "ordinal": 1362,
+      "name": "SetTapePosition"
+    },
+    {
+      "ordinal": 1363,
+      "name": "SetTermsrvAppInstallMode"
+    },
+    {
+      "ordinal": 1364,
+      "name": "SetThreadAffinityMask"
+    },
+    {
+      "ordinal": 1365,
+      "name": "SetThreadContext"
+    },
+    {
+      "ordinal": 1366,
+      "name": "SetThreadDescription",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-3.SetThreadDescription"
+    },
+    {
+      "ordinal": 1367,
+      "name": "SetThreadErrorMode"
+    },
+    {
+      "ordinal": 1368,
+      "name": "SetThreadExecutionState"
+    },
+    {
+      "ordinal": 1369,
+      "name": "SetThreadGroupAffinity"
+    },
+    {
+      "ordinal": 1370,
+      "name": "SetThreadIdealProcessor"
+    },
+    {
+      "ordinal": 1371,
+      "name": "SetThreadIdealProcessorEx"
+    },
+    {
+      "ordinal": 1372,
+      "name": "SetThreadInformation"
+    },
+    {
+      "ordinal": 1373,
+      "name": "SetThreadLocale"
+    },
+    {
+      "ordinal": 1374,
+      "name": "SetThreadPreferredUILanguages"
+    },
+    {
+      "ordinal": 1375,
+      "name": "SetThreadPriority"
+    },
+    {
+      "ordinal": 1376,
+      "name": "SetThreadPriorityBoost"
+    },
+    {
+      "ordinal": 1377,
+      "name": "SetThreadSelectedCpuSets",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-3.SetThreadSelectedCpuSets"
+    },
+    {
+      "ordinal": 1378,
+      "name": "SetThreadStackGuarantee"
+    },
+    {
+      "ordinal": 1379,
+      "name": "SetThreadToken",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.SetThreadToken"
+    },
+    {
+      "ordinal": 1380,
+      "name": "SetThreadUILanguage"
+    },
+    {
+      "ordinal": 1381,
+      "name": "SetThreadpoolStackInformation"
+    },
+    {
+      "ordinal": 1382,
+      "name": "SetThreadpoolThreadMaximum",
+      "forwarder": "NTDLL.TpSetPoolMaxThreads"
+    },
+    {
+      "ordinal": 1383,
+      "name": "SetThreadpoolThreadMinimum"
+    },
+    {
+      "ordinal": 1384,
+      "name": "SetThreadpoolTimer",
+      "forwarder": "NTDLL.TpSetTimer"
+    },
+    {
+      "ordinal": 1385,
+      "name": "SetThreadpoolTimerEx",
+      "forwarder": "NTDLL.TpSetTimerEx"
+    },
+    {
+      "ordinal": 1386,
+      "name": "SetThreadpoolWait",
+      "forwarder": "NTDLL.TpSetWait"
+    },
+    {
+      "ordinal": 1387,
+      "name": "SetThreadpoolWaitEx",
+      "forwarder": "NTDLL.TpSetWaitEx"
+    },
+    {
+      "ordinal": 1388,
+      "name": "SetTimeZoneInformation"
+    },
+    {
+      "ordinal": 1389,
+      "name": "SetTimerQueueTimer"
+    },
+    {
+      "ordinal": 1390,
+      "name": "SetUnhandledExceptionFilter"
+    },
+    {
+      "ordinal": 1391,
+      "name": "SetUserGeoID"
+    },
+    {
+      "ordinal": 1392,
+      "name": "SetUserGeoName"
+    },
+    {
+      "ordinal": 1393,
+      "name": "SetVDMCurrentDirectories"
+    },
+    {
+      "ordinal": 1394,
+      "name": "SetVolumeLabelA"
+    },
+    {
+      "ordinal": 1395,
+      "name": "SetVolumeLabelW"
+    },
+    {
+      "ordinal": 1396,
+      "name": "SetVolumeMountPointA"
+    },
+    {
+      "ordinal": 1397,
+      "name": "SetVolumeMountPointW"
+    },
+    {
+      "ordinal": 1398,
+      "name": "SetVolumeMountPointWStub"
+    },
+    {
+      "ordinal": 1399,
+      "name": "SetWaitableTimer"
+    },
+    {
+      "ordinal": 1400,
+      "name": "SetWaitableTimerEx",
+      "forwarder": "api-ms-win-core-synch-l1-1-0.SetWaitableTimerEx"
+    },
+    {
+      "ordinal": 1401,
+      "name": "SetXStateFeaturesMask"
+    },
+    {
+      "ordinal": 1402,
+      "name": "SetupComm"
+    },
+    {
+      "ordinal": 1403,
+      "name": "ShowConsoleCursor"
+    },
+    {
+      "ordinal": 1404,
+      "name": "SignalObjectAndWait"
+    },
+    {
+      "ordinal": 1405,
+      "name": "SizeofResource"
+    },
+    {
+      "ordinal": 1406,
+      "name": "Sleep"
+    },
+    {
+      "ordinal": 1407,
+      "name": "SleepConditionVariableCS",
+      "forwarder": "api-ms-win-core-synch-l1-2-0.SleepConditionVariableCS"
+    },
+    {
+      "ordinal": 1408,
+      "name": "SleepConditionVariableSRW",
+      "forwarder": "api-ms-win-core-synch-l1-2-0.SleepConditionVariableSRW"
+    },
+    {
+      "ordinal": 1409,
+      "name": "SleepEx"
+    },
+    {
+      "ordinal": 1410,
+      "name": "SortCloseHandle"
+    },
+    {
+      "ordinal": 1411,
+      "name": "SortGetHandle"
+    },
+    {
+      "ordinal": 1412,
+      "name": "StartThreadpoolIo",
+      "forwarder": "NTDLL.TpStartAsyncIoOperation"
+    },
+    {
+      "ordinal": 1413,
+      "name": "SubmitThreadpoolWork",
+      "forwarder": "NTDLL.TpPostWork"
+    },
+    {
+      "ordinal": 1414,
+      "name": "SuspendThread"
+    },
+    {
+      "ordinal": 1415,
+      "name": "SwitchToFiber"
+    },
+    {
+      "ordinal": 1416,
+      "name": "SwitchToThread"
+    },
+    {
+      "ordinal": 1417,
+      "name": "SystemTimeToFileTime"
+    },
+    {
+      "ordinal": 1418,
+      "name": "SystemTimeToTzSpecificLocalTime"
+    },
+    {
+      "ordinal": 1419,
+      "name": "SystemTimeToTzSpecificLocalTimeEx",
+      "forwarder": "api-ms-win-core-timezone-l1-1-0.SystemTimeToTzSpecificLocalTimeEx"
+    },
+    {
+      "ordinal": 1420,
+      "name": "TerminateJobObject"
+    },
+    {
+      "ordinal": 1421,
+      "name": "TerminateProcess"
+    },
+    {
+      "ordinal": 1422,
+      "name": "TerminateThread"
+    },
+    {
+      "ordinal": 1423,
+      "name": "TermsrvAppInstallMode"
+    },
+    {
+      "ordinal": 1424,
+      "name": "TermsrvConvertSysRootToUserDir"
+    },
+    {
+      "ordinal": 1425,
+      "name": "TermsrvCreateRegEntry"
+    },
+    {
+      "ordinal": 1426,
+      "name": "TermsrvDeleteKey"
+    },
+    {
+      "ordinal": 1427,
+      "name": "TermsrvDeleteValue"
+    },
+    {
+      "ordinal": 1428,
+      "name": "TermsrvGetPreSetValue"
+    },
+    {
+      "ordinal": 1429,
+      "name": "TermsrvGetWindowsDirectoryA"
+    },
+    {
+      "ordinal": 1430,
+      "name": "TermsrvGetWindowsDirectoryW"
+    },
+    {
+      "ordinal": 1431,
+      "name": "TermsrvOpenRegEntry"
+    },
+    {
+      "ordinal": 1432,
+      "name": "TermsrvOpenUserClasses"
+    },
+    {
+      "ordinal": 1433,
+      "name": "TermsrvRestoreKey"
+    },
+    {
+      "ordinal": 1434,
+      "name": "TermsrvSetKeySecurity"
+    },
+    {
+      "ordinal": 1435,
+      "name": "TermsrvSetValueKey"
+    },
+    {
+      "ordinal": 1436,
+      "name": "TermsrvSyncUserIniFileExt"
+    },
+    {
+      "ordinal": 1437,
+      "name": "Thread32First"
+    },
+    {
+      "ordinal": 1438,
+      "name": "Thread32Next"
+    },
+    {
+      "ordinal": 1439,
+      "name": "TlsAlloc"
+    },
+    {
+      "ordinal": 1440,
+      "name": "TlsFree"
+    },
+    {
+      "ordinal": 1441,
+      "name": "TlsGetValue"
+    },
+    {
+      "ordinal": 1442,
+      "name": "TlsSetValue"
+    },
+    {
+      "ordinal": 1443,
+      "name": "Toolhelp32ReadProcessMemory"
+    },
+    {
+      "ordinal": 1444,
+      "name": "TransactNamedPipe"
+    },
+    {
+      "ordinal": 1445,
+      "name": "TransmitCommChar"
+    },
+    {
+      "ordinal": 1446,
+      "name": "TryAcquireSRWLockExclusive",
+      "forwarder": "NTDLL.RtlTryAcquireSRWLockExclusive"
+    },
+    {
+      "ordinal": 1447,
+      "name": "TryAcquireSRWLockShared",
+      "forwarder": "NTDLL.RtlTryAcquireSRWLockShared"
+    },
+    {
+      "ordinal": 1448,
+      "name": "TryEnterCriticalSection",
+      "forwarder": "NTDLL.RtlTryEnterCriticalSection"
+    },
+    {
+      "ordinal": 1449,
+      "name": "TrySubmitThreadpoolCallback"
+    },
+    {
+      "ordinal": 1450,
+      "name": "TzSpecificLocalTimeToSystemTime"
+    },
+    {
+      "ordinal": 1451,
+      "name": "TzSpecificLocalTimeToSystemTimeEx",
+      "forwarder": "api-ms-win-core-timezone-l1-1-0.TzSpecificLocalTimeToSystemTimeEx"
+    },
+    {
+      "ordinal": 1452,
+      "name": "UTRegister"
+    },
+    {
+      "ordinal": 1453,
+      "name": "UTUnRegister"
+    },
+    {
+      "ordinal": 1454,
+      "name": "UnhandledExceptionFilter"
+    },
+    {
+      "ordinal": 1455,
+      "name": "UnlockFile"
+    },
+    {
+      "ordinal": 1456,
+      "name": "UnlockFileEx"
+    },
+    {
+      "ordinal": 1457,
+      "name": "UnmapViewOfFile"
+    },
+    {
+      "ordinal": 1458,
+      "name": "UnmapViewOfFileEx",
+      "forwarder": "api-ms-win-core-memory-l1-1-1.UnmapViewOfFileEx"
+    },
+    {
+      "ordinal": 1459,
+      "name": "UnregisterApplicationRecoveryCallback"
+    },
+    {
+      "ordinal": 1460,
+      "name": "UnregisterApplicationRestart"
+    },
+    {
+      "ordinal": 1461,
+      "name": "UnregisterBadMemoryNotification"
+    },
+    {
+      "ordinal": 1462,
+      "name": "UnregisterConsoleIME"
+    },
+    {
+      "ordinal": 1463,
+      "name": "UnregisterWait"
+    },
+    {
+      "ordinal": 1464,
+      "name": "UnregisterWaitEx"
+    },
+    {
+      "ordinal": 1465,
+      "name": "UnregisterWaitUntilOOBECompleted"
+    },
+    {
+      "ordinal": 1466,
+      "name": "UpdateCalendarDayOfWeek"
+    },
+    {
+      "ordinal": 1467,
+      "name": "UpdateProcThreadAttribute",
+      "forwarder": "api-ms-win-core-processthreads-l1-1-0.UpdateProcThreadAttribute"
+    },
+    {
+      "ordinal": 1468,
+      "name": "UpdateResourceA"
+    },
+    {
+      "ordinal": 1469,
+      "name": "UpdateResourceW"
+    },
+    {
+      "ordinal": 1470,
+      "name": "VDMConsoleOperation"
+    },
+    {
+      "ordinal": 1471,
+      "name": "VDMOperationStarted"
+    },
+    {
+      "ordinal": 1472,
+      "name": "VerLanguageNameA"
+    },
+    {
+      "ordinal": 1473,
+      "name": "VerLanguageNameW"
+    },
+    {
+      "ordinal": 1474,
+      "name": "VerSetConditionMask",
+      "forwarder": "NTDLL.VerSetConditionMask"
+    },
+    {
+      "ordinal": 1475,
+      "name": "VerifyConsoleIoHandle"
+    },
+    {
+      "ordinal": 1476,
+      "name": "VerifyScripts"
+    },
+    {
+      "ordinal": 1477,
+      "name": "VerifyVersionInfoA"
+    },
+    {
+      "ordinal": 1478,
+      "name": "VerifyVersionInfoW"
+    },
+    {
+      "ordinal": 1479,
+      "name": "VirtualAlloc"
+    },
+    {
+      "ordinal": 1480,
+      "name": "VirtualAllocEx"
+    },
+    {
+      "ordinal": 1481,
+      "name": "VirtualAllocExNuma"
+    },
+    {
+      "ordinal": 1482,
+      "name": "VirtualFree"
+    },
+    {
+      "ordinal": 1483,
+      "name": "VirtualFreeEx"
+    },
+    {
+      "ordinal": 1484,
+      "name": "VirtualLock"
+    },
+    {
+      "ordinal": 1485,
+      "name": "VirtualProtect"
+    },
+    {
+      "ordinal": 1486,
+      "name": "VirtualProtectEx"
+    },
+    {
+      "ordinal": 1487,
+      "name": "VirtualQuery"
+    },
+    {
+      "ordinal": 1488,
+      "name": "VirtualQueryEx"
+    },
+    {
+      "ordinal": 1489,
+      "name": "VirtualUnlock"
+    },
+    {
+      "ordinal": 1490,
+      "name": "WTSGetActiveConsoleSessionId"
+    },
+    {
+      "ordinal": 1491,
+      "name": "WaitCommEvent"
+    },
+    {
+      "ordinal": 1492,
+      "name": "WaitForDebugEvent"
+    },
+    {
+      "ordinal": 1493,
+      "name": "WaitForDebugEventEx",
+      "forwarder": "api-ms-win-core-debug-l1-1-2.WaitForDebugEventEx"
+    },
+    {
+      "ordinal": 1494,
+      "name": "WaitForMultipleObjects"
+    },
+    {
+      "ordinal": 1495,
+      "name": "WaitForMultipleObjectsEx"
+    },
+    {
+      "ordinal": 1496,
+      "name": "WaitForSingleObject"
+    },
+    {
+      "ordinal": 1497,
+      "name": "WaitForSingleObjectEx"
+    },
+    {
+      "ordinal": 1498,
+      "name": "WaitForThreadpoolIoCallbacks",
+      "forwarder": "NTDLL.TpWaitForIoCompletion"
+    },
+    {
+      "ordinal": 1499,
+      "name": "WaitForThreadpoolTimerCallbacks",
+      "forwarder": "NTDLL.TpWaitForTimer"
+    },
+    {
+      "ordinal": 1500,
+      "name": "WaitForThreadpoolWaitCallbacks",
+      "forwarder": "NTDLL.TpWaitForWait"
+    },
+    {
+      "ordinal": 1501,
+      "name": "WaitForThreadpoolWorkCallbacks",
+      "forwarder": "NTDLL.TpWaitForWork"
+    },
+    {
+      "ordinal": 1502,
+      "name": "WaitNamedPipeA"
+    },
+    {
+      "ordinal": 1503,
+      "name": "WaitNamedPipeW"
+    },
+    {
+      "ordinal": 1504,
+      "name": "WakeAllConditionVariable",
+      "forwarder": "NTDLL.RtlWakeAllConditionVariable"
+    },
+    {
+      "ordinal": 1505,
+      "name": "WakeConditionVariable",
+      "forwarder": "NTDLL.RtlWakeConditionVariable"
+    },
+    {
+      "ordinal": 1506,
+      "name": "WerGetFlags"
+    },
+    {
+      "ordinal": 1507,
+      "name": "WerGetFlagsWorker"
+    },
+    {
+      "ordinal": 1508,
+      "name": "WerRegisterAdditionalProcess"
+    },
+    {
+      "ordinal": 1509,
+      "name": "WerRegisterAppLocalDump"
+    },
+    {
+      "ordinal": 1510,
+      "name": "WerRegisterCustomMetadata"
+    },
+    {
+      "ordinal": 1511,
+      "name": "WerRegisterExcludedMemoryBlock"
+    },
+    {
+      "ordinal": 1512,
+      "name": "WerRegisterFile"
+    },
+    {
+      "ordinal": 1513,
+      "name": "WerRegisterFileWorker"
+    },
+    {
+      "ordinal": 1514,
+      "name": "WerRegisterMemoryBlock"
+    },
+    {
+      "ordinal": 1515,
+      "name": "WerRegisterMemoryBlockWorker"
+    },
+    {
+      "ordinal": 1516,
+      "name": "WerRegisterRuntimeExceptionModule"
+    },
+    {
+      "ordinal": 1517,
+      "name": "WerRegisterRuntimeExceptionModuleWorker"
+    },
+    {
+      "ordinal": 1518,
+      "name": "WerSetFlags"
+    },
+    {
+      "ordinal": 1519,
+      "name": "WerSetFlagsWorker"
+    },
+    {
+      "ordinal": 1520,
+      "name": "WerUnregisterAdditionalProcess"
+    },
+    {
+      "ordinal": 1521,
+      "name": "WerUnregisterAppLocalDump"
+    },
+    {
+      "ordinal": 1522,
+      "name": "WerUnregisterCustomMetadata"
+    },
+    {
+      "ordinal": 1523,
+      "name": "WerUnregisterExcludedMemoryBlock"
+    },
+    {
+      "ordinal": 1524,
+      "name": "WerUnregisterFile"
+    },
+    {
+      "ordinal": 1525,
+      "name": "WerUnregisterFileWorker"
+    },
+    {
+      "ordinal": 1526,
+      "name": "WerUnregisterMemoryBlock"
+    },
+    {
+      "ordinal": 1527,
+      "name": "WerUnregisterMemoryBlockWorker"
+    },
+    {
+      "ordinal": 1528,
+      "name": "WerUnregisterRuntimeExceptionModule"
+    },
+    {
+      "ordinal": 1529,
+      "name": "WerUnregisterRuntimeExceptionModuleWorker"
+    },
+    {
+      "ordinal": 1530,
+      "name": "WerpGetDebugger"
+    },
+    {
+      "ordinal": 1531,
+      "name": "WerpInitiateRemoteRecovery"
+    },
+    {
+      "ordinal": 1532,
+      "name": "WerpLaunchAeDebug"
+    },
+    {
+      "ordinal": 1533,
+      "name": "WerpNotifyLoadStringResourceWorker"
+    },
+    {
+      "ordinal": 1534,
+      "name": "WerpNotifyUseStringResourceWorker"
+    },
+    {
+      "ordinal": 1535,
+      "name": "WideCharToMultiByte"
+    },
+    {
+      "ordinal": 1536,
+      "name": "WinExec"
+    },
+    {
+      "ordinal": 1537,
+      "name": "Wow64DisableWow64FsRedirection"
+    },
+    {
+      "ordinal": 1538,
+      "name": "Wow64EnableWow64FsRedirection"
+    },
+    {
+      "ordinal": 1539,
+      "name": "Wow64GetThreadContext"
+    },
+    {
+      "ordinal": 1540,
+      "name": "Wow64GetThreadSelectorEntry"
+    },
+    {
+      "ordinal": 1541,
+      "name": "Wow64RevertWow64FsRedirection"
+    },
+    {
+      "ordinal": 1542,
+      "name": "Wow64SetThreadContext"
+    },
+    {
+      "ordinal": 1543,
+      "name": "Wow64SuspendThread"
+    },
+    {
+      "ordinal": 1544,
+      "name": "WriteConsoleA"
+    },
+    {
+      "ordinal": 1545,
+      "name": "WriteConsoleInputA"
+    },
+    {
+      "ordinal": 1546,
+      "name": "WriteConsoleInputVDMA"
+    },
+    {
+      "ordinal": 1547,
+      "name": "WriteConsoleInputVDMW"
+    },
+    {
+      "ordinal": 1548,
+      "name": "WriteConsoleInputW"
+    },
+    {
+      "ordinal": 1549,
+      "name": "WriteConsoleOutputA"
+    },
+    {
+      "ordinal": 1550,
+      "name": "WriteConsoleOutputAttribute"
+    },
+    {
+      "ordinal": 1551,
+      "name": "WriteConsoleOutputCharacterA"
+    },
+    {
+      "ordinal": 1552,
+      "name": "WriteConsoleOutputCharacterW"
+    },
+    {
+      "ordinal": 1553,
+      "name": "WriteConsoleOutputW"
+    },
+    {
+      "ordinal": 1554,
+      "name": "WriteConsoleW"
+    },
+    {
+      "ordinal": 1555,
+      "name": "WriteFile"
+    },
+    {
+      "ordinal": 1556,
+      "name": "WriteFileEx"
+    },
+    {
+      "ordinal": 1557,
+      "name": "WriteFileGather"
+    },
+    {
+      "ordinal": 1558,
+      "name": "WritePrivateProfileSectionA"
+    },
+    {
+      "ordinal": 1559,
+      "name": "WritePrivateProfileSectionW"
+    },
+    {
+      "ordinal": 1560,
+      "name": "WritePrivateProfileStringA"
+    },
+    {
+      "ordinal": 1561,
+      "name": "WritePrivateProfileStringW"
+    },
+    {
+      "ordinal": 1562,
+      "name": "WritePrivateProfileStructA"
+    },
+    {
+      "ordinal": 1563,
+      "name": "WritePrivateProfileStructW"
+    },
+    {
+      "ordinal": 1564,
+      "name": "WriteProcessMemory"
+    },
+    {
+      "ordinal": 1565,
+      "name": "WriteProfileSectionA"
+    },
+    {
+      "ordinal": 1566,
+      "name": "WriteProfileSectionW"
+    },
+    {
+      "ordinal": 1567,
+      "name": "WriteProfileStringA"
+    },
+    {
+      "ordinal": 1568,
+      "name": "WriteProfileStringW"
+    },
+    {
+      "ordinal": 1569,
+      "name": "WriteTapemark"
+    },
+    {
+      "ordinal": 1570,
+      "name": "ZombifyActCtx"
+    },
+    {
+      "ordinal": 1571,
+      "name": "ZombifyActCtxWorker"
+    },
+    {
+      "ordinal": 1572,
+      "name": "_hread"
+    },
+    {
+      "ordinal": 1573,
+      "name": "_hwrite"
+    },
+    {
+      "ordinal": 1574,
+      "name": "_lclose"
+    },
+    {
+      "ordinal": 1575,
+      "name": "_lcreat"
+    },
+    {
+      "ordinal": 1576,
+      "name": "_llseek"
+    },
+    {
+      "ordinal": 1577,
+      "name": "_lopen"
+    },
+    {
+      "ordinal": 1578,
+      "name": "_lread"
+    },
+    {
+      "ordinal": 1579,
+      "name": "_lwrite"
+    },
+    {
+      "ordinal": 1580,
+      "name": "lstrcat"
+    },
+    {
+      "ordinal": 1581,
+      "name": "lstrcatA"
+    },
+    {
+      "ordinal": 1582,
+      "name": "lstrcatW"
+    },
+    {
+      "ordinal": 1583,
+      "name": "lstrcmp"
+    },
+    {
+      "ordinal": 1584,
+      "name": "lstrcmpA"
+    },
+    {
+      "ordinal": 1585,
+      "name": "lstrcmpW"
+    },
+    {
+      "ordinal": 1586,
+      "name": "lstrcmpi"
+    },
+    {
+      "ordinal": 1587,
+      "name": "lstrcmpiA"
+    },
+    {
+      "ordinal": 1588,
+      "name": "lstrcmpiW"
+    },
+    {
+      "ordinal": 1589,
+      "name": "lstrcpy"
+    },
+    {
+      "ordinal": 1590,
+      "name": "lstrcpyA"
+    },
+    {
+      "ordinal": 1591,
+      "name": "lstrcpyW"
+    },
+    {
+      "ordinal": 1592,
+      "name": "lstrcpyn"
+    },
+    {
+      "ordinal": 1593,
+      "name": "lstrcpynA"
+    },
+    {
+      "ordinal": 1594,
+      "name": "lstrcpynW"
+    },
+    {
+      "ordinal": 1595,
+      "name": "lstrlen"
+    },
+    {
+      "ordinal": 1596,
+      "name": "lstrlenA"
+    },
+    {
+      "ordinal": 1597,
+      "name": "lstrlenW"
+    },
+    {
+      "ordinal": 1598,
+      "name": "timeBeginPeriod"
+    },
+    {
+      "ordinal": 1599,
+      "name": "timeEndPeriod"
+    },
+    {
+      "ordinal": 1600,
+      "name": "timeGetDevCaps"
+    },
+    {
+      "ordinal": 1601,
+      "name": "timeGetSystemTime"
+    },
+    {
+      "ordinal": 1602,
+      "name": "timeGetTime"
+    }
+  ]
+}

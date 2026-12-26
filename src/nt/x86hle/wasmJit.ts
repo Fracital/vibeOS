@@ -2994,8 +2994,9 @@ function finishOrDefer(wasmBytes: Uint8Array, minEip: number, maxEip: number, bu
 	return build(new WebAssembly.Module(wasmBytes as BufferSource));
 }
 
-const FAST_TABLE_SIZE = 4096;
+const FAST_TABLE_SIZE = 8192;
 const FAST_TABLE_MASK = FAST_TABLE_SIZE - 1;
+const EMPTY_EIP_TAG = 0xffff_ffff;
 const DEFAULT_MAX_COMPILED_BLOCKS = 4096;
 // Once a process compiles more than this many distinct blocks (e.g. multi-DLL C++/Qt5 apps),
 // switch to non-blocking async WebAssembly.compile with a higher hot threshold so synchronous
@@ -3005,10 +3006,12 @@ const ADAPTIVE_HOT_THRESHOLD = 64;
 
 export class WasmJitCache {
 	private readonly blocks = new Map<number, CompiledWasmBlock | null>();
+	private readonly blocksByPage = new Map<number, Set<number>>();
 	private readonly failedEips = new Set<number>();
 	private readonly fastBlocks: (CompiledWasmBlock | null)[] = new Array<CompiledWasmBlock | null>(FAST_TABLE_SIZE).fill(null);
+	private readonly fastBlockTags = new Uint32Array(FAST_TABLE_SIZE).fill(EMPTY_EIP_TAG);
 	private readonly hitCounts = new Uint16Array(FAST_TABLE_SIZE);
-	private readonly hitTags = new Uint32Array(FAST_TABLE_SIZE);
+	private readonly hitTags = new Uint32Array(FAST_TABLE_SIZE).fill(EMPTY_EIP_TAG);
 	private readonly subscribedMemories = new WeakSet<GuestMemory>();
 	readonly threshold: number;
 	readonly maxCompiledBlocks: number;
@@ -3027,6 +3030,31 @@ export class WasmJitCache {
 		this.threshold = Math.max(1, threshold | 0);
 		this.maxCompiledBlocks = Math.max(1, maxCompiledBlocks | 0);
 		this.background = options.background ?? false;
+	}
+
+	private indexBlockPages(eip: number, block: CompiledWasmBlock): void {
+		const firstPage = block.rangeMinEip >>> 12;
+		const lastPage = ((block.rangeMaxEip > 0 ? block.rangeMaxEip - 1 : 0) >>> 12);
+		for (let p = firstPage; p <= lastPage; p++) {
+			let set = this.blocksByPage.get(p);
+			if (!set) {
+				set = new Set<number>();
+				this.blocksByPage.set(p, set);
+			}
+			set.add(eip);
+		}
+	}
+
+	private unindexBlockPages(eip: number, block: CompiledWasmBlock): void {
+		const firstPage = block.rangeMinEip >>> 12;
+		const lastPage = ((block.rangeMaxEip > 0 ? block.rangeMaxEip - 1 : 0) >>> 12);
+		for (let p = firstPage; p <= lastPage; p++) {
+			const set = this.blocksByPage.get(p);
+			if (set) {
+				set.delete(eip);
+				if (set.size === 0) this.blocksByPage.delete(p);
+			}
+		}
 	}
 
 	private isAsyncMode(): boolean {
@@ -3091,10 +3119,18 @@ export class WasmJitCache {
 	}
 
 	private install(eip: number, block: CompiledWasmBlock, region: boolean): void {
-		if (region) this.blocks.delete(eip);
-		else this.evictOldestIfFull();
+		if (region) {
+			const prev = this.blocks.get(eip);
+			if (prev) this.unindexBlockPages(eip, prev);
+			this.blocks.delete(eip);
+		} else {
+			this.evictOldestIfFull();
+		}
 		this.blocks.set(eip, block);
-		this.fastBlocks[(eip ^ (eip >>> 12)) & FAST_TABLE_MASK] = block;
+		this.indexBlockPages(eip, block);
+		const slot = (eip ^ (eip >>> 12)) & FAST_TABLE_MASK;
+		this.fastBlocks[slot] = block;
+		this.fastBlockTags[slot] = eip;
 		this.compiledBlocks++;
 	}
 
@@ -3111,9 +3147,14 @@ export class WasmJitCache {
 		if (len <= 0) return;
 		const start = addr >>> 0;
 		const end = (start + (len >>> 0)) >>> 0;
-		for (const pending of [this.pendingBlocks, this.pendingRegions]) {
-			for (const [eip, p] of pending) {
-				if (p.minEip < end && p.maxEip > start) pending.delete(eip);
+		if (this.pendingBlocks.size > 0) {
+			for (const [eip, p] of this.pendingBlocks) {
+				if (p.minEip < end && p.maxEip > start) this.pendingBlocks.delete(eip);
+			}
+		}
+		if (this.pendingRegions.size > 0) {
+			for (const [eip, p] of this.pendingRegions) {
+				if (p.minEip < end && p.maxEip > start) this.pendingRegions.delete(eip);
 			}
 		}
 		if (this.failedEips.size > 0) {
@@ -3122,22 +3163,34 @@ export class WasmJitCache {
 			}
 		}
 		if (this.blocks.size === 0) return;
-		for (const [eip, block] of this.blocks) {
-			if (block === null) {
-				if (eip >= start && eip < end) {
+		const firstPage = start >>> 12;
+		const lastPage = ((end > 0 ? end - 1 : 0) >>> 12);
+		for (let p = firstPage; p <= lastPage; p++) {
+			const pageSet = this.blocksByPage.get(p);
+			if (!pageSet) continue;
+			for (const eip of pageSet) {
+				const block = this.blocks.get(eip);
+				if (block === undefined || block === null) {
+					pageSet.delete(eip);
+					if (block === null && eip >= start && eip < end) {
+						this.blocks.delete(eip);
+					}
+					continue;
+				}
+				if (block.rangeMinEip < end && block.rangeMaxEip > start) {
 					this.blocks.delete(eip);
+					this.unindexBlockPages(eip, block);
+					const slot = (eip ^ (eip >>> 12)) & FAST_TABLE_MASK;
+					const fast = this.fastBlocks[slot];
+					if (fast !== null && fast.startEip === eip) {
+						this.fastBlocks[slot] = null;
+						this.fastBlockTags[slot] = EMPTY_EIP_TAG;
+					}
+					if (this.hitTags[slot] === eip) {
+						this.hitCounts[slot] = 0;
+						this.hitTags[slot] = EMPTY_EIP_TAG;
+					}
 				}
-				continue;
-			}
-			if (block.rangeMinEip < end && block.rangeMaxEip > start) {
-				this.blocks.delete(eip);
-				const slot = (eip ^ (eip >>> 12)) & FAST_TABLE_MASK;
-				const fast = this.fastBlocks[slot];
-				if (fast !== null && fast.startEip === eip) {
-					this.fastBlocks[slot] = null;
-				}
-				this.hitCounts[slot] = 0;
-				this.hitTags[slot] = 0;
 			}
 		}
 	}
@@ -3147,27 +3200,34 @@ export class WasmJitCache {
 			const oldest = this.blocks.keys().next();
 			if (oldest.done) break;
 			const oldEip = oldest.value;
+			const oldBlock = this.blocks.get(oldEip);
+			if (oldBlock) this.unindexBlockPages(oldEip, oldBlock);
 			this.blocks.delete(oldEip);
 			const oldSlot = (oldEip ^ (oldEip >>> 12)) & FAST_TABLE_MASK;
 			const fast = this.fastBlocks[oldSlot];
 			if (fast !== null && fast.startEip === oldEip) {
 				this.fastBlocks[oldSlot] = null;
+				this.fastBlockTags[oldSlot] = EMPTY_EIP_TAG;
 			}
-			this.hitCounts[oldSlot] = 0;
+			if (this.hitTags[oldSlot] === oldEip) {
+				this.hitCounts[oldSlot] = 0;
+				this.hitTags[oldSlot] = EMPTY_EIP_TAG;
+			}
 		}
 	}
 
 	private getOrCompile(mem: GuestMemory, eip: number): CompiledWasmBlock | null {
 		this.ensureSmcSubscription(mem);
 		const slot = (eip ^ (eip >>> 12)) & FAST_TABLE_MASK;
-		const fast = this.fastBlocks[slot];
-		if (fast !== null && fast.startEip === eip) {
-			return fast;
+		if (this.fastBlockTags[slot] === eip) {
+			const fast = this.fastBlocks[slot];
+			if (fast !== null) return fast;
 		}
 		const existing = this.blocks.get(eip);
 		if (existing !== undefined) {
 			if (existing !== null) {
 				this.fastBlocks[slot] = existing;
+				this.fastBlockTags[slot] = eip;
 			}
 			return existing;
 		}
@@ -3200,7 +3260,9 @@ export class WasmJitCache {
 		}
 		this.evictOldestIfFull();
 		this.blocks.set(eip, built);
+		this.indexBlockPages(eip, built);
 		this.fastBlocks[slot] = built;
+		this.fastBlockTags[slot] = eip;
 		this.compiledBlocks++;
 		return built;
 	}
@@ -3267,9 +3329,13 @@ export class WasmJitCache {
 					const built = this.compileMaybeDeferred(eip, true, () => compileRegion(mem, eip));
 					const region = built === 'pending' ? null : built;
 					if (region !== null) {
+						this.unindexBlockPages(eip, block);
 						this.blocks.delete(eip);
 						this.blocks.set(eip, region);
-						this.fastBlocks[(eip ^ (eip >>> 12)) & FAST_TABLE_MASK] = region;
+						this.indexBlockPages(eip, region);
+						const slot = (eip ^ (eip >>> 12)) & FAST_TABLE_MASK;
+						this.fastBlocks[slot] = region;
+						this.fastBlockTags[slot] = eip;
 						this.compiledBlocks++;
 						block = region;
 						continue;
@@ -3316,10 +3382,12 @@ export class WasmJitCache {
 
 	invalidateAll(): void {
 		this.blocks.clear();
+		this.blocksByPage.clear();
 		this.failedEips.clear();
 		this.fastBlocks.fill(null);
+		this.fastBlockTags.fill(EMPTY_EIP_TAG);
 		this.hitCounts.fill(0);
-		this.hitTags.fill(0);
+		this.hitTags.fill(EMPTY_EIP_TAG);
 		this.pendingBlocks.clear();
 		this.pendingRegions.clear();
 	}

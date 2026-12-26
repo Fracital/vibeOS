@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "kernel.exe",
+  "guestPath": "WINDOWS/SYSTEM/KERNEL.EXE",
+  "size": 68928,
+  "sha256": "114675d9854bc96c50eaf2460ec048bad39438aaace42c3c41c6407c1ec4b7b3",
+  "sourcePacks": [
+    "krnl386.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [],
+  "exports": [
+    {
+      "ordinal": 173,
+      "name": "__ROMBIOS"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

@@ -202,7 +202,276 @@ test('WebGL2OpenGLBridge forwards shaders, buffers, draw calls, syncs, and Y-fli
 		assert.equal(stats?.drawCallCount, 1);
 		assert.equal(stats?.swapCount, 1);
 		assert.equal(stats?.shaderCompileCount, 1);
+		assert.deepEqual(stats?.programLinkErrors, []);
 		assert.ok(log.some((e) => e[0] === 'bufferSubData' && e[3] === 16));
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('translateGlslToWebGL2 preserves nested ivec2 in sampler2DMS texelFetch and strips layout(binding=...)', () => {
+	const msSrc = `#version 150
+uniform sampler2DMS DepthAATexture;
+uniform vec4 CB1[1];
+in vec2 VARYING0;
+out vec4 outCol;
+void main() {
+	ivec2 c = ivec2(VARYING0 * CB1[0].xy);
+	float d1 = texelFetch(DepthAATexture, ivec2(VARYING0 * CB1[0].xy), 2).x;
+	vec4 d2 = texelFetch(DepthAATexture, c + ivec2(-1, 0), 3);
+	outCol = vec4(d1, d2.rgb);
+}`;
+	const out = translateGlslToWebGL2(msSrc, true);
+	assert.ok(!out.includes('sampler2DMS'));
+	assert.ok(out.includes('texelFetch(DepthAATexture, ivec2(VARYING0 * CB1[0].xy), 0)'));
+	assert.ok(out.includes('texelFetch(DepthAATexture, c + ivec2(-1, 0), 0)'));
+
+	const bindingSrc = `#version 330
+layout(std140, binding = 2) uniform Globals { vec4 uColor; };
+layout(binding = 0) uniform sampler2D uTex;
+out vec4 outCol;
+void main() { outCol = uColor; }`;
+	const bOut = translateGlslToWebGL2(bindingSrc, true);
+	assert.ok(!bOut.includes('binding ='));
+	assert.ok(bOut.includes('layout(std140) uniform Globals'));
+	assert.ok(bOut.includes('uniform sampler2D uTex;'));
+});
+
+test('WebGL2OpenGLBridge records programLinkErrors in getWebGL2Stats()', () => {
+	const fakeGl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		COMPILE_STATUS: 0x8b81,
+		LINK_STATUS: 0x8b82,
+		MAX_SAMPLES: 0x8d57,
+		getParameter(p) {
+			if (p === 0x1f00) return 'V';
+			if (p === 0x1f01) return 'R';
+			return 4;
+		},
+		createProgram() { return {}; },
+		linkProgram() {},
+		getProgramParameter(_p, param) { return param === 0x8b82 ? false : 0; },
+		getProgramInfoLog() { return 'ERROR: missing varying'; },
+	};
+	setWebGL2ContextFactory(() => ({ gl: fakeGl, canvas: { width: 8, height: 8 } }));
+	try {
+		const mem = new GuestMemory();
+		const cpu = new X86Cpu(mem);
+		const imports = new HleImportRegistry(mem);
+		const gfx = new Win32GraphicsEngine(imports, { defaultWidth: 8, defaultHeight: 8 });
+		const { readArg, returnStdcall, callStdcall } = makeStdcallHelper(mem);
+		const dispatch = (fn, args = []) =>
+			callStdcall(cpu, () => gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {}), args);
+
+		const ctx = dispatch('wglCreateContext', [1]);
+		dispatch('wglMakeCurrent', [1, ctx]);
+		const prog = dispatch('glCreateProgram', []);
+		dispatch('glLinkProgram', [prog]);
+
+		const stats = gfx.getWebGL2Stats();
+		assert.equal(stats?.programLinkErrors.length, 1);
+		assert.ok(stats?.programLinkErrors[0].includes('missing varying'));
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('glBindBufferRange updates bound target for glMapBufferRange/glUnmapBuffer and presentToRgba forces alpha=255', () => {
+	const GL_UNIFORM_BUFFER = 0x8a11;
+	const calls = [];
+	const fakeGl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		READ_FRAMEBUFFER: 0x8ca8,
+		READ_FRAMEBUFFER_BINDING: 0x8caa,
+		MAX_SAMPLES: 0x8d57,
+		getParameter(p) {
+			if (p === 0x1f00) return 'V';
+			if (p === 0x1f01) return 'R';
+			if (p === 0x8caa) return null;
+			return 4;
+		},
+		createBuffer() { return {}; },
+		bindBuffer(t, b) { calls.push(['bindBuffer', t, Boolean(b)]); },
+		bindBufferBase(t, idx, b) { calls.push(['bindBufferBase', t, idx, Boolean(b)]); },
+		bindBufferRange(t, idx, b, off, sz) { calls.push(['bindBufferRange', t, idx, Boolean(b), off, sz]); },
+		bufferData(t, sz) { calls.push(['bufferData', t, sz.byteLength ?? sz]); },
+		bufferSubData(t, off, data) { calls.push(['bufferSubData', t, off, data.byteLength]); },
+		readPixels(_x, _y, w, h, _f, _t, out) {
+			// Return alpha=0 to verify Win32 opaque SwapBuffers forces alpha=255
+			for (let i = 0; i < w * h * 4; i += 4) {
+				out[i] = 10; out[i + 1] = 20; out[i + 2] = 30; out[i + 3] = 0;
+			}
+		},
+	};
+	setWebGL2ContextFactory(() => ({ gl: fakeGl, canvas: { width: 2, height: 2 } }));
+	try {
+		const mem = new GuestMemory(8);
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry();
+		const presented = [];
+		const gfx = new Win32GraphicsEngine(imports, {
+			defaultWidth: 2,
+			defaultHeight: 2,
+			onPresent: (f) => presented.push(f),
+			getWindowSize: () => ({ width: 2, height: 2 }),
+		});
+		const { readArg, returnStdcall, callStdcall } = makeStdcallHelper(mem);
+		const dispatch = (fn, args = []) =>
+			callStdcall(cpu, () => gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {}), args);
+
+		const ctx = dispatch('wglCreateContext', [0x5002]);
+		dispatch('wglMakeCurrent', [0x5002, ctx]);
+
+		const uboOut = mem.heapAlloc(4, true);
+		dispatch('glGenBuffers', [1, uboOut]);
+		const uboId = mem.readU32(uboOut);
+
+		// Allocate buffer via glBindBuffer, then unbind generic target to 0
+		dispatch('glBindBuffer', [GL_UNIFORM_BUFFER, uboId]);
+		dispatch('glBufferData', [GL_UNIFORM_BUFFER, 64, 0, 0x88e8]);
+		dispatch('glBindBuffer', [GL_UNIFORM_BUFFER, 0]);
+
+		// Bind via glBindBufferRange ONLY (like Roblox Studio DeviceGL does!)
+		dispatch('glBindBufferRange', [GL_UNIFORM_BUFFER, 0, uboId, 0, 64]);
+		const mapped = dispatch('glMapBufferRange', [GL_UNIFORM_BUFFER, 0, 64, 0x0002]);
+		assert.ok(mapped !== 0, 'glMapBufferRange must return non-null after glBindBufferRange');
+		mem.writeU32(mapped, 0x3f800000);
+		dispatch('glUnmapBuffer', [GL_UNIFORM_BUFFER]);
+		assert.ok(calls.some((c) => c[0] === 'bufferSubData' && c[1] === GL_UNIFORM_BUFFER && c[3] === 64));
+
+		dispatch('SwapBuffers', [0x5002]);
+		assert.equal(presented.length, 1);
+		assert.equal(presented[0].rgba[0], 10);
+		assert.equal(presented[0].rgba[1], 20);
+		assert.equal(presented[0].rgba[2], 30);
+		assert.equal(presented[0].rgba[3], 255, 'SwapBuffers must force alpha=255 for opaque HWND');
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('glDrawBuffers/glReadBuffer map desktop GL_BACK_LEFT and glTexImage2D/glTexParameteri enforce WebGL2 rules', () => {
+	const calls = [];
+	const fakeGl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		READ_FRAMEBUFFER_BINDING: 0x8caa,
+		MAX_SAMPLES: 0x8d57,
+		getParameter(p) {
+			if (p === 0x1f00) return 'V';
+			if (p === 0x1f01) return 'R';
+			if (p === 0x8caa) return null; // default FB bound
+			return 4;
+		},
+		getError() { return 0; },
+		drawBuffers(b) { calls.push(['drawBuffers', b]); },
+		readBuffer(b) { calls.push(['readBuffer', b]); },
+		texImage2D(t, lv, ifmt, w, h, br, fmt, ty) { calls.push(['texImage2D', t, lv, ifmt, w, h, br, fmt, ty]); },
+		texParameteri(t, p, v) { calls.push(['texParameteri', t, p, v]); },
+	};
+	setWebGL2ContextFactory(() => ({ gl: fakeGl, canvas: { width: 4, height: 4 } }));
+	try {
+		const mem = new GuestMemory(8);
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry();
+		const gfx = new Win32GraphicsEngine(imports, { defaultWidth: 4, defaultHeight: 4 });
+		const { readArg, returnStdcall, callStdcall } = makeStdcallHelper(mem);
+		const dispatch = (fn, args = []) =>
+			callStdcall(cpu, () => gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {}), args);
+
+		const ctx = dispatch('wglCreateContext', [0x5003]);
+		dispatch('wglMakeCurrent', [0x5003, ctx]);
+
+		// glDrawBuffers([GL_BACK_LEFT=0x402]) -> [GL_BACK=0x405]
+		const pBuf = mem.heapAlloc(4, true);
+		mem.writeU32(pBuf, 0x0402);
+		dispatch('glDrawBuffers', [1, pBuf]);
+		assert.deepEqual(calls.find((c) => c[0] === 'drawBuffers'), ['drawBuffers', [0x0405]]);
+
+		// glReadBuffer(GL_COLOR_ATTACHMENT0=0x8ce0) on default FB -> GL_BACK=0x405
+		dispatch('glReadBuffer', [0x8ce0]);
+		assert.deepEqual(calls.find((c) => c[0] === 'readBuffer'), ['readBuffer', 0x0405]);
+
+		// glTexImage2D with mismatched RGB10_A2 + UNSIGNED_BYTE -> RGBA8 + RGBA + UNSIGNED_BYTE
+		dispatch('glTexImage2D', [0x0de1, 0, 0x8059, 1210, 699, 0, 0x1908, 0x1401, 0]);
+		assert.deepEqual(
+			calls.find((c) => c[0] === 'texImage2D'),
+			['texImage2D', 0x0de1, 0, 0x8058, 1210, 699, 0, 0x1908, 0x1401],
+		);
+
+		// glTexParameteri skips GL_GENERATE_MIPMAP (0x8191) and maps GL_CLAMP_TO_BORDER (0x812d) -> GL_CLAMP_TO_EDGE (0x812f)
+		dispatch('glTexParameteri', [0x0de1, 0x8191, 1]);
+		dispatch('glTexParameteri', [0x0de1, 0x2802, 0x812d]);
+		assert.equal(calls.some((c) => c[0] === 'texParameteri' && c[2] === 0x8191), false);
+		assert.deepEqual(
+			calls.find((c) => c[0] === 'texParameteri' && c[2] === 0x2802),
+			['texParameteri', 0x0de1, 0x2802, 0x812f],
+		);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('glBindBuffer recreates buffer on ARRAY<->ELEMENT_ARRAY transition and glGetProgramiv handles 0x8b87', () => {
+	const GL_ARRAY_BUFFER = 0x8892;
+	const GL_ELEMENT_ARRAY_BUFFER = 0x8893;
+	const GL_ACTIVE_UNIFORM_MAX_LENGTH = 0x8b87;
+	let nextBufObj = 1;
+	const log = [];
+	const fakeGl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		MAX_SAMPLES: 0x8d57,
+		getParameter(p) { return p === 0x1f00 ? 'V' : p === 0x1f01 ? 'R' : 4; },
+		getError() { return 0; },
+		createBuffer() { const b = { id: nextBufObj++ }; log.push(['createBuffer', b.id]); return b; },
+		deleteBuffer(b) { log.push(['deleteBuffer', b.id]); },
+		bindBuffer(t, b) { log.push(['bindBuffer', t, b?.id ?? 0]); },
+		bufferData(t, d) { log.push(['bufferData', t, d?.byteLength ?? d]); },
+		createProgram() { return {}; },
+	};
+	setWebGL2ContextFactory(() => ({ gl: fakeGl, canvas: { width: 4, height: 4 } }));
+	try {
+		const mem = new GuestMemory(8);
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry();
+		const gfx = new Win32GraphicsEngine(imports, { defaultWidth: 4, defaultHeight: 4 });
+		const { readArg, returnStdcall, callStdcall } = makeStdcallHelper(mem);
+		const dispatch = (fn, args = []) =>
+			callStdcall(cpu, () => gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {}), args);
+
+		const ctx = dispatch('wglCreateContext', [0x5004]);
+		dispatch('wglMakeCurrent', [0x5004, ctx]);
+
+		// Create & allocate buffer on GL_ARRAY_BUFFER, then rebind to GL_ELEMENT_ARRAY_BUFFER
+		const pOut = mem.heapAlloc(4, true);
+		dispatch('glGenBuffers', [1, pOut]);
+		const bufId = mem.readU32(pOut);
+		const pData = mem.heapAlloc(12, true);
+		mem.writeU16(pData, 0); mem.writeU16(pData + 2, 1); mem.writeU16(pData + 4, 2);
+		dispatch('glBindBuffer', [GL_ARRAY_BUFFER, bufId]);
+		dispatch('glBufferData', [GL_ARRAY_BUFFER, 12, pData, 0x88e4]);
+		dispatch('glBindBuffer', [GL_ELEMENT_ARRAY_BUFFER, bufId]);
+
+		assert.ok(log.some((e) => e[0] === 'deleteBuffer' && e[1] === 1), 'old ARRAY_BUFFER must be deleted on ELEMENT_ARRAY transition');
+		assert.ok(log.some((e) => e[0] === 'createBuffer' && e[1] === 2), 'new WebGLBuffer must be created for ELEMENT_ARRAY_BUFFER');
+		assert.ok(log.some((e) => e[0] === 'bufferData' && e[1] === GL_ELEMENT_ARRAY_BUFFER && e[2] === 12), 'shadow bytes must be re-uploaded');
+
+		// glGetProgramiv(GL_ACTIVE_UNIFORM_MAX_LENGTH) returns 64 without calling getProgramParameter
+		const prog = dispatch('glCreateProgram', []);
+		const pParam = mem.heapAlloc(4, true);
+		dispatch('glGetProgramiv', [prog, GL_ACTIVE_UNIFORM_MAX_LENGTH, pParam]);
+		assert.equal(mem.readU32(pParam), 64);
+
+		// glInvalidateFramebuffer is a safe no-op
+		dispatch('glInvalidateFramebuffer', [0x8d40, 1, pOut]);
 	} finally {
 		setWebGL2ContextFactory(null);
 	}

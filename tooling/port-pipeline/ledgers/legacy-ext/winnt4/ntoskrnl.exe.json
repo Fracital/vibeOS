@@ -1,0 +1,5180 @@
+{
+  "schemaVersion": 2,
+  "os": "winnt4",
+  "binary": "ntoskrnl.exe",
+  "guestPath": "WINNT/SYSTEM32/NTOSKRNL.EXE",
+  "sourceKind": "vext-fat16-selective",
+  "sourcePacks": [
+    "winnt4-base-000.vpack.br"
+  ],
+  "size": 868288,
+  "sha256": "50732823246e25e6165cc309aeb6291b062e3c7f2c5cffeb6ee7c21d3b5869af",
+  "format": "PE32",
+  "pe": {
+    "sha256": "50732823246e25e6165cc309aeb6291b062e3c7f2c5cffeb6ee7c21d3b5869af",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 844474645,
+    "sizeOfImage": 868288,
+    "imageBase": "0x80100000"
+  },
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 844474645,
+    "sizeOfImage": 868288,
+    "imageBase": "0x80100000",
+    "entryPoint": "0x420",
+    "subsystem": 1,
+    "characteristics": "0x303",
+    "sectionCount": 12,
+    "sections": [
+      ".text",
+      ".rdata",
+      ".data",
+      "PAGELK",
+      "PAGE",
+      "PAGEKD",
+      "PAGEPO",
+      ".edata",
+      "PAGE",
+      "PAGEKD",
+      "INIT",
+      ".rsrc"
+    ],
+    "importedDlls": [
+      "HAL.dll"
+    ]
+  },
+  "summary": {
+    "sections": 12,
+    "importedDlls": 1,
+    "imports": 58,
+    "exports": 1011
+  },
+  "imports": [
+    {
+      "dll": "HAL.dll",
+      "functions": [
+        "KdPortSave",
+        "KeRaiseIrqlToDpcLevel",
+        "ExReleaseFastMutex",
+        "ExAcquireFastMutex",
+        "ExTryToAcquireFastMutex",
+        "HalRequestSoftwareInterrupt",
+        "HalReturnToFirmware",
+        "HalDisplayString",
+        "HalQueryRealTimeClock",
+        "HalSetRealTimeClock",
+        "HalSetTimeIncrement",
+        "KeGetCurrentIrql",
+        "KeQueryPerformanceCounter",
+        "HalGetEnvironmentVariable",
+        "HalSetEnvironmentVariable",
+        "KfRaiseIrql",
+        "HalInitSystem",
+        "HalReportResourceUsage",
+        "HalAllProcessorsStarted",
+        "HalAllocateAdapterChannel",
+        "HalGetInterruptVector",
+        "HalTranslateBusAddress",
+        "HalAdjustResourceList",
+        "IoAssignDriveLetters",
+        "IoReadPartitionTable",
+        "HalAllocateCommonBuffer",
+        "KdPortInitialize",
+        "KdPortGetByte",
+        "KdPortPutByte",
+        "KdPortPollByte",
+        "KfLowerIrql",
+        "KdPortRestore",
+        "READ_PORT_ULONG",
+        "READ_PORT_USHORT",
+        "READ_PORT_UCHAR",
+        "WRITE_PORT_ULONG",
+        "WRITE_PORT_USHORT",
+        "WRITE_PORT_UCHAR",
+        "HalInitializeProcessor",
+        "HalProcessorIdle",
+        "HalClearSoftwareInterrupt",
+        "KeRaiseIrqlToSynchLevel",
+        "HalHandleNMI",
+        "HalBeginSystemInterrupt",
+        "HalEndSystemInterrupt",
+        "HalEnableSystemInterrupt",
+        "HalDisableSystemInterrupt",
+        "HalSystemVectorDispatchEntry",
+        "KeRaiseIrql",
+        "KeLowerIrql",
+        "HalSetProfileInterval",
+        "HalStartProfileInterrupt",
+        "HalStopProfileInterrupt",
+        "HalQueryDisplayParameters",
+        "KfReleaseSpinLock",
+        "KfAcquireSpinLock",
+        "KeFlushWriteBuffer",
+        "KeStallExecutionProcessor"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "rva": "0x3a6f0",
+      "name": "ExAcquireFastMutexUnsafe"
+    },
+    {
+      "ordinal": 2,
+      "rva": "0x3a720",
+      "name": "ExInterlockedAddLargeStatistic"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x3a850",
+      "name": "ExInterlockedCompareExchange64"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0x3a7a0",
+      "name": "ExInterlockedPopEntrySList"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x3a7c4",
+      "name": "ExInterlockedPushEntrySList"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0x3a70c",
+      "name": "ExReleaseFastMutexUnsafe"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0x8b66",
+      "name": "ExReleaseResourceLite"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0x3a728",
+      "name": "ExfInterlockedAddUlong"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x3a734",
+      "name": "ExfInterlockedInsertHeadList"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0x3a74c",
+      "name": "ExfInterlockedInsertTailList"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0x3a780",
+      "name": "ExfInterlockedPopEntryList"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0x3a794",
+      "name": "ExfInterlockedPushEntryList"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0x3a768",
+      "name": "ExfInterlockedRemoveHeadList"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0x3a818",
+      "name": "Exfi386InterlockedDecrementLong"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0x3a824",
+      "name": "Exfi386InterlockedExchangeUlong"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0x3a80c",
+      "name": "Exfi386InterlockedIncrementLong"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0x3a844",
+      "name": "InterlockedCompareExchange"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0x3a838",
+      "name": "InterlockedDecrement"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x3a824",
+      "name": "InterlockedExchange"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0x3a8a0",
+      "name": "InterlockedExchangeAdd"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x3a82c",
+      "name": "InterlockedIncrement"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x11364",
+      "name": "IofCallDriver"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x11412",
+      "name": "IofCompleteRequest"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0x6fdde",
+      "name": "KeSetSwapContextNotifyRoutine"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0x6fde6",
+      "name": "KeSetThreadSelectNotifyRoutine"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x6fdee",
+      "name": "KeSetTimeUpdateNotifyRoutine"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0x3ab20",
+      "name": "KefAcquireSpinLockAtDpcLevel"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x3ab30",
+      "name": "KefReleaseSpinLockFromDpcLevel"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x3ab40",
+      "name": "KiAcquireSpinLock"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x3ab50",
+      "name": "KiReleaseSpinLock"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x31e56",
+      "name": "ObfDereferenceObject"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0x31df8",
+      "name": "ObfReferenceObject"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0x3be08",
+      "name": "Kei386EoiHelper"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x3ebcc",
+      "name": "Kii386SpinOnSpinLock"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x1a84",
+      "name": "CcCanIWrite"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0x42c",
+      "name": "CcCopyRead"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0x1176",
+      "name": "CcCopyWrite"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0x1bf0",
+      "name": "CcDeferWrite"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0xb44",
+      "name": "CcFastCopyRead"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x168e",
+      "name": "CcFastCopyWrite"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0x49a64",
+      "name": "CcFastMdlReadWait"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0x49af4",
+      "name": "CcFastReadNotPossible"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0x49a4c",
+      "name": "CcFastReadWait"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x3a12",
+      "name": "CcFlushCache"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x4aa6",
+      "name": "CcGetDirtyPages"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0x65de",
+      "name": "CcGetFileObjectFromBcb"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x65c8",
+      "name": "CcGetFileObjectFromSectionPtrs"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0x4cbe",
+      "name": "CcGetLsnForFileObject"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0x4dac",
+      "name": "CcInitializeCacheMap"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0x4c48",
+      "name": "CcIsThereDirtyData"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0x65ec",
+      "name": "CcMapData"
+    },
+    {
+      "ordinal": 52,
+      "rva": "0x6cd4",
+      "name": "CcMdlRead"
+    },
+    {
+      "ordinal": 53,
+      "rva": "0x6fa2",
+      "name": "CcMdlReadComplete"
+    },
+    {
+      "ordinal": 54,
+      "rva": "0x72ee",
+      "name": "CcMdlWriteComplete"
+    },
+    {
+      "ordinal": 55,
+      "rva": "0x675c",
+      "name": "CcPinMappedData"
+    },
+    {
+      "ordinal": 56,
+      "rva": "0x68c2",
+      "name": "CcPinRead"
+    },
+    {
+      "ordinal": 57,
+      "rva": "0x7000",
+      "name": "CcPrepareMdlWrite"
+    },
+    {
+      "ordinal": 58,
+      "rva": "0x6a28",
+      "name": "CcPreparePinWrite"
+    },
+    {
+      "ordinal": 59,
+      "rva": "0x5d64",
+      "name": "CcPurgeCacheSection"
+    },
+    {
+      "ordinal": 60,
+      "rva": "0x3fa8",
+      "name": "CcRepinBcb"
+    },
+    {
+      "ordinal": 61,
+      "rva": "0x23ce",
+      "name": "CcScheduleReadAhead"
+    },
+    {
+      "ordinal": 62,
+      "rva": "0x4a4e",
+      "name": "CcSetAdditionalCacheAttributes"
+    },
+    {
+      "ordinal": 63,
+      "rva": "0x6bbe",
+      "name": "CcSetBcbOwnerPointer"
+    },
+    {
+      "ordinal": 64,
+      "rva": "0x5f58",
+      "name": "CcSetDirtyPageThreshold"
+    },
+    {
+      "ordinal": 65,
+      "rva": "0x2cf8",
+      "name": "CcSetDirtyPinnedData"
+    },
+    {
+      "ordinal": 66,
+      "rva": "0x5868",
+      "name": "CcSetFileSizes"
+    },
+    {
+      "ordinal": 67,
+      "rva": "0x4a84",
+      "name": "CcSetLogHandleForFile"
+    },
+    {
+      "ordinal": 68,
+      "rva": "0x23bc",
+      "name": "CcSetReadAheadGranularity"
+    },
+    {
+      "ordinal": 69,
+      "rva": "0x5458",
+      "name": "CcUninitializeCacheMap"
+    },
+    {
+      "ordinal": 70,
+      "rva": "0x6b6c",
+      "name": "CcUnpinData"
+    },
+    {
+      "ordinal": 71,
+      "rva": "0x6bfc",
+      "name": "CcUnpinDataForThread"
+    },
+    {
+      "ordinal": 72,
+      "rva": "0x3fb4",
+      "name": "CcUnpinRepinnedBcb"
+    },
+    {
+      "ordinal": 73,
+      "rva": "0x607e",
+      "name": "CcZeroData"
+    },
+    {
+      "ordinal": 74,
+      "rva": "0x2d1fc",
+      "name": "DbgBreakPoint"
+    },
+    {
+      "ordinal": 75,
+      "rva": "0x2d204",
+      "name": "DbgBreakPointWithStatus"
+    },
+    {
+      "ordinal": 76,
+      "rva": "0x2d29c",
+      "name": "DbgLoadImageSymbols"
+    },
+    {
+      "ordinal": 77,
+      "rva": "0x2d20c",
+      "name": "DbgPrint"
+    },
+    {
+      "ordinal": 78,
+      "rva": "0x2d25a",
+      "name": "DbgPrompt"
+    },
+    {
+      "ordinal": 79,
+      "rva": "0x9384",
+      "name": "ExAcquireResourceExclusive"
+    },
+    {
+      "ordinal": 80,
+      "rva": "0x86ee",
+      "name": "ExAcquireResourceExclusiveLite"
+    },
+    {
+      "ordinal": 81,
+      "rva": "0x877e",
+      "name": "ExAcquireResourceSharedLite"
+    },
+    {
+      "ordinal": 82,
+      "rva": "0x88d2",
+      "name": "ExAcquireSharedStarveExclusive"
+    },
+    {
+      "ordinal": 83,
+      "rva": "0x8a04",
+      "name": "ExAcquireSharedWaitForExclusive"
+    },
+    {
+      "ordinal": 84,
+      "rva": "0x99b2",
+      "name": "ExAllocateFromPagedLookasideList"
+    },
+    {
+      "ordinal": 85,
+      "rva": "0x9b12",
+      "name": "ExAllocatePool"
+    },
+    {
+      "ordinal": 86,
+      "rva": "0xa22a",
+      "name": "ExAllocatePoolWithQuota"
+    },
+    {
+      "ordinal": 87,
+      "rva": "0xa240",
+      "name": "ExAllocatePoolWithQuotaTag"
+    },
+    {
+      "ordinal": 88,
+      "rva": "0x9b28",
+      "name": "ExAllocatePoolWithTag"
+    },
+    {
+      "ordinal": 89,
+      "rva": "0x8e1a",
+      "name": "ExConvertExclusiveToSharedLite"
+    },
+    {
+      "ordinal": 90,
+      "rva": "0x52080",
+      "name": "ExCreateCallback"
+    },
+    {
+      "ordinal": 91,
+      "rva": "0x9884",
+      "name": "ExDeleteNPagedLookasideList"
+    },
+    {
+      "ordinal": 92,
+      "rva": "0x9978",
+      "name": "ExDeletePagedLookasideList"
+    },
+    {
+      "ordinal": 93,
+      "rva": "0x9478",
+      "name": "ExDeleteResource"
+    },
+    {
+      "ordinal": 94,
+      "rva": "0x8e4e",
+      "name": "ExDeleteResourceLite"
+    },
+    {
+      "ordinal": 95,
+      "rva": "0x4a160",
+      "name": "ExDesktopObjectType"
+    },
+    {
+      "ordinal": 96,
+      "rva": "0x8672",
+      "name": "ExDisableResourceBoostLite"
+    },
+    {
+      "ordinal": 97,
+      "rva": "0x524ec",
+      "name": "ExEnumHandleTable"
+    },
+    {
+      "ordinal": 98,
+      "rva": "0x4a118",
+      "name": "ExEventObjectType"
+    },
+    {
+      "ordinal": 99,
+      "rva": "0xabbc",
+      "name": "ExExtendZone"
+    },
+    {
+      "ordinal": 100,
+      "rva": "0xa368",
+      "name": "ExFreePool"
+    },
+    {
+      "ordinal": 101,
+      "rva": "0x9a2e",
+      "name": "ExFreeToPagedLookasideList"
+    },
+    {
+      "ordinal": 102,
+      "rva": "0x8e98",
+      "name": "ExGetExclusiveWaiterCount"
+    },
+    {
+      "ordinal": 103,
+      "rva": "0xac5e",
+      "name": "ExGetPreviousMode"
+    },
+    {
+      "ordinal": 104,
+      "rva": "0x8ea4",
+      "name": "ExGetSharedWaiterCount"
+    },
+    {
+      "ordinal": 105,
+      "rva": "0x97fc",
+      "name": "ExInitializeNPagedLookasideList"
+    },
+    {
+      "ordinal": 106,
+      "rva": "0x98dc",
+      "name": "ExInitializePagedLookasideList"
+    },
+    {
+      "ordinal": 107,
+      "rva": "0x92e8",
+      "name": "ExInitializeResource"
+    },
+    {
+      "ordinal": 108,
+      "rva": "0x85aa",
+      "name": "ExInitializeResourceLite"
+    },
+    {
+      "ordinal": 109,
+      "rva": "0xab5a",
+      "name": "ExInitializeZone"
+    },
+    {
+      "ordinal": 110,
+      "rva": "0x3a8a8",
+      "name": "ExInterlockedAddLargeInteger"
+    },
+    {
+      "ordinal": 111,
+      "rva": "0x3a900",
+      "name": "ExInterlockedAddUlong"
+    },
+    {
+      "ordinal": 112,
+      "rva": "0x3a9b8",
+      "name": "ExInterlockedDecrementLong"
+    },
+    {
+      "ordinal": 113,
+      "rva": "0x3a9c8",
+      "name": "ExInterlockedExchangeUlong"
+    },
+    {
+      "ordinal": 114,
+      "rva": "0xac20",
+      "name": "ExInterlockedExtendZone"
+    },
+    {
+      "ordinal": 115,
+      "rva": "0x3a9a8",
+      "name": "ExInterlockedIncrementLong"
+    },
+    {
+      "ordinal": 116,
+      "rva": "0x3a914",
+      "name": "ExInterlockedInsertHeadList"
+    },
+    {
+      "ordinal": 117,
+      "rva": "0x3a934",
+      "name": "ExInterlockedInsertTailList"
+    },
+    {
+      "ordinal": 118,
+      "rva": "0x3a978",
+      "name": "ExInterlockedPopEntryList"
+    },
+    {
+      "ordinal": 119,
+      "rva": "0x3a994",
+      "name": "ExInterlockedPushEntryList"
+    },
+    {
+      "ordinal": 120,
+      "rva": "0x3a958",
+      "name": "ExInterlockedRemoveHeadList"
+    },
+    {
+      "ordinal": 121,
+      "rva": "0xadaa",
+      "name": "ExIsProcessorFeaturePresent"
+    },
+    {
+      "ordinal": 122,
+      "rva": "0x8eb0",
+      "name": "ExIsResourceAcquiredExclusiveLite"
+    },
+    {
+      "ordinal": 123,
+      "rva": "0x8ed0",
+      "name": "ExIsResourceAcquiredSharedLite"
+    },
+    {
+      "ordinal": 124,
+      "rva": "0xae4a",
+      "name": "ExLocalTimeToSystemTime"
+    },
+    {
+      "ordinal": 125,
+      "rva": "0xa8d4",
+      "name": "ExNotifyCallback"
+    },
+    {
+      "ordinal": 126,
+      "rva": "0xae6c",
+      "name": "ExPostSystemEvent"
+    },
+    {
+      "ordinal": 127,
+      "rva": "0xa74c",
+      "name": "ExQueryPoolBlockSize"
+    },
+    {
+      "ordinal": 128,
+      "rva": "0xae70",
+      "name": "ExQueueWorkItem"
+    },
+    {
+      "ordinal": 129,
+      "rva": "0x568c8",
+      "name": "ExRaiseAccessViolation"
+    },
+    {
+      "ordinal": 130,
+      "rva": "0x568d4",
+      "name": "ExRaiseDatatypeMisalignment"
+    },
+    {
+      "ordinal": 131,
+      "rva": "0x3fe2c",
+      "name": "ExRaiseException"
+    },
+    {
+      "ordinal": 132,
+      "rva": "0x56d68",
+      "name": "ExRaiseHardError"
+    },
+    {
+      "ordinal": 133,
+      "rva": "0x3fedc",
+      "name": "ExRaiseStatus"
+    },
+    {
+      "ordinal": 134,
+      "rva": "0xa8ca",
+      "name": "ExRegisterCallback"
+    },
+    {
+      "ordinal": 135,
+      "rva": "0x85dc",
+      "name": "ExReinitializeResourceLite"
+    },
+    {
+      "ordinal": 136,
+      "rva": "0x3aa10",
+      "name": "ExReleaseResourceForThread"
+    },
+    {
+      "ordinal": 137,
+      "rva": "0x8c7e",
+      "name": "ExReleaseResourceForThreadLite"
+    },
+    {
+      "ordinal": 138,
+      "rva": "0x8db0",
+      "name": "ExSetResourceOwnerPointer"
+    },
+    {
+      "ordinal": 139,
+      "rva": "0xac4c",
+      "name": "ExSystemExceptionFilter"
+    },
+    {
+      "ordinal": 140,
+      "rva": "0xae28",
+      "name": "ExSystemTimeToLocalTime"
+    },
+    {
+      "ordinal": 141,
+      "rva": "0xa8d0",
+      "name": "ExUnregisterCallback"
+    },
+    {
+      "ordinal": 142,
+      "rva": "0x4a164",
+      "name": "ExWindowStationObjectType"
+    },
+    {
+      "ordinal": 143,
+      "rva": "0x3a9ec",
+      "name": "Exi386InterlockedDecrementLong"
+    },
+    {
+      "ordinal": 144,
+      "rva": "0x3a9fc",
+      "name": "Exi386InterlockedExchangeUlong"
+    },
+    {
+      "ordinal": 145,
+      "rva": "0x3a9dc",
+      "name": "Exi386InterlockedIncrementLong"
+    },
+    {
+      "ordinal": 146,
+      "rva": "0xb982",
+      "name": "FsRtlAddLargeMcbEntry"
+    },
+    {
+      "ordinal": 147,
+      "rva": "0xb4fa",
+      "name": "FsRtlAddMcbEntry"
+    },
+    {
+      "ordinal": 148,
+      "rva": "0x59030",
+      "name": "FsRtlAddToTunnelCache"
+    },
+    {
+      "ordinal": 149,
+      "rva": "0xcba8",
+      "name": "FsRtlAllocatePool"
+    },
+    {
+      "ordinal": 150,
+      "rva": "0xcbd2",
+      "name": "FsRtlAllocatePoolWithQuota"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0xcc24",
+      "name": "FsRtlAllocatePoolWithQuotaTag"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0xcbfc",
+      "name": "FsRtlAllocatePoolWithTag"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0x59908",
+      "name": "FsRtlAllocateResource"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0x59a0e",
+      "name": "FsRtlAreNamesEqual"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0x59fb8",
+      "name": "FsRtlBalanceReads"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0xd040",
+      "name": "FsRtlCheckLockForReadAccess"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0xd0ce",
+      "name": "FsRtlCheckLockForWriteAccess"
+    },
+    {
+      "ordinal": 158,
+      "rva": "0xefe2",
+      "name": "FsRtlCheckOplock"
+    },
+    {
+      "ordinal": 159,
+      "rva": "0x5a60e",
+      "name": "FsRtlCopyRead"
+    },
+    {
+      "ordinal": 160,
+      "rva": "0x5a932",
+      "name": "FsRtlCopyWrite"
+    },
+    {
+      "ordinal": 161,
+      "rva": "0x5a1a4",
+      "name": "FsRtlCurrentBatchOplock"
+    },
+    {
+      "ordinal": 162,
+      "rva": "0x594e4",
+      "name": "FsRtlDeleteKeyFromTunnelCache"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0x5960e",
+      "name": "FsRtlDeleteTunnelCache"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x5c3c2",
+      "name": "FsRtlDeregisterUncProvider"
+    },
+    {
+      "ordinal": 165,
+      "rva": "0x5c842",
+      "name": "FsRtlDissectDbcs"
+    },
+    {
+      "ordinal": 166,
+      "rva": "0x59920",
+      "name": "FsRtlDissectName"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0x5c902",
+      "name": "FsRtlDoesDbcsContainWildCards"
+    },
+    {
+      "ordinal": 168,
+      "rva": "0x599b4",
+      "name": "FsRtlDoesNameContainWildCards"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0xd708",
+      "name": "FsRtlFastCheckLockForRead"
+    },
+    {
+      "ordinal": 170,
+      "rva": "0xd820",
+      "name": "FsRtlFastCheckLockForWrite"
+    },
+    {
+      "ordinal": 171,
+      "rva": "0xdf90",
+      "name": "FsRtlFastUnlockAll"
+    },
+    {
+      "ordinal": 172,
+      "rva": "0xdfae",
+      "name": "FsRtlFastUnlockAllByKey"
+    },
+    {
+      "ordinal": 173,
+      "rva": "0xdba2",
+      "name": "FsRtlFastUnlockSingle"
+    },
+    {
+      "ordinal": 174,
+      "rva": "0x59320",
+      "name": "FsRtlFindInTunnelCache"
+    },
+    {
+      "ordinal": 175,
+      "rva": "0x5bee2",
+      "name": "FsRtlGetFileSize"
+    },
+    {
+      "ordinal": 176,
+      "rva": "0xd3b8",
+      "name": "FsRtlGetNextFileLock"
+    },
+    {
+      "ordinal": 177,
+      "rva": "0xc27a",
+      "name": "FsRtlGetNextLargeMcbEntry"
+    },
+    {
+      "ordinal": 178,
+      "rva": "0xb622",
+      "name": "FsRtlGetNextMcbEntry"
+    },
+    {
+      "ordinal": 179,
+      "rva": "0xcc8c",
+      "name": "FsRtlInitializeFileLock"
+    },
+    {
+      "ordinal": 180,
+      "rva": "0xb66a",
+      "name": "FsRtlInitializeLargeMcb"
+    },
+    {
+      "ordinal": 181,
+      "rva": "0x58e92",
+      "name": "FsRtlInitializeMcb"
+    },
+    {
+      "ordinal": 182,
+      "rva": "0x5a02a",
+      "name": "FsRtlInitializeOplock"
+    },
+    {
+      "ordinal": 183,
+      "rva": "0x58ffc",
+      "name": "FsRtlInitializeTunnelCache"
+    },
+    {
+      "ordinal": 184,
+      "rva": "0x5c97c",
+      "name": "FsRtlIsDbcsInExpression"
+    },
+    {
+      "ordinal": 185,
+      "rva": "0x5c460",
+      "name": "FsRtlIsFatDbcsLegal"
+    },
+    {
+      "ordinal": 186,
+      "rva": "0x5c6c8",
+      "name": "FsRtlIsHpfsDbcsLegal"
+    },
+    {
+      "ordinal": 187,
+      "rva": "0x59afa",
+      "name": "FsRtlIsNameInExpression"
+    },
+    {
+      "ordinal": 188,
+      "rva": "0xcb80",
+      "name": "FsRtlIsNtstatusExpected"
+    },
+    {
+      "ordinal": 189,
+      "rva": "0xcc4c",
+      "name": "FsRtlIsTotalDeviceFailure"
+    },
+    {
+      "ordinal": 190,
+      "rva": "0x43d88",
+      "name": "FsRtlLegalAnsiCharacterArray"
+    },
+    {
+      "ordinal": 191,
+      "rva": "0xbffa",
+      "name": "FsRtlLookupLargeMcbEntry"
+    },
+    {
+      "ordinal": 192,
+      "rva": "0xc178",
+      "name": "FsRtlLookupLastLargeMcbEntry"
+    },
+    {
+      "ordinal": 193,
+      "rva": "0xb5dc",
+      "name": "FsRtlLookupLastMcbEntry"
+    },
+    {
+      "ordinal": 194,
+      "rva": "0xb586",
+      "name": "FsRtlLookupMcbEntry"
+    },
+    {
+      "ordinal": 195,
+      "rva": "0x5b54a",
+      "name": "FsRtlMdlRead"
+    },
+    {
+      "ordinal": 196,
+      "rva": "0xfff6",
+      "name": "FsRtlMdlReadComplete"
+    },
+    {
+      "ordinal": 197,
+      "rva": "0x10056",
+      "name": "FsRtlMdlReadCompleteDev"
+    },
+    {
+      "ordinal": 198,
+      "rva": "0x5b2f4",
+      "name": "FsRtlMdlReadDev"
+    },
+    {
+      "ordinal": 199,
+      "rva": "0x5bb68",
+      "name": "FsRtlMdlWriteComplete"
+    },
+    {
+      "ordinal": 200,
+      "rva": "0x5bbce",
+      "name": "FsRtlMdlWriteCompleteDev"
+    },
+    {
+      "ordinal": 201,
+      "rva": "0xcb66",
+      "name": "FsRtlNormalizeNtstatus"
+    },
+    {
+      "ordinal": 202,
+      "rva": "0x5cee6",
+      "name": "FsRtlNotifyChangeDirectory"
+    },
+    {
+      "ordinal": 203,
+      "rva": "0x5da24",
+      "name": "FsRtlNotifyCleanup"
+    },
+    {
+      "ordinal": 204,
+      "rva": "0x5cf0e",
+      "name": "FsRtlNotifyFullChangeDirectory"
+    },
+    {
+      "ordinal": 205,
+      "rva": "0x5d1ba",
+      "name": "FsRtlNotifyFullReportChange"
+    },
+    {
+      "ordinal": 206,
+      "rva": "0x5ce88",
+      "name": "FsRtlNotifyInitializeSync"
+    },
+    {
+      "ordinal": 207,
+      "rva": "0x5d190",
+      "name": "FsRtlNotifyReportChange"
+    },
+    {
+      "ordinal": 208,
+      "rva": "0x5ceca",
+      "name": "FsRtlNotifyUninitializeSync"
+    },
+    {
+      "ordinal": 209,
+      "rva": "0xc25a",
+      "name": "FsRtlNumberOfRunsInLargeMcb"
+    },
+    {
+      "ordinal": 210,
+      "rva": "0xb616",
+      "name": "FsRtlNumberOfRunsInMcb"
+    },
+    {
+      "ordinal": 211,
+      "rva": "0x5a02e",
+      "name": "FsRtlOplockFsctrl"
+    },
+    {
+      "ordinal": 212,
+      "rva": "0x5a18a",
+      "name": "FsRtlOplockIsFastIoPossible"
+    },
+    {
+      "ordinal": 213,
+      "rva": "0x105c8",
+      "name": "FsRtlPostPagingFileStackOverflow"
+    },
+    {
+      "ordinal": 214,
+      "rva": "0x105b2",
+      "name": "FsRtlPostStackOverflow"
+    },
+    {
+      "ordinal": 215,
+      "rva": "0x5baf0",
+      "name": "FsRtlPrepareMdlWrite"
+    },
+    {
+      "ordinal": 216,
+      "rva": "0x5b5c2",
+      "name": "FsRtlPrepareMdlWriteDev"
+    },
+    {
+      "ordinal": 217,
+      "rva": "0xdfcc",
+      "name": "FsRtlPrivateLock"
+    },
+    {
+      "ordinal": 218,
+      "rva": "0xcf04",
+      "name": "FsRtlProcessFileLock"
+    },
+    {
+      "ordinal": 219,
+      "rva": "0x5c1e6",
+      "name": "FsRtlRegisterUncProvider"
+    },
+    {
+      "ordinal": 220,
+      "rva": "0xbf8a",
+      "name": "FsRtlRemoveLargeMcbEntry"
+    },
+    {
+      "ordinal": 221,
+      "rva": "0xb518",
+      "name": "FsRtlRemoveMcbEntry"
+    },
+    {
+      "ordinal": 222,
+      "rva": "0xc366",
+      "name": "FsRtlSplitLargeMcb"
+    },
+    {
+      "ordinal": 223,
+      "rva": "0x5a024",
+      "name": "FsRtlSyncVolumes"
+    },
+    {
+      "ordinal": 224,
+      "rva": "0xb81a",
+      "name": "FsRtlTruncateLargeMcb"
+    },
+    {
+      "ordinal": 225,
+      "rva": "0xb4e6",
+      "name": "FsRtlTruncateMcb"
+    },
+    {
+      "ordinal": 226,
+      "rva": "0xcd72",
+      "name": "FsRtlUninitializeFileLock"
+    },
+    {
+      "ordinal": 227,
+      "rva": "0xb7b4",
+      "name": "FsRtlUninitializeLargeMcb"
+    },
+    {
+      "ordinal": 228,
+      "rva": "0x58ea2",
+      "name": "FsRtlUninitializeMcb"
+    },
+    {
+      "ordinal": 229,
+      "rva": "0xede0",
+      "name": "FsRtlUninitializeOplock"
+    },
+    {
+      "ordinal": 230,
+      "rva": "0x43e70",
+      "name": "HalDispatchTable"
+    },
+    {
+      "ordinal": 231,
+      "rva": "0x43ea8",
+      "name": "HalPrivateDispatchTable"
+    },
+    {
+      "ordinal": 232,
+      "rva": "0x10902",
+      "name": "IoAcquireCancelSpinLock"
+    },
+    {
+      "ordinal": 233,
+      "rva": "0x10912",
+      "name": "IoAcquireVpbSpinLock"
+    },
+    {
+      "ordinal": 234,
+      "rva": "0x4aac0",
+      "name": "IoAdapterObjectType"
+    },
+    {
+      "ordinal": 235,
+      "rva": "0x10922",
+      "name": "IoAllocateAdapterChannel"
+    },
+    {
+      "ordinal": 236,
+      "rva": "0x10950",
+      "name": "IoAllocateController"
+    },
+    {
+      "ordinal": 237,
+      "rva": "0x10996",
+      "name": "IoAllocateErrorLogEntry"
+    },
+    {
+      "ordinal": 238,
+      "rva": "0x10ae4",
+      "name": "IoAllocateIrp"
+    },
+    {
+      "ordinal": 239,
+      "rva": "0x10c84",
+      "name": "IoAllocateMdl"
+    },
+    {
+      "ordinal": 240,
+      "rva": "0x612f6",
+      "name": "IoAssignResources"
+    },
+    {
+      "ordinal": 241,
+      "rva": "0x5f5b4",
+      "name": "IoAttachDevice"
+    },
+    {
+      "ordinal": 242,
+      "rva": "0x10ed8",
+      "name": "IoAttachDeviceByPointer"
+    },
+    {
+      "ordinal": 243,
+      "rva": "0x10f1a",
+      "name": "IoAttachDeviceToDeviceStack"
+    },
+    {
+      "ordinal": 244,
+      "rva": "0x10f56",
+      "name": "IoBuildAsynchronousFsdRequest"
+    },
+    {
+      "ordinal": 245,
+      "rva": "0x1106e",
+      "name": "IoBuildDeviceIoControlRequest"
+    },
+    {
+      "ordinal": 246,
+      "rva": "0x1124a",
+      "name": "IoBuildPartialMdl"
+    },
+    {
+      "ordinal": 247,
+      "rva": "0x11300",
+      "name": "IoBuildSynchronousFsdRequest"
+    },
+    {
+      "ordinal": 248,
+      "rva": "0x12372",
+      "name": "IoCallDriver"
+    },
+    {
+      "ordinal": 249,
+      "rva": "0x1139e",
+      "name": "IoCancelIrp"
+    },
+    {
+      "ordinal": 250,
+      "rva": "0x5f6fa",
+      "name": "IoCheckDesiredAccess"
+    },
+    {
+      "ordinal": 251,
+      "rva": "0x5f72a",
+      "name": "IoCheckEaBufferValidity"
+    },
+    {
+      "ordinal": 252,
+      "rva": "0x5f78a",
+      "name": "IoCheckFunctionAccess"
+    },
+    {
+      "ordinal": 253,
+      "rva": "0x5f8d2",
+      "name": "IoCheckShareAccess"
+    },
+    {
+      "ordinal": 254,
+      "rva": "0x12382",
+      "name": "IoCompleteRequest"
+    },
+    {
+      "ordinal": 255,
+      "rva": "0x5f9de",
+      "name": "IoConnectInterrupt"
+    },
+    {
+      "ordinal": 256,
+      "rva": "0x5fb30",
+      "name": "IoCreateController"
+    },
+    {
+      "ordinal": 257,
+      "rva": "0x5fbee",
+      "name": "IoCreateDevice"
+    },
+    {
+      "ordinal": 258,
+      "rva": "0x5ffaa",
+      "name": "IoCreateFile"
+    },
+    {
+      "ordinal": 259,
+      "rva": "0x60518",
+      "name": "IoCreateNotificationEvent"
+    },
+    {
+      "ordinal": 260,
+      "rva": "0x6058c",
+      "name": "IoCreateStreamFileObject"
+    },
+    {
+      "ordinal": 261,
+      "rva": "0x606a4",
+      "name": "IoCreateSymbolicLink"
+    },
+    {
+      "ordinal": 262,
+      "rva": "0x606fe",
+      "name": "IoCreateSynchronizationEvent"
+    },
+    {
+      "ordinal": 263,
+      "rva": "0x60772",
+      "name": "IoCreateUnprotectedSymbolicLink"
+    },
+    {
+      "ordinal": 264,
+      "rva": "0x607ec",
+      "name": "IoDeleteController"
+    },
+    {
+      "ordinal": 265,
+      "rva": "0x607f8",
+      "name": "IoDeleteDevice"
+    },
+    {
+      "ordinal": 266,
+      "rva": "0x60898",
+      "name": "IoDeleteSymbolicLink"
+    },
+    {
+      "ordinal": 267,
+      "rva": "0x1169e",
+      "name": "IoDetachDevice"
+    },
+    {
+      "ordinal": 268,
+      "rva": "0x4a980",
+      "name": "IoDeviceHandlerObjectSize"
+    },
+    {
+      "ordinal": 269,
+      "rva": "0x4aad0",
+      "name": "IoDeviceHandlerObjectType"
+    },
+    {
+      "ordinal": 270,
+      "rva": "0x4aab8",
+      "name": "IoDeviceObjectType"
+    },
+    {
+      "ordinal": 271,
+      "rva": "0x608f8",
+      "name": "IoDisconnectInterrupt"
+    },
+    {
+      "ordinal": 272,
+      "rva": "0x4a874",
+      "name": "IoDriverObjectType"
+    },
+    {
+      "ordinal": 273,
+      "rva": "0x6092e",
+      "name": "IoEnqueueIrp"
+    },
+    {
+      "ordinal": 274,
+      "rva": "0x60964",
+      "name": "IoFastQueryNetworkAttributes"
+    },
+    {
+      "ordinal": 275,
+      "rva": "0x4a868",
+      "name": "IoFileObjectType"
+    },
+    {
+      "ordinal": 276,
+      "rva": "0x116cc",
+      "name": "IoFreeController"
+    },
+    {
+      "ordinal": 277,
+      "rva": "0x116f6",
+      "name": "IoFreeIrp"
+    },
+    {
+      "ordinal": 278,
+      "rva": "0x11750",
+      "name": "IoFreeMdl"
+    },
+    {
+      "ordinal": 279,
+      "rva": "0x117b2",
+      "name": "IoGetAttachedDevice"
+    },
+    {
+      "ordinal": 280,
+      "rva": "0x117c8",
+      "name": "IoGetBaseFileSystemDeviceObject"
+    },
+    {
+      "ordinal": 281,
+      "rva": "0x609f2",
+      "name": "IoGetConfigurationInformation"
+    },
+    {
+      "ordinal": 282,
+      "rva": "0x117f0",
+      "name": "IoGetCurrentProcess"
+    },
+    {
+      "ordinal": 283,
+      "rva": "0x609f8",
+      "name": "IoGetDeviceObjectPointer"
+    },
+    {
+      "ordinal": 284,
+      "rva": "0x117fa",
+      "name": "IoGetDeviceToVerify"
+    },
+    {
+      "ordinal": 285,
+      "rva": "0x11808",
+      "name": "IoGetFileObjectGenericMapping"
+    },
+    {
+      "ordinal": 286,
+      "rva": "0x1180e",
+      "name": "IoGetInitialStack"
+    },
+    {
+      "ordinal": 287,
+      "rva": "0x11818",
+      "name": "IoGetRelatedDeviceObject"
+    },
+    {
+      "ordinal": 288,
+      "rva": "0x1184c",
+      "name": "IoGetRequestorProcess"
+    },
+    {
+      "ordinal": 289,
+      "rva": "0x4010c",
+      "name": "IoGetStackLimits"
+    },
+    {
+      "ordinal": 290,
+      "rva": "0x11864",
+      "name": "IoGetTopLevelIrp"
+    },
+    {
+      "ordinal": 291,
+      "rva": "0x11872",
+      "name": "IoInitializeIrp"
+    },
+    {
+      "ordinal": 292,
+      "rva": "0x60a78",
+      "name": "IoInitializeTimer"
+    },
+    {
+      "ordinal": 293,
+      "rva": "0x118cc",
+      "name": "IoIsOperationSynchronous"
+    },
+    {
+      "ordinal": 294,
+      "rva": "0x118f8",
+      "name": "IoIsSystemThread"
+    },
+    {
+      "ordinal": 295,
+      "rva": "0x11912",
+      "name": "IoMakeAssociatedIrp"
+    },
+    {
+      "ordinal": 296,
+      "rva": "0x63d68",
+      "name": "IoOpenDeviceInstanceKey"
+    },
+    {
+      "ordinal": 297,
+      "rva": "0x11a30",
+      "name": "IoPageRead"
+    },
+    {
+      "ordinal": 298,
+      "rva": "0x645f8",
+      "name": "IoQueryDeviceDescription"
+    },
+    {
+      "ordinal": 299,
+      "rva": "0x63bb2",
+      "name": "IoQueryDeviceEnumInfo"
+    },
+    {
+      "ordinal": 300,
+      "rva": "0x60c0c",
+      "name": "IoQueryFileInformation"
+    },
+    {
+      "ordinal": 301,
+      "rva": "0x60c2a",
+      "name": "IoQueryVolumeInformation"
+    },
+    {
+      "ordinal": 302,
+      "rva": "0x11aea",
+      "name": "IoQueueThreadIrp"
+    },
+    {
+      "ordinal": 303,
+      "rva": "0x11b20",
+      "name": "IoRaiseHardError"
+    },
+    {
+      "ordinal": 304,
+      "rva": "0x11bfa",
+      "name": "IoRaiseInformationalHardError"
+    },
+    {
+      "ordinal": 305,
+      "rva": "0x4a9cc",
+      "name": "IoReadOperationCount"
+    },
+    {
+      "ordinal": 306,
+      "rva": "0x4aac8",
+      "name": "IoReadTransferCount"
+    },
+    {
+      "ordinal": 307,
+      "rva": "0x60c48",
+      "name": "IoRegisterDriverReinitialization"
+    },
+    {
+      "ordinal": 308,
+      "rva": "0x60c84",
+      "name": "IoRegisterFileSystem"
+    },
+    {
+      "ordinal": 309,
+      "rva": "0x60d6c",
+      "name": "IoRegisterFsRegistrationChange"
+    },
+    {
+      "ordinal": 310,
+      "rva": "0x60de8",
+      "name": "IoRegisterShutdownNotification"
+    },
+    {
+      "ordinal": 311,
+      "rva": "0x11e8c",
+      "name": "IoReleaseCancelSpinLock"
+    },
+    {
+      "ordinal": 312,
+      "rva": "0x11e9a",
+      "name": "IoReleaseVpbSpinLock"
+    },
+    {
+      "ordinal": 313,
+      "rva": "0x60e24",
+      "name": "IoRemoveShareAccess"
+    },
+    {
+      "ordinal": 314,
+      "rva": "0xc20f4",
+      "name": "IoReportHalResourceUsage"
+    },
+    {
+      "ordinal": 315,
+      "rva": "0x64d04",
+      "name": "IoReportResourceUsage"
+    },
+    {
+      "ordinal": 316,
+      "rva": "0x11ea8",
+      "name": "IoSetDeviceToVerify"
+    },
+    {
+      "ordinal": 317,
+      "rva": "0x11eba",
+      "name": "IoSetHardErrorOrVerifyDevice"
+    },
+    {
+      "ordinal": 318,
+      "rva": "0x60e78",
+      "name": "IoSetInformation"
+    },
+    {
+      "ordinal": 319,
+      "rva": "0x6110e",
+      "name": "IoSetShareAccess"
+    },
+    {
+      "ordinal": 320,
+      "rva": "0x11ece",
+      "name": "IoSetThreadHardErrorMode"
+    },
+    {
+      "ordinal": 321,
+      "rva": "0x11ef4",
+      "name": "IoSetTopLevelIrp"
+    },
+    {
+      "ordinal": 322,
+      "rva": "0x11f08",
+      "name": "IoStartNextPacket"
+    },
+    {
+      "ordinal": 323,
+      "rva": "0x11f6a",
+      "name": "IoStartNextPacketByKey"
+    },
+    {
+      "ordinal": 324,
+      "rva": "0x11fce",
+      "name": "IoStartPacket"
+    },
+    {
+      "ordinal": 325,
+      "rva": "0x1209c",
+      "name": "IoStartTimer"
+    },
+    {
+      "ordinal": 326,
+      "rva": "0x43be4",
+      "name": "IoStatisticsLock"
+    },
+    {
+      "ordinal": 327,
+      "rva": "0x120c2",
+      "name": "IoStopTimer"
+    },
+    {
+      "ordinal": 328,
+      "rva": "0x120e0",
+      "name": "IoSynchronousPageWrite"
+    },
+    {
+      "ordinal": 329,
+      "rva": "0x1219c",
+      "name": "IoThreadToProcess"
+    },
+    {
+      "ordinal": 330,
+      "rva": "0x611c4",
+      "name": "IoUnregisterFileSystem"
+    },
+    {
+      "ordinal": 331,
+      "rva": "0x6122e",
+      "name": "IoUnregisterFsRegistrationChange"
+    },
+    {
+      "ordinal": 332,
+      "rva": "0x4e7a8",
+      "name": "IoUnregisterShutdownNotification"
+    },
+    {
+      "ordinal": 333,
+      "rva": "0x612a6",
+      "name": "IoUpdateShareAccess"
+    },
+    {
+      "ordinal": 334,
+      "rva": "0x121aa",
+      "name": "IoVerifyVolume"
+    },
+    {
+      "ordinal": 335,
+      "rva": "0x12300",
+      "name": "IoWriteErrorLogEntry"
+    },
+    {
+      "ordinal": 336,
+      "rva": "0x4aabc",
+      "name": "IoWriteOperationCount"
+    },
+    {
+      "ordinal": 337,
+      "rva": "0x4a948",
+      "name": "IoWriteTransferCount"
+    },
+    {
+      "ordinal": 338,
+      "rva": "0x43f28",
+      "name": "KdDebuggerEnabled"
+    },
+    {
+      "ordinal": 339,
+      "rva": "0x43f44",
+      "name": "KdDebuggerNotPresent"
+    },
+    {
+      "ordinal": 340,
+      "rva": "0x13e34",
+      "name": "KdPollBreakIn"
+    },
+    {
+      "ordinal": 341,
+      "rva": "0x6fdf6",
+      "name": "Ke386CallBios"
+    },
+    {
+      "ordinal": 342,
+      "rva": "0x143ba",
+      "name": "Ke386IoSetAccessProcess"
+    },
+    {
+      "ordinal": 343,
+      "rva": "0x14354",
+      "name": "Ke386QueryIoAccessMap"
+    },
+    {
+      "ordinal": 344,
+      "rva": "0x142e2",
+      "name": "Ke386SetIoAccessMap"
+    },
+    {
+      "ordinal": 345,
+      "rva": "0x3ab24",
+      "name": "KeAcquireSpinLockAtDpcLevel"
+    },
+    {
+      "ordinal": 346,
+      "rva": "0x6fd96",
+      "name": "KeAddSystemServiceTable"
+    },
+    {
+      "ordinal": 347,
+      "rva": "0x14472",
+      "name": "KeAttachProcess"
+    },
+    {
+      "ordinal": 348,
+      "rva": "0x14946",
+      "name": "KeBoostCurrentThread"
+    },
+    {
+      "ordinal": 349,
+      "rva": "0x14b26",
+      "name": "KeBugCheck"
+    },
+    {
+      "ordinal": 350,
+      "rva": "0x14cb2",
+      "name": "KeBugCheckEx"
+    },
+    {
+      "ordinal": 351,
+      "rva": "0x1511c",
+      "name": "KeCancelTimer"
+    },
+    {
+      "ordinal": 352,
+      "rva": "0x15288",
+      "name": "KeClearEvent"
+    },
+    {
+      "ordinal": 353,
+      "rva": "0x15462",
+      "name": "KeConnectInterrupt"
+    },
+    {
+      "ordinal": 354,
+      "rva": "0x47574",
+      "name": "KeDcacheFlushCount"
+    },
+    {
+      "ordinal": 355,
+      "rva": "0x157a8",
+      "name": "KeDelayExecutionThread"
+    },
+    {
+      "ordinal": 356,
+      "rva": "0x14f0a",
+      "name": "KeDeregisterBugCheckCallback"
+    },
+    {
+      "ordinal": 357,
+      "rva": "0x144b2",
+      "name": "KeDetachProcess"
+    },
+    {
+      "ordinal": 358,
+      "rva": "0x1556e",
+      "name": "KeDisconnectInterrupt"
+    },
+    {
+      "ordinal": 359,
+      "rva": "0x14096",
+      "name": "KeEnterCriticalRegion"
+    },
+    {
+      "ordinal": 360,
+      "rva": "0x14e84",
+      "name": "KeEnterKernelDebugger"
+    },
+    {
+      "ordinal": 361,
+      "rva": "0xc59c0",
+      "name": "KeFindConfigurationEntry"
+    },
+    {
+      "ordinal": 362,
+      "rva": "0xc59e8",
+      "name": "KeFindConfigurationNextEntry"
+    },
+    {
+      "ordinal": 363,
+      "rva": "0x16228",
+      "name": "KeFlushEntireTb"
+    },
+    {
+      "ordinal": 364,
+      "rva": "0x3ebe0",
+      "name": "KeGetCurrentThread"
+    },
+    {
+      "ordinal": 365,
+      "rva": "0x3ebe8",
+      "name": "KeGetPreviousMode"
+    },
+    {
+      "ordinal": 366,
+      "rva": "0x164ca",
+      "name": "KeI386AbiosCall"
+    },
+    {
+      "ordinal": 367,
+      "rva": "0x16564",
+      "name": "KeI386AllocateGdtSelectors"
+    },
+    {
+      "ordinal": 368,
+      "rva": "0x169f8",
+      "name": "KeI386Call16BitCStyleFunction"
+    },
+    {
+      "ordinal": 369,
+      "rva": "0x168b8",
+      "name": "KeI386Call16BitFunction"
+    },
+    {
+      "ordinal": 370,
+      "rva": "0x16610",
+      "name": "KeI386FlatToGdtSelector"
+    },
+    {
+      "ordinal": 371,
+      "rva": "0x162ec",
+      "name": "KeI386GetLid"
+    },
+    {
+      "ordinal": 372,
+      "rva": "0x477c0",
+      "name": "KeI386MachineType"
+    },
+    {
+      "ordinal": 373,
+      "rva": "0x165c2",
+      "name": "KeI386ReleaseGdtSelectors"
+    },
+    {
+      "ordinal": 374,
+      "rva": "0x16462",
+      "name": "KeI386ReleaseLid"
+    },
+    {
+      "ordinal": 375,
+      "rva": "0x70038",
+      "name": "KeI386SetGdtSelector"
+    },
+    {
+      "ordinal": 376,
+      "rva": "0x47578",
+      "name": "KeIcacheFlushCount"
+    },
+    {
+      "ordinal": 377,
+      "rva": "0x16b0e",
+      "name": "KeInitializeApc"
+    },
+    {
+      "ordinal": 378,
+      "rva": "0x16ca6",
+      "name": "KeInitializeDeviceQueue"
+    },
+    {
+      "ordinal": 379,
+      "rva": "0x16e88",
+      "name": "KeInitializeDpc"
+    },
+    {
+      "ordinal": 380,
+      "rva": "0x15238",
+      "name": "KeInitializeEvent"
+    },
+    {
+      "ordinal": 381,
+      "rva": "0x153ce",
+      "name": "KeInitializeInterrupt"
+    },
+    {
+      "ordinal": 382,
+      "rva": "0x16fce",
+      "name": "KeInitializeMutant"
+    },
+    {
+      "ordinal": 383,
+      "rva": "0x17028",
+      "name": "KeInitializeMutex"
+    },
+    {
+      "ordinal": 384,
+      "rva": "0x1713c",
+      "name": "KeInitializeQueue"
+    },
+    {
+      "ordinal": 385,
+      "rva": "0x17556",
+      "name": "KeInitializeSemaphore"
+    },
+    {
+      "ordinal": 386,
+      "rva": "0x3ab10",
+      "name": "KeInitializeSpinLock"
+    },
+    {
+      "ordinal": 387,
+      "rva": "0x150e0",
+      "name": "KeInitializeTimer"
+    },
+    {
+      "ordinal": 388,
+      "rva": "0x150ee",
+      "name": "KeInitializeTimerEx"
+    },
+    {
+      "ordinal": 389,
+      "rva": "0x16d1c",
+      "name": "KeInsertByKeyDeviceQueue"
+    },
+    {
+      "ordinal": 390,
+      "rva": "0x16cd0",
+      "name": "KeInsertDeviceQueue"
+    },
+    {
+      "ordinal": 391,
+      "rva": "0x171b0",
+      "name": "KeInsertHeadQueue"
+    },
+    {
+      "ordinal": 392,
+      "rva": "0x17186",
+      "name": "KeInsertQueue"
+    },
+    {
+      "ordinal": 393,
+      "rva": "0x16bdc",
+      "name": "KeInsertQueueApc"
+    },
+    {
+      "ordinal": 394,
+      "rva": "0x16eae",
+      "name": "KeInsertQueueDpc"
+    },
+    {
+      "ordinal": 395,
+      "rva": "0x3ebf8",
+      "name": "KeIsExecutingDpc"
+    },
+    {
+      "ordinal": 396,
+      "rva": "0x140a4",
+      "name": "KeLeaveCriticalRegion"
+    },
+    {
+      "ordinal": 397,
+      "rva": "0x4757c",
+      "name": "KeLoaderBlock"
+    },
+    {
+      "ordinal": 398,
+      "rva": "0x47580",
+      "name": "KeNumberProcessors"
+    },
+    {
+      "ordinal": 399,
+      "rva": "0x3eec4",
+      "name": "KeProfileInterrupt"
+    },
+    {
+      "ordinal": 400,
+      "rva": "0x3eecc",
+      "name": "KeProfileInterruptWithSource"
+    },
+    {
+      "ordinal": 401,
+      "rva": "0x15296",
+      "name": "KePulseEvent"
+    },
+    {
+      "ordinal": 402,
+      "rva": "0x140cc",
+      "name": "KeQuerySystemTime"
+    },
+    {
+      "ordinal": 403,
+      "rva": "0x140f6",
+      "name": "KeQueryTickCount"
+    },
+    {
+      "ordinal": 404,
+      "rva": "0x14118",
+      "name": "KeQueryTimeIncrement"
+    },
+    {
+      "ordinal": 405,
+      "rva": "0x18034",
+      "name": "KeRaiseUserException"
+    },
+    {
+      "ordinal": 406,
+      "rva": "0x152f2",
+      "name": "KeReadStateEvent"
+    },
+    {
+      "ordinal": 407,
+      "rva": "0x17052",
+      "name": "KeReadStateMutant"
+    },
+    {
+      "ordinal": 408,
+      "rva": "0x17052",
+      "name": "KeReadStateMutex"
+    },
+    {
+      "ordinal": 409,
+      "rva": "0x1717c",
+      "name": "KeReadStateQueue"
+    },
+    {
+      "ordinal": 410,
+      "rva": "0x1757a",
+      "name": "KeReadStateSemaphore"
+    },
+    {
+      "ordinal": 411,
+      "rva": "0x1514a",
+      "name": "KeReadStateTimer"
+    },
+    {
+      "ordinal": 412,
+      "rva": "0x14f60",
+      "name": "KeRegisterBugCheckCallback"
+    },
+    {
+      "ordinal": 413,
+      "rva": "0x1705c",
+      "name": "KeReleaseMutant"
+    },
+    {
+      "ordinal": 414,
+      "rva": "0x17128",
+      "name": "KeReleaseMutex"
+    },
+    {
+      "ordinal": 415,
+      "rva": "0x17584",
+      "name": "KeReleaseSemaphore"
+    },
+    {
+      "ordinal": 416,
+      "rva": "0x3ab34",
+      "name": "KeReleaseSpinLockFromDpcLevel"
+    },
+    {
+      "ordinal": 417,
+      "rva": "0x16dce",
+      "name": "KeRemoveByKeyDeviceQueue"
+    },
+    {
+      "ordinal": 418,
+      "rva": "0x16d88",
+      "name": "KeRemoveDeviceQueue"
+    },
+    {
+      "ordinal": 419,
+      "rva": "0x16e58",
+      "name": "KeRemoveEntryDeviceQueue"
+    },
+    {
+      "ordinal": 420,
+      "rva": "0x171da",
+      "name": "KeRemoveQueue"
+    },
+    {
+      "ordinal": 421,
+      "rva": "0x16f84",
+      "name": "KeRemoveQueueDpc"
+    },
+    {
+      "ordinal": 422,
+      "rva": "0x152fc",
+      "name": "KeResetEvent"
+    },
+    {
+      "ordinal": 423,
+      "rva": "0x7016a",
+      "name": "KeRestoreFloatingPointState"
+    },
+    {
+      "ordinal": 424,
+      "rva": "0x17408",
+      "name": "KeRundownQueue"
+    },
+    {
+      "ordinal": 425,
+      "rva": "0x700f8",
+      "name": "KeSaveFloatingPointState"
+    },
+    {
+      "ordinal": 426,
+      "rva": "0x4bb90",
+      "name": "KeServiceDescriptorTable"
+    },
+    {
+      "ordinal": 427,
+      "rva": "0x1868e",
+      "name": "KeSetAffinityThread"
+    },
+    {
+      "ordinal": 428,
+      "rva": "0x187fe",
+      "name": "KeSetBasePriorityThread"
+    },
+    {
+      "ordinal": 429,
+      "rva": "0x1411e",
+      "name": "KeSetDmaIoCoherency"
+    },
+    {
+      "ordinal": 430,
+      "rva": "0x1531e",
+      "name": "KeSetEvent"
+    },
+    {
+      "ordinal": 431,
+      "rva": "0x15372",
+      "name": "KeSetEventBoostPriority"
+    },
+    {
+      "ordinal": 432,
+      "rva": "0x188e8",
+      "name": "KeSetIdealProcessorThread"
+    },
+    {
+      "ordinal": 433,
+      "rva": "0x16fae",
+      "name": "KeSetImportanceDpc"
+    },
+    {
+      "ordinal": 434,
+      "rva": "0x18930",
+      "name": "KeSetKernelStackSwapEnable"
+    },
+    {
+      "ordinal": 435,
+      "rva": "0x1894c",
+      "name": "KeSetPriorityThread"
+    },
+    {
+      "ordinal": 436,
+      "rva": "0x1412a",
+      "name": "KeSetProfileIrql"
+    },
+    {
+      "ordinal": 437,
+      "rva": "0x16fbc",
+      "name": "KeSetTargetProcessorDpc"
+    },
+    {
+      "ordinal": 438,
+      "rva": "0x142b2",
+      "name": "KeSetTimeIncrement"
+    },
+    {
+      "ordinal": 439,
+      "rva": "0x15154",
+      "name": "KeSetTimer"
+    },
+    {
+      "ordinal": 440,
+      "rva": "0x15170",
+      "name": "KeSetTimerEx"
+    },
+    {
+      "ordinal": 441,
+      "rva": "0x3efd0",
+      "name": "KeSynchronizeExecution"
+    },
+    {
+      "ordinal": 442,
+      "rva": "0x189f4",
+      "name": "KeTerminateThread"
+    },
+    {
+      "ordinal": 443,
+      "rva": "0x43c64",
+      "name": "KeTickCount"
+    },
+    {
+      "ordinal": 444,
+      "rva": "0x3ed8c",
+      "name": "KeUpdateRunTime"
+    },
+    {
+      "ordinal": 445,
+      "rva": "0x3ec48",
+      "name": "KeUpdateSystemTime"
+    },
+    {
+      "ordinal": 446,
+      "rva": "0x18bc6",
+      "name": "KeUserModeCallback"
+    },
+    {
+      "ordinal": 447,
+      "rva": "0x15a56",
+      "name": "KeWaitForMultipleObjects"
+    },
+    {
+      "ordinal": 448,
+      "rva": "0x15dc4",
+      "name": "KeWaitForMutexObject"
+    },
+    {
+      "ordinal": 449,
+      "rva": "0x15dc4",
+      "name": "KeWaitForSingleObject"
+    },
+    {
+      "ordinal": 450,
+      "rva": "0x4c060",
+      "name": "KiBugCheckData"
+    },
+    {
+      "ordinal": 451,
+      "rva": "0x3eaac",
+      "name": "KiCoprocessorError"
+    },
+    {
+      "ordinal": 452,
+      "rva": "0x18dac",
+      "name": "KiDeliverApc"
+    },
+    {
+      "ordinal": 453,
+      "rva": "0x3f470",
+      "name": "KiDispatchInterrupt"
+    },
+    {
+      "ordinal": 454,
+      "rva": "0x19084",
+      "name": "KiIpiServiceRoutine"
+    },
+    {
+      "ordinal": 455,
+      "rva": "0x3f29a",
+      "name": "KiUnexpectedInterrupt"
+    },
+    {
+      "ordinal": 456,
+      "rva": "0x7de84",
+      "name": "LdrAccessResource"
+    },
+    {
+      "ordinal": 457,
+      "rva": "0x7e4d8",
+      "name": "LdrEnumResources"
+    },
+    {
+      "ordinal": 458,
+      "rva": "0x7dfd4",
+      "name": "LdrFindResourceDirectory_U"
+    },
+    {
+      "ordinal": 459,
+      "rva": "0x7dfb8",
+      "name": "LdrFindResource_U"
+    },
+    {
+      "ordinal": 460,
+      "rva": "0x70f2a",
+      "name": "LpcRequestPort"
+    },
+    {
+      "ordinal": 461,
+      "rva": "0x364e9",
+      "name": "LsaCallAuthenticationPackage"
+    },
+    {
+      "ordinal": 462,
+      "rva": "0x3656b",
+      "name": "LsaDeregisterLogonProcess"
+    },
+    {
+      "ordinal": 463,
+      "rva": "0x3624c",
+      "name": "LsaFreeReturnBuffer"
+    },
+    {
+      "ordinal": 464,
+      "rva": "0x3640a",
+      "name": "LsaLogonUser"
+    },
+    {
+      "ordinal": 465,
+      "rva": "0x3637f",
+      "name": "LsaLookupAuthenticationPackage"
+    },
+    {
+      "ordinal": 466,
+      "rva": "0x36273",
+      "name": "LsaRegisterLogonProcess"
+    },
+    {
+      "ordinal": 467,
+      "rva": "0x4f466",
+      "name": "MmAdjustWorkingSetSize"
+    },
+    {
+      "ordinal": 468,
+      "rva": "0x1da68",
+      "name": "MmAllocateContiguousMemory"
+    },
+    {
+      "ordinal": 469,
+      "rva": "0x4fdf8",
+      "name": "MmAllocateNonCachedMemory"
+    },
+    {
+      "ordinal": 470,
+      "rva": "0x1d762",
+      "name": "MmBuildMdlForNonPagedPool"
+    },
+    {
+      "ordinal": 471,
+      "rva": "0x1f32c",
+      "name": "MmCanFileBeTruncated"
+    },
+    {
+      "ordinal": 472,
+      "rva": "0x1dbc8",
+      "name": "MmCreateMdl"
+    },
+    {
+      "ordinal": 473,
+      "rva": "0x1f5cc",
+      "name": "MmCreateSection"
+    },
+    {
+      "ordinal": 474,
+      "rva": "0x1fe92",
+      "name": "MmDbgTranslatePhysicalAddress"
+    },
+    {
+      "ordinal": 475,
+      "rva": "0x21112",
+      "name": "MmDisableModifiedWriteOfSection"
+    },
+    {
+      "ordinal": 476,
+      "rva": "0x21d32",
+      "name": "MmFlushImageSection"
+    },
+    {
+      "ordinal": 477,
+      "rva": "0x1e708",
+      "name": "MmForceSectionClosed"
+    },
+    {
+      "ordinal": 478,
+      "rva": "0x1db0e",
+      "name": "MmFreeContiguousMemory"
+    },
+    {
+      "ordinal": 479,
+      "rva": "0x4fede",
+      "name": "MmFreeNonCachedMemory"
+    },
+    {
+      "ordinal": 480,
+      "rva": "0x1db1a",
+      "name": "MmGetPhysicalAddress"
+    },
+    {
+      "ordinal": 481,
+      "rva": "0x22b78",
+      "name": "MmGrowKernelStack"
+    },
+    {
+      "ordinal": 482,
+      "rva": "0x24f28",
+      "name": "MmIsAddressValid"
+    },
+    {
+      "ordinal": 483,
+      "rva": "0x257a6",
+      "name": "MmIsNonPagedSystemAddressValid"
+    },
+    {
+      "ordinal": 484,
+      "rva": "0x1e246",
+      "name": "MmIsRecursiveIoFault"
+    },
+    {
+      "ordinal": 485,
+      "rva": "0x25822",
+      "name": "MmIsThisAnNtAsSystem"
+    },
+    {
+      "ordinal": 486,
+      "rva": "0x74824",
+      "name": "MmLockPagableDataSection"
+    },
+    {
+      "ordinal": 487,
+      "rva": "0x74824",
+      "name": "MmLockPagableImageSection"
+    },
+    {
+      "ordinal": 488,
+      "rva": "0x1ddce",
+      "name": "MmLockPagableSectionByHandle"
+    },
+    {
+      "ordinal": 489,
+      "rva": "0x1d98a",
+      "name": "MmMapIoSpace"
+    },
+    {
+      "ordinal": 490,
+      "rva": "0x1d7ee",
+      "name": "MmMapLockedPages"
+    },
+    {
+      "ordinal": 491,
+      "rva": "0x1e264",
+      "name": "MmMapMemoryDumpMdl"
+    },
+    {
+      "ordinal": 492,
+      "rva": "0x74b70",
+      "name": "MmMapVideoDisplay"
+    },
+    {
+      "ordinal": 493,
+      "rva": "0x5044c",
+      "name": "MmMapViewInSystemSpace"
+    },
+    {
+      "ordinal": 494,
+      "rva": "0x77c2c",
+      "name": "MmMapViewOfSection"
+    },
+    {
+      "ordinal": 495,
+      "rva": "0x78916",
+      "name": "MmPageEntireDriver"
+    },
+    {
+      "ordinal": 496,
+      "rva": "0x1d466",
+      "name": "MmProbeAndLockPages"
+    },
+    {
+      "ordinal": 497,
+      "rva": "0x2581c",
+      "name": "MmQuerySystemSize"
+    },
+    {
+      "ordinal": 498,
+      "rva": "0x50e70",
+      "name": "MmResetDriverPaging"
+    },
+    {
+      "ordinal": 499,
+      "rva": "0x4c4d0",
+      "name": "MmSectionObjectType"
+    },
+    {
+      "ordinal": 500,
+      "rva": "0x77e46",
+      "name": "MmSecureVirtualMemory"
+    },
+    {
+      "ordinal": 501,
+      "rva": "0x1dc3c",
+      "name": "MmSetAddressRangeModified"
+    },
+    {
+      "ordinal": 502,
+      "rva": "0x749aa",
+      "name": "MmSetBankedSection"
+    },
+    {
+      "ordinal": 503,
+      "rva": "0x1db9a",
+      "name": "MmSizeOfMdl"
+    },
+    {
+      "ordinal": 504,
+      "rva": "0x1e184",
+      "name": "MmUnlockPagableImageSection"
+    },
+    {
+      "ordinal": 505,
+      "rva": "0x1d690",
+      "name": "MmUnlockPages"
+    },
+    {
+      "ordinal": 506,
+      "rva": "0x747f6",
+      "name": "MmUnmapIoSpace"
+    },
+    {
+      "ordinal": 507,
+      "rva": "0x1d91a",
+      "name": "MmUnmapLockedPages"
+    },
+    {
+      "ordinal": 508,
+      "rva": "0x74b8a",
+      "name": "MmUnmapVideoDisplay"
+    },
+    {
+      "ordinal": 509,
+      "rva": "0x50664",
+      "name": "MmUnmapViewInSystemSpace"
+    },
+    {
+      "ordinal": 510,
+      "rva": "0x79106",
+      "name": "MmUnmapViewOfSection"
+    },
+    {
+      "ordinal": 511,
+      "rva": "0x78128",
+      "name": "MmUnsecureVirtualMemory"
+    },
+    {
+      "ordinal": 512,
+      "rva": "0x4c79c",
+      "name": "NlsAnsiCodePage"
+    },
+    {
+      "ordinal": 513,
+      "rva": "0x483d8",
+      "name": "NlsLeadByteInfo"
+    },
+    {
+      "ordinal": 514,
+      "rva": "0x483dc",
+      "name": "NlsMbCodePageTag"
+    },
+    {
+      "ordinal": 515,
+      "rva": "0x483e4",
+      "name": "NlsMbOemCodePageTag"
+    },
+    {
+      "ordinal": 516,
+      "rva": "0x483e0",
+      "name": "NlsOemLeadByteInfo"
+    },
+    {
+      "ordinal": 517,
+      "rva": "0x56f64",
+      "name": "NtAddAtom"
+    },
+    {
+      "ordinal": 518,
+      "rva": "0x951a4",
+      "name": "NtAdjustPrivilegesToken"
+    },
+    {
+      "ordinal": 519,
+      "rva": "0x57132",
+      "name": "NtAllocateLocallyUniqueId"
+    },
+    {
+      "ordinal": 520,
+      "rva": "0x57400",
+      "name": "NtAllocateUuids"
+    },
+    {
+      "ordinal": 521,
+      "rva": "0x79218",
+      "name": "NtAllocateVirtualMemory"
+    },
+    {
+      "ordinal": 522,
+      "rva": "0x43ed4",
+      "name": "NtBuildNumber"
+    },
+    {
+      "ordinal": 523,
+      "rva": "0x31f74",
+      "name": "NtClose"
+    },
+    {
+      "ordinal": 524,
+      "rva": "0x71eae",
+      "name": "NtConnectPort"
+    },
+    {
+      "ordinal": 525,
+      "rva": "0x52ac6",
+      "name": "NtCreateEvent"
+    },
+    {
+      "ordinal": 526,
+      "rva": "0x6518e",
+      "name": "NtCreateFile"
+    },
+    {
+      "ordinal": 527,
+      "rva": "0x74b9a",
+      "name": "NtCreateSection"
+    },
+    {
+      "ordinal": 528,
+      "rva": "0x56fa8",
+      "name": "NtDeleteAtom"
+    },
+    {
+      "ordinal": 529,
+      "rva": "0x65548",
+      "name": "NtDeleteFile"
+    },
+    {
+      "ordinal": 530,
+      "rva": "0x65a54",
+      "name": "NtDeviceIoControlFile"
+    },
+    {
+      "ordinal": 531,
+      "rva": "0x89b2c",
+      "name": "NtDuplicateObject"
+    },
+    {
+      "ordinal": 532,
+      "rva": "0x95e6d",
+      "name": "NtDuplicateToken"
+    },
+    {
+      "ordinal": 533,
+      "rva": "0x56f86",
+      "name": "NtFindAtom"
+    },
+    {
+      "ordinal": 534,
+      "rva": "0x79d40",
+      "name": "NtFreeVirtualMemory"
+    },
+    {
+      "ordinal": 535,
+      "rva": "0x65a80",
+      "name": "NtFsControlFile"
+    },
+    {
+      "ordinal": 536,
+      "rva": "0x4a814",
+      "name": "NtGlobalFlag"
+    },
+    {
+      "ordinal": 537,
+      "rva": "0x65aac",
+      "name": "NtLockFile"
+    },
+    {
+      "ordinal": 538,
+      "rva": "0x77864",
+      "name": "NtMapViewOfSection"
+    },
+    {
+      "ordinal": 539,
+      "rva": "0x66858",
+      "name": "NtNotifyChangeDirectoryFile"
+    },
+    {
+      "ordinal": 540,
+      "rva": "0x66bae",
+      "name": "NtOpenFile"
+    },
+    {
+      "ordinal": 541,
+      "rva": "0x8e428",
+      "name": "NtOpenProcess"
+    },
+    {
+      "ordinal": 542,
+      "rva": "0x96568",
+      "name": "NtOpenProcessToken"
+    },
+    {
+      "ordinal": 543,
+      "rva": "0x66790",
+      "name": "NtQueryDirectoryFile"
+    },
+    {
+      "ordinal": 544,
+      "rva": "0x66bd8",
+      "name": "NtQueryEaFile"
+    },
+    {
+      "ordinal": 545,
+      "rva": "0x56fc6",
+      "name": "NtQueryInformationAtom"
+    },
+    {
+      "ordinal": 546,
+      "rva": "0x67568",
+      "name": "NtQueryInformationFile"
+    },
+    {
+      "ordinal": 547,
+      "rva": "0x8ea02",
+      "name": "NtQueryInformationProcess"
+    },
+    {
+      "ordinal": 548,
+      "rva": "0x968ac",
+      "name": "NtQueryInformationToken"
+    },
+    {
+      "ordinal": 549,
+      "rva": "0x667f4",
+      "name": "NtQueryOleDirectoryFile"
+    },
+    {
+      "ordinal": 550,
+      "rva": "0x32362",
+      "name": "NtQuerySecurityObject"
+    },
+    {
+      "ordinal": 551,
+      "rva": "0x68392",
+      "name": "NtQueryVolumeInformationFile"
+    },
+    {
+      "ordinal": 552,
+      "rva": "0x68ace",
+      "name": "NtReadFile"
+    },
+    {
+      "ordinal": 553,
+      "rva": "0x710f8",
+      "name": "NtRequestPort"
+    },
+    {
+      "ordinal": 554,
+      "rva": "0x71850",
+      "name": "NtRequestWaitReplyPort"
+    },
+    {
+      "ordinal": 555,
+      "rva": "0x52fc2",
+      "name": "NtSetEvent"
+    },
+    {
+      "ordinal": 556,
+      "rva": "0x67bea",
+      "name": "NtSetInformationFile"
+    },
+    {
+      "ordinal": 557,
+      "rva": "0x8f0a4",
+      "name": "NtSetInformationProcess"
+    },
+    {
+      "ordinal": 558,
+      "rva": "0x8ffbc",
+      "name": "NtSetInformationThread"
+    },
+    {
+      "ordinal": 559,
+      "rva": "0x32272",
+      "name": "NtSetSecurityObject"
+    },
+    {
+      "ordinal": 560,
+      "rva": "0x65f2c",
+      "name": "NtUnlockFile"
+    },
+    {
+      "ordinal": 561,
+      "rva": "0xa078e",
+      "name": "NtVdmControl"
+    },
+    {
+      "ordinal": 562,
+      "rva": "0x8a158",
+      "name": "NtWaitForSingleObject"
+    },
+    {
+      "ordinal": 563,
+      "rva": "0x69162",
+      "name": "NtWriteFile"
+    },
+    {
+      "ordinal": 564,
+      "rva": "0x32b44",
+      "name": "ObAssignSecurity"
+    },
+    {
+      "ordinal": 565,
+      "rva": "0x32892",
+      "name": "ObCheckCreateObjectAccess"
+    },
+    {
+      "ordinal": 566,
+      "rva": "0x3248c",
+      "name": "ObCheckObjectAccess"
+    },
+    {
+      "ordinal": 567,
+      "rva": "0x8a240",
+      "name": "ObCreateObject"
+    },
+    {
+      "ordinal": 568,
+      "rva": "0x31f68",
+      "name": "ObDereferenceObject"
+    },
+    {
+      "ordinal": 569,
+      "rva": "0x33548",
+      "name": "ObFindHandleForObject"
+    },
+    {
+      "ordinal": 570,
+      "rva": "0x88774",
+      "name": "ObGetObjectPointerCount"
+    },
+    {
+      "ordinal": 571,
+      "rva": "0x329ee",
+      "name": "ObGetObjectSecurity"
+    },
+    {
+      "ordinal": 572,
+      "rva": "0x8ab22",
+      "name": "ObInsertObject"
+    },
+    {
+      "ordinal": 573,
+      "rva": "0x88eda",
+      "name": "ObMakeTemporaryObject"
+    },
+    {
+      "ordinal": 574,
+      "rva": "0x8877e",
+      "name": "ObOpenObjectByName"
+    },
+    {
+      "ordinal": 575,
+      "rva": "0x889c8",
+      "name": "ObOpenObjectByPointer"
+    },
+    {
+      "ordinal": 576,
+      "rva": "0x8b326",
+      "name": "ObQueryNameString"
+    },
+    {
+      "ordinal": 577,
+      "rva": "0x8b7d6",
+      "name": "ObQueryObjectAuditingByHandle"
+    },
+    {
+      "ordinal": 578,
+      "rva": "0x31bda",
+      "name": "ObReferenceObjectByHandle"
+    },
+    {
+      "ordinal": 579,
+      "rva": "0x88aae",
+      "name": "ObReferenceObjectByName"
+    },
+    {
+      "ordinal": 580,
+      "rva": "0x31e14",
+      "name": "ObReferenceObjectByPointer"
+    },
+    {
+      "ordinal": 581,
+      "rva": "0x32ac2",
+      "name": "ObReleaseObjectSecurity"
+    },
+    {
+      "ordinal": 582,
+      "rva": "0x32bb8",
+      "name": "ObSetSecurityDescriptorInfo"
+    },
+    {
+      "ordinal": 583,
+      "rva": "0x81346",
+      "name": "PfxFindPrefix"
+    },
+    {
+      "ordinal": 584,
+      "rva": "0x811c2",
+      "name": "PfxInitialize"
+    },
+    {
+      "ordinal": 585,
+      "rva": "0x811d8",
+      "name": "PfxInsertPrefix"
+    },
+    {
+      "ordinal": 586,
+      "rva": "0x812c2",
+      "name": "PfxRemovePrefix"
+    },
+    {
+      "ordinal": 587,
+      "rva": "0x33b5c",
+      "name": "PoQueryPowerSequence"
+    },
+    {
+      "ordinal": 588,
+      "rva": "0x33b62",
+      "name": "PoRequestPowerChange"
+    },
+    {
+      "ordinal": 589,
+      "rva": "0x33b6a",
+      "name": "PoSetDeviceIdleDetection"
+    },
+    {
+      "ordinal": 590,
+      "rva": "0x5767a",
+      "name": "ProbeForWrite"
+    },
+    {
+      "ordinal": 591,
+      "rva": "0x34134",
+      "name": "PsAssignImpersonationToken"
+    },
+    {
+      "ordinal": 592,
+      "rva": "0x3437e",
+      "name": "PsChargePoolQuota"
+    },
+    {
+      "ordinal": 593,
+      "rva": "0x91272",
+      "name": "PsCreateSystemProcess"
+    },
+    {
+      "ordinal": 594,
+      "rva": "0x90b2e",
+      "name": "PsCreateSystemThread"
+    },
+    {
+      "ordinal": 595,
+      "rva": "0x90936",
+      "name": "PsCreateWin32Process"
+    },
+    {
+      "ordinal": 596,
+      "rva": "0x905fc",
+      "name": "PsEstablishWin32Callouts"
+    },
+    {
+      "ordinal": 597,
+      "rva": "0x34768",
+      "name": "PsGetCurrentProcessId"
+    },
+    {
+      "ordinal": 598,
+      "rva": "0x34776",
+      "name": "PsGetCurrentThreadId"
+    },
+    {
+      "ordinal": 599,
+      "rva": "0x929ba",
+      "name": "PsGetProcessExitTime"
+    },
+    {
+      "ordinal": 600,
+      "rva": "0x34784",
+      "name": "PsGetVersion"
+    },
+    {
+      "ordinal": 601,
+      "rva": "0x33e6c",
+      "name": "PsImpersonateClient"
+    },
+    {
+      "ordinal": 602,
+      "rva": "0x4cf64",
+      "name": "PsInitialSystemProcess"
+    },
+    {
+      "ordinal": 603,
+      "rva": "0x348f6",
+      "name": "PsIsThreadTerminating"
+    },
+    {
+      "ordinal": 604,
+      "rva": "0x349b0",
+      "name": "PsLookupProcessByProcessId"
+    },
+    {
+      "ordinal": 605,
+      "rva": "0x34904",
+      "name": "PsLookupProcessThreadByCid"
+    },
+    {
+      "ordinal": 606,
+      "rva": "0x34a2c",
+      "name": "PsLookupThreadByThreadId"
+    },
+    {
+      "ordinal": 607,
+      "rva": "0x4cf18",
+      "name": "PsProcessType"
+    },
+    {
+      "ordinal": 608,
+      "rva": "0x33c64",
+      "name": "PsReferenceImpersonationToken"
+    },
+    {
+      "ordinal": 609,
+      "rva": "0x33c22",
+      "name": "PsReferencePrimaryToken"
+    },
+    {
+      "ordinal": 610,
+      "rva": "0x3449e",
+      "name": "PsReturnPoolQuota"
+    },
+    {
+      "ordinal": 611,
+      "rva": "0x33fc6",
+      "name": "PsRevertToSelf"
+    },
+    {
+      "ordinal": 612,
+      "rva": "0x34628",
+      "name": "PsSetCreateProcessNotifyRoutine"
+    },
+    {
+      "ordinal": 613,
+      "rva": "0x34688",
+      "name": "PsSetCreateThreadNotifyRoutine"
+    },
+    {
+      "ordinal": 614,
+      "rva": "0x91e0a",
+      "name": "PsSetLegoNotifyRoutine"
+    },
+    {
+      "ordinal": 615,
+      "rva": "0x9066a",
+      "name": "PsSetProcessPriorityByClass"
+    },
+    {
+      "ordinal": 616,
+      "rva": "0x34884",
+      "name": "PsTerminateSystemThread"
+    },
+    {
+      "ordinal": 617,
+      "rva": "0x4cf44",
+      "name": "PsThreadType"
+    },
+    {
+      "ordinal": 618,
+      "rva": "0x2d330",
+      "name": "READ_REGISTER_BUFFER_UCHAR"
+    },
+    {
+      "ordinal": 619,
+      "rva": "0x2d368",
+      "name": "READ_REGISTER_BUFFER_ULONG"
+    },
+    {
+      "ordinal": 620,
+      "rva": "0x2d34c",
+      "name": "READ_REGISTER_BUFFER_USHORT"
+    },
+    {
+      "ordinal": 621,
+      "rva": "0x2d30c",
+      "name": "READ_REGISTER_UCHAR"
+    },
+    {
+      "ordinal": 622,
+      "rva": "0x2d324",
+      "name": "READ_REGISTER_ULONG"
+    },
+    {
+      "ordinal": 623,
+      "rva": "0x2d318",
+      "name": "READ_REGISTER_USHORT"
+    },
+    {
+      "ordinal": 624,
+      "rva": "0x81c92",
+      "name": "RtlAbsoluteToSelfRelativeSD"
+    },
+    {
+      "ordinal": 625,
+      "rva": "0x8200e",
+      "name": "RtlAddAccessAllowedAce"
+    },
+    {
+      "ordinal": 626,
+      "rva": "0x81ec6",
+      "name": "RtlAddAce"
+    },
+    {
+      "ordinal": 627,
+      "rva": "0x2da42",
+      "name": "RtlAddAtomToAtomTable"
+    },
+    {
+      "ordinal": 628,
+      "rva": "0x822b2",
+      "name": "RtlAllocateAndInitializeSid"
+    },
+    {
+      "ordinal": 629,
+      "rva": "0x84524",
+      "name": "RtlAllocateHeap"
+    },
+    {
+      "ordinal": 630,
+      "rva": "0x84ed0",
+      "name": "RtlAnsiCharToUnicodeChar"
+    },
+    {
+      "ordinal": 631,
+      "rva": "0x85794",
+      "name": "RtlAnsiStringToUnicodeSize"
+    },
+    {
+      "ordinal": 632,
+      "rva": "0x84e16",
+      "name": "RtlAnsiStringToUnicodeString"
+    },
+    {
+      "ordinal": 633,
+      "rva": "0x2f4e8",
+      "name": "RtlAppendAsciizToString"
+    },
+    {
+      "ordinal": 634,
+      "rva": "0x2f53e",
+      "name": "RtlAppendStringToString"
+    },
+    {
+      "ordinal": 635,
+      "rva": "0x2f298",
+      "name": "RtlAppendUnicodeStringToString"
+    },
+    {
+      "ordinal": 636,
+      "rva": "0x2f220",
+      "name": "RtlAppendUnicodeToString"
+    },
+    {
+      "ordinal": 637,
+      "rva": "0x82bf6",
+      "name": "RtlAreAllAccessesGranted"
+    },
+    {
+      "ordinal": 638,
+      "rva": "0x82c0a",
+      "name": "RtlAreAnyAccessesGranted"
+    },
+    {
+      "ordinal": 639,
+      "rva": "0x30042",
+      "name": "RtlAreBitsClear"
+    },
+    {
+      "ordinal": 640,
+      "rva": "0x300c0",
+      "name": "RtlAreBitsSet"
+    },
+    {
+      "ordinal": 641,
+      "rva": "0x30158",
+      "name": "RtlAssert"
+    },
+    {
+      "ordinal": 642,
+      "rva": "0x3015c",
+      "name": "RtlCaptureStackBackTrace"
+    },
+    {
+      "ordinal": 643,
+      "rva": "0x85c06",
+      "name": "RtlCharToInteger"
+    },
+    {
+      "ordinal": 644,
+      "rva": "0x86720",
+      "name": "RtlCheckRegistryKey"
+    },
+    {
+      "ordinal": 645,
+      "rva": "0x2f588",
+      "name": "RtlClearAllBits"
+    },
+    {
+      "ordinal": 646,
+      "rva": "0x2fb1a",
+      "name": "RtlClearBits"
+    },
+    {
+      "ordinal": 647,
+      "rva": "0x3fa50",
+      "name": "RtlCompareMemory"
+    },
+    {
+      "ordinal": 648,
+      "rva": "0x3faa0",
+      "name": "RtlCompareMemoryUlong"
+    },
+    {
+      "ordinal": 649,
+      "rva": "0x2f33a",
+      "name": "RtlCompareString"
+    },
+    {
+      "ordinal": 650,
+      "rva": "0x2ef30",
+      "name": "RtlCompareUnicodeString"
+    },
+    {
+      "ordinal": 651,
+      "rva": "0x86d5a",
+      "name": "RtlCompressBuffer"
+    },
+    {
+      "ordinal": 652,
+      "rva": "0x304ea",
+      "name": "RtlCompressChunks"
+    },
+    {
+      "ordinal": 653,
+      "rva": "0x3fdd8",
+      "name": "RtlConvertLongToLargeInteger"
+    },
+    {
+      "ordinal": 654,
+      "rva": "0x824b3",
+      "name": "RtlConvertSidToUnicodeString"
+    },
+    {
+      "ordinal": 655,
+      "rva": "0x3fde0",
+      "name": "RtlConvertUlongToLargeInteger"
+    },
+    {
+      "ordinal": 656,
+      "rva": "0x82680",
+      "name": "RtlCopyLuid"
+    },
+    {
+      "ordinal": 657,
+      "rva": "0x823c6",
+      "name": "RtlCopySid"
+    },
+    {
+      "ordinal": 658,
+      "rva": "0x2f2fa",
+      "name": "RtlCopyString"
+    },
+    {
+      "ordinal": 659,
+      "rva": "0x2f1c6",
+      "name": "RtlCopyUnicodeString"
+    },
+    {
+      "ordinal": 660,
+      "rva": "0x81dd6",
+      "name": "RtlCreateAcl"
+    },
+    {
+      "ordinal": 661,
+      "rva": "0x2d648",
+      "name": "RtlCreateAtomTable"
+    },
+    {
+      "ordinal": 662,
+      "rva": "0x83778",
+      "name": "RtlCreateHeap"
+    },
+    {
+      "ordinal": 663,
+      "rva": "0x8674c",
+      "name": "RtlCreateRegistryKey"
+    },
+    {
+      "ordinal": 664,
+      "rva": "0x826be",
+      "name": "RtlCreateSecurityDescriptor"
+    },
+    {
+      "ordinal": 665,
+      "rva": "0x85916",
+      "name": "RtlCreateUnicodeString"
+    },
+    {
+      "ordinal": 666,
+      "rva": "0x802ec",
+      "name": "RtlCustomCPToUnicodeN"
+    },
+    {
+      "ordinal": 667,
+      "rva": "0x86db2",
+      "name": "RtlDecompressBuffer"
+    },
+    {
+      "ordinal": 668,
+      "rva": "0x30306",
+      "name": "RtlDecompressChunks"
+    },
+    {
+      "ordinal": 669,
+      "rva": "0x86df8",
+      "name": "RtlDecompressFragment"
+    },
+    {
+      "ordinal": 670,
+      "rva": "0x30748",
+      "name": "RtlDelete"
+    },
+    {
+      "ordinal": 671,
+      "rva": "0x2dd08",
+      "name": "RtlDeleteAtomFromAtomTable"
+    },
+    {
+      "ordinal": 672,
+      "rva": "0x30b04",
+      "name": "RtlDeleteElementGenericTable"
+    },
+    {
+      "ordinal": 673,
+      "rva": "0x307ba",
+      "name": "RtlDeleteNoSplay"
+    },
+    {
+      "ordinal": 674,
+      "rva": "0x86778",
+      "name": "RtlDeleteRegistryValue"
+    },
+    {
+      "ordinal": 675,
+      "rva": "0x86e44",
+      "name": "RtlDescribeChunk"
+    },
+    {
+      "ordinal": 676,
+      "rva": "0x2d6ce",
+      "name": "RtlDestroyAtomTable"
+    },
+    {
+      "ordinal": 677,
+      "rva": "0x83c7e",
+      "name": "RtlDestroyHeap"
+    },
+    {
+      "ordinal": 678,
+      "rva": "0x855d4",
+      "name": "RtlDowncaseUnicodeString"
+    },
+    {
+      "ordinal": 679,
+      "rva": "0x2d7c2",
+      "name": "RtlEmptyAtomTable"
+    },
+    {
+      "ordinal": 680,
+      "rva": "0x3fbb8",
+      "name": "RtlEnlargedIntegerMultiply"
+    },
+    {
+      "ordinal": 681,
+      "rva": "0x3fbd0",
+      "name": "RtlEnlargedUnsignedDivide"
+    },
+    {
+      "ordinal": 682,
+      "rva": "0x3fbc4",
+      "name": "RtlEnlargedUnsignedMultiply"
+    },
+    {
+      "ordinal": 683,
+      "rva": "0x30b9c",
+      "name": "RtlEnumerateGenericTable"
+    },
+    {
+      "ordinal": 684,
+      "rva": "0x30c8a",
+      "name": "RtlEnumerateGenericTableWithoutSplaying"
+    },
+    {
+      "ordinal": 685,
+      "rva": "0x82662",
+      "name": "RtlEqualLuid"
+    },
+    {
+      "ordinal": 686,
+      "rva": "0x821e8",
+      "name": "RtlEqualSid"
+    },
+    {
+      "ordinal": 687,
+      "rva": "0x2f3ca",
+      "name": "RtlEqualString"
+    },
+    {
+      "ordinal": 688,
+      "rva": "0x857e0",
+      "name": "RtlEqualUnicodeString"
+    },
+    {
+      "ordinal": 689,
+      "rva": "0x3fcdc",
+      "name": "RtlExtendedIntegerMultiply"
+    },
+    {
+      "ordinal": 690,
+      "rva": "0x3fbf0",
+      "name": "RtlExtendedLargeIntegerDivide"
+    },
+    {
+      "ordinal": 691,
+      "rva": "0x3fc4c",
+      "name": "RtlExtendedMagicDivide"
+    },
+    {
+      "ordinal": 692,
+      "rva": "0x3fad0",
+      "name": "RtlFillMemory"
+    },
+    {
+      "ordinal": 693,
+      "rva": "0x3fb10",
+      "name": "RtlFillMemoryUlong"
+    },
+    {
+      "ordinal": 694,
+      "rva": "0x2f5ce",
+      "name": "RtlFindClearBits"
+    },
+    {
+      "ordinal": 695,
+      "rva": "0x2fac2",
+      "name": "RtlFindClearBitsAndSet"
+    },
+    {
+      "ordinal": 696,
+      "rva": "0x2fe3c",
+      "name": "RtlFindFirstRunClear"
+    },
+    {
+      "ordinal": 697,
+      "rva": "0x2feec",
+      "name": "RtlFindFirstRunSet"
+    },
+    {
+      "ordinal": 698,
+      "rva": "0x2fc7c",
+      "name": "RtlFindLongestRunClear"
+    },
+    {
+      "ordinal": 699,
+      "rva": "0x2fd4a",
+      "name": "RtlFindLongestRunSet"
+    },
+    {
+      "ordinal": 700,
+      "rva": "0x86ef8",
+      "name": "RtlFindMessage"
+    },
+    {
+      "ordinal": 701,
+      "rva": "0x2f82a",
+      "name": "RtlFindSetBits"
+    },
+    {
+      "ordinal": 702,
+      "rva": "0x2faee",
+      "name": "RtlFindSetBitsAndClear"
+    },
+    {
+      "ordinal": 703,
+      "rva": "0x81822",
+      "name": "RtlFindUnicodePrefix"
+    },
+    {
+      "ordinal": 704,
+      "rva": "0x3023e",
+      "name": "RtlFormatCurrentUserKeyPath"
+    },
+    {
+      "ordinal": 705,
+      "rva": "0x85720",
+      "name": "RtlFreeAnsiString"
+    },
+    {
+      "ordinal": 706,
+      "rva": "0x84b00",
+      "name": "RtlFreeHeap"
+    },
+    {
+      "ordinal": 707,
+      "rva": "0x85736",
+      "name": "RtlFreeOemString"
+    },
+    {
+      "ordinal": 708,
+      "rva": "0x8570a",
+      "name": "RtlFreeUnicodeString"
+    },
+    {
+      "ordinal": 709,
+      "rva": "0x86f96",
+      "name": "RtlGenerate8dot3Name"
+    },
+    {
+      "ordinal": 710,
+      "rva": "0x30e18",
+      "name": "RtlGetCallersAddress"
+    },
+    {
+      "ordinal": 711,
+      "rva": "0x86d10",
+      "name": "RtlGetCompressionWorkSpaceSize"
+    },
+    {
+      "ordinal": 712,
+      "rva": "0x8298a",
+      "name": "RtlGetDaclSecurityDescriptor"
+    },
+    {
+      "ordinal": 713,
+      "rva": "0x811a2",
+      "name": "RtlGetDefaultCodePage"
+    },
+    {
+      "ordinal": 714,
+      "rva": "0x30bf8",
+      "name": "RtlGetElementGenericTable"
+    },
+    {
+      "ordinal": 715,
+      "rva": "0x82bae",
+      "name": "RtlGetGroupSecurityDescriptor"
+    },
+    {
+      "ordinal": 716,
+      "rva": "0x82b14",
+      "name": "RtlGetOwnerSecurityDescriptor"
+    },
+    {
+      "ordinal": 717,
+      "rva": "0x30e34",
+      "name": "RtlImageNtHeader"
+    },
+    {
+      "ordinal": 718,
+      "rva": "0x30fac",
+      "name": "RtlInitAnsiString"
+    },
+    {
+      "ordinal": 719,
+      "rva": "0x80f92",
+      "name": "RtlInitCodePageTable"
+    },
+    {
+      "ordinal": 720,
+      "rva": "0x30f80",
+      "name": "RtlInitString"
+    },
+    {
+      "ordinal": 721,
+      "rva": "0x30fd8",
+      "name": "RtlInitUnicodeString"
+    },
+    {
+      "ordinal": 722,
+      "rva": "0x85ab6",
+      "name": "RtlInitializeBitMap"
+    },
+    {
+      "ordinal": 723,
+      "rva": "0x30986",
+      "name": "RtlInitializeGenericTable"
+    },
+    {
+      "ordinal": 724,
+      "rva": "0x82370",
+      "name": "RtlInitializeSid"
+    },
+    {
+      "ordinal": 725,
+      "rva": "0x81598",
+      "name": "RtlInitializeUnicodePrefix"
+    },
+    {
+      "ordinal": 726,
+      "rva": "0x309be",
+      "name": "RtlInsertElementGenericTable"
+    },
+    {
+      "ordinal": 727,
+      "rva": "0x815b0",
+      "name": "RtlInsertUnicodePrefix"
+    },
+    {
+      "ordinal": 728,
+      "rva": "0x85aca",
+      "name": "RtlIntegerToChar"
+    },
+    {
+      "ordinal": 729,
+      "rva": "0x85f40",
+      "name": "RtlIntegerToUnicodeString"
+    },
+    {
+      "ordinal": 730,
+      "rva": "0x874ce",
+      "name": "RtlIsNameLegalDOS8Dot3"
+    },
+    {
+      "ordinal": 731,
+      "rva": "0x3fba4",
+      "name": "RtlLargeIntegerAdd"
+    },
+    {
+      "ordinal": 732,
+      "rva": "0x3fd84",
+      "name": "RtlLargeIntegerArithmeticShift"
+    },
+    {
+      "ordinal": 733,
+      "rva": "0x31008",
+      "name": "RtlLargeIntegerDivide"
+    },
+    {
+      "ordinal": 734,
+      "rva": "0x3fdb0",
+      "name": "RtlLargeIntegerNegate"
+    },
+    {
+      "ordinal": 735,
+      "rva": "0x3fd34",
+      "name": "RtlLargeIntegerShiftLeft"
+    },
+    {
+      "ordinal": 736,
+      "rva": "0x3fd5c",
+      "name": "RtlLargeIntegerShiftRight"
+    },
+    {
+      "ordinal": 737,
+      "rva": "0x3fdc4",
+      "name": "RtlLargeIntegerSubtract"
+    },
+    {
+      "ordinal": 738,
+      "rva": "0x822a4",
+      "name": "RtlLengthRequiredSid"
+    },
+    {
+      "ordinal": 739,
+      "rva": "0x82874",
+      "name": "RtlLengthSecurityDescriptor"
+    },
+    {
+      "ordinal": 740,
+      "rva": "0x823b4",
+      "name": "RtlLengthSid"
+    },
+    {
+      "ordinal": 741,
+      "rva": "0x2dbf0",
+      "name": "RtlLookupAtomInAtomTable"
+    },
+    {
+      "ordinal": 742,
+      "rva": "0x30b60",
+      "name": "RtlLookupElementGenericTable"
+    },
+    {
+      "ordinal": 743,
+      "rva": "0x82c1c",
+      "name": "RtlMapGenericMask"
+    },
+    {
+      "ordinal": 744,
+      "rva": "0x3fb60",
+      "name": "RtlMoveMemory"
+    },
+    {
+      "ordinal": 745,
+      "rva": "0x7e72e",
+      "name": "RtlMultiByteToUnicodeN"
+    },
+    {
+      "ordinal": 746,
+      "rva": "0x7ec2e",
+      "name": "RtlMultiByteToUnicodeSize"
+    },
+    {
+      "ordinal": 747,
+      "rva": "0x818f2",
+      "name": "RtlNextUnicodePrefix"
+    },
+    {
+      "ordinal": 748,
+      "rva": "0x87634",
+      "name": "RtlNtStatusToDosError"
+    },
+    {
+      "ordinal": 749,
+      "rva": "0x310c4",
+      "name": "RtlNtStatusToDosErrorNoTeb"
+    },
+    {
+      "ordinal": 750,
+      "rva": "0x30c80",
+      "name": "RtlNumberGenericTableElements"
+    },
+    {
+      "ordinal": 751,
+      "rva": "0x2ffbe",
+      "name": "RtlNumberOfClearBits"
+    },
+    {
+      "ordinal": 752,
+      "rva": "0x2fffc",
+      "name": "RtlNumberOfSetBits"
+    },
+    {
+      "ordinal": 753,
+      "rva": "0x852ac",
+      "name": "RtlOemStringToCountedUnicodeString"
+    },
+    {
+      "ordinal": 754,
+      "rva": "0x857ba",
+      "name": "RtlOemStringToUnicodeSize"
+    },
+    {
+      "ordinal": 755,
+      "rva": "0x8508e",
+      "name": "RtlOemStringToUnicodeString"
+    },
+    {
+      "ordinal": 756,
+      "rva": "0x7ea32",
+      "name": "RtlOemToUnicodeN"
+    },
+    {
+      "ordinal": 757,
+      "rva": "0x2de0a",
+      "name": "RtlPinAtomInAtomTable"
+    },
+    {
+      "ordinal": 758,
+      "rva": "0x2f43e",
+      "name": "RtlPrefixString"
+    },
+    {
+      "ordinal": 759,
+      "rva": "0x2f078",
+      "name": "RtlPrefixUnicodeString"
+    },
+    {
+      "ordinal": 760,
+      "rva": "0x2ded0",
+      "name": "RtlQueryAtomInAtomTable"
+    },
+    {
+      "ordinal": 761,
+      "rva": "0x86394",
+      "name": "RtlQueryRegistryValues"
+    },
+    {
+      "ordinal": 762,
+      "rva": "0x869f4",
+      "name": "RtlQueryTimeZoneInformation"
+    },
+    {
+      "ordinal": 763,
+      "rva": "0x311a4",
+      "name": "RtlRaiseException"
+    },
+    {
+      "ordinal": 764,
+      "rva": "0x87656",
+      "name": "RtlRandom"
+    },
+    {
+      "ordinal": 765,
+      "rva": "0x816e4",
+      "name": "RtlRemoveUnicodePrefix"
+    },
+    {
+      "ordinal": 766,
+      "rva": "0x86e86",
+      "name": "RtlReserveChunk"
+    },
+    {
+      "ordinal": 767,
+      "rva": "0x31752",
+      "name": "RtlSecondsSince1970ToTime"
+    },
+    {
+      "ordinal": 768,
+      "rva": "0x316c2",
+      "name": "RtlSecondsSince1980ToTime"
+    },
+    {
+      "ordinal": 769,
+      "rva": "0x2f5b0",
+      "name": "RtlSetAllBits"
+    },
+    {
+      "ordinal": 770,
+      "rva": "0x2fbd0",
+      "name": "RtlSetBits"
+    },
+    {
+      "ordinal": 771,
+      "rva": "0x82928",
+      "name": "RtlSetDaclSecurityDescriptor"
+    },
+    {
+      "ordinal": 772,
+      "rva": "0x82b5c",
+      "name": "RtlSetGroupSecurityDescriptor"
+    },
+    {
+      "ordinal": 773,
+      "rva": "0x82ac4",
+      "name": "RtlSetOwnerSecurityDescriptor"
+    },
+    {
+      "ordinal": 774,
+      "rva": "0x829f6",
+      "name": "RtlSetSaclSecurityDescriptor"
+    },
+    {
+      "ordinal": 775,
+      "rva": "0x86b20",
+      "name": "RtlSetTimeZoneInformation"
+    },
+    {
+      "ordinal": 776,
+      "rva": "0x305e4",
+      "name": "RtlSplay"
+    },
+    {
+      "ordinal": 777,
+      "rva": "0x823ac",
+      "name": "RtlSubAuthorityCountSid"
+    },
+    {
+      "ordinal": 778,
+      "rva": "0x8239c",
+      "name": "RtlSubAuthoritySid"
+    },
+    {
+      "ordinal": 779,
+      "rva": "0x314ba",
+      "name": "RtlTimeFieldsToTime"
+    },
+    {
+      "ordinal": 780,
+      "rva": "0x31704",
+      "name": "RtlTimeToSecondsSince1970"
+    },
+    {
+      "ordinal": 781,
+      "rva": "0x31674",
+      "name": "RtlTimeToSecondsSince1980"
+    },
+    {
+      "ordinal": 782,
+      "rva": "0x3130a",
+      "name": "RtlTimeToTimeFields"
+    },
+    {
+      "ordinal": 783,
+      "rva": "0x8574c",
+      "name": "RtlUnicodeStringToAnsiSize"
+    },
+    {
+      "ordinal": 784,
+      "rva": "0x84f18",
+      "name": "RtlUnicodeStringToAnsiString"
+    },
+    {
+      "ordinal": 785,
+      "rva": "0x85366",
+      "name": "RtlUnicodeStringToCountedOemString"
+    },
+    {
+      "ordinal": 786,
+      "rva": "0x85d72",
+      "name": "RtlUnicodeStringToInteger"
+    },
+    {
+      "ordinal": 787,
+      "rva": "0x85770",
+      "name": "RtlUnicodeStringToOemSize"
+    },
+    {
+      "ordinal": 788,
+      "rva": "0x85148",
+      "name": "RtlUnicodeStringToOemString"
+    },
+    {
+      "ordinal": 789,
+      "rva": "0x804ea",
+      "name": "RtlUnicodeToCustomCPN"
+    },
+    {
+      "ordinal": 790,
+      "rva": "0x7ecda",
+      "name": "RtlUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 791,
+      "rva": "0x7ec88",
+      "name": "RtlUnicodeToMultiByteSize"
+    },
+    {
+      "ordinal": 792,
+      "rva": "0x7f752",
+      "name": "RtlUnicodeToOemN"
+    },
+    {
+      "ordinal": 793,
+      "rva": "0x318b4",
+      "name": "RtlUnwind"
+    },
+    {
+      "ordinal": 794,
+      "rva": "0x856a6",
+      "name": "RtlUpcaseUnicodeChar"
+    },
+    {
+      "ordinal": 795,
+      "rva": "0x85502",
+      "name": "RtlUpcaseUnicodeString"
+    },
+    {
+      "ordinal": 796,
+      "rva": "0x84fdc",
+      "name": "RtlUpcaseUnicodeStringToAnsiString"
+    },
+    {
+      "ordinal": 797,
+      "rva": "0x85434",
+      "name": "RtlUpcaseUnicodeStringToCountedOemString"
+    },
+    {
+      "ordinal": 798,
+      "rva": "0x851fa",
+      "name": "RtlUpcaseUnicodeStringToOemString"
+    },
+    {
+      "ordinal": 799,
+      "rva": "0x8069e",
+      "name": "RtlUpcaseUnicodeToCustomCPN"
+    },
+    {
+      "ordinal": 800,
+      "rva": "0x7ee7a",
+      "name": "RtlUpcaseUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 801,
+      "rva": "0x7f90a",
+      "name": "RtlUpcaseUnicodeToOemN"
+    },
+    {
+      "ordinal": 802,
+      "rva": "0x85962",
+      "name": "RtlUpperChar"
+    },
+    {
+      "ordinal": 803,
+      "rva": "0x85a78",
+      "name": "RtlUpperString"
+    },
+    {
+      "ordinal": 804,
+      "rva": "0x826ec",
+      "name": "RtlValidSecurityDescriptor"
+    },
+    {
+      "ordinal": 805,
+      "rva": "0x82172",
+      "name": "RtlValidSid"
+    },
+    {
+      "ordinal": 806,
+      "rva": "0x866c8",
+      "name": "RtlWriteRegistryValue"
+    },
+    {
+      "ordinal": 807,
+      "rva": "0x84ca0",
+      "name": "RtlZeroHeap"
+    },
+    {
+      "ordinal": 808,
+      "rva": "0x3fb30",
+      "name": "RtlZeroMemory"
+    },
+    {
+      "ordinal": 809,
+      "rva": "0x85794",
+      "name": "RtlxAnsiStringToUnicodeSize"
+    },
+    {
+      "ordinal": 810,
+      "rva": "0x857ba",
+      "name": "RtlxOemStringToUnicodeSize"
+    },
+    {
+      "ordinal": 811,
+      "rva": "0x8574c",
+      "name": "RtlxUnicodeStringToAnsiSize"
+    },
+    {
+      "ordinal": 812,
+      "rva": "0x85770",
+      "name": "RtlxUnicodeStringToOemSize"
+    },
+    {
+      "ordinal": 813,
+      "rva": "0x98076",
+      "name": "SeAccessCheck"
+    },
+    {
+      "ordinal": 814,
+      "rva": "0x98524",
+      "name": "SeAppendPrivileges"
+    },
+    {
+      "ordinal": 815,
+      "rva": "0x98638",
+      "name": "SeAssignSecurity"
+    },
+    {
+      "ordinal": 816,
+      "rva": "0x9a592",
+      "name": "SeAuditingFileEvents"
+    },
+    {
+      "ordinal": 817,
+      "rva": "0x3524c",
+      "name": "SeAuditingFileOrGlobalEvents"
+    },
+    {
+      "ordinal": 818,
+      "rva": "0x9a5c4",
+      "name": "SeCaptureSecurityDescriptor"
+    },
+    {
+      "ordinal": 819,
+      "rva": "0x9b7f6",
+      "name": "SeCaptureSubjectContext"
+    },
+    {
+      "ordinal": 820,
+      "rva": "0x9a384",
+      "name": "SeCloseObjectAuditAlarm"
+    },
+    {
+      "ordinal": 821,
+      "rva": "0x9843e",
+      "name": "SeCreateAccessState"
+    },
+    {
+      "ordinal": 822,
+      "rva": "0x9ba84",
+      "name": "SeCreateClientSecurity"
+    },
+    {
+      "ordinal": 823,
+      "rva": "0x98b70",
+      "name": "SeDeassignSecurity"
+    },
+    {
+      "ordinal": 824,
+      "rva": "0x984e8",
+      "name": "SeDeleteAccessState"
+    },
+    {
+      "ordinal": 825,
+      "rva": "0x9a3e2",
+      "name": "SeDeleteObjectAuditAlarm"
+    },
+    {
+      "ordinal": 826,
+      "rva": "0x4d408",
+      "name": "SeExports"
+    },
+    {
+      "ordinal": 827,
+      "rva": "0x9806a",
+      "name": "SeFreePrivileges"
+    },
+    {
+      "ordinal": 828,
+      "rva": "0x9bbac",
+      "name": "SeImpersonateClient"
+    },
+    {
+      "ordinal": 829,
+      "rva": "0x9b838",
+      "name": "SeLockSubjectContext"
+    },
+    {
+      "ordinal": 830,
+      "rva": "0x9c1f4",
+      "name": "SeMarkLogonSessionForTerminationNotification"
+    },
+    {
+      "ordinal": 831,
+      "rva": "0x99fee",
+      "name": "SeOpenObjectAuditAlarm"
+    },
+    {
+      "ordinal": 832,
+      "rva": "0x34f94",
+      "name": "SeOpenObjectForDeleteAuditAlarm"
+    },
+    {
+      "ordinal": 833,
+      "rva": "0x9c40a",
+      "name": "SePrivilegeCheck"
+    },
+    {
+      "ordinal": 834,
+      "rva": "0x99076",
+      "name": "SePrivilegeObjectAuditAlarm"
+    },
+    {
+      "ordinal": 835,
+      "rva": "0x4d304",
+      "name": "SePublicDefaultDacl"
+    },
+    {
+      "ordinal": 836,
+      "rva": "0x976f0",
+      "name": "SeQueryAuthenticationIdToken"
+    },
+    {
+      "ordinal": 837,
+      "rva": "0x9cbb6",
+      "name": "SeQuerySecurityDescriptorInfo"
+    },
+    {
+      "ordinal": 838,
+      "rva": "0x9c0d6",
+      "name": "SeRegisterLogonSessionTerminatedRoutine"
+    },
+    {
+      "ordinal": 839,
+      "rva": "0x9ab5e",
+      "name": "SeReleaseSecurityDescriptor"
+    },
+    {
+      "ordinal": 840,
+      "rva": "0x9b8e2",
+      "name": "SeReleaseSubjectContext"
+    },
+    {
+      "ordinal": 841,
+      "rva": "0x34d9a",
+      "name": "SeSetAccessStateGenericMapping"
+    },
+    {
+      "ordinal": 842,
+      "rva": "0x9c776",
+      "name": "SeSetSecurityDescriptorInfo"
+    },
+    {
+      "ordinal": 843,
+      "rva": "0x9c5e0",
+      "name": "SeSinglePrivilegeCheck"
+    },
+    {
+      "ordinal": 844,
+      "rva": "0x4d4a8",
+      "name": "SeSystemDefaultDacl"
+    },
+    {
+      "ordinal": 845,
+      "rva": "0x9ced2",
+      "name": "SeTokenImpersonationLevel"
+    },
+    {
+      "ordinal": 846,
+      "rva": "0x9cec8",
+      "name": "SeTokenType"
+    },
+    {
+      "ordinal": 847,
+      "rva": "0x9b874",
+      "name": "SeUnlockSubjectContext"
+    },
+    {
+      "ordinal": 848,
+      "rva": "0x9c162",
+      "name": "SeUnregisterLogonSessionTerminatedRoutine"
+    },
+    {
+      "ordinal": 849,
+      "rva": "0x352dc",
+      "name": "SeValidSecurityDescriptor"
+    },
+    {
+      "ordinal": 850,
+      "rva": "0x2d3c0",
+      "name": "WRITE_REGISTER_BUFFER_UCHAR"
+    },
+    {
+      "ordinal": 851,
+      "rva": "0x2d400",
+      "name": "WRITE_REGISTER_BUFFER_ULONG"
+    },
+    {
+      "ordinal": 852,
+      "rva": "0x2d3e0",
+      "name": "WRITE_REGISTER_BUFFER_USHORT"
+    },
+    {
+      "ordinal": 853,
+      "rva": "0x2d384",
+      "name": "WRITE_REGISTER_UCHAR"
+    },
+    {
+      "ordinal": 854,
+      "rva": "0x2d3ac",
+      "name": "WRITE_REGISTER_ULONG"
+    },
+    {
+      "ordinal": 855,
+      "rva": "0x2d398",
+      "name": "WRITE_REGISTER_USHORT"
+    },
+    {
+      "ordinal": 856,
+      "rva": "0x190bc",
+      "name": "ZwAccessCheckAndAuditAlarm"
+    },
+    {
+      "ordinal": 857,
+      "rva": "0x1910c",
+      "name": "ZwAlertThread"
+    },
+    {
+      "ordinal": 858,
+      "rva": "0x1913c",
+      "name": "ZwAllocateVirtualMemory"
+    },
+    {
+      "ordinal": 859,
+      "rva": "0x1917c",
+      "name": "ZwClearEvent"
+    },
+    {
+      "ordinal": 860,
+      "rva": "0x1918c",
+      "name": "ZwClose"
+    },
+    {
+      "ordinal": 861,
+      "rva": "0x1919c",
+      "name": "ZwCloseObjectAuditAlarm"
+    },
+    {
+      "ordinal": 862,
+      "rva": "0x191bc",
+      "name": "ZwConnectPort"
+    },
+    {
+      "ordinal": 863,
+      "rva": "0x191dc",
+      "name": "ZwCreateDirectoryObject"
+    },
+    {
+      "ordinal": 864,
+      "rva": "0x191ec",
+      "name": "ZwCreateEvent"
+    },
+    {
+      "ordinal": 865,
+      "rva": "0x1920c",
+      "name": "ZwCreateFile"
+    },
+    {
+      "ordinal": 866,
+      "rva": "0x1922c",
+      "name": "ZwCreateKey"
+    },
+    {
+      "ordinal": 867,
+      "rva": "0x192ac",
+      "name": "ZwCreateSection"
+    },
+    {
+      "ordinal": 868,
+      "rva": "0x192cc",
+      "name": "ZwCreateSymbolicLinkObject"
+    },
+    {
+      "ordinal": 869,
+      "rva": "0x1932c",
+      "name": "ZwDeleteFile"
+    },
+    {
+      "ordinal": 870,
+      "rva": "0x1933c",
+      "name": "ZwDeleteKey"
+    },
+    {
+      "ordinal": 871,
+      "rva": "0x1935c",
+      "name": "ZwDeleteValueKey"
+    },
+    {
+      "ordinal": 872,
+      "rva": "0x1936c",
+      "name": "ZwDeviceIoControlFile"
+    },
+    {
+      "ordinal": 873,
+      "rva": "0x1937c",
+      "name": "ZwDisplayString"
+    },
+    {
+      "ordinal": 874,
+      "rva": "0x1938c",
+      "name": "ZwDuplicateObject"
+    },
+    {
+      "ordinal": 875,
+      "rva": "0x1939c",
+      "name": "ZwDuplicateToken"
+    },
+    {
+      "ordinal": 876,
+      "rva": "0x193ac",
+      "name": "ZwEnumerateKey"
+    },
+    {
+      "ordinal": 877,
+      "rva": "0x193bc",
+      "name": "ZwEnumerateValueKey"
+    },
+    {
+      "ordinal": 878,
+      "rva": "0x193fc",
+      "name": "ZwFlushInstructionCache"
+    },
+    {
+      "ordinal": 879,
+      "rva": "0x1940c",
+      "name": "ZwFlushKey"
+    },
+    {
+      "ordinal": 880,
+      "rva": "0x19438",
+      "name": "ZwFreeVirtualMemory"
+    },
+    {
+      "ordinal": 881,
+      "rva": "0x19448",
+      "name": "ZwFsControlFile"
+    },
+    {
+      "ordinal": 882,
+      "rva": "0x194c4",
+      "name": "ZwLoadDriver"
+    },
+    {
+      "ordinal": 883,
+      "rva": "0x194d4",
+      "name": "ZwLoadKey"
+    },
+    {
+      "ordinal": 884,
+      "rva": "0x19514",
+      "name": "ZwMakeTemporaryObject"
+    },
+    {
+      "ordinal": 885,
+      "rva": "0x19524",
+      "name": "ZwMapViewOfSection"
+    },
+    {
+      "ordinal": 886,
+      "rva": "0x19544",
+      "name": "ZwNotifyChangeKey"
+    },
+    {
+      "ordinal": 887,
+      "rva": "0x19554",
+      "name": "ZwOpenDirectoryObject"
+    },
+    {
+      "ordinal": 888,
+      "rva": "0x19564",
+      "name": "ZwOpenEvent"
+    },
+    {
+      "ordinal": 889,
+      "rva": "0x19584",
+      "name": "ZwOpenFile"
+    },
+    {
+      "ordinal": 890,
+      "rva": "0x195a4",
+      "name": "ZwOpenKey"
+    },
+    {
+      "ordinal": 891,
+      "rva": "0x195d4",
+      "name": "ZwOpenProcess"
+    },
+    {
+      "ordinal": 892,
+      "rva": "0x195e4",
+      "name": "ZwOpenProcessToken"
+    },
+    {
+      "ordinal": 893,
+      "rva": "0x195f4",
+      "name": "ZwOpenSection"
+    },
+    {
+      "ordinal": 894,
+      "rva": "0x19614",
+      "name": "ZwOpenSymbolicLinkObject"
+    },
+    {
+      "ordinal": 895,
+      "rva": "0x19624",
+      "name": "ZwOpenThread"
+    },
+    {
+      "ordinal": 896,
+      "rva": "0x19634",
+      "name": "ZwOpenThreadToken"
+    },
+    {
+      "ordinal": 897,
+      "rva": "0x196a4",
+      "name": "ZwPulseEvent"
+    },
+    {
+      "ordinal": 898,
+      "rva": "0x196d4",
+      "name": "ZwQueryDefaultLocale"
+    },
+    {
+      "ordinal": 899,
+      "rva": "0x196e4",
+      "name": "ZwQueryDirectoryFile"
+    },
+    {
+      "ordinal": 900,
+      "rva": "0x19734",
+      "name": "ZwQueryInformationFile"
+    },
+    {
+      "ordinal": 901,
+      "rva": "0x19764",
+      "name": "ZwQueryInformationProcess"
+    },
+    {
+      "ordinal": 902,
+      "rva": "0x19784",
+      "name": "ZwQueryInformationToken"
+    },
+    {
+      "ordinal": 903,
+      "rva": "0x197a4",
+      "name": "ZwQueryKey"
+    },
+    {
+      "ordinal": 904,
+      "rva": "0x197d4",
+      "name": "ZwQueryObject"
+    },
+    {
+      "ordinal": 905,
+      "rva": "0x19804",
+      "name": "ZwQuerySection"
+    },
+    {
+      "ordinal": 906,
+      "rva": "0x19814",
+      "name": "ZwQuerySecurityObject"
+    },
+    {
+      "ordinal": 907,
+      "rva": "0x19834",
+      "name": "ZwQuerySymbolicLinkObject"
+    },
+    {
+      "ordinal": 908,
+      "rva": "0x19854",
+      "name": "ZwQuerySystemInformation"
+    },
+    {
+      "ordinal": 909,
+      "rva": "0x19894",
+      "name": "ZwQueryValueKey"
+    },
+    {
+      "ordinal": 910,
+      "rva": "0x198b4",
+      "name": "ZwQueryVolumeInformationFile"
+    },
+    {
+      "ordinal": 911,
+      "rva": "0x198f4",
+      "name": "ZwReadFile"
+    },
+    {
+      "ordinal": 912,
+      "rva": "0x19964",
+      "name": "ZwReplaceKey"
+    },
+    {
+      "ordinal": 913,
+      "rva": "0x199b4",
+      "name": "ZwRequestWaitReplyPort"
+    },
+    {
+      "ordinal": 914,
+      "rva": "0x199c4",
+      "name": "ZwResetEvent"
+    },
+    {
+      "ordinal": 915,
+      "rva": "0x199f4",
+      "name": "ZwSaveKey"
+    },
+    {
+      "ordinal": 916,
+      "rva": "0x19a34",
+      "name": "ZwSetDefaultLocale"
+    },
+    {
+      "ordinal": 917,
+      "rva": "0x19a54",
+      "name": "ZwSetEvent"
+    },
+    {
+      "ordinal": 918,
+      "rva": "0x19a88",
+      "name": "ZwSetInformationFile"
+    },
+    {
+      "ordinal": 919,
+      "rva": "0x19aa8",
+      "name": "ZwSetInformationObject"
+    },
+    {
+      "ordinal": 920,
+      "rva": "0x19ab8",
+      "name": "ZwSetInformationProcess"
+    },
+    {
+      "ordinal": 921,
+      "rva": "0x19ac8",
+      "name": "ZwSetInformationThread"
+    },
+    {
+      "ordinal": 922,
+      "rva": "0x19b4c",
+      "name": "ZwSetSystemInformation"
+    },
+    {
+      "ordinal": 923,
+      "rva": "0x19b6c",
+      "name": "ZwSetSystemTime"
+    },
+    {
+      "ordinal": 924,
+      "rva": "0x19b9c",
+      "name": "ZwSetValueKey"
+    },
+    {
+      "ordinal": 925,
+      "rva": "0x19c1c",
+      "name": "ZwTerminateProcess"
+    },
+    {
+      "ordinal": 926,
+      "rva": "0x19c48",
+      "name": "ZwUnloadDriver"
+    },
+    {
+      "ordinal": 927,
+      "rva": "0x19c58",
+      "name": "ZwUnloadKey"
+    },
+    {
+      "ordinal": 928,
+      "rva": "0x19c88",
+      "name": "ZwUnmapViewOfSection"
+    },
+    {
+      "ordinal": 929,
+      "rva": "0x19ca8",
+      "name": "ZwWaitForMultipleObjects"
+    },
+    {
+      "ordinal": 930,
+      "rva": "0x19cb8",
+      "name": "ZwWaitForSingleObject"
+    },
+    {
+      "ordinal": 931,
+      "rva": "0x19ce8",
+      "name": "ZwWriteFile"
+    },
+    {
+      "ordinal": 932,
+      "rva": "0x19d88",
+      "name": "ZwYieldExecution"
+    },
+    {
+      "ordinal": 933,
+      "rva": "0x3668e",
+      "name": "_abnormal_termination"
+    },
+    {
+      "ordinal": 934,
+      "rva": "0x366e0",
+      "name": "_alldiv"
+    },
+    {
+      "ordinal": 935,
+      "rva": "0x36790",
+      "name": "_allmul"
+    },
+    {
+      "ordinal": 936,
+      "rva": "0x367d0",
+      "name": "_allrem"
+    },
+    {
+      "ordinal": 937,
+      "rva": "0x36890",
+      "name": "_allshl"
+    },
+    {
+      "ordinal": 938,
+      "rva": "0x368b0",
+      "name": "_allshr"
+    },
+    {
+      "ordinal": 939,
+      "rva": "0x368e0",
+      "name": "_aulldiv"
+    },
+    {
+      "ordinal": 940,
+      "rva": "0x36950",
+      "name": "_aullrem"
+    },
+    {
+      "ordinal": 941,
+      "rva": "0x369d0",
+      "name": "_aullshr"
+    },
+    {
+      "ordinal": 942,
+      "rva": "0x369f8",
+      "name": "_except_handler2"
+    },
+    {
+      "ordinal": 943,
+      "rva": "0x365e4",
+      "name": "_global_unwind2"
+    },
+    {
+      "ordinal": 944,
+      "rva": "0x36aa6",
+      "name": "_itoa"
+    },
+    {
+      "ordinal": 945,
+      "rva": "0x36626",
+      "name": "_local_unwind2"
+    },
+    {
+      "ordinal": 946,
+      "rva": "0xaf1e",
+      "name": "_purecall"
+    },
+    {
+      "ordinal": 947,
+      "rva": "0x36b2f",
+      "name": "_snprintf"
+    },
+    {
+      "ordinal": 948,
+      "rva": "0x36b87",
+      "name": "_snwprintf"
+    },
+    {
+      "ordinal": 949,
+      "rva": "0x36c00",
+      "name": "_stricmp"
+    },
+    {
+      "ordinal": 950,
+      "rva": "0x36c8c",
+      "name": "_strlwr"
+    },
+    {
+      "ordinal": 951,
+      "rva": "0x36cb0",
+      "name": "_strnicmp"
+    },
+    {
+      "ordinal": 952,
+      "rva": "0x36d60",
+      "name": "_strnset"
+    },
+    {
+      "ordinal": 953,
+      "rva": "0x36d90",
+      "name": "_strrev"
+    },
+    {
+      "ordinal": 954,
+      "rva": "0x36dc0",
+      "name": "_strset"
+    },
+    {
+      "ordinal": 955,
+      "rva": "0x36de0",
+      "name": "_strupr"
+    },
+    {
+      "ordinal": 956,
+      "rva": "0x3c9",
+      "name": "_vsnprintf"
+    },
+    {
+      "ordinal": 957,
+      "rva": "0x380",
+      "name": "_wcsicmp"
+    },
+    {
+      "ordinal": 958,
+      "rva": "0x36e03",
+      "name": "_wcslwr"
+    },
+    {
+      "ordinal": 959,
+      "rva": "0x36e2f",
+      "name": "_wcsnicmp"
+    },
+    {
+      "ordinal": 960,
+      "rva": "0x36e87",
+      "name": "_wcsnset"
+    },
+    {
+      "ordinal": 961,
+      "rva": "0x36eb5",
+      "name": "_wcsrev"
+    },
+    {
+      "ordinal": 962,
+      "rva": "0x36eea",
+      "name": "_wcsupr"
+    },
+    {
+      "ordinal": 963,
+      "rva": "0x36fac",
+      "name": "atoi"
+    },
+    {
+      "ordinal": 964,
+      "rva": "0x36f16",
+      "name": "atol"
+    },
+    {
+      "ordinal": 965,
+      "rva": "0x37013",
+      "name": "isdigit"
+    },
+    {
+      "ordinal": 966,
+      "rva": "0x36fe6",
+      "name": "islower"
+    },
+    {
+      "ordinal": 967,
+      "rva": "0x3709f",
+      "name": "isprint"
+    },
+    {
+      "ordinal": 968,
+      "rva": "0x37072",
+      "name": "isspace"
+    },
+    {
+      "ordinal": 969,
+      "rva": "0x36fb9",
+      "name": "isupper"
+    },
+    {
+      "ordinal": 970,
+      "rva": "0x37040",
+      "name": "isxdigit"
+    },
+    {
+      "ordinal": 971,
+      "rva": "0x370d1",
+      "name": "mbstowcs"
+    },
+    {
+      "ordinal": 972,
+      "rva": "0x37157",
+      "name": "mbtowc"
+    },
+    {
+      "ordinal": 973,
+      "rva": "0x371d0",
+      "name": "memchr"
+    },
+    {
+      "ordinal": 974,
+      "rva": "0x37280",
+      "name": "memcpy"
+    },
+    {
+      "ordinal": 975,
+      "rva": "0x373d0",
+      "name": "memmove"
+    },
+    {
+      "ordinal": 976,
+      "rva": "0x37520",
+      "name": "memset"
+    },
+    {
+      "ordinal": 977,
+      "rva": "0x37578",
+      "name": "qsort"
+    },
+    {
+      "ordinal": 978,
+      "rva": "0x37750",
+      "name": "rand"
+    },
+    {
+      "ordinal": 979,
+      "rva": "0x3776e",
+      "name": "sprintf"
+    },
+    {
+      "ordinal": 980,
+      "rva": "0x37746",
+      "name": "srand"
+    },
+    {
+      "ordinal": 981,
+      "rva": "0x377e0",
+      "name": "strcat"
+    },
+    {
+      "ordinal": 982,
+      "rva": "0x378d0",
+      "name": "strchr"
+    },
+    {
+      "ordinal": 983,
+      "rva": "0x37990",
+      "name": "strcmp"
+    },
+    {
+      "ordinal": 984,
+      "rva": "0x377d0",
+      "name": "strcpy"
+    },
+    {
+      "ordinal": 985,
+      "rva": "0x37a20",
+      "name": "strlen"
+    },
+    {
+      "ordinal": 986,
+      "rva": "0x37aa0",
+      "name": "strncat"
+    },
+    {
+      "ordinal": 987,
+      "rva": "0x37bd0",
+      "name": "strncmp"
+    },
+    {
+      "ordinal": 988,
+      "rva": "0x37c10",
+      "name": "strncpy"
+    },
+    {
+      "ordinal": 989,
+      "rva": "0x37d10",
+      "name": "strrchr"
+    },
+    {
+      "ordinal": 990,
+      "rva": "0x37d40",
+      "name": "strspn"
+    },
+    {
+      "ordinal": 991,
+      "rva": "0x37d80",
+      "name": "strstr"
+    },
+    {
+      "ordinal": 992,
+      "rva": "0x37e00",
+      "name": "swprintf"
+    },
+    {
+      "ordinal": 993,
+      "rva": "0x37e77",
+      "name": "tolower"
+    },
+    {
+      "ordinal": 994,
+      "rva": "0x37eb0",
+      "name": "toupper"
+    },
+    {
+      "ordinal": 995,
+      "rva": "0x37f05",
+      "name": "towlower"
+    },
+    {
+      "ordinal": 996,
+      "rva": "0x37f22",
+      "name": "towupper"
+    },
+    {
+      "ordinal": 997,
+      "rva": "0x37f2c",
+      "name": "vsprintf"
+    },
+    {
+      "ordinal": 998,
+      "rva": "0x37f84",
+      "name": "wcscat"
+    },
+    {
+      "ordinal": 999,
+      "rva": "0x37fd7",
+      "name": "wcschr"
+    },
+    {
+      "ordinal": 1000,
+      "rva": "0x38007",
+      "name": "wcscmp"
+    },
+    {
+      "ordinal": 1001,
+      "rva": "0x37fb5",
+      "name": "wcscpy"
+    },
+    {
+      "ordinal": 1002,
+      "rva": "0x38044",
+      "name": "wcscspn"
+    },
+    {
+      "ordinal": 1003,
+      "rva": "0x38083",
+      "name": "wcslen"
+    },
+    {
+      "ordinal": 1004,
+      "rva": "0x3809a",
+      "name": "wcsncat"
+    },
+    {
+      "ordinal": 1005,
+      "rva": "0x380dd",
+      "name": "wcsncmp"
+    },
+    {
+      "ordinal": 1006,
+      "rva": "0x38117",
+      "name": "wcsncpy"
+    },
+    {
+      "ordinal": 1007,
+      "rva": "0x3815a",
+      "name": "wcsrchr"
+    },
+    {
+      "ordinal": 1008,
+      "rva": "0x3818b",
+      "name": "wcsspn"
+    },
+    {
+      "ordinal": 1009,
+      "rva": "0x381ca",
+      "name": "wcsstr"
+    },
+    {
+      "ordinal": 1010,
+      "rva": "0x3820d",
+      "name": "wcstombs"
+    },
+    {
+      "ordinal": 1011,
+      "rva": "0x38287",
+      "name": "wctomb"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:36:26.140265Z"
+}

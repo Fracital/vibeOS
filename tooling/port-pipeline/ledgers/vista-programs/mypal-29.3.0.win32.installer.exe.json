@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 2,
+  "binary": "mypal-29.3.0.win32.installer.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/tmp/vista-prog/mypal-29.3.0.win32.installer.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:34:53.867Z",
+  "pe": {
+    "sha256": "2e94302f30c59ef486e0e163152f40c75205b1988c217f59617180ef6f21986a",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1494018739,
+    "sizeOfImage": 278528,
+    "imageBase": "0x400000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 1,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 5
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [
+      {
+        "id": "500",
+        "kind": "DIALOG",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "caption": "",
+        "x": 22650,
+        "y": -13944,
+        "width": -29930,
+        "height": 24320,
+        "style": "0xb08c0a2b",
+        "font": "",
+        "controls": []
+      }
+    ],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "KERNEL32.DLL",
+      "functions": [
+        "LoadLibraryA",
+        "ExitProcess",
+        "GetProcAddress",
+        "VirtualProtect"
+      ]
+    },
+    {
+      "dll": "MSVCRT.dll",
+      "functions": [
+        "free"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,328 @@
+{
+  "schemaVersion": 2,
+  "os": "winnt4",
+  "generatedAt": "2026-12-26T05:33:40.947Z",
+  "status": "partial-vpack-cache-no-base000",
+  "note": "base-000.vpack.br is not cached locally, so FAT/NTFS directory walk cannot resolve individual guest file paths offline. 11/79 packs are cached in /home/dev/.cache/vibeos-vpack.",
+  "vext": {
+    "totalPacks": 79,
+    "cachedPacks": 11,
+    "extentCount": 3975,
+    "diskMiB": 499.5703125
+  },
+  "localStates": [
+    {
+      "path": "public/vibedos-states/winnt4.vds.br",
+      "size": 13233826,
+      "sha256": "8ef57724233f82e2b2a993d04923fee0fcc9403389f64b013628057d7d41a658"
+    },
+    {
+      "path": "public/vibedos-states/winnt4.aot.br",
+      "size": 3147721,
+      "sha256": "921d5382b5964d316f0779c773f73fb37924b6380bb74f0e7595785a13c7d73a"
+    }
+  ],
+  "totalExtracted": 0,
+  "cachedPackCount": 11,
+  "cachedPacks": [
+    {
+      "packIdx": 5,
+      "name": "progman.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_progman.vpack.br.raw",
+      "size": 1348132,
+      "sha256": "a38d93c297d6f3df41a12da3cc95c3b5afebcea520b1a2e9df1f1fe3e6e415e4",
+      "offset0Format": "NE",
+      "offset0Header": {
+        "neOffset": 1024,
+        "linkerVersion": "5.1",
+        "flags": "0x312",
+        "isLibrary": false,
+        "targetOs": 2,
+        "exeFlags": "0x8",
+        "expectedWinVer": "0x300",
+        "entryPoint": "1:274",
+        "initialStack": "8:0",
+        "segmentCount": 8,
+        "moduleRefCount": 4,
+        "moduleName": "PROGMAN",
+        "importedModules": [
+          "KERNEL",
+          "GDI",
+          "USER",
+          "KEYBOARD"
+        ]
+      }
+    },
+    {
+      "packIdx": 10,
+      "name": "sysedit.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_sysedit.vpack.br.raw",
+      "size": 74816,
+      "sha256": "323bf9e5fcfa20d4f66e1fa6887643cb965330c2e54d3d9bacf2c18ea2f3d6ab",
+      "offset0Format": "NE",
+      "offset0Header": {
+        "neOffset": 1024,
+        "linkerVersion": "5.1",
+        "flags": "0x302",
+        "isLibrary": false,
+        "targetOs": 2,
+        "exeFlags": "0x8",
+        "expectedWinVer": "0x300",
+        "entryPoint": "1:c04",
+        "initialStack": "6:0",
+        "segmentCount": 6,
+        "moduleRefCount": 3,
+        "moduleName": "SYSEDIT",
+        "importedModules": [
+          "KERNEL",
+          "GDI",
+          "USER"
+        ]
+      }
+    },
+    {
+      "packIdx": 27,
+      "name": "shell-dll.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_shell-dll.vpack.br.raw",
+      "size": 446080,
+      "sha256": "8f0e418d788464b68867770099ba6888cb773b1e4c1c6949e09e37efd192d644",
+      "offset0Format": "NE",
+      "offset0Header": {
+        "neOffset": 128,
+        "linkerVersion": "5.20",
+        "flags": "0x830d",
+        "isLibrary": true,
+        "targetOs": 2,
+        "exeFlags": "0x8",
+        "expectedWinVer": "0x300",
+        "entryPoint": "1:10",
+        "initialStack": "0:0",
+        "segmentCount": 13,
+        "moduleRefCount": 4,
+        "moduleName": "SHELL",
+        "importedModules": [
+          "KERNEL",
+          "GDI",
+          "USER",
+          "KEYBOARD"
+        ]
+      }
+    },
+    {
+      "packIdx": 49,
+      "name": "lz32-dll.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_lz32-dll.vpack.br.raw",
+      "size": 132564,
+      "sha256": "c7b3a820212a4b92b650eec2bf3b75c040d5c87a5a6edadb36d1de4d03f3d7b3",
+      "offset0Format": "PE32",
+      "offset0Header": {
+        "peOffset": 128,
+        "machine": "0x14c",
+        "machineId": 332,
+        "timeDateStamp": 741829087,
+        "sizeOfImage": 45056,
+        "imageBase": "0x776e0000",
+        "entryPoint": "0x1a10",
+        "subsystem": 1,
+        "characteristics": "0xa38e",
+        "sectionCount": 8,
+        "sections": [
+          ".text",
+          ".bss",
+          ".rdata",
+          ".edata",
+          ".data",
+          ".idata",
+          ".rsrc",
+          ".reloc"
+        ],
+        "importedDlls": [
+          "KERNEL32.dll",
+          "ntdll.dll",
+          "USER32.dll"
+        ]
+      }
+    },
+    {
+      "packIdx": 53,
+      "name": "gdi.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_gdi.vpack.br.raw",
+      "size": 1494699,
+      "sha256": "9b90591a3141c1cdef202040fd2c42eb784dfb0b6877fa02b3814cbac9e18ad7",
+      "offset0Format": "NE",
+      "offset0Header": {
+        "neOffset": 1024,
+        "linkerVersion": "5.1",
+        "flags": "0x8301",
+        "isLibrary": true,
+        "targetOs": 2,
+        "exeFlags": "0x8",
+        "expectedWinVer": "0x300",
+        "entryPoint": "2:59",
+        "initialStack": "0:0",
+        "segmentCount": 34,
+        "moduleRefCount": 1,
+        "moduleName": "GDI",
+        "importedModules": [
+          "KERNEL"
+        ]
+      }
+    },
+    {
+      "packIdx": 55,
+      "name": "explorer.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_explorer.vpack.br.raw",
+      "size": 22731168,
+      "sha256": "7499db171e401dbe9931f4b88c1eb9b8d51c4305ed3ff65dcaa63da4d87cb5d2",
+      "offset0Format": "PE32",
+      "offset0Header": {
+        "peOffset": 128,
+        "machine": "0x14c",
+        "machineId": 332,
+        "timeDateStamp": 879813703,
+        "sizeOfImage": 180224,
+        "imageBase": "0x400000",
+        "entryPoint": "0x3138",
+        "subsystem": 2,
+        "characteristics": "0x306",
+        "sectionCount": 4,
+        "sections": [
+          ".text",
+          ".data",
+          ".rsrc",
+          ".reloc"
+        ],
+        "importedDlls": []
+      }
+    },
+    {
+      "packIdx": 57,
+      "name": "debug.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_debug.vpack.br.raw",
+      "size": 135486,
+      "sha256": "0a5cc25c247129be00c8f5b0cbadb09227b9409039739750240de39cf43ea6a9",
+      "offset0Format": "RAW_BINARY",
+      "offset0Header": null
+    },
+    {
+      "packIdx": 61,
+      "name": "comctl32-dll.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_comctl32-dll.vpack.br.raw",
+      "size": 7084372,
+      "sha256": "45e4f28428fc4ba2b216ac84daffe280564059aca2f80f7f2e9ac99d6eef13f0",
+      "offset0Format": "PE32",
+      "offset0Header": {
+        "peOffset": 128,
+        "machine": "0x14c",
+        "machineId": 332,
+        "timeDateStamp": 742003117,
+        "sizeOfImage": 90112,
+        "imageBase": "0x77e60000",
+        "entryPoint": "0x2bc0",
+        "subsystem": 1,
+        "characteristics": "0xa38e",
+        "sectionCount": 8,
+        "sections": [
+          ".text",
+          ".bss",
+          ".rdata",
+          ".edata",
+          ".data",
+          ".idata",
+          ".rsrc",
+          ".reloc"
+        ],
+        "importedDlls": [
+          "GDI32.dll",
+          "KERNEL32.dll",
+          "USER32.dll"
+        ]
+      }
+    },
+    {
+      "packIdx": 62,
+      "name": "chkdsk.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_chkdsk.vpack.br.raw",
+      "size": 326853,
+      "sha256": "6881149f48d28acd52c7cdd46ed4a378e9b0c9f0a8d2d5cb6886b4eb2d260667",
+      "offset0Format": "MZ",
+      "offset0Header": {
+        "cblp": 465,
+        "cp": 24,
+        "crlc": 1,
+        "cparhdr": 8,
+        "ss": 766,
+        "sp": 512,
+        "ip": 256,
+        "cs": 65520,
+        "lfarlc": 82,
+        "lfanew": 1092628067
+      }
+    },
+    {
+      "packIdx": 64,
+      "name": "appwiz-cpl.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_appwiz-cpl.vpack.br.raw",
+      "size": 5344800,
+      "sha256": "ab4dbac6786160f462a0019e4625c578409bbc5aea14fd43b1c9987fe652bd7f",
+      "offset0Format": "PE32",
+      "offset0Header": {
+        "peOffset": 128,
+        "machine": "0x14c",
+        "machineId": 332,
+        "timeDateStamp": 839713831,
+        "sizeOfImage": 81920,
+        "imageBase": "0x7c560000",
+        "entryPoint": "0x100d",
+        "subsystem": 2,
+        "characteristics": "0x210e",
+        "sectionCount": 6,
+        "sections": [
+          ".text",
+          ".data",
+          ".idata",
+          ".edata",
+          ".rsrc",
+          ".reloc"
+        ],
+        "importedDlls": [
+          "KERNEL32.dll",
+          "USER32.dll",
+          "GDI32.dll",
+          "ADVAPI32.dll",
+          "COMCTL32.dll",
+          "SHELL32.dll"
+        ]
+      }
+    },
+    {
+      "packIdx": 66,
+      "name": "regedit.vpack.br",
+      "localPath": "/home/dev/.cache/vibeos-vpack/pages.eli.gift_vibedos_catalogs_programs_regedit.vpack.br.raw",
+      "size": 2770064,
+      "sha256": "9e5efd81a54d7b78bf5e28fe8ca48d05eb0c9cd07779cb74ec689eeeccc5e257",
+      "offset0Format": "NE",
+      "offset0Header": {
+        "neOffset": 1024,
+        "linkerVersion": "5.20",
+        "flags": "0x30a",
+        "isLibrary": false,
+        "targetOs": 2,
+        "exeFlags": "0x8",
+        "expectedWinVer": "0x300",
+        "entryPoint": "1:4df3",
+        "initialStack": "2:0",
+        "segmentCount": 2,
+        "moduleRefCount": 5,
+        "moduleName": "REGEDIT",
+        "importedModules": [
+          "KERNEL",
+          "GDI",
+          "USER",
+          "COMMDLG",
+          "SHELL"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,2180 @@
+{
+  "schemaVersion": 2,
+  "binary": "comctl32.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/comctl32.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.135Z",
+  "pe": {
+    "sha256": "744427232b572fb3fbe7dd61dcbcadb515aaaae04bbb9846a220e4637110c3ae",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1414550752,
+    "sizeOfImage": 671744,
+    "imageBase": "0x180000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 119
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 119,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 1,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 399,
+    "exports": 180
+  },
+  "functions": [
+    {
+      "name": "AddMRUStringW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddMRUStringW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMRUListW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMRUListW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMappedBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMappedBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePropertySheetPage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePropertySheetPage()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePropertySheetPageA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePropertySheetPageA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePropertySheetPageW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePropertySheetPageW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateStatusWindow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateStatusWindow()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateStatusWindowA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateStatusWindowA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateStatusWindowW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateStatusWindowW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateToolbar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateToolbar()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateToolbarEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateToolbarEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateUpDownControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateUpDownControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_Clone",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_Clone()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_Create",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_Create()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_CreateEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_CreateEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_DeleteAllPtrs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_DeleteAllPtrs()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_DeletePtr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_DeletePtr()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_Destroy",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_Destroy()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_DestroyCallback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_DestroyCallback()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_EnumCallback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_EnumCallback()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_GetPtr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_GetPtr()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_GetPtrIndex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_GetPtrIndex()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_Grow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_Grow()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_InsertPtr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_InsertPtr()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_LoadStream",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_LoadStream()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_Merge",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_Merge()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_SaveStream",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_SaveStream()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_Search",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_Search()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_SetPtr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_SetPtr()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPA_Sort",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPA_Sort()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_Create",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_Create()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_DeleteAllItems",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_DeleteAllItems()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_DeleteItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_DeleteItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_Destroy",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_Destroy()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_DestroyCallback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_DestroyCallback()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_EnumCallback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_EnumCallback()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_GetItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_GetItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_GetItemPtr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_GetItemPtr()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_InsertItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_InsertItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "DSA_SetItem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DSA_SetItem()",
+      "isWndProc": false
+    },
+    {
+      "name": "DefSubclassProc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DefSubclassProc()",
+      "isWndProc": true
+    },
+    {
+      "name": "DestroyPropertySheetPage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DestroyPropertySheetPage()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllGetVersion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllGetVersion()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawInsert",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawInsert()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawStatusText",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawStatusText()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawStatusTextA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawStatusTextA()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawStatusTextW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawStatusTextW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumMRUListW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumMRUListW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_EnableScrollBar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_EnableScrollBar()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_GetScrollInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_GetScrollInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_GetScrollPos",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_GetScrollPos()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_GetScrollProp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_GetScrollProp()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_GetScrollPropPtr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_GetScrollPropPtr()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_GetScrollRange",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_GetScrollRange()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_SetScrollInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_SetScrollInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_SetScrollPos",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_SetScrollPos()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_SetScrollProp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_SetScrollProp()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_SetScrollRange",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_SetScrollRange()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlatSB_ShowScrollBar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlatSB_ShowScrollBar()",
+      "isWndProc": false
+    },
+    {
+      "name": "FreeMRUList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FreeMRUList()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEffectiveClientRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEffectiveClientRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMUILanguage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetMUILanguage()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Add",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Add()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_AddIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_AddIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_AddMasked",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_AddMasked()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_BeginDrag",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_BeginDrag()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Copy",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Copy()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Create",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Create()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Destroy",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Destroy()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_DragEnter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_DragEnter()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_DragLeave",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_DragLeave()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_DragMove",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_DragMove()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_DragShowNolock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_DragShowNolock()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Draw",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Draw()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_DrawEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_DrawEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_DrawIndirect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_DrawIndirect()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Duplicate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Duplicate()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_EndDrag",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_EndDrag()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetBkColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetBkColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetDragImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetDragImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetFlags",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetFlags()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetIconSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetIconSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetImageCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetImageCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetImageInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetImageInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_GetImageRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_GetImageRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_LoadImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_LoadImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_LoadImageA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_LoadImageA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_LoadImageW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_LoadImageW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Merge",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Merge()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Read",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Read()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Remove",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Remove()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Replace",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Replace()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_ReplaceIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_ReplaceIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_SetBkColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_SetBkColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_SetDragCursorImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_SetDragCursorImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_SetFilter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_SetFilter()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_SetFlags",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_SetFlags()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_SetIconSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_SetIconSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_SetImageCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_SetImageCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_SetOverlayImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_SetOverlayImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "ImageList_Write",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ImageList_Write()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitCommonControls",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitCommonControls()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitCommonControlsEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitCommonControlsEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitMUILanguage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitMUILanguage()",
+      "isWndProc": false
+    },
+    {
+      "name": "InitializeFlatSB",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InitializeFlatSB()",
+      "isWndProc": false
+    },
+    {
+      "name": "LBItemFromPt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LBItemFromPt()",
+      "isWndProc": false
+    },
+    {
+      "name": "MakeDragList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MakeDragList()",
+      "isWndProc": false
+    },
+    {
+      "name": "MenuHelp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MenuHelp()",
+      "isWndProc": false
+    },
+    {
+      "name": "PropertySheet",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PropertySheet()",
+      "isWndProc": false
+    },
+    {
+      "name": "PropertySheetA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PropertySheetA()",
+      "isWndProc": false
+    },
+    {
+      "name": "PropertySheetW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PropertySheetW()",
+      "isWndProc": false
+    },
+    {
+      "name": "RegisterClassNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RegisterClassNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveWindowSubclass",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveWindowSubclass()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWindowSubclass",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWindowSubclass()",
+      "isWndProc": false
+    },
+    {
+      "name": "ShowHideMenuCtl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ShowHideMenuCtl()",
+      "isWndProc": false
+    },
+    {
+      "name": "Str_SetPtrW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Str_SetPtrW()",
+      "isWndProc": false
+    },
+    {
+      "name": "UninitializeFlatSB",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UninitializeFlatSB()",
+      "isWndProc": false
+    },
+    {
+      "name": "_TrackMouseEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export _TrackMouseEvent()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlUnwindEx",
+        "RtlVirtualUnwind",
+        "RtlLookupFunctionEntry",
+        "RtlCaptureContext",
+        "NtQueryInformationProcess"
+      ]
+    },
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "OpenProcessToken",
+        "RegOpenKeyExA",
+        "RegQueryValueExA",
+        "RegCreateKeyW",
+        "RegQueryValueW",
+        "RegOpenKeyExW",
+        "RegCreateKeyExW",
+        "RegQueryValueExW",
+        "RegCloseKey",
+        "RegSetValueExW",
+        "AllocateAndInitializeSid",
+        "CheckTokenMembership",
+        "FreeSid",
+        "RegOpenCurrentUser"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "SetPixelV",
+        "SetDIBColorTable",
+        "GetDIBits",
+        "SetDIBits",
+        "SetBkMode",
+        "SetPixel",
+        "GetTextExtentPointW",
+        "CreateCompatibleDC",
+        "CreateDIBSection",
+        "CreateCompatibleBitmap",
+        "SelectObject",
+        "StretchDIBits",
+        "BitBlt",
+        "DeleteObject",
+        "GetStockObject",
+        "CreateRectRgn",
+        "OffsetWindowOrgEx",
+        "SetWindowOrgEx",
+        "GetObjectW",
+        "CreateFontIndirectW",
+        "TranslateCharsetInfo",
+        "GetDeviceCaps",
+        "SetLayout",
+        "DeleteDC",
+        "ExtTextOutW",
+        "GetTextMetricsW",
+        "GetDIBColorTable",
+        "CreatePalette",
+        "CreateHalftonePalette",
+        "GetTextExtentPoint32W",
+        "CreatePatternBrush",
+        "SelectPalette",
+        "RealizePalette",
+        "UnrealizeObject",
+        "StretchBlt",
+        "SetBkColor",
+        "SetTextColor",
+        "GetDCOrgEx",
+        "SetBrushOrgEx",
+        "EnumFontFamiliesExW",
+        "RectVisible",
+        "SaveDC",
+        "IntersectClipRect",
+        "RestoreDC",
+        "GetTextAlign",
+        "SetTextAlign",
+        "GetNearestColor",
+        "CreateSolidBrush",
+        "PatBlt",
+        "GetLayout",
+        "CreatePen",
+        "Polyline",
+        "CreateBitmapIndirect",
+        "CreateBitmap",
+        "CreateFontW",
+        "TextOutW",
+        "GetClipBox",
+        "Arc",
+        "MoveToEx",
+        "LineTo",
+        "Ellipse",
+        "Rectangle",
+        "SelectClipRgn",
+        "GetBitmapBits",
+        "GetCurrentObject",
+        "CreateRoundRectRgn",
+        "CreatePolygonRgn",
+        "CombineRgn",
+        "FillRgn",
+        "FrameRgn",
+        "CreateRectRgnIndirect",
+        "OffsetRgn",
+        "GetPixel",
+        "GetClipRgn",
+        "ExcludeClipRect",
+        "GetTextColor",
+        "GetBkColor",
+        "GetCharWidthW",
+        "GetPaletteEntries"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "VirtualQuery",
+        "FlushFileBuffers",
+        "VirtualProtect",
+        "FreeLibrary",
+        "HeapAlloc",
+        "HeapFree",
+        "GetModuleHandleW",
+        "GetProcessHeap",
+        "LoadLibraryW",
+        "GetProcAddress",
+        "lstrcmpiA",
+        "lstrcmpiW",
+        "LocalFree",
+        "lstrlenW",
+        "LocalAlloc",
+        "WideCharToMultiByte",
+        "LocalReAlloc",
+        "LocalSize",
+        "HeapReAlloc",
+        "FindResourceW",
+        "LoadResource",
+        "LockResource",
+        "GlobalAlloc",
+        "GlobalFree",
+        "FreeResource",
+        "GetCurrentProcess",
+        "CloseHandle",
+        "GetTickCount",
+        "lstrlenA",
+        "MulDiv",
+        "CheckForReadOnlyResource",
+        "SizeofResource",
+        "lstrcmpW",
+        "EnumResourceLanguagesW",
+        "FindResourceExW",
+        "GetLocaleInfoW",
+        "GetThreadLocale",
+        "FindResourceExA",
+        "MultiByteToWideChar",
+        "GetNumberFormatW",
+        "GetCurrentProcessId",
+        "GlobalAddAtomW",
+        "GetCurrentThreadId",
+        "GetACP",
+        "InitializeCriticalSection",
+        "DeleteCriticalSection",
+        "GetCurrentPackageId",
+        "DisableThreadLibraryCalls",
+        "QueryActCtxW",
+        "ActivateActCtx",
+        "DeactivateActCtx",
+        "EnterCriticalSection",
+        "LeaveCriticalSection",
+        "lstrcmpA",
+        "CompareStringW",
+        "GetSystemDefaultLCID",
+        "Sleep",
+        "GetUserDefaultLangID",
+        "GetDateFormatW",
+        "GetLocalTime",
+        "EnumCalendarInfoW",
+        "GetUserDefaultLCID",
+        "GetStringTypeExW",
+        "GetTimeFormatW",
+        "GetLastError",
+        "SetEvent",
+        "WaitForSingleObject",
+        "CreateEventW",
+        "CreateThread",
+        "GlobalReAlloc",
+        "CreateFileW",
+        "GetFileSize",
+        "CreateFileMappingW",
+        "MapViewOfFile",
+        "UnmapViewOfFile",
+        "GetCommandLineA",
+        "FlsSetValue",
+        "GetVersionExW",
+        "UnhandledExceptionFilter",
+        "SetUnhandledExceptionFilter",
+        "TerminateProcess",
+        "EncodePointer",
+        "DecodePointer",
+        "SetLastError",
+        "FlsAlloc",
+        "FlsGetValue",
+        "FlsFree",
+        "ExitProcess",
+        "GetModuleHandleExW",
+        "HeapCreate",
+        "HeapDestroy",
+        "HeapSetInformation",
+        "GetStdHandle",
+        "GetFileType",
+        "GetStartupInfoW",
+        "SetHandleCount",
+        "GetModuleFileNameA",
+        "QueryPerformanceCounter",
+        "GetSystemTimeAsFileTime",
+        "GetEnvironmentStringsW",
+        "FreeEnvironmentStringsW",
+        "OutputDebugStringA",
+        "IsValidCodePage",
+        "GetOEMCP",
+        "GetCPInfo",
+        "WriteFile",
+        "InitializeCriticalSectionAndSpinCount",
+        "VirtualAlloc",
+        "GetConsoleCP",
+        "GetConsoleMode",
+        "SetFilePointer",
+        "GetStringTypeW",
+        "LCMapStringW",
+        "LoadLibraryExW",
+        "SetStdHandle",
+        "WriteConsoleW",
+        "SetThreadStackGuarantee",
+        "GetSystemInfo"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "GetWindowTextLengthW",
+        "CopyIcon",
+        "GetProcessDefaultLayout",
+        "DestroyCaret",
+        "CharLowerW",
+        "GetWindowRect",
+        "GetClientRect",
+        "GetWindowLongW",
+        "ClientToScreen",
+        "GetParent",
+        "SetWindowPos",
+        "GetSysColor",
+        "GetDC",
+        "ReleaseDC",
+        "GetSystemMetrics",
+        "SetRect",
+        "MapWindowPoints",
+        "SetCapture",
+        "PeekMessageW",
+        "CallMsgFilterW",
+        "ReleaseCapture",
+        "IsWindow",
+        "PtInRect",
+        "TranslateMessage",
+        "DispatchMessageW",
+        "WaitMessage",
+        "GetCapture",
+        "RegisterWindowMessageW",
+        "SystemParametersInfoW",
+        "GetSysColorBrush",
+        "SendMessageW",
+        "GetMessageTime",
+        "MessageBeep",
+        "SetRectEmpty",
+        "GetDoubleClickTime",
+        "ScrollWindowEx",
+        "RedrawWindow",
+        "UnionRect",
+        "GetMessagePos",
+        "ScreenToClient",
+        "GetDlgItem",
+        "SetWindowLongW",
+        "CopyRect",
+        "DeferWindowPos",
+        "LoadImageW",
+        "CreateDialogIndirectParamA",
+        "CreateDialogIndirectParamW",
+        "DestroyWindow",
+        "LoadStringW",
+        "SetWindowTextW",
+        "DrawTextW",
+        "ShowWindow",
+        "IsWindowVisible",
+        "MapDialogRect",
+        "SetWindowLongPtrW",
+        "DestroyIcon",
+        "CreateWindowExW",
+        "MonitorFromWindow",
+        "GetMonitorInfoW",
+        "EnableWindow",
+        "CopyImage",
+        "SetForegroundWindow",
+        "GetNextDlgTabItem",
+        "GetDlgCtrlID",
+        "IsChild",
+        "SetFocus",
+        "SendDlgItemMessageW",
+        "GetFocus",
+        "InvalidateRect",
+        "SetCursor",
+        "LoadCursorW",
+        "SetDlgItemTextW",
+        "IsWindowEnabled",
+        "BeginDeferWindowPos",
+        "EndDeferWindowPos",
+        "GetClassNameW",
+        "GetKeyState",
+        "IsDialogMessageW",
+        "FillRect",
+        "GetWindowLongPtrW",
+        "BeginPaint",
+        "EndPaint",
+        "SetWindowTextA",
+        "DefWindowProcW",
+        "GetDesktopWindow",
+        "GetMessageW",
+        "PostQuitMessage",
+        "GetActiveWindow",
+        "SetActiveWindow",
+        "SetLastErrorEx",
+        "IsZoomed",
+        "InflateRect",
+        "DrawFrameControl",
+        "UpdateWindow",
+        "GetIconInfo",
+        "RegisterClassW",
+        "CreateWindowExA",
+        "DrawEdge",
+        "DrawIconEx",
+        "IntersectRect",
+        "EqualRect",
+        "GetUpdateRect",
+        "GetWindowDC",
+        "PostMessageW",
+        "GetAsyncKeyState",
+        "EnumChildWindows",
+        "GetWindow",
+        "MoveWindow",
+        "GetWindowTextW",
+        "GetCaretBlinkTime",
+        "SetTimer",
+        "GetCursorPos",
+        "KillTimer",
+        "GetPropW",
+        "GetWindowThreadProcessId",
+        "RemovePropW",
+        "SetPropW",
+        "CallWindowProcW",
+        "SendNotifyMessageW",
+        "SetCursorPos",
+        "LoadIconW",
+        "DrawIcon",
+        "SetScrollInfo",
+        "EnableScrollBar",
+        "GetScrollInfo",
+        "IsRectEmpty",
+        "InvertRect",
+        "GetScrollPos",
+        "GetScrollRange",
+        "ShowScrollBar",
+        "SetScrollPos",
+        "SetScrollRange",
+        "GetMenuItemID",
+        "GetMenuItemCount",
+        "GetMenuItemInfoW",
+        "GetMenuState",
+        "SetMenu",
+        "CheckMenuItem",
+        "GetSubMenu",
+        "GetSystemMenu",
+        "SubtractRect",
+        "UnregisterClassW",
+        "CreateIconIndirect",
+        "DrawFocusRect",
+        "CharPrevW",
+        "WindowFromPoint",
+        "OffsetRect",
+        "SetParent",
+        "DestroyMenu",
+        "CreatePopupMenu",
+        "AppendMenuW",
+        "AdjustWindowRect",
+        "TrackPopupMenu",
+        "MonitorFromRect",
+        "FrameRect",
+        "ChildWindowFromPoint",
+        "EndDialog",
+        "DialogBoxIndirectParamW",
+        "GetCursor",
+        "GetForegroundWindow",
+        "MonitorFromPoint",
+        "AdjustWindowRectEx",
+        "GetMenu",
+        "SetWindowRgn",
+        "GetWindowRgn",
+        "InvalidateRgn",
+        "GetShellWindow",
+        "GetKeyboardLayout",
+        "GetKeyboardState",
+        "SetKeyboardState",
+        "DestroyCursor",
+        "GetUpdateRgn",
+        "LockWindowUpdate",
+        "GetDCEx",
+        "ValidateRect",
+        "DrawTextExW",
+        "MapVirtualKeyW",
+        "GetKeyNameTextW",
+        "HideCaret",
+        "GrayStringW",
+        "SetCaretPos",
+        "ShowCaret",
+        "CreateCaret"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 2,
+      "rva": "0x34f60",
+      "name": "MenuHelp"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x35180",
+      "name": "ShowHideMenuCtl"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0x34ea0",
+      "name": "GetEffectiveClientRect"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x260f0",
+      "name": "DrawStatusTextA"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0x26000",
+      "name": "CreateStatusWindowA"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0x286a0",
+      "name": "CreateToolbar"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0xa5a0",
+      "name": "CreateMappedBitmap"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x2eb20",
+      "name": "DPA_LoadStream"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0x2f0c0",
+      "name": "DPA_SaveStream"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0x2ecf0",
+      "name": "DPA_Merge"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0x1f680",
+      "name": "CreatePropertySheetPage"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0x30fe0",
+      "name": "MakeDragList"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0x30e70",
+      "name": "LBItemFromPt"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0x30d00",
+      "name": "DrawInsert"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0x2d230",
+      "name": "CreateUpDownControl"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0x1030",
+      "name": "InitCommonControls"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0x1f680",
+      "name": "CreatePropertySheetPageA"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x1f690",
+      "name": "CreatePropertySheetPageW"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0x26000",
+      "name": "CreateStatusWindow"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x26080",
+      "name": "CreateStatusWindowW"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x28710",
+      "name": "CreateToolbarEx"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x1f6a0",
+      "name": "DestroyPropertySheetPage"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0xcd60",
+      "name": "DllGetVersion"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0x260f0",
+      "name": "DrawStatusText"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x265b0",
+      "name": "DrawStatusTextW"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0x31130",
+      "name": "FlatSB_EnableScrollBar"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x31210",
+      "name": "FlatSB_GetScrollInfo"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x31320",
+      "name": "FlatSB_GetScrollPos"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x313a0",
+      "name": "FlatSB_GetScrollProp"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x313d0",
+      "name": "FlatSB_GetScrollPropPtr"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0x31570",
+      "name": "FlatSB_GetScrollRange"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0x34100",
+      "name": "FlatSB_SetScrollInfo"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x34210",
+      "name": "FlatSB_SetScrollPos"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x342c0",
+      "name": "FlatSB_SetScrollProp"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0x34540",
+      "name": "FlatSB_SetScrollRange"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0x34670",
+      "name": "FlatSB_ShowScrollBar"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0x35290",
+      "name": "GetMUILanguage"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0x80dd0",
+      "name": "ImageList_Add"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x80e60",
+      "name": "ImageList_AddIcon"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0xc210",
+      "name": "ImageList_AddMasked"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0x80e80",
+      "name": "ImageList_BeginDrag"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0x81080",
+      "name": "ImageList_Copy"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x81210",
+      "name": "ImageList_Create"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x9210",
+      "name": "ImageList_Destroy"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0x81240",
+      "name": "ImageList_DragEnter"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x812c0",
+      "name": "ImageList_DragLeave"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0x81330",
+      "name": "ImageList_DragMove"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0x813b0",
+      "name": "ImageList_DragShowNolock"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0x81420",
+      "name": "ImageList_Draw"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0xcf10",
+      "name": "ImageList_DrawEx"
+    },
+    {
+      "ordinal": 52,
+      "rva": "0x81500",
+      "name": "ImageList_DrawIndirect"
+    },
+    {
+      "ordinal": 53,
+      "rva": "0xd020",
+      "name": "ImageList_Duplicate"
+    },
+    {
+      "ordinal": 54,
+      "rva": "0x815a0",
+      "name": "ImageList_EndDrag"
+    },
+    {
+      "ordinal": 55,
+      "rva": "0x81630",
+      "name": "ImageList_GetBkColor"
+    },
+    {
+      "ordinal": 56,
+      "rva": "0x816b0",
+      "name": "ImageList_GetDragImage"
+    },
+    {
+      "ordinal": 57,
+      "rva": "0x81730",
+      "name": "ImageList_GetFlags"
+    },
+    {
+      "ordinal": 58,
+      "rva": "0x817b0",
+      "name": "ImageList_GetIcon"
+    },
+    {
+      "ordinal": 59,
+      "rva": "0xd180",
+      "name": "ImageList_GetIconSize"
+    },
+    {
+      "ordinal": 60,
+      "rva": "0xce20",
+      "name": "ImageList_GetImageCount"
+    },
+    {
+      "ordinal": 61,
+      "rva": "0xd490",
+      "name": "ImageList_GetImageInfo"
+    },
+    {
+      "ordinal": 62,
+      "rva": "0x81840",
+      "name": "ImageList_GetImageRect"
+    },
+    {
+      "ordinal": 63,
+      "rva": "0x818d0",
+      "name": "ImageList_LoadImage"
+    },
+    {
+      "ordinal": 64,
+      "rva": "0x818d0",
+      "name": "ImageList_LoadImageA"
+    },
+    {
+      "ordinal": 65,
+      "rva": "0x81970",
+      "name": "ImageList_LoadImageW"
+    },
+    {
+      "ordinal": 66,
+      "rva": "0x81ab0",
+      "name": "ImageList_Merge"
+    },
+    {
+      "ordinal": 67,
+      "rva": "0xd0a0",
+      "name": "ImageList_Read"
+    },
+    {
+      "ordinal": 68,
+      "rva": "0x81bb0",
+      "name": "ImageList_Remove"
+    },
+    {
+      "ordinal": 69,
+      "rva": "0xd240",
+      "name": "ImageList_Replace"
+    },
+    {
+      "ordinal": 70,
+      "rva": "0x81c40",
+      "name": "ImageList_ReplaceIcon"
+    },
+    {
+      "ordinal": 71,
+      "rva": "0x1da10"
+    },
+    {
+      "ordinal": 72,
+      "rva": "0x1db60"
+    },
+    {
+      "ordinal": 73,
+      "rva": "0x1da90"
+    },
+    {
+      "ordinal": 74,
+      "rva": "0x1dab0"
+    },
+    {
+      "ordinal": 75,
+      "rva": "0xa1f0",
+      "name": "ImageList_SetBkColor"
+    },
+    {
+      "ordinal": 76,
+      "rva": "0x81d80",
+      "name": "ImageList_SetDragCursorImage"
+    },
+    {
+      "ordinal": 77,
+      "rva": "0x11960",
+      "name": "ImageList_SetFilter"
+    },
+    {
+      "ordinal": 78,
+      "rva": "0x81e30",
+      "name": "ImageList_SetFlags"
+    },
+    {
+      "ordinal": 79,
+      "rva": "0x81ec0",
+      "name": "ImageList_SetIconSize"
+    },
+    {
+      "ordinal": 80,
+      "rva": "0x81f50",
+      "name": "ImageList_SetImageCount"
+    },
+    {
+      "ordinal": 81,
+      "rva": "0x81fe0",
+      "name": "ImageList_SetOverlayImage"
+    },
+    {
+      "ordinal": 82,
+      "rva": "0x82070",
+      "name": "ImageList_Write"
+    },
+    {
+      "ordinal": 83,
+      "rva": "0x4c70",
+      "name": "InitCommonControlsEx"
+    },
+    {
+      "ordinal": 84,
+      "rva": "0x354a0",
+      "name": "InitMUILanguage"
+    },
+    {
+      "ordinal": 85,
+      "rva": "0x34990",
+      "name": "InitializeFlatSB"
+    },
+    {
+      "ordinal": 86,
+      "rva": "0x238c0",
+      "name": "PropertySheet"
+    },
+    {
+      "ordinal": 87,
+      "rva": "0x238c0",
+      "name": "PropertySheetA"
+    },
+    {
+      "ordinal": 88,
+      "rva": "0x23940",
+      "name": "PropertySheetW"
+    },
+    {
+      "ordinal": 89,
+      "rva": "0x354e0",
+      "name": "RegisterClassNameW"
+    },
+    {
+      "ordinal": 90,
+      "rva": "0x34ce0",
+      "name": "UninitializeFlatSB"
+    },
+    {
+      "ordinal": 91,
+      "rva": "0x38ed0",
+      "name": "_TrackMouseEvent"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0x1ce30"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0x1d820",
+      "name": "FreeMRUList"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0x1cb70"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0x1d410"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0x1d6b0"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0x1d320"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0x1ce40"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0x1f590"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x20480"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0x1c970"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0x1d5f0"
+    },
+    {
+      "ordinal": 233,
+      "rva": "0x2f820"
+    },
+    {
+      "ordinal": 234,
+      "rva": "0x2f950"
+    },
+    {
+      "ordinal": 235,
+      "rva": "0x2f8b0"
+    },
+    {
+      "ordinal": 236,
+      "rva": "0x2f9e0",
+      "name": "Str_SetPtrW"
+    },
+    {
+      "ordinal": 320,
+      "rva": "0x2f3c0",
+      "name": "DSA_Create"
+    },
+    {
+      "ordinal": 321,
+      "rva": "0x2f500",
+      "name": "DSA_Destroy"
+    },
+    {
+      "ordinal": 322,
+      "rva": "0x2f5f0",
+      "name": "DSA_GetItem"
+    },
+    {
+      "ordinal": 323,
+      "rva": "0x2f630",
+      "name": "DSA_GetItemPtr"
+    },
+    {
+      "ordinal": 324,
+      "rva": "0x2f650",
+      "name": "DSA_InsertItem"
+    },
+    {
+      "ordinal": 325,
+      "rva": "0x2f730",
+      "name": "DSA_SetItem"
+    },
+    {
+      "ordinal": 326,
+      "rva": "0x2f450",
+      "name": "DSA_DeleteItem"
+    },
+    {
+      "ordinal": 327,
+      "rva": "0x2f410",
+      "name": "DSA_DeleteAllItems"
+    },
+    {
+      "ordinal": 328,
+      "rva": "0x4f20",
+      "name": "DPA_Create"
+    },
+    {
+      "ordinal": 329,
+      "rva": "0x1110",
+      "name": "DPA_Destroy"
+    },
+    {
+      "ordinal": 330,
+      "rva": "0x50c0",
+      "name": "DPA_Grow"
+    },
+    {
+      "ordinal": 331,
+      "rva": "0x2ea50",
+      "name": "DPA_Clone"
+    },
+    {
+      "ordinal": 332,
+      "rva": "0x4ef0",
+      "name": "DPA_GetPtr"
+    },
+    {
+      "ordinal": 333,
+      "rva": "0x2eae0",
+      "name": "DPA_GetPtrIndex"
+    },
+    {
+      "ordinal": 334,
+      "rva": "0x5020",
+      "name": "DPA_InsertPtr"
+    },
+    {
+      "ordinal": 335,
+      "rva": "0x2f2b0",
+      "name": "DPA_SetPtr"
+    },
+    {
+      "ordinal": 336,
+      "rva": "0x51e0",
+      "name": "DPA_DeletePtr"
+    },
+    {
+      "ordinal": 337,
+      "rva": "0x4fa0",
+      "name": "DPA_DeleteAllPtrs"
+    },
+    {
+      "ordinal": 338,
+      "rva": "0x2f340",
+      "name": "DPA_Sort"
+    },
+    {
+      "ordinal": 339,
+      "rva": "0xe4b0",
+      "name": "DPA_Search"
+    },
+    {
+      "ordinal": 340,
+      "rva": "0x4f30",
+      "name": "DPA_CreateEx"
+    },
+    {
+      "ordinal": 341,
+      "rva": "0x35ac0"
+    },
+    {
+      "ordinal": 342,
+      "rva": "0x35b00"
+    },
+    {
+      "ordinal": 350,
+      "rva": "0x6a3f",
+      "forwarder": "SHUNIMPL.#78"
+    },
+    {
+      "ordinal": 351,
+      "rva": "0x6a4c",
+      "forwarder": "SHUNIMPL.#79"
+    },
+    {
+      "ordinal": 352,
+      "rva": "0x6a59",
+      "forwarder": "SHUNIMPL.#80"
+    },
+    {
+      "ordinal": 353,
+      "rva": "0x6a66",
+      "forwarder": "SHUNIMPL.#81"
+    },
+    {
+      "ordinal": 354,
+      "rva": "0x6a73",
+      "forwarder": "SHUNIMPL.#82"
+    },
+    {
+      "ordinal": 355,
+      "rva": "0x6a80",
+      "forwarder": "SHUNIMPL.#83"
+    },
+    {
+      "ordinal": 356,
+      "rva": "0x6a8d",
+      "forwarder": "SHUNIMPL.#84"
+    },
+    {
+      "ordinal": 357,
+      "rva": "0x6a9a",
+      "forwarder": "SHUNIMPL.#85"
+    },
+    {
+      "ordinal": 358,
+      "rva": "0x6aa7",
+      "forwarder": "SHUNIMPL.#86"
+    },
+    {
+      "ordinal": 359,
+      "rva": "0x6ab4",
+      "forwarder": "SHUNIMPL.#87"
+    },
+    {
+      "ordinal": 360,
+      "rva": "0x6ac1",
+      "forwarder": "SHUNIMPL.#88"
+    },
+    {
+      "ordinal": 361,
+      "rva": "0x6ace",
+      "forwarder": "SHUNIMPL.#89"
+    },
+    {
+      "ordinal": 362,
+      "rva": "0x6adb",
+      "forwarder": "SHUNIMPL.#90"
+    },
+    {
+      "ordinal": 363,
+      "rva": "0x6ae8",
+      "forwarder": "SHUNIMPL.#91"
+    },
+    {
+      "ordinal": 364,
+      "rva": "0x6af5",
+      "forwarder": "SHUNIMPL.#92"
+    },
+    {
+      "ordinal": 365,
+      "rva": "0x6b02",
+      "forwarder": "SHUNIMPL.#93"
+    },
+    {
+      "ordinal": 366,
+      "rva": "0x6b0f",
+      "forwarder": "SHUNIMPL.#94"
+    },
+    {
+      "ordinal": 367,
+      "rva": "0x6b1c",
+      "forwarder": "SHUNIMPL.#95"
+    },
+    {
+      "ordinal": 368,
+      "rva": "0x6b29",
+      "forwarder": "SHUNIMPL.#96"
+    },
+    {
+      "ordinal": 369,
+      "rva": "0x6b36",
+      "forwarder": "SHUNIMPL.#97"
+    },
+    {
+      "ordinal": 372,
+      "rva": "0x6b43",
+      "forwarder": "SHUNIMPL.#98"
+    },
+    {
+      "ordinal": 373,
+      "rva": "0x6b50",
+      "forwarder": "SHUNIMPL.#99"
+    },
+    {
+      "ordinal": 374,
+      "rva": "0x6b5d",
+      "forwarder": "SHUNIMPL.#100"
+    },
+    {
+      "ordinal": 375,
+      "rva": "0x6b6b",
+      "forwarder": "SHUNIMPL.#101"
+    },
+    {
+      "ordinal": 376,
+      "rva": "0x6b79",
+      "forwarder": "SHUNIMPL.#102"
+    },
+    {
+      "ordinal": 377,
+      "rva": "0x6b87",
+      "forwarder": "SHUNIMPL.#103"
+    },
+    {
+      "ordinal": 382,
+      "rva": "0x1ed10"
+    },
+    {
+      "ordinal": 383,
+      "rva": "0x30470"
+    },
+    {
+      "ordinal": 384,
+      "rva": "0x385a0"
+    },
+    {
+      "ordinal": 385,
+      "rva": "0xce00",
+      "name": "DPA_EnumCallback"
+    },
+    {
+      "ordinal": 386,
+      "rva": "0x4a90",
+      "name": "DPA_DestroyCallback"
+    },
+    {
+      "ordinal": 387,
+      "rva": "0x2f570",
+      "name": "DSA_EnumCallback"
+    },
+    {
+      "ordinal": 388,
+      "rva": "0x2f550",
+      "name": "DSA_DestroyCallback"
+    },
+    {
+      "ordinal": 389,
+      "rva": "0x11960"
+    },
+    {
+      "ordinal": 390,
+      "rva": "0x81cd0"
+    },
+    {
+      "ordinal": 400,
+      "rva": "0x1d300",
+      "name": "CreateMRUListW"
+    },
+    {
+      "ordinal": 401,
+      "rva": "0x1cbb0",
+      "name": "AddMRUStringW"
+    },
+    {
+      "ordinal": 402,
+      "rva": "0x1d720"
+    },
+    {
+      "ordinal": 403,
+      "rva": "0x1d520",
+      "name": "EnumMRUListW"
+    },
+    {
+      "ordinal": 404,
+      "rva": "0x1cef0"
+    },
+    {
+      "ordinal": 410,
+      "rva": "0x30300",
+      "name": "SetWindowSubclass"
+    },
+    {
+      "ordinal": 411,
+      "rva": "0x2fed0"
+    },
+    {
+      "ordinal": 412,
+      "rva": "0x301e0",
+      "name": "RemoveWindowSubclass"
+    },
+    {
+      "ordinal": 413,
+      "rva": "0x2fcb0",
+      "name": "DefSubclassProc"
+    },
+    {
+      "ordinal": 414,
+      "rva": "0x35590"
+    },
+    {
+      "ordinal": 415,
+      "rva": "0x7d5d0"
+    },
+    {
+      "ordinal": 416,
+      "rva": "0x7d5b0"
+    },
+    {
+      "ordinal": 417,
+      "rva": "0x7d640"
+    },
+    {
+      "ordinal": 418,
+      "rva": "0x7d650"
+    },
+    {
+      "ordinal": 419,
+      "rva": "0x7d660"
+    },
+    {
+      "ordinal": 420,
+      "rva": "0x7d660"
+    },
+    {
+      "ordinal": 421,
+      "rva": "0x7d680"
+    }
+  ],
+  "ntfsSourcePath": "Windows/System32/comctl32.dll"
+}

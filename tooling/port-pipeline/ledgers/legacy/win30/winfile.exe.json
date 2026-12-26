@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "winfile.exe",
+  "guestPath": "WINDOWS/WINFILE.EXE",
+  "size": 106288,
+  "sha256": "113c86204a3d7430fc3707ab0d27bc3391b9638e204d2edea2bc0f55f89ddb8c",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br",
+    "winfile.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "SYSTEM",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 17,
+      "name": "DISKLABELDLGPROC"
+    },
+    {
+      "ordinal": 19,
+      "name": "FORMATDLGPROC"
+    },
+    {
+      "ordinal": 30,
+      "name": "ABOUTDLGPROC"
+    },
+    {
+      "ordinal": 1,
+      "name": "FRAMEWNDPROC"
+    },
+    {
+      "ordinal": 32,
+      "name": "KERNELCHANGEFILESYSTEM"
+    },
+    {
+      "ordinal": 26,
+      "name": "OTHERDLGPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

@@ -1,0 +1,12 @@
+{
+  "binary": "coura.fon",
+  "source_file": "COURA.FON",
+  "sha256": "40ad94eb70f42e5d748316e487fb70442e148190301f5bfd5a8ac9fa9f680ea5",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 0.43,
+  "ida_version": "9.4",
+  "functions": []
+}

@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "calc.exe",
+  "guestPath": "WINDOWS/CALC.EXE",
+  "size": 40480,
+  "sha256": "9c40900db8c38db0644bbea7ee80451aa677c4cb2d8467473f25de4c2bce084c",
+  "sourcePacks": [
+    "calc.vpack.br",
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "WIN87EM",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "name": "CALCWNDPROC"
+    },
+    {
+      "ordinal": 2,
+      "name": "ABOUT"
+    },
+    {
+      "ordinal": 4,
+      "name": "_SIGNALHANDLER"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

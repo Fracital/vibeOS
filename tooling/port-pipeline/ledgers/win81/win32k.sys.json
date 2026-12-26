@@ -1,0 +1,3713 @@
+{
+  "schemaVersion": 2,
+  "binary": "win32k.sys",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/win32k.sys",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.895Z",
+  "pe": {
+    "sha256": "ff23cd9a24b40d5b85d9fc52ab5e207e36cf43a7b606855070846b11298595e5",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1412652586,
+    "sizeOfImage": 4292608,
+    "imageBase": "0xfffff97fff000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 247
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 247,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 19,
+    "imports": 532,
+    "exports": 247
+  },
+  "functions": [
+    {
+      "name": "BRUSHOBJ_hGetColorTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_hGetColorTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "BRUSHOBJ_pvAllocRbrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_pvAllocRbrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "BRUSHOBJ_pvGetRbrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_pvGetRbrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "BRUSHOBJ_ulGetBrushColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_ulGetBrushColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "CLIPOBJ_GetRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CLIPOBJ_GetRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "CLIPOBJ_bEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CLIPOBJ_bEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "CLIPOBJ_cEnumStart",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CLIPOBJ_cEnumStart()",
+      "isWndProc": false
+    },
+    {
+      "name": "CLIPOBJ_ppoGetPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CLIPOBJ_ppoGetPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAcquireFastMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAcquireFastMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAcquireSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAcquireSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAcquireSemaphoreNoWait",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAcquireSemaphoreNoWait()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAcquireSemaphoreShared",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAcquireSemaphoreShared()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAcquireSemaphoreSharedNoWait",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAcquireSemaphoreSharedNoWait()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAllocMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAllocMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAllocPrivateUserMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAllocPrivateUserMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAllocSectionMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAllocSectionMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAllocUserMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAllocUserMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAlphaBlend",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAlphaBlend()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAssociateSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAssociateSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngBitBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngBitBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngBugCheckEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngBugCheckEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCTGetCurrentGamma",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCTGetCurrentGamma()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCTGetGammaTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCTGetGammaTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCheckAbort",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCheckAbort()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngClearEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngClearEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCombineRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCombineRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngComputeGlyphSet",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngComputeGlyphSet()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngControlSprites",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngControlSprites()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCopyBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCopyBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCopyRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCopyRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateClip",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateClip()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateDeviceBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateDeviceBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateDeviceSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateDeviceSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateDriverObj",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateDriverObj()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateFastMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateFastMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreatePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreatePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreatePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreatePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateRectRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateRectRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateRedirectionDeviceBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateRedirectionDeviceBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateWnd",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateWnd()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDebugBreak",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDebugBreak()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDebugPrint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDebugPrint()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteClip",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteClip()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteDriverObj",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteDriverObj()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteFastMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteFastMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeletePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeletePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeletePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeletePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteSafeSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteSafeSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteWnd",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteWnd()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeviceIoControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeviceIoControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDitherColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDitherColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDxIoctl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDxIoctl()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngEnumForms",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngEnumForms()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngEqualRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngEqualRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngEraseSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngEraseSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFileIoControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFileIoControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFileWrite",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFileWrite()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFillPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFillPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFindImageProcAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFindImageProcAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFindResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFindResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFntCacheAlloc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFntCacheAlloc()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFntCacheFault",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFntCacheFault()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFntCacheLookUp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFntCacheLookUp()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFreeMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFreeMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFreeModule",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFreeModule()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFreePrivateUserMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFreePrivateUserMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFreeSectionMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFreeSectionMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFreeUserMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFreeUserMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetCurrentCodePage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetCurrentCodePage()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetCurrentProcessId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetCurrentProcessId()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetCurrentThreadId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetCurrentThreadId()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetDriverName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetDriverName()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetFileChangeTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetFileChangeTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetFilePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetFilePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetForm",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetForm()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetLastError",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetLastError()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetPrinter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetPrinter()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetPrinterData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetPrinterData()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetPrinterDataFileName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetPrinterDataFileName()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetPrinterDriver",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetPrinterDriver()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetProcessHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetProcessHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetRgnBox",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetRgnBox()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetRgnData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetRgnData()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetTickCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetTickCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetType1FontList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetType1FontList()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGradientFill",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGradientFill()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngHangNotification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngHangNotification()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngInitializeSafeSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngInitializeSafeSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngIntersectRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngIntersectRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngIsCddDeviceBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngIsCddDeviceBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngIsSemaphoreOwned",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngIsSemaphoreOwned()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngIsSemaphoreOwnedByCurrentThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngIsSemaphoreOwnedByCurrentThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngIsSemaphoreSharedByCurrentThread",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngIsSemaphoreSharedByCurrentThread()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLineTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLineTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLoadImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLoadImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLoadModule",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLoadModule()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLoadModuleForWrite",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLoadModuleForWrite()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLockDirectDrawSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLockDirectDrawSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLockDriverObj",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLockDriverObj()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLockSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLockSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLpkInstalled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLpkInstalled()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMapEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMapEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMapFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMapFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMapFontFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMapFontFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMapFontFileFD",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMapFontFileFD()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMapModule",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMapModule()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMapSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMapSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMarkBandingSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMarkBandingSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngModifySurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngModifySurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMovePointer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMovePointer()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMulDiv",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMulDiv()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMultiByteToUnicodeN",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMultiByteToUnicodeN()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMultiByteToWideChar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMultiByteToWideChar()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngNineGrid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngNineGrid()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngOffsetRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngOffsetRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngPaint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngPaint()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngPlgBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngPlgBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngProbeForRead",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngProbeForRead()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngProbeForReadAndWrite",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngProbeForReadAndWrite()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryDeviceAttribute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryDeviceAttribute()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryLocalTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryLocalTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryPerformanceCounter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryPerformanceCounter()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryPerformanceFrequency",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryPerformanceFrequency()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQuerySystemAttribute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQuerySystemAttribute()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryW32kCddInterface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryW32kCddInterface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngReadStateEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngReadStateEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngRectInRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngRectInRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngReleaseFastMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngReleaseFastMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngReleaseSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngReleaseSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngRestoreFloatingPointState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngRestoreFloatingPointState()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSaveFloatingPointState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSaveFloatingPointState()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSecureMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSecureMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSetEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSetEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSetLastError",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSetLastError()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSetPointerShape",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSetPointerShape()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSetPointerTag",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSetPointerTag()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSetPrinterData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSetPrinterData()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSetRectRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSetRectRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSort",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSort()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStretchBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStretchBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStretchBltROP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStretchBltROP()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStrokeAndFillPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStrokeAndFillPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStrokePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStrokePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngSubtractRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngSubtractRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngTextOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngTextOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngTransparentBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngTransparentBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnicodeToMultiByteN",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnicodeToMultiByteN()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnionRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnionRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnloadImage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnloadImage()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnlockDirectDrawSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnlockDirectDrawSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnlockDriverObj",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnlockDriverObj()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnlockSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnlockSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnmapEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnmapEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnmapFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnmapFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnmapFontFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnmapFontFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnmapFontFileFD",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnmapFontFileFD()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnsecureMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnsecureMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUpdateDeviceSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUpdateDeviceSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngWaitForSingleObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngWaitForSingleObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngWideCharToMultiByte",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngWideCharToMultiByte()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngWritePrinter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngWritePrinter()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngXorRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngXorRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_cGetAllGlyphHandles",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_cGetAllGlyphHandles()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_cGetGlyphs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_cGetGlyphs()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pQueryGlyphAttrs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pQueryGlyphAttrs()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pfdg",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pfdg()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pifi",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pifi()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pjOpenTypeTablePointer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pjOpenTypeTablePointer()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pvTrueTypeFontFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pvTrueTypeFontFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pwszFontFilePaths",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pwszFontFilePaths()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pxoGetXform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pxoGetXform()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_vGetInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_vGetInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "HT_ComputeRGBGammaTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HT_ComputeRGBGammaTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "HT_Get8BPPFormatPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HT_Get8BPPFormatPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "HT_Get8BPPMaskPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HT_Get8BPPMaskPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "HeapVidMemAllocAligned",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HeapVidMemAllocAligned()",
+      "isWndProc": false
+    },
+    {
+      "name": "PALOBJ_cGetColors",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PALOBJ_cGetColors()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bCloseFigure",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bCloseFigure()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bEnumClipLines",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bEnumClipLines()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bMoveTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bMoveTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bPolyBezierTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bPolyBezierTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bPolyLineTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bPolyLineTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_vEnumStart",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_vEnumStart()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_vEnumStartClipLines",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_vEnumStartClipLines()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_vGetBounds",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_vGetBounds()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlAnsiCharToUnicodeChar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlAnsiCharToUnicodeChar()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlCaptureContext",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlCaptureContext()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlCopyMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlCopyMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlCopyMemoryNonTemporal",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlCopyMemoryNonTemporal()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlFillMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlFillMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlLookupFunctionEntry",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlLookupFunctionEntry()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlMoveMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlMoveMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlMultiByteToUnicodeN",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlMultiByteToUnicodeN()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlPcToFileHeader",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlPcToFileHeader()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlRaiseException",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlRaiseException()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlRestoreContext",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlRestoreContext()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlUnicodeToMultiByteN",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlUnicodeToMultiByteN()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlUnicodeToMultiByteSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlUnicodeToMultiByteSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlUnwind",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlUnwind()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlUnwindEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlUnwindEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlUpcaseUnicodeChar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlUpcaseUnicodeChar()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlUpcaseUnicodeToMultiByteN",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlUpcaseUnicodeToMultiByteN()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlVirtualUnwind",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlVirtualUnwind()",
+      "isWndProc": false
+    },
+    {
+      "name": "RtlZeroMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RtlZeroMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_bEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_bEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_bEnumPositionsOnly",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_bEnumPositionsOnly()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_bGetAdvanceWidths",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_bGetAdvanceWidths()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_dwGetCodePage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_dwGetCodePage()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_fxBreakExtra",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_fxBreakExtra()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_fxCharacterExtra",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_fxCharacterExtra()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_vEnumStart",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_vEnumStart()",
+      "isWndProc": false
+    },
+    {
+      "name": "VidMemFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export VidMemFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "W32pArgumentTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export W32pArgumentTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "W32pServiceLimit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export W32pServiceLimit()",
+      "isWndProc": false
+    },
+    {
+      "name": "W32pServiceTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export W32pServiceTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "WNDOBJ_bEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WNDOBJ_bEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "WNDOBJ_cEnumStart",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WNDOBJ_cEnumStart()",
+      "isWndProc": false
+    },
+    {
+      "name": "WNDOBJ_vSetConsumer",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WNDOBJ_vSetConsumer()",
+      "isWndProc": false
+    },
+    {
+      "name": "XFORMOBJ_bApplyXform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XFORMOBJ_bApplyXform()",
+      "isWndProc": false
+    },
+    {
+      "name": "XFORMOBJ_iGetFloatObjXform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XFORMOBJ_iGetFloatObjXform()",
+      "isWndProc": false
+    },
+    {
+      "name": "XFORMOBJ_iGetXform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XFORMOBJ_iGetXform()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_cGetPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_cGetPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_hGetColorTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_hGetColorTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_iXlate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_iXlate()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_piVector",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_piVector()",
+      "isWndProc": false
+    },
+    {
+      "name": "__C_specific_handler",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export __C_specific_handler()",
+      "isWndProc": false
+    },
+    {
+      "name": "__chkstk",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export __chkstk()",
+      "isWndProc": false
+    },
+    {
+      "name": "_itoa",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export _itoa()",
+      "isWndProc": false
+    },
+    {
+      "name": "_itow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export _itow()",
+      "isWndProc": false
+    },
+    {
+      "name": "_local_unwind",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export _local_unwind()",
+      "isWndProc": false
+    },
+    {
+      "name": "_setjmp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export _setjmp()",
+      "isWndProc": false
+    },
+    {
+      "name": "_setjmpex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export _setjmpex()",
+      "isWndProc": false
+    },
+    {
+      "name": "longjmp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export longjmp()",
+      "isWndProc": false
+    },
+    {
+      "name": "memcmp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export memcmp()",
+      "isWndProc": false
+    },
+    {
+      "name": "memcpy",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export memcpy()",
+      "isWndProc": false
+    },
+    {
+      "name": "memmove",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export memmove()",
+      "isWndProc": false
+    },
+    {
+      "name": "memset",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export memset()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": [
+      {
+        "id": "0",
+        "numericId": 0,
+        "text": "0:Western"
+      },
+      {
+        "id": "1",
+        "numericId": 1,
+        "text": "2:Symbol"
+      },
+      {
+        "id": "2",
+        "numericId": 2,
+        "text": "77:Mac"
+      },
+      {
+        "id": "3",
+        "numericId": 3,
+        "text": "128:Japanese"
+      },
+      {
+        "id": "4",
+        "numericId": 4,
+        "text": "129:Hangul"
+      },
+      {
+        "id": "5",
+        "numericId": 5,
+        "text": "130:Hangul(Johab)"
+      },
+      {
+        "id": "6",
+        "numericId": 6,
+        "text": "134:CHINESE_GB2312"
+      },
+      {
+        "id": "7",
+        "numericId": 7,
+        "text": "136:CHINESE_BIG5"
+      },
+      {
+        "id": "8",
+        "numericId": 8,
+        "text": "161:Greek"
+      },
+      {
+        "id": "9",
+        "numericId": 9,
+        "text": "162:Turkish"
+      },
+      {
+        "id": "10",
+        "numericId": 10,
+        "text": "163:Vietnamese"
+      },
+      {
+        "id": "11",
+        "numericId": 11,
+        "text": "177:Hebrew"
+      },
+      {
+        "id": "12",
+        "numericId": 12,
+        "text": "178:Arabic"
+      },
+      {
+        "id": "13",
+        "numericId": 13,
+        "text": "186:Baltic"
+      },
+      {
+        "id": "14",
+        "numericId": 14,
+        "text": "204:Cyrillic"
+      },
+      {
+        "id": "15",
+        "numericId": 15,
+        "text": "222:Thai"
+      },
+      {
+        "id": "16",
+        "numericId": 16,
+        "text": "238:Central European"
+      },
+      {
+        "id": "17",
+        "numericId": 17,
+        "text": "255:OEM/DOS"
+      },
+      {
+        "id": "18",
+        "numericId": 18,
+        "text": "256:Other"
+      }
+    ]
+  },
+  "imports": [
+    {
+      "dll": "ntoskrnl.exe",
+      "functions": [
+        "ZwLoadDriver",
+        "__C_specific_handler",
+        "strcmp",
+        "PsGetCurrentThreadWin32Thread",
+        "ObfDereferenceObject",
+        "PsGetCurrentProcessId",
+        "ObfReferenceObject",
+        "PsSetProcessWin32Process",
+        "PsGetThreadWin32Thread",
+        "ExEnterCriticalRegionAndAcquireFastMutexUnsafe",
+        "PsReferenceKernelStack",
+        "ExReleaseFastMutexUnsafeAndLeaveCriticalRegion",
+        "PsSetThreadWin32Thread",
+        "PsGetCurrentProcess",
+        "ExRaiseDatatypeMisalignment",
+        "ExRaiseStatus",
+        "ProbeForWrite",
+        "ObReferenceObjectByHandle",
+        "PsGetCurrentProcessWow64Process",
+        "SeReleaseSecurityDescriptor",
+        "RtlInitUnicodeString",
+        "ZwAllocateVirtualMemory",
+        "SeCaptureSecurityDescriptor",
+        "RtlNtStatusToDosError",
+        "ZwFreeVirtualMemory",
+        "RtlEqualUnicodeString",
+        "ObQueryNameInfo",
+        "ObOpenObjectByPointer",
+        "ExDesktopObjectType",
+        "ObCloseHandle",
+        "RtlCopyUnicodeString",
+        "PsGetCurrentProcessWin32Process",
+        "PsProcessType",
+        "PsGetProcessSessionId",
+        "SeIsParentOfChildAppContainer",
+        "ExRaiseAccessViolation",
+        "ExQueryFastCacheDevLicense",
+        "PsGetProcessDebugPort",
+        "PsGetProcessPeb",
+        "RtlAreAnyAccessesGranted",
+        "PsLookupProcessByProcessId",
+        "PsJobType",
+        "ExEnterCriticalRegionAndAcquireResourceExclusive",
+        "PsGetJobLock",
+        "PsGetJobUIRestrictionsClass",
+        "ExReleaseResourceAndLeaveCriticalRegion",
+        "RtlIntegerToUnicodeString",
+        "RtlIntegerToUnicode",
+        "PsGetThreadProcessId",
+        "PsGetThreadId",
+        "SeTokenType",
+        "PsDereferencePrimaryToken",
+        "PsDereferenceImpersonationToken",
+        "SeCreateClientSecurity",
+        "ExEventObjectType",
+        "PsGetThreadProcess",
+        "KeEnterCriticalRegion",
+        "KeLeaveCriticalRegion",
+        "KeWaitForSingleObject",
+        "ZwSetEvent",
+        "RtlQueryElevationFlags",
+        "ZwQueryInformationToken",
+        "ZwClose",
+        "EtwWrite",
+        "SeTokenObjectType",
+        "PsReferencePrimaryToken",
+        "RtlQueryPackageIdentity",
+        "KeInitializeEvent",
+        "ExAllocatePoolWithTag",
+        "ExInitializeResourceLite",
+        "ExDeleteResourceLite",
+        "ExFreePoolWithTag",
+        "ZwCreateDirectoryObject",
+        "RtlUnicodeStringToInteger",
+        "MmMapViewOfSection",
+        "ZwOpenKey",
+        "KeBugCheckEx",
+        "ObDeleteCapturedInsertInfo",
+        "MmCreateSection",
+        "MmMapViewInSessionSpace",
+        "ZwCreateEvent",
+        "RtlDeleteRegistryValue",
+        "RtlQueryRegistryValues",
+        "RtlCompareUnicodeString",
+        "MmUnmapViewInSessionSpace",
+        "NlsMbCodePageTag",
+        "NlsAnsiCodePage",
+        "ZwQueryValueKey",
+        "ExWindowStationObjectType",
+        "ExIsResourceAcquiredExclusiveLite",
+        "PsIsSystemThread",
+        "PsGetProcessSectionBaseAddress",
+        "SeSinglePrivilegeCheck",
+        "PsIsProtectedProcess",
+        "PsIsProtectedProcessLight",
+        "PsAcquireProcessExitSynchronization",
+        "KeStackAttachProcess",
+        "KeUnstackDetachProcess",
+        "PsReleaseProcessExitSynchronization",
+        "SeQueryInformationToken",
+        "PsQueryProcessAttributesByToken",
+        "RtlImageNtHeader",
+        "RtlCompareMemory",
+        "RtlConvertSidToUnicodeString",
+        "ZwQueryInformationProcess",
+        "RtlFreeUnicodeString",
+        "PsGetProcessJob",
+        "PsGetProcessWin32WindowStation",
+        "KeSetEvent",
+        "PsGetProcessInheritedFromUniqueProcessId",
+        "SeQueryAuthenticationIdToken",
+        "PsSetProcessWindowStation",
+        "PsGetThreadSessionId",
+        "PsLookupThreadByThreadId",
+        "KeClearEvent",
+        "PsGetProcessCreateTimeQuadPart",
+        "ZwTerminateProcess",
+        "PsGetProcessId",
+        "RtlInitializeBitMap",
+        "KeSetKernelStackSwapEnable",
+        "RtlFreeHeap",
+        "PsGetProcessCommonJob",
+        "KeWaitForMultipleObjects",
+        "PsIsThreadTerminating",
+        "PsGetCurrentProcessSessionId",
+        "ZwOpenProcess",
+        "RtlGetAppContainerSidType",
+        "PsGetProcessWow64Process",
+        "PsReleaseProcessWakeCounter",
+        "PsGetProcessExitStatus",
+        "PsGetProcessExitProcessCalled",
+        "ObReferenceObjectByPointer",
+        "RtlInitAnsiString",
+        "PsGetProcessImageFileName",
+        "RtlAnsiStringToUnicodeString",
+        "PsThreadType",
+        "ExQueryFastCacheAppOrigin",
+        "SeSecurityAttributePresent",
+        "MmSectionObjectType",
+        "ZwCreateSection",
+        "ZwOpenSection",
+        "ZwSetValueKey",
+        "ZwFlushKey",
+        "DbgkWerCaptureLiveKernelDump",
+        "ZwPowerInformation",
+        "KeCancelTimer",
+        "RtlDestroyAtomTable",
+        "RtlDestroyHeap",
+        "EtwUnregister",
+        "KeRemoveSystemServiceTable",
+        "ZwQuerySystemInformation",
+        "MmUserProbeAddress",
+        "KeAddSystemServiceTable",
+        "PsEstablishWin32Callouts",
+        "DbgkLkmdRegisterCallback",
+        "EtwRegister",
+        "MmPageEntireDriver",
+        "ExInitializeRundownProtection",
+        "IoCreateDriver",
+        "RtlGetIntegerAtom",
+        "KeDelayExecutionThread",
+        "ZwQueryDefaultLocale",
+        "ZwQueryKey",
+        "ZwSetDefaultLocale",
+        "ZwSetDefaultUILanguage",
+        "ZwQueryDefaultUILanguage",
+        "ExRaiseHardError",
+        "RtlInt64ToUnicodeString",
+        "ZwDeleteValueKey",
+        "KeReleaseSemaphore",
+        "PsEnterPriorityRegion",
+        "ExEnterCriticalRegionAndAcquireResourceShared",
+        "PsLeavePriorityRegion",
+        "KeInitializeApc",
+        "KeInsertQueueApc",
+        "PsGetCurrentThreadId",
+        "InitSafeBootMode",
+        "KeQueryTimeIncrement",
+        "IoGetRelatedDeviceObject",
+        "ZwDeviceIoControlFile",
+        "RtlAllocateHeap",
+        "ZwSetInformationThread",
+        "ZwSetInformationProcess",
+        "ObCheckCreateObjectAccess",
+        "ObCreateObject",
+        "ObGetObjectSecurity",
+        "ObAssignSecurity",
+        "ObReleaseObjectSecurity",
+        "RtlMapGenericMask",
+        "KeAttachProcess",
+        "KeDetachProcess",
+        "ObOpenObjectByName",
+        "PsIsSystemProcess",
+        "MmUnmapViewOfSection",
+        "PsGetProcessSessionIdEx",
+        "KePulseEvent",
+        "ObFindHandleForObject",
+        "RtlSetBits",
+        "RtlClearBits",
+        "RtlAppendUnicodeToString",
+        "RtlAppendUnicodeStringToString",
+        "ZwDuplicateObject",
+        "RtlLengthRequiredSid",
+        "RtlSubAuthoritySid",
+        "RtlInitializeSid",
+        "ZwSetSecurityObject",
+        "SeExports",
+        "ObReferenceObjectByName",
+        "RtlAreAllAccessesGranted",
+        "SeCreateAccessState",
+        "ObCheckObjectAccess",
+        "SeDeleteAccessState",
+        "SeCaptureSubjectContext",
+        "SeLockSubjectContext",
+        "SePrivilegeCheck",
+        "SePrivilegeObjectAuditAlarm",
+        "PsDereferenceKernelStack",
+        "SeReleaseSubjectContext",
+        "ObGetObjectType",
+        "RtlLengthSid",
+        "ObSetHandleAttributes",
+        "ZwOpenThreadTokenEx",
+        "ZwOpenProcessTokenEx",
+        "PsReferenceImpersonationToken",
+        "SeTokenIsRestricted",
+        "ZwCreateTimer",
+        "ZwCreateIoCompletion",
+        "ZwCreateWaitCompletionPacket",
+        "ZwAssociateWaitCompletionPacket",
+        "LpcRequestPort",
+        "LpcRequestWaitReplyPort",
+        "RtlCreateAtomTable",
+        "RtlAddAtomToAtomTable",
+        "RtlPinAtomInAtomTable",
+        "ZwOpenDirectoryObject",
+        "ExAcquireRundownProtection",
+        "RtlCopySid",
+        "ObInsertObject",
+        "SeAssignSecurity",
+        "ObSetSecurityDescriptorInfo",
+        "SeDeassignSecurity",
+        "ExReleaseRundownProtection",
+        "ZwSetSystemInformation",
+        "PsGetThreadFreezeCount",
+        "MmSystemRangeStart",
+        "RtlUnicodeStringToAnsiString",
+        "RtlIntegerToChar",
+        "PsChargeProcessWakeCounter",
+        "PsGetProcessPriorityClass",
+        "PsSetProcessPriorityClass",
+        "PsSetProcessPriorityByClass",
+        "IoGetDeviceObjectPointer",
+        "IoBuildDeviceIoControlRequest",
+        "IofCallDriver",
+        "ZwUpdateWnfStateData",
+        "IoAllocateErrorLogEntry",
+        "IoWriteErrorLogEntry",
+        "IoGetStackLimits",
+        "RtlMultiByteToUnicodeN",
+        "ZwEnumerateValueKey",
+        "KeSetPriorityThread",
+        "RtlUnicodeToMultiByteN",
+        "ExIsResourceAcquiredSharedLite",
+        "RtlGetThreadLangIdByIndex",
+        "KeSetTimer",
+        "KeSetCoalescableTimer",
+        "KeAlertThread",
+        "RtlFormatCurrentUserKeyPath",
+        "ExGetExclusiveWaiterCount",
+        "ExGetSharedWaiterCount",
+        "IoQueryDeviceDescription",
+        "ZwCancelTimer",
+        "PoSetUserPresent",
+        "PoLatencySensitivityHint",
+        "ExWaitForRundownProtectionRelease",
+        "ExRundownCompleted",
+        "PsCreateSystemThread",
+        "ZwQueryObject",
+        "IoWMIOpenBlock",
+        "IoWMIQueryAllData",
+        "KeInitializeTimer",
+        "KeInitializeTimerEx",
+        "PoRequestShutdownEvent",
+        "KeTestAlertThread",
+        "IoDriverObjectType",
+        "ObWaitForSingleObject",
+        "ZwRemoveIoCompletionEx",
+        "ObWaitForMultipleObjects",
+        "NlsOemCodePage",
+        "RtlCreateAtomTableEx",
+        "RtlAddAtomToAtomTableEx",
+        "RtlLookupAtomInAtomTable",
+        "RtlDeleteAtomFromAtomTable",
+        "RtlQueryAtomInAtomTable",
+        "PsGetThreadTeb",
+        "ZwQueryInformationFile",
+        "ZwReadFile",
+        "ZwOpenSymbolicLinkObject",
+        "ZwQuerySymbolicLinkObject",
+        "IoFileObjectType",
+        "ObQueryNameString",
+        "ZwCreateFile",
+        "SeImpersonateClientEx",
+        "ZwCreateKey",
+        "RtlMultiByteToUnicodeSize",
+        "RtlUnicodeToMultiByteSize",
+        "KeUserModeCallback",
+        "IoUnregisterPlugPlayNotification",
+        "IoRegisterPlugPlayNotification",
+        "RtlWalkFrameChain",
+        "IoWMIHandleToInstanceName",
+        "IoWMIQuerySingleInstance",
+        "ZwCancelIoFile",
+        "KeResetEvent",
+        "ZwSetInformationFile",
+        "IoBuildSynchronousFsdRequest",
+        "ZwOpenFile",
+        "IoOpenDeviceRegistryKey",
+        "IoFreeIrp",
+        "IoAllocateIrp",
+        "IoCancelIrp",
+        "IoGetDevicePropertyData",
+        "_purecall",
+        "IoGetDeviceProperty",
+        "ZwQueryLicenseValue",
+        "RtlCreateAcl",
+        "RtlAddAccessAllowedAce",
+        "RtlCreateSecurityDescriptor",
+        "RtlSetDaclSecurityDescriptor",
+        "NtClose",
+        "RtlStringFromGUID",
+        "RtlGUIDFromString",
+        "RtlOpenCurrentUser",
+        "IoInvalidateDeviceRelations",
+        "ExAcquirePushLockExclusiveEx",
+        "ExReleasePushLockExclusiveEx",
+        "ExAcquirePushLockSharedEx",
+        "ExReleasePushLockSharedEx",
+        "PoUserShutdownInitiated",
+        "PsGetCurrentThreadProcessId",
+        "PoUserShutdownCancelled",
+        "RtlFindMessage",
+        "MmCommitSessionMappedView",
+        "RtlAnsiCharToUnicodeChar",
+        "RtlWriteRegistryValue",
+        "ZwEnumerateKey",
+        "ZwOpenEvent",
+        "ZwAlpcSendWaitReceivePort",
+        "ZwAlpcConnectPort",
+        "EtwEventEnabled",
+        "ZwWaitForSingleObject",
+        "ZwQueryWnfStateNameInformation",
+        "DbgPrintEx",
+        "ExQueryDepthSList",
+        "ObReferenceObjectByHandleWithTag",
+        "ObDuplicateObject",
+        "ObfDereferenceObjectWithTag",
+        "ExCompositionObjectType",
+        "ZwAllocateLocallyUniqueId",
+        "InitializeSListHead",
+        "RtlInitializeGenericTable",
+        "ExAcquireResourceExclusiveLite",
+        "ExReleaseResourceLite",
+        "ExAcquireResourceSharedLite",
+        "KeInitializeSemaphore",
+        "RtlLookupElementGenericTable",
+        "ExpInterlockedPopEntrySList",
+        "ExpInterlockedPushEntrySList",
+        "RtlInsertElementGenericTable",
+        "RtlDeleteElementGenericTable",
+        "RtlEnumerateGenericTableWithoutSplaying",
+        "ExpInterlockedFlushSList",
+        "ExSemaphoreObjectType",
+        "ExSystemExceptionFilter",
+        "ZwWaitForMultipleObjects",
+        "RtlNumberGenericTableElements",
+        "RtlGetElementGenericTable",
+        "ZwClearEvent",
+        "MmGetSystemRoutineAddress",
+        "ZwResetEvent",
+        "DbgPrint",
+        "ExAcquireSharedStarveExclusive",
+        "ExEnterPriorityRegionAndAcquireResourceShared",
+        "KeInitializeGuardedMutex",
+        "KeAcquireGuardedMutex",
+        "KeReleaseGuardedMutex",
+        "PsGetCurrentThreadTeb",
+        "vsprintf_s",
+        "MmSecureVirtualMemory",
+        "MmUnsecureVirtualMemory",
+        "RtlInsertElementGenericTableAvl",
+        "RtlLookupElementGenericTableAvl",
+        "RtlDeleteElementGenericTableAvl",
+        "ExSystemTimeToLocalTime",
+        "KeExpandKernelStackAndCallout",
+        "RtlTimeToTimeFields",
+        "KeReadStateEvent",
+        "swprintf_s",
+        "RtlUnicodeToCustomCPN",
+        "RtlInitCodePageTable",
+        "RtlGetDefaultCodePage",
+        "ZwDeleteFile",
+        "RtlCustomCPToUnicodeN",
+        "LdrResFindResource",
+        "LdrResFindResourceDirectory",
+        "KeReleaseMutex",
+        "RtlFindClearBits",
+        "RtlClearAllBits",
+        "RtlEqualSid",
+        "strncmp",
+        "toupper",
+        "wcsncpy_s",
+        "IoGetAttachedDeviceReference",
+        "wcscpy_s",
+        "_stricmp",
+        "IoGetDeviceInterfaces",
+        "RtlEnumerateGenericTableAvl",
+        "RtlInitUnicodeStringEx",
+        "MmHighestUserAddress",
+        "PsGetCurrentThreadProcess",
+        "IoSetThreadHardErrorMode",
+        "IoCreateFile",
+        "ZwQueryVolumeInformationFile",
+        "RtlPrefixString",
+        "RtlCreateUnicodeString",
+        "KeAreApcsDisabled",
+        "PsGetCurrentThreadPreviousMode",
+        "ZwUnmapViewOfSection",
+        "MmMapViewInSessionSpaceEx",
+        "PsGetCurrentThreadWin32ThreadAndEnterCriticalRegion",
+        "RtlCreateRegistryKey",
+        "wcscspn",
+        "wcsspn",
+        "RtlCaptureStackBackTrace",
+        "MmPrefetchVirtualAddresses",
+        "RtlGetNtGlobalFlags",
+        "RtlInitializeGenericTableAvl",
+        "ZwMapViewOfSection",
+        "LpcRequestWaitReplyPortEx",
+        "RtlAppendStringToString",
+        "wcscat_s",
+        "KeInitializeMutex",
+        "RtlUpcaseUnicodeString",
+        "ZwSecureConnectPort",
+        "LpcPortObjectType",
+        "IoQueueThreadIrp",
+        "IoBuildAsynchronousFsdRequest",
+        "RtlFindMostSignificantBit",
+        "IoUnregisterPlugPlayNotificationEx",
+        "MmIsVerifierEnabled",
+        "MmAddVerifierThunks",
+        "RtlRandom",
+        "RtlAddAce",
+        "RtlSetSaclSecurityDescriptor",
+        "RtlSetOwnerSecurityDescriptor",
+        "RtlSetGroupSecurityDescriptor",
+        "RtlCheckTokenMembership",
+        "ExInitializePagedLookasideList",
+        "ExDeletePagedLookasideList",
+        "ExAllocatePoolWithQuotaTag",
+        "ExAllocatePoolWithTagPriority",
+        "SeUnlockSubjectContext",
+        "PsGetProcessWin32Process",
+        "ZwUnloadDriver",
+        "RtlCompressBuffer",
+        "RtlGetCompressionWorkSpaceSize",
+        "SeLocateProcessImageName",
+        "RtlTimeFieldsToTime",
+        "RtlDecompressBuffer",
+        "RtlComputeCrc32",
+        "RtlCreateHeap",
+        "ZwQueryWnfStateData",
+        "ExReleaseResourceAndLeavePriorityRegion",
+        "ExEnterPriorityRegionAndAcquireResourceExclusive",
+        "KdDebuggerEnabled",
+        "KeIsAttachedProcess",
+        "RtlRaiseException"
+      ]
+    },
+    {
+      "dll": "msrpc.sys",
+      "functions": [
+        "RpcAsyncCompleteCall",
+        "RpcBindingCopy",
+        "RpcBindingCreateW",
+        "RpcBindingFree",
+        "Ndr64AsyncClientCall",
+        "I_RpcGetCompleteAndFreeRoutine",
+        "RpcBindingUnbind",
+        "RpcBindingBind",
+        "RpcAsyncInitializeHandle",
+        "I_RpcExceptionFilter",
+        "RpcAsyncCancelCall"
+      ]
+    },
+    {
+      "dll": "watchdog.sys",
+      "functions": [
+        "SMgrRegisterGdiCallout",
+        "WdDiagNotifyUser",
+        "WdLogEvent5_WdLowResource",
+        "WdLogNewEntry5_WdLowResource",
+        "WdLogEvent5_WdTrace",
+        "WdLogNewEntry5_WdTrace",
+        "WdLogEvent5_WdEvent",
+        "WdLogNewEntry5_WdEvent",
+        "WdLogEvent5_WdAssertion",
+        "WdLogNewEntry5_WdAssertion",
+        "WdLogEvent5_WdWarning",
+        "WdLogNewEntry5_WdWarning",
+        "WdLogEvent5_WdPresentTokenEvent",
+        "WdLogNewEntry5_WdPresentTokenEvent",
+        "WdInitialize",
+        "WdLogEvent5_WdError",
+        "WdLogNewEntry5_WdError",
+        "SMgrNotifySessionChange"
+      ]
+    },
+    {
+      "dll": "HIDPARSE.SYS",
+      "functions": [
+        "HidP_MaxUsageListLength",
+        "HidP_SetUsageValue",
+        "HidP_SetUsages",
+        "HidP_GetSpecificValueCaps",
+        "HidP_GetCollectionDescription",
+        "HidP_GetCaps",
+        "HidP_GetLinkCollectionNodes",
+        "HidP_FreeCollectionDescription",
+        "HidP_GetSpecificButtonCaps",
+        "HidP_GetUsageValue",
+        "HidP_GetUsageValueArray",
+        "HidP_GetValueCaps",
+        "HidP_GetUsagesEx",
+        "HidP_GetUsages"
+      ]
+    },
+    {
+      "dll": "cng.sys",
+      "functions": [
+        "BCryptOpenAlgorithmProvider",
+        "BCryptGetProperty",
+        "BCryptCreateHash",
+        "BCryptHashData",
+        "BCryptFinishHash",
+        "BCryptCloseAlgorithmProvider",
+        "BCryptDestroyHash",
+        "BCryptImportKeyPair",
+        "BCryptVerifySignature",
+        "BCryptDestroyKey",
+        "SystemPrng"
+      ]
+    },
+    {
+      "dll": "HAL.dll",
+      "functions": [
+        "KeQueryPerformanceCounter"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "rva": "0x2cbeb0",
+      "name": "BRUSHOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 2,
+      "rva": "0x2cbf04",
+      "name": "BRUSHOBJ_pvAllocRbrush"
+    },
+    {
+      "ordinal": 3,
+      "rva": "0x2cbf88",
+      "name": "BRUSHOBJ_pvGetRbrush"
+    },
+    {
+      "ordinal": 4,
+      "rva": "0xb38b0",
+      "name": "BRUSHOBJ_ulGetBrushColor"
+    },
+    {
+      "ordinal": 5,
+      "rva": "0x2cc1d8",
+      "name": "CLIPOBJ_GetRgn"
+    },
+    {
+      "ordinal": 6,
+      "rva": "0x16d910",
+      "name": "CLIPOBJ_bEnum"
+    },
+    {
+      "ordinal": 7,
+      "rva": "0x16d920",
+      "name": "CLIPOBJ_cEnumStart"
+    },
+    {
+      "ordinal": 8,
+      "rva": "0x2cc254",
+      "name": "CLIPOBJ_ppoGetPath"
+    },
+    {
+      "ordinal": 9,
+      "rva": "0x1782a0",
+      "name": "EngAcquireFastMutex"
+    },
+    {
+      "ordinal": 10,
+      "rva": "0x59260",
+      "name": "EngAcquireSemaphore"
+    },
+    {
+      "ordinal": 11,
+      "rva": "0x182a98",
+      "name": "EngAcquireSemaphoreNoWait"
+    },
+    {
+      "ordinal": 12,
+      "rva": "0x2cc260",
+      "name": "EngAcquireSemaphoreShared"
+    },
+    {
+      "ordinal": 13,
+      "rva": "0x1d1988",
+      "name": "EngAcquireSemaphoreSharedNoWait"
+    },
+    {
+      "ordinal": 14,
+      "rva": "0x26a4",
+      "name": "EngAllocMem"
+    },
+    {
+      "ordinal": 15,
+      "rva": "0x2ce6ac",
+      "name": "EngAllocPrivateUserMem"
+    },
+    {
+      "ordinal": 16,
+      "rva": "0x2cc2a8",
+      "name": "EngAllocSectionMem"
+    },
+    {
+      "ordinal": 17,
+      "rva": "0xc352c",
+      "name": "EngAllocUserMem"
+    },
+    {
+      "ordinal": 18,
+      "rva": "0xde300",
+      "name": "EngAlphaBlend"
+    },
+    {
+      "ordinal": 19,
+      "rva": "0x875a0",
+      "name": "EngAssociateSurface"
+    },
+    {
+      "ordinal": 20,
+      "rva": "0x9c120",
+      "name": "EngBitBlt"
+    },
+    {
+      "ordinal": 21,
+      "rva": "0x3edb26",
+      "name": "EngBugCheckEx",
+      "forwarder": "NTOSKRNL.KeBugCheckEx"
+    },
+    {
+      "ordinal": 22,
+      "rva": "0x17cae8",
+      "name": "EngCTGetCurrentGamma"
+    },
+    {
+      "ordinal": 23,
+      "rva": "0x185b04",
+      "name": "EngCTGetGammaTable"
+    },
+    {
+      "ordinal": 24,
+      "rva": "0x2d2e88",
+      "name": "EngCheckAbort"
+    },
+    {
+      "ordinal": 25,
+      "rva": "0x2d39d8",
+      "name": "EngClearEvent"
+    },
+    {
+      "ordinal": 26,
+      "rva": "0x15296c",
+      "name": "EngCombineRgn"
+    },
+    {
+      "ordinal": 27,
+      "rva": "0x7cca4",
+      "name": "EngComputeGlyphSet"
+    },
+    {
+      "ordinal": 28,
+      "rva": "0x2e0bdc",
+      "name": "EngControlSprites"
+    },
+    {
+      "ordinal": 29,
+      "rva": "0x1b600",
+      "name": "EngCopyBits"
+    },
+    {
+      "ordinal": 30,
+      "rva": "0x2d3b94",
+      "name": "EngCopyRgn"
+    },
+    {
+      "ordinal": 31,
+      "rva": "0x87bac",
+      "name": "EngCreateBitmap"
+    },
+    {
+      "ordinal": 32,
+      "rva": "0x2e1c2c",
+      "name": "EngCreateClip"
+    },
+    {
+      "ordinal": 33,
+      "rva": "0x18ff80",
+      "name": "EngCreateDeviceBitmap"
+    },
+    {
+      "ordinal": 34,
+      "rva": "0x877c0",
+      "name": "EngCreateDeviceSurface"
+    },
+    {
+      "ordinal": 35,
+      "rva": "0x2e2160",
+      "name": "EngCreateDriverObj"
+    },
+    {
+      "ordinal": 36,
+      "rva": "0x2d39e8",
+      "name": "EngCreateEvent"
+    },
+    {
+      "ordinal": 37,
+      "rva": "0x2cc368",
+      "name": "EngCreateFastMutex"
+    },
+    {
+      "ordinal": 38,
+      "rva": "0x874b8",
+      "name": "EngCreatePalette"
+    },
+    {
+      "ordinal": 39,
+      "rva": "0x2e2a90",
+      "name": "EngCreatePath"
+    },
+    {
+      "ordinal": 40,
+      "rva": "0x172b68",
+      "name": "EngCreateRectRgn"
+    },
+    {
+      "ordinal": 41,
+      "rva": "0x150810",
+      "name": "EngCreateRedirectionDeviceBitmap"
+    },
+    {
+      "ordinal": 42,
+      "rva": "0x18540c",
+      "name": "EngCreateSemaphore"
+    },
+    {
+      "ordinal": 43,
+      "rva": "0x2e3320",
+      "name": "EngCreateWnd"
+    },
+    {
+      "ordinal": 44,
+      "rva": "0x3edb3c",
+      "name": "EngDebugBreak",
+      "forwarder": "NTOSKRNL.DbgBreakPoint"
+    },
+    {
+      "ordinal": 45,
+      "rva": "0x2cc370",
+      "name": "EngDebugPrint"
+    },
+    {
+      "ordinal": 46,
+      "rva": "0x33e360",
+      "name": "EngDeleteClip"
+    },
+    {
+      "ordinal": 47,
+      "rva": "0x2e2210",
+      "name": "EngDeleteDriverObj"
+    },
+    {
+      "ordinal": 48,
+      "rva": "0x2d3a38",
+      "name": "EngDeleteEvent"
+    },
+    {
+      "ordinal": 49,
+      "rva": "0x2cc3ec",
+      "name": "EngDeleteFastMutex"
+    },
+    {
+      "ordinal": 50,
+      "rva": "0x2d3f4c",
+      "name": "EngDeleteFile"
+    },
+    {
+      "ordinal": 51,
+      "rva": "0xc48ac",
+      "name": "EngDeletePalette"
+    },
+    {
+      "ordinal": 52,
+      "rva": "0x2e2b04",
+      "name": "EngDeletePath"
+    },
+    {
+      "ordinal": 53,
+      "rva": "0x15291c",
+      "name": "EngDeleteRgn"
+    },
+    {
+      "ordinal": 54,
+      "rva": "0x2cc3f4",
+      "name": "EngDeleteSafeSemaphore"
+    },
+    {
+      "ordinal": 55,
+      "rva": "0x153df8",
+      "name": "EngDeleteSemaphore"
+    },
+    {
+      "ordinal": 56,
+      "rva": "0xc4360",
+      "name": "EngDeleteSurface"
+    },
+    {
+      "ordinal": 57,
+      "rva": "0x2e3764",
+      "name": "EngDeleteWnd"
+    },
+    {
+      "ordinal": 58,
+      "rva": "0x2cb6f4",
+      "name": "EngDeviceIoControl"
+    },
+    {
+      "ordinal": 59,
+      "rva": "0x2e4568",
+      "name": "EngDitherColor"
+    },
+    {
+      "ordinal": 60,
+      "rva": "0x2ce244",
+      "name": "EngDxIoctl"
+    },
+    {
+      "ordinal": 61,
+      "rva": "0x2e4738",
+      "name": "EngEnumForms"
+    },
+    {
+      "ordinal": 62,
+      "rva": "0x2d3bd8",
+      "name": "EngEqualRgn"
+    },
+    {
+      "ordinal": 63,
+      "rva": "0x152784",
+      "name": "EngEraseSurface"
+    },
+    {
+      "ordinal": 64,
+      "rva": "0x2e4768",
+      "name": "EngFileIoControl"
+    },
+    {
+      "ordinal": 65,
+      "rva": "0x2e47b8",
+      "name": "EngFileWrite"
+    },
+    {
+      "ordinal": 66,
+      "rva": "0x82b50",
+      "name": "EngFillPath"
+    },
+    {
+      "ordinal": 67,
+      "rva": "0x2e9a68",
+      "name": "EngFindImageProcAddress"
+    },
+    {
+      "ordinal": 68,
+      "rva": "0x2d3fc0",
+      "name": "EngFindResource"
+    },
+    {
+      "ordinal": 69,
+      "rva": "0xd0784",
+      "name": "EngFntCacheAlloc"
+    },
+    {
+      "ordinal": 70,
+      "rva": "0x2e9f60",
+      "name": "EngFntCacheFault"
+    },
+    {
+      "ordinal": 71,
+      "rva": "0xeb41c",
+      "name": "EngFntCacheLookUp"
+    },
+    {
+      "ordinal": 72,
+      "rva": "0x9b7bc",
+      "name": "EngFreeMem"
+    },
+    {
+      "ordinal": 73,
+      "rva": "0x2ea9e4",
+      "name": "EngFreeModule"
+    },
+    {
+      "ordinal": 74,
+      "rva": "0x2ce264",
+      "name": "EngFreePrivateUserMem"
+    },
+    {
+      "ordinal": 75,
+      "rva": "0x2cc44c",
+      "name": "EngFreeSectionMem"
+    },
+    {
+      "ordinal": 76,
+      "rva": "0xa40b4",
+      "name": "EngFreeUserMem"
+    },
+    {
+      "ordinal": 77,
+      "rva": "0xd1710",
+      "name": "EngGetCurrentCodePage"
+    },
+    {
+      "ordinal": 78,
+      "rva": "0x3edb53",
+      "name": "EngGetCurrentProcessId",
+      "forwarder": "NTOSKRNL.PsGetCurrentProcessId"
+    },
+    {
+      "ordinal": 79,
+      "rva": "0x3edb72",
+      "name": "EngGetCurrentThreadId",
+      "forwarder": "NTOSKRNL.PsGetCurrentThreadId"
+    },
+    {
+      "ordinal": 80,
+      "rva": "0x2eb8a0",
+      "name": "EngGetDriverName"
+    },
+    {
+      "ordinal": 81,
+      "rva": "0x2d3fec",
+      "name": "EngGetFileChangeTime"
+    },
+    {
+      "ordinal": 82,
+      "rva": "0x2d4110",
+      "name": "EngGetFilePath"
+    },
+    {
+      "ordinal": 83,
+      "rva": "0x2e4738",
+      "name": "EngGetForm"
+    },
+    {
+      "ordinal": 84,
+      "rva": "0x2cc498",
+      "name": "EngGetLastError"
+    },
+    {
+      "ordinal": 85,
+      "rva": "0x2e4738",
+      "name": "EngGetPrinter"
+    },
+    {
+      "ordinal": 86,
+      "rva": "0x2e4750",
+      "name": "EngGetPrinterData"
+    },
+    {
+      "ordinal": 87,
+      "rva": "0x2eb8b0",
+      "name": "EngGetPrinterDataFileName"
+    },
+    {
+      "ordinal": 88,
+      "rva": "0x2e4738",
+      "name": "EngGetPrinterDriver"
+    },
+    {
+      "ordinal": 89,
+      "rva": "0x3fefc",
+      "name": "EngGetProcessHandle"
+    },
+    {
+      "ordinal": 90,
+      "rva": "0x2d3c60",
+      "name": "EngGetRgnBox"
+    },
+    {
+      "ordinal": 91,
+      "rva": "0x153e00",
+      "name": "EngGetRgnData"
+    },
+    {
+      "ordinal": 92,
+      "rva": "0x2e47ec",
+      "name": "EngGetTickCount"
+    },
+    {
+      "ordinal": 93,
+      "rva": "0x2e4738",
+      "name": "EngGetType1FontList"
+    },
+    {
+      "ordinal": 94,
+      "rva": "0x1509c4",
+      "name": "EngGradientFill"
+    },
+    {
+      "ordinal": 95,
+      "rva": "0x2e9b94",
+      "name": "EngHangNotification"
+    },
+    {
+      "ordinal": 96,
+      "rva": "0x2cc4b8",
+      "name": "EngInitializeSafeSemaphore"
+    },
+    {
+      "ordinal": 97,
+      "rva": "0x2d3c94",
+      "name": "EngIntersectRgn"
+    },
+    {
+      "ordinal": 98,
+      "rva": "0x2ce284",
+      "name": "EngIsCddDeviceBitmap"
+    },
+    {
+      "ordinal": 99,
+      "rva": "0x18dce0",
+      "name": "EngIsSemaphoreOwned"
+    },
+    {
+      "ordinal": 100,
+      "rva": "0x173708",
+      "name": "EngIsSemaphoreOwnedByCurrentThread"
+    },
+    {
+      "ordinal": 101,
+      "rva": "0x185574",
+      "name": "EngIsSemaphoreSharedByCurrentThread"
+    },
+    {
+      "ordinal": 102,
+      "rva": "0x1ab92c",
+      "name": "EngLineTo"
+    },
+    {
+      "ordinal": 103,
+      "rva": "0x2e9cf8",
+      "name": "EngLoadImage"
+    },
+    {
+      "ordinal": 104,
+      "rva": "0x2eaaac",
+      "name": "EngLoadModule"
+    },
+    {
+      "ordinal": 105,
+      "rva": "0x2eaab4",
+      "name": "EngLoadModuleForWrite"
+    },
+    {
+      "ordinal": 106,
+      "rva": "0x2ce6ac",
+      "name": "EngLockDirectDrawSurface"
+    },
+    {
+      "ordinal": 107,
+      "rva": "0x2e2340",
+      "name": "EngLockDriverObj"
+    },
+    {
+      "ordinal": 108,
+      "rva": "0x9bf2c",
+      "name": "EngLockSurface"
+    },
+    {
+      "ordinal": 109,
+      "rva": "0x1ebb00",
+      "name": "EngLpkInstalled"
+    },
+    {
+      "ordinal": 110,
+      "rva": "0x2d3a58",
+      "name": "EngMapEvent"
+    },
+    {
+      "ordinal": 111,
+      "rva": "0x2eaac4",
+      "name": "EngMapFile"
+    },
+    {
+      "ordinal": 112,
+      "rva": "0x2eab50",
+      "name": "EngMapFontFile"
+    },
+    {
+      "ordinal": 113,
+      "rva": "0x2eab60",
+      "name": "EngMapFontFileFD"
+    },
+    {
+      "ordinal": 114,
+      "rva": "0x2eab6c",
+      "name": "EngMapModule"
+    },
+    {
+      "ordinal": 115,
+      "rva": "0x2cc4fc",
+      "name": "EngMapSection"
+    },
+    {
+      "ordinal": 116,
+      "rva": "0x8a434",
+      "name": "EngMarkBandingSurface"
+    },
+    {
+      "ordinal": 117,
+      "rva": "0x14f964",
+      "name": "EngModifySurface"
+    },
+    {
+      "ordinal": 118,
+      "rva": "0x2ed838",
+      "name": "EngMovePointer"
+    },
+    {
+      "ordinal": 119,
+      "rva": "0x2a150",
+      "name": "EngMulDiv"
+    },
+    {
+      "ordinal": 120,
+      "rva": "0x2cc5e8",
+      "name": "EngMultiByteToUnicodeN"
+    },
+    {
+      "ordinal": 121,
+      "rva": "0x193104",
+      "name": "EngMultiByteToWideChar"
+    },
+    {
+      "ordinal": 122,
+      "rva": "0x12d90c",
+      "name": "EngNineGrid"
+    },
+    {
+      "ordinal": 123,
+      "rva": "0x2d3d00",
+      "name": "EngOffsetRgn"
+    },
+    {
+      "ordinal": 124,
+      "rva": "0x7f774",
+      "name": "EngPaint"
+    },
+    {
+      "ordinal": 125,
+      "rva": "0x2f03e4",
+      "name": "EngPlgBlt"
+    },
+    {
+      "ordinal": 126,
+      "rva": "0x2cc5f8",
+      "name": "EngProbeForRead"
+    },
+    {
+      "ordinal": 127,
+      "rva": "0x3edb90",
+      "name": "EngProbeForReadAndWrite",
+      "forwarder": "NTOSKRNL.ProbeForWrite"
+    },
+    {
+      "ordinal": 128,
+      "rva": "0x2eb8b8",
+      "name": "EngQueryDeviceAttribute"
+    },
+    {
+      "ordinal": 129,
+      "rva": "0x2d2eb0",
+      "name": "EngQueryLocalTime"
+    },
+    {
+      "ordinal": 130,
+      "rva": "0x2e238c",
+      "name": "EngQueryPalette"
+    },
+    {
+      "ordinal": 131,
+      "rva": "0x2cc630",
+      "name": "EngQueryPerformanceCounter"
+    },
+    {
+      "ordinal": 132,
+      "rva": "0x2cc64c",
+      "name": "EngQueryPerformanceFrequency"
+    },
+    {
+      "ordinal": 133,
+      "rva": "0x2cc65c",
+      "name": "EngQuerySystemAttribute"
+    },
+    {
+      "ordinal": 134,
+      "rva": "0x1868d8",
+      "name": "EngQueryW32kCddInterface"
+    },
+    {
+      "ordinal": 135,
+      "rva": "0x2d3afc",
+      "name": "EngReadStateEvent"
+    },
+    {
+      "ordinal": 136,
+      "rva": "0x2d3d3c",
+      "name": "EngRectInRgn"
+    },
+    {
+      "ordinal": 137,
+      "rva": "0x1782b0",
+      "name": "EngReleaseFastMutex"
+    },
+    {
+      "ordinal": 138,
+      "rva": "0x27c8",
+      "name": "EngReleaseSemaphore"
+    },
+    {
+      "ordinal": 139,
+      "rva": "0x39ea0",
+      "name": "EngRestoreFloatingPointState"
+    },
+    {
+      "ordinal": 140,
+      "rva": "0x2e9db0",
+      "name": "EngSaveFloatingPointState"
+    },
+    {
+      "ordinal": 141,
+      "rva": "0x2cc720",
+      "name": "EngSecureMem"
+    },
+    {
+      "ordinal": 142,
+      "rva": "0x2d3b0c",
+      "name": "EngSetEvent"
+    },
+    {
+      "ordinal": 143,
+      "rva": "0x2bb50",
+      "name": "EngSetLastError"
+    },
+    {
+      "ordinal": 144,
+      "rva": "0x2ed860",
+      "name": "EngSetPointerShape"
+    },
+    {
+      "ordinal": 145,
+      "rva": "0x3fefc",
+      "name": "EngSetPointerTag"
+    },
+    {
+      "ordinal": 146,
+      "rva": "0x2e4750",
+      "name": "EngSetPrinterData"
+    },
+    {
+      "ordinal": 147,
+      "rva": "0x1529dc",
+      "name": "EngSetRectRgn"
+    },
+    {
+      "ordinal": 148,
+      "rva": "0x2f1b50",
+      "name": "EngSort"
+    },
+    {
+      "ordinal": 149,
+      "rva": "0x3cbb0",
+      "name": "EngStretchBlt"
+    },
+    {
+      "ordinal": 150,
+      "rva": "0xad554",
+      "name": "EngStretchBltROP"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0x1afe44",
+      "name": "EngStrokeAndFillPath"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0x1ad660",
+      "name": "EngStrokePath"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0x2d3d70",
+      "name": "EngSubtractRgn"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0xae4a0",
+      "name": "EngTextOut"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0xdd280",
+      "name": "EngTransparentBlt"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0x2cc738",
+      "name": "EngUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0x2d3dcc",
+      "name": "EngUnionRgn"
+    },
+    {
+      "ordinal": 158,
+      "rva": "0x2e9dc4",
+      "name": "EngUnloadImage"
+    },
+    {
+      "ordinal": 159,
+      "rva": "0x2ce6ac",
+      "name": "EngUnlockDirectDrawSurface"
+    },
+    {
+      "ordinal": 160,
+      "rva": "0x2e2364",
+      "name": "EngUnlockDriverObj"
+    },
+    {
+      "ordinal": 161,
+      "rva": "0xa0e30",
+      "name": "EngUnlockSurface"
+    },
+    {
+      "ordinal": 162,
+      "rva": "0x2d3b24",
+      "name": "EngUnmapEvent"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0x2eab78",
+      "name": "EngUnmapFile"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x2eabcc",
+      "name": "EngUnmapFontFile"
+    },
+    {
+      "ordinal": 165,
+      "rva": "0x4858",
+      "name": "EngUnmapFontFileFD"
+    },
+    {
+      "ordinal": 166,
+      "rva": "0x3edba7",
+      "name": "EngUnsecureMem",
+      "forwarder": "NTOSKRNL.MmUnsecureVirtualMemory"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0xf1174",
+      "name": "EngUpdateDeviceSurface"
+    },
+    {
+      "ordinal": 168,
+      "rva": "0x2d3b54",
+      "name": "EngWaitForSingleObject"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0x16dca0",
+      "name": "EngWideCharToMultiByte"
+    },
+    {
+      "ordinal": 170,
+      "rva": "0x2e4738",
+      "name": "EngWritePrinter"
+    },
+    {
+      "ordinal": 171,
+      "rva": "0x2d3e28",
+      "name": "EngXorRgn"
+    },
+    {
+      "ordinal": 172,
+      "rva": "0x2f6700",
+      "name": "FONTOBJ_cGetAllGlyphHandles"
+    },
+    {
+      "ordinal": 173,
+      "rva": "0x2f6740",
+      "name": "FONTOBJ_cGetGlyphs"
+    },
+    {
+      "ordinal": 174,
+      "rva": "0x2f67b0",
+      "name": "FONTOBJ_pQueryGlyphAttrs"
+    },
+    {
+      "ordinal": 175,
+      "rva": "0x2f6804",
+      "name": "FONTOBJ_pfdg"
+    },
+    {
+      "ordinal": 176,
+      "rva": "0xb38e4",
+      "name": "FONTOBJ_pifi"
+    },
+    {
+      "ordinal": 177,
+      "rva": "0x2f680c",
+      "name": "FONTOBJ_pjOpenTypeTablePointer"
+    },
+    {
+      "ordinal": 178,
+      "rva": "0x2f6844",
+      "name": "FONTOBJ_pvTrueTypeFontFile"
+    },
+    {
+      "ordinal": 179,
+      "rva": "0x2f6880",
+      "name": "FONTOBJ_pwszFontFilePaths"
+    },
+    {
+      "ordinal": 180,
+      "rva": "0x2f68c0",
+      "name": "FONTOBJ_pxoGetXform"
+    },
+    {
+      "ordinal": 181,
+      "rva": "0x2f68d0",
+      "name": "FONTOBJ_vGetInfo"
+    },
+    {
+      "ordinal": 182,
+      "rva": "0x2c0668",
+      "name": "HT_ComputeRGBGammaTable"
+    },
+    {
+      "ordinal": 183,
+      "rva": "0x2c0960",
+      "name": "HT_Get8BPPFormatPalette"
+    },
+    {
+      "ordinal": 184,
+      "rva": "0x75e60",
+      "name": "HT_Get8BPPMaskPalette"
+    },
+    {
+      "ordinal": 185,
+      "rva": "0x2ce6ac",
+      "name": "HeapVidMemAllocAligned"
+    },
+    {
+      "ordinal": 186,
+      "rva": "0x2f72b8",
+      "name": "PALOBJ_cGetColors"
+    },
+    {
+      "ordinal": 187,
+      "rva": "0x2e2b24",
+      "name": "PATHOBJ_bCloseFigure"
+    },
+    {
+      "ordinal": 188,
+      "rva": "0xb1d9c",
+      "name": "PATHOBJ_bEnum"
+    },
+    {
+      "ordinal": 189,
+      "rva": "0x2f7300",
+      "name": "PATHOBJ_bEnumClipLines"
+    },
+    {
+      "ordinal": 190,
+      "rva": "0x2e2b2c",
+      "name": "PATHOBJ_bMoveTo"
+    },
+    {
+      "ordinal": 191,
+      "rva": "0x1c8460",
+      "name": "PATHOBJ_bPolyBezierTo"
+    },
+    {
+      "ordinal": 192,
+      "rva": "0x1c85f0",
+      "name": "PATHOBJ_bPolyLineTo"
+    },
+    {
+      "ordinal": 193,
+      "rva": "0x1ad440",
+      "name": "PATHOBJ_vEnumStart"
+    },
+    {
+      "ordinal": 194,
+      "rva": "0x2f732c",
+      "name": "PATHOBJ_vEnumStartClipLines"
+    },
+    {
+      "ordinal": 195,
+      "rva": "0x1d0ce0",
+      "name": "PATHOBJ_vGetBounds"
+    },
+    {
+      "ordinal": 196,
+      "rva": "0x3edbc8",
+      "name": "RtlAnsiCharToUnicodeChar",
+      "forwarder": "NTOSKRNL.RtlAnsiCharToUnicodeChar"
+    },
+    {
+      "ordinal": 197,
+      "rva": "0x3edbea",
+      "name": "RtlCaptureContext",
+      "forwarder": "NTOSKRNL.RtlCaptureContext"
+    },
+    {
+      "ordinal": 198,
+      "rva": "0x3edc05",
+      "name": "RtlCopyMemory",
+      "forwarder": "NTOSKRNL.RtlCopyMemory"
+    },
+    {
+      "ordinal": 199,
+      "rva": "0x3edc1c",
+      "name": "RtlCopyMemoryNonTemporal",
+      "forwarder": "NTOSKRNL.RtlCopyMemoryNonTemporal"
+    },
+    {
+      "ordinal": 200,
+      "rva": "0x3edc3e",
+      "name": "RtlFillMemory",
+      "forwarder": "NTOSKRNL.RtlFillMemory"
+    },
+    {
+      "ordinal": 201,
+      "rva": "0x3edc55",
+      "name": "RtlLookupFunctionEntry",
+      "forwarder": "NTOSKRNL.RtlLookupFunctionEntry"
+    },
+    {
+      "ordinal": 202,
+      "rva": "0x3edc75",
+      "name": "RtlMoveMemory",
+      "forwarder": "NTOSKRNL.RtlMoveMemory"
+    },
+    {
+      "ordinal": 203,
+      "rva": "0x3edc8c",
+      "name": "RtlMultiByteToUnicodeN",
+      "forwarder": "NTOSKRNL.RtlMultiByteToUnicodeN"
+    },
+    {
+      "ordinal": 204,
+      "rva": "0x3edcac",
+      "name": "RtlPcToFileHeader",
+      "forwarder": "NTOSKRNL.RtlPcToFileHeader"
+    },
+    {
+      "ordinal": 205,
+      "rva": "0x3edcc7",
+      "name": "RtlRaiseException",
+      "forwarder": "NTOSKRNL.RtlRaiseException"
+    },
+    {
+      "ordinal": 206,
+      "rva": "0x3edce2",
+      "name": "RtlRestoreContext",
+      "forwarder": "NTOSKRNL.RtlRestoreContext"
+    },
+    {
+      "ordinal": 207,
+      "rva": "0x3edcfd",
+      "name": "RtlUnicodeToMultiByteN",
+      "forwarder": "NTOSKRNL.RtlUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 208,
+      "rva": "0x3edd1d",
+      "name": "RtlUnicodeToMultiByteSize",
+      "forwarder": "NTOSKRNL.RtlUnicodeToMultiByteSize"
+    },
+    {
+      "ordinal": 209,
+      "rva": "0x3edd40",
+      "name": "RtlUnwind",
+      "forwarder": "NTOSKRNL.RtlUnwind"
+    },
+    {
+      "ordinal": 210,
+      "rva": "0x3edd53",
+      "name": "RtlUnwindEx",
+      "forwarder": "NTOSKRNL.RtlUnwindEx"
+    },
+    {
+      "ordinal": 211,
+      "rva": "0x3edd68",
+      "name": "RtlUpcaseUnicodeChar",
+      "forwarder": "NTOSKRNL.RtlUpcaseUnicodeChar"
+    },
+    {
+      "ordinal": 212,
+      "rva": "0x3edd86",
+      "name": "RtlUpcaseUnicodeToMultiByteN",
+      "forwarder": "NTOSKRNL.RtlUpcaseUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 213,
+      "rva": "0x3eddac",
+      "name": "RtlVirtualUnwind",
+      "forwarder": "NTOSKRNL.RtlVirtualUnwind"
+    },
+    {
+      "ordinal": 214,
+      "rva": "0x3eddc6",
+      "name": "RtlZeroMemory",
+      "forwarder": "NTOSKRNL.RtlZeroMemory"
+    },
+    {
+      "ordinal": 215,
+      "rva": "0xb3ea0",
+      "name": "STROBJ_bEnum"
+    },
+    {
+      "ordinal": 216,
+      "rva": "0x2f8990",
+      "name": "STROBJ_bEnumPositionsOnly"
+    },
+    {
+      "ordinal": 217,
+      "rva": "0x2f89b4",
+      "name": "STROBJ_bGetAdvanceWidths"
+    },
+    {
+      "ordinal": 218,
+      "rva": "0x2f36a8",
+      "name": "STROBJ_dwGetCodePage"
+    },
+    {
+      "ordinal": 219,
+      "rva": "0x2f36b0",
+      "name": "STROBJ_fxBreakExtra"
+    },
+    {
+      "ordinal": 220,
+      "rva": "0x2f36c4",
+      "name": "STROBJ_fxCharacterExtra"
+    },
+    {
+      "ordinal": 221,
+      "rva": "0x2f8a80",
+      "name": "STROBJ_vEnumStart"
+    },
+    {
+      "ordinal": 222,
+      "rva": "0xb7fdc",
+      "name": "VidMemFree"
+    },
+    {
+      "ordinal": 223,
+      "rva": "0x68684",
+      "name": "W32pArgumentTable"
+    },
+    {
+      "ordinal": 224,
+      "rva": "0x68680",
+      "name": "W32pServiceLimit"
+    },
+    {
+      "ordinal": 225,
+      "rva": "0x66200",
+      "name": "W32pServiceTable"
+    },
+    {
+      "ordinal": 226,
+      "rva": "0x16d910",
+      "name": "WNDOBJ_bEnum"
+    },
+    {
+      "ordinal": 227,
+      "rva": "0x2e3d20",
+      "name": "WNDOBJ_cEnumStart"
+    },
+    {
+      "ordinal": 228,
+      "rva": "0x2e3d40",
+      "name": "WNDOBJ_vSetConsumer"
+    },
+    {
+      "ordinal": 229,
+      "rva": "0x2f8a90",
+      "name": "XFORMOBJ_bApplyXform"
+    },
+    {
+      "ordinal": 230,
+      "rva": "0x2f8c1c",
+      "name": "XFORMOBJ_iGetFloatObjXform"
+    },
+    {
+      "ordinal": 231,
+      "rva": "0x4704",
+      "name": "XFORMOBJ_iGetXform"
+    },
+    {
+      "ordinal": 232,
+      "rva": "0x2f8c70",
+      "name": "XLATEOBJ_cGetPalette"
+    },
+    {
+      "ordinal": 233,
+      "rva": "0x2cbeb0",
+      "name": "XLATEOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 234,
+      "rva": "0x9d2f0",
+      "name": "XLATEOBJ_iXlate"
+    },
+    {
+      "ordinal": 235,
+      "rva": "0x2f8d0c",
+      "name": "XLATEOBJ_piVector"
+    },
+    {
+      "ordinal": 236,
+      "rva": "0x3edddd",
+      "name": "__C_specific_handler",
+      "forwarder": "NTOSKRNL.__C_specific_handler"
+    },
+    {
+      "ordinal": 237,
+      "rva": "0x3eddfb",
+      "name": "__chkstk",
+      "forwarder": "NTOSKRNL.__chkstk"
+    },
+    {
+      "ordinal": 238,
+      "rva": "0x3ede0d",
+      "name": "_itoa",
+      "forwarder": "NTOSKRNL._itoa"
+    },
+    {
+      "ordinal": 239,
+      "rva": "0x3ede1c",
+      "name": "_itow",
+      "forwarder": "NTOSKRNL._itow"
+    },
+    {
+      "ordinal": 240,
+      "rva": "0x3ede2b",
+      "name": "_local_unwind",
+      "forwarder": "NTOSKRNL._local_unwind"
+    },
+    {
+      "ordinal": 241,
+      "rva": "0x3ede42",
+      "name": "_setjmp",
+      "forwarder": "NTOSKRNL._setjmp"
+    },
+    {
+      "ordinal": 242,
+      "rva": "0x3ede53",
+      "name": "_setjmpex",
+      "forwarder": "NTOSKRNL._setjmpex"
+    },
+    {
+      "ordinal": 243,
+      "rva": "0x3ede66",
+      "name": "longjmp",
+      "forwarder": "NTOSKRNL.longjmp"
+    },
+    {
+      "ordinal": 244,
+      "rva": "0x58b20",
+      "name": "memcmp"
+    },
+    {
+      "ordinal": 245,
+      "rva": "0x70140",
+      "name": "memcpy"
+    },
+    {
+      "ordinal": 246,
+      "rva": "0x70140",
+      "name": "memmove"
+    },
+    {
+      "ordinal": 247,
+      "rva": "0x6b5c0",
+      "name": "memset"
+    }
+  ],
+  "ntfsSourcePath": "Windows/System32/win32k.sys"
+}

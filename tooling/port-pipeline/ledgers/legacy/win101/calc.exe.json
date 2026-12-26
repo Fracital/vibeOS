@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "CALC.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/CALC.EXE",
+  "size": 24992,
+  "sha256": "f4a59c1c1d142257a7714a56ef5d2d1b3e11be3e99228809c631e8976f64cfe2",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "1:225c",
+    "initialStack": "2:0",
+    "segmentCount": 2,
+    "moduleRefCount": 3,
+    "moduleName": "CALC",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.414Z"
+}

@@ -1,0 +1,12 @@
+{
+  "binary": "script.fon",
+  "source_file": "SCRIPT.FON",
+  "sha256": "362926439c38808e0c2516838a730526f2201329e651a16c4ff0121dc61c9c3e",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 0.44,
+  "ida_version": "9.4",
+  "functions": []
+}

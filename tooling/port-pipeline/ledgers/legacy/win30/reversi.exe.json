@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "reversi.exe",
+  "guestPath": "WINDOWS/REVERSI.EXE",
+  "size": 16688,
+  "sha256": "a9e319c8f479d1568beec03858fdbb27c71747b2bbed6cd7c9f5e2daa23b40e9",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "reversi.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

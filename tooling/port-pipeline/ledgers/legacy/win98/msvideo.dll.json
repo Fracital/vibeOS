@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "MSVIDEO.DLL",
+  "guestPath": "WINDOWS/SYSTEM/MSVIDEO.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-008.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/MSVIDEO.DLL",
+  "size": 113648,
+  "sha256": "62b5c272150d7c01404eb73b04b30c9c3d6a551562777d5b2e674a655e80f222",
+  "format": "NE",
+  "header": {
+    "neOffset": 128,
+    "linkerVersion": "5.60",
+    "flags": "0x8309",
+    "isLibrary": true,
+    "targetOs": 2,
+    "exeFlags": "0x8",
+    "expectedWinVer": "0x400",
+    "entryPoint": "1:0",
+    "initialStack": "0:0",
+    "segmentCount": 11,
+    "moduleRefCount": 9,
+    "moduleName": "MSVIDEO",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER",
+      "VER",
+      "KEYBOARD",
+      "MMSYSTEM",
+      "SHELL",
+      "COMMCTRL",
+      "DCIMAN"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.572Z"
+}

@@ -1,0 +1,454 @@
+{
+  "binary": "control.exe",
+  "source_file": "CONTROL.EXE",
+  "sha256": "c67237a35240a8c1c47da2e9bd4496a555ef2ad5863672ec2f815cfc29dd5f5c",
+  "machine": "NE",
+  "entry_ea": "0x15ec",
+  "segment_count": 14,
+  "function_count": 63,
+  "analysis_seconds": 3.58,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x778",
+      "size": 31,
+      "name": "MOUSEDLG",
+      "insn_count": 13,
+      "cfg_hash": "3386766b090a22f6"
+    },
+    {
+      "va": "0x8b5",
+      "size": 54,
+      "name": "ABOUTDLG",
+      "insn_count": 22,
+      "cfg_hash": "146efcd9c9cfcd21"
+    },
+    {
+      "va": "0xe14",
+      "size": 3,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x10a3",
+      "size": 35,
+      "name": "CONTROL_35",
+      "insn_count": 16,
+      "cfg_hash": "e1bd6f2ae03dc961"
+    },
+    {
+      "va": "0x1351",
+      "size": 50,
+      "name": "CONTROL_36",
+      "insn_count": 23,
+      "cfg_hash": "d6c6e3e3d5c8d705"
+    },
+    {
+      "va": "0x13a8",
+      "size": 63,
+      "name": "CONTROL_37",
+      "insn_count": 29,
+      "cfg_hash": "a93cb886aec7a9c2"
+    },
+    {
+      "va": "0x13e7",
+      "size": 75,
+      "name": "CONTROL_33",
+      "insn_count": 30,
+      "cfg_hash": "39ac1f9ae290f88a"
+    },
+    {
+      "va": "0x147a",
+      "size": 214,
+      "name": "CONTROL_38",
+      "insn_count": 73,
+      "cfg_hash": "32e6fb743d59b56e"
+    },
+    {
+      "va": "0x157b",
+      "size": 66,
+      "name": "CONTROL_42",
+      "insn_count": 30,
+      "cfg_hash": "affde3c4430d36b6"
+    },
+    {
+      "va": "0x15ec",
+      "size": 58,
+      "name": "start",
+      "insn_count": 15,
+      "cfg_hash": "87506e8feedb20af"
+    },
+    {
+      "va": "0x1834",
+      "size": 1,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x1840",
+      "size": 213,
+      "name": "CONTROL_24",
+      "insn_count": 72,
+      "cfg_hash": "bb4f42ecb17553f8"
+    },
+    {
+      "va": "0x2000",
+      "size": 301,
+      "name": "CONTROL_26",
+      "insn_count": 84,
+      "cfg_hash": "669dd24add82fdba"
+    },
+    {
+      "va": "0x214e",
+      "size": 223,
+      "name": "CONTROL_30",
+      "insn_count": 116,
+      "cfg_hash": "d50a0ac882fafc8a"
+    },
+    {
+      "va": "0x222d",
+      "size": 23,
+      "name": "CONTROL_27",
+      "insn_count": 11,
+      "cfg_hash": "7f28558630273f38"
+    },
+    {
+      "va": "0x23a3",
+      "size": 73,
+      "name": "CONTROL_29",
+      "insn_count": 26,
+      "cfg_hash": "f44750e3498fba07"
+    },
+    {
+      "va": "0x23ec",
+      "size": 24,
+      "name": "CONTROL_28",
+      "insn_count": 12,
+      "cfg_hash": "c23cb5137a624dcc"
+    },
+    {
+      "va": "0x275c",
+      "size": 3,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x27b0",
+      "size": 68,
+      "name": "ADDPRT10DLG",
+      "insn_count": 21,
+      "cfg_hash": "eac9494832a1dca0"
+    },
+    {
+      "va": "0x27f4",
+      "size": 68,
+      "name": "ADDFONT10DLG",
+      "insn_count": 29,
+      "cfg_hash": "82437d9f5073d484"
+    },
+    {
+      "va": "0x2b62",
+      "size": 77,
+      "name": "ADDPRT20DLG",
+      "insn_count": 31,
+      "cfg_hash": "bf4b236173ac1b58"
+    },
+    {
+      "va": "0x2baf",
+      "size": 77,
+      "name": "ADDFONT20DLG",
+      "insn_count": 20,
+      "cfg_hash": "2910deaa1057c739"
+    },
+    {
+      "va": "0x32e3",
+      "size": 68,
+      "name": "ADDPRT30DLG",
+      "insn_count": 19,
+      "cfg_hash": "9b4b640f0edd67f6"
+    },
+    {
+      "va": "0x3327",
+      "size": 68,
+      "name": "ADDFONT30DLG",
+      "insn_count": 28,
+      "cfg_hash": "a26e532d83531f23"
+    },
+    {
+      "va": "0x3758",
+      "size": 3,
+      "name": "nullsub_4",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x396f",
+      "size": 77,
+      "name": "DELPRT10DLG",
+      "insn_count": 20,
+      "cfg_hash": "2910deaa1057c739"
+    },
+    {
+      "va": "0x39bc",
+      "size": 77,
+      "name": "DELFONT10DLG",
+      "insn_count": 20,
+      "cfg_hash": "2910deaa1057c739"
+    },
+    {
+      "va": "0x3fac",
+      "size": 74,
+      "name": "DELPRT20DLG",
+      "insn_count": 19,
+      "cfg_hash": "aefbabd7be5d6cd7"
+    },
+    {
+      "va": "0x3ff6",
+      "size": 74,
+      "name": "DELFONT20DLG",
+      "insn_count": 19,
+      "cfg_hash": "aefbabd7be5d6cd7"
+    },
+    {
+      "va": "0x4b60",
+      "size": 85,
+      "name": "CONTROL_44",
+      "insn_count": 37,
+      "cfg_hash": "c36b03151962f87c"
+    },
+    {
+      "va": "0x5026",
+      "size": 90,
+      "name": "CONTROL_47",
+      "insn_count": 34,
+      "cfg_hash": "b1efacd212b900bd"
+    },
+    {
+      "va": "0x5080",
+      "size": 46,
+      "name": "CONTROL_43",
+      "insn_count": 26,
+      "cfg_hash": "d81d18458319c935"
+    },
+    {
+      "va": "0x50ae",
+      "size": 40,
+      "name": "CONTROL_45",
+      "insn_count": 24,
+      "cfg_hash": "0c855f2b9a125be3"
+    },
+    {
+      "va": "0x50d6",
+      "size": 34,
+      "name": "CONTROL_49",
+      "insn_count": 20,
+      "cfg_hash": "dd21a00d6c453a33"
+    },
+    {
+      "va": "0x5230",
+      "size": 34,
+      "name": "CONNECTDLG",
+      "insn_count": 13,
+      "cfg_hash": "dca8b012462f39af"
+    },
+    {
+      "va": "0x5f64",
+      "size": 3,
+      "name": "nullsub_5",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x635e",
+      "size": 88,
+      "name": "COMMDLG",
+      "insn_count": 14,
+      "cfg_hash": "989524c3cee4e6a3"
+    },
+    {
+      "va": "0x6920",
+      "size": 26,
+      "name": "COLORDLG",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x69f0",
+      "size": 3,
+      "name": "nullsub_6",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x8288",
+      "size": 3,
+      "name": "nullsub_7",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x8290",
+      "size": 97,
+      "name": "COUNTRYDLG",
+      "insn_count": 20,
+      "cfg_hash": "d29b9c68f2d0c1d0"
+    },
+    {
+      "va": "0x9621",
+      "size": 97,
+      "name": "CONTROL_40",
+      "insn_count": 43,
+      "cfg_hash": "73696d5f10faa309"
+    },
+    {
+      "va": "0xa4f1",
+      "size": 1,
+      "name": "LOCALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa4f3",
+      "size": 1,
+      "name": "LOCALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa4fd",
+      "size": 1,
+      "name": "WAITEVENT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa503",
+      "size": 1,
+      "name": "GETPROFILEINT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa505",
+      "size": 1,
+      "name": "WRITEPROFILESTRING",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa50f",
+      "size": 1,
+      "name": "LSTRCPY",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa512",
+      "size": 1,
+      "name": "INITTASK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa513",
+      "size": 1,
+      "name": "GETTEMPDRIVE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa520",
+      "size": 1,
+      "name": "SETBKCOLOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa525",
+      "size": 1,
+      "name": "PATBLT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa529",
+      "size": 1,
+      "name": "SELECTOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa52e",
+      "size": 1,
+      "name": "GETSTOCKOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa551",
+      "size": 1,
+      "name": "REGISTERCLASS",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa555",
+      "size": 1,
+      "name": "RELEASEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa559",
+      "size": 1,
+      "name": "COPYRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa55a",
+      "size": 1,
+      "name": "PTINRECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa55f",
+      "size": 1,
+      "name": "DIALOGBOX",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa571",
+      "size": 1,
+      "name": "SENDMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa581",
+      "size": 1,
+      "name": "LOADCURSOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa582",
+      "size": 1,
+      "name": "LOADICON",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0xa591",
+      "size": 1,
+      "name": "OEMTOANSI",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

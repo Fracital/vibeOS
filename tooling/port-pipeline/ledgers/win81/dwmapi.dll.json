@@ -1,0 +1,912 @@
+{
+  "schemaVersion": 2,
+  "binary": "dwmapi.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win81/pe/dwmapi.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:01.244Z",
+  "pe": {
+    "sha256": "ba72794a899bdb27019bc6ede22d0b4a4f4b296779d049f324985a2f8102f952",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1414545482,
+    "sizeOfImage": 135168,
+    "imageBase": "0x180000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 38
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 38,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 1,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 147,
+    "exports": 77
+  },
+  "functions": [
+    {
+      "name": "DllCanUnloadNow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllCanUnloadNow()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllGetClassObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllGetClassObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmAttachMilContent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmAttachMilContent()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmDefWindowProc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmDefWindowProc()",
+      "isWndProc": true
+    },
+    {
+      "name": "DwmDetachMilContent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmDetachMilContent()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmEnableBlurBehindWindow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmEnableBlurBehindWindow()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmEnableComposition",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmEnableComposition()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmEnableMMCSS",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmEnableMMCSS()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmExtendFrameIntoClientArea",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmExtendFrameIntoClientArea()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmFlush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmFlush()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmGetColorizationColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmGetColorizationColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmGetCompositionTimingInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmGetCompositionTimingInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmGetGraphicsStreamClient",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmGetGraphicsStreamClient()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmGetGraphicsStreamTransformHint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmGetGraphicsStreamTransformHint()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmGetTransportAttributes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmGetTransportAttributes()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmGetWindowAttribute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmGetWindowAttribute()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmInvalidateIconicBitmaps",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmInvalidateIconicBitmaps()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmIsCompositionEnabled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmIsCompositionEnabled()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmModifyPreviousDxFrameDuration",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmModifyPreviousDxFrameDuration()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmQueryThumbnailSourceSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmQueryThumbnailSourceSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmRegisterThumbnail",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmRegisterThumbnail()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmRenderGesture",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmRenderGesture()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmSetDxFrameDuration",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmSetDxFrameDuration()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmSetIconicLivePreviewBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmSetIconicLivePreviewBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmSetIconicThumbnail",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmSetIconicThumbnail()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmSetPresentParameters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmSetPresentParameters()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmSetWindowAttribute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmSetWindowAttribute()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmShowContact",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmShowContact()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmTetherContact",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmTetherContact()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmTransitionOwnedWindow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmTransitionOwnedWindow()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmUnregisterThumbnail",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmUnregisterThumbnail()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmUpdateThumbnailProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmUpdateThumbnailProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmpAllocateSecurityDescriptor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmpAllocateSecurityDescriptor()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmpDxGetWindowSharedSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmpDxGetWindowSharedSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmpDxUpdateWindowSharedSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmpDxUpdateWindowSharedSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmpDxgiIsThreadDesktopComposited",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmpDxgiIsThreadDesktopComposited()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmpFreeSecurityDescriptor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmpFreeSecurityDescriptor()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmpRenderFlick",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmpRenderFlick()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_vsnwprintf",
+        "__CxxFrameHandler3",
+        "floorf",
+        "memcpy",
+        "_initterm",
+        "malloc",
+        "free",
+        "_amsg_exit",
+        "_XcptFilter",
+        "_onexit",
+        "__C_specific_handler",
+        "__dllonexit",
+        "_unlock",
+        "_lock",
+        "_purecall",
+        "wcsrchr",
+        "memset"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlVirtualUnwind",
+        "RtlLookupFunctionEntry",
+        "RtlCaptureContext",
+        "NtRequestWaitReplyPort",
+        "NtConnectPort",
+        "NtRequestPort",
+        "RtlInitUnicodeString",
+        "DbgPrompt",
+        "NtQuerySystemInformation",
+        "NtCreateSection",
+        "NtUnmapViewOfSection",
+        "NtMapViewOfSection",
+        "RtlCaptureStackBackTrace",
+        "DbgPrintEx",
+        "WinSqmIsOptedIn",
+        "SbSelectProcedure",
+        "RtlEnumerateGenericTableWithoutSplaying",
+        "RtlDeleteElementGenericTable",
+        "RtlInsertElementGenericTable",
+        "RtlNumberGenericTableElements",
+        "RtlLookupElementGenericTable",
+        "RtlInitializeGenericTable",
+        "#1",
+        "RtlFreeSid",
+        "RtlFreeHeap",
+        "RtlSetDaclSecurityDescriptor",
+        "RtlAddAccessAllowedAce",
+        "RtlCreateAcl",
+        "RtlCreateSecurityDescriptor",
+        "RtlAllocateHeap",
+        "RtlLengthSid",
+        "RtlAllocateAndInitializeSid",
+        "EtwEventWrite",
+        "WinSqmAddToStream",
+        "EtwEventUnregister",
+        "EtwEventRegister"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetProcAddress",
+        "GetModuleFileNameW",
+        "GetModuleHandleW",
+        "DisableThreadLibraryCalls"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "InitializeCriticalSection",
+        "DeleteCriticalSection",
+        "OpenEventW",
+        "AcquireSRWLockExclusive",
+        "AcquireSRWLockShared",
+        "ReleaseSRWLockShared",
+        "Sleep",
+        "WaitForSingleObject",
+        "LeaveCriticalSection",
+        "EnterCriticalSection",
+        "CreateEventW",
+        "ReleaseSRWLockExclusive"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-1.dll",
+      "functions": [
+        "GetLastError",
+        "SetUnhandledExceptionFilter",
+        "UnhandledExceptionFilter",
+        "SetLastError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-2-0.dll",
+      "functions": [
+        "HeapFree",
+        "GetProcessHeap",
+        "HeapReAlloc",
+        "HeapAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegSetValueExW",
+        "RegCreateKeyExW",
+        "RegCloseKey",
+        "RegOpenKeyExW",
+        "RegGetValueW",
+        "RegQueryValueExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-2.dll",
+      "functions": [
+        "GetCurrentProcess",
+        "ExitProcess",
+        "GetCurrentThreadId",
+        "TerminateProcess",
+        "TerminateThread",
+        "GetCurrentThread",
+        "GetCurrentProcessId"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-1.dll",
+      "functions": [
+        "IsDebuggerPresent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-1.dll",
+      "functions": [
+        "GetSystemTimeAsFileTime",
+        "GetTickCount"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-1.dll",
+      "functions": [
+        "MulDiv"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-wow64-l1-1-0.dll",
+      "functions": [
+        "IsWow64Process"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "SetWindowCompositionTransition",
+        "UpdateDefaultDesktopThumbnail",
+        "GetShellWindow",
+        "GetWindow",
+        "DwmGetDxSharedSurface",
+        "GetMonitorInfoW",
+        "GetWindowRect",
+        "OffsetRect",
+        "GetWindowThreadProcessId",
+        "MonitorFromWindow",
+        "GetPointerInfo",
+        "UnhookWinEvent",
+        "SetWinEventHook",
+        "TrackMouseEvent",
+        "#2557",
+        "GetProcessDpiAwarenessInternal",
+        "GetWindowInfo",
+        "GetCapture",
+        "IsTopLevelWindow",
+        "GetSystemMetrics",
+        "IsThreadDesktopComposited",
+        "#1554",
+        "GetAncestor",
+        "GetWindowBand",
+        "GetWindowCompositionAttribute",
+        "SetWindowCompositionAttribute",
+        "SystemParametersInfoW",
+        "GetGuiResources",
+        "GetDC",
+        "ReleaseDC",
+        "IntersectRect"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "GetRegionData",
+        "#1005",
+        "GdiEntry13",
+        "GetObjectW",
+        "CreateCompatibleDC",
+        "CreateDIBSection",
+        "SelectObject",
+        "StretchDIBits",
+        "GdiAlphaBlend",
+        "DeleteDC",
+        "DeleteObject",
+        "GetDIBits",
+        "GetDeviceCaps",
+        "GetCurrentDpiInfo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-util-l1-1-0.dll",
+      "functions": [
+        "EncodePointer",
+        "DecodePointer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-error-l1-1-1.dll",
+      "functions": [
+        "RoOriginateError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "DelayLoadFailureHook",
+        "ResolveDelayLoadedAPI"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 100,
+      "rva": "0x6d90",
+      "name": "DwmpDxGetWindowSharedSurface"
+    },
+    {
+      "ordinal": 101,
+      "rva": "0xc2a0",
+      "name": "DwmpDxUpdateWindowSharedSurface"
+    },
+    {
+      "ordinal": 102,
+      "rva": "0xcc60",
+      "name": "DwmEnableComposition"
+    },
+    {
+      "ordinal": 103,
+      "rva": "0xce10"
+    },
+    {
+      "ordinal": 104,
+      "rva": "0xd6a0"
+    },
+    {
+      "ordinal": 105,
+      "rva": "0xceb0"
+    },
+    {
+      "ordinal": 106,
+      "rva": "0xcd00"
+    },
+    {
+      "ordinal": 107,
+      "rva": "0xc940"
+    },
+    {
+      "ordinal": 108,
+      "rva": "0xd6a0"
+    },
+    {
+      "ordinal": 109,
+      "rva": "0x8570"
+    },
+    {
+      "ordinal": 110,
+      "rva": "0x8570"
+    },
+    {
+      "ordinal": 111,
+      "rva": "0x34f0",
+      "name": "DllCanUnloadNow"
+    },
+    {
+      "ordinal": 112,
+      "rva": "0x8570"
+    },
+    {
+      "ordinal": 113,
+      "rva": "0x7b50"
+    },
+    {
+      "ordinal": 114,
+      "rva": "0xde10"
+    },
+    {
+      "ordinal": 115,
+      "rva": "0x55a0",
+      "name": "DllGetClassObject"
+    },
+    {
+      "ordinal": 116,
+      "rva": "0x8570",
+      "name": "DwmAttachMilContent"
+    },
+    {
+      "ordinal": 117,
+      "rva": "0x35d0",
+      "name": "DwmDefWindowProc"
+    },
+    {
+      "ordinal": 118,
+      "rva": "0x8570",
+      "name": "DwmDetachMilContent"
+    },
+    {
+      "ordinal": 119,
+      "rva": "0x21e0",
+      "name": "DwmEnableBlurBehindWindow"
+    },
+    {
+      "ordinal": 120,
+      "rva": "0x3d20",
+      "name": "DwmEnableMMCSS"
+    },
+    {
+      "ordinal": 121,
+      "rva": "0x3770",
+      "name": "DwmExtendFrameIntoClientArea"
+    },
+    {
+      "ordinal": 122,
+      "rva": "0x3440",
+      "name": "DwmFlush"
+    },
+    {
+      "ordinal": 123,
+      "rva": "0xc810",
+      "name": "DwmGetColorizationColor"
+    },
+    {
+      "ordinal": 124,
+      "rva": "0x7280"
+    },
+    {
+      "ordinal": 125,
+      "rva": "0xbea0"
+    },
+    {
+      "ordinal": 126,
+      "rva": "0xc110"
+    },
+    {
+      "ordinal": 127,
+      "rva": "0x4790"
+    },
+    {
+      "ordinal": 128,
+      "rva": "0x1fd0",
+      "name": "DwmpDxgiIsThreadDesktopComposited"
+    },
+    {
+      "ordinal": 129,
+      "rva": "0x1770",
+      "name": "DwmGetCompositionTimingInfo"
+    },
+    {
+      "ordinal": 130,
+      "rva": "0x8570",
+      "name": "DwmGetGraphicsStreamClient"
+    },
+    {
+      "ordinal": 131,
+      "rva": "0x49a0"
+    },
+    {
+      "ordinal": 132,
+      "rva": "0x17b0"
+    },
+    {
+      "ordinal": 133,
+      "rva": "0xc150"
+    },
+    {
+      "ordinal": 134,
+      "rva": "0xc040"
+    },
+    {
+      "ordinal": 135,
+      "rva": "0xd4c0",
+      "name": "DwmpRenderFlick"
+    },
+    {
+      "ordinal": 136,
+      "rva": "0x1d90",
+      "name": "DwmpAllocateSecurityDescriptor"
+    },
+    {
+      "ordinal": 137,
+      "rva": "0x1f20",
+      "name": "DwmpFreeSecurityDescriptor"
+    },
+    {
+      "ordinal": 138,
+      "rva": "0x2000"
+    },
+    {
+      "ordinal": 139,
+      "rva": "0x2fa0"
+    },
+    {
+      "ordinal": 140,
+      "rva": "0x30d0"
+    },
+    {
+      "ordinal": 141,
+      "rva": "0x2f00"
+    },
+    {
+      "ordinal": 142,
+      "rva": "0xdf60"
+    },
+    {
+      "ordinal": 143,
+      "rva": "0xcc90"
+    },
+    {
+      "ordinal": 144,
+      "rva": "0x4190"
+    },
+    {
+      "ordinal": 145,
+      "rva": "0x30c0"
+    },
+    {
+      "ordinal": 146,
+      "rva": "0xd070"
+    },
+    {
+      "ordinal": 147,
+      "rva": "0x7430"
+    },
+    {
+      "ordinal": 148,
+      "rva": "0x2fd0"
+    },
+    {
+      "ordinal": 149,
+      "rva": "0x8570",
+      "name": "DwmGetGraphicsStreamTransformHint"
+    },
+    {
+      "ordinal": 150,
+      "rva": "0x4d20"
+    },
+    {
+      "ordinal": 151,
+      "rva": "0x4de0"
+    },
+    {
+      "ordinal": 152,
+      "rva": "0x4c60"
+    },
+    {
+      "ordinal": 153,
+      "rva": "0xe2c0"
+    },
+    {
+      "ordinal": 154,
+      "rva": "0xe3d0"
+    },
+    {
+      "ordinal": 155,
+      "rva": "0x5940"
+    },
+    {
+      "ordinal": 156,
+      "rva": "0xd2a0"
+    },
+    {
+      "ordinal": 157,
+      "rva": "0xcef0",
+      "name": "DwmGetTransportAttributes"
+    },
+    {
+      "ordinal": 158,
+      "rva": "0x1060",
+      "name": "DwmGetWindowAttribute"
+    },
+    {
+      "ordinal": 159,
+      "rva": "0x70d0",
+      "name": "DwmInvalidateIconicBitmaps"
+    },
+    {
+      "ordinal": 160,
+      "rva": "0x76b0"
+    },
+    {
+      "ordinal": 161,
+      "rva": "0x48a0"
+    },
+    {
+      "ordinal": 162,
+      "rva": "0x1410",
+      "name": "DwmIsCompositionEnabled"
+    },
+    {
+      "ordinal": 163,
+      "rva": "0xd6a0",
+      "name": "DwmModifyPreviousDxFrameDuration"
+    },
+    {
+      "ordinal": 164,
+      "rva": "0x7dc0",
+      "name": "DwmQueryThumbnailSourceSize"
+    },
+    {
+      "ordinal": 165,
+      "rva": "0x73c0",
+      "name": "DwmRegisterThumbnail"
+    },
+    {
+      "ordinal": 166,
+      "rva": "0x7ea0",
+      "name": "DwmRenderGesture"
+    },
+    {
+      "ordinal": 167,
+      "rva": "0xd6a0",
+      "name": "DwmSetDxFrameDuration"
+    },
+    {
+      "ordinal": 168,
+      "rva": "0xd6b0",
+      "name": "DwmSetIconicLivePreviewBitmap"
+    },
+    {
+      "ordinal": 169,
+      "rva": "0xda50",
+      "name": "DwmSetIconicThumbnail"
+    },
+    {
+      "ordinal": 170,
+      "rva": "0xd6a0",
+      "name": "DwmSetPresentParameters"
+    },
+    {
+      "ordinal": 171,
+      "rva": "0x1310",
+      "name": "DwmSetWindowAttribute"
+    },
+    {
+      "ordinal": 172,
+      "rva": "0x3c90",
+      "name": "DwmShowContact"
+    },
+    {
+      "ordinal": 173,
+      "rva": "0xd160",
+      "name": "DwmTetherContact"
+    },
+    {
+      "ordinal": 174,
+      "rva": "0xe100",
+      "name": "DwmTransitionOwnedWindow"
+    },
+    {
+      "ordinal": 175,
+      "rva": "0x71d0",
+      "name": "DwmUnregisterThumbnail"
+    },
+    {
+      "ordinal": 176,
+      "rva": "0x2350",
+      "name": "DwmUpdateThumbnailProperties"
+    }
+  ],
+  "ntfsSourcePath": "Windows/System32/dwmapi.dll"
+}

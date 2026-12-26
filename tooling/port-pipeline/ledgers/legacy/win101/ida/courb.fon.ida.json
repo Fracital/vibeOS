@@ -1,0 +1,12 @@
+{
+  "binary": "courb.fon",
+  "source_file": "COURB.FON",
+  "sha256": "4123546d1f2cec8f19274d6e9a844a9692f4e2dc8317571d1509562619af35fd",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 0.39,
+  "ida_version": "9.4",
+  "functions": []
+}

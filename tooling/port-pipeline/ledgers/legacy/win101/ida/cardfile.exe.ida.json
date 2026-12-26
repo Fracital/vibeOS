@@ -1,0 +1,440 @@
+{
+  "binary": "cardfile.exe",
+  "source_file": "CARDFILE.EXE",
+  "sha256": "c7641f9ee1ad01de41e64cd4947b62588f72e8074ea5d67dca8239571bb934aa",
+  "machine": "NE",
+  "entry_ea": "0x12c",
+  "segment_count": 10,
+  "function_count": 61,
+  "analysis_seconds": 0.84,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x0",
+      "size": 252,
+      "name": "sub_0",
+      "insn_count": 95,
+      "cfg_hash": "c581e2faf3b39939"
+    },
+    {
+      "va": "0x12c",
+      "size": 58,
+      "name": "start",
+      "insn_count": 24,
+      "cfg_hash": "ed21e1479888af72"
+    },
+    {
+      "va": "0x26e",
+      "size": 18,
+      "name": "sub_26E",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x300",
+      "size": 16,
+      "name": "sub_300",
+      "insn_count": 8,
+      "cfg_hash": "7c916e92b09dfaf7"
+    },
+    {
+      "va": "0x310",
+      "size": 11,
+      "name": "sub_310",
+      "insn_count": 6,
+      "cfg_hash": "d774c37e8c787c9a"
+    },
+    {
+      "va": "0x31b",
+      "size": 54,
+      "name": "sub_31B",
+      "insn_count": 21,
+      "cfg_hash": "7745bea9498205ea"
+    },
+    {
+      "va": "0x351",
+      "size": 18,
+      "name": "sub_351",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x363",
+      "size": 18,
+      "name": "sub_363",
+      "insn_count": 10,
+      "cfg_hash": "6d1c5c5f84fbb6bb"
+    },
+    {
+      "va": "0x380",
+      "size": 275,
+      "name": "CARDFILE_33",
+      "insn_count": 90,
+      "cfg_hash": "4e7a1ec6edeb38ba"
+    },
+    {
+      "va": "0xa8d",
+      "size": 6,
+      "name": "sub_A8D",
+      "insn_count": 2,
+      "cfg_hash": "d6c57b1e9ace9fcb"
+    },
+    {
+      "va": "0xe94",
+      "size": 110,
+      "name": "CARDFILE_13",
+      "insn_count": 45,
+      "cfg_hash": "d9d4a65f5fd2260c"
+    },
+    {
+      "va": "0x19a4",
+      "size": 101,
+      "name": "CARDFILE_14",
+      "insn_count": 37,
+      "cfg_hash": "d95222e62c8f2c55"
+    },
+    {
+      "va": "0x1a93",
+      "size": 18,
+      "name": "CARDFILE_10",
+      "insn_count": 10,
+      "cfg_hash": "4e3bb9c29204ea5d"
+    },
+    {
+      "va": "0x1b10",
+      "size": 26,
+      "name": "INDEXWNDPROC",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x34e3",
+      "size": 139,
+      "name": "CARDFILE_30",
+      "insn_count": 52,
+      "cfg_hash": "1b259e66e211a7b2"
+    },
+    {
+      "va": "0x3b64",
+      "size": 51,
+      "name": "CARDFILE_11",
+      "insn_count": 21,
+      "cfg_hash": "20e1032121410718"
+    },
+    {
+      "va": "0x3c9e",
+      "size": 4,
+      "name": "sub_3C9E",
+      "insn_count": 2,
+      "cfg_hash": "88b4d7c10370f6bb"
+    },
+    {
+      "va": "0x489e",
+      "size": 19,
+      "name": "CARDFILE_16",
+      "insn_count": 11,
+      "cfg_hash": "45c6a8d8db9797e7"
+    },
+    {
+      "va": "0x499f",
+      "size": 22,
+      "name": "CARDFILE_17",
+      "insn_count": 11,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x4ec7",
+      "size": 115,
+      "name": "FNABORTPROC",
+      "insn_count": 51,
+      "cfg_hash": "eb45ebaab18779fb"
+    },
+    {
+      "va": "0x4f3a",
+      "size": 36,
+      "name": "FNABORTDLGPROC",
+      "insn_count": 14,
+      "cfg_hash": "7024a5bdb263a46a"
+    },
+    {
+      "va": "0x53a6",
+      "size": 27,
+      "name": "CARDFILE_27",
+      "insn_count": 13,
+      "cfg_hash": "7066ba30ca8f30f8"
+    },
+    {
+      "va": "0x55b1",
+      "size": 88,
+      "name": "CARDFILE_26",
+      "insn_count": 33,
+      "cfg_hash": "42afa5c6496719ff"
+    },
+    {
+      "va": "0x5609",
+      "size": 22,
+      "name": "CARDFILE_25",
+      "insn_count": 11,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x5650",
+      "size": 201,
+      "name": "CARDFILE_24",
+      "insn_count": 64,
+      "cfg_hash": "5f46853d98f2f5da"
+    },
+    {
+      "va": "0x5719",
+      "size": 56,
+      "name": "CARDFILE_29",
+      "insn_count": 21,
+      "cfg_hash": "8b3d58307616fc9a"
+    },
+    {
+      "va": "0x5b28",
+      "size": 3,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x5f40",
+      "size": 258,
+      "name": "DLGPROC",
+      "insn_count": 21,
+      "cfg_hash": "3d927a69f8f54216"
+    },
+    {
+      "va": "0x6042",
+      "size": 31,
+      "name": "FNDIAL",
+      "insn_count": 13,
+      "cfg_hash": "3386766b090a22f6"
+    },
+    {
+      "va": "0x652c",
+      "size": 22,
+      "name": "CARDFILE_20",
+      "insn_count": 11,
+      "cfg_hash": "2e1c7f8c50156d10"
+    },
+    {
+      "va": "0x6a60",
+      "size": 17,
+      "name": "CARDFILE_22",
+      "insn_count": 10,
+      "cfg_hash": "8d8a07c96cb5167d"
+    },
+    {
+      "va": "0x7360",
+      "size": 1,
+      "name": "FATALEXIT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7361",
+      "size": 1,
+      "name": "LOCALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7362",
+      "size": 1,
+      "name": "LOCALREALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7363",
+      "size": 1,
+      "name": "LOCALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7364",
+      "size": 1,
+      "name": "LOCALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7365",
+      "size": 1,
+      "name": "GLOBALALLOC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7367",
+      "size": 1,
+      "name": "GLOBALFREE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x736a",
+      "size": 1,
+      "name": "GLOBALSIZE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x736b",
+      "size": 1,
+      "name": "GLOBALCOMPACT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x736c",
+      "size": 1,
+      "name": "WAITEVENT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x736f",
+      "size": 1,
+      "name": "GETINSTANCEDATA",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7377",
+      "size": 1,
+      "name": "RESERVED3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7378",
+      "size": 1,
+      "name": "_LCLOSE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x737c",
+      "size": 1,
+      "name": "LSTRCPY",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x737d",
+      "size": 1,
+      "name": "LSTRCAT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x737f",
+      "size": 1,
+      "name": "INITTASK",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7380",
+      "size": 1,
+      "name": "GETTEMPFILENAME",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x7395",
+      "size": 1,
+      "name": "PATBLT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x739c",
+      "size": 1,
+      "name": "SELECTOBJECT",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73b0",
+      "size": 1,
+      "name": "MESSAGEBOX",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73b1",
+      "size": 1,
+      "name": "INITAPP",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73c3",
+      "size": 1,
+      "name": "ISWINDOW",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73ca",
+      "size": 1,
+      "name": "GETDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73cb",
+      "size": 1,
+      "name": "RELEASEDC",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73d7",
+      "size": 1,
+      "name": "ISDIALOGMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73e3",
+      "size": 1,
+      "name": "GETMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73e4",
+      "size": 1,
+      "name": "PEEKMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73e6",
+      "size": 1,
+      "name": "TRANSLATEMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73e7",
+      "size": 1,
+      "name": "DISPATCHMESSAGE",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    },
+    {
+      "va": "0x73fc",
+      "size": 1,
+      "name": "TRANSLATEACCELERATOR",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

@@ -650,7 +650,11 @@ export function computeVibeDosCanvasCursorPolicy(
 	const showOverlay = showDom && input.locked && !input.guestRawCapture;
 	const canApplyCss = input.live && input.hostDomCursorActive && effectiveHasBitmap && !input.locked;
 	const effectiveCss = canApplyCss ? input.cssCursor : null;
-	const cursor = showOverlay ? 'none' : (effectiveCss ?? (input.locked ? 'none' : 'default'));
+	// Hide the host DOM cursor when locked or when the guest is actively painting its own
+	// software cursor into the framebuffer with no host bitmap yet, preventing duplicate cursors.
+	const cursor = showOverlay
+		? 'none'
+		: (effectiveCss ?? (input.locked || guestDrawsOwn ? 'none' : 'default'));
 	return {
 		allowGuestHide,
 		showDom,
@@ -1000,7 +1004,9 @@ class VibeDosHostApp {
 	private ensureFallback2dContext(): CanvasRenderingContext2D | null {
 		if (this.canvasTransferred) return null;
 		if (!this.ctx) {
-			const ctx = this.canvas.getContext('2d', { alpha: false });
+			const ctx =
+				this.canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
+				this.canvas.getContext('2d', { alpha: false });
 			if (!ctx) return null;
 			ctx.imageSmoothingEnabled = false;
 			this.ctx = ctx;
@@ -2323,9 +2329,9 @@ class VibeDosHostApp {
 			}
 
 			case 'restore-state-result': {
-				if (msg.ok) {
-					this.forwardPendingGuestResize();
-				}
+				// Apply the restored snapshot's native dimensions first so any matching
+				// pendingGuestResize is cleared before forwarding to the worker (avoids
+				// a redundant mid-restore resize flash on fixed-res or matching snapshots).
 				if (msg.ok && msg.width && msg.height && msg.width > 0 && msg.height > 0) {
 					this.handleNativeResize(msg.width, msg.height, true);
 					if (!this.gpuActive && this.sharedBridge?.isShared) {
@@ -2335,6 +2341,9 @@ class VibeDosHostApp {
 							this.lastFrameSeq = meta.seq;
 						}
 					}
+				}
+				if (msg.ok) {
+					this.forwardPendingGuestResize();
 				}
 				if (msg.ok) {
 					this.guestCursorHidden = false;
@@ -2428,6 +2437,7 @@ class VibeDosHostApp {
 			}
 
 			case 'guest-cursor-image': {
+				this.stopGuestCursorAnim();
 				if (msg.rgba && msg.width > 0 && msg.height > 0 && hasVisibleCursorPixels(msg.rgba)) {
 					const imgKey = `${msg.id}|${msg.width}x${msg.height}|${hashCursorRgba(msg.rgba)}`;
 					let url = this.guestCursorImageUrls.get(imgKey);

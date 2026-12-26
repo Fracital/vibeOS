@@ -1,0 +1,1307 @@
+{
+  "schemaVersion": 2,
+  "binary": "uxtheme.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win11/pe/uxtheme.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:54.503Z",
+  "pe": {
+    "sha256": "6e6651925902ad12132e7ea005992f0a245a4baaccb56af9c41fdefabfb4fb4a",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 1207649681,
+    "sizeOfImage": 700416,
+    "imageBase": "0x171b00000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 85
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 85,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 438
+  },
+  "functions": [
+    {
+      "name": "BeginBufferedAnimation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BeginBufferedAnimation()",
+      "isWndProc": false
+    },
+    {
+      "name": "BeginBufferedPaint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BeginBufferedPaint()",
+      "isWndProc": false
+    },
+    {
+      "name": "BeginPanningFeedback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BeginPanningFeedback()",
+      "isWndProc": false
+    },
+    {
+      "name": "BufferedPaintClear",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BufferedPaintClear()",
+      "isWndProc": false
+    },
+    {
+      "name": "BufferedPaintInit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BufferedPaintInit()",
+      "isWndProc": false
+    },
+    {
+      "name": "BufferedPaintRenderAnimation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BufferedPaintRenderAnimation()",
+      "isWndProc": false
+    },
+    {
+      "name": "BufferedPaintSetAlpha",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BufferedPaintSetAlpha()",
+      "isWndProc": false
+    },
+    {
+      "name": "BufferedPaintStopAllAnimations",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BufferedPaintStopAllAnimations()",
+      "isWndProc": false
+    },
+    {
+      "name": "BufferedPaintUnInit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BufferedPaintUnInit()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseThemeData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseThemeData()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllCanUnloadNow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllCanUnloadNow()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllGetActivationFactory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllGetActivationFactory()",
+      "isWndProc": false
+    },
+    {
+      "name": "DllGetClassObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DllGetClassObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeBackground",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeBackground()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeBackgroundEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeBackgroundEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeEdge",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeEdge()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeIcon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeIcon()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeParentBackground",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeParentBackground()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeParentBackgroundEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeParentBackgroundEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeText",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeText()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawThemeTextEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawThemeTextEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnableThemeDialogTexture",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnableThemeDialogTexture()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnableTheming",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnableTheming()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndBufferedAnimation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndBufferedAnimation()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndBufferedPaint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndBufferedPaint()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndPanningFeedback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndPanningFeedback()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBufferedPaintBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBufferedPaintBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBufferedPaintDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBufferedPaintDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBufferedPaintTargetDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBufferedPaintTargetDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBufferedPaintTargetRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBufferedPaintTargetRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetColorFromPreference",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetColorFromPreference()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentThemeName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentThemeName()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetImmersiveColorFromColorSetEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetImmersiveColorFromColorSetEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetImmersiveUserColorSetPreference",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetImmersiveUserColorSetPreference()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeAnimationProperty",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeAnimationProperty()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeAnimationTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeAnimationTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeAppProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeAppProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeBackgroundContentRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeBackgroundContentRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeBackgroundExtent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeBackgroundExtent()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeBackgroundRegion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeBackgroundRegion()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeBool",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeBool()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeDocumentationProperty",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeDocumentationProperty()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeEnumValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeEnumValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeFilename",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeFilename()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeFont",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeFont()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeInt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeInt()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeIntList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeIntList()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeMargins",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeMargins()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeMetric",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeMetric()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemePartSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemePartSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemePosition",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemePosition()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemePropertyOrigin",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemePropertyOrigin()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeStream",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeStream()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeString()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeSysBool",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeSysBool()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeSysColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeSysColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeSysColorBrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeSysColorBrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeSysFont",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeSysFont()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeSysInt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeSysInt()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeSysSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeSysSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeSysString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeSysString()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeTextExtent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeTextExtent()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeTextMetrics",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeTextMetrics()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeTimingFunction",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeTimingFunction()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetThemeTransitionDuration",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetThemeTransitionDuration()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetUserColorPreference",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetUserColorPreference()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWindowTheme",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWindowTheme()",
+      "isWndProc": false
+    },
+    {
+      "name": "HitTestThemeBackground",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HitTestThemeBackground()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsAppThemed",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsAppThemed()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsCompositionActive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsCompositionActive()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsThemeActive",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsThemeActive()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsThemeBackgroundPartiallyTransparent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsThemeBackgroundPartiallyTransparent()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsThemeDialogTextureEnabled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsThemeDialogTextureEnabled()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsThemePartDefined",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsThemePartDefined()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenThemeData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenThemeData()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenThemeDataEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenThemeDataEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "OpenThemeDataForDpi",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OpenThemeDataForDpi()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetThemeAppProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetThemeAppProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWindowTheme",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWindowTheme()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWindowThemeAttribute",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWindowThemeAttribute()",
+      "isWndProc": false
+    },
+    {
+      "name": "ThemeInitApiHook",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ThemeInitApiHook()",
+      "isWndProc": false
+    },
+    {
+      "name": "UpdatePanningFeedback",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UpdatePanningFeedback()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "api-ms-win-crt-string-l1-1-0.dll",
+      "functions": [
+        "memset"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "functions": [
+        "_initterm",
+        "_initterm_e"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "functions": [
+        "_o__purecall",
+        "_o__register_onexit_function",
+        "_o__seh_filter_dll",
+        "memmove",
+        "_o__wsplitpath_s",
+        "_o__wtof",
+        "_o_atan",
+        "_o_bsearch_s",
+        "_o_cos",
+        "_o_floor",
+        "_o_fmod",
+        "_o_fputws",
+        "_o_memcpy_s",
+        "_o_pow",
+        "_o_rand",
+        "_o_rand_s",
+        "_o_sqrt",
+        "_o_terminate",
+        "_o_wcstok_s",
+        "_o_wcstol",
+        "_o_wcstoul",
+        "__current_exception",
+        "__current_exception_context",
+        "__CxxFrameHandler3",
+        "_o__invalid_parameter_noinfo",
+        "_o__initialize_onexit_table",
+        "_o__initialize_narrow_environment",
+        "_o__execute_onexit_table",
+        "_o__errno",
+        "_o__crt_atexit",
+        "_o__configure_narrow_argv",
+        "_o__cexit",
+        "_o___stdio_common_vswprintf",
+        "_o___stdio_common_vsnprintf_s",
+        "_o___stdio_common_vfwprintf",
+        "_o___std_type_info_destroy_list",
+        "_o___std_exception_destroy",
+        "_o___std_exception_copy",
+        "__C_specific_handler",
+        "wcschr",
+        "__std_terminate",
+        "__CxxFrameHandler4",
+        "_o_fflush",
+        "_CxxThrowException",
+        "memcmp",
+        "memcpy"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "LoadResource",
+        "FreeLibraryAndExitThread",
+        "GetModuleHandleW",
+        "LoadLibraryExW",
+        "SizeofResource",
+        "LockResource",
+        "GetModuleFileNameW",
+        "GetModuleHandleExW",
+        "FindResourceExW",
+        "LoadStringW",
+        "GetModuleFileNameA",
+        "DisableThreadLibraryCalls",
+        "FreeLibrary",
+        "GetProcAddress"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "InitOnceBeginInitialize",
+        "InitOnceComplete",
+        "InitOnceExecuteOnce"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "functions": [
+        "InitializeCriticalSectionAndSpinCount",
+        "CreateSemaphoreExW",
+        "EnterCriticalSection",
+        "ReleaseSemaphore",
+        "AcquireSRWLockShared",
+        "LeaveCriticalSection",
+        "InitializeCriticalSectionEx",
+        "WaitForSingleObject",
+        "ReleaseMutex",
+        "ReleaseSRWLockExclusive",
+        "InitializeCriticalSection",
+        "CreateMutexW",
+        "AcquireSRWLockExclusive",
+        "InitializeSRWLock",
+        "WaitForSingleObjectEx",
+        "CreateMutexExW",
+        "OpenSemaphoreW",
+        "ReleaseSRWLockShared",
+        "DeleteCriticalSection"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "functions": [
+        "HeapCreate",
+        "HeapFree",
+        "HeapDestroy",
+        "HeapReAlloc",
+        "GetProcessHeap",
+        "HeapAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "SetUnhandledExceptionFilter",
+        "UnhandledExceptionFilter",
+        "SetLastError",
+        "GetLastError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-l1-2-0.dll",
+      "functions": [
+        "CloseThreadpoolTimer",
+        "SetThreadpoolTimer",
+        "CreateThreadpoolTimer",
+        "WaitForThreadpoolTimerCallbacks"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "CreateThread",
+        "SetThreadToken",
+        "TlsAlloc",
+        "TlsFree",
+        "GetCurrentProcess",
+        "OpenProcessToken",
+        "GetCurrentThread",
+        "OpenThreadToken",
+        "TerminateProcess",
+        "GetCurrentThreadId",
+        "TlsGetValue",
+        "TlsSetValue",
+        "GetCurrentProcessId"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "functions": [
+        "FormatMessageW",
+        "GetACP"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "functions": [
+        "DebugBreak",
+        "IsDebuggerPresent",
+        "OutputDebugStringW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "CloseHandle",
+        "DuplicateHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetTickCount",
+        "GetSystemTime",
+        "GetSystemTimeAsFileTime",
+        "GetSystemDirectoryW",
+        "GetSystemInfo",
+        "GetVersionExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-1.dll",
+      "functions": [
+        "LoadLibraryW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "functions": [
+        "GetFileAttributesW",
+        "FindClose",
+        "FindNextFileW",
+        "FindFirstFileW",
+        "SetFilePointer",
+        "GetFileSize",
+        "ReadFile",
+        "GetFileTime",
+        "GetFullPathNameW",
+        "CreateFileW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": [
+        "CompareStringW",
+        "CompareStringOrdinal",
+        "MultiByteToWideChar",
+        "GetStringTypeW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-util-l1-1-0.dll",
+      "functions": [
+        "EncodePointer",
+        "DecodePointer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-error-l1-1-0.dll",
+      "functions": [
+        "RoOriginateErrorW",
+        "RoOriginateError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegGetValueW",
+        "RegCloseKey",
+        "RegOpenCurrentUser",
+        "RegDeleteValueW",
+        "RegSetValueExW",
+        "RegOpenKeyExW",
+        "RegQueryValueExW",
+        "RegCreateKeyExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": [
+        "LocalFree",
+        "LocalAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "functions": [
+        "GetLengthSid",
+        "CopySid",
+        "GetTokenInformation",
+        "CheckTokenMembership",
+        "SetKernelObjectSecurity",
+        "RevertToSelf",
+        "ImpersonateLoggedOnUser",
+        "IsValidSid"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "functions": [
+        "CreateFileMappingW",
+        "UnmapViewOfFile",
+        "OpenFileMappingW",
+        "VirtualAlloc",
+        "MapViewOfFile",
+        "VirtualFree"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter",
+        "QueryPerformanceFrequency"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-1-0.dll",
+      "functions": [
+        "RtlLookupFunctionEntry",
+        "RtlCaptureContext",
+        "RtlVirtualUnwind"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "IsProcessorFeaturePresent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-interlocked-l1-1-0.dll",
+      "functions": [
+        "InitializeSListHead"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventWriteTransfer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l2-1-0.dll",
+      "functions": [
+        "CharNextW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "functions": [
+        "ExpandEnvironmentStringsW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "functions": [
+        "SystemTimeToFileTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sidebyside-l1-1-0.dll",
+      "functions": [
+        "ActivateActCtx",
+        "DeactivateActCtx",
+        "ReleaseActCtx",
+        "CreateActCtxW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-atoms-l1-1-0.dll",
+      "functions": [
+        "AddAtomW",
+        "DeleteAtom",
+        "GetAtomNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registryuserspecific-l1-1-0.dll",
+      "functions": [
+        "SHRegGetBoolUSValueW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-0.dll",
+      "functions": [
+        "MulDiv"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-legacy-l1-1-0.dll",
+      "functions": [
+        "PathFileExistsW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-obsolete-l1-1-0.dll",
+      "functions": [
+        "lstrcmpW",
+        "lstrlenW",
+        "lstrcmpiW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-obsolete-l1-1-0.dll",
+      "functions": [
+        "StrRStrIW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-obsolete-l1-2-0.dll",
+      "functions": [
+        "GetUserDefaultUILanguage"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "NtCompareSigningLevels",
+        "EtwEventWriteTransfer",
+        "EtwEventSetInformation",
+        "RtlInitUnicodeString",
+        "EtwEventRegister",
+        "NtConnectPort",
+        "NtClose",
+        "NtOpenSection",
+        "NtCreateSection",
+        "RtlInitializeSRWLock",
+        "RtlReleaseSRWLockShared",
+        "RtlAcquireSRWLockShared",
+        "RtlReleaseSRWLockExclusive",
+        "RtlAcquireSRWLockExclusive",
+        "RtlGetThreadLangIdByIndex",
+        "RtlInitializeCriticalSection",
+        "NtGetCachedSigningLevel",
+        "SbSelectProcedure",
+        "strchr",
+        "wcsspn",
+        "NtRequestWaitReplyPort",
+        "RtlWakeAllConditionVariable",
+        "EtwEventUnregister",
+        "RtlSleepConditionVariableSRW"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "DeleteObject",
+        "SelectObject",
+        "GetClipRgn",
+        "CreateRectRgn",
+        "IntersectClipRect",
+        "CreatePen",
+        "CreateSolidBrush",
+        "GetStockObject",
+        "Rectangle",
+        "RoundRect",
+        "BeginPath",
+        "EndPath",
+        "Ellipse",
+        "SelectClipPath",
+        "BitBlt",
+        "SelectClipRgn",
+        "SetBkColor",
+        "ExtTextOutW",
+        "GetBkColor",
+        "PathToRegion",
+        "GetObjectType",
+        "ExcludeClipRect",
+        "CreateCompatibleDC",
+        "CreateCompatibleBitmap",
+        "GetObjectW",
+        "GetDCDpiScaleValue",
+        "CreateDPIScaledDIBSection",
+        "CreateDIBSection",
+        "DeleteDC",
+        "GetLayout",
+        "GetRandomRgn",
+        "LPtoDP",
+        "OffsetRgn",
+        "GetDeviceCaps",
+        "GdiFlush",
+        "SetViewportOrgEx",
+        "SetWindowOrgEx",
+        "CreateRectRgnIndirect",
+        "GdiAlphaBlend",
+        "SetStretchBltMode",
+        "StretchBlt",
+        "CreateFontIndirectW",
+        "PtInRegion",
+        "GdiGradientFill",
+        "Arc",
+        "SetLayout",
+        "GetRegionData",
+        "GdiDrawStream",
+        "SetTextColor",
+        "SetBkMode",
+        "GetRgnBox",
+        "GetCurrentObject",
+        "GetWindowOrgEx",
+        "GetViewportOrgEx",
+        "GdiWaitForTextReady",
+        "SetBitmapAttributes",
+        "SetTextAlign",
+        "GetTextAlign",
+        "GetDIBits",
+        "CreatePatternBrush",
+        "RectVisible",
+        "GetClipBox",
+        "SetBrushOrgEx",
+        "SetDIBits",
+        "ExtCreateRegion",
+        "CombineRgn",
+        "ExtCreatePen",
+        "AbortPath",
+        "StrokeAndFillPath",
+        "GetTextMetricsW",
+        "PatBlt",
+        "GdiTransparentBlt",
+        "GditPushCallerInfo",
+        "GditPopCallerInfo",
+        "SetBoundsRect",
+        "GetBoundsRect",
+        "CreateSessionMappedDIBSection",
+        "ClearBitmapAttributes",
+        "CreateDIBitmap"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "DrawTextW",
+        "DrawTextExW",
+        "GetGUIThreadInfo",
+        "GetUserObjectInformationW",
+        "GetProcessWindowStation",
+        "CopyRect",
+        "GetSystemMetrics",
+        "PtInRect",
+        "WindowFromDC",
+        "RedrawWindow",
+        "GetPropW",
+        "SetTimer",
+        "EqualRect",
+        "OffsetRect",
+        "MapWindowPoints",
+        "GetWindowRect",
+        "IsRectEmpty",
+        "IntersectRect",
+        "SetRect",
+        "FillRect",
+        "IsWindow",
+        "InflateRect",
+        "SendNotifyMessageW",
+        "SystemParametersInfoW",
+        "GetSysColor",
+        "GetAncestor",
+        "SetPropW",
+        "RemovePropW",
+        "GetWindow",
+        "EnumChildWindows",
+        "OpenDesktopW",
+        "EnumDesktopWindows",
+        "CloseDesktop",
+        "EnumDesktopsW",
+        "GetClassNameW",
+        "SetProcessDPIAware",
+        "SetSysColors",
+        "GetDC",
+        "ReleaseDC",
+        "GetDesktopWindow",
+        "#2527",
+        "#2525",
+        "PostMessageW",
+        "GetWindowThreadProcessId",
+        "IsChild",
+        "GetDCEx",
+        "DefWindowProcW",
+        "GetWindowLongW",
+        "SetWindowLongPtrW",
+        "SetWindowLongW",
+        "CallWindowProcW",
+        "TrackMouseEvent",
+        "IsThreadDesktopComposited",
+        "GetWindowCompositionAttribute",
+        "SetWindowCompositionAttribute",
+        "SetWindowPos",
+        "GetClassLongW",
+        "GetClientRect",
+        "GetSystemMetricsForDpi",
+        "SendMessageW",
+        "MonitorFromWindow",
+        "GetMonitorInfoW",
+        "IsZoomed",
+        "GetTitleBarInfo",
+        "GetSystemMenu",
+        "GetMenuItemInfoW",
+        "GetIconInfo",
+        "CreateIconIndirect",
+        "GetWindowLongPtrW",
+        "GetParent",
+        "GetWindowInfo",
+        "IsIconic",
+        "GetForegroundWindow",
+        "GetWindowRgnBox",
+        "InvalidateRect",
+        "IsWindowInDestroy",
+        "SetWindowRgn",
+        "SetRectEmpty",
+        "CalcMenuBar",
+        "InternalGetWindowText",
+        "GetWindowTextW",
+        "GetWindowDC",
+        "LoadIconW",
+        "DestroyIcon",
+        "SetCapture",
+        "MsgWaitForMultipleObjectsEx",
+        "PeekMessageW",
+        "ReleaseCapture",
+        "DispatchMessageW",
+        "GetCapture",
+        "ClientToScreen",
+        "DrawEdge",
+        "DrawIconEx",
+        "IsWindowVisible",
+        "IsWindowRedirectedForPrint",
+        "PaintMenuBar",
+        "GetSysColorBrush",
+        "ValidateRect",
+        "DefFrameProcW",
+        "IsServerSideWindow",
+        "KillTimer",
+        "GetMessagePos",
+        "GetKeyState",
+        "GetMenuBarInfo",
+        "GetMenuItemCount",
+        "DrawMenuBar",
+        "GetDpiForSystem",
+        "SetMenuItemInfoW",
+        "CopyImage",
+        "#2707",
+        "IsTopLevelWindow",
+        "#2703",
+        "#2706",
+        "#2705",
+        "RegisterUserApiHook",
+        "#2708",
+        "SystemParametersInfoA",
+        "SystemParametersInfoForDpi",
+        "AdjustWindowRectEx",
+        "GetWindowPlacement",
+        "FindWindowW",
+        "GetShellWindow",
+        "SetWindowsHookExW",
+        "UnhookWindowsHookEx",
+        "AllowSetForegroundWindow",
+        "CallNextHookEx",
+        "IsMenu",
+        "EnumThreadWindows",
+        "GetMenuInfo",
+        "SendMessageTimeoutW",
+        "GetClassLongPtrW",
+        "GetThreadDesktop",
+        "EnumDisplayDevicesW",
+        "EnumDisplaySettingsW",
+        "DisplayConfigGetDeviceInfo",
+        "GetDpiForMonitorInternal",
+        "#2711",
+        "EnumDisplayMonitors",
+        "MonitorFromRect"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    }
+  ]
+}

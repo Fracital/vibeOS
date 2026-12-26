@@ -95,7 +95,7 @@ export function buildStudioMimePayload(
 	return {
 		mimeType: STUDIO_MIME_TYPE,
 		kind,
-		assetId,
+		assetId: assetId === 0 ? 0 : assetId,
 		bytes: copy,
 		byteLength: copy.byteLength,
 		headerMagic: ROBLOX_BINARY_MAGIC_TEXT,
@@ -147,7 +147,7 @@ function assertFinite(value: number, label: string): void {
 function clamp(value: number, min: number, max: number): number {
 	if (value < min) return min;
 	if (value > max) return max;
-	return value;
+	return value === 0 ? 0 : value;
 }
 
 /**
@@ -179,21 +179,28 @@ export function mapCanvasPointerToQogre(
 	const rawLogicalX = (relX / canvasRect.width) * qogreSize.width;
 	const rawLogicalY = (relY / canvasRect.height) * qogreSize.height;
 
+	const roundedLogicalX = Math.round(rawLogicalX);
+	const roundedLogicalY = Math.round(rawLogicalY);
+	const roundedPhysicalX = Math.round(rawLogicalX * dpr);
+	const roundedPhysicalY = Math.round(rawLogicalY * dpr);
+
 	const maxLogicalX = Math.max(0, Math.round(qogreSize.width) - 1);
 	const maxLogicalY = Math.max(0, Math.round(qogreSize.height) - 1);
-	const logicalX = clamp(Math.round(rawLogicalX), 0, maxLogicalX);
-	const logicalY = clamp(Math.round(rawLogicalY), 0, maxLogicalY);
+	const logicalX = clamp(roundedLogicalX, 0, maxLogicalX);
+	const logicalY = clamp(roundedLogicalY, 0, maxLogicalY);
 
 	const maxPhysicalX = Math.max(0, Math.round(qogreSize.width * dpr) - 1);
 	const maxPhysicalY = Math.max(0, Math.round(qogreSize.height * dpr) - 1);
-	const x = clamp(Math.round(rawLogicalX * dpr), 0, maxPhysicalX);
-	const y = clamp(Math.round(rawLogicalY * dpr), 0, maxPhysicalY);
+	const x = clamp(roundedPhysicalX, 0, maxPhysicalX);
+	const y = clamp(roundedPhysicalY, 0, maxPhysicalY);
 
 	const clamped =
 		rawLogicalX < 0 ||
-		rawLogicalX > maxLogicalX ||
 		rawLogicalY < 0 ||
-		rawLogicalY > maxLogicalY;
+		roundedLogicalX > maxLogicalX ||
+		roundedLogicalY > maxLogicalY ||
+		roundedPhysicalX > maxPhysicalX ||
+		roundedPhysicalY > maxPhysicalY;
 
 	return { x, y, logicalX, logicalY, clamped, dpr };
 }
@@ -331,9 +338,15 @@ export interface QogreWheelDispatch {
 
 function scaleWheelDelta(delta: number, deltaMode: number): number {
 	// Qt angle deltas use inverted sign relative to DOM WheelEvent deltas.
-	if (deltaMode === 1) return Math.round(-delta * 40); // DOM_DELTA_LINE
-	if (deltaMode === 2) return Math.round(-delta * 120); // DOM_DELTA_PAGE
-	return Math.round(-delta); // DOM_DELTA_PIXEL
+	let scaled: number;
+	if (deltaMode === 1) {
+		scaled = Math.round(-delta * 40); // DOM_DELTA_LINE
+	} else if (deltaMode === 2) {
+		scaled = Math.round(-delta * 120); // DOM_DELTA_PAGE
+	} else {
+		scaled = Math.round(-delta); // DOM_DELTA_PIXEL
+	}
+	return scaled === 0 ? 0 : scaled;
 }
 
 export function translateWheelEvent(

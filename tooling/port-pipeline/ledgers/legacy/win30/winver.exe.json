@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "winver.exe",
+  "guestPath": "WINDOWS/WINVER.EXE",
+  "size": 8704,
+  "sha256": "94880a214962e2d8f8309a2f1ba4ae084db99e72353757f712e47943f690da91",
+  "sourcePacks": [
+    "winfile.vpack.br",
+    "winver.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

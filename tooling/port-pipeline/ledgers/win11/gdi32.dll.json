@@ -1,0 +1,7194 @@
+{
+  "schemaVersion": 2,
+  "binary": "gdi32.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win11/pe/gdi32.dll",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:53.963Z",
+  "pe": {
+    "sha256": "590fbb62b82d269017511d97b2a66c9cf638a78ca5e20ba9b338c68fb128f85d",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 3448095547,
+    "sizeOfImage": 167936,
+    "imageBase": "0x180000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 986
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 986,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 168
+  },
+  "functions": [
+    {
+      "name": "AbortDoc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AbortDoc()",
+      "isWndProc": false
+    },
+    {
+      "name": "AbortPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AbortPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddFontMemResourceEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddFontMemResourceEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddFontResourceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddFontResourceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddFontResourceExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddFontResourceExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddFontResourceExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddFontResourceExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddFontResourceTracking",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddFontResourceTracking()",
+      "isWndProc": false
+    },
+    {
+      "name": "AddFontResourceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AddFontResourceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "AngleArc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AngleArc()",
+      "isWndProc": false
+    },
+    {
+      "name": "AnimatePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AnimatePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "AnyLinkedFonts",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export AnyLinkedFonts()",
+      "isWndProc": false
+    },
+    {
+      "name": "Arc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Arc()",
+      "isWndProc": false
+    },
+    {
+      "name": "ArcTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ArcTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "BRUSHOBJ_hGetColorTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_hGetColorTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "BRUSHOBJ_pvAllocRbrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_pvAllocRbrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "BRUSHOBJ_pvGetRbrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_pvGetRbrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "BRUSHOBJ_ulGetBrushColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BRUSHOBJ_ulGetBrushColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "BeginGdiRendering",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BeginGdiRendering()",
+      "isWndProc": false
+    },
+    {
+      "name": "BeginPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BeginPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "BitBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export BitBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "CLIPOBJ_bEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CLIPOBJ_bEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "CLIPOBJ_cEnumStart",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CLIPOBJ_cEnumStart()",
+      "isWndProc": false
+    },
+    {
+      "name": "CLIPOBJ_ppoGetPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CLIPOBJ_ppoGetPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "CancelDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CancelDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "CheckColorsInGamut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CheckColorsInGamut()",
+      "isWndProc": false
+    },
+    {
+      "name": "ChoosePixelFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ChoosePixelFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "Chord",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Chord()",
+      "isWndProc": false
+    },
+    {
+      "name": "ClearBitmapAttributes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ClearBitmapAttributes()",
+      "isWndProc": false
+    },
+    {
+      "name": "ClearBrushAttributes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ClearBrushAttributes()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseEnhMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseEnhMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseFigure",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseFigure()",
+      "isWndProc": false
+    },
+    {
+      "name": "CloseMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CloseMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "ColorCorrectPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ColorCorrectPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "ColorMatchToTarget",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ColorMatchToTarget()",
+      "isWndProc": false
+    },
+    {
+      "name": "CombineRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CombineRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "CombineTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CombineTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "ConfigureOPMProtectedOutput",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ConfigureOPMProtectedOutput()",
+      "isWndProc": false
+    },
+    {
+      "name": "CopyEnhMetaFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CopyEnhMetaFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CopyEnhMetaFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CopyEnhMetaFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CopyMetaFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CopyMetaFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CopyMetaFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CopyMetaFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateBitmapFromDxSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateBitmapFromDxSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateBitmapFromDxSurface2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateBitmapFromDxSurface2()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateBitmapIndirect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateBitmapIndirect()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateBrushIndirect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateBrushIndirect()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateColorSpaceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateColorSpaceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateColorSpaceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateColorSpaceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateCompatibleBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateCompatibleBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateCompatibleDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateCompatibleDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDCA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDCA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDCExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDCExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDCW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDCW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDIBPatternBrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDIBPatternBrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDIBPatternBrushPt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDIBPatternBrushPt()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDIBSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDIBSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDIBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDIBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDPIScaledDIBSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDPIScaledDIBSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateDiscardableBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateDiscardableBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEllipticRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEllipticRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEllipticRgnIndirect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEllipticRgnIndirect()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEnhMetaFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEnhMetaFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateEnhMetaFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateEnhMetaFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFontA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFontA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFontIndirectA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFontIndirectA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFontIndirectExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFontIndirectExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFontIndirectExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFontIndirectExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFontIndirectW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFontIndirectW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateFontW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateFontW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateHalftonePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateHalftonePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateHatchBrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateHatchBrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateICA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateICA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateICW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateICW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMetaFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMetaFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateMetaFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateMetaFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateOPMProtectedOutput",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateOPMProtectedOutput()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateOPMProtectedOutputs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateOPMProtectedOutputs()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePatternBrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePatternBrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePen",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePen()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePenIndirect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePenIndirect()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePolyPolygonRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePolyPolygonRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreatePolygonRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreatePolygonRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateRectRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateRectRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateRectRgnIndirect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateRectRgnIndirect()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateRoundRectRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateRoundRectRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateScalableFontResourceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateScalableFontResourceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateScalableFontResourceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateScalableFontResourceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateScaledCompatibleBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateScaledCompatibleBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateSessionMappedDIBSection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateSessionMappedDIBSection()",
+      "isWndProc": false
+    },
+    {
+      "name": "CreateSolidBrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export CreateSolidBrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTAbandonSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTAbandonSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTAcquireKeyedMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTAcquireKeyedMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTAcquireKeyedMutex2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTAcquireKeyedMutex2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTAcquireSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTAcquireSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTAddSurfaceToSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTAddSurfaceToSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTAdjustFullscreenGamma",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTAdjustFullscreenGamma()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCacheHybridQueryValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCacheHybridQueryValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCancelPresents",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCancelPresents()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTChangeVideoMemoryReservation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTChangeVideoMemoryReservation()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckExclusiveOwnership",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckExclusiveOwnership()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckMonitorPowerState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckMonitorPowerState()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckMultiPlaneOverlaySupport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckMultiPlaneOverlaySupport()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckMultiPlaneOverlaySupport2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckMultiPlaneOverlaySupport2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckMultiPlaneOverlaySupport3",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckMultiPlaneOverlaySupport3()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckOcclusion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckOcclusion()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckSharedResourceAccess",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckSharedResourceAccess()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckSinglePlaneForMultiPlaneOverlaySupport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckSinglePlaneForMultiPlaneOverlaySupport()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCheckVidPnExclusiveOwnership",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCheckVidPnExclusiveOwnership()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCloseAdapter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCloseAdapter()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTConfigureSharedResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTConfigureSharedResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTConnectDoorbell",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTConnectDoorbell()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateAllocation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateAllocation()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateAllocation2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateAllocation2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateBundleObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateBundleObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateContext",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateContext()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateContextVirtual",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateContextVirtual()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateDCFromMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateDCFromMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateDevice",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateDevice()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateDoorbell",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateDoorbell()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateHwContext",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateHwContext()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateKeyedMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateKeyedMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateKeyedMutex2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateKeyedMutex2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateNativeFence",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateNativeFence()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateOutputDupl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateOutputDupl()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateOverlay",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateOverlay()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreatePagingQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreatePagingQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateProtectedSession",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateProtectedSession()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateSynchronizationObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateSynchronizationObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateSynchronizationObject2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateSynchronizationObject2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTCreateTrackedWorkload",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTCreateTrackedWorkload()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDDisplayEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDDisplayEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyAllocation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyAllocation()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyAllocation2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyAllocation2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyContext",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyContext()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyDCFromMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyDCFromMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyDevice",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyDevice()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyDoorbell",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyDoorbell()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyHwContext",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyHwContext()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyKeyedMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyKeyedMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyOutputDupl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyOutputDupl()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyOverlay",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyOverlay()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyPagingQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyPagingQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyProtectedSession",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyProtectedSession()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroySynchronizationObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroySynchronizationObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDestroyTrackedWorkload",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDestroyTrackedWorkload()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDispMgrCreate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDispMgrCreate()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDispMgrOperation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDispMgrOperation()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDispMgrSourceOperation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDispMgrSourceOperation()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDispMgrTargetOperation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDispMgrTargetOperation()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDisplayPortOperation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDisplayPortOperation()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTDuplicateHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTDuplicateHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTEnumAdapters",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTEnumAdapters()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTEnumAdapters2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTEnumAdapters2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTEnumAdapters3",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTEnumAdapters3()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTEnumProcesses",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTEnumProcesses()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTEscape",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTEscape()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTEvict",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTEvict()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTExtractBundleObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTExtractBundleObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTFlipOverlay",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTFlipOverlay()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTFlushHeapTransitions",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTFlushHeapTransitions()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTFreeGpuVirtualAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTFreeGpuVirtualAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetAllocationPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetAllocationPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetAvailableTrackedWorkloadIndex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetAvailableTrackedWorkloadIndex()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetCachedHybridQueryValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetCachedHybridQueryValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetContextInProcessSchedulingPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetContextInProcessSchedulingPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetContextSchedulingPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetContextSchedulingPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetDWMVerticalBlankEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetDWMVerticalBlankEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetDeviceState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetDeviceState()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetDisplayModeList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetDisplayModeList()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetMemoryBudgetTarget",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetMemoryBudgetTarget()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetMultiPlaneOverlayCaps",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetMultiPlaneOverlayCaps()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetMultisampleMethodList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetMultisampleMethodList()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetOverlayState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetOverlayState()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetPostCompositionCaps",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetPostCompositionCaps()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetPresentHistory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetPresentHistory()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetPresentQueueEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetPresentQueueEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetProcessDeviceRemovalSupport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetProcessDeviceRemovalSupport()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetProcessList",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetProcessList()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetProcessSchedulingPriorityBand",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetProcessSchedulingPriorityBand()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetProcessSchedulingPriorityClass",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetProcessSchedulingPriorityClass()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetResourcePresentPrivateDriverData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetResourcePresentPrivateDriverData()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetRuntimeData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetRuntimeData()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetScanLine",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetScanLine()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetSetSwapChainMetadata",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetSetSwapChainMetadata()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetSharedPrimaryHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetSharedPrimaryHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetSharedResourceAdapterLuid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetSharedResourceAdapterLuid()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetSwapChainSurfacePhysicalAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetSwapChainSurfacePhysicalAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetTrackedWorkloadStatistics",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetTrackedWorkloadStatistics()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTGetYieldPercentage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTGetYieldPercentage()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTInvalidateActiveVidPn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTInvalidateActiveVidPn()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTInvalidateCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTInvalidateCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTLock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTLock()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTLock2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTLock2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTMakeResident",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTMakeResident()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTMapGpuVirtualAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTMapGpuVirtualAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTMarkDeviceAsError",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTMarkDeviceAsError()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNetDispGetNextChunkInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNetDispGetNextChunkInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNetDispQueryMiracastDisplayDeviceStatus",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNetDispQueryMiracastDisplayDeviceStatus()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNetDispQueryMiracastDisplayDeviceSupport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNetDispQueryMiracastDisplayDeviceSupport()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNetDispStartMiracastDisplayDevice",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNetDispStartMiracastDisplayDevice()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNetDispStartMiracastDisplayDevice2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNetDispStartMiracastDisplayDevice2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNetDispStartMiracastDisplayDeviceEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNetDispStartMiracastDisplayDeviceEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNetDispStopMiracastDisplayDevice",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNetDispStopMiracastDisplayDevice()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTNotifyWorkSubmission",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTNotifyWorkSubmission()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOfferAllocations",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOfferAllocations()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenAdapterFromDeviceName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenAdapterFromDeviceName()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenAdapterFromGdiDisplayName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenAdapterFromGdiDisplayName()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenAdapterFromHdc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenAdapterFromHdc()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenAdapterFromLuid",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenAdapterFromLuid()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenBundleObjectNtHandleFromName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenBundleObjectNtHandleFromName()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenKeyedMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenKeyedMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenKeyedMutex2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenKeyedMutex2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenKeyedMutexFromNtHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenKeyedMutexFromNtHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenNativeFenceFromNtHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenNativeFenceFromNtHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenNtHandleFromName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenNtHandleFromName()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenProtectedSessionFromNtHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenProtectedSessionFromNtHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenResource2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenResource2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenResourceFromNtHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenResourceFromNtHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenSyncObjectFromNtHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenSyncObjectFromNtHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenSyncObjectFromNtHandle2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenSyncObjectFromNtHandle2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenSyncObjectNtHandleFromName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenSyncObjectNtHandleFromName()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOpenSynchronizationObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOpenSynchronizationObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOutputDuplGetFrameInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOutputDuplGetFrameInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOutputDuplGetMetaData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOutputDuplGetMetaData()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOutputDuplGetPointerShapeData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOutputDuplGetPointerShapeData()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOutputDuplPresent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOutputDuplPresent()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOutputDuplPresentToHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOutputDuplPresentToHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTOutputDuplReleaseFrame",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTOutputDuplReleaseFrame()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPinDirectFlipResources",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPinDirectFlipResources()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPinResources",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPinResources()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPollDisplayChildren",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPollDisplayChildren()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPresent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPresent()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPresentMultiPlaneOverlay",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPresentMultiPlaneOverlay()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPresentMultiPlaneOverlay2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPresentMultiPlaneOverlay2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPresentMultiPlaneOverlay3",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPresentMultiPlaneOverlay3()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTPresentRedirected",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTPresentRedirected()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryAdapterInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryAdapterInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryAllocationResidency",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryAllocationResidency()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryClockCalibration",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryClockCalibration()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryFSEBlock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryFSEBlock()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryProcessOfferInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryProcessOfferInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryProtectedSessionInfoFromNtHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryProtectedSessionInfoFromNtHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryProtectedSessionStatus",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryProtectedSessionStatus()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryRemoteVidPnSourceFromGdiDisplayName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryRemoteVidPnSourceFromGdiDisplayName()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryResourceInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryResourceInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryResourceInfoFromNtHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryResourceInfoFromNtHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryStatistics",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryStatistics()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryVidPnExclusiveOwnership",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryVidPnExclusiveOwnership()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTQueryVideoMemoryInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTQueryVideoMemoryInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTReclaimAllocations",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTReclaimAllocations()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTReclaimAllocations2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTReclaimAllocations2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTRegisterTrimNotification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTRegisterTrimNotification()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTRegisterVailProcess",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTRegisterVailProcess()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTReleaseKeyedMutex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTReleaseKeyedMutex()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTReleaseKeyedMutex2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTReleaseKeyedMutex2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTReleaseProcessVidPnSourceOwners",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTReleaseProcessVidPnSourceOwners()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTReleaseSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTReleaseSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTRemoveSurfaceFromSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTRemoveSurfaceFromSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTRender",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTRender()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTReserveGpuVirtualAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTReserveGpuVirtualAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTResetTrackedWorkloadStatistics",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTResetTrackedWorkloadStatistics()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetAllocationPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetAllocationPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetContextInProcessSchedulingPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetContextInProcessSchedulingPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetContextSchedulingPriority",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetContextSchedulingPriority()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetDisplayMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetDisplayMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetDisplayPrivateDriverFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetDisplayPrivateDriverFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetDodIndirectSwapchain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetDodIndirectSwapchain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetFSEBlock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetFSEBlock()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetGammaRamp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetGammaRamp()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetHwProtectionTeardownRecovery",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetHwProtectionTeardownRecovery()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetMemoryBudgetTarget",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetMemoryBudgetTarget()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetMonitorColorSpaceTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetMonitorColorSpaceTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetProcessDeviceRemovalSupport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetProcessDeviceRemovalSupport()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetProcessSchedulingPriorityBand",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetProcessSchedulingPriorityBand()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetProcessSchedulingPriorityClass",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetProcessSchedulingPriorityClass()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetQueuedLimit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetQueuedLimit()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetStablePowerState",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetStablePowerState()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetStereoEnabled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetStereoEnabled()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetSyncRefreshCountWaitTarget",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetSyncRefreshCountWaitTarget()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetVidPnSourceHwProtection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetVidPnSourceHwProtection()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetVidPnSourceOwner",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetVidPnSourceOwner()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetVidPnSourceOwner1",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetVidPnSourceOwner1()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetVidPnSourceOwner2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetVidPnSourceOwner2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSetYieldPercentage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSetYieldPercentage()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTShareObjects",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTShareObjects()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSharedPrimaryLockNotification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSharedPrimaryLockNotification()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSharedPrimaryUnLockNotification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSharedPrimaryUnLockNotification()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSignalSynchronizationObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSignalSynchronizationObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSignalSynchronizationObject2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSignalSynchronizationObject2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSignalSynchronizationObjectFromCpu",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSignalSynchronizationObjectFromCpu()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSignalSynchronizationObjectFromGpu",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSignalSynchronizationObjectFromGpu()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSignalSynchronizationObjectFromGpu2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSignalSynchronizationObjectFromGpu2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSubmitCommand",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSubmitCommand()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSubmitCommandToHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSubmitCommandToHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSubmitPresentBltToHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSubmitPresentBltToHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSubmitPresentToHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSubmitPresentToHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSubmitSignalSyncObjectsToHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSubmitSignalSyncObjectsToHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTSubmitWaitForSyncObjectsToHwQueue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTSubmitWaitForSyncObjectsToHwQueue()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTTrimProcessCommitment",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTTrimProcessCommitment()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUnOrderedPresentSwapChain",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUnOrderedPresentSwapChain()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUnlock",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUnlock()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUnlock2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUnlock2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUnpinDirectFlipResources",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUnpinDirectFlipResources()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUnpinResources",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUnpinResources()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUnregisterTrimNotification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUnregisterTrimNotification()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUpdateAllocationProperty",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUpdateAllocationProperty()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUpdateGpuVirtualAddress",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUpdateGpuVirtualAddress()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUpdateOverlay",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUpdateOverlay()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTUpdateTrackedWorkload",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTUpdateTrackedWorkload()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTVailConnect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTVailConnect()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTVailDisconnect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTVailDisconnect()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTVailPromoteCompositionSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTVailPromoteCompositionSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTWaitForIdle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTWaitForIdle()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTWaitForSynchronizationObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTWaitForSynchronizationObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTWaitForSynchronizationObject2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTWaitForSynchronizationObject2()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTWaitForSynchronizationObjectFromCpu",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTWaitForSynchronizationObjectFromCpu()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTWaitForSynchronizationObjectFromGpu",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTWaitForSynchronizationObjectFromGpu()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTWaitForVerticalBlankEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTWaitForVerticalBlankEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "D3DKMTWaitForVerticalBlankEvent2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export D3DKMTWaitForVerticalBlankEvent2()",
+      "isWndProc": false
+    },
+    {
+      "name": "DDCCIGetCapabilitiesString",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DDCCIGetCapabilitiesString()",
+      "isWndProc": false
+    },
+    {
+      "name": "DDCCIGetCapabilitiesStringLength",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DDCCIGetCapabilitiesStringLength()",
+      "isWndProc": false
+    },
+    {
+      "name": "DDCCIGetTimingReport",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DDCCIGetTimingReport()",
+      "isWndProc": false
+    },
+    {
+      "name": "DDCCIGetVCPFeature",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DDCCIGetVCPFeature()",
+      "isWndProc": false
+    },
+    {
+      "name": "DDCCISaveCurrentSettings",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DDCCISaveCurrentSettings()",
+      "isWndProc": false
+    },
+    {
+      "name": "DDCCISetVCPFeature",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DDCCISetVCPFeature()",
+      "isWndProc": false
+    },
+    {
+      "name": "DPtoLP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DPtoLP()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdCreateFullscreenSprite",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdCreateFullscreenSprite()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdDestroyFullscreenSprite",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdDestroyFullscreenSprite()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry0",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry0()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry1",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry1()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry10",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry10()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry11",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry11()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry12",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry12()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry13",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry13()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry14",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry14()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry15",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry15()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry16",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry16()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry17",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry17()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry18",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry18()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry19",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry19()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry2()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry20",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry20()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry21",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry21()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry22",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry22()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry23",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry23()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry24",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry24()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry25",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry25()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry26",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry26()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry27",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry27()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry28",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry28()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry29",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry29()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry3",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry3()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry30",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry30()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry31",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry31()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry32",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry32()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry33",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry33()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry34",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry34()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry35",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry35()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry36",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry36()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry37",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry37()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry38",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry38()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry39",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry39()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry4",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry4()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry40",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry40()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry41",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry41()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry42",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry42()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry43",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry43()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry44",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry44()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry45",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry45()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry46",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry46()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry47",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry47()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry48",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry48()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry49",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry49()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry5",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry5()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry50",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry50()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry51",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry51()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry52",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry52()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry53",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry53()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry54",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry54()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry55",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry55()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry56",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry56()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry6",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry6()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry7",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry7()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry8",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry8()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdEntry9",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdEntry9()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdNotifyFullscreenSpriteUpdate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdNotifyFullscreenSpriteUpdate()",
+      "isWndProc": false
+    },
+    {
+      "name": "DdQueryVisRgnUniqueness",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DdQueryVisRgnUniqueness()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteColorSpace",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteColorSpace()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteEnhMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteEnhMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeleteObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeleteObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "DescribePixelFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DescribePixelFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "DestroyOPMProtectedOutput",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DestroyOPMProtectedOutput()",
+      "isWndProc": false
+    },
+    {
+      "name": "DestroyPhysicalMonitorInternal",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DestroyPhysicalMonitorInternal()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeviceCapabilitiesExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeviceCapabilitiesExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "DeviceCapabilitiesExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DeviceCapabilitiesExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "DrawEscape",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DrawEscape()",
+      "isWndProc": false
+    },
+    {
+      "name": "DwmCreatedBitmapRemotingOutput",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export DwmCreatedBitmapRemotingOutput()",
+      "isWndProc": false
+    },
+    {
+      "name": "Ellipse",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Ellipse()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnableEUDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnableEUDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndDoc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndDoc()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndFormPage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndFormPage()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndGdiRendering",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndGdiRendering()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndPage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndPage()",
+      "isWndProc": false
+    },
+    {
+      "name": "EndPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EndPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAcquireSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAcquireSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAlphaBlend",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAlphaBlend()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngAssociateSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngAssociateSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngBitBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngBitBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCheckAbort",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCheckAbort()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngComputeGlyphSet",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngComputeGlyphSet()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCopyBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCopyBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateClip",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateClip()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateDeviceBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateDeviceBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateDeviceSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateDeviceSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreatePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreatePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngCreateSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngCreateSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteClip",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteClip()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeletePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeletePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeletePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeletePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngDeleteSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngDeleteSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngEraseSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngEraseSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFillPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFillPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFindResource",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFindResource()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngFreeModule",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngFreeModule()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetCurrentCodePage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetCurrentCodePage()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetDriverName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetDriverName()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGetPrinterDataFileName",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGetPrinterDataFileName()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngGradientFill",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngGradientFill()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLineTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLineTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLoadModule",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLoadModule()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngLockSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngLockSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMarkBandingSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMarkBandingSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMultiByteToUnicodeN",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMultiByteToUnicodeN()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngMultiByteToWideChar",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngMultiByteToWideChar()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngPaint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngPaint()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngPlgBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngPlgBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryEMFInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryEMFInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngQueryLocalTime",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngQueryLocalTime()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngReleaseSemaphore",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngReleaseSemaphore()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStretchBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStretchBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStretchBltROP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStretchBltROP()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStrokeAndFillPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStrokeAndFillPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngStrokePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngStrokePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngTextOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngTextOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngTransparentBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngTransparentBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnicodeToMultiByteN",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnicodeToMultiByteN()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngUnlockSurface",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngUnlockSurface()",
+      "isWndProc": false
+    },
+    {
+      "name": "EngWideCharToMultiByte",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EngWideCharToMultiByte()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumEnhMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumEnhMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumFontFamiliesA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumFontFamiliesA()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumFontFamiliesExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumFontFamiliesExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumFontFamiliesExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumFontFamiliesExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumFontFamiliesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumFontFamiliesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumFontsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumFontsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumFontsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumFontsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumICMProfilesA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumICMProfilesA()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumICMProfilesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumICMProfilesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "EnumObjects",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EnumObjects()",
+      "isWndProc": false
+    },
+    {
+      "name": "EqualRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EqualRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "Escape",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Escape()",
+      "isWndProc": false
+    },
+    {
+      "name": "EudcLoadLinkW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EudcLoadLinkW()",
+      "isWndProc": false
+    },
+    {
+      "name": "EudcUnloadLinkW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export EudcUnloadLinkW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExcludeClipRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExcludeClipRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtCreatePen",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtCreatePen()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtCreateRegion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtCreateRegion()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtEscape",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtEscape()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtFloodFill",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtFloodFill()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtSelectClipRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtSelectClipRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtTextOutA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtTextOutA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ExtTextOutW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ExtTextOutW()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_cGetAllGlyphHandles",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_cGetAllGlyphHandles()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_cGetGlyphs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_cGetGlyphs()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pQueryGlyphAttrs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pQueryGlyphAttrs()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pfdg",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pfdg()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pifi",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pifi()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pvTrueTypeFontFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pvTrueTypeFontFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_pxoGetXform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_pxoGetXform()",
+      "isWndProc": false
+    },
+    {
+      "name": "FONTOBJ_vGetInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FONTOBJ_vGetInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "FillPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FillPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "FillRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FillRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "FixBrushOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FixBrushOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "FlattenPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FlattenPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "FloodFill",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FloodFill()",
+      "isWndProc": false
+    },
+    {
+      "name": "FontIsLinked",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FontIsLinked()",
+      "isWndProc": false
+    },
+    {
+      "name": "FrameRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export FrameRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "Gdi32DllInitialize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Gdi32DllInitialize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiAddFontResourceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiAddFontResourceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiAddGlsBounds",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiAddGlsBounds()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiAddGlsRecord",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiAddGlsRecord()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiAddInitialFonts",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiAddInitialFonts()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiAlphaBlend",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiAlphaBlend()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiArtificialDecrementDriver",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiArtificialDecrementDriver()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiBatchLimit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiBatchLimit()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiCleanCacheDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiCleanCacheDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiComment",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiComment()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConsoleTextOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConsoleTextOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertAndCheckDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertAndCheckDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertBitmap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertBitmap()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertBitmapV5",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertBitmapV5()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertBrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertBrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertEnhMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertEnhMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertFont",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertFont()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertMetaFilePict",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertMetaFilePict()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertRegion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertRegion()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiConvertToDevmodeW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiConvertToDevmodeW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiCreateLocalEnhMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiCreateLocalEnhMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiCreateLocalMetaFilePict",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiCreateLocalMetaFilePict()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiCurrentProcessSplWow64",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiCurrentProcessSplWow64()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiDeleteLocalDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiDeleteLocalDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiDeleteSpoolFileHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiDeleteSpoolFileHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiDescribePixelFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiDescribePixelFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiDisableUMPDSandboxing",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiDisableUMPDSandboxing()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiDllInitialize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiDllInitialize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiDrawStream",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiDrawStream()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEndDocEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEndDocEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEndPageEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEndPageEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry1",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry1()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry10",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry10()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry11",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry11()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry12",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry12()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry13",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry13()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry14",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry14()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry15",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry15()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry16",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry16()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry2()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry3",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry3()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry4",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry4()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry5",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry5()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry6",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry6()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry7",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry7()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry8",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry8()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiEntry9",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiEntry9()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiFixUpHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiFixUpHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiFlush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiFlush()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiFullscreenControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiFullscreenControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetBatchLimit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetBatchLimit()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetBitmapBitsSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetBitmapBitsSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetCharDimensions",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetCharDimensions()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetCodePage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetCodePage()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetDevmodeForPage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetDevmodeForPage()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetEntry",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetEntry()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetLocalBrush",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetLocalBrush()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetLocalDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetLocalDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetLocalFont",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetLocalFont()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetPageCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetPageCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetPageHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetPageHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetSpoolFileHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetSpoolFileHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetSpoolMessage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetSpoolMessage()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGetVariationStoreDelta",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGetVariationStoreDelta()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiGradientFill",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiGradientFill()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiInitSpool",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiInitSpool()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiInitializeLanguagePack",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiInitializeLanguagePack()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiIsMetaFileDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiIsMetaFileDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiIsMetaPrintDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiIsMetaPrintDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiIsPlayMetafileDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiIsPlayMetafileDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiIsScreenDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiIsScreenDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiIsTrackingEnabled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiIsTrackingEnabled()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiIsUMPDSandboxingEnabled",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiIsUMPDSandboxingEnabled()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiLoadType1Fonts",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiLoadType1Fonts()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiPlayDCScript",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiPlayDCScript()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiPlayEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiPlayEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiPlayJournal",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiPlayJournal()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiPlayPageEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiPlayPageEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiPlayPrivatePageEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiPlayPrivatePageEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiPlayScript",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiPlayScript()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiPrinterThunk",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiPrinterThunk()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiProcessSetup",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiProcessSetup()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiQueryFonts",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiQueryFonts()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiQueryTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiQueryTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiRealizationInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiRealizationInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiReleaseDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiReleaseDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiReleaseLocalDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiReleaseLocalDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiResetDCEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiResetDCEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiSetAttrs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiSetAttrs()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiSetBatchLimit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiSetBatchLimit()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiSetLastError",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiSetLastError()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiSetPixelFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiSetPixelFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiSetServerAttr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiSetServerAttr()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiStartDocEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiStartDocEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiStartPageEMF",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiStartPageEMF()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiSupportsFontChangeEvent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiSupportsFontChangeEvent()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiSwapBuffers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiSwapBuffers()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiTrackHCreate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiTrackHCreate()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiTrackHDelete",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiTrackHDelete()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiTransparentBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiTransparentBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiValidateHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiValidateHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GdiWaitForTextReady",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GdiWaitForTextReady()",
+      "isWndProc": false
+    },
+    {
+      "name": "GditGetCallerTLStorage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GditGetCallerTLStorage()",
+      "isWndProc": false
+    },
+    {
+      "name": "GditPopCallerInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GditPopCallerInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GditPushCallerInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GditPushCallerInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetArcDirection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetArcDirection()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetAspectRatioFilterEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetAspectRatioFilterEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBitmapAttributes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBitmapAttributes()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBitmapBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBitmapBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBitmapDimensionEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBitmapDimensionEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBitmapDpiScaleValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBitmapDpiScaleValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBkColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBkColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBkMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBkMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBoundsRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBoundsRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBrushAttributes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBrushAttributes()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetBrushOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetBrushOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCOPPCompatibleOPMInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCOPPCompatibleOPMInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCertificate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCertificate()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCertificateByHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCertificateByHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCertificateSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCertificateSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCertificateSizeByHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCertificateSizeByHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharABCWidthsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharABCWidthsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharABCWidthsFloatA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharABCWidthsFloatA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharABCWidthsFloatI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharABCWidthsFloatI()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharABCWidthsFloatW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharABCWidthsFloatW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharABCWidthsI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharABCWidthsI()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharABCWidthsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharABCWidthsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidth32A",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidth32A()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidth32W",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidth32W()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidthA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidthA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidthFloatA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidthFloatA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidthFloatW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidthFloatW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidthI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidthI()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidthInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidthInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharWidthW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharWidthW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharacterPlacementA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharacterPlacementA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCharacterPlacementW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCharacterPlacementW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetClipBox",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetClipBox()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetClipRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetClipRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetColorAdjustment",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetColorAdjustment()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetColorSpace",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetColorSpace()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentDpiInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentDpiInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetCurrentPositionEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetCurrentPositionEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDCBrushColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDCBrushColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDCDpiScaleValue",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDCDpiScaleValue()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDCOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDCOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDCPenColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDCPenColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDIBColorTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDIBColorTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDIBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDIBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDeviceCaps",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDeviceCaps()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetDeviceGammaRamp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetDeviceGammaRamp()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetETM",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetETM()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEUDCTimeStamp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEUDCTimeStamp()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEUDCTimeStampExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEUDCTimeStampExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFileBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFileBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFileDescriptionA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFileDescriptionA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFileDescriptionW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFileDescriptionW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFileHeader",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFileHeader()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFilePaletteEntries",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFilePaletteEntries()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFilePixelFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFilePixelFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetEnhMetaFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetEnhMetaFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontAssocStatus",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontAssocStatus()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontData()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontFileData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontFileData()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontFileInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontFileInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontLanguageInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontLanguageInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontRealizationInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontRealizationInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontResourceInfoW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontResourceInfoW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetFontUnicodeRanges",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetFontUnicodeRanges()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGlyphIndicesA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetGlyphIndicesA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGlyphIndicesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetGlyphIndicesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGlyphOutline",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetGlyphOutline()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGlyphOutlineA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetGlyphOutlineA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGlyphOutlineW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetGlyphOutlineW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGlyphOutlineWow",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetGlyphOutlineWow()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetGraphicsMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetGraphicsMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetHFONT",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetHFONT()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetICMProfileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetICMProfileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetICMProfileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetICMProfileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetKerningPairs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetKerningPairs()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetKerningPairsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetKerningPairsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetKerningPairsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetKerningPairsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLayout",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLayout()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLogColorSpaceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLogColorSpaceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetLogColorSpaceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetLogColorSpaceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMapMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetMapMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMetaFileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetMetaFileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMetaFileBitsEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetMetaFileBitsEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMetaFileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetMetaFileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMetaRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetMetaRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetMiterLimit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetMiterLimit()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNearestColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNearestColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNearestPaletteIndex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNearestPaletteIndex()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetNumberOfPhysicalMonitors",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetNumberOfPhysicalMonitors()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetOPMInformation",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetOPMInformation()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetOPMRandomNumber",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetOPMRandomNumber()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetObjectA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetObjectA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetObjectType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetObjectType()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetObjectW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetObjectW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetOutlineTextMetricsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetOutlineTextMetricsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetOutlineTextMetricsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetOutlineTextMetricsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPaletteEntries",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPaletteEntries()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPhysicalMonitorDescription",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPhysicalMonitorDescription()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPhysicalMonitors",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPhysicalMonitors()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPixel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPixel()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPixelFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPixelFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetPolyFillMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetPolyFillMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetProcessSessionFonts",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetProcessSessionFonts()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetROP2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetROP2()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetRandomRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetRandomRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetRasterizerCaps",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetRasterizerCaps()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetRegionData",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetRegionData()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetRelAbs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetRelAbs()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetRgnBox",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetRgnBox()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStockObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStockObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStretchBltMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStretchBltMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStringBitmapA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStringBitmapA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetStringBitmapW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetStringBitmapW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSuggestedOPMProtectedOutputArraySize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSuggestedOPMProtectedOutputArraySize()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemPaletteEntries",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemPaletteEntries()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetSystemPaletteUse",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetSystemPaletteUse()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextAlign",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextAlign()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextCharacterExtra",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextCharacterExtra()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextCharset",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextCharset()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextCharsetInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextCharsetInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentExPointA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentExPointA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentExPointI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentExPointI()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentExPointW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentExPointW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentExPointWPri",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentExPointWPri()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentPoint32A",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentPoint32A()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentPoint32W",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentPoint32W()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentPointA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentPointA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentPointI",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentPointI()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextExtentPointW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextExtentPointW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextFaceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextFaceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextFaceAliasW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextFaceAliasW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextFaceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextFaceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextMetricsA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextMetricsA()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTextMetricsW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTextMetricsW()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetViewportExtEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetViewportExtEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetViewportOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetViewportOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWinMetaFileBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWinMetaFileBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWindowExtEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWindowExtEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWindowOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWindowOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "GetWorldTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export GetWorldTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "HT_Get8BPPFormatPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HT_Get8BPPFormatPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "HT_Get8BPPMaskPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export HT_Get8BPPMaskPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "InternalDeleteDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InternalDeleteDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "InternalDeleteObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InternalDeleteObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "IntersectClipRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IntersectClipRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "InvertRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export InvertRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidEnhMetaRecord",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidEnhMetaRecord()",
+      "isWndProc": false
+    },
+    {
+      "name": "IsValidEnhMetaRecordOffExt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export IsValidEnhMetaRecordOffExt()",
+      "isWndProc": false
+    },
+    {
+      "name": "LPtoDP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LPtoDP()",
+      "isWndProc": false
+    },
+    {
+      "name": "LineDDA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LineDDA()",
+      "isWndProc": false
+    },
+    {
+      "name": "LineTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LineTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkDrawTextEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkDrawTextEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkEditControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkEditControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkExtTextOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkExtTextOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkGetCharacterPlacement",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkGetCharacterPlacement()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkGetEditControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkGetEditControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkGetTextExtentExPoint",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkGetTextExtentExPoint()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkInitialize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkInitialize()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkPSMTextOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkPSMTextOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkPresent",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkPresent()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkTabbedTextOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkTabbedTextOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkUseGDIWidthCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkUseGDIWidthCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkpEditControlSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkpEditControlSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "LpkpInitializeEditControl",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export LpkpInitializeEditControl()",
+      "isWndProc": false
+    },
+    {
+      "name": "MaskBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MaskBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "MirrorRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MirrorRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "ModerncoreCreateICW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ModerncoreCreateICW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ModerncoreDeleteDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ModerncoreDeleteDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "ModerncoreGdiInit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ModerncoreGdiInit()",
+      "isWndProc": false
+    },
+    {
+      "name": "ModifyWorldTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ModifyWorldTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "MoveToEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export MoveToEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "NamedEscape",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export NamedEscape()",
+      "isWndProc": false
+    },
+    {
+      "name": "OffsetClipRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OffsetClipRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "OffsetRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OffsetRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "OffsetViewportOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OffsetViewportOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "OffsetWindowOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export OffsetWindowOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_bEnumClipLines",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_bEnumClipLines()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_vEnumStart",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_vEnumStart()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_vEnumStartClipLines",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_vEnumStartClipLines()",
+      "isWndProc": false
+    },
+    {
+      "name": "PATHOBJ_vGetBounds",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PATHOBJ_vGetBounds()",
+      "isWndProc": false
+    },
+    {
+      "name": "PaintRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PaintRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "PatBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PatBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "PathToRegion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PathToRegion()",
+      "isWndProc": false
+    },
+    {
+      "name": "Pie",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Pie()",
+      "isWndProc": false
+    },
+    {
+      "name": "PlayEnhMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PlayEnhMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "PlayEnhMetaFileRecord",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PlayEnhMetaFileRecord()",
+      "isWndProc": false
+    },
+    {
+      "name": "PlayMetaFile",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PlayMetaFile()",
+      "isWndProc": false
+    },
+    {
+      "name": "PlayMetaFileRecord",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PlayMetaFileRecord()",
+      "isWndProc": false
+    },
+    {
+      "name": "PlgBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PlgBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyBezier",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyBezier()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyBezierTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyBezierTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyDraw",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyDraw()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyPatBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyPatBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyPolygon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyPolygon()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyPolyline",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyPolyline()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyTextOutA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyTextOutA()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolyTextOutW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolyTextOutW()",
+      "isWndProc": false
+    },
+    {
+      "name": "Polygon",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Polygon()",
+      "isWndProc": false
+    },
+    {
+      "name": "Polyline",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Polyline()",
+      "isWndProc": false
+    },
+    {
+      "name": "PolylineTo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PolylineTo()",
+      "isWndProc": false
+    },
+    {
+      "name": "PtInRegion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PtInRegion()",
+      "isWndProc": false
+    },
+    {
+      "name": "PtVisible",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export PtVisible()",
+      "isWndProc": false
+    },
+    {
+      "name": "QueryFontAssocStatus",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export QueryFontAssocStatus()",
+      "isWndProc": false
+    },
+    {
+      "name": "RealizePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RealizePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "RectInRegion",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RectInRegion()",
+      "isWndProc": false
+    },
+    {
+      "name": "RectVisible",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RectVisible()",
+      "isWndProc": false
+    },
+    {
+      "name": "Rectangle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export Rectangle()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveFontMemResourceEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveFontMemResourceEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveFontResourceA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveFontResourceA()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveFontResourceExA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveFontResourceExA()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveFontResourceExW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveFontResourceExW()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveFontResourceTracking",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveFontResourceTracking()",
+      "isWndProc": false
+    },
+    {
+      "name": "RemoveFontResourceW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RemoveFontResourceW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetDCA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ResetDCA()",
+      "isWndProc": false
+    },
+    {
+      "name": "ResetDCW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ResetDCW()",
+      "isWndProc": false
+    },
+    {
+      "name": "ResizePalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ResizePalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "RestoreDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RestoreDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "RoundRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export RoundRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_bEnum",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_bEnum()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_bEnumPositionsOnly",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_bEnumPositionsOnly()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_bGetAdvanceWidths",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_bGetAdvanceWidths()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_dwGetCodePage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_dwGetCodePage()",
+      "isWndProc": false
+    },
+    {
+      "name": "STROBJ_vEnumStart",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export STROBJ_vEnumStart()",
+      "isWndProc": false
+    },
+    {
+      "name": "SaveDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SaveDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScaleRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScaleRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScaleValues",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScaleValues()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScaleViewportExtEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScaleViewportExtEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScaleWindowExtEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScaleWindowExtEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptApplyDigitSubstitution",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptApplyDigitSubstitution()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptApplyLogicalWidth",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptApplyLogicalWidth()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptBreak",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptBreak()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptCPtoX",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptCPtoX()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptCacheGetHeight",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptCacheGetHeight()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptFreeCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptFreeCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetCMap",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetCMap()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetFontAlternateGlyphs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetFontAlternateGlyphs()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetFontFeatureTags",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetFontFeatureTags()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetFontLanguageTags",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetFontLanguageTags()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetFontProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetFontProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetFontScriptTags",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetFontScriptTags()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetGlyphABCWidth",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetGlyphABCWidth()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetLogicalWidths",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetLogicalWidths()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptGetProperties",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptGetProperties()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptIsComplex",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptIsComplex()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptItemize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptItemize()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptItemizeOpenType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptItemizeOpenType()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptJustify",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptJustify()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptLayout",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptLayout()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptPlace",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptPlace()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptPlaceOpenType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptPlaceOpenType()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptPositionSingleGlyph",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptPositionSingleGlyph()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptRecordDigitSubstitution",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptRecordDigitSubstitution()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptShape",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptShape()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptShapeOpenType",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptShapeOpenType()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringAnalyse",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringAnalyse()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringCPtoX",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringCPtoX()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringFree",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringFree()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringGetLogicalWidths",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringGetLogicalWidths()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringGetOrder",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringGetOrder()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringValidate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringValidate()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptStringXtoCP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptStringXtoCP()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptString_pLogAttr",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptString_pLogAttr()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptString_pSize",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptString_pSize()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptString_pcOutChars",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptString_pcOutChars()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptSubstituteSingleGlyph",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptSubstituteSingleGlyph()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptTextOut",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptTextOut()",
+      "isWndProc": false
+    },
+    {
+      "name": "ScriptXtoCP",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ScriptXtoCP()",
+      "isWndProc": false
+    },
+    {
+      "name": "SelectBrushLocal",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SelectBrushLocal()",
+      "isWndProc": false
+    },
+    {
+      "name": "SelectClipPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SelectClipPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "SelectClipRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SelectClipRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "SelectFontLocal",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SelectFontLocal()",
+      "isWndProc": false
+    },
+    {
+      "name": "SelectObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SelectObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "SelectPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SelectPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetAbortProc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetAbortProc()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetArcDirection",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetArcDirection()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBitmapAttributes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBitmapAttributes()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBitmapBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBitmapBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBitmapDimensionEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBitmapDimensionEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBkColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBkColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBkMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBkMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBoundsRect",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBoundsRect()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBrushAttributes",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBrushAttributes()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetBrushOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetBrushOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetColorAdjustment",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetColorAdjustment()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetColorSpace",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetColorSpace()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDCBrushColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetDCBrushColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDCPenColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetDCPenColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDIBColorTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetDIBColorTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDIBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetDIBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDIBitsToDevice",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetDIBitsToDevice()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetDeviceGammaRamp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetDeviceGammaRamp()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetEnhMetaFileBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetEnhMetaFileBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetFontEnumeration",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetFontEnumeration()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetGraphicsMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetGraphicsMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetICMMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetICMMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetICMProfileA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetICMProfileA()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetICMProfileW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetICMProfileW()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetLayout",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetLayout()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetLayoutWidth",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetLayoutWidth()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetMagicColors",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetMagicColors()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetMapMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetMapMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetMapperFlags",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetMapperFlags()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetMetaFileBitsEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetMetaFileBitsEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetMetaRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetMetaRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetMiterLimit",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetMiterLimit()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetOPMSigningKeyAndSequenceNumbers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetOPMSigningKeyAndSequenceNumbers()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPaletteEntries",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPaletteEntries()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPixel",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPixel()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPixelFormat",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPixelFormat()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPixelV",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPixelV()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetPolyFillMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetPolyFillMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetROP2",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetROP2()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetRectRgn",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetRectRgn()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetRelAbs",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetRelAbs()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetStretchBltMode",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetStretchBltMode()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetSystemPaletteUse",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetSystemPaletteUse()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTextAlign",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetTextAlign()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTextCharacterExtra",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetTextCharacterExtra()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTextColor",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetTextColor()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetTextJustification",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetTextJustification()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetViewportExtEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetViewportExtEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetViewportOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetViewportOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetVirtualResolution",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetVirtualResolution()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWinMetaFileBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWinMetaFileBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWindowExtEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWindowExtEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWindowOrgEx",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWindowOrgEx()",
+      "isWndProc": false
+    },
+    {
+      "name": "SetWorldTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SetWorldTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "StartDocA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StartDocA()",
+      "isWndProc": false
+    },
+    {
+      "name": "StartDocW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StartDocW()",
+      "isWndProc": false
+    },
+    {
+      "name": "StartFormPage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StartFormPage()",
+      "isWndProc": false
+    },
+    {
+      "name": "StartPage",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StartPage()",
+      "isWndProc": false
+    },
+    {
+      "name": "StretchBlt",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StretchBlt()",
+      "isWndProc": false
+    },
+    {
+      "name": "StretchDIBits",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StretchDIBits()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrokeAndFillPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrokeAndFillPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "StrokePath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export StrokePath()",
+      "isWndProc": false
+    },
+    {
+      "name": "SwapBuffers",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export SwapBuffers()",
+      "isWndProc": false
+    },
+    {
+      "name": "TextOutA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TextOutA()",
+      "isWndProc": false
+    },
+    {
+      "name": "TextOutW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TextOutW()",
+      "isWndProc": false
+    },
+    {
+      "name": "TranslateCharsetInfo",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export TranslateCharsetInfo()",
+      "isWndProc": false
+    },
+    {
+      "name": "UnloadNetworkFonts",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UnloadNetworkFonts()",
+      "isWndProc": false
+    },
+    {
+      "name": "UnrealizeObject",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UnrealizeObject()",
+      "isWndProc": false
+    },
+    {
+      "name": "UpdateColors",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UpdateColors()",
+      "isWndProc": false
+    },
+    {
+      "name": "UpdateICMRegKeyA",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UpdateICMRegKeyA()",
+      "isWndProc": false
+    },
+    {
+      "name": "UpdateICMRegKeyW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UpdateICMRegKeyW()",
+      "isWndProc": false
+    },
+    {
+      "name": "UspAllocCache",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UspAllocCache()",
+      "isWndProc": false
+    },
+    {
+      "name": "UspAllocTemp",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UspAllocTemp()",
+      "isWndProc": false
+    },
+    {
+      "name": "UspFreeMem",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export UspFreeMem()",
+      "isWndProc": false
+    },
+    {
+      "name": "WidenPath",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export WidenPath()",
+      "isWndProc": false
+    },
+    {
+      "name": "XFORMOBJ_bApplyXform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XFORMOBJ_bApplyXform()",
+      "isWndProc": false
+    },
+    {
+      "name": "XFORMOBJ_iGetXform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XFORMOBJ_iGetXform()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_cGetPalette",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_cGetPalette()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_hGetColorTransform",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_hGetColorTransform()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_iXlate",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_iXlate()",
+      "isWndProc": false
+    },
+    {
+      "name": "XLATEOBJ_piVector",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export XLATEOBJ_piVector()",
+      "isWndProc": false
+    },
+    {
+      "name": "bCreateDCW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export bCreateDCW()",
+      "isWndProc": false
+    },
+    {
+      "name": "bDeleteLDC",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export bDeleteLDC()",
+      "isWndProc": false
+    },
+    {
+      "name": "bInitSystemAndFontsDirectoriesW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export bInitSystemAndFontsDirectoriesW()",
+      "isWndProc": false
+    },
+    {
+      "name": "bMakePathNameW",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export bMakePathNameW()",
+      "isWndProc": false
+    },
+    {
+      "name": "cGetTTFFromFOT",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export cGetTTFFromFOT()",
+      "isWndProc": false
+    },
+    {
+      "name": "fpClosePrinter",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export fpClosePrinter()",
+      "isWndProc": false
+    },
+    {
+      "name": "ftsWordBreak",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ftsWordBreak()",
+      "isWndProc": false
+    },
+    {
+      "name": "gCookie",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export gCookie()",
+      "isWndProc": false
+    },
+    {
+      "name": "gMaxGdiHandleCount",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export gMaxGdiHandleCount()",
+      "isWndProc": false
+    },
+    {
+      "name": "gW32PID",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export gW32PID()",
+      "isWndProc": false
+    },
+    {
+      "name": "g_systemCallFilterId",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export g_systemCallFilterId()",
+      "isWndProc": false
+    },
+    {
+      "name": "gdiPlaySpoolStream",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export gdiPlaySpoolStream()",
+      "isWndProc": false
+    },
+    {
+      "name": "ghICM",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export ghICM()",
+      "isWndProc": false
+    },
+    {
+      "name": "hGetPEBHandle",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export hGetPEBHandle()",
+      "isWndProc": false
+    },
+    {
+      "name": "pGdiDevCaps",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export pGdiDevCaps()",
+      "isWndProc": false
+    },
+    {
+      "name": "pGdiSharedHandleTable",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export pGdiSharedHandleTable()",
+      "isWndProc": false
+    },
+    {
+      "name": "pGdiSharedMemory",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export pGdiSharedMemory()",
+      "isWndProc": false
+    },
+    {
+      "name": "pldcGet",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export pldcGet()",
+      "isWndProc": false
+    },
+    {
+      "name": "vSetPldc",
+      "file": "<pe-export>",
+      "line": 0,
+      "signature": "export vSetPldc()",
+      "isWndProc": false
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlInitUnicodeString",
+        "_wcsnicmp",
+        "RtlCaptureContext",
+        "RtlLookupFunctionEntry",
+        "RtlVirtualUnwind",
+        "RtlDecodePointer",
+        "_wcsicmp",
+        "RtlFreeHeap"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetProcAddress",
+        "GetModuleHandleA",
+        "DisableThreadLibraryCalls"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "GetProcessMitigationPolicy"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "GetCurrentProcessId",
+        "GetCurrentThreadId",
+        "TerminateProcess",
+        "GetCurrentProcess"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": [
+        "LocalFree"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "InitOnceExecuteOnce"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetSystemTimeAsFileTime",
+        "GetTickCount"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "SetUnhandledExceptionFilter",
+        "UnhandledExceptionFilter"
+      ]
+    },
+    {
+      "dll": "win32u.dll",
+      "functions": [
+        "NtGdiEngAlphaBlend",
+        "NtGdiEngAssociateSurface",
+        "NtGdiEngBitBlt",
+        "NtGdiEngCheckAbort",
+        "NtGdiEngCopyBits",
+        "NtGdiEngCreateBitmap",
+        "NtGdiEngCreateClip",
+        "NtGdiEngCreateDeviceBitmap",
+        "NtGdiEngCreateDeviceSurface",
+        "NtGdiEngCreatePalette",
+        "NtGdiEngDeleteClip",
+        "NtGdiEngDeletePalette",
+        "NtGdiEngDeletePath",
+        "NtGdiEngDeleteSurface",
+        "NtGdiEngEraseSurface",
+        "NtGdiEngFillPath",
+        "NtGdiEngGradientFill",
+        "NtGdiEngLineTo",
+        "NtGdiEngLockSurface",
+        "NtGdiEngMarkBandingSurface",
+        "NtGdiEngPaint",
+        "NtGdiEngPlgBlt",
+        "NtGdiEngStretchBlt",
+        "NtGdiEngStretchBltROP",
+        "NtGdiEngStrokeAndFillPath",
+        "NtGdiEngStrokePath",
+        "NtGdiEngTextOut",
+        "NtGdiEngTransparentBlt",
+        "NtGdiEngUnlockSurface",
+        "NtGdiFONTOBJ_cGetAllGlyphHandles",
+        "NtGdiFONTOBJ_cGetGlyphs",
+        "NtGdiFONTOBJ_pQueryGlyphAttrs",
+        "NtGdiEnableEudc",
+        "NtGdiFONTOBJ_pifi",
+        "NtGdiFONTOBJ_pvTrueTypeFontFile",
+        "NtGdiFONTOBJ_pxoGetXform",
+        "NtGdiFONTOBJ_vGetInfo",
+        "NtGdiFullscreenControl",
+        "NtGdiGetSpoolMessage",
+        "NtGdiInitSpool",
+        "NtGdiQueryFonts",
+        "NtGdiGetBitmapDpiScaleValue",
+        "NtGdiGetCOPPCompatibleOPMInformation",
+        "NtGdiGetCertificate",
+        "NtGdiGetCertificateByHandle",
+        "NtGdiGetCertificateSize",
+        "NtGdiGetCertificateSizeByHandle",
+        "NtGdiGetCharWidthInfo",
+        "NtGdiGetFontUnicodeRanges",
+        "NtGdiGetNumberOfPhysicalMonitors",
+        "NtGdiGetOPMInformation",
+        "NtGdiGetOPMRandomNumber",
+        "NtGdiGetPhysicalMonitorDescription",
+        "NtGdiGetPhysicalMonitors",
+        "NtGdiGetStringBitmapW",
+        "NtGdiGetSuggestedOPMProtectedOutputArraySize",
+        "NtGdiGetTextCharsetInfo",
+        "NtGdiHT_Get8BPPFormatPalette",
+        "NtGdiHT_Get8BPPMaskPalette",
+        "NtGdiPATHOBJ_bEnum",
+        "NtGdiPATHOBJ_bEnumClipLines",
+        "NtGdiPATHOBJ_vEnumStart",
+        "NtGdiPATHOBJ_vEnumStartClipLines",
+        "NtGdiPATHOBJ_vGetBounds",
+        "NtGdiSTROBJ_bEnum",
+        "NtGdiSTROBJ_bEnumPositionsOnly",
+        "NtGdiSTROBJ_bGetAdvanceWidths",
+        "NtGdiSTROBJ_dwGetCodePage",
+        "NtGdiSTROBJ_vEnumStart",
+        "NtGdiScaleRgn",
+        "NtGdiScaleValues",
+        "NtGdiSetMagicColors",
+        "NtGdiSetOPMSigningKeyAndSequenceNumbers",
+        "NtGdiXFORMOBJ_bApplyXform",
+        "NtGdiXFORMOBJ_iGetXform",
+        "NtGdiXLATEOBJ_cGetPalette",
+        "NtGdiXLATEOBJ_hGetColorTransform",
+        "NtGdiXLATEOBJ_iXlate",
+        "NtGdiGetDeviceCapsAll",
+        "NtGdiGetDeviceCaps",
+        "NtGdiGetCurrentDpiInfo",
+        "NtGdiDdDDIOpenAdapterFromHdc",
+        "NtGdiGetEntry",
+        "NtGdiDeleteObjectApp",
+        "NtGdiFlush",
+        "NtGdiEqualRgn",
+        "NtGdiExtCreateRegion",
+        "NtGdiCreateHalftonePalette",
+        "NtGdiPolyPolyDraw",
+        "NtGdiCreateRectRgn",
+        "NtGdiRectInRegion",
+        "NtGdiCombineRgn",
+        "NtGdiOffsetRgn",
+        "NtGdiGetRgnBox",
+        "NtGdiSetRectRgn",
+        "NtGdiGetRegionData",
+        "NtGdiEndGdiRendering",
+        "NtGdiDestroyPhysicalMonitor",
+        "NtGdiDestroyOPMProtectedOutput",
+        "NtGdiDdQueryVisRgnUniqueness",
+        "NtGdiDdNotifyFullscreenSpriteUpdate",
+        "NtGdiDdDestroyFullscreenSprite",
+        "NtGdiDdCreateFullscreenSprite",
+        "NtGdiDDCCISetVCPFeature",
+        "NtGdiDDCCISaveCurrentSettings",
+        "NtGdiDDCCIGetVCPFeature",
+        "NtGdiDDCCIGetTimingReport",
+        "NtGdiDDCCIGetCapabilitiesStringLength",
+        "NtGdiDDCCIGetCapabilitiesString",
+        "NtGdiCreateOPMProtectedOutputs",
+        "NtGdiCreateOPMProtectedOutput",
+        "NtGdiCreateBitmapFromDxSurface2",
+        "NtGdiCreateBitmapFromDxSurface",
+        "NtGdiConfigureOPMProtectedOutput",
+        "NtGdiCLIPOBJ_ppoGetPath",
+        "NtGdiCLIPOBJ_cEnumStart",
+        "NtGdiCLIPOBJ_bEnum",
+        "NtGdiBeginGdiRendering",
+        "NtGdiBRUSHOBJ_ulGetBrushColor",
+        "NtGdiBRUSHOBJ_pvGetRbrush",
+        "NtGdiBRUSHOBJ_pvAllocRbrush",
+        "NtGdiBRUSHOBJ_hGetColorTransform",
+        "NtGdiFONTOBJ_pfdg"
+      ]
+    },
+    {
+      "dll": "api-ms-win-gdi-internal-uap-l1-1-0.dll",
+      "functions": [
+        "GdiSupportsFontChangeEvent",
+        "GetRandomRgn",
+        "PtInRegion",
+        "SetMetaRgn",
+        "DeleteEMFSpoolData",
+        "hdcCreateDCW",
+        "DocumentEventEx",
+        "vFreeUFIHashTable",
+        "FillRgn",
+        "CreateRoundRectRgn",
+        "SetPolyFillModeImpl",
+        "SelectObjectImpl",
+        "SelectClipRgnImpl",
+        "IntersectClipRectImpl",
+        "AbortDocImpl",
+        "IcmReleaseCachedColorSpace",
+        "UnloadUserModePrinterDriver",
+        "IcmDeleteLocalDC",
+        "DeleteColorSpace"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "functions": [
+        "ApiSetQueryApiSetPresence"
+      ]
+    }
+  ]
+}

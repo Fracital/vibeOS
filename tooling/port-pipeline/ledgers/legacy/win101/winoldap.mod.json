@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "WINOLDAP.MOD",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/WINOLDAP.MOD",
+  "size": 19392,
+  "sha256": "81b094ff659790975628cb5929940bd0d5e50e006c7aa00fcb854f954234f829",
+  "format": "NE",
+  "header": {
+    "neOffset": 64,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "1:3e6c",
+    "initialStack": "2:0",
+    "segmentCount": 2,
+    "moduleRefCount": 4,
+    "moduleName": "WINOLDAP",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER",
+      "KEYBOARD"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.429Z"
+}

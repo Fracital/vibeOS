@@ -1,0 +1,30 @@
+{
+  "name": "@sysce/vibebox",
+  "version": "0.1.0",
+  "description": "vibeBox native CLI, daemon, and MCP server for running vibeOS DOS and Windows VMs",
+  "type": "module",
+  "bin": {
+    "vibebox": "./bin/vibebox.js"
+  },
+  "main": "./index.js",
+  "files": [
+    "bin/vibebox.js",
+    "index.js",
+    "README.md"
+  ],
+  "homepage": "https://vibeos.fracit.al",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Fracital/vibeOS.git"
+  },
+  "license": "MIT",
+  "keywords": [
+    "vibebox",
+    "vibeos",
+    "vibedos",
+    "cli",
+    "vm",
+    "wasm",
+    "mcp"
+  ]
+}

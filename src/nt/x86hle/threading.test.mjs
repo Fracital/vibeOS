@@ -473,3 +473,213 @@ test('Backwards compatibility with Win32ThreadManager and SyscallMailbox', async
 	assert.equal(res?.eax, 70);
 	mgr.disposeWorkers();
 });
+
+test('wakeCooperativeThreadsForHandle marks matching waiting thread as recentlySignaled', () => {
+	const mem = new GuestMemory(16, 32);
+	const mgr = new Win32ThreadManager(mem);
+	const ev = mgr.createEvent(true, false, null);
+	const th = mgr.createThread(0x0040_1000, 0, true);
+	const thread = mgr.getThreadByHandle(th.handle);
+	assert.ok(thread);
+	thread.waitBlockedHandle = ev;
+	thread.waitBlockedUntilMs = performance.now() + 10_000;
+	thread.recentlySignaled = false;
+	mgr.wakeCooperativeThreadsForHandle(ev);
+	assert.equal(thread.waitBlockedUntilMs, 0);
+	assert.equal(thread.waitBlockedHandle, undefined);
+	assert.equal(thread.recentlySignaled, true);
+	mgr.disposeWorkers();
+});
+
+test('X86HleKernel forwards optional cpuCount to win32 subsystem', async () => {
+	const { NtKernel } = await import('../ntoskrnl.ts');
+	const { X86HleKernel } = await import('./runner.ts');
+	const memFs = {
+		readFile: async () => '',
+		writeFile: async () => {},
+		readFileBytes: async () => new Uint8Array(0),
+		writeFileBytes: async () => {},
+		readdir: async () => [],
+		mkdir: async () => {},
+		rm: async () => {},
+		exists: async () => false,
+		stat: async () => { throw new Error('ENOENT'); },
+		rename: async () => {},
+	};
+	const nt = new NtKernel(memFs);
+	await nt.init();
+	const kernel = new X86HleKernel({ kernel: nt, cpuCount: 4, memoryMb: 16, maxMemoryMb: 32 });
+	assert.equal(kernel.win32.cpuCount, 4);
+	kernel.threads.disposeWorkers();
+});
+
+test('wakeCooperativeThreads marks wait-blocked CV threads as recentlySignaled', () => {
+	const mem = new GuestMemory(16, 32);
+	const mgr = new Win32ThreadManager(mem);
+	const ev = mgr.createEvent(true, false, null);
+	const thCv = mgr.createThread(0x0040_1000, 0, true);
+	const thEv = mgr.createThread(0x0040_2000, 0, true);
+	const thIdle = mgr.createThread(0x0040_3000, 0, true);
+	const cvThread = mgr.getThreadByHandle(thCv.handle);
+	const evThread = mgr.getThreadByHandle(thEv.handle);
+	const idleThread = mgr.getThreadByHandle(thIdle.handle);
+	assert.ok(cvThread && evThread && idleThread);
+
+	cvThread.waitBlockedUntilMs = performance.now() + 10_000;
+	cvThread.waitBlockedHandle = undefined;
+	cvThread.recentlySignaled = false;
+
+	evThread.waitBlockedUntilMs = performance.now() + 10_000;
+	evThread.waitBlockedHandle = ev;
+	evThread.recentlySignaled = false;
+
+	idleThread.waitBlockedUntilMs = 0;
+	idleThread.recentlySignaled = false;
+
+	mgr.wakeCooperativeThreads();
+
+	assert.equal(cvThread.waitBlockedUntilMs, 0);
+	assert.equal(cvThread.recentlySignaled, true);
+	assert.equal(evThread.waitBlockedUntilMs, 0);
+	assert.equal(evThread.recentlySignaled, false);
+	assert.equal(idleThread.recentlySignaled, false);
+	mgr.disposeWorkers();
+});
+
+test('win32 tracks active WGL context owner thread for cooperative priority scheduling', async () => {
+	const { NtKernel } = await import('../ntoskrnl.ts');
+	const { X86HleKernel } = await import('./runner.ts');
+	const memFs = {
+		readFile: async () => '',
+		writeFile: async () => {},
+		readFileBytes: async () => new Uint8Array(0),
+		writeFileBytes: async () => {},
+		readdir: async () => [],
+		mkdir: async () => {},
+		rm: async () => {},
+		exists: async () => false,
+		stat: async () => { throw new Error('ENOENT'); },
+		rename: async () => {},
+	};
+	const nt = new NtKernel(memFs);
+	await nt.init();
+	const kernel = new X86HleKernel({ kernel: nt, cpuCount: 4, memoryMb: 16, maxMemoryMb: 32 });
+	const tid = kernel.threads.getCurrentTid();
+	assert.equal(kernel.win32.hasActiveWglContext(tid), false);
+
+	const makeCurrentThunk = kernel.win32.imports.register('opengl32.dll', 'wglMakeCurrent').thunkAddr;
+	const deleteCtxThunk = kernel.win32.imports.register('opengl32.dll', 'wglDeleteContext').thunkAddr;
+	const pushArgs = (args) => {
+		for (let i = args.length - 1; i >= 0; i--) {
+			kernel.cpu.esp = (kernel.cpu.esp - 4) >>> 0;
+			kernel.mem.writeU32(kernel.cpu.esp, args[i] >>> 0);
+		}
+		kernel.cpu.esp = (kernel.cpu.esp - 4) >>> 0;
+		kernel.mem.writeU32(kernel.cpu.esp, 0x0040_9999);
+	};
+
+	pushArgs([0x0001_0070, 0x5000_0002]);
+	assert.equal(kernel.win32.tryDispatchSync(kernel.cpu, makeCurrentThunk), true);
+	assert.equal(kernel.win32.hasActiveWglContext(tid), true);
+
+	pushArgs([0x5000_0002]);
+	assert.equal(kernel.win32.tryDispatchSync(kernel.cpu, deleteCtxThunk), true);
+	assert.equal(kernel.win32.hasActiveWglContext(tid), false);
+
+	pushArgs([0x0001_0070, 0x5000_0003]);
+	assert.equal(kernel.win32.tryDispatchSync(kernel.cpu, makeCurrentThunk), true);
+	assert.equal(kernel.win32.hasActiveWglContext(tid), true);
+
+	pushArgs([0, 0]);
+	assert.equal(kernel.win32.tryDispatchSync(kernel.cpu, makeCurrentThunk), true);
+	assert.equal(kernel.win32.hasActiveWglContext(tid), false);
+
+	kernel.threads.disposeWorkers();
+});
+
+test('runThreadCooperative clears expired finite waitBlocked metadata on resume', async () => {
+	const mem = new GuestMemory(16, 32);
+	const mgr = new Win32ThreadManager(mem);
+	let seenUntil = -1;
+	let seenHandle = -1;
+	let seenHandles = -1;
+	mgr.setCooperativeRunner(async (thread) => {
+		seenUntil = thread.waitBlockedUntilMs;
+		seenHandle = thread.waitBlockedHandle;
+		seenHandles = thread.waitBlockedHandles;
+		return 259; // STILL_ACTIVE
+	});
+	const th = mgr.createThread(0x0040_1000, 0, true);
+	const thread = mgr.getThreadByHandle(th.handle);
+	assert.ok(thread);
+	const pastMs = performance.now() - 31;
+	thread.waitBlockedUntilMs = pastMs;
+	thread.waitBlockedHandles = [0x70e54, 0x70e3c];
+	assert.equal(mgr.isCooperativeWaitExpired(thread, performance.now()), true);
+
+	await mgr.runThreadCooperative(thread);
+	assert.equal(seenUntil, 0);
+	assert.equal(seenHandle, undefined);
+	assert.equal(seenHandles, undefined);
+	assert.equal(thread.waitBlockedUntilMs, 0);
+	assert.equal(thread.waitBlockedHandles, undefined);
+	assert.equal(mgr.isCooperativeWaitExpired(thread, performance.now()), false);
+	mgr.disposeWorkers();
+});
+
+test('pumpRunnableCooperativeThreads prioritizes expired waits and round-robins priority threads', async () => {
+	const { NtKernel } = await import('../ntoskrnl.ts');
+	const { X86HleKernel } = await import('./runner.ts');
+	const memFs = {
+		readFile: async () => '',
+		writeFile: async () => {},
+		readFileBytes: async () => new Uint8Array(0),
+		writeFileBytes: async () => {},
+		readdir: async () => [],
+		mkdir: async () => {},
+		rm: async () => {},
+		exists: async () => false,
+		stat: async () => { throw new Error('ENOENT'); },
+		rename: async () => {},
+	};
+	const nt = new NtKernel(memFs);
+	await nt.init();
+	const kernel = new X86HleKernel({ kernel: nt, cpuCount: 4, memoryMb: 16, maxMemoryMb: 32 });
+
+	const runOrder = [];
+	kernel.threads.setCooperativeRunner(async (thread) => {
+		runOrder.push(thread.tid);
+		return 259; // STILL_ACTIVE
+	});
+
+	const nowMs = performance.now();
+	const signaledTids = [];
+	for (let i = 0; i < 6; i++) {
+		const th = kernel.threads.createThread(0x0040_1000 + i * 0x100, 0, true);
+		const t = kernel.threads.getThreadByHandle(th.handle);
+		t.recentlySignaled = true;
+		signaledTids.push(t.tid);
+	}
+	const expTh = kernel.threads.createThread(0x0040_2000, 0, true);
+	const expThread = kernel.threads.getThreadByHandle(expTh.handle);
+	expThread.waitBlockedUntilMs = nowMs - 31;
+	expThread.waitBlockedHandles = [0x70e54, 0x70e3c];
+
+	await kernel.pumpRunnableCooperativeThreads(true, true);
+	// Expired waiter runs FIRST even with 6 recentlySignaled threads ahead of it.
+	assert.equal(runOrder[0], expThread.tid);
+	// With mainBusy=true, priority threads are capped at 4 per frame instead of running all 6.
+	const ranSignaled = runOrder.slice(1);
+	assert.equal(ranSignaled.length, 4);
+	assert.deepEqual(ranSignaled, signaledTids.slice(0, 4));
+	// Next frame rotates to the remaining 2 priority threads (no starvation).
+	runOrder.length = 0;
+	for (const tid of signaledTids) {
+		const t = kernel.threads.getThreadByTid(tid);
+		if (t) t.recentlySignaled = true;
+	}
+	await kernel.pumpRunnableCooperativeThreads(true, true);
+	assert.deepEqual(runOrder.slice(0, 2), signaledTids.slice(4, 6));
+
+	kernel.threads.disposeWorkers();
+});

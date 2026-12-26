@@ -708,7 +708,8 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
 			"dbg_trace_dll",
 			"Return engine HLE/DLL trace statistics filtered by substring.",
 			vm_id_schema(json!({
-				"filter": { "type": "string", "description": "Optional module/export substring filter." }
+				"filter": { "type": "string", "description": "Optional module/export substring filter." },
+				"schema_v1": { "type": "boolean", "description": "Emit Oracle Trace Schema v1 records (out_mem_deltas[] + cpu_post_hash) compatible with verify-port.mjs --diff-oracle (default false)." }
 			})),
 		),
 		tool(

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "CONTROL.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/CONTROL.EXE",
+  "size": 53360,
+  "sha256": "c67237a35240a8c1c47da2e9bd4496a555ef2ad5863672ec2f815cfc29dd5f5c",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "1:15ec",
+    "initialStack": "a:0",
+    "segmentCount": 10,
+    "moduleRefCount": 4,
+    "moduleName": "CONTROL",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER",
+      "KEYBOARD"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.417Z"
+}

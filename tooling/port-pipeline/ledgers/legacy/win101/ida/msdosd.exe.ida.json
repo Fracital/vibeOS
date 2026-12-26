@@ -1,0 +1,27 @@
+{
+  "binary": "msdosd.exe",
+  "source_file": "MSDOSD.EXE",
+  "sha256": "aea0bb5c0b43e1e44f7c62a392438b83f52e8d8c02ffc82ff4189fe95b470042",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 3,
+  "function_count": 2,
+  "analysis_seconds": 0.81,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x7ec",
+      "size": 31,
+      "name": "sub_7EC",
+      "insn_count": 15,
+      "cfg_hash": "b57518ab3bb84bf5"
+    },
+    {
+      "va": "0x83c",
+      "size": 1,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

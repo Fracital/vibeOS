@@ -1,0 +1,248 @@
+{
+  "schemaVersion": 2,
+  "binary": "iexplore.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win7/pe/iexplore.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:50.039Z",
+  "pe": {
+    "sha256": "04c66a2139e7e531da18bb4f240798b1b69c2b240c39ba9ff102e5a9ef8a79ba",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1247528606,
+    "sizeOfImage": 679936,
+    "imageBase": "0x400000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 145
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "TraceEvent",
+        "GetTraceEnableFlags",
+        "GetTraceEnableLevel",
+        "GetTraceLoggerHandle",
+        "UnregisterTraceGuids",
+        "RegisterTraceGuidsW",
+        "RegCloseKey",
+        "RegQueryValueExW",
+        "RegOpenKeyExW"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "CreateFileW",
+        "GetWindowsDirectoryW",
+        "TerminateProcess",
+        "DeleteCriticalSection",
+        "HeapSetInformation",
+        "SetErrorMode",
+        "InitializeCriticalSection",
+        "LoadLibraryW",
+        "GetVersionExW",
+        "GetProcAddress",
+        "GetModuleHandleW",
+        "IsWow64Process",
+        "GetCurrentProcess",
+        "RaiseException",
+        "LoadLibraryA",
+        "GetSystemDefaultLCID",
+        "GetUserDefaultLCID",
+        "GetFileTime",
+        "GetCommandLineW",
+        "LocalAlloc",
+        "ExpandEnvironmentStringsW",
+        "CreateProcessW",
+        "LocalFree",
+        "lstrlenW",
+        "SetDllDirectoryW",
+        "GetLastError",
+        "SetLastError",
+        "CloseHandle",
+        "InitializeCriticalSectionAndSpinCount",
+        "LeaveCriticalSection",
+        "EnterCriticalSection",
+        "SearchPathW",
+        "GetUserDefaultUILanguage",
+        "GetSystemDefaultUILanguage",
+        "UnmapViewOfFile",
+        "FreeLibrary",
+        "GetLocaleInfoW",
+        "CreateFileMappingW",
+        "MapViewOfFile",
+        "LoadLibraryExW",
+        "LoadResource",
+        "FindResourceExW",
+        "UnhandledExceptionFilter",
+        "GetSystemTimeAsFileTime",
+        "ReleaseMutex",
+        "GetCurrentProcessId",
+        "GetCurrentThreadId",
+        "GetTickCount",
+        "QueryPerformanceCounter",
+        "GetModuleHandleA",
+        "SetUnhandledExceptionFilter",
+        "GetStartupInfoW",
+        "InterlockedCompareExchange",
+        "Sleep",
+        "InterlockedExchange",
+        "VerifyVersionInfoW",
+        "GetCurrentDirectoryW",
+        "GetModuleFileNameW",
+        "VerSetConditionMask"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "CharNextW",
+        "SendMessageTimeoutW",
+        "IsWindowVisible",
+        "IsWindowEnabled",
+        "AllowSetForegroundWindow",
+        "GetWindowThreadProcessId",
+        "FindWindowExW",
+        "MessageBoxW",
+        "LoadStringW"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "??2@YAPAXI@Z",
+        "_onexit",
+        "_lock",
+        "__dllonexit",
+        "_unlock",
+        "_controlfp",
+        "?terminate@@YAXXZ",
+        "memcpy",
+        "??3@YAXPAX@Z",
+        "bsearch",
+        "_vsnwprintf",
+        "__set_app_type",
+        "__p__fmode",
+        "__p__commode",
+        "__setusermatherr",
+        "_amsg_exit",
+        "_initterm",
+        "_wcmdln",
+        "exit",
+        "_XcptFilter",
+        "_exit",
+        "_cexit",
+        "__wgetmainargs",
+        "wcsncmp",
+        "iswspace",
+        "memset",
+        "_wcsnicmp",
+        "_wcsicmp"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlUnwind"
+      ]
+    },
+    {
+      "dll": "SHLWAPI.dll",
+      "functions": [
+        "PathCombineW",
+        "UrlCanonicalizeW",
+        "#462",
+        "PathIsURLW",
+        "SHGetValueW",
+        "SHSetValueW",
+        "SHRegGetValueW",
+        "#437",
+        "#154",
+        "PathRemoveFileSpecW",
+        "PathAppendW",
+        "PathQuoteSpacesW",
+        "UrlCreateFromPathW",
+        "UrlApplySchemeW",
+        "SHEnumValueW",
+        "StrStrW",
+        "PathFindFileNameW",
+        "#158"
+      ]
+    },
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "CommandLineToArgvW",
+        "#147"
+      ]
+    },
+    {
+      "dll": "ole32.dll",
+      "functions": [
+        "CoInitialize",
+        "CoUninitialize"
+      ]
+    },
+    {
+      "dll": "iertutil.dll",
+      "functions": [
+        "#31",
+        "#58",
+        "#44",
+        "#9",
+        "#46",
+        "#650",
+        "#163",
+        "#74",
+        "#85",
+        "#81",
+        "#79",
+        "#32",
+        "#325",
+        "#42"
+      ]
+    },
+    {
+      "dll": "urlmon.dll",
+      "functions": [
+        "#104",
+        "#111",
+        "#410"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "PAINT.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/PAINT.EXE",
+  "size": 89584,
+  "sha256": "bd02abf3584f15c4e27d3851153d1a13fd03b3ced2fc645d4789aa001d482a1e",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "20:58c",
+    "initialStack": "21:0",
+    "segmentCount": 33,
+    "moduleRefCount": 3,
+    "moduleName": "PAINT",
+    "importedModules": [
+      "GDI",
+      "KERNEL",
+      "USER"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.422Z"
+}

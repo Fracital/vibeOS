@@ -1,0 +1,4378 @@
+{
+  "schemaVersion": 2,
+  "binary": "advapi32.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/advapi32.dll",
+  "ntfsPath": "Windows/System32/advapi32.dll",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:12.782Z",
+  "pe": {
+    "sha256": "35faf8806e71df42aeb73ac3262c08c759cd2e951b6824edc1a0ea10adcb5f67",
+    "fileSize": 507400,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 3196330771,
+    "sizeOfImage": 516096,
+    "imageBase": "0x4c300000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 625,
+    "exports": 858
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "wcsncpy_s",
+        "wcschr",
+        "wcscpy_s",
+        "wcscat_s",
+        "swprintf_s",
+        "_wcsicmp",
+        "_wcsnicmp",
+        "tolower",
+        "strstr",
+        "strchr",
+        "_ultow_s",
+        "iswctype",
+        "wcstoul",
+        "_wcstoui64",
+        "_wcstoi64",
+        "_ultow",
+        "wcstok_s",
+        "_errno",
+        "_ui64tow_s",
+        "_i64tow_s",
+        "_stricmp",
+        "_resetstkoflw",
+        "iswalpha",
+        "wcsncmp",
+        "_vsnprintf",
+        "swscanf_s",
+        "_vsnwprintf",
+        "wcsrchr",
+        "_ftol2",
+        "memcmp",
+        "memcpy",
+        "memmove",
+        "_except_handler4_common",
+        "wcsstr",
+        "memset"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlAllocateHandle",
+        "RtlIsValidIndexHandle",
+        "RtlFreeHandle",
+        "NtOpenKey",
+        "NtQueryValueKey",
+        "NtClose",
+        "NtOpenThreadToken",
+        "NtOpenProcessToken",
+        "RtlEqualSid",
+        "RtlLengthSid",
+        "RtlAddAccessAllowedAceEx",
+        "NtSetInformationToken",
+        "RtlCreateSecurityDescriptor",
+        "RtlSetOwnerSecurityDescriptor",
+        "NtDuplicateToken",
+        "NtCompareTokens",
+        "RtlAllocateAndInitializeSid",
+        "RtlFreeSid",
+        "RtlIsGenericTableEmpty",
+        "RtlEnumerateGenericTableWithoutSplaying",
+        "RtlCopyUnicodeString",
+        "RtlDuplicateUnicodeString",
+        "RtlExpandEnvironmentStrings_U",
+        "NtOpenFile",
+        "RtlCreateUnicodeString",
+        "NtQueryInformationProcess",
+        "RtlGetLastNtStatus",
+        "NtQueryKey",
+        "RtlValidSid",
+        "LdrLoadDll",
+        "RtlImageNtHeader",
+        "LdrUnloadDll",
+        "NtDeviceIoControlFile",
+        "NtQuerySystemInformation",
+        "EtwEventRegister",
+        "EtwEventWrite",
+        "NtCreateKey",
+        "NtSetValueKey",
+        "RtlDeleteElementGenericTable",
+        "RtlAppendUnicodeToString",
+        "NtDeleteKey",
+        "RtlInsertElementGenericTable",
+        "RtlCopySid",
+        "RtlInitializeHandleTable",
+        "RtlDestroyHandleTable",
+        "EtwEventUnregister",
+        "NtEnumerateKey",
+        "RtlIntegerToUnicodeString",
+        "RtlStringFromGUID",
+        "RtlAppendUnicodeStringToString",
+        "RtlFormatCurrentUserKeyPath",
+        "RtlInitializeGenericTable",
+        "RtlQueryRegistryValuesEx",
+        "RtlLookupElementGenericTable",
+        "RtlNumberGenericTableElements",
+        "RtlGUIDFromString",
+        "RtlUpcaseUnicodeChar",
+        "NtQueryVolumeInformationFile",
+        "NtOpenSymbolicLinkObject",
+        "NtQuerySymbolicLinkObject",
+        "RtlPrefixUnicodeString",
+        "RtlDetermineDosPathNameType_U",
+        "NtQueryInformationFile",
+        "RtlGetFullPathName_U",
+        "RtlUnicodeToMultiByteN",
+        "RtlNtStatusToDosErrorNoTeb",
+        "RtlUnicodeToMultiByteSize",
+        "RtlAnsiCharToUnicodeChar",
+        "RtlMultiByteToUnicodeN",
+        "NtTraceControl",
+        "RtlSetLastWin32Error",
+        "RtlInitAnsiStringEx",
+        "RtlInitUnicodeStringEx",
+        "RtlCreateUnicodeStringFromAsciiz",
+        "NtRenameKey",
+        "RtlOemStringToUnicodeString",
+        "RtlIsTextUnicode",
+        "NtSetInformationThread",
+        "RtlAddAce",
+        "RtlValidAcl",
+        "RtlSetSaclSecurityDescriptor",
+        "RtlInitializeSid",
+        "RtlGetControlSecurityDescriptor",
+        "RtlAddAuditAccessObjectAce",
+        "RtlSetDaclSecurityDescriptor",
+        "RtlGetSaclSecurityDescriptor",
+        "RtlGetAce",
+        "RtlAddAuditAccessAceEx",
+        "RtlxAnsiStringToUnicodeSize",
+        "RtlGetOwnerSecurityDescriptor",
+        "RtlGetGroupSecurityDescriptor",
+        "RtlAbsoluteToSelfRelativeSD",
+        "RtlAddAccessDeniedAceEx",
+        "RtlAddAccessAllowedObjectAce",
+        "RtlAddAccessDeniedObjectAce",
+        "RtlUnicodeStringToInteger",
+        "RtlSetGroupSecurityDescriptor",
+        "RtlGetDaclSecurityDescriptor",
+        "RtlDosPathNameToNtPathName_U",
+        "NtQuerySystemTime",
+        "RtlCopyString",
+        "RtlAdjustPrivilege",
+        "EtwEventWriteTransfer",
+        "RtlImpersonateSelf",
+        "RtlTimeToSecondsSince1970",
+        "EtwTraceMessage",
+        "EtwGetTraceLoggerHandle",
+        "EtwGetTraceEnableLevel",
+        "EtwGetTraceEnableFlags",
+        "EtwRegisterTraceGuidsW",
+        "EtwUnregisterTraceGuids",
+        "NtWaitForSingleObject",
+        "RtlGetVersion",
+        "NtQueryInformationThread",
+        "NtQuerySecurityObject",
+        "EtwEventSetInformation",
+        "RtlRunOnceExecuteOnce",
+        "RtlRunOnceBeginInitialize",
+        "RtlRunOnceInitialize",
+        "NtQueryPerformanceCounter",
+        "RtlDeleteBoundaryDescriptor",
+        "NtCreateMutant",
+        "NtOpenPrivateNamespace",
+        "NtCreatePrivateNamespace",
+        "RtlAddSIDToBoundaryDescriptor",
+        "RtlCreateBoundaryDescriptor",
+        "NtWaitForMultipleObjects",
+        "RtlCreateAcl",
+        "RtlValidRelativeSecurityDescriptor",
+        "NtCreateFile",
+        "NtWriteFile",
+        "NtReadFile",
+        "RtlWaitOnAddress",
+        "RtlWakeAddressAll",
+        "RtlQueryPerformanceCounter",
+        "RtlDllShutdownInProgress",
+        "RtlReAllocateHeap",
+        "RtlAcquireSRWLockExclusive",
+        "RtlInsertElementGenericTableAvl",
+        "RtlReleaseSRWLockExclusive",
+        "RtlAcquireSRWLockShared",
+        "RtlLookupElementGenericTableAvl",
+        "RtlReleaseSRWLockShared",
+        "RtlEnumerateGenericTableAvl",
+        "RtlDeleteElementGenericTableAvl",
+        "RtlInitializeGenericTableAvl",
+        "RtlWakeAddressSingle",
+        "RtlDosPathNameToRelativeNtPathName_U",
+        "RtlReleaseRelativeName",
+        "RtlInitializeSRWLock",
+        "RtlEqualUnicodeString",
+        "RtlDestroyQueryDebugBuffer",
+        "RtlQueryProcessDebugInformation",
+        "NtAlpcQueryInformation",
+        "RtlCreateQueryDebugBuffer",
+        "NtQueryObject",
+        "NtQueryMutant",
+        "RtlAddAccessAllowedAce",
+        "RtlOpenCurrentUser",
+        "NtOpenKeyEx",
+        "NtReplaceKey",
+        "NtSaveKey",
+        "NtSaveMergedKeys",
+        "RtlLengthSecurityDescriptor",
+        "RtlValidSecurityDescriptor",
+        "RtlGetNtProductType",
+        "RtlSubAuthorityCountSid",
+        "RtlSubAuthoritySid",
+        "RtlGetThreadPreferredUILanguages",
+        "RtlMakeSelfRelativeSD",
+        "RtlFreeHeap",
+        "RtlxUnicodeStringToAnsiSize",
+        "NtQueryInformationToken",
+        "RtlFreeUnicodeString",
+        "RtlAllocateHeap",
+        "RtlFirstFreeAce",
+        "RtlInitializeCriticalSection",
+        "RtlDeleteCriticalSection",
+        "NtSetSystemInformation",
+        "RtlLeaveCriticalSection",
+        "RtlEnterCriticalSection",
+        "DbgPrint",
+        "RtlNtStatusToDosError",
+        "RtlInitAnsiString",
+        "RtlUnicodeStringToAnsiString",
+        "RtlGetCurrentTransaction",
+        "RtlInitUnicodeString",
+        "RtlAnsiStringToUnicodeString",
+        "RtlFreeAnsiString",
+        "RtlConvertSidToUnicodeString"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-controller-l1-1-0.dll",
+      "functions": [
+        "QueryAllTracesW",
+        "EventAccessControl",
+        "StopTraceW",
+        "StartTraceW",
+        "EventAccessQuery",
+        "EventAccessRemove",
+        "TraceSetInformation",
+        "ControlTraceW",
+        "EnumerateTraceGuidsEx",
+        "EnableTraceEx2"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-consumer-l1-1-0.dll",
+      "functions": [
+        "CloseTrace",
+        "ProcessTrace",
+        "OpenTraceW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-consumer-l1-1-1.dll",
+      "functions": [
+        "QueryTraceProcessingHandle"
+      ]
+    },
+    {
+      "dll": "KERNELBASE.dll",
+      "functions": [
+        "LocalAlloc",
+        "RegKrnGetHKEY_ClassesRootAddress",
+        "RegKrnGetClassesEnumTableAddressInternal",
+        "RegKrnGetTermsrvRegistryExtensionFlags",
+        "lstrlenW",
+        "LocalReAlloc",
+        "CreateProcessAsUserW",
+        "CreateProcessAsUserA",
+        "GetSystemDefaultUILanguage",
+        "GetUserDefaultUILanguage",
+        "RegDeleteKeyExInternalW",
+        "RegCreateKeyExInternalW",
+        "RegOpenKeyExInternalW",
+        "lstrcmpiW",
+        "lstrcmpW",
+        "CLOSE_LOCAL_HANDLE_INTERNAL",
+        "MapPredefinedHandleInternal",
+        "RegDeleteKeyExInternalA",
+        "RemapPredefinedHandleInternal",
+        "RegCreateKeyExInternalA",
+        "DisablePredefinedHandleTableInternal",
+        "RegOpenKeyExInternalA",
+        "GetPackagePath",
+        "PackageIdFromFullName",
+        "Sleep"
+      ]
+    },
+    {
+      "dll": "SECHOST.dll",
+      "functions": [
+        "ControlTraceA",
+        "StartTraceA",
+        "QueryAllTracesA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-core-l1-1-0.dll",
+      "functions": [
+        "StartServiceCtrlDispatcherW",
+        "RegisterServiceCtrlHandlerExW",
+        "SetServiceStatus"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-core-l1-1-1.dll",
+      "functions": [
+        "EnumDependentServicesW",
+        "EnumServicesStatusExW",
+        "QueryServiceDynamicInformation"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-core-l1-1-2.dll",
+      "functions": [
+        "GetServiceDisplayNameW",
+        "GetServiceKeyNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-management-l1-1-0.dll",
+      "functions": [
+        "CreateServiceW",
+        "OpenServiceW",
+        "StartServiceW",
+        "ControlServiceExW",
+        "DeleteService",
+        "OpenSCManagerW",
+        "CloseServiceHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-management-l2-1-0.dll",
+      "functions": [
+        "QueryServiceStatusEx",
+        "NotifyServiceStatusChangeW",
+        "ChangeServiceConfig2W",
+        "QueryServiceConfig2W",
+        "QueryServiceConfigW",
+        "QueryServiceObjectSecurity",
+        "SetServiceObjectSecurity"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-private-l1-1-4.dll",
+      "functions": [
+        "CreateServiceEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-private-l1-1-2.dll",
+      "functions": [
+        "QueryLocalUserServiceName",
+        "I_ScReparseServiceDatabase",
+        "QueryUserServiceName"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-private-l1-1-3.dll",
+      "functions": [
+        "QueryUserServiceNameForContext"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-private-l1-1-0.dll",
+      "functions": [
+        "I_ScSetServiceBitsW",
+        "I_ScSetServiceBitsA",
+        "WaitServiceState",
+        "I_ScRpcBindW",
+        "I_ScRpcBindA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-service-winsvc-l1-1-0.dll",
+      "functions": [
+        "ControlServiceExA",
+        "ChangeServiceConfigA",
+        "OpenServiceA",
+        "OpenSCManagerA",
+        "RegisterServiceCtrlHandlerA",
+        "ControlService",
+        "NotifyServiceStatusChangeA",
+        "QueryServiceStatus",
+        "StartServiceCtrlDispatcherA",
+        "CreateServiceA",
+        "QueryServiceConfig2A",
+        "StartServiceA",
+        "QueryServiceConfigA",
+        "ChangeServiceConfig2A",
+        "RegisterServiceCtrlHandlerW",
+        "RegisterServiceCtrlHandlerExA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-namedpipe-l1-1-0.dll",
+      "functions": [
+        "ImpersonateNamedPipeClient"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "OpenThreadToken",
+        "SetThreadToken",
+        "OpenProcessToken",
+        "GetCurrentProcess",
+        "TerminateProcess",
+        "GetCurrentProcessId",
+        "GetCurrentThreadId",
+        "GetCurrentThread",
+        "GetPriorityClass",
+        "CreateThread",
+        "GetProcessId",
+        "OpenThread"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "OpenProcess"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "functions": [
+        "GetAce",
+        "GetSecurityDescriptorRMControl",
+        "SetSecurityDescriptorOwner",
+        "IsTokenRestricted",
+        "EqualDomainSid",
+        "PrivilegeCheck",
+        "ObjectCloseAuditAlarmW",
+        "AccessCheck",
+        "AdjustTokenGroups",
+        "AddAuditAccessAce",
+        "AccessCheckByTypeResultListAndAuditAlarmW",
+        "SetAclInformation",
+        "IsValidSecurityDescriptor",
+        "AddAccessDeniedAce",
+        "CreateRestrictedToken",
+        "FreeSid",
+        "EqualPrefixSid",
+        "GetFileSecurityW",
+        "AccessCheckAndAuditAlarmW",
+        "CreatePrivateObjectSecurityEx",
+        "InitializeSecurityDescriptor",
+        "InitializeAcl",
+        "DuplicateToken",
+        "SetPrivateObjectSecurityEx",
+        "AddAccessAllowedObjectAce",
+        "GetKernelObjectSecurity",
+        "MapGenericMask",
+        "SetKernelObjectSecurity",
+        "AddAccessAllowedAceEx",
+        "GetLengthSid",
+        "SetSecurityDescriptorRMControl",
+        "DuplicateTokenEx",
+        "IsValidAcl",
+        "GetSecurityDescriptorLength",
+        "AddAccessAllowedAce",
+        "AddAccessDeniedObjectAce",
+        "MakeSelfRelativeSD",
+        "AccessCheckByType",
+        "AddAuditAccessAceEx",
+        "MakeAbsoluteSD",
+        "SetSecurityDescriptorGroup",
+        "GetSidIdentifierAuthority",
+        "GetTokenInformation",
+        "AccessCheckByTypeResultList",
+        "CreatePrivateObjectSecurity",
+        "AddAccessDeniedAceEx",
+        "SetSecurityAccessMask",
+        "GetSecurityDescriptorControl",
+        "CopySid",
+        "ObjectPrivilegeAuditAlarmW",
+        "IsWellKnownSid",
+        "DeleteAce",
+        "PrivilegedServiceAuditAlarmW",
+        "InitializeSid",
+        "GetSecurityDescriptorOwner",
+        "ImpersonateAnonymousToken",
+        "ImpersonateSelf",
+        "GetAclInformation",
+        "ImpersonateLoggedOnUser",
+        "SetSecurityDescriptorSacl",
+        "AreAnyAccessesGranted",
+        "EqualSid",
+        "SetTokenInformation",
+        "CreateWellKnownSid",
+        "GetPrivateObjectSecurity",
+        "AreAllAccessesGranted",
+        "GetSidSubAuthorityCount",
+        "CreatePrivateObjectSecurityWithMultipleInheritance",
+        "GetSidLengthRequired",
+        "GetWindowsAccountDomainSid",
+        "ConvertToAutoInheritPrivateObjectSecurity",
+        "DestroyPrivateObjectSecurity",
+        "GetSidSubAuthority",
+        "GetSecurityDescriptorGroup",
+        "AllocateAndInitializeSid",
+        "AccessCheckByTypeResultListAndAuditAlarmByHandleW",
+        "SetSecurityDescriptorControl",
+        "SetFileSecurityW",
+        "AddAuditAccessObjectAce",
+        "AllocateLocallyUniqueId",
+        "GetSecurityDescriptorDacl",
+        "RevertToSelf",
+        "QuerySecurityAccessMask",
+        "SetPrivateObjectSecurity",
+        "AdjustTokenPrivileges",
+        "SetSecurityDescriptorDacl",
+        "ObjectDeleteAuditAlarmW",
+        "AddAce",
+        "AccessCheckByTypeAndAuditAlarmW",
+        "FindFirstFreeAce",
+        "GetSecurityDescriptorSacl",
+        "ObjectOpenAuditAlarmW",
+        "CheckTokenMembership",
+        "IsValidSid"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-private-l1-1-0.dll",
+      "functions": [
+        "MakeAbsoluteSD2"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegDeleteTreeA",
+        "RegDisablePredefinedCacheEx",
+        "RegNotifyChangeKeyValue",
+        "RegGetKeySecurity",
+        "RegLoadAppKeyW",
+        "RegDeleteKeyExW",
+        "RegOpenCurrentUser",
+        "RegQueryInfoKeyW",
+        "RegGetValueA",
+        "RegSaveKeyExA",
+        "RegLoadMUIStringA",
+        "RegQueryValueExA",
+        "RegCreateKeyExA",
+        "RegFlushKey",
+        "RegCreateKeyExW",
+        "RegUnLoadKeyA",
+        "RegOpenUserClassesRoot",
+        "RegDeleteKeyExA",
+        "RegEnumKeyExW",
+        "RegSetKeySecurity",
+        "RegSaveKeyExW",
+        "RegDeleteTreeW",
+        "RegLoadMUIStringW",
+        "RegSetValueExW",
+        "RegLoadAppKeyA",
+        "RegSetValueExA",
+        "RegCopyTreeW",
+        "RegLoadKeyA",
+        "RegUnLoadKeyW",
+        "RegQueryInfoKeyA",
+        "RegLoadKeyW",
+        "RegOpenKeyExA",
+        "RegGetValueW",
+        "RegRestoreKeyW",
+        "RegEnumValueA",
+        "RegDeleteValueW",
+        "RegRestoreKeyA",
+        "RegDeleteValueA",
+        "RegEnumKeyExA",
+        "RegCloseKey",
+        "RegOpenKeyExW",
+        "RegQueryValueExW",
+        "RegEnumValueW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-1.dll",
+      "functions": [
+        "RegSetKeyValueW",
+        "RegDeleteKeyValueA",
+        "RegSetKeyValueA",
+        "RegDeleteKeyValueW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-2.dll",
+      "functions": [
+        "RegQueryMultipleValuesW",
+        "RegQueryMultipleValuesA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetTickCount",
+        "GetLocalTime",
+        "GetSystemWindowsDirectoryW",
+        "GetComputerNameExW",
+        "GetSystemTime",
+        "GetSystemTimeAsFileTime",
+        "GetSystemDirectoryW"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "GetModuleFileNameW",
+        "MultiByteToWideChar",
+        "LocalFree",
+        "WideCharToMultiByte",
+        "EnterCriticalSection",
+        "LeaveCriticalSection",
+        "GetLastError",
+        "GetProcAddress",
+        "FreeLibrary",
+        "DelayLoadFailureHook",
+        "ResolveDelayLoadedAPI",
+        "LoadLibraryExW",
+        "UnhandledExceptionFilter",
+        "SetUnhandledExceptionFilter",
+        "QueryPerformanceCounter",
+        "CreateEventW",
+        "CloseHandle",
+        "GetThreadUILanguage",
+        "GetCommandLineW",
+        "GetModuleHandleExW",
+        "WriteFile",
+        "ExpandEnvironmentStringsW",
+        "SetFilePointer",
+        "CreateFileW",
+        "FormatMessageW",
+        "GetFileAttributesExW",
+        "OutputDebugStringW",
+        "DeleteFileW",
+        "MoveFileW",
+        "GetModuleHandleW",
+        "GetFileSizeEx",
+        "CreateFileMappingW",
+        "HeapAlloc",
+        "GetProcessHeap",
+        "MapViewOfFile",
+        "UnmapViewOfFile",
+        "HeapFree",
+        "GetLongPathNameW",
+        "CompareFileTime",
+        "FindResourceExW",
+        "LoadResource",
+        "GetVolumePathNameW",
+        "DeleteCriticalSection",
+        "WaitForSingleObject",
+        "InitOnceBeginInitialize",
+        "CompareStringOrdinal",
+        "ReleaseMutex",
+        "InitOnceComplete",
+        "GetComputerNameW",
+        "ExpandEnvironmentStringsA",
+        "AreFileApisANSI",
+        "SearchPathW",
+        "GetFullPathNameW",
+        "GetFileAttributesW",
+        "SleepEx",
+        "LoadLibraryExA",
+        "LoadLibraryA",
+        "LocalLock",
+        "LocalUnlock",
+        "GetComputerNameA",
+        "CreateMutexW",
+        "HeapReAlloc",
+        "InitializeCriticalSection",
+        "IsWow64Process",
+        "Wow64DisableWow64FsRedirection",
+        "SizeofResource",
+        "LockResource",
+        "Wow64RevertWow64FsRedirection",
+        "SetEvent",
+        "TermsrvDeleteKey",
+        "TermsrvOpenUserClasses",
+        "ReadProcessMemory",
+        "DecodePointer",
+        "LoadLibraryW",
+        "DuplicateHandle",
+        "FreeLibraryAndExitThread",
+        "EncodePointer",
+        "FreeLibraryWhenCallbackReturns",
+        "CloseThreadpoolIo",
+        "CancelIoEx",
+        "CancelThreadpoolIo",
+        "CreateThreadpoolIo",
+        "DeviceIoControl",
+        "StartThreadpoolIo",
+        "GetFileMUIPath",
+        "EnumUILanguagesW",
+        "SetErrorMode",
+        "RaiseException",
+        "SetFileInformationByHandle",
+        "CopyFileExW",
+        "FindClose",
+        "FindNextFileW",
+        "FindFirstFileExW",
+        "GetFileSize",
+        "DosDateTimeToFileTime",
+        "FileTimeToDosDateTime",
+        "GetFileTime",
+        "ResetEvent",
+        "SetLastError"
+      ]
+    },
+    {
+      "dll": "RPCRT4.dll",
+      "functions": [
+        "RpcBindingBind",
+        "RpcBindingCreateW",
+        "RpcSsDestroyClientContext",
+        "RpcBindingSetAuthInfoExW",
+        "RpcBindingFromStringBindingW",
+        "RpcStringFreeW",
+        "I_RpcMapWin32Status",
+        "I_RpcExceptionFilter",
+        "RpcBindingSetAuthInfoW",
+        "RpcEpResolveBinding",
+        "RpcBindingSetAuthInfoA",
+        "I_RpcSNCHOption",
+        "RpcRaiseException",
+        "UuidFromStringW",
+        "UuidToStringW",
+        "RpcExceptionFilter",
+        "RpcStringBindingComposeW",
+        "RpcBindingFree",
+        "NdrClientCall4"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "functions": [
+        "GetDynamicTimeZoneInformationEffectiveYears",
+        "EnumDynamicTimeZoneInformation"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-audit-l1-1-1.dll",
+      "functions": [
+        "AuditLookupSubCategoryNameW",
+        "AuditQuerySecurity",
+        "AuditEnumeratePerUserPolicy",
+        "AuditSetPerUserPolicy",
+        "AuditEnumerateSubCategories",
+        "AuditQueryGlobalSaclW",
+        "AuditEnumerateCategories",
+        "AuditQueryPerUserPolicy",
+        "AuditLookupCategoryNameW",
+        "AuditSetGlobalSaclW",
+        "AuditSetSecurity"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-audit-l1-1-0.dll",
+      "functions": [
+        "AuditComputeEffectivePolicyBySid",
+        "AuditFree",
+        "AuditQuerySystemPolicy",
+        "AuditSetSystemPolicy"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "functions": [
+        "ApiSetQueryApiSetPresence"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-perfcounters-l1-1-0.dll",
+      "functions": [
+        "PcwCollectData",
+        "PcwSetQueryItemUserData",
+        "PcwCreateQuery",
+        "PcwEnumerateInstances",
+        "PcwRemoveQueryItem",
+        "PcwCreateNotifier",
+        "PcwSendStatelessNotification",
+        "PcwAddQueryItem",
+        "PcwSendNotification"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1000,
+      "name": null
+    },
+    {
+      "ordinal": 1001,
+      "name": "I_ScGetCurrentGroupStateW"
+    },
+    {
+      "ordinal": 1002,
+      "name": "A_SHAFinal",
+      "forwarder": "NTDLL.A_SHAFinal"
+    },
+    {
+      "ordinal": 1003,
+      "name": "A_SHAInit",
+      "forwarder": "NTDLL.A_SHAInit"
+    },
+    {
+      "ordinal": 1004,
+      "name": "A_SHAUpdate",
+      "forwarder": "NTDLL.A_SHAUpdate"
+    },
+    {
+      "ordinal": 1005,
+      "name": "AbortSystemShutdownA"
+    },
+    {
+      "ordinal": 1006,
+      "name": "AbortSystemShutdownW"
+    },
+    {
+      "ordinal": 1007,
+      "name": "AccessCheck"
+    },
+    {
+      "ordinal": 1008,
+      "name": "AccessCheckAndAuditAlarmA"
+    },
+    {
+      "ordinal": 1009,
+      "name": "AccessCheckAndAuditAlarmW"
+    },
+    {
+      "ordinal": 1010,
+      "name": "AccessCheckByType"
+    },
+    {
+      "ordinal": 1011,
+      "name": "AccessCheckByTypeAndAuditAlarmA"
+    },
+    {
+      "ordinal": 1012,
+      "name": "AccessCheckByTypeAndAuditAlarmW"
+    },
+    {
+      "ordinal": 1013,
+      "name": "AccessCheckByTypeResultList"
+    },
+    {
+      "ordinal": 1014,
+      "name": "AccessCheckByTypeResultListAndAuditAlarmA"
+    },
+    {
+      "ordinal": 1015,
+      "name": "AccessCheckByTypeResultListAndAuditAlarmByHandleA"
+    },
+    {
+      "ordinal": 1016,
+      "name": "AccessCheckByTypeResultListAndAuditAlarmByHandleW"
+    },
+    {
+      "ordinal": 1017,
+      "name": "AccessCheckByTypeResultListAndAuditAlarmW"
+    },
+    {
+      "ordinal": 1018,
+      "name": "AddAccessAllowedAce"
+    },
+    {
+      "ordinal": 1019,
+      "name": "AddAccessAllowedAceEx"
+    },
+    {
+      "ordinal": 1020,
+      "name": "AddAccessAllowedObjectAce"
+    },
+    {
+      "ordinal": 1021,
+      "name": "AddAccessDeniedAce"
+    },
+    {
+      "ordinal": 1022,
+      "name": "AddAccessDeniedAceEx"
+    },
+    {
+      "ordinal": 1023,
+      "name": "AddAccessDeniedObjectAce"
+    },
+    {
+      "ordinal": 1024,
+      "name": "AddAce"
+    },
+    {
+      "ordinal": 1025,
+      "name": "AddAuditAccessAce"
+    },
+    {
+      "ordinal": 1026,
+      "name": "AddAuditAccessAceEx"
+    },
+    {
+      "ordinal": 1027,
+      "name": "AddAuditAccessObjectAce"
+    },
+    {
+      "ordinal": 1028,
+      "name": "AddConditionalAce"
+    },
+    {
+      "ordinal": 1029,
+      "name": "AddMandatoryAce",
+      "forwarder": "KERNELBASE.AddMandatoryAce"
+    },
+    {
+      "ordinal": 1030,
+      "name": "AddUsersToEncryptedFile"
+    },
+    {
+      "ordinal": 1031,
+      "name": "AddUsersToEncryptedFileEx"
+    },
+    {
+      "ordinal": 1032,
+      "name": "AdjustTokenGroups"
+    },
+    {
+      "ordinal": 1033,
+      "name": "AdjustTokenPrivileges"
+    },
+    {
+      "ordinal": 1034,
+      "name": "AllocateAndInitializeSid"
+    },
+    {
+      "ordinal": 1035,
+      "name": "AllocateLocallyUniqueId"
+    },
+    {
+      "ordinal": 1036,
+      "name": "AreAllAccessesGranted"
+    },
+    {
+      "ordinal": 1037,
+      "name": "AreAnyAccessesGranted"
+    },
+    {
+      "ordinal": 1038,
+      "name": "AuditComputeEffectivePolicyBySid"
+    },
+    {
+      "ordinal": 1039,
+      "name": "AuditComputeEffectivePolicyByToken"
+    },
+    {
+      "ordinal": 1040,
+      "name": "AuditEnumerateCategories"
+    },
+    {
+      "ordinal": 1041,
+      "name": "AuditEnumeratePerUserPolicy"
+    },
+    {
+      "ordinal": 1042,
+      "name": "AuditEnumerateSubCategories"
+    },
+    {
+      "ordinal": 1043,
+      "name": "AuditFree"
+    },
+    {
+      "ordinal": 1044,
+      "name": "AuditLookupCategoryGuidFromCategoryId"
+    },
+    {
+      "ordinal": 1045,
+      "name": "AuditLookupCategoryIdFromCategoryGuid"
+    },
+    {
+      "ordinal": 1046,
+      "name": "AuditLookupCategoryNameA"
+    },
+    {
+      "ordinal": 1047,
+      "name": "AuditLookupCategoryNameW"
+    },
+    {
+      "ordinal": 1048,
+      "name": "AuditLookupSubCategoryNameA"
+    },
+    {
+      "ordinal": 1049,
+      "name": "AuditLookupSubCategoryNameW"
+    },
+    {
+      "ordinal": 1050,
+      "name": "AuditQueryGlobalSaclA"
+    },
+    {
+      "ordinal": 1051,
+      "name": "AuditQueryGlobalSaclW"
+    },
+    {
+      "ordinal": 1052,
+      "name": "AuditQueryPerUserPolicy"
+    },
+    {
+      "ordinal": 1053,
+      "name": "AuditQuerySecurity"
+    },
+    {
+      "ordinal": 1054,
+      "name": "AuditQuerySystemPolicy"
+    },
+    {
+      "ordinal": 1055,
+      "name": "AuditSetGlobalSaclA"
+    },
+    {
+      "ordinal": 1056,
+      "name": "AuditSetGlobalSaclW"
+    },
+    {
+      "ordinal": 1057,
+      "name": "AuditSetPerUserPolicy"
+    },
+    {
+      "ordinal": 1058,
+      "name": "AuditSetSecurity"
+    },
+    {
+      "ordinal": 1059,
+      "name": "AuditSetSystemPolicy"
+    },
+    {
+      "ordinal": 1060,
+      "name": "BackupEventLogA"
+    },
+    {
+      "ordinal": 1061,
+      "name": "BackupEventLogW"
+    },
+    {
+      "ordinal": 1062,
+      "name": "BaseRegCloseKey"
+    },
+    {
+      "ordinal": 1063,
+      "name": "BaseRegCreateKey"
+    },
+    {
+      "ordinal": 1064,
+      "name": "BaseRegDeleteKeyEx"
+    },
+    {
+      "ordinal": 1065,
+      "name": "BaseRegDeleteValue"
+    },
+    {
+      "ordinal": 1066,
+      "name": "BaseRegFlushKey"
+    },
+    {
+      "ordinal": 1067,
+      "name": "BaseRegGetVersion"
+    },
+    {
+      "ordinal": 1068,
+      "name": "BaseRegLoadKey"
+    },
+    {
+      "ordinal": 1069,
+      "name": "BaseRegOpenKey"
+    },
+    {
+      "ordinal": 1070,
+      "name": "BaseRegRestoreKey"
+    },
+    {
+      "ordinal": 1071,
+      "name": "BaseRegSaveKeyEx"
+    },
+    {
+      "ordinal": 1072,
+      "name": "BaseRegSetKeySecurity"
+    },
+    {
+      "ordinal": 1073,
+      "name": "BaseRegSetValue"
+    },
+    {
+      "ordinal": 1074,
+      "name": "BaseRegUnLoadKey"
+    },
+    {
+      "ordinal": 1075,
+      "name": "BuildExplicitAccessWithNameA"
+    },
+    {
+      "ordinal": 1076,
+      "name": "BuildExplicitAccessWithNameW"
+    },
+    {
+      "ordinal": 1077,
+      "name": "BuildImpersonateExplicitAccessWithNameA"
+    },
+    {
+      "ordinal": 1078,
+      "name": "BuildImpersonateExplicitAccessWithNameW"
+    },
+    {
+      "ordinal": 1079,
+      "name": "BuildImpersonateTrusteeA"
+    },
+    {
+      "ordinal": 1080,
+      "name": "BuildImpersonateTrusteeW"
+    },
+    {
+      "ordinal": 1081,
+      "name": "BuildSecurityDescriptorA"
+    },
+    {
+      "ordinal": 1082,
+      "name": "BuildSecurityDescriptorW"
+    },
+    {
+      "ordinal": 1083,
+      "name": "BuildTrusteeWithNameA"
+    },
+    {
+      "ordinal": 1084,
+      "name": "BuildTrusteeWithNameW"
+    },
+    {
+      "ordinal": 1085,
+      "name": "BuildTrusteeWithObjectsAndNameA"
+    },
+    {
+      "ordinal": 1086,
+      "name": "BuildTrusteeWithObjectsAndNameW"
+    },
+    {
+      "ordinal": 1087,
+      "name": "BuildTrusteeWithObjectsAndSidA"
+    },
+    {
+      "ordinal": 1088,
+      "name": "BuildTrusteeWithObjectsAndSidW"
+    },
+    {
+      "ordinal": 1089,
+      "name": "BuildTrusteeWithSidA"
+    },
+    {
+      "ordinal": 1090,
+      "name": "BuildTrusteeWithSidW"
+    },
+    {
+      "ordinal": 1091,
+      "name": "CancelOverlappedAccess"
+    },
+    {
+      "ordinal": 1092,
+      "name": "ChangeServiceConfig2A"
+    },
+    {
+      "ordinal": 1093,
+      "name": "ChangeServiceConfig2W"
+    },
+    {
+      "ordinal": 1094,
+      "name": "ChangeServiceConfigA"
+    },
+    {
+      "ordinal": 1095,
+      "name": "ChangeServiceConfigW"
+    },
+    {
+      "ordinal": 1096,
+      "name": "CheckForHiberboot"
+    },
+    {
+      "ordinal": 1097,
+      "name": "CheckTokenMembership"
+    },
+    {
+      "ordinal": 1098,
+      "name": "ClearEventLogA"
+    },
+    {
+      "ordinal": 1099,
+      "name": "ClearEventLogW"
+    },
+    {
+      "ordinal": 1100,
+      "name": "CloseCodeAuthzLevel"
+    },
+    {
+      "ordinal": 1101,
+      "name": "CloseEncryptedFileRaw"
+    },
+    {
+      "ordinal": 1102,
+      "name": "CloseEventLog"
+    },
+    {
+      "ordinal": 1103,
+      "name": "CloseServiceHandle"
+    },
+    {
+      "ordinal": 1104,
+      "name": "CloseThreadWaitChainSession"
+    },
+    {
+      "ordinal": 1105,
+      "name": "CloseTrace"
+    },
+    {
+      "ordinal": 1106,
+      "name": "CommandLineFromMsiDescriptor"
+    },
+    {
+      "ordinal": 1107,
+      "name": "ComputeAccessTokenFromCodeAuthzLevel"
+    },
+    {
+      "ordinal": 1108,
+      "name": "ControlService"
+    },
+    {
+      "ordinal": 1109,
+      "name": "ControlServiceExA"
+    },
+    {
+      "ordinal": 1110,
+      "name": "ControlServiceExW"
+    },
+    {
+      "ordinal": 1111,
+      "name": "ControlTraceA"
+    },
+    {
+      "ordinal": 1112,
+      "name": "ControlTraceW"
+    },
+    {
+      "ordinal": 1113,
+      "name": "ConvertAccessToSecurityDescriptorA"
+    },
+    {
+      "ordinal": 1114,
+      "name": "ConvertAccessToSecurityDescriptorW"
+    },
+    {
+      "ordinal": 1115,
+      "name": "ConvertSDToStringSDDomainW"
+    },
+    {
+      "ordinal": 1116,
+      "name": "ConvertSDToStringSDRootDomainA"
+    },
+    {
+      "ordinal": 1117,
+      "name": "ConvertSDToStringSDRootDomainW"
+    },
+    {
+      "ordinal": 1118,
+      "name": "ConvertSecurityDescriptorToAccessA"
+    },
+    {
+      "ordinal": 1119,
+      "name": "ConvertSecurityDescriptorToAccessNamedA"
+    },
+    {
+      "ordinal": 1120,
+      "name": "ConvertSecurityDescriptorToAccessNamedW"
+    },
+    {
+      "ordinal": 1121,
+      "name": "ConvertSecurityDescriptorToAccessW"
+    },
+    {
+      "ordinal": 1122,
+      "name": "ConvertSecurityDescriptorToStringSecurityDescriptorA"
+    },
+    {
+      "ordinal": 1123,
+      "name": "ConvertSecurityDescriptorToStringSecurityDescriptorW"
+    },
+    {
+      "ordinal": 1124,
+      "name": "ConvertSidToStringSidA"
+    },
+    {
+      "ordinal": 1125,
+      "name": "ConvertSidToStringSidW"
+    },
+    {
+      "ordinal": 1126,
+      "name": "ConvertStringSDToSDDomainA"
+    },
+    {
+      "ordinal": 1127,
+      "name": "ConvertStringSDToSDDomainW"
+    },
+    {
+      "ordinal": 1128,
+      "name": "ConvertStringSDToSDRootDomainA"
+    },
+    {
+      "ordinal": 1129,
+      "name": "ConvertStringSDToSDRootDomainW"
+    },
+    {
+      "ordinal": 1130,
+      "name": "ConvertStringSecurityDescriptorToSecurityDescriptorA"
+    },
+    {
+      "ordinal": 1131,
+      "name": "ConvertStringSecurityDescriptorToSecurityDescriptorW"
+    },
+    {
+      "ordinal": 1132,
+      "name": "ConvertStringSidToSidA"
+    },
+    {
+      "ordinal": 1133,
+      "name": "ConvertStringSidToSidW"
+    },
+    {
+      "ordinal": 1134,
+      "name": "ConvertToAutoInheritPrivateObjectSecurity"
+    },
+    {
+      "ordinal": 1135,
+      "name": "CopySid"
+    },
+    {
+      "ordinal": 1136,
+      "name": "CreateCodeAuthzLevel"
+    },
+    {
+      "ordinal": 1137,
+      "name": "CreatePrivateObjectSecurity"
+    },
+    {
+      "ordinal": 1138,
+      "name": "CreatePrivateObjectSecurityEx"
+    },
+    {
+      "ordinal": 1139,
+      "name": "CreatePrivateObjectSecurityWithMultipleInheritance"
+    },
+    {
+      "ordinal": 1140,
+      "name": "CreateProcessAsUserA"
+    },
+    {
+      "ordinal": 1141,
+      "name": "CreateProcessAsUserW"
+    },
+    {
+      "ordinal": 1142,
+      "name": "CreateProcessWithLogonW"
+    },
+    {
+      "ordinal": 1143,
+      "name": "CreateProcessWithTokenW"
+    },
+    {
+      "ordinal": 1144,
+      "name": "CreateRestrictedToken"
+    },
+    {
+      "ordinal": 1145,
+      "name": "CreateServiceA"
+    },
+    {
+      "ordinal": 1146,
+      "name": "CreateServiceEx"
+    },
+    {
+      "ordinal": 1147,
+      "name": "CreateServiceW"
+    },
+    {
+      "ordinal": 1148,
+      "name": "CreateTraceInstanceId",
+      "forwarder": "ntdll.EtwCreateTraceInstanceId"
+    },
+    {
+      "ordinal": 1149,
+      "name": "CreateWellKnownSid"
+    },
+    {
+      "ordinal": 1150,
+      "name": "CredBackupCredentials"
+    },
+    {
+      "ordinal": 1151,
+      "name": "CredDeleteA"
+    },
+    {
+      "ordinal": 1152,
+      "name": "CredDeleteW"
+    },
+    {
+      "ordinal": 1153,
+      "name": "CredEncryptAndMarshalBinaryBlob"
+    },
+    {
+      "ordinal": 1154,
+      "name": "CredEnumerateA"
+    },
+    {
+      "ordinal": 1155,
+      "name": "CredEnumerateW"
+    },
+    {
+      "ordinal": 1156,
+      "name": "CredFindBestCredentialA"
+    },
+    {
+      "ordinal": 1157,
+      "name": "CredFindBestCredentialW"
+    },
+    {
+      "ordinal": 1158,
+      "name": "CredFree"
+    },
+    {
+      "ordinal": 1159,
+      "name": "CredGetSessionTypes"
+    },
+    {
+      "ordinal": 1160,
+      "name": "CredGetTargetInfoA"
+    },
+    {
+      "ordinal": 1161,
+      "name": "CredGetTargetInfoW"
+    },
+    {
+      "ordinal": 1162,
+      "name": "CredIsMarshaledCredentialA"
+    },
+    {
+      "ordinal": 1163,
+      "name": "CredIsMarshaledCredentialW"
+    },
+    {
+      "ordinal": 1164,
+      "name": "CredIsProtectedA"
+    },
+    {
+      "ordinal": 1165,
+      "name": "CredIsProtectedW"
+    },
+    {
+      "ordinal": 1166,
+      "name": "CredMarshalCredentialA"
+    },
+    {
+      "ordinal": 1167,
+      "name": "CredMarshalCredentialW"
+    },
+    {
+      "ordinal": 1168,
+      "name": "CredProfileLoaded"
+    },
+    {
+      "ordinal": 1169,
+      "name": "CredProfileLoadedEx"
+    },
+    {
+      "ordinal": 1170,
+      "name": "CredProfileUnloaded"
+    },
+    {
+      "ordinal": 1171,
+      "name": "CredProtectA"
+    },
+    {
+      "ordinal": 1172,
+      "name": "CredProtectW"
+    },
+    {
+      "ordinal": 1173,
+      "name": "CredReadA"
+    },
+    {
+      "ordinal": 1174,
+      "name": "CredReadByTokenHandle"
+    },
+    {
+      "ordinal": 1175,
+      "name": "CredReadDomainCredentialsA"
+    },
+    {
+      "ordinal": 1176,
+      "name": "CredReadDomainCredentialsW"
+    },
+    {
+      "ordinal": 1177,
+      "name": "CredReadW"
+    },
+    {
+      "ordinal": 1178,
+      "name": "CredRenameA"
+    },
+    {
+      "ordinal": 1179,
+      "name": "CredRenameW"
+    },
+    {
+      "ordinal": 1180,
+      "name": "CredRestoreCredentials"
+    },
+    {
+      "ordinal": 1181,
+      "name": "CredUnmarshalCredentialA"
+    },
+    {
+      "ordinal": 1182,
+      "name": "CredUnmarshalCredentialW"
+    },
+    {
+      "ordinal": 1183,
+      "name": "CredUnprotectA"
+    },
+    {
+      "ordinal": 1184,
+      "name": "CredUnprotectW"
+    },
+    {
+      "ordinal": 1185,
+      "name": "CredWriteA"
+    },
+    {
+      "ordinal": 1186,
+      "name": "CredWriteDomainCredentialsA"
+    },
+    {
+      "ordinal": 1187,
+      "name": "CredWriteDomainCredentialsW"
+    },
+    {
+      "ordinal": 1188,
+      "name": "CredWriteW"
+    },
+    {
+      "ordinal": 1189,
+      "name": "CredpConvertCredential"
+    },
+    {
+      "ordinal": 1190,
+      "name": "CredpConvertOneCredentialSize"
+    },
+    {
+      "ordinal": 1191,
+      "name": "CredpConvertTargetInfo"
+    },
+    {
+      "ordinal": 1192,
+      "name": "CredpDecodeCredential"
+    },
+    {
+      "ordinal": 1193,
+      "name": "CredpEncodeCredential"
+    },
+    {
+      "ordinal": 1194,
+      "name": "CredpEncodeSecret"
+    },
+    {
+      "ordinal": 1195,
+      "name": "CryptAcquireContextA"
+    },
+    {
+      "ordinal": 1196,
+      "name": "CryptAcquireContextW"
+    },
+    {
+      "ordinal": 1197,
+      "name": "CryptContextAddRef"
+    },
+    {
+      "ordinal": 1198,
+      "name": "CryptCreateHash"
+    },
+    {
+      "ordinal": 1199,
+      "name": "CryptDecrypt"
+    },
+    {
+      "ordinal": 1200,
+      "name": "CryptDeriveKey"
+    },
+    {
+      "ordinal": 1201,
+      "name": "CryptDestroyHash"
+    },
+    {
+      "ordinal": 1202,
+      "name": "CryptDestroyKey"
+    },
+    {
+      "ordinal": 1203,
+      "name": "CryptDuplicateHash"
+    },
+    {
+      "ordinal": 1204,
+      "name": "CryptDuplicateKey"
+    },
+    {
+      "ordinal": 1205,
+      "name": "CryptEncrypt"
+    },
+    {
+      "ordinal": 1206,
+      "name": "CryptEnumProviderTypesA"
+    },
+    {
+      "ordinal": 1207,
+      "name": "CryptEnumProviderTypesW"
+    },
+    {
+      "ordinal": 1208,
+      "name": "CryptEnumProvidersA"
+    },
+    {
+      "ordinal": 1209,
+      "name": "CryptEnumProvidersW"
+    },
+    {
+      "ordinal": 1210,
+      "name": "CryptExportKey"
+    },
+    {
+      "ordinal": 1211,
+      "name": "CryptGenKey"
+    },
+    {
+      "ordinal": 1212,
+      "name": "CryptGenRandom"
+    },
+    {
+      "ordinal": 1213,
+      "name": "CryptGetDefaultProviderA"
+    },
+    {
+      "ordinal": 1214,
+      "name": "CryptGetDefaultProviderW"
+    },
+    {
+      "ordinal": 1215,
+      "name": "CryptGetHashParam"
+    },
+    {
+      "ordinal": 1216,
+      "name": "CryptGetKeyParam"
+    },
+    {
+      "ordinal": 1217,
+      "name": "CryptGetProvParam"
+    },
+    {
+      "ordinal": 1218,
+      "name": "CryptGetUserKey"
+    },
+    {
+      "ordinal": 1219,
+      "name": "CryptHashData"
+    },
+    {
+      "ordinal": 1220,
+      "name": "CryptHashSessionKey"
+    },
+    {
+      "ordinal": 1221,
+      "name": "CryptImportKey"
+    },
+    {
+      "ordinal": 1222,
+      "name": "CryptReleaseContext"
+    },
+    {
+      "ordinal": 1223,
+      "name": "CryptSetHashParam"
+    },
+    {
+      "ordinal": 1224,
+      "name": "CryptSetKeyParam"
+    },
+    {
+      "ordinal": 1225,
+      "name": "CryptSetProvParam"
+    },
+    {
+      "ordinal": 1226,
+      "name": "CryptSetProviderA"
+    },
+    {
+      "ordinal": 1227,
+      "name": "CryptSetProviderExA"
+    },
+    {
+      "ordinal": 1228,
+      "name": "CryptSetProviderExW"
+    },
+    {
+      "ordinal": 1229,
+      "name": "CryptSetProviderW"
+    },
+    {
+      "ordinal": 1230,
+      "name": "CryptSignHashA"
+    },
+    {
+      "ordinal": 1231,
+      "name": "CryptSignHashW"
+    },
+    {
+      "ordinal": 1232,
+      "name": "CryptVerifySignatureA"
+    },
+    {
+      "ordinal": 1233,
+      "name": "CryptVerifySignatureW"
+    },
+    {
+      "ordinal": 1234,
+      "name": "CveEventWrite",
+      "forwarder": "KERNELBASE.CveEventWrite"
+    },
+    {
+      "ordinal": 1235,
+      "name": "DecryptFileA"
+    },
+    {
+      "ordinal": 1236,
+      "name": "DecryptFileW"
+    },
+    {
+      "ordinal": 1237,
+      "name": "DeleteAce"
+    },
+    {
+      "ordinal": 1238,
+      "name": "DeleteService"
+    },
+    {
+      "ordinal": 1239,
+      "name": "DeregisterEventSource"
+    },
+    {
+      "ordinal": 1240,
+      "name": "DestroyPrivateObjectSecurity"
+    },
+    {
+      "ordinal": 1241,
+      "name": "DuplicateEncryptionInfoFile"
+    },
+    {
+      "ordinal": 1242,
+      "name": "DuplicateToken"
+    },
+    {
+      "ordinal": 1243,
+      "name": "DuplicateTokenEx"
+    },
+    {
+      "ordinal": 1244,
+      "name": "ElfBackupEventLogFileA"
+    },
+    {
+      "ordinal": 1245,
+      "name": "ElfBackupEventLogFileW"
+    },
+    {
+      "ordinal": 1246,
+      "name": "ElfChangeNotify"
+    },
+    {
+      "ordinal": 1247,
+      "name": "ElfClearEventLogFileA"
+    },
+    {
+      "ordinal": 1248,
+      "name": "ElfClearEventLogFileW"
+    },
+    {
+      "ordinal": 1249,
+      "name": "ElfCloseEventLog"
+    },
+    {
+      "ordinal": 1250,
+      "name": "ElfDeregisterEventSource"
+    },
+    {
+      "ordinal": 1251,
+      "name": "ElfFlushEventLog"
+    },
+    {
+      "ordinal": 1252,
+      "name": "ElfNumberOfRecords"
+    },
+    {
+      "ordinal": 1253,
+      "name": "ElfOldestRecord"
+    },
+    {
+      "ordinal": 1254,
+      "name": "ElfOpenBackupEventLogA"
+    },
+    {
+      "ordinal": 1255,
+      "name": "ElfOpenBackupEventLogW"
+    },
+    {
+      "ordinal": 1256,
+      "name": "ElfOpenEventLogA"
+    },
+    {
+      "ordinal": 1257,
+      "name": "ElfOpenEventLogW"
+    },
+    {
+      "ordinal": 1258,
+      "name": "ElfReadEventLogA"
+    },
+    {
+      "ordinal": 1259,
+      "name": "ElfReadEventLogW"
+    },
+    {
+      "ordinal": 1260,
+      "name": "ElfRegisterEventSourceA"
+    },
+    {
+      "ordinal": 1261,
+      "name": "ElfRegisterEventSourceW"
+    },
+    {
+      "ordinal": 1262,
+      "name": "ElfReportEventA"
+    },
+    {
+      "ordinal": 1263,
+      "name": "ElfReportEventAndSourceW"
+    },
+    {
+      "ordinal": 1264,
+      "name": "ElfReportEventW"
+    },
+    {
+      "ordinal": 1265,
+      "name": "EnableTrace"
+    },
+    {
+      "ordinal": 1266,
+      "name": "EnableTraceEx2"
+    },
+    {
+      "ordinal": 1267,
+      "name": "EnableTraceEx"
+    },
+    {
+      "ordinal": 1268,
+      "name": "EncryptFileA"
+    },
+    {
+      "ordinal": 1269,
+      "name": "EncryptFileW"
+    },
+    {
+      "ordinal": 1270,
+      "name": "EncryptedFileKeyInfo"
+    },
+    {
+      "ordinal": 1271,
+      "name": "EncryptionDisable"
+    },
+    {
+      "ordinal": 1272,
+      "name": "EnumDependentServicesA"
+    },
+    {
+      "ordinal": 1273,
+      "name": "EnumDependentServicesW"
+    },
+    {
+      "ordinal": 1274,
+      "name": "EnumDynamicTimeZoneInformation"
+    },
+    {
+      "ordinal": 1275,
+      "name": "EnumServiceGroupW"
+    },
+    {
+      "ordinal": 1276,
+      "name": "EnumServicesStatusA"
+    },
+    {
+      "ordinal": 1277,
+      "name": "EnumServicesStatusExA"
+    },
+    {
+      "ordinal": 1278,
+      "name": "EnumServicesStatusExW"
+    },
+    {
+      "ordinal": 1279,
+      "name": "EnumServicesStatusW"
+    },
+    {
+      "ordinal": 1280,
+      "name": "EnumerateTraceGuids"
+    },
+    {
+      "ordinal": 1281,
+      "name": "EnumerateTraceGuidsEx"
+    },
+    {
+      "ordinal": 1282,
+      "name": "EqualDomainSid"
+    },
+    {
+      "ordinal": 1283,
+      "name": "EqualPrefixSid"
+    },
+    {
+      "ordinal": 1284,
+      "name": "EqualSid"
+    },
+    {
+      "ordinal": 1285,
+      "name": "EventAccessControl"
+    },
+    {
+      "ordinal": 1286,
+      "name": "EventAccessQuery"
+    },
+    {
+      "ordinal": 1287,
+      "name": "EventAccessRemove"
+    },
+    {
+      "ordinal": 1288,
+      "name": "EventActivityIdControl",
+      "forwarder": "ntdll.EtwEventActivityIdControl"
+    },
+    {
+      "ordinal": 1289,
+      "name": "EventEnabled",
+      "forwarder": "ntdll.EtwEventEnabled"
+    },
+    {
+      "ordinal": 1290,
+      "name": "EventProviderEnabled",
+      "forwarder": "ntdll.EtwEventProviderEnabled"
+    },
+    {
+      "ordinal": 1291,
+      "name": "EventRegister",
+      "forwarder": "ntdll.EtwEventRegister"
+    },
+    {
+      "ordinal": 1292,
+      "name": "EventSetInformation",
+      "forwarder": "ntdll.EtwEventSetInformation"
+    },
+    {
+      "ordinal": 1293,
+      "name": "EventUnregister",
+      "forwarder": "ntdll.EtwEventUnregister"
+    },
+    {
+      "ordinal": 1294,
+      "name": "EventWrite",
+      "forwarder": "ntdll.EtwEventWrite"
+    },
+    {
+      "ordinal": 1295,
+      "name": "EventWriteEndScenario",
+      "forwarder": "ntdll.EtwEventWriteEndScenario"
+    },
+    {
+      "ordinal": 1296,
+      "name": "EventWriteEx",
+      "forwarder": "ntdll.EtwEventWriteEx"
+    },
+    {
+      "ordinal": 1297,
+      "name": "EventWriteStartScenario",
+      "forwarder": "ntdll.EtwEventWriteStartScenario"
+    },
+    {
+      "ordinal": 1298,
+      "name": "EventWriteString",
+      "forwarder": "ntdll.EtwEventWriteString"
+    },
+    {
+      "ordinal": 1299,
+      "name": "EventWriteTransfer",
+      "forwarder": "ntdll.EtwEventWriteTransfer"
+    },
+    {
+      "ordinal": 1300,
+      "name": "FileEncryptionStatusA"
+    },
+    {
+      "ordinal": 1301,
+      "name": "FileEncryptionStatusW"
+    },
+    {
+      "ordinal": 1302,
+      "name": "FindFirstFreeAce"
+    },
+    {
+      "ordinal": 1303,
+      "name": "FlushEfsCache"
+    },
+    {
+      "ordinal": 1304,
+      "name": "FlushTraceA"
+    },
+    {
+      "ordinal": 1305,
+      "name": "FlushTraceW"
+    },
+    {
+      "ordinal": 1306,
+      "name": "FreeEncryptedFileKeyInfo"
+    },
+    {
+      "ordinal": 1307,
+      "name": "FreeEncryptedFileMetadata"
+    },
+    {
+      "ordinal": 1308,
+      "name": "FreeEncryptionCertificateHashList"
+    },
+    {
+      "ordinal": 1309,
+      "name": "FreeInheritedFromArray"
+    },
+    {
+      "ordinal": 1310,
+      "name": "FreeSid"
+    },
+    {
+      "ordinal": 1311,
+      "name": "GetAccessPermissionsForObjectA"
+    },
+    {
+      "ordinal": 1312,
+      "name": "GetAccessPermissionsForObjectW"
+    },
+    {
+      "ordinal": 1313,
+      "name": "GetAce"
+    },
+    {
+      "ordinal": 1314,
+      "name": "GetAclInformation"
+    },
+    {
+      "ordinal": 1315,
+      "name": "GetAuditedPermissionsFromAclA"
+    },
+    {
+      "ordinal": 1316,
+      "name": "GetAuditedPermissionsFromAclW"
+    },
+    {
+      "ordinal": 1317,
+      "name": "GetCurrentHwProfileA"
+    },
+    {
+      "ordinal": 1318,
+      "name": "GetCurrentHwProfileW"
+    },
+    {
+      "ordinal": 1319,
+      "name": "GetDynamicTimeZoneInformationEffectiveYears"
+    },
+    {
+      "ordinal": 1320,
+      "name": "GetEffectiveRightsFromAclA"
+    },
+    {
+      "ordinal": 1321,
+      "name": "GetEffectiveRightsFromAclW"
+    },
+    {
+      "ordinal": 1322,
+      "name": "GetEncryptedFileMetadata"
+    },
+    {
+      "ordinal": 1323,
+      "name": "GetEventLogInformation"
+    },
+    {
+      "ordinal": 1324,
+      "name": "GetExplicitEntriesFromAclA"
+    },
+    {
+      "ordinal": 1325,
+      "name": "GetExplicitEntriesFromAclW"
+    },
+    {
+      "ordinal": 1326,
+      "name": "GetFileSecurityA"
+    },
+    {
+      "ordinal": 1327,
+      "name": "GetFileSecurityW"
+    },
+    {
+      "ordinal": 1328,
+      "name": "GetInformationCodeAuthzLevelW"
+    },
+    {
+      "ordinal": 1329,
+      "name": "GetInformationCodeAuthzPolicyW"
+    },
+    {
+      "ordinal": 1330,
+      "name": "GetInheritanceSourceA"
+    },
+    {
+      "ordinal": 1331,
+      "name": "GetInheritanceSourceW"
+    },
+    {
+      "ordinal": 1332,
+      "name": "GetKernelObjectSecurity"
+    },
+    {
+      "ordinal": 1333,
+      "name": "GetLengthSid"
+    },
+    {
+      "ordinal": 1334,
+      "name": "GetLocalManagedApplicationData"
+    },
+    {
+      "ordinal": 1335,
+      "name": "GetLocalManagedApplications"
+    },
+    {
+      "ordinal": 1336,
+      "name": "GetManagedApplicationCategories"
+    },
+    {
+      "ordinal": 1337,
+      "name": "GetManagedApplications"
+    },
+    {
+      "ordinal": 1338,
+      "name": "GetMultipleTrusteeA"
+    },
+    {
+      "ordinal": 1339,
+      "name": "GetMultipleTrusteeOperationA"
+    },
+    {
+      "ordinal": 1340,
+      "name": "GetMultipleTrusteeOperationW"
+    },
+    {
+      "ordinal": 1341,
+      "name": "GetMultipleTrusteeW"
+    },
+    {
+      "ordinal": 1342,
+      "name": "GetNamedSecurityInfoA"
+    },
+    {
+      "ordinal": 1343,
+      "name": "GetNamedSecurityInfoExA"
+    },
+    {
+      "ordinal": 1344,
+      "name": "GetNamedSecurityInfoExW"
+    },
+    {
+      "ordinal": 1345,
+      "name": "GetNamedSecurityInfoW"
+    },
+    {
+      "ordinal": 1346,
+      "name": "GetNumberOfEventLogRecords"
+    },
+    {
+      "ordinal": 1347,
+      "name": "GetOldestEventLogRecord"
+    },
+    {
+      "ordinal": 1348,
+      "name": "GetOverlappedAccessResults"
+    },
+    {
+      "ordinal": 1349,
+      "name": "GetPrivateObjectSecurity"
+    },
+    {
+      "ordinal": 1350,
+      "name": "GetSecurityDescriptorControl"
+    },
+    {
+      "ordinal": 1351,
+      "name": "GetSecurityDescriptorDacl"
+    },
+    {
+      "ordinal": 1352,
+      "name": "GetSecurityDescriptorGroup"
+    },
+    {
+      "ordinal": 1353,
+      "name": "GetSecurityDescriptorLength"
+    },
+    {
+      "ordinal": 1354,
+      "name": "GetSecurityDescriptorOwner"
+    },
+    {
+      "ordinal": 1355,
+      "name": "GetSecurityDescriptorRMControl"
+    },
+    {
+      "ordinal": 1356,
+      "name": "GetSecurityDescriptorSacl"
+    },
+    {
+      "ordinal": 1357,
+      "name": "GetSecurityInfo"
+    },
+    {
+      "ordinal": 1358,
+      "name": "GetSecurityInfoExA"
+    },
+    {
+      "ordinal": 1359,
+      "name": "GetSecurityInfoExW"
+    },
+    {
+      "ordinal": 1360,
+      "name": "GetServiceDisplayNameA"
+    },
+    {
+      "ordinal": 1361,
+      "name": "GetServiceDisplayNameW"
+    },
+    {
+      "ordinal": 1362,
+      "name": "GetServiceKeyNameA"
+    },
+    {
+      "ordinal": 1363,
+      "name": "GetServiceKeyNameW"
+    },
+    {
+      "ordinal": 1364,
+      "name": "GetSidIdentifierAuthority"
+    },
+    {
+      "ordinal": 1365,
+      "name": "GetSidLengthRequired"
+    },
+    {
+      "ordinal": 1366,
+      "name": "GetSidSubAuthority"
+    },
+    {
+      "ordinal": 1367,
+      "name": "GetSidSubAuthorityCount"
+    },
+    {
+      "ordinal": 1368,
+      "name": "GetStringConditionFromBinary"
+    },
+    {
+      "ordinal": 1369,
+      "name": "GetThreadWaitChain"
+    },
+    {
+      "ordinal": 1370,
+      "name": "GetTokenInformation"
+    },
+    {
+      "ordinal": 1371,
+      "name": "GetTraceEnableFlags",
+      "forwarder": "ntdll.EtwGetTraceEnableFlags"
+    },
+    {
+      "ordinal": 1372,
+      "name": "GetTraceEnableLevel",
+      "forwarder": "ntdll.EtwGetTraceEnableLevel"
+    },
+    {
+      "ordinal": 1373,
+      "name": "GetTraceLoggerHandle",
+      "forwarder": "ntdll.EtwGetTraceLoggerHandle"
+    },
+    {
+      "ordinal": 1374,
+      "name": "GetTrusteeFormA"
+    },
+    {
+      "ordinal": 1375,
+      "name": "GetTrusteeFormW"
+    },
+    {
+      "ordinal": 1376,
+      "name": "GetTrusteeNameA"
+    },
+    {
+      "ordinal": 1377,
+      "name": "GetTrusteeNameW"
+    },
+    {
+      "ordinal": 1378,
+      "name": "GetTrusteeTypeA"
+    },
+    {
+      "ordinal": 1379,
+      "name": "GetTrusteeTypeW"
+    },
+    {
+      "ordinal": 1380,
+      "name": "GetUserNameA"
+    },
+    {
+      "ordinal": 1381,
+      "name": "GetUserNameW"
+    },
+    {
+      "ordinal": 1382,
+      "name": "GetWindowsAccountDomainSid"
+    },
+    {
+      "ordinal": 1383,
+      "name": "I_QueryTagInformation",
+      "forwarder": "api-ms-win-service-private-l1-1-0.I_QueryTagInformation"
+    },
+    {
+      "ordinal": 1384,
+      "name": "I_ScIsSecurityProcess",
+      "forwarder": "api-ms-win-service-private-l1-1-0.I_ScIsSecurityProcess"
+    },
+    {
+      "ordinal": 1385,
+      "name": "I_ScPnPGetServiceName",
+      "forwarder": "api-ms-win-service-private-l1-1-0.I_ScPnPGetServiceName"
+    },
+    {
+      "ordinal": 1386,
+      "name": "I_ScQueryServiceConfig",
+      "forwarder": "api-ms-win-service-private-l1-1-0.I_ScQueryServiceConfig"
+    },
+    {
+      "ordinal": 1387,
+      "name": "I_ScRegisterPreshutdownRestart",
+      "forwarder": "api-ms-win-service-private-l1-1-1.I_ScRegisterPreshutdownRestart"
+    },
+    {
+      "ordinal": 1388,
+      "name": "I_ScReparseServiceDatabase"
+    },
+    {
+      "ordinal": 1389,
+      "name": "I_ScSendPnPMessage",
+      "forwarder": "api-ms-win-service-private-l1-1-0.I_ScSendPnPMessage"
+    },
+    {
+      "ordinal": 1390,
+      "name": "I_ScSendTSMessage",
+      "forwarder": "api-ms-win-service-private-l1-1-0.I_ScSendTSMessage"
+    },
+    {
+      "ordinal": 1391,
+      "name": "I_ScSetServiceBitsA"
+    },
+    {
+      "ordinal": 1392,
+      "name": "I_ScSetServiceBitsW"
+    },
+    {
+      "ordinal": 1393,
+      "name": "I_ScValidatePnPService",
+      "forwarder": "api-ms-win-service-private-l1-1-0.I_ScValidatePnPService"
+    },
+    {
+      "ordinal": 1394,
+      "name": "IdentifyCodeAuthzLevelW"
+    },
+    {
+      "ordinal": 1395,
+      "name": "ImpersonateAnonymousToken"
+    },
+    {
+      "ordinal": 1396,
+      "name": "ImpersonateLoggedOnUser"
+    },
+    {
+      "ordinal": 1397,
+      "name": "ImpersonateNamedPipeClient"
+    },
+    {
+      "ordinal": 1398,
+      "name": "ImpersonateSelf"
+    },
+    {
+      "ordinal": 1399,
+      "name": "InitializeAcl"
+    },
+    {
+      "ordinal": 1400,
+      "name": "InitializeSecurityDescriptor"
+    },
+    {
+      "ordinal": 1401,
+      "name": "InitializeSid"
+    },
+    {
+      "ordinal": 1402,
+      "name": "InitiateShutdownA"
+    },
+    {
+      "ordinal": 1403,
+      "name": "InitiateShutdownW"
+    },
+    {
+      "ordinal": 1404,
+      "name": "InitiateSystemShutdownA"
+    },
+    {
+      "ordinal": 1405,
+      "name": "InitiateSystemShutdownExA"
+    },
+    {
+      "ordinal": 1406,
+      "name": "InitiateSystemShutdownExW"
+    },
+    {
+      "ordinal": 1407,
+      "name": "InitiateSystemShutdownW"
+    },
+    {
+      "ordinal": 1408,
+      "name": "InstallApplication"
+    },
+    {
+      "ordinal": 1409,
+      "name": "IsTextUnicode"
+    },
+    {
+      "ordinal": 1410,
+      "name": "IsTokenRestricted"
+    },
+    {
+      "ordinal": 1411,
+      "name": "IsTokenUntrusted"
+    },
+    {
+      "ordinal": 1412,
+      "name": "IsValidAcl"
+    },
+    {
+      "ordinal": 1413,
+      "name": "IsValidRelativeSecurityDescriptor",
+      "forwarder": "KERNELBASE.IsValidRelativeSecurityDescriptor"
+    },
+    {
+      "ordinal": 1414,
+      "name": "IsValidSecurityDescriptor"
+    },
+    {
+      "ordinal": 1415,
+      "name": "IsValidSid"
+    },
+    {
+      "ordinal": 1416,
+      "name": "IsWellKnownSid"
+    },
+    {
+      "ordinal": 1417,
+      "name": "LockServiceDatabase"
+    },
+    {
+      "ordinal": 1418,
+      "name": "LogonUserA"
+    },
+    {
+      "ordinal": 1419,
+      "name": "LogonUserExA"
+    },
+    {
+      "ordinal": 1420,
+      "name": "LogonUserExExW"
+    },
+    {
+      "ordinal": 1421,
+      "name": "LogonUserExW"
+    },
+    {
+      "ordinal": 1422,
+      "name": "LogonUserW"
+    },
+    {
+      "ordinal": 1423,
+      "name": "LookupAccountNameA"
+    },
+    {
+      "ordinal": 1424,
+      "name": "LookupAccountNameW"
+    },
+    {
+      "ordinal": 1425,
+      "name": "LookupAccountSidA"
+    },
+    {
+      "ordinal": 1426,
+      "name": "LookupAccountSidW"
+    },
+    {
+      "ordinal": 1427,
+      "name": "LookupPrivilegeDisplayNameA"
+    },
+    {
+      "ordinal": 1428,
+      "name": "LookupPrivilegeDisplayNameW"
+    },
+    {
+      "ordinal": 1429,
+      "name": "LookupPrivilegeNameA"
+    },
+    {
+      "ordinal": 1430,
+      "name": "LookupPrivilegeNameW"
+    },
+    {
+      "ordinal": 1431,
+      "name": "LookupPrivilegeValueA"
+    },
+    {
+      "ordinal": 1432,
+      "name": "LookupPrivilegeValueW"
+    },
+    {
+      "ordinal": 1433,
+      "name": "LookupSecurityDescriptorPartsA"
+    },
+    {
+      "ordinal": 1434,
+      "name": "LookupSecurityDescriptorPartsW"
+    },
+    {
+      "ordinal": 1435,
+      "name": "LsaAddAccountRights"
+    },
+    {
+      "ordinal": 1436,
+      "name": "LsaAddPrivilegesToAccount"
+    },
+    {
+      "ordinal": 1437,
+      "name": "LsaClearAuditLog"
+    },
+    {
+      "ordinal": 1438,
+      "name": "LsaClose"
+    },
+    {
+      "ordinal": 1439,
+      "name": "LsaCreateAccount"
+    },
+    {
+      "ordinal": 1440,
+      "name": "LsaCreateSecret"
+    },
+    {
+      "ordinal": 1441,
+      "name": "LsaCreateTrustedDomain"
+    },
+    {
+      "ordinal": 1442,
+      "name": "LsaCreateTrustedDomainEx"
+    },
+    {
+      "ordinal": 1443,
+      "name": "LsaDelete"
+    },
+    {
+      "ordinal": 1444,
+      "name": "LsaDeleteTrustedDomain"
+    },
+    {
+      "ordinal": 1445,
+      "name": "LsaEnumerateAccountRights"
+    },
+    {
+      "ordinal": 1446,
+      "name": "LsaEnumerateAccounts"
+    },
+    {
+      "ordinal": 1447,
+      "name": "LsaEnumerateAccountsWithUserRight"
+    },
+    {
+      "ordinal": 1448,
+      "name": "LsaEnumeratePrivileges"
+    },
+    {
+      "ordinal": 1449,
+      "name": "LsaEnumeratePrivilegesOfAccount"
+    },
+    {
+      "ordinal": 1450,
+      "name": "LsaEnumerateTrustedDomains"
+    },
+    {
+      "ordinal": 1451,
+      "name": "LsaEnumerateTrustedDomainsEx"
+    },
+    {
+      "ordinal": 1452,
+      "name": "LsaFreeMemory"
+    },
+    {
+      "ordinal": 1453,
+      "name": "LsaGetAppliedCAPIDs"
+    },
+    {
+      "ordinal": 1454,
+      "name": "LsaGetQuotasForAccount"
+    },
+    {
+      "ordinal": 1455,
+      "name": "LsaGetRemoteUserName"
+    },
+    {
+      "ordinal": 1456,
+      "name": "LsaGetSystemAccessAccount"
+    },
+    {
+      "ordinal": 1457,
+      "name": "LsaGetUserName"
+    },
+    {
+      "ordinal": 1458,
+      "name": "LsaICLookupNames"
+    },
+    {
+      "ordinal": 1459,
+      "name": "LsaICLookupNamesWithCreds"
+    },
+    {
+      "ordinal": 1460,
+      "name": "LsaICLookupSids"
+    },
+    {
+      "ordinal": 1461,
+      "name": "LsaICLookupSidsWithCreds"
+    },
+    {
+      "ordinal": 1462,
+      "name": "LsaLookupNames2"
+    },
+    {
+      "ordinal": 1463,
+      "name": "LsaLookupNames"
+    },
+    {
+      "ordinal": 1464,
+      "name": "LsaLookupPrivilegeDisplayName"
+    },
+    {
+      "ordinal": 1465,
+      "name": "LsaLookupPrivilegeName"
+    },
+    {
+      "ordinal": 1466,
+      "name": "LsaLookupPrivilegeValue"
+    },
+    {
+      "ordinal": 1467,
+      "name": "LsaLookupSids2"
+    },
+    {
+      "ordinal": 1468,
+      "name": "LsaLookupSids"
+    },
+    {
+      "ordinal": 1469,
+      "name": "LsaManageSidNameMapping"
+    },
+    {
+      "ordinal": 1470,
+      "name": "LsaNtStatusToWinError"
+    },
+    {
+      "ordinal": 1471,
+      "name": "LsaOpenAccount"
+    },
+    {
+      "ordinal": 1472,
+      "name": "LsaOpenPolicy"
+    },
+    {
+      "ordinal": 1473,
+      "name": "LsaOpenPolicySce"
+    },
+    {
+      "ordinal": 1474,
+      "name": "LsaOpenSecret"
+    },
+    {
+      "ordinal": 1475,
+      "name": "LsaOpenTrustedDomain"
+    },
+    {
+      "ordinal": 1476,
+      "name": "LsaOpenTrustedDomainByName"
+    },
+    {
+      "ordinal": 1477,
+      "name": "LsaQueryCAPs"
+    },
+    {
+      "ordinal": 1478,
+      "name": "LsaQueryDomainInformationPolicy"
+    },
+    {
+      "ordinal": 1479,
+      "name": "LsaQueryForestTrustInformation"
+    },
+    {
+      "ordinal": 1480,
+      "name": "LsaQueryInfoTrustedDomain"
+    },
+    {
+      "ordinal": 1481,
+      "name": "LsaQueryInformationPolicy"
+    },
+    {
+      "ordinal": 1482,
+      "name": "LsaQuerySecret"
+    },
+    {
+      "ordinal": 1483,
+      "name": "LsaQuerySecurityObject"
+    },
+    {
+      "ordinal": 1484,
+      "name": "LsaQueryTrustedDomainInfo"
+    },
+    {
+      "ordinal": 1485,
+      "name": "LsaQueryTrustedDomainInfoByName"
+    },
+    {
+      "ordinal": 1486,
+      "name": "LsaRemoveAccountRights"
+    },
+    {
+      "ordinal": 1487,
+      "name": "LsaRemovePrivilegesFromAccount"
+    },
+    {
+      "ordinal": 1488,
+      "name": "LsaRetrievePrivateData"
+    },
+    {
+      "ordinal": 1489,
+      "name": "LsaSetCAPs"
+    },
+    {
+      "ordinal": 1490,
+      "name": "LsaSetDomainInformationPolicy"
+    },
+    {
+      "ordinal": 1491,
+      "name": "LsaSetForestTrustInformation"
+    },
+    {
+      "ordinal": 1492,
+      "name": "LsaSetInformationPolicy"
+    },
+    {
+      "ordinal": 1493,
+      "name": "LsaSetInformationTrustedDomain"
+    },
+    {
+      "ordinal": 1494,
+      "name": "LsaSetQuotasForAccount"
+    },
+    {
+      "ordinal": 1495,
+      "name": "LsaSetSecret"
+    },
+    {
+      "ordinal": 1496,
+      "name": "LsaSetSecurityObject"
+    },
+    {
+      "ordinal": 1497,
+      "name": "LsaSetSystemAccessAccount"
+    },
+    {
+      "ordinal": 1498,
+      "name": "LsaSetTrustedDomainInfoByName"
+    },
+    {
+      "ordinal": 1499,
+      "name": "LsaSetTrustedDomainInformation"
+    },
+    {
+      "ordinal": 1500,
+      "name": "LsaStorePrivateData"
+    },
+    {
+      "ordinal": 1501,
+      "name": "MD4Final",
+      "forwarder": "NTDLL.MD4Final"
+    },
+    {
+      "ordinal": 1502,
+      "name": "MD4Init",
+      "forwarder": "NTDLL.MD4Init"
+    },
+    {
+      "ordinal": 1503,
+      "name": "MD4Update",
+      "forwarder": "NTDLL.MD4Update"
+    },
+    {
+      "ordinal": 1504,
+      "name": "MD5Final",
+      "forwarder": "NTDLL.MD5Final"
+    },
+    {
+      "ordinal": 1505,
+      "name": "MD5Init",
+      "forwarder": "NTDLL.MD5Init"
+    },
+    {
+      "ordinal": 1506,
+      "name": "MD5Update",
+      "forwarder": "NTDLL.MD5Update"
+    },
+    {
+      "ordinal": 1507,
+      "name": "MIDL_user_free_Ext"
+    },
+    {
+      "ordinal": 1508,
+      "name": "MSChapSrvChangePassword2"
+    },
+    {
+      "ordinal": 1509,
+      "name": "MSChapSrvChangePassword"
+    },
+    {
+      "ordinal": 1510,
+      "name": "MakeAbsoluteSD2"
+    },
+    {
+      "ordinal": 1511,
+      "name": "MakeAbsoluteSD"
+    },
+    {
+      "ordinal": 1512,
+      "name": "MakeSelfRelativeSD"
+    },
+    {
+      "ordinal": 1513,
+      "name": "MapGenericMask"
+    },
+    {
+      "ordinal": 1514,
+      "name": "NotifyBootConfigStatus"
+    },
+    {
+      "ordinal": 1515,
+      "name": "NotifyChangeEventLog"
+    },
+    {
+      "ordinal": 1516,
+      "name": "NotifyServiceStatusChange"
+    },
+    {
+      "ordinal": 1517,
+      "name": "NotifyServiceStatusChangeA"
+    },
+    {
+      "ordinal": 1518,
+      "name": "NotifyServiceStatusChangeW"
+    },
+    {
+      "ordinal": 1519,
+      "name": "NpGetUserName"
+    },
+    {
+      "ordinal": 1520,
+      "name": "ObjectCloseAuditAlarmA"
+    },
+    {
+      "ordinal": 1521,
+      "name": "ObjectCloseAuditAlarmW"
+    },
+    {
+      "ordinal": 1522,
+      "name": "ObjectDeleteAuditAlarmA"
+    },
+    {
+      "ordinal": 1523,
+      "name": "ObjectDeleteAuditAlarmW"
+    },
+    {
+      "ordinal": 1524,
+      "name": "ObjectOpenAuditAlarmA"
+    },
+    {
+      "ordinal": 1525,
+      "name": "ObjectOpenAuditAlarmW"
+    },
+    {
+      "ordinal": 1526,
+      "name": "ObjectPrivilegeAuditAlarmA"
+    },
+    {
+      "ordinal": 1527,
+      "name": "ObjectPrivilegeAuditAlarmW"
+    },
+    {
+      "ordinal": 1528,
+      "name": "OpenBackupEventLogA"
+    },
+    {
+      "ordinal": 1529,
+      "name": "OpenBackupEventLogW"
+    },
+    {
+      "ordinal": 1530,
+      "name": "OpenEncryptedFileRawA"
+    },
+    {
+      "ordinal": 1531,
+      "name": "OpenEncryptedFileRawW"
+    },
+    {
+      "ordinal": 1532,
+      "name": "OpenEventLogA"
+    },
+    {
+      "ordinal": 1533,
+      "name": "OpenEventLogW"
+    },
+    {
+      "ordinal": 1534,
+      "name": "OpenProcessToken"
+    },
+    {
+      "ordinal": 1535,
+      "name": "OpenSCManagerA"
+    },
+    {
+      "ordinal": 1536,
+      "name": "OpenSCManagerW"
+    },
+    {
+      "ordinal": 1537,
+      "name": "OpenServiceA"
+    },
+    {
+      "ordinal": 1538,
+      "name": "OpenServiceW"
+    },
+    {
+      "ordinal": 1539,
+      "name": "OpenThreadToken"
+    },
+    {
+      "ordinal": 1540,
+      "name": "OpenThreadWaitChainSession"
+    },
+    {
+      "ordinal": 1541,
+      "name": "OpenTraceA"
+    },
+    {
+      "ordinal": 1542,
+      "name": "OpenTraceW"
+    },
+    {
+      "ordinal": 1543,
+      "name": "OperationEnd"
+    },
+    {
+      "ordinal": 1544,
+      "name": "OperationStart"
+    },
+    {
+      "ordinal": 1545,
+      "name": "PerfAddCounters"
+    },
+    {
+      "ordinal": 1546,
+      "name": "PerfCloseQueryHandle"
+    },
+    {
+      "ordinal": 1547,
+      "name": "PerfCreateInstance",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfCreateInstance"
+    },
+    {
+      "ordinal": 1548,
+      "name": "PerfDecrementULongCounterValue",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfDecrementULongCounterValue"
+    },
+    {
+      "ordinal": 1549,
+      "name": "PerfDecrementULongLongCounterValue",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfDecrementULongLongCounterValue"
+    },
+    {
+      "ordinal": 1550,
+      "name": "PerfDeleteCounters"
+    },
+    {
+      "ordinal": 1551,
+      "name": "PerfDeleteInstance",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfDeleteInstance"
+    },
+    {
+      "ordinal": 1552,
+      "name": "PerfEnumerateCounterSet"
+    },
+    {
+      "ordinal": 1553,
+      "name": "PerfEnumerateCounterSetInstances"
+    },
+    {
+      "ordinal": 1554,
+      "name": "PerfIncrementULongCounterValue",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfIncrementULongCounterValue"
+    },
+    {
+      "ordinal": 1555,
+      "name": "PerfIncrementULongLongCounterValue",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfIncrementULongLongCounterValue"
+    },
+    {
+      "ordinal": 1556,
+      "name": "PerfOpenQueryHandle"
+    },
+    {
+      "ordinal": 1557,
+      "name": "PerfQueryCounterData"
+    },
+    {
+      "ordinal": 1558,
+      "name": "PerfQueryCounterInfo"
+    },
+    {
+      "ordinal": 1559,
+      "name": "PerfQueryCounterSetRegistrationInfo"
+    },
+    {
+      "ordinal": 1560,
+      "name": "PerfQueryInstance",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfQueryInstance"
+    },
+    {
+      "ordinal": 1561,
+      "name": "PerfRegCloseKey"
+    },
+    {
+      "ordinal": 1562,
+      "name": "PerfRegEnumKey"
+    },
+    {
+      "ordinal": 1563,
+      "name": "PerfRegEnumValue"
+    },
+    {
+      "ordinal": 1564,
+      "name": "PerfRegQueryInfoKey"
+    },
+    {
+      "ordinal": 1565,
+      "name": "PerfRegQueryValue"
+    },
+    {
+      "ordinal": 1566,
+      "name": "PerfRegSetValue"
+    },
+    {
+      "ordinal": 1567,
+      "name": "PerfSetCounterRefValue",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfSetCounterRefValue"
+    },
+    {
+      "ordinal": 1568,
+      "name": "PerfSetCounterSetInfo",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfSetCounterSetInfo"
+    },
+    {
+      "ordinal": 1569,
+      "name": "PerfSetULongCounterValue",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfSetULongCounterValue"
+    },
+    {
+      "ordinal": 1570,
+      "name": "PerfSetULongLongCounterValue",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfSetULongLongCounterValue"
+    },
+    {
+      "ordinal": 1571,
+      "name": "PerfStartProvider",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfStartProvider"
+    },
+    {
+      "ordinal": 1572,
+      "name": "PerfStartProviderEx",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfStartProviderEx"
+    },
+    {
+      "ordinal": 1573,
+      "name": "PerfStopProvider",
+      "forwarder": "api-ms-win-core-perfcounters-l1-1-0.PerfStopProvider"
+    },
+    {
+      "ordinal": 1574,
+      "name": "PrivilegeCheck"
+    },
+    {
+      "ordinal": 1575,
+      "name": "PrivilegedServiceAuditAlarmA"
+    },
+    {
+      "ordinal": 1576,
+      "name": "PrivilegedServiceAuditAlarmW"
+    },
+    {
+      "ordinal": 1577,
+      "name": "ProcessIdleTasks"
+    },
+    {
+      "ordinal": 1578,
+      "name": "ProcessIdleTasksW"
+    },
+    {
+      "ordinal": 1579,
+      "name": "ProcessTrace"
+    },
+    {
+      "ordinal": 1580,
+      "name": "QueryAllTracesA"
+    },
+    {
+      "ordinal": 1581,
+      "name": "QueryAllTracesW"
+    },
+    {
+      "ordinal": 1582,
+      "name": "QueryLocalUserServiceName"
+    },
+    {
+      "ordinal": 1583,
+      "name": "QueryRecoveryAgentsOnEncryptedFile"
+    },
+    {
+      "ordinal": 1584,
+      "name": "QuerySecurityAccessMask"
+    },
+    {
+      "ordinal": 1585,
+      "name": "QueryServiceConfig2A"
+    },
+    {
+      "ordinal": 1586,
+      "name": "QueryServiceConfig2W"
+    },
+    {
+      "ordinal": 1587,
+      "name": "QueryServiceConfigA"
+    },
+    {
+      "ordinal": 1588,
+      "name": "QueryServiceConfigW"
+    },
+    {
+      "ordinal": 1589,
+      "name": "QueryServiceDynamicInformation"
+    },
+    {
+      "ordinal": 1590,
+      "name": "QueryServiceLockStatusA"
+    },
+    {
+      "ordinal": 1591,
+      "name": "QueryServiceLockStatusW"
+    },
+    {
+      "ordinal": 1592,
+      "name": "QueryServiceObjectSecurity"
+    },
+    {
+      "ordinal": 1593,
+      "name": "QueryServiceStatus"
+    },
+    {
+      "ordinal": 1594,
+      "name": "QueryServiceStatusEx"
+    },
+    {
+      "ordinal": 1595,
+      "name": "QueryTraceA"
+    },
+    {
+      "ordinal": 1596,
+      "name": "QueryTraceProcessingHandle"
+    },
+    {
+      "ordinal": 1597,
+      "name": "QueryTraceW"
+    },
+    {
+      "ordinal": 1598,
+      "name": "QueryUserServiceName"
+    },
+    {
+      "ordinal": 1599,
+      "name": "QueryUserServiceNameForContext"
+    },
+    {
+      "ordinal": 1600,
+      "name": "QueryUsersOnEncryptedFile"
+    },
+    {
+      "ordinal": 1601,
+      "name": "ReadEncryptedFileRaw"
+    },
+    {
+      "ordinal": 1602,
+      "name": "ReadEventLogA"
+    },
+    {
+      "ordinal": 1603,
+      "name": "ReadEventLogW"
+    },
+    {
+      "ordinal": 1604,
+      "name": "RegCloseKey"
+    },
+    {
+      "ordinal": 1605,
+      "name": "RegConnectRegistryA"
+    },
+    {
+      "ordinal": 1606,
+      "name": "RegConnectRegistryExA"
+    },
+    {
+      "ordinal": 1607,
+      "name": "RegConnectRegistryExW"
+    },
+    {
+      "ordinal": 1608,
+      "name": "RegConnectRegistryW"
+    },
+    {
+      "ordinal": 1609,
+      "name": "RegCopyTreeA"
+    },
+    {
+      "ordinal": 1610,
+      "name": "RegCopyTreeW"
+    },
+    {
+      "ordinal": 1611,
+      "name": "RegCreateKeyA"
+    },
+    {
+      "ordinal": 1612,
+      "name": "RegCreateKeyExA"
+    },
+    {
+      "ordinal": 1613,
+      "name": "RegCreateKeyExW"
+    },
+    {
+      "ordinal": 1614,
+      "name": "RegCreateKeyTransactedA"
+    },
+    {
+      "ordinal": 1615,
+      "name": "RegCreateKeyTransactedW"
+    },
+    {
+      "ordinal": 1616,
+      "name": "RegCreateKeyW"
+    },
+    {
+      "ordinal": 1617,
+      "name": "RegDeleteKeyA"
+    },
+    {
+      "ordinal": 1618,
+      "name": "RegDeleteKeyExA"
+    },
+    {
+      "ordinal": 1619,
+      "name": "RegDeleteKeyExW"
+    },
+    {
+      "ordinal": 1620,
+      "name": "RegDeleteKeyTransactedA"
+    },
+    {
+      "ordinal": 1621,
+      "name": "RegDeleteKeyTransactedW"
+    },
+    {
+      "ordinal": 1622,
+      "name": "RegDeleteKeyValueA"
+    },
+    {
+      "ordinal": 1623,
+      "name": "RegDeleteKeyValueW"
+    },
+    {
+      "ordinal": 1624,
+      "name": "RegDeleteKeyW"
+    },
+    {
+      "ordinal": 1625,
+      "name": "RegDeleteTreeA"
+    },
+    {
+      "ordinal": 1626,
+      "name": "RegDeleteTreeW"
+    },
+    {
+      "ordinal": 1627,
+      "name": "RegDeleteValueA"
+    },
+    {
+      "ordinal": 1628,
+      "name": "RegDeleteValueW"
+    },
+    {
+      "ordinal": 1629,
+      "name": "RegDisablePredefinedCache"
+    },
+    {
+      "ordinal": 1630,
+      "name": "RegDisablePredefinedCacheEx"
+    },
+    {
+      "ordinal": 1631,
+      "name": "RegDisableReflectionKey"
+    },
+    {
+      "ordinal": 1632,
+      "name": "RegEnableReflectionKey"
+    },
+    {
+      "ordinal": 1633,
+      "name": "RegEnumKeyA"
+    },
+    {
+      "ordinal": 1634,
+      "name": "RegEnumKeyExA"
+    },
+    {
+      "ordinal": 1635,
+      "name": "RegEnumKeyExW"
+    },
+    {
+      "ordinal": 1636,
+      "name": "RegEnumKeyW"
+    },
+    {
+      "ordinal": 1637,
+      "name": "RegEnumValueA"
+    },
+    {
+      "ordinal": 1638,
+      "name": "RegEnumValueW"
+    },
+    {
+      "ordinal": 1639,
+      "name": "RegFlushKey"
+    },
+    {
+      "ordinal": 1640,
+      "name": "RegGetKeySecurity"
+    },
+    {
+      "ordinal": 1641,
+      "name": "RegGetValueA"
+    },
+    {
+      "ordinal": 1642,
+      "name": "RegGetValueW"
+    },
+    {
+      "ordinal": 1643,
+      "name": "RegLoadAppKeyA"
+    },
+    {
+      "ordinal": 1644,
+      "name": "RegLoadAppKeyW"
+    },
+    {
+      "ordinal": 1645,
+      "name": "RegLoadKeyA"
+    },
+    {
+      "ordinal": 1646,
+      "name": "RegLoadKeyW"
+    },
+    {
+      "ordinal": 1647,
+      "name": "RegLoadMUIStringA"
+    },
+    {
+      "ordinal": 1648,
+      "name": "RegLoadMUIStringW"
+    },
+    {
+      "ordinal": 1649,
+      "name": "RegNotifyChangeKeyValue"
+    },
+    {
+      "ordinal": 1650,
+      "name": "RegOpenCurrentUser"
+    },
+    {
+      "ordinal": 1651,
+      "name": "RegOpenKeyA"
+    },
+    {
+      "ordinal": 1652,
+      "name": "RegOpenKeyExA"
+    },
+    {
+      "ordinal": 1653,
+      "name": "RegOpenKeyExW"
+    },
+    {
+      "ordinal": 1654,
+      "name": "RegOpenKeyTransactedA"
+    },
+    {
+      "ordinal": 1655,
+      "name": "RegOpenKeyTransactedW"
+    },
+    {
+      "ordinal": 1656,
+      "name": "RegOpenKeyW"
+    },
+    {
+      "ordinal": 1657,
+      "name": "RegOpenUserClassesRoot"
+    },
+    {
+      "ordinal": 1658,
+      "name": "RegOverridePredefKey"
+    },
+    {
+      "ordinal": 1659,
+      "name": "RegQueryInfoKeyA"
+    },
+    {
+      "ordinal": 1660,
+      "name": "RegQueryInfoKeyW"
+    },
+    {
+      "ordinal": 1661,
+      "name": "RegQueryMultipleValuesA"
+    },
+    {
+      "ordinal": 1662,
+      "name": "RegQueryMultipleValuesW"
+    },
+    {
+      "ordinal": 1663,
+      "name": "RegQueryReflectionKey"
+    },
+    {
+      "ordinal": 1664,
+      "name": "RegQueryValueA"
+    },
+    {
+      "ordinal": 1665,
+      "name": "RegQueryValueExA"
+    },
+    {
+      "ordinal": 1666,
+      "name": "RegQueryValueExW"
+    },
+    {
+      "ordinal": 1667,
+      "name": "RegQueryValueW"
+    },
+    {
+      "ordinal": 1668,
+      "name": "RegRenameKey"
+    },
+    {
+      "ordinal": 1669,
+      "name": "RegReplaceKeyA"
+    },
+    {
+      "ordinal": 1670,
+      "name": "RegReplaceKeyW"
+    },
+    {
+      "ordinal": 1671,
+      "name": "RegRestoreKeyA"
+    },
+    {
+      "ordinal": 1672,
+      "name": "RegRestoreKeyW"
+    },
+    {
+      "ordinal": 1673,
+      "name": "RegSaveKeyA"
+    },
+    {
+      "ordinal": 1674,
+      "name": "RegSaveKeyExA"
+    },
+    {
+      "ordinal": 1675,
+      "name": "RegSaveKeyExW"
+    },
+    {
+      "ordinal": 1676,
+      "name": "RegSaveKeyW"
+    },
+    {
+      "ordinal": 1677,
+      "name": "RegSetKeySecurity"
+    },
+    {
+      "ordinal": 1678,
+      "name": "RegSetKeyValueA"
+    },
+    {
+      "ordinal": 1679,
+      "name": "RegSetKeyValueW"
+    },
+    {
+      "ordinal": 1680,
+      "name": "RegSetValueA"
+    },
+    {
+      "ordinal": 1681,
+      "name": "RegSetValueExA"
+    },
+    {
+      "ordinal": 1682,
+      "name": "RegSetValueExW"
+    },
+    {
+      "ordinal": 1683,
+      "name": "RegSetValueW"
+    },
+    {
+      "ordinal": 1684,
+      "name": "RegUnLoadKeyA"
+    },
+    {
+      "ordinal": 1685,
+      "name": "RegUnLoadKeyW"
+    },
+    {
+      "ordinal": 1686,
+      "name": "RegisterEventSourceA"
+    },
+    {
+      "ordinal": 1687,
+      "name": "RegisterEventSourceW"
+    },
+    {
+      "ordinal": 1688,
+      "name": "RegisterIdleTask"
+    },
+    {
+      "ordinal": 1689,
+      "name": "RegisterServiceCtrlHandlerA"
+    },
+    {
+      "ordinal": 1690,
+      "name": "RegisterServiceCtrlHandlerExA"
+    },
+    {
+      "ordinal": 1691,
+      "name": "RegisterServiceCtrlHandlerExW"
+    },
+    {
+      "ordinal": 1692,
+      "name": "RegisterServiceCtrlHandlerW"
+    },
+    {
+      "ordinal": 1693,
+      "name": "RegisterTraceGuidsA",
+      "forwarder": "ntdll.EtwRegisterTraceGuidsA"
+    },
+    {
+      "ordinal": 1694,
+      "name": "RegisterTraceGuidsW",
+      "forwarder": "ntdll.EtwRegisterTraceGuidsW"
+    },
+    {
+      "ordinal": 1695,
+      "name": "RegisterWaitChainCOMCallback"
+    },
+    {
+      "ordinal": 1696,
+      "name": "RemoteRegEnumKeyWrapper"
+    },
+    {
+      "ordinal": 1697,
+      "name": "RemoteRegEnumValueWrapper"
+    },
+    {
+      "ordinal": 1698,
+      "name": "RemoteRegQueryInfoKeyWrapper"
+    },
+    {
+      "ordinal": 1699,
+      "name": "RemoteRegQueryMultipleValues2Wrapper"
+    },
+    {
+      "ordinal": 1700,
+      "name": "RemoteRegQueryMultipleValuesWrapper"
+    },
+    {
+      "ordinal": 1701,
+      "name": "RemoteRegQueryValueWrapper"
+    },
+    {
+      "ordinal": 1702,
+      "name": "RemoveTraceCallback",
+      "forwarder": "sechost.RemoveTraceCallback"
+    },
+    {
+      "ordinal": 1703,
+      "name": "RemoveUsersFromEncryptedFile"
+    },
+    {
+      "ordinal": 1704,
+      "name": "ReportEventA"
+    },
+    {
+      "ordinal": 1705,
+      "name": "ReportEventW"
+    },
+    {
+      "ordinal": 1706,
+      "name": "RevertToSelf"
+    },
+    {
+      "ordinal": 1707,
+      "name": "SafeBaseRegGetKeySecurity"
+    },
+    {
+      "ordinal": 1708,
+      "name": "SaferCloseLevel"
+    },
+    {
+      "ordinal": 1709,
+      "name": "SaferComputeTokenFromLevel"
+    },
+    {
+      "ordinal": 1710,
+      "name": "SaferCreateLevel"
+    },
+    {
+      "ordinal": 1711,
+      "name": "SaferGetLevelInformation"
+    },
+    {
+      "ordinal": 1712,
+      "name": "SaferGetPolicyInformation"
+    },
+    {
+      "ordinal": 1713,
+      "name": "SaferIdentifyLevel"
+    },
+    {
+      "ordinal": 1714,
+      "name": "SaferRecordEventLogEntry"
+    },
+    {
+      "ordinal": 1715,
+      "name": "SaferSetLevelInformation"
+    },
+    {
+      "ordinal": 1716,
+      "name": "SaferSetPolicyInformation"
+    },
+    {
+      "ordinal": 1717,
+      "name": "SaferiChangeRegistryScope"
+    },
+    {
+      "ordinal": 1718,
+      "name": "SaferiCompareTokenLevels"
+    },
+    {
+      "ordinal": 1719,
+      "name": "SaferiIsDllAllowed"
+    },
+    {
+      "ordinal": 1720,
+      "name": "SaferiIsExecutableFileType"
+    },
+    {
+      "ordinal": 1721,
+      "name": "SaferiPopulateDefaultsInRegistry"
+    },
+    {
+      "ordinal": 1722,
+      "name": "SaferiRecordEventLogEntry"
+    },
+    {
+      "ordinal": 1723,
+      "name": "SaferiSearchMatchingHashRules"
+    },
+    {
+      "ordinal": 1724,
+      "name": "SetAclInformation"
+    },
+    {
+      "ordinal": 1725,
+      "name": "SetEncryptedFileMetadata"
+    },
+    {
+      "ordinal": 1726,
+      "name": "SetEntriesInAccessListA"
+    },
+    {
+      "ordinal": 1727,
+      "name": "SetEntriesInAccessListW"
+    },
+    {
+      "ordinal": 1728,
+      "name": "SetEntriesInAclA"
+    },
+    {
+      "ordinal": 1729,
+      "name": "SetEntriesInAclW"
+    },
+    {
+      "ordinal": 1730,
+      "name": "SetEntriesInAuditListA"
+    },
+    {
+      "ordinal": 1731,
+      "name": "SetEntriesInAuditListW"
+    },
+    {
+      "ordinal": 1732,
+      "name": "SetFileSecurityA"
+    },
+    {
+      "ordinal": 1733,
+      "name": "SetFileSecurityW"
+    },
+    {
+      "ordinal": 1734,
+      "name": "SetInformationCodeAuthzLevelW"
+    },
+    {
+      "ordinal": 1735,
+      "name": "SetInformationCodeAuthzPolicyW"
+    },
+    {
+      "ordinal": 1736,
+      "name": "SetKernelObjectSecurity"
+    },
+    {
+      "ordinal": 1737,
+      "name": "SetNamedSecurityInfoA"
+    },
+    {
+      "ordinal": 1738,
+      "name": "SetNamedSecurityInfoExA"
+    },
+    {
+      "ordinal": 1739,
+      "name": "SetNamedSecurityInfoExW"
+    },
+    {
+      "ordinal": 1740,
+      "name": "SetNamedSecurityInfoW"
+    },
+    {
+      "ordinal": 1741,
+      "name": "SetPrivateObjectSecurity"
+    },
+    {
+      "ordinal": 1742,
+      "name": "SetPrivateObjectSecurityEx"
+    },
+    {
+      "ordinal": 1743,
+      "name": "SetSecurityAccessMask"
+    },
+    {
+      "ordinal": 1744,
+      "name": "SetSecurityDescriptorControl"
+    },
+    {
+      "ordinal": 1745,
+      "name": "SetSecurityDescriptorDacl"
+    },
+    {
+      "ordinal": 1746,
+      "name": "SetSecurityDescriptorGroup"
+    },
+    {
+      "ordinal": 1747,
+      "name": "SetSecurityDescriptorOwner"
+    },
+    {
+      "ordinal": 1748,
+      "name": "SetSecurityDescriptorRMControl"
+    },
+    {
+      "ordinal": 1749,
+      "name": "SetSecurityDescriptorSacl"
+    },
+    {
+      "ordinal": 1750,
+      "name": "SetSecurityInfo"
+    },
+    {
+      "ordinal": 1751,
+      "name": "SetSecurityInfoExA"
+    },
+    {
+      "ordinal": 1752,
+      "name": "SetSecurityInfoExW"
+    },
+    {
+      "ordinal": 1753,
+      "name": "SetServiceBits"
+    },
+    {
+      "ordinal": 1754,
+      "name": "SetServiceObjectSecurity"
+    },
+    {
+      "ordinal": 1755,
+      "name": "SetServiceStatus"
+    },
+    {
+      "ordinal": 1756,
+      "name": "SetThreadToken"
+    },
+    {
+      "ordinal": 1757,
+      "name": "SetTokenInformation"
+    },
+    {
+      "ordinal": 1758,
+      "name": "SetTraceCallback",
+      "forwarder": "sechost.SetTraceCallback"
+    },
+    {
+      "ordinal": 1759,
+      "name": "SetUserFileEncryptionKey"
+    },
+    {
+      "ordinal": 1760,
+      "name": "SetUserFileEncryptionKeyEx"
+    },
+    {
+      "ordinal": 1761,
+      "name": "StartServiceA"
+    },
+    {
+      "ordinal": 1762,
+      "name": "StartServiceCtrlDispatcherA"
+    },
+    {
+      "ordinal": 1763,
+      "name": "StartServiceCtrlDispatcherW"
+    },
+    {
+      "ordinal": 1764,
+      "name": "StartServiceW"
+    },
+    {
+      "ordinal": 1765,
+      "name": "StartTraceA"
+    },
+    {
+      "ordinal": 1766,
+      "name": "StartTraceW"
+    },
+    {
+      "ordinal": 1767,
+      "name": "StopTraceA"
+    },
+    {
+      "ordinal": 1768,
+      "name": "StopTraceW"
+    },
+    {
+      "ordinal": 1769,
+      "name": "SystemFunction001",
+      "forwarder": "CRYPTBASE.SystemFunction001"
+    },
+    {
+      "ordinal": 1770,
+      "name": "SystemFunction002",
+      "forwarder": "CRYPTBASE.SystemFunction002"
+    },
+    {
+      "ordinal": 1771,
+      "name": "SystemFunction003",
+      "forwarder": "CRYPTBASE.SystemFunction003"
+    },
+    {
+      "ordinal": 1772,
+      "name": "SystemFunction004",
+      "forwarder": "CRYPTBASE.SystemFunction004"
+    },
+    {
+      "ordinal": 1773,
+      "name": "SystemFunction005",
+      "forwarder": "CRYPTBASE.SystemFunction005"
+    },
+    {
+      "ordinal": 1774,
+      "name": "SystemFunction006",
+      "forwarder": "CRYPTSP.SystemFunction006"
+    },
+    {
+      "ordinal": 1775,
+      "name": "SystemFunction007",
+      "forwarder": "CRYPTSP.SystemFunction007"
+    },
+    {
+      "ordinal": 1776,
+      "name": "SystemFunction008",
+      "forwarder": "CRYPTSP.SystemFunction008"
+    },
+    {
+      "ordinal": 1777,
+      "name": "SystemFunction009",
+      "forwarder": "CRYPTSP.SystemFunction009"
+    },
+    {
+      "ordinal": 1778,
+      "name": "SystemFunction010",
+      "forwarder": "CRYPTSP.SystemFunction010"
+    },
+    {
+      "ordinal": 1779,
+      "name": "SystemFunction011",
+      "forwarder": "CRYPTSP.SystemFunction011"
+    },
+    {
+      "ordinal": 1780,
+      "name": "SystemFunction012",
+      "forwarder": "CRYPTSP.SystemFunction012"
+    },
+    {
+      "ordinal": 1781,
+      "name": "SystemFunction013",
+      "forwarder": "CRYPTSP.SystemFunction013"
+    },
+    {
+      "ordinal": 1782,
+      "name": "SystemFunction014",
+      "forwarder": "CRYPTSP.SystemFunction014"
+    },
+    {
+      "ordinal": 1783,
+      "name": "SystemFunction015",
+      "forwarder": "CRYPTSP.SystemFunction015"
+    },
+    {
+      "ordinal": 1784,
+      "name": "SystemFunction016",
+      "forwarder": "CRYPTSP.SystemFunction016"
+    },
+    {
+      "ordinal": 1785,
+      "name": "SystemFunction017"
+    },
+    {
+      "ordinal": 1786,
+      "name": "SystemFunction018",
+      "forwarder": "CRYPTSP.SystemFunction018"
+    },
+    {
+      "ordinal": 1787,
+      "name": "SystemFunction019"
+    },
+    {
+      "ordinal": 1788,
+      "name": "SystemFunction020",
+      "forwarder": "CRYPTSP.SystemFunction020"
+    },
+    {
+      "ordinal": 1789,
+      "name": "SystemFunction021",
+      "forwarder": "CRYPTSP.SystemFunction021"
+    },
+    {
+      "ordinal": 1790,
+      "name": "SystemFunction022",
+      "forwarder": "CRYPTSP.SystemFunction022"
+    },
+    {
+      "ordinal": 1791,
+      "name": "SystemFunction023",
+      "forwarder": "CRYPTSP.SystemFunction023"
+    },
+    {
+      "ordinal": 1792,
+      "name": "SystemFunction024",
+      "forwarder": "CRYPTSP.SystemFunction024"
+    },
+    {
+      "ordinal": 1793,
+      "name": "SystemFunction025",
+      "forwarder": "CRYPTSP.SystemFunction025"
+    },
+    {
+      "ordinal": 1794,
+      "name": "SystemFunction026",
+      "forwarder": "CRYPTSP.SystemFunction026"
+    },
+    {
+      "ordinal": 1795,
+      "name": "SystemFunction027",
+      "forwarder": "CRYPTSP.SystemFunction027"
+    },
+    {
+      "ordinal": 1796,
+      "name": "SystemFunction028",
+      "forwarder": "CRYPTBASE.SystemFunction028"
+    },
+    {
+      "ordinal": 1797,
+      "name": "SystemFunction029",
+      "forwarder": "CRYPTBASE.SystemFunction029"
+    },
+    {
+      "ordinal": 1798,
+      "name": "SystemFunction030",
+      "forwarder": "CRYPTSP.SystemFunction030"
+    },
+    {
+      "ordinal": 1799,
+      "name": "SystemFunction031",
+      "forwarder": "CRYPTSP.SystemFunction031"
+    },
+    {
+      "ordinal": 1800,
+      "name": "SystemFunction032",
+      "forwarder": "CRYPTSP.SystemFunction032"
+    },
+    {
+      "ordinal": 1801,
+      "name": "SystemFunction033",
+      "forwarder": "CRYPTSP.SystemFunction033"
+    },
+    {
+      "ordinal": 1802,
+      "name": "SystemFunction034",
+      "forwarder": "CRYPTBASE.SystemFunction034"
+    },
+    {
+      "ordinal": 1803,
+      "name": "SystemFunction035",
+      "forwarder": "CRYPTSP.CheckSignatureInFile"
+    },
+    {
+      "ordinal": 1804,
+      "name": "SystemFunction036",
+      "forwarder": "CRYPTBASE.SystemFunction036"
+    },
+    {
+      "ordinal": 1805,
+      "name": "SystemFunction040",
+      "forwarder": "CRYPTBASE.SystemFunction040"
+    },
+    {
+      "ordinal": 1806,
+      "name": "SystemFunction041",
+      "forwarder": "CRYPTBASE.SystemFunction041"
+    },
+    {
+      "ordinal": 1807,
+      "name": "TraceEvent",
+      "forwarder": "ntdll.EtwLogTraceEvent"
+    },
+    {
+      "ordinal": 1808,
+      "name": "TraceEventInstance",
+      "forwarder": "ntdll.EtwTraceEventInstance"
+    },
+    {
+      "ordinal": 1809,
+      "name": "TraceMessage",
+      "forwarder": "ntdll.EtwTraceMessage"
+    },
+    {
+      "ordinal": 1810,
+      "name": "TraceMessageVa",
+      "forwarder": "ntdll.EtwTraceMessageVa"
+    },
+    {
+      "ordinal": 1811,
+      "name": "TraceQueryInformation",
+      "forwarder": "api-ms-win-eventing-controller-l1-1-0.TraceQueryInformation"
+    },
+    {
+      "ordinal": 1812,
+      "name": "TraceSetInformation"
+    },
+    {
+      "ordinal": 1813,
+      "name": "TreeResetNamedSecurityInfoA"
+    },
+    {
+      "ordinal": 1814,
+      "name": "TreeResetNamedSecurityInfoW"
+    },
+    {
+      "ordinal": 1815,
+      "name": "TreeSetNamedSecurityInfoA"
+    },
+    {
+      "ordinal": 1816,
+      "name": "TreeSetNamedSecurityInfoW"
+    },
+    {
+      "ordinal": 1817,
+      "name": "TrusteeAccessToObjectA"
+    },
+    {
+      "ordinal": 1818,
+      "name": "TrusteeAccessToObjectW"
+    },
+    {
+      "ordinal": 1819,
+      "name": "UninstallApplication"
+    },
+    {
+      "ordinal": 1820,
+      "name": "UnlockServiceDatabase"
+    },
+    {
+      "ordinal": 1821,
+      "name": "UnregisterIdleTask"
+    },
+    {
+      "ordinal": 1822,
+      "name": "UnregisterTraceGuids",
+      "forwarder": "ntdll.EtwUnregisterTraceGuids"
+    },
+    {
+      "ordinal": 1823,
+      "name": "UpdateTraceA"
+    },
+    {
+      "ordinal": 1824,
+      "name": "UpdateTraceW"
+    },
+    {
+      "ordinal": 1825,
+      "name": "UsePinForEncryptedFilesA"
+    },
+    {
+      "ordinal": 1826,
+      "name": "UsePinForEncryptedFilesW"
+    },
+    {
+      "ordinal": 1827,
+      "name": "WaitServiceState"
+    },
+    {
+      "ordinal": 1828,
+      "name": "WmiCloseBlock"
+    },
+    {
+      "ordinal": 1829,
+      "name": "WmiDevInstToInstanceNameA"
+    },
+    {
+      "ordinal": 1830,
+      "name": "WmiDevInstToInstanceNameW"
+    },
+    {
+      "ordinal": 1831,
+      "name": "WmiEnumerateGuids"
+    },
+    {
+      "ordinal": 1832,
+      "name": "WmiExecuteMethodA"
+    },
+    {
+      "ordinal": 1833,
+      "name": "WmiExecuteMethodW"
+    },
+    {
+      "ordinal": 1834,
+      "name": "WmiFileHandleToInstanceNameA"
+    },
+    {
+      "ordinal": 1835,
+      "name": "WmiFileHandleToInstanceNameW"
+    },
+    {
+      "ordinal": 1836,
+      "name": "WmiFreeBuffer"
+    },
+    {
+      "ordinal": 1837,
+      "name": "WmiMofEnumerateResourcesA"
+    },
+    {
+      "ordinal": 1838,
+      "name": "WmiMofEnumerateResourcesW"
+    },
+    {
+      "ordinal": 1839,
+      "name": "WmiNotificationRegistrationA"
+    },
+    {
+      "ordinal": 1840,
+      "name": "WmiNotificationRegistrationW"
+    },
+    {
+      "ordinal": 1841,
+      "name": "WmiOpenBlock"
+    },
+    {
+      "ordinal": 1842,
+      "name": "WmiQueryAllDataA"
+    },
+    {
+      "ordinal": 1843,
+      "name": "WmiQueryAllDataMultipleA"
+    },
+    {
+      "ordinal": 1844,
+      "name": "WmiQueryAllDataMultipleW"
+    },
+    {
+      "ordinal": 1845,
+      "name": "WmiQueryAllDataW"
+    },
+    {
+      "ordinal": 1846,
+      "name": "WmiQueryGuidInformation"
+    },
+    {
+      "ordinal": 1847,
+      "name": "WmiQuerySingleInstanceA"
+    },
+    {
+      "ordinal": 1848,
+      "name": "WmiQuerySingleInstanceMultipleA"
+    },
+    {
+      "ordinal": 1849,
+      "name": "WmiQuerySingleInstanceMultipleW"
+    },
+    {
+      "ordinal": 1850,
+      "name": "WmiQuerySingleInstanceW"
+    },
+    {
+      "ordinal": 1851,
+      "name": "WmiReceiveNotificationsA"
+    },
+    {
+      "ordinal": 1852,
+      "name": "WmiReceiveNotificationsW"
+    },
+    {
+      "ordinal": 1853,
+      "name": "WmiSetSingleInstanceA"
+    },
+    {
+      "ordinal": 1854,
+      "name": "WmiSetSingleInstanceW"
+    },
+    {
+      "ordinal": 1855,
+      "name": "WmiSetSingleItemA"
+    },
+    {
+      "ordinal": 1856,
+      "name": "WmiSetSingleItemW"
+    },
+    {
+      "ordinal": 1857,
+      "name": "WriteEncryptedFileRaw"
+    }
+  ]
+}

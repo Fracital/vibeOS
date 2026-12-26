@@ -668,6 +668,7 @@ const RENDERER_CSS = `
 	display: flex;
 	flex-direction: column;
 	outline: none;
+	contain: layout style paint;
 }
 .w32-desktop.w32-embedded {
 	background: var(--w32-face);
@@ -2842,6 +2843,7 @@ const RENDERER_CSS = `
 	position: relative;
 	background: var(--w32-face);
 	overflow: hidden;
+	contain: layout style paint;
 }
 .w32-gdi-canvas {
 	position: absolute;
@@ -2860,6 +2862,7 @@ const RENDERER_CSS = `
 	bottom: 0;
 	z-index: 1;
 	pointer-events: none;
+	contain: layout style paint;
 }
 .w32-ctrl {
 	position: absolute;
@@ -4020,6 +4023,7 @@ const RENDERER_CSS = `
 	overflow: hidden;
 	background: var(--w32-face);
 	pointer-events: auto;
+	contain: layout style paint;
 }
 .w32-child-canvas {
 	position: absolute;
@@ -6041,8 +6045,12 @@ export class Win32HtmlRenderer {
 	private pendingMove: { hwnd: number; x: number; y: number; buttons: number } | null = null;
 	private moveFlushRaf = 0;
 	private moveFlushTimer: ReturnType<typeof setTimeout> | null = null;
+	private readonly rectCache = new WeakMap<HTMLElement, DOMRect>();
+	private readonly observedRectEls = new Set<HTMLElement>();
+	private rectResizeObserver: ResizeObserver | null = null;
 	private readonly docClickHandler: (ev: MouseEvent) => void;
 	private readonly docKeyHandler: (ev: KeyboardEvent) => void;
+	private readonly invalidateRectsHandler: () => void;
 
 	constructor(container: HTMLElement, options: Win32HtmlRendererOptions = {}) {
 		this.container = container;
@@ -6115,6 +6123,77 @@ export class Win32HtmlRenderer {
 		};
 		this.doc.addEventListener('mousedown', this.docClickHandler);
 		this.doc.addEventListener('keydown', this.docKeyHandler);
+		this.invalidateRectsHandler = () => {
+			this.invalidateAllRects();
+		};
+		this.observeRectElement(this.desktopEl);
+		this.desktopEl.addEventListener('scroll', this.invalidateRectsHandler, { passive: true });
+		const view = this.doc.defaultView;
+		if (view && typeof view.addEventListener === 'function') {
+			view.addEventListener('resize', this.invalidateRectsHandler, { passive: true });
+			view.addEventListener('scroll', this.invalidateRectsHandler, { passive: true });
+		}
+	}
+
+	private ensureRectObserver(): ResizeObserver | null {
+		if (this.rectResizeObserver) return this.rectResizeObserver;
+		const view = this.doc.defaultView as (Window & { ResizeObserver?: typeof ResizeObserver }) | null;
+		const RO = view?.ResizeObserver ?? (typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined);
+		if (!RO) return null;
+		this.rectResizeObserver = new RO((entries) => {
+			let desktopResized = false;
+			for (const entry of entries) {
+				const el = entry.target as HTMLElement;
+				this.rectCache.delete(el);
+				if (el === this.desktopEl) desktopResized = true;
+			}
+			if (desktopResized) {
+				this.invalidateAllRects();
+			}
+		});
+		return this.rectResizeObserver;
+	}
+
+	private observeRectElement(el: HTMLElement): void {
+		if (this.observedRectEls.has(el)) return;
+		this.observedRectEls.add(el);
+		this.ensureRectObserver()?.observe(el);
+	}
+
+	private unobserveRectElement(el: HTMLElement): void {
+		if (!this.observedRectEls.delete(el)) return;
+		this.rectResizeObserver?.unobserve(el);
+		this.rectCache.delete(el);
+	}
+
+	private invalidateRect(el: HTMLElement): void {
+		this.rectCache.delete(el);
+	}
+
+	private invalidateAllRects(): void {
+		for (const el of this.observedRectEls) {
+			this.rectCache.delete(el);
+		}
+	}
+
+	private invalidateWindowRects(rec: WindowDomRecord): void {
+		this.rectCache.delete(rec.canvas);
+		for (const childHwnd of rec.controls.keys()) {
+			const childRec = this.childCanvases.get(childHwnd);
+			if (childRec) {
+				this.rectCache.delete(childRec.canvas);
+			}
+		}
+	}
+
+	private getCachedRect(el: HTMLElement): DOMRect {
+		let rect = this.rectCache.get(el);
+		if (!rect) {
+			rect = el.getBoundingClientRect();
+			this.rectCache.set(el, rect);
+			this.observeRectElement(el);
+		}
+		return rect;
 	}
 
 	private closeOpenMenu(): void {
@@ -8163,6 +8242,7 @@ export class Win32HtmlRenderer {
 				for (const childHwnd of rec.controls.keys()) {
 					this.releaseChildCanvas(childHwnd);
 				}
+				this.unobserveRectElement(rec.canvas);
 				rec.root.remove();
 				rec.externalHost?.close();
 				this.windows.delete(winSnap.hwnd);
@@ -8209,6 +8289,7 @@ export class Win32HtmlRenderer {
 					for (const childHwnd of rec.controls.keys()) {
 						this.releaseChildCanvas(childHwnd);
 					}
+					this.unobserveRectElement(rec.canvas);
 					rec.root.remove();
 					rec.externalHost?.close();
 					this.windows.delete(hwnd);
@@ -8289,6 +8370,7 @@ export class Win32HtmlRenderer {
 			const topPx = `${Math.max(0, Math.round((deskH - dialogH) / 2))}px`;
 			if (rec.root.style.left !== leftPx) rec.root.style.left = leftPx;
 			if (rec.root.style.top !== topPx) rec.root.style.top = topPx;
+			this.invalidateWindowRects(rec);
 			rec.lastWinKey = '';
 		}
 	}
@@ -8349,12 +8431,15 @@ export class Win32HtmlRenderer {
 		const w = Math.max(1, Math.trunc(width));
 		const h = Math.max(1, Math.trunc(height));
 		const revision = this.fbRevision++;
+		const existing = this.fbCache.get(hwnd);
 		const fromPresent =
 			source === 'present'
 				? true
 				: source === 'gdi'
 					? false
-					: this.isPresentedWindow(hwnd);
+					: this.attachedKernel
+						? this.isPresentedWindow(hwnd)
+						: Boolean(existing?.fromPresent);
 		this.fbCache.set(hwnd, { width: w, height: h, rgba: pixels, revision, fromPresent });
 		// Hidden or occluded custom child HWNDs keep their latest pixels in fbCache
 		// without allocating a backing canvas or scheduling a rAF blit until visible.
@@ -8416,6 +8501,20 @@ export class Win32HtmlRenderer {
 	}
 
 	private scaleSource?: HTMLCanvasElement;
+	private scaleSourceCtx?: CanvasRenderingContext2D | null;
+
+	private get2dContext(canvas: HTMLCanvasElement, alpha: boolean): CanvasRenderingContext2D | null {
+		let ctx: CanvasRenderingContext2D | null = null;
+		try {
+			ctx = canvas.getContext('2d', { alpha, desynchronized: true } as CanvasRenderingContext2DSettings);
+		} catch {
+			ctx = null;
+		}
+		if (!ctx) {
+			ctx = canvas.getContext('2d', { alpha });
+		}
+		return ctx;
+	}
 
 	private fitCanvas(rec: ChildCanvasRecord, hwnd: number, width?: number, height?: number): void {
 		if (rec.targetWidth === width && rec.targetHeight === height) return;
@@ -8436,18 +8535,18 @@ export class Win32HtmlRenderer {
 	): void {
 		const targetW = rec.targetWidth ?? width;
 		const targetH = rec.targetHeight ?? height;
+		if (width <= 0 || height <= 0 || targetW <= 0 || targetH <= 0) return;
 		const resized = rec.canvas.width !== targetW || rec.canvas.height !== targetH;
 		if (!resized && revision !== undefined && revision === rec.lastBlittedRevision) return;
 		if (resized) {
 			rec.canvas.width = targetW;
 			rec.canvas.height = targetH;
-			if (rec.targetWidth === undefined && rec.targetHeight === undefined) {
-				rec.canvas.style.width = `${width}px`;
-				rec.canvas.style.height = `${height}px`;
-			}
+			setStyleIfChanged(rec.canvas, 'width', `${targetW}px`);
+			setStyleIfChanged(rec.canvas, 'height', `${targetH}px`);
+			this.invalidateRect(rec.canvas);
 		}
 		if (!rec.ctx) {
-			rec.ctx = rec.canvas.getContext('2d', { alpha: false });
+			rec.ctx = this.get2dContext(rec.canvas, false);
 		}
 		if (!rec.ctx) return;
 		const expectedLen = width * height * 4;
@@ -8525,7 +8624,7 @@ export class Win32HtmlRenderer {
 			const source = (this.scaleSource ??= this.doc.createElement('canvas'));
 			if (source.width !== width) source.width = width;
 			if (source.height !== height) source.height = height;
-			const ctx = source.getContext('2d', { alpha: false });
+			const ctx = (this.scaleSourceCtx ??= this.get2dContext(source, false));
 			if (!ctx) return;
 			ctx.putImageData(rec.imageData, 0, 0);
 			rec.ctx.drawImage(source, 0, 0, targetW, targetH);
@@ -8537,20 +8636,29 @@ export class Win32HtmlRenderer {
 		if (this.pendingMove && this.pendingMove.hwnd !== hwnd) {
 			this.flushPendingMove();
 		}
-		this.pendingMove = { hwnd, x, y, buttons };
-		if (this.moveFlushRaf !== 0 || this.moveFlushTimer !== null) return;
-		const win = this.doc.defaultView;
-		if (win && typeof win.requestAnimationFrame === 'function') {
-			this.moveFlushRaf = win.requestAnimationFrame(() => {
-				this.moveFlushRaf = 0;
-				this.flushPendingMove();
+		// Leading-edge immediate dispatch when idle so the first hover move has 0 ms delay.
+		if (this.moveFlushRaf === 0 && this.moveFlushTimer === null && !this.pendingMove) {
+			this.emitHostMessage({
+				type: 'mouse-event',
+				hwnd,
+				kind: 'move',
+				x,
+				y,
+				buttons,
 			});
-		} else {
 			this.moveFlushTimer = setTimeout(() => {
 				this.moveFlushTimer = null;
 				this.flushPendingMove();
-			}, 16);
+			}, 4);
+			return;
 		}
+		// Trailing-edge coalesce for rapid pointermove bursts within the tight window.
+		this.pendingMove = { hwnd, x, y, buttons };
+		if (this.moveFlushRaf !== 0 || this.moveFlushTimer !== null) return;
+		this.moveFlushTimer = setTimeout(() => {
+			this.moveFlushTimer = null;
+			this.flushPendingMove();
+		}, 4);
 	}
 
 	private flushPendingMove(): void {
@@ -8604,7 +8712,7 @@ export class Win32HtmlRenderer {
 
 	private bindChildCanvasMouseEvents(canvas: HTMLCanvasElement, hwnd: number): void {
 		const getCoords = (ev: MouseEvent): { x: number; y: number } => {
-			const rect = canvas.getBoundingClientRect();
+			const rect = this.getCachedRect(canvas);
 			const frame = this.fbCache.get(hwnd);
 			const maxW = Math.max(1, frame?.width || canvas.width || Math.round(rect.width));
 			const maxH = Math.max(1, frame?.height || canvas.height || Math.round(rect.height));
@@ -8612,7 +8720,11 @@ export class Win32HtmlRenderer {
 			// map pointer offsets directly into child client pixels without scaling.
 			const rawX = Math.floor(ev.clientX - rect.left);
 			const rawY = Math.floor(ev.clientY - rect.top);
-			const captured = ev instanceof PointerEvent && typeof canvas.hasPointerCapture === 'function' && canvas.hasPointerCapture(ev.pointerId);
+			const captured =
+				typeof PointerEvent !== 'undefined' &&
+				ev instanceof PointerEvent &&
+				typeof canvas.hasPointerCapture === 'function' &&
+				canvas.hasPointerCapture(ev.pointerId);
 			const x = captured ? rawX : Math.max(0, Math.min(maxW - 1, rawX));
 			const y = captured ? rawY : Math.max(0, Math.min(maxH - 1, rawY));
 			return { x, y };
@@ -8721,23 +8833,26 @@ export class Win32HtmlRenderer {
 			this.blitToChildCanvas(rec, width, height, pixels, revision);
 			return;
 		}
+		if (width <= 0 || height <= 0) return;
 		if (revision !== undefined && revision === rec.lastBlittedRevision) return;
 		const resized = rec.canvas.width !== width || rec.canvas.height !== height;
 		if (resized) {
 			rec.canvas.width = width;
 			rec.canvas.height = height;
-			rec.canvas.style.width = `${width}px`;
-			rec.canvas.style.height = `${height}px`;
+			setStyleIfChanged(rec.canvas, 'width', `${width}px`);
+			setStyleIfChanged(rec.canvas, 'height', `${height}px`);
+			this.invalidateRect(rec.canvas);
 		}
 		if (!rec.ctx) {
-			rec.ctx = rec.canvas.getContext('2d', { alpha: Boolean(rec.isLayered) });
+			rec.ctx = this.get2dContext(rec.canvas, Boolean(rec.isLayered));
 		}
 		if (!rec.ctx) return;
 		const expectedLen = width * height * 4;
 		if (pixels.length < expectedLen) return;
 		const view = pixels.length === expectedLen ? pixels : pixels.subarray(0, expectedLen);
 		if (!resized && rec.imageData && rec.imageData.width === width && rec.imageData.height === height) {
-			if (revision === undefined && pixelsEqual(rec.imageData.data, view)) {
+			if (pixelsEqual(rec.imageData.data, view)) {
+				if (revision !== undefined) rec.lastBlittedRevision = revision;
 				return;
 			}
 		} else {
@@ -9083,8 +9198,11 @@ export class Win32HtmlRenderer {
 					const maxTop = deskH > 0 ? Math.max(0, deskH - titleH) : rawTop;
 					const nextLeft = deskW > 0 ? Math.max(0, Math.min(maxLeft, rawLeft)) : rawLeft;
 					const nextTop = deskH > 0 ? Math.max(0, Math.min(maxTop, rawTop)) : Math.max(0, rawTop);
-					rec.root.style.left = `${nextLeft}px`;
-					rec.root.style.top = `${nextTop}px`;
+					const nextLeftPx = `${nextLeft}px`;
+					const nextTopPx = `${nextTop}px`;
+					if (rec.root.style.left !== nextLeftPx) rec.root.style.left = nextLeftPx;
+					if (rec.root.style.top !== nextTopPx) rec.root.style.top = nextTopPx;
+					this.invalidateWindowRects(rec);
 					rec.userMoved = true;
 				};
 
@@ -9125,7 +9243,7 @@ export class Win32HtmlRenderer {
 			rec.root.classList.contains('w32-pure-canvas') || rec.root.classList.contains('w32-external-secondary');
 
 		const getClientCoords = (ev: MouseEvent): { x: number; y: number } => {
-			const rect = rec.canvas.getBoundingClientRect();
+			const rect = this.getCachedRect(rec.canvas);
 			const frame = this.fbCache.get(rec.hwnd);
 			const maxW = Math.max(1, frame?.width || rec.canvas.width || Math.round(rect.width));
 			const maxH = Math.max(1, frame?.height || rec.canvas.height || Math.round(rect.height));
@@ -9173,11 +9291,12 @@ export class Win32HtmlRenderer {
 
 		const getCanvasClientCoords = (ev: PointerEvent | MouseEvent): { x: number; y: number } => {
 			const captured =
+				typeof PointerEvent !== 'undefined' &&
 				ev instanceof PointerEvent &&
 				typeof rec.canvas.hasPointerCapture === 'function' &&
 				rec.canvas.hasPointerCapture(ev.pointerId);
 			if (!captured) return getClientCoords(ev);
-			const rect = rec.canvas.getBoundingClientRect();
+			const rect = this.getCachedRect(rec.canvas);
 			if (isScaledCanvas()) {
 				const scaleX = rect.width > 0 ? Math.max(1, rec.canvas.width) / rect.width : 1;
 				const scaleY = rect.height > 0 ? Math.max(1, rec.canvas.height) / rect.height : 1;
@@ -9389,7 +9508,8 @@ export class Win32HtmlRenderer {
 				rec.root.classList.toggle('w32-inactive', !isActive);
 			} else if (isActive) {
 				rec.root.classList.remove('w32-inactive');
-				rec.root.style.zIndex = String(this.zCounter);
+				const zStr = String(this.zCounter);
+				if (rec.root.style.zIndex !== zStr) rec.root.style.zIndex = zStr;
 			} else {
 				rec.root.classList.add('w32-inactive');
 			}
@@ -9458,7 +9578,8 @@ export class Win32HtmlRenderer {
 					// Captionless WS_POPUP menus (FILE system menu, Switch Windows, context popups)
 					// do not steal activation, but must stack above the primary embedded window.
 					this.zCounter = Math.max(this.zCounter + 1, 9600);
-					rec.root.style.zIndex = String(this.zCounter);
+					const zStr = String(this.zCounter);
+					if (rec.root.style.zIndex !== zStr) rec.root.style.zIndex = zStr;
 				}
 			}
 
@@ -9535,6 +9656,7 @@ export class Win32HtmlRenderer {
 				rec.lastPureCanvas = isPureCanvas;
 				rec.root.classList.toggle('w32-pure-canvas', isPureCanvas);
 			}
+			this.invalidateWindowRects(rec);
 		}
 
 		if (rec.externalHost) this.fitCanvas(rec, snap.hwnd, clientW, clientH);
@@ -9587,8 +9709,11 @@ export class Win32HtmlRenderer {
 		} else if (rec.canvas.width !== clientW || rec.canvas.height !== clientH) {
 			rec.canvas.width = clientW;
 			rec.canvas.height = clientH;
-			rec.canvas.style.width = `${clientW}px`;
-			rec.canvas.style.height = `${clientH}px`;
+			const cwPx = `${clientW}px`;
+			const chPx = `${clientH}px`;
+			if (rec.canvas.style.width !== cwPx) rec.canvas.style.width = cwPx;
+			if (rec.canvas.style.height !== chPx) rec.canvas.style.height = chPx;
+			this.invalidateRect(rec.canvas);
 		}
 
 		this.syncMenuBar(rec, snap.hwnd, snap.menu);
@@ -10042,6 +10167,8 @@ export class Win32HtmlRenderer {
 
 		const rootClipRight = parentW > 0 ? parentW : Number.POSITIVE_INFINITY;
 		const rootClipBottom = parentH > 0 ? parentH : Number.POSITIVE_INFINITY;
+		const layerChildren = rec.controlsLayer.children;
+		let domOrderIdx = 0;
 
 		const walk = (
 			nodes: Win32WindowSnapshot[],
@@ -10067,6 +10194,12 @@ export class Win32HtmlRenderer {
 					rec.controls.set(child.hwnd, el);
 					rec.controlsLayer.appendChild(el);
 				}
+				// Keep DOM paint order aligned with Win32 DFS z-order (only touches DOM on change).
+				const expectedAtIdx = layerChildren[domOrderIdx] ?? null;
+				if (expectedAtIdx !== el) {
+					rec.controlsLayer.insertBefore(el, expectedAtIdx);
+				}
+				domOrderIdx += 1;
 				if (!cache) {
 					cache = {
 						lastPass: 0,
@@ -10344,6 +10477,7 @@ export class Win32HtmlRenderer {
 	private releaseChildCanvas(hwnd: number): void {
 		const existing = this.childCanvases.get(hwnd);
 		if (!existing) return;
+		this.unobserveRectElement(existing.canvas);
 		existing.canvas.width = 0;
 		existing.canvas.height = 0;
 		existing.canvas.remove();
@@ -12092,6 +12226,15 @@ export class Win32HtmlRenderer {
 		this.attachedKernel = null;
 		this.doc.removeEventListener('mousedown', this.docClickHandler);
 		this.doc.removeEventListener('keydown', this.docKeyHandler);
+		this.desktopEl.removeEventListener('scroll', this.invalidateRectsHandler);
+		const view = this.doc.defaultView;
+		if (view && typeof view.removeEventListener === 'function') {
+			view.removeEventListener('resize', this.invalidateRectsHandler);
+			view.removeEventListener('scroll', this.invalidateRectsHandler);
+		}
+		this.rectResizeObserver?.disconnect();
+		this.rectResizeObserver = null;
+		this.observedRectEls.clear();
 		this.audio.close();
 		for (const rec of this.windows.values()) {
 			rec.externalHost?.close();
@@ -12306,7 +12449,6 @@ export function createEmbeddedStageResizeSync(
 	const syncNow = (): void => {
 		if (disposed) return;
 		syncTheme();
-		renderer.recenterEmbeddedWindows();
 		const dpr = readDevicePixelRatio();
 		const dprChanged = dpr !== lastDpr;
 		if (dprChanged) {
@@ -12329,11 +12471,12 @@ export function createEmbeddedStageResizeSync(
 			stage.dataset.pixelWidth = String(pixelW);
 			stage.dataset.pixelHeight = String(pixelH);
 		}
+		if (targetW === lastRequestedW && targetH === lastRequestedH && !dprChanged) return;
+		renderer.recenterEmbeddedWindows();
 		if (resizePending) {
 			queuedResize = true;
 			return;
 		}
-		if (targetW === lastRequestedW && targetH === lastRequestedH && !dprChanged) return;
 		lastRequestedW = targetW;
 		lastRequestedH = targetH;
 		lastDpr = dpr;

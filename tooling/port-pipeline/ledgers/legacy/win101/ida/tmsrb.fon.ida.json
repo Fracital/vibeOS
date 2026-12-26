@@ -1,0 +1,12 @@
+{
+  "binary": "tmsrb.fon",
+  "source_file": "TMSRB.FON",
+  "sha256": "ae9045940c342dd31fb861f79278390482b94192c577c635484d4059c41a243a",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 1.06,
+  "ida_version": "9.4",
+  "functions": []
+}

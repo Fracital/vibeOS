@@ -335,6 +335,7 @@ export interface ManagedThread {
 	// Optional handle(s) the cooperative thread is currently wait-blocked on.
 	waitBlockedHandle?: number;
 	waitBlockedHandles?: number[];
+	recentlySignaled?: boolean;
 }
 
 interface ManagedEvent {
@@ -859,6 +860,20 @@ export class Win32ThreadManager {
 			this.exitThread(thread.tid, 0);
 			return 0;
 		}
+		// Clear stale expired finite wait metadata before resuming so
+		// hasCooperativeWaiterForHandle / wakeCooperativeThreadsForHandle never
+		// see an already-expired wait target if the thread yields mid-slice.
+		const nowMs = performance.now();
+		if (
+			thread.waitBlockedUntilMs !== undefined &&
+			thread.waitBlockedUntilMs > 0 &&
+			Number.isFinite(thread.waitBlockedUntilMs) &&
+			thread.waitBlockedUntilMs <= nowMs
+		) {
+			thread.waitBlockedUntilMs = 0;
+			thread.waitBlockedHandle = undefined;
+			thread.waitBlockedHandles = undefined;
+		}
 		thread.started = true;
 		thread.running = true;
 		const prevTid = this.currentTid;
@@ -907,6 +922,9 @@ export class Win32ThreadManager {
 		if (tid !== undefined) {
 			const thread = this.threadsByTid.get(tid >>> 0);
 			if (thread) {
+				if ((thread.waitBlockedUntilMs ?? 0) > 0) {
+					thread.recentlySignaled = true;
+				}
 				thread.waitBlockedUntilMs = 0;
 				thread.waitBlockedHandle = undefined;
 				thread.waitBlockedHandles = undefined;
@@ -914,6 +932,12 @@ export class Win32ThreadManager {
 			return;
 		}
 		for (const t of this.threadsByHandle.values()) {
+			const hasTarget =
+				t.waitBlockedHandle !== undefined ||
+				(t.waitBlockedHandles !== undefined && t.waitBlockedHandles.length > 0);
+			if (!hasTarget && (t.waitBlockedUntilMs ?? 0) > 0) {
+				t.recentlySignaled = true;
+			}
 			t.waitBlockedUntilMs = 0;
 			t.waitBlockedHandle = undefined;
 			t.waitBlockedHandles = undefined;
@@ -934,6 +958,7 @@ export class Win32ThreadManager {
 				t.waitBlockedUntilMs = 0;
 				t.waitBlockedHandle = undefined;
 				t.waitBlockedHandles = undefined;
+				t.recentlySignaled = true;
 			}
 		}
 	}
@@ -963,6 +988,11 @@ export class Win32ThreadManager {
 
 	getSyncObjectKind(handle: number): 'event' | 'semaphore' | 'mutex' | null {
 		return this.syncObjects.get(handle >>> 0)?.kind ?? null;
+	}
+
+	isCooperativeWaitExpired(thread: ManagedThread, nowMs = performance.now()): boolean {
+		const until = thread.waitBlockedUntilMs;
+		return until !== undefined && until > 0 && Number.isFinite(until) && until <= nowMs;
 	}
 
 	getRunnableCooperativeThreads(excludeTid?: number, nowMs?: number): ManagedThread[] {
@@ -1065,6 +1095,8 @@ export class Win32ThreadManager {
 		obj: ManagedEvent,
 		signaled: boolean,
 	): void {
+		const traceEvents = Boolean((globalThis as { __VIBE_TRACE_EVENTS__?: boolean }).__VIBE_TRACE_EVENTS__);
+		if (!traceEvents && !this.onDiagnostic) return;
 		const h = obj.handle >>> 0;
 		const count = (this.eventDiagCount.get(h) ?? 0) + 1;
 		this.eventDiagCount.set(h, count);
@@ -1076,7 +1108,7 @@ export class Win32ThreadManager {
 		const parked = obj.manualReset ? this.getParkedTidsForHandle(obj.handle) : [];
 		const parkedStr = parked.map((tid) => `0x${tid.toString(16)}`).join(',');
 		const line = `[win32-event] ${op} handle=0x${h.toString(16).padStart(8, '0')} kind=${obj.manualReset ? 'manual-reset' : 'auto-reset'} signaled=${signaled} parkedTids=[${parkedStr}] callerTid=0x${(this.currentTid >>> 0).toString(16)}`;
-		console.warn(line);
+		if (traceEvents) console.warn(line);
 		this.onDiagnostic?.(line + '\n');
 	}
 

@@ -446,8 +446,8 @@ test('htmlRenderer top-level getClientCoords measures rec.canvas 1:1 without cli
 	const src = fs.readFileSync(new URL('./htmlRenderer.ts', import.meta.url), 'utf8');
 	assert.match(
 		src,
-		/const\s+getClientCoords\s*=\s*\(ev:\s*MouseEvent\)[\s\S]*?const\s+rect\s*=\s*rec\.canvas\.getBoundingClientRect\(\);/,
-		'getClientCoords must measure rec.canvas directly, never rec.clientArea',
+		/const\s+getClientCoords\s*=\s*\(ev:\s*MouseEvent\)[\s\S]*?const\s+rect\s*=\s*(?:this\.getCachedRect\(rec\.canvas\)|rec\.canvas\.getBoundingClientRect\(\));/,
+		'getClientCoords must measure rec.canvas directly (via cached rect), never rec.clientArea',
 	);
 	assert.match(
 		src,

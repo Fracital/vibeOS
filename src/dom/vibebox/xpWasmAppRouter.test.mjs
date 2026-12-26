@@ -28,6 +28,8 @@ if (typeof globalThis.localStorage === 'undefined') {
 const REQUIRED_NATIVE_WASM_APPS = [
 	'explorer.exe',
 	'iexplore.exe',
+	'msedge.exe',
+	'edge.exe',
 	'notepad.exe',
 	'calc.exe',
 	'mspaint.exe',
@@ -39,6 +41,8 @@ const REQUIRED_NATIVE_WASM_APPS = [
 	'clipbrd.exe',
 	'sndvol32.exe',
 	'mplay32.exe',
+	'wmplayer.exe',
+	'moviemk.exe',
 	'winmine.exe',
 	'freecell.exe',
 	'sol.exe',
@@ -49,17 +53,82 @@ const REQUIRED_NATIVE_WASM_APPS = [
 	'sndrec32.exe',
 	'magnify.exe',
 	'osk.exe',
+	'dwm.exe',
+	// Windows 3.1 & cross-era classic programs
+	'progman.exe',
+	'control.exe',
+	'winfile.exe',
+	'write.exe',
+	'calendar.exe',
+	'cardfile.exe',
+	'clock.exe',
+	'winhelp.exe',
+	'winhlp32.exe',
+	'pifedit.exe',
+	'recorder.exe',
+	'terminal.exe',
+	'sysedit.exe',
+	'pbrush.exe',
+	'reversi.exe',
+	'winchat.exe',
+	// NT 3.5 / Win2k / Admin
+	'taskman.exe',
+	'musrmgr.exe',
+	'lusrmgr.exe',
+	'windisk.exe',
+	'diskmgmt.exe',
+	'eventvwr.exe',
+	'perfmon.exe',
+	'winmsd.exe',
+	'msinfo32.exe',
+	'regedt32.exe',
+	'mmc.exe',
+	'ntbackup.exe',
+	// Windows CE 3.0..8.0
+	'gwes.exe',
+	'iesample.exe',
+	'pword.exe',
+	'pxl.exe',
+	'activesync.exe',
+	// Windows 10 build 14354
+	'shellexperiencehost.exe',
+	'startmenuexperiencehost.exe',
+	'searchui.exe',
+	'applicationframehost.exe',
+	'systemsettings.exe',
+	'powershell.exe',
+	// MS-DOS 3.30 / 6.00
+	'command.exe',
+	'fdisk.exe',
+	'chkdsk.exe',
+	'dblspace.exe',
+	'memmaker.exe',
+	'smartdrv.exe',
+	'dosshell.exe',
+	'edit.exe',
+	'qbasic.exe',
+	'defrag.exe',
+	'scandisk.exe',
+	'mscdex.exe',
 ];
 
-const REQUIRED_WEBVIEW_APPS = ['claude', 'antigravity', 'vscode', 'supermium'];
+const REQUIRED_WEBVIEW_APPS = ['claude', 'antigravity', 'vscode', 'code', 'supermium'];
 
-test('all 23+ compiled Windows XP apps route to zero-emulation WASM with real .wasm files on disk', () => {
-	assert.ok(listCompiledXpWasmApps().length >= 27, 'expected at least 27 routed XP/WebView apps');
+test('all 79 compiled cross-era Windows/CE/DOS apps route to zero-emulation WASM with real .wasm files on disk', () => {
+	assert.ok(listCompiledXpWasmApps().length >= 84, 'expected at least 84 routed native/WebView apps');
 	for (const exe of REQUIRED_NATIVE_WASM_APPS) {
 		const route = resolveXpAppRoute(exe);
 		assert.equal(route.mode, 'wasm', `expected ${exe} to route to wasm`);
 		assert.equal(route.kind, 'native-wasm');
 		assert.equal(route.runtime, 'vibe-wasm');
+		const diskPath = resolve(process.cwd(), 'public', route.moduleUrl.replace(/^\//, ''));
+		assert.ok(existsSync(diskPath), `missing compiled WASM module on disk for ${exe}: ${diskPath}`);
+	}
+
+	// Verify every single registered app (native + webview) points to an existing .wasm file.
+	for (const exe of listCompiledXpWasmApps()) {
+		const route = resolveXpAppRoute(exe);
+		assert.equal(route.mode, 'wasm', `expected registered app ${exe} to route to wasm`);
 		const diskPath = resolve(process.cwd(), 'public', route.moduleUrl.replace(/^\//, ''));
 		assert.ok(existsSync(diskPath), `missing compiled WASM module on disk for ${exe}: ${diskPath}`);
 	}
@@ -70,6 +139,21 @@ test('all 23+ compiled Windows XP apps route to zero-emulation WASM with real .w
 	assert.equal(fullPathRoute.exe, 'notepad.exe');
 	assert.equal(fullPathRoute.moduleUrl, '/vibedos-wasm/vibe-notepad.wasm');
 	assert.equal(normalizeXpExeName('calc'), 'calc.exe');
+
+	// Verify key Win3.1 and cross-era mappings explicitly.
+	assert.equal(resolveXpAppRoute('progman.exe').moduleUrl, '/vibedos-wasm/vibe-win31.wasm');
+	assert.equal(resolveXpAppRoute('winfile.exe').moduleUrl, '/vibedos-wasm/vibe-win31-apps.wasm');
+	assert.equal(resolveXpAppRoute('pbrush.exe').moduleUrl, '/vibedos-wasm/vibe-mspaint.wasm');
+	assert.equal(resolveXpAppRoute('reversi.exe').moduleUrl, '/vibedos-wasm/nt51-reversi.wasm');
+	assert.equal(resolveXpAppRoute('winchat.exe').moduleUrl, '/vibedos-wasm/nt51-winchat.wasm');
+	assert.equal(resolveXpAppRoute('taskman.exe').moduleUrl, '/vibedos-wasm/vibe-nt35.wasm');
+	assert.equal(resolveXpAppRoute('mmc.exe').moduleUrl, '/vibedos-wasm/vibe-nt-admin.wasm');
+	assert.equal(resolveXpAppRoute('gwes.exe').moduleUrl, '/vibedos-wasm/vibe-wince.wasm');
+	assert.equal(resolveXpAppRoute('pword.exe').moduleUrl, '/vibedos-wasm/vibe-wince-apps.wasm');
+	assert.equal(resolveXpAppRoute('powershell.exe').moduleUrl, '/vibedos-wasm/vibe-win10.wasm');
+	assert.equal(resolveXpAppRoute('fdisk.exe').moduleUrl, '/vibedos-wasm/vibe-dos330.wasm');
+	assert.equal(resolveXpAppRoute('dblspace.exe').moduleUrl, '/vibedos-wasm/vibe-dos60.wasm');
+	assert.equal(resolveXpAppRoute('dosshell.exe').moduleUrl, '/vibedos-wasm/vibe-dos-utils.wasm');
 });
 
 test('modern WebView apps route to ComWebViewDomHost + V8Js2WasmRuntime without x86 emulation', () => {

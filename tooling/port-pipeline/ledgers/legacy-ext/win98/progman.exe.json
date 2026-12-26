@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "progman.exe",
+  "guestPath": "WINDOWS/PROGMAN.EXE",
+  "sourceKind": "vext-fat16-selective",
+  "sourcePacks": [
+    "progman.vpack.br",
+    "win98-base-017.vpack.br"
+  ],
+  "size": 113456,
+  "sha256": "00988d9fbed85241621a9ecbf2d35617874c0cb4036695bf13b961a42f17fabf",
+  "format": "NE",
+  "pe": {
+    "sha256": "00988d9fbed85241621a9ecbf2d35617874c0cb4036695bf13b961a42f17fabf",
+    "machine": "0x0",
+    "machineId": 0,
+    "format": "NE",
+    "timeDateStamp": 0,
+    "sizeOfImage": 113456,
+    "imageBase": "0x0"
+  },
+  "header": {
+    "peOffset": 1024,
+    "machine": "0x0",
+    "machineId": 0,
+    "timeDateStamp": 0,
+    "sizeOfImage": 113456,
+    "imageBase": "0x0",
+    "entryPoint": "0279:0001",
+    "subsystem": 2,
+    "characteristics": "0x302",
+    "sectionCount": 0,
+    "sections": [],
+    "importedDlls": [
+      "KERNEL",
+      "USER",
+      "GDI",
+      "KEYBOARD",
+      "SHELL"
+    ]
+  },
+  "summary": {
+    "sections": 0,
+    "importedDlls": 5,
+    "imports": 0,
+    "exports": 0
+  },
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    },
+    {
+      "dll": "SHELL",
+      "functions": []
+    }
+  ],
+  "exports": [],
+  "generatedAt": "2026-12-26T05:36:15.206551Z"
+}

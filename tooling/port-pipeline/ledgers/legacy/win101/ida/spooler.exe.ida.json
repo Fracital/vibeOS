@@ -1,0 +1,48 @@
+{
+  "binary": "spooler.exe",
+  "source_file": "SPOOLER.EXE",
+  "sha256": "0a7b20d719e95544f60bbe2b0c967c382dcd1cd23dea21d8d8883b5e50c71a12",
+  "machine": "NE",
+  "entry_ea": "0x210c",
+  "segment_count": 5,
+  "function_count": 5,
+  "analysis_seconds": 0.43,
+  "ida_version": "9.4",
+  "functions": [
+    {
+      "va": "0x0",
+      "size": 54,
+      "name": "ABOUT",
+      "insn_count": 22,
+      "cfg_hash": "115ad85b241122c3"
+    },
+    {
+      "va": "0x1a8",
+      "size": 26,
+      "name": "SPOOLERWNDPROC",
+      "insn_count": 12,
+      "cfg_hash": "b27dc39d6179f255"
+    },
+    {
+      "va": "0x5a4",
+      "size": 3,
+      "name": "nullsub_1",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x1b14",
+      "size": 3,
+      "name": "nullsub_2",
+      "insn_count": 1,
+      "cfg_hash": "8d50789ee2349115"
+    },
+    {
+      "va": "0x2354",
+      "size": 1,
+      "name": "nullsub_3",
+      "insn_count": 1,
+      "cfg_hash": "a72d1ce50a59c6e2"
+    }
+  ]
+}

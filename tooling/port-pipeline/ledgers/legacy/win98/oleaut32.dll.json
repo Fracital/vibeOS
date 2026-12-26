@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "OLEAUT32.DLL",
+  "guestPath": "WINDOWS/SYSTEM/OLEAUT32.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "win98-base-008.vpack.br",
+    "explorer.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/OLEAUT32.DLL",
+  "size": 598288,
+  "sha256": "790d4d7835d16892c774afa65985611d60744487f12a72e341ae0b6801fcfb7c",
+  "format": "PE32",
+  "header": {
+    "peOffset": 192,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885456,
+    "sizeOfImage": 598016,
+    "imageBase": "0x7fe80000",
+    "entryPoint": "0xcf98",
+    "subsystem": 2,
+    "characteristics": "0x230e",
+    "sectionCount": 4,
+    "sections": [
+      ".text",
+      ".data",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "ole32.dll",
+      "USER32.dll",
+      "GDI32.dll",
+      "KERNEL32.dll",
+      "ADVAPI32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.658Z"
+}

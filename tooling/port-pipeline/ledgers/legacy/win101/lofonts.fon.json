@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "LOFONTS.FON",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/LOFONTS.FON",
+  "size": 5552,
+  "sha256": "e06d0363b39d7eb650f1aa3a1c9acad9739f2cf3a9995e680dc22c17e4abb163",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x8004",
+    "isLibrary": true,
+    "targetOs": 0,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x0",
+    "entryPoint": "0:0",
+    "initialStack": "0:0",
+    "segmentCount": 0,
+    "moduleRefCount": 0,
+    "moduleName": "FONTS",
+    "importedModules": []
+  },
+  "generatedAt": "2026-12-26T05:33:39.418Z"
+}

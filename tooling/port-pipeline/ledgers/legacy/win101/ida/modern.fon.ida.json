@@ -1,0 +1,12 @@
+{
+  "binary": "modern.fon",
+  "source_file": "MODERN.FON",
+  "sha256": "5d69ba77f9f20f2cdec845debf1e4912e40352f46ef5db8c1170167b3e600949",
+  "machine": "NE",
+  "entry_ea": "0x0",
+  "segment_count": 0,
+  "function_count": 0,
+  "analysis_seconds": 0.62,
+  "ida_version": "9.4",
+  "functions": []
+}

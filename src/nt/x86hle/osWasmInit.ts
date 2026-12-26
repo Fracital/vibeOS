@@ -20,6 +20,8 @@
 // - vibe-cfb.wasm (OLE2/CFB compound binary parser)
 // - vibe-iexplore.wasm (Patched Internet Explorer core & chrome renderer)
 // - vibe-win31.wasm (Windows 3.1 Progman/INI/MDI/chrome WASM shell)
+// - vibe-win31-apps.wasm (Windows 3.1 WinFile/Write/Calendar/Cardfile/Clock/WinHelp/PIFEdit/Recorder/Terminal/SysEdit)
+// - vibe-win31-drivers.wasm (Windows 3.1 LZ/MMSYSTEM/SNDBLST2/cursor/keyboard/VER/COMMDLG drivers)
 // - vibe-win95-shell.wasm (Windows 95/98 ShellLink/Start/Taskbar/bevel WASM shell)
 // - vibe-crypto.wasm (SHA-256/SHA-1/MD5/HMAC/ASN.1 DER)
 // - vibe-audio-dsp.wasm (IMA-ADPCM decoder & stereo PCM16->F32 mixer)
@@ -37,6 +39,15 @@
 // - vibe-jvm.wasm (Java .class header parser & stack integer micro-VM)
 // - vibe-webview2.wasm (WebView2 IPC envelope validator & codec)
 // - msdos-wasm-asm.wasm (MS-DOS v4.0 native wasm32 assembly core + lazy v4.0 utilities)
+// - vibe-dos330.wasm (MS-DOS 3.30 kernel, FAT12/16, INT 21h/33h, utilities)
+// - vibe-dos60.wasm (MS-DOS 6.00 kernel, HIMEM/EMM386, DBLSPACE/MRCF, SMARTDRV, INT 33h)
+// - vibe-dos-utils.wasm (EDIT/QBASIC, DOSSHELL, DEFRAG, SCANDISK, ANSI.SYS, MSCDEX)
+// - vibe-nt35.wasm (Windows NT 3.5 build 782 kernel, i8042prt/mouclass/kbdclass, chrome, applets)
+// - vibe-win2k.wasm (Windows 2000 NT 5.0.2195 kernel, win32k, mouclass/HID, gradient chrome, admin)
+// - vibe-nt-admin.wasm (NT 3.5 & Win2k admin tools: eventvwr, perfmon, windisk, musrmgr, winmsd, regedt32, mmc, ntbackup)
+// - vibe-wince.wasm (Windows CE 3.0..8.0 NK, GWES, touch/HID, ROM/CEDB, shell)
+// - vibe-wince-apps.wasm (Windows CE 3.0..8.0 apps & drivers: pword, pxl, iesample/ie7, cedb/activesync, touch, usbhid/ndis)
+// - vibe-win10.wasm (Windows 10 build 14354 SSK kernel, WNF/Silo, DWM, PTP/HID, modern shell)
 // Every failure logs one warning naming the artifact and falls back to TypeScript.
 
 import { initDirectDrawWasmFromUrl, isDirectDrawWasmEnabled } from './directDrawWasm';
@@ -61,6 +72,8 @@ import { initIcoWasmFromUrl, isIcoWasmEnabled } from './icoWasm';
 import { initCfbWasmFromUrl, isCfbWasmEnabled } from '../cfbWasm';
 import { initIexploreWasmFromUrl, isIexploreWasmEnabled } from '../iexplore/wasmIexploreLoader';
 import { initWin31WasmFromUrl, isWin31WasmEnabled } from '../win31/wasmWin31Loader';
+import { initWin31AppsWasmFromUrl, isWin31AppsWasmEnabled } from '../win31/wasmWin31AppsLoader';
+import { initWin31DriversWasmFromUrl, isWin31DriversWasmEnabled } from '../win31/wasmWin31DriversLoader';
 import { initWin95ShellWasmFromUrl, isWin95ShellWasmEnabled } from '../win95/wasmWin95ShellLoader';
 import { initCryptoWasmFromUrl, isCryptoWasmEnabled } from '../crypto/wasmCryptoLoader';
 import { initAudioDspWasmFromUrl, isAudioDspWasmEnabled } from '../audio/wasmAudioDspLoader';
@@ -78,6 +91,15 @@ import { initWin16WasmFromUrl, isWin16WasmEnabled } from '../win16/wasmWin16Load
 import { initJvmWasmFromUrl, isJvmWasmEnabled } from '../java/wasmJvmLoader';
 import { initWebView2WasmFromUrl, isWebView2WasmEnabled } from '../webview2/wasmWebview2Loader';
 import { initMsdosWasmFromUrl, isMsdosWasmEnabled } from '../../dos/wasmMsdosLoader';
+import { initDos330WasmFromUrl, isDos330WasmEnabled } from '../../dos/wasmDos330Loader';
+import { initDos60WasmFromUrl, isDos60WasmEnabled } from '../../dos/wasmDos60Loader';
+import { initDosUtilsWasmFromUrl, isDosUtilsWasmEnabled } from '../../dos/wasmDosUtilsLoader';
+import { isNt35WasmEnabled, loadNt35Wasm } from '../nt35/wasmNt35Loader';
+import { initWin2kWasmFromUrl, isWin2kWasmEnabled } from '../win2k/wasmWin2kLoader';
+import { initNtAdminWasmFromUrl, isNtAdminWasmEnabled } from '../admin/wasmNtAdminLoader';
+import { initWinCeWasmFromUrl, isWinCeWasmEnabled } from '../wince/wasmWinCeLoader';
+import { initWinCeAppsWasmFromUrl, isWinCeAppsWasmEnabled } from '../wince/wasmWinCeAppsLoader';
+import { initWin10Wasm, isWin10WasmEnabled } from '../win10/wasmWin10Loader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
 
 export const OS_WASM_PATHS = {
@@ -103,6 +125,8 @@ export const OS_WASM_PATHS = {
 	cfb: '/vibedos-wasm/vibe-cfb.wasm',
 	iexplore: '/vibedos-wasm/vibe-iexplore.wasm',
 	win31: '/vibedos-wasm/vibe-win31.wasm',
+	win31Apps: '/vibedos-wasm/vibe-win31-apps.wasm',
+	win31Drivers: '/vibedos-wasm/vibe-win31-drivers.wasm',
 	win95Shell: '/vibedos-wasm/vibe-win95-shell.wasm',
 	crypto: '/vibedos-wasm/vibe-crypto.wasm',
 	audioDsp: '/vibedos-wasm/vibe-audio-dsp.wasm',
@@ -120,6 +144,15 @@ export const OS_WASM_PATHS = {
 	jvm: '/vibedos-wasm/vibe-jvm.wasm',
 	webview2: '/vibedos-wasm/vibe-webview2.wasm',
 	msdos: '/vibedos-wasm/msdos-wasm-asm.wasm',
+	dos330: '/vibedos-wasm/vibe-dos330.wasm',
+	dos60: '/vibedos-wasm/vibe-dos60.wasm',
+	dosUtils: '/vibedos-wasm/vibe-dos-utils.wasm',
+	nt35: '/vibedos-wasm/vibe-nt35.wasm',
+	win2k: '/vibedos-wasm/vibe-win2k.wasm',
+	ntAdmin: '/vibedos-wasm/vibe-nt-admin.wasm',
+	winCe: '/vibedos-wasm/vibe-wince.wasm',
+	winCeApps: '/vibedos-wasm/vibe-wince-apps.wasm',
+	win10: '/vibedos-wasm/vibe-win10.wasm',
 	explorer: '/vibedos-wasm/vibe-explorer.wasm',
 } as const;
 
@@ -182,6 +215,8 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		cfb: isCfbWasmEnabled(),
 		iexplore: isIexploreWasmEnabled(),
 		win31: isWin31WasmEnabled(),
+		win31Apps: isWin31AppsWasmEnabled(),
+		win31Drivers: isWin31DriversWasmEnabled(),
 		win95Shell: isWin95ShellWasmEnabled(),
 		crypto: isCryptoWasmEnabled(),
 		audioDsp: isAudioDspWasmEnabled(),
@@ -199,6 +234,15 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		jvm: isJvmWasmEnabled(),
 		webview2: isWebView2WasmEnabled(),
 		msdos: isMsdosWasmEnabled(),
+		dos330: isDos330WasmEnabled(),
+		dos60: isDos60WasmEnabled(),
+		dosUtils: isDosUtilsWasmEnabled(),
+		nt35: isNt35WasmEnabled(),
+		win2k: isWin2kWasmEnabled(),
+		ntAdmin: isNtAdminWasmEnabled(),
+		winCe: isWinCeWasmEnabled(),
+		winCeApps: isWinCeAppsWasmEnabled(),
+		win10: isWin10WasmEnabled(),
 	};
 
 	const result: OsWasmInitResult = {
@@ -224,6 +268,8 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		cfb: false,
 		iexplore: false,
 		win31: false,
+		win31Apps: false,
+		win31Drivers: false,
 		win95Shell: false,
 		crypto: false,
 		audioDsp: false,
@@ -241,6 +287,15 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		jvm: false,
 		webview2: false,
 		msdos: false,
+		dos330: false,
+		dos60: false,
+		dosUtils: false,
+		nt35: false,
+		win2k: false,
+		ntAdmin: false,
+		winCe: false,
+		winCeApps: false,
+		win10: false,
 	};
 
 	const keys = Object.keys(enabled) as OsWasmModuleKey[];
@@ -277,6 +332,8 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		cfb: enabled.cfb ? initCfbWasmFromUrl(urlFor('cfb'), resolve).then((v) => v !== null) : Promise.resolve(false),
 		iexplore: enabled.iexplore ? initIexploreWasmFromUrl(urlFor('iexplore')).then((v) => v !== null) : Promise.resolve(false),
 		win31: enabled.win31 ? initWin31WasmFromUrl(urlFor('win31')).then((v) => v !== null) : Promise.resolve(false),
+		win31Apps: enabled.win31Apps ? initWin31AppsWasmFromUrl(urlFor('win31Apps')).then((v) => v !== null) : Promise.resolve(false),
+		win31Drivers: enabled.win31Drivers ? initWin31DriversWasmFromUrl(urlFor('win31Drivers')).then((v) => v !== null) : Promise.resolve(false),
 		win95Shell: enabled.win95Shell ? initWin95ShellWasmFromUrl(urlFor('win95Shell')).then((v) => v !== null) : Promise.resolve(false),
 		crypto: enabled.crypto ? initCryptoWasmFromUrl(urlFor('crypto')).then((v) => v !== null) : Promise.resolve(false),
 		audioDsp: enabled.audioDsp ? initAudioDspWasmFromUrl(urlFor('audioDsp')).then((v) => v !== null) : Promise.resolve(false),
@@ -294,6 +351,15 @@ export async function initOsWasmModules(options: OsWasmInitOptions = {}): Promis
 		jvm: enabled.jvm ? initJvmWasmFromUrl(urlFor('jvm')).then((v) => v !== null) : Promise.resolve(false),
 		webview2: enabled.webview2 ? initWebView2WasmFromUrl(urlFor('webview2')).then((v) => v !== null) : Promise.resolve(false),
 		msdos: enabled.msdos ? initMsdosWasmFromUrl(urlFor('msdos')).then((v) => v !== null) : Promise.resolve(false),
+		dos330: enabled.dos330 ? initDos330WasmFromUrl(urlFor('dos330')).then((v) => v !== null) : Promise.resolve(false),
+		dos60: enabled.dos60 ? initDos60WasmFromUrl(urlFor('dos60')).then((v) => v !== null) : Promise.resolve(false),
+		dosUtils: enabled.dosUtils ? initDosUtilsWasmFromUrl(urlFor('dosUtils')).then((v) => v !== null) : Promise.resolve(false),
+		nt35: enabled.nt35 ? loadSafe('nt35', () => loadNt35Wasm(urlFor('nt35'))) : Promise.resolve(false),
+		win2k: enabled.win2k ? initWin2kWasmFromUrl(urlFor('win2k')).then((v) => v !== null) : Promise.resolve(false),
+		ntAdmin: enabled.ntAdmin ? initNtAdminWasmFromUrl(urlFor('ntAdmin')).then((v) => v !== null) : Promise.resolve(false),
+		winCe: enabled.winCe ? initWinCeWasmFromUrl(urlFor('winCe')).then((v) => v !== null) : Promise.resolve(false),
+		winCeApps: enabled.winCeApps ? initWinCeAppsWasmFromUrl(urlFor('winCeApps')).then((v) => v !== null) : Promise.resolve(false),
+		win10: enabled.win10 ? initWin10Wasm(urlFor('win10')).then((v) => v !== null) : Promise.resolve(false),
 	};
 
 	const settled = await Promise.allSettled(keys.map((k) => tasks[k]));

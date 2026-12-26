@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "cardfile.exe",
+  "guestPath": "WINDOWS/CARDFILE.EXE",
+  "size": 53952,
+  "sha256": "499b59d71f72c29786e3f92f1be37e237e37c8b1483cb45174763f24d696cb81",
+  "sourcePacks": [
+    "cardfile.vpack.br",
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 6,
+      "name": "FNSAVE"
+    },
+    {
+      "ordinal": 2,
+      "name": "EDITWNDPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

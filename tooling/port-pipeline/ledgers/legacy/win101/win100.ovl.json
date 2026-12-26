@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "WIN100.OVL",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/WIN100.OVL",
+  "size": 220160,
+  "sha256": "93c30915e77b6ac68ee996e87cae55e06cce156ecf0b91ebbd67f2e815c539c4",
+  "format": "RAW_BINARY",
+  "header": null,
+  "generatedAt": "2026-12-26T05:33:39.429Z"
+}

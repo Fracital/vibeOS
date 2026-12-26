@@ -74,6 +74,8 @@ export interface VibeNeWasmExports {
 		targetSel: number,
 		targetOff: number,
 	) => number;
+	ne_find_entry_by_ordinal?: (ordinal: number) => number;
+	ne_find_int_resource?: (typeId: number, resId: number) => number;
 }
 
 export type WasmNeParseResult =
@@ -116,6 +118,9 @@ export function getNeWasmExports(): VibeNeWasmExports | null {
 export function resetNeWasmForTest(): void {
 	cachedExports = null;
 	cachedModule = null;
+	cachedMemBuf = null;
+	cachedU8 = null;
+	cachedU32 = null;
 	loadPromise = null;
 	wasmEnabled = true;
 	failureWarned = false;
@@ -174,13 +179,39 @@ export async function initNeWasmFromUrl(
 	return loadPromise;
 }
 
+const latin1Decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('latin1') : null;
+
 function readAscii(bytes: Uint8Array, offset: number, length: number): string {
-	let out = '';
+	if (length === 0) return '';
 	const end = Math.min(bytes.byteLength, offset + length);
-	for (let i = offset; i < end; i++) {
-		out += String.fromCharCode(bytes[i]);
+	const len = end - offset;
+	if (len <= 0) return '';
+	if (len <= 12) {
+		let out = '';
+		for (let i = offset; i < end; i++) out += String.fromCharCode(bytes[i]);
+		return out;
 	}
+	if (latin1Decoder) {
+		return latin1Decoder.decode(bytes.subarray(offset, end));
+	}
+	let out = '';
+	for (let i = offset; i < end; i++) out += String.fromCharCode(bytes[i]);
 	return out;
+}
+
+// Cached typed-array views over WASM linear memory (invalidated if memory grows/detaches).
+let cachedMemBuf: ArrayBufferLike | null = null;
+let cachedU8: Uint8Array | null = null;
+let cachedU32: Uint32Array | null = null;
+
+function ensureMemViews(ex: VibeNeWasmExports): { u8: Uint8Array; u32: Uint32Array } {
+	const buf = ex.memory.buffer;
+	if (buf !== cachedMemBuf || !cachedU8 || !cachedU32) {
+		cachedMemBuf = buf;
+		cachedU8 = new Uint8Array(buf);
+		cachedU32 = new Uint32Array(buf);
+	}
+	return { u8: cachedU8, u32: cachedU32 };
 }
 
 export function wasmIsNeBinary(bytes: Uint8Array): boolean | undefined {
@@ -189,7 +220,8 @@ export function wasmIsNeBinary(bytes: Uint8Array): boolean | undefined {
 	const cap = ex.ne_buf_cap() >>> 0;
 	if (bytes.byteLength > cap) return undefined;
 	const bufPtr = ex.ne_buf_ptr() >>> 0;
-	new Uint8Array(ex.memory.buffer, bufPtr, bytes.byteLength).set(bytes);
+	const { u8 } = ensureMemViews(ex);
+	u8.set(bytes, bufPtr);
 	return (ex.ne_is_ne_binary(bytes.byteLength >>> 0) >>> 0) !== 0;
 }
 
@@ -200,15 +232,15 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 	if (bytes.byteLength > cap) return null;
 
 	const bufPtr = ex.ne_buf_ptr() >>> 0;
-	new Uint8Array(ex.memory.buffer, bufPtr, bytes.byteLength).set(bytes);
+	const { u8, u32 } = ensureMemViews(ex);
+	u8.set(bytes, bufPtr);
 	const err = ex.ne_parse_image(bytes.byteLength >>> 0) >>> 0;
 
-	const hdrPtr = ex.ne_header_out_ptr() >>> 0;
-	const h = new Uint32Array(ex.memory.buffer, hdrPtr, 42);
+	const hOff = (ex.ne_header_out_ptr() >>> 0) >>> 2;
 
 	if (err !== ERR_NONE) {
 		if (err === ERR_CAPACITY_EXCEEDED) return null;
-		const arg = h[41];
+		const arg = u32[hOff + 41];
 		if (err === ERR_TOO_SMALL) return { ok: false, errorMessage: 'File too small for MZ header' };
 		if (err === ERR_BAD_DOS_MAGIC) return { ok: false, errorMessage: 'Missing MZ signature' };
 		if (err === ERR_BAD_LFANEW) {
@@ -222,56 +254,56 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 	}
 
 	const header: NeHeader = {
-		neOffset: h[0],
-		linkerVersion: h[1],
-		linkerRevision: h[2],
-		entryTableOffset: h[3],
-		entryTableLength: h[4],
-		crc: h[5],
-		programFlags: h[6],
-		appFlags: h[7],
-		isDll: h[8] !== 0,
-		autoDataSegment: h[9],
-		initialHeapSize: h[10],
-		initialStackSize: h[11],
-		initialIp: h[12],
-		initialCs: h[13],
-		initialSp: h[14],
-		initialSs: h[15],
-		segmentCount: h[16],
-		moduleRefCount: h[17],
-		nonResidentNameTableSize: h[18],
-		segmentTableOffset: h[19],
-		resourceTableOffset: h[20],
-		residentNameTableOffset: h[21],
-		moduleRefTableOffset: h[22],
-		importedNamesTableOffset: h[23],
-		nonResidentNameTableFileOffset: h[24],
-		movableEntryCount: h[25],
-		alignShift: h[26],
-		resourceSegmentCount: h[27],
-		targetOs: h[28],
-		otherFlags: h[29],
-		expectedWindowsVersionMajor: h[30],
-		expectedWindowsVersionMinor: h[31],
+		neOffset: u32[hOff],
+		linkerVersion: u32[hOff + 1],
+		linkerRevision: u32[hOff + 2],
+		entryTableOffset: u32[hOff + 3],
+		entryTableLength: u32[hOff + 4],
+		crc: u32[hOff + 5],
+		programFlags: u32[hOff + 6],
+		appFlags: u32[hOff + 7],
+		isDll: u32[hOff + 8] !== 0,
+		autoDataSegment: u32[hOff + 9],
+		initialHeapSize: u32[hOff + 10],
+		initialStackSize: u32[hOff + 11],
+		initialIp: u32[hOff + 12],
+		initialCs: u32[hOff + 13],
+		initialSp: u32[hOff + 14],
+		initialSs: u32[hOff + 15],
+		segmentCount: u32[hOff + 16],
+		moduleRefCount: u32[hOff + 17],
+		nonResidentNameTableSize: u32[hOff + 18],
+		segmentTableOffset: u32[hOff + 19],
+		resourceTableOffset: u32[hOff + 20],
+		residentNameTableOffset: u32[hOff + 21],
+		moduleRefTableOffset: u32[hOff + 22],
+		importedNamesTableOffset: u32[hOff + 23],
+		nonResidentNameTableFileOffset: u32[hOff + 24],
+		movableEntryCount: u32[hOff + 25],
+		alignShift: u32[hOff + 26],
+		resourceSegmentCount: u32[hOff + 27],
+		targetOs: u32[hOff + 28],
+		otherFlags: u32[hOff + 29],
+		expectedWindowsVersionMajor: u32[hOff + 30],
+		expectedWindowsVersionMinor: u32[hOff + 31],
 	};
 
-	const parsedModRefs = h[32];
-	const parsedResNames = h[33];
-	const parsedNonResNames = h[34];
-	const parsedSegs = h[35];
-	const parsedRelocs = h[36];
-	const parsedEntries = h[37];
-	const parsedResGroups = h[38];
-	const parsedResEntries = h[39];
+	const parsedModRefs = u32[hOff + 32];
+	const parsedResNames = u32[hOff + 33];
+	const parsedNonResNames = u32[hOff + 34];
+	const parsedSegs = u32[hOff + 35];
+	const parsedRelocs = u32[hOff + 36];
+	const parsedEntries = u32[hOff + 37];
+	const parsedResGroups = u32[hOff + 38];
+	const parsedResEntries = u32[hOff + 39];
 
 	// 1. Module refs
 	const moduleRefs: string[] = new Array(parsedModRefs);
 	if (parsedModRefs > 0) {
-		const modView = new Uint32Array(ex.memory.buffer, ex.ne_module_refs_out_ptr() >>> 0, parsedModRefs * 2);
+		const modOff = (ex.ne_module_refs_out_ptr() >>> 0) >>> 2;
 		for (let i = 0; i < parsedModRefs; i++) {
-			const base = i * 2;
-			moduleRefs[i] = readAscii(bytes, modView[base], modView[base + 1]).toUpperCase();
+			const base = modOff + i * 2;
+			moduleRefs[i] = readAscii(bytes, u32[base], u32[base + 1]).toUpperCase();
 		}
 	}
 
@@ -280,19 +312,19 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 	const nonResidentNames: NeNameEntry[] = new Array(parsedNonResNames);
 	const totalNames = parsedResNames + parsedNonResNames;
 	if (totalNames > 0) {
-		const nameView = new Uint32Array(ex.memory.buffer, ex.ne_names_out_ptr() >>> 0, totalNames * 3);
+		const nameOff = (ex.ne_names_out_ptr() >>> 0) >>> 2;
 		for (let i = 0; i < parsedResNames; i++) {
-			const base = i * 3;
+			const base = nameOff + i * 3;
 			residentNames[i] = {
-				name: readAscii(bytes, nameView[base], nameView[base + 1]),
-				ordinal: nameView[base + 2],
+				name: readAscii(bytes, u32[base], u32[base + 1]),
+				ordinal: u32[base + 2],
 			};
 		}
 		for (let i = 0; i < parsedNonResNames; i++) {
-			const base = (parsedResNames + i) * 3;
+			const base = nameOff + (parsedResNames + i) * 3;
 			nonResidentNames[i] = {
-				name: readAscii(bytes, nameView[base], nameView[base + 1]),
-				ordinal: nameView[base + 2],
+				name: readAscii(bytes, u32[base], u32[base + 1]),
+				ordinal: u32[base + 2],
 			};
 		}
 	}
@@ -303,22 +335,19 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 	// 3. Segments & relocations
 	const segments: NeSegment[] = new Array(parsedSegs);
 	if (parsedSegs > 0) {
-		const segView = new Uint32Array(ex.memory.buffer, ex.ne_segments_out_ptr() >>> 0, parsedSegs * 8);
-		const relocView =
-			parsedRelocs > 0
-				? new Uint32Array(ex.memory.buffer, ex.ne_relocs_out_ptr() >>> 0, parsedRelocs * 8)
-				: null;
+		const segOff = (ex.ne_segments_out_ptr() >>> 0) >>> 2;
+		const relocOff = parsedRelocs > 0 ? (ex.ne_relocs_out_ptr() >>> 0) >>> 2 : 0;
 
 		for (let i = 0; i < parsedSegs; i++) {
-			const sb = i * 8;
-			const index = segView[sb];
-			const sectorOffset = segView[sb + 1];
-			const fileOffset = segView[sb + 2] | 0;
-			const dataLength = segView[sb + 3];
-			const flags = segView[sb + 4];
-			const minAllocSize = segView[sb + 5];
-			const relocStart = segView[sb + 6];
-			const relocCount = segView[sb + 7];
+			const sb = segOff + i * 8;
+			const index = u32[sb];
+			const sectorOffset = u32[sb + 1];
+			const fileOffset = u32[sb + 2] | 0;
+			const dataLength = u32[sb + 3];
+			const flags = u32[sb + 4];
+			const minAllocSize = u32[sb + 5];
+			const relocStart = u32[sb + 6];
+			const relocCount = u32[sb + 7];
 
 			const data =
 				fileOffset > 0 && dataLength > 0 && fileOffset + dataLength <= bytes.byteLength
@@ -326,34 +355,56 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 					: new Uint8Array(0);
 
 			const relocations: NeRelocation[] = new Array(relocCount);
-			if (relocView && relocCount > 0) {
+			if (relocCount > 0) {
 				for (let r = 0; r < relocCount; r++) {
-					const rb = (relocStart + r) * 8;
-					const sourceType = relocView[rb];
-					const targetType = relocView[rb + 1];
-					const additive = relocView[rb + 2] !== 0;
-					const offset = relocView[rb + 3];
-					const field1 = relocView[rb + 4];
-					const field2 = relocView[rb + 5];
-					const procOff = relocView[rb + 6];
-					const procLen = relocView[rb + 7];
+					const rb = relocOff + (relocStart + r) * 8;
+					const sourceType = u32[rb];
+					const targetType = u32[rb + 1];
+					const additive = u32[rb + 2] !== 0;
+					const offset = u32[rb + 3];
+					const field1 = u32[rb + 4];
+					const field2 = u32[rb + 5];
 
-					const reloc: NeRelocation = { sourceType, targetType, additive, offset };
 					if (targetType === RELOC_TARGET_INTERNALREF) {
-						reloc.segmentNumber = field1 & 0xff;
-						reloc.targetOffset = field2;
+						relocations[r] = {
+							sourceType,
+							targetType,
+							additive,
+							offset,
+							segmentNumber: field1 & 0xff,
+							targetOffset: field2,
+						};
 					} else if (targetType === RELOC_TARGET_IMPORTORDINAL) {
-						reloc.moduleIndex = field1;
-						reloc.moduleName = moduleRefs[field1 - 1] ?? `MOD_${field1}`;
-						reloc.ordinal = field2;
+						relocations[r] = {
+							sourceType,
+							targetType,
+							additive,
+							offset,
+							moduleIndex: field1,
+							moduleName: moduleRefs[field1 - 1] ?? `MOD_${field1}`,
+							ordinal: field2,
+						};
 					} else if (targetType === RELOC_TARGET_IMPORTNAME) {
-						reloc.moduleIndex = field1;
-						reloc.moduleName = moduleRefs[field1 - 1] ?? `MOD_${field1}`;
-						reloc.procName = readAscii(bytes, procOff, procLen);
+						relocations[r] = {
+							sourceType,
+							targetType,
+							additive,
+							offset,
+							moduleIndex: field1,
+							moduleName: moduleRefs[field1 - 1] ?? `MOD_${field1}`,
+							procName: readAscii(bytes, u32[rb + 6], u32[rb + 7]),
+						};
 					} else if (targetType === RELOC_TARGET_OSFIXUP) {
-						reloc.osFixupType = field1;
+						relocations[r] = {
+							sourceType,
+							targetType,
+							additive,
+							offset,
+							osFixupType: field1,
+						};
+					} else {
+						relocations[r] = { sourceType, targetType, additive, offset };
 					}
-					relocations[r] = reloc;
 				}
 			}
 
@@ -375,16 +426,16 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 	// 4. Entries
 	const entries: NeEntry[] = new Array(parsedEntries);
 	if (parsedEntries > 0) {
-		const entView = new Uint32Array(ex.memory.buffer, ex.ne_entries_out_ptr() >>> 0, parsedEntries * 5);
+		const entOff = (ex.ne_entries_out_ptr() >>> 0) >>> 2;
 		for (let i = 0; i < parsedEntries; i++) {
-			const eb = i * 5;
-			const kindCode = entView[eb + 1];
+			const eb = entOff + i * 5;
+			const kindCode = u32[eb + 1];
 			entries[i] = {
-				ordinal: entView[eb],
+				ordinal: u32[eb],
 				kind: kindCode === 1 ? 'movable' : kindCode === 2 ? 'constant' : 'fixed',
-				flags: entView[eb + 2],
-				segmentNumber: entView[eb + 3],
-				offset: entView[eb + 4],
+				flags: u32[eb + 2],
+				segmentNumber: u32[eb + 3],
+				offset: u32[eb + 4],
 			};
 		}
 	}
@@ -392,19 +443,16 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 	// 5. Resources
 	const resources: NeResourceGroup[] = new Array(parsedResGroups);
 	if (parsedResGroups > 0) {
-		const grpView = new Uint32Array(ex.memory.buffer, ex.ne_res_groups_out_ptr() >>> 0, parsedResGroups * 5);
-		const reView =
-			parsedResEntries > 0
-				? new Uint32Array(ex.memory.buffer, ex.ne_res_entries_out_ptr() >>> 0, parsedResEntries * 6)
-				: null;
+		const grpOff = (ex.ne_res_groups_out_ptr() >>> 0) >>> 2;
+		const reOff = parsedResEntries > 0 ? (ex.ne_res_entries_out_ptr() >>> 0) >>> 2 : 0;
 
 		for (let g = 0; g < parsedResGroups; g++) {
-			const gb = g * 5;
-			const isIntType = grpView[gb] !== 0;
-			const typeIdOrOff = grpView[gb + 1];
-			const typeLen = grpView[gb + 2];
-			const entryStart = grpView[gb + 3];
-			const entryCount = grpView[gb + 4];
+			const gb = grpOff + g * 5;
+			const isIntType = u32[gb] !== 0;
+			const typeIdOrOff = u32[gb + 1];
+			const typeLen = u32[gb + 2];
+			const entryStart = u32[gb + 3];
+			const entryCount = u32[gb + 4];
 
 			let typeId: number | string;
 			let typeName: string;
@@ -418,15 +466,15 @@ export function wasmParseNeImage(bytes: Uint8Array): WasmNeParseResult | null {
 			}
 
 			const groupEntries: NeResourceEntry[] = new Array(entryCount);
-			if (reView && entryCount > 0) {
+			if (entryCount > 0) {
 				for (let e = 0; e < entryCount; e++) {
-					const eb = (entryStart + e) * 6;
-					const isIntId = reView[eb] !== 0;
-					const idOrOff = reView[eb + 1];
-					const idLen = reView[eb + 2];
-					const fileOffset = reView[eb + 3] | 0;
-					const length = reView[eb + 4] | 0;
-					const flags = reView[eb + 5];
+					const eb = reOff + (entryStart + e) * 6;
+					const isIntId = u32[eb] !== 0;
+					const idOrOff = u32[eb + 1];
+					const idLen = u32[eb + 2];
+					const fileOffset = u32[eb + 3] | 0;
+					const length = u32[eb + 4] | 0;
+					const flags = u32[eb + 5];
 					const id: number | string = isIntId ? idOrOff : readAscii(bytes, idOrOff, idLen);
 					const data =
 						fileOffset + length <= bytes.byteLength
@@ -468,8 +516,8 @@ export function wasmPatchNeRelocation(
 	const cap = ex.ne_buf_cap() >>> 0;
 	if (memory.byteLength > cap) return false;
 	const bufPtr = ex.ne_buf_ptr() >>> 0;
-	const view = new Uint8Array(ex.memory.buffer, bufPtr, memory.byteLength);
-	view.set(memory);
+	const { u8 } = ensureMemViews(ex);
+	u8.set(memory, bufPtr);
 	ex.ne_patch_relocation(
 		memory.byteLength >>> 0,
 		offset >>> 0,
@@ -478,6 +526,6 @@ export function wasmPatchNeRelocation(
 		targetSelector >>> 0,
 		targetOffset >>> 0,
 	);
-	memory.set(new Uint8Array(ex.memory.buffer, bufPtr, memory.byteLength));
+	memory.set(u8.subarray(bufPtr, bufPtr + memory.byteLength));
 	return true;
 }

@@ -1,0 +1,197 @@
+{
+  "schemaVersion": 2,
+  "binary": "csrss.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/.cache/vibeos-vista-pe/csrss.exe",
+  "idaAttached": true,
+  "generatedAt": "2026-12-26T05:23:55.836Z",
+  "pe": {
+    "sha256": "cf48e43b33b14234f5004f9f3bf0d973b17a501108f39fb42cf9548fd2124960",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1200720633,
+    "sizeOfImage": 20480,
+    "imageBase": "0x4a680000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 11
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 11,
+    "idaCfgFunctions": 11,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 12
+  },
+  "functions": [
+    {
+      "name": "_DisableErrorPopups@0",
+      "file": "ida:0x4a68108b",
+      "line": 0,
+      "signature": "_DisableErrorPopups@0()",
+      "isWndProc": false,
+      "va": "0x4a68108b",
+      "size": 28,
+      "insn_count": 13,
+      "cfg_hash": "c8fdeccb35d691f0"
+    },
+    {
+      "name": "_main",
+      "file": "ida:0x4a6810ac",
+      "line": 0,
+      "signature": "_main()",
+      "isWndProc": false,
+      "va": "0x4a6810ac",
+      "size": 120,
+      "insn_count": 46,
+      "cfg_hash": "78b86f7484fcc17a"
+    },
+    {
+      "name": "_DriverEntry@8",
+      "file": "ida:0x4a681129",
+      "line": 0,
+      "signature": "_DriverEntry@8()",
+      "isWndProc": false,
+      "va": "0x4a681129",
+      "size": 589,
+      "insn_count": 217,
+      "cfg_hash": "ad0f37eb023e347d"
+    },
+    {
+      "name": "_NtProcessStartup@4",
+      "file": "ida:0x4a68137b",
+      "line": 0,
+      "signature": "_NtProcessStartup@4()",
+      "isWndProc": false,
+      "va": "0x4a68137b",
+      "size": 16,
+      "insn_count": 6,
+      "cfg_hash": "2199661030c3af29"
+    },
+    {
+      "name": "_NtStartupCountEnvironmentStrings@4",
+      "file": "ida:0x4a681390",
+      "line": 0,
+      "signature": "_NtStartupCountEnvironmentStrings@4()",
+      "isWndProc": false,
+      "va": "0x4a681390",
+      "size": 41,
+      "insn_count": 21,
+      "cfg_hash": "66a7f4ad4acd015a"
+    },
+    {
+      "name": "_NtRecordEnvironmentPointers@8",
+      "file": "ida:0x4a6813be",
+      "line": 0,
+      "signature": "_NtRecordEnvironmentPointers@8()",
+      "isWndProc": false,
+      "va": "0x4a6813be",
+      "size": 57,
+      "insn_count": 28,
+      "cfg_hash": "77ad59f53630aa85"
+    },
+    {
+      "name": "_CsrServerInitialization@8",
+      "file": "ida:0x4a6813fc",
+      "line": 0,
+      "signature": "_CsrServerInitialization@8()",
+      "isWndProc": false,
+      "va": "0x4a6813fc",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "3fc314cf44d61401"
+    },
+    {
+      "name": "___security_init_cookie_ex",
+      "file": "ida:0x4a681407",
+      "line": 0,
+      "signature": "___security_init_cookie_ex()",
+      "isWndProc": false,
+      "va": "0x4a681407",
+      "size": 80,
+      "insn_count": 26,
+      "cfg_hash": "08af69ce6c61bb99"
+    },
+    {
+      "name": "___security_init_cookie",
+      "file": "ida:0x4a68145c",
+      "line": 0,
+      "signature": "___security_init_cookie()",
+      "isWndProc": false,
+      "va": "0x4a68145c",
+      "size": 40,
+      "insn_count": 12,
+      "cfg_hash": "613103a5aa4e5d54"
+    },
+    {
+      "name": "_DbgBreakPoint@0",
+      "file": "ida:0x4a68148a",
+      "line": 0,
+      "signature": "_DbgBreakPoint@0()",
+      "isWndProc": false,
+      "va": "0x4a68148a",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "3fc314cf44d61401"
+    },
+    {
+      "name": "_isspace",
+      "file": "ida:0x4a681496",
+      "line": 0,
+      "signature": "_isspace()",
+      "isWndProc": false,
+      "va": "0x4a681496",
+      "size": 6,
+      "insn_count": 1,
+      "cfg_hash": "3fc314cf44d61401"
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "NtTerminateProcess",
+        "RtlSetHeapInformation",
+        "RtlSetProcessIsCritical",
+        "NtTerminateThread",
+        "NtSetInformationProcess",
+        "DbgBreakPoint",
+        "RtlFreeAnsiString",
+        "RtlAllocateHeap",
+        "isspace",
+        "RtlUnicodeStringToAnsiString",
+        "RtlNormalizeProcessParams"
+      ]
+    },
+    {
+      "dll": "CSRSRV.dll",
+      "functions": [
+        "CsrServerInitialization"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,599 @@
+{
+  "schemaVersion": 2,
+  "binary": "conhost.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/vibeos-decomp/win11/pe/conhost.exe",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:33:53.761Z",
+  "pe": {
+    "sha256": "ad71eddce50c702329f950d2a4799541d709e82765af5fa61eeed1e17799383a",
+    "machine": "0x8664",
+    "machineId": 34404,
+    "format": "PE32+",
+    "timeDateStamp": 3075823675,
+    "sizeOfImage": 1064960,
+    "imageBase": "0x140000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 321
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "msvcp_win.dll",
+      "functions": [
+        "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z",
+        "?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ",
+        "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBADXZ",
+        "??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ",
+        "??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z",
+        "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@H@Z",
+        "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@_K@Z",
+        "?tellp@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ",
+        "_Query_perf_counter",
+        "_Query_perf_frequency",
+        "?setp@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXPEA_W0@Z",
+        "?setg@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXPEA_W00@Z",
+        "?eback@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ",
+        "?egptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ",
+        "?epptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ",
+        "?pptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ",
+        "??1?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAA@XZ",
+        "?imbue@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAXAEBVlocale@2@@Z",
+        "?sync@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAHXZ",
+        "?setbuf@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAPEAV12@PEA_W_J@Z",
+        "?setp@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXPEA_W00@Z",
+        "?gptr@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ",
+        "?xsputn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JPEB_W_J@Z",
+        "?xsgetn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JPEA_W_J@Z",
+        "?uflow@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAGXZ",
+        "?gbump@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAXH@Z",
+        "?showmanyc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JXZ",
+        "?_Pninc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAPEA_WXZ",
+        "?_Unlock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ",
+        "?_Lock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ",
+        "??0?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAA@XZ",
+        "??1?$basic_iostream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ",
+        "??0?$basic_iostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@@Z",
+        "??1?$basic_ios@_WU?$char_traits@_W@std@@@std@@UEAA@XZ",
+        "??0?$basic_ios@_WU?$char_traits@_W@std@@@std@@IEAA@XZ",
+        "?setstate@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEAAXH_N@Z",
+        "?widen@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBA_WD@Z",
+        "?getloc@ios_base@std@@QEBA?AVlocale@2@XZ",
+        "?widen@?$ctype@_W@std@@QEBA_WD@Z",
+        "?fill@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBA_WXZ",
+        "?rdbuf@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBAPEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@2@XZ",
+        "?sputc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@QEAAG_W@Z",
+        "?sputn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@QEAA_JPEB_W_J@Z",
+        "?_Osfx@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ",
+        "?flush@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV12@XZ",
+        "?tie@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEBAPEAV?$basic_ostream@_WU?$char_traits@_W@std@@@2@XZ",
+        "?pbase@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEBAPEA_WXZ",
+        "?put@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV12@_W@Z",
+        "??6?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV01@P6AAEAV01@AEAV01@@Z@Z",
+        "?setp@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAD00@Z",
+        "?setf@ios_base@std@@QEAAHHH@Z",
+        "??1?$basic_iostream@DU?$char_traits@D@std@@@std@@UEAA@XZ",
+        "??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z",
+        "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@P6AAEAVios_base@1@AEAV21@@Z@Z",
+        "??6?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV01@_N@Z",
+        "??6?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV01@F@Z",
+        "??6?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV01@_K@Z",
+        "??6?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV01@N@Z",
+        "?sync@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ",
+        "?epptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "?_Xbad_alloc@std@@YAXXZ",
+        "?setg@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAD00@Z",
+        "?egptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ",
+        "?_Unlock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ",
+        "??Bid@locale@std@@QEAA_KXZ",
+        "?_Getgloballocale@locale@std@@CAPEAV_Locimp@12@XZ",
+        "??0_Lockit@std@@QEAA@H@Z",
+        "??1_Lockit@std@@QEAA@XZ",
+        "?width@ios_base@std@@QEBA_JXZ",
+        "?width@ios_base@std@@QEAA_J_J@Z",
+        "?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHD@Z",
+        "?good@ios_base@std@@QEBA_NXZ",
+        "?uncaught_exception@std@@YA_NXZ",
+        "?flags@ios_base@std@@QEBAHXZ",
+        "??1?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAA@XZ",
+        "??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAA@XZ",
+        "?_Pninc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAPEADXZ",
+        "?gbump@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXH@Z",
+        "?pptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "?gptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "??1?$basic_ios@DU?$char_traits@D@std@@@std@@UEAA@XZ",
+        "?setw@std@@YA?AU?$_Smanip@_J@1@_J@Z",
+        "?eback@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@XZ",
+        "?_Osfx@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ",
+        "?tie@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_ostream@DU?$char_traits@D@std@@@2@XZ",
+        "?setp@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXPEAD0@Z",
+        "??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAA@XZ",
+        "?pbase@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "?fill@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAADD@Z",
+        "?sputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAA_JPEBD_J@Z",
+        "?imbue@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAXAEBVlocale@2@@Z",
+        "?setbuf@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAPEAV12@PEAD_J@Z",
+        "?xsgetn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEAD_J@Z",
+        "?uflow@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ",
+        "?_Xlength_error@std@@YAXPEBD@Z",
+        "?showmanyc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JXZ",
+        "?id@?$ctype@_W@std@@2V0locale@2@A",
+        "?_Getcat@?$ctype@_W@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z",
+        "?setf@ios_base@std@@QEAAHH@Z",
+        "?_Xbad_function_call@std@@YAXXZ",
+        "?_Xinvalid_argument@std@@YAXPEBD@Z",
+        "_Mtx_unlock",
+        "?_Throw_C_error@std@@YAXH@Z",
+        "_Mtx_lock",
+        "_Mtx_init_in_situ",
+        "_Mtx_destroy_in_situ",
+        "?_Xout_of_range@std@@YAXPEBD@Z",
+        "?xsputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEBD_J@Z"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-time-l1-1-0.dll",
+      "functions": [
+        "_time64"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "functions": [
+        "_initterm",
+        "_register_thread_local_exe_atexit_callback",
+        "_initterm_e",
+        "_c_exit"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "functions": [
+        "_o__get_wide_winmain_command_line",
+        "_o__initialize_onexit_table",
+        "_o__initialize_wide_environment",
+        "_o__invalid_parameter_noinfo",
+        "_o__invalid_parameter_noinfo_noreturn",
+        "_o__itoa_s",
+        "_o__purecall",
+        "_o__register_onexit_function",
+        "_o__seh_filter_exe",
+        "_o__set_app_type",
+        "_o__set_fmode",
+        "_o__set_new_mode",
+        "_o__wcsicmp",
+        "_o__wcsnicmp",
+        "memmove",
+        "_o_calloc",
+        "_o_exit",
+        "_o_free",
+        "_o_iswdigit",
+        "_o_iswspace",
+        "_o_lround",
+        "_o_malloc",
+        "_o_strcpy_s",
+        "_o_terminate",
+        "_o_towlower",
+        "_o_towupper",
+        "_o_wcscpy_s",
+        "_o_wcstol",
+        "_o_wcstoul",
+        "__C_specific_handler",
+        "__current_exception",
+        "__current_exception_context",
+        "_CxxThrowException",
+        "__CxxFrameHandler3",
+        "_o__exit",
+        "_o__errno",
+        "_o__crt_atexit",
+        "_o__configure_wide_argv",
+        "_o__configthreadlocale",
+        "_o__cexit",
+        "_o__callnewh",
+        "_o__aligned_malloc",
+        "_o__aligned_free",
+        "_o___stdio_common_vswprintf_s",
+        "_o___stdio_common_vswprintf",
+        "_o___stdio_common_vsprintf_s",
+        "_o___stdio_common_vsnprintf_s",
+        "_o___std_exception_destroy",
+        "_o___std_exception_copy",
+        "_o___p__commode",
+        "__std_terminate",
+        "__CxxFrameHandler4",
+        "memcmp",
+        "memcpy",
+        "wcschr"
+      ]
+    },
+    {
+      "dll": "api-ms-win-crt-string-l1-1-0.dll",
+      "functions": [
+        "memset"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-commandlinetoargv-l1-1-0.dll",
+      "functions": [
+        "CommandLineToArgvW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetModuleFileNameW",
+        "GetModuleFileNameA",
+        "FreeLibrary",
+        "LoadLibraryExW",
+        "LockResource",
+        "GetModuleHandleW",
+        "LoadResource",
+        "FindResourceExW",
+        "LoadStringW",
+        "GetProcAddress",
+        "GetModuleHandleExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "functions": [
+        "SetEvent",
+        "ReleaseSRWLockExclusive",
+        "ReleaseSRWLockShared",
+        "ReleaseSemaphore",
+        "CreateEventW",
+        "ResetEvent",
+        "AcquireSRWLockShared",
+        "WaitForSingleObject",
+        "OpenSemaphoreW",
+        "CreateMutexExW",
+        "InitializeCriticalSectionAndSpinCount",
+        "LeaveCriticalSection",
+        "EnterCriticalSection",
+        "DeleteCriticalSection",
+        "WaitForSingleObjectEx",
+        "ReleaseMutex",
+        "InitializeCriticalSectionEx",
+        "CreateEventExW",
+        "CreateSemaphoreExW",
+        "AcquireSRWLockExclusive"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "functions": [
+        "GetProcessHeap",
+        "HeapFree",
+        "HeapAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "SetLastError",
+        "SetUnhandledExceptionFilter",
+        "GetLastError",
+        "UnhandledExceptionFilter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "DeleteProcThreadAttributeList",
+        "CreateThread",
+        "UpdateProcThreadAttribute",
+        "TerminateProcess",
+        "GetCurrentProcess",
+        "GetStartupInfoW",
+        "GetProcessTimes",
+        "CreateProcessW",
+        "OpenProcessToken",
+        "GetCurrentProcessId",
+        "ProcessIdToSessionId",
+        "ExitThread",
+        "SetProcessShutdownParameters",
+        "GetCurrentThreadId",
+        "GetCurrentThread",
+        "InitializeProcThreadAttributeList",
+        "ExitProcess"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "functions": [
+        "GetCPInfo",
+        "FormatMessageW",
+        "IsValidCodePage",
+        "GetOEMCP",
+        "GetACP"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "functions": [
+        "OutputDebugStringA",
+        "OutputDebugStringW",
+        "IsDebuggerPresent",
+        "DebugBreak"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "CloseHandle",
+        "DuplicateHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-l1-2-0.dll",
+      "functions": [
+        "CreateThreadpoolTimer",
+        "SetThreadpoolWait",
+        "WaitForThreadpoolWaitCallbacks",
+        "CloseThreadpoolWait",
+        "CloseThreadpoolTimer",
+        "SetThreadpoolTimer",
+        "WaitForThreadpoolTimerCallbacks"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": [
+        "MultiByteToWideChar",
+        "GetStringTypeW",
+        "WideCharToMultiByte",
+        "CompareStringOrdinal"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "functions": [
+        "ReadFile",
+        "WriteFile"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-3.dll",
+      "functions": [
+        "SetThreadDescription"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "InitOnceComplete",
+        "WaitOnAddress",
+        "WakeByAddressAll",
+        "InitOnceBeginInitialize",
+        "Sleep",
+        "SignalObjectAndWait"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sidebyside-l1-1-0.dll",
+      "functions": [
+        "CreateActCtxW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "functions": [
+        "GetStdHandle",
+        "GetEnvironmentVariableW",
+        "ExpandEnvironmentStringsW",
+        "SetEnvironmentVariableW",
+        "GetCommandLineW",
+        "SearchPathW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegEnumValueW",
+        "RegOpenKeyExW",
+        "RegOpenCurrentUser",
+        "RegGetValueW",
+        "RegQueryValueExW",
+        "RegCloseKey"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventUnregister",
+        "EventSetInformation",
+        "EventWriteTransfer",
+        "EventActivityIdControl",
+        "EventRegister"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetSystemDirectoryW",
+        "GetSystemTimeAsFileTime",
+        "GetWindowsDirectoryW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-psapi-l1-1-0.dll",
+      "functions": [
+        "K32GetModuleFileNameExW",
+        "QueryFullProcessImageNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-legacy-l1-1-0.dll",
+      "functions": [
+        "PathFileExistsW",
+        "PathIsSameRootW",
+        "PathFindFileNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": [
+        "GlobalAlloc",
+        "GlobalFree",
+        "LocalFree"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "NtAlpcSendWaitReceivePort",
+        "NtAlpcQueryInformationMessage",
+        "AlpcGetMessageAttribute",
+        "RtlFreeHeap",
+        "CsrClientCallServer",
+        "NtAlpcConnectPort",
+        "AlpcInitializeMessageAttribute",
+        "NtQueryVolumeInformationFile",
+        "RtlQueryPackageClaims",
+        "RtlAllocateHeap"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-rtlsupport-l1-1-0.dll",
+      "functions": [
+        "RtlLookupFunctionEntry",
+        "RtlVirtualUnwind",
+        "RtlCaptureContext"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "OpenProcess",
+        "IsProcessorFeaturePresent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-interlocked-l1-1-0.dll",
+      "functions": [
+        "InitializeSListHead"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "functions": [
+        "GetSidSubAuthority",
+        "GetTokenInformation",
+        "GetSidSubAuthorityCount"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-io-l1-1-0.dll",
+      "functions": [
+        "DeviceIoControl"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-namedpipe-l1-1-0.dll",
+      "functions": [
+        "CreatePipe"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-1.dll",
+      "functions": [
+        "LoadLibraryW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-obsolete-l1-1-0.dll",
+      "functions": [
+        "GlobalSize",
+        "GlobalLock",
+        "GlobalUnlock"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-largeinteger-l1-1-0.dll",
+      "functions": [
+        "MulDiv"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-io-l1-1-1.dll",
+      "functions": [
+        "CancelSynchronousIo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-util-l1-1-0.dll",
+      "functions": [
+        "Beep"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "functions": [
+        "ApiSetQueryApiSetPresence"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-path-l1-1-0.dll",
+      "functions": [
+        "PathCchRemoveExtension"
+      ]
+    },
+    {
+      "dll": "api-ms-win-shell-shellcom-l1-1-0.dll",
+      "functions": [
+        "SHCoCreateInstance"
+      ]
+    }
+  ]
+}

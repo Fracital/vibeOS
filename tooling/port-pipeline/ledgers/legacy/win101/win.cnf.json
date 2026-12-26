@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "WIN.CNF",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/WIN.CNF",
+  "size": 1936,
+  "sha256": "e4d4b0a9ace92c5bb718d197569e4ab2b1d422eacdafe4f23a61bb0e834d8b27",
+  "format": "RAW_BINARY",
+  "header": null,
+  "generatedAt": "2026-12-26T05:33:39.424Z"
+}

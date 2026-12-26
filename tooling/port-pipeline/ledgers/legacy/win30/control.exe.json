@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "control.exe",
+  "guestPath": "WINDOWS/CONTROL.EXE",
+  "size": 161488,
+  "sha256": "ba33951fcfe28c0bd73178027b4b2226ea054f121ed50c1a594bf569ff424ddd",
+  "sourcePacks": [
+    "control.vpack.br",
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 2,
+      "name": "CONTROLCHILDWNDPROC"
+    },
+    {
+      "ordinal": 11,
+      "name": "SHORTCOMMDLG"
+    },
+    {
+      "ordinal": 27,
+      "name": "SAVESCHEME"
+    },
+    {
+      "ordinal": 4,
+      "name": "COMMDLG"
+    },
+    {
+      "ordinal": 24,
+      "name": "ARROWCONTROLPROC"
+    },
+    {
+      "ordinal": 26,
+      "name": "CONFLICTDLG"
+    },
+    {
+      "ordinal": 7,
+      "name": "FONTDLG"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

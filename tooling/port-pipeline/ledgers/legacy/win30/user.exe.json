@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "user.exe",
+  "guestPath": "WINDOWS/SYSTEM/USER.EXE",
+  "size": 231680,
+  "sha256": "609f8945fd73e084851f99b515c534eb68a1db8dc0c1b556d81c105dccef666c",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "user.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "SYSTEM",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    },
+    {
+      "dll": "MOUSE",
+      "functions": []
+    },
+    {
+      "dll": "DISPLAY",
+      "functions": []
+    },
+    {
+      "dll": "SOUND",
+      "functions": []
+    },
+    {
+      "dll": "COMM",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 465,
+      "name": "DRAGDETECT"
+    },
+    {
+      "ordinal": 404,
+      "name": "GETCLASSINFO"
+    },
+    {
+      "ordinal": 175,
+      "name": "LOADBITMAP"
+    },
+    {
+      "ordinal": 88,
+      "name": "ENDDIALOG"
+    },
+    {
+      "ordinal": 500,
+      "name": "FARCALLNETDRIVER"
+    },
+    {
+      "ordinal": 272,
+      "name": "ISZOOMED"
+    },
+    {
+      "ordinal": 168,
+      "name": "SETCARETBLINKTIME"
+    },
+    {
+      "ordinal": 147,
+      "name": "SETCLIPBOARDVIEWER"
+    },
+    {
+      "ordinal": 43,
+      "name": "CLOSEWINDOW"
+    },
+    {
+      "ordinal": 518,
+      "name": "WNETCANCELCONNECTION"
+    },
+    {
+      "ordinal": 58,
+      "name": "GETCLASSNAME"
+    },
+    {
+      "ordinal": 117,
+      "name": "GETTASKFROMHWND"
+    },
+    {
+      "ordinal": 314,
+      "name": "SIGNALPROC"
+    },
+    {
+      "ordinal": 261,
+      "name": "ENDDEFERWINDOWPOS"
+    },
+    {
+      "ordinal": 191,
+      "name": "CHILDWINDOWFROMPOINT"
+    },
+    {
+      "ordinal": 454,
+      "name": "ADJUSTWINDOWRECTEX"
+    },
+    {
+      "ordinal": 136,
+      "name": "SETWINDOWLONG"
+    },
+    {
+      "ordinal": 86,
+      "name": "ICONSIZE"
+    },
+    {
+      "ordinal": 318,
+      "name": "GETWC2"
+    },
+    {
+      "ordinal": 282,
+      "name": "SELECTPALETTE"
+    },
+    {
+      "ordinal": 22,
+      "name": "SETFOCUS"
+    },
+    {
+      "ordinal": 421,
+      "name": "WVSPRINTF"
+    },
+    {
+      "ordinal": 301,
+      "name": "EDITWNDPROC"
+    },
+    {
+      "ordinal": 38,
+      "name": "GETWINDOWTEXTLENGTH"
+    },
+    {
+      "ordinal": 302,
+      "name": "STATICWNDPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

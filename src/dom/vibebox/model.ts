@@ -143,6 +143,7 @@ export const GUEST_KERNEL_HLE_PRESETS: ReadonlySet<string> = new Set([
 	'vibedos-win2k',
 	'vibedos-winxp',
 	'vibedos-winxp-x64',
+	'vibedos-tinyvista',
 	'vibedos-tiny7',
 	'vibedos-tiny81',
 	'vibedos-tiny10',
@@ -811,7 +812,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 32,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
-		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winxp.vds.br',
+		stateImageUrl: '/vibedos-states/winxp.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -850,6 +851,30 @@ const PRESET_SEEDS: PresetSeed[] = [
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
+			},
+		},
+	},
+	{
+		key: 'vibedos-tinyvista',
+		name: 'Windows Vista (TinyVista Rev02)',
+		group: 'Windows',
+		osFamily: 'win7',
+		osLabel: 'Windows Vista TinyVista Rev02 (32-bit)',
+		description: 'TinyVista Rev02 (eXPerience) Windows Vista install ISO with bundled programs, configured for cold boot on vibeDOS with 1024 MB RAM.',
+		engine: 'vibedos',
+		cpuCount: 4,
+		memoryMb: 1024,
+		vgaMemoryMb: 64,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		acpi: true,
+		bootOrder: ['cdrom', 'hda'],
+		storage: {
+			cdrom: {
+				kind: 'cdrom',
+				source: 'none',
+				label: 'Windows-TinyVista-Rev02-eXPerience_with_programs.iso (local: /home/dev/Windows-TinyVista-Rev02-eXPerience_with_programs.iso)',
+				size: 2451415040,
 			},
 		},
 	},
@@ -1537,6 +1562,10 @@ const LEGACY_VM_ALIASES: Record<string, string> = {
 	winxpx64: 'vibedos-winxp-x64',
 	windowsxpx64: 'vibedos-winxp-x64',
 	xp64: 'vibedos-winxp-x64',
+	vista: 'vibedos-tinyvista',
+	winvista: 'vibedos-tinyvista',
+	windowsvista: 'vibedos-tinyvista',
+	tinyvista: 'vibedos-tinyvista',
 	win7: 'vibedos-tiny7',
 	windows7: 'vibedos-tiny7',
 	tiny7: 'vibedos-tiny7',
@@ -1857,7 +1886,8 @@ export class VibeBoxStore {
 						def &&
 						norm.osFamily === 'win2k' &&
 						def.osFamily !== 'win2k' &&
-						(norm.id === 'vibedos-tiny7' ||
+						(norm.id === 'vibedos-tinyvista' ||
+							norm.id === 'vibedos-tiny7' ||
 							norm.id === 'vibedos-tiny81' ||
 							norm.id === 'vibedos-tiny10' ||
 							norm.id === 'vibedos-tiny11' ||
@@ -1892,7 +1922,11 @@ export class VibeBoxStore {
 						const curState = typeof norm.stateImageUrl === 'string' ? norm.stateImageUrl.trim() : '';
 						const defIsRemote = /^https?:\/\//i.test(def.stateImageUrl);
 						const curIsStaleLocal = defIsRemote && curState.startsWith('/vibedos-states/');
-						if (!curState || curState === '/vibedos-states/win2k.vds.br' || curIsStaleLocal) {
+						const curIsStaleRemoteWinxp =
+							def.presetKey === 'vibedos-winxp' &&
+							def.stateImageUrl === '/vibedos-states/winxp.vds.br' &&
+							curState === 'https://pages.eli.gift/vibedos/states/winxp.vds.br';
+						if (!curState || curState === '/vibedos-states/win2k.vds.br' || curIsStaleLocal || curIsStaleRemoteWinxp) {
 							if (norm.stateImageUrl !== def.stateImageUrl) {
 								norm.stateImageUrl = def.stateImageUrl;
 								migrated = true;
@@ -2040,6 +2074,7 @@ export class VibeBoxStore {
 			'vibedos-tiny10',
 			'vibedos-tiny81',
 			'vibedos-tiny7',
+			'vibedos-tinyvista',
 			'vibedos-winxp-x64',
 			'vibedos-winxp',
 			'vibedos-win2k',

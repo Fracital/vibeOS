@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "gdi.exe",
+  "guestPath": "WINDOWS/SYSTEM/GDI.EXE",
+  "size": 129691,
+  "sha256": "48956cb3948f06209ac3b22293ceb49106bac9a39aa30d7fb2744ed0267672e2",
+  "sourcePacks": [
+    "gdi.vpack.br",
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 59,
+      "name": "WEP"
+    },
+    {
+      "ordinal": 47,
+      "name": "COMBINERGN"
+    },
+    {
+      "ordinal": 155,
+      "name": "QUERYABORT"
+    },
+    {
+      "ordinal": 232,
+      "name": "EXTRACTPQ"
+    },
+    {
+      "ordinal": 149,
+      "name": "GETBRUSHORG"
+    },
+    {
+      "ordinal": 449,
+      "name": "DEVICECOLORMATCH"
+    },
+    {
+      "ordinal": 33,
+      "name": "TEXTOUT"
+    },
+    {
+      "ordinal": 132,
+      "name": "SETENVIRONMENT"
+    },
+    {
+      "ordinal": 7,
+      "name": "SETSTRETCHBLTMODE"
+    },
+    {
+      "ordinal": 58,
+      "name": "CREATEHATCHBRUSH"
+    },
+    {
+      "ordinal": 29,
+      "name": "PATBLT"
+    },
+    {
+      "ordinal": 34,
+      "name": "BITBLT"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

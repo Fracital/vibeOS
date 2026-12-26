@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "msdos.exe",
+  "guestPath": "WINDOWS/MSDOS.EXE",
+  "size": 46640,
+  "sha256": "fd9037f39f35bd1ed26bbfba7f754b66485e95396692c3f185c21098d08625c1",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "SYSTEM",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 8,
+      "name": "SESSIONENUMPROC"
+    },
+    {
+      "ordinal": 4,
+      "name": "DIRWNDPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

@@ -456,3 +456,46 @@ test('AOT WASM: real catalog AOT index & module validation (if generated)', asyn
 	assert.ok(loaded && loaded.blockCount > 0 && loaded.totalInsns > 0);
 	console.log(`[AOT WASM Catalog] Verified live ${sample.name} (${sample.sha256.slice(0, 12)}): ${loaded.blockCount} blocks, ${loaded.totalInsns} insns, ${comp.byteLength} bytes .wasm.br`);
 });
+
+test('bindStudioAotModules rejects PE modules with mismatched timeDateStamp or sizeOfImage', async () => {
+	const { bindStudioAotModules } = await import('./aotWasmLoader.ts');
+	const mem = new GuestMemory(16, 32);
+	const loadBase = 0x0040_0000;
+	const eLfanew = 0x80;
+	mem.writeU16(loadBase, 0x5a4d); // 'MZ'
+	mem.writeU32(loadBase + 0x3c, eLfanew);
+	mem.writeU32(loadBase + eLfanew, 0x0000_4550); // 'PE\0\0'
+	mem.writeU32(loadBase + eLfanew + 4 + 4, 0x1122_3344); // timeDateStamp
+	mem.writeU32(loadBase + eLfanew + 24 + 56, 0x0010_0000); // sizeOfImage
+
+	const attached = [];
+	const fetched = [];
+	const res = await bindStudioAotModules({
+		indexUrl: '/roblox-studio/aot/aot-index.json',
+		loadedModules: new Map([['testmod.dll', loadBase]]),
+		mem,
+		attachModule: (m) => attached.push(m),
+		cacheStorage: null,
+		fetchImpl: async (url) => {
+			fetched.push(String(url));
+			if (String(url).includes('aot-index.json')) {
+				return new Response(JSON.stringify({
+					schemaVersion: 1,
+					modules: [{
+						name: 'testmod.dll',
+						sha256: 'deadbeef',
+						url: 'testmod.wasm',
+						timeDateStamp: 0x9999_8888,
+						sizeOfImage: 0x0010_0000,
+					}],
+				}), { status: 200 });
+			}
+			return new Response('', { status: 404 });
+		},
+	});
+	assert.equal(res.indexLoaded, true);
+	assert.equal(res.modulesLoaded, 0);
+	assert.equal(attached.length, 0);
+	// Should never even fetch testmod.wasm after PE identity mismatch.
+	assert.equal(fetched.length, 1);
+});

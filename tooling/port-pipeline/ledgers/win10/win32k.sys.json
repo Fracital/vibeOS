@@ -1,0 +1,7591 @@
+{
+  "schemaVersion": 2,
+  "binary": "win32k.sys",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/win32k.sys",
+  "ntfsPath": "Windows/System32/win32k.sys",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:12.294Z",
+  "pe": {
+    "sha256": "e1db8edf8646b41857b31d03613748a01a759e440af58e764ef531c75938e9ca",
+    "fileSize": 320000,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 3792879065,
+    "sizeOfImage": 331776,
+    "imageBase": "0x10000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 1480,
+    "exports": 1504
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntoskrnl.exe",
+      "functions": [
+        "PsEstablishWin32Callouts",
+        "PsIsWin32KFilterEnabled"
+      ]
+    },
+    {
+      "dll": "win32kfull.sys",
+      "functions": [
+        "NtUserGetThreadDesktop",
+        "NtUserGetSystemMenu",
+        "NtUserGetScrollBarInfo",
+        "NtUserGetRegisteredRawInputDevices",
+        "NtUserGetRawInputDeviceList",
+        "NtUserGetRawInputDeviceInfo",
+        "NtUserGetRawInputData",
+        "NtUserGetRawInputBuffer",
+        "NtUserGetActiveProcessesDpis",
+        "NtUserGetDpiForCurrentProcess",
+        "NtUserGetProcessWindowStation",
+        "NtUserGetPriorityClipboardFormat",
+        "NtUserGetOpenClipboardWindow",
+        "NtUserGetObjectInformation",
+        "NtUserGetMouseMovePointsEx",
+        "NtUserGetMessage",
+        "NtUserGetMenuItemRect",
+        "NtUserGetMenuIndex",
+        "NtUserGetMenuBarInfo",
+        "NtUserGetListBoxInfo",
+        "NtUserGetKeyState",
+        "NtUserGetKeyNameText",
+        "NtUserGetKeyboardState",
+        "NtUserGetKeyboardLayoutName",
+        "NtUserGetInternalWindowPos",
+        "NtUserGetInputLocaleInfo",
+        "NtUserGetImeInfoEx",
+        "NtUserGetImeHotKey",
+        "NtUserGetIconSize",
+        "NtUserGetIconInfo",
+        "NtUserGetGUIThreadInfo",
+        "NtUserGetGuiResources",
+        "NtUserGetForegroundWindow",
+        "NtUserGetDoubleClickTime",
+        "NtUserGetDesktopID",
+        "NtUserGetDCEx",
+        "NtUserGetDC",
+        "NtUserGetCursorInfo",
+        "NtUserGetCursorFrameInfo",
+        "NtUserGetCurrentInputMessageSource",
+        "NtUserGetCIMSSM",
+        "NtUserGetCPD",
+        "NtUserGetControlColor",
+        "NtUserGetControlBrush",
+        "NtUserGetComboBoxInfo",
+        "NtUserGetClipboardViewer",
+        "NtUserGetClipboardSequenceNumber",
+        "NtUserGetClipboardOwner",
+        "NtUserGetClipboardFormatName",
+        "NtUserGetClipboardData",
+        "NtUserGetClassName",
+        "NtUserGetClassInfoEx",
+        "NtUserGetCaretPos",
+        "NtUserGetCaretBlinkTime",
+        "NtUserGetAtomName",
+        "NtUserGetAppImeLevel",
+        "NtUserGetAncestor",
+        "NtUserGetAltTabInfo",
+        "NtUserFrostCrashedWindow",
+        "NtUserFlashWindowEx",
+        "NtUserFindWindowEx",
+        "NtUserFindExistingCursorIcon",
+        "NtUserFillWindow",
+        "NtUserExcludeUpdateRgn",
+        "NtUserEvent",
+        "NtUserEnumDisplaySettings",
+        "NtUserEnumDisplayMonitors",
+        "NtUserEnumDisplayDevices",
+        "NtUserEndPaint",
+        "NtUserEndMenu",
+        "NtUserEndDeferWindowPosEx",
+        "NtUserEnableScrollBar",
+        "NtUserEnableMenuItem",
+        "NtUserEmptyClipboard",
+        "NtUserDrawMenuBarTemp",
+        "NtUserDrawIconEx",
+        "NtUserDrawCaptionTemp",
+        "NtUserDrawCaption",
+        "NtUserDrawAnimatedRects",
+        "NtUserDragObject",
+        "NtUserDragDetect",
+        "NtUserHandleDelegatedInput",
+        "NtUserInheritWindowMonitor",
+        "NtUserRealChildWindowFromPoint",
+        "NtUserRequestMoveSizeOperation",
+        "NtUserQueryWindow",
+        "NtUserQuerySendMessage",
+        "NtUserQueryInputContext",
+        "NtUserQueryInformationThread",
+        "NtUserQueryBSDRWindow",
+        "NtUserPerMonitorDPIPhysicalToLogicalPoint",
+        "NtUserProcessConnect",
+        "NtUserPrintWindow",
+        "NtUserPostThreadMessage",
+        "NtUserPostMessage",
+        "NtUserPhysicalToLogicalPoint",
+        "NtUserPeekMessage",
+        "NtUserPaintMonitor",
+        "NtUserPaintDesktop",
+        "NtUserOpenWindowStation",
+        "NtUserOpenThreadDesktop",
+        "NtUserOpenInputDesktop",
+        "NtUserOpenDesktop",
+        "NtUserOpenClipboard",
+        "NtUserNotifyWinEvent",
+        "NtUserNotifyProcessCreate",
+        "NtUserNotifyIMEStatus",
+        "NtUserMoveWindow",
+        "NtUserModifyUserStartupInfoFlags",
+        "NtUserMNDragOver",
+        "NtUserMNDragLeave",
+        "NtUserMinMaximize",
+        "NtUserMessageCall",
+        "NtUserMenuItemFromPoint",
+        "NtUserLayoutCompleted",
+        "NtUserLogicalToPerMonitorDPIPhysicalPoint",
+        "NtUserLogicalToPhysicalPoint",
+        "NtUserLockWorkStation",
+        "NtUserLockWindowUpdate",
+        "NtUserLockWindowStation",
+        "NtUserKillTimer",
+        "NtUserIsTopLevelWindow",
+        "NtUserIsClipboardFormatAvailable",
+        "NtUserInvalidateRgn",
+        "NtUserInvalidateRect",
+        "NtUserInternalGetWindowIcon",
+        "NtUserInternalGetWindowText",
+        "NtUserInitTask",
+        "NtUserInitializeClientPfnArrays",
+        "NtUserInitialize",
+        "NtUserImpersonateDdeClientWindow",
+        "NtUserHungWindowFromGhostWindow",
+        "NtUserHiliteMenuItem",
+        "NtUserHideCaret",
+        "NtUserHardErrorControl",
+        "NtUserRealInternalGetMessage",
+        "NtUserRealWaitMessageEx",
+        "NtUserTranslateMessage",
+        "NtUserTranslateAccelerator",
+        "NtUserPaintMenuBar",
+        "NtUserCalcMenuBar",
+        "NtUserCalculatePopupWindowPosition",
+        "NtUserTrackPopupMenuEx",
+        "NtUserTrackMouseEvent",
+        "NtUserThunkedMenuItemInfo",
+        "NtUserThunkedMenuInfo",
+        "NtUserTestForInteractiveUser",
+        "NtUserSendEventMessage",
+        "NtUserSystemParametersInfo",
+        "NtUserSystemParametersInfoForDpi",
+        "NtUserSwitchDesktop",
+        "NtUserSoundSentry",
+        "NtUserShutdownReasonDestroy",
+        "NtUserShutdownBlockReasonQuery",
+        "NtUserShutdownBlockReasonCreate",
+        "NtUserShowWindowAsync",
+        "NtUserShowWindow",
+        "NtUserShowScrollBar",
+        "NtUserShowCaret",
+        "NtUserShowCursor",
+        "NtUserEnableSoftwareCursorForScreenCapture",
+        "NtUserSetWinEventHook",
+        "NtUserSetWindowWord",
+        "NtUserSetWindowStationUser",
+        "NtUserSetWindowsHookEx",
+        "NtUserSetWindowsHookAW",
+        "NtUserSetWindowRgnEx",
+        "NtUserGetWindowRgnEx",
+        "NtUserSetWindowRgn",
+        "NtUserSetWindowPos",
+        "NtUserSetWindowPlacement",
+        "NtUserSetWindowLong",
+        "NtUserSetWindowFNID",
+        "NtUserSetWindowDisplayAffinity",
+        "NtUserSetWindowCompositionTransition",
+        "NtUserUpdateDefaultDesktopThumbnail",
+        "NtUserSetWindowCompositionAttribute",
+        "NtUserSetWindowBand",
+        "NtUserSetProcessUIAccessZorder",
+        "NtUserEnableChildWindowDpiMessage",
+        "NtUserIsChildWindowDpiMessageEnabled",
+        "NtUserEnableNonClientDpiScaling",
+        "NtUserIsNonClientDpiScalingEnabled",
+        "NtUserSetDialogControlDpiChangeBehavior",
+        "NtUserIsWindowBroadcastingDpiToChildren",
+        "NtUserEnableWindowGDIScaledDpiMessage",
+        "NtUserIsWindowGDIScaledDpiMessageEnabled",
+        "NtUserSetTargetForResourceBrokering",
+        "NtUserSetTimer",
+        "NtUserSetThreadState",
+        "NtUserSetThreadLayoutHandles",
+        "NtUserSetThreadDesktop",
+        "NtUserSetThreadInputBlocked",
+        "NtUserSetSystemTimer",
+        "NtUserSetSystemMenu",
+        "NtUserSetSystemCursor",
+        "NtUserSetSysColors",
+        "NtUserSetShellWindowEx",
+        "NtUserSetScrollInfo",
+        "NtUserSetProp",
+        "NtUserGetProp",
+        "NtUserSetProcessWindowStation",
+        "NtUserSetParent",
+        "NtUserSetObjectInformation",
+        "NtUserSetMenuFlagRtoL",
+        "NtUserSetMenuDefaultItem",
+        "NtUserSetMenuContextHelpId",
+        "NtUserSetMenu",
+        "NtUserSetKeyboardState",
+        "NtUserSetInternalWindowPos",
+        "NtUserSetInformationThread",
+        "NtUserSetImeOwnerWindow",
+        "NtUserSetImeInfoEx",
+        "NtUserSetImeHotKey",
+        "NtUserSetFocus",
+        "NtUserSetCursorIconData",
+        "NtUserSetCursorContents",
+        "NtUserSetCursor",
+        "NtUserSetCursorPos",
+        "NtUserSetClipboardViewer",
+        "NtUserSetClipboardData",
+        "NtUserSetClassWord",
+        "NtUserSetClassLong",
+        "NtUserSetChildWindowNoActivate",
+        "NtUserSetCapture",
+        "NtUserSetAppImeLevel",
+        "NtUserSetActiveWindow",
+        "NtUserSendInput",
+        "NtUserSelectPalette",
+        "NtUserScrollWindowEx",
+        "NtUserScrollDC",
+        "NtUserSBGetParms",
+        "NtUserResolveDesktopForWOW",
+        "NtUserRemoveProp",
+        "NtUserRemoveMenu",
+        "NtUserRemoveClipboardFormatListener",
+        "NtUserRegisterWindowMessage",
+        "NtUserRegisterTasklist",
+        "NtUserRegisterServicesProcess",
+        "NtUserRegisterRawInputDevices",
+        "NtUserRegisterHotKey",
+        "NtUserRegisterDManipHook",
+        "NtUserGetDManipHookInitFunction",
+        "NtUserRegisterUserApiHook",
+        "NtUserRegisterErrorReportingDialog",
+        "NtUserRegisterClassExWOW",
+        "NtUserRegisterBSDRWindow",
+        "NtUserRedrawWindow",
+        "NtUserUndelegateInput",
+        "NtUserGetWindowMinimizeRect",
+        "NtUserGetThreadState",
+        "NtUserDwmGetRemoteSessionOcclusionState",
+        "NtUserDwmKernelShutdown",
+        "NtUserDwmKernelStartup",
+        "NtUserUnregisterSessionPort",
+        "NtUserRegisterSessionPort",
+        "NtUserCtxDisplayIOCtl",
+        "NtUserRemoteStopScreenUpdates",
+        "NtUserRemoteRedrawScreen",
+        "NtUserRemoteRedrawRectangle",
+        "NtUserRemoteConnect",
+        "NtUserWaitAvailableMessageEx",
+        "NtUserWindowFromPoint",
+        "NtUserWindowFromPhysicalPoint",
+        "NtUserWindowFromDC",
+        "NtUserWaitMessage",
+        "NtUserWaitForMsgAndEvent",
+        "NtUserWaitForInputIdle",
+        "NtUserValidateTimerCallback",
+        "NtUserValidateRect",
+        "NtUserValidateHandleSecure",
+        "NtUserUserHandleGrantAccess",
+        "NtUserUpdatePerUserSystemParameters",
+        "NtUserSetLayeredWindowAttributes",
+        "NtUserGetLayeredWindowAttributes",
+        "NtUserUpdateLayeredWindow",
+        "NtUserUpdateInstance",
+        "NtUserUpdateInputContext",
+        "NtUserUnregisterHotKey",
+        "NtUserUnregisterUserApiHook",
+        "NtUserUnregisterClass",
+        "NtUserUnlockWindowStation",
+        "NtUserUnhookWinEvent",
+        "NtUserUnhookWindowsHookEx",
+        "NtUserGetTouchInputInfo",
+        "NtUserIsTouchWindow",
+        "NtUserModifyWindowTouchCapability",
+        "NtGdiEngStretchBltROP",
+        "NtGdiEngTextOut",
+        "NtGdiEngTransparentBlt",
+        "NtGdiEngGradientFill",
+        "NtGdiEngAlphaBlend",
+        "NtGdiEngLineTo",
+        "NtGdiEngPaint",
+        "NtGdiEngStrokeAndFillPath",
+        "NtGdiEngFillPath",
+        "NtGdiEngStrokePath",
+        "NtGdiEngMarkBandingSurface",
+        "NtGdiEngPlgBlt",
+        "NtGdiEngStretchBlt",
+        "NtGdiEngBitBlt",
+        "NtGdiEngLockSurface",
+        "NtGdiEngUnlockSurface",
+        "NtGdiEngEraseSurface",
+        "NtGdiEngDeleteSurface",
+        "NtGdiEngDeletePalette",
+        "NtGdiEngCopyBits",
+        "NtGdiEngComputeGlyphSet",
+        "NtGdiEngCreatePalette",
+        "NtGdiEngCreateDeviceBitmap",
+        "NtGdiEngCreateDeviceSurface",
+        "NtGdiEngCreateBitmap",
+        "NtGdiEngAssociateSurface",
+        "NtUserSetWindowFeedbackSetting",
+        "NtUserRegisterEdgy",
+        "NtUserRegisterShellPTPListener",
+        "NtUserGetWindowFeedbackSetting",
+        "NtUserHidePointerContactVisualization",
+        "NtUserGetTouchValidationStatus",
+        "NtUserInitializeTouchInjection",
+        "NtUserInjectTouchInput",
+        "NtUserRegisterTouchHitTestingWindow",
+        "NtUserSetDisplayMapping",
+        "NtUserSetCalibrationData",
+        "NtUserGetPhysicalDeviceRect",
+        "NtUserRegisterTouchPadCapable",
+        "NtUserGetPointerDeviceCursors",
+        "NtUserGetPointerDeviceRects",
+        "NtUserRegisterPointerDeviceNotifications",
+        "NtUserGetPointerDeviceProperties",
+        "NtUserGetPointerDevice",
+        "NtUserGetPointerDevices",
+        "NtUserEnableTouchPad",
+        "NtUserGetPrecisionTouchPadConfiguration",
+        "NtUserSetPrecisionTouchPadConfiguration",
+        "NtUserPromotePointer",
+        "NtUserDiscardPointerFrameMessages",
+        "NtUserRegisterPointerInputTarget",
+        "NtUserGetGestureConfig",
+        "NtUserSetGestureConfig",
+        "NtUserGetGestureExtArgs",
+        "NtUserGetGestureInfo",
+        "NtUserInjectGesture",
+        "NtUserChangeWindowMessageFilterEx",
+        "NtGdiXLATEOBJ_hGetColorTransform",
+        "NtGdiXLATEOBJ_iXlate",
+        "NtGdiXLATEOBJ_cGetPalette",
+        "NtGdiEngDeleteClip",
+        "NtGdiEngCreateClip",
+        "NtGdiEngDeletePath",
+        "NtGdiCLIPOBJ_ppoGetPath",
+        "NtGdiCLIPOBJ_cEnumStart",
+        "NtGdiCLIPOBJ_bEnum",
+        "NtGdiBRUSHOBJ_hGetColorTransform",
+        "NtGdiBRUSHOBJ_pvGetRbrush",
+        "NtGdiBRUSHOBJ_pvAllocRbrush",
+        "NtGdiBRUSHOBJ_ulGetBrushColor",
+        "NtGdiXFORMOBJ_iGetXform",
+        "NtGdiXFORMOBJ_bApplyXform",
+        "NtGdiFONTOBJ_pQueryGlyphAttrs",
+        "NtGdiFONTOBJ_pfdg",
+        "NtGdiFONTOBJ_pifi",
+        "NtGdiFONTOBJ_cGetGlyphs",
+        "NtGdiFONTOBJ_pxoGetXform",
+        "NtGdiFONTOBJ_vGetInfo",
+        "NtGdiFONTOBJ_cGetAllGlyphHandles",
+        "NtGdiFONTOBJ_pvTrueTypeFontFile",
+        "NtGdiSTROBJ_dwGetCodePage",
+        "NtGdiSTROBJ_vEnumStart",
+        "NtGdiSTROBJ_bGetAdvanceWidths",
+        "NtGdiSTROBJ_bEnumPositionsOnly",
+        "NtGdiSTROBJ_bEnum",
+        "NtGdiPATHOBJ_bEnumClipLines",
+        "NtGdiPATHOBJ_vEnumStartClipLines",
+        "NtGdiPATHOBJ_vEnumStart",
+        "NtGdiPATHOBJ_bEnum",
+        "NtGdiPATHOBJ_vGetBounds",
+        "NtGdiEngCheckAbort",
+        "NtGdiGetDhpdev",
+        "NtGdiHT_Get8BPPMaskPalette",
+        "NtGdiHT_Get8BPPFormatPalette",
+        "NtGdiUpdateTransform",
+        "NtGdiUMPDEngFreeUserMem",
+        "NtGdiBRUSHOBJ_DeleteRbrush",
+        "NtGdiSetPUMPDOBJ",
+        "NtGdiSetUMPDSandboxState",
+        "NtGdiDrawStream",
+        "NtGdiHLSurfSetInformation",
+        "NtGdiHLSurfGetInformation",
+        "NtGdiDwmCreatedBitmapRemotingOutput",
+        "NtGdiDdDDIDestroyDCFromMemory",
+        "NtGdiDdDDICreateDCFromMemory",
+        "NtGdiDdDDIGetPresentQueueEvent",
+        "NtGdiDdDDISharedPrimaryUnLockNotification",
+        "NtGdiDdDDISharedPrimaryLockNotification",
+        "NtGdiMakeObjectUnXferable",
+        "NtGdiMakeObjectXferable",
+        "NtGdiDestroyPhysicalMonitor",
+        "NtGdiGetPhysicalMonitorDescription",
+        "NtGdiGetPhysicalMonitors",
+        "NtGdiGetNumberOfPhysicalMonitors",
+        "NtGdiDDCCIGetTimingReport",
+        "NtGdiDDCCIGetCapabilitiesString",
+        "NtGdiDDCCIGetCapabilitiesStringLength",
+        "NtGdiDDCCISaveCurrentSettings",
+        "NtGdiDDCCISetVCPFeature",
+        "NtGdiDDCCIGetVCPFeature",
+        "NtGdiDdQueryVisRgnUniqueness",
+        "NtGdiDdDestroyFullscreenSprite",
+        "NtGdiDdNotifyFullscreenSpriteUpdate",
+        "NtGdiDdCreateFullscreenSprite",
+        "NtGdiGetProcessSessionFonts",
+        "NtGdiGetPublicFontTableChangeCookie",
+        "NtGdiAddInitialFonts",
+        "NtUserShowSystemCursor",
+        "NtUserSetMirrorRendering",
+        "NtUserSetDesktopColorTransform",
+        "NtUserMagGetContextInformation",
+        "NtUserMagSetContextInformation",
+        "NtUserMagControl",
+        "NtUserSlicerControl",
+        "NtUserHwndSetRedirectionInfo",
+        "NtUserHwndQueryRedirectionInfo",
+        "NtUserDestroyDCompositionHwndTarget",
+        "NtUserCreateDCompositionHwndTarget",
+        "NtUserCreateEmptyCursorObject",
+        "NtUserWaitForRedirectionStartComplete",
+        "NtUserWOWCleanup",
+        "NtUserSignalRedirectionStartComplete",
+        "NtUserEnableWindowResizeOptimization",
+        "NtUserGetResizeDCompositionSynchronizationObject",
+        "NtUserEnableResizeLayoutSynchronization",
+        "NtUserBeginLayoutUpdate",
+        "NtUserIsResizeLayoutSynchronizationEnabled",
+        "NtUserConfirmResizeCommit",
+        "NtUserLogicalToPhysicalDpiPointForWindow",
+        "NtUserPhysicalToLogicalDpiPointForWindow",
+        "NtUserSetActiveProcessForMonitor",
+        "NtUserGetDisplayAutoRotationPreferencesByProcessId",
+        "NtUserGetDisplayAutoRotationPreferences",
+        "NtUserSetDisplayAutoRotationPreferences",
+        "NtUserSetAutoRotation",
+        "NtUserGetAutoRotationState",
+        "NtUserAutoRotateScreen",
+        "NtUserAcquireIAMKey",
+        "NtUserSetActivationFilter",
+        "NtUserSetFallbackForeground",
+        "NtUserSetBrokeredForeground",
+        "NtUserDisableImmersiveOwner",
+        "NtUserClearForeground",
+        "NtUserEnableIAMAccess",
+        "NtUserGetProcessUIContextInformation",
+        "NtUserSetProcessRestrictionExemption",
+        "NtUserSetWindowArrangement",
+        "NtUserSetWindowShowState",
+        "NtUserUpdateWindowTrackingInfo",
+        "NtUserCreateWindowGroup",
+        "NtUserDeleteWindowGroup",
+        "NtUserGetWindowGroupId",
+        "NtUserEnableWindowGroupPolicy",
+        "NtUserSetWindowGroup",
+        "NtUserEnableMouseInPointer",
+        "NtUserIsMouseInPointerEnabled",
+        "NtUserPromoteMouseInPointer",
+        "NtUserAutoPromoteMouseInPointer",
+        "NtUserEnableMouseInputForCursorSuppression",
+        "NtUserIsMouseInputEnabled",
+        "NtUserCheckProcessForClipboardAccess",
+        "NtUserGetClipboardAccessToken",
+        "NtUserGetQueueStatusReadonly",
+        "NtUserCompositionInputSinkLuidFromPoint",
+        "NtUserCompositionInputSinkViewInstanceIdFromPoint",
+        "NtUserUpdateWindowInputSinkHints",
+        "NtUserTransformPoint",
+        "NtUserTransformRect",
+        "NtUserGetHimetricScaleFactorFromPixelLocation",
+        "NtUserGetDpiForMonitor",
+        "NtUserGetCurrentDpiInfoForWindow",
+        "NtUserRestoreWindowDpiChanges",
+        "NtUserDeferWindowDpiChanges",
+        "NtUserForceWindowToDpiForTest",
+        "NtUserReportInertia",
+        "NtUserLinkDpiCursor",
+        "NtUserGetRequiredCursorSizes",
+        "NtUserGetCursor",
+        "NtRIMRegisterForInput",
+        "NtUserSetCoreWindow",
+        "NtUserSetCoreWindowPartner",
+        "NtUserNavigateFocus",
+        "NtUserAcquireInteractiveControlBackgroundAccess",
+        "NtUserGetInteractiveControlInfo",
+        "NtUserGetInteractiveControlDeviceInfo",
+        "NtUserSendInteractiveControlHapticsReport",
+        "NtUserSetInteractiveControlFocus",
+        "NtUserInteractiveControlQueryUsage",
+        "NtUserSetInteractiveCtrlRotationAngle",
+        "NtUserGetInteractiveCtrlSupportedWaveforms",
+        "NtUserProcessInkFeedbackCommand",
+        "NtUserSetProcessInteractionFlags",
+        "NtUserMsgWaitForMultipleObjectsEx",
+        "NtUserGetWindowProcessHandle",
+        "NtUserSetForegroundWindowForApplication",
+        "NtUserWin32kSysCallFilterStub",
+        "FLOATOBJ_AddFloatObj",
+        "NtUserGetTitleBarInfo",
+        "NtUserGetTopLevelWindow",
+        "NtUserGetUpdatedClipboardFormats",
+        "NtUserGetUpdateRect",
+        "NtUserGetUpdateRgn",
+        "NtUserGetWindowBand",
+        "NtUserGetWindowCompositionInfo",
+        "NtUserGetWindowCompositionAttribute",
+        "NtUserGetWindowDC",
+        "NtUserGetWindowDisplayAffinity",
+        "NtUserGetWindowPlacement",
+        "NtUserGetWOWClass",
+        "NtUserGhostWindowFromHungWindow",
+        "NtUserDoSoundConnect",
+        "NtUserDoSoundDisconnect",
+        "NtUserSetBridgeWindowChild",
+        "NtUserDeleteMenu",
+        "NtUserDestroyAcceleratorTable",
+        "NtUserDestroyCursor",
+        "NtUserDestroyInputContext",
+        "NtUserDestroyMenu",
+        "NtUserDestroyWindow",
+        "NtUserDisableThreadIme",
+        "NtUserDisableProcessWindowFiltering",
+        "NtUserDispatchMessage",
+        "NtUserDelegateInput",
+        "NtUserDelegateCapturePointers",
+        "NtUserAddClipboardFormatListener",
+        "NtUserAlterWindowStyle",
+        "NtUserAssociateInputContext",
+        "NtUserAttachThreadInput",
+        "NtUserBeginPaint",
+        "NtUserGetOemBitmapSize",
+        "NtUserBitBltSysBmp",
+        "NtUserBlockInput",
+        "NtUserBuildHimcList",
+        "NtUserBuildHwndList",
+        "NtUserBuildNameList",
+        "NtUserBuildPropList",
+        "NtUserBroadcastThemeChangeEvent",
+        "NtUserCallHwndSafe",
+        "NtUserCallHwnd",
+        "NtUserCallHwndLockSafe",
+        "NtUserCallHwndLock",
+        "NtUserCallHwndOpt",
+        "NtUserCallHwndParam",
+        "NtUserCallHwndParamLockSafe",
+        "NtUserCallHwndParamLock",
+        "NtUserCallMsgFilter",
+        "NtUserCallNextHookEx",
+        "NtUserCallNoParam",
+        "NtUserCallOneParam",
+        "NtUserCallTwoParam",
+        "NtUserChangeClipboardChain",
+        "NtUserCheckAccessForIntegrityLevel",
+        "NtUserDwmValidateWindow",
+        "NtUserCheckWindowThreadDesktop",
+        "NtUserCheckMenuItem",
+        "NtUserChildWindowFromPointEx",
+        "NtUserCloseClipboard",
+        "NtUserCloseDesktop",
+        "NtUserCloseWindowStation",
+        "NtUserConsoleControl",
+        "NtUserConvertMemHandle",
+        "NtUserCopyAcceleratorTable",
+        "NtUserCountClipboardFormats",
+        "NtUserCreateAcceleratorTable",
+        "NtUserCreateCaret",
+        "NtUserCreateDesktopEx",
+        "NtUserCreateInputContext",
+        "NtUserCreateLocalMemHandle",
+        "NtUserCreateWindowEx",
+        "NtUserCreateWindowStation",
+        "NtUserCanBrokerForceForeground",
+        "NtUserDdeInitialize",
+        "NtUserDeferWindowPosAndBand",
+        "NtUserDefSetText",
+        "NtGdiAbortDoc",
+        "NtGdiAbortPath",
+        "NtGdiAddFontResourceW",
+        "NtGdiAddRemoteFontToDC",
+        "NtGdiAddFontMemResourceEx",
+        "NtGdiRemoveMergeFont",
+        "NtGdiAddRemoteMMInstanceToDC",
+        "NtGdiAlphaBlend",
+        "NtGdiAngleArc",
+        "NtGdiAnyLinkedFonts",
+        "NtGdiFontIsLinked",
+        "NtGdiArcInternal",
+        "NtGdiBeginGdiRendering",
+        "NtGdiBeginPath",
+        "NtGdiBitBlt",
+        "NtGdiCancelDC",
+        "NtGdiCheckBitmapBits",
+        "NtGdiCloseFigure",
+        "NtGdiClearBitmapAttributes",
+        "NtGdiClearBrushAttributes",
+        "NtGdiColorCorrectPalette",
+        "NtGdiCombineRgn",
+        "NtGdiCombineTransform",
+        "NtGdiComputeXformCoefficients",
+        "NtGdiConfigureOPMProtectedOutput",
+        "NtGdiConvertMetafileRect",
+        "NtGdiCreateBitmap",
+        "NtGdiCreateBitmapFromDxSurface",
+        "NtGdiCreateBitmapFromDxSurface2",
+        "NtGdiCreateClientObj",
+        "NtGdiCreateColorSpace",
+        "NtGdiCreateColorTransform",
+        "NtGdiCreateCompatibleBitmap",
+        "NtGdiCreateCompatibleDC",
+        "NtGdiCreateDIBBrush",
+        "NtGdiCreateDIBitmapInternal",
+        "NtGdiCreateDIBSection",
+        "NtGdiCreateSessionMappedDIBSection",
+        "NtGdiCreateEllipticRgn",
+        "NtGdiCreateHalftonePalette",
+        "NtGdiCreateHatchBrushInternal",
+        "NtGdiCreateMetafileDC",
+        "NtGdiCreateOPMProtectedOutput",
+        "NtGdiCreateOPMProtectedOutputs",
+        "NtGdiCreatePaletteInternal",
+        "NtGdiCreatePatternBrushInternal",
+        "NtGdiCreatePen",
+        "NtGdiCreateRectRgn",
+        "NtGdiCreateRoundRectRgn",
+        "NtGdiCreateServerMetaFile",
+        "NtGdiCreateSolidBrush",
+        "NtGdiDeleteClientObj",
+        "NtGdiDeleteColorSpace",
+        "NtGdiDeleteColorTransform",
+        "NtGdiDeleteObjectApp",
+        "NtGdiDescribePixelFormat",
+        "NtGdiDestroyOPMProtectedOutput",
+        "NtGdiGetPerBandInfo",
+        "NtGdiDoBanding",
+        "NtGdiDoPalette",
+        "NtGdiDrawEscape",
+        "NtGdiEllipse",
+        "NtGdiEnableEudc",
+        "NtGdiEndDoc",
+        "NtGdiEndGdiRendering",
+        "NtGdiEndPage",
+        "NtGdiEndPath",
+        "NtGdiEnumFonts",
+        "NtGdiEnumObjects",
+        "NtGdiEqualRgn",
+        "NtGdiEudcLoadUnloadLink",
+        "NtGdiExcludeClipRect",
+        "NtGdiExtCreatePen",
+        "NtGdiExtCreateRegion",
+        "NtGdiExtEscape",
+        "NtGdiExtFloodFill",
+        "NtGdiExtGetObjectW",
+        "NtGdiExtSelectClipRgn",
+        "NtGdiExtTextOutW",
+        "NtGdiFillPath",
+        "NtGdiFillRgn",
+        "NtGdiFlattenPath",
+        "NtGdiFlush",
+        "NtGdiForceUFIMapping",
+        "NtGdiFrameRgn",
+        "NtGdiFullscreenControl",
+        "NtGdiGetAndSetDCDword",
+        "NtGdiGetAppClipBox",
+        "NtGdiGetBitmapBits",
+        "NtGdiGetBitmapDimension",
+        "NtGdiGetBoundsRect",
+        "NtGdiGetCertificateByHandle",
+        "NtGdiGetCertificateSizeByHandle",
+        "NtGdiGetCertificate",
+        "NtGdiGetCertificateSize",
+        "NtGdiGetCharABCWidthsW",
+        "NtGdiGetCharacterPlacementW",
+        "NtGdiGetCharSet",
+        "NtGdiGetCharWidthW",
+        "NtGdiGetCharWidthInfo",
+        "NtGdiGetColorAdjustment",
+        "NtGdiGetColorSpaceforBitmap",
+        "NtGdiGetCOPPCompatibleOPMInformation",
+        "NtGdiGetCurrentDpiInfo",
+        "NtGdiGetDCDword",
+        "NtGdiGetDCforBitmap",
+        "NtGdiGetDCObject",
+        "NtGdiGetDCPoint",
+        "NtGdiGetDeviceCaps",
+        "NtGdiGetDeviceGammaRamp",
+        "NtGdiGetDeviceCapsAll",
+        "NtGdiGetDIBitsInternal",
+        "NtGdiGetETM",
+        "NtGdiGetEudcTimeStampEx",
+        "NtGdiGetFontData",
+        "NtGdiGetFontFileData",
+        "NtGdiGetFontFileInfo",
+        "NtGdiGetFontResourceInfoInternalW",
+        "NtGdiGetGlyphIndicesW",
+        "NtGdiGetGlyphIndicesWInternal",
+        "NtGdiGetGlyphOutline",
+        "NtGdiGetOPMInformation",
+        "NtGdiGetKerningPairs",
+        "NtGdiGetLinkedUFIs",
+        "NtGdiGetMiterLimit",
+        "NtGdiGetMonitorID",
+        "NtGdiGetNearestColor",
+        "NtGdiGetNearestPaletteIndex",
+        "NtGdiGetObjectBitmapHandle",
+        "NtGdiGetOPMRandomNumber",
+        "NtGdiGetOutlineTextMetricsInternalW",
+        "NtGdiGetPath",
+        "NtGdiGetPixel",
+        "NtGdiGetRandomRgn",
+        "NtGdiGetRasterizerCaps",
+        "NtGdiGetRealizationInfo",
+        "NtGdiGetRegionData",
+        "NtGdiGetRgnBox",
+        "NtGdiGetServerMetaFileBits",
+        "NtGdiGetSpoolMessage",
+        "NtGdiGetStats",
+        "NtGdiGetStringBitmapW",
+        "NtGdiGetSuggestedOPMProtectedOutputArraySize",
+        "NtGdiGetSystemPaletteUse",
+        "NtGdiGetTextCharsetInfo",
+        "NtGdiGetTextExtent",
+        "NtGdiGetTextExtentExW",
+        "NtGdiGetTextFaceW",
+        "NtGdiGetTextMetricsW",
+        "NtGdiGetTransform",
+        "NtGdiGetUFI",
+        "NtGdiGetEmbUFI",
+        "NtGdiGetUFIPathname",
+        "NtGdiGetEmbedFonts",
+        "NtGdiChangeGhostFont",
+        "NtGdiAddEmbFontToDC",
+        "NtGdiGetFontUnicodeRanges",
+        "NtGdiGetWidthTable",
+        "NtGdiGradientFill",
+        "NtGdiHfontCreate",
+        "NtGdiIcmBrushInfo",
+        "NtGdiInit",
+        "NtGdiInitSpool",
+        "NtGdiIntersectClipRect",
+        "NtGdiInvertRgn",
+        "NtGdiLineTo",
+        "NtGdiMakeFontDir",
+        "NtGdiMakeInfoDC",
+        "NtGdiMaskBlt",
+        "NtGdiModifyWorldTransform",
+        "NtGdiMonoBitmap",
+        "NtGdiMoveTo",
+        "NtGdiOffsetClipRgn",
+        "NtGdiOffsetRgn",
+        "NtGdiOpenDCW",
+        "NtGdiPatBlt",
+        "NtGdiPolyPatBlt",
+        "NtGdiPathToRegion",
+        "NtGdiPlgBlt",
+        "NtGdiPolyDraw",
+        "NtGdiPolyPolyDraw",
+        "NtGdiPolyTextOutW",
+        "NtGdiPtInRegion",
+        "NtGdiPtVisible",
+        "NtGdiQueryFonts",
+        "NtGdiQueryFontAssocInfo",
+        "NtGdiRectangle",
+        "NtGdiRectInRegion",
+        "NtGdiRectVisible",
+        "NtGdiRemoveFontResourceW",
+        "NtGdiRemoveFontMemResourceEx",
+        "NtGdiResetDC",
+        "NtGdiResizePalette",
+        "NtGdiRestoreDC",
+        "NtGdiRoundRect",
+        "NtGdiSaveDC",
+        "NtGdiScaleViewportExtEx",
+        "NtGdiScaleWindowExtEx",
+        "NtGdiSelectBitmap",
+        "NtGdiSelectBrush",
+        "NtGdiSelectClipPath",
+        "NtGdiSelectFont",
+        "NtGdiSelectPen",
+        "NtGdiSetBitmapAttributes",
+        "NtGdiSetBitmapBits",
+        "NtGdiSetBitmapDimension",
+        "NtGdiSetBoundsRect",
+        "NtGdiSetBrushAttributes",
+        "NtGdiSetBrushOrg",
+        "NtGdiSetColorAdjustment",
+        "NtGdiSetColorSpace",
+        "NtGdiSetDeviceGammaRamp",
+        "NtGdiSetDIBitsToDeviceInternal",
+        "NtGdiSetFontEnumeration",
+        "NtGdiSetFontXform",
+        "NtGdiSetIcmMode",
+        "NtGdiSetLinkedUFIs",
+        "NtGdiSetMagicColors",
+        "NtGdiSetMetaRgn",
+        "NtGdiSetMiterLimit",
+        "NtGdiGetDeviceWidth",
+        "NtGdiMirrorWindowOrg",
+        "NtGdiSetLayout",
+        "NtGdiSetOPMSigningKeyAndSequenceNumbers",
+        "NtGdiSetPixel",
+        "NtGdiSetPixelFormat",
+        "NtGdiSetRectRgn",
+        "NtGdiSetSystemPaletteUse",
+        "NtGdiSetTextJustification",
+        "NtGdiSetVirtualResolution",
+        "NtGdiSetSizeDevice",
+        "NtGdiStartDoc",
+        "NtGdiStartPage",
+        "NtGdiStretchBlt",
+        "NtGdiStretchDIBitsInternal",
+        "NtGdiStrokeAndFillPath",
+        "NtGdiStrokePath",
+        "NtGdiSwapBuffers",
+        "NtGdiEnsureDpiDepDefaultGuiFontForPlateau",
+        "NtGdiGetBitmapDpiScaleValue",
+        "NtGdiGetDCDpiScaleValue",
+        "NtGdiScaleValues",
+        "NtGdiScaleRgn",
+        "NtGdiTransformPoints",
+        "NtGdiTransparentBlt",
+        "NtGdiUnloadPrinterDriver",
+        "NtGdiUnmapMemFont",
+        "NtGdiUnrealizeObject",
+        "NtGdiUpdateColors",
+        "NtGdiWidenPath",
+        "NtUserSetSensorPresence",
+        "NtUserYieldTask",
+        "NtUserGetOwnerTransformedMonitorRect",
+        "XLATEOBJ_piVector",
+        "XLATEOBJ_iXlate",
+        "XLATEOBJ_hGetColorTransform",
+        "XLATEOBJ_cGetPalette",
+        "XFORMOBJ_iGetXform",
+        "XFORMOBJ_iGetFloatObjXform",
+        "XFORMOBJ_bApplyXform",
+        "WNDOBJ_vSetConsumer",
+        "WNDOBJ_cEnumStart",
+        "WNDOBJ_bEnum",
+        "VidMemFree",
+        "STROBJ_vEnumStart",
+        "STROBJ_fxCharacterExtra",
+        "STROBJ_fxBreakExtra",
+        "STROBJ_dwGetCodePage",
+        "STROBJ_bGetAdvanceWidths",
+        "STROBJ_bEnumPositionsOnly",
+        "STROBJ_bEnum",
+        "PATHOBJ_vEnumStartClipLines",
+        "PATHOBJ_bEnumClipLines",
+        "PALOBJ_cGetColors",
+        "HeapVidMemAllocAligned",
+        "HT_Get8BPPMaskPalette",
+        "HT_Get8BPPFormatPalette",
+        "HT_ComputeRGBGammaTable",
+        "FONTOBJ_vGetInfo",
+        "FONTOBJ_pxoGetXform",
+        "FONTOBJ_pwszFontFilePaths",
+        "FONTOBJ_pvTrueTypeFontFile",
+        "FONTOBJ_pjOpenTypeTablePointer",
+        "FONTOBJ_pifi",
+        "FONTOBJ_pfdg",
+        "FONTOBJ_pQueryGlyphAttrs",
+        "FONTOBJ_cGetGlyphs",
+        "FONTOBJ_cGetAllGlyphHandles",
+        "FLOATOBJ_SubLong",
+        "FLOATOBJ_SubFloat",
+        "FLOATOBJ_Sub",
+        "FLOATOBJ_SetLong",
+        "FLOATOBJ_SetFloat",
+        "FLOATOBJ_Neg",
+        "FLOATOBJ_MulLong",
+        "FLOATOBJ_MulFloat",
+        "FLOATOBJ_Mul",
+        "FLOATOBJ_LessThanLong",
+        "FLOATOBJ_LessThan",
+        "FLOATOBJ_GreaterThanLong",
+        "FLOATOBJ_GreaterThan",
+        "FLOATOBJ_GetLong",
+        "FLOATOBJ_GetFloat",
+        "FLOATOBJ_EqualLong",
+        "FLOATOBJ_Equal",
+        "FLOATOBJ_DivLong",
+        "FLOATOBJ_DivFloat",
+        "FLOATOBJ_Div",
+        "FLOATOBJ_AddLong",
+        "FLOATOBJ_AddFloat",
+        "FLOATOBJ_Add",
+        "EngWritePrinter",
+        "EngWideCharToMultiByte",
+        "EngWaitForSingleObject",
+        "EngUnmapFontFileFD",
+        "EngUnmapFontFile",
+        "EngUnmapFile",
+        "EngUnmapEvent",
+        "EngUnlockDirectDrawSurface",
+        "EngUnloadImage",
+        "EngTransparentBlt",
+        "EngTextOut",
+        "EngStrokePath",
+        "EngStrokeAndFillPath",
+        "EngStretchBltROP",
+        "EngStretchBlt",
+        "EngSort",
+        "EngSetPrinterData",
+        "EngSetPointerTag",
+        "EngSetPointerShape",
+        "EngSetEvent",
+        "EngReadStateEvent",
+        "EngQueryPalette",
+        "EngQueryLocalTime",
+        "EngQueryDeviceAttribute",
+        "EngPlgBlt",
+        "EngPaint",
+        "EngNineGrid",
+        "EngMultiByteToWideChar",
+        "EngMovePointer",
+        "EngMarkBandingSurface",
+        "EngMapModule",
+        "EngMapFontFileFD",
+        "EngMapFontFile",
+        "EngMapFile",
+        "EngMapEvent",
+        "EngLpkInstalled",
+        "EngLockDirectDrawSurface",
+        "EngLoadModuleForWrite",
+        "EngLoadModule",
+        "EngLoadImage",
+        "EngLineTo",
+        "EngIsCddDeviceBitmap",
+        "EngHangNotification",
+        "EngGradientFill",
+        "EngGetType1FontList",
+        "EngGetTickCount",
+        "EngGetPrinterDriver",
+        "EngGetPrinterDataFileName",
+        "EngGetPrinterData",
+        "EngGetPrinter",
+        "EngGetForm",
+        "EngGetFilePath",
+        "EngGetFileChangeTime",
+        "EngGetDriverName",
+        "EngGetCurrentCodePage",
+        "EngFreePrivateUserMem",
+        "EngFreeModule",
+        "EngFntCacheLookUp",
+        "EngFntCacheFault",
+        "EngFntCacheAlloc",
+        "EngFindResource",
+        "EngFindImageProcAddress",
+        "EngFillPath",
+        "EngFileWrite",
+        "EngFileIoControl",
+        "EngEraseSurface",
+        "EngEnumForms",
+        "EngDxIoctl",
+        "EngDitherColor",
+        "EngDeleteWnd",
+        "EngDeletePath",
+        "EngDeleteFile",
+        "EngDeleteEvent",
+        "EngCreateWnd",
+        "EngCreatePath",
+        "EngCreateEvent",
+        "EngCreateDriverObj",
+        "EngCopyBits",
+        "EngControlSprites",
+        "EngComputeGlyphSet",
+        "EngClearEvent",
+        "EngCheckAbort",
+        "EngCTGetGammaTable",
+        "EngCTGetCurrentGamma",
+        "EngBitBlt",
+        "EngAlphaBlend",
+        "EngAllocPrivateUserMem",
+        "CLIPOBJ_ppoGetPath",
+        "CLIPOBJ_cEnumStart",
+        "CLIPOBJ_bEnum",
+        "CLIPOBJ_GetRgn",
+        "BRUSHOBJ_ulGetBrushColor",
+        "BRUSHOBJ_pvGetRbrush",
+        "BRUSHOBJ_pvAllocRbrush",
+        "BRUSHOBJ_hGetColorTransform",
+        "FLOATOBJ_SubFloatObj",
+        "FLOATOBJ_MulFloatObj",
+        "FLOATOBJ_DivFloatObj",
+        "NtUserDwmGetRemoteSessionOcclusionEvent"
+      ]
+    },
+    {
+      "dll": "win32kbase.sys",
+      "functions": [
+        "DriverEntry",
+        "W32CalloutDispatch",
+        "IsWin32KSyscallFiltered",
+        "NtSetPointerDeviceInputSpace",
+        "NtSetCursorInputSpace",
+        "NtConfigureInputSpace",
+        "NtSetShellCursorState",
+        "NtMapVisualRelativePoints",
+        "NtIsOneCoreTransformMode",
+        "NtEnableOneCoreTransformMode",
+        "NtMITSetLastInputRecipient",
+        "NtMITSetInputDelegationMode",
+        "NtMITGetCursorUpdateHandle",
+        "NtMITSynthesizeMouseWheel",
+        "NtMITSynthesizeMouseInput",
+        "NtMITSynthesizeTouchInput",
+        "NtMITDisableMouseIntercept",
+        "NtMITEnableMouseIntercept",
+        "NtMITUpdateInputGlobals",
+        "NtMITCoreMsgKOpenConnectionTo",
+        "NtMITCoreMsgKSend",
+        "NtMITCoreMsgKGetConnectionHandle",
+        "NtMITSetInputCallbacks",
+        "NtMITDeactivateInputProcessing",
+        "NtMITDispatchCompletion",
+        "NtMITWaitForMultipleObjectsEx",
+        "NtMITActivateInputProcessing",
+        "NtHWCursorUpdatePointer",
+        "NtRIMEnableMonitorMappingForDevice",
+        "NtRIMGetDevicePropertiesLockfree",
+        "NtRIMGetDevicePreparsedDataLockfree",
+        "NtRIMObserveNextInput",
+        "NtRIMUpdateInputObserverRegistration",
+        "NtRIMRemoveInputObserver",
+        "NtRIMAddInputObserver",
+        "NtRIMGetSourceProcessId",
+        "NtRIMGetPhysicalDeviceRect",
+        "NtRIMSetTestModeStatus",
+        "NtRIMUnregisterForInput",
+        "NtRIMDeviceIoControl",
+        "NtRIMOnTimerNotification",
+        "NtRIMOnPnpNotification",
+        "NtRIMFreeInputBuffer",
+        "NtRIMAreSiblingDevices",
+        "NtRIMGetDeviceProperties",
+        "NtRIMGetDevicePreparsedData",
+        "NtRIMReadInput",
+        "NtUserInitializePointerDeviceInjectionEx",
+        "NtUserInjectGenericHidInput",
+        "NtUserInjectPointerInput",
+        "NtUserInjectKeyboardInput",
+        "NtUserInjectMouseInput",
+        "NtUserInjectDeviceInput",
+        "NtUserSetFeatureReportResponse",
+        "NtUserRemoveInjectionDevice",
+        "NtUserInitializePointerDeviceInjection",
+        "NtUserInitializeGenericHidInjection",
+        "NtUserInitializeInputDeviceInjection",
+        "NtUserGetHDevName",
+        "NtFlipObjectConsumerPostMessage",
+        "NtFlipObjectConsumerAdjustUsageReference",
+        "NtFlipObjectConsumerQueryBufferInfo",
+        "NtFlipObjectConsumerEndProcessPresent",
+        "NtFlipObjectConsumerAcquirePresent",
+        "NtFlipObjectConsumerBeginProcessPresent",
+        "NtFlipObjectPresentCancel",
+        "NtFlipObjectDisconnectEndpoint",
+        "NtFlipObjectQueryEndpointConnected",
+        "NtFlipObjectReadNextMessageToProducer",
+        "NtFlipObjectQueryNextMessageToProducer",
+        "NtFlipObjectQueryBufferAvailableEvent",
+        "NtFlipObjectSetContent",
+        "NtFlipObjectRemoveContent",
+        "NtFlipObjectAddContent",
+        "NtFlipObjectRemovePoolBuffer",
+        "NtFlipObjectAddPoolBuffer",
+        "NtFlipObjectOpen",
+        "NtFlipObjectCreate",
+        "NtDCompositionGetMaterialProperty",
+        "NtDCompositionSetMaterialProperty",
+        "NtDCompositionCommitSynchronizationObject",
+        "NtDCompositionCreateSynchronizationObject",
+        "NtDCompositionSetChildRootVisual",
+        "NtDCompositionDuplicateSwapchainHandleToDwm",
+        "NtDCompositionSuspendAnimations",
+        "NtDCompositionSetChannelConnectionId",
+        "NtDCompositionUpdatePointerCapture",
+        "NtDCompositionDuplicateHandleToProcess",
+        "NtDCompositionRegisterVirtualDesktopVisual",
+        "NtDCompositionRegisterThumbnailVisual",
+        "NtDCompositionConnectPipe",
+        "NtDCompositionGetChannels",
+        "NtDCompositionSetDebugCounter",
+        "NtDCompositionCreateAndBindSharedSection",
+        "NtDCompositionReferenceSharedResourceOnDwmChannel",
+        "NtDCompositionSynchronize",
+        "NtDCompositionCreateChannel",
+        "NtDCompositionCreateDwmChannel",
+        "NtDCompositionAddCrossDeviceVisualChild",
+        "NtDCompositionRemoveCrossDeviceVisualChild",
+        "NtDCompositionGetBatchId",
+        "NtDCompositionTelemetryAnimationScenarioUnreference",
+        "NtDCompositionTelemetryAnimationScenarioReference",
+        "NtDCompositionTelemetryAnimationScenarioBegin",
+        "NtDCompositionTelemetrySetApplicationId",
+        "NtDCompositionTelemetryTouchInteractionEnd",
+        "NtDCompositionTelemetryTouchInteractionUpdate",
+        "NtDCompositionTelemetryTouchInteractionBegin",
+        "NtDCompositionSetChannelCommitCompletionEvent",
+        "NtDCompositionWaitForChannel",
+        "NtDCompositionCommitChannel",
+        "NtDCompositionProcessChannelBatchBuffer",
+        "NtDCompositionSubmitDWMBatch",
+        "NtDCompositionReleaseAllResources",
+        "NtDCompositionDestroyChannel",
+        "NtDCompositionCreateConnection",
+        "NtDCompositionGetDeletedResources",
+        "NtDCompositionGetFrameStatistics",
+        "NtDCompositionGetConnectionBatch",
+        "NtDCompositionDestroyConnection",
+        "NtDCompositionGetFrameLegacyTokens",
+        "NtDCompositionGetFrameSurfaceUpdates",
+        "NtDCompositionDiscardFrame",
+        "NtDCompositionRetireFrame",
+        "NtDCompositionConfirmFrame",
+        "NtDCompositionBeginFrame",
+        "NtSetCompositionSurfaceAnalogExclusive",
+        "NtTokenManagerConfirmOutstandingAnalogToken",
+        "NtTokenManagerGetAnalogExclusiveSurfaceUpdates",
+        "NtTokenManagerGetAnalogExclusiveTokenEvent",
+        "NtTokenManagerCreateFlipObjectReturnTokenHandle",
+        "NtTokenManagerCreateFlipObjectTokenHandle",
+        "NtTokenManagerCreateCompositionTokenHandle",
+        "NtTokenManagerThread",
+        "NtTokenManagerOpenSectionAndEvents",
+        "NtCompositionSetDropTarget",
+        "NtQueryCompositionInputIsImplicit",
+        "NtQueryCompositionInputQueueAndTransform",
+        "NtCompositionInputThread",
+        "NtUpdateInputSinkTransforms",
+        "NtQueryCompositionInputSinkViewId",
+        "NtQueryCompositionInputSinkLuid",
+        "NtQueryCompositionInputSink",
+        "NtCloseCompositionInputSink",
+        "NtDuplicateCompositionInputSink",
+        "NtCreateImplicitCompositionInputSink",
+        "NtCreateCompositionInputSink",
+        "NtDCompositionCreateSharedVisualHandle",
+        "NtVisualCaptureBits",
+        "NtDCompositionEnableMMCSS",
+        "NtDesktopCaptureBits",
+        "NtSetCompositionSurfaceIndependentFlipInfo",
+        "NtSetCompositionSurfaceBufferUsage",
+        "NtSetCompositionSurfaceStatistics",
+        "NtSetCompositionSurfaceDirectFlipState",
+        "NtQueryCompositionSurfaceHDRMetaData",
+        "NtOpenCompositionSurfaceDirtyRegion",
+        "NtQueryCompositionSurfaceRenderingRealization",
+        "NtOpenCompositionSurfaceSwapChainHandleInfo",
+        "NtOpenCompositionSurfaceSectionInfo",
+        "NtQueryCompositionSurfaceStatistics",
+        "NtNotifyPresentToCompositionSurface",
+        "NtQueryCompositionSurfaceBinding",
+        "NtUnBindCompositionSurface",
+        "NtBindCompositionSurface",
+        "NtValidateCompositionSurfaceHandle",
+        "NtCreateCompositionSurfaceHandle",
+        "NtDxgkResetTrackedWorkload",
+        "NtDxgkGetTrackedWorkloadStatistics",
+        "NtDxgkEndTrackedWorkload",
+        "NtDxgkUpdateTrackedWorkload",
+        "NtDxgkGetAvailableTrackedWorkloadIndex",
+        "NtDxgkDestroyTrackedWorkload",
+        "NtDxgkCreateTrackedWorkload",
+        "NtDxgkGetProcessList",
+        "NtDxgkVailPromoteCompositionSurface",
+        "NtDxgkVailDisconnect",
+        "NtDxgkVailConnect",
+        "NtDxgkRegisterVailProcess",
+        "NtGdiDdDDIOpenKeyedMutexFromNtHandle",
+        "NtGdiDdDDIGetProcessDeviceRemovalSupport",
+        "NtGdiDdDDISetProcessDeviceRemovalSupport",
+        "NtGdiDdDDIOpenBundleObjectNtHandleFromName",
+        "NtGdiDdDDIExtractBundleObject",
+        "NtGdiDdDDICreateBundleObject",
+        "NtGdiDdDDIPresentRedirected",
+        "NtGdiDdDDISetMonitorColorSpaceTransform",
+        "NtGdiDdDDIOpenProtectedSessionFromNtHandle",
+        "NtGdiDdDDIQueryProtectedSessionInfoFromNtHandle",
+        "NtGdiDdDDIQueryProtectedSessionStatus",
+        "NtGdiDdDDIDestroyProtectedSession",
+        "NtGdiDdDDICreateProtectedSession",
+        "NtGdiDdDDIDispMgrSourceOperation",
+        "NtGdiDdDDIDispMgrTargetOperation",
+        "NtGdiDdDDIDispMgrCreate",
+        "NtGdiDdDDIDDisplayEnum",
+        "NtGdiDdDDIGetMemoryBudgetTarget",
+        "NtGdiDdDDIGetProcessSchedulingPriorityBand",
+        "NtGdiDdDDIGetYieldPercentage",
+        "NtGdiDdDDISetMemoryBudgetTarget",
+        "NtGdiDdDDISetProcessSchedulingPriorityBand",
+        "NtGdiDdDDISetYieldPercentage",
+        "NtGdiDdDDIGetPostCompositionCaps",
+        "NtGdiDdDDIGetMultiPlaneOverlayCaps",
+        "NtGdiDdDDIGetAllocationPriority",
+        "NtDxgkSubmitPresentToHwQueue",
+        "NtDxgkSubmitPresentBltToHwQueue",
+        "NtGdiDdDDISubmitSignalSyncObjectsToHwQueue",
+        "NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue",
+        "NtGdiDdDDISubmitCommandToHwQueue",
+        "NtGdiDdDDIDestroyHwQueue",
+        "NtGdiDdDDICreateHwQueue",
+        "NtGdiDdDDIDestroyHwContext",
+        "NtGdiDdDDICreateHwContext",
+        "NtGdiDdDDIQueryFSEBlock",
+        "NtGdiDdDDISetFSEBlock",
+        "NtGdiDdDDIPresentMultiPlaneOverlay3",
+        "NtGdiDdDDICheckMultiPlaneOverlaySupport3",
+        "NtGdiDdDDITrimProcessCommitment",
+        "NtGdiDdDDIQueryProcessOfferInfo",
+        "NtGdiDdDDISetHwProtectionTeardownRecovery",
+        "NtGdiDdDDIFlushHeapTransitions",
+        "NtGdiDdDDIMarkDeviceAsError",
+        "NtGdiDdDDISetVidPnSourceHwProtection",
+        "NtGdiDdDDIAdjustFullscreenGamma",
+        "NtGdiDdDDIQueryVidPnExclusiveOwnership",
+        "NtGdiDdDDIQueryClockCalibration",
+        "NtGdiDdDDISetStablePowerState",
+        "NtGdiDdDDIReclaimAllocations2",
+        "NtGdiDdDDIPresentMultiPlaneOverlay2",
+        "NtGdiDdDDICheckMultiPlaneOverlaySupport2",
+        "NtGdiDdDDISetDodIndirectSwapchain",
+        "NtGdiDdDDIAbandonSwapChain",
+        "NtGdiDdDDIReleaseSwapChain",
+        "NtGdiDdDDIAcquireSwapChain",
+        "NtGdiDdDDIGetSetSwapChainMetadata",
+        "NtGdiDdDDIUnOrderedPresentSwapChain",
+        "NtGdiDdDDIRemoveSurfaceFromSwapChain",
+        "NtGdiDdDDIAddSurfaceToSwapChain",
+        "NtGdiDdDDIOpenSwapChain",
+        "NtGdiDdDDICreateSwapChain",
+        "NtGdiDdDDIChangeVideoMemoryReservation",
+        "NtGdiDdDDIQueryVideoMemoryInfo",
+        "NtGdiDdDDINetDispStopSessions",
+        "NtGdiDdDDINetDispQueryMiracastDisplayDeviceStatus",
+        "NtGdiDdDDINetDispStopMiracastDisplayDevice",
+        "NtGdiDdDDINetDispStartMiracastDisplayDevice",
+        "NtGdiDdDDINetDispQueryMiracastDisplayDeviceSupport",
+        "NtGdiDdDDINetDispGetNextChunkInfo",
+        "NtGdiDdDDICacheHybridQueryValue",
+        "NtGdiDdDDIGetCachedHybridQueryValue",
+        "NtGdiDdDDISubmitCommand",
+        "NtGdiDdDDICreateContextVirtual",
+        "NtGdiDdDDIUpdateGpuVirtualAddress",
+        "NtGdiDdDDIFreeGpuVirtualAddress",
+        "NtGdiDdDDIReserveGpuVirtualAddress",
+        "NtGdiDdDDIMapGpuVirtualAddress",
+        "NtGdiDdDDIGetResourcePresentPrivateDriverData",
+        "NtGdiDdDDIInvalidateCache",
+        "NtGdiDdDDIUnlock2",
+        "NtGdiDdDDILock2",
+        "NtGdiDdDDIDestroyPagingQueue",
+        "NtGdiDdDDICreatePagingQueue",
+        "NtGdiDdDDISignalSynchronizationObjectFromGpu2",
+        "NtGdiDdDDISignalSynchronizationObjectFromGpu",
+        "NtGdiDdDDIWaitForSynchronizationObjectFromGpu",
+        "NtGdiDdDDISignalSynchronizationObjectFromCpu",
+        "NtGdiDdDDIWaitForSynchronizationObjectFromCpu",
+        "NtGdiDdDDIUpdateAllocationProperty",
+        "NtGdiDdDDIEvict",
+        "NtGdiDdDDIMakeResident",
+        "NtGdiDdDDICheckMultiPlaneOverlaySupport",
+        "NtGdiDdDDIPresentMultiPlaneOverlay",
+        "NtGdiDdDDISetStereoEnabled",
+        "NtGdiDdDDIGetSharedResourceAdapterLuidFlipManager",
+        "NtGdiDdDDIGetSharedResourceAdapterLuid",
+        "NtGdiDdDDIGetContextInProcessSchedulingPriority",
+        "NtGdiDdDDISetContextInProcessSchedulingPriority",
+        "NtGdiDdDDISetSyncRefreshCountWaitTarget",
+        "NtGdiDdDDIGetDWMVerticalBlankEvent",
+        "NtGdiDdDDIWaitForVerticalBlankEvent2",
+        "NtGdiDdDDIUnpinDirectFlipResources",
+        "NtGdiDdDDIPinDirectFlipResources",
+        "NtGdiDdDDISetQueuedLimit",
+        "NtGdiDdDDIPollDisplayChildren",
+        "NtGdiDdDDIInvalidateActiveVidPn",
+        "NtGdiDdDDICheckOcclusion",
+        "NtGdiDdDDIWaitForIdle",
+        "NtGdiDdDDICheckMonitorPowerState",
+        "NtGdiDdDDICheckExclusiveOwnership",
+        "NtGdiDdDDISetDisplayPrivateDriverFormat",
+        "NtGdiDdDDICreateKeyedMutex",
+        "NtGdiDdDDIOpenKeyedMutex",
+        "NtGdiDdDDIDestroyKeyedMutex",
+        "NtGdiDdDDIAcquireKeyedMutex",
+        "NtGdiDdDDIReleaseKeyedMutex",
+        "NtGdiDdDDIConfigureSharedResource",
+        "NtGdiDdDDIGetOverlayState",
+        "NtGdiDdDDICheckVidPnExclusiveOwnership",
+        "NtGdiDdDDICheckSharedResourceAccess",
+        "NtGdiDdDDIOfferAllocations",
+        "NtGdiDdDDIReclaimAllocations",
+        "NtGdiDdDDICreateOutputDupl",
+        "NtGdiDdDDIDestroyOutputDupl",
+        "NtGdiDdDDIOutputDuplGetFrameInfo",
+        "NtGdiDdDDIOutputDuplGetMetaData",
+        "NtGdiDdDDIOutputDuplGetPointerShapeData",
+        "NtGdiDdDDICreateKeyedMutex2",
+        "NtGdiDdDDIOpenKeyedMutex2",
+        "NtGdiDdDDIAcquireKeyedMutex2",
+        "NtGdiDdDDIReleaseKeyedMutex2",
+        "NtGdiDdDDIOutputDuplPresent",
+        "NtGdiDdDDIQueryRemoteVidPnSourceFromGdiDisplayName",
+        "NtGdiDdDDIOutputDuplReleaseFrame",
+        "NtGdiDdDDICreateAllocation",
+        "NtGdiDdDDIQueryResourceInfo",
+        "NtGdiDdDDIQueryResourceInfoFromNtHandle",
+        "NtGdiDdDDIShareObjects",
+        "NtGdiDdDDIOpenSyncObjectNtHandleFromName",
+        "NtGdiDdDDIOpenNtHandleFromName",
+        "NtGdiDdDDIOpenResource",
+        "NtGdiDdDDIOpenSyncObjectFromNtHandle2",
+        "NtGdiDdDDIOpenSyncObjectFromNtHandle",
+        "NtGdiDdDDIOpenResourceFromNtHandle",
+        "NtGdiDdDDIDestroyAllocation2",
+        "NtGdiDdDDIDestroyAllocation",
+        "NtGdiDdDDISetAllocationPriority",
+        "NtGdiDdDDIQueryAllocationResidency",
+        "NtGdiDdDDICreateDevice",
+        "NtGdiDdDDIDestroyDevice",
+        "NtGdiDdDDICreateContext",
+        "NtGdiDdDDIDestroyContext",
+        "NtGdiDdDDICreateSynchronizationObject",
+        "NtGdiDdDDIOpenSynchronizationObject",
+        "NtGdiDdDDIDestroySynchronizationObject",
+        "NtGdiDdDDIWaitForSynchronizationObject",
+        "NtGdiDdDDISignalSynchronizationObject",
+        "NtGdiDdDDIGetRuntimeData",
+        "NtGdiDdDDIQueryAdapterInfo",
+        "NtGdiDdDDILock",
+        "NtGdiDdDDIUnlock",
+        "NtGdiDdDDIGetDisplayModeList",
+        "NtGdiDdDDISetDisplayMode",
+        "NtGdiDdDDIGetMultisampleMethodList",
+        "NtGdiDdDDIPresent",
+        "NtGdiDdDDIRender",
+        "NtGdiDdDDIOpenAdapterFromDeviceName",
+        "NtGdiDdDDIOpenAdapterFromHdc",
+        "NtGdiDdDDIEnumAdapters2",
+        "NtGdiDdDDIEnumAdapters",
+        "NtGdiDdDDIOpenAdapterFromLuid",
+        "NtGdiDdDDICloseAdapter",
+        "NtGdiDdDDIGetSharedPrimaryHandle",
+        "NtGdiDdDDIEscape",
+        "NtGdiDdDDIQueryStatistics",
+        "NtGdiDdDDISetVidPnSourceOwner",
+        "NtGdiDdDDIGetPresentHistory",
+        "NtGdiDdDDICreateOverlay",
+        "NtGdiDdDDIUpdateOverlay",
+        "NtGdiDdDDIFlipOverlay",
+        "NtGdiDdDDIDestroyOverlay",
+        "NtGdiDdDDIWaitForVerticalBlankEvent",
+        "NtGdiDdDDISetGammaRamp",
+        "NtGdiDdDDIGetDeviceState",
+        "NtGdiDdDDISetContextSchedulingPriority",
+        "NtGdiDdDDIGetContextSchedulingPriority",
+        "NtGdiDdDDISetProcessSchedulingPriorityClass",
+        "NtGdiDdDDIGetProcessSchedulingPriorityClass",
+        "NtGdiDdDDIReleaseProcessVidPnSourceOwners",
+        "NtGdiDdDDIGetScanLine",
+        "NtUserDestroyPalmRejectionDelayZone",
+        "NtUserCreatePalmRejectionDelayZone",
+        "NtUserGetPointerType",
+        "NtUserGetPointerCursorId",
+        "NtUserGetPointerInfoList",
+        "NtUserGetPointerInputTransform",
+        "NtUserGetPointerFrameArrivalTimes",
+        "NtUserGetRawPointerDeviceData",
+        "NtUserUnloadKeyboardLayout",
+        "NtUserVkKeyScanEx",
+        "NtUserCheckProcessSession",
+        "NtUserStopAndEndInertia",
+        "NtUserSetManipulationInputTarget",
+        "NtUserRegisterManipulationThread",
+        "NtUserSetProcessDpiAwarenessContext",
+        "NtUserToUnicodeEx",
+        "NtUserReleaseDC",
+        "NtUserReleaseDwmHitTestWaiters",
+        "NtUserLoadKeyboardLayoutEx",
+        "NtUserLockCursor",
+        "NtUserMapVirtualKeyEx",
+        "NtUserGetAsyncKeyState",
+        "NtUserGetClipCursor",
+        "NtUserGetKeyboardLayoutList",
+        "NtUserGetKeyboardLayout",
+        "NtUserGetSystemDpiForProcess",
+        "NtUserGetProcessDpiAwarenessContext",
+        "NtUserActivateKeyboardLayout",
+        "NtUserChangeDisplaySettings",
+        "NtUserGetDisplayConfigBufferSizes",
+        "NtUserFunctionalizeDisplayConfig",
+        "NtUserSetDisplayConfig",
+        "NtUserQueryDisplayConfig",
+        "NtUserDisplayConfigGetDeviceInfo",
+        "NtUserDisplayConfigSetDeviceInfo",
+        "NtUserClipCursor",
+        "NtGdiGetEntry",
+        "NtGdiGetAppliedDeviceGammaRamp",
+        "NtGdiSetPrivateDeviceGammaRamp",
+        "NtGdiGetGammaRampCapability",
+        "PATHOBJ_vGetBounds",
+        "PATHOBJ_vEnumStart",
+        "PATHOBJ_bPolyLineTo",
+        "PATHOBJ_bPolyBezierTo",
+        "PATHOBJ_bMoveTo",
+        "PATHOBJ_bEnum",
+        "PATHOBJ_bCloseFigure",
+        "EngXorRgn",
+        "EngUpdateDeviceSurface",
+        "EngUnlockSurface",
+        "EngUnlockDriverObj",
+        "EngUnionRgn",
+        "EngUnicodeToMultiByteN",
+        "EngSubtractRgn",
+        "EngSetRectRgn",
+        "EngSetLastError",
+        "EngSecureMem",
+        "EngSaveFloatingPointState",
+        "EngRestoreFloatingPointState",
+        "EngReleaseSemaphore",
+        "EngReleaseFastMutex",
+        "EngRectInRgn",
+        "EngQueryW32kCddInterface",
+        "EngQuerySystemAttribute",
+        "EngQueryPerformanceFrequency",
+        "EngQueryPerformanceCounter",
+        "EngProbeForRead",
+        "EngOffsetRgn",
+        "EngMultiByteToUnicodeN",
+        "EngMulDiv",
+        "EngModifySurface",
+        "EngMapSection",
+        "EngLockSurface",
+        "EngLockDriverObj",
+        "EngIsSemaphoreSharedByCurrentThread",
+        "EngIsSemaphoreOwnedByCurrentThread",
+        "EngIsSemaphoreOwned",
+        "EngIntersectRgn",
+        "EngInitializeSafeSemaphore",
+        "EngGetRgnData",
+        "EngGetRgnBox",
+        "EngGetProcessHandle",
+        "EngGetLastError",
+        "EngFreeUserMem",
+        "EngFreeSectionMem",
+        "EngFreeMem",
+        "EngEqualRgn",
+        "EngDeviceIoControl",
+        "EngDeleteSurface",
+        "EngDeleteSemaphore",
+        "EngDeleteSafeSemaphore",
+        "EngDeleteRgn",
+        "EngDeletePalette",
+        "EngDeleteFastMutex",
+        "EngDeleteDriverObj",
+        "EngDeleteClip",
+        "EngDebugPrint",
+        "EngCreateSemaphore",
+        "EngCreateRedirectionDeviceBitmap",
+        "EngCreateRectRgn",
+        "EngCreatePalette",
+        "EngCreateFastMutex",
+        "EngCreateDeviceSurface",
+        "EngCreateDeviceBitmap",
+        "EngCreateClip",
+        "EngCreateBitmap",
+        "EngCopyRgn",
+        "EngCombineRgn",
+        "EngAssociateSurface",
+        "EngAllocUserMem",
+        "EngAllocSectionMem",
+        "EngAllocMem",
+        "EngAcquireSemaphoreSharedNoWait",
+        "EngAcquireSemaphoreShared",
+        "EngAcquireSemaphoreNoWait",
+        "EngAcquireSemaphore",
+        "EngAcquireFastMutex"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1,
+      "name": "FLOATOBJ_AddFloatObj"
+    },
+    {
+      "ordinal": 2,
+      "name": "FLOATOBJ_DivFloatObj"
+    },
+    {
+      "ordinal": 3,
+      "name": "FLOATOBJ_MulFloatObj"
+    },
+    {
+      "ordinal": 4,
+      "name": "FLOATOBJ_SubFloatObj"
+    },
+    {
+      "ordinal": 5,
+      "name": "BRUSHOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 6,
+      "name": "BRUSHOBJ_pvAllocRbrush"
+    },
+    {
+      "ordinal": 7,
+      "name": "BRUSHOBJ_pvGetRbrush"
+    },
+    {
+      "ordinal": 8,
+      "name": "BRUSHOBJ_ulGetBrushColor"
+    },
+    {
+      "ordinal": 9,
+      "name": "CLIPOBJ_GetRgn"
+    },
+    {
+      "ordinal": 10,
+      "name": "CLIPOBJ_bEnum"
+    },
+    {
+      "ordinal": 11,
+      "name": "CLIPOBJ_cEnumStart"
+    },
+    {
+      "ordinal": 12,
+      "name": "CLIPOBJ_ppoGetPath"
+    },
+    {
+      "ordinal": 13,
+      "name": "EngAcquireFastMutex"
+    },
+    {
+      "ordinal": 14,
+      "name": "EngAcquireSemaphore"
+    },
+    {
+      "ordinal": 15,
+      "name": "EngAcquireSemaphoreNoWait"
+    },
+    {
+      "ordinal": 16,
+      "name": "EngAcquireSemaphoreShared"
+    },
+    {
+      "ordinal": 17,
+      "name": "EngAcquireSemaphoreSharedNoWait"
+    },
+    {
+      "ordinal": 18,
+      "name": "EngAllocMem"
+    },
+    {
+      "ordinal": 19,
+      "name": "EngAllocPrivateUserMem"
+    },
+    {
+      "ordinal": 20,
+      "name": "EngAllocSectionMem"
+    },
+    {
+      "ordinal": 21,
+      "name": "EngAllocUserMem"
+    },
+    {
+      "ordinal": 22,
+      "name": "EngAlphaBlend"
+    },
+    {
+      "ordinal": 23,
+      "name": "EngAssociateSurface"
+    },
+    {
+      "ordinal": 24,
+      "name": "EngBitBlt"
+    },
+    {
+      "ordinal": 25,
+      "name": "EngBugCheckEx",
+      "forwarder": "NTOSKRNL.KeBugCheckEx"
+    },
+    {
+      "ordinal": 26,
+      "name": "EngCTGetCurrentGamma"
+    },
+    {
+      "ordinal": 27,
+      "name": "EngCTGetGammaTable"
+    },
+    {
+      "ordinal": 28,
+      "name": "EngCheckAbort"
+    },
+    {
+      "ordinal": 29,
+      "name": "EngClearEvent"
+    },
+    {
+      "ordinal": 30,
+      "name": "EngCombineRgn"
+    },
+    {
+      "ordinal": 31,
+      "name": "EngComputeGlyphSet"
+    },
+    {
+      "ordinal": 32,
+      "name": "EngControlSprites"
+    },
+    {
+      "ordinal": 33,
+      "name": "EngCopyBits"
+    },
+    {
+      "ordinal": 34,
+      "name": "EngCopyRgn"
+    },
+    {
+      "ordinal": 35,
+      "name": "EngCreateBitmap"
+    },
+    {
+      "ordinal": 36,
+      "name": "EngCreateClip"
+    },
+    {
+      "ordinal": 37,
+      "name": "EngCreateDeviceBitmap"
+    },
+    {
+      "ordinal": 38,
+      "name": "EngCreateDeviceSurface"
+    },
+    {
+      "ordinal": 39,
+      "name": "EngCreateDriverObj"
+    },
+    {
+      "ordinal": 40,
+      "name": "EngCreateEvent"
+    },
+    {
+      "ordinal": 41,
+      "name": "EngCreateFastMutex"
+    },
+    {
+      "ordinal": 42,
+      "name": "EngCreatePalette"
+    },
+    {
+      "ordinal": 43,
+      "name": "EngCreatePath"
+    },
+    {
+      "ordinal": 44,
+      "name": "EngCreateRectRgn"
+    },
+    {
+      "ordinal": 45,
+      "name": "EngCreateRedirectionDeviceBitmap"
+    },
+    {
+      "ordinal": 46,
+      "name": "EngCreateSemaphore"
+    },
+    {
+      "ordinal": 47,
+      "name": "EngCreateWnd"
+    },
+    {
+      "ordinal": 48,
+      "name": "EngDebugBreak",
+      "forwarder": "NTOSKRNL.DbgBreakPoint"
+    },
+    {
+      "ordinal": 49,
+      "name": "EngDebugPrint"
+    },
+    {
+      "ordinal": 50,
+      "name": "EngDeleteClip"
+    },
+    {
+      "ordinal": 51,
+      "name": "EngDeleteDriverObj"
+    },
+    {
+      "ordinal": 52,
+      "name": "EngDeleteEvent"
+    },
+    {
+      "ordinal": 53,
+      "name": "EngDeleteFastMutex"
+    },
+    {
+      "ordinal": 54,
+      "name": "EngDeleteFile"
+    },
+    {
+      "ordinal": 55,
+      "name": "EngDeletePalette"
+    },
+    {
+      "ordinal": 56,
+      "name": "EngDeletePath"
+    },
+    {
+      "ordinal": 57,
+      "name": "EngDeleteRgn"
+    },
+    {
+      "ordinal": 58,
+      "name": "EngDeleteSafeSemaphore"
+    },
+    {
+      "ordinal": 59,
+      "name": "EngDeleteSemaphore"
+    },
+    {
+      "ordinal": 60,
+      "name": "EngDeleteSurface"
+    },
+    {
+      "ordinal": 61,
+      "name": "EngDeleteWnd"
+    },
+    {
+      "ordinal": 62,
+      "name": "EngDeviceIoControl"
+    },
+    {
+      "ordinal": 63,
+      "name": "EngDitherColor"
+    },
+    {
+      "ordinal": 64,
+      "name": "EngDxIoctl"
+    },
+    {
+      "ordinal": 65,
+      "name": "EngEnumForms"
+    },
+    {
+      "ordinal": 66,
+      "name": "EngEqualRgn"
+    },
+    {
+      "ordinal": 67,
+      "name": "EngEraseSurface"
+    },
+    {
+      "ordinal": 68,
+      "name": "EngFileIoControl"
+    },
+    {
+      "ordinal": 69,
+      "name": "EngFileWrite"
+    },
+    {
+      "ordinal": 70,
+      "name": "EngFillPath"
+    },
+    {
+      "ordinal": 71,
+      "name": "EngFindImageProcAddress"
+    },
+    {
+      "ordinal": 72,
+      "name": "EngFindResource"
+    },
+    {
+      "ordinal": 73,
+      "name": "EngFntCacheAlloc"
+    },
+    {
+      "ordinal": 74,
+      "name": "EngFntCacheFault"
+    },
+    {
+      "ordinal": 75,
+      "name": "EngFntCacheLookUp"
+    },
+    {
+      "ordinal": 76,
+      "name": "EngFreeMem"
+    },
+    {
+      "ordinal": 77,
+      "name": "EngFreeModule"
+    },
+    {
+      "ordinal": 78,
+      "name": "EngFreePrivateUserMem"
+    },
+    {
+      "ordinal": 79,
+      "name": "EngFreeSectionMem"
+    },
+    {
+      "ordinal": 80,
+      "name": "EngFreeUserMem"
+    },
+    {
+      "ordinal": 81,
+      "name": "EngGetCurrentCodePage"
+    },
+    {
+      "ordinal": 82,
+      "name": "EngGetCurrentProcessId",
+      "forwarder": "NTOSKRNL.PsGetCurrentProcessId"
+    },
+    {
+      "ordinal": 83,
+      "name": "EngGetCurrentThreadId",
+      "forwarder": "NTOSKRNL.PsGetCurrentThreadId"
+    },
+    {
+      "ordinal": 84,
+      "name": "EngGetDriverName"
+    },
+    {
+      "ordinal": 85,
+      "name": "EngGetFileChangeTime"
+    },
+    {
+      "ordinal": 86,
+      "name": "EngGetFilePath"
+    },
+    {
+      "ordinal": 87,
+      "name": "EngGetForm"
+    },
+    {
+      "ordinal": 88,
+      "name": "EngGetLastError"
+    },
+    {
+      "ordinal": 89,
+      "name": "EngGetPrinter"
+    },
+    {
+      "ordinal": 90,
+      "name": "EngGetPrinterData"
+    },
+    {
+      "ordinal": 91,
+      "name": "EngGetPrinterDataFileName"
+    },
+    {
+      "ordinal": 92,
+      "name": "EngGetPrinterDriver"
+    },
+    {
+      "ordinal": 93,
+      "name": "EngGetProcessHandle"
+    },
+    {
+      "ordinal": 94,
+      "name": "EngGetRgnBox"
+    },
+    {
+      "ordinal": 95,
+      "name": "EngGetRgnData"
+    },
+    {
+      "ordinal": 96,
+      "name": "EngGetTickCount"
+    },
+    {
+      "ordinal": 97,
+      "name": "EngGetType1FontList"
+    },
+    {
+      "ordinal": 98,
+      "name": "EngGradientFill"
+    },
+    {
+      "ordinal": 99,
+      "name": "EngHangNotification"
+    },
+    {
+      "ordinal": 100,
+      "name": "EngInitializeSafeSemaphore"
+    },
+    {
+      "ordinal": 101,
+      "name": "EngIntersectRgn"
+    },
+    {
+      "ordinal": 102,
+      "name": "EngIsCddDeviceBitmap"
+    },
+    {
+      "ordinal": 103,
+      "name": "EngIsSemaphoreOwned"
+    },
+    {
+      "ordinal": 104,
+      "name": "EngIsSemaphoreOwnedByCurrentThread"
+    },
+    {
+      "ordinal": 105,
+      "name": "EngIsSemaphoreSharedByCurrentThread"
+    },
+    {
+      "ordinal": 106,
+      "name": "EngLineTo"
+    },
+    {
+      "ordinal": 107,
+      "name": "EngLoadImage"
+    },
+    {
+      "ordinal": 108,
+      "name": "EngLoadModule"
+    },
+    {
+      "ordinal": 109,
+      "name": "EngLoadModuleForWrite"
+    },
+    {
+      "ordinal": 110,
+      "name": "EngLockDirectDrawSurface"
+    },
+    {
+      "ordinal": 111,
+      "name": "EngLockDriverObj"
+    },
+    {
+      "ordinal": 112,
+      "name": "EngLockSurface"
+    },
+    {
+      "ordinal": 113,
+      "name": "EngLpkInstalled"
+    },
+    {
+      "ordinal": 114,
+      "name": "EngMapEvent"
+    },
+    {
+      "ordinal": 115,
+      "name": "EngMapFile"
+    },
+    {
+      "ordinal": 116,
+      "name": "EngMapFontFile"
+    },
+    {
+      "ordinal": 117,
+      "name": "EngMapFontFileFD"
+    },
+    {
+      "ordinal": 118,
+      "name": "EngMapModule"
+    },
+    {
+      "ordinal": 119,
+      "name": "EngMapSection"
+    },
+    {
+      "ordinal": 120,
+      "name": "EngMarkBandingSurface"
+    },
+    {
+      "ordinal": 121,
+      "name": "EngModifySurface"
+    },
+    {
+      "ordinal": 122,
+      "name": "EngMovePointer"
+    },
+    {
+      "ordinal": 123,
+      "name": "EngMulDiv"
+    },
+    {
+      "ordinal": 124,
+      "name": "EngMultiByteToUnicodeN"
+    },
+    {
+      "ordinal": 125,
+      "name": "EngMultiByteToWideChar"
+    },
+    {
+      "ordinal": 126,
+      "name": "EngNineGrid"
+    },
+    {
+      "ordinal": 127,
+      "name": "EngOffsetRgn"
+    },
+    {
+      "ordinal": 128,
+      "name": "EngPaint"
+    },
+    {
+      "ordinal": 129,
+      "name": "EngPlgBlt"
+    },
+    {
+      "ordinal": 130,
+      "name": "EngProbeForRead"
+    },
+    {
+      "ordinal": 131,
+      "name": "EngProbeForReadAndWrite",
+      "forwarder": "NTOSKRNL.ProbeForWrite"
+    },
+    {
+      "ordinal": 132,
+      "name": "EngQueryDeviceAttribute"
+    },
+    {
+      "ordinal": 133,
+      "name": "EngQueryLocalTime"
+    },
+    {
+      "ordinal": 134,
+      "name": "EngQueryPalette"
+    },
+    {
+      "ordinal": 135,
+      "name": "EngQueryPerformanceCounter"
+    },
+    {
+      "ordinal": 136,
+      "name": "EngQueryPerformanceFrequency"
+    },
+    {
+      "ordinal": 137,
+      "name": "EngQuerySystemAttribute"
+    },
+    {
+      "ordinal": 138,
+      "name": "EngQueryW32kCddInterface"
+    },
+    {
+      "ordinal": 139,
+      "name": "EngReadStateEvent"
+    },
+    {
+      "ordinal": 140,
+      "name": "EngRectInRgn"
+    },
+    {
+      "ordinal": 141,
+      "name": "EngReleaseFastMutex"
+    },
+    {
+      "ordinal": 142,
+      "name": "EngReleaseSemaphore"
+    },
+    {
+      "ordinal": 143,
+      "name": "EngRestoreFloatingPointState"
+    },
+    {
+      "ordinal": 144,
+      "name": "EngSaveFloatingPointState"
+    },
+    {
+      "ordinal": 145,
+      "name": "EngSecureMem"
+    },
+    {
+      "ordinal": 146,
+      "name": "EngSetEvent"
+    },
+    {
+      "ordinal": 147,
+      "name": "EngSetLastError"
+    },
+    {
+      "ordinal": 148,
+      "name": "EngSetPointerShape"
+    },
+    {
+      "ordinal": 149,
+      "name": "EngSetPointerTag"
+    },
+    {
+      "ordinal": 150,
+      "name": "EngSetPrinterData"
+    },
+    {
+      "ordinal": 151,
+      "name": "EngSetRectRgn"
+    },
+    {
+      "ordinal": 152,
+      "name": "EngSort"
+    },
+    {
+      "ordinal": 153,
+      "name": "EngStretchBlt"
+    },
+    {
+      "ordinal": 154,
+      "name": "EngStretchBltROP"
+    },
+    {
+      "ordinal": 155,
+      "name": "EngStrokeAndFillPath"
+    },
+    {
+      "ordinal": 156,
+      "name": "EngStrokePath"
+    },
+    {
+      "ordinal": 157,
+      "name": "EngSubtractRgn"
+    },
+    {
+      "ordinal": 158,
+      "name": "EngTextOut"
+    },
+    {
+      "ordinal": 159,
+      "name": "EngTransparentBlt"
+    },
+    {
+      "ordinal": 160,
+      "name": "EngUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 161,
+      "name": "EngUnionRgn"
+    },
+    {
+      "ordinal": 162,
+      "name": "EngUnloadImage"
+    },
+    {
+      "ordinal": 163,
+      "name": "EngUnlockDirectDrawSurface"
+    },
+    {
+      "ordinal": 164,
+      "name": "EngUnlockDriverObj"
+    },
+    {
+      "ordinal": 165,
+      "name": "EngUnlockSurface"
+    },
+    {
+      "ordinal": 166,
+      "name": "EngUnmapEvent"
+    },
+    {
+      "ordinal": 167,
+      "name": "EngUnmapFile"
+    },
+    {
+      "ordinal": 168,
+      "name": "EngUnmapFontFile"
+    },
+    {
+      "ordinal": 169,
+      "name": "EngUnmapFontFileFD"
+    },
+    {
+      "ordinal": 170,
+      "name": "EngUnsecureMem",
+      "forwarder": "NTOSKRNL.MmUnsecureVirtualMemory"
+    },
+    {
+      "ordinal": 171,
+      "name": "EngUpdateDeviceSurface"
+    },
+    {
+      "ordinal": 172,
+      "name": "EngWaitForSingleObject"
+    },
+    {
+      "ordinal": 173,
+      "name": "EngWideCharToMultiByte"
+    },
+    {
+      "ordinal": 174,
+      "name": "EngWritePrinter"
+    },
+    {
+      "ordinal": 175,
+      "name": "EngXorRgn"
+    },
+    {
+      "ordinal": 176,
+      "name": "FLOATOBJ_Add"
+    },
+    {
+      "ordinal": 177,
+      "name": "FLOATOBJ_AddFloat"
+    },
+    {
+      "ordinal": 178,
+      "name": "FLOATOBJ_AddLong"
+    },
+    {
+      "ordinal": 179,
+      "name": "FLOATOBJ_Div"
+    },
+    {
+      "ordinal": 180,
+      "name": "FLOATOBJ_DivFloat"
+    },
+    {
+      "ordinal": 181,
+      "name": "FLOATOBJ_DivLong"
+    },
+    {
+      "ordinal": 182,
+      "name": "FLOATOBJ_Equal"
+    },
+    {
+      "ordinal": 183,
+      "name": "FLOATOBJ_EqualLong"
+    },
+    {
+      "ordinal": 184,
+      "name": "FLOATOBJ_GetFloat"
+    },
+    {
+      "ordinal": 185,
+      "name": "FLOATOBJ_GetLong"
+    },
+    {
+      "ordinal": 186,
+      "name": "FLOATOBJ_GreaterThan"
+    },
+    {
+      "ordinal": 187,
+      "name": "FLOATOBJ_GreaterThanLong"
+    },
+    {
+      "ordinal": 188,
+      "name": "FLOATOBJ_LessThan"
+    },
+    {
+      "ordinal": 189,
+      "name": "FLOATOBJ_LessThanLong"
+    },
+    {
+      "ordinal": 190,
+      "name": "FLOATOBJ_Mul"
+    },
+    {
+      "ordinal": 191,
+      "name": "FLOATOBJ_MulFloat"
+    },
+    {
+      "ordinal": 192,
+      "name": "FLOATOBJ_MulLong"
+    },
+    {
+      "ordinal": 193,
+      "name": "FLOATOBJ_Neg"
+    },
+    {
+      "ordinal": 194,
+      "name": "FLOATOBJ_SetFloat"
+    },
+    {
+      "ordinal": 195,
+      "name": "FLOATOBJ_SetLong"
+    },
+    {
+      "ordinal": 196,
+      "name": "FLOATOBJ_Sub"
+    },
+    {
+      "ordinal": 197,
+      "name": "FLOATOBJ_SubFloat"
+    },
+    {
+      "ordinal": 198,
+      "name": "FLOATOBJ_SubLong"
+    },
+    {
+      "ordinal": 199,
+      "name": "FONTOBJ_cGetAllGlyphHandles"
+    },
+    {
+      "ordinal": 200,
+      "name": "FONTOBJ_cGetGlyphs"
+    },
+    {
+      "ordinal": 201,
+      "name": "FONTOBJ_pQueryGlyphAttrs"
+    },
+    {
+      "ordinal": 202,
+      "name": "FONTOBJ_pfdg"
+    },
+    {
+      "ordinal": 203,
+      "name": "FONTOBJ_pifi"
+    },
+    {
+      "ordinal": 204,
+      "name": "FONTOBJ_pjOpenTypeTablePointer"
+    },
+    {
+      "ordinal": 205,
+      "name": "FONTOBJ_pvTrueTypeFontFile"
+    },
+    {
+      "ordinal": 206,
+      "name": "FONTOBJ_pwszFontFilePaths"
+    },
+    {
+      "ordinal": 207,
+      "name": "FONTOBJ_pxoGetXform"
+    },
+    {
+      "ordinal": 208,
+      "name": "FONTOBJ_vGetInfo"
+    },
+    {
+      "ordinal": 209,
+      "name": "HT_ComputeRGBGammaTable"
+    },
+    {
+      "ordinal": 210,
+      "name": "HT_Get8BPPFormatPalette"
+    },
+    {
+      "ordinal": 211,
+      "name": "HT_Get8BPPMaskPalette"
+    },
+    {
+      "ordinal": 212,
+      "name": "HeapVidMemAllocAligned"
+    },
+    {
+      "ordinal": 213,
+      "name": "IsSysEntryApiExtSupported"
+    },
+    {
+      "ordinal": 214,
+      "name": "PALOBJ_cGetColors"
+    },
+    {
+      "ordinal": 215,
+      "name": "PATHOBJ_bCloseFigure"
+    },
+    {
+      "ordinal": 216,
+      "name": "PATHOBJ_bEnum"
+    },
+    {
+      "ordinal": 217,
+      "name": "PATHOBJ_bEnumClipLines"
+    },
+    {
+      "ordinal": 218,
+      "name": "PATHOBJ_bMoveTo"
+    },
+    {
+      "ordinal": 219,
+      "name": "PATHOBJ_bPolyBezierTo"
+    },
+    {
+      "ordinal": 220,
+      "name": "PATHOBJ_bPolyLineTo"
+    },
+    {
+      "ordinal": 221,
+      "name": "PATHOBJ_vEnumStart"
+    },
+    {
+      "ordinal": 222,
+      "name": "PATHOBJ_vEnumStartClipLines"
+    },
+    {
+      "ordinal": 223,
+      "name": "PATHOBJ_vGetBounds"
+    },
+    {
+      "ordinal": 224,
+      "name": "RtlAnsiCharToUnicodeChar",
+      "forwarder": "NTOSKRNL.RtlAnsiCharToUnicodeChar"
+    },
+    {
+      "ordinal": 225,
+      "name": "RtlMultiByteToUnicodeN",
+      "forwarder": "NTOSKRNL.RtlMultiByteToUnicodeN"
+    },
+    {
+      "ordinal": 226,
+      "name": "RtlRaiseException",
+      "forwarder": "NTOSKRNL.RtlRaiseException"
+    },
+    {
+      "ordinal": 227,
+      "name": "RtlUnicodeToMultiByteN",
+      "forwarder": "NTOSKRNL.RtlUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 228,
+      "name": "RtlUnicodeToMultiByteSize",
+      "forwarder": "NTOSKRNL.RtlUnicodeToMultiByteSize"
+    },
+    {
+      "ordinal": 229,
+      "name": "RtlUnwind",
+      "forwarder": "NTOSKRNL.RtlUnwind"
+    },
+    {
+      "ordinal": 230,
+      "name": "RtlUpcaseUnicodeChar",
+      "forwarder": "NTOSKRNL.RtlUpcaseUnicodeChar"
+    },
+    {
+      "ordinal": 231,
+      "name": "RtlUpcaseUnicodeToMultiByteN",
+      "forwarder": "NTOSKRNL.RtlUpcaseUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 232,
+      "name": "STROBJ_bEnum"
+    },
+    {
+      "ordinal": 233,
+      "name": "STROBJ_bEnumPositionsOnly"
+    },
+    {
+      "ordinal": 234,
+      "name": "STROBJ_bGetAdvanceWidths"
+    },
+    {
+      "ordinal": 235,
+      "name": "STROBJ_dwGetCodePage"
+    },
+    {
+      "ordinal": 236,
+      "name": "STROBJ_fxBreakExtra"
+    },
+    {
+      "ordinal": 237,
+      "name": "STROBJ_fxCharacterExtra"
+    },
+    {
+      "ordinal": 238,
+      "name": "STROBJ_vEnumStart"
+    },
+    {
+      "ordinal": 239,
+      "name": "SysEntryGetDispatchTableValues"
+    },
+    {
+      "ordinal": 240,
+      "name": "SysEntryGetDispatchTableValuesFilter"
+    },
+    {
+      "ordinal": 241,
+      "name": "SysEntryGetW32pArgumentTable"
+    },
+    {
+      "ordinal": 242,
+      "name": "SysEntryGetW32pArgumentTableFilter"
+    },
+    {
+      "ordinal": 243,
+      "name": "SysEntryGetW32pServiceLimit"
+    },
+    {
+      "ordinal": 244,
+      "name": "SysEntryGetW32pServiceLimitFilter"
+    },
+    {
+      "ordinal": 245,
+      "name": "SysEntryGetW32pServiceTable"
+    },
+    {
+      "ordinal": 246,
+      "name": "SysEntryGetW32pServiceTableFilter"
+    },
+    {
+      "ordinal": 247,
+      "name": "SysEntryPsEstablishWin32Callouts"
+    },
+    {
+      "ordinal": 248,
+      "name": "VidMemFree"
+    },
+    {
+      "ordinal": 249,
+      "name": "WNDOBJ_bEnum"
+    },
+    {
+      "ordinal": 250,
+      "name": "WNDOBJ_cEnumStart"
+    },
+    {
+      "ordinal": 251,
+      "name": "WNDOBJ_vSetConsumer"
+    },
+    {
+      "ordinal": 252,
+      "name": "XFORMOBJ_bApplyXform"
+    },
+    {
+      "ordinal": 253,
+      "name": "XFORMOBJ_iGetFloatObjXform"
+    },
+    {
+      "ordinal": 254,
+      "name": "XFORMOBJ_iGetXform"
+    },
+    {
+      "ordinal": 255,
+      "name": "XLATEOBJ_cGetPalette"
+    },
+    {
+      "ordinal": 256,
+      "name": "XLATEOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 257,
+      "name": "XLATEOBJ_iXlate"
+    },
+    {
+      "ordinal": 258,
+      "name": "XLATEOBJ_piVector"
+    },
+    {
+      "ordinal": 259,
+      "name": "__win32kstub_NtBindCompositionSurface"
+    },
+    {
+      "ordinal": 260,
+      "name": "__win32kstub_NtCloseCompositionInputSink"
+    },
+    {
+      "ordinal": 261,
+      "name": "__win32kstub_NtCompositionInputThread"
+    },
+    {
+      "ordinal": 262,
+      "name": "__win32kstub_NtCompositionSetDropTarget"
+    },
+    {
+      "ordinal": 263,
+      "name": "__win32kstub_NtConfigureInputSpace"
+    },
+    {
+      "ordinal": 264,
+      "name": "__win32kstub_NtCreateCompositionInputSink"
+    },
+    {
+      "ordinal": 265,
+      "name": "__win32kstub_NtCreateCompositionSurfaceHandle"
+    },
+    {
+      "ordinal": 266,
+      "name": "__win32kstub_NtCreateImplicitCompositionInputSink"
+    },
+    {
+      "ordinal": 267,
+      "name": "__win32kstub_NtDCompositionAddCrossDeviceVisualChild"
+    },
+    {
+      "ordinal": 268,
+      "name": "__win32kstub_NtDCompositionBeginFrame"
+    },
+    {
+      "ordinal": 269,
+      "name": "__win32kstub_NtDCompositionCommitChannel"
+    },
+    {
+      "ordinal": 270,
+      "name": "__win32kstub_NtDCompositionCommitSynchronizationObject"
+    },
+    {
+      "ordinal": 271,
+      "name": "__win32kstub_NtDCompositionConfirmFrame"
+    },
+    {
+      "ordinal": 272,
+      "name": "__win32kstub_NtDCompositionConnectPipe"
+    },
+    {
+      "ordinal": 273,
+      "name": "__win32kstub_NtDCompositionCreateAndBindSharedSection"
+    },
+    {
+      "ordinal": 274,
+      "name": "__win32kstub_NtDCompositionCreateChannel"
+    },
+    {
+      "ordinal": 275,
+      "name": "__win32kstub_NtDCompositionCreateConnection"
+    },
+    {
+      "ordinal": 276,
+      "name": "__win32kstub_NtDCompositionCreateDwmChannel"
+    },
+    {
+      "ordinal": 277,
+      "name": "__win32kstub_NtDCompositionCreateSharedVisualHandle"
+    },
+    {
+      "ordinal": 278,
+      "name": "__win32kstub_NtDCompositionCreateSynchronizationObject"
+    },
+    {
+      "ordinal": 279,
+      "name": "__win32kstub_NtDCompositionDestroyChannel"
+    },
+    {
+      "ordinal": 280,
+      "name": "__win32kstub_NtDCompositionDestroyConnection"
+    },
+    {
+      "ordinal": 281,
+      "name": "__win32kstub_NtDCompositionDiscardFrame"
+    },
+    {
+      "ordinal": 282,
+      "name": "__win32kstub_NtDCompositionDuplicateHandleToProcess"
+    },
+    {
+      "ordinal": 283,
+      "name": "__win32kstub_NtDCompositionDuplicateSwapchainHandleToDwm"
+    },
+    {
+      "ordinal": 284,
+      "name": "__win32kstub_NtDCompositionEnableMMCSS"
+    },
+    {
+      "ordinal": 285,
+      "name": "__win32kstub_NtDCompositionGetBatchId"
+    },
+    {
+      "ordinal": 286,
+      "name": "__win32kstub_NtDCompositionGetChannels"
+    },
+    {
+      "ordinal": 287,
+      "name": "__win32kstub_NtDCompositionGetConnectionBatch"
+    },
+    {
+      "ordinal": 288,
+      "name": "__win32kstub_NtDCompositionGetDeletedResources"
+    },
+    {
+      "ordinal": 289,
+      "name": "__win32kstub_NtDCompositionGetFrameLegacyTokens"
+    },
+    {
+      "ordinal": 290,
+      "name": "__win32kstub_NtDCompositionGetFrameStatistics"
+    },
+    {
+      "ordinal": 291,
+      "name": "__win32kstub_NtDCompositionGetFrameSurfaceUpdates"
+    },
+    {
+      "ordinal": 292,
+      "name": "__win32kstub_NtDCompositionGetMaterialProperty"
+    },
+    {
+      "ordinal": 293,
+      "name": "__win32kstub_NtDCompositionProcessChannelBatchBuffer"
+    },
+    {
+      "ordinal": 294,
+      "name": "__win32kstub_NtDCompositionReferenceSharedResourceOnDwmChannel"
+    },
+    {
+      "ordinal": 295,
+      "name": "__win32kstub_NtDCompositionRegisterThumbnailVisual"
+    },
+    {
+      "ordinal": 296,
+      "name": "__win32kstub_NtDCompositionRegisterVirtualDesktopVisual"
+    },
+    {
+      "ordinal": 297,
+      "name": "__win32kstub_NtDCompositionReleaseAllResources"
+    },
+    {
+      "ordinal": 298,
+      "name": "__win32kstub_NtDCompositionRemoveCrossDeviceVisualChild"
+    },
+    {
+      "ordinal": 299,
+      "name": "__win32kstub_NtDCompositionRetireFrame"
+    },
+    {
+      "ordinal": 300,
+      "name": "__win32kstub_NtDCompositionSetChannelCommitCompletionEvent"
+    },
+    {
+      "ordinal": 301,
+      "name": "__win32kstub_NtDCompositionSetChannelConnectionId"
+    },
+    {
+      "ordinal": 302,
+      "name": "__win32kstub_NtDCompositionSetChildRootVisual"
+    },
+    {
+      "ordinal": 303,
+      "name": "__win32kstub_NtDCompositionSetDebugCounter"
+    },
+    {
+      "ordinal": 304,
+      "name": "__win32kstub_NtDCompositionSetMaterialProperty"
+    },
+    {
+      "ordinal": 305,
+      "name": "__win32kstub_NtDCompositionSubmitDWMBatch"
+    },
+    {
+      "ordinal": 306,
+      "name": "__win32kstub_NtDCompositionSuspendAnimations"
+    },
+    {
+      "ordinal": 307,
+      "name": "__win32kstub_NtDCompositionSynchronize"
+    },
+    {
+      "ordinal": 308,
+      "name": "__win32kstub_NtDCompositionTelemetryAnimationScenarioBegin"
+    },
+    {
+      "ordinal": 309,
+      "name": "__win32kstub_NtDCompositionTelemetryAnimationScenarioReference"
+    },
+    {
+      "ordinal": 310,
+      "name": "__win32kstub_NtDCompositionTelemetryAnimationScenarioUnreference"
+    },
+    {
+      "ordinal": 311,
+      "name": "__win32kstub_NtDCompositionTelemetrySetApplicationId"
+    },
+    {
+      "ordinal": 312,
+      "name": "__win32kstub_NtDCompositionTelemetryTouchInteractionBegin"
+    },
+    {
+      "ordinal": 313,
+      "name": "__win32kstub_NtDCompositionTelemetryTouchInteractionEnd"
+    },
+    {
+      "ordinal": 314,
+      "name": "__win32kstub_NtDCompositionTelemetryTouchInteractionUpdate"
+    },
+    {
+      "ordinal": 315,
+      "name": "__win32kstub_NtDCompositionUpdatePointerCapture"
+    },
+    {
+      "ordinal": 316,
+      "name": "__win32kstub_NtDCompositionWaitForChannel"
+    },
+    {
+      "ordinal": 317,
+      "name": "__win32kstub_NtDesktopCaptureBits"
+    },
+    {
+      "ordinal": 318,
+      "name": "__win32kstub_NtDuplicateCompositionInputSink"
+    },
+    {
+      "ordinal": 319,
+      "name": "__win32kstub_NtDxgkCreateTrackedWorkload"
+    },
+    {
+      "ordinal": 320,
+      "name": "__win32kstub_NtDxgkDestroyTrackedWorkload"
+    },
+    {
+      "ordinal": 321,
+      "name": "__win32kstub_NtDxgkEndTrackedWorkload"
+    },
+    {
+      "ordinal": 322,
+      "name": "__win32kstub_NtDxgkGetAvailableTrackedWorkloadIndex"
+    },
+    {
+      "ordinal": 323,
+      "name": "__win32kstub_NtDxgkGetProcessList"
+    },
+    {
+      "ordinal": 324,
+      "name": "__win32kstub_NtDxgkGetTrackedWorkloadStatistics"
+    },
+    {
+      "ordinal": 325,
+      "name": "__win32kstub_NtDxgkRegisterVailProcess"
+    },
+    {
+      "ordinal": 326,
+      "name": "__win32kstub_NtDxgkResetTrackedWorkload"
+    },
+    {
+      "ordinal": 327,
+      "name": "__win32kstub_NtDxgkSubmitPresentBltToHwQueue"
+    },
+    {
+      "ordinal": 328,
+      "name": "__win32kstub_NtDxgkSubmitPresentToHwQueue"
+    },
+    {
+      "ordinal": 329,
+      "name": "__win32kstub_NtDxgkUpdateTrackedWorkload"
+    },
+    {
+      "ordinal": 330,
+      "name": "__win32kstub_NtDxgkVailConnect"
+    },
+    {
+      "ordinal": 331,
+      "name": "__win32kstub_NtDxgkVailDisconnect"
+    },
+    {
+      "ordinal": 332,
+      "name": "__win32kstub_NtDxgkVailPromoteCompositionSurface"
+    },
+    {
+      "ordinal": 333,
+      "name": "__win32kstub_NtEnableOneCoreTransformMode"
+    },
+    {
+      "ordinal": 334,
+      "name": "__win32kstub_NtFlipObjectAddContent"
+    },
+    {
+      "ordinal": 335,
+      "name": "__win32kstub_NtFlipObjectAddPoolBuffer"
+    },
+    {
+      "ordinal": 336,
+      "name": "__win32kstub_NtFlipObjectConsumerAcquirePresent"
+    },
+    {
+      "ordinal": 337,
+      "name": "__win32kstub_NtFlipObjectConsumerAdjustUsageReference"
+    },
+    {
+      "ordinal": 338,
+      "name": "__win32kstub_NtFlipObjectConsumerBeginProcessPresent"
+    },
+    {
+      "ordinal": 339,
+      "name": "__win32kstub_NtFlipObjectConsumerEndProcessPresent"
+    },
+    {
+      "ordinal": 340,
+      "name": "__win32kstub_NtFlipObjectConsumerPostMessage"
+    },
+    {
+      "ordinal": 341,
+      "name": "__win32kstub_NtFlipObjectConsumerQueryBufferInfo"
+    },
+    {
+      "ordinal": 342,
+      "name": "__win32kstub_NtFlipObjectCreate"
+    },
+    {
+      "ordinal": 343,
+      "name": "__win32kstub_NtFlipObjectDisconnectEndpoint"
+    },
+    {
+      "ordinal": 344,
+      "name": "__win32kstub_NtFlipObjectOpen"
+    },
+    {
+      "ordinal": 345,
+      "name": "__win32kstub_NtFlipObjectPresentCancel"
+    },
+    {
+      "ordinal": 346,
+      "name": "__win32kstub_NtFlipObjectQueryBufferAvailableEvent"
+    },
+    {
+      "ordinal": 347,
+      "name": "__win32kstub_NtFlipObjectQueryEndpointConnected"
+    },
+    {
+      "ordinal": 348,
+      "name": "__win32kstub_NtFlipObjectQueryNextMessageToProducer"
+    },
+    {
+      "ordinal": 349,
+      "name": "__win32kstub_NtFlipObjectReadNextMessageToProducer"
+    },
+    {
+      "ordinal": 350,
+      "name": "__win32kstub_NtFlipObjectRemoveContent"
+    },
+    {
+      "ordinal": 351,
+      "name": "__win32kstub_NtFlipObjectRemovePoolBuffer"
+    },
+    {
+      "ordinal": 352,
+      "name": "__win32kstub_NtFlipObjectSetContent"
+    },
+    {
+      "ordinal": 353,
+      "name": "__win32kstub_NtGdiAbortDoc"
+    },
+    {
+      "ordinal": 354,
+      "name": "__win32kstub_NtGdiAbortPath"
+    },
+    {
+      "ordinal": 355,
+      "name": "__win32kstub_NtGdiAddEmbFontToDC"
+    },
+    {
+      "ordinal": 356,
+      "name": "__win32kstub_NtGdiAddFontMemResourceEx"
+    },
+    {
+      "ordinal": 357,
+      "name": "__win32kstub_NtGdiAddFontResourceW"
+    },
+    {
+      "ordinal": 358,
+      "name": "__win32kstub_NtGdiAddInitialFonts"
+    },
+    {
+      "ordinal": 359,
+      "name": "__win32kstub_NtGdiAddRemoteFontToDC"
+    },
+    {
+      "ordinal": 360,
+      "name": "__win32kstub_NtGdiAddRemoteMMInstanceToDC"
+    },
+    {
+      "ordinal": 361,
+      "name": "__win32kstub_NtGdiAlphaBlend"
+    },
+    {
+      "ordinal": 362,
+      "name": "__win32kstub_NtGdiAngleArc"
+    },
+    {
+      "ordinal": 363,
+      "name": "__win32kstub_NtGdiAnyLinkedFonts"
+    },
+    {
+      "ordinal": 364,
+      "name": "__win32kstub_NtGdiArcInternal"
+    },
+    {
+      "ordinal": 365,
+      "name": "__win32kstub_NtGdiBRUSHOBJ_DeleteRbrush"
+    },
+    {
+      "ordinal": 366,
+      "name": "__win32kstub_NtGdiBRUSHOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 367,
+      "name": "__win32kstub_NtGdiBRUSHOBJ_pvAllocRbrush"
+    },
+    {
+      "ordinal": 368,
+      "name": "__win32kstub_NtGdiBRUSHOBJ_pvGetRbrush"
+    },
+    {
+      "ordinal": 369,
+      "name": "__win32kstub_NtGdiBRUSHOBJ_ulGetBrushColor"
+    },
+    {
+      "ordinal": 370,
+      "name": "__win32kstub_NtGdiBeginGdiRendering"
+    },
+    {
+      "ordinal": 371,
+      "name": "__win32kstub_NtGdiBeginPath"
+    },
+    {
+      "ordinal": 372,
+      "name": "__win32kstub_NtGdiBitBlt"
+    },
+    {
+      "ordinal": 373,
+      "name": "__win32kstub_NtGdiCLIPOBJ_bEnum"
+    },
+    {
+      "ordinal": 374,
+      "name": "__win32kstub_NtGdiCLIPOBJ_cEnumStart"
+    },
+    {
+      "ordinal": 375,
+      "name": "__win32kstub_NtGdiCLIPOBJ_ppoGetPath"
+    },
+    {
+      "ordinal": 376,
+      "name": "__win32kstub_NtGdiCancelDC"
+    },
+    {
+      "ordinal": 377,
+      "name": "__win32kstub_NtGdiChangeGhostFont"
+    },
+    {
+      "ordinal": 378,
+      "name": "__win32kstub_NtGdiCheckBitmapBits"
+    },
+    {
+      "ordinal": 379,
+      "name": "__win32kstub_NtGdiClearBitmapAttributes"
+    },
+    {
+      "ordinal": 380,
+      "name": "__win32kstub_NtGdiClearBrushAttributes"
+    },
+    {
+      "ordinal": 381,
+      "name": "__win32kstub_NtGdiCloseFigure"
+    },
+    {
+      "ordinal": 382,
+      "name": "__win32kstub_NtGdiColorCorrectPalette"
+    },
+    {
+      "ordinal": 383,
+      "name": "__win32kstub_NtGdiCombineRgn"
+    },
+    {
+      "ordinal": 384,
+      "name": "__win32kstub_NtGdiCombineTransform"
+    },
+    {
+      "ordinal": 385,
+      "name": "__win32kstub_NtGdiComputeXformCoefficients"
+    },
+    {
+      "ordinal": 386,
+      "name": "__win32kstub_NtGdiConfigureOPMProtectedOutput"
+    },
+    {
+      "ordinal": 387,
+      "name": "__win32kstub_NtGdiConvertMetafileRect"
+    },
+    {
+      "ordinal": 388,
+      "name": "__win32kstub_NtGdiCreateBitmap"
+    },
+    {
+      "ordinal": 389,
+      "name": "__win32kstub_NtGdiCreateBitmapFromDxSurface2"
+    },
+    {
+      "ordinal": 390,
+      "name": "__win32kstub_NtGdiCreateBitmapFromDxSurface"
+    },
+    {
+      "ordinal": 391,
+      "name": "__win32kstub_NtGdiCreateClientObj"
+    },
+    {
+      "ordinal": 392,
+      "name": "__win32kstub_NtGdiCreateColorSpace"
+    },
+    {
+      "ordinal": 393,
+      "name": "__win32kstub_NtGdiCreateColorTransform"
+    },
+    {
+      "ordinal": 394,
+      "name": "__win32kstub_NtGdiCreateCompatibleBitmap"
+    },
+    {
+      "ordinal": 395,
+      "name": "__win32kstub_NtGdiCreateCompatibleDC"
+    },
+    {
+      "ordinal": 396,
+      "name": "__win32kstub_NtGdiCreateDIBBrush"
+    },
+    {
+      "ordinal": 397,
+      "name": "__win32kstub_NtGdiCreateDIBSection"
+    },
+    {
+      "ordinal": 398,
+      "name": "__win32kstub_NtGdiCreateDIBitmapInternal"
+    },
+    {
+      "ordinal": 399,
+      "name": "__win32kstub_NtGdiCreateEllipticRgn"
+    },
+    {
+      "ordinal": 400,
+      "name": "__win32kstub_NtGdiCreateHalftonePalette"
+    },
+    {
+      "ordinal": 401,
+      "name": "__win32kstub_NtGdiCreateHatchBrushInternal"
+    },
+    {
+      "ordinal": 402,
+      "name": "__win32kstub_NtGdiCreateMetafileDC"
+    },
+    {
+      "ordinal": 403,
+      "name": "__win32kstub_NtGdiCreateOPMProtectedOutput"
+    },
+    {
+      "ordinal": 404,
+      "name": "__win32kstub_NtGdiCreateOPMProtectedOutputs"
+    },
+    {
+      "ordinal": 405,
+      "name": "__win32kstub_NtGdiCreatePaletteInternal"
+    },
+    {
+      "ordinal": 406,
+      "name": "__win32kstub_NtGdiCreatePatternBrushInternal"
+    },
+    {
+      "ordinal": 407,
+      "name": "__win32kstub_NtGdiCreatePen"
+    },
+    {
+      "ordinal": 408,
+      "name": "__win32kstub_NtGdiCreateRectRgn"
+    },
+    {
+      "ordinal": 409,
+      "name": "__win32kstub_NtGdiCreateRoundRectRgn"
+    },
+    {
+      "ordinal": 410,
+      "name": "__win32kstub_NtGdiCreateServerMetaFile"
+    },
+    {
+      "ordinal": 411,
+      "name": "__win32kstub_NtGdiCreateSessionMappedDIBSection"
+    },
+    {
+      "ordinal": 412,
+      "name": "__win32kstub_NtGdiCreateSolidBrush"
+    },
+    {
+      "ordinal": 413,
+      "name": "__win32kstub_NtGdiDDCCIGetCapabilitiesString"
+    },
+    {
+      "ordinal": 414,
+      "name": "__win32kstub_NtGdiDDCCIGetCapabilitiesStringLength"
+    },
+    {
+      "ordinal": 415,
+      "name": "__win32kstub_NtGdiDDCCIGetTimingReport"
+    },
+    {
+      "ordinal": 416,
+      "name": "__win32kstub_NtGdiDDCCIGetVCPFeature"
+    },
+    {
+      "ordinal": 417,
+      "name": "__win32kstub_NtGdiDDCCISaveCurrentSettings"
+    },
+    {
+      "ordinal": 418,
+      "name": "__win32kstub_NtGdiDDCCISetVCPFeature"
+    },
+    {
+      "ordinal": 419,
+      "name": "__win32kstub_NtGdiDdCreateFullscreenSprite"
+    },
+    {
+      "ordinal": 420,
+      "name": "__win32kstub_NtGdiDdDDIAbandonSwapChain"
+    },
+    {
+      "ordinal": 421,
+      "name": "__win32kstub_NtGdiDdDDIAcquireKeyedMutex2"
+    },
+    {
+      "ordinal": 422,
+      "name": "__win32kstub_NtGdiDdDDIAcquireKeyedMutex"
+    },
+    {
+      "ordinal": 423,
+      "name": "__win32kstub_NtGdiDdDDIAcquireSwapChain"
+    },
+    {
+      "ordinal": 424,
+      "name": "__win32kstub_NtGdiDdDDIAddSurfaceToSwapChain"
+    },
+    {
+      "ordinal": 425,
+      "name": "__win32kstub_NtGdiDdDDIAdjustFullscreenGamma"
+    },
+    {
+      "ordinal": 426,
+      "name": "__win32kstub_NtGdiDdDDICacheHybridQueryValue"
+    },
+    {
+      "ordinal": 427,
+      "name": "__win32kstub_NtGdiDdDDIChangeVideoMemoryReservation"
+    },
+    {
+      "ordinal": 428,
+      "name": "__win32kstub_NtGdiDdDDICheckExclusiveOwnership"
+    },
+    {
+      "ordinal": 429,
+      "name": "__win32kstub_NtGdiDdDDICheckMonitorPowerState"
+    },
+    {
+      "ordinal": 430,
+      "name": "__win32kstub_NtGdiDdDDICheckMultiPlaneOverlaySupport2"
+    },
+    {
+      "ordinal": 431,
+      "name": "__win32kstub_NtGdiDdDDICheckMultiPlaneOverlaySupport3"
+    },
+    {
+      "ordinal": 432,
+      "name": "__win32kstub_NtGdiDdDDICheckMultiPlaneOverlaySupport"
+    },
+    {
+      "ordinal": 433,
+      "name": "__win32kstub_NtGdiDdDDICheckOcclusion"
+    },
+    {
+      "ordinal": 434,
+      "name": "__win32kstub_NtGdiDdDDICheckSharedResourceAccess"
+    },
+    {
+      "ordinal": 435,
+      "name": "__win32kstub_NtGdiDdDDICheckVidPnExclusiveOwnership"
+    },
+    {
+      "ordinal": 436,
+      "name": "__win32kstub_NtGdiDdDDICloseAdapter"
+    },
+    {
+      "ordinal": 437,
+      "name": "__win32kstub_NtGdiDdDDIConfigureSharedResource"
+    },
+    {
+      "ordinal": 438,
+      "name": "__win32kstub_NtGdiDdDDICreateAllocation"
+    },
+    {
+      "ordinal": 439,
+      "name": "__win32kstub_NtGdiDdDDICreateBundleObject"
+    },
+    {
+      "ordinal": 440,
+      "name": "__win32kstub_NtGdiDdDDICreateContext"
+    },
+    {
+      "ordinal": 441,
+      "name": "__win32kstub_NtGdiDdDDICreateContextVirtual"
+    },
+    {
+      "ordinal": 442,
+      "name": "__win32kstub_NtGdiDdDDICreateDCFromMemory"
+    },
+    {
+      "ordinal": 443,
+      "name": "__win32kstub_NtGdiDdDDICreateDevice"
+    },
+    {
+      "ordinal": 444,
+      "name": "__win32kstub_NtGdiDdDDICreateHwContext"
+    },
+    {
+      "ordinal": 445,
+      "name": "__win32kstub_NtGdiDdDDICreateHwQueue"
+    },
+    {
+      "ordinal": 446,
+      "name": "__win32kstub_NtGdiDdDDICreateKeyedMutex2"
+    },
+    {
+      "ordinal": 447,
+      "name": "__win32kstub_NtGdiDdDDICreateKeyedMutex"
+    },
+    {
+      "ordinal": 448,
+      "name": "__win32kstub_NtGdiDdDDICreateOutputDupl"
+    },
+    {
+      "ordinal": 449,
+      "name": "__win32kstub_NtGdiDdDDICreateOverlay"
+    },
+    {
+      "ordinal": 450,
+      "name": "__win32kstub_NtGdiDdDDICreatePagingQueue"
+    },
+    {
+      "ordinal": 451,
+      "name": "__win32kstub_NtGdiDdDDICreateProtectedSession"
+    },
+    {
+      "ordinal": 452,
+      "name": "__win32kstub_NtGdiDdDDICreateSwapChain"
+    },
+    {
+      "ordinal": 453,
+      "name": "__win32kstub_NtGdiDdDDICreateSynchronizationObject"
+    },
+    {
+      "ordinal": 454,
+      "name": "__win32kstub_NtGdiDdDDIDDisplayEnum"
+    },
+    {
+      "ordinal": 455,
+      "name": "__win32kstub_NtGdiDdDDIDestroyAllocation2"
+    },
+    {
+      "ordinal": 456,
+      "name": "__win32kstub_NtGdiDdDDIDestroyAllocation"
+    },
+    {
+      "ordinal": 457,
+      "name": "__win32kstub_NtGdiDdDDIDestroyContext"
+    },
+    {
+      "ordinal": 458,
+      "name": "__win32kstub_NtGdiDdDDIDestroyDCFromMemory"
+    },
+    {
+      "ordinal": 459,
+      "name": "__win32kstub_NtGdiDdDDIDestroyDevice"
+    },
+    {
+      "ordinal": 460,
+      "name": "__win32kstub_NtGdiDdDDIDestroyHwContext"
+    },
+    {
+      "ordinal": 461,
+      "name": "__win32kstub_NtGdiDdDDIDestroyHwQueue"
+    },
+    {
+      "ordinal": 462,
+      "name": "__win32kstub_NtGdiDdDDIDestroyKeyedMutex"
+    },
+    {
+      "ordinal": 463,
+      "name": "__win32kstub_NtGdiDdDDIDestroyOutputDupl"
+    },
+    {
+      "ordinal": 464,
+      "name": "__win32kstub_NtGdiDdDDIDestroyOverlay"
+    },
+    {
+      "ordinal": 465,
+      "name": "__win32kstub_NtGdiDdDDIDestroyPagingQueue"
+    },
+    {
+      "ordinal": 466,
+      "name": "__win32kstub_NtGdiDdDDIDestroyProtectedSession"
+    },
+    {
+      "ordinal": 467,
+      "name": "__win32kstub_NtGdiDdDDIDestroySynchronizationObject"
+    },
+    {
+      "ordinal": 468,
+      "name": "__win32kstub_NtGdiDdDDIDispMgrCreate"
+    },
+    {
+      "ordinal": 469,
+      "name": "__win32kstub_NtGdiDdDDIDispMgrSourceOperation"
+    },
+    {
+      "ordinal": 470,
+      "name": "__win32kstub_NtGdiDdDDIDispMgrTargetOperation"
+    },
+    {
+      "ordinal": 471,
+      "name": "__win32kstub_NtGdiDdDDIEnumAdapters2"
+    },
+    {
+      "ordinal": 472,
+      "name": "__win32kstub_NtGdiDdDDIEnumAdapters"
+    },
+    {
+      "ordinal": 473,
+      "name": "__win32kstub_NtGdiDdDDIEscape"
+    },
+    {
+      "ordinal": 474,
+      "name": "__win32kstub_NtGdiDdDDIEvict"
+    },
+    {
+      "ordinal": 475,
+      "name": "__win32kstub_NtGdiDdDDIExtractBundleObject"
+    },
+    {
+      "ordinal": 476,
+      "name": "__win32kstub_NtGdiDdDDIFlipOverlay"
+    },
+    {
+      "ordinal": 477,
+      "name": "__win32kstub_NtGdiDdDDIFlushHeapTransitions"
+    },
+    {
+      "ordinal": 478,
+      "name": "__win32kstub_NtGdiDdDDIFreeGpuVirtualAddress"
+    },
+    {
+      "ordinal": 479,
+      "name": "__win32kstub_NtGdiDdDDIGetAllocationPriority"
+    },
+    {
+      "ordinal": 480,
+      "name": "__win32kstub_NtGdiDdDDIGetCachedHybridQueryValue"
+    },
+    {
+      "ordinal": 481,
+      "name": "__win32kstub_NtGdiDdDDIGetContextInProcessSchedulingPriority"
+    },
+    {
+      "ordinal": 482,
+      "name": "__win32kstub_NtGdiDdDDIGetContextSchedulingPriority"
+    },
+    {
+      "ordinal": 483,
+      "name": "__win32kstub_NtGdiDdDDIGetDWMVerticalBlankEvent"
+    },
+    {
+      "ordinal": 484,
+      "name": "__win32kstub_NtGdiDdDDIGetDeviceState"
+    },
+    {
+      "ordinal": 485,
+      "name": "__win32kstub_NtGdiDdDDIGetDisplayModeList"
+    },
+    {
+      "ordinal": 486,
+      "name": "__win32kstub_NtGdiDdDDIGetMemoryBudgetTarget"
+    },
+    {
+      "ordinal": 487,
+      "name": "__win32kstub_NtGdiDdDDIGetMultiPlaneOverlayCaps"
+    },
+    {
+      "ordinal": 488,
+      "name": "__win32kstub_NtGdiDdDDIGetMultisampleMethodList"
+    },
+    {
+      "ordinal": 489,
+      "name": "__win32kstub_NtGdiDdDDIGetOverlayState"
+    },
+    {
+      "ordinal": 490,
+      "name": "__win32kstub_NtGdiDdDDIGetPostCompositionCaps"
+    },
+    {
+      "ordinal": 491,
+      "name": "__win32kstub_NtGdiDdDDIGetPresentHistory"
+    },
+    {
+      "ordinal": 492,
+      "name": "__win32kstub_NtGdiDdDDIGetPresentQueueEvent"
+    },
+    {
+      "ordinal": 493,
+      "name": "__win32kstub_NtGdiDdDDIGetProcessDeviceRemovalSupport"
+    },
+    {
+      "ordinal": 494,
+      "name": "__win32kstub_NtGdiDdDDIGetProcessSchedulingPriorityBand"
+    },
+    {
+      "ordinal": 495,
+      "name": "__win32kstub_NtGdiDdDDIGetProcessSchedulingPriorityClass"
+    },
+    {
+      "ordinal": 496,
+      "name": "__win32kstub_NtGdiDdDDIGetResourcePresentPrivateDriverData"
+    },
+    {
+      "ordinal": 497,
+      "name": "__win32kstub_NtGdiDdDDIGetRuntimeData"
+    },
+    {
+      "ordinal": 498,
+      "name": "__win32kstub_NtGdiDdDDIGetScanLine"
+    },
+    {
+      "ordinal": 499,
+      "name": "__win32kstub_NtGdiDdDDIGetSetSwapChainMetadata"
+    },
+    {
+      "ordinal": 500,
+      "name": "__win32kstub_NtGdiDdDDIGetSharedPrimaryHandle"
+    },
+    {
+      "ordinal": 501,
+      "name": "__win32kstub_NtGdiDdDDIGetSharedResourceAdapterLuid"
+    },
+    {
+      "ordinal": 502,
+      "name": "__win32kstub_NtGdiDdDDIGetSharedResourceAdapterLuidFlipManager"
+    },
+    {
+      "ordinal": 503,
+      "name": "__win32kstub_NtGdiDdDDIGetYieldPercentage"
+    },
+    {
+      "ordinal": 504,
+      "name": "__win32kstub_NtGdiDdDDIInvalidateActiveVidPn"
+    },
+    {
+      "ordinal": 505,
+      "name": "__win32kstub_NtGdiDdDDIInvalidateCache"
+    },
+    {
+      "ordinal": 506,
+      "name": "__win32kstub_NtGdiDdDDILock2"
+    },
+    {
+      "ordinal": 507,
+      "name": "__win32kstub_NtGdiDdDDILock"
+    },
+    {
+      "ordinal": 508,
+      "name": "__win32kstub_NtGdiDdDDIMakeResident"
+    },
+    {
+      "ordinal": 509,
+      "name": "__win32kstub_NtGdiDdDDIMapGpuVirtualAddress"
+    },
+    {
+      "ordinal": 510,
+      "name": "__win32kstub_NtGdiDdDDIMarkDeviceAsError"
+    },
+    {
+      "ordinal": 511,
+      "name": "__win32kstub_NtGdiDdDDINetDispGetNextChunkInfo"
+    },
+    {
+      "ordinal": 512,
+      "name": "__win32kstub_NtGdiDdDDINetDispQueryMiracastDisplayDeviceStatus"
+    },
+    {
+      "ordinal": 513,
+      "name": "__win32kstub_NtGdiDdDDINetDispQueryMiracastDisplayDeviceSupport"
+    },
+    {
+      "ordinal": 514,
+      "name": "__win32kstub_NtGdiDdDDINetDispStartMiracastDisplayDevice"
+    },
+    {
+      "ordinal": 515,
+      "name": "__win32kstub_NtGdiDdDDINetDispStopMiracastDisplayDevice"
+    },
+    {
+      "ordinal": 516,
+      "name": "__win32kstub_NtGdiDdDDINetDispStopSessions"
+    },
+    {
+      "ordinal": 517,
+      "name": "__win32kstub_NtGdiDdDDIOfferAllocations"
+    },
+    {
+      "ordinal": 518,
+      "name": "__win32kstub_NtGdiDdDDIOpenAdapterFromDeviceName"
+    },
+    {
+      "ordinal": 519,
+      "name": "__win32kstub_NtGdiDdDDIOpenAdapterFromHdc"
+    },
+    {
+      "ordinal": 520,
+      "name": "__win32kstub_NtGdiDdDDIOpenAdapterFromLuid"
+    },
+    {
+      "ordinal": 521,
+      "name": "__win32kstub_NtGdiDdDDIOpenBundleObjectNtHandleFromName"
+    },
+    {
+      "ordinal": 522,
+      "name": "__win32kstub_NtGdiDdDDIOpenKeyedMutex2"
+    },
+    {
+      "ordinal": 523,
+      "name": "__win32kstub_NtGdiDdDDIOpenKeyedMutex"
+    },
+    {
+      "ordinal": 524,
+      "name": "__win32kstub_NtGdiDdDDIOpenKeyedMutexFromNtHandle"
+    },
+    {
+      "ordinal": 525,
+      "name": "__win32kstub_NtGdiDdDDIOpenNtHandleFromName"
+    },
+    {
+      "ordinal": 526,
+      "name": "__win32kstub_NtGdiDdDDIOpenProtectedSessionFromNtHandle"
+    },
+    {
+      "ordinal": 527,
+      "name": "__win32kstub_NtGdiDdDDIOpenResource"
+    },
+    {
+      "ordinal": 528,
+      "name": "__win32kstub_NtGdiDdDDIOpenResourceFromNtHandle"
+    },
+    {
+      "ordinal": 529,
+      "name": "__win32kstub_NtGdiDdDDIOpenSwapChain"
+    },
+    {
+      "ordinal": 530,
+      "name": "__win32kstub_NtGdiDdDDIOpenSyncObjectFromNtHandle2"
+    },
+    {
+      "ordinal": 531,
+      "name": "__win32kstub_NtGdiDdDDIOpenSyncObjectFromNtHandle"
+    },
+    {
+      "ordinal": 532,
+      "name": "__win32kstub_NtGdiDdDDIOpenSyncObjectNtHandleFromName"
+    },
+    {
+      "ordinal": 533,
+      "name": "__win32kstub_NtGdiDdDDIOpenSynchronizationObject"
+    },
+    {
+      "ordinal": 534,
+      "name": "__win32kstub_NtGdiDdDDIOutputDuplGetFrameInfo"
+    },
+    {
+      "ordinal": 535,
+      "name": "__win32kstub_NtGdiDdDDIOutputDuplGetMetaData"
+    },
+    {
+      "ordinal": 536,
+      "name": "__win32kstub_NtGdiDdDDIOutputDuplGetPointerShapeData"
+    },
+    {
+      "ordinal": 537,
+      "name": "__win32kstub_NtGdiDdDDIOutputDuplPresent"
+    },
+    {
+      "ordinal": 538,
+      "name": "__win32kstub_NtGdiDdDDIOutputDuplReleaseFrame"
+    },
+    {
+      "ordinal": 539,
+      "name": "__win32kstub_NtGdiDdDDIPinDirectFlipResources"
+    },
+    {
+      "ordinal": 540,
+      "name": "__win32kstub_NtGdiDdDDIPollDisplayChildren"
+    },
+    {
+      "ordinal": 541,
+      "name": "__win32kstub_NtGdiDdDDIPresent"
+    },
+    {
+      "ordinal": 542,
+      "name": "__win32kstub_NtGdiDdDDIPresentMultiPlaneOverlay2"
+    },
+    {
+      "ordinal": 543,
+      "name": "__win32kstub_NtGdiDdDDIPresentMultiPlaneOverlay3"
+    },
+    {
+      "ordinal": 544,
+      "name": "__win32kstub_NtGdiDdDDIPresentMultiPlaneOverlay"
+    },
+    {
+      "ordinal": 545,
+      "name": "__win32kstub_NtGdiDdDDIPresentRedirected"
+    },
+    {
+      "ordinal": 546,
+      "name": "__win32kstub_NtGdiDdDDIQueryAdapterInfo"
+    },
+    {
+      "ordinal": 547,
+      "name": "__win32kstub_NtGdiDdDDIQueryAllocationResidency"
+    },
+    {
+      "ordinal": 548,
+      "name": "__win32kstub_NtGdiDdDDIQueryClockCalibration"
+    },
+    {
+      "ordinal": 549,
+      "name": "__win32kstub_NtGdiDdDDIQueryFSEBlock"
+    },
+    {
+      "ordinal": 550,
+      "name": "__win32kstub_NtGdiDdDDIQueryProcessOfferInfo"
+    },
+    {
+      "ordinal": 551,
+      "name": "__win32kstub_NtGdiDdDDIQueryProtectedSessionInfoFromNtHandle"
+    },
+    {
+      "ordinal": 552,
+      "name": "__win32kstub_NtGdiDdDDIQueryProtectedSessionStatus"
+    },
+    {
+      "ordinal": 553,
+      "name": "__win32kstub_NtGdiDdDDIQueryRemoteVidPnSourceFromGdiDisplayName"
+    },
+    {
+      "ordinal": 554,
+      "name": "__win32kstub_NtGdiDdDDIQueryResourceInfo"
+    },
+    {
+      "ordinal": 555,
+      "name": "__win32kstub_NtGdiDdDDIQueryResourceInfoFromNtHandle"
+    },
+    {
+      "ordinal": 556,
+      "name": "__win32kstub_NtGdiDdDDIQueryStatistics"
+    },
+    {
+      "ordinal": 557,
+      "name": "__win32kstub_NtGdiDdDDIQueryVidPnExclusiveOwnership"
+    },
+    {
+      "ordinal": 558,
+      "name": "__win32kstub_NtGdiDdDDIQueryVideoMemoryInfo"
+    },
+    {
+      "ordinal": 559,
+      "name": "__win32kstub_NtGdiDdDDIReclaimAllocations2"
+    },
+    {
+      "ordinal": 560,
+      "name": "__win32kstub_NtGdiDdDDIReclaimAllocations"
+    },
+    {
+      "ordinal": 561,
+      "name": "__win32kstub_NtGdiDdDDIReleaseKeyedMutex2"
+    },
+    {
+      "ordinal": 562,
+      "name": "__win32kstub_NtGdiDdDDIReleaseKeyedMutex"
+    },
+    {
+      "ordinal": 563,
+      "name": "__win32kstub_NtGdiDdDDIReleaseProcessVidPnSourceOwners"
+    },
+    {
+      "ordinal": 564,
+      "name": "__win32kstub_NtGdiDdDDIReleaseSwapChain"
+    },
+    {
+      "ordinal": 565,
+      "name": "__win32kstub_NtGdiDdDDIRemoveSurfaceFromSwapChain"
+    },
+    {
+      "ordinal": 566,
+      "name": "__win32kstub_NtGdiDdDDIRender"
+    },
+    {
+      "ordinal": 567,
+      "name": "__win32kstub_NtGdiDdDDIReserveGpuVirtualAddress"
+    },
+    {
+      "ordinal": 568,
+      "name": "__win32kstub_NtGdiDdDDISetAllocationPriority"
+    },
+    {
+      "ordinal": 569,
+      "name": "__win32kstub_NtGdiDdDDISetContextInProcessSchedulingPriority"
+    },
+    {
+      "ordinal": 570,
+      "name": "__win32kstub_NtGdiDdDDISetContextSchedulingPriority"
+    },
+    {
+      "ordinal": 571,
+      "name": "__win32kstub_NtGdiDdDDISetDisplayMode"
+    },
+    {
+      "ordinal": 572,
+      "name": "__win32kstub_NtGdiDdDDISetDisplayPrivateDriverFormat"
+    },
+    {
+      "ordinal": 573,
+      "name": "__win32kstub_NtGdiDdDDISetDodIndirectSwapchain"
+    },
+    {
+      "ordinal": 574,
+      "name": "__win32kstub_NtGdiDdDDISetFSEBlock"
+    },
+    {
+      "ordinal": 575,
+      "name": "__win32kstub_NtGdiDdDDISetGammaRamp"
+    },
+    {
+      "ordinal": 576,
+      "name": "__win32kstub_NtGdiDdDDISetHwProtectionTeardownRecovery"
+    },
+    {
+      "ordinal": 577,
+      "name": "__win32kstub_NtGdiDdDDISetMemoryBudgetTarget"
+    },
+    {
+      "ordinal": 578,
+      "name": "__win32kstub_NtGdiDdDDISetMonitorColorSpaceTransform"
+    },
+    {
+      "ordinal": 579,
+      "name": "__win32kstub_NtGdiDdDDISetProcessDeviceRemovalSupport"
+    },
+    {
+      "ordinal": 580,
+      "name": "__win32kstub_NtGdiDdDDISetProcessSchedulingPriorityBand"
+    },
+    {
+      "ordinal": 581,
+      "name": "__win32kstub_NtGdiDdDDISetProcessSchedulingPriorityClass"
+    },
+    {
+      "ordinal": 582,
+      "name": "__win32kstub_NtGdiDdDDISetQueuedLimit"
+    },
+    {
+      "ordinal": 583,
+      "name": "__win32kstub_NtGdiDdDDISetStablePowerState"
+    },
+    {
+      "ordinal": 584,
+      "name": "__win32kstub_NtGdiDdDDISetStereoEnabled"
+    },
+    {
+      "ordinal": 585,
+      "name": "__win32kstub_NtGdiDdDDISetSyncRefreshCountWaitTarget"
+    },
+    {
+      "ordinal": 586,
+      "name": "__win32kstub_NtGdiDdDDISetVidPnSourceHwProtection"
+    },
+    {
+      "ordinal": 587,
+      "name": "__win32kstub_NtGdiDdDDISetVidPnSourceOwner"
+    },
+    {
+      "ordinal": 588,
+      "name": "__win32kstub_NtGdiDdDDISetYieldPercentage"
+    },
+    {
+      "ordinal": 589,
+      "name": "__win32kstub_NtGdiDdDDIShareObjects"
+    },
+    {
+      "ordinal": 590,
+      "name": "__win32kstub_NtGdiDdDDISharedPrimaryLockNotification"
+    },
+    {
+      "ordinal": 591,
+      "name": "__win32kstub_NtGdiDdDDISharedPrimaryUnLockNotification"
+    },
+    {
+      "ordinal": 592,
+      "name": "__win32kstub_NtGdiDdDDISignalSynchronizationObject"
+    },
+    {
+      "ordinal": 593,
+      "name": "__win32kstub_NtGdiDdDDISignalSynchronizationObjectFromCpu"
+    },
+    {
+      "ordinal": 594,
+      "name": "__win32kstub_NtGdiDdDDISignalSynchronizationObjectFromGpu2"
+    },
+    {
+      "ordinal": 595,
+      "name": "__win32kstub_NtGdiDdDDISignalSynchronizationObjectFromGpu"
+    },
+    {
+      "ordinal": 596,
+      "name": "__win32kstub_NtGdiDdDDISubmitCommand"
+    },
+    {
+      "ordinal": 597,
+      "name": "__win32kstub_NtGdiDdDDISubmitCommandToHwQueue"
+    },
+    {
+      "ordinal": 598,
+      "name": "__win32kstub_NtGdiDdDDISubmitSignalSyncObjectsToHwQueue"
+    },
+    {
+      "ordinal": 599,
+      "name": "__win32kstub_NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue"
+    },
+    {
+      "ordinal": 600,
+      "name": "__win32kstub_NtGdiDdDDITrimProcessCommitment"
+    },
+    {
+      "ordinal": 601,
+      "name": "__win32kstub_NtGdiDdDDIUnOrderedPresentSwapChain"
+    },
+    {
+      "ordinal": 602,
+      "name": "__win32kstub_NtGdiDdDDIUnlock2"
+    },
+    {
+      "ordinal": 603,
+      "name": "__win32kstub_NtGdiDdDDIUnlock"
+    },
+    {
+      "ordinal": 604,
+      "name": "__win32kstub_NtGdiDdDDIUnpinDirectFlipResources"
+    },
+    {
+      "ordinal": 605,
+      "name": "__win32kstub_NtGdiDdDDIUpdateAllocationProperty"
+    },
+    {
+      "ordinal": 606,
+      "name": "__win32kstub_NtGdiDdDDIUpdateGpuVirtualAddress"
+    },
+    {
+      "ordinal": 607,
+      "name": "__win32kstub_NtGdiDdDDIUpdateOverlay"
+    },
+    {
+      "ordinal": 608,
+      "name": "__win32kstub_NtGdiDdDDIWaitForIdle"
+    },
+    {
+      "ordinal": 609,
+      "name": "__win32kstub_NtGdiDdDDIWaitForSynchronizationObject"
+    },
+    {
+      "ordinal": 610,
+      "name": "__win32kstub_NtGdiDdDDIWaitForSynchronizationObjectFromCpu"
+    },
+    {
+      "ordinal": 611,
+      "name": "__win32kstub_NtGdiDdDDIWaitForSynchronizationObjectFromGpu"
+    },
+    {
+      "ordinal": 612,
+      "name": "__win32kstub_NtGdiDdDDIWaitForVerticalBlankEvent2"
+    },
+    {
+      "ordinal": 613,
+      "name": "__win32kstub_NtGdiDdDDIWaitForVerticalBlankEvent"
+    },
+    {
+      "ordinal": 614,
+      "name": "__win32kstub_NtGdiDdDestroyFullscreenSprite"
+    },
+    {
+      "ordinal": 615,
+      "name": "__win32kstub_NtGdiDdNotifyFullscreenSpriteUpdate"
+    },
+    {
+      "ordinal": 616,
+      "name": "__win32kstub_NtGdiDdQueryVisRgnUniqueness"
+    },
+    {
+      "ordinal": 617,
+      "name": "__win32kstub_NtGdiDeleteClientObj"
+    },
+    {
+      "ordinal": 618,
+      "name": "__win32kstub_NtGdiDeleteColorSpace"
+    },
+    {
+      "ordinal": 619,
+      "name": "__win32kstub_NtGdiDeleteColorTransform"
+    },
+    {
+      "ordinal": 620,
+      "name": "__win32kstub_NtGdiDeleteObjectApp"
+    },
+    {
+      "ordinal": 621,
+      "name": "__win32kstub_NtGdiDescribePixelFormat"
+    },
+    {
+      "ordinal": 622,
+      "name": "__win32kstub_NtGdiDestroyOPMProtectedOutput"
+    },
+    {
+      "ordinal": 623,
+      "name": "__win32kstub_NtGdiDestroyPhysicalMonitor"
+    },
+    {
+      "ordinal": 624,
+      "name": "__win32kstub_NtGdiDoBanding"
+    },
+    {
+      "ordinal": 625,
+      "name": "__win32kstub_NtGdiDoPalette"
+    },
+    {
+      "ordinal": 626,
+      "name": "__win32kstub_NtGdiDrawEscape"
+    },
+    {
+      "ordinal": 627,
+      "name": "__win32kstub_NtGdiDrawStream"
+    },
+    {
+      "ordinal": 628,
+      "name": "__win32kstub_NtGdiDwmCreatedBitmapRemotingOutput"
+    },
+    {
+      "ordinal": 629,
+      "name": "__win32kstub_NtGdiEllipse"
+    },
+    {
+      "ordinal": 630,
+      "name": "__win32kstub_NtGdiEnableEudc"
+    },
+    {
+      "ordinal": 631,
+      "name": "__win32kstub_NtGdiEndDoc"
+    },
+    {
+      "ordinal": 632,
+      "name": "__win32kstub_NtGdiEndGdiRendering"
+    },
+    {
+      "ordinal": 633,
+      "name": "__win32kstub_NtGdiEndPage"
+    },
+    {
+      "ordinal": 634,
+      "name": "__win32kstub_NtGdiEndPath"
+    },
+    {
+      "ordinal": 635,
+      "name": "__win32kstub_NtGdiEngAlphaBlend"
+    },
+    {
+      "ordinal": 636,
+      "name": "__win32kstub_NtGdiEngAssociateSurface"
+    },
+    {
+      "ordinal": 637,
+      "name": "__win32kstub_NtGdiEngBitBlt"
+    },
+    {
+      "ordinal": 638,
+      "name": "__win32kstub_NtGdiEngCheckAbort"
+    },
+    {
+      "ordinal": 639,
+      "name": "__win32kstub_NtGdiEngComputeGlyphSet"
+    },
+    {
+      "ordinal": 640,
+      "name": "__win32kstub_NtGdiEngCopyBits"
+    },
+    {
+      "ordinal": 641,
+      "name": "__win32kstub_NtGdiEngCreateBitmap"
+    },
+    {
+      "ordinal": 642,
+      "name": "__win32kstub_NtGdiEngCreateClip"
+    },
+    {
+      "ordinal": 643,
+      "name": "__win32kstub_NtGdiEngCreateDeviceBitmap"
+    },
+    {
+      "ordinal": 644,
+      "name": "__win32kstub_NtGdiEngCreateDeviceSurface"
+    },
+    {
+      "ordinal": 645,
+      "name": "__win32kstub_NtGdiEngCreatePalette"
+    },
+    {
+      "ordinal": 646,
+      "name": "__win32kstub_NtGdiEngDeleteClip"
+    },
+    {
+      "ordinal": 647,
+      "name": "__win32kstub_NtGdiEngDeletePalette"
+    },
+    {
+      "ordinal": 648,
+      "name": "__win32kstub_NtGdiEngDeletePath"
+    },
+    {
+      "ordinal": 649,
+      "name": "__win32kstub_NtGdiEngDeleteSurface"
+    },
+    {
+      "ordinal": 650,
+      "name": "__win32kstub_NtGdiEngEraseSurface"
+    },
+    {
+      "ordinal": 651,
+      "name": "__win32kstub_NtGdiEngFillPath"
+    },
+    {
+      "ordinal": 652,
+      "name": "__win32kstub_NtGdiEngGradientFill"
+    },
+    {
+      "ordinal": 653,
+      "name": "__win32kstub_NtGdiEngLineTo"
+    },
+    {
+      "ordinal": 654,
+      "name": "__win32kstub_NtGdiEngLockSurface"
+    },
+    {
+      "ordinal": 655,
+      "name": "__win32kstub_NtGdiEngMarkBandingSurface"
+    },
+    {
+      "ordinal": 656,
+      "name": "__win32kstub_NtGdiEngPaint"
+    },
+    {
+      "ordinal": 657,
+      "name": "__win32kstub_NtGdiEngPlgBlt"
+    },
+    {
+      "ordinal": 658,
+      "name": "__win32kstub_NtGdiEngStretchBlt"
+    },
+    {
+      "ordinal": 659,
+      "name": "__win32kstub_NtGdiEngStretchBltROP"
+    },
+    {
+      "ordinal": 660,
+      "name": "__win32kstub_NtGdiEngStrokeAndFillPath"
+    },
+    {
+      "ordinal": 661,
+      "name": "__win32kstub_NtGdiEngStrokePath"
+    },
+    {
+      "ordinal": 662,
+      "name": "__win32kstub_NtGdiEngTextOut"
+    },
+    {
+      "ordinal": 663,
+      "name": "__win32kstub_NtGdiEngTransparentBlt"
+    },
+    {
+      "ordinal": 664,
+      "name": "__win32kstub_NtGdiEngUnlockSurface"
+    },
+    {
+      "ordinal": 665,
+      "name": "__win32kstub_NtGdiEnsureDpiDepDefaultGuiFontForPlateau"
+    },
+    {
+      "ordinal": 666,
+      "name": "__win32kstub_NtGdiEnumFonts"
+    },
+    {
+      "ordinal": 667,
+      "name": "__win32kstub_NtGdiEnumObjects"
+    },
+    {
+      "ordinal": 668,
+      "name": "__win32kstub_NtGdiEqualRgn"
+    },
+    {
+      "ordinal": 669,
+      "name": "__win32kstub_NtGdiEudcLoadUnloadLink"
+    },
+    {
+      "ordinal": 670,
+      "name": "__win32kstub_NtGdiExcludeClipRect"
+    },
+    {
+      "ordinal": 671,
+      "name": "__win32kstub_NtGdiExtCreatePen"
+    },
+    {
+      "ordinal": 672,
+      "name": "__win32kstub_NtGdiExtCreateRegion"
+    },
+    {
+      "ordinal": 673,
+      "name": "__win32kstub_NtGdiExtEscape"
+    },
+    {
+      "ordinal": 674,
+      "name": "__win32kstub_NtGdiExtFloodFill"
+    },
+    {
+      "ordinal": 675,
+      "name": "__win32kstub_NtGdiExtGetObjectW"
+    },
+    {
+      "ordinal": 676,
+      "name": "__win32kstub_NtGdiExtSelectClipRgn"
+    },
+    {
+      "ordinal": 677,
+      "name": "__win32kstub_NtGdiExtTextOutW"
+    },
+    {
+      "ordinal": 678,
+      "name": "__win32kstub_NtGdiFONTOBJ_cGetAllGlyphHandles"
+    },
+    {
+      "ordinal": 679,
+      "name": "__win32kstub_NtGdiFONTOBJ_cGetGlyphs"
+    },
+    {
+      "ordinal": 680,
+      "name": "__win32kstub_NtGdiFONTOBJ_pQueryGlyphAttrs"
+    },
+    {
+      "ordinal": 681,
+      "name": "__win32kstub_NtGdiFONTOBJ_pfdg"
+    },
+    {
+      "ordinal": 682,
+      "name": "__win32kstub_NtGdiFONTOBJ_pifi"
+    },
+    {
+      "ordinal": 683,
+      "name": "__win32kstub_NtGdiFONTOBJ_pvTrueTypeFontFile"
+    },
+    {
+      "ordinal": 684,
+      "name": "__win32kstub_NtGdiFONTOBJ_pxoGetXform"
+    },
+    {
+      "ordinal": 685,
+      "name": "__win32kstub_NtGdiFONTOBJ_vGetInfo"
+    },
+    {
+      "ordinal": 686,
+      "name": "__win32kstub_NtGdiFillPath"
+    },
+    {
+      "ordinal": 687,
+      "name": "__win32kstub_NtGdiFillRgn"
+    },
+    {
+      "ordinal": 688,
+      "name": "__win32kstub_NtGdiFlattenPath"
+    },
+    {
+      "ordinal": 689,
+      "name": "__win32kstub_NtGdiFlush"
+    },
+    {
+      "ordinal": 690,
+      "name": "__win32kstub_NtGdiFontIsLinked"
+    },
+    {
+      "ordinal": 691,
+      "name": "__win32kstub_NtGdiForceUFIMapping"
+    },
+    {
+      "ordinal": 692,
+      "name": "__win32kstub_NtGdiFrameRgn"
+    },
+    {
+      "ordinal": 693,
+      "name": "__win32kstub_NtGdiFullscreenControl"
+    },
+    {
+      "ordinal": 694,
+      "name": "__win32kstub_NtGdiGetAndSetDCDword"
+    },
+    {
+      "ordinal": 695,
+      "name": "__win32kstub_NtGdiGetAppClipBox"
+    },
+    {
+      "ordinal": 696,
+      "name": "__win32kstub_NtGdiGetAppliedDeviceGammaRamp"
+    },
+    {
+      "ordinal": 697,
+      "name": "__win32kstub_NtGdiGetBitmapBits"
+    },
+    {
+      "ordinal": 698,
+      "name": "__win32kstub_NtGdiGetBitmapDimension"
+    },
+    {
+      "ordinal": 699,
+      "name": "__win32kstub_NtGdiGetBitmapDpiScaleValue"
+    },
+    {
+      "ordinal": 700,
+      "name": "__win32kstub_NtGdiGetBoundsRect"
+    },
+    {
+      "ordinal": 701,
+      "name": "__win32kstub_NtGdiGetCOPPCompatibleOPMInformation"
+    },
+    {
+      "ordinal": 702,
+      "name": "__win32kstub_NtGdiGetCertificate"
+    },
+    {
+      "ordinal": 703,
+      "name": "__win32kstub_NtGdiGetCertificateByHandle"
+    },
+    {
+      "ordinal": 704,
+      "name": "__win32kstub_NtGdiGetCertificateSize"
+    },
+    {
+      "ordinal": 705,
+      "name": "__win32kstub_NtGdiGetCertificateSizeByHandle"
+    },
+    {
+      "ordinal": 706,
+      "name": "__win32kstub_NtGdiGetCharABCWidthsW"
+    },
+    {
+      "ordinal": 707,
+      "name": "__win32kstub_NtGdiGetCharSet"
+    },
+    {
+      "ordinal": 708,
+      "name": "__win32kstub_NtGdiGetCharWidthInfo"
+    },
+    {
+      "ordinal": 709,
+      "name": "__win32kstub_NtGdiGetCharWidthW"
+    },
+    {
+      "ordinal": 710,
+      "name": "__win32kstub_NtGdiGetCharacterPlacementW"
+    },
+    {
+      "ordinal": 711,
+      "name": "__win32kstub_NtGdiGetColorAdjustment"
+    },
+    {
+      "ordinal": 712,
+      "name": "__win32kstub_NtGdiGetColorSpaceforBitmap"
+    },
+    {
+      "ordinal": 713,
+      "name": "__win32kstub_NtGdiGetCurrentDpiInfo"
+    },
+    {
+      "ordinal": 714,
+      "name": "__win32kstub_NtGdiGetDCDpiScaleValue"
+    },
+    {
+      "ordinal": 715,
+      "name": "__win32kstub_NtGdiGetDCDword"
+    },
+    {
+      "ordinal": 716,
+      "name": "__win32kstub_NtGdiGetDCObject"
+    },
+    {
+      "ordinal": 717,
+      "name": "__win32kstub_NtGdiGetDCPoint"
+    },
+    {
+      "ordinal": 718,
+      "name": "__win32kstub_NtGdiGetDCforBitmap"
+    },
+    {
+      "ordinal": 719,
+      "name": "__win32kstub_NtGdiGetDIBitsInternal"
+    },
+    {
+      "ordinal": 720,
+      "name": "__win32kstub_NtGdiGetDeviceCaps"
+    },
+    {
+      "ordinal": 721,
+      "name": "__win32kstub_NtGdiGetDeviceCapsAll"
+    },
+    {
+      "ordinal": 722,
+      "name": "__win32kstub_NtGdiGetDeviceGammaRamp"
+    },
+    {
+      "ordinal": 723,
+      "name": "__win32kstub_NtGdiGetDeviceWidth"
+    },
+    {
+      "ordinal": 724,
+      "name": "__win32kstub_NtGdiGetDhpdev"
+    },
+    {
+      "ordinal": 725,
+      "name": "__win32kstub_NtGdiGetETM"
+    },
+    {
+      "ordinal": 726,
+      "name": "__win32kstub_NtGdiGetEmbUFI"
+    },
+    {
+      "ordinal": 727,
+      "name": "__win32kstub_NtGdiGetEmbedFonts"
+    },
+    {
+      "ordinal": 728,
+      "name": "__win32kstub_NtGdiGetEntry"
+    },
+    {
+      "ordinal": 729,
+      "name": "__win32kstub_NtGdiGetEudcTimeStampEx"
+    },
+    {
+      "ordinal": 730,
+      "name": "__win32kstub_NtGdiGetFontData"
+    },
+    {
+      "ordinal": 731,
+      "name": "__win32kstub_NtGdiGetFontFileData"
+    },
+    {
+      "ordinal": 732,
+      "name": "__win32kstub_NtGdiGetFontFileInfo"
+    },
+    {
+      "ordinal": 733,
+      "name": "__win32kstub_NtGdiGetFontResourceInfoInternalW"
+    },
+    {
+      "ordinal": 734,
+      "name": "__win32kstub_NtGdiGetFontUnicodeRanges"
+    },
+    {
+      "ordinal": 735,
+      "name": "__win32kstub_NtGdiGetGammaRampCapability"
+    },
+    {
+      "ordinal": 736,
+      "name": "__win32kstub_NtGdiGetGlyphIndicesW"
+    },
+    {
+      "ordinal": 737,
+      "name": "__win32kstub_NtGdiGetGlyphIndicesWInternal"
+    },
+    {
+      "ordinal": 738,
+      "name": "__win32kstub_NtGdiGetGlyphOutline"
+    },
+    {
+      "ordinal": 739,
+      "name": "__win32kstub_NtGdiGetKerningPairs"
+    },
+    {
+      "ordinal": 740,
+      "name": "__win32kstub_NtGdiGetLinkedUFIs"
+    },
+    {
+      "ordinal": 741,
+      "name": "__win32kstub_NtGdiGetMiterLimit"
+    },
+    {
+      "ordinal": 742,
+      "name": "__win32kstub_NtGdiGetMonitorID"
+    },
+    {
+      "ordinal": 743,
+      "name": "__win32kstub_NtGdiGetNearestColor"
+    },
+    {
+      "ordinal": 744,
+      "name": "__win32kstub_NtGdiGetNearestPaletteIndex"
+    },
+    {
+      "ordinal": 745,
+      "name": "__win32kstub_NtGdiGetNumberOfPhysicalMonitors"
+    },
+    {
+      "ordinal": 746,
+      "name": "__win32kstub_NtGdiGetOPMInformation"
+    },
+    {
+      "ordinal": 747,
+      "name": "__win32kstub_NtGdiGetOPMRandomNumber"
+    },
+    {
+      "ordinal": 748,
+      "name": "__win32kstub_NtGdiGetObjectBitmapHandle"
+    },
+    {
+      "ordinal": 749,
+      "name": "__win32kstub_NtGdiGetOutlineTextMetricsInternalW"
+    },
+    {
+      "ordinal": 750,
+      "name": "__win32kstub_NtGdiGetPath"
+    },
+    {
+      "ordinal": 751,
+      "name": "__win32kstub_NtGdiGetPerBandInfo"
+    },
+    {
+      "ordinal": 752,
+      "name": "__win32kstub_NtGdiGetPhysicalMonitorDescription"
+    },
+    {
+      "ordinal": 753,
+      "name": "__win32kstub_NtGdiGetPhysicalMonitors"
+    },
+    {
+      "ordinal": 754,
+      "name": "__win32kstub_NtGdiGetPixel"
+    },
+    {
+      "ordinal": 755,
+      "name": "__win32kstub_NtGdiGetProcessSessionFonts"
+    },
+    {
+      "ordinal": 756,
+      "name": "__win32kstub_NtGdiGetPublicFontTableChangeCookie"
+    },
+    {
+      "ordinal": 757,
+      "name": "__win32kstub_NtGdiGetRandomRgn"
+    },
+    {
+      "ordinal": 758,
+      "name": "__win32kstub_NtGdiGetRasterizerCaps"
+    },
+    {
+      "ordinal": 759,
+      "name": "__win32kstub_NtGdiGetRealizationInfo"
+    },
+    {
+      "ordinal": 760,
+      "name": "__win32kstub_NtGdiGetRegionData"
+    },
+    {
+      "ordinal": 761,
+      "name": "__win32kstub_NtGdiGetRgnBox"
+    },
+    {
+      "ordinal": 762,
+      "name": "__win32kstub_NtGdiGetServerMetaFileBits"
+    },
+    {
+      "ordinal": 763,
+      "name": "__win32kstub_NtGdiGetSpoolMessage"
+    },
+    {
+      "ordinal": 764,
+      "name": "__win32kstub_NtGdiGetStats"
+    },
+    {
+      "ordinal": 765,
+      "name": "__win32kstub_NtGdiGetStringBitmapW"
+    },
+    {
+      "ordinal": 766,
+      "name": "__win32kstub_NtGdiGetSuggestedOPMProtectedOutputArraySize"
+    },
+    {
+      "ordinal": 767,
+      "name": "__win32kstub_NtGdiGetSystemPaletteUse"
+    },
+    {
+      "ordinal": 768,
+      "name": "__win32kstub_NtGdiGetTextCharsetInfo"
+    },
+    {
+      "ordinal": 769,
+      "name": "__win32kstub_NtGdiGetTextExtent"
+    },
+    {
+      "ordinal": 770,
+      "name": "__win32kstub_NtGdiGetTextExtentExW"
+    },
+    {
+      "ordinal": 771,
+      "name": "__win32kstub_NtGdiGetTextFaceW"
+    },
+    {
+      "ordinal": 772,
+      "name": "__win32kstub_NtGdiGetTextMetricsW"
+    },
+    {
+      "ordinal": 773,
+      "name": "__win32kstub_NtGdiGetTransform"
+    },
+    {
+      "ordinal": 774,
+      "name": "__win32kstub_NtGdiGetUFI"
+    },
+    {
+      "ordinal": 775,
+      "name": "__win32kstub_NtGdiGetUFIPathname"
+    },
+    {
+      "ordinal": 776,
+      "name": "__win32kstub_NtGdiGetWidthTable"
+    },
+    {
+      "ordinal": 777,
+      "name": "__win32kstub_NtGdiGradientFill"
+    },
+    {
+      "ordinal": 778,
+      "name": "__win32kstub_NtGdiHLSurfGetInformation"
+    },
+    {
+      "ordinal": 779,
+      "name": "__win32kstub_NtGdiHLSurfSetInformation"
+    },
+    {
+      "ordinal": 780,
+      "name": "__win32kstub_NtGdiHT_Get8BPPFormatPalette"
+    },
+    {
+      "ordinal": 781,
+      "name": "__win32kstub_NtGdiHT_Get8BPPMaskPalette"
+    },
+    {
+      "ordinal": 782,
+      "name": "__win32kstub_NtGdiHfontCreate"
+    },
+    {
+      "ordinal": 783,
+      "name": "__win32kstub_NtGdiIcmBrushInfo"
+    },
+    {
+      "ordinal": 784,
+      "name": "__win32kstub_NtGdiInit"
+    },
+    {
+      "ordinal": 785,
+      "name": "__win32kstub_NtGdiInitSpool"
+    },
+    {
+      "ordinal": 786,
+      "name": "__win32kstub_NtGdiIntersectClipRect"
+    },
+    {
+      "ordinal": 787,
+      "name": "__win32kstub_NtGdiInvertRgn"
+    },
+    {
+      "ordinal": 788,
+      "name": "__win32kstub_NtGdiLineTo"
+    },
+    {
+      "ordinal": 789,
+      "name": "__win32kstub_NtGdiMakeFontDir"
+    },
+    {
+      "ordinal": 790,
+      "name": "__win32kstub_NtGdiMakeInfoDC"
+    },
+    {
+      "ordinal": 791,
+      "name": "__win32kstub_NtGdiMakeObjectUnXferable"
+    },
+    {
+      "ordinal": 792,
+      "name": "__win32kstub_NtGdiMakeObjectXferable"
+    },
+    {
+      "ordinal": 793,
+      "name": "__win32kstub_NtGdiMaskBlt"
+    },
+    {
+      "ordinal": 794,
+      "name": "__win32kstub_NtGdiMirrorWindowOrg"
+    },
+    {
+      "ordinal": 795,
+      "name": "__win32kstub_NtGdiModifyWorldTransform"
+    },
+    {
+      "ordinal": 796,
+      "name": "__win32kstub_NtGdiMonoBitmap"
+    },
+    {
+      "ordinal": 797,
+      "name": "__win32kstub_NtGdiMoveTo"
+    },
+    {
+      "ordinal": 798,
+      "name": "__win32kstub_NtGdiOffsetClipRgn"
+    },
+    {
+      "ordinal": 799,
+      "name": "__win32kstub_NtGdiOffsetRgn"
+    },
+    {
+      "ordinal": 800,
+      "name": "__win32kstub_NtGdiOpenDCW"
+    },
+    {
+      "ordinal": 801,
+      "name": "__win32kstub_NtGdiPATHOBJ_bEnum"
+    },
+    {
+      "ordinal": 802,
+      "name": "__win32kstub_NtGdiPATHOBJ_bEnumClipLines"
+    },
+    {
+      "ordinal": 803,
+      "name": "__win32kstub_NtGdiPATHOBJ_vEnumStart"
+    },
+    {
+      "ordinal": 804,
+      "name": "__win32kstub_NtGdiPATHOBJ_vEnumStartClipLines"
+    },
+    {
+      "ordinal": 805,
+      "name": "__win32kstub_NtGdiPATHOBJ_vGetBounds"
+    },
+    {
+      "ordinal": 806,
+      "name": "__win32kstub_NtGdiPatBlt"
+    },
+    {
+      "ordinal": 807,
+      "name": "__win32kstub_NtGdiPathToRegion"
+    },
+    {
+      "ordinal": 808,
+      "name": "__win32kstub_NtGdiPlgBlt"
+    },
+    {
+      "ordinal": 809,
+      "name": "__win32kstub_NtGdiPolyDraw"
+    },
+    {
+      "ordinal": 810,
+      "name": "__win32kstub_NtGdiPolyPatBlt"
+    },
+    {
+      "ordinal": 811,
+      "name": "__win32kstub_NtGdiPolyPolyDraw"
+    },
+    {
+      "ordinal": 812,
+      "name": "__win32kstub_NtGdiPolyTextOutW"
+    },
+    {
+      "ordinal": 813,
+      "name": "__win32kstub_NtGdiPtInRegion"
+    },
+    {
+      "ordinal": 814,
+      "name": "__win32kstub_NtGdiPtVisible"
+    },
+    {
+      "ordinal": 815,
+      "name": "__win32kstub_NtGdiQueryFontAssocInfo"
+    },
+    {
+      "ordinal": 816,
+      "name": "__win32kstub_NtGdiQueryFonts"
+    },
+    {
+      "ordinal": 817,
+      "name": "__win32kstub_NtGdiRectInRegion"
+    },
+    {
+      "ordinal": 818,
+      "name": "__win32kstub_NtGdiRectVisible"
+    },
+    {
+      "ordinal": 819,
+      "name": "__win32kstub_NtGdiRectangle"
+    },
+    {
+      "ordinal": 820,
+      "name": "__win32kstub_NtGdiRemoveFontMemResourceEx"
+    },
+    {
+      "ordinal": 821,
+      "name": "__win32kstub_NtGdiRemoveFontResourceW"
+    },
+    {
+      "ordinal": 822,
+      "name": "__win32kstub_NtGdiRemoveMergeFont"
+    },
+    {
+      "ordinal": 823,
+      "name": "__win32kstub_NtGdiResetDC"
+    },
+    {
+      "ordinal": 824,
+      "name": "__win32kstub_NtGdiResizePalette"
+    },
+    {
+      "ordinal": 825,
+      "name": "__win32kstub_NtGdiRestoreDC"
+    },
+    {
+      "ordinal": 826,
+      "name": "__win32kstub_NtGdiRoundRect"
+    },
+    {
+      "ordinal": 827,
+      "name": "__win32kstub_NtGdiSTROBJ_bEnum"
+    },
+    {
+      "ordinal": 828,
+      "name": "__win32kstub_NtGdiSTROBJ_bEnumPositionsOnly"
+    },
+    {
+      "ordinal": 829,
+      "name": "__win32kstub_NtGdiSTROBJ_bGetAdvanceWidths"
+    },
+    {
+      "ordinal": 830,
+      "name": "__win32kstub_NtGdiSTROBJ_dwGetCodePage"
+    },
+    {
+      "ordinal": 831,
+      "name": "__win32kstub_NtGdiSTROBJ_vEnumStart"
+    },
+    {
+      "ordinal": 832,
+      "name": "__win32kstub_NtGdiSaveDC"
+    },
+    {
+      "ordinal": 833,
+      "name": "__win32kstub_NtGdiScaleRgn"
+    },
+    {
+      "ordinal": 834,
+      "name": "__win32kstub_NtGdiScaleValues"
+    },
+    {
+      "ordinal": 835,
+      "name": "__win32kstub_NtGdiScaleViewportExtEx"
+    },
+    {
+      "ordinal": 836,
+      "name": "__win32kstub_NtGdiScaleWindowExtEx"
+    },
+    {
+      "ordinal": 837,
+      "name": "__win32kstub_NtGdiSelectBitmap"
+    },
+    {
+      "ordinal": 838,
+      "name": "__win32kstub_NtGdiSelectBrush"
+    },
+    {
+      "ordinal": 839,
+      "name": "__win32kstub_NtGdiSelectClipPath"
+    },
+    {
+      "ordinal": 840,
+      "name": "__win32kstub_NtGdiSelectFont"
+    },
+    {
+      "ordinal": 841,
+      "name": "__win32kstub_NtGdiSelectPen"
+    },
+    {
+      "ordinal": 842,
+      "name": "__win32kstub_NtGdiSetBitmapAttributes"
+    },
+    {
+      "ordinal": 843,
+      "name": "__win32kstub_NtGdiSetBitmapBits"
+    },
+    {
+      "ordinal": 844,
+      "name": "__win32kstub_NtGdiSetBitmapDimension"
+    },
+    {
+      "ordinal": 845,
+      "name": "__win32kstub_NtGdiSetBoundsRect"
+    },
+    {
+      "ordinal": 846,
+      "name": "__win32kstub_NtGdiSetBrushAttributes"
+    },
+    {
+      "ordinal": 847,
+      "name": "__win32kstub_NtGdiSetBrushOrg"
+    },
+    {
+      "ordinal": 848,
+      "name": "__win32kstub_NtGdiSetColorAdjustment"
+    },
+    {
+      "ordinal": 849,
+      "name": "__win32kstub_NtGdiSetColorSpace"
+    },
+    {
+      "ordinal": 850,
+      "name": "__win32kstub_NtGdiSetDIBitsToDeviceInternal"
+    },
+    {
+      "ordinal": 851,
+      "name": "__win32kstub_NtGdiSetDeviceGammaRamp"
+    },
+    {
+      "ordinal": 852,
+      "name": "__win32kstub_NtGdiSetFontEnumeration"
+    },
+    {
+      "ordinal": 853,
+      "name": "__win32kstub_NtGdiSetFontXform"
+    },
+    {
+      "ordinal": 854,
+      "name": "__win32kstub_NtGdiSetIcmMode"
+    },
+    {
+      "ordinal": 855,
+      "name": "__win32kstub_NtGdiSetLayout"
+    },
+    {
+      "ordinal": 856,
+      "name": "__win32kstub_NtGdiSetLinkedUFIs"
+    },
+    {
+      "ordinal": 857,
+      "name": "__win32kstub_NtGdiSetMagicColors"
+    },
+    {
+      "ordinal": 858,
+      "name": "__win32kstub_NtGdiSetMetaRgn"
+    },
+    {
+      "ordinal": 859,
+      "name": "__win32kstub_NtGdiSetMiterLimit"
+    },
+    {
+      "ordinal": 860,
+      "name": "__win32kstub_NtGdiSetOPMSigningKeyAndSequenceNumbers"
+    },
+    {
+      "ordinal": 861,
+      "name": "__win32kstub_NtGdiSetPUMPDOBJ"
+    },
+    {
+      "ordinal": 862,
+      "name": "__win32kstub_NtGdiSetPixel"
+    },
+    {
+      "ordinal": 863,
+      "name": "__win32kstub_NtGdiSetPixelFormat"
+    },
+    {
+      "ordinal": 864,
+      "name": "__win32kstub_NtGdiSetPrivateDeviceGammaRamp"
+    },
+    {
+      "ordinal": 865,
+      "name": "__win32kstub_NtGdiSetRectRgn"
+    },
+    {
+      "ordinal": 866,
+      "name": "__win32kstub_NtGdiSetSizeDevice"
+    },
+    {
+      "ordinal": 867,
+      "name": "__win32kstub_NtGdiSetSystemPaletteUse"
+    },
+    {
+      "ordinal": 868,
+      "name": "__win32kstub_NtGdiSetTextJustification"
+    },
+    {
+      "ordinal": 869,
+      "name": "__win32kstub_NtGdiSetUMPDSandboxState"
+    },
+    {
+      "ordinal": 870,
+      "name": "__win32kstub_NtGdiSetVirtualResolution"
+    },
+    {
+      "ordinal": 871,
+      "name": "__win32kstub_NtGdiStartDoc"
+    },
+    {
+      "ordinal": 872,
+      "name": "__win32kstub_NtGdiStartPage"
+    },
+    {
+      "ordinal": 873,
+      "name": "__win32kstub_NtGdiStretchBlt"
+    },
+    {
+      "ordinal": 874,
+      "name": "__win32kstub_NtGdiStretchDIBitsInternal"
+    },
+    {
+      "ordinal": 875,
+      "name": "__win32kstub_NtGdiStrokeAndFillPath"
+    },
+    {
+      "ordinal": 876,
+      "name": "__win32kstub_NtGdiStrokePath"
+    },
+    {
+      "ordinal": 877,
+      "name": "__win32kstub_NtGdiSwapBuffers"
+    },
+    {
+      "ordinal": 878,
+      "name": "__win32kstub_NtGdiTransformPoints"
+    },
+    {
+      "ordinal": 879,
+      "name": "__win32kstub_NtGdiTransparentBlt"
+    },
+    {
+      "ordinal": 880,
+      "name": "__win32kstub_NtGdiUMPDEngFreeUserMem"
+    },
+    {
+      "ordinal": 881,
+      "name": "__win32kstub_NtGdiUnloadPrinterDriver"
+    },
+    {
+      "ordinal": 882,
+      "name": "__win32kstub_NtGdiUnmapMemFont"
+    },
+    {
+      "ordinal": 883,
+      "name": "__win32kstub_NtGdiUnrealizeObject"
+    },
+    {
+      "ordinal": 884,
+      "name": "__win32kstub_NtGdiUpdateColors"
+    },
+    {
+      "ordinal": 885,
+      "name": "__win32kstub_NtGdiUpdateTransform"
+    },
+    {
+      "ordinal": 886,
+      "name": "__win32kstub_NtGdiWidenPath"
+    },
+    {
+      "ordinal": 887,
+      "name": "__win32kstub_NtGdiXFORMOBJ_bApplyXform"
+    },
+    {
+      "ordinal": 888,
+      "name": "__win32kstub_NtGdiXFORMOBJ_iGetXform"
+    },
+    {
+      "ordinal": 889,
+      "name": "__win32kstub_NtGdiXLATEOBJ_cGetPalette"
+    },
+    {
+      "ordinal": 890,
+      "name": "__win32kstub_NtGdiXLATEOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 891,
+      "name": "__win32kstub_NtGdiXLATEOBJ_iXlate"
+    },
+    {
+      "ordinal": 892,
+      "name": "__win32kstub_NtHWCursorUpdatePointer"
+    },
+    {
+      "ordinal": 893,
+      "name": "__win32kstub_NtIsOneCoreTransformMode"
+    },
+    {
+      "ordinal": 894,
+      "name": "__win32kstub_NtMITActivateInputProcessing"
+    },
+    {
+      "ordinal": 895,
+      "name": "__win32kstub_NtMITCoreMsgKGetConnectionHandle"
+    },
+    {
+      "ordinal": 896,
+      "name": "__win32kstub_NtMITCoreMsgKOpenConnectionTo"
+    },
+    {
+      "ordinal": 897,
+      "name": "__win32kstub_NtMITCoreMsgKSend"
+    },
+    {
+      "ordinal": 898,
+      "name": "__win32kstub_NtMITDeactivateInputProcessing"
+    },
+    {
+      "ordinal": 899,
+      "name": "__win32kstub_NtMITDisableMouseIntercept"
+    },
+    {
+      "ordinal": 900,
+      "name": "__win32kstub_NtMITDispatchCompletion"
+    },
+    {
+      "ordinal": 901,
+      "name": "__win32kstub_NtMITEnableMouseIntercept"
+    },
+    {
+      "ordinal": 902,
+      "name": "__win32kstub_NtMITGetCursorUpdateHandle"
+    },
+    {
+      "ordinal": 903,
+      "name": "__win32kstub_NtMITSetInputCallbacks"
+    },
+    {
+      "ordinal": 904,
+      "name": "__win32kstub_NtMITSetInputDelegationMode"
+    },
+    {
+      "ordinal": 905,
+      "name": "__win32kstub_NtMITSetLastInputRecipient"
+    },
+    {
+      "ordinal": 906,
+      "name": "__win32kstub_NtMITSynthesizeMouseInput"
+    },
+    {
+      "ordinal": 907,
+      "name": "__win32kstub_NtMITSynthesizeMouseWheel"
+    },
+    {
+      "ordinal": 908,
+      "name": "__win32kstub_NtMITSynthesizeTouchInput"
+    },
+    {
+      "ordinal": 909,
+      "name": "__win32kstub_NtMITUpdateInputGlobals"
+    },
+    {
+      "ordinal": 910,
+      "name": "__win32kstub_NtMITWaitForMultipleObjectsEx"
+    },
+    {
+      "ordinal": 911,
+      "name": "__win32kstub_NtMapVisualRelativePoints"
+    },
+    {
+      "ordinal": 912,
+      "name": "__win32kstub_NtNotifyPresentToCompositionSurface"
+    },
+    {
+      "ordinal": 913,
+      "name": "__win32kstub_NtOpenCompositionSurfaceDirtyRegion"
+    },
+    {
+      "ordinal": 914,
+      "name": "__win32kstub_NtOpenCompositionSurfaceSectionInfo"
+    },
+    {
+      "ordinal": 915,
+      "name": "__win32kstub_NtOpenCompositionSurfaceSwapChainHandleInfo"
+    },
+    {
+      "ordinal": 916,
+      "name": "__win32kstub_NtQueryCompositionInputIsImplicit"
+    },
+    {
+      "ordinal": 917,
+      "name": "__win32kstub_NtQueryCompositionInputQueueAndTransform"
+    },
+    {
+      "ordinal": 918,
+      "name": "__win32kstub_NtQueryCompositionInputSink"
+    },
+    {
+      "ordinal": 919,
+      "name": "__win32kstub_NtQueryCompositionInputSinkLuid"
+    },
+    {
+      "ordinal": 920,
+      "name": "__win32kstub_NtQueryCompositionInputSinkViewId"
+    },
+    {
+      "ordinal": 921,
+      "name": "__win32kstub_NtQueryCompositionSurfaceBinding"
+    },
+    {
+      "ordinal": 922,
+      "name": "__win32kstub_NtQueryCompositionSurfaceHDRMetaData"
+    },
+    {
+      "ordinal": 923,
+      "name": "__win32kstub_NtQueryCompositionSurfaceRenderingRealization"
+    },
+    {
+      "ordinal": 924,
+      "name": "__win32kstub_NtQueryCompositionSurfaceStatistics"
+    },
+    {
+      "ordinal": 925,
+      "name": "__win32kstub_NtRIMAddInputObserver"
+    },
+    {
+      "ordinal": 926,
+      "name": "__win32kstub_NtRIMAreSiblingDevices"
+    },
+    {
+      "ordinal": 927,
+      "name": "__win32kstub_NtRIMDeviceIoControl"
+    },
+    {
+      "ordinal": 928,
+      "name": "__win32kstub_NtRIMEnableMonitorMappingForDevice"
+    },
+    {
+      "ordinal": 929,
+      "name": "__win32kstub_NtRIMFreeInputBuffer"
+    },
+    {
+      "ordinal": 930,
+      "name": "__win32kstub_NtRIMGetDevicePreparsedData"
+    },
+    {
+      "ordinal": 931,
+      "name": "__win32kstub_NtRIMGetDevicePreparsedDataLockfree"
+    },
+    {
+      "ordinal": 932,
+      "name": "__win32kstub_NtRIMGetDeviceProperties"
+    },
+    {
+      "ordinal": 933,
+      "name": "__win32kstub_NtRIMGetDevicePropertiesLockfree"
+    },
+    {
+      "ordinal": 934,
+      "name": "__win32kstub_NtRIMGetPhysicalDeviceRect"
+    },
+    {
+      "ordinal": 935,
+      "name": "__win32kstub_NtRIMGetSourceProcessId"
+    },
+    {
+      "ordinal": 936,
+      "name": "__win32kstub_NtRIMObserveNextInput"
+    },
+    {
+      "ordinal": 937,
+      "name": "__win32kstub_NtRIMOnPnpNotification"
+    },
+    {
+      "ordinal": 938,
+      "name": "__win32kstub_NtRIMOnTimerNotification"
+    },
+    {
+      "ordinal": 939,
+      "name": "__win32kstub_NtRIMReadInput"
+    },
+    {
+      "ordinal": 940,
+      "name": "__win32kstub_NtRIMRegisterForInput"
+    },
+    {
+      "ordinal": 941,
+      "name": "__win32kstub_NtRIMRemoveInputObserver"
+    },
+    {
+      "ordinal": 942,
+      "name": "__win32kstub_NtRIMSetTestModeStatus"
+    },
+    {
+      "ordinal": 943,
+      "name": "__win32kstub_NtRIMUnregisterForInput"
+    },
+    {
+      "ordinal": 944,
+      "name": "__win32kstub_NtRIMUpdateInputObserverRegistration"
+    },
+    {
+      "ordinal": 945,
+      "name": "__win32kstub_NtSetCompositionSurfaceAnalogExclusive"
+    },
+    {
+      "ordinal": 946,
+      "name": "__win32kstub_NtSetCompositionSurfaceBufferUsage"
+    },
+    {
+      "ordinal": 947,
+      "name": "__win32kstub_NtSetCompositionSurfaceDirectFlipState"
+    },
+    {
+      "ordinal": 948,
+      "name": "__win32kstub_NtSetCompositionSurfaceIndependentFlipInfo"
+    },
+    {
+      "ordinal": 949,
+      "name": "__win32kstub_NtSetCompositionSurfaceStatistics"
+    },
+    {
+      "ordinal": 950,
+      "name": "__win32kstub_NtSetCursorInputSpace"
+    },
+    {
+      "ordinal": 951,
+      "name": "__win32kstub_NtSetPointerDeviceInputSpace"
+    },
+    {
+      "ordinal": 952,
+      "name": "__win32kstub_NtSetShellCursorState"
+    },
+    {
+      "ordinal": 953,
+      "name": "__win32kstub_NtTokenManagerConfirmOutstandingAnalogToken"
+    },
+    {
+      "ordinal": 954,
+      "name": "__win32kstub_NtTokenManagerCreateCompositionTokenHandle"
+    },
+    {
+      "ordinal": 955,
+      "name": "__win32kstub_NtTokenManagerCreateFlipObjectReturnTokenHandle"
+    },
+    {
+      "ordinal": 956,
+      "name": "__win32kstub_NtTokenManagerCreateFlipObjectTokenHandle"
+    },
+    {
+      "ordinal": 957,
+      "name": "__win32kstub_NtTokenManagerGetAnalogExclusiveSurfaceUpdates"
+    },
+    {
+      "ordinal": 958,
+      "name": "__win32kstub_NtTokenManagerGetAnalogExclusiveTokenEvent"
+    },
+    {
+      "ordinal": 959,
+      "name": "__win32kstub_NtTokenManagerOpenSectionAndEvents"
+    },
+    {
+      "ordinal": 960,
+      "name": "__win32kstub_NtTokenManagerThread"
+    },
+    {
+      "ordinal": 961,
+      "name": "__win32kstub_NtUnBindCompositionSurface"
+    },
+    {
+      "ordinal": 962,
+      "name": "__win32kstub_NtUpdateInputSinkTransforms"
+    },
+    {
+      "ordinal": 963,
+      "name": "__win32kstub_NtUserAcquireIAMKey"
+    },
+    {
+      "ordinal": 964,
+      "name": "__win32kstub_NtUserAcquireInteractiveControlBackgroundAccess"
+    },
+    {
+      "ordinal": 965,
+      "name": "__win32kstub_NtUserActivateKeyboardLayout"
+    },
+    {
+      "ordinal": 966,
+      "name": "__win32kstub_NtUserAddClipboardFormatListener"
+    },
+    {
+      "ordinal": 967,
+      "name": "__win32kstub_NtUserAlterWindowStyle"
+    },
+    {
+      "ordinal": 968,
+      "name": "__win32kstub_NtUserAssociateInputContext"
+    },
+    {
+      "ordinal": 969,
+      "name": "__win32kstub_NtUserAttachThreadInput"
+    },
+    {
+      "ordinal": 970,
+      "name": "__win32kstub_NtUserAutoPromoteMouseInPointer"
+    },
+    {
+      "ordinal": 971,
+      "name": "__win32kstub_NtUserAutoRotateScreen"
+    },
+    {
+      "ordinal": 972,
+      "name": "__win32kstub_NtUserBeginLayoutUpdate"
+    },
+    {
+      "ordinal": 973,
+      "name": "__win32kstub_NtUserBeginPaint"
+    },
+    {
+      "ordinal": 974,
+      "name": "__win32kstub_NtUserBitBltSysBmp"
+    },
+    {
+      "ordinal": 975,
+      "name": "__win32kstub_NtUserBlockInput"
+    },
+    {
+      "ordinal": 976,
+      "name": "__win32kstub_NtUserBroadcastThemeChangeEvent"
+    },
+    {
+      "ordinal": 977,
+      "name": "__win32kstub_NtUserBuildHimcList"
+    },
+    {
+      "ordinal": 978,
+      "name": "__win32kstub_NtUserBuildHwndList"
+    },
+    {
+      "ordinal": 979,
+      "name": "__win32kstub_NtUserBuildNameList"
+    },
+    {
+      "ordinal": 980,
+      "name": "__win32kstub_NtUserBuildPropList"
+    },
+    {
+      "ordinal": 981,
+      "name": "__win32kstub_NtUserCalcMenuBar"
+    },
+    {
+      "ordinal": 982,
+      "name": "__win32kstub_NtUserCalculatePopupWindowPosition"
+    },
+    {
+      "ordinal": 983,
+      "name": "__win32kstub_NtUserCallHwnd"
+    },
+    {
+      "ordinal": 984,
+      "name": "__win32kstub_NtUserCallHwndLock"
+    },
+    {
+      "ordinal": 985,
+      "name": "__win32kstub_NtUserCallHwndLockSafe"
+    },
+    {
+      "ordinal": 986,
+      "name": "__win32kstub_NtUserCallHwndOpt"
+    },
+    {
+      "ordinal": 987,
+      "name": "__win32kstub_NtUserCallHwndParam"
+    },
+    {
+      "ordinal": 988,
+      "name": "__win32kstub_NtUserCallHwndParamLock"
+    },
+    {
+      "ordinal": 989,
+      "name": "__win32kstub_NtUserCallHwndParamLockSafe"
+    },
+    {
+      "ordinal": 990,
+      "name": "__win32kstub_NtUserCallHwndSafe"
+    },
+    {
+      "ordinal": 991,
+      "name": "__win32kstub_NtUserCallMsgFilter"
+    },
+    {
+      "ordinal": 992,
+      "name": "__win32kstub_NtUserCallNextHookEx"
+    },
+    {
+      "ordinal": 993,
+      "name": "__win32kstub_NtUserCallNoParam"
+    },
+    {
+      "ordinal": 994,
+      "name": "__win32kstub_NtUserCallOneParam"
+    },
+    {
+      "ordinal": 995,
+      "name": "__win32kstub_NtUserCallTwoParam"
+    },
+    {
+      "ordinal": 996,
+      "name": "__win32kstub_NtUserCanBrokerForceForeground"
+    },
+    {
+      "ordinal": 997,
+      "name": "__win32kstub_NtUserChangeClipboardChain"
+    },
+    {
+      "ordinal": 998,
+      "name": "__win32kstub_NtUserChangeDisplaySettings"
+    },
+    {
+      "ordinal": 999,
+      "name": "__win32kstub_NtUserChangeWindowMessageFilterEx"
+    },
+    {
+      "ordinal": 1000,
+      "name": "__win32kstub_NtUserCheckAccessForIntegrityLevel"
+    },
+    {
+      "ordinal": 1001,
+      "name": "__win32kstub_NtUserCheckMenuItem"
+    },
+    {
+      "ordinal": 1002,
+      "name": "__win32kstub_NtUserCheckProcessForClipboardAccess"
+    },
+    {
+      "ordinal": 1003,
+      "name": "__win32kstub_NtUserCheckProcessSession"
+    },
+    {
+      "ordinal": 1004,
+      "name": "__win32kstub_NtUserCheckWindowThreadDesktop"
+    },
+    {
+      "ordinal": 1005,
+      "name": "__win32kstub_NtUserChildWindowFromPointEx"
+    },
+    {
+      "ordinal": 1006,
+      "name": "__win32kstub_NtUserClearForeground"
+    },
+    {
+      "ordinal": 1007,
+      "name": "__win32kstub_NtUserClipCursor"
+    },
+    {
+      "ordinal": 1008,
+      "name": "__win32kstub_NtUserCloseClipboard"
+    },
+    {
+      "ordinal": 1009,
+      "name": "__win32kstub_NtUserCloseDesktop"
+    },
+    {
+      "ordinal": 1010,
+      "name": "__win32kstub_NtUserCloseWindowStation"
+    },
+    {
+      "ordinal": 1011,
+      "name": "__win32kstub_NtUserCompositionInputSinkLuidFromPoint"
+    },
+    {
+      "ordinal": 1012,
+      "name": "__win32kstub_NtUserCompositionInputSinkViewInstanceIdFromPoint"
+    },
+    {
+      "ordinal": 1013,
+      "name": "__win32kstub_NtUserConfirmResizeCommit"
+    },
+    {
+      "ordinal": 1014,
+      "name": "__win32kstub_NtUserConsoleControl"
+    },
+    {
+      "ordinal": 1015,
+      "name": "__win32kstub_NtUserConvertMemHandle"
+    },
+    {
+      "ordinal": 1016,
+      "name": "__win32kstub_NtUserCopyAcceleratorTable"
+    },
+    {
+      "ordinal": 1017,
+      "name": "__win32kstub_NtUserCountClipboardFormats"
+    },
+    {
+      "ordinal": 1018,
+      "name": "__win32kstub_NtUserCreateAcceleratorTable"
+    },
+    {
+      "ordinal": 1019,
+      "name": "__win32kstub_NtUserCreateCaret"
+    },
+    {
+      "ordinal": 1020,
+      "name": "__win32kstub_NtUserCreateDCompositionHwndTarget"
+    },
+    {
+      "ordinal": 1021,
+      "name": "__win32kstub_NtUserCreateDesktopEx"
+    },
+    {
+      "ordinal": 1022,
+      "name": "__win32kstub_NtUserCreateEmptyCursorObject"
+    },
+    {
+      "ordinal": 1023,
+      "name": "__win32kstub_NtUserCreateInputContext"
+    },
+    {
+      "ordinal": 1024,
+      "name": "__win32kstub_NtUserCreateLocalMemHandle"
+    },
+    {
+      "ordinal": 1025,
+      "name": "__win32kstub_NtUserCreatePalmRejectionDelayZone"
+    },
+    {
+      "ordinal": 1026,
+      "name": "__win32kstub_NtUserCreateWindowEx"
+    },
+    {
+      "ordinal": 1027,
+      "name": "__win32kstub_NtUserCreateWindowGroup"
+    },
+    {
+      "ordinal": 1028,
+      "name": "__win32kstub_NtUserCreateWindowStation"
+    },
+    {
+      "ordinal": 1029,
+      "name": "__win32kstub_NtUserCtxDisplayIOCtl"
+    },
+    {
+      "ordinal": 1030,
+      "name": "__win32kstub_NtUserDdeInitialize"
+    },
+    {
+      "ordinal": 1031,
+      "name": "__win32kstub_NtUserDefSetText"
+    },
+    {
+      "ordinal": 1032,
+      "name": "__win32kstub_NtUserDeferWindowDpiChanges"
+    },
+    {
+      "ordinal": 1033,
+      "name": "__win32kstub_NtUserDeferWindowPosAndBand"
+    },
+    {
+      "ordinal": 1034,
+      "name": "__win32kstub_NtUserDelegateCapturePointers"
+    },
+    {
+      "ordinal": 1035,
+      "name": "__win32kstub_NtUserDelegateInput"
+    },
+    {
+      "ordinal": 1036,
+      "name": "__win32kstub_NtUserDeleteMenu"
+    },
+    {
+      "ordinal": 1037,
+      "name": "__win32kstub_NtUserDeleteWindowGroup"
+    },
+    {
+      "ordinal": 1038,
+      "name": "__win32kstub_NtUserDestroyAcceleratorTable"
+    },
+    {
+      "ordinal": 1039,
+      "name": "__win32kstub_NtUserDestroyCursor"
+    },
+    {
+      "ordinal": 1040,
+      "name": "__win32kstub_NtUserDestroyDCompositionHwndTarget"
+    },
+    {
+      "ordinal": 1041,
+      "name": "__win32kstub_NtUserDestroyInputContext"
+    },
+    {
+      "ordinal": 1042,
+      "name": "__win32kstub_NtUserDestroyMenu"
+    },
+    {
+      "ordinal": 1043,
+      "name": "__win32kstub_NtUserDestroyPalmRejectionDelayZone"
+    },
+    {
+      "ordinal": 1044,
+      "name": "__win32kstub_NtUserDestroyWindow"
+    },
+    {
+      "ordinal": 1045,
+      "name": "__win32kstub_NtUserDisableImmersiveOwner"
+    },
+    {
+      "ordinal": 1046,
+      "name": "__win32kstub_NtUserDisableProcessWindowFiltering"
+    },
+    {
+      "ordinal": 1047,
+      "name": "__win32kstub_NtUserDisableThreadIme"
+    },
+    {
+      "ordinal": 1048,
+      "name": "__win32kstub_NtUserDiscardPointerFrameMessages"
+    },
+    {
+      "ordinal": 1049,
+      "name": "__win32kstub_NtUserDispatchMessage"
+    },
+    {
+      "ordinal": 1050,
+      "name": "__win32kstub_NtUserDisplayConfigGetDeviceInfo"
+    },
+    {
+      "ordinal": 1051,
+      "name": "__win32kstub_NtUserDisplayConfigSetDeviceInfo"
+    },
+    {
+      "ordinal": 1052,
+      "name": "__win32kstub_NtUserDoSoundConnect"
+    },
+    {
+      "ordinal": 1053,
+      "name": "__win32kstub_NtUserDoSoundDisconnect"
+    },
+    {
+      "ordinal": 1054,
+      "name": "__win32kstub_NtUserDragDetect"
+    },
+    {
+      "ordinal": 1055,
+      "name": "__win32kstub_NtUserDragObject"
+    },
+    {
+      "ordinal": 1056,
+      "name": "__win32kstub_NtUserDrawAnimatedRects"
+    },
+    {
+      "ordinal": 1057,
+      "name": "__win32kstub_NtUserDrawCaption"
+    },
+    {
+      "ordinal": 1058,
+      "name": "__win32kstub_NtUserDrawCaptionTemp"
+    },
+    {
+      "ordinal": 1059,
+      "name": "__win32kstub_NtUserDrawIconEx"
+    },
+    {
+      "ordinal": 1060,
+      "name": "__win32kstub_NtUserDrawMenuBarTemp"
+    },
+    {
+      "ordinal": 1061,
+      "name": "__win32kstub_NtUserDwmGetRemoteSessionOcclusionEvent"
+    },
+    {
+      "ordinal": 1062,
+      "name": "__win32kstub_NtUserDwmGetRemoteSessionOcclusionState"
+    },
+    {
+      "ordinal": 1063,
+      "name": "__win32kstub_NtUserDwmKernelShutdown"
+    },
+    {
+      "ordinal": 1064,
+      "name": "__win32kstub_NtUserDwmKernelStartup"
+    },
+    {
+      "ordinal": 1065,
+      "name": "__win32kstub_NtUserDwmValidateWindow"
+    },
+    {
+      "ordinal": 1066,
+      "name": "__win32kstub_NtUserEmptyClipboard"
+    },
+    {
+      "ordinal": 1067,
+      "name": "__win32kstub_NtUserEnableChildWindowDpiMessage"
+    },
+    {
+      "ordinal": 1068,
+      "name": "__win32kstub_NtUserEnableIAMAccess"
+    },
+    {
+      "ordinal": 1069,
+      "name": "__win32kstub_NtUserEnableMenuItem"
+    },
+    {
+      "ordinal": 1070,
+      "name": "__win32kstub_NtUserEnableMouseInPointer"
+    },
+    {
+      "ordinal": 1071,
+      "name": "__win32kstub_NtUserEnableMouseInputForCursorSuppression"
+    },
+    {
+      "ordinal": 1072,
+      "name": "__win32kstub_NtUserEnableNonClientDpiScaling"
+    },
+    {
+      "ordinal": 1073,
+      "name": "__win32kstub_NtUserEnableResizeLayoutSynchronization"
+    },
+    {
+      "ordinal": 1074,
+      "name": "__win32kstub_NtUserEnableScrollBar"
+    },
+    {
+      "ordinal": 1075,
+      "name": "__win32kstub_NtUserEnableSoftwareCursorForScreenCapture"
+    },
+    {
+      "ordinal": 1076,
+      "name": "__win32kstub_NtUserEnableTouchPad"
+    },
+    {
+      "ordinal": 1077,
+      "name": "__win32kstub_NtUserEnableWindowGDIScaledDpiMessage"
+    },
+    {
+      "ordinal": 1078,
+      "name": "__win32kstub_NtUserEnableWindowGroupPolicy"
+    },
+    {
+      "ordinal": 1079,
+      "name": "__win32kstub_NtUserEnableWindowResizeOptimization"
+    },
+    {
+      "ordinal": 1080,
+      "name": "__win32kstub_NtUserEndDeferWindowPosEx"
+    },
+    {
+      "ordinal": 1081,
+      "name": "__win32kstub_NtUserEndMenu"
+    },
+    {
+      "ordinal": 1082,
+      "name": "__win32kstub_NtUserEndPaint"
+    },
+    {
+      "ordinal": 1083,
+      "name": "__win32kstub_NtUserEnumDisplayDevices"
+    },
+    {
+      "ordinal": 1084,
+      "name": "__win32kstub_NtUserEnumDisplayMonitors"
+    },
+    {
+      "ordinal": 1085,
+      "name": "__win32kstub_NtUserEnumDisplaySettings"
+    },
+    {
+      "ordinal": 1086,
+      "name": "__win32kstub_NtUserEvent"
+    },
+    {
+      "ordinal": 1087,
+      "name": "__win32kstub_NtUserExcludeUpdateRgn"
+    },
+    {
+      "ordinal": 1088,
+      "name": "__win32kstub_NtUserFillWindow"
+    },
+    {
+      "ordinal": 1089,
+      "name": "__win32kstub_NtUserFindExistingCursorIcon"
+    },
+    {
+      "ordinal": 1090,
+      "name": "__win32kstub_NtUserFindWindowEx"
+    },
+    {
+      "ordinal": 1091,
+      "name": "__win32kstub_NtUserFlashWindowEx"
+    },
+    {
+      "ordinal": 1092,
+      "name": "__win32kstub_NtUserForceWindowToDpiForTest"
+    },
+    {
+      "ordinal": 1093,
+      "name": "__win32kstub_NtUserFrostCrashedWindow"
+    },
+    {
+      "ordinal": 1094,
+      "name": "__win32kstub_NtUserFunctionalizeDisplayConfig"
+    },
+    {
+      "ordinal": 1095,
+      "name": "__win32kstub_NtUserGetActiveProcessesDpis"
+    },
+    {
+      "ordinal": 1096,
+      "name": "__win32kstub_NtUserGetAltTabInfo"
+    },
+    {
+      "ordinal": 1097,
+      "name": "__win32kstub_NtUserGetAncestor"
+    },
+    {
+      "ordinal": 1098,
+      "name": "__win32kstub_NtUserGetAppImeLevel"
+    },
+    {
+      "ordinal": 1099,
+      "name": "__win32kstub_NtUserGetAsyncKeyState"
+    },
+    {
+      "ordinal": 1100,
+      "name": "__win32kstub_NtUserGetAtomName"
+    },
+    {
+      "ordinal": 1101,
+      "name": "__win32kstub_NtUserGetAutoRotationState"
+    },
+    {
+      "ordinal": 1102,
+      "name": "__win32kstub_NtUserGetCIMSSM"
+    },
+    {
+      "ordinal": 1103,
+      "name": "__win32kstub_NtUserGetCPD"
+    },
+    {
+      "ordinal": 1104,
+      "name": "__win32kstub_NtUserGetCaretBlinkTime"
+    },
+    {
+      "ordinal": 1105,
+      "name": "__win32kstub_NtUserGetCaretPos"
+    },
+    {
+      "ordinal": 1106,
+      "name": "__win32kstub_NtUserGetClassInfoEx"
+    },
+    {
+      "ordinal": 1107,
+      "name": "__win32kstub_NtUserGetClassName"
+    },
+    {
+      "ordinal": 1108,
+      "name": "__win32kstub_NtUserGetClipCursor"
+    },
+    {
+      "ordinal": 1109,
+      "name": "__win32kstub_NtUserGetClipboardAccessToken"
+    },
+    {
+      "ordinal": 1110,
+      "name": "__win32kstub_NtUserGetClipboardData"
+    },
+    {
+      "ordinal": 1111,
+      "name": "__win32kstub_NtUserGetClipboardFormatName"
+    },
+    {
+      "ordinal": 1112,
+      "name": "__win32kstub_NtUserGetClipboardOwner"
+    },
+    {
+      "ordinal": 1113,
+      "name": "__win32kstub_NtUserGetClipboardSequenceNumber"
+    },
+    {
+      "ordinal": 1114,
+      "name": "__win32kstub_NtUserGetClipboardViewer"
+    },
+    {
+      "ordinal": 1115,
+      "name": "__win32kstub_NtUserGetComboBoxInfo"
+    },
+    {
+      "ordinal": 1116,
+      "name": "__win32kstub_NtUserGetControlBrush"
+    },
+    {
+      "ordinal": 1117,
+      "name": "__win32kstub_NtUserGetControlColor"
+    },
+    {
+      "ordinal": 1118,
+      "name": "__win32kstub_NtUserGetCurrentDpiInfoForWindow"
+    },
+    {
+      "ordinal": 1119,
+      "name": "__win32kstub_NtUserGetCurrentInputMessageSource"
+    },
+    {
+      "ordinal": 1120,
+      "name": "__win32kstub_NtUserGetCursor"
+    },
+    {
+      "ordinal": 1121,
+      "name": "__win32kstub_NtUserGetCursorFrameInfo"
+    },
+    {
+      "ordinal": 1122,
+      "name": "__win32kstub_NtUserGetCursorInfo"
+    },
+    {
+      "ordinal": 1123,
+      "name": "__win32kstub_NtUserGetDC"
+    },
+    {
+      "ordinal": 1124,
+      "name": "__win32kstub_NtUserGetDCEx"
+    },
+    {
+      "ordinal": 1125,
+      "name": "__win32kstub_NtUserGetDManipHookInitFunction"
+    },
+    {
+      "ordinal": 1126,
+      "name": "__win32kstub_NtUserGetDesktopID"
+    },
+    {
+      "ordinal": 1127,
+      "name": "__win32kstub_NtUserGetDisplayAutoRotationPreferences"
+    },
+    {
+      "ordinal": 1128,
+      "name": "__win32kstub_NtUserGetDisplayAutoRotationPreferencesByProcessId"
+    },
+    {
+      "ordinal": 1129,
+      "name": "__win32kstub_NtUserGetDisplayConfigBufferSizes"
+    },
+    {
+      "ordinal": 1130,
+      "name": "__win32kstub_NtUserGetDoubleClickTime"
+    },
+    {
+      "ordinal": 1131,
+      "name": "__win32kstub_NtUserGetDpiForCurrentProcess"
+    },
+    {
+      "ordinal": 1132,
+      "name": "__win32kstub_NtUserGetDpiForMonitor"
+    },
+    {
+      "ordinal": 1133,
+      "name": "__win32kstub_NtUserGetForegroundWindow"
+    },
+    {
+      "ordinal": 1134,
+      "name": "__win32kstub_NtUserGetGUIThreadInfo"
+    },
+    {
+      "ordinal": 1135,
+      "name": "__win32kstub_NtUserGetGestureConfig"
+    },
+    {
+      "ordinal": 1136,
+      "name": "__win32kstub_NtUserGetGestureExtArgs"
+    },
+    {
+      "ordinal": 1137,
+      "name": "__win32kstub_NtUserGetGestureInfo"
+    },
+    {
+      "ordinal": 1138,
+      "name": "__win32kstub_NtUserGetGuiResources"
+    },
+    {
+      "ordinal": 1139,
+      "name": "__win32kstub_NtUserGetHDevName"
+    },
+    {
+      "ordinal": 1140,
+      "name": "__win32kstub_NtUserGetHimetricScaleFactorFromPixelLocation"
+    },
+    {
+      "ordinal": 1141,
+      "name": "__win32kstub_NtUserGetIconInfo"
+    },
+    {
+      "ordinal": 1142,
+      "name": "__win32kstub_NtUserGetIconSize"
+    },
+    {
+      "ordinal": 1143,
+      "name": "__win32kstub_NtUserGetImeHotKey"
+    },
+    {
+      "ordinal": 1144,
+      "name": "__win32kstub_NtUserGetImeInfoEx"
+    },
+    {
+      "ordinal": 1145,
+      "name": "__win32kstub_NtUserGetInputLocaleInfo"
+    },
+    {
+      "ordinal": 1146,
+      "name": "__win32kstub_NtUserGetInteractiveControlDeviceInfo"
+    },
+    {
+      "ordinal": 1147,
+      "name": "__win32kstub_NtUserGetInteractiveControlInfo"
+    },
+    {
+      "ordinal": 1148,
+      "name": "__win32kstub_NtUserGetInteractiveCtrlSupportedWaveforms"
+    },
+    {
+      "ordinal": 1149,
+      "name": "__win32kstub_NtUserGetInternalWindowPos"
+    },
+    {
+      "ordinal": 1150,
+      "name": "__win32kstub_NtUserGetKeyNameText"
+    },
+    {
+      "ordinal": 1151,
+      "name": "__win32kstub_NtUserGetKeyState"
+    },
+    {
+      "ordinal": 1152,
+      "name": "__win32kstub_NtUserGetKeyboardLayout"
+    },
+    {
+      "ordinal": 1153,
+      "name": "__win32kstub_NtUserGetKeyboardLayoutList"
+    },
+    {
+      "ordinal": 1154,
+      "name": "__win32kstub_NtUserGetKeyboardLayoutName"
+    },
+    {
+      "ordinal": 1155,
+      "name": "__win32kstub_NtUserGetKeyboardState"
+    },
+    {
+      "ordinal": 1156,
+      "name": "__win32kstub_NtUserGetLayeredWindowAttributes"
+    },
+    {
+      "ordinal": 1157,
+      "name": "__win32kstub_NtUserGetListBoxInfo"
+    },
+    {
+      "ordinal": 1158,
+      "name": "__win32kstub_NtUserGetMenuBarInfo"
+    },
+    {
+      "ordinal": 1159,
+      "name": "__win32kstub_NtUserGetMenuIndex"
+    },
+    {
+      "ordinal": 1160,
+      "name": "__win32kstub_NtUserGetMenuItemRect"
+    },
+    {
+      "ordinal": 1161,
+      "name": "__win32kstub_NtUserGetMessage"
+    },
+    {
+      "ordinal": 1162,
+      "name": "__win32kstub_NtUserGetMouseMovePointsEx"
+    },
+    {
+      "ordinal": 1163,
+      "name": "__win32kstub_NtUserGetObjectInformation"
+    },
+    {
+      "ordinal": 1164,
+      "name": "__win32kstub_NtUserGetOemBitmapSize"
+    },
+    {
+      "ordinal": 1165,
+      "name": "__win32kstub_NtUserGetOpenClipboardWindow"
+    },
+    {
+      "ordinal": 1166,
+      "name": "__win32kstub_NtUserGetOwnerTransformedMonitorRect"
+    },
+    {
+      "ordinal": 1167,
+      "name": "__win32kstub_NtUserGetPhysicalDeviceRect"
+    },
+    {
+      "ordinal": 1168,
+      "name": "__win32kstub_NtUserGetPointerCursorId"
+    },
+    {
+      "ordinal": 1169,
+      "name": "__win32kstub_NtUserGetPointerDevice"
+    },
+    {
+      "ordinal": 1170,
+      "name": "__win32kstub_NtUserGetPointerDeviceCursors"
+    },
+    {
+      "ordinal": 1171,
+      "name": "__win32kstub_NtUserGetPointerDeviceProperties"
+    },
+    {
+      "ordinal": 1172,
+      "name": "__win32kstub_NtUserGetPointerDeviceRects"
+    },
+    {
+      "ordinal": 1173,
+      "name": "__win32kstub_NtUserGetPointerDevices"
+    },
+    {
+      "ordinal": 1174,
+      "name": "__win32kstub_NtUserGetPointerFrameArrivalTimes"
+    },
+    {
+      "ordinal": 1175,
+      "name": "__win32kstub_NtUserGetPointerInfoList"
+    },
+    {
+      "ordinal": 1176,
+      "name": "__win32kstub_NtUserGetPointerInputTransform"
+    },
+    {
+      "ordinal": 1177,
+      "name": "__win32kstub_NtUserGetPointerType"
+    },
+    {
+      "ordinal": 1178,
+      "name": "__win32kstub_NtUserGetPrecisionTouchPadConfiguration"
+    },
+    {
+      "ordinal": 1179,
+      "name": "__win32kstub_NtUserGetPriorityClipboardFormat"
+    },
+    {
+      "ordinal": 1180,
+      "name": "__win32kstub_NtUserGetProcessDpiAwarenessContext"
+    },
+    {
+      "ordinal": 1181,
+      "name": "__win32kstub_NtUserGetProcessUIContextInformation"
+    },
+    {
+      "ordinal": 1182,
+      "name": "__win32kstub_NtUserGetProcessWindowStation"
+    },
+    {
+      "ordinal": 1183,
+      "name": "__win32kstub_NtUserGetProp"
+    },
+    {
+      "ordinal": 1184,
+      "name": "__win32kstub_NtUserGetQueueStatusReadonly"
+    },
+    {
+      "ordinal": 1185,
+      "name": "__win32kstub_NtUserGetRawInputBuffer"
+    },
+    {
+      "ordinal": 1186,
+      "name": "__win32kstub_NtUserGetRawInputData"
+    },
+    {
+      "ordinal": 1187,
+      "name": "__win32kstub_NtUserGetRawInputDeviceInfo"
+    },
+    {
+      "ordinal": 1188,
+      "name": "__win32kstub_NtUserGetRawInputDeviceList"
+    },
+    {
+      "ordinal": 1189,
+      "name": "__win32kstub_NtUserGetRawPointerDeviceData"
+    },
+    {
+      "ordinal": 1190,
+      "name": "__win32kstub_NtUserGetRegisteredRawInputDevices"
+    },
+    {
+      "ordinal": 1191,
+      "name": "__win32kstub_NtUserGetRequiredCursorSizes"
+    },
+    {
+      "ordinal": 1192,
+      "name": "__win32kstub_NtUserGetResizeDCompositionSynchronizationObject"
+    },
+    {
+      "ordinal": 1193,
+      "name": "__win32kstub_NtUserGetScrollBarInfo"
+    },
+    {
+      "ordinal": 1194,
+      "name": "__win32kstub_NtUserGetSystemDpiForProcess"
+    },
+    {
+      "ordinal": 1195,
+      "name": "__win32kstub_NtUserGetSystemMenu"
+    },
+    {
+      "ordinal": 1196,
+      "name": "__win32kstub_NtUserGetThreadDesktop"
+    },
+    {
+      "ordinal": 1197,
+      "name": "__win32kstub_NtUserGetThreadState"
+    },
+    {
+      "ordinal": 1198,
+      "name": "__win32kstub_NtUserGetTitleBarInfo"
+    },
+    {
+      "ordinal": 1199,
+      "name": "__win32kstub_NtUserGetTopLevelWindow"
+    },
+    {
+      "ordinal": 1200,
+      "name": "__win32kstub_NtUserGetTouchInputInfo"
+    },
+    {
+      "ordinal": 1201,
+      "name": "__win32kstub_NtUserGetTouchValidationStatus"
+    },
+    {
+      "ordinal": 1202,
+      "name": "__win32kstub_NtUserGetUpdateRect"
+    },
+    {
+      "ordinal": 1203,
+      "name": "__win32kstub_NtUserGetUpdateRgn"
+    },
+    {
+      "ordinal": 1204,
+      "name": "__win32kstub_NtUserGetUpdatedClipboardFormats"
+    },
+    {
+      "ordinal": 1205,
+      "name": "__win32kstub_NtUserGetWOWClass"
+    },
+    {
+      "ordinal": 1206,
+      "name": "__win32kstub_NtUserGetWindowBand"
+    },
+    {
+      "ordinal": 1207,
+      "name": "__win32kstub_NtUserGetWindowCompositionAttribute"
+    },
+    {
+      "ordinal": 1208,
+      "name": "__win32kstub_NtUserGetWindowCompositionInfo"
+    },
+    {
+      "ordinal": 1209,
+      "name": "__win32kstub_NtUserGetWindowDC"
+    },
+    {
+      "ordinal": 1210,
+      "name": "__win32kstub_NtUserGetWindowDisplayAffinity"
+    },
+    {
+      "ordinal": 1211,
+      "name": "__win32kstub_NtUserGetWindowFeedbackSetting"
+    },
+    {
+      "ordinal": 1212,
+      "name": "__win32kstub_NtUserGetWindowGroupId"
+    },
+    {
+      "ordinal": 1213,
+      "name": "__win32kstub_NtUserGetWindowMinimizeRect"
+    },
+    {
+      "ordinal": 1214,
+      "name": "__win32kstub_NtUserGetWindowPlacement"
+    },
+    {
+      "ordinal": 1215,
+      "name": "__win32kstub_NtUserGetWindowProcessHandle"
+    },
+    {
+      "ordinal": 1216,
+      "name": "__win32kstub_NtUserGetWindowRgnEx"
+    },
+    {
+      "ordinal": 1217,
+      "name": "__win32kstub_NtUserGhostWindowFromHungWindow"
+    },
+    {
+      "ordinal": 1218,
+      "name": "__win32kstub_NtUserHandleDelegatedInput"
+    },
+    {
+      "ordinal": 1219,
+      "name": "__win32kstub_NtUserHardErrorControl"
+    },
+    {
+      "ordinal": 1220,
+      "name": "__win32kstub_NtUserHideCaret"
+    },
+    {
+      "ordinal": 1221,
+      "name": "__win32kstub_NtUserHidePointerContactVisualization"
+    },
+    {
+      "ordinal": 1222,
+      "name": "__win32kstub_NtUserHiliteMenuItem"
+    },
+    {
+      "ordinal": 1223,
+      "name": "__win32kstub_NtUserHungWindowFromGhostWindow"
+    },
+    {
+      "ordinal": 1224,
+      "name": "__win32kstub_NtUserHwndQueryRedirectionInfo"
+    },
+    {
+      "ordinal": 1225,
+      "name": "__win32kstub_NtUserHwndSetRedirectionInfo"
+    },
+    {
+      "ordinal": 1226,
+      "name": "__win32kstub_NtUserImpersonateDdeClientWindow"
+    },
+    {
+      "ordinal": 1227,
+      "name": "__win32kstub_NtUserInheritWindowMonitor"
+    },
+    {
+      "ordinal": 1228,
+      "name": "__win32kstub_NtUserInitTask"
+    },
+    {
+      "ordinal": 1229,
+      "name": "__win32kstub_NtUserInitialize"
+    },
+    {
+      "ordinal": 1230,
+      "name": "__win32kstub_NtUserInitializeClientPfnArrays"
+    },
+    {
+      "ordinal": 1231,
+      "name": "__win32kstub_NtUserInitializeGenericHidInjection"
+    },
+    {
+      "ordinal": 1232,
+      "name": "__win32kstub_NtUserInitializeInputDeviceInjection"
+    },
+    {
+      "ordinal": 1233,
+      "name": "__win32kstub_NtUserInitializePointerDeviceInjection"
+    },
+    {
+      "ordinal": 1234,
+      "name": "__win32kstub_NtUserInitializePointerDeviceInjectionEx"
+    },
+    {
+      "ordinal": 1235,
+      "name": "__win32kstub_NtUserInitializeTouchInjection"
+    },
+    {
+      "ordinal": 1236,
+      "name": "__win32kstub_NtUserInjectDeviceInput"
+    },
+    {
+      "ordinal": 1237,
+      "name": "__win32kstub_NtUserInjectGenericHidInput"
+    },
+    {
+      "ordinal": 1238,
+      "name": "__win32kstub_NtUserInjectGesture"
+    },
+    {
+      "ordinal": 1239,
+      "name": "__win32kstub_NtUserInjectKeyboardInput"
+    },
+    {
+      "ordinal": 1240,
+      "name": "__win32kstub_NtUserInjectMouseInput"
+    },
+    {
+      "ordinal": 1241,
+      "name": "__win32kstub_NtUserInjectPointerInput"
+    },
+    {
+      "ordinal": 1242,
+      "name": "__win32kstub_NtUserInjectTouchInput"
+    },
+    {
+      "ordinal": 1243,
+      "name": "__win32kstub_NtUserInteractiveControlQueryUsage"
+    },
+    {
+      "ordinal": 1244,
+      "name": "__win32kstub_NtUserInternalGetWindowIcon"
+    },
+    {
+      "ordinal": 1245,
+      "name": "__win32kstub_NtUserInternalGetWindowText"
+    },
+    {
+      "ordinal": 1246,
+      "name": "__win32kstub_NtUserInvalidateRect"
+    },
+    {
+      "ordinal": 1247,
+      "name": "__win32kstub_NtUserInvalidateRgn"
+    },
+    {
+      "ordinal": 1248,
+      "name": "__win32kstub_NtUserIsChildWindowDpiMessageEnabled"
+    },
+    {
+      "ordinal": 1249,
+      "name": "__win32kstub_NtUserIsClipboardFormatAvailable"
+    },
+    {
+      "ordinal": 1250,
+      "name": "__win32kstub_NtUserIsMouseInPointerEnabled"
+    },
+    {
+      "ordinal": 1251,
+      "name": "__win32kstub_NtUserIsMouseInputEnabled"
+    },
+    {
+      "ordinal": 1252,
+      "name": "__win32kstub_NtUserIsNonClientDpiScalingEnabled"
+    },
+    {
+      "ordinal": 1253,
+      "name": "__win32kstub_NtUserIsResizeLayoutSynchronizationEnabled"
+    },
+    {
+      "ordinal": 1254,
+      "name": "__win32kstub_NtUserIsTopLevelWindow"
+    },
+    {
+      "ordinal": 1255,
+      "name": "__win32kstub_NtUserIsTouchWindow"
+    },
+    {
+      "ordinal": 1256,
+      "name": "__win32kstub_NtUserIsWindowBroadcastingDpiToChildren"
+    },
+    {
+      "ordinal": 1257,
+      "name": "__win32kstub_NtUserIsWindowGDIScaledDpiMessageEnabled"
+    },
+    {
+      "ordinal": 1258,
+      "name": "__win32kstub_NtUserKillTimer"
+    },
+    {
+      "ordinal": 1259,
+      "name": "__win32kstub_NtUserLayoutCompleted"
+    },
+    {
+      "ordinal": 1260,
+      "name": "__win32kstub_NtUserLinkDpiCursor"
+    },
+    {
+      "ordinal": 1261,
+      "name": "__win32kstub_NtUserLoadKeyboardLayoutEx"
+    },
+    {
+      "ordinal": 1262,
+      "name": "__win32kstub_NtUserLockCursor"
+    },
+    {
+      "ordinal": 1263,
+      "name": "__win32kstub_NtUserLockWindowStation"
+    },
+    {
+      "ordinal": 1264,
+      "name": "__win32kstub_NtUserLockWindowUpdate"
+    },
+    {
+      "ordinal": 1265,
+      "name": "__win32kstub_NtUserLockWorkStation"
+    },
+    {
+      "ordinal": 1266,
+      "name": "__win32kstub_NtUserLogicalToPerMonitorDPIPhysicalPoint"
+    },
+    {
+      "ordinal": 1267,
+      "name": "__win32kstub_NtUserLogicalToPhysicalDpiPointForWindow"
+    },
+    {
+      "ordinal": 1268,
+      "name": "__win32kstub_NtUserLogicalToPhysicalPoint"
+    },
+    {
+      "ordinal": 1269,
+      "name": "__win32kstub_NtUserMNDragLeave"
+    },
+    {
+      "ordinal": 1270,
+      "name": "__win32kstub_NtUserMNDragOver"
+    },
+    {
+      "ordinal": 1271,
+      "name": "__win32kstub_NtUserMagControl"
+    },
+    {
+      "ordinal": 1272,
+      "name": "__win32kstub_NtUserMagGetContextInformation"
+    },
+    {
+      "ordinal": 1273,
+      "name": "__win32kstub_NtUserMagSetContextInformation"
+    },
+    {
+      "ordinal": 1274,
+      "name": "__win32kstub_NtUserMapVirtualKeyEx"
+    },
+    {
+      "ordinal": 1275,
+      "name": "__win32kstub_NtUserMenuItemFromPoint"
+    },
+    {
+      "ordinal": 1276,
+      "name": "__win32kstub_NtUserMessageCall"
+    },
+    {
+      "ordinal": 1277,
+      "name": "__win32kstub_NtUserMinMaximize"
+    },
+    {
+      "ordinal": 1278,
+      "name": "__win32kstub_NtUserModifyUserStartupInfoFlags"
+    },
+    {
+      "ordinal": 1279,
+      "name": "__win32kstub_NtUserModifyWindowTouchCapability"
+    },
+    {
+      "ordinal": 1280,
+      "name": "__win32kstub_NtUserMoveWindow"
+    },
+    {
+      "ordinal": 1281,
+      "name": "__win32kstub_NtUserMsgWaitForMultipleObjectsEx"
+    },
+    {
+      "ordinal": 1282,
+      "name": "__win32kstub_NtUserNavigateFocus"
+    },
+    {
+      "ordinal": 1283,
+      "name": "__win32kstub_NtUserNotifyIMEStatus"
+    },
+    {
+      "ordinal": 1284,
+      "name": "__win32kstub_NtUserNotifyProcessCreate"
+    },
+    {
+      "ordinal": 1285,
+      "name": "__win32kstub_NtUserNotifyWinEvent"
+    },
+    {
+      "ordinal": 1286,
+      "name": "__win32kstub_NtUserOpenClipboard"
+    },
+    {
+      "ordinal": 1287,
+      "name": "__win32kstub_NtUserOpenDesktop"
+    },
+    {
+      "ordinal": 1288,
+      "name": "__win32kstub_NtUserOpenInputDesktop"
+    },
+    {
+      "ordinal": 1289,
+      "name": "__win32kstub_NtUserOpenThreadDesktop"
+    },
+    {
+      "ordinal": 1290,
+      "name": "__win32kstub_NtUserOpenWindowStation"
+    },
+    {
+      "ordinal": 1291,
+      "name": "__win32kstub_NtUserPaintDesktop"
+    },
+    {
+      "ordinal": 1292,
+      "name": "__win32kstub_NtUserPaintMenuBar"
+    },
+    {
+      "ordinal": 1293,
+      "name": "__win32kstub_NtUserPaintMonitor"
+    },
+    {
+      "ordinal": 1294,
+      "name": "__win32kstub_NtUserPeekMessage"
+    },
+    {
+      "ordinal": 1295,
+      "name": "__win32kstub_NtUserPerMonitorDPIPhysicalToLogicalPoint"
+    },
+    {
+      "ordinal": 1296,
+      "name": "__win32kstub_NtUserPhysicalToLogicalDpiPointForWindow"
+    },
+    {
+      "ordinal": 1297,
+      "name": "__win32kstub_NtUserPhysicalToLogicalPoint"
+    },
+    {
+      "ordinal": 1298,
+      "name": "__win32kstub_NtUserPostMessage"
+    },
+    {
+      "ordinal": 1299,
+      "name": "__win32kstub_NtUserPostThreadMessage"
+    },
+    {
+      "ordinal": 1300,
+      "name": "__win32kstub_NtUserPrintWindow"
+    },
+    {
+      "ordinal": 1301,
+      "name": "__win32kstub_NtUserProcessConnect"
+    },
+    {
+      "ordinal": 1302,
+      "name": "__win32kstub_NtUserProcessInkFeedbackCommand"
+    },
+    {
+      "ordinal": 1303,
+      "name": "__win32kstub_NtUserPromoteMouseInPointer"
+    },
+    {
+      "ordinal": 1304,
+      "name": "__win32kstub_NtUserPromotePointer"
+    },
+    {
+      "ordinal": 1305,
+      "name": "__win32kstub_NtUserQueryBSDRWindow"
+    },
+    {
+      "ordinal": 1306,
+      "name": "__win32kstub_NtUserQueryDisplayConfig"
+    },
+    {
+      "ordinal": 1307,
+      "name": "__win32kstub_NtUserQueryInformationThread"
+    },
+    {
+      "ordinal": 1308,
+      "name": "__win32kstub_NtUserQueryInputContext"
+    },
+    {
+      "ordinal": 1309,
+      "name": "__win32kstub_NtUserQuerySendMessage"
+    },
+    {
+      "ordinal": 1310,
+      "name": "__win32kstub_NtUserQueryWindow"
+    },
+    {
+      "ordinal": 1311,
+      "name": "__win32kstub_NtUserRealChildWindowFromPoint"
+    },
+    {
+      "ordinal": 1312,
+      "name": "__win32kstub_NtUserRealInternalGetMessage"
+    },
+    {
+      "ordinal": 1313,
+      "name": "__win32kstub_NtUserRealWaitMessageEx"
+    },
+    {
+      "ordinal": 1314,
+      "name": "__win32kstub_NtUserRedrawWindow"
+    },
+    {
+      "ordinal": 1315,
+      "name": "__win32kstub_NtUserRegisterBSDRWindow"
+    },
+    {
+      "ordinal": 1316,
+      "name": "__win32kstub_NtUserRegisterClassExWOW"
+    },
+    {
+      "ordinal": 1317,
+      "name": "__win32kstub_NtUserRegisterDManipHook"
+    },
+    {
+      "ordinal": 1318,
+      "name": "__win32kstub_NtUserRegisterEdgy"
+    },
+    {
+      "ordinal": 1319,
+      "name": "__win32kstub_NtUserRegisterErrorReportingDialog"
+    },
+    {
+      "ordinal": 1320,
+      "name": "__win32kstub_NtUserRegisterHotKey"
+    },
+    {
+      "ordinal": 1321,
+      "name": "__win32kstub_NtUserRegisterManipulationThread"
+    },
+    {
+      "ordinal": 1322,
+      "name": "__win32kstub_NtUserRegisterPointerDeviceNotifications"
+    },
+    {
+      "ordinal": 1323,
+      "name": "__win32kstub_NtUserRegisterPointerInputTarget"
+    },
+    {
+      "ordinal": 1324,
+      "name": "__win32kstub_NtUserRegisterRawInputDevices"
+    },
+    {
+      "ordinal": 1325,
+      "name": "__win32kstub_NtUserRegisterServicesProcess"
+    },
+    {
+      "ordinal": 1326,
+      "name": "__win32kstub_NtUserRegisterSessionPort"
+    },
+    {
+      "ordinal": 1327,
+      "name": "__win32kstub_NtUserRegisterShellPTPListener"
+    },
+    {
+      "ordinal": 1328,
+      "name": "__win32kstub_NtUserRegisterTasklist"
+    },
+    {
+      "ordinal": 1329,
+      "name": "__win32kstub_NtUserRegisterTouchHitTestingWindow"
+    },
+    {
+      "ordinal": 1330,
+      "name": "__win32kstub_NtUserRegisterTouchPadCapable"
+    },
+    {
+      "ordinal": 1331,
+      "name": "__win32kstub_NtUserRegisterUserApiHook"
+    },
+    {
+      "ordinal": 1332,
+      "name": "__win32kstub_NtUserRegisterWindowMessage"
+    },
+    {
+      "ordinal": 1333,
+      "name": "__win32kstub_NtUserReleaseDC"
+    },
+    {
+      "ordinal": 1334,
+      "name": "__win32kstub_NtUserReleaseDwmHitTestWaiters"
+    },
+    {
+      "ordinal": 1335,
+      "name": "__win32kstub_NtUserRemoteConnect"
+    },
+    {
+      "ordinal": 1336,
+      "name": "__win32kstub_NtUserRemoteRedrawRectangle"
+    },
+    {
+      "ordinal": 1337,
+      "name": "__win32kstub_NtUserRemoteRedrawScreen"
+    },
+    {
+      "ordinal": 1338,
+      "name": "__win32kstub_NtUserRemoteStopScreenUpdates"
+    },
+    {
+      "ordinal": 1339,
+      "name": "__win32kstub_NtUserRemoveClipboardFormatListener"
+    },
+    {
+      "ordinal": 1340,
+      "name": "__win32kstub_NtUserRemoveInjectionDevice"
+    },
+    {
+      "ordinal": 1341,
+      "name": "__win32kstub_NtUserRemoveMenu"
+    },
+    {
+      "ordinal": 1342,
+      "name": "__win32kstub_NtUserRemoveProp"
+    },
+    {
+      "ordinal": 1343,
+      "name": "__win32kstub_NtUserReportInertia"
+    },
+    {
+      "ordinal": 1344,
+      "name": "__win32kstub_NtUserRequestMoveSizeOperation"
+    },
+    {
+      "ordinal": 1345,
+      "name": "__win32kstub_NtUserResolveDesktopForWOW"
+    },
+    {
+      "ordinal": 1346,
+      "name": "__win32kstub_NtUserRestoreWindowDpiChanges"
+    },
+    {
+      "ordinal": 1347,
+      "name": "__win32kstub_NtUserSBGetParms"
+    },
+    {
+      "ordinal": 1348,
+      "name": "__win32kstub_NtUserScrollDC"
+    },
+    {
+      "ordinal": 1349,
+      "name": "__win32kstub_NtUserScrollWindowEx"
+    },
+    {
+      "ordinal": 1350,
+      "name": "__win32kstub_NtUserSelectPalette"
+    },
+    {
+      "ordinal": 1351,
+      "name": "__win32kstub_NtUserSendEventMessage"
+    },
+    {
+      "ordinal": 1352,
+      "name": "__win32kstub_NtUserSendInput"
+    },
+    {
+      "ordinal": 1353,
+      "name": "__win32kstub_NtUserSendInteractiveControlHapticsReport"
+    },
+    {
+      "ordinal": 1354,
+      "name": "__win32kstub_NtUserSetActivationFilter"
+    },
+    {
+      "ordinal": 1355,
+      "name": "__win32kstub_NtUserSetActiveProcessForMonitor"
+    },
+    {
+      "ordinal": 1356,
+      "name": "__win32kstub_NtUserSetActiveWindow"
+    },
+    {
+      "ordinal": 1357,
+      "name": "__win32kstub_NtUserSetAppImeLevel"
+    },
+    {
+      "ordinal": 1358,
+      "name": "__win32kstub_NtUserSetAutoRotation"
+    },
+    {
+      "ordinal": 1359,
+      "name": "__win32kstub_NtUserSetBridgeWindowChild"
+    },
+    {
+      "ordinal": 1360,
+      "name": "__win32kstub_NtUserSetBrokeredForeground"
+    },
+    {
+      "ordinal": 1361,
+      "name": "__win32kstub_NtUserSetCalibrationData"
+    },
+    {
+      "ordinal": 1362,
+      "name": "__win32kstub_NtUserSetCapture"
+    },
+    {
+      "ordinal": 1363,
+      "name": "__win32kstub_NtUserSetChildWindowNoActivate"
+    },
+    {
+      "ordinal": 1364,
+      "name": "__win32kstub_NtUserSetClassLong"
+    },
+    {
+      "ordinal": 1365,
+      "name": "__win32kstub_NtUserSetClassWord"
+    },
+    {
+      "ordinal": 1366,
+      "name": "__win32kstub_NtUserSetClipboardData"
+    },
+    {
+      "ordinal": 1367,
+      "name": "__win32kstub_NtUserSetClipboardViewer"
+    },
+    {
+      "ordinal": 1368,
+      "name": "__win32kstub_NtUserSetCoreWindow"
+    },
+    {
+      "ordinal": 1369,
+      "name": "__win32kstub_NtUserSetCoreWindowPartner"
+    },
+    {
+      "ordinal": 1370,
+      "name": "__win32kstub_NtUserSetCursor"
+    },
+    {
+      "ordinal": 1371,
+      "name": "__win32kstub_NtUserSetCursorContents"
+    },
+    {
+      "ordinal": 1372,
+      "name": "__win32kstub_NtUserSetCursorIconData"
+    },
+    {
+      "ordinal": 1373,
+      "name": "__win32kstub_NtUserSetCursorPos"
+    },
+    {
+      "ordinal": 1374,
+      "name": "__win32kstub_NtUserSetDesktopColorTransform"
+    },
+    {
+      "ordinal": 1375,
+      "name": "__win32kstub_NtUserSetDialogControlDpiChangeBehavior"
+    },
+    {
+      "ordinal": 1376,
+      "name": "__win32kstub_NtUserSetDisplayAutoRotationPreferences"
+    },
+    {
+      "ordinal": 1377,
+      "name": "__win32kstub_NtUserSetDisplayConfig"
+    },
+    {
+      "ordinal": 1378,
+      "name": "__win32kstub_NtUserSetDisplayMapping"
+    },
+    {
+      "ordinal": 1379,
+      "name": "__win32kstub_NtUserSetFallbackForeground"
+    },
+    {
+      "ordinal": 1380,
+      "name": "__win32kstub_NtUserSetFeatureReportResponse"
+    },
+    {
+      "ordinal": 1381,
+      "name": "__win32kstub_NtUserSetFocus"
+    },
+    {
+      "ordinal": 1382,
+      "name": "__win32kstub_NtUserSetForegroundWindowForApplication"
+    },
+    {
+      "ordinal": 1383,
+      "name": "__win32kstub_NtUserSetGestureConfig"
+    },
+    {
+      "ordinal": 1384,
+      "name": "__win32kstub_NtUserSetImeHotKey"
+    },
+    {
+      "ordinal": 1385,
+      "name": "__win32kstub_NtUserSetImeInfoEx"
+    },
+    {
+      "ordinal": 1386,
+      "name": "__win32kstub_NtUserSetImeOwnerWindow"
+    },
+    {
+      "ordinal": 1387,
+      "name": "__win32kstub_NtUserSetInformationThread"
+    },
+    {
+      "ordinal": 1388,
+      "name": "__win32kstub_NtUserSetInteractiveControlFocus"
+    },
+    {
+      "ordinal": 1389,
+      "name": "__win32kstub_NtUserSetInteractiveCtrlRotationAngle"
+    },
+    {
+      "ordinal": 1390,
+      "name": "__win32kstub_NtUserSetInternalWindowPos"
+    },
+    {
+      "ordinal": 1391,
+      "name": "__win32kstub_NtUserSetKeyboardState"
+    },
+    {
+      "ordinal": 1392,
+      "name": "__win32kstub_NtUserSetLayeredWindowAttributes"
+    },
+    {
+      "ordinal": 1393,
+      "name": "__win32kstub_NtUserSetManipulationInputTarget"
+    },
+    {
+      "ordinal": 1394,
+      "name": "__win32kstub_NtUserSetMenu"
+    },
+    {
+      "ordinal": 1395,
+      "name": "__win32kstub_NtUserSetMenuContextHelpId"
+    },
+    {
+      "ordinal": 1396,
+      "name": "__win32kstub_NtUserSetMenuDefaultItem"
+    },
+    {
+      "ordinal": 1397,
+      "name": "__win32kstub_NtUserSetMenuFlagRtoL"
+    },
+    {
+      "ordinal": 1398,
+      "name": "__win32kstub_NtUserSetMirrorRendering"
+    },
+    {
+      "ordinal": 1399,
+      "name": "__win32kstub_NtUserSetObjectInformation"
+    },
+    {
+      "ordinal": 1400,
+      "name": "__win32kstub_NtUserSetParent"
+    },
+    {
+      "ordinal": 1401,
+      "name": "__win32kstub_NtUserSetPrecisionTouchPadConfiguration"
+    },
+    {
+      "ordinal": 1402,
+      "name": "__win32kstub_NtUserSetProcessDpiAwarenessContext"
+    },
+    {
+      "ordinal": 1403,
+      "name": "__win32kstub_NtUserSetProcessInteractionFlags"
+    },
+    {
+      "ordinal": 1404,
+      "name": "__win32kstub_NtUserSetProcessRestrictionExemption"
+    },
+    {
+      "ordinal": 1405,
+      "name": "__win32kstub_NtUserSetProcessUIAccessZorder"
+    },
+    {
+      "ordinal": 1406,
+      "name": "__win32kstub_NtUserSetProcessWindowStation"
+    },
+    {
+      "ordinal": 1407,
+      "name": "__win32kstub_NtUserSetProp"
+    },
+    {
+      "ordinal": 1408,
+      "name": "__win32kstub_NtUserSetScrollInfo"
+    },
+    {
+      "ordinal": 1409,
+      "name": "__win32kstub_NtUserSetSensorPresence"
+    },
+    {
+      "ordinal": 1410,
+      "name": "__win32kstub_NtUserSetShellWindowEx"
+    },
+    {
+      "ordinal": 1411,
+      "name": "__win32kstub_NtUserSetSysColors"
+    },
+    {
+      "ordinal": 1412,
+      "name": "__win32kstub_NtUserSetSystemCursor"
+    },
+    {
+      "ordinal": 1413,
+      "name": "__win32kstub_NtUserSetSystemMenu"
+    },
+    {
+      "ordinal": 1414,
+      "name": "__win32kstub_NtUserSetSystemTimer"
+    },
+    {
+      "ordinal": 1415,
+      "name": "__win32kstub_NtUserSetTargetForResourceBrokering"
+    },
+    {
+      "ordinal": 1416,
+      "name": "__win32kstub_NtUserSetThreadDesktop"
+    },
+    {
+      "ordinal": 1417,
+      "name": "__win32kstub_NtUserSetThreadInputBlocked"
+    },
+    {
+      "ordinal": 1418,
+      "name": "__win32kstub_NtUserSetThreadLayoutHandles"
+    },
+    {
+      "ordinal": 1419,
+      "name": "__win32kstub_NtUserSetThreadState"
+    },
+    {
+      "ordinal": 1420,
+      "name": "__win32kstub_NtUserSetTimer"
+    },
+    {
+      "ordinal": 1421,
+      "name": "__win32kstub_NtUserSetWinEventHook"
+    },
+    {
+      "ordinal": 1422,
+      "name": "__win32kstub_NtUserSetWindowArrangement"
+    },
+    {
+      "ordinal": 1423,
+      "name": "__win32kstub_NtUserSetWindowBand"
+    },
+    {
+      "ordinal": 1424,
+      "name": "__win32kstub_NtUserSetWindowCompositionAttribute"
+    },
+    {
+      "ordinal": 1425,
+      "name": "__win32kstub_NtUserSetWindowCompositionTransition"
+    },
+    {
+      "ordinal": 1426,
+      "name": "__win32kstub_NtUserSetWindowDisplayAffinity"
+    },
+    {
+      "ordinal": 1427,
+      "name": "__win32kstub_NtUserSetWindowFNID"
+    },
+    {
+      "ordinal": 1428,
+      "name": "__win32kstub_NtUserSetWindowFeedbackSetting"
+    },
+    {
+      "ordinal": 1429,
+      "name": "__win32kstub_NtUserSetWindowGroup"
+    },
+    {
+      "ordinal": 1430,
+      "name": "__win32kstub_NtUserSetWindowLong"
+    },
+    {
+      "ordinal": 1431,
+      "name": "__win32kstub_NtUserSetWindowPlacement"
+    },
+    {
+      "ordinal": 1432,
+      "name": "__win32kstub_NtUserSetWindowPos"
+    },
+    {
+      "ordinal": 1433,
+      "name": "__win32kstub_NtUserSetWindowRgn"
+    },
+    {
+      "ordinal": 1434,
+      "name": "__win32kstub_NtUserSetWindowRgnEx"
+    },
+    {
+      "ordinal": 1435,
+      "name": "__win32kstub_NtUserSetWindowShowState"
+    },
+    {
+      "ordinal": 1436,
+      "name": "__win32kstub_NtUserSetWindowStationUser"
+    },
+    {
+      "ordinal": 1437,
+      "name": "__win32kstub_NtUserSetWindowWord"
+    },
+    {
+      "ordinal": 1438,
+      "name": "__win32kstub_NtUserSetWindowsHookAW"
+    },
+    {
+      "ordinal": 1439,
+      "name": "__win32kstub_NtUserSetWindowsHookEx"
+    },
+    {
+      "ordinal": 1440,
+      "name": "__win32kstub_NtUserShowCaret"
+    },
+    {
+      "ordinal": 1441,
+      "name": "__win32kstub_NtUserShowCursor"
+    },
+    {
+      "ordinal": 1442,
+      "name": "__win32kstub_NtUserShowScrollBar"
+    },
+    {
+      "ordinal": 1443,
+      "name": "__win32kstub_NtUserShowSystemCursor"
+    },
+    {
+      "ordinal": 1444,
+      "name": "__win32kstub_NtUserShowWindow"
+    },
+    {
+      "ordinal": 1445,
+      "name": "__win32kstub_NtUserShowWindowAsync"
+    },
+    {
+      "ordinal": 1446,
+      "name": "__win32kstub_NtUserShutdownBlockReasonCreate"
+    },
+    {
+      "ordinal": 1447,
+      "name": "__win32kstub_NtUserShutdownBlockReasonQuery"
+    },
+    {
+      "ordinal": 1448,
+      "name": "__win32kstub_NtUserShutdownReasonDestroy"
+    },
+    {
+      "ordinal": 1449,
+      "name": "__win32kstub_NtUserSignalRedirectionStartComplete"
+    },
+    {
+      "ordinal": 1450,
+      "name": "__win32kstub_NtUserSlicerControl"
+    },
+    {
+      "ordinal": 1451,
+      "name": "__win32kstub_NtUserSoundSentry"
+    },
+    {
+      "ordinal": 1452,
+      "name": "__win32kstub_NtUserStopAndEndInertia"
+    },
+    {
+      "ordinal": 1453,
+      "name": "__win32kstub_NtUserSwitchDesktop"
+    },
+    {
+      "ordinal": 1454,
+      "name": "__win32kstub_NtUserSystemParametersInfo"
+    },
+    {
+      "ordinal": 1455,
+      "name": "__win32kstub_NtUserSystemParametersInfoForDpi"
+    },
+    {
+      "ordinal": 1456,
+      "name": "__win32kstub_NtUserTestForInteractiveUser"
+    },
+    {
+      "ordinal": 1457,
+      "name": "__win32kstub_NtUserThunkedMenuInfo"
+    },
+    {
+      "ordinal": 1458,
+      "name": "__win32kstub_NtUserThunkedMenuItemInfo"
+    },
+    {
+      "ordinal": 1459,
+      "name": "__win32kstub_NtUserToUnicodeEx"
+    },
+    {
+      "ordinal": 1460,
+      "name": "__win32kstub_NtUserTrackMouseEvent"
+    },
+    {
+      "ordinal": 1461,
+      "name": "__win32kstub_NtUserTrackPopupMenuEx"
+    },
+    {
+      "ordinal": 1462,
+      "name": "__win32kstub_NtUserTransformPoint"
+    },
+    {
+      "ordinal": 1463,
+      "name": "__win32kstub_NtUserTransformRect"
+    },
+    {
+      "ordinal": 1464,
+      "name": "__win32kstub_NtUserTranslateAccelerator"
+    },
+    {
+      "ordinal": 1465,
+      "name": "__win32kstub_NtUserTranslateMessage"
+    },
+    {
+      "ordinal": 1466,
+      "name": "__win32kstub_NtUserUndelegateInput"
+    },
+    {
+      "ordinal": 1467,
+      "name": "__win32kstub_NtUserUnhookWinEvent"
+    },
+    {
+      "ordinal": 1468,
+      "name": "__win32kstub_NtUserUnhookWindowsHookEx"
+    },
+    {
+      "ordinal": 1469,
+      "name": "__win32kstub_NtUserUnloadKeyboardLayout"
+    },
+    {
+      "ordinal": 1470,
+      "name": "__win32kstub_NtUserUnlockWindowStation"
+    },
+    {
+      "ordinal": 1471,
+      "name": "__win32kstub_NtUserUnregisterClass"
+    },
+    {
+      "ordinal": 1472,
+      "name": "__win32kstub_NtUserUnregisterHotKey"
+    },
+    {
+      "ordinal": 1473,
+      "name": "__win32kstub_NtUserUnregisterSessionPort"
+    },
+    {
+      "ordinal": 1474,
+      "name": "__win32kstub_NtUserUnregisterUserApiHook"
+    },
+    {
+      "ordinal": 1475,
+      "name": "__win32kstub_NtUserUpdateDefaultDesktopThumbnail"
+    },
+    {
+      "ordinal": 1476,
+      "name": "__win32kstub_NtUserUpdateInputContext"
+    },
+    {
+      "ordinal": 1477,
+      "name": "__win32kstub_NtUserUpdateInstance"
+    },
+    {
+      "ordinal": 1478,
+      "name": "__win32kstub_NtUserUpdateLayeredWindow"
+    },
+    {
+      "ordinal": 1479,
+      "name": "__win32kstub_NtUserUpdatePerUserSystemParameters"
+    },
+    {
+      "ordinal": 1480,
+      "name": "__win32kstub_NtUserUpdateWindowInputSinkHints"
+    },
+    {
+      "ordinal": 1481,
+      "name": "__win32kstub_NtUserUpdateWindowTrackingInfo"
+    },
+    {
+      "ordinal": 1482,
+      "name": "__win32kstub_NtUserUserHandleGrantAccess"
+    },
+    {
+      "ordinal": 1483,
+      "name": "__win32kstub_NtUserValidateHandleSecure"
+    },
+    {
+      "ordinal": 1484,
+      "name": "__win32kstub_NtUserValidateRect"
+    },
+    {
+      "ordinal": 1485,
+      "name": "__win32kstub_NtUserValidateTimerCallback"
+    },
+    {
+      "ordinal": 1486,
+      "name": "__win32kstub_NtUserVkKeyScanEx"
+    },
+    {
+      "ordinal": 1487,
+      "name": "__win32kstub_NtUserWOWCleanup"
+    },
+    {
+      "ordinal": 1488,
+      "name": "__win32kstub_NtUserWaitAvailableMessageEx"
+    },
+    {
+      "ordinal": 1489,
+      "name": "__win32kstub_NtUserWaitForInputIdle"
+    },
+    {
+      "ordinal": 1490,
+      "name": "__win32kstub_NtUserWaitForMsgAndEvent"
+    },
+    {
+      "ordinal": 1491,
+      "name": "__win32kstub_NtUserWaitForRedirectionStartComplete"
+    },
+    {
+      "ordinal": 1492,
+      "name": "__win32kstub_NtUserWaitMessage"
+    },
+    {
+      "ordinal": 1493,
+      "name": "__win32kstub_NtUserWindowFromDC"
+    },
+    {
+      "ordinal": 1494,
+      "name": "__win32kstub_NtUserWindowFromPhysicalPoint"
+    },
+    {
+      "ordinal": 1495,
+      "name": "__win32kstub_NtUserWindowFromPoint"
+    },
+    {
+      "ordinal": 1496,
+      "name": "__win32kstub_NtUserYieldTask"
+    },
+    {
+      "ordinal": 1497,
+      "name": "__win32kstub_NtValidateCompositionSurfaceHandle"
+    },
+    {
+      "ordinal": 1498,
+      "name": "__win32kstub_NtVisualCaptureBits"
+    },
+    {
+      "ordinal": 1499,
+      "name": "_abnormal_termination",
+      "forwarder": "NTOSKRNL._abnormal_termination"
+    },
+    {
+      "ordinal": 1500,
+      "name": "_except_handler2",
+      "forwarder": "NTOSKRNL._except_handler2"
+    },
+    {
+      "ordinal": 1501,
+      "name": "_global_unwind2",
+      "forwarder": "NTOSKRNL._global_unwind2"
+    },
+    {
+      "ordinal": 1502,
+      "name": "_itoa",
+      "forwarder": "NTOSKRNL._itoa"
+    },
+    {
+      "ordinal": 1503,
+      "name": "_itow",
+      "forwarder": "NTOSKRNL._itow"
+    },
+    {
+      "ordinal": 1504,
+      "name": "_local_unwind2",
+      "forwarder": "NTOSKRNL._local_unwind2"
+    }
+  ]
+}

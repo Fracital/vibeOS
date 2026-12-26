@@ -12,6 +12,13 @@ import {
 	IEXPLORE_WASM_FLAG,
 	ieBuildStompUrl,
 	ieCanonicalizeUrl,
+	ieClassifyZone,
+	ieCountHtmlLinks,
+	ieExtractHtmlCompat,
+	ieExtractHtmlMetaDescription,
+	ieExtractHtmlTitle,
+	ieGetUserAgent,
+	ieGetXUACompatible,
 	initIexploreWasmFromBytes,
 	isIexploreWasmEnabled,
 	resetIexploreWasmForTest,
@@ -31,58 +38,95 @@ test('zero imports, URL canonicalizer, and Stomp proxy routing', async () => {
 
 	const bytes = readFileSync(wasmPath);
 	const exp = await initIexploreWasmFromBytes(bytes);
-	assert.equal(exp.ie_version(), 1);
+	assert.equal(exp.ie_version(), 2);
 
 	assert.equal(ieCanonicalizeUrl(''), 'about:blank');
 	assert.equal(ieCanonicalizeUrl('  about:blank  '), 'about:blank');
 	assert.equal(ieCanonicalizeUrl('example.com'), 'http://example.com');
+	assert.equal(ieCanonicalizeUrl('localhost:8080'), 'http://localhost:8080');
+	assert.equal(ieCanonicalizeUrl('ftp://ftp.example.com/pub'), 'ftp://ftp.example.com/pub');
 	assert.equal(ieCanonicalizeUrl('https://example.com/a'), 'https://example.com/a');
 	assert.equal(ieCanonicalizeUrl('hello xp'), 'http://frogfind.com/?q=hello+xp');
 
 	assert.equal(ieBuildStompUrl('/stomp/process?url=', 'http://127.0.0.1:8080/app.html'), 'http://127.0.0.1:8080/app.html');
+	assert.equal(ieBuildStompUrl('/stomp/process?url=', 'http://[::1]:3000/'), 'http://[::1]:3000/');
 	assert.equal(ieBuildStompUrl('/stomp/process?url=', 'https://example.com'), '/stomp/process?url=https%3A%2F%2Fexample.com');
+	// Strict host boundary checks against lookalike domains.
+	assert.equal(ieBuildStompUrl('/stomp/process?url=', 'http://localhost.evil.com/'), '/stomp/process?url=http%3A%2F%2Flocalhost.evil.com%2F');
+	assert.equal(ieClassifyZone('http://127.0.0.1.evil.com/'), 3);
+	assert.equal(ieClassifyZone('http://127.0.0.1:8080/'), 1);
+
+	// Clamping regression: oversized URLs must not throw or overflow WASM linear memory.
+	const longUrl = 'https://example.com/' + 'a'.repeat(800);
+	assert.equal(ieCanonicalizeUrl(longUrl).length, 512);
 });
 
-test('history ring, favorites, patched security zones, compat headers, and RGBA chrome', async () => {
+test('history ring, favorites, patched security zones, compat headers, HTML scanner, and RGBA chrome', async () => {
 	const exp = await initIexploreWasmFromBytes(readFileSync(wasmPath));
 	const writeIn = (s) => {
 		const b = encoder.encode(s);
-		new Uint8Array(exp.memory.buffer, exp.ie_in_ptr(), b.length).set(b);
-		return b.length;
+		const n = Math.min(b.length, 512);
+		new Uint8Array(exp.memory.buffer, exp.ie_in_ptr(), n).set(b.subarray(0, n));
+		return n;
 	};
+	const readOut = (n) => decoder.decode(new Uint8Array(exp.memory.buffer, exp.ie_out_ptr(), n));
 
 	exp.ie_history_reset();
 	exp.ie_history_navigate(writeIn('about:blank'));
 	exp.ie_history_navigate(writeIn('http://example.com'));
+	assert.equal(exp.ie_history_count(), 2);
+	assert.equal(exp.ie_history_cursor(), 1);
 	assert.equal(exp.ie_is_loading(), 1);
 	exp.ie_stop();
 	assert.equal(exp.ie_is_loading(), 0);
+	assert.equal(readOut(exp.ie_history_refresh()), 'http://example.com');
+	assert.equal(exp.ie_is_loading(), 1);
 	assert.equal(exp.ie_can_go_back(), 1);
-	const backLen = exp.ie_history_back();
-	assert.equal(decoder.decode(new Uint8Array(exp.memory.buffer, exp.ie_out_ptr(), backLen)), 'about:blank');
+	assert.equal(readOut(exp.ie_history_back()), 'about:blank');
+	assert.equal(readOut(exp.ie_history_current()), 'about:blank');
 	assert.equal(exp.ie_can_go_forward(), 1);
-	const fwdLen = exp.ie_history_forward();
-	assert.equal(decoder.decode(new Uint8Array(exp.memory.buffer, exp.ie_out_ptr(), fwdLen)), 'http://example.com');
+	assert.equal(readOut(exp.ie_history_forward()), 'http://example.com');
 
 	exp.ie_favorites_reset();
-	const title = encoder.encode('Example');
-	new Uint8Array(exp.memory.buffer, exp.ie_meta_ptr(), title.length).set(title);
-	assert.equal(exp.ie_favorites_add(title.length, writeIn('http://example.com')), 1);
+	const setMeta = (s) => {
+		const b = encoder.encode(s);
+		const n = Math.min(b.length, 128);
+		new Uint8Array(exp.memory.buffer, exp.ie_meta_ptr(), n).set(b.subarray(0, n));
+		return n;
+	};
+	assert.equal(exp.ie_favorites_add(setMeta('Example'), writeIn('http://example.com')), 1);
+	assert.equal(exp.ie_favorites_add(setMeta('Example Updated'), writeIn('http://example.com')), 1);
 	assert.equal(exp.ie_favorites_count(), 1);
+	assert.equal(exp.ie_favorites_find(writeIn('http://example.com')), 0);
+	assert.equal(readOut(exp.ie_favorites_get_title(0)), 'Example Updated');
+	assert.equal(readOut(exp.ie_favorites_get_url(0)), 'http://example.com');
+	assert.equal(exp.ie_favorites_remove(0), 1);
+	assert.equal(exp.ie_favorites_count(), 0);
+	assert.equal(exp.ie_favorites_find(writeIn('http://example.com')), -1);
 
 	assert.equal(exp.ie_classify_zone(writeIn('http://127.0.0.1:8080/')), 1);
 	assert.equal(exp.ie_classify_zone(writeIn('https://example.com')), 3);
-	assert.equal(exp.ie_allow_inline_render(writeIn('index.html'), 0), 0);
+	assert.equal(exp.ie_allow_inline_render(writeIn('index.html?v=2#main'), 0), 0);
 
-	const uaLen = exp.ie_get_user_agent(6);
-	assert.ok(decoder.decode(new Uint8Array(exp.memory.buffer, exp.ie_out_ptr(), uaLen)).includes('MSIE 6.0'));
-	const xuaLen = exp.ie_get_x_ua_compatible(11);
-	assert.equal(decoder.decode(new Uint8Array(exp.memory.buffer, exp.ie_out_ptr(), xuaLen)), 'IE=edge');
+	assert.ok(ieGetUserAgent(6).includes('MSIE 6.0'));
+	assert.equal(ieGetXUACompatible(11), 'IE=edge');
+
+	const sampleHtml = '<html><head><meta http-equiv="X-UA-Compatible" content="IE=8">'
+		+ '<meta name="description" content="Retro &amp; fast">'
+		+ '<title>  vibeOS &lt;IE&gt;  Home </title></head>'
+		+ '<body><a href="/1">1</a><a href="/2">2</a><a name="top">top</a></body></html>';
+	assert.equal(ieExtractHtmlTitle(sampleHtml), 'vibeOS <IE> Home');
+	assert.equal(ieExtractHtmlCompat(sampleHtml), 'IE=8');
+	assert.equal(ieExtractHtmlMetaDescription(sampleHtml), 'Retro & fast');
+	assert.equal(ieCountHtmlLinks(sampleHtml), 2);
 
 	const pxCount = exp.ie_render_chrome(640, 80, 50, 1);
 	assert.equal(pxCount, 640 * 80);
 	const px = new Uint32Array(exp.memory.buffer, exp.ie_chrome_ptr(), 640 * 80);
 	assert.equal(px[40 * 640 + 100] >>> 0, 0xffffffff);
+	// Progress bar fix verification: left half green, right half white at y = 80 - 12 = 68.
+	assert.equal(px[68 * 640 + (640 - 120)] >>> 0, 0xff33cc33);
+	assert.equal(px[68 * 640 + (640 - 20)] >>> 0, 0xffffffff);
 });
 
 test('microbenchmark: ie_render_chrome 640x80 WASM vs JS', async () => {

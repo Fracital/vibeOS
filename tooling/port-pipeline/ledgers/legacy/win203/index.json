@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "generatedAt": "2026-12-26T05:33:39.450Z",
+  "status": "disk-image-remote-only",
+  "note": "No local Windows 2.03 disk image or .vext.br exists; only compressed VDS1 RAM snapshot and AOT cache are present locally.",
+  "totalExtracted": 0,
+  "formatCounts": {},
+  "localArtifacts": [
+    {
+      "path": "public/vibedos-states/win203.vds.br",
+      "size": 223823,
+      "sha256": "1bc408c364290a3e394d1a3320501dcd8a983459f99865182398fd25bb69e580"
+    },
+    {
+      "path": "public/vibedos-states/win203.aot.br",
+      "size": 690,
+      "sha256": "03e5430a73ff83119580364781bd5eb81cf648759e4d3ba7021893eab2c1a235"
+    }
+  ],
+  "binaries": []
+}

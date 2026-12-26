@@ -1,3 +1,10 @@
+import {
+	WIN31_APPS_IN_CAP,
+	WIN31_APPS_OUT_CAP,
+	getWin31AppsWasmExports,
+	isWin31AppsWasmEnabled,
+} from '../win31/wasmWin31AppsLoader';
+
 // Windows 3.0 and 3.1 Help file (.HLP) reader for the Win3.1 WinHelp viewer
 // (src/dom/win31Help.ts). Pure TS, no DOM, so node:test runs it (hlpFile.test.mjs).
 //
@@ -148,6 +155,71 @@ export function decodeAnsi(b: Uint8Array): string {
 	let s = '';
 	for (let i = 0; i < b.length; i++) s += WIN1252[b[i]];
 	return s;
+}
+
+// Zeck LZ77 decompressor matching Windows 3.1 WINHELP ZKDECO.C CbDecompress()
+// (ring buffer size 4096, mod 4095, flag bit 1 = literal, 0 = 2-byte match).
+// Note: this is distinct from hlpLz77Decompress above, which decodes |TOPIC blocks.
+export function hlpZeckDecompressTs(src: Uint8Array, outCap = 4096): Uint8Array {
+	const CB_BUF_MAX = 4096;
+	const CB_INDEX = 2;
+	const CB_STR_MAX = 16 + CB_INDEX;
+	const RING_MOD = CB_BUF_MAX - 1;
+	const initLen = CB_BUF_MAX - CB_STR_MAX;
+	const ring = new Uint8Array(CB_BUF_MAX);
+	ring.fill(0x20, 0, initLen);
+	const out = new Uint8Array(outCap);
+	let ibBufCur = initLen;
+	let fFlags = 0;
+	let sp = 0;
+	let dp = 0;
+
+	while (sp < src.length) {
+		let b = src[sp++];
+		fFlags >>>= 1;
+		if ((fFlags & 0x100) === 0) {
+			fFlags = b | 0xff00;
+			if (sp >= src.length) break;
+			b = src[sp++];
+		}
+		if ((fFlags & 1) !== 0) {
+			if (dp < out.length) out[dp] = b;
+			dp++;
+			ring[ibBufCur] = b;
+			ibBufCur = (ibBufCur + 1) % RING_MOD;
+		} else {
+			if (sp >= src.length) break;
+			const cbByte = src[sp++];
+			const ibStart = ((cbByte & 0xf0) << 4) | b;
+			const count = (cbByte & 0x0f) + CB_INDEX;
+			for (let ib = 0; ib <= count; ib++) {
+				const decoded = ring[(ibStart + ib) % RING_MOD];
+				if (dp < out.length) out[dp] = decoded;
+				dp++;
+				ring[ibBufCur] = decoded;
+				ibBufCur = (ibBufCur + 1) % RING_MOD;
+			}
+		}
+	}
+	return out.subarray(0, Math.min(dp, out.length));
+}
+
+export function hlpZeckDecompress(src: Uint8Array, outCap = 4096): Uint8Array {
+	if (
+		isWin31AppsWasmEnabled() &&
+		src.length <= WIN31_APPS_IN_CAP &&
+		outCap <= WIN31_APPS_OUT_CAP
+	) {
+		const exp = getWin31AppsWasmExports();
+		if (exp) {
+			const inPtr = exp.win31_apps_in_ptr() >>> 0;
+			const outPtr = exp.win31_apps_out_ptr() >>> 0;
+			new Uint8Array(exp.memory.buffer, inPtr, src.length).set(src);
+			const n = exp.hlp_zeck_decompress(src.length, outCap) >>> 0;
+			return new Uint8Array(exp.memory.buffer, outPtr, n).slice();
+		}
+	}
+	return hlpZeckDecompressTs(src, outCap);
 }
 
 // LZ77 as WinHelp packs |TOPIC blocks, |Phrases and pictures: a flag byte per 8 items,

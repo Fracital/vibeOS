@@ -1,0 +1,4362 @@
+{
+  "schemaVersion": 2,
+  "binary": "gdi32.dll",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/gdi32.dll",
+  "ntfsPath": "Windows/System32/gdi32.dll",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:12.709Z",
+  "pe": {
+    "sha256": "18c2a25b85d9c7a23bf76eb42b7fadf77d08234844e206f4064d65fac821ec6b",
+    "fileSize": 134784,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 745350802,
+    "sizeOfImage": 139264,
+    "imageBase": "0x4d500000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 289,
+    "exports": 975
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "RtlDecodePointer",
+        "RtlInitUnicodeString",
+        "_wcsicmp",
+        "_wcsnicmp",
+        "memcpy",
+        "wcsncpy_s",
+        "RtlUnsubscribeWnfStateChangeNotification",
+        "RtlFreeHeap",
+        "RtlSubscribeWnfStateChangeNotification",
+        "RtlAllocateHeap",
+        "RtlLeaveCriticalSection",
+        "RtlEnterCriticalSection",
+        "memset"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": []
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "DisableThreadLibraryCalls"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "GetProcessMitigationPolicy"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "TerminateProcess",
+        "GetCurrentProcessId",
+        "GetCurrentProcess",
+        "GetCurrentThreadId"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetTickCount",
+        "GetSystemTimeAsFileTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "UnhandledExceptionFilter",
+        "SetUnhandledExceptionFilter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-gdi-internal-uap-l1-1-0.dll",
+      "functions": [
+        "SetPolyFillModeImpl",
+        "IntersectClipRectImpl",
+        "SelectClipRgnImpl",
+        "CreateRoundRectRgn",
+        "SelectObjectImpl",
+        "FillRgn",
+        "NtGdiConfigureOPMProtectedOutput",
+        "NtGdiCreateOPMProtectedOutput",
+        "NtGdiCreateOPMProtectedOutputs",
+        "NtGdiDdDDIAbandonSwapChain",
+        "NtGdiDdDDIAcquireKeyedMutex2",
+        "NtGdiDdDDIAcquireKeyedMutex",
+        "NtGdiDdDDIAcquireSwapChain",
+        "NtGdiDdDDIAddSurfaceToSwapChain",
+        "NtGdiDdDDIAdjustFullscreenGamma",
+        "NtGdiDdDDICacheHybridQueryValue",
+        "NtGdiDdDDIChangeVideoMemoryReservation",
+        "NtGdiDdDDICheckExclusiveOwnership",
+        "NtGdiDdDDICheckMonitorPowerState",
+        "NtGdiDdDDICheckMultiPlaneOverlaySupport2",
+        "NtGdiDdDDICheckMultiPlaneOverlaySupport3",
+        "NtGdiDdDDICheckMultiPlaneOverlaySupport",
+        "NtGdiDdDDICheckOcclusion",
+        "NtGdiDdDDICheckSharedResourceAccess",
+        "NtGdiDdDDICheckVidPnExclusiveOwnership",
+        "NtGdiDdDDICloseAdapter",
+        "NtGdiDdDDIConfigureSharedResource",
+        "NtGdiDdDDICreateAllocation",
+        "NtGdiDdDDICreateBundleObject",
+        "NtGdiDdDDICreateContext",
+        "NtGdiDdDDICreateContextVirtual",
+        "NtGdiDdDDICreateDCFromMemory",
+        "NtGdiDdDDICreateDevice",
+        "NtGdiDdDDICreateHwContext",
+        "NtGdiDdDDICreateHwQueue",
+        "NtGdiDdDDICreateKeyedMutex2",
+        "NtGdiDdDDICreateKeyedMutex",
+        "NtGdiDdDDICreateOutputDupl",
+        "NtGdiDdDDICreateOverlay",
+        "NtGdiDdDDICreatePagingQueue",
+        "NtGdiDdDDICreateProtectedSession",
+        "NtGdiDdDDICreateSwapChain",
+        "NtGdiDdDDICreateSynchronizationObject",
+        "NtDxgkCreateTrackedWorkload",
+        "NtGdiDdDDIDDisplayEnum",
+        "NtGdiDdDDIDestroyAllocation2",
+        "NtGdiDdDDIDestroyAllocation",
+        "NtGdiDdDDIDestroyContext",
+        "NtGdiDdDDIDestroyDCFromMemory",
+        "NtGdiDdDDIDestroyDevice",
+        "NtGdiDdDDIDestroyHwContext",
+        "NtGdiDdDDIDestroyHwQueue",
+        "NtGdiDdDDIDestroyKeyedMutex",
+        "NtGdiDdDDIDestroyOutputDupl",
+        "NtGdiDdDDIDestroyOverlay",
+        "NtGdiDdDDIDestroyPagingQueue",
+        "NtGdiDdDDIDestroyProtectedSession",
+        "NtGdiDdDDIDestroySynchronizationObject",
+        "NtDxgkDestroyTrackedWorkload",
+        "NtGdiDdDDIDispMgrCreate",
+        "NtGdiDdDDIDispMgrSourceOperation",
+        "NtGdiDdDDIDispMgrTargetOperation",
+        "NtDxgkEndTrackedWorkload",
+        "NtGdiDdDDIEnumAdapters2",
+        "NtGdiDdDDIEnumAdapters",
+        "NtGdiDdDDIEscape",
+        "NtGdiDdDDIEvict",
+        "NtGdiDdDDIExtractBundleObject",
+        "NtGdiDdDDIFlipOverlay",
+        "NtGdiDdDDIFlushHeapTransitions",
+        "NtGdiDdDDIFreeGpuVirtualAddress",
+        "NtGdiDdDDIGetAllocationPriority",
+        "NtDxgkGetAvailableTrackedWorkloadIndex",
+        "NtGdiDdDDIGetCachedHybridQueryValue",
+        "NtGdiDdDDIGetContextInProcessSchedulingPriority",
+        "NtGdiDdDDIGetContextSchedulingPriority",
+        "NtGdiDdDDIGetDWMVerticalBlankEvent",
+        "NtGdiDdDDIGetDeviceState",
+        "NtGdiDdDDIGetDisplayModeList",
+        "NtGdiDdDDIGetMemoryBudgetTarget",
+        "NtGdiDdDDIGetMultiPlaneOverlayCaps",
+        "NtGdiDdDDIGetMultisampleMethodList",
+        "NtGdiDdDDIGetOverlayState",
+        "NtGdiDdDDIGetPostCompositionCaps",
+        "NtGdiDdDDIGetPresentHistory",
+        "NtGdiDdDDIGetPresentQueueEvent",
+        "NtGdiDdDDIGetProcessDeviceRemovalSupport",
+        "NtDxgkGetProcessList",
+        "NtGdiDdDDIGetProcessSchedulingPriorityBand",
+        "NtGdiDdDDIGetProcessSchedulingPriorityClass",
+        "NtGdiDdDDIGetResourcePresentPrivateDriverData",
+        "NtGdiDdDDIGetRuntimeData",
+        "NtGdiDdDDIGetScanLine",
+        "NtGdiDdDDIGetSetSwapChainMetadata",
+        "NtGdiDdDDIGetSharedPrimaryHandle",
+        "NtGdiDdDDIGetSharedResourceAdapterLuid",
+        "NtDxgkGetTrackedWorkloadStatistics",
+        "NtGdiDdDDIGetYieldPercentage",
+        "NtGdiDdDDIInvalidateActiveVidPn",
+        "NtGdiDdDDIInvalidateCache",
+        "NtGdiDdDDILock2",
+        "NtGdiDdDDILock",
+        "NtGdiDdDDIMakeResident",
+        "NtGdiDdDDIMapGpuVirtualAddress",
+        "NtGdiDdDDIMarkDeviceAsError",
+        "NtGdiDdDDINetDispGetNextChunkInfo",
+        "NtGdiDdDDINetDispQueryMiracastDisplayDeviceStatus",
+        "NtGdiDdDDINetDispQueryMiracastDisplayDeviceSupport",
+        "NtGdiDdDDINetDispStartMiracastDisplayDevice",
+        "NtGdiDdDDINetDispStopMiracastDisplayDevice",
+        "NtGdiDdDDINetDispStopSessions",
+        "NtGdiDdDDIOfferAllocations",
+        "NtGdiDdDDIOpenAdapterFromDeviceName",
+        "NtGdiDdDDIOpenAdapterFromHdc",
+        "NtGdiDdDDIOpenAdapterFromLuid",
+        "NtGdiDdDDIOpenBundleObjectNtHandleFromName",
+        "NtGdiDdDDIOpenKeyedMutex2",
+        "NtGdiDdDDIOpenKeyedMutex",
+        "NtGdiDdDDIOpenKeyedMutexFromNtHandle",
+        "NtGdiDdDDIOpenNtHandleFromName",
+        "NtGdiDdDDIOpenProtectedSessionFromNtHandle",
+        "NtGdiDdDDIOpenResource",
+        "NtGdiDdDDIOpenResourceFromNtHandle",
+        "NtGdiDdDDIOpenSwapChain",
+        "NtGdiDdDDIOpenSyncObjectFromNtHandle2",
+        "AbortDocImpl",
+        "NtGdiDdDDIOpenSyncObjectNtHandleFromName",
+        "NtGdiDdDDIOpenSynchronizationObject",
+        "NtGdiDdDDIOutputDuplGetFrameInfo",
+        "NtGdiDdDDIOutputDuplGetMetaData",
+        "NtGdiDdDDIOutputDuplGetPointerShapeData",
+        "NtGdiDdDDIOutputDuplPresent",
+        "NtGdiDdDDIOutputDuplReleaseFrame",
+        "NtGdiDdDDIPinDirectFlipResources",
+        "NtGdiDdDDIPollDisplayChildren",
+        "NtGdiDdDDIPresent",
+        "NtGdiDdDDIPresentMultiPlaneOverlay2",
+        "NtGdiDdDDIPresentMultiPlaneOverlay3",
+        "NtGdiDdDDIPresentMultiPlaneOverlay",
+        "NtGdiDdDDIPresentRedirected",
+        "NtGdiDdDDIQueryAdapterInfo",
+        "NtGdiDdDDIQueryAllocationResidency",
+        "NtGdiDdDDIQueryClockCalibration",
+        "NtGdiDdDDIQueryFSEBlock",
+        "NtGdiDdDDIQueryProcessOfferInfo",
+        "NtGdiDdDDIQueryProtectedSessionInfoFromNtHandle",
+        "NtGdiDdDDIQueryProtectedSessionStatus",
+        "NtGdiDdDDIQueryRemoteVidPnSourceFromGdiDisplayName",
+        "NtGdiDdDDIQueryResourceInfo",
+        "NtGdiDdDDIQueryResourceInfoFromNtHandle",
+        "NtGdiDdDDIQueryStatistics",
+        "NtGdiDdDDIQueryVidPnExclusiveOwnership",
+        "NtGdiDdDDIQueryVideoMemoryInfo",
+        "NtGdiDdDDIReclaimAllocations2",
+        "NtGdiDdDDIReclaimAllocations",
+        "NtDxgkRegisterVailProcess",
+        "NtGdiDdDDIReleaseKeyedMutex2",
+        "NtGdiDdDDIReleaseKeyedMutex",
+        "NtGdiDdDDIReleaseProcessVidPnSourceOwners",
+        "NtGdiDdDDIReleaseSwapChain",
+        "NtGdiDdDDIRemoveSurfaceFromSwapChain",
+        "NtGdiDdDDIRender",
+        "NtGdiDdDDIReserveGpuVirtualAddress",
+        "NtDxgkResetTrackedWorkload",
+        "NtGdiDdDDISetAllocationPriority",
+        "NtGdiDdDDISetContextInProcessSchedulingPriority",
+        "NtGdiDdDDISetContextSchedulingPriority",
+        "NtGdiDdDDISetDisplayMode",
+        "NtGdiDdDDISetDisplayPrivateDriverFormat",
+        "NtGdiDdDDISetDodIndirectSwapchain",
+        "NtGdiDdDDISetFSEBlock",
+        "NtGdiDdDDISetGammaRamp",
+        "NtGdiDdDDISetHwProtectionTeardownRecovery",
+        "NtGdiDdDDISetMemoryBudgetTarget",
+        "NtGdiDdDDISetMonitorColorSpaceTransform",
+        "NtGdiDdDDISetProcessDeviceRemovalSupport",
+        "NtGdiDdDDISetProcessSchedulingPriorityBand",
+        "NtGdiDdDDISetProcessSchedulingPriorityClass",
+        "NtGdiDdDDISetQueuedLimit",
+        "NtGdiDdDDISetStablePowerState",
+        "NtGdiDdDDISetStereoEnabled",
+        "NtGdiDdDDISetSyncRefreshCountWaitTarget",
+        "NtGdiDdDDISetVidPnSourceHwProtection",
+        "NtGdiDdDDISetVidPnSourceOwner",
+        "NtGdiDdDDISetYieldPercentage",
+        "NtGdiDdDDIShareObjects",
+        "NtGdiDdDDISharedPrimaryLockNotification",
+        "NtGdiDdDDISharedPrimaryUnLockNotification",
+        "NtGdiDdDDISignalSynchronizationObject",
+        "NtGdiDdDDISignalSynchronizationObjectFromCpu",
+        "NtGdiDdDDISignalSynchronizationObjectFromGpu2",
+        "NtGdiDdDDISignalSynchronizationObjectFromGpu",
+        "NtGdiDdDDISubmitCommand",
+        "NtGdiDdDDISubmitCommandToHwQueue",
+        "NtDxgkSubmitPresentBltToHwQueue",
+        "NtDxgkSubmitPresentToHwQueue",
+        "NtGdiDdDDISubmitSignalSyncObjectsToHwQueue",
+        "NtGdiDdDDISubmitWaitForSyncObjectsToHwQueue",
+        "NtGdiDdDDITrimProcessCommitment",
+        "NtGdiDdDDIUnOrderedPresentSwapChain",
+        "NtGdiDdDDIUnlock2",
+        "NtGdiDdDDIUnlock",
+        "NtGdiDdDDIUnpinDirectFlipResources",
+        "NtGdiDdDDIUpdateAllocationProperty",
+        "NtGdiDdDDIUpdateGpuVirtualAddress",
+        "NtGdiDdDDIUpdateOverlay",
+        "NtDxgkUpdateTrackedWorkload",
+        "NtDxgkVailConnect",
+        "NtDxgkVailDisconnect",
+        "NtDxgkVailPromoteCompositionSurface",
+        "NtGdiDdDDIWaitForIdle",
+        "NtGdiDdDDIWaitForSynchronizationObject",
+        "NtGdiDdDDIWaitForSynchronizationObjectFromCpu",
+        "NtGdiDdDDIWaitForSynchronizationObjectFromGpu",
+        "NtGdiDdDDIWaitForVerticalBlankEvent2",
+        "NtGdiDdDDIWaitForVerticalBlankEvent",
+        "DeleteColorSpace",
+        "NtGdiDestroyOPMProtectedOutput",
+        "GdiDllInitialize",
+        "GdiSupportsFontChangeEvent",
+        "NtGdiGetCOPPCompatibleOPMInformation",
+        "NtGdiGetCertificate",
+        "NtGdiGetCertificateByHandle",
+        "NtGdiGetCertificateSize",
+        "NtGdiGetCertificateSizeByHandle",
+        "NtGdiGetOPMInformation",
+        "NtGdiGetOPMRandomNumber",
+        "GetRandomRgn",
+        "NtGdiGetSuggestedOPMProtectedOutputArraySize",
+        "ModerncoreGdiInit",
+        "PtInRegion",
+        "SetMetaRgn",
+        "NtGdiSetOPMSigningKeyAndSequenceNumbers",
+        "NtGdiGetDeviceCapsAll",
+        "NtGdiGetDeviceCaps",
+        "NtGdiGetCurrentDpiInfo",
+        "GdiDllInitializeWrapper",
+        "DeleteEMFSpoolData",
+        "NtGdiGetEntry",
+        "hdcCreateDCW",
+        "DocumentEventEx",
+        "vFreeUFIHashTable",
+        "IcmDeleteLocalDC",
+        "NtGdiDeleteObjectApp",
+        "UnloadUserModePrinterDriver",
+        "plinkGet",
+        "MF_DeleteObject",
+        "MF16_DeleteObject",
+        "vDeleteLOCALFONT",
+        "NtGdiFlush",
+        "IcmReleaseCachedColorSpace",
+        "NtGdiEqualRgn",
+        "NtGdiExtCreateRegion",
+        "NtGdiPolyPolyDraw",
+        "NtGdiCreateRectRgn",
+        "NtGdiRectInRegion",
+        "NtGdiCombineRgn",
+        "NtGdiOffsetRgn",
+        "NtGdiGetRgnBox",
+        "NtGdiSetRectRgn",
+        "NtGdiGetRegionData",
+        "NtGdiDdDDIOpenSyncObjectFromNtHandle"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "functions": [
+        "ApiSetQueryApiSetPresence"
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 1000,
+      "name": null
+    },
+    {
+      "ordinal": 1001,
+      "name": null
+    },
+    {
+      "ordinal": 1002,
+      "name": null
+    },
+    {
+      "ordinal": 1003,
+      "name": null
+    },
+    {
+      "ordinal": 1004,
+      "name": null
+    },
+    {
+      "ordinal": 1005,
+      "name": null
+    },
+    {
+      "ordinal": 1006,
+      "name": null
+    },
+    {
+      "ordinal": 1007,
+      "name": null
+    },
+    {
+      "ordinal": 1008,
+      "name": null
+    },
+    {
+      "ordinal": 1009,
+      "name": null
+    },
+    {
+      "ordinal": 1010,
+      "name": null
+    },
+    {
+      "ordinal": 1011,
+      "name": "pldcGet"
+    },
+    {
+      "ordinal": 1012,
+      "name": "AbortDoc"
+    },
+    {
+      "ordinal": 1013,
+      "name": null
+    },
+    {
+      "ordinal": 1014,
+      "name": "DwmCreatedBitmapRemotingOutput"
+    },
+    {
+      "ordinal": 1015,
+      "name": null
+    },
+    {
+      "ordinal": 1016,
+      "name": null
+    },
+    {
+      "ordinal": 1017,
+      "name": "AbortPath"
+    },
+    {
+      "ordinal": 1018,
+      "name": "AddFontMemResourceEx"
+    },
+    {
+      "ordinal": 1019,
+      "name": "AddFontResourceA"
+    },
+    {
+      "ordinal": 1020,
+      "name": "AddFontResourceExA"
+    },
+    {
+      "ordinal": 1021,
+      "name": "AddFontResourceExW"
+    },
+    {
+      "ordinal": 1022,
+      "name": "AddFontResourceTracking"
+    },
+    {
+      "ordinal": 1023,
+      "name": "AddFontResourceW"
+    },
+    {
+      "ordinal": 1024,
+      "name": "AngleArc"
+    },
+    {
+      "ordinal": 1025,
+      "name": "AnimatePalette"
+    },
+    {
+      "ordinal": 1026,
+      "name": "AnyLinkedFonts"
+    },
+    {
+      "ordinal": 1027,
+      "name": "Arc"
+    },
+    {
+      "ordinal": 1028,
+      "name": "ArcTo"
+    },
+    {
+      "ordinal": 1029,
+      "name": "BRUSHOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 1030,
+      "name": "BRUSHOBJ_pvAllocRbrush"
+    },
+    {
+      "ordinal": 1031,
+      "name": "BRUSHOBJ_pvGetRbrush"
+    },
+    {
+      "ordinal": 1032,
+      "name": "BRUSHOBJ_ulGetBrushColor"
+    },
+    {
+      "ordinal": 1033,
+      "name": "BeginGdiRendering"
+    },
+    {
+      "ordinal": 1034,
+      "name": "BeginPath"
+    },
+    {
+      "ordinal": 1035,
+      "name": "BitBlt"
+    },
+    {
+      "ordinal": 1036,
+      "name": "CLIPOBJ_bEnum"
+    },
+    {
+      "ordinal": 1037,
+      "name": "CLIPOBJ_cEnumStart"
+    },
+    {
+      "ordinal": 1038,
+      "name": "CLIPOBJ_ppoGetPath"
+    },
+    {
+      "ordinal": 1039,
+      "name": "CancelDC"
+    },
+    {
+      "ordinal": 1040,
+      "name": "CheckColorsInGamut"
+    },
+    {
+      "ordinal": 1041,
+      "name": "ChoosePixelFormat"
+    },
+    {
+      "ordinal": 1042,
+      "name": "Chord"
+    },
+    {
+      "ordinal": 1043,
+      "name": "ClearBitmapAttributes"
+    },
+    {
+      "ordinal": 1044,
+      "name": "ClearBrushAttributes"
+    },
+    {
+      "ordinal": 1045,
+      "name": "CloseEnhMetaFile"
+    },
+    {
+      "ordinal": 1046,
+      "name": "CloseFigure"
+    },
+    {
+      "ordinal": 1047,
+      "name": "CloseMetaFile"
+    },
+    {
+      "ordinal": 1048,
+      "name": "ColorCorrectPalette"
+    },
+    {
+      "ordinal": 1049,
+      "name": "ColorMatchToTarget"
+    },
+    {
+      "ordinal": 1050,
+      "name": "CombineRgn"
+    },
+    {
+      "ordinal": 1051,
+      "name": "CombineTransform"
+    },
+    {
+      "ordinal": 1052,
+      "name": "ConfigureOPMProtectedOutput"
+    },
+    {
+      "ordinal": 1053,
+      "name": "CopyEnhMetaFileA"
+    },
+    {
+      "ordinal": 1054,
+      "name": "CopyEnhMetaFileW"
+    },
+    {
+      "ordinal": 1055,
+      "name": "CopyMetaFileA"
+    },
+    {
+      "ordinal": 1056,
+      "name": "CopyMetaFileW"
+    },
+    {
+      "ordinal": 1057,
+      "name": "CreateBitmap"
+    },
+    {
+      "ordinal": 1058,
+      "name": "CreateBitmapFromDxSurface2"
+    },
+    {
+      "ordinal": 1059,
+      "name": "CreateBitmapFromDxSurface"
+    },
+    {
+      "ordinal": 1060,
+      "name": "CreateBitmapIndirect"
+    },
+    {
+      "ordinal": 1061,
+      "name": "CreateBrushIndirect"
+    },
+    {
+      "ordinal": 1062,
+      "name": "CreateColorSpaceA"
+    },
+    {
+      "ordinal": 1063,
+      "name": "CreateColorSpaceW"
+    },
+    {
+      "ordinal": 1064,
+      "name": "CreateCompatibleBitmap"
+    },
+    {
+      "ordinal": 1065,
+      "name": "CreateCompatibleDC"
+    },
+    {
+      "ordinal": 1066,
+      "name": "CreateDCA"
+    },
+    {
+      "ordinal": 1067,
+      "name": "CreateDCW"
+    },
+    {
+      "ordinal": 1068,
+      "name": "CreateDIBPatternBrush"
+    },
+    {
+      "ordinal": 1069,
+      "name": "CreateDIBPatternBrushPt"
+    },
+    {
+      "ordinal": 1070,
+      "name": "CreateDIBSection"
+    },
+    {
+      "ordinal": 1071,
+      "name": "CreateDIBitmap"
+    },
+    {
+      "ordinal": 1072,
+      "name": "CreateDPIScaledDIBSection"
+    },
+    {
+      "ordinal": 1073,
+      "name": "CreateDiscardableBitmap"
+    },
+    {
+      "ordinal": 1074,
+      "name": "CreateEllipticRgn"
+    },
+    {
+      "ordinal": 1075,
+      "name": "CreateEllipticRgnIndirect"
+    },
+    {
+      "ordinal": 1076,
+      "name": "CreateEnhMetaFileA"
+    },
+    {
+      "ordinal": 1077,
+      "name": "CreateEnhMetaFileW"
+    },
+    {
+      "ordinal": 1078,
+      "name": "CreateFontA"
+    },
+    {
+      "ordinal": 1079,
+      "name": "CreateFontIndirectA"
+    },
+    {
+      "ordinal": 1080,
+      "name": "CreateFontIndirectExA"
+    },
+    {
+      "ordinal": 1081,
+      "name": "CreateFontIndirectExW"
+    },
+    {
+      "ordinal": 1082,
+      "name": "CreateFontIndirectW"
+    },
+    {
+      "ordinal": 1083,
+      "name": "CreateFontW"
+    },
+    {
+      "ordinal": 1084,
+      "name": "CreateHalftonePalette"
+    },
+    {
+      "ordinal": 1085,
+      "name": "CreateHatchBrush"
+    },
+    {
+      "ordinal": 1086,
+      "name": "CreateICA"
+    },
+    {
+      "ordinal": 1087,
+      "name": "CreateICW"
+    },
+    {
+      "ordinal": 1088,
+      "name": "CreateMetaFileA"
+    },
+    {
+      "ordinal": 1089,
+      "name": "CreateMetaFileW"
+    },
+    {
+      "ordinal": 1090,
+      "name": "CreateOPMProtectedOutput"
+    },
+    {
+      "ordinal": 1091,
+      "name": "CreateOPMProtectedOutputs"
+    },
+    {
+      "ordinal": 1092,
+      "name": "CreatePalette"
+    },
+    {
+      "ordinal": 1093,
+      "name": "CreatePatternBrush"
+    },
+    {
+      "ordinal": 1094,
+      "name": "CreatePen"
+    },
+    {
+      "ordinal": 1095,
+      "name": "CreatePenIndirect"
+    },
+    {
+      "ordinal": 1096,
+      "name": "CreatePolyPolygonRgn"
+    },
+    {
+      "ordinal": 1097,
+      "name": "CreatePolygonRgn"
+    },
+    {
+      "ordinal": 1098,
+      "name": "CreateRectRgn"
+    },
+    {
+      "ordinal": 1099,
+      "name": "CreateRectRgnIndirect"
+    },
+    {
+      "ordinal": 1100,
+      "name": "CreateRoundRectRgn"
+    },
+    {
+      "ordinal": 1101,
+      "name": "CreateScalableFontResourceA"
+    },
+    {
+      "ordinal": 1102,
+      "name": "CreateScalableFontResourceW"
+    },
+    {
+      "ordinal": 1103,
+      "name": "CreateSessionMappedDIBSection"
+    },
+    {
+      "ordinal": 1104,
+      "name": "CreateSolidBrush"
+    },
+    {
+      "ordinal": 1105,
+      "name": "D3DKMTAbandonSwapChain"
+    },
+    {
+      "ordinal": 1106,
+      "name": "D3DKMTAcquireKeyedMutex2"
+    },
+    {
+      "ordinal": 1107,
+      "name": "D3DKMTAcquireKeyedMutex"
+    },
+    {
+      "ordinal": 1108,
+      "name": "D3DKMTAcquireSwapChain"
+    },
+    {
+      "ordinal": 1109,
+      "name": "D3DKMTAddSurfaceToSwapChain"
+    },
+    {
+      "ordinal": 1110,
+      "name": "D3DKMTAdjustFullscreenGamma"
+    },
+    {
+      "ordinal": 1111,
+      "name": "D3DKMTCacheHybridQueryValue"
+    },
+    {
+      "ordinal": 1112,
+      "name": "D3DKMTChangeVideoMemoryReservation"
+    },
+    {
+      "ordinal": 1113,
+      "name": "D3DKMTCheckExclusiveOwnership"
+    },
+    {
+      "ordinal": 1114,
+      "name": "D3DKMTCheckMonitorPowerState"
+    },
+    {
+      "ordinal": 1115,
+      "name": "D3DKMTCheckMultiPlaneOverlaySupport2"
+    },
+    {
+      "ordinal": 1116,
+      "name": "D3DKMTCheckMultiPlaneOverlaySupport3"
+    },
+    {
+      "ordinal": 1117,
+      "name": "D3DKMTCheckMultiPlaneOverlaySupport"
+    },
+    {
+      "ordinal": 1118,
+      "name": "D3DKMTCheckOcclusion"
+    },
+    {
+      "ordinal": 1119,
+      "name": "D3DKMTCheckSharedResourceAccess"
+    },
+    {
+      "ordinal": 1120,
+      "name": "D3DKMTCheckVidPnExclusiveOwnership"
+    },
+    {
+      "ordinal": 1121,
+      "name": "D3DKMTCloseAdapter"
+    },
+    {
+      "ordinal": 1122,
+      "name": "D3DKMTConfigureSharedResource"
+    },
+    {
+      "ordinal": 1123,
+      "name": "D3DKMTCreateAllocation2"
+    },
+    {
+      "ordinal": 1124,
+      "name": "D3DKMTCreateAllocation"
+    },
+    {
+      "ordinal": 1125,
+      "name": "D3DKMTCreateBundleObject"
+    },
+    {
+      "ordinal": 1126,
+      "name": "D3DKMTCreateContext"
+    },
+    {
+      "ordinal": 1127,
+      "name": "D3DKMTCreateContextVirtual"
+    },
+    {
+      "ordinal": 1128,
+      "name": "D3DKMTCreateDCFromMemory"
+    },
+    {
+      "ordinal": 1129,
+      "name": "D3DKMTCreateDevice"
+    },
+    {
+      "ordinal": 1130,
+      "name": "D3DKMTCreateHwContext"
+    },
+    {
+      "ordinal": 1131,
+      "name": "D3DKMTCreateHwQueue"
+    },
+    {
+      "ordinal": 1132,
+      "name": "D3DKMTCreateKeyedMutex2"
+    },
+    {
+      "ordinal": 1133,
+      "name": "D3DKMTCreateKeyedMutex"
+    },
+    {
+      "ordinal": 1134,
+      "name": "D3DKMTCreateOutputDupl"
+    },
+    {
+      "ordinal": 1135,
+      "name": "D3DKMTCreateOverlay"
+    },
+    {
+      "ordinal": 1136,
+      "name": "D3DKMTCreatePagingQueue"
+    },
+    {
+      "ordinal": 1137,
+      "name": "D3DKMTCreateProtectedSession"
+    },
+    {
+      "ordinal": 1138,
+      "name": "D3DKMTCreateSwapChain"
+    },
+    {
+      "ordinal": 1139,
+      "name": "D3DKMTCreateSynchronizationObject2"
+    },
+    {
+      "ordinal": 1140,
+      "name": "D3DKMTCreateSynchronizationObject"
+    },
+    {
+      "ordinal": 1141,
+      "name": "D3DKMTCreateTrackedWorkload"
+    },
+    {
+      "ordinal": 1142,
+      "name": "D3DKMTDDisplayEnum"
+    },
+    {
+      "ordinal": 1143,
+      "name": "D3DKMTDestroyAllocation2"
+    },
+    {
+      "ordinal": 1144,
+      "name": "D3DKMTDestroyAllocation"
+    },
+    {
+      "ordinal": 1145,
+      "name": "D3DKMTDestroyContext"
+    },
+    {
+      "ordinal": 1146,
+      "name": "D3DKMTDestroyDCFromMemory"
+    },
+    {
+      "ordinal": 1147,
+      "name": "D3DKMTDestroyDevice"
+    },
+    {
+      "ordinal": 1148,
+      "name": "D3DKMTDestroyHwContext"
+    },
+    {
+      "ordinal": 1149,
+      "name": "D3DKMTDestroyHwQueue"
+    },
+    {
+      "ordinal": 1150,
+      "name": "D3DKMTDestroyKeyedMutex"
+    },
+    {
+      "ordinal": 1151,
+      "name": "D3DKMTDestroyOutputDupl"
+    },
+    {
+      "ordinal": 1152,
+      "name": "D3DKMTDestroyOverlay"
+    },
+    {
+      "ordinal": 1153,
+      "name": "D3DKMTDestroyPagingQueue"
+    },
+    {
+      "ordinal": 1154,
+      "name": "D3DKMTDestroyProtectedSession"
+    },
+    {
+      "ordinal": 1155,
+      "name": "D3DKMTDestroySynchronizationObject"
+    },
+    {
+      "ordinal": 1156,
+      "name": "D3DKMTDestroyTrackedWorkload"
+    },
+    {
+      "ordinal": 1157,
+      "name": "D3DKMTDispMgrCreate"
+    },
+    {
+      "ordinal": 1158,
+      "name": "D3DKMTDispMgrSourceOperation"
+    },
+    {
+      "ordinal": 1159,
+      "name": "D3DKMTDispMgrTargetOperation"
+    },
+    {
+      "ordinal": 1160,
+      "name": "D3DKMTEndTrackedWorkload"
+    },
+    {
+      "ordinal": 1161,
+      "name": "D3DKMTEnumAdapters2"
+    },
+    {
+      "ordinal": 1162,
+      "name": "D3DKMTEnumAdapters"
+    },
+    {
+      "ordinal": 1163,
+      "name": "D3DKMTEscape"
+    },
+    {
+      "ordinal": 1164,
+      "name": "D3DKMTEvict"
+    },
+    {
+      "ordinal": 1165,
+      "name": "D3DKMTExtractBundleObject"
+    },
+    {
+      "ordinal": 1166,
+      "name": "D3DKMTFlipOverlay"
+    },
+    {
+      "ordinal": 1167,
+      "name": "D3DKMTFlushHeapTransitions"
+    },
+    {
+      "ordinal": 1168,
+      "name": "D3DKMTFreeGpuVirtualAddress"
+    },
+    {
+      "ordinal": 1169,
+      "name": "D3DKMTGetAllocationPriority"
+    },
+    {
+      "ordinal": 1170,
+      "name": "D3DKMTGetAvailableTrackedWorkloadIndex"
+    },
+    {
+      "ordinal": 1171,
+      "name": "D3DKMTGetCachedHybridQueryValue"
+    },
+    {
+      "ordinal": 1172,
+      "name": "D3DKMTGetContextInProcessSchedulingPriority"
+    },
+    {
+      "ordinal": 1173,
+      "name": "D3DKMTGetContextSchedulingPriority"
+    },
+    {
+      "ordinal": 1174,
+      "name": "D3DKMTGetDWMVerticalBlankEvent"
+    },
+    {
+      "ordinal": 1175,
+      "name": "D3DKMTGetDeviceState"
+    },
+    {
+      "ordinal": 1176,
+      "name": "D3DKMTGetDisplayModeList"
+    },
+    {
+      "ordinal": 1177,
+      "name": "D3DKMTGetMemoryBudgetTarget"
+    },
+    {
+      "ordinal": 1178,
+      "name": "D3DKMTGetMultiPlaneOverlayCaps"
+    },
+    {
+      "ordinal": 1179,
+      "name": "D3DKMTGetMultisampleMethodList"
+    },
+    {
+      "ordinal": 1180,
+      "name": "D3DKMTGetOverlayState"
+    },
+    {
+      "ordinal": 1181,
+      "name": "D3DKMTGetPostCompositionCaps"
+    },
+    {
+      "ordinal": 1182,
+      "name": "D3DKMTGetPresentHistory"
+    },
+    {
+      "ordinal": 1183,
+      "name": "D3DKMTGetPresentQueueEvent"
+    },
+    {
+      "ordinal": 1184,
+      "name": "D3DKMTGetProcessDeviceRemovalSupport"
+    },
+    {
+      "ordinal": 1185,
+      "name": "D3DKMTGetProcessList"
+    },
+    {
+      "ordinal": 1186,
+      "name": "D3DKMTGetProcessSchedulingPriorityBand"
+    },
+    {
+      "ordinal": 1187,
+      "name": "D3DKMTGetProcessSchedulingPriorityClass"
+    },
+    {
+      "ordinal": 1188,
+      "name": "D3DKMTGetResourcePresentPrivateDriverData"
+    },
+    {
+      "ordinal": 1189,
+      "name": "D3DKMTGetRuntimeData"
+    },
+    {
+      "ordinal": 1190,
+      "name": "D3DKMTGetScanLine"
+    },
+    {
+      "ordinal": 1191,
+      "name": "D3DKMTGetSetSwapChainMetadata"
+    },
+    {
+      "ordinal": 1192,
+      "name": "D3DKMTGetSharedPrimaryHandle"
+    },
+    {
+      "ordinal": 1193,
+      "name": "D3DKMTGetSharedResourceAdapterLuid"
+    },
+    {
+      "ordinal": 1194,
+      "name": "D3DKMTGetTrackedWorkloadStatistics"
+    },
+    {
+      "ordinal": 1195,
+      "name": "D3DKMTGetYieldPercentage"
+    },
+    {
+      "ordinal": 1196,
+      "name": "D3DKMTInvalidateActiveVidPn"
+    },
+    {
+      "ordinal": 1197,
+      "name": "D3DKMTInvalidateCache"
+    },
+    {
+      "ordinal": 1198,
+      "name": "D3DKMTLock2"
+    },
+    {
+      "ordinal": 1199,
+      "name": "D3DKMTLock"
+    },
+    {
+      "ordinal": 1200,
+      "name": "D3DKMTMakeResident"
+    },
+    {
+      "ordinal": 1201,
+      "name": "D3DKMTMapGpuVirtualAddress"
+    },
+    {
+      "ordinal": 1202,
+      "name": "D3DKMTMarkDeviceAsError"
+    },
+    {
+      "ordinal": 1203,
+      "name": "D3DKMTNetDispGetNextChunkInfo"
+    },
+    {
+      "ordinal": 1204,
+      "name": "D3DKMTNetDispQueryMiracastDisplayDeviceStatus"
+    },
+    {
+      "ordinal": 1205,
+      "name": "D3DKMTNetDispQueryMiracastDisplayDeviceSupport"
+    },
+    {
+      "ordinal": 1206,
+      "name": "D3DKMTNetDispStartMiracastDisplayDevice2"
+    },
+    {
+      "ordinal": 1207,
+      "name": "D3DKMTNetDispStartMiracastDisplayDevice"
+    },
+    {
+      "ordinal": 1208,
+      "name": "D3DKMTNetDispStartMiracastDisplayDeviceEx"
+    },
+    {
+      "ordinal": 1209,
+      "name": "D3DKMTNetDispStopMiracastDisplayDevice"
+    },
+    {
+      "ordinal": 1210,
+      "name": "D3DKMTNetDispStopSessions"
+    },
+    {
+      "ordinal": 1211,
+      "name": "D3DKMTOfferAllocations"
+    },
+    {
+      "ordinal": 1212,
+      "name": "D3DKMTOpenAdapterFromDeviceName"
+    },
+    {
+      "ordinal": 1213,
+      "name": "D3DKMTOpenAdapterFromGdiDisplayName"
+    },
+    {
+      "ordinal": 1214,
+      "name": "D3DKMTOpenAdapterFromHdc"
+    },
+    {
+      "ordinal": 1215,
+      "name": "D3DKMTOpenAdapterFromLuid"
+    },
+    {
+      "ordinal": 1216,
+      "name": "D3DKMTOpenBundleObjectNtHandleFromName"
+    },
+    {
+      "ordinal": 1217,
+      "name": "D3DKMTOpenKeyedMutex2"
+    },
+    {
+      "ordinal": 1218,
+      "name": "D3DKMTOpenKeyedMutex"
+    },
+    {
+      "ordinal": 1219,
+      "name": "D3DKMTOpenKeyedMutexFromNtHandle"
+    },
+    {
+      "ordinal": 1220,
+      "name": "D3DKMTOpenNtHandleFromName"
+    },
+    {
+      "ordinal": 1221,
+      "name": "D3DKMTOpenProtectedSessionFromNtHandle"
+    },
+    {
+      "ordinal": 1222,
+      "name": "D3DKMTOpenResource2"
+    },
+    {
+      "ordinal": 1223,
+      "name": "D3DKMTOpenResource"
+    },
+    {
+      "ordinal": 1224,
+      "name": "D3DKMTOpenResourceFromNtHandle"
+    },
+    {
+      "ordinal": 1225,
+      "name": "D3DKMTOpenSwapChain"
+    },
+    {
+      "ordinal": 1226,
+      "name": "D3DKMTOpenSyncObjectFromNtHandle2"
+    },
+    {
+      "ordinal": 1227,
+      "name": "D3DKMTOpenSyncObjectFromNtHandle"
+    },
+    {
+      "ordinal": 1228,
+      "name": "D3DKMTOpenSyncObjectNtHandleFromName"
+    },
+    {
+      "ordinal": 1229,
+      "name": "D3DKMTOpenSynchronizationObject"
+    },
+    {
+      "ordinal": 1230,
+      "name": "D3DKMTOutputDuplGetFrameInfo"
+    },
+    {
+      "ordinal": 1231,
+      "name": "D3DKMTOutputDuplGetMetaData"
+    },
+    {
+      "ordinal": 1232,
+      "name": "D3DKMTOutputDuplGetPointerShapeData"
+    },
+    {
+      "ordinal": 1233,
+      "name": "D3DKMTOutputDuplPresent"
+    },
+    {
+      "ordinal": 1234,
+      "name": "D3DKMTOutputDuplReleaseFrame"
+    },
+    {
+      "ordinal": 1235,
+      "name": "D3DKMTPinDirectFlipResources"
+    },
+    {
+      "ordinal": 1236,
+      "name": "D3DKMTPollDisplayChildren"
+    },
+    {
+      "ordinal": 1237,
+      "name": "D3DKMTPresent"
+    },
+    {
+      "ordinal": 1238,
+      "name": "D3DKMTPresentMultiPlaneOverlay2"
+    },
+    {
+      "ordinal": 1239,
+      "name": "D3DKMTPresentMultiPlaneOverlay3"
+    },
+    {
+      "ordinal": 1240,
+      "name": "D3DKMTPresentMultiPlaneOverlay"
+    },
+    {
+      "ordinal": 1241,
+      "name": "D3DKMTPresentRedirected"
+    },
+    {
+      "ordinal": 1242,
+      "name": "D3DKMTQueryAdapterInfo"
+    },
+    {
+      "ordinal": 1243,
+      "name": "D3DKMTQueryAllocationResidency"
+    },
+    {
+      "ordinal": 1244,
+      "name": "D3DKMTQueryClockCalibration"
+    },
+    {
+      "ordinal": 1245,
+      "name": "D3DKMTQueryFSEBlock"
+    },
+    {
+      "ordinal": 1246,
+      "name": "D3DKMTQueryProcessOfferInfo"
+    },
+    {
+      "ordinal": 1247,
+      "name": "D3DKMTQueryProtectedSessionInfoFromNtHandle"
+    },
+    {
+      "ordinal": 1248,
+      "name": "D3DKMTQueryProtectedSessionStatus"
+    },
+    {
+      "ordinal": 1249,
+      "name": "D3DKMTQueryRemoteVidPnSourceFromGdiDisplayName"
+    },
+    {
+      "ordinal": 1250,
+      "name": "D3DKMTQueryResourceInfo"
+    },
+    {
+      "ordinal": 1251,
+      "name": "D3DKMTQueryResourceInfoFromNtHandle"
+    },
+    {
+      "ordinal": 1252,
+      "name": "D3DKMTQueryStatistics"
+    },
+    {
+      "ordinal": 1253,
+      "name": "D3DKMTQueryVidPnExclusiveOwnership"
+    },
+    {
+      "ordinal": 1254,
+      "name": "D3DKMTQueryVideoMemoryInfo"
+    },
+    {
+      "ordinal": 1255,
+      "name": "D3DKMTReclaimAllocations2"
+    },
+    {
+      "ordinal": 1256,
+      "name": "D3DKMTReclaimAllocations"
+    },
+    {
+      "ordinal": 1257,
+      "name": "D3DKMTRegisterTrimNotification"
+    },
+    {
+      "ordinal": 1258,
+      "name": "D3DKMTRegisterVailProcess"
+    },
+    {
+      "ordinal": 1259,
+      "name": "D3DKMTReleaseKeyedMutex2"
+    },
+    {
+      "ordinal": 1260,
+      "name": "D3DKMTReleaseKeyedMutex"
+    },
+    {
+      "ordinal": 1261,
+      "name": "D3DKMTReleaseProcessVidPnSourceOwners"
+    },
+    {
+      "ordinal": 1262,
+      "name": "D3DKMTReleaseSwapChain"
+    },
+    {
+      "ordinal": 1263,
+      "name": "D3DKMTRemoveSurfaceFromSwapChain"
+    },
+    {
+      "ordinal": 1264,
+      "name": "D3DKMTRender"
+    },
+    {
+      "ordinal": 1265,
+      "name": "D3DKMTReserveGpuVirtualAddress"
+    },
+    {
+      "ordinal": 1266,
+      "name": "D3DKMTResetTrackedWorkload"
+    },
+    {
+      "ordinal": 1267,
+      "name": "D3DKMTSetAllocationPriority"
+    },
+    {
+      "ordinal": 1268,
+      "name": "D3DKMTSetContextInProcessSchedulingPriority"
+    },
+    {
+      "ordinal": 1269,
+      "name": "D3DKMTSetContextSchedulingPriority"
+    },
+    {
+      "ordinal": 1270,
+      "name": "D3DKMTSetDisplayMode"
+    },
+    {
+      "ordinal": 1271,
+      "name": "D3DKMTSetDisplayPrivateDriverFormat"
+    },
+    {
+      "ordinal": 1272,
+      "name": "D3DKMTSetDodIndirectSwapchain"
+    },
+    {
+      "ordinal": 1273,
+      "name": "D3DKMTSetFSEBlock"
+    },
+    {
+      "ordinal": 1274,
+      "name": "D3DKMTSetGammaRamp"
+    },
+    {
+      "ordinal": 1275,
+      "name": "D3DKMTSetHwProtectionTeardownRecovery"
+    },
+    {
+      "ordinal": 1276,
+      "name": "D3DKMTSetMemoryBudgetTarget"
+    },
+    {
+      "ordinal": 1277,
+      "name": "D3DKMTSetMonitorColorSpaceTransform"
+    },
+    {
+      "ordinal": 1278,
+      "name": "D3DKMTSetProcessDeviceRemovalSupport"
+    },
+    {
+      "ordinal": 1279,
+      "name": "D3DKMTSetProcessSchedulingPriorityBand"
+    },
+    {
+      "ordinal": 1280,
+      "name": "D3DKMTSetProcessSchedulingPriorityClass"
+    },
+    {
+      "ordinal": 1281,
+      "name": "D3DKMTSetQueuedLimit"
+    },
+    {
+      "ordinal": 1282,
+      "name": "D3DKMTSetStablePowerState"
+    },
+    {
+      "ordinal": 1283,
+      "name": "D3DKMTSetStereoEnabled"
+    },
+    {
+      "ordinal": 1284,
+      "name": "D3DKMTSetSyncRefreshCountWaitTarget"
+    },
+    {
+      "ordinal": 1285,
+      "name": "D3DKMTSetVidPnSourceHwProtection"
+    },
+    {
+      "ordinal": 1286,
+      "name": "D3DKMTSetVidPnSourceOwner1"
+    },
+    {
+      "ordinal": 1287,
+      "name": "D3DKMTSetVidPnSourceOwner2"
+    },
+    {
+      "ordinal": 1288,
+      "name": "D3DKMTSetVidPnSourceOwner"
+    },
+    {
+      "ordinal": 1289,
+      "name": "D3DKMTSetYieldPercentage"
+    },
+    {
+      "ordinal": 1290,
+      "name": "D3DKMTShareObjects"
+    },
+    {
+      "ordinal": 1291,
+      "name": "D3DKMTSharedPrimaryLockNotification"
+    },
+    {
+      "ordinal": 1292,
+      "name": "D3DKMTSharedPrimaryUnLockNotification"
+    },
+    {
+      "ordinal": 1293,
+      "name": "D3DKMTSignalSynchronizationObject2"
+    },
+    {
+      "ordinal": 1294,
+      "name": "D3DKMTSignalSynchronizationObject"
+    },
+    {
+      "ordinal": 1295,
+      "name": "D3DKMTSignalSynchronizationObjectFromCpu"
+    },
+    {
+      "ordinal": 1296,
+      "name": "D3DKMTSignalSynchronizationObjectFromGpu2"
+    },
+    {
+      "ordinal": 1297,
+      "name": "D3DKMTSignalSynchronizationObjectFromGpu"
+    },
+    {
+      "ordinal": 1298,
+      "name": "D3DKMTSubmitCommand"
+    },
+    {
+      "ordinal": 1299,
+      "name": "D3DKMTSubmitCommandToHwQueue"
+    },
+    {
+      "ordinal": 1300,
+      "name": "D3DKMTSubmitPresentBltToHwQueue"
+    },
+    {
+      "ordinal": 1301,
+      "name": "D3DKMTSubmitPresentToHwQueue"
+    },
+    {
+      "ordinal": 1302,
+      "name": "D3DKMTSubmitSignalSyncObjectsToHwQueue"
+    },
+    {
+      "ordinal": 1303,
+      "name": "D3DKMTSubmitWaitForSyncObjectsToHwQueue"
+    },
+    {
+      "ordinal": 1304,
+      "name": "D3DKMTTrimProcessCommitment"
+    },
+    {
+      "ordinal": 1305,
+      "name": "D3DKMTUnOrderedPresentSwapChain"
+    },
+    {
+      "ordinal": 1306,
+      "name": "D3DKMTUnlock2"
+    },
+    {
+      "ordinal": 1307,
+      "name": "D3DKMTUnlock"
+    },
+    {
+      "ordinal": 1308,
+      "name": "D3DKMTUnpinDirectFlipResources"
+    },
+    {
+      "ordinal": 1309,
+      "name": "D3DKMTUnregisterTrimNotification"
+    },
+    {
+      "ordinal": 1310,
+      "name": "D3DKMTUpdateAllocationProperty"
+    },
+    {
+      "ordinal": 1311,
+      "name": "D3DKMTUpdateGpuVirtualAddress"
+    },
+    {
+      "ordinal": 1312,
+      "name": "D3DKMTUpdateOverlay"
+    },
+    {
+      "ordinal": 1313,
+      "name": "D3DKMTUpdateTrackedWorkload"
+    },
+    {
+      "ordinal": 1314,
+      "name": "D3DKMTVailConnect"
+    },
+    {
+      "ordinal": 1315,
+      "name": "D3DKMTVailDisconnect"
+    },
+    {
+      "ordinal": 1316,
+      "name": "D3DKMTVailPromoteCompositionSurface"
+    },
+    {
+      "ordinal": 1317,
+      "name": "D3DKMTWaitForIdle"
+    },
+    {
+      "ordinal": 1318,
+      "name": "D3DKMTWaitForSynchronizationObject2"
+    },
+    {
+      "ordinal": 1319,
+      "name": "D3DKMTWaitForSynchronizationObject"
+    },
+    {
+      "ordinal": 1320,
+      "name": "D3DKMTWaitForSynchronizationObjectFromCpu"
+    },
+    {
+      "ordinal": 1321,
+      "name": "D3DKMTWaitForSynchronizationObjectFromGpu"
+    },
+    {
+      "ordinal": 1322,
+      "name": "D3DKMTWaitForVerticalBlankEvent2"
+    },
+    {
+      "ordinal": 1323,
+      "name": "D3DKMTWaitForVerticalBlankEvent"
+    },
+    {
+      "ordinal": 1324,
+      "name": "DDCCIGetCapabilitiesString"
+    },
+    {
+      "ordinal": 1325,
+      "name": "DDCCIGetCapabilitiesStringLength"
+    },
+    {
+      "ordinal": 1326,
+      "name": "DDCCIGetTimingReport"
+    },
+    {
+      "ordinal": 1327,
+      "name": "DDCCIGetVCPFeature"
+    },
+    {
+      "ordinal": 1328,
+      "name": "DDCCISaveCurrentSettings"
+    },
+    {
+      "ordinal": 1329,
+      "name": "DDCCISetVCPFeature"
+    },
+    {
+      "ordinal": 1330,
+      "name": "DPtoLP"
+    },
+    {
+      "ordinal": 1331,
+      "name": "DdCreateFullscreenSprite"
+    },
+    {
+      "ordinal": 1332,
+      "name": "DdDestroyFullscreenSprite"
+    },
+    {
+      "ordinal": 1333,
+      "name": "DdEntry0"
+    },
+    {
+      "ordinal": 1334,
+      "name": "DdEntry10"
+    },
+    {
+      "ordinal": 1335,
+      "name": "DdEntry11"
+    },
+    {
+      "ordinal": 1336,
+      "name": "DdEntry12"
+    },
+    {
+      "ordinal": 1337,
+      "name": "DdEntry13"
+    },
+    {
+      "ordinal": 1338,
+      "name": "DdEntry14"
+    },
+    {
+      "ordinal": 1339,
+      "name": "DdEntry15"
+    },
+    {
+      "ordinal": 1340,
+      "name": "DdEntry16"
+    },
+    {
+      "ordinal": 1341,
+      "name": "DdEntry17"
+    },
+    {
+      "ordinal": 1342,
+      "name": "DdEntry18"
+    },
+    {
+      "ordinal": 1343,
+      "name": "DdEntry19"
+    },
+    {
+      "ordinal": 1344,
+      "name": "DdEntry1"
+    },
+    {
+      "ordinal": 1345,
+      "name": "DdEntry20"
+    },
+    {
+      "ordinal": 1346,
+      "name": "DdEntry21"
+    },
+    {
+      "ordinal": 1347,
+      "name": "DdEntry22"
+    },
+    {
+      "ordinal": 1348,
+      "name": "DdEntry23"
+    },
+    {
+      "ordinal": 1349,
+      "name": "DdEntry24"
+    },
+    {
+      "ordinal": 1350,
+      "name": "DdEntry25"
+    },
+    {
+      "ordinal": 1351,
+      "name": "DdEntry26"
+    },
+    {
+      "ordinal": 1352,
+      "name": "DdEntry27"
+    },
+    {
+      "ordinal": 1353,
+      "name": "DdEntry28"
+    },
+    {
+      "ordinal": 1354,
+      "name": "DdEntry29"
+    },
+    {
+      "ordinal": 1355,
+      "name": "DdEntry2"
+    },
+    {
+      "ordinal": 1356,
+      "name": "DdEntry30"
+    },
+    {
+      "ordinal": 1357,
+      "name": "DdEntry31"
+    },
+    {
+      "ordinal": 1358,
+      "name": "DdEntry32"
+    },
+    {
+      "ordinal": 1359,
+      "name": "DdEntry33"
+    },
+    {
+      "ordinal": 1360,
+      "name": "DdEntry34"
+    },
+    {
+      "ordinal": 1361,
+      "name": "DdEntry35"
+    },
+    {
+      "ordinal": 1362,
+      "name": "DdEntry36"
+    },
+    {
+      "ordinal": 1363,
+      "name": "DdEntry37"
+    },
+    {
+      "ordinal": 1364,
+      "name": "DdEntry38"
+    },
+    {
+      "ordinal": 1365,
+      "name": "DdEntry39"
+    },
+    {
+      "ordinal": 1366,
+      "name": "DdEntry3"
+    },
+    {
+      "ordinal": 1367,
+      "name": "DdEntry40"
+    },
+    {
+      "ordinal": 1368,
+      "name": "DdEntry41"
+    },
+    {
+      "ordinal": 1369,
+      "name": "DdEntry42"
+    },
+    {
+      "ordinal": 1370,
+      "name": "DdEntry43"
+    },
+    {
+      "ordinal": 1371,
+      "name": "DdEntry44"
+    },
+    {
+      "ordinal": 1372,
+      "name": "DdEntry45"
+    },
+    {
+      "ordinal": 1373,
+      "name": "DdEntry46"
+    },
+    {
+      "ordinal": 1374,
+      "name": "DdEntry47"
+    },
+    {
+      "ordinal": 1375,
+      "name": "DdEntry48"
+    },
+    {
+      "ordinal": 1376,
+      "name": "DdEntry49"
+    },
+    {
+      "ordinal": 1377,
+      "name": "DdEntry4"
+    },
+    {
+      "ordinal": 1378,
+      "name": "DdEntry50"
+    },
+    {
+      "ordinal": 1379,
+      "name": "DdEntry51"
+    },
+    {
+      "ordinal": 1380,
+      "name": "DdEntry52"
+    },
+    {
+      "ordinal": 1381,
+      "name": "DdEntry53"
+    },
+    {
+      "ordinal": 1382,
+      "name": "DdEntry54"
+    },
+    {
+      "ordinal": 1383,
+      "name": "DdEntry55"
+    },
+    {
+      "ordinal": 1384,
+      "name": "DdEntry56"
+    },
+    {
+      "ordinal": 1385,
+      "name": "DdEntry5"
+    },
+    {
+      "ordinal": 1386,
+      "name": "DdEntry6"
+    },
+    {
+      "ordinal": 1387,
+      "name": "DdEntry7"
+    },
+    {
+      "ordinal": 1388,
+      "name": "DdEntry8"
+    },
+    {
+      "ordinal": 1389,
+      "name": "DdEntry9"
+    },
+    {
+      "ordinal": 1390,
+      "name": "DdNotifyFullscreenSpriteUpdate"
+    },
+    {
+      "ordinal": 1391,
+      "name": "DdQueryVisRgnUniqueness"
+    },
+    {
+      "ordinal": 1392,
+      "name": "DeleteColorSpace"
+    },
+    {
+      "ordinal": 1393,
+      "name": "DeleteDC"
+    },
+    {
+      "ordinal": 1394,
+      "name": "DeleteEnhMetaFile"
+    },
+    {
+      "ordinal": 1395,
+      "name": "DeleteMetaFile"
+    },
+    {
+      "ordinal": 1396,
+      "name": "DeleteObject"
+    },
+    {
+      "ordinal": 1397,
+      "name": "DescribePixelFormat"
+    },
+    {
+      "ordinal": 1398,
+      "name": "DestroyOPMProtectedOutput"
+    },
+    {
+      "ordinal": 1399,
+      "name": "DestroyPhysicalMonitorInternal"
+    },
+    {
+      "ordinal": 1400,
+      "name": "DeviceCapabilitiesExA"
+    },
+    {
+      "ordinal": 1401,
+      "name": "DeviceCapabilitiesExW",
+      "forwarder": "ext-ms-win-gdi-desktop-l1-1-0.DeviceCapabilitiesExA"
+    },
+    {
+      "ordinal": 1402,
+      "name": "DrawEscape"
+    },
+    {
+      "ordinal": 1403,
+      "name": "DxTrimNotificationListHead"
+    },
+    {
+      "ordinal": 1404,
+      "name": "Ellipse"
+    },
+    {
+      "ordinal": 1405,
+      "name": "EnableEUDC"
+    },
+    {
+      "ordinal": 1406,
+      "name": "EndDoc"
+    },
+    {
+      "ordinal": 1407,
+      "name": "EndFormPage"
+    },
+    {
+      "ordinal": 1408,
+      "name": "EndGdiRendering"
+    },
+    {
+      "ordinal": 1409,
+      "name": "EndPage"
+    },
+    {
+      "ordinal": 1410,
+      "name": "EndPath"
+    },
+    {
+      "ordinal": 1411,
+      "name": "EngAcquireSemaphore"
+    },
+    {
+      "ordinal": 1412,
+      "name": "EngAlphaBlend"
+    },
+    {
+      "ordinal": 1413,
+      "name": "EngAssociateSurface"
+    },
+    {
+      "ordinal": 1414,
+      "name": "EngBitBlt"
+    },
+    {
+      "ordinal": 1415,
+      "name": "EngCheckAbort"
+    },
+    {
+      "ordinal": 1416,
+      "name": "EngComputeGlyphSet"
+    },
+    {
+      "ordinal": 1417,
+      "name": "EngCopyBits"
+    },
+    {
+      "ordinal": 1418,
+      "name": "EngCreateBitmap"
+    },
+    {
+      "ordinal": 1419,
+      "name": "EngCreateClip"
+    },
+    {
+      "ordinal": 1420,
+      "name": "EngCreateDeviceBitmap"
+    },
+    {
+      "ordinal": 1421,
+      "name": "EngCreateDeviceSurface"
+    },
+    {
+      "ordinal": 1422,
+      "name": "EngCreatePalette"
+    },
+    {
+      "ordinal": 1423,
+      "name": "EngCreateSemaphore"
+    },
+    {
+      "ordinal": 1424,
+      "name": "EngDeleteClip"
+    },
+    {
+      "ordinal": 1425,
+      "name": "EngDeletePalette"
+    },
+    {
+      "ordinal": 1426,
+      "name": "EngDeletePath"
+    },
+    {
+      "ordinal": 1427,
+      "name": "EngDeleteSemaphore"
+    },
+    {
+      "ordinal": 1428,
+      "name": "EngDeleteSurface"
+    },
+    {
+      "ordinal": 1429,
+      "name": "EngEraseSurface"
+    },
+    {
+      "ordinal": 1430,
+      "name": "EngFillPath"
+    },
+    {
+      "ordinal": 1431,
+      "name": "EngFindResource"
+    },
+    {
+      "ordinal": 1432,
+      "name": "EngFreeModule"
+    },
+    {
+      "ordinal": 1433,
+      "name": "EngGetCurrentCodePage"
+    },
+    {
+      "ordinal": 1434,
+      "name": "EngGetDriverName"
+    },
+    {
+      "ordinal": 1435,
+      "name": "EngGetPrinterDataFileName"
+    },
+    {
+      "ordinal": 1436,
+      "name": "EngGradientFill"
+    },
+    {
+      "ordinal": 1437,
+      "name": "EngLineTo"
+    },
+    {
+      "ordinal": 1438,
+      "name": "EngLoadModule"
+    },
+    {
+      "ordinal": 1439,
+      "name": "EngLockSurface"
+    },
+    {
+      "ordinal": 1440,
+      "name": "EngMarkBandingSurface"
+    },
+    {
+      "ordinal": 1441,
+      "name": "EngMultiByteToUnicodeN"
+    },
+    {
+      "ordinal": 1442,
+      "name": "EngMultiByteToWideChar"
+    },
+    {
+      "ordinal": 1443,
+      "name": "EngPaint"
+    },
+    {
+      "ordinal": 1444,
+      "name": "EngPlgBlt"
+    },
+    {
+      "ordinal": 1445,
+      "name": "EngQueryEMFInfo"
+    },
+    {
+      "ordinal": 1446,
+      "name": "EngQueryLocalTime"
+    },
+    {
+      "ordinal": 1447,
+      "name": "EngReleaseSemaphore"
+    },
+    {
+      "ordinal": 1448,
+      "name": "EngStretchBlt"
+    },
+    {
+      "ordinal": 1449,
+      "name": "EngStretchBltROP"
+    },
+    {
+      "ordinal": 1450,
+      "name": "EngStrokeAndFillPath"
+    },
+    {
+      "ordinal": 1451,
+      "name": "EngStrokePath"
+    },
+    {
+      "ordinal": 1452,
+      "name": "EngTextOut"
+    },
+    {
+      "ordinal": 1453,
+      "name": "EngTransparentBlt"
+    },
+    {
+      "ordinal": 1454,
+      "name": "EngUnicodeToMultiByteN"
+    },
+    {
+      "ordinal": 1455,
+      "name": "EngUnlockSurface"
+    },
+    {
+      "ordinal": 1456,
+      "name": "EngWideCharToMultiByte"
+    },
+    {
+      "ordinal": 1457,
+      "name": "EnumEnhMetaFile"
+    },
+    {
+      "ordinal": 1458,
+      "name": "EnumFontFamiliesA"
+    },
+    {
+      "ordinal": 1459,
+      "name": "EnumFontFamiliesExA"
+    },
+    {
+      "ordinal": 1460,
+      "name": "EnumFontFamiliesExW"
+    },
+    {
+      "ordinal": 1461,
+      "name": "EnumFontFamiliesW"
+    },
+    {
+      "ordinal": 1462,
+      "name": "EnumFontsA"
+    },
+    {
+      "ordinal": 1463,
+      "name": "EnumFontsW"
+    },
+    {
+      "ordinal": 1464,
+      "name": "EnumICMProfilesA"
+    },
+    {
+      "ordinal": 1465,
+      "name": "EnumICMProfilesW"
+    },
+    {
+      "ordinal": 1466,
+      "name": "EnumMetaFile"
+    },
+    {
+      "ordinal": 1467,
+      "name": "EnumObjects"
+    },
+    {
+      "ordinal": 1468,
+      "name": "EqualRgn"
+    },
+    {
+      "ordinal": 1469,
+      "name": "Escape"
+    },
+    {
+      "ordinal": 1470,
+      "name": "EudcLoadLinkW"
+    },
+    {
+      "ordinal": 1471,
+      "name": "EudcUnloadLinkW"
+    },
+    {
+      "ordinal": 1472,
+      "name": "ExcludeClipRect"
+    },
+    {
+      "ordinal": 1473,
+      "name": "ExtCreatePen"
+    },
+    {
+      "ordinal": 1474,
+      "name": "ExtCreateRegion"
+    },
+    {
+      "ordinal": 1475,
+      "name": "ExtEscape"
+    },
+    {
+      "ordinal": 1476,
+      "name": "ExtFloodFill"
+    },
+    {
+      "ordinal": 1477,
+      "name": "ExtSelectClipRgn"
+    },
+    {
+      "ordinal": 1478,
+      "name": "ExtTextOutA"
+    },
+    {
+      "ordinal": 1479,
+      "name": "ExtTextOutW"
+    },
+    {
+      "ordinal": 1480,
+      "name": "FONTOBJ_cGetAllGlyphHandles"
+    },
+    {
+      "ordinal": 1481,
+      "name": "FONTOBJ_cGetGlyphs"
+    },
+    {
+      "ordinal": 1482,
+      "name": "FONTOBJ_pQueryGlyphAttrs"
+    },
+    {
+      "ordinal": 1483,
+      "name": "FONTOBJ_pfdg"
+    },
+    {
+      "ordinal": 1484,
+      "name": "FONTOBJ_pifi"
+    },
+    {
+      "ordinal": 1485,
+      "name": "FONTOBJ_pvTrueTypeFontFile"
+    },
+    {
+      "ordinal": 1486,
+      "name": "FONTOBJ_pxoGetXform"
+    },
+    {
+      "ordinal": 1487,
+      "name": "FONTOBJ_vGetInfo"
+    },
+    {
+      "ordinal": 1488,
+      "name": "FillPath"
+    },
+    {
+      "ordinal": 1489,
+      "name": "FillRgn"
+    },
+    {
+      "ordinal": 1490,
+      "name": "FixBrushOrgEx"
+    },
+    {
+      "ordinal": 1491,
+      "name": "FlattenPath"
+    },
+    {
+      "ordinal": 1492,
+      "name": "FloodFill"
+    },
+    {
+      "ordinal": 1493,
+      "name": "FontIsLinked"
+    },
+    {
+      "ordinal": 1494,
+      "name": "FrameRgn"
+    },
+    {
+      "ordinal": 1495,
+      "name": "Gdi32DllInitialize"
+    },
+    {
+      "ordinal": 1496,
+      "name": "GdiAddFontResourceW"
+    },
+    {
+      "ordinal": 1497,
+      "name": "GdiAddGlsBounds"
+    },
+    {
+      "ordinal": 1498,
+      "name": "GdiAddGlsRecord"
+    },
+    {
+      "ordinal": 1499,
+      "name": "GdiAddInitialFonts"
+    },
+    {
+      "ordinal": 1500,
+      "name": "GdiAlphaBlend"
+    },
+    {
+      "ordinal": 1501,
+      "name": "GdiArtificialDecrementDriver"
+    },
+    {
+      "ordinal": 1502,
+      "name": "GdiBatchLimit"
+    },
+    {
+      "ordinal": 1503,
+      "name": "GdiCleanCacheDC"
+    },
+    {
+      "ordinal": 1504,
+      "name": "GdiComment"
+    },
+    {
+      "ordinal": 1505,
+      "name": "GdiConsoleTextOut"
+    },
+    {
+      "ordinal": 1506,
+      "name": "GdiConvertAndCheckDC"
+    },
+    {
+      "ordinal": 1507,
+      "name": "GdiConvertBitmap"
+    },
+    {
+      "ordinal": 1508,
+      "name": "GdiConvertBitmapV5"
+    },
+    {
+      "ordinal": 1509,
+      "name": "GdiConvertBrush"
+    },
+    {
+      "ordinal": 1510,
+      "name": "GdiConvertDC"
+    },
+    {
+      "ordinal": 1511,
+      "name": "GdiConvertEnhMetaFile"
+    },
+    {
+      "ordinal": 1512,
+      "name": "GdiConvertFont"
+    },
+    {
+      "ordinal": 1513,
+      "name": "GdiConvertMetaFilePict"
+    },
+    {
+      "ordinal": 1514,
+      "name": "GdiConvertPalette"
+    },
+    {
+      "ordinal": 1515,
+      "name": "GdiConvertRegion"
+    },
+    {
+      "ordinal": 1516,
+      "name": "GdiConvertToDevmodeW"
+    },
+    {
+      "ordinal": 1517,
+      "name": "GdiCreateLocalEnhMetaFile"
+    },
+    {
+      "ordinal": 1518,
+      "name": "GdiCreateLocalMetaFilePict"
+    },
+    {
+      "ordinal": 1519,
+      "name": "GdiCurrentProcessSplWow64"
+    },
+    {
+      "ordinal": 1520,
+      "name": "GdiDeleteLocalDC"
+    },
+    {
+      "ordinal": 1521,
+      "name": "GdiDeleteSpoolFileHandle"
+    },
+    {
+      "ordinal": 1522,
+      "name": "GdiDescribePixelFormat"
+    },
+    {
+      "ordinal": 1523,
+      "name": "GdiDllInitialize"
+    },
+    {
+      "ordinal": 1524,
+      "name": "GdiDrawStream"
+    },
+    {
+      "ordinal": 1525,
+      "name": "GdiEndDocEMF"
+    },
+    {
+      "ordinal": 1526,
+      "name": "GdiEndPageEMF"
+    },
+    {
+      "ordinal": 1527,
+      "name": "GdiEntry10"
+    },
+    {
+      "ordinal": 1528,
+      "name": "GdiEntry11"
+    },
+    {
+      "ordinal": 1529,
+      "name": "GdiEntry12"
+    },
+    {
+      "ordinal": 1530,
+      "name": "GdiEntry13"
+    },
+    {
+      "ordinal": 1531,
+      "name": "GdiEntry14"
+    },
+    {
+      "ordinal": 1532,
+      "name": "GdiEntry15"
+    },
+    {
+      "ordinal": 1533,
+      "name": "GdiEntry16"
+    },
+    {
+      "ordinal": 1534,
+      "name": "GdiEntry1"
+    },
+    {
+      "ordinal": 1535,
+      "name": "GdiEntry2"
+    },
+    {
+      "ordinal": 1536,
+      "name": "GdiEntry3"
+    },
+    {
+      "ordinal": 1537,
+      "name": "GdiEntry4"
+    },
+    {
+      "ordinal": 1538,
+      "name": "GdiEntry5"
+    },
+    {
+      "ordinal": 1539,
+      "name": "GdiEntry6"
+    },
+    {
+      "ordinal": 1540,
+      "name": "GdiEntry7"
+    },
+    {
+      "ordinal": 1541,
+      "name": "GdiEntry8"
+    },
+    {
+      "ordinal": 1542,
+      "name": "GdiEntry9"
+    },
+    {
+      "ordinal": 1543,
+      "name": "GdiFixUpHandle"
+    },
+    {
+      "ordinal": 1544,
+      "name": "GdiFlush"
+    },
+    {
+      "ordinal": 1545,
+      "name": "GdiFullscreenControl"
+    },
+    {
+      "ordinal": 1546,
+      "name": "GdiGetBatchLimit"
+    },
+    {
+      "ordinal": 1547,
+      "name": "GdiGetBitmapBitsSize"
+    },
+    {
+      "ordinal": 1548,
+      "name": "GdiGetCharDimensions"
+    },
+    {
+      "ordinal": 1549,
+      "name": "GdiGetCodePage"
+    },
+    {
+      "ordinal": 1550,
+      "name": "GdiGetDC"
+    },
+    {
+      "ordinal": 1551,
+      "name": "GdiGetDevmodeForPage"
+    },
+    {
+      "ordinal": 1552,
+      "name": "GdiGetEntry"
+    },
+    {
+      "ordinal": 1553,
+      "name": "GdiGetLocalBrush"
+    },
+    {
+      "ordinal": 1554,
+      "name": "GdiGetLocalDC"
+    },
+    {
+      "ordinal": 1555,
+      "name": "GdiGetLocalFont"
+    },
+    {
+      "ordinal": 1556,
+      "name": "GdiGetPageCount"
+    },
+    {
+      "ordinal": 1557,
+      "name": "GdiGetPageHandle"
+    },
+    {
+      "ordinal": 1558,
+      "name": "GdiGetSpoolFileHandle"
+    },
+    {
+      "ordinal": 1559,
+      "name": "GdiGetSpoolMessage"
+    },
+    {
+      "ordinal": 1560,
+      "name": "GdiGetVariationStoreDelta"
+    },
+    {
+      "ordinal": 1561,
+      "name": "GdiGradientFill"
+    },
+    {
+      "ordinal": 1562,
+      "name": "GdiInitSpool"
+    },
+    {
+      "ordinal": 1563,
+      "name": "GdiInitializeLanguagePack"
+    },
+    {
+      "ordinal": 1564,
+      "name": "GdiIsMetaFileDC"
+    },
+    {
+      "ordinal": 1565,
+      "name": "GdiIsMetaPrintDC"
+    },
+    {
+      "ordinal": 1566,
+      "name": "GdiIsPlayMetafileDC"
+    },
+    {
+      "ordinal": 1567,
+      "name": "GdiIsScreenDC"
+    },
+    {
+      "ordinal": 1568,
+      "name": "GdiIsTrackingEnabled"
+    },
+    {
+      "ordinal": 1569,
+      "name": "GdiIsUMPDSandboxingEnabled"
+    },
+    {
+      "ordinal": 1570,
+      "name": "GdiLoadType1Fonts"
+    },
+    {
+      "ordinal": 1571,
+      "name": "GdiPlayDCScript"
+    },
+    {
+      "ordinal": 1572,
+      "name": "GdiPlayEMF"
+    },
+    {
+      "ordinal": 1573,
+      "name": "GdiPlayJournal"
+    },
+    {
+      "ordinal": 1574,
+      "name": "GdiPlayPageEMF"
+    },
+    {
+      "ordinal": 1575,
+      "name": "GdiPlayPrivatePageEMF"
+    },
+    {
+      "ordinal": 1576,
+      "name": "GdiPlayScript"
+    },
+    {
+      "ordinal": 1577,
+      "name": "GdiPrinterThunk"
+    },
+    {
+      "ordinal": 1578,
+      "name": "GdiProcessSetup"
+    },
+    {
+      "ordinal": 1579,
+      "name": "GdiQueryFonts"
+    },
+    {
+      "ordinal": 1580,
+      "name": "GdiQueryTable"
+    },
+    {
+      "ordinal": 1581,
+      "name": "GdiRealizationInfo"
+    },
+    {
+      "ordinal": 1582,
+      "name": "GdiReleaseDC"
+    },
+    {
+      "ordinal": 1583,
+      "name": "GdiReleaseLocalDC"
+    },
+    {
+      "ordinal": 1584,
+      "name": "GdiResetDCEMF"
+    },
+    {
+      "ordinal": 1585,
+      "name": "GdiSetAttrs"
+    },
+    {
+      "ordinal": 1586,
+      "name": "GdiSetBatchLimit"
+    },
+    {
+      "ordinal": 1587,
+      "name": "GdiSetLastError"
+    },
+    {
+      "ordinal": 1588,
+      "name": "GdiSetPixelFormat"
+    },
+    {
+      "ordinal": 1589,
+      "name": "GdiSetServerAttr"
+    },
+    {
+      "ordinal": 1590,
+      "name": "GdiStartDocEMF"
+    },
+    {
+      "ordinal": 1591,
+      "name": "GdiStartPageEMF"
+    },
+    {
+      "ordinal": 1592,
+      "name": "GdiSupportsFontChangeEvent"
+    },
+    {
+      "ordinal": 1593,
+      "name": "GdiSwapBuffers"
+    },
+    {
+      "ordinal": 1594,
+      "name": "GdiTrackHCreate"
+    },
+    {
+      "ordinal": 1595,
+      "name": "GdiTrackHDelete"
+    },
+    {
+      "ordinal": 1596,
+      "name": "GdiTransparentBlt"
+    },
+    {
+      "ordinal": 1597,
+      "name": "GdiValidateHandle"
+    },
+    {
+      "ordinal": 1598,
+      "name": "GetArcDirection"
+    },
+    {
+      "ordinal": 1599,
+      "name": "GetAspectRatioFilterEx"
+    },
+    {
+      "ordinal": 1600,
+      "name": "GetBitmapAttributes"
+    },
+    {
+      "ordinal": 1601,
+      "name": "GetBitmapBits"
+    },
+    {
+      "ordinal": 1602,
+      "name": "GetBitmapDimensionEx"
+    },
+    {
+      "ordinal": 1603,
+      "name": "GetBitmapDpiScaleValue"
+    },
+    {
+      "ordinal": 1604,
+      "name": "GetBkColor"
+    },
+    {
+      "ordinal": 1605,
+      "name": "GetBkMode"
+    },
+    {
+      "ordinal": 1606,
+      "name": "GetBoundsRect"
+    },
+    {
+      "ordinal": 1607,
+      "name": "GetBrushAttributes"
+    },
+    {
+      "ordinal": 1608,
+      "name": "GetBrushOrgEx"
+    },
+    {
+      "ordinal": 1609,
+      "name": "GetCOPPCompatibleOPMInformation"
+    },
+    {
+      "ordinal": 1610,
+      "name": "GetCertificate"
+    },
+    {
+      "ordinal": 1611,
+      "name": "GetCertificateByHandle"
+    },
+    {
+      "ordinal": 1612,
+      "name": "GetCertificateSize"
+    },
+    {
+      "ordinal": 1613,
+      "name": "GetCertificateSizeByHandle"
+    },
+    {
+      "ordinal": 1614,
+      "name": "GetCharABCWidthsA"
+    },
+    {
+      "ordinal": 1615,
+      "name": "GetCharABCWidthsFloatA"
+    },
+    {
+      "ordinal": 1616,
+      "name": "GetCharABCWidthsFloatI"
+    },
+    {
+      "ordinal": 1617,
+      "name": "GetCharABCWidthsFloatW"
+    },
+    {
+      "ordinal": 1618,
+      "name": "GetCharABCWidthsI"
+    },
+    {
+      "ordinal": 1619,
+      "name": "GetCharABCWidthsW"
+    },
+    {
+      "ordinal": 1620,
+      "name": "GetCharWidth32A"
+    },
+    {
+      "ordinal": 1621,
+      "name": "GetCharWidth32W"
+    },
+    {
+      "ordinal": 1622,
+      "name": "GetCharWidthA"
+    },
+    {
+      "ordinal": 1623,
+      "name": "GetCharWidthFloatA"
+    },
+    {
+      "ordinal": 1624,
+      "name": "GetCharWidthFloatW"
+    },
+    {
+      "ordinal": 1625,
+      "name": "GetCharWidthI"
+    },
+    {
+      "ordinal": 1626,
+      "name": "GetCharWidthInfo"
+    },
+    {
+      "ordinal": 1627,
+      "name": "GetCharWidthW"
+    },
+    {
+      "ordinal": 1628,
+      "name": "GetCharacterPlacementA"
+    },
+    {
+      "ordinal": 1629,
+      "name": "GetCharacterPlacementW"
+    },
+    {
+      "ordinal": 1630,
+      "name": "GetClipBox"
+    },
+    {
+      "ordinal": 1631,
+      "name": "GetClipRgn"
+    },
+    {
+      "ordinal": 1632,
+      "name": "GetColorAdjustment"
+    },
+    {
+      "ordinal": 1633,
+      "name": "GetColorSpace"
+    },
+    {
+      "ordinal": 1634,
+      "name": "GetCurrentDpiInfo"
+    },
+    {
+      "ordinal": 1635,
+      "name": "GetCurrentObject"
+    },
+    {
+      "ordinal": 1636,
+      "name": "GetCurrentPositionEx"
+    },
+    {
+      "ordinal": 1637,
+      "name": "GetDCBrushColor"
+    },
+    {
+      "ordinal": 1638,
+      "name": "GetDCDpiScaleValue"
+    },
+    {
+      "ordinal": 1639,
+      "name": "GetDCOrgEx"
+    },
+    {
+      "ordinal": 1640,
+      "name": "GetDCPenColor"
+    },
+    {
+      "ordinal": 1641,
+      "name": "GetDIBColorTable"
+    },
+    {
+      "ordinal": 1642,
+      "name": "GetDIBits"
+    },
+    {
+      "ordinal": 1643,
+      "name": "GetDeviceCaps"
+    },
+    {
+      "ordinal": 1644,
+      "name": "GetDeviceGammaRamp"
+    },
+    {
+      "ordinal": 1645,
+      "name": "GetETM"
+    },
+    {
+      "ordinal": 1646,
+      "name": "GetEUDCTimeStamp"
+    },
+    {
+      "ordinal": 1647,
+      "name": "GetEUDCTimeStampExW"
+    },
+    {
+      "ordinal": 1648,
+      "name": "GetEnhMetaFileA"
+    },
+    {
+      "ordinal": 1649,
+      "name": "GetEnhMetaFileBits"
+    },
+    {
+      "ordinal": 1650,
+      "name": "GetEnhMetaFileDescriptionA"
+    },
+    {
+      "ordinal": 1651,
+      "name": "GetEnhMetaFileDescriptionW"
+    },
+    {
+      "ordinal": 1652,
+      "name": "GetEnhMetaFileHeader"
+    },
+    {
+      "ordinal": 1653,
+      "name": "GetEnhMetaFilePaletteEntries"
+    },
+    {
+      "ordinal": 1654,
+      "name": "GetEnhMetaFilePixelFormat"
+    },
+    {
+      "ordinal": 1655,
+      "name": "GetEnhMetaFileW"
+    },
+    {
+      "ordinal": 1656,
+      "name": "GetFontAssocStatus"
+    },
+    {
+      "ordinal": 1657,
+      "name": "GetFontData"
+    },
+    {
+      "ordinal": 1658,
+      "name": "GetFontFileData"
+    },
+    {
+      "ordinal": 1659,
+      "name": "GetFontFileInfo"
+    },
+    {
+      "ordinal": 1660,
+      "name": "GetFontLanguageInfo"
+    },
+    {
+      "ordinal": 1661,
+      "name": "GetFontRealizationInfo"
+    },
+    {
+      "ordinal": 1662,
+      "name": "GetFontResourceInfoW"
+    },
+    {
+      "ordinal": 1663,
+      "name": "GetFontUnicodeRanges"
+    },
+    {
+      "ordinal": 1664,
+      "name": "GetGlyphIndicesA"
+    },
+    {
+      "ordinal": 1665,
+      "name": "GetGlyphIndicesW"
+    },
+    {
+      "ordinal": 1666,
+      "name": "GetGlyphOutline"
+    },
+    {
+      "ordinal": 1667,
+      "name": "GetGlyphOutlineA"
+    },
+    {
+      "ordinal": 1668,
+      "name": "GetGlyphOutlineW"
+    },
+    {
+      "ordinal": 1669,
+      "name": "GetGlyphOutlineWow"
+    },
+    {
+      "ordinal": 1670,
+      "name": "GetGraphicsMode"
+    },
+    {
+      "ordinal": 1671,
+      "name": "GetHFONT"
+    },
+    {
+      "ordinal": 1672,
+      "name": "GetICMProfileA"
+    },
+    {
+      "ordinal": 1673,
+      "name": "GetICMProfileW"
+    },
+    {
+      "ordinal": 1674,
+      "name": "GetKerningPairs"
+    },
+    {
+      "ordinal": 1675,
+      "name": "GetKerningPairsA"
+    },
+    {
+      "ordinal": 1676,
+      "name": "GetKerningPairsW"
+    },
+    {
+      "ordinal": 1677,
+      "name": "GetLayout"
+    },
+    {
+      "ordinal": 1678,
+      "name": "GetLogColorSpaceA"
+    },
+    {
+      "ordinal": 1679,
+      "name": "GetLogColorSpaceW"
+    },
+    {
+      "ordinal": 1680,
+      "name": "GetMapMode"
+    },
+    {
+      "ordinal": 1681,
+      "name": "GetMetaFileA"
+    },
+    {
+      "ordinal": 1682,
+      "name": "GetMetaFileBitsEx"
+    },
+    {
+      "ordinal": 1683,
+      "name": "GetMetaFileW"
+    },
+    {
+      "ordinal": 1684,
+      "name": "GetMetaRgn"
+    },
+    {
+      "ordinal": 1685,
+      "name": "GetMiterLimit"
+    },
+    {
+      "ordinal": 1686,
+      "name": "GetNearestColor"
+    },
+    {
+      "ordinal": 1687,
+      "name": "GetNearestPaletteIndex"
+    },
+    {
+      "ordinal": 1688,
+      "name": "GetNumberOfPhysicalMonitors"
+    },
+    {
+      "ordinal": 1689,
+      "name": "GetOPMInformation"
+    },
+    {
+      "ordinal": 1690,
+      "name": "GetOPMRandomNumber"
+    },
+    {
+      "ordinal": 1691,
+      "name": "GetObjectA"
+    },
+    {
+      "ordinal": 1692,
+      "name": "GetObjectType"
+    },
+    {
+      "ordinal": 1693,
+      "name": "GetObjectW"
+    },
+    {
+      "ordinal": 1694,
+      "name": "GetOutlineTextMetricsA"
+    },
+    {
+      "ordinal": 1695,
+      "name": "GetOutlineTextMetricsW"
+    },
+    {
+      "ordinal": 1696,
+      "name": "GetPaletteEntries"
+    },
+    {
+      "ordinal": 1697,
+      "name": "GetPath"
+    },
+    {
+      "ordinal": 1698,
+      "name": "GetPhysicalMonitorDescription"
+    },
+    {
+      "ordinal": 1699,
+      "name": "GetPhysicalMonitors"
+    },
+    {
+      "ordinal": 1700,
+      "name": "GetPixel"
+    },
+    {
+      "ordinal": 1701,
+      "name": "GetPixelFormat"
+    },
+    {
+      "ordinal": 1702,
+      "name": "GetPolyFillMode"
+    },
+    {
+      "ordinal": 1703,
+      "name": "GetProcessSessionFonts"
+    },
+    {
+      "ordinal": 1704,
+      "name": "GetROP2"
+    },
+    {
+      "ordinal": 1705,
+      "name": "GetRandomRgn"
+    },
+    {
+      "ordinal": 1706,
+      "name": "GetRasterizerCaps"
+    },
+    {
+      "ordinal": 1707,
+      "name": "GetRegionData"
+    },
+    {
+      "ordinal": 1708,
+      "name": "GetRelAbs"
+    },
+    {
+      "ordinal": 1709,
+      "name": "GetRgnBox"
+    },
+    {
+      "ordinal": 1710,
+      "name": "GetStockObject"
+    },
+    {
+      "ordinal": 1711,
+      "name": "GetStretchBltMode"
+    },
+    {
+      "ordinal": 1712,
+      "name": "GetStringBitmapA"
+    },
+    {
+      "ordinal": 1713,
+      "name": "GetStringBitmapW"
+    },
+    {
+      "ordinal": 1714,
+      "name": "GetSuggestedOPMProtectedOutputArraySize"
+    },
+    {
+      "ordinal": 1715,
+      "name": "GetSystemPaletteEntries"
+    },
+    {
+      "ordinal": 1716,
+      "name": "GetSystemPaletteUse"
+    },
+    {
+      "ordinal": 1717,
+      "name": "GetTextAlign"
+    },
+    {
+      "ordinal": 1718,
+      "name": "GetTextCharacterExtra"
+    },
+    {
+      "ordinal": 1719,
+      "name": "GetTextCharset"
+    },
+    {
+      "ordinal": 1720,
+      "name": "GetTextCharsetInfo"
+    },
+    {
+      "ordinal": 1721,
+      "name": "GetTextColor"
+    },
+    {
+      "ordinal": 1722,
+      "name": "GetTextExtentExPointA"
+    },
+    {
+      "ordinal": 1723,
+      "name": "GetTextExtentExPointI"
+    },
+    {
+      "ordinal": 1724,
+      "name": "GetTextExtentExPointW"
+    },
+    {
+      "ordinal": 1725,
+      "name": "GetTextExtentExPointWPri"
+    },
+    {
+      "ordinal": 1726,
+      "name": "GetTextExtentPoint32A"
+    },
+    {
+      "ordinal": 1727,
+      "name": "GetTextExtentPoint32W"
+    },
+    {
+      "ordinal": 1728,
+      "name": "GetTextExtentPointA"
+    },
+    {
+      "ordinal": 1729,
+      "name": "GetTextExtentPointI"
+    },
+    {
+      "ordinal": 1730,
+      "name": "GetTextExtentPointW"
+    },
+    {
+      "ordinal": 1731,
+      "name": "GetTextFaceA"
+    },
+    {
+      "ordinal": 1732,
+      "name": "GetTextFaceAliasW"
+    },
+    {
+      "ordinal": 1733,
+      "name": "GetTextFaceW"
+    },
+    {
+      "ordinal": 1734,
+      "name": "GetTextMetricsA"
+    },
+    {
+      "ordinal": 1735,
+      "name": "GetTextMetricsW"
+    },
+    {
+      "ordinal": 1736,
+      "name": "GetTransform"
+    },
+    {
+      "ordinal": 1737,
+      "name": "GetViewportExtEx"
+    },
+    {
+      "ordinal": 1738,
+      "name": "GetViewportOrgEx"
+    },
+    {
+      "ordinal": 1739,
+      "name": "GetWinMetaFileBits"
+    },
+    {
+      "ordinal": 1740,
+      "name": "GetWindowExtEx"
+    },
+    {
+      "ordinal": 1741,
+      "name": "GetWindowOrgEx"
+    },
+    {
+      "ordinal": 1742,
+      "name": "GetWorldTransform"
+    },
+    {
+      "ordinal": 1743,
+      "name": "HT_Get8BPPFormatPalette"
+    },
+    {
+      "ordinal": 1744,
+      "name": "HT_Get8BPPMaskPalette"
+    },
+    {
+      "ordinal": 1745,
+      "name": "InternalDeleteDC"
+    },
+    {
+      "ordinal": 1746,
+      "name": "IntersectClipRect"
+    },
+    {
+      "ordinal": 1747,
+      "name": "InvertRgn"
+    },
+    {
+      "ordinal": 1748,
+      "name": "IsValidEnhMetaRecord"
+    },
+    {
+      "ordinal": 1749,
+      "name": "IsValidEnhMetaRecordOffExt"
+    },
+    {
+      "ordinal": 1750,
+      "name": "LPtoDP"
+    },
+    {
+      "ordinal": 1751,
+      "name": "LineDDA"
+    },
+    {
+      "ordinal": 1752,
+      "name": "LineTo"
+    },
+    {
+      "ordinal": 1753,
+      "name": "LpkDrawTextEx",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkDrawTextEx"
+    },
+    {
+      "ordinal": 1754,
+      "name": "LpkEditControl"
+    },
+    {
+      "ordinal": 1755,
+      "name": "LpkExtTextOut",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkExtTextOut"
+    },
+    {
+      "ordinal": 1756,
+      "name": "LpkGetCharacterPlacement",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkGetCharacterPlacement"
+    },
+    {
+      "ordinal": 1757,
+      "name": "LpkGetEditControl"
+    },
+    {
+      "ordinal": 1758,
+      "name": "LpkGetTextExtentExPoint",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkGetTextExtentExPoint"
+    },
+    {
+      "ordinal": 1759,
+      "name": "LpkInitialize",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkInitialize"
+    },
+    {
+      "ordinal": 1760,
+      "name": "LpkPSMTextOut",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkPSMTextOut"
+    },
+    {
+      "ordinal": 1761,
+      "name": "LpkPresent",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkPresent"
+    },
+    {
+      "ordinal": 1762,
+      "name": "LpkTabbedTextOut",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkTabbedTextOut"
+    },
+    {
+      "ordinal": 1763,
+      "name": "LpkUseGDIWidthCache",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.LpkUseGDIWidthCache"
+    },
+    {
+      "ordinal": 1764,
+      "name": "LpkpEditControlSize"
+    },
+    {
+      "ordinal": 1765,
+      "name": "LpkpInitializeEditControl"
+    },
+    {
+      "ordinal": 1766,
+      "name": "MaskBlt"
+    },
+    {
+      "ordinal": 1767,
+      "name": "MirrorRgn"
+    },
+    {
+      "ordinal": 1768,
+      "name": "ModerncoreGdiInit"
+    },
+    {
+      "ordinal": 1769,
+      "name": "ModifyWorldTransform"
+    },
+    {
+      "ordinal": 1770,
+      "name": "MoveToEx"
+    },
+    {
+      "ordinal": 1771,
+      "name": "NamedEscape"
+    },
+    {
+      "ordinal": 1772,
+      "name": "OffsetClipRgn"
+    },
+    {
+      "ordinal": 1773,
+      "name": "OffsetRgn"
+    },
+    {
+      "ordinal": 1774,
+      "name": "OffsetViewportOrgEx"
+    },
+    {
+      "ordinal": 1775,
+      "name": "OffsetWindowOrgEx"
+    },
+    {
+      "ordinal": 1776,
+      "name": "PATHOBJ_bEnum"
+    },
+    {
+      "ordinal": 1777,
+      "name": "PATHOBJ_bEnumClipLines"
+    },
+    {
+      "ordinal": 1778,
+      "name": "PATHOBJ_vEnumStart"
+    },
+    {
+      "ordinal": 1779,
+      "name": "PATHOBJ_vEnumStartClipLines"
+    },
+    {
+      "ordinal": 1780,
+      "name": "PATHOBJ_vGetBounds"
+    },
+    {
+      "ordinal": 1781,
+      "name": "PaintRgn"
+    },
+    {
+      "ordinal": 1782,
+      "name": "PatBlt"
+    },
+    {
+      "ordinal": 1783,
+      "name": "PathToRegion"
+    },
+    {
+      "ordinal": 1784,
+      "name": "Pie"
+    },
+    {
+      "ordinal": 1785,
+      "name": "PlayEnhMetaFile"
+    },
+    {
+      "ordinal": 1786,
+      "name": "PlayEnhMetaFileRecord"
+    },
+    {
+      "ordinal": 1787,
+      "name": "PlayMetaFile"
+    },
+    {
+      "ordinal": 1788,
+      "name": "PlayMetaFileRecord"
+    },
+    {
+      "ordinal": 1789,
+      "name": "PlgBlt"
+    },
+    {
+      "ordinal": 1790,
+      "name": "PolyBezier"
+    },
+    {
+      "ordinal": 1791,
+      "name": "PolyBezierTo"
+    },
+    {
+      "ordinal": 1792,
+      "name": "PolyDraw"
+    },
+    {
+      "ordinal": 1793,
+      "name": "PolyPatBlt"
+    },
+    {
+      "ordinal": 1794,
+      "name": "PolyPolygon"
+    },
+    {
+      "ordinal": 1795,
+      "name": "PolyPolyline"
+    },
+    {
+      "ordinal": 1796,
+      "name": "PolyTextOutA"
+    },
+    {
+      "ordinal": 1797,
+      "name": "PolyTextOutW"
+    },
+    {
+      "ordinal": 1798,
+      "name": "Polygon"
+    },
+    {
+      "ordinal": 1799,
+      "name": "Polyline"
+    },
+    {
+      "ordinal": 1800,
+      "name": "PolylineTo"
+    },
+    {
+      "ordinal": 1801,
+      "name": "PtInRegion"
+    },
+    {
+      "ordinal": 1802,
+      "name": "PtVisible"
+    },
+    {
+      "ordinal": 1803,
+      "name": "QueryFontAssocStatus"
+    },
+    {
+      "ordinal": 1804,
+      "name": "RealizePalette"
+    },
+    {
+      "ordinal": 1805,
+      "name": "RectInRegion"
+    },
+    {
+      "ordinal": 1806,
+      "name": "RectVisible"
+    },
+    {
+      "ordinal": 1807,
+      "name": "Rectangle"
+    },
+    {
+      "ordinal": 1808,
+      "name": "RemoveFontMemResourceEx"
+    },
+    {
+      "ordinal": 1809,
+      "name": "RemoveFontResourceA"
+    },
+    {
+      "ordinal": 1810,
+      "name": "RemoveFontResourceExA"
+    },
+    {
+      "ordinal": 1811,
+      "name": "RemoveFontResourceExW"
+    },
+    {
+      "ordinal": 1812,
+      "name": "RemoveFontResourceTracking"
+    },
+    {
+      "ordinal": 1813,
+      "name": "RemoveFontResourceW"
+    },
+    {
+      "ordinal": 1814,
+      "name": "ResetDCA"
+    },
+    {
+      "ordinal": 1815,
+      "name": "ResetDCW"
+    },
+    {
+      "ordinal": 1816,
+      "name": "ResizePalette"
+    },
+    {
+      "ordinal": 1817,
+      "name": "RestoreDC"
+    },
+    {
+      "ordinal": 1818,
+      "name": "RoundRect"
+    },
+    {
+      "ordinal": 1819,
+      "name": "STROBJ_bEnum"
+    },
+    {
+      "ordinal": 1820,
+      "name": "STROBJ_bEnumPositionsOnly"
+    },
+    {
+      "ordinal": 1821,
+      "name": "STROBJ_bGetAdvanceWidths"
+    },
+    {
+      "ordinal": 1822,
+      "name": "STROBJ_dwGetCodePage"
+    },
+    {
+      "ordinal": 1823,
+      "name": "STROBJ_vEnumStart"
+    },
+    {
+      "ordinal": 1824,
+      "name": "SaveDC"
+    },
+    {
+      "ordinal": 1825,
+      "name": "ScaleRgn"
+    },
+    {
+      "ordinal": 1826,
+      "name": "ScaleValues"
+    },
+    {
+      "ordinal": 1827,
+      "name": "ScaleViewportExtEx"
+    },
+    {
+      "ordinal": 1828,
+      "name": "ScaleWindowExtEx"
+    },
+    {
+      "ordinal": 1829,
+      "name": "ScriptApplyDigitSubstitution",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptApplyDigitSubstitution"
+    },
+    {
+      "ordinal": 1830,
+      "name": "ScriptApplyLogicalWidth",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptApplyLogicalWidth"
+    },
+    {
+      "ordinal": 1831,
+      "name": "ScriptBreak",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptBreak"
+    },
+    {
+      "ordinal": 1832,
+      "name": "ScriptCPtoX",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptCPtoX"
+    },
+    {
+      "ordinal": 1833,
+      "name": "ScriptCacheGetHeight",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptCacheGetHeight"
+    },
+    {
+      "ordinal": 1834,
+      "name": "ScriptFreeCache",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptFreeCache"
+    },
+    {
+      "ordinal": 1835,
+      "name": "ScriptGetCMap",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptGetCMap"
+    },
+    {
+      "ordinal": 1836,
+      "name": "ScriptGetFontAlternateGlyphs",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptGetFontAlternateGlyphs"
+    },
+    {
+      "ordinal": 1837,
+      "name": "ScriptGetFontFeatureTags",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptGetFontFeatureTags"
+    },
+    {
+      "ordinal": 1838,
+      "name": "ScriptGetFontLanguageTags",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptGetFontLanguageTags"
+    },
+    {
+      "ordinal": 1839,
+      "name": "ScriptGetFontProperties",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptGetFontProperties"
+    },
+    {
+      "ordinal": 1840,
+      "name": "ScriptGetFontScriptTags",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptGetFontScriptTags"
+    },
+    {
+      "ordinal": 1841,
+      "name": "ScriptGetGlyphABCWidth",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptGetGlyphABCWidth"
+    },
+    {
+      "ordinal": 1842,
+      "name": "ScriptGetLogicalWidths",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptGetLogicalWidths"
+    },
+    {
+      "ordinal": 1843,
+      "name": "ScriptGetProperties",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptGetProperties"
+    },
+    {
+      "ordinal": 1844,
+      "name": "ScriptIsComplex",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptIsComplex"
+    },
+    {
+      "ordinal": 1845,
+      "name": "ScriptItemize",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptItemize"
+    },
+    {
+      "ordinal": 1846,
+      "name": "ScriptItemizeOpenType",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptItemizeOpenType"
+    },
+    {
+      "ordinal": 1847,
+      "name": "ScriptJustify",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptJustify"
+    },
+    {
+      "ordinal": 1848,
+      "name": "ScriptLayout",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptLayout"
+    },
+    {
+      "ordinal": 1849,
+      "name": "ScriptPlace",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptPlace"
+    },
+    {
+      "ordinal": 1850,
+      "name": "ScriptPlaceOpenType",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptPlaceOpenType"
+    },
+    {
+      "ordinal": 1851,
+      "name": "ScriptPositionSingleGlyph",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptPositionSingleGlyph"
+    },
+    {
+      "ordinal": 1852,
+      "name": "ScriptRecordDigitSubstitution",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptRecordDigitSubstitution"
+    },
+    {
+      "ordinal": 1853,
+      "name": "ScriptShape",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptShape"
+    },
+    {
+      "ordinal": 1854,
+      "name": "ScriptShapeOpenType",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptShapeOpenType"
+    },
+    {
+      "ordinal": 1855,
+      "name": "ScriptStringAnalyse",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptStringAnalyse"
+    },
+    {
+      "ordinal": 1856,
+      "name": "ScriptStringCPtoX",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptStringCPtoX"
+    },
+    {
+      "ordinal": 1857,
+      "name": "ScriptStringFree",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptStringFree"
+    },
+    {
+      "ordinal": 1858,
+      "name": "ScriptStringGetLogicalWidths",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptStringGetLogicalWidths"
+    },
+    {
+      "ordinal": 1859,
+      "name": "ScriptStringGetOrder",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptStringGetOrder"
+    },
+    {
+      "ordinal": 1860,
+      "name": "ScriptStringOut",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptStringOut"
+    },
+    {
+      "ordinal": 1861,
+      "name": "ScriptStringValidate",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptStringValidate"
+    },
+    {
+      "ordinal": 1862,
+      "name": "ScriptStringXtoCP",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptStringXtoCP"
+    },
+    {
+      "ordinal": 1863,
+      "name": "ScriptString_pLogAttr",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptString_pLogAttr"
+    },
+    {
+      "ordinal": 1864,
+      "name": "ScriptString_pSize",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptString_pSize"
+    },
+    {
+      "ordinal": 1865,
+      "name": "ScriptString_pcOutChars",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptString_pcOutChars"
+    },
+    {
+      "ordinal": 1866,
+      "name": "ScriptSubstituteSingleGlyph",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptSubstituteSingleGlyph"
+    },
+    {
+      "ordinal": 1867,
+      "name": "ScriptTextOut",
+      "forwarder": "ext-ms-win-usp10-l1-1-0.ScriptTextOut"
+    },
+    {
+      "ordinal": 1868,
+      "name": "ScriptXtoCP",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ScriptXtoCP"
+    },
+    {
+      "ordinal": 1869,
+      "name": "SelectBrushLocal"
+    },
+    {
+      "ordinal": 1870,
+      "name": "SelectClipPath"
+    },
+    {
+      "ordinal": 1871,
+      "name": "SelectClipRgn"
+    },
+    {
+      "ordinal": 1872,
+      "name": "SelectFontLocal"
+    },
+    {
+      "ordinal": 1873,
+      "name": "SelectObject"
+    },
+    {
+      "ordinal": 1874,
+      "name": "SelectPalette"
+    },
+    {
+      "ordinal": 1875,
+      "name": "SetAbortProc"
+    },
+    {
+      "ordinal": 1876,
+      "name": "SetArcDirection"
+    },
+    {
+      "ordinal": 1877,
+      "name": "SetBitmapAttributes"
+    },
+    {
+      "ordinal": 1878,
+      "name": "SetBitmapBits"
+    },
+    {
+      "ordinal": 1879,
+      "name": "SetBitmapDimensionEx"
+    },
+    {
+      "ordinal": 1880,
+      "name": "SetBkColor"
+    },
+    {
+      "ordinal": 1881,
+      "name": "SetBkMode"
+    },
+    {
+      "ordinal": 1882,
+      "name": "SetBoundsRect"
+    },
+    {
+      "ordinal": 1883,
+      "name": "SetBrushAttributes"
+    },
+    {
+      "ordinal": 1884,
+      "name": "SetBrushOrgEx"
+    },
+    {
+      "ordinal": 1885,
+      "name": "SetColorAdjustment"
+    },
+    {
+      "ordinal": 1886,
+      "name": "SetColorSpace"
+    },
+    {
+      "ordinal": 1887,
+      "name": "SetDCBrushColor"
+    },
+    {
+      "ordinal": 1888,
+      "name": "SetDCPenColor"
+    },
+    {
+      "ordinal": 1889,
+      "name": "SetDIBColorTable"
+    },
+    {
+      "ordinal": 1890,
+      "name": "SetDIBits"
+    },
+    {
+      "ordinal": 1891,
+      "name": "SetDIBitsToDevice"
+    },
+    {
+      "ordinal": 1892,
+      "name": "SetDeviceGammaRamp"
+    },
+    {
+      "ordinal": 1893,
+      "name": "SetEnhMetaFileBits"
+    },
+    {
+      "ordinal": 1894,
+      "name": "SetFontEnumeration"
+    },
+    {
+      "ordinal": 1895,
+      "name": "SetGraphicsMode"
+    },
+    {
+      "ordinal": 1896,
+      "name": "SetICMMode"
+    },
+    {
+      "ordinal": 1897,
+      "name": "SetICMProfileA"
+    },
+    {
+      "ordinal": 1898,
+      "name": "SetICMProfileW"
+    },
+    {
+      "ordinal": 1899,
+      "name": "SetLayout"
+    },
+    {
+      "ordinal": 1900,
+      "name": "SetLayoutWidth"
+    },
+    {
+      "ordinal": 1901,
+      "name": "SetMagicColors"
+    },
+    {
+      "ordinal": 1902,
+      "name": "SetMapMode"
+    },
+    {
+      "ordinal": 1903,
+      "name": "SetMapperFlags"
+    },
+    {
+      "ordinal": 1904,
+      "name": "SetMetaFileBitsEx"
+    },
+    {
+      "ordinal": 1905,
+      "name": "SetMetaRgn"
+    },
+    {
+      "ordinal": 1906,
+      "name": "SetMiterLimit"
+    },
+    {
+      "ordinal": 1907,
+      "name": "SetOPMSigningKeyAndSequenceNumbers"
+    },
+    {
+      "ordinal": 1908,
+      "name": "SetPaletteEntries"
+    },
+    {
+      "ordinal": 1909,
+      "name": "SetPixel"
+    },
+    {
+      "ordinal": 1910,
+      "name": "SetPixelFormat"
+    },
+    {
+      "ordinal": 1911,
+      "name": "SetPixelV"
+    },
+    {
+      "ordinal": 1912,
+      "name": "SetPolyFillMode"
+    },
+    {
+      "ordinal": 1913,
+      "name": "SetROP2"
+    },
+    {
+      "ordinal": 1914,
+      "name": "SetRectRgn"
+    },
+    {
+      "ordinal": 1915,
+      "name": "SetRelAbs"
+    },
+    {
+      "ordinal": 1916,
+      "name": "SetStretchBltMode"
+    },
+    {
+      "ordinal": 1917,
+      "name": "SetSystemPaletteUse"
+    },
+    {
+      "ordinal": 1918,
+      "name": "SetTextAlign"
+    },
+    {
+      "ordinal": 1919,
+      "name": "SetTextCharacterExtra"
+    },
+    {
+      "ordinal": 1920,
+      "name": "SetTextColor"
+    },
+    {
+      "ordinal": 1921,
+      "name": "SetTextJustification"
+    },
+    {
+      "ordinal": 1922,
+      "name": "SetViewportExtEx"
+    },
+    {
+      "ordinal": 1923,
+      "name": "SetViewportOrgEx"
+    },
+    {
+      "ordinal": 1924,
+      "name": "SetVirtualResolution"
+    },
+    {
+      "ordinal": 1925,
+      "name": "SetWinMetaFileBits"
+    },
+    {
+      "ordinal": 1926,
+      "name": "SetWindowExtEx"
+    },
+    {
+      "ordinal": 1927,
+      "name": "SetWindowOrgEx"
+    },
+    {
+      "ordinal": 1928,
+      "name": "SetWorldTransform"
+    },
+    {
+      "ordinal": 1929,
+      "name": "StartDocA"
+    },
+    {
+      "ordinal": 1930,
+      "name": "StartDocW"
+    },
+    {
+      "ordinal": 1931,
+      "name": "StartFormPage"
+    },
+    {
+      "ordinal": 1932,
+      "name": "StartPage"
+    },
+    {
+      "ordinal": 1933,
+      "name": "StretchBlt"
+    },
+    {
+      "ordinal": 1934,
+      "name": "StretchDIBits"
+    },
+    {
+      "ordinal": 1935,
+      "name": "StrokeAndFillPath"
+    },
+    {
+      "ordinal": 1936,
+      "name": "StrokePath"
+    },
+    {
+      "ordinal": 1937,
+      "name": "SwapBuffers"
+    },
+    {
+      "ordinal": 1938,
+      "name": "TextOutA"
+    },
+    {
+      "ordinal": 1939,
+      "name": "TextOutW"
+    },
+    {
+      "ordinal": 1940,
+      "name": "TranslateCharsetInfo"
+    },
+    {
+      "ordinal": 1941,
+      "name": "UnloadNetworkFonts"
+    },
+    {
+      "ordinal": 1942,
+      "name": "UnrealizeObject"
+    },
+    {
+      "ordinal": 1943,
+      "name": "UpdateColors"
+    },
+    {
+      "ordinal": 1944,
+      "name": "UpdateICMRegKeyA"
+    },
+    {
+      "ordinal": 1945,
+      "name": "UpdateICMRegKeyW"
+    },
+    {
+      "ordinal": 1946,
+      "name": "UspAllocCache",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.UspAllocCache"
+    },
+    {
+      "ordinal": 1947,
+      "name": "UspAllocTemp",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.UspAllocTemp"
+    },
+    {
+      "ordinal": 1948,
+      "name": "UspFreeMem",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.UspFreeMem"
+    },
+    {
+      "ordinal": 1949,
+      "name": "WidenPath"
+    },
+    {
+      "ordinal": 1950,
+      "name": "XFORMOBJ_bApplyXform"
+    },
+    {
+      "ordinal": 1951,
+      "name": "XFORMOBJ_iGetXform"
+    },
+    {
+      "ordinal": 1952,
+      "name": "XLATEOBJ_cGetPalette"
+    },
+    {
+      "ordinal": 1953,
+      "name": "XLATEOBJ_hGetColorTransform"
+    },
+    {
+      "ordinal": 1954,
+      "name": "XLATEOBJ_iXlate"
+    },
+    {
+      "ordinal": 1955,
+      "name": "XLATEOBJ_piVector"
+    },
+    {
+      "ordinal": 1956,
+      "name": "bCreateDCW"
+    },
+    {
+      "ordinal": 1957,
+      "name": "bDeleteLDC"
+    },
+    {
+      "ordinal": 1958,
+      "name": "bInitSystemAndFontsDirectoriesW"
+    },
+    {
+      "ordinal": 1959,
+      "name": "bMakePathNameW"
+    },
+    {
+      "ordinal": 1960,
+      "name": "cGetTTFFromFOT"
+    },
+    {
+      "ordinal": 1961,
+      "name": "fpClosePrinter"
+    },
+    {
+      "ordinal": 1962,
+      "name": "ftsWordBreak",
+      "forwarder": "ext-ms-win-gdi-internal-desktop-l1-1-0.ftsWordBreak"
+    },
+    {
+      "ordinal": 1963,
+      "name": "gMaxGdiHandleCount"
+    },
+    {
+      "ordinal": 1964,
+      "name": "gW32PID"
+    },
+    {
+      "ordinal": 1965,
+      "name": "g_systemCallFilterId"
+    },
+    {
+      "ordinal": 1966,
+      "name": "gdiPlaySpoolStream"
+    },
+    {
+      "ordinal": 1967,
+      "name": "ghICM"
+    },
+    {
+      "ordinal": 1968,
+      "name": "hGetPEBHandle"
+    },
+    {
+      "ordinal": 1969,
+      "name": "pGdiDevCaps"
+    },
+    {
+      "ordinal": 1970,
+      "name": "pGdiSharedHandleTable"
+    },
+    {
+      "ordinal": 1971,
+      "name": "pGdiSharedMemory"
+    },
+    {
+      "ordinal": 1972,
+      "name": "semDxTrimNotification"
+    },
+    {
+      "ordinal": 1973,
+      "name": "vSetPldc"
+    },
+    {
+      "ordinal": 2000,
+      "name": "CreateDCExW"
+    }
+  ]
+}

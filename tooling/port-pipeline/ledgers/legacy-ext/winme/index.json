@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 2,
+  "os": "winme",
+  "filesystem": "FAT32",
+  "totalPacksInVext": 175,
+  "packsFetched": 24,
+  "compressedBytesFetched": 73003820,
+  "binaryCount": 9,
+  "missingTargets": [
+    "ntoskrnl.exe",
+    "win32k.sys"
+  ],
+  "generatedAt": "2026-12-26T05:36:20.635676Z",
+  "binaries": [
+    {
+      "binary": "explorer.exe",
+      "guestPath": "WINDOWS/EXPLORER.EXE",
+      "format": "PE32",
+      "size": 225280,
+      "sha256": "0cfb485b871a6714bef5a961f6871637854c055023374cb758fb57c88f832dd7",
+      "timeDateStamp": 959906439,
+      "sizeOfImage": 225280,
+      "importedDlls": 6,
+      "imports": 337,
+      "exports": 0,
+      "sourcePacks": [
+        "explorer.vpack.br"
+      ]
+    },
+    {
+      "binary": "kernel32.dll",
+      "guestPath": "WINDOWS/SYSTEM/KERNEL32.DLL",
+      "format": "PE32",
+      "size": 536576,
+      "sha256": "8fa6c29b7977af9f1b6c350de0fcd40be6da8e8a5ddefe6ea61dde76eb9888ff",
+      "timeDateStamp": 960445454,
+      "sizeOfImage": 536576,
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 881,
+      "sourcePacks": [
+        "kernel32-dll.vpack.br"
+      ]
+    },
+    {
+      "binary": "user32.dll",
+      "guestPath": "WINDOWS/SYSTEM/USER32.DLL",
+      "format": "PE32",
+      "size": 69632,
+      "sha256": "7d8fda524423192cdf23052b6b8d6434f92acb6e3037c403ac1414eba76cdc8e",
+      "timeDateStamp": 960510944,
+      "sizeOfImage": 69632,
+      "importedDlls": 3,
+      "imports": 103,
+      "exports": 651,
+      "sourcePacks": [
+        "user32-dll.vpack.br"
+      ]
+    },
+    {
+      "binary": "gdi32.dll",
+      "guestPath": "WINDOWS/SYSTEM/GDI32.DLL",
+      "format": "PE32",
+      "size": 172032,
+      "sha256": "9849996cafb98e048dbfe77c71fb74be7473a58082b99b6ea5e6888e26c11f69",
+      "timeDateStamp": 960510944,
+      "sizeOfImage": 172032,
+      "importedDlls": 2,
+      "imports": 114,
+      "exports": 339,
+      "sourcePacks": [
+        "gdi32-dll.vpack.br"
+      ]
+    },
+    {
+      "binary": "notepad.exe",
+      "guestPath": "WINDOWS/NOTEPAD.EXE",
+      "format": "PE32",
+      "size": 53248,
+      "sha256": "7428701a0ae908e3130aadc78e615bac6a0c61e0494340cae4d98382eb8c1eae",
+      "timeDateStamp": 960440104,
+      "sizeOfImage": 53248,
+      "importedDlls": 6,
+      "imports": 140,
+      "exports": 0,
+      "sourcePacks": [
+        "notepad.vpack.br"
+      ]
+    },
+    {
+      "binary": "calc.exe",
+      "guestPath": "WINDOWS/CALC.EXE",
+      "format": "PE32",
+      "size": 98064,
+      "sha256": "b229f8a388d4f6ddd519fccb99e7ef0b251fd52a046484f6b19048fedcfaebfb",
+      "timeDateStamp": 960461474,
+      "sizeOfImage": 98304,
+      "importedDlls": 6,
+      "imports": 123,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "winme-base-050.vpack.br"
+      ]
+    },
+    {
+      "binary": "mspaint.exe",
+      "guestPath": "Program Files/Accessories/MSPAINT.EXE",
+      "format": "PE32",
+      "size": 326416,
+      "sha256": "c5e1530b0e8e9214175a11d9cd523f24f3e337c7388a49edfc36661fa1773c7b",
+      "timeDateStamp": 960459851,
+      "sizeOfImage": 331776,
+      "importedDlls": 11,
+      "imports": 898,
+      "exports": 0,
+      "sourcePacks": [
+        "explorer.vpack.br",
+        "mspaint.vpack.br",
+        "winme-base-050.vpack.br"
+      ]
+    },
+    {
+      "binary": "progman.exe",
+      "guestPath": "WINDOWS/PROGMAN.EXE",
+      "format": "NE",
+      "size": 113472,
+      "sha256": "cd0cfa11db4d2620591b3d0e148c162592d24a56b545c69d28c1656793fca99c",
+      "timeDateStamp": 0,
+      "sizeOfImage": 113472,
+      "importedDlls": 5,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "progman.vpack.br",
+        "winme-base-043.vpack.br"
+      ]
+    },
+    {
+      "binary": "winfile.exe",
+      "guestPath": "WINDOWS/WINFILE.EXE",
+      "format": "NE",
+      "size": 155424,
+      "sha256": "5cbedd3a58836a6987f15c82293cbde82c7f88870ea97a026b98c6c8c252e62b",
+      "timeDateStamp": 0,
+      "sizeOfImage": 155424,
+      "importedDlls": 8,
+      "imports": 0,
+      "exports": 1,
+      "sourcePacks": [
+        "progman.vpack.br",
+        "winfile.vpack.br",
+        "winme-base-043.vpack.br"
+      ]
+    }
+  ]
+}

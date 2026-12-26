@@ -7,11 +7,27 @@
 // caller (TASKMAN and WINVER exited at startup from exactly that). Register-convention entries
 // (InitTask, Catch, Throw, Dos3Call) are absent and stay hand-written in win16Hle.ts.
 
+import { getWin16WasmExports, isWin16WasmEnabled } from './wasmWin16Loader';
+
 export interface Win16ApiSignature {
 	name: string;
 	argBytes: number;
 	ret32: boolean;
 }
+
+const WIN16_WASM_MODULE_IDS: Readonly<Record<string, number>> = {
+	KERNEL: 0,
+	USER: 1,
+	GDI: 2,
+	KEYBOARD: 3,
+	SYSTEM: 4,
+	SOUND: 5,
+	SHELL: 6,
+	COMMDLG: 7,
+	DDEML: 8,
+};
+
+const asciiDecoder = new TextDecoder('ascii');
 
 const WIN16_API_SPEC: Readonly<Record<string, string>> = {
 	KERNEL: '2:ExitKernel:0 3:GetVersion:0L 4:LocalInit:6 5:LocalAlloc:4 6:LocalReAlloc:6 7:LocalFree:2 8:LocalLock:2L 9:LocalUnlock:2 10:LocalSize:2 11:LocalHandle:2 12:LocalFlags:2 13:LocalCompact:2 14:LocalNotify:4L 15:GlobalAlloc:6 16:GlobalReAlloc:8 17:GlobalFree:2 18:GlobalLock:2L 19:GlobalUnlock:2 20:GlobalSize:2L 21:GlobalHandle:2L 22:GlobalFlags:2 23:LockSegment:2 24:UnlockSegment:2 25:GlobalCompact:4L 26:GlobalFreeAll:2 27:GetModuleName:8 28:GlobalMasterHandle:0L 29:Yield:0 30:WaitEvent:2 31:PostEvent:2 32:SetPriority:4 33:LockCurrentTask:2 34:SetTaskQueue:4 35:GetTaskQueue:2 36:GetCurrentTask:0L 37:GetCurrentPDB:0L 38:SetTaskSignalProc:6L 41:EnableDos:0 42:DisableDos:0 45:LoadModule:8 46:FreeModule:2 47:GetModuleHandle:4L 48:GetModuleUsage:2 49:GetModuleFileName:8 50:GetProcAddress:6L 51:MakeProcInstance:6L 52:FreeProcInstance:4 54:GetInstanceData:6 57:GetProfileInt:10 58:GetProfileString:18 59:WriteProfileString:12 60:FindResource:10 61:LoadResource:4 62:LockResource:2L 63:FreeResource:2 64:AccessResource:4 65:SizeofResource:4L 66:AllocResource:8 67:SetResourceHandler:10L 68:InitAtomTable:2 69:FindAtom:4 70:AddAtom:4 71:DeleteAtom:2 72:GetAtomName:8 73:GetAtomHandle:2 74:OpenFile:10 77:AnsiNext:4L 78:AnsiPrev:8L 79:AnsiUpper:4L 80:AnsiLower:4L 81:_lclose:2 82:_lread:8 83:_lcreat:6 84:_llseek:8L 85:_lopen:6 86:_lwrite:8 87:lstrcmp:8 88:lstrcpy:8L 89:lstrcat:8L 90:lstrlen:4 92:GetTempDrive:2L 93:GetCodeHandle:4L 94:DefineHandleTable:2 95:LoadLibrary:4 96:FreeLibrary:2 97:GetTempFileName:12 98:GetLastDiskChange:0 99:GetLPErrMode:0L 100:ValidateCodeSegments:0 104:GetCodeInfo:8 105:GetExeVersion:0 106:SetSwapAreaSize:2L 107:SetErrorMode:2 108:SwitchStackTo:6 110:PatchCodeHandle:2L 111:GlobalWire:2L 112:GlobalUnWire:2 115:OutputDebugString:4 117:OldYield:0 118:GetTaskQueueDS:0 119:GetTaskQueueES:0 121:LocalShrink:4 122:IsTaskLocked:0 123:KbdRst:0 124:EnableKernel:0 125:DisableKernel:0 127:GetPrivateProfileInt:14 128:GetPrivateProfileString:22 129:WritePrivateProfileString:16 130:FileCDR:4L 131:GetDOSEnvironment:0L 132:GetWinFlags:0L 133:GetExePtr:2 134:GetWindowsDirectory:6 135:GetSystemDirectory:6 136:GetDriveType:2 137:FatalAppExit:6 138:GetHeapSpaces:2L 140:SetSigHandler:16 142:GetProfileSectionNames:6 143:GetPrivateProfileSectionNames:10 144:CreateDirectory:8 145:RemoveDirectory:4 146:DeleteFile:4 147:SetLastError:4 148:GetLastError:0L 149:GetVersionEx:4 150:DirectedYield:2 152:GetNumTasks:0 154:GlobalNotify:4 155:GetTaskDS:0 156:LimitEMSPages:4L 157:GetCurPID:4L 158:IsWinOldApTask:2 159:GlobalHandleNoRIP:2L 161:LocalCountFree:0 162:LocalHeapSize:0 163:GlobalLRUOldest:2 164:GlobalLRUNewest:2 165:A20Proc:2 166:WinExec:6 167:GetExpWinVer:2 168:DirectResAlloc:6 169:GetFreeSpace:2L 170:AllocCStoDSAlias:2 171:AllocDStoCSAlias:2 172:AllocAlias:2 175:AllocSelector:2 176:FreeSelector:2 177:PrestoChangoSelector:4 180:LongPtrAdd:8 184:GlobalDOSAlloc:4L 185:GlobalDOSFree:2 186:GetSelectorBase:2L 187:SetSelectorBase:6 188:GetSelectorLimit:2L 189:SetSelectorLimit:6 191:GlobalPageLock:2 192:GlobalPageUnlock:2 196:SelectorAccessRights:6 197:GlobalFix:2 198:GlobalUnfix:2 199:SetHandleCount:2 200:ValidateFreeSpaces:0 206:AllocSelectorArray:2 207:IsDBCSLeadByte:2 208:K208:14L 209:K209:14L 210:K210:18L 211:K211:10L 213:K213:12L 214:K214:10L 215:K215:6L 216:RegEnumKey:16L 217:RegOpenKey:12L 218:RegCreateKey:12L 219:RegDeleteKey:8L 220:RegCloseKey:4L 221:RegSetValue:20L 222:RegDeleteValue:8L 223:RegEnumValue:32L 224:RegQueryValue:16L 225:RegQueryValueEx:24L 226:RegSetValueEx:24L 227:RegFlushKey:4L 228:K228:2 229:K229:4 230:GlobalSmartPageLock:2L 231:GlobalSmartPageUnlock:2L 237:K237:0 274:GetShortPathName:10 310:LocalHandleDelta:2 311:GetSetKernelDOSProc:4L 315:WriteOutProfiles:0 316:GetFreeMemInfo:0L 320:IsTask:2 323:IsRomModule:2 324:LogError:6 325:LogParamError:10 326:IsRomFile:2 328:_DebugOutput:0 329:K329:6 334:IsBadReadPtr:6 335:IsBadWritePtr:6 336:IsBadCodePtr:4 337:IsBadStringPtr:6 338:HasGPHandler:4 339:DiagQuery:0 340:DiagOutput:4 341:ToolHelpHook:4L 345:IsSharedSelector:2 346:IsBadHugeReadPtr:8 347:IsBadHugeWritePtr:8 348:hmemcpy:12 349:_hread:10L 350:_hwrite:10L 351:BUNNY_351:0 352:lstrcatn:10L 353:lstrcpyn:10L 354:GetAppCompatFlags:2L 355:GetWinDebugInfo:6 356:SetWinDebugInfo:4 357:MapSL:4L 358:MapLS:4L 359:UnMapLS:4L 360:OpenFileEx:10 361:PIGLET_361:0 403:FarSetOwner:4 404:FarGetOwner:2 406:WritePrivateProfileStruct:18 407:GetPrivateProfileStruct:18 411:GetCurrentDirectory:8L 412:SetCurrentDirectory:4 413:FindFirstFile:8 414:FindNextFile:6 415:FindClose:2 416:WritePrivateProfileSection:12 417:WriteProfileSection:8 418:GetPrivateProfileSection:14 419:GetProfileSection:10 420:GetFileAttributes:4L 421:SetFileAttributes:8 422:GetDiskFreeSpace:20 423:LogApiThk:4 431:IsPeFormat:6 434:UnicodeToAnsi:10 436:_ConfirmSysLevel:4 437:_CheckNotSysLevel:4 438:_CreateSysLevel:8 439:_EnterSysLevel:4 440:_LeaveSysLevel:4 441:CreateThread16:24L 442:VWin32_EventCreate:0L 443:VWin32_EventDestroy:4L 444:Local32Info:6 445:Local32First:6 446:Local32Next:4 447:WIN32_OldYield:0 449:GetpWin16Lock:0L 450:VWin32_EventWait:4L 451:VWin32_EventSet:4L 452:LoadLibrary32:4L 453:GetProcAddress32:8L 456:DefResourceHandler:6L 457:CreateW32Event:8L 458:SetW32Event:4L 459:ResetW32Event:4L 460:WaitForSingleObject:8L 461:WaitForMultipleObjects:16L 462:GetCurrentThreadId:0L 463:SetThreadQueue:6L 464:GetThreadQueue:4L 466:ExitProcess:2 471:GetCurrentProcessId:0L 474:CloseW32Handle:4L 475:GetTEBSelectorFS:0 476:ConvertToGlobalHandle:4L 479:KERNEL_479:4L 480:_EnterWin16Lock:0 481:_LeaveWin16Lock:0 482:LoadSystemLibrary32:4L 483:MapProcessHandle:4L 484:SetProcessDword:10L 485:GetProcessDword:6L 486:FreeLibrary32:4L 487:GetModuleFileName32:10L 488:GetModuleHandle32:4L 490:KERNEL_490:2 491:RegisterServiceProcess:8L 493:UTInit:16 495:WaitForMultipleObjectsEx:20L 500:WOW16Call:0 513:LoadLibraryEx32W:12L 514:FreeLibrary32W:4L 515:GetProcAddress32W:8L 516:GetVDMPointer32W:6L 517:CallProc32W:0 518:_CallProcEx32W:0 535:VWin32_BoostThreadGroup:8L 536:VWin32_BoostThreadStatic:8L 560:SetThunkletCallbackGlue:8L 561:AllocLSThunkletCallback:8L 562:AllocSLThunkletCallback:8L 563:FindLSThunkletCallback:8L 564:FindSLThunkletCallback:8L 567:AllocLSThunkletCallbackEx:10L 568:AllocSLThunkletCallbackEx:10L 602:GetDummyModuleHandleDS:0 605:AllocSLThunkletCallback_dup:8L 606:AllocLSThunkletCallback_dup:8L 607:AllocLSThunkletSysthunk:12L 608:AllocSLThunkletSysthunk:12L 609:FindLSThunkletCallback_dup:8L 610:FindSLThunkletCallback_dup:8L 611:FreeThunklet:8 612:IsSLThunklet:4 615:ConvertDialog32To16:12 616:ConvertMenu32To16:12 617:GetMenu32Size:4 618:GetDialog32Size:4 619:RegisterCBClient:10 622:UnRegisterCBClient:10 623:InitCBClient:4 624:SetFastQueue:8L 625:GetFastQueue:0L 627:IsBadFlatReadWritePtr:10 651:ThunkConnect16:24L 666:UTGlue16:16L 667:EntryAddrProc:4L 668:MyAlloc:6L 669:DllEntryPoint:16 700:SSInit:0L',
@@ -45,8 +61,41 @@ function moduleSpec(moduleName: string): Map<number, Win16ApiSignature> | null {
 	return table;
 }
 
-export function win16ApiByOrdinal(moduleName: string, ordinal: number): Win16ApiSignature | null {
+export function win16WasmResolveOrdinalName(moduleName: string, ordinal: number): string | null {
+	if (!isWin16WasmEnabled()) return null;
+	const exp = getWin16WasmExports();
+	if (!exp) return null;
+	const modId = WIN16_WASM_MODULE_IDS[moduleName.toUpperCase()];
+	if (modId === undefined) return null;
+	const packed = exp.win16_resolve_ordinal(modId, ordinal) >>> 0;
+	if (packed === 0) return null;
+	const off = packed >>> 16;
+	const len = packed & 0xffff;
+	const base = exp.win16_ordinal_strings_ptr() >>> 0;
+	return asciiDecoder.decode(new Uint8Array(exp.memory.buffer, base + off, len));
+}
+
+export function win16ApiByOrdinalTs(moduleName: string, ordinal: number): Win16ApiSignature | null {
 	return moduleSpec(moduleName)?.get(ordinal) ?? null;
+}
+
+export function win16ApiByOrdinal(moduleName: string, ordinal: number): Win16ApiSignature | null {
+	// Fast-path existence check through vibe-win16.wasm's 1,064 real Win3.1 exports when loaded.
+	if (isWin16WasmEnabled() && getWin16WasmExports()) {
+		const modId = WIN16_WASM_MODULE_IDS[moduleName.toUpperCase()];
+		if (modId !== undefined) {
+			const wasmName = win16WasmResolveOrdinalName(moduleName, ordinal);
+			if (wasmName === null) {
+				// Still check TS table in case a newer/Wine ordinal is absent from the Win3.1 .DEF set.
+				return win16ApiByOrdinalTs(moduleName, ordinal);
+			}
+			const sig = win16ApiByOrdinalTs(moduleName, ordinal);
+			if (sig) return sig;
+			// Do not invent argBytes=0 for an unimplemented pascal callee (would corrupt caller SP).
+			return null;
+		}
+	}
+	return win16ApiByOrdinalTs(moduleName, ordinal);
 }
 
 const byName = new Map<string, Win16ApiSignature>();

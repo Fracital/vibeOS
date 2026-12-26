@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "progman.exe",
+  "guestPath": "WINDOWS/PROGMAN.EXE",
+  "size": 55200,
+  "sha256": "7375eba584f248d57d604e5563885c4fa0f0cd148d5033b988942ad3ecd8ef15",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "progman.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 15,
+      "name": "ABOUTDLGPROC"
+    },
+    {
+      "ordinal": 8,
+      "name": "ICONDLGPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

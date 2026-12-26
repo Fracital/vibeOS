@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "os": "win101",
+  "binary": "WRITE.EXE",
+  "sourceKind": "fat12-image",
+  "sourceImage": "scripts/v86/images/windows101.img",
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win101/WRITE.EXE",
+  "size": 188464,
+  "sha256": "d4d123a0bb186fa6c2c6740e57ef5d97d0c5a45b67a1a30daa743006b7215c5e",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "4.0",
+    "flags": "0x6",
+    "isLibrary": false,
+    "targetOs": 196,
+    "exeFlags": "0x46",
+    "expectedWinVer": "0x6",
+    "entryPoint": "1:39",
+    "initialStack": "51:0",
+    "segmentCount": 81,
+    "moduleRefCount": 4,
+    "moduleName": "WRITE",
+    "importedModules": [
+      "KERNEL",
+      "GDI",
+      "USER",
+      "KEYBOARD"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:39.430Z"
+}

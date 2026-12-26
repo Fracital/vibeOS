@@ -1385,9 +1385,14 @@ export class WebGL2EglBackend {
 			const h = meta && meta.height > 0 ? meta.height : this.height;
 			if (this._loggedFeedbackCount < 16) {
 				this._loggedFeedbackCount++;
-				console.warn(
-					`[webgl2-egl-feedback] fb=${this.boundFramebufferId} texId=${texId} unit=${unit} prog=${this.currentProgramId} sampled=${sampled} w=${w} h=${h}`,
-				);
+				if (
+					typeof window === 'undefined' ||
+					Boolean((globalThis as { __VIBE_TRACE_GL__?: boolean }).__VIBE_TRACE_GL__)
+				) {
+					console.warn(
+						`[webgl2-egl-feedback] fb=${this.boundFramebufferId} texId=${texId} unit=${unit} prog=${this.currentProgramId} sampled=${sampled} w=${w} h=${h}`,
+					);
+				}
 			}
 			if (!saved) saved = [];
 			saved.push({ unit, texId });

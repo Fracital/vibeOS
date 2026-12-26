@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 2,
+  "binary": "control.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/control.exe",
+  "ntfsPath": "Windows/System32/control.exe",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:13.619Z",
+  "pe": {
+    "sha256": "49d7272f0f25a9a88173213c076cd40497e2639f5da4c449d554eea21632605c",
+    "fileSize": 114688,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 261558900,
+    "sizeOfImage": 131072,
+    "imageBase": "0x400000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 47,
+    "exports": 0
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegOpenKeyExW",
+        "RegCloseKey",
+        "RegEnumValueW"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "GetStartupInfoW",
+        "GetCommandLineW",
+        "lstrlenW",
+        "ExpandEnvironmentStringsW",
+        "HeapSetInformation",
+        "GetModuleHandleW"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "AllowSetForegroundWindow"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_vsnwprintf",
+        "_XcptFilter",
+        "__p__commode",
+        "_amsg_exit",
+        "__getmainargs",
+        "__set_app_type",
+        "_except_handler4_common",
+        "_controlfp",
+        "?terminate@@YAXXZ",
+        "_acmdln",
+        "_initterm",
+        "__setusermatherr",
+        "_ismbblead",
+        "__p__fmode",
+        "_cexit",
+        "_exit",
+        "exit",
+        "memset"
+      ]
+    },
+    {
+      "dll": "SHLWAPI.dll",
+      "functions": [
+        "StrTrimW",
+        "#158",
+        "#437"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-com-l1-1-0.dll",
+      "functions": [
+        "CoUninitialize",
+        "CoCreateInstance",
+        "CoTaskMemFree",
+        "CoInitializeEx",
+        "CoTaskMemAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "Sleep"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "UnhandledExceptionFilter",
+        "SetUnhandledExceptionFilter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "GetCurrentProcess",
+        "GetCurrentThreadId",
+        "GetCurrentProcessId",
+        "TerminateProcess"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetSystemTimeAsFileTime",
+        "GetTickCount"
+      ]
+    },
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "ShellExecuteExW"
+      ]
+    }
+  ],
+  "exports": []
+}

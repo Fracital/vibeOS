@@ -1,0 +1,384 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+registerHooks({
+	resolve(specifier, context, next) {
+		if (specifier.startsWith('.')) {
+			const parentDir = context.parentURL ? dirname(fileURLToPath(context.parentURL)) : process.cwd();
+			if (!/\.[a-z]+$/i.test(specifier)) {
+				const tsPath = resolve(parentDir, specifier + '.ts');
+				if (existsSync(tsPath)) {
+					return next(specifier + '.ts', context);
+				}
+			}
+		}
+		return next(specifier, context);
+	},
+});
+
+const { RustGuestPointer } = await import('./vibeRustGuestPointer.ts');
+const { isWin16CursorShapeBlanked } = await import('./core/guestCursorState.ts');
+
+function writeU16(ram, off, val) {
+	ram[off] = val & 0xff;
+	ram[off + 1] = (val >>> 8) & 0xff;
+}
+
+function writeI16(ram, off, val) {
+	writeU16(ram, off, val & 0xffff);
+}
+
+function writeU32(ram, off, val) {
+	ram[off] = val & 0xff;
+	ram[off + 1] = (val >>> 8) & 0xff;
+	ram[off + 2] = (val >>> 16) & 0xff;
+	ram[off + 3] = (val >>> 24) & 0xff;
+}
+
+function createCore(ram, opts = {}) {
+	const width = opts.width ?? 640;
+	const height = opts.height ?? 480;
+	const regs = [
+		opts.cr0 ?? 0,
+		opts.cr3 ?? 0,
+		opts.cr4 ?? 0,
+		opts.eip ?? 0,
+		opts.ldtrBase ?? 0,
+	];
+	const events = {
+		deltas: [],
+		abs: [],
+		setPos: [],
+		wheels: [],
+	};
+	const core = {
+		ram: () => ram,
+		screen: () => ({ width, height }),
+		reg: (which) => regs[which] ?? 0,
+		halted: () => false,
+		wake: () => {},
+		mouseDelta: (dx, dy, buttons) => events.deltas.push({ dx, dy, buttons }),
+		wheel: (notches, buttons) => {
+			events.wheels.push({ notches, buttons });
+			return true;
+		},
+	};
+	if (opts.withMouseAbs !== false) {
+		core.mouseAbs = (x, y, buttons) => events.abs.push({ x, y, buttons });
+	}
+	if (opts.withSetPos !== false) {
+		core.setPos = (x, y) => events.setPos.push({ x, y });
+	}
+	return { core, regs, events };
+}
+
+function seedWin16User(ram, addr, w, h, x = 100, y = 100) {
+	const prefix = [0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+	for (let i = 0; i < prefix.length; i++) ram[addr - 10 + i] = prefix[i];
+	writeI16(ram, addr, x);
+	writeI16(ram, addr + 2, y);
+	writeI16(ram, addr + 4, x);
+	writeI16(ram, addr + 6, y);
+	writeI16(ram, addr + 8, 0);
+	writeI16(ram, addr + 10, 0);
+	writeI16(ram, addr + 12, w);
+	writeI16(ram, addr + 14, h);
+}
+
+function seedCursorShape(ram, shapePa, { hotX = 1, hotY = 2, w = 16, h = 16, planes = 1, bpp = 1 } = {}) {
+	const wb = Math.ceil(w / 8);
+	writeU16(ram, shapePa, hotX);
+	writeU16(ram, shapePa + 2, hotY);
+	writeU16(ram, shapePa + 4, w);
+	writeU16(ram, shapePa + 6, h);
+	writeU16(ram, shapePa + 8, wb);
+	ram[shapePa + 10] = planes;
+	ram[shapePa + 11] = bpp;
+	const maskLen = wb * h;
+	const andAt = shapePa + 12;
+	const xorAt = andAt + maskLen;
+	// Checkerboard cursor pixels (not blanked)
+	ram.fill(0xff, andAt, xorAt);
+	ram.fill(0x00, xorAt, xorAt + maskLen);
+	ram[andAt] = 0x7f;
+	ram[xorAt] = 0x80;
+	ram[andAt + wb] = 0x3f;
+	ram[xorAt + wb] = 0x40;
+	return { andAt, xorAt, maskLen, original: ram.slice(andAt, xorAt + maskLen) };
+}
+
+function seedWinNt31Gpsi(ram, addr, w, h, x = 50, y = 60) {
+	writeU32(ram, addr - 260, w);
+	writeU32(ram, addr - 256, h);
+	writeU32(ram, addr - 252, 16); // SM_CXVSCROLL
+	writeU32(ram, addr - 248, 16); // SM_CYHSCROLL
+	writeU32(ram, addr - 260 + 19 * 4, 1); // SM_MOUSEPRESENT
+	writeU32(ram, addr - 260 + 43 * 4, 2); // SM_CMOUSEBUTTONS
+	for (let i = 0; i < 21; i++) {
+		writeU32(ram, addr - 84 + i * 4, 0x00808080); // valid COLORREF (top byte 0)
+	}
+	writeU32(ram, addr, x);
+	writeU32(ram, addr + 4, y);
+}
+
+function seedWinNt4User(ram, addr, w, h, x = 120, y = 90) {
+	writeU32(ram, addr - 44, 0x52);
+	writeU32(ram, addr - 40, 1000);
+	writeU32(ram, addr - 36, 1000);
+	writeU32(ram, addr - 32, 500);
+	writeU32(ram, addr - 12, 2);
+	writeU32(ram, addr - 8, 300000);
+	writeU32(ram, addr, x);
+	writeU32(ram, addr + 4, y);
+	writeU32(ram, addr + 8, 0);
+}
+
+function seedWin2kWin32k(ram, addr, w, h, x = 140, y = 110) {
+	writeU32(ram, addr - 16, w); // clipR
+	writeU32(ram, addr - 12, h); // clipB
+	writeU32(ram, addr - 8, 0);  // clipL
+	writeU32(ram, addr - 4, 0);  // clipT
+	writeU32(ram, addr, x);
+	writeU32(ram, addr + 4, y);
+	writeU32(ram, addr + 24, 0xe0c08000);
+	writeU32(ram, addr + 28, 0xfefcf8f0);
+}
+
+function seedWinXpWin32k(ram, addr, w, h, x = 200, y = 150) {
+	writeU32(ram, addr - 16, 0);
+	writeU32(ram, addr - 12, 0);
+	writeU32(ram, addr - 8, 0);
+	writeU32(ram, addr - 4, 0);
+	writeU32(ram, addr, x);
+	writeU32(ram, addr + 4, y);
+	writeU32(ram, addr + 8, 1234); // gtimeCursorAsync
+	writeU32(ram, addr + 32, 0);
+	writeU32(ram, addr + 36, 0);
+	writeU32(ram, addr + 40, 0);
+	writeU32(ram, addr + 44, 0);
+	writeU32(ram, addr + 48, w);
+	writeU32(ram, addr + 52, h);
+}
+
+test('DOS (dos330/dos60) and touch/HID eras (wince30..80, win7..11) use mouseAbs without emitting duplicate host cursors', () => {
+	const ram = new Uint8Array(64 * 1024);
+	const { core, events } = createCore(ram, { width: 640, height: 480 });
+	const pointer = new RustGuestPointer(core);
+
+	assert.equal(pointer.kernelTarget(), null);
+	assert.equal(pointer.cursor(), null);
+
+	pointer.pointer(-50, 9999, 0x09);
+	assert.deepEqual(events.abs, [{ x: 0, y: 479, buttons: 0x01 }]);
+
+	// Non-finite coords and wheel notches are safely ignored
+	pointer.pointer(Number.NaN, 100, 0);
+	pointer.pointer(100, Number.POSITIVE_INFINITY, 0);
+	assert.equal(events.abs.length, 1);
+	assert.equal(pointer.wheel(Number.NaN), false);
+	assert.equal(pointer.wheel(Number.POSITIVE_INFINITY), false);
+	assert.equal(events.wheels.length, 0);
+
+	assert.equal(pointer.wheel(3), true);
+	assert.deepEqual(events.wheels, [{ notches: 3, buttons: 0x01 }]);
+});
+
+test('DOS fallback without mouseAbs homes to corner once and tracks relative deltas', () => {
+	const ram = new Uint8Array(64 * 1024);
+	const { core, events } = createCore(ram, { width: 320, height: 200, withMouseAbs: false });
+	const pointer = new RustGuestPointer(core);
+
+	pointer.pointer(40, 30, 0);
+	assert.deepEqual(events.deltas, [
+		{ dx: -352, dy: -232, buttons: 0 },
+		{ dx: 40, dy: 30, buttons: 0 },
+	]);
+	pointer.pointer(55, 25, 1);
+	assert.deepEqual(events.deltas[2], { dx: 15, dy: -5, buttons: 1 });
+});
+
+test('Win16 real mode (win101/win203/win30) decodes CURSORSHAPE, blanks RAM, dedups, and restores on Pointer Lock', () => {
+	const ram = new Uint8Array(1024 * 1024);
+	const ptCursor = 0x0003437d; // win30 known offset
+	const shapeSeg = 0x0800;
+	const shapePa = shapeSeg * 16;
+	seedWin16User(ram, ptCursor, 640, 480);
+	const shape = seedCursorShape(ram, shapePa, { hotX: 3, hotY: 4, w: 16, h: 16, planes: 1, bpp: 1 });
+	// WIN16_REAL_MODE_CURSOR_OFFSETS[0] = 13687
+	writeU16(ram, ptCursor + 13687, shapeSeg);
+
+	const { core } = createCore(ram, { cr0: 0 });
+	const pointer = new RustGuestPointer(core);
+
+	const first = pointer.cursor();
+	assert.ok(first && first.type === 'cursorImage');
+	assert.equal(first.width, 16);
+	assert.equal(first.height, 16);
+	assert.equal(first.hotX, 3);
+	assert.equal(first.hotY, 4);
+	assert.equal(isWin16CursorShapeBlanked(ram, shapePa), true, 'Win16 guest RAM cursor must be blanked');
+
+	// Duplicate poll returns null
+	assert.equal(pointer.cursor(), null);
+
+	// Disabling host DOM cursor restores exact original AND/XOR mask bytes
+	pointer.setHostDomCursorActive(false);
+	assert.equal(isWin16CursorShapeBlanked(ram, shapePa), false);
+	assert.deepEqual(ram.slice(shape.andAt, shape.xorAt + shape.maskLen), shape.original);
+	assert.equal(pointer.cursor(), null);
+
+	// Re-enabling host DOM cursor re-emits cursorImage and re-blanks RAM
+	pointer.setHostDomCursorActive(true);
+	const reemitted = pointer.cursor();
+	assert.ok(reemitted && reemitted.type === 'cursorImage');
+	assert.equal(isWin16CursorShapeBlanked(ram, shapePa), true);
+});
+
+test('Win16/Win9x protected mode (win31/win95/win98/winme) respects rustManagesDisplayDrv without double-blanking', () => {
+	const ram = new Uint8Array(1024 * 1024);
+	const ptCursor = 0x00045737; // win31 known offset
+	const ldtrBase = 0x00010000;
+	const handle = 0x0014; // LDT selector (bit 2 = 1)
+	const shapeBase = 0x00020000;
+	seedWin16User(ram, ptCursor, 640, 480);
+	writeU16(ram, ptCursor + 63069, handle);
+	const descPa = ldtrBase + ((handle | 1) & ~7);
+	writeU16(ram, descPa, 0x00ff); // limit = 255
+	writeU16(ram, descPa + 2, shapeBase & 0xffff);
+	ram[descPa + 4] = (shapeBase >>> 16) & 0xff;
+	ram[descPa + 5] = 0x92; // present, data segment
+	ram[descPa + 6] = 0x00;
+	ram[descPa + 7] = (shapeBase >>> 24) & 0xff;
+	seedCursorShape(ram, shapeBase, { hotX: 2, hotY: 1, w: 16, h: 16 });
+
+	const { core } = createCore(ram, { cr0: 1, ldtrBase });
+	const pointer = new RustGuestPointer(core);
+	pointer.setRustManagesDisplayDrv(true);
+
+	const img = pointer.cursor();
+	assert.ok(img && img.type === 'cursorImage');
+	assert.equal(isWin16CursorShapeBlanked(ram, shapeBase), false, 'JS must not double-blank when Rust manages DISPLAY.DRV');
+
+	pointer.setHostDomCursorActive(false);
+	assert.equal(pointer.cursor(), null);
+});
+
+test('NT 3.1 (winnt31-gpsi) suppresses emission when hostDomCursorActive is false and re-emits on re-enable', () => {
+	const ram = new Uint8Array(512 * 1024);
+	const addr = 0x00020000;
+	seedWinNt31Gpsi(ram, addr, 640, 480);
+	const { core } = createCore(ram, { width: 640, height: 480 });
+	const pointer = new RustGuestPointer(core);
+
+	assert.deepEqual(pointer.cursor(), { type: 'cursorShape', set: 'nt4', name: 'arrow', hidden: false });
+	assert.equal(pointer.cursor(), null);
+
+	pointer.setHostDomCursorActive(false);
+	assert.equal(pointer.cursor(), null);
+
+	pointer.setHostDomCursorActive(true);
+	assert.deepEqual(pointer.cursor(), { type: 'cursorShape', set: 'nt4', name: 'arrow', hidden: false });
+});
+
+test('NT 4.0 (winnt4-user) and Windows 2000 (winnt-win32k) resolve era sets and suppress when host DOM cursor is disabled', () => {
+	// NT 4.0
+	{
+		const ram = new Uint8Array(512 * 1024);
+		seedWinNt4User(ram, 0x00020000, 640, 480);
+		const { core } = createCore(ram);
+		const pointer = new RustGuestPointer(core);
+
+		assert.deepEqual(pointer.cursor(), { type: 'cursorShape', set: 'nt4', name: null, hidden: false });
+		assert.equal(pointer.cursor(), null);
+
+		pointer.setHostDomCursorActive(false);
+		assert.equal(pointer.cursor(), null);
+		pointer.setHostDomCursorActive(true);
+		assert.deepEqual(pointer.cursor(), { type: 'cursorShape', set: 'nt4', name: null, hidden: false });
+	}
+
+	// Windows 2000
+	{
+		const ram = new Uint8Array(512 * 1024);
+		seedWin2kWin32k(ram, 0x00020000, 640, 480);
+		const { core } = createCore(ram);
+		const pointer = new RustGuestPointer(core);
+
+		assert.deepEqual(pointer.cursor(), { type: 'cursorShape', set: 'win2k', name: null, hidden: false });
+		pointer.setHostDomCursorActive(false);
+		assert.equal(pointer.cursor(), null);
+	}
+});
+
+test('Windows XP (winxp-win32k) suppresses iCursorLevel when unblanked, returns null on Pointer Lock, and restores iCursorLevel', () => {
+	const ram = new Uint8Array(512 * 1024);
+	// Minimal identity-like paging (CR4=0, classic 32-bit 2-level paging):
+	const cr3 = 0x00001000;
+	const pt = 0x00002000;
+	const gpqVa = 0xe1000000;
+	const qPa = 0x00030000;
+	const curVa = 0xe1001000;
+	const curPa = 0x00031000;
+	const asyncPa = 0x00020000;
+	const gpqPtrPa = asyncPa + 1024; // XP_CURSOR_LAYOUT.hint
+
+	// PDE for 0xe1000000 (index 0xe1000000 >>> 22 = 900)
+	writeU32(ram, cr3 + (gpqVa >>> 22) * 4, pt | 3);
+	writeU32(ram, pt + ((gpqVa >>> 12) & 0x3ff) * 4, qPa | 3);
+	writeU32(ram, pt + ((curVa >>> 12) & 0x3ff) * 4, curPa | 3);
+
+	seedWinXpWin32k(ram, asyncPa, 640, 480);
+	writeU32(ram, gpqPtrPa, gpqVa);
+	// Queue: spcurCurrent at +0xe4, iCursorLevel at +0xe8
+	writeU32(ram, qPa + 0xe4, curVa);
+	writeU32(ram, qPa + 0xe8, 0);
+	// CURSOR: strName.Buffer at +0x18 (OCR_NORMAL=32512), rt at +0x1e (RT_CURSOR=1)
+	writeU32(ram, curPa + 0x18, 32512);
+	writeU16(ram, curPa + 0x1e, 1);
+
+	const { core } = createCore(ram, { cr3, cr4: 0 });
+	const pointer = new RustGuestPointer(core);
+
+	const first = pointer.cursor();
+	assert.deepEqual(first, { type: 'cursorShape', set: 'xp', name: 'arrow', hidden: false });
+	// Because gasyscur is not blanked, XP iCursorLevel must be suppressed to -1
+	assert.equal(ram[qPa + 0xe8], 0xff);
+	assert.equal(ram[qPa + 0xe9], 0xff);
+	assert.equal(ram[qPa + 0xea], 0xff);
+	assert.equal(ram[qPa + 0xeb], 0xff);
+
+	// On Pointer Lock (hostDomCursorActive=false), iCursorLevel is restored to 0 and cursor() returns null
+	pointer.setHostDomCursorActive(false);
+	assert.equal(ram[qPa + 0xe8], 0);
+	assert.equal(ram[qPa + 0xe9], 0);
+	assert.equal(ram[qPa + 0xea], 0);
+	assert.equal(ram[qPa + 0xeb], 0);
+	assert.equal(pointer.cursor(), null);
+
+	// Re-enabling hostDomCursorActive re-emits and re-suppresses
+	pointer.setHostDomCursorActive(true);
+	assert.deepEqual(pointer.cursor(), { type: 'cursorShape', set: 'xp', name: 'arrow', hidden: false });
+	assert.equal(ram[qPa + 0xe8], 0xff);
+});
+
+test('hotspot clamping prevents out-of-bounds hotX/hotY in cursorImage reports', () => {
+	const ram = new Uint8Array(64 * 1024);
+	const { core } = createCore(ram);
+	const pointer = new RustGuestPointer(core);
+	// Exercise internal buildCursorImage clamping directly
+	const clamped = pointer['buildCursorImage'](42, {
+		width: 16,
+		height: 24,
+		hotX: 99,
+		hotY: -5,
+		rgba: new Uint8Array(16 * 24 * 4),
+	});
+	assert.ok(clamped);
+	assert.equal(clamped.hotX, 15);
+	assert.equal(clamped.hotY, 0);
+	assert.equal(pointer['buildCursorImage'](42, { width: 0, height: 16, hotX: 0, hotY: 0, rgba: null }), null);
+});

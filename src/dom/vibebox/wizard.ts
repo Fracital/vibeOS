@@ -95,6 +95,185 @@ const OS_FAMILIES: Array<{
 	{ value: 'other', label: 'Other', defaultOsLabel: 'Other / Unknown', defaultRam: 64, defaultVram: 8, defaultGroup: 'Hobby & Retro OS' },
 ];
 
+export interface WizardOsOptionSpec {
+	readonly id: string;
+	readonly name: string;
+	readonly osLabel: string;
+	readonly osFamily: VmOsFamily;
+	readonly group: VmGroup;
+	readonly memoryMb: number;
+	readonly vramMb: number;
+	readonly cpuCount: number;
+	readonly wasmModule: string;
+	readonly description: string;
+}
+
+export const SOURCE_OS_WIZARD_OPTIONS: readonly WizardOsOptionSpec[] = [
+	{
+		id: 'dos330',
+		name: 'MS-DOS 3.30',
+		osLabel: 'MS-DOS 3.30',
+		osFamily: 'dos',
+		group: 'DOS',
+		memoryMb: 16,
+		vramMb: 4,
+		cpuCount: 1,
+		wasmModule: '/vibedos-wasm/vibe-dos330.wasm',
+		description: 'MS-DOS 3.30 kernel, FAT12/16, INT 21h/33h, and utilities (vibe-dos330.wasm).',
+	},
+	{
+		id: 'dos60',
+		name: 'MS-DOS 6.00',
+		osLabel: 'MS-DOS 6.00',
+		osFamily: 'dos',
+		group: 'DOS',
+		memoryMb: 32,
+		vramMb: 4,
+		cpuCount: 1,
+		wasmModule: '/vibedos-wasm/vibe-dos60.wasm',
+		description: 'MS-DOS 6.00 kernel, HIMEM/EMM386, DBLSPACE, DOSSHELL, and INT 33h mouse (vibe-dos60.wasm).',
+	},
+	{
+		id: 'winnt35',
+		name: 'Windows NT 3.5',
+		osLabel: 'Windows NT 3.5 (Build 782)',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 64,
+		vramMb: 8,
+		cpuCount: 2,
+		wasmModule: '/vibedos-wasm/vibe-nt35.wasm',
+		description: 'Windows NT 3.5 build 782 (Daytona) kernel, i8042/mouclass, and applets (vibe-nt35.wasm).',
+	},
+	{
+		id: 'win2k',
+		name: 'Windows 2000',
+		osLabel: 'Windows 2000 (NT 5.0.2195)',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 256,
+		vramMb: 16,
+		cpuCount: 2,
+		wasmModule: '/vibedos-wasm/vibe-win2k.wasm',
+		description: 'Windows 2000 NT 5.0.2195 kernel, win32k, mouclass, and admin tools (vibe-win2k.wasm).',
+	},
+	{
+		id: 'wince30',
+		name: 'Windows CE 3.0',
+		osLabel: 'Windows CE 3.0',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 64,
+		vramMb: 8,
+		cpuCount: 1,
+		wasmModule: '/vibedos-wasm/vibe-wince.wasm',
+		description: 'Windows CE 3.0 NK/GWES/CEDB kernel and handheld shell (vibe-wince.wasm).',
+	},
+	{
+		id: 'wince42',
+		name: 'Windows CE 4.20',
+		osLabel: 'Windows CE 4.20',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 64,
+		vramMb: 8,
+		cpuCount: 1,
+		wasmModule: '/vibedos-wasm/vibe-wince.wasm',
+		description: 'Windows CE 4.20 NK/GWES/CEDB kernel and embedded shell (vibe-wince.wasm).',
+	},
+	{
+		id: 'wince50',
+		name: 'Windows CE 5.0',
+		osLabel: 'Windows CE 5.0',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 128,
+		vramMb: 8,
+		cpuCount: 1,
+		wasmModule: '/vibedos-wasm/vibe-wince.wasm',
+		description: 'Windows CE 5.0 NK/GWES/CEDB kernel and shell (vibe-wince.wasm).',
+	},
+	{
+		id: 'wince60',
+		name: 'Windows CE 6.0',
+		osLabel: 'Windows CE 6.0',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 128,
+		vramMb: 16,
+		cpuCount: 1,
+		wasmModule: '/vibedos-wasm/vibe-wince.wasm',
+		description: 'Windows CE 6.0 unified kernel, GWES, and shell (vibe-wince.wasm).',
+	},
+	{
+		id: 'wince70',
+		name: 'Windows Embedded Compact 7',
+		osLabel: 'Windows Embedded Compact 7 (CE 7.0)',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 256,
+		vramMb: 16,
+		cpuCount: 2,
+		wasmModule: '/vibedos-wasm/vibe-wince.wasm',
+		description: 'Windows Embedded Compact 7 (CE 7.0) SMP kernel, GWES, and shell (vibe-wince.wasm).',
+	},
+	{
+		id: 'wince80',
+		name: 'Windows Embedded Compact 2013',
+		osLabel: 'Windows Embedded Compact 2013 (CE 8.0)',
+		osFamily: 'win2k',
+		group: 'Windows',
+		memoryMb: 256,
+		vramMb: 16,
+		cpuCount: 2,
+		wasmModule: '/vibedos-wasm/vibe-wince.wasm',
+		description: 'Windows Embedded Compact 2013 (CE 8.0) kernel, GWES, and shell (vibe-wince.wasm).',
+	},
+	{
+		id: 'vibedos-tinyvista',
+		name: 'Windows Vista (TinyVista Rev02)',
+		osLabel: 'Windows Vista TinyVista Rev02 (32-bit)',
+		osFamily: 'win7',
+		group: 'Windows',
+		memoryMb: 1024,
+		vramMb: 64,
+		cpuCount: 4,
+		wasmModule: '/vibedos-wasm/vibe-core.wasm',
+		description: 'TinyVista Rev02 (eXPerience) Windows Vista install ISO with bundled programs.',
+	},
+	{
+		id: 'win10-14354',
+		name: 'Windows 10 (Build 14354)',
+		osLabel: 'Windows 10 Build 14354 (Shared Source)',
+		osFamily: 'win10',
+		group: 'Windows',
+		memoryMb: 1024,
+		vramMb: 32,
+		cpuCount: 2,
+		wasmModule: '/vibedos-wasm/vibe-win10.wasm',
+		description: 'Windows 10 build 14354 Shared Source Kit kernel, DWM, and PTP helpers (vibe-win10.wasm).',
+	},
+];
+
+export function createSourceOsPresetTemplates(): VmConfig[] {
+	return SOURCE_OS_WIZARD_OPTIONS.map((spec) => {
+		const vm = buildNewVmConfig({
+			id: spec.id,
+			name: spec.name,
+			osFamily: spec.osFamily,
+			osLabel: spec.osLabel,
+			memoryMb: spec.memoryMb,
+			cpuCount: spec.cpuCount,
+		});
+		vm.group = spec.group;
+		vm.vgaMemoryMb = spec.vramMb;
+		vm.vramMb = spec.vramMb;
+		vm.presetKey = spec.id;
+		vm.description = spec.description;
+		return vm;
+	});
+}
+
 export interface NewVmWizardInput {
 	id: string;
 	name: string;
@@ -229,7 +408,12 @@ export function openNewVmWizard(
 	parentWindow?: DesktopWindow,
 	onCreated?: (vmId: string) => void
 ): void {
-	const presets = createDefaultVms();
+	const defaultPresets = createDefaultVms();
+	const defaultIds = new Set(defaultPresets.map((p) => p.id));
+	const presets = [
+		...defaultPresets,
+		...createSourceOsPresetTemplates().filter((p) => !defaultIds.has(p.id)),
+	];
 
 	const win = api.openWindow({
 		title: 'Create Virtual Machine',

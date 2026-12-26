@@ -1,0 +1,1295 @@
+{
+  "schemaVersion": 2,
+  "binary": "taskmgr.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "host-bench:/home/dev/vibeos-decomp/win10/pe/taskmgr.exe",
+  "ntfsPath": "Windows/System32/Taskmgr.exe",
+  "vextSource": "win10.vext.br",
+  "wofCompression": "LZX",
+  "idaAttached": false,
+  "generatedAt": "2026-12-26T05:35:13.570Z",
+  "pe": {
+    "sha256": "2afcd1acc1165599c3bd17aefaa84dbc62866c7fa3a3c4603c42ff4bd9bad714",
+    "fileSize": 1278808,
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1246667861,
+    "sizeOfImage": 1298432,
+    "imageBase": "0x400000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 0
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 0,
+    "idaCfgFunctions": 0,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 878,
+    "exports": 0
+  },
+  "functions": [],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "GetDeviceCaps",
+        "CreateDIBSection",
+        "DeleteObject",
+        "SelectObject",
+        "GetTextExtentPointW",
+        "CreatePen",
+        "MoveToEx",
+        "LineTo",
+        "Rectangle"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "GetWindowLongW",
+        "IsIconic",
+        "IsZoomed",
+        "SetWindowLongW",
+        "MonitorFromPoint",
+        "GetMonitorInfoW",
+        "GetClientRect",
+        "RedrawWindow",
+        "GetMenuState",
+        "GetMenuItemInfoW",
+        "KillTimer",
+        "CreateDialogParamW",
+        "GetWindowTextLengthW",
+        "SetDlgItemTextW",
+        "CheckMenuItem",
+        "SetGestureConfig",
+        "SwitchToThisWindow",
+        "MessageBeep",
+        "GetDoubleClickTime",
+        "GetCurrentInputMessageSource",
+        "SetMenuDefaultItem",
+        "RegisterWindowMessageW",
+        "UnregisterClassW",
+        "ShowWindowAsync",
+        "InternalGetWindowText",
+        "GetGestureInfo",
+        "EnableMenuItem",
+        "GetSubMenu",
+        "CheckMenuRadioItem",
+        "GetMenuItemCount",
+        "GetLastActivePopup",
+        "GetPropW",
+        "GetClassLongW",
+        "GetClassNameW",
+        "RemoveMenu",
+        "TrackPopupMenuEx",
+        "CopyIcon",
+        "DestroyMenu",
+        "GetWindowRect",
+        "TrackPopupMenu",
+        "GetCursorPos",
+        "PostMessageW",
+        "SendMessageW",
+        "CreateWindowExW",
+        "SetWindowPos",
+        "CloseGestureInfoHandle",
+        "AppendMenuW",
+        "GetSysColor",
+        "PostQuitMessage",
+        "IsWindowEnabled",
+        "OpenIcon",
+        "IsWindow",
+        "DefWindowProcW",
+        "LoadIconW",
+        "UpdateWindow",
+        "SetMenu",
+        "GetMenu",
+        "ChangeWindowMessageFilterEx",
+        "CreatePopupMenu",
+        "InsertMenuW",
+        "SetForegroundWindow",
+        "SystemParametersInfoW",
+        "GetDC",
+        "RegisterClassExW",
+        "GetMenuItemID",
+        "ReleaseDC",
+        "GetKeyState",
+        "EqualRect",
+        "#2521",
+        "GhostWindowFromHungWindow",
+        "HungWindowFromGhostWindow",
+        "CreateWindowInBand",
+        "GetWindowBand",
+        "#2574",
+        "GetWindowCompositionAttribute",
+        "#2573",
+        "#2569",
+        "CopyRect",
+        "TranslateAcceleratorW",
+        "GetMessageW",
+        "LoadAcceleratorsW",
+        "GetSystemMetrics",
+        "SendMessageTimeoutW",
+        "AllowSetForegroundWindow",
+        "FindWindowW",
+        "DestroyWindow",
+        "SetFocus",
+        "SetTimer",
+        "GetForegroundWindow",
+        "LoadMenuW",
+        "GetParent",
+        "DialogBoxParamW",
+        "LoadStringW",
+        "DispatchMessageW",
+        "MessageBoxW",
+        "TranslateMessage",
+        "MapWindowPoints",
+        "PtInRect",
+        "PeekMessageW",
+        "MsgWaitForMultipleObjectsEx",
+        "UnregisterDeviceNotification",
+        "RegisterDeviceNotificationW",
+        "EndDialog",
+        "EnableWindow",
+        "GetScrollPos",
+        "SetWindowTextW",
+        "DeleteMenu",
+        "GetMessagePos",
+        "GetWindowTextW",
+        "GetDlgItem",
+        "CharLowerW",
+        "OpenClipboard",
+        "EmptyClipboard",
+        "GetGuiResources",
+        "GetProcessWindowStation",
+        "SetClipboardData",
+        "CloseClipboard",
+        "EnumDesktopsW",
+        "GetFocus",
+        "CloseDesktop",
+        "EnumDesktopWindows",
+        "SetThreadDesktop",
+        "GetThreadDesktop",
+        "OpenDesktopW",
+        "InvalidateRect",
+        "ShowWindow",
+        "GetWindowThreadProcessId",
+        "IsHungAppWindow",
+        "IsWindowVisible",
+        "DestroyIcon",
+        "GetWindow",
+        "LoadImageW",
+        "CharUpperBuffW"
+      ]
+    },
+    {
+      "dll": "msvcrt.dll",
+      "functions": [
+        "_i64tow_s",
+        "_wtoi",
+        "wcstok_s",
+        "wcstoul",
+        "iswdigit",
+        "realloc",
+        "memmove_s",
+        "towupper",
+        "_ui64tow_s",
+        "iswspace",
+        "free",
+        "_stricmp",
+        "_strnicmp",
+        "bsearch",
+        "wcstod",
+        "_wtol",
+        "wprintf_s",
+        "_purecall",
+        "_wcsnicmp",
+        "wcschr",
+        "__p__commode",
+        "_amsg_exit",
+        "__wgetmainargs",
+        "__set_app_type",
+        "memcpy_s",
+        "exit",
+        "_exit",
+        "_cexit",
+        "__p__fmode",
+        "__setusermatherr",
+        "_set_errno",
+        "_initterm",
+        "_wcmdln",
+        "_lock",
+        "_unlock",
+        "__dllonexit",
+        "_onexit",
+        "wcsstr",
+        "_callnewh",
+        "malloc",
+        "_except_handler4_common",
+        "??1type_info@@UAE@XZ",
+        "__CxxFrameHandler3",
+        "toupper",
+        "iswalpha",
+        "_wcsicmp",
+        "wcsrchr",
+        "_XcptFilter",
+        "_vsnwprintf",
+        "memset",
+        "?terminate@@YAXXZ",
+        "_controlfp",
+        "_get_errno",
+        "_CIsqrt",
+        "_ftol2",
+        "_ftol2_sse",
+        "ceil",
+        "floor",
+        "memcmp",
+        "memcpy",
+        "memmove",
+        "swscanf_s"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "functions": [
+        "GetModuleHandleExW",
+        "GetModuleFileNameA",
+        "GetProcAddress",
+        "FreeLibrary",
+        "LoadLibraryExW",
+        "GetModuleHandleW",
+        "GetModuleFileNameW",
+        "GetModuleHandleA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "functions": [
+        "SetEvent",
+        "CreateEventW",
+        "InitializeCriticalSectionEx",
+        "InitializeCriticalSection",
+        "EnterCriticalSection",
+        "LeaveCriticalSection",
+        "ReleaseSRWLockShared",
+        "AcquireSRWLockShared",
+        "ReleaseSRWLockExclusive",
+        "TryEnterCriticalSection",
+        "AcquireSRWLockExclusive",
+        "CreateMutexExW",
+        "ResetEvent",
+        "OpenSemaphoreW",
+        "WaitForSingleObjectEx",
+        "ReleaseMutex",
+        "WaitForSingleObject",
+        "ReleaseSemaphore",
+        "InitializeSRWLock",
+        "CreateEventExW",
+        "CreateMutexW",
+        "OpenEventW",
+        "DeleteCriticalSection",
+        "CreateSemaphoreExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "functions": [
+        "HeapSize",
+        "GetProcessHeap",
+        "HeapReAlloc",
+        "HeapSetInformation",
+        "HeapFree",
+        "HeapAlloc"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "functions": [
+        "SetLastError",
+        "UnhandledExceptionFilter",
+        "RaiseException",
+        "SetUnhandledExceptionFilter",
+        "GetLastError",
+        "SetErrorMode",
+        "GetErrorMode"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "functions": [
+        "GetPriorityClass",
+        "CreateThread",
+        "GetCurrentThreadId",
+        "SetPriorityClass",
+        "SetProcessShutdownParameters",
+        "GetProcessTimes",
+        "GetThreadPriority",
+        "TerminateProcess",
+        "GetStartupInfoW",
+        "GetExitCodeThread",
+        "GetCurrentProcessId",
+        "CreateProcessW",
+        "GetCurrentThread",
+        "SetThreadPriority",
+        "GetCurrentProcess",
+        "OpenProcessToken",
+        "ProcessIdToSessionId"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "functions": [
+        "GetLocaleInfoEx",
+        "GetThreadPreferredUILanguages",
+        "GetLocaleInfoW",
+        "GetThreadUILanguage",
+        "FormatMessageW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "functions": [
+        "OutputDebugStringA",
+        "OutputDebugStringW",
+        "DebugBreak",
+        "IsDebuggerPresent"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "functions": [
+        "DuplicateHandle",
+        "CloseHandle"
+      ]
+    },
+    {
+      "dll": "OLEAUT32.dll",
+      "functions": [
+        "#26",
+        "#7",
+        "#4",
+        "#9",
+        "#16",
+        "#6",
+        "#2",
+        "#8",
+        "#411"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-l1-2-0.dll",
+      "functions": [
+        "CloseThreadpoolTimer",
+        "SetThreadpoolTimer",
+        "CreateThreadpoolTimer",
+        "WaitForThreadpoolTimerCallbacks"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-provider-l1-1-0.dll",
+      "functions": [
+        "EventUnregister",
+        "EventProviderEnabled",
+        "EventSetInformation",
+        "EventRegister",
+        "EventWriteTransfer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "functions": [
+        "QueryPerformanceCounter",
+        "QueryPerformanceFrequency"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "functions": [
+        "GetLogicalProcessorInformationEx",
+        "GetSystemInfo",
+        "GetComputerNameExW",
+        "GetSystemTimeAsFileTime",
+        "GetVersionExW",
+        "GlobalMemoryStatusEx",
+        "GetSystemDirectoryW",
+        "GetSystemTime",
+        "GetTickCount",
+        "GetTickCount64",
+        "GetLocalTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-libraryloader-l1-2-1.dll",
+      "functions": [
+        "LoadLibraryW",
+        "LoadLibraryA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-0.dll",
+      "functions": [
+        "InitOnceComplete",
+        "InitOnceExecuteOnce",
+        "Sleep",
+        "SleepConditionVariableSRW",
+        "WakeAllConditionVariable",
+        "InitOnceBeginInitialize"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "functions": [
+        "RegEnumValueW",
+        "RegQueryInfoKeyW",
+        "RegQueryValueExW",
+        "RegGetValueW",
+        "RegOpenKeyExW",
+        "RegDeleteValueW",
+        "RegCloseKey",
+        "RegSetValueExW",
+        "RegNotifyChangeKeyValue",
+        "RegCreateKeyExW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "functions": [
+        "GetLengthSid",
+        "AdjustTokenPrivileges",
+        "FreeSid",
+        "CopySid",
+        "AllocateAndInitializeSid",
+        "EqualSid",
+        "CreateWellKnownSid",
+        "GetTokenInformation",
+        "CheckTokenMembership",
+        "SetTokenInformation",
+        "IsWellKnownSid"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "functions": [
+        "LocalAlloc",
+        "LocalFree"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-0.dll",
+      "functions": [
+        "GetNativeSystemInfo",
+        "GetSystemFirmwareTable"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-synch-l1-2-1.dll",
+      "functions": [
+        "WaitForMultipleObjects"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "functions": [
+        "CompareStringEx",
+        "MultiByteToWideChar",
+        "CompareStringOrdinal"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-datetime-l1-1-0.dll",
+      "functions": [
+        "GetDateFormatW",
+        "GetTimeFormatW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-io-l1-1-1.dll",
+      "functions": [
+        "CancelSynchronousIo"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "functions": [
+        "GetCurrentDirectoryW",
+        "ExpandEnvironmentStringsW",
+        "ExpandEnvironmentStringsA"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "functions": [
+        "IsProcessorFeaturePresent",
+        "OpenProcess"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-version-l1-1-0.dll",
+      "functions": [
+        "GetFileVersionInfoSizeExW",
+        "GetFileVersionInfoExW",
+        "VerQueryValueW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "functions": [
+        "ReadProcessMemory"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "functions": [
+        "FindClose",
+        "FindFirstFileW",
+        "FindNextVolumeW",
+        "CreateFileW",
+        "FindFirstVolumeW",
+        "GetFileType",
+        "GetLongPathNameW",
+        "FindNextChangeNotification",
+        "GetFileAttributesExW",
+        "GetLogicalDriveStringsW",
+        "FindFirstChangeNotificationW",
+        "FindNextFileW",
+        "QueryDosDeviceW",
+        "CompareFileTime",
+        "GetDriveTypeW",
+        "FindVolumeClose"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-psapi-l1-1-0.dll",
+      "functions": [
+        "QueryFullProcessImageNameW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-2.dll",
+      "functions": [
+        "GetProcessorSystemCycleTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-wow64-l1-1-0.dll",
+      "functions": [
+        "IsWow64Process"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-io-l1-1-0.dll",
+      "functions": [
+        "DeviceIoControl"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-file-l1-2-0.dll",
+      "functions": [
+        "GetTempPathW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "functions": [
+        "SystemTimeToTzSpecificLocalTime",
+        "FileTimeToSystemTime",
+        "SystemTimeToFileTime"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-sysinfo-l1-2-1.dll",
+      "functions": []
+    },
+    {
+      "dll": "api-ms-win-core-path-l1-1-0.dll",
+      "functions": [
+        "PathCchCombine",
+        "PathCchCanonicalize"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-version-l1-1-1.dll",
+      "functions": [
+        "GetFileVersionInfoW",
+        "GetFileVersionInfoSizeW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-winrt-error-l1-1-0.dll",
+      "functions": [
+        "RoTransformError",
+        "RoOriginateError"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-datetime-l1-1-2.dll",
+      "functions": [
+        "GetDurationFormatEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-localization-l2-1-0.dll",
+      "functions": [
+        "GetNumberFormatEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-memory-l1-1-1.dll",
+      "functions": [
+        "VirtualUnlock"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-string-l2-1-1.dll",
+      "functions": [
+        "SHLoadIndirectString"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-datetime-l1-1-1.dll",
+      "functions": [
+        "GetDateFormatEx"
+      ]
+    },
+    {
+      "dll": "api-ms-win-power-setting-l1-1-0.dll",
+      "functions": [
+        "PowerSettingRegisterNotification",
+        "PowerSettingUnregisterNotification"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-kernel32-legacy-l1-1-0.dll",
+      "functions": [
+        "GetComputerNameW",
+        "MulDiv"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-shlwapi-legacy-l1-1-0.dll",
+      "functions": [
+        "SHExpandEnvironmentStringsW",
+        "PathRemoveExtensionW",
+        "PathStripPathW",
+        "PathRemoveBackslashW",
+        "PathIsRelativeW",
+        "PathGetArgsW",
+        "PathFileExistsW",
+        "PathRemoveBlanksW",
+        "PathIsPrefixW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-threadpool-legacy-l1-1-0.dll",
+      "functions": [
+        "CreateTimerQueueTimer",
+        "QueueUserWorkItem",
+        "DeleteTimerQueueTimer"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-pcw-l1-1-0.dll",
+      "functions": [
+        "PcwCollectData",
+        "PcwAddQueryItem",
+        "PcwCreateQuery"
+      ]
+    },
+    {
+      "dll": "NSI.dll",
+      "functions": [
+        "NsiGetParameter"
+      ]
+    },
+    {
+      "dll": "COMCTL32.dll",
+      "functions": [
+        "ImageList_CoCreateInstance"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "ZwQueryWnfStateData",
+        "NtQueryInformationThread",
+        "RtlInitUnicodeString",
+        "NtQueryTimerResolution",
+        "NtSetInformationProcess",
+        "NtQuerySystemInformationEx",
+        "RtlImageNtHeader",
+        "RtlNumberOfSetBitsUlongPtr",
+        "NtPowerInformation",
+        "NtQuerySystemInformation",
+        "RtlNtStatusToDosError",
+        "RtlTimeToElapsedTimeFields",
+        "RtlAllocateHeap",
+        "RtlSecondsSince1970ToTime",
+        "NtQueryInformationFile",
+        "NtQueryObject",
+        "NtSetInformationFile",
+        "LdrQueryProcessModuleInformation",
+        "EtwCheckCoverage",
+        "RtlIpv6AddressToStringExW",
+        "RtlIpv4AddressToStringExW",
+        "NtQueryInformationProcess",
+        "RtlCompareUnicodeString",
+        "RtlNtStatusToDosErrorNoTeb",
+        "NtQueryInformationToken",
+        "NtOpenFile",
+        "RtlCheckPortableOperatingSystem",
+        "RtlFreeHeap"
+      ]
+    },
+    {
+      "dll": "UxTheme.dll",
+      "functions": [
+        "SetWindowTheme",
+        "UpdatePanningFeedback",
+        "GetThemeColor",
+        "OpenThemeData",
+        "GetThemeInt",
+        "BeginPanningFeedback",
+        "EndPanningFeedback",
+        "CloseThemeData"
+      ]
+    },
+    {
+      "dll": "SHLWAPI.dll",
+      "functions": [
+        "#16",
+        "AssocQueryStringW",
+        "#278",
+        "#548",
+        "#199",
+        "#176",
+        "#618",
+        "#437",
+        "PathRemoveArgsW",
+        "SHCreateStreamOnFileW",
+        "StrRChrIW",
+        "SHCreateStreamOnFileEx",
+        "#219",
+        "StrToIntExW",
+        "StrRetToBufW",
+        "StrTrimW",
+        "PathIsNetworkPathW",
+        "StrStrW",
+        "StrStrIW"
+      ]
+    },
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "SHGetKnownFolderItem",
+        "SHGetSpecialFolderPathW",
+        "#61",
+        "SHOpenFolderAndSelectItems",
+        "#75",
+        "Shell_NotifyIconW",
+        "SHGetPropertyStoreForWindow",
+        "#4",
+        "DuplicateIcon",
+        "ShellExecuteW",
+        "CommandLineToArgvW",
+        "#727",
+        "Shell_GetCachedImageIndexW",
+        "#155",
+        "SHBindToParent",
+        "SHParseDisplayName",
+        "ShellExecuteExW",
+        "#2",
+        "SHEvaluateSystemCommandTemplate",
+        "SHGetKnownFolderIDList"
+      ]
+    },
+    {
+      "dll": "credui.dll",
+      "functions": [
+        "CredUIPromptForCredentialsW"
+      ]
+    },
+    {
+      "dll": "DUser.dll",
+      "functions": [
+        "ForwardGadgetMessage",
+        "SetGadgetStyle",
+        "GetGadgetRect"
+      ]
+    },
+    {
+      "dll": "DUI70.dll",
+      "functions": [
+        "??0HWNDElement@DirectUI@@QAE@XZ",
+        "??1HWNDElement@DirectUI@@UAE@XZ",
+        "?Destroy@NativeHWNDHost@DirectUI@@QAEXXZ",
+        "?WndProc@HWNDElement@DirectUI@@UAEJPAUHWND__@@IIJ@Z",
+        "?FindDescendent@Element@DirectUI@@QAEPAV12@G@Z",
+        "?GetRoot@Element@DirectUI@@QAEPAV12@XZ",
+        "StrToID",
+        "?GetHWND@HWNDElement@DirectUI@@UAEPAUHWND__@@XZ",
+        "?StartDefer@Element@DirectUI@@QAEXPAK@Z",
+        "?EndDefer@Element@DirectUI@@QAEXK@Z",
+        "?OnInput@HWNDElement@DirectUI@@UAEXPAUInputEvent@2@@Z",
+        "?SetLayoutPos@Element@DirectUI@@QAEJH@Z",
+        "?Release@Value@DirectUI@@QAEXXZ",
+        "?GetExtent@Element@DirectUI@@QAEPBUtagSIZE@@PAPAVValue@2@@Z",
+        "?Click@Button@DirectUI@@SG?AVUID@@XZ",
+        "?GetID@Element@DirectUI@@QAEGXZ",
+        "?KeyboardNavigate@Element@DirectUI@@SG?AVUID@@XZ",
+        "?OnEvent@HWNDElement@DirectUI@@UAEXPAUEvent@2@@Z",
+        "?OnDestroy@HWNDElement@DirectUI@@UAEXXZ",
+        "?Create@NativeHWNDHost@DirectUI@@SGJPBGPAUHWND__@@PAUHICON__@@HHHHHHIPAPAV12@@Z",
+        "?GetHWND@NativeHWNDHost@DirectUI@@QAEPAUHWND__@@XZ",
+        "?Initialize@HWNDElement@DirectUI@@QAEJPAUHWND__@@_NIPAVElement@2@PAK@Z",
+        "?SetAccessible@Element@DirectUI@@QAEJ_N@Z",
+        "?SetAccRole@Element@DirectUI@@QAEJH@Z",
+        "?SetVisible@Element@DirectUI@@QAEJ_N@Z",
+        "?Host@NativeHWNDHost@DirectUI@@QAEXPAVElement@2@@Z",
+        "?ShowWindow@NativeHWNDHost@DirectUI@@QAEXH@Z",
+        "?Destroy@Element@DirectUI@@QAEJ_N@Z",
+        "?CreateElement@DUIXmlParser@DirectUI@@QAEJPBGPAVElement@2@1PAKPAPAV32@@Z",
+        "?Create@DUIXmlParser@DirectUI@@SGJPAPAV12@P6GPAVValue@2@PBGPAX@Z2P6GX11H2@Z2@Z",
+        "?SetXMLFromResource@DUIXmlParser@DirectUI@@QAEJIPAUHINSTANCE__@@0@Z",
+        "?Destroy@DUIXmlParser@DirectUI@@QAEXXZ",
+        "DisableAnimations",
+        "?StartNavigate@Browser@DirectUI@@SG?AVUID@@XZ",
+        "?FireEvent@Element@DirectUI@@QAEXPAUEvent@2@_N1@Z",
+        "?UpdateSheets@DUIXmlParser@DirectUI@@QAEJPAVElement@2@@Z",
+        "?GetEnabled@Element@DirectUI@@QAE_NXZ",
+        "?GetDPI@Element@DirectUI@@QAEHXZ",
+        "??0ScrollViewer@DirectUI@@QAE@XZ",
+        "??1ScrollViewer@DirectUI@@UAE@XZ",
+        "?OnPropertyChanging@BaseScrollViewer@DirectUI@@UAE_NPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?OnPropertyChanged@ScrollViewer@DirectUI@@UAEXPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?OnInput@BaseScrollViewer@DirectUI@@UAEXPAUInputEvent@2@@Z",
+        "?OnEvent@BaseScrollViewer@DirectUI@@UAEXPAUEvent@2@@Z",
+        "?Add@BaseScrollViewer@DirectUI@@UAEJPAPAVElement@2@I@Z",
+        "?CreateScrollBars@ScrollViewer@DirectUI@@MAEJXZ",
+        "?AddChildren@ScrollViewer@DirectUI@@MAEJXZ",
+        "?OnListenerAttach@BaseScrollViewer@DirectUI@@UAEXPAVElement@2@@Z",
+        "?OnListenerDetach@BaseScrollViewer@DirectUI@@UAEXPAVElement@2@@Z",
+        "?OnListenedPropertyChanging@BaseScrollViewer@DirectUI@@UAE_NPAVElement@2@PBUPropertyInfo@2@HPAVValue@2@2@Z",
+        "?OnListenedPropertyChanged@ScrollViewer@DirectUI@@UAEXPAVElement@2@PBUPropertyInfo@2@HPAVValue@2@2@Z",
+        "?OnListenedInput@BaseScrollViewer@DirectUI@@UAEXPAVElement@2@PAUInputEvent@2@@Z",
+        "?OnListenedEvent@BaseScrollViewer@DirectUI@@UAEXPAVElement@2@PAUEvent@2@@Z",
+        "?GetClassInfoPtr@Expando@DirectUI@@SGPAUIClassInfo@2@XZ",
+        "?GetClassInfoPtr@ScrollViewer@DirectUI@@SGPAUIClassInfo@2@XZ",
+        "?Initialize@BaseScrollViewer@DirectUI@@QAEJPAVElement@2@PAK@Z",
+        "?_PostEvent@Element@DirectUI@@AAEXPAUEvent@2@H@Z",
+        "?Register@ScrollViewer@DirectUI@@SGJXZ",
+        "?GetHScroll@ScrollViewer@DirectUI@@MAEPAVBaseScrollBar@2@XZ",
+        "?GetVScroll@ScrollViewer@DirectUI@@MAEPAVBaseScrollBar@2@XZ",
+        "?SetPadding@Element@DirectUI@@QAEJHHHH@Z",
+        "?SetXOffset@BaseScrollViewer@DirectUI@@QAEJH@Z",
+        "?XOffsetProp@BaseScrollViewer@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?SetHeight@Element@DirectUI@@QAEJH@Z",
+        "?GetDesiredSize@Element@DirectUI@@QAEPBUtagSIZE@@XZ",
+        "??1DCSurface@DirectUI@@UAE@XZ",
+        "??0DCSurface@DirectUI@@QAE@PAUHDC__@@@Z",
+        "?RemoveListener@Element@DirectUI@@QAEXPAUIElementListener@2@@Z",
+        "?Init@NavReference@DirectUI@@QAEXPAVElement@2@PAUtagRECT@@@Z",
+        "?Remove@Element@DirectUI@@QAEJPAV12@@Z",
+        "?ExpandCollapse_ExpandCollapseState_Property@Schema@DirectUI@@2HA",
+        "?GetIndex@Element@DirectUI@@QAEHXZ",
+        "??0IProvider@DirectUI@@QAE@XZ",
+        "?AdviseEventRemoved@ElementProvider@DirectUI@@UAGJHPAUtagSAFEARRAY@@@Z",
+        "?AdviseEventAdded@ElementProvider@DirectUI@@UAGJHPAUtagSAFEARRAY@@@Z",
+        "?get_FragmentRoot@ElementProvider@DirectUI@@UAGJPAPAUIRawElementProviderFragmentRoot@@@Z",
+        "?SetFocus@ElementProvider@DirectUI@@UAGJXZ",
+        "?GetEmbeddedFragmentRoots@ElementProvider@DirectUI@@UAGJPAPAUtagSAFEARRAY@@@Z",
+        "?get_BoundingRectangle@ElementProvider@DirectUI@@UAGJPAUUiaRect@@@Z",
+        "?GetRuntimeId@ElementProvider@DirectUI@@UAGJPAPAUtagSAFEARRAY@@@Z",
+        "?Navigate@ElementProvider@DirectUI@@UAGJW4NavigateDirection@@PAPAUIRawElementProviderFragment@@@Z",
+        "?ShowContextMenu@ElementProvider@DirectUI@@UAGJXZ",
+        "?get_HostRawElementProvider@ElementProvider@DirectUI@@UAGJPAPAUIRawElementProviderSimple@@@Z",
+        "?GetPropertyValue@ElementProvider@DirectUI@@UAGJHPAUtagVARIANT@@@Z",
+        "?get_ProviderOptions@ElementProvider@DirectUI@@UAGJPAW4ProviderOptions@@@Z",
+        "?TossElement@ElementProvider@DirectUI@@UAEXXZ",
+        "?QueryInterface@ElementProvider@DirectUI@@UAGJABU_GUID@@PAPAX@Z",
+        "?Create@ElementProvider@DirectUI@@SGJPAVElement@2@PAVInvokeHelper@2@PAPAV12@@Z",
+        "?Create@HWNDElementProvider@DirectUI@@SGJPAVHWNDElement@2@PAVInvokeHelper@2@PAPAV12@@Z",
+        "?Find@ElementProviderManager@DirectUI@@SGPAVElementProvider@2@PAVElement@2@@Z",
+        "??1ElementProvider@DirectUI@@UAE@XZ",
+        "??0RefcountBase@DirectUI@@QAE@XZ",
+        "??0ElementProvider@DirectUI@@QAE@XZ",
+        "??0ProviderProxy@DirectUI@@IAE@XZ",
+        "??0ElementProxy@DirectUI@@IAE@XZ",
+        "?GetInvokeHelper@InvokeManager@DirectUI@@SGJPAPAVInvokeHelper@2@@Z",
+        "?Init@ProviderProxy@DirectUI@@MAEXPAVElement@2@@Z",
+        "?CreatePatternProvider@Schema@DirectUI@@SGJW4Pattern@12@PAVElementProvider@2@PAPAUIUnknown@@@Z",
+        "?IsPatternSupported@ElementProxy@DirectUI@@IAEJW4Pattern@Schema@2@PA_N@Z",
+        "?AddRef@RefcountBase@DirectUI@@QAEJXZ",
+        "?Release@RefcountBase@DirectUI@@QAEJXZ",
+        "?AddRef@ElementProvider@DirectUI@@UAGKXZ",
+        "?TossPatternProvider@ElementProvider@DirectUI@@QAEXW4Pattern@Schema@2@@Z",
+        "??1RefcountBase@DirectUI@@UAE@XZ",
+        "?DoInvokeArgs@ElementProvider@DirectUI@@QAEJHP6GPAVProviderProxy@2@PAVElement@2@@ZPAD@Z",
+        "?GetElement@ElementProvider@DirectUI@@UAEPDVElement@2@XZ",
+        "?Init@ElementProxy@DirectUI@@MAEXPAVElement@2@@Z",
+        "?DoMethod@ElementProxy@DirectUI@@UAEJHPAD@Z",
+        "?GetProperty@ElementProxy@DirectUI@@IAEJPAUtagVARIANT@@H@Z",
+        "?Release@ElementProvider@DirectUI@@UAGKXZ",
+        "?Init@ElementProvider@DirectUI@@MAEJPAVElement@2@PAVInvokeHelper@2@@Z",
+        "??1AutoLock@DirectUI@@QAE@XZ",
+        "??0AutoLock@DirectUI@@QAE@PAU_RTL_CRITICAL_SECTION@@@Z",
+        "?DoInvoke@ElementProvider@DirectUI@@IAAJHZZ",
+        "?PatternFromPatternId@Schema@DirectUI@@SG?AW4Pattern@12@H@Z",
+        "?DataGridControlType@Schema@DirectUI@@2HA",
+        "?SelectionPattern@Schema@DirectUI@@2HA",
+        "?TablePattern@Schema@DirectUI@@2HA",
+        "?InvokePattern@Schema@DirectUI@@2HA",
+        "?TableItemPattern@Schema@DirectUI@@2HA",
+        "?IsControlElementProperty@Schema@DirectUI@@2HA",
+        "?IsContentElementProperty@Schema@DirectUI@@2HA",
+        "?TreeItemControlType@Schema@DirectUI@@2HA",
+        "?ListItemControlType@Schema@DirectUI@@2HA",
+        "?ControlTypeProperty@Schema@DirectUI@@2HA",
+        "?GridPattern@Schema@DirectUI@@2HA",
+        "?SelectionItemPattern@Schema@DirectUI@@2HA",
+        "?ExpandCollapsePattern@Schema@DirectUI@@2HA",
+        "?GridItemPattern@Schema@DirectUI@@2HA",
+        "?GetExpanded@Expandable@DirectUI@@QAE_NXZ",
+        "?UiaRaiseAutomationPropertyChangedEvent@Schema@DirectUI@@2P6GJPAUIRawElementProviderSimple@@HUtagVARIANT@@1@ZA",
+        "?GetAccessible@Element@DirectUI@@QAE_NXZ",
+        "?WantPropertyEvent@EventManager@DirectUI@@SG_NH@Z",
+        "?FWantAnyEvent@EventManager@DirectUI@@SG_NPAVElement@2@@Z",
+        "?OnReceivedDialogFocus@Button@DirectUI@@UAE_NPAUIDialogElement@2@@Z",
+        "?OnLostDialogFocus@Button@DirectUI@@UAE_NPAUIDialogElement@2@@Z",
+        "?DefaultAction@Button@DirectUI@@UAEJXZ",
+        "?OnInput@Button@DirectUI@@UAEXPAUInputEvent@2@@Z",
+        "??1Button@DirectUI@@UAE@XZ",
+        "??0Button@DirectUI@@QAE@XZ",
+        "?GetClassInfoPtr@Button@DirectUI@@SGPAUIClassInfo@2@XZ",
+        "?GetClassInfoPtr@Element@DirectUI@@SGPAUIClassInfo@2@XZ",
+        "?Register@Button@DirectUI@@SGJXZ",
+        "?Register@Element@DirectUI@@SGJXZ",
+        "?OnDestroy@Element@DirectUI@@UAEXXZ",
+        "?OnEvent@Element@DirectUI@@UAEXPAUEvent@2@@Z",
+        "?GetAccessibleImpl@Element@DirectUI@@UAEJPAPAUIAccessible@@@Z",
+        "?KeyFocusedProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?OnPropertyChanged@Button@DirectUI@@UAEXPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?GetBackgroundColor@Element@DirectUI@@QAEPBUFill@2@PAPAVValue@2@@Z",
+        "?Initialize@Button@DirectUI@@QAEJIPAVElement@2@PAK@Z",
+        "?OnPropertyChanged@Element@DirectUI@@UAEXPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?GetClass@Element@DirectUI@@QAEPBGPAPAVValue@2@@Z",
+        "?SetForegroundColor@Element@DirectUI@@QAEJK@Z",
+        "?SetFontStyle@Element@DirectUI@@QAEJH@Z",
+        "?SetFontWeight@Element@DirectUI@@QAEJH@Z",
+        "?GetSelected@Element@DirectUI@@QAE_NXZ",
+        "?GetFontStyle@Element@DirectUI@@QAEHXZ",
+        "?GetVisible@Element@DirectUI@@QAE_NXZ",
+        "?SetAccValue@Element@DirectUI@@QAEJPBG@Z",
+        "?GetBool@Value@DirectUI@@QAE_NXZ",
+        "?GetValue@Element@DirectUI@@QAEPAVValue@2@PBUPropertyInfo@2@HPAUUpdateCache@2@@Z",
+        "?SetValue@Element@DirectUI@@QAEJPBUPropertyInfo@2@HPAVValue@2@@Z",
+        "?SetExpanded@Expandable@DirectUI@@QAEJ_N@Z",
+        "?SetPressed@Button@DirectUI@@QAEJ_N@Z",
+        "?GetBoolFalse@Value@DirectUI@@SGPAV12@XZ",
+        "?SetBackgroundColor@Element@DirectUI@@QAEJK@Z",
+        "?SetBorderThickness@Element@DirectUI@@QAEJHHHH@Z",
+        "?CreateBool@Value@DirectUI@@SGPAV12@_N@Z",
+        "?GetContentString@Element@DirectUI@@QAEPBGPAPAVValue@2@@Z",
+        "?SetAnimation@Element@DirectUI@@QAEJH@Z",
+        "?GetChildren@Element@DirectUI@@QAEPAV?$DynamicArray@PAVElement@DirectUI@@$0A@@2@PAPAVValue@2@@Z",
+        "?HeightProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?SortChildren@Element@DirectUI@@QAEJP6AHPBX0@Z@Z",
+        "?LayoutPosProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?RemoveLocalValue@Element@DirectUI@@QAEJP6GPBUPropertyInfo@2@XZ@Z",
+        "?HasPadding@Element@DirectUI@@QAE_NXZ",
+        "?Initialize@Element@DirectUI@@QAEJIPAV12@PAK@Z",
+        "??1Element@DirectUI@@UAE@XZ",
+        "??0Element@DirectUI@@QAE@XZ",
+        "?SetBorderColor@Element@DirectUI@@QAEJK@Z",
+        "?HasBorder@Element@DirectUI@@QAE_NXZ",
+        "?GetInt@Value@DirectUI@@QAEHXZ",
+        "?GetType@Value@DirectUI@@QBEHXZ",
+        "?CustomProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?GetValue@Element@DirectUI@@QAEPAVValue@2@P6GPBUPropertyInfo@2@XZHPAUUpdateCache@2@@Z",
+        "?CreateInt@Value@DirectUI@@SGPAV12@HW4DynamicScaleValue@@@Z",
+        "?KeyWithinProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?MouseWithinProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?SetEnabled@Element@DirectUI@@QAEJ_N@Z",
+        "?SetActive@Element@DirectUI@@QAEJH@Z",
+        "?Destroy@Layout@DirectUI@@QAEXXZ",
+        "?SetLayout@Element@DirectUI@@QAEJPAVLayout@2@@Z",
+        "?Create@GridLayout@DirectUI@@SGJHHPAPAVLayout@2@@Z",
+        "?HasChildren@Element@DirectUI@@QAE_NXZ",
+        "?SetClass@Element@DirectUI@@QAEJPBG@Z",
+        "?GetKeyWithin@Element@DirectUI@@QAE_NXZ",
+        "?GetMouseWithin@Element@DirectUI@@QAE_NXZ",
+        "?Insert@Element@DirectUI@@QAEJPAV12@I@Z",
+        "?SetID@Element@DirectUI@@QAEJPBG@Z",
+        "?SetMinSize@Element@DirectUI@@QAEJHH@Z",
+        "?IsDescendent@Element@DirectUI@@QAE_NPAV12@@Z",
+        "EnableAnimations",
+        "?AddListener@Element@DirectUI@@QAEJPAUIElementListener@2@@Z",
+        "?Add@Element@DirectUI@@QAEJPAV12@@Z",
+        "?SetAccDesc@Element@DirectUI@@QAEJPBG@Z",
+        "?SetTooltip@Element@DirectUI@@QAEJ_N@Z",
+        "?SetSelected@Element@DirectUI@@QAEJ_N@Z",
+        "?SetXScrollable@BaseScrollViewer@DirectUI@@QAEJ_N@Z",
+        "?GetWidth@Element@DirectUI@@QAEHXZ",
+        "?SetWidth@Element@DirectUI@@QAEJH@Z",
+        "?GetSize@Value@DirectUI@@QAEPBUtagSIZE@@XZ",
+        "?ExtentProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?GetKeyFocusedElement@HWNDElement@DirectUI@@SGPAVElement@2@XZ",
+        "UnInitProcessPriv",
+        "UnInitThread",
+        "InitThread",
+        "InitProcessPriv",
+        "?OnInput@Element@DirectUI@@UAEXPAUInputEvent@2@@Z",
+        "?IsDestroyed@Element@DirectUI@@QAE_NXZ",
+        "?GetLocation@Element@DirectUI@@QAEPBUtagPOINT@@PAPAVValue@2@@Z",
+        "?GetParent@Element@DirectUI@@QAEPAV12@XZ",
+        "?SetX@Element@DirectUI@@QAEJH@Z",
+        "?GetPadding@Element@DirectUI@@QAEPBUtagRECT@@PAPAVValue@2@@Z",
+        "?GetBorderThickness@Element@DirectUI@@QAEPBUtagRECT@@PAPAVValue@2@@Z",
+        "?SetContentAlign@Element@DirectUI@@QAEJH@Z",
+        "?ContentProp@Element@DirectUI@@SGPBUPropertyInfo@2@XZ",
+        "?SetValue@Element@DirectUI@@QAEJP6GPBUPropertyInfo@2@XZHPAVValue@2@@Z",
+        "?CreateGraphic@Value@DirectUI@@SGPAV12@PAUHICON__@@_N11@Z",
+        "?OnNotify@HWNDHost@DirectUI@@UAE_NIIJPAJ@Z",
+        "?OnPropertyChanged@HWNDHost@DirectUI@@UAEXPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?GetClassInfoPtr@HWNDHost@DirectUI@@SGPAUIClassInfo@2@XZ",
+        "?Register@HWNDHost@DirectUI@@SGJXZ",
+        "?OnInput@HWNDHost@DirectUI@@UAEXPAUInputEvent@2@@Z",
+        "?SetAccName@Element@DirectUI@@QAEJPBG@Z",
+        "?SetContentString@Element@DirectUI@@QAEJPBG@Z",
+        "?Release@Element@DirectUI@@QAGKXZ",
+        "?Initialize@HWNDHost@DirectUI@@QAEJIIPAVElement@2@PAK@Z",
+        "??1HWNDHost@DirectUI@@UAE@XZ",
+        "??0HWNDHost@DirectUI@@QAE@XZ",
+        "??1CCListView@DirectUI@@UAE@XZ",
+        "?PostCreate@CCBase@DirectUI@@MAEXPAUHWND__@@@Z",
+        "?OnReceivedDialogFocus@CCBase@DirectUI@@UAE_NPAUIDialogElement@2@@Z",
+        "?OnLostDialogFocus@CCBase@DirectUI@@UAE_NPAUIDialogElement@2@@Z",
+        "?OnCustomDraw@CCBase@DirectUI@@UAE_NPAUtagNMCUSTOMDRAWINFO@@PAJ@Z",
+        "?EraseBkgnd@HWNDHost@DirectUI@@MAE_NPAUHDC__@@PAJ@Z",
+        "?SetWindowDirection@HWNDHost@DirectUI@@UAEXPAUHWND__@@@Z",
+        "?OnWindowStyleChanged@HWNDHost@DirectUI@@UAEXIPBUtagSTYLESTRUCT@@@Z",
+        "?OnCtrlThemeChanged@HWNDHost@DirectUI@@UAE_NIIJPAJ@Z",
+        "?OnSinkThemeChanged@HWNDHost@DirectUI@@UAE_NIIJPAJ@Z",
+        "?OnSysChar@HWNDHost@DirectUI@@UAE_NG@Z",
+        "?DefaultAction@CCBase@DirectUI@@UAEJXZ",
+        "?GetAccessibleImpl@HWNDHost@DirectUI@@UAEJPAPAUIAccessible@@@Z",
+        "?GetKeyFocused@HWNDHost@DirectUI@@UAE_NXZ",
+        "?RemoveTooltip@Element@DirectUI@@MAEXPAV12@@Z",
+        "?ActivateTooltip@Element@DirectUI@@MAEXPAV12@K@Z",
+        "?UpdateTooltip@Element@DirectUI@@MAEXPAV12@@Z",
+        "?OnUnHosted@HWNDHost@DirectUI@@MAEXPAVElement@2@@Z",
+        "?OnHosted@HWNDHost@DirectUI@@MAEXPAVElement@2@@Z",
+        "?MessageCallback@HWNDHost@DirectUI@@UAEIPAUtagGMSG@@@Z",
+        "?GetContentSize@CCListView@DirectUI@@UAE?AUtagSIZE@@HHPAVSurface@2@@Z",
+        "?Paint@HWNDHost@DirectUI@@UAEXPAUHDC__@@PBUtagRECT@@1PAU4@2@Z",
+        "?OnEvent@HWNDHost@DirectUI@@UAEXPAUEvent@2@@Z",
+        "?OnDestroy@HWNDHost@DirectUI@@UAEXXZ",
+        "?OnGroupChanged@Element@DirectUI@@UAEXH_N@Z",
+        "?GetLayoutPos@Element@DirectUI@@QAEHXZ",
+        "?OnPropertyChanged@CCBase@DirectUI@@UAEXPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?GetClassInfoPtr@CCListView@DirectUI@@SGPAUIClassInfo@2@XZ",
+        "?OnThemeChanged@HWNDElement@DirectUI@@UAEXPAUThemeChangedEvent@2@@Z",
+        "?Register@CCListView@DirectUI@@SGJXZ",
+        "?OnInput@CCBase@DirectUI@@UAEXPAUInputEvent@2@@Z",
+        "?GetDisplayNode@Element@DirectUI@@QAEPAUHGADGET__@@XZ",
+        "?SetKeyFocus@HWNDHost@DirectUI@@UAEXXZ",
+        "?OnNotify@CCBase@DirectUI@@UAE_NIIJPAJ@Z",
+        "?OnMessage@HWNDHost@DirectUI@@UAE_NIIJPAJ@Z",
+        "?GetRootRelativeBounds@Element@DirectUI@@QAEJPAUtagRECT@@@Z",
+        "?OnAdjustWindowSize@HWNDHost@DirectUI@@UAEHHHI@Z",
+        "?GetHWND@HWNDHost@DirectUI@@UAEPAUHWND__@@XZ",
+        "?SetWinStyle@CCBase@DirectUI@@QAEJH@Z",
+        "?Initialize@CCListView@DirectUI@@QAEJIPAVElement@2@PAK@Z",
+        "?CreateHWND@CCBase@DirectUI@@UAEPAUHWND__@@PAU3@@Z",
+        "??0CCListView@DirectUI@@QAE@XZ",
+        "?AssertPIZeroRef@ClassInfoBase@DirectUI@@UBEXXZ",
+        "?GetChildren@ClassInfoBase@DirectUI@@UBEHXZ",
+        "?RemoveChild@ClassInfoBase@DirectUI@@UAEXXZ",
+        "?AddChild@ClassInfoBase@DirectUI@@UAEXXZ",
+        "?IsGlobal@ClassInfoBase@DirectUI@@UBE_NXZ",
+        "?GetModule@ClassInfoBase@DirectUI@@UBEPAUHINSTANCE__@@XZ",
+        "?IsSubclassOf@ClassInfoBase@DirectUI@@UBE_NPAUIClassInfo@2@@Z",
+        "?IsValidProperty@ClassInfoBase@DirectUI@@UBE_NPBUPropertyInfo@2@@Z",
+        "?GetName@ClassInfoBase@DirectUI@@UBEPBGXZ",
+        "?GetGlobalIndex@ClassInfoBase@DirectUI@@UBEIXZ",
+        "?GetPICount@ClassInfoBase@DirectUI@@UBEIXZ",
+        "?GetByClassIndex@ClassInfoBase@DirectUI@@UAEPBUPropertyInfo@2@I@Z",
+        "?EnumPropertyInfo@ClassInfoBase@DirectUI@@UAEPBUPropertyInfo@2@I@Z",
+        "?Release@ClassInfoBase@DirectUI@@UAEHXZ",
+        "?AddRef@ClassInfoBase@DirectUI@@UAEXXZ",
+        "?_OnUIStateChanged@HWNDElement@DirectUI@@MAEXGG@Z",
+        "?GetWindowClassNameAndStyle@HWNDElement@DirectUI@@UAEXPAPBGPAI@Z",
+        "?IsMSAAEnabled@HWNDElement@DirectUI@@UAE_NXZ",
+        "?CanSetFocus@HWNDElement@DirectUI@@UAE_NXZ",
+        "?OnCompositionChanged@HWNDElement@DirectUI@@UAEXXZ",
+        "?OnWmSettingChanged@HWNDElement@DirectUI@@UAEXIJ@Z",
+        "?OnWmThemeChanged@HWNDElement@DirectUI@@UAEXIJ@Z",
+        "?OnGetDlgCode@HWNDElement@DirectUI@@UAEXPAUtagMSG@@PAJ@Z",
+        "?OnNoChildWithShortcutFound@HWNDElement@DirectUI@@UAEXPAUKeyboardEvent@2@@Z",
+        "?OnImmersiveColorSchemeChanged@HWNDElement@DirectUI@@UAEXXZ",
+        "?GetUiaFocusDelegate@Element@DirectUI@@UAEPAV12@XZ",
+        "?HandleUiaEventListener@Element@DirectUI@@UAEXPAUEvent@2@@Z",
+        "?HandleUiaPropertyChangingListener@Element@DirectUI@@UAEXPBUPropertyInfo@2@@Z",
+        "?HandleUiaPropertyListener@Element@DirectUI@@UAEXPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?HandleUiaDestroyListener@Element@DirectUI@@UAEXXZ",
+        "?GetElementProviderImpl@Element@DirectUI@@UAEJPAVInvokeHelper@2@PAPAVElementProvider@2@@Z",
+        "?GetUIAElementProvider@Element@DirectUI@@UAEJABU_GUID@@PAPAX@Z",
+        "?DefaultAction@Element@DirectUI@@UAEJXZ",
+        "?GetAccessibleImpl@HWNDElement@DirectUI@@UAEJPAPAUIAccessible@@@Z",
+        "?GetKeyFocused@Element@DirectUI@@UAE_NXZ",
+        "?RemoveTooltip@HWNDElement@DirectUI@@UAEXPAVElement@2@@Z",
+        "?ActivateTooltip@HWNDElement@DirectUI@@UAEXPAVElement@2@K@Z",
+        "?UpdateTooltip@HWNDElement@DirectUI@@UAEXPAVElement@2@@Z",
+        "?OnUnHosted@Element@DirectUI@@MAEXPAV12@@Z",
+        "?OnHosted@Element@DirectUI@@MAEXPAV12@@Z",
+        "?_SelfLayoutUpdateDesiredSize@Element@DirectUI@@MAE?AUtagSIZE@@HHPAVSurface@2@@Z",
+        "?_SelfLayoutDoLayout@Element@DirectUI@@MAEXHH@Z",
+        "?GetImmersiveFocusRectOffsets@Element@DirectUI@@UAEXPAUtagRECT@@@Z",
+        "?QueryInterface@Element@DirectUI@@UAGJABU_GUID@@PAPAX@Z",
+        "?MessageCallback@Element@DirectUI@@UAEIPAUtagGMSG@@@Z",
+        "?RemoveBehavior@Element@DirectUI@@UAEJPAUIDuiBehavior@@@Z",
+        "?AddBehavior@Element@DirectUI@@UAEJPAUIDuiBehavior@@@Z",
+        "?SetKeyFocus@Element@DirectUI@@UAEXXZ",
+        "?EnsureVisible@Element@DirectUI@@UAE_NHHHH@Z",
+        "?GetAdjacent@Element@DirectUI@@UAEPAV12@PAV12@HPBUNavReference@2@K@Z",
+        "?Remove@Element@DirectUI@@UAEJPAPAV12@I@Z",
+        "?Insert@Element@DirectUI@@UAEJPAPAV12@II@Z",
+        "?Add@Element@DirectUI@@UAEJPAPAV12@I@Z",
+        "?GetContentSize@Element@DirectUI@@UAE?AUtagSIZE@@HHPAVSurface@2@@Z",
+        "?Paint@Element@DirectUI@@UAEXPAUHDC__@@PBUtagRECT@@1PAU4@2@Z",
+        "?OnMouseFocusMoved@Element@DirectUI@@UAEXPAV12@0@Z",
+        "?OnKeyFocusMoved@Element@DirectUI@@UAEXPAV12@0@Z",
+        "?Register@HWNDElement@DirectUI@@SGJXZ",
+        "??0CritSecLock@DirectUI@@QAE@PAU_RTL_CRITICAL_SECTION@@@Z",
+        "?GetFactoryLock@Element@DirectUI@@SGPAU_RTL_CRITICAL_SECTION@@XZ",
+        "?OnGroupChanged@HWNDElement@DirectUI@@UAEXH_N@Z",
+        "?OnPropertyChanged@Element@DirectUI@@UAEXPAUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?OnPropertyChanged@HWNDElement@DirectUI@@UAEXPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?OnPropertyChanging@Element@DirectUI@@UAE_NPAUPropertyInfo@2@HPAVValue@2@1@Z",
+        "??1CritSecLock@DirectUI@@QAE@XZ",
+        "?OnPropertyChanging@Element@DirectUI@@UAE_NPBUPropertyInfo@2@HPAVValue@2@1@Z",
+        "?GetContentStringAsDisplayed@Element@DirectUI@@UAEPBGPAPAVValue@2@@Z",
+        "?IsContentProtected@Element@DirectUI@@UAE_NXZ",
+        "?IsRTL@Element@DirectUI@@QAE_NXZ",
+        "?IsRTLReading@Element@DirectUI@@UAE_NXZ",
+        "??1ClassInfoBase@DirectUI@@UAE@XZ",
+        "??0ClassInfoBase@DirectUI@@QAE@XZ",
+        "?GetClassInfoPtr@HWNDElement@DirectUI@@SGPAUIClassInfo@2@XZ",
+        "?Initialize@ClassInfoBase@DirectUI@@QAEJPAUHINSTANCE__@@PBG_NPBQBUPropertyInfo@2@I@Z",
+        "?Register@ClassInfoBase@DirectUI@@QAEJXZ",
+        "?ClassExist@ClassInfoBase@DirectUI@@SG_NPAPAUIClassInfo@2@PBQBUPropertyInfo@2@IPAU32@PAUHINSTANCE__@@PBG_N@Z"
+      ]
+    },
+    {
+      "dll": "VDMDBG.dll",
+      "functions": [
+        "VDMEnumTaskWOWEx",
+        "VDMEnumProcessWOW",
+        "VDMTerminateTaskWOW"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-appcompat-l1-1-1.dll",
+      "functions": [
+        "BaseFreeAppCompatDataForProcess",
+        "BaseReadAppCompatDataForProcess"
+      ]
+    },
+    {
+      "dll": "pdh.dll",
+      "functions": [
+        "PdhAddCounterW",
+        "PdhCloseQuery",
+        "PdhCollectQueryData",
+        "PdhGetRawCounterArrayW",
+        "PdhGetFormattedCounterArrayW",
+        "PdhOpenQueryW"
+      ]
+    },
+    {
+      "dll": "dxgi.dll",
+      "functions": [
+        "DXGIDeclareAdapterRemovalSupport",
+        "CreateDXGIFactory1"
+      ]
+    },
+    {
+      "dll": "SETUPAPI.dll",
+      "functions": [
+        "SetupDiGetClassDevsW",
+        "SetupDiGetDevicePropertyW",
+        "SetupDiEnumDeviceInfo"
+      ]
+    },
+    {
+      "dll": "d3d11.dll",
+      "functions": [
+        "D3D11CreateDevice"
+      ]
+    },
+    {
+      "dll": "d3d12.dll",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "ParseApplicationUserModelId",
+        "PackageFamilyNameFromFullName",
+        "GetPackageFullName",
+        "SetProcessWorkingSetSize",
+        "GetNumberFormatW",
+        "GetActiveProcessorGroupCount",
+        "RegisterApplicationRestart"
+      ]
+    },
+    {
+      "dll": "api-ms-win-eventing-classicprovider-l1-1-0.dll",
+      "functions": [
+        "TraceMessage"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-1.dll",
+      "functions": [
+        "ResolveDelayLoadedAPI"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-delayload-l1-1-0.dll",
+      "functions": [
+        "DelayLoadFailureHook"
+      ]
+    },
+    {
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "functions": [
+        "ApiSetQueryApiSetPresence"
+      ]
+    }
+  ],
+  "exports": []
+}

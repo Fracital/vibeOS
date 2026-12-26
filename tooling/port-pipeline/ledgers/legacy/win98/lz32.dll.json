@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "LZ32.DLL",
+  "guestPath": "WINDOWS/SYSTEM/LZ32.DLL",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "lz32-dll.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/LZ32.DLL",
+  "size": 24576,
+  "sha256": "0086c7aa3e84ad59eae148292adad415bcc0ac5afb62cc827576777391e9887d",
+  "format": "PE32",
+  "header": {
+    "peOffset": 128,
+    "machine": "0x14c",
+    "machineId": 332,
+    "timeDateStamp": 924885453,
+    "sizeOfImage": 24576,
+    "imageBase": "0xbfe60000",
+    "entryPoint": "0x101c",
+    "subsystem": 2,
+    "characteristics": "0x210e",
+    "sectionCount": 5,
+    "sections": [
+      ".text",
+      ".data",
+      ".idata",
+      ".rsrc",
+      ".reloc"
+    ],
+    "importedDlls": [
+      "KERNEL32.dll"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.470Z"
+}

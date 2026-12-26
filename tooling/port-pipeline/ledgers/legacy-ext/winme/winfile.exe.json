@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 2,
+  "os": "winme",
+  "binary": "winfile.exe",
+  "guestPath": "WINDOWS/WINFILE.EXE",
+  "sourceKind": "vext-fat32-selective",
+  "sourcePacks": [
+    "progman.vpack.br",
+    "winfile.vpack.br",
+    "winme-base-043.vpack.br"
+  ],
+  "size": 155424,
+  "sha256": "5cbedd3a58836a6987f15c82293cbde82c7f88870ea97a026b98c6c8c252e62b",
+  "format": "NE",
+  "pe": {
+    "sha256": "5cbedd3a58836a6987f15c82293cbde82c7f88870ea97a026b98c6c8c252e62b",
+    "machine": "0x0",
+    "machineId": 0,
+    "format": "NE",
+    "timeDateStamp": 0,
+    "sizeOfImage": 155424,
+    "imageBase": "0x0"
+  },
+  "header": {
+    "peOffset": 1024,
+    "machine": "0x0",
+    "machineId": 0,
+    "timeDateStamp": 0,
+    "sizeOfImage": 155424,
+    "imageBase": "0x0",
+    "entryPoint": "0000:0001",
+    "subsystem": 2,
+    "characteristics": "0x302",
+    "sectionCount": 0,
+    "sections": [],
+    "importedDlls": [
+      "KERNEL",
+      "USER",
+      "GDI",
+      "KEYBOARD",
+      "COMMDLG",
+      "COMMCTRL",
+      "SHELL",
+      "VER"
+    ]
+  },
+  "summary": {
+    "sections": 0,
+    "importedDlls": 8,
+    "imports": 0,
+    "exports": 1
+  },
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    },
+    {
+      "dll": "COMMDLG",
+      "functions": []
+    },
+    {
+      "dll": "COMMCTRL",
+      "functions": []
+    },
+    {
+      "dll": "SHELL",
+      "functions": []
+    },
+    {
+      "dll": "VER",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 7,
+      "name": "TREECONTROLWNDPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:36:20.635676Z"
+}

@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "sol.exe",
+  "guestPath": "WINDOWS/SOL.EXE",
+  "size": 180880,
+  "sha256": "b5b3d6feb0ef1de98cdc6744a794adffe24c6ead5063413609b629a964c2cd15",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "sol.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 4,
+      "name": "BACKPUSHPROC"
+    },
+    {
+      "ordinal": 7,
+      "name": "OPTIONSDLGPROC"
+    },
+    {
+      "ordinal": 2,
+      "name": "ABOUT"
+    },
+    {
+      "ordinal": 6,
+      "name": "STATWNDPROC"
+    },
+    {
+      "ordinal": 1,
+      "name": "SOLWNDPROC"
+    },
+    {
+      "ordinal": 8,
+      "name": "DDAPROC"
+    }
+  ],
+  "generatedAt": "2026-12-26T05:49:12.112068Z"
+}

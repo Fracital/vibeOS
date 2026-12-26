@@ -402,11 +402,28 @@ function verifyMenu(repoRoot) {
 		games.push({ id: `vm-${m[2]}`, name: m[1], icon_url: url, source: 'vmGame()' });
 	}
 
-	// Explicit Game objects: DOOM, Roblox (Web), Roblox Studio, Roblox Player
-	const robloxWebIcon = iconConsts.get('ROBLOX_WEB_ICON');
-	if (robloxWebIcon) games.push({ id: 'roblox-web', name: 'Roblox (Web)', icon_url: robloxWebIcon, source: 'object' });
+	// Explicit Game objects: DOOM, Roblox (Web), Serial Experiments Lain (PSX), Roblox Studio, Roblox Player
+	const seenIds = new Set(games.map((g) => g.id));
+	const inlineObjRe = /\{\s*id\s*:\s*['"]([^'"]+)['"]/g;
+	while ((m = inlineObjRe.exec(source))) {
+		const id = m[1];
+		const closeIdx = findMatchingBrace(source, m.index);
+		if (closeIdx < 0) continue;
+		const block = source.slice(m.index, closeIdx + 1);
+		if (!/\bapi\.openWebApp\s*\(/.test(block)) continue;
+		const name = extractStringField(block, 'name') || id;
+		const iconCall = block.match(/\bicon\s*:\s*gameIcon\(\s*(?:(['"])([^'"]+)\1|([A-Za-z_][A-Za-z0-9_]*))\s*\)/);
+		if (!iconCall) continue;
+		const iconArg = iconCall[2] ?? iconConsts.get(iconCall[3]);
+		if (!iconArg) continue;
+		const url = iconArg.startsWith('/') ? iconArg : `/icons/games/${iconArg}`;
+		if (seenIds.has(id)) continue;
+		seenIds.add(id);
+		games.push({ id, name, icon_url: url, source: 'openWebApp' });
+	}
 	for (const app of apps) {
-		if (app.iconUrl) {
+		if (app.iconUrl && !seenIds.has(app.id)) {
+			seenIds.add(app.id);
 			games.push({ id: app.id, name: app.title, icon_url: app.iconUrl, source: 'openBundledWin32App' });
 		}
 	}

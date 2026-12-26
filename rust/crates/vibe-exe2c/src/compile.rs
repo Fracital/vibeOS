@@ -125,6 +125,7 @@ pub fn compile_c_to_wasm(
     c_path: &Path,
     out_wasm: &Path,
     keep_intermediates: bool,
+    no_baseline: bool,
 ) -> Result<CompileReport, String> {
     let clang_path = find_clang()?;
     let wasm_ld_path = find_wasm_ld()?;
@@ -137,38 +138,42 @@ pub fn compile_c_to_wasm(
     let lto_wasm: PathBuf = stem.with_extension("lto.wasm");
 
     let t_total = Instant::now();
-
-    // 1. Raw baseline (-O0, no LTO) for size comparison.
-    let raw_o_str = raw_obj.to_string_lossy().to_string();
-    let raw_w_str = raw_wasm.to_string_lossy().to_string();
     let c_str = c_path.to_string_lossy().to_string();
-    run_cmd(
-        &clang_path,
-        &[
-            "--target=wasm32-unknown-unknown",
-            "-std=c99",
-            "-O0",
-            "-Wno-unused-label",
-            "-Wno-unused-variable",
-            "-Wno-unused-function",
-            "-c",
-            &c_str,
-            "-o",
-            &raw_o_str,
-        ],
-    )?;
-    run_cmd(
-        &wasm_ld_path,
-        &[
-            "--import-memory",
-            "--no-entry",
-            "--export-dynamic",
-            &raw_o_str,
-            "-o",
-            &raw_w_str,
-        ],
-    )?;
-    let raw_wasm_bytes = std::fs::metadata(&raw_wasm).map(|m| m.len()).unwrap_or(0);
+
+    // 1. Optional raw baseline (-O0, no LTO) for size comparison.
+    let raw_wasm_bytes = if no_baseline {
+        0
+    } else {
+        let raw_o_str = raw_obj.to_string_lossy().to_string();
+        let raw_w_str = raw_wasm.to_string_lossy().to_string();
+        run_cmd(
+            &clang_path,
+            &[
+                "--target=wasm32-unknown-unknown",
+                "-std=c99",
+                "-O0",
+                "-Wno-unused-label",
+                "-Wno-unused-variable",
+                "-Wno-unused-function",
+                "-c",
+                &c_str,
+                "-o",
+                &raw_o_str,
+            ],
+        )?;
+        run_cmd(
+            &wasm_ld_path,
+            &[
+                "--import-memory",
+                "--no-entry",
+                "--export-dynamic",
+                &raw_o_str,
+                "-o",
+                &raw_w_str,
+            ],
+        )?;
+        std::fs::metadata(&raw_wasm).map(|m| m.len()).unwrap_or(0)
+    };
 
     // 2. Max-opt Clang compile with full LTO bitcode output.
     let lto_o_str = lto_obj.to_string_lossy().to_string();
@@ -202,8 +207,10 @@ pub fn compile_c_to_wasm(
     let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
 
     if !keep_intermediates {
-        let _ = std::fs::remove_file(&raw_obj);
-        let _ = std::fs::remove_file(&raw_wasm);
+        if !no_baseline {
+            let _ = std::fs::remove_file(&raw_obj);
+            let _ = std::fs::remove_file(&raw_wasm);
+        }
         let _ = std::fs::remove_file(&lto_obj);
         let _ = std::fs::remove_file(&lto_wasm);
     }

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "os": "win98",
+  "binary": "GDI.EXE",
+  "guestPath": "WINDOWS/SYSTEM/GDI.EXE",
+  "sourceKind": "vext-fat16-cached",
+  "sourcePacks": [
+    "gdi.vpack.br",
+    "progman.vpack.br",
+    "win98-base-000.vpack.br"
+  ],
+  "extractedPath": "/home/dev/.cache/vibeos-legacy-pe/win98/GDI.EXE",
+  "size": 345584,
+  "sha256": "cc6c5c227108e7ace5ce72b42f810f718ce8c2413acda9edfe5a6c946678a16f",
+  "format": "NE",
+  "header": {
+    "neOffset": 1024,
+    "linkerVersion": "5.60",
+    "flags": "0x8301",
+    "isLibrary": true,
+    "targetOs": 2,
+    "exeFlags": "0x0",
+    "expectedWinVer": "0x400",
+    "entryPoint": "b:2795",
+    "initialStack": "0:0",
+    "segmentCount": 47,
+    "moduleRefCount": 1,
+    "moduleName": "GDI",
+    "importedModules": [
+      "KERNEL"
+    ]
+  },
+  "generatedAt": "2026-12-26T05:33:40.417Z"
+}
