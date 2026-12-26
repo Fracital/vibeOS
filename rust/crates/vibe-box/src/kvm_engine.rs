@@ -1062,9 +1062,14 @@ impl KvmEngine {
 				reserved: 0,
 				value: c.sys.xcr0 | 1,
 			};
-			if let Err(e) = self.kvm.set_xcrs(&xcrs) {
-				eprintln!("[kvm] optional xcr0 sync skipped (xcr0={:#x}): {e}", c.sys.xcr0);
-			}
+			self.kvm
+				.set_xcrs(&xcrs)
+				.map_err(|e| format!("failed to restore xcr0={:#x}: {e}", c.sys.xcr0))?;
+		} else if c.sys.xcr0 > 1 {
+			return Err(format!(
+				"cannot restore xcr0={:#x}: KVM_CAP_XCRS is unavailable",
+				c.sys.xcr0
+			));
 		}
 
 		let regs = abi::KvmRegs {
@@ -1703,11 +1708,16 @@ impl KvmEngine {
 			kvm_to_fpu(&kfpu, &mut c.fpu);
 		}
 		if self.kvm.has_xcrs() {
-			if let Ok(xcrs) = self.kvm.get_xcrs() {
-				let n = (xcrs.nr_xcrs as usize).min(abi::KVM_MAX_XCRS);
-				if let Some(xcr0) = xcrs.xcrs[..n].iter().find(|e| e.xcr == 0) {
-					c.sys.xcr0 = xcr0.value;
-				}
+			let xcrs = self.kvm.get_xcrs().map_err(|e| {
+				eprintln!("[kvm] failed to read xcrs: {e}");
+				format!("failed to read xcrs: {e}")
+			})?;
+			let n = (xcrs.nr_xcrs as usize).min(abi::KVM_MAX_XCRS);
+			if let Some(xcr0) = xcrs.xcrs[..n].iter().find(|e| e.xcr == 0) {
+				c.sys.xcr0 = xcr0.value;
+			} else {
+				eprintln!("[kvm] KVM_GET_XCRS response missing XCR0 (nr_xcrs={})", xcrs.nr_xcrs);
+				return Err("KVM_GET_XCRS response missing XCR0".to_string());
 			}
 		}
 		self.sync_hyperv_msrs_from_kvm();
@@ -1768,6 +1778,51 @@ impl KvmEngine {
 			}
 		}
 		out
+	}
+
+	fn handle_vmware_backdoor(&mut self) -> Option<u32> {
+		let mut kregs = self.kvm.get_regs().ok()?;
+		if mouse_trace_enabled() {
+			eprintln!(
+				"[kvm-mouse-trace] vmmouse IN/OUT port=0x{:x} eax=0x{:08x} ebx=0x{:08x} ecx=0x{:08x} rip=0x{:x}",
+				kregs.rdx & 0xFFFF,
+				kregs.rax as u32,
+				kregs.rbx as u32,
+				kregs.rcx as u32,
+				kregs.rip
+			);
+		}
+		if kregs.rax as u32 != 0x564D_5868 {
+			return None;
+		}
+		let mut regs = [
+			kregs.rax as u32,
+			kregs.rbx as u32,
+			kregs.rcx as u32,
+			kregs.rdx as u32,
+			kregs.rsi as u32,
+			kregs.rdi as u32,
+		];
+		if !self.m.board.hw.vmware_backdoor(&mut regs) {
+			if mouse_trace_enabled() {
+				eprintln!("[kvm-mouse-trace] vmmouse rejected cmd=0x{:x}", regs[2] & 0xFFFF);
+			}
+			return None;
+		}
+		if mouse_trace_enabled() {
+			eprintln!(
+				"[kvm-mouse-trace] vmmouse out eax=0x{:08x} ebx=0x{:08x} ecx=0x{:08x} edx=0x{:08x}",
+				regs[0], regs[1], regs[2], regs[3]
+			);
+		}
+		kregs.rax = regs[0] as u64;
+		kregs.rbx = regs[1] as u64;
+		kregs.rcx = regs[2] as u64;
+		kregs.rdx = regs[3] as u64;
+		kregs.rsi = regs[4] as u64;
+		kregs.rdi = regs[5] as u64;
+		let _ = self.kvm.set_regs(&kregs);
+		Some(regs[0])
 	}
 
 	fn handle_bios_cb_exit(&mut self) {
@@ -1850,6 +1905,17 @@ impl KvmEngine {
 				let trace = self.io_trace_enabled
 					&& self.io_trace_logged < 20
 					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
+				if matches!(port, 0x5658 | 0x5659) && mouse_trace_enabled() {
+					eprintln!("[kvm-mouse-trace] IoIn port=0x{port:x} unit={unit} count={count}");
+				}
+				if matches!(port, 0x5658 | 0x5659) && count == 1 && unit == 4 {
+					if let Some(eax) = self.handle_vmware_backdoor() {
+						if let Some(buf) = self.kvm.run_io_data_mut(data_offset, 4) {
+							buf.copy_from_slice(&eax.to_le_bytes());
+						}
+						return false;
+					}
+				}
 				if !trace && count == 1 {
 					if port == 0x608 && unit == 4 {
 						self.sync_acpi_pm_clock();
@@ -1960,6 +2026,14 @@ impl KvmEngine {
 				let unit = (size as usize).clamp(1, 4);
 				let max_bytes = (64 * 1024 / unit) * unit;
 				let total = unit.saturating_mul(count as usize).min(max_bytes);
+				if matches!(port, 0x5658 | 0x5659) && mouse_trace_enabled() {
+					eprintln!("[kvm-mouse-trace] IoOut port=0x{port:x} unit={unit} count={count}");
+				}
+				if matches!(port, 0x5658 | 0x5659) && count == 1 && unit == 4 {
+					if self.handle_vmware_backdoor().is_some() {
+						return false;
+					}
+				}
 				let trace = self.io_trace_enabled
 					&& self.io_trace_logged < 20
 					&& matches!(port, 0x608..=0x60B | 0x60 | 0x64 | 0x1f6 | 0x1f7);
@@ -3182,7 +3256,11 @@ impl Engine for KvmEngine {
 	}
 
 	fn text_screen(&mut self) -> String {
-		self.m.text_screen()
+		if self.m.board.hw.vga.is_text_mode() && !self.m.board.hw.svga.is_enabled() {
+			self.m.text_screen()
+		} else {
+			String::new()
+		}
 	}
 
 	fn save(&mut self) -> Option<Vec<u8>> {
