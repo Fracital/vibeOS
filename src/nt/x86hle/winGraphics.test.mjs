@@ -814,6 +814,11 @@ function makeFakeWebGL2Factory() {
 				deletedPrograms.push(p);
 				programs.delete(p);
 			},
+			createVertexArray() {
+				return { id: nextObj++, ctxId: id };
+			},
+			deleteVertexArray() {},
+			bindVertexArray() {},
 			attachShader(p, s) {
 				if (p && s && s.ctxId === p.ctxId) p.attached.push(s);
 			},
@@ -1146,6 +1151,82 @@ test('exportWglState/importWglState replays headless shaders under exact IDs (0x
 		assert.equal(stats?.active, true);
 		assert.deepEqual(stats?.shaderCompileErrors, []);
 		assert.deepEqual(stats?.programLinkErrors, []);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
+
+test('wglShareLists merges oldBridge shaders, programs, vaos, and nextId into ctx1 before disposing', async () => {
+	const { setWebGL2ContextFactory } = await import('./webgl2Bridge.ts');
+	const { factory, instances } = makeFakeWebGL2Factory();
+	setWebGL2ContextFactory(factory);
+	try {
+		const mem = new GuestMemory();
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry(mem);
+		const gfx = new Win32GraphicsEngine(imports, {
+			defaultWidth: 320,
+			defaultHeight: 240,
+		});
+		const readArg = (c, i) => mem.readU32((c.regs[4] + 4 + i * 4) >>> 0) >>> 0;
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		const callGl = (fn, args = []) => {
+			for (let i = args.length - 1; i >= 0; i--) {
+				cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+				mem.writeU32(cpu.regs[4], args[i] >>> 0);
+			}
+			cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+			mem.writeU32(cpu.regs[4], 0xdeadbeef);
+			gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {});
+			return cpu.regs[0] >>> 0;
+		};
+
+		const ctx1 = callGl('wglCreateContext', [0x101]);
+		const ctx2 = callGl('wglCreateContext', [0x102]);
+		assert.equal(instances.length, 2);
+
+		// ctx1 allocates low IDs (1, 2)
+		callGl('wglMakeCurrent', [0x101, ctx1]);
+		const sh1 = callGl('glCreateShader', [0x8b31]);
+		const prog1 = callGl('glCreateProgram', []);
+		assert.ok(sh1 > 0 && prog1 > sh1);
+
+		// ctx2 advances past ctx1's nextId and creates shaders, a linked program, and a VAO
+		callGl('wglMakeCurrent', [0x102, ctx2]);
+		for (let i = 0; i < 4; i++) {
+			callGl('glCreateShader', [0x8b31]);
+		}
+		const vs2 = callGl('glCreateShader', [0x8b31]);
+		const fs2 = callGl('glCreateShader', [0x8b30]);
+		const prog2 = callGl('glCreateProgram', []);
+		assert.ok(prog2 > prog1, `expected prog2 (${prog2}) > prog1 (${prog1})`);
+		callGl('glAttachShader', [prog2, vs2]);
+		callGl('glAttachShader', [prog2, fs2]);
+		callGl('glLinkProgram', [prog2]);
+		const vaoBuf = 0x0030_0000;
+		mem.writeU32(vaoBuf, 0);
+		callGl('glGenVertexArrays', [1, vaoBuf]);
+		const vao2 = mem.readU32(vaoBuf) >>> 0;
+		assert.ok(vao2 > prog2);
+
+		assert.equal(callGl('wglShareLists', [ctx1, ctx2]), 1);
+		assert.ok(instances[1].deletedPrograms.length >= 1, 'old ctx2 bridge should be disposed after merge');
+
+		// ctx1 and ctx2 now share the merged bridge containing objects from both contexts
+		assert.equal(callGl('glIsShader', [sh1]), 1, 'ctx1 shader should survive merge');
+		assert.equal(callGl('glIsProgram', [prog1]), 1, 'ctx1 program should survive merge');
+		assert.equal(callGl('glIsShader', [vs2]), 1, 'ctx2 vertex shader should be merged under exact ID');
+		assert.equal(callGl('glIsShader', [fs2]), 1, 'ctx2 fragment shader should be merged under exact ID');
+		assert.equal(callGl('glIsProgram', [prog2]), 1, 'ctx2 program should be merged under exact ID');
+		assert.equal(callGl('glIsVertexArray', [vao2]), 1, 'ctx2 VAO should be merged under exact ID');
+
+		// New allocations must continue past merged nextId (no collisions with prog2 / vao2)
+		const nextProg = callGl('glCreateProgram', []);
+		assert.ok(nextProg > vao2, `expected nextProg (${nextProg}) > vao2 (${vao2})`);
 	} finally {
 		setWebGL2ContextFactory(null);
 	}

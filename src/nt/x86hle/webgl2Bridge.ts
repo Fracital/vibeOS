@@ -570,6 +570,8 @@ export class WebGL2OpenGLBridge {
 	private readonly mappedBuffers = new Map<number, MappedBufferRecord>();
 
 	private readonly textures = new Map<number, WebGLTexture>();
+	private readonly allocatedTextures = new Set<number>();
+	private readonly boundTextures = new Map<number, number>();
 	private readonly framebuffers = new Map<number, WebGLFramebuffer>();
 	private readonly renderbuffers = new Map<number, WebGLRenderbuffer>();
 	private readonly shaders = new Map<number, ShaderRecord>();
@@ -840,6 +842,8 @@ export class WebGL2OpenGLBridge {
 			gl.deleteTexture?.(tex);
 		}
 		this.textures.clear();
+		this.allocatedTextures.clear();
+		this.boundTextures.clear();
 		for (const buf of this.buffers.values()) {
 			gl.deleteBuffer?.(buf);
 		}
@@ -989,6 +993,95 @@ export class WebGL2OpenGLBridge {
 
 	private allocId(): number {
 		return this.nextId++;
+	}
+
+	private trackAllocatedId(id: number): void {
+		const v = id >>> 0;
+		if (v >= this.nextId) this.nextId = v + 1;
+	}
+
+	private ensureTexture(id: number): WebGLTexture | null {
+		if (id === 0) return null;
+		let tex = this.textures.get(id) ?? null;
+		if (!tex && typeof this.gl.createTexture === 'function') {
+			const created = this.gl.createTexture();
+			if (created) {
+				this.textures.set(id, created);
+				this.trackAllocatedId(id);
+				tex = created;
+			}
+		}
+		return tex;
+	}
+
+	private ensureFramebuffer(id: number): WebGLFramebuffer | null {
+		if (id === 0) return null;
+		let fbo = this.framebuffers.get(id) ?? null;
+		if (!fbo && typeof this.gl.createFramebuffer === 'function') {
+			const created = this.gl.createFramebuffer();
+			if (created) {
+				this.framebuffers.set(id, created);
+				this.trackAllocatedId(id);
+				fbo = created;
+			}
+		}
+		return fbo;
+	}
+
+	private ensureRenderbuffer(id: number): WebGLRenderbuffer | null {
+		if (id === 0) return null;
+		let rb = this.renderbuffers.get(id) ?? null;
+		if (!rb && typeof this.gl.createRenderbuffer === 'function') {
+			const created = this.gl.createRenderbuffer();
+			if (created) {
+				this.renderbuffers.set(id, created);
+				this.trackAllocatedId(id);
+				rb = created;
+			}
+		}
+		return rb;
+	}
+
+	private ensureBuffer(id: number): WebGLBuffer | null {
+		if (id === 0) return null;
+		let buf = this.buffers.get(id) ?? null;
+		if (!buf && typeof this.gl.createBuffer === 'function') {
+			const created = this.gl.createBuffer();
+			if (created) {
+				this.buffers.set(id, created);
+				this.trackAllocatedId(id);
+				buf = created;
+			}
+		}
+		return buf;
+	}
+
+	private ensureVao(id: number): WebGLVertexArrayObject | null {
+		if (id === 0) return null;
+		let vao = this.vaos.get(id) ?? null;
+		if (!vao && typeof this.gl.createVertexArray === 'function') {
+			const created = this.gl.createVertexArray();
+			if (created) {
+				this.vaos.set(id, created);
+				this.trackAllocatedId(id);
+				vao = created;
+			}
+		}
+		return vao;
+	}
+
+	private ensureSampler(id: number): WebGLSampler | null {
+		if (id === 0) return null;
+		let s = this.samplers.get(id) ?? null;
+		if (!s && typeof this.gl.createSampler === 'function') {
+			const created = this.gl.createSampler();
+			if (created) {
+				this.samplers.set(id, created);
+				this.trackAllocatedId(id);
+				s = created;
+			}
+		}
+		return s;
 	}
 
 	private getUniformLocationObj(locId: number): WebGLUniformLocation | null {
@@ -1979,7 +2072,7 @@ export class WebGL2OpenGLBridge {
 					}
 				}
 				if (prevTarget === 0) this.bufferTargets.set(id, target);
-				gl.bindBuffer(target, this.buffers.get(id) ?? null);
+				gl.bindBuffer(target, this.ensureBuffer(id));
 				this.logGlError(`bindBuf(t=0x${target.toString(16)},id=${id},prevT=0x${prevTarget.toString(16)})`);
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -1989,7 +2082,7 @@ export class WebGL2OpenGLBridge {
 				const index = readArg(cpu, 1) >>> 0;
 				const id = readArg(cpu, 2) >>> 0;
 				this.boundBuffers.set(target, id);
-				gl.bindBufferBase(target, index, id !== 0 ? this.buffers.get(id) ?? null : null);
+				gl.bindBufferBase(target, index, this.ensureBuffer(id));
 				returnStdcall(cpu, 0, 3);
 				return true;
 			}
@@ -2001,7 +2094,7 @@ export class WebGL2OpenGLBridge {
 				const size = readArg(cpu, 4) | 0;
 				this.boundBuffers.set(target, id);
 				const bufSize = this.bufferSizes.get(id) ?? -1;
-				gl.bindBufferRange(target, index, id !== 0 ? this.buffers.get(id) ?? null : null, offset, size);
+				gl.bindBufferRange(target, index, this.ensureBuffer(id), offset, size);
 				this.logGlError(`bindBufRange(t=0x${target.toString(16)},idx=${index},id=${id},bufSz=${bufSize},off=${offset},sz=${size})`);
 				returnStdcall(cpu, 0, 5);
 				return true;
@@ -2144,7 +2237,7 @@ export class WebGL2OpenGLBridge {
 			case 'glBindVertexArray': {
 				const id = readArg(cpu, 0) >>> 0;
 				this.boundVao = id;
-				gl.bindVertexArray(id !== 0 ? this.vaos.get(id) ?? null : null);
+				gl.bindVertexArray(this.ensureVao(id));
 				returnStdcall(cpu, 0, 1);
 				return true;
 			}
@@ -2247,6 +2340,7 @@ export class WebGL2OpenGLBridge {
 						if (tex) {
 							gl.deleteTexture(tex);
 							this.textures.delete(id);
+							this.allocatedTextures.delete(id);
 						}
 					}
 				}
@@ -2261,7 +2355,8 @@ export class WebGL2OpenGLBridge {
 				let target = readArg(cpu, 0) >>> 0;
 				if (target === GL_TEXTURE_2D_MULTISAMPLE) target = GL_TEXTURE_2D;
 				const id = readArg(cpu, 1) >>> 0;
-				gl.bindTexture(target, id !== 0 ? this.textures.get(id) ?? null : null);
+				this.boundTextures.set(target, id);
+				gl.bindTexture(target, this.ensureTexture(id));
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
@@ -2292,6 +2387,9 @@ export class WebGL2OpenGLBridge {
 					type = GL_UNSIGNED_BYTE;
 				}
 				gl.texImage2D(target, level, internalFormat, width, height, border, format, type, conv.data);
+				const bindTarget = target >= 0x8515 && target <= 0x851a ? 0x8513 : target;
+				const texId = this.boundTextures.get(bindTarget) ?? 0;
+				if (texId !== 0) this.allocatedTextures.add(texId);
 				this.logGlError(`texImage2D(t=0x${target.toString(16)},lv=${level},ifmt=0x${internalFormat.toString(16)},${width}x${height},fmt=0x${format.toString(16)},ty=0x${type.toString(16)})`);
 				returnStdcall(cpu, 0, 9);
 				return true;
@@ -2309,11 +2407,31 @@ export class WebGL2OpenGLBridge {
 				const pixels = readArg(cpu, 8) >>> 0;
 				const conv = convertTexturePixels(mem, pixels, width, height, 1, rawFormat, type);
 				if (conv.data) {
+					const bindTarget = target >= 0x8515 && target <= 0x851a ? 0x8513 : target;
+					const texId = this.boundTextures.get(bindTarget) ?? 0;
 					const hasPs = typeof gl.pixelStorei === 'function';
 					const prevAlign = hasPs ? (gl.getParameter(gl.UNPACK_ALIGNMENT) as number) : 1;
-					if (hasPs && prevAlign !== 1) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+					const prevRowLen = hasPs ? (gl.getParameter(gl.UNPACK_ROW_LENGTH) as number) : 0;
+					const prevSkipPixels = hasPs ? (gl.getParameter(gl.UNPACK_SKIP_PIXELS) as number) : 0;
+					const prevSkipRows = hasPs ? (gl.getParameter(gl.UNPACK_SKIP_ROWS) as number) : 0;
+					if (hasPs) {
+						if (prevAlign !== 1) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+						if (prevRowLen) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+						if (prevSkipPixels) gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+						if (prevSkipRows) gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+					}
+					if (texId !== 0 && !this.allocatedTextures.has(texId) && xoffset >= 0 && yoffset >= 0 && width > 0 && height > 0) {
+						const initInternal = mapInternalFormat(conv.format, conv.format, type);
+						gl.texImage2D(target, level, initInternal, xoffset + width, yoffset + height, 0, conv.format, type, null);
+						this.allocatedTextures.add(texId);
+					}
 					gl.texSubImage2D(target, level, xoffset, yoffset, width, height, conv.format, type, conv.data);
-					if (hasPs && prevAlign !== 1) gl.pixelStorei(gl.UNPACK_ALIGNMENT, prevAlign);
+					if (hasPs) {
+						if (prevAlign !== 1) gl.pixelStorei(gl.UNPACK_ALIGNMENT, prevAlign);
+						if (prevRowLen) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, prevRowLen);
+						if (prevSkipPixels) gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, prevSkipPixels);
+						if (prevSkipRows) gl.pixelStorei(gl.UNPACK_SKIP_ROWS, prevSkipRows);
+					}
 					this.logGlError(`texSub2D(t=0x${target.toString(16)},lv=${level},${width}x${height},fmt=0x${conv.format.toString(16)},ty=0x${type.toString(16)})`);
 				}
 				returnStdcall(cpu, 0, 9);
@@ -2394,6 +2512,9 @@ export class WebGL2OpenGLBridge {
 				const width = readArg(cpu, 3) | 0;
 				const height = readArg(cpu, 4) | 0;
 				gl.texStorage2D(target, levels, internalFormat, width, height);
+				const bindTarget = target >= 0x8515 && target <= 0x851a ? 0x8513 : target;
+				const texId = this.boundTextures.get(bindTarget) ?? 0;
+				if (texId !== 0) this.allocatedTextures.add(texId);
 				this.logGlError(`texStorage2D(t=0x${target.toString(16)},lv=${levels},fmt=0x${internalFormat.toString(16)},${width}x${height})`);
 				returnStdcall(cpu, 0, 5);
 				return true;
@@ -2495,7 +2616,7 @@ export class WebGL2OpenGLBridge {
 			case 'glBindSampler': {
 				const unit = readArg(cpu, 0) >>> 0;
 				const id = readArg(cpu, 1) >>> 0;
-				gl.bindSampler(unit, id !== 0 ? this.samplers.get(id) ?? null : null);
+				gl.bindSampler(unit, this.ensureSampler(id));
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
@@ -2553,8 +2674,9 @@ export class WebGL2OpenGLBridge {
 					this.boundReadFbo = id;
 				}
 				const hasFbo = id === 0 || this.framebuffers.has(id);
-				gl.bindFramebuffer(target, id !== 0 ? this.framebuffers.get(id) ?? null : null);
-				this.logFrameDebug(`bindFbo(0x${target.toString(16)},${id},known=${+hasFbo})`);
+				const fbo = this.ensureFramebuffer(id);
+				gl.bindFramebuffer(target, fbo);
+				this.logFrameDebug(`bindFbo(0x${target.toString(16)},${id},known=${+hasFbo}${!hasFbo && fbo ? ',created=1' : ''})`);
 				this.logGlError(`bindFbo(0x${target.toString(16)},${id},known=${+hasFbo})`);
 				returnStdcall(cpu, 0, 2);
 				return true;
@@ -2582,7 +2704,7 @@ export class WebGL2OpenGLBridge {
 					fbTarget,
 					attachment,
 					texTarget,
-					texId !== 0 ? this.textures.get(texId) ?? null : null,
+					this.ensureTexture(texId),
 					level,
 				);
 				this.logGlError(`fbTex2D(att=0x${attachment.toString(16)},t=0x${texTarget.toString(16)},tex=${texId},lvl=${level})`);
@@ -2598,7 +2720,7 @@ export class WebGL2OpenGLBridge {
 				gl.framebufferTextureLayer(
 					fbTarget,
 					attachment,
-					texId !== 0 ? this.textures.get(texId) ?? null : null,
+					this.ensureTexture(texId),
 					level,
 					layer,
 				);
@@ -2615,7 +2737,7 @@ export class WebGL2OpenGLBridge {
 					fbTarget,
 					attachment,
 					rbTarget,
-					rbId !== 0 ? this.renderbuffers.get(rbId) ?? null : null,
+					this.ensureRenderbuffer(rbId),
 				);
 				this.logGlError(`fbRb(att=0x${attachment.toString(16)},rb=${rbId})`);
 				returnStdcall(cpu, 0, 4);
@@ -2707,7 +2829,7 @@ export class WebGL2OpenGLBridge {
 			case 'glBindRenderbuffer': {
 				const target = readArg(cpu, 0) >>> 0;
 				const id = readArg(cpu, 1) >>> 0;
-				gl.bindRenderbuffer(target, id !== 0 ? this.renderbuffers.get(id) ?? null : null);
+				gl.bindRenderbuffer(target, this.ensureRenderbuffer(id));
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}

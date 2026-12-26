@@ -32,6 +32,7 @@ export interface DriverWasmExports {
 const WASM_PAGE_SIZE = 65536;
 const DEFAULT_INITIAL_PAGES = 128; // 8 MiB persistent arena
 const STRIP_PIXELS = 16384; // 64 KiB strip for L2-cache-resident in-place 32bpp transforms
+const PLANAR_LUT_RESERVE_BYTES = 3072; // 1024 B SPREAD[256] + 2048 B pal2[256]
 
 const OP = {
 	TYPE_I32: 0x7F,
@@ -822,24 +823,50 @@ export class DriverWasmAccelerator {
 		this.u32 = new Uint32Array(this.cachedBuffer);
 	}
 
+	invalidatePlanarLut(): void {
+		this.planarLutBaseOff = -1;
+		this.planarPal2Valid = false;
+	}
+
+	private maybeInvalidatePlanarLut(dstOff: number, byteLen: number): void {
+		if (this.planarLutBaseOff < 0 || byteLen <= 0) return;
+		const dstStart = dstOff >>> 0;
+		const dstEnd = dstStart + byteLen;
+		const lutStart = this.planarLutBaseOff;
+		const lutEnd = lutStart + PLANAR_LUT_RESERVE_BYTES;
+		if (dstEnd > lutStart && dstStart < lutEnd) {
+			this.invalidatePlanarLut();
+		}
+	}
+
 	ensureCapacity(byteLength: number): void {
+		if (this.cachedBuffer !== this.memory.buffer) {
+			this.cachedBuffer = this.memory.buffer;
+			this.u8 = new Uint8Array(this.cachedBuffer);
+			this.u32 = new Uint32Array(this.cachedBuffer);
+			this.invalidatePlanarLut();
+		}
 		if (byteLength <= this.cachedBuffer.byteLength) return;
 		const neededPages = Math.ceil((byteLength - this.cachedBuffer.byteLength) / WASM_PAGE_SIZE);
 		this.memory.grow(neededPages);
 		this.cachedBuffer = this.memory.buffer;
 		this.u8 = new Uint8Array(this.cachedBuffer);
 		this.u32 = new Uint32Array(this.cachedBuffer);
+		this.invalidatePlanarLut();
 	}
 
 	svgaBlit32(srcOff: number, dstOff: number, count: number): void {
+		if (count > 0) this.maybeInvalidatePlanarLut(dstOff, count * 4);
 		this.exports.svgaBlit32(srcOff, dstOff, count);
 	}
 
 	svgaBlit16(srcOff: number, dstOff: number, count: number): void {
+		if (count > 0) this.maybeInvalidatePlanarLut(dstOff, count * 4);
 		this.exports.svgaBlit16(srcOff, dstOff, count);
 	}
 
 	svgaBlit24(srcOff: number, dstOff: number, count: number): void {
+		if (count > 0) this.maybeInvalidatePlanarLut(dstOff, count * 4);
 		this.exports.svgaBlit24(srcOff, dstOff, count);
 	}
 
@@ -852,10 +879,12 @@ export class DriverWasmAccelerator {
 		dstOff: number,
 		byteCount: number,
 	): void {
+		if (byteCount > 0) this.maybeInvalidatePlanarLut(dstOff, byteCount * 32);
 		this.exports.vgaBlitPlanar4(plane0Off, plane1Off, plane2Off, plane3Off, palOff, dstOff, byteCount);
 	}
 
 	vgaBlitPal8(srcOff: number, palOff: number, dstOff: number, count: number): void {
+		if (count > 0) this.maybeInvalidatePlanarLut(dstOff, count * 4);
 		this.exports.vgaBlitPal8(srcOff, palOff, dstOff, count);
 	}
 
@@ -1009,12 +1038,11 @@ export class DriverWasmAccelerator {
 		const p3Off = p2Off + planeStride;
 		const dstOff = p3Off + planeStride;
 		const pixelCount = byteCount * 8;
-		const lutReserveBytes = 3072; // 1024 B SPREAD[256] + 2048 B pal2[256]
-		this.ensureCapacity(dstOff + pixelCount * 4 + lutReserveBytes);
+		this.ensureCapacity(dstOff + pixelCount * 4 + PLANAR_LUT_RESERVE_BYTES);
 
 		const arena8 = this.u8;
 		const arena32 = this.u32;
-		const spreadOff = (this.cachedBuffer.byteLength - lutReserveBytes) & ~15;
+		const spreadOff = (this.cachedBuffer.byteLength - PLANAR_LUT_RESERVE_BYTES) & ~15;
 		const pal2Off = spreadOff + 1024;
 
 		if (this.planarLutBaseOff !== spreadOff) {

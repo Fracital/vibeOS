@@ -3287,8 +3287,68 @@ export class Win32GraphicsEngine {
 				if (ctx1 !== ctx2) {
 					if (ctx1.webgl2 && ctx1.webgl2 !== ctx2.webgl2) {
 						const oldBridge = ctx2.webgl2;
+						let nextObj = Math.max(ctx1.nextGlObjectId, ctx2.nextGlObjectId);
+						if (oldBridge) {
+							const primaryState = ctx1.webgl2.exportWglState();
+							const oldState = oldBridge.exportWglState();
+							const shadersById = new Map<number, WglShaderSnapshot>();
+							for (const s of primaryState.shaders) {
+								const id = s.id >>> 0;
+								if (id !== 0) shadersById.set(id, s);
+							}
+							let hasNewEntries = false;
+							for (const s of oldState.shaders) {
+								const id = s.id >>> 0;
+								if (id !== 0 && !shadersById.has(id)) {
+									shadersById.set(id, s);
+									hasNewEntries = true;
+								}
+							}
+							const programsById = new Map<number, WglProgramSnapshot>();
+							for (const p of primaryState.programs) {
+								const id = p.id >>> 0;
+								if (id !== 0) programsById.set(id, p);
+							}
+							for (const p of oldState.programs) {
+								const id = p.id >>> 0;
+								if (id !== 0 && !programsById.has(id)) {
+									programsById.set(id, p);
+									hasNewEntries = true;
+								}
+							}
+							const vaoSet = new Set<number>();
+							for (const rawId of primaryState.vaos) {
+								const id = rawId >>> 0;
+								if (id !== 0) vaoSet.add(id);
+							}
+							for (const rawId of oldState.vaos) {
+								const id = rawId >>> 0;
+								if (id !== 0 && !vaoSet.has(id)) {
+									vaoSet.add(id);
+									hasNewEntries = true;
+								}
+							}
+							const mergedNextId = Math.max(
+								primaryState.nextId >>> 0,
+								oldState.nextId >>> 0,
+								nextObj,
+							);
+							if ((oldState.nextId >>> 0) > (primaryState.nextId >>> 0)) {
+								hasNewEntries = true;
+							}
+							if (hasNewEntries) {
+								const mergedState: WglBridgeStateSnapshot = {
+									nextId: mergedNextId,
+									shaders: Array.from(shadersById.values()),
+									programs: Array.from(programsById.values()),
+									vaos: Array.from(vaoSet.values()),
+									boundVao: (primaryState.boundVao >>> 0) || (oldState.boundVao >>> 0),
+								};
+								ctx1.webgl2.importWglState(mergedState);
+							}
+							nextObj = Math.max(nextObj, mergedNextId);
+						}
 						ctx2.webgl2 = ctx1.webgl2;
-						const nextObj = Math.max(ctx1.nextGlObjectId, ctx2.nextGlObjectId);
 						ctx1.nextGlObjectId = nextObj;
 						ctx2.nextGlObjectId = nextObj;
 						if (oldBridge && !this.isBridgeReferenced(oldBridge, ctx2)) {

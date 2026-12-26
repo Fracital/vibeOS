@@ -25,6 +25,11 @@ function realpathSafe(p) {
 	}
 }
 
+function normalizePathForCompare(p) {
+	const resolved = realpathSafe(p);
+	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 function isExecutableFile(p) {
 	try {
 		if (!statSync(p).isFile()) return false;
@@ -45,6 +50,10 @@ function isVibeboxNodeShim(p) {
 		const bytesRead = readSync(fd, buf, 0, SHIM_PROBE_BYTES, 0);
 		if (bytesRead === 0) return false;
 		const head = buf.subarray(0, bytesRead).toString('utf8');
+		if (isWindowsCmdWrapper(p)) {
+			// Skip npm/pnpm/yarn/bun generated .cmd/.bat shims that invoke this JS launcher.
+			return /\bvibebox\.js\b/i.test(head);
+		}
 		if (!/^#![^\r\n]*\bnode\b/.test(head)) return false;
 		return head.includes('VIBEBOX_SHIM_DEPTH') || head.includes('resolveVibeboxBinary');
 	} catch {
@@ -82,18 +91,21 @@ function getShimDepth() {
 }
 
 function resolveVibeboxBinary() {
-	const selfPath = realpathSafe(fileURLToPath(import.meta.url));
+	const selfPath = normalizePathForCompare(fileURLToPath(import.meta.url));
 	const pathValue = process.env.PATH || '';
-	const dirs = pathValue.split(delimiter).filter(Boolean);
+	const dirs = pathValue
+		.split(delimiter)
+		.map((d) => (process.platform === 'win32' ? d.replace(/^"(.*)"$/, '$1') : d))
+		.filter(Boolean);
 	const names = process.platform === 'win32'
-		? ['vibebox.exe', 'vibebox.cmd', 'vibebox.bat', 'vibebox']
+		? ['vibebox.exe', 'vibebox.com', 'vibebox.cmd', 'vibebox.bat']
 		: ['vibebox'];
 
 	for (const dir of dirs) {
 		for (const name of names) {
 			const candidate = join(dir, name);
 			if (!isExecutableFile(candidate)) continue;
-			if (realpathSafe(candidate) === selfPath) continue;
+			if (normalizePathForCompare(candidate) === selfPath) continue;
 			if (isVibeboxNodeShim(candidate)) continue;
 			return candidate;
 		}
@@ -128,9 +140,13 @@ const spawnOptions = {
 
 if (isWindowsCmdWrapper(binaryPath)) {
 	try {
-		command = quoteCmdArg(binaryPath);
-		spawnArgs = args.map(quoteCmdArg);
-		spawnOptions.shell = true;
+		const quotedCmd = quoteCmdArg(binaryPath);
+		const quotedArgs = args.map(quoteCmdArg);
+		const cmdLine = [quotedCmd, ...quotedArgs].join(' ');
+		command = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+		spawnArgs = ['/d', '/s', '/c', `"${cmdLine}"`];
+		spawnOptions.shell = false;
+		spawnOptions.windowsVerbatimArguments = true;
 	} catch (err) {
 		console.error(`Refusing to run Windows command wrapper: ${err.message}`);
 		process.exit(1);

@@ -565,3 +565,42 @@ test('Benchmark: 1024x768x32 SVGA and 640x480 Planar VGA (JS vs WASM32)', () => 
 		`Expected WASM32 planar VGA renderRgba best round (${wasmVgaE2eBestMs.toFixed(2)}ms) to beat JS best round (${jsVgaE2eBestMs.toFixed(2)}ms)`,
 	);
 });
+
+test('Planar VGA LUT recovers cleanly after overlapping arena blit and external memory.grow()', () => {
+	const accel = createDriverWasm(32);
+	assert.ok(accel !== null);
+	const byteCount = 80;
+	const p0 = new Uint8Array(0x10000);
+	const p1 = new Uint8Array(0x10000);
+	const p2 = new Uint8Array(0x10000);
+	const p3 = new Uint8Array(0x10000);
+	fillPseudoRandom(p0, 0x111);
+	fillPseudoRandom(p1, 0x222);
+	fillPseudoRandom(p2, 0x333);
+	fillPseudoRandom(p3, 0x444);
+
+	const pal16 = new Uint32Array(16);
+	for (let i = 0; i < 16; i++) pal16[i] = (0xFF000000 | (i * 0x0F1113)) >>> 0;
+
+	const ref32 = new Uint32Array(byteCount * 8);
+	jsVgaBlitPlanar4(p0, p1, p2, p3, pal16, ref32, byteCount);
+
+	const out32 = new Uint32Array(byteCount * 8);
+	accel.blitVgaPlanar4Frame([p0, p1, p2, p3], 0, byteCount, pal16, out32);
+	assert.deepEqual(Array.from(out32), Array.from(ref32), 'initial blitVgaPlanar4Frame mismatch');
+
+	// Overwrite the top of the arena (where SPREAD/pal2 LUT resides) via svgaBlit32 wrapper.
+	const topLutOff = (accel.memory.buffer.byteLength - 3072) & ~15;
+	accel.u32.fill(0x12345678, 0, 1024);
+	accel.svgaBlit32(0, topLutOff, 768);
+
+	out32.fill(0);
+	accel.blitVgaPlanar4Frame([p0, p1, p2, p3], 0, byteCount, pal16, out32);
+	assert.deepEqual(Array.from(out32), Array.from(ref32), 'LUT was corrupted by overlapping svgaBlit32');
+
+	// Simulate an external memory.grow() detaching the cached ArrayBuffer.
+	accel.memory.grow(1);
+	out32.fill(0);
+	accel.blitVgaPlanar4Frame([p0, p1, p2, p3], 0, byteCount, pal16, out32);
+	assert.deepEqual(Array.from(out32), Array.from(ref32), 'LUT failed to recover after external memory.grow()');
+});

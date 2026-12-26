@@ -476,3 +476,108 @@ test('glBindBuffer recreates buffer on ARRAY<->ELEMENT_ARRAY transition and glGe
 		setWebGL2ContextFactory(null);
 	}
 });
+
+test('lazy restore-safe materialization for unknown FBO/texture/buffer/VAO/sampler and GL_RED texSubImage2D', () => {
+	const GL_FRAMEBUFFER = 0x8d40;
+	const GL_COLOR_ATTACHMENT0 = 0x8ce0;
+	const GL_TEXTURE_2D = 0x0de1;
+	const GL_RED = 0x1903;
+	const GL_R8 = 0x8229;
+	const GL_UNSIGNED_BYTE = 0x1401;
+	const GL_UNPACK_ALIGNMENT = 0x0cf5;
+	const GL_UNPACK_ROW_LENGTH = 0x0cf2;
+	const GL_UNPACK_SKIP_ROWS = 0x0cf3;
+	const GL_UNPACK_SKIP_PIXELS = 0x0cf4;
+
+	const calls = [];
+	const pixelStore = new Map([
+		[GL_UNPACK_ALIGNMENT, 4],
+		[GL_UNPACK_ROW_LENGTH, 16],
+		[GL_UNPACK_SKIP_ROWS, 2],
+		[GL_UNPACK_SKIP_PIXELS, 3],
+	]);
+	let fboSeq = 1;
+	let texSeq = 1;
+	const fakeGl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		MAX_SAMPLES: 0x8d57,
+		UNPACK_ALIGNMENT: GL_UNPACK_ALIGNMENT,
+		UNPACK_ROW_LENGTH: GL_UNPACK_ROW_LENGTH,
+		UNPACK_SKIP_ROWS: GL_UNPACK_SKIP_ROWS,
+		UNPACK_SKIP_PIXELS: GL_UNPACK_SKIP_PIXELS,
+		getParameter(p) {
+			if (p === 0x1f00) return 'V';
+			if (p === 0x1f01) return 'R';
+			if (pixelStore.has(p)) return pixelStore.get(p);
+			return 4;
+		},
+		pixelStorei(p, v) {
+			pixelStore.set(p, v);
+			calls.push(['pixelStorei', p, v]);
+		},
+		getError() { return 0; },
+		createFramebuffer() { const f = { fboObj: fboSeq++ }; calls.push(['createFramebuffer', f.fboObj]); return f; },
+		bindFramebuffer(t, f) { calls.push(['bindFramebuffer', t, f?.fboObj ?? 0]); },
+		drawBuffers(b) { calls.push(['drawBuffers', b]); },
+		createTexture() { const t = { texObj: texSeq++ }; calls.push(['createTexture', t.texObj]); return t; },
+		bindTexture(t, o) { calls.push(['bindTexture', t, o?.texObj ?? 0]); },
+		texImage2D(t, lv, ifmt, w, h, border, fmt, ty, data) {
+			calls.push(['texImage2D', t, lv, ifmt, w, h, fmt, ty, data]);
+		},
+		texSubImage2D(t, lv, xo, yo, w, h, fmt, ty, data) {
+			calls.push(['texSubImage2D', t, lv, xo, yo, w, h, fmt, ty, data.byteLength, pixelStore.get(GL_UNPACK_ALIGNMENT), pixelStore.get(GL_UNPACK_ROW_LENGTH), pixelStore.get(GL_UNPACK_SKIP_ROWS), pixelStore.get(GL_UNPACK_SKIP_PIXELS)]);
+		},
+		createProgram() { return {}; },
+	};
+	setWebGL2ContextFactory(() => ({ gl: fakeGl, canvas: { width: 16, height: 16 } }));
+	try {
+		const mem = new GuestMemory(8);
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry();
+		const gfx = new Win32GraphicsEngine(imports, { defaultWidth: 16, defaultHeight: 16 });
+		const { readArg, returnStdcall, callStdcall } = makeStdcallHelper(mem);
+		const dispatch = (fn, args = []) =>
+			callStdcall(cpu, () => gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {}), args);
+
+		const ctx = dispatch('wglCreateContext', [0x5005]);
+		dispatch('wglMakeCurrent', [0x5005, ctx]);
+
+		// Pre-restore FBO 487 must be lazily materialized instead of binding null
+		dispatch('glBindFramebuffer', [GL_FRAMEBUFFER, 487]);
+		assert.equal(dispatch('glIsFramebuffer', [487]), 1);
+		assert.ok(calls.some((c) => c[0] === 'bindFramebuffer' && c[1] === GL_FRAMEBUFFER && c[2] === 1));
+		const pBufs = mem.heapAlloc(4, true);
+		mem.writeU32(pBufs, GL_COLOR_ATTACHMENT0);
+		dispatch('glDrawBuffers', [1, pBufs]);
+		assert.deepEqual(calls.find((c) => c[0] === 'drawBuffers'), ['drawBuffers', [GL_COLOR_ATTACHMENT0]]);
+
+		// Subsequent created program ID must be strictly greater than 487
+		const newProg = dispatch('glCreateProgram', []);
+		assert.ok(newProg > 487, `Expected new program ID > 487, got ${newProg}`);
+
+		// Pre-restore GL_RED texture upload resets unpack state and allocates R8 storage before texSubImage2D
+		dispatch('glBindTexture', [GL_TEXTURE_2D, 300]);
+		assert.equal(dispatch('glIsTexture', [300]), 1);
+		const pPixels = mem.heapAlloc(2048, true);
+		mem.writeU8(pPixels, 0xab);
+		dispatch('glTexSubImage2D', [GL_TEXTURE_2D, 0, 0, 0, 2048, 1, GL_RED, GL_UNSIGNED_BYTE, pPixels]);
+		const initTex = calls.find((c) => c[0] === 'texImage2D');
+		assert.ok(initTex, 'expected lazy R8 allocation for unallocated pre-restore texture');
+		assert.equal(initTex[3], GL_R8);
+		assert.equal(initTex[4], 2048);
+		assert.equal(initTex[5], 1);
+		assert.equal(initTex[6], GL_RED);
+		assert.equal(initTex[8], null);
+		const subTex = calls.find((c) => c[0] === 'texSubImage2D');
+		assert.deepEqual(subTex.slice(9), [2048, 1, 0, 0, 0]);
+		// Previous unpack state must be restored afterwards
+		assert.equal(pixelStore.get(GL_UNPACK_ALIGNMENT), 4);
+		assert.equal(pixelStore.get(GL_UNPACK_ROW_LENGTH), 16);
+		assert.equal(pixelStore.get(GL_UNPACK_SKIP_ROWS), 2);
+		assert.equal(pixelStore.get(GL_UNPACK_SKIP_PIXELS), 3);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
