@@ -131,6 +131,54 @@ test('loadOsEraWasmWithFallback and initOptionalWinCeWasmModules handle missing 
 	assert.equal(optionalStatus.wince800, false);
 });
 
+test('loadOsEraWasmWithFallback rejects non-WASM HTML and corrupt responses and falls through to valid WASM', async () => {
+	const htmlBytes = new TextEncoder().encode('<!DOCTYPE html><html><body>404 Not Found</body></html>');
+	const badVersionWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x02, 0x00, 0x00, 0x00]);
+	const corruptWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff]);
+	const validWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+	const seen = [];
+
+	const loaded = await osWasmInit.loadOsEraWasmWithFallback('wince800', 'nk', {
+		fetchFn: async (url) => {
+			const s = String(url);
+			seen.push(s);
+			if (s === '/vibedos-wasm/vibe-wince800.wasm') {
+				return { ok: true, status: 200, async arrayBuffer() { return htmlBytes.buffer.slice(0); } };
+			}
+			if (s === '/vibedos-wasm/vibe-wince700.wasm') {
+				return { ok: true, status: 200, async arrayBuffer() { return badVersionWasm.buffer.slice(0); } };
+			}
+			if (s === '/vibedos-wasm/vibe-wince600.wasm') {
+				return { ok: true, status: 200, async arrayBuffer() { return corruptWasm.buffer.slice(0); } };
+			}
+			if (s === '/vibedos-wasm/vibe-wince500.wasm') {
+				return { ok: true, status: 200, async arrayBuffer() { return validWasm.buffer.slice(0); } };
+			}
+			return { ok: false, status: 404, async arrayBuffer() { return new ArrayBuffer(0); } };
+		},
+	});
+
+	assert.ok(loaded);
+	assert.equal(loaded.requestedEra, 'wince800');
+	assert.equal(loaded.resolvedEra, 'wince500');
+	assert.equal(loaded.url, '/vibedos-wasm/vibe-wince500.wasm');
+	assert.deepEqual(seen.slice(0, 4), [
+		'/vibedos-wasm/vibe-wince800.wasm',
+		'/vibedos-wasm/vibe-wince700.wasm',
+		'/vibedos-wasm/vibe-wince600.wasm',
+		'/vibedos-wasm/vibe-wince500.wasm',
+	]);
+
+	const allInvalid = await osWasmInit.loadOsEraWasmWithFallback('wince800', 'nk', {
+		fetchFn: async () => ({
+			ok: true,
+			status: 200,
+			async arrayBuffer() { return htmlBytes.buffer.slice(0); },
+		}),
+	});
+	assert.equal(allInvalid, null);
+});
+
 test('resolveOsAppRoute follows forwards/backwards compat chains across compiled directories', () => {
 	const w11Notepad = router.resolveOsAppRoute('notepad.exe', 'win11');
 	assert.equal(w11Notepad.mode, 'wasm');

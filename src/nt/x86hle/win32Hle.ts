@@ -48,7 +48,14 @@ import {
 	encodeTextMetric,
 	fontEngineReady,
 } from '../fontEngine';
-import { Win32AudioEngine, type OnAudioPlayCallback, type OnAudioStopCallback } from './audio';
+import {
+	TIME_CALLBACK_EVENT_PULSE,
+	TIME_CALLBACK_EVENT_SET,
+	TIME_CALLBACK_FUNCTION,
+	Win32AudioEngine,
+	type OnAudioPlayCallback,
+	type OnAudioStopCallback,
+} from './audio';
 import {
 	KEY_EVENT,
 	WINDOW_BUFFER_SIZE_EVENT,
@@ -7425,6 +7432,7 @@ export class Win32HleSubsystem {
 	// queued message, no control colors to query and no window to paint
 	private tryPeekMessageEmptySync(cpu: X86Cpu): boolean {
 		this.pumpExpiredTimers();
+		if (this.audio.getActiveTimerCount() > 0 && !this.pumpingMmTimers) return false;
 		const curTid = this.threads.getCurrentTid();
 		const hWndFilter = this.readArg(cpu, 1) >>> 0;
 		const wMsgFilterMin = this.readArg(cpu, 2) >>> 0;
@@ -16678,6 +16686,7 @@ export class Win32HleSubsystem {
 					this.mainSignaledEventGraceFrames = 0;
 				}
 				this.pumpExpiredTimers();
+				await this.pumpMultimediaCallbackTimers();
 				let qIdx = this.findQueuedMessageIndex(curTid, hWndFilter, wMsgFilterMin, wMsgFilterMax);
 				if (qIdx === -1) {
 					await this.queryPendingControlColors();
@@ -16747,6 +16756,7 @@ export class Win32HleSubsystem {
 					this.mainSignaledEventGraceFrames = 0;
 				}
 				this.pumpExpiredTimers();
+				await this.pumpMultimediaCallbackTimers();
 				let qIdx = this.findQueuedMessageIndex(curTid, hWndFilter, wMsgFilterMin, wMsgFilterMax);
 				if (qIdx === -1) {
 					await this.queryPendingControlColors();
@@ -24489,9 +24499,43 @@ export class Win32HleSubsystem {
 		return lastRet;
 	}
 
+	private pumpingMmTimers = false;
+
+	private async pumpMultimediaCallbackTimers(): Promise<void> {
+		if (this.pumpingMmTimers || this.audio.getActiveTimerCount() === 0) return;
+		const due = this.audio.drainDueTimers(Date.now() + this.virtualTimeOffsetMs, !this.callbacks.onInvokeStdcall);
+		if (due.length === 0) return;
+		this.pumpingMmTimers = true;
+		try {
+			for (const t of due) {
+				if (t.callbackType === TIME_CALLBACK_EVENT_SET) {
+					this.threads.setEvent(t.callback);
+				} else if (t.callbackType === TIME_CALLBACK_EVENT_PULSE) {
+					this.threads.setEvent(t.callback);
+					this.threads.resetEvent(t.callback);
+				} else if (t.callbackType === TIME_CALLBACK_FUNCTION && t.callback !== 0 && this.callbacks.onInvokeStdcall) {
+					await this.callbacks.onInvokeStdcall(t.callback, [t.id, 0, t.user, 0, 0]);
+				}
+			}
+		} finally {
+			this.pumpingMmTimers = false;
+		}
+	}
+
 	private pumpExpiredTimers(): void {
 		const realNow = Date.now();
 		const now = realNow + this.virtualTimeOffsetMs;
+		if (this.audio.getActiveTimerCount() > 0) {
+			const dueMmEvents = this.audio.drainDueTimers(now, true);
+			for (const t of dueMmEvents) {
+				if (t.callbackType === TIME_CALLBACK_EVENT_SET) {
+					this.threads.setEvent(t.callback);
+				} else if (t.callbackType === TIME_CALLBACK_EVENT_PULSE) {
+					this.threads.setEvent(t.callback);
+					this.threads.resetEvent(t.callback);
+				}
+			}
+		}
 		if (this.timers.size > 0) {
 			for (const timer of this.timers.values()) {
 				if (now >= timer.nextFireMs) {

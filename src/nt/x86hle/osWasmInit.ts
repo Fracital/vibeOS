@@ -343,6 +343,27 @@ export function resolveOsKernelWasmCandidates(era: OsEraId, moduleName = 'ntoskr
 	return out;
 }
 
+function isValidWasmBytes(bytes: ArrayBuffer): boolean {
+	if (bytes.byteLength < 8) return false;
+	const h = new Uint8Array(bytes, 0, 8);
+	if (
+		h[0] !== 0x00 ||
+		h[1] !== 0x61 ||
+		h[2] !== 0x73 ||
+		h[3] !== 0x6d ||
+		h[4] !== 0x01 ||
+		h[5] !== 0x00 ||
+		h[6] !== 0x00 ||
+		h[7] !== 0x00
+	) {
+		return false;
+	}
+	if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.validate === 'function') {
+		return WebAssembly.validate(bytes);
+	}
+	return true;
+}
+
 export async function loadOsEraWasmWithFallback(
 	era: OsEraId,
 	moduleName = 'ntoskrnl',
@@ -358,7 +379,7 @@ export async function loadOsEraWasmWithFallback(
 			const res = await doFetch(url);
 			if (!res || !res.ok) continue;
 			const bytes = await res.arrayBuffer();
-			if (bytes.byteLength < 8) continue;
+			if (!isValidWasmBytes(bytes)) continue;
 			return {
 				requestedEra: era,
 				resolvedEra: candidate.era,

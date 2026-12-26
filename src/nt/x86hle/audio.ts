@@ -55,6 +55,28 @@ const TIME_MS = 0x0001;
 const TIME_SAMPLES = 0x0002;
 const TIME_BYTES = 0x0004;
 
+// timeSetEvent fuEvent flags
+export const TIME_ONESHOT = 0x0000;
+export const TIME_PERIODIC = 0x0001;
+export const TIME_CALLBACK_FUNCTION = 0x0000;
+export const TIME_CALLBACK_EVENT_SET = 0x0010;
+export const TIME_CALLBACK_EVENT_PULSE = 0x0020;
+const TIME_CALLBACK_TYPEMASK = 0x0030;
+const TIMERR_NOERROR = 0;
+
+export interface MultimediaTimerEntry {
+	id: number;
+	delayMs: number;
+	resolutionMs: number;
+	callback: number;
+	user: number;
+	flags: number;
+	periodic: boolean;
+	callbackType: number;
+	nextFireMs: number;
+	firing: boolean;
+}
+
 // WASAPI constants and GUIDs (canonical lowercase strings for ole32 CoCreateInstance)
 export const CLSID_MMDeviceEnumerator = 'bcde0395-e52f-467c-8e3d-c4579291692e';
 export const IID_IMMDeviceEnumerator = 'a95664d2-9614-4f35-a746-de8db63617e6';
@@ -276,6 +298,35 @@ export class Win32AudioEngine {
 	private nextAvrtHandle = 0x0008_0010;
 	private readonly avrtTasks = new Map<number, AvrtTaskHandle>();
 
+	private nextTimerId = 1;
+	private readonly mmTimers = new Map<number, MultimediaTimerEntry>();
+
+	getActiveTimerCount(): number {
+		return this.mmTimers.size;
+	}
+
+	/**
+	 * Collect and advance all due multimedia timers matching the requested callback kinds.
+	 * Periodic timers are rescheduled relative to `now`; oneshot timers are removed.
+	 */
+	drainDueTimers(nowMs?: number, eventOnly = false): MultimediaTimerEntry[] {
+		if (this.mmTimers.size === 0) return [];
+		const now = nowMs ?? (Date.now() + this.virtualTimeOffsetMs);
+		const due: MultimediaTimerEntry[] = [];
+		for (const [id, entry] of [...this.mmTimers.entries()]) {
+			if (entry.firing) continue;
+			if (eventOnly && entry.callbackType === TIME_CALLBACK_FUNCTION) continue;
+			if (now < entry.nextFireMs) continue;
+			due.push({ ...entry });
+			if (entry.periodic) {
+				entry.nextFireMs = now + entry.delayMs;
+			} else {
+				this.mmTimers.delete(id);
+			}
+		}
+		return due;
+	}
+
 	private mmEnumVtableAddr = 0;
 	private mmDeviceVtableAddr = 0;
 	private audioClientVtableAddr = 0;
@@ -316,6 +367,7 @@ export class Win32AudioEngine {
 	dispose(): void {
 		if (this.disposed) return;
 		this.stopAll();
+		this.mmTimers.clear();
 		this.disposed = true;
 		this.onAudioPlay = undefined;
 		this.onAudioStop = undefined;
@@ -1028,14 +1080,56 @@ export class Win32AudioEngine {
 			}
 
 			case 'timeSetEvent': {
-				// Returning 0 tells Qt5 QEventDispatcherWin32 to fall back to SetTimer / WM_TIMER
-				// instead of dropping <20ms precise timers (such as QUnifiedTimer animations).
-				this.returnStdcall(cpu, 0, 5);
+				const uDelay = this.readArg(cpu, 0) >>> 0;
+				const uResolution = this.readArg(cpu, 1) >>> 0;
+				const lpTimeProc = this.readArg(cpu, 2) >>> 0;
+				const dwUser = this.readArg(cpu, 3) >>> 0;
+				const fuEvent = this.readArg(cpu, 4) >>> 0;
+				if (lpTimeProc === 0) {
+					this.returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				const callbackType = fuEvent & TIME_CALLBACK_TYPEMASK;
+				if (
+					callbackType !== TIME_CALLBACK_FUNCTION &&
+					callbackType !== TIME_CALLBACK_EVENT_SET &&
+					callbackType !== TIME_CALLBACK_EVENT_PULSE
+				) {
+					this.returnStdcall(cpu, 0, 5);
+					return true;
+				}
+				const periodic = (fuEvent & TIME_PERIODIC) !== 0;
+				const delayMs = Math.max(1, uDelay);
+				let id = this.nextTimerId++;
+				if (this.nextTimerId > 0x7fff_ffff) this.nextTimerId = 1;
+				while (id === 0 || this.mmTimers.has(id)) {
+					id = this.nextTimerId++;
+					if (this.nextTimerId > 0x7fff_ffff) this.nextTimerId = 1;
+				}
+				const now = Date.now() + this.virtualTimeOffsetMs;
+				this.mmTimers.set(id, {
+					id,
+					delayMs,
+					resolutionMs: uResolution,
+					callback: lpTimeProc,
+					user: dwUser,
+					flags: fuEvent,
+					periodic,
+					callbackType,
+					nextFireMs: now + delayMs,
+					firing: false,
+				});
+				this.returnStdcall(cpu, id, 5);
 				return true;
 			}
 
 			case 'timeKillEvent': {
-				this.returnStdcall(cpu, 0, 1);
+				const uTimerID = this.readArg(cpu, 0) >>> 0;
+				if (this.mmTimers.delete(uTimerID)) {
+					this.returnStdcall(cpu, TIMERR_NOERROR, 1);
+				} else {
+					this.returnStdcall(cpu, MMSYSERR_INVALPARAM, 1);
+				}
 				return true;
 			}
 

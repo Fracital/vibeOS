@@ -265,3 +265,36 @@ test('winmm coverage: drivers, DefDriverProc and DriverCallback', async () => {
 	const id = mem.heapAlloc(4, true);
 	assert.equal((await call(W, 'waveOutGetID', [0x4242, id])).eax, 5);
 });
+
+test('winmm timeSetEvent and timeKillEvent schedule, fire event timers, and validate args', async () => {
+	const { call, win32 } = await createSubsystem();
+	const TIME_ONESHOT = 0x0000;
+	const TIME_PERIODIC = 0x0001;
+	const TIME_CALLBACK_EVENT_SET = 0x0010;
+	const MMSYSERR_INVALPARAM = 11;
+
+	// Null callback and invalid callback type return 0
+	assert.equal((await call(W, 'timeSetEvent', [10, 1, 0, 0, TIME_ONESHOT])).eax, 0);
+	assert.equal((await call(W, 'timeSetEvent', [10, 1, 0x1234, 0, 0x0030])).eax, 0);
+
+	const ev = (await call('kernel32.dll', 'CreateEventW', [0, 1, 0, 0])).eax;
+	assert.equal((await call('kernel32.dll', 'WaitForSingleObject', [ev, 0])).eax, 258); // WAIT_TIMEOUT
+
+	const t1 = (await call(W, 'timeSetEvent', [10, 1, ev, 0x42, TIME_ONESHOT | TIME_CALLBACK_EVENT_SET])).eax;
+	const t2 = (await call(W, 'timeSetEvent', [20, 1, ev, 0x43, TIME_PERIODIC | TIME_CALLBACK_EVENT_SET])).eax;
+	assert.ok(t1 > 0);
+	assert.ok(t2 > 0 && t2 !== t1);
+	assert.equal(win32.audio.getActiveTimerCount(), 2);
+
+	// Advance virtual time so t1 expires and signals the event
+	win32.audio.advanceVirtualTime(15);
+	const due = win32.audio.drainDueTimers(undefined, true);
+	assert.equal(due.length, 1);
+	assert.equal(due[0].id, t1);
+	assert.equal(win32.audio.getActiveTimerCount(), 1); // oneshot removed
+
+	// Kill remaining periodic timer; killing again returns MMSYSERR_INVALPARAM
+	assert.equal((await call(W, 'timeKillEvent', [t2])).eax, 0);
+	assert.equal((await call(W, 'timeKillEvent', [t2])).eax, MMSYSERR_INVALPARAM);
+	assert.equal(win32.audio.getActiveTimerCount(), 0);
+});
