@@ -525,8 +525,25 @@ export class WebGL2OpenGLBridge {
 		}
 		// Temporarily bind default framebuffer for readback if an offscreen FBO is currently bound
 		const prevReadFbo = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+		const hasPixelStore = typeof gl.pixelStorei === 'function';
+		const prevPackAlign = hasPixelStore ? (gl.getParameter(gl.PACK_ALIGNMENT) as number) : 1;
+		const prevPackRowLen = hasPixelStore ? (gl.getParameter(gl.PACK_ROW_LENGTH) as number) : 0;
+		const prevPackSkipRows = hasPixelStore ? (gl.getParameter(gl.PACK_SKIP_ROWS) as number) : 0;
+		const prevPackSkipPixels = hasPixelStore ? (gl.getParameter(gl.PACK_SKIP_PIXELS) as number) : 0;
 		if (prevReadFbo) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+		if (hasPixelStore) {
+			if (prevPackAlign !== 1) gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+			if (prevPackRowLen !== 0) gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+			if (prevPackSkipRows !== 0) gl.pixelStorei(gl.PACK_SKIP_ROWS, 0);
+			if (prevPackSkipPixels !== 0) gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0);
+		}
 		gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, this.readbackBuf);
+		if (hasPixelStore) {
+			if (prevPackAlign !== 1) gl.pixelStorei(gl.PACK_ALIGNMENT, prevPackAlign);
+			if (prevPackRowLen !== 0) gl.pixelStorei(gl.PACK_ROW_LENGTH, prevPackRowLen);
+			if (prevPackSkipRows !== 0) gl.pixelStorei(gl.PACK_SKIP_ROWS, prevPackSkipRows);
+			if (prevPackSkipPixels !== 0) gl.pixelStorei(gl.PACK_SKIP_PIXELS, prevPackSkipPixels);
+		}
 		if (prevReadFbo) gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFbo);
 
 		// Flip Y (OpenGL bottom-left origin -> Win32/HTML top-left origin)

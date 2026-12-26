@@ -1845,10 +1845,10 @@ export class Win32HleSubsystem {
 	// Bounded wall-clock deadline (ms) for main-thread INFINITE/near-infinite waits at
 	// callbackDepth === 0 when no network stream is active. Cooperative workers never use
 	// this safety net; they honor only the guest's own dwMilliseconds (or wait until signaled
-	// for INFINITE). 15 s gives ample headroom over the 3-6 s OAuth login flow, and
-	// mainInfiniteWaitMaxNetCapMs (25 s) caps total extension while background streams stay open.
-	mainInfiniteWaitTimeoutMs = 15_000;
-	mainInfiniteWaitMaxNetCapMs = 25_000;
+	// for INFINITE). 4 s avoids 15-25 s dead stalls on missed Qt barrier events while
+	// mainInfiniteWaitMaxNetCapMs (8 s) still gives headroom for live HTTP/OAuth waits.
+	mainInfiniteWaitTimeoutMs = 4_000;
+	mainInfiniteWaitMaxNetCapMs = 8_000;
 	// Defer start-of-frame cooperative pumping briefly after the main thread calls
 	// SetEvent so QSGThreadedRenderLoop::polishAndSync can enqueue its return-barrier
 	// event in QWaitCondition::wait() before the render thread runs and calls wakeOne().

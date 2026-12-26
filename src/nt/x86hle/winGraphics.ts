@@ -2917,11 +2917,13 @@ export class Win32GraphicsEngine {
 				const ctx = this.getOrCreateActiveGlContext();
 				const targetDc = hdc || ctx.hdc;
 				if (ctx.webgl2) {
+					// Read the rendered frame BEFORE resizing so a window size change
+					// does not clear the WebGL2 drawing buffer before presentToRgba().
+					const frame = ctx.webgl2.presentToRgba();
 					const winSize = this.getWindowSize?.(targetDc);
 					if (winSize && winSize.width > 0 && winSize.height > 0) {
 						ctx.webgl2.resize(winSize.width, winSize.height);
 					}
-					const frame = ctx.webgl2.presentToRgba();
 					this.emitPresent({
 						rgba: frame.rgba,
 						width: frame.width,

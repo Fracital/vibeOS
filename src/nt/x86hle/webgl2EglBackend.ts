@@ -50,7 +50,19 @@ const GL_UNPACK_ROW_LENGTH = 0x0cf2;
 const GL_UNPACK_SKIP_ROWS = 0x0cf3;
 const GL_UNPACK_SKIP_PIXELS = 0x0cf4;
 const GL_UNPACK_ALIGNMENT = 0x0cf5;
+const GL_PACK_ROW_LENGTH = 0x0d02;
+const GL_PACK_SKIP_ROWS = 0x0d03;
+const GL_PACK_SKIP_PIXELS = 0x0d04;
 const GL_PACK_ALIGNMENT = 0x0d05;
+const GL_UNPACK_SKIP_IMAGES = 0x806d;
+const GL_UNPACK_IMAGE_HEIGHT = 0x806e;
+const GL_UNPACK_FLIP_Y_WEBGL = 0x9240;
+const GL_UNPACK_PREMULTIPLY_ALPHA_WEBGL = 0x9241;
+const GL_UNPACK_COLORSPACE_CONVERSION_WEBGL = 0x9243;
+
+function isValidPixelAlignment(value: number): boolean {
+	return value === 1 || value === 2 || value === 4 || value === 8;
+}
 const GL_INFO_LOG_LENGTH = 0x8b84;
 const GL_SHADER_SOURCE_LENGTH = 0x8b88;
 const GL_COMPILE_STATUS = 0x8b81;
@@ -957,11 +969,14 @@ export class WebGL2EglBackend {
 		this.activeTextureUnit = state.activeTextureUnit;
 		this.glActiveTextureUnit = state.activeTextureUnit;
 		if (typeof gl.activeTexture === 'function') gl.activeTexture(GL_TEXTURE0 + state.activeTextureUnit);
-		this.unpackAlignment = state.unpackAlignment || 4;
-		this.packAlignment = state.packAlignment || 4;
+		this.unpackAlignment = isValidPixelAlignment(state.unpackAlignment) ? state.unpackAlignment : 4;
+		this.packAlignment = isValidPixelAlignment(state.packAlignment) ? state.packAlignment : 4;
+		this.unpackRowLength = 0;
+		this.unpackSkipRows = 0;
+		this.unpackSkipPixels = 0;
 		if (typeof gl.pixelStorei === 'function') {
-			gl.pixelStorei(gl.UNPACK_ALIGNMENT, this.unpackAlignment);
-			gl.pixelStorei(gl.PACK_ALIGNMENT, this.packAlignment);
+			gl.pixelStorei(GL_UNPACK_ALIGNMENT, this.unpackAlignment);
+			gl.pixelStorei(GL_PACK_ALIGNMENT, this.packAlignment);
 		}
 		this.attribs.clear();
 		for (const [idx, attr] of state.attribs) this.attribs.set(idx, { ...attr });
@@ -989,6 +1004,15 @@ export class WebGL2EglBackend {
 		if (this.blendColorState && typeof gl.blendColor === 'function') {
 			gl.blendColor(...this.blendColorState);
 		}
+		// Drain any GL errors recorded during restore so they do not bleed into
+		// the first subsequent guest glGetError() call.
+		if (typeof gl.getError === 'function') {
+			let drained = 0;
+			while (drained < 16 && (gl.getError() >>> 0) !== 0) drained++;
+		}
+		this._lastGlError = 0;
+		this._lastGlFn = '';
+		this._recentGlCalls.length = 0;
 	}
 
 	resize(width: number, height: number): void {
@@ -2028,20 +2052,49 @@ export class WebGL2EglBackend {
 					return true;
 				}
 				if (pname === GL_UNPACK_ALIGNMENT) {
-					if (this.unpackAlignment === param) {
+					if (!isValidPixelAlignment(param) || this.unpackAlignment === param) {
 						returnStdcall(cpu, 0, 2);
 						return true;
 					}
 					this.unpackAlignment = param;
+					gl.pixelStorei(GL_UNPACK_ALIGNMENT, param);
+					returnStdcall(cpu, 0, 2);
+					return true;
 				}
 				if (pname === GL_PACK_ALIGNMENT) {
-					if (this.packAlignment === param) {
+					if (!isValidPixelAlignment(param) || this.packAlignment === param) {
 						returnStdcall(cpu, 0, 2);
 						return true;
 					}
 					this.packAlignment = param;
+					gl.pixelStorei(GL_PACK_ALIGNMENT, param);
+					returnStdcall(cpu, 0, 2);
+					return true;
 				}
-				gl.pixelStorei(pname, param);
+				if (
+					pname === GL_PACK_ROW_LENGTH ||
+					pname === GL_PACK_SKIP_ROWS ||
+					pname === GL_PACK_SKIP_PIXELS ||
+					pname === GL_UNPACK_IMAGE_HEIGHT ||
+					pname === GL_UNPACK_SKIP_IMAGES
+				) {
+					if (param >= 0) {
+						gl.pixelStorei(pname, param);
+					}
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				if (
+					pname === GL_UNPACK_FLIP_Y_WEBGL ||
+					pname === GL_UNPACK_PREMULTIPLY_ALPHA_WEBGL ||
+					pname === GL_UNPACK_COLORSPACE_CONVERSION_WEBGL
+				) {
+					gl.pixelStorei(pname, param);
+					returnStdcall(cpu, 0, 2);
+					return true;
+				}
+				// Ignore unsupported desktop-GL pixelStorei pnames so WebGL2 never
+				// records GL_INVALID_ENUM / GL_INVALID_OPERATION.
 				returnStdcall(cpu, 0, 2);
 				return true;
 			}
@@ -2963,6 +3016,13 @@ export class WebGL2EglBackend {
 				const format = readArg(cpu, 6) >>> 0;
 				const type = readArg(cpu, 7) >>> 0;
 				const pPixels = readArg(cpu, 8) >>> 0;
+				const boundTexId = target === GL_TEXTURE_2D ? (this.boundTexture2DByUnit.get(this.activeTextureUnit) ?? 0) : 0;
+				if (target === GL_TEXTURE_2D && level === 0 && boundTexId !== 0 && !this.texMeta.has(boundTexId)) {
+					// Avoid GL_INVALID_OPERATION (0x502) when a guest uploads into a bound
+					// but unallocated 2D texture handle (for example right after EGL_CONTEXT_LOST).
+					returnStdcall(cpu, 0, 9);
+					return true;
+				}
 				const norm = this.normalizeTexUpload(mem, format, width, height, format, type, pPixels);
 				if (norm.data) {
 					const restoreAlign = this.unpackAlignment !== 1;

@@ -2299,6 +2299,39 @@ class BlockCompiler {
 				return true;
 			}
 
+			case 0xc6: { // SHUFPS (NP) / SHUFPD (66) xmm, xmm/m128, imm8
+				if (rep !== 0) break;
+				const m = this.decodeModRm(useFs);
+				if (!m || !this.canFetch(1)) { this.eip = insnEip; return false; }
+				const imm = this.fetchU8();
+				const dst = m.reg * 4;
+				const loadSrc = this.readXmm128ToTemps(m);
+				if (op16) {
+					const s0 = (imm & 1) === 0 ? `xmm[${dst}]` : `xmm[${dst + 2}]`;
+					const s1 = (imm & 1) === 0 ? `xmm[${dst + 1}]` : `xmm[${dst + 3}]`;
+					const s2 = (imm & 2) === 0 ? 'x0' : 'x2';
+					const s3 = (imm & 2) === 0 ? 'x1' : 'x3';
+					this.insns.push({
+						body: `${loadSrc} { const d0 = ${s0}, d1 = ${s1}, d2 = ${s2}, d3 = ${s3}; xmm[${dst}] = d0; xmm[${dst + 1}] = d1; xmm[${dst + 2}] = d2; xmm[${dst + 3}] = d3; }`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
+				} else {
+					const a0 = `xmm[${dst + (imm & 3)}]`;
+					const a1 = `xmm[${dst + ((imm >>> 2) & 3)}]`;
+					const b0 = `x${(imm >>> 4) & 3}`;
+					const b1 = `x${(imm >>> 6) & 3}`;
+					this.insns.push({
+						body: `${loadSrc} { const d0 = ${a0}, d1 = ${a1}, d2 = ${b0}, d3 = ${b1}; xmm[${dst}] = d0; xmm[${dst + 1}] = d1; xmm[${dst + 2}] = d2; xmm[${dst + 3}] = d3; }`,
+						flagCode: '',
+						readsFlags: false,
+						writesAllArith: false,
+					});
+				}
+				return true;
+			}
+
 			case 0x70: { // PSHUFD (66) / PSHUFHW (F3) / PSHUFLW (F2)
 				if (!op16 && rep === 0) break;
 				const m = this.decodeModRm(useFs);

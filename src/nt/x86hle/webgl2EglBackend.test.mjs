@@ -371,3 +371,100 @@ test('WebGL2EglBackend caches GL state, avoids sync stalls, and reuses scratch b
 	backend.swapBuffers(4, 4);
 	assert.equal(counts.pixelStorei, pixelStoreiBefore);
 });
+
+test('WebGL2EglBackend guards invalid glPixelStorei, skips unallocated glTexSubImage2D, and drains stale errors on importGlState', () => {
+	const pixelStoreCalls = [];
+	const texSubImageCalls = [];
+	let pendingErrors = [0x502];
+	let nextHandle = 1;
+	const mockGl = {
+		ARRAY_BUFFER: 0x8892,
+		ELEMENT_ARRAY_BUFFER: 0x8893,
+		FRAMEBUFFER: 0x8d40,
+		READ_FRAMEBUFFER: 0x8ca8,
+		TEXTURE_2D: 0x0de1,
+		RGBA: 0x1908,
+		UNSIGNED_BYTE: 0x1401,
+		PACK_ALIGNMENT: 0x0d05,
+		UNPACK_ALIGNMENT: 0x0cf5,
+		getError: () => pendingErrors.shift() ?? 0,
+		createTexture: () => ({ id: nextHandle++ }),
+		bindTexture: () => {},
+		pixelStorei: (pname, param) => { pixelStoreCalls.push([pname, param]); },
+		texImage2D: () => {},
+		texSubImage2D: (...args) => { texSubImageCalls.push(args); },
+		bindBuffer: () => {},
+		bindFramebuffer: () => {},
+		activeTexture: () => {},
+		createShader: () => ({ id: nextHandle++ }),
+		shaderSource: () => {},
+		compileShader: () => {},
+		createProgram: () => ({ id: nextHandle++ }),
+		attachShader: () => {},
+		bindAttribLocation: () => {},
+		linkProgram: () => {},
+		createBuffer: () => ({ id: nextHandle++ }),
+		bufferData: () => {},
+		createRenderbuffer: () => ({ id: nextHandle++ }),
+		createFramebuffer: () => ({ id: nextHandle++ }),
+		deleteFramebuffer: () => {},
+	};
+
+	const mem = new GuestMemory(4);
+	const cpu = new X86Cpu(mem);
+	const backend = new WebGL2EglBackend(4, 4, mockGl);
+	let lastRet = 0;
+	const call = (fn, args = []) => {
+		backend.dispatch(fn, cpu, mem, (_c, i) => args[i] ?? 0, (_c, ret) => { lastRet = ret >>> 0; });
+		return lastRet;
+	};
+	const arena = mem.virtualAlloc(0, 4096, 0x3000, 0x04);
+
+	// 1. importGlState clamps invalid alignment values and drains stale GL errors (0x502).
+	const snap = backend.exportGlState();
+	snap.unpackAlignment = 3;
+	snap.packAlignment = 0;
+	backend.importGlState(snap);
+	assert.deepEqual(pixelStoreCalls, [
+		[0x0cf5, 1],
+		[0x0cf5, 4],
+		[0x0d05, 4],
+	]);
+	assert.equal(backend.lastGlError, 0);
+	assert.equal(call('glGetError'), 0);
+
+	// 2. glPixelStorei ignores unsupported desktop-GL pnames, invalid alignments, and negative row/skip params.
+	pixelStoreCalls.length = 0;
+	call('glPixelStorei', [0x0cf5 /* GL_UNPACK_ALIGNMENT */, 3]);
+	call('glPixelStorei', [0x0d05 /* GL_PACK_ALIGNMENT */, 0]);
+	call('glPixelStorei', [0x0cf0 /* GL_UNPACK_SWAP_BYTES */, 1]);
+	call('glPixelStorei', [0x0d00 /* GL_PACK_SWAP_BYTES */, 1]);
+	call('glPixelStorei', [0x0d02 /* GL_PACK_ROW_LENGTH */, -4]);
+	call('glPixelStorei', [0x806e /* GL_UNPACK_IMAGE_HEIGHT */, -1]);
+	assert.deepEqual(pixelStoreCalls, []);
+
+	// Valid alignments and non-negative WebGL2 store params are forwarded.
+	call('glPixelStorei', [0x0cf5 /* GL_UNPACK_ALIGNMENT */, 1]);
+	call('glPixelStorei', [0x0d05 /* GL_PACK_ALIGNMENT */, 8]);
+	call('glPixelStorei', [0x0d02 /* GL_PACK_ROW_LENGTH */, 16]);
+	assert.deepEqual(pixelStoreCalls, [
+		[0x0cf5, 1],
+		[0x0d05, 8],
+		[0x0d02, 16],
+	]);
+
+	// 3. glTexSubImage2D onto a bound but unallocated 2D texture handle is skipped without calling GL.
+	const pxPtr = arena + 256;
+	mem.writeBytes(pxPtr, new Uint8Array(16).fill(255));
+	const texIdPtr = arena + 200;
+	call('glGenTextures', [1, texIdPtr]);
+	const texId = mem.readU32(texIdPtr);
+	call('glBindTexture', [0x0de1, texId]);
+	call('glTexSubImage2D', [0x0de1, 0, 0, 0, 2, 2, 0x1908, 0x1401, pxPtr]);
+	assert.equal(texSubImageCalls.length, 0);
+
+	// After glTexImage2D allocates level 0 storage, glTexSubImage2D proceeds normally.
+	call('glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, 0]);
+	call('glTexSubImage2D', [0x0de1, 0, 0, 0, 2, 2, 0x1908, 0x1401, pxPtr]);
+	assert.equal(texSubImageCalls.length, 1);
+});
