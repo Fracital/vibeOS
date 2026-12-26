@@ -1255,6 +1255,7 @@ export class WebGL2OpenGLBridge {
 			if (v > maxId) maxId = v;
 		};
 
+		const importedShaderIds = new Set<number>();
 		for (const s of state.shaders ?? []) {
 			const id = s.id >>> 0;
 			if (id === 0) continue;
@@ -1287,9 +1288,11 @@ export class WebGL2OpenGLBridge {
 				}
 			}
 			this.shaders.set(id, { glShader, type, originalSource, translatedSource, compiled });
+			importedShaderIds.add(id);
 			importedCount++;
 		}
 
+		const linkedImportedShaderIds = new Set<number>();
 		for (const p of state.programs ?? []) {
 			const id = p.id >>> 0;
 			if (id === 0) continue;
@@ -1312,43 +1315,100 @@ export class WebGL2OpenGLBridge {
 			for (const rawSid of p.attachedShaders ?? []) {
 				const sid = rawSid >>> 0;
 				trackId(sid);
-				const sh = this.shaders.get(sid);
-				if (sh) {
-					gl.attachShader?.(glProgram, sh.glShader);
-					if (!attachedShaders.includes(sid)) attachedShaders.push(sid);
+				if (this.shaders.has(sid) && !attachedShaders.includes(sid)) {
+					attachedShaders.push(sid);
 				}
 			}
-			for (const [name, loc] of attribLocations.entries()) {
-				gl.bindAttribLocation?.(glProgram, loc, name);
-			}
+			const tempShaders: WebGLShader[] = [];
 			let linked = false;
-			if (p.linked) {
-				if (fragDataLocations.size > 0) {
-					for (const sid of attachedShaders) {
-						const sh = this.shaders.get(sid);
-						if (sh && sh.type === GL_FRAGMENT_SHADER && sh.originalSource) {
-							const updated = translateGlslToWebGL2(sh.originalSource, true, fragDataLocations);
-							if (updated !== sh.translatedSource) {
+			let variantFailed = false;
+			try {
+				for (const sid of attachedShaders) {
+					const sh = this.shaders.get(sid);
+					if (!sh) continue;
+					let attachHandle: WebGLShader | null = sh.glShader;
+					if (
+						p.linked &&
+						fragDataLocations.size > 0 &&
+						sh.type === GL_FRAGMENT_SHADER &&
+						sh.originalSource
+					) {
+						const updated = translateGlslToWebGL2(sh.originalSource, true, fragDataLocations);
+						if (updated !== sh.translatedSource) {
+							const isOwnedByImport = importedShaderIds.has(sid) && !linkedImportedShaderIds.has(sid);
+							if (isOwnedByImport) {
 								sh.translatedSource = updated;
 								gl.shaderSource?.(sh.glShader, updated);
 								gl.compileShader?.(sh.glShader);
+								this.shaderCompileCount++;
+								sh.compiled = typeof gl.getShaderParameter === 'function'
+									? Boolean(gl.getShaderParameter(sh.glShader, gl.COMPILE_STATUS))
+									: true;
+								if (!sh.compiled) {
+									const log = gl.getShaderInfoLog?.(sh.glShader) || 'unknown compile error';
+									if (this.shaderCompileErrors.length < 32) {
+										this.shaderCompileErrors.push(`shader ${sid} (type=0x${sh.type.toString(16)}): ${log}`);
+									}
+								}
+							} else {
+								// Never mutate/recompile primary-owned or already-linked shaders.
+								// Compile a separately owned variant for linking this imported program.
+								const tempShader = gl.createShader?.(sh.type);
+								if (!tempShader) {
+									attachHandle = null;
+									variantFailed = true;
+								} else {
+									gl.shaderSource?.(tempShader, updated);
+									gl.compileShader?.(tempShader);
+									this.shaderCompileCount++;
+									const tempCompiled = typeof gl.getShaderParameter === 'function'
+										? Boolean(gl.getShaderParameter(tempShader, gl.COMPILE_STATUS))
+										: true;
+									if (!tempCompiled) {
+										const log = gl.getShaderInfoLog?.(tempShader) || 'unknown compile error';
+										if (this.shaderCompileErrors.length < 32) {
+											this.shaderCompileErrors.push(`shader ${sid} (variant for program ${id}, type=0x${sh.type.toString(16)}): ${log}`);
+										}
+										variantFailed = true;
+									}
+									attachHandle = tempShader;
+									tempShaders.push(tempShader);
+								}
 							}
 						}
 					}
+					if (attachHandle) {
+						gl.attachShader?.(glProgram, attachHandle);
+					}
 				}
-				gl.linkProgram?.(glProgram);
-				linked = typeof gl.getProgramParameter === 'function'
-					? Boolean(gl.getProgramParameter(glProgram, gl.LINK_STATUS))
-					: true;
-				if (!linked && this.programLinkErrors.length < 16) {
-					const log = gl.getProgramInfoLog?.(glProgram) || 'unknown link error';
-					const attachedInfo = attachedShaders
-						.map((sid) => {
-							const sh = this.shaders.get(sid);
-							return sh ? `${sid}(type=0x${sh.type.toString(16)},srcLen=${sh.originalSource.length})` : `${sid}(missing)`;
-						})
-						.join(',');
-					this.programLinkErrors.push(`program ${id} [attached=${attachedInfo}]: ${log}`);
+				for (const [name, loc] of attribLocations.entries()) {
+					gl.bindAttribLocation?.(glProgram, loc, name);
+				}
+				if (p.linked && !variantFailed) {
+					gl.linkProgram?.(glProgram);
+					linked = typeof gl.getProgramParameter === 'function'
+						? Boolean(gl.getProgramParameter(glProgram, gl.LINK_STATUS))
+						: true;
+					if (linked) {
+						for (const sid of attachedShaders) {
+							if (importedShaderIds.has(sid)) linkedImportedShaderIds.add(sid);
+						}
+					}
+					if (!linked && this.programLinkErrors.length < 16) {
+						const log = gl.getProgramInfoLog?.(glProgram) || 'unknown link error';
+						const attachedInfo = attachedShaders
+							.map((sid) => {
+								const sh = this.shaders.get(sid);
+								return sh ? `${sid}(type=0x${sh.type.toString(16)},srcLen=${sh.originalSource.length})` : `${sid}(missing)`;
+							})
+							.join(',');
+						this.programLinkErrors.push(`program ${id} [attached=${attachedInfo}]: ${log}`);
+					}
+				}
+			} finally {
+				for (const tempShader of tempShaders) {
+					gl.detachShader?.(glProgram, tempShader);
+					gl.deleteShader?.(tempShader);
 				}
 			}
 			this.programs.set(id, {

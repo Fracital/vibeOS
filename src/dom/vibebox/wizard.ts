@@ -410,9 +410,23 @@ export function openNewVmWizard(
 ): void {
 	const defaultPresets = createDefaultVms();
 	const defaultIds = new Set(defaultPresets.map((p) => p.id));
+	const sourceAliasToPresetId: Readonly<Record<string, string>> = {
+		dos330: 'vibedos-dos330',
+		dos60: 'vibedos-dos60',
+		wince30: 'vibedos-wince3',
+		wince42: 'vibedos-wince420',
+		wince50: 'vibedos-wince500',
+		wince60: 'vibedos-wince600',
+		wince70: 'vibedos-wince700',
+		wince80: 'vibedos-wince800',
+	};
 	const presets = [
 		...defaultPresets,
-		...createSourceOsPresetTemplates().filter((p) => !defaultIds.has(p.id)),
+		...createSourceOsPresetTemplates().filter((p) => {
+			if (defaultIds.has(p.id)) return false;
+			const mapped = sourceAliasToPresetId[p.id];
+			return !mapped || !defaultIds.has(mapped);
+		}),
 	];
 
 	const win = api.openWindow({

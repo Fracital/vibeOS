@@ -58,10 +58,9 @@ const BOOT_PROGRESS_MIN_INTERVAL_MS = 120;
 const GPU_INIT_TIMEOUT_MS = 500;
 const HELLO_RETRY_INTERVAL_MS = 50;
 const HELLO_MAX_RETRIES = 60;
-// pointer moves reach the worker at most this often: Chromium already aligns pointermove to
-// display frames, and 16-bit serial mouse guests (Windows 1.0 to 3.x) build an IRQ4 backlog
-// when moves arrive faster than about 60 Hz
-const MOUSE_MOVE_MIN_INTERVAL_MS = 8;
+// pointer moves reach the worker at most this often (up to 250Hz / 4ms pacing)
+// so input stays fluid while bounding burst traffic for legacy serial mouse guests
+const MOUSE_MOVE_MIN_INTERVAL_MS = 4;
 
 const KNOWN_BOOT_EXE_STEMS = new Set([
 	'ntoskrnl',
@@ -2934,7 +2933,9 @@ class VibeDosHostApp {
 			if (x === width) continue;
 			let rx = width - 1;
 			while (rx > x && srcU32[rowBase + rx] === dstU32[rowBase + rx]) rx--;
-			dstU32.set(srcU32.subarray(rowBase + x, rowBase + rx + 1), rowBase + x);
+			const start = rowBase + x;
+			const end = rowBase + rx;
+			for (let i = start; i <= end; i++) dstU32[i] = srcU32[i];
 			if (x < minX) minX = x;
 			if (rx > maxX) maxX = rx;
 			if (y < minY) minY = y;

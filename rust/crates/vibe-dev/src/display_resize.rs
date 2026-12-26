@@ -758,14 +758,24 @@ impl DisplayResizer {
 					CallPhase::ChangeDisplay => "ChangeDisplay".to_string(),
 					CallPhase::ShellRealign(st) => format!("ShellRealign({:?})", st.step),
 				};
+				let proc_name = if cpu.sys.cpl == 3 {
+					read_process_name(cpu, &hw.ram).unwrap_or_default()
+				} else {
+					String::new()
+				};
+				let ret_armed = self.target.as_ref().is_some_and(|t| t.ret_armed);
 				eprintln!(
-					"[display-resize] in-flight {phase_dbg} @ {}M insns: cpl={} mode={:?} rip={:#x} rsp={:#x} halted={} svga={}x{}x{}",
+					"[display-resize] in-flight {phase_dbg} @ {}M insns: cpl={} mode={:?} cr3={:#x} proc='{}' rip={:#x} rsp={:#x} halted={} ret_va={:#x} ret_armed={} svga={}x{}x{}",
 					self.in_flight_instrs / 1_000_000,
 					cpu.sys.cpl,
 					cpu.mode,
+					cpu.sys.cr3,
+					proc_name,
 					cpu.rip,
 					cpu.gpr[RSP],
 					cpu.sys.halted,
+					saved.ret_va,
+					ret_armed,
 					hw.svga.xres,
 					hw.svga.yres,
 					hw.svga.bpp

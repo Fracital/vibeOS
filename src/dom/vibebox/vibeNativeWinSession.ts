@@ -216,6 +216,7 @@ export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFami
 	if (text.includes('win98') || text.includes('windows 98')) return 2;
 	if (text.includes('winme') || text.includes('windows me')) return 3;
 	if (text.includes('winnt4') || text.includes('winnt3') || text.includes('winnt') || text.includes('windows nt')) return 4;
+	if (text.includes('wince') || text.includes('windows ce') || text.includes('embedded compact')) return 5;
 	if (text.includes('win2k') || text.includes('windows 2000')) return 5;
 	if (text.includes('winxp') || text.includes('windows xp') || text.includes('sandboxp')) return 6;
 	if (text.includes('vista')) return 7;
@@ -1126,7 +1127,7 @@ export function mapNativeCursorName(raw: string | null | undefined): string {
 export function isNativeWinPreset(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): boolean {
 	if (vm.presetKey === 'vibedos-native') return true;
 	const text = `${vm.presetKey ?? ''} ${vm.osFamily ?? ''} ${vm.name ?? ''}`.toLowerCase();
-	if (/(reactos|freedos|msdos|linux|ubuntu|debian|alpine|kolibri|haiku|serenity|redox|bsd|minix|plan9)/.test(text)) {
+	if (/(reactos|freedos|msdos|ms-dos|dos330|dos60|linux|ubuntu|debian|alpine|kolibri|haiku|serenity|redox|bsd|minix|plan9)/.test(text)) {
 		return false;
 	}
 	return /^(win101|win203|win30|win31|win95|win98|winme|winnt|winnt3|winnt4|win2k|winxp|winvista|win7|win8|win81|win10|win11)$/.test(

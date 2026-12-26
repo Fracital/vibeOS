@@ -158,6 +158,249 @@ export const OS_WASM_PATHS = {
 
 export type OsWasmModuleKey = Exclude<keyof typeof OS_WASM_PATHS, 'explorer'>;
 
+export type OsEraId =
+	| 'win11'
+	| 'win10'
+	| 'win81'
+	| 'win7'
+	| 'vista'
+	| 'winxp'
+	| 'win2k'
+	| 'winnt4'
+	| 'winnt35'
+	| 'winnt31'
+	| 'winme'
+	| 'win98'
+	| 'win95'
+	| 'win31'
+	| 'win30'
+	| 'win101'
+	| 'wince800'
+	| 'wince700'
+	| 'wince600'
+	| 'wince500'
+	| 'wince420'
+	| 'wince300'
+	| 'dos60'
+	| 'dos40'
+	| 'dos330';
+
+export const OS_WASM_DIRS: Readonly<Record<OsEraId, string>> = {
+	win11: '/vibedos-wasm/win11',
+	win10: '/vibedos-wasm/win10',
+	win81: '/vibedos-wasm/win81',
+	win7: '/vibedos-wasm/win7',
+	vista: '/vibedos-wasm/vista',
+	winxp: '/vibedos-wasm',
+	win2k: '/vibedos-wasm',
+	winnt4: '/vibedos-wasm/legacy/winnt4',
+	winnt35: '/vibedos-wasm',
+	winnt31: '/vibedos-wasm/legacy/winnt31',
+	winme: '/vibedos-wasm/legacy/winme',
+	win98: '/vibedos-wasm/legacy/win98',
+	win95: '/vibedos-wasm/legacy/win95',
+	win31: '/vibedos-wasm',
+	win30: '/vibedos-wasm/win30',
+	win101: '/vibedos-wasm/win101',
+	wince800: '/vibedos-wasm/vibe-wince800.wasm',
+	wince700: '/vibedos-wasm/vibe-wince700.wasm',
+	wince600: '/vibedos-wasm/vibe-wince600.wasm',
+	wince500: '/vibedos-wasm/vibe-wince500.wasm',
+	wince420: '/vibedos-wasm/vibe-wince420.wasm',
+	wince300: '/vibedos-wasm/vibe-wince300.wasm',
+	dos60: '/vibedos-wasm',
+	dos40: '/vibedos-wasm',
+	dos330: '/vibedos-wasm',
+};
+
+// Optional per-version Windows CE kernels (may still be building; missing files never throw).
+export const OPTIONAL_WINCE_WASM_PATHS = {
+	wince3: '/vibedos-wasm/vibe-wince3.wasm',
+	wince300: '/vibedos-wasm/vibe-wince300.wasm',
+	wince420: '/vibedos-wasm/vibe-wince420.wasm',
+	wince500: '/vibedos-wasm/vibe-wince500.wasm',
+	wince600: '/vibedos-wasm/vibe-wince600.wasm',
+	wince700: '/vibedos-wasm/vibe-wince700.wasm',
+	wince800: '/vibedos-wasm/vibe-wince800.wasm',
+} as const;
+
+export type OptionalWinCeWasmKey = keyof typeof OPTIONAL_WINCE_WASM_PATHS;
+
+// Explicit forwards/backwards kernel compatibility fallback chains across OS families.
+export const OS_KERNEL_COMPAT_CHAINS: Readonly<Record<OsEraId, readonly OsEraId[]>> = {
+	// NT family: Win11 <-> Win10 <-> Win8.1 <-> Win7 <-> Vista <-> XP <-> Win2k <-> NT4 <-> NT3.5 <-> NT3.1
+	win11: ['win11', 'win10', 'win81', 'win7', 'vista', 'winxp', 'win2k', 'winnt4', 'winnt35', 'winnt31'],
+	win10: ['win10', 'win11', 'win81', 'win7', 'vista', 'winxp', 'win2k', 'winnt4', 'winnt35', 'winnt31'],
+	win81: ['win81', 'win10', 'win7', 'win11', 'vista', 'winxp', 'win2k', 'winnt4', 'winnt35', 'winnt31'],
+	win7: ['win7', 'win81', 'vista', 'win10', 'winxp', 'win11', 'win2k', 'winnt4', 'winnt35', 'winnt31'],
+	vista: ['vista', 'win7', 'winxp', 'win81', 'win2k', 'win10', 'win11', 'winnt4', 'winnt35', 'winnt31'],
+	winxp: ['winxp', 'vista', 'win2k', 'win7', 'winnt4', 'win81', 'winnt35', 'win10', 'winnt31', 'win11'],
+	win2k: ['win2k', 'winxp', 'winnt4', 'vista', 'winnt35', 'win7', 'winnt31', 'win81', 'win10', 'win11'],
+	winnt4: ['winnt4', 'win2k', 'winnt35', 'winxp', 'winnt31', 'vista', 'win7', 'win81', 'win10', 'win11'],
+	winnt35: ['winnt35', 'winnt4', 'winnt31', 'win2k', 'winxp', 'vista', 'win7', 'win81', 'win10', 'win11'],
+	winnt31: ['winnt31', 'winnt35', 'winnt4', 'win2k', 'winxp', 'vista', 'win7', 'win81', 'win10', 'win11'],
+	// Win9x family with NT/Win3.1 fallbacks
+	winme: ['winme', 'win98', 'win95', 'winxp', 'win2k', 'win31'],
+	win98: ['win98', 'winme', 'win95', 'winxp', 'win2k', 'win31'],
+	win95: ['win95', 'win98', 'winme', 'winxp', 'win2k', 'win31'],
+	// Win16 family: Win3.1 <-> Win3.0 <-> Win1.01
+	win31: ['win31', 'win30', 'win101'],
+	win30: ['win30', 'win31', 'win101'],
+	win101: ['win101', 'win30', 'win31'],
+	// WinCE family: 8.0 <-> 7.0 <-> 6.0 <-> 5.0 <-> 4.2 <-> 3.0
+	wince800: ['wince800', 'wince700', 'wince600', 'wince500', 'wince420', 'wince300'],
+	wince700: ['wince700', 'wince800', 'wince600', 'wince500', 'wince420', 'wince300'],
+	wince600: ['wince600', 'wince700', 'wince500', 'wince800', 'wince420', 'wince300'],
+	wince500: ['wince500', 'wince600', 'wince420', 'wince700', 'wince300', 'wince800'],
+	wince420: ['wince420', 'wince500', 'wince300', 'wince600', 'wince700', 'wince800'],
+	wince300: ['wince300', 'wince420', 'wince500', 'wince600', 'wince700', 'wince800'],
+	// MS-DOS family
+	dos60: ['dos60', 'dos40', 'dos330'],
+	dos40: ['dos40', 'dos60', 'dos330'],
+	dos330: ['dos330', 'dos40', 'dos60'],
+};
+
+const WIN16_FLAT_MODULES: Readonly<Partial<Record<OsEraId, string>>> = {
+	win31: OS_WASM_PATHS.win31,
+};
+
+const SINGLE_KERNEL_FLAT_MODULES: Readonly<Partial<Record<OsEraId, string>>> = {
+	winxp: '/vibedos-wasm/nt51-wasm-asm.wasm',
+	win2k: OS_WASM_PATHS.win2k,
+	winnt35: OS_WASM_PATHS.nt35,
+	win31: OS_WASM_PATHS.win31,
+	dos60: OS_WASM_PATHS.dos60,
+	dos40: OS_WASM_PATHS.msdos,
+	dos330: OS_WASM_PATHS.dos330,
+};
+
+export interface OsEraWasmCandidate {
+	readonly era: OsEraId;
+	readonly url: string;
+}
+
+export interface OsEraWasmLoadResult {
+	readonly requestedEra: OsEraId;
+	readonly resolvedEra: OsEraId;
+	readonly url: string;
+	readonly bytes: ArrayBuffer;
+}
+
+export function getKernelCompatChain(era: OsEraId): readonly OsEraId[] {
+	return OS_KERNEL_COMPAT_CHAINS[era] ?? [era];
+}
+
+export function resolveOsKernelWasmCandidates(era: OsEraId, moduleName = 'ntoskrnl'): OsEraWasmCandidate[] {
+	const raw = String(moduleName || '').trim().replace(/\.wasm$/i, '').toLowerCase();
+	const chain = getKernelCompatChain(era);
+	const out: OsEraWasmCandidate[] = [];
+	const seen = new Set<string>();
+	const push = (candidateEra: OsEraId, url: string): void => {
+		if (seen.has(url)) return;
+		seen.add(url);
+		out.push({ era: candidateEra, url });
+	};
+
+	for (const candidateEra of chain) {
+		if (candidateEra.startsWith('wince')) {
+			push(candidateEra, OS_WASM_DIRS[candidateEra]);
+			if (candidateEra === 'wince300') {
+				push(candidateEra, OPTIONAL_WINCE_WASM_PATHS.wince3);
+			}
+			continue;
+		}
+		if (candidateEra === 'win101') {
+			const base = raw.endsWith('.exe') ? raw : `${raw}.exe`;
+			if (raw === 'win100' || raw === 'kernel' || raw === 'ntoskrnl') {
+				push(candidateEra, `${OS_WASM_DIRS.win101}/win100.bin.wasm`);
+			} else {
+				push(candidateEra, `${OS_WASM_DIRS.win101}/${base}.wasm`);
+			}
+			continue;
+		}
+		if (candidateEra === 'win30') {
+			const base = raw.endsWith('.exe') ? raw : `${raw}.exe`;
+			if (raw === 'ntoskrnl' || raw === 'kernel32' || raw === 'kernel') {
+				push(candidateEra, `${OS_WASM_DIRS.win30}/krnl386.exe.wasm`);
+				push(candidateEra, `${OS_WASM_DIRS.win30}/kernel.exe.wasm`);
+			} else {
+				push(candidateEra, `${OS_WASM_DIRS.win30}/${base}.wasm`);
+			}
+			continue;
+		}
+		const flat = SINGLE_KERNEL_FLAT_MODULES[candidateEra] ?? WIN16_FLAT_MODULES[candidateEra];
+		if (flat) {
+			push(candidateEra, flat);
+			continue;
+		}
+		push(candidateEra, `${OS_WASM_DIRS[candidateEra]}/${raw || 'ntoskrnl'}.wasm`);
+	}
+
+	// Shared zero-import WinCE fallback when per-version vibe-wince*.wasm files are still building.
+	if (era.startsWith('wince')) {
+		push(era, OS_WASM_PATHS.winCe);
+	}
+	return out;
+}
+
+export async function loadOsEraWasmWithFallback(
+	era: OsEraId,
+	moduleName = 'ntoskrnl',
+	options: { resolveUrl?: (path: string) => string; fetchFn?: typeof fetch } = {},
+): Promise<OsEraWasmLoadResult | null> {
+	const doFetch = options.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+	if (!doFetch) return null;
+	const resolve = options.resolveUrl ?? ((p: string) => p);
+	const candidates = resolveOsKernelWasmCandidates(era, moduleName);
+	for (const candidate of candidates) {
+		try {
+			const url = resolve(candidate.url);
+			const res = await doFetch(url);
+			if (!res || !res.ok) continue;
+			const bytes = await res.arrayBuffer();
+			if (bytes.byteLength < 8) continue;
+			return {
+				requestedEra: era,
+				resolvedEra: candidate.era,
+				url,
+				bytes,
+			};
+		} catch {
+			// Safe missing-file fallback: keep walking compat chain without throwing.
+		}
+	}
+	return null;
+}
+
+export async function initOptionalWinCeWasmModules(
+	options: { resolveUrl?: (path: string) => string; fetchFn?: typeof fetch } = {},
+): Promise<Record<OptionalWinCeWasmKey, boolean>> {
+	const result: Record<OptionalWinCeWasmKey, boolean> = {
+		wince3: false,
+		wince300: false,
+		wince420: false,
+		wince500: false,
+		wince600: false,
+		wince700: false,
+		wince800: false,
+	};
+	const doFetch = options.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+	if (!doFetch) return result;
+	const resolve = options.resolveUrl ?? ((p: string) => p);
+	const keys = Object.keys(OPTIONAL_WINCE_WASM_PATHS) as OptionalWinCeWasmKey[];
+	await Promise.allSettled(
+		keys.map(async (key) => {
+			try {
+				const res = await doFetch(resolve(OPTIONAL_WINCE_WASM_PATHS[key]));
+				result[key] = Boolean(res && res.ok);
+			} catch {
+				result[key] = false;
+			}
+		}),
+	);
+	return result;
+}
+
 export interface OsWasmInitOptions {
 	resolveUrl?: (path: string) => string;
 	urls?: Partial<Record<OsWasmModuleKey, string>>;

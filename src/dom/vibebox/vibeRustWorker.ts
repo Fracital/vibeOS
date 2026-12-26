@@ -158,11 +158,11 @@ const SLOT_BYTES = TILE * TILE * 4;
 // guest instructions one slice may run; the time budget ends most slices first
 const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 6;
-// slightly longer slice while the previous frame is still being presented on the main thread
-const SLICE_INFLIGHT_MS = 8;
-// brief contiguous slice boost right after user input (keys/click/wheel) for snappier Start Menu & UI
-const INPUT_BURST_SLICE_MS = 16;
+const SLICE_MS = 4;
+// keep slices short while the previous frame is still presenting so frame pacing stays >= 120Hz
+const SLICE_INFLIGHT_MS = 4;
+// brief contiguous slice boost right after user input (keys/click/wheel) without dropping below 120Hz
+const INPUT_BURST_SLICE_MS = 6;
 const INPUT_BURST_WINDOW_MS = 120;
 let inputBurstUntilMs = 0;
 // high-budget burst slice parameters while a live display resize batch is active
@@ -181,8 +181,8 @@ const WINDOWS_SCAN_BACKOFF_MS = 15_000;
 const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
 const FRAME_ACK_WATCHDOG_MS = 2000;
 const STATS_MS = 500;
-// cursor shape: polled every ~120Hz/60Hz frame
-const CURSOR_POLL_MS = 8;
+// cursor shape: polled at >= 120Hz (<= 4ms)
+const CURSOR_POLL_MS = 4;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
 const MT_MAXIMUM_PAGES = 65536;

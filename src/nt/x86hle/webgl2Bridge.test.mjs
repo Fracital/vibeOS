@@ -877,3 +877,157 @@ test('exportWglState -> importWglState round-trips FBO attachments, renderbuffer
 		setWebGL2ContextFactory(null);
 	}
 });
+
+test('mergeWglState does not mutate or recompile primary-owned shaders when imported program sets fragDataLocations', async () => {
+	const { WebGL2OpenGLBridge, setWebGL2ContextFactory } = await import('./webgl2Bridge.ts');
+	let nextHandle = 1;
+	const events = [];
+	const shaderSources = new Map();
+	const shaderCompileStatus = new Map();
+	const shaderCompileCounts = new Map();
+	const deletedShaders = new Set();
+	const detachedPairs = [];
+	let failNextCompile = false;
+	const gl = {
+		VENDOR: 0x1f00,
+		RENDERER: 0x1f01,
+		COMPILE_STATUS: 0x8b81,
+		LINK_STATUS: 0x8b82,
+		getParameter() { return null; },
+		createShader(type) {
+			const h = { id: nextHandle++, type };
+			events.push(['createShader', h.id, type]);
+			return h;
+		},
+		shaderSource(sh, src) {
+			shaderSources.set(sh.id, src);
+			events.push(['shaderSource', sh.id, src]);
+		},
+		compileShader(sh) {
+			shaderCompileCounts.set(sh.id, (shaderCompileCounts.get(sh.id) ?? 0) + 1);
+			shaderCompileStatus.set(sh.id, !failNextCompile);
+			failNextCompile = false;
+			events.push(['compileShader', sh.id]);
+		},
+		getShaderParameter(sh, pname) {
+			if (pname === 0x8b81) return shaderCompileStatus.get(sh.id) ?? true;
+			return 0;
+		},
+		getShaderInfoLog(sh) {
+			return shaderCompileStatus.get(sh.id) === false ? 'mock variant compile error' : '';
+		},
+		deleteShader(sh) {
+			deletedShaders.add(sh.id);
+			events.push(['deleteShader', sh.id]);
+		},
+		createProgram() {
+			const p = { id: nextHandle++, attached: [] };
+			events.push(['createProgram', p.id]);
+			return p;
+		},
+		attachShader(p, sh) {
+			p.attached.push(sh.id);
+			events.push(['attachShader', p.id, sh.id]);
+		},
+		detachShader(p, sh) {
+			detachedPairs.push([p.id, sh.id]);
+			events.push(['detachShader', p.id, sh.id]);
+		},
+		bindAttribLocation() {},
+		linkProgram(p) {
+			events.push(['linkProgram', p.id, [...p.attached]]);
+		},
+		getProgramParameter(_p, pname) {
+			return pname === 0x8b82 ? true : 0;
+		},
+		getProgramInfoLog() { return ''; },
+		deleteProgram() {},
+	};
+
+	setWebGL2ContextFactory((width, height) => ({ gl, canvas: { width, height } }));
+	try {
+		const bridge = WebGL2OpenGLBridge.tryCreate(16, 16);
+		assert.ok(bridge);
+		const fsSource = [
+			'#version 150',
+			'out vec4 fragA;',
+			'out vec4 fragB;',
+			'void main() { fragA = vec4(1.0); fragB = vec4(0.0); }',
+		].join('\n');
+
+		// Seed primary bridge with shader id 1 (compiled, default frag output layout)
+		bridge.importWglState({
+			nextId: 5,
+			shaders: [{ id: 1, type: 0x8b30, source: fsSource, compiled: true }],
+			programs: [],
+			vaos: [],
+			boundVao: 0,
+		});
+		const primaryShaderHandle = 1;
+		const primaryInitialSource = shaderSources.get(primaryShaderHandle);
+		const primaryInitialCompileCount = shaderCompileCounts.get(primaryShaderHandle);
+		const compileCountBeforeMerge = bridge.shaderCompileCount;
+		assert.equal(primaryInitialCompileCount, 1);
+
+		events.length = 0;
+
+		// Merge an imported linked program that references colliding shader id 1 with custom fragDataLocations
+		const res1 = bridge.mergeWglState({
+			nextId: 20,
+			shaders: [{ id: 1, type: 0x8b30, source: fsSource, compiled: true }],
+			programs: [{
+				id: 10,
+				attachedShaders: [1],
+				fragDataLocations: [['fragA', 1], ['fragB', 0]],
+				attribLocations: [],
+				linked: true,
+			}],
+			vaos: [],
+			boundVao: 0,
+		});
+
+		assert.deepEqual(res1.collidedShaders, [1]);
+		assert.equal(shaderSources.get(primaryShaderHandle), primaryInitialSource, 'primary shader source must not change');
+		assert.equal(shaderCompileCounts.get(primaryShaderHandle), primaryInitialCompileCount, 'primary shader must not be recompiled');
+		assert.ok(!deletedShaders.has(primaryShaderHandle), 'primary shader must not be deleted');
+		assert.ok(!events.some((e) => (e[0] === 'shaderSource' || e[0] === 'compileShader' || e[0] === 'detachShader' || e[0] === 'deleteShader') && e[1] === primaryShaderHandle));
+
+		// A separately owned variant shader must have been compiled, attached, linked, detached, and deleted
+		const variantCreate = events.find((e) => e[0] === 'createShader');
+		assert.ok(variantCreate, 'expected temporary variant shader to be created');
+		const variantId = variantCreate[1];
+		assert.notEqual(variantId, primaryShaderHandle);
+		assert.ok(String(shaderSources.get(variantId)).includes('layout(location = 1) out vec4 fragA;'));
+		assert.equal(bridge.shaderCompileCount, compileCountBeforeMerge + 1, 'variant compile must increment shaderCompileCount');
+		assert.ok(events.some((e) => e[0] === 'linkProgram' && Array.isArray(e[2]) && e[2].includes(variantId) && !e[2].includes(primaryShaderHandle)));
+		assert.ok(detachedPairs.some((pair) => pair[1] === variantId), 'variant shader must be detached after link');
+		assert.ok(deletedShaders.has(variantId), 'variant shader must be deleted after link');
+
+		// Verify variant compile failure records diagnostics and leaves primary shader intact
+		events.length = 0;
+		const errorsBefore = bridge.shaderCompileErrors.length;
+		failNextCompile = true;
+		bridge.mergeWglState({
+			nextId: 30,
+			shaders: [],
+			programs: [{
+				id: 21,
+				attachedShaders: [1],
+				fragDataLocations: [['fragA', 2], ['fragB', 0]],
+				attribLocations: [],
+				linked: true,
+			}],
+			vaos: [],
+			boundVao: 0,
+		});
+		assert.equal(shaderCompileCounts.get(primaryShaderHandle), primaryInitialCompileCount, 'primary shader still must not be recompiled');
+		assert.equal(bridge.shaderCompileErrors.length, errorsBefore + 1, 'variant compile error must be recorded');
+		assert.ok(bridge.shaderCompileErrors.at(-1).includes('variant for program 21'));
+		const failedSnap = bridge.exportWglState();
+		assert.equal(failedSnap.programs.find((p) => p.id === 21)?.linked, false, 'program with failed variant compile must not be marked linked');
+		const failedVariantCreate = events.find((e) => e[0] === 'createShader');
+		assert.ok(failedVariantCreate && deletedShaders.has(failedVariantCreate[1]), 'failed variant shader must still be deleted');
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});
