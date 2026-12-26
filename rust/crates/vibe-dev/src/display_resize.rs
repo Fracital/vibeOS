@@ -494,6 +494,24 @@ impl DisplayResizer {
 		self.disarm_ret(hw);
 	}
 
+	/// Re-installs `TRAP_RET` bytes at `target.ret_phys` when an in-flight non-stack return
+	/// trampoline was unpatched for KVM DR0 and execution is falling back to the interpreter.
+	pub fn repatch_ret_after_kvm(&mut self, hw: &mut Hw) {
+		let Some(saved) = self.in_flight.as_ref() else {
+			return;
+		};
+		if saved.use_stack_trampoline || saved.ret_va == 0 {
+			return;
+		}
+		let Some(target) = self.target.as_mut() else {
+			return;
+		};
+		if !target.ret_armed && bytes_are(&hw.ram, &target.ret_phys, &target.ret_orig) {
+			write_phys_3(hw, &target.ret_phys, &TRAP_RET);
+			target.ret_armed = true;
+		}
+	}
+
 	/// Returns up to 4 armed NT entry-hook VAs (highest-frequency message-pump hooks first)
 	/// so KVM can wait for entry using hardware execute breakpoints DR0..DR3 instead of the
 	/// interpreter.

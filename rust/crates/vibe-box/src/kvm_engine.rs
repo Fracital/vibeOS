@@ -2115,6 +2115,44 @@ impl KvmEngine {
 				false
 			}
 			KvmExit::Debug { exception, pc, dr6, dr7 } => {
+				if let Some((ret_va, is_64bit)) =
+					self.m.board.display_resize.in_flight_kvm_ret_va()
+				{
+					if (dr6 & 1) != 0 || pc == ret_va {
+						if let Err(e) = self.sync_kvm_regs_only() {
+							eprintln!("[kvm] deferred resize DR0 reg read failed: {e}");
+							return false;
+						}
+						let ctx_ok = self.m.cpu.sys.cpl == 3
+							&& (self.m.cpu.mode == vibe_cpu::Mode::Bits64) == is_64bit;
+						if ctx_ok {
+							self.m.board.display_resize.callback(
+								&mut self.m.cpu,
+								&mut self.m.board.hw,
+								vibe_dev::display_resize::CB_DISPLAY_RESIZE_RET,
+							);
+							if let Err(e) = self.sync_regs_to_kvm_only() {
+								eprintln!("[kvm] deferred resize DR0 reg write failed: {e}");
+							}
+							match self.m.board.display_resize.in_flight_kvm_ret_va() {
+								Some((next_va, _)) if next_va == ret_va => {}
+								_ => {
+									let _ = self.kvm.set_hw_exec_breakpoint(None);
+									if !self.m.board.display_resize.is_in_flight() {
+										self.m.board.display_resize.disarm_all(&mut self.m.board.hw);
+									}
+									self.vram_force_full = true;
+								}
+							}
+							return false;
+						}
+						eprintln!(
+							"[kvm] deferred resize DR0 hit outside target context (pc=0x{pc:x} cpl={} mode={:?} dr6=0x{dr6:x} dr7=0x{dr7:x} exc={exception})",
+							self.m.cpu.sys.cpl, self.m.cpu.mode
+						);
+						return false;
+					}
+				}
 				eprintln!(
 					"[kvm] debug exit: exception={exception} pc=0x{pc:x} dr6=0x{dr6:x} dr7=0x{dr7:x}"
 				);
@@ -2393,7 +2431,15 @@ impl KvmEngine {
 			}
 		}
 
-		let _ = self.kvm.set_hw_exec_breakpoint(None);
+		let still_in_flight = self.m.board.display_resize.in_flight_kvm_ret_va().is_some();
+		if loop_err.is_some() {
+			// Falling back to the interpreter: drop DR0 and re-arm FE 38 C2 so the
+			// interpreter catches the return trap instead of running unpatched bytes.
+			let _ = self.kvm.set_hw_exec_breakpoint(None);
+			self.m.board.display_resize.repatch_ret_after_kvm(&mut self.m.board.hw);
+		} else if !still_in_flight {
+			let _ = self.kvm.set_hw_exec_breakpoint(None);
+		}
 		let _ = self.sync_kvm_to_cpu();
 		self.cpu_dirty = false;
 		if let Some((before_ports, b_mmio, b_hlt, b_intr)) = before_trace {
