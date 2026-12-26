@@ -300,9 +300,22 @@ export class Win32AudioEngine {
 
 	private nextTimerId = 1;
 	private readonly mmTimers = new Map<number, MultimediaTimerEntry>();
+	private readonly pendingOneshotTimers = new Set<number>();
 
 	getActiveTimerCount(): number {
 		return this.mmTimers.size;
+	}
+
+	isTimerActive(id: number): boolean {
+		return this.mmTimers.has(id) || this.pendingOneshotTimers.has(id);
+	}
+
+	beginPendingTimer(id: number): void {
+		this.pendingOneshotTimers.add(id);
+	}
+
+	endPendingTimer(id: number): void {
+		this.pendingOneshotTimers.delete(id);
 	}
 
 	/**
@@ -368,6 +381,7 @@ export class Win32AudioEngine {
 		if (this.disposed) return;
 		this.stopAll();
 		this.mmTimers.clear();
+		this.pendingOneshotTimers.clear();
 		this.disposed = true;
 		this.onAudioPlay = undefined;
 		this.onAudioStop = undefined;
@@ -1125,7 +1139,9 @@ export class Win32AudioEngine {
 
 			case 'timeKillEvent': {
 				const uTimerID = this.readArg(cpu, 0) >>> 0;
-				if (this.mmTimers.delete(uTimerID)) {
+				const deletedActive = this.mmTimers.delete(uTimerID);
+				const deletedPending = this.pendingOneshotTimers.delete(uTimerID);
+				if (deletedActive || deletedPending) {
 					this.returnStdcall(cpu, TIMERR_NOERROR, 1);
 				} else {
 					this.returnStdcall(cpu, MMSYSERR_INVALPARAM, 1);

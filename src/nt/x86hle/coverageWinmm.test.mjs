@@ -79,14 +79,14 @@ function createMemoryFs() {
 	};
 }
 
-async function createSubsystem() {
+async function createSubsystem(callbacks = {}) {
 	const kernel = new NtKernel(createMemoryFs());
 	await kernel.init();
 	const mem = new GuestMemory();
 	mem.initTebPeb(0x0040_0000, 1200, 1204);
 	const cpu = new X86Cpu(mem);
 	const imports = new HleImportRegistry();
-	const win32 = new Win32HleSubsystem(kernel, mem, imports, {});
+	const win32 = new Win32HleSubsystem(kernel, mem, imports, { callbacks });
 	const stackBase = mem.heapAlloc(1 << 18, true);
 	const stackTop = (stackBase + (1 << 18) - 0x100) >>> 0;
 	cpu.esp = stackTop;
@@ -297,4 +297,46 @@ test('winmm timeSetEvent and timeKillEvent schedule, fire event timers, and vali
 	assert.equal((await call(W, 'timeKillEvent', [t2])).eax, 0);
 	assert.equal((await call(W, 'timeKillEvent', [t2])).eax, MMSYSERR_INVALPARAM);
 	assert.equal(win32.audio.getActiveTimerCount(), 0);
+});
+
+test('winmm timeKillEvent from an earlier callback skips later killed timers in the same batch', async () => {
+	const invoked = [];
+	const killResults = [];
+	let tKilledOneshot = 0;
+	let tKilledPeriodic = 0;
+	let callFn = null;
+
+	const { call, win32 } = await createSubsystem({
+		onInvokeStdcall: async (addr, args) => {
+			invoked.push({ addr, id: args[0], user: args[2] });
+			if (args[2] === 1) {
+				killResults.push((await callFn(W, 'timeKillEvent', [tKilledOneshot])).eax);
+				killResults.push((await callFn(W, 'timeKillEvent', [tKilledPeriodic])).eax);
+			}
+			return 0;
+		},
+	});
+	callFn = call;
+
+	const TIME_ONESHOT = 0x0000;
+	const TIME_PERIODIC = 0x0001;
+	const TIME_CALLBACK_FUNCTION = 0x0000;
+
+	const tFirst = (await call(W, 'timeSetEvent', [10, 1, 0x1001, 1, TIME_ONESHOT | TIME_CALLBACK_FUNCTION])).eax;
+	tKilledOneshot = (await call(W, 'timeSetEvent', [10, 1, 0x1002, 2, TIME_ONESHOT | TIME_CALLBACK_FUNCTION])).eax;
+	tKilledPeriodic = (await call(W, 'timeSetEvent', [10, 1, 0x1003, 3, TIME_PERIODIC | TIME_CALLBACK_FUNCTION])).eax;
+	const tSurvivor = (await call(W, 'timeSetEvent', [10, 1, 0x1004, 4, TIME_ONESHOT | TIME_CALLBACK_FUNCTION])).eax;
+
+	win32.audio.advanceVirtualTime(20);
+	win32.virtualTimeOffsetMs += 20;
+	await win32.pumpMultimediaCallbackTimers();
+
+	assert.deepEqual(killResults, [0, 0]);
+	assert.deepEqual(invoked, [
+		{ addr: 0x1001, id: tFirst, user: 1 },
+		{ addr: 0x1004, id: tSurvivor, user: 4 },
+	]);
+	assert.equal(win32.audio.getActiveTimerCount(), 0);
+	assert.equal(win32.audio.isTimerActive(tKilledOneshot), false);
+	assert.equal(win32.audio.isTimerActive(tKilledPeriodic), false);
 });

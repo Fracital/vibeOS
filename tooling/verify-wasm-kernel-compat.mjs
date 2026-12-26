@@ -148,7 +148,16 @@ const EDITION_SPECS = [
 	{
 		id: 'WinCE 3..8',
 		label: 'Windows CE 3.0..8.0',
-		requiredFiles: ['vibe-wince.wasm', 'vibe-wince-apps.wasm'],
+		requiredFiles: [
+			'vibe-wince.wasm',
+			'vibe-wince-apps.wasm',
+			'vibe-wince3.wasm',
+			'vibe-wince420.wasm',
+			'vibe-wince500.wasm',
+			'vibe-wince600.wasm',
+			'vibe-wince700.wasm',
+			'vibe-wince800.wasm',
+		],
 		abiHints: ['wince', 'memory'],
 	},
 ];

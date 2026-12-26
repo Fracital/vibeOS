@@ -24506,8 +24506,13 @@ export class Win32HleSubsystem {
 		const due = this.audio.drainDueTimers(Date.now() + this.virtualTimeOffsetMs, !this.callbacks.onInvokeStdcall);
 		if (due.length === 0) return;
 		this.pumpingMmTimers = true;
+		for (const t of due) {
+			if (!t.periodic) this.audio.beginPendingTimer(t.id);
+		}
 		try {
 			for (const t of due) {
+				if (!this.audio.isTimerActive(t.id)) continue;
+				if (!t.periodic) this.audio.endPendingTimer(t.id);
 				if (t.callbackType === TIME_CALLBACK_EVENT_SET) {
 					this.threads.setEvent(t.callback);
 				} else if (t.callbackType === TIME_CALLBACK_EVENT_PULSE) {
@@ -24518,6 +24523,9 @@ export class Win32HleSubsystem {
 				}
 			}
 		} finally {
+			for (const t of due) {
+				if (!t.periodic) this.audio.endPendingTimer(t.id);
+			}
 			this.pumpingMmTimers = false;
 		}
 	}
