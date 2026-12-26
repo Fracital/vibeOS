@@ -143,21 +143,33 @@ export function shouldReportGuestDisplayResize(
 	return native.width !== pending.prevW || native.height !== pending.prevH;
 }
 
-const NATIVE_WASM_OS_DEFAULT_PRESETS = new Set(['vibedos-winxp', 'vibedos-winxp-x64']);
+const NATIVE_WASM_OS_FAMILIES: ReadonlySet<VmConfig['osFamily']> = new Set([
+	'win31',
+	'win95',
+	'win98',
+	'win2k',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+]);
 
-export function shouldPreferNativeWasmOs(vm: VmConfig): boolean {
+export function shouldPreferNativeWasmOs(vm: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	if (isAlwaysNativeWinPreset(vm)) return true;
 	if (isVibeNativeHost()) return false;
-	if (!vm.presetKey || !NATIVE_WASM_OS_DEFAULT_PRESETS.has(vm.presetKey)) return false;
 	try {
-		return localStorage.getItem('vibebox.nativeWasmOs.force') === '1';
+		if (localStorage.getItem('vibebox.nativeWasmOs.force') === '0') return false;
+		if (localStorage.getItem('vibebox.rustEngine.force') === '1') return false;
 	} catch {
-		return false;
+		// storage blocked: default policy applies
 	}
+	return NATIVE_WASM_OS_FAMILIES.has(vm.osFamily);
 }
 
-// Windows XP boots real Windows XP (VibeDosSession / DosWasmJit + vibe-hot.wasm)
-// by default in the browser. VibeNativeWinSession is only used when explicitly selected or
-// when localStorage['vibebox.nativeWasmOs.force'] === '1'.
+// Browser Windows VMs boot directly through VibeNativeWinSession (100% pure
+// source-compiled Rust/WASM vibe-native-win.wasm + OS WASMs) by default.
+// Pass an explicit engine ('ts', 'rust', 'v86', 'v86_64', 'v64') or set
+// localStorage['vibebox.nativeWasmOs.force'] = '0' to use an x86 emulator.
 export function createVmSession(
 	vm: VmConfig,
 	cold = false,
