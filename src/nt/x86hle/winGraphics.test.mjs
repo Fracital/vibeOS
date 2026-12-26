@@ -1231,3 +1231,281 @@ test('wglShareLists merges oldBridge shaders, programs, vaos, and nextId into ct
 		setWebGL2ContextFactory(null);
 	}
 });
+
+test('wglShareLists preserves ctx1 live textures, buffers, renderbuffers, and FBOs without deleting or recreating them', async () => {
+	const { setWebGL2ContextFactory } = await import('./webgl2Bridge.ts');
+	let contextCount = 0;
+	const instances = [];
+	const factory = (width, height) => {
+		const id = ++contextCount;
+		let nextObj = 1;
+		const deleted = {
+			shaders: [],
+			programs: [],
+			vaos: [],
+			textures: [],
+			buffers: [],
+			renderbuffers: [],
+			framebuffers: [],
+			samplers: [],
+		};
+		const created = {
+			textures: [],
+			buffers: [],
+			renderbuffers: [],
+			framebuffers: [],
+			samplers: [],
+		};
+		const boundTex = new Map();
+		const boundBuf = new Map();
+		let boundRb = null;
+		let boundDrawFbo = null;
+		let boundReadFbo = null;
+		const texData = new Map();
+		const canvas = { width, height };
+		const gl = {
+			VENDOR: 0x1f00,
+			RENDERER: 0x1f01,
+			COMPILE_STATUS: 0x8b81,
+			LINK_STATUS: 0x8b82,
+			RGBA: 0x1908,
+			UNSIGNED_BYTE: 0x1401,
+			READ_FRAMEBUFFER: 0x8ca8,
+			DRAW_FRAMEBUFFER: 0x8ca9,
+			FRAMEBUFFER: 0x8d40,
+			RENDERBUFFER: 0x8d41,
+			READ_FRAMEBUFFER_BINDING: 0x8caa,
+			MAX_SAMPLES: 0x8d57,
+			PACK_ALIGNMENT: 0x0d05,
+			UNPACK_ALIGNMENT: 0x0cf5,
+			getParameter(p) {
+				if (p === 0x1f00) return `Vendor${id}`;
+				if (p === 0x1f01) return `Renderer${id}`;
+				if (p === 0x8d57) return 4;
+				if (p === 0x0d05 || p === 0x0cf5) return 4;
+				return null;
+			},
+			createShader() { return { id: nextObj++, ctxId: id }; },
+			deleteShader(s) { deleted.shaders.push(s); },
+			shaderSource() {},
+			compileShader() {},
+			getShaderParameter(_s, p) { return p === 0x8b81 ? true : 0; },
+			getShaderInfoLog() { return ''; },
+			createProgram() { return { id: nextObj++, ctxId: id, attached: [] }; },
+			deleteProgram(p) { deleted.programs.push(p); },
+			createVertexArray() { return { id: nextObj++, ctxId: id }; },
+			deleteVertexArray(v) { deleted.vaos.push(v); },
+			bindVertexArray() {},
+			attachShader(p, s) { if (p && s && s.ctxId === p.ctxId) p.attached.push(s); },
+			linkProgram() {},
+			getProgramParameter(_p, param) { return param === 0x8b82 ? true : 0; },
+			getProgramInfoLog() { return ''; },
+			createTexture() {
+				const t = { id: nextObj++, ctxId: id };
+				created.textures.push(t);
+				return t;
+			},
+			deleteTexture(t) { deleted.textures.push(t); },
+			bindTexture(target, t) { boundTex.set(target, t); },
+			activeTexture() {},
+			texImage2D(target, _level, _internalFmt, _w, _h, _border, _fmt, _type, pixels) {
+				const cur = boundTex.get(target);
+				if (cur && pixels) texData.set(cur, new Uint8Array(pixels));
+			},
+			texParameteri() {},
+			texParameterf() {},
+			createBuffer() {
+				const b = { id: nextObj++, ctxId: id };
+				created.buffers.push(b);
+				return b;
+			},
+			deleteBuffer(b) { deleted.buffers.push(b); },
+			bindBuffer(target, b) { boundBuf.set(target, b); },
+			bufferData() {},
+			createRenderbuffer() {
+				const rb = { id: nextObj++, ctxId: id };
+				created.renderbuffers.push(rb);
+				return rb;
+			},
+			deleteRenderbuffer(rb) { deleted.renderbuffers.push(rb); },
+			bindRenderbuffer(_target, rb) { boundRb = rb; },
+			renderbufferStorage() {},
+			createFramebuffer() {
+				const fb = { id: nextObj++, ctxId: id };
+				created.framebuffers.push(fb);
+				return fb;
+			},
+			deleteFramebuffer(fb) { deleted.framebuffers.push(fb); },
+			bindFramebuffer(target, fb) {
+				if (target === 0x8d40) { boundDrawFbo = fb; boundReadFbo = fb; }
+				else if (target === 0x8ca9) { boundDrawFbo = fb; }
+				else if (target === 0x8ca8) { boundReadFbo = fb; }
+			},
+			framebufferTexture2D() {},
+			framebufferRenderbuffer() {},
+			createSampler() {
+				const s = { id: nextObj++, ctxId: id };
+				created.samplers.push(s);
+				return s;
+			},
+			deleteSampler(s) { deleted.samplers.push(s); },
+			samplerParameteri() {},
+			samplerParameterf() {},
+			readPixels() {},
+			pixelStorei() {},
+		};
+		const rec = {
+			id,
+			canvas,
+			gl,
+			deleted,
+			created,
+			texData,
+			getBoundTex: (target) => boundTex.get(target),
+			getBoundBuf: (target) => boundBuf.get(target),
+			getBoundRb: () => boundRb,
+			getBoundDrawFbo: () => boundDrawFbo,
+			getBoundReadFbo: () => boundReadFbo,
+		};
+		instances.push(rec);
+		return { gl, canvas };
+	};
+	setWebGL2ContextFactory(factory);
+	try {
+		const mem = new GuestMemory();
+		const cpu = new X86Cpu(mem);
+		cpu.regs[4] = 0x0040_0000;
+		const imports = new HleImportRegistry(mem);
+		const gfx = new Win32GraphicsEngine(imports, {
+			defaultWidth: 64,
+			defaultHeight: 64,
+		});
+		const readArg = (c, i) => mem.readU32((c.regs[4] + 4 + i * 4) >>> 0) >>> 0;
+		const returnStdcall = (c, ret, argc) => {
+			c.regs[0] = ret >>> 0;
+			c.regs[4] = (c.regs[4] + 4 + argc * 4) >>> 0;
+		};
+		const callGl = (fn, args = []) => {
+			for (let i = args.length - 1; i >= 0; i--) {
+				cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+				mem.writeU32(cpu.regs[4], args[i] >>> 0);
+			}
+			cpu.regs[4] = (cpu.regs[4] - 4) >>> 0;
+			mem.writeU32(cpu.regs[4], 0xdeadbeef);
+			gfx.dispatch('opengl32.dll', fn, cpu, mem, readArg, returnStdcall, () => {});
+			return cpu.regs[0] >>> 0;
+		};
+		const outPtr = 0x0030_0000;
+		const genOne = (fn) => {
+			mem.writeU32(outPtr, 0);
+			callGl(fn, [1, outPtr]);
+			return mem.readU32(outPtr) >>> 0;
+		};
+
+		const ctx1 = callGl('wglCreateContext', [0x201]);
+		const ctx2 = callGl('wglCreateContext', [0x202]);
+		assert.equal(instances.length, 2);
+
+		// Populate ctx1 with a live texture (with nonzero pixel data), buffer, renderbuffer, and FBO
+		callGl('wglMakeCurrent', [0x201, ctx1]);
+		const tex1 = genOne('glGenTextures');
+		callGl('glBindTexture', [0x0de1, tex1]);
+		const pixelPtr = 0x0030_0100;
+		mem.writeU8(pixelPtr + 0, 0xde);
+		mem.writeU8(pixelPtr + 1, 0xad);
+		mem.writeU8(pixelPtr + 2, 0xbe);
+		mem.writeU8(pixelPtr + 3, 0xff);
+		callGl('glTexImage2D', [0x0de1, 0, 0x1908, 1, 1, 0, 0x1908, 0x1401, pixelPtr]);
+
+		const buf1 = genOne('glGenBuffers');
+		callGl('glBindBuffer', [0x8892, buf1]);
+		const bufPtr = 0x0030_0200;
+		mem.writeU32(bufPtr, 0x12345678);
+		callGl('glBufferData', [0x8892, 4, bufPtr, 0x88e4]);
+
+		const rb1 = genOne('glGenRenderbuffers');
+		callGl('glBindRenderbuffer', [0x8d41, rb1]);
+		callGl('glRenderbufferStorage', [0x8d41, 0x8058, 4, 4]);
+
+		const fbo1 = genOne('glGenFramebuffers');
+		callGl('glBindFramebuffer', [0x8d40, fbo1]);
+		callGl('glFramebufferTexture2D', [0x8d40, 0x8ce0, 0x0de1, tex1, 0]);
+		callGl('glFramebufferRenderbuffer', [0x8d40, 0x8d00, 0x8d41, rb1]);
+
+		// Record exact live JS object handles owned by ctx1 before wglShareLists
+		const liveTex1 = instances[0].created.textures[0];
+		const liveBuf1 = instances[0].created.buffers[0];
+		const liveRb1 = instances[0].created.renderbuffers[0];
+		const liveFbo1 = instances[0].created.framebuffers[0];
+		assert.deepEqual(Array.from(instances[0].texData.get(liveTex1) ?? []), [0xde, 0xad, 0xbe, 0xff]);
+
+		const ctx1TexCountBefore = instances[0].created.textures.length;
+		const ctx1BufCountBefore = instances[0].created.buffers.length;
+		const ctx1RbCountBefore = instances[0].created.renderbuffers.length;
+		const ctx1FboCountBefore = instances[0].created.framebuffers.length;
+
+		// Populate ctx2 with higher IDs so mergeWglState imports genuinely new resources into ctx1
+		callGl('wglMakeCurrent', [0x202, ctx2]);
+		for (let i = 0; i < 6; i++) {
+			genOne('glGenTextures');
+		}
+		const tex2 = genOne('glGenTextures');
+		callGl('glBindTexture', [0x0de1, tex2]);
+		callGl('glTexImage2D', [0x0de1, 0, 0x1908, 2, 2, 0, 0x1908, 0x1401, 0]);
+		const buf2 = genOne('glGenBuffers');
+		callGl('glBindBuffer', [0x8892, buf2]);
+		callGl('glBufferData', [0x8892, 8, bufPtr, 0x88e4]);
+		const rb2 = genOne('glGenRenderbuffers');
+		callGl('glBindRenderbuffer', [0x8d41, rb2]);
+		callGl('glRenderbufferStorage', [0x8d41, 0x8058, 2, 2]);
+		const fbo2 = genOne('glGenFramebuffers');
+		callGl('glBindFramebuffer', [0x8d40, fbo2]);
+		callGl('glFramebufferTexture2D', [0x8d40, 0x8ce0, 0x0de1, tex2, 0]);
+		assert.ok(tex2 > fbo1, `expected tex2 (${tex2}) > fbo1 (${fbo1})`);
+
+		// Perform wglShareLists(ctx1, ctx2)
+		assert.equal(callGl('wglShareLists', [ctx1, ctx2]), 1);
+
+		// None of ctx1's existing live objects may have been deleted
+		assert.equal(instances[0].deleted.shaders.length, 0, 'ctx1 shaders must not be deleted');
+		assert.equal(instances[0].deleted.programs.length, 0, 'ctx1 programs must not be deleted');
+		assert.equal(instances[0].deleted.vaos.length, 0, 'ctx1 VAOs must not be deleted');
+		assert.equal(instances[0].deleted.textures.length, 0, 'ctx1 textures must not be deleted');
+		assert.equal(instances[0].deleted.buffers.length, 0, 'ctx1 buffers must not be deleted');
+		assert.equal(instances[0].deleted.renderbuffers.length, 0, 'ctx1 renderbuffers must not be deleted');
+		assert.equal(instances[0].deleted.framebuffers.length, 0, 'ctx1 framebuffers must not be deleted');
+		assert.equal(instances[0].deleted.samplers.length, 0, 'ctx1 samplers must not be deleted');
+
+		// ctx1's existing live handles and texture pixel contents must be intact
+		assert.equal(instances[0].created.textures[0], liveTex1);
+		assert.equal(instances[0].created.buffers[0], liveBuf1);
+		assert.equal(instances[0].created.renderbuffers[0], liveRb1);
+		assert.equal(instances[0].created.framebuffers[0], liveFbo1);
+		assert.deepEqual(Array.from(instances[0].texData.get(liveTex1) ?? []), [0xde, 0xad, 0xbe, 0xff]);
+
+		// ctx1 bindings must be restored to what ctx1 had bound before the merge
+		assert.equal(instances[0].getBoundTex(0x0de1), liveTex1);
+		assert.equal(instances[0].getBoundBuf(0x8892), liveBuf1);
+		assert.equal(instances[0].getBoundRb(), liveRb1);
+		assert.equal(instances[0].getBoundDrawFbo(), liveFbo1);
+		assert.equal(instances[0].getBoundReadFbo(), liveFbo1);
+
+		// Only the new resources from ctx2 should have been created on ctx1
+		assert.ok(instances[0].created.textures.length > ctx1TexCountBefore);
+		assert.ok(instances[0].created.buffers.length === ctx1BufCountBefore + 1);
+		assert.ok(instances[0].created.renderbuffers.length === ctx1RbCountBefore + 1);
+		assert.ok(instances[0].created.framebuffers.length === ctx1FboCountBefore + 1);
+
+		// Both ctx1 and ctx2 objects remain valid on the shared bridge
+		assert.equal(callGl('glIsTexture', [tex1]), 1);
+		assert.equal(callGl('glIsTexture', [tex2]), 1);
+		assert.equal(callGl('glIsBuffer', [buf1]), 1);
+		assert.equal(callGl('glIsBuffer', [buf2]), 1);
+		assert.equal(callGl('glIsRenderbuffer', [rb1]), 1);
+		assert.equal(callGl('glIsRenderbuffer', [rb2]), 1);
+		assert.equal(callGl('glIsFramebuffer', [fbo1]), 1);
+		assert.equal(callGl('glIsFramebuffer', [fbo2]), 1);
+	} finally {
+		setWebGL2ContextFactory(null);
+	}
+});

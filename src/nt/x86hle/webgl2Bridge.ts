@@ -1222,6 +1222,398 @@ export class WebGL2OpenGLBridge {
 		this.nextId = maxId + 1;
 	}
 
+	/**
+	 * Non-destructively merges resources from another bridge snapshot into this live bridge.
+	 * Existing shaders, programs, VAOs, buffers, textures, renderbuffers, samplers, and
+	 * framebuffers (along with their live GPU handles and contents) are preserved untouched.
+	 * Only entries whose IDs are not already present in this bridge are created and imported.
+	 */
+	mergeWglState(state: WglBridgeStateSnapshot | null | undefined): {
+		nextId: number;
+		importedCount: number;
+		collidedShaders: number[];
+		collidedPrograms: number[];
+		collidedVaos: number[];
+	} {
+		const collidedShaders: number[] = [];
+		const collidedPrograms: number[] = [];
+		const collidedVaos: number[] = [];
+		if (!state || this.disposed) {
+			return {
+				nextId: this.nextId,
+				importedCount: 0,
+				collidedShaders,
+				collidedPrograms,
+				collidedVaos,
+			};
+		}
+		const gl = this.gl;
+		let importedCount = 0;
+		let maxId = Math.max(this.computeMaxObjectId(), Math.max(0, (state.nextId >>> 0) - 1));
+		const trackId = (id: number) => {
+			const v = id >>> 0;
+			if (v > maxId) maxId = v;
+		};
+
+		for (const s of state.shaders ?? []) {
+			const id = s.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.shaders.has(id)) {
+				collidedShaders.push(id);
+				continue;
+			}
+			const type = s.type >>> 0;
+			const glShader = gl.createShader?.(type);
+			if (!glShader) continue;
+			const originalSource = typeof s.source === 'string' ? s.source : '';
+			let translatedSource = '';
+			if (originalSource.length > 0) {
+				translatedSource = translateGlslToWebGL2(originalSource, type === GL_FRAGMENT_SHADER);
+				gl.shaderSource?.(glShader, translatedSource);
+			}
+			let compiled = false;
+			if (s.compiled && originalSource.length > 0) {
+				gl.compileShader?.(glShader);
+				this.shaderCompileCount++;
+				compiled = typeof gl.getShaderParameter === 'function'
+					? Boolean(gl.getShaderParameter(glShader, gl.COMPILE_STATUS))
+					: true;
+				if (!compiled) {
+					const log = gl.getShaderInfoLog?.(glShader) || 'unknown compile error';
+					if (this.shaderCompileErrors.length < 32) {
+						this.shaderCompileErrors.push(`shader ${id} (type=0x${type.toString(16)}): ${log}`);
+					}
+				}
+			}
+			this.shaders.set(id, { glShader, type, originalSource, translatedSource, compiled });
+			importedCount++;
+		}
+
+		for (const p of state.programs ?? []) {
+			const id = p.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.programs.has(id)) {
+				collidedPrograms.push(id);
+				continue;
+			}
+			const glProgram = gl.createProgram?.();
+			if (!glProgram) continue;
+			const fragDataLocations = new Map<string, number>();
+			for (const [name, loc] of p.fragDataLocations ?? []) {
+				fragDataLocations.set(name, loc >>> 0);
+			}
+			const attribLocations = new Map<string, number>();
+			for (const [name, loc] of p.attribLocations ?? []) {
+				attribLocations.set(name, loc >>> 0);
+			}
+			const attachedShaders: number[] = [];
+			for (const rawSid of p.attachedShaders ?? []) {
+				const sid = rawSid >>> 0;
+				trackId(sid);
+				const sh = this.shaders.get(sid);
+				if (sh) {
+					gl.attachShader?.(glProgram, sh.glShader);
+					if (!attachedShaders.includes(sid)) attachedShaders.push(sid);
+				}
+			}
+			for (const [name, loc] of attribLocations.entries()) {
+				gl.bindAttribLocation?.(glProgram, loc, name);
+			}
+			let linked = false;
+			if (p.linked) {
+				if (fragDataLocations.size > 0) {
+					for (const sid of attachedShaders) {
+						const sh = this.shaders.get(sid);
+						if (sh && sh.type === GL_FRAGMENT_SHADER && sh.originalSource) {
+							const updated = translateGlslToWebGL2(sh.originalSource, true, fragDataLocations);
+							if (updated !== sh.translatedSource) {
+								sh.translatedSource = updated;
+								gl.shaderSource?.(sh.glShader, updated);
+								gl.compileShader?.(sh.glShader);
+							}
+						}
+					}
+				}
+				gl.linkProgram?.(glProgram);
+				linked = typeof gl.getProgramParameter === 'function'
+					? Boolean(gl.getProgramParameter(glProgram, gl.LINK_STATUS))
+					: true;
+				if (!linked && this.programLinkErrors.length < 16) {
+					const log = gl.getProgramInfoLog?.(glProgram) || 'unknown link error';
+					const attachedInfo = attachedShaders
+						.map((sid) => {
+							const sh = this.shaders.get(sid);
+							return sh ? `${sid}(type=0x${sh.type.toString(16)},srcLen=${sh.originalSource.length})` : `${sid}(missing)`;
+						})
+						.join(',');
+					this.programLinkErrors.push(`program ${id} [attached=${attachedInfo}]: ${log}`);
+				}
+			}
+			this.programs.set(id, {
+				glProgram,
+				attachedShaders,
+				fragDataLocations,
+				attribLocations,
+				uniformLocations: new Map(),
+				nextUniformId: 1,
+				linked,
+			});
+			importedCount++;
+		}
+
+		for (const rawVaoId of state.vaos ?? []) {
+			const id = rawVaoId >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.vaos.has(id)) {
+				collidedVaos.push(id);
+				continue;
+			}
+			const vao = gl.createVertexArray?.();
+			if (vao) {
+				this.vaos.set(id, vao);
+				importedCount++;
+			}
+		}
+
+		const touchedBufferTargets = new Set<number>();
+		for (const b of state.buffers ?? []) {
+			const id = b.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.buffers.has(id)) continue;
+			const buf = gl.createBuffer?.();
+			if (!buf) continue;
+			this.buffers.set(id, buf);
+			const target = (b.target ?? 0) >>> 0;
+			const size = Math.max(0, b.size | 0);
+			if (target !== 0) this.bufferTargets.set(id, target);
+			this.bufferSizes.set(id, size);
+			let shadowBytes: Uint8Array | undefined;
+			if (b.shadow instanceof Uint8Array) {
+				shadowBytes = new Uint8Array(b.shadow);
+			} else if (Array.isArray(b.shadow)) {
+				shadowBytes = new Uint8Array(b.shadow);
+			}
+			if (shadowBytes) this.bufferShadow.set(id, shadowBytes);
+			if (target !== 0 && (shadowBytes?.byteLength || size > 0)) {
+				touchedBufferTargets.add(target);
+				gl.bindBuffer?.(target, buf);
+				if (shadowBytes && shadowBytes.byteLength > 0) {
+					gl.bufferData?.(target, shadowBytes, 0x88e8 /* GL_DYNAMIC_DRAW */);
+				} else {
+					gl.bufferData?.(target, size, 0x88e8 /* GL_DYNAMIC_DRAW */);
+				}
+			}
+			importedCount++;
+		}
+		for (const target of touchedBufferTargets) {
+			const prevId = this.boundBuffers.get(target) ?? 0;
+			gl.bindBuffer?.(target, prevId !== 0 ? (this.buffers.get(prevId) ?? null) : null);
+		}
+
+		const touchedTextureTargets = new Set<number>();
+		for (const t of state.textures ?? []) {
+			const id = t.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.textures.has(id)) continue;
+			const tex = gl.createTexture?.();
+			if (!tex) continue;
+			this.textures.set(id, tex);
+			const target = (t.target ?? 0) >>> 0;
+			const internalFormat = (t.internalFormat ?? 0) >>> 0;
+			const width = Math.max(0, t.width | 0);
+			const height = Math.max(0, t.height | 0);
+			const depth = t.depth !== undefined ? Math.max(0, t.depth | 0) : undefined;
+			const levels = Math.max(0, t.levels | 0);
+			const params = new Map<number, { value: number; isFloat?: boolean }>();
+			for (const p of t.params ?? []) {
+				params.set(p.pname >>> 0, { value: p.value, ...(p.isFloat ? { isFloat: true } : {}) });
+			}
+			this.textureMeta.set(id, {
+				target,
+				internalFormat,
+				width,
+				height,
+				...(depth !== undefined ? { depth } : {}),
+				levels,
+				...(t.storage !== undefined ? { storage: t.storage } : {}),
+				params,
+			});
+			if (target !== 0) {
+				touchedTextureTargets.add(target);
+				gl.bindTexture?.(target, tex);
+				if (width > 0 && height > 0) {
+					if (t.storage === 'immutable3d' && depth && depth > 0 && typeof gl.texStorage3D === 'function') {
+						gl.texStorage3D(target, Math.max(1, levels), internalFormat, width, height, depth);
+						this.allocatedTextures.add(id);
+					} else if (t.storage === 'immutable2d' && typeof gl.texStorage2D === 'function') {
+						gl.texStorage2D(target, Math.max(1, levels), internalFormat, width, height);
+						this.allocatedTextures.add(id);
+					} else if (typeof gl.texImage2D === 'function') {
+						const { format, type } = inferFormatAndType(internalFormat);
+						if (target === 0x8513 /* GL_TEXTURE_CUBE_MAP */) {
+							for (let face = 0x8515; face <= 0x851a; face++) {
+								gl.texImage2D(face, 0, internalFormat, width, height, 0, format, type, null);
+							}
+						} else {
+							gl.texImage2D(target, 0, internalFormat, width, height, 0, format, type, null);
+						}
+						this.allocatedTextures.add(id);
+					}
+				}
+				for (const [pname, p] of params.entries()) {
+					if (p.isFloat) gl.texParameterf?.(target, pname, p.value);
+					else gl.texParameteri?.(target, pname, p.value | 0);
+				}
+			}
+			importedCount++;
+		}
+		for (const target of touchedTextureTargets) {
+			const prevId = this.boundTextures.get(this.boundTextureKey(target)) ?? 0;
+			gl.bindTexture?.(target, prevId !== 0 ? (this.textures.get(prevId) ?? null) : null);
+		}
+
+		let touchedRenderbuffer = false;
+		for (const r of state.renderbuffers ?? []) {
+			const id = r.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.renderbuffers.has(id)) continue;
+			const rb = gl.createRenderbuffer?.();
+			if (!rb) continue;
+			this.renderbuffers.set(id, rb);
+			const target = (r.target ?? 0x8d41) >>> 0;
+			const internalFormat = (r.internalFormat ?? 0) >>> 0;
+			const width = Math.max(0, r.width | 0);
+			const height = Math.max(0, r.height | 0);
+			const samples = Math.max(0, r.samples | 0);
+			this.renderbufferMeta.set(id, { target, internalFormat, width, height, samples });
+			if (width > 0 && height > 0 && internalFormat !== 0) {
+				touchedRenderbuffer = true;
+				gl.bindRenderbuffer?.(target, rb);
+				if (samples > 1 && typeof gl.renderbufferStorageMultisample === 'function') {
+					gl.renderbufferStorageMultisample(target, samples, internalFormat, width, height);
+				} else {
+					gl.renderbufferStorage?.(target, internalFormat, width, height);
+				}
+			}
+			importedCount++;
+		}
+		if (touchedRenderbuffer) {
+			gl.bindRenderbuffer?.(
+				0x8d41 /* GL_RENDERBUFFER */,
+				this.boundRenderbuffer !== 0 ? (this.renderbuffers.get(this.boundRenderbuffer) ?? null) : null,
+			);
+		}
+
+		for (const sp of state.samplers ?? []) {
+			const id = sp.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.samplers.has(id)) continue;
+			const s = gl.createSampler?.();
+			if (!s) continue;
+			this.samplers.set(id, s);
+			const pmap = new Map<number, { value: number; isFloat?: boolean }>();
+			for (const p of sp.params ?? []) {
+				pmap.set(p.pname >>> 0, { value: p.value, ...(p.isFloat ? { isFloat: true } : {}) });
+				if (p.isFloat) gl.samplerParameterf?.(s, p.pname >>> 0, p.value);
+				else gl.samplerParameteri?.(s, p.pname >>> 0, p.value | 0);
+			}
+			this.samplerMeta.set(id, pmap);
+			importedCount++;
+		}
+
+		let touchedFramebuffer = false;
+		for (const f of state.framebuffers ?? []) {
+			const id = f.id >>> 0;
+			if (id === 0) continue;
+			trackId(id);
+			if (this.framebuffers.has(id)) continue;
+			const fb = gl.createFramebuffer?.();
+			if (!fb) continue;
+			this.framebuffers.set(id, fb);
+			const attachments = new Map<number, WglFramebufferAttachmentSnapshot>();
+			const meta: { attachments: Map<number, WglFramebufferAttachmentSnapshot>; drawBuffers?: number[] } = {
+				attachments,
+			};
+			if (f.drawBuffers) meta.drawBuffers = [...f.drawBuffers];
+			this.framebufferMeta.set(id, meta);
+			touchedFramebuffer = true;
+			gl.bindFramebuffer?.(0x8d40 /* GL_FRAMEBUFFER */, fb);
+			for (const att of f.attachments ?? []) {
+				const attEnum = att.attachment >>> 0;
+				const copy: WglFramebufferAttachmentSnapshot = {
+					attachment: attEnum,
+					kind: att.kind,
+					target: att.target >>> 0,
+					objectId: att.objectId >>> 0,
+					...(att.level !== undefined ? { level: att.level | 0 } : {}),
+					...(att.layer !== undefined ? { layer: att.layer | 0 } : {}),
+				};
+				attachments.set(attEnum, copy);
+				if (copy.kind === 'texture2d') {
+					gl.framebufferTexture2D?.(
+						0x8d40,
+						attEnum,
+						copy.target,
+						this.ensureTexture(copy.objectId),
+						copy.level ?? 0,
+					);
+				} else if (copy.kind === 'textureLayer') {
+					gl.framebufferTextureLayer?.(
+						0x8d40,
+						attEnum,
+						this.ensureTexture(copy.objectId),
+						copy.level ?? 0,
+						copy.layer ?? 0,
+					);
+				} else if (copy.kind === 'renderbuffer') {
+					gl.framebufferRenderbuffer?.(
+						0x8d40,
+						attEnum,
+						copy.target || 0x8d41,
+						this.ensureRenderbuffer(copy.objectId),
+					);
+				}
+			}
+			if (meta.drawBuffers && meta.drawBuffers.length > 0) {
+				gl.drawBuffers?.(meta.drawBuffers);
+			}
+			importedCount++;
+		}
+		if (touchedFramebuffer) {
+			if (this.boundDrawFbo === this.boundReadFbo) {
+				gl.bindFramebuffer?.(
+					0x8d40 /* GL_FRAMEBUFFER */,
+					this.boundDrawFbo !== 0 ? (this.framebuffers.get(this.boundDrawFbo) ?? null) : null,
+				);
+			} else {
+				gl.bindFramebuffer?.(
+					0x8ca9 /* GL_DRAW_FRAMEBUFFER */,
+					this.boundDrawFbo !== 0 ? (this.framebuffers.get(this.boundDrawFbo) ?? null) : null,
+				);
+				gl.bindFramebuffer?.(
+					0x8ca8 /* GL_READ_FRAMEBUFFER */,
+					this.boundReadFbo !== 0 ? (this.framebuffers.get(this.boundReadFbo) ?? null) : null,
+				);
+			}
+		}
+
+		this.nextId = Math.max(this.nextId, maxId + 1);
+		return {
+			nextId: this.nextId,
+			importedCount,
+			collidedShaders,
+			collidedPrograms,
+			collidedVaos,
+		};
+	}
+
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;

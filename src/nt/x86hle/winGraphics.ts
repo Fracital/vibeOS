@@ -3399,112 +3399,18 @@ export class Win32GraphicsEngine {
 						const oldBridge = ctx2.webgl2;
 						let nextObj = Math.max(ctx1.nextGlObjectId, ctx2.nextGlObjectId);
 						if (oldBridge) {
-							const primaryState = ctx1.webgl2.exportWglState();
 							const oldState = oldBridge.exportWglState();
-							const shadersById = new Map<number, WglShaderSnapshot>();
-							for (const s of primaryState.shaders) {
-								const id = s.id >>> 0;
-								if (id !== 0) shadersById.set(id, s);
-							}
-							let hasNewEntries = false;
-							const collidedShaders: number[] = [];
-							for (const s of oldState.shaders) {
-								const id = s.id >>> 0;
-								if (id === 0) continue;
-								if (!shadersById.has(id)) {
-									shadersById.set(id, s);
-									hasNewEntries = true;
-								} else {
-									collidedShaders.push(id);
-								}
-							}
-							const programsById = new Map<number, WglProgramSnapshot>();
-							for (const p of primaryState.programs) {
-								const id = p.id >>> 0;
-								if (id !== 0) programsById.set(id, p);
-							}
-							const collidedPrograms: number[] = [];
-							for (const p of oldState.programs) {
-								const id = p.id >>> 0;
-								if (id === 0) continue;
-								if (!programsById.has(id)) {
-									programsById.set(id, p);
-									hasNewEntries = true;
-								} else {
-									collidedPrograms.push(id);
-								}
-							}
-							const vaoSet = new Set<number>();
-							for (const rawId of primaryState.vaos) {
-								const id = rawId >>> 0;
-								if (id !== 0) vaoSet.add(id);
-							}
-							const collidedVaos: number[] = [];
-							for (const rawId of oldState.vaos) {
-								const id = rawId >>> 0;
-								if (id === 0) continue;
-								if (!vaoSet.has(id)) {
-									vaoSet.add(id);
-									hasNewEntries = true;
-								} else {
-									collidedVaos.push(id);
-								}
-							}
-							if (collidedShaders.length > 0 || collidedPrograms.length > 0 || collidedVaos.length > 0) {
+							const mergeResult = ctx1.webgl2.mergeWglState(oldState);
+							if (
+								mergeResult.collidedShaders.length > 0 ||
+								mergeResult.collidedPrograms.length > 0 ||
+								mergeResult.collidedVaos.length > 0
+							) {
 								console.warn(
-									`[wglShareLists] ID collision merging hglrc=0x${hglrc2.toString(16)} into hglrc=0x${hglrc1.toString(16)}; keeping primary IDs (shaders=[${collidedShaders.join(',')}], programs=[${collidedPrograms.join(',')}], vaos=[${collidedVaos.join(',')}])`,
+									`[wglShareLists] ID collision merging hglrc=0x${hglrc2.toString(16)} into hglrc=0x${hglrc1.toString(16)}; keeping primary IDs (shaders=[${mergeResult.collidedShaders.join(',')}], programs=[${mergeResult.collidedPrograms.join(',')}], vaos=[${mergeResult.collidedVaos.join(',')}])`,
 								);
 							}
-							const mergedNextId = Math.max(
-								primaryState.nextId >>> 0,
-								oldState.nextId >>> 0,
-								nextObj,
-							);
-							if ((oldState.nextId >>> 0) > (primaryState.nextId >>> 0)) {
-								hasNewEntries = true;
-							}
-							const mergeById = <T extends { id: number }>(
-								primary: T[] | undefined,
-								secondary: T[] | undefined,
-							): T[] | undefined => {
-								if (primary === undefined && secondary === undefined) return undefined;
-								const byId = new Map<number, T>();
-								for (const item of primary ?? []) {
-									const id = item.id >>> 0;
-									if (id !== 0) byId.set(id, item);
-								}
-								for (const item of secondary ?? []) {
-									const id = item.id >>> 0;
-									if (id === 0) continue;
-									if (!byId.has(id)) {
-										byId.set(id, item);
-										hasNewEntries = true;
-									}
-								}
-								return Array.from(byId.values());
-							};
-							const mergedFramebuffers = mergeById(primaryState.framebuffers, oldState.framebuffers);
-							const mergedRenderbuffers = mergeById(primaryState.renderbuffers, oldState.renderbuffers);
-							const mergedTextures = mergeById(primaryState.textures, oldState.textures);
-							const mergedBuffers = mergeById(primaryState.buffers, oldState.buffers);
-							const mergedSamplers = mergeById(primaryState.samplers, oldState.samplers);
-
-							if (hasNewEntries) {
-								const mergedState: WglBridgeStateSnapshot = {
-									nextId: mergedNextId,
-									shaders: Array.from(shadersById.values()),
-									programs: Array.from(programsById.values()),
-									vaos: Array.from(vaoSet.values()),
-									boundVao: (primaryState.boundVao >>> 0) || (oldState.boundVao >>> 0),
-									...(mergedFramebuffers !== undefined ? { framebuffers: mergedFramebuffers } : {}),
-									...(mergedRenderbuffers !== undefined ? { renderbuffers: mergedRenderbuffers } : {}),
-									...(mergedTextures !== undefined ? { textures: mergedTextures } : {}),
-									...(mergedBuffers !== undefined ? { buffers: mergedBuffers } : {}),
-									...(mergedSamplers !== undefined ? { samplers: mergedSamplers } : {}),
-								};
-								ctx1.webgl2.importWglState(mergedState);
-							}
-							nextObj = Math.max(nextObj, mergedNextId);
+							nextObj = Math.max(nextObj, mergeResult.nextId);
 						}
 						ctx2.webgl2 = ctx1.webgl2;
 						ctx1.nextGlObjectId = nextObj;
