@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "binary": "tmsre.fon",
+  "guestPath": "WINDOWS/TMSRE.FON",
+  "size": 58304,
+  "sha256": "d464abfe078d8207bb3381d1f79810d8862a887b78a05175ba532765af53839f",
+  "sourcePacks": [
+    "calc.vpack.br",
+    "win2-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 0.37,
+  "entryEa": "0x0",
+  "segments": [],
+  "entries": [],
+  "functions": [],
+  "generatedAt": "2026-12-26T18:53:41.041Z"
+}

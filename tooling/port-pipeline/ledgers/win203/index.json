@@ -1,0 +1,376 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "filesystem": "FAT12",
+  "totalPacksInVext": 16,
+  "packsFetched": 16,
+  "compressedBytesFetched": 3833942,
+  "binaryCount": 22,
+  "missingTargets": [],
+  "generatedAt": "2026-12-26T18:53:41.041Z",
+  "note": "In real Microsoft Windows 2.03, KERNEL/USER/GDI/MSDOS are linked inside WINDOWS/WIN200.BIN (226864 bytes, NE) with overlay WINDOWS/WIN200.OVL (274656 bytes); WINDOWS/MSDOS.EXE is a 1-byte stub on disk.",
+  "binaries": [
+    {
+      "binary": "calc.exe",
+      "guestPath": "WINDOWS/CALC.EXE",
+      "format": "NE",
+      "size": 28000,
+      "sha256": "847c15016e35c17b51423a819851f19b9dbdbff3e55d0e42007589e5fc3c77e9",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 6,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 233,
+      "instructionCount": 8155
+    },
+    {
+      "binary": "calendar.exe",
+      "guestPath": "WINDOWS/CALENDAR.EXE",
+      "format": "NE",
+      "size": 38896,
+      "sha256": "02849a2997dfd7f2c1d66bb96d28c5b0ba280435b6b61773c9a90855937dc3c8",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 48,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "calendar.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 345,
+      "instructionCount": 9977
+    },
+    {
+      "binary": "cardfile.exe",
+      "guestPath": "WINDOWS/CARDFILE.EXE",
+      "format": "NE",
+      "size": 39264,
+      "sha256": "3d9f01bd17781d4bcfab5236159f93985e915ce994f95a9cafb6e6985c4d3283",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 44,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "cardfile.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 252,
+      "instructionCount": 11399
+    },
+    {
+      "binary": "clipbrd.exe",
+      "guestPath": "WINDOWS/CLIPBRD.EXE",
+      "format": "NE",
+      "size": 10800,
+      "sha256": "2613591a720d997914a6db1d33ec0b4dd8cd40c74bc6c982219498cc83ff5c21",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 4,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "clipbrd.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 119,
+      "instructionCount": 2739
+    },
+    {
+      "binary": "clock.exe",
+      "guestPath": "WINDOWS/CLOCK.EXE",
+      "format": "NE",
+      "size": 8960,
+      "sha256": "8d30e715b22cf2f0323fe12e1111f6e517a025e2f98a78293410425447ba3cf5",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 4,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "clock.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 88,
+      "instructionCount": 2143
+    },
+    {
+      "binary": "control.exe",
+      "guestPath": "WINDOWS/CONTROL.EXE",
+      "format": "NE",
+      "size": 57216,
+      "sha256": "16cb00a3f586ff14cc5764e54f930727d805734d2aae3caba152b3e496535ab4",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 63,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "control.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 273,
+      "instructionCount": 15838
+    },
+    {
+      "binary": "coure.fon",
+      "guestPath": "WINDOWS/COURE.FON",
+      "format": "NE",
+      "size": 23808,
+      "sha256": "dffe677b358d1e694bca94ec503c110083005726dd93a552a6c5a38b8700576d",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 0,
+      "instructionCount": 0
+    },
+    {
+      "binary": "cvtpaint.exe",
+      "guestPath": "WINDOWS/CVTPAINT.EXE",
+      "format": "NE",
+      "size": 5712,
+      "sha256": "a7bff55da8df6463df992cc875538a16a38251f88aefd1e8229416c8b0cea0ed",
+      "importedDlls": 2,
+      "imports": 0,
+      "exports": 4,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 58,
+      "instructionCount": 1272
+    },
+    {
+      "binary": "helve.fon",
+      "guestPath": "WINDOWS/HELVE.FON",
+      "format": "NE",
+      "size": 64784,
+      "sha256": "69c6ec8467049558a7a9866f132c13fa8d935feaa19c94a00844db5552c0bb4e",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 0,
+      "instructionCount": 0
+    },
+    {
+      "binary": "modern.fon",
+      "guestPath": "WINDOWS/MODERN.FON",
+      "format": "NE",
+      "size": 7584,
+      "sha256": "738c5eee400322899941995b217008e3e40a180af79abb4fd5f07498eb39f9b4",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 0,
+      "instructionCount": 0
+    },
+    {
+      "binary": "notepad.exe",
+      "guestPath": "WINDOWS/NOTEPAD.EXE",
+      "format": "NE",
+      "size": 19072,
+      "sha256": "578b97b52cf3389b8cb3f12216c0ffa94364af0c11641d72a3c61607b49d9bff",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 31,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "notepad.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 153,
+      "instructionCount": 4773
+    },
+    {
+      "binary": "paint.exe",
+      "guestPath": "WINDOWS/PAINT.EXE",
+      "format": "NE",
+      "size": 93280,
+      "sha256": "8712d57164f2a2ff3c99b381468c368322403aab22bfaf1191ad9015ab7cdb93",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 160,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 485,
+      "instructionCount": 25888
+    },
+    {
+      "binary": "pifedit.exe",
+      "guestPath": "WINDOWS/PIFEDIT.EXE",
+      "format": "NE",
+      "size": 30672,
+      "sha256": "decc4bbc8a53709c00017a7f263983b805906733a56acc84bcd9ea4d0e307fc8",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 8,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 141,
+      "instructionCount": 4135
+    },
+    {
+      "binary": "reversi.exe",
+      "guestPath": "WINDOWS/REVERSI.EXE",
+      "format": "NE",
+      "size": 15552,
+      "sha256": "b5a7499f13e105f5e0f27a284b7458ed66d8b85a009ea0c2fcdc507386ca881e",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 5,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "reversi.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 123,
+      "instructionCount": 3704
+    },
+    {
+      "binary": "roman.fon",
+      "guestPath": "WINDOWS/ROMAN.FON",
+      "format": "NE",
+      "size": 11120,
+      "sha256": "004635c338f9204ba0a317ad790430be6cc4017f53026cd9362d288342a145df",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 0,
+      "instructionCount": 0
+    },
+    {
+      "binary": "script.fon",
+      "guestPath": "WINDOWS/SCRIPT.FON",
+      "format": "NE",
+      "size": 10304,
+      "sha256": "811ba54159f190645f7932f581b1252794d2e5196f643f0420a5e62712e4e4d9",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 0,
+      "instructionCount": 0
+    },
+    {
+      "binary": "spooler.exe",
+      "guestPath": "WINDOWS/SPOOLER.EXE",
+      "format": "NE",
+      "size": 14640,
+      "sha256": "1dd3c2e7767c980bb38a6f0828be55ed1ccdb976c1803b976cee9226c1fc8747",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 12,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 138,
+      "instructionCount": 3887
+    },
+    {
+      "binary": "terminal.exe",
+      "guestPath": "WINDOWS/TERMINAL.EXE",
+      "format": "NE",
+      "size": 48640,
+      "sha256": "04d7d8cbde042ce5f99a6deeda734e1b2d1c9d3e1a77fe47fea584f844d98c5c",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 73,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "terminal.vpack.br"
+      ],
+      "functionCount": 376,
+      "instructionCount": 13530
+    },
+    {
+      "binary": "tmsre.fon",
+      "guestPath": "WINDOWS/TMSRE.FON",
+      "format": "NE",
+      "size": 58304,
+      "sha256": "d464abfe078d8207bb3381d1f79810d8862a887b78a05175ba532765af53839f",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 0,
+      "instructionCount": 0
+    },
+    {
+      "binary": "win200.bin",
+      "guestPath": "WINDOWS/WIN200.BIN",
+      "format": "NE",
+      "size": 226864,
+      "sha256": "92da720ecbecd834c3c50c4c10a358ba4f76969297b9d94374ec043e830f379a",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 149,
+      "sourcePacks": [
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 317,
+      "instructionCount": 14109
+    },
+    {
+      "binary": "winoldap.mod",
+      "guestPath": "WINDOWS/WINOLDAP.MOD",
+      "format": "NE",
+      "size": 60112,
+      "sha256": "28d1217c70c02ba05ed7592c8d1dc5048af3304a716a8a4f346f044d83e844b6",
+      "importedDlls": 5,
+      "imports": 0,
+      "exports": 3,
+      "sourcePacks": [
+        "win2-base-000.vpack.br"
+      ],
+      "functionCount": 708,
+      "instructionCount": 18058
+    },
+    {
+      "binary": "write.exe",
+      "guestPath": "WINDOWS/WRITE.EXE",
+      "format": "NE",
+      "size": 198336,
+      "sha256": "19bb440b6c23a0e50f99af21604a9290f12329e47c3827227336bdd420b4798a",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 494,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "win2-base-000.vpack.br",
+        "write.vpack.br"
+      ],
+      "functionCount": 777,
+      "instructionCount": 59807
+    }
+  ],
+  "idaAttachedCount": 22,
+  "idaVersion": "9.4",
+  "totalFunctions": 4586,
+  "totalInstructions": 199414
+}

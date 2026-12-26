@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "binary": "coure.fon",
+  "guestPath": "WINDOWS/COURE.FON",
+  "size": 23808,
+  "sha256": "dffe677b358d1e694bca94ec503c110083005726dd93a552a6c5a38b8700576d",
+  "sourcePacks": [
+    "calc.vpack.br",
+    "win2-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 0.38,
+  "entryEa": "0x0",
+  "segments": [],
+  "entries": [],
+  "functions": [],
+  "generatedAt": "2026-12-26T18:53:41.041Z"
+}

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "binary": "roman.fon",
+  "guestPath": "WINDOWS/ROMAN.FON",
+  "size": 11120,
+  "sha256": "004635c338f9204ba0a317ad790430be6cc4017f53026cd9362d288342a145df",
+  "sourcePacks": [
+    "calc.vpack.br",
+    "win2-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 0.33,
+  "entryEa": "0x0",
+  "segments": [],
+  "entries": [],
+  "functions": [],
+  "generatedAt": "2026-12-26T18:53:41.041Z"
+}

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "binary": "helve.fon",
+  "guestPath": "WINDOWS/HELVE.FON",
+  "size": 64784,
+  "sha256": "69c6ec8467049558a7a9866f132c13fa8d935feaa19c94a00844db5552c0bb4e",
+  "sourcePacks": [
+    "calc.vpack.br",
+    "win2-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 0.43,
+  "entryEa": "0x0",
+  "segments": [],
+  "entries": [],
+  "functions": [],
+  "generatedAt": "2026-12-26T18:53:41.041Z"
+}

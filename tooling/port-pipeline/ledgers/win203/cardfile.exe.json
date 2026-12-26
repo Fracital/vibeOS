@@ -1,0 +1,3083 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "binary": "cardfile.exe",
+  "guestPath": "WINDOWS/CARDFILE.EXE",
+  "size": 39264,
+  "sha256": "3d9f01bd17781d4bcfab5236159f93985e915ce994f95a9cafb6e6985c4d3283",
+  "sourcePacks": [
+    "calc.vpack.br",
+    "cardfile.vpack.br",
+    "win2-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 0.82,
+  "entryEa": "0x144",
+  "segments": [
+    {
+      "name": "cseg01",
+      "start": "0x0",
+      "end": "0x740",
+      "bitness": 0
+    },
+    {
+      "name": "cseg02",
+      "start": "0x740",
+      "end": "0xe00",
+      "bitness": 0
+    },
+    {
+      "name": "cseg03",
+      "start": "0xe00",
+      "end": "0x2020",
+      "bitness": 0
+    },
+    {
+      "name": "cseg04",
+      "start": "0x2020",
+      "end": "0x4cf0",
+      "bitness": 0
+    },
+    {
+      "name": "cseg05",
+      "start": "0x4cf0",
+      "end": "0x5fd0",
+      "bitness": 0
+    },
+    {
+      "name": "cseg06",
+      "start": "0x5fd0",
+      "end": "0x7750",
+      "bitness": 0
+    },
+    {
+      "name": "dseg07",
+      "start": "0x7750",
+      "end": "0x7c90",
+      "bitness": 0
+    },
+    {
+      "name": "KERNEL",
+      "start": "0x7c90",
+      "end": "0x7cb1",
+      "bitness": 0
+    },
+    {
+      "name": "GDI",
+      "start": "0x7cc0",
+      "end": "0x7cdc",
+      "bitness": 0
+    },
+    {
+      "name": "USER",
+      "start": "0x7ce0",
+      "end": "0x7d35",
+      "bitness": 0
+    },
+    {
+      "name": "KEYBOARD",
+      "start": "0x7d40",
+      "end": "0x7d42",
+      "bitness": 0
+    }
+  ],
+  "entries": [
+    {
+      "ordinal": 1,
+      "va": "0x2020",
+      "name": "INDEXWNDPROC"
+    },
+    {
+      "ordinal": 2,
+      "va": "0x67d1",
+      "name": "DLGPROC"
+    },
+    {
+      "ordinal": 3,
+      "va": "0x5fd0",
+      "name": "FNOPEN"
+    },
+    {
+      "ordinal": 4,
+      "va": "0x6444",
+      "name": "FNSAVE"
+    },
+    {
+      "ordinal": 5,
+      "va": "0x66cf",
+      "name": "FNABOUT"
+    },
+    {
+      "ordinal": 6,
+      "va": "0x3eb0",
+      "name": "CARDWNDPROC"
+    },
+    {
+      "ordinal": 7,
+      "va": "0x55ba",
+      "name": "FNABORTDLGPROC"
+    },
+    {
+      "ordinal": 8,
+      "va": "0x554c",
+      "name": "FNABORTPROC"
+    },
+    {
+      "ordinal": 9,
+      "va": "0x68d3",
+      "name": "FNDIAL"
+    },
+    {
+      "ordinal": 10,
+      "va": "0x3af4",
+      "name": "CARDFILE_10"
+    },
+    {
+      "ordinal": 11,
+      "va": "0x391e",
+      "name": "CARDFILE_11"
+    },
+    {
+      "ordinal": 12,
+      "va": "0x1f83",
+      "name": "CARDFILE_12"
+    },
+    {
+      "ordinal": 13,
+      "va": "0x40e7",
+      "name": "CARDFILE_13"
+    },
+    {
+      "ordinal": 14,
+      "va": "0x2003",
+      "name": "CARDFILE_14"
+    },
+    {
+      "ordinal": 15,
+      "va": "0x397b",
+      "name": "CARDFILE_15"
+    },
+    {
+      "ordinal": 16,
+      "va": "0x12f6",
+      "name": "CARDFILE_16"
+    },
+    {
+      "ordinal": 17,
+      "va": "0x71ac",
+      "name": "CARDFILE_17"
+    },
+    {
+      "ordinal": 18,
+      "va": "0x1e91",
+      "name": "CARDFILE_18"
+    },
+    {
+      "ordinal": 19,
+      "va": "0x1388",
+      "name": "CARDFILE_19"
+    },
+    {
+      "ordinal": 20,
+      "va": "0x4f29",
+      "name": "CARDFILE_20"
+    },
+    {
+      "ordinal": 21,
+      "va": "0x502a",
+      "name": "CARDFILE_21"
+    },
+    {
+      "ordinal": 22,
+      "va": "0x49b8",
+      "name": "CARDFILE_22"
+    },
+    {
+      "ordinal": 23,
+      "va": "0x5814",
+      "name": "CARDFILE_23"
+    },
+    {
+      "ordinal": 24,
+      "va": "0x56f6",
+      "name": "CARDFILE_24"
+    },
+    {
+      "ordinal": 25,
+      "va": "0x6df8",
+      "name": "CARDFILE_25"
+    },
+    {
+      "ordinal": 26,
+      "va": "0x6c26",
+      "name": "CARDFILE_26"
+    },
+    {
+      "ordinal": 27,
+      "va": "0x7373",
+      "name": "CARDFILE_27"
+    },
+    {
+      "ordinal": 28,
+      "va": "0x5d49",
+      "name": "CARDFILE_28"
+    },
+    {
+      "ordinal": 29,
+      "va": "0x5d03",
+      "name": "CARDFILE_29"
+    },
+    {
+      "ordinal": 30,
+      "va": "0x5cab",
+      "name": "CARDFILE_30"
+    },
+    {
+      "ordinal": 31,
+      "va": "0x5aa2",
+      "name": "CARDFILE_31"
+    },
+    {
+      "ordinal": 32,
+      "va": "0x1c2a",
+      "name": "CARDFILE_32"
+    },
+    {
+      "ordinal": 33,
+      "va": "0x19da",
+      "name": "CARDFILE_33"
+    },
+    {
+      "ordinal": 34,
+      "va": "0x5e22",
+      "name": "CARDFILE_34"
+    },
+    {
+      "ordinal": 35,
+      "va": "0x3a56",
+      "name": "CARDFILE_35"
+    },
+    {
+      "ordinal": 36,
+      "va": "0x3fcd",
+      "name": "CARDFILE_36"
+    },
+    {
+      "ordinal": 37,
+      "va": "0x853",
+      "name": "CARDFILE_37"
+    },
+    {
+      "ordinal": 38,
+      "va": "0x740",
+      "name": "CARDFILE_38"
+    },
+    {
+      "ordinal": 39,
+      "va": "0xbeb",
+      "name": "CARDFILE_39"
+    },
+    {
+      "ordinal": 40,
+      "va": "0x378d",
+      "name": "CARDFILE_40"
+    },
+    {
+      "ordinal": 41,
+      "va": "0x117f",
+      "name": "CARDFILE_41"
+    },
+    {
+      "ordinal": 42,
+      "va": "0xe00",
+      "name": "CARDFILE_42"
+    },
+    {
+      "ordinal": 43,
+      "va": "0x7750",
+      "name": "CARDFILE_43"
+    },
+    {
+      "ordinal": 324,
+      "va": "0x144",
+      "name": "start"
+    }
+  ],
+  "functions": [
+    {
+      "name": "sub_10",
+      "file": "ida:0x10",
+      "line": 0,
+      "signature": "sub_10()",
+      "isWndProc": false,
+      "va": "0x10",
+      "size": 252,
+      "insn_count": 95,
+      "cfg_hash": "c4836907b79fcd8f"
+    },
+    {
+      "name": "start",
+      "file": "ida:0x144",
+      "line": 0,
+      "signature": "start()",
+      "isWndProc": false,
+      "va": "0x144",
+      "size": 98,
+      "insn_count": 30,
+      "cfg_hash": "2d74bd8cebcf2eb6"
+    },
+    {
+      "name": "nullsub_1",
+      "file": "ida:0x1a6",
+      "line": 0,
+      "signature": "nullsub_1()",
+      "isWndProc": false,
+      "va": "0x1a6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "1645f50c2af1645c"
+    },
+    {
+      "name": "sub_1A7",
+      "file": "ida:0x1a7",
+      "line": 0,
+      "signature": "sub_1A7()",
+      "isWndProc": false,
+      "va": "0x1a7",
+      "size": 24,
+      "insn_count": 13,
+      "cfg_hash": "9e8001683610bb21"
+    },
+    {
+      "name": "sub_1D0",
+      "file": "ida:0x1d0",
+      "line": 0,
+      "signature": "sub_1D0()",
+      "isWndProc": false,
+      "va": "0x1d0",
+      "size": 20,
+      "insn_count": 10,
+      "cfg_hash": "39ba349ad59e6762"
+    },
+    {
+      "name": "sub_1E4",
+      "file": "ida:0x1e4",
+      "line": 0,
+      "signature": "sub_1E4()",
+      "isWndProc": false,
+      "va": "0x1e4",
+      "size": 35,
+      "insn_count": 16,
+      "cfg_hash": "a2dfc1d01015a4a6"
+    },
+    {
+      "name": "sub_394",
+      "file": "ida:0x394",
+      "line": 0,
+      "signature": "sub_394()",
+      "isWndProc": false,
+      "va": "0x394",
+      "size": 196,
+      "insn_count": 87,
+      "cfg_hash": "2b6597298078235e"
+    },
+    {
+      "name": "sub_458",
+      "file": "ida:0x458",
+      "line": 0,
+      "signature": "sub_458()",
+      "isWndProc": false,
+      "va": "0x458",
+      "size": 92,
+      "insn_count": 35,
+      "cfg_hash": "0518e8b423485ccc"
+    },
+    {
+      "name": "sub_4B4",
+      "file": "ida:0x4b4",
+      "line": 0,
+      "signature": "sub_4B4()",
+      "isWndProc": false,
+      "va": "0x4b4",
+      "size": 25,
+      "insn_count": 10,
+      "cfg_hash": "dc5f6eb8c58c1c11"
+    },
+    {
+      "name": "sub_4CD",
+      "file": "ida:0x4cd",
+      "line": 0,
+      "signature": "sub_4CD()",
+      "isWndProc": false,
+      "va": "0x4cd",
+      "size": 15,
+      "insn_count": 9,
+      "cfg_hash": "1a4a9eaed15733b4"
+    },
+    {
+      "name": "sub_4DC",
+      "file": "ida:0x4dc",
+      "line": 0,
+      "signature": "sub_4DC()",
+      "isWndProc": false,
+      "va": "0x4dc",
+      "size": 19,
+      "insn_count": 9,
+      "cfg_hash": "abf800d75f7d1abb"
+    },
+    {
+      "name": "sub_4F0",
+      "file": "ida:0x4f0",
+      "line": 0,
+      "signature": "sub_4F0()",
+      "isWndProc": false,
+      "va": "0x4f0",
+      "size": 398,
+      "insn_count": 202,
+      "cfg_hash": "de30ff60bd302e5b"
+    },
+    {
+      "name": "sub_67E",
+      "file": "ida:0x67e",
+      "line": 0,
+      "signature": "sub_67E()",
+      "isWndProc": false,
+      "va": "0x67e",
+      "size": 102,
+      "insn_count": 57,
+      "cfg_hash": "947d2446da839696"
+    },
+    {
+      "name": "sub_6E4",
+      "file": "ida:0x6e4",
+      "line": 0,
+      "signature": "sub_6E4()",
+      "isWndProc": false,
+      "va": "0x6e4",
+      "size": 34,
+      "insn_count": 14,
+      "cfg_hash": "a3f33866d99c1022"
+    },
+    {
+      "name": "sub_706",
+      "file": "ida:0x706",
+      "line": 0,
+      "signature": "sub_706()",
+      "isWndProc": false,
+      "va": "0x706",
+      "size": 52,
+      "insn_count": 23,
+      "cfg_hash": "f101e2b0cebbe246"
+    },
+    {
+      "name": "CARDFILE_38",
+      "file": "ida:0x740",
+      "line": 0,
+      "signature": "CARDFILE_38()",
+      "isWndProc": false,
+      "va": "0x740",
+      "size": 275,
+      "insn_count": 110,
+      "cfg_hash": "707e250b687d14b7"
+    },
+    {
+      "name": "CARDFILE_37",
+      "file": "ida:0x853",
+      "line": 0,
+      "signature": "CARDFILE_37()",
+      "isWndProc": false,
+      "va": "0x853",
+      "size": 920,
+      "insn_count": 357,
+      "cfg_hash": "0488378021dcb99f"
+    },
+    {
+      "name": "CARDFILE_39",
+      "file": "ida:0xbeb",
+      "line": 0,
+      "signature": "CARDFILE_39()",
+      "isWndProc": false,
+      "va": "0xbeb",
+      "size": 531,
+      "insn_count": 205,
+      "cfg_hash": "3fca5fbddf61b717"
+    },
+    {
+      "name": "CARDFILE_42",
+      "file": "ida:0xe00",
+      "line": 0,
+      "signature": "CARDFILE_42()",
+      "isWndProc": false,
+      "va": "0xe00",
+      "size": 895,
+      "insn_count": 329,
+      "cfg_hash": "db5387ebb210cc46"
+    },
+    {
+      "name": "CARDFILE_41",
+      "file": "ida:0x117f",
+      "line": 0,
+      "signature": "CARDFILE_41()",
+      "isWndProc": false,
+      "va": "0x117f",
+      "size": 375,
+      "insn_count": 141,
+      "cfg_hash": "3f4751eff5807ac8"
+    },
+    {
+      "name": "CARDFILE_16",
+      "file": "ida:0x12f6",
+      "line": 0,
+      "signature": "CARDFILE_16()",
+      "isWndProc": false,
+      "va": "0x12f6",
+      "size": 146,
+      "insn_count": 68,
+      "cfg_hash": "b9c5c6f715ceab98"
+    },
+    {
+      "name": "CARDFILE_19",
+      "file": "ida:0x1388",
+      "line": 0,
+      "signature": "CARDFILE_19()",
+      "isWndProc": false,
+      "va": "0x1388",
+      "size": 1618,
+      "insn_count": 573,
+      "cfg_hash": "fed3ec059fc489c0"
+    },
+    {
+      "name": "CARDFILE_33",
+      "file": "ida:0x19da",
+      "line": 0,
+      "signature": "CARDFILE_33()",
+      "isWndProc": false,
+      "va": "0x19da",
+      "size": 592,
+      "insn_count": 227,
+      "cfg_hash": "f44f650074c3f26c"
+    },
+    {
+      "name": "CARDFILE_32",
+      "file": "ida:0x1c2a",
+      "line": 0,
+      "signature": "CARDFILE_32()",
+      "isWndProc": false,
+      "va": "0x1c2a",
+      "size": 615,
+      "insn_count": 240,
+      "cfg_hash": "d7f804ac16867874"
+    },
+    {
+      "name": "CARDFILE_18",
+      "file": "ida:0x1e91",
+      "line": 0,
+      "signature": "CARDFILE_18()",
+      "isWndProc": false,
+      "va": "0x1e91",
+      "size": 101,
+      "insn_count": 49,
+      "cfg_hash": "196b04b385fbe64b"
+    },
+    {
+      "name": "sub_1F6A",
+      "file": "ida:0x1f6a",
+      "line": 0,
+      "signature": "sub_1F6A()",
+      "isWndProc": false,
+      "va": "0x1f6a",
+      "size": 25,
+      "insn_count": 15,
+      "cfg_hash": "904e89582ccfb83e"
+    },
+    {
+      "name": "CARDFILE_12",
+      "file": "ida:0x1f83",
+      "line": 0,
+      "signature": "CARDFILE_12()",
+      "isWndProc": false,
+      "va": "0x1f83",
+      "size": 28,
+      "insn_count": 17,
+      "cfg_hash": "9cffeb1404023034"
+    },
+    {
+      "name": "sub_1F9F",
+      "file": "ida:0x1f9f",
+      "line": 0,
+      "signature": "sub_1F9F()",
+      "isWndProc": false,
+      "va": "0x1f9f",
+      "size": 26,
+      "insn_count": 14,
+      "cfg_hash": "1deb08e9dcf63fbb"
+    },
+    {
+      "name": "sub_1FB9",
+      "file": "ida:0x1fb9",
+      "line": 0,
+      "signature": "sub_1FB9()",
+      "isWndProc": false,
+      "va": "0x1fb9",
+      "size": 24,
+      "insn_count": 12,
+      "cfg_hash": "cadf71f0cd688d05"
+    },
+    {
+      "name": "sub_1FD1",
+      "file": "ida:0x1fd1",
+      "line": 0,
+      "signature": "sub_1FD1()",
+      "isWndProc": false,
+      "va": "0x1fd1",
+      "size": 26,
+      "insn_count": 14,
+      "cfg_hash": "1deb08e9dcf63fbb"
+    },
+    {
+      "name": "sub_1FEB",
+      "file": "ida:0x1feb",
+      "line": 0,
+      "signature": "sub_1FEB()",
+      "isWndProc": false,
+      "va": "0x1feb",
+      "size": 24,
+      "insn_count": 12,
+      "cfg_hash": "cadf71f0cd688d05"
+    },
+    {
+      "name": "CARDFILE_14",
+      "file": "ida:0x2003",
+      "line": 0,
+      "signature": "CARDFILE_14()",
+      "isWndProc": false,
+      "va": "0x2003",
+      "size": 25,
+      "insn_count": 15,
+      "cfg_hash": "3adf4331fba2654c"
+    },
+    {
+      "name": "INDEXWNDPROC",
+      "file": "ida:0x2020",
+      "line": 0,
+      "signature": "INDEXWNDPROC()",
+      "isWndProc": true,
+      "va": "0x2020",
+      "size": 875,
+      "insn_count": 296,
+      "cfg_hash": "6802016e43832f53"
+    },
+    {
+      "name": "sub_238C",
+      "file": "ida:0x238c",
+      "line": 0,
+      "signature": "sub_238C()",
+      "isWndProc": false,
+      "va": "0x238c",
+      "size": 165,
+      "insn_count": 56,
+      "cfg_hash": "46db5dae90e4ec18"
+    },
+    {
+      "name": "sub_2431",
+      "file": "ida:0x2431",
+      "line": 0,
+      "signature": "sub_2431()",
+      "isWndProc": false,
+      "va": "0x2431",
+      "size": 619,
+      "insn_count": 227,
+      "cfg_hash": "101c17d366ceaad3"
+    },
+    {
+      "name": "sub_269C",
+      "file": "ida:0x269c",
+      "line": 0,
+      "signature": "sub_269C()",
+      "isWndProc": false,
+      "va": "0x269c",
+      "size": 262,
+      "insn_count": 92,
+      "cfg_hash": "7b912059c90a32fd"
+    },
+    {
+      "name": "sub_27A2",
+      "file": "ida:0x27a2",
+      "line": 0,
+      "signature": "sub_27A2()",
+      "isWndProc": false,
+      "va": "0x27a2",
+      "size": 319,
+      "insn_count": 121,
+      "cfg_hash": "f4cb49003a28bfcd"
+    },
+    {
+      "name": "sub_28E1",
+      "file": "ida:0x28e1",
+      "line": 0,
+      "signature": "sub_28E1()",
+      "isWndProc": false,
+      "va": "0x28e1",
+      "size": 111,
+      "insn_count": 41,
+      "cfg_hash": "7602c57e9b323620"
+    },
+    {
+      "name": "sub_2950",
+      "file": "ida:0x2950",
+      "line": 0,
+      "signature": "sub_2950()",
+      "isWndProc": false,
+      "va": "0x2950",
+      "size": 2418,
+      "insn_count": 819,
+      "cfg_hash": "4fac8861f0991da4"
+    },
+    {
+      "name": "sub_32C2",
+      "file": "ida:0x32c2",
+      "line": 0,
+      "signature": "sub_32C2()",
+      "isWndProc": false,
+      "va": "0x32c2",
+      "size": 155,
+      "insn_count": 60,
+      "cfg_hash": "a5726131388cd3ae"
+    },
+    {
+      "name": "sub_335D",
+      "file": "ida:0x335d",
+      "line": 0,
+      "signature": "sub_335D()",
+      "isWndProc": false,
+      "va": "0x335d",
+      "size": 625,
+      "insn_count": 234,
+      "cfg_hash": "d37ad3b88d9bb154"
+    },
+    {
+      "name": "sub_35CE",
+      "file": "ida:0x35ce",
+      "line": 0,
+      "signature": "sub_35CE()",
+      "isWndProc": false,
+      "va": "0x35ce",
+      "size": 28,
+      "insn_count": 10,
+      "cfg_hash": "344315eb5e3d6ee4"
+    },
+    {
+      "name": "sub_35EA",
+      "file": "ida:0x35ea",
+      "line": 0,
+      "signature": "sub_35EA()",
+      "isWndProc": false,
+      "va": "0x35ea",
+      "size": 419,
+      "insn_count": 159,
+      "cfg_hash": "695fe51cd6e83f04"
+    },
+    {
+      "name": "CARDFILE_40",
+      "file": "ida:0x378d",
+      "line": 0,
+      "signature": "CARDFILE_40()",
+      "isWndProc": false,
+      "va": "0x378d",
+      "size": 165,
+      "insn_count": 64,
+      "cfg_hash": "b4500499e4788e6c"
+    },
+    {
+      "name": "sub_3832",
+      "file": "ida:0x3832",
+      "line": 0,
+      "signature": "sub_3832()",
+      "isWndProc": false,
+      "va": "0x3832",
+      "size": 236,
+      "insn_count": 99,
+      "cfg_hash": "259601689aba5f7a"
+    },
+    {
+      "name": "CARDFILE_11",
+      "file": "ida:0x391e",
+      "line": 0,
+      "signature": "CARDFILE_11()",
+      "isWndProc": false,
+      "va": "0x391e",
+      "size": 93,
+      "insn_count": 43,
+      "cfg_hash": "9e3d3870af8a3778"
+    },
+    {
+      "name": "CARDFILE_15",
+      "file": "ida:0x397b",
+      "line": 0,
+      "signature": "CARDFILE_15()",
+      "isWndProc": false,
+      "va": "0x397b",
+      "size": 153,
+      "insn_count": 61,
+      "cfg_hash": "606f53cfb5e41db2"
+    },
+    {
+      "name": "sub_3A14",
+      "file": "ida:0x3a14",
+      "line": 0,
+      "signature": "sub_3A14()",
+      "isWndProc": false,
+      "va": "0x3a14",
+      "size": 31,
+      "insn_count": 12,
+      "cfg_hash": "b8641e698c443238"
+    },
+    {
+      "name": "sub_3A33",
+      "file": "ida:0x3a33",
+      "line": 0,
+      "signature": "sub_3A33()",
+      "isWndProc": false,
+      "va": "0x3a33",
+      "size": 35,
+      "insn_count": 16,
+      "cfg_hash": "8e3313e18f80fd91"
+    },
+    {
+      "name": "CARDFILE_35",
+      "file": "ida:0x3a56",
+      "line": 0,
+      "signature": "CARDFILE_35()",
+      "isWndProc": false,
+      "va": "0x3a56",
+      "size": 158,
+      "insn_count": 71,
+      "cfg_hash": "c1e4ec99d75c9df0"
+    },
+    {
+      "name": "CARDFILE_10",
+      "file": "ida:0x3af4",
+      "line": 0,
+      "signature": "CARDFILE_10()",
+      "isWndProc": false,
+      "va": "0x3af4",
+      "size": 137,
+      "insn_count": 60,
+      "cfg_hash": "840417e3a7857675"
+    },
+    {
+      "name": "sub_3B7E",
+      "file": "ida:0x3b7e",
+      "line": 0,
+      "signature": "sub_3B7E()",
+      "isWndProc": false,
+      "va": "0x3b7e",
+      "size": 409,
+      "insn_count": 129,
+      "cfg_hash": "d001e783b0fd311c"
+    },
+    {
+      "name": "sub_3D17",
+      "file": "ida:0x3d17",
+      "line": 0,
+      "signature": "sub_3D17()",
+      "isWndProc": false,
+      "va": "0x3d17",
+      "size": 246,
+      "insn_count": 92,
+      "cfg_hash": "84e83030fbceef03"
+    },
+    {
+      "name": "sub_3E0D",
+      "file": "ida:0x3e0d",
+      "line": 0,
+      "signature": "sub_3E0D()",
+      "isWndProc": false,
+      "va": "0x3e0d",
+      "size": 162,
+      "insn_count": 59,
+      "cfg_hash": "0da753af36a6ae8a"
+    },
+    {
+      "name": "CARDWNDPROC",
+      "file": "ida:0x3eb0",
+      "line": 0,
+      "signature": "CARDWNDPROC()",
+      "isWndProc": true,
+      "va": "0x3eb0",
+      "size": 285,
+      "insn_count": 104,
+      "cfg_hash": "d5618f2c84bc40f3"
+    },
+    {
+      "name": "CARDFILE_36",
+      "file": "ida:0x3fcd",
+      "line": 0,
+      "signature": "CARDFILE_36()",
+      "isWndProc": false,
+      "va": "0x3fcd",
+      "size": 194,
+      "insn_count": 71,
+      "cfg_hash": "6e5e2194831de132"
+    },
+    {
+      "name": "sub_408F",
+      "file": "ida:0x408f",
+      "line": 0,
+      "signature": "sub_408F()",
+      "isWndProc": false,
+      "va": "0x408f",
+      "size": 88,
+      "insn_count": 33,
+      "cfg_hash": "6c48c6bf528231b6"
+    },
+    {
+      "name": "CARDFILE_13",
+      "file": "ida:0x40e7",
+      "line": 0,
+      "signature": "CARDFILE_13()",
+      "isWndProc": false,
+      "va": "0x40e7",
+      "size": 258,
+      "insn_count": 104,
+      "cfg_hash": "e585edc3ef6fa19e"
+    },
+    {
+      "name": "sub_41E9",
+      "file": "ida:0x41e9",
+      "line": 0,
+      "signature": "sub_41E9()",
+      "isWndProc": false,
+      "va": "0x41e9",
+      "size": 295,
+      "insn_count": 107,
+      "cfg_hash": "f61797f7376d6ac1"
+    },
+    {
+      "name": "sub_4310",
+      "file": "ida:0x4310",
+      "line": 0,
+      "signature": "sub_4310()",
+      "isWndProc": false,
+      "va": "0x4310",
+      "size": 248,
+      "insn_count": 97,
+      "cfg_hash": "63aed3f4cc452654"
+    },
+    {
+      "name": "sub_4408",
+      "file": "ida:0x4408",
+      "line": 0,
+      "signature": "sub_4408()",
+      "isWndProc": false,
+      "va": "0x4408",
+      "size": 162,
+      "insn_count": 56,
+      "cfg_hash": "29d6d7ffdf9a10ba"
+    },
+    {
+      "name": "sub_44AA",
+      "file": "ida:0x44aa",
+      "line": 0,
+      "signature": "sub_44AA()",
+      "isWndProc": false,
+      "va": "0x44aa",
+      "size": 368,
+      "insn_count": 129,
+      "cfg_hash": "ba55438b0eb83acd"
+    },
+    {
+      "name": "sub_461A",
+      "file": "ida:0x461a",
+      "line": 0,
+      "signature": "sub_461A()",
+      "isWndProc": false,
+      "va": "0x461a",
+      "size": 225,
+      "insn_count": 85,
+      "cfg_hash": "ae79b051b101ff63"
+    },
+    {
+      "name": "sub_46FB",
+      "file": "ida:0x46fb",
+      "line": 0,
+      "signature": "sub_46FB()",
+      "isWndProc": false,
+      "va": "0x46fb",
+      "size": 183,
+      "insn_count": 69,
+      "cfg_hash": "3febb2f123181989"
+    },
+    {
+      "name": "sub_47B2",
+      "file": "ida:0x47b2",
+      "line": 0,
+      "signature": "sub_47B2()",
+      "isWndProc": false,
+      "va": "0x47b2",
+      "size": 264,
+      "insn_count": 101,
+      "cfg_hash": "c2a45f1285ece6e5"
+    },
+    {
+      "name": "sub_48BA",
+      "file": "ida:0x48ba",
+      "line": 0,
+      "signature": "sub_48BA()",
+      "isWndProc": false,
+      "va": "0x48ba",
+      "size": 25,
+      "insn_count": 16,
+      "cfg_hash": "093003851fe0a9d3"
+    },
+    {
+      "name": "sub_48D3",
+      "file": "ida:0x48d3",
+      "line": 0,
+      "signature": "sub_48D3()",
+      "isWndProc": false,
+      "va": "0x48d3",
+      "size": 32,
+      "insn_count": 21,
+      "cfg_hash": "1888db1171a34444"
+    },
+    {
+      "name": "sub_48F4",
+      "file": "ida:0x48f4",
+      "line": 0,
+      "signature": "sub_48F4()",
+      "isWndProc": false,
+      "va": "0x48f4",
+      "size": 196,
+      "insn_count": 69,
+      "cfg_hash": "a448b2f810a78ee2"
+    },
+    {
+      "name": "CARDFILE_22",
+      "file": "ida:0x49b8",
+      "line": 0,
+      "signature": "CARDFILE_22()",
+      "isWndProc": false,
+      "va": "0x49b8",
+      "size": 182,
+      "insn_count": 68,
+      "cfg_hash": "73903abb93cbcf1d"
+    },
+    {
+      "name": "sub_4A6E",
+      "file": "ida:0x4a6e",
+      "line": 0,
+      "signature": "sub_4A6E()",
+      "isWndProc": false,
+      "va": "0x4a6e",
+      "size": 564,
+      "insn_count": 205,
+      "cfg_hash": "6b07c274067ed66b"
+    },
+    {
+      "name": "sub_4CF0",
+      "file": "ida:0x4cf0",
+      "line": 0,
+      "signature": "sub_4CF0()",
+      "isWndProc": false,
+      "va": "0x4cf0",
+      "size": 499,
+      "insn_count": 178,
+      "cfg_hash": "a4a6ec994f5f2f15"
+    },
+    {
+      "name": "sub_4EE3",
+      "file": "ida:0x4ee3",
+      "line": 0,
+      "signature": "sub_4EE3()",
+      "isWndProc": false,
+      "va": "0x4ee3",
+      "size": 70,
+      "insn_count": 27,
+      "cfg_hash": "a01836de0956f647"
+    },
+    {
+      "name": "CARDFILE_20",
+      "file": "ida:0x4f29",
+      "line": 0,
+      "signature": "CARDFILE_20()",
+      "isWndProc": false,
+      "va": "0x4f29",
+      "size": 257,
+      "insn_count": 100,
+      "cfg_hash": "167f4096f236e317"
+    },
+    {
+      "name": "CARDFILE_21",
+      "file": "ida:0x502a",
+      "line": 0,
+      "signature": "CARDFILE_21()",
+      "isWndProc": false,
+      "va": "0x502a",
+      "size": 814,
+      "insn_count": 296,
+      "cfg_hash": "ce5ea86b8a6d6524"
+    },
+    {
+      "name": "sub_5358",
+      "file": "ida:0x5358",
+      "line": 0,
+      "signature": "sub_5358()",
+      "isWndProc": false,
+      "va": "0x5358",
+      "size": 500,
+      "insn_count": 192,
+      "cfg_hash": "c5fdd5982f4fb0bb"
+    },
+    {
+      "name": "FNABORTPROC",
+      "file": "ida:0x554c",
+      "line": 0,
+      "signature": "FNABORTPROC()",
+      "isWndProc": true,
+      "va": "0x554c",
+      "size": 110,
+      "insn_count": 50,
+      "cfg_hash": "193fe88cbe622377"
+    },
+    {
+      "name": "FNABORTDLGPROC",
+      "file": "ida:0x55ba",
+      "line": 0,
+      "signature": "FNABORTDLGPROC()",
+      "isWndProc": true,
+      "va": "0x55ba",
+      "size": 249,
+      "insn_count": 93,
+      "cfg_hash": "ce00bdc4cb360f2b"
+    },
+    {
+      "name": "sub_56B3",
+      "file": "ida:0x56b3",
+      "line": 0,
+      "signature": "sub_56B3()",
+      "isWndProc": false,
+      "va": "0x56b3",
+      "size": 67,
+      "insn_count": 26,
+      "cfg_hash": "f6e84f1619f7ce6b"
+    },
+    {
+      "name": "CARDFILE_24",
+      "file": "ida:0x56f6",
+      "line": 0,
+      "signature": "CARDFILE_24()",
+      "isWndProc": false,
+      "va": "0x56f6",
+      "size": 286,
+      "insn_count": 107,
+      "cfg_hash": "7aa522a4ea3870d9"
+    },
+    {
+      "name": "CARDFILE_23",
+      "file": "ida:0x5814",
+      "line": 0,
+      "signature": "CARDFILE_23()",
+      "isWndProc": false,
+      "va": "0x5814",
+      "size": 433,
+      "insn_count": 160,
+      "cfg_hash": "d8dceaeb577cb649"
+    },
+    {
+      "name": "sub_59C5",
+      "file": "ida:0x59c5",
+      "line": 0,
+      "signature": "sub_59C5()",
+      "isWndProc": false,
+      "va": "0x59c5",
+      "size": 221,
+      "insn_count": 77,
+      "cfg_hash": "49f4236a6639a784"
+    },
+    {
+      "name": "CARDFILE_31",
+      "file": "ida:0x5aa2",
+      "line": 0,
+      "signature": "CARDFILE_31()",
+      "isWndProc": false,
+      "va": "0x5aa2",
+      "size": 521,
+      "insn_count": 182,
+      "cfg_hash": "e8a3837792a6183f"
+    },
+    {
+      "name": "CARDFILE_30",
+      "file": "ida:0x5cab",
+      "line": 0,
+      "signature": "CARDFILE_30()",
+      "isWndProc": false,
+      "va": "0x5cab",
+      "size": 88,
+      "insn_count": 41,
+      "cfg_hash": "829547e837f99ecf"
+    },
+    {
+      "name": "CARDFILE_29",
+      "file": "ida:0x5d03",
+      "line": 0,
+      "signature": "CARDFILE_29()",
+      "isWndProc": false,
+      "va": "0x5d03",
+      "size": 22,
+      "insn_count": 15,
+      "cfg_hash": "43028f4973b1ab8c"
+    },
+    {
+      "name": "sub_5D19",
+      "file": "ida:0x5d19",
+      "line": 0,
+      "signature": "sub_5D19()",
+      "isWndProc": false,
+      "va": "0x5d19",
+      "size": 48,
+      "insn_count": 18,
+      "cfg_hash": "53a457292c037bc8"
+    },
+    {
+      "name": "CARDFILE_28",
+      "file": "ida:0x5d49",
+      "line": 0,
+      "signature": "CARDFILE_28()",
+      "isWndProc": false,
+      "va": "0x5d49",
+      "size": 217,
+      "insn_count": 94,
+      "cfg_hash": "73a7eed893b2525e"
+    },
+    {
+      "name": "CARDFILE_34",
+      "file": "ida:0x5e22",
+      "line": 0,
+      "signature": "CARDFILE_34()",
+      "isWndProc": false,
+      "va": "0x5e22",
+      "size": 421,
+      "insn_count": 151,
+      "cfg_hash": "1662f94db10ea807"
+    },
+    {
+      "name": "FNOPEN",
+      "file": "ida:0x5fd0",
+      "line": 0,
+      "signature": "FNOPEN()",
+      "isWndProc": false,
+      "va": "0x5fd0",
+      "size": 861,
+      "insn_count": 331,
+      "cfg_hash": "80eb613132aa190e"
+    },
+    {
+      "name": "sub_632D",
+      "file": "ida:0x632d",
+      "line": 0,
+      "signature": "sub_632D()",
+      "isWndProc": false,
+      "va": "0x632d",
+      "size": 242,
+      "insn_count": 105,
+      "cfg_hash": "7b8170b650af5a54"
+    },
+    {
+      "name": "sub_641F",
+      "file": "ida:0x641f",
+      "line": 0,
+      "signature": "sub_641F()",
+      "isWndProc": false,
+      "va": "0x641f",
+      "size": 37,
+      "insn_count": 19,
+      "cfg_hash": "f84100ec2d5a0b46"
+    },
+    {
+      "name": "FNSAVE",
+      "file": "ida:0x6444",
+      "line": 0,
+      "signature": "FNSAVE()",
+      "isWndProc": false,
+      "va": "0x6444",
+      "size": 503,
+      "insn_count": 185,
+      "cfg_hash": "64cb134e33b93ff2"
+    },
+    {
+      "name": "sub_663B",
+      "file": "ida:0x663b",
+      "line": 0,
+      "signature": "sub_663B()",
+      "isWndProc": false,
+      "va": "0x663b",
+      "size": 88,
+      "insn_count": 40,
+      "cfg_hash": "5105f2378d1c50e8"
+    },
+    {
+      "name": "sub_6693",
+      "file": "ida:0x6693",
+      "line": 0,
+      "signature": "sub_6693()",
+      "isWndProc": false,
+      "va": "0x6693",
+      "size": 60,
+      "insn_count": 26,
+      "cfg_hash": "6a38f83c2168798c"
+    },
+    {
+      "name": "FNABOUT",
+      "file": "ida:0x66cf",
+      "line": 0,
+      "signature": "FNABOUT()",
+      "isWndProc": false,
+      "va": "0x66cf",
+      "size": 146,
+      "insn_count": 59,
+      "cfg_hash": "b42ac0049dbf920f"
+    },
+    {
+      "name": "sub_6761",
+      "file": "ida:0x6761",
+      "line": 0,
+      "signature": "sub_6761()",
+      "isWndProc": false,
+      "va": "0x6761",
+      "size": 112,
+      "insn_count": 46,
+      "cfg_hash": "49726955131de6be"
+    },
+    {
+      "name": "DLGPROC",
+      "file": "ida:0x67d1",
+      "line": 0,
+      "signature": "DLGPROC()",
+      "isWndProc": true,
+      "va": "0x67d1",
+      "size": 258,
+      "insn_count": 98,
+      "cfg_hash": "998dfaa9f21f4165"
+    },
+    {
+      "name": "FNDIAL",
+      "file": "ida:0x68d3",
+      "line": 0,
+      "signature": "FNDIAL()",
+      "isWndProc": false,
+      "va": "0x68d3",
+      "size": 850,
+      "insn_count": 313,
+      "cfg_hash": "a3abe1643e0ca823"
+    },
+    {
+      "name": "CARDFILE_26",
+      "file": "ida:0x6c26",
+      "line": 0,
+      "signature": "CARDFILE_26()",
+      "isWndProc": false,
+      "va": "0x6c26",
+      "size": 466,
+      "insn_count": 160,
+      "cfg_hash": "f329694458ca0f32"
+    },
+    {
+      "name": "CARDFILE_25",
+      "file": "ida:0x6df8",
+      "line": 0,
+      "signature": "CARDFILE_25()",
+      "isWndProc": false,
+      "va": "0x6df8",
+      "size": 947,
+      "insn_count": 331,
+      "cfg_hash": "ec1eed8a94562883"
+    },
+    {
+      "name": "CARDFILE_17",
+      "file": "ida:0x71ac",
+      "line": 0,
+      "signature": "CARDFILE_17()",
+      "isWndProc": false,
+      "va": "0x71ac",
+      "size": 269,
+      "insn_count": 105,
+      "cfg_hash": "bdfa784fe37d0a1c"
+    },
+    {
+      "name": "sub_72B9",
+      "file": "ida:0x72b9",
+      "line": 0,
+      "signature": "sub_72B9()",
+      "isWndProc": false,
+      "va": "0x72b9",
+      "size": 186,
+      "insn_count": 68,
+      "cfg_hash": "55396060c1d4e671"
+    },
+    {
+      "name": "CARDFILE_27",
+      "file": "ida:0x7373",
+      "line": 0,
+      "signature": "CARDFILE_27()",
+      "isWndProc": false,
+      "va": "0x7373",
+      "size": 459,
+      "insn_count": 179,
+      "cfg_hash": "035ff0dff35cf977"
+    },
+    {
+      "name": "sub_753E",
+      "file": "ida:0x753e",
+      "line": 0,
+      "signature": "sub_753E()",
+      "isWndProc": false,
+      "va": "0x753e",
+      "size": 264,
+      "insn_count": 113,
+      "cfg_hash": "78b522b8e0fb5873"
+    },
+    {
+      "name": "sub_7646",
+      "file": "ida:0x7646",
+      "line": 0,
+      "signature": "sub_7646()",
+      "isWndProc": false,
+      "va": "0x7646",
+      "size": 265,
+      "insn_count": 101,
+      "cfg_hash": "bbb1b7707bbbb52e"
+    },
+    {
+      "name": "FATALEXIT",
+      "file": "ida:0x7c90",
+      "line": 0,
+      "signature": "FATALEXIT()",
+      "isWndProc": false,
+      "va": "0x7c90",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOCALALLOC",
+      "file": "ida:0x7c91",
+      "line": 0,
+      "signature": "LOCALALLOC()",
+      "isWndProc": false,
+      "va": "0x7c91",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOCALREALLOC",
+      "file": "ida:0x7c92",
+      "line": 0,
+      "signature": "LOCALREALLOC()",
+      "isWndProc": false,
+      "va": "0x7c92",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOCALFREE",
+      "file": "ida:0x7c93",
+      "line": 0,
+      "signature": "LOCALFREE()",
+      "isWndProc": false,
+      "va": "0x7c93",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOCALSIZE",
+      "file": "ida:0x7c94",
+      "line": 0,
+      "signature": "LOCALSIZE()",
+      "isWndProc": false,
+      "va": "0x7c94",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOCALCOMPACT",
+      "file": "ida:0x7c95",
+      "line": 0,
+      "signature": "LOCALCOMPACT()",
+      "isWndProc": false,
+      "va": "0x7c95",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GLOBALALLOC",
+      "file": "ida:0x7c96",
+      "line": 0,
+      "signature": "GLOBALALLOC()",
+      "isWndProc": false,
+      "va": "0x7c96",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GLOBALREALLOC",
+      "file": "ida:0x7c97",
+      "line": 0,
+      "signature": "GLOBALREALLOC()",
+      "isWndProc": false,
+      "va": "0x7c97",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GLOBALFREE",
+      "file": "ida:0x7c98",
+      "line": 0,
+      "signature": "GLOBALFREE()",
+      "isWndProc": false,
+      "va": "0x7c98",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GLOBALLOCK",
+      "file": "ida:0x7c99",
+      "line": 0,
+      "signature": "GLOBALLOCK()",
+      "isWndProc": false,
+      "va": "0x7c99",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GLOBALUNLOCK",
+      "file": "ida:0x7c9a",
+      "line": 0,
+      "signature": "GLOBALUNLOCK()",
+      "isWndProc": false,
+      "va": "0x7c9a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GLOBALSIZE",
+      "file": "ida:0x7c9b",
+      "line": 0,
+      "signature": "GLOBALSIZE()",
+      "isWndProc": false,
+      "va": "0x7c9b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "WAITEVENT",
+      "file": "ida:0x7c9c",
+      "line": 0,
+      "signature": "WAITEVENT()",
+      "isWndProc": false,
+      "va": "0x7c9c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETMODULEUSAGE",
+      "file": "ida:0x7c9d",
+      "line": 0,
+      "signature": "GETMODULEUSAGE()",
+      "isWndProc": false,
+      "va": "0x7c9d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "MAKEPROCINSTANCE",
+      "file": "ida:0x7c9e",
+      "line": 0,
+      "signature": "MAKEPROCINSTANCE()",
+      "isWndProc": false,
+      "va": "0x7c9e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETINSTANCEDATA",
+      "file": "ida:0x7c9f",
+      "line": 0,
+      "signature": "GETINSTANCEDATA()",
+      "isWndProc": false,
+      "va": "0x7c9f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CATCH",
+      "file": "ida:0x7ca0",
+      "line": 0,
+      "signature": "CATCH()",
+      "isWndProc": false,
+      "va": "0x7ca0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "THROW",
+      "file": "ida:0x7ca1",
+      "line": 0,
+      "signature": "THROW()",
+      "isWndProc": false,
+      "va": "0x7ca1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETPROFILESTRING",
+      "file": "ida:0x7ca2",
+      "line": 0,
+      "signature": "GETPROFILESTRING()",
+      "isWndProc": false,
+      "va": "0x7ca2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "WRITEPROFILESTRING",
+      "file": "ida:0x7ca3",
+      "line": 0,
+      "signature": "WRITEPROFILESTRING()",
+      "isWndProc": false,
+      "va": "0x7ca3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "OPENFILE",
+      "file": "ida:0x7ca4",
+      "line": 0,
+      "signature": "OPENFILE()",
+      "isWndProc": false,
+      "va": "0x7ca4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RESERVED1",
+      "file": "ida:0x7ca5",
+      "line": 0,
+      "signature": "RESERVED1()",
+      "isWndProc": false,
+      "va": "0x7ca5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RESERVED2",
+      "file": "ida:0x7ca6",
+      "line": 0,
+      "signature": "RESERVED2()",
+      "isWndProc": false,
+      "va": "0x7ca6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RESERVED3",
+      "file": "ida:0x7ca7",
+      "line": 0,
+      "signature": "RESERVED3()",
+      "isWndProc": false,
+      "va": "0x7ca7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "_LCLOSE",
+      "file": "ida:0x7ca8",
+      "line": 0,
+      "signature": "_LCLOSE()",
+      "isWndProc": false,
+      "va": "0x7ca8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "_LLSEEK",
+      "file": "ida:0x7ca9",
+      "line": 0,
+      "signature": "_LLSEEK()",
+      "isWndProc": false,
+      "va": "0x7ca9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "_LOPEN",
+      "file": "ida:0x7caa",
+      "line": 0,
+      "signature": "_LOPEN()",
+      "isWndProc": false,
+      "va": "0x7caa",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RESERVED5",
+      "file": "ida:0x7cab",
+      "line": 0,
+      "signature": "RESERVED5()",
+      "isWndProc": false,
+      "va": "0x7cab",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LSTRCPY",
+      "file": "ida:0x7cac",
+      "line": 0,
+      "signature": "LSTRCPY()",
+      "isWndProc": false,
+      "va": "0x7cac",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LSTRCAT",
+      "file": "ida:0x7cad",
+      "line": 0,
+      "signature": "LSTRCAT()",
+      "isWndProc": false,
+      "va": "0x7cad",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LSTRLEN",
+      "file": "ida:0x7cae",
+      "line": 0,
+      "signature": "LSTRLEN()",
+      "isWndProc": false,
+      "va": "0x7cae",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "INITTASK",
+      "file": "ida:0x7caf",
+      "line": 0,
+      "signature": "INITTASK()",
+      "isWndProc": false,
+      "va": "0x7caf",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETTEMPFILENAME",
+      "file": "ida:0x7cb0",
+      "line": 0,
+      "signature": "GETTEMPFILENAME()",
+      "isWndProc": false,
+      "va": "0x7cb0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETBKCOLOR",
+      "file": "ida:0x7cc0",
+      "line": 0,
+      "signature": "SETBKCOLOR()",
+      "isWndProc": false,
+      "va": "0x7cc0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETBKMODE",
+      "file": "ida:0x7cc1",
+      "line": 0,
+      "signature": "SETBKMODE()",
+      "isWndProc": false,
+      "va": "0x7cc1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETTEXTCOLOR",
+      "file": "ida:0x7cc2",
+      "line": 0,
+      "signature": "SETTEXTCOLOR()",
+      "isWndProc": false,
+      "va": "0x7cc2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "INTERSECTCLIPRECT",
+      "file": "ida:0x7cc3",
+      "line": 0,
+      "signature": "INTERSECTCLIPRECT()",
+      "isWndProc": false,
+      "va": "0x7cc3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RECTANGLE",
+      "file": "ida:0x7cc4",
+      "line": 0,
+      "signature": "RECTANGLE()",
+      "isWndProc": false,
+      "va": "0x7cc4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "PATBLT",
+      "file": "ida:0x7cc5",
+      "line": 0,
+      "signature": "PATBLT()",
+      "isWndProc": false,
+      "va": "0x7cc5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SAVEDC",
+      "file": "ida:0x7cc6",
+      "line": 0,
+      "signature": "SAVEDC()",
+      "isWndProc": false,
+      "va": "0x7cc6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "TEXTOUT",
+      "file": "ida:0x7cc7",
+      "line": 0,
+      "signature": "TEXTOUT()",
+      "isWndProc": false,
+      "va": "0x7cc7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "BITBLT",
+      "file": "ida:0x7cc8",
+      "line": 0,
+      "signature": "BITBLT()",
+      "isWndProc": false,
+      "va": "0x7cc8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "STRETCHBLT",
+      "file": "ida:0x7cc9",
+      "line": 0,
+      "signature": "STRETCHBLT()",
+      "isWndProc": false,
+      "va": "0x7cc9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ESCAPE",
+      "file": "ida:0x7cca",
+      "line": 0,
+      "signature": "ESCAPE()",
+      "isWndProc": false,
+      "va": "0x7cca",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RESTOREDC",
+      "file": "ida:0x7ccb",
+      "line": 0,
+      "signature": "RESTOREDC()",
+      "isWndProc": false,
+      "va": "0x7ccb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SELECTOBJECT",
+      "file": "ida:0x7ccc",
+      "line": 0,
+      "signature": "SELECTOBJECT()",
+      "isWndProc": false,
+      "va": "0x7ccc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATEBITMAP",
+      "file": "ida:0x7ccd",
+      "line": 0,
+      "signature": "CREATEBITMAP()",
+      "isWndProc": false,
+      "va": "0x7ccd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATEBRUSHINDIRECT",
+      "file": "ida:0x7cce",
+      "line": 0,
+      "signature": "CREATEBRUSHINDIRECT()",
+      "isWndProc": false,
+      "va": "0x7cce",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATECOMPATIBLEDC",
+      "file": "ida:0x7ccf",
+      "line": 0,
+      "signature": "CREATECOMPATIBLEDC()",
+      "isWndProc": false,
+      "va": "0x7ccf",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATEDC",
+      "file": "ida:0x7cd0",
+      "line": 0,
+      "signature": "CREATEDC()",
+      "isWndProc": false,
+      "va": "0x7cd0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATESOLIDBRUSH",
+      "file": "ida:0x7cd1",
+      "line": 0,
+      "signature": "CREATESOLIDBRUSH()",
+      "isWndProc": false,
+      "va": "0x7cd1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DELETEDC",
+      "file": "ida:0x7cd2",
+      "line": 0,
+      "signature": "DELETEDC()",
+      "isWndProc": false,
+      "va": "0x7cd2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DELETEOBJECT",
+      "file": "ida:0x7cd3",
+      "line": 0,
+      "signature": "DELETEOBJECT()",
+      "isWndProc": false,
+      "va": "0x7cd3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETBITMAPBITS",
+      "file": "ida:0x7cd4",
+      "line": 0,
+      "signature": "GETBITMAPBITS()",
+      "isWndProc": false,
+      "va": "0x7cd4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETDEVICECAPS",
+      "file": "ida:0x7cd5",
+      "line": 0,
+      "signature": "GETDEVICECAPS()",
+      "isWndProc": false,
+      "va": "0x7cd5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETOBJECT",
+      "file": "ida:0x7cd6",
+      "line": 0,
+      "signature": "GETOBJECT()",
+      "isWndProc": false,
+      "va": "0x7cd6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETSTOCKOBJECT",
+      "file": "ida:0x7cd7",
+      "line": 0,
+      "signature": "GETSTOCKOBJECT()",
+      "isWndProc": false,
+      "va": "0x7cd7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETTEXTMETRICS",
+      "file": "ida:0x7cd8",
+      "line": 0,
+      "signature": "GETTEXTMETRICS()",
+      "isWndProc": false,
+      "va": "0x7cd8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETBRUSHORG",
+      "file": "ida:0x7cd9",
+      "line": 0,
+      "signature": "SETBRUSHORG()",
+      "isWndProc": false,
+      "va": "0x7cd9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "UNREALIZEOBJECT",
+      "file": "ida:0x7cda",
+      "line": 0,
+      "signature": "UNREALIZEOBJECT()",
+      "isWndProc": false,
+      "va": "0x7cda",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATEIC",
+      "file": "ida:0x7cdb",
+      "line": 0,
+      "signature": "CREATEIC()",
+      "isWndProc": false,
+      "va": "0x7cdb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "MESSAGEBOX",
+      "file": "ida:0x7ce0",
+      "line": 0,
+      "signature": "MESSAGEBOX()",
+      "isWndProc": false,
+      "va": "0x7ce0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "INITAPP",
+      "file": "ida:0x7ce1",
+      "line": 0,
+      "signature": "INITAPP()",
+      "isWndProc": false,
+      "va": "0x7ce1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "POSTQUITMESSAGE",
+      "file": "ida:0x7ce2",
+      "line": 0,
+      "signature": "POSTQUITMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7ce2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETCURRENTTIME",
+      "file": "ida:0x7ce3",
+      "line": 0,
+      "signature": "GETCURRENTTIME()",
+      "isWndProc": false,
+      "va": "0x7ce3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETCAPTURE",
+      "file": "ida:0x7ce4",
+      "line": 0,
+      "signature": "SETCAPTURE()",
+      "isWndProc": false,
+      "va": "0x7ce4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RELEASECAPTURE",
+      "file": "ida:0x7ce5",
+      "line": 0,
+      "signature": "RELEASECAPTURE()",
+      "isWndProc": false,
+      "va": "0x7ce5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETFOCUS",
+      "file": "ida:0x7ce6",
+      "line": 0,
+      "signature": "SETFOCUS()",
+      "isWndProc": false,
+      "va": "0x7ce6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETFOCUS",
+      "file": "ida:0x7ce7",
+      "line": 0,
+      "signature": "GETFOCUS()",
+      "isWndProc": false,
+      "va": "0x7ce7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CLIENTTOSCREEN",
+      "file": "ida:0x7ce8",
+      "line": 0,
+      "signature": "CLIENTTOSCREEN()",
+      "isWndProc": false,
+      "va": "0x7ce8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETCLIENTRECT",
+      "file": "ida:0x7ce9",
+      "line": 0,
+      "signature": "GETCLIENTRECT()",
+      "isWndProc": false,
+      "va": "0x7ce9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ENABLEWINDOW",
+      "file": "ida:0x7cea",
+      "line": 0,
+      "signature": "ENABLEWINDOW()",
+      "isWndProc": false,
+      "va": "0x7cea",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ISWINDOWENABLED",
+      "file": "ida:0x7ceb",
+      "line": 0,
+      "signature": "ISWINDOWENABLED()",
+      "isWndProc": false,
+      "va": "0x7ceb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETWINDOWTEXT",
+      "file": "ida:0x7cec",
+      "line": 0,
+      "signature": "GETWINDOWTEXT()",
+      "isWndProc": false,
+      "va": "0x7cec",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETWINDOWTEXT",
+      "file": "ida:0x7ced",
+      "line": 0,
+      "signature": "SETWINDOWTEXT()",
+      "isWndProc": false,
+      "va": "0x7ced",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETWINDOWTEXTLENGTH",
+      "file": "ida:0x7cee",
+      "line": 0,
+      "signature": "GETWINDOWTEXTLENGTH()",
+      "isWndProc": false,
+      "va": "0x7cee",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "BEGINPAINT",
+      "file": "ida:0x7cef",
+      "line": 0,
+      "signature": "BEGINPAINT()",
+      "isWndProc": false,
+      "va": "0x7cef",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ENDPAINT",
+      "file": "ida:0x7cf0",
+      "line": 0,
+      "signature": "ENDPAINT()",
+      "isWndProc": false,
+      "va": "0x7cf0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATEWINDOW",
+      "file": "ida:0x7cf1",
+      "line": 0,
+      "signature": "CREATEWINDOW()",
+      "isWndProc": false,
+      "va": "0x7cf1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SHOWWINDOW",
+      "file": "ida:0x7cf2",
+      "line": 0,
+      "signature": "SHOWWINDOW()",
+      "isWndProc": false,
+      "va": "0x7cf2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ISWINDOW",
+      "file": "ida:0x7cf3",
+      "line": 0,
+      "signature": "ISWINDOW()",
+      "isWndProc": false,
+      "va": "0x7cf3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DESTROYWINDOW",
+      "file": "ida:0x7cf4",
+      "line": 0,
+      "signature": "DESTROYWINDOW()",
+      "isWndProc": false,
+      "va": "0x7cf4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "MOVEWINDOW",
+      "file": "ida:0x7cf5",
+      "line": 0,
+      "signature": "MOVEWINDOW()",
+      "isWndProc": false,
+      "va": "0x7cf5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "REGISTERCLASS",
+      "file": "ida:0x7cf6",
+      "line": 0,
+      "signature": "REGISTERCLASS()",
+      "isWndProc": false,
+      "va": "0x7cf6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SCROLLWINDOW",
+      "file": "ida:0x7cf7",
+      "line": 0,
+      "signature": "SCROLLWINDOW()",
+      "isWndProc": false,
+      "va": "0x7cf7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETSCROLLPOS",
+      "file": "ida:0x7cf8",
+      "line": 0,
+      "signature": "SETSCROLLPOS()",
+      "isWndProc": false,
+      "va": "0x7cf8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETSCROLLRANGE",
+      "file": "ida:0x7cf9",
+      "line": 0,
+      "signature": "SETSCROLLRANGE()",
+      "isWndProc": false,
+      "va": "0x7cf9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETDC",
+      "file": "ida:0x7cfa",
+      "line": 0,
+      "signature": "GETDC()",
+      "isWndProc": false,
+      "va": "0x7cfa",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "RELEASEDC",
+      "file": "ida:0x7cfb",
+      "line": 0,
+      "signature": "RELEASEDC()",
+      "isWndProc": false,
+      "va": "0x7cfb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETCURSOR",
+      "file": "ida:0x7cfc",
+      "line": 0,
+      "signature": "SETCURSOR()",
+      "isWndProc": false,
+      "va": "0x7cfc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETRECT",
+      "file": "ida:0x7cfd",
+      "line": 0,
+      "signature": "SETRECT()",
+      "isWndProc": false,
+      "va": "0x7cfd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "PTINRECT",
+      "file": "ida:0x7cfe",
+      "line": 0,
+      "signature": "PTINRECT()",
+      "isWndProc": false,
+      "va": "0x7cfe",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "OFFSETRECT",
+      "file": "ida:0x7cff",
+      "line": 0,
+      "signature": "OFFSETRECT()",
+      "isWndProc": false,
+      "va": "0x7cff",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "INFLATERECT",
+      "file": "ida:0x7d00",
+      "line": 0,
+      "signature": "INFLATERECT()",
+      "isWndProc": false,
+      "va": "0x7d00",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "FILLRECT",
+      "file": "ida:0x7d01",
+      "line": 0,
+      "signature": "FILLRECT()",
+      "isWndProc": false,
+      "va": "0x7d01",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "INVERTRECT",
+      "file": "ida:0x7d02",
+      "line": 0,
+      "signature": "INVERTRECT()",
+      "isWndProc": false,
+      "va": "0x7d02",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "FRAMERECT",
+      "file": "ida:0x7d03",
+      "line": 0,
+      "signature": "FRAMERECT()",
+      "isWndProc": false,
+      "va": "0x7d03",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DIALOGBOX",
+      "file": "ida:0x7d04",
+      "line": 0,
+      "signature": "DIALOGBOX()",
+      "isWndProc": false,
+      "va": "0x7d04",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ENDDIALOG",
+      "file": "ida:0x7d05",
+      "line": 0,
+      "signature": "ENDDIALOG()",
+      "isWndProc": false,
+      "va": "0x7d05",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CREATEDIALOG",
+      "file": "ida:0x7d06",
+      "line": 0,
+      "signature": "CREATEDIALOG()",
+      "isWndProc": false,
+      "va": "0x7d06",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ISDIALOGMESSAGE",
+      "file": "ida:0x7d07",
+      "line": 0,
+      "signature": "ISDIALOGMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d07",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETDLGITEM",
+      "file": "ida:0x7d08",
+      "line": 0,
+      "signature": "GETDLGITEM()",
+      "isWndProc": false,
+      "va": "0x7d08",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETDLGITEMTEXT",
+      "file": "ida:0x7d09",
+      "line": 0,
+      "signature": "SETDLGITEMTEXT()",
+      "isWndProc": false,
+      "va": "0x7d09",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETDLGITEMTEXT",
+      "file": "ida:0x7d0a",
+      "line": 0,
+      "signature": "GETDLGITEMTEXT()",
+      "isWndProc": false,
+      "va": "0x7d0a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CHECKRADIOBUTTON",
+      "file": "ida:0x7d0b",
+      "line": 0,
+      "signature": "CHECKRADIOBUTTON()",
+      "isWndProc": false,
+      "va": "0x7d0b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ISDLGBUTTONCHECKED",
+      "file": "ida:0x7d0c",
+      "line": 0,
+      "signature": "ISDLGBUTTONCHECKED()",
+      "isWndProc": false,
+      "va": "0x7d0c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DLGDIRSELECT",
+      "file": "ida:0x7d0d",
+      "line": 0,
+      "signature": "DLGDIRSELECT()",
+      "isWndProc": false,
+      "va": "0x7d0d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DLGDIRLIST",
+      "file": "ida:0x7d0e",
+      "line": 0,
+      "signature": "DLGDIRLIST()",
+      "isWndProc": false,
+      "va": "0x7d0e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SENDDLGITEMMESSAGE",
+      "file": "ida:0x7d0f",
+      "line": 0,
+      "signature": "SENDDLGITEMMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d0f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "MESSAGEBEEP",
+      "file": "ida:0x7d10",
+      "line": 0,
+      "signature": "MESSAGEBEEP()",
+      "isWndProc": false,
+      "va": "0x7d10",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETKEYSTATE",
+      "file": "ida:0x7d11",
+      "line": 0,
+      "signature": "GETKEYSTATE()",
+      "isWndProc": false,
+      "va": "0x7d11",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DEFWINDOWPROC",
+      "file": "ida:0x7d12",
+      "line": 0,
+      "signature": "DEFWINDOWPROC()",
+      "isWndProc": true,
+      "va": "0x7d12",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETMESSAGE",
+      "file": "ida:0x7d13",
+      "line": 0,
+      "signature": "GETMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d13",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "PEEKMESSAGE",
+      "file": "ida:0x7d14",
+      "line": 0,
+      "signature": "PEEKMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d14",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "POSTMESSAGE",
+      "file": "ida:0x7d15",
+      "line": 0,
+      "signature": "POSTMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d15",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SENDMESSAGE",
+      "file": "ida:0x7d16",
+      "line": 0,
+      "signature": "SENDMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d16",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "TRANSLATEMESSAGE",
+      "file": "ida:0x7d17",
+      "line": 0,
+      "signature": "TRANSLATEMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d17",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "DISPATCHMESSAGE",
+      "file": "ida:0x7d18",
+      "line": 0,
+      "signature": "DISPATCHMESSAGE()",
+      "isWndProc": false,
+      "va": "0x7d18",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CALLWINDOWPROC",
+      "file": "ida:0x7d19",
+      "line": 0,
+      "signature": "CALLWINDOWPROC()",
+      "isWndProc": true,
+      "va": "0x7d19",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "UPDATEWINDOW",
+      "file": "ida:0x7d1a",
+      "line": 0,
+      "signature": "UPDATEWINDOW()",
+      "isWndProc": false,
+      "va": "0x7d1a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "INVALIDATERECT",
+      "file": "ida:0x7d1b",
+      "line": 0,
+      "signature": "INVALIDATERECT()",
+      "isWndProc": false,
+      "va": "0x7d1b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETWINDOWLONG",
+      "file": "ida:0x7d1c",
+      "line": 0,
+      "signature": "GETWINDOWLONG()",
+      "isWndProc": false,
+      "va": "0x7d1c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETWINDOWLONG",
+      "file": "ida:0x7d1d",
+      "line": 0,
+      "signature": "SETWINDOWLONG()",
+      "isWndProc": false,
+      "va": "0x7d1d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "OPENCLIPBOARD",
+      "file": "ida:0x7d1e",
+      "line": 0,
+      "signature": "OPENCLIPBOARD()",
+      "isWndProc": false,
+      "va": "0x7d1e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CLOSECLIPBOARD",
+      "file": "ida:0x7d1f",
+      "line": 0,
+      "signature": "CLOSECLIPBOARD()",
+      "isWndProc": false,
+      "va": "0x7d1f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "EMPTYCLIPBOARD",
+      "file": "ida:0x7d20",
+      "line": 0,
+      "signature": "EMPTYCLIPBOARD()",
+      "isWndProc": false,
+      "va": "0x7d20",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETCLIPBOARDDATA",
+      "file": "ida:0x7d21",
+      "line": 0,
+      "signature": "SETCLIPBOARDDATA()",
+      "isWndProc": false,
+      "va": "0x7d21",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETCLIPBOARDDATA",
+      "file": "ida:0x7d22",
+      "line": 0,
+      "signature": "GETCLIPBOARDDATA()",
+      "isWndProc": false,
+      "va": "0x7d22",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ENUMCLIPBOARDFORMATS",
+      "file": "ida:0x7d23",
+      "line": 0,
+      "signature": "ENUMCLIPBOARDFORMATS()",
+      "isWndProc": false,
+      "va": "0x7d23",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CHECKMENUITEM",
+      "file": "ida:0x7d24",
+      "line": 0,
+      "signature": "CHECKMENUITEM()",
+      "isWndProc": false,
+      "va": "0x7d24",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ENABLEMENUITEM",
+      "file": "ida:0x7d25",
+      "line": 0,
+      "signature": "ENABLEMENUITEM()",
+      "isWndProc": false,
+      "va": "0x7d25",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETSYSTEMMENU",
+      "file": "ida:0x7d26",
+      "line": 0,
+      "signature": "GETSYSTEMMENU()",
+      "isWndProc": false,
+      "va": "0x7d26",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETMENU",
+      "file": "ida:0x7d27",
+      "line": 0,
+      "signature": "GETMENU()",
+      "isWndProc": false,
+      "va": "0x7d27",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOADCURSOR",
+      "file": "ida:0x7d28",
+      "line": 0,
+      "signature": "LOADCURSOR()",
+      "isWndProc": false,
+      "va": "0x7d28",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOADICON",
+      "file": "ida:0x7d29",
+      "line": 0,
+      "signature": "LOADICON()",
+      "isWndProc": false,
+      "va": "0x7d29",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOADSTRING",
+      "file": "ida:0x7d2a",
+      "line": 0,
+      "signature": "LOADSTRING()",
+      "isWndProc": false,
+      "va": "0x7d2a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "LOADACCELERATORS",
+      "file": "ida:0x7d2b",
+      "line": 0,
+      "signature": "LOADACCELERATORS()",
+      "isWndProc": false,
+      "va": "0x7d2b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "TRANSLATEACCELERATOR",
+      "file": "ida:0x7d2c",
+      "line": 0,
+      "signature": "TRANSLATEACCELERATOR()",
+      "isWndProc": false,
+      "va": "0x7d2c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETSYSCOLOR",
+      "file": "ida:0x7d2d",
+      "line": 0,
+      "signature": "GETSYSCOLOR()",
+      "isWndProc": false,
+      "va": "0x7d2d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "OPENCOMM",
+      "file": "ida:0x7d2e",
+      "line": 0,
+      "signature": "OPENCOMM()",
+      "isWndProc": false,
+      "va": "0x7d2e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "SETCOMMSTATE",
+      "file": "ida:0x7d2f",
+      "line": 0,
+      "signature": "SETCOMMSTATE()",
+      "isWndProc": false,
+      "va": "0x7d2f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETCOMMSTATE",
+      "file": "ida:0x7d30",
+      "line": 0,
+      "signature": "GETCOMMSTATE()",
+      "isWndProc": false,
+      "va": "0x7d30",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "GETCOMMERROR",
+      "file": "ida:0x7d31",
+      "line": 0,
+      "signature": "GETCOMMERROR()",
+      "isWndProc": false,
+      "va": "0x7d31",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "WRITECOMM",
+      "file": "ida:0x7d32",
+      "line": 0,
+      "signature": "WRITECOMM()",
+      "isWndProc": false,
+      "va": "0x7d32",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "CLOSECOMM",
+      "file": "ida:0x7d33",
+      "line": 0,
+      "signature": "CLOSECOMM()",
+      "isWndProc": false,
+      "va": "0x7d33",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "FLUSHCOMM",
+      "file": "ida:0x7d34",
+      "line": 0,
+      "signature": "FLUSHCOMM()",
+      "isWndProc": false,
+      "va": "0x7d34",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "ANSITOOEM",
+      "file": "ida:0x7d40",
+      "line": 0,
+      "signature": "ANSITOOEM()",
+      "isWndProc": false,
+      "va": "0x7d40",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    },
+    {
+      "name": "OEMTOANSI",
+      "file": "ida:0x7d41",
+      "line": 0,
+      "signature": "OEMTOANSI()",
+      "isWndProc": false,
+      "va": "0x7d41",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "de524270bf8820e8"
+    }
+  ],
+  "generatedAt": "2026-12-26T18:53:41.041Z"
+}

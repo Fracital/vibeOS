@@ -1,0 +1,449 @@
+{
+  "schemaVersion": 2,
+  "binary": "wmplayer.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/tmp/win7-rest-work/pe/wmplayer.exe",
+  "idaAttached": true,
+  "generatedAt": "2026-12-26T18:58:05.045Z",
+  "pe": {
+    "sha256": "00587298c217f79468d7dc30fc3bc80b74e940c9e343658cbbb5899a9e4f4645",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 1247530142,
+    "sizeOfImage": 180224,
+    "imageBase": "0x1000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 31
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 31,
+    "idaCfgFunctions": 31,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 0,
+    "dialogs": 0,
+    "menus": 0,
+    "menuItems": 0,
+    "strings": 0,
+    "imports": 60
+  },
+  "functions": [
+    {
+      "name": "?FNeedReboot@@YG_NXZ",
+      "file": "ida:0x1001109",
+      "line": 0,
+      "signature": "?FNeedReboot@@YG_NXZ()",
+      "isWndProc": false,
+      "va": "0x1001109",
+      "size": 100,
+      "cfg_hash": "0fdc77e93995d3fc"
+    },
+    {
+      "name": "?MustFirstShowRunOnceDialog@@YG_NPBG@Z",
+      "file": "ida:0x10011df",
+      "line": 0,
+      "signature": "?MustFirstShowRunOnceDialog@@YG_NPBG@Z()",
+      "isWndProc": false,
+      "va": "0x10011df",
+      "size": 66,
+      "cfg_hash": "9c0cec540ed51fe5"
+    },
+    {
+      "name": "__imp_load__OleInitialize@4",
+      "file": "ida:0x1001236",
+      "line": 0,
+      "signature": "__imp_load__OleInitialize@4()",
+      "isWndProc": false,
+      "va": "0x1001236",
+      "size": 7,
+      "cfg_hash": "d14555cd9e08ae7d"
+    },
+    {
+      "name": "___security_init_cookie",
+      "file": "ida:0x1001242",
+      "line": 0,
+      "signature": "___security_init_cookie()",
+      "isWndProc": false,
+      "va": "0x1001242",
+      "size": 109,
+      "cfg_hash": "b8fbf514df8ca415"
+    },
+    {
+      "name": "__imp_load__CoInitializeSecurity@36",
+      "file": "ida:0x10012af",
+      "line": 0,
+      "signature": "__imp_load__CoInitializeSecurity@36()",
+      "isWndProc": false,
+      "va": "0x10012af",
+      "size": 7,
+      "cfg_hash": "d14555cd9e08ae7d"
+    },
+    {
+      "name": "__tailMerge_ole32_dll",
+      "file": "ida:0x10012b6",
+      "line": 0,
+      "signature": "__tailMerge_ole32_dll()",
+      "isWndProc": false,
+      "va": "0x10012b6",
+      "size": 17,
+      "cfg_hash": "4e3bdb5d4a615781"
+    },
+    {
+      "name": "___delayLoadHelper2@8",
+      "file": "ida:0x10012cc",
+      "line": 0,
+      "signature": "___delayLoadHelper2@8()",
+      "isWndProc": false,
+      "va": "0x10012cc",
+      "size": 326,
+      "cfg_hash": "304f2ddfc6afe891"
+    },
+    {
+      "name": "?PlayerEntry@@YGXXZ",
+      "file": "ida:0x100176d",
+      "line": 0,
+      "signature": "?PlayerEntry@@YGXXZ()",
+      "isWndProc": false,
+      "va": "0x100176d",
+      "size": 10,
+      "cfg_hash": "54a96b7d0d0c93d4"
+    },
+    {
+      "name": "?WMPstrstr@@YAPAGPBG0@Z",
+      "file": "ida:0x1001943",
+      "line": 0,
+      "signature": "?WMPstrstr@@YAPAGPBG0@Z()",
+      "isWndProc": false,
+      "va": "0x1001943",
+      "size": 110,
+      "cfg_hash": "ec7cef8501c3a35c"
+    },
+    {
+      "name": "?_PlayerEntry@@YGXXZ",
+      "file": "ida:0x1001be8",
+      "line": 0,
+      "signature": "?_PlayerEntry@@YGXXZ()",
+      "isWndProc": false,
+      "va": "0x1001be8",
+      "size": 1572,
+      "cfg_hash": "3b99aa3455d87420"
+    },
+    {
+      "name": "StringLengthWorkerW",
+      "file": "ida:0x10024f9",
+      "line": 0,
+      "signature": "StringLengthWorkerW()",
+      "isWndProc": false,
+      "va": "0x10024f9",
+      "size": 50,
+      "cfg_hash": "1bb514c2496159ba"
+    },
+    {
+      "name": "StringValidateDestAndLengthW",
+      "file": "ida:0x1002530",
+      "line": 0,
+      "signature": "StringValidateDestAndLengthW()",
+      "isWndProc": false,
+      "va": "0x1002530",
+      "size": 46,
+      "cfg_hash": "ae743048f7ca489d"
+    },
+    {
+      "name": "StringCopyWorkerW",
+      "file": "ida:0x1002563",
+      "line": 0,
+      "signature": "StringCopyWorkerW()",
+      "isWndProc": false,
+      "va": "0x1002563",
+      "size": 82,
+      "cfg_hash": "df4b5bc2727b7a4d"
+    },
+    {
+      "name": "?ULongLongToULong@@YGJ_KPAK@Z",
+      "file": "ida:0x10025ba",
+      "line": 0,
+      "signature": "?ULongLongToULong@@YGJ_KPAK@Z()",
+      "isWndProc": false,
+      "va": "0x10025ba",
+      "size": 45,
+      "cfg_hash": "9c06e3b4d33fe653"
+    },
+    {
+      "name": "?ULongAdd@@YGJKKPAK@Z",
+      "file": "ida:0x10025ec",
+      "line": 0,
+      "signature": "?ULongAdd@@YGJKKPAK@Z()",
+      "isWndProc": false,
+      "va": "0x10025ec",
+      "size": 41,
+      "cfg_hash": "869f1dbe2b1004a6"
+    },
+    {
+      "name": "_McGenControlCallbackV2@36",
+      "file": "ida:0x100261a",
+      "line": 0,
+      "signature": "_McGenControlCallbackV2@36()",
+      "isWndProc": false,
+      "va": "0x100261a",
+      "size": 82,
+      "cfg_hash": "0aa10666cf7adae4"
+    },
+    {
+      "name": "_McGenEventRegister@16",
+      "file": "ida:0x1002671",
+      "line": 0,
+      "signature": "_McGenEventRegister@16()",
+      "isWndProc": false,
+      "va": "0x1002671",
+      "size": 39,
+      "cfg_hash": "3f574e2d2592d368"
+    },
+    {
+      "name": "_McGenEventUnregister@4",
+      "file": "ida:0x100269d",
+      "line": 0,
+      "signature": "_McGenEventUnregister@4()",
+      "isWndProc": false,
+      "va": "0x100269d",
+      "size": 44,
+      "cfg_hash": "33edbc6725dce44c"
+    },
+    {
+      "name": "_TemplateEventDescriptor@12",
+      "file": "ida:0x10026ce",
+      "line": 0,
+      "signature": "_TemplateEventDescriptor@12()",
+      "isWndProc": false,
+      "va": "0x10026ce",
+      "size": 28,
+      "cfg_hash": "24bf117bdd73544b"
+    },
+    {
+      "name": "?PassCommandLineToWMP@@YGJPBGH@Z",
+      "file": "ida:0x10026ef",
+      "line": 0,
+      "signature": "?PassCommandLineToWMP@@YGJPBGH@Z()",
+      "isWndProc": false,
+      "va": "0x10026ef",
+      "size": 147,
+      "cfg_hash": "75cee29f63134482"
+    },
+    {
+      "name": "ActivateAPP",
+      "file": "ida:0x1002787",
+      "line": 0,
+      "signature": "ActivateAPP()",
+      "isWndProc": false,
+      "va": "0x1002787",
+      "size": 260,
+      "cfg_hash": "f6d582c6c965e9fe"
+    },
+    {
+      "name": "?StringCchCopyW@@YGJPAGIPBG@Z",
+      "file": "ida:0x10028ad",
+      "line": 0,
+      "signature": "?StringCchCopyW@@YGJPAGIPBG@Z()",
+      "isWndProc": false,
+      "va": "0x10028ad",
+      "size": 53,
+      "cfg_hash": "03169e0f3037d535"
+    },
+    {
+      "name": "?StringCchCatW@@YGJPAGIPBG@Z",
+      "file": "ida:0x10028e7",
+      "line": 0,
+      "signature": "?StringCchCatW@@YGJPAGIPBG@Z()",
+      "isWndProc": false,
+      "va": "0x10028e7",
+      "size": 60,
+      "cfg_hash": "c7cdb493509e40ba"
+    },
+    {
+      "name": "@__security_check_cookie@4",
+      "file": "ida:0x1002928",
+      "line": 0,
+      "signature": "@__security_check_cookie@4()",
+      "isWndProc": false,
+      "va": "0x1002928",
+      "size": 9,
+      "cfg_hash": "fc2235c72849ebe0"
+    },
+    {
+      "name": "___report_gsfailure",
+      "file": "ida:0x1002931",
+      "line": 0,
+      "signature": "___report_gsfailure()",
+      "isWndProc": false,
+      "va": "0x1002931",
+      "size": 218,
+      "cfg_hash": "663100039631c8ec"
+    },
+    {
+      "name": "_memset",
+      "file": "ida:0x1002a19",
+      "line": 0,
+      "signature": "_memset()",
+      "isWndProc": false,
+      "va": "0x1002a19",
+      "size": 6,
+      "cfg_hash": "8907bfee58ad6154"
+    },
+    {
+      "name": "__imp_load__OleUninitialize@0",
+      "file": "ida:0x1002a1f",
+      "line": 0,
+      "signature": "__imp_load__OleUninitialize@0()",
+      "isWndProc": false,
+      "va": "0x1002a1f",
+      "size": 10,
+      "cfg_hash": "d14555cd9e08ae7d"
+    },
+    {
+      "name": "__imp_load__CoFreeUnusedLibraries@0",
+      "file": "ida:0x1002a29",
+      "line": 0,
+      "signature": "__imp_load__CoFreeUnusedLibraries@0()",
+      "isWndProc": false,
+      "va": "0x1002a29",
+      "size": 10,
+      "cfg_hash": "d14555cd9e08ae7d"
+    },
+    {
+      "name": "__imp_load__ShellExecuteW@24",
+      "file": "ida:0x1002a33",
+      "line": 0,
+      "signature": "__imp_load__ShellExecuteW@24()",
+      "isWndProc": false,
+      "va": "0x1002a33",
+      "size": 7,
+      "cfg_hash": "d14555cd9e08ae7d"
+    },
+    {
+      "name": "__tailMerge_SHELL32_dll",
+      "file": "ida:0x1002a3a",
+      "line": 0,
+      "signature": "__tailMerge_SHELL32_dll()",
+      "isWndProc": false,
+      "va": "0x1002a3a",
+      "size": 17,
+      "cfg_hash": "4e3bdb5d4a615781"
+    },
+    {
+      "name": "__imp_load__SetCurrentProcessExplicitAppUserModelID@4",
+      "file": "ida:0x1002a4b",
+      "line": 0,
+      "signature": "__imp_load__SetCurrentProcessExplicitAppUserModelID@4()",
+      "isWndProc": false,
+      "va": "0x1002a4b",
+      "size": 7,
+      "cfg_hash": "d14555cd9e08ae7d"
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [],
+  "resources": {
+    "dialogs": [],
+    "menus": [],
+    "strings": []
+  },
+  "imports": [
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "EventUnregister",
+        "EventWrite",
+        "RegCloseKey",
+        "RegQueryValueExW",
+        "RegOpenKeyExW",
+        "EventRegister"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "GetLastError",
+        "lstrlenW",
+        "CompareStringOrdinal",
+        "ExitProcess",
+        "FreeLibrary",
+        "SetErrorMode",
+        "GetProcAddress",
+        "HeapFree",
+        "SetCurrentDirectoryW",
+        "ExpandEnvironmentStringsW",
+        "HeapAlloc",
+        "SetProcessDEPPolicy",
+        "CreateMutexW",
+        "GetStartupInfoW",
+        "GetProcessHeap",
+        "SetThreadPriority",
+        "GetCurrentThread",
+        "LocalFree",
+        "LoadLibraryW",
+        "FormatMessageW",
+        "GetCommandLineW",
+        "GetModuleHandleW",
+        "CloseHandle",
+        "SetEvent",
+        "OpenEventW",
+        "QueryPerformanceCounter",
+        "GetTickCount",
+        "GetCurrentThreadId",
+        "GetCurrentProcessId",
+        "GetSystemTimeAsFileTime",
+        "TerminateProcess",
+        "GetCurrentProcess",
+        "UnhandledExceptionFilter",
+        "SetUnhandledExceptionFilter",
+        "LoadLibraryA",
+        "InterlockedExchange",
+        "LocalAlloc",
+        "RaiseException"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "SetForegroundWindow",
+        "GetClassNameW",
+        "GetParent",
+        "GetDesktopWindow",
+        "GetWindowThreadProcessId",
+        "IsWindowVisible",
+        "GetWindow",
+        "MessageBoxW",
+        "GetSystemMetrics",
+        "SendMessageTimeoutW",
+        "FindWindowW",
+        "ShowWindow",
+        "IsIconic"
+      ]
+    },
+    {
+      "dll": "ntdll.dll",
+      "functions": [
+        "memset"
+      ]
+    },
+    {
+      "dll": "WS2_32.dll",
+      "functions": [
+        "#116",
+        "#115"
+      ]
+    }
+  ]
+}

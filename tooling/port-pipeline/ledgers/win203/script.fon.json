@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "os": "win203",
+  "binary": "script.fon",
+  "guestPath": "WINDOWS/SCRIPT.FON",
+  "size": 10304,
+  "sha256": "811ba54159f190645f7932f581b1252794d2e5196f643f0420a5e62712e4e4d9",
+  "sourcePacks": [
+    "calc.vpack.br",
+    "win2-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 0.42,
+  "entryEa": "0x0",
+  "segments": [],
+  "entries": [],
+  "functions": [],
+  "generatedAt": "2026-12-26T18:53:41.041Z"
+}
