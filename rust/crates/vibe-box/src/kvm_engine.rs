@@ -40,6 +40,61 @@ fn irq_trace_enabled() -> bool {
 	})
 }
 
+/// Unused 8-bit I/O port used by KVM to trap BIOS ROM `FE 38 <id>` HLE callbacks
+/// in real-mode guests (Windows 3.1, Windows 3.0, MS-DOS) without triggering `#UD`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const KVM_HLE_CB_PORT: u16 = 0xF9;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const BIOS_ROM_START: usize = 0x000F_0000;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const BIOS_ROM_END: usize = 0x0010_0000;
+
+/// Returns true if `(off, id)` matches a vibe-dev BIOS ROM HLE callback slot at `F000:off`:
+/// either the regular callback table at `F000:(0x1000 + id * 8)` or one of the dedicated
+/// interrupt ROM stubs (`INT 08h/09h/10h/13h/74h`).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn is_known_bios_cb_trap(off: usize, id: u8) -> bool {
+	if (0x1000..0x1800).contains(&off) && (off & 7) == 0 && (id as usize) * 8 == off - 0x1000 {
+		return true;
+	}
+	matches!(
+		(off, id),
+		(0xE987, 0x09) | (0xEC6D, 0x13) | (0xEF5B, 0x34) | (0xF065, 0x10) | (0xFEA5, 0x08)
+	)
+}
+
+/// Rewrites `FE 38 <id>` HLE callback opcodes in `0xF0000..0xFFFFF` to `90 E6 F9`
+/// (`nop; out 0xF9, al`) for non-paged guests (`CR0.PG == 0`), covering both real-mode
+/// guests (MS-DOS, Windows 3.0) and 16-bit protected-mode guests (Windows 3.1 Standard
+/// Mode, `CR0 = 0x11`) that drop into real mode to invoke BIOS stubs. On real x86 silicon
+/// under KVM, `FE 38` raises `#UD` (`INT 06h`), which points to `F000:11F8`
+/// (`FE 38 3F CF`), wedging the guest in an infinite `#UD` loop.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn patch_bios_hle_traps(ram: &mut [u8], enable: bool) -> HashMap<u64, u8> {
+	let mut traps = HashMap::new();
+	if !enable || ram.len() < BIOS_ROM_START + 3 {
+		return traps;
+	}
+	let end = BIOS_ROM_END.min(ram.len()).saturating_sub(2);
+	let mut addr = BIOS_ROM_START;
+	while addr < end {
+		if ram[addr] == 0xFE && ram[addr + 1] == 0x38 {
+			let off = addr - BIOS_ROM_START;
+			let id = ram[addr + 2];
+			if is_known_bios_cb_trap(off, id) {
+				ram[addr] = 0x90; // nop
+				ram[addr + 1] = 0xE6; // out imm8, al
+				ram[addr + 2] = KVM_HLE_CB_PORT as u8;
+				traps.insert(addr as u64, id);
+				addr += 3;
+				continue;
+			}
+		}
+		addr += 1;
+	}
+	traps
+}
+
 /// In legacy 8259 PIC mode (LAPIC software-disabled and PIC unmasked), Linux KVM's
 /// `kvm_apic_accept_pic_intr` drops all 8259 PIC interrupts if `LVT0` is masked (`0x10000`).
 /// Restore Virtual Wire ExtINT (`0x0700`) so PIC guests (`win95`, `win98`, `winme`, `winnt4`)
@@ -489,6 +544,7 @@ pub struct KvmEngine {
 	io_trace_enabled: bool,
 	io_trace_logged: u32,
 	io_trace_dumped_64: bool,
+	bios_cb_traps: HashMap<u64, u8>,
 	disk_bases: Vec<(u8, bool, u32, Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>)>,
 }
 
@@ -531,6 +587,8 @@ impl KvmEngine {
 		m.board.win30_display_resize.disarm_all(&mut m.board.hw);
 		m.board.rust_replace.disable_and_disarm(&mut m.board.hw);
 		m.board.win32k.set_enabled(&mut m.board.hw, false);
+		let non_paged_bios = (m.cpu.sys.cr0 & 0x8000_0000) == 0;
+		let bios_cb_traps = patch_bios_hle_traps(&mut m.board.hw.ram, non_paged_bios);
 		// KVM advances acpi_pm.clock_ns from real monotonic host elapsed time;
 		// disable the 280 ns software-interpreter read tick so KeStallExecutionProcessor
 		// does not spin 10x longer in IN 0x608 exit loops.
@@ -678,6 +736,7 @@ impl KvmEngine {
 			io_trace_enabled,
 			io_trace_logged: 0,
 			io_trace_dumped_64: false,
+			bios_cb_traps,
 			disk_bases,
 		};
 		eng.sync_cpu_to_kvm()?;
@@ -1691,6 +1750,76 @@ impl KvmEngine {
 		out
 	}
 
+	fn handle_bios_cb_exit(&mut self) {
+		let Ok(regs) = self.kvm.get_regs() else { return };
+		let Ok(mut sregs) = self.kvm.get_sregs() else { return };
+		// On KVM_EXIT_IO for `90 E6 F9` (`nop; out 0xF9, al`), `regs.rip` points at the
+		// `out` instruction itself (`stub_phys + 1`). KVM advances RIP past `E6 F9` on resume.
+		let stub_phys = sregs.cs.base.wrapping_add(regs.rip).wrapping_sub(1);
+		let Some(&id) = self.bios_cb_traps.get(&stub_phys) else {
+			return;
+		};
+		let c = &mut self.m.cpu;
+		c.gpr[0] = regs.rax;
+		c.gpr[1] = regs.rcx;
+		c.gpr[2] = regs.rdx;
+		c.gpr[3] = regs.rbx;
+		c.gpr[4] = regs.rsp;
+		c.gpr[5] = regs.rbp;
+		c.gpr[6] = regs.rsi;
+		c.gpr[7] = regs.rdi;
+		c.rip = regs.rip;
+		c.rflags = regs.rflags;
+		let orig_segs = [sregs.es, sregs.cs, sregs.ss, sregs.ds, sregs.fs, sregs.gs];
+		for (i, ks) in orig_segs.into_iter().enumerate() {
+			let (seg, attr) = kvm_to_seg(ks);
+			c.seg[i] = seg;
+			c.sys.seg_attr[i] = attr;
+		}
+		c.sys.cr0 = sregs.cr0;
+		c.sys.efer = sregs.efer;
+		c.sys.cpl = if (sregs.cr0 & 1) != 0 && (regs.rflags & (1 << 17)) == 0 {
+			(sregs.cs.selector & 3) as u8
+		} else {
+			0
+		};
+		c.mode = if (sregs.efer & (1 << 10)) != 0 && sregs.cs.l != 0 {
+			vibe_cpu::Mode::Bits64
+		} else if sregs.cs.db != 0 {
+			vibe_cpu::Mode::Bits32
+		} else {
+			vibe_cpu::Mode::Bits16
+		};
+		c.sys.halted = false;
+		let _ = self.m.board.bios.callback(&mut self.m.cpu, &mut self.m.board.hw, id);
+
+		let c = &self.m.cpu;
+		let mut new_regs = regs;
+		new_regs.rax = c.gpr[0];
+		new_regs.rcx = c.gpr[1];
+		new_regs.rdx = c.gpr[2];
+		new_regs.rbx = c.gpr[3];
+		new_regs.rsp = c.gpr[4];
+		new_regs.rbp = c.gpr[5];
+		new_regs.rsi = c.gpr[6];
+		new_regs.rdi = c.gpr[7];
+		new_regs.rip = c.rip;
+		new_regs.rflags = c.rflags | 0x2;
+		let _ = self.kvm.set_regs(&new_regs);
+
+		let seg_changed = (0..6).any(|i| c.seg[i].selector != orig_segs[i].selector);
+		if seg_changed {
+			sregs.es = seg_to_kvm(c.seg[0], c.sys.seg_attr[0]);
+			sregs.cs = seg_to_kvm(c.seg[1], c.sys.seg_attr[1]);
+			sregs.ss = seg_to_kvm(c.seg[2], c.sys.seg_attr[2]);
+			sregs.ds = seg_to_kvm(c.seg[3], c.sys.seg_attr[3]);
+			sregs.fs = seg_to_kvm(c.seg[4], c.sys.seg_attr[4]);
+			sregs.gs = seg_to_kvm(c.seg[5], c.sys.seg_attr[5]);
+			let _ = self.kvm.set_sregs(&sregs);
+		}
+		self.cpu_dirty = false;
+	}
+
 	fn handle_exit(&mut self, exit: KvmExit) -> bool {
 		self.flush_coalesced_mmio();
 		match exit {
@@ -1802,6 +1931,10 @@ impl KvmEngine {
 				self.record_io_port(port);
 				// Fast-path dummy POST / I/O delay ports without touching device emulation.
 				if port == 0x80 || port == 0xED {
+					return false;
+				}
+				if port == KVM_HLE_CB_PORT && !self.bios_cb_traps.is_empty() {
+					self.handle_bios_cb_exit();
 					return false;
 				}
 				let unit = (size as usize).clamp(1, 4);
@@ -3437,5 +3570,36 @@ mod tests {
 		// Explicitly unmasked LVT0 stays untouched.
 		assert_eq!(effective_kvm_lvt_lint0(0x0000_0700, 0xFF, 0x00, 0x00), 0x0000_0700);
 		assert_eq!(effective_kvm_lvt_lint0(0x0000_00F0, 0xFF, 0x00, 0x00), 0x0000_00F0);
+	}
+
+	#[test]
+	fn patch_bios_hle_traps_rewrites_non_paged_stubs_only() {
+		let mut ram = vec![0u8; BIOS_ROM_END];
+		// Callback table slot for CB_DEFAULT_IRET (0x3F) at F000:11F8.
+		let default_iret = BIOS_ROM_START + 0x11F8;
+		ram[default_iret..default_iret + 4].copy_from_slice(&[0xFE, 0x38, 0x3F, 0xCF]);
+		// Dedicated INT 74h (IRQ12 PS/2 mouse) stub trap at F000:EF5B.
+		let int74 = BIOS_ROM_START + 0xEF5B;
+		ram[int74..int74 + 3].copy_from_slice(&[0xFE, 0x38, 0x34]);
+		// Unrelated FE 38 sequence outside known BIOS stub slots must stay untouched.
+		let noise = BIOS_ROM_START + 0x2003;
+		ram[noise..noise + 3].copy_from_slice(&[0xFE, 0x38, 0x99]);
+
+		// Paged protected-mode guests (CR0.PG=1) must not be patched.
+		let paged_cr0: u64 = 0x8000_0011;
+		let pmode_traps = patch_bios_hle_traps(&mut ram, (paged_cr0 & 0x8000_0000) == 0);
+		assert!(pmode_traps.is_empty());
+		assert_eq!(&ram[default_iret..default_iret + 3], &[0xFE, 0x38, 0x3F]);
+
+		// Non-paged guests (CR0=0 real mode, CR0=0x11 Win3.1 16-bit pmode) rewrite known
+		// BIOS traps to `90 E6 F9` (`nop; out 0xF9, al`).
+		let win31_cr0: u64 = 0x11;
+		let traps = patch_bios_hle_traps(&mut ram, (win31_cr0 & 0x8000_0000) == 0);
+		assert_eq!(traps.len(), 2);
+		assert_eq!(traps.get(&(default_iret as u64)), Some(&0x3F));
+		assert_eq!(traps.get(&(int74 as u64)), Some(&0x34));
+		assert_eq!(&ram[default_iret..default_iret + 4], &[0x90, 0xE6, KVM_HLE_CB_PORT as u8, 0xCF]);
+		assert_eq!(&ram[int74..int74 + 3], &[0x90, 0xE6, KVM_HLE_CB_PORT as u8]);
+		assert_eq!(&ram[noise..noise + 3], &[0xFE, 0x38, 0x99]);
 	}
 }

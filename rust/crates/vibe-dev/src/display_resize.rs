@@ -919,9 +919,11 @@ impl DisplayResizer {
 			return true;
 		}
 
-		// Skip system compositor/session processes (dwm.exe, csrss.exe, winlogon.exe):
-		// calling ChangeDisplaySettings from dwm.exe deadlocks because ChangeDisplaySettings
-		// synchronously waits on DWM to handle the mode switch.
+		// Skip system compositor/session/notification processes (dwm.exe, csrss.exe,
+		// winlogon.exe, smss.exe, logonui.exe, dinotify.exe): calling ChangeDisplaySettings
+		// from dwm.exe deadlocks because ChangeDisplaySettings synchronously waits on DWM to
+		// handle the mode switch, and dinotify.exe (Win7 device-install notification host)
+		// hangs inside ChangeDisplaySettingsW without returning.
 		let proc_name = read_process_name(cpu, &hw.ram).unwrap_or_default();
 		let proc_lower = proc_name.to_ascii_lowercase();
 		if proc_lower.ends_with("dwm.exe")
@@ -929,6 +931,7 @@ impl DisplayResizer {
 			|| proc_lower.ends_with("winlogon.exe")
 			|| proc_lower.ends_with("smss.exe")
 			|| proc_lower.ends_with("logonui.exe")
+			|| proc_lower.ends_with("dinotify.exe")
 		{
 			self.note(format!("skipping system process '{proc_name}' at {trap_va:#x}"));
 			self.since_poll = POLL_INTERVAL_ARMED;
@@ -2679,6 +2682,127 @@ fn translate_ro(cpu: &Cpu, ram: &Ram, lin: u64) -> Option<u64> {
 	ram.contains_range(pa, 1).then_some(pa)
 }
 
+/// On 64-bit Windows (e.g. Windows 11), `USER32.dll` is a shared image section backed by
+/// identical physical frames across processes, yet an individual process's CR3 often only has
+/// a subset of USER32's message-pump pages faulted into its working set. When at least one
+/// hook is mapped in the current CR3, scan 4 KiB PT pages in RAM that map that same anchor
+/// `(va -> pfn)` inside the same 2 MiB region and promote any executable User+Present sibling
+/// hooks (selecting the most common physical frame across matching PT pages).
+fn resolve_x64_sibling_pt_hooks(
+	ram: &Ram,
+	hooks: &mut Vec<EntryHook>,
+	unmapped_hooks: &mut Vec<(u64, &'static str, u8)>,
+) -> usize {
+	const PTE_PRESENT: u64 = 1 << 0;
+	const PTE_USER: u64 = 1 << 2;
+	const PTE_NX: u64 = 1 << 63;
+	const PTE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+	const MAX_SCAN_RAM: usize = 2 * 1024 * 1024 * 1024;
+
+	if hooks.is_empty() || unmapped_hooks.is_empty() || ram.len() > MAX_SCAN_RAM {
+		return 0;
+	}
+	let anchor_va = hooks[0].va;
+	let anchor_region = anchor_va & !0x1F_FFFF;
+	let anchor_pt_idx = ((anchor_va >> 12) & 0x1FF) as usize;
+	let anchor_pfn = hooks[0].phys[0] & PTE_ADDR_MASK;
+	let anchor_off = (anchor_pt_idx * 8) as u64;
+
+	// Only consider unmapped hooks inside the same 2 MiB page-table range.
+	let eligible: Vec<usize> = unmapped_hooks
+		.iter()
+		.enumerate()
+		.filter(|&(_, &(va, _, _))| {
+			(va & !0x1F_FFFF) == anchor_region
+				&& (va.wrapping_add(2) & !0x1F_FFFF) == anchor_region
+		})
+		.map(|(i, _)| i)
+		.collect();
+	if eligible.is_empty() {
+		return 0;
+	}
+
+	let mut votes: Vec<Vec<([u64; 3], usize)>> = vec![Vec::new(); eligible.len()];
+	let ram_len = ram.len() as u64;
+	let mut pt_pa = 0u64;
+	while pt_pa + 0x1000 <= ram_len {
+		if let Some(anchor_pte) = read_phys_u64(ram, pt_pa + anchor_off) {
+			if (anchor_pte & (PTE_PRESENT | PTE_USER)) == (PTE_PRESENT | PTE_USER)
+				&& (anchor_pte & PTE_NX) == 0
+				&& (anchor_pte & PTE_ADDR_MASK) == anchor_pfn
+			{
+				for (slot, &ui) in eligible.iter().enumerate() {
+					let va = unmapped_hooks[ui].0;
+					let mut phys = [0u64; 3];
+					let mut ok = true;
+					for k in 0..3 {
+						let bva = va.wrapping_add(k as u64);
+						let idx = ((bva >> 12) & 0x1FF) as u64;
+						let Some(pte) = read_phys_u64(ram, pt_pa + idx * 8) else {
+							ok = false;
+							break;
+						};
+						if (pte & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER)
+							|| (pte & PTE_NX) != 0
+						{
+							ok = false;
+							break;
+						}
+						let pa = (pte & PTE_ADDR_MASK) | (bva & 0xFFF);
+						if !ram.contains_range(pa, 1) {
+							ok = false;
+							break;
+						}
+						phys[k] = pa;
+					}
+					if ok {
+						if let Some(entry) = votes[slot].iter_mut().find(|(p, _)| *p == phys) {
+							entry.1 += 1;
+						} else {
+							votes[slot].push((phys, 1));
+						}
+					}
+				}
+			}
+		}
+		pt_pa += 0x1000;
+	}
+
+	let mut promoted_indices = Vec::new();
+	for (slot, &ui) in eligible.iter().enumerate() {
+		let Some(&(phys, _count)) = votes[slot].iter().max_by_key(|(_, c)| *c) else {
+			continue;
+		};
+		let mut orig = [0u8; 3];
+		if (0..3).all(|k| {
+			if let Some(b) = read_phys_u8(ram, phys[k]) {
+				orig[k] = b;
+				true
+			} else {
+				false
+			}
+		}) {
+			let (va, name, priority) = unmapped_hooks[ui];
+			hooks.push(EntryHook {
+				va,
+				phys,
+				orig,
+				armed: false,
+				name,
+				priority,
+			});
+			promoted_indices.push(ui);
+		}
+	}
+	if !promoted_indices.is_empty() {
+		promoted_indices.sort_unstable();
+		for &ui in promoted_indices.iter().rev() {
+			unmapped_hooks.remove(ui);
+		}
+	}
+	promoted_indices.len()
+}
+
 fn translate_3(cpu: &Cpu, ram: &Ram, va: u64) -> Option<[u64; 3]> {
 	Some([
 		translate_ro(cpu, ram, va)?,
@@ -3216,6 +3340,14 @@ fn inspect_user32_pe(cpu: &Cpu, ram: &Ram, base: u64, is_64: bool, is_win9x: boo
 				}
 			}
 			unmapped_hooks.push((fn_va, hname, priority));
+		}
+	}
+	if is_64 && !is_win9x && !hooks.is_empty() && !unmapped_hooks.is_empty() {
+		let promoted = resolve_x64_sibling_pt_hooks(ram, &mut hooks, &mut unmapped_hooks);
+		if promoted > 0 && std::env::var_os("VIBEBOX_RESIZE_LOG").is_some() {
+			eprintln!(
+				"[display-resize] USER32 at {base:#x}: promoted {promoted} x64 hooks from sibling PT pages"
+			);
 		}
 	}
 	hooks.sort_by_key(|h| h.priority);

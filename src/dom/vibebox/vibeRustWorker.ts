@@ -1556,11 +1556,20 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			if (x && h && !restoring) {
 				flushPendingMouse();
 				const bytes = msg.bytes;
+				const stripXtNavExt = Boolean(guestName && /windows\s*1\.0|win101/i.test(guestName));
 				for (let i = 0; i < bytes.length; i++) {
 					const b = bytes[i];
 					if (b === 0xe0 && i + 1 < bytes.length) {
 						const next = bytes[++i];
-						x.vibe_send_key(h, 0xe000 | (next & 0x7f), next & 0x80 ? 0 : 1);
+						const base = next & 0x7f;
+						// Windows 1.01's 1985 XT keyboard driver ignores 0xE0-prefixed navigation keys.
+						const isXtNav =
+							base === 0x47 || base === 0x48 || base === 0x49 ||
+							base === 0x4b || base === 0x4d ||
+							base === 0x4f || base === 0x50 || base === 0x51 ||
+							base === 0x52 || base === 0x53;
+						const sc = stripXtNavExt && isXtNav ? base : 0xe000 | base;
+						x.vibe_send_key(h, sc, next & 0x80 ? 0 : 1);
 					} else {
 						x.vibe_send_key(h, b & 0x7f, b & 0x80 ? 0 : 1);
 					}
