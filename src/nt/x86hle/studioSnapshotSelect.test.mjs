@@ -78,8 +78,8 @@ test('probeAuthenticatedStudioUser sends credentials:include and parses JSON use
 			status: 200,
 			headers: { 'content-type': 'application/json' },
 		});
-	}, 'https://roblox.in.net');
-	assert.equal(seenUrl, 'https://roblox.in.net/v1/users/authenticated');
+	}, 'https://roblox.int.eli.gift');
+	assert.equal(seenUrl, 'https://roblox.int.eli.gift/v1/users/authenticated');
 	assert.equal(seenCreds, 'include');
 	assert.deepEqual(user, { id: 777, name: 'darcy', displayName: 'vida' });
 });

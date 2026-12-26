@@ -1,0 +1,383 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "filesystem": "FAT16",
+  "totalPacksInVext": 31,
+  "packsFetched": 21,
+  "compressedBytesFetched": 8251810,
+  "binaryCount": 25,
+  "missingTargets": [],
+  "generatedAt": "2026-12-26T06:43:45.762Z",
+  "binaries": [
+    {
+      "binary": "calc.exe",
+      "guestPath": "WINDOWS/CALC.EXE",
+      "format": "NE",
+      "size": 40480,
+      "sha256": "9c40900db8c38db0644bbea7ee80451aa677c4cb2d8467473f25de4c2bce084c",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 3,
+      "sourcePacks": [
+        "calc.vpack.br",
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "calendar.exe",
+      "guestPath": "WINDOWS/CALENDAR.EXE",
+      "format": "NE",
+      "size": 64352,
+      "sha256": "424740e492c6fa827e179c66e1cd8e80429890ff0258d64b3bb7577c8d77e292",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 13,
+      "sourcePacks": [
+        "calendar.vpack.br",
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "cardfile.exe",
+      "guestPath": "WINDOWS/CARDFILE.EXE",
+      "format": "NE",
+      "size": 53952,
+      "sha256": "499b59d71f72c29786e3f92f1be37e237e37c8b1483cb45174763f24d696cb81",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 2,
+      "sourcePacks": [
+        "cardfile.vpack.br",
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "clipbrd.exe",
+      "guestPath": "WINDOWS/CLIPBRD.EXE",
+      "format": "NE",
+      "size": 20512,
+      "sha256": "9830f27d02b8a7bb743aa44910905f26b5ae54c1ccf7267b35772cf0a5f4f2a7",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "clipbrd.vpack.br",
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "clock.exe",
+      "guestPath": "WINDOWS/CLOCK.EXE",
+      "format": "NE",
+      "size": 11136,
+      "sha256": "e18fac9fbdbfa044ad409865eb0b107df57ccadf2002749516b07f415162f6d3",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "clock.vpack.br",
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "control.exe",
+      "guestPath": "WINDOWS/CONTROL.EXE",
+      "format": "NE",
+      "size": 161488,
+      "sha256": "ba33951fcfe28c0bd73178027b4b2226ea054f121ed50c1a594bf569ff424ddd",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 7,
+      "sourcePacks": [
+        "control.vpack.br",
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "gdi.exe",
+      "guestPath": "WINDOWS/SYSTEM/GDI.EXE",
+      "format": "NE",
+      "size": 129691,
+      "sha256": "48956cb3948f06209ac3b22293ceb49106bac9a39aa30d7fb2744ed0267672e2",
+      "importedDlls": 1,
+      "imports": 0,
+      "exports": 12,
+      "sourcePacks": [
+        "gdi.vpack.br",
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "kernel.exe",
+      "guestPath": "WINDOWS/SYSTEM/KERNEL.EXE",
+      "format": "NE",
+      "size": 68928,
+      "sha256": "114675d9854bc96c50eaf2460ec048bad39438aaace42c3c41c6407c1ec4b7b3",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 1,
+      "sourcePacks": [
+        "krnl386.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "krnl286.exe",
+      "guestPath": "WINDOWS/SYSTEM/KRNL286.EXE",
+      "format": "NE",
+      "size": 59568,
+      "sha256": "4bb4af7e0aa0ff83ddb0409644ce198b1eccc4270253ee10d8b8a125be367afc",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 1,
+      "sourcePacks": [
+        "krnl386.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "krnl386.exe",
+      "guestPath": "WINDOWS/SYSTEM/KRNL386.EXE",
+      "format": "NE",
+      "size": 60336,
+      "sha256": "7510811cb7e98fc3926c031665d46e59244093830b8a4188b85b56ccd3d448fb",
+      "importedDlls": 0,
+      "imports": 0,
+      "exports": 1,
+      "sourcePacks": [
+        "krnl386.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "msdos.exe",
+      "guestPath": "WINDOWS/MSDOS.EXE",
+      "format": "NE",
+      "size": 46640,
+      "sha256": "fd9037f39f35bd1ed26bbfba7f754b66485e95396692c3f185c21098d08625c1",
+      "importedDlls": 5,
+      "imports": 0,
+      "exports": 2,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "notepad.exe",
+      "guestPath": "WINDOWS/NOTEPAD.EXE",
+      "format": "NE",
+      "size": 31936,
+      "sha256": "bace902375ec5bc88490724a13e49860f1bd938fca5ba97ef13115b1a0dd107e",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "notepad.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "pbrush.exe",
+      "guestPath": "WINDOWS/PBRUSH.EXE",
+      "format": "NE",
+      "size": 161200,
+      "sha256": "ff9f708e94c2f072011a214d43c3f9fecf37d2869bccf39c25d0b1ef360f8472",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 18,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "pbrush.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "printman.exe",
+      "guestPath": "WINDOWS/PRINTMAN.EXE",
+      "format": "NE",
+      "size": 33968,
+      "sha256": "8fdd0d11b14e61d846b316d517594cd4c5864550d70b5a11cb4bc4e53ea2db40",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "progman.exe",
+      "guestPath": "WINDOWS/PROGMAN.EXE",
+      "format": "NE",
+      "size": 55200,
+      "sha256": "7375eba584f248d57d604e5563885c4fa0f0cd148d5033b988942ad3ecd8ef15",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 2,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "progman.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "recorder.exe",
+      "guestPath": "WINDOWS/RECORDER.EXE",
+      "format": "NE",
+      "size": 40096,
+      "sha256": "aba68331ee13e3c0709fc145b8b2f8666eba95f28d27e47fb21fd51703349049",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 7,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "reversi.exe",
+      "guestPath": "WINDOWS/REVERSI.EXE",
+      "format": "NE",
+      "size": 16688,
+      "sha256": "a9e319c8f479d1568beec03858fdbb27c71747b2bbed6cd7c9f5e2daa23b40e9",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "reversi.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "sol.exe",
+      "guestPath": "WINDOWS/SOL.EXE",
+      "format": "NE",
+      "size": 180880,
+      "sha256": "b5b3d6feb0ef1de98cdc6744a794adffe24c6ead5063413609b629a964c2cd15",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 6,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "sol.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "sysedit.exe",
+      "guestPath": "WINDOWS/SYSTEM/SYSEDIT.EXE",
+      "format": "NE",
+      "size": 17344,
+      "sha256": "73dc8177d18148f8d306debc761a72c6bc7aaae455e08c00b773ced1fbf569fa",
+      "importedDlls": 3,
+      "imports": 0,
+      "exports": 8,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "sysedit.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "terminal.exe",
+      "guestPath": "WINDOWS/TERMINAL.EXE",
+      "format": "NE",
+      "size": 141696,
+      "sha256": "6b258dc6d28449c8e906dea01e502aefecaf4d33dbcae3fa89491a7a3d0ffeb3",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 18,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "terminal.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "user.exe",
+      "guestPath": "WINDOWS/SYSTEM/USER.EXE",
+      "format": "NE",
+      "size": 231680,
+      "sha256": "609f8945fd73e084851f99b515c534eb68a1db8dc0c1b556d81c105dccef666c",
+      "importedDlls": 8,
+      "imports": 0,
+      "exports": 25,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "user.vpack.br",
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "winfile.exe",
+      "guestPath": "WINDOWS/WINFILE.EXE",
+      "format": "NE",
+      "size": 106288,
+      "sha256": "113c86204a3d7430fc3707ab0d27bc3391b9638e204d2edea2bc0f55f89ddb8c",
+      "importedDlls": 5,
+      "imports": 0,
+      "exports": 6,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br",
+        "winfile.vpack.br"
+      ]
+    },
+    {
+      "binary": "winoldap.mod",
+      "guestPath": "WINDOWS/SYSTEM/WINOLDAP.MOD",
+      "format": "NE",
+      "size": 41904,
+      "sha256": "39e8ae182dad94f0d7987e6c0b7620fd3bcd2a4bfcaff8e685dc1568c0188b8b",
+      "importedDlls": 5,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "win30-base-000.vpack.br"
+      ]
+    },
+    {
+      "binary": "winver.exe",
+      "guestPath": "WINDOWS/WINVER.EXE",
+      "format": "NE",
+      "size": 8704,
+      "sha256": "94880a214962e2d8f8309a2f1ba4ae084db99e72353757f712e47943f690da91",
+      "importedDlls": 2,
+      "imports": 0,
+      "exports": 0,
+      "sourcePacks": [
+        "winfile.vpack.br",
+        "winver.vpack.br"
+      ]
+    },
+    {
+      "binary": "write.exe",
+      "guestPath": "WINDOWS/WRITE.EXE",
+      "format": "NE",
+      "size": 211168,
+      "sha256": "5a32c49c4451b85177e640db42fcf1b575df0fd4eaa7ebf2f255984fd49ffda1",
+      "importedDlls": 4,
+      "imports": 0,
+      "exports": 24,
+      "sourcePacks": [
+        "msdos.vpack.br",
+        "win30-base-000.vpack.br",
+        "write.vpack.br"
+      ]
+    }
+  ],
+  "idaAttachedCount": 25,
+  "idaVersion": "9.4",
+  "totalFunctions": 9433,
+  "totalInstructions": 493528
+}

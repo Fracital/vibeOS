@@ -50,7 +50,7 @@ pub fn lift_program_to_c(pe: &LoadedPe32, cfg: &ProgramCfg) -> LiftOutput {
         if func.blocks.is_empty() {
             continue;
         }
-        lift_function(&mut out, func, cfg, &mut stats);
+        lift_function(&mut out, func, cfg, &mut stats, false);
     }
 
     // Compact PC-dispatch switch for indirect calls/jumps and dynamic entry.
@@ -76,6 +76,92 @@ pub fn lift_program_to_c(pe: &LoadedPe32, cfg: &ProgramCfg) -> LiftOutput {
     stats.c_lines = out.lines().count();
     LiftOutput {
         c_source: out,
+        stats,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SplitLiftOutput {
+    pub header: String,
+    pub chunks: Vec<(String, String)>,
+    pub dispatch_c: String,
+    pub stats: LiftStats,
+}
+
+/// Lift a PE32 CFG into multiple N-function C99 translation units sharing `common.h`.
+pub fn lift_program_to_c_split(
+    pe: &LoadedPe32,
+    cfg: &ProgramCfg,
+    funcs_per_tu: usize,
+) -> SplitLiftOutput {
+    let per_tu = funcs_per_tu.max(1);
+    let mut stats = LiftStats::default();
+    let mut header = String::with_capacity(cfg.functions.len().saturating_mul(80) + 4096);
+    header.push_str("#ifndef VIBE_EXE2C_COMMON_H\n#define VIBE_EXE2C_COMMON_H\n\n");
+    emit_preamble(&mut header, pe, cfg);
+    header.push_str("#define VIBE_FN __attribute__((visibility(\"hidden\")))\n\n");
+    for (&va, func) in &cfg.functions {
+        if func.blocks.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            header,
+            "VIBE_FN void fn_{:08X}(VibeCpu * restrict cpu, uint8_t * restrict mem);",
+            va
+        );
+    }
+    let _ = writeln!(
+        header,
+        "\n__attribute__((export_name(\"vibe_dispatch\")))\nvoid vibe_dispatch(uint32_t target, VibeCpu * restrict cpu, uint8_t * restrict mem);"
+    );
+    header.push_str("\n#endif /* VIBE_EXE2C_COMMON_H */\n");
+
+    let non_empty: Vec<&LiftedFunction> = cfg
+        .functions
+        .values()
+        .filter(|f| !f.blocks.is_empty())
+        .collect();
+    let mut chunks = Vec::with_capacity((non_empty.len() + per_tu - 1) / per_tu);
+    for (idx, group) in non_empty.chunks(per_tu).enumerate() {
+        let mut src = String::with_capacity(group.len().saturating_mul(2048) + 64);
+        src.push_str("#include \"common.h\"\n\n");
+        for func in group {
+            lift_function(&mut src, func, cfg, &mut stats, true);
+        }
+        chunks.push((format!("chunk_{:04}.c", idx), src));
+    }
+
+    let mut dispatch_c = String::with_capacity(cfg.functions.len().saturating_mul(64) + 512);
+    dispatch_c.push_str("#include \"common.h\"\n\n");
+    emit_dispatch(&mut dispatch_c, cfg);
+    let _ = writeln!(
+        dispatch_c,
+        "__attribute__((export_name(\"vibe_get_entry_va\")))\nuint32_t vibe_get_entry_va(void) {{ return 0x{:08X}u; }}\n",
+        cfg.entry_va
+    );
+    let _ = writeln!(
+        dispatch_c,
+        "__attribute__((export_name(\"vibe_exec\")))\nvoid vibe_exec(VibeCpu * restrict cpu, uint8_t * restrict mem) {{"
+    );
+    if cfg.functions.contains_key(&cfg.entry_va) {
+        let _ = writeln!(dispatch_c, "    fn_{:08X}(cpu, mem);", cfg.entry_va);
+    } else {
+        let _ = writeln!(
+            dispatch_c,
+            "    vibe_dispatch(0x{:08X}u, cpu, mem);",
+            cfg.entry_va
+        );
+    }
+    let _ = writeln!(dispatch_c, "}}");
+
+    stats.c_lines = header.lines().count()
+        + chunks.iter().map(|(_, s)| s.lines().count()).sum::<usize>()
+        + dispatch_c.lines().count();
+
+    SplitLiftOutput {
+        header,
+        chunks,
+        dispatch_c,
         stats,
     }
 }
@@ -301,11 +387,18 @@ fn emit_dispatch(out: &mut String, cfg: &ProgramCfg) {
     let _ = writeln!(out, "    }}\n}}\n");
 }
 
-fn lift_function(out: &mut String, func: &LiftedFunction, cfg: &ProgramCfg, stats: &mut LiftStats) {
+fn lift_function(
+    out: &mut String,
+    func: &LiftedFunction,
+    cfg: &ProgramCfg,
+    stats: &mut LiftStats,
+    external: bool,
+) {
+    let linkage = if external { "VIBE_FN" } else { "static" };
     let _ = writeln!(
         out,
-        "static void fn_{:08X}(VibeCpu * restrict cpu, uint8_t * restrict mem) {{",
-        func.entry_va
+        "{} void fn_{:08X}(VibeCpu * restrict cpu, uint8_t * restrict mem) {{",
+        linkage, func.entry_va
     );
     let _ = writeln!(
         out,
@@ -1737,7 +1830,7 @@ pub fn lift_program_to_c_64(pe: &LoadedPe, cfg: &ProgramCfg64) -> LiftResult {
         if func.blocks.is_empty() {
             continue;
         }
-        lift_function_64(&mut out, func, cfg, &mut stats);
+        lift_function_64(&mut out, func, cfg, &mut stats, false);
     }
 
     emit_dispatch_64(&mut out, cfg);
@@ -1765,6 +1858,85 @@ pub fn lift_program_to_c_64(pe: &LoadedPe, cfg: &ProgramCfg64) -> LiftResult {
     stats.c_lines = out.lines().count();
     LiftOutput {
         c_source: out,
+        stats,
+    }
+}
+
+/// Lift a PE32+ (`0x8664`) or PE32 CFG into multiple N-function C99 translation units
+/// targeting `VibeCpu64` and sharing `common.h`.
+pub fn lift_program_to_c_64_split(
+    pe: &LoadedPe,
+    cfg: &ProgramCfg64,
+    funcs_per_tu: usize,
+) -> SplitLiftOutput {
+    let per_tu = funcs_per_tu.max(1);
+    let mut stats = LiftStats::default();
+    let mut header = String::with_capacity(cfg.functions.len().saturating_mul(96) + 8192);
+    header.push_str("#ifndef VIBE_EXE2C_COMMON_H\n#define VIBE_EXE2C_COMMON_H\n\n");
+    emit_preamble_64(&mut header, pe, cfg);
+    header.push_str("#define VIBE64_FN __attribute__((visibility(\"hidden\")))\n\n");
+    for (&va, func) in &cfg.functions {
+        if func.blocks.is_empty() {
+            continue;
+        }
+        let _ = writeln!(
+            header,
+            "VIBE64_FN void fn64_{:016X}(VibeCpu64 * restrict cpu, uint8_t * restrict mem);",
+            va
+        );
+    }
+    let _ = writeln!(
+        header,
+        "\n__attribute__((export_name(\"vibe_dispatch64\")))\nvoid vibe_dispatch64(uint64_t target, VibeCpu64 * restrict cpu, uint8_t * restrict mem);"
+    );
+    header.push_str("\n#endif /* VIBE_EXE2C_COMMON_H */\n");
+
+    let non_empty: Vec<&LiftedFunction64> = cfg
+        .functions
+        .values()
+        .filter(|f| !f.blocks.is_empty())
+        .collect();
+    let mut chunks = Vec::with_capacity((non_empty.len() + per_tu - 1) / per_tu);
+    for (idx, group) in non_empty.chunks(per_tu).enumerate() {
+        let mut src = String::with_capacity(group.len().saturating_mul(2560) + 64);
+        src.push_str("#include \"common.h\"\n\n");
+        for func in group {
+            lift_function_64(&mut src, func, cfg, &mut stats, true);
+        }
+        chunks.push((format!("chunk_{:04}.c", idx), src));
+    }
+
+    let mut dispatch_c = String::with_capacity(cfg.functions.len().saturating_mul(72) + 512);
+    dispatch_c.push_str("#include \"common.h\"\n\n");
+    emit_dispatch_64(&mut dispatch_c, cfg);
+    let _ = writeln!(
+        dispatch_c,
+        "__attribute__((export_name(\"vibe_get_entry_va64\")))\nuint64_t vibe_get_entry_va64(void) {{ return 0x{:016X}ULL; }}\n",
+        cfg.entry_va
+    );
+    let _ = writeln!(
+        dispatch_c,
+        "__attribute__((export_name(\"vibe_exec64\")))\nvoid vibe_exec64(VibeCpu64 * restrict cpu, uint8_t * restrict mem) {{"
+    );
+    if cfg.functions.contains_key(&cfg.entry_va) {
+        let _ = writeln!(dispatch_c, "    fn64_{:016X}(cpu, mem);", cfg.entry_va);
+    } else {
+        let _ = writeln!(
+            dispatch_c,
+            "    vibe_dispatch64(0x{:016X}ULL, cpu, mem);",
+            cfg.entry_va
+        );
+    }
+    let _ = writeln!(dispatch_c, "}}");
+
+    stats.c_lines = header.lines().count()
+        + chunks.iter().map(|(_, s)| s.lines().count()).sum::<usize>()
+        + dispatch_c.lines().count();
+
+    SplitLiftOutput {
+        header,
+        chunks,
+        dispatch_c,
         stats,
     }
 }
@@ -1966,11 +2138,13 @@ fn lift_function_64(
     func: &LiftedFunction64,
     cfg: &ProgramCfg64,
     stats: &mut LiftStats,
+    external: bool,
 ) {
+    let linkage = if external { "VIBE64_FN" } else { "static" };
     let _ = writeln!(
         out,
-        "static void fn64_{:016X}(VibeCpu64 * restrict cpu, uint8_t * restrict mem) {{",
-        func.entry_va
+        "{} void fn64_{:016X}(VibeCpu64 * restrict cpu, uint8_t * restrict mem) {{",
+        linkage, func.entry_va
     );
     let _ = writeln!(
         out,

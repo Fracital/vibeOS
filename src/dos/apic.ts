@@ -99,6 +99,7 @@ export class LocalApic implements MmioHandler {
 
 	reset(): void {
 		this.tpr = 0;
+		this.setCr8?.(0);
 		this.ldr = 0;
 		this.dfr = 0xFFFFFFFF;
 		this.svr = 0x000000FF;
@@ -509,6 +510,7 @@ export class LocalApic implements MmioHandler {
 	importState(state: Partial<LocalApicState>): void {
 		this.apicId = (state.apicId ?? 0) & 0xFF;
 		this.tpr = (state.tpr ?? 0) & 0xFF;
+		this.setCr8?.((this.tpr >>> 4) & 0x0F);
 		this.ldr = (state.ldr ?? 0) >>> 0;
 		this.dfr = (state.dfr ?? 0xFFFFFFFF) >>> 0;
 		this.svr = (state.svr ?? 0x000000FF) >>> 0;

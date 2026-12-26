@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 pub const CLANG_FLAGS: &[&str] = &[
@@ -58,6 +60,51 @@ pub const WASM_OPT_FLAGS: &[&str] = &[
     "--inlining-optimizing",
     "--merge-blocks",
     "--simplify-locals",
+];
+
+pub const CLANG_SPLIT_FLAGS: &[&str] = &[
+    "--target=wasm32-unknown-unknown",
+    "-std=c99",
+    "-O2",
+    "-ffreestanding",
+    "-fno-builtin",
+    "-fmerge-all-constants",
+    "-fomit-frame-pointer",
+    "-fno-exceptions",
+    "-fno-stack-protector",
+    "-fno-math-errno",
+    "-msimd128",
+    "-mbulk-memory",
+    "-mmutable-globals",
+    "-mnontrapping-fptoint",
+    "-msign-ext",
+    "-mtail-call",
+    "-mextended-const",
+    "-Wno-unused-label",
+    "-Wno-unused-variable",
+    "-Wno-unused-function",
+];
+
+pub const WASM_LD_SPLIT_FLAGS: &[&str] = &[
+    "--gc-sections",
+    "--merge-data-segments",
+    "--strip-debug",
+    "--import-memory",
+    "--no-entry",
+    "--export-dynamic",
+];
+
+pub const WASM_OPT_SPLIT_FLAGS: &[&str] = &[
+    "-O2",
+    "--enable-simd",
+    "--enable-bulk-memory",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    "--enable-tail-call",
+    "--enable-extended-const",
+    "--strip-debug",
+    "--strip-producers",
 ];
 
 #[derive(Debug, Clone)]
@@ -220,6 +267,139 @@ pub fn compile_c_to_wasm(
         wasm_ld_path,
         wasm_opt_path,
         raw_wasm_bytes,
+        lto_wasm_bytes,
+        opt_wasm_bytes,
+        clang_ms,
+        link_ms,
+        opt_ms,
+        total_ms,
+    })
+}
+
+/// Compile multiple C99 translation units sharing `common.h` in parallel across host CPU cores,
+/// link them with `wasm-ld`, and optimize with `wasm-opt -O2`.
+pub fn compile_split_c_to_wasm(
+    split_dir: &Path,
+    c_files: &[PathBuf],
+    out_wasm: &Path,
+    keep_intermediates: bool,
+) -> Result<CompileReport, String> {
+    let clang_path = find_clang()?;
+    let wasm_ld_path = find_wasm_ld()?;
+    let wasm_opt_path = find_wasm_opt()?;
+
+    if let Some(parent) = out_wasm.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+
+    let t_total = Instant::now();
+    let obj_paths: Vec<PathBuf> = c_files.iter().map(|c| c.with_extension("o")).collect();
+    let include_arg = split_dir.to_string_lossy().to_string();
+
+    // 1. Parallel clang compile across available CPU cores.
+    let t_clang = Instant::now();
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(c_files.len().max(1));
+    let next_idx = AtomicUsize::new(0);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if first_err.lock().unwrap().is_some() {
+                    break;
+                }
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= c_files.len() {
+                    break;
+                }
+                let c_str = c_files[idx].to_string_lossy().to_string();
+                let o_str = obj_paths[idx].to_string_lossy().to_string();
+                let mut args: Vec<&str> = Vec::with_capacity(CLANG_SPLIT_FLAGS.len() + 6);
+                args.extend_from_slice(CLANG_SPLIT_FLAGS);
+                args.extend_from_slice(&["-I", &include_arg, "-c", &c_str, "-o", &o_str]);
+                if let Err(e) = run_cmd(&clang_path, &args) {
+                    let mut guard = first_err.lock().unwrap();
+                    if guard.is_none() {
+                        *guard = Some(format!("failed compiling {}: {}", c_str, e));
+                    }
+                    break;
+                }
+            });
+        }
+    });
+    if let Some(err) = first_err.into_inner().unwrap() {
+        if !keep_intermediates {
+            for o in &obj_paths {
+                let _ = std::fs::remove_file(o);
+            }
+        }
+        return Err(err);
+    }
+    let clang_ms = t_clang.elapsed().as_secs_f64() * 1000.0;
+
+    // 2. Link all .o files using a response file to avoid argv length limits.
+    let rsp_path = split_dir.join("objs.rsp");
+    let mut rsp_body = String::with_capacity(obj_paths.len() * 64);
+    for o in &obj_paths {
+        rsp_body.push('"');
+        rsp_body.push_str(&o.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+        rsp_body.push_str("\"\n");
+    }
+    std::fs::write(&rsp_path, &rsp_body)
+        .map_err(|e| format!("failed to write {}: {}", rsp_path.display(), e))?;
+
+    let stem = out_wasm.with_extension("");
+    let linked_wasm = stem.with_extension("linked.wasm");
+    let linked_w_str = linked_wasm.to_string_lossy().to_string();
+    let rsp_arg = format!("@{}", rsp_path.to_string_lossy());
+
+    let t_link = Instant::now();
+    let mut ld_args: Vec<&str> = Vec::with_capacity(WASM_LD_SPLIT_FLAGS.len() + 3);
+    ld_args.extend_from_slice(WASM_LD_SPLIT_FLAGS);
+    ld_args.extend_from_slice(&[&rsp_arg, "-o", &linked_w_str]);
+    let ld_res = run_cmd(&wasm_ld_path, &ld_args);
+    let link_ms = t_link.elapsed().as_secs_f64() * 1000.0;
+    if let Err(e) = ld_res {
+        if !keep_intermediates {
+            for o in &obj_paths {
+                let _ = std::fs::remove_file(o);
+            }
+            let _ = std::fs::remove_file(&rsp_path);
+            let _ = std::fs::remove_file(&linked_wasm);
+        }
+        return Err(e);
+    }
+    let lto_wasm_bytes = std::fs::metadata(&linked_wasm).map(|m| m.len()).unwrap_or(0);
+
+    // 3. Optimize with wasm-opt -O2.
+    let out_str = out_wasm.to_string_lossy().to_string();
+    let t_opt = Instant::now();
+    let mut opt_args: Vec<&str> = Vec::with_capacity(WASM_OPT_SPLIT_FLAGS.len() + 3);
+    opt_args.extend_from_slice(WASM_OPT_SPLIT_FLAGS);
+    opt_args.extend_from_slice(&[&linked_w_str, "-o", &out_str]);
+    let opt_res = run_cmd(&wasm_opt_path, &opt_args);
+    let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
+    if !keep_intermediates {
+        for o in &obj_paths {
+            let _ = std::fs::remove_file(o);
+        }
+        let _ = std::fs::remove_file(&rsp_path);
+        let _ = std::fs::remove_file(&linked_wasm);
+    }
+    opt_res?;
+    let opt_wasm_bytes = std::fs::metadata(out_wasm).map(|m| m.len()).unwrap_or(0);
+    let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(CompileReport {
+        clang_path,
+        wasm_ld_path,
+        wasm_opt_path,
+        raw_wasm_bytes: 0,
         lto_wasm_bytes,
         opt_wasm_bytes,
         clang_ms,

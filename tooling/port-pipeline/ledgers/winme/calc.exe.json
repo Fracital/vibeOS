@@ -1,0 +1,4208 @@
+{
+  "schemaVersion": 2,
+  "binary": "calc.exe",
+  "sourceKind": "pe-rsrc",
+  "sourcePath": "/home/dev/.gemini/antigravity/brain/a9eafe17-2c56-4fa2-a349-493d37b431be/scratch/pe/winme/calc.exe",
+  "idaAttached": true,
+  "generatedAt": "2026-12-26T06:44:10.128Z",
+  "pe": {
+    "sha256": "b229f8a388d4f6ddd519fccb99e7ef0b251fd52a046484f6b19048fedcfaebfb",
+    "machine": "0x14c",
+    "machineId": 332,
+    "format": "PE32",
+    "timeDateStamp": 960461474,
+    "sizeOfImage": 98304,
+    "imageBase": "0x1000000"
+  },
+  "deltaDedup": {
+    "schema": [
+      "machine",
+      "reloc_stripped_cfg_hash",
+      "iat_syms"
+    ],
+    "algorithm": "sha256",
+    "hashedFunctions": 0,
+    "uniqueKeys": 0,
+    "totalFunctions": 174
+  },
+  "summary": {
+    "sourceFiles": 0,
+    "rcFiles": 0,
+    "functions": 174,
+    "idaCfgFunctions": 174,
+    "hashedFunctions": 0,
+    "wndProcs": 0,
+    "wmMessages": 0,
+    "commandIds": 19,
+    "dialogs": 4,
+    "menus": 4,
+    "menuItems": 37,
+    "strings": 85,
+    "imports": 123
+  },
+  "functions": [
+    {
+      "name": "_WinMain@16",
+      "file": "ida:0x1001600",
+      "line": 0,
+      "signature": "_WinMain@16()",
+      "isWndProc": false,
+      "va": "0x1001600",
+      "size": 512,
+      "cfg_hash": "2e02f805fcdf232b"
+    },
+    {
+      "name": "sub_1001800",
+      "file": "ida:0x1001800",
+      "line": 0,
+      "signature": "sub_1001800()",
+      "isWndProc": false,
+      "va": "0x1001800",
+      "size": 48,
+      "cfg_hash": "2f76d098b6d1d64a"
+    },
+    {
+      "name": "sub_1001830",
+      "file": "ida:0x1001830",
+      "line": 0,
+      "signature": "sub_1001830()",
+      "isWndProc": false,
+      "va": "0x1001830",
+      "size": 320,
+      "cfg_hash": "5ee04329f91321b6"
+    },
+    {
+      "name": "sub_1001970",
+      "file": "ida:0x1001970",
+      "line": 0,
+      "signature": "sub_1001970()",
+      "isWndProc": false,
+      "va": "0x1001970",
+      "size": 134,
+      "cfg_hash": "5ce90a4e0681bf5f"
+    },
+    {
+      "name": "sub_10019F6",
+      "file": "ida:0x10019f6",
+      "line": 0,
+      "signature": "sub_10019F6()",
+      "isWndProc": false,
+      "va": "0x10019f6",
+      "size": 266,
+      "cfg_hash": "25df1817706b12c9"
+    },
+    {
+      "name": "sub_1001B00",
+      "file": "ida:0x1001b00",
+      "line": 0,
+      "signature": "sub_1001B00()",
+      "isWndProc": false,
+      "va": "0x1001b00",
+      "size": 454,
+      "cfg_hash": "a0809e4765058aec"
+    },
+    {
+      "name": "sub_1001CC6",
+      "file": "ida:0x1001cc6",
+      "line": 0,
+      "signature": "sub_1001CC6()",
+      "isWndProc": false,
+      "va": "0x1001cc6",
+      "size": 856,
+      "cfg_hash": "e14a7b6bc94f3284"
+    },
+    {
+      "name": "sub_100201E",
+      "file": "ida:0x100201e",
+      "line": 0,
+      "signature": "sub_100201E()",
+      "isWndProc": false,
+      "va": "0x100201e",
+      "size": 46,
+      "cfg_hash": "977cf9ac44729654"
+    },
+    {
+      "name": "sub_100204C",
+      "file": "ida:0x100204c",
+      "line": 0,
+      "signature": "sub_100204C()",
+      "isWndProc": false,
+      "va": "0x100204c",
+      "size": 34,
+      "cfg_hash": "9f335aa3bd716ed4"
+    },
+    {
+      "name": "sub_100206E",
+      "file": "ida:0x100206e",
+      "line": 0,
+      "signature": "sub_100206E()",
+      "isWndProc": false,
+      "va": "0x100206e",
+      "size": 203,
+      "cfg_hash": "b5cb46410f9ca23b"
+    },
+    {
+      "name": "sub_1002139",
+      "file": "ida:0x1002139",
+      "line": 0,
+      "signature": "sub_1002139()",
+      "isWndProc": false,
+      "va": "0x1002139",
+      "size": 265,
+      "cfg_hash": "e9cfdb8d6354de74"
+    },
+    {
+      "name": "sub_1002242",
+      "file": "ida:0x1002242",
+      "line": 0,
+      "signature": "sub_1002242()",
+      "isWndProc": false,
+      "va": "0x1002242",
+      "size": 179,
+      "cfg_hash": "586637f74ecc2502"
+    },
+    {
+      "name": "sub_10022F5",
+      "file": "ida:0x10022f5",
+      "line": 0,
+      "signature": "sub_10022F5()",
+      "isWndProc": false,
+      "va": "0x10022f5",
+      "size": 50,
+      "cfg_hash": "c917244f79e5e290"
+    },
+    {
+      "name": "sub_1002327",
+      "file": "ida:0x1002327",
+      "line": 0,
+      "signature": "sub_1002327()",
+      "isWndProc": false,
+      "va": "0x1002327",
+      "size": 52,
+      "cfg_hash": "d8228592b6b3b0e1"
+    },
+    {
+      "name": "sub_100235B",
+      "file": "ida:0x100235b",
+      "line": 0,
+      "signature": "sub_100235B()",
+      "isWndProc": false,
+      "va": "0x100235b",
+      "size": 29,
+      "cfg_hash": "0c5803b689c95e84"
+    },
+    {
+      "name": "sub_1002378",
+      "file": "ida:0x1002378",
+      "line": 0,
+      "signature": "sub_1002378()",
+      "isWndProc": false,
+      "va": "0x1002378",
+      "size": 82,
+      "cfg_hash": "2d58a2178f51134c"
+    },
+    {
+      "name": "sub_10023CA",
+      "file": "ida:0x10023ca",
+      "line": 0,
+      "signature": "sub_10023CA()",
+      "isWndProc": false,
+      "va": "0x10023ca",
+      "size": 25,
+      "cfg_hash": "339c54299cd8cba1"
+    },
+    {
+      "name": "sub_10023E3",
+      "file": "ida:0x10023e3",
+      "line": 0,
+      "signature": "sub_10023E3()",
+      "isWndProc": false,
+      "va": "0x10023e3",
+      "size": 80,
+      "cfg_hash": "fca0b84a8c4e7149"
+    },
+    {
+      "name": "sub_1002433",
+      "file": "ida:0x1002433",
+      "line": 0,
+      "signature": "sub_1002433()",
+      "isWndProc": false,
+      "va": "0x1002433",
+      "size": 112,
+      "cfg_hash": "96213b0a9efbe723"
+    },
+    {
+      "name": "sub_10024A3",
+      "file": "ida:0x10024a3",
+      "line": 0,
+      "signature": "sub_10024A3()",
+      "isWndProc": false,
+      "va": "0x10024a3",
+      "size": 7363,
+      "cfg_hash": "fa89ffca45dda539"
+    },
+    {
+      "name": "sub_1004166",
+      "file": "ida:0x1004166",
+      "line": 0,
+      "signature": "sub_1004166()",
+      "isWndProc": false,
+      "va": "0x1004166",
+      "size": 71,
+      "cfg_hash": "b68d2df693f61cac"
+    },
+    {
+      "name": "sub_10041AD",
+      "file": "ida:0x10041ad",
+      "line": 0,
+      "signature": "sub_10041AD()",
+      "isWndProc": false,
+      "va": "0x10041ad",
+      "size": 848,
+      "cfg_hash": "6ca9e1775bbae9f8"
+    },
+    {
+      "name": "StartAddress",
+      "file": "ida:0x10044fd",
+      "line": 0,
+      "signature": "StartAddress()",
+      "isWndProc": false,
+      "va": "0x10044fd",
+      "size": 136,
+      "cfg_hash": "514159259c245829"
+    },
+    {
+      "name": "sub_1004585",
+      "file": "ida:0x1004585",
+      "line": 0,
+      "signature": "sub_1004585()",
+      "isWndProc": false,
+      "va": "0x1004585",
+      "size": 179,
+      "cfg_hash": "8c9662e21d154f26"
+    },
+    {
+      "name": "sub_1004638",
+      "file": "ida:0x1004638",
+      "line": 0,
+      "signature": "sub_1004638()",
+      "isWndProc": false,
+      "va": "0x1004638",
+      "size": 82,
+      "cfg_hash": "84aa4817c9f0911e"
+    },
+    {
+      "name": "DialogFunc",
+      "file": "ida:0x100468a",
+      "line": 0,
+      "signature": "DialogFunc()",
+      "isWndProc": false,
+      "va": "0x100468a",
+      "size": 131,
+      "cfg_hash": "ff1e600ac2dea633"
+    },
+    {
+      "name": "sub_100470D",
+      "file": "ida:0x100470d",
+      "line": 0,
+      "signature": "sub_100470D()",
+      "isWndProc": false,
+      "va": "0x100470d",
+      "size": 24,
+      "cfg_hash": "d8ed478ae42aff17"
+    },
+    {
+      "name": "sub_1004725",
+      "file": "ida:0x1004725",
+      "line": 0,
+      "signature": "sub_1004725()",
+      "isWndProc": false,
+      "va": "0x1004725",
+      "size": 157,
+      "cfg_hash": "3dbd9098ee2207a0"
+    },
+    {
+      "name": "sub_10047C2",
+      "file": "ida:0x10047c2",
+      "line": 0,
+      "signature": "sub_10047C2()",
+      "isWndProc": false,
+      "va": "0x10047c2",
+      "size": 1624,
+      "cfg_hash": "12628fc29ff7ef65"
+    },
+    {
+      "name": "sub_1004E1A",
+      "file": "ida:0x1004e1a",
+      "line": 0,
+      "signature": "sub_1004E1A()",
+      "isWndProc": false,
+      "va": "0x1004e1a",
+      "size": 6,
+      "cfg_hash": "6ba6ff8f2ffed06f"
+    },
+    {
+      "name": "sub_1004E66",
+      "file": "ida:0x1004e66",
+      "line": 0,
+      "signature": "sub_1004E66()",
+      "isWndProc": false,
+      "va": "0x1004e66",
+      "size": 43,
+      "cfg_hash": "a2a987eb1b5f6654"
+    },
+    {
+      "name": "sub_1004E91",
+      "file": "ida:0x1004e91",
+      "line": 0,
+      "signature": "sub_1004E91()",
+      "isWndProc": false,
+      "va": "0x1004e91",
+      "size": 27,
+      "cfg_hash": "bd774129e09d2354"
+    },
+    {
+      "name": "sub_1004EAC",
+      "file": "ida:0x1004eac",
+      "line": 0,
+      "signature": "sub_1004EAC()",
+      "isWndProc": false,
+      "va": "0x1004eac",
+      "size": 35,
+      "cfg_hash": "73314a2976057e8a"
+    },
+    {
+      "name": "sub_1004ECF",
+      "file": "ida:0x1004ecf",
+      "line": 0,
+      "signature": "sub_1004ECF()",
+      "isWndProc": false,
+      "va": "0x1004ecf",
+      "size": 172,
+      "cfg_hash": "e86c5054823937da"
+    },
+    {
+      "name": "sub_1004FA3",
+      "file": "ida:0x1004fa3",
+      "line": 0,
+      "signature": "sub_1004FA3()",
+      "isWndProc": false,
+      "va": "0x1004fa3",
+      "size": 32,
+      "cfg_hash": "50ca85a3baf9ba79"
+    },
+    {
+      "name": "sub_1004FC3",
+      "file": "ida:0x1004fc3",
+      "line": 0,
+      "signature": "sub_1004FC3()",
+      "isWndProc": false,
+      "va": "0x1004fc3",
+      "size": 39,
+      "cfg_hash": "864f8598a40f6876"
+    },
+    {
+      "name": "sub_1004FEA",
+      "file": "ida:0x1004fea",
+      "line": 0,
+      "signature": "sub_1004FEA()",
+      "isWndProc": false,
+      "va": "0x1004fea",
+      "size": 39,
+      "cfg_hash": "e469ecc14db1e369"
+    },
+    {
+      "name": "sub_1005011",
+      "file": "ida:0x1005011",
+      "line": 0,
+      "signature": "sub_1005011()",
+      "isWndProc": false,
+      "va": "0x1005011",
+      "size": 352,
+      "cfg_hash": "93ecf61c69244ca2"
+    },
+    {
+      "name": "sub_1005171",
+      "file": "ida:0x1005171",
+      "line": 0,
+      "signature": "sub_1005171()",
+      "isWndProc": false,
+      "va": "0x1005171",
+      "size": 199,
+      "cfg_hash": "dcd84c8037fe3ce2"
+    },
+    {
+      "name": "sub_1005238",
+      "file": "ida:0x1005238",
+      "line": 0,
+      "signature": "sub_1005238()",
+      "isWndProc": false,
+      "va": "0x1005238",
+      "size": 69,
+      "cfg_hash": "29765072bb90158b"
+    },
+    {
+      "name": "sub_100527D",
+      "file": "ida:0x100527d",
+      "line": 0,
+      "signature": "sub_100527D()",
+      "isWndProc": false,
+      "va": "0x100527d",
+      "size": 18,
+      "cfg_hash": "1d2f48aeeec6b0b5"
+    },
+    {
+      "name": "sub_100528F",
+      "file": "ida:0x100528f",
+      "line": 0,
+      "signature": "sub_100528F()",
+      "isWndProc": false,
+      "va": "0x100528f",
+      "size": 18,
+      "cfg_hash": "1d2f48aeeec6b0b5"
+    },
+    {
+      "name": "sub_10052A1",
+      "file": "ida:0x10052a1",
+      "line": 0,
+      "signature": "sub_10052A1()",
+      "isWndProc": false,
+      "va": "0x10052a1",
+      "size": 18,
+      "cfg_hash": "1d2f48aeeec6b0b5"
+    },
+    {
+      "name": "sub_10052B3",
+      "file": "ida:0x10052b3",
+      "line": 0,
+      "signature": "sub_10052B3()",
+      "isWndProc": false,
+      "va": "0x10052b3",
+      "size": 177,
+      "cfg_hash": "3efd014a783168ce"
+    },
+    {
+      "name": "sub_1005364",
+      "file": "ida:0x1005364",
+      "line": 0,
+      "signature": "sub_1005364()",
+      "isWndProc": false,
+      "va": "0x1005364",
+      "size": 53,
+      "cfg_hash": "f4d108586642b57a"
+    },
+    {
+      "name": "sub_1005399",
+      "file": "ida:0x1005399",
+      "line": 0,
+      "signature": "sub_1005399()",
+      "isWndProc": false,
+      "va": "0x1005399",
+      "size": 31,
+      "cfg_hash": "e914e9542b30d7f2"
+    },
+    {
+      "name": "sub_10053B8",
+      "file": "ida:0x10053b8",
+      "line": 0,
+      "signature": "sub_10053B8()",
+      "isWndProc": false,
+      "va": "0x10053b8",
+      "size": 1057,
+      "cfg_hash": "1de8d31d38c1c977"
+    },
+    {
+      "name": "sub_10057D9",
+      "file": "ida:0x10057d9",
+      "line": 0,
+      "signature": "sub_10057D9()",
+      "isWndProc": false,
+      "va": "0x10057d9",
+      "size": 1565,
+      "cfg_hash": "d4566877315292f4"
+    },
+    {
+      "name": "sub_1005E1A",
+      "file": "ida:0x1005e1a",
+      "line": 0,
+      "signature": "sub_1005E1A()",
+      "isWndProc": false,
+      "va": "0x1005e1a",
+      "size": 87,
+      "cfg_hash": "d7c35dc80cbb922f"
+    },
+    {
+      "name": "sub_1005E71",
+      "file": "ida:0x1005e71",
+      "line": 0,
+      "signature": "sub_1005E71()",
+      "isWndProc": false,
+      "va": "0x1005e71",
+      "size": 1006,
+      "cfg_hash": "001c269b28621529"
+    },
+    {
+      "name": "sub_100625F",
+      "file": "ida:0x100625f",
+      "line": 0,
+      "signature": "sub_100625F()",
+      "isWndProc": false,
+      "va": "0x100625f",
+      "size": 62,
+      "cfg_hash": "6a2b831e7cd691ff"
+    },
+    {
+      "name": "sub_100629D",
+      "file": "ida:0x100629d",
+      "line": 0,
+      "signature": "sub_100629D()",
+      "isWndProc": false,
+      "va": "0x100629d",
+      "size": 167,
+      "cfg_hash": "71305d4591d4e85f"
+    },
+    {
+      "name": "sub_1006344",
+      "file": "ida:0x1006344",
+      "line": 0,
+      "signature": "sub_1006344()",
+      "isWndProc": false,
+      "va": "0x1006344",
+      "size": 180,
+      "cfg_hash": "9963ad21b6a86d2b"
+    },
+    {
+      "name": "sub_10063F8",
+      "file": "ida:0x10063f8",
+      "line": 0,
+      "signature": "sub_10063F8()",
+      "isWndProc": false,
+      "va": "0x10063f8",
+      "size": 25,
+      "cfg_hash": "517fcf9e091afa5b"
+    },
+    {
+      "name": "sub_1006411",
+      "file": "ida:0x1006411",
+      "line": 0,
+      "signature": "sub_1006411()",
+      "isWndProc": false,
+      "va": "0x1006411",
+      "size": 313,
+      "cfg_hash": "0bfc31c39e14de8d"
+    },
+    {
+      "name": "sub_100654A",
+      "file": "ida:0x100654a",
+      "line": 0,
+      "signature": "sub_100654A()",
+      "isWndProc": false,
+      "va": "0x100654a",
+      "size": 268,
+      "cfg_hash": "6446066c8e729a69"
+    },
+    {
+      "name": "sub_1006656",
+      "file": "ida:0x1006656",
+      "line": 0,
+      "signature": "sub_1006656()",
+      "isWndProc": false,
+      "va": "0x1006656",
+      "size": 1249,
+      "cfg_hash": "3b8d74493997060d"
+    },
+    {
+      "name": "sub_1006B37",
+      "file": "ida:0x1006b37",
+      "line": 0,
+      "signature": "sub_1006B37()",
+      "isWndProc": false,
+      "va": "0x1006b37",
+      "size": 3066,
+      "cfg_hash": "725e6d40d2007a7d"
+    },
+    {
+      "name": "sub_1007731",
+      "file": "ida:0x1007731",
+      "line": 0,
+      "signature": "sub_1007731()",
+      "isWndProc": false,
+      "va": "0x1007731",
+      "size": 74,
+      "cfg_hash": "0face8d39f73ac47"
+    },
+    {
+      "name": "sub_100777B",
+      "file": "ida:0x100777b",
+      "line": 0,
+      "signature": "sub_100777B()",
+      "isWndProc": false,
+      "va": "0x100777b",
+      "size": 58,
+      "cfg_hash": "43ad9cf2f57818c8"
+    },
+    {
+      "name": "sub_10077B5",
+      "file": "ida:0x10077b5",
+      "line": 0,
+      "signature": "sub_10077B5()",
+      "isWndProc": false,
+      "va": "0x10077b5",
+      "size": 74,
+      "cfg_hash": "5716bfabf56069cc"
+    },
+    {
+      "name": "sub_10077FF",
+      "file": "ida:0x10077ff",
+      "line": 0,
+      "signature": "sub_10077FF()",
+      "isWndProc": false,
+      "va": "0x10077ff",
+      "size": 153,
+      "cfg_hash": "03fb41b4225c4a1b"
+    },
+    {
+      "name": "sub_1007898",
+      "file": "ida:0x1007898",
+      "line": 0,
+      "signature": "sub_1007898()",
+      "isWndProc": false,
+      "va": "0x1007898",
+      "size": 95,
+      "cfg_hash": "46a6ef361d809479"
+    },
+    {
+      "name": "sub_10078F7",
+      "file": "ida:0x10078f7",
+      "line": 0,
+      "signature": "sub_10078F7()",
+      "isWndProc": false,
+      "va": "0x10078f7",
+      "size": 25,
+      "cfg_hash": "59f615aae0d3551f"
+    },
+    {
+      "name": "sub_1007914",
+      "file": "ida:0x1007914",
+      "line": 0,
+      "signature": "sub_1007914()",
+      "isWndProc": false,
+      "va": "0x1007914",
+      "size": 20,
+      "cfg_hash": "6dc87db2ef34201e"
+    },
+    {
+      "name": "sub_1007928",
+      "file": "ida:0x1007928",
+      "line": 0,
+      "signature": "sub_1007928()",
+      "isWndProc": false,
+      "va": "0x1007928",
+      "size": 42,
+      "cfg_hash": "4ffc1353b0a167aa"
+    },
+    {
+      "name": "sub_1007952",
+      "file": "ida:0x1007952",
+      "line": 0,
+      "signature": "sub_1007952()",
+      "isWndProc": false,
+      "va": "0x1007952",
+      "size": 43,
+      "cfg_hash": "9e782dbabb1a0877"
+    },
+    {
+      "name": "sub_100797D",
+      "file": "ida:0x100797d",
+      "line": 0,
+      "signature": "sub_100797D()",
+      "isWndProc": false,
+      "va": "0x100797d",
+      "size": 38,
+      "cfg_hash": "785b85c3f2db42c7"
+    },
+    {
+      "name": "sub_10079A3",
+      "file": "ida:0x10079a3",
+      "line": 0,
+      "signature": "sub_10079A3()",
+      "isWndProc": false,
+      "va": "0x10079a3",
+      "size": 141,
+      "cfg_hash": "7c37fb84a62a296c"
+    },
+    {
+      "name": "sub_1007A30",
+      "file": "ida:0x1007a30",
+      "line": 0,
+      "signature": "sub_1007A30()",
+      "isWndProc": false,
+      "va": "0x1007a30",
+      "size": 191,
+      "cfg_hash": "2f31b738fa521a79"
+    },
+    {
+      "name": "sub_1007AEF",
+      "file": "ida:0x1007aef",
+      "line": 0,
+      "signature": "sub_1007AEF()",
+      "isWndProc": false,
+      "va": "0x1007aef",
+      "size": 219,
+      "cfg_hash": "7a2f25b7b1fa151d"
+    },
+    {
+      "name": "sub_1007BCA",
+      "file": "ida:0x1007bca",
+      "line": 0,
+      "signature": "sub_1007BCA()",
+      "isWndProc": false,
+      "va": "0x1007bca",
+      "size": 630,
+      "cfg_hash": "c6a0faf804a283dc"
+    },
+    {
+      "name": "sub_1007E40",
+      "file": "ida:0x1007e40",
+      "line": 0,
+      "signature": "sub_1007E40()",
+      "isWndProc": false,
+      "va": "0x1007e40",
+      "size": 608,
+      "cfg_hash": "494904fd281d1a88"
+    },
+    {
+      "name": "sub_10080A0",
+      "file": "ida:0x10080a0",
+      "line": 0,
+      "signature": "sub_10080A0()",
+      "isWndProc": false,
+      "va": "0x10080a0",
+      "size": 44,
+      "cfg_hash": "6b4e1a875bd4df81"
+    },
+    {
+      "name": "sub_10080CC",
+      "file": "ida:0x10080cc",
+      "line": 0,
+      "signature": "sub_10080CC()",
+      "isWndProc": false,
+      "va": "0x10080cc",
+      "size": 80,
+      "cfg_hash": "b0eb0cb122f51de8"
+    },
+    {
+      "name": "sub_100811C",
+      "file": "ida:0x100811c",
+      "line": 0,
+      "signature": "sub_100811C()",
+      "isWndProc": false,
+      "va": "0x100811c",
+      "size": 343,
+      "cfg_hash": "7e1f190f3a134055"
+    },
+    {
+      "name": "sub_1008273",
+      "file": "ida:0x1008273",
+      "line": 0,
+      "signature": "sub_1008273()",
+      "isWndProc": false,
+      "va": "0x1008273",
+      "size": 73,
+      "cfg_hash": "fbb0014f6dddd4f1"
+    },
+    {
+      "name": "sub_10082BC",
+      "file": "ida:0x10082bc",
+      "line": 0,
+      "signature": "sub_10082BC()",
+      "isWndProc": false,
+      "va": "0x10082bc",
+      "size": 77,
+      "cfg_hash": "c4d23c58dfd545a5"
+    },
+    {
+      "name": "sub_1008309",
+      "file": "ida:0x1008309",
+      "line": 0,
+      "signature": "sub_1008309()",
+      "isWndProc": false,
+      "va": "0x1008309",
+      "size": 707,
+      "cfg_hash": "1e7721ea5a7579a5"
+    },
+    {
+      "name": "sub_10085CC",
+      "file": "ida:0x10085cc",
+      "line": 0,
+      "signature": "sub_10085CC()",
+      "isWndProc": false,
+      "va": "0x10085cc",
+      "size": 134,
+      "cfg_hash": "05d4da4f26d56e51"
+    },
+    {
+      "name": "sub_1008652",
+      "file": "ida:0x1008652",
+      "line": 0,
+      "signature": "sub_1008652()",
+      "isWndProc": false,
+      "va": "0x1008652",
+      "size": 164,
+      "cfg_hash": "bd81da2ff043d9b7"
+    },
+    {
+      "name": "sub_10086F6",
+      "file": "ida:0x10086f6",
+      "line": 0,
+      "signature": "sub_10086F6()",
+      "isWndProc": false,
+      "va": "0x10086f6",
+      "size": 142,
+      "cfg_hash": "bfbb01c61aaf2bc3"
+    },
+    {
+      "name": "sub_1008784",
+      "file": "ida:0x1008784",
+      "line": 0,
+      "signature": "sub_1008784()",
+      "isWndProc": false,
+      "va": "0x1008784",
+      "size": 30,
+      "cfg_hash": "07d1aa80a2be4077"
+    },
+    {
+      "name": "sub_10087A2",
+      "file": "ida:0x10087a2",
+      "line": 0,
+      "signature": "sub_10087A2()",
+      "isWndProc": false,
+      "va": "0x10087a2",
+      "size": 4021,
+      "cfg_hash": "b6b222de6c3d135f"
+    },
+    {
+      "name": "sub_1009757",
+      "file": "ida:0x1009757",
+      "line": 0,
+      "signature": "sub_1009757()",
+      "isWndProc": false,
+      "va": "0x1009757",
+      "size": 312,
+      "cfg_hash": "f7f42d4b003a6199"
+    },
+    {
+      "name": "sub_100988F",
+      "file": "ida:0x100988f",
+      "line": 0,
+      "signature": "sub_100988F()",
+      "isWndProc": false,
+      "va": "0x100988f",
+      "size": 212,
+      "cfg_hash": "c61ba01c4e506151"
+    },
+    {
+      "name": "sub_1009963",
+      "file": "ida:0x1009963",
+      "line": 0,
+      "signature": "sub_1009963()",
+      "isWndProc": false,
+      "va": "0x1009963",
+      "size": 240,
+      "cfg_hash": "fb18b2be78e2bda6"
+    },
+    {
+      "name": "sub_1009A53",
+      "file": "ida:0x1009a53",
+      "line": 0,
+      "signature": "sub_1009A53()",
+      "isWndProc": false,
+      "va": "0x1009a53",
+      "size": 240,
+      "cfg_hash": "e9c6e2db03df672c"
+    },
+    {
+      "name": "sub_1009B43",
+      "file": "ida:0x1009b43",
+      "line": 0,
+      "signature": "sub_1009B43()",
+      "isWndProc": false,
+      "va": "0x1009b43",
+      "size": 243,
+      "cfg_hash": "e0f46e3b2de0c06f"
+    },
+    {
+      "name": "sub_1009C36",
+      "file": "ida:0x1009c36",
+      "line": 0,
+      "signature": "sub_1009C36()",
+      "isWndProc": false,
+      "va": "0x1009c36",
+      "size": 243,
+      "cfg_hash": "45e5e050559e806b"
+    },
+    {
+      "name": "sub_1009D29",
+      "file": "ida:0x1009d29",
+      "line": 0,
+      "signature": "sub_1009D29()",
+      "isWndProc": false,
+      "va": "0x1009d29",
+      "size": 217,
+      "cfg_hash": "205a067b3bb3ceca"
+    },
+    {
+      "name": "sub_1009E02",
+      "file": "ida:0x1009e02",
+      "line": 0,
+      "signature": "sub_1009E02()",
+      "isWndProc": false,
+      "va": "0x1009e02",
+      "size": 281,
+      "cfg_hash": "c94e598336f98d5e"
+    },
+    {
+      "name": "sub_1009F1B",
+      "file": "ida:0x1009f1b",
+      "line": 0,
+      "signature": "sub_1009F1B()",
+      "isWndProc": false,
+      "va": "0x1009f1b",
+      "size": 676,
+      "cfg_hash": "803d0f007cdaf3ce"
+    },
+    {
+      "name": "sub_100A1BF",
+      "file": "ida:0x100a1bf",
+      "line": 0,
+      "signature": "sub_100A1BF()",
+      "isWndProc": false,
+      "va": "0x100a1bf",
+      "size": 355,
+      "cfg_hash": "dead349274729776"
+    },
+    {
+      "name": "sub_100A322",
+      "file": "ida:0x100a322",
+      "line": 0,
+      "signature": "sub_100A322()",
+      "isWndProc": false,
+      "va": "0x100a322",
+      "size": 5351,
+      "cfg_hash": "5817004d77d60889"
+    },
+    {
+      "name": "sub_100B809",
+      "file": "ida:0x100b809",
+      "line": 0,
+      "signature": "sub_100B809()",
+      "isWndProc": false,
+      "va": "0x100b809",
+      "size": 233,
+      "cfg_hash": "4e3994bd7ee44c29"
+    },
+    {
+      "name": "sub_100B8F2",
+      "file": "ida:0x100b8f2",
+      "line": 0,
+      "signature": "sub_100B8F2()",
+      "isWndProc": false,
+      "va": "0x100b8f2",
+      "size": 76,
+      "cfg_hash": "f6523c5415df359e"
+    },
+    {
+      "name": "sub_100B93E",
+      "file": "ida:0x100b93e",
+      "line": 0,
+      "signature": "sub_100B93E()",
+      "isWndProc": false,
+      "va": "0x100b93e",
+      "size": 128,
+      "cfg_hash": "0f008328b04f0771"
+    },
+    {
+      "name": "sub_100B9BE",
+      "file": "ida:0x100b9be",
+      "line": 0,
+      "signature": "sub_100B9BE()",
+      "isWndProc": false,
+      "va": "0x100b9be",
+      "size": 200,
+      "cfg_hash": "522457ce80169ce5"
+    },
+    {
+      "name": "sub_100BA86",
+      "file": "ida:0x100ba86",
+      "line": 0,
+      "signature": "sub_100BA86()",
+      "isWndProc": false,
+      "va": "0x100ba86",
+      "size": 35,
+      "cfg_hash": "cd8eba07bc8a240c"
+    },
+    {
+      "name": "sub_100BAA9",
+      "file": "ida:0x100baa9",
+      "line": 0,
+      "signature": "sub_100BAA9()",
+      "isWndProc": false,
+      "va": "0x100baa9",
+      "size": 269,
+      "cfg_hash": "e92df15efbb40a68"
+    },
+    {
+      "name": "sub_100BBB6",
+      "file": "ida:0x100bbb6",
+      "line": 0,
+      "signature": "sub_100BBB6()",
+      "isWndProc": false,
+      "va": "0x100bbb6",
+      "size": 212,
+      "cfg_hash": "0360cf12a35e929b"
+    },
+    {
+      "name": "sub_100BC8A",
+      "file": "ida:0x100bc8a",
+      "line": 0,
+      "signature": "sub_100BC8A()",
+      "isWndProc": false,
+      "va": "0x100bc8a",
+      "size": 14,
+      "cfg_hash": "6eb973aa3ad26a59"
+    },
+    {
+      "name": "sub_100BC98",
+      "file": "ida:0x100bc98",
+      "line": 0,
+      "signature": "sub_100BC98()",
+      "isWndProc": false,
+      "va": "0x100bc98",
+      "size": 291,
+      "cfg_hash": "62ed296c4259dd27"
+    },
+    {
+      "name": "sub_100BDBB",
+      "file": "ida:0x100bdbb",
+      "line": 0,
+      "signature": "sub_100BDBB()",
+      "isWndProc": false,
+      "va": "0x100bdbb",
+      "size": 291,
+      "cfg_hash": "62ed296c4259dd27"
+    },
+    {
+      "name": "sub_100BEDE",
+      "file": "ida:0x100bede",
+      "line": 0,
+      "signature": "sub_100BEDE()",
+      "isWndProc": false,
+      "va": "0x100bede",
+      "size": 18,
+      "cfg_hash": "d67b0d5d668d1444"
+    },
+    {
+      "name": "sub_100BEF0",
+      "file": "ida:0x100bef0",
+      "line": 0,
+      "signature": "sub_100BEF0()",
+      "isWndProc": false,
+      "va": "0x100bef0",
+      "size": 18,
+      "cfg_hash": "d67b0d5d668d1444"
+    },
+    {
+      "name": "sub_100BF02",
+      "file": "ida:0x100bf02",
+      "line": 0,
+      "signature": "sub_100BF02()",
+      "isWndProc": false,
+      "va": "0x100bf02",
+      "size": 18,
+      "cfg_hash": "d67b0d5d668d1444"
+    },
+    {
+      "name": "sub_100BF14",
+      "file": "ida:0x100bf14",
+      "line": 0,
+      "signature": "sub_100BF14()",
+      "isWndProc": false,
+      "va": "0x100bf14",
+      "size": 212,
+      "cfg_hash": "9d3d0550f5e6b018"
+    },
+    {
+      "name": "sub_100BFE8",
+      "file": "ida:0x100bfe8",
+      "line": 0,
+      "signature": "sub_100BFE8()",
+      "isWndProc": false,
+      "va": "0x100bfe8",
+      "size": 270,
+      "cfg_hash": "c8fd69a1ff9e2554"
+    },
+    {
+      "name": "sub_100C0F6",
+      "file": "ida:0x100c0f6",
+      "line": 0,
+      "signature": "sub_100C0F6()",
+      "isWndProc": false,
+      "va": "0x100c0f6",
+      "size": 279,
+      "cfg_hash": "53fb5c5bb6171916"
+    },
+    {
+      "name": "sub_100C20D",
+      "file": "ida:0x100c20d",
+      "line": 0,
+      "signature": "sub_100C20D()",
+      "isWndProc": false,
+      "va": "0x100c20d",
+      "size": 3666,
+      "cfg_hash": "b2dbc9c3b58f7843"
+    },
+    {
+      "name": "sub_100D05F",
+      "file": "ida:0x100d05f",
+      "line": 0,
+      "signature": "sub_100D05F()",
+      "isWndProc": false,
+      "va": "0x100d05f",
+      "size": 1133,
+      "cfg_hash": "320494f19cdae280"
+    },
+    {
+      "name": "sub_100D4CC",
+      "file": "ida:0x100d4cc",
+      "line": 0,
+      "signature": "sub_100D4CC()",
+      "isWndProc": false,
+      "va": "0x100d4cc",
+      "size": 635,
+      "cfg_hash": "06ca373edf0a6515"
+    },
+    {
+      "name": "sub_100D747",
+      "file": "ida:0x100d747",
+      "line": 0,
+      "signature": "sub_100D747()",
+      "isWndProc": false,
+      "va": "0x100d747",
+      "size": 665,
+      "cfg_hash": "05bc19b2277a6eab"
+    },
+    {
+      "name": "sub_100D9E0",
+      "file": "ida:0x100d9e0",
+      "line": 0,
+      "signature": "sub_100D9E0()",
+      "isWndProc": false,
+      "va": "0x100d9e0",
+      "size": 935,
+      "cfg_hash": "8bbdbcb54c4af29a"
+    },
+    {
+      "name": "sub_100DD87",
+      "file": "ida:0x100dd87",
+      "line": 0,
+      "signature": "sub_100DD87()",
+      "isWndProc": false,
+      "va": "0x100dd87",
+      "size": 747,
+      "cfg_hash": "8f6b9dea0c05740e"
+    },
+    {
+      "name": "sub_100E072",
+      "file": "ida:0x100e072",
+      "line": 0,
+      "signature": "sub_100E072()",
+      "isWndProc": false,
+      "va": "0x100e072",
+      "size": 27,
+      "cfg_hash": "7a667c8760f67f24"
+    },
+    {
+      "name": "sub_100E08D",
+      "file": "ida:0x100e08d",
+      "line": 0,
+      "signature": "sub_100E08D()",
+      "isWndProc": false,
+      "va": "0x100e08d",
+      "size": 1819,
+      "cfg_hash": "b7103e9c99c23993"
+    },
+    {
+      "name": "sub_100E7A8",
+      "file": "ida:0x100e7a8",
+      "line": 0,
+      "signature": "sub_100E7A8()",
+      "isWndProc": false,
+      "va": "0x100e7a8",
+      "size": 862,
+      "cfg_hash": "3b6d0f8530e35e23"
+    },
+    {
+      "name": "sub_100EB06",
+      "file": "ida:0x100eb06",
+      "line": 0,
+      "signature": "sub_100EB06()",
+      "isWndProc": false,
+      "va": "0x100eb06",
+      "size": 259,
+      "cfg_hash": "46635575aa3a529b"
+    },
+    {
+      "name": "sub_100EC09",
+      "file": "ida:0x100ec09",
+      "line": 0,
+      "signature": "sub_100EC09()",
+      "isWndProc": false,
+      "va": "0x100ec09",
+      "size": 698,
+      "cfg_hash": "babeba286706c530"
+    },
+    {
+      "name": "sub_100EEC3",
+      "file": "ida:0x100eec3",
+      "line": 0,
+      "signature": "sub_100EEC3()",
+      "isWndProc": false,
+      "va": "0x100eec3",
+      "size": 457,
+      "cfg_hash": "10c0b56eb365c8ac"
+    },
+    {
+      "name": "sub_100F08C",
+      "file": "ida:0x100f08c",
+      "line": 0,
+      "signature": "sub_100F08C()",
+      "isWndProc": false,
+      "va": "0x100f08c",
+      "size": 225,
+      "cfg_hash": "6f40f28f49ca2443"
+    },
+    {
+      "name": "sub_100F16D",
+      "file": "ida:0x100f16d",
+      "line": 0,
+      "signature": "sub_100F16D()",
+      "isWndProc": false,
+      "va": "0x100f16d",
+      "size": 69,
+      "cfg_hash": "92917fa86a66b2f3"
+    },
+    {
+      "name": "sub_100F1B2",
+      "file": "ida:0x100f1b2",
+      "line": 0,
+      "signature": "sub_100F1B2()",
+      "isWndProc": false,
+      "va": "0x100f1b2",
+      "size": 880,
+      "cfg_hash": "d09c4a5b4e2e4f0c"
+    },
+    {
+      "name": "sub_100F522",
+      "file": "ida:0x100f522",
+      "line": 0,
+      "signature": "sub_100F522()",
+      "isWndProc": false,
+      "va": "0x100f522",
+      "size": 25,
+      "cfg_hash": "9fb35d2dbfaaf89e"
+    },
+    {
+      "name": "sub_100F53B",
+      "file": "ida:0x100f53b",
+      "line": 0,
+      "signature": "sub_100F53B()",
+      "isWndProc": false,
+      "va": "0x100f53b",
+      "size": 940,
+      "cfg_hash": "ec546a9319e844fc"
+    },
+    {
+      "name": "sub_100F8E7",
+      "file": "ida:0x100f8e7",
+      "line": 0,
+      "signature": "sub_100F8E7()",
+      "isWndProc": false,
+      "va": "0x100f8e7",
+      "size": 25,
+      "cfg_hash": "9fb35d2dbfaaf89e"
+    },
+    {
+      "name": "sub_100F900",
+      "file": "ida:0x100f900",
+      "line": 0,
+      "signature": "sub_100F900()",
+      "isWndProc": false,
+      "va": "0x100f900",
+      "size": 381,
+      "cfg_hash": "71a9f2e8c051c8a8"
+    },
+    {
+      "name": "sub_100FA7D",
+      "file": "ida:0x100fa7d",
+      "line": 0,
+      "signature": "sub_100FA7D()",
+      "isWndProc": false,
+      "va": "0x100fa7d",
+      "size": 25,
+      "cfg_hash": "9fb35d2dbfaaf89e"
+    },
+    {
+      "name": "sub_100FA96",
+      "file": "ida:0x100fa96",
+      "line": 0,
+      "signature": "sub_100FA96()",
+      "isWndProc": false,
+      "va": "0x100fa96",
+      "size": 865,
+      "cfg_hash": "8dfb040587f55a9e"
+    },
+    {
+      "name": "sub_100FDF7",
+      "file": "ida:0x100fdf7",
+      "line": 0,
+      "signature": "sub_100FDF7()",
+      "isWndProc": false,
+      "va": "0x100fdf7",
+      "size": 788,
+      "cfg_hash": "a544e1fbe11ae01c"
+    },
+    {
+      "name": "sub_101010B",
+      "file": "ida:0x101010b",
+      "line": 0,
+      "signature": "sub_101010B()",
+      "isWndProc": false,
+      "va": "0x101010b",
+      "size": 1312,
+      "cfg_hash": "5bf9c535872268e3"
+    },
+    {
+      "name": "sub_101062B",
+      "file": "ida:0x101062b",
+      "line": 0,
+      "signature": "sub_101062B()",
+      "isWndProc": false,
+      "va": "0x101062b",
+      "size": 279,
+      "cfg_hash": "03b7b7e845560fec"
+    },
+    {
+      "name": "sub_1010742",
+      "file": "ida:0x1010742",
+      "line": 0,
+      "signature": "sub_1010742()",
+      "isWndProc": false,
+      "va": "0x1010742",
+      "size": 245,
+      "cfg_hash": "d2dfe85a2acf2800"
+    },
+    {
+      "name": "sub_1010837",
+      "file": "ida:0x1010837",
+      "line": 0,
+      "signature": "sub_1010837()",
+      "isWndProc": false,
+      "va": "0x1010837",
+      "size": 52,
+      "cfg_hash": "ae4458c58013b628"
+    },
+    {
+      "name": "sub_101086B",
+      "file": "ida:0x101086b",
+      "line": 0,
+      "signature": "sub_101086B()",
+      "isWndProc": false,
+      "va": "0x101086b",
+      "size": 1078,
+      "cfg_hash": "4d6697e73f2a059d"
+    },
+    {
+      "name": "sub_1010CA1",
+      "file": "ida:0x1010ca1",
+      "line": 0,
+      "signature": "sub_1010CA1()",
+      "isWndProc": false,
+      "va": "0x1010ca1",
+      "size": 128,
+      "cfg_hash": "83a60d52b69d1629"
+    },
+    {
+      "name": "sub_1010D21",
+      "file": "ida:0x1010d21",
+      "line": 0,
+      "signature": "sub_1010D21()",
+      "isWndProc": false,
+      "va": "0x1010d21",
+      "size": 918,
+      "cfg_hash": "fcfb9f43591a96b2"
+    },
+    {
+      "name": "sub_10110B7",
+      "file": "ida:0x10110b7",
+      "line": 0,
+      "signature": "sub_10110B7()",
+      "isWndProc": false,
+      "va": "0x10110b7",
+      "size": 507,
+      "cfg_hash": "f842c8080eef1fee"
+    },
+    {
+      "name": "sub_10112B2",
+      "file": "ida:0x10112b2",
+      "line": 0,
+      "signature": "sub_10112B2()",
+      "isWndProc": false,
+      "va": "0x10112b2",
+      "size": 250,
+      "cfg_hash": "d2565db733bd75ff"
+    },
+    {
+      "name": "sub_10113AC",
+      "file": "ida:0x10113ac",
+      "line": 0,
+      "signature": "sub_10113AC()",
+      "isWndProc": false,
+      "va": "0x10113ac",
+      "size": 128,
+      "cfg_hash": "83a60d52b69d1629"
+    },
+    {
+      "name": "sub_101142C",
+      "file": "ida:0x101142c",
+      "line": 0,
+      "signature": "sub_101142C()",
+      "isWndProc": false,
+      "va": "0x101142c",
+      "size": 100,
+      "cfg_hash": "922e4789db5ee3f3"
+    },
+    {
+      "name": "sub_1011490",
+      "file": "ida:0x1011490",
+      "line": 0,
+      "signature": "sub_1011490()",
+      "isWndProc": false,
+      "va": "0x1011490",
+      "size": 463,
+      "cfg_hash": "4d0bd05fa7846444"
+    },
+    {
+      "name": "sub_101165F",
+      "file": "ida:0x101165f",
+      "line": 0,
+      "signature": "sub_101165F()",
+      "isWndProc": false,
+      "va": "0x101165f",
+      "size": 139,
+      "cfg_hash": "6fccdc172bcac2d8"
+    },
+    {
+      "name": "sub_10116EA",
+      "file": "ida:0x10116ea",
+      "line": 0,
+      "signature": "sub_10116EA()",
+      "isWndProc": false,
+      "va": "0x10116ea",
+      "size": 389,
+      "cfg_hash": "40cc453433e0addb"
+    },
+    {
+      "name": "sub_101186F",
+      "file": "ida:0x101186f",
+      "line": 0,
+      "signature": "sub_101186F()",
+      "isWndProc": false,
+      "va": "0x101186f",
+      "size": 357,
+      "cfg_hash": "d16556b405f384a7"
+    },
+    {
+      "name": "sub_10119D4",
+      "file": "ida:0x10119d4",
+      "line": 0,
+      "signature": "sub_10119D4()",
+      "isWndProc": false,
+      "va": "0x10119d4",
+      "size": 54,
+      "cfg_hash": "bfa2a80ab57cb08b"
+    },
+    {
+      "name": "sub_1011A0A",
+      "file": "ida:0x1011a0a",
+      "line": 0,
+      "signature": "sub_1011A0A()",
+      "isWndProc": false,
+      "va": "0x1011a0a",
+      "size": 631,
+      "cfg_hash": "b06f4a9ca85d9883"
+    },
+    {
+      "name": "sub_1011C81",
+      "file": "ida:0x1011c81",
+      "line": 0,
+      "signature": "sub_1011C81()",
+      "isWndProc": false,
+      "va": "0x1011c81",
+      "size": 121,
+      "cfg_hash": "13c1ae80e4797849"
+    },
+    {
+      "name": "sub_1011CFA",
+      "file": "ida:0x1011cfa",
+      "line": 0,
+      "signature": "sub_1011CFA()",
+      "isWndProc": false,
+      "va": "0x1011cfa",
+      "size": 132,
+      "cfg_hash": "b213d60b1b27dbaf"
+    },
+    {
+      "name": "sub_1011D7E",
+      "file": "ida:0x1011d7e",
+      "line": 0,
+      "signature": "sub_1011D7E()",
+      "isWndProc": false,
+      "va": "0x1011d7e",
+      "size": 36,
+      "cfg_hash": "878eb365b8d5776f"
+    },
+    {
+      "name": "sub_1011DA2",
+      "file": "ida:0x1011da2",
+      "line": 0,
+      "signature": "sub_1011DA2()",
+      "isWndProc": false,
+      "va": "0x1011da2",
+      "size": 136,
+      "cfg_hash": "c3e49dfee30c0b1e"
+    },
+    {
+      "name": "sub_1011E2A",
+      "file": "ida:0x1011e2a",
+      "line": 0,
+      "signature": "sub_1011E2A()",
+      "isWndProc": false,
+      "va": "0x1011e2a",
+      "size": 376,
+      "cfg_hash": "7bde16e00ef7c3e8"
+    },
+    {
+      "name": "sub_1011FA2",
+      "file": "ida:0x1011fa2",
+      "line": 0,
+      "signature": "sub_1011FA2()",
+      "isWndProc": false,
+      "va": "0x1011fa2",
+      "size": 83,
+      "cfg_hash": "d24d8c7f40a75e98"
+    },
+    {
+      "name": "sub_1011FF5",
+      "file": "ida:0x1011ff5",
+      "line": 0,
+      "signature": "sub_1011FF5()",
+      "isWndProc": false,
+      "va": "0x1011ff5",
+      "size": 136,
+      "cfg_hash": "c3e49dfee30c0b1e"
+    },
+    {
+      "name": "sub_101207D",
+      "file": "ida:0x101207d",
+      "line": 0,
+      "signature": "sub_101207D()",
+      "isWndProc": false,
+      "va": "0x101207d",
+      "size": 646,
+      "cfg_hash": "ef0b21d5dbc54298"
+    },
+    {
+      "name": "start",
+      "file": "ida:0x1012310",
+      "line": 0,
+      "signature": "start()",
+      "isWndProc": false,
+      "va": "0x1012310",
+      "size": 430,
+      "cfg_hash": "eba05b5da9028e5f"
+    },
+    {
+      "name": "_CxxThrowException",
+      "file": "ida:0x10124c0",
+      "line": 0,
+      "signature": "_CxxThrowException()",
+      "isWndProc": false,
+      "va": "0x10124c0",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "__CxxFrameHandler",
+      "file": "ida:0x10124c6",
+      "line": 0,
+      "signature": "__CxxFrameHandler()",
+      "isWndProc": false,
+      "va": "0x10124c6",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "_EH_prolog",
+      "file": "ida:0x10124d0",
+      "line": 0,
+      "signature": "_EH_prolog()",
+      "isWndProc": false,
+      "va": "0x10124d0",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "__aulldiv",
+      "file": "ida:0x1012500",
+      "line": 0,
+      "signature": "__aulldiv()",
+      "isWndProc": false,
+      "va": "0x1012500",
+      "size": 104,
+      "cfg_hash": "6322a3d462ecff6c"
+    },
+    {
+      "name": "__aullrem",
+      "file": "ida:0x1012570",
+      "line": 0,
+      "signature": "__aullrem()",
+      "isWndProc": false,
+      "va": "0x1012570",
+      "size": 117,
+      "cfg_hash": "3be6018b20124eb9"
+    },
+    {
+      "name": "__allmul",
+      "file": "ida:0x10125f0",
+      "line": 0,
+      "signature": "__allmul()",
+      "isWndProc": false,
+      "va": "0x10125f0",
+      "size": 52,
+      "cfg_hash": "8b5d8c45008e5b2c"
+    },
+    {
+      "name": "_XcptFilter",
+      "file": "ida:0x1012624",
+      "line": 0,
+      "signature": "_XcptFilter()",
+      "isWndProc": false,
+      "va": "0x1012624",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "_initterm",
+      "file": "ida:0x101262a",
+      "line": 0,
+      "signature": "_initterm()",
+      "isWndProc": false,
+      "va": "0x101262a",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "__setdefaultprecision",
+      "file": "ida:0x1012630",
+      "line": 0,
+      "signature": "__setdefaultprecision()",
+      "isWndProc": false,
+      "va": "0x1012630",
+      "size": 19,
+      "cfg_hash": "2f3ccc4bea038b13"
+    },
+    {
+      "name": "UserMathErrorFunction",
+      "file": "ida:0x1012650",
+      "line": 0,
+      "signature": "UserMathErrorFunction()",
+      "isWndProc": false,
+      "va": "0x1012650",
+      "size": 3,
+      "cfg_hash": "b30f785299b8942b"
+    },
+    {
+      "name": "nullsub_1",
+      "file": "ida:0x1012660",
+      "line": 0,
+      "signature": "nullsub_1()",
+      "isWndProc": false,
+      "va": "0x1012660",
+      "size": 1,
+      "cfg_hash": "0165d525d99afe22"
+    },
+    {
+      "name": "_except_handler3",
+      "file": "ida:0x1012670",
+      "line": 0,
+      "signature": "_except_handler3()",
+      "isWndProc": false,
+      "va": "0x1012670",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "??3@YAXPAX@Z",
+      "file": "ida:0x1012676",
+      "line": 0,
+      "signature": "??3@YAXPAX@Z()",
+      "isWndProc": false,
+      "va": "0x1012676",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "??1type_info@@UAE@XZ",
+      "file": "ida:0x101267c",
+      "line": 0,
+      "signature": "??1type_info@@UAE@XZ()",
+      "isWndProc": false,
+      "va": "0x101267c",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    },
+    {
+      "name": "_controlfp",
+      "file": "ida:0x1012682",
+      "line": 0,
+      "signature": "_controlfp()",
+      "isWndProc": false,
+      "va": "0x1012682",
+      "size": 6,
+      "cfg_hash": "e1aefbd6717a4932"
+    }
+  ],
+  "wmMessages": [],
+  "commandIds": [
+    {
+      "id": "300",
+      "numericValue": 300,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "301",
+      "numericValue": 301,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "302",
+      "numericValue": 302,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "303",
+      "numericValue": 303,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "304",
+      "numericValue": 304,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "305",
+      "numericValue": 305,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "306",
+      "numericValue": 306,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "307",
+      "numericValue": 307,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "308",
+      "numericValue": 308,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "309",
+      "numericValue": 309,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "310",
+      "numericValue": 310,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "311",
+      "numericValue": 311,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "312",
+      "numericValue": 312,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "313",
+      "numericValue": 313,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "314",
+      "numericValue": 314,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "315",
+      "numericValue": 315,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "316",
+      "numericValue": 316,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "317",
+      "numericValue": 317,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    },
+    {
+      "id": "8",
+      "numericValue": 8,
+      "sites": [
+        {
+          "file": "<pe-rsrc>",
+          "line": 0,
+          "handler": null,
+          "kind": "RT_MENU"
+        }
+      ]
+    }
+  ],
+  "resources": {
+    "dialogs": [
+      {
+        "id": "101",
+        "kind": "DIALOGEX",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "caption": "Calculator",
+        "x": -32768,
+        "y": 0,
+        "width": 316,
+        "height": 164,
+        "style": "0xca0040",
+        "font": "8, MS Shell Dlg",
+        "controls": [
+          {
+            "type": "EDIT",
+            "text": "",
+            "id": "403",
+            "x": 5,
+            "y": 1,
+            "width": 305,
+            "height": 14,
+            "style": "0x50810802"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Hyp",
+            "id": "141",
+            "x": 49,
+            "y": 41,
+            "width": 34,
+            "height": 10,
+            "style": "0x50010003"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Inv",
+            "id": "140",
+            "x": 8,
+            "y": 41,
+            "width": 34,
+            "height": 10,
+            "style": "0x50010003"
+          },
+          {
+            "type": "BUTTON",
+            "text": "",
+            "id": "4294967295",
+            "x": 5,
+            "y": 34,
+            "width": 84,
+            "height": 20,
+            "style": "0x50000007"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Sta",
+            "id": "84",
+            "x": 5,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Hex",
+            "id": "306",
+            "x": 8,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Dec",
+            "id": "307",
+            "x": 41,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Oct",
+            "id": "308",
+            "x": 74,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Bin",
+            "id": "309",
+            "x": 107,
+            "y": 21,
+            "width": 30,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "",
+            "id": "4294967295",
+            "x": 5,
+            "y": 14,
+            "width": 141,
+            "height": 20,
+            "style": "0x50000007"
+          },
+          {
+            "type": "BUTTON",
+            "text": "",
+            "id": "4294967295",
+            "x": 147,
+            "y": 14,
+            "width": 163,
+            "height": 20,
+            "style": "0x50000007"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Degrees",
+            "id": "314",
+            "x": 150,
+            "y": 21,
+            "width": 41,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Radians",
+            "id": "315",
+            "x": 204,
+            "y": 21,
+            "width": 41,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Grads",
+            "id": "316",
+            "x": 258,
+            "y": 21,
+            "width": 41,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Qword",
+            "id": "310",
+            "x": 150,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Dword",
+            "id": "311",
+            "x": 190,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Word",
+            "id": "312",
+            "x": 230,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Byte",
+            "id": "313",
+            "x": 270,
+            "y": 21,
+            "width": 38,
+            "height": 10,
+            "style": "0x50010004"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Ave",
+            "id": "118",
+            "x": 5,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Sum",
+            "id": "119",
+            "x": 5,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "s",
+            "id": "120",
+            "x": 5,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Dat",
+            "id": "121",
+            "x": 5,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "F-E",
+            "id": "110",
+            "x": 38,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "dms",
+            "id": "108",
+            "x": 38,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "sin",
+            "id": "98",
+            "x": 38,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "cos",
+            "id": "99",
+            "x": 38,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "tan",
+            "id": "100",
+            "x": 38,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "(",
+            "id": "122",
+            "x": 64,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Exp",
+            "id": "117",
+            "x": 64,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "x^y",
+            "id": "95",
+            "x": 64,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "x^3",
+            "id": "105",
+            "x": 64,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "x^2",
+            "id": "104",
+            "x": 64,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": ")",
+            "id": "123",
+            "x": 90,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "ln",
+            "id": "101",
+            "x": 90,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "log",
+            "id": "102",
+            "x": 90,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "n!",
+            "id": "106",
+            "x": 90,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "1/x",
+            "id": "107",
+            "x": 90,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "MC",
+            "id": "113",
+            "x": 123,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "MR",
+            "id": "114",
+            "x": 123,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "MS",
+            "id": "115",
+            "x": 123,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "M+",
+            "id": "116",
+            "x": 123,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "pi",
+            "id": "111",
+            "x": 123,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "7",
+            "id": "131",
+            "x": 156,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "4",
+            "id": "128",
+            "x": 156,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "1",
+            "id": "125",
+            "x": 156,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "0",
+            "id": "124",
+            "x": 156,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "A",
+            "id": "134",
+            "x": 156,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "8",
+            "id": "132",
+            "x": 182,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "5",
+            "id": "129",
+            "x": 182,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "2",
+            "id": "126",
+            "x": 182,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "+/-",
+            "id": "80",
+            "x": 182,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "B",
+            "id": "135",
+            "x": 182,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "9",
+            "id": "133",
+            "x": 208,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "6",
+            "id": "130",
+            "x": 208,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "3",
+            "id": "127",
+            "x": 208,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": ".",
+            "id": "85",
+            "x": 208,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "C",
+            "id": "136",
+            "x": 208,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "/",
+            "id": "90",
+            "x": 234,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "*",
+            "id": "91",
+            "x": 234,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "-",
+            "id": "93",
+            "x": 234,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "+",
+            "id": "92",
+            "x": 234,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "D",
+            "id": "137",
+            "x": 234,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Mod",
+            "id": "94",
+            "x": 260,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "OR",
+            "id": "87",
+            "x": 260,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Lsh",
+            "id": "89",
+            "x": 260,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "=",
+            "id": "112",
+            "x": 260,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "E",
+            "id": "138",
+            "x": 260,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "And",
+            "id": "86",
+            "x": 286,
+            "y": 60,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Xor",
+            "id": "88",
+            "x": 286,
+            "y": 80,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Not",
+            "id": "97",
+            "x": 286,
+            "y": 100,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Int",
+            "id": "96",
+            "x": 286,
+            "y": 120,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "F",
+            "id": "139",
+            "x": 286,
+            "y": 140,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Backspace",
+            "id": "83",
+            "x": 177,
+            "y": 38,
+            "width": 43,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "CE",
+            "id": "82",
+            "x": 222,
+            "y": 38,
+            "width": 43,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "C",
+            "id": "81",
+            "x": 267,
+            "y": 38,
+            "width": 43,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "STATIC",
+            "text": "",
+            "id": "401",
+            "x": 126,
+            "y": 38,
+            "width": 18,
+            "height": 16,
+            "style": "0x50020301"
+          },
+          {
+            "type": "STATIC",
+            "text": "",
+            "id": "402",
+            "x": 93,
+            "y": 38,
+            "width": 18,
+            "height": 16,
+            "style": "0x50020301"
+          },
+          {
+            "type": "STATIC",
+            "text": "",
+            "id": "1000",
+            "x": 0,
+            "y": 162,
+            "width": 1,
+            "height": 1,
+            "style": "0x50020000"
+          }
+        ]
+      },
+      {
+        "id": "102",
+        "kind": "DIALOGEX",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "caption": "Calculator",
+        "x": -32768,
+        "y": 0,
+        "width": 169,
+        "height": 129,
+        "style": "0xca0040",
+        "font": "8, MS Shell Dlg",
+        "controls": [
+          {
+            "type": "EDIT",
+            "text": "",
+            "id": "403",
+            "x": 5,
+            "y": 1,
+            "width": 159,
+            "height": 14,
+            "style": "0x50810802"
+          },
+          {
+            "type": "BUTTON",
+            "text": "MC",
+            "id": "113",
+            "x": 5,
+            "y": 45,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "MR",
+            "id": "114",
+            "x": 5,
+            "y": 65,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "MS",
+            "id": "115",
+            "x": 5,
+            "y": 85,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "M+",
+            "id": "116",
+            "x": 5,
+            "y": 105,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "7",
+            "id": "131",
+            "x": 36,
+            "y": 45,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "4",
+            "id": "128",
+            "x": 36,
+            "y": 65,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "1",
+            "id": "125",
+            "x": 36,
+            "y": 85,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "0",
+            "id": "124",
+            "x": 36,
+            "y": 105,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "8",
+            "id": "132",
+            "x": 62,
+            "y": 45,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "5",
+            "id": "129",
+            "x": 62,
+            "y": 65,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "2",
+            "id": "126",
+            "x": 62,
+            "y": 85,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "+/-",
+            "id": "80",
+            "x": 62,
+            "y": 105,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "9",
+            "id": "133",
+            "x": 88,
+            "y": 45,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "6",
+            "id": "130",
+            "x": 88,
+            "y": 65,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "3",
+            "id": "127",
+            "x": 88,
+            "y": 85,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": ".",
+            "id": "85",
+            "x": 88,
+            "y": 105,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "/",
+            "id": "90",
+            "x": 114,
+            "y": 45,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "*",
+            "id": "91",
+            "x": 114,
+            "y": 65,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "-",
+            "id": "93",
+            "x": 114,
+            "y": 85,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "+",
+            "id": "92",
+            "x": 114,
+            "y": 105,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "=",
+            "id": "112",
+            "x": 140,
+            "y": 105,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "Backspace",
+            "id": "83",
+            "x": 36,
+            "y": 23,
+            "width": 42,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "CE",
+            "id": "82",
+            "x": 80,
+            "y": 23,
+            "width": 41,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "C",
+            "id": "81",
+            "x": 123,
+            "y": 23,
+            "width": 41,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "STATIC",
+            "text": "",
+            "id": "401",
+            "x": 8,
+            "y": 24,
+            "width": 18,
+            "height": 16,
+            "style": "0x50020301"
+          },
+          {
+            "type": "BUTTON",
+            "text": "1/x",
+            "id": "107",
+            "x": 140,
+            "y": 85,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "sqt",
+            "id": "103",
+            "x": 140,
+            "y": 45,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "BUTTON",
+            "text": "%",
+            "id": "109",
+            "x": 140,
+            "y": 65,
+            "width": 24,
+            "height": 18,
+            "style": "0x5000000b"
+          },
+          {
+            "type": "STATIC",
+            "text": "",
+            "id": "1000",
+            "x": 0,
+            "y": 127,
+            "width": 1,
+            "height": 1,
+            "style": "0x50020000"
+          }
+        ]
+      },
+      {
+        "id": "103",
+        "kind": "DIALOG",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "caption": "Statistics Box",
+        "x": 80,
+        "y": 80,
+        "width": 146,
+        "height": 86,
+        "style": "0x80c80040",
+        "font": "8, MS Shell Dlg",
+        "controls": [
+          {
+            "type": "LISTBOX",
+            "text": "",
+            "id": "407",
+            "x": 3,
+            "y": 3,
+            "width": 140,
+            "height": 50,
+            "style": "0x50a00001"
+          },
+          {
+            "type": "BUTTON",
+            "text": "&RET",
+            "id": "411",
+            "x": 4,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": "0x50010001"
+          },
+          {
+            "type": "BUTTON",
+            "text": "&LOAD",
+            "id": "410",
+            "x": 40,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": "0x50010000"
+          },
+          {
+            "type": "BUTTON",
+            "text": "&CD",
+            "id": "404",
+            "x": 76,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": "0x50010000"
+          },
+          {
+            "type": "BUTTON",
+            "text": "C&AD",
+            "id": "405",
+            "x": 112,
+            "y": 58,
+            "width": 28,
+            "height": 14,
+            "style": "0x50010000"
+          },
+          {
+            "type": "STATIC",
+            "text": "n=",
+            "id": "409",
+            "x": 0,
+            "y": 76,
+            "width": 74,
+            "height": 8,
+            "style": "0x50020002"
+          },
+          {
+            "type": "STATIC",
+            "text": "0",
+            "id": "408",
+            "x": 74,
+            "y": 76,
+            "width": 32,
+            "height": 8,
+            "style": "0x50020000"
+          }
+        ]
+      },
+      {
+        "id": "104",
+        "kind": "DIALOG",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "caption": "Calculator",
+        "x": 8,
+        "y": 18,
+        "width": 240,
+        "height": 70,
+        "style": "0x90c800c0",
+        "font": "8, MS Shell Dlg",
+        "controls": [
+          {
+            "type": "STATIC",
+            "text": "#32515",
+            "id": "65535",
+            "x": 6,
+            "y": 6,
+            "width": 20,
+            "height": 20,
+            "style": "0x50000003"
+          },
+          {
+            "type": "STATIC",
+            "text": "The requested operation may take a very long time to complete.",
+            "id": "65535",
+            "x": 34,
+            "y": 4,
+            "width": 198,
+            "height": 20,
+            "style": "0x50020000"
+          },
+          {
+            "type": "STATIC",
+            "text": "Do you want to let the calculation continue, or stop the operation now?",
+            "id": "65535",
+            "x": 34,
+            "y": 31,
+            "width": 198,
+            "height": 20,
+            "style": "0x50020000"
+          },
+          {
+            "type": "BUTTON",
+            "text": "&Continue",
+            "id": "4",
+            "x": 73,
+            "y": 52,
+            "width": 40,
+            "height": 14,
+            "style": "0x50010001"
+          },
+          {
+            "type": "BUTTON",
+            "text": "&Stop",
+            "id": "2",
+            "x": 119,
+            "y": 52,
+            "width": 40,
+            "height": 14,
+            "style": "0x50010000"
+          }
+        ]
+      }
+    ],
+    "menus": [
+      {
+        "id": "106",
+        "kind": "MENU",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "&Edit",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Copy\tCtrl+C",
+                "id": "300",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Paste\tCtrl+V",
+                "id": "301",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&View",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "S&tandard",
+                "id": "305",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Scientific",
+                "id": "304",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&igit grouping",
+                "id": "303",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Help",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Help Topics ",
+                "id": "317",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&About Calculator",
+                "id": "302",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "107",
+        "kind": "MENU",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "&Edit",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Copy\tCtrl+C",
+                "id": "300",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Paste\tCtrl+V",
+                "id": "301",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&View",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "S&tandard",
+                "id": "305",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Scientific",
+                "id": "304",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Hex\tF5",
+                "id": "306",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Decimal\tF6",
+                "id": "307",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Octal\tF7",
+                "id": "308",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Binary\tF8",
+                "id": "309",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&egrees\tF2",
+                "id": "314",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Radians\tF3",
+                "id": "315",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Grads\tF4",
+                "id": "316",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&igit grouping",
+                "id": "303",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Help",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Help Topics ",
+                "id": "317",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&About Calculator",
+                "id": "302",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "108",
+        "kind": "MENU",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "&Edit",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Copy\tCtrl+C",
+                "id": "300",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Paste\tCtrl+V",
+                "id": "301",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&View",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "S&tandard",
+                "id": "305",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Scientific",
+                "id": "304",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Hex\tF5",
+                "id": "306",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Decimal\tF6",
+                "id": "307",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Octal\tF7",
+                "id": "308",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Binary\tF8",
+                "id": "309",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Qword\tF12",
+                "id": "310",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "Dwo&rd\tF2",
+                "id": "311",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&Word\tF3",
+                "id": "312",
+                "flags": []
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "B&yte\tF4",
+                "id": "313",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "D&igit grouping",
+                "id": "303",
+                "flags": []
+              }
+            ]
+          },
+          {
+            "kind": "POPUP",
+            "text": "&Help",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&Help Topics ",
+                "id": "317",
+                "flags": []
+              },
+              {
+                "kind": "SEPARATOR"
+              },
+              {
+                "kind": "MENUITEM",
+                "text": "&About Calculator",
+                "id": "302",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "109",
+        "kind": "MENU",
+        "file": "<pe-rsrc>",
+        "line": 0,
+        "items": [
+          {
+            "kind": "POPUP",
+            "text": "",
+            "items": [
+              {
+                "kind": "MENUITEM",
+                "text": "&What's This?",
+                "id": "8",
+                "flags": []
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "strings": [
+      {
+        "id": "0",
+        "numericId": 0,
+        "text": "+/-"
+      },
+      {
+        "id": "1",
+        "numericId": 1,
+        "text": "C"
+      },
+      {
+        "id": "2",
+        "numericId": 2,
+        "text": "CE"
+      },
+      {
+        "id": "3",
+        "numericId": 3,
+        "text": "Backspace"
+      },
+      {
+        "id": "4",
+        "numericId": 4,
+        "text": "Sta"
+      },
+      {
+        "id": "5",
+        "numericId": 5,
+        "text": "."
+      },
+      {
+        "id": "6",
+        "numericId": 6,
+        "text": "And"
+      },
+      {
+        "id": "7",
+        "numericId": 7,
+        "text": "Or"
+      },
+      {
+        "id": "8",
+        "numericId": 8,
+        "text": "Xor"
+      },
+      {
+        "id": "9",
+        "numericId": 9,
+        "text": "Lsh"
+      },
+      {
+        "id": "10",
+        "numericId": 10,
+        "text": "/"
+      },
+      {
+        "id": "11",
+        "numericId": 11,
+        "text": "*"
+      },
+      {
+        "id": "12",
+        "numericId": 12,
+        "text": "+"
+      },
+      {
+        "id": "13",
+        "numericId": 13,
+        "text": "-"
+      },
+      {
+        "id": "14",
+        "numericId": 14,
+        "text": "Mod"
+      },
+      {
+        "id": "15",
+        "numericId": 15,
+        "text": "x^y"
+      },
+      {
+        "id": "16",
+        "numericId": 16,
+        "text": "Int"
+      },
+      {
+        "id": "17",
+        "numericId": 17,
+        "text": "Not"
+      },
+      {
+        "id": "18",
+        "numericId": 18,
+        "text": "sin"
+      },
+      {
+        "id": "19",
+        "numericId": 19,
+        "text": "cos"
+      },
+      {
+        "id": "20",
+        "numericId": 20,
+        "text": "tan"
+      },
+      {
+        "id": "21",
+        "numericId": 21,
+        "text": "ln"
+      },
+      {
+        "id": "22",
+        "numericId": 22,
+        "text": "log"
+      },
+      {
+        "id": "23",
+        "numericId": 23,
+        "text": "sqrt"
+      },
+      {
+        "id": "24",
+        "numericId": 24,
+        "text": "x^2"
+      },
+      {
+        "id": "25",
+        "numericId": 25,
+        "text": "x^3"
+      },
+      {
+        "id": "26",
+        "numericId": 26,
+        "text": "n!"
+      },
+      {
+        "id": "27",
+        "numericId": 27,
+        "text": "1/x"
+      },
+      {
+        "id": "28",
+        "numericId": 28,
+        "text": "dms"
+      },
+      {
+        "id": "29",
+        "numericId": 29,
+        "text": "%"
+      },
+      {
+        "id": "30",
+        "numericId": 30,
+        "text": "F-E"
+      },
+      {
+        "id": "31",
+        "numericId": 31,
+        "text": "pi"
+      },
+      {
+        "id": "32",
+        "numericId": 32,
+        "text": "="
+      },
+      {
+        "id": "33",
+        "numericId": 33,
+        "text": "MC"
+      },
+      {
+        "id": "34",
+        "numericId": 34,
+        "text": "MR"
+      },
+      {
+        "id": "35",
+        "numericId": 35,
+        "text": "MS"
+      },
+      {
+        "id": "36",
+        "numericId": 36,
+        "text": "M+"
+      },
+      {
+        "id": "37",
+        "numericId": 37,
+        "text": "Exp"
+      },
+      {
+        "id": "38",
+        "numericId": 38,
+        "text": "Ave"
+      },
+      {
+        "id": "39",
+        "numericId": 39,
+        "text": "Sum"
+      },
+      {
+        "id": "40",
+        "numericId": 40,
+        "text": "s"
+      },
+      {
+        "id": "41",
+        "numericId": 41,
+        "text": "Dat"
+      },
+      {
+        "id": "42",
+        "numericId": 42,
+        "text": "("
+      },
+      {
+        "id": "43",
+        "numericId": 43,
+        "text": ")"
+      },
+      {
+        "id": "44",
+        "numericId": 44,
+        "text": "0"
+      },
+      {
+        "id": "45",
+        "numericId": 45,
+        "text": "1"
+      },
+      {
+        "id": "46",
+        "numericId": 46,
+        "text": "2"
+      },
+      {
+        "id": "47",
+        "numericId": 47,
+        "text": "3"
+      },
+      {
+        "id": "48",
+        "numericId": 48,
+        "text": "4"
+      },
+      {
+        "id": "49",
+        "numericId": 49,
+        "text": "5"
+      },
+      {
+        "id": "50",
+        "numericId": 50,
+        "text": "6"
+      },
+      {
+        "id": "51",
+        "numericId": 51,
+        "text": "7"
+      },
+      {
+        "id": "52",
+        "numericId": 52,
+        "text": "8"
+      },
+      {
+        "id": "53",
+        "numericId": 53,
+        "text": "9"
+      },
+      {
+        "id": "54",
+        "numericId": 54,
+        "text": "A"
+      },
+      {
+        "id": "55",
+        "numericId": 55,
+        "text": "B"
+      },
+      {
+        "id": "56",
+        "numericId": 56,
+        "text": "C"
+      },
+      {
+        "id": "57",
+        "numericId": 57,
+        "text": "D"
+      },
+      {
+        "id": "58",
+        "numericId": 58,
+        "text": "E"
+      },
+      {
+        "id": "59",
+        "numericId": 59,
+        "text": "F"
+      },
+      {
+        "id": "60",
+        "numericId": 60,
+        "text": "Hex"
+      },
+      {
+        "id": "61",
+        "numericId": 61,
+        "text": "Dec"
+      },
+      {
+        "id": "62",
+        "numericId": 62,
+        "text": "Oct"
+      },
+      {
+        "id": "63",
+        "numericId": 63,
+        "text": "Bin"
+      },
+      {
+        "id": "64",
+        "numericId": 64,
+        "text": "Qword"
+      },
+      {
+        "id": "65",
+        "numericId": 65,
+        "text": "Dword"
+      },
+      {
+        "id": "66",
+        "numericId": 66,
+        "text": "Word"
+      },
+      {
+        "id": "67",
+        "numericId": 67,
+        "text": "Byte"
+      },
+      {
+        "id": "68",
+        "numericId": 68,
+        "text": "Degrees"
+      },
+      {
+        "id": "69",
+        "numericId": 69,
+        "text": "Radians"
+      },
+      {
+        "id": "70",
+        "numericId": 70,
+        "text": "Grads"
+      },
+      {
+        "id": "71",
+        "numericId": 71,
+        "text": "Cannot divide by zero."
+      },
+      {
+        "id": "72",
+        "numericId": 72,
+        "text": "Invalid input for function."
+      },
+      {
+        "id": "73",
+        "numericId": 73,
+        "text": "Result of function is undefined."
+      },
+      {
+        "id": "74",
+        "numericId": 74,
+        "text": "Error: Positive Infinity."
+      },
+      {
+        "id": "75",
+        "numericId": 75,
+        "text": "Error: Negative Infinity."
+      },
+      {
+        "id": "76",
+        "numericId": 76,
+        "text": "Operation was canceled."
+      },
+      {
+        "id": "77",
+        "numericId": 77,
+        "text": "Calc does not have enough memory to continue."
+      },
+      {
+        "id": "78",
+        "numericId": 78,
+        "text": "The requested function may take a very long time to complete.\rDo you want to abort the operation now?"
+      },
+      {
+        "id": "79",
+        "numericId": 79,
+        "text": "calc.hlp"
+      },
+      {
+        "id": "80",
+        "numericId": 80,
+        "text": "Cannot open Clipboard."
+      },
+      {
+        "id": "81",
+        "numericId": 81,
+        "text": "There is not enough memory for data.\rClose one or more programs, and then try again."
+      },
+      {
+        "id": "82",
+        "numericId": 82,
+        "text": "calc.chm"
+      },
+      {
+        "id": "83",
+        "numericId": 83,
+        "text": "Calculator"
+      },
+      {
+        "id": "84",
+        "numericId": 84,
+        "text": "Not Enough Memory"
+      }
+    ]
+  },
+  "imports": [
+    {
+      "dll": "SHELL32.dll",
+      "functions": [
+        "ShellAboutA"
+      ]
+    },
+    {
+      "dll": "MSVCRT.dll",
+      "functions": [
+        "memmove",
+        "_EH_prolog",
+        "toupper",
+        "strchr",
+        "_controlfp",
+        "??1type_info@@UAE@XZ",
+        "??3@YAXPAX@Z",
+        "_except_handler3",
+        "__set_app_type",
+        "__p__fmode",
+        "__p__commode",
+        "_adjust_fdiv",
+        "__setusermatherr",
+        "_initterm",
+        "__getmainargs",
+        "_acmdln",
+        "exit",
+        "_XcptFilter",
+        "_exit",
+        "_strrev",
+        "__CxxFrameHandler",
+        "_CxxThrowException"
+      ]
+    },
+    {
+      "dll": "ADVAPI32.dll",
+      "functions": [
+        "RegQueryValueExA",
+        "RegOpenKeyExA",
+        "RegCloseKey"
+      ]
+    },
+    {
+      "dll": "KERNEL32.dll",
+      "functions": [
+        "LocalFree",
+        "GetCommandLineA",
+        "GetProfileIntA",
+        "LocalReAlloc",
+        "GetStartupInfoA",
+        "GetModuleHandleA",
+        "LoadLibraryA",
+        "GetProcAddress",
+        "GlobalCompact",
+        "GlobalReAlloc",
+        "GlobalAlloc",
+        "GlobalFree",
+        "lstrcmpA",
+        "Sleep",
+        "WriteProfileStringA",
+        "GlobalLock",
+        "GlobalSize",
+        "GlobalUnlock",
+        "CloseHandle",
+        "CreateEventA",
+        "CreateThread",
+        "ResetEvent",
+        "SetEvent",
+        "WaitForSingleObject",
+        "lstrcpyA",
+        "lstrcatA",
+        "GetProfileStringA",
+        "LocalAlloc",
+        "lstrlenA"
+      ]
+    },
+    {
+      "dll": "GDI32.dll",
+      "functions": [
+        "SetBkColor",
+        "SetTextColor"
+      ]
+    },
+    {
+      "dll": "USER32.dll",
+      "functions": [
+        "MessageBoxA",
+        "DispatchMessageA",
+        "TranslateMessage",
+        "TranslateAcceleratorA",
+        "IsChild",
+        "IsDialogMessageA",
+        "GetMessageA",
+        "LoadAcceleratorsA",
+        "CreateWindowExA",
+        "LoadStringA",
+        "CharNextA",
+        "RegisterClassExA",
+        "GetSysColorBrush",
+        "LoadCursorA",
+        "LoadIconA",
+        "InvalidateRect",
+        "UpdateWindow",
+        "ShowWindow",
+        "SetDlgItemTextA",
+        "CheckMenuItem",
+        "CheckMenuRadioItem",
+        "SetWindowLongA",
+        "GetWindowLongA",
+        "SetWindowPos",
+        "OffsetRect",
+        "MapWindowPoints",
+        "GetClientRect",
+        "EnableWindow",
+        "LoadMenuA",
+        "GetMenu",
+        "CreateDialogParamA",
+        "GetDlgItem",
+        "DestroyMenu",
+        "DestroyWindow",
+        "SetMenu",
+        "GetWindowRect",
+        "SetCursor",
+        "CheckRadioButton",
+        "GetSubMenu",
+        "SetFocus",
+        "MessageBeep",
+        "SendMessageA",
+        "SetWindowTextA",
+        "EndDialog",
+        "DialogBoxParamA",
+        "CloseClipboard",
+        "GetClipboardData",
+        "OpenClipboard",
+        "GetDesktopWindow",
+        "TrackPopupMenuEx",
+        "DefWindowProcA",
+        "ChildWindowFromPoint",
+        "ScreenToClient",
+        "EnableMenuItem",
+        "IsClipboardFormatAvailable",
+        "GetDlgCtrlID",
+        "DrawTextA",
+        "DrawEdge",
+        "GetSysColor",
+        "PostQuitMessage",
+        "WinHelpA",
+        "CallWindowProcA",
+        "HideCaret",
+        "CheckDlgButton",
+        "SetDlgItemInt",
+        "GetWindowTextA"
+      ]
+    }
+  ]
+}

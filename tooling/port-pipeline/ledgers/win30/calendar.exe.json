@@ -1,0 +1,5775 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "calendar.exe",
+  "guestPath": "WINDOWS/CALENDAR.EXE",
+  "size": 64352,
+  "sha256": "424740e492c6fa827e179c66e1cd8e80429890ff0258d64b3bb7577c8d77e292",
+  "sourcePacks": [
+    "calendar.vpack.br",
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 2.75,
+  "entryEa": "0xe4",
+  "segments": [
+    {
+      "name": "cseg01",
+      "start": "0x0",
+      "end": "0x1ad0",
+      "bitness": 0
+    },
+    {
+      "name": "cseg02",
+      "start": "0x1ad0",
+      "end": "0x91f0",
+      "bitness": 0
+    },
+    {
+      "name": "cseg03",
+      "start": "0x91f0",
+      "end": "0x9400",
+      "bitness": 0
+    },
+    {
+      "name": "cseg04",
+      "start": "0x9400",
+      "end": "0x9720",
+      "bitness": 0
+    },
+    {
+      "name": "cseg05",
+      "start": "0x9720",
+      "end": "0x9940",
+      "bitness": 0
+    },
+    {
+      "name": "cseg06",
+      "start": "0x9940",
+      "end": "0x9d40",
+      "bitness": 0
+    },
+    {
+      "name": "cseg07",
+      "start": "0x9d40",
+      "end": "0xb180",
+      "bitness": 0
+    },
+    {
+      "name": "cseg08",
+      "start": "0xb180",
+      "end": "0xb2d0",
+      "bitness": 0
+    },
+    {
+      "name": "cseg09",
+      "start": "0xb2d0",
+      "end": "0xb410",
+      "bitness": 0
+    },
+    {
+      "name": "dseg10",
+      "start": "0xb410",
+      "end": "0xc080",
+      "bitness": 0
+    },
+    {
+      "name": "KERNEL",
+      "start": "0xc080",
+      "end": "0xc0a2",
+      "bitness": 0
+    },
+    {
+      "name": "GDI",
+      "start": "0xc0b0",
+      "end": "0xc0c6",
+      "bitness": 0
+    },
+    {
+      "name": "USER",
+      "start": "0xc0d0",
+      "end": "0xc12d",
+      "bitness": 0
+    },
+    {
+      "name": "KEYBOARD",
+      "start": "0xc130",
+      "end": "0xc132",
+      "bitness": 0
+    }
+  ],
+  "entries": [
+    {
+      "ordinal": 1,
+      "va": "0x1cf4",
+      "name": "CALWNDPROC"
+    },
+    {
+      "ordinal": 3,
+      "va": "0x580e",
+      "name": "FNSAVEAS"
+    },
+    {
+      "ordinal": 4,
+      "va": "0x9d40",
+      "name": "FNPRINT"
+    },
+    {
+      "ordinal": 5,
+      "va": "0x1036",
+      "name": "DLGFNPRINTSETUP"
+    },
+    {
+      "ordinal": 6,
+      "va": "0x5056",
+      "name": "FNREMOVE"
+    },
+    {
+      "ordinal": 7,
+      "va": "0x5cde",
+      "name": "FNDATE"
+    },
+    {
+      "ordinal": 8,
+      "va": "0x5da8",
+      "name": "FNCONTROLS"
+    },
+    {
+      "ordinal": 9,
+      "va": "0x5eac",
+      "name": "FNSPECIALTIME"
+    },
+    {
+      "ordinal": 10,
+      "va": "0x60cc",
+      "name": "FNDAYSETTINGS"
+    },
+    {
+      "ordinal": 11,
+      "va": "0x626a",
+      "name": "FNMARKDAY"
+    },
+    {
+      "ordinal": 12,
+      "va": "0x63a2",
+      "name": "FNABOUT"
+    },
+    {
+      "ordinal": 13,
+      "va": "0x7df4",
+      "name": "FNACKALARMS"
+    },
+    {
+      "ordinal": 14,
+      "va": "0xabd5",
+      "name": "FNDLGABORTPRINT"
+    },
+    {
+      "ordinal": 15,
+      "va": "0xab67",
+      "name": "FNPROCABORTPRINT"
+    },
+    {
+      "ordinal": 16,
+      "va": "0x8cb3",
+      "name": "CDLGFNOPEN"
+    },
+    {
+      "ordinal": 17,
+      "va": "0x5b37",
+      "name": "FNPAGESETUP"
+    },
+    {
+      "ordinal": 18,
+      "va": "0x7e70",
+      "name": "CALENDAR_18"
+    },
+    {
+      "ordinal": 19,
+      "va": "0x8046",
+      "name": "CALENDAR_19"
+    },
+    {
+      "ordinal": 20,
+      "va": "0x7d7b",
+      "name": "CALENDAR_20"
+    },
+    {
+      "ordinal": 21,
+      "va": "0x368d",
+      "name": "CALENDAR_21"
+    },
+    {
+      "ordinal": 22,
+      "va": "0x2608",
+      "name": "CALENDAR_22"
+    },
+    {
+      "ordinal": 23,
+      "va": "0x340a",
+      "name": "CALENDAR_23"
+    },
+    {
+      "ordinal": 24,
+      "va": "0x2511",
+      "name": "CALENDAR_24"
+    },
+    {
+      "ordinal": 25,
+      "va": "0x2a4b",
+      "name": "CALENDAR_25"
+    },
+    {
+      "ordinal": 26,
+      "va": "0x10",
+      "name": "CALENDAR_26"
+    },
+    {
+      "ordinal": 27,
+      "va": "0x4277",
+      "name": "CALENDAR_27"
+    },
+    {
+      "ordinal": 28,
+      "va": "0x4667",
+      "name": "CALENDAR_28"
+    },
+    {
+      "ordinal": 29,
+      "va": "0x43ec",
+      "name": "CALENDAR_29"
+    },
+    {
+      "ordinal": 30,
+      "va": "0x21f8",
+      "name": "CALENDAR_30"
+    },
+    {
+      "ordinal": 31,
+      "va": "0x81ec",
+      "name": "CALENDAR_31"
+    },
+    {
+      "ordinal": 32,
+      "va": "0x37d9",
+      "name": "CALENDAR_32"
+    },
+    {
+      "ordinal": 33,
+      "va": "0x41bf",
+      "name": "CALENDAR_33"
+    },
+    {
+      "ordinal": 34,
+      "va": "0x9ad2",
+      "name": "CALENDAR_34"
+    },
+    {
+      "ordinal": 35,
+      "va": "0x4ec0",
+      "name": "CALENDAR_35"
+    },
+    {
+      "ordinal": 36,
+      "va": "0x245c",
+      "name": "CALENDAR_36"
+    },
+    {
+      "ordinal": 37,
+      "va": "0x2a76",
+      "name": "CALENDAR_37"
+    },
+    {
+      "ordinal": 38,
+      "va": "0x6a77",
+      "name": "CALENDAR_38"
+    },
+    {
+      "ordinal": 39,
+      "va": "0x8b86",
+      "name": "CALENDAR_39"
+    },
+    {
+      "ordinal": 40,
+      "va": "0x6551",
+      "name": "CALENDAR_40"
+    },
+    {
+      "ordinal": 41,
+      "va": "0x4096",
+      "name": "CALENDAR_41"
+    },
+    {
+      "ordinal": 42,
+      "va": "0x4734",
+      "name": "CALENDAR_42"
+    },
+    {
+      "ordinal": 43,
+      "va": "0x4a43",
+      "name": "CALENDAR_43"
+    },
+    {
+      "ordinal": 44,
+      "va": "0x2a00",
+      "name": "CALENDAR_44"
+    },
+    {
+      "ordinal": 45,
+      "va": "0x295e",
+      "name": "CALENDAR_45"
+    },
+    {
+      "ordinal": 46,
+      "va": "0x29bd",
+      "name": "CALENDAR_46"
+    },
+    {
+      "ordinal": 47,
+      "va": "0x32dc",
+      "name": "CALENDAR_47"
+    },
+    {
+      "ordinal": 48,
+      "va": "0x3a50",
+      "name": "CALENDAR_48"
+    },
+    {
+      "ordinal": 49,
+      "va": "0x3732",
+      "name": "CALENDAR_49"
+    },
+    {
+      "ordinal": 50,
+      "va": "0x4617",
+      "name": "CALENDAR_50"
+    },
+    {
+      "ordinal": 51,
+      "va": "0x4637",
+      "name": "CALENDAR_51"
+    },
+    {
+      "ordinal": 52,
+      "va": "0x3ce0",
+      "name": "CALENDAR_52"
+    },
+    {
+      "ordinal": 53,
+      "va": "0x391d",
+      "name": "CALENDAR_53"
+    },
+    {
+      "ordinal": 54,
+      "va": "0x52c2",
+      "name": "CALENDAR_54"
+    },
+    {
+      "ordinal": 55,
+      "va": "0x9720",
+      "name": "CALENDAR_55"
+    },
+    {
+      "ordinal": 56,
+      "va": "0xacd9",
+      "name": "CALENDAR_56"
+    },
+    {
+      "ordinal": 57,
+      "va": "0xae9c",
+      "name": "CALENDAR_57"
+    },
+    {
+      "ordinal": 58,
+      "va": "0x7b34",
+      "name": "CALENDAR_58"
+    },
+    {
+      "ordinal": 59,
+      "va": "0x9400",
+      "name": "CALENDAR_59"
+    },
+    {
+      "ordinal": 60,
+      "va": "0x9301",
+      "name": "CALENDAR_60"
+    },
+    {
+      "ordinal": 61,
+      "va": "0xb2d0",
+      "name": "CALENDAR_61"
+    },
+    {
+      "ordinal": 62,
+      "va": "0x923a",
+      "name": "CALENDAR_62"
+    },
+    {
+      "ordinal": 63,
+      "va": "0x2dab",
+      "name": "CALENDAR_63"
+    },
+    {
+      "ordinal": 64,
+      "va": "0x2d10",
+      "name": "CALENDAR_64"
+    },
+    {
+      "ordinal": 65,
+      "va": "0x3e7f",
+      "name": "CALENDAR_65"
+    },
+    {
+      "ordinal": 66,
+      "va": "0x94f5",
+      "name": "CALENDAR_66"
+    },
+    {
+      "ordinal": 67,
+      "va": "0x25a1",
+      "name": "CALENDAR_67"
+    },
+    {
+      "ordinal": 68,
+      "va": "0x6a1c",
+      "name": "CALENDAR_68"
+    },
+    {
+      "ordinal": 69,
+      "va": "0x6a00",
+      "name": "CALENDAR_69"
+    },
+    {
+      "ordinal": 70,
+      "va": "0x6784",
+      "name": "CALENDAR_70"
+    },
+    {
+      "ordinal": 71,
+      "va": "0x33c4",
+      "name": "CALENDAR_71"
+    },
+    {
+      "ordinal": 72,
+      "va": "0x4e84",
+      "name": "CALENDAR_72"
+    },
+    {
+      "ordinal": 73,
+      "va": "0x2b6e",
+      "name": "CALENDAR_73"
+    },
+    {
+      "ordinal": 74,
+      "va": "0x2b37",
+      "name": "CALENDAR_74"
+    },
+    {
+      "ordinal": 75,
+      "va": "0x32ac",
+      "name": "CALENDAR_75"
+    },
+    {
+      "ordinal": 76,
+      "va": "0x6d47",
+      "name": "CALENDAR_76"
+    },
+    {
+      "ordinal": 77,
+      "va": "0x693b",
+      "name": "CALENDAR_77"
+    },
+    {
+      "ordinal": 78,
+      "va": "0x4d34",
+      "name": "CALENDAR_78"
+    },
+    {
+      "ordinal": 79,
+      "va": "0x2564",
+      "name": "CALENDAR_79"
+    },
+    {
+      "ordinal": 80,
+      "va": "0x2abd",
+      "name": "CALENDAR_80"
+    },
+    {
+      "ordinal": 81,
+      "va": "0x4cf6",
+      "name": "CALENDAR_81"
+    },
+    {
+      "ordinal": 82,
+      "va": "0x47b0",
+      "name": "CALENDAR_82"
+    },
+    {
+      "ordinal": 83,
+      "va": "0x291e",
+      "name": "CALENDAR_83"
+    },
+    {
+      "ordinal": 84,
+      "va": "0x47e8",
+      "name": "CALENDAR_84"
+    },
+    {
+      "ordinal": 85,
+      "va": "0x483e",
+      "name": "CALENDAR_85"
+    },
+    {
+      "ordinal": 86,
+      "va": "0x498a",
+      "name": "CALENDAR_86"
+    },
+    {
+      "ordinal": 87,
+      "va": "0x4952",
+      "name": "CALENDAR_87"
+    },
+    {
+      "ordinal": 88,
+      "va": "0x4d95",
+      "name": "CALENDAR_88"
+    },
+    {
+      "ordinal": 89,
+      "va": "0x4d19",
+      "name": "CALENDAR_89"
+    },
+    {
+      "ordinal": 90,
+      "va": "0x63e1",
+      "name": "CALENDAR_90"
+    },
+    {
+      "ordinal": 91,
+      "va": "0x25d9",
+      "name": "CALENDAR_91"
+    },
+    {
+      "ordinal": 92,
+      "va": "0x3da7",
+      "name": "CALENDAR_92"
+    },
+    {
+      "ordinal": 93,
+      "va": "0x68c4",
+      "name": "CALENDAR_93"
+    },
+    {
+      "ordinal": 94,
+      "va": "0x4d72",
+      "name": "CALENDAR_94"
+    },
+    {
+      "ordinal": 95,
+      "va": "0x4d4f",
+      "name": "CALENDAR_95"
+    },
+    {
+      "ordinal": 96,
+      "va": "0x284c",
+      "name": "CALENDAR_96"
+    },
+    {
+      "ordinal": 97,
+      "va": "0x66ca",
+      "name": "CALENDAR_97"
+    },
+    {
+      "ordinal": 98,
+      "va": "0x9c20",
+      "name": "CALENDAR_98"
+    },
+    {
+      "ordinal": 99,
+      "va": "0x7b84",
+      "name": "CALENDAR_99"
+    },
+    {
+      "ordinal": 100,
+      "va": "0x3660",
+      "name": "CALENDAR_100"
+    },
+    {
+      "ordinal": 101,
+      "va": "0x2897",
+      "name": "CALENDAR_101"
+    },
+    {
+      "ordinal": 102,
+      "va": "0x3c35",
+      "name": "CALENDAR_102"
+    },
+    {
+      "ordinal": 103,
+      "va": "0x3501",
+      "name": "CALENDAR_103"
+    },
+    {
+      "ordinal": 104,
+      "va": "0x51c2",
+      "name": "CALENDAR_104"
+    },
+    {
+      "ordinal": 105,
+      "va": "0xfca",
+      "name": "CALENDAR_105"
+    },
+    {
+      "ordinal": 106,
+      "va": "0x9dc6",
+      "name": "CALENDAR_106"
+    },
+    {
+      "ordinal": 107,
+      "va": "0x7052",
+      "name": "CALENDAR_107"
+    },
+    {
+      "ordinal": 108,
+      "va": "0x7815",
+      "name": "CALENDAR_108"
+    },
+    {
+      "ordinal": 109,
+      "va": "0x7768",
+      "name": "CALENDAR_109"
+    },
+    {
+      "ordinal": 110,
+      "va": "0x4812",
+      "name": "CALENDAR_110"
+    },
+    {
+      "ordinal": 111,
+      "va": "0x80ca",
+      "name": "CALENDAR_111"
+    },
+    {
+      "ordinal": 112,
+      "va": "0x8074",
+      "name": "CALENDAR_112"
+    },
+    {
+      "ordinal": 113,
+      "va": "0x9185",
+      "name": "CALENDAR_113"
+    },
+    {
+      "ordinal": 114,
+      "va": "0xb180",
+      "name": "CALENDAR_114"
+    },
+    {
+      "ordinal": 115,
+      "va": "0x27e2",
+      "name": "CALENDAR_115"
+    },
+    {
+      "ordinal": 116,
+      "va": "0x4db5",
+      "name": "CALENDAR_116"
+    },
+    {
+      "ordinal": 117,
+      "va": "0x57cc",
+      "name": "CALENDAR_117"
+    },
+    {
+      "ordinal": 118,
+      "va": "0x3323",
+      "name": "CALENDAR_118"
+    },
+    {
+      "ordinal": 119,
+      "va": "0x6822",
+      "name": "CALENDAR_119"
+    },
+    {
+      "ordinal": 120,
+      "va": "0x773b",
+      "name": "CALENDAR_120"
+    },
+    {
+      "ordinal": 121,
+      "va": "0x61",
+      "name": "CALENDAR_121"
+    },
+    {
+      "ordinal": 122,
+      "va": "0x7678",
+      "name": "CALENDAR_122"
+    },
+    {
+      "ordinal": 123,
+      "va": "0x75ec",
+      "name": "CALENDAR_123"
+    },
+    {
+      "ordinal": 124,
+      "va": "0x762c",
+      "name": "CALENDAR_124"
+    },
+    {
+      "ordinal": 125,
+      "va": "0x69a8",
+      "name": "CALENDAR_125"
+    },
+    {
+      "ordinal": 126,
+      "va": "0x7fd2",
+      "name": "CALENDAR_126"
+    },
+    {
+      "ordinal": 127,
+      "va": "0x8bc0",
+      "name": "CALENDAR_127"
+    },
+    {
+      "ordinal": 128,
+      "va": "0x52a0",
+      "name": "CALENDAR_128"
+    },
+    {
+      "ordinal": 129,
+      "va": "0x6a38",
+      "name": "CALENDAR_129"
+    },
+    {
+      "ordinal": 130,
+      "va": "0x8be5",
+      "name": "CALENDAR_130"
+    },
+    {
+      "ordinal": 131,
+      "va": "0x6aa0",
+      "name": "CALENDAR_131"
+    },
+    {
+      "ordinal": 132,
+      "va": "0x65de",
+      "name": "CALENDAR_132"
+    },
+    {
+      "ordinal": 133,
+      "va": "0x526e",
+      "name": "CALENDAR_133"
+    },
+    {
+      "ordinal": 134,
+      "va": "0x6b94",
+      "name": "CALENDAR_134"
+    },
+    {
+      "ordinal": 135,
+      "va": "0x6c62",
+      "name": "CALENDAR_135"
+    },
+    {
+      "ordinal": 136,
+      "va": "0x2707",
+      "name": "CALENDAR_136"
+    },
+    {
+      "ordinal": 137,
+      "va": "0x8c0f",
+      "name": "CALENDAR_137"
+    },
+    {
+      "ordinal": 138,
+      "va": "0x2826",
+      "name": "CALENDAR_138"
+    },
+    {
+      "ordinal": 139,
+      "va": "0x8c2c",
+      "name": "CALENDAR_139"
+    },
+    {
+      "ordinal": 140,
+      "va": "0x6756",
+      "name": "CALENDAR_140"
+    },
+    {
+      "ordinal": 141,
+      "va": "0xb272",
+      "name": "CALENDAR_141"
+    },
+    {
+      "ordinal": 142,
+      "va": "0x9ccf",
+      "name": "CALENDAR_142"
+    },
+    {
+      "ordinal": 143,
+      "va": "0x9cfb",
+      "name": "CALENDAR_143"
+    },
+    {
+      "ordinal": 144,
+      "va": "0x4bc9",
+      "name": "CALENDAR_144"
+    },
+    {
+      "ordinal": 145,
+      "va": "0x4c02",
+      "name": "CALENDAR_145"
+    },
+    {
+      "ordinal": 146,
+      "va": "0x4c5e",
+      "name": "CALENDAR_146"
+    },
+    {
+      "ordinal": 147,
+      "va": "0x3f96",
+      "name": "CALENDAR_147"
+    },
+    {
+      "ordinal": 148,
+      "va": "0x4767",
+      "name": "CALENDAR_148"
+    },
+    {
+      "ordinal": 149,
+      "va": "0x50f0",
+      "name": "CALENDAR_149"
+    },
+    {
+      "ordinal": 150,
+      "va": "0x27a1",
+      "name": "CALENDAR_150"
+    },
+    {
+      "ordinal": 151,
+      "va": "0x65c",
+      "name": "CALENDAR_151"
+    },
+    {
+      "ordinal": 152,
+      "va": "0x80a",
+      "name": "CALENDAR_152"
+    },
+    {
+      "ordinal": 153,
+      "va": "0x8008",
+      "name": "CALENDAR_153"
+    },
+    {
+      "ordinal": 154,
+      "va": "0x746",
+      "name": "CALENDAR_154"
+    },
+    {
+      "ordinal": 155,
+      "va": "0x7b6",
+      "name": "CALENDAR_155"
+    },
+    {
+      "ordinal": 156,
+      "va": "0x26c0",
+      "name": "CALENDAR_156"
+    },
+    {
+      "ordinal": 157,
+      "va": "0x634",
+      "name": "CALENDAR_157"
+    },
+    {
+      "ordinal": 158,
+      "va": "0x6a8",
+      "name": "CALENDAR_158"
+    },
+    {
+      "ordinal": 159,
+      "va": "0x660",
+      "name": "CALENDAR_159"
+    },
+    {
+      "ordinal": 160,
+      "va": "0x9836",
+      "name": "CALENDAR_160"
+    },
+    {
+      "ordinal": 161,
+      "va": "0x21ac",
+      "name": "CALENDAR_161"
+    },
+    {
+      "ordinal": 162,
+      "va": "0x215b",
+      "name": "CALENDAR_162"
+    },
+    {
+      "ordinal": 163,
+      "va": "0x78ba",
+      "name": "CALENDAR_163"
+    },
+    {
+      "ordinal": 164,
+      "va": "0x648c",
+      "name": "CALENDAR_164"
+    },
+    {
+      "ordinal": 165,
+      "va": "0x2344",
+      "name": "CALENDAR_165"
+    },
+    {
+      "ordinal": 166,
+      "va": "0x93ad",
+      "name": "CALENDAR_166"
+    },
+    {
+      "ordinal": 167,
+      "va": "0x9664",
+      "name": "CALENDAR_167"
+    },
+    {
+      "ordinal": 168,
+      "va": "0x2d2",
+      "name": "CALENDAR_168"
+    },
+    {
+      "ordinal": 169,
+      "va": "0x434",
+      "name": "CALENDAR_169"
+    },
+    {
+      "ordinal": 170,
+      "va": "0x5c6",
+      "name": "CALENDAR_170"
+    },
+    {
+      "ordinal": 171,
+      "va": "0x9940",
+      "name": "CALENDAR_171"
+    },
+    {
+      "ordinal": 172,
+      "va": "0x396",
+      "name": "CALENDAR_172"
+    },
+    {
+      "ordinal": 173,
+      "va": "0xb410",
+      "name": "CALENDAR_173"
+    },
+    {
+      "ordinal": 174,
+      "va": "0x162",
+      "name": "CALENDAR_174"
+    },
+    {
+      "ordinal": 175,
+      "va": "0x888",
+      "name": "CALENDAR_175"
+    },
+    {
+      "ordinal": 176,
+      "va": "0xb0e",
+      "name": "CALENDAR_176"
+    },
+    {
+      "ordinal": 177,
+      "va": "0xa44",
+      "name": "CALENDAR_177"
+    },
+    {
+      "ordinal": 178,
+      "va": "0xbd8",
+      "name": "CALENDAR_178"
+    },
+    {
+      "ordinal": 179,
+      "va": "0xeae",
+      "name": "CALENDAR_179"
+    },
+    {
+      "ordinal": 180,
+      "va": "0xdde",
+      "name": "CALENDAR_180"
+    },
+    {
+      "ordinal": 181,
+      "va": "0xf50",
+      "name": "CALENDAR_181"
+    },
+    {
+      "ordinal": 182,
+      "va": "0xe7a",
+      "name": "CALENDAR_182"
+    },
+    {
+      "ordinal": 183,
+      "va": "0xd7a",
+      "name": "CALENDAR_183"
+    },
+    {
+      "ordinal": 184,
+      "va": "0x21e",
+      "name": "CALENDAR_184"
+    },
+    {
+      "ordinal": 185,
+      "va": "0xf90",
+      "name": "CALENDAR_185"
+    },
+    {
+      "ordinal": 186,
+      "va": "0xf74",
+      "name": "CALENDAR_186"
+    },
+    {
+      "ordinal": 187,
+      "va": "0x1989",
+      "name": "CALENDAR_187"
+    },
+    {
+      "ordinal": 188,
+      "va": "0x1934",
+      "name": "CALENDAR_188"
+    },
+    {
+      "ordinal": 189,
+      "va": "0x18e0",
+      "name": "CALENDAR_189"
+    },
+    {
+      "ordinal": 190,
+      "va": "0x17be",
+      "name": "CALENDAR_190"
+    },
+    {
+      "ordinal": 191,
+      "va": "0x1a25",
+      "name": "CALENDAR_191"
+    },
+    {
+      "ordinal": 192,
+      "va": "0x17d4",
+      "name": "CALENDAR_192"
+    },
+    {
+      "ordinal": 193,
+      "va": "0x1a85",
+      "name": "CALENDAR_193"
+    },
+    {
+      "ordinal": 228,
+      "va": "0xe4",
+      "name": "start"
+    }
+  ],
+  "summary": {
+    "functions": 420,
+    "idaCfgFunctions": 420,
+    "instructions": 18823,
+    "segments": 14,
+    "wndProcs": 2,
+    "importedDlls": 4,
+    "exports": 13
+  },
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 17,
+      "name": "FNPAGESETUP"
+    },
+    {
+      "ordinal": 16,
+      "name": "CDLGFNOPEN"
+    },
+    {
+      "ordinal": 6,
+      "name": "FNREMOVE"
+    },
+    {
+      "ordinal": 13,
+      "name": "FNACKALARMS"
+    },
+    {
+      "ordinal": 12,
+      "name": "FNABOUT"
+    },
+    {
+      "ordinal": 11,
+      "name": "FNMARKDAY"
+    },
+    {
+      "ordinal": 8,
+      "name": "FNCONTROLS"
+    },
+    {
+      "ordinal": 15,
+      "name": "FNPROCABORTPRINT"
+    },
+    {
+      "ordinal": 3,
+      "name": "FNSAVEAS"
+    },
+    {
+      "ordinal": 7,
+      "name": "FNDATE"
+    },
+    {
+      "ordinal": 5,
+      "name": "DLGFNPRINTSETUP"
+    },
+    {
+      "ordinal": 4,
+      "name": "FNPRINT"
+    },
+    {
+      "ordinal": 10,
+      "name": "FNDAYSETTINGS"
+    }
+  ],
+  "functions": [
+    {
+      "name": "CALENDAR_26",
+      "file": "ida:0x10",
+      "line": 0,
+      "signature": "CALENDAR_26()",
+      "isWndProc": false,
+      "va": "0x10",
+      "size": 51,
+      "insn_count": 28,
+      "cfg_hash": "5d6901aacd1ed8b4"
+    },
+    {
+      "name": "sub_43",
+      "file": "ida:0x43",
+      "line": 0,
+      "signature": "sub_43()",
+      "isWndProc": false,
+      "va": "0x43",
+      "size": 30,
+      "insn_count": 13,
+      "cfg_hash": "40c206d43c229461"
+    },
+    {
+      "name": "CALENDAR_121",
+      "file": "ida:0x61",
+      "line": 0,
+      "signature": "CALENDAR_121()",
+      "isWndProc": false,
+      "va": "0x61",
+      "size": 27,
+      "insn_count": 15,
+      "cfg_hash": "c01750ddd9b7fdea"
+    },
+    {
+      "name": "start",
+      "file": "ida:0xe4",
+      "line": 0,
+      "signature": "start()",
+      "isWndProc": false,
+      "va": "0xe4",
+      "size": 126,
+      "insn_count": 36,
+      "cfg_hash": "d556f071ab8a0028"
+    },
+    {
+      "name": "CALENDAR_174",
+      "file": "ida:0x162",
+      "line": 0,
+      "signature": "CALENDAR_174()",
+      "isWndProc": false,
+      "va": "0x162",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "sub_1B5",
+      "file": "ida:0x1b5",
+      "line": 0,
+      "signature": "sub_1B5()",
+      "isWndProc": false,
+      "va": "0x1b5",
+      "size": 46,
+      "insn_count": 24,
+      "cfg_hash": "3b52ed56425618a6"
+    },
+    {
+      "name": "CALENDAR_184",
+      "file": "ida:0x21e",
+      "line": 0,
+      "signature": "CALENDAR_184()",
+      "isWndProc": false,
+      "va": "0x21e",
+      "size": 70,
+      "insn_count": 32,
+      "cfg_hash": "b0c92322d3de7df3"
+    },
+    {
+      "name": "sub_264",
+      "file": "ida:0x264",
+      "line": 0,
+      "signature": "sub_264()",
+      "isWndProc": false,
+      "va": "0x264",
+      "size": 27,
+      "insn_count": 16,
+      "cfg_hash": "58a3c1d6945de753"
+    },
+    {
+      "name": "CALENDAR_168",
+      "file": "ida:0x2d2",
+      "line": 0,
+      "signature": "CALENDAR_168()",
+      "isWndProc": false,
+      "va": "0x2d2",
+      "size": 196,
+      "insn_count": 88,
+      "cfg_hash": "303c33071c4e81b2"
+    },
+    {
+      "name": "CALENDAR_172",
+      "file": "ida:0x396",
+      "line": 0,
+      "signature": "CALENDAR_172()",
+      "isWndProc": false,
+      "va": "0x396",
+      "size": 94,
+      "insn_count": 35,
+      "cfg_hash": "d2f5ab5753744043"
+    },
+    {
+      "name": "sub_3F4",
+      "file": "ida:0x3f4",
+      "line": 0,
+      "signature": "sub_3F4()",
+      "isWndProc": false,
+      "va": "0x3f4",
+      "size": 45,
+      "insn_count": 18,
+      "cfg_hash": "69b321cd0946ddd3"
+    },
+    {
+      "name": "sub_421",
+      "file": "ida:0x421",
+      "line": 0,
+      "signature": "sub_421()",
+      "isWndProc": false,
+      "va": "0x421",
+      "size": 19,
+      "insn_count": 9,
+      "cfg_hash": "d28b3d99d15aa712"
+    },
+    {
+      "name": "CALENDAR_169",
+      "file": "ida:0x434",
+      "line": 0,
+      "signature": "CALENDAR_169()",
+      "isWndProc": false,
+      "va": "0x434",
+      "size": 402,
+      "insn_count": 203,
+      "cfg_hash": "8295545fe8a7dc2c"
+    },
+    {
+      "name": "CALENDAR_170",
+      "file": "ida:0x5c6",
+      "line": 0,
+      "signature": "CALENDAR_170()",
+      "isWndProc": false,
+      "va": "0x5c6",
+      "size": 110,
+      "insn_count": 59,
+      "cfg_hash": "1c8bfcd00a854dbd"
+    },
+    {
+      "name": "CALENDAR_157",
+      "file": "ida:0x634",
+      "line": 0,
+      "signature": "CALENDAR_157()",
+      "isWndProc": false,
+      "va": "0x634",
+      "size": 40,
+      "insn_count": 24,
+      "cfg_hash": "776ccd7dfc3dd2be"
+    },
+    {
+      "name": "CALENDAR_151",
+      "file": "ida:0x65c",
+      "line": 0,
+      "signature": "CALENDAR_151()",
+      "isWndProc": false,
+      "va": "0x65c",
+      "size": 3,
+      "insn_count": 1,
+      "cfg_hash": "ecd365bd301ed254"
+    },
+    {
+      "name": "CALENDAR_159",
+      "file": "ida:0x660",
+      "line": 0,
+      "signature": "CALENDAR_159()",
+      "isWndProc": false,
+      "va": "0x660",
+      "size": 27,
+      "insn_count": 61,
+      "cfg_hash": "e24b1615fb2fa0f6"
+    },
+    {
+      "name": "sub_67C",
+      "file": "ida:0x67c",
+      "line": 0,
+      "signature": "sub_67C()",
+      "isWndProc": false,
+      "va": "0x67c",
+      "size": 43,
+      "insn_count": 24,
+      "cfg_hash": "0927713fff8cfd42"
+    },
+    {
+      "name": "CALENDAR_158",
+      "file": "ida:0x6a8",
+      "line": 0,
+      "signature": "CALENDAR_158()",
+      "isWndProc": false,
+      "va": "0x6a8",
+      "size": 158,
+      "insn_count": 75,
+      "cfg_hash": "4e63d3e08248da53"
+    },
+    {
+      "name": "CALENDAR_154",
+      "file": "ida:0x746",
+      "line": 0,
+      "signature": "CALENDAR_154()",
+      "isWndProc": false,
+      "va": "0x746",
+      "size": 111,
+      "insn_count": 41,
+      "cfg_hash": "ccf4475882242db0"
+    },
+    {
+      "name": "CALENDAR_155",
+      "file": "ida:0x7b6",
+      "line": 0,
+      "signature": "CALENDAR_155()",
+      "isWndProc": false,
+      "va": "0x7b6",
+      "size": 83,
+      "insn_count": 43,
+      "cfg_hash": "b2e1c984697c259d"
+    },
+    {
+      "name": "CALENDAR_152",
+      "file": "ida:0x80a",
+      "line": 0,
+      "signature": "CALENDAR_152()",
+      "isWndProc": false,
+      "va": "0x80a",
+      "size": 42,
+      "insn_count": 24,
+      "cfg_hash": "90b30cfc5ea246d2"
+    },
+    {
+      "name": "CALENDAR_151_0",
+      "file": "ida:0x834",
+      "line": 0,
+      "signature": "CALENDAR_151_0()",
+      "isWndProc": false,
+      "va": "0x834",
+      "size": 84,
+      "insn_count": 47,
+      "cfg_hash": "97c0fc4f3c48d366"
+    },
+    {
+      "name": "CALENDAR_175",
+      "file": "ida:0x888",
+      "line": 0,
+      "signature": "CALENDAR_175()",
+      "isWndProc": false,
+      "va": "0x888",
+      "size": 444,
+      "insn_count": 172,
+      "cfg_hash": "b2741f215603cbd5"
+    },
+    {
+      "name": "CALENDAR_177",
+      "file": "ida:0xa44",
+      "line": 0,
+      "signature": "CALENDAR_177()",
+      "isWndProc": false,
+      "va": "0xa44",
+      "size": 16,
+      "insn_count": 6,
+      "cfg_hash": "83030331380b72ad"
+    },
+    {
+      "name": "sub_A54",
+      "file": "ida:0xa54",
+      "line": 0,
+      "signature": "sub_A54()",
+      "isWndProc": false,
+      "va": "0xa54",
+      "size": 186,
+      "insn_count": 79,
+      "cfg_hash": "78f62bf5b40beafb"
+    },
+    {
+      "name": "CALENDAR_176",
+      "file": "ida:0xb0e",
+      "line": 0,
+      "signature": "CALENDAR_176()",
+      "isWndProc": false,
+      "va": "0xb0e",
+      "size": 202,
+      "insn_count": 79,
+      "cfg_hash": "4692f79c8c792441"
+    },
+    {
+      "name": "CALENDAR_178",
+      "file": "ida:0xbd8",
+      "line": 0,
+      "signature": "CALENDAR_178()",
+      "isWndProc": false,
+      "va": "0xbd8",
+      "size": 290,
+      "insn_count": 122,
+      "cfg_hash": "e622b1a43a341f7b"
+    },
+    {
+      "name": "sub_D5A",
+      "file": "ida:0xd5a",
+      "line": 0,
+      "signature": "sub_D5A()",
+      "isWndProc": false,
+      "va": "0xd5a",
+      "size": 32,
+      "insn_count": 16,
+      "cfg_hash": "73950d65a39d7a6f"
+    },
+    {
+      "name": "CALENDAR_183",
+      "file": "ida:0xd7a",
+      "line": 0,
+      "signature": "CALENDAR_183()",
+      "isWndProc": false,
+      "va": "0xd7a",
+      "size": 100,
+      "insn_count": 42,
+      "cfg_hash": "f41809c02e582e6a"
+    },
+    {
+      "name": "CALENDAR_180",
+      "file": "ida:0xdde",
+      "line": 0,
+      "signature": "CALENDAR_180()",
+      "isWndProc": false,
+      "va": "0xdde",
+      "size": 156,
+      "insn_count": 74,
+      "cfg_hash": "aabf4960cf399a8d"
+    },
+    {
+      "name": "CALENDAR_182",
+      "file": "ida:0xe7a",
+      "line": 0,
+      "signature": "CALENDAR_182()",
+      "isWndProc": false,
+      "va": "0xe7a",
+      "size": 52,
+      "insn_count": 23,
+      "cfg_hash": "69e6ecfc7cc3cc15"
+    },
+    {
+      "name": "CALENDAR_179",
+      "file": "ida:0xeae",
+      "line": 0,
+      "signature": "CALENDAR_179()",
+      "isWndProc": false,
+      "va": "0xeae",
+      "size": 162,
+      "insn_count": 73,
+      "cfg_hash": "46147117aca9c7ac"
+    },
+    {
+      "name": "CALENDAR_181",
+      "file": "ida:0xf50",
+      "line": 0,
+      "signature": "CALENDAR_181()",
+      "isWndProc": false,
+      "va": "0xf50",
+      "size": 36,
+      "insn_count": 14,
+      "cfg_hash": "f0df335cb6aafc19"
+    },
+    {
+      "name": "CALENDAR_186",
+      "file": "ida:0xf74",
+      "line": 0,
+      "signature": "CALENDAR_186()",
+      "isWndProc": false,
+      "va": "0xf74",
+      "size": 27,
+      "insn_count": 15,
+      "cfg_hash": "79029319b3f9760a"
+    },
+    {
+      "name": "CALENDAR_185",
+      "file": "ida:0xf90",
+      "line": 0,
+      "signature": "CALENDAR_185()",
+      "isWndProc": false,
+      "va": "0xf90",
+      "size": 58,
+      "insn_count": 32,
+      "cfg_hash": "972642ae34d5bdc5"
+    },
+    {
+      "name": "CALENDAR_105",
+      "file": "ida:0xfca",
+      "line": 0,
+      "signature": "CALENDAR_105()",
+      "isWndProc": false,
+      "va": "0xfca",
+      "size": 108,
+      "insn_count": 44,
+      "cfg_hash": "0c41cf79dbd0bf82"
+    },
+    {
+      "name": "DLGFNPRINTSETUP",
+      "file": "ida:0x1036",
+      "line": 0,
+      "signature": "DLGFNPRINTSETUP()",
+      "isWndProc": false,
+      "va": "0x1036",
+      "size": 418,
+      "insn_count": 168,
+      "cfg_hash": "0f614b4458f3d999"
+    },
+    {
+      "name": "sub_11D8",
+      "file": "ida:0x11d8",
+      "line": 0,
+      "signature": "sub_11D8()",
+      "isWndProc": false,
+      "va": "0x11d8",
+      "size": 167,
+      "insn_count": 66,
+      "cfg_hash": "4f5aa82fb24c7fc7"
+    },
+    {
+      "name": "sub_127F",
+      "file": "ida:0x127f",
+      "line": 0,
+      "signature": "sub_127F()",
+      "isWndProc": false,
+      "va": "0x127f",
+      "size": 360,
+      "insn_count": 146,
+      "cfg_hash": "447eb8d8916e0f32"
+    },
+    {
+      "name": "sub_13E7",
+      "file": "ida:0x13e7",
+      "line": 0,
+      "signature": "sub_13E7()",
+      "isWndProc": false,
+      "va": "0x13e7",
+      "size": 57,
+      "insn_count": 20,
+      "cfg_hash": "1ca58d3c66e6adbb"
+    },
+    {
+      "name": "sub_1420",
+      "file": "ida:0x1420",
+      "line": 0,
+      "signature": "sub_1420()",
+      "isWndProc": false,
+      "va": "0x1420",
+      "size": 227,
+      "insn_count": 85,
+      "cfg_hash": "9a7e782fb6d748fc"
+    },
+    {
+      "name": "sub_1503",
+      "file": "ida:0x1503",
+      "line": 0,
+      "signature": "sub_1503()",
+      "isWndProc": false,
+      "va": "0x1503",
+      "size": 150,
+      "insn_count": 60,
+      "cfg_hash": "b9ba38ebe0d41b84"
+    },
+    {
+      "name": "sub_1599",
+      "file": "ida:0x1599",
+      "line": 0,
+      "signature": "sub_1599()",
+      "isWndProc": false,
+      "va": "0x1599",
+      "size": 167,
+      "insn_count": 65,
+      "cfg_hash": "3aa5e6669e615bbf"
+    },
+    {
+      "name": "sub_1640",
+      "file": "ida:0x1640",
+      "line": 0,
+      "signature": "sub_1640()",
+      "isWndProc": false,
+      "va": "0x1640",
+      "size": 108,
+      "insn_count": 43,
+      "cfg_hash": "ac2a7a0ca7118e21"
+    },
+    {
+      "name": "sub_16AC",
+      "file": "ida:0x16ac",
+      "line": 0,
+      "signature": "sub_16AC()",
+      "isWndProc": false,
+      "va": "0x16ac",
+      "size": 29,
+      "insn_count": 10,
+      "cfg_hash": "88e654abcfbcf8f2"
+    },
+    {
+      "name": "sub_16C9",
+      "file": "ida:0x16c9",
+      "line": 0,
+      "signature": "sub_16C9()",
+      "isWndProc": false,
+      "va": "0x16c9",
+      "size": 245,
+      "insn_count": 87,
+      "cfg_hash": "84ed5bf4789587a6"
+    },
+    {
+      "name": "CALENDAR_190",
+      "file": "ida:0x17be",
+      "line": 0,
+      "signature": "CALENDAR_190()",
+      "isWndProc": false,
+      "va": "0x17be",
+      "size": 22,
+      "insn_count": 15,
+      "cfg_hash": "0188b453dfabce54"
+    },
+    {
+      "name": "CALENDAR_192",
+      "file": "ida:0x17d4",
+      "line": 0,
+      "signature": "CALENDAR_192()",
+      "isWndProc": false,
+      "va": "0x17d4",
+      "size": 268,
+      "insn_count": 92,
+      "cfg_hash": "ac02bd3fa0798ea4"
+    },
+    {
+      "name": "CALENDAR_189",
+      "file": "ida:0x18e0",
+      "line": 0,
+      "signature": "CALENDAR_189()",
+      "isWndProc": false,
+      "va": "0x18e0",
+      "size": 84,
+      "insn_count": 35,
+      "cfg_hash": "d58c566e6639dba9"
+    },
+    {
+      "name": "CALENDAR_188",
+      "file": "ida:0x1934",
+      "line": 0,
+      "signature": "CALENDAR_188()",
+      "isWndProc": false,
+      "va": "0x1934",
+      "size": 85,
+      "insn_count": 35,
+      "cfg_hash": "9cdec4f766683f01"
+    },
+    {
+      "name": "CALENDAR_187",
+      "file": "ida:0x1989",
+      "line": 0,
+      "signature": "CALENDAR_187()",
+      "isWndProc": false,
+      "va": "0x1989",
+      "size": 68,
+      "insn_count": 28,
+      "cfg_hash": "c6a5a8b1f4b38885"
+    },
+    {
+      "name": "sub_19CD",
+      "file": "ida:0x19cd",
+      "line": 0,
+      "signature": "sub_19CD()",
+      "isWndProc": false,
+      "va": "0x19cd",
+      "size": 88,
+      "insn_count": 32,
+      "cfg_hash": "1b9672e250fa2d8a"
+    },
+    {
+      "name": "CALENDAR_191",
+      "file": "ida:0x1a25",
+      "line": 0,
+      "signature": "CALENDAR_191()",
+      "isWndProc": false,
+      "va": "0x1a25",
+      "size": 95,
+      "insn_count": 37,
+      "cfg_hash": "f8a4bf270fa5eded"
+    },
+    {
+      "name": "nullsub_1",
+      "file": "ida:0x1a84",
+      "line": 0,
+      "signature": "nullsub_1()",
+      "isWndProc": false,
+      "va": "0x1a84",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "0a7a812f5bd9960c"
+    },
+    {
+      "name": "CALENDAR_193",
+      "file": "ida:0x1a85",
+      "line": 0,
+      "signature": "CALENDAR_193()",
+      "isWndProc": false,
+      "va": "0x1a85",
+      "size": 72,
+      "insn_count": 44,
+      "cfg_hash": "fac4da96d40ff19a"
+    },
+    {
+      "name": "sub_1AD0",
+      "file": "ida:0x1ad0",
+      "line": 0,
+      "signature": "sub_1AD0()",
+      "isWndProc": false,
+      "va": "0x1ad0",
+      "size": 548,
+      "insn_count": 210,
+      "cfg_hash": "e7ec4e79bce203d9"
+    },
+    {
+      "name": "CALWNDPROC",
+      "file": "ida:0x1cf4",
+      "line": 0,
+      "signature": "CALWNDPROC()",
+      "isWndProc": true,
+      "va": "0x1cf4",
+      "size": 1127,
+      "insn_count": 383,
+      "cfg_hash": "e499d0907241fe39"
+    },
+    {
+      "name": "CALENDAR_162",
+      "file": "ida:0x215b",
+      "line": 0,
+      "signature": "CALENDAR_162()",
+      "isWndProc": false,
+      "va": "0x215b",
+      "size": 81,
+      "insn_count": 36,
+      "cfg_hash": "98ccb2ee154456db"
+    },
+    {
+      "name": "CALENDAR_161",
+      "file": "ida:0x21ac",
+      "line": 0,
+      "signature": "CALENDAR_161()",
+      "isWndProc": false,
+      "va": "0x21ac",
+      "size": 76,
+      "insn_count": 34,
+      "cfg_hash": "d6b6906db16be009"
+    },
+    {
+      "name": "CALENDAR_30",
+      "file": "ida:0x21f8",
+      "line": 0,
+      "signature": "CALENDAR_30()",
+      "isWndProc": false,
+      "va": "0x21f8",
+      "size": 36,
+      "insn_count": 18,
+      "cfg_hash": "e5b3ca0aabe0ac59"
+    },
+    {
+      "name": "sub_221C",
+      "file": "ida:0x221c",
+      "line": 0,
+      "signature": "sub_221C()",
+      "isWndProc": false,
+      "va": "0x221c",
+      "size": 296,
+      "insn_count": 117,
+      "cfg_hash": "80fd72f2729b82d5"
+    },
+    {
+      "name": "CALENDAR_165",
+      "file": "ida:0x2344",
+      "line": 0,
+      "signature": "CALENDAR_165()",
+      "isWndProc": false,
+      "va": "0x2344",
+      "size": 280,
+      "insn_count": 111,
+      "cfg_hash": "6d2fde4cd171337c"
+    },
+    {
+      "name": "CALENDAR_36",
+      "file": "ida:0x245c",
+      "line": 0,
+      "signature": "CALENDAR_36()",
+      "isWndProc": false,
+      "va": "0x245c",
+      "size": 181,
+      "insn_count": 73,
+      "cfg_hash": "b1547db63467e625"
+    },
+    {
+      "name": "CALENDAR_24",
+      "file": "ida:0x2511",
+      "line": 0,
+      "signature": "CALENDAR_24()",
+      "isWndProc": false,
+      "va": "0x2511",
+      "size": 83,
+      "insn_count": 39,
+      "cfg_hash": "d148f797f9c024e9"
+    },
+    {
+      "name": "CALENDAR_79",
+      "file": "ida:0x2564",
+      "line": 0,
+      "signature": "CALENDAR_79()",
+      "isWndProc": false,
+      "va": "0x2564",
+      "size": 61,
+      "insn_count": 30,
+      "cfg_hash": "e9c05d52093acde9"
+    },
+    {
+      "name": "CALENDAR_67",
+      "file": "ida:0x25a1",
+      "line": 0,
+      "signature": "CALENDAR_67()",
+      "isWndProc": false,
+      "va": "0x25a1",
+      "size": 56,
+      "insn_count": 30,
+      "cfg_hash": "45609bab97383b54"
+    },
+    {
+      "name": "CALENDAR_91",
+      "file": "ida:0x25d9",
+      "line": 0,
+      "signature": "CALENDAR_91()",
+      "isWndProc": false,
+      "va": "0x25d9",
+      "size": 47,
+      "insn_count": 26,
+      "cfg_hash": "8970ee0f47594997"
+    },
+    {
+      "name": "CALENDAR_22",
+      "file": "ida:0x2608",
+      "line": 0,
+      "signature": "CALENDAR_22()",
+      "isWndProc": false,
+      "va": "0x2608",
+      "size": 184,
+      "insn_count": 77,
+      "cfg_hash": "367c79126dbfa3d9"
+    },
+    {
+      "name": "CALENDAR_156",
+      "file": "ida:0x26c0",
+      "line": 0,
+      "signature": "CALENDAR_156()",
+      "isWndProc": false,
+      "va": "0x26c0",
+      "size": 71,
+      "insn_count": 32,
+      "cfg_hash": "600f14a0c020d983"
+    },
+    {
+      "name": "CALENDAR_136",
+      "file": "ida:0x2707",
+      "line": 0,
+      "signature": "CALENDAR_136()",
+      "isWndProc": false,
+      "va": "0x2707",
+      "size": 47,
+      "insn_count": 24,
+      "cfg_hash": "6fa5f5251a68139a"
+    },
+    {
+      "name": "CALENDAR_150",
+      "file": "ida:0x27a1",
+      "line": 0,
+      "signature": "CALENDAR_150()",
+      "isWndProc": false,
+      "va": "0x27a1",
+      "size": 65,
+      "insn_count": 30,
+      "cfg_hash": "ed897c806a9930fc"
+    },
+    {
+      "name": "CALENDAR_115",
+      "file": "ida:0x27e2",
+      "line": 0,
+      "signature": "CALENDAR_115()",
+      "isWndProc": false,
+      "va": "0x27e2",
+      "size": 68,
+      "insn_count": 32,
+      "cfg_hash": "6a6e7287884d68d0"
+    },
+    {
+      "name": "CALENDAR_138",
+      "file": "ida:0x2826",
+      "line": 0,
+      "signature": "CALENDAR_138()",
+      "isWndProc": false,
+      "va": "0x2826",
+      "size": 38,
+      "insn_count": 21,
+      "cfg_hash": "24a3db6bf3a0f810"
+    },
+    {
+      "name": "CALENDAR_96",
+      "file": "ida:0x284c",
+      "line": 0,
+      "signature": "CALENDAR_96()",
+      "isWndProc": false,
+      "va": "0x284c",
+      "size": 75,
+      "insn_count": 35,
+      "cfg_hash": "3529327cb37f2682"
+    },
+    {
+      "name": "CALENDAR_101",
+      "file": "ida:0x2897",
+      "line": 0,
+      "signature": "CALENDAR_101()",
+      "isWndProc": false,
+      "va": "0x2897",
+      "size": 135,
+      "insn_count": 61,
+      "cfg_hash": "1938f4046180d0da"
+    },
+    {
+      "name": "CALENDAR_83",
+      "file": "ida:0x291e",
+      "line": 0,
+      "signature": "CALENDAR_83()",
+      "isWndProc": false,
+      "va": "0x291e",
+      "size": 63,
+      "insn_count": 33,
+      "cfg_hash": "c48715bb4c62d21a"
+    },
+    {
+      "name": "CALENDAR_45",
+      "file": "ida:0x295e",
+      "line": 0,
+      "signature": "CALENDAR_45()",
+      "isWndProc": false,
+      "va": "0x295e",
+      "size": 95,
+      "insn_count": 44,
+      "cfg_hash": "1e93ccd64f60df9b"
+    },
+    {
+      "name": "CALENDAR_46",
+      "file": "ida:0x29bd",
+      "line": 0,
+      "signature": "CALENDAR_46()",
+      "isWndProc": false,
+      "va": "0x29bd",
+      "size": 67,
+      "insn_count": 26,
+      "cfg_hash": "8e9c843ff46c64b0"
+    },
+    {
+      "name": "CALENDAR_44",
+      "file": "ida:0x2a00",
+      "line": 0,
+      "signature": "CALENDAR_44()",
+      "isWndProc": false,
+      "va": "0x2a00",
+      "size": 75,
+      "insn_count": 35,
+      "cfg_hash": "e2c98d1551c980c2"
+    },
+    {
+      "name": "CALENDAR_25",
+      "file": "ida:0x2a4b",
+      "line": 0,
+      "signature": "CALENDAR_25()",
+      "isWndProc": false,
+      "va": "0x2a4b",
+      "size": 43,
+      "insn_count": 24,
+      "cfg_hash": "21f255a3dba2ee58"
+    },
+    {
+      "name": "CALENDAR_37",
+      "file": "ida:0x2a76",
+      "line": 0,
+      "signature": "CALENDAR_37()",
+      "isWndProc": false,
+      "va": "0x2a76",
+      "size": 71,
+      "insn_count": 31,
+      "cfg_hash": "b587104db7f8926b"
+    },
+    {
+      "name": "CALENDAR_80",
+      "file": "ida:0x2abd",
+      "line": 0,
+      "signature": "CALENDAR_80()",
+      "isWndProc": false,
+      "va": "0x2abd",
+      "size": 82,
+      "insn_count": 35,
+      "cfg_hash": "f065c4e9aa0af1b3"
+    },
+    {
+      "name": "sub_2B10",
+      "file": "ida:0x2b10",
+      "line": 0,
+      "signature": "sub_2B10()",
+      "isWndProc": false,
+      "va": "0x2b10",
+      "size": 39,
+      "insn_count": 23,
+      "cfg_hash": "582be6e34db3f4b9"
+    },
+    {
+      "name": "CALENDAR_74",
+      "file": "ida:0x2b37",
+      "line": 0,
+      "signature": "CALENDAR_74()",
+      "isWndProc": false,
+      "va": "0x2b37",
+      "size": 55,
+      "insn_count": 30,
+      "cfg_hash": "3cfe12a0e9d02c62"
+    },
+    {
+      "name": "CALENDAR_73",
+      "file": "ida:0x2b6e",
+      "line": 0,
+      "signature": "CALENDAR_73()",
+      "isWndProc": false,
+      "va": "0x2b6e",
+      "size": 187,
+      "insn_count": 77,
+      "cfg_hash": "7ad5cddafacac5e5"
+    },
+    {
+      "name": "sub_2C29",
+      "file": "ida:0x2c29",
+      "line": 0,
+      "signature": "sub_2C29()",
+      "isWndProc": false,
+      "va": "0x2c29",
+      "size": 231,
+      "insn_count": 86,
+      "cfg_hash": "8a383450657c3308"
+    },
+    {
+      "name": "CALENDAR_64",
+      "file": "ida:0x2d10",
+      "line": 0,
+      "signature": "CALENDAR_64()",
+      "isWndProc": false,
+      "va": "0x2d10",
+      "size": 155,
+      "insn_count": 61,
+      "cfg_hash": "d14d1b28b710bd04"
+    },
+    {
+      "name": "CALENDAR_63",
+      "file": "ida:0x2dab",
+      "line": 0,
+      "signature": "CALENDAR_63()",
+      "isWndProc": false,
+      "va": "0x2dab",
+      "size": 656,
+      "insn_count": 243,
+      "cfg_hash": "3138de9c70930ecc"
+    },
+    {
+      "name": "sub_303B",
+      "file": "ida:0x303b",
+      "line": 0,
+      "signature": "sub_303B()",
+      "isWndProc": false,
+      "va": "0x303b",
+      "size": 546,
+      "insn_count": 208,
+      "cfg_hash": "be1268a4a32cae2a"
+    },
+    {
+      "name": "sub_325D",
+      "file": "ida:0x325d",
+      "line": 0,
+      "signature": "sub_325D()",
+      "isWndProc": false,
+      "va": "0x325d",
+      "size": 79,
+      "insn_count": 39,
+      "cfg_hash": "77342db423532f3a"
+    },
+    {
+      "name": "CALENDAR_75",
+      "file": "ida:0x32ac",
+      "line": 0,
+      "signature": "CALENDAR_75()",
+      "isWndProc": false,
+      "va": "0x32ac",
+      "size": 48,
+      "insn_count": 25,
+      "cfg_hash": "9324bdee0eefad33"
+    },
+    {
+      "name": "CALENDAR_47",
+      "file": "ida:0x32dc",
+      "line": 0,
+      "signature": "CALENDAR_47()",
+      "isWndProc": false,
+      "va": "0x32dc",
+      "size": 71,
+      "insn_count": 33,
+      "cfg_hash": "7a087c5766cc4d25"
+    },
+    {
+      "name": "CALENDAR_118",
+      "file": "ida:0x3323",
+      "line": 0,
+      "signature": "CALENDAR_118()",
+      "isWndProc": false,
+      "va": "0x3323",
+      "size": 161,
+      "insn_count": 65,
+      "cfg_hash": "2f45536f962c51ff"
+    },
+    {
+      "name": "CALENDAR_71",
+      "file": "ida:0x33c4",
+      "line": 0,
+      "signature": "CALENDAR_71()",
+      "isWndProc": false,
+      "va": "0x33c4",
+      "size": 70,
+      "insn_count": 33,
+      "cfg_hash": "35e40005e88127b8"
+    },
+    {
+      "name": "CALENDAR_23",
+      "file": "ida:0x340a",
+      "line": 0,
+      "signature": "CALENDAR_23()",
+      "isWndProc": false,
+      "va": "0x340a",
+      "size": 95,
+      "insn_count": 43,
+      "cfg_hash": "a9859cc280ee17fa"
+    },
+    {
+      "name": "sub_3469",
+      "file": "ida:0x3469",
+      "line": 0,
+      "signature": "sub_3469()",
+      "isWndProc": false,
+      "va": "0x3469",
+      "size": 152,
+      "insn_count": 65,
+      "cfg_hash": "9a1c49fa3744dee6"
+    },
+    {
+      "name": "CALENDAR_103",
+      "file": "ida:0x3501",
+      "line": 0,
+      "signature": "CALENDAR_103()",
+      "isWndProc": false,
+      "va": "0x3501",
+      "size": 239,
+      "insn_count": 92,
+      "cfg_hash": "bde51a54abf57b61"
+    },
+    {
+      "name": "sub_35F0",
+      "file": "ida:0x35f0",
+      "line": 0,
+      "signature": "sub_35F0()",
+      "isWndProc": false,
+      "va": "0x35f0",
+      "size": 56,
+      "insn_count": 25,
+      "cfg_hash": "5fe6f30799687aa6"
+    },
+    {
+      "name": "sub_3628",
+      "file": "ida:0x3628",
+      "line": 0,
+      "signature": "sub_3628()",
+      "isWndProc": false,
+      "va": "0x3628",
+      "size": 56,
+      "insn_count": 25,
+      "cfg_hash": "fa0c325c2c5fd314"
+    },
+    {
+      "name": "CALENDAR_100",
+      "file": "ida:0x3660",
+      "line": 0,
+      "signature": "CALENDAR_100()",
+      "isWndProc": false,
+      "va": "0x3660",
+      "size": 45,
+      "insn_count": 25,
+      "cfg_hash": "7bd25d1e90e1bd30"
+    },
+    {
+      "name": "CALENDAR_21",
+      "file": "ida:0x368d",
+      "line": 0,
+      "signature": "CALENDAR_21()",
+      "isWndProc": false,
+      "va": "0x368d",
+      "size": 165,
+      "insn_count": 69,
+      "cfg_hash": "b1e906e0d77aaef9"
+    },
+    {
+      "name": "CALENDAR_49",
+      "file": "ida:0x3732",
+      "line": 0,
+      "signature": "CALENDAR_49()",
+      "isWndProc": false,
+      "va": "0x3732",
+      "size": 167,
+      "insn_count": 71,
+      "cfg_hash": "94b5dc0ae2778cff"
+    },
+    {
+      "name": "CALENDAR_32",
+      "file": "ida:0x37d9",
+      "line": 0,
+      "signature": "CALENDAR_32()",
+      "isWndProc": false,
+      "va": "0x37d9",
+      "size": 324,
+      "insn_count": 113,
+      "cfg_hash": "9ec47a51f9760b43"
+    },
+    {
+      "name": "CALENDAR_53",
+      "file": "ida:0x391d",
+      "line": 0,
+      "signature": "CALENDAR_53()",
+      "isWndProc": false,
+      "va": "0x391d",
+      "size": 307,
+      "insn_count": 109,
+      "cfg_hash": "113e884f750b9442"
+    },
+    {
+      "name": "CALENDAR_48",
+      "file": "ida:0x3a50",
+      "line": 0,
+      "signature": "CALENDAR_48()",
+      "isWndProc": false,
+      "va": "0x3a50",
+      "size": 306,
+      "insn_count": 136,
+      "cfg_hash": "28c42b36dc1d4f35"
+    },
+    {
+      "name": "sub_3B82",
+      "file": "ida:0x3b82",
+      "line": 0,
+      "signature": "sub_3B82()",
+      "isWndProc": false,
+      "va": "0x3b82",
+      "size": 134,
+      "insn_count": 48,
+      "cfg_hash": "4a2452b5241e178d"
+    },
+    {
+      "name": "sub_3C08",
+      "file": "ida:0x3c08",
+      "line": 0,
+      "signature": "sub_3C08()",
+      "isWndProc": false,
+      "va": "0x3c08",
+      "size": 45,
+      "insn_count": 24,
+      "cfg_hash": "e27248e76438b624"
+    },
+    {
+      "name": "CALENDAR_102",
+      "file": "ida:0x3c35",
+      "line": 0,
+      "signature": "CALENDAR_102()",
+      "isWndProc": false,
+      "va": "0x3c35",
+      "size": 76,
+      "insn_count": 44,
+      "cfg_hash": "08869ff526f733bb"
+    },
+    {
+      "name": "sub_3C81",
+      "file": "ida:0x3c81",
+      "line": 0,
+      "signature": "sub_3C81()",
+      "isWndProc": false,
+      "va": "0x3c81",
+      "size": 36,
+      "insn_count": 21,
+      "cfg_hash": "85864fb6940b1673"
+    },
+    {
+      "name": "sub_3CA5",
+      "file": "ida:0x3ca5",
+      "line": 0,
+      "signature": "sub_3CA5()",
+      "isWndProc": false,
+      "va": "0x3ca5",
+      "size": 58,
+      "insn_count": 30,
+      "cfg_hash": "33020b4857ca74cf"
+    },
+    {
+      "name": "CALENDAR_52",
+      "file": "ida:0x3ce0",
+      "line": 0,
+      "signature": "CALENDAR_52()",
+      "isWndProc": false,
+      "va": "0x3ce0",
+      "size": 199,
+      "insn_count": 74,
+      "cfg_hash": "1831f86756ea940e"
+    },
+    {
+      "name": "CALENDAR_92",
+      "file": "ida:0x3da7",
+      "line": 0,
+      "signature": "CALENDAR_92()",
+      "isWndProc": false,
+      "va": "0x3da7",
+      "size": 216,
+      "insn_count": 91,
+      "cfg_hash": "2a2b8797992cfc3c"
+    },
+    {
+      "name": "CALENDAR_65",
+      "file": "ida:0x3e7f",
+      "line": 0,
+      "signature": "CALENDAR_65()",
+      "isWndProc": false,
+      "va": "0x3e7f",
+      "size": 279,
+      "insn_count": 114,
+      "cfg_hash": "2beedff88de38080"
+    },
+    {
+      "name": "CALENDAR_147",
+      "file": "ida:0x3f96",
+      "line": 0,
+      "signature": "CALENDAR_147()",
+      "isWndProc": false,
+      "va": "0x3f96",
+      "size": 152,
+      "insn_count": 69,
+      "cfg_hash": "a5371f12538237f7"
+    },
+    {
+      "name": "sub_402E",
+      "file": "ida:0x402e",
+      "line": 0,
+      "signature": "sub_402E()",
+      "isWndProc": false,
+      "va": "0x402e",
+      "size": 52,
+      "insn_count": 27,
+      "cfg_hash": "a8913901d4de2ec1"
+    },
+    {
+      "name": "sub_4062",
+      "file": "ida:0x4062",
+      "line": 0,
+      "signature": "sub_4062()",
+      "isWndProc": false,
+      "va": "0x4062",
+      "size": 52,
+      "insn_count": 27,
+      "cfg_hash": "0c3d3ba010e29e4a"
+    },
+    {
+      "name": "CALENDAR_41",
+      "file": "ida:0x4096",
+      "line": 0,
+      "signature": "CALENDAR_41()",
+      "isWndProc": false,
+      "va": "0x4096",
+      "size": 148,
+      "insn_count": 57,
+      "cfg_hash": "a6af12c4a89b8ab2"
+    },
+    {
+      "name": "sub_412A",
+      "file": "ida:0x412a",
+      "line": 0,
+      "signature": "sub_412A()",
+      "isWndProc": false,
+      "va": "0x412a",
+      "size": 149,
+      "insn_count": 59,
+      "cfg_hash": "a705f59bd035171c"
+    },
+    {
+      "name": "CALENDAR_33",
+      "file": "ida:0x41bf",
+      "line": 0,
+      "signature": "CALENDAR_33()",
+      "isWndProc": false,
+      "va": "0x41bf",
+      "size": 184,
+      "insn_count": 80,
+      "cfg_hash": "2745b6a8c323c3c3"
+    },
+    {
+      "name": "CALENDAR_27",
+      "file": "ida:0x4277",
+      "line": 0,
+      "signature": "CALENDAR_27()",
+      "isWndProc": false,
+      "va": "0x4277",
+      "size": 373,
+      "insn_count": 147,
+      "cfg_hash": "34f601eff0d6f666"
+    },
+    {
+      "name": "CALENDAR_29",
+      "file": "ida:0x43ec",
+      "line": 0,
+      "signature": "CALENDAR_29()",
+      "isWndProc": false,
+      "va": "0x43ec",
+      "size": 449,
+      "insn_count": 170,
+      "cfg_hash": "55734ccd69697a84"
+    },
+    {
+      "name": "sub_45AD",
+      "file": "ida:0x45ad",
+      "line": 0,
+      "signature": "sub_45AD()",
+      "isWndProc": false,
+      "va": "0x45ad",
+      "size": 106,
+      "insn_count": 46,
+      "cfg_hash": "f4dc54993e349151"
+    },
+    {
+      "name": "CALENDAR_50",
+      "file": "ida:0x4617",
+      "line": 0,
+      "signature": "CALENDAR_50()",
+      "isWndProc": false,
+      "va": "0x4617",
+      "size": 32,
+      "insn_count": 17,
+      "cfg_hash": "8bbeedd8dfd75872"
+    },
+    {
+      "name": "CALENDAR_51",
+      "file": "ida:0x4637",
+      "line": 0,
+      "signature": "CALENDAR_51()",
+      "isWndProc": false,
+      "va": "0x4637",
+      "size": 48,
+      "insn_count": 24,
+      "cfg_hash": "4e43010c3a7c23f6"
+    },
+    {
+      "name": "CALENDAR_28",
+      "file": "ida:0x4667",
+      "line": 0,
+      "signature": "CALENDAR_28()",
+      "isWndProc": false,
+      "va": "0x4667",
+      "size": 204,
+      "insn_count": 80,
+      "cfg_hash": "65ce217eb05db89e"
+    },
+    {
+      "name": "CALENDAR_42",
+      "file": "ida:0x4734",
+      "line": 0,
+      "signature": "CALENDAR_42()",
+      "isWndProc": false,
+      "va": "0x4734",
+      "size": 51,
+      "insn_count": 28,
+      "cfg_hash": "3b2e25a07d24344b"
+    },
+    {
+      "name": "CALENDAR_148",
+      "file": "ida:0x4767",
+      "line": 0,
+      "signature": "CALENDAR_148()",
+      "isWndProc": false,
+      "va": "0x4767",
+      "size": 73,
+      "insn_count": 36,
+      "cfg_hash": "5c8b5bed79bc69b2"
+    },
+    {
+      "name": "CALENDAR_82",
+      "file": "ida:0x47b0",
+      "line": 0,
+      "signature": "CALENDAR_82()",
+      "isWndProc": false,
+      "va": "0x47b0",
+      "size": 56,
+      "insn_count": 29,
+      "cfg_hash": "67547f66bcf75aa5"
+    },
+    {
+      "name": "CALENDAR_84",
+      "file": "ida:0x47e8",
+      "line": 0,
+      "signature": "CALENDAR_84()",
+      "isWndProc": false,
+      "va": "0x47e8",
+      "size": 42,
+      "insn_count": 22,
+      "cfg_hash": "0b7135cb0013073d"
+    },
+    {
+      "name": "CALENDAR_110",
+      "file": "ida:0x4812",
+      "line": 0,
+      "signature": "CALENDAR_110()",
+      "isWndProc": false,
+      "va": "0x4812",
+      "size": 44,
+      "insn_count": 23,
+      "cfg_hash": "51e05f06328105fd"
+    },
+    {
+      "name": "CALENDAR_85",
+      "file": "ida:0x483e",
+      "line": 0,
+      "signature": "CALENDAR_85()",
+      "isWndProc": false,
+      "va": "0x483e",
+      "size": 39,
+      "insn_count": 22,
+      "cfg_hash": "3e5abbe2e9c9815a"
+    },
+    {
+      "name": "sub_4865",
+      "file": "ida:0x4865",
+      "line": 0,
+      "signature": "sub_4865()",
+      "isWndProc": false,
+      "va": "0x4865",
+      "size": 183,
+      "insn_count": 81,
+      "cfg_hash": "4b7500301e571203"
+    },
+    {
+      "name": "sub_491C",
+      "file": "ida:0x491c",
+      "line": 0,
+      "signature": "sub_491C()",
+      "isWndProc": false,
+      "va": "0x491c",
+      "size": 54,
+      "insn_count": 30,
+      "cfg_hash": "fdb561bc14932b45"
+    },
+    {
+      "name": "CALENDAR_87",
+      "file": "ida:0x4952",
+      "line": 0,
+      "signature": "CALENDAR_87()",
+      "isWndProc": false,
+      "va": "0x4952",
+      "size": 55,
+      "insn_count": 30,
+      "cfg_hash": "be5a934b89dd3eaf"
+    },
+    {
+      "name": "CALENDAR_86",
+      "file": "ida:0x498a",
+      "line": 0,
+      "signature": "CALENDAR_86()",
+      "isWndProc": false,
+      "va": "0x498a",
+      "size": 185,
+      "insn_count": 74,
+      "cfg_hash": "ba44bdbd253b5a49"
+    },
+    {
+      "name": "CALENDAR_43",
+      "file": "ida:0x4a43",
+      "line": 0,
+      "signature": "CALENDAR_43()",
+      "isWndProc": false,
+      "va": "0x4a43",
+      "size": 390,
+      "insn_count": 156,
+      "cfg_hash": "257131ed47b0dad3"
+    },
+    {
+      "name": "CALENDAR_144",
+      "file": "ida:0x4bc9",
+      "line": 0,
+      "signature": "CALENDAR_144()",
+      "isWndProc": false,
+      "va": "0x4bc9",
+      "size": 57,
+      "insn_count": 29,
+      "cfg_hash": "a7c329164b968ed6"
+    },
+    {
+      "name": "CALENDAR_145",
+      "file": "ida:0x4c02",
+      "line": 0,
+      "signature": "CALENDAR_145()",
+      "isWndProc": false,
+      "va": "0x4c02",
+      "size": 92,
+      "insn_count": 43,
+      "cfg_hash": "43cd8b9931324ed7"
+    },
+    {
+      "name": "CALENDAR_146",
+      "file": "ida:0x4c5e",
+      "line": 0,
+      "signature": "CALENDAR_146()",
+      "isWndProc": false,
+      "va": "0x4c5e",
+      "size": 152,
+      "insn_count": 69,
+      "cfg_hash": "51c088dae9d94978"
+    },
+    {
+      "name": "CALENDAR_81",
+      "file": "ida:0x4cf6",
+      "line": 0,
+      "signature": "CALENDAR_81()",
+      "isWndProc": false,
+      "va": "0x4cf6",
+      "size": 35,
+      "insn_count": 23,
+      "cfg_hash": "5dff34ec77c7063c"
+    },
+    {
+      "name": "CALENDAR_89",
+      "file": "ida:0x4d19",
+      "line": 0,
+      "signature": "CALENDAR_89()",
+      "isWndProc": false,
+      "va": "0x4d19",
+      "size": 27,
+      "insn_count": 17,
+      "cfg_hash": "d6aec53e72da041a"
+    },
+    {
+      "name": "CALENDAR_78",
+      "file": "ida:0x4d34",
+      "line": 0,
+      "signature": "CALENDAR_78()",
+      "isWndProc": false,
+      "va": "0x4d34",
+      "size": 27,
+      "insn_count": 17,
+      "cfg_hash": "d6aec53e72da041a"
+    },
+    {
+      "name": "CALENDAR_95",
+      "file": "ida:0x4d4f",
+      "line": 0,
+      "signature": "CALENDAR_95()",
+      "isWndProc": false,
+      "va": "0x4d4f",
+      "size": 35,
+      "insn_count": 18,
+      "cfg_hash": "78314325afb038af"
+    },
+    {
+      "name": "CALENDAR_94",
+      "file": "ida:0x4d72",
+      "line": 0,
+      "signature": "CALENDAR_94()",
+      "isWndProc": false,
+      "va": "0x4d72",
+      "size": 35,
+      "insn_count": 18,
+      "cfg_hash": "78314325afb038af"
+    },
+    {
+      "name": "CALENDAR_88",
+      "file": "ida:0x4d95",
+      "line": 0,
+      "signature": "CALENDAR_88()",
+      "isWndProc": false,
+      "va": "0x4d95",
+      "size": 32,
+      "insn_count": 18,
+      "cfg_hash": "9293474be48b00e4"
+    },
+    {
+      "name": "CALENDAR_116",
+      "file": "ida:0x4db5",
+      "line": 0,
+      "signature": "CALENDAR_116()",
+      "isWndProc": false,
+      "va": "0x4db5",
+      "size": 207,
+      "insn_count": 94,
+      "cfg_hash": "cd379bfaae24e5b6"
+    },
+    {
+      "name": "CALENDAR_72",
+      "file": "ida:0x4e84",
+      "line": 0,
+      "signature": "CALENDAR_72()",
+      "isWndProc": false,
+      "va": "0x4e84",
+      "size": 60,
+      "insn_count": 32,
+      "cfg_hash": "bc796c3f26b46a59"
+    },
+    {
+      "name": "CALENDAR_35",
+      "file": "ida:0x4ec0",
+      "line": 0,
+      "signature": "CALENDAR_35()",
+      "isWndProc": false,
+      "va": "0x4ec0",
+      "size": 284,
+      "insn_count": 117,
+      "cfg_hash": "6d116696d7fa4fe6"
+    },
+    {
+      "name": "sub_4FDC",
+      "file": "ida:0x4fdc",
+      "line": 0,
+      "signature": "sub_4FDC()",
+      "isWndProc": false,
+      "va": "0x4fdc",
+      "size": 122,
+      "insn_count": 51,
+      "cfg_hash": "9a228e0d0a4446e2"
+    },
+    {
+      "name": "FNREMOVE",
+      "file": "ida:0x5056",
+      "line": 0,
+      "signature": "FNREMOVE()",
+      "isWndProc": false,
+      "va": "0x5056",
+      "size": 154,
+      "insn_count": 64,
+      "cfg_hash": "2cb669563a8529a5"
+    },
+    {
+      "name": "CALENDAR_149",
+      "file": "ida:0x50f0",
+      "line": 0,
+      "signature": "CALENDAR_149()",
+      "isWndProc": false,
+      "va": "0x50f0",
+      "size": 210,
+      "insn_count": 89,
+      "cfg_hash": "514f4efbc9b8d940"
+    },
+    {
+      "name": "CALENDAR_104",
+      "file": "ida:0x51c2",
+      "line": 0,
+      "signature": "CALENDAR_104()",
+      "isWndProc": false,
+      "va": "0x51c2",
+      "size": 172,
+      "insn_count": 76,
+      "cfg_hash": "729f34d6ce4274b7"
+    },
+    {
+      "name": "CALENDAR_133",
+      "file": "ida:0x526e",
+      "line": 0,
+      "signature": "CALENDAR_133()",
+      "isWndProc": false,
+      "va": "0x526e",
+      "size": 50,
+      "insn_count": 25,
+      "cfg_hash": "a88e77837b15c7bf"
+    },
+    {
+      "name": "CALENDAR_128",
+      "file": "ida:0x52a0",
+      "line": 0,
+      "signature": "CALENDAR_128()",
+      "isWndProc": false,
+      "va": "0x52a0",
+      "size": 34,
+      "insn_count": 18,
+      "cfg_hash": "4f48c9239b22ddd8"
+    },
+    {
+      "name": "CALENDAR_54",
+      "file": "ida:0x52c2",
+      "line": 0,
+      "signature": "CALENDAR_54()",
+      "isWndProc": false,
+      "va": "0x52c2",
+      "size": 1290,
+      "insn_count": 462,
+      "cfg_hash": "e4dc331347b26f9d"
+    },
+    {
+      "name": "CALENDAR_117",
+      "file": "ida:0x57cc",
+      "line": 0,
+      "signature": "CALENDAR_117()",
+      "isWndProc": false,
+      "va": "0x57cc",
+      "size": 66,
+      "insn_count": 29,
+      "cfg_hash": "3d39c9a7f280c829"
+    },
+    {
+      "name": "FNSAVEAS",
+      "file": "ida:0x580e",
+      "line": 0,
+      "signature": "FNSAVEAS()",
+      "isWndProc": false,
+      "va": "0x580e",
+      "size": 809,
+      "insn_count": 330,
+      "cfg_hash": "3b0fc191bc0b3c7c"
+    },
+    {
+      "name": "FNPAGESETUP",
+      "file": "ida:0x5b37",
+      "line": 0,
+      "signature": "FNPAGESETUP()",
+      "isWndProc": false,
+      "va": "0x5b37",
+      "size": 293,
+      "insn_count": 121,
+      "cfg_hash": "1cbd73d446106358"
+    },
+    {
+      "name": "sub_5C5C",
+      "file": "ida:0x5c5c",
+      "line": 0,
+      "signature": "sub_5C5C()",
+      "isWndProc": false,
+      "va": "0x5c5c",
+      "size": 130,
+      "insn_count": 54,
+      "cfg_hash": "6399c9c7e6a51428"
+    },
+    {
+      "name": "FNDATE",
+      "file": "ida:0x5cde",
+      "line": 0,
+      "signature": "FNDATE()",
+      "isWndProc": false,
+      "va": "0x5cde",
+      "size": 202,
+      "insn_count": 87,
+      "cfg_hash": "18c21a4e6ba85c43"
+    },
+    {
+      "name": "FNCONTROLS",
+      "file": "ida:0x5da8",
+      "line": 0,
+      "signature": "FNCONTROLS()",
+      "isWndProc": false,
+      "va": "0x5da8",
+      "size": 260,
+      "insn_count": 106,
+      "cfg_hash": "12dfd18e7010f63a"
+    },
+    {
+      "name": "FNSPECIALTIME",
+      "file": "ida:0x5eac",
+      "line": 0,
+      "signature": "FNSPECIALTIME()",
+      "isWndProc": false,
+      "va": "0x5eac",
+      "size": 544,
+      "insn_count": 212,
+      "cfg_hash": "379c13e13df69a29"
+    },
+    {
+      "name": "FNDAYSETTINGS",
+      "file": "ida:0x60cc",
+      "line": 0,
+      "signature": "FNDAYSETTINGS()",
+      "isWndProc": false,
+      "va": "0x60cc",
+      "size": 414,
+      "insn_count": 149,
+      "cfg_hash": "93531ab0628ad855"
+    },
+    {
+      "name": "FNMARKDAY",
+      "file": "ida:0x626a",
+      "line": 0,
+      "signature": "FNMARKDAY()",
+      "isWndProc": false,
+      "va": "0x626a",
+      "size": 312,
+      "insn_count": 116,
+      "cfg_hash": "4bd9253c449b7fb0"
+    },
+    {
+      "name": "FNABOUT",
+      "file": "ida:0x63a2",
+      "line": 0,
+      "signature": "FNABOUT()",
+      "isWndProc": true,
+      "va": "0x63a2",
+      "size": 63,
+      "insn_count": 30,
+      "cfg_hash": "2a995f3d95e4de5e"
+    },
+    {
+      "name": "CALENDAR_90",
+      "file": "ida:0x63e1",
+      "line": 0,
+      "signature": "CALENDAR_90()",
+      "isWndProc": false,
+      "va": "0x63e1",
+      "size": 74,
+      "insn_count": 35,
+      "cfg_hash": "3e1d6ab2d64ddbd2"
+    },
+    {
+      "name": "sub_642B",
+      "file": "ida:0x642b",
+      "line": 0,
+      "signature": "sub_642B()",
+      "isWndProc": false,
+      "va": "0x642b",
+      "size": 97,
+      "insn_count": 51,
+      "cfg_hash": "bb6b0176e670e742"
+    },
+    {
+      "name": "CALENDAR_164",
+      "file": "ida:0x648c",
+      "line": 0,
+      "signature": "CALENDAR_164()",
+      "isWndProc": false,
+      "va": "0x648c",
+      "size": 124,
+      "insn_count": 52,
+      "cfg_hash": "2f70f819811fd09a"
+    },
+    {
+      "name": "sub_6508",
+      "file": "ida:0x6508",
+      "line": 0,
+      "signature": "sub_6508()",
+      "isWndProc": false,
+      "va": "0x6508",
+      "size": 73,
+      "insn_count": 34,
+      "cfg_hash": "739b8e615f096f8e"
+    },
+    {
+      "name": "CALENDAR_40",
+      "file": "ida:0x6551",
+      "line": 0,
+      "signature": "CALENDAR_40()",
+      "isWndProc": false,
+      "va": "0x6551",
+      "size": 141,
+      "insn_count": 61,
+      "cfg_hash": "cdcf3b806643d8cf"
+    },
+    {
+      "name": "CALENDAR_132",
+      "file": "ida:0x65de",
+      "line": 0,
+      "signature": "CALENDAR_132()",
+      "isWndProc": false,
+      "va": "0x65de",
+      "size": 55,
+      "insn_count": 26,
+      "cfg_hash": "0bf373c9c1b64758"
+    },
+    {
+      "name": "sub_6615",
+      "file": "ida:0x6615",
+      "line": 0,
+      "signature": "sub_6615()",
+      "isWndProc": false,
+      "va": "0x6615",
+      "size": 181,
+      "insn_count": 71,
+      "cfg_hash": "023083b4aaebe7bf"
+    },
+    {
+      "name": "CALENDAR_97",
+      "file": "ida:0x66ca",
+      "line": 0,
+      "signature": "CALENDAR_97()",
+      "isWndProc": false,
+      "va": "0x66ca",
+      "size": 139,
+      "insn_count": 57,
+      "cfg_hash": "6bdb577aa35d3a1b"
+    },
+    {
+      "name": "CALENDAR_140",
+      "file": "ida:0x6756",
+      "line": 0,
+      "signature": "CALENDAR_140()",
+      "isWndProc": false,
+      "va": "0x6756",
+      "size": 46,
+      "insn_count": 24,
+      "cfg_hash": "522e60cd0abdc247"
+    },
+    {
+      "name": "CALENDAR_70",
+      "file": "ida:0x6784",
+      "line": 0,
+      "signature": "CALENDAR_70()",
+      "isWndProc": false,
+      "va": "0x6784",
+      "size": 158,
+      "insn_count": 71,
+      "cfg_hash": "96915a4d0c79a1a9"
+    },
+    {
+      "name": "CALENDAR_119",
+      "file": "ida:0x6822",
+      "line": 0,
+      "signature": "CALENDAR_119()",
+      "isWndProc": false,
+      "va": "0x6822",
+      "size": 162,
+      "insn_count": 71,
+      "cfg_hash": "12a6f0c71ee7475d"
+    },
+    {
+      "name": "CALENDAR_93",
+      "file": "ida:0x68c4",
+      "line": 0,
+      "signature": "CALENDAR_93()",
+      "isWndProc": false,
+      "va": "0x68c4",
+      "size": 119,
+      "insn_count": 55,
+      "cfg_hash": "95955acdb8184ca8"
+    },
+    {
+      "name": "CALENDAR_77",
+      "file": "ida:0x693b",
+      "line": 0,
+      "signature": "CALENDAR_77()",
+      "isWndProc": false,
+      "va": "0x693b",
+      "size": 109,
+      "insn_count": 50,
+      "cfg_hash": "da7267ba93d56172"
+    },
+    {
+      "name": "CALENDAR_125",
+      "file": "ida:0x69a8",
+      "line": 0,
+      "signature": "CALENDAR_125()",
+      "isWndProc": false,
+      "va": "0x69a8",
+      "size": 88,
+      "insn_count": 44,
+      "cfg_hash": "1eef4f144869e5da"
+    },
+    {
+      "name": "CALENDAR_69",
+      "file": "ida:0x6a00",
+      "line": 0,
+      "signature": "CALENDAR_69()",
+      "isWndProc": false,
+      "va": "0x6a00",
+      "size": 28,
+      "insn_count": 16,
+      "cfg_hash": "58a3c1d6945de753"
+    },
+    {
+      "name": "CALENDAR_68",
+      "file": "ida:0x6a1c",
+      "line": 0,
+      "signature": "CALENDAR_68()",
+      "isWndProc": false,
+      "va": "0x6a1c",
+      "size": 28,
+      "insn_count": 16,
+      "cfg_hash": "58a3c1d6945de753"
+    },
+    {
+      "name": "CALENDAR_129",
+      "file": "ida:0x6a38",
+      "line": 0,
+      "signature": "CALENDAR_129()",
+      "isWndProc": false,
+      "va": "0x6a38",
+      "size": 63,
+      "insn_count": 32,
+      "cfg_hash": "d24e72b30bb21c7a"
+    },
+    {
+      "name": "CALENDAR_38",
+      "file": "ida:0x6a77",
+      "line": 0,
+      "signature": "CALENDAR_38()",
+      "isWndProc": false,
+      "va": "0x6a77",
+      "size": 41,
+      "insn_count": 20,
+      "cfg_hash": "c227d3026fed9eb0"
+    },
+    {
+      "name": "CALENDAR_131",
+      "file": "ida:0x6aa0",
+      "line": 0,
+      "signature": "CALENDAR_131()",
+      "isWndProc": false,
+      "va": "0x6aa0",
+      "size": 101,
+      "insn_count": 48,
+      "cfg_hash": "5dc7e9162ddff628"
+    },
+    {
+      "name": "sub_6B05",
+      "file": "ida:0x6b05",
+      "line": 0,
+      "signature": "sub_6B05()",
+      "isWndProc": false,
+      "va": "0x6b05",
+      "size": 143,
+      "insn_count": 60,
+      "cfg_hash": "1fe27de4748463b4"
+    },
+    {
+      "name": "CALENDAR_134",
+      "file": "ida:0x6b94",
+      "line": 0,
+      "signature": "CALENDAR_134()",
+      "isWndProc": false,
+      "va": "0x6b94",
+      "size": 206,
+      "insn_count": 80,
+      "cfg_hash": "c152cad6895e16cf"
+    },
+    {
+      "name": "CALENDAR_135",
+      "file": "ida:0x6c62",
+      "line": 0,
+      "signature": "CALENDAR_135()",
+      "isWndProc": false,
+      "va": "0x6c62",
+      "size": 229,
+      "insn_count": 89,
+      "cfg_hash": "cf62c0dd29a886c1"
+    },
+    {
+      "name": "CALENDAR_76",
+      "file": "ida:0x6d47",
+      "line": 0,
+      "signature": "CALENDAR_76()",
+      "isWndProc": false,
+      "va": "0x6d47",
+      "size": 525,
+      "insn_count": 175,
+      "cfg_hash": "c69a7c31cb7f8b00"
+    },
+    {
+      "name": "sub_6F54",
+      "file": "ida:0x6f54",
+      "line": 0,
+      "signature": "sub_6F54()",
+      "isWndProc": false,
+      "va": "0x6f54",
+      "size": 254,
+      "insn_count": 108,
+      "cfg_hash": "196bab342ae35ad0"
+    },
+    {
+      "name": "CALENDAR_107",
+      "file": "ida:0x7052",
+      "line": 0,
+      "signature": "CALENDAR_107()",
+      "isWndProc": false,
+      "va": "0x7052",
+      "size": 657,
+      "insn_count": 245,
+      "cfg_hash": "bf94f2226c744fc2"
+    },
+    {
+      "name": "sub_72E3",
+      "file": "ida:0x72e3",
+      "line": 0,
+      "signature": "sub_72E3()",
+      "isWndProc": false,
+      "va": "0x72e3",
+      "size": 135,
+      "insn_count": 54,
+      "cfg_hash": "3670954d3d3177df"
+    },
+    {
+      "name": "sub_736A",
+      "file": "ida:0x736a",
+      "line": 0,
+      "signature": "sub_736A()",
+      "isWndProc": false,
+      "va": "0x736a",
+      "size": 58,
+      "insn_count": 27,
+      "cfg_hash": "338e5ffef3050271"
+    },
+    {
+      "name": "sub_73A4",
+      "file": "ida:0x73a4",
+      "line": 0,
+      "signature": "sub_73A4()",
+      "isWndProc": false,
+      "va": "0x73a4",
+      "size": 186,
+      "insn_count": 70,
+      "cfg_hash": "6897e6d8765d2a5e"
+    },
+    {
+      "name": "sub_745E",
+      "file": "ida:0x745e",
+      "line": 0,
+      "signature": "sub_745E()",
+      "isWndProc": false,
+      "va": "0x745e",
+      "size": 64,
+      "insn_count": 31,
+      "cfg_hash": "497e90bf9e183674"
+    },
+    {
+      "name": "sub_749E",
+      "file": "ida:0x749e",
+      "line": 0,
+      "signature": "sub_749E()",
+      "isWndProc": false,
+      "va": "0x749e",
+      "size": 334,
+      "insn_count": 155,
+      "cfg_hash": "642cecc2b898fcff"
+    },
+    {
+      "name": "CALENDAR_123",
+      "file": "ida:0x75ec",
+      "line": 0,
+      "signature": "CALENDAR_123()",
+      "isWndProc": false,
+      "va": "0x75ec",
+      "size": 64,
+      "insn_count": 30,
+      "cfg_hash": "52f709f7cdc3f35e"
+    },
+    {
+      "name": "CALENDAR_124",
+      "file": "ida:0x762c",
+      "line": 0,
+      "signature": "CALENDAR_124()",
+      "isWndProc": false,
+      "va": "0x762c",
+      "size": 76,
+      "insn_count": 38,
+      "cfg_hash": "2186d02a525c44d3"
+    },
+    {
+      "name": "CALENDAR_122",
+      "file": "ida:0x7678",
+      "line": 0,
+      "signature": "CALENDAR_122()",
+      "isWndProc": false,
+      "va": "0x7678",
+      "size": 68,
+      "insn_count": 33,
+      "cfg_hash": "c63d5752668268c0"
+    },
+    {
+      "name": "sub_76BC",
+      "file": "ida:0x76bc",
+      "line": 0,
+      "signature": "sub_76BC()",
+      "isWndProc": false,
+      "va": "0x76bc",
+      "size": 127,
+      "insn_count": 54,
+      "cfg_hash": "acacc454c1369b52"
+    },
+    {
+      "name": "CALENDAR_120",
+      "file": "ida:0x773b",
+      "line": 0,
+      "signature": "CALENDAR_120()",
+      "isWndProc": false,
+      "va": "0x773b",
+      "size": 45,
+      "insn_count": 24,
+      "cfg_hash": "842e931977c79688"
+    },
+    {
+      "name": "CALENDAR_109",
+      "file": "ida:0x7768",
+      "line": 0,
+      "signature": "CALENDAR_109()",
+      "isWndProc": false,
+      "va": "0x7768",
+      "size": 173,
+      "insn_count": 58,
+      "cfg_hash": "05d02452dd5667c1"
+    },
+    {
+      "name": "CALENDAR_108",
+      "file": "ida:0x7815",
+      "line": 0,
+      "signature": "CALENDAR_108()",
+      "isWndProc": false,
+      "va": "0x7815",
+      "size": 165,
+      "insn_count": 72,
+      "cfg_hash": "0204320e093c7f6e"
+    },
+    {
+      "name": "CALENDAR_163",
+      "file": "ida:0x78ba",
+      "line": 0,
+      "signature": "CALENDAR_163()",
+      "isWndProc": false,
+      "va": "0x78ba",
+      "size": 634,
+      "insn_count": 248,
+      "cfg_hash": "22a1caf782d835c8"
+    },
+    {
+      "name": "CALENDAR_58",
+      "file": "ida:0x7b34",
+      "line": 0,
+      "signature": "CALENDAR_58()",
+      "isWndProc": false,
+      "va": "0x7b34",
+      "size": 80,
+      "insn_count": 35,
+      "cfg_hash": "944182d3c63edf97"
+    },
+    {
+      "name": "CALENDAR_99",
+      "file": "ida:0x7b84",
+      "line": 0,
+      "signature": "CALENDAR_99()",
+      "isWndProc": false,
+      "va": "0x7b84",
+      "size": 503,
+      "insn_count": 189,
+      "cfg_hash": "9808acb92dde8f2d"
+    },
+    {
+      "name": "CALENDAR_20",
+      "file": "ida:0x7d7b",
+      "line": 0,
+      "signature": "CALENDAR_20()",
+      "isWndProc": false,
+      "va": "0x7d7b",
+      "size": 121,
+      "insn_count": 49,
+      "cfg_hash": "ac8fb36b2c236edf"
+    },
+    {
+      "name": "FNACKALARMS",
+      "file": "ida:0x7df4",
+      "line": 0,
+      "signature": "FNACKALARMS()",
+      "isWndProc": false,
+      "va": "0x7df4",
+      "size": 124,
+      "insn_count": 53,
+      "cfg_hash": "f87747948c9881a9"
+    },
+    {
+      "name": "CALENDAR_18",
+      "file": "ida:0x7e70",
+      "line": 0,
+      "signature": "CALENDAR_18()",
+      "isWndProc": false,
+      "va": "0x7e70",
+      "size": 354,
+      "insn_count": 138,
+      "cfg_hash": "0340c57705fd19ff"
+    },
+    {
+      "name": "CALENDAR_126",
+      "file": "ida:0x7fd2",
+      "line": 0,
+      "signature": "CALENDAR_126()",
+      "isWndProc": false,
+      "va": "0x7fd2",
+      "size": 54,
+      "insn_count": 30,
+      "cfg_hash": "3a349a98294441ce"
+    },
+    {
+      "name": "CALENDAR_153",
+      "file": "ida:0x8008",
+      "line": 0,
+      "signature": "CALENDAR_153()",
+      "isWndProc": false,
+      "va": "0x8008",
+      "size": 62,
+      "insn_count": 28,
+      "cfg_hash": "53bc4db3288ad35b"
+    },
+    {
+      "name": "CALENDAR_19",
+      "file": "ida:0x8046",
+      "line": 0,
+      "signature": "CALENDAR_19()",
+      "isWndProc": false,
+      "va": "0x8046",
+      "size": 45,
+      "insn_count": 22,
+      "cfg_hash": "5a8ea1b56097eb85"
+    },
+    {
+      "name": "CALENDAR_112",
+      "file": "ida:0x8074",
+      "line": 0,
+      "signature": "CALENDAR_112()",
+      "isWndProc": false,
+      "va": "0x8074",
+      "size": 86,
+      "insn_count": 37,
+      "cfg_hash": "c448a56b24eb5657"
+    },
+    {
+      "name": "CALENDAR_111",
+      "file": "ida:0x80ca",
+      "line": 0,
+      "signature": "CALENDAR_111()",
+      "isWndProc": false,
+      "va": "0x80ca",
+      "size": 178,
+      "insn_count": 74,
+      "cfg_hash": "15b23f9063f00a59"
+    },
+    {
+      "name": "sub_817C",
+      "file": "ida:0x817c",
+      "line": 0,
+      "signature": "sub_817C()",
+      "isWndProc": false,
+      "va": "0x817c",
+      "size": 112,
+      "insn_count": 48,
+      "cfg_hash": "913d3275ff9ee99a"
+    },
+    {
+      "name": "CALENDAR_31",
+      "file": "ida:0x81ec",
+      "line": 0,
+      "signature": "CALENDAR_31()",
+      "isWndProc": false,
+      "va": "0x81ec",
+      "size": 2228,
+      "insn_count": 857,
+      "cfg_hash": "c6faccc859e57178"
+    },
+    {
+      "name": "sub_8AA0",
+      "file": "ida:0x8aa0",
+      "line": 0,
+      "signature": "sub_8AA0()",
+      "isWndProc": false,
+      "va": "0x8aa0",
+      "size": 66,
+      "insn_count": 35,
+      "cfg_hash": "6707d2dba4aa79e7"
+    },
+    {
+      "name": "sub_8AE2",
+      "file": "ida:0x8ae2",
+      "line": 0,
+      "signature": "sub_8AE2()",
+      "isWndProc": false,
+      "va": "0x8ae2",
+      "size": 97,
+      "insn_count": 46,
+      "cfg_hash": "e99741b0bb83de0a"
+    },
+    {
+      "name": "sub_8B43",
+      "file": "ida:0x8b43",
+      "line": 0,
+      "signature": "sub_8B43()",
+      "isWndProc": false,
+      "va": "0x8b43",
+      "size": 67,
+      "insn_count": 26,
+      "cfg_hash": "8e9c843ff46c64b0"
+    },
+    {
+      "name": "CALENDAR_39",
+      "file": "ida:0x8b86",
+      "line": 0,
+      "signature": "CALENDAR_39()",
+      "isWndProc": false,
+      "va": "0x8b86",
+      "size": 58,
+      "insn_count": 27,
+      "cfg_hash": "59842e627b1e54ca"
+    },
+    {
+      "name": "CALENDAR_127",
+      "file": "ida:0x8bc0",
+      "line": 0,
+      "signature": "CALENDAR_127()",
+      "isWndProc": false,
+      "va": "0x8bc0",
+      "size": 37,
+      "insn_count": 22,
+      "cfg_hash": "b02931429d829c86"
+    },
+    {
+      "name": "CALENDAR_130",
+      "file": "ida:0x8be5",
+      "line": 0,
+      "signature": "CALENDAR_130()",
+      "isWndProc": false,
+      "va": "0x8be5",
+      "size": 42,
+      "insn_count": 25,
+      "cfg_hash": "7a8707cdfe0c78f6"
+    },
+    {
+      "name": "CALENDAR_137",
+      "file": "ida:0x8c0f",
+      "line": 0,
+      "signature": "CALENDAR_137()",
+      "isWndProc": false,
+      "va": "0x8c0f",
+      "size": 29,
+      "insn_count": 20,
+      "cfg_hash": "905993b42f336596"
+    },
+    {
+      "name": "CALENDAR_139",
+      "file": "ida:0x8c2c",
+      "line": 0,
+      "signature": "CALENDAR_139()",
+      "isWndProc": false,
+      "va": "0x8c2c",
+      "size": 135,
+      "insn_count": 53,
+      "cfg_hash": "194408dde7813b46"
+    },
+    {
+      "name": "CDLGFNOPEN",
+      "file": "ida:0x8cb3",
+      "line": 0,
+      "signature": "CDLGFNOPEN()",
+      "isWndProc": false,
+      "va": "0x8cb3",
+      "size": 943,
+      "insn_count": 359,
+      "cfg_hash": "8ef8afebd2ccc5e1"
+    },
+    {
+      "name": "sub_9062",
+      "file": "ida:0x9062",
+      "line": 0,
+      "signature": "sub_9062()",
+      "isWndProc": false,
+      "va": "0x9062",
+      "size": 73,
+      "insn_count": 34,
+      "cfg_hash": "be6998a064008666"
+    },
+    {
+      "name": "sub_90AB",
+      "file": "ida:0x90ab",
+      "line": 0,
+      "signature": "sub_90AB()",
+      "isWndProc": false,
+      "va": "0x90ab",
+      "size": 218,
+      "insn_count": 94,
+      "cfg_hash": "ce0eba4c39f0237d"
+    },
+    {
+      "name": "CALENDAR_113",
+      "file": "ida:0x9185",
+      "line": 0,
+      "signature": "CALENDAR_113()",
+      "isWndProc": false,
+      "va": "0x9185",
+      "size": 56,
+      "insn_count": 30,
+      "cfg_hash": "eaf333637611f384"
+    },
+    {
+      "name": "sub_91BD",
+      "file": "ida:0x91bd",
+      "line": 0,
+      "signature": "sub_91BD()",
+      "isWndProc": false,
+      "va": "0x91bd",
+      "size": 51,
+      "insn_count": 28,
+      "cfg_hash": "44371fab5677d33b"
+    },
+    {
+      "name": "CALENDAR_62",
+      "file": "ida:0x923a",
+      "line": 0,
+      "signature": "CALENDAR_62()",
+      "isWndProc": false,
+      "va": "0x923a",
+      "size": 199,
+      "insn_count": 82,
+      "cfg_hash": "d38006933ca0ce2d"
+    },
+    {
+      "name": "CALENDAR_60",
+      "file": "ida:0x9301",
+      "line": 0,
+      "signature": "CALENDAR_60()",
+      "isWndProc": false,
+      "va": "0x9301",
+      "size": 172,
+      "insn_count": 74,
+      "cfg_hash": "183dc6157608b0f6"
+    },
+    {
+      "name": "CALENDAR_166",
+      "file": "ida:0x93ad",
+      "line": 0,
+      "signature": "CALENDAR_166()",
+      "isWndProc": false,
+      "va": "0x93ad",
+      "size": 79,
+      "insn_count": 42,
+      "cfg_hash": "36279317141e7d46"
+    },
+    {
+      "name": "CALENDAR_59",
+      "file": "ida:0x9400",
+      "line": 0,
+      "signature": "CALENDAR_59()",
+      "isWndProc": false,
+      "va": "0x9400",
+      "size": 245,
+      "insn_count": 98,
+      "cfg_hash": "2b93ba272c0888f0"
+    },
+    {
+      "name": "CALENDAR_66",
+      "file": "ida:0x94f5",
+      "line": 0,
+      "signature": "CALENDAR_66()",
+      "isWndProc": false,
+      "va": "0x94f5",
+      "size": 200,
+      "insn_count": 94,
+      "cfg_hash": "ec380ad9d91f33ef"
+    },
+    {
+      "name": "sub_95BD",
+      "file": "ida:0x95bd",
+      "line": 0,
+      "signature": "sub_95BD()",
+      "isWndProc": false,
+      "va": "0x95bd",
+      "size": 50,
+      "insn_count": 20,
+      "cfg_hash": "5ea96c10670a69d6"
+    },
+    {
+      "name": "sub_95EF",
+      "file": "ida:0x95ef",
+      "line": 0,
+      "signature": "sub_95EF()",
+      "isWndProc": false,
+      "va": "0x95ef",
+      "size": 117,
+      "insn_count": 56,
+      "cfg_hash": "b936e937de6655f7"
+    },
+    {
+      "name": "CALENDAR_167",
+      "file": "ida:0x9664",
+      "line": 0,
+      "signature": "CALENDAR_167()",
+      "isWndProc": false,
+      "va": "0x9664",
+      "size": 184,
+      "insn_count": 81,
+      "cfg_hash": "1a60fefa14bea5c7"
+    },
+    {
+      "name": "CALENDAR_55",
+      "file": "ida:0x9720",
+      "line": 0,
+      "signature": "CALENDAR_55()",
+      "isWndProc": false,
+      "va": "0x9720",
+      "size": 278,
+      "insn_count": 131,
+      "cfg_hash": "ec2223647bf7469c"
+    },
+    {
+      "name": "CALENDAR_160",
+      "file": "ida:0x9836",
+      "line": 0,
+      "signature": "CALENDAR_160()",
+      "isWndProc": false,
+      "va": "0x9836",
+      "size": 125,
+      "insn_count": 51,
+      "cfg_hash": "31962de5a6b22410"
+    },
+    {
+      "name": "sub_98B3",
+      "file": "ida:0x98b3",
+      "line": 0,
+      "signature": "sub_98B3()",
+      "isWndProc": false,
+      "va": "0x98b3",
+      "size": 64,
+      "insn_count": 29,
+      "cfg_hash": "31179ceb3e6d8051"
+    },
+    {
+      "name": "sub_98F3",
+      "file": "ida:0x98f3",
+      "line": 0,
+      "signature": "sub_98F3()",
+      "isWndProc": false,
+      "va": "0x98f3",
+      "size": 76,
+      "insn_count": 32,
+      "cfg_hash": "e200acd1f936fca1"
+    },
+    {
+      "name": "CALENDAR_171",
+      "file": "ida:0x9940",
+      "line": 0,
+      "signature": "CALENDAR_171()",
+      "isWndProc": false,
+      "va": "0x9940",
+      "size": 128,
+      "insn_count": 58,
+      "cfg_hash": "b2dfd243beda706b"
+    },
+    {
+      "name": "sub_99C0",
+      "file": "ida:0x99c0",
+      "line": 0,
+      "signature": "sub_99C0()",
+      "isWndProc": false,
+      "va": "0x99c0",
+      "size": 274,
+      "insn_count": 111,
+      "cfg_hash": "5f0b4dd81a420414"
+    },
+    {
+      "name": "CALENDAR_34",
+      "file": "ida:0x9ad2",
+      "line": 0,
+      "signature": "CALENDAR_34()",
+      "isWndProc": false,
+      "va": "0x9ad2",
+      "size": 334,
+      "insn_count": 127,
+      "cfg_hash": "b063281c2aa1ffc1"
+    },
+    {
+      "name": "CALENDAR_98",
+      "file": "ida:0x9c20",
+      "line": 0,
+      "signature": "CALENDAR_98()",
+      "isWndProc": false,
+      "va": "0x9c20",
+      "size": 175,
+      "insn_count": 70,
+      "cfg_hash": "8ab37ea881a27215"
+    },
+    {
+      "name": "CALENDAR_142",
+      "file": "ida:0x9ccf",
+      "line": 0,
+      "signature": "CALENDAR_142()",
+      "isWndProc": false,
+      "va": "0x9ccf",
+      "size": 44,
+      "insn_count": 21,
+      "cfg_hash": "e6c4899c1b27c84a"
+    },
+    {
+      "name": "CALENDAR_143",
+      "file": "ida:0x9cfb",
+      "line": 0,
+      "signature": "CALENDAR_143()",
+      "isWndProc": false,
+      "va": "0x9cfb",
+      "size": 68,
+      "insn_count": 36,
+      "cfg_hash": "7646151874b10979"
+    },
+    {
+      "name": "FNPRINT",
+      "file": "ida:0x9d40",
+      "line": 0,
+      "signature": "FNPRINT()",
+      "isWndProc": false,
+      "va": "0x9d40",
+      "size": 134,
+      "insn_count": 56,
+      "cfg_hash": "1b53222e4ed103a9"
+    },
+    {
+      "name": "CALENDAR_106",
+      "file": "ida:0x9dc6",
+      "line": 0,
+      "signature": "CALENDAR_106()",
+      "isWndProc": false,
+      "va": "0x9dc6",
+      "size": 753,
+      "insn_count": 287,
+      "cfg_hash": "ffd135d39a9ea82e"
+    },
+    {
+      "name": "sub_A0B7",
+      "file": "ida:0xa0b7",
+      "line": 0,
+      "signature": "sub_A0B7()",
+      "isWndProc": false,
+      "va": "0xa0b7",
+      "size": 131,
+      "insn_count": 55,
+      "cfg_hash": "78c2a82d46a9b917"
+    },
+    {
+      "name": "sub_A13A",
+      "file": "ida:0xa13a",
+      "line": 0,
+      "signature": "sub_A13A()",
+      "isWndProc": false,
+      "va": "0xa13a",
+      "size": 754,
+      "insn_count": 258,
+      "cfg_hash": "a36b7e64e5f21465"
+    },
+    {
+      "name": "sub_A42C",
+      "file": "ida:0xa42c",
+      "line": 0,
+      "signature": "sub_A42C()",
+      "isWndProc": false,
+      "va": "0xa42c",
+      "size": 108,
+      "insn_count": 46,
+      "cfg_hash": "b5479dd64f6c137e"
+    },
+    {
+      "name": "sub_A498",
+      "file": "ida:0xa498",
+      "line": 0,
+      "signature": "sub_A498()",
+      "isWndProc": false,
+      "va": "0xa498",
+      "size": 55,
+      "insn_count": 28,
+      "cfg_hash": "8236978d690320bc"
+    },
+    {
+      "name": "sub_A4CF",
+      "file": "ida:0xa4cf",
+      "line": 0,
+      "signature": "sub_A4CF()",
+      "isWndProc": false,
+      "va": "0xa4cf",
+      "size": 119,
+      "insn_count": 52,
+      "cfg_hash": "1c12ca0a1edf80c2"
+    },
+    {
+      "name": "sub_A546",
+      "file": "ida:0xa546",
+      "line": 0,
+      "signature": "sub_A546()",
+      "isWndProc": false,
+      "va": "0xa546",
+      "size": 161,
+      "insn_count": 59,
+      "cfg_hash": "db2542bf6a3f3105"
+    },
+    {
+      "name": "sub_A5E7",
+      "file": "ida:0xa5e7",
+      "line": 0,
+      "signature": "sub_A5E7()",
+      "isWndProc": false,
+      "va": "0xa5e7",
+      "size": 1030,
+      "insn_count": 371,
+      "cfg_hash": "dedbf7b5d8ea24ae"
+    },
+    {
+      "name": "sub_A9ED",
+      "file": "ida:0xa9ed",
+      "line": 0,
+      "signature": "sub_A9ED()",
+      "isWndProc": false,
+      "va": "0xa9ed",
+      "size": 73,
+      "insn_count": 37,
+      "cfg_hash": "d5d0d9dc9b9b946a"
+    },
+    {
+      "name": "sub_AA36",
+      "file": "ida:0xaa36",
+      "line": 0,
+      "signature": "sub_AA36()",
+      "isWndProc": false,
+      "va": "0xaa36",
+      "size": 234,
+      "insn_count": 96,
+      "cfg_hash": "65983ff33f8490bf"
+    },
+    {
+      "name": "sub_AB20",
+      "file": "ida:0xab20",
+      "line": 0,
+      "signature": "sub_AB20()",
+      "isWndProc": false,
+      "va": "0xab20",
+      "size": 71,
+      "insn_count": 33,
+      "cfg_hash": "1ba7aacea587caac"
+    },
+    {
+      "name": "FNPROCABORTPRINT",
+      "file": "ida:0xab67",
+      "line": 0,
+      "signature": "FNPROCABORTPRINT()",
+      "isWndProc": false,
+      "va": "0xab67",
+      "size": 110,
+      "insn_count": 50,
+      "cfg_hash": "c5d76b008d8ce8a0"
+    },
+    {
+      "name": "FNDLGABORTPRINT",
+      "file": "ida:0xabd5",
+      "line": 0,
+      "signature": "FNDLGABORTPRINT()",
+      "isWndProc": false,
+      "va": "0xabd5",
+      "size": 130,
+      "insn_count": 53,
+      "cfg_hash": "778b7c2370c7052a"
+    },
+    {
+      "name": "sub_AC57",
+      "file": "ida:0xac57",
+      "line": 0,
+      "signature": "sub_AC57()",
+      "isWndProc": false,
+      "va": "0xac57",
+      "size": 47,
+      "insn_count": 21,
+      "cfg_hash": "f7fafbe0a7e7c019"
+    },
+    {
+      "name": "sub_AC86",
+      "file": "ida:0xac86",
+      "line": 0,
+      "signature": "sub_AC86()",
+      "isWndProc": false,
+      "va": "0xac86",
+      "size": 83,
+      "insn_count": 34,
+      "cfg_hash": "e6b7af9b07fa12a2"
+    },
+    {
+      "name": "CALENDAR_56",
+      "file": "ida:0xacd9",
+      "line": 0,
+      "signature": "CALENDAR_56()",
+      "isWndProc": false,
+      "va": "0xacd9",
+      "size": 451,
+      "insn_count": 151,
+      "cfg_hash": "3922d69fa326009b"
+    },
+    {
+      "name": "CALENDAR_57",
+      "file": "ida:0xae9c",
+      "line": 0,
+      "signature": "CALENDAR_57()",
+      "isWndProc": false,
+      "va": "0xae9c",
+      "size": 729,
+      "insn_count": 231,
+      "cfg_hash": "8013d82d7a2f6cea"
+    },
+    {
+      "name": "CALENDAR_114",
+      "file": "ida:0xb180",
+      "line": 0,
+      "signature": "CALENDAR_114()",
+      "isWndProc": false,
+      "va": "0xb180",
+      "size": 242,
+      "insn_count": 101,
+      "cfg_hash": "96da0e322d3b5f71"
+    },
+    {
+      "name": "CALENDAR_141",
+      "file": "ida:0xb272",
+      "line": 0,
+      "signature": "CALENDAR_141()",
+      "isWndProc": false,
+      "va": "0xb272",
+      "size": 87,
+      "insn_count": 47,
+      "cfg_hash": "6fd81b2e5cdf6d74"
+    },
+    {
+      "name": "CALENDAR_61",
+      "file": "ida:0xb2d0",
+      "line": 0,
+      "signature": "CALENDAR_61()",
+      "isWndProc": false,
+      "va": "0xb2d0",
+      "size": 272,
+      "insn_count": 119,
+      "cfg_hash": "e2d3c78b1e3f88de"
+    },
+    {
+      "name": "sub_B3E0",
+      "file": "ida:0xb3e0",
+      "line": 0,
+      "signature": "sub_B3E0()",
+      "isWndProc": false,
+      "va": "0xb3e0",
+      "size": 34,
+      "insn_count": 16,
+      "cfg_hash": "ef9923282eecba3b"
+    },
+    {
+      "name": "LOCALALLOC",
+      "file": "ida:0xc080",
+      "line": 0,
+      "signature": "LOCALALLOC()",
+      "isWndProc": false,
+      "va": "0xc080",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCALREALLOC",
+      "file": "ida:0xc081",
+      "line": 0,
+      "signature": "LOCALREALLOC()",
+      "isWndProc": false,
+      "va": "0xc081",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCALFREE",
+      "file": "ida:0xc082",
+      "line": 0,
+      "signature": "LOCALFREE()",
+      "isWndProc": false,
+      "va": "0xc082",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCALLOCK",
+      "file": "ida:0xc083",
+      "line": 0,
+      "signature": "LOCALLOCK()",
+      "isWndProc": false,
+      "va": "0xc083",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCALUNLOCK",
+      "file": "ida:0xc084",
+      "line": 0,
+      "signature": "LOCALUNLOCK()",
+      "isWndProc": false,
+      "va": "0xc084",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALALLOC",
+      "file": "ida:0xc085",
+      "line": 0,
+      "signature": "GLOBALALLOC()",
+      "isWndProc": false,
+      "va": "0xc085",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALREALLOC",
+      "file": "ida:0xc086",
+      "line": 0,
+      "signature": "GLOBALREALLOC()",
+      "isWndProc": false,
+      "va": "0xc086",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALFREE",
+      "file": "ida:0xc087",
+      "line": 0,
+      "signature": "GLOBALFREE()",
+      "isWndProc": false,
+      "va": "0xc087",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALLOCK",
+      "file": "ida:0xc088",
+      "line": 0,
+      "signature": "GLOBALLOCK()",
+      "isWndProc": false,
+      "va": "0xc088",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALUNLOCK",
+      "file": "ida:0xc089",
+      "line": 0,
+      "signature": "GLOBALUNLOCK()",
+      "isWndProc": false,
+      "va": "0xc089",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCKSEGMENT",
+      "file": "ida:0xc08a",
+      "line": 0,
+      "signature": "LOCKSEGMENT()",
+      "isWndProc": false,
+      "va": "0xc08a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "UNLOCKSEGMENT",
+      "file": "ida:0xc08b",
+      "line": 0,
+      "signature": "UNLOCKSEGMENT()",
+      "isWndProc": false,
+      "va": "0xc08b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "WAITEVENT",
+      "file": "ida:0xc08c",
+      "line": 0,
+      "signature": "WAITEVENT()",
+      "isWndProc": false,
+      "va": "0xc08c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETPROCADDRESS",
+      "file": "ida:0xc08d",
+      "line": 0,
+      "signature": "GETPROCADDRESS()",
+      "isWndProc": false,
+      "va": "0xc08d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MAKEPROCINSTANCE",
+      "file": "ida:0xc08e",
+      "line": 0,
+      "signature": "MAKEPROCINSTANCE()",
+      "isWndProc": false,
+      "va": "0xc08e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FREEPROCINSTANCE",
+      "file": "ida:0xc08f",
+      "line": 0,
+      "signature": "FREEPROCINSTANCE()",
+      "isWndProc": false,
+      "va": "0xc08f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETPROFILEINT",
+      "file": "ida:0xc090",
+      "line": 0,
+      "signature": "GETPROFILEINT()",
+      "isWndProc": false,
+      "va": "0xc090",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETPROFILESTRING",
+      "file": "ida:0xc091",
+      "line": 0,
+      "signature": "GETPROFILESTRING()",
+      "isWndProc": false,
+      "va": "0xc091",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FINDRESOURCE",
+      "file": "ida:0xc092",
+      "line": 0,
+      "signature": "FINDRESOURCE()",
+      "isWndProc": false,
+      "va": "0xc092",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADRESOURCE",
+      "file": "ida:0xc093",
+      "line": 0,
+      "signature": "LOADRESOURCE()",
+      "isWndProc": false,
+      "va": "0xc093",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "OPENFILE",
+      "file": "ida:0xc094",
+      "line": 0,
+      "signature": "OPENFILE()",
+      "isWndProc": false,
+      "va": "0xc094",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LCLOSE",
+      "file": "ida:0xc095",
+      "line": 0,
+      "signature": "_LCLOSE()",
+      "isWndProc": false,
+      "va": "0xc095",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LREAD",
+      "file": "ida:0xc096",
+      "line": 0,
+      "signature": "_LREAD()",
+      "isWndProc": false,
+      "va": "0xc096",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LCREAT",
+      "file": "ida:0xc097",
+      "line": 0,
+      "signature": "_LCREAT()",
+      "isWndProc": false,
+      "va": "0xc097",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LLSEEK",
+      "file": "ida:0xc098",
+      "line": 0,
+      "signature": "_LLSEEK()",
+      "isWndProc": false,
+      "va": "0xc098",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LOPEN",
+      "file": "ida:0xc099",
+      "line": 0,
+      "signature": "_LOPEN()",
+      "isWndProc": false,
+      "va": "0xc099",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LWRITE",
+      "file": "ida:0xc09a",
+      "line": 0,
+      "signature": "_LWRITE()",
+      "isWndProc": false,
+      "va": "0xc09a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRCPY",
+      "file": "ida:0xc09b",
+      "line": 0,
+      "signature": "LSTRCPY()",
+      "isWndProc": false,
+      "va": "0xc09b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRCAT",
+      "file": "ida:0xc09c",
+      "line": 0,
+      "signature": "LSTRCAT()",
+      "isWndProc": false,
+      "va": "0xc09c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRLEN",
+      "file": "ida:0xc09d",
+      "line": 0,
+      "signature": "LSTRLEN()",
+      "isWndProc": false,
+      "va": "0xc09d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INITTASK",
+      "file": "ida:0xc09e",
+      "line": 0,
+      "signature": "INITTASK()",
+      "isWndProc": false,
+      "va": "0xc09e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADLIBRARY",
+      "file": "ida:0xc09f",
+      "line": 0,
+      "signature": "LOADLIBRARY()",
+      "isWndProc": false,
+      "va": "0xc09f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FREELIBRARY",
+      "file": "ida:0xc0a0",
+      "line": 0,
+      "signature": "FREELIBRARY()",
+      "isWndProc": false,
+      "va": "0xc0a0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETTEMPFILENAME",
+      "file": "ida:0xc0a1",
+      "line": 0,
+      "signature": "GETTEMPFILENAME()",
+      "isWndProc": false,
+      "va": "0xc0a1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETBKCOLOR",
+      "file": "ida:0xc0b0",
+      "line": 0,
+      "signature": "SETBKCOLOR()",
+      "isWndProc": false,
+      "va": "0xc0b0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETBKMODE",
+      "file": "ida:0xc0b1",
+      "line": 0,
+      "signature": "SETBKMODE()",
+      "isWndProc": false,
+      "va": "0xc0b1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETTEXTCOLOR",
+      "file": "ida:0xc0b2",
+      "line": 0,
+      "signature": "SETTEXTCOLOR()",
+      "isWndProc": false,
+      "va": "0xc0b2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LINETO",
+      "file": "ida:0xc0b3",
+      "line": 0,
+      "signature": "LINETO()",
+      "isWndProc": false,
+      "va": "0xc0b3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MOVETO",
+      "file": "ida:0xc0b4",
+      "line": 0,
+      "signature": "MOVETO()",
+      "isWndProc": false,
+      "va": "0xc0b4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ELLIPSE",
+      "file": "ida:0xc0b5",
+      "line": 0,
+      "signature": "ELLIPSE()",
+      "isWndProc": false,
+      "va": "0xc0b5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "PATBLT",
+      "file": "ida:0xc0b6",
+      "line": 0,
+      "signature": "PATBLT()",
+      "isWndProc": false,
+      "va": "0xc0b6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "TEXTOUT",
+      "file": "ida:0xc0b7",
+      "line": 0,
+      "signature": "TEXTOUT()",
+      "isWndProc": false,
+      "va": "0xc0b7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "BITBLT",
+      "file": "ida:0xc0b8",
+      "line": 0,
+      "signature": "BITBLT()",
+      "isWndProc": false,
+      "va": "0xc0b8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ESCAPE",
+      "file": "ida:0xc0b9",
+      "line": 0,
+      "signature": "ESCAPE()",
+      "isWndProc": false,
+      "va": "0xc0b9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SELECTOBJECT",
+      "file": "ida:0xc0ba",
+      "line": 0,
+      "signature": "SELECTOBJECT()",
+      "isWndProc": false,
+      "va": "0xc0ba",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATECOMPATIBLEDC",
+      "file": "ida:0xc0bb",
+      "line": 0,
+      "signature": "CREATECOMPATIBLEDC()",
+      "isWndProc": false,
+      "va": "0xc0bb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATEDC",
+      "file": "ida:0xc0bc",
+      "line": 0,
+      "signature": "CREATEDC()",
+      "isWndProc": false,
+      "va": "0xc0bc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATESOLIDBRUSH",
+      "file": "ida:0xc0bd",
+      "line": 0,
+      "signature": "CREATESOLIDBRUSH()",
+      "isWndProc": false,
+      "va": "0xc0bd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DELETEDC",
+      "file": "ida:0xc0be",
+      "line": 0,
+      "signature": "DELETEDC()",
+      "isWndProc": false,
+      "va": "0xc0be",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DELETEOBJECT",
+      "file": "ida:0xc0bf",
+      "line": 0,
+      "signature": "DELETEOBJECT()",
+      "isWndProc": false,
+      "va": "0xc0bf",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDEVICECAPS",
+      "file": "ida:0xc0c0",
+      "line": 0,
+      "signature": "GETDEVICECAPS()",
+      "isWndProc": false,
+      "va": "0xc0c0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETOBJECT",
+      "file": "ida:0xc0c1",
+      "line": 0,
+      "signature": "GETOBJECT()",
+      "isWndProc": false,
+      "va": "0xc0c1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSTOCKOBJECT",
+      "file": "ida:0xc0c2",
+      "line": 0,
+      "signature": "GETSTOCKOBJECT()",
+      "isWndProc": false,
+      "va": "0xc0c2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETTEXTEXTENT",
+      "file": "ida:0xc0c3",
+      "line": 0,
+      "signature": "GETTEXTEXTENT()",
+      "isWndProc": false,
+      "va": "0xc0c3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETTEXTMETRICS",
+      "file": "ida:0xc0c4",
+      "line": 0,
+      "signature": "GETTEXTMETRICS()",
+      "isWndProc": false,
+      "va": "0xc0c4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "UNREALIZEOBJECT",
+      "file": "ida:0xc0c5",
+      "line": 0,
+      "signature": "UNREALIZEOBJECT()",
+      "isWndProc": false,
+      "va": "0xc0c5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MESSAGEBOX",
+      "file": "ida:0xc0d0",
+      "line": 0,
+      "signature": "MESSAGEBOX()",
+      "isWndProc": false,
+      "va": "0xc0d0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INITAPP",
+      "file": "ida:0xc0d1",
+      "line": 0,
+      "signature": "INITAPP()",
+      "isWndProc": false,
+      "va": "0xc0d1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "POSTQUITMESSAGE",
+      "file": "ida:0xc0d2",
+      "line": 0,
+      "signature": "POSTQUITMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc0d2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETTIMER",
+      "file": "ida:0xc0d3",
+      "line": 0,
+      "signature": "SETTIMER()",
+      "isWndProc": false,
+      "va": "0xc0d3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "KILLTIMER",
+      "file": "ida:0xc0d4",
+      "line": 0,
+      "signature": "KILLTIMER()",
+      "isWndProc": false,
+      "va": "0xc0d4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETFOCUS",
+      "file": "ida:0xc0d5",
+      "line": 0,
+      "signature": "SETFOCUS()",
+      "isWndProc": false,
+      "va": "0xc0d5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETFOCUS",
+      "file": "ida:0xc0d6",
+      "line": 0,
+      "signature": "GETFOCUS()",
+      "isWndProc": false,
+      "va": "0xc0d6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ISICONIC",
+      "file": "ida:0xc0d7",
+      "line": 0,
+      "signature": "ISICONIC()",
+      "isWndProc": false,
+      "va": "0xc0d7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETWINDOWRECT",
+      "file": "ida:0xc0d8",
+      "line": 0,
+      "signature": "GETWINDOWRECT()",
+      "isWndProc": false,
+      "va": "0xc0d8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETCLIENTRECT",
+      "file": "ida:0xc0d9",
+      "line": 0,
+      "signature": "GETCLIENTRECT()",
+      "isWndProc": false,
+      "va": "0xc0d9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENABLEWINDOW",
+      "file": "ida:0xc0da",
+      "line": 0,
+      "signature": "ENABLEWINDOW()",
+      "isWndProc": false,
+      "va": "0xc0da",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ISWINDOWENABLED",
+      "file": "ida:0xc0db",
+      "line": 0,
+      "signature": "ISWINDOWENABLED()",
+      "isWndProc": false,
+      "va": "0xc0db",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETWINDOWTEXT",
+      "file": "ida:0xc0dc",
+      "line": 0,
+      "signature": "GETWINDOWTEXT()",
+      "isWndProc": false,
+      "va": "0xc0dc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETWINDOWTEXT",
+      "file": "ida:0xc0dd",
+      "line": 0,
+      "signature": "SETWINDOWTEXT()",
+      "isWndProc": false,
+      "va": "0xc0dd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETWINDOWTEXTLENGTH",
+      "file": "ida:0xc0de",
+      "line": 0,
+      "signature": "GETWINDOWTEXTLENGTH()",
+      "isWndProc": false,
+      "va": "0xc0de",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "BEGINPAINT",
+      "file": "ida:0xc0df",
+      "line": 0,
+      "signature": "BEGINPAINT()",
+      "isWndProc": false,
+      "va": "0xc0df",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENDPAINT",
+      "file": "ida:0xc0e0",
+      "line": 0,
+      "signature": "ENDPAINT()",
+      "isWndProc": false,
+      "va": "0xc0e0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATEWINDOW",
+      "file": "ida:0xc0e1",
+      "line": 0,
+      "signature": "CREATEWINDOW()",
+      "isWndProc": false,
+      "va": "0xc0e1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SHOWWINDOW",
+      "file": "ida:0xc0e2",
+      "line": 0,
+      "signature": "SHOWWINDOW()",
+      "isWndProc": false,
+      "va": "0xc0e2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "BEAR51",
+      "file": "ida:0xc0e3",
+      "line": 0,
+      "signature": "BEAR51()",
+      "isWndProc": false,
+      "va": "0xc0e3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANYPOPUP",
+      "file": "ida:0xc0e4",
+      "line": 0,
+      "signature": "ANYPOPUP()",
+      "isWndProc": false,
+      "va": "0xc0e4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DESTROYWINDOW",
+      "file": "ida:0xc0e5",
+      "line": 0,
+      "signature": "DESTROYWINDOW()",
+      "isWndProc": false,
+      "va": "0xc0e5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MOVEWINDOW",
+      "file": "ida:0xc0e6",
+      "line": 0,
+      "signature": "MOVEWINDOW()",
+      "isWndProc": false,
+      "va": "0xc0e6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "REGISTERCLASS",
+      "file": "ida:0xc0e7",
+      "line": 0,
+      "signature": "REGISTERCLASS()",
+      "isWndProc": false,
+      "va": "0xc0e7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETACTIVEWINDOW",
+      "file": "ida:0xc0e8",
+      "line": 0,
+      "signature": "GETACTIVEWINDOW()",
+      "isWndProc": false,
+      "va": "0xc0e8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SCROLLWINDOW",
+      "file": "ida:0xc0e9",
+      "line": 0,
+      "signature": "SCROLLWINDOW()",
+      "isWndProc": false,
+      "va": "0xc0e9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETSCROLLPOS",
+      "file": "ida:0xc0ea",
+      "line": 0,
+      "signature": "SETSCROLLPOS()",
+      "isWndProc": false,
+      "va": "0xc0ea",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSCROLLPOS",
+      "file": "ida:0xc0eb",
+      "line": 0,
+      "signature": "GETSCROLLPOS()",
+      "isWndProc": false,
+      "va": "0xc0eb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETSCROLLRANGE",
+      "file": "ida:0xc0ec",
+      "line": 0,
+      "signature": "SETSCROLLRANGE()",
+      "isWndProc": false,
+      "va": "0xc0ec",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSCROLLRANGE",
+      "file": "ida:0xc0ed",
+      "line": 0,
+      "signature": "GETSCROLLRANGE()",
+      "isWndProc": false,
+      "va": "0xc0ed",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDC",
+      "file": "ida:0xc0ee",
+      "line": 0,
+      "signature": "GETDC()",
+      "isWndProc": false,
+      "va": "0xc0ee",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "RELEASEDC",
+      "file": "ida:0xc0ef",
+      "line": 0,
+      "signature": "RELEASEDC()",
+      "isWndProc": false,
+      "va": "0xc0ef",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETCURSOR",
+      "file": "ida:0xc0f0",
+      "line": 0,
+      "signature": "SETCURSOR()",
+      "isWndProc": false,
+      "va": "0xc0f0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "OFFSETRECT",
+      "file": "ida:0xc0f1",
+      "line": 0,
+      "signature": "OFFSETRECT()",
+      "isWndProc": false,
+      "va": "0xc0f1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FILLRECT",
+      "file": "ida:0xc0f2",
+      "line": 0,
+      "signature": "FILLRECT()",
+      "isWndProc": false,
+      "va": "0xc0f2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INVERTRECT",
+      "file": "ida:0xc0f3",
+      "line": 0,
+      "signature": "INVERTRECT()",
+      "isWndProc": false,
+      "va": "0xc0f3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DRAWTEXT",
+      "file": "ida:0xc0f4",
+      "line": 0,
+      "signature": "DRAWTEXT()",
+      "isWndProc": false,
+      "va": "0xc0f4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DIALOGBOX",
+      "file": "ida:0xc0f5",
+      "line": 0,
+      "signature": "DIALOGBOX()",
+      "isWndProc": false,
+      "va": "0xc0f5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENDDIALOG",
+      "file": "ida:0xc0f6",
+      "line": 0,
+      "signature": "ENDDIALOG()",
+      "isWndProc": false,
+      "va": "0xc0f6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATEDIALOG",
+      "file": "ida:0xc0f7",
+      "line": 0,
+      "signature": "CREATEDIALOG()",
+      "isWndProc": false,
+      "va": "0xc0f7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ISDIALOGMESSAGE",
+      "file": "ida:0xc0f8",
+      "line": 0,
+      "signature": "ISDIALOGMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc0f8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDLGITEM",
+      "file": "ida:0xc0f9",
+      "line": 0,
+      "signature": "GETDLGITEM()",
+      "isWndProc": false,
+      "va": "0xc0f9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETDLGITEMTEXT",
+      "file": "ida:0xc0fa",
+      "line": 0,
+      "signature": "SETDLGITEMTEXT()",
+      "isWndProc": false,
+      "va": "0xc0fa",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDLGITEMTEXT",
+      "file": "ida:0xc0fb",
+      "line": 0,
+      "signature": "GETDLGITEMTEXT()",
+      "isWndProc": false,
+      "va": "0xc0fb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETDLGITEMINT",
+      "file": "ida:0xc0fc",
+      "line": 0,
+      "signature": "SETDLGITEMINT()",
+      "isWndProc": false,
+      "va": "0xc0fc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDLGITEMINT",
+      "file": "ida:0xc0fd",
+      "line": 0,
+      "signature": "GETDLGITEMINT()",
+      "isWndProc": false,
+      "va": "0xc0fd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CHECKRADIOBUTTON",
+      "file": "ida:0xc0fe",
+      "line": 0,
+      "signature": "CHECKRADIOBUTTON()",
+      "isWndProc": false,
+      "va": "0xc0fe",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CHECKDLGBUTTON",
+      "file": "ida:0xc0ff",
+      "line": 0,
+      "signature": "CHECKDLGBUTTON()",
+      "isWndProc": false,
+      "va": "0xc0ff",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ISDLGBUTTONCHECKED",
+      "file": "ida:0xc100",
+      "line": 0,
+      "signature": "ISDLGBUTTONCHECKED()",
+      "isWndProc": false,
+      "va": "0xc100",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DLGDIRSELECT",
+      "file": "ida:0xc101",
+      "line": 0,
+      "signature": "DLGDIRSELECT()",
+      "isWndProc": false,
+      "va": "0xc101",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DLGDIRLIST",
+      "file": "ida:0xc102",
+      "line": 0,
+      "signature": "DLGDIRLIST()",
+      "isWndProc": false,
+      "va": "0xc102",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SENDDLGITEMMESSAGE",
+      "file": "ida:0xc103",
+      "line": 0,
+      "signature": "SENDDLGITEMMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc103",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MESSAGEBEEP",
+      "file": "ida:0xc104",
+      "line": 0,
+      "signature": "MESSAGEBEEP()",
+      "isWndProc": false,
+      "va": "0xc104",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FLASHWINDOW",
+      "file": "ida:0xc105",
+      "line": 0,
+      "signature": "FLASHWINDOW()",
+      "isWndProc": false,
+      "va": "0xc105",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETKEYSTATE",
+      "file": "ida:0xc106",
+      "line": 0,
+      "signature": "GETKEYSTATE()",
+      "isWndProc": false,
+      "va": "0xc106",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DEFWINDOWPROC",
+      "file": "ida:0xc107",
+      "line": 0,
+      "signature": "DEFWINDOWPROC()",
+      "isWndProc": false,
+      "va": "0xc107",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETMESSAGE",
+      "file": "ida:0xc108",
+      "line": 0,
+      "signature": "GETMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc108",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "PEEKMESSAGE",
+      "file": "ida:0xc109",
+      "line": 0,
+      "signature": "PEEKMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc109",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "POSTMESSAGE",
+      "file": "ida:0xc10a",
+      "line": 0,
+      "signature": "POSTMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc10a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SENDMESSAGE",
+      "file": "ida:0xc10b",
+      "line": 0,
+      "signature": "SENDMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc10b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "TRANSLATEMESSAGE",
+      "file": "ida:0xc10c",
+      "line": 0,
+      "signature": "TRANSLATEMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc10c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DISPATCHMESSAGE",
+      "file": "ida:0xc10d",
+      "line": 0,
+      "signature": "DISPATCHMESSAGE()",
+      "isWndProc": false,
+      "va": "0xc10d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "UPDATEWINDOW",
+      "file": "ida:0xc10e",
+      "line": 0,
+      "signature": "UPDATEWINDOW()",
+      "isWndProc": false,
+      "va": "0xc10e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INVALIDATERECT",
+      "file": "ida:0xc10f",
+      "line": 0,
+      "signature": "INVALIDATERECT()",
+      "isWndProc": false,
+      "va": "0xc10f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETWINDOWWORD",
+      "file": "ida:0xc110",
+      "line": 0,
+      "signature": "GETWINDOWWORD()",
+      "isWndProc": false,
+      "va": "0xc110",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "OPENCLIPBOARD",
+      "file": "ida:0xc111",
+      "line": 0,
+      "signature": "OPENCLIPBOARD()",
+      "isWndProc": false,
+      "va": "0xc111",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CLOSECLIPBOARD",
+      "file": "ida:0xc112",
+      "line": 0,
+      "signature": "CLOSECLIPBOARD()",
+      "isWndProc": false,
+      "va": "0xc112",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENUMCLIPBOARDFORMATS",
+      "file": "ida:0xc113",
+      "line": 0,
+      "signature": "ENUMCLIPBOARDFORMATS()",
+      "isWndProc": false,
+      "va": "0xc113",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CHECKMENUITEM",
+      "file": "ida:0xc114",
+      "line": 0,
+      "signature": "CHECKMENUITEM()",
+      "isWndProc": false,
+      "va": "0xc114",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENABLEMENUITEM",
+      "file": "ida:0xc115",
+      "line": 0,
+      "signature": "ENABLEMENUITEM()",
+      "isWndProc": false,
+      "va": "0xc115",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSYSTEMMENU",
+      "file": "ida:0xc116",
+      "line": 0,
+      "signature": "GETSYSTEMMENU()",
+      "isWndProc": false,
+      "va": "0xc116",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETMENU",
+      "file": "ida:0xc117",
+      "line": 0,
+      "signature": "GETMENU()",
+      "isWndProc": false,
+      "va": "0xc117",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "HILITEMENUITEM",
+      "file": "ida:0xc118",
+      "line": 0,
+      "signature": "HILITEMENUITEM()",
+      "isWndProc": false,
+      "va": "0xc118",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATECARET",
+      "file": "ida:0xc119",
+      "line": 0,
+      "signature": "CREATECARET()",
+      "isWndProc": false,
+      "va": "0xc119",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DESTROYCARET",
+      "file": "ida:0xc11a",
+      "line": 0,
+      "signature": "DESTROYCARET()",
+      "isWndProc": false,
+      "va": "0xc11a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETCARETPOS",
+      "file": "ida:0xc11b",
+      "line": 0,
+      "signature": "SETCARETPOS()",
+      "isWndProc": false,
+      "va": "0xc11b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "HIDECARET",
+      "file": "ida:0xc11c",
+      "line": 0,
+      "signature": "HIDECARET()",
+      "isWndProc": false,
+      "va": "0xc11c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SHOWCARET",
+      "file": "ida:0xc11d",
+      "line": 0,
+      "signature": "SHOWCARET()",
+      "isWndProc": false,
+      "va": "0xc11d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "WINHELP",
+      "file": "ida:0xc11e",
+      "line": 0,
+      "signature": "WINHELP()",
+      "isWndProc": false,
+      "va": "0xc11e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADCURSOR",
+      "file": "ida:0xc11f",
+      "line": 0,
+      "signature": "LOADCURSOR()",
+      "isWndProc": false,
+      "va": "0xc11f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADICON",
+      "file": "ida:0xc120",
+      "line": 0,
+      "signature": "LOADICON()",
+      "isWndProc": false,
+      "va": "0xc120",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADBITMAP",
+      "file": "ida:0xc121",
+      "line": 0,
+      "signature": "LOADBITMAP()",
+      "isWndProc": false,
+      "va": "0xc121",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADSTRING",
+      "file": "ida:0xc122",
+      "line": 0,
+      "signature": "LOADSTRING()",
+      "isWndProc": false,
+      "va": "0xc122",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADACCELERATORS",
+      "file": "ida:0xc123",
+      "line": 0,
+      "signature": "LOADACCELERATORS()",
+      "isWndProc": false,
+      "va": "0xc123",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "TRANSLATEACCELERATOR",
+      "file": "ida:0xc124",
+      "line": 0,
+      "signature": "TRANSLATEACCELERATOR()",
+      "isWndProc": false,
+      "va": "0xc124",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSYSTEMMETRICS",
+      "file": "ida:0xc125",
+      "line": 0,
+      "signature": "GETSYSTEMMETRICS()",
+      "isWndProc": false,
+      "va": "0xc125",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSYSCOLOR",
+      "file": "ida:0xc126",
+      "line": 0,
+      "signature": "GETSYSCOLOR()",
+      "isWndProc": false,
+      "va": "0xc126",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETUPDATERECT",
+      "file": "ida:0xc127",
+      "line": 0,
+      "signature": "GETUPDATERECT()",
+      "isWndProc": false,
+      "va": "0xc127",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_WSPRINTF",
+      "file": "ida:0xc128",
+      "line": 0,
+      "signature": "_WSPRINTF()",
+      "isWndProc": false,
+      "va": "0xc128",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRCMP",
+      "file": "ida:0xc129",
+      "line": 0,
+      "signature": "LSTRCMP()",
+      "isWndProc": false,
+      "va": "0xc129",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSIUPPER",
+      "file": "ida:0xc12a",
+      "line": 0,
+      "signature": "ANSIUPPER()",
+      "isWndProc": false,
+      "va": "0xc12a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSINEXT",
+      "file": "ida:0xc12b",
+      "line": 0,
+      "signature": "ANSINEXT()",
+      "isWndProc": false,
+      "va": "0xc12b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSIPREV",
+      "file": "ida:0xc12c",
+      "line": 0,
+      "signature": "ANSIPREV()",
+      "isWndProc": false,
+      "va": "0xc12c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSITOOEM",
+      "file": "ida:0xc130",
+      "line": 0,
+      "signature": "ANSITOOEM()",
+      "isWndProc": false,
+      "va": "0xc130",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "OEMTOANSI",
+      "file": "ida:0xc131",
+      "line": 0,
+      "signature": "OEMTOANSI()",
+      "isWndProc": false,
+      "va": "0xc131",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    }
+  ],
+  "generatedAt": "2026-12-26T06:43:45.711Z"
+}

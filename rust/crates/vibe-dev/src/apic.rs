@@ -145,11 +145,9 @@ impl LocalApic {
 	pub fn reset(&mut self) {
 		let id = self.apic_id;
 		let assist = self.assist.take();
-		let cr8 = self.cr8;
 		*self = LocalApic::new(id);
 		// reset() in the TS leaves apicId and the attached page alone
 		self.assist = assist;
-		self.cr8 = cr8;
 	}
 
 	fn sync_assist_eoi(&mut self, ram: &mut [u8]) {
@@ -443,7 +441,10 @@ impl LocalApic {
 	pub fn write32(&mut self, ram: &mut [u8], offset: u32, v: u32) {
 		match offset & 0xFF0 {
 			0x020 => self.apic_id = (v >> 24) & 0xFF,
-			0x080 => self.tpr = v & 0xFF,
+			0x080 => {
+				self.tpr = v & 0xFF;
+				self.cr8 = ((v >> 4) & 0xF) as u8;
+			}
 			0x0B0 => {
 				if let Some(page) = self.assist.as_mut() {
 					page.disarm(ram, None);
@@ -563,6 +564,7 @@ impl LocalApic {
 	pub fn import(&mut self, v: &Value) {
 		self.apic_id = u32_of(v, "apicId", 0) & 0xFF;
 		self.tpr = u32_of(v, "tpr", 0) & 0xFF;
+		self.cr8 = ((self.tpr >> 4) & 0xF) as u8;
 		self.ldr = u32_of(v, "ldr", 0);
 		self.dfr = u32_of(v, "dfr", 0xFFFF_FFFF);
 		self.svr = u32_of(v, "svr", 0xFF);
@@ -999,5 +1001,46 @@ mod tests {
 		ioapic.raise_irq(10);
 		assert_eq!(ioapic.delivered.len(), 1);
 		assert_eq!(ioapic.delivered[0].vector, 0x51);
+	}
+
+	#[test]
+	fn tpr_and_cr8_stay_synced_for_masking() {
+		let mut lapic = LocalApic::new(0);
+		let mut ram = [0u8; 64];
+		lapic.svr = 0x1FF;
+		lapic.raise_vector(0x55, false);
+		assert_eq!(lapic.pending_vector(&mut ram), 0x55);
+
+		// 32-bit Windows MMIO TPR write masks vectors <= class 5.
+		lapic.write32(&mut ram, 0x080, 0x50);
+		assert_eq!(lapic.tpr, 0x50);
+		assert_eq!(lapic.cr8, 5);
+		assert_eq!(lapic.pending_vector(&mut ram), -1);
+		assert_eq!(lapic.read32(0x0A0), 0x50);
+
+		// Raising vector 0x65 passes class 5.
+		lapic.raise_vector(0x65, false);
+		assert_eq!(lapic.pending_vector(&mut ram), 0x65);
+
+		// Lowering TPR via MMIO unmasks vector 0x55 again.
+		lapic.write32(&mut ram, 0x080, 0x40);
+		assert_eq!(lapic.cr8, 4);
+		assert_eq!(lapic.pending_vector(&mut ram), 0x65);
+
+		// Writing CR8 updates TPR and masks both 0x55 and 0x65.
+		lapic.set_tpr_from_cr8(7);
+		assert_eq!(lapic.tpr, 0x70);
+		assert_eq!(lapic.cr8, 7);
+		assert_eq!(lapic.pending_vector(&mut ram), -1);
+
+		// Snapshot import syncs cr8 from tpr.
+		lapic.import(&json!({ "svr": 0x1FF, "tpr": 0x30 }));
+		assert_eq!(lapic.tpr, 0x30);
+		assert_eq!(lapic.cr8, 3);
+
+		// Reset clears both tpr and cr8.
+		lapic.reset();
+		assert_eq!(lapic.tpr, 0);
+		assert_eq!(lapic.cr8, 0);
 	}
 }

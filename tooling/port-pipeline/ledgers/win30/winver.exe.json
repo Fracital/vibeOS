@@ -1,0 +1,265 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "winver.exe",
+  "guestPath": "WINDOWS/WINVER.EXE",
+  "size": 8704,
+  "sha256": "94880a214962e2d8f8309a2f1ba4ae084db99e72353757f712e47943f690da91",
+  "sourcePacks": [
+    "winfile.vpack.br",
+    "winver.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 0.6,
+  "entryEa": "0x194",
+  "segments": [
+    {
+      "name": "cseg01",
+      "start": "0x0",
+      "end": "0x210",
+      "bitness": 0
+    },
+    {
+      "name": "dseg02",
+      "start": "0x210",
+      "end": "0x340",
+      "bitness": 0
+    },
+    {
+      "name": "KERNEL",
+      "start": "0x340",
+      "end": "0x347",
+      "bitness": 0
+    },
+    {
+      "name": "USER",
+      "start": "0x350",
+      "end": "0x356",
+      "bitness": 0
+    }
+  ],
+  "entries": [
+    {
+      "ordinal": 2,
+      "va": "0x10",
+      "name": "APPDLGPROC"
+    },
+    {
+      "ordinal": 404,
+      "va": "0x194",
+      "name": "start"
+    }
+  ],
+  "summary": {
+    "functions": 17,
+    "idaCfgFunctions": 17,
+    "instructions": 158,
+    "segments": 4,
+    "wndProcs": 1,
+    "importedDlls": 2,
+    "exports": 0
+  },
+  "imports": [
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    }
+  ],
+  "exports": [],
+  "functions": [
+    {
+      "name": "APPDLGPROC",
+      "file": "ida:0x10",
+      "line": 0,
+      "signature": "APPDLGPROC()",
+      "isWndProc": true,
+      "va": "0x10",
+      "size": 70,
+      "insn_count": 33,
+      "cfg_hash": "30600cd4cd1f9539"
+    },
+    {
+      "name": "sub_56",
+      "file": "ida:0x56",
+      "line": 0,
+      "signature": "sub_56()",
+      "isWndProc": false,
+      "va": "0x56",
+      "size": 195,
+      "insn_count": 74,
+      "cfg_hash": "484f50a34e4ca4ab"
+    },
+    {
+      "name": "sub_11A",
+      "file": "ida:0x11a",
+      "line": 0,
+      "signature": "sub_11A()",
+      "isWndProc": false,
+      "va": "0x11a",
+      "size": 3,
+      "insn_count": 2,
+      "cfg_hash": "d03b12cc8130f802"
+    },
+    {
+      "name": "start",
+      "file": "ida:0x194",
+      "line": 0,
+      "signature": "start()",
+      "isWndProc": false,
+      "va": "0x194",
+      "size": 116,
+      "insn_count": 36,
+      "cfg_hash": "d556f071ab8a0028"
+    },
+    {
+      "name": "GETVERSION",
+      "file": "ida:0x340",
+      "line": 0,
+      "signature": "GETVERSION()",
+      "isWndProc": false,
+      "va": "0x340",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCKSEGMENT",
+      "file": "ida:0x341",
+      "line": 0,
+      "signature": "LOCKSEGMENT()",
+      "isWndProc": false,
+      "va": "0x341",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "UNLOCKSEGMENT",
+      "file": "ida:0x342",
+      "line": 0,
+      "signature": "UNLOCKSEGMENT()",
+      "isWndProc": false,
+      "va": "0x342",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "WAITEVENT",
+      "file": "ida:0x343",
+      "line": 0,
+      "signature": "WAITEVENT()",
+      "isWndProc": false,
+      "va": "0x343",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MAKEPROCINSTANCE",
+      "file": "ida:0x344",
+      "line": 0,
+      "signature": "MAKEPROCINSTANCE()",
+      "isWndProc": false,
+      "va": "0x344",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INITTASK",
+      "file": "ida:0x345",
+      "line": 0,
+      "signature": "INITTASK()",
+      "isWndProc": false,
+      "va": "0x345",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETWINFLAGS",
+      "file": "ida:0x346",
+      "line": 0,
+      "signature": "GETWINFLAGS()",
+      "isWndProc": false,
+      "va": "0x346",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INITAPP",
+      "file": "ida:0x350",
+      "line": 0,
+      "signature": "INITAPP()",
+      "isWndProc": false,
+      "va": "0x350",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DIALOGBOX",
+      "file": "ida:0x351",
+      "line": 0,
+      "signature": "DIALOGBOX()",
+      "isWndProc": false,
+      "va": "0x351",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENDDIALOG",
+      "file": "ida:0x352",
+      "line": 0,
+      "signature": "ENDDIALOG()",
+      "isWndProc": false,
+      "va": "0x352",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETDLGITEMTEXT",
+      "file": "ida:0x353",
+      "line": 0,
+      "signature": "SETDLGITEMTEXT()",
+      "isWndProc": false,
+      "va": "0x353",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSYSTEMMETRICS",
+      "file": "ida:0x354",
+      "line": 0,
+      "signature": "GETSYSTEMMETRICS()",
+      "isWndProc": false,
+      "va": "0x354",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_WSPRINTF",
+      "file": "ida:0x355",
+      "line": 0,
+      "signature": "_WSPRINTF()",
+      "isWndProc": false,
+      "va": "0x355",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    }
+  ],
+  "generatedAt": "2026-12-26T06:43:45.758Z"
+}

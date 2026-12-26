@@ -2,9 +2,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process;
 use vibe_exe2c::cfg::{cfg64_to_cfg32, discover_cfg_64, seed_from_ida_json, CfgOptions64};
-use vibe_exe2c::compile::{compile_c_to_wasm, CLANG_FLAGS, WASM_LD_FLAGS, WASM_OPT_FLAGS};
-use vibe_exe2c::lift::lift_program_to_c;
-use vibe_exe2c::lift::lift_program_to_c_64;
+use vibe_exe2c::compile::{
+    compile_c_to_wasm, compile_split_c_to_wasm, CLANG_FLAGS, CLANG_SPLIT_FLAGS, WASM_LD_FLAGS,
+    WASM_LD_SPLIT_FLAGS, WASM_OPT_FLAGS, WASM_OPT_SPLIT_FLAGS,
+};
+use vibe_exe2c::lift::{
+    lift_program_to_c, lift_program_to_c_64, lift_program_to_c_64_split, lift_program_to_c_split,
+};
 use vibe_exe2c::pe_loader::LoadedPe;
 
 fn parse_hex_u32(s: &str) -> Result<u32, String> {
@@ -31,6 +35,7 @@ fn usage() {
            --max-insns <N>           Max decoded instructions (default: 100000)\n\
            --unlimited               Remove default func/insn/block CFG limits\n\
            --ida-json <path>         Optional IDA oracle JSON path (functions/hot_pcs/jump_tables)\n\
+           --split-funcs <N>         Split lifted C99 into N-func translation units + parallel clang\n\
            --no-compile              Only emit C99 (skip clang/wasm-ld/wasm-opt)\n\
            --no-baseline             Skip redundant -O0 raw.o/raw.wasm baseline compile\n\
            --keep-intermediates      Keep .raw.o/.raw.wasm/.lto.o/.lto.wasm files"
@@ -55,6 +60,7 @@ fn main() {
     let mut max_insns: usize = 100_000;
     let mut unlimited = false;
     let mut ida_json: Option<PathBuf> = None;
+    let mut split_funcs: Option<usize> = None;
     let mut no_compile = false;
     let mut no_baseline = false;
     let mut keep_intermediates = false;
@@ -119,6 +125,22 @@ fn main() {
                     process::exit(1);
                 }
                 ida_json = Some(PathBuf::from(&args[i]));
+            }
+            "--split-funcs" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("error: missing value for --split-funcs");
+                    process::exit(1);
+                }
+                let n: usize = args[i].parse().unwrap_or_else(|e| {
+                    eprintln!("error: invalid --split-funcs: {}", e);
+                    process::exit(1);
+                });
+                if n == 0 {
+                    eprintln!("error: --split-funcs must be >= 1");
+                    process::exit(1);
+                }
+                split_funcs = Some(n);
             }
             "--no-compile" => no_compile = true,
             "--no-baseline" => no_baseline = true,
@@ -197,20 +219,71 @@ fn main() {
     let cfg_ms = t_cfg.elapsed().as_secs_f64() * 1000.0;
 
     let machine = pe64.machine;
+    let mut split_compile_inputs: Option<(PathBuf, Vec<PathBuf>)> = None;
     let mut manifest = if machine == 0x8664 {
         let t_lift = std::time::Instant::now();
-        let lifted = lift_program_to_c_64(&pe64, &cfg64);
+        let (c_bytes, c_lines, lifted_insns, fallback_insns, fallback_mnemonics, c_display) =
+            if let Some(n) = split_funcs {
+                let split = lift_program_to_c_64_split(&pe64, &cfg64, n);
+                let split_dir = c_path.with_extension("split");
+                std::fs::create_dir_all(&split_dir).unwrap_or_else(|e| {
+                    eprintln!("error: failed to create {}: {}", split_dir.display(), e);
+                    process::exit(1);
+                });
+                let hdr_path = split_dir.join("common.h");
+                std::fs::write(&hdr_path, &split.header).unwrap_or_else(|e| {
+                    eprintln!("error: failed to write {}: {}", hdr_path.display(), e);
+                    process::exit(1);
+                });
+                let mut total_bytes = split.header.len();
+                let mut c_files = Vec::with_capacity(split.chunks.len() + 1);
+                for (name, src) in &split.chunks {
+                    let p = split_dir.join(name);
+                    std::fs::write(&p, src).unwrap_or_else(|e| {
+                        eprintln!("error: failed to write {}: {}", p.display(), e);
+                        process::exit(1);
+                    });
+                    total_bytes += src.len();
+                    c_files.push(p);
+                }
+                let disp_path = split_dir.join("dispatch.c");
+                std::fs::write(&disp_path, &split.dispatch_c).unwrap_or_else(|e| {
+                    eprintln!("error: failed to write {}: {}", disp_path.display(), e);
+                    process::exit(1);
+                });
+                total_bytes += split.dispatch_c.len();
+                c_files.push(disp_path);
+                let display = format!("{} ({} TUs)", split_dir.display(), c_files.len());
+                split_compile_inputs = Some((split_dir, c_files));
+                (
+                    total_bytes,
+                    split.stats.c_lines,
+                    split.stats.lifted_insns,
+                    split.stats.fallback_insns,
+                    split.stats.fallback_mnemonics,
+                    display,
+                )
+            } else {
+                let lifted = lift_program_to_c_64(&pe64, &cfg64);
+                if let Some(parent) = c_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                std::fs::write(&c_path, &lifted.c_source).unwrap_or_else(|e| {
+                    eprintln!("error: failed to write {}: {}", c_path.display(), e);
+                    process::exit(1);
+                });
+                (
+                    lifted.c_source.len(),
+                    lifted.stats.c_lines,
+                    lifted.stats.lifted_insns,
+                    lifted.stats.fallback_insns,
+                    lifted.stats.fallback_mnemonics,
+                    c_path.display().to_string(),
+                )
+            };
         let lift_ms = t_lift.elapsed().as_secs_f64() * 1000.0;
-
-        if let Some(parent) = c_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-        std::fs::write(&c_path, &lifted.c_source).unwrap_or_else(|e| {
-            eprintln!("error: failed to write {}: {}", c_path.display(), e);
-            process::exit(1);
-        });
 
         println!(
             "vibe-exe2c: {} (machine=0x{:04X}, image_base=0x{:016X}, entry_va=0x{:016X}, total_iat={})",
@@ -225,16 +298,16 @@ fn main() {
             cfg64.functions.len(),
             cfg64.total_blocks,
             cfg64.total_insns,
-            lifted.stats.lifted_insns,
-            lifted.stats.fallback_insns,
+            lifted_insns,
+            fallback_insns,
             cfg64.used_thunks.len(),
             cfg64.truncated_by_limit
         );
         println!(
             "  c99: {} ({} bytes, {} lines) load={:.1}ms cfg={:.1}ms lift={:.1}ms",
-            c_path.display(),
-            lifted.c_source.len(),
-            lifted.stats.c_lines,
+            c_display,
+            c_bytes,
+            c_lines,
             load_ms,
             cfg_ms,
             lift_ms
@@ -253,15 +326,17 @@ fn main() {
             "lifted_funcs": cfg64.functions.keys().map(|v| format!("0x{:016X}", v)).collect::<Vec<_>>(),
             "blocks": cfg64.total_blocks,
             "insns": cfg64.total_insns,
-            "lifted_insns": lifted.stats.lifted_insns,
-            "fallback_insns": lifted.stats.fallback_insns,
-            "fallback_mnemonics": lifted.stats.fallback_mnemonics,
+            "lifted_insns": lifted_insns,
+            "fallback_insns": fallback_insns,
+            "fallback_mnemonics": fallback_mnemonics,
             "truncated_by_limit": cfg64.truncated_by_limit,
             "unlimited": unlimited,
+            "split_funcs": split_funcs,
+            "tu_count": split_compile_inputs.as_ref().map(|(_, v)| v.len()).unwrap_or(1),
             "ida_json": ida_json.as_ref().map(|p| p.display().to_string()),
-            "c_path": c_path.display().to_string(),
-            "c_bytes": lifted.c_source.len(),
-            "c_lines": lifted.stats.c_lines,
+            "c_path": c_display,
+            "c_bytes": c_bytes,
+            "c_lines": c_lines,
             "thunks": cfg64.used_thunks.values().map(|t| serde_json::json!({
                 "thunk_id": t.thunk_id,
                 "iat_va": format!("0x{:016X}", t.iat_va),
@@ -285,18 +360,68 @@ fn main() {
         let cfg = cfg64_to_cfg32(cfg64);
 
         let t_lift = std::time::Instant::now();
-        let lifted = lift_program_to_c(&pe, &cfg);
+        let (c_bytes, c_lines, lifted_insns, fallback_insns, fallback_mnemonics, c_display) =
+            if let Some(n) = split_funcs {
+                let split = lift_program_to_c_split(&pe, &cfg, n);
+                let split_dir = c_path.with_extension("split");
+                std::fs::create_dir_all(&split_dir).unwrap_or_else(|e| {
+                    eprintln!("error: failed to create {}: {}", split_dir.display(), e);
+                    process::exit(1);
+                });
+                let hdr_path = split_dir.join("common.h");
+                std::fs::write(&hdr_path, &split.header).unwrap_or_else(|e| {
+                    eprintln!("error: failed to write {}: {}", hdr_path.display(), e);
+                    process::exit(1);
+                });
+                let mut total_bytes = split.header.len();
+                let mut c_files = Vec::with_capacity(split.chunks.len() + 1);
+                for (name, src) in &split.chunks {
+                    let p = split_dir.join(name);
+                    std::fs::write(&p, src).unwrap_or_else(|e| {
+                        eprintln!("error: failed to write {}: {}", p.display(), e);
+                        process::exit(1);
+                    });
+                    total_bytes += src.len();
+                    c_files.push(p);
+                }
+                let disp_path = split_dir.join("dispatch.c");
+                std::fs::write(&disp_path, &split.dispatch_c).unwrap_or_else(|e| {
+                    eprintln!("error: failed to write {}: {}", disp_path.display(), e);
+                    process::exit(1);
+                });
+                total_bytes += split.dispatch_c.len();
+                c_files.push(disp_path);
+                let display = format!("{} ({} TUs)", split_dir.display(), c_files.len());
+                split_compile_inputs = Some((split_dir, c_files));
+                (
+                    total_bytes,
+                    split.stats.c_lines,
+                    split.stats.lifted_insns,
+                    split.stats.fallback_insns,
+                    split.stats.fallback_mnemonics,
+                    display,
+                )
+            } else {
+                let lifted = lift_program_to_c(&pe, &cfg);
+                if let Some(parent) = c_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                std::fs::write(&c_path, &lifted.c_source).unwrap_or_else(|e| {
+                    eprintln!("error: failed to write {}: {}", c_path.display(), e);
+                    process::exit(1);
+                });
+                (
+                    lifted.c_source.len(),
+                    lifted.stats.c_lines,
+                    lifted.stats.lifted_insns,
+                    lifted.stats.fallback_insns,
+                    lifted.stats.fallback_mnemonics,
+                    c_path.display().to_string(),
+                )
+            };
         let lift_ms = t_lift.elapsed().as_secs_f64() * 1000.0;
-
-        if let Some(parent) = c_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-        }
-        std::fs::write(&c_path, &lifted.c_source).unwrap_or_else(|e| {
-            eprintln!("error: failed to write {}: {}", c_path.display(), e);
-            process::exit(1);
-        });
 
         println!(
             "vibe-exe2c: {} (image_base=0x{:08X}, entry_va=0x{:08X}, total_iat={})",
@@ -310,16 +435,16 @@ fn main() {
             cfg.functions.len(),
             cfg.total_blocks,
             cfg.total_insns,
-            lifted.stats.lifted_insns,
-            lifted.stats.fallback_insns,
+            lifted_insns,
+            fallback_insns,
             cfg.used_thunks.len(),
             cfg.truncated_by_limit
         );
         println!(
             "  c99: {} ({} bytes, {} lines) load={:.1}ms cfg={:.1}ms lift={:.1}ms",
-            c_path.display(),
-            lifted.c_source.len(),
-            lifted.stats.c_lines,
+            c_display,
+            c_bytes,
+            c_lines,
             load_ms,
             cfg_ms,
             lift_ms
@@ -338,15 +463,17 @@ fn main() {
             "lifted_funcs": cfg.functions.keys().map(|v| format!("0x{:08X}", v)).collect::<Vec<_>>(),
             "blocks": cfg.total_blocks,
             "insns": cfg.total_insns,
-            "lifted_insns": lifted.stats.lifted_insns,
-            "fallback_insns": lifted.stats.fallback_insns,
-            "fallback_mnemonics": lifted.stats.fallback_mnemonics,
+            "lifted_insns": lifted_insns,
+            "fallback_insns": fallback_insns,
+            "fallback_mnemonics": fallback_mnemonics,
             "truncated_by_limit": cfg.truncated_by_limit,
             "unlimited": unlimited,
+            "split_funcs": split_funcs,
+            "tu_count": split_compile_inputs.as_ref().map(|(_, v)| v.len()).unwrap_or(1),
             "ida_json": ida_json.as_ref().map(|p| p.display().to_string()),
-            "c_path": c_path.display().to_string(),
-            "c_bytes": lifted.c_source.len(),
-            "c_lines": lifted.stats.c_lines,
+            "c_path": c_display,
+            "c_bytes": c_bytes,
+            "c_lines": c_lines,
             "thunks": cfg.used_thunks.values().map(|t| serde_json::json!({
                 "thunk_id": t.thunk_id,
                 "iat_va": format!("0x{:08X}", t.iat_va),
@@ -359,7 +486,17 @@ fn main() {
     };
 
     if !no_compile {
-        match compile_c_to_wasm(&c_path, &wasm_path, keep_intermediates, no_baseline) {
+        let compile_res = if let Some((ref split_dir, ref c_files)) = split_compile_inputs {
+            compile_split_c_to_wasm(split_dir, c_files, &wasm_path, keep_intermediates)
+        } else {
+            compile_c_to_wasm(&c_path, &wasm_path, keep_intermediates, no_baseline)
+        };
+        let (c_flags, ld_flags, opt_flags) = if split_compile_inputs.is_some() {
+            (CLANG_SPLIT_FLAGS, WASM_LD_SPLIT_FLAGS, WASM_OPT_SPLIT_FLAGS)
+        } else {
+            (CLANG_FLAGS, WASM_LD_FLAGS, WASM_OPT_FLAGS)
+        };
+        match compile_res {
             Ok(rep) => {
                 println!(
                     "  wasm: {} raw={}B lto={}B opt={}B clang={:.1}ms ld={:.1}ms opt={:.1}ms total={:.1}ms",
@@ -375,12 +512,13 @@ fn main() {
                 manifest["compile"] = serde_json::json!({
                     "wasm_path": wasm_path.display().to_string(),
                     "no_baseline": no_baseline,
+                    "split_funcs": split_funcs,
                     "clang": rep.clang_path,
-                    "clang_flags": CLANG_FLAGS,
+                    "clang_flags": c_flags,
                     "wasm_ld": rep.wasm_ld_path,
-                    "wasm_ld_flags": WASM_LD_FLAGS,
+                    "wasm_ld_flags": ld_flags,
                     "wasm_opt": rep.wasm_opt_path,
-                    "wasm_opt_flags": WASM_OPT_FLAGS,
+                    "wasm_opt_flags": opt_flags,
                     "raw_wasm_bytes": rep.raw_wasm_bytes,
                     "lto_wasm_bytes": rep.lto_wasm_bytes,
                     "opt_wasm_bytes": rep.opt_wasm_bytes,

@@ -16,6 +16,16 @@ export interface DriverWasmExports {
 		dstOff: number,
 		byteCount: number,
 	): void;
+	vgaBlitPlanar4Lut(
+		plane0Off: number,
+		plane1Off: number,
+		plane2Off: number,
+		plane3Off: number,
+		spreadOff: number,
+		pal2Off: number,
+		dstOff: number,
+		byteCount: number,
+	): void;
 	vgaBlitPal8(srcOff: number, palOff: number, dstOff: number, count: number): void;
 }
 
@@ -37,13 +47,17 @@ const OP = {
 	LOCAL_SET: 0x21,
 	LOCAL_TEE: 0x22,
 	I32_LOAD: 0x28,
+	I64_LOAD: 0x29,
 	I32_LOAD8_U: 0x2D,
 	I32_LOAD16_U: 0x2F,
 	I32_STORE: 0x36,
+	I64_STORE: 0x37,
 	I32_CONST: 0x41,
 	I32_LT_U: 0x49,
 	I32_LE_S: 0x4C,
+	I32_GE_S: 0x4E,
 	I32_ADD: 0x6A,
+	I32_SUB: 0x6B,
 	I32_AND: 0x71,
 	I32_OR: 0x72,
 	I32_SHL: 0x74,
@@ -446,29 +460,15 @@ function buildSvgaBlit24Body(): number[] {
 }
 
 // Kernel 3: vgaBlitPlanar4(plane0Off, plane1Off, plane2Off, plane3Off, palOff, dstOff, byteCount)
-// Extracts 8 pixels per byte across 4 EGA/VGA bitplanes and maps 4-bit colors via palOff[0..15].
+// Compact reference kernel: extracts 8 pixels per byte across 4 EGA/VGA bitplanes via palOff[0..15].
 function buildVgaBlitPlanar4Body(): number[] {
 	// Params: 0=p0, 1=p1, 2=p2, 3=p3, 4=palOff, 5=dst, 6=byteCount
-	// Locals: 7=b0, 8=b1, 9=b2, 10=b3, 11=end
+	// Locals: 7=b0, 8=b1, 9=b2, 10=b3, 11=end, 12=bit
 	const c: number[] = [];
 
 	emitGet(c, 6);
 	emitConst(c, 0);
 	c.push(OP.I32_LE_S, OP.IF, OP.BLOCK_VOID, OP.RETURN, OP.END);
-
-	// Emit bit extraction directly into byte-offset position k = 2 + plane (so colorIdx * 4 is ready).
-	const emitPlaneBit = (localIdx: number, bit: number, targetBit: number): void => {
-		emitGet(c, localIdx);
-		if (bit > targetBit) {
-			emitConst(c, bit - targetBit);
-			c.push(OP.I32_SHR_U);
-		} else if (bit < targetBit) {
-			emitConst(c, targetBit - bit);
-			c.push(OP.I32_SHL);
-		}
-		emitConst(c, 1 << targetBit);
-		c.push(OP.I32_AND);
-	};
 
 	// end = p0 + byteCount
 	emitGet(c, 0);
@@ -477,35 +477,112 @@ function buildVgaBlitPlanar4Body(): number[] {
 	emitSet(c, 11);
 
 	c.push(OP.LOOP, OP.BLOCK_VOID);
-	// Load 1 byte from each of the 4 planes
-	emitGet(c, 0);
-	emitMemOp(c, OP.I32_LOAD8_U, 0, 0);
-	emitSet(c, 7);
-	emitGet(c, 1);
-	emitMemOp(c, OP.I32_LOAD8_U, 0, 0);
-	emitSet(c, 8);
-	emitGet(c, 2);
-	emitMemOp(c, OP.I32_LOAD8_U, 0, 0);
-	emitSet(c, 9);
-	emitGet(c, 3);
-	emitMemOp(c, OP.I32_LOAD8_U, 0, 0);
-	emitSet(c, 10);
+	for (let p = 0; p < 4; p++) {
+		emitGet(c, p);
+		emitMemOp(c, OP.I32_LOAD8_U, 0, 0);
+		emitSet(c, 7 + p);
+	}
 
-	// Unroll all 8 bits (MSB bit 7 -> pixel 0, LSB bit 0 -> pixel 7)
-	for (let bit = 7; bit >= 0; bit--) {
-		const dstOff = (7 - bit) * 4;
-		emitGet(c, 5); // dst addr
-		emitGet(c, 4); // palOff
-		emitPlaneBit(7, bit, 2);
-		emitPlaneBit(8, bit, 3);
-		c.push(OP.I32_OR);
-		emitPlaneBit(9, bit, 4);
-		c.push(OP.I32_OR);
-		emitPlaneBit(10, bit, 5);
-		c.push(OP.I32_OR);
+	// Inner loop: bit = 7 down to 0
+	emitConst(c, 7);
+	emitSet(c, 12);
+	c.push(OP.LOOP, OP.BLOCK_VOID);
+	emitGet(c, 5); // dst addr
+	emitGet(c, 4); // palOff
+	for (let p = 0; p < 4; p++) {
+		emitGet(c, 7 + p);
+		emitGet(c, 12);
+		c.push(OP.I32_SHR_U);
+		emitConst(c, 1);
+		c.push(OP.I32_AND);
+		emitConst(c, p + 2);
+		c.push(OP.I32_SHL);
+		if (p > 0) c.push(OP.I32_OR);
+	}
+	c.push(OP.I32_ADD);
+	emitMemOp(c, OP.I32_LOAD, 2, 0);
+	emitMemOp(c, OP.I32_STORE, 2, 0);
+
+	emitGet(c, 5);
+	emitConst(c, 4);
+	c.push(OP.I32_ADD);
+	emitSet(c, 5);
+
+	emitGet(c, 12);
+	emitConst(c, 1);
+	c.push(OP.I32_SUB);
+	emitTee(c, 12);
+	emitConst(c, 0);
+	c.push(OP.I32_GE_S, OP.BR_IF, 0);
+	c.push(OP.END);
+
+	// Advance all 4 plane pointers by 1
+	for (let p = 0; p < 4; p++) {
+		emitGet(c, p);
+		emitConst(c, 1);
 		c.push(OP.I32_ADD);
+		emitSet(c, p);
+	}
+
+	emitGet(c, 0);
+	emitGet(c, 11);
+	c.push(OP.I32_LT_U, OP.BR_IF, 0);
+	c.push(OP.END);
+
+	return encodeFuncBody(6, c);
+}
+
+// Kernel 3b: vgaBlitPlanar4Lut(p0, p1, p2, p3, spreadOff, pal2Off, dst, byteCount)
+// Fast 2-pixel-at-a-time planar VGA blit using a 256-entry u32 SPREAD LUT and a
+// 256-entry u64 paired-color palette table (4x i64.load + 4x i64.store per 8 pixels).
+function buildVgaBlitPlanar4LutBody(): number[] {
+	// Params: 0=p0, 1=p1, 2=p2, 3=p3, 4=spreadOff, 5=pal2Off, 6=dst, 7=byteCount
+	// Locals: 8=w, 9=end
+	const c: number[] = [];
+
+	emitGet(c, 7);
+	emitConst(c, 0);
+	c.push(OP.I32_LE_S, OP.IF, OP.BLOCK_VOID, OP.RETURN, OP.END);
+
+	// end = p0 + byteCount
+	emitGet(c, 0);
+	emitGet(c, 7);
+	c.push(OP.I32_ADD);
+	emitSet(c, 9);
+
+	c.push(OP.LOOP, OP.BLOCK_VOID);
+	// w = spread[p0[0]] | (spread[p1[0]] << 1) | (spread[p2[0]] << 2) | (spread[p3[0]] << 3)
+	for (let p = 0; p < 4; p++) {
+		emitGet(c, 4);
+		emitGet(c, p);
+		emitMemOp(c, OP.I32_LOAD8_U, 0, 0);
+		emitConst(c, 2);
+		c.push(OP.I32_SHL, OP.I32_ADD);
 		emitMemOp(c, OP.I32_LOAD, 2, 0);
-		emitMemOp(c, OP.I32_STORE, 2, dstOff);
+		if (p > 0) {
+			emitConst(c, p);
+			c.push(OP.I32_SHL, OP.I32_OR);
+		}
+	}
+	emitSet(c, 8);
+
+	// Emit 4 pixel pairs via i64.load/i64.store (byte offset in pal2 = pairIdx << 3, mask 0x7F8)
+	for (let pair = 0; pair < 4; pair++) {
+		const shift = 21 - pair * 8; // 21, 13, 5, -3
+		emitGet(c, 6);
+		emitGet(c, 5);
+		emitGet(c, 8);
+		if (shift > 0) {
+			emitConst(c, shift);
+			c.push(OP.I32_SHR_U);
+		} else {
+			emitConst(c, -shift);
+			c.push(OP.I32_SHL);
+		}
+		emitConst(c, 0x7F8);
+		c.push(OP.I32_AND, OP.I32_ADD);
+		emitMemOp(c, OP.I64_LOAD, 3, 0);
+		emitMemOp(c, OP.I64_STORE, 3, pair * 8);
 	}
 
 	// Advance all 4 plane pointers by 1 and dst by 32 bytes (8 u32 pixels)
@@ -515,17 +592,17 @@ function buildVgaBlitPlanar4Body(): number[] {
 		c.push(OP.I32_ADD);
 		emitSet(c, p);
 	}
-	emitGet(c, 5);
+	emitGet(c, 6);
 	emitConst(c, 32);
 	c.push(OP.I32_ADD);
-	emitSet(c, 5);
+	emitSet(c, 6);
 
 	emitGet(c, 0);
-	emitGet(c, 11);
+	emitGet(c, 9);
 	c.push(OP.I32_LT_U, OP.BR_IF, 0);
 	c.push(OP.END);
 
-	return encodeFuncBody(5, c);
+	return encodeFuncBody(2, c);
 }
 
 // Kernel 4: vgaBlitPal8(srcOff, palOff, dstOff, count)
@@ -616,7 +693,7 @@ export function buildDriverWasmBytes(): Uint8Array {
 
 	// Section 1: Type section
 	const typeSec: number[] = [];
-	pushU32(typeSec, 3);
+	pushU32(typeSec, 4);
 	// Type 0: (i32, i32, i32) -> ()
 	typeSec.push(OP.FUNC_TYPE, 3, OP.TYPE_I32, OP.TYPE_I32, OP.TYPE_I32, 0);
 	// Type 1: (i32, i32, i32, i32, i32, i32, i32) -> ()
@@ -634,6 +711,20 @@ export function buildDriverWasmBytes(): Uint8Array {
 	);
 	// Type 2: (i32, i32, i32, i32) -> ()
 	typeSec.push(OP.FUNC_TYPE, 4, OP.TYPE_I32, OP.TYPE_I32, OP.TYPE_I32, OP.TYPE_I32, 0);
+	// Type 3: (i32 x 8) -> ()
+	typeSec.push(
+		OP.FUNC_TYPE,
+		8,
+		OP.TYPE_I32,
+		OP.TYPE_I32,
+		OP.TYPE_I32,
+		OP.TYPE_I32,
+		OP.TYPE_I32,
+		OP.TYPE_I32,
+		OP.TYPE_I32,
+		OP.TYPE_I32,
+		0,
+	);
 	pushSection(out, 1, typeSec);
 
 	// Section 2: Import section (env.memory, min 1 page, unbounded max for dynamic growth)
@@ -647,14 +738,14 @@ export function buildDriverWasmBytes(): Uint8Array {
 
 	// Section 3: Function section
 	const funcSec: number[] = [];
-	pushU32(funcSec, 5);
-	funcSec.push(0, 0, 0, 1, 2);
+	pushU32(funcSec, 6);
+	funcSec.push(0, 0, 0, 1, 2, 3);
 	pushSection(out, 3, funcSec);
 
 	// Section 7: Export section
 	const exportSec: number[] = [];
-	pushU32(exportSec, 5);
-	const names = ['svgaBlit32', 'svgaBlit16', 'svgaBlit24', 'vgaBlitPlanar4', 'vgaBlitPal8'];
+	pushU32(exportSec, 6);
+	const names = ['svgaBlit32', 'svgaBlit16', 'svgaBlit24', 'vgaBlitPlanar4', 'vgaBlitPal8', 'vgaBlitPlanar4Lut'];
 	for (let i = 0; i < names.length; i++) {
 		pushStr(exportSec, names[i]);
 		exportSec.push(0x00); // kind=func
@@ -664,13 +755,14 @@ export function buildDriverWasmBytes(): Uint8Array {
 
 	// Section 10: Code section
 	const codeSec: number[] = [];
-	pushU32(codeSec, 5);
+	pushU32(codeSec, 6);
 	const bodies = [
 		buildSvgaBlit32Body(),
 		buildSvgaBlit16Body(),
 		buildSvgaBlit24Body(),
 		buildVgaBlitPlanar4Body(),
 		buildVgaBlitPal8Body(),
+		buildVgaBlitPlanar4LutBody(),
 	];
 	for (let i = 0; i < bodies.length; i++) {
 		const b = bodies[i];
@@ -705,6 +797,9 @@ export class DriverWasmAccelerator {
 	readonly memory: WebAssembly.Memory;
 	readonly exports: DriverWasmExports;
 	private cachedBuffer: ArrayBuffer;
+	private planarLutBaseOff = -1;
+	private readonly cachedPlanarPal16 = new Uint32Array(16);
+	private planarPal2Valid = false;
 	u8: Uint8Array;
 	u32: Uint32Array;
 
@@ -719,6 +814,7 @@ export class DriverWasmAccelerator {
 			svgaBlit16: raw.svgaBlit16,
 			svgaBlit24: raw.svgaBlit24,
 			vgaBlitPlanar4: raw.vgaBlitPlanar4,
+			vgaBlitPlanar4Lut: raw.vgaBlitPlanar4Lut,
 			vgaBlitPal8: raw.vgaBlitPal8,
 		};
 		this.cachedBuffer = this.memory.buffer;
@@ -895,6 +991,8 @@ export class DriverWasmAccelerator {
 	}
 
 	// Zero-allocation 4-plane EGA/VGA planar -> RGBA blit into out32.
+	// Uses a 256-entry SPREAD LUT and cached 256-entry u64 paired-color table placed
+	// at the top of the arena so direct low-offset callers never collide with it.
 	// Handles 64 KiB plane wrap-around when startAddr + byteCount > 65536.
 	blitVgaPlanar4Frame(
 		planes: readonly [Uint8Array, Uint8Array, Uint8Array, Uint8Array],
@@ -904,19 +1002,57 @@ export class DriverWasmAccelerator {
 		out32: Uint32Array,
 	): void {
 		if (byteCount <= 0) return;
-		const palOff = 0; // 16 * 4 = 64 bytes
 		const planeStride = (byteCount + 15) & ~15;
-		const p0Off = 64;
+		const p0Off = 0;
 		const p1Off = p0Off + planeStride;
 		const p2Off = p1Off + planeStride;
 		const p3Off = p2Off + planeStride;
 		const dstOff = p3Off + planeStride;
 		const pixelCount = byteCount * 8;
-		this.ensureCapacity(dstOff + pixelCount * 4);
+		const lutReserveBytes = 3072; // 1024 B SPREAD[256] + 2048 B pal2[256]
+		this.ensureCapacity(dstOff + pixelCount * 4 + lutReserveBytes);
 
 		const arena8 = this.u8;
 		const arena32 = this.u32;
-		arena32.set(pal16.subarray(0, 16), 0);
+		const spreadOff = (this.cachedBuffer.byteLength - lutReserveBytes) & ~15;
+		const pal2Off = spreadOff + 1024;
+
+		if (this.planarLutBaseOff !== spreadOff) {
+			const spreadIdx = spreadOff >>> 2;
+			for (let b = 0; b < 256; b++) {
+				const v =
+					(((b >> 7) & 1) << 24) | (((b >> 6) & 1) << 28) |
+					(((b >> 5) & 1) << 16) | (((b >> 4) & 1) << 20) |
+					(((b >> 3) & 1) << 8) | (((b >> 2) & 1) << 12) |
+					(((b >> 1) & 1) << 0) | (((b >> 0) & 1) << 4);
+				arena32[spreadIdx + b] = v >>> 0;
+			}
+			this.planarLutBaseOff = spreadOff;
+			this.planarPal2Valid = false;
+		}
+
+		let palChanged = !this.planarPal2Valid;
+		if (!palChanged) {
+			for (let i = 0; i < 16; i++) {
+				if (this.cachedPlanarPal16[i] !== pal16[i]) {
+					palChanged = true;
+					break;
+				}
+			}
+		}
+		if (palChanged) {
+			for (let i = 0; i < 16; i++) this.cachedPlanarPal16[i] = pal16[i];
+			const pal2Idx = pal2Off >>> 2;
+			for (let c0 = 0; c0 < 16; c0++) {
+				const lo = pal16[c0];
+				for (let c1 = 0; c1 < 16; c1++) {
+					const idx = pal2Idx + ((c0 | (c1 << 4)) << 1);
+					arena32[idx] = lo;
+					arena32[idx + 1] = pal16[c1];
+				}
+			}
+			this.planarPal2Valid = true;
+		}
 
 		const start = startAddr & 0xFFFF;
 		if (start + byteCount <= 0x10000) {
@@ -937,7 +1073,7 @@ export class DriverWasmAccelerator {
 			arena8.set(planes[3].subarray(0, second), p3Off + first);
 		}
 
-		this.exports.vgaBlitPlanar4(p0Off, p1Off, p2Off, p3Off, palOff, dstOff, byteCount);
+		this.exports.vgaBlitPlanar4Lut(p0Off, p1Off, p2Off, p3Off, spreadOff, pal2Off, dstOff, byteCount);
 		const dstOff32 = dstOff >>> 2;
 		out32.set(arena32.subarray(dstOff32, dstOff32 + pixelCount), 0);
 	}

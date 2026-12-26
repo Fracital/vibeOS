@@ -1,0 +1,3615 @@
+{
+  "schemaVersion": 2,
+  "os": "win30",
+  "binary": "msdos.exe",
+  "guestPath": "WINDOWS/MSDOS.EXE",
+  "size": 46640,
+  "sha256": "fd9037f39f35bd1ed26bbfba7f754b66485e95396692c3f185c21098d08625c1",
+  "sourcePacks": [
+    "msdos.vpack.br",
+    "win30-base-000.vpack.br"
+  ],
+  "format": "NE",
+  "idaAttached": true,
+  "idaVersion": "9.4",
+  "idaAnalysisSeconds": 5.01,
+  "entryEa": "0x3f0",
+  "segments": [
+    {
+      "name": "cseg01",
+      "start": "0x0",
+      "end": "0x3f0",
+      "bitness": 0
+    },
+    {
+      "name": "cseg02",
+      "start": "0x3f0",
+      "end": "0xfe0",
+      "bitness": 0
+    },
+    {
+      "name": "cseg03",
+      "start": "0xfe0",
+      "end": "0x2000",
+      "bitness": 0
+    },
+    {
+      "name": "cseg04",
+      "start": "0x2000",
+      "end": "0x4b50",
+      "bitness": 0
+    },
+    {
+      "name": "cseg05",
+      "start": "0x4b50",
+      "end": "0x8890",
+      "bitness": 0
+    },
+    {
+      "name": "dseg06",
+      "start": "0x8890",
+      "end": "0x8f50",
+      "bitness": 0
+    },
+    {
+      "name": "SYSTEM",
+      "start": "0x8f50",
+      "end": "0x8f51",
+      "bitness": 0
+    },
+    {
+      "name": "KERNEL",
+      "start": "0x8f60",
+      "end": "0x8f88",
+      "bitness": 0
+    },
+    {
+      "name": "GDI",
+      "start": "0x8f90",
+      "end": "0x8fa4",
+      "bitness": 0
+    },
+    {
+      "name": "USER",
+      "start": "0x8fb0",
+      "end": "0x8ff7",
+      "bitness": 0
+    },
+    {
+      "name": "KEYBOARD",
+      "start": "0x9000",
+      "end": "0x9002",
+      "bitness": 0
+    }
+  ],
+  "entries": [
+    {
+      "ordinal": 1,
+      "va": "0x38",
+      "name": "SESSIONWNDPROC"
+    },
+    {
+      "ordinal": 2,
+      "va": "0x1978",
+      "name": "DISKWNDPROC"
+    },
+    {
+      "ordinal": 3,
+      "va": "0x1a07",
+      "name": "PATHWNDPROC"
+    },
+    {
+      "ordinal": 4,
+      "va": "0x16af",
+      "name": "DIRWNDPROC"
+    },
+    {
+      "ordinal": 5,
+      "va": "0x7b8b",
+      "name": "GETINFOWNDPROC"
+    },
+    {
+      "ordinal": 6,
+      "va": "0x5340",
+      "name": "FNDLG"
+    },
+    {
+      "ordinal": 7,
+      "va": "0x8805",
+      "name": "FNABORTDLGPROC"
+    },
+    {
+      "ordinal": 8,
+      "va": "0x2076",
+      "name": "SESSIONENUMPROC"
+    },
+    {
+      "ordinal": 9,
+      "va": "0x8797",
+      "name": "FNABORTPROC"
+    },
+    {
+      "ordinal": 10,
+      "va": "0xce8",
+      "name": "MSDOS_10"
+    },
+    {
+      "ordinal": 11,
+      "va": "0x1be3",
+      "name": "MSDOS_11"
+    },
+    {
+      "ordinal": 12,
+      "va": "0x46e9",
+      "name": "MSDOS_12"
+    },
+    {
+      "ordinal": 13,
+      "va": "0x28e0",
+      "name": "MSDOS_13"
+    },
+    {
+      "ordinal": 14,
+      "va": "0x2f14",
+      "name": "MSDOS_14"
+    },
+    {
+      "ordinal": 15,
+      "va": "0x2c2e",
+      "name": "MSDOS_15"
+    },
+    {
+      "ordinal": 16,
+      "va": "0x40aa",
+      "name": "MSDOS_16"
+    },
+    {
+      "ordinal": 17,
+      "va": "0x1ac7",
+      "name": "MSDOS_17"
+    },
+    {
+      "ordinal": 18,
+      "va": "0x1a8a",
+      "name": "MSDOS_18"
+    },
+    {
+      "ordinal": 19,
+      "va": "0x1c76",
+      "name": "MSDOS_19"
+    },
+    {
+      "ordinal": 20,
+      "va": "0x474b",
+      "name": "MSDOS_20"
+    },
+    {
+      "ordinal": 21,
+      "va": "0x1ee8",
+      "name": "MSDOS_21"
+    },
+    {
+      "ordinal": 22,
+      "va": "0x1b85",
+      "name": "MSDOS_22"
+    },
+    {
+      "ordinal": 23,
+      "va": "0x17b3",
+      "name": "MSDOS_23"
+    },
+    {
+      "ordinal": 24,
+      "va": "0x6f4c",
+      "name": "MSDOS_24"
+    },
+    {
+      "ordinal": 25,
+      "va": "0x728c",
+      "name": "MSDOS_25"
+    },
+    {
+      "ordinal": 26,
+      "va": "0x7c7c",
+      "name": "MSDOS_26"
+    },
+    {
+      "ordinal": 27,
+      "va": "0x58dc",
+      "name": "MSDOS_27"
+    },
+    {
+      "ordinal": 28,
+      "va": "0x262a",
+      "name": "MSDOS_28"
+    },
+    {
+      "ordinal": 29,
+      "va": "0x4f04",
+      "name": "MSDOS_29"
+    },
+    {
+      "ordinal": 30,
+      "va": "0x15f8",
+      "name": "MSDOS_30"
+    },
+    {
+      "ordinal": 31,
+      "va": "0x1095",
+      "name": "MSDOS_31"
+    },
+    {
+      "ordinal": 32,
+      "va": "0x7606",
+      "name": "MSDOS_32"
+    },
+    {
+      "ordinal": 33,
+      "va": "0x1fe0",
+      "name": "MSDOS_33"
+    },
+    {
+      "ordinal": 34,
+      "va": "0x1f6c",
+      "name": "MSDOS_34"
+    },
+    {
+      "ordinal": 35,
+      "va": "0x6397",
+      "name": "MSDOS_35"
+    },
+    {
+      "ordinal": 36,
+      "va": "0x3b84",
+      "name": "MSDOS_36"
+    },
+    {
+      "ordinal": 37,
+      "va": "0x2c0d",
+      "name": "MSDOS_37"
+    },
+    {
+      "ordinal": 38,
+      "va": "0x2bf0",
+      "name": "MSDOS_38"
+    },
+    {
+      "ordinal": 39,
+      "va": "0x3790",
+      "name": "MSDOS_39"
+    },
+    {
+      "ordinal": 40,
+      "va": "0x480b",
+      "name": "MSDOS_40"
+    },
+    {
+      "ordinal": 41,
+      "va": "0x478b",
+      "name": "MSDOS_41"
+    },
+    {
+      "ordinal": 42,
+      "va": "0x3880",
+      "name": "MSDOS_42"
+    },
+    {
+      "ordinal": 43,
+      "va": "0x47cb",
+      "name": "MSDOS_43"
+    },
+    {
+      "ordinal": 44,
+      "va": "0x26c4",
+      "name": "MSDOS_44"
+    },
+    {
+      "ordinal": 45,
+      "va": "0x2712",
+      "name": "MSDOS_45"
+    },
+    {
+      "ordinal": 46,
+      "va": "0x212d",
+      "name": "MSDOS_46"
+    },
+    {
+      "ordinal": 47,
+      "va": "0x3ee2",
+      "name": "MSDOS_47"
+    },
+    {
+      "ordinal": 48,
+      "va": "0x2ffa",
+      "name": "MSDOS_48"
+    },
+    {
+      "ordinal": 49,
+      "va": "0xe91",
+      "name": "MSDOS_49"
+    },
+    {
+      "ordinal": 50,
+      "va": "0x25dd",
+      "name": "MSDOS_50"
+    },
+    {
+      "ordinal": 51,
+      "va": "0x4a22",
+      "name": "MSDOS_51"
+    },
+    {
+      "ordinal": 52,
+      "va": "0x1c07",
+      "name": "MSDOS_52"
+    },
+    {
+      "ordinal": 53,
+      "va": "0x2318",
+      "name": "MSDOS_53"
+    },
+    {
+      "ordinal": 54,
+      "va": "0x41f6",
+      "name": "MSDOS_54"
+    },
+    {
+      "ordinal": 55,
+      "va": "0x452c",
+      "name": "MSDOS_55"
+    },
+    {
+      "ordinal": 56,
+      "va": "0x2000",
+      "name": "MSDOS_56"
+    },
+    {
+      "ordinal": 57,
+      "va": "0x9ce",
+      "name": "MSDOS_57"
+    },
+    {
+      "ordinal": 58,
+      "va": "0x4a72",
+      "name": "MSDOS_58"
+    },
+    {
+      "ordinal": 59,
+      "va": "0x4b27",
+      "name": "MSDOS_59"
+    },
+    {
+      "ordinal": 60,
+      "va": "0x4afe",
+      "name": "MSDOS_60"
+    },
+    {
+      "ordinal": 61,
+      "va": "0x1cb0",
+      "name": "MSDOS_61"
+    },
+    {
+      "ordinal": 62,
+      "va": "0x3c2c",
+      "name": "MSDOS_62"
+    },
+    {
+      "ordinal": 63,
+      "va": "0x1f4c",
+      "name": "MSDOS_63"
+    },
+    {
+      "ordinal": 64,
+      "va": "0x342d",
+      "name": "MSDOS_64"
+    },
+    {
+      "ordinal": 65,
+      "va": "0x31d2",
+      "name": "MSDOS_65"
+    },
+    {
+      "ordinal": 66,
+      "va": "0x38aa",
+      "name": "MSDOS_66"
+    },
+    {
+      "ordinal": 67,
+      "va": "0x3a89",
+      "name": "MSDOS_67"
+    },
+    {
+      "ordinal": 68,
+      "va": "0x3dd0",
+      "name": "MSDOS_68"
+    },
+    {
+      "ordinal": 69,
+      "va": "0x1e88",
+      "name": "MSDOS_69"
+    },
+    {
+      "ordinal": 70,
+      "va": "0x1e71",
+      "name": "MSDOS_70"
+    },
+    {
+      "ordinal": 71,
+      "va": "0x1fb8",
+      "name": "MSDOS_71"
+    },
+    {
+      "ordinal": 1008,
+      "va": "0x3f0",
+      "name": "start"
+    }
+  ],
+  "summary": {
+    "functions": 284,
+    "idaCfgFunctions": 284,
+    "instructions": 13479,
+    "segments": 11,
+    "wndProcs": 6,
+    "importedDlls": 5,
+    "exports": 2
+  },
+  "imports": [
+    {
+      "dll": "SYSTEM",
+      "functions": []
+    },
+    {
+      "dll": "KERNEL",
+      "functions": []
+    },
+    {
+      "dll": "GDI",
+      "functions": []
+    },
+    {
+      "dll": "USER",
+      "functions": []
+    },
+    {
+      "dll": "KEYBOARD",
+      "functions": []
+    }
+  ],
+  "exports": [
+    {
+      "ordinal": 8,
+      "name": "SESSIONENUMPROC"
+    },
+    {
+      "ordinal": 4,
+      "name": "DIRWNDPROC"
+    }
+  ],
+  "functions": [
+    {
+      "name": "SESSIONWNDPROC",
+      "file": "ida:0x38",
+      "line": 0,
+      "signature": "SESSIONWNDPROC()",
+      "isWndProc": true,
+      "va": "0x38",
+      "size": 436,
+      "insn_count": 137,
+      "cfg_hash": "395e6cf6aad4eff0"
+    },
+    {
+      "name": "sub_1EC",
+      "file": "ida:0x1ec",
+      "line": 0,
+      "signature": "sub_1EC()",
+      "isWndProc": false,
+      "va": "0x1ec",
+      "size": 238,
+      "insn_count": 101,
+      "cfg_hash": "97f7dbc157620e61"
+    },
+    {
+      "name": "sub_2DA",
+      "file": "ida:0x2da",
+      "line": 0,
+      "signature": "sub_2DA()",
+      "isWndProc": false,
+      "va": "0x2da",
+      "size": 224,
+      "insn_count": 89,
+      "cfg_hash": "b99cfa7ea44f2ffc"
+    },
+    {
+      "name": "sub_3BA",
+      "file": "ida:0x3ba",
+      "line": 0,
+      "signature": "sub_3BA()",
+      "isWndProc": false,
+      "va": "0x3ba",
+      "size": 31,
+      "insn_count": 13,
+      "cfg_hash": "b7c96ae4561831d5"
+    },
+    {
+      "name": "sub_3DA",
+      "file": "ida:0x3da",
+      "line": 0,
+      "signature": "sub_3DA()",
+      "isWndProc": false,
+      "va": "0x3da",
+      "size": 11,
+      "insn_count": 6,
+      "cfg_hash": "36514a22dbdede23"
+    },
+    {
+      "name": "start",
+      "file": "ida:0x3f0",
+      "line": 0,
+      "signature": "start()",
+      "isWndProc": false,
+      "va": "0x3f0",
+      "size": 60,
+      "insn_count": 42,
+      "cfg_hash": "5a268e05f0da8354"
+    },
+    {
+      "name": "sub_479",
+      "file": "ida:0x479",
+      "line": 0,
+      "signature": "sub_479()",
+      "isWndProc": false,
+      "va": "0x479",
+      "size": 439,
+      "insn_count": 156,
+      "cfg_hash": "337c742aa459966f"
+    },
+    {
+      "name": "sub_630",
+      "file": "ida:0x630",
+      "line": 0,
+      "signature": "sub_630()",
+      "isWndProc": false,
+      "va": "0x630",
+      "size": 663,
+      "insn_count": 275,
+      "cfg_hash": "3f4d632290703e24"
+    },
+    {
+      "name": "sub_8C7",
+      "file": "ida:0x8c7",
+      "line": 0,
+      "signature": "sub_8C7()",
+      "isWndProc": false,
+      "va": "0x8c7",
+      "size": 263,
+      "insn_count": 89,
+      "cfg_hash": "343d73f102418ae5"
+    },
+    {
+      "name": "MSDOS_57",
+      "file": "ida:0x9ce",
+      "line": 0,
+      "signature": "MSDOS_57()",
+      "isWndProc": false,
+      "va": "0x9ce",
+      "size": 561,
+      "insn_count": 238,
+      "cfg_hash": "d7c38bf7f2319415"
+    },
+    {
+      "name": "sub_BFF",
+      "file": "ida:0xbff",
+      "line": 0,
+      "signature": "sub_BFF()",
+      "isWndProc": false,
+      "va": "0xbff",
+      "size": 233,
+      "insn_count": 89,
+      "cfg_hash": "7be875e208d5b3e0"
+    },
+    {
+      "name": "MSDOS_10",
+      "file": "ida:0xce8",
+      "line": 0,
+      "signature": "MSDOS_10()",
+      "isWndProc": false,
+      "va": "0xce8",
+      "size": 425,
+      "insn_count": 163,
+      "cfg_hash": "95a193514468f131"
+    },
+    {
+      "name": "MSDOS_49",
+      "file": "ida:0xe91",
+      "line": 0,
+      "signature": "MSDOS_49()",
+      "isWndProc": false,
+      "va": "0xe91",
+      "size": 321,
+      "insn_count": 157,
+      "cfg_hash": "6c0b08732085773c"
+    },
+    {
+      "name": "sub_FE0",
+      "file": "ida:0xfe0",
+      "line": 0,
+      "signature": "sub_FE0()",
+      "isWndProc": false,
+      "va": "0xfe0",
+      "size": 181,
+      "insn_count": 70,
+      "cfg_hash": "002e5c4603cb2d2e"
+    },
+    {
+      "name": "MSDOS_31",
+      "file": "ida:0x1095",
+      "line": 0,
+      "signature": "MSDOS_31()",
+      "isWndProc": false,
+      "va": "0x1095",
+      "size": 1379,
+      "insn_count": 495,
+      "cfg_hash": "88954ff2493c98f9"
+    },
+    {
+      "name": "MSDOS_30",
+      "file": "ida:0x15f8",
+      "line": 0,
+      "signature": "MSDOS_30()",
+      "isWndProc": false,
+      "va": "0x15f8",
+      "size": 183,
+      "insn_count": 78,
+      "cfg_hash": "00c73a6433c43de3"
+    },
+    {
+      "name": "DIRWNDPROC",
+      "file": "ida:0x16af",
+      "line": 0,
+      "signature": "DIRWNDPROC()",
+      "isWndProc": true,
+      "va": "0x16af",
+      "size": 260,
+      "insn_count": 117,
+      "cfg_hash": "58bd41ffafe79d04"
+    },
+    {
+      "name": "MSDOS_23",
+      "file": "ida:0x17b3",
+      "line": 0,
+      "signature": "MSDOS_23()",
+      "isWndProc": false,
+      "va": "0x17b3",
+      "size": 453,
+      "insn_count": 163,
+      "cfg_hash": "67b09e776831e25f"
+    },
+    {
+      "name": "DISKWNDPROC",
+      "file": "ida:0x1978",
+      "line": 0,
+      "signature": "DISKWNDPROC()",
+      "isWndProc": true,
+      "va": "0x1978",
+      "size": 143,
+      "insn_count": 59,
+      "cfg_hash": "b5521916b5292e28"
+    },
+    {
+      "name": "PATHWNDPROC",
+      "file": "ida:0x1a07",
+      "line": 0,
+      "signature": "PATHWNDPROC()",
+      "isWndProc": true,
+      "va": "0x1a07",
+      "size": 131,
+      "insn_count": 55,
+      "cfg_hash": "5d268e74ff1f0019"
+    },
+    {
+      "name": "MSDOS_18",
+      "file": "ida:0x1a8a",
+      "line": 0,
+      "signature": "MSDOS_18()",
+      "isWndProc": false,
+      "va": "0x1a8a",
+      "size": 61,
+      "insn_count": 32,
+      "cfg_hash": "03eb475011065e5c"
+    },
+    {
+      "name": "MSDOS_17",
+      "file": "ida:0x1ac7",
+      "line": 0,
+      "signature": "MSDOS_17()",
+      "isWndProc": false,
+      "va": "0x1ac7",
+      "size": 190,
+      "insn_count": 81,
+      "cfg_hash": "6d6a9915ff7b53c1"
+    },
+    {
+      "name": "MSDOS_22",
+      "file": "ida:0x1b85",
+      "line": 0,
+      "signature": "MSDOS_22()",
+      "isWndProc": false,
+      "va": "0x1b85",
+      "size": 94,
+      "insn_count": 40,
+      "cfg_hash": "ae7f5099b56be3b3"
+    },
+    {
+      "name": "MSDOS_11",
+      "file": "ida:0x1be3",
+      "line": 0,
+      "signature": "MSDOS_11()",
+      "isWndProc": false,
+      "va": "0x1be3",
+      "size": 36,
+      "insn_count": 19,
+      "cfg_hash": "615ecf9cb2df471f"
+    },
+    {
+      "name": "MSDOS_52",
+      "file": "ida:0x1c07",
+      "line": 0,
+      "signature": "MSDOS_52()",
+      "isWndProc": false,
+      "va": "0x1c07",
+      "size": 111,
+      "insn_count": 38,
+      "cfg_hash": "ee957cb510e6b804"
+    },
+    {
+      "name": "MSDOS_19",
+      "file": "ida:0x1c76",
+      "line": 0,
+      "signature": "MSDOS_19()",
+      "isWndProc": false,
+      "va": "0x1c76",
+      "size": 57,
+      "insn_count": 25,
+      "cfg_hash": "7700b856af87e9af"
+    },
+    {
+      "name": "MSDOS_61",
+      "file": "ida:0x1cb0",
+      "line": 0,
+      "signature": "MSDOS_61()",
+      "isWndProc": false,
+      "va": "0x1cb0",
+      "size": 449,
+      "insn_count": 181,
+      "cfg_hash": "e631620188448785"
+    },
+    {
+      "name": "MSDOS_70",
+      "file": "ida:0x1e71",
+      "line": 0,
+      "signature": "MSDOS_70()",
+      "isWndProc": false,
+      "va": "0x1e71",
+      "size": 23,
+      "insn_count": 15,
+      "cfg_hash": "2c892835ffd442db"
+    },
+    {
+      "name": "MSDOS_69",
+      "file": "ida:0x1e88",
+      "line": 0,
+      "signature": "MSDOS_69()",
+      "isWndProc": false,
+      "va": "0x1e88",
+      "size": 96,
+      "insn_count": 42,
+      "cfg_hash": "7f32e09ae0609193"
+    },
+    {
+      "name": "MSDOS_21",
+      "file": "ida:0x1ee8",
+      "line": 0,
+      "signature": "MSDOS_21()",
+      "isWndProc": false,
+      "va": "0x1ee8",
+      "size": 100,
+      "insn_count": 41,
+      "cfg_hash": "4f30e6386d2277d0"
+    },
+    {
+      "name": "MSDOS_63",
+      "file": "ida:0x1f4c",
+      "line": 0,
+      "signature": "MSDOS_63()",
+      "isWndProc": false,
+      "va": "0x1f4c",
+      "size": 32,
+      "insn_count": 18,
+      "cfg_hash": "c9f7d8f363d3f6f9"
+    },
+    {
+      "name": "MSDOS_34",
+      "file": "ida:0x1f6c",
+      "line": 0,
+      "signature": "MSDOS_34()",
+      "isWndProc": false,
+      "va": "0x1f6c",
+      "size": 76,
+      "insn_count": 41,
+      "cfg_hash": "f898e7f38994ab3e"
+    },
+    {
+      "name": "MSDOS_71",
+      "file": "ida:0x1fb8",
+      "line": 0,
+      "signature": "MSDOS_71()",
+      "isWndProc": false,
+      "va": "0x1fb8",
+      "size": 40,
+      "insn_count": 25,
+      "cfg_hash": "734a1aed5a351701"
+    },
+    {
+      "name": "MSDOS_33",
+      "file": "ida:0x1fe0",
+      "line": 0,
+      "signature": "MSDOS_33()",
+      "isWndProc": false,
+      "va": "0x1fe0",
+      "size": 28,
+      "insn_count": 16,
+      "cfg_hash": "cc6fd32bedef5ac7"
+    },
+    {
+      "name": "MSDOS_56",
+      "file": "ida:0x2000",
+      "line": 0,
+      "signature": "MSDOS_56()",
+      "isWndProc": false,
+      "va": "0x2000",
+      "size": 118,
+      "insn_count": 47,
+      "cfg_hash": "461fbdd47f35ba42"
+    },
+    {
+      "name": "SESSIONENUMPROC",
+      "file": "ida:0x2076",
+      "line": 0,
+      "signature": "SESSIONENUMPROC()",
+      "isWndProc": false,
+      "va": "0x2076",
+      "size": 92,
+      "insn_count": 45,
+      "cfg_hash": "7750967e96a688b8"
+    },
+    {
+      "name": "sub_20D2",
+      "file": "ida:0x20d2",
+      "line": 0,
+      "signature": "sub_20D2()",
+      "isWndProc": false,
+      "va": "0x20d2",
+      "size": 91,
+      "insn_count": 39,
+      "cfg_hash": "fbb96535698c1c93"
+    },
+    {
+      "name": "MSDOS_46",
+      "file": "ida:0x212d",
+      "line": 0,
+      "signature": "MSDOS_46()",
+      "isWndProc": false,
+      "va": "0x212d",
+      "size": 491,
+      "insn_count": 172,
+      "cfg_hash": "9fedf9c022c03c8a"
+    },
+    {
+      "name": "MSDOS_53",
+      "file": "ida:0x2318",
+      "line": 0,
+      "signature": "MSDOS_53()",
+      "isWndProc": false,
+      "va": "0x2318",
+      "size": 709,
+      "insn_count": 258,
+      "cfg_hash": "c4f39e87b28a7ac5"
+    },
+    {
+      "name": "MSDOS_50",
+      "file": "ida:0x25dd",
+      "line": 0,
+      "signature": "MSDOS_50()",
+      "isWndProc": false,
+      "va": "0x25dd",
+      "size": 77,
+      "insn_count": 31,
+      "cfg_hash": "cc2c1ac5621dc800"
+    },
+    {
+      "name": "MSDOS_28",
+      "file": "ida:0x262a",
+      "line": 0,
+      "signature": "MSDOS_28()",
+      "isWndProc": false,
+      "va": "0x262a",
+      "size": 96,
+      "insn_count": 53,
+      "cfg_hash": "990c5997bbc3faf0"
+    },
+    {
+      "name": "sub_268A",
+      "file": "ida:0x268a",
+      "line": 0,
+      "signature": "sub_268A()",
+      "isWndProc": false,
+      "va": "0x268a",
+      "size": 7,
+      "insn_count": 4,
+      "cfg_hash": "13886d2b7941b117"
+    },
+    {
+      "name": "sub_2691",
+      "file": "ida:0x2691",
+      "line": 0,
+      "signature": "sub_2691()",
+      "isWndProc": false,
+      "va": "0x2691",
+      "size": 15,
+      "insn_count": 7,
+      "cfg_hash": "041318cf9a0be24b"
+    },
+    {
+      "name": "sub_26A0",
+      "file": "ida:0x26a0",
+      "line": 0,
+      "signature": "sub_26A0()",
+      "isWndProc": false,
+      "va": "0x26a0",
+      "size": 25,
+      "insn_count": 12,
+      "cfg_hash": "04aae8aec54e35a8"
+    },
+    {
+      "name": "sub_26B9",
+      "file": "ida:0x26b9",
+      "line": 0,
+      "signature": "sub_26B9()",
+      "isWndProc": false,
+      "va": "0x26b9",
+      "size": 11,
+      "insn_count": 7,
+      "cfg_hash": "7f68358676eade3d"
+    },
+    {
+      "name": "MSDOS_44",
+      "file": "ida:0x26c4",
+      "line": 0,
+      "signature": "MSDOS_44()",
+      "isWndProc": false,
+      "va": "0x26c4",
+      "size": 78,
+      "insn_count": 35,
+      "cfg_hash": "a4056c3d8dc67f21"
+    },
+    {
+      "name": "MSDOS_45",
+      "file": "ida:0x2712",
+      "line": 0,
+      "signature": "MSDOS_45()",
+      "isWndProc": false,
+      "va": "0x2712",
+      "size": 36,
+      "insn_count": 21,
+      "cfg_hash": "7d4a7a76e8c71878"
+    },
+    {
+      "name": "sub_2736",
+      "file": "ida:0x2736",
+      "line": 0,
+      "signature": "sub_2736()",
+      "isWndProc": false,
+      "va": "0x2736",
+      "size": 208,
+      "insn_count": 80,
+      "cfg_hash": "657efe53dbc9d5b5"
+    },
+    {
+      "name": "sub_2806",
+      "file": "ida:0x2806",
+      "line": 0,
+      "signature": "sub_2806()",
+      "isWndProc": false,
+      "va": "0x2806",
+      "size": 218,
+      "insn_count": 83,
+      "cfg_hash": "0cd53fa23086f444"
+    },
+    {
+      "name": "MSDOS_13",
+      "file": "ida:0x28e0",
+      "line": 0,
+      "signature": "MSDOS_13()",
+      "isWndProc": false,
+      "va": "0x28e0",
+      "size": 784,
+      "insn_count": 305,
+      "cfg_hash": "478de9cb7e80eb84"
+    },
+    {
+      "name": "MSDOS_38",
+      "file": "ida:0x2bf0",
+      "line": 0,
+      "signature": "MSDOS_38()",
+      "isWndProc": false,
+      "va": "0x2bf0",
+      "size": 29,
+      "insn_count": 16,
+      "cfg_hash": "58a3c1d6945de753"
+    },
+    {
+      "name": "MSDOS_37",
+      "file": "ida:0x2c0d",
+      "line": 0,
+      "signature": "MSDOS_37()",
+      "isWndProc": false,
+      "va": "0x2c0d",
+      "size": 32,
+      "insn_count": 17,
+      "cfg_hash": "d6aec53e72da041a"
+    },
+    {
+      "name": "MSDOS_15",
+      "file": "ida:0x2c2e",
+      "line": 0,
+      "signature": "MSDOS_15()",
+      "isWndProc": false,
+      "va": "0x2c2e",
+      "size": 146,
+      "insn_count": 76,
+      "cfg_hash": "03991b865c20d1b1"
+    },
+    {
+      "name": "sub_2CC0",
+      "file": "ida:0x2cc0",
+      "line": 0,
+      "signature": "sub_2CC0()",
+      "isWndProc": false,
+      "va": "0x2cc0",
+      "size": 166,
+      "insn_count": 84,
+      "cfg_hash": "8ea876f7090284ea"
+    },
+    {
+      "name": "sub_2D66",
+      "file": "ida:0x2d66",
+      "line": 0,
+      "signature": "sub_2D66()",
+      "isWndProc": false,
+      "va": "0x2d66",
+      "size": 217,
+      "insn_count": 99,
+      "cfg_hash": "a7911200d91254d5"
+    },
+    {
+      "name": "sub_2E40",
+      "file": "ida:0x2e40",
+      "line": 0,
+      "signature": "sub_2E40()",
+      "isWndProc": false,
+      "va": "0x2e40",
+      "size": 212,
+      "insn_count": 77,
+      "cfg_hash": "9ec5b815685813cd"
+    },
+    {
+      "name": "MSDOS_14",
+      "file": "ida:0x2f14",
+      "line": 0,
+      "signature": "MSDOS_14()",
+      "isWndProc": false,
+      "va": "0x2f14",
+      "size": 230,
+      "insn_count": 96,
+      "cfg_hash": "03eb51e711e9d5c2"
+    },
+    {
+      "name": "MSDOS_48",
+      "file": "ida:0x2ffa",
+      "line": 0,
+      "signature": "MSDOS_48()",
+      "isWndProc": false,
+      "va": "0x2ffa",
+      "size": 374,
+      "insn_count": 147,
+      "cfg_hash": "0b0949342820274d"
+    },
+    {
+      "name": "sub_3170",
+      "file": "ida:0x3170",
+      "line": 0,
+      "signature": "sub_3170()",
+      "isWndProc": false,
+      "va": "0x3170",
+      "size": 98,
+      "insn_count": 39,
+      "cfg_hash": "eee212410595427f"
+    },
+    {
+      "name": "MSDOS_65",
+      "file": "ida:0x31d2",
+      "line": 0,
+      "signature": "MSDOS_65()",
+      "isWndProc": false,
+      "va": "0x31d2",
+      "size": 603,
+      "insn_count": 221,
+      "cfg_hash": "7e3bc2ed242358ac"
+    },
+    {
+      "name": "MSDOS_64",
+      "file": "ida:0x342d",
+      "line": 0,
+      "signature": "MSDOS_64()",
+      "isWndProc": false,
+      "va": "0x342d",
+      "size": 339,
+      "insn_count": 132,
+      "cfg_hash": "605f181345ad0a93"
+    },
+    {
+      "name": "sub_3580",
+      "file": "ida:0x3580",
+      "line": 0,
+      "signature": "sub_3580()",
+      "isWndProc": false,
+      "va": "0x3580",
+      "size": 148,
+      "insn_count": 53,
+      "cfg_hash": "77d6b8008a428ad8"
+    },
+    {
+      "name": "sub_3614",
+      "file": "ida:0x3614",
+      "line": 0,
+      "signature": "sub_3614()",
+      "isWndProc": false,
+      "va": "0x3614",
+      "size": 240,
+      "insn_count": 90,
+      "cfg_hash": "93281dd78f5c4b18"
+    },
+    {
+      "name": "sub_3704",
+      "file": "ida:0x3704",
+      "line": 0,
+      "signature": "sub_3704()",
+      "isWndProc": false,
+      "va": "0x3704",
+      "size": 28,
+      "insn_count": 12,
+      "cfg_hash": "aa8e43aa28906ee8"
+    },
+    {
+      "name": "sub_3720",
+      "file": "ida:0x3720",
+      "line": 0,
+      "signature": "sub_3720()",
+      "isWndProc": false,
+      "va": "0x3720",
+      "size": 71,
+      "insn_count": 35,
+      "cfg_hash": "941d00063605c318"
+    },
+    {
+      "name": "sub_3767",
+      "file": "ida:0x3767",
+      "line": 0,
+      "signature": "sub_3767()",
+      "isWndProc": false,
+      "va": "0x3767",
+      "size": 41,
+      "insn_count": 16,
+      "cfg_hash": "e45b2f3fa4899cc9"
+    },
+    {
+      "name": "MSDOS_39",
+      "file": "ida:0x3790",
+      "line": 0,
+      "signature": "MSDOS_39()",
+      "isWndProc": false,
+      "va": "0x3790",
+      "size": 165,
+      "insn_count": 69,
+      "cfg_hash": "14212318f47d4e12"
+    },
+    {
+      "name": "sub_3835",
+      "file": "ida:0x3835",
+      "line": 0,
+      "signature": "sub_3835()",
+      "isWndProc": false,
+      "va": "0x3835",
+      "size": 75,
+      "insn_count": 31,
+      "cfg_hash": "5040685eee3b23e1"
+    },
+    {
+      "name": "MSDOS_42",
+      "file": "ida:0x3880",
+      "line": 0,
+      "signature": "MSDOS_42()",
+      "isWndProc": false,
+      "va": "0x3880",
+      "size": 41,
+      "insn_count": 24,
+      "cfg_hash": "7c5ddaddceec7768"
+    },
+    {
+      "name": "MSDOS_66",
+      "file": "ida:0x38aa",
+      "line": 0,
+      "signature": "MSDOS_66()",
+      "isWndProc": false,
+      "va": "0x38aa",
+      "size": 361,
+      "insn_count": 150,
+      "cfg_hash": "0e9d2f90c95763c3"
+    },
+    {
+      "name": "sub_3A13",
+      "file": "ida:0x3a13",
+      "line": 0,
+      "signature": "sub_3A13()",
+      "isWndProc": false,
+      "va": "0x3a13",
+      "size": 118,
+      "insn_count": 52,
+      "cfg_hash": "f73ae48066e388d3"
+    },
+    {
+      "name": "MSDOS_67",
+      "file": "ida:0x3a89",
+      "line": 0,
+      "signature": "MSDOS_67()",
+      "isWndProc": false,
+      "va": "0x3a89",
+      "size": 194,
+      "insn_count": 67,
+      "cfg_hash": "2c7f451f4fe98436"
+    },
+    {
+      "name": "sub_3B4B",
+      "file": "ida:0x3b4b",
+      "line": 0,
+      "signature": "sub_3B4B()",
+      "isWndProc": false,
+      "va": "0x3b4b",
+      "size": 57,
+      "insn_count": 20,
+      "cfg_hash": "8d753d7036231f29"
+    },
+    {
+      "name": "MSDOS_36",
+      "file": "ida:0x3b84",
+      "line": 0,
+      "signature": "MSDOS_36()",
+      "isWndProc": false,
+      "va": "0x3b84",
+      "size": 75,
+      "insn_count": 29,
+      "cfg_hash": "03246b85b926efc9"
+    },
+    {
+      "name": "sub_3BCF",
+      "file": "ida:0x3bcf",
+      "line": 0,
+      "signature": "sub_3BCF()",
+      "isWndProc": false,
+      "va": "0x3bcf",
+      "size": 93,
+      "insn_count": 39,
+      "cfg_hash": "92b6233e35257b7a"
+    },
+    {
+      "name": "MSDOS_62",
+      "file": "ida:0x3c2c",
+      "line": 0,
+      "signature": "MSDOS_62()",
+      "isWndProc": false,
+      "va": "0x3c2c",
+      "size": 319,
+      "insn_count": 127,
+      "cfg_hash": "478fdeb2f009b5c1"
+    },
+    {
+      "name": "sub_3D6B",
+      "file": "ida:0x3d6b",
+      "line": 0,
+      "signature": "sub_3D6B()",
+      "isWndProc": false,
+      "va": "0x3d6b",
+      "size": 101,
+      "insn_count": 38,
+      "cfg_hash": "a12391342c1dc468"
+    },
+    {
+      "name": "MSDOS_68",
+      "file": "ida:0x3dd0",
+      "line": 0,
+      "signature": "MSDOS_68()",
+      "isWndProc": false,
+      "va": "0x3dd0",
+      "size": 221,
+      "insn_count": 88,
+      "cfg_hash": "0624ad16ecfe7968"
+    },
+    {
+      "name": "sub_3EAD",
+      "file": "ida:0x3ead",
+      "line": 0,
+      "signature": "sub_3EAD()",
+      "isWndProc": false,
+      "va": "0x3ead",
+      "size": 53,
+      "insn_count": 19,
+      "cfg_hash": "50512162236d31ef"
+    },
+    {
+      "name": "MSDOS_47",
+      "file": "ida:0x3ee2",
+      "line": 0,
+      "signature": "MSDOS_47()",
+      "isWndProc": false,
+      "va": "0x3ee2",
+      "size": 434,
+      "insn_count": 165,
+      "cfg_hash": "9700a41a60e99a80"
+    },
+    {
+      "name": "sub_4094",
+      "file": "ida:0x4094",
+      "line": 0,
+      "signature": "sub_4094()",
+      "isWndProc": false,
+      "va": "0x4094",
+      "size": 22,
+      "insn_count": 11,
+      "cfg_hash": "09b9ef5eb089742b"
+    },
+    {
+      "name": "MSDOS_16",
+      "file": "ida:0x40aa",
+      "line": 0,
+      "signature": "MSDOS_16()",
+      "isWndProc": false,
+      "va": "0x40aa",
+      "size": 331,
+      "insn_count": 142,
+      "cfg_hash": "a1f88eab9f0f0408"
+    },
+    {
+      "name": "MSDOS_54",
+      "file": "ida:0x41f6",
+      "line": 0,
+      "signature": "MSDOS_54()",
+      "isWndProc": false,
+      "va": "0x41f6",
+      "size": 822,
+      "insn_count": 301,
+      "cfg_hash": "68b5a925ed576f7a"
+    },
+    {
+      "name": "MSDOS_55",
+      "file": "ida:0x452c",
+      "line": 0,
+      "signature": "MSDOS_55()",
+      "isWndProc": false,
+      "va": "0x452c",
+      "size": 314,
+      "insn_count": 116,
+      "cfg_hash": "7670171278ddd844"
+    },
+    {
+      "name": "sub_4666",
+      "file": "ida:0x4666",
+      "line": 0,
+      "signature": "sub_4666()",
+      "isWndProc": false,
+      "va": "0x4666",
+      "size": 131,
+      "insn_count": 50,
+      "cfg_hash": "12ea47c4cf6643dd"
+    },
+    {
+      "name": "MSDOS_12",
+      "file": "ida:0x46e9",
+      "line": 0,
+      "signature": "MSDOS_12()",
+      "isWndProc": false,
+      "va": "0x46e9",
+      "size": 98,
+      "insn_count": 39,
+      "cfg_hash": "0b6ca2a29b414605"
+    },
+    {
+      "name": "MSDOS_20",
+      "file": "ida:0x474b",
+      "line": 0,
+      "signature": "MSDOS_20()",
+      "isWndProc": false,
+      "va": "0x474b",
+      "size": 64,
+      "insn_count": 32,
+      "cfg_hash": "ab579b1e8d580af3"
+    },
+    {
+      "name": "MSDOS_41",
+      "file": "ida:0x478b",
+      "line": 0,
+      "signature": "MSDOS_41()",
+      "isWndProc": false,
+      "va": "0x478b",
+      "size": 64,
+      "insn_count": 27,
+      "cfg_hash": "5f3d78a64ea4032e"
+    },
+    {
+      "name": "MSDOS_43",
+      "file": "ida:0x47cb",
+      "line": 0,
+      "signature": "MSDOS_43()",
+      "isWndProc": false,
+      "va": "0x47cb",
+      "size": 64,
+      "insn_count": 27,
+      "cfg_hash": "222002d925f62767"
+    },
+    {
+      "name": "MSDOS_40",
+      "file": "ida:0x480b",
+      "line": 0,
+      "signature": "MSDOS_40()",
+      "isWndProc": false,
+      "va": "0x480b",
+      "size": 203,
+      "insn_count": 76,
+      "cfg_hash": "7a4e1990e20a5fdd"
+    },
+    {
+      "name": "sub_48D6",
+      "file": "ida:0x48d6",
+      "line": 0,
+      "signature": "sub_48D6()",
+      "isWndProc": false,
+      "va": "0x48d6",
+      "size": 139,
+      "insn_count": 51,
+      "cfg_hash": "eb48d341b92c68c2"
+    },
+    {
+      "name": "sub_4961",
+      "file": "ida:0x4961",
+      "line": 0,
+      "signature": "sub_4961()",
+      "isWndProc": false,
+      "va": "0x4961",
+      "size": 193,
+      "insn_count": 72,
+      "cfg_hash": "fe26e1e8956b0760"
+    },
+    {
+      "name": "MSDOS_51",
+      "file": "ida:0x4a22",
+      "line": 0,
+      "signature": "MSDOS_51()",
+      "isWndProc": false,
+      "va": "0x4a22",
+      "size": 79,
+      "insn_count": 39,
+      "cfg_hash": "786f210192ce57e2"
+    },
+    {
+      "name": "MSDOS_58",
+      "file": "ida:0x4a72",
+      "line": 0,
+      "signature": "MSDOS_58()",
+      "isWndProc": false,
+      "va": "0x4a72",
+      "size": 140,
+      "insn_count": 47,
+      "cfg_hash": "c4a51e3898e74386"
+    },
+    {
+      "name": "MSDOS_60",
+      "file": "ida:0x4afe",
+      "line": 0,
+      "signature": "MSDOS_60()",
+      "isWndProc": false,
+      "va": "0x4afe",
+      "size": 41,
+      "insn_count": 20,
+      "cfg_hash": "6c7855d6347723e1"
+    },
+    {
+      "name": "MSDOS_59",
+      "file": "ida:0x4b27",
+      "line": 0,
+      "signature": "MSDOS_59()",
+      "isWndProc": false,
+      "va": "0x4b27",
+      "size": 27,
+      "insn_count": 16,
+      "cfg_hash": "58a3c1d6945de753"
+    },
+    {
+      "name": "sub_4B50",
+      "file": "ida:0x4b50",
+      "line": 0,
+      "signature": "sub_4B50()",
+      "isWndProc": false,
+      "va": "0x4b50",
+      "size": 22,
+      "insn_count": 10,
+      "cfg_hash": "d18fac61066a0696"
+    },
+    {
+      "name": "sub_4B66",
+      "file": "ida:0x4b66",
+      "line": 0,
+      "signature": "sub_4B66()",
+      "isWndProc": false,
+      "va": "0x4b66",
+      "size": 68,
+      "insn_count": 28,
+      "cfg_hash": "9b9a714e3514988d"
+    },
+    {
+      "name": "sub_4BAA",
+      "file": "ida:0x4baa",
+      "line": 0,
+      "signature": "sub_4BAA()",
+      "isWndProc": false,
+      "va": "0x4baa",
+      "size": 26,
+      "insn_count": 14,
+      "cfg_hash": "d4281eee38e38867"
+    },
+    {
+      "name": "sub_4BC4",
+      "file": "ida:0x4bc4",
+      "line": 0,
+      "signature": "sub_4BC4()",
+      "isWndProc": false,
+      "va": "0x4bc4",
+      "size": 25,
+      "insn_count": 11,
+      "cfg_hash": "0b62dacaaf684dd8"
+    },
+    {
+      "name": "sub_4BDD",
+      "file": "ida:0x4bdd",
+      "line": 0,
+      "signature": "sub_4BDD()",
+      "isWndProc": false,
+      "va": "0x4bdd",
+      "size": 32,
+      "insn_count": 16,
+      "cfg_hash": "c2e93196c819efe9"
+    },
+    {
+      "name": "sub_4BFD",
+      "file": "ida:0x4bfd",
+      "line": 0,
+      "signature": "sub_4BFD()",
+      "isWndProc": false,
+      "va": "0x4bfd",
+      "size": 69,
+      "insn_count": 30,
+      "cfg_hash": "ea592502b1065fff"
+    },
+    {
+      "name": "sub_4C42",
+      "file": "ida:0x4c42",
+      "line": 0,
+      "signature": "sub_4C42()",
+      "isWndProc": false,
+      "va": "0x4c42",
+      "size": 27,
+      "insn_count": 15,
+      "cfg_hash": "99ee929173ead959"
+    },
+    {
+      "name": "sub_4C5D",
+      "file": "ida:0x4c5d",
+      "line": 0,
+      "signature": "sub_4C5D()",
+      "isWndProc": false,
+      "va": "0x4c5d",
+      "size": 22,
+      "insn_count": 11,
+      "cfg_hash": "8420a51727d0de7a"
+    },
+    {
+      "name": "sub_4C73",
+      "file": "ida:0x4c73",
+      "line": 0,
+      "signature": "sub_4C73()",
+      "isWndProc": false,
+      "va": "0x4c73",
+      "size": 58,
+      "insn_count": 24,
+      "cfg_hash": "eb65436852f82d27"
+    },
+    {
+      "name": "sub_4CAD",
+      "file": "ida:0x4cad",
+      "line": 0,
+      "signature": "sub_4CAD()",
+      "isWndProc": false,
+      "va": "0x4cad",
+      "size": 30,
+      "insn_count": 16,
+      "cfg_hash": "b1d8bd9f5804d102"
+    },
+    {
+      "name": "sub_4CCB",
+      "file": "ida:0x4ccb",
+      "line": 0,
+      "signature": "sub_4CCB()",
+      "isWndProc": false,
+      "va": "0x4ccb",
+      "size": 20,
+      "insn_count": 11,
+      "cfg_hash": "a628c0cdb5df44b4"
+    },
+    {
+      "name": "sub_4CDF",
+      "file": "ida:0x4cdf",
+      "line": 0,
+      "signature": "sub_4CDF()",
+      "isWndProc": false,
+      "va": "0x4cdf",
+      "size": 58,
+      "insn_count": 24,
+      "cfg_hash": "eb65436852f82d27"
+    },
+    {
+      "name": "sub_4D19",
+      "file": "ida:0x4d19",
+      "line": 0,
+      "signature": "sub_4D19()",
+      "isWndProc": false,
+      "va": "0x4d19",
+      "size": 99,
+      "insn_count": 39,
+      "cfg_hash": "7943574b1901e3f8"
+    },
+    {
+      "name": "sub_4D7C",
+      "file": "ida:0x4d7c",
+      "line": 0,
+      "signature": "sub_4D7C()",
+      "isWndProc": false,
+      "va": "0x4d7c",
+      "size": 58,
+      "insn_count": 24,
+      "cfg_hash": "eb65436852f82d27"
+    },
+    {
+      "name": "sub_4DB6",
+      "file": "ida:0x4db6",
+      "line": 0,
+      "signature": "sub_4DB6()",
+      "isWndProc": false,
+      "va": "0x4db6",
+      "size": 58,
+      "insn_count": 24,
+      "cfg_hash": "eb65436852f82d27"
+    },
+    {
+      "name": "MSDOS_29",
+      "file": "ida:0x4f04",
+      "line": 0,
+      "signature": "MSDOS_29()",
+      "isWndProc": false,
+      "va": "0x4f04",
+      "size": 627,
+      "insn_count": 244,
+      "cfg_hash": "5220a36c710dc1ed"
+    },
+    {
+      "name": "sub_5177",
+      "file": "ida:0x5177",
+      "line": 0,
+      "signature": "sub_5177()",
+      "isWndProc": false,
+      "va": "0x5177",
+      "size": 251,
+      "insn_count": 94,
+      "cfg_hash": "8aaa7031bfa9fb4b"
+    },
+    {
+      "name": "sub_5272",
+      "file": "ida:0x5272",
+      "line": 0,
+      "signature": "sub_5272()",
+      "isWndProc": false,
+      "va": "0x5272",
+      "size": 206,
+      "insn_count": 71,
+      "cfg_hash": "f3fab902002fa8bd"
+    },
+    {
+      "name": "FNDLG",
+      "file": "ida:0x5340",
+      "line": 0,
+      "signature": "FNDLG()",
+      "isWndProc": false,
+      "va": "0x5340",
+      "size": 1436,
+      "insn_count": 515,
+      "cfg_hash": "9e71e075b8ccd3d8"
+    },
+    {
+      "name": "MSDOS_27",
+      "file": "ida:0x58dc",
+      "line": 0,
+      "signature": "MSDOS_27()",
+      "isWndProc": false,
+      "va": "0x58dc",
+      "size": 192,
+      "insn_count": 73,
+      "cfg_hash": "7a8dfaebf876deca"
+    },
+    {
+      "name": "sub_599C",
+      "file": "ida:0x599c",
+      "line": 0,
+      "signature": "sub_599C()",
+      "isWndProc": false,
+      "va": "0x599c",
+      "size": 127,
+      "insn_count": 46,
+      "cfg_hash": "34d0ce799eeb6298"
+    },
+    {
+      "name": "sub_5A1B",
+      "file": "ida:0x5a1b",
+      "line": 0,
+      "signature": "sub_5A1B()",
+      "isWndProc": false,
+      "va": "0x5a1b",
+      "size": 647,
+      "insn_count": 208,
+      "cfg_hash": "de18c0a593a1e23e"
+    },
+    {
+      "name": "sub_5CA2",
+      "file": "ida:0x5ca2",
+      "line": 0,
+      "signature": "sub_5CA2()",
+      "isWndProc": false,
+      "va": "0x5ca2",
+      "size": 31,
+      "insn_count": 15,
+      "cfg_hash": "f4ed34b94558c547"
+    },
+    {
+      "name": "sub_5CC1",
+      "file": "ida:0x5cc1",
+      "line": 0,
+      "signature": "sub_5CC1()",
+      "isWndProc": false,
+      "va": "0x5cc1",
+      "size": 73,
+      "insn_count": 32,
+      "cfg_hash": "79b0942c23c90035"
+    },
+    {
+      "name": "sub_5D0A",
+      "file": "ida:0x5d0a",
+      "line": 0,
+      "signature": "sub_5D0A()",
+      "isWndProc": false,
+      "va": "0x5d0a",
+      "size": 1598,
+      "insn_count": 596,
+      "cfg_hash": "4d2ec1c62649bdf6"
+    },
+    {
+      "name": "sub_6348",
+      "file": "ida:0x6348",
+      "line": 0,
+      "signature": "sub_6348()",
+      "isWndProc": false,
+      "va": "0x6348",
+      "size": 79,
+      "insn_count": 32,
+      "cfg_hash": "220d8a8134aeb035"
+    },
+    {
+      "name": "MSDOS_35",
+      "file": "ida:0x6397",
+      "line": 0,
+      "signature": "MSDOS_35()",
+      "isWndProc": false,
+      "va": "0x6397",
+      "size": 155,
+      "insn_count": 61,
+      "cfg_hash": "ee5e468fe696bdd8"
+    },
+    {
+      "name": "sub_6432",
+      "file": "ida:0x6432",
+      "line": 0,
+      "signature": "sub_6432()",
+      "isWndProc": false,
+      "va": "0x6432",
+      "size": 96,
+      "insn_count": 41,
+      "cfg_hash": "92a2f97eb7ecf201"
+    },
+    {
+      "name": "sub_6492",
+      "file": "ida:0x6492",
+      "line": 0,
+      "signature": "sub_6492()",
+      "isWndProc": false,
+      "va": "0x6492",
+      "size": 78,
+      "insn_count": 30,
+      "cfg_hash": "265f2c9e9ff79d57"
+    },
+    {
+      "name": "sub_64E0",
+      "file": "ida:0x64e0",
+      "line": 0,
+      "signature": "sub_64E0()",
+      "isWndProc": false,
+      "va": "0x64e0",
+      "size": 206,
+      "insn_count": 81,
+      "cfg_hash": "2dd17a71869d58ee"
+    },
+    {
+      "name": "sub_65AE",
+      "file": "ida:0x65ae",
+      "line": 0,
+      "signature": "sub_65AE()",
+      "isWndProc": false,
+      "va": "0x65ae",
+      "size": 254,
+      "insn_count": 94,
+      "cfg_hash": "dbf56ee81e9c5914"
+    },
+    {
+      "name": "sub_66AC",
+      "file": "ida:0x66ac",
+      "line": 0,
+      "signature": "sub_66AC()",
+      "isWndProc": false,
+      "va": "0x66ac",
+      "size": 698,
+      "insn_count": 257,
+      "cfg_hash": "741838ff7a16649c"
+    },
+    {
+      "name": "sub_6966",
+      "file": "ida:0x6966",
+      "line": 0,
+      "signature": "sub_6966()",
+      "isWndProc": false,
+      "va": "0x6966",
+      "size": 746,
+      "insn_count": 269,
+      "cfg_hash": "0af5cdb6f9e71a93"
+    },
+    {
+      "name": "sub_6C50",
+      "file": "ida:0x6c50",
+      "line": 0,
+      "signature": "sub_6C50()",
+      "isWndProc": false,
+      "va": "0x6c50",
+      "size": 122,
+      "insn_count": 49,
+      "cfg_hash": "b84589613ae05304"
+    },
+    {
+      "name": "sub_6CCA",
+      "file": "ida:0x6cca",
+      "line": 0,
+      "signature": "sub_6CCA()",
+      "isWndProc": false,
+      "va": "0x6cca",
+      "size": 642,
+      "insn_count": 233,
+      "cfg_hash": "ef897d21cc55b0f1"
+    },
+    {
+      "name": "MSDOS_24",
+      "file": "ida:0x6f4c",
+      "line": 0,
+      "signature": "MSDOS_24()",
+      "isWndProc": false,
+      "va": "0x6f4c",
+      "size": 357,
+      "insn_count": 146,
+      "cfg_hash": "d32d28c812a0402d"
+    },
+    {
+      "name": "sub_70B1",
+      "file": "ida:0x70b1",
+      "line": 0,
+      "signature": "sub_70B1()",
+      "isWndProc": false,
+      "va": "0x70b1",
+      "size": 475,
+      "insn_count": 173,
+      "cfg_hash": "a085172de129059d"
+    },
+    {
+      "name": "MSDOS_25",
+      "file": "ida:0x728c",
+      "line": 0,
+      "signature": "MSDOS_25()",
+      "isWndProc": false,
+      "va": "0x728c",
+      "size": 338,
+      "insn_count": 133,
+      "cfg_hash": "fa58126ccb2e68ec"
+    },
+    {
+      "name": "sub_73DE",
+      "file": "ida:0x73de",
+      "line": 0,
+      "signature": "sub_73DE()",
+      "isWndProc": false,
+      "va": "0x73de",
+      "size": 118,
+      "insn_count": 47,
+      "cfg_hash": "4a163b67f7bed179"
+    },
+    {
+      "name": "sub_7454",
+      "file": "ida:0x7454",
+      "line": 0,
+      "signature": "sub_7454()",
+      "isWndProc": false,
+      "va": "0x7454",
+      "size": 272,
+      "insn_count": 101,
+      "cfg_hash": "5b1bbe1df99d37d5"
+    },
+    {
+      "name": "sub_7564",
+      "file": "ida:0x7564",
+      "line": 0,
+      "signature": "sub_7564()",
+      "isWndProc": false,
+      "va": "0x7564",
+      "size": 162,
+      "insn_count": 62,
+      "cfg_hash": "c49faf6f5c3cadae"
+    },
+    {
+      "name": "MSDOS_32",
+      "file": "ida:0x7606",
+      "line": 0,
+      "signature": "MSDOS_32()",
+      "isWndProc": false,
+      "va": "0x7606",
+      "size": 341,
+      "insn_count": 131,
+      "cfg_hash": "cf129200bae5bc63"
+    },
+    {
+      "name": "sub_775C",
+      "file": "ida:0x775c",
+      "line": 0,
+      "signature": "sub_775C()",
+      "isWndProc": false,
+      "va": "0x775c",
+      "size": 184,
+      "insn_count": 69,
+      "cfg_hash": "b2fc7d328ef9899b"
+    },
+    {
+      "name": "sub_7814",
+      "file": "ida:0x7814",
+      "line": 0,
+      "signature": "sub_7814()",
+      "isWndProc": false,
+      "va": "0x7814",
+      "size": 554,
+      "insn_count": 205,
+      "cfg_hash": "3cbf73e824e684b3"
+    },
+    {
+      "name": "sub_7A3E",
+      "file": "ida:0x7a3e",
+      "line": 0,
+      "signature": "sub_7A3E()",
+      "isWndProc": false,
+      "va": "0x7a3e",
+      "size": 242,
+      "insn_count": 88,
+      "cfg_hash": "f0c6ac372124abdd"
+    },
+    {
+      "name": "sub_7B30",
+      "file": "ida:0x7b30",
+      "line": 0,
+      "signature": "sub_7B30()",
+      "isWndProc": false,
+      "va": "0x7b30",
+      "size": 91,
+      "insn_count": 38,
+      "cfg_hash": "ffd196479b56d600"
+    },
+    {
+      "name": "GETINFOWNDPROC",
+      "file": "ida:0x7b8b",
+      "line": 0,
+      "signature": "GETINFOWNDPROC()",
+      "isWndProc": true,
+      "va": "0x7b8b",
+      "size": 241,
+      "insn_count": 90,
+      "cfg_hash": "69cedab8910dd34f"
+    },
+    {
+      "name": "MSDOS_26",
+      "file": "ida:0x7c7c",
+      "line": 0,
+      "signature": "MSDOS_26()",
+      "isWndProc": false,
+      "va": "0x7c7c",
+      "size": 1076,
+      "insn_count": 394,
+      "cfg_hash": "4a6502d02b362735"
+    },
+    {
+      "name": "sub_80B0",
+      "file": "ida:0x80b0",
+      "line": 0,
+      "signature": "sub_80B0()",
+      "isWndProc": false,
+      "va": "0x80b0",
+      "size": 762,
+      "insn_count": 261,
+      "cfg_hash": "46bce7807b99fb0e"
+    },
+    {
+      "name": "sub_83AA",
+      "file": "ida:0x83aa",
+      "line": 0,
+      "signature": "sub_83AA()",
+      "isWndProc": false,
+      "va": "0x83aa",
+      "size": 422,
+      "insn_count": 153,
+      "cfg_hash": "5575c23a0df83a00"
+    },
+    {
+      "name": "sub_8550",
+      "file": "ida:0x8550",
+      "line": 0,
+      "signature": "sub_8550()",
+      "isWndProc": false,
+      "va": "0x8550",
+      "size": 507,
+      "insn_count": 189,
+      "cfg_hash": "c92791ddec4df8b1"
+    },
+    {
+      "name": "sub_874B",
+      "file": "ida:0x874b",
+      "line": 0,
+      "signature": "sub_874B()",
+      "isWndProc": false,
+      "va": "0x874b",
+      "size": 76,
+      "insn_count": 30,
+      "cfg_hash": "d1b08341cd47bc03"
+    },
+    {
+      "name": "FNABORTPROC",
+      "file": "ida:0x8797",
+      "line": 0,
+      "signature": "FNABORTPROC()",
+      "isWndProc": false,
+      "va": "0x8797",
+      "size": 110,
+      "insn_count": 50,
+      "cfg_hash": "c5d76b008d8ce8a0"
+    },
+    {
+      "name": "FNABORTDLGPROC",
+      "file": "ida:0x8805",
+      "line": 0,
+      "signature": "FNABORTDLGPROC()",
+      "isWndProc": true,
+      "va": "0x8805",
+      "size": 124,
+      "insn_count": 48,
+      "cfg_hash": "37700adb7828521f"
+    },
+    {
+      "name": "INQUIRESYSTEM",
+      "file": "ida:0x8f50",
+      "line": 0,
+      "signature": "INQUIRESYSTEM()",
+      "isWndProc": false,
+      "va": "0x8f50",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCALALLOC",
+      "file": "ida:0x8f60",
+      "line": 0,
+      "signature": "LOCALALLOC()",
+      "isWndProc": false,
+      "va": "0x8f60",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCALREALLOC",
+      "file": "ida:0x8f61",
+      "line": 0,
+      "signature": "LOCALREALLOC()",
+      "isWndProc": false,
+      "va": "0x8f61",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCALFREE",
+      "file": "ida:0x8f62",
+      "line": 0,
+      "signature": "LOCALFREE()",
+      "isWndProc": false,
+      "va": "0x8f62",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALALLOC",
+      "file": "ida:0x8f63",
+      "line": 0,
+      "signature": "GLOBALALLOC()",
+      "isWndProc": false,
+      "va": "0x8f63",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALREALLOC",
+      "file": "ida:0x8f64",
+      "line": 0,
+      "signature": "GLOBALREALLOC()",
+      "isWndProc": false,
+      "va": "0x8f64",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALFREE",
+      "file": "ida:0x8f65",
+      "line": 0,
+      "signature": "GLOBALFREE()",
+      "isWndProc": false,
+      "va": "0x8f65",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALLOCK",
+      "file": "ida:0x8f66",
+      "line": 0,
+      "signature": "GLOBALLOCK()",
+      "isWndProc": false,
+      "va": "0x8f66",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALUNLOCK",
+      "file": "ida:0x8f67",
+      "line": 0,
+      "signature": "GLOBALUNLOCK()",
+      "isWndProc": false,
+      "va": "0x8f67",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALHANDLE",
+      "file": "ida:0x8f68",
+      "line": 0,
+      "signature": "GLOBALHANDLE()",
+      "isWndProc": false,
+      "va": "0x8f68",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALFLAGS",
+      "file": "ida:0x8f69",
+      "line": 0,
+      "signature": "GLOBALFLAGS()",
+      "isWndProc": false,
+      "va": "0x8f69",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GLOBALMASTERHANDLE",
+      "file": "ida:0x8f6a",
+      "line": 0,
+      "signature": "GLOBALMASTERHANDLE()",
+      "isWndProc": false,
+      "va": "0x8f6a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "WAITEVENT",
+      "file": "ida:0x8f6b",
+      "line": 0,
+      "signature": "WAITEVENT()",
+      "isWndProc": false,
+      "va": "0x8f6b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETCURRENTPDB",
+      "file": "ida:0x8f6c",
+      "line": 0,
+      "signature": "GETCURRENTPDB()",
+      "isWndProc": false,
+      "va": "0x8f6c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADMODULE",
+      "file": "ida:0x8f6d",
+      "line": 0,
+      "signature": "LOADMODULE()",
+      "isWndProc": false,
+      "va": "0x8f6d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETMODULEHANDLE",
+      "file": "ida:0x8f6e",
+      "line": 0,
+      "signature": "GETMODULEHANDLE()",
+      "isWndProc": false,
+      "va": "0x8f6e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETMODULEUSAGE",
+      "file": "ida:0x8f6f",
+      "line": 0,
+      "signature": "GETMODULEUSAGE()",
+      "isWndProc": false,
+      "va": "0x8f6f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MAKEPROCINSTANCE",
+      "file": "ida:0x8f70",
+      "line": 0,
+      "signature": "MAKEPROCINSTANCE()",
+      "isWndProc": false,
+      "va": "0x8f70",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FREEPROCINSTANCE",
+      "file": "ida:0x8f71",
+      "line": 0,
+      "signature": "FREEPROCINSTANCE()",
+      "isWndProc": false,
+      "va": "0x8f71",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETINSTANCEDATA",
+      "file": "ida:0x8f72",
+      "line": 0,
+      "signature": "GETINSTANCEDATA()",
+      "isWndProc": false,
+      "va": "0x8f72",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETPROFILEINT",
+      "file": "ida:0x8f73",
+      "line": 0,
+      "signature": "GETPROFILEINT()",
+      "isWndProc": false,
+      "va": "0x8f73",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETPROFILESTRING",
+      "file": "ida:0x8f74",
+      "line": 0,
+      "signature": "GETPROFILESTRING()",
+      "isWndProc": false,
+      "va": "0x8f74",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "WRITEPROFILESTRING",
+      "file": "ida:0x8f75",
+      "line": 0,
+      "signature": "WRITEPROFILESTRING()",
+      "isWndProc": false,
+      "va": "0x8f75",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FINDRESOURCE",
+      "file": "ida:0x8f76",
+      "line": 0,
+      "signature": "FINDRESOURCE()",
+      "isWndProc": false,
+      "va": "0x8f76",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADRESOURCE",
+      "file": "ida:0x8f77",
+      "line": 0,
+      "signature": "LOADRESOURCE()",
+      "isWndProc": false,
+      "va": "0x8f77",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOCKRESOURCE",
+      "file": "ida:0x8f78",
+      "line": 0,
+      "signature": "LOCKRESOURCE()",
+      "isWndProc": false,
+      "va": "0x8f78",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "OPENFILE",
+      "file": "ida:0x8f79",
+      "line": 0,
+      "signature": "OPENFILE()",
+      "isWndProc": false,
+      "va": "0x8f79",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LCLOSE",
+      "file": "ida:0x8f7a",
+      "line": 0,
+      "signature": "_LCLOSE()",
+      "isWndProc": false,
+      "va": "0x8f7a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LREAD",
+      "file": "ida:0x8f7b",
+      "line": 0,
+      "signature": "_LREAD()",
+      "isWndProc": false,
+      "va": "0x8f7b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LCREAT",
+      "file": "ida:0x8f7c",
+      "line": 0,
+      "signature": "_LCREAT()",
+      "isWndProc": false,
+      "va": "0x8f7c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LOPEN",
+      "file": "ida:0x8f7d",
+      "line": 0,
+      "signature": "_LOPEN()",
+      "isWndProc": false,
+      "va": "0x8f7d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_LWRITE",
+      "file": "ida:0x8f7e",
+      "line": 0,
+      "signature": "_LWRITE()",
+      "isWndProc": false,
+      "va": "0x8f7e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRCPY",
+      "file": "ida:0x8f7f",
+      "line": 0,
+      "signature": "LSTRCPY()",
+      "isWndProc": false,
+      "va": "0x8f7f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRCAT",
+      "file": "ida:0x8f80",
+      "line": 0,
+      "signature": "LSTRCAT()",
+      "isWndProc": false,
+      "va": "0x8f80",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRLEN",
+      "file": "ida:0x8f81",
+      "line": 0,
+      "signature": "LSTRLEN()",
+      "isWndProc": false,
+      "va": "0x8f81",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INITTASK",
+      "file": "ida:0x8f82",
+      "line": 0,
+      "signature": "INITTASK()",
+      "isWndProc": false,
+      "va": "0x8f82",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETLASTDISKCHANGE",
+      "file": "ida:0x8f83",
+      "line": 0,
+      "signature": "GETLASTDISKCHANGE()",
+      "isWndProc": false,
+      "va": "0x8f83",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETHEAPSPACES",
+      "file": "ida:0x8f84",
+      "line": 0,
+      "signature": "GETHEAPSPACES()",
+      "isWndProc": false,
+      "va": "0x8f84",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETNUMTASKS",
+      "file": "ida:0x8f85",
+      "line": 0,
+      "signature": "GETNUMTASKS()",
+      "isWndProc": false,
+      "va": "0x8f85",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETCURPID",
+      "file": "ida:0x8f86",
+      "line": 0,
+      "signature": "GETCURPID()",
+      "isWndProc": false,
+      "va": "0x8f86",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETFREESPACE",
+      "file": "ida:0x8f87",
+      "line": 0,
+      "signature": "GETFREESPACE()",
+      "isWndProc": false,
+      "va": "0x8f87",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETBKCOLOR",
+      "file": "ida:0x8f90",
+      "line": 0,
+      "signature": "SETBKCOLOR()",
+      "isWndProc": false,
+      "va": "0x8f90",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETBKMODE",
+      "file": "ida:0x8f91",
+      "line": 0,
+      "signature": "SETBKMODE()",
+      "isWndProc": false,
+      "va": "0x8f91",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETTEXTCOLOR",
+      "file": "ida:0x8f92",
+      "line": 0,
+      "signature": "SETTEXTCOLOR()",
+      "isWndProc": false,
+      "va": "0x8f92",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "PATBLT",
+      "file": "ida:0x8f93",
+      "line": 0,
+      "signature": "PATBLT()",
+      "isWndProc": false,
+      "va": "0x8f93",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "TEXTOUT",
+      "file": "ida:0x8f94",
+      "line": 0,
+      "signature": "TEXTOUT()",
+      "isWndProc": false,
+      "va": "0x8f94",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "BITBLT",
+      "file": "ida:0x8f95",
+      "line": 0,
+      "signature": "BITBLT()",
+      "isWndProc": false,
+      "va": "0x8f95",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ESCAPE",
+      "file": "ida:0x8f96",
+      "line": 0,
+      "signature": "ESCAPE()",
+      "isWndProc": false,
+      "va": "0x8f96",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SELECTOBJECT",
+      "file": "ida:0x8f97",
+      "line": 0,
+      "signature": "SELECTOBJECT()",
+      "isWndProc": false,
+      "va": "0x8f97",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATECOMPATIBLEBITMAP",
+      "file": "ida:0x8f98",
+      "line": 0,
+      "signature": "CREATECOMPATIBLEBITMAP()",
+      "isWndProc": false,
+      "va": "0x8f98",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATECOMPATIBLEDC",
+      "file": "ida:0x8f99",
+      "line": 0,
+      "signature": "CREATECOMPATIBLEDC()",
+      "isWndProc": false,
+      "va": "0x8f99",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATEDC",
+      "file": "ida:0x8f9a",
+      "line": 0,
+      "signature": "CREATEDC()",
+      "isWndProc": false,
+      "va": "0x8f9a",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATESOLIDBRUSH",
+      "file": "ida:0x8f9b",
+      "line": 0,
+      "signature": "CREATESOLIDBRUSH()",
+      "isWndProc": false,
+      "va": "0x8f9b",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DELETEDC",
+      "file": "ida:0x8f9c",
+      "line": 0,
+      "signature": "DELETEDC()",
+      "isWndProc": false,
+      "va": "0x8f9c",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DELETEOBJECT",
+      "file": "ida:0x8f9d",
+      "line": 0,
+      "signature": "DELETEOBJECT()",
+      "isWndProc": false,
+      "va": "0x8f9d",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDEVICECAPS",
+      "file": "ida:0x8f9e",
+      "line": 0,
+      "signature": "GETDEVICECAPS()",
+      "isWndProc": false,
+      "va": "0x8f9e",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSTOCKOBJECT",
+      "file": "ida:0x8f9f",
+      "line": 0,
+      "signature": "GETSTOCKOBJECT()",
+      "isWndProc": false,
+      "va": "0x8f9f",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETTEXTEXTENT",
+      "file": "ida:0x8fa0",
+      "line": 0,
+      "signature": "GETTEXTEXTENT()",
+      "isWndProc": false,
+      "va": "0x8fa0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETTEXTMETRICS",
+      "file": "ida:0x8fa1",
+      "line": 0,
+      "signature": "GETTEXTMETRICS()",
+      "isWndProc": false,
+      "va": "0x8fa1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "UNREALIZEOBJECT",
+      "file": "ida:0x8fa2",
+      "line": 0,
+      "signature": "UNREALIZEOBJECT()",
+      "isWndProc": false,
+      "va": "0x8fa2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "EXTTEXTOUT",
+      "file": "ida:0x8fa3",
+      "line": 0,
+      "signature": "EXTTEXTOUT()",
+      "isWndProc": false,
+      "va": "0x8fa3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MESSAGEBOX",
+      "file": "ida:0x8fb0",
+      "line": 0,
+      "signature": "MESSAGEBOX()",
+      "isWndProc": false,
+      "va": "0x8fb0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INITAPP",
+      "file": "ida:0x8fb1",
+      "line": 0,
+      "signature": "INITAPP()",
+      "isWndProc": false,
+      "va": "0x8fb1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "POSTQUITMESSAGE",
+      "file": "ida:0x8fb2",
+      "line": 0,
+      "signature": "POSTQUITMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fb2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "EXITWINDOWS",
+      "file": "ida:0x8fb3",
+      "line": 0,
+      "signature": "EXITWINDOWS()",
+      "isWndProc": false,
+      "va": "0x8fb3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETCURRENTTIME",
+      "file": "ida:0x8fb4",
+      "line": 0,
+      "signature": "GETCURRENTTIME()",
+      "isWndProc": false,
+      "va": "0x8fb4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETCAPTURE",
+      "file": "ida:0x8fb5",
+      "line": 0,
+      "signature": "SETCAPTURE()",
+      "isWndProc": false,
+      "va": "0x8fb5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "RELEASECAPTURE",
+      "file": "ida:0x8fb6",
+      "line": 0,
+      "signature": "RELEASECAPTURE()",
+      "isWndProc": false,
+      "va": "0x8fb6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDOUBLECLICKTIME",
+      "file": "ida:0x8fb7",
+      "line": 0,
+      "signature": "GETDOUBLECLICKTIME()",
+      "isWndProc": false,
+      "va": "0x8fb7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETFOCUS",
+      "file": "ida:0x8fb8",
+      "line": 0,
+      "signature": "SETFOCUS()",
+      "isWndProc": false,
+      "va": "0x8fb8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETFOCUS",
+      "file": "ida:0x8fb9",
+      "line": 0,
+      "signature": "GETFOCUS()",
+      "isWndProc": false,
+      "va": "0x8fb9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CLIENTTOSCREEN",
+      "file": "ida:0x8fba",
+      "line": 0,
+      "signature": "CLIENTTOSCREEN()",
+      "isWndProc": false,
+      "va": "0x8fba",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETCLIENTRECT",
+      "file": "ida:0x8fbb",
+      "line": 0,
+      "signature": "GETCLIENTRECT()",
+      "isWndProc": false,
+      "va": "0x8fbb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENABLEWINDOW",
+      "file": "ida:0x8fbc",
+      "line": 0,
+      "signature": "ENABLEWINDOW()",
+      "isWndProc": false,
+      "va": "0x8fbc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ISWINDOWENABLED",
+      "file": "ida:0x8fbd",
+      "line": 0,
+      "signature": "ISWINDOWENABLED()",
+      "isWndProc": false,
+      "va": "0x8fbd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETWINDOWTEXTLENGTH",
+      "file": "ida:0x8fbe",
+      "line": 0,
+      "signature": "GETWINDOWTEXTLENGTH()",
+      "isWndProc": false,
+      "va": "0x8fbe",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "BEGINPAINT",
+      "file": "ida:0x8fbf",
+      "line": 0,
+      "signature": "BEGINPAINT()",
+      "isWndProc": false,
+      "va": "0x8fbf",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENDPAINT",
+      "file": "ida:0x8fc0",
+      "line": 0,
+      "signature": "ENDPAINT()",
+      "isWndProc": false,
+      "va": "0x8fc0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATEWINDOW",
+      "file": "ida:0x8fc1",
+      "line": 0,
+      "signature": "CREATEWINDOW()",
+      "isWndProc": false,
+      "va": "0x8fc1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SHOWWINDOW",
+      "file": "ida:0x8fc2",
+      "line": 0,
+      "signature": "SHOWWINDOW()",
+      "isWndProc": false,
+      "va": "0x8fc2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETPARENT",
+      "file": "ida:0x8fc3",
+      "line": 0,
+      "signature": "GETPARENT()",
+      "isWndProc": false,
+      "va": "0x8fc3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DESTROYWINDOW",
+      "file": "ida:0x8fc4",
+      "line": 0,
+      "signature": "DESTROYWINDOW()",
+      "isWndProc": false,
+      "va": "0x8fc4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENUMWINDOWS",
+      "file": "ida:0x8fc5",
+      "line": 0,
+      "signature": "ENUMWINDOWS()",
+      "isWndProc": false,
+      "va": "0x8fc5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "MOVEWINDOW",
+      "file": "ida:0x8fc6",
+      "line": 0,
+      "signature": "MOVEWINDOW()",
+      "isWndProc": false,
+      "va": "0x8fc6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "REGISTERCLASS",
+      "file": "ida:0x8fc7",
+      "line": 0,
+      "signature": "REGISTERCLASS()",
+      "isWndProc": false,
+      "va": "0x8fc7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETCLASSNAME",
+      "file": "ida:0x8fc8",
+      "line": 0,
+      "signature": "GETCLASSNAME()",
+      "isWndProc": false,
+      "va": "0x8fc8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SCROLLWINDOW",
+      "file": "ida:0x8fc9",
+      "line": 0,
+      "signature": "SCROLLWINDOW()",
+      "isWndProc": false,
+      "va": "0x8fc9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETSCROLLPOS",
+      "file": "ida:0x8fca",
+      "line": 0,
+      "signature": "SETSCROLLPOS()",
+      "isWndProc": false,
+      "va": "0x8fca",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETSCROLLRANGE",
+      "file": "ida:0x8fcb",
+      "line": 0,
+      "signature": "SETSCROLLRANGE()",
+      "isWndProc": false,
+      "va": "0x8fcb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDC",
+      "file": "ida:0x8fcc",
+      "line": 0,
+      "signature": "GETDC()",
+      "isWndProc": false,
+      "va": "0x8fcc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "RELEASEDC",
+      "file": "ida:0x8fcd",
+      "line": 0,
+      "signature": "RELEASEDC()",
+      "isWndProc": false,
+      "va": "0x8fcd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETCURSOR",
+      "file": "ida:0x8fce",
+      "line": 0,
+      "signature": "SETCURSOR()",
+      "isWndProc": false,
+      "va": "0x8fce",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETCURSORPOS",
+      "file": "ida:0x8fcf",
+      "line": 0,
+      "signature": "SETCURSORPOS()",
+      "isWndProc": false,
+      "va": "0x8fcf",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SHOWCURSOR",
+      "file": "ida:0x8fd0",
+      "line": 0,
+      "signature": "SHOWCURSOR()",
+      "isWndProc": false,
+      "va": "0x8fd0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETRECT",
+      "file": "ida:0x8fd1",
+      "line": 0,
+      "signature": "SETRECT()",
+      "isWndProc": false,
+      "va": "0x8fd1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ISRECTEMPTY",
+      "file": "ida:0x8fd2",
+      "line": 0,
+      "signature": "ISRECTEMPTY()",
+      "isWndProc": false,
+      "va": "0x8fd2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FILLRECT",
+      "file": "ida:0x8fd3",
+      "line": 0,
+      "signature": "FILLRECT()",
+      "isWndProc": false,
+      "va": "0x8fd3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INVERTRECT",
+      "file": "ida:0x8fd4",
+      "line": 0,
+      "signature": "INVERTRECT()",
+      "isWndProc": false,
+      "va": "0x8fd4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "FRAMERECT",
+      "file": "ida:0x8fd5",
+      "line": 0,
+      "signature": "FRAMERECT()",
+      "isWndProc": false,
+      "va": "0x8fd5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DIALOGBOX",
+      "file": "ida:0x8fd6",
+      "line": 0,
+      "signature": "DIALOGBOX()",
+      "isWndProc": false,
+      "va": "0x8fd6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENDDIALOG",
+      "file": "ida:0x8fd7",
+      "line": 0,
+      "signature": "ENDDIALOG()",
+      "isWndProc": false,
+      "va": "0x8fd7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CREATEDIALOG",
+      "file": "ida:0x8fd8",
+      "line": 0,
+      "signature": "CREATEDIALOG()",
+      "isWndProc": false,
+      "va": "0x8fd8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ISDIALOGMESSAGE",
+      "file": "ida:0x8fd9",
+      "line": 0,
+      "signature": "ISDIALOGMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fd9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDLGITEM",
+      "file": "ida:0x8fda",
+      "line": 0,
+      "signature": "GETDLGITEM()",
+      "isWndProc": false,
+      "va": "0x8fda",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETDLGITEMTEXT",
+      "file": "ida:0x8fdb",
+      "line": 0,
+      "signature": "SETDLGITEMTEXT()",
+      "isWndProc": false,
+      "va": "0x8fdb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETDLGITEMTEXT",
+      "file": "ida:0x8fdc",
+      "line": 0,
+      "signature": "GETDLGITEMTEXT()",
+      "isWndProc": false,
+      "va": "0x8fdc",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SETDLGITEMINT",
+      "file": "ida:0x8fdd",
+      "line": 0,
+      "signature": "SETDLGITEMINT()",
+      "isWndProc": false,
+      "va": "0x8fdd",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CHECKDLGBUTTON",
+      "file": "ida:0x8fde",
+      "line": 0,
+      "signature": "CHECKDLGBUTTON()",
+      "isWndProc": false,
+      "va": "0x8fde",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETKEYSTATE",
+      "file": "ida:0x8fdf",
+      "line": 0,
+      "signature": "GETKEYSTATE()",
+      "isWndProc": false,
+      "va": "0x8fdf",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DEFWINDOWPROC",
+      "file": "ida:0x8fe0",
+      "line": 0,
+      "signature": "DEFWINDOWPROC()",
+      "isWndProc": false,
+      "va": "0x8fe0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETMESSAGE",
+      "file": "ida:0x8fe1",
+      "line": 0,
+      "signature": "GETMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fe1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "PEEKMESSAGE",
+      "file": "ida:0x8fe2",
+      "line": 0,
+      "signature": "PEEKMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fe2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "POSTMESSAGE",
+      "file": "ida:0x8fe3",
+      "line": 0,
+      "signature": "POSTMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fe3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "SENDMESSAGE",
+      "file": "ida:0x8fe4",
+      "line": 0,
+      "signature": "SENDMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fe4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "TRANSLATEMESSAGE",
+      "file": "ida:0x8fe5",
+      "line": 0,
+      "signature": "TRANSLATEMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fe5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "DISPATCHMESSAGE",
+      "file": "ida:0x8fe6",
+      "line": 0,
+      "signature": "DISPATCHMESSAGE()",
+      "isWndProc": false,
+      "va": "0x8fe6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "UPDATEWINDOW",
+      "file": "ida:0x8fe7",
+      "line": 0,
+      "signature": "UPDATEWINDOW()",
+      "isWndProc": false,
+      "va": "0x8fe7",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "INVALIDATERECT",
+      "file": "ida:0x8fe8",
+      "line": 0,
+      "signature": "INVALIDATERECT()",
+      "isWndProc": false,
+      "va": "0x8fe8",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "CHECKMENUITEM",
+      "file": "ida:0x8fe9",
+      "line": 0,
+      "signature": "CHECKMENUITEM()",
+      "isWndProc": false,
+      "va": "0x8fe9",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ENABLEMENUITEM",
+      "file": "ida:0x8fea",
+      "line": 0,
+      "signature": "ENABLEMENUITEM()",
+      "isWndProc": false,
+      "va": "0x8fea",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSYSTEMMENU",
+      "file": "ida:0x8feb",
+      "line": 0,
+      "signature": "GETSYSTEMMENU()",
+      "isWndProc": false,
+      "va": "0x8feb",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETMENU",
+      "file": "ida:0x8fec",
+      "line": 0,
+      "signature": "GETMENU()",
+      "isWndProc": false,
+      "va": "0x8fec",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADCURSOR",
+      "file": "ida:0x8fed",
+      "line": 0,
+      "signature": "LOADCURSOR()",
+      "isWndProc": false,
+      "va": "0x8fed",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADICON",
+      "file": "ida:0x8fee",
+      "line": 0,
+      "signature": "LOADICON()",
+      "isWndProc": false,
+      "va": "0x8fee",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LOADSTRING",
+      "file": "ida:0x8fef",
+      "line": 0,
+      "signature": "LOADSTRING()",
+      "isWndProc": false,
+      "va": "0x8fef",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSYSTEMMETRICS",
+      "file": "ida:0x8ff0",
+      "line": 0,
+      "signature": "GETSYSTEMMETRICS()",
+      "isWndProc": false,
+      "va": "0x8ff0",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "GETSYSCOLOR",
+      "file": "ida:0x8ff1",
+      "line": 0,
+      "signature": "GETSYSCOLOR()",
+      "isWndProc": false,
+      "va": "0x8ff1",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "_WSPRINTF",
+      "file": "ida:0x8ff2",
+      "line": 0,
+      "signature": "_WSPRINTF()",
+      "isWndProc": false,
+      "va": "0x8ff2",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "LSTRCMP",
+      "file": "ida:0x8ff3",
+      "line": 0,
+      "signature": "LSTRCMP()",
+      "isWndProc": false,
+      "va": "0x8ff3",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSIUPPER",
+      "file": "ida:0x8ff4",
+      "line": 0,
+      "signature": "ANSIUPPER()",
+      "isWndProc": false,
+      "va": "0x8ff4",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSILOWER",
+      "file": "ida:0x8ff5",
+      "line": 0,
+      "signature": "ANSILOWER()",
+      "isWndProc": false,
+      "va": "0x8ff5",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSIPREV",
+      "file": "ida:0x8ff6",
+      "line": 0,
+      "signature": "ANSIPREV()",
+      "isWndProc": false,
+      "va": "0x8ff6",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "ANSITOOEM",
+      "file": "ida:0x9000",
+      "line": 0,
+      "signature": "ANSITOOEM()",
+      "isWndProc": false,
+      "va": "0x9000",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    },
+    {
+      "name": "OEMTOANSI",
+      "file": "ida:0x9001",
+      "line": 0,
+      "signature": "OEMTOANSI()",
+      "isWndProc": false,
+      "va": "0x9001",
+      "size": 1,
+      "insn_count": 1,
+      "cfg_hash": "eda984b380991b56"
+    }
+  ],
+  "generatedAt": "2026-12-26T06:43:45.728Z"
+}

@@ -1,9 +1,21 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import {
+	accessSync,
+	closeSync,
+	constants,
+	openSync,
+	readSync,
+	realpathSync,
+	statSync,
+} from 'node:fs';
 import os from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const MAX_SHIM_DEPTH = 1;
+const SHIM_PROBE_BYTES = 4096;
+const UNSAFE_CMD_CHARS = /[\r\n\0&|<>^%!"]/;
 
 function realpathSafe(p) {
 	try {
@@ -25,6 +37,50 @@ function isExecutableFile(p) {
 	}
 }
 
+function isVibeboxNodeShim(p) {
+	let fd;
+	try {
+		fd = openSync(p, 'r');
+		const buf = Buffer.allocUnsafe(SHIM_PROBE_BYTES);
+		const bytesRead = readSync(fd, buf, 0, SHIM_PROBE_BYTES, 0);
+		if (bytesRead === 0) return false;
+		const head = buf.subarray(0, bytesRead).toString('utf8');
+		if (!/^#![^\r\n]*\bnode\b/.test(head)) return false;
+		return head.includes('VIBEBOX_SHIM_DEPTH') || head.includes('resolveVibeboxBinary');
+	} catch {
+		return false;
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// Ignore close errors during probing.
+			}
+		}
+	}
+}
+
+function isWindowsCmdWrapper(p) {
+	return process.platform === 'win32' && /\.(cmd|bat)$/i.test(p);
+}
+
+function quoteCmdArg(value) {
+	if (UNSAFE_CMD_CHARS.test(value)) {
+		throw new Error('Unsafe metacharacter in argument for Windows command wrapper.');
+	}
+	if (value.length === 0 || /\s/.test(value)) {
+		return `"${value}"`;
+	}
+	return value;
+}
+
+function getShimDepth() {
+	const raw = process.env.VIBEBOX_SHIM_DEPTH;
+	if (raw === undefined || raw === '') return 0;
+	if (!/^\d+$/.test(raw)) return Number.POSITIVE_INFINITY;
+	return Number.parseInt(raw, 10);
+}
+
 function resolveVibeboxBinary() {
 	const selfPath = realpathSafe(fileURLToPath(import.meta.url));
 	const pathValue = process.env.PATH || '';
@@ -38,10 +94,18 @@ function resolveVibeboxBinary() {
 			const candidate = join(dir, name);
 			if (!isExecutableFile(candidate)) continue;
 			if (realpathSafe(candidate) === selfPath) continue;
+			if (isVibeboxNodeShim(candidate)) continue;
 			return candidate;
 		}
 	}
 	return null;
+}
+
+const shimDepth = getShimDepth();
+if (!Number.isFinite(shimDepth) || shimDepth >= MAX_SHIM_DEPTH) {
+	console.error(`Recursive vibebox shim invocation detected (VIBEBOX_SHIM_DEPTH=${process.env.VIBEBOX_SHIM_DEPTH}).`);
+	console.error('Install the real vibebox binary with: curl -fsSL https://vibeos.fracit.al/vibebox/install.sh | sh');
+	process.exit(1);
 }
 
 const args = process.argv.slice(2);
@@ -52,7 +116,28 @@ if (!binaryPath) {
 	process.exit(1);
 }
 
-const res = spawnSync(binaryPath, args, { stdio: 'inherit' });
+let command = binaryPath;
+let spawnArgs = args;
+const spawnOptions = {
+	stdio: 'inherit',
+	env: {
+		...process.env,
+		VIBEBOX_SHIM_DEPTH: String(shimDepth + 1),
+	},
+};
+
+if (isWindowsCmdWrapper(binaryPath)) {
+	try {
+		command = quoteCmdArg(binaryPath);
+		spawnArgs = args.map(quoteCmdArg);
+		spawnOptions.shell = true;
+	} catch (err) {
+		console.error(`Refusing to run Windows command wrapper: ${err.message}`);
+		process.exit(1);
+	}
+}
+
+const res = spawnSync(command, spawnArgs, spawnOptions);
 if (res.error) {
 	if (res.error.code === 'ENOENT') {
 		console.error('vibebox binary not found on PATH.');

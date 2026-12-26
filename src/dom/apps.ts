@@ -2627,7 +2627,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Roblox Studio',
 						exeUrl: '/roblox-studio/RobloxStudioBeta.exe',
 						exeName: 'RobloxStudioBeta.exe',
-						manifestUrl: '/roblox-studio/manifest.json',
+						manifestUrl: '/app-bundles/roblox-studio/manifest.json',
 						cwd: 'C:\\RobloxStudio',
 						extraFiles: [
 							{ url: '/roblox-studio/AppSettings.xml', name: 'AppSettings.xml' },
@@ -2727,7 +2727,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 						title: 'Roblox Player',
 						exeUrl: '/roblox-player/RobloxPlayerBeta.exe',
 						exeName: 'RobloxPlayerBeta.exe',
-						manifestUrl: '/roblox-player/manifest.json',
+						manifestUrl: '/app-bundles/roblox-player/manifest.json',
 						cwd: 'C:\\RobloxPlayer',
 						extraFiles: [
 							{ url: '/roblox-player/AppSettings.xml', name: 'AppSettings.xml' },

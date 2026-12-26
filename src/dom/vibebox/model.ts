@@ -303,6 +303,7 @@ export const STATIC_VIBEDOS_PREVIEWS = new Set([
 	'vibedos-psychdos',
 	'vibedos-reactos',
 	'vibedos-tinycore',
+	'vibedos-tinyvista',
 	'vibedos-win101',
 	'vibedos-win203',
 	'vibedos-win30',
@@ -873,7 +874,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 			cdrom: {
 				kind: 'cdrom',
 				source: 'none',
-				label: 'Windows-TinyVista-Rev02-eXPerience_with_programs.iso (local: /home/dev/Windows-TinyVista-Rev02-eXPerience_with_programs.iso)',
+				label: 'Windows-TinyVista-Rev02-eXPerience_with_programs.iso',
 				size: 2451415040,
 			},
 		},

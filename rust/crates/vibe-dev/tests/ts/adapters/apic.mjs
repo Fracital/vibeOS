@@ -11,6 +11,9 @@ export default async ({ repo, mem, scenario }) => {
 	let cr8 = 0;
 	const dev = new LocalApic(scenario.apicId ?? 0, (d, m, v, s) => ipis.push([d, m, v, s]), (v) => eois.push(v));
 	dev.getCr8 = () => cr8;
+	dev.setCr8 = (v) => {
+		cr8 = v & 0x0F;
+	};
 	dev.attachToMemory(mem);
 	const page = scenario.assist ? new HyperVApicAssistPage() : null;
 	if (page) dev.attachApicAssist(page, mem.ram);
