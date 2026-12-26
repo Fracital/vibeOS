@@ -232,14 +232,14 @@ export const SOURCE_OS_WIZARD_OPTIONS: readonly WizardOsOptionSpec[] = [
 	{
 		id: 'vibedos-tinyvista',
 		name: 'Windows Vista (TinyVista Rev02)',
-		osLabel: 'Windows Vista TinyVista Rev02 (32-bit)',
+		osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)',
 		osFamily: 'win7',
 		group: 'Windows',
 		memoryMb: 1024,
 		vramMb: 64,
 		cpuCount: 4,
-		wasmModule: '/vibedos-wasm/vibe-core.wasm',
-		description: 'TinyVista Rev02 (eXPerience) Windows Vista install ISO with bundled programs.',
+		wasmModule: '/vibedos-wasm/vibe-native-win.wasm',
+		description: 'Windows Vista SP1 (TinyVista Rev02) booted from unpacked Vista SP1 WASM modules and bundled programs (zero ISO fetch).',
 	},
 	{
 		id: 'win10-14354',

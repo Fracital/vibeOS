@@ -79,3 +79,33 @@ export function resolveVersionedWasmUrl(
 	params.set('h', hash);
 	return `${pathPart}?${params.toString()}${fragment}`;
 }
+
+export interface WasmShardEntry {
+	file: string;
+	bytes: number;
+	sha256: string;
+}
+
+export interface WasmShardsManifest {
+	stem: string;
+	totalBytes: number;
+	shardCount: number;
+	shards: WasmShardEntry[];
+}
+
+export function resolveShardedWasmUrls(
+	wasmUrl: string,
+	manifest: Readonly<Record<string, string>>,
+	shardsManifest?: WasmShardsManifest | null,
+): string[] {
+	if (!shardsManifest || !Array.isArray(shardsManifest.shards) || shardsManifest.shards.length === 0) {
+		return [resolveVersionedWasmUrl(wasmUrl, manifest)];
+	}
+	const key = extractWasmManifestKey(wasmUrl) ?? wasmUrl.split('?')[0].split('#')[0];
+	const slashIdx = key.lastIndexOf('/');
+	const baseDir = slashIdx === -1 ? '' : key.slice(0, slashIdx + 1);
+	return shardsManifest.shards.map((shard) => {
+		const shardPath = shard.file.startsWith('/') ? shard.file : `${baseDir}${shard.file}`;
+		return resolveVersionedWasmUrl(shardPath, manifest);
+	});
+}

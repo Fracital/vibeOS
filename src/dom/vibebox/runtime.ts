@@ -567,7 +567,11 @@ export function launchVmRuntime(
 	const initWork = getDesktopWorkarea();
 	const initBootWork = getWindowedBootWorkarea(initWork);
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
-	const supportsDynamicGuestResize = guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
+	// Presets with fixed VGA/SVGA resolution where dynamic guest mode-sets must stay strictly disabled.
+	const FIXED_RESOLUTION_PRESET_RE = /win101|win203|win30|win95|win98|winme|winnt31|winnt35/i;
+	const supportsDynamicGuestResize =
+		guestSupportsDynamicResize(vm.osFamily, vm.presetKey) &&
+		!FIXED_RESOLUTION_PRESET_RE.test(vm.presetKey ?? '');
 
 	const initGuest =
 		session instanceof VibeNativeWinSession
@@ -1014,6 +1018,7 @@ export function launchVmRuntime(
 					stopPreBootCoverTimer();
 					return;
 				}
+				if (preRevealResizeWaiter !== null) return;
 				const native = session.getNativeDisplaySize();
 				if (native.isGraphical) {
 					hidePreBootCover();
@@ -1102,6 +1107,7 @@ export function launchVmRuntime(
 			};
 
 			const dismissOsSplashImmediate = (): void => {
+				clearPreRevealResizeGate();
 				clearOsSplashMinHideTimer();
 				stopOsSplashRevealTimer();
 				syncBootTelemetry(false);
@@ -1116,7 +1122,15 @@ export function launchVmRuntime(
 			};
 
 			const scheduleOsSplashDesktopDismiss = (): void => {
-				if (closed || restoringPendingSnapshot || !osBootSplash || !osBootSplash.isVisible()) return;
+				if (
+					closed ||
+					restoringPendingSnapshot ||
+					preRevealResizeWaiter !== null ||
+					!osBootSplash ||
+					!osBootSplash.isVisible()
+				) {
+					return;
+				}
 				if (currentBootIsExplicitCold) {
 					dismissOsSplashImmediate();
 					return;
@@ -1155,6 +1169,7 @@ export function launchVmRuntime(
 						dismissOsSplashImmediate();
 						return;
 					}
+					if (preRevealResizeWaiter !== null) return;
 					if (cls === 'desktop-or-ui') {
 						osSplashDesktopConfirmCount++;
 						if (osSplashDesktopConfirmCount >= 1) {
@@ -1173,7 +1188,7 @@ export function launchVmRuntime(
 					return;
 				}
 
-				if (native.isGraphical && native.width >= 640 && native.height >= 400) {
+				if (preRevealResizeWaiter === null && native.isGraphical && native.width >= 640 && native.height >= 400) {
 					scheduleOsSplashDesktopDismiss();
 				}
 			};
@@ -1606,7 +1621,7 @@ export function launchVmRuntime(
 					osBootSplash.setSuspendMode(false);
 					osBootSplash.setResumeMode(Boolean(opts?.resuming));
 					osBootSplash.show();
-					adjustWindowSize(true, { width: 640, height: 480 });
+					adjustWindowSize(true, opts?.resuming && launchAlignedTarget ? launchAlignedTarget : { width: 640, height: 480 });
 					if (opts?.holdTelemetry !== false) {
 						syncBootTelemetry(true);
 						startOsSplashRevealTimer();
@@ -2400,11 +2415,22 @@ export function launchVmRuntime(
 					prevH: nativeBefore.height,
 					explicit: false,
 				};
-				session.requestGuestResize?.(snappedTarget.width, snappedTarget.height);
+				const matchesResizeTarget = (cur: { width: number; height: number; isGraphical: boolean }): boolean => {
+					if (!cur.isGraphical || (cur.width === 720 && cur.height === 400)) return false;
+					if (cur.width === snappedTarget.width && cur.height === snappedTarget.height) return true;
+					const changedFromPrev = cur.width !== nativeBefore.width || cur.height !== nativeBefore.height;
+					return (
+						changedFromPrev &&
+						cur.width <= snappedTarget.width &&
+						cur.height <= snappedTarget.height &&
+						snappedTarget.width - cur.width <= 8 &&
+						snappedTarget.height - cur.height <= 4
+					);
+				};
+				// Install waiter before dispatching requestGuestResize so a synchronous onScreenSize is not missed.
 				preRevealResizeWaiter = () => {
 					const cur = session.getNativeDisplaySize();
-					if (!cur.isGraphical || (cur.width === 720 && cur.height === 400)) return;
-					if (cur.width === snappedTarget.width && cur.height === snappedTarget.height) {
+					if (matchesResizeTarget(cur)) {
 						clearPendingGuestResize();
 						finishGate();
 					}
@@ -2412,6 +2438,7 @@ export function launchVmRuntime(
 				preRevealResizeTimer = window.setTimeout(() => {
 					finishGate();
 				}, PRE_REVEAL_RESIZE_TIMEOUT_MS);
+				session.requestGuestResize?.(snappedTarget.width, snappedTarget.height);
 			};
 
 			let lastGuestResizeAt = 0;
@@ -2430,6 +2457,14 @@ export function launchVmRuntime(
 					failedGuestResizeCount = 0;
 					lastGuestResizeW = targetW;
 					lastGuestResizeH = targetH;
+					return;
+				}
+				// Do not send a duplicate mode-set when this exact target is already in flight.
+				if (
+					pendingGuestResize &&
+					pendingGuestResize.targetW === targetW &&
+					pendingGuestResize.targetH === targetH
+				) {
 					return;
 				}
 				lastGuestResizeW = targetW;
@@ -2492,7 +2527,6 @@ export function launchVmRuntime(
 				const targetKey = `${targetW}x${targetH}`;
 				// Skip re-requesting a target that is already in flight so we never spam the guest.
 				if (
-					!immediate &&
 					pendingGuestResize &&
 					pendingGuestResize.targetW === targetW &&
 					pendingGuestResize.targetH === targetH
@@ -2534,7 +2568,7 @@ export function launchVmRuntime(
 				pendingHintTarget = { w: targetW, h: targetH };
 				// Never spam guest mode-sets mid-drag; hold until pointerup/drag-end or debounce settle.
 				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
-				const hintDelay = computeGuestResizeHintDelay(sinceLast, immediate);
+				const hintDelay = Math.min(computeGuestResizeHintDelay(sinceLast, immediate), 32);
 				if (hintDelay <= 0) {
 					flushGuestResizeHint();
 				} else {
@@ -6564,7 +6598,11 @@ export function launchVmRuntime(
 									showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 									runPreRevealResizeGate(() => {
 										if (closed) return;
-										maybeDismissSplash();
+										if (osBootSplash?.isVisible()) {
+											checkOsSplashReveal();
+										} else {
+											maybeDismissSplash();
+										}
 									});
 								} else {
 									showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');

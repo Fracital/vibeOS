@@ -72,6 +72,13 @@ const RDW_FRAME: u64 = 0x0400;
 /// Maximum guest RAM size for the physical USER32.dll fallback scan (1024 MiB for XP x64).
 const MAX_PHYS_SCAN_RAM: usize = 1024 * 1024 * 1024;
 
+/// Cached `VIBEBOX_RESIZE_LOG` flag so hot poll paths avoid repeated `getenv` calls.
+#[inline]
+fn resize_log_enabled() -> bool {
+	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*ENABLED.get_or_init(|| std::env::var_os("VIBEBOX_RESIZE_LOG").is_some())
+}
+
 /// Safety timeout for an in-flight ChangeDisplaySettings call so a crashed/exited thread
 /// cannot permanently wedge future resize requests.
 const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
@@ -664,7 +671,8 @@ impl DisplayResizer {
 	///
 	/// Runs only when the CPU is in protected or 64-bit mode with paging enabled, a non-zero CR3,
 	/// and SVGA active. Never arms traps, never writes to guest RAM, and skips full physical
-	/// `USER32.dll` scans (and mode-table scans over `MAX_PHYS_SCAN_RAM`) so restore stays fast.
+	/// scans over `MAX_PHYS_SCAN_RAM` so restore stays fast. Works on Ring 0 idle snapshots via
+	/// O(1) known-base probing and, if needed within `MAX_PHYS_SCAN_RAM`, physical discovery.
 	pub fn prewarm_on_restore(&mut self, cpu: &Cpu, hw: &mut Hw) {
 		if !cpu.sys.protected() || !cpu.sys.paging() || cpu.sys.cr3 == 0 || !hw.svga.is_enabled() {
 			return;
@@ -675,7 +683,15 @@ impl DisplayResizer {
 			} else {
 				None
 			}
-			.or_else(|| probe_known_user32(cpu, &hw.ram));
+			.or_else(|| probe_known_user32(cpu, &hw.ram))
+			.or_else(|| {
+				if !self.phys_scan_attempted && hw.ram.len() <= MAX_PHYS_SCAN_RAM {
+					self.phys_scan_attempted = true;
+					discover_user32_phys(cpu, &hw.ram, hw.svga.xres as i32, hw.svga.yres as i32)
+				} else {
+					None
+				}
+			});
 			if let Some(t) = found {
 				self.note(format!(
 					"prewarmed USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks)",
@@ -729,7 +745,7 @@ impl DisplayResizer {
 			}
 		}
 
-		if self.mode_cache.is_empty() && !self.mode_cache.scanned_once {
+		if self.mode_cache.is_empty() && !self.mode_cache.scanned_once && hw.ram.len() <= MAX_PHYS_SCAN_RAM {
 			self.mode_cache = scan_guest_dynamic_modes(&hw.ram, lfb_base);
 		}
 		// On NT 4.0, alternate between slot 9 and slot 10 on consecutive resizes so vbemp.sys
@@ -767,7 +783,7 @@ impl DisplayResizer {
 				return;
 			}
 			self.in_flight_instrs = self.in_flight_instrs.saturating_add(executed);
-			if std::env::var_os("VIBEBOX_RESIZE_LOG").is_some()
+			if resize_log_enabled()
 				&& executed > 0
 				&& (self.in_flight_instrs / 25_000_000)
 					> (self.in_flight_instrs.saturating_sub(executed) / 25_000_000)

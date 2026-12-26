@@ -860,8 +860,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		name: 'Windows Vista (TinyVista Rev02)',
 		group: 'Windows',
 		osFamily: 'win7',
-		osLabel: 'Windows Vista TinyVista Rev02 (32-bit)',
-		description: 'TinyVista Rev02 (eXPerience) Windows Vista install ISO with bundled programs, configured for cold boot on vibeDOS with 1024 MB RAM.',
+		osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)',
+		description: 'Windows Vista SP1 (TinyVista Rev02) booted from unpacked Vista SP1 WASM modules and bundled programs with zero ISO fetch.',
 		engine: 'vibedos',
 		cpuCount: 4,
 		memoryMb: 1024,
@@ -869,15 +869,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
-		bootOrder: ['cdrom', 'hda'],
-		storage: {
-			cdrom: {
-				kind: 'cdrom',
-				source: 'none',
-				label: 'Windows-TinyVista-Rev02-eXPerience_with_programs.iso',
-				size: 2451415040,
-			},
-		},
+		bootOrder: ['hda'],
+		storage: {},
 	},
 	{
 		key: 'vibedos-wince3',

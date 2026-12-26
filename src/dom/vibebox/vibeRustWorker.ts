@@ -160,9 +160,9 @@ const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
 const SLICE_MS = 4;
 // keep slices short while the previous frame is still presenting so frame pacing stays >= 120Hz
-const SLICE_INFLIGHT_MS = 4;
+const SLICE_INFLIGHT_MS = 2;
 // brief contiguous slice boost right after user input (keys/click/wheel) without dropping below 120Hz
-const INPUT_BURST_SLICE_MS = 6;
+const INPUT_BURST_SLICE_MS = 5;
 const INPUT_BURST_WINDOW_MS = 120;
 let inputBurstUntilMs = 0;
 // high-budget burst slice parameters while a live display resize batch is active
@@ -171,7 +171,7 @@ const RESIZE_BURST_SLICE_MS = 4;
 const RESIZE_BURST_WALL_CAP_MS = 300;
 const INITIAL_RESIZE_BURST_WALL_CAP_MS = 1200;
 // Cap for holding intermediate old-resolution frames while a display resize completes.
-const RESIZE_FRAME_HOLD_MAX_MS = 250;
+const RESIZE_FRAME_HOLD_MAX_MS = 150;
 // a pool Worker that never reports ready (blocked script, out of memory) fails the start
 const POOL_READY_TIMEOUT_MS = 15_000;
 // window list: walk the cached list this often, and look for one (a RAM scan) this often
@@ -241,6 +241,8 @@ let splashLastSampleMs = 0;
 let splashDesktopSamples = 0;
 let restoredMachine = false;
 let pendingDisplayResize: { width: number; height: number } | null = null;
+let lastRequestedResizeW = 0;
+let lastRequestedResizeH = 0;
 let resizeHoldSinceMs = 0;
 let resizeHoldReleased = false;
 let lastMicDemand = false;
@@ -495,6 +497,8 @@ function isDisplayResizeActive(): boolean {
 function resetResizeFrameHold(): void {
 	resizeHoldSinceMs = 0;
 	resizeHoldReleased = false;
+	lastRequestedResizeW = 0;
+	lastRequestedResizeH = 0;
 }
 
 function pollResizeFrameHold(now: number): 'idle' | 'holding' | 'release' {
@@ -548,7 +552,12 @@ function flushPendingDisplayResize(isInitial = false): void {
 	if (!pendingDisplayResize || !x || !h || !restoredMachine) return;
 	const { width, height } = pendingDisplayResize;
 	pendingDisplayResize = null;
+	if (isDisplayResizeActive() && width === lastRequestedResizeW && height === lastRequestedResizeH) {
+		return;
+	}
 	resetResizeFrameHold();
+	lastRequestedResizeW = width;
+	lastRequestedResizeH = height;
 	x.vibe_request_display_resize(h, width, height);
 	x.vibe_display_invalidate(h);
 	// Defer legacy full-RAM window table rescans while the guest handles the mode switch.
@@ -1012,8 +1021,17 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 		const cy = Math.floor(restoredH / 2);
 		x!.vibe_mouse_set_pos?.(h, cx, cy);
 	}
-	// Zero-stall first frame: publish the restored frame and cursor state on tick 0 BEFORE
-	// running the initial display-resize burst so startup never blocks 1200 ms before paint.
+	const hasInitialResize = Boolean(
+		initialResize &&
+		Number.isFinite(initialResize.width) &&
+		Number.isFinite(initialResize.height) &&
+		initialResize.width > 0 &&
+		initialResize.height > 0
+	);
+	const initialResizeDiffers = Boolean(
+		hasInitialResize &&
+		(initialResize!.width !== restoredW || initialResize!.height !== restoredH)
+	);
 	x!.vibe_display_invalidate(h);
 	inflight = false;
 	inflightSinceMs = 0;
@@ -1021,18 +1039,18 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	const now = performance.now();
 	pollCursor(now, true);
 	maybeNudgeEraseBakedCursor();
+	if (initialResizeDiffers) {
+		// Arm the resize gate BEFORE tick-0 present so the restored wrong-aspect frame
+		// never flashes/stretches before the initial display resize runs.
+		pendingDisplayResize = { width: initialResize!.width, height: initialResize!.height };
+		flushPendingDisplayResize(true);
+	}
 	present(now);
 	pollMicDemand();
 	initWispNet();
 	post({ type: 'restored', ms: performance.now() - t0 });
-	if (
-		initialResize &&
-		Number.isFinite(initialResize.width) &&
-		Number.isFinite(initialResize.height) &&
-		initialResize.width > 0 &&
-		initialResize.height > 0
-	) {
-		pendingDisplayResize = { width: initialResize.width, height: initialResize.height };
+	if (hasInitialResize && !initialResizeDiffers) {
+		pendingDisplayResize = { width: initialResize!.width, height: initialResize!.height };
 		flushPendingDisplayResize(true);
 	}
 }
@@ -1143,6 +1161,7 @@ function present(now: number): void {
 		// desktop or BSOD on the exact frame the page lifts the splash.
 		ex.vibe_display_invalidate(h);
 	}
+	if (pendingDisplayResize !== null) return;
 	const holdState = pollResizeFrameHold(now);
 	if (holdState === 'holding') return;
 	if (holdState === 'release') {
@@ -1171,6 +1190,7 @@ function present(now: number): void {
 	}
 	const width = dv.getUint32(header + OFF_WIDTH, true);
 	const height = dv.getUint32(header + OFF_HEIGHT, true);
+	if (width === 0 || height === 0) return;
 	const isGraphical = isGuestGraphical(ex, width, height);
 	lastGraphical = isGraphical;
 	// Re-acquire DataView after isGuestGraphical because WASM calls may grow memory.
@@ -1208,12 +1228,28 @@ function present(now: number): void {
 		const done = ex.vibe_display_convert_batch(h, first, BATCH);
 		// a conversion may grow memory, which replaces (or detaches) the buffer
 		const srcU8 = memU8();
-		for (let i = 0; i < done; i++) {
-			const r = (first + i) * 4;
-			const bytes = rects[r + 2] * rects[r + 3] * 4;
-			const srcOff = atlas + i * SLOT_BYTES;
-			pixels.set(srcU8.subarray(srcOff, srcOff + bytes), off);
-			off += bytes;
+		let allFull = done > 0;
+		if (allFull) {
+			for (let i = 0; i < done; i++) {
+				const r = (first + i) * 4;
+				if (rects[r + 2] !== TILE || rects[r + 3] !== TILE) {
+					allFull = false;
+					break;
+				}
+			}
+		}
+		if (allFull) {
+			const batchBytes = done * SLOT_BYTES;
+			pixels.set(srcU8.subarray(atlas, atlas + batchBytes), off);
+			off += batchBytes;
+		} else {
+			for (let i = 0; i < done; i++) {
+				const r = (first + i) * 4;
+				const bytes = rects[r + 2] * rects[r + 3] * 4;
+				const srcOff = atlas + i * SLOT_BYTES;
+				pixels.set(srcU8.subarray(srcOff, srcOff + bytes), off);
+				off += bytes;
+			}
 		}
 	}
 	inflight = true;
@@ -1782,7 +1818,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 			dv.setUint32(header + OFF_CONSUMED, msg.seq >>> 0, true);
 		}
 		inflight = false;
-		if (running && !restoring && !failed && x && h && haltedTimer !== null) {
+		if (running && !restoring && !failed && x && h && haltedTimer !== null && pendingDisplayResize === null) {
 			const ackNow = performance.now();
 			const holdState = pollResizeFrameHold(ackNow);
 			if (holdState === 'release') {

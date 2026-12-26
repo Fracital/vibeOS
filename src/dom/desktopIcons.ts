@@ -560,8 +560,21 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 		layer.style.setProperty('--vo-desktop-icon-size', `${iconSize}px`);
 		options.host.style.setProperty('--vo-desktop-icon-size', `${iconSize}px`);
 		const icons: HTMLElement[] = [];
-		const columns = Math.max(1, Math.floor(Math.max(80, layer.clientWidth) / pitchX));
-		const rows = Math.max(1, Math.floor(Math.max(90, layer.clientHeight) / pitchY));
+		const layerStyle = getComputedStyle(layer);
+		const padTop = parseFloat(layerStyle.paddingTop) || 0;
+		const padBottom = parseFloat(layerStyle.paddingBottom) || 0;
+		const padLeft = parseFloat(layerStyle.paddingLeft) || 0;
+		const padRight = parseFloat(layerStyle.paddingRight) || 0;
+		const panelHeight = parseFloat(layerStyle.getPropertyValue('--vo-panel-height')) || 26;
+		const hostHeight = options.host.clientHeight || window.innerHeight;
+		const rawHeight = layer.clientHeight > 0 ? layer.clientHeight : Math.max(0, hostHeight - panelHeight);
+		const hostWidth = options.host.clientWidth || window.innerWidth;
+		const rawWidth = layer.clientWidth > 0 ? layer.clientWidth : hostWidth;
+		const availW = Math.max(cellWidth, rawWidth - padLeft - padRight);
+		const availH = Math.max(cellHeight, rawHeight - padTop - padBottom);
+		const columns = Math.max(1, Math.floor(availW / pitchX));
+		const maxRows = Math.max(1, Math.floor(availH / pitchY));
+		const rows = maxRows;
 		const occupied = new Set<string>();
 		const slot = (column: number, row: number): string => column + ':' + row;
 		let next = 0;
@@ -590,10 +603,12 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			const saved = placements[entry.name];
 			let column = saved?.column ?? -1;
 			let row = saved?.row ?? -1;
-			if (column < 0 || column >= columns || row < 0 || row >= rows || occupied.has(slot(column, row))) {
-				while (occupied.has(slot(next % columns, Math.floor(next / columns)))) next++;
-				column = next % columns;
-				row = Math.floor(next / columns);
+			if (column >= 0 && row >= maxRows) row = maxRows - 1;
+			if (column >= columns && row >= 0) column = columns - 1;
+			if (column < 0 || row < 0 || occupied.has(slot(column, row))) {
+				while (occupied.has(slot(Math.floor(next / maxRows), next % maxRows))) next++;
+				column = Math.floor(next / maxRows);
+				row = next % maxRows;
 				next++;
 			}
 			occupied.add(slot(column, row));
@@ -959,9 +974,20 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			event.preventDefault();
 		}
 	};
+	const onResize = (): void => {
+		draw();
+	};
+	const resizeObserver =
+		typeof ResizeObserver === 'function'
+			? new ResizeObserver(() => {
+					draw();
+				})
+			: null;
+	resizeObserver?.observe(layer);
+	resizeObserver?.observe(options.host);
 	window.addEventListener('vibeos:files-changed', onExternalChange);
 	window.addEventListener('focus', onFocus);
-	window.addEventListener('resize', onExternalChange);
+	window.addEventListener('resize', onResize);
 	document.addEventListener('visibilitychange', onVisibility);
 	document.addEventListener('pointerdown', onPointer);
 	document.addEventListener('keydown', onKey, true);
@@ -1005,9 +1031,10 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			unsubXfconf();
 			dismissMenu();
 			dismissDialog();
+			resizeObserver?.disconnect();
 			window.removeEventListener('vibeos:files-changed', onExternalChange);
 			window.removeEventListener('focus', onFocus);
-			window.removeEventListener('resize', onExternalChange);
+			window.removeEventListener('resize', onResize);
 			document.removeEventListener('visibilitychange', onVisibility);
 			document.removeEventListener('pointerdown', onPointer);
 			document.removeEventListener('keydown', onKey, true);

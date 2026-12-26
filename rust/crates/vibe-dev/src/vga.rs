@@ -818,6 +818,12 @@ impl Vga {
 	}
 
 	fn reset_registers(&mut self) {
+		self.latch = [0; 4];
+		self.dac_write_index = 0;
+		self.dac_write_comp = 0;
+		self.dac_read_index = 0;
+		self.dac_read_comp = 0;
+		self.dac_state = 0;
 		self.dac_mask = 0xFF;
 		self.misc_output = 0x67;
 		self.seq_regs = [0; 8];
@@ -1204,6 +1210,7 @@ impl Vga {
 		self.dac32_dirty = true;
 		self.dirty = true;
 		self.full_dirty = true;
+		self.last_text_vram_hash = 0;
 		self.last_text_vram_hash_valid = false;
 		self.invalidate_render_cache();
 		self.frame = FrameKind::Black;
@@ -1530,6 +1537,8 @@ impl Vga {
 			0x3C2 => {
 				self.misc_output = v;
 				self.dirty = true;
+				self.full_dirty = true;
+				self.last_text_vram_hash_valid = false;
 			}
 			0x3C4 => self.seq_index = v & 7,
 			0x3C5 => {
@@ -1540,6 +1549,7 @@ impl Vga {
 				}
 				if matches!(idx, 1 | 3 | 4) {
 					self.full_dirty = true;
+					self.last_text_vram_hash_valid = false;
 				}
 				self.dirty = true;
 			}
@@ -1595,6 +1605,7 @@ impl Vga {
 				if matches!(idx, 5 | 6) {
 					self.dirty = true;
 					self.full_dirty = true;
+					self.last_text_vram_hash_valid = false;
 				}
 			}
 			0x3B4 | 0x3D4 => self.crtc_index = v & 31,
@@ -1610,6 +1621,7 @@ impl Vga {
 				}
 				if matches!(idx, 0x01 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0C | 0x0D | 0x12 | 0x13 | 0x17 | 0x18) {
 					self.full_dirty = true;
+					self.last_text_vram_hash_valid = false;
 				}
 				self.dirty = true;
 			}
@@ -1768,7 +1780,7 @@ impl Vga {
 	fn split_row(&self) -> u32 {
 		let line_compare = self.crtc_regs[0x18] as u32 | ((self.crtc_regs[0x07] as u32 & 0x10) << 4) | ((self.crtc_regs[0x09] as u32 & 0x40) << 3);
 		// Line compare == 0x3FF disables split-screen wrap even if max_scan briefly still holds a text-mode height.
-		if self.is_planar_mode() && line_compare >= 0x3FF {
+		if line_compare >= 0x3FF {
 			return self.height.max(1024);
 		}
 		(line_compare + 1) / self.scan_div()
@@ -1859,6 +1871,9 @@ impl Vga {
 		self.sync_bda(ram);
 		self.blink_tick += 1;
 		self.dirty = false;
+		// Invalidate render_cache whenever prepare() runs directly (e.g. from Display::present)
+		// so a subsequent render() with the same buffer pointer and dimensions cannot return stale pixels.
+		self.invalidate_render_cache();
 		self.refresh_dac32();
 
 		if self.attr_palette_updating {
@@ -1875,11 +1890,21 @@ impl Vga {
 
 		// Sequencer clocking mode bit 5 (screen off) or DAC mask == 0 in graphics modes blanks
 		// output. Hold the last valid committed frame briefly so 1-frame blanking during Windows
-		// 2000/9x palette reprogramming or mode transitions does not flash black.
+		// 2000/9x palette reprogramming or mode transitions does not flash black. Never hold a
+		// frame whose kind does not match the active mode (for example text vs planar).
+		let frame_mode_matches = match &self.frame {
+			FrameKind::Text(_) => self.is_text_mode(),
+			FrameKind::Planar { .. } => self.is_planar_mode(),
+			FrameKind::Chain4(_) => self.mode == 0x13 && !self.is_unchained256(),
+			FrameKind::ModeX(_) => self.mode == 0x13 && self.is_unchained256(),
+			FrameKind::Cga2 { .. } => self.mode == 0x06,
+			FrameKind::Cga4 { .. } => self.mode == 0x04 || self.mode == 0x05,
+			FrameKind::Black => false,
+		};
 		let screen_off = self.seq_regs[1] & 0x20 != 0;
 		let dac_blanked = self.dac_mask == 0 && !self.is_text_mode();
 		if screen_off || dac_blanked {
-			if !matches!(self.frame, FrameKind::Black) && self.blank_hold_frames < MAX_BLANK_HOLD_FRAMES {
+			if frame_mode_matches && self.blank_hold_frames < MAX_BLANK_HOLD_FRAMES {
 				self.blank_hold_frames += 1;
 				return (self.width, self.height);
 			}
@@ -2645,5 +2670,51 @@ mod tests {
 		vga.out8(0x3D4, 0x17);
 		vga.out8(0x3D5, 0xE3);
 		assert!(vga.dirty && vga.take_full_dirty(), "CRTC 0x17 write must invalidate full_dirty");
+	}
+
+	#[test]
+	fn mode_switch_clears_stale_latch_dac_indices_and_render_cache() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		let mut out = Vec::new();
+
+		// Prime Mode 12h with dirty latch, mid-triplet DAC write, and non-zero port indices.
+		vga.set_mode(&mut ram, 0x12);
+		vga.planes[0][0] = 0xAA;
+		let _ = vga.read_mem(&ram, 0xA0000);
+		assert_eq!(vga.latch[0], 0xAA);
+		vga.out8(0x3C8, 7);
+		vga.out8(0x3C9, 63); // mid-triplet R only
+		vga.out8(0x3C4, 0x04);
+		vga.out8(0x3CE, 0x06);
+		vga.out8(0x3D4, 0x13);
+		let _ = vga.in8(0x3DA);
+		vga.out8(0x3C0, 0x14);
+		vga.render(&ram, 0.0, &mut out);
+		assert!(vga.render_cache[0].valid);
+
+		// Mode switch must clear stale latch, DAC triplet state, render cache, and mark full_dirty.
+		vga.set_mode(&mut ram, 0x03);
+		assert_eq!(vga.latch, [0; 4]);
+		assert_eq!(vga.dac_write_index, 0);
+		assert_eq!(vga.dac_write_comp, 0);
+		assert_eq!(vga.dac_read_index, 0);
+		assert_eq!(vga.dac_read_comp, 0);
+		assert_eq!(vga.dac_state, 0);
+		assert!(vga.dirty);
+		assert!(vga.take_full_dirty());
+		assert!(!vga.render_cache[0].valid);
+
+		// Direct prepare() after a render must invalidate render_cache so a later render() redraws.
+		vga.render(&ram, 0.0, &mut out);
+		assert!(vga.render_cache[0].valid);
+		let _ = vga.prepare(&ram, 16.0);
+		assert!(!vga.render_cache[0].valid);
+
+		// Misc output write (0x3C2) must mark full_dirty.
+		vga.dirty = false;
+		let _ = vga.take_full_dirty();
+		vga.out8(0x3C2, 0xE3);
+		assert!(vga.dirty && vga.take_full_dirty(), "0x3C2 write must mark full_dirty");
 	}
 }

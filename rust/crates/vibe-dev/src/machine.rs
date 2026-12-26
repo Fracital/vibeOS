@@ -4130,13 +4130,13 @@ impl Machine {
 	}
 
 	/// The CPU's CR8 as the local APIC sees it (getCr8: long mode only).
+	/// In 32-bit/non-long mode, leave `lapic.cr8` alone because `LocalApic` keeps it
+	/// synced with MMIO TPR[7:4] writes and snapshot imports for `effective_tpr_class()`.
 	fn sync_cr8(&mut self) {
 		if self.cpu.mode == Mode::Bits64 {
 			let cr8 = (self.cpu.sys.cr8 & 0xF) as u8;
 			self.board.hw.lapic.cr8 = cr8;
 			self.board.hw.lapic.set_tpr_from_cr8(cr8 as u32);
-		} else {
-			self.board.hw.lapic.cr8 = 0;
 		}
 	}
 
@@ -4332,11 +4332,9 @@ impl Machine {
 		if !self.ap_cpus[i].interruptible() || !self.ap_has_irq_candidate(i) {
 			return false;
 		}
-		self.board.hw.ap_lapics[i].cr8 = if self.ap_cpus[i].mode == Mode::Bits64 {
-			(self.ap_cpus[i].sys.cr8 & 0xF) as u8
-		} else {
-			0
-		};
+		if self.ap_cpus[i].mode == Mode::Bits64 {
+			self.board.hw.ap_lapics[i].cr8 = (self.ap_cpus[i].sys.cr8 & 0xF) as u8;
+		}
 		let hw = &mut self.board.hw;
 		hw.ap_lapics[i].has_pending_interrupt(&mut hw.ram)
 	}
@@ -4381,11 +4379,9 @@ impl Machine {
 		if !self.ap_cpus[i].interruptible() || !self.ap_has_irq_candidate(i) {
 			return false;
 		}
-		self.board.hw.ap_lapics[i].cr8 = if self.ap_cpus[i].mode == Mode::Bits64 {
-			(self.ap_cpus[i].sys.cr8 & 0xF) as u8
-		} else {
-			0
-		};
+		if self.ap_cpus[i].mode == Mode::Bits64 {
+			self.board.hw.ap_lapics[i].cr8 = (self.ap_cpus[i].sys.cr8 & 0xF) as u8;
+		}
 		let apic_vec = {
 			let hw = &mut self.board.hw;
 			hw.ap_lapics[i].take_pending_vector(&mut hw.ram)
@@ -4561,11 +4557,9 @@ impl Machine {
 				return true;
 			}
 			if self.ap_has_irq_candidate(i) {
-				self.board.hw.ap_lapics[i].cr8 = if self.ap_cpus[i].mode == Mode::Bits64 {
-					(self.ap_cpus[i].sys.cr8 & 0xF) as u8
-				} else {
-					0
-				};
+				if self.ap_cpus[i].mode == Mode::Bits64 {
+					self.board.hw.ap_lapics[i].cr8 = (self.ap_cpus[i].sys.cr8 & 0xF) as u8;
+				}
 				let hw = &mut self.board.hw;
 				if hw.ap_lapics[i].has_pending_interrupt(&mut hw.ram) {
 					return true;
@@ -5253,6 +5247,21 @@ impl Machine {
 		self.board.hw.service();
 		self.cpu.sys.halted = false;
 		true
+	}
+
+	/// Seeds SVGA's preferred display size, synthetic EDID, and dynamic VBE ROM modes
+	/// (0x0160/0x0161) without triggering an in-guest resize. Used for cold boots and
+	/// snapshot rebakes so Explorer wakes already at the target resolution.
+	pub fn seed_display_size(&mut self, w: u32, h: u32) -> (u32, u32) {
+		if w == 0 || h == 0 {
+			return self.board.hw.svga.preferred_display_size();
+		}
+		let aligned_w = ((w + 4) / 8 * 8).clamp(640, 2560);
+		let aligned_h = ((h + 1) / 2 * 2).clamp(480, 1600);
+		let hw = &mut self.board.hw;
+		let (sw, sh) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
+		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
+		(sw, sh)
 	}
 
 	/// Requests a live guest display resize to `width` x `height`. Updates SVGA EDID and

@@ -994,8 +994,19 @@ export class RustCursor {
 		return this.lastName === 'arrow';
 	}
 
+	private isPointerLockedOn(el: HTMLElement | null): boolean {
+		const doc = el?.ownerDocument;
+		return Boolean(el && doc && 'pointerLockElement' in doc && doc.pointerLockElement === el);
+	}
+
+	private shouldHideHostCursor(el: HTMLElement | null): boolean {
+		if (this.guestDrawsCursor) return true;
+		if (this.isPointerLockedOn(el)) return true;
+		return this.allowHidden && this.hidden;
+	}
+
 	restoreArrow(): void {
-		if (this.disposed || this.guestDrawsCursor) return;
+		if (this.disposed || this.shouldHideHostCursor(this.target())) return;
 		const set = this.lastSet ?? this.era;
 		if (set) {
 			this.shape(set, 'arrow', false);
@@ -1015,6 +1026,7 @@ export class RustCursor {
 		if (this.disposed || this.guestDrawsCursor) return;
 		const el = this.target();
 		if (!el) return;
+		if (this.shouldHideHostCursor(el)) return;
 		if ('isConnected' in el && el.isConnected === false) return;
 		if (onlyResize) {
 			if (!this.isResizeShapeActive()) return;
@@ -1111,7 +1123,9 @@ export class RustCursor {
 	image(id: number, width: number, height: number, hotX: number, hotY: number, rgba: Uint8Array | null): void {
 		if (this.disposed) return;
 		++this.seq;
-		this.hidden = false;
+		if (!(this.allowHidden && this.hidden) && !this.isPointerLockedOn(this.target())) {
+			this.hidden = false;
+		}
 		this.lastName = null;
 		this.appliedShapeKey = null;
 		this.pendingShapeKey = null;
@@ -1143,8 +1157,7 @@ export class RustCursor {
 
 	// which cursor is on screen, for tests: 'none', 'default', or the image URL
 	describe(): string {
-		if (this.guestDrawsCursor) return 'none';
-		if (this.allowHidden && this.hidden && this.known) return 'none';
+		if (this.shouldHideHostCursor(this.target())) return 'none';
 		return (this.current ?? this.fallback)?.url ?? 'default';
 	}
 
@@ -1195,7 +1208,7 @@ export class RustCursor {
 		if (this.disposed) return;
 		const el = this.target();
 		if (!el) return;
-		if (this.guestDrawsCursor || (this.allowHidden && this.hidden && this.known)) {
+		if (this.shouldHideHostCursor(el)) {
 			this.setElementCursor(el, 'none');
 			return;
 		}

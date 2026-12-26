@@ -1360,6 +1360,10 @@ export function resolveElectronWindowsApp(appIdOrCommand: string): ElectronWindo
 	if (lower in ELECTRON_WINDOWS_APPS) {
 		return ELECTRON_WINDOWS_APPS[lower as ElectronWindowsBuiltinAppId];
 	}
+	const electronAppsMatch = lower.match(/[\\/]electron-apps[\\/](claude|vscode|cursor|opencode|antigravity|vesktop)(?:[\\/]|$)/);
+	if (electronAppsMatch) {
+		return ELECTRON_WINDOWS_APPS[electronAppsMatch[1] as ElectronWindowsBuiltinAppId];
+	}
 	const basename = lower.split(/[\\/]/).pop() ?? lower;
 	for (const spec of ELECTRON_WINDOWS_APP_LIST) {
 		if (spec.guestPath.toLowerCase() === lower) return spec;
