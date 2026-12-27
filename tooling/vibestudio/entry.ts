@@ -1608,7 +1608,9 @@ export async function bootRobloxStudio(): Promise<void> {
 				disableAot: searchParams.get('aot') === '0',
 				directPlaceLaunch,
 				directOpeningLabel,
-				hasPrebakedPlaceSnapshot: Boolean(rawLaunch?.hasPrebakedSnapshot) || searchParams.get('placeSnapshot') === '1',
+				hasPrebakedPlaceSnapshot:
+					rawLaunch?.hasPrebakedSnapshot !== false &&
+					searchParams.get('placeSnapshot') !== '0',
 				placeId: launchConfig.placeId,
 				placeSlug: launchConfig.placeSlug,
 				placeName: launchConfig.placeName,
@@ -1660,8 +1662,8 @@ export async function bootRobloxStudio(): Promise<void> {
 
 		const fetchSnapshotWithFallback = async (): Promise<HleSnapshot> => {
 			const hasPrebakedPlaceSnapshot =
-				Boolean(rawLaunch?.hasPrebakedSnapshot) ||
-				searchParams.get('placeSnapshot') === '1';
+				rawLaunch?.hasPrebakedSnapshot !== false &&
+				searchParams.get('placeSnapshot') !== '0';
 			if (
 				directPlaceLaunch &&
 				hasPrebakedPlaceSnapshot &&
