@@ -37,7 +37,7 @@ test('vibeDosHost.ts captures pointer for guest scrollbar drags and falls back o
 	const src = fs.readFileSync(path.join(root, 'src/dom/vibebox/vibeDosHost.ts'), 'utf8');
 	assert.match(src, /this\.canvas\.setPointerCapture\(event\.pointerId\)/);
 	assert.match(src, /this\.canvas\.releasePointerCapture\(event\.pointerId\)/);
-	assert.match(src, /canvas\.addEventListener\('pointercancel', this\.onCanvasPointerUp\)/);
+	assert.match(src, /canvas\.addEventListener\('pointercancel', this\.onCanvasPointerCancel\)/);
 	assert.match(src, /if \(!this\.pointerInsideVideo\)[\s\S]*?mapClientToGuestCoords\(\s*event\.clientX,\s*event\.clientY/);
 });
 

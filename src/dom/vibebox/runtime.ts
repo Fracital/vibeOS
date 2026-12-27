@@ -891,7 +891,6 @@ export function launchVmRuntime(
 				setImportantCursor(screenEl, cur);
 				setImportantCursor(viewport, cur);
 				setImportantCursor(centralWrap, cur);
-				setImportantCursor(mainWin.element, cur);
 				setImportantCursor(seamlessCanvas, cur || 'inherit');
 			};
 			// Forward pointer moves/clicks on the bottom statusbar chin (whose pointer-events: none
@@ -902,7 +901,7 @@ export function launchVmRuntime(
 				if (closed || !mouseIntegration || !emulatorReady || session.isPaused() || !session.isRunning()) return;
 				if (!(session instanceof VibeDosSession)) return;
 				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
-				if (childDialogs.hasOpen() || miniMenubar?.isOpen()) return;
+				if (childDialogs.hasOpen() || runtimeMenubar?.isOpen() || miniMenubar?.isOpen()) return;
 				if (
 					ev.target !== mainWin.element &&
 					ev.target !== centralWrap &&
@@ -1576,6 +1575,7 @@ export function launchVmRuntime(
 
 			const focusVmDisplay = (): void => {
 				if (closed || childDialogs.hasOpen() || isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
+				if (runtimeMenubar?.isOpen() || miniMenubar?.isOpen()) return;
 				if (typeof session.focus === 'function') session.focus();
 				else screenEl.focus({ preventScroll: true });
 				session.setFocused(true);
@@ -1753,6 +1753,7 @@ export function launchVmRuntime(
 			let miniToolbarPinned = false;
 			let showMiniToolbarEnabled = true;
 			let miniToolbarPosition: 'top' | 'bottom' = 'top';
+			let runtimeMenubar: VBoxMenubar | null = null;
 			let miniMenubar: VBoxMenubar | null = null;
 
 			const fsToolbarWrap = document.createElement('div');
@@ -5987,6 +5988,7 @@ export function launchVmRuntime(
 				resolveIconUrl: VBOX_ICON_URL,
 				onClose: restoreVmFocusAfterMenu,
 			});
+			runtimeMenubar = menubar;
 
 			miniMenubar = createVBoxMenubar(runtimeMenuSpecs, {
 				label: `${cleanVmDisplayName(vm.name)} mini toolbar menu`,
@@ -6032,6 +6034,7 @@ export function launchVmRuntime(
 					bsodErrorActive &&
 					activeNow &&
 					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
 					!miniMenubar?.isOpen() &&
 					event.key !== 'Shift' &&
 					event.key !== 'Control' &&
@@ -6264,7 +6267,7 @@ export function launchVmRuntime(
 			};
 
 			const onWindowFocus = (): void => {
-				if (closed || childDialogs.hasOpen() || miniMenubar?.isOpen()) return;
+				if (closed || childDialogs.hasOpen() || runtimeMenubar?.isOpen() || miniMenubar?.isOpen()) return;
 				if (!windowHandle.element.classList.contains('vo-active')) return;
 				focusVmDisplay();
 			};
@@ -6362,7 +6365,15 @@ export function launchVmRuntime(
 
 			const activateVmInput = (ev?: Event): void => {
 				const target = ev?.target as Node | null;
-				if (closed || childDialogs.hasOpen() || miniMenubar?.isOpen() || (target && fsToolbarWrap.contains(target))) return;
+				if (
+					closed ||
+					childDialogs.hasOpen() ||
+					runtimeMenubar?.isOpen() ||
+					miniMenubar?.isOpen() ||
+					(target && fsToolbarWrap.contains(target))
+				) {
+					return;
+				}
 				focusVmDisplay();
 			};
 
@@ -6382,6 +6393,7 @@ export function launchVmRuntime(
 					session.isPaused() ||
 					splashPhase !== 'hidden' ||
 					childDialogs.hasOpen() ||
+					runtimeMenubar?.isOpen() ||
 					miniMenubar?.isOpen() ||
 					(target && fsToolbarWrap.contains(target))
 				) {

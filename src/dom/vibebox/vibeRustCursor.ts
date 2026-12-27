@@ -1194,8 +1194,6 @@ export class RustCursor {
 			if (viewport && !nextEls.includes(viewport)) nextEls.push(viewport);
 			const central = el.closest<HTMLElement>('.vibebox-runtime-central');
 			if (central && !nextEls.includes(central)) nextEls.push(central);
-			const runtime = el.closest<HTMLElement>('.vibebox-runtime');
-			if (runtime && !nextEls.includes(runtime)) nextEls.push(runtime);
 		}
 		for (const prev of this.lastCursorEls) {
 			if (!nextEls.includes(prev)) clearStyleCursor(prev);
