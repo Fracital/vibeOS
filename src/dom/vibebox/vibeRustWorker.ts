@@ -16,7 +16,7 @@ import { CatalogExtentBlockDevice } from './core/catalogExtentBlockDevice';
 import { brotliDecode, isVds1Snapshot } from './core/brotliDecode';
 import { ensureVibeHotLoaded, isVibeHotReady } from './core/vibeHot';
 import type { GuestNic } from '../../dos/guestNic';
-import { DEFAULT_WISP_URL, WispNetworkStack } from '../../dos/wispNet';
+import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse } from '../../dos/wispNet';
 import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
 import type { GuestWindowEra, GuestWindowInfo, VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { RustGuestPointer } from './vibeRustGuestPointer';
@@ -327,6 +327,11 @@ let guestIp: number | undefined;
 let guestName: string | undefined;
 let netEnabled = true;
 let wispNet: WispNetworkStack | null = null;
+let nextProxyReqId = 1;
+const pendingProxyRequests = new Map<
+	number,
+	{ resolve: (resp: ProxyHttpResponse) => void; reject: (err: Error) => void }
+>();
 let netTxBufPtr = 0;
 let netTxBufCap = 0;
 let netRxBufPtr = 0;
@@ -397,9 +402,33 @@ const rustGuestNic: GuestNic = {
 function closeWispNet(): void {
 	wispNet?.close();
 	wispNet = null;
+	for (const pending of pendingProxyRequests.values()) {
+		pending.reject(new Error('Network stack closed'));
+	}
+	pendingProxyRequests.clear();
 	netRxBackpressure = false;
 	rustGuestNic.onTxFrame = null;
 	rustGuestNic.onRxRingFreed = null;
+}
+
+function hostHttpFetch(req: ProxyHttpRequest): Promise<ProxyHttpResponse> {
+	return new Promise<ProxyHttpResponse>((resolve, reject) => {
+		const requestId = nextProxyReqId++;
+		pendingProxyRequests.set(requestId, { resolve, reject });
+		const body = req.body ? req.body.slice() : undefined;
+		const transfer: Transferable[] = body && body.byteLength > 0 ? [body.buffer] : [];
+		post(
+			{
+				type: 'http-proxy-request',
+				requestId,
+				method: req.method,
+				url: req.url,
+				headers: req.headers,
+				...(body ? { body } : {}),
+			},
+			transfer
+		);
+	});
 }
 
 function initWispNet(): void {
@@ -408,6 +437,7 @@ function initWispNet(): void {
 	if (!x || !x.vibe_net_poll_tx || !x.vibe_net_push_rx) return;
 	wispNet = new WispNetworkStack(rustGuestNic, {
 		wispUrl,
+		httpFetcher: hostHttpFetch,
 		...(guestIp !== undefined ? { guestIp } : {}),
 		...(guestName ? { guestName } : {}),
 		vlanEnabled: netEnabled,
@@ -1687,6 +1717,23 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 				if (!restoring) flushPendingDisplayResize();
 			}
 			break;
+		case 'http-proxy-response': {
+			const pending = pendingProxyRequests.get(msg.requestId);
+			if (!pending) break;
+			pendingProxyRequests.delete(msg.requestId);
+			if (msg.ok) {
+				pending.resolve({
+					status: msg.status ?? 200,
+					statusText: msg.statusText ?? 'OK',
+					headers: msg.headers ?? {},
+					body: msg.body ?? new Uint8Array(0),
+					...(msg.url ? { url: msg.url } : {}),
+				});
+			} else {
+				pending.reject(new Error(msg.error || 'Host HTTP proxy fetch failed'));
+			}
+			break;
+		}
 		case 'mouseProtocol':
 			if (x && h && !restoring) x.vibe_mouse_protocol(h, msg.id);
 			break;

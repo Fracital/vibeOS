@@ -58,6 +58,7 @@ const MAX_ATTEMPTS = 8;
 const SHELL_PRIORITY_POLLS = 4;
 
 const DEVMODEW_SIZE = 220;
+const DEVMODEA_SIZE = 156;
 const VGAPNP_MODE_SIZE = 0x3C;
 const VBE_LFB_DYNAMIC_16BPP = VBE_DYNAMIC_MODE_16BPP | 0x4000;
 const VBE_LFB_DYNAMIC_32BPP = VBE_DYNAMIC_MODE_32BPP | 0x4000;
@@ -83,6 +84,14 @@ const HOOK_NAMES_NT = [
 	'MsgWaitForMultipleObjects',
 	'DispatchMessageW',
 	'TranslateMessage',
+	'DispatchMessageA',
+];
+
+const HOOK_NAMES_9X = [
+	'PeekMessageA',
+	'GetMessageA',
+	'WaitMessage',
+	'MsgWaitForMultipleObjects',
 	'DispatchMessageA',
 ];
 
@@ -144,6 +153,7 @@ interface User32ShellApi {
 
 interface User32Target {
 	baseVa: number;
+	isWin9x: boolean;
 	changeDisplayVa: number;
 	retVa: number;
 	retPhys: [number, number, number];
@@ -224,11 +234,14 @@ interface SavedCall {
 	height: number;
 	bpp: number;
 	includeBpp: boolean;
+	isWin9x: boolean;
 	isShell: boolean;
 	useStackTrampoline: boolean;
 	callEsp: number;
 	retVa: number;
 	frameSize: number;
+	prevXres: number;
+	prevYres: number;
 	shellState: ShellRealignState | null;
 }
 
@@ -476,26 +489,41 @@ function findPaddingNear(ram: Uint8Array, pg: Paging32, fnVa: number): number {
 	return findPaddingInPage(ram, pg, pageStart);
 }
 
-function isShellExportName(fname: string): boolean {
-	return (
-		fname === 'FindWindowW' ||
+function isShellExportName(fname: string, isWin9x: boolean): boolean {
+	if (
 		fname === 'GetWindow' ||
 		fname === 'GetWindowRect' ||
 		fname === 'SetWindowPos' ||
-		fname === 'SendMessageTimeoutW' ||
-		fname === 'SendNotifyMessageW' ||
-		fname === 'PostMessageW' ||
 		fname === 'RedrawWindow' ||
 		fname === 'GetForegroundWindow' ||
 		fname === 'IsZoomed' ||
 		fname === 'IsWindowVisible'
+	) {
+		return true;
+	}
+	if (isWin9x) {
+		return (
+			fname === 'FindWindowA' ||
+			fname === 'SendMessageTimeoutA' ||
+			fname === 'SendNotifyMessageA' ||
+			fname === 'PostMessageA'
+		);
+	}
+	return (
+		fname === 'FindWindowW' ||
+		fname === 'SendMessageTimeoutW' ||
+		fname === 'SendNotifyMessageW' ||
+		fname === 'PostMessageW'
 	);
 }
 
-function recordShellExport(shell: User32ShellApi, fname: string, fnVa: number): void {
+function recordShellExport(shell: User32ShellApi, fname: string, fnVa: number, isWin9x: boolean): void {
 	switch (fname) {
 		case 'FindWindowW':
-			shell.findWindowVa = fnVa;
+			if (!isWin9x) shell.findWindowVa = fnVa;
+			break;
+		case 'FindWindowA':
+			if (isWin9x) shell.findWindowVa = fnVa;
 			break;
 		case 'GetWindow':
 			shell.getWindowVa = fnVa;
@@ -507,13 +535,22 @@ function recordShellExport(shell: User32ShellApi, fname: string, fnVa: number): 
 			shell.setWindowPosVa = fnVa;
 			break;
 		case 'SendMessageTimeoutW':
-			shell.sendMsgTimeoutVa = fnVa;
+			if (!isWin9x) shell.sendMsgTimeoutVa = fnVa;
+			break;
+		case 'SendMessageTimeoutA':
+			if (isWin9x) shell.sendMsgTimeoutVa = fnVa;
 			break;
 		case 'SendNotifyMessageW':
-			shell.sendNotifyMsgVa = fnVa;
+			if (!isWin9x) shell.sendNotifyMsgVa = fnVa;
+			break;
+		case 'SendNotifyMessageA':
+			if (isWin9x) shell.sendNotifyMsgVa = fnVa;
 			break;
 		case 'PostMessageW':
-			shell.postMsgVa = fnVa;
+			if (!isWin9x) shell.postMsgVa = fnVa;
+			break;
+		case 'PostMessageA':
+			if (isWin9x) shell.postMsgVa = fnVa;
 			break;
 		case 'RedrawWindow':
 			shell.redrawWindowVa = fnVa;
@@ -528,6 +565,10 @@ function recordShellExport(shell: User32ShellApi, fname: string, fnVa: number): 
 			shell.isWindowVisibleVa = fnVa;
 			break;
 	}
+}
+
+function writeClassName(ram: Uint8Array, pg: Paging32, va: number, s: string, isWin9x: boolean): boolean {
+	return isWin9x ? writeAsciiZ(ram, pg, va, s) : writeUtf16Z(ram, pg, va, s);
 }
 
 function hasAnyShellApi(shell: User32ShellApi): boolean {
@@ -552,7 +593,7 @@ function writeAsciiZ(ram: Uint8Array, pg: Paging32, va: number, s: string): bool
 	return writeGuestVirt(ram, pg, va, buf);
 }
 
-function refreshUser32ShellExports(ram: Uint8Array, pg: Paging32, base: number, shell: User32ShellApi): void {
+function refreshUser32ShellExports(ram: Uint8Array, pg: Paging32, base: number, isWin9x: boolean, shell: User32ShellApi): void {
 	if (base < 0x10000 || readU16V(ram, pg, base) !== 0x5A4D) return;
 	const lfanew = readU32V(ram, pg, (base + 0x3C) >>> 0);
 	if (lfanew <= 0 || lfanew > 0x1000) return;
@@ -574,13 +615,13 @@ function refreshUser32ShellExports(ram: Uint8Array, pg: Paging32, base: number, 
 		const nrva = readU32V(ram, pg, (base + namesRva + i * 4) >>> 0);
 		if (nrva < 0) continue;
 		const fname = readCstrV(ram, pg, (base + nrva) >>> 0, 64);
-		if (!fname || !isShellExportName(fname)) continue;
+		if (!fname || !isShellExportName(fname, isWin9x)) continue;
 		const ord = readU16V(ram, pg, (base + ordsRva + i * 2) >>> 0);
 		if (ord < 0) continue;
 		const fnRva = readU32V(ram, pg, (base + funcsRva + ord * 4) >>> 0);
 		if (fnRva < 0) continue;
 		if (exportDirSize > 0 && fnRva >= exportDirRva && fnRva < exportDirRva + exportDirSize) continue;
-		recordShellExport(shell, fname, (base + fnRva) >>> 0);
+		recordShellExport(shell, fname, (base + fnRva) >>> 0, isWin9x);
 	}
 }
 
@@ -621,59 +662,143 @@ function inspectKernel32Gpa(ram: Uint8Array, pg: Paging32, base: number): number
 	return 0;
 }
 
-function discoverGetProcAddress(cpu: Cpu16, ram: Uint8Array, pg: Paging32): number {
-	const teb = cpu.segCache[4].base >>> 0;
-	if (teb >= 0x10000) {
-		const peb = readU32V(ram, pg, (teb + 0x30) >>> 0);
-		if (peb >= 0x10000 && peb < 0x8000_0000) {
-			const ldr = readU32V(ram, pg, (peb + 0x0C) >>> 0);
-			if (ldr >= 0x10000) {
-				const head = (ldr + 0x0C) >>> 0;
-				let cur = readU32V(ram, pg, head);
-				for (let i = 0; i < 256 && cur > 0 && cur !== head; i++) {
-					const base = readU32V(ram, pg, (cur + 0x18) >>> 0);
-					if (base >= 0x10000) {
-						const gpa = inspectKernel32Gpa(ram, pg, base);
-						if (gpa !== 0) return gpa;
+function discoverGetProcAddress(cpu: Cpu16, ram: Uint8Array, pg: Paging32, isWin9x: boolean): number {
+	if (!isWin9x) {
+		const teb = cpu.segCache[4].base >>> 0;
+		if (teb >= 0x10000) {
+			const peb = readU32V(ram, pg, (teb + 0x30) >>> 0);
+			if (peb >= 0x10000 && peb < 0x8000_0000) {
+				const ldr = readU32V(ram, pg, (peb + 0x0C) >>> 0);
+				if (ldr >= 0x10000) {
+					const head = (ldr + 0x0C) >>> 0;
+					let cur = readU32V(ram, pg, head);
+					for (let i = 0; i < 256 && cur > 0 && cur !== head; i++) {
+						const base = readU32V(ram, pg, (cur + 0x18) >>> 0);
+						if (base >= 0x10000) {
+							const gpa = inspectKernel32Gpa(ram, pg, base);
+							if (gpa !== 0) return gpa;
+						}
+						cur = readU32V(ram, pg, cur);
 					}
-					cur = readU32V(ram, pg, cur);
 				}
 			}
 		}
 	}
+	for (let addr = 0xBFF0_0000; addr < 0xC000_0000; addr = (addr + 0x10000) >>> 0) {
+		const gpa = inspectKernel32Gpa(ram, pg, addr);
+		if (gpa !== 0) return gpa;
+	}
 	return 0;
 }
 
-function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Target | null {
-	if (readU16V(ram, pg, base) !== 0x5A4D) return null;
-	const lfanew = readU32V(ram, pg, (base + 0x3C) >>> 0);
-	if (lfanew <= 0 || lfanew > 0x1000) return null;
-	const pe = (base + lfanew) >>> 0;
-	if (readU32V(ram, pg, pe) !== 0x0000_4550) return null;
-	const numSections = readU16V(ram, pg, (pe + 6) >>> 0);
-	const optSize = readU16V(ram, pg, (pe + 20) >>> 0);
-	if (numSections < 0 || optSize < 0) return null;
-	const opt = (pe + 24) >>> 0;
-	if (readU16V(ram, pg, opt) !== 0x010B) return null;
-	const exportDirRva = readU32V(ram, pg, (opt + 96) >>> 0);
-	const exportDirSize = readU32V(ram, pg, (opt + 100) >>> 0);
-	if (exportDirRva <= 0) return null;
+const USER32_NEEDLE = [0x75, 0x73, 0x65, 0x72, 0x33, 0x32, 0x2E, 0x64, 0x6C, 0x6C, 0x00]; // "user32.dll\0"
 
-	const exp = (base + exportDirRva) >>> 0;
-	const nameRva = readU32V(ram, pg, (exp + 12) >>> 0);
-	if (nameRva <= 0) return null;
-	const dllName = readCstrV(ram, pg, (base + nameRva) >>> 0, 64);
-	if (!dllName || dllName.toLowerCase() !== 'user32.dll') return null;
+function findHeaderlessUser32ExportDir(
+	ram: Uint8Array,
+	pg: Paging32,
+	base: number
+): { numNames: number; funcsRva: number; namesRva: number; ordsRva: number } | null {
+	const probe = new Uint8Array(4);
+	if (!readGuestVirt(ram, pg, (base + 0x1000) >>> 0, probe)) return null;
 
-	const rawNumNames = readU32V(ram, pg, (exp + 24) >>> 0);
-	const funcsRva = readU32V(ram, pg, (exp + 28) >>> 0);
-	const namesRva = readU32V(ram, pg, (exp + 32) >>> 0);
-	const ordsRva = readU32V(ram, pg, (exp + 36) >>> 0);
-	if (rawNumNames <= 0 || funcsRva < 0 || namesRva < 0 || ordsRva < 0) return null;
-	const numNames = Math.min(rawNumNames, 4096);
+	const pages: Array<{ rva: number; buf: Uint8Array }> = [];
+	const nameRvas = new Set<number>();
+	for (let rva = 0x1000; rva < 0x20000; rva += 0x1000) {
+		const buf = new Uint8Array(0x1000);
+		if (!readGuestVirt(ram, pg, (base + rva) >>> 0, buf)) continue;
+		for (let i = 0; i <= 0x1000 - USER32_NEEDLE.length; i++) {
+			let match = true;
+			for (let k = 0; k < USER32_NEEDLE.length; k++) {
+				let b = buf[i + k];
+				if (b >= 0x41 && b <= 0x5A) b += 0x20;
+				if (b !== USER32_NEEDLE[k]) {
+					match = false;
+					break;
+				}
+			}
+			if (match) nameRvas.add(rva + i);
+		}
+		pages.push({ rva, buf });
+	}
+	if (nameRvas.size === 0) return null;
+
+	for (const { buf } of pages) {
+		for (let off = 0; off + 40 <= 0x1000; off += 4) {
+			const chars = rd32(buf, off);
+			const nameRva = rd32(buf, off + 12);
+			if (chars !== 0 || !nameRvas.has(nameRva)) continue;
+			const numFuncs = rd32(buf, off + 20);
+			const numNames = rd32(buf, off + 24);
+			const funcsRva = rd32(buf, off + 28);
+			const namesRva = rd32(buf, off + 32);
+			const ordsRva = rd32(buf, off + 36);
+			if (
+				numFuncs >= 100 && numFuncs <= 4096 &&
+				numNames >= 100 && numNames <= numFuncs &&
+				funcsRva >= 0x1000 && funcsRva < 0x40000 &&
+				namesRva >= 0x1000 && namesRva < 0x40000 &&
+				ordsRva >= 0x1000 && ordsRva < 0x40000
+			) {
+				return { numNames, funcsRva, namesRva, ordsRva };
+			}
+		}
+	}
+	return null;
+}
+
+function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number, isWin9x: boolean): User32Target | null {
+	let numSections = 0;
+	let opt = 0;
+	let optSize = 0;
+	let exportDirRva = 0;
+	let exportDirSize = 0;
+	let numNames = 0;
+	let funcsRva = 0;
+	let namesRva = 0;
+	let ordsRva = 0;
+
+	if (readU16V(ram, pg, base) === 0x5A4D) {
+		const lfanew = readU32V(ram, pg, (base + 0x3C) >>> 0);
+		if (lfanew <= 0 || lfanew > 0x1000) return null;
+		const pe = (base + lfanew) >>> 0;
+		if (readU32V(ram, pg, pe) !== 0x0000_4550) return null;
+		numSections = readU16V(ram, pg, (pe + 6) >>> 0);
+		optSize = readU16V(ram, pg, (pe + 20) >>> 0);
+		if (numSections < 0 || optSize < 0) return null;
+		opt = (pe + 24) >>> 0;
+		if (readU16V(ram, pg, opt) !== 0x010B) return null;
+		exportDirRva = readU32V(ram, pg, (opt + 96) >>> 0);
+		exportDirSize = readU32V(ram, pg, (opt + 100) >>> 0);
+		if (exportDirRva <= 0) return null;
+
+		const exp = (base + exportDirRva) >>> 0;
+		const nameRva = readU32V(ram, pg, (exp + 12) >>> 0);
+		if (nameRva <= 0) return null;
+		const dllName = readCstrV(ram, pg, (base + nameRva) >>> 0, 64);
+		if (!dllName || dllName.toLowerCase() !== 'user32.dll') return null;
+
+		const rawNumNames = readU32V(ram, pg, (exp + 24) >>> 0);
+		funcsRva = readU32V(ram, pg, (exp + 28) >>> 0);
+		namesRva = readU32V(ram, pg, (exp + 32) >>> 0);
+		ordsRva = readU32V(ram, pg, (exp + 36) >>> 0);
+		if (rawNumNames <= 0 || funcsRva < 0 || namesRva < 0 || ordsRva < 0) return null;
+		numNames = Math.min(rawNumNames, 4096);
+	} else if (isWin9x) {
+		const hdrless = findHeaderlessUser32ExportDir(ram, pg, base);
+		if (!hdrless) return null;
+		numNames = hdrless.numNames;
+		funcsRva = hdrless.funcsRva;
+		namesRva = hdrless.namesRva;
+		ordsRva = hdrless.ordsRva;
+	} else {
+		return null;
+	}
+
+	const changeName = isWin9x ? 'ChangeDisplaySettingsA' : 'ChangeDisplaySettingsW';
+	const hookNames = isWin9x ? HOOK_NAMES_9X : HOOK_NAMES_NT;
 
 	let changeDisplayVa = 0;
-	const hooks: EntryHook[] = [];
+	const hooksWithPriority: Array<{ hook: EntryHook; priority: number }> = [];
 	const shell: User32ShellApi = {
 		findWindowVa: 0,
 		getWindowVa: 0,
@@ -694,10 +819,10 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 		if (nrva < 0) continue;
 		const fname = readCstrV(ram, pg, (base + nrva) >>> 0, 64);
 		if (!fname) continue;
-		const isChange = fname === 'ChangeDisplaySettingsW';
-		const isHook = HOOK_NAMES_NT.includes(fname);
-		const isShellExp = isShellExportName(fname);
-		if (!isChange && !isHook && !isShellExp) continue;
+		const isChange = fname === changeName;
+		const hookIdx = hookNames.indexOf(fname);
+		const isShellExp = isShellExportName(fname, isWin9x);
+		if (!isChange && hookIdx < 0 && !isShellExp) continue;
 		const ord = readU16V(ram, pg, (base + ordsRva + i * 2) >>> 0);
 		if (ord < 0) continue;
 		const fnRva = readU32V(ram, pg, (base + funcsRva + ord * 4) >>> 0);
@@ -705,19 +830,24 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 		if (exportDirSize > 0 && fnRva >= exportDirRva && fnRva < exportDirRva + exportDirSize) continue;
 		const fnVa = (base + fnRva) >>> 0;
 		if (isChange) changeDisplayVa = fnVa;
-		if (isShellExp) recordShellExport(shell, fname, fnVa);
-		if (isHook) {
+		if (isShellExp) recordShellExport(shell, fname, fnVa, isWin9x);
+		if (hookIdx >= 0) {
 			const phys = translate3(ram, pg, fnVa);
 			if (phys && readGuestVirt(ram, pg, fnVa, origBuf)) {
-				hooks.push({
-					va: fnVa,
-					phys,
-					orig: [origBuf[0], origBuf[1], origBuf[2]],
-					armed: false,
+				hooksWithPriority.push({
+					hook: {
+						va: fnVa,
+						phys,
+						orig: [origBuf[0], origBuf[1], origBuf[2]],
+						armed: false,
+					},
+					priority: hookIdx,
 				});
 			}
 		}
 	}
+	hooksWithPriority.sort((a, b) => a.priority - b.priority);
+	const hooks = hooksWithPriority.map((h) => h.hook);
 
 	if (changeDisplayVa === 0 || hooks.length === 0) return null;
 
@@ -775,6 +905,7 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 
 	return {
 		baseVa: base,
+		isWin9x,
 		changeDisplayVa,
 		retVa,
 		retPhys,
@@ -786,20 +917,21 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number): User32Tar
 	};
 }
 
-function peDllImageBase32(ram: Uint8Array, pa: number): number {
-	if (pa + 0x200 > ram.length || ram[pa] !== 0x4D || ram[pa + 1] !== 0x5A) return 0;
+function peDllImageBase32(ram: Uint8Array, pa: number): { imageBase: number; isWin9x: boolean } | null {
+	if (pa + 0x200 > ram.length || ram[pa] !== 0x4D || ram[pa + 1] !== 0x5A) return null;
 	const lfanew = rd32(ram, pa + 0x3C);
-	if (lfanew < 0x40 || lfanew + 0x98 > 0x1000) return 0;
+	if (lfanew < 0x40 || lfanew + 0x98 > 0x1000) return null;
 	const pe = pa + lfanew;
-	if (rd32(ram, pe) !== 0x0000_4550) return 0;
+	if (rd32(ram, pe) !== 0x0000_4550) return null;
 	const chars = rd16(ram, pe + 22);
-	if ((chars & 0x2000) === 0) return 0;
+	if ((chars & 0x2000) === 0) return null;
 	const opt = pe + 24;
-	if (rd16(ram, opt) !== 0x010B) return 0;
+	if (rd16(ram, opt) !== 0x010B) return null;
 	const imageBase = rd32(ram, opt + 28);
 	const exportDirRva = rd32(ram, opt + 96);
-	if (imageBase < 0x1000_0000 || exportDirRva === 0) return 0;
-	return imageBase;
+	if (imageBase < 0x1000_0000 || exportDirRva === 0) return null;
+	const isWin9x = imageBase >= 0xBF00_0000 && imageBase < 0xC000_0000;
+	return { imageBase, isWin9x };
 }
 
 function derivePaging32(ram: Uint8Array, va: number, targetPa: number, pse: boolean): Paging32 | null {
@@ -836,20 +968,28 @@ function derivePaging32(ram: Uint8Array, va: number, targetPa: number, pse: bool
 function discoverUser32Cpl3(cpu: Cpu16, ram: Uint8Array): User32Target | null {
 	const pg = cpuPaging(cpu);
 	const teb = cpu.segCache[4].base >>> 0;
-	if (teb < 0x10000) return null;
-	const peb = readU32V(ram, pg, (teb + 0x30) >>> 0);
-	if (peb < 0x10000 || peb >= 0x8000_0000) return null;
-	const ldr = readU32V(ram, pg, (peb + 0x0C) >>> 0);
-	if (ldr < 0x10000) return null;
-	const head = (ldr + 0x0C) >>> 0;
-	let cur = readU32V(ram, pg, head);
-	for (let i = 0; i < 256 && cur > 0 && cur !== head; i++) {
-		const base = readU32V(ram, pg, (cur + 0x18) >>> 0);
-		if (base >= 0x10000) {
-			const t = inspectUser32Pe(ram, pg, base);
-			if (t) return t;
+	if (teb >= 0x10000) {
+		const peb = readU32V(ram, pg, (teb + 0x30) >>> 0);
+		if (peb >= 0x10000 && peb < 0x8000_0000) {
+			const ldr = readU32V(ram, pg, (peb + 0x0C) >>> 0);
+			if (ldr >= 0x10000) {
+				const head = (ldr + 0x0C) >>> 0;
+				let cur = readU32V(ram, pg, head);
+				for (let i = 0; i < 256 && cur > 0 && cur !== head; i++) {
+					const base = readU32V(ram, pg, (cur + 0x18) >>> 0);
+					if (base >= 0x10000) {
+						const t = inspectUser32Pe(ram, pg, base, false);
+						if (t) return t;
+					}
+					cur = readU32V(ram, pg, cur);
+				}
+			}
 		}
-		cur = readU32V(ram, pg, cur);
+	}
+	// Fallback for Win95/98/Me: USER32.dll lives in the shared 0xBF000000..0xC0000000 arena.
+	for (let addr = 0xBF00_0000; addr < 0xC000_0000; addr = (addr + 0x10000) >>> 0) {
+		const t = inspectUser32Pe(ram, pg, addr, true);
+		if (t) return t;
 	}
 	return null;
 }
@@ -861,14 +1001,15 @@ function discoverUser32Phys(cpu: Cpu16, ram: Uint8Array): User32Target | null {
 	let deriveCalls = 0;
 
 	for (let pa = 0x10_0000; pa + 0x1000 <= scanEnd; pa += 0x1000) {
-		const imageBase = peDllImageBase32(ram, pa);
-		if (imageBase === 0) continue;
-		const tCur = inspectUser32Pe(ram, curPg, imageBase);
+		const info = peDllImageBase32(ram, pa);
+		if (!info) continue;
+		const { imageBase, isWin9x } = info;
+		const tCur = inspectUser32Pe(ram, curPg, imageBase, isWin9x);
 		if (tCur) return tCur;
 		if (translateRo32(ram, curPg, imageBase) === pa) continue;
 
 		if (derivedPg) {
-			const tDer = inspectUser32Pe(ram, derivedPg, imageBase);
+			const tDer = inspectUser32Pe(ram, derivedPg, imageBase, isWin9x);
 			if (tDer) return tDer;
 			if (translateRo32(ram, derivedPg, imageBase) === pa) continue;
 		}
@@ -877,7 +1018,7 @@ function discoverUser32Phys(cpu: Cpu16, ram: Uint8Array): User32Target | null {
 			const pg = derivePaging32(ram, imageBase, pa, curPg.pse);
 			if (pg) {
 				derivedPg = pg;
-				const tDer = inspectUser32Pe(ram, pg, imageBase);
+				const tDer = inspectUser32Pe(ram, pg, imageBase, isWin9x);
 				if (tDer) return tDer;
 			}
 		}
@@ -1375,18 +1516,20 @@ export class GuestDisplayResizer {
 		const ram = machine.memory.ram;
 		const pg = cpuPaging(cpu);
 
-		const procLower = readProcessName(cpu, ram, pg).toLowerCase();
+		const procLower = target.isWin9x ? '' : readProcessName(cpu, ram, pg).toLowerCase();
 		if (
-			procLower.endsWith('dwm.exe') ||
-			procLower.endsWith('csrss.exe') ||
-			procLower.endsWith('winlogon.exe') ||
-			procLower.endsWith('smss.exe') ||
-			procLower.endsWith('logonui.exe')
+			!target.isWin9x &&
+			(procLower.endsWith('dwm.exe') ||
+				procLower.endsWith('csrss.exe') ||
+				procLower.endsWith('winlogon.exe') ||
+				procLower.endsWith('smss.exe') ||
+				procLower.endsWith('logonui.exe'))
 		) {
 			this.sincePoll = POLL_INTERVAL_ARMED;
 			return;
 		}
 		if (
+			!target.isWin9x &&
 			procLower.length > 0 &&
 			req.polls <= SHELL_PRIORITY_POLLS &&
 			!procLower.endsWith('explorer.exe') &&
@@ -1411,13 +1554,23 @@ export class GuestDisplayResizer {
 		if (!isRangeWritable(ram, pg, callEsp, 0x100)) return;
 
 		const fields = DM_PELSWIDTH | DM_PELSHEIGHT | (req.includeBpp ? DM_BITSPERPEL : 0);
-		const dm = new Uint8Array(DEVMODEW_SIZE);
-		wr16(dm, 68, DEVMODEW_SIZE);
-		wr32(dm, 72, fields);
-		wr32(dm, 168, req.bpp);
-		wr32(dm, 172, req.width);
-		wr32(dm, 176, req.height);
-		if (!writeGuestVirt(ram, pg, devmodeVa, dm)) return;
+		if (target.isWin9x) {
+			const dm = new Uint8Array(DEVMODEA_SIZE);
+			wr16(dm, 36, DEVMODEA_SIZE);
+			wr32(dm, 40, fields);
+			wr32(dm, 104, req.bpp);
+			wr32(dm, 108, req.width);
+			wr32(dm, 112, req.height);
+			if (!writeGuestVirt(ram, pg, devmodeVa, dm)) return;
+		} else {
+			const dm = new Uint8Array(DEVMODEW_SIZE);
+			wr16(dm, 68, DEVMODEW_SIZE);
+			wr32(dm, 72, fields);
+			wr32(dm, 168, req.bpp);
+			wr32(dm, 172, req.width);
+			wr32(dm, 176, req.height);
+			if (!writeGuestVirt(ram, pg, devmodeVa, dm)) return;
+		}
 
 		if (useStackTrampoline) {
 			if (!writeGuestVirt(ram, pg, effectiveRetVa, TRAP_RET)) return;
@@ -1437,7 +1590,8 @@ export class GuestDisplayResizer {
 			return;
 		}
 
-		const isShell = procLower.endsWith('explorer.exe') || procLower.endsWith('progman.exe');
+		const isShell = target.isWin9x || procLower.endsWith('explorer.exe') || procLower.endsWith('progman.exe');
+		const prevMode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
 
 		this.inFlight = {
 			eax: cpu.eax,
@@ -1454,11 +1608,14 @@ export class GuestDisplayResizer {
 			height: req.height,
 			bpp: req.bpp,
 			includeBpp: req.includeBpp,
+			isWin9x: target.isWin9x,
 			isShell,
 			useStackTrampoline,
 			callEsp,
 			retVa: effectiveRetVa,
 			frameSize: 0x100,
+			prevXres: prevMode ? prevMode.width : 0,
+			prevYres: prevMode ? prevMode.height : 0,
 			shellState: null,
 		};
 		this.inFlightInstrs = 0;
@@ -1557,21 +1714,21 @@ export class GuestDisplayResizer {
 						st.step = ShellStep.ResolveSendNotifyMsg;
 						continue;
 					}
-					if (!writeAsciiZ(ram, pg, strVa, 'SendMessageTimeoutW')) return false;
+					if (!writeAsciiZ(ram, pg, strVa, saved.isWin9x ? 'SendMessageTimeoutA' : 'SendMessageTimeoutW')) return false;
 					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
 				case ShellStep.ResolveSendNotifyMsg:
 					if (shell.sendNotifyMsgVa !== 0 || shell.sendMsgTimeoutVa !== 0 || gpaVa === 0 || user32Base === 0) {
 						st.step = ShellStep.FindProgman;
 						continue;
 					}
-					if (!writeAsciiZ(ram, pg, strVa, 'SendNotifyMessageW')) return false;
+					if (!writeAsciiZ(ram, pg, strVa, saved.isWin9x ? 'SendNotifyMessageA' : 'SendNotifyMessageW')) return false;
 					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
 				case ShellStep.FindProgman:
 					if (shell.findWindowVa === 0) {
 						st.step = ShellStep.GetForeground;
 						continue;
 					}
-					if (!writeUtf16Z(ram, pg, strVa, 'Progman')) return false;
+					if (!writeClassName(ram, pg, strVa, 'Progman', saved.isWin9x)) return false;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowVa, [strVa, 0]);
 				case ShellStep.PosProgman:
 					if (shell.setWindowPosVa === 0) {
@@ -1654,7 +1811,7 @@ export class GuestDisplayResizer {
 						st.step = ShellStep.GetForeground;
 						continue;
 					}
-					if (!writeUtf16Z(ram, pg, strVa, 'Shell_TrayWnd')) return false;
+					if (!writeClassName(ram, pg, strVa, 'Shell_TrayWnd', saved.isWin9x)) return false;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowVa, [strVa, 0]);
 				case ShellStep.RectTray:
 					if (shell.getWindowRectVa === 0) {
@@ -1707,7 +1864,7 @@ export class GuestDisplayResizer {
 						st.step = ShellStep.GetForeground;
 						continue;
 					}
-					if (!writeUtf16Z(ram, pg, strVa, 'WorkerW')) return false;
+					if (!writeClassName(ram, pg, strVa, 'WorkerW', saved.isWin9x)) return false;
 					return this.dispatchWin32Call(cpu, machine, saved, shell.findWindowVa, [strVa, 0]);
 				case ShellStep.CheckWorkerVisible:
 					if (shell.isWindowVisibleVa === 0) {
@@ -1895,16 +2052,27 @@ export class GuestDisplayResizer {
 					this.sincePoll = POLL_INTERVAL_ARMED;
 				}
 
+				const curMode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
+				const noopUnchanged =
+					curMode !== null &&
+					(curMode.width !== saved.width || curMode.height !== saved.height) &&
+					curMode.width === saved.prevXres &&
+					curMode.height === saved.prevYres;
+				if (noopUnchanged) {
+					this.finishInFlight(cpu, machine, saved);
+					return;
+				}
+
 				if (this.pending === null && cpu.cpl === 3 && !cpu.isLongMode64() && this.target) {
 					const pg = cpuPaging(cpu);
-					refreshUser32ShellExports(machine.memory.ram, pg, this.target.baseVa, this.target.shell);
+					refreshUser32ShellExports(machine.memory.ram, pg, this.target.baseVa, this.target.isWin9x, this.target.shell);
 					if (
 						this.target.getProcAddrVa === 0 &&
 						(this.target.shell.setWindowPosVa === 0 ||
 							this.target.shell.redrawWindowVa === 0 ||
 							this.target.shell.sendMsgTimeoutVa === 0)
 					) {
-						this.target.getProcAddrVa = discoverGetProcAddress(cpu, machine.memory.ram, pg);
+						this.target.getProcAddrVa = discoverGetProcAddress(cpu, machine.memory.ram, pg, this.target.isWin9x);
 					}
 					if (hasAnyShellApi(this.target.shell) || this.target.getProcAddrVa !== 0) {
 						const mode = machine.svga.isEnabled() ? machine.svga.getMode() : null;
@@ -2156,7 +2324,7 @@ export class GuestDisplayResizer {
 		}
 
 		if (resolvedAny && this.target) {
-			refreshUser32ShellExports(machine.memory.ram, cpuPaging(cpu), this.target.baseVa, this.target.shell);
+			refreshUser32ShellExports(machine.memory.ram, cpuPaging(cpu), this.target.baseVa, this.target.isWin9x, this.target.shell);
 		}
 
 		if (

@@ -546,3 +546,127 @@ test('VLAN dismantle/close unregisters peer and vlanEnabled:false drops traffic'
 		c.stack.close();
 	});
 });
+
+test('DNS + HTTP/HTTPS proxy flow for google.com across IE 4 (Win95) and IE 6 (WinXP)', async () => {
+	const fetched = [];
+	const { stack, nic, sockets } = setup(async (req) => {
+		fetched.push(req);
+		if (req.url === 'https://www.google.com/images/logo.gif') {
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: { 'content-type': 'image/gif' },
+				body: new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]),
+			};
+		}
+		if (req.url.startsWith('https://html.duckduckgo.com/html/')) {
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: { 'content-type': 'text/html; charset=utf-8' },
+				body: new TextEncoder().encode(
+					'<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2F">Example</a><a class="result__snippet">Test snippet</a></div>'
+				),
+			};
+		}
+		return {
+			status: 200,
+			statusText: 'OK',
+			headers: { 'content-type': 'text/html; charset=utf-8' },
+			body: new TextEncoder().encode('<html><body><a href="https://example.com/next">Next</a></body></html>'),
+		};
+	});
+
+	// 1. DNS lookup for google.com returns synthetic IPv4 without opening a Wisp socket.
+	stack.handleGuestFrame(dnsQuery(nic, 'google.com', 1));
+	const dnsReply = readRx(nic);
+	assert.ok(dnsReply);
+	const googleIp = readDnsAnswerIp(dnsReply);
+	assert.equal((googleIp >>> 16) & 0xffff, 0xc612, 'google.com resolves inside 198.18.0.0/16');
+	assert.equal(sockets.length, 0, 'synthetic DNS should not require a Wisp UDP socket');
+
+	const runGet = async (dstIp, port, rawReq) => {
+		const guestPort = 40000 + Math.floor(Math.random() * 10000);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1000, 0, 0x02, 8192));
+		const synAck = parseTcp(readRx(nic));
+		assert.equal(synAck.flags, 0x12);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1001, (synAck.seq + 1) >>> 0, 0x10, 8192));
+		const reqBytes = new TextEncoder().encode(rawReq);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1001, (synAck.seq + 1) >>> 0, 0x18, 8192, reqBytes));
+		await new Promise((r) => setImmediate(r));
+		await new Promise((r) => setTimeout(r, 10));
+		let out = '';
+		let ack = (synAck.seq + 1) >>> 0;
+		for (let i = 0; i < 10; i++) {
+			const f = readRx(nic);
+			if (!f) break;
+			const seg = parseTcp(f);
+			if (seg.payload.length > 0) {
+				out += new TextDecoder('latin1').decode(seg.payload);
+				ack = (seg.seq + seg.payload.length) >>> 0;
+			}
+			if (seg.flags & 0x01) ack = (ack + 1) >>> 0;
+			stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1001 + reqBytes.length, ack, 0x10, 8192));
+		}
+		return out;
+	};
+
+	// 2. IE 6 on Windows XP requests http://google.com/ -> HTML 3.2 homepage served locally.
+	const homeResp = await runGet(
+		googleIp,
+		80,
+		'GET / HTTP/1.1\r\nHost: google.com\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\r\n\r\n'
+	);
+	assert.match(homeResp, /^HTTP\/1\.1 200 OK/);
+	assert.ok(homeResp.includes('<base href="http://www.google.com/">'));
+	assert.ok(homeResp.includes('/images/logo.gif'));
+	assert.equal(fetched.length, 0, 'Google homepage uses local retro HTML without upstream fetch');
+
+	// 3. Bare apex logo asset canonicalizes to https://www.google.com/images/logo.gif via httpFetcher.
+	const logoResp = await runGet(
+		googleIp,
+		80,
+		'GET /images/logo.gif HTTP/1.0\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)\r\n\r\n'
+	);
+	assert.match(logoResp, /^HTTP\/1\.1 200 OK/);
+	assert.equal(fetched[0]?.url, 'https://www.google.com/images/logo.gif');
+	assert.ok(logoResp.includes('GIF89a'));
+
+	// 4. Google search routes to DuckDuckGo HTML endpoint over HTTPS and rewrites result links to http://.
+	const searchResp = await runGet(
+		googleIp,
+		80,
+		'GET /search?q=vibeos HTTP/1.1\r\nHost: www.google.com\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\r\n\r\n'
+	);
+	assert.match(searchResp, /^HTTP\/1\.1 200 OK/);
+	assert.ok(fetched[1]?.url.startsWith('https://html.duckduckgo.com/html/'));
+	assert.ok(searchResp.includes('http://example.com/'));
+	assert.equal(searchResp.includes('https://example.com/'), false);
+
+	// 5. Generic site upgrades http:// to https:// and rewrites https:// links back to http://.
+	stack.handleGuestFrame(dnsQuery(nic, 'example.com', 1));
+	const exampleIp = readDnsAnswerIp(readRx(nic));
+	const exResp = await runGet(
+		exampleIp,
+		80,
+		'GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)\r\n\r\n'
+	);
+	assert.match(exResp, /^HTTP\/1\.1 200 OK/);
+	assert.equal(fetched[2]?.url, 'https://example.com/');
+	assert.ok(exResp.includes('href="http://example.com/next"'));
+
+	stack.close();
+});
+
+test('VibeRustSession worker and engine wire http-proxy-request to host proxy fetcher', async () => {
+	const { readFile } = await import('node:fs/promises');
+	const workerSrc = await readFile(new URL('../dom/vibebox/vibeRustWorker.ts', import.meta.url), 'utf8');
+	const engineSrc = await readFile(new URL('../dom/vibebox/vibeRustEngine.ts', import.meta.url), 'utf8');
+	const protoSrc = await readFile(new URL('../dom/vibebox/vibeRustProtocol.ts', import.meta.url), 'utf8');
+	assert.ok(workerSrc.includes('httpFetcher: hostHttpFetch'), 'vibeRustWorker passes hostHttpFetch to WispNetworkStack');
+	assert.ok(workerSrc.includes("case 'http-proxy-response':"), 'vibeRustWorker handles http-proxy-response');
+	assert.ok(engineSrc.includes("case 'http-proxy-request':"), 'vibeRustEngine handles http-proxy-request');
+	assert.ok(engineSrc.includes('__vibeosWispProxyFetch'), 'vibeRustEngine uses __vibeosWispProxyFetch / stompFetch');
+	assert.ok(protoSrc.includes("type: 'http-proxy-request'"), 'protocol declares http-proxy-request');
+	assert.ok(protoSrc.includes("type: 'http-proxy-response'"), 'protocol declares http-proxy-response');
+});

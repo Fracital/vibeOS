@@ -1593,7 +1593,15 @@ class VibeDosHostApp {
 			}
 
 			case 'send-mouse': {
-				this.pushMouse(msg.x, msg.y, msg.buttons);
+				this.cancelPendingMouseMoveFlush();
+				const maxX = Math.max(0, this.nativeWidth - 1);
+				const maxY = Math.max(0, this.nativeHeight - 1);
+				const tx = Math.max(0, Math.min(maxX, Math.round(msg.x)));
+				const ty = Math.max(0, Math.min(maxY, Math.round(msg.y)));
+				this.mouseSynced = true;
+				this.guestMouseX = tx;
+				this.guestMouseY = ty;
+				this.pushMouse(tx, ty, msg.buttons);
 				return;
 			}
 
@@ -3397,12 +3405,11 @@ class VibeDosHostApp {
 			cssCursor: cssCandidate,
 		});
 		const { showDom, showOverlay, guestDrawsOwn, cursor, hideHostCursor } = policy;
-		if (guestDrawsOwn && this.hostDomCursorActive && !this.fallbackCursorTimer && !this.fallbackCursorReady) {
-			this.fallbackCursorTimer = window.setTimeout(() => {
-				this.fallbackCursorTimer = 0;
-				this.fallbackCursorReady = true;
-				this.updateCanvasCursor();
-			}, FALLBACK_CURSOR_DELAY_MS);
+		// Do not arm fallbackCursorTimer when guestDrawsOwn is true: framebuffer sprite
+		// scraping is disabled, so forcing a fallback CSS arrow after 700ms paints a
+		// duplicate cursor over an unsuppressed guest software cursor.
+		if (!guestDrawsOwn && this.fallbackCursorTimer) {
+			this.clearFallbackCursorTimer();
 		}
 		const guestCursorActive = hideHostCursor && (locked || showDom || guestDrawsOwn);
 		if (this.lastCursorHiddenClass !== hideHostCursor) {

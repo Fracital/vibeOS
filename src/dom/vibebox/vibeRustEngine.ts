@@ -945,6 +945,9 @@ export class VibeRustSession implements VmSession {
 			case 'hwndSync':
 				this.callbacks.onHwndSync?.(ev.event);
 				break;
+			case 'http-proxy-request':
+				void this.handleHttpProxyRequest(ev, worker);
+				break;
 			case 'cursorShape': {
 				this.cursor.setGuestDrawsCursor(false);
 				const set = ev.set || this.lastCursorSet || this.defaultCursorSet();
@@ -2453,6 +2456,97 @@ export class VibeRustSession implements VmSession {
 
 	clearProfilerBreakpoints(): void {
 		this.send({ type: 'profilerBpClear' });
+	}
+
+	private async handleHttpProxyRequest(
+		msg: Extract<RustWorkerEvent, { type: 'http-proxy-request' }>,
+		worker: Worker
+	): Promise<void> {
+		try {
+			const cleanHeaders: Record<string, string> = {};
+			for (const [k, v] of Object.entries(msg.headers)) {
+				const lower = k.toLowerCase();
+				if (
+					lower === 'host' ||
+					lower === 'proxy-connection' ||
+					lower === 'connection' ||
+					lower === 'accept-encoding' ||
+					lower === 'content-length'
+				) {
+					continue;
+				}
+				cleanHeaders[k] = v;
+			}
+			const bodyPayload =
+				msg.body && msg.body.byteLength > 0 && msg.method !== 'GET' && msg.method !== 'HEAD'
+					? msg.body.slice()
+					: undefined;
+			const init = {
+				method: msg.method,
+				headers: cleanHeaders,
+				redirect: 'follow' as const,
+				...(bodyPayload ? { body: bodyPayload } : {}),
+			};
+			const g = globalThis as unknown as {
+				__vibeosWispProxyFetch?: (
+					url: string,
+					init?: { method?: string; headers?: Record<string, string>; body?: Uint8Array<ArrayBuffer>; redirect?: RequestRedirect }
+				) => Promise<Response>;
+			};
+			let proxyFetch = g.__vibeosWispProxyFetch;
+			if (!proxyFetch) {
+				try {
+					const mod = await import('../browser');
+					if (typeof mod.stompFetch === 'function') {
+						proxyFetch = (url, reqInit) => mod.stompFetch(url, reqInit);
+					}
+				} catch {
+					// Browser module unavailable (for example, headless Node test).
+				}
+			}
+			let resp: Response;
+			if (proxyFetch) {
+				try {
+					resp = await proxyFetch(msg.url, init);
+				} catch {
+					resp = await fetch(msg.url, init);
+				}
+			} else {
+				resp = await fetch(msg.url, init);
+			}
+			const respHeaders: Record<string, string> = {};
+			resp.headers.forEach((value, key) => {
+				respHeaders[key.toLowerCase()] = value;
+			});
+			const body =
+				msg.method === 'HEAD'
+					? new Uint8Array(0)
+					: new Uint8Array(await resp.arrayBuffer());
+			if (this.destroyed || this.worker !== worker) return;
+			this.callbacks.onNetActivity?.('rx');
+			const transfer: Transferable[] = body.byteLength > 0 ? [body.buffer] : [];
+			this.send(
+				{
+					type: 'http-proxy-response',
+					requestId: msg.requestId,
+					ok: true,
+					status: resp.status,
+					statusText: resp.statusText || 'OK',
+					headers: respHeaders,
+					body,
+					...(resp.url ? { url: resp.url } : {}),
+				},
+				transfer
+			);
+		} catch (err) {
+			if (this.destroyed || this.worker !== worker) return;
+			this.send({
+				type: 'http-proxy-response',
+				requestId: msg.requestId,
+				ok: false,
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
 	}
 
 	onProfilerData(listener: ((data: { profileJson: string | null; debuggerJson: string | null; paused: boolean }) => void) | null): void {

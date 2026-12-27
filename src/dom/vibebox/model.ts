@@ -437,6 +437,7 @@ const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/i
 const edgeExtentUrl = (osId: string): string =>
 	`https://pages.eli.gift/vibedos/catalogs/extents/${osId}.vext.br`;
 
+const STALE_TINYVISTA_ISO_RE = /Windows-TinyVista-Rev02-eXPerience_with_programs\.iso/i;
 const LEGACY_IMG_URL_TO_VEXT: Readonly<Record<string, { label: string; url: string }>> = {
 	'https://pages.eli.gift/vibedos/images/windows2.img': { label: 'win2.vext.br', url: edgeExtentUrl('win2') },
 	'https://pages.eli.gift/vibedos/images/windows30.img': { label: 'win30.vext.br', url: edgeExtentUrl('win30') },
@@ -2114,6 +2115,28 @@ export class VibeBoxStore {
 					}
 					if (def && norm.id === 'vibedos-win101' && !norm.storage.hda && def.storage.hda) {
 						norm.storage.hda = { ...def.storage.hda };
+					}
+					if (
+						norm.id === 'vibedos-tinyvista' ||
+						norm.presetKey === 'vibedos-tinyvista'
+					) {
+						let strippedStaleIso = false;
+						for (const slotKey of ['cdrom', 'hda', 'fda'] as const) {
+							const slot = norm.storage[slotKey];
+							if (!slot) continue;
+							const matchesStaleIso =
+								(typeof slot.url === 'string' && STALE_TINYVISTA_ISO_RE.test(slot.url)) ||
+								(typeof slot.label === 'string' && STALE_TINYVISTA_ISO_RE.test(slot.label)) ||
+								(typeof slot.image === 'string' && STALE_TINYVISTA_ISO_RE.test(slot.image));
+							if (matchesStaleIso) {
+								delete norm.storage[slotKey];
+								strippedStaleIso = true;
+								migrated = true;
+							}
+						}
+						if (strippedStaleIso && def && norm.bootOrder[0] === 'cdrom') {
+							norm.bootOrder = [...def.bootOrder];
+						}
 					}
 					if (
 						def &&

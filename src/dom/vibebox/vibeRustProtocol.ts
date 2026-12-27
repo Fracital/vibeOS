@@ -39,7 +39,19 @@ export type RustWorkerRequest =
 	// mono Int16 PCM captured from the host browser microphone for guest SB16 ADC recording
 	| { type: 'micPcm'; samples: Int16Array; sampleRate: number }
 	// host audio mute gate: worker skips mixing/posting PCM while muted
-	| { type: 'audioMuted'; muted: boolean };
+	| { type: 'audioMuted'; muted: boolean }
+	// host-side response for an HTTP/HTTPS proxy request made by WispNetworkStack
+	| {
+			type: 'http-proxy-response';
+			requestId: number;
+			ok: boolean;
+			status?: number;
+			statusText?: string;
+			headers?: Record<string, string>;
+			body?: Uint8Array;
+			url?: string;
+			error?: string;
+	  };
 
 export interface RustRenderStats {
 	// pool threads converting tiles (1 on the single-threaded build)
@@ -106,6 +118,15 @@ export type RustWorkerEvent =
 	| { type: 'coExecApp'; appId: string }
 	// real guest Win16/Win32 HWND client-rect sync or destroy emitted via port 0x51C
 	| { type: 'hwndSync'; event: GuestHwndSyncEvent }
+	// worker-side WispNetworkStack HTTP/HTTPS proxy request forwarded to host stompFetch
+	| {
+			type: 'http-proxy-request';
+			requestId: number;
+			method: string;
+			url: string;
+			headers: Record<string, string>;
+			body?: Uint8Array;
+	  }
 	| { type: 'error'; message: string; panic: string };
 
 // machine worker to each pool worker, as in rust/crates/vibe-dev/src/pool.rs: first this setup
