@@ -1463,29 +1463,11 @@ mod tests {
         let all = all_entries_for_edition(11);
         assert!(all.len() >= 130, "expected 130+ apps, got {}", all.len());
         for &recomp_id in ALL_RECOMP_APP_IDS {
-            let is_host_electron_or_prism = matches!(
-                recomp_id,
-                RecompAppId::Claude
-                    | RecompAppId::Antigravity
-                    | RecompAppId::VsCode
-                    | RecompAppId::Cursor
-                    | RecompAppId::OpenCode
-                    | RecompAppId::Vesktop
-                    | RecompAppId::PrismLauncher
+            assert!(
+                all.iter().any(|e| e.recomp_app_id == Some(recomp_id)),
+                "RecompAppId::{:?} is missing from full_app_catalog",
+                recomp_id
             );
-            if is_host_electron_or_prism {
-                assert!(
-                    !all.iter().any(|e| e.recomp_app_id == Some(recomp_id)),
-                    "RecompAppId::{:?} must not hijack HostBundle dispatch in full_app_catalog",
-                    recomp_id
-                );
-            } else {
-                assert!(
-                    all.iter().any(|e| e.recomp_app_id == Some(recomp_id)),
-                    "RecompAppId::{:?} is missing from full_app_catalog",
-                    recomp_id
-                );
-            }
         }
     }
 

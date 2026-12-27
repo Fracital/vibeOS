@@ -743,6 +743,9 @@ export class Win3dEngine {
 		if (!this.pendingContextLostAfterRestore) return false;
 		const backend = this.webgl2Backend?.isReady ? this.webgl2Backend : this.ensureWebGL2Backend(width, height);
 		if (!backend?.isReady) return false;
+		if (width > 0 && height > 0) {
+			backend.resize(width, height);
+		}
 		this.pendingContextLostAfterRestore = false;
 		this.setEglError(EGL_CONTEXT_LOST);
 		console.warn(
@@ -1568,6 +1571,8 @@ export class Win3dEngine {
 				}
 				if (this.eglCurrentContext !== 0 && !this.webgl2Backend) {
 					this.ensureWebGL2Backend(surf.width, surf.height);
+				} else if (!surf.isPbuffer && this.webgl2Backend?.isReady) {
+					this.webgl2Backend.resize(surf.width, surf.height);
 				}
 				if (this.maybeEmitContextLostAfterRestore('eglSwapBuffers', surf.width, surf.height)) {
 					returnStdcall(cpu, EGL_FALSE, 2);

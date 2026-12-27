@@ -186,32 +186,31 @@ test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypass
 	}
 });
 
-test('createVmSession routes browser Windows VMs (Win 1.01 through Win 11, Vista, WinCE) to VibeNativeWinSession by default', () => {
+test('createVmSession routes browser Windows VMs (including Windows XP and Vista) to VibeDosSession by default, never VibeNativeWinSession', () => {
 	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
 	const xp = vmsByPreset.get('vibedos-winxp');
 	assert.ok(xp, 'missing preset vibedos-winxp');
-	assert.equal(shouldPreferNativeWasmOs(xp), true, 'expected vibedos-winxp to default to pure WASM VibeNativeWinSession');
-	assert.ok(createVmSession(xp) instanceof VibeNativeWinSession, 'expected vibedos-winxp to create VibeNativeWinSession by default in browser');
+	assert.equal(shouldPreferNativeWasmOs(xp), false, 'expected vibedos-winxp to boot real Windows XP by default');
+	assert.equal(shouldPreferBrowserWasmJit(xp), true, 'expected vibedos-winxp to prefer browser WASM JIT by default');
+	assert.ok(createVmSession(xp) instanceof VibeDosSession, 'expected vibedos-winxp to create VibeDosSession by default in browser');
 	assert.ok(createVmSession(xp, false, 'rust') instanceof VibeRustSession, 'expected explicit rust override to create VibeRustSession for vibedos-winxp');
 
 	const xp64 = vmsByPreset.get('vibedos-winxp-x64') ?? { ...xp, id: 'test-xp-x64', presetKey: 'vibedos-winxp-x64' };
-	assert.equal(shouldPreferNativeWasmOs(xp64), true, 'expected vibedos-winxp-x64 to default to pure WASM VibeNativeWinSession');
-	assert.ok(createVmSession(xp64) instanceof VibeNativeWinSession, 'expected vibedos-winxp-x64 to create VibeNativeWinSession by default in browser');
+	assert.equal(shouldPreferNativeWasmOs(xp64), false, 'expected vibedos-winxp-x64 to boot real Windows XP x64 by default');
+	assert.equal(shouldPreferBrowserWasmJit(xp64), true, 'expected vibedos-winxp-x64 to prefer browser WASM JIT by default');
+	assert.ok(createVmSession(xp64) instanceof VibeDosSession, 'expected vibedos-winxp-x64 to create VibeDosSession by default in browser');
 	assert.ok(createVmSession(xp64, false, 'rust') instanceof VibeRustSession, 'expected explicit rust override to create VibeRustSession for vibedos-winxp-x64');
 
-	// Opt-out via vibebox.nativeWasmOs.force=0 falls back to VibeDosSession (WASM JIT emulator).
-	localStorage.setItem('vibebox.nativeWasmOs.force', '0');
+	// Opt-in via vibebox.nativeWasmOs.force=1 enables VibeNativeWinSession for Windows XP.
+	localStorage.setItem('vibebox.nativeWasmOs.force', '1');
 	try {
-		assert.equal(shouldPreferNativeWasmOs(xp), false);
-		assert.ok(createVmSession(xp) instanceof VibeDosSession);
+		assert.equal(shouldPreferNativeWasmOs(xp), true);
+		assert.ok(createVmSession(xp) instanceof VibeNativeWinSession);
 	} finally {
 		localStorage.removeItem('vibebox.nativeWasmOs.force');
 	}
 
-	const allWindowsPresets = [
-		'vibedos-win101',
-		'vibedos-win203',
-		'vibedos-win30',
+	const windowsJitPresets = [
 		'vibedos-win31',
 		'vibedos-win95',
 		'vibedos-win98',
@@ -220,6 +219,7 @@ test('createVmSession routes browser Windows VMs (Win 1.01 through Win 11, Vista
 		'vibedos-winnt35',
 		'vibedos-winnt4',
 		'vibedos-win2k',
+		'vibedos-winxp',
 		'vibedos-tinyvista',
 		'vibedos-tiny7',
 		'vibedos-tiny81',
@@ -233,15 +233,20 @@ test('createVmSession routes browser Windows VMs (Win 1.01 through Win 11, Vista
 		'vibedos-wince800',
 	];
 
-	for (const key of allWindowsPresets) {
+	for (const key of windowsJitPresets) {
 		const vm = vmsByPreset.get(key);
 		assert.ok(vm, `missing preset ${key}`);
-		assert.equal(shouldPreferNativeWasmOs(vm), true, `expected ${key} to route via pure WASM VibeNativeWinSession`);
+		assert.equal(shouldPreferNativeWasmOs(vm), false, `expected ${key} not to route via VibeNativeWinSession`);
+		assert.equal(shouldPreferBrowserWasmJit(vm), true, `expected ${key} to prefer browser WASM JIT`);
 		const session = createVmSession(vm);
-		assert.ok(session instanceof VibeNativeWinSession, `expected ${key} to default to VibeNativeWinSession in browser`);
+		assert.ok(!(session instanceof VibeNativeWinSession), `expected ${key} NEVER to default to VibeNativeWinSession`);
+		assert.ok(session instanceof VibeDosSession, `expected ${key} to default to VibeDosSession in browser`);
 	}
 
-	const nonWindows = [
+	const nonWindowsOrRealMode = [
+		'vibedos-win101',
+		'vibedos-win203',
+		'vibedos-win30',
 		'vibedos-msdos',
 		'vibedos-msdos622',
 		'vibedos-freedos',
@@ -252,7 +257,7 @@ test('createVmSession routes browser Windows VMs (Win 1.01 through Win 11, Vista
 		'vibedos-reactos',
 	];
 
-	for (const key of nonWindows) {
+	for (const key of nonWindowsOrRealMode) {
 		const vm = vmsByPreset.get(key);
 		assert.ok(vm, `missing preset ${key}`);
 		assert.equal(shouldPreferNativeWasmOs(vm), false, `expected ${key} not to route via VibeNativeWinSession`);

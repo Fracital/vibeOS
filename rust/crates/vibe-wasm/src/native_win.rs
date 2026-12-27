@@ -304,13 +304,13 @@ fn recomp_app_id_for(app: WasmAppKind, edition: WindowsEdition) -> Option<Recomp
 			RecompAppletKind::Osk => RecompAppId::Osk,
 			RecompAppletKind::MPlay32 => RecompAppId::MPlay32,
 			RecompAppletKind::Clipbrd => RecompAppId::Clipbrd,
-			RecompAppletKind::Claude => RecompAppId::Claude,
-			RecompAppletKind::Antigravity => RecompAppId::Antigravity,
-			RecompAppletKind::VsCode => RecompAppId::VsCode,
-			RecompAppletKind::Cursor => RecompAppId::Cursor,
-			RecompAppletKind::OpenCode => RecompAppId::OpenCode,
-			RecompAppletKind::Vesktop => RecompAppId::Vesktop,
-			RecompAppletKind::PrismLauncher => RecompAppId::PrismLauncher,
+			RecompAppletKind::Claude
+			| RecompAppletKind::Antigravity
+			| RecompAppletKind::VsCode
+			| RecompAppletKind::Cursor
+			| RecompAppletKind::OpenCode
+			| RecompAppletKind::Vesktop
+			| RecompAppletKind::PrismLauncher => return None,
 			RecompAppletKind::NotepadPlusPlus => RecompAppId::NotepadPlusPlus,
 			RecompAppletKind::DevCpp => RecompAppId::DevCpp,
 			RecompAppletKind::Audacity => RecompAppId::Audacity,
