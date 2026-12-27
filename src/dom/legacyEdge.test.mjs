@@ -228,3 +228,26 @@ test('evalDevToolsJs handles expressions, multi-statement blocks, and cross-orig
 		11
 	);
 });
+
+test('VibeEdgeEngineBridge rejects load failures and never silently falls back to TS state', async () => {
+	const bridge = new VibeEdgeEngineBridge(false);
+	await assert.rejects(() => bridge.initWasm({}), /missing required exports/i);
+	assert.equal(bridge.isWasmActive(), false);
+	assert.match(bridge.getLoadError() ?? '', /missing required exports/i);
+	assert.throws(() => bridge.snapshot(), /vibe-edge\.wasm unavailable/i);
+	assert.throws(() => bridge.dispatch('new_tab', { id: 1, url: 'https://example.com/' }), /vibe-edge\.wasm unavailable/i);
+
+	const badSnapBridge = new VibeEdgeEngineBridge(false);
+	const mock = createMockEdgeWasm();
+	const originalSnapshot = mock.exports.edge_snapshot;
+	mock.exports.edge_snapshot = () => 0;
+	await assert.rejects(() => badSnapBridge.initWasm(mock.exports), /invalid JSON/i);
+	assert.equal(badSnapBridge.isWasmActive(), false);
+
+	const runtimeFailBridge = new VibeEdgeEngineBridge(false);
+	mock.exports.edge_snapshot = originalSnapshot;
+	await runtimeFailBridge.initWasm(mock.exports);
+	mock.exports.edge_snapshot = () => 0;
+	assert.throws(() => runtimeFailBridge.snapshot(), /invalid JSON/i);
+	assert.equal(runtimeFailBridge.getLoadError(), 'vibe-edge.wasm edge_snapshot() returned invalid JSON');
+});

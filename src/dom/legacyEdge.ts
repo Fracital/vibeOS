@@ -4,7 +4,7 @@ import { assetUrl } from './types';
 import { getStompController, stompFetch } from './browser';
 
 // ============================================================================
-// Rust vibe-edge.wasm Bridge + In-Memory TypeScript State Mirror
+// Strict Rust vibe-edge.wasm Bridge (no TS state fallback)
 // ============================================================================
 
 export type EdgeTheme = 'Light' | 'Dark';
@@ -118,11 +118,35 @@ interface RustEdgeSettingsSnapshot {
 	save_form_entries?: boolean;
 }
 
+interface RustBrowserItem {
+	title?: string;
+	url?: string;
+	icon?: string;
+	token?: string;
+	folder?: string;
+	added?: number;
+}
+
+interface RustDownloadItem {
+	id?: string;
+	title?: string;
+	source_url?: string;
+	added?: number;
+	state?: string;
+	bytes_received?: number;
+	total_bytes?: number;
+}
+
 interface RustEdgeAppSnapshot {
 	theme?: EdgeTheme;
 	is_private?: boolean;
 	current_tab_id?: string | null;
 	tabs?: Array<{ id?: string; address?: string; title?: string; is_pinned?: boolean; is_muted?: boolean }>;
+	favorites?: RustBrowserItem[];
+	reading_list?: RustBrowserItem[];
+	history?: RustBrowserItem[];
+	downloads?: RustDownloadItem[];
+	set_aside_tabs?: RustBrowserItem[];
 	settings?: RustEdgeSettingsSnapshot;
 	devtools_open?: boolean;
 	devtools_panel?: string;
@@ -187,6 +211,7 @@ export function evalDevToolsJs(
 export class VibeEdgeEngineBridge {
 	private wasmExports: VibeEdgeWasmExports | null = null;
 	private wasmLoaded = false;
+	private wasmError: string | null = null;
 	private wasmStatusText = 'Loading vibe-edge.wasm...';
 	private state: EdgeEngineSnapshot;
 	private tsTabToRustGuid = new Map<number, string>();
@@ -285,6 +310,66 @@ export class VibeEdgeEngineBridge {
 				this.state.devtoolsPanel = lower;
 			}
 		}
+		if (Array.isArray(rust.favorites)) {
+			this.state.favorites = rust.favorites.map((item, idx) => ({
+				id: item.url ? `fav-${item.url}` : `fav-${idx}`,
+				title: item.title || item.url || '',
+				url: item.url || '',
+				createdAt: typeof item.added === 'number' ? item.added * 1000 : Date.now(),
+			}));
+		}
+		if (Array.isArray(rust.reading_list)) {
+			this.state.readingList = rust.reading_list.map((item, idx) => ({
+				id: item.url ? `rl-${item.url}` : `rl-${idx}`,
+				title: item.title || item.url || '',
+				url: item.url || '',
+				createdAt: typeof item.added === 'number' ? item.added * 1000 : Date.now(),
+			}));
+		}
+		if (Array.isArray(rust.history)) {
+			this.state.history = rust.history.map((item, idx) => ({
+				id: `hist-${item.added ?? 0}-${idx}`,
+				title: item.title || item.url || '',
+				url: item.url || '',
+				visitedAt: typeof item.added === 'number' ? item.added * 1000 : Date.now(),
+			}));
+		}
+		if (Array.isArray(rust.downloads)) {
+			this.state.downloads = rust.downloads.map((item, idx) => ({
+				id: item.id || `dl-${idx}`,
+				fileName: item.title || fileNameFromUrl(item.source_url || ''),
+				url: item.source_url || '',
+				bytes: typeof item.bytes_received === 'number' ? item.bytes_received : 0,
+				status:
+					item.state === 'Completed'
+						? 'Completed'
+						: item.state === 'Failed' || item.state === 'Canceled' || item.state === 'Missing'
+							? 'Failed'
+							: 'In progress',
+				timestamp: typeof item.added === 'number' ? item.added * 1000 : Date.now(),
+			}));
+		}
+		if (Array.isArray(rust.set_aside_tabs)) {
+			if (rust.set_aside_tabs.length === 0) {
+				this.state.asideGroups = [];
+			} else {
+				const grouped = new Map<string, EdgeAsideGroup>();
+				for (const item of rust.set_aside_tabs) {
+					const key = item.folder || String(item.added ?? 0);
+					let group = grouped.get(key);
+					if (!group) {
+						group = {
+							id: `aside-${key}`,
+							createdAt: typeof item.added === 'number' ? item.added * 1000 : Date.now(),
+							tabs: [],
+						};
+						grouped.set(key, group);
+					}
+					group.tabs.push({ title: item.title || item.url || '', url: item.url || '' });
+				}
+				this.state.asideGroups = Array.from(grouped.values());
+			}
+		}
 	}
 
 	private callWasmDispatch(cmdObj: Record<string, unknown>): WasmDispatchResponse | null {
@@ -354,6 +439,10 @@ export class VibeEdgeEngineBridge {
 				};
 			case 'set_tabs_aside':
 				return { cmd: 'set_tabs_aside' };
+			case 'restore_aside_tab':
+				return { cmd: 'restore_aside_tab', url: String(payload?.url ?? '') };
+			case 'restore_all_aside_tabs':
+				return { cmd: 'restore_all_aside_tabs' };
 			case 'set_theme':
 				return { cmd: 'set_theme', theme: payload?.theme === 'Dark' ? 'Dark' : 'Light' };
 			case 'toggle_favorites_bar':
@@ -419,13 +508,21 @@ export class VibeEdgeEngineBridge {
 			} else {
 				const url = assetUrl('/vibedos-wasm/vibe-edge.wasm');
 				const res = await fetch(url);
-				if (!res.ok) return;
+				if (!res.ok) {
+					throw new Error(`HTTP ${res.status} ${res.statusText || 'fetching vibe-edge.wasm'}`.trim());
+				}
 				const contentType = res.headers.get('content-type') || '';
-				if (contentType.includes('text/html')) return;
+				if (contentType.includes('text/html')) {
+					throw new Error(`Expected application/wasm for ${url}, got ${contentType}`);
+				}
 				const bytes = await res.arrayBuffer();
-				if (bytes.byteLength < 8) return;
+				if (bytes.byteLength < 8) {
+					throw new Error(`Truncated vibe-edge.wasm (${bytes.byteLength} bytes)`);
+				}
 				const magic = new Uint8Array(bytes, 0, 4);
-				if (magic[0] !== 0x00 || magic[1] !== 0x61 || magic[2] !== 0x73 || magic[3] !== 0x6d) return;
+				if (magic[0] !== 0x00 || magic[1] !== 0x61 || magic[2] !== 0x73 || magic[3] !== 0x6d) {
+					throw new Error(`Invalid WASM magic header in ${url}`);
+				}
 				const { instance } = await WebAssembly.instantiate(bytes, {
 					env: {
 						edge_host_log: () => {},
@@ -434,47 +531,61 @@ export class VibeEdgeEngineBridge {
 				exports = instance.exports as unknown as VibeEdgeWasmExports;
 			}
 			if (typeof exports.edge_init === 'function') {
-				exports.edge_init();
+				const ok = exports.edge_init();
+				if (ok === 0) {
+					throw new Error('vibe-edge.wasm edge_init() returned 0');
+				}
+			}
+			if (
+				!exports.memory ||
+				typeof exports.edge_alloc !== 'function' ||
+				typeof exports.edge_dispatch !== 'function' ||
+				typeof exports.edge_snapshot !== 'function'
+			) {
+				throw new Error('vibe-edge.wasm is missing required exports (memory, edge_alloc, edge_dispatch, edge_snapshot)');
 			}
 			this.wasmExports = exports;
 			this.wasmLoaded = true;
+			this.wasmError = null;
 			this.wasmStatusText = 'Rust vibe-edge.wasm active';
 
 			if (this.state.theme === 'Dark') {
 				this.callWasmDispatch({ cmd: 'set_theme', theme: 'Dark' });
 			}
-			if (typeof exports.edge_snapshot === 'function') {
-				const snapPtr = exports.edge_snapshot();
-				const initialSnap = this.readLengthPrefixedJson<RustEdgeAppSnapshot>(snapPtr);
-				if (initialSnap) {
-					if (this.pendingTabs.length > 0) {
-						const first = this.pendingTabs[0];
-						const initialRustGuid = initialSnap.tabs?.[0]?.id ?? initialSnap.current_tab_id ?? undefined;
-						if (initialRustGuid) {
-							this.tsTabToRustGuid.set(first.id, initialRustGuid);
-							if (first.url && first.url !== START_URL) {
-								this.callWasmDispatch({ cmd: 'navigate', input: first.url, tab_id: initialRustGuid });
-							}
-						}
-						for (let i = 1; i < this.pendingTabs.length; i++) {
-							const pending = this.pendingTabs[i];
-							const resp = this.callWasmDispatch({
-								cmd: 'new_tab',
-								url: pending.url !== START_URL ? pending.url : null,
-								activate: true,
-							});
-							if (resp?.data?.tab_id) {
-								this.tsTabToRustGuid.set(pending.id, String(resp.data.tab_id));
-							}
-						}
-						this.pendingTabs.length = 0;
-					}
-					this.applyRustSnapshot(initialSnap);
-				}
+			const snapPtr = exports.edge_snapshot();
+			const initialSnap = this.readLengthPrefixedJson<RustEdgeAppSnapshot>(snapPtr);
+			if (!initialSnap) {
+				throw new Error('vibe-edge.wasm edge_snapshot() returned invalid JSON');
 			}
+			if (this.pendingTabs.length > 0) {
+				const first = this.pendingTabs[0];
+				const initialRustGuid = initialSnap.tabs?.[0]?.id ?? initialSnap.current_tab_id ?? undefined;
+				if (initialRustGuid) {
+					this.tsTabToRustGuid.set(first.id, initialRustGuid);
+					if (first.url && first.url !== START_URL) {
+						this.callWasmDispatch({ cmd: 'navigate', input: first.url, tab_id: initialRustGuid });
+					}
+				}
+				for (let i = 1; i < this.pendingTabs.length; i++) {
+					const pending = this.pendingTabs[i];
+					const resp = this.callWasmDispatch({
+						cmd: 'new_tab',
+						url: pending.url !== START_URL ? pending.url : null,
+						activate: true,
+					});
+					if (resp?.data?.tab_id) {
+						this.tsTabToRustGuid.set(pending.id, String(resp.data.tab_id));
+					}
+				}
+				this.pendingTabs.length = 0;
+			}
+			this.applyRustSnapshot(initialSnap);
 		} catch (err) {
+			this.wasmExports = null;
 			this.wasmLoaded = false;
+			this.pendingTabs.length = 0;
 			const msg = err instanceof Error ? err.message : String(err);
+			this.wasmError = msg;
 			this.wasmStatusText = `vibe-edge.wasm error: ${msg}`;
 			console.error(`[vibe-edge] failed to load /vibedos-wasm/vibe-edge.wasm: ${msg}`);
 			throw err;
@@ -485,44 +596,62 @@ export class VibeEdgeEngineBridge {
 		return this.wasmLoaded;
 	}
 
+	getLoadError(): string | null {
+		return this.wasmError;
+	}
+
 	statusLabel(): string {
 		return this.wasmStatusText;
 	}
 
 	snapshot(): EdgeEngineSnapshot {
-		if (this.wasmExports && typeof this.wasmExports.edge_snapshot === 'function') {
-			try {
-				const ptr = this.wasmExports.edge_snapshot();
-				const rustSnap = this.readLengthPrefixedJson<RustEdgeAppSnapshot>(ptr);
-				if (rustSnap) {
-					this.applyRustSnapshot(rustSnap);
-				}
-			} catch {
-				// Keep TS mirror authoritative if WASM snapshot fails.
+		if (this.wasmError) {
+			throw new Error(`vibe-edge.wasm unavailable: ${this.wasmError}`);
+		}
+		if (this.wasmLoaded) {
+			if (!this.wasmExports || typeof this.wasmExports.edge_snapshot !== 'function') {
+				const msg = 'vibe-edge.wasm edge_snapshot export is missing';
+				this.wasmError = msg;
+				this.wasmStatusText = `vibe-edge.wasm error: ${msg}`;
+				throw new Error(msg);
 			}
+			const ptr = this.wasmExports.edge_snapshot();
+			const rustSnap = this.readLengthPrefixedJson<RustEdgeAppSnapshot>(ptr);
+			if (!rustSnap) {
+				const msg = 'vibe-edge.wasm edge_snapshot() returned invalid JSON';
+				this.wasmError = msg;
+				this.wasmStatusText = `vibe-edge.wasm error: ${msg}`;
+				throw new Error(msg);
+			}
+			this.applyRustSnapshot(rustSnap);
 		}
 		return this.state;
 	}
 
 	dispatch(action: string, payload?: Record<string, unknown>): WasmDispatchResponse | null {
+		if (this.wasmError) {
+			throw new Error(`vibe-edge.wasm unavailable: ${this.wasmError}`);
+		}
 		if (!this.wasmLoaded) {
 			if (action === 'new_tab' && typeof payload?.id === 'number') {
 				this.pendingTabs.push({ id: payload.id, url: String(payload.url ?? START_URL) });
 			}
 			return null;
 		}
-		try {
-			const cmd = this.buildEdgeCommand(action, payload);
-			const resp = this.callWasmDispatch(cmd);
-			if (action === 'new_tab' && typeof payload?.id === 'number' && resp?.data?.tab_id) {
-				this.tsTabToRustGuid.set(payload.id, String(resp.data.tab_id));
-			} else if (action === 'close_tab' && typeof payload?.id === 'number') {
-				this.tsTabToRustGuid.delete(payload.id);
-			}
-			return resp;
-		} catch {
-			return null;
+		const cmd = this.buildEdgeCommand(action, payload);
+		const resp = this.callWasmDispatch(cmd);
+		if (!resp) {
+			const msg = `vibe-edge.wasm edge_dispatch(${action}) returned invalid JSON`;
+			this.wasmError = msg;
+			this.wasmStatusText = `vibe-edge.wasm error: ${msg}`;
+			throw new Error(msg);
 		}
+		if (action === 'new_tab' && typeof payload?.id === 'number' && resp.data?.tab_id) {
+			this.tsTabToRustGuid.set(payload.id, String(resp.data.tab_id));
+		} else if (action === 'close_tab' && typeof payload?.id === 'number') {
+			this.tsTabToRustGuid.delete(payload.id);
+		}
+		return resp;
 	}
 }
 
@@ -1307,12 +1436,6 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			function setCurrentTabsAside(): void {
 				const movable = tabs.filter((t) => !t.pinned);
 				if (movable.length === 0) return;
-				const group: EdgeAsideGroup = {
-					id: `aside-${Date.now()}`,
-					createdAt: Date.now(),
-					tabs: movable.map((t) => ({ title: t.title, url: t.url })),
-				};
-				engine.snapshot().asideGroups.unshift(group);
 				engine.dispatch('set_tabs_aside', { count: movable.length });
 				for (const t of movable) {
 					detachStompFrame(t);
@@ -1336,15 +1459,6 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					}
 				}
 				engine.dispatch('navigate', { id: tab.id, url });
-				if (!inPrivate && url !== START_URL) {
-					engine.snapshot().history.unshift({
-						id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-						title: tab.title || formatHost(url),
-						url,
-						visitedAt: Date.now(),
-					});
-					if (engine.snapshot().history.length > 200) engine.snapshot().history.pop();
-				}
 				await renderTabContent(tab, url, true);
 			}
 
@@ -1908,7 +2022,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 								if (activeTab) void navigateTab(activeTab, fav.url);
 								if (!hubPinned) { hubOpen = false; renderHub(); }
 							}, () => {
-								st.favorites = st.favorites.filter((x) => x.id !== fav.id);
+								engine.dispatch('remove_favorite', { url: fav.url });
 								renderFavoritesBar();
 								renderHub();
 								syncWindowChrome();
@@ -1926,7 +2040,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 							list.append(makeHubItem(item.title, item.url, () => {
 								if (activeTab) void navigateTab(activeTab, item.url);
 							}, () => {
-								st.readingList = st.readingList.filter((x) => x.id !== item.id);
+								engine.dispatch('toggle_reading_list', { title: item.title, url: item.url });
 								renderHub();
 							}));
 						}
@@ -1936,7 +2050,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					content.innerHTML = `<div class="vibe-edge-hub-empty">${ICON_SVG.books}<strong>No books yet</strong><span>Open an EPUB book to add it to your library.</span></div>`;
 				} else if (hubSection === 'history') {
 					const clearBtn = makeButton('vibe-edge-action-btn is-secondary', 'Clear history', 'Clear browsing history', () => {
-						st.history = [];
+						engine.dispatch('clear_browsing_data');
 						renderHub();
 					});
 					clearBtn.style.marginBottom = '10px';
@@ -1971,7 +2085,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 						content.innerHTML = `<div class="vibe-edge-hub-empty"><strong>No downloads</strong><span>Files you download will appear here.</span></div>`;
 					} else {
 						const clearBtn = makeButton('vibe-edge-action-btn is-secondary', 'Clear all', 'Clear download list', () => {
-							st.downloads = [];
+							engine.dispatch('clear_browsing_data');
 							renderHub();
 						});
 						clearBtn.style.marginBottom = '10px';
@@ -2122,14 +2236,12 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					main.append(
 						s1,
 						makeSelectField('Choose a theme', ['Light', 'Dark'], st.theme, (val) => {
-							st.theme = val === 'Dark' ? 'Dark' : 'Light';
-							engine.dispatch('set_theme', { theme: st.theme });
+							engine.dispatch('set_theme', { theme: val === 'Dark' ? 'Dark' : 'Light' });
 							applyTheme();
 							renderSettings();
 						}),
 						makeToggleField('Show the favorites bar', st.showFavoritesBar, () => {
-							st.showFavoritesBar = !st.showFavoritesBar;
-							engine.dispatch('toggle_favorites_bar', { enabled: st.showFavoritesBar });
+							engine.dispatch('toggle_favorites_bar', { enabled: !st.showFavoritesBar });
 							applyTheme();
 							renderSettings();
 						})
@@ -2165,8 +2277,6 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					statusMsg.style.marginTop = '8px';
 					statusMsg.style.color = 'var(--edge-accent)';
 					const clearBtn = makeButton('vibe-edge-action-btn', 'Clear history, downloads & cache', 'Clear browsing data', () => {
-						st.history = [];
-						st.downloads = [];
 						networkRecords.length = 0;
 						engine.dispatch('clear_browsing_data');
 						statusMsg.textContent = 'All browsing data cleared.';
@@ -2203,12 +2313,11 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 							['Bing', 'DuckDuckGo', 'Google', 'Wikipedia'],
 							st.searchEngine,
 							(v) => {
-								st.searchEngine = v as EdgeSearchEngine;
 								engine.dispatch('set_search_engine', { engine: v });
 							}
 						),
 						makeToggleField('Show the Home button', st.showHomeButton, () => {
-							st.showHomeButton = !st.showHomeButton;
+							engine.dispatch('toggle_home_button');
 							applyTheme();
 							renderSettings();
 						})
@@ -2269,8 +2378,10 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 						const lbl = document.createElement('strong');
 						lbl.textContent = `${g.tabs.length} tab${g.tabs.length === 1 ? '' : 's'}`;
 						const restoreBtn = makeButton('vibe-edge-action-btn', 'Restore tabs', 'Restore tabs', () => {
-							for (const item of g.tabs) createTab(item.url, false);
-							engine.snapshot().asideGroups = groups.filter((x) => x.id !== g.id);
+							for (const item of g.tabs) {
+								engine.dispatch('restore_aside_tab', { url: item.url });
+								createTab(item.url, false);
+							}
 							asideDrawerOpen = false;
 							renderAsideDrawer();
 							syncWindowChrome();
@@ -2308,13 +2419,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				const addFav = makeButton('vibe-edge-action-btn', 'Add favorite', 'Add to Favorites', () => {
 					const st = engine.snapshot();
 					if (!st.favorites.some((f) => f.url === activeTab!.url)) {
-						st.favorites.push({
-							id: `fav-${Date.now()}`,
-							title: nameInput.value.trim() || activeTab!.title,
-							url: activeTab!.url,
-							createdAt: Date.now(),
-						});
-						engine.dispatch('add_favorite', { url: activeTab!.url, title: nameInput.value });
+						engine.dispatch('add_favorite', { url: activeTab!.url, title: nameInput.value.trim() || activeTab!.title });
 					}
 					favPopoverOpen = false;
 					renderFavPopover();
@@ -2324,12 +2429,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				const addReading = makeButton('vibe-edge-action-btn is-secondary', 'Reading list', 'Add to Reading list', () => {
 					const st = engine.snapshot();
 					if (!st.readingList.some((f) => f.url === activeTab!.url)) {
-						st.readingList.push({
-							id: `rl-${Date.now()}`,
-							title: nameInput.value.trim() || activeTab!.title,
-							url: activeTab!.url,
-							createdAt: Date.now(),
-						});
+						engine.dispatch('toggle_reading_list', { url: activeTab!.url, title: nameInput.value.trim() || activeTab!.title });
 					}
 					favPopoverOpen = false;
 					renderFavPopover();
@@ -2547,8 +2647,10 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 
 			function toggleDevTools(force?: boolean): void {
 				const st = engine.snapshot();
-				st.devtoolsOpen = force !== undefined ? force : !st.devtoolsOpen;
-				engine.dispatch('devtools_toggle', { open: st.devtoolsOpen });
+				const targetOpen = force !== undefined ? force : !st.devtoolsOpen;
+				if (targetOpen !== st.devtoolsOpen) {
+					engine.dispatch('devtools_toggle', { open: targetOpen });
+				}
 				renderDevTools();
 			}
 
@@ -2600,7 +2702,6 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 				];
 				for (const p of panels) {
 					const b = makeButton('vibe-edge-devtools-tab', p.label, p.label, () => {
-						st.devtoolsPanel = p.id;
 						engine.dispatch('devtools_select_panel', { panel: p.id });
 						renderDevTools();
 					});
@@ -2610,7 +2711,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 
 				const badge = document.createElement('span');
 				badge.className = 'vibe-edge-devtools-badge';
-				badge.textContent = engine.isWasmActive() ? 'vibe-edge.wasm + JS' : 'JS DevTools';
+				badge.textContent = engine.isWasmActive() ? 'vibe-edge.wasm + JS' : 'WASM offline';
 				header.append(badge);
 
 				const dockBtn = makeButton(
@@ -2926,16 +3027,67 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 
 			// ---- Initialize WASM Bridge & First Tab ----
 
-			applyTheme();
-			createTab(options.initialUrl || START_URL, true);
-			void engine.initWasm().then(() => {
-				if (!closed && activeTab?.url === START_URL) {
-					renderStartPage(activeTab);
-				}
-				if (!closed && settingsOpen && settingsSection === 'about') {
-					renderSettings();
-				}
-			});
+			function renderWasmLoadError(message: string): void {
+				const panel = document.createElement('div');
+				panel.className = 'vibe-edge-start';
+				const inner = document.createElement('div');
+				inner.className = 'vibe-edge-start-inner';
+				const header = document.createElement('div');
+				header.className = 'vibe-edge-start-header';
+				const logo = document.createElement('div');
+				logo.className = 'vibe-edge-start-logo';
+				logo.innerHTML = ICON_SVG.edgeLogo;
+				const titleWrap = document.createElement('div');
+				const h1 = document.createElement('h1');
+				h1.className = 'vibe-edge-start-title';
+				h1.textContent = 'Microsoft Edge failed to load vibe-edge.wasm';
+				const sub = document.createElement('div');
+				sub.className = 'vibe-edge-start-sub';
+				sub.textContent = message;
+				titleWrap.append(h1, sub);
+				header.append(logo, titleWrap);
+
+				const retryBtn = makeButton('vibe-edge-action-btn', 'Retry loading vibe-edge.wasm', 'Retry', () => {
+					bootEngine();
+				});
+				retryBtn.style.marginTop = '16px';
+				inner.append(header, retryBtn);
+				panel.append(inner);
+				viewport.replaceChildren(panel);
+			}
+
+			function bootEngine(): void {
+				const loading = document.createElement('div');
+				loading.className = 'vibe-edge-start';
+				const inner = document.createElement('div');
+				inner.className = 'vibe-edge-start-inner';
+				inner.textContent = 'Loading vibe-edge.wasm...';
+				loading.append(inner);
+				viewport.replaceChildren(loading);
+
+				void engine
+					.initWasm()
+					.then(() => {
+						if (closed) return;
+						applyTheme();
+						viewport.replaceChildren();
+						if (tabs.length === 0) {
+							createTab(options.initialUrl || START_URL, true);
+						} else if (activeTab?.url === START_URL) {
+							renderStartPage(activeTab);
+						}
+						if (settingsOpen && settingsSection === 'about') {
+							renderSettings();
+						}
+					})
+					.catch((err) => {
+						if (closed) return;
+						const msg = err instanceof Error ? err.message : String(err);
+						renderWasmLoadError(msg);
+					});
+			}
+
+			bootEngine();
 
 			return () => {
 				closed = true;

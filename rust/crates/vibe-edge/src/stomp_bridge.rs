@@ -63,14 +63,18 @@ impl EdgeLaunchDescriptor {
             .unwrap_or(lower.as_str());
         matches!(
             basename,
-            "legacy-edge"
+            "msedge"
+                | "msedge.exe"
+                | "msedge.com"
+                | "iexplore"
+                | "iexplore.exe"
+                | "legacy-edge"
                 | "legacyedge"
                 | "legacyedge.exe"
                 | "microsoft-edge"
                 | "edge"
                 | "edge.com"
                 | "edge.exe"
-                | "msedge.com"
         )
     }
 
