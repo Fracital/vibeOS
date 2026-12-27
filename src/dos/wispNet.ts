@@ -512,6 +512,92 @@ function findHeaderEnd(buf: Uint8Array): number {
 	return -1;
 }
 
+const HTTP_STATUS_TEXT: Record<number, string> = {
+	200: 'OK',
+	201: 'Created',
+	204: 'No Content',
+	206: 'Partial Content',
+	301: 'Moved Permanently',
+	302: 'Found',
+	303: 'See Other',
+	304: 'Not Modified',
+	307: 'Temporary Redirect',
+	308: 'Permanent Redirect',
+	400: 'Bad Request',
+	401: 'Unauthorized',
+	403: 'Forbidden',
+	404: 'Not Found',
+	405: 'Method Not Allowed',
+	413: 'Payload Too Large',
+	429: 'Too Many Requests',
+	500: 'Internal Server Error',
+	502: 'Bad Gateway',
+	503: 'Service Unavailable',
+	504: 'Gateway Timeout',
+};
+
+function defaultStatusText(status: number): string {
+	return HTTP_STATUS_TEXT[status] ?? 'OK';
+}
+
+function rewriteRedirectLocation(val: string): string {
+	let rewritten = val;
+	if (/^https:\/\//i.test(val)) rewritten = 'http://' + val.slice(8);
+	else if (val.startsWith('//')) rewritten = 'http:' + val;
+	else if (!/^http:\/\//i.test(val)) return val;
+	try {
+		const u = new URL(rewritten);
+		// Strip explicit :443 after downgrading scheme to http:// so port-80 interception catches the redirect.
+		if (u.port === '443') {
+			u.port = '';
+			return u.href;
+		}
+	} catch {
+		// Keep the scheme-rewritten string when URL parsing fails.
+	}
+	return rewritten;
+}
+
+// Decodes RFC 9112 chunked transfer encoding if the body is genuinely chunk-framed.
+// Returns the original body unchanged when framing is invalid (for example, when a fetcher
+// already de-chunked the stream but left the Transfer-Encoding header intact).
+function decodeChunkedBody(body: Uint8Array): Uint8Array {
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	let pos = 0;
+	while (pos < body.length) {
+		let lineEnd = -1;
+		for (let i = pos; i + 1 < body.length; i++) {
+			if (body[i] === 13 && body[i + 1] === 10) {
+				lineEnd = i;
+				break;
+			}
+		}
+		if (lineEnd < 0) return body;
+		const sizeText = textDecoder.decode(body.subarray(pos, lineEnd)).split(';', 1)[0].trim();
+		if (!/^[0-9a-fA-F]+$/.test(sizeText)) return body;
+		const chunkSize = Number.parseInt(sizeText, 16);
+		if (!Number.isSafeInteger(chunkSize) || chunkSize < 0) return body;
+		pos = lineEnd + 2;
+		if (chunkSize === 0) {
+			if (pos + 2 <= body.length && body[pos] === 13 && body[pos + 1] === 10) {
+				return pos + 2 === body.length ? concatChunks(chunks, total) : body;
+			}
+			const trailerEnd = findHeaderEnd(body.subarray(pos));
+			if (trailerEnd >= 0 && pos + trailerEnd === body.length) {
+				return concatChunks(chunks, total);
+			}
+			return body;
+		}
+		if (pos + chunkSize + 2 > body.length) return body;
+		if (body[pos + chunkSize] !== 13 || body[pos + chunkSize + 1] !== 10) return body;
+		chunks.push(body.subarray(pos, pos + chunkSize));
+		total += chunkSize;
+		pos += chunkSize + 2;
+	}
+	return body;
+}
+
 function defaultProxyHttpFetcher(req: ProxyHttpRequest): Promise<ProxyHttpResponse> {
 	const doFetch = async (url: string): Promise<ProxyHttpResponse> => {
 		const g = globalThis as unknown as {
@@ -551,7 +637,7 @@ function defaultProxyHttpFetcher(req: ProxyHttpRequest): Promise<ProxyHttpRespon
 		const body = req.method === 'HEAD' ? new Uint8Array(0) : new Uint8Array(await resp.arrayBuffer());
 		return {
 			status: resp.status,
-			statusText: resp.statusText || 'OK',
+			statusText: resp.statusText || defaultStatusText(resp.status),
 			headers: respHeaders,
 			body,
 			...(resp.url ? { url: resp.url } : {}),
@@ -2618,6 +2704,8 @@ export class WispNetworkStack {
 				});
 				return;
 			}
+			// Canonicalize URL (strips explicit :80 from Host: google.com:80 so upgradeToHttps hits port 443).
+			resolvedUrl = parsed.href;
 		} catch {
 			this.sendHttpProxyError(conn, 400, 'Bad Request', 'Invalid target URL.');
 			return;
@@ -2641,18 +2729,21 @@ export class WispNetworkStack {
 	private sendHttpProxyResponse(conn: TcpConn, resp: ProxyHttpResponse): void {
 		if (conn.state === 'CLOSED') return;
 		const status = resp.status || 200;
-		const statusText = resp.statusText || 'OK';
+		const statusText = resp.statusText || defaultStatusText(status);
 		const lines: string[] = [`HTTP/1.1 ${status} ${statusText}`];
 		let hasContentType = false;
+		let isChunked = false;
 		for (const [rawKey, rawVal] of Object.entries(resp.headers)) {
 			const key = rawKey.toLowerCase();
+			if (key === 'transfer-encoding' && /\bchunked\b/i.test(rawVal)) {
+				isChunked = true;
+			}
 			if (HOP_BY_HOP_HEADERS.has(key)) continue;
 			if (key === 'content-type') hasContentType = true;
 			let val = rawVal;
 			// Rewrite https:// and protocol-relative // redirects to http:// so 16-bit browsers follow them through 10.0.2.2:8080.
 			if (key === 'location') {
-				if (/^https:\/\//i.test(val)) val = 'http://' + val.slice(8);
-				else if (val.startsWith('//')) val = 'http:' + val;
+				val = rewriteRedirectLocation(val);
 			}
 			if (key === 'set-cookie') {
 				// fetch joins repeated Set-Cookie headers with ", "; split them back apart
@@ -2661,19 +2752,20 @@ export class WispNetworkStack {
 			}
 			lines.push(`${rawKey}: ${val}`);
 		}
+		const responseBody = isChunked ? decodeChunkedBody(resp.body) : resp.body;
 		if (!hasContentType) {
 			lines.push('Content-Type: application/octet-stream');
 		}
-		lines.push(`Content-Length: ${resp.body.length}`);
+		lines.push(`Content-Length: ${responseBody.length}`);
 		lines.push('Connection: close');
 		lines.push('X-VibeDOS-Proxy: Wisp-TLS-Offload');
 		lines.push('', '');
 
 		const headerBytes = textEncoder.encode(lines.join('\r\n'));
-		const full = new Uint8Array(headerBytes.length + resp.body.length);
+		const full = new Uint8Array(headerBytes.length + responseBody.length);
 		full.set(headerBytes, 0);
-		if (resp.body.length > 0) {
-			full.set(resp.body, headerBytes.length);
+		if (responseBody.length > 0) {
+			full.set(responseBody, headerBytes.length);
 		}
 		if (conn.proxy) conn.proxy.mode = 'fetching';
 		this.queueTcpToGuest(conn, full, 0, full.length);

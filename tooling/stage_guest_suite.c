@@ -418,7 +418,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         "Windows 1.01", "Windows 2.03", "Windows 3.0", "Windows 3.1",
         "Windows 95", "Windows 98", "Windows ME",
         "Windows NT 3.1", "Windows NT 3.51", "Windows NT 4.0",
-        "Windows 2000", "Windows Vista", "Windows 7", "Windows 8.1",
+        "Windows 2000", "Windows XP", "Windows XP x64",
+        "Windows Vista", "Windows 7", "Windows 8.1",
         "Windows 10", "Windows 11",
         NULL
     };

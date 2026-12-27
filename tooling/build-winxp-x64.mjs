@@ -25,6 +25,12 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..');
+const STAGE_GUEST_SUITE_SRC = path.join(__dirname, 'stage_guest_suite.c');
+const CACHED_GUEST_SUITE_DIR = '/home/dev/.cache/vibebox/guest-suite';
 
 const DEFAULT_ISO = '/home/dev/Fetched/en_win_xp_pro_x64_with_sp2_vl_x13-41611.iso';
 const DEFAULT_OUT_DIR = '/tmp/winxp-x64-build';
@@ -131,11 +137,246 @@ function buildWinntSif() {
 `);
 }
 
+function buildStageShortcutsVbs() {
+  return crlf(`Option Explicit
+On Error Resume Next
+
+Dim fso, sh
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set sh = CreateObject("WScript.Shell")
+
+Function FirstExisting(paths)
+  Dim p
+  For Each p In paths
+    If fso.FileExists(p) Then
+      FirstExisting = p
+      Exit Function
+    End If
+  Next
+  FirstExisting = ""
+End Function
+
+Sub EnsureFolder(path)
+  If Len(path) = 0 Then Exit Sub
+  If fso.FolderExists(path) Then Exit Sub
+  Dim parent
+  parent = fso.GetParentFolderName(path)
+  If Len(parent) > 2 And Not fso.FolderExists(parent) Then
+    EnsureFolder parent
+  End If
+  fso.CreateFolder path
+End Sub
+
+Sub SaveShortcut(folder, name, target, args, iconLoc)
+  If Len(folder) = 0 Or Len(target) = 0 Then Exit Sub
+  EnsureFolder folder
+  Dim lnkPath, sc, wdir
+  lnkPath = folder & "\\" & name & ".lnk"
+  Set sc = sh.CreateShortcut(lnkPath)
+  sc.TargetPath = target
+  sc.Arguments = args
+  sc.Description = name
+  wdir = fso.GetParentFolderName(target)
+  If Len(wdir) > 2 Then sc.WorkingDirectory = wdir
+  If Len(iconLoc) > 0 Then
+    sc.IconLocation = iconLoc & ",0"
+  Else
+    sc.IconLocation = target & ",0"
+  End If
+  sc.Save
+  WScript.Echo "[shortcut] " & lnkPath & " -> " & target & " " & args
+End Sub
+
+Dim desk, progs
+desk = sh.SpecialFolders("AllUsersDesktop")
+If Len(desk) = 0 Then desk = sh.SpecialFolders("Desktop")
+progs = sh.SpecialFolders("AllUsersPrograms")
+If Len(progs) = 0 Then progs = sh.SpecialFolders("Programs")
+
+Dim ieTgt, supermiumTgt, skifreeTgt, elecHost
+ieTgt = FirstExisting(Array( _
+  "C:\\Program Files\\Internet Explorer\\iexplore.exe", _
+  "C:\\Program Files (x86)\\Internet Explorer\\iexplore.exe" _
+))
+supermiumTgt = FirstExisting(Array( _
+  "C:\\VIBEOS\\supermium_classic.exe", _
+  "C:\\Program Files\\Supermium\\supermium_classic.exe" _
+))
+skifreeTgt = FirstExisting(Array( _
+  "C:\\VIBEOS\\skifree.exe", _
+  "C:\\Program Files\\SkiFree\\ski32.exe" _
+))
+elecHost = FirstExisting(Array( _
+  "C:\\VIBEOS\\vibe_electron_win32_x64.exe", _
+  "C:\\VIBEOS\\vibe_electron_win32_x86.exe" _
+))
+
+Dim clIco, agIco, vsIco, cuIco, smIco
+clIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\claude.ico", "C:\\VIBEOS\\claude.exe", ieTgt))
+agIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\antigravity.ico", clIco, ieTgt))
+vsIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\vscode.ico", clIco, ieTgt))
+cuIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\cursor.ico", clIco, ieTgt))
+smIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\supermium.ico", supermiumTgt, ieTgt))
+
+Dim claudeTgt, claudeArgs, agTgt, agArgs, vsTgt, vsArgs, cuTgt, cuArgs
+If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\claude\\app.asar") Then
+  claudeTgt = elecHost
+  claudeArgs = """C:\\VIBEOS\\electron-apps\\claude\\app.asar"""
+ElseIf fso.FileExists("C:\\VIBEOS\\claude.exe") Then
+  claudeTgt = "C:\\VIBEOS\\claude.exe"
+  claudeArgs = ""
+Else
+  claudeTgt = ieTgt
+  claudeArgs = "https://claude.ai"
+End If
+
+If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\antigravity\\app.asar") Then
+  agTgt = elecHost
+  agArgs = """C:\\VIBEOS\\electron-apps\\antigravity\\app.asar"""
+Else
+  agTgt = ieTgt
+  agArgs = "https://antigravity.google"
+End If
+
+If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\vscode\\app.asar") Then
+  vsTgt = elecHost
+  vsArgs = """C:\\VIBEOS\\electron-apps\\vscode\\app.asar"""
+Else
+  vsTgt = ieTgt
+  vsArgs = "https://vscode.dev"
+End If
+
+If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\cursor\\app.asar") Then
+  cuTgt = elecHost
+  cuArgs = """C:\\VIBEOS\\electron-apps\\cursor\\app.asar"""
+Else
+  cuTgt = ieTgt
+  cuArgs = "https://cursor.com"
+End If
+
+' Desktop and Start Menu vibeOS shortcuts
+If Len(supermiumTgt) > 0 Then
+  SaveShortcut desk, "Supermium", supermiumTgt, "", smIco
+  SaveShortcut progs, "Supermium", supermiumTgt, "", smIco
+  SaveShortcut progs & "\\Internet & Communications", "Supermium", supermiumTgt, "", smIco
+End If
+
+SaveShortcut desk, "Claude", claudeTgt, claudeArgs, clIco
+SaveShortcut progs, "Claude", claudeTgt, claudeArgs, clIco
+SaveShortcut progs & "\\Development & System", "Claude", claudeTgt, claudeArgs, clIco
+
+SaveShortcut desk, "Antigravity", agTgt, agArgs, agIco
+SaveShortcut progs, "Antigravity", agTgt, agArgs, agIco
+SaveShortcut progs & "\\Development & System", "Antigravity", agTgt, agArgs, agIco
+
+SaveShortcut desk, "VS Code", vsTgt, vsArgs, vsIco
+SaveShortcut progs, "VS Code", vsTgt, vsArgs, vsIco
+SaveShortcut progs & "\\Development & System", "VS Code", vsTgt, vsArgs, vsIco
+
+SaveShortcut desk, "Cursor", cuTgt, cuArgs, cuIco
+SaveShortcut progs, "Cursor", cuTgt, cuArgs, cuIco
+SaveShortcut progs & "\\Development & System", "Cursor", cuTgt, cuArgs, cuIco
+
+If Len(skifreeTgt) > 0 Then
+  SaveShortcut desk, "SkiFree", skifreeTgt, "", skifreeTgt
+  SaveShortcut progs & "\\Games", "SkiFree", skifreeTgt, "", skifreeTgt
+End If
+
+If Len(ieTgt) > 0 Then
+  SaveShortcut desk, "Internet Explorer", ieTgt, "", ieTgt
+  SaveShortcut progs, "Internet Explorer", ieTgt, "", ieTgt
+  SaveShortcut progs & "\\Internet & Communications", "Internet Explorer", ieTgt, "", ieTgt
+End If
+
+' Inbox Windows XP x64 apps
+Sub AddInbox(name, candidates, subProg)
+  Dim tgt
+  tgt = FirstExisting(candidates)
+  If Len(tgt) = 0 Then Exit Sub
+  SaveShortcut desk, name, tgt, "", tgt
+  If Len(subProg) > 0 Then
+    SaveShortcut progs & "\\" & subProg, name, tgt, "", tgt
+  End If
+End Sub
+
+AddInbox "Notepad",              Array("C:\\WINDOWS\\system32\\notepad.exe"), "Accessories"
+AddInbox "Paint",                Array("C:\\WINDOWS\\system32\\mspaint.exe"), "Accessories"
+AddInbox "Calculator",           Array("C:\\WINDOWS\\system32\\calc.exe"), "Accessories"
+AddInbox "Command Prompt",       Array("C:\\WINDOWS\\system32\\cmd.exe"), "Accessories"
+AddInbox "Task Manager",         Array("C:\\WINDOWS\\system32\\taskmgr.exe"), "Development & System"
+AddInbox "Registry Editor",      Array("C:\\WINDOWS\\regedit.exe"), "Development & System"
+AddInbox "Character Map",        Array("C:\\WINDOWS\\system32\\charmap.exe"), "Accessories"
+AddInbox "About Windows",        Array("C:\\WINDOWS\\system32\\winver.exe"), "Accessories"
+AddInbox "ClipBook Viewer",      Array("C:\\WINDOWS\\system32\\clipbrd.exe"), "Accessories"
+AddInbox "Volume Control",       Array("C:\\WINDOWS\\system32\\sndvol32.exe"), "Accessories"
+AddInbox "Media Player",         Array("C:\\WINDOWS\\system32\\mplay32.exe"), "Accessories"
+AddInbox "Solitaire",            Array("C:\\WINDOWS\\system32\\sol.exe"), "Games"
+AddInbox "Minesweeper",          Array("C:\\WINDOWS\\system32\\winmine.exe"), "Games"
+AddInbox "FreeCell",             Array("C:\\WINDOWS\\system32\\freecell.exe"), "Games"
+AddInbox "Spider Solitaire",     Array("C:\\WINDOWS\\system32\\spider.exe"), "Games"
+AddInbox "Hearts",               Array("C:\\WINDOWS\\system32\\mshearts.exe"), "Games"
+AddInbox "WordPad",              Array("C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe", "C:\\Program Files (x86)\\Windows NT\\Accessories\\wordpad.exe"), "Accessories"
+AddInbox "Windows Media Player", Array("C:\\Program Files\\Windows Media Player\\wmplayer.exe", "C:\\Program Files (x86)\\Windows Media Player\\wmplayer.exe"), "Accessories"
+AddInbox "Movie Maker",          Array("C:\\Program Files\\Movie Maker\\moviemk.exe", "C:\\Program Files (x86)\\Movie Maker\\moviemk.exe"), "Accessories"
+AddInbox "Pinball",              Array("C:\\Program Files\\Windows NT\\Pinball\\pinball.exe", "C:\\Program Files (x86)\\Windows NT\\Pinball\\pinball.exe"), "Games"
+
+' Create versioned Windows era folders on Desktop
+Dim eraFolders, era
+eraFolders = Array( _
+  "Windows 1.01", "Windows 2.03", "Windows 3.0", "Windows 3.1", _
+  "Windows 95", "Windows 98", "Windows ME", _
+  "Windows NT 3.1", "Windows NT 3.51", "Windows NT 4.0", _
+  "Windows 2000", "Windows XP", "Windows XP x64", _
+  "Windows Vista", "Windows 7", "Windows 8.1", _
+  "Windows 10", "Windows 11" _
+)
+For Each era In eraFolders
+  EnsureFolder desk & "\\" & era
+Next
+`);
+}
+
+function stageGuestSuite(oemDir) {
+  const outPath = path.join(oemDir, 'stage_guest_suite.exe');
+  const mingw = whichTool(['x86_64-w64-mingw32-gcc', 'i686-w64-mingw32-gcc']);
+  if (mingw && fs.existsSync(STAGE_GUEST_SUITE_SRC)) {
+    console.log(`Compiling ${STAGE_GUEST_SUITE_SRC} with ${mingw} -> ${outPath}`);
+    runChecked(mingw, [
+      '-O2', '-s', '-mwindows',
+      STAGE_GUEST_SUITE_SRC,
+      '-o', outPath,
+      '-lole32', '-luuid', '-lshell32',
+    ]);
+    return outPath;
+  }
+  for (const name of ['stage_guest_suite_x64.exe', 'stage_guest_suite_x86.exe']) {
+    const cached = path.join(CACHED_GUEST_SUITE_DIR, name);
+    if (fs.existsSync(cached)) {
+      fs.copyFileSync(cached, outPath);
+      console.log(`Copied cached ${cached} -> ${outPath}`);
+      return outPath;
+    }
+  }
+  console.warn(`Warning: could not compile or locate stage_guest_suite.exe (checked ${REPO_ROOT}/tooling and ${CACHED_GUEST_SUITE_DIR}).`);
+  return null;
+}
+
 function buildOptimizeCmd() {
   return crlf(`@echo off
 setlocal
 set LOG=C:\\vibeos\\optimize.log
 echo [vibeOS] Starting XP x64 post-install optimization > "%LOG%"
+
+echo [vibeOS] Staging desktop and Start Menu shortcuts... >> "%LOG%"
+if exist "C:\\vibeos\\stage_guest_suite.exe" (
+  echo [vibeOS] Running stage_guest_suite.exe... >> "%LOG%"
+  "C:\\vibeos\\stage_guest_suite.exe" >> "%LOG%" 2>&1
+)
+if exist "C:\\vibeos\\stage_shortcuts.vbs" (
+  echo [vibeOS] Running stage_shortcuts.vbs... >> "%LOG%"
+  cscript //nologo "C:\\vibeos\\stage_shortcuts.vbs" >> "%LOG%" 2>&1
+  del /f /q "C:\\vibeos\\stage_shortcuts.vbs" >> "%LOG%" 2>&1
+)
 
 echo [vibeOS] Disabling pagefile... >> "%LOG%"
 reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management" /v PagingFiles /t REG_MULTI_SZ /d "" /f >> "%LOG%" 2>&1
@@ -347,6 +588,10 @@ async function main() {
   const optimizePath = path.join(oemDir, 'optimize.cmd');
   fs.writeFileSync(optimizePath, buildOptimizeCmd(), 'ascii');
   console.log(`Wrote ${optimizePath}`);
+  const shortcutsVbsPath = path.join(oemDir, 'stage_shortcuts.vbs');
+  fs.writeFileSync(shortcutsVbsPath, buildStageShortcutsVbs(), 'ascii');
+  console.log(`Wrote ${shortcutsVbsPath}`);
+  stageGuestSuite(oemDir);
 
   if (fs.existsSync(unattendIso)) fs.rmSync(unattendIso, { force: true });
   console.log(`Building bootable unattended ISO -> ${unattendIso}`);

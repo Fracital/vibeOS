@@ -260,9 +260,10 @@ fn edition_id_for(edition: WindowsEdition) -> u32 {
 		WindowsEdition::WinXp => 6,
 		WindowsEdition::WinVista => 7,
 		WindowsEdition::Win7 => 8,
-		WindowsEdition::Win8 | WindowsEdition::Win81 => 9,
-		WindowsEdition::Win10 => 10,
-		WindowsEdition::Win11 => 11,
+		WindowsEdition::Win8 => 9,
+		WindowsEdition::Win81 => 10,
+		WindowsEdition::Win10 => 11,
+		WindowsEdition::Win11 => 12,
 	}
 }
 
@@ -499,6 +500,11 @@ pub fn edition_with_sub_from_name(name: &str) -> (WindowsEdition, ClassicSubEdit
 	} else if lower.contains("winnt4") || lower.contains("winnt3") || lower.contains("windows nt") {
 		(WindowsEdition::WinNt4, ClassicSubEdition::None)
 	} else if lower.contains("win2k") || lower.contains("windows 2000") {
+		(WindowsEdition::Win2000, ClassicSubEdition::None)
+	} else if lower.contains("wince")
+		|| lower.contains("windows ce")
+		|| lower.contains("embedded compact")
+	{
 		(WindowsEdition::Win2000, ClassicSubEdition::None)
 	} else if lower.contains("winxp") || lower.contains("windows xp") {
 		(WindowsEdition::WinXp, ClassicSubEdition::None)

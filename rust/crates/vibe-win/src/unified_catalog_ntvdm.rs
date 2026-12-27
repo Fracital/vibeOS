@@ -2978,7 +2978,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing davidly/ntvdm utility: {exe}"));
             assert_eq!(found.category, StartMenuCategory::DosAndWin16);
             assert!(found.ntvdm_subsystem.is_some());
-            assert!(found.command.starts_with("ntvdm "));
+            assert_eq!(found.command, found.executable);
+            assert!(!found.command.starts_with("ntvdm "));
         }
     }
 

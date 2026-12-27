@@ -1437,20 +1437,20 @@ mod tests {
     #[test]
     fn powershell_cd_set_location_and_vfs_parity() {
         let mut env = AdminEnv::new();
-        env.vfs.ensure_dir("C:\\Users\\Administrator\\Desktop");
+        env.vfs.ensure_dir("C:\\Users\\Darcy Reed\\Desktop");
         env.vfs.ensure_dir("C:\\Program Files");
 
         // Relative cd + pwd
         let r1 = run_powershell(&mut env, &["-Command", "cd Desktop"]);
         assert_eq!(r1.exit_code, 0);
-        assert_eq!(env.cwd, "C:\\Users\\Administrator\\Desktop");
+        assert_eq!(env.cwd, "C:\\Users\\Darcy Reed\\Desktop");
         let pwd = run_powershell(&mut env, &["-Command", "pwd"]);
-        assert!(pwd.stdout.contains("C:\\Users\\Administrator\\Desktop"));
+        assert!(pwd.stdout.contains("C:\\Users\\Darcy Reed\\Desktop"));
 
         // cd .. and cd - (previous dir)
         let r2 = run_powershell(&mut env, &["-Command", "cd ..; cd -"]);
         assert_eq!(r2.exit_code, 0);
-        assert_eq!(env.cwd, "C:\\Users\\Administrator\\Desktop");
+        assert_eq!(env.cwd, "C:\\Users\\Darcy Reed\\Desktop");
 
         // cd \ and quoted "Program Files"
         assert_eq!(run_powershell(&mut env, &["-Command", "cd \\"]).exit_code, 0);
@@ -1463,13 +1463,13 @@ mod tests {
 
         // cd ~ returns to home directory
         assert_eq!(run_powershell(&mut env, &["-Command", "sl ~"]).exit_code, 0);
-        assert_eq!(env.cwd, "C:\\Users\\Administrator");
+        assert_eq!(env.cwd, "C:\\Users\\Darcy Reed");
 
         // Invalid path returns error and does NOT mutate cwd
         let bad = run_powershell(&mut env, &["-Command", "cd NoSuchFolder123"]);
         assert_ne!(bad.exit_code, 0);
         assert!(bad.stderr.contains("Cannot find path"));
-        assert_eq!(env.cwd, "C:\\Users\\Administrator");
+        assert_eq!(env.cwd, "C:\\Users\\Darcy Reed");
 
         // mkdir + cd + echo > file + dir + cat + del
         assert_eq!(run_powershell(&mut env, &["-Command", "mkdir work"]).exit_code, 0);

@@ -670,3 +670,145 @@ test('VibeRustSession worker and engine wire http-proxy-request to host proxy fe
 	assert.ok(protoSrc.includes("type: 'http-proxy-request'"), 'protocol declares http-proxy-request');
 	assert.ok(protoSrc.includes("type: 'http-proxy-response'"), 'protocol declares http-proxy-response');
 });
+
+test('Host: *:80 normalization, HTTP/2 redirect statusText + :443 stripping, chunked decoding, and CONNECT tunnel', async () => {
+	const fetched = [];
+	const { stack, nic, sockets } = setup(async (req) => {
+		fetched.push(req);
+		if (req.url === 'https://www.google.com/images/logo.gif') {
+			return {
+				status: 200,
+				statusText: '',
+				headers: { 'content-type': 'image/gif' },
+				body: new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]),
+			};
+		}
+		if (req.url === 'https://example.test/redir301') {
+			return {
+				status: 301,
+				statusText: '',
+				headers: { location: 'https://www.google.com:443/preferences?hl=en' },
+				body: new Uint8Array(0),
+			};
+		}
+		if (req.url === 'https://example.test/redir302') {
+			return {
+				status: 302,
+				statusText: '',
+				headers: { location: '//www.google.com:443/ncr' },
+				body: new Uint8Array(0),
+			};
+		}
+		if (req.url === 'https://example.test/chunked') {
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' },
+				body: new TextEncoder().encode('5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n'),
+			};
+		}
+		if (req.url === 'https://example.test/dechunked') {
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' },
+				body: new TextEncoder().encode('already decoded'),
+			};
+		}
+		return { status: 404, statusText: '', headers: {}, body: new Uint8Array(0) };
+	});
+
+	const runGet = async (dstIp, port, rawReq) => {
+		const guestPort = 41000 + Math.floor(Math.random() * 10000);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1000, 0, 0x02, 8192));
+		const synAck = parseTcp(readRx(nic));
+		assert.equal(synAck.flags, 0x12);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1001, (synAck.seq + 1) >>> 0, 0x10, 8192));
+		const reqBytes = new TextEncoder().encode(rawReq);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1001, (synAck.seq + 1) >>> 0, 0x18, 8192, reqBytes));
+		await new Promise((r) => setImmediate(r));
+		await new Promise((r) => setTimeout(r, 10));
+		let out = '';
+		let ack = (synAck.seq + 1) >>> 0;
+		for (let i = 0; i < 10; i++) {
+			const f = readRx(nic);
+			if (!f) break;
+			const seg = parseTcp(f);
+			if (seg.payload.length > 0) {
+				out += new TextDecoder('latin1').decode(seg.payload);
+				ack = (seg.seq + seg.payload.length) >>> 0;
+			}
+			if (seg.flags & 0x01) ack = (ack + 1) >>> 0;
+			stack.handleGuestFrame(tcpFrame(nic, dstIp, port, guestPort, 1001 + reqBytes.length, ack, 0x10, 8192));
+		}
+		return out;
+	};
+
+	stack.handleGuestFrame(dnsQuery(nic, 'google.com', 1));
+	const googleIp = readDnsAnswerIp(readRx(nic));
+	stack.handleGuestFrame(dnsQuery(nic, 'example.test', 1));
+	const exampleIp = readDnsAnswerIp(readRx(nic));
+
+	// 1. Host: www.google.com:80 must not turn into https://www.google.com:80/
+	const logoResp = await runGet(
+		googleIp,
+		80,
+		'GET /images/logo.gif HTTP/1.0\r\nHost: www.google.com:80\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\r\n\r\n'
+	);
+	assert.match(logoResp, /^HTTP\/1\.1 200 OK/);
+	assert.equal(fetched[0]?.url, 'https://www.google.com/images/logo.gif');
+
+	// 2. Empty statusText on 301/302 uses standard reason phrases and strips :443 from downgraded Location
+	const r301 = await runGet(
+		exampleIp,
+		80,
+		'GET /redir301 HTTP/1.0\r\nHost: example.test\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 5.5; Windows 98)\r\n\r\n'
+	);
+	assert.match(r301, /^HTTP\/1\.1 301 Moved Permanently/);
+	assert.ok(r301.includes('location: http://www.google.com/preferences?hl=en'));
+	assert.equal(r301.includes(':443'), false);
+
+	const r302 = await runGet(
+		exampleIp,
+		80,
+		'GET /redir302 HTTP/1.0\r\nHost: example.test\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 5.1)\r\n\r\n'
+	);
+	assert.match(r302, /^HTTP\/1\.1 302 Found/);
+	assert.ok(r302.includes('location: http://www.google.com/ncr'));
+	assert.equal(r302.includes(':443'), false);
+
+	// 3. Raw chunked response body is decoded and Content-Length matches decoded bytes
+	const chunked = await runGet(
+		exampleIp,
+		80,
+		'GET /chunked HTTP/1.0\r\nHost: example.test\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)\r\n\r\n'
+	);
+	assert.match(chunked, /^HTTP\/1\.1 200 OK/);
+	assert.equal(/transfer-encoding:/i.test(chunked), false);
+	assert.ok(chunked.includes('Content-Length: 11'));
+	assert.ok(chunked.endsWith('\r\n\r\nhello world'));
+
+	// 4. Already-dechunked body with leftover Transfer-Encoding header is left untouched
+	const dechunked = await runGet(
+		exampleIp,
+		80,
+		'GET /dechunked HTTP/1.0\r\nHost: example.test\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)\r\n\r\n'
+	);
+	assert.ok(dechunked.includes('Content-Length: 15'));
+	assert.ok(dechunked.endsWith('\r\n\r\nalready decoded'));
+
+	// 5. Explicit proxy CONNECT www.google.com:443 opens a Wisp TCP tunnel to port 443
+	const proxyIp = (10 << 24) | (2 << 8) | 2;
+	const connectResp = await runGet(
+		proxyIp,
+		8080,
+		'CONNECT www.google.com:443 HTTP/1.0\r\nHost: www.google.com:443\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\r\n\r\n'
+	);
+	assert.match(connectResp, /^HTTP\/1\.1 200 Connection Established/);
+	assert.equal(sockets.length, 1);
+	assert.equal(sockets[0].sent[0][0], WISP_CONNECT);
+	assert.equal(new DataView(sockets[0].sent[0].buffer).getUint16(6, true), 443);
+	assert.equal(new TextDecoder().decode(sockets[0].sent[0].subarray(8)), 'www.google.com');
+
+	stack.close();
+});

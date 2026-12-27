@@ -739,7 +739,9 @@ impl SystemSoundEvent {
                 Self::DeviceDisconnect => r"C:\Windows\Media\ir_end.wav",
                 Self::EmptyRecycleBin => r"C:\Windows\Media\recycle.wav",
                 Self::Open => r"C:\Windows\Media\start.wav",
-                Self::Minimize | Self::Maximize | Self::Close => "",
+                Self::Minimize => r"C:\Windows\Media\Windows XP Minimize.wav",
+                Self::Maximize => r"C:\Windows\Media\Windows XP Restore.wav",
+                Self::Close => "",
             },
             SoundSchemeProfile::WinVista | SoundSchemeProfile::Win7 => match self {
                 Self::SystemDefault => r"C:\Windows\Media\Windows Default.wav",
@@ -3198,12 +3200,12 @@ mod tests {
     }
 
     #[test]
-    fn embedded_manifest_matches_all_47_real_wav_files() {
+    fn embedded_manifest_matches_all_67_real_wav_files() {
         let manifest = WindowsSoundManifest::embedded();
         assert_eq!(manifest.schema_version, 1);
-        assert_eq!(manifest.total_files, 47);
-        assert_eq!(manifest.total_bytes, 5_266_696);
-        assert_eq!(manifest.files.len(), 47);
+        assert_eq!(manifest.total_files, 67);
+        assert_eq!(manifest.total_bytes, 7_539_038);
+        assert_eq!(manifest.files.len(), 67);
         assert_eq!(manifest.editions.len(), 11);
 
         for edition in [

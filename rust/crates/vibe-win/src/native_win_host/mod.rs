@@ -4191,7 +4191,7 @@ mod tests {
         let w11_calc = win11.launch("calc.exe").hwnd.expect("win11 calc hwnd");
         assert_eq!(
             win11.window(w11_calc).expect("win11 calc").source_pe(),
-            "CalculatorApp.exe"
+            "Calculator.exe"
         );
 
         let cloned = win11.clone();
