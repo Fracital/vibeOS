@@ -12,7 +12,12 @@ export type VmOsIconSlug =
 	| 'win95'
 	| 'reactos'
 	| 'win101'
+	| 'wince'
 	| 'dos'
+	| 'psychdos'
+	| 'freebsd'
+	| 'netbsd'
+	| 'openbsd'
 	| 'linux'
 	| 'generic';
 
@@ -22,8 +27,15 @@ export function resolveVmOsIconSlug(
 	osLabel = '',
 	vmId = '',
 ): VmOsIconSlug {
-	const hay = `${vmId} ${osLabel} ${osFamily}`.toLowerCase();
+	// Strip the vibedos- prefix so non-DOS IDs like vibedos-netbsd do not match /dos/.
+	const cleanId = vmId.toLowerCase().replace(/^vibedos-/, '');
+	const hay = `${cleanId} ${osLabel} ${osFamily}`.toLowerCase();
 	if (osFamily === 'reactos' || /reactos/.test(hay)) return 'reactos';
+	if (/wince|windows\s*ce|embedded\s*compact/.test(hay)) return 'wince';
+	if (/netbsd/.test(hay)) return 'netbsd';
+	if (/openbsd/.test(hay)) return 'openbsd';
+	if (osFamily === 'freebsd' || /freebsd/.test(hay)) return 'freebsd';
+	if (/psychdos/.test(hay)) return 'psychdos';
 	if (osFamily === 'win11' || /win11|windows\s*11|tiny11/.test(hay)) return 'win11';
 	if (
 		osFamily === 'win10' ||
@@ -50,7 +62,9 @@ export function resolveVmOsIconSlug(
 		return 'win95';
 	}
 	if (/linux|ubuntu|debian|arch|alpine|fedora|dsl|buildroot|kolibri/.test(hay)) return 'linux';
-	if (osFamily === 'dos' || /dos|freedos|ms-dos|drdos|freegem/.test(hay)) return 'dos';
+	if (osFamily === 'dos' || /\bdos\b|freedos|ms-dos|msdos|drdos|dr-dos|freegem|86-dos|86dos|cp\/m/.test(hay)) {
+		return 'dos';
+	}
 	return 'generic';
 }
 

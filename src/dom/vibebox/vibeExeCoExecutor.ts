@@ -767,8 +767,55 @@ export function resolveExeBundle(
 		}
 	}
 
-	// 6. Static bundled Win32 games (DOOM / Freedoom Phase 1 at /win32-games/doom/doom.exe).
+	// 6. Static bundled Win32 apps/games (DOOM, Roblox Studio, Roblox Player).
 	const lowerBundle = bundleId?.trim().toLowerCase() ?? '';
+	if (
+		stem === 'roblox-studio' ||
+		stem === 'robloxstudiobeta' ||
+		stem === 'robloxstudiolauncherbeta' ||
+		stem === 'robloxstudiolauncher' ||
+		stem === 'roblox-studio-beta' ||
+		lowerBundle === 'roblox-studio' ||
+		lowerBundle === 'robloxstudiobeta.exe' ||
+		lowerBundle === 'vapp-roblox-studio'
+	) {
+		return {
+			bundleKey: 'static-win32:roblox-studio',
+			entry: {
+				url: '/roblox-studio/RobloxStudioBeta.exe',
+				bytes: 0,
+				sha256: '',
+				entries: 1,
+			},
+			exeName: 'RobloxStudioBeta.exe',
+			stem: 'roblox-studio',
+			targetEdition: normalizeEditionSlug(edition),
+			isVapp: false,
+		};
+	}
+	if (
+		stem === 'roblox-player' ||
+		stem === 'robloxplayerbeta' ||
+		stem === 'robloxplayerlauncher' ||
+		stem === 'roblox-player-beta' ||
+		lowerBundle === 'roblox-player' ||
+		lowerBundle === 'robloxplayerbeta.exe' ||
+		lowerBundle === 'vapp-roblox-player'
+	) {
+		return {
+			bundleKey: 'static-win32:roblox-player',
+			entry: {
+				url: '/roblox-player/RobloxPlayerBeta.exe',
+				bytes: 0,
+				sha256: '',
+				entries: 1,
+			},
+			exeName: 'RobloxPlayerBeta.exe',
+			stem: 'roblox-player',
+			targetEdition: normalizeEditionSlug(edition),
+			isVapp: false,
+		};
+	}
 	if (
 		stem === 'doom' ||
 		stem === 'freedoom' ||
@@ -1790,7 +1837,10 @@ async function spawnDefaultWin32WorkerBackend(
 	}
 
 	const isStaticDoom = req.resolved.bundleKey === 'static-win32:doom.exe';
-	if (!isStaticDoom) {
+	const isStaticRobloxStudio = req.resolved.bundleKey === 'static-win32:roblox-studio';
+	const isStaticRobloxPlayer = req.resolved.bundleKey === 'static-win32:roblox-player';
+	const isStaticBundle = isStaticDoom || isStaticRobloxStudio || isStaticRobloxPlayer;
+	if (!isStaticBundle) {
 		const opened = await openBundleFn(req.resolved.bundleKey);
 		if (!opened) return null;
 	}
@@ -1808,7 +1858,34 @@ async function spawnDefaultWin32WorkerBackend(
 	let commandLine = req.event.commandLine ?? exeName;
 	let overrideArgs: string[] | undefined = req.event.args;
 
-	if (isStaticDoom) {
+	if (isStaticRobloxStudio || isStaticRobloxPlayer) {
+		const exeUrl = isStaticRobloxStudio
+			? '/roblox-studio/RobloxStudioBeta.exe'
+			: '/roblox-player/RobloxPlayerBeta.exe';
+		const dirName = isStaticRobloxStudio ? 'RobloxStudio' : 'RobloxPlayer';
+		const exeResp = await fetch(exeUrl);
+		if (!exeResp.ok) {
+			req.onError(`Missing staged binary: ${exeUrl} (HTTP ${exeResp.status})`);
+			return null;
+		}
+		const exeBytes = new Uint8Array(await exeResp.arrayBuffer());
+		exeName = isStaticRobloxStudio ? 'RobloxStudioBeta.exe' : 'RobloxPlayerBeta.exe';
+		files[exeName] = exeBytes.slice().buffer;
+		await memFs.mkdir(`/${dirName}`, { recursive: true });
+		await memFs.writeFileBytes(`/${dirName}/${exeName}`, exeBytes);
+		cwd = `C:\\${dirName}`;
+		overrideArgs =
+			overrideArgs && overrideArgs.length > 0
+				? overrideArgs
+				: isStaticRobloxStudio
+					? ['-baseUrl', 'https://roblox.int.eli.gift']
+					: undefined;
+		commandLine =
+			req.event.commandLine ??
+			(isStaticRobloxStudio
+				? `C:\\${dirName}\\${exeName} -baseUrl https://roblox.int.eli.gift`
+				: `C:\\${dirName}\\${exeName}`);
+	} else if (isStaticDoom) {
 		const [exeResp, wadResp] = await Promise.all([
 			fetch('/win32-games/doom/doom.exe'),
 			fetch('/win32-games/doom/freedoom1.wad.gz'),

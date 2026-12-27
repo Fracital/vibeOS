@@ -821,9 +821,11 @@ class VibeDosHostApp {
 	private onCanvasPointerMove: ((event: PointerEvent) => void) | null = null;
 	private onCanvasPointerDown: ((event: PointerEvent) => void) | null = null;
 	private onCanvasPointerUp: ((event: PointerEvent) => void) | null = null;
+	private onCanvasPointerCancel: ((event: PointerEvent) => void) | null = null;
 	private onCanvasContextMenu: ((event: MouseEvent) => void) | null = null;
 	// fraction of a wheel notch carried to the next wheel event (trackpads send small deltas)
 	private wheelRemainder = 0;
+	private lastWheelTime = 0;
 
 	private sharedBridge: SharedControlBridge | null = null;
 	private sharedVideoU32: Uint32Array | null = null;
@@ -1030,10 +1032,8 @@ class VibeDosHostApp {
 		if (this.onCanvasPointerLeave) canvas.addEventListener('pointerleave', this.onCanvasPointerLeave);
 		if (this.onCanvasPointerMove) canvas.addEventListener('pointermove', this.onCanvasPointerMove);
 		if (this.onCanvasPointerDown) canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
-		if (this.onCanvasPointerUp) {
-			canvas.addEventListener('pointerup', this.onCanvasPointerUp);
-			canvas.addEventListener('pointercancel', this.onCanvasPointerUp);
-		}
+		if (this.onCanvasPointerUp) canvas.addEventListener('pointerup', this.onCanvasPointerUp);
+		if (this.onCanvasPointerCancel) canvas.addEventListener('pointercancel', this.onCanvasPointerCancel);
 		if (this.onCanvasContextMenu) canvas.addEventListener('contextmenu', this.onCanvasContextMenu);
 	}
 
@@ -3892,6 +3892,16 @@ class VibeDosHostApp {
 			}
 			forwardMouse(event, 'up');
 		};
+		this.onCanvasPointerCancel = (event: PointerEvent) => {
+			try {
+				if (this.canvas.hasPointerCapture(event.pointerId)) {
+					this.canvas.releasePointerCapture(event.pointerId);
+				}
+			} catch {
+				// Already released or synthetic event.
+			}
+			this.releaseHeldMouseButtons();
+		};
 		this.onCanvasContextMenu = (event: MouseEvent) => {
 			event.preventDefault();
 		};
@@ -3921,11 +3931,38 @@ class VibeDosHostApp {
 					}
 				}
 				event.preventDefault();
-				const unit = event.deltaMode === 1 ? 3 : event.deltaMode === 2 ? 1 : 100;
-				this.wheelRemainder += event.deltaY / unit;
-				const notches = Math.trunc(this.wheelRemainder);
+				if (event.deltaY === 0) return;
+				// Emit Firefox line-mode notches immediately; in pixel mode ensure >=24px wheel
+				// ticks never drop while smoothing smaller touchpad deltas across a 600ms window.
+				if (event.deltaMode === 1) {
+					this.wheelRemainder = 0;
+					const notches =
+						event.deltaY >= 0
+							? Math.max(1, Math.round(event.deltaY / 3))
+							: -Math.max(1, Math.round(Math.abs(event.deltaY) / 3));
+					// deltaY > 0 scrolls down; the worker takes positive notches as up
+					this.postToWorker({ type: 'mouse-wheel', notches: -notches, buttons: this.lastMouseButtons });
+					return;
+				}
+				const unit = event.deltaMode === 2 ? 1 : 100;
+				const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+				const step = event.deltaY / unit;
+				if (
+					(this.wheelRemainder !== 0 && Math.sign(step) !== Math.sign(this.wheelRemainder)) ||
+					now - this.lastWheelTime > 600
+				) {
+					this.wheelRemainder = 0;
+				}
+				this.lastWheelTime = now;
+				this.wheelRemainder += step;
+				let notches = Math.trunc(this.wheelRemainder);
+				if (notches !== 0) {
+					this.wheelRemainder -= notches;
+				} else if (event.deltaMode === 0 && Math.abs(event.deltaY) >= 24) {
+					notches = Math.sign(event.deltaY);
+					this.wheelRemainder = 0;
+				}
 				if (notches === 0) return;
-				this.wheelRemainder -= notches;
 				// deltaY > 0 scrolls down; the worker takes positive notches as up
 				this.postToWorker({ type: 'mouse-wheel', notches: -notches, buttons: this.lastMouseButtons });
 			},

@@ -187,10 +187,36 @@ Sub SaveShortcut(folder, name, target, args, iconLoc)
   WScript.Echo "[shortcut] " & lnkPath & " -> " & target & " " & args
 End Sub
 
-Dim desk, progs
-desk = sh.SpecialFolders("AllUsersDesktop")
-If Len(desk) = 0 Then desk = sh.SpecialFolders("Desktop")
+Sub SaveDesktopShortcut(name, target, args, iconLoc)
+  If Len(desk) = 0 Or Len(name) = 0 Or Len(target) = 0 Then Exit Sub
+  If seenDesk.Exists(LCase(name)) Then Exit Sub
+  seenDesk.Add LCase(name), True
+  SaveShortcut desk, name, target, args, iconLoc
+  If Len(otherDesk) > 0 And LCase(otherDesk) <> LCase(desk) Then
+    Dim dupLnk
+    dupLnk = otherDesk & "\\" & name & ".lnk"
+    If fso.FileExists(dupLnk) Then fso.DeleteFile dupLnk, True
+  End If
+End Sub
+
+Dim desk, otherDesk, userDesk, commDesk, progs, seenDesk
+Set seenDesk = CreateObject("Scripting.Dictionary")
+commDesk = sh.SpecialFolders("AllUsersDesktop")
+If Len(commDesk) = 0 And fso.FolderExists("C:\\Documents and Settings\\All Users\\Desktop") Then
+  commDesk = "C:\\Documents and Settings\\All Users\\Desktop"
+End If
+userDesk = sh.SpecialFolders("Desktop")
+If Len(commDesk) > 0 Then
+  desk = commDesk
+  otherDesk = userDesk
+Else
+  desk = userDesk
+  otherDesk = ""
+End If
 progs = sh.SpecialFolders("AllUsersPrograms")
+If Len(progs) = 0 And fso.FolderExists("C:\\Documents and Settings\\All Users\\Start Menu\\Programs") Then
+  progs = "C:\\Documents and Settings\\All Users\\Start Menu\\Programs"
+End If
 If Len(progs) = 0 Then progs = sh.SpecialFolders("Programs")
 
 Dim ieTgt, supermiumTgt, skifreeTgt, elecHost
@@ -254,36 +280,44 @@ Else
   cuArgs = "https://cursor.com"
 End If
 
-' Desktop and Start Menu vibeOS shortcuts
+' Desktop and Start Menu vibeOS shortcuts (zero duplicates across user/common Desktop)
 If Len(supermiumTgt) > 0 Then
-  SaveShortcut desk, "Supermium", supermiumTgt, "", smIco
+  SaveDesktopShortcut "Supermium", supermiumTgt, "", smIco
   SaveShortcut progs, "Supermium", supermiumTgt, "", smIco
   SaveShortcut progs & "\\Internet & Communications", "Supermium", supermiumTgt, "", smIco
 End If
 
-SaveShortcut desk, "Claude", claudeTgt, claudeArgs, clIco
-SaveShortcut progs, "Claude", claudeTgt, claudeArgs, clIco
-SaveShortcut progs & "\\Development & System", "Claude", claudeTgt, claudeArgs, clIco
+If Len(claudeTgt) > 0 Then
+  SaveDesktopShortcut "Claude", claudeTgt, claudeArgs, clIco
+  SaveShortcut progs, "Claude", claudeTgt, claudeArgs, clIco
+  SaveShortcut progs & "\\Development & System", "Claude", claudeTgt, claudeArgs, clIco
+End If
 
-SaveShortcut desk, "Antigravity", agTgt, agArgs, agIco
-SaveShortcut progs, "Antigravity", agTgt, agArgs, agIco
-SaveShortcut progs & "\\Development & System", "Antigravity", agTgt, agArgs, agIco
+If Len(agTgt) > 0 Then
+  SaveDesktopShortcut "Antigravity", agTgt, agArgs, agIco
+  SaveShortcut progs, "Antigravity", agTgt, agArgs, agIco
+  SaveShortcut progs & "\\Development & System", "Antigravity", agTgt, agArgs, agIco
+End If
 
-SaveShortcut desk, "VS Code", vsTgt, vsArgs, vsIco
-SaveShortcut progs, "VS Code", vsTgt, vsArgs, vsIco
-SaveShortcut progs & "\\Development & System", "VS Code", vsTgt, vsArgs, vsIco
+If Len(vsTgt) > 0 Then
+  SaveDesktopShortcut "VS Code", vsTgt, vsArgs, vsIco
+  SaveShortcut progs, "VS Code", vsTgt, vsArgs, vsIco
+  SaveShortcut progs & "\\Development & System", "VS Code", vsTgt, vsArgs, vsIco
+End If
 
-SaveShortcut desk, "Cursor", cuTgt, cuArgs, cuIco
-SaveShortcut progs, "Cursor", cuTgt, cuArgs, cuIco
-SaveShortcut progs & "\\Development & System", "Cursor", cuTgt, cuArgs, cuIco
+If Len(cuTgt) > 0 Then
+  SaveDesktopShortcut "Cursor", cuTgt, cuArgs, cuIco
+  SaveShortcut progs, "Cursor", cuTgt, cuArgs, cuIco
+  SaveShortcut progs & "\\Development & System", "Cursor", cuTgt, cuArgs, cuIco
+End If
 
 If Len(skifreeTgt) > 0 Then
-  SaveShortcut desk, "SkiFree", skifreeTgt, "", skifreeTgt
+  SaveDesktopShortcut "SkiFree", skifreeTgt, "", skifreeTgt
   SaveShortcut progs & "\\Games", "SkiFree", skifreeTgt, "", skifreeTgt
 End If
 
 If Len(ieTgt) > 0 Then
-  SaveShortcut desk, "Internet Explorer", ieTgt, "", ieTgt
+  SaveDesktopShortcut "Internet Explorer", ieTgt, "", ieTgt
   SaveShortcut progs, "Internet Explorer", ieTgt, "", ieTgt
   SaveShortcut progs & "\\Internet & Communications", "Internet Explorer", ieTgt, "", ieTgt
 End If
@@ -293,7 +327,7 @@ Sub AddInbox(name, candidates, subProg)
   Dim tgt
   tgt = FirstExisting(candidates)
   If Len(tgt) = 0 Then Exit Sub
-  SaveShortcut desk, name, tgt, "", tgt
+  SaveDesktopShortcut name, tgt, "", tgt
   If Len(subProg) > 0 Then
     SaveShortcut progs & "\\" & subProg, name, tgt, "", tgt
   End If
@@ -319,6 +353,42 @@ AddInbox "WordPad",              Array("C:\\Program Files\\Windows NT\\Accessori
 AddInbox "Windows Media Player", Array("C:\\Program Files\\Windows Media Player\\wmplayer.exe", "C:\\Program Files (x86)\\Windows Media Player\\wmplayer.exe"), "Accessories"
 AddInbox "Movie Maker",          Array("C:\\Program Files\\Movie Maker\\moviemk.exe", "C:\\Program Files (x86)\\Movie Maker\\moviemk.exe"), "Accessories"
 AddInbox "Pinball",              Array("C:\\Program Files\\Windows NT\\Pinball\\pinball.exe", "C:\\Program Files (x86)\\Windows NT\\Pinball\\pinball.exe"), "Games"
+
+' Stage C:\WindowsApps\{Win31,Win95,Win98,WinNT4,Win2k,WinXP}\ and matching
+' Start Menu "Windows Apps\<Edition>" subfolders with shortcuts for real .exe files only.
+Sub StageEditionFolder(dirName, label)
+  Dim edDir, subProg, folder, f, appName, browseSc
+  edDir = "C:\\WindowsApps\\" & dirName
+  EnsureFolder edDir
+  If Len(progs) = 0 Then Exit Sub
+  subProg = progs & "\\Windows Apps\\" & label
+  EnsureFolder subProg
+  Set browseSc = sh.CreateShortcut(subProg & "\\Browse " & label & " Apps.lnk")
+  browseSc.TargetPath = edDir
+  browseSc.WorkingDirectory = edDir
+  browseSc.Description = "Browse " & label & " Apps"
+  If fso.FileExists("C:\\WINDOWS\\system32\\shell32.dll") Then
+    browseSc.IconLocation = "C:\\WINDOWS\\system32\\shell32.dll,3"
+  End If
+  browseSc.Save
+  If fso.FolderExists(edDir) Then
+    Set folder = fso.GetFolder(edDir)
+    For Each f In folder.Files
+      If LCase(fso.GetExtensionName(f.Name)) = "exe" Then
+        appName = fso.GetBaseName(f.Name)
+        SaveShortcut subProg, appName, f.Path, "", f.Path
+      End If
+    Next
+  End If
+End Sub
+
+EnsureFolder "C:\\WindowsApps"
+StageEditionFolder "Win31",  "Windows 3.1"
+StageEditionFolder "Win95",  "Windows 95"
+StageEditionFolder "Win98",  "Windows 98"
+StageEditionFolder "WinNT4", "Windows NT 4.0"
+StageEditionFolder "Win2k",  "Windows 2000"
+StageEditionFolder "WinXP",  "Windows XP"
 
 ' Create versioned Windows era folders on Desktop
 Dim eraFolders, era
@@ -369,12 +439,14 @@ echo [vibeOS] Starting XP x64 post-install optimization > "%LOG%"
 
 echo [vibeOS] Staging desktop and Start Menu shortcuts... >> "%LOG%"
 if exist "C:\\vibeos\\stage_guest_suite.exe" (
-  echo [vibeOS] Running stage_guest_suite.exe... >> "%LOG%"
-  "C:\\vibeos\\stage_guest_suite.exe" >> "%LOG%" 2>&1
+  echo [vibeOS] Running stage_guest_suite.exe --shortcuts-only... >> "%LOG%"
+  "C:\\vibeos\\stage_guest_suite.exe" --shortcuts-only >> "%LOG%" 2>&1
+  echo [vibeOS] stage_guest_suite.exe exit code: %ERRORLEVEL% >> "%LOG%"
 )
 if exist "C:\\vibeos\\stage_shortcuts.vbs" (
   echo [vibeOS] Running stage_shortcuts.vbs... >> "%LOG%"
   cscript //nologo "C:\\vibeos\\stage_shortcuts.vbs" >> "%LOG%" 2>&1
+  echo [vibeOS] stage_shortcuts.vbs exit code: %ERRORLEVEL% >> "%LOG%"
   del /f /q "C:\\vibeos\\stage_shortcuts.vbs" >> "%LOG%" 2>&1
 )
 

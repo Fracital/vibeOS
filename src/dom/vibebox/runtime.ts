@@ -216,6 +216,7 @@ import {
 	type SeamlessWindowRect,
 } from './seamlessMode';
 import {
+	GuestResizeLoopGuard,
 	computeAlignedLaunchBounds,
 	computeClampedWindowBounds,
 	computeGuestAutoResizeTarget,
@@ -238,6 +239,7 @@ interface RuntimeEntry {
 	vmId: string;
 	win: DesktopWindow;
 	session: VmSession;
+	focusDisplay: () => void;
 	saveStateAndClose: () => Promise<boolean>;
 	acpiShutdown: (closeAfter?: boolean) => void;
 	powerOffAndClose: () => void;
@@ -275,11 +277,15 @@ export function focusVmRuntime(vmId: string): boolean {
 		entry.win.element.style.display = '';
 	}
 	entry.win.focus();
+	entry.focusDisplay();
 	// Re-assert focus on the next frame so a dblclick/click event on the Manager
 	// window cannot bubble or trigger focusin and pull Manager back on top.
 	if (typeof requestAnimationFrame === 'function') {
 		requestAnimationFrame(() => {
-			if (runtimeWindows.get(vmId) === entry && entry.win.element?.isConnected) entry.win.focus();
+			if (runtimeWindows.get(vmId) === entry && entry.win.element?.isConnected) {
+				entry.win.focus();
+				entry.focusDisplay();
+			}
 		});
 	}
 	return true;
@@ -517,7 +523,7 @@ export function launchVmRuntime(
 ): DesktopWindow | null {
 	const existing = runtimeWindows.get(vmId);
 	if (existing) {
-		existing.win.focus();
+		focusVmRuntime(vmId);
 		return existing.win;
 	}
 
@@ -778,6 +784,7 @@ export function launchVmRuntime(
 				vmId,
 				win: windowHandle,
 				session,
+				focusDisplay: () => focusVmDisplay(),
 				saveStateAndClose: performSaveStateAndClose,
 				acpiShutdown: (closeAfter = false) => triggerAcpiShutdown(closeAfter),
 				powerOffAndClose: performPowerOffAndClose,
@@ -788,6 +795,7 @@ export function launchVmRuntime(
 				requestAnimationFrame(() => {
 					if (!closed && runtimeWindows.get(vmId)?.win === windowHandle) {
 						windowHandle.focus();
+						focusVmDisplay();
 					}
 				});
 			}
@@ -2218,6 +2226,7 @@ export function launchVmRuntime(
 			let pendingHintTarget: { w: number; h: number } | null = null;
 			let lastGuestResizeW = 0;
 			let lastGuestResizeH = 0;
+			const guestResizeGuard = new GuestResizeLoopGuard();
 			let lastAdjustClamped = false;
 			let nativeWinViewportSyncTimer = 0;
 			let pendingNativeWinResize: { w: number; h: number } | null = null;
@@ -2423,6 +2432,7 @@ export function launchVmRuntime(
 				lastGuestResizeW = snappedTarget.width;
 				lastGuestResizeH = snappedTarget.height;
 				lastGuestResizeAt = performance.now();
+				guestResizeGuard.recordRequest(snappedTarget.width, snappedTarget.height, lastGuestResizeAt, false);
 				pendingGuestResize = {
 					targetW: snappedTarget.width,
 					targetH: snappedTarget.height,
@@ -2485,6 +2495,7 @@ export function launchVmRuntime(
 				lastGuestResizeW = targetW;
 				lastGuestResizeH = targetH;
 				lastGuestResizeAt = performance.now();
+				guestResizeGuard.recordRequest(targetW, targetH, lastGuestResizeAt, false);
 				clearPendingGuestResize();
 				pendingGuestResize = {
 					targetW,
@@ -2504,6 +2515,7 @@ export function launchVmRuntime(
 						failedGuestResizeCount = 1;
 					}
 					failedGuestResizeAt = performance.now();
+					guestResizeGuard.recordFailure(pendingGuestResize.targetW, pendingGuestResize.targetH, failedGuestResizeAt);
 					pendingGuestResize = null;
 					applyDisplayScale(true);
 				}, 6000);
@@ -2553,12 +2565,13 @@ export function launchVmRuntime(
 					pendingHintTarget = null;
 					return;
 				}
-				// Back off if the guest already rejected or ignored this target mode so we never oscillate.
+				// Back off if the guest already rejected or reverted this target mode so we never oscillate.
 				if (
 					!immediate &&
-					failedGuestResizeKey === targetKey &&
-					failedGuestResizeCount >= 2 &&
-					performance.now() - failedGuestResizeAt < 15000
+					((failedGuestResizeKey === targetKey &&
+						failedGuestResizeCount >= 2 &&
+						performance.now() - failedGuestResizeAt < 15000) ||
+						guestResizeGuard.isBlocked(targetW, targetH, performance.now()))
 				) {
 					if (guestResizeHintTimer) {
 						window.clearTimeout(guestResizeHintTimer);
@@ -2651,9 +2664,11 @@ export function launchVmRuntime(
 				clearPendingGuestResize();
 				const native = session.getNativeDisplaySize();
 				// Always send a fresh resize request even if lastGuestResizeW/H matched a previous attempt.
+				guestResizeGuard.reset();
 				lastGuestResizeW = 0;
 				lastGuestResizeH = 0;
 				lastGuestResizeAt = performance.now();
+				guestResizeGuard.recordRequest(aligned.width, aligned.height, lastGuestResizeAt, true);
 				session.requestGuestResize?.(aligned.width, aligned.height);
 				lastGuestResizeW = aligned.width;
 				lastGuestResizeH = aligned.height;
@@ -6248,6 +6263,12 @@ export function launchVmRuntime(
 				session.setKeyboardEnabled(true);
 			};
 
+			const onWindowFocus = (): void => {
+				if (closed || childDialogs.hasOpen() || miniMenubar?.isOpen()) return;
+				if (!windowHandle.element.classList.contains('vo-active')) return;
+				focusVmDisplay();
+			};
+
 			let pointerLockPending = false;
 			let pointerLockFallbackTimer = 0;
 			let wasPointerLocked = false;
@@ -6337,6 +6358,7 @@ export function launchVmRuntime(
 			window.addEventListener('keydown', onWindowKeyDown, true);
 			window.addEventListener('keyup', onWindowKeyUp, true);
 			window.addEventListener('blur', onWindowBlur);
+			window.addEventListener('focus', onWindowFocus);
 
 			const activateVmInput = (ev?: Event): void => {
 				const target = ev?.target as Node | null;
@@ -6414,7 +6436,11 @@ export function launchVmRuntime(
 			};
 			screenEl.addEventListener('paste', onScreenPaste);
 
-			screenEl.addEventListener('blur', () => {
+			screenEl.addEventListener('blur', (event: FocusEvent) => {
+				// Keep keyboard delivery enabled when focus stays inside screenEl.
+				if (event.relatedTarget instanceof Node && screenEl.contains(event.relatedTarget)) {
+					return;
+				}
 				session.setFocused(false);
 				session.setKeyboardEnabled(false);
 			});
@@ -6517,6 +6543,7 @@ export function launchVmRuntime(
 						onFocusRequest: () => {
 							if (closed) return;
 							windowHandle.focus();
+							focusVmDisplay();
 						},
 						onHostLaunchApp: (appId) => {
 							if (closed) return;
@@ -6721,9 +6748,24 @@ export function launchVmRuntime(
 							// Wait until splash/pre-boot cover is dismissed before updating display scale.
 							if (osBootSplash?.isVisible() || preBootCoverActive || splashPhase !== 'hidden') return;
 							const native = session.getNativeDisplaySize();
+							const now = performance.now();
+							const revertedFromTarget =
+								native.isGraphical &&
+								!(native.width === 720 && native.height === 400) &&
+								guestResizeGuard.recordGuestSize(native.width, native.height, now);
 							if (pendingGuestResize && shouldReportGuestDisplayResize(native, pendingGuestResize)) {
-								failedGuestResizeKey = '';
-								failedGuestResizeCount = 0;
+								const matchedTarget = guestResizeGuard.matchesTarget(
+									native.width,
+									native.height,
+									pendingGuestResize.targetW,
+									pendingGuestResize.targetH
+								);
+								if (matchedTarget) {
+									failedGuestResizeKey = '';
+									failedGuestResizeCount = 0;
+								} else {
+									guestResizeGuard.recordFailure(pendingGuestResize.targetW, pendingGuestResize.targetH, now);
+								}
 								clearPendingGuestResize();
 								showStatus(`Guest display resized to ${native.width}x${native.height}`);
 							} else if (
@@ -6740,7 +6782,10 @@ export function launchVmRuntime(
 									failedGuestResizeKey = failedKey;
 									failedGuestResizeCount = 1;
 								}
-								failedGuestResizeAt = performance.now();
+								failedGuestResizeAt = now;
+								if (failedGuestResizeCount >= 2) {
+									guestResizeGuard.recordFailure(pendingGuestResize.targetW, pendingGuestResize.targetH, now);
+								}
 							}
 							const syncOuter = shouldSyncOuterWindowOnGuestResize({
 								dynamicGuestResize,
@@ -6760,10 +6805,13 @@ export function launchVmRuntime(
 								(launchAlignedTarget.width > native.width || launchAlignedTarget.height > native.height);
 							if (keepBootTarget && launchAlignedTarget) {
 								applyDisplayScale(true);
-								if (!pendingGuestResize) {
-									lastGuestResizeW = 0;
-									lastGuestResizeH = 0;
-									scheduleGuestResizeHint(launchAlignedTarget.width, launchAlignedTarget.height, true);
+								if (
+									!revertedFromTarget &&
+									!pendingGuestResize &&
+									(launchAlignedTarget.width !== lastGuestResizeW || launchAlignedTarget.height !== lastGuestResizeH) &&
+									guestResizeGuard.canAutoRequest(launchAlignedTarget.width, launchAlignedTarget.height, now)
+								) {
+									scheduleGuestResizeHint(launchAlignedTarget.width, launchAlignedTarget.height, false);
 								}
 							} else if (syncOuter) {
 								syncWindowToGuest(true, true);
@@ -6774,8 +6822,9 @@ export function launchVmRuntime(
 									autoResizeGuest &&
 									!scaledMode &&
 									!seamlessMode &&
+									!revertedFromTarget &&
 									!pendingGuestResize &&
-									performance.now() - lastGuestResizeAt > 1500
+									now - lastGuestResizeAt > 1500
 								) {
 									const vpW = viewport.clientWidth;
 									const vpH = viewport.clientHeight;
@@ -6784,6 +6833,7 @@ export function launchVmRuntime(
 										aligned &&
 										(aligned.width !== native.width || aligned.height !== native.height) &&
 										(aligned.width !== lastGuestResizeW || aligned.height !== lastGuestResizeH) &&
+										guestResizeGuard.canAutoRequest(aligned.width, aligned.height, now) &&
 										vpW > 0 &&
 										vpH > 0 &&
 										(vpW - native.width > 16 || vpH - native.height > 16)
@@ -6874,6 +6924,7 @@ export function launchVmRuntime(
 					vmId,
 					win: windowHandle,
 					session,
+					focusDisplay: () => focusVmDisplay(),
 					saveStateAndClose: performSaveStateAndClose,
 					acpiShutdown: (closeAfter = false) => triggerAcpiShutdown(closeAfter),
 					powerOffAndClose: performPowerOffAndClose,
@@ -6919,6 +6970,7 @@ export function launchVmRuntime(
 				window.removeEventListener('keydown', onWindowKeyDown, true);
 				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.removeEventListener('blur', onWindowBlur);
+				window.removeEventListener('focus', onWindowFocus);
 				window.removeEventListener('resize', onHostWindowResize);
 				window.visualViewport?.removeEventListener('resize', onHostWindowResize);
 				if (dprMediaQuery) {

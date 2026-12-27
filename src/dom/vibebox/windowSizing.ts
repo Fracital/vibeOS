@@ -514,6 +514,139 @@ export function resolveGuestCanvasScaleMode(input: GuestScaleModeInput): GuestCa
 /** Clean debounce delay (ms) after window resize motion settles before sending a guest mode-set. */
 export const GUEST_RESIZE_HINT_INTERVAL_MS = 80;
 
+/** Minimum cooldown (ms) between automatic guest resize hints triggered by guest geometry changes. */
+export const GUEST_RESIZE_AUTO_COOLDOWN_MS = 1500;
+
+/** Backoff window (ms) after a guest rejects or reverts an automatic resize target. */
+export const GUEST_RESIZE_TARGET_BACKOFF_MS = 15000;
+
+/** Rolling window (ms) for detecting rapid resize ping-pong between host and guest. */
+export const GUEST_RESIZE_OSCILLATION_WINDOW_MS = 10000;
+
+/** Maximum automatic resize requests allowed within the rolling oscillation window. */
+export const GUEST_RESIZE_MAX_AUTO_PER_WINDOW = 2;
+
+export interface GuestResizeTarget {
+	width: number;
+	height: number;
+}
+
+/**
+ * Tracks automatic host-to-guest display resize requests and guest-reported size changes
+ * to prevent ping-pong loops (for example Win 3.1 toggling between 1096x618 and 1024x768).
+ */
+export class GuestResizeLoopGuard {
+	private lastRequested: GuestResizeTarget | null = null;
+	private lastRequestedAt = 0;
+	private lastMatchedTarget: GuestResizeTarget | null = null;
+	private blockedTargets = new Map<string, number>();
+	private autoRequestTimes: number[] = [];
+
+	private key(w: number, h: number): string {
+		return `${Math.round(w)}x${Math.round(h)}`;
+	}
+
+	private prune(nowMs: number): void {
+		const cutoff = nowMs - GUEST_RESIZE_OSCILLATION_WINDOW_MS;
+		while (this.autoRequestTimes.length > 0 && this.autoRequestTimes[0] < cutoff) {
+			this.autoRequestTimes.shift();
+		}
+		for (const [k, until] of this.blockedTargets) {
+			if (nowMs >= until) {
+				this.blockedTargets.delete(k);
+			}
+		}
+	}
+
+	public matchesTarget(actualW: number, actualH: number, targetW: number, targetH: number): boolean {
+		if (actualW === targetW && actualH === targetH) return true;
+		return (
+			actualW <= targetW &&
+			actualH <= targetH &&
+			targetW - actualW <= 8 &&
+			targetH - actualH <= 4
+		);
+	}
+
+	public isBlocked(targetW: number, targetH: number, nowMs: number): boolean {
+		this.prune(nowMs);
+		const until = this.blockedTargets.get(this.key(targetW, targetH));
+		return until !== undefined && nowMs < until;
+	}
+
+	public canAutoRequest(targetW: number, targetH: number, nowMs: number): boolean {
+		this.prune(nowMs);
+		if (this.isBlocked(targetW, targetH, nowMs)) {
+			return false;
+		}
+		if (
+			this.lastRequested &&
+			this.lastRequested.width === targetW &&
+			this.lastRequested.height === targetH &&
+			nowMs - this.lastRequestedAt < GUEST_RESIZE_TARGET_BACKOFF_MS
+		) {
+			return false;
+		}
+		if (this.lastRequestedAt > 0 && nowMs - this.lastRequestedAt < GUEST_RESIZE_AUTO_COOLDOWN_MS) {
+			return false;
+		}
+		if (this.autoRequestTimes.length >= GUEST_RESIZE_MAX_AUTO_PER_WINDOW) {
+			return false;
+		}
+		return true;
+	}
+
+	public recordRequest(targetW: number, targetH: number, nowMs: number, explicit = false): void {
+		this.prune(nowMs);
+		this.lastRequested = { width: Math.round(targetW), height: Math.round(targetH) };
+		this.lastRequestedAt = nowMs;
+		this.lastMatchedTarget = null;
+		if (!explicit) {
+			this.autoRequestTimes.push(nowMs);
+		}
+	}
+
+	public recordFailure(targetW: number, targetH: number, nowMs: number): void {
+		this.prune(nowMs);
+		this.blockedTargets.set(this.key(targetW, targetH), nowMs + GUEST_RESIZE_TARGET_BACKOFF_MS);
+	}
+
+	/**
+	 * Records a guest-reported display size. Returns true if the guest reverted away from
+	 * the last requested target (indicating a mode rejection or snap-back loop).
+	 */
+	public recordGuestSize(actualW: number, actualH: number, nowMs: number): boolean {
+		this.prune(nowMs);
+		if (!this.lastRequested) return false;
+		const matched = this.matchesTarget(actualW, actualH, this.lastRequested.width, this.lastRequested.height);
+		if (matched) {
+			this.lastMatchedTarget = { ...this.lastRequested };
+			return false;
+		}
+		// Guest had previously adopted the requested target and then snapped back to another mode.
+		if (
+			this.lastMatchedTarget &&
+			this.lastMatchedTarget.width === this.lastRequested.width &&
+			this.lastMatchedTarget.height === this.lastRequested.height
+		) {
+			this.blockedTargets.set(
+				this.key(this.lastRequested.width, this.lastRequested.height),
+				nowMs + GUEST_RESIZE_TARGET_BACKOFF_MS
+			);
+			return true;
+		}
+		return false;
+	}
+
+	public reset(): void {
+		this.lastRequested = null;
+		this.lastRequestedAt = 0;
+		this.lastMatchedTarget = null;
+		this.blockedTargets.clear();
+		this.autoRequestTimes = [];
+	}
+}
+
 /**
  * Delay before sending a guest resize hint. Maximize, restore, drag-end, and explicit
  * Fit Guest Display go out at once (0 ms); active resize ticks wait for the debounce

@@ -15,10 +15,12 @@ registerHooks({
 
 const {
 	detectWindowsBootSplashKind,
+	detectOsBootSplashKind,
 	classifyBootFrame,
 	isFatalBsodText,
 	isNormalNtBootText,
 	createWindowsBootSplash,
+	createOsBootSplash,
 } = await import('./osBootSplash.ts');
 const {
 	getBugcheckEra,
@@ -748,4 +750,110 @@ test('generateWindowsStopcodeQr produces a standards-compliant ISO/IEC 18004 Ver
 		decodedBytes[i] = readBits(12 + i * 8, 8);
 	}
 	assert.equal(new TextDecoder().decode(decodedBytes), WINDOWS_STOPCODE_URL);
+});
+
+test('detectOsBootSplashKind and createOsBootSplash cover real ReactOS and DSL splashes and skip text-only OSes', () => {
+	const cases = [
+		[{ id: 'vibedos-reactos', name: 'ReactOS', osFamily: 'reactos' }, 'reactos'],
+		[{ id: 'vibedos-dsl', name: 'Damn Small Linux', osFamily: 'linux' }, 'dsl'],
+		[{ id: 'vibedos-kolibri', name: 'KolibriOS', osFamily: 'kolibri' }, null],
+		[{ id: 'vibedos-freegem', name: 'FreeDOS 1.1 + FreeGEM', osFamily: 'dos' }, null],
+		[{ id: 'vibedos-drdos', name: 'DR-DOS', osFamily: 'dos' }, null],
+		[{ id: 'vibedos-tinycore', name: 'TinyCore Linux', osFamily: 'linux' }, null],
+		[{ id: 'vibedos-msdos622', name: 'MS-DOS 6.22', osFamily: 'dos' }, null],
+		[{ id: 'vibedos-msdos710', name: 'MS-DOS 7.10', osFamily: 'dos' }, 'msdos710'],
+		[{ id: 'vibedos-winxp', name: 'Windows XP' }, 'winxp'],
+	];
+	for (const [vm, expected] of cases) {
+		assert.equal(detectOsBootSplashKind(vm), expected, `detectOsBootSplashKind ${vm.id}`);
+	}
+
+	const prevDoc = globalThis.document;
+	const prevWin = globalThis.window;
+	const makeEl = (tag) => {
+		const attrs = new Map();
+		return {
+			tagName: tag.toUpperCase(),
+			className: '',
+			hidden: false,
+			textContent: '',
+			style: {},
+			dataset: {},
+			children: [],
+			classList: { toggle() {} },
+			setAttribute(name, value) {
+				attrs.set(name, String(value));
+			},
+			getAttribute(name) {
+				return attrs.get(name) ?? null;
+			},
+			append(...nodes) {
+				this.children.push(...nodes);
+			},
+			appendChild(node) {
+				this.children.push(node);
+				return node;
+			},
+			replaceChildren(...nodes) {
+				this.children = [...nodes];
+			},
+			remove() {},
+			getContext() {
+				return null;
+			},
+			clientWidth: 640,
+			clientHeight: 480,
+		};
+	};
+	globalThis.document = { createElement: makeEl };
+	globalThis.window = { devicePixelRatio: 1, setTimeout: () => 1, clearTimeout: () => {} };
+
+	try {
+		const bootAssetDir = resolve(process.cwd(), 'public/vibedos-boot');
+		// ReactOS uses 640x480 canvas with real extracted ntoskrnl.exe bitmaps.
+		const ros = createOsBootSplash('reactos');
+		assert.equal(ros.kind, 'reactos');
+		ros.show();
+		const rosStage = ros.element.children[0];
+		const rosCanvas = rosStage.children[0];
+		assert.equal(rosCanvas.tagName, 'CANVAS');
+		assert.equal(rosCanvas.width, 640);
+		assert.equal(rosCanvas.height, 480);
+		for (const rel of ['reactos-boot.png', 'reactos-bar.png']) {
+			assert.ok(existsSync(join(bootAssetDir, rel)), `reactos asset missing: ${rel}`);
+		}
+		ros.setError('Boot error: test');
+		const rosErr = ros.element.children[1].children[0];
+		assert.equal(rosErr.className, 'vb-os-boot-error-plain');
+		assert.equal(rosErr.textContent, 'Boot error: test');
+		ros.dispose();
+
+		// Damn Small Linux uses real extracted boot/isolinux/logo.16 (640x400).
+		const dsl = createOsBootSplash('dsl');
+		assert.equal(dsl.kind, 'dsl');
+		dsl.show();
+		const dslFrame = dsl.element.children[0].children[0];
+		const dslImg = dslFrame.children[0];
+		assert.equal(dslImg.tagName, 'IMG');
+		assert.equal(dslImg.src, '/vibedos-boot/dsl-boot.png');
+		assert.ok(existsSync(join(bootAssetDir, 'dsl-boot.png')), 'dsl asset missing: dsl-boot.png');
+		dsl.setError('Boot error: dsl test');
+		const dslErr = dsl.element.children[1].children[0];
+		assert.equal(dslErr.className, 'vb-os-boot-error-plain');
+		assert.equal(dslErr.textContent, 'Boot error: dsl test');
+		dsl.dispose();
+
+		// MS-DOS 7.10 uses real C:\LOGO.SYS PNG (640x400) placed by msdos710-builder.
+		const dos710 = createOsBootSplash('msdos710');
+		assert.equal(dos710.kind, 'msdos710');
+		dos710.show();
+		const dos710Img = dos710.element.children[0].children[0].children[0];
+		assert.equal(dos710Img.tagName, 'IMG');
+		assert.equal(dos710Img.src, '/vibedos-boot/msdos710-boot.png');
+		assert.ok(existsSync(join(bootAssetDir, 'msdos710-boot.png')), 'msdos710 asset missing: msdos710-boot.png');
+		dos710.dispose();
+	} finally {
+		globalThis.document = prevDoc;
+		globalThis.window = prevWin;
+	}
 });

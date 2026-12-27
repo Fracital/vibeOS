@@ -225,6 +225,15 @@ function normalizeAppId(rawAppId: string): string {
 			return 'idafree';
 		case 'command':
 			return 'cmd';
+		case 'robloxstudiobeta':
+		case 'robloxstudiolauncherbeta':
+		case 'robloxstudiolauncher':
+		case 'roblox-studio-beta':
+			return 'roblox-studio';
+		case 'robloxplayerbeta':
+		case 'robloxplayerlauncher':
+		case 'roblox-player-beta':
+			return 'roblox-player';
 		case 'control':
 		case 'systemsettings':
 			return 'settings';

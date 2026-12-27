@@ -28,8 +28,12 @@ export type WindowsBootSplashKind =
 	| 'win10'
 	| 'win11';
 
-export interface WindowsBootSplashController {
-	readonly kind: WindowsBootSplashKind;
+// Non-Windows OSes with real extracted boot splash bitmaps (no CSS art or fake splashes).
+export type ExtraOsBootSplashKind = 'reactos' | 'dsl' | 'msdos710';
+export type OsBootSplashKind = WindowsBootSplashKind | ExtraOsBootSplashKind;
+
+export interface OsBootSplashController {
+	readonly kind: OsBootSplashKind;
 	readonly element: HTMLDivElement;
 	show(statusText?: string): void;
 	setResumeMode(resuming?: boolean): void;
@@ -40,6 +44,10 @@ export interface WindowsBootSplashController {
 	hideImmediate(): void;
 	isVisible(): boolean;
 	dispose(): void;
+}
+
+export interface WindowsBootSplashController extends OsBootSplashController {
+	readonly kind: WindowsBootSplashKind;
 }
 
 export function detectWindowsBootSplashKind(vm: {
@@ -121,6 +129,27 @@ export function detectWindowsBootSplashKind(vm: {
 		default:
 			return null;
 	}
+}
+
+// Detects any OS (Windows or non-Windows) that has a real extracted boot splash bitmap in
+// public/vibedos-boot/. Text-only OSes (DR-DOS, MS-DOS, FreeGEM, KolibriOS, TinyCore) return null.
+export function detectOsBootSplashKind(vm: {
+	id?: string;
+	name?: string;
+	presetKey?: string;
+	osLabel?: string;
+	osFamily?: string;
+	osType?: string;
+}): OsBootSplashKind | null {
+	const hay = `${vm.id ?? ''} ${vm.name ?? ''} ${vm.presetKey ?? ''} ${vm.osLabel ?? ''} ${vm.osType ?? ''}`.toLowerCase();
+	if (hay.includes('reactos') || vm.osFamily === 'reactos') return 'reactos';
+	if (hay.includes('vibedos-dsl') || hay.includes('damn small linux') || /\bdsl(?:\b|[-_0-9])/.test(hay)) {
+		return 'dsl';
+	}
+	if (hay.includes('msdos710') || hay.includes('ms-dos 7.10') || hay.includes('ms-dos 7.1')) {
+		return 'msdos710';
+	}
+	return detectWindowsBootSplashKind(vm);
 }
 
 export type BootFrameClass = 'blank-or-cursor' | 'boot-splash' | 'bsod-or-error' | 'desktop-or-ui' | 'text-output';
@@ -662,6 +691,26 @@ const WIN11_SCREEN: BootScreenSpec = {
 	},
 };
 
+// ReactOS 0.4.15 ntoskrnl.exe .rsrc 4bpp BI_RLE4 bitmaps extracted from reactos.vext.br
+// (atom logo 190x224, trough 138x15, copyright 185x26 composited on 640x480 black) with the
+// real 22x9 shimmer bar sweeping across the 122px trough interior at (259, 357).
+const REACTOS_SCREEN: BootScreenSpec = {
+	width: 640,
+	height: 480,
+	layers: [{ src: 'reactos-boot.png', x: 0, y: 0 }],
+	sprite: {
+		src: 'reactos-bar.png',
+		x: 259,
+		y: 357,
+		w: 122,
+		h: 9,
+		cols: 18,
+		startMs: 0,
+		stepMs: 80.11,
+		cellAt: (step) => step % 18,
+	},
+};
+
 const loadBootImage = (src: string): Promise<HTMLImageElement> => {
 	const img = new Image();
 	img.decoding = 'async';
@@ -725,7 +774,7 @@ function attachResponsiveSplashFit(stage: HTMLElement, box: HTMLElement, width: 
 	};
 }
 
-function buildBootScreen(kind: WindowsBootSplashKind, spec: BootScreenSpec): SplashBuildResult {
+function buildBootScreen(kind: OsBootSplashKind, spec: BootScreenSpec): SplashBuildResult {
 	const stage = document.createElement('div');
 	stage.className = `vb-splash-stage vb-splash-${kind}`;
 
@@ -1032,7 +1081,7 @@ function blitWrappedStrip(
 }
 
 function buildFullFrameSplash(
-	kind: WindowsBootSplashKind,
+	kind: OsBootSplashKind,
 	src: string,
 	alt: string,
 	withWin9xWave = false
@@ -1053,7 +1102,7 @@ function buildFullFrameSplash(
 
 	frame.appendChild(img);
 
-	const waveBar = withWin9xWave ? WIN9X_WAVE_BARS[kind] : undefined;
+	const waveBar = withWin9xWave ? WIN9X_WAVE_BARS[kind as WindowsBootSplashKind] : undefined;
 	let overlay: HTMLCanvasElement | null = null;
 	let ctx: CanvasRenderingContext2D | null = null;
 	let strip: HTMLCanvasElement | null = null;
@@ -1303,7 +1352,7 @@ function buildWin2kContent(): SplashBuildResult {
 	};
 }
 
-export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBootSplashController {
+function buildSplashController(kind: OsBootSplashKind): OsBootSplashController {
 	const element = document.createElement('div');
 	element.className = `vb-os-boot-splash vb-os-boot-splash-${kind}`;
 	// Never intercept pointer events or override the guest Windows era cursor.
@@ -1313,7 +1362,10 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 	element.hidden = true;
 
 	let built: SplashBuildResult;
-	if (kind === 'win11') built = buildBootScreen(kind, WIN11_SCREEN);
+	if (kind === 'reactos') built = buildBootScreen(kind, REACTOS_SCREEN);
+	else if (kind === 'dsl') built = buildFullFrameSplash(kind, 'dsl-boot.png', 'Damn Small Linux 4.11', false);
+	else if (kind === 'msdos710') built = buildFullFrameSplash(kind, 'msdos710-boot.png', 'Microsoft MS-DOS 7.10', false);
+	else if (kind === 'win11') built = buildBootScreen(kind, WIN11_SCREEN);
 	else if (kind === 'win10' || kind === 'win81') built = buildBootScreen(kind, WIN81_SCREEN);
 	else if (kind === 'win7') built = buildBootScreen(kind, WIN7_SCREEN);
 	else if (kind === 'vista') built = buildBootScreen(kind, VISTA_SCREEN);
@@ -1410,7 +1462,7 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 			setElementMode(suspending ? 'suspend' : splashMode === 'resume' ? 'resume' : 'boot');
 		},
 		setStatus(_statusText: string): void {
-			// Keep splash 1:1 with real Windows (no CLI status text).
+			// Keep splash 1:1 with real OS boot screen (no CLI status text).
 		},
 		setError(errorText: string): void {
 			clearErrorNode();
@@ -1430,7 +1482,14 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 			built.stopAnim?.();
 			built.node.hidden = true;
 			built.node.style.display = 'none';
-			errorEl.appendChild(renderWindowsBugcheck(kind, errorText));
+			if (kind === 'reactos' || kind === 'dsl' || kind === 'msdos710') {
+				const msg = document.createElement('div');
+				msg.className = 'vb-os-boot-error-plain';
+				msg.textContent = errorText;
+				errorEl.appendChild(msg);
+			} else {
+				errorEl.appendChild(renderWindowsBugcheck(kind, errorText));
+			}
 			errorEl.hidden = false;
 			element.hidden = false;
 			element.style.display = '';
@@ -1453,4 +1512,12 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 			element.remove();
 		},
 	};
+}
+
+export function createOsBootSplash(kind: OsBootSplashKind): OsBootSplashController {
+	return buildSplashController(kind);
+}
+
+export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBootSplashController {
+	return buildSplashController(kind) as WindowsBootSplashController;
 }

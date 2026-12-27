@@ -123,21 +123,48 @@ const BP: usize = 5;
 const SI: usize = 6;
 const DI: usize = 7;
 
+/// Serialized INT 33h driver state size returned by AX=0015h (CuteMouse 1.9 layout).
+pub const INT33_SAVE_STATE_SIZE: usize = 160;
+const INT33_SAVE_MAGIC: [u8; 4] = *b"CT19";
+pub const INT33_WHEEL_API_MAGIC: u16 = 0x574D; // 'WM'
+pub const INT33_WHEEL_API_CAPS: u16 = 0x0001;  // bit 0 = vertical wheel supported
+pub const INT33_CTM_MS_VERSION: u16 = 0x0705;  // CuteMouse 1.9 reported MS version 7.05
+pub const INT33_ADVANCED_FUNCS_MASK: u16 = 0b0110_0100_0000_1100; // 26h, 27h, 2Ah, 31h, 32h
+
 #[derive(Clone, Debug)]
 pub struct MouseState {
 	pub x: i32,
 	pub y: i32,
 	pub buttons: u8,
+	pub wheel_delta: i8,
 	pub min_x: i32,
 	pub max_x: i32,
 	pub min_y: i32,
 	pub max_y: i32,
 	pub cursor_visible: i32,
+	pub cursor_type: u8,
+	pub start_scan: u16,
+	pub end_scan: u16,
+	pub hotspot_x: i16,
+	pub hotspot_y: i16,
+	pub screen_mask: [u16; 16],
+	pub cursor_mask: [u16; 16],
 	pub mickey_x: i32,
 	pub mickey_y: i32,
+	pub mickey8_x: u16,
+	pub mickey8_y: u16,
+	pub double_speed: u16,
+	pub rounderr_x: i32,
+	pub rounderr_y: i32,
 	pub user_mask: u16,
 	pub user_seg: u16,
 	pub user_off: u16,
+	pub disabled: bool,
+	pub display_page: u8,
+	pub update_left: i32,
+	pub update_top: i32,
+	pub update_right: i32,
+	pub update_bottom: i32,
 	pub press_count: [u16; 3],
 	pub release_count: [u16; 3],
 	pub last_press_x: [i32; 3],
@@ -146,22 +173,63 @@ pub struct MouseState {
 	pub last_release_y: [i32; 3],
 }
 
+const CTM_DEFAULT_SCREEN_MASK: [u16; 16] = [
+	0b0011_1111_1111_1111, 0b0001_1111_1111_1111,
+	0b0000_1111_1111_1111, 0b0000_0111_1111_1111,
+	0b0000_0011_1111_1111, 0b0000_0001_1111_1111,
+	0b0000_0000_1111_1111, 0b0000_0000_0111_1111,
+	0b0000_0000_0011_1111, 0b0000_0000_0001_1111,
+	0b0000_0001_1111_1111, 0b0000_0000_1111_1111,
+	0b0011_0000_1111_1111, 0b1111_1000_0111_1111,
+	0b1111_1000_0111_1111, 0b1111_1100_1111_1111,
+];
+
+const CTM_DEFAULT_CURSOR_MASK: [u16; 16] = [
+	0b0000_0000_0000_0000, 0b0100_0000_0000_0000,
+	0b0110_0000_0000_0000, 0b0111_0000_0000_0000,
+	0b0111_1000_0000_0000, 0b0111_1100_0000_0000,
+	0b0111_1110_0000_0000, 0b0111_1111_0000_0000,
+	0b0111_1111_1000_0000, 0b0111_1100_0000_0000,
+	0b0110_1100_0000_0000, 0b0100_0110_0000_0000,
+	0b0000_0110_0000_0000, 0b0000_0011_0000_0000,
+	0b0000_0011_0000_0000, 0b0000_0000_0000_0000,
+];
+
 impl Default for MouseState {
 	fn default() -> Self {
 		MouseState {
 			x: 0,
 			y: 0,
 			buttons: 0,
+			wheel_delta: 0,
 			min_x: 0,
 			max_x: 639,
 			min_y: 0,
 			max_y: 199,
 			cursor_visible: -1,
+			cursor_type: 0,
+			start_scan: 0x77FF,
+			end_scan: 0x7700,
+			hotspot_x: 0,
+			hotspot_y: 0,
+			screen_mask: CTM_DEFAULT_SCREEN_MASK,
+			cursor_mask: CTM_DEFAULT_CURSOR_MASK,
 			mickey_x: 0,
 			mickey_y: 0,
+			mickey8_x: 8,
+			mickey8_y: 16,
+			double_speed: 64,
+			rounderr_x: 0,
+			rounderr_y: 0,
 			user_mask: 0,
 			user_seg: 0,
 			user_off: 0,
+			disabled: false,
+			display_page: 0,
+			update_left: 0,
+			update_top: 0,
+			update_right: -1,
+			update_bottom: -1,
 			press_count: [0; 3],
 			release_count: [0; 3],
 			last_press_x: [0; 3],
@@ -255,16 +323,35 @@ impl Bios {
 				x: m["x"].as_i64().unwrap_or(0) as i32,
 				y: m["y"].as_i64().unwrap_or(0) as i32,
 				buttons: num(m, "buttons") as u8,
+				wheel_delta: m["wheelDelta"].as_i64().unwrap_or(0) as i8,
 				min_x: m["minX"].as_i64().unwrap_or(0) as i32,
 				max_x: m["maxX"].as_i64().unwrap_or(639) as i32,
 				min_y: m["minY"].as_i64().unwrap_or(0) as i32,
 				max_y: m["maxY"].as_i64().unwrap_or(199) as i32,
 				cursor_visible: m["cursorVisible"].as_i64().unwrap_or(-1) as i32,
+				cursor_type: m["cursorType"].as_u64().unwrap_or(0) as u8,
+				start_scan: m["startScan"].as_u64().unwrap_or(0x77FF) as u16,
+				end_scan: m["endScan"].as_u64().unwrap_or(0x7700) as u16,
+				hotspot_x: m["hotspotX"].as_i64().unwrap_or(0) as i16,
+				hotspot_y: m["hotspotY"].as_i64().unwrap_or(0) as i16,
+				screen_mask: CTM_DEFAULT_SCREEN_MASK,
+				cursor_mask: CTM_DEFAULT_CURSOR_MASK,
 				mickey_x: m["mickeyX"].as_i64().unwrap_or(0) as i32,
 				mickey_y: m["mickeyY"].as_i64().unwrap_or(0) as i32,
+				mickey8_x: m["mickey8X"].as_u64().unwrap_or(8).max(1) as u16,
+				mickey8_y: m["mickey8Y"].as_u64().unwrap_or(16).max(1) as u16,
+				double_speed: m["doubleSpeed"].as_u64().unwrap_or(64) as u16,
+				rounderr_x: m["rounderrX"].as_i64().unwrap_or(0) as i32,
+				rounderr_y: m["rounderrY"].as_i64().unwrap_or(0) as i32,
 				user_mask: num(m, "userMask") as u16,
 				user_seg: num(m, "userSeg") as u16,
 				user_off: num(m, "userOff") as u16,
+				disabled: m["disabled"].as_bool().unwrap_or(false),
+				display_page: m["displayPage"].as_u64().unwrap_or(0) as u8,
+				update_left: 0,
+				update_top: 0,
+				update_right: -1,
+				update_bottom: -1,
 				press_count: arr_u16("pressCount"),
 				release_count: arr_u16("releaseCount"),
 				last_press_x: arr_i32("lastPressX"),
@@ -291,16 +378,29 @@ impl Bios {
 				"x": self.mouse.x,
 				"y": self.mouse.y,
 				"buttons": self.mouse.buttons,
+				"wheelDelta": self.mouse.wheel_delta,
 				"minX": self.mouse.min_x,
 				"maxX": self.mouse.max_x,
 				"minY": self.mouse.min_y,
 				"maxY": self.mouse.max_y,
 				"cursorVisible": self.mouse.cursor_visible,
+				"cursorType": self.mouse.cursor_type,
+				"startScan": self.mouse.start_scan,
+				"endScan": self.mouse.end_scan,
+				"hotspotX": self.mouse.hotspot_x,
+				"hotspotY": self.mouse.hotspot_y,
 				"mickeyX": self.mouse.mickey_x,
 				"mickeyY": self.mouse.mickey_y,
+				"mickey8X": self.mouse.mickey8_x,
+				"mickey8Y": self.mouse.mickey8_y,
+				"doubleSpeed": self.mouse.double_speed,
+				"rounderrX": self.mouse.rounderr_x,
+				"rounderrY": self.mouse.rounderr_y,
 				"userMask": self.mouse.user_mask,
 				"userSeg": self.mouse.user_seg,
 				"userOff": self.mouse.user_off,
+				"disabled": self.mouse.disabled,
+				"displayPage": self.mouse.display_page,
 				"pressCount": self.mouse.press_count,
 				"releaseCount": self.mouse.release_count,
 				"lastPressX": self.mouse.last_press_x,
@@ -1926,29 +2026,163 @@ impl Bios {
 		}
 	}
 
+	pub fn add_wheel_delta(&mut self, delta: i8) {
+		if !self.mouse.disabled && delta != 0 {
+			self.mouse.wheel_delta = self.mouse.wheel_delta.saturating_add(delta);
+		}
+	}
+
+	fn int33_soft_reset(&mut self, hw: &mut Hw) {
+		self.mouse_custom_bounds = false;
+		self.sync_mouse_bounds_to_video_mode(&hw.vga, &hw.svga);
+		self.erase_mouse_cursor(&mut hw.ram, &mut hw.vga);
+		let m = &mut self.mouse;
+		m.cursor_visible = -1;
+		m.cursor_type = 0;
+		m.start_scan = 0x77FF;
+		m.end_scan = 0x7700;
+		m.hotspot_x = 0;
+		m.hotspot_y = 0;
+		m.screen_mask = CTM_DEFAULT_SCREEN_MASK;
+		m.cursor_mask = CTM_DEFAULT_CURSOR_MASK;
+		m.mickey_x = 0;
+		m.mickey_y = 0;
+		m.mickey8_x = 8;
+		m.mickey8_y = 16;
+		m.double_speed = 64;
+		m.rounderr_x = 0;
+		m.rounderr_y = 0;
+		m.wheel_delta = 0;
+		m.user_mask = 0;
+		m.user_seg = 0;
+		m.user_off = 0;
+		m.update_left = 0;
+		m.update_top = 0;
+		m.update_right = -1;
+		m.update_bottom = -1;
+		m.press_count = [0; 3];
+		m.release_count = [0; 3];
+		self.pending_mouse_event_mask = 0;
+	}
+
+	fn int33_save_state_bytes(&self) -> [u8; INT33_SAVE_STATE_SIZE] {
+		let m = &self.mouse;
+		let mut out = [0u8; INT33_SAVE_STATE_SIZE];
+		let mut cur = 0usize;
+		let put = |buf: &mut [u8], pos: &mut usize, bytes: &[u8]| {
+			buf[*pos..*pos + bytes.len()].copy_from_slice(bytes);
+			*pos += bytes.len();
+		};
+		put(&mut out, &mut cur, &INT33_SAVE_MAGIC);
+		put(&mut out, &mut cur, &m.x.to_le_bytes());
+		put(&mut out, &mut cur, &m.y.to_le_bytes());
+		put(&mut out, &mut cur, &m.min_x.to_le_bytes());
+		put(&mut out, &mut cur, &m.max_x.to_le_bytes());
+		put(&mut out, &mut cur, &m.min_y.to_le_bytes());
+		put(&mut out, &mut cur, &m.max_y.to_le_bytes());
+		put(&mut out, &mut cur, &m.cursor_visible.to_le_bytes());
+		put(&mut out, &mut cur, &m.mickey8_x.to_le_bytes());
+		put(&mut out, &mut cur, &m.mickey8_y.to_le_bytes());
+		put(&mut out, &mut cur, &m.double_speed.to_le_bytes());
+		put(&mut out, &mut cur, &m.start_scan.to_le_bytes());
+		put(&mut out, &mut cur, &m.end_scan.to_le_bytes());
+		put(&mut out, &mut cur, &m.hotspot_x.to_le_bytes());
+		put(&mut out, &mut cur, &m.hotspot_y.to_le_bytes());
+		put(&mut out, &mut cur, &[m.cursor_type, m.buttons, m.wheel_delta as u8, m.disabled as u8]);
+		put(&mut out, &mut cur, &m.user_mask.to_le_bytes());
+		put(&mut out, &mut cur, &m.user_seg.to_le_bytes());
+		put(&mut out, &mut cur, &m.user_off.to_le_bytes());
+		put(&mut out, &mut cur, &[m.display_page, 0]);
+		for i in 0..16 {
+			put(&mut out, &mut cur, &m.screen_mask[i].to_le_bytes());
+		}
+		for i in 0..16 {
+			put(&mut out, &mut cur, &m.cursor_mask[i].to_le_bytes());
+		}
+		put(&mut out, &mut cur, &m.mickey_x.to_le_bytes());
+		put(&mut out, &mut cur, &m.mickey_y.to_le_bytes());
+		put(&mut out, &mut cur, &m.rounderr_x.to_le_bytes());
+		put(&mut out, &mut cur, &m.rounderr_y.to_le_bytes());
+		for i in 0..3 {
+			put(&mut out, &mut cur, &m.press_count[i].to_le_bytes());
+			put(&mut out, &mut cur, &m.release_count[i].to_le_bytes());
+		}
+		out
+	}
+
+	fn int33_restore_state_bytes(&mut self, buf: &[u8]) -> bool {
+		if buf.len() < INT33_SAVE_STATE_SIZE || buf[0..4] != INT33_SAVE_MAGIC {
+			return false;
+		}
+		let mut cur = 4usize;
+		let get_u16 = |b: &[u8], p: &mut usize| -> u16 {
+			let v = u16::from_le_bytes([b[*p], b[*p + 1]]);
+			*p += 2;
+			v
+		};
+		let get_i32 = |b: &[u8], p: &mut usize| -> i32 {
+			let v = i32::from_le_bytes([b[*p], b[*p + 1], b[*p + 2], b[*p + 3]]);
+			*p += 4;
+			v
+		};
+		let m = &mut self.mouse;
+		m.x = get_i32(buf, &mut cur);
+		m.y = get_i32(buf, &mut cur);
+		m.min_x = get_i32(buf, &mut cur);
+		m.max_x = get_i32(buf, &mut cur);
+		m.min_y = get_i32(buf, &mut cur);
+		m.max_y = get_i32(buf, &mut cur);
+		m.cursor_visible = get_i32(buf, &mut cur);
+		m.mickey8_x = get_u16(buf, &mut cur).max(1);
+		m.mickey8_y = get_u16(buf, &mut cur).max(1);
+		m.double_speed = get_u16(buf, &mut cur);
+		m.start_scan = get_u16(buf, &mut cur);
+		m.end_scan = get_u16(buf, &mut cur);
+		m.hotspot_x = get_u16(buf, &mut cur) as i16;
+		m.hotspot_y = get_u16(buf, &mut cur) as i16;
+		m.cursor_type = buf[cur];
+		m.buttons = buf[cur + 1] & 0x07;
+		m.wheel_delta = buf[cur + 2] as i8;
+		m.disabled = buf[cur + 3] != 0;
+		cur += 4;
+		m.user_mask = get_u16(buf, &mut cur);
+		m.user_seg = get_u16(buf, &mut cur);
+		m.user_off = get_u16(buf, &mut cur);
+		m.display_page = buf[cur];
+		cur += 2;
+		for i in 0..16 {
+			m.screen_mask[i] = get_u16(buf, &mut cur);
+		}
+		for i in 0..16 {
+			m.cursor_mask[i] = get_u16(buf, &mut cur);
+		}
+		m.mickey_x = get_i32(buf, &mut cur);
+		m.mickey_y = get_i32(buf, &mut cur);
+		m.rounderr_x = get_i32(buf, &mut cur);
+		m.rounderr_y = get_i32(buf, &mut cur);
+		for i in 0..3 {
+			m.press_count[i] = get_u16(buf, &mut cur);
+			m.release_count[i] = get_u16(buf, &mut cur);
+		}
+		true
+	}
+
 	fn int33(&mut self, cpu: &mut Cpu, hw: &mut Hw) {
-		// Microsoft Mouse Driver (INT 33h) with zero-collision host DOM cursor suppression.
+		// CuteMouse 1.9 compatible INT 33h driver with WheelAPI and zero-collision host DOM cursor suppression.
 		match r16(cpu, AX) {
 			0x0000 => {
-				// Reset mouse driver
-				self.mouse_custom_bounds = false;
-				self.sync_mouse_bounds_to_video_mode(&hw.vga, &hw.svga);
-				self.erase_mouse_cursor(&mut hw.ram, &mut hw.vga);
-				let m = &mut self.mouse;
-				m.cursor_visible = -1;
-				m.mickey_x = 0;
-				m.mickey_y = 0;
-				m.user_mask = 0;
-				m.user_seg = 0;
-				m.user_off = 0;
-				m.press_count = [0; 3];
-				m.release_count = [0; 3];
-				self.pending_mouse_event_mask = 0;
+				// Reset mouse driver and re-enable
+				self.mouse.disabled = false;
+				self.int33_soft_reset(hw);
 				set16(cpu, AX, 0xFFFF);
 				set16(cpu, BX, 2);
 			}
 			0x0001 => {
 				// Show cursor (increments internal visibility counter toward 0; suppressed from VRAM when host DOM cursor is active)
+				self.mouse.update_left = 0;
+				self.mouse.update_top = 0;
+				self.mouse.update_right = -1;
+				self.mouse.update_bottom = -1;
 				self.mouse.cursor_visible = (self.mouse.cursor_visible + 1).min(0);
 				let svga_en = hw.svga.is_enabled();
 				self.draw_mouse_cursor(&mut hw.ram, &mut hw.vga, svga_en);
@@ -1959,9 +2193,11 @@ impl Bios {
 				self.erase_mouse_cursor(&mut hw.ram, &mut hw.vga);
 			}
 			0x0003 => {
-				// Get position and button status
-				let m = &self.mouse;
-				set16(cpu, BX, m.buttons as u16);
+				// Get position, button status (BL), and signed wheel delta (BH)
+				let m = &mut self.mouse;
+				let wheel = m.wheel_delta as u8;
+				m.wheel_delta = 0;
+				set16(cpu, BX, ((wheel as u16) << 8) | (m.buttons as u16));
 				set16(cpu, CX, m.x as u16);
 				set16(cpu, DX, m.y as u16);
 			}
@@ -1973,25 +2209,31 @@ impl Bios {
 				let max_y = self.mouse.max_y.max(self.mouse.min_y);
 				self.mouse.x = cx.clamp(self.mouse.min_x, max_x);
 				self.mouse.y = dx.clamp(self.mouse.min_y, max_y);
+				self.mouse.rounderr_x = 0;
+				self.mouse.rounderr_y = 0;
 				let svga_en = hw.svga.is_enabled();
 				self.draw_mouse_cursor(&mut hw.ram, &mut hw.vga, svga_en);
 			}
 			0x0005 => {
-				// Get button press info
+				// Get button press info; BH carries signed wheel delta
 				let b = (r16(cpu, BX) as usize).min(2);
 				let m = &mut self.mouse;
+				let wheel = m.wheel_delta as u8;
+				m.wheel_delta = 0;
 				set16(cpu, AX, m.buttons as u16);
-				set16(cpu, BX, m.press_count[b]);
+				set16(cpu, BX, ((wheel as u16) << 8) | (m.press_count[b] & 0x00FF));
 				set16(cpu, CX, m.last_press_x[b] as u16);
 				set16(cpu, DX, m.last_press_y[b] as u16);
 				m.press_count[b] = 0;
 			}
 			0x0006 => {
-				// Get button release info
+				// Get button release info; BH carries signed wheel delta
 				let b = (r16(cpu, BX) as usize).min(2);
 				let m = &mut self.mouse;
+				let wheel = m.wheel_delta as u8;
+				m.wheel_delta = 0;
 				set16(cpu, AX, m.buttons as u16);
-				set16(cpu, BX, m.release_count[b]);
+				set16(cpu, BX, ((wheel as u16) << 8) | (m.release_count[b] & 0x00FF));
 				set16(cpu, CX, m.last_release_x[b] as u16);
 				set16(cpu, DX, m.last_release_y[b] as u16);
 				m.release_count[b] = 0;
@@ -2014,6 +2256,24 @@ impl Bios {
 				self.mouse.max_y = a.max(b);
 				self.mouse.y = self.mouse.y.clamp(self.mouse.min_y, self.mouse.max_y);
 			}
+			0x0009 => {
+				// Define graphics cursor (BX=hotspot X, CX=hotspot Y, ES:DX=32-word mask bitmap)
+				self.mouse.hotspot_x = r16(cpu, BX) as i16;
+				self.mouse.hotspot_y = r16(cpu, CX) as i16;
+				let addr = ((cpu.seg[ES].selector as usize) << 4) + r16(cpu, DX) as usize;
+				if addr + 64 <= hw.ram.len() {
+					for i in 0..16 {
+						self.mouse.screen_mask[i] = u16::from_le_bytes([hw.ram[addr + i * 2], hw.ram[addr + i * 2 + 1]]);
+						self.mouse.cursor_mask[i] = u16::from_le_bytes([hw.ram[addr + 32 + i * 2], hw.ram[addr + 32 + i * 2 + 1]]);
+					}
+				}
+			}
+			0x000A => {
+				// Define text cursor (BX=0 software mask, nonzero hardware scanlines)
+				self.mouse.cursor_type = if r16(cpu, BX) != 0 { 1 } else { 0 };
+				self.mouse.start_scan = r16(cpu, CX);
+				self.mouse.end_scan = r16(cpu, DX);
+			}
 			0x000B => {
 				// Read motion counters (signed 16-bit mickeys since last call)
 				let mx = self.mouse.mickey_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16;
@@ -2029,6 +2289,37 @@ impl Bios {
 				self.mouse.user_seg = cpu.seg[ES].selector;
 				self.mouse.user_off = r16(cpu, DX);
 			}
+			0x000F => {
+				// Set mickeys per 8 pixels ratio (ignore zero, per CuteMouse FOOLPROOF)
+				let cx = r16(cpu, CX);
+				let dx = r16(cpu, DX);
+				if cx != 0 && dx != 0 {
+					self.mouse.mickey8_x = cx;
+					self.mouse.mickey8_y = dx;
+				}
+			}
+			0x0010 => {
+				// Define screen region for updating
+				let x1 = r16(cpu, CX) as i16 as i32;
+				let y1 = r16(cpu, DX) as i16 as i32;
+				let x2 = r16(cpu, SI) as i16 as i32;
+				let y2 = r16(cpu, DI) as i16 as i32;
+				self.mouse.update_left = x1.min(x2);
+				self.mouse.update_right = x1.max(x2);
+				self.mouse.update_top = y1.min(y2);
+				self.mouse.update_bottom = y1.max(y2);
+			}
+			0x0011 => {
+				// CuteMouse WheelAPI check: AX='WM' (0x574D), CX=capability bits
+				set16(cpu, AX, INT33_WHEEL_API_MAGIC);
+				set16(cpu, BX, 0x0000);
+				set16(cpu, CX, INT33_WHEEL_API_CAPS);
+			}
+			0x0013 => {
+				// Define double-speed threshold (0 resets to default 64 mickeys/sec)
+				let dx = r16(cpu, DX);
+				self.mouse.double_speed = if dx == 0 { 64 } else { dx };
+			}
 			0x0014 => {
 				// Swap user event handlers
 				let old_mask = self.mouse.user_mask;
@@ -2041,11 +2332,127 @@ impl Bios {
 				cpu.load_segment(hw, ES, old_seg);
 				set16(cpu, DX, old_off);
 			}
+			0x0015 => {
+				// Return driver state storage requirement
+				set16(cpu, BX, INT33_SAVE_STATE_SIZE as u16);
+			}
+			0x0016 => {
+				// Save driver state to ES:DX
+				let addr = ((cpu.seg[ES].selector as usize) << 4) + r16(cpu, DX) as usize;
+				if addr + INT33_SAVE_STATE_SIZE <= hw.ram.len() {
+					let bytes = self.int33_save_state_bytes();
+					hw.ram[addr..addr + INT33_SAVE_STATE_SIZE].copy_from_slice(&bytes);
+				}
+			}
+			0x0017 => {
+				// Restore driver state from ES:DX
+				let addr = ((cpu.seg[ES].selector as usize) << 4) + r16(cpu, DX) as usize;
+				if addr + INT33_SAVE_STATE_SIZE <= hw.ram.len() {
+					let mut buf = [0u8; INT33_SAVE_STATE_SIZE];
+					buf.copy_from_slice(&hw.ram[addr..addr + INT33_SAVE_STATE_SIZE]);
+					self.int33_restore_state_bytes(&buf);
+					let svga_en = hw.svga.is_enabled();
+					self.draw_mouse_cursor(&mut hw.ram, &mut hw.vga, svga_en);
+				}
+			}
+			0x001A => {
+				// Set mouse sensitivity (mickey ratios + double-speed threshold)
+				let bx = r16(cpu, BX);
+				let cx = r16(cpu, CX);
+				let dx = r16(cpu, DX);
+				if bx != 0 {
+					self.mouse.mickey8_x = bx;
+				}
+				if cx != 0 {
+					self.mouse.mickey8_y = cx;
+				}
+				self.mouse.double_speed = if dx == 0 { 64 } else { dx };
+			}
+			0x001B => {
+				// Get mouse sensitivity
+				set16(cpu, BX, self.mouse.mickey8_x);
+				set16(cpu, CX, self.mouse.mickey8_y);
+				set16(cpu, DX, self.mouse.double_speed);
+			}
+			0x001D => {
+				// Define display page number
+				self.mouse.display_page = r16(cpu, BX) as u8;
+			}
+			0x001E => {
+				// Return display page number
+				set16(cpu, BX, self.mouse.display_page as u16);
+			}
+			0x001F => {
+				// Disable mouse driver
+				self.mouse.disabled = true;
+				self.mouse.buttons = 0;
+				self.mouse.cursor_visible = -1;
+				self.erase_mouse_cursor(&mut hw.ram, &mut hw.vga);
+				set16(cpu, AX, 0x001F);
+			}
+			0x0020 => {
+				// Enable mouse driver
+				self.mouse.disabled = false;
+				set16(cpu, AX, 0x0020);
+			}
+			0x0021 => {
+				// Software reset (does not re-enable disabled driver)
+				self.int33_soft_reset(hw);
+				set16(cpu, AX, 0xFFFF);
+				set16(cpu, BX, 2);
+			}
+			0x0023 => {
+				// Get language for messages (0 = English)
+				set16(cpu, BX, 0);
+			}
 			0x0024 => {
-				// Get software version, mouse type, IRQ
-				set16(cpu, BX, 0x0800); // Version 8.00
-				set_hi(cpu, CX, 0x04);  // PS/2 / bus mouse
-				set_lo(cpu, CX, 0x00);
+				// Get software version, mouse type, IRQ (CuteMouse 1.9 reports MS 7.05)
+				set16(cpu, BX, INT33_CTM_MS_VERSION);
+				set_hi(cpu, CX, 0x04); // PS/2
+				set_lo(cpu, CX, 0x00); // IRQ 0 (PS/2)
+			}
+			0x0026 => {
+				// Get maximum virtual coordinates
+				set16(cpu, BX, if self.mouse.disabled { 1 } else { 0 });
+				set16(cpu, CX, self.mouse.max_x as u16);
+				set16(cpu, DX, self.mouse.max_y as u16);
+			}
+			0x0027 => {
+				// Get screen/cursor masks and mickey counters
+				let mx = self.mouse.mickey_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16;
+				let my = self.mouse.mickey_y.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16;
+				set16(cpu, AX, self.mouse.start_scan);
+				set16(cpu, BX, self.mouse.end_scan);
+				set16(cpu, CX, mx);
+				set16(cpu, DX, my);
+				self.mouse.mickey_x = 0;
+				self.mouse.mickey_y = 0;
+			}
+			0x002A => {
+				// Get cursor hot spot
+				let hide_cnt = if self.mouse.cursor_visible >= 0 {
+					0u16
+				} else {
+					(-self.mouse.cursor_visible) as u16
+				};
+				set16(cpu, AX, hide_cnt);
+				set16(cpu, BX, self.mouse.hotspot_x as u16);
+				set16(cpu, CX, self.mouse.hotspot_y as u16);
+				set16(cpu, DX, 0x0004); // PS/2
+			}
+			0x0031 => {
+				// Get current minimum/maximum virtual coordinates
+				set16(cpu, AX, self.mouse.min_x as u16);
+				set16(cpu, BX, self.mouse.min_y as u16);
+				set16(cpu, CX, self.mouse.max_x as u16);
+				set16(cpu, DX, self.mouse.max_y as u16);
+			}
+			0x0032 => {
+				// Get supported advanced functions flag
+				set16(cpu, AX, INT33_ADVANCED_FUNCS_MASK);
+				set16(cpu, BX, 0);
+				set16(cpu, CX, 0);
+				set16(cpu, DX, 0);
 			}
 			_ => {}
 		}
@@ -2441,5 +2848,69 @@ mod tests {
 			let (numpad_enh, _) = call_int16(&mut m, 0x10);
 			assert_eq!(numpad_enh, (sc as u16) << 8);
 		}
+	}
+
+	#[test]
+	fn int33_cutemouse_19_extensions() {
+		let mut m = make_test_machine();
+		m.board.hw.vga.set_mode(&mut m.board.hw.ram, 0x03);
+		call_int33(&mut m, 0x0000, 0, 0, 0);
+
+		// WheelAPI check AX=0x0011 -> AX='WM' (0x574D), CX capability bit 0
+		let (ax, bx, cx, _) = call_int33(&mut m, 0x0011, 0, 0, 0);
+		assert_eq!(ax, 0x574D);
+		assert_eq!(bx, 0x0000);
+		assert_eq!(cx, INT33_WHEEL_API_CAPS);
+
+		// Wheel counter in BH on AX=0x0003 and cleared after read
+		m.board.bios.add_wheel_delta(5);
+		let (_, bx, _, _) = call_int33(&mut m, 0x0003, 0, 0, 0);
+		assert_eq!((bx >> 8) as i8, 5);
+		let (_, bx2, _, _) = call_int33(&mut m, 0x0003, 0, 0, 0);
+		assert_eq!((bx2 >> 8) as i8, 0);
+
+		// Wheel counter in BH on AX=0x0005 and AX=0x0006
+		m.board.bios.add_wheel_delta(-3);
+		let (_, bx_p, _, _) = call_int33(&mut m, 0x0005, 0, 0, 0);
+		assert_eq!((bx_p >> 8) as i8, -3);
+		m.board.bios.add_wheel_delta(2);
+		let (_, bx_r, _, _) = call_int33(&mut m, 0x0006, 0, 0, 0);
+		assert_eq!((bx_r >> 8) as i8, 2);
+
+		// Mickey ratio (0x000F), double-speed threshold (0x0013), sensitivity (0x001B)
+		call_int33(&mut m, 0x000F, 0, 12, 24);
+		call_int33(&mut m, 0x0013, 0, 0, 40);
+		let (_, sx, sy, ds) = call_int33(&mut m, 0x001B, 0, 0, 0);
+		assert_eq!((sx, sy, ds), (12, 24, 40));
+
+		// State save/restore (0x0015 / 0x0016 / 0x0017) using guest RAM at ES:DX = 0x1000:0x0000
+		call_int33(&mut m, 0x0004, 0, 123, 77);
+		let (_, sz, _, _) = call_int33(&mut m, 0x0015, 0, 0, 0);
+		assert_eq!(sz as usize, INT33_SAVE_STATE_SIZE);
+		m.cpu.load_segment(&mut m.board.hw, ES, 0x1000);
+		call_int33(&mut m, 0x0016, sz, 0, 0x0000);
+
+		// Disable (0x001F), soft reset (0x0021 keeps disabled), enable (0x0020)
+		let (d_ax, _, _, _) = call_int33(&mut m, 0x001F, 0, 0, 0);
+		assert_eq!(d_ax, 0x001F);
+		assert!(m.board.bios.mouse.disabled);
+		let (sr_ax, _, _, _) = call_int33(&mut m, 0x0021, 0, 0, 0);
+		assert_eq!(sr_ax, 0xFFFF);
+		assert!(m.board.bios.mouse.disabled);
+		let (e_ax, _, _, _) = call_int33(&mut m, 0x0020, 0, 0, 0);
+		assert_eq!(e_ax, 0x0020);
+		assert!(!m.board.bios.mouse.disabled);
+
+		// Restore state from ES:DX
+		m.cpu.load_segment(&mut m.board.hw, ES, 0x1000);
+		call_int33(&mut m, 0x0017, sz, 0, 0x0000);
+		assert_eq!((m.board.bios.mouse.x, m.board.bios.mouse.y), (123, 77));
+		assert_eq!((m.board.bios.mouse.mickey8_x, m.board.bios.mouse.mickey8_y, m.board.bios.mouse.double_speed), (12, 24, 40));
+
+		// Driver info AX=0x0024 -> CuteMouse 1.9 reported MS 7.05, PS/2, IRQ 0
+		let (_, ver, info_cx, _) = call_int33(&mut m, 0x0024, 0, 0, 0);
+		assert_eq!(ver, 0x0705);
+		assert_eq!(info_cx, 0x0400);
+		assert_eq!(call_int33(&mut m, 0x0032, 0, 0, 0).0, INT33_ADVANCED_FUNCS_MASK);
 	}
 }

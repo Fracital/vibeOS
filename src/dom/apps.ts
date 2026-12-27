@@ -3723,14 +3723,14 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			name: 'Windows 7 Snipping Tool',
 			genericName: 'Screenshot Tool',
 			comment: 'Windows 7 inbox Snipping Tool (SnippingTool.exe)',
-			icon: winRealIcon('win7/mspaint.png'),
+			icon: winRealIcon('apps/win7-snippingtool.png'),
 			categories: ['Wine', 'Utility'],
 			keywords: ['windows', 'win7', 'windows 7', 'snipping', 'snippingtool', 'screenshot'],
 			launch: (args) =>
 				openProfileWin32App(api, 'snippingtool', 'win7', args, {
 					id: 'win7-snippingtool',
 					title: 'Snipping Tool',
-					icon: winRealIcon('win7/mspaint.png'),
+					icon: winRealIcon('apps/win7-snippingtool.png'),
 				}),
 		},
 		{

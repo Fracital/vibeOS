@@ -54,6 +54,31 @@ static int file_exists(const char *path) {
     return (a != INVALID_FILE_ATTRIBUTES) && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static void remove_file_if_exists(const char *path) {
+    if (path && path[0] && file_exists(path)) {
+        SetFileAttributesA(path, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileA(path);
+    }
+}
+
+static int s_contains_i(const char *haystack, const char *needle) {
+    int nlen = s_len(needle);
+    if (!haystack || !needle || nlen == 0) return 0;
+    for (int i = 0; haystack[i]; i++) {
+        int j = 0;
+        while (j < nlen && haystack[i + j]) {
+            char a = haystack[i + j];
+            char b = needle[j];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a != b) break;
+            j++;
+        }
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
 static int dir_exists(const char *path) {
     DWORD a = GetFileAttributesA(path);
     return (a != INVALID_FILE_ATTRIBUTES) && ((a & FILE_ATTRIBUTE_DIRECTORY) != 0);
@@ -122,20 +147,31 @@ static int save_shortcut(const char *lnkPath, const char *target, const char *ar
     psl->lpVtbl->SetDescription(psl, desc ? desc : "");
     if (iconPath && *iconPath) {
         psl->lpVtbl->SetIconLocation(psl, iconPath, iconIdx);
+    } else if (dir_exists(target)) {
+        const char *sh32 = file_exists("C:\\WINDOWS\\system32\\shell32.dll")
+            ? "C:\\WINDOWS\\system32\\shell32.dll"
+            : (file_exists("C:\\WINNT\\system32\\shell32.dll")
+                ? "C:\\WINNT\\system32\\shell32.dll"
+                : NULL);
+        if (sh32) psl->lpVtbl->SetIconLocation(psl, sh32, 3);
     } else {
         psl->lpVtbl->SetIconLocation(psl, target, 0);
     }
 
-    /* Set working directory to target's parent directory */
+    /* Set working directory to target (if dir) or target's parent directory */
     char wdir[MAX_PATH];
     s_copy(wdir, sizeof(wdir), target);
-    int tslash = -1;
-    for (int i = 0; wdir[i]; i++) {
-        if (wdir[i] == '\\') tslash = i;
-    }
-    if (tslash > 2) {
-        wdir[tslash] = '\0';
+    if (dir_exists(target)) {
         psl->lpVtbl->SetWorkingDirectory(psl, wdir);
+    } else {
+        int tslash = -1;
+        for (int i = 0; wdir[i]; i++) {
+            if (wdir[i] == '\\') tslash = i;
+        }
+        if (tslash > 2) {
+            wdir[tslash] = '\0';
+            psl->lpVtbl->SetWorkingDirectory(psl, wdir);
+        }
     }
 
     IPersistFile *ppf = NULL;
@@ -152,43 +188,72 @@ static int save_shortcut(const char *lnkPath, const char *target, const char *ar
     return ok;
 }
 
+#define MAX_SEEN_DESK 64
+static char g_seenDeskNames[MAX_SEEN_DESK][MAX_PATH];
+static int g_seenDeskCount = 0;
+
+static int desk_name_seen(const char *name) {
+    if (!name || !name[0]) return 1;
+    for (int i = 0; i < g_seenDeskCount; i++) {
+        if (lstrcmpiA(g_seenDeskNames[i], name) == 0) return 1;
+    }
+    if (g_seenDeskCount < MAX_SEEN_DESK) {
+        s_copy(g_seenDeskNames[g_seenDeskCount], MAX_PATH, name);
+        g_seenDeskCount++;
+    }
+    return 0;
+}
+
 static void upsert_desktop_shortcut(const char *userDesk, const char *commDesk, const char *preferDesk,
                                     const char *name, const char *target, const char *args, const char *icon) {
+    if (!name || !name[0] || !target || !target[0]) return;
+    if (desk_name_seen(name)) return;
+
     char pUser[MAX_PATH], pComm[MAX_PATH], pPref[MAX_PATH];
     pUser[0] = pComm[0] = pPref[0] = '\0';
 
-    if (userDesk[0]) {
+    if (userDesk && userDesk[0]) {
         s_copy(pUser, sizeof(pUser), userDesk);
         s_cat(pUser, sizeof(pUser), "\\");
         s_cat(pUser, sizeof(pUser), name);
         s_cat(pUser, sizeof(pUser), ".lnk");
     }
-    if (commDesk[0]) {
+    if (commDesk && commDesk[0]) {
         s_copy(pComm, sizeof(pComm), commDesk);
         s_cat(pComm, sizeof(pComm), "\\");
         s_cat(pComm, sizeof(pComm), name);
         s_cat(pComm, sizeof(pComm), ".lnk");
     }
-    s_copy(pPref, sizeof(pPref), preferDesk);
-    s_cat(pPref, sizeof(pPref), "\\");
-    s_cat(pPref, sizeof(pPref), name);
-    s_cat(pPref, sizeof(pPref), ".lnk");
+    if (preferDesk && preferDesk[0]) {
+        s_copy(pPref, sizeof(pPref), preferDesk);
+        s_cat(pPref, sizeof(pPref), "\\");
+        s_cat(pPref, sizeof(pPref), name);
+        s_cat(pPref, sizeof(pPref), ".lnk");
+    }
 
-    int wrote = 0;
-    if (pUser[0] && file_exists(pUser)) {
-        if (save_shortcut(pUser, target, args, name, icon, 0)) wrote = 1;
+    /* Windows Explorer merges user and common Desktop directories. Write a
+     * single canonical .lnk and remove any duplicate in the other folder. */
+    const char *first = pPref[0] ? pPref : (pComm[0] ? pComm : pUser);
+    const char *second = NULL;
+    if (pUser[0] && lstrcmpiA(pUser, first) != 0) second = pUser;
+    else if (pComm[0] && lstrcmpiA(pComm, first) != 0) second = pComm;
+
+    const char *kept = NULL;
+    if (first && first[0] && save_shortcut(first, target, args, name, icon, 0)) {
+        kept = first;
+    } else if (second && second[0] && save_shortcut(second, target, args, name, icon, 0)) {
+        kept = second;
     }
-    if (pComm[0] && file_exists(pComm)) {
-        if (save_shortcut(pComm, target, args, name, icon, 0)) wrote = 1;
-    }
-    if (!wrote) {
-        save_shortcut(pPref, target, args, name, icon, 0);
+
+    if (kept) {
+        if (pUser[0] && lstrcmpiA(pUser, kept) != 0) remove_file_if_exists(pUser);
+        if (pComm[0] && lstrcmpiA(pComm, kept) != 0) remove_file_if_exists(pComm);
     }
 }
 
 static void upsert_prog_shortcut(const char *progsDir, const char *subFolder,
                                  const char *name, const char *target, const char *args, const char *icon) {
-    if (!progsDir[0]) return;
+    if (!progsDir || !progsDir[0] || !target || !target[0]) return;
     char lnk[MAX_PATH];
     s_copy(lnk, sizeof(lnk), progsDir);
     if (subFolder && *subFolder) {
@@ -199,6 +264,76 @@ static void upsert_prog_shortcut(const char *progsDir, const char *subFolder,
     s_cat(lnk, sizeof(lnk), name);
     s_cat(lnk, sizeof(lnk), ".lnk");
     save_shortcut(lnk, target, args, name, icon, 0);
+}
+
+static void strip_exe_ext(const char *fname, char *out, int cap) {
+    s_copy(out, cap, fname);
+    int n = s_len(out);
+    if (n > 4 && lstrcmpiA(out + n - 4, ".exe") == 0) {
+        out[n - 4] = '\0';
+    }
+}
+
+static void stage_cross_edition_folders(const char *prefProgs) {
+    static const struct {
+        const char *dirName;
+        const char *label;
+    } EDITIONS[] = {
+        { "Win31",  "Windows 3.1" },
+        { "Win95",  "Windows 95" },
+        { "Win98",  "Windows 98" },
+        { "WinNT4", "Windows NT 4.0" },
+        { "Win2k",  "Windows 2000" },
+        { "WinXP",  "Windows XP" },
+        { NULL, NULL }
+    };
+
+    ensure_dir_tree("C:\\WindowsApps");
+
+    for (int i = 0; EDITIONS[i].dirName; i++) {
+        char edDir[MAX_PATH];
+        s_copy(edDir, sizeof(edDir), "C:\\WindowsApps\\");
+        s_cat(edDir, sizeof(edDir), EDITIONS[i].dirName);
+        ensure_dir_tree(edDir);
+
+        if (!prefProgs || !prefProgs[0]) continue;
+
+        char subMenu[MAX_PATH];
+        s_copy(subMenu, sizeof(subMenu), "Windows Apps\\");
+        s_cat(subMenu, sizeof(subMenu), EDITIONS[i].label);
+
+        char fullMenuDir[MAX_PATH];
+        s_copy(fullMenuDir, sizeof(fullMenuDir), prefProgs);
+        s_cat(fullMenuDir, sizeof(fullMenuDir), "\\");
+        s_cat(fullMenuDir, sizeof(fullMenuDir), subMenu);
+        ensure_dir_tree(fullMenuDir);
+
+        char browseName[MAX_PATH];
+        s_copy(browseName, sizeof(browseName), "Browse ");
+        s_cat(browseName, sizeof(browseName), EDITIONS[i].label);
+        s_cat(browseName, sizeof(browseName), " Apps");
+        upsert_prog_shortcut(prefProgs, subMenu, browseName, edDir, "", NULL);
+
+        char pattern[MAX_PATH];
+        s_copy(pattern, sizeof(pattern), edDir);
+        s_cat(pattern, sizeof(pattern), "\\*.exe");
+
+        WIN32_FIND_DATAA fd;
+        HANDLE hFind = FindFirstFileA(pattern, &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                char exePath[MAX_PATH];
+                char appName[MAX_PATH];
+                s_copy(exePath, sizeof(exePath), edDir);
+                s_cat(exePath, sizeof(exePath), "\\");
+                s_cat(exePath, sizeof(exePath), fd.cFileName);
+                strip_exe_ext(fd.cFileName, appName, sizeof(appName));
+                upsert_prog_shortcut(prefProgs, subMenu, appName, exePath, "", exePath);
+            } while (FindNextFileA(hFind, &fd));
+            FindClose(hFind);
+        }
+    }
 }
 
 typedef BOOL (WINAPI *PFN_SHGetSpecialFolderPathA)(HWND, LPSTR, int, BOOL);
@@ -225,7 +360,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
     const char *candidates[2] = { selfPath, NULL };
     char argPath[MAX_PATH];
     argPath[0] = '\0';
-    if (lpCmdLine && *lpCmdLine) {
+    int shortcutsOnly = s_contains_i(lpCmdLine, "--shortcuts-only");
+    if (lpCmdLine && *lpCmdLine && !shortcutsOnly) {
         const char *p = lpCmdLine;
         while (*p == ' ') p++;
         int i = 0;
@@ -285,7 +421,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         CloseHandle(hf);
     }
 
-    if (entryCount == 0) {
+    if (entryCount == 0 && !shortcutsOnly) {
         CoUninitialize();
         return 1;
     }
@@ -426,12 +562,24 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
     int ai, ei;
 
     if (prefDesk && prefDesk[0]) {
-        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
-        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Claude",            claudeTgt, claudeArgs, clIco);
-        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Antigravity",       agTgt,     agArgs,     agIco);
-        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "VS Code",           vsTgt,     vsArgs,     vsIco);
-        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "SkiFree",           "C:\\VIBEOS\\skifree.exe",           "", "C:\\VIBEOS\\skifree.exe");
-        upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Internet Explorer", ieTarget,                            "", ieTarget);
+        if (file_exists("C:\\VIBEOS\\supermium_classic.exe")) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Supermium", "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
+        }
+        if (file_exists(claudeTgt)) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Claude", claudeTgt, claudeArgs, clIco);
+        }
+        if (file_exists(agTgt)) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Antigravity", agTgt, agArgs, agIco);
+        }
+        if (file_exists(vsTgt)) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "VS Code", vsTgt, vsArgs, vsIco);
+        }
+        if (file_exists("C:\\VIBEOS\\skifree.exe")) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "SkiFree", "C:\\VIBEOS\\skifree.exe", "", "C:\\VIBEOS\\skifree.exe");
+        }
+        if (file_exists(ieTarget)) {
+            upsert_desktop_shortcut(userDesk, commDesk, prefDesk, "Internet Explorer", ieTarget, "", ieTarget);
+        }
 
         for (ai = 0; winApps[ai][0]; ai++) {
             if (file_exists(winApps[ai][1])) {
@@ -463,19 +611,31 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         }
     }
 
+    /* Stage C:\WindowsApps\{Win31,Win95,Win98,WinNT4,Win2k,WinXP}\ and matching
+     * Start Menu "Windows Apps\<Edition>" subfolders without adding duplicate desktop icons. */
+    stage_cross_edition_folders(prefProgs);
+
     if (prefProgs && prefProgs[0]) {
-        upsert_prog_shortcut(prefProgs, NULL,                            "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
-        upsert_prog_shortcut(prefProgs, NULL,                            "Claude",            claudeTgt, claudeArgs, clIco);
+        if (file_exists("C:\\VIBEOS\\supermium_classic.exe")) {
+            upsert_prog_shortcut(prefProgs, NULL,                        "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
+            upsert_prog_shortcut(prefProgs, "Internet & Communications", "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
+        }
+        if (file_exists(claudeTgt)) {
+            upsert_prog_shortcut(prefProgs, NULL,                        "Claude",            claudeTgt, claudeArgs, clIco);
+            upsert_prog_shortcut(prefProgs, "Development & System",      "Claude",            claudeTgt, claudeArgs, clIco);
+        }
         if (agTgt == elecHost) {
             upsert_prog_shortcut(prefProgs, NULL,                        "Antigravity",       agTgt,     agArgs,     agIco);
         }
         if (vsTgt == elecHost) {
             upsert_prog_shortcut(prefProgs, NULL,                        "VS Code",           vsTgt,     vsArgs,     vsIco);
         }
-        upsert_prog_shortcut(prefProgs, NULL,                            "Internet Explorer", ieTarget,                            "", ieTarget);
-        upsert_prog_shortcut(prefProgs, "Games",                         "SkiFree",           "C:\\VIBEOS\\skifree.exe",           "", "C:\\VIBEOS\\skifree.exe");
-        upsert_prog_shortcut(prefProgs, "Internet & Communications",     "Supermium",         "C:\\VIBEOS\\supermium_classic.exe", "", smIco);
-        upsert_prog_shortcut(prefProgs, "Development & System",          "Claude",            claudeTgt, claudeArgs, clIco);
+        if (file_exists(ieTarget)) {
+            upsert_prog_shortcut(prefProgs, NULL,                        "Internet Explorer", ieTarget,  "", ieTarget);
+        }
+        if (file_exists("C:\\VIBEOS\\skifree.exe")) {
+            upsert_prog_shortcut(prefProgs, "Games",                     "SkiFree",           "C:\\VIBEOS\\skifree.exe", "", "C:\\VIBEOS\\skifree.exe");
+        }
         if (file_exists("C:\\WINDOWS\\system32\\notepad.exe"))
             upsert_prog_shortcut(prefProgs, "Accessories",               "Notepad",           "C:\\WINDOWS\\system32\\notepad.exe", "", "C:\\WINDOWS\\system32\\notepad.exe");
         if (file_exists("C:\\WINDOWS\\system32\\mspaint.exe"))
@@ -486,6 +646,26 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
             upsert_prog_shortcut(prefProgs, "Accessories",               "Command Prompt",    "C:\\WINDOWS\\system32\\cmd.exe",     "", "C:\\WINDOWS\\system32\\cmd.exe");
         if (file_exists("C:\\WINDOWS\\system32\\taskmgr.exe"))
             upsert_prog_shortcut(prefProgs, "Development & System",      "Task Manager",      "C:\\WINDOWS\\system32\\taskmgr.exe", "", "C:\\WINDOWS\\system32\\taskmgr.exe");
+        if (file_exists("C:\\WINDOWS\\regedit.exe"))
+            upsert_prog_shortcut(prefProgs, "Development & System",      "Registry Editor",   "C:\\WINDOWS\\regedit.exe", "", "C:\\WINDOWS\\regedit.exe");
+        if (file_exists("C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe"))
+            upsert_prog_shortcut(prefProgs, "Accessories",               "WordPad",           "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe", "", "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe");
+        if (file_exists("C:\\Program Files\\Windows Media Player\\wmplayer.exe"))
+            upsert_prog_shortcut(prefProgs, "Accessories",               "Windows Media Player", "C:\\Program Files\\Windows Media Player\\wmplayer.exe", "", "C:\\Program Files\\Windows Media Player\\wmplayer.exe");
+        if (file_exists("C:\\Program Files\\Movie Maker\\moviemk.exe"))
+            upsert_prog_shortcut(prefProgs, "Accessories",               "Movie Maker",       "C:\\Program Files\\Movie Maker\\moviemk.exe", "", "C:\\Program Files\\Movie Maker\\moviemk.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\sol.exe"))
+            upsert_prog_shortcut(prefProgs, "Games",                     "Solitaire",         "C:\\WINDOWS\\system32\\sol.exe", "", "C:\\WINDOWS\\system32\\sol.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\winmine.exe"))
+            upsert_prog_shortcut(prefProgs, "Games",                     "Minesweeper",       "C:\\WINDOWS\\system32\\winmine.exe", "", "C:\\WINDOWS\\system32\\winmine.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\freecell.exe"))
+            upsert_prog_shortcut(prefProgs, "Games",                     "FreeCell",          "C:\\WINDOWS\\system32\\freecell.exe", "", "C:\\WINDOWS\\system32\\freecell.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\spider.exe"))
+            upsert_prog_shortcut(prefProgs, "Games",                     "Spider Solitaire",  "C:\\WINDOWS\\system32\\spider.exe", "", "C:\\WINDOWS\\system32\\spider.exe");
+        if (file_exists("C:\\WINDOWS\\system32\\mshearts.exe"))
+            upsert_prog_shortcut(prefProgs, "Games",                     "Hearts",            "C:\\WINDOWS\\system32\\mshearts.exe", "", "C:\\WINDOWS\\system32\\mshearts.exe");
+        if (file_exists("C:\\Program Files\\Windows NT\\Pinball\\pinball.exe"))
+            upsert_prog_shortcut(prefProgs, "Games",                     "Pinball",           "C:\\Program Files\\Windows NT\\Pinball\\pinball.exe", "", "C:\\Program Files\\Windows NT\\Pinball\\pinball.exe");
     }
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);

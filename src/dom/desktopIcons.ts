@@ -843,8 +843,26 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 				if (disposed || requested !== generation) return;
 				const showHome = xfconf.getProperty('xfdesktop', '/desktop-icons/show-home');
 				const buildEntriesWithHome = (fileEntries: DesktopIconEntry[]): DesktopIconEntry[] => {
-					const sorted = fileEntries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-					if (!showHome || sorted.some((item) => item.name === 'Home')) return sorted;
+					const sorted = fileEntries.sort((a, b) => {
+						const aPinned = placements[a.name] ? 0 : 1;
+						const bPinned = placements[b.name] ? 0 : 1;
+						if (aPinned !== bPinned) return aPinned - bPinned;
+						return a.name.localeCompare(b.name, undefined, { numeric: true });
+					});
+					const seenDesktopApps = new Set<string>();
+					const deduped = sorted.filter((entry) => {
+						const de = entry.desktopEntry;
+						if (!de || entry.directory) return true;
+						const target = (de.type === 'Link' ? de.url : de.exec).trim().toLowerCase().replace(/\s+/g, ' ');
+						const label = de.name.trim().toLowerCase();
+						if (!label || !target) return true;
+						const key = `${de.type.toLowerCase()}|${label}|${target}`;
+						if (seenDesktopApps.has(key)) return false;
+						seenDesktopApps.add(key);
+						return true;
+					});
+					deduped.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+					if (!showHome || deduped.some((item) => item.name === 'Home')) return deduped;
 					return [
 						{
 							name: 'Home',
@@ -854,7 +872,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 							modified: 0,
 							isHome: true,
 						},
-						...sorted,
+						...deduped,
 					];
 				};
 				if (!(await kernel.fs.exists(desktopDirectory))) {

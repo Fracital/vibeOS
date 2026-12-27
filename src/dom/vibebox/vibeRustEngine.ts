@@ -1901,6 +1901,14 @@ export class VibeRustSession implements VmSession {
 			this.buttons = 0;
 			if (live()) this.send({ type: 'mouseButton', buttons: 0 });
 		};
+		const onWindowPointerUp = (ev: PointerEvent): void => {
+			if (this.buttons === 0 || ev.target === canvas) return;
+			if (isInsideInVmOverlay(ev.target)) {
+				releaseButtons();
+				return;
+			}
+			onButtons(ev);
+		};
 		const releaseOnBlur = (): void => {
 			releaseButtons();
 			this.releaseAllHeldKeys();
@@ -1981,6 +1989,7 @@ export class VibeRustSession implements VmSession {
 		};
 		document.addEventListener('mousemove', sendLockedMove);
 		document.addEventListener('pointerlockchange', onPointerLockChange);
+		window.addEventListener('pointerup', onWindowPointerUp);
 		window.addEventListener('blur', releaseOnBlur);
 		window.addEventListener('resize', invalidateCanvasRect, { passive: true });
 		window.addEventListener('scroll', invalidateCanvasRect, { passive: true, capture: true });
@@ -2011,6 +2020,7 @@ export class VibeRustSession implements VmSession {
 			}
 			document.removeEventListener('mousemove', sendLockedMove);
 			document.removeEventListener('pointerlockchange', onPointerLockChange);
+			window.removeEventListener('pointerup', onWindowPointerUp);
 			window.removeEventListener('blur', releaseOnBlur);
 			window.removeEventListener('resize', invalidateCanvasRect);
 			window.removeEventListener('scroll', invalidateCanvasRect, true);

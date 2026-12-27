@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+	GuestResizeLoopGuard,
+	GUEST_RESIZE_AUTO_COOLDOWN_MS,
+	GUEST_RESIZE_MAX_AUTO_PER_WINDOW,
+	GUEST_RESIZE_TARGET_BACKOFF_MS,
 	computeAlignedLaunchBounds,
 	computeClampedWindowBounds,
 	computeGuestAutoResizeTarget,
@@ -448,4 +452,53 @@ test('WinXP dynamic launch opens at exact 1280x720 when chrome-padded boot box f
 	// Regression: never force 'fixed' while a resize is in flight or ping-pong on fallback modes.
 	assert.doesNotMatch(src, /holdingPendingGuestResize/);
 	assert.match(src, /aligned\.width !== lastGuestResizeW \|\| aligned\.height !== lastGuestResizeH/);
+});
+
+test('GuestResizeLoopGuard stops win31 1096x618 <-> 1024x768 ping-pong loop and preserves aspect lock', async () => {
+	const guard = new GuestResizeLoopGuard();
+
+	// 1. Initial automatic request for 1096x618 is allowed.
+	assert.equal(guard.canAutoRequest(1096, 618, 1000), true);
+	guard.recordRequest(1096, 618, 1000, false);
+
+	// 2. Guest adopts 1096x618 -> not a revert.
+	assert.equal(guard.matchesTarget(1096, 618, 1096, 618), true);
+	assert.equal(guard.matchesTarget(1024, 768, 1096, 618), false);
+	assert.equal(guard.recordGuestSize(1096, 618, 1200), false);
+
+	// 3. Guest snaps back to 1024x768 -> detected as revert and target is blocked for backoff window.
+	assert.equal(guard.recordGuestSize(1024, 768, 1400), true);
+	assert.equal(guard.isBlocked(1096, 618, 1400), true);
+	assert.equal(guard.canAutoRequest(1096, 618, 1400), false);
+	assert.equal(guard.canAutoRequest(1096, 618, 1400 + GUEST_RESIZE_AUTO_COOLDOWN_MS + 100), false);
+	assert.equal(guard.canAutoRequest(1096, 618, 1400 + GUEST_RESIZE_TARGET_BACKOFF_MS - 10), false);
+
+	// 4. Rolling window caps automatic requests across different targets too.
+	guard.reset();
+	assert.equal(GUEST_RESIZE_MAX_AUTO_PER_WINDOW, 2);
+	assert.equal(guard.canAutoRequest(1096, 618, 1000), true);
+	guard.recordRequest(1096, 618, 1000, false);
+	assert.equal(guard.canAutoRequest(1024, 768, 1000 + GUEST_RESIZE_AUTO_COOLDOWN_MS + 1), true);
+	guard.recordRequest(1024, 768, 1000 + GUEST_RESIZE_AUTO_COOLDOWN_MS + 1, false);
+	assert.equal(guard.canAutoRequest(1280, 720, 1000 + GUEST_RESIZE_AUTO_COOLDOWN_MS * 2 + 2), false);
+
+	// 5. Explicit user action resets guard so Fit Guest Display still works immediately.
+	guard.reset();
+	assert.equal(guard.canAutoRequest(1096, 618, 5000), true);
+
+	// 6. Aspect ratio stays locked when fitting 1024x768 inside 1096x618 viewport.
+	const fit = computeGuestCanvasFit(1096, 618, 1024, 768, 'fit');
+	assert.equal(fit.objectFit, 'contain');
+	assert.equal(fit.cssHeight, 618);
+	assert.equal(fit.cssWidth, 824);
+	assert.ok(Math.abs(fit.cssWidth / fit.cssHeight - 1024 / 768) < 0.01);
+
+	// 7. runtime.ts must never clear lastGuestResizeW/H or force immediate=true in keepBootTarget.
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	assert.match(src, /const revertedFromTarget =[\s\S]*?guestResizeGuard\.recordGuestSize\(native\.width, native\.height, now\);/);
+	assert.match(src, /const matchedTarget = guestResizeGuard\.matchesTarget\(/);
+	assert.match(src, /if \(keepBootTarget && launchAlignedTarget\) \{[\s\S]*?!revertedFromTarget &&[\s\S]*?guestResizeGuard\.canAutoRequest\(launchAlignedTarget\.width, launchAlignedTarget\.height, now\)/);
+	assert.doesNotMatch(src, /if \(keepBootTarget && launchAlignedTarget\) \{[\s\S]{0,200}lastGuestResizeW = 0;/);
+	assert.doesNotMatch(src, /scheduleGuestResizeHint\(launchAlignedTarget\.width, launchAlignedTarget\.height, true\);/);
 });
