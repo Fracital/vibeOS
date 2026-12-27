@@ -184,17 +184,10 @@ export function evalDevToolsJs(
 	}
 }
 
-const DEFAULT_FAVORITES: EdgeFavorite[] = [
-	{ id: 'fav-bing', title: 'Microsoft Bing', url: 'https://www.bing.com/?FORM=Z9FD1', createdAt: Date.now() - 86400000 },
-	{ id: 'fav-wiki', title: 'Microsoft Edge - Wikipedia', url: 'https://en.wikipedia.org/wiki/Microsoft_Edge', createdAt: Date.now() - 72000000 },
-	{ id: 'fav-example', title: 'Example Domain', url: 'https://example.com/', createdAt: Date.now() - 36000000 },
-	{ id: 'fav-pdf', title: 'dummy.pdf (Sample PDF)', url: 'edge://pdf/dummy.pdf', createdAt: Date.now() - 18000000 },
-];
-
 export class VibeEdgeEngineBridge {
 	private wasmExports: VibeEdgeWasmExports | null = null;
 	private wasmLoaded = false;
-	private wasmStatusText = 'TS state mirror (vibe-edge.wasm standby)';
+	private wasmStatusText = 'Loading vibe-edge.wasm...';
 	private state: EdgeEngineSnapshot;
 	private tsTabToRustGuid = new Map<number, string>();
 	private pendingTabs: Array<{ id: number; url: string }> = [];
@@ -215,32 +208,10 @@ export class VibeEdgeEngineBridge {
 			zoomPct: 100,
 			activeTabId: 0,
 			tabs: [],
-			favorites: [...DEFAULT_FAVORITES],
+			favorites: [],
 			readingList: [],
-			history: [
-				{
-					id: 'hist-init-1',
-					title: 'Search - Microsoft Bing',
-					url: 'https://www.bing.com/?FORM=Z9FD1',
-					visitedAt: Date.now() - 600000,
-				},
-				{
-					id: 'hist-init-2',
-					title: 'Microsoft Edge - Wikipedia',
-					url: 'https://en.wikipedia.org/wiki/Microsoft_Edge',
-					visitedAt: Date.now() - 90000000,
-				},
-			],
-			downloads: [
-				{
-					id: 'dl-1',
-					fileName: 'dummy.pdf',
-					url: 'edge://pdf/dummy.pdf',
-					bytes: 13264,
-					status: 'Completed',
-					timestamp: Date.now() - 300000,
-				},
-			],
+			history: [],
+			downloads: [],
 			asideGroups: [],
 			devtoolsOpen: false,
 			devtoolsDock: 'bottom',
@@ -501,10 +472,12 @@ export class VibeEdgeEngineBridge {
 					this.applyRustSnapshot(initialSnap);
 				}
 			}
-		} catch {
-			// Fallback to the identical TypeScript state mirror when vibe-edge.wasm is not built yet.
+		} catch (err) {
 			this.wasmLoaded = false;
-			this.wasmStatusText = 'TS state mirror (vibe-edge.wasm standby)';
+			const msg = err instanceof Error ? err.message : String(err);
+			this.wasmStatusText = `vibe-edge.wasm error: ${msg}`;
+			console.error(`[vibe-edge] failed to load /vibedos-wasm/vibe-edge.wasm: ${msg}`);
+			throw err;
 		}
 	}
 
