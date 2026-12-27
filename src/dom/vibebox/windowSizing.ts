@@ -671,11 +671,12 @@ export function shouldSyncOuterWindowOnGuestResize(input: {
 	maximized: boolean;
 	fullscreen: boolean;
 	seamless: boolean;
+	targetRejected?: boolean;
 }): boolean {
 	if (input.maximized || input.fullscreen || input.seamless || input.userResizedWindow) {
 		return false;
 	}
-	if (input.dynamicGuestResize && input.autoResizeGuest) {
+	if (input.dynamicGuestResize && input.autoResizeGuest && !input.targetRejected) {
 		return false;
 	}
 	return true;

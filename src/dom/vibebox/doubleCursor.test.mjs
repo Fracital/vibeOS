@@ -1061,12 +1061,13 @@ test('bottom-chin container cursor continuity keeps guest cursor and pointer act
 	assert.match(bridgeSrc, /'host-cursor': \(msg\) => \{/);
 	assert.match(bridgeSrc, /anchor\.closest<HTMLElement>\('\.vibebox-runtime'\)/);
 
-	// 3. runtime.ts: mirrors cursor onto mainWin.element and forwards bottom-chin pointer events to VibeDosSession.
-	assert.match(runtimeSrc, /setImportantCursor\(mainWin\.element, cur\);/);
+	// 3. runtime.ts: keeps guest cursor off mainWin.element (so menubar/popups keep host cursor)
+	//    while forwarding bottom-chin pointer events to VibeDosSession.
+	assert.doesNotMatch(runtimeSrc, /setImportantCursor\(mainWin\.element, cur\);/);
 	assert.match(runtimeSrc, /const forwardChinPointer = \(ev: PointerEvent, edge: 'move' \| 'down' \| 'up'\): void => \{/);
 	assert.match(runtimeSrc, /mainWin\.element\.addEventListener\('pointermove', onChinPointerMove\);/);
 
-	// 4. RustCursor mirrors onto .vibebox-runtime as well as screen/viewport/central.
+	// 4. RustCursor keeps guest cursor on screen/viewport/central and OFF .vibebox-runtime so menubar keeps host cursor.
 	const { central, viewport, screen, canvas } = makeFakeHierarchy();
 	const runtimeEl = {
 		classes: ['vibebox-runtime'],
@@ -1080,7 +1081,7 @@ test('bottom-chin container cursor continuity keeps guest cursor and pointer act
 	central.parent = runtimeEl;
 	const rc = new RustCursor(() => canvas, false, false, true);
 	rc.refresh();
-	assert.equal(runtimeEl.style.getProperty('cursor')?.value, 'none');
+	assert.equal(central.style.getProperty('cursor')?.value, 'none');
 
 	// 5. Top menubar keeps host default cursor while bottom statusbar chin inherits guest cursor.
 	assert.match(cssSrc, /\.vibebox-runtime-menubar\.vo-gtk-menubar \{[\s\S]*?cursor:\s*var\(--vo-cursor-default, default\) !important;/);

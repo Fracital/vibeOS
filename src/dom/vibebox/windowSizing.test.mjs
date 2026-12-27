@@ -502,3 +502,66 @@ test('GuestResizeLoopGuard stops win31 1096x618 <-> 1024x768 ping-pong loop and 
 	assert.doesNotMatch(src, /if \(keepBootTarget && launchAlignedTarget\) \{[\s\S]{0,200}lastGuestResizeW = 0;/);
 	assert.doesNotMatch(src, /scheduleGuestResizeHint\(launchAlignedTarget\.width, launchAlignedTarget\.height, true\);/);
 });
+
+test('rejected or reverted dynamic guest target snaps outer window to actual guest mode with zero black bars', async () => {
+	// Normal dynamic auto-resize still keeps host outer window steady while mode-set is pending.
+	assert.equal(
+		shouldSyncOuterWindowOnGuestResize({
+			dynamicGuestResize: true,
+			autoResizeGuest: true,
+			userResizedWindow: false,
+			maximized: false,
+			fullscreen: false,
+			seamless: false,
+			targetRejected: false,
+		}),
+		false
+	);
+
+	// When a dynamic guest (e.g. Win3.1) rejects or reverts 1096x618 back to 1024x768 or 864x638,
+	// snap the outer window to the guest's actual size so there are zero black bars and no scale-down.
+	assert.equal(
+		shouldSyncOuterWindowOnGuestResize({
+			dynamicGuestResize: true,
+			autoResizeGuest: true,
+			userResizedWindow: false,
+			maximized: false,
+			fullscreen: false,
+			seamless: false,
+			targetRejected: true,
+		}),
+		true
+	);
+
+	// User-resized, maximized, fullscreen, and seamless windows still stay locked even on rejection.
+	for (const locked of ['userResizedWindow', 'maximized', 'fullscreen', 'seamless']) {
+		assert.equal(
+			shouldSyncOuterWindowOnGuestResize({
+				dynamicGuestResize: true,
+				autoResizeGuest: true,
+				userResizedWindow: locked === 'userResizedWindow',
+				maximized: locked === 'maximized',
+				fullscreen: locked === 'fullscreen',
+				seamless: locked === 'seamless',
+				targetRejected: true,
+			}),
+			false,
+			`${locked} must not auto-snap outer bounds on targetRejected`
+		);
+	}
+
+	// Snapped viewport matches actual guest mode 1:1 (zero letterbox/pillarbox bars).
+	for (const [gw, gh] of [[1096, 618], [1024, 768], [864, 638]]) {
+		const fit = computeGuestCanvasFit(gw, gh, gw, gh, 'fit');
+		assert.equal(fit.scale, 1, `${gw}x${gh} should render 1:1`);
+		assert.equal(fit.cssWidth, gw);
+		assert.equal(fit.cssHeight, gh);
+	}
+
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	assert.match(src, /let targetRejected = revertedFromTarget;/);
+	assert.match(src, /!targetRejected &&\s*launchAlignedTarget !== null/);
+	assert.match(src, /syncWindowToGuest\(true, true, targetRejected\);/);
+	assert.match(src, /snapBoundsToGuestSize\(actual\.width, actual\.height, false, false\);/);
+});

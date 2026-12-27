@@ -2508,7 +2508,9 @@ export function launchVmRuntime(
 				pendingGuestResizeTimer = window.setTimeout(() => {
 					pendingGuestResizeTimer = 0;
 					if (closed || !pendingGuestResize) return;
-					const failedKey = `${pendingGuestResize.targetW}x${pendingGuestResize.targetH}`;
+					const failedTargetW = pendingGuestResize.targetW;
+					const failedTargetH = pendingGuestResize.targetH;
+					const failedKey = `${failedTargetW}x${failedTargetH}`;
 					if (failedGuestResizeKey === failedKey) {
 						failedGuestResizeCount += 1;
 					} else {
@@ -2516,8 +2518,28 @@ export function launchVmRuntime(
 						failedGuestResizeCount = 1;
 					}
 					failedGuestResizeAt = performance.now();
-					guestResizeGuard.recordFailure(pendingGuestResize.targetW, pendingGuestResize.targetH, failedGuestResizeAt);
+					guestResizeGuard.recordFailure(failedTargetW, failedTargetH, failedGuestResizeAt);
 					pendingGuestResize = null;
+					const actual = session.getNativeDisplaySize();
+					if (
+						actual.isGraphical &&
+						!(actual.width === 720 && actual.height === 400) &&
+						!guestResizeGuard.matchesTarget(actual.width, actual.height, failedTargetW, failedTargetH) &&
+						shouldSyncOuterWindowOnGuestResize({
+							dynamicGuestResize,
+							autoResizeGuest,
+							userResizedWindow,
+							maximized: windowHandle.isMaximized(),
+							fullscreen: fullscreenMode,
+							seamless: seamlessMode,
+							targetRejected: true,
+						})
+					) {
+						launchAlignedTarget = { width: actual.width, height: actual.height };
+						lastGuestResizeW = actual.width;
+						lastGuestResizeH = actual.height;
+						snapBoundsToGuestSize(actual.width, actual.height, false, false);
+					}
 					applyDisplayScale(true);
 				}, 6000);
 				session.requestGuestResize?.(targetW, targetH);
@@ -3196,7 +3218,7 @@ export function launchVmRuntime(
 				if (!isAuto) showStatus(`Adjusted window to ${native.width}x${native.height}`);
 			};
 
-			const syncWindowToGuest = (isAuto = true, skipGuestResizeHint = false): void => {
+			const syncWindowToGuest = (isAuto = true, skipGuestResizeHint = false, targetRejected = false): void => {
 				if (closed) return;
 				const shouldSyncOuter = isAuto
 					? shouldSyncOuterWindowOnGuestResize({
@@ -3206,6 +3228,7 @@ export function launchVmRuntime(
 							maximized: windowHandle.isMaximized(),
 							fullscreen: fullscreenMode,
 							seamless: seamlessMode,
+							targetRejected,
 						})
 					: !fullscreenMode && !seamlessMode;
 				if (shouldSyncOuter) {
@@ -6765,6 +6788,7 @@ export function launchVmRuntime(
 								native.isGraphical &&
 								!(native.width === 720 && native.height === 400) &&
 								guestResizeGuard.recordGuestSize(native.width, native.height, now);
+							let targetRejected = revertedFromTarget;
 							if (pendingGuestResize && shouldReportGuestDisplayResize(native, pendingGuestResize)) {
 								const matchedTarget = guestResizeGuard.matchesTarget(
 									native.width,
@@ -6777,6 +6801,7 @@ export function launchVmRuntime(
 									failedGuestResizeCount = 0;
 								} else {
 									guestResizeGuard.recordFailure(pendingGuestResize.targetW, pendingGuestResize.targetH, now);
+									targetRejected = true;
 								}
 								clearPendingGuestResize();
 								showStatus(`Guest display resized to ${native.width}x${native.height}`);
@@ -6797,7 +6822,14 @@ export function launchVmRuntime(
 								failedGuestResizeAt = now;
 								if (failedGuestResizeCount >= 2) {
 									guestResizeGuard.recordFailure(pendingGuestResize.targetW, pendingGuestResize.targetH, now);
+									targetRejected = true;
 								}
+							}
+							if (
+								launchAlignedTarget !== null &&
+								guestResizeGuard.isBlocked(launchAlignedTarget.width, launchAlignedTarget.height, now)
+							) {
+								targetRejected = true;
 							}
 							const syncOuter = shouldSyncOuterWindowOnGuestResize({
 								dynamicGuestResize,
@@ -6806,6 +6838,10 @@ export function launchVmRuntime(
 								maximized: windowHandle.isMaximized(),
 								fullscreen: fullscreenMode,
 								seamless: seamlessMode,
+								targetRejected:
+									targetRejected &&
+									native.isGraphical &&
+									!(native.width === 720 && native.height === 400),
 							});
 							const keepBootTarget =
 								dynamicGuestResize &&
@@ -6813,6 +6849,7 @@ export function launchVmRuntime(
 								!userResizedWindow &&
 								!scaledMode &&
 								!seamlessMode &&
+								!targetRejected &&
 								launchAlignedTarget !== null &&
 								(launchAlignedTarget.width > native.width || launchAlignedTarget.height > native.height);
 							if (keepBootTarget && launchAlignedTarget) {
@@ -6826,7 +6863,12 @@ export function launchVmRuntime(
 									scheduleGuestResizeHint(launchAlignedTarget.width, launchAlignedTarget.height, false);
 								}
 							} else if (syncOuter) {
-								syncWindowToGuest(true, true);
+								if (targetRejected && native.isGraphical && !(native.width === 720 && native.height === 400)) {
+									launchAlignedTarget = { width: native.width, height: native.height };
+									lastGuestResizeW = native.width;
+									lastGuestResizeH = native.height;
+								}
+								syncWindowToGuest(true, true, targetRejected);
 							} else {
 								applyDisplayScale(true);
 								if (
