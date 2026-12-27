@@ -632,8 +632,14 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		o.vext = None;
 	}
 	if !o.engine_explicit && !o.diff && o.jit && std::env::var_os("VIBEBOX_NO_KVM").is_none() && crate::kvm_backend::probe_kvm().available {
-		o.engine = EngineKind::Kvm;
-		println!("[vibebox] auto-selected KVM silicon acceleration (/dev/kvm)");
+		// kvm_engine currently runs 1 vCPU without AP/SMP support, so route multi-CPU presets to Rust.
+		if o.cpus > 1 {
+			o.engine = EngineKind::Rust;
+			println!("[vibebox] auto-selected Rust engine for multi-CPU preset (cpus={}; kvm_engine runs 1 vCPU)", o.cpus);
+		} else {
+			o.engine = EngineKind::Kvm;
+			println!("[vibebox] auto-selected KVM silicon acceleration (/dev/kvm)");
+		}
 	}
 	Ok(o)
 }

@@ -123,6 +123,7 @@ interface NativeWinWasmExports {
 	vibe_alloc(len: number): number;
 	vibe_free(ptr: number, len: number): void;
 	vibe_native_win_create(edition: number, width: number, height: number): number;
+	vibe_native_win_create_from_name?(namePtr: number, nameLen: number, width: number, height: number): number;
 	vibe_native_win_destroy(handle: number): void;
 	vibe_native_win_resize(handle: number, width: number, height: number): number;
 	vibe_native_win_render(handle: number): number;
@@ -199,38 +200,47 @@ interface NativeWinWasmExports {
 	vibe_native_win_restore_snapshot?(handle: number, ptr: number, len: number): number;
 }
 
-export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
-	const text = `${vm.presetKey ?? ''} ${vm.osFamily ?? ''} ${vm.name ?? ''}`.toLowerCase();
-	if (
-		text.includes('win101') ||
-		text.includes('windows 1.') ||
-		text.includes('win203') ||
-		text.includes('windows 2.') ||
-		text.includes('win30') ||
-		text.includes('win31') ||
-		text.includes('windows 3')
-	) {
-		return 0;
-	}
+function matchNativeWinEditionText(text: string): number | null {
+	if (!text) return null;
+	// IDs match edition_with_sub_from_id() in rust/crates/vibe-wasm/src/native_win.rs
+	// (0..=12 for Win31..Win11, 13=Win101, 14=Win203, 15=Win30).
+	if (text.includes('win101') || text.includes('windows 1.')) return 13;
+	if (text.includes('win203') || text.includes('windows 2.') || text.includes('win2.')) return 14;
+	if (text.includes('win30') || text.includes('windows 3.0')) return 15;
+	if (text.includes('win31') || text.includes('windows 3')) return 0;
 	if (text.includes('win95') || text.includes('windows 95')) return 1;
-	if (text.includes('win98') || text.includes('windows 98')) return 2;
 	if (text.includes('winme') || text.includes('windows me')) return 3;
+	if (text.includes('win98') || text.includes('windows 98')) return 2;
 	if (text.includes('winnt4') || text.includes('winnt3') || text.includes('winnt') || text.includes('windows nt')) return 4;
 	if (text.includes('wince') || text.includes('windows ce') || text.includes('embedded compact')) return 5;
-	if (text.includes('win2k') || text.includes('windows 2000')) return 5;
 	if (text.includes('winxp') || text.includes('windows xp') || text.includes('sandboxp')) return 6;
+	if (text.includes('win2k') || text.includes('windows 2000')) return 5;
 	if (text.includes('vista')) return 7;
 	if (text.includes('tiny7') || text.includes('win7') || text.includes('windows 7')) return 8;
 	if (text.includes('tiny81') || text.includes('win81') || text.includes('windows 8.1')) return 10;
 	if (text.includes('win8') || text.includes('windows 8')) return 9;
 	if (text.includes('tiny11') || text.includes('win11') || text.includes('windows 11')) return 12;
 	if (text.includes('tiny10') || text.includes('win10') || text.includes('windows 10')) return 11;
-	return 11; // Windows 10 default
+	return null;
+}
+
+export function nativeWinEditionIdForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): number {
+	// Check presetKey and name before coarse osFamily so e.g. winme (osFamily: 'win98')
+	// and winxp (osFamily: 'win2k') never get shadowed by their fallback family.
+	return (
+		matchNativeWinEditionText((vm.presetKey ?? '').toLowerCase()) ??
+		matchNativeWinEditionText((vm.name ?? '').toLowerCase()) ??
+		matchNativeWinEditionText((vm.osFamily ?? '').toLowerCase()) ??
+		11
+	);
 }
 
 export function cursorEraSetForVm(vm: Pick<VmConfig, 'presetKey' | 'osFamily' | 'name'>): WinCursorEraSet {
 	switch (nativeWinEditionIdForVm(vm)) {
 		case 0:
+		case 13:
+		case 14:
+		case 15:
 			return 'win31';
 		case 1:
 		case 2:

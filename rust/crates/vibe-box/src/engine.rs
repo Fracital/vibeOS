@@ -344,10 +344,7 @@ impl RustEngine {
 		let nx = if cx > 0 { cx - 1 } else { (cx + 1).min((sw.saturating_sub(1)) as i32) };
 		// Only nudge when we have located a guest cursor structure or an active graphics mode
 		// cursor transport so we never inject spurious movement on non-GUI boots.
-		let cursor_blanked = self.m.mouse_engine.win16_cursor.is_blanked()
-			|| self.m.mouse_engine.nt_logical_cursor.is_suppressed()
-			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
-			|| self.m.mouse_engine.modern_cursor.is_suppressed();
+		let cursor_blanked = self.m.is_guest_cursor_suppressed();
 		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
 		let transport = self.m.mouse_transport();
 		let has_abs_transport = transport.is_absolute()

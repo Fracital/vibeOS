@@ -80,27 +80,38 @@ const { join } = await import('node:path');
 
 const publicDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../public');
 
-test('nativeWinEditionIdForVm maps all 14 Windows editions accurately', () => {
+test('nativeWinEditionIdForVm maps all Windows editions and sub-editions accurately', () => {
 	const cases = [
-		[{ presetKey: 'vibedos-win101', osFamily: 'win101', name: 'Windows 1.01' }, 0],
-		[{ presetKey: 'vibedos-win203', osFamily: 'win203', name: 'Windows 2.03' }, 0],
-		[{ presetKey: 'vibedos-win30', osFamily: 'win30', name: 'Windows 3.0' }, 0],
-		[{ presetKey: 'vibedos-win31', osFamily: 'win31', name: 'Windows 3.1' }, 0],
-		[{ presetKey: 'vibedos-win95', osFamily: 'win95', name: 'Windows 95' }, 1],
-		[{ presetKey: 'vibedos-win98', osFamily: 'win98', name: 'Windows 98' }, 2],
-		[{ presetKey: 'vibedos-winme', osFamily: 'winme', name: 'Windows ME' }, 3],
-		[{ presetKey: 'vibedos-winnt4', osFamily: 'winnt4', name: 'Windows NT 4.0' }, 4],
-		[{ presetKey: 'vibedos-win2k', osFamily: 'win2k', name: 'Windows 2000' }, 5],
-		[{ presetKey: 'vibedos-winxp', osFamily: 'winxp', name: 'Windows XP' }, 6],
-		[{ presetKey: 'vibedos-vista', osFamily: 'winvista', name: 'Windows Vista' }, 7],
-		[{ presetKey: 'vibedos-tiny7', osFamily: 'win7', name: 'Windows 7 (Tiny7)' }, 8],
-		[{ presetKey: 'vibedos-tiny81', osFamily: 'win81', name: 'Windows 8.1 (Tiny8.1)' }, 10],
-		[{ presetKey: 'vibedos-tiny10', osFamily: 'win10', name: 'Windows 10 (Tiny10)' }, 11],
-		[{ presetKey: 'vibedos-tiny11', osFamily: 'win11', name: 'Windows 11 (Tiny11)' }, 12],
+		[{ presetKey: 'vibedos-win101', osFamily: 'win31', name: 'Windows 1.01' }, 13, 'win31'],
+		[{ presetKey: 'vibedos-win203', osFamily: 'win31', name: 'Windows 2.03' }, 14, 'win31'],
+		[{ presetKey: 'vibedos-win30', osFamily: 'win31', name: 'Windows 3.0' }, 15, 'win31'],
+		[{ presetKey: 'vibedos-win31', osFamily: 'win31', name: 'Windows 3.1' }, 0, 'win31'],
+		[{ presetKey: 'vibedos-win95', osFamily: 'win95', name: 'Windows 95' }, 1, 'win9x'],
+		[{ presetKey: 'vibedos-win98', osFamily: 'win98', name: 'Windows 98' }, 2, 'win9x'],
+		[{ presetKey: 'vibedos-winme', osFamily: 'win98', name: 'Windows ME' }, 3, 'win9x'],
+		[{ presetKey: 'vibedos-winnt31', osFamily: 'win2k', name: 'Windows NT 3.1' }, 4, 'nt4'],
+		[{ presetKey: 'vibedos-winnt35', osFamily: 'win2k', name: 'Windows NT 3.51' }, 4, 'nt4'],
+		[{ presetKey: 'vibedos-winnt4', osFamily: 'win2k', name: 'Windows NT 4.0' }, 4, 'nt4'],
+		[{ presetKey: 'vibedos-win2k', osFamily: 'win2k', name: 'Windows 2000' }, 5, 'win2k'],
+		[{ presetKey: 'vibedos-win2k-smp', osFamily: 'win2k', name: 'Windows 2000 (SMP)' }, 5, 'win2k'],
+		[{ presetKey: 'vibedos-winxp', osFamily: 'win2k', name: 'Windows XP' }, 6, 'xp'],
+		[{ presetKey: 'vibedos-winxp-x64', osFamily: 'win2k', name: 'Windows XP x64' }, 6, 'xp'],
+		[{ presetKey: 'vibedos-tinyvista', osFamily: 'win7', name: 'Windows Vista (TinyVista Rev02)' }, 7, 'win7'],
+		[{ presetKey: 'vibedos-tiny7', osFamily: 'win7', name: 'Windows 7 (Tiny7)' }, 8, 'win7'],
+		[{ presetKey: 'vibedos-tiny81', osFamily: 'win81', name: 'Windows 8.1 (Tiny8.1)' }, 10, 'win81'],
+		[{ presetKey: 'vibedos-tiny10', osFamily: 'win10', name: 'Windows 10 (Tiny10)' }, 11, 'win10'],
+		[{ presetKey: 'vibedos-tiny11', osFamily: 'win11', name: 'Windows 11 (Tiny11)' }, 12, 'win11'],
+		[{ presetKey: 'vibedos-wince3', osFamily: 'win2k', name: 'Windows CE 3.0' }, 5, 'win2k'],
+		[{ presetKey: 'vibedos-wince420', osFamily: 'win2k', name: 'Windows CE 4.20' }, 5, 'win2k'],
+		[{ presetKey: 'vibedos-wince500', osFamily: 'win2k', name: 'Windows CE 5.00' }, 5, 'win2k'],
+		[{ presetKey: 'vibedos-wince600', osFamily: 'win2k', name: 'Windows CE 6.00' }, 5, 'win2k'],
+		[{ presetKey: 'vibedos-wince700', osFamily: 'win2k', name: 'Windows Embedded Compact 7' }, 5, 'win2k'],
+		[{ presetKey: 'vibedos-wince800', osFamily: 'win2k', name: 'Windows Embedded Compact 2013' }, 5, 'win2k'],
 	];
 
-	for (const [vm, expected] of cases) {
+	for (const [vm, expected, expectedEra] of cases) {
 		assert.equal(nativeWinEditionIdForVm(vm), expected, `edition mismatch for ${vm.presetKey}`);
+		assert.equal(cursorEraSetForVm(vm), expectedEra, `cursor era mismatch for ${vm.presetKey}`);
 		assert.equal(isNativeWinPreset(vm), true, `isNativeWinPreset failed for ${vm.presetKey}`);
 	}
 

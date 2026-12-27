@@ -420,6 +420,8 @@ interface WorkerDiag {
 	authenticatedUser: StudioAuthenticatedUser | null;
 	autoLoginTriggered: boolean;
 	directPlaceState: 'idle' | 'loading-prebaked' | 'opening-from-startpage' | 'ready';
+	initialActionApplied: boolean;
+	initialActionTarget: string | null;
 	aotModulesLoaded: number;
 	aotBlocksCount: number;
 	aotInsns: number;
@@ -475,6 +477,8 @@ const diag: WorkerDiag = {
 	authenticatedUser: null,
 	autoLoginTriggered: false,
 	directPlaceState: 'idle',
+	initialActionApplied: false,
+	initialActionTarget: null,
 	aotModulesLoaded: 0,
 	aotBlocksCount: 0,
 	aotInsns: 0,
@@ -923,6 +927,11 @@ interface WorkerInitPayload {
 	directOpeningLabel: string;
 	hasPrebakedPlaceSnapshot: boolean;
 	placeId: string | null;
+	placeSlug: string | null;
+	placeName: string | null;
+	templateIndex: number | null;
+	initialView: string | null;
+	initialPanel: string | null;
 	stageWidth: number;
 	stageHeight: number;
 }
@@ -1855,11 +1864,15 @@ async function bootWorker(init: WorkerInitPayload): Promise<void> {
 			}
 		}
 
+		const autoOpenBaseplateForAction =
+			!init.directPlaceLaunch &&
+			!usedPrebakedPlaceSnapshot &&
+			Boolean(init.initialView || init.initialPanel);
 		const restoredHasLoginModal = Boolean(findStudioLoginModalWindow(restoredTree.windows));
 		if (snapshotPlan.autoLogin && restoredHasLoginModal) {
 			const displayName = snapshotPlan.user?.displayName || snapshotPlan.user?.name || 'Roblox';
 			postStatus(96, `Signing in to Roblox Studio as ${displayName}...`, `userId=${snapshotPlan.user?.id ?? 0}`);
-		} else if (init.directPlaceLaunch && !usedPrebakedPlaceSnapshot) {
+		} else if ((init.directPlaceLaunch || autoOpenBaseplateForAction) && !usedPrebakedPlaceSnapshot) {
 			postStatus(95, init.directOpeningLabel, `placeId=${init.placeId ?? ''}`);
 		} else {
 			diag.directPlaceState = init.directPlaceLaunch ? 'ready' : 'idle';
@@ -1958,6 +1971,225 @@ async function bootWorker(init: WorkerInitPayload): Promise<void> {
 
 		if (init.stageWidth > 0 && init.stageHeight > 0) {
 			scheduleHostResize(0, init.stageWidth, init.stageHeight);
+		}
+
+		// Deep-link IDE view/panel driver for /studiowin/view/<tab> and /studiowin/<panel>.
+		// Sends real mouse/keyboard input to RobloxStudioBeta.exe's top-level window (no fake UI).
+		const RIBBON_TAB_COORDS: Record<string, { x: number; y: number }> = {
+			home: { x: 255, y: 13 },
+			model: { x: 318, y: 13 },
+			test: { x: 378, y: 13 },
+			view: { x: 436, y: 13 },
+			plugins: { x: 506, y: 13 },
+			avatar: { x: 506, y: 13 },
+			ui: { x: 318, y: 13 },
+		};
+		// Coordinates from RobloxStudioRibbon.xml <TabPage name="View"> -> <Group name="Show">
+		// (Ribbon content band y=26..106 on the top-level Roblox Studio window).
+		const VIEW_PANEL_COORDS: Record<string, { x: number; y: number }> = {
+			explorer: { x: 36, y: 62 },
+			properties: { x: 96, y: 62 },
+			toolbox: { x: 176, y: 64 },
+			output: { x: 276, y: 42 },
+			scripts: { x: 276, y: 64 },
+			debugger: { x: 380, y: 42 },
+		};
+		const applyInitialLaunchAction = (): void => {
+			if (diag.initialActionApplied || diag.stage !== 'running') return;
+			const viewKey = init.initialView?.toLowerCase() ?? '';
+			const panelKey = init.initialPanel?.toLowerCase() ?? '';
+			if (!viewKey && !panelKey) return;
+
+			const tree = hleKernel.getWindowTreeSnapshot();
+			const mainWin =
+				tree.windows.find((w) => w.parentHwnd === 0 && w.visible && /roblox studio/i.test(w.text || '')) ??
+				tree.windows.find((w) => w.parentHwnd === 0 && w.visible);
+			if (!mainWin) return;
+			const hwnd = mainWin.hwnd;
+
+			const clickMain = (x: number, y: number, delayMs = 0): void => {
+				const run = () => {
+					hleKernel.win32.yieldMainThread = true;
+					hleKernel.injectMouseEvent(hwnd, 'move', x, y, 0);
+					hleKernel.injectMouseEvent(hwnd, 'ldown', x, y, 1);
+					setTimeout(() => {
+						hleKernel.win32.yieldMainThread = true;
+						hleKernel.injectMouseEvent(hwnd, 'lup', x, y, 0);
+					}, 60);
+				};
+				if (delayMs > 0) setTimeout(run, delayMs);
+				else run();
+			};
+			const tapKey = (vk: number, delayMs = 0): void => {
+				const run = () => {
+					hleKernel.win32.yieldMainThread = true;
+					hleKernel.injectKeyEvent(hwnd, 'down', vk, 0);
+					setTimeout(() => {
+						hleKernel.win32.yieldMainThread = true;
+						hleKernel.injectKeyEvent(hwnd, 'up', vk, 0);
+					}, 60);
+				};
+				if (delayMs > 0) setTimeout(run, delayMs);
+				else run();
+			};
+
+			if (panelKey === 'play') {
+				diag.initialActionApplied = true;
+				diag.initialActionTarget = 'panel:play';
+				postDiag();
+				const msg = `[vibestudio-worker] applying initial panel=play (F5) on 0x${hwnd.toString(16)}`;
+				console.info(msg);
+				postMsg({ type: 'guest-log', line: msg });
+				tapKey(0x74 /* VK_F5 */, 400);
+				return;
+			}
+			if (panelKey) {
+				const viewTab = RIBBON_TAB_COORDS.view;
+				const panelBtn = VIEW_PANEL_COORDS[panelKey];
+				diag.initialActionApplied = true;
+				diag.initialActionTarget = `panel:${panelKey}`;
+				postDiag();
+				const msg = `[vibestudio-worker] applying initial panel=${panelKey} via VIEW tab (${viewTab.x},${viewTab.y}) + button (${panelBtn ? `${panelBtn.x},${panelBtn.y}` : 'none'}) on 0x${hwnd.toString(16)}`;
+				console.info(msg);
+				postMsg({ type: 'guest-log', line: msg });
+				clickMain(viewTab.x, viewTab.y, 400);
+				if (panelBtn) {
+					clickMain(panelBtn.x, panelBtn.y, 1100);
+				}
+				return;
+			}
+			const tabCoord = RIBBON_TAB_COORDS[viewKey];
+			if (tabCoord) {
+				diag.initialActionApplied = true;
+				diag.initialActionTarget = `view:${viewKey}`;
+				postDiag();
+				const msg = `[vibestudio-worker] applying initial view=${viewKey} via real Ribbon tab click (${tabCoord.x},${tabCoord.y}) on 0x${hwnd.toString(16)}`;
+				console.info(msg);
+				postMsg({ type: 'guest-log', line: msg });
+				clickMain(tabCoord.x, tabCoord.y, 400);
+			}
+		};
+
+		// Direct-to-map zero-flash launch: when using the Start Page snapshot for a
+		// direct /studiowin/<placeId|slug> route, keep #studio-loader opaque over
+		// #studio-stage, trigger the real template click on the Start Page QQuickView
+		// (0x10078 or 0x10074), and reveal only after the IDE / 3D viewport paints
+		// (with a safe fallback timeout).
+		if ((init.directPlaceLaunch || autoOpenBaseplateForAction) && !usedPrebakedPlaceSnapshot) {
+			const baselineWindows = diag.windowCount;
+			let ideReadyFbBaseline: number | null = null;
+			let clickTriggered = false;
+			let revealed = false;
+			let qmlPollAttempts = 0;
+			const maxQmlPollAttempts = 60;
+			const findStartPageQmlWindow = () => {
+				const tree = hleKernel.getWindowTreeSnapshot();
+				return (
+					tree.windows.find((w) => w.visible && (w.parentHwnd ?? 0) !== 0 && w.hwnd === 0x10078) ??
+					tree.windows.find((w) => w.visible && (w.parentHwnd ?? 0) !== 0 && w.hwnd === 0x10074) ??
+					tree.windows.find((w) => w.visible && w.hwnd === 0x10078) ??
+					tree.windows.find((w) => w.visible && w.hwnd === 0x10074) ??
+					null
+				);
+			};
+			const revealDirectPlace = (reason: string): void => {
+				if (revealed) return;
+				revealed = true;
+				diag.directPlaceState = 'ready';
+				postDiag();
+				const msg = `[vibestudio-worker] revealing direct place stage (${reason})`;
+				console.info(msg);
+				postMsg({ type: 'guest-log', line: msg });
+				postMsg({ type: 'loader', action: 'dismiss', force: true });
+				if (reason !== 'missing-qml-window') {
+					applyInitialLaunchAction();
+				}
+			};
+			const fallbackRevealTimer = setTimeout(() => {
+				revealDirectPlace('timeout');
+			}, 180_000);
+			const pollReady = (): void => {
+				if (revealed || diag.stage !== 'running') {
+					clearTimeout(fallbackRevealTimer);
+					return;
+				}
+				const ideLogReady = guestLogs.some((line) =>
+					/RobloxIDEDoc::activate|openPlaceSessionConfigWithStream\s*-\s*end|RobloxMainWindow::showTabWidgets/i.test(line),
+				);
+				const hasPlaceTitle = diag.windowTitles.some((t) => /\bPlace\d+\b/i.test(t));
+				const newIdeWindow = diag.windowCount >= Math.max(10, baselineWindows + 1) && (ideLogReady || hasPlaceTitle);
+				if (ideLogReady && ideReadyFbBaseline === null) {
+					ideReadyFbBaseline = diag.framebufferUpdates;
+				}
+				if (
+					newIdeWindow ||
+					(ideReadyFbBaseline !== null && diag.framebufferUpdates >= ideReadyFbBaseline + 2)
+				) {
+					clearTimeout(fallbackRevealTimer);
+					revealDirectPlace(newIdeWindow ? 'ide-window' : 'ide-log-painted');
+					return;
+				}
+				setTimeout(pollReady, 250);
+			};
+			const tryTriggerTemplateClick = (): void => {
+				if (clickTriggered || revealed || diag.stage !== 'running') return;
+				const qmlWin = findStartPageQmlWindow();
+				const resumeStatus = startPageResumeRef?.getState().status ?? 'skipped-already-painted';
+				const resumeReady =
+					resumeStatus === 'triggered' ||
+					resumeStatus === 'skipped-already-painted' ||
+					resumeStatus === 'error';
+				if (!qmlWin || (!resumeReady && qmlPollAttempts < 40)) {
+					qmlPollAttempts += 1;
+					if (qmlPollAttempts < maxQmlPollAttempts) {
+						setTimeout(tryTriggerTemplateClick, 250);
+						return;
+					}
+					if (!qmlWin) {
+						clearTimeout(fallbackRevealTimer);
+						revealDirectPlace('missing-qml-window');
+						return;
+					}
+				}
+				clickTriggered = true;
+				const idx = init.templateIndex !== null && init.templateIndex >= 0
+					? init.templateIndex
+					: 0;
+				const col = idx % 7;
+				const row = Math.floor(idx / 7);
+				const cardX = 205 + col * 172;
+				const cardY = 220 + row * 226;
+				const qmlHwnd = qmlWin.hwnd;
+				const msg = `[vibestudio-worker] directPlaceLaunch clicking template idx=${idx} at (${cardX},${cardY}) on 0x${qmlHwnd.toString(16)} (placeId=${init.placeId ?? 'unknown'}, slug=${init.placeSlug ?? 'none'})`;
+				console.info(msg);
+				postMsg({ type: 'guest-log', line: msg });
+				hleKernel.win32.yieldMainThread = true;
+				hleKernel.injectMouseEvent(qmlHwnd, 'move', cardX, cardY, 0);
+				hleKernel.injectMouseEvent(qmlHwnd, 'ldown', cardX, cardY, 1);
+				setTimeout(() => {
+					hleKernel.win32.yieldMainThread = true;
+					hleKernel.injectMouseEvent(qmlHwnd, 'lup', cardX, cardY, 0);
+					pollReady();
+				}, 80);
+			};
+			setTimeout(tryTriggerTemplateClick, 1500);
+		} else if (init.initialView || init.initialPanel) {
+			if (usedPrebakedPlaceSnapshot) {
+				setTimeout(() => applyInitialLaunchAction(), 600);
+			} else {
+				const pollActionReady = (): void => {
+					if (diag.initialActionApplied || diag.stage !== 'running') return;
+					const ideLogReady = guestLogs.some((line) =>
+						/RobloxIDEDoc::activate|openPlaceSessionConfigWithStream\s*-\s*end|RobloxMainWindow::showTabWidgets/i.test(line),
+					);
+					if (ideLogReady) {
+						applyInitialLaunchAction();
+						return;
+					}
+					setTimeout(pollActionReady, 500);
+				};
+				setTimeout(pollActionReady, 1000);
+			}
 		}
 
 		const updateInstr = () => {

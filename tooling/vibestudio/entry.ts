@@ -1259,71 +1259,8 @@ export async function bootRobloxStudio(): Promise<void> {
 			activeClientOverlayW = { el: wrap, stop: res.stop };
 		};
 
-		const RIBBON_TAB_COORDS_W: Record<string, { x: number; y: number }> = {
-			home: { x: 255, y: 13 },
-			model: { x: 318, y: 13 },
-			test: { x: 378, y: 13 },
-			view: { x: 436, y: 13 },
-			plugins: { x: 506, y: 13 },
-			avatar: { x: 506, y: 13 },
-			ui: { x: 318, y: 13 },
-		};
-		const VIEW_PANEL_COORDS_W: Record<string, { x: number; y: number }> = {
-			explorer: { x: 36, y: 62 },
-			properties: { x: 96, y: 62 },
-			toolbox: { x: 176, y: 64 },
-			output: { x: 276, y: 42 },
-			scripts: { x: 276, y: 64 },
-			debugger: { x: 380, y: 42 },
-		};
 		const sendMouseW = (hwnd: number, kind: string, x: number, y: number, buttons: number): void => {
 			worker.postMessage({ type: 'mouse', hwnd, kind, x, y, buttons });
-		};
-		const applyInitialActionW = (): void => {
-			if (diag.initialActionApplied || diag.stage !== 'running') return;
-			const viewKey = launchConfig.initialView?.toLowerCase() ?? '';
-			const panelKey = launchConfig.initialPanel?.toLowerCase() ?? '';
-			if (!viewKey && !panelKey) return;
-			const mainWin =
-				latestTree.windows.find((w) => w.parentHwnd === 0 && w.visible && /roblox studio/i.test(w.text || '')) ??
-				latestTree.windows.find((w) => w.parentHwnd === 0 && w.visible);
-			if (!mainWin) return;
-			const hwnd = mainWin.hwnd;
-			const clickMain = (x: number, y: number, delayMs = 0): void => {
-				const run = () => {
-					sendMouseW(hwnd, 'move', x, y, 0);
-					sendMouseW(hwnd, 'ldown', x, y, 1);
-					window.setTimeout(() => sendMouseW(hwnd, 'lup', x, y, 0), 60);
-				};
-				if (delayMs > 0) window.setTimeout(run, delayMs);
-				else run();
-			};
-			if (panelKey === 'play') {
-				diag.initialActionApplied = true;
-				diag.initialActionTarget = 'panel:play';
-				window.setTimeout(() => {
-					worker.postMessage({ type: 'key', hwnd, kind: 'down', keyCode: 0x74, lParam: 0 });
-					window.setTimeout(() => {
-						worker.postMessage({ type: 'key', hwnd, kind: 'up', keyCode: 0x74, lParam: 0 });
-					}, 60);
-				}, 400);
-				return;
-			}
-			if (panelKey) {
-				const viewTab = RIBBON_TAB_COORDS_W.view;
-				const panelBtn = VIEW_PANEL_COORDS_W[panelKey];
-				diag.initialActionApplied = true;
-				diag.initialActionTarget = `panel:${panelKey}`;
-				clickMain(viewTab.x, viewTab.y, 400);
-				if (panelBtn) clickMain(panelBtn.x, panelBtn.y, 1100);
-				return;
-			}
-			const tabCoord = RIBBON_TAB_COORDS_W[viewKey];
-			if (tabCoord) {
-				diag.initialActionApplied = true;
-				diag.initialActionTarget = `view:${viewKey}`;
-				clickMain(tabCoord.x, tabCoord.y, 400);
-			}
 		};
 
 		const vibeApi = {
@@ -1472,68 +1409,10 @@ export async function bootRobloxStudio(): Promise<void> {
 					break;
 				case 'ready': {
 					if (msg.diag && typeof msg.diag === 'object') Object.assign(diag, msg.diag);
-					const usedPrebaked = Boolean(msg.usedPrebakedPlaceSnapshot);
 					const autoLogin = Boolean(msg.autoLogin);
 					const restoredHasLoginModal = Boolean(msg.restoredHasLoginModal);
 					renderer.focusPrimaryWindow();
 					postStageSize();
-					const autoOpenBaseplateForAction =
-						!directPlaceLaunch &&
-						!usedPrebaked &&
-						Boolean(launchConfig.initialView || launchConfig.initialPanel);
-					if ((directPlaceLaunch || autoOpenBaseplateForAction) && !usedPrebaked) {
-						const baselineWindows = diag.windowCount;
-						let ideReadyFbBaseline: number | null = null;
-						let revealed = false;
-						const reveal = (reason: string): void => {
-							if (revealed) return;
-							revealed = true;
-							diag.directPlaceState = 'ready';
-							dismissLoader(true);
-							if (reason !== 'missing-qml-window') applyInitialActionW();
-						};
-						const fallbackTimer = window.setTimeout(() => reveal('timeout'), 180_000);
-						const pollReady = (): void => {
-							if (revealed || diag.stage !== 'running') {
-								window.clearTimeout(fallbackTimer);
-								return;
-							}
-							const ideLogReady = diag.guestLogs.some((line) =>
-								/RobloxIDEDoc::activate|openPlaceSessionConfigWithStream\s*-\s*end|RobloxMainWindow::showTabWidgets/i.test(line),
-							);
-							const hasPlaceTitle = diag.windowTitles.some((t) => /\bPlace\d+\b/i.test(t));
-							const newIdeWindow = diag.windowCount >= Math.max(10, baselineWindows + 1) && (ideLogReady || hasPlaceTitle);
-							if (ideLogReady && ideReadyFbBaseline === null) ideReadyFbBaseline = diag.framebufferUpdates;
-							if (newIdeWindow || (ideReadyFbBaseline !== null && diag.framebufferUpdates >= ideReadyFbBaseline + 2)) {
-								window.clearTimeout(fallbackTimer);
-								reveal(newIdeWindow ? 'ide-window' : 'ide-log-painted');
-								return;
-							}
-							window.setTimeout(pollReady, 250);
-						};
-						window.setTimeout(() => {
-							const qmlWin = latestTree.windows.find((w) => w.hwnd === 0x10078 && w.visible);
-							if (!qmlWin) {
-								reveal('missing-qml-window');
-								return;
-							}
-							const idx = launchConfig.templateIndex !== null && launchConfig.templateIndex >= 0
-								? launchConfig.templateIndex
-								: 0;
-							const col = idx % 7;
-							const row = Math.floor(idx / 7);
-							const cardX = 205 + col * 172;
-							const cardY = 220 + row * 226;
-							sendMouseW(0x10078, 'move', cardX, cardY, 0);
-							sendMouseW(0x10078, 'ldown', cardX, cardY, 1);
-							window.setTimeout(() => {
-								sendMouseW(0x10078, 'lup', cardX, cardY, 0);
-								pollReady();
-							}, 80);
-						}, 1500);
-					} else if (launchConfig.initialView || launchConfig.initialPanel) {
-						window.setTimeout(() => applyInitialActionW(), 600);
-					}
 					if (autoLogin && restoredHasLoginModal) {
 						window.setTimeout(() => {
 							const loginWin = findStudioLoginModalWindow(
@@ -1731,6 +1610,11 @@ export async function bootRobloxStudio(): Promise<void> {
 				directOpeningLabel,
 				hasPrebakedPlaceSnapshot: Boolean(rawLaunch?.hasPrebakedSnapshot) || searchParams.get('placeSnapshot') === '1',
 				placeId: launchConfig.placeId,
+				placeSlug: launchConfig.placeSlug,
+				placeName: launchConfig.placeName,
+				templateIndex: launchConfig.templateIndex,
+				initialView: launchConfig.initialView,
+				initialPanel: launchConfig.initialPanel,
 				stageWidth: Math.max(0, Math.round(stageRect.width)),
 				stageHeight: Math.max(0, Math.round(stageRect.height)),
 			},

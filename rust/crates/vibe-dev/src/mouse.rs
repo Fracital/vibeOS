@@ -393,24 +393,37 @@ impl MouseRouter {
 		self.last_screen_w = w;
 		self.last_screen_h = h;
 
-		let cur_x = self.last_x.unwrap_or((w / 2) as f64);
-		let cur_y = self.last_y.unwrap_or((h / 2) as f64);
-		let nx = (cur_x + dx).clamp(0.0, (w - 1) as f64);
-		let ny = (cur_y + dy).clamp(0.0, (h - 1) as f64);
+		// Do not synthesize a screen-center coordinate when no absolute position has been
+		// established yet (or right after a resolution change reset last_x/last_y to None).
+		let next_pos = match (self.last_x, self.last_y) {
+			(Some(lx), Some(ly)) => Some(((lx + dx).clamp(0.0, (w - 1) as f64), (ly + dy).clamp(0.0, (h - 1) as f64))),
+			_ => None,
+		};
+		let mut update_buttons = true;
 
 		match transport {
 			MouseTransport::Win32kHle => {
-				t.win32k.push_mouse(nx.round() as i32, ny.round() as i32, btn, 0, w, h);
-				if t.chip.kbd_queue_len().1 == 0 {
-					t.chip.push_mouse(0, 0, 0);
+				if let Some((nx, ny)) = next_pos {
+					t.win32k.push_mouse(nx.round() as i32, ny.round() as i32, btn, 0, w, h);
+					if t.chip.kbd_queue_len().1 == 0 {
+						t.chip.push_mouse(0, 0, 0);
+					}
+				} else {
+					update_buttons = false;
 				}
 			}
 			MouseTransport::VBoxVmmDev => {
-				let vx = scale_to_vmmdev_coord(nx, w);
-				let vy = scale_to_vmmdev_coord(ny, h);
-				t.vmm_dev.set_mouse_position(t.irq, vx, vy);
-				if btn != self.last_buttons && t.chip.aux_reporting() {
+				if let Some((nx, ny)) = next_pos {
+					let vx = scale_to_vmmdev_coord(nx, w);
+					let vy = scale_to_vmmdev_coord(ny, h);
+					t.vmm_dev.set_mouse_position(t.irq, vx, vy);
+					if btn != self.last_buttons && t.chip.aux_reporting() {
+						t.chip.push_mouse(0, 0, btn);
+					}
+				} else if btn != self.last_buttons && t.chip.aux_reporting() {
 					t.chip.push_mouse(0, 0, btn);
+				} else if btn != self.last_buttons {
+					update_buttons = false;
 				}
 			}
 			MouseTransport::VmMouse => {
@@ -419,8 +432,18 @@ impl MouseRouter {
 						if btn != self.last_buttons && vm.push_relative_packet(0, 0, btn, 0) && t.chip.aux_reporting() {
 							t.chip.push_mouse(0, 0, btn);
 						}
-					} else if vm.set_absolute_position(nx, ny, w, h, btn, 0) && t.chip.aux_reporting() {
-						t.chip.push_mouse(0, 0, btn);
+					} else if let Some((nx, ny)) = next_pos {
+						if vm.set_absolute_position(nx, ny, w, h, btn, 0) && t.chip.aux_reporting() {
+							t.chip.push_mouse(0, 0, btn);
+						}
+					} else {
+						let (ix, iy) = self.subpixel.add(dx, dy);
+						if (ix != 0.0 || iy != 0.0 || btn != self.last_buttons)
+							&& vm.push_relative_packet(ix as i32, iy as i32, btn, 0)
+							&& t.chip.aux_reporting()
+						{
+							t.chip.push_mouse(0, 0, btn);
+						}
 					}
 				} else if t.chip.aux_reporting() {
 					let (ix, iy) = self.subpixel.add(dx, dy);
@@ -430,8 +453,12 @@ impl MouseRouter {
 				}
 			}
 			MouseTransport::UsbTablet => {
-				let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
-				t.usb_tablet.set_absolute_position(&mut ctx, nx, ny, w as f64, h as f64, btn, 0.0);
+				if let Some((nx, ny)) = next_pos {
+					let mut ctx = DevCtx { mem: PhysMem { ram: t.ram }, irq: t.irq, dma: None, now_ns: t.now_ns };
+					t.usb_tablet.set_absolute_position(&mut ctx, nx, ny, w as f64, h as f64, btn, 0.0);
+				} else {
+					update_buttons = false;
+				}
 			}
 			MouseTransport::Ps2Aux => {
 				if (t.chip.kbd_command & 2) == 0 {
@@ -467,15 +494,21 @@ impl MouseRouter {
 					}
 					transport = MouseTransport::Ps2Aux;
 					self.active_transport = MouseTransport::Ps2Aux;
-				} else {
+				} else if let Some((nx, ny)) = next_pos {
 					Self::sync_bios_mouse(t.bios, nx, ny, w, h, btn);
+				} else {
+					update_buttons = false;
 				}
 			}
 		}
 
-		self.last_x = Some(nx);
-		self.last_y = Some(ny);
-		self.last_buttons = btn;
+		if let Some((nx, ny)) = next_pos {
+			self.last_x = Some(nx);
+			self.last_y = Some(ny);
+		}
+		if update_buttons {
+			self.last_buttons = btn;
+		}
 		transport
 	}
 
@@ -7217,5 +7250,146 @@ mod tests {
 		assert!(me.is_guest_cursor_suppressed());
 		me.legacy_cursor.suppressed = false;
 		assert!(!me.is_guest_cursor_suppressed());
+	}
+
+	#[test]
+	fn move_rel_and_set_buttons_do_not_warp_to_center_without_pos() {
+		use vibe_io::hid::VmportRegs;
+
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+
+		// Activate VmMouse absolute mode via VMware backdoor command.
+		let mut vmmouse = VmMouse::new();
+		let mut regs = VmportRegs {
+			eax: 0x564D_5868, // VMMOUSE_MAGIC
+			ebx: 0x5342_4152, // VMMOUSE_SUBCMD_REQUEST_ABSOLUTE
+			ecx: 41,          // VMMOUSE_CMD_ABSPOINTER_COMMAND
+			edx: 0x5658,
+			esi: 0,
+			edi: 0,
+			ebp: 0,
+		};
+		assert!(vmmouse.handle_backdoor(&mut regs));
+		assert!(vmmouse.is_absolute_active());
+
+		let mut router = MouseRouter::default();
+		assert_eq!(router.last_pos(), None);
+
+		// Pure button click before any move_abs must not warp or lock last_pos to screen center.
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			let tr = router.set_buttons_with_vmmouse(&mut targets, Some(&mut vmmouse), 1);
+			assert_eq!(tr, MouseTransport::VmMouse);
+		}
+		assert_eq!(router.last_pos(), None);
+		assert_eq!((vmmouse.last_x(), vmmouse.last_y()), (0, 0), "no center warp on initial click");
+
+		// Relative move before any move_abs must use a relative packet, not warp to (400+10, 300+5).
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			let tr = router.move_rel_with_vmmouse(&mut targets, Some(&mut vmmouse), 10.0, 5.0, 0);
+			assert_eq!(tr, MouseTransport::VmMouse);
+		}
+		assert_eq!(router.last_pos(), None);
+		assert_eq!((vmmouse.last_x(), vmmouse.last_y()), (0, 0), "no center warp on relative move without pos");
+
+		// Establish an absolute coordinate, then verify move_rel tracks relative to it.
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			router.move_abs_with_vmmouse(&mut targets, Some(&mut vmmouse), 120.0, 80.0, 0);
+			router.move_rel_with_vmmouse(&mut targets, Some(&mut vmmouse), 15.0, 20.0, 0);
+		}
+		assert_eq!(router.last_pos(), Some((135, 100)));
+
+		// Resolution change resets last_x/last_y; subsequent move_rel must not warp to new center (512, 384).
+		let before_x = vmmouse.last_x();
+		let before_y = vmmouse.last_y();
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 1024,
+				screen_h: 768,
+			};
+			router.move_rel_with_vmmouse(&mut targets, Some(&mut vmmouse), 4.0, 4.0, 0);
+		}
+		assert_eq!(router.last_pos(), None);
+		assert_eq!((vmmouse.last_x(), vmmouse.last_y()), (before_x, before_y), "no center warp after resolution change");
+
+		// VBoxVmmDev: set_buttons without established pos must not warp to center.
+		vmm.mouse_features = 1;
+		let mut vmm_router = MouseRouter::default();
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 1024,
+				screen_h: 768,
+			};
+			let tr = vmm_router.set_buttons(&mut targets, 1);
+			assert_eq!(tr, MouseTransport::VBoxVmmDev);
+		}
+		assert_eq!(vmm_router.last_pos(), None);
 	}
 }

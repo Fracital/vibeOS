@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const contentSrc = readFileSync(resolve(here, 'lainGameContent.ts'), 'utf8');
 const gameSrc = readFileSync(resolve(here, 'lainGame.ts'), 'utf8');
+const cssSrc = readFileSync(resolve(here, 'lainGame.css'), 'utf8');
 const appsSrc = readFileSync(resolve(here, 'apps.ts'), 'utf8');
 
 const DISALLOWED_PUNCT_RE = /[\u2014\u2013\u201c\u201d\u2018\u2019\u2026]/;
@@ -71,4 +72,103 @@ test('apps.ts imports openLainGame and uses it for game-lain-psx', () => {
 	const slice = appsSrc.slice(idx, idx + 450);
 	assert.match(slice, /openLainGame\(api,\s*gameIcon\('lain-psx\.png'\)\)/);
 	assert.doesNotMatch(slice, /openWebApp/);
+});
+
+function loadFocusGameFrame() {
+	const start = gameSrc.indexOf('function focusGameFrame(');
+	assert.notEqual(start, -1, 'focusGameFrame helper missing from lainGame.ts');
+	const end = gameSrc.indexOf('\nfunction parseJsonObject(', start);
+	assert.notEqual(end, -1, 'could not locate end of focusGameFrame');
+	const body = gameSrc
+		.slice(start, end)
+		.replace(/\(iframe:\s*HTMLIFrameElement\):\s*void/, '(iframe)')
+		.replace(/\s+as\s+HTMLElement\s*\|\s*null/g, '');
+	return new Function('tryGetIframeDoc', `${body}\nreturn focusGameFrame;`)(
+		(iframe) => {
+			try {
+				const doc = iframe.contentDocument;
+				if (!doc || !doc.head) return null;
+				return doc;
+			} catch {
+				return null;
+			}
+		},
+	);
+}
+
+test('lainGame.ts restores focus on iframe load and when returning to Start', () => {
+	assert.match(gameSrc, /function focusGameFrame\(iframe: HTMLIFrameElement\): void/);
+	assert.match(gameSrc, /if \(next === 'start'\) \{\s*scheduleGameFocus\(\);\s*\}/);
+	assert.match(gameSrc, /else if \(activeView === 'start'\) \{\s*scheduleGameFocus\(\);\s*\}/);
+	assert.match(gameSrc, /win\.content\.replaceChildren\(root\);\s*setView\('start'\);/);
+	assert.match(gameSrc, /cancelAnimationFrame\(focusRaf\)/);
+
+	const focusGameFrame = loadFocusGameFrame();
+
+	// Same-origin iframe with canvas missing tabindex.
+	const canvasAttrs = new Map();
+	const calls = [];
+	const canvas = {
+		hasAttribute: (k) => canvasAttrs.has(k),
+		setAttribute: (k, v) => canvasAttrs.set(k, v),
+		focus: (opts) => calls.push(['canvas', opts]),
+	};
+	const body = { focus: (opts) => calls.push(['body', opts]) };
+	focusGameFrame({
+		focus: (opts) => calls.push(['iframe', opts]),
+		contentWindow: { focus: () => calls.push(['contentWindow']) },
+		contentDocument: {
+			head: {},
+			body,
+			querySelector: (sel) => (sel === 'canvas' ? canvas : null),
+		},
+	});
+	assert.equal(canvasAttrs.get('tabindex'), '-1');
+	assert.deepEqual(calls, [
+		['iframe', { preventScroll: true }],
+		['contentWindow'],
+		['canvas', { preventScroll: true }],
+	]);
+
+	// Same-origin iframe without canvas falls back to doc.body.
+	const bodyCalls = [];
+	focusGameFrame({
+		focus: (opts) => bodyCalls.push(['iframe', opts]),
+		contentWindow: { focus: () => bodyCalls.push(['contentWindow']) },
+		contentDocument: {
+			head: {},
+			body: { focus: (opts) => bodyCalls.push(['body', opts]) },
+			querySelector: () => null,
+		},
+	});
+	assert.deepEqual(bodyCalls, [
+		['iframe', { preventScroll: true }],
+		['contentWindow'],
+		['body', { preventScroll: true }],
+	]);
+
+	// Cross-origin iframe throws on contentWindow/contentDocument access without crashing.
+	const xOriginCalls = [];
+	focusGameFrame({
+		focus: (opts) => xOriginCalls.push(['iframe', opts]),
+		get contentWindow() {
+			throw new Error('SecurityError');
+		},
+		get contentDocument() {
+			throw new Error('SecurityError');
+		},
+	});
+	assert.deepEqual(xOriginCalls, [['iframe', { preventScroll: true }]]);
+});
+
+test('lainGame.css stays pure ASCII and keeps 5-button StackSwitcher responsive down to 680px', () => {
+	assert.doesNotMatch(cssSrc, DISALLOWED_PUNCT_RE, 'lainGame.css has disallowed punctuation');
+	const nonAscii = [...cssSrc].filter((ch) => ch.charCodeAt(0) > 127);
+	assert.equal(nonAscii.length, 0, 'lainGame.css should be pure ASCII');
+	assert.match(cssSrc, /container-type:\s*inline-size;/);
+	assert.match(cssSrc, /container-name:\s*lain-window;/);
+	assert.match(cssSrc, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\);/);
+	assert.match(cssSrc, /@container\s+lain-window\s+\(max-width:\s*720px\)/);
+	assert.match(cssSrc, /@media\s+\(max-width:\s*720px\)/);
+	assert.match(cssSrc, /\.vo-lain-nav-btn\s*\{[\s\S]*?flex:\s*0\s+0\s+auto;/);
 });

@@ -9,6 +9,8 @@
 	width: 100%;
 	height: 100%;
 	overflow: hidden;
+	container-type: inline-size;
+	container-name: lain-window;
 	background: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
@@ -26,7 +28,7 @@
 /* Compact GTK3 CSD headerbar (40px, fits cleanly down to 680px width) */
 .vo-lain-headerbar {
 	display: grid;
-	grid-template-columns: minmax(72px, 1fr) auto minmax(0, 1fr);
+	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 	align-items: center;
 	gap: 8px;
 	height: 40px;
@@ -68,6 +70,7 @@
 	display: inline-flex;
 	align-items: stretch;
 	height: 26px;
+	max-width: 100%;
 	border-radius: 3px;
 	flex-shrink: 0;
 }
@@ -76,6 +79,7 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
+	flex: 0 0 auto;
 	height: 26px;
 	padding: 0 11px;
 	margin: 0;
@@ -697,16 +701,68 @@
 	border-bottom: 0;
 }
 
-/* Narrow-width safety down to 680px */
-@media (max-width: 720px) {
+/* Narrow-width safety down to 680px (window container and viewport) */
+@container lain-window (max-width: 720px) {
 	.vo-lain-headerbar {
-		gap: 6px;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+		gap: 4px;
 		padding: 0 6px 0 8px;
+	}
+
+	.vo-lain-header-left {
+		gap: 5px;
 	}
 
 	.vo-lain-nav-btn {
 		padding: 0 8px;
 		font-size: 11px;
+	}
+
+	.vo-lain-header-right {
+		gap: 2px;
+	}
+
+	.vo-lain-csd-sep {
+		margin: 0 2px;
+	}
+
+	.vo-lain-win-controls {
+		gap: 4px;
+		margin-left: 1px;
+	}
+
+	.vo-lain-overlay-panel {
+		padding: 14px 12px 18px;
+	}
+}
+
+@media (max-width: 720px) {
+	.vo-lain-headerbar {
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+		gap: 4px;
+		padding: 0 6px 0 8px;
+	}
+
+	.vo-lain-header-left {
+		gap: 5px;
+	}
+
+	.vo-lain-nav-btn {
+		padding: 0 8px;
+		font-size: 11px;
+	}
+
+	.vo-lain-header-right {
+		gap: 2px;
+	}
+
+	.vo-lain-csd-sep {
+		margin: 0 2px;
+	}
+
+	.vo-lain-win-controls {
+		gap: 4px;
+		margin-left: 1px;
 	}
 
 	.vo-lain-overlay-panel {

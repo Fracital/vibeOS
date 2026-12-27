@@ -435,6 +435,7 @@ export class Win32ThreadManager {
 
 	private cooperativeRunner?: CooperativeThreadRunner;
 	private onDiagnostic?: (line: string) => void;
+	private explicitDiagnosticSink = false;
 	private timerHooks: GuestTimerHooks | null = null;
 	private readonly workerScriptUrl?: string;
 	private readonly maxPoolWorkers: number;
@@ -995,16 +996,35 @@ export class Win32ThreadManager {
 		return until !== undefined && until > 0 && Number.isFinite(until) && until <= nowMs;
 	}
 
+	private hasRunningCooperativeThread(): boolean {
+		for (const t of this.threadsByHandle.values()) {
+			if (t.running) return true;
+		}
+		return false;
+	}
+
+	private hasLiveWorkerThread(): boolean {
+		for (const t of this.threadsByHandle.values()) {
+			if (t.workerBacked && !t.terminated) return true;
+		}
+		return false;
+	}
+
 	getRunnableCooperativeThreads(excludeTid?: number, nowMs?: number): ManagedThread[] {
-		return [...this.threadsByHandle.values()].filter(
-			(t) =>
+		const out: ManagedThread[] = [];
+		for (const t of this.threadsByHandle.values()) {
+			if (
 				!t.workerBacked &&
 				!t.suspended &&
 				!t.terminated &&
 				!t.running &&
 				t.tid !== excludeTid &&
-				(nowMs === undefined || !t.waitBlockedUntilMs || t.waitBlockedUntilMs <= nowMs),
-		);
+				(nowMs === undefined || !t.waitBlockedUntilMs || t.waitBlockedUntilMs <= nowMs)
+			) {
+				out.push(t);
+			}
+		}
+		return out;
 	}
 
 	// Returns -1 if any cooperative thread is immediately runnable, a non-negative
@@ -1076,6 +1096,7 @@ export class Win32ThreadManager {
 
 	setDiagnosticSink(sink: ((line: string) => void) | null): void {
 		this.onDiagnostic = sink ?? undefined;
+		this.explicitDiagnosticSink = sink !== null;
 	}
 
 	getParkedTidsForHandle(handle: number): number[] {
@@ -1096,7 +1117,7 @@ export class Win32ThreadManager {
 		signaled: boolean,
 	): void {
 		const traceEvents = Boolean((globalThis as { __VIBE_TRACE_EVENTS__?: boolean }).__VIBE_TRACE_EVENTS__);
-		if (!traceEvents && !this.onDiagnostic) return;
+		if (!traceEvents && !this.explicitDiagnosticSink) return;
 		const h = obj.handle >>> 0;
 		const count = (this.eventDiagCount.get(h) ?? 0) + 1;
 		this.eventDiagCount.set(h, count);
@@ -1296,7 +1317,7 @@ export class Win32ThreadManager {
 					}
 				}
 				if (done()) return WAIT_OBJECT_0;
-				const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
+				const hasWorker = this.hasLiveWorkerThread();
 				if (!hasWorker) return (await this.runGuestTimers(timeoutMs, callerTid, done, done)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 			}
 			const deadline = timeoutMs === INFINITE ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
@@ -1338,8 +1359,7 @@ export class Win32ThreadManager {
 			// so main-thread WaitForSingleObject(hEvent, 0) + PeekMessage poll loops
 			// (such as Hover!'s render-thread handshake) make progress.
 			if (this.cooperativeRunner) {
-				const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
-				if (timeoutMs > 0 || !anyRunning) {
+				if (timeoutMs > 0 || !this.hasRunningCooperativeThread()) {
 					const pendingThreads = this.getRunnableCooperativeThreads(callerTid, performance.now());
 					for (const t of pendingThreads) {
 						await this.runThreadCooperative(t, () => this.futexLoad(obj.futexSlot) === 1);
@@ -1349,8 +1369,7 @@ export class Win32ThreadManager {
 			}
 			if (timeoutMs === 0) return WAIT_TIMEOUT;
 			// Without a worker-backed peer thread nothing can signal this event while we block.
-			const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
-			if (!hasWorker) {
+			if (!this.hasLiveWorkerThread()) {
 				const signalled = (): boolean => this.futexLoad(obj.futexSlot) === 1;
 				return (await this.runGuestTimers(timeoutMs, callerTid, signalled, tryAcquireEvent)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 			}
@@ -1378,8 +1397,7 @@ export class Win32ThreadManager {
 
 			if (tryAcquireSemaphore()) return WAIT_OBJECT_0;
 			if (this.cooperativeRunner) {
-				const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
-				if (timeoutMs > 0 || !anyRunning) {
+				if (timeoutMs > 0 || !this.hasRunningCooperativeThread()) {
 					const pendingThreads = this.getRunnableCooperativeThreads(callerTid, performance.now());
 					for (const t of pendingThreads) {
 						await this.runThreadCooperative(t, () => obj.count > 0);
@@ -1388,8 +1406,7 @@ export class Win32ThreadManager {
 				}
 			}
 			if (timeoutMs === 0) return WAIT_TIMEOUT;
-			const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
-			if (!hasWorker) {
+			if (!this.hasLiveWorkerThread()) {
 				const signalled = (): boolean => obj.count > 0;
 				return (await this.runGuestTimers(timeoutMs, callerTid, signalled, tryAcquireSemaphore)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 			}
@@ -1421,8 +1438,7 @@ export class Win32ThreadManager {
 
 		if (tryAcquireMutex()) return WAIT_OBJECT_0;
 		if (this.cooperativeRunner) {
-			const anyRunning = [...this.threadsByHandle.values()].some((t) => t.running);
-			if (timeoutMs > 0 || !anyRunning) {
+			if (timeoutMs > 0 || !this.hasRunningCooperativeThread()) {
 				const pendingThreads = this.getRunnableCooperativeThreads(callerTid, performance.now());
 				for (const t of pendingThreads) {
 					await this.runThreadCooperative(t, () => obj.ownerTid === 0 || obj.ownerTid === callerTid);
@@ -1431,8 +1447,7 @@ export class Win32ThreadManager {
 			}
 		}
 		if (timeoutMs === 0) return WAIT_TIMEOUT;
-		const hasWorker = [...this.threadsByHandle.values()].some((t) => t.workerBacked && !t.terminated);
-		if (!hasWorker) {
+		if (!this.hasLiveWorkerThread()) {
 			const signalled = (): boolean => obj.ownerTid === 0 || obj.ownerTid === callerTid;
 			return (await this.runGuestTimers(timeoutMs, callerTid, signalled, tryAcquireMutex)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 		}

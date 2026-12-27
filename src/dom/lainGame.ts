@@ -102,6 +102,40 @@ function tryGetIframeDoc(iframe: HTMLIFrameElement): Document | null {
 	}
 }
 
+function focusGameFrame(iframe: HTMLIFrameElement): void {
+	try {
+		iframe.focus({ preventScroll: true });
+	} catch {
+		try {
+			iframe.focus();
+		} catch {
+			// Ignore focus errors when the iframe is detached.
+		}
+	}
+	try {
+		iframe.contentWindow?.focus();
+	} catch {
+		// Cross-origin frame access may reject contentWindow.focus().
+	}
+	const doc = tryGetIframeDoc(iframe);
+	if (!doc) return;
+	const canvas = doc.querySelector('canvas');
+	const target = (canvas ?? doc.body) as HTMLElement | null;
+	if (!target || typeof target.focus !== 'function') return;
+	if (canvas && !canvas.hasAttribute('tabindex')) {
+		canvas.setAttribute('tabindex', '-1');
+	}
+	try {
+		target.focus({ preventScroll: true });
+	} catch {
+		try {
+			target.focus();
+		} catch {
+			// Ignore focus errors on detached inner elements.
+		}
+	}
+}
+
 function parseJsonObject(raw: string | null): Record<string, unknown> | null {
 	if (!raw) return null;
 	try {
@@ -287,6 +321,7 @@ export function openLainGame(api: DesktopAPI, icon: string = DEFAULT_LAIN_ICON):
 			let consoleObserver: MutationObserver | null = null;
 			let consolePollTimer = 0;
 			let gamepadPollTimer = 0;
+			let focusRaf = 0;
 			let lastConsoleSignature = '';
 			let lastBadgeCount = 0;
 			let listeningAction: LainActionName | null = null;
@@ -439,6 +474,20 @@ export function openLainGame(api: DesktopAPI, icon: string = DEFAULT_LAIN_ICON):
 				['guide', guidePanel],
 			]);
 
+			const scheduleGameFocus = (): void => {
+				if (closed || activeView !== 'start') return;
+				focusGameFrame(iframe);
+				if (typeof window.requestAnimationFrame === 'function') {
+					if (focusRaf) window.cancelAnimationFrame(focusRaf);
+					focusRaf = window.requestAnimationFrame(() => {
+						focusRaf = 0;
+						if (!closed && activeView === 'start') {
+							focusGameFrame(iframe);
+						}
+					});
+				}
+			};
+
 			const setView = (next: LainViewId): void => {
 				activeView = next;
 				for (const [id, btn] of navButtons.entries()) {
@@ -453,6 +502,9 @@ export function openLainGame(api: DesktopAPI, icon: string = DEFAULT_LAIN_ICON):
 					stopKeyCapture();
 				} else {
 					syncOptionsFromIframe();
+				}
+				if (next === 'start') {
+					scheduleGameFocus();
 				}
 			};
 
@@ -1220,6 +1272,8 @@ export function openLainGame(api: DesktopAPI, icon: string = DEFAULT_LAIN_ICON):
 				syncConsoleFromIframe();
 				if (activeView === 'options') {
 					syncOptionsFromIframe();
+				} else if (activeView === 'start') {
+					scheduleGameFocus();
 				}
 			};
 
@@ -1252,17 +1306,21 @@ export function openLainGame(api: DesktopAPI, icon: string = DEFAULT_LAIN_ICON):
 			buildNotesPanel();
 			buildOptionsPanel();
 			buildGuidePanel();
-			setView('start');
 
 			stage.append(mainPanel, notesPanel, optionsPanel, guidePanel);
 			root.append(headerbar, stage, consoleDrawer);
 			win.content.replaceChildren(root);
+			setView('start');
 
 			void mountGame();
 
 			return () => {
 				closed = true;
 				stopKeyCapture();
+				if (focusRaf && typeof window.cancelAnimationFrame === 'function') {
+					window.cancelAnimationFrame(focusRaf);
+					focusRaf = 0;
+				}
 				window.removeEventListener('keydown', onKeyCaptureDown, true);
 				if (consolePollTimer) {
 					window.clearInterval(consolePollTimer);

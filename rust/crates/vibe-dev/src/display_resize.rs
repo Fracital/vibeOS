@@ -242,6 +242,8 @@ enum ShellStep {
 	NotifyTray,
 	PosTray,
 	FindProgman,
+	// Retained for match completeness; FindProgman skips directly to NotifyProgman.
+	#[allow(dead_code)]
 	PosProgman,
 	NotifyProgman,
 	GetDefView,

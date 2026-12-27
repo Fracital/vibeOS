@@ -256,6 +256,9 @@ let cachedDvBuf: ArrayBuffer | null = null;
 let cachedDv: DataView | null = null;
 let cachedU8Buf: ArrayBuffer | null = null;
 let cachedU8: Uint8Array | null = null;
+let cachedAudioF32Buf: ArrayBuffer | null = null;
+let cachedAudioF32Ptr = 0;
+let cachedAudioF32: Float32Array | null = null;
 let haltedTimer: number | null = null;
 let pendingAbsPointer: { x: number; y: number; buttons: number } | null = null;
 let pendingRelMouse: { dx: number; dy: number; buttons: number } | null = null;
@@ -291,7 +294,13 @@ function pollAudio(t0: number, t1: number): void {
 	const got = x.vibe_mix_audio_samples(h, audioBufPtr, frames, AUDIO_SAMPLE_RATE) >>> 0;
 	if (got === 0) return;
 	const sampleCount = Math.min(got, AUDIO_MAX_FRAMES) * 2;
-	const view = new Float32Array(mem(), audioBufPtr, sampleCount);
+	const buf = mem();
+	if (cachedAudioF32Buf !== buf || cachedAudioF32Ptr !== audioBufPtr || !cachedAudioF32) {
+		cachedAudioF32Buf = buf;
+		cachedAudioF32Ptr = audioBufPtr;
+		cachedAudioF32 = new Float32Array(buf, audioBufPtr, AUDIO_MAX_FRAMES * 2);
+	}
+	const view = cachedAudioF32;
 	let nonSilent = false;
 	for (let i = 0; i < sampleCount; i++) {
 		const s = view[i];
@@ -302,7 +311,7 @@ function pollAudio(t0: number, t1: number): void {
 	}
 	if (!nonSilent) return;
 	const out = new Float32Array(sampleCount);
-	out.set(view);
+	out.set(view.subarray(0, sampleCount));
 	post({ type: 'audioPcm', pcm: out.buffer, sampleRate: AUDIO_SAMPLE_RATE }, [out.buffer]);
 }
 
@@ -411,18 +420,19 @@ function pumpNet(): void {
 		netRxBackpressure = false;
 		rustGuestNic.onRxRingFreed?.();
 	}
+	let ptr = ensureNetTxBuf(NET_BUF_INITIAL_CAP);
+	if (!ptr) return;
 	for (let i = 0; i < NET_MAX_TX_PER_SLICE; i++) {
-		const ptr = ensureNetTxBuf(NET_BUF_INITIAL_CAP);
-		if (!ptr) break;
 		let rc = x.vibe_net_poll_tx(h, ptr, netTxBufCap);
 		if (rc < -1) {
 			const needed = -rc;
 			const grown = ensureNetTxBuf(needed);
 			if (!grown) break;
-			rc = x.vibe_net_poll_tx(h, grown, netTxBufCap);
+			ptr = grown;
+			rc = x.vibe_net_poll_tx(h, ptr, netTxBufCap);
 		}
 		if (rc <= 0) break;
-		const frame = memU8().slice(netTxBufPtr, netTxBufPtr + rc);
+		const frame = memU8().slice(ptr, ptr + rc);
 		rustGuestNic.onTxFrame?.(frame);
 	}
 }
@@ -862,6 +872,9 @@ async function init(
 	netRxBufPtr = 0;
 	netRxBufCap = 0;
 	audioBufPtr = 0;
+	cachedAudioF32Buf = null;
+	cachedAudioF32Ptr = 0;
+	cachedAudioF32 = null;
 	hostLaunchBufPtr = 0;
 	profilerLenPtr = 0;
 	recycledRectsBuf = null;
@@ -986,6 +999,9 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	cachedDv = null;
 	cachedU8Buf = null;
 	cachedU8 = null;
+	cachedAudioF32Buf = null;
+	cachedAudioF32Ptr = 0;
+	cachedAudioF32 = null;
 	restoredMachine = true;
 	const jitMem = memory ?? x!.memory;
 	jitHost?.dispose();
@@ -1204,6 +1220,7 @@ function present(now: number): void {
 	recycledRectsBuf = null;
 	const rects = new Uint16Array(rectsBuf, 0, n * 4);
 	let total = 0;
+	let allFullTiles = true;
 	for (let i = 0; i < n; i++) {
 		const t = dv.getUint32(header + OFF_TILES + i * 4, true);
 		const x0 = (t & 0xffff) * TILE;
@@ -1216,6 +1233,7 @@ function present(now: number): void {
 		rects[ri + 2] = w;
 		rects[ri + 3] = th;
 		total += w * th * 4;
+		if (w !== TILE || th !== TILE) allFullTiles = false;
 	}
 	const pixelsBuf =
 		recycledPixelsBuf && recycledPixelsBuf.byteLength >= total
@@ -1228,8 +1246,9 @@ function present(now: number): void {
 		const done = ex.vibe_display_convert_batch(h, first, BATCH);
 		// a conversion may grow memory, which replaces (or detaches) the buffer
 		const srcU8 = memU8();
-		let allFull = done > 0;
-		if (allFull) {
+		let allFull = allFullTiles && done > 0;
+		if (!allFullTiles && done > 0) {
+			allFull = true;
 			for (let i = 0; i < done; i++) {
 				const r = (first + i) * 4;
 				if (rects[r + 2] !== TILE || rects[r + 3] !== TILE) {

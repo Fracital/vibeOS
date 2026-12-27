@@ -3086,6 +3086,7 @@ pub struct OracleMemDelta {
 }
 
 impl OracleMemDelta {
+	#[allow(dead_code)]
 	pub fn from_bytes(addr: u64, bytes: &[u8]) -> Self {
 		let mut hex = String::with_capacity(bytes.len() * 2);
 		for b in bytes {

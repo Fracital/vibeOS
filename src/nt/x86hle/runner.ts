@@ -1088,7 +1088,11 @@ export class X86HleKernel {
 		this.moduleLoader = new ModuleLoader(this.mem, this.imports);
 		this.threads = new Win32ThreadManager(this.mem, {
 			cooperativeRunner: (thread, stopWhen) => this.runGuestThreadCooperative(thread, stopWhen),
-			onDiagnostic: (line) => options.callbacks?.onStderr?.(line),
+			onDiagnostic: (line) => {
+				if ((globalThis as { __VIBE_TRACE_EVENTS__?: boolean }).__VIBE_TRACE_EVENTS__) {
+					options.callbacks?.onStderr?.(line);
+				}
+			},
 		});
 		this.cpu = new X86Cpu(this.mem);
 		// 2026-12-12, 8 catalog targets, 3 paired rotated rounds with the full AOT build (load

@@ -11,7 +11,9 @@
 //!    `LdrLoadDll` / `LdrGetProcedureAddress`.
 //! 3. Registering x64 HLE thunks in [`crate::runtime::hle::HleDispatcher`].
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+#[cfg(any(target_os = "linux", test))]
+use std::ffi::{CStr, CString};
+use std::ffi::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -581,6 +583,8 @@ pub struct ClientDecompApi {
 
 /// Owns a `dlopen` handle to `libclient_decomp.so` and all resolved native entry points.
 pub struct ClientDecompNativeLib {
+    // dlopen handle kept alive until Drop closes it on Linux.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     handle: *mut c_void,
     path: PathBuf,
     api: ClientDecompApi,
