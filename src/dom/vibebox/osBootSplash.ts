@@ -1,10 +1,11 @@
 // Windows boot splash overlays shown over a vibeBox VM while it boots or resumes (Win1.01,
 // Win2.03, Win3.0, Win3.1/3.11, Win95/98/ME, WinNT 3.1/3.51/4.0, Win2000, WinXP, Vista,
-// Win7, Win8.1, Win10, Win11, and Windows CE / Embedded Compact 3.0 through 2013), so text
-// mode loaders and slow stretches never show. The XP, 7, 8.1, 10 and 11 screens are drawn
-// on a canvas at the guest's own boot resolution from bitmaps taken from the guest disks and
-// match framebuffer captures of those guests pixel for pixel (see buildBootScreen). They run
-// on the page clock, independent of VM worker load.
+// Win7, Win8.1, Win10, and Win11), so text mode loaders and slow stretches never show. The
+// XP, Vista, 7, 8.1, 10 and 11 screens are drawn on a canvas at the guest's own boot
+// resolution from bitmaps taken from the guest disks and match framebuffer captures of
+// those guests pixel for pixel (see buildBootScreen). They run on the page clock,
+// independent of VM worker load. Windows CE 3.0 through 8.0 have no real boot splash
+// bitmaps in the local source trees, so detectWindowsBootSplashKind returns null for them.
 
 import { renderWindowsBugcheck } from './windowsBugcheck';
 
@@ -25,13 +26,7 @@ export type WindowsBootSplashKind =
 	| 'win7'
 	| 'win81'
 	| 'win10'
-	| 'win11'
-	| 'wince3'
-	| 'wince420'
-	| 'wince500'
-	| 'wince600'
-	| 'wince700'
-	| 'wince800';
+	| 'win11';
 
 export interface WindowsBootSplashController {
 	readonly kind: WindowsBootSplashKind;
@@ -56,35 +51,16 @@ export function detectWindowsBootSplashKind(vm: {
 	osType?: string;
 }): WindowsBootSplashKind | null {
 	const hay = `${vm.id ?? ''} ${vm.name ?? ''} ${vm.presetKey ?? ''} ${vm.osLabel ?? ''} ${vm.osType ?? ''}`.toLowerCase();
-	if (hay.includes('wince800') || /\bwince8\b/.test(hay) || hay.includes('compact 2013') || /\bce\s*8(?:\.0+)?\b/.test(hay)) {
-		return 'wince800';
-	}
-	if (hay.includes('wince700') || /\bwince7\b/.test(hay) || hay.includes('compact 7') || /\bce\s*7(?:\.0+)?\b/.test(hay)) {
-		return 'wince700';
-	}
-	if (hay.includes('wince600') || /\bwince6\b/.test(hay) || /\bce\s*6(?:\.0+)?\b/.test(hay)) {
-		return 'wince600';
-	}
-	if (hay.includes('wince500') || /\bwince5\b/.test(hay) || /\bce\s*5(?:\.0+)?\b/.test(hay)) {
-		return 'wince500';
-	}
 	if (
-		hay.includes('wince420') ||
-		/\bwince4\b/.test(hay) ||
-		hay.includes('ce .net') ||
-		/\bce\s*4(?:\.\d+)?\b/.test(hay)
-	) {
-		return 'wince420';
-	}
-	if (
-		hay.includes('wince300') ||
-		/\bwince3\b/.test(hay) ||
-		/\bce\s*3(?:\.0+)?\b/.test(hay) ||
 		hay.includes('wince') ||
 		hay.includes('windows ce') ||
-		hay.includes('embedded compact')
+		hay.includes('embedded compact') ||
+		/\bcompact (?:7|2013)\b/.test(hay) ||
+		/\bce\s*(?:3|4|5|6|7|8)(?:\.\d+)?\b/.test(hay) ||
+		vm.osFamily === 'wince'
 	) {
-		return 'wince3';
+		// No real boot splash bitmaps exist in the local Windows CE 3.0..8.0 source trees.
+		return null;
 	}
 	if (hay.includes('tinyvista') || hay.includes('windows vista') || hay.includes('vista')) {
 		return 'vista';
@@ -134,8 +110,6 @@ export function detectWindowsBootSplashKind(vm: {
 			return 'win7';
 		case 'vista':
 			return 'vista';
-		case 'wince':
-			return 'wince3';
 		case 'win98':
 			return 'win98';
 		case 'win95':
@@ -583,6 +557,31 @@ const WINXP_SCREEN: BootScreenSpec = {
 	},
 	sprite: {
 		src: 'winxp-bar.png',
+		x: 259,
+		y: 354,
+		w: 118,
+		h: 9,
+		cols: 18,
+		startMs: 320,
+		stepMs: 80.11,
+		cellAt: (step) => step % 18,
+	},
+};
+
+// Windows Vista SP1 ntkrnlpa.exe BITMAP 1 on the 640x480 16-color VGA mode, faded in
+// with the 8-step DAC ramp captured from a cold QEMU boot of vista.img (vista-fade.png).
+// BITMAP 4 (22x9 green bar, 0 mismatches against capture) sweeps across the box interior
+// at (259, 354) over 18 positions in InbvRotationThread.
+const VISTA_SCREEN: BootScreenSpec = {
+	width: 640,
+	height: 480,
+	layers: [{ src: 'vista-boot.png', x: 0, y: 0 }],
+	fade: {
+		src: 'vista-fade.png',
+		stepMs: 68,
+	},
+	sprite: {
+		src: 'vista-bar.png',
 		x: 259,
 		y: 354,
 		w: 118,
@@ -1304,236 +1303,6 @@ function buildWin2kContent(): SplashBuildResult {
 	};
 }
 
-function createWindowsFlagMark(className: string): HTMLDivElement {
-	const flag = document.createElement('div');
-	flag.className = className;
-	flag.setAttribute('aria-hidden', 'true');
-	const panes = ['tl', 'tr', 'bl', 'br'];
-	for (const pane of panes) {
-		const cell = document.createElement('span');
-		cell.className = `${className}-pane ${className}-pane-${pane}`;
-		flag.appendChild(cell);
-	}
-	return flag;
-}
-
-function buildVistaContent(): SplashBuildResult {
-	const stage = document.createElement('div');
-	stage.className = 'vb-splash-stage vb-splash-vista';
-
-	const surface = document.createElement('div');
-	surface.className = 'vb-splash-css-surface vb-splash-vista-surface';
-
-	const center = document.createElement('div');
-	center.className = 'vb-splash-vista-center';
-
-	const track = document.createElement('div');
-	track.className = 'vb-splash-vista-track';
-	track.setAttribute('role', 'progressbar');
-	track.setAttribute('aria-label', 'Windows Vista starting');
-
-	const pill = document.createElement('div');
-	pill.className = 'vb-splash-vista-pill';
-	for (let i = 0; i < 3; i++) {
-		const block = document.createElement('span');
-		block.className = 'vb-splash-vista-block';
-		pill.appendChild(block);
-	}
-	track.appendChild(pill);
-
-	const modeLabel = document.createElement('div');
-	modeLabel.className = 'vb-splash-vista-status';
-	modeLabel.textContent = '';
-
-	const footer = document.createElement('div');
-	footer.className = 'vb-splash-vista-footer';
-	footer.textContent = 'Microsoft Corporation';
-
-	center.append(track, modeLabel);
-	surface.append(center, footer);
-	stage.appendChild(surface);
-
-	const fitter = attachResponsiveSplashFit(stage, surface, 1024, 768);
-	const setMode = (mode: 'boot' | 'resume' | 'suspend'): void => {
-		if (mode === 'resume') {
-			modeLabel.textContent = 'Resuming Windows...';
-			track.setAttribute('aria-label', 'Resuming Windows');
-		} else if (mode === 'suspend') {
-			modeLabel.textContent = 'Saving machine state...';
-			track.setAttribute('aria-label', 'Saving machine state');
-		} else {
-			modeLabel.textContent = '';
-			track.setAttribute('aria-label', 'Windows Vista starting');
-		}
-	};
-
-	return {
-		node: stage,
-		startAnim: fitter.fit,
-		dispose: fitter.dispose,
-		setMode,
-	};
-}
-
-interface WinceSplashSpec {
-	readonly title: string;
-	readonly subtitle: string;
-	readonly resumeLabel: string;
-	readonly suspendLabel: string;
-	readonly trackClass: string;
-	readonly mode: 'segmented' | 'xp-blocks' | 'marquee' | 'pulse-bar' | 'metro-ring';
-	readonly blockCount: number;
-	readonly flagStyle: 'classic' | 'orb' | 'metro';
-}
-
-const WINCE_SPECS: Record<
-	'wince3' | 'wince420' | 'wince500' | 'wince600' | 'wince700' | 'wince800',
-	WinceSplashSpec
-> = {
-	wince3: {
-		title: 'Microsoft Windows CE 3.0',
-		subtitle: 'Powered by Windows CE',
-		resumeLabel: 'Resuming Windows CE...',
-		suspendLabel: 'Saving machine state...',
-		trackClass: 'vb-splash-wince-bar-classic',
-		mode: 'segmented',
-		blockCount: 6,
-		flagStyle: 'classic',
-	},
-	wince420: {
-		title: 'Microsoft Windows CE .NET 4.2',
-		subtitle: 'Powered by Windows CE .NET',
-		resumeLabel: 'Resuming Windows CE .NET...',
-		suspendLabel: 'Saving machine state...',
-		trackClass: 'vb-splash-wince-bar-xp',
-		mode: 'xp-blocks',
-		blockCount: 3,
-		flagStyle: 'classic',
-	},
-	wince500: {
-		title: 'Microsoft Windows CE 5.0',
-		subtitle: 'Embedded Operating System',
-		resumeLabel: 'Resuming Windows CE...',
-		suspendLabel: 'Saving machine state...',
-		trackClass: 'vb-splash-wince-bar-ce5',
-		mode: 'xp-blocks',
-		blockCount: 3,
-		flagStyle: 'classic',
-	},
-	wince600: {
-		title: 'Windows Embedded CE 6.0',
-		subtitle: 'Microsoft Corporation',
-		resumeLabel: 'Resuming Windows Embedded CE...',
-		suspendLabel: 'Saving machine state...',
-		trackClass: 'vb-splash-wince-bar-ce6',
-		mode: 'marquee',
-		blockCount: 3,
-		flagStyle: 'classic',
-	},
-	wince700: {
-		title: 'Windows Embedded Compact 7',
-		subtitle: 'Microsoft Corporation',
-		resumeLabel: 'Resuming Windows...',
-		suspendLabel: 'Saving machine state...',
-		trackClass: 'vb-splash-wince-bar-ce7',
-		mode: 'pulse-bar',
-		blockCount: 3,
-		flagStyle: 'orb',
-	},
-	wince800: {
-		title: 'Windows Embedded Compact 2013',
-		subtitle: 'Microsoft Corporation',
-		resumeLabel: 'Resuming Windows...',
-		suspendLabel: 'Saving machine state...',
-		trackClass: 'vb-splash-wince-ring',
-		mode: 'metro-ring',
-		blockCount: 5,
-		flagStyle: 'metro',
-	},
-};
-
-function buildWinceContent(
-	kind: 'wince3' | 'wince420' | 'wince500' | 'wince600' | 'wince700' | 'wince800'
-): SplashBuildResult {
-	const spec = WINCE_SPECS[kind];
-	const stage = document.createElement('div');
-	stage.className = `vb-splash-stage vb-splash-${kind} vb-splash-wince`;
-
-	const surface = document.createElement('div');
-	surface.className = `vb-splash-css-surface vb-splash-wince-surface vb-splash-${kind}-surface`;
-
-	const card = document.createElement('div');
-	card.className = 'vb-splash-wince-center';
-
-	const logo =
-		spec.flagStyle === 'orb'
-			? createWindowsFlagMark('vb-splash-wince-orb')
-			: spec.flagStyle === 'metro'
-				? createWindowsFlagMark('vb-splash-wince-metro-flag')
-				: createWindowsFlagMark('vb-splash-wince-flag');
-
-	const title = document.createElement('div');
-	title.className = 'vb-splash-wince-title';
-	title.textContent = spec.title;
-
-	const subtitle = document.createElement('div');
-	subtitle.className = 'vb-splash-wince-subtitle';
-	subtitle.textContent = spec.subtitle;
-
-	const progress = document.createElement('div');
-	progress.className = `vb-splash-wince-progress ${spec.trackClass}`;
-	progress.setAttribute('role', 'progressbar');
-	progress.setAttribute('aria-label', spec.title);
-
-	if (spec.mode === 'metro-ring') {
-		for (let i = 0; i < spec.blockCount; i++) {
-			const dot = document.createElement('span');
-			dot.className = `vb-splash-wince-ring-dot vb-splash-wince-ring-dot-${i}`;
-			progress.appendChild(dot);
-		}
-	} else {
-		const runner = document.createElement('div');
-		runner.className = 'vb-splash-wince-runner';
-		for (let i = 0; i < spec.blockCount; i++) {
-			const block = document.createElement('span');
-			block.className = 'vb-splash-wince-block';
-			runner.appendChild(block);
-		}
-		progress.appendChild(runner);
-	}
-
-	const statusEl = document.createElement('div');
-	statusEl.className = 'vb-splash-wince-status';
-	statusEl.textContent = '';
-
-	const footer = document.createElement('div');
-	footer.className = 'vb-splash-wince-footer';
-	footer.textContent = spec.flagStyle === 'classic' ? 'Microsoft Corporation' : '';
-
-	card.append(logo, title, subtitle, progress, statusEl);
-	surface.append(card);
-	if (footer.textContent) surface.appendChild(footer);
-	stage.appendChild(surface);
-
-	const fitter = attachResponsiveSplashFit(stage, surface, 640, 480);
-	const setMode = (mode: 'boot' | 'resume' | 'suspend'): void => {
-		if (mode === 'resume') {
-			statusEl.textContent = spec.resumeLabel;
-		} else if (mode === 'suspend') {
-			statusEl.textContent = spec.suspendLabel;
-		} else {
-			statusEl.textContent = '';
-		}
-	};
-
-	return {
-		node: stage,
-		startAnim: fitter.fit,
-		dispose: fitter.dispose,
-		setMode,
-	};
-}
-
 export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBootSplashController {
 	const element = document.createElement('div');
 	element.className = `vb-os-boot-splash vb-os-boot-splash-${kind}`;
@@ -1547,17 +1316,8 @@ export function createWindowsBootSplash(kind: WindowsBootSplashKind): WindowsBoo
 	if (kind === 'win11') built = buildBootScreen(kind, WIN11_SCREEN);
 	else if (kind === 'win10' || kind === 'win81') built = buildBootScreen(kind, WIN81_SCREEN);
 	else if (kind === 'win7') built = buildBootScreen(kind, WIN7_SCREEN);
-	else if (kind === 'vista') built = buildVistaContent();
-	else if (
-		kind === 'wince3' ||
-		kind === 'wince420' ||
-		kind === 'wince500' ||
-		kind === 'wince600' ||
-		kind === 'wince700' ||
-		kind === 'wince800'
-	) {
-		built = buildWinceContent(kind);
-	} else if (kind === 'winxp') built = buildBootScreen(kind, WINXP_SCREEN);
+	else if (kind === 'vista') built = buildBootScreen(kind, VISTA_SCREEN);
+	else if (kind === 'winxp') built = buildBootScreen(kind, WINXP_SCREEN);
 	else if (kind === 'win2k') built = buildWin2kContent();
 	else if (kind === 'winnt4') {
 		built = buildCenteredBitmapSplash(kind, 'winnt4-logo.png', 'Microsoft Windows NT Workstation 4.0', 489, 317);

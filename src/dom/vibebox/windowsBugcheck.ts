@@ -71,16 +71,8 @@ export function getBugcheckEra(kind: WindowsBootSplashKind): WindowsBugcheckEra 
 		case 'vista':
 		case 'win7':
 			return 'winxp';
-		case 'wince3':
-		case 'wince420':
-		case 'wince500':
-			return 'win2k';
-		case 'wince600':
-			return 'winxp';
-		case 'wince700':
 		case 'win81':
 			return 'win81';
-		case 'wince800':
 		case 'win10':
 			return 'win10';
 		case 'win11':
