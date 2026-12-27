@@ -53,7 +53,7 @@ function drawTextStripes(frame, yStart, yEnd, rowStep = 14) {
 	}
 }
 
-test('detectWindowsBootSplashKind recognizes all 16 Windows OS presets and rejects non-Windows', () => {
+test('detectWindowsBootSplashKind recognizes all 23 Windows OS presets including Vista and WinCE and rejects non-Windows', () => {
 	const cases = [
 		[{ id: 'vibedos-win101', name: 'Windows 1.01' }, 'win1'],
 		[{ id: 'vibedos-win203', name: 'Windows 2.03' }, 'win2'],
@@ -75,13 +75,15 @@ test('detectWindowsBootSplashKind recognizes all 16 Windows OS presets and rejec
 		[{ id: 'vm-custom-xp', name: 'My Workbox', presetKey: 'vibedos-winxp', osFamily: 'win2k' }, 'winxp'],
 		[{ id: 'vm-custom-10', name: 'Custom Box', osFamily: 'win10', osLabel: 'Windows 10 (64-bit)' }, 'win10'],
 		[{ id: 'vm-custom-7', name: 'Renamed VM', osFamily: 'win7' }, 'win7'],
-		[{ id: 'vibedos-tinyvista', name: 'Windows Vista (TinyVista Rev02)', osFamily: 'win7', osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)' }, null],
-		[{ id: 'vibedos-wince3', name: 'Windows CE 3.0', osFamily: 'win2k', osLabel: 'Windows CE 3.0 (Platform Builder)' }, null],
-		[{ id: 'vibedos-wince420', name: 'Windows CE 4.20', osFamily: 'win2k', osLabel: 'Windows CE 4.20' }, null],
-		[{ id: 'vibedos-wince500', name: 'Windows CE 5.00', osFamily: 'win2k', osLabel: 'Windows CE 5.00' }, null],
-		[{ id: 'vibedos-wince600', name: 'Windows CE 6.00', osFamily: 'win2k', osLabel: 'Windows CE 6.00' }, null],
-		[{ id: 'vibedos-wince700', name: 'Windows Embedded Compact 7 (CE 7.00)', osFamily: 'win2k', osLabel: 'Windows Embedded Compact 7 (CE 7.00)' }, null],
-		[{ id: 'vibedos-wince800', name: 'Windows Embedded Compact 2013 (CE 8.00)', osFamily: 'win2k', osLabel: 'Windows Embedded Compact 2013 (CE 8.00)' }, null],
+		[{ id: 'vibedos-tinyvista', name: 'Windows Vista (TinyVista Rev02)', osFamily: 'win7', osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)' }, 'vista'],
+		[{ id: 'vm-custom-vista', name: 'Custom Vista', osFamily: 'vista' }, 'vista'],
+		[{ id: 'vibedos-wince3', name: 'Windows CE 3.0', osFamily: 'win2k', osLabel: 'Windows CE 3.0 (Platform Builder)' }, 'wince3'],
+		[{ id: 'vibedos-wince420', name: 'Windows CE 4.20', osFamily: 'win2k', osLabel: 'Windows CE 4.20' }, 'wince420'],
+		[{ id: 'vibedos-wince500', name: 'Windows CE 5.00', osFamily: 'win2k', osLabel: 'Windows CE 5.00' }, 'wince500'],
+		[{ id: 'vibedos-wince600', name: 'Windows CE 6.00', osFamily: 'win2k', osLabel: 'Windows CE 6.00' }, 'wince600'],
+		[{ id: 'vibedos-wince700', name: 'Windows Embedded Compact 7 (CE 7.00)', osFamily: 'win2k', osLabel: 'Windows Embedded Compact 7 (CE 7.00)' }, 'wince700'],
+		[{ id: 'vibedos-wince800', name: 'Windows Embedded Compact 2013 (CE 8.00)', osFamily: 'win2k', osLabel: 'Windows Embedded Compact 2013 (CE 8.00)' }, 'wince800'],
+		[{ id: 'vm-generic-wince', name: 'Handheld Box', osFamily: 'wince' }, 'wince3'],
 		[{ id: 'vibedos-msdos', name: 'MS-DOS 6.22', osFamily: 'dos' }, null],
 		[{ id: 'vibedos-reactos', name: 'ReactOS', osFamily: 'reactos' }, null],
 		[{ id: 'vibedos-tinycore', name: 'TinyCore Linux', osFamily: 'linux' }, null],
@@ -256,8 +258,26 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 			for (const c of node.children ?? []) collectImgs(c, out);
 			return out;
 		};
+		const collectByClass = (node, classPart, out = []) => {
+			if (!node) return out;
+			if (String(node.className ?? '').includes(classPart)) out.push(node);
+			for (const c of node.children ?? []) collectByClass(c, classPart, out);
+			return out;
+		};
+		const collectText = (node) => {
+			if (!node) return '';
+			const parts = [];
+			if (node.textContent) parts.push(node.textContent);
+			for (const c of node.children ?? []) {
+				const t = collectText(c);
+				if (t) parts.push(t);
+			}
+			return parts.join('\n');
+		};
 		const bootAssetDir = resolve(process.cwd(), 'public/vibedos-boot');
 		const canvasKinds = new Set(['winxp', 'win7', 'win81', 'win10', 'win11']);
+		const cssKinds = new Set(['vista', 'wince3', 'wince420', 'wince500', 'wince600', 'wince700', 'wince800']);
+		allKinds.push(...cssKinds);
 
 		for (const kind of allKinds) {
 			const ctrl = createWindowsBootSplash(kind);
@@ -298,8 +318,8 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 					`${kind} must not render a #0000aa bluescreen`
 				);
 			}
-			// Every non-canvas splash must reference a real extracted PNG asset in public/vibedos-boot/
-			if (!canvasKinds.has(kind)) {
+			// Every non-canvas, non-CSS splash must reference a real extracted PNG asset in public/vibedos-boot/
+			if (!canvasKinds.has(kind) && !cssKinds.has(kind)) {
 				const imgs = collectImgs(stage);
 				assert.ok(imgs.length >= 1, `${kind} must render a real extracted PNG <img>`);
 				for (const img of imgs) {
@@ -307,6 +327,26 @@ test('createWindowsBootSplash creates non-BSOD splashes with pointer-events none
 					const rel = String(img.src).replace(/^\/vibedos-boot\//, '');
 					assert.ok(existsSync(join(bootAssetDir, rel)), `${kind} asset must exist on disk: ${rel}`);
 					assert.equal(img.loading, 'eager', `${kind} img must preload eagerly`);
+				}
+			} else if (kind === 'vista') {
+				const pill = collectByClass(stage, 'vb-splash-vista-pill');
+				const blocks = collectByClass(stage, 'vb-splash-vista-block');
+				assert.equal(pill.length, 1, 'vista renders animated marquee pill');
+				assert.equal(blocks.length, 3, 'vista renders 3 glowing green blocks');
+				const text = collectText(stage);
+				assert.ok(text.includes('Microsoft Corporation'), 'vista renders Microsoft Corporation footer');
+				assert.ok(text.includes('Saving machine state...'), 'vista suspend mode updates label');
+				ctrl.setResumeMode(true);
+				assert.ok(collectText(stage).includes('Resuming Windows...'), 'vista resume mode updates label');
+			} else if (cssKinds.has(kind)) {
+				const text = collectText(stage);
+				assert.ok(text.includes('Saving machine state...'), `${kind} suspend mode updates label`);
+				ctrl.setResumeMode(true);
+				assert.ok(collectText(stage).includes('Resuming'), `${kind} resume mode updates label`);
+				if (kind === 'wince800') {
+					assert.equal(collectByClass(stage, 'vb-splash-wince-ring-dot').length, 5, 'wince800 renders 5 ring dots');
+				} else {
+					assert.equal(collectByClass(stage, 'vb-splash-wince-runner').length, 1, `${kind} renders marquee runner`);
 				}
 			}
 			ctrl.dispose();
@@ -344,7 +384,7 @@ test('mapBootErrorToBugcheck maps real boot, restore, memory, worker and explici
 	assert.equal(explicitErr.stopCodeHex, '0x000000EF');
 });
 
-test('osBootSplash.setError renders era-accurate Windows BugCheck screens for all 16 editions', () => {
+test('osBootSplash.setError renders era-accurate Windows BugCheck screens for all 23 editions', () => {
 	const prevDoc = globalThis.document;
 	const prevWin = globalThis.window;
 
@@ -426,10 +466,17 @@ test('osBootSplash.setError renders era-accurate Windows BugCheck screens for al
 			['winnt4', 'winnt'],
 			['win2k', 'win2k'],
 			['winxp', 'winxp'],
+			['vista', 'winxp'],
 			['win7', 'winxp'],
 			['win81', 'win81'],
 			['win10', 'win10'],
 			['win11', 'win11'],
+			['wince3', 'win2k'],
+			['wince420', 'win2k'],
+			['wince500', 'win2k'],
+			['wince600', 'winxp'],
+			['wince700', 'win81'],
+			['wince800', 'win10'],
 		];
 
 		const sampleError = 'Boot error: Failed to fetch boot disk image (HTTP 404)';

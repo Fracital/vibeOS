@@ -893,7 +893,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win7',
 		osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)',
-		description: 'Windows Vista SP1 (TinyVista Rev02) booted from unpacked Vista SP1 WASM modules and bundled programs with zero ISO fetch.',
+		description: 'Windows Vista SP1 (TinyVista Rev02) hard disk image streamed over vibeDOS extent packs.',
 		engine: 'vibedos',
 		cpuCount: 4,
 		memoryMb: 1024,
@@ -901,8 +901,19 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
-		bootOrder: ['hda'],
-		storage: {},
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'vista.vext.br',
+				url: edgeExtentUrl('vista'),
+				size: 10737418240,
+				async: true,
+				fixedChunkSize: 262144,
+				useParts: false,
+			},
+		},
 	},
 	{
 		key: 'vibedos-wince3',
@@ -2134,8 +2145,13 @@ export class VibeBoxStore {
 								migrated = true;
 							}
 						}
-						if (strippedStaleIso && def && norm.bootOrder[0] === 'cdrom') {
+						if (!norm.storage.hda && def?.storage.hda) {
+							norm.storage.hda = { ...def.storage.hda };
+							migrated = true;
+						}
+						if (def && (strippedStaleIso || norm.bootOrder[0] !== 'hda')) {
 							norm.bootOrder = [...def.bootOrder];
+							migrated = true;
 						}
 					}
 					if (

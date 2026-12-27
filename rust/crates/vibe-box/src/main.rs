@@ -67,7 +67,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use engine::{Engine, RustEngine};
-use vibe_dev::disk::{Disk, MemSource};
+use vibe_dev::disk::{Disk, MemSource, SectorSource};
 use vibe_dev::machine::{Machine, MachineConfig};
 
 pub(crate) struct Preset {
@@ -791,12 +791,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				cfg.vram_size = Some((o.vram_mb as u64) << 20);
 			}
 			for (drive, p) in &o.disks {
-				if let Some(spec) = p.strip_prefix("chunks:") {
-					cfg.disks.push((*drive, Disk::new(Box::new(chunk_disk(spec)?), *drive, false)));
-					continue;
-				}
-				let img = read_or_synthesize_disk(p)?;
-				cfg.disks.push((*drive, Disk::new(Box::new(MemSource(img)), *drive, false)));
+				cfg.disks.push((*drive, Disk::new(open_disk_source(p)?, *drive, false)));
 			}
 			if let Some(v) = &o.vext {
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
@@ -840,12 +835,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				cfg.vram_size = Some((o.vram_mb as u64) << 20);
 			}
 			for (drive, p) in &o.disks {
-				if let Some(spec) = p.strip_prefix("chunks:") {
-					cfg.disks.push((*drive, Disk::new(Box::new(chunk_disk(spec)?), *drive, false)));
-					continue;
-				}
-				let img = read_or_synthesize_disk(p)?;
-				cfg.disks.push((*drive, Disk::new(Box::new(MemSource(img)), *drive, false)));
+				cfg.disks.push((*drive, Disk::new(open_disk_source(p)?, *drive, false)));
 			}
 			if let Some(v) = &o.vext {
 				let src = vext::VextSource::parse(&read_vext(v)?)?;
@@ -1066,6 +1056,96 @@ fn blank_fat12_floppy_1440() -> Vec<u8> {
 		img[fat_off..fat_off + 3].copy_from_slice(&[0xF0, 0xFF, 0xFF]);
 	}
 	img
+}
+
+/// Read-only streaming disk image backed by an open `std::fs::File`.
+/// Guest writes never touch the file: `vibe_dev::disk::Disk` maintains an in-memory
+/// copy-on-write 512-byte sector overlay on top of any `SectorSource`.
+struct FileDiskSource {
+	file: std::fs::File,
+	size: u64,
+}
+
+impl FileDiskSource {
+	fn open(path: &Path) -> Result<Self, String> {
+		let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+		let size = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
+		Ok(Self { file, size })
+	}
+}
+
+impl SectorSource for FileDiskSource {
+	fn size_bytes(&self) -> u64 {
+		self.size
+	}
+
+	fn read_at(&mut self, off: u64, buf: &mut [u8]) {
+		if off >= self.size {
+			buf.fill(0);
+			return;
+		}
+		let to_read = (self.size - off).min(buf.len() as u64) as usize;
+		let mut done = 0usize;
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::FileExt;
+			while done < to_read {
+				match self.file.read_at(&mut buf[done..to_read], off + done as u64) {
+					Ok(0) => break,
+					Ok(n) => done += n,
+					Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+					Err(_) => break,
+				}
+			}
+		}
+		#[cfg(not(unix))]
+		{
+			use std::io::{Read, Seek, SeekFrom};
+			if self.file.seek(SeekFrom::Start(off)).is_ok() {
+				while done < to_read {
+					match self.file.read(&mut buf[done..to_read]) {
+						Ok(0) => break,
+						Ok(n) => done += n,
+						Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+						Err(_) => break,
+					}
+				}
+			}
+		}
+		if done < buf.len() {
+			buf[done..].fill(0);
+		}
+	}
+}
+
+fn open_disk_source(spec: &str) -> Result<Box<dyn SectorSource>, String> {
+	if let Some(chunk_spec) = spec.strip_prefix("chunks:") {
+		return Ok(Box::new(chunk_disk(chunk_spec)?));
+	}
+	if spec == "blank:1440" {
+		return Ok(Box::new(MemSource(blank_fat12_floppy_1440())));
+	}
+	if let Some(dir_str) = spec.strip_prefix("dir:") {
+		let img = vibe_dev::virtual_fat::synthesize_from_dir(
+			std::path::Path::new(dir_str),
+			&vibe_dev::virtual_fat::VirtualFatOptions::default(),
+		)?;
+		return Ok(Box::new(MemSource(img)));
+	}
+	let path = std::path::Path::new(spec);
+	if path.is_dir() {
+		let img = vibe_dev::virtual_fat::synthesize_from_dir(
+			path,
+			&vibe_dev::virtual_fat::VirtualFatOptions::default(),
+		)?;
+		return Ok(Box::new(MemSource(img)));
+	}
+	let resolved = if path.is_file() {
+		path.to_path_buf()
+	} else {
+		snapcache::resolve_disk_asset(spec)?
+	};
+	Ok(Box::new(FileDiskSource::open(&resolved)?))
 }
 
 fn read_or_synthesize_disk(spec: &str) -> Result<Vec<u8>, String> {
@@ -1699,5 +1779,53 @@ mod disk_override_tests {
 		assert_eq!(a_slots.len(), 1, "duplicate --disk 0 should override in place");
 		assert_eq!(a_slots[0].1, "second.img");
 		assert!(opts2.disks.iter().any(|(d, _)| *d == 0x80), "preset C: must be kept");
+	}
+}
+
+#[cfg(test)]
+mod file_disk_tests {
+	use super::*;
+	use std::time::SystemTime;
+
+	#[test]
+	fn file_disk_source_streams_and_cow_preserves_backing_file() {
+		let nonce = SystemTime::now()
+			.duration_since(SystemTime::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_nanos();
+		let path = std::env::temp_dir().join(format!(
+			"vibebox-file-disk-test-{}-{nonce}.img",
+			std::process::id()
+		));
+		let mut initial = vec![0u8; 4 * 512];
+		for (i, b) in initial.iter_mut().enumerate() {
+			*b = (i.wrapping_mul(31) ^ 0x5A) as u8;
+		}
+		std::fs::write(&path, &initial).unwrap();
+
+		let src = FileDiskSource::open(&path).unwrap();
+		assert_eq!(src.size_bytes(), initial.len() as u64);
+		let mut disk = Disk::new(Box::new(src), 0x80, false);
+
+		// Stream sectors directly from the file and zero-fill past EOF.
+		let mut buf = [0xEEu8; 512];
+		disk.read_sectors(0, 1, &mut buf);
+		assert_eq!(&buf[..], &initial[0..512]);
+		disk.read_sectors(2, 1, &mut buf);
+		assert_eq!(&buf[..], &initial[1024..1536]);
+		disk.read_sectors(4, 1, &mut buf);
+		assert!(buf.iter().all(|&b| b == 0), "read past EOF must return zeros");
+
+		// Write goes to Disk's in-memory CoW overlay, not the backing file.
+		let patch = [0xA5u8; 512];
+		disk.write_sectors(1, &patch);
+		disk.read_sectors(1, 1, &mut buf);
+		assert_eq!(&buf[..], &patch[..]);
+		assert_eq!(disk.overlay_len(), 1);
+
+		let on_disk = std::fs::read(&path).unwrap();
+		assert_eq!(on_disk, initial, "backing image file must remain unmodified");
+
+		let _ = std::fs::remove_file(&path);
 	}
 }

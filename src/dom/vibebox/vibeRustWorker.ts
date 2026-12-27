@@ -988,6 +988,27 @@ function fetchPackSync(drive: number, url: string): Uint8Array | null {
 	}
 }
 
+function preloadSmallExtentBasePacks(dev: CatalogExtentBlockDevice): void {
+	if (dev.packUrls.length === 0 || dev.packUrls.length > 48 || dev.sizeBytes > 64 * 1024 * 1024) return;
+	const baseIds: number[] = [];
+	for (let i = 0; i < dev.packUrls.length; i++) {
+		if (/-base-\d+\.vpack(?:\.br)?$/i.test(dev.packUrls[i])) {
+			baseIds.push(i);
+		}
+	}
+	const targetIds = baseIds.length > 0 ? baseIds : dev.packUrls.slice(0, 4).map((_, i) => i);
+	const fetchAsync = async (url: string): Promise<Uint8Array> => {
+		const res = await fetch(url);
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		return new Uint8Array(await res.arrayBuffer());
+	};
+	for (const id of targetIds) {
+		void dev.preloadPacks(fetchAsync, [id]).catch(() => {
+			// Fall back to synchronous fetchPackSync if background preload fails.
+		});
+	}
+}
+
 function attachStreamed(drive: number, map: ArrayBuffer): void {
 	const dev = CatalogExtentBlockDevice.fromExtentMapBytes(new Uint8Array(map), {
 		readOnly: true,
@@ -995,6 +1016,7 @@ function attachStreamed(drive: number, map: ArrayBuffer): void {
 	});
 	streamed.set(drive, dev);
 	if (x!.vibe_disk_attach_host(h, drive, dev.sizeBytes) !== 0) throw new Error(`disk 0x${drive.toString(16)}: attach failed`);
+	preloadSmallExtentBasePacks(dev);
 }
 
 function reportFetches(): void {

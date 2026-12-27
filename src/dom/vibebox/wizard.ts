@@ -238,8 +238,8 @@ export const SOURCE_OS_WIZARD_OPTIONS: readonly WizardOsOptionSpec[] = [
 		memoryMb: 1024,
 		vramMb: 64,
 		cpuCount: 4,
-		wasmModule: '/vibedos-wasm/vibe-native-win.wasm',
-		description: 'Windows Vista SP1 (TinyVista Rev02) booted from unpacked Vista SP1 WASM modules and bundled programs (zero ISO fetch).',
+		wasmModule: '/vibedos-wasm/vibe-core.wasm',
+		description: 'Windows Vista SP1 (TinyVista Rev02) hard disk image streamed over vibeDOS extent packs.',
 	},
 	{
 		id: 'win10-14354',
