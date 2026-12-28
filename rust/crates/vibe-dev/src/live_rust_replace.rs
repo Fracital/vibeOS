@@ -400,11 +400,28 @@ impl LiveRustReplacer {
 		self.scan_and_patch(cpu, hw)
 	}
 
+	fn cpu_ip_pa(cpu: &Cpu, hw: &Hw) -> Option<u64> {
+		if !Self::is_32bit_paged(cpu) {
+			return None;
+		}
+		let paging = paging_of(cpu);
+		let lin_ip = (cpu.seg[CS].base as u32).wrapping_add(cpu.rip as u32);
+		translate(&hw.ram, paging, lin_ip).map(|p| p as u64)
+	}
+
 	/// Periodic tick called after each execution slice to re-arm declined traps
 	/// and discover newly paged-in DLLs.
 	pub fn poll(&mut self, cpu: &Cpu, hw: &mut Hw, done_insns: u64) {
+		self.poll_smp(cpu, &[], hw, done_insns);
+	}
+
+	/// SMP-aware variant of `poll` that never re-arms or patches a 3-byte trap underneath
+	/// any active vCPU (`cpu` or `ap_cpus`). On SMP guests, declined traps stay disarmed so
+	/// no AP or returning ISR can execute the tail bytes `38 C3` (`cmp bl, al`) in place of
+	/// the original prologue instruction (e.g. `8B EC` = `mov ebp, esp` in `nt!memcpy`).
+	pub fn poll_smp(&mut self, cpu: &Cpu, ap_cpus: &[Cpu], hw: &mut Hw, done_insns: u64) {
 		if !self.pending_rearm.is_empty() {
-			self.rearm_pending(cpu, hw);
+			self.rearm_pending(cpu, ap_cpus, hw);
 		}
 		if !self.enabled || !Self::is_32bit_paged(cpu) {
 			return;
@@ -414,24 +431,24 @@ impl LiveRustReplacer {
 		let new_cr3 = self.seen_cr3s.len() < MAX_SEEN_CR3S && !self.seen_cr3s.contains(&cpu.sys.cr3);
 		if new_cr3 && self.since_scan >= CR3_SCAN_COOLDOWN {
 			self.since_scan = 0;
-			self.scan_and_patch(cpu, hw);
+			self.scan_and_patch_smp(cpu, ap_cpus, hw);
 			return;
 		}
 		if self.rescans_done < MAX_RESCANS && self.since_scan >= RESCAN_INTERVAL {
 			self.since_scan = 0;
 			self.rescans_done += 1;
-			self.scan_and_patch(cpu, hw);
+			self.scan_and_patch_smp(cpu, ap_cpus, hw);
 		}
 	}
 
-	fn rearm_pending(&mut self, cpu: &Cpu, hw: &mut Hw) {
-		let cur_pa = if Self::is_32bit_paged(cpu) {
-			let paging = paging_of(cpu);
-			let lin_ip = (cpu.seg[CS].base as u32).wrapping_add(cpu.rip as u32);
-			translate(&hw.ram, paging, lin_ip).map(|p| p as u64)
-		} else {
-			None
-		};
+	fn rearm_pending(&mut self, cpu: &Cpu, ap_cpus: &[Cpu], hw: &mut Hw) {
+		if !ap_cpus.is_empty() {
+			// On SMP guests, leave declined traps permanently disarmed with their original
+			// bytes restored so an AP resuming at pa+1/pa+2 never executes `38 C3`.
+			self.pending_rearm.clear();
+			return;
+		}
+		let cur_pa = Self::cpu_ip_pa(cpu, hw);
 
 		let pending = std::mem::take(&mut self.pending_rearm);
 		let mut still_pending = Vec::new();
@@ -473,6 +490,10 @@ impl LiveRustReplacer {
 	/// exports with `FE 38 C3`. Avoids linear physical RAM scans so sparse/CoW guest RAM pages
 	/// stay unpaged until the guest touches them. Returns the number of newly patched exports.
 	pub fn scan_and_patch(&mut self, cpu: &Cpu, hw: &mut Hw) -> usize {
+		self.scan_and_patch_smp(cpu, &[], hw)
+	}
+
+	pub fn scan_and_patch_smp(&mut self, cpu: &Cpu, ap_cpus: &[Cpu], hw: &mut Hw) -> usize {
 		if !self.enabled {
 			return 0;
 		}
@@ -512,8 +533,21 @@ impl LiveRustReplacer {
 			});
 
 		let mut newly_patched = 0usize;
+		let mut active_ips = Vec::with_capacity(1 + ap_cpus.len());
+		if let Some(pa) = Self::cpu_ip_pa(cpu, hw) {
+			active_ips.push(pa);
+		}
+		for ap in ap_cpus {
+			if let Some(pa) = Self::cpu_ip_pa(ap, hw) {
+				active_ips.push(pa);
+			}
+		}
+
 		for cand in candidates {
 			if self.patches.contains_key(&cand.phys_addr) {
+				continue;
+			}
+			if active_ips.iter().any(|&cpa| cpa >= cand.phys_addr && cpa < cand.phys_addr + 3) {
 				continue;
 			}
 			// Win95/98/ME use a Win9x TIB/TDB at FS:0, not the NT TEB32 layout.
@@ -4541,5 +4575,38 @@ mod tests {
 		let oversize = vec![b'a'; 600];
 		m.board.hw.write(buf_a as u64, &oversize);
 		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathIsRootA"].1 as u32, &[buf_a]);
+	}
+
+	#[test]
+	fn poll_smp_leaves_declined_trap_disarmed_when_ap_present() {
+		let mut m = new_test_machine();
+		let dll_base = 0x0020_0000usize;
+		let map = build_synthetic_pe32(&mut m.board.hw.ram, dll_base, dll_base as u32, "ntoskrnl.exe", &["memcpy"]);
+		let entry_pa = map["memcpy"].1 as u64;
+		let entry_va = entry_pa as u32;
+		let orig = [0x55u8, 0x8Bu8, 0xECu8]; // push ebp; mov ebp, esp
+		m.board.hw.write(entry_pa, &orig);
+
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), 1);
+		assert_eq!(&m.board.hw.ram[entry_va as usize..entry_va as usize + 3], &TRAP_BYTES);
+
+		// Simulate a decline restoring orig bytes and queueing re-arm.
+		m.board.hw.write(entry_pa, &orig);
+		m.board.rust_replace.patches.get_mut(&entry_pa).unwrap().armed = false;
+		m.board.rust_replace.pending_rearm.push(entry_pa);
+
+		// AP1 is sitting at entry + 1 (right on `8B EC` = `mov ebp, esp`).
+		let mut ap1 = m.cpu.clone();
+		ap1.rip = (entry_va + 1) as u64;
+		m.cpu.rip = 0x5000;
+
+		m.board.rust_replace.poll_smp(&m.cpu, &[ap1], &mut m.board.hw, 0);
+		assert_eq!(
+			&m.board.hw.ram[entry_va as usize..entry_va as usize + 3],
+			&orig,
+			"poll_smp must not re-arm trap bytes underneath an AP"
+		);
+		assert!(m.board.rust_replace.pending_rearm.is_empty());
+		assert!(!m.board.rust_replace.patches.get(&entry_pa).unwrap().armed);
 	}
 }

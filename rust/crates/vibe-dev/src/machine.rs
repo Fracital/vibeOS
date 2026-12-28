@@ -4694,7 +4694,7 @@ impl Machine {
 			self.board.win30_display_resize.sync_planar_mode(&self.cpu, &mut self.board.hw);
 		}
 		if self.board.rust_replace.enabled {
-			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, total_done);
+			self.board.rust_replace.poll_smp(&self.cpu, &self.ap_cpus, &mut self.board.hw, total_done);
 		}
 		if let Some(t) = t_hook {
 			self.perf_breakdown.hooks_ns = self.perf_breakdown.hooks_ns.saturating_add(t.elapsed().as_nanos() as u64);
@@ -4764,7 +4764,7 @@ impl Machine {
 			self.board.win30_display_resize.sync_planar_mode(&self.cpu, &mut self.board.hw);
 		}
 		if self.board.rust_replace.enabled {
-			self.board.rust_replace.poll(&self.cpu, &mut self.board.hw, done);
+			self.board.rust_replace.poll_smp(&self.cpu, &self.ap_cpus, &mut self.board.hw, done);
 		}
 		if let Some(t) = t_hook {
 			self.perf_breakdown.hooks_ns = self.perf_breakdown.hooks_ns.saturating_add(t.elapsed().as_nanos() as u64);
