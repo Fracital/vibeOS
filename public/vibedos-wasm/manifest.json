@@ -509,6 +509,7 @@
 	"/vibedos-wasm/nt51-clusdisk.wasm": "efb532570b62",
 	"/vibedos-wasm/nt51-clusipaddr.wasm": "9dae8fc6fddd",
 	"/vibedos-wasm/nt51-clusnet.wasm": "219f2bb649bf",
+	"/vibedos-wasm/nt51-clusnetname.wasm": "0de63985d60b",
 	"/vibedos-wasm/nt51-clusrtl.wasm": "af80360848d4",
 	"/vibedos-wasm/nt51-clussvc.wasm": "4aec714f0e2a",
 	"/vibedos-wasm/nt51-clussvc_api.wasm": "dd54168010b1",
