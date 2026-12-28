@@ -1,0 +1,176 @@
+{
+  "blocks": 36,
+  "c_bytes": 28816,
+  "c_lines": 558,
+  "c_path": "/tmp/lift-vibeos-exes/winxp-wordpad_winxp.split (2 TUs)",
+  "compile": {
+    "clang": "/home/dev/emsdk/upstream/bin/clang",
+    "clang_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-std=c99",
+      "-O2",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fmerge-all-constants",
+      "-fomit-frame-pointer",
+      "-fno-exceptions",
+      "-fno-stack-protector",
+      "-fno-math-errno",
+      "-DVIBE_CHECKED_MEM",
+      "-msimd128",
+      "-mbulk-memory",
+      "-mmutable-globals",
+      "-mnontrapping-fptoint",
+      "-msign-ext",
+      "-mtail-call",
+      "-mextended-const",
+      "-Wno-unused-label",
+      "-Wno-unused-variable",
+      "-Wno-unused-function"
+    ],
+    "clang_ms": 110.60547,
+    "link_ms": 7.632664,
+    "lto_wasm_bytes": 12869,
+    "no_baseline": true,
+    "opt_ms": 77.488092,
+    "opt_wasm_bytes": 11454,
+    "raw_wasm_bytes": 0,
+    "split_funcs": 64,
+    "total_ms": 195.893428,
+    "wasm_ld": "/home/dev/emsdk/upstream/bin/wasm-ld",
+    "wasm_ld_flags": [
+      "--gc-sections",
+      "--merge-data-segments",
+      "--strip-debug",
+      "--import-memory",
+      "--no-entry",
+      "--export-dynamic"
+    ],
+    "wasm_opt": "/home/dev/.local/bin/wasm-opt",
+    "wasm_opt_flags": [
+      "-O2",
+      "--enable-simd",
+      "--enable-bulk-memory",
+      "--enable-mutable-globals",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-tail-call",
+      "--enable-extended-const",
+      "--strip-debug",
+      "--strip-producers"
+    ],
+    "wasm_path": "public/vibedos-wasm/apps/exes/winxp-wordpad_winxp.wasm"
+  },
+  "entry_va": "0x01019B4D",
+  "exports_seeded": 0,
+  "fallback_insns": 0,
+  "fallback_mnemonics": {},
+  "ida_json": null,
+  "ida_seeds": 0,
+  "image_base": "0x01000000",
+  "input": "/tmp/recomp-pe/winxp-wordpad_winxp/wordpad.exe",
+  "insns": 184,
+  "is_64bit": false,
+  "lifted_funcs": [
+    "0x01019B4D",
+    "0x01019FC1",
+    "0x01019FD8",
+    "0x01019FE0",
+    "0x0101A01B",
+    "0x0101A187"
+  ],
+  "lifted_insns": 171,
+  "machine": "0x014C",
+  "split_funcs": 64,
+  "thunks": [
+    {
+      "delay_load": false,
+      "dll": "MFC42u.DLL",
+      "iat_va": "0x01001B40",
+      "name": "ord_1569",
+      "thunk_id": 622
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001E7C",
+      "name": "_cexit",
+      "thunk_id": 729
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001E80",
+      "name": "exit",
+      "thunk_id": 730
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001E88",
+      "name": "__wgetmainargs",
+      "thunk_id": 732
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001E8C",
+      "name": "_initterm",
+      "thunk_id": 733
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001E90",
+      "name": "__setusermatherr",
+      "thunk_id": 734
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001EAC",
+      "name": "__p__commode",
+      "thunk_id": 741
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001EB0",
+      "name": "__p__fmode",
+      "thunk_id": 742
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001EB4",
+      "name": "__set_app_type",
+      "thunk_id": 743
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001ED0",
+      "name": "_controlfp",
+      "thunk_id": 750
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001104",
+      "name": "GetStartupInfoW",
+      "thunk_id": 788
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001178",
+      "name": "GetModuleHandleA",
+      "thunk_id": 817
+    }
+  ],
+  "total_exports": 0,
+  "total_iat_entries": 952,
+  "truncated_by_limit": false,
+  "tu_count": 2,
+  "unlimited": false
+}

@@ -1,0 +1,1767 @@
+{
+  "blocks": 6889,
+  "c_bytes": 3661502,
+  "c_lines": 66788,
+  "c_path": "/tmp/lift-vibeos-exes/win11-cmd_win11.split (7 TUs)",
+  "compile": {
+    "clang": "/home/dev/emsdk/upstream/bin/clang",
+    "clang_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-std=c99",
+      "-O2",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fmerge-all-constants",
+      "-fomit-frame-pointer",
+      "-fno-exceptions",
+      "-fno-stack-protector",
+      "-fno-math-errno",
+      "-DVIBE_CHECKED_MEM",
+      "-msimd128",
+      "-mbulk-memory",
+      "-mmutable-globals",
+      "-mnontrapping-fptoint",
+      "-msign-ext",
+      "-mtail-call",
+      "-mextended-const",
+      "-Wno-unused-label",
+      "-Wno-unused-variable",
+      "-Wno-unused-function"
+    ],
+    "clang_ms": 6087.02276,
+    "link_ms": 13.296936,
+    "lto_wasm_bytes": 1664880,
+    "no_baseline": true,
+    "opt_ms": 588.264652,
+    "opt_wasm_bytes": 1530478,
+    "raw_wasm_bytes": 0,
+    "split_funcs": 64,
+    "total_ms": 6690.383755,
+    "wasm_ld": "/home/dev/emsdk/upstream/bin/wasm-ld",
+    "wasm_ld_flags": [
+      "--gc-sections",
+      "--merge-data-segments",
+      "--strip-debug",
+      "--import-memory",
+      "--no-entry",
+      "--export-dynamic"
+    ],
+    "wasm_opt": "/home/dev/.local/bin/wasm-opt",
+    "wasm_opt_flags": [
+      "-O2",
+      "--enable-simd",
+      "--enable-bulk-memory",
+      "--enable-mutable-globals",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-tail-call",
+      "--enable-extended-const",
+      "--strip-debug",
+      "--strip-producers"
+    ],
+    "wasm_path": "public/vibedos-wasm/apps/exes/win11-cmd_win11.wasm"
+  },
+  "entry_va": "0x0041BD70",
+  "exports_seeded": 0,
+  "fallback_insns": 19,
+  "fallback_mnemonics": {
+    "Cmpxchg": 1,
+    "Cpuid": 2,
+    "Int": 5,
+    "Mov": 3,
+    "Push": 1,
+    "Rcr": 2,
+    "Xadd": 4,
+    "Xgetbv": 1
+  },
+  "ida_json": null,
+  "ida_seeds": 0,
+  "image_base": "0x00400000",
+  "input": "/tmp/recomp-pe/win11-cmd_win11/cmd.exe",
+  "insns": 34281,
+  "is_64bit": false,
+  "lifted_funcs": [
+    "0x00404466",
+    "0x004044A6",
+    "0x00404FF2",
+    "0x0040502E",
+    "0x00405067",
+    "0x00405119",
+    "0x00405690",
+    "0x00406E47",
+    "0x0040782A",
+    "0x004079EE",
+    "0x00407A14",
+    "0x00407E23",
+    "0x00407EC4",
+    "0x004082E1",
+    "0x00408BBC",
+    "0x00408C3D",
+    "0x00408C95",
+    "0x00408CC3",
+    "0x00408DF1",
+    "0x00409236",
+    "0x004093FD",
+    "0x004094B7",
+    "0x004095C9",
+    "0x00409795",
+    "0x00409826",
+    "0x00409877",
+    "0x004098BE",
+    "0x004099F2",
+    "0x004099FE",
+    "0x00409A15",
+    "0x00409A37",
+    "0x00409EB8",
+    "0x0040A0DD",
+    "0x0040A11C",
+    "0x0040A49B",
+    "0x0040A4EA",
+    "0x0040A521",
+    "0x0040A5AA",
+    "0x0040A8BD",
+    "0x0040A8DA",
+    "0x0040AB29",
+    "0x0040ACEF",
+    "0x0040ADE7",
+    "0x0040B0DF",
+    "0x0040B100",
+    "0x0040B11F",
+    "0x0040B14F",
+    "0x0040B2D3",
+    "0x0040B322",
+    "0x0040B365",
+    "0x0040B394",
+    "0x0040B3CD",
+    "0x0040B412",
+    "0x0040B49C",
+    "0x0040B51E",
+    "0x0040B5AD",
+    "0x0040B6A9",
+    "0x0040B7A0",
+    "0x0040B82B",
+    "0x0040B860",
+    "0x0040B8AF",
+    "0x0040B8F0",
+    "0x0040C1F1",
+    "0x0040C5D2",
+    "0x0040C725",
+    "0x0040C750",
+    "0x0040C81A",
+    "0x0040C8A2",
+    "0x0040C8ED",
+    "0x0040C952",
+    "0x0040C9B0",
+    "0x0040C9E2",
+    "0x0040CBD0",
+    "0x0040CC00",
+    "0x0040CC35",
+    "0x0040CD70",
+    "0x0040CDF0",
+    "0x0040D170",
+    "0x0040D5AB",
+    "0x0040D5E0",
+    "0x0040D7B8",
+    "0x0040D857",
+    "0x0040DA00",
+    "0x0040DBB0",
+    "0x0040DFCC",
+    "0x0040E010",
+    "0x0040E0F0",
+    "0x0040E190",
+    "0x0040E4D0",
+    "0x0040E974",
+    "0x0040EAC0",
+    "0x0040EC20",
+    "0x0040EC90",
+    "0x0040EED0",
+    "0x0040F580",
+    "0x0040F5E0",
+    "0x0040FC76",
+    "0x0040FCA0",
+    "0x0040FEE0",
+    "0x0040FF30",
+    "0x0040FFA0",
+    "0x0041001E",
+    "0x004100C0",
+    "0x004100E0",
+    "0x00410190",
+    "0x00410330",
+    "0x00410490",
+    "0x004104B0",
+    "0x004104CE",
+    "0x00410570",
+    "0x004105E0",
+    "0x004106C0",
+    "0x00410770",
+    "0x00410970",
+    "0x00410CF0",
+    "0x00410D23",
+    "0x00410E90",
+    "0x00410F0A",
+    "0x00411810",
+    "0x00411890",
+    "0x00412457",
+    "0x004124B0",
+    "0x00412500",
+    "0x0041255B",
+    "0x004129D0",
+    "0x00412A5F",
+    "0x00412C55",
+    "0x00412C6D",
+    "0x00412CD2",
+    "0x0041302F",
+    "0x00413063",
+    "0x004130B3",
+    "0x004130E5",
+    "0x00413132",
+    "0x00413174",
+    "0x004132F7",
+    "0x00413320",
+    "0x00413340",
+    "0x004133DA",
+    "0x004134E7",
+    "0x00413530",
+    "0x004136F7",
+    "0x00413710",
+    "0x00413987",
+    "0x00413AF2",
+    "0x00413B50",
+    "0x00413BC0",
+    "0x00414640",
+    "0x00414673",
+    "0x00414BBC",
+    "0x00414C04",
+    "0x00414EEA",
+    "0x00414F14",
+    "0x00414F75",
+    "0x00414F99",
+    "0x00415050",
+    "0x00415130",
+    "0x0041516C",
+    "0x004151E6",
+    "0x004152D1",
+    "0x0041531D",
+    "0x00415331",
+    "0x0041536A",
+    "0x004153CF",
+    "0x0041540B",
+    "0x00415461",
+    "0x004154C6",
+    "0x00415531",
+    "0x0041577D",
+    "0x00415A34",
+    "0x00415AD0",
+    "0x00415AEF",
+    "0x00415B30",
+    "0x00415E01",
+    "0x00415E2D",
+    "0x00415E8F",
+    "0x00415F26",
+    "0x0041604C",
+    "0x004160E8",
+    "0x00416273",
+    "0x00416320",
+    "0x00416382",
+    "0x004163E4",
+    "0x00416446",
+    "0x004164B1",
+    "0x0041653E",
+    "0x004165CE",
+    "0x0041672A",
+    "0x004167F9",
+    "0x00416824",
+    "0x00418056",
+    "0x00418104",
+    "0x00418137",
+    "0x00419E36",
+    "0x00419F32",
+    "0x00419F88",
+    "0x00419FD7",
+    "0x0041A120",
+    "0x0041A15C",
+    "0x0041A19A",
+    "0x0041ABD0",
+    "0x0041ADE9",
+    "0x0041AE1F",
+    "0x0041AEB5",
+    "0x0041AEF1",
+    "0x0041AF42",
+    "0x0041B147",
+    "0x0041B206",
+    "0x0041B273",
+    "0x0041B639",
+    "0x0041B6E2",
+    "0x0041B709",
+    "0x0041B7AA",
+    "0x0041B8D0",
+    "0x0041BAD5",
+    "0x0041BD70",
+    "0x0041BD80",
+    "0x0041BD94",
+    "0x0041BEC6",
+    "0x0041BEDA",
+    "0x0041BFB1",
+    "0x0041BFFD",
+    "0x0041C037",
+    "0x0041C107",
+    "0x0041C1A1",
+    "0x0041C1C6",
+    "0x0041C297",
+    "0x0041C2A2",
+    "0x0041C310",
+    "0x0041C365",
+    "0x0041C3E7",
+    "0x0041C43A",
+    "0x0041C446",
+    "0x0041C452",
+    "0x0041C580",
+    "0x0041C63E",
+    "0x0041C6C0",
+    "0x0041C71F",
+    "0x0041C8FB",
+    "0x0041C918",
+    "0x0041C973",
+    "0x0041C9C3",
+    "0x0041CD00",
+    "0x0041CD39",
+    "0x0041CDAA",
+    "0x0041CDD5",
+    "0x0041CDF6",
+    "0x0041CE50",
+    "0x0041CEBC",
+    "0x0041D213",
+    "0x0041D224",
+    "0x0041D331",
+    "0x0041D381",
+    "0x0041D4E5",
+    "0x0041DF04",
+    "0x0041E1D3",
+    "0x0041F895",
+    "0x0041FEF7",
+    "0x0041FF0A",
+    "0x0041FF1D",
+    "0x0041FF3A",
+    "0x0041FF9F",
+    "0x0041FFB2",
+    "0x0042006F",
+    "0x0042008B",
+    "0x00420290",
+    "0x004203E0",
+    "0x00420450",
+    "0x004204D0",
+    "0x00424580",
+    "0x004245A4",
+    "0x00424BEF",
+    "0x0042528B",
+    "0x004252D0",
+    "0x004252E9",
+    "0x00425302",
+    "0x00425438",
+    "0x004258E1",
+    "0x0042596E",
+    "0x004259D6",
+    "0x00425A9A",
+    "0x00425DC4",
+    "0x004260F5",
+    "0x00426550",
+    "0x004266FB",
+    "0x004267A0",
+    "0x0042683D",
+    "0x00426FFC",
+    "0x00427090",
+    "0x00427117",
+    "0x004272E1",
+    "0x00427B6C",
+    "0x00427E54",
+    "0x00427F63",
+    "0x004280D6",
+    "0x004282DD",
+    "0x00428310",
+    "0x00428346",
+    "0x0042904C",
+    "0x00429599",
+    "0x004295E0",
+    "0x00429630",
+    "0x00429C62",
+    "0x00429E6A",
+    "0x00429FC7",
+    "0x0042A08E",
+    "0x0042A228",
+    "0x0042A290",
+    "0x0042A41A",
+    "0x0042A69C",
+    "0x0042A6D9",
+    "0x0042A753",
+    "0x0042A931",
+    "0x0042B8B8",
+    "0x0042B92B",
+    "0x0042BA23",
+    "0x0042BA98",
+    "0x0042BC1B",
+    "0x0042BC3C",
+    "0x0042BF15",
+    "0x0042BF58",
+    "0x0042C015",
+    "0x0042C12B",
+    "0x0042C410",
+    "0x0042C5D9",
+    "0x0042C80B",
+    "0x0042C986",
+    "0x0042CF85",
+    "0x0042CFC9",
+    "0x0042D422",
+    "0x0042D6B1",
+    "0x0042DCAE",
+    "0x0042E09F",
+    "0x0042E2C7",
+    "0x0042E2D5"
+  ],
+  "lifted_insns": 31228,
+  "machine": "0x014C",
+  "split_funcs": 64,
+  "thunks": [
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-string-l1-1-0.dll",
+      "iat_va": "0x0044B474",
+      "name": "memset",
+      "thunk_id": 1
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-string-l1-1-0.dll",
+      "iat_va": "0x0044B478",
+      "name": "wcsncmp",
+      "thunk_id": 2
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-string-l1-1-0.dll",
+      "iat_va": "0x0044B47C",
+      "name": "wcsspn",
+      "thunk_id": 3
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-time-l1-1-0.dll",
+      "iat_va": "0x0044B484",
+      "name": "_time32",
+      "thunk_id": 4
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x0044B460",
+      "name": "_register_thread_local_exe_atexit_callback",
+      "thunk_id": 5
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x0044B468",
+      "name": "_initterm_e",
+      "thunk_id": 7
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x0044B46C",
+      "name": "_initterm",
+      "thunk_id": 8
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B318",
+      "name": "_o__get_initial_narrow_environment",
+      "thunk_id": 9
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B31C",
+      "name": "_o__get_osfhandle",
+      "thunk_id": 10
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B320",
+      "name": "_o__getch",
+      "thunk_id": 11
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B330",
+      "name": "_o__open_osfhandle",
+      "thunk_id": 15
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B334",
+      "name": "_o__pclose",
+      "thunk_id": 16
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B354",
+      "name": "_o__setmode",
+      "thunk_id": 24
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B358",
+      "name": "memmove",
+      "thunk_id": 25
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B35C",
+      "name": "_o__ultoa",
+      "thunk_id": 26
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B360",
+      "name": "_o__ultoa_s",
+      "thunk_id": 27
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B364",
+      "name": "_o__wcsicmp",
+      "thunk_id": 28
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B36C",
+      "name": "_o__wcsnicmp",
+      "thunk_id": 30
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B370",
+      "name": "_o__wcsupr",
+      "thunk_id": 31
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B374",
+      "name": "_o__wpopen",
+      "thunk_id": 32
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B378",
+      "name": "_o__wtol",
+      "thunk_id": 33
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B37C",
+      "name": "_o_calloc",
+      "thunk_id": 34
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B380",
+      "name": "_o_exit",
+      "thunk_id": 35
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B384",
+      "name": "_o_feof",
+      "thunk_id": 36
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B388",
+      "name": "_o_ferror",
+      "thunk_id": 37
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B38C",
+      "name": "_o_fflush",
+      "thunk_id": 38
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B390",
+      "name": "_o_fgets",
+      "thunk_id": 39
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B394",
+      "name": "_o_free",
+      "thunk_id": 40
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B398",
+      "name": "_o_iswalpha",
+      "thunk_id": 41
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B39C",
+      "name": "_o_iswdigit",
+      "thunk_id": 42
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3A0",
+      "name": "_o_iswspace",
+      "thunk_id": 43
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3A4",
+      "name": "_o_iswxdigit",
+      "thunk_id": 44
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3A8",
+      "name": "_o_malloc",
+      "thunk_id": 45
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3AC",
+      "name": "_o_qsort",
+      "thunk_id": 46
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3B0",
+      "name": "_o_rand",
+      "thunk_id": 47
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3B4",
+      "name": "_o_realloc",
+      "thunk_id": 48
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3B8",
+      "name": "_o_setlocale",
+      "thunk_id": 49
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3BC",
+      "name": "_o_srand",
+      "thunk_id": 50
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3C4",
+      "name": "_o_towlower",
+      "thunk_id": 52
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3C8",
+      "name": "_o_towupper",
+      "thunk_id": 53
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3CC",
+      "name": "_o_wcstol",
+      "thunk_id": 54
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3D0",
+      "name": "_o_wcstoul",
+      "thunk_id": 55
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3E4",
+      "name": "_CxxThrowException",
+      "thunk_id": 60
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3E8",
+      "name": "_o__exit",
+      "thunk_id": 61
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3EC",
+      "name": "_o__errno",
+      "thunk_id": 62
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3F0",
+      "name": "_o__dup2",
+      "thunk_id": 63
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B3F4",
+      "name": "_o__dup",
+      "thunk_id": 64
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B408",
+      "name": "_o__close",
+      "thunk_id": 69
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B40C",
+      "name": "_o__cexit",
+      "thunk_id": 70
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B410",
+      "name": "_o__callnewh",
+      "thunk_id": 71
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B418",
+      "name": "_o___stdio_common_vswprintf",
+      "thunk_id": 73
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B41C",
+      "name": "_o___stdio_common_vfprintf",
+      "thunk_id": 74
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B42C",
+      "name": "_o___p___argv",
+      "thunk_id": 78
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B430",
+      "name": "_o___p___argc",
+      "thunk_id": 79
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B434",
+      "name": "_o___acrt_iob_func",
+      "thunk_id": 80
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B438",
+      "name": "wcsstr",
+      "thunk_id": 81
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B43C",
+      "name": "wcsrchr",
+      "thunk_id": 82
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B440",
+      "name": "wcschr",
+      "thunk_id": 83
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B444",
+      "name": "longjmp",
+      "thunk_id": 84
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B448",
+      "name": "_local_unwind4",
+      "thunk_id": 85
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B44C",
+      "name": "_setjmp3",
+      "thunk_id": 86
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B450",
+      "name": "memcmp",
+      "thunk_id": 87
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B454",
+      "name": "memcpy",
+      "thunk_id": 88
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-private-l1-1-0.dll",
+      "iat_va": "0x0044B458",
+      "name": "_o__tell",
+      "thunk_id": 89
+    },
+    {
+      "delay_load": false,
+      "dll": "ntdll.dll",
+      "iat_va": "0x0044B49C",
+      "name": "RtlCreateUnicodeStringFromAsciiz",
+      "thunk_id": 90
+    },
+    {
+      "delay_load": false,
+      "dll": "ntdll.dll",
+      "iat_va": "0x0044B4A0",
+      "name": "NtOpenProcessToken",
+      "thunk_id": 91
+    },
+    {
+      "delay_load": false,
+      "dll": "ntdll.dll",
+      "iat_va": "0x0044B4A4",
+      "name": "NtQueryInformationToken",
+      "thunk_id": 92
+    },
+    {
+      "delay_load": false,
+      "dll": "ntdll.dll",
+      "iat_va": "0x0044B4A8",
+      "name": "NtClose",
+      "thunk_id": 93
+    },
+    {
+      "delay_load": false,
+      "dll": "ntdll.dll",
+      "iat_va": "0x0044B4AC",
+      "name": "NtOpenThreadToken",
+      "thunk_id": 94
+    },
+    {
+      "delay_load": false,
+      "dll": "ntdll.dll",
+      "iat_va": "0x0044B4B4",
+      "name": "RtlNtStatusToDosError",
+      "thunk_id": 96
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "iat_va": "0x0044B174",
+      "name": "LoadLibraryExW",
+      "thunk_id": 109
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "iat_va": "0x0044B17C",
+      "name": "GetModuleFileNameW",
+      "thunk_id": 111
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "iat_va": "0x0044B180",
+      "name": "GetModuleHandleW",
+      "thunk_id": 112
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-libraryloader-l1-2-0.dll",
+      "iat_va": "0x0044B184",
+      "name": "GetProcAddress",
+      "thunk_id": 113
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "iat_va": "0x0044B288",
+      "name": "InitializeCriticalSection",
+      "thunk_id": 115
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "iat_va": "0x0044B290",
+      "name": "ReleaseSRWLockShared",
+      "thunk_id": 117
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "iat_va": "0x0044B2A0",
+      "name": "WaitForSingleObject",
+      "thunk_id": 121
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "iat_va": "0x0044B2AC",
+      "name": "LeaveCriticalSection",
+      "thunk_id": 124
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "iat_va": "0x0044B2B0",
+      "name": "AcquireSRWLockShared",
+      "thunk_id": 125
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-synch-l1-1-0.dll",
+      "iat_va": "0x0044B2B8",
+      "name": "EnterCriticalSection",
+      "thunk_id": 127
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "iat_va": "0x0044B138",
+      "name": "HeapReAlloc",
+      "thunk_id": 132
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "iat_va": "0x0044B13C",
+      "name": "GetProcessHeap",
+      "thunk_id": 133
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "iat_va": "0x0044B140",
+      "name": "HeapSize",
+      "thunk_id": 134
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "iat_va": "0x0044B144",
+      "name": "HeapFree",
+      "thunk_id": 135
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "iat_va": "0x0044B148",
+      "name": "HeapAlloc",
+      "thunk_id": 136
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l1-1-0.dll",
+      "iat_va": "0x0044B14C",
+      "name": "HeapSetInformation",
+      "thunk_id": 137
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "iat_va": "0x0044B084",
+      "name": "SetErrorMode",
+      "thunk_id": 138
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "iat_va": "0x0044B088",
+      "name": "SetLastError",
+      "thunk_id": 139
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "iat_va": "0x0044B08C",
+      "name": "SetUnhandledExceptionFilter",
+      "thunk_id": 140
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "iat_va": "0x0044B090",
+      "name": "UnhandledExceptionFilter",
+      "thunk_id": 141
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-errorhandling-l1-1-0.dll",
+      "iat_va": "0x0044B094",
+      "name": "GetLastError",
+      "thunk_id": 142
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B208",
+      "name": "DeleteProcThreadAttributeList",
+      "thunk_id": 147
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B20C",
+      "name": "CreateProcessAsUserW",
+      "thunk_id": 148
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B210",
+      "name": "CreateProcessW",
+      "thunk_id": 149
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B214",
+      "name": "UpdateProcThreadAttribute",
+      "thunk_id": 150
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B218",
+      "name": "InitializeProcThreadAttributeList",
+      "thunk_id": 151
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B21C",
+      "name": "GetCurrentThreadId",
+      "thunk_id": 152
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B220",
+      "name": "GetCurrentProcess",
+      "thunk_id": 153
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B228",
+      "name": "GetCurrentProcessId",
+      "thunk_id": 155
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B22C",
+      "name": "GetExitCodeProcess",
+      "thunk_id": 156
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B230",
+      "name": "TerminateProcess",
+      "thunk_id": 157
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B234",
+      "name": "OpenThread",
+      "thunk_id": 158
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-0.dll",
+      "iat_va": "0x0044B238",
+      "name": "GetStartupInfoW",
+      "thunk_id": 159
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "iat_va": "0x0044B190",
+      "name": "GetUserDefaultLCID",
+      "thunk_id": 160
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "iat_va": "0x0044B194",
+      "name": "GetCPInfo",
+      "thunk_id": 161
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "iat_va": "0x0044B198",
+      "name": "SetThreadLocale",
+      "thunk_id": 162
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "iat_va": "0x0044B19C",
+      "name": "GetACP",
+      "thunk_id": 163
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "iat_va": "0x0044B1A0",
+      "name": "GetThreadLocale",
+      "thunk_id": 164
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "iat_va": "0x0044B1A4",
+      "name": "GetLocaleInfoW",
+      "thunk_id": 165
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-localization-l1-2-0.dll",
+      "iat_va": "0x0044B1A8",
+      "name": "FormatMessageW",
+      "thunk_id": 166
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "iat_va": "0x0044B064",
+      "name": "OutputDebugStringW",
+      "thunk_id": 167
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-debug-l1-1-0.dll",
+      "iat_va": "0x0044B068",
+      "name": "IsDebuggerPresent",
+      "thunk_id": 168
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-handle-l1-1-0.dll",
+      "iat_va": "0x0044B12C",
+      "name": "CloseHandle",
+      "thunk_id": 170
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "iat_va": "0x0044B1B0",
+      "name": "VirtualQuery",
+      "thunk_id": 172
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "iat_va": "0x0044B1B4",
+      "name": "VirtualFree",
+      "thunk_id": 173
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-memory-l1-1-0.dll",
+      "iat_va": "0x0044B1BC",
+      "name": "ReadProcessMemory",
+      "thunk_id": 175
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "iat_va": "0x0044B008",
+      "name": "GetConsoleOutputCP",
+      "thunk_id": 176
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "iat_va": "0x0044B00C",
+      "name": "SetConsoleMode",
+      "thunk_id": 177
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "iat_va": "0x0044B010",
+      "name": "GetConsoleMode",
+      "thunk_id": 178
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "iat_va": "0x0044B014",
+      "name": "SetConsoleCtrlHandler",
+      "thunk_id": 179
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "iat_va": "0x0044B018",
+      "name": "WriteConsoleW",
+      "thunk_id": 180
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l1-1-0.dll",
+      "iat_va": "0x0044B01C",
+      "name": "ReadConsoleW",
+      "thunk_id": 181
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B09C",
+      "name": "WriteFile",
+      "thunk_id": 182
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0A0",
+      "name": "FindFirstFileExW",
+      "thunk_id": 183
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0AC",
+      "name": "GetFileSize",
+      "thunk_id": 186
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0B0",
+      "name": "GetFileAttributesW",
+      "thunk_id": 187
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0B4",
+      "name": "GetFileType",
+      "thunk_id": 188
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0BC",
+      "name": "SetFilePointer",
+      "thunk_id": 190
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0D0",
+      "name": "GetDriveTypeW",
+      "thunk_id": 195
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0D8",
+      "name": "ReadFile",
+      "thunk_id": 197
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0DC",
+      "name": "GetVolumeInformationW",
+      "thunk_id": 198
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0E0",
+      "name": "GetDiskFreeSpaceExW",
+      "thunk_id": 199
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0E4",
+      "name": "CreateFileW",
+      "thunk_id": 200
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0E8",
+      "name": "FlushFileBuffers",
+      "thunk_id": 201
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0EC",
+      "name": "GetFileAttributesExW",
+      "thunk_id": 202
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0F0",
+      "name": "FindClose",
+      "thunk_id": 203
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0F4",
+      "name": "FindNextFileW",
+      "thunk_id": 204
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0F8",
+      "name": "FindFirstFileW",
+      "thunk_id": 205
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B0FC",
+      "name": "FileTimeToLocalFileTime",
+      "thunk_id": 206
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-file-l1-1-0.dll",
+      "iat_va": "0x0044B100",
+      "name": "GetFullPathNameW",
+      "thunk_id": 207
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "iat_va": "0x0044B27C",
+      "name": "WideCharToMultiByte",
+      "thunk_id": 209
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-string-l1-1-0.dll",
+      "iat_va": "0x0044B280",
+      "name": "MultiByteToWideChar",
+      "thunk_id": 210
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1D0",
+      "name": "SetEnvironmentStringsW",
+      "thunk_id": 211
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1D4",
+      "name": "SetEnvironmentVariableW",
+      "thunk_id": 212
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1D8",
+      "name": "FreeEnvironmentStringsW",
+      "thunk_id": 213
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1DC",
+      "name": "SearchPathW",
+      "thunk_id": 214
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1E0",
+      "name": "GetCommandLineW",
+      "thunk_id": 215
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1E4",
+      "name": "GetStdHandle",
+      "thunk_id": 216
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1E8",
+      "name": "GetCurrentDirectoryW",
+      "thunk_id": 217
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1EC",
+      "name": "SetCurrentDirectoryW",
+      "thunk_id": 218
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1F0",
+      "name": "ExpandEnvironmentStringsW",
+      "thunk_id": 219
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1F4",
+      "name": "GetEnvironmentVariableW",
+      "thunk_id": 220
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-1-0.dll",
+      "iat_va": "0x0044B1F8",
+      "name": "GetEnvironmentStringsW",
+      "thunk_id": 221
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-1-0.dll",
+      "iat_va": "0x0044B024",
+      "name": "SetConsoleCursorPosition",
+      "thunk_id": 222
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-1-0.dll",
+      "iat_va": "0x0044B028",
+      "name": "FlushConsoleInputBuffer",
+      "thunk_id": 223
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-1-0.dll",
+      "iat_va": "0x0044B02C",
+      "name": "FillConsoleOutputCharacterW",
+      "thunk_id": 224
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-1-0.dll",
+      "iat_va": "0x0044B034",
+      "name": "GetConsoleScreenBufferInfo",
+      "thunk_id": 226
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-1-0.dll",
+      "iat_va": "0x0044B038",
+      "name": "SetConsoleTextAttribute",
+      "thunk_id": 227
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-1-0.dll",
+      "iat_va": "0x0044B03C",
+      "name": "FillConsoleOutputAttribute",
+      "thunk_id": 228
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-security-base-l1-1-0.dll",
+      "iat_va": "0x0044B48C",
+      "name": "RevertToSelf",
+      "thunk_id": 229
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "iat_va": "0x0044B2D4",
+      "name": "GetSystemTime",
+      "thunk_id": 233
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "iat_va": "0x0044B2D8",
+      "name": "GetSystemTimeAsFileTime",
+      "thunk_id": 234
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "iat_va": "0x0044B2DC",
+      "name": "GetVersion",
+      "thunk_id": 235
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-sysinfo-l1-1-0.dll",
+      "iat_va": "0x0044B2E4",
+      "name": "GetWindowsDirectoryW",
+      "thunk_id": 237
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "iat_va": "0x0044B30C",
+      "name": "SystemTimeToFileTime",
+      "thunk_id": 238
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-timezone-l1-1-0.dll",
+      "iat_va": "0x0044B310",
+      "name": "FileTimeToSystemTime",
+      "thunk_id": 239
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-datetime-l1-1-0.dll",
+      "iat_va": "0x0044B058",
+      "name": "GetTimeFormatW",
+      "thunk_id": 240
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-datetime-l1-1-0.dll",
+      "iat_va": "0x0044B05C",
+      "name": "GetDateFormatW",
+      "thunk_id": 241
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-systemtopology-l1-1-0.dll",
+      "iat_va": "0x0044B2F0",
+      "name": "GetNumaHighestNodeNumber",
+      "thunk_id": 243
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-2-0.dll",
+      "iat_va": "0x0044B044",
+      "name": "SetConsoleTitleW",
+      "thunk_id": 244
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-console-l2-2-0.dll",
+      "iat_va": "0x0044B048",
+      "name": "GetConsoleTitleW",
+      "thunk_id": 245
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processenvironment-l1-2-0.dll",
+      "iat_va": "0x0044B200",
+      "name": "NeedCurrentDirectoryForExePathW",
+      "thunk_id": 246
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "iat_va": "0x0044B25C",
+      "name": "RegCloseKey",
+      "thunk_id": 248
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "iat_va": "0x0044B270",
+      "name": "RegOpenKeyExW",
+      "thunk_id": 253
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-registry-l1-1-0.dll",
+      "iat_va": "0x0044B274",
+      "name": "RegQueryValueExW",
+      "thunk_id": 254
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "iat_va": "0x0044B154",
+      "name": "GlobalFree",
+      "thunk_id": 260
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "iat_va": "0x0044B158",
+      "name": "LocalFree",
+      "thunk_id": 261
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-heap-l2-1-0.dll",
+      "iat_va": "0x0044B15C",
+      "name": "GlobalAlloc",
+      "thunk_id": 262
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-processthreads-l1-1-1.dll",
+      "iat_va": "0x0044B240",
+      "name": "IsProcessorFeaturePresent",
+      "thunk_id": 267
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-profile-l1-1-0.dll",
+      "iat_va": "0x0044B250",
+      "name": "QueryPerformanceCounter",
+      "thunk_id": 268
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-misc-l1-1-0.dll",
+      "iat_va": "0x0044B1C4",
+      "name": "lstrcmpiW",
+      "thunk_id": 270
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-misc-l1-1-0.dll",
+      "iat_va": "0x0044B1C8",
+      "name": "lstrcmpW",
+      "thunk_id": 271
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-core-apiquery-l1-1-0.dll",
+      "iat_va": "0x0044B000",
+      "name": "ApiSetQueryApiSetPresence",
+      "thunk_id": 272
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-branding-winbrand-l1-1-0.dll",
+      "iat_va": "0x0044E014",
+      "name": "BrandingFormatString",
+      "thunk_id": 277
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-cmd-util-l1-1-0.dll",
+      "iat_va": "0x0044E01C",
+      "name": "MessageBeepStub",
+      "thunk_id": 278
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-cmd-util-l1-1-0.dll",
+      "iat_va": "0x0044E020",
+      "name": "GetVDMCurrentDirectoriesStub",
+      "thunk_id": 279
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-cmd-util-l1-1-0.dll",
+      "iat_va": "0x0044E024",
+      "name": "SaferWorker",
+      "thunk_id": 280
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-cmd-util-l1-1-0.dll",
+      "iat_va": "0x0044E028",
+      "name": "CmdBatNotificationStub",
+      "thunk_id": 281
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-cmd-util-l1-1-0.dll",
+      "iat_va": "0x0044E030",
+      "name": "QueryFullProcessImageNameWStub",
+      "thunk_id": 283
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-cmd-util-l1-1-0.dll",
+      "iat_va": "0x0044E038",
+      "name": "WNetCancelConnection2WStub",
+      "thunk_id": 285
+    },
+    {
+      "delay_load": true,
+      "dll": "ext-ms-win-cmd-util-l1-1-0.dll",
+      "iat_va": "0x0044E04C",
+      "name": "ShellExecuteWorker",
+      "thunk_id": 290
+    }
+  ],
+  "total_exports": 0,
+  "total_iat_entries": 291,
+  "truncated_by_limit": false,
+  "tu_count": 7,
+  "unlimited": false
+}

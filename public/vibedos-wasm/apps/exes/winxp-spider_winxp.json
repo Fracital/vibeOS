@@ -1,0 +1,811 @@
+{
+  "blocks": 1475,
+  "c_bytes": 760959,
+  "c_lines": 13561,
+  "c_path": "/tmp/lift-vibeos-exes/winxp-spider_winxp.split (3 TUs)",
+  "compile": {
+    "clang": "/home/dev/emsdk/upstream/bin/clang",
+    "clang_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-std=c99",
+      "-O2",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fmerge-all-constants",
+      "-fomit-frame-pointer",
+      "-fno-exceptions",
+      "-fno-stack-protector",
+      "-fno-math-errno",
+      "-DVIBE_CHECKED_MEM",
+      "-msimd128",
+      "-mbulk-memory",
+      "-mmutable-globals",
+      "-mnontrapping-fptoint",
+      "-msign-ext",
+      "-mtail-call",
+      "-mextended-const",
+      "-Wno-unused-label",
+      "-Wno-unused-variable",
+      "-Wno-unused-function"
+    ],
+    "clang_ms": 1902.1848380000001,
+    "link_ms": 8.216512999999999,
+    "lto_wasm_bytes": 326663,
+    "no_baseline": true,
+    "opt_ms": 268.73328200000003,
+    "opt_wasm_bytes": 296177,
+    "raw_wasm_bytes": 0,
+    "split_funcs": 64,
+    "total_ms": 2179.5617780000002,
+    "wasm_ld": "/home/dev/emsdk/upstream/bin/wasm-ld",
+    "wasm_ld_flags": [
+      "--gc-sections",
+      "--merge-data-segments",
+      "--strip-debug",
+      "--import-memory",
+      "--no-entry",
+      "--export-dynamic"
+    ],
+    "wasm_opt": "/home/dev/.local/bin/wasm-opt",
+    "wasm_opt_flags": [
+      "-O2",
+      "--enable-simd",
+      "--enable-bulk-memory",
+      "--enable-mutable-globals",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-tail-call",
+      "--enable-extended-const",
+      "--strip-debug",
+      "--strip-producers"
+    ],
+    "wasm_path": "public/vibedos-wasm/apps/exes/winxp-spider_winxp.wasm"
+  },
+  "entry_va": "0x01008FB2",
+  "exports_seeded": 0,
+  "fallback_insns": 142,
+  "fallback_mnemonics": {
+    "Andpd": 1,
+    "Cmppd": 1,
+    "Fadd": 4,
+    "Fchs": 2,
+    "Fcomp": 1,
+    "Fild": 6,
+    "Fld": 56,
+    "Fld1": 6,
+    "Fldcw": 2,
+    "Fldpi": 1,
+    "Fldz": 5,
+    "Fmul": 7,
+    "Fnstcw": 2,
+    "Fnstsw": 1,
+    "Fsqrt": 1,
+    "Fst": 2,
+    "Fstp": 21,
+    "Mov": 1,
+    "Movlpd": 5,
+    "Movq": 3,
+    "Mulpd": 1,
+    "Mulsd": 1,
+    "Psllq": 1,
+    "Stmxcsr": 2,
+    "Ucomisd": 1,
+    "Unpcklpd": 1,
+    "Wait": 7
+  },
+  "ida_json": null,
+  "ida_seeds": 0,
+  "image_base": "0x01000000",
+  "input": "/tmp/recomp-pe/winxp-spider_winxp/spider.exe",
+  "insns": 7983,
+  "is_64bit": false,
+  "lifted_funcs": [
+    "0x01002AB2",
+    "0x01002B1A",
+    "0x01002C59",
+    "0x01002CF0",
+    "0x01002E98",
+    "0x01003259",
+    "0x010035FB",
+    "0x01003627",
+    "0x01003811",
+    "0x010044D0",
+    "0x0100454D",
+    "0x01004F47",
+    "0x010070C0",
+    "0x01007400",
+    "0x0100746E",
+    "0x01007DB9",
+    "0x01007DF2",
+    "0x01007E16",
+    "0x01007E47",
+    "0x01007FB9",
+    "0x01007FDF",
+    "0x01008042",
+    "0x01008069",
+    "0x010080FF",
+    "0x0100812E",
+    "0x0100815B",
+    "0x01008188",
+    "0x010081BA",
+    "0x01008309",
+    "0x010084C1",
+    "0x01008700",
+    "0x0100882D",
+    "0x01008845",
+    "0x0100889B",
+    "0x01008C97",
+    "0x01008D21",
+    "0x01008E6B",
+    "0x01008F83",
+    "0x01008FB2",
+    "0x01009193",
+    "0x01009200",
+    "0x0100922C",
+    "0x01009357",
+    "0x0100936B",
+    "0x010093A0",
+    "0x0100950C",
+    "0x01009560",
+    "0x01009598",
+    "0x010095BA",
+    "0x0100960A",
+    "0x0100969A",
+    "0x010096D2",
+    "0x01009701",
+    "0x010098EE",
+    "0x01009AA4",
+    "0x01009B12",
+    "0x01009BF9",
+    "0x01009D6C",
+    "0x01009E15",
+    "0x01009F42",
+    "0x0100A0F3",
+    "0x0100A112",
+    "0x0100A170",
+    "0x0100A1AB",
+    "0x0100A2D0",
+    "0x0100A312",
+    "0x0100A78A",
+    "0x0100A7DA",
+    "0x0100A80D",
+    "0x0100AA7B",
+    "0x0100AE8E",
+    "0x0100B3F5",
+    "0x0100B5A7",
+    "0x0100B6B0",
+    "0x0100B7B3",
+    "0x0100B7EC",
+    "0x0100B807",
+    "0x0100B83B",
+    "0x0100B86B",
+    "0x0100BA07",
+    "0x0100BBF4",
+    "0x0100BC17",
+    "0x0100BC6A",
+    "0x0100BC9F",
+    "0x0100BFBE",
+    "0x0100C07A",
+    "0x0100C46D",
+    "0x0100CABB",
+    "0x0100D020",
+    "0x0100D898",
+    "0x0100D8BE",
+    "0x0100D8C6",
+    "0x0100DB72",
+    "0x0100DD9D",
+    "0x0100DDCD",
+    "0x0100DE06",
+    "0x0100DEAD",
+    "0x0100DF06",
+    "0x0100DFD0",
+    "0x0100DFE9",
+    "0x0100E01A",
+    "0x0100E07C",
+    "0x0100E13F",
+    "0x0100E154",
+    "0x0100E16A",
+    "0x0100E195",
+    "0x0100E200",
+    "0x0100E5AD",
+    "0x0100E6ED",
+    "0x0100EABE",
+    "0x0100F649",
+    "0x0100F693",
+    "0x0100F906",
+    "0x0100FC70",
+    "0x0100FD45",
+    "0x0100FDA9"
+  ],
+  "lifted_insns": 5932,
+  "machine": "0x014C",
+  "split_funcs": 64,
+  "thunks": [
+    {
+      "delay_load": false,
+      "dll": "ADVAPI32.dll",
+      "iat_va": "0x01001000",
+      "name": "RegCloseKey",
+      "thunk_id": 1
+    },
+    {
+      "delay_load": false,
+      "dll": "ADVAPI32.dll",
+      "iat_va": "0x01001014",
+      "name": "RegQueryValueExA",
+      "thunk_id": 6
+    },
+    {
+      "delay_load": false,
+      "dll": "ADVAPI32.dll",
+      "iat_va": "0x01001018",
+      "name": "RegOpenKeyExA",
+      "thunk_id": 7
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100108C",
+      "name": "GetModuleFileNameA",
+      "thunk_id": 8
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001090",
+      "name": "FreeEnvironmentStringsA",
+      "thunk_id": 9
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001094",
+      "name": "GetEnvironmentStrings",
+      "thunk_id": 10
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001098",
+      "name": "FreeEnvironmentStringsW",
+      "thunk_id": 11
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100109C",
+      "name": "WideCharToMultiByte",
+      "thunk_id": 12
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010A0",
+      "name": "GetLastError",
+      "thunk_id": 13
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010A8",
+      "name": "SetHandleCount",
+      "thunk_id": 15
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010AC",
+      "name": "GetFileType",
+      "thunk_id": 16
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010B0",
+      "name": "HeapDestroy",
+      "thunk_id": 17
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010B4",
+      "name": "HeapCreate",
+      "thunk_id": 18
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010BC",
+      "name": "HeapFree",
+      "thunk_id": 20
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010C0",
+      "name": "HeapAlloc",
+      "thunk_id": 21
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010C4",
+      "name": "HeapReAlloc",
+      "thunk_id": 22
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010CC",
+      "name": "LoadLibraryA",
+      "thunk_id": 24
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010D0",
+      "name": "GetACP",
+      "thunk_id": 25
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010D4",
+      "name": "GetOEMCP",
+      "thunk_id": 26
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010D8",
+      "name": "GetCPInfo",
+      "thunk_id": 27
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010DC",
+      "name": "VirtualAlloc",
+      "thunk_id": 28
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010EC",
+      "name": "RaiseException",
+      "thunk_id": 32
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010F0",
+      "name": "LCMapStringA",
+      "thunk_id": 33
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010F4",
+      "name": "MultiByteToWideChar",
+      "thunk_id": 34
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010F8",
+      "name": "LCMapStringW",
+      "thunk_id": 35
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010FC",
+      "name": "GetStringTypeA",
+      "thunk_id": 36
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001100",
+      "name": "GetStringTypeW",
+      "thunk_id": 37
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001104",
+      "name": "GetLocaleInfoA",
+      "thunk_id": 38
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001110",
+      "name": "GetStdHandle",
+      "thunk_id": 41
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001114",
+      "name": "GetModuleHandleA",
+      "thunk_id": 42
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001118",
+      "name": "GetProcAddress",
+      "thunk_id": 43
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100111C",
+      "name": "ExitProcess",
+      "thunk_id": 44
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001120",
+      "name": "GetCommandLineA",
+      "thunk_id": 45
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001124",
+      "name": "GetStartupInfoA",
+      "thunk_id": 46
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001128",
+      "name": "SetUnhandledExceptionFilter",
+      "thunk_id": 47
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100112C",
+      "name": "UnhandledExceptionFilter",
+      "thunk_id": 48
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001130",
+      "name": "GetCurrentProcess",
+      "thunk_id": 49
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001134",
+      "name": "TerminateProcess",
+      "thunk_id": 50
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001148",
+      "name": "CreateFileW",
+      "thunk_id": 55
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001154",
+      "name": "lstrlenW",
+      "thunk_id": 58
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001158",
+      "name": "GetVersionExA",
+      "thunk_id": 59
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100115C",
+      "name": "WriteFile",
+      "thunk_id": 60
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001168",
+      "name": "GetFileSize",
+      "thunk_id": 63
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100116C",
+      "name": "GlobalAlloc",
+      "thunk_id": 64
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001170",
+      "name": "ReadFile",
+      "thunk_id": 65
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001174",
+      "name": "lstrcpyW",
+      "thunk_id": 66
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001178",
+      "name": "CloseHandle",
+      "thunk_id": 67
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100117C",
+      "name": "GlobalFree",
+      "thunk_id": 68
+    },
+    {
+      "delay_load": false,
+      "dll": "GDI32.dll",
+      "iat_va": "0x01001034",
+      "name": "Ellipse",
+      "thunk_id": 73
+    },
+    {
+      "delay_load": false,
+      "dll": "GDI32.dll",
+      "iat_va": "0x01001038",
+      "name": "GetTextExtentPoint32W",
+      "thunk_id": 74
+    },
+    {
+      "delay_load": false,
+      "dll": "GDI32.dll",
+      "iat_va": "0x01001050",
+      "name": "CreateSolidBrush",
+      "thunk_id": 80
+    },
+    {
+      "delay_load": false,
+      "dll": "GDI32.dll",
+      "iat_va": "0x01001060",
+      "name": "SetBkMode",
+      "thunk_id": 84
+    },
+    {
+      "delay_load": false,
+      "dll": "GDI32.dll",
+      "iat_va": "0x01001064",
+      "name": "SetTextColor",
+      "thunk_id": 85
+    },
+    {
+      "delay_load": false,
+      "dll": "GDI32.dll",
+      "iat_va": "0x0100107C",
+      "name": "BitBlt",
+      "thunk_id": 91
+    },
+    {
+      "delay_load": false,
+      "dll": "GDI32.dll",
+      "iat_va": "0x01001080",
+      "name": "DeleteObject",
+      "thunk_id": 92
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001194",
+      "name": "InvalidateRect",
+      "thunk_id": 95
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x0100119C",
+      "name": "PeekMessageW",
+      "thunk_id": 97
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011A0",
+      "name": "EnableMenuItem",
+      "thunk_id": 98
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011A4",
+      "name": "GetMenu",
+      "thunk_id": 99
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011AC",
+      "name": "LoadStringW",
+      "thunk_id": 101
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011B0",
+      "name": "MessageBoxW",
+      "thunk_id": 102
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011B4",
+      "name": "ReleaseDC",
+      "thunk_id": 103
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011B8",
+      "name": "GetDC",
+      "thunk_id": 104
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011CC",
+      "name": "DrawMenuBar",
+      "thunk_id": 109
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011D0",
+      "name": "DrawTextW",
+      "thunk_id": 110
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011D4",
+      "name": "SetRect",
+      "thunk_id": 111
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011F0",
+      "name": "UpdateWindow",
+      "thunk_id": 118
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x010011F4",
+      "name": "PostMessageW",
+      "thunk_id": 119
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001210",
+      "name": "ShowWindow",
+      "thunk_id": 126
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001228",
+      "name": "WaitMessage",
+      "thunk_id": 132
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x0100122C",
+      "name": "DispatchMessageW",
+      "thunk_id": 133
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001230",
+      "name": "TranslateMessage",
+      "thunk_id": 134
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x0100123C",
+      "name": "LoadAcceleratorsW",
+      "thunk_id": 137
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001240",
+      "name": "CreateWindowExW",
+      "thunk_id": 138
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001244",
+      "name": "RegisterClassW",
+      "thunk_id": 139
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001248",
+      "name": "LoadCursorW",
+      "thunk_id": 140
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x0100124C",
+      "name": "LoadIconW",
+      "thunk_id": 141
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001250",
+      "name": "MessageBoxA",
+      "thunk_id": 142
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001274",
+      "name": "UnionRect",
+      "thunk_id": 151
+    },
+    {
+      "delay_load": false,
+      "dll": "USER32.dll",
+      "iat_va": "0x01001288",
+      "name": "GetClientRect",
+      "thunk_id": 156
+    },
+    {
+      "delay_load": false,
+      "dll": "SHELL32.dll",
+      "iat_va": "0x01001188",
+      "name": "SHGetSpecialFolderPathW",
+      "thunk_id": 158
+    },
+    {
+      "delay_load": false,
+      "dll": "WINMM.dll",
+      "iat_va": "0x01001294",
+      "name": "timeGetTime",
+      "thunk_id": 159
+    },
+    {
+      "delay_load": false,
+      "dll": "COMCTL32.dll",
+      "iat_va": "0x01001020",
+      "name": "InitCommonControlsEx",
+      "thunk_id": 161
+    }
+  ],
+  "total_exports": 0,
+  "total_iat_entries": 161,
+  "truncated_by_limit": false,
+  "tu_count": 3,
+  "unlimited": false
+}

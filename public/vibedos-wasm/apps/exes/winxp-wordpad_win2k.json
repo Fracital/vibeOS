@@ -1,0 +1,167 @@
+{
+  "blocks": 21,
+  "c_bytes": 23616,
+  "c_lines": 462,
+  "c_path": "/tmp/lift-vibeos-exes/winxp-wordpad_win2k.split (2 TUs)",
+  "compile": {
+    "clang": "/home/dev/emsdk/upstream/bin/clang",
+    "clang_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-std=c99",
+      "-O2",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fmerge-all-constants",
+      "-fomit-frame-pointer",
+      "-fno-exceptions",
+      "-fno-stack-protector",
+      "-fno-math-errno",
+      "-DVIBE_CHECKED_MEM",
+      "-msimd128",
+      "-mbulk-memory",
+      "-mmutable-globals",
+      "-mnontrapping-fptoint",
+      "-msign-ext",
+      "-mtail-call",
+      "-mextended-const",
+      "-Wno-unused-label",
+      "-Wno-unused-variable",
+      "-Wno-unused-function"
+    ],
+    "clang_ms": 109.937464,
+    "link_ms": 6.582364999999999,
+    "lto_wasm_bytes": 10895,
+    "no_baseline": true,
+    "opt_ms": 54.361124,
+    "opt_wasm_bytes": 9732,
+    "raw_wasm_bytes": 0,
+    "split_funcs": 64,
+    "total_ms": 171.545854,
+    "wasm_ld": "/home/dev/emsdk/upstream/bin/wasm-ld",
+    "wasm_ld_flags": [
+      "--gc-sections",
+      "--merge-data-segments",
+      "--strip-debug",
+      "--import-memory",
+      "--no-entry",
+      "--export-dynamic"
+    ],
+    "wasm_opt": "/home/dev/.local/bin/wasm-opt",
+    "wasm_opt_flags": [
+      "-O2",
+      "--enable-simd",
+      "--enable-bulk-memory",
+      "--enable-mutable-globals",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-tail-call",
+      "--enable-extended-const",
+      "--strip-debug",
+      "--strip-producers"
+    ],
+    "wasm_path": "public/vibedos-wasm/apps/exes/winxp-wordpad_win2k.wasm"
+  },
+  "entry_va": "0x010178A0",
+  "exports_seeded": 0,
+  "fallback_insns": 0,
+  "fallback_mnemonics": {},
+  "ida_json": null,
+  "ida_seeds": 0,
+  "image_base": "0x01000000",
+  "input": "/tmp/recomp-pe/winxp-wordpad_win2k/wordpad.exe",
+  "insns": 161,
+  "is_64bit": false,
+  "lifted_funcs": [
+    "0x010178A0",
+    "0x01017D60",
+    "0x01017D90",
+    "0x01017ECE"
+  ],
+  "lifted_insns": 141,
+  "machine": "0x014C",
+  "split_funcs": 64,
+  "thunks": [
+    {
+      "delay_load": false,
+      "dll": "MFC42u.DLL",
+      "iat_va": "0x01001CB0",
+      "name": "ord_1569",
+      "thunk_id": 721
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CCC",
+      "name": "__set_app_type",
+      "thunk_id": 727
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CD0",
+      "name": "_controlfp",
+      "thunk_id": 728
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CD4",
+      "name": "__p__fmode",
+      "thunk_id": 729
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CD8",
+      "name": "__p__commode",
+      "thunk_id": 730
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CE0",
+      "name": "__setusermatherr",
+      "thunk_id": 732
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CE4",
+      "name": "_initterm",
+      "thunk_id": 733
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CE8",
+      "name": "__wgetmainargs",
+      "thunk_id": 734
+    },
+    {
+      "delay_load": false,
+      "dll": "MSVCRT.dll",
+      "iat_va": "0x01001CF0",
+      "name": "exit",
+      "thunk_id": 736
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x010010A8",
+      "name": "GetModuleHandleW",
+      "thunk_id": 769
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001168",
+      "name": "GetStartupInfoW",
+      "thunk_id": 817
+    }
+  ],
+  "total_exports": 0,
+  "total_iat_entries": 948,
+  "truncated_by_limit": false,
+  "tu_count": 2,
+  "unlimited": false
+}

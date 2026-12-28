@@ -1,0 +1,193 @@
+{
+  "blocks": 46,
+  "c_bytes": 36407,
+  "c_lines": 696,
+  "c_path": "/tmp/lift-vibeos-exes/winxp-winver_winxp.split (2 TUs)",
+  "compile": {
+    "clang": "/home/dev/emsdk/upstream/bin/clang",
+    "clang_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-std=c99",
+      "-O2",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fmerge-all-constants",
+      "-fomit-frame-pointer",
+      "-fno-exceptions",
+      "-fno-stack-protector",
+      "-fno-math-errno",
+      "-DVIBE_CHECKED_MEM",
+      "-msimd128",
+      "-mbulk-memory",
+      "-mmutable-globals",
+      "-mnontrapping-fptoint",
+      "-msign-ext",
+      "-mtail-call",
+      "-mextended-const",
+      "-Wno-unused-label",
+      "-Wno-unused-variable",
+      "-Wno-unused-function"
+    ],
+    "clang_ms": 157.751799,
+    "link_ms": 15.177243,
+    "lto_wasm_bytes": 17047,
+    "no_baseline": true,
+    "opt_ms": 46.468766,
+    "opt_wasm_bytes": 15345,
+    "raw_wasm_bytes": 0,
+    "split_funcs": 64,
+    "total_ms": 219.733845,
+    "wasm_ld": "/home/dev/emsdk/upstream/bin/wasm-ld",
+    "wasm_ld_flags": [
+      "--gc-sections",
+      "--merge-data-segments",
+      "--strip-debug",
+      "--import-memory",
+      "--no-entry",
+      "--export-dynamic"
+    ],
+    "wasm_opt": "/home/dev/.local/bin/wasm-opt",
+    "wasm_opt_flags": [
+      "-O2",
+      "--enable-simd",
+      "--enable-bulk-memory",
+      "--enable-mutable-globals",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-tail-call",
+      "--enable-extended-const",
+      "--strip-debug",
+      "--strip-producers"
+    ],
+    "wasm_path": "public/vibedos-wasm/apps/exes/winxp-winver_winxp.wasm"
+  },
+  "entry_va": "0x010012A5",
+  "exports_seeded": 0,
+  "fallback_insns": 1,
+  "fallback_mnemonics": {
+    "Mov": 1
+  },
+  "ida_json": null,
+  "ida_seeds": 0,
+  "image_base": "0x01000000",
+  "input": "/tmp/recomp-pe/winxp-winver_winxp/winver.exe",
+  "insns": 321,
+  "is_64bit": false,
+  "lifted_funcs": [
+    "0x01001095",
+    "0x010010DE",
+    "0x0100111C",
+    "0x0100119A",
+    "0x010012A5",
+    "0x010012B4",
+    "0x01001327"
+  ],
+  "lifted_insns": 266,
+  "machine": "0x014C",
+  "split_funcs": 64,
+  "thunks": [
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001000",
+      "name": "GetTimeFormatW",
+      "thunk_id": 1
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001004",
+      "name": "GetDateFormatW",
+      "thunk_id": 2
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001008",
+      "name": "FileTimeToSystemTime",
+      "thunk_id": 3
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100100C",
+      "name": "FileTimeToLocalFileTime",
+      "thunk_id": 4
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001014",
+      "name": "QueryPerformanceCounter",
+      "thunk_id": 6
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001018",
+      "name": "GetTickCount",
+      "thunk_id": 7
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100101C",
+      "name": "GetCurrentThreadId",
+      "thunk_id": 8
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001020",
+      "name": "GetCurrentProcessId",
+      "thunk_id": 9
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001024",
+      "name": "GetSystemTimeAsFileTime",
+      "thunk_id": 10
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001028",
+      "name": "TerminateProcess",
+      "thunk_id": 11
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0100102C",
+      "name": "GetCurrentProcess",
+      "thunk_id": 12
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001030",
+      "name": "UnhandledExceptionFilter",
+      "thunk_id": 13
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001034",
+      "name": "SetUnhandledExceptionFilter",
+      "thunk_id": 14
+    },
+    {
+      "delay_load": false,
+      "dll": "SHELL32.dll",
+      "iat_va": "0x0100103C",
+      "name": "ShellAboutW",
+      "thunk_id": 16
+    }
+  ],
+  "total_exports": 0,
+  "total_iat_entries": 16,
+  "truncated_by_limit": false,
+  "tu_count": 2,
+  "unlimited": false
+}

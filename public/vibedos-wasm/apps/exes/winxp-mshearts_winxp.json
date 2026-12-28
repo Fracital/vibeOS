@@ -1,0 +1,176 @@
+{
+  "blocks": 36,
+  "c_bytes": 29304,
+  "c_lines": 562,
+  "c_path": "/tmp/lift-vibeos-exes/winxp-mshearts_winxp.split (2 TUs)",
+  "compile": {
+    "clang": "/home/dev/emsdk/upstream/bin/clang",
+    "clang_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-std=c99",
+      "-O2",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fmerge-all-constants",
+      "-fomit-frame-pointer",
+      "-fno-exceptions",
+      "-fno-stack-protector",
+      "-fno-math-errno",
+      "-DVIBE_CHECKED_MEM",
+      "-msimd128",
+      "-mbulk-memory",
+      "-mmutable-globals",
+      "-mnontrapping-fptoint",
+      "-msign-ext",
+      "-mtail-call",
+      "-mextended-const",
+      "-Wno-unused-label",
+      "-Wno-unused-variable",
+      "-Wno-unused-function"
+    ],
+    "clang_ms": 125.624028,
+    "link_ms": 7.371576999999999,
+    "lto_wasm_bytes": 13672,
+    "no_baseline": true,
+    "opt_ms": 76.32363000000001,
+    "opt_wasm_bytes": 12194,
+    "raw_wasm_bytes": 0,
+    "split_funcs": 64,
+    "total_ms": 209.493609,
+    "wasm_ld": "/home/dev/emsdk/upstream/bin/wasm-ld",
+    "wasm_ld_flags": [
+      "--gc-sections",
+      "--merge-data-segments",
+      "--strip-debug",
+      "--import-memory",
+      "--no-entry",
+      "--export-dynamic"
+    ],
+    "wasm_opt": "/home/dev/.local/bin/wasm-opt",
+    "wasm_opt_flags": [
+      "-O2",
+      "--enable-simd",
+      "--enable-bulk-memory",
+      "--enable-mutable-globals",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-tail-call",
+      "--enable-extended-const",
+      "--strip-debug",
+      "--strip-producers"
+    ],
+    "wasm_path": "public/vibedos-wasm/apps/exes/winxp-mshearts_winxp.wasm"
+  },
+  "entry_va": "0x0100AA30",
+  "exports_seeded": 0,
+  "fallback_insns": 0,
+  "fallback_mnemonics": {},
+  "ida_json": null,
+  "ida_seeds": 0,
+  "image_base": "0x01000000",
+  "input": "/tmp/recomp-pe/winxp-mshearts_winxp/mshearts.exe",
+  "insns": 188,
+  "is_64bit": false,
+  "lifted_funcs": [
+    "0x0100AA30",
+    "0x0100ADFA",
+    "0x0100AE0C",
+    "0x0100AE10",
+    "0x0100AE49",
+    "0x0100AFB8"
+  ],
+  "lifted_insns": 175,
+  "machine": "0x014C",
+  "split_funcs": 64,
+  "thunks": [
+    {
+      "delay_load": false,
+      "dll": "MFC42u.DLL",
+      "iat_va": "0x010012B0",
+      "name": "ord_1569",
+      "thunk_id": 131
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001420",
+      "name": "_cexit",
+      "thunk_id": 178
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001424",
+      "name": "exit",
+      "thunk_id": 179
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x0100142C",
+      "name": "__wgetmainargs",
+      "thunk_id": 181
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001434",
+      "name": "__setusermatherr",
+      "thunk_id": 183
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x0100143C",
+      "name": "__p__commode",
+      "thunk_id": 185
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001440",
+      "name": "__p__fmode",
+      "thunk_id": 186
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001444",
+      "name": "__set_app_type",
+      "thunk_id": 187
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001458",
+      "name": "_controlfp",
+      "thunk_id": 192
+    },
+    {
+      "delay_load": false,
+      "dll": "msvcrt.dll",
+      "iat_va": "0x01001464",
+      "name": "_initterm",
+      "thunk_id": 195
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001070",
+      "name": "GetStartupInfoW",
+      "thunk_id": 209
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x01001074",
+      "name": "GetModuleHandleA",
+      "thunk_id": 210
+    }
+  ],
+  "total_exports": 0,
+  "total_iat_entries": 279,
+  "truncated_by_limit": false,
+  "tu_count": 2,
+  "unlimited": false
+}
