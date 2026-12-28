@@ -762,3 +762,69 @@ test('X64HleCpu raises #PF (vector 14, CR2=RIP) when execution falls past a mapp
 		(err) => err && err.name === 'X64Fault' && err.vector === 14 && err.errorCode === 0x14 && err.cr2 === BigInt(endAddr),
 	);
 });
+
+test('x64 cooperative CreateThread worker receives Windows x64 ABI (RCX=param, RSP%16==8, GS=TEB64) and restores caller context', async () => {
+	const kernel = new NtKernel();
+	const runner = new X86HleKernel({ kernel, memoryMb: 64, maxMemoryMb: 128 });
+	runner.mem.initTebPeb64(0x0040_0000, 1234, 5678);
+	const x64 = new X64HleCpu(runner.mem);
+	runner.x64Cpu = x64;
+
+	const codeAddr = runner.mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
+	const outAddr = runner.mem.virtualAlloc(0, 0x1000, 0x3000, 0x04);
+	assert.ok(codeAddr !== 0 && outAddr !== 0);
+
+	// mov rax, imm64 (outAddr)
+	// mov [rax+0x00], rcx      ; param
+	// mov [rax+0x08], rsp      ; entry RSP
+	// mov rdx, gs:[0x30]       ; TEB64 self pointer
+	// mov [rax+0x10], rdx
+	// mov rdx, gs:[0x60]       ; PEB64 pointer
+	// mov [rax+0x18], rdx
+	// mov [rsp+0x08], rcx      ; write shadow space slot 0
+	// mov eax, 0x42
+	// ret
+	const b = [];
+	const push = (...bytes) => b.push(...bytes);
+	const pushU64 = (v) => {
+		const buf = new Uint8Array(8);
+		new DataView(buf.buffer).setBigUint64(0, BigInt(v), true);
+		b.push(...buf);
+	};
+	push(0x48, 0xb8); pushU64(outAddr);             // mov rax, outAddr
+	push(0x48, 0x89, 0x08);                         // mov [rax], rcx
+	push(0x48, 0x89, 0x60, 0x08);                   // mov [rax+8], rsp
+	push(0x65, 0x48, 0x8b, 0x14, 0x25, 0x30, 0, 0, 0); // mov rdx, gs:[0x30]
+	push(0x48, 0x89, 0x50, 0x10);                   // mov [rax+0x10], rdx
+	push(0x65, 0x48, 0x8b, 0x14, 0x25, 0x60, 0, 0, 0); // mov rdx, gs:[0x60]
+	push(0x48, 0x89, 0x50, 0x18);                   // mov [rax+0x18], rdx
+	push(0x48, 0x89, 0x4c, 0x24, 0x08);             // mov [rsp+8], rcx
+	push(0xb8, 0x42, 0x00, 0x00, 0x00);             // mov eax, 0x42
+	push(0xc3);                                     // ret
+	runner.mem.writeBytes(codeAddr, new Uint8Array(b));
+
+	const savedRip = 0x1234_5678n;
+	const savedRsp = 0x001f_f000n;
+	const savedRcx = 0xdead_beefn;
+	const savedGs = BigInt(TEB_ADDR >>> 0);
+	x64.rip = savedRip;
+	x64.rsp = savedRsp;
+	x64.rcx = savedRcx;
+	x64.gsBase = savedGs;
+
+	const param = 0x1234_5678;
+	const thread = runner.threads.createThread(codeAddr, param);
+	const exitCode = await runner.threads.runThreadCooperative(thread);
+
+	assert.equal(exitCode, 0x42);
+	assert.equal(runner.mem.readU64(outAddr + 0x00), BigInt(param));
+	const entryRsp = runner.mem.readU64(outAddr + 0x08);
+	assert.equal(entryRsp % 16n, 8n);
+	assert.ok(entryRsp >= BigInt(thread.stackLimit >>> 0) && entryRsp <= BigInt(thread.stackBase >>> 0));
+	assert.equal(runner.mem.readU64(outAddr + 0x10), BigInt(thread.tebAddr >>> 0));
+	assert.equal(runner.mem.readU64(outAddr + 0x18), BigInt(PEB_ADDR >>> 0));
+	assert.equal(x64.rip, savedRip);
+	assert.equal(x64.rsp, savedRsp);
+	assert.equal(x64.rcx, savedRcx);
+	assert.equal(x64.gsBase, savedGs);
+});

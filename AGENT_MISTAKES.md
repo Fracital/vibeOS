@@ -149,3 +149,17 @@
 - **Root cause**: Worker stalled during initial read/startup without emitting progress.
 - **Fix**: Killed `fix-shell-repaint-speed` and respawned `fix-shell-repaint-2`.
 - **Prevention**: Require workers to post a short progress line to `@coordinator` within 60s of starting so silent stalls are caught early.
+
+## 2026-12-28: `fix-player64-nt` stalled silently past `maxSilentMs`
+- **What went wrong**: Swarm worker `fix-player64-nt` went silent for 230s after brief `#4629` (`maxSilentMs = 180000`) with 0 posts, 0 edits to `src/nt/x86hle/hyperionBypass.ts`, and 0 trace processes running.
+- **Symptom**: `policer-6` escalated at `#4651` (230s silent vs 180s threshold, read pointer stuck at `#4629`).
+- **Root cause**: Worker stalled without reporting progress (also replaced `push-player64-hyperion`, which hit content-filter retries).
+- **Fix**: Killed `fix-player64-nt`. Reached replacement cap (`maxReplacementsPerTask = 2`), so moving slot to another high-value task (`tiny81.vds.br` promotion / `winnt31` & `winme` resize verification).
+- **Prevention**: Keep 60s check-in rule and avoid exceeding `maxReplacementsPerTask = 2`.
+
+## 2026-12-28: `fix-shell-repaint-2` stalled silently past `maxSilentMs`
+- **What went wrong**: Swarm worker `fix-shell-repaint-2` posted its start check-in at `#4642` and then went silent for 206s (`maxSilentMs = 180000`) with 0 edits to `display_resize.rs`/`win32k_hle.rs` and 0 builds running.
+- **Symptom**: `policer-6` escalated at `#4657` (206s silent vs 180s threshold, read pointer stuck at `#4642`).
+- **Root cause**: Worker stalled reading the large `display_resize.rs` file without emitting progress or making edits.
+- **Fix**: Killed `fix-shell-repaint-2`. Reached `maxReplacementsPerTask = 2`; will handle directly or narrow the brief to a single specific line range/function next time.
+- **Prevention**: Point workers to exact line ranges/functions when touching large files like `display_resize.rs`.

@@ -911,6 +911,18 @@ export class X86HleKernel {
 	private runawayStartEsi = 0;
 	private runawayLastEsi = 0;
 	private runawaySweptBytes = 0;
+	private readonly x64CoopContexts = new Map<
+		number,
+		{
+			regs: BigUint64Array;
+			rip: bigint;
+			rflags: bigint;
+			gsBase: bigint;
+			fsBase: number;
+			xmm: Uint8Array;
+			mxcsr: number;
+		}
+	>();
 	private readonly suspendedGuiThreads = new Map<
 		number,
 		{
@@ -1587,17 +1599,30 @@ export class X86HleKernel {
 	private initializeThreadStaticTls(tebAddr: number): void {
 		this.reconstructStaticTlsFromLoadedModules();
 		if (tebAddr === 0 || this.staticTlsTemplates.length === 0) return;
-		let arr = this.mem.readU32((tebAddr + 0x2c) >>> 0) >>> 0;
+		const is64Bit = this.x64Cpu !== null;
+		const slotSize = is64Bit ? 8 : 4;
+		const tlsOffset = is64Bit ? 0x58 : 0x2c;
 		const cap = Math.max(64, this.nextStaticTlsIndex);
+		let arr = is64Bit
+			? Number(this.mem.readU64((tebAddr + tlsOffset) >>> 0) & 0xffff_ffffn) >>> 0
+			: this.mem.readU32((tebAddr + tlsOffset) >>> 0) >>> 0;
 		if (arr === 0) {
-			arr = this.mem.heapAlloc(cap * 4, true);
+			arr = this.mem.heapAlloc(cap * slotSize, true);
 			if (arr === 0) return;
-			this.mem.writeU32((tebAddr + 0x2c) >>> 0, arr);
+			if (is64Bit) {
+				this.mem.writeU64((tebAddr + tlsOffset) >>> 0, BigInt(arr >>> 0));
+			} else {
+				this.mem.writeU32((tebAddr + tlsOffset) >>> 0, arr);
+			}
 		}
 		for (const tmpl of this.staticTlsTemplates) {
 			if (tmpl.index >= cap) continue;
-			const slotAddr = (arr + tmpl.index * 4) >>> 0;
-			if (!this.mem.isMapped(slotAddr, 4) || this.mem.readU32(slotAddr) !== 0) continue;
+			const slotAddr = (arr + tmpl.index * slotSize) >>> 0;
+			if (!this.mem.isMapped(slotAddr, slotSize)) continue;
+			const existing = is64Bit
+				? this.mem.readU64(slotAddr)
+				: BigInt(this.mem.readU32(slotAddr) >>> 0);
+			if (existing !== 0n) continue;
 			const block = this.mem.heapAlloc(tmpl.totalSize, true);
 			if (
 				block !== 0 &&
@@ -1608,7 +1633,11 @@ export class X86HleKernel {
 				const rawBytes = this.mem.readBytes(tmpl.dataStart, tmpl.rawSize);
 				this.mem.writeBytes(block, rawBytes);
 			}
-			this.mem.writeU32(slotAddr, block);
+			if (is64Bit) {
+				this.mem.writeU64(slotAddr, BigInt(block >>> 0));
+			} else {
+				this.mem.writeU32(slotAddr, block);
+			}
 		}
 	}
 
@@ -3404,10 +3433,246 @@ export class X86HleKernel {
 		return retVal;
 	}
 
+	private captureX64CpuContext(x64: X64HleCpu) {
+		return {
+			regs: new BigUint64Array(x64.regs),
+			rip: x64.rip,
+			rflags: x64.rflags,
+			gsBase: x64.gsBase,
+			fsBase: x64.fsBase,
+			xmm: new Uint8Array(x64.xmm),
+			mxcsr: x64.engine.mxcsr ?? 0x1f80,
+		};
+	}
+
+	private restoreX64CpuContext(
+		x64: X64HleCpu,
+		ctx: {
+			regs: BigUint64Array;
+			rip: bigint;
+			rflags: bigint;
+			gsBase: bigint;
+			fsBase: number;
+			xmm: Uint8Array;
+			mxcsr: number;
+		},
+	): void {
+		x64.regs.set(ctx.regs);
+		x64.rip = ctx.rip;
+		x64.rflags = ctx.rflags;
+		x64.gsBase = ctx.gsBase;
+		x64.fsBase = ctx.fsBase;
+		x64.xmm.set(ctx.xmm);
+		x64.engine.mxcsr = ctx.mxcsr;
+	}
+
+	private ensureWorkerTeb64(thread: ManagedThread): void {
+		const tebAddr = thread.tebAddr >>> 0;
+		if (tebAddr === 0 || !this.mem.isMapped(tebAddr, 0x70)) return;
+		const selfPtr = Number(this.mem.readU64(tebAddr + 0x30) & 0xffff_ffffn) >>> 0;
+		if (selfPtr === tebAddr) return;
+		this.mem.writeU64(tebAddr + 0x00, 0xffff_ffff_ffff_ffffn); // ExceptionList
+		this.mem.writeU64(tebAddr + 0x08, BigInt(thread.stackBase >>> 0)); // StackBase
+		this.mem.writeU64(tebAddr + 0x10, BigInt(thread.stackLimit >>> 0)); // StackLimit
+		this.mem.writeU64(tebAddr + 0x30, BigInt(tebAddr)); // Self pointer (GS:[0x30])
+		this.mem.writeU64(tebAddr + 0x40, BigInt(this.threads.pid >>> 0)); // ClientId.UniqueProcess
+		this.mem.writeU64(tebAddr + 0x48, BigInt(thread.tid >>> 0)); // ClientId.UniqueThread
+		this.mem.writeU64(tebAddr + 0x60, BigInt(PEB_ADDR >>> 0)); // ProcessEnvironmentBlock (GS:[0x60])
+		this.mem.writeU32(tebAddr + 0x68, thread.lastError >>> 0); // LastErrorValue
+	}
+
+	private async runGuestThreadCooperativeX64(
+		x64: X64HleCpu,
+		thread: ManagedThread,
+		stopWhen?: () => boolean,
+	): Promise<number> {
+		if (this.coopExecInProgress) {
+			return 259 /* STILL_ACTIVE */;
+		}
+		this.coopExecInProgress = true;
+		const savedCtx = this.captureX64CpuContext(x64);
+		const savedHalted = x64.halted;
+		const savedWaitingForMessage = this.win32.waitingForMessage;
+		const savedWaitHandleCount = this.win32.waitHandleCount;
+		const savedSleepUntilMs = this.win32.sleepUntilMs;
+		const sentinel64 = x64.getCallbackReturnSentinel();
+		const cpuProxy = x64 as unknown as X86Cpu;
+
+		try {
+			const existing = this.x64CoopContexts.get(thread.tid);
+			if (existing) {
+				this.restoreX64CpuContext(x64, existing);
+				x64.halted = false;
+				this.x64CoopContexts.delete(thread.tid);
+			} else if (thread.contextInitialized) {
+				const msg = `[x86hle] Cooperative x64 thread tid=0x${thread.tid.toString(16)} (start=0x${thread.startAddr.toString(16)}) lost savedContext after initialization; terminating with STATUS_UNSUCCESSFUL\n`;
+				this.callbacks.onStderr?.(msg);
+				console.error(msg.trimEnd());
+				const exitCode = 0xc000_0001;
+				this.threads.exitThread(thread.tid, exitCode);
+				return exitCode;
+			} else {
+				const invalidEntry = this.validateCooperativeEntryAddress(thread.startAddr);
+				if (invalidEntry !== null) {
+					const msg = `[x86hle] Refusing to start cooperative x64 worker tid=0x${thread.tid.toString(16)}: ${invalidEntry}\n`;
+					this.callbacks.onStderr?.(msg);
+					console.error(msg.trimEnd());
+					const exitCode = 0xc000_0005;
+					this.threads.exitThread(thread.tid, exitCode);
+					return exitCode;
+				}
+				this.ensureWorkerTeb64(thread);
+				this.initializeThreadStaticTls(thread.tebAddr);
+				x64.regs.fill(0n);
+				x64.xmm.fill(0);
+				x64.engine.mxcsr = 0x1f80;
+				x64.rflags = 0x202n;
+				x64.gsBase = BigInt(thread.tebAddr >>> 0);
+				x64.fsBase = thread.tebAddr >>> 0;
+				x64.halted = false;
+				thread.contextInitialized = true;
+
+				// Windows x64 ThreadProc ABI: DWORD WINAPI ThreadProc(LPVOID lpParameter)
+				// RCX = lpParameter, 16-byte-aligned RSP with 32-byte shadow space,
+				// and 8-byte return sentinel pushed so RSP % 16 === 8 on entry.
+				const alignedSp = ((thread.stackBase - 0x20) & ~0xf) >>> 0;
+				const entrySp = (alignedSp - 8) >>> 0;
+				this.mem.writeU64(entrySp, sentinel64);
+				x64.rsp = BigInt(entrySp);
+				x64.rcx = BigInt(thread.param >>> 0);
+				x64.rip = BigInt(thread.startAddr >>> 0);
+			}
+
+			this.win32.callbackDepth++;
+			const prevInThread = this.win32.inCooperativeThread;
+			const prevYield = this.win32.yieldCooperativeThread;
+			this.win32.inCooperativeThread = true;
+			this.win32.yieldCooperativeThread = false;
+			this.win32.waitingForMessage = false;
+			const gCoop = globalThis as { __vibeNoCoopPreempt?: boolean };
+			const noCoopPreempt = Boolean(gCoop.__vibeNoCoopPreempt);
+			const maxGuard = noCoopPreempt ? Number.POSITIVE_INFINITY : this.activeCoopMaxGuard;
+			const coopDeadline = noCoopPreempt ? Number.POSITIVE_INFINITY : this.activeCoopDeadlineMs;
+			const burstCap = Number.isFinite(coopDeadline) ? 25_000 : 100_000;
+			let guard = 0;
+			let yielded = false;
+			let retVal = 259 /* STILL_ACTIVE */;
+			let workerAborted = false;
+
+			try {
+				while (
+					!x64.halted &&
+					!thread.terminated &&
+					!this.win32.exited &&
+					!this.win32.waitingForMessage &&
+					!this.win32.yieldCooperativeThread &&
+					!(stopWhen !== undefined && stopWhen()) &&
+					x64.rip !== sentinel64 &&
+					guard < maxGuard
+				) {
+					const curRip = x64.eip;
+					if (this.mem.isHleThunk(curRip)) {
+						guard++;
+						if (!this.win32.tryDispatchSync(cpuProxy, curRip)) {
+							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, curRip);
+							if (pending !== undefined) await pending;
+						}
+						continue;
+					}
+					if (x64.jitEnabled) {
+						const burst = x64.runBurst(Math.min(maxGuard - guard, burstCap));
+						if (burst > 0) {
+							guard += burst;
+							if (performance.now() >= coopDeadline) break;
+							continue;
+						}
+					}
+					if (performance.now() >= coopDeadline) break;
+					guard++;
+					let res;
+					try {
+						res = x64.step();
+					} catch (err) {
+						if (err instanceof X64Fault) {
+							const faultRip = Number(x64.rip & 0xffff_ffffn) >>> 0;
+							const status = classifyX64FaultStatus(this.mem, err.vector, err.errorCode, faultRip);
+							const isPf = err.vector === 14 && err.cr2 !== undefined;
+							const info0 = isPf
+								? ((err.errorCode ?? 0) & 0x10 ? 8n : (err.errorCode ?? 0) & 0x02 ? 1n : 0n)
+								: (err.cr2 ?? 0n);
+							const info1 = isPf ? (err.cr2 ?? 0n) : 0n;
+							if (await this.win32.dispatchException64(x64, status, faultRip, info0, err.cr2 !== undefined ? 2 : 1, info1)) {
+								continue;
+							}
+							const msg = `[x86hle] Cooperative x64 worker tid=0x${thread.tid.toString(16)} terminated on unhandled fault (0x${status.toString(16)}) at rip=0x${faultRip.toString(16)} cr2=0x${(err.cr2 ?? 0n).toString(16)}\n`;
+							this.callbacks.onStderr?.(msg);
+							console.error(msg.trimEnd());
+							this.x64CoopContexts.delete(thread.tid);
+							this.threads.exitThread(thread.tid, status);
+							retVal = status;
+							workerAborted = true;
+							break;
+						}
+						throw err;
+					}
+					if (res.kind === 'hle') {
+						if (!this.win32.tryDispatchSync(cpuProxy, res.thunkAddr)) {
+							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, res.thunkAddr);
+							if (pending !== undefined) await pending;
+						}
+					} else if (res.kind === 'int3') {
+						if (await this.win32.dispatchBreakpointException64(x64, res.eip)) continue;
+						x64.halted = true;
+						break;
+					} else if (res.kind === 'halted') {
+						break;
+					}
+				}
+
+				if (!workerAborted) {
+					if (
+						!thread.terminated &&
+						!this.win32.exited &&
+						!x64.halted &&
+						x64.rip !== sentinel64
+					) {
+						this.x64CoopContexts.set(thread.tid, this.captureX64CpuContext(x64));
+						yielded = true;
+					} else if (!thread.terminated && (x64.rip === sentinel64 || x64.halted)) {
+						this.x64CoopContexts.delete(thread.tid);
+						if ((x64.eax >>> 0) === 259 /* STILL_ACTIVE */) {
+							this.threads.exitThread(thread.tid, 259);
+						}
+					}
+					retVal = yielded
+						? 259 /* STILL_ACTIVE */
+						: thread.terminated
+							? thread.exitCode
+							: (x64.eax >>> 0);
+				}
+			} finally {
+				this.win32.inCooperativeThread = prevInThread;
+				this.win32.yieldCooperativeThread = prevYield;
+				this.win32.waitingForMessage = savedWaitingForMessage;
+				this.win32.waitHandleCount = savedWaitHandleCount;
+				this.win32.sleepUntilMs = savedSleepUntilMs;
+				this.win32.callbackDepth--;
+			}
+			return retVal;
+		} finally {
+			this.restoreX64CpuContext(x64, savedCtx);
+			x64.halted = savedHalted || this.win32.exited;
+			this.coopExecInProgress = false;
+		}
+	}
+
 	private async runGuestThreadCooperative(
 		thread: ManagedThread,
 		stopWhen?: () => boolean,
 	): Promise<number> {
+		if (this.x64Cpu) {
+			return this.runGuestThreadCooperativeX64(this.x64Cpu, thread, stopWhen);
+		}
 		if (this.coopExecInProgress) {
 			return 259 /* STILL_ACTIVE */;
 		}
