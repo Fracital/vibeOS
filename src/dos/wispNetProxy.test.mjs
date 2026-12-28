@@ -812,3 +812,75 @@ test('Host: *:80 normalization, HTTP/2 redirect statusText + :443 stripping, chu
 
 	stack.close();
 });
+
+test('Windows NCSI DNS and HTTP probes are answered locally', async () => {
+	const mem = new DosMemory(1);
+	const nic = new Ne2000Nic();
+	nic.attachToMemory(mem);
+	initNe2000(mem, NE2000_PCI_IO_BASE);
+	let fetchCalls = 0;
+	const stack = new WispNetworkStack(nic, {
+		wispUrl: 'wss://relay.test/',
+		webSocketFactory: () => {
+			throw new Error('NCSI probes must not open a relay socket');
+		},
+		httpFetcher: async () => {
+			fetchCalls++;
+			throw new Error('NCSI HTTP probes must not fetch externally');
+		},
+	});
+
+	// 1. dns.msftncsi.com -> 131.107.255.255 (0x836BFFFF)
+	stack.handleGuestFrame(dnsQuery(nic, 'dns.msftncsi.com', 1));
+	const dnsReply = readRx(nic);
+	assert.ok(dnsReply, 'expected DNS reply for dns.msftncsi.com');
+	const dnsView = new DataView(dnsReply.buffer, dnsReply.byteOffset, dnsReply.byteLength);
+	const dnsIp = dnsView.getUint32(dnsReply.length - 4, false);
+	assert.equal(dnsIp, 0x836bffff);
+
+	// 2. HTTP probes for Vista/7/8.1 (ncsi.txt) and 10/11 (connecttest.txt)
+	const runGet = async (dstIp, raw) => {
+		const port = 52000 + Math.floor(Math.random() * 5000);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, 80, port, 1000, 0, 0x02, 4096, new Uint8Array(0), 1460));
+		const synAck = parseTcp(readRx(nic));
+		assert.equal(synAck.flags & 0x12, 0x12);
+		const req = new TextEncoder().encode(raw);
+		stack.handleGuestFrame(tcpFrame(nic, dstIp, 80, port, 1001, (synAck.seq + 1) >>> 0, 0x18, 4096, req));
+		await new Promise((r) => setTimeout(r, 10));
+		let out = new Uint8Array(0);
+		let nextAck = (synAck.seq + 1) >>> 0;
+		for (;;) {
+			const f = readRx(nic);
+			if (!f) break;
+			const seg = parseTcp(f);
+			if (seg.payload.length > 0) {
+				const merged = new Uint8Array(out.length + seg.payload.length);
+				merged.set(out);
+				merged.set(seg.payload, out.length);
+				out = merged;
+				nextAck = (seg.seq + seg.payload.length) >>> 0;
+				stack.handleGuestFrame(tcpFrame(nic, dstIp, 80, port, (1001 + req.length) >>> 0, nextAck, 0x10, 4096));
+			}
+		}
+		return new TextDecoder().decode(out);
+	};
+
+	const ncsiResp = await runGet(
+		SYNTHETIC_IP_BASE + 1,
+		'GET /ncsi.txt HTTP/1.1\r\nHost: www.msftncsi.com\r\n\r\n'
+	);
+	assert.match(ncsiResp, /^HTTP\/1\.1 200 OK/);
+	assert.ok(ncsiResp.toLowerCase().includes('content-type: text/plain'));
+	assert.ok(ncsiResp.endsWith('\r\n\r\nMicrosoft NCSI'));
+
+	const win10Resp = await runGet(
+		SYNTHETIC_IP_BASE + 2,
+		'GET /connecttest.txt HTTP/1.1\r\nHost: www.msftconnecttest.com\r\n\r\n'
+	);
+	assert.match(win10Resp, /^HTTP\/1\.1 200 OK/);
+	assert.ok(win10Resp.toLowerCase().includes('content-type: text/plain'));
+	assert.ok(win10Resp.endsWith('\r\n\r\nMicrosoft Connect Test'));
+	assert.equal(fetchCalls, 0);
+
+	stack.close();
+});

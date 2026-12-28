@@ -555,6 +555,7 @@ export class VibeRustSession implements VmSession {
 	private glCanvas: HTMLCanvasElement | null = null;
 	private overlay: HTMLDivElement | null = null;
 	private canvasRect: DOMRect | null = null;
+	private cachedFitMode: 'contain' | 'fill' | null = null;
 	private layer: GuestWindowLayer | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	private cleanup: (() => void)[] = [];
@@ -1986,6 +1987,7 @@ export class VibeRustSession implements VmSession {
 		};
 		const invalidateCanvasRect = (): void => {
 			this.canvasRect = null;
+			this.cachedFitMode = null;
 		};
 		document.addEventListener('mousemove', sendLockedMove);
 		document.addEventListener('pointerlockchange', onPointerLockChange);
@@ -2028,10 +2030,18 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private getEffectiveFitMode(): 'contain' | 'fill' {
+		if (this.cachedFitMode !== null) return this.cachedFitMode;
 		const canvas = this.canvas;
 		if (!canvas) return 'contain';
-		if (canvas.closest('.vibebox-stretch')) return 'fill';
-		if (typeof getComputedStyle === 'function' && getComputedStyle(canvas).objectFit === 'fill') return 'fill';
+		if (canvas.closest('.vibebox-stretch')) {
+			this.cachedFitMode = 'fill';
+			return 'fill';
+		}
+		if (typeof getComputedStyle === 'function' && getComputedStyle(canvas).objectFit === 'fill') {
+			this.cachedFitMode = 'fill';
+			return 'fill';
+		}
+		this.cachedFitMode = 'contain';
 		return 'contain';
 	}
 
@@ -2048,6 +2058,7 @@ export class VibeRustSession implements VmSession {
 
 	private placeOverlay(boxWidth?: number, boxHeight?: number): void {
 		this.canvasRect = null;
+		this.cachedFitMode = null;
 		const canvas = this.canvas;
 		const overlay = this.overlay;
 		const layerSize = this.layer?.size ?? 0;
@@ -2080,6 +2091,7 @@ export class VibeRustSession implements VmSession {
 
 	private detachDisplay(): void {
 		this.canvasRect = null;
+		this.cachedFitMode = null;
 		this.cancelPresentRaf();
 		this.resetDirtyRect();
 		this.backingImage = null;
@@ -2298,6 +2310,7 @@ export class VibeRustSession implements VmSession {
 
 	// the runtime sizes .vibebox-screen from getNativeDisplaySize and the canvas fills it
 	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
+		this.cachedFitMode = null;
 		if (this.layer && this.layer.size > 0) {
 			this.placeOverlay();
 		}

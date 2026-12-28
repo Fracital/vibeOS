@@ -107,6 +107,7 @@ const ATTACHMENT_OPTIONS: Array<{ value: NetworkAttachment; label: string }> = [
 
 const ADAPTER_TYPE_OPTIONS: Array<{ value: NetworkAdapterType; label: string }> = [
 	{ value: 'ne2k', label: 'NE2000 (ne2k)' },
+	{ value: 'e1000', label: 'Intel PRO/1000 MT (e1000)' },
 	{ value: 'virtio', label: 'VirtIO-Net (virtio)' },
 ];
 

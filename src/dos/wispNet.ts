@@ -868,6 +868,10 @@ export class WispNetworkStack {
 		if (lower === 'host' || lower === 'host.wisp' || lower === 'host.local' || lower === 'gateway.wisp') {
 			return GATEWAY_IP;
 		}
+		// Windows NCSI (Vista, 7, 8.1, 10, 11) expects this exact address to confirm DNS works.
+		if (lower === 'dns.msftncsi.com') {
+			return 0x836BFFFF; // 131.107.255.255
+		}
 		if (lower.endsWith('.wisp')) {
 			const label = lower.slice(0, -5);
 			if (!label) return null;
@@ -2701,6 +2705,25 @@ export class WispNetworkStack {
 					statusText: 'OK',
 					headers: { 'content-type': 'text/html; charset=iso-8859-1' },
 					body: htmlBytes,
+				});
+				return;
+			}
+			// Answer Windows NCSI HTTP connectivity probes locally so Vista-Win11 show Internet access.
+			if (h === 'www.msftncsi.com' && parsed.pathname === '/ncsi.txt') {
+				this.sendHttpProxyResponse(conn, {
+					status: 200,
+					statusText: 'OK',
+					headers: { 'content-type': 'text/plain' },
+					body: textEncoder.encode('Microsoft NCSI'),
+				});
+				return;
+			}
+			if (h === 'www.msftconnecttest.com' && parsed.pathname === '/connecttest.txt') {
+				this.sendHttpProxyResponse(conn, {
+					status: 200,
+					statusText: 'OK',
+					headers: { 'content-type': 'text/plain' },
+					body: textEncoder.encode('Microsoft Connect Test'),
 				});
 				return;
 			}

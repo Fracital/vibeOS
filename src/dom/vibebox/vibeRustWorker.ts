@@ -210,6 +210,7 @@ let failed = false;
 let recycledRectsBuf: ArrayBuffer | null = null;
 let recycledPixelsBuf: ArrayBuffer | null = null;
 let msgChain: Promise<void> = Promise.resolve();
+let lifecycleOpsInFlight = 0;
 const pool: Worker[] = [];
 // streamed disks by BIOS drive number, read by Rust through env.vibe_host_disk_read
 const streamed = new Map<number, CatalogExtentBlockDevice>();
@@ -246,6 +247,10 @@ let lastRequestedResizeH = 0;
 let resizeHoldSinceMs = 0;
 let resizeHoldReleased = false;
 let lastMicDemand = false;
+let lastMicDemandPollMs = 0;
+const MIC_DEMAND_POLL_MS = 100;
+let lastHostLaunchPollMs = 0;
+const HOST_LAUNCH_POLL_MS = 16;
 let audioMuted = true;
 let lastAudioPollMs = 0;
 let audioBufPtr = 0;
@@ -267,8 +272,10 @@ let lastPointerX: number | null = null;
 let lastPointerY: number | null = null;
 const MIC_BUF_CAP = 16384;
 
-function pollMicDemand(): void {
+function pollMicDemand(now = performance.now()): void {
 	if (!x || !h || !x.vibe_is_audio_recording) return;
+	if (lastMicDemandPollMs !== 0 && now - lastMicDemandPollMs < MIC_DEMAND_POLL_MS) return;
+	lastMicDemandPollMs = now;
 	const active = x.vibe_is_audio_recording(h) !== 0;
 	if (active !== lastMicDemand) {
 		lastMicDemand = active;
@@ -467,8 +474,10 @@ function pumpNet(): void {
 	}
 }
 
-function pollHostLaunches(): void {
+function pollHostLaunches(now = performance.now()): void {
 	if (!x || !h || (!x.vibe_take_host_launch && !x.vibe_take_coexec_app && !x.vibe_take_hwnd_sync)) return;
+	if (lastHostLaunchPollMs !== 0 && now - lastHostLaunchPollMs < HOST_LAUNCH_POLL_MS) return;
+	lastHostLaunchPollMs = now;
 	if (!hostLaunchBufPtr) {
 		hostLaunchBufPtr = x.vibe_alloc(HOST_LAUNCH_BUF_LEN) >>> 0;
 		if (!hostLaunchBufPtr) return;
@@ -1555,8 +1564,8 @@ function slice(): void {
 			}
 			stats(t1);
 			pollAudio(t0, t1);
-			pollMicDemand();
-			pollHostLaunches();
+			pollMicDemand(t1);
+			pollHostLaunches(t1);
 			pumpNet();
 			schedule(x.vibe_is_halted(h) !== 0);
 			return;
@@ -1580,8 +1589,8 @@ function slice(): void {
 		}
 		stats(t1);
 		pollAudio(t0, t1);
-		pollMicDemand();
-		pollHostLaunches();
+		pollMicDemand(t1);
+		pollHostLaunches(t1);
 		pumpNet();
 		schedule(x.vibe_is_halted(h) !== 0);
 	} catch (err) {
@@ -1926,11 +1935,30 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 		resetResizeFrameHold();
 		lastAudioPollMs = 0;
 	}
+	// Fast-path high-frequency synchronous input messages when no async lifecycle op
+	// is in flight so pointer/mouse/key events avoid per-event Promise chain allocations.
+	if (
+		!lifecycleOpsInFlight &&
+		!restoring &&
+		!failed &&
+		(msg.type === 'pointer' || msg.type === 'mouse' || msg.type === 'keys' || msg.type === 'wheel' || msg.type === 'mouseButton')
+	) {
+		try {
+			void handleMessage(msg);
+		} catch (err) {
+			fail(err);
+		}
+		return;
+	}
 	// Serialize async lifecycle operations (init, restore, save) so overlapping messages never
 	// re-enter WASM while restoreState is awaiting off-thread decompression.
+	lifecycleOpsInFlight++;
 	msgChain = msgChain
 		.then(() => handleMessage(msg))
 		.catch((err) => {
 			fail(err);
+		})
+		.finally(() => {
+			lifecycleOpsInFlight--;
 		});
 };

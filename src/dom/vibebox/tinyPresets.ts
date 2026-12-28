@@ -1,7 +1,7 @@
 // Preset definitions for Tiny Windows (7, 8.1, 10, 11) and Windows 2000 SMP images hosted on pages.eli.gift.
 // Kept separate from model.ts so the model.ts owner can wire these presets in cleanly.
 
-import type { GraphicsControllerType, VmConfig, VmEngine, VmGroup, VmOsFamily } from './model';
+import type { GraphicsControllerType, NetworkAdapterType, VmConfig, VmEngine, VmGroup, VmOsFamily } from './model';
 
 export interface TinyPresetSeed {
 	key: string;
@@ -19,6 +19,7 @@ export interface TinyPresetSeed {
 	acpi: boolean;
 	fastBoot?: boolean;
 	bootOrder: ('fda' | 'cdrom' | 'hda')[];
+	netDeviceType?: NetworkAdapterType;
 	storage: VmConfig['storage'];
 	previewUrl?: string;
 	stateImageUrl?: string;
@@ -45,6 +46,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		fastBoot: true,
 		bootOrder: ['hda'],
+		netDeviceType: 'e1000',
 		previewUrl: '/vibedos-previews/vibedos-tiny7.png',
 		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny7.vds.br`,
 		storage: {
@@ -77,6 +79,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		fastBoot: true,
 		bootOrder: ['hda'],
+		netDeviceType: 'e1000',
 		previewUrl: '/vibedos-previews/vibedos-tiny10.png',
 		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny10.vds.br`,
 		storage: {
@@ -109,6 +112,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		fastBoot: true,
 		bootOrder: ['hda'],
+		netDeviceType: 'e1000',
 		previewUrl: '/vibedos-previews/vibedos-tiny81.png',
 		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny81.vds.br`,
 		storage: {
@@ -141,6 +145,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		acpi: true,
 		fastBoot: true,
 		bootOrder: ['hda'],
+		netDeviceType: 'e1000',
 		previewUrl: '/vibedos-previews/vibedos-tiny11.png',
 		stateImageUrl: `${EDGE_VIBEDOS_BASE}/states/tiny11.vds.br`,
 		storage: {

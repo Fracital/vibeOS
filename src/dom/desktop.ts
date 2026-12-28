@@ -365,8 +365,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// pointer has to leave the edge before it can wrap again.
 	let edgeHits = 0;
 	let edgeArmed = true;
+	let cachedViewportWidth = window.innerWidth;
 	const edgeWrap = (event: Pick<PointerEvent, 'clientX'>, dragged: HTMLElement | null): void => {
-		const side = event.clientX <= 0 ? -1 : event.clientX >= window.innerWidth - 1 ? 1 : 0;
+		const side = event.clientX <= 0 ? -1 : event.clientX >= cachedViewportWidth - 1 ? 1 : 0;
 		if(!side){
 			edgeHits = 0;
 			edgeArmed = true;
@@ -3078,7 +3079,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const targetZ = Number.parseInt(targetWin.style.zIndex || '0', 10) || 0;
 		const px = event.clientX;
 		const py = event.clientY;
-		for(const child of Array.from(windowsLayer.children)){
+		const children = windowsLayer.children;
+		for(let i = 0; i < children.length; i++){
+			const child = children[i];
 			if(!(child instanceof HTMLElement) || child === targetWin)continue;
 			if(child.hidden || child.classList.contains('vo-window-closing'))continue;
 			const childZ = Number.parseInt(child.style.zIndex || '0', 10) || 0;
@@ -3390,6 +3393,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	});
 	let desktopResizeFrame = 0;
 	window.addEventListener('resize', () => {
+		cachedViewportWidth = window.innerWidth;
 		if(desktopResizeFrame)return;
 		desktopResizeFrame = requestAnimationFrame(() => {
 			desktopResizeFrame = 0;

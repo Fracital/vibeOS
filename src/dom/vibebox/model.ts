@@ -186,7 +186,7 @@ export type VmGroup = (typeof VM_GROUPS)[number] | 'Systems' | 'Games';
 
 export type NetworkAttachment = 'wisp-nat' | 'wisp-nat-network' | 'internal' | 'none';
 
-export type NetworkAdapterType = 'ne2k' | 'virtio';
+export type NetworkAdapterType = 'ne2k' | 'e1000' | 'virtio';
 
 export type GraphicsControllerType = 'VBoxSVGA' | 'VBoxVGA' | 'VMSVGA' | 'None';
 
@@ -901,6 +901,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
+		netDeviceType: 'e1000',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {
 			hda: {
@@ -2180,6 +2181,10 @@ export class VibeBoxStore {
 								migrated = true;
 							}
 						}
+					}
+					if (def && def.adapters[0]?.type === 'e1000' && norm.adapters[0]?.type === 'ne2k') {
+						norm.adapters[0].type = 'e1000';
+						migrated = true;
 					}
 					if (def && norm.id === 'vibedos-win101' && !norm.storage.hda && def.storage.hda) {
 						norm.storage.hda = { ...def.storage.hda };

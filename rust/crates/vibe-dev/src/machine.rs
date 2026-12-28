@@ -3744,6 +3744,9 @@ impl Machine {
 		let mut e1000 = E1000Nic::default();
 		if meta["e1000"].is_object() {
 			e1000.import(&meta["e1000"]);
+		} else if meta["nic"].is_object() && meta["nicModel"].as_str() == Some("e1000") {
+			// Legacy VDS1 snapshots may store Intel 82540EM state under `nic` with `nicModel: "e1000"`.
+			e1000.import(&meta["nic"]);
 		}
 		let mut ahci = AhciController::default();
 		if meta["ahci"].is_object() {
@@ -7602,6 +7605,37 @@ mod tests {
 		assert_eq!(m2.board.hw.ne2000.dcr, 0x49);
 		assert_eq!(m2.board.hw.ne2000.rcr, 0x0C);
 		assert_eq!(m2.board.hw.ne2000.irq, 11);
+	}
+
+	#[test]
+	fn legacy_nic_key_restores_e1000_state() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+		let vds = m.save().expect("save vds");
+		let snap = snapshot::parse(&vds).expect("parse vds");
+		let mut meta = snap.meta.clone();
+		let obj = meta.as_object_mut().expect("meta object");
+		let mut nic = obj.remove("e1000").expect("e1000 key");
+		nic["irq"] = serde_json::json!(10);
+		nic["ioAddr"] = serde_json::json!(0x2800);
+		obj.insert("nicModel".to_string(), serde_json::json!("e1000"));
+		obj.insert("nic".to_string(), nic);
+		let legacy_vds = snapshot::serialize_ram(&meta, &m.board.hw.ram, &m.board.hw.svga.vram, &m.board.hw.vga.planes)
+			.expect("serialize legacy e1000 vds");
+		let m2 = Machine::restore(&legacy_vds, MachineConfig::default()).expect("restore legacy e1000 vds");
+		assert_eq!(m2.board.hw.e1000.irq, 10);
+		assert_eq!(m2.board.hw.e1000.export()["ioAddr"], 0x2800);
+		// PCI BAR1 (default 0xC400 = 50176) wins over snapshot ioBase during BAR sync.
+		assert_eq!(m2.board.hw.e1000.io_base, crate::e1000::DEFAULT_IO_BASE);
 	}
 
 	#[test]

@@ -8,3 +8,10 @@
 - Root cause: Worker parked/stalled during post-save verification after writing `winxp-rebaked.vds` (210M) and `vibe_desktop_verified.png` (371K).
 - Fix or rule: Killed `xp-icons-finish` per `policer-3` escalation (`#3050`); take over compression + edge deploy of the already-saved `winxp-rebaked.vds` directly.
 - Prevention: For rebake seats that finish writing `.vds` + screenshot, split compress/deploy into an immediate bounded step and avoid leaving long unmonitored `vibebox run` loops.
+
+## 2026-12-27: Killed idle worker `perf-desktop-wasm-turbo`
+- What went wrong: `perf-desktop-wasm-turbo` went `waiting` without completing its brief (`#3060`) or posting a result.
+- Symptom: idle >123s (>60s `maxIdleUnfinishedMs`), repeated >300s at policer-5 report `#3078`.
+- Root cause: Worker parked on mentions without executing its task.
+- Fix or rule: Killed `perf-desktop-wasm-turbo` per `policer-5` alert (`#3070`/`#3078`).
+- Prevention: Spawn a narrower, focused follow-up brief if browser perf profiling is still needed after Wave 2 ships.
