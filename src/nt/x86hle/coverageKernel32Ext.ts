@@ -2318,3 +2318,135 @@ defBoth(K32, 'SleepConditionVariableCS', 3, async (c) => {
 defBoth(K32, 'SleepConditionVariableSRW', 4, async (c) => {
 	await sleepConditionVariable(c, c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0);
 });
+
+// ---------------------------------------------------------------------------
+// Address-based synchronization (WaitOnAddress / WakeByAddressSingle / WakeByAddressAll)
+// PE32 and PE64 via defBoth. Cooperative threads park and yield until the value at
+// Address changes, WakeByAddress* marks them woken, or dwMilliseconds expires.
+
+interface ParkedAddrWait {
+	addr: number;
+	size: number;
+	woken: boolean;
+	deadlineMs: number;
+}
+const parkedAddrWaits = new WeakMap<CoverageHost, Map<number, ParkedAddrWait>>();
+const getParkedAddrMap = (host: CoverageHost): Map<number, ParkedAddrWait> => {
+	let m = parkedAddrWaits.get(host);
+	if (!m) {
+		m = new Map();
+		parkedAddrWaits.set(host, m);
+	}
+	return m;
+};
+
+function addrValuesEqual(c: CoverageCall, addr: number, cmp: number, size: number): boolean {
+	switch (size) {
+		case 1:
+			return c.mem.readU8(addr) === c.mem.readU8(cmp);
+		case 2:
+			return c.mem.readU16(addr) === c.mem.readU16(cmp);
+		case 4:
+			return (c.mem.readU32(addr) >>> 0) === (c.mem.readU32(cmp) >>> 0);
+		case 8:
+			return c.mem.readU64(addr) === c.mem.readU64(cmp);
+		default:
+			return false;
+	}
+}
+
+function wakeByAddress(c: CoverageCall, wakeAll: boolean): void {
+	const addr = c.arg(0) >>> 0;
+	const waits = getParkedAddrMap(c.host);
+	let wokeAny = false;
+	if (addr !== 0) {
+		for (const w of waits.values()) {
+			if (w.addr === addr && !w.woken) {
+				w.woken = true;
+				wokeAny = true;
+				if (!wakeAll) break;
+			}
+		}
+	}
+	const h = hostOf(c);
+	const tm = h.threads;
+	const hadBlocked =
+		!h.inCooperativeThread && tm.hasWaitBlockedCooperativeThread(tm.getCurrentTid());
+	if (wokeAny || addr !== 0) {
+		tm.wakeCooperativeThreads();
+	}
+	if (hadBlocked && wokeAny) {
+		h.yieldMainThread = true;
+	}
+	c.ret(0);
+}
+
+defBoth(K32, 'WakeByAddressSingle', 1, (c) => wakeByAddress(c, false));
+defBoth(K32, 'WakeByAddressAll', 1, (c) => wakeByAddress(c, true));
+
+// WaitOnAddress(Address, CompareAddress, AddressSize, dwMilliseconds)
+defBoth(K32, 'WaitOnAddress', 4, async (c) => {
+	const addr = c.arg(0) >>> 0;
+	const cmp = c.arg(1) >>> 0;
+	const size = c.arg(2) >>> 0;
+	const ms = c.arg(3) >>> 0;
+	if (addr === 0 || cmp === 0 || (size !== 1 && size !== 2 && size !== 4 && size !== 8)) {
+		return c.fail(ERROR_INVALID_PARAMETER);
+	}
+	if (!addrValuesEqual(c, addr, cmp, size)) {
+		c.ok();
+		return;
+	}
+	if (ms === 0) {
+		return c.fail(ERROR_TIMEOUT);
+	}
+	const h = hostOf(c);
+	const tm = h.threads;
+	const curTid = tm.getCurrentTid();
+	if (h.inCooperativeThread) {
+		const waits = getParkedAddrMap(c.host);
+		const existing = waits.get(curTid);
+		const nowClock = Date.now() + (h.virtualTimeOffsetMs ?? 0);
+		if (existing && existing.addr === addr && existing.size === size) {
+			if (existing.woken || !addrValuesEqual(c, addr, cmp, size)) {
+				waits.delete(curTid);
+				c.ok();
+				return;
+			}
+			if (ms < 0xffff_fffe && nowClock >= existing.deadlineMs) {
+				waits.delete(curTid);
+				return c.fail(ERROR_TIMEOUT);
+			}
+			tm.markCooperativeWaitBlocked(curTid, Math.min(ms, 100));
+			yieldThread(c);
+			return;
+		}
+		waits.set(curTid, {
+			addr,
+			size,
+			woken: false,
+			deadlineMs: ms < 0xffff_fffe ? nowClock + ms : Number.POSITIVE_INFINITY,
+		});
+		tm.markCooperativeWaitBlocked(curTid, Math.min(ms, 100));
+		yieldThread(c);
+		return;
+	}
+	const maxRounds = ms >= 0xffff_fffe && (h.callbackDepth ?? 0) > 0 ? 64 : 1;
+	for (let round = 0; round < maxRounds && !h.exited; round++) {
+		const coop = tm.getRunnableCooperativeThreads(curTid, performance.now());
+		if (coop.length === 0) break;
+		for (const ct of coop) {
+			await tm.runThreadCooperative(ct, () => !addrValuesEqual(c, addr, cmp, size));
+			if (!addrValuesEqual(c, addr, cmp, size)) break;
+		}
+		if (!addrValuesEqual(c, addr, cmp, size)) break;
+	}
+	if (!addrValuesEqual(c, addr, cmp, size)) {
+		c.ok();
+		return;
+	}
+	const adv = Math.min(ms, 16);
+	advanceClock(c.host, adv);
+	h.yieldMainThread = true;
+	c.ok();
+});

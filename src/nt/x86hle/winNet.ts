@@ -4086,6 +4086,7 @@ export class Win32NetEngine {
 			case 'getaddrinfo':
 			case 'GetAddrInfoW': {
 				const isWide = fn === 'GetAddrInfoW';
+				const isX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
 				const nodePtr = readArg(cpu, 0);
 				const servicePtr = readArg(cpu, 1);
 				const hintsPtr = readArg(cpu, 2);
@@ -4109,7 +4110,8 @@ export class Win32NetEngine {
 				const protocol = hintsPtr !== 0 ? mem.readU32((hintsPtr + 12) >>> 0) || (socktype === SOCK_DGRAM ? IPPROTO_UDP : IPPROTO_TCP) : IPPROTO_TCP;
 				const port = this.parseServicePort(service);
 				const gaiFail = (err: number): boolean => {
-					mem.writeU32(resultPtr, 0);
+					if (isX64) mem.writeU64(resultPtr, 0n);
+					else mem.writeU32(resultPtr, 0);
 					this.wsaLastError = err;
 					returnStdcall(cpu, err, 4);
 					return true;
@@ -4131,7 +4133,7 @@ export class Win32NetEngine {
 				const family = useIpv6 ? AF_INET6 : AF_INET;
 				const sockaddrLen = useIpv6 ? 28 : 16;
 
-				const structAddr = mem.heapAlloc(32, true);
+				const structAddr = mem.heapAlloc(isX64 ? 48 : 32, true);
 				const sockaddrAddr = mem.heapAlloc(sockaddrLen, true);
 				const canonName = node || this.hostname;
 				const canonAddr = isWide
@@ -4168,18 +4170,27 @@ export class Win32NetEngine {
 					mem.writeU32((sockaddrAddr + 4) >>> 0, ip);
 				}
 
-				// ADDRINFOA / ADDRINFOW (32-bit x86)
 				mem.writeU32((structAddr + 0x00) >>> 0, 0); // ai_flags
 				mem.writeU32((structAddr + 0x04) >>> 0, family); // ai_family
 				mem.writeU32((structAddr + 0x08) >>> 0, socktype); // ai_socktype
 				mem.writeU32((structAddr + 0x0c) >>> 0, protocol); // ai_protocol
-				mem.writeU32((structAddr + 0x10) >>> 0, sockaddrLen); // ai_addrlen
-				mem.writeU32((structAddr + 0x14) >>> 0, canonAddr); // ai_canonname
-				mem.writeU32((structAddr + 0x18) >>> 0, sockaddrAddr); // ai_addr
-				mem.writeU32((structAddr + 0x1c) >>> 0, 0); // ai_next
+				if (isX64) {
+					// ADDRINFOA / ADDRINFOW (64-bit x64, 48 bytes)
+					mem.writeU64((structAddr + 0x10) >>> 0, BigInt(sockaddrLen)); // ai_addrlen
+					mem.writeU64((structAddr + 0x18) >>> 0, BigInt(canonAddr)); // ai_canonname
+					mem.writeU64((structAddr + 0x20) >>> 0, BigInt(sockaddrAddr)); // ai_addr
+					mem.writeU64((structAddr + 0x28) >>> 0, 0n); // ai_next
+					mem.writeU64(resultPtr, BigInt(structAddr));
+				} else {
+					// ADDRINFOA / ADDRINFOW (32-bit x86, 32 bytes)
+					mem.writeU32((structAddr + 0x10) >>> 0, sockaddrLen); // ai_addrlen
+					mem.writeU32((structAddr + 0x14) >>> 0, canonAddr); // ai_canonname
+					mem.writeU32((structAddr + 0x18) >>> 0, sockaddrAddr); // ai_addr
+					mem.writeU32((structAddr + 0x1c) >>> 0, 0); // ai_next
+					mem.writeU32(resultPtr, structAddr);
+				}
 
 				this.addrInfoAllocs.set(structAddr, { structAddr, sockaddrAddr, canonAddr });
-				mem.writeU32(resultPtr, structAddr);
 				this.wsaLastError = 0;
 				returnStdcall(cpu, 0, 4);
 				return true;
@@ -4187,9 +4198,12 @@ export class Win32NetEngine {
 
 			case 'freeaddrinfo':
 			case 'FreeAddrInfoW': {
+				const isX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
 				let cur = readArg(cpu, 0);
 				while (cur !== 0) {
-					const next = mem.readU32((cur + 0x1c) >>> 0);
+					const next = isX64
+						? Number(mem.readU64((cur + 0x28) >>> 0) & 0xffff_ffffn) >>> 0
+						: mem.readU32((cur + 0x1c) >>> 0);
 					const alloc = this.addrInfoAllocs.get(cur);
 					if (alloc) {
 						this.addrInfoAllocs.delete(cur);

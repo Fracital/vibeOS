@@ -940,3 +940,156 @@ test('PE64 defBoth coverage for SRWLock and ConditionVariable including SleepCon
 	win32.threads.currentTid = savedTid;
 	win32.inCooperativeThread = false;
 });
+
+test('PE64 defBoth coverage for WaitOnAddress, WakeByAddressSingle, and WakeByAddressAll', async () => {
+	const { lookupCoverage, runCoverage } = await import('./apiCoverage.ts');
+
+	for (const fn of ['WaitOnAddress', 'WakeByAddressSingle', 'WakeByAddressAll']) {
+		for (const dll of ['kernel32.dll', 'kernelbase.dll']) {
+			const entry = lookupCoverage(dll, fn);
+			assert.ok(entry, `missing coverage entry for ${dll}!${fn}`);
+			assert.equal(entry.x64, true, `${dll}!${fn} must be registered with defBoth (x64: true)`);
+		}
+	}
+
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	const win32 = runner.win32;
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+	const valPtr = mem.heapAlloc(8, true);
+	const cmpPtr = mem.heapAlloc(8, true);
+
+	const callX64 = async (fn, args = []) => {
+		const sp = stack + 0x1000;
+		x64.rsp = BigInt(sp);
+		mem.writeU64(sp, BigInt(retStub));
+		if (args.length > 0) x64.rcx = BigInt(args[0] >>> 0);
+		if (args.length > 1) x64.rdx = BigInt(args[1] >>> 0);
+		if (args.length > 2) x64.r8 = BigInt(args[2] >>> 0);
+		if (args.length > 3) x64.r9 = BigInt(args[3] >>> 0);
+		x64.rax = 0xdeadn;
+		const entry = lookupCoverage('kernel32.dll', fn);
+		await runCoverage(entry, win32, x64, 'kernel32.dll', fn);
+		return Number(x64.rax & 0xffff_ffffn);
+	};
+
+	// Invalid arguments return FALSE with ERROR_INVALID_PARAMETER (87)
+	assert.equal(await callX64('WaitOnAddress', [0, cmpPtr, 4, 10]), 0);
+	assert.equal(mem.getLastError(), 87);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, 0, 4, 10]), 0);
+	assert.equal(mem.getLastError(), 87);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 3, 10]), 0);
+	assert.equal(mem.getLastError(), 87);
+
+	// Different values return TRUE immediately for sizes 1, 2, 4, 8
+	mem.writeU64(valPtr, 0x0102_0304_0506_0708n);
+	mem.writeU64(cmpPtr, 0x0102_0304_0506_0709n);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 1, 0]), 1);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 2, 0]), 1);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 4, 0]), 1);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 8, 0]), 1);
+
+	// Equal values with zero timeout return FALSE with ERROR_TIMEOUT (1460)
+	mem.writeU64(cmpPtr, 0x0102_0304_0506_0708n);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 4, 0]), 0);
+	assert.equal(mem.getLastError(), 1460);
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 8, 0]), 0);
+	assert.equal(mem.getLastError(), 1460);
+
+	// Cooperative worker parks when equal; WakeByAddressSingle wakes one waiter
+	const w1 = win32.threads.createThread(retStub, 0);
+	const w2 = win32.threads.createThread(retStub, 0);
+	const savedTid = win32.threads.currentTid;
+
+	win32.threads.currentTid = w1.tid;
+	win32.inCooperativeThread = true;
+	win32.yieldCooperativeThread = false;
+	await callX64('WaitOnAddress', [valPtr, cmpPtr, 4, 1000]);
+	assert.equal(win32.yieldCooperativeThread, true);
+
+	win32.threads.currentTid = w2.tid;
+	win32.yieldCooperativeThread = false;
+	await callX64('WaitOnAddress', [valPtr, cmpPtr, 4, 1000]);
+	assert.equal(win32.yieldCooperativeThread, true);
+
+	win32.threads.currentTid = savedTid;
+	win32.inCooperativeThread = false;
+	win32.yieldMainThread = false;
+	await callX64('WakeByAddressSingle', [valPtr]);
+	assert.equal(win32.yieldMainThread, true);
+
+	win32.threads.currentTid = w1.tid;
+	win32.inCooperativeThread = true;
+	win32.yieldCooperativeThread = false;
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 4, 1000]), 1);
+	assert.equal(win32.yieldCooperativeThread, false);
+
+	// w2 is still parked until WakeByAddressAll
+	win32.threads.currentTid = w2.tid;
+	win32.yieldCooperativeThread = false;
+	await callX64('WaitOnAddress', [valPtr, cmpPtr, 4, 1000]);
+	assert.equal(win32.yieldCooperativeThread, true);
+
+	win32.threads.currentTid = savedTid;
+	win32.inCooperativeThread = false;
+	await callX64('WakeByAddressAll', [valPtr]);
+
+	win32.threads.currentTid = w2.tid;
+	win32.inCooperativeThread = true;
+	win32.yieldCooperativeThread = false;
+	assert.equal(await callX64('WaitOnAddress', [valPtr, cmpPtr, 4, 1000]), 1);
+	assert.equal(win32.yieldCooperativeThread, false);
+
+	win32.threads.currentTid = savedTid;
+	win32.inCooperativeThread = false;
+});
+
+test('PE64 getaddrinfo/GetAddrInfoW writes 48-byte x64 ADDRINFO struct without hitting heap canary', async () => {
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	const win32 = runner.win32;
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+	const hostA = mem.allocStaticStringA('127.0.0.1');
+	const svcA = mem.allocStaticStringA('443');
+	const resPtr = mem.heapAlloc(8, true);
+	mem.writeU64(resPtr, 0xffff_ffff_ffff_ffffn);
+
+	const callWs2 = async (fn, args) => {
+		const sp = stack + 0x1000;
+		x64.rsp = BigInt(sp);
+		mem.writeU64(sp, BigInt(retStub));
+		if (args.length > 0) x64.rcx = BigInt(args[0] >>> 0);
+		if (args.length > 1) x64.rdx = BigInt(args[1] >>> 0);
+		if (args.length > 2) x64.r8 = BigInt(args[2] >>> 0);
+		if (args.length > 3) x64.r9 = BigInt(args[3] >>> 0);
+		const thunk = runner.imports.register('ws2_32.dll', fn).thunkAddr;
+		await win32.dispatch(x64, thunk);
+		return Number(x64.rax & 0xffff_ffffn);
+	};
+
+	assert.equal(await callWs2('getaddrinfo', [hostA, svcA, 0, resPtr]), 0);
+	const ai64 = mem.readU64(resPtr);
+	assert.ok(ai64 > 0n && ai64 < 0x1_0000_0000n, `expected 32-bit guest pointer, got 0x${ai64.toString(16)}`);
+	const ai = Number(ai64) >>> 0;
+	assert.equal(mem.readU32(ai + 0x00), 0); // ai_flags
+	assert.equal(mem.readU32(ai + 0x04), 2); // AF_INET
+	assert.equal(mem.readU32(ai + 0x08), 1); // SOCK_STREAM
+	assert.equal(mem.readU32(ai + 0x0c), 6); // IPPROTO_TCP
+	assert.equal(mem.readU64(ai + 0x10), 16n); // ai_addrlen (8-byte size_t)
+	const canon = mem.readU64(ai + 0x18);
+	const sockaddr = mem.readU64(ai + 0x20);
+	const next = mem.readU64(ai + 0x28);
+	assert.ok(canon > 0n && canon < 0x1_0000_0000n);
+	assert.ok(sockaddr > 0n && sockaddr < 0x1_0000_0000n && sockaddr !== 0xdeadbeefcafebaben);
+	assert.equal(next, 0n);
+	assert.equal(mem.readU16(Number(sockaddr) >>> 0), 2); // AF_INET
+	assert.equal(await callWs2('freeaddrinfo', [ai]), 0);
+});
