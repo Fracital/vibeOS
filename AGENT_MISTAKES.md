@@ -208,3 +208,10 @@
 - Root cause: worker entered `swarm_wait` after saving artifacts instead of reporting its final `[done]` summary.
 - Fix or rule: killed `tiny81-bmide-fix` immediately and inspecting its uncommitted diff and PNGs directly before verifying/rebuilding.
 - Prevention: keep the rule "never call `swarm_wait` before posting `[done]`" in every worker brief and kill immediately when `policer-6` flags `waiting` unfinished past `maxIdleUnfinishedMs=60000`.
+
+## 2026-12-28: Manual edge release rsync dropped `/native/session/` (404 on live desktop)
+- What went wrong: Manual `rsync` of local `dist/` to `/var/cache/holywisp/vibeos/releases/2026-12-28T21-41-18-000Z` omitted `/native/session/` (272 MB, carried forward across releases on `edge`, absent from local `dist/`).
+- Symptom: All `/native/session/*` requests (`apps-catalog.json`, `rootfs-light.json`, `rootfs-light.data.gz`, `rootfs-light.data`, `rootfs.json`, `manifest.json`, `programs.json`, `/native/session.json`) returned HTTP 404 on `https://vibeos.fracit.al/`, causing `vibeOS: native shell failed to start` and no Xfce panel or Applications menu.
+- Root cause: Local `dist/` built with `VIBEOS_SKIP_WASM_BUILD=1 bash tooling/verify.sh build` does not contain `native/`, and the manual release rsync did not carry forward `native/` from the previous release.
+- Fix or rule: Hardlink-copied `native/` from `2026-12-28T19-14-35-000Z` into `2026-12-28T21-41-18-000Z` and reloaded edge with `hw_edge_reload(validateFirst=true)`.
+- Prevention: Always run `cp -al "$PREV/native" "$NEW/native"` when local `dist/native` is absent, and verify HTTP 200 on `/native/session/apps-catalog.json` and `/native/session/manifest.json` after every release flip.
