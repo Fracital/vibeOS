@@ -1,4 +1,11 @@
 {
+	"/vibedos-wasm/apps/exes/doom.wasm": "c00b9be705a6",
+	"/vibedos-wasm/apps/exes/vapp-cmd_winxp.wasm": "d769dcfc4ceb",
+	"/vibedos-wasm/apps/exes/win10-cmd_win10.wasm": "5bbc2e22b311",
+	"/vibedos-wasm/apps/exes/win10-notepad_win10.wasm": "b924e229cb72",
+	"/vibedos-wasm/apps/exes/win11-cmd_win11.wasm": "fac6f01be506",
+	"/vibedos-wasm/apps/exes/win11-notepad_win11.linked.wasm": "dbb4603972d4",
+	"/vibedos-wasm/apps/exes/win2k-freecell_winxp.wasm": "a854cc813484",
 	"/vibedos-wasm/apps/roblox-player64/RobloxPlayerBeta.dll.wasm": "4cf21dbec4ff",
 	"/vibedos-wasm/apps/roblox-player64/RobloxPlayerBeta.exe.wasm": "0d8f513f6eae",
 	"/vibedos-wasm/apps/roblox-studio64/RobloxStudioBeta.wasm": "d5357e4fed0c",
