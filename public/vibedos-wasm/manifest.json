@@ -126,6 +126,7 @@
 	"/vibedos-wasm/nt51-ob.wasm": "05e7128b16e5",
 	"/vibedos-wasm/nt51-ole32.wasm": "98db9c227257",
 	"/vibedos-wasm/nt51-opengl32.wasm": "692031778dc8",
+	"/vibedos-wasm/nt51-perf.wasm": "a7ddbdab0c06",
 	"/vibedos-wasm/nt51-po.wasm": "773031658ac2",
 	"/vibedos-wasm/nt51-ps.wasm": "3d8bc3cb56f7",
 	"/vibedos-wasm/nt51-ratpak.wasm": "45873e1e2696",
