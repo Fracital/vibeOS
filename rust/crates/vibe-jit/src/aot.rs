@@ -238,7 +238,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 }
 
 // Bumped from 13 to 14 after deferring 64-bit canonical checks to TLB-miss slow path and adding intra-block TLB caching.
-const AOT_CODEGEN_ABI_VERSION: u32 = 16;
+// Bumped from 16 to 17 for STI IF 0->1 interrupt shadow in machine mode (invalidates stale v16 blocks missing OFF_INHIBIT).
+const AOT_CODEGEN_ABI_VERSION: u32 = 17;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
