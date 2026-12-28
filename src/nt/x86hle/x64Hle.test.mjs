@@ -828,3 +828,115 @@ test('x64 cooperative CreateThread worker receives Windows x64 ABI (RCX=param, R
 	assert.equal(x64.rcx, savedRcx);
 	assert.equal(x64.gsBase, savedGs);
 });
+
+test('PE64 defBoth coverage for SRWLock and ConditionVariable including SleepConditionVariableSRW', async () => {
+	const { lookupCoverage, runCoverage } = await import('./apiCoverage.ts');
+
+	const expected = [
+		'InitializeConditionVariable',
+		'WakeConditionVariable',
+		'WakeAllConditionVariable',
+		'SleepConditionVariableCS',
+		'SleepConditionVariableSRW',
+		'InitializeSRWLock',
+		'AcquireSRWLockExclusive',
+		'AcquireSRWLockShared',
+		'ReleaseSRWLockExclusive',
+		'ReleaseSRWLockShared',
+		'TryAcquireSRWLockExclusive',
+		'TryAcquireSRWLockShared',
+	];
+	for (const fn of expected) {
+		for (const dll of ['kernel32.dll', 'kernelbase.dll']) {
+			const entry = lookupCoverage(dll, fn);
+			assert.ok(entry, `missing coverage entry for ${dll}!${fn}`);
+			assert.equal(entry.x64, true, `${dll}!${fn} must be registered with defBoth (x64: true)`);
+		}
+	}
+
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	const win32 = runner.win32;
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+	const cv = mem.heapAlloc(8, true);
+	const srw = mem.heapAlloc(8, true);
+	const cs = mem.heapAlloc(40, true);
+	mem.writeU64(cv, 0x1122_3344_5566_7788n);
+	mem.writeU64(srw, 0x8877_6655_4433_2211n);
+
+	const callX64 = async (fn, args = []) => {
+		const sp = stack + 0x1000;
+		x64.rsp = BigInt(sp);
+		mem.writeU64(sp, BigInt(retStub));
+		if (args.length > 0) x64.rcx = BigInt(args[0] >>> 0);
+		if (args.length > 1) x64.rdx = BigInt(args[1] >>> 0);
+		if (args.length > 2) x64.r8 = BigInt(args[2] >>> 0);
+		if (args.length > 3) x64.r9 = BigInt(args[3] >>> 0);
+		x64.rax = 0xdeadn;
+		const entry = lookupCoverage('kernel32.dll', fn);
+		await runCoverage(entry, win32, x64, 'kernel32.dll', fn);
+		return Number(x64.rax & 0xffff_ffffn);
+	};
+
+	assert.equal(await callX64('InitializeConditionVariable', [cv]), 0);
+	assert.equal(mem.readU64(cv), 0n);
+	assert.equal(await callX64('InitializeSRWLock', [srw]), 0);
+	assert.equal(mem.readU64(srw), 0n);
+
+	assert.equal(await callX64('AcquireSRWLockExclusive', [srw]), 0);
+	assert.equal(await callX64('ReleaseSRWLockExclusive', [srw]), 0);
+	assert.equal(await callX64('AcquireSRWLockShared', [srw]), 0);
+	assert.equal(await callX64('ReleaseSRWLockShared', [srw]), 0);
+	assert.equal(await callX64('TryAcquireSRWLockExclusive', [srw]), 1);
+	assert.equal(await callX64('TryAcquireSRWLockShared', [srw]), 1);
+
+	// Null pointer returns FALSE with ERROR_INVALID_PARAMETER (87)
+	assert.equal(await callX64('SleepConditionVariableSRW', [0, srw, 10, 0]), 0);
+	assert.equal(mem.getLastError(), 87);
+	assert.equal(await callX64('SleepConditionVariableCS', [cv, 0, 10]), 0);
+	assert.equal(mem.getLastError(), 87);
+
+	// Zero timeout returns FALSE with ERROR_TIMEOUT (1460)
+	assert.equal(await callX64('SleepConditionVariableSRW', [cv, srw, 0, 0]), 0);
+	assert.equal(mem.getLastError(), 1460);
+	assert.equal(await callX64('SleepConditionVariableCS', [cv, cs, 0]), 0);
+	assert.equal(mem.getLastError(), 1460);
+
+	// WakeConditionVariable / WakeAllConditionVariable bump sequence word
+	assert.equal(await callX64('WakeConditionVariable', [cv]), 0);
+	assert.equal(mem.readU32(cv), 1);
+	assert.equal(await callX64('WakeAllConditionVariable', [cv]), 0);
+	assert.equal(mem.readU32(cv), 2);
+
+	// Cooperative thread parks on SleepConditionVariableSRW and wakes on WakeAllConditionVariable
+	const worker = win32.threads.createThread(retStub, 0);
+	const savedTid = win32.threads.currentTid;
+	win32.threads.currentTid = worker.tid;
+	win32.inCooperativeThread = true;
+	win32.yieldCooperativeThread = false;
+	await callX64('SleepConditionVariableSRW', [cv, srw, 1000, 1]);
+	assert.equal(win32.yieldCooperativeThread, true);
+	assert.equal(win32.threads.hasWaitBlockedCooperativeThread(savedTid), true);
+
+	// Wake from main thread sets yieldMainThread and bumps seq
+	win32.threads.currentTid = savedTid;
+	win32.inCooperativeThread = false;
+	win32.yieldMainThread = false;
+	await callX64('WakeAllConditionVariable', [cv]);
+	assert.equal(mem.readU32(cv), 3);
+	assert.equal(win32.yieldMainThread, true);
+
+	// Resume cooperative thread: detects seq change and returns TRUE (1)
+	win32.threads.currentTid = worker.tid;
+	win32.inCooperativeThread = true;
+	win32.yieldCooperativeThread = false;
+	const woken = await callX64('SleepConditionVariableSRW', [cv, srw, 1000, 1]);
+	assert.equal(woken, 1);
+	assert.equal(win32.yieldCooperativeThread, false);
+	win32.threads.currentTid = savedTid;
+	win32.inCooperativeThread = false;
+});

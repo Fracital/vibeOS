@@ -2190,10 +2190,10 @@ async function fileIoEx(c: CoverageCall, isWrite: boolean): Promise<void> {
 def(K32, 'ReadFileEx', 5, (c) => fileIoEx(c, false));
 def(K32, 'WriteFileEx', 5, (c) => fileIoEx(c, true));
 
-// SleepConditionVariableCS(ConditionVariable, CriticalSection, dwMilliseconds)
-// Releases the CRITICAL_SECTION, parks and yields cooperatively until
-// WakeConditionVariable / WakeAllConditionVariable bumps the CV sequence word
-// or dwMilliseconds expires, then reacquires the CRITICAL_SECTION.
+// Condition variables and SRW locks (PE32 and PE64 via defBoth).
+// SleepConditionVariableCS and SleepConditionVariableSRW park and yield
+// cooperatively until WakeConditionVariable / WakeAllConditionVariable bumps
+// the CV sequence word or dwMilliseconds expires.
 interface ParkedCvWait {
 	cv: number;
 	seq: number;
@@ -2209,12 +2209,52 @@ const getParkedCvMap = (host: CoverageHost): Map<number, ParkedCvWait> => {
 	return m;
 };
 
-def(K32, 'SleepConditionVariableCS', 3, async (c) => {
-	const [cv, cs, ms] = [c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0];
-	if (cv === 0 || cs === 0) return c.fail(ERROR_INVALID_PARAMETER);
+defBoth(K32, ['InitializeSRWLock', 'InitializeConditionVariable'], 1, (c) => {
+	const ptr = c.arg(0) >>> 0;
+	if (ptr !== 0) {
+		c.mem.writeU32(ptr, 0);
+		if (c.x64) c.mem.writeU32((ptr + 4) >>> 0, 0);
+	}
+	c.ret(0);
+});
+
+defBoth(
+	K32,
+	['AcquireSRWLockExclusive', 'AcquireSRWLockShared', 'ReleaseSRWLockExclusive', 'ReleaseSRWLockShared'],
+	1,
+	(c) => {
+		c.ret(0);
+	}
+);
+
+defBoth(K32, ['TryAcquireSRWLockExclusive', 'TryAcquireSRWLockShared'], 1, (c) => {
+	c.ret(1);
+});
+
+defBoth(K32, ['WakeConditionVariable', 'WakeAllConditionVariable'], 1, (c) => {
+	const cv = c.arg(0) >>> 0;
+	if (cv !== 0) {
+		c.mem.writeU32(cv, (c.mem.readU32(cv) + 1) >>> 0);
+	}
+	const h = hostOf(c);
+	const tm = h.threads;
+	const hadBlocked =
+		!h.inCooperativeThread && tm.hasWaitBlockedCooperativeThread(tm.getCurrentTid());
+	tm.wakeCooperativeThreads();
+	if (hadBlocked) {
+		h.yieldMainThread = true;
+	}
+	c.ret(0);
+});
+
+async function sleepConditionVariable(
+	c: CoverageCall,
+	cv: number,
+	lock: number,
+	ms: number
+): Promise<void> {
+	if (cv === 0 || lock === 0) return c.fail(ERROR_INVALID_PARAMETER);
 	if (ms === 0) {
-		await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
-		await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
 		return c.fail(ERROR_TIMEOUT);
 	}
 	const h = hostOf(c);
@@ -2228,20 +2268,17 @@ def(K32, 'SleepConditionVariableCS', 3, async (c) => {
 		if (existing && existing.cv === cv) {
 			if (curSeq !== existing.seq) {
 				waits.delete(curTid);
-				await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
 				c.ok();
 				return;
 			}
 			if (ms < 0xffff_fffe && nowClock >= existing.deadlineMs) {
 				waits.delete(curTid);
-				await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
 				return c.fail(ERROR_TIMEOUT);
 			}
 			tm.markCooperativeWaitBlocked(curTid, Math.min(ms, 100));
 			yieldThread(c);
 			return;
 		}
-		await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
 		waits.set(curTid, {
 			cv,
 			seq: curSeq,
@@ -2252,7 +2289,6 @@ def(K32, 'SleepConditionVariableCS', 3, async (c) => {
 		return;
 	}
 	const seqBefore = c.mem.readU32(cv) >>> 0;
-	await c.callHle('kernel32.dll', 'LeaveCriticalSection', [cs]);
 	const maxRounds = ms >= 0xffff_fffe && (h.callbackDepth ?? 0) > 0 ? 64 : 1;
 	for (let round = 0; round < maxRounds && !h.exited; round++) {
 		const coop = tm.getRunnableCooperativeThreads(curTid, performance.now());
@@ -2263,7 +2299,6 @@ def(K32, 'SleepConditionVariableCS', 3, async (c) => {
 		}
 		if ((c.mem.readU32(cv) >>> 0) !== seqBefore) break;
 	}
-	await c.callHle('kernel32.dll', 'EnterCriticalSection', [cs]);
 	if ((c.mem.readU32(cv) >>> 0) !== seqBefore) {
 		c.ok();
 		return;
@@ -2272,4 +2307,14 @@ def(K32, 'SleepConditionVariableCS', 3, async (c) => {
 	advanceClock(c.host, adv);
 	h.yieldMainThread = true;
 	c.ok();
+}
+
+// SleepConditionVariableCS(ConditionVariable, CriticalSection, dwMilliseconds)
+defBoth(K32, 'SleepConditionVariableCS', 3, async (c) => {
+	await sleepConditionVariable(c, c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0);
+});
+
+// SleepConditionVariableSRW(ConditionVariable, SRWLock, dwMilliseconds, Flags)
+defBoth(K32, 'SleepConditionVariableSRW', 4, async (c) => {
+	await sleepConditionVariable(c, c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0);
 });

@@ -12904,7 +12904,10 @@ export class Win32HleSubsystem {
 			case 'InitializeSRWLock':
 			case 'InitializeConditionVariable': {
 				const ptr = this.readArg(cpu, 0);
-				if (ptr !== 0) this.mem.writeU32(ptr, 0);
+				if (ptr !== 0) {
+					this.mem.writeU32(ptr, 0);
+					if (this.isX64Cpu(cpu)) this.mem.writeU32((ptr + 4) >>> 0, 0);
+				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
