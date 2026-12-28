@@ -37,3 +37,4 @@
 - Root cause: Worker parked before finishing verification/report.
 - Fix or rule: Killed `nuke-coexec`; inspect partial working-tree edits and spawn a clean replacement `nuke-coexec-2` scoped only to remaining hits.
 - Prevention: Split large cross-repo deletions into smaller TS vs Rust batches so each completes well under 15 minutes.
+- 2026-12-27 | Killed idle-unfinished worker qa-winxp-desktop | Symptom: state=waiting (parked on mentions after #3173), last_post=none, elapsed=64s (>60s maxIdleUnfinishedMs, flagged by policer-6 in #3177) | Root cause: helper parked instead of running the remote host-bench capture | Fix: killed seat cleanly and ran host-bench capture directly | Prevention: keep remote SSH capture runs direct when scratch tree is already synced on host-bench.
