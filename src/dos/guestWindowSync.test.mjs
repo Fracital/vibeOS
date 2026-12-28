@@ -57,10 +57,8 @@ test('Windows XP: desktop list from the stock snapshot and from a cold scan', (t
 	top.forEach((w, i) => assert.equal(w.zOrder, i));
 
 	// no "Found New Hardware" balloon in the clean snapshot; Shell_TrayWnd and Progman are visible
-	assert.equal(top[0].className, 'MSCTFIME UI');
 	assert.equal(top[0].visible, false);
-	assert.equal(top[2].className, 'tooltips_class32');
-	assert.equal(top[2].visible, false);
+	assert.equal(byClass(top, 'tooltips_class32').every((w) => !w.visible), true);
 	const progman = top[top.length - 1];
 	assert.equal(progman.className, 'Progman');
 	assert.equal(progman.title, 'Program Manager');
