@@ -922,6 +922,53 @@ export interface DirectSyscallLogEntry {
 	status: number;
 }
 
+export interface DirectSyscallRingEntry {
+	seq: number;
+	rip: number;
+	ssn: number;
+	name: string;
+	args: [bigint, bigint, bigint, bigint, bigint, bigint];
+	status: number;
+}
+
+const SYSCALL_RING_SIZE = 64;
+const syscallRing: (DirectSyscallRingEntry | undefined)[] = new Array(SYSCALL_RING_SIZE);
+let syscallRingHead = 0;
+let syscallRingSeq = 0;
+
+function recordDirectSyscall(
+	rip: number,
+	ssn: number,
+	name: string,
+	args: [bigint, bigint, bigint, bigint, bigint, bigint],
+	status: number,
+): void {
+	syscallRing[syscallRingHead] = {
+		seq: syscallRingSeq++,
+		rip,
+		ssn,
+		name,
+		args,
+		status,
+	};
+	syscallRingHead = (syscallRingHead + 1) % SYSCALL_RING_SIZE;
+}
+
+export function getRecentDirectSyscalls(): DirectSyscallRingEntry[] {
+	const out: DirectSyscallRingEntry[] = [];
+	for (let i = 0; i < SYSCALL_RING_SIZE; i++) {
+		const entry = syscallRing[(syscallRingHead + i) % SYSCALL_RING_SIZE];
+		if (entry) out.push(entry);
+	}
+	return out;
+}
+
+export function clearRecentDirectSyscalls(): void {
+	syscallRing.fill(undefined);
+	syscallRingHead = 0;
+	syscallRingSeq = 0;
+}
+
 /**
  * Dispatches a direct x64 `SYSCALL` (`0F 05`) instruction executed by Hyperion
  * or by a synthetic `ntdll.dll!Zw*` stub.
@@ -953,7 +1000,10 @@ export function dispatchDirectSyscall64(
 		const addr = (sp + 0x28 + (idx - 4) * 8) >>> 0;
 		return addr + 8 <= mem.byteLength ? mem.readU64(addr) : 0n;
 	};
+	const arg4 = readStackArg(4);
+	const arg5 = readStackArg(5);
 	const ptr32 = (v: bigint): number => Number(v & 0xffff_ffffn) >>> 0;
+	const rip32 = Number(rip & 0xffff_ffffn) >>> 0;
 
 	let status = 0; // STATUS_SUCCESS
 
@@ -1060,10 +1110,16 @@ export function dispatchDirectSyscall64(
 			}
 			if (commitSize > viewSize) viewSize = commitSize;
 			const alignedSize = (viewSize + 0xffff) & ~0xffff;
-			const reqBase = (pBase !== 0 && pBase + 8 <= mem.byteLength)
-				? (Number(mem.readU64(pBase) & 0xffff_ffffn) >>> 0)
+			const reqBase64 = (pBase !== 0 && pBase + 8 <= mem.byteLength)
+				? mem.readU64(pBase)
+				: 0n;
+			const reqBase = (reqBase64 > 0n && reqBase64 + BigInt(alignedSize) <= BigInt(mem.byteLength))
+				? (Number(reqBase64) >>> 0)
 				: 0;
-			const mapped = mem.virtualAlloc(reqBase, alignedSize);
+			let mapped = mem.virtualAlloc(reqBase, alignedSize);
+			if (mapped === 0 && reqBase !== 0) {
+				mapped = mem.virtualAlloc(0, alignedSize);
+			}
 			if (mapped !== 0) {
 				if (pBase !== 0 && pBase + 8 <= mem.byteLength) mem.writeU64(pBase, BigInt(mapped >>> 0));
 				if (pViewSize !== 0 && pViewSize + 8 <= mem.byteLength) mem.writeU64(pViewSize, BigInt(alignedSize >>> 0));
@@ -1305,8 +1361,9 @@ export function dispatchDirectSyscall64(
 				}
 			}
 			if (log && log.length < 256) {
-				log.push({ rip: Number(rip & 0xffff_ffffn) >>> 0, ssn, name: zwName, status: errStatus });
+				log.push({ rip: rip32, ssn, name: zwName, status: errStatus });
 			}
+			recordDirectSyscall(rip32, ssn, zwName, [arg0, arg1, arg2, arg3, arg4, arg5], errStatus);
 			x64.rax = BigInt(errStatus);
 			x64.halted = true;
 			const detail = parts.length > 0 ? `: ${parts.join(' | ')}` : '';
@@ -1327,8 +1384,9 @@ export function dispatchDirectSyscall64(
 	}
 
 	if (log && log.length < 256) {
-		log.push({ rip: Number(rip & 0xffff_ffffn) >>> 0, ssn, name: zwName, status });
+		log.push({ rip: rip32, ssn, name: zwName, status });
 	}
+	recordDirectSyscall(rip32, ssn, zwName, [arg0, arg1, arg2, arg3, arg4, arg5], status);
 	x64.rax = BigInt(status >>> 0);
 	x64.rip = (rip + 2n) & MASK64;
 	return true;
