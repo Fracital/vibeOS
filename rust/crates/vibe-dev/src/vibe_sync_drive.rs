@@ -5,8 +5,6 @@
 //! line endings, `[display]` / `[clock]` / `[icons]` sections, newline
 //! sanitization, and the 128-icon cap.
 
-use crate::virtual_fat::{VirtualFatFile, VirtualFatOptions, VirtualFatType, synthesize_fat_disk};
-
 /// Maximum number of desktop shortcut items emitted under `[icons]`.
 /// Matches `MAX_ICON_ITEMS` in `tooling/vibe_desktop_sync.c` and
 /// `tooling/build-desktop-sync.mjs`.
@@ -114,29 +112,140 @@ pub fn encode_vibe_sync_ini(cfg: &VibeSyncConfig) -> Vec<u8> {
 	lines.join("\r\n").into_bytes()
 }
 
-/// Synthesizes an MBR-partitioned FAT12 disk image labeled `VIBESYNC`
-/// containing `VIBE_SYNC.INI` and, when provided, `VBSYNC.EXE`.
+const FLOPPY_SECTOR_SIZE: usize = 512;
+const FLOPPY_TOTAL_SECTORS: usize = 2880;
+const FLOPPY_IMAGE_BYTES: usize = FLOPPY_TOTAL_SECTORS * FLOPPY_SECTOR_SIZE; // 1,474,560
+const FLOPPY_FAT_SECTORS: usize = 9;
+const FLOPPY_NUM_FATS: usize = 2;
+const FLOPPY_ROOT_ENTRIES: usize = 224;
+const FLOPPY_ROOT_SECTORS: usize = (FLOPPY_ROOT_ENTRIES * 32) / FLOPPY_SECTOR_SIZE; // 14
+const FLOPPY_FAT1_START: usize = 1;
+const FLOPPY_ROOT_START: usize = FLOPPY_FAT1_START + FLOPPY_NUM_FATS * FLOPPY_FAT_SECTORS; // 19
+const FLOPPY_DATA_START: usize = FLOPPY_ROOT_START + FLOPPY_ROOT_SECTORS; // 33
+const FLOPPY_DATA_SECTORS: usize = FLOPPY_TOTAL_SECTORS - FLOPPY_DATA_START; // 2847
+
+fn set_fat12_entry(fat: &mut [u8], cluster: u16, value: u16) {
+	let off = (cluster as usize * 3) / 2;
+	let v = value & 0x0FFF;
+	if cluster % 2 == 0 {
+		fat[off] = (v & 0xFF) as u8;
+		fat[off + 1] = (fat[off + 1] & 0xF0) | ((v >> 8) as u8);
+	} else {
+		fat[off] = (fat[off] & 0x0F) | (((v & 0x0F) << 4) as u8);
+		fat[off + 1] = (v >> 4) as u8;
+	}
+}
+
+fn write_dir_entry(
+	entry: &mut [u8],
+	name83: &[u8; 11],
+	attr: u8,
+	start_cluster: u16,
+	file_size: u32,
+) {
+	entry[0..11].copy_from_slice(name83);
+	entry[11] = attr;
+	// Standard valid FAT timestamp: 2026-12-28 12:00:00
+	let dos_time: u16 = (12 << 11) | (0 << 5);
+	let dos_date: u16 = ((2026 - 1980) << 9) | (12 << 5) | 28;
+	entry[14..16].copy_from_slice(&dos_time.to_le_bytes());
+	entry[16..18].copy_from_slice(&dos_date.to_le_bytes());
+	entry[18..20].copy_from_slice(&dos_date.to_le_bytes());
+	entry[22..24].copy_from_slice(&dos_time.to_le_bytes());
+	entry[24..26].copy_from_slice(&dos_date.to_le_bytes());
+	entry[26..28].copy_from_slice(&start_cluster.to_le_bytes());
+	entry[28..32].copy_from_slice(&file_size.to_le_bytes());
+}
+
+/// Synthesizes a standard 1.44 MB unpartitioned FAT12 superfloppy image
+/// (1,474,560 bytes, 2880 sectors, BPB at sector 0, media 0xF0) labeled
+/// `VIBESYNC` containing `VIBE_SYN.INI` and, when provided, `VBSYNC.EXE`.
+/// Windows XP `flpydisk.sys` + `fastfat.sys` require superfloppy layout on A:.
 pub fn build_vibe_sync_fat_image(
 	cfg: &VibeSyncConfig,
 	exe_bytes: Option<&[u8]>,
 ) -> Result<Vec<u8>, String> {
 	let ini_bytes = encode_vibe_sync_ini(cfg);
-	let mut files = vec![VirtualFatFile::new(VIBE_SYNC_INI_NAME, ini_bytes)];
+	let mut payload: Vec<([u8; 11], &[u8])> = vec![(*b"VIBE_SYNINI", &ini_bytes)];
 	if let Some(exe) = exe_bytes {
-		files.push(VirtualFatFile::new(VIBE_SYNC_EXE_NAME, exe.to_vec()));
+		payload.push((*b"VBSYNC  EXE", exe));
 	}
-	let opts = VirtualFatOptions {
-		mbr: true,
-		fat_type: VirtualFatType::Fat12,
-		sectors_per_cluster: Some(4),
-		sectors_per_track: 63,
-		heads: 16,
-		root_entries: Some(128),
-		volume_label: VIBE_SYNC_VOLUME_LABEL.to_string(),
-		drive_number: 0x81,
-		..Default::default()
-	};
-	synthesize_fat_disk(&files, &opts)
+
+	let total_clusters: usize = payload
+		.iter()
+		.map(|(_, data)| data.len().div_ceil(FLOPPY_SECTOR_SIZE))
+		.sum();
+	if total_clusters > FLOPPY_DATA_SECTORS {
+		return Err(format!(
+			"VIBESYNC payload needs {total_clusters} sectors, max is {FLOPPY_DATA_SECTORS}"
+		));
+	}
+
+	let mut img = vec![0u8; FLOPPY_IMAGE_BYTES];
+
+	// Sector 0: standard 1.44 MB FAT12 BPB (superfloppy, no MBR).
+	img[0] = 0xEB;
+	img[1] = 0x3C;
+	img[2] = 0x90;
+	img[3..11].copy_from_slice(b"MSDOS5.0");
+	img[11..13].copy_from_slice(&(FLOPPY_SECTOR_SIZE as u16).to_le_bytes()); // BytsPerSec
+	img[13] = 1; // SecPerClus
+	img[14..16].copy_from_slice(&1u16.to_le_bytes()); // RsvdSecCnt
+	img[16] = FLOPPY_NUM_FATS as u8; // NumFATs
+	img[17..19].copy_from_slice(&(FLOPPY_ROOT_ENTRIES as u16).to_le_bytes()); // RootEntCnt
+	img[19..21].copy_from_slice(&(FLOPPY_TOTAL_SECTORS as u16).to_le_bytes()); // TotSec16
+	img[21] = 0xF0; // Media descriptor: 1.44 MB 3.5" floppy
+	img[22..24].copy_from_slice(&(FLOPPY_FAT_SECTORS as u16).to_le_bytes()); // FATSz16
+	img[24..26].copy_from_slice(&18u16.to_le_bytes()); // SecPerTrk
+	img[26..28].copy_from_slice(&2u16.to_le_bytes()); // NumHeads
+	img[36] = 0x00; // BS_DrvNum (floppy A:)
+	img[38] = 0x29; // BS_BootSig
+	img[39..43].copy_from_slice(&0x5642_5359u32.to_le_bytes()); // BS_VolID ("VBSY")
+	img[43..54].copy_from_slice(b"VIBESYNC   "); // BS_VolLab
+	img[54..62].copy_from_slice(b"FAT12   "); // BS_FilSysType
+	img[0x1FE] = 0x55;
+	img[0x1FF] = 0xAA;
+
+	let mut fat = vec![0u8; FLOPPY_FAT_SECTORS * FLOPPY_SECTOR_SIZE];
+	fat[0] = 0xF0;
+	fat[1] = 0xFF;
+	fat[2] = 0xFF;
+
+	let root_off = FLOPPY_ROOT_START * FLOPPY_SECTOR_SIZE;
+	write_dir_entry(&mut img[root_off..root_off + 32], b"VIBESYNC   ", 0x08, 0, 0);
+
+	let mut next_cluster: u16 = 2;
+	for (idx, (name83, data)) in payload.iter().enumerate() {
+		let sectors = data.len().div_ceil(FLOPPY_SECTOR_SIZE);
+		let start_cluster = if sectors == 0 { 0 } else { next_cluster };
+		for s in 0..sectors {
+			let cur = next_cluster + s as u16;
+			let nxt = if s + 1 < sectors { cur + 1 } else { 0x0FFF };
+			set_fat12_entry(&mut fat, cur, nxt);
+			let src_start = s * FLOPPY_SECTOR_SIZE;
+			let src_end = (src_start + FLOPPY_SECTOR_SIZE).min(data.len());
+			let dst_sector = FLOPPY_DATA_START + (cur as usize - 2);
+			let dst_start = dst_sector * FLOPPY_SECTOR_SIZE;
+			img[dst_start..dst_start + (src_end - src_start)].copy_from_slice(&data[src_start..src_end]);
+		}
+		next_cluster += sectors as u16;
+
+		let entry_off = root_off + (idx + 1) * 32;
+		write_dir_entry(
+			&mut img[entry_off..entry_off + 32],
+			name83,
+			0x20,
+			start_cluster,
+			data.len() as u32,
+		);
+	}
+
+	let fat1_off = FLOPPY_FAT1_START * FLOPPY_SECTOR_SIZE;
+	let fat2_off = (FLOPPY_FAT1_START + FLOPPY_FAT_SECTORS) * FLOPPY_SECTOR_SIZE;
+	img[fat1_off..fat1_off + fat.len()].copy_from_slice(&fat);
+	img[fat2_off..fat2_off + fat.len()].copy_from_slice(&fat);
+
+	Ok(img)
 }
 
 #[cfg(test)]
@@ -271,13 +380,12 @@ mod tests {
 		let fake_pe = b"MZ\x90\x00VBSYNC_TEST_PAYLOAD";
 
 		let img = build_vibe_sync_fat_image(&cfg, Some(fake_pe)).expect("synthesize FAT12");
+		assert_eq!(img.len(), 1_474_560);
+		assert_eq!(img[0x15], 0xF0); // 1.44 MB floppy media descriptor
+		assert_eq!(&img[43..54], b"VIBESYNC   ");
+		assert_eq!(&img[54..62], b"FAT12   ");
 		assert_eq!(img[0x1FE], 0x55);
 		assert_eq!(img[0x1FF], 0xAA);
-		assert_eq!(img[0x1BE + 4], 0x01); // FAT12 partition type
-
-		let vbr = 63 * 512;
-		assert_eq!(&img[vbr + 43..vbr + 54], b"VIBESYNC   ");
-		assert_eq!(&img[vbr + 54..vbr + 62], b"FAT12   ");
 
 		assert!(contains_bytes(&img, &ini_bytes));
 		assert!(contains_bytes(&img, fake_pe));
