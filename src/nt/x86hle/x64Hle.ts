@@ -44,6 +44,11 @@ import { dispatchDirectSyscall64, tryHandleHyperionAlignmentProbe, type DirectSy
 const STEP_OK = Object.freeze({ kind: 'ok' } as const);
 const STEP_HALTED = Object.freeze({ kind: 'halted' } as const);
 
+export interface X64AotDispatchTarget {
+	enabled: boolean;
+	tryDispatch(cpu: X64HleCpu, guestRip?: bigint): { readonly returnedCleanly: boolean } | null;
+}
+
 export class GuestMemoryX64Adapter implements X64PhysMemory {
 	readonly mem: GuestMemory;
 	readonly wasmMemory?: WebAssembly.Memory;
@@ -132,6 +137,7 @@ export class X64HleCpu {
 	readonly clockSpoofer = new StableClockSpoofer();
 	readonly syscallLog: DirectSyscallLogEntry[] = [];
 	jitEnabled = true;
+	aotDispatcher: X64AotDispatchTarget | null = null;
 	private stepBurstWarmup = 0;
 
 	constructor(mem: GuestMemory) {
@@ -245,11 +251,22 @@ export class X64HleCpu {
 		} as unknown as X64Engine['hle64'];
 	}
 
+	attachAotDispatcher(dispatcher: X64AotDispatchTarget | null): void {
+		this.aotDispatcher = dispatcher;
+	}
+
 	runBurst(maxInstrs: number): number {
-		if (!this.jitEnabled || this.engine.halted || maxInstrs <= 0) return 0;
+		if (this.engine.halted || maxInstrs <= 0) return 0;
 		const curRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
 		if (isHleThunkAddress(curRip)) return 0;
 		if (!this.mem.isAllocatedCodeAddress(curRip)) return 0;
+		if (this.aotDispatcher?.enabled) {
+			const aot = this.aotDispatcher.tryDispatch(this, this.engine.rip);
+			if (aot?.returnedCleanly) {
+				return 1;
+			}
+		}
+		if (!this.jitEnabled) return 0;
 		this.engine.jit.enabled = true;
 		const ran = this.engine.jit.tryExecuteBurst(maxInstrs);
 		if (ran > 0) guestTimeline.advanceInstructions(ran);
@@ -437,6 +454,17 @@ export class X64HleCpu {
 		}
 		if (this.tryExecRdtsc(curRip)) {
 			return STEP_OK;
+		}
+		if (this.aotDispatcher?.enabled) {
+			const aot = this.aotDispatcher.tryDispatch(this, this.engine.rip);
+			if (aot?.returnedCleanly) {
+				if (this.engine.halted) return STEP_HALTED;
+				const nextRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
+				if (isHleThunkAddress(nextRip)) {
+					return { kind: 'hle', thunkAddr: nextRip };
+				}
+				return STEP_OK;
+			}
 		}
 		// runner.ts runFrame() calls x64.step() in its main loop instead of runBurst().
 		// Engage WASM JIT bursts after 16 consecutive steps so single-step unit tests keep

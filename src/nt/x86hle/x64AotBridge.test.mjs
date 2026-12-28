@@ -39,6 +39,8 @@ const {
 	readVibeCpu64,
 	createZeroVibeCpu64State,
 	X64AotStudio64,
+	X64AotDispatcher,
+	STUDIO64_VERIFIED_CLEAN_FUNCS,
 } = await import('./x64AotBridge.ts');
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
@@ -324,4 +326,201 @@ test('6. callbackLimit aborts cleanly on repeated handled HLE callbacks', () => 
 	});
 	// Either aborts at callback_limit or hits a subsequent fallback.
 	assert.ok(['callback_limit', 'fallback'].includes(res.abortedBy));
+});
+
+test('7. X64AotDispatcher wires real Studio64 0x140811A40 into X64HleCpu.runBurst/step with exact GPR/RFLAGS/XMM parity and benchmarks MIPS', () => {
+	const mem = new GuestMemory(256);
+	const x64Cpu = new X64HleCpu(mem);
+	const aot = new X64AotStudio64({
+		wasm: sharedModule,
+		manifest: sharedManifest,
+		guestMemory: mem,
+	});
+
+	const loadBase = mem.virtualAlloc(0, 0x0082_0000, 0x3000, 0x40);
+	assert.ok(loadBase > 0);
+	const rva = 0x0081_1a40;
+	const guestFnAddr = BigInt(loadBase + rva);
+	const haltAddr = mem.heapAlloc(16, true);
+	mem.writeU8(haltAddr, 0xf4); // hlt
+	const retSentinel = BigInt(haltAddr >>> 0);
+
+	// Stage real RobloxStudioBeta.exe bytes at guestFnAddr if available so parity vs X64WasmJit runs on real bytes.
+	const hasExe = fs.existsSync(EXE_PATH);
+	if (hasExe) {
+		const fd = fs.openSync(EXE_PATH, 'r');
+		const fnBytes = Buffer.alloc(34);
+		fs.readSync(fd, fnBytes, 0, 34, 0x810e40);
+		fs.closeSync(fd);
+		mem.writeBytes(loadBase + rva, fnBytes);
+	}
+
+	const dispatcher = new X64AotDispatcher({
+		bridge: aot,
+		guestImageBase: BigInt(loadBase),
+		imageSize: 0x0082_0000n,
+		allowedFuncs: STUDIO64_VERIFIED_CLEAN_FUNCS,
+	});
+	assert.equal(dispatcher.abortOnUnhandledHle, true);
+	dispatcher.attachToCpu(x64Cpu);
+
+	const STR_LEN = 4096;
+	const strAddr = mem.heapAlloc(STR_LEN + 1, true);
+	const outAddr = mem.heapAlloc(16, true);
+	for (let i = 0; i < STR_LEN; i++) mem.writeU8(strAddr + i, 0x41 + (i % 26));
+	mem.writeU8(strAddr + STR_LEN, 0);
+
+	// Seed non-zero XMM bytes and volatile/non-volatile registers to check exact parity.
+	const xmmSeed = new Uint8Array(256);
+	for (let i = 0; i < 256; i++) xmmSeed[i] = (i * 7 + 3) & 0xff;
+
+	const initCpuState = (cpu) => {
+		mem.writeU64(outAddr, 0n);
+		mem.writeU64(outAddr + 8, 0n);
+		mem.writeU64(STACK_TOP, retSentinel);
+		cpu.rcx = BigInt(outAddr);
+		cpu.rdx = BigInt(strAddr);
+		cpu.r8 = 0x1111_2222_3333_4444n;
+		cpu.r9 = 0x5555_6666_7777_8888n;
+		cpu.r12 = 0xaaaa_bbbb_cccc_ddddn;
+		cpu.r15 = 0x0123_4567_89ab_cdefn;
+		cpu.rsp = BigInt(STACK_TOP);
+		cpu.rflags = 0x202n;
+		cpu.rip = guestFnAddr;
+		cpu.engine.xmm.set(xmmSeed, 0);
+	};
+
+	// 1) Dispatch through X64HleCpu.step()
+	initCpuState(x64Cpu);
+	const stepRes = x64Cpu.step();
+	assert.equal(stepRes.kind, 'ok');
+	assert.equal(x64Cpu.rip, retSentinel);
+	assert.equal(x64Cpu.rax, BigInt(outAddr));
+	assert.equal(mem.readU64(outAddr), BigInt(strAddr));
+	assert.equal(mem.readU64(outAddr + 8), BigInt(STR_LEN));
+	assert.equal(x64Cpu.r12, 0xaaaa_bbbb_cccc_ddddn);
+	assert.equal(x64Cpu.r15, 0x0123_4567_89ab_cdefn);
+	assert.deepEqual(Array.from(x64Cpu.xmm.subarray(0, 256)), Array.from(xmmSeed));
+	assert.equal(dispatcher.getStats().hits, 1);
+
+	const aotSnapshot = {
+		regs: Array.from(x64Cpu.regs),
+		rip: x64Cpu.rip,
+		rflags: x64Cpu.rflags,
+		fsBase: x64Cpu.engine.msr.fsBase,
+		gsBase: x64Cpu.engine.msr.gsBase,
+		xmm: Array.from(x64Cpu.xmm.subarray(0, 256)),
+		out0: mem.readU64(outAddr),
+		out8: mem.readU64(outAddr + 8),
+	};
+
+	// 2) Exact bit-for-bit parity against X64WasmJit on the real EXE bytes.
+	if (hasExe) {
+		dispatcher.enabled = false;
+		initCpuState(x64Cpu);
+		x64Cpu.engine.jit.enabled = true;
+		x64Cpu.engine.jit.hotThreshold = 1;
+		let steps = 0;
+		while (x64Cpu.rip !== retSentinel && steps < 50000) {
+			const st = x64Cpu.step();
+			if (st.kind !== 'ok') break;
+			steps++;
+		}
+		assert.deepEqual(Array.from(x64Cpu.regs), aotSnapshot.regs);
+		assert.equal(x64Cpu.rip, aotSnapshot.rip);
+		assert.equal(x64Cpu.rflags, aotSnapshot.rflags);
+		assert.equal(x64Cpu.engine.msr.fsBase, aotSnapshot.fsBase);
+		assert.equal(x64Cpu.engine.msr.gsBase, aotSnapshot.gsBase);
+		assert.deepEqual(Array.from(x64Cpu.xmm.subarray(0, 256)), aotSnapshot.xmm);
+		assert.equal(mem.readU64(outAddr), aotSnapshot.out0);
+		assert.equal(mem.readU64(outAddr + 8), aotSnapshot.out8);
+		dispatcher.enabled = true;
+	}
+
+	// 3) Benchmark real X64HleCpu.runBurst() dispatch path.
+	const INSNS_PER_CALL = (STR_LEN + 1) * 3 + 6;
+	const CALLS = 5000;
+	for (let i = 0; i < 10; i++) {
+		initCpuState(x64Cpu);
+		assert.equal(x64Cpu.runBurst(50_000), 1);
+	}
+	dispatcher.resetStats();
+	const t0 = performance.now();
+	for (let i = 0; i < CALLS; i++) {
+		mem.writeU64(STACK_TOP, retSentinel);
+		x64Cpu.rcx = BigInt(outAddr);
+		x64Cpu.rdx = BigInt(strAddr);
+		x64Cpu.rsp = BigInt(STACK_TOP);
+		x64Cpu.rip = guestFnAddr;
+		const ran = x64Cpu.runBurst(50_000);
+		assert.equal(ran, 1);
+		assert.equal(x64Cpu.rip, retSentinel);
+	}
+	const ms = performance.now() - t0;
+	const mips = ((CALLS * INSNS_PER_CALL) / 1e6) / (ms / 1000);
+	assert.equal(dispatcher.getStats().hits, CALLS);
+	assert.equal(dispatcher.getStats().aborts, 0);
+	console.log('[bench-dispatch-0x140811A40]', {
+		calls: CALLS,
+		ms: Number(ms.toFixed(2)),
+		mips: Number(mips.toFixed(2)),
+	});
+	assert.ok(mips > 500, `expected dispatched AOT > 500 MIPS, got ${mips.toFixed(2)}`);
+
+	dispatcher.detachFromCpu(x64Cpu);
+	assert.equal(x64Cpu.aotDispatcher, null);
+});
+
+test('8. X64AotDispatcher preserves registers/RFLAGS/XMM and auto-quarantines on unhandled HLE abort', () => {
+	const mem = new GuestMemory(256);
+	const x64Cpu = new X64HleCpu(mem);
+	const aot = new X64AotStudio64({
+		wasm: sharedModule,
+		manifest: sharedManifest,
+		guestMemory: mem,
+		callbacks: {
+			abortOnUnhandledHle: true,
+			onHleCall() {
+				return false; // never fake HLE return values
+			},
+		},
+	});
+
+	const loadBase = 0x0040_0000n;
+	const hleFuncVa = 0x140001110n;
+	const guestAddr = loadBase + (hleFuncVa - 0x140000000n);
+	const aborted = [];
+	const dispatcher = new X64AotDispatcher({
+		bridge: aot,
+		guestImageBase: loadBase,
+		allowedFuncs: [hleFuncVa],
+		onAbort: (aotVa, guestRip, abortedBy) => aborted.push({ aotVa, guestRip, abortedBy }),
+	});
+	assert.equal(dispatcher.abortOnUnhandledHle, true);
+
+	x64Cpu.rax = 0xdead_beef_1234_5678n;
+	x64Cpu.rcx = 0x1122_3344_5566_7788n;
+	x64Cpu.rflags = 0x246n;
+	x64Cpu.rip = guestAddr;
+	x64Cpu.rsp = BigInt(STACK_TOP);
+	x64Cpu.engine.xmm[0] = 0x5a;
+	const regsBefore = Array.from(x64Cpu.regs);
+	const xmmBefore = Array.from(x64Cpu.xmm.subarray(0, 256));
+
+	const res1 = dispatcher.tryDispatch(x64Cpu, guestAddr);
+	assert.ok(res1 !== null);
+	assert.equal(res1.dispatched, true);
+	assert.equal(res1.returnedCleanly, false);
+	assert.equal(dispatcher.isRejected(hleFuncVa), true);
+	assert.equal(aborted.length, 1);
+	// CPU state must be untouched on abort so fallback to X64WasmJit is exact.
+	assert.deepEqual(Array.from(x64Cpu.regs), regsBefore);
+	assert.equal(x64Cpu.rip, guestAddr);
+	assert.equal(x64Cpu.rflags, 0x246n);
+	assert.deepEqual(Array.from(x64Cpu.xmm.subarray(0, 256)), xmmBefore);
+
+	// Subsequent attempt must skip immediately via negative cache.
+	const res2 = dispatcher.tryDispatch(x64Cpu, guestAddr);
+	assert.equal(res2, null);
+	assert.equal(dispatcher.getStats().skippedRejected, 1);
 });

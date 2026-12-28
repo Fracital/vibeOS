@@ -517,6 +517,9 @@ export class X64AotStudio64 {
 	private activeHleCalls: X64AotHleEvent[] = [];
 	private activeFallbacks: X64AotFallbackEvent[] = [];
 	private activeCallbackCount = 0;
+	private cachedBuffer: ArrayBufferLike | null = null;
+	private cachedView: DataView | null = null;
+	private cachedU8: Uint8Array | null = null;
 
 	private readonly stats: X64AotBridgeStats = {
 		calls: 0,
@@ -668,6 +671,152 @@ export class X64AotStudio64 {
 		}
 	}
 
+	get abortOnUnhandledHle(): boolean {
+		return this.callbacks.abortOnUnhandledHle ?? true;
+	}
+
+	private syncMemoryViews(): { dv: DataView; u8: Uint8Array } {
+		const buf = this.memory.buffer;
+		if (this.cachedBuffer !== buf || !this.cachedView || !this.cachedU8) {
+			this.cachedBuffer = buf;
+			this.cachedView = new DataView(buf);
+			this.cachedU8 = new Uint8Array(buf);
+		}
+		return { dv: this.cachedView, u8: this.cachedU8 };
+	}
+
+	private writeX64HleCpuFast(cpu: X64HleCpu, targetVa: bigint, memSize: bigint): void {
+		const { dv, u8 } = this.syncMemoryViews();
+		const base = this.cpuPtr;
+		const eng = cpu.engine;
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RAX, eng.getReg64(REG_RAX) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RCX, eng.getReg64(REG_RCX) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RDX, eng.getReg64(REG_RDX) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RBX, eng.getReg64(REG_RBX) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RSP, eng.getReg64(REG_RSP) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RBP, eng.getReg64(REG_RBP) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RSI, eng.getReg64(REG_RSI) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RDI, eng.getReg64(REG_RDI) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R8, eng.getReg64(REG_R8) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R9, eng.getReg64(REG_R9) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R10, eng.getReg64(REG_R10) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R11, eng.getReg64(REG_R11) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R12, eng.getReg64(REG_R12) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R13, eng.getReg64(REG_R13) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R14, eng.getReg64(REG_R14) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.R15, eng.getReg64(REG_R15) & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RIP, targetVa & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.RFLAGS, eng.rflags & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.FS_BASE, eng.msr.fsBase & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.GS_BASE, eng.msr.gsBase & MASK64, true);
+		dv.setBigUint64(base + VIBE_CPU64_OFFSETS.MEM_SIZE, memSize & MASK64, true);
+		dv.setUint32(base + VIBE_CPU64_OFFSETS.HALTED, VIBE_HALTED_OK, true);
+		dv.setUint32(base + VIBE_CPU64_OFFSETS.RESERVED, 0, true);
+		u8.set(eng.xmm.subarray(0, VIBE_CPU64_XMM_BYTES), base + VIBE_CPU64_OFFSETS.XMM);
+	}
+
+	private applyVibeCpu64ToX64HleFast(cpu: X64HleCpu): number {
+		const { dv, u8 } = this.syncMemoryViews();
+		const base = this.cpuPtr;
+		const eng = cpu.engine;
+		eng.setReg64(REG_RAX, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RAX, true));
+		eng.setReg64(REG_RCX, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RCX, true));
+		eng.setReg64(REG_RDX, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RDX, true));
+		eng.setReg64(REG_RBX, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RBX, true));
+		eng.setReg64(REG_RSP, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RSP, true));
+		eng.setReg64(REG_RBP, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RBP, true));
+		eng.setReg64(REG_RSI, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RSI, true));
+		eng.setReg64(REG_RDI, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RDI, true));
+		eng.setReg64(REG_R8, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R8, true));
+		eng.setReg64(REG_R9, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R9, true));
+		eng.setReg64(REG_R10, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R10, true));
+		eng.setReg64(REG_R11, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R11, true));
+		eng.setReg64(REG_R12, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R12, true));
+		eng.setReg64(REG_R13, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R13, true));
+		eng.setReg64(REG_R14, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R14, true));
+		eng.setReg64(REG_R15, dv.getBigUint64(base + VIBE_CPU64_OFFSETS.R15, true));
+		eng.rip = dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RIP, true);
+		eng.rflags = dv.getBigUint64(base + VIBE_CPU64_OFFSETS.RFLAGS, true);
+		eng.msr.fsBase = dv.getBigUint64(base + VIBE_CPU64_OFFSETS.FS_BASE, true);
+		eng.msr.gsBase = dv.getBigUint64(base + VIBE_CPU64_OFFSETS.GS_BASE, true);
+		eng.xmm.set(u8.subarray(base + VIBE_CPU64_OFFSETS.XMM, base + VIBE_CPU64_SIZE), 0);
+		return dv.getUint32(base + VIBE_CPU64_OFFSETS.HALTED, true);
+	}
+
+	/**
+	 * Low-overhead dispatch from a live X64HleCpu onto a lifted function VA.
+	 * Preserves [rsp] untouched so `ret` pops the guest's real return address.
+	 * Mutates X64HleCpu registers/RFLAGS/FS/GS/XMM only when the call returns cleanly.
+	 */
+	callFromX64HleCpuFast(
+		cpu: X64HleCpu,
+		va: bigint,
+		memSizeOverride?: bigint,
+	): {
+		readonly returnedCleanly: boolean;
+		readonly abortedBy: X64AotCallResult['abortedBy'];
+		readonly halted: number;
+		readonly error?: string;
+	} {
+		const targetVa = BigInt.asUintN(64, va);
+		const memSize = memSizeOverride ?? (this.guestMemory
+			? BigInt(this.guestMemory.byteLength)
+			: BigInt(this.memory.buffer.byteLength));
+		this.writeX64HleCpuFast(cpu, targetVa, memSize);
+
+		this.activeHleCalls = [];
+		this.activeFallbacks = [];
+		this.activeCallbackCount = 0;
+		this.stats.calls += 1;
+
+		let savedSp: number | null = null;
+		if (this.stackPointerGlobal && this.scratchStackTop !== null) {
+			try {
+				savedSp = Number(this.stackPointerGlobal.value);
+				this.stackPointerGlobal.value = this.scratchStackTop;
+			} catch {
+				savedSp = null;
+			}
+		}
+
+		let abortedBy: X64AotCallResult['abortedBy'] = 'none';
+		let errorText: string | undefined;
+		try {
+			this.vibeDispatch64(targetVa, this.cpuPtr, 0);
+		} catch (err) {
+			if (err instanceof AotAbortSignal) {
+				abortedBy = err.reason;
+				this.stats.abortedCalls += 1;
+			} else {
+				abortedBy = 'trap';
+				this.stats.traps += 1;
+				errorText = err instanceof Error ? err.message : String(err);
+			}
+		} finally {
+			if (this.stackPointerGlobal && savedSp !== null) {
+				try {
+					this.stackPointerGlobal.value = savedSp;
+				} catch {
+					// Ignore immutable global errors.
+				}
+			}
+		}
+
+		const { dv } = this.syncMemoryViews();
+		const halted = dv.getUint32(this.cpuPtr + VIBE_CPU64_OFFSETS.HALTED, true);
+		const returnedCleanly = abortedBy === 'none' && halted === VIBE_HALTED_OK;
+		if (returnedCleanly) {
+			this.stats.cleanReturns += 1;
+			this.applyVibeCpu64ToX64HleFast(cpu);
+		}
+		return {
+			returnedCleanly,
+			abortedBy,
+			halted,
+			error: errorText,
+		};
+	}
+
 	hasLiftedFunction(va: bigint): boolean {
 		if (!this.manifest) return false;
 		return this.manifest.liftedFuncs.has(BigInt.asUintN(64, va));
@@ -817,5 +966,213 @@ export class X64AotStudio64 {
 		const result = this.callFunction(va, { ...options, cpu: initial });
 		applyStateToX64HleCpu(cpu, result.cpu);
 		return result;
+	}
+}
+
+// Verified clean-returning real lifted functions from RobloxStudioBeta.wasm.
+// 0x140811a40: strlen-to-span initializer (exact GPR/RFLAGS/XMM parity with X64WasmJit).
+export const STUDIO64_VERIFIED_CLEAN_FUNCS: readonly bigint[] = Object.freeze([
+	0x140811a40n,
+]);
+
+export interface X64AotDispatchResult {
+	readonly dispatched: true;
+	readonly returnedCleanly: boolean;
+	readonly aotVa: bigint;
+	readonly guestRip: bigint;
+	readonly abortedBy: X64AotCallResult['abortedBy'];
+	readonly halted: number;
+	readonly error?: string;
+}
+
+export interface X64AotDispatcherStats {
+	attempts: number;
+	hits: number;
+	aborts: number;
+	skippedDisabled: number;
+	skippedOutOfRange: number;
+	skippedUnlisted: number;
+	skippedRejected: number;
+	rejectedCount: number;
+	allowedCount: number | null;
+}
+
+export interface X64AotDispatcherOptions {
+	bridge: X64AotStudio64;
+	/** Rebased PE load base in GuestMemory (e.g. 0x0040_0000n). */
+	guestImageBase: bigint;
+	/** Optional SizeOfImage upper bound for fast RIP range filtering. */
+	imageSize?: bigint;
+	/**
+	 * Unrebased AOT function VAs allowed for direct dispatch.
+	 * Defaults to STUDIO64_VERIFIED_CLEAN_FUNCS. Pass `null` to allow any VA in
+	 * `bridge.manifest.liftedFuncs` (with automatic quarantine on abort).
+	 */
+	allowedFuncs?: Iterable<bigint> | null;
+	/** Whether dispatch is active on creation. Default: true. */
+	enabled?: boolean;
+	/** Optional notification when an AOT call aborts and falls back to X64WasmJit. */
+	onAbort?: (aotVa: bigint, guestRip: bigint, abortedBy: X64AotCallResult['abortedBy'], error?: string) => void;
+}
+
+/**
+ * Opt-in dispatcher connecting X64HleCpu execution at rebased PE32+ RIPs to
+ * pre-lifted functions in X64AotStudio64 (RobloxStudioBeta.wasm).
+ *
+ * Preserves abortOnUnhandledHle semantics on the underlying bridge: on any
+ * unhandled HLE call, fallback, callback limit, or trap, X64HleCpu registers
+ * remain untouched, the function VA is quarantined, and execution falls back
+ * transparently to X64WasmJit.
+ */
+export class X64AotDispatcher {
+	readonly bridge: X64AotStudio64;
+	readonly guestImageBase: bigint;
+	readonly imageSize: bigint;
+	readonly manifestImageBase: bigint;
+	enabled: boolean;
+
+	private readonly allowedFuncs: Set<bigint> | null;
+	private readonly rejectedFuncs = new Set<bigint>();
+	private readonly onAbort?: X64AotDispatcherOptions['onAbort'];
+
+	private attempts = 0;
+	private hits = 0;
+	private aborts = 0;
+	private skippedDisabled = 0;
+	private skippedOutOfRange = 0;
+	private skippedUnlisted = 0;
+	private skippedRejected = 0;
+
+	constructor(options: X64AotDispatcherOptions) {
+		this.bridge = options.bridge;
+		this.guestImageBase = BigInt.asUintN(64, options.guestImageBase);
+		this.imageSize = options.imageSize !== undefined ? BigInt.asUintN(64, options.imageSize) : 0n;
+		this.manifestImageBase = options.bridge.manifest?.imageBase ?? 0x140000000n;
+		this.enabled = options.enabled ?? true;
+		this.onAbort = options.onAbort;
+
+		if (options.allowedFuncs === null) {
+			this.allowedFuncs = null;
+		} else {
+			const src = options.allowedFuncs ?? STUDIO64_VERIFIED_CLEAN_FUNCS;
+			this.allowedFuncs = new Set<bigint>();
+			for (const va of src) {
+				this.allowedFuncs.add(BigInt.asUintN(64, va));
+			}
+		}
+	}
+
+	get abortOnUnhandledHle(): boolean {
+		return this.bridge.abortOnUnhandledHle;
+	}
+
+	allowFunction(va: bigint): void {
+		const norm = BigInt.asUintN(64, va);
+		this.rejectedFuncs.delete(norm);
+		if (this.allowedFuncs !== null) {
+			this.allowedFuncs.add(norm);
+		}
+	}
+
+	disallowFunction(va: bigint): void {
+		const norm = BigInt.asUintN(64, va);
+		if (this.allowedFuncs !== null) {
+			this.allowedFuncs.delete(norm);
+		} else {
+			this.rejectedFuncs.add(norm);
+		}
+	}
+
+	isRejected(va: bigint): boolean {
+		return this.rejectedFuncs.has(BigInt.asUintN(64, va));
+	}
+
+	resetRejected(): void {
+		this.rejectedFuncs.clear();
+	}
+
+	translateGuestRip(guestRip: bigint): bigint | null {
+		const rip = BigInt.asUintN(64, guestRip);
+		if (rip < this.guestImageBase) return null;
+		const rva = rip - this.guestImageBase;
+		if (this.imageSize > 0n && rva >= this.imageSize) return null;
+		return BigInt.asUintN(64, this.manifestImageBase + rva);
+	}
+
+	tryDispatch(cpu: X64HleCpu, guestRip: bigint = cpu.engine.rip): X64AotDispatchResult | null {
+		if (!this.enabled) {
+			this.skippedDisabled += 1;
+			return null;
+		}
+		const aotVa = this.translateGuestRip(guestRip);
+		if (aotVa === null) {
+			this.skippedOutOfRange += 1;
+			return null;
+		}
+		if (this.allowedFuncs !== null && !this.allowedFuncs.has(aotVa)) {
+			this.skippedUnlisted += 1;
+			return null;
+		}
+		if (this.rejectedFuncs.has(aotVa)) {
+			this.skippedRejected += 1;
+			return null;
+		}
+		if (this.bridge.manifest && !this.bridge.manifest.liftedFuncs.has(aotVa)) {
+			this.skippedUnlisted += 1;
+			return null;
+		}
+
+		this.attempts += 1;
+		const res = this.bridge.callFromX64HleCpuFast(cpu, aotVa);
+		if (res.returnedCleanly) {
+			this.hits += 1;
+		} else {
+			this.aborts += 1;
+			this.rejectedFuncs.add(aotVa);
+			this.onAbort?.(aotVa, BigInt.asUintN(64, guestRip), res.abortedBy, res.error);
+		}
+		return {
+			dispatched: true,
+			returnedCleanly: res.returnedCleanly,
+			aotVa,
+			guestRip: BigInt.asUintN(64, guestRip),
+			abortedBy: res.abortedBy,
+			halted: res.halted,
+			error: res.error,
+		};
+	}
+
+	attachToCpu(cpu: X64HleCpu): void {
+		cpu.attachAotDispatcher(this);
+	}
+
+	detachFromCpu(cpu: X64HleCpu): void {
+		if (cpu.aotDispatcher === this) {
+			cpu.attachAotDispatcher(null);
+		}
+	}
+
+	getStats(): X64AotDispatcherStats {
+		return {
+			attempts: this.attempts,
+			hits: this.hits,
+			aborts: this.aborts,
+			skippedDisabled: this.skippedDisabled,
+			skippedOutOfRange: this.skippedOutOfRange,
+			skippedUnlisted: this.skippedUnlisted,
+			skippedRejected: this.skippedRejected,
+			rejectedCount: this.rejectedFuncs.size,
+			allowedCount: this.allowedFuncs ? this.allowedFuncs.size : null,
+		};
+	}
+
+	resetStats(): void {
+		this.attempts = 0;
+		this.hits = 0;
+		this.aborts = 0;
+		this.skippedDisabled = 0;
+		this.skippedOutOfRange = 0;
+		this.skippedUnlisted = 0;
+		this.skippedRejected = 0;
 	}
 }

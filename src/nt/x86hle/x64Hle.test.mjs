@@ -1134,3 +1134,182 @@ test('PE64 defBoth coverage for FreeLibraryAndExitThread exits worker with dwExi
 	win32.threads.currentTid = savedTid;
 	win32.inCooperativeThread = false;
 });
+
+test('PE64 defBoth coverage for Studio64 fallback APIs and x64 TRUSTEE_W/PHANDLE layouts', async () => {
+	const { lookupCoverage, runCoverage } = await import('./apiCoverage.ts');
+	const checks = [
+		['kernel32.dll', 'LockFileEx'],
+		['kernel32.dll', 'UnlockFileEx'],
+		['kernel32.dll', 'K32GetProcessImageFileNameA'],
+		['advapi32.dll', 'BuildTrusteeWithSidW'],
+		['advapi32.dll', 'DuplicateToken'],
+		['user32.dll', 'AddClipboardFormatListener'],
+		['wintab32.dll', 'WTInfoW'],
+		['wintab32.dll', 'WTOpenW'],
+	];
+	for (const [dll, fn] of checks) {
+		const entry = lookupCoverage(dll, fn);
+		assert.ok(entry, `missing coverage entry for ${dll}!${fn}`);
+		assert.equal(entry.x64, true, `${dll}!${fn} must be registered with defBoth (x64: true)`);
+	}
+
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, commandLine: 'C:\\RobloxStudio64\\RobloxStudioBeta.exe', enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	const win32 = runner.win32;
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+
+	const callX64 = async (dll, fn, args = []) => {
+		const sp = stack + 0x1000;
+		x64.rsp = BigInt(sp);
+		mem.writeU64(sp, BigInt(retStub));
+		if (args.length > 0) x64.rcx = BigInt(args[0]);
+		if (args.length > 1) x64.rdx = BigInt(args[1]);
+		if (args.length > 2) x64.r8 = BigInt(args[2]);
+		if (args.length > 3) x64.r9 = BigInt(args[3]);
+		x64.rax = 0xdeadn;
+		const entry = lookupCoverage(dll, fn);
+		await runCoverage(entry, win32, x64, dll, fn);
+		return Number(x64.rax & 0xffff_ffffn);
+	};
+
+	// BuildTrusteeWithSidW x64 layout: 32 bytes, ptstrName at offset +24
+	const pTrustee = mem.heapAlloc(32, true);
+	for (let i = 0; i < 32; i += 4) mem.writeU32(pTrustee + i, 0xaaaaaaaa);
+	assert.equal(await callX64('advapi32.dll', 'BuildTrusteeWithSidW', [pTrustee, 0x12345678]), 0);
+	assert.equal(mem.readU32(pTrustee + 0), 0);
+	assert.equal(mem.readU32(pTrustee + 16), 0);
+	assert.equal(mem.readU64(pTrustee + 24), 0x12345678n);
+
+	// DuplicateToken writes 8-byte PHANDLE on x64
+	const pToken = mem.heapAlloc(8, true);
+	mem.writeU64(pToken, 0xffff_ffff_ffff_ffffn);
+	assert.equal(await callX64('advapi32.dll', 'DuplicateToken', [0x5555, 2, pToken]), 1);
+	assert.equal(mem.readU64(pToken), 0x5555n);
+
+	// K32GetProcessImageFileNameA returns NT device path without x86 callHle crash
+	const pName = mem.heapAlloc(260, true);
+	const written = await callX64('kernel32.dll', 'K32GetProcessImageFileNameA', [0xffff_ffff, pName, 260]);
+	assert.ok(written > 0);
+	assert.equal(mem.readCString(pName, 260), '\\Device\\HarddiskVolume1\\RobloxStudio64\\RobloxStudioBeta.exe');
+
+	// wintab32 WTInfoW / WTOpenW report no tablet hardware cleanly
+	assert.equal(await callX64('wintab32.dll', 'WTInfoW', [0, 0, 0]), 0);
+	assert.equal(await callX64('wintab32.dll', 'WTOpenW', [0, 0, 0]), 0);
+
+	// user32 AddClipboardFormatListener returns TRUE
+	assert.equal(await callX64('user32.dll', 'AddClipboardFormatListener', [0x1000]), 1);
+});
+
+test('PE64 ws2_32 __WSAFDIsSet and WSAWaitForMultipleEvents use 8-byte handle stride', async () => {
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	const win32 = runner.win32;
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+
+	const callWs2 = async (fn, args = []) => {
+		const sp = stack + 0x1000;
+		x64.rsp = BigInt(sp);
+		mem.writeU64(sp, BigInt(retStub));
+		if (args.length > 0) x64.rcx = BigInt(args[0]);
+		if (args.length > 1) x64.rdx = BigInt(args[1]);
+		if (args.length > 2) x64.r8 = BigInt(args[2]);
+		if (args.length > 3) x64.r9 = BigInt(args[3]);
+		const thunk = runner.imports.register('ws2_32.dll', fn).thunkAddr;
+		await win32.dispatch(x64, thunk);
+		return Number(x64.rax & 0xffff_ffffn);
+	};
+
+	// Win64 fd_set: fd_count at +0 (u32), 4-byte pad, SOCKET fd_array at +8 (8 bytes each)
+	const fdSet = mem.heapAlloc(8 + 2 * 8, true);
+	mem.writeU32(fdSet + 0, 2);
+	mem.writeU64(fdSet + 8, 0x101n);
+	mem.writeU64(fdSet + 16, 0x202n);
+	assert.equal(await callWs2('__WSAFDIsSet', [0x101, fdSet]), 1);
+	assert.equal(await callWs2('__WSAFDIsSet', [0x202, fdSet]), 1);
+	assert.equal(await callWs2('__WSAFDIsSet', [0x303, fdSet]), 0);
+
+	// WSAWaitForMultipleEvents: 2nd event is at lphEvents + 8 on x64
+	const ev1 = await callWs2('WSACreateEvent', []);
+	const ev2 = await callWs2('WSACreateEvent', []);
+	assert.ok(ev1 > 0 && ev2 > 0);
+	assert.equal(await callWs2('WSASetEvent', [ev2]), 1);
+	const evArr = mem.heapAlloc(16, true);
+	mem.writeU64(evArr + 0, BigInt(ev1));
+	mem.writeU64(evArr + 8, BigInt(ev2));
+	// Non-blocking poll (timeout=0) must return WSA_WAIT_EVENT_0 + 1 (index 1)
+	assert.equal(await callWs2('WSAWaitForMultipleEvents', [2, evArr, 0, 0, 0]), 1);
+});
+
+test('X64HleCpu opt-in aotDispatcher intercepts runBurst/step and falls back cleanly on null or abort', () => {
+	const mem = new GuestMemory();
+	mem.initTebPeb64(0x0040_0000, 1234, 5678);
+	const cpu = new X64HleCpu(mem);
+
+	const codeAddr = mem.virtualAlloc(0, 0x1000, 0x3000, 0x40);
+	// mov eax, 0x11; ret
+	mem.writeBytes(codeAddr, new Uint8Array([0xb8, 0x11, 0x00, 0x00, 0x00, 0xc3]));
+	const haltAddr = mem.heapAlloc(16, true);
+	mem.writeU8(haltAddr, 0xf4);
+	const stack = mem.heapAlloc(0x1000, true) + 0x800;
+
+	const calls = [];
+	const mockResult = { returnedCleanly: true };
+	const dispatcher = {
+		enabled: true,
+		tryDispatch(c, rip) {
+			calls.push(rip);
+			if (mockResult.returnedCleanly) {
+				c.rax = 0x42n;
+				c.rip = BigInt(haltAddr);
+				return { returnedCleanly: true };
+			}
+			return { returnedCleanly: false };
+		},
+	};
+
+	cpu.attachAotDispatcher(dispatcher);
+	mem.writeU64(stack, BigInt(haltAddr));
+	cpu.rsp = BigInt(stack);
+	cpu.rip = BigInt(codeAddr);
+
+	// 1. runBurst hits dispatcher cleanly
+	assert.equal(cpu.runBurst(100), 1);
+	assert.equal(cpu.rax, 0x42n);
+	assert.equal(cpu.rip, BigInt(haltAddr));
+	assert.equal(calls.length, 1);
+
+	// 2. step hits dispatcher cleanly
+	cpu.rip = BigInt(codeAddr);
+	cpu.rax = 0n;
+	assert.equal(cpu.step().kind, 'ok');
+	assert.equal(cpu.rax, 0x42n);
+	assert.equal(cpu.rip, BigInt(haltAddr));
+	assert.equal(calls.length, 2);
+
+	// 3. When dispatcher returns { returnedCleanly: false }, step falls through to real instruction execution
+	mockResult.returnedCleanly = false;
+	cpu.jitEnabled = false;
+	cpu.rip = BigInt(codeAddr);
+	cpu.rax = 0n;
+	assert.equal(cpu.step().kind, 'ok');
+	assert.equal(cpu.rax, 0x11n);
+	assert.equal(calls.length, 3);
+
+	// 4. When disabled or detached, dispatcher is never called
+	dispatcher.enabled = false;
+	cpu.rip = BigInt(codeAddr);
+	cpu.rax = 0n;
+	assert.equal(cpu.step().kind, 'ok');
+	assert.equal(cpu.rax, 0x11n);
+	assert.equal(calls.length, 3);
+	cpu.attachAotDispatcher(null);
+	assert.equal(cpu.aotDispatcher, null);
+});
