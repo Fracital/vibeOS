@@ -342,7 +342,7 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/Gdk/WindowScalingFactor': 1,
 		'/Vibeos/RenderAtScreenResolution': true,
 		'/Gtk/CursorThemeName': 'Kittydog-Crystal-cursors',
-		'/Gtk/CursorThemeSize': 24,
+		'/Gtk/CursorThemeSize': 32,
 		'/Mouse/Speed': 1,
 		'/Net/DndDragThreshold': 8,
 		'/Net/DoubleClickTime': 400,

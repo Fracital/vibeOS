@@ -213,15 +213,30 @@ const canvasToBlobUrl = (canvas: HTMLCanvasElement): Promise<string> =>
 		}
 	});
 
+const getCursorDpr = (): number =>
+	typeof window !== 'undefined' ? Math.min(2, Math.max(1, window.devicePixelRatio || 1)) : 1;
+
+const formatCursorValue = (scaled: ScaledCursor, dpr: number, fallback: string): string => {
+	if (dpr > 1) {
+		const cssXhot = Math.max(0, Math.round(scaled.xhot / dpr));
+		const cssYhot = Math.max(0, Math.round(scaled.yhot / dpr));
+		return `image-set(url("${scaled.url}") ${dpr}x) ${cssXhot} ${cssYhot}, url("${scaled.url}") ${cssXhot} ${cssYhot}, ${fallback}`;
+	}
+	return `url("${scaled.url}") ${scaled.xhot} ${scaled.yhot}, ${fallback}`;
+};
+
 const getScaledCursor = (
 	pack: LoadedCursorPack,
 	slot: CursorSlot,
 	size: number,
+	dpr = 1,
 ): Promise<ScaledCursor> => {
 	const [offset, length, width, height, xhot, yhot] = slot;
 	const nativeMax = Math.max(width, height);
 	const clampedSize = Math.min(64, Math.max(16, Math.round(size)));
-	if (clampedSize === nativeMax) {
+	const safeDpr = Math.min(2, Math.max(1, dpr));
+	const pixelSize = Math.min(64, Math.round(clampedSize * safeDpr));
+	if (pixelSize === nativeMax) {
 		return Promise.resolve({
 			url: getSlotBlobUrl(pack, slot),
 			xhot: Math.min(width - 1, Math.max(0, xhot)),
@@ -229,7 +244,7 @@ const getScaledCursor = (
 			ownedBlob: false,
 		});
 	}
-	const key = scaledCacheKey(slot, clampedSize);
+	const key = scaledCacheKey(slot, pixelSize);
 	let pending = scaledCache.get(key);
 	if (pending) {
 		// refresh insertion order for LRU eviction
@@ -240,7 +255,7 @@ const getScaledCursor = (
 	pending = (async (): Promise<ScaledCursor> => {
 		const srcUrl = getSlotBlobUrl(pack, slot);
 		const img = await loadHtmlImage(srcUrl);
-		const factor = clampedSize / nativeMax;
+		const factor = pixelSize / nativeMax;
 		const targetW = Math.max(1, Math.round(width * factor));
 		const targetH = Math.max(1, Math.round(height * factor));
 		const canvas = document.createElement('canvas');
@@ -288,8 +303,9 @@ export const getPackedCursorStyle = async (
 		if (!theme) return fallback;
 		const slot = theme.roles[role] ?? theme.previewCursors[role];
 		if (!slot) return fallback;
-		const scaled = await getScaledCursor(pack, slot, size);
-		return `url("${scaled.url}") ${scaled.xhot} ${scaled.yhot}, ${fallback}`;
+		const dpr = getCursorDpr();
+		const scaled = await getScaledCursor(pack, slot, size, dpr);
+		return formatCursorValue(scaled, dpr, fallback);
 	} catch {
 		return fallback;
 	}
@@ -394,15 +410,17 @@ export const applyCursorTheme = async (themeName: string, size: number): Promise
 		const theme = pack.themes[id];
 		if (!theme) return;
 
+		const dpr = getCursorDpr();
+		const pixelSize = Math.min(64, Math.round(clampedSize * dpr));
 		const resolved = new Map<CssRole, string>();
 		const nextActiveKeys = new Set<string>();
 		await Promise.all(
 			cssRoles.map(async (role) => {
 				const slot = theme.roles[role];
 				if (!slot) return;
-				const scaled = await getScaledCursor(pack, slot, clampedSize);
-				if (scaled.ownedBlob) nextActiveKeys.add(scaledCacheKey(slot, clampedSize));
-				resolved.set(role, `url("${scaled.url}") ${scaled.xhot} ${scaled.yhot}, ${role}`);
+				const scaled = await getScaledCursor(pack, slot, clampedSize, dpr);
+				if (scaled.ownedBlob) nextActiveKeys.add(scaledCacheKey(slot, pixelSize));
+				resolved.set(role, formatCursorValue(scaled, dpr, role));
 			}),
 		);
 		if (generation !== applyGeneration) return;
@@ -430,7 +448,7 @@ export const applyCursorTheme = async (themeName: string, size: number): Promise
 			`#vibeos-root .vo-resize-top-right, #vibeos-root .vo-resize-bottom-left { cursor: ${c('nesw-resize')}; }`,
 		];
 		ensureStyleElement().textContent = rules.join('\n');
-		const nextSpec = `${id}:${clampedSize}`;
+		const nextSpec = `${id}:${clampedSize}:${dpr}`;
 		if (appliedCursorSpec !== nextSpec) {
 			appliedCursorSpec = nextSpec;
 			pruneScaledCacheForActive(nextActiveKeys);
