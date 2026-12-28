@@ -2944,25 +2944,25 @@ export class X64WasmJit {
 	private readonly inlineMem: boolean;
 	private readonly ramSize: number;
 
-	private readonly stateU64: BigUint64Array;
-	private readonly stateRegsU32: Uint32Array;
-	private readonly stateU32: Uint32Array;
-	private readonly xmmStateU64: BigUint64Array;
-	private readonly ymmHiStateU8: Uint8Array;
-	private readonly aesScratchU8: Uint8Array;
-	private readonly aesScratchU32: Uint32Array;
-	private readonly sregSelU16: Uint16Array;
-	private readonly crStateU64: BigUint64Array;
-	private readonly crStateU32: Uint32Array;
+	private stateU64: BigUint64Array;
+	private stateRegsU32: Uint32Array;
+	private stateU32: Uint32Array;
+	private xmmStateU64: BigUint64Array;
+	private ymmHiStateU8: Uint8Array;
+	private aesScratchU8: Uint8Array;
+	private aesScratchU32: Uint32Array;
+	private sregSelU16: Uint16Array;
+	private crStateU64: BigUint64Array;
+	private crStateU32: Uint32Array;
 	private readonly engXmmU64: BigUint64Array;
-	private readonly ramU8: Uint8Array | null;
+	private ramU8: Uint8Array | null;
 	private readonly codeBuf = new Uint8Array(512);
-	private readonly tlbVpn: BigUint64Array;
-	private readonly tlbVpnU32: Uint32Array;
-	private readonly tlbPhysFlags: Uint32Array;
-	private readonly dispatchRip: BigUint64Array;
-	private readonly dispatchRipU32: Uint32Array;
-	private readonly dispatchIdx: Uint32Array;
+	private tlbVpn: BigUint64Array;
+	private tlbVpnU32: Uint32Array;
+	private tlbPhysFlags: Uint32Array;
+	private dispatchRip: BigUint64Array;
+	private dispatchRipU32: Uint32Array;
+	private dispatchIdx: Uint32Array;
 	// Fast JS TLB for !inlineMem (and fallback misses) to avoid BigInt joinAddr + mmu.translate on every access.
 	private readonly jsTlbLo = new Int32Array(2048);
 	private readonly jsTlbHi = new Int32Array(2048);
@@ -3442,8 +3442,6 @@ export class X64WasmJit {
 		const jsHi = this.jsTlbHi;
 		const jsPhysNum = this.jsTlbPhysNum;
 		const jsFlags = this.jsTlbFlags;
-		const ramU8 = eng.ramU8;
-		const ramView = eng.ramView;
 		const ramSize = eng.ramSize;
 		const memIdx = STATE_OFF.MEM_VAL >>> 2;
 
@@ -3519,6 +3517,8 @@ export class X64WasmJit {
 			const pageNum = physPageNum < 0x100000000 ? (physPageNum >>> 12) : Math.floor(physPageNum / 4096);
 			const hitAnySmc = this.coherency.isCodePageNum(pageNum);
 			let hitSelfSmc = false;
+			const ramU8 = eng.ramU8;
+			const ramView = eng.ramView;
 			if (ramU8 !== null && ramView !== null && p >= 0 && p + sz <= ramSize && (p + sz <= 0xA0000 || p >= 0x100000)) {
 				if (sz === 1) ramU8[p] = valNum & 0xFF;
 				else if (sz === 2) ramView.setUint16(p, valNum & 0xFFFF, true);
@@ -3552,6 +3552,7 @@ export class X64WasmJit {
 				...(this.funcTable ? { t: this.funcTable } : {}),
 				r8: (lo: number, hi: number): number => {
 					const p = translateReadFastNum(lo, hi);
+					const ramU8 = eng.ramU8;
 					if (ramU8 !== null && p >= 0 && p < ramSize && (p < 0xA0000 || p >= 0x100000)) {
 						return ramU8[p];
 					}
@@ -3560,6 +3561,7 @@ export class X64WasmJit {
 				r16: (lo: number, hi: number): number => {
 					if ((lo & 0xFFF) <= 0xFFE) {
 						const p = translateReadFastNum(lo, hi);
+						const ramView = eng.ramView;
 						if (ramView !== null && p >= 0 && p + 2 <= ramSize && (p + 2 <= 0xA0000 || p >= 0x100000)) {
 							return ramView.getUint16(p, true);
 						}
@@ -3570,6 +3572,7 @@ export class X64WasmJit {
 				r32: (lo: number, hi: number): number => {
 					if ((lo & 0xFFF) <= 0xFFC) {
 						const p = translateReadFastNum(lo, hi);
+						const ramView = eng.ramView;
 						if (ramView !== null && p >= 0 && p + 4 <= ramSize && (p + 4 <= 0xA0000 || p >= 0x100000)) {
 							return ramView.getInt32(p, true);
 						}
@@ -3580,6 +3583,7 @@ export class X64WasmJit {
 				r64: (lo: number, hi: number): void => {
 					if ((lo & 0xFFF) <= 0xFF8) {
 						const p = translateReadFastNum(lo, hi);
+						const ramView = eng.ramView;
 						if (ramView !== null && p >= 0 && p + 8 <= ramSize && (p + 8 <= 0xA0000 || p >= 0x100000)) {
 							this.stateU32[memIdx] = ramView.getUint32(p, true);
 							this.stateU32[memIdx + 1] = ramView.getUint32(p + 4, true);
@@ -3599,6 +3603,7 @@ export class X64WasmJit {
 							this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
 						}
 						const p = physPageNum + (lo & 0xFFF);
+						const ramU8 = eng.ramU8;
 						if (ramU8 !== null && p >= 0 && p < ramSize && (p < 0xA0000 || p >= 0x100000)) {
 							ramU8[p] = v & 0xFF;
 						} else {
@@ -3619,6 +3624,7 @@ export class X64WasmJit {
 								this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
 							}
 							const p = physPageNum + off;
+							const ramView = eng.ramView;
 							if (ramView !== null && p >= 0 && p + 2 <= ramSize && (p + 2 <= 0xA0000 || p >= 0x100000)) {
 								ramView.setUint16(p, v & 0xFFFF, true);
 							} else {
@@ -3642,6 +3648,7 @@ export class X64WasmJit {
 								this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
 							}
 							const p = physPageNum + off;
+							const ramView = eng.ramView;
 							if (ramView !== null && p >= 0 && p + 4 <= ramSize && (p + 4 <= 0xA0000 || p >= 0x100000)) {
 								ramView.setUint32(p, v >>> 0, true);
 							} else {
@@ -3665,6 +3672,7 @@ export class X64WasmJit {
 								this.populateTlbSlotNum(lo >>> 0, hi >>> 0, physPageNum, cpl, true);
 							}
 							const p = physPageNum + off;
+							const ramView = eng.ramView;
 							if (ramView !== null && p >= 0 && p + 8 <= ramSize && (p + 8 <= 0xA0000 || p >= 0x100000)) {
 								ramView.setUint32(p, this.stateU32[memIdx], true);
 								ramView.setUint32(p + 4, this.stateU32[memIdx + 1], true);
@@ -4045,8 +4053,35 @@ export class X64WasmJit {
 		this.stats.jitInstructions += done;
 	}
 
+	private refreshWasmViews(): void {
+		const buf = this.wasmMem.buffer;
+		this.stateU64 = new BigUint64Array(buf, this.metaBase, 32);
+		this.stateRegsU32 = new Uint32Array(buf, this.metaBase, 32);
+		this.stateU32 = new Uint32Array(buf, this.metaBase, 64);
+		this.xmmStateU64 = new BigUint64Array(buf, this.metaBase + STATE_OFF.XMM, 32);
+		this.ymmHiStateU8 = new Uint8Array(buf, this.metaBase + STATE_OFF.YMM_HI, 256);
+		this.aesScratchU8 = new Uint8Array(buf, this.metaBase + STATE_OFF.AES_SCRATCH, 32);
+		this.aesScratchU32 = new Uint32Array(buf, this.metaBase + STATE_OFF.AES_SCRATCH, 8);
+		this.sregSelU16 = new Uint16Array(buf, this.metaBase + STATE_OFF.SREG_SEL, 8);
+		this.crStateU64 = new BigUint64Array(buf, this.metaBase + STATE_OFF.CR0, 4);
+		this.crStateU32 = new Uint32Array(buf, this.metaBase + STATE_OFF.CR0, 8);
+		this.ramU8 = this.inlineMem ? new Uint8Array(buf, 0, this.ramSize) : null;
+		this.tlbVpn = new BigUint64Array(buf, this.metaBase + TLB_VPN_OFF, TLB_SLOTS);
+		this.tlbVpnU32 = new Uint32Array(buf, this.metaBase + TLB_VPN_OFF, TLB_SLOTS * 2);
+		this.tlbPhysFlags = new Uint32Array(buf, this.metaBase + TLB_PHYS_FLAGS_OFF, TLB_SLOTS);
+		this.dispatchRip = new BigUint64Array(buf, this.metaBase + DISPATCH_RIP_OFF, DISPATCH_SLOTS);
+		this.dispatchRipU32 = new Uint32Array(buf, this.metaBase + DISPATCH_RIP_OFF, DISPATCH_SLOTS * 2);
+		this.dispatchIdx = new Uint32Array(buf, this.metaBase + DISPATCH_IDX_OFF, DISPATCH_SLOTS);
+		if (this.inlineMem) {
+			this.engine.refreshRamViews(this.wasmMem, this.ramSize);
+		}
+	}
+
 	tryExecuteBurst(maxInstrs: number): number {
 		if (!this.enabled || maxInstrs <= 0) return 0;
+		if (this.inlineMem && this.stateU32.buffer !== this.wasmMem.buffer) {
+			this.refreshWasmViews();
+		}
 		const eng = this.engine;
 		if (eng.halted) return 0;
 		if ((eng.msr.eferU32[0] & 0x400) === 0) return 0;

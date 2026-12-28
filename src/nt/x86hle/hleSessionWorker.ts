@@ -8,6 +8,9 @@ import { NtKernel } from '../ntoskrnl';
 import { mountAnyHiveLazy } from '../cregParser';
 import type { NtFsLike, NtFsStat } from '../types';
 import { restoreAppSnapshot } from './appSnapshot';
+import { restoreX86HleSnapshotAsync, type HleSnapshot } from './hleSnapshot';
+import { enableStudioDefaultDockLayoutFlags, enableStudioLocalCoreScriptsFlag } from './robloxDockLayout';
+import { deliverRobloxStudioAuthCallback, onRobloxTestModeLaunch } from './robloxAuthPipe';
 import type {
 	HleSessionFsTarget,
 	HleSessionHostInput,
@@ -299,6 +302,14 @@ function createWorkerRobloxStudioBridge(): WorkerRobloxStudioBridge {
 				}
 				return true;
 			}
+			case '__robloxViewportSnapshot': {
+				const rawBytes = args[0];
+				if (rawBytes instanceof Uint8Array || rawBytes instanceof ArrayBuffer) {
+					const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+					void viewport.sendSnapshot(bytes).catch(() => {});
+				}
+				return true;
+			}
 			case '__robloxQogreEvent': {
 				const kind = String(args[0] ?? '');
 				const rect = (args[2] as { left: number; top: number; width: number; height: number } | undefined) ?? {
@@ -364,6 +375,27 @@ function createWorkerRobloxStudioBridge(): WorkerRobloxStudioBridge {
 let robloxStudioBridge: WorkerRobloxStudioBridge | null = null;
 let pendingLaunchPlace: { placeId: string; title: string } | null = null;
 let disposeStudioWindowListeners: (() => void) | null = null;
+let disposeTestModeListener: (() => void) | null = null;
+
+export interface HleSessionInitExtended extends HleSessionInit {
+	env?: Record<string, string>;
+	hleSnapshot?: HleSnapshot;
+	bootExeByteLength?: number;
+}
+
+export function dispatchWorkerRobloxAuthCallback(
+	k: Pick<X86HleKernel, 'mem' | 'win32' | 'writeNamedPipe'>,
+	uri: string,
+	postFn: (msg: HleSessionToPage) => void = post,
+): ReturnType<typeof deliverRobloxStudioAuthCallback> {
+	const res = deliverRobloxStudioAuthCallback(k, uri);
+	postFn({
+		type: 'roblox-auth-result',
+		uri,
+		...res,
+	} as unknown as HleSessionToPage);
+	return res;
+}
 
 export interface UserActivationNavigatorLike {
 	readonly userActivation?: { readonly isActive?: boolean } | null;
@@ -761,6 +793,10 @@ function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
 				handleStudioShortcut(msg.args[0], k);
 				return;
 			}
+			if (msg.method === '__robloxAuthCallback') {
+				dispatchWorkerRobloxAuthCallback(k, String(msg.args[0] ?? ''), post);
+				return;
+			}
 			if (robloxStudioBridge?.handleCall(msg.method, msg.args)) {
 				return;
 			}
@@ -799,7 +835,7 @@ function applyHostInput(k: X86HleKernel, msg: HleSessionHostInput): void {
 	}
 }
 
-async function boot(init: HleSessionInit): Promise<void> {
+async function boot(init: HleSessionInitExtended): Promise<void> {
 	const t0 = performance.now();
 	const osWasmReady = ensureOsWasmModulesInitialized();
 	const nk = new NtKernel(remoteFs('kernel'), init.prefix);
@@ -817,8 +853,12 @@ async function boot(init: HleSessionInit): Promise<void> {
 	if (/^robloxstudiobeta\.exe$/i.test(init.exeName)) {
 		robloxStudioBridge?.dispose();
 		robloxStudioBridge = createWorkerRobloxStudioBridge();
+		disposeTestModeListener?.();
+		disposeTestModeListener = onRobloxTestModeLaunch((event) => {
+			post({ type: 'roblox-test-mode-launch', event } as unknown as HleSessionToPage);
+		});
 	}
-	const exeByteLength = init.files[init.exeName]?.byteLength ?? 0;
+	const exeByteLength = init.bootExeByteLength ?? init.files[init.exeName]?.byteLength ?? 0;
 	const bootConfig = getInteractiveBootConfig(exeByteLength);
 	const streamOpener = defaultWinNetStreamOpener();
 	const k = new X86HleKernel({
@@ -829,6 +869,7 @@ async function boot(init: HleSessionInit): Promise<void> {
 		jitTiering: bootConfig.jitTiering,
 		memoryMb: init.memoryMb,
 		maxMemoryMb: init.maxMemoryMb,
+		...(init.env ? { env: init.env } : {}),
 		resolveDllBytes: init.resolvesDlls ? (name) => rpc<Uint8Array | null>('resolve-dll', [name]) : undefined,
 		systemProvider,
 		webView2HostAdapter: wv2Bridge.adapter,
@@ -858,22 +899,43 @@ async function boot(init: HleSessionInit): Promise<void> {
 			onExit: (exitCode, reason) => post({ type: 'guest-exit', exitCode, reason }),
 		},
 	});
-	const files: Record<string, Uint8Array> = {};
-	for (const [name, buf] of Object.entries(init.files)) files[name] = new Uint8Array(buf);
-	await k.loadBundle({ exeName: init.exeName, files, args: init.args, cwd: init.cwd });
 	let restoredFromSnapshot = false;
-	if (init.snapshot && !k.is64Bit) {
-		try {
-			restoreAppSnapshot(k, init.snapshot);
-			restoredFromSnapshot = true;
-		} catch {
-			// a snapshot that does not fit this image falls back to a cold start
+	if (init.hleSnapshot) {
+		await restoreX86HleSnapshotAsync(k, init.hleSnapshot, {
+			queueActivation: true,
+			emitCallbacks: false,
+			budgetMs: 50,
+			onProgress: (p) => {
+				post({
+					type: 'boot-progress',
+					phase: p.phase,
+					done: p.done,
+					total: p.total,
+				} as unknown as HleSessionToPage);
+			},
+		});
+		restoredFromSnapshot = true;
+		if (init.exeName.toLowerCase() === 'robloxstudiobeta.exe') {
+			enableStudioDefaultDockLayoutFlags(k.mem);
+			enableStudioLocalCoreScriptsFlag(k.mem);
+		}
+	} else {
+		const files: Record<string, Uint8Array> = {};
+		for (const [name, buf] of Object.entries(init.files)) files[name] = new Uint8Array(buf);
+		await k.loadBundle({ exeName: init.exeName, files, args: init.args, cwd: init.cwd });
+		if (init.snapshot && !k.is64Bit) {
+			try {
+				restoreAppSnapshot(k, init.snapshot);
+				restoredFromSnapshot = true;
+			} catch {
+				// a snapshot that does not fit this image falls back to a cold start
+			}
 		}
 	}
 	hle = k;
 	post({
 		type: 'loaded',
-		subsystem: k.loadedImage?.info.subsystem ?? 2,
+		subsystem: init.hleSnapshot ? 2 : (k.loadedImage?.info.subsystem ?? 2),
 		is64Bit: k.is64Bit,
 		restoredFromSnapshot,
 		loadMs: performance.now() - t0,
@@ -957,6 +1019,8 @@ scope.onmessage = (ev) => {
 			hle = null;
 			disposeStudioWindowListeners?.();
 			disposeStudioWindowListeners = null;
+			disposeTestModeListener?.();
+			disposeTestModeListener = null;
 			pendingLaunchPlace = null;
 			robloxStudioBridge?.dispose();
 			robloxStudioBridge = null;

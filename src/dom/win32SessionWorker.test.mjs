@@ -16,7 +16,7 @@ registerHooks({
 	},
 });
 
-const { normalizeWin32FramebufferRgba, Win32SessionWorker } = await import('./win32SessionWorker.ts');
+const { normalizeWin32FramebufferRgba, prepareHleSnapshotTransfer, Win32SessionWorker } = await import('./win32SessionWorker.ts');
 
 function createHarness(serviceOverrides = {}) {
 	let capturedWorker = null;
@@ -268,4 +268,27 @@ test('normalizeWin32FramebufferRgba promotes RGBX alpha, skips blank frames, and
 	assert.ok(opaqueOut);
 	assert.equal(opaqueOut.buffer, rgba.buffer);
 	assert.deepEqual([...opaqueOut], [10, 20, 30, 128, 40, 50, 60, 255]);
+});
+
+test('prepareHleSnapshotTransfer transfers unique exact-sized buffers and skips shared/subview buffers', () => {
+	const pageBlob = new Uint8Array(16);
+	const bitmapBlob = new Uint8Array(8);
+	const sharedBacking = new ArrayBuffer(32);
+	const chunk0 = new Uint8Array(sharedBacking, 0, 16);
+	const chunk1 = new Uint8Array(sharedBacking, 16, 16);
+	const heapBlob = new Uint8Array(new ArrayBuffer(20), 4, 8);
+
+	const { transfer } = prepareHleSnapshotTransfer({
+		header: {},
+		pageBlob,
+		bitmapBlob,
+		pageChunks: [chunk0, chunk1],
+		heapBlob,
+	});
+
+	assert.equal(transfer.length, 2);
+	assert.ok(transfer.includes(pageBlob.buffer));
+	assert.ok(transfer.includes(bitmapBlob.buffer));
+	assert.ok(!transfer.includes(sharedBacking));
+	assert.ok(!transfer.includes(heapBlob.buffer));
 });

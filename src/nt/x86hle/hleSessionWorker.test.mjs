@@ -19,6 +19,7 @@ registerHooks({
 const {
 	attachStudioWindowListeners,
 	dispatchWorkerMessageBox,
+	dispatchWorkerRobloxAuthCallback,
 	emitHostToast,
 	guardedFilePickerRpc,
 	handleStudioDropPlace,
@@ -267,4 +268,24 @@ test('attachStudioWindowListeners binds __vibeStudioLaunchPlace, drop-place, and
 
 	dispose();
 	assert.equal(listeners.size, 0);
+});
+
+test('dispatchWorkerRobloxAuthCallback posts roblox-auth-result for invalid URI without crashing', () => {
+	const posted = [];
+	const fakeKernel = {
+		mem: { u8: new Uint8Array(0) },
+		win32: { pipes: { findListeningNamedPipe: () => null } },
+		writeNamedPipe: () => 0,
+	};
+	const res = dispatchWorkerRobloxAuthCallback(
+		fakeKernel,
+		'not-a-valid-auth-uri',
+		(msg) => posted.push(msg),
+	);
+	assert.equal(res.delivered, false);
+	assert.equal(res.reason, 'invalid-auth-uri');
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0].type, 'roblox-auth-result');
+	assert.equal(posted[0].delivered, false);
+	assert.equal(posted[0].uri, 'not-a-valid-auth-uri');
 });

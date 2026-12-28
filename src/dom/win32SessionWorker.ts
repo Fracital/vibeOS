@@ -6,6 +6,7 @@
 // list) and hands every window tree, framebuffer and audio packet to the caller.
 
 import type { NtFsLike } from '../nt/types';
+import type { HleSnapshot } from '../nt/x86hle/hleSnapshot';
 import type {
 	HleSessionFsTarget,
 	HleSessionHostInput,
@@ -50,6 +51,55 @@ export function coalesceHostInputs(
 	return queue;
 }
 
+export interface Win32SessionWorkerInit extends Omit<HleSessionInit, 'type' | 'processes'> {
+	env?: Record<string, string>;
+	hleSnapshot?: HleSnapshot;
+	bootExeByteLength?: number;
+}
+
+/**
+ * Collects uniquely owned, exact-sized ArrayBuffers from an HleSnapshot so they can
+ * be transferred zero-copy to the session worker without detaching shared backing buffers.
+ */
+export function prepareHleSnapshotTransfer(snapshot: HleSnapshot): {
+	snapshot: HleSnapshot;
+	transfer: Transferable[];
+} {
+	const counts = new Map<ArrayBuffer, number>();
+	const countView = (view: Uint8Array | undefined): void => {
+		if (!view || !(view.buffer instanceof ArrayBuffer)) return;
+		counts.set(view.buffer, (counts.get(view.buffer) ?? 0) + 1);
+	};
+	countView(snapshot.pageBlob);
+	countView(snapshot.bitmapBlob);
+	countView(snapshot.heapBlob);
+	if (snapshot.pageChunks) {
+		for (const chunk of snapshot.pageChunks) countView(chunk);
+	}
+
+	const transfer: Transferable[] = [];
+	const seen = new Set<ArrayBuffer>();
+	const tryTransfer = (view: Uint8Array | undefined): void => {
+		if (!view || !(view.buffer instanceof ArrayBuffer)) return;
+		if (
+			view.byteOffset === 0 &&
+			view.byteLength === view.buffer.byteLength &&
+			(counts.get(view.buffer) ?? 0) === 1 &&
+			!seen.has(view.buffer)
+		) {
+			seen.add(view.buffer);
+			transfer.push(view.buffer);
+		}
+	};
+	tryTransfer(snapshot.pageBlob);
+	tryTransfer(snapshot.bitmapBlob);
+	tryTransfer(snapshot.heapBlob);
+	if (snapshot.pageChunks) {
+		for (const chunk of snapshot.pageChunks) tryTransfer(chunk);
+	}
+	return { snapshot, transfer };
+}
+
 export interface Win32SessionWorkerServices {
 	fs: Record<HleSessionFsTarget, NtFsLike>;
 	fileDialog(req: unknown): Promise<string | null>;
@@ -58,6 +108,7 @@ export interface Win32SessionWorkerServices {
 	shellExecute(req: unknown): boolean | Promise<boolean>;
 	runDialog(req: unknown): Promise<string | null>;
 	browseFolder(req: unknown): Promise<string | null>;
+	messageBox?(event: unknown): number | Promise<number>;
 	resolveDll(name: string): Promise<Uint8Array | null>;
 	fetch(url: string, init: RequestInit): Promise<Response>;
 	listProcesses(): LiveWin32ProcessInfo[];
@@ -93,7 +144,7 @@ export class Win32SessionWorker {
 	private lastFrameHashes = new Map<number, number>();
 
 	constructor(
-		init: Omit<HleSessionInit, 'type' | 'processes'>,
+		init: Win32SessionWorkerInit,
 		private services: Win32SessionWorkerServices,
 		private onEvent: (msg: HleSessionToPage) => void,
 	) {
@@ -113,7 +164,17 @@ export class Win32SessionWorker {
 		};
 		const transfer: Transferable[] = [];
 		for (const buf of Object.values(init.files)) transfer.push(buf);
-		this.send({ ...init, type: 'init', processes: services.listProcesses() }, transfer);
+		let payloadInit: HleSessionInit & { env?: Record<string, string>; hleSnapshot?: HleSnapshot; bootExeByteLength?: number } = {
+			...init,
+			type: 'init',
+			processes: services.listProcesses(),
+		};
+		if (init.hleSnapshot) {
+			const prepared = prepareHleSnapshotTransfer(init.hleSnapshot);
+			payloadInit = { ...payloadInit, hleSnapshot: prepared.snapshot };
+			for (const t of prepared.transfer) transfer.push(t);
+		}
+		this.send(payloadInit, transfer);
 		this.processTimer = setInterval(() => {
 			this.send({ type: 'processes', list: services.listProcesses() });
 		}, PROCESS_PUSH_MS);
@@ -259,6 +320,8 @@ export class Win32SessionWorker {
 				return s.runDialog(args[0]);
 			case 'browse-folder':
 				return s.browseFolder(args[0]);
+			case 'message-box':
+				return s.messageBox ? s.messageBox(args[0]) : 1;
 			case 'resolve-dll': {
 				const bytes = await s.resolveDll(String(args[0]));
 				if (!bytes) return null;

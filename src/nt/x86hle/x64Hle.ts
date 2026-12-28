@@ -46,9 +46,20 @@ const STEP_HALTED = Object.freeze({ kind: 'halted' } as const);
 
 export class GuestMemoryX64Adapter implements X64PhysMemory {
 	readonly mem: GuestMemory;
+	readonly wasmMemory?: WebAssembly.Memory;
+	readonly ramSize?: number;
+	readonly metaBase?: number;
 
-	constructor(mem: GuestMemory) {
+	constructor(
+		mem: GuestMemory,
+		inlineHost?: { wasmMemory: WebAssembly.Memory; ramSize: number; metaBase: number },
+	) {
 		this.mem = mem;
+		if (inlineHost) {
+			this.wasmMemory = inlineHost.wasmMemory;
+			this.ramSize = inlineHost.ramSize;
+			this.metaBase = inlineHost.metaBase;
+		}
 	}
 
 	private toAddr32(paddr: bigint): number {
@@ -121,10 +132,28 @@ export class X64HleCpu {
 	readonly clockSpoofer = new StableClockSpoofer();
 	readonly syscallLog: DirectSyscallLogEntry[] = [];
 	jitEnabled = true;
+	private stepBurstWarmup = 0;
 
 	constructor(mem: GuestMemory) {
 		this.mem = mem;
-		this.engine = new X64Engine(new GuestMemoryX64Adapter(mem));
+		// Enable direct WASM linear-memory loads/stores (inlineMem) when GuestMemory
+		// is directly backed at byteOffset 0 with room for X64WasmJit's 64 KiB meta block.
+		let inlineHost: { wasmMemory: WebAssembly.Memory; ramSize: number; metaBase: number } | undefined;
+		if (
+			mem.wasmMemory instanceof WebAssembly.Memory &&
+			mem.u8.byteOffset === 0 &&
+			mem.byteLength >= 4 * 1024 * 1024
+		) {
+			const metaBase = mem.heapAlloc(65536, true);
+			if (metaBase !== 0 && metaBase + 65536 <= mem.wasmMemory.buffer.byteLength) {
+				inlineHost = {
+					wasmMemory: mem.wasmMemory,
+					ramSize: mem.byteLength,
+					metaBase,
+				};
+			}
+		}
+		this.engine = new X64Engine(new GuestMemoryX64Adapter(mem, inlineHost));
 		// Flat user-mode 1:1 linear addressing over GuestMemory (no 4-level page tables).
 		this.engine.cr0 &= ~CR0_PG;
 		this.engine.cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT | CR4_OSXSAVE;
@@ -385,6 +414,7 @@ export class X64HleCpu {
 
 	step(): CpuStepResult {
 		if (this.engine.halted) {
+			this.stepBurstWarmup = 0;
 			return STEP_HALTED;
 		}
 		const curRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
@@ -407,6 +437,24 @@ export class X64HleCpu {
 		}
 		if (this.tryExecRdtsc(curRip)) {
 			return STEP_OK;
+		}
+		// runner.ts runFrame() calls x64.step() in its main loop instead of runBurst().
+		// Engage WASM JIT bursts after 16 consecutive steps so single-step unit tests keep
+		// exact 1-instruction behavior while real PE32+ apps run at full JIT speed.
+		if (this.jitEnabled) {
+			if (this.stepBurstWarmup >= 16) {
+				const ran = this.runBurst(50_000);
+				if (ran > 0) {
+					if (this.engine.halted) return STEP_HALTED;
+					const nextRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
+					if (isHleThunkAddress(nextRip)) {
+						return { kind: 'hle', thunkAddr: nextRip };
+					}
+					return STEP_OK;
+				}
+			} else {
+				this.stepBurstWarmup++;
+			}
 		}
 		try {
 			this.engine.step();

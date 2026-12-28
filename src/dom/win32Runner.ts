@@ -65,6 +65,7 @@ import { ensureOsWasmModulesInitialized } from '../nt/x86hle/osWasmInit';
 import { BundleOverlayFs, getInteractiveBootConfig, X86HleKernel, type X86HleRunResult, type X86HleStepLoopHandle } from '../nt/x86hle/runner';
 import {
 	deliverRobloxStudioAuthCallback,
+	notifyRobloxTestModeLaunch,
 	onRobloxTestModeLaunch,
 	type RobloxStudioTestModeLaunchEvent,
 } from '../nt/x86hle/robloxAuthPipe';
@@ -4438,12 +4439,27 @@ interface Win32WorkerSessionContext {
 	cwd: string;
 	pid: number;
 	snapshot?: DecodedAppSnapshot;
+	hleSnapshot?: HleSnapshot;
+	bootExeByteLength?: number;
+	env?: Record<string, string>;
 	memoryMb?: number;
 	maxMemoryMb?: number;
+	studioViewportHost?: MountedRobloxStudioViewportHost | null;
 	resolveDllBytes?: (dllName: string) => Promise<Uint8Array | null>;
 	isShellLauncherStub: boolean;
 	stderrChunks: string[];
 	sessionShutdown?: (flags: number) => void;
+	onBootProgress?: (p: { phase: string; done: number; total: number }) => void;
+	onWorkerLoaded?: (info: { subsystem: number; is64Bit: boolean; restoredFromSnapshot: boolean; loadMs: number }) => void;
+	onRobloxAuthResult?: (res: {
+		uri: string;
+		delivered: boolean;
+		pipeName?: string;
+		buildIdentifier?: string;
+		bytesWritten?: number;
+		reason?: string;
+	}) => void;
+	onRobloxTestModeLaunchEvent?: (event: RobloxStudioTestModeLaunchEvent) => void;
 	isDisposed(): boolean;
 	pushTree(tree: Win32WindowTreeSnapshot): void;
 	dismissPreview(): void;
@@ -4881,7 +4897,11 @@ export function createRobloxStudioViewportHost(
 	};
 }
 
-function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => void; detachRenderer: () => void } {
+function startWin32WorkerSession(ctx: Win32WorkerSessionContext): {
+	stop: () => void;
+	detachRenderer: () => void;
+	session: Win32SessionWorker;
+} {
 	const { api, win, renderer, hostSync, ntKernel, compatProfile } = ctx;
 	let delegatedToShell = false;
 	let sessionRef: Win32SessionWorker | null = null;
@@ -4950,6 +4970,9 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 			cwd: ctx.cwd,
 			pid: ctx.pid,
 			snapshot: ctx.snapshot,
+			hleSnapshot: ctx.hleSnapshot,
+			bootExeByteLength: ctx.bootExeByteLength,
+			env: ctx.env,
 			memoryMb: ctx.memoryMb,
 			maxMemoryMb: ctx.maxMemoryMb,
 			resolvesDlls: !!ctx.resolveDllBytes,
@@ -4957,7 +4980,12 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 		},
 		{
 			fs: { kernel: ntKernel.fs, vibe: ctx.vibeFs },
-			fileDialog: (req) => handleWin32FileDialog(ntKernel, req as Parameters<typeof handleWin32FileDialog>[1]),
+			fileDialog: (req) =>
+				handleWin32FileDialog(
+					ntKernel,
+					req as Parameters<typeof handleWin32FileDialog>[1],
+					ctx.studioViewportHost ?? null,
+				),
 			fontDialog: (req) => openWin32FontDialog(api, req as Parameters<typeof openWin32FontDialog>[1], win, compatProfile),
 			colorDialog: (req) => openWin32ColorDialog(api, req as Parameters<typeof openWin32ColorDialog>[1], win, compatProfile),
 			shellExecute: (req) => {
@@ -4971,6 +4999,12 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 			},
 			runDialog: (req) => openWin32RunDialog(api, ntKernel, req as Parameters<typeof openWin32RunDialog>[2], win, compatProfile),
 			browseFolder: (req) => handleWin32BrowseFolder(ntKernel, req as Parameters<typeof handleWin32BrowseFolder>[1]),
+			messageBox: (event) => {
+				if (ctx.isDisposed()) return 1;
+				ctx.dismissPreview();
+				openWin32MessageBox(api, event as Parameters<typeof openWin32MessageBox>[1], win);
+				return 1;
+			},
 			resolveDll: (name) => (ctx.resolveDllBytes ? ctx.resolveDllBytes(name) : Promise.resolve(null)),
 			fetch: (url, init) => stompFetch(url, init as Parameters<typeof stompFetch>[1]),
 			listProcesses: () => win32SystemProvider.listProcesses(),
@@ -4978,7 +5012,8 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 		},
 		(msg) => {
 			if (ctx.isDisposed()) return;
-			if ((msg as { type: string }).type === 'webview2') {
+			const rawType = (msg as { type: string }).type;
+			if (rawType === 'webview2') {
 				dispatchWorkerWebView2Message(
 					wv2Host.adapter,
 					msg as unknown as WorkerWebView2Message,
@@ -4990,6 +5025,32 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 						});
 					},
 				);
+				return;
+			}
+			if (rawType === 'boot-progress') {
+				const p = msg as unknown as { phase: string; done: number; total: number };
+				ctx.onBootProgress?.(p);
+				return;
+			}
+			if (rawType === 'roblox-auth-result') {
+				const res = msg as unknown as {
+					uri: string;
+					delivered: boolean;
+					pipeName?: string;
+					buildIdentifier?: string;
+					bytesWritten?: number;
+					reason?: string;
+				};
+				ctx.onRobloxAuthResult?.(res);
+				return;
+			}
+			if (rawType === 'roblox-test-mode-launch') {
+				const evMsg = msg as unknown as { event: RobloxStudioTestModeLaunchEvent };
+				if (ctx.onRobloxTestModeLaunchEvent) {
+					ctx.onRobloxTestModeLaunchEvent(evMsg.event);
+				} else {
+					notifyRobloxTestModeLaunch(evMsg.event);
+				}
 				return;
 			}
 			switch (msg.type) {
@@ -5033,6 +5094,7 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 					if (msg.restoredFromSnapshot && (!ctx.previewLayer || ctx.previewLayer.archetype !== 'notepadpp')) {
 						ctx.dismissPreview();
 					}
+					ctx.onWorkerLoaded?.(msg);
 					return;
 				case 'error':
 					ctx.showError(
@@ -5053,6 +5115,7 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): { stop: () => 
 			session.stop();
 		},
 		detachRenderer,
+		session,
 	};
 }
 
@@ -6126,6 +6189,8 @@ export function openBundledWin32App(
 				terminate: () => win.close(),
 			});
 			let activeKernel: X86HleKernel | null = null;
+			let activeWorkerSession: Win32SessionWorker | null = null;
+			let activeWorkerNtKernel: NtKernel | null = null;
 			let activeWv2Host: MountedWin32WebView2Host | null = null;
 			let activeStudioViewportHost: MountedRobloxStudioViewportHost | null = null;
 			const activeTestModeSessions = new Map<string, ActiveRobloxTestModeSession>();
@@ -6155,7 +6220,7 @@ export function openBundledWin32App(
 								(id) => {
 									activeTestModeSessions.delete(id);
 								},
-								activeKernel?.kernel ?? null,
+								activeWorkerNtKernel ?? activeKernel?.kernel ?? null,
 							);
 							activeTestModeSessions.set(event.instanceId, session);
 						})
@@ -6164,7 +6229,16 @@ export function openBundledWin32App(
 				appId: spec.id,
 				focus: () => win.focus(),
 				deliverProtocolUri: (uri: string): boolean => {
-					if (disposed || !activeKernel) return false;
+					if (disposed) return false;
+					if (spec.id === 'roblox-studio' && activeWorkerSession) {
+						activeWorkerSession.post({
+							type: 'win32-call',
+							method: '__robloxAuthCallback',
+							args: [uri],
+						});
+						return true;
+					}
+					if (!activeKernel) return false;
 					if (spec.id === 'roblox-studio') {
 						const res = deliverRobloxStudioAuthCallback(activeKernel, uri);
 						if (!res.delivered) {
@@ -6241,6 +6315,8 @@ export function openBundledWin32App(
 			stopRuntime = (): void => {
 				dismissBootOverlay();
 				activeKernel = null;
+				activeWorkerSession = null;
+				activeWorkerNtKernel = null;
 				unregisterTestModeLaunch();
 				stopAllTestModeSessions();
 				if (activeStudioViewportHost) {
@@ -6711,6 +6787,90 @@ export function openBundledWin32App(
 										return false;
 									},
 								);
+
+								if (win32SessionWorkersEnabled()) {
+									const vibeFs = (await getKernel()).fs as unknown as NtFsLike;
+									if (disposed || !renderer) return;
+									activeWorkerNtKernel = ntKernel;
+									const workerSession = startWin32WorkerSession({
+										api,
+										win,
+										renderer,
+										hostSync,
+										ntKernel,
+										vibeFs,
+										compatProfile: resolvedCompatProfile,
+										hiveProfile: resolvedCompatProfile,
+										title: spec.title,
+										exeName: exeBasename,
+										files: {},
+										commandLine,
+										args: launchArgs,
+										cwd: mountCwd,
+										pid: processHandle.pid,
+										hleSnapshot: decodedSnapshot,
+										bootExeByteLength: 60 * 1024 * 1024,
+										env: spec.env,
+										memoryMb: spec.memoryMb ?? 256,
+										maxMemoryMb: spec.maxMemoryMb ?? 1024,
+										studioViewportHost: activeStudioViewportHost,
+										isShellLauncherStub: false,
+										stderrChunks,
+										sessionShutdown,
+										isDisposed: () => disposed,
+										pushTree: (tree) => treeSink.push(tree),
+										dismissPreview: () => {
+											dismissBootOverlay();
+											previewLayer.dismiss();
+										},
+										previewLayer,
+										closeImmediately,
+										showError,
+										onBootProgress: (p) => {
+											if (p.phase === 'pages' && p.total > 0) {
+												setBootStatus('Resuming Roblox Studio menu...', {
+													detail: `Restoring memory (${Math.round((p.done / p.total) * 100)}%)...`,
+													progress: 0.9 + (p.done / p.total) * 0.08,
+												});
+											}
+										},
+										onWorkerLoaded: (info) => {
+											if (disposed || !renderer) return;
+											isConsoleApp = false;
+											if (exeBasename.toLowerCase() === 'robloxstudiobeta.exe') {
+												hostSync.syncHostSizeNow?.();
+											}
+											dismissBootOverlay();
+											previewLayer.dismiss();
+											renderer.focusPrimaryWindow();
+											console.info(
+												'[win32] %s resumed menu snapshot in worker after %.1f ms (kernel %.1f ms)',
+												exeBasename,
+												performance.now() - tRestore0,
+												info.loadMs,
+											);
+										},
+										onRobloxAuthResult: (res) => {
+											if (!res.delivered) {
+												console.warn('[win32] Roblox OAuth pipe delivery failed:', res);
+											} else {
+												console.info(
+													'[win32] Roblox OAuth pipe write ok (pipe=%s buildId=%s bytes=%d)',
+													res.pipeName,
+													res.buildIdentifier,
+													res.bytesWritten,
+												);
+											}
+										},
+										onRobloxTestModeLaunchEvent: (event) => {
+											notifyRobloxTestModeLaunch(event);
+										},
+									});
+									activeWorkerSession = workerSession.session;
+									detachRenderer = workerSession.detachRenderer;
+									stepLoopHandle = { stop: workerSession.stop, isRunning: () => true };
+									return;
+								}
 
 								const bootConfig = getInteractiveBootConfig(60 * 1024 * 1024);
 								const wv2Host = createWin32WebView2Host(stage, {}, { appId: spec.id });

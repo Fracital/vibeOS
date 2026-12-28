@@ -607,6 +607,11 @@ export class X64PagingMmu {
 	private fastPerms = false;
 	lastTranslateWritable = false;
 
+	refreshRamViews(mem: WebAssembly.Memory, ramSize: number): void {
+		this.ramView = new DataView(mem.buffer, 0, ramSize);
+		this.ramSize = ramSize;
+	}
+
 	private tlbTagLo: Int32Array;
 	private tlbTagHi: Int32Array;
 	private tlbPhys: Float64Array;
@@ -1416,9 +1421,18 @@ export class X64Engine {
 		this.insnCountU32[0] = next;
 		if (next < prev) this.insnCountU32[1] = (this.insnCountU32[1] + 1) >>> 0;
 	}
-	readonly ramU8: Uint8Array | null;
-	readonly ramView: DataView | null;
-	readonly ramSize: number;
+	ramU8: Uint8Array | null;
+	ramView: DataView | null;
+	ramSize: number;
+
+	refreshRamViews(mem: WebAssembly.Memory, ramSize: number): void {
+		this.ramU8 = new Uint8Array(mem.buffer, 0, ramSize);
+		this.ramView = new DataView(mem.buffer, 0, ramSize);
+		this.ramSize = ramSize;
+		this.mmu.refreshRamViews(mem, ramSize);
+		this.fetchPtr = -1;
+		this.fetchEndPtr = -1;
+	}
 	rethrowUnhandledFaults: boolean;
 	onCpuid: ((leaf: number, subleaf: number) => CpuidResult) | null;
 	onMsrRead: ((msrId: number) => bigint | null) | null;
