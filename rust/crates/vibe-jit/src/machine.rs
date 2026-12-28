@@ -2136,8 +2136,14 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 		}
+		// 32-bit NT 6.1/10.0 guests (tiny7, tiny10, Vista) keep ~15k-20k live compiled blocks
+		// (~70-120 MiB), which thrashed full JIT flushes under the old 64 MiB cap.
 		let max_arena_bytes = self.max_arena_bytes.unwrap_or_else(|| {
-			if matches!(cpu.mode, Mode::Bits64) { 512 * 1024 * 1024 } else { 64 * 1024 * 1024 }
+			match cpu.mode {
+				Mode::Bits64 => 512 * 1024 * 1024,
+				Mode::Bits32 => 256 * 1024 * 1024,
+				Mode::Bits16 => 64 * 1024 * 1024,
+			}
 		});
 		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 200_000 || j.arena_bytes() > max_arena_bytes) {
 			// compiled code is freed only by a full flush
