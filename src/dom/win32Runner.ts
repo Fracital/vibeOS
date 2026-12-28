@@ -5919,6 +5919,7 @@ export function resolveRobloxStudioPlaceIdFromLaunch(
 ): string | null {
 	for (let i = 0; i < extraArgs.length; i++) {
 		const arg = extraArgs[i] ?? '';
+		if (/^(?:--|-)?start-?page$/i.test(arg)) return null;
 		const eqMatch = /^(?:--|-)?placeId=(\d+)$/i.exec(arg);
 		if (eqMatch) return eqMatch[1]!;
 		if (/^(?:--|-)?placeId$/i.test(arg) && i + 1 < extraArgs.length) {
@@ -5936,13 +5937,15 @@ export function resolveRobloxStudioPlaceIdFromLaunch(
 		try {
 			const params = new URLSearchParams(rawSearch);
 			if (params.get('placeSnapshot') === '0') return null;
+			const snap = (params.get('snapshot') ?? '').trim().toLowerCase();
+			if (snap === 'sidebar' || snap === 'menu') return null;
 			const pid = params.get('placeId')?.trim() ?? '';
 			if (/^\d+$/.test(pid)) return pid;
 		} catch {
 			// Ignore malformed query string
 		}
 	}
-	return null;
+	return ROBLOX_STUDIO_DEFAULT_PLACE_ID;
 }
 
 export function getRobloxStudioPlaceSnapshotManifestUrl(placeId: string): string {
