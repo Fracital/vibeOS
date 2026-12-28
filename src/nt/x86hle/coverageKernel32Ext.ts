@@ -12,7 +12,7 @@
 // queued: the HLE has no APC delivery (QueueUserAPC succeeds without queueing), so a
 // timer set with one still signals but its routine never runs.
 
-import { CoverageCall, def, type CoverageHost } from './apiCoverageCore';
+import { CoverageCall, def, defBoth, type CoverageHost } from './apiCoverageCore';
 import { guestTimeline } from './antiVm';
 import { type Win32ThreadManager, type ManagedThread } from './threading';
 import { getWin32FallbackBehavior, lookupWin32StdcallArgCount } from './win32ApiCatalog';
@@ -56,6 +56,7 @@ const STATUS_BUFFER_TOO_SMALL = 0xc000_0023;
 const STATUS_OBJECT_TYPE_MISMATCH = 0xc000_0024;
 const STATUS_OBJECT_NAME_NOT_FOUND = 0xc000_0034;
 const STATUS_OBJECT_PATH_NOT_FOUND = 0xc000_003a;
+const STATUS_INVALID_IMAGE_FORMAT = 0xc000_007b;
 const STATUS_RESOURCE_DATA_NOT_FOUND = 0xc000_0089;
 const STATUS_RESOURCE_TYPE_NOT_FOUND = 0xc000_008a;
 const STATUS_RESOURCE_NAME_NOT_FOUND = 0xc000_008b;
@@ -797,14 +798,17 @@ interface ResLang {
 	dataRva: number;
 	size: number;
 	codePage: number;
+	entryOffset?: number;
 }
 interface ResName {
 	key: ResKey;
 	langs: ResLang[];
+	dirOffset?: number;
 }
 interface ResType {
 	key: ResKey;
 	names: ResName[];
+	dirOffset?: number;
 }
 
 // reads 8/16/32-bit values at an offset of the resource section
@@ -836,19 +840,27 @@ function readResourceTree(r: ResReader, size: number): ResType[] {
 		.filter((t) => t.sub)
 		.map((t) => ({
 			key: t.key,
+			dirOffset: t.target,
 			names: dir(t.target)
 				.filter((n) => n.sub)
 				.map((n) => ({
 					key: n.key,
+					dirOffset: n.target,
 					langs: dir(n.target)
 						.filter((l) => !l.sub && l.target + 16 <= size)
-						.map((l) => ({ lang: Number(l.key), dataRva: r.u32(l.target), size: r.u32(l.target + 4), codePage: r.u32(l.target + 8) })),
+						.map((l) => ({
+							lang: Number(l.key),
+							dataRva: r.u32(l.target),
+							size: r.u32(l.target + 4),
+							codePage: r.u32(l.target + 8),
+							entryOffset: l.target,
+						})),
 				})),
 		}));
 }
 
 // IMAGE_DIRECTORY_ENTRY_RESOURCE of an image mapped in guest memory
-function imageResources(c: CoverageCall, base: number): { tree: ResType[]; base: number } | null {
+function imageResources(c: CoverageCall, base: number): { tree: ResType[]; base: number; resVa: number } | null {
 	const m = c.mem;
 	if (base === 0 || !m.isMapped(base, 0x40) || m.readU16(base) !== 0x5a4d) return null;
 	const pe = base + m.readU32(base + 0x3c);
@@ -857,9 +869,9 @@ function imageResources(c: CoverageCall, base: number): { tree: ResType[]; base:
 	const dirs = opt + (m.readU16(opt) === 0x20b ? 112 : 96);
 	const rva = m.readU32(dirs + 16);
 	const size = m.readU32(dirs + 20);
-	if (rva === 0 || size < 16 || !m.isMapped(base + rva, size)) return { tree: [], base };
-	const at = base + rva;
-	return { tree: readResourceTree({ u16: (o) => m.readU16(at + o), u32: (o) => m.readU32(at + o) }, size), base };
+	if (rva === 0 || size < 16 || !m.isMapped(base + rva, size)) return { tree: [], base, resVa: 0 };
+	const at = (base + rva) >>> 0;
+	return { tree: readResourceTree({ u16: (o) => m.readU16(at + o), u32: (o) => m.readU32(at + o) }, size), base, resVa: at };
 }
 
 // HMODULE to image base: NULL is the main image, the low bits mark a data-file mapping
@@ -946,6 +958,120 @@ def(NT, 'LdrResSearchResource', 8, async (c) => {
 	c.mem.writeU32(pRes, (img.base + l.dataRva) >>> 0);
 	if (pSize !== 0) c.mem.writeU32(pSize, l.size);
 	c.ret(STATUS_SUCCESS);
+});
+
+const readPtrVal = (c: CoverageCall, addr: number): number => {
+	if (c.x64) {
+		const v = c.mem.readU64(addr);
+		return v <= 0xffff_ffffn ? Number(v) >>> 0 : -1;
+	}
+	return c.mem.readU32(addr) >>> 0;
+};
+
+const writePtrVal = (c: CoverageCall, addr: number, value: number): void => {
+	if (c.x64) c.mem.writeU64(addr, BigInt(value >>> 0));
+	else c.mem.writeU32(addr, value >>> 0);
+};
+
+async function ldrModuleBase(c: CoverageCall, h: number): Promise<number> {
+	const base = (h & ~3) >>> 0;
+	if (base !== 0) return base;
+	if (c.x64) {
+		const v = c.mem.readU64(PEB_ADDR + 0x10);
+		return v <= 0xffff_ffffn ? Number(v) >>> 0 : 0;
+	}
+	return moduleBase(c, 0);
+}
+
+// Shared implementation for LdrFindResource_U, LdrFindResourceEx_U, and LdrFindResourceDirectory_U
+async function ldrFindResource(
+	c: CoverageCall,
+	hMod: number,
+	path: number,
+	len: number,
+	pOut: number,
+	wantDir: boolean
+): Promise<void> {
+	const ptrSize = c.x64 ? 8 : 4;
+	if (pOut === 0 || !c.mem.isMapped(pOut, ptrSize)) return c.ret(STATUS_INVALID_PARAMETER);
+	if (len > 3 || (len > 0 && (path === 0 || !c.mem.isMapped(path, len * ptrSize)))) {
+		return c.ret(STATUS_INVALID_PARAMETER);
+	}
+	if (!wantDir && len < 2) return c.ret(STATUS_INVALID_PARAMETER);
+	const base = await ldrModuleBase(c, hMod);
+	const img = imageResources(c, base);
+	if (!img || img.resVa === 0 || img.tree.length === 0) return c.ret(STATUS_RESOURCE_DATA_NOT_FOUND);
+	if (len === 0) {
+		writePtrVal(c, pOut, img.resVa);
+		return c.ret(STATUS_SUCCESS);
+	}
+	const ids: number[] = [];
+	for (let i = 0; i < len; i++) {
+		const v = readPtrVal(c, path + i * ptrSize);
+		if (v < 0) return c.ret(STATUS_INVALID_PARAMETER);
+		ids.push(v);
+	}
+	const t = img.tree.find((x) => keyMatch(x.key, resKeyArg(c, ids[0], true)));
+	if (!t) return c.ret(STATUS_RESOURCE_TYPE_NOT_FOUND);
+	if (wantDir && len === 1) {
+		writePtrVal(c, pOut, (img.resVa + (t.dirOffset ?? 0)) >>> 0);
+		return c.ret(STATUS_SUCCESS);
+	}
+	const n = t.names.find((x) => keyMatch(x.key, resKeyArg(c, ids[1], true)));
+	if (!n) return c.ret(STATUS_RESOURCE_NAME_NOT_FOUND);
+	if (wantDir && len === 2) {
+		writePtrVal(c, pOut, (img.resVa + (n.dirOffset ?? 0)) >>> 0);
+		return c.ret(STATUS_SUCCESS);
+	}
+	if (wantDir) return c.ret(STATUS_INVALID_PARAMETER);
+	const want = len > 2 ? ids[2] & 0xffff : 0;
+	const l =
+		(want !== 0 ? n.langs.find((x) => x.lang === want) : undefined) ??
+		(len > 2 && want !== 0 ? undefined : (n.langs.find((x) => x.lang === 0) ?? n.langs.find((x) => x.lang === 0x0409) ?? n.langs[0]));
+	if (!l || l.entryOffset === undefined) return c.ret(STATUS_RESOURCE_LANG_NOT_FOUND);
+	writePtrVal(c, pOut, (img.resVa + l.entryOffset) >>> 0);
+	c.ret(STATUS_SUCCESS);
+}
+
+// LdrAccessResource(DllHandle, ResourceDataEntry, ResourceBuffer, Size)
+defBoth(NT, 'LdrAccessResource', 4, async (c) => {
+	const [hMod, pEntry, pBuf, pSize] = [0, 1, 2, 3].map((i) => c.arg(i));
+	const m = c.mem;
+	if (pEntry === 0) return c.ret(STATUS_INVALID_PARAMETER);
+	if (!m.isMapped(pEntry, 16)) return c.ret(STATUS_RESOURCE_DATA_NOT_FOUND);
+	const base = await ldrModuleBase(c, hMod);
+	if (base === 0) return c.ret(STATUS_INVALID_IMAGE_FORMAT);
+	const offsetToData = m.readU32(pEntry) >>> 0;
+	const size = m.readU32(pEntry + 4) >>> 0;
+	const va = (base + offsetToData) >>> 0;
+	if (base + offsetToData > 0xffff_ffff || !m.isMapped(va, size > 0 ? size : 1)) {
+		return c.ret(STATUS_INVALID_IMAGE_FORMAT);
+	}
+	const ptrSize = c.x64 ? 8 : 4;
+	if (pBuf !== 0) {
+		if (!m.isMapped(pBuf, ptrSize)) return c.ret(STATUS_INVALID_PARAMETER);
+		writePtrVal(c, pBuf, va);
+	}
+	if (pSize !== 0) {
+		if (!m.isMapped(pSize, 4)) return c.ret(STATUS_INVALID_PARAMETER);
+		m.writeU32(pSize, size);
+	}
+	c.ret(STATUS_SUCCESS);
+});
+
+// LdrFindResource_U(DllHandle, ResourceIdPath, ResourceIdPathLength, ResourceDataEntry)
+defBoth(NT, 'LdrFindResource_U', 4, async (c) => {
+	await ldrFindResource(c, c.arg(0), c.arg(1), c.arg(2), c.arg(3), false);
+});
+
+// LdrFindResourceEx_U(Flags, DllHandle, ResourceIdPath, ResourceIdPathLength, ResourceDataEntry)
+defBoth(NT, 'LdrFindResourceEx_U', 5, async (c) => {
+	await ldrFindResource(c, c.arg(1), c.arg(2), c.arg(3), c.arg(4), false);
+});
+
+// LdrFindResourceDirectory_U(DllHandle, ResourceIdPath, ResourceIdPathLength, ResourceDirectory)
+defBoth(NT, 'LdrFindResourceDirectory_U', 4, async (c) => {
+	await ldrFindResource(c, c.arg(0), c.arg(1), c.arg(2), c.arg(3), true);
 });
 
 // RtlPcToFileHeader(PC, PVOID *Base): images map at 64 KB granularity, so the image holding

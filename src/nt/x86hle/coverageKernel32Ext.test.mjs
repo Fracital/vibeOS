@@ -472,8 +472,18 @@ test('kernel32: UpdateResource writes a .rsrc that EnumResource* and LdrResSearc
 	const pRes = mem.heapAlloc(8, true);
 	assert.equal((await call(NT, 'LdrResSearchResource', [base, path, 2, 0, pRes, pRes + 4, 0, 0])).eax, 0);
 	assert.equal(new TextDecoder().decode(mem.readBytes(mem.readU32(pRes), mem.readU32(pRes + 4))), 'hello');
+	const pEntry = mem.heapAlloc(4, true);
+	const pDir = mem.heapAlloc(4, true);
+	assert.equal((await call(NT, 'LdrFindResourceDirectory_U', [base, path, 1, pDir])).eax, 0);
+	assert.ok(mem.readU32(pDir) > base);
+	assert.equal((await call(NT, 'LdrFindResource_U', [base, path, 2, pEntry])).eax, 0);
+	assert.equal((await call(NT, 'LdrAccessResource', [base, mem.readU32(pEntry), pRes, pRes + 4])).eax, 0);
+	assert.equal(new TextDecoder().decode(mem.readBytes(mem.readU32(pRes), mem.readU32(pRes + 4))), 'hello');
+	assert.equal((await call(NT, 'LdrFindResourceEx_U', [0, base, path, 2, pEntry])).eax, 0);
+	assert.equal((await call(NT, 'LdrAccessResource', [base, 0, pRes, pRes + 4])).eax, 0xc000_000d);
 	mem.writeU32(path + 4, 6);
 	assert.equal((await call(NT, 'LdrResSearchResource', [base, path, 2, 0, pRes, pRes + 4, 0, 0])).eax, 0xc000_008b);
+	assert.equal((await call(NT, 'LdrFindResource_U', [base, path, 2, pEntry])).eax, 0xc000_008b);
 
 	const pb = mem.heapAlloc(4, true);
 	assert.equal((await call(K, 'RtlPcToFileHeader', [base + 0x1004, pb])).eax, base);
