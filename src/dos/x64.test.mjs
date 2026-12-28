@@ -620,3 +620,67 @@ test('8. STAC/CLAC, CLWB/CLFLUSHOPT, LFS/LGS, ENDBR64/32, PREFETCHW, multi-byte 
 	cpu.rip = 0x1200n;
 	assert.throws(() => cpu.step(), (err) => err?.vector === 6, 'STAC at CPL 3 raises #UD');
 });
+
+test('fetchU8Slow does not cache fcPhysBase above ramSize and step refreshes detached wasmMemory views', () => {
+	// Start with 4 MiB WebAssembly.Memory, expose only 2 MiB as ramSize (simulating GuestMemory
+	// growing beyond the initial inlineHost.ramSize snapshot used by X64Engine/X64WasmJit).
+	const wasmMem = new WebAssembly.Memory({ initial: 64, maximum: 128 });
+	const initialRamSize = 2 * 1024 * 1024;
+	const highAddr = 3 * 1024 * 1024 + 0x0FF8; // crosses page boundary above initialRamSize
+	const phys = {
+		wasmMemory: wasmMem,
+		ramSize: initialRamSize,
+		readU8: (p) => new Uint8Array(wasmMem.buffer)[Number(p)],
+		readU16: (p) => new DataView(wasmMem.buffer).getUint16(Number(p), true),
+		readU32: (p) => new DataView(wasmMem.buffer).getUint32(Number(p), true),
+		readU64: (p) => new DataView(wasmMem.buffer).getBigUint64(Number(p), true),
+		writeU8: (p, v) => { new Uint8Array(wasmMem.buffer)[Number(p)] = v & 0xFF; },
+		writeU16: (p, v) => { new DataView(wasmMem.buffer).setUint16(Number(p), v & 0xFFFF, true); },
+		writeU32: (p, v) => { new DataView(wasmMem.buffer).setUint32(Number(p), v >>> 0, true); },
+		writeU64: (p, v) => { new DataView(wasmMem.buffer).setBigUint64(Number(p), v, true); },
+		inU8: () => 0,
+		inU16: () => 0,
+		inU32: () => 0,
+		outU8: () => {},
+		outU16: () => {},
+		outU32: () => {},
+	};
+
+	// Code at highAddr (page 0x300000..0x301000 -> page 0x301000..0x302000):
+	//   300FF8: nop (forces fetchU8Slow because pageOff > 0xFF0)
+	//   300FF9: mov eax, 0x12345678
+	//   300FFE: nop
+	//   300FFF: nop
+	//   301000: mov ebx, 0x87654321
+	//   301005: hlt
+	const mem8 = new Uint8Array(wasmMem.buffer);
+	mem8.set([0x90, 0xB8, 0x78, 0x56, 0x34, 0x12, 0x90, 0x90, 0xBB, 0x21, 0x43, 0x65, 0x87, 0xF4], highAddr);
+	// Also write code inside initialRamSize to test wasmMemory.grow() view refresh.
+	const lowAddr = 0x180000;
+	mem8.set([0xB9, 0xEF, 0xBE, 0xAD, 0xDE, 0xF4], lowAddr); // mov ecx, 0xDEADBEEF; hlt
+
+	const cpu = new X64Engine(phys);
+	cpu.cr0 = CR0_PE; // flat 1:1 addressing, no paging
+	cpu.msr.efer = EFER_LME | EFER_LMA;
+	cpu.cs = 0x08;
+	cpu.cpl = 0;
+	cpu.syncMmu();
+
+	cpu.rip = BigInt(highAddr);
+	for (let i = 0; i < 6 && !cpu.halted; i++) {
+		cpu.step();
+	}
+	assert.equal(cpu.halted, true);
+	assert.equal(cpu.getReg32(REG_RAX), 0x12345678);
+	assert.equal(cpu.getReg32(REG_RBX), 0x87654321);
+
+	// Grow wasmMemory so the old ramU8 buffer detaches, then step code in initialRamSize.
+	wasmMem.grow(16);
+	cpu.halted = false;
+	cpu.rip = BigInt(lowAddr);
+	for (let i = 0; i < 4 && !cpu.halted; i++) {
+		cpu.step();
+	}
+	assert.equal(cpu.halted, true);
+	assert.equal(cpu.getReg32(REG_RCX), 0xDEADBEEF);
+});

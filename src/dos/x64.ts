@@ -1424,12 +1424,15 @@ export class X64Engine {
 	ramU8: Uint8Array | null;
 	ramView: DataView | null;
 	ramSize: number;
+	private ramWasmMem: WebAssembly.Memory | null = null;
 
 	refreshRamViews(mem: WebAssembly.Memory, ramSize: number): void {
+		this.ramWasmMem = mem;
 		this.ramU8 = new Uint8Array(mem.buffer, 0, ramSize);
 		this.ramView = new DataView(mem.buffer, 0, ramSize);
 		this.ramSize = ramSize;
 		this.mmu.refreshRamViews(mem, ramSize);
+		this.fcPhysBase = -1;
 		this.fetchPtr = -1;
 		this.fetchEndPtr = -1;
 	}
@@ -1483,10 +1486,12 @@ export class X64Engine {
 		this.phys = phys ?? new SimplePhysMemory();
 		const host = this.phys as unknown as { wasmMemory?: WebAssembly.Memory; ramSize?: number };
 		if (host.wasmMemory instanceof WebAssembly.Memory && typeof host.ramSize === 'number') {
+			this.ramWasmMem = host.wasmMemory;
 			this.ramU8 = new Uint8Array(host.wasmMemory.buffer, 0, host.ramSize);
 			this.ramView = new DataView(host.wasmMemory.buffer, 0, host.ramSize);
 			this.ramSize = host.ramSize;
 		} else {
+			this.ramWasmMem = null;
 			this.ramU8 = null;
 			this.ramView = null;
 			this.ramSize = 0;
@@ -2017,11 +2022,19 @@ export class X64Engine {
 			paddrNum = this.fcPhysBase + (rLo & 0xFFF);
 		} else {
 			paddrNum = mmu.translateNum(rLo, rHi, 2, this.cpl, false);
-			this.fcPhysBase = paddrNum - (rLo & 0xFFF);
-			this.fcTagLo = tagLo;
-			this.fcTagHi = tagHi;
-			this.fcVer = mmu.tlbVersion;
-			this.fcCpl = this.cpl;
+			const pageBase = paddrNum - (rLo & 0xFFF);
+			if (pageBase >= 0x100000 && pageBase + 0x1000 <= this.ramSize) {
+				this.fcPhysBase = pageBase;
+				this.fcTagLo = tagLo;
+				this.fcTagHi = tagHi;
+				this.fcVer = mmu.tlbVersion;
+				this.fcCpl = this.cpl;
+			} else {
+				this.fcPhysBase = -1;
+			}
+		}
+		if (this.ramWasmMem !== null && this.ramU8 !== null && this.ramU8.buffer !== this.ramWasmMem.buffer) {
+			this.refreshRamViews(this.ramWasmMem, this.ramSize);
 		}
 		const b = (this.ramU8 !== null && paddrNum >= 0x100000 && paddrNum < this.ramSize)
 			? this.ramU8[paddrNum]
@@ -2832,6 +2845,9 @@ export class X64Engine {
 		) {
 			this.syncMmu();
 		}
+		if (this.ramWasmMem !== null && this.ramU8 !== null && this.ramU8.buffer !== this.ramWasmMem.buffer) {
+			this.refreshRamViews(this.ramWasmMem, this.ramSize);
+		}
 		const ram = this.ramU8;
 		if (!this.mmuEferLma || ram === null) return 0;
 
@@ -2988,6 +3004,9 @@ export class X64Engine {
 
 	step(): void {
 		if (this.halted) return;
+		if (this.ramWasmMem !== null && this.ramU8 !== null && this.ramU8.buffer !== this.ramWasmMem.buffer) {
+			this.refreshRamViews(this.ramWasmMem, this.ramSize);
+		}
 		const mmu = this.mmu;
 		if (
 			mmu.cr3Lo !== this.cr3U32[0] ||
