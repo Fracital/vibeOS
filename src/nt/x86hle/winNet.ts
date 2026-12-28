@@ -3888,6 +3888,9 @@ export class Win32NetEngine {
 			}
 
 			case 'select': {
+				const isX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
+				const fdOffset = isX64 ? 8 : 4;
+				const fdStride = isX64 ? 8 : 4;
 				const readfds = readArg(cpu, 1);
 				const writefds = readArg(cpu, 2);
 				const exceptfds = readArg(cpu, 3);
@@ -3896,7 +3899,10 @@ export class Win32NetEngine {
 					if (ptr === 0) return [];
 					const count = Math.min(MAX_FD_SET, mem.readU32(ptr));
 					const fds: number[] = [];
-					for (let i = 0; i < count; i++) fds.push(mem.readU32((ptr + 4 + i * 4) >>> 0));
+					for (let i = 0; i < count; i++) {
+						const entryAddr = (ptr + fdOffset + i * fdStride) >>> 0;
+						fds.push(isX64 ? Number(mem.readU64(entryAddr) & 0xffff_ffffn) >>> 0 : mem.readU32(entryAddr));
+					}
 					return fds;
 				};
 				const rd = readSet(readfds);
@@ -3934,7 +3940,11 @@ export class Win32NetEngine {
 				const writeSet = (ptr: number, fds: number[]): void => {
 					if (ptr === 0) return;
 					mem.writeU32(ptr, fds.length);
-					for (let i = 0; i < fds.length; i++) mem.writeU32((ptr + 4 + i * 4) >>> 0, fds[i]);
+					for (let i = 0; i < fds.length; i++) {
+						const entryAddr = (ptr + fdOffset + i * fdStride) >>> 0;
+						if (isX64) mem.writeU64(entryAddr, BigInt(fds[i] >>> 0));
+						else mem.writeU32(entryAddr, fds[i]);
+					}
 				};
 				writeSet(readfds, r);
 				writeSet(writefds, w);
@@ -3945,13 +3955,18 @@ export class Win32NetEngine {
 			}
 
 			case '__WSAFDIsSet': {
+				const isX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
+				const fdOffset = isX64 ? 8 : 4;
+				const fdStride = isX64 ? 8 : 4;
 				const s = readArg(cpu, 0) >>> 0;
 				const set = readArg(cpu, 1);
 				let found = 0;
 				if (set !== 0) {
 					const count = Math.min(MAX_FD_SET, mem.readU32(set));
 					for (let i = 0; i < count; i++) {
-						if (mem.readU32((set + 4 + i * 4) >>> 0) === s) {
+						const entryAddr = (set + fdOffset + i * fdStride) >>> 0;
+						const fd = isX64 ? Number(mem.readU64(entryAddr) & 0xffff_ffffn) >>> 0 : mem.readU32(entryAddr);
+						if (fd === s) {
 							found = 1;
 							break;
 						}
@@ -4449,8 +4464,13 @@ export class Win32NetEngine {
 					this.wsaLastError = WSAEINVAL;
 					return finish(WSA_WAIT_FAILED);
 				}
+				const isX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
+				const evStride = isX64 ? 8 : 4;
 				const handles: number[] = [];
-				for (let i = 0; i < cEvents; i++) handles.push(mem.readU32((lphEvents + i * 4) >>> 0));
+				for (let i = 0; i < cEvents; i++) {
+					const entryAddr = (lphEvents + i * evStride) >>> 0;
+					handles.push(isX64 ? Number(mem.readU64(entryAddr) & 0xffff_ffffn) >>> 0 : mem.readU32(entryAddr));
+				}
 				const pollOne = (h: number): boolean => {
 					const ev = this.wsaEvents.get(h);
 					if (!ev) return false;

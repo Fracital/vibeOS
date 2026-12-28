@@ -421,7 +421,7 @@ def(U32, 'GetPriorityClipboardFormat', 2, async (c) => {
 	c.ret(-1);
 });
 defConst(U32, ['GetClipboardOwner', 'GetClipboardViewer', 'GetOpenClipboardWindow'], 0, 0);
-def(U32, ['AddClipboardFormatListener', 'RemoveClipboardFormatListener'], 1, (c) => c.ok());
+defBoth(U32, ['AddClipboardFormatListener', 'RemoveClipboardFormatListener'], 1, (c) => c.ok());
 
 def(U32, 'SetKeyboardState', 1, (c) => {
 	if (c.arg(0) === 0) return c.fail(ERROR_INVALID_PARAMETER);

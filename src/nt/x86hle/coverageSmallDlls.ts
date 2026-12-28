@@ -6,7 +6,7 @@
 // 0x40f, the range lz32 uses); a file without the SZDD header passes through as
 // the plain HFILE. VerInstallFile copies and expands with the same code.
 
-import { CoverageCall, def, defForward } from './apiCoverageCore';
+import { CoverageCall, def, defBoth, defForward } from './apiCoverageCore';
 import { HKEY_LOCAL_MACHINE, regClose, regDeleteKey, regOpen, regRead, regReadDword, fromUtf16 } from './coveragePowrprof';
 
 const LZ = 'lz32.dll';
@@ -638,33 +638,47 @@ defForward('shcore.dll', 'SHQueryValueExW', 'shlwapi.dll', 'SHQueryValueExW');
 // Returning 0 with exact stdcall arity reports no tablet attached and avoids
 // stack corruption from unknown-arity fallback thunks.
 
-def('wintab32.dll', ['WTInfoA', 'WTInfoW', 'WTOpenA', 'WTOpenW', 'WTPacket', 'WTGetA', 'WTGetW', 'WTSetA', 'WTSetW'], 3, (c) => {
+defBoth('wintab32.dll', ['WTInfoA', 'WTInfoW', 'WTOpenA', 'WTOpenW', 'WTPacket', 'WTGetA', 'WTGetW', 'WTSetA', 'WTSetW'], 3, (c) => {
 	c.ret(0);
 });
-def('wintab32.dll', ['WTEnable', 'WTOverlap', 'WTQueueSizeSet', 'WTQueuePacketsEx'], 2, (c) => {
+defBoth('wintab32.dll', ['WTEnable', 'WTOverlap', 'WTQueueSizeSet', 'WTQueuePacketsEx'], 2, (c) => {
 	c.ret(0);
 });
-def('wintab32.dll', ['WTClose', 'WTQueueSizeGet'], 1, (c) => {
+defBoth('wintab32.dll', ['WTClose', 'WTQueueSizeGet'], 1, (c) => {
 	c.ret(0);
 });
 
 // ---------------------------------------------------------------------------
 // advapi32 security helpers probed by Qt5Core.dll on Windows startup
 
-def('advapi32.dll', 'BuildTrusteeWithSidW', 2, (c) => {
+defBoth('advapi32.dll', 'BuildTrusteeWithSidW', 2, (c) => {
 	const pTrustee = c.arg(0);
-	const pSid = c.arg(1);
 	if (pTrustee !== 0) {
-		for (let i = 0; i < 20; i += 4) c.mem.writeU32(pTrustee + i, 0);
-		// TRUSTEE_W.ptstrName at offset 16 (TRUSTEE_IS_SID = 0, TRUSTEE_IS_UNKNOWN = 0)
-		c.mem.writeU32(pTrustee + 16, pSid);
+		if (c.x64) {
+			const pSid = c.arg64(1);
+			// x64 TRUSTEE_W is 32 bytes: ptstrName sits at offset 24 (after 4-byte padding).
+			for (let i = 0; i < 32; i += 4) c.mem.writeU32(pTrustee + i, 0);
+			c.mem.writeU64(pTrustee + 24, pSid);
+		} else {
+			const pSid = c.arg(1);
+			for (let i = 0; i < 20; i += 4) c.mem.writeU32(pTrustee + i, 0);
+			// TRUSTEE_W.ptstrName at offset 16 (TRUSTEE_IS_SID = 0, TRUSTEE_IS_UNKNOWN = 0)
+			c.mem.writeU32(pTrustee + 16, pSid);
+		}
 	}
 	c.ret(0);
 });
-def('advapi32.dll', 'DuplicateToken', 3, (c) => {
-	const existing = c.arg(0);
+defBoth('advapi32.dll', 'DuplicateToken', 3, (c) => {
 	const pOut = c.arg(2);
-	if (pOut !== 0) c.mem.writeU32(pOut, existing !== 0 ? existing : 0x4242);
+	if (pOut !== 0) {
+		if (c.x64) {
+			const existing = c.arg64(0);
+			c.mem.writeU64(pOut, existing !== 0n ? existing : 0x4242n);
+		} else {
+			const existing = c.arg(0);
+			c.mem.writeU32(pOut, existing !== 0 ? existing : 0x4242);
+		}
+	}
 	c.ret(1);
 });
 

@@ -2095,23 +2095,18 @@ def(K32, 'K32GetProcessMemoryInfo', 3, async (c) => {
 	c.ret(await c.callHle('psapi.dll', 'GetProcessMemoryInfo', [c.arg(0), c.arg(1), c.arg(2)]));
 });
 
-def(K32, ['K32GetProcessImageFileNameA', 'K32GetProcessImageFileNameW'], 3, async (c) => {
+defBoth(K32, ['K32GetProcessImageFileNameA', 'K32GetProcessImageFileNameW'], 3, (c) => {
 	const [, outPtr, nSize] = [c.arg(0), c.arg(1), c.arg(2)];
 	if (outPtr === 0 || nSize === 0) return c.fail(ERROR_INVALID_PARAMETER);
-	const charBytes = c.wide ? 2 : 1;
-	const tmpChars = 512;
-	const tmp = c.scratch(tmpChars * charBytes);
-	let dosPath = 'C:\\app.exe';
-	try {
-		const fn = c.wide ? 'GetModuleFileNameW' : 'GetModuleFileNameA';
-		const got = await c.callHle('kernel32.dll', fn, [0, tmp, tmpChars]);
-		if (got > 0) {
-			const read = c.str(tmp, c.wide);
-			if (read.length > 0) dosPath = read;
-		}
-	} finally {
-		c.mem.heapFree(tmp);
-	}
+	const host = c.host as {
+		mainModuleBase?: number;
+		mainModulePath?: string;
+		moduleLookup?: { getModuleFileName?: (base: number) => string | undefined };
+	};
+	const dosPath =
+		host.moduleLookup?.getModuleFileName?.(host.mainModuleBase ?? 0) ||
+		host.mainModulePath ||
+		'C:\\app.exe';
 	const ntPath = /^[A-Za-z]:[\\/]/.test(dosPath)
 		? `\\Device\\HarddiskVolume1\\${dosPath.slice(3)}`
 		: dosPath;

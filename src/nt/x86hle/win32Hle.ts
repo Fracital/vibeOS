@@ -13333,8 +13333,9 @@ export class Win32HleSubsystem {
 					return;
 				}
 				const handles: number[] = [];
+				const ps = this.ptrSize(cpu);
 				for (let i = 0; i < nCount; i++) {
-					handles.push(this.mem.readU32(lpHandles + i * 4));
+					handles.push(this.readPtr(cpu, lpHandles + i * ps));
 				}
 				const tid = this.threads.getCurrentTid();
 				const pollHandles = async (): Promise<number> => {
@@ -19514,8 +19515,9 @@ export class Win32HleSubsystem {
 				}
 				const handles: number[] = [];
 				if (pHandles !== 0 && nCount > 0 && nCount <= 64) {
+					const ps = this.ptrSize(cpu);
 					for (let i = 0; i < nCount; i++) {
-						handles.push(this.mem.readU32(pHandles + i * 4));
+						handles.push(this.readPtr(cpu, pHandles + i * ps));
 					}
 				}
 				const hasPendingPaint = (): boolean => {

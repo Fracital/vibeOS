@@ -815,8 +815,8 @@ def(K32, 'CancelIoEx', 2, (c) => c.fail(ERROR_NOT_FOUND));
 def(K32, 'CancelSynchronousIo', 1, (c) => c.fail(ERROR_NOT_FOUND));
 def(K32, 'LockFile', 5, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
 def(K32, 'UnlockFile', 5, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
-def(K32, 'LockFileEx', 6, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
-def(K32, 'UnlockFileEx', 5, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
+defBoth(K32, 'LockFileEx', 6, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
+defBoth(K32, 'UnlockFileEx', 5, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
 
 defBoth(K32, 'SetFilePointerEx', 5, async (c) => {
 	const rec = c.host.fileHandles.get(c.arg(0));
