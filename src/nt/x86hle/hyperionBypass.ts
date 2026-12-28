@@ -2,7 +2,7 @@
 // Hyperion/Byfron compatibility layer for PE32+ binaries (RobloxPlayerBeta.exe).
 // All synthetic PE32+ images live strictly in guest RAM and are never written to disk.
 
-import type { GuestMemory } from './memory';
+import { MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, type GuestMemory } from './memory';
 import type { HleImportRegistry, ModuleLoader } from './peLoader';
 import type { X64HleCpu } from './x64Hle';
 import {
@@ -963,6 +963,17 @@ export function getRecentDirectSyscalls(): DirectSyscallRingEntry[] {
 	return out;
 }
 
+const sectionProtectsByMem = new WeakMap<GuestMemory, Map<number, number>>();
+
+function getSectionProtects(mem: GuestMemory): Map<number, number> {
+	let map = sectionProtectsByMem.get(mem);
+	if (!map) {
+		map = new Map<number, number>();
+		sectionProtectsByMem.set(mem, map);
+	}
+	return map;
+}
+
 export function clearRecentDirectSyscalls(): void {
 	syscallRing.fill(undefined);
 	syscallRingHead = 0;
@@ -1083,13 +1094,17 @@ export function dispatchDirectSyscall64(
 		}
 
 		case 'ZwCreateSection': {
-			// NTSTATUS ZwCreateSection(*SectionHandle=r10, Access=rdx, ObjAttr=r8, *MaxSize=r9, ...)
+			// NTSTATUS ZwCreateSection(*SectionHandle=r10, Access=rdx, ObjAttr=r8, *MaxSize=r9, SectionPageProtection=[rsp+0x28], ...)
 			const pHandle = ptr32(arg0);
 			const pMaxSize = ptr32(arg3);
+			const secProtect = Number(arg4 & 0xffff_ffffn) >>> 0;
 			const maxSize = (pMaxSize !== 0 && pMaxSize + 8 <= mem.byteLength)
 				? Math.max(0x10000, Number(mem.readU64(pMaxSize) & 0xffff_ffffn) >>> 0)
 				: 0x30000;
 			const handle = (0x0000_0300 + ((maxSize >>> 12) & 0xff)) >>> 0;
+			if (secProtect !== 0) {
+				getSectionProtects(mem).set(handle, secProtect);
+			}
 			if (pHandle !== 0 && pHandle + 8 <= mem.byteLength) {
 				mem.writeU64(pHandle, BigInt(handle));
 			}
@@ -1100,9 +1115,11 @@ export function dispatchDirectSyscall64(
 		case 'ZwMapViewOfSection':
 		case 'ZwMapViewOfSectionEx': {
 			// NTSTATUS ZwMapViewOfSection(Section=r10, Proc=rdx, *BaseAddr=r8, ZeroBits=r9, CommitSize=[rsp+0x28], *Offset=[rsp+0x30], *ViewSize=[rsp+0x38], ...)
+			const secHandle = ptr32(arg0);
 			const pBase = ptr32(arg2);
 			const pViewSize = ptr32(readStackArg(6));
 			const commitSize = Number(readStackArg(4) & 0xffff_ffffn) >>> 0;
+			const secProtect = getSectionProtects(mem).get(secHandle) ?? PAGE_READWRITE;
 			let viewSize = 0x30000;
 			if (pViewSize !== 0 && pViewSize + 8 <= mem.byteLength) {
 				const v = Number(mem.readU64(pViewSize) & 0xffff_ffffn) >>> 0;
@@ -1116,9 +1133,9 @@ export function dispatchDirectSyscall64(
 			const reqBase = (reqBase64 > 0n && reqBase64 + BigInt(alignedSize) <= BigInt(mem.byteLength))
 				? (Number(reqBase64) >>> 0)
 				: 0;
-			let mapped = mem.virtualAlloc(reqBase, alignedSize);
+			let mapped = mem.virtualAlloc(reqBase, alignedSize, MEM_COMMIT | MEM_RESERVE, secProtect);
 			if (mapped === 0 && reqBase !== 0) {
-				mapped = mem.virtualAlloc(0, alignedSize);
+				mapped = mem.virtualAlloc(0, alignedSize, MEM_COMMIT | MEM_RESERVE, secProtect);
 			}
 			if (mapped !== 0) {
 				if (pBase !== 0 && pBase + 8 <= mem.byteLength) mem.writeU64(pBase, BigInt(mapped >>> 0));

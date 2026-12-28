@@ -732,3 +732,33 @@ test('E2E: unhandled INT 3 padding halts x64 runFrame instead of sliding into AS
 	assert.equal(f1.halted, true);
 	assert.equal(runner.x64Cpu.eip, (startRip + 1) >>> 0);
 });
+
+test('X64HleCpu raises #PF (vector 14, CR2=RIP) when execution falls past a mapped section into unallocated memory', () => {
+	const mem = new GuestMemory(64, 128);
+	mem.initTebPeb64(0x0040_0000, 1234, 5678);
+	const cpu = new X64HleCpu(mem);
+
+	const sectionSize = 0x30000;
+	const mapped = mem.virtualAlloc(0, sectionSize, 0x3000, 0x40);
+	assert.ok(mapped >= 0x0080_0000);
+	const endAddr = (mapped + sectionSize) >>> 0;
+	assert.equal(mem.isAllocatedCodeAddress(mapped), true);
+	assert.equal(mem.isAllocatedCodeAddress(endAddr - 2), true);
+	assert.equal(mem.isAllocatedCodeAddress(endAddr), false);
+
+	// Place CPUID (0F A2) in the last two bytes of the mapped section.
+	mem.writeBytes(endAddr - 2, new Uint8Array([0x0f, 0xa2]));
+	cpu.rip = BigInt(endAddr - 2);
+	cpu.rax = 0n;
+	assert.equal(cpu.step().kind, 'ok');
+	assert.equal(cpu.rip, BigInt(endAddr));
+
+	// runBurst must decline to execute unallocated memory.
+	assert.equal(cpu.runBurst(100), 0);
+
+	// step() must fault with #PF (vector 14, errorCode 0x14, cr2 = endAddr) instead of running zeroed bytes.
+	assert.throws(
+		() => cpu.step(),
+		(err) => err && err.name === 'X64Fault' && err.vector === 14 && err.errorCode === 0x14 && err.cr2 === BigInt(endAddr),
+	);
+});

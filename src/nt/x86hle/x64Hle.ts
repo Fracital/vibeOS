@@ -220,6 +220,7 @@ export class X64HleCpu {
 		if (!this.jitEnabled || this.engine.halted || maxInstrs <= 0) return 0;
 		const curRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
 		if (isHleThunkAddress(curRip)) return 0;
+		if (!this.mem.isAllocatedCodeAddress(curRip)) return 0;
 		this.engine.jit.enabled = true;
 		const ran = this.engine.jit.tryExecuteBurst(maxInstrs);
 		if (ran > 0) guestTimeline.advanceInstructions(ran);
@@ -389,6 +390,9 @@ export class X64HleCpu {
 		const curRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
 		if (isHleThunkAddress(curRip)) {
 			return { kind: 'hle', thunkAddr: curRip };
+		}
+		if (!this.mem.isAllocatedCodeAddress(curRip)) {
+			throw new X64Fault(14, 0x14, this.engine.rip);
 		}
 		if (this.mem.readU8(curRip) === 0xcc) {
 			this.engine.rip = (this.engine.rip + 1n) & MASK64;

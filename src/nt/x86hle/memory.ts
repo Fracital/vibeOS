@@ -203,6 +203,8 @@ export class GuestMemory {
 	private readonly pageProtects = new Map<number, number>();
 	private readonly imageBlocks = new Map<number, VirtualAllocBlock>();
 	private readonly highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }> = [];
+	private lastCodeBase = 0;
+	private lastCodeEnd = 0;
 	private readonly heapBlocks = new Map<number, HeapBlock>();
 	private readonly heapBlocksByRawAddr = new Map<number, HeapBlock>();
 	private readonly freeHeapBuckets: HeapBlock[][] = HEAP_SIZE_CLASSES.map(() => []);
@@ -1221,6 +1223,46 @@ export class GuestMemory {
 	}
 
 	/**
+	 * Returns false for page 0, out-of-bounds addresses, and any address at or above
+	 * DYNAMIC_ALLOC_BASE that is not backed by a committed virtualBlock, imageBlock,
+	 * or highMapping. Prevents flat zeroed GuestMemory from letting execution slide
+	 * past a mapped section or module into adjacent memory.
+	 */
+	isAllocatedCodeAddress(addr: number): boolean {
+		const u = addr >>> 0;
+		if (u < PAGE_SIZE) return false;
+		if (!this.isMapped(u, 1)) return false;
+		if (u < DYNAMIC_ALLOC_BASE) return true;
+		if (u >= this.lastCodeBase && u < this.lastCodeEnd) return true;
+		const blk = this.findContainingVirtualBlock(u, 1);
+		if (blk) {
+			if (blk.state === MEM_RESERVE) return false;
+			if (blk.committedBits) {
+				const pageIdx = (u - blk.base) >>> 12;
+				if ((blk.committedBits[pageIdx >>> 5] & (1 << (pageIdx & 31))) === 0) {
+					return false;
+				}
+				const pageBase = (u & ~(PAGE_SIZE - 1)) >>> 0;
+				this.lastCodeBase = pageBase;
+				this.lastCodeEnd = (pageBase + PAGE_SIZE) >>> 0;
+				return true;
+			}
+			this.lastCodeBase = blk.base;
+			this.lastCodeEnd = (blk.base + blk.size) >>> 0;
+			return true;
+		}
+		for (const img of this.imageBlocks.values()) {
+			if (u >= img.base && u < img.base + img.size) {
+				this.lastCodeBase = img.base;
+				this.lastCodeEnd = (img.base + img.size) >>> 0;
+				return true;
+			}
+		}
+		if (this.isHighMapped(u, 1)) return true;
+		return false;
+	}
+
+	/**
 	 * Update protection on every virtualBlocks entry overlapping [addr, addr + size).
 	 * Sub-block ranges are stored per-page in pageProtects so flipping one page does
 	 * not clobber adjacent pages in the same allocation (e.g. QV4 JIT code/data pages).
@@ -1438,6 +1480,8 @@ export class GuestMemory {
 					: Math.min(alignUp((reqAddr - pageBase) + Math.max(1, reqSize), PAGE_SIZE), blk.base + blk.size - pageBase);
 			this.detachHeapBlocksInRange(pageBase, (pageBase + decommitSize) >>> 0, 'MEM_DECOMMIT');
 			this.decommitVirtualRange(blk, pageBase, decommitSize);
+			this.lastCodeBase = 0;
+			this.lastCodeEnd = 0;
 			return true;
 		}
 		const granBase = reqAddr & ~(ALLOC_GRANULARITY - 1);
@@ -1446,6 +1490,8 @@ export class GuestMemory {
 			this.detachHeapBlocksInRange(granBlk.base, (granBlk.base + granBlk.size) >>> 0, 'MEM_RELEASE');
 			this.clearPageProtectsInRange(granBlk.base, (granBlk.base + granBlk.size) >>> 0);
 			this.virtualBlocks.delete(granBase);
+			this.lastCodeBase = 0;
+			this.lastCodeEnd = 0;
 			return true;
 		}
 		const pageBase = reqAddr & ~(PAGE_SIZE - 1);
@@ -1454,6 +1500,8 @@ export class GuestMemory {
 			this.detachHeapBlocksInRange(pageBlk.base, (pageBlk.base + pageBlk.size) >>> 0, 'MEM_RELEASE');
 			this.clearPageProtectsInRange(pageBlk.base, (pageBlk.base + pageBlk.size) >>> 0);
 			this.virtualBlocks.delete(pageBase);
+			this.lastCodeBase = 0;
+			this.lastCodeEnd = 0;
 			return true;
 		}
 		return false;
