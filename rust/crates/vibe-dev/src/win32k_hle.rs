@@ -240,6 +240,8 @@ struct GdiScratch {
 	row_buf: Vec<u8>,
 	chunks: Vec<(u64, usize)>,
 	dst_chunks: Vec<(u64, usize)>,
+	flat_src_chunks: Vec<(u64, usize)>,
+	src_row_ranges: Vec<(usize, usize)>,
 	flat_dst_chunks: Vec<(u64, usize)>,
 	dst_row_ranges: Vec<(usize, usize)>,
 	rows_meta: Vec<(u32, usize)>,
@@ -527,6 +529,17 @@ impl Ctx<'_> {
 			done += n;
 		}
 		Some((start, out.len()))
+	}
+
+	fn read_pretranslated(&mut self, out: &mut [u8], chunks: &[(u64, usize)]) -> Option<()> {
+		let mut o = 0;
+		for &(pa, n) in chunks {
+			if !self.hw.read(pa, &mut out[o..o + n]) {
+				return None;
+			}
+			o += n;
+		}
+		Some(())
 	}
 
 	fn write_pretranslated(&mut self, data: &[u8], chunks: &[(u64, usize)]) -> Option<()> {
@@ -1659,23 +1672,6 @@ impl Win32kHle {
 	// GDI
 	// -------------------------------------------------------------------------------------
 
-	/// memmove of guest linear memory (RAM and VRAM): every page translated first, using a stack
-	/// buffer for standard scanlines and reusing `scratch.row_buf` for wider rows.
-	fn move_guest_scratch(ctx: &mut Ctx, dst: u32, src: u32, n: usize, scratch: &mut GdiScratch) -> Option<()> {
-		if n == 0 || dst == src {
-			return Some(());
-		}
-		if n <= STACK_ROW_BYTES {
-			let mut stack = [0u8; STACK_ROW_BYTES];
-			ctx.read_into(src, &mut stack[..n], &mut scratch.chunks)?;
-			ctx.write_with_chunks(dst, &stack[..n], &mut scratch.dst_chunks)
-		} else {
-			scratch.row_buf.resize(n, 0);
-			ctx.read_into(src, &mut scratch.row_buf[..n], &mut scratch.chunks)?;
-			ctx.write_with_chunks(dst, &scratch.row_buf[..n], &mut scratch.dst_chunks)
-		}
-	}
-
 	fn align_copy(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
 		let dst = ctx.arg(0)?;
 		let src = ctx.arg(1)?;
@@ -1745,14 +1741,34 @@ impl Win32kHle {
 			return self.begin_diff(ctx, ti, rows, expected, format!("cx={} cy={} xDir={}", cx, cy, xdir));
 		}
 		// every page first: a fault after some rows moved would replay overlapping rows wrongly
+		self.scratch.flat_src_chunks.clear();
+		self.scratch.src_row_ranges.clear();
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.src_row_ranges.reserve(cy as usize);
+		self.scratch.dst_row_ranges.reserve(cy as usize);
 		for y in 0..cy as i64 {
-			ctx.chunks_into(row_va(src0, dsrc, y, n)?, n, false, &mut self.scratch.chunks)?;
-			ctx.chunks_into(row_va(dst0, ddst, y, n)?, n, true, &mut self.scratch.dst_chunks)?;
+			let sr = ctx.append_chunks_into(row_va(src0, dsrc, y, n)?, n, false, &mut self.scratch.flat_src_chunks)?;
+			let dr = ctx.append_chunks_into(row_va(dst0, ddst, y, n)?, n, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.src_row_ranges.push(sr);
+			self.scratch.dst_row_ranges.push(dr);
 		}
-		for y in 0..cy as i64 {
-			let sv = row_va(src0, dsrc, y, n)?;
-			let dv = row_va(dst0, ddst, y, n)?;
-			Self::move_guest_scratch(ctx, dv, sv, n, &mut self.scratch)?;
+		if n <= STACK_ROW_BYTES {
+			let mut stack = [0u8; STACK_ROW_BYTES];
+			for y in 0..cy as usize {
+				let (ss, se) = self.scratch.src_row_ranges[y];
+				let (ds, de) = self.scratch.dst_row_ranges[y];
+				ctx.read_pretranslated(&mut stack[..n], &self.scratch.flat_src_chunks[ss..se])?;
+				ctx.write_pretranslated(&stack[..n], &self.scratch.flat_dst_chunks[ds..de])?;
+			}
+		} else {
+			self.scratch.row_buf.resize(n, 0);
+			for y in 0..cy as usize {
+				let (ss, se) = self.scratch.src_row_ranges[y];
+				let (ds, de) = self.scratch.dst_row_ranges[y];
+				ctx.read_pretranslated(&mut self.scratch.row_buf[..n], &self.scratch.flat_src_chunks[ss..se])?;
+				ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.flat_dst_chunks[ds..de])?;
+			}
 		}
 		ctx.ret(0, 1)?;
 		Some(Outcome::Return)
@@ -1973,16 +1989,37 @@ impl Win32kHle {
 			return self.begin_diff(ctx, ti, rows, expected, format!("cx={} cy={} bpp={}", cx, cy, bpp * 8));
 		}
 
+		self.scratch.flat_src_chunks.clear();
+		self.scratch.src_row_ranges.clear();
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.src_row_ranges.reserve(cy_u);
+		self.scratch.dst_row_ranges.reserve(cy_u);
 		for y in 0..cy_u {
-			ctx.chunks_into(row_va(src0, src_info.delta, y as i64, n)?, n, false, &mut self.scratch.chunks)?;
-			ctx.chunks_into(row_va(dst0, dst_info.delta, y as i64, n)?, n, true, &mut self.scratch.dst_chunks)?;
+			let sr = ctx.append_chunks_into(row_va(src0, src_info.delta, y as i64, n)?, n, false, &mut self.scratch.flat_src_chunks)?;
+			let dr = ctx.append_chunks_into(row_va(dst0, dst_info.delta, y as i64, n)?, n, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.src_row_ranges.push(sr);
+			self.scratch.dst_row_ranges.push(dr);
 		}
 		let reverse = dst0 > src0;
-		for step in 0..cy_u {
-			let y = if reverse { cy_u - 1 - step } else { step };
-			let sv = row_va(src0, src_info.delta, y as i64, n)?;
-			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
-			Self::move_guest_scratch(ctx, dv, sv, n, &mut self.scratch)?;
+		if n <= STACK_ROW_BYTES {
+			let mut stack = [0u8; STACK_ROW_BYTES];
+			for step in 0..cy_u {
+				let y = if reverse { cy_u - 1 - step } else { step };
+				let (ss, se) = self.scratch.src_row_ranges[y];
+				let (ds, de) = self.scratch.dst_row_ranges[y];
+				ctx.read_pretranslated(&mut stack[..n], &self.scratch.flat_src_chunks[ss..se])?;
+				ctx.write_pretranslated(&stack[..n], &self.scratch.flat_dst_chunks[ds..de])?;
+			}
+		} else {
+			self.scratch.row_buf.resize(n, 0);
+			for step in 0..cy_u {
+				let y = if reverse { cy_u - 1 - step } else { step };
+				let (ss, se) = self.scratch.src_row_ranges[y];
+				let (ds, de) = self.scratch.dst_row_ranges[y];
+				ctx.read_pretranslated(&mut self.scratch.row_buf[..n], &self.scratch.flat_src_chunks[ss..se])?;
+				ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.flat_dst_chunks[ds..de])?;
+			}
 		}
 		if bpp == 4 {
 			let limits = Self::svga_gpu_limits(ctx.hw);
@@ -3065,7 +3102,13 @@ fn fill_u32_row(dst: &mut [u8], color_le: [u8; 4]) {
 	}
 	#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 	{
-		for p in dst.chunks_exact_mut(4) {
+		let px = u32::from_le_bytes(color_le);
+		let pair = ((px as u64) | ((px as u64) << 32)).to_le_bytes();
+		let mut qchunks = dst.chunks_exact_mut(8);
+		for c in &mut qchunks {
+			c.copy_from_slice(&pair);
+		}
+		for p in qchunks.into_remainder().chunks_exact_mut(4) {
 			p.copy_from_slice(&color_le);
 		}
 	}
@@ -3200,6 +3243,30 @@ fn expand_s1d32_block(dst: &mut [u8], src: &[u8], dst_stride: usize, src_stride:
 	}
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn transparent_blt_row_32_sse2(dst: &mut [u8], src: &[u8], trans_color: u32) {
+	use std::arch::x86_64::*;
+	let key = _mm_set1_epi32(trans_color as i32);
+	let mut dchunks = dst.chunks_exact_mut(16);
+	let mut schunks = src.chunks_exact(16);
+	for (d, s) in (&mut dchunks).zip(&mut schunks) {
+		// SAFETY: chunks_exact(16) guarantees 16 readable/writable bytes; SSE2 unaligned ops are safe.
+		unsafe {
+			let sv = _mm_loadu_si128(s.as_ptr() as *const __m128i);
+			let dv = _mm_loadu_si128(d.as_ptr() as *const __m128i);
+			let eq = _mm_cmpeq_epi32(sv, key);
+			let out = _mm_or_si128(_mm_and_si128(eq, dv), _mm_andnot_si128(eq, sv));
+			_mm_storeu_si128(d.as_mut_ptr() as *mut __m128i, out);
+		}
+	}
+	for (d, s) in dchunks.into_remainder().chunks_exact_mut(4).zip(schunks.remainder().chunks_exact(4)) {
+		if u32::from_le_bytes([s[0], s[1], s[2], s[3]]) != trans_color {
+			d.copy_from_slice(s);
+		}
+	}
+}
+
 fn transparent_blt_row_32(dst: &mut [u8], src: &[u8], trans_color: u32) {
 	#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 	{
@@ -3225,6 +3292,13 @@ fn transparent_blt_row_32(dst: &mut [u8], src: &[u8], trans_color: u32) {
 	}
 	#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 	{
+		#[cfg(target_arch = "x86_64")]
+		{
+			// SAFETY: SSE2 is baseline on x86_64.
+			unsafe { transparent_blt_row_32_sse2(dst, src, trans_color) };
+			return;
+		}
+		#[cfg(not(target_arch = "x86_64"))]
 		for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
 			if u32::from_le_bytes([s[0], s[1], s[2], s[3]]) != trans_color {
 				d.copy_from_slice(s);
@@ -3250,6 +3324,36 @@ fn transparent_blt_block(dst: &mut [u8], src: &[u8], row_bytes: usize, rows: usi
 	let _ = pixels;
 	for (drow, srow) in dst.chunks_mut(row_bytes).zip(src.chunks(row_bytes)) {
 		transparent_blt_row_32(drow, srow, trans_color);
+	}
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn alpha_blend_const_row_sse2(dst: &mut [u8], src: &[u8], sca: u8, inv: u8) {
+	use std::arch::x86_64::*;
+	let zero = _mm_setzero_si128();
+	let va = _mm_set1_epi16(sca as i16);
+	let vinv = _mm_set1_epi16(inv as i16);
+	let v128 = _mm_set1_epi16(128);
+	let mut dchunks = dst.chunks_exact_mut(8);
+	let mut schunks = src.chunks_exact(8);
+	for (d, s) in (&mut dchunks).zip(&mut schunks) {
+		// SAFETY: chunks_exact(8) guarantees 8 bytes; loadl_epi64/storel_epi64 handle unaligned accesses.
+		unsafe {
+			let sv = _mm_loadl_epi64(s.as_ptr() as *const __m128i);
+			let dv = _mm_loadl_epi64(d.as_ptr() as *const __m128i);
+			let sv16 = _mm_mullo_epi16(_mm_unpacklo_epi8(sv, zero), va);
+			let dv16 = _mm_mullo_epi16(_mm_unpacklo_epi8(dv, zero), vinv);
+			let sum = _mm_add_epi16(_mm_add_epi16(sv16, dv16), v128);
+			let out16 = _mm_srli_epi16(_mm_add_epi16(sum, _mm_srli_epi16(sum, 8)), 8);
+			let out8 = _mm_packus_epi16(out16, zero);
+			_mm_storel_epi64(d.as_mut_ptr() as *mut __m128i, out8);
+		}
+	}
+	let a = sca as u32;
+	let inv_u = inv as u32;
+	for (d, s) in dchunks.into_remainder().iter_mut().zip(schunks.remainder().iter()) {
+		*d = div255_round(*s as u32 * a + *d as u32 * inv_u);
 	}
 }
 
@@ -3292,10 +3396,19 @@ fn alpha_blend_row_32(dst: &mut [u8], src: &[u8], sca: u8, per_pixel_alpha: bool
 		}
 		#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
 		{
-			for (d, s) in dst.iter_mut().zip(src.iter()) {
-				*d = div255_round(*s as u32 * a + *d as u32 * inv);
+			#[cfg(target_arch = "x86_64")]
+			{
+				// SAFETY: SSE2 is baseline on x86_64.
+				unsafe { alpha_blend_const_row_sse2(dst, src, sca, inv as u8) };
+				return;
 			}
-			return;
+			#[cfg(not(target_arch = "x86_64"))]
+			{
+				for (d, s) in dst.iter_mut().zip(src.iter()) {
+					*d = div255_round(*s as u32 * a + *d as u32 * inv);
+				}
+				return;
+			}
 		}
 	}
 
@@ -3352,12 +3465,15 @@ fn alpha_blend_block(dst: &mut [u8], src: &[u8], row_bytes: usize, rows: usize, 
 fn stretch_nearest_32_block(dst: &mut [u8], src: &[u8], dw: usize, dh: usize, sw: usize, sh: usize) {
 	let dst_row_bytes = dw * 4;
 	let src_row_bytes = sw * 4;
+	// Precompute source byte offsets once so inner rows avoid dw * dh 64-bit divisions.
+	let x_map: Vec<usize> = (0..dw)
+		.map(|dx| (((dx as u64) * (sw as u64) / (dw as u64)) as usize) * 4)
+		.collect();
 	let stretch_row = |dy: usize, drow: &mut [u8]| {
 		let sy = ((dy as u64) * (sh as u64) / (dh as u64)) as usize;
 		let srow = &src[sy * src_row_bytes..(sy + 1) * src_row_bytes];
-		for dx in 0..dw {
-			let sx = ((dx as u64) * (sw as u64) / (dw as u64)) as usize;
-			drow[dx * 4..dx * 4 + 4].copy_from_slice(&srow[sx * 4..sx * 4 + 4]);
+		for (dp, &sx_off) in drow.chunks_exact_mut(4).zip(x_map.iter()) {
+			dp.copy_from_slice(&srow[sx_off..sx_off + 4]);
 		}
 	};
 	#[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]

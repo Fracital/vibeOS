@@ -2037,7 +2037,15 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 			// 8 bpp (and 4 bpp, which svga.ts also draws one byte per pixel) through the palette
 			if whole {
 				let src = &vram[row_src..row_src + line.len()];
-				for (p, &idx) in line.iter_mut().zip(src.iter()) {
+				let mut out_quads = line.chunks_exact_mut(4);
+				let mut in_quads = src.chunks_exact(4);
+				for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
+					dst[0] = pal32[s[0] as usize];
+					dst[1] = pal32[s[1] as usize];
+					dst[2] = pal32[s[2] as usize];
+					dst[3] = pal32[s[3] as usize];
+				}
+				for (p, &idx) in out_quads.into_remainder().iter_mut().zip(in_quads.remainder().iter()) {
 					*p = pal32[idx as usize];
 				}
 				return;
