@@ -93,6 +93,7 @@ interface CompiledBlock {
 	staticFallthrough: number;
 	nextTarget: CompiledBlock | null;
 	nextFallthrough: CompiledBlock | null;
+	codeSnapshot?: Uint8Array;
 	fn: CompiledBlockFn;
 }
 
@@ -4245,6 +4246,28 @@ export class X86HleJit {
 			return null;
 		}
 
+		// Snapshot bytes for blocks in writable-executable (RWX/WCX) memory such as
+		// PCRE2/SLJIT pools that recycle code pages in place without VirtualFree or
+		// FlushInstructionCache. Normal read-execute PE .text pages pay zero overhead.
+		{
+			const firstProtPage = block.startEip >>> 12;
+			const lastProtPage = ((block.endEip > 0 ? block.endEip - 1 : 0) >>> 12);
+			let isRwx = false;
+			for (let p = firstProtPage; p <= lastProtPage; p++) {
+				const prot = mem.getPageProtect(p << 12);
+				if (prot !== undefined) {
+					const baseProt = prot & 0xff;
+					if (baseProt === 0x40 /* PAGE_EXECUTE_READWRITE */ || baseProt === 0x80 /* PAGE_EXECUTE_WRITECOPY */) {
+						isRwx = true;
+						break;
+					}
+				}
+			}
+			if (isRwx && block.endEip > block.startEip && block.endEip <= mem.u8.length) {
+				block.codeSnapshot = mem.u8.slice(block.startEip, block.endEip);
+			}
+		}
+
 		this.blocks.set(addr, block);
 		const fastSlot = (addr ^ (addr >>> 12)) & JS_FAST_TABLE_MASK;
 		this.fastBlocks[fastSlot] = block;
@@ -4397,6 +4420,27 @@ export class X86HleJit {
 						break;
 					}
 					this.compileQueue.delete(eip);
+					block = this.compileBlock(mem, eip);
+					if (!block) break;
+				}
+			}
+
+			if (block.codeSnapshot !== undefined) {
+				const snap = block.codeSnapshot;
+				const u8 = mem.u8;
+				const base = block.startEip;
+				let stale = base + snap.length > u8.length;
+				if (!stale) {
+					for (let i = 0; i < snap.length; i++) {
+						if (u8[base + i] !== snap[i]) {
+							stale = true;
+							break;
+						}
+					}
+				}
+				if (stale) {
+					this.invalidateRange(base, snap.length);
+					curBlock = null;
 					block = this.compileBlock(mem, eip);
 					if (!block) break;
 				}
