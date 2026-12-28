@@ -24,6 +24,7 @@ import type { HwndDomBridge, HwndDomBridgeLike } from './hwndDomBridge';
 import { X86Cpu } from './cpu';
 import type { X64HleCpu } from './x64Hle';
 import { haltWithCxxFault, haltWithSehFault, isInformationalException } from './guestException';
+import { virtualUnwindFrameX64 } from './coverageX64Unwind';
 import {
 	BLACK_PEN,
 	BF_RECT,
@@ -28993,24 +28994,35 @@ export class Win32HleSubsystem {
 		faultRip: number,
 		info0 = 0n,
 		numberParameters = 1,
+		info1 = 0n,
 	): Promise<boolean> {
 		if (this.dispatchingBreakpoint64) return false;
-		if (this.vectoredExceptionHandlers.length === 0 && this.unhandledExceptionFilter === 0) {
-			return false;
-		}
 		const origRspBig = x64.rsp;
 		const origRsp = Number(origRspBig & 0xffff_ffffn) >>> 0;
-		const scratchTop = origRsp > 0x2000 ? ((origRsp - 0x600) & ~0xf) >>> 0 : 0;
-		if (scratchTop === 0 || scratchTop + 0x580 > this.mem.byteLength) {
-			return false;
+		const blockSize = 0xaa0;
+		const stackScratch = origRsp > 0x2000 ? ((origRsp - 0xc00) & ~0xf) >>> 0 : 0;
+		let scratchTop = stackScratch;
+		let heapAllocated = false;
+		if (scratchTop === 0 || scratchTop + blockSize > this.mem.byteLength) {
+			scratchTop = this.mem.heapAlloc(blockSize, true);
+			if (scratchTop === 0) return false;
+			heapAllocated = true;
+		} else {
+			this.mem.zero(scratchTop, blockSize);
 		}
 
-		// Layout: EXCEPTION_RECORD (0x98, padded to 0xa0), 16-byte aligned AMD64 CONTEXT (0x4d0),
-		// EXCEPTION_POINTERS (0x10). Total = 0x580 bytes.
+		// Layout:
+		//   EXCEPTION_RECORD (0x98, padded to 0xa0)
+		//   pContext         (16-byte aligned AMD64 CONTEXT, 0x4d0)
+		//   pExceptPtrs      (EXCEPTION_POINTERS, 0x10)
+		//   pWalkContext     (AMD64 CONTEXT copy for .pdata SEH walk, 0x4d0)
+		//   pDispCtx         (DISPATCHER_CONTEXT, 0x50)
+		// Total = 0xaa0 bytes.
 		const pExceptRec = scratchTop;
 		const pContext = (scratchTop + 0xa0) >>> 0;
 		const pExceptPtrs = (pContext + 0x4d0) >>> 0;
-		this.mem.zero(scratchTop, 0x580);
+		const pWalkContext = (pExceptPtrs + 0x10) >>> 0;
+		const pDispCtx = (pWalkContext + 0x4d0) >>> 0;
 
 		const site = faultRip >>> 0;
 		this.mem.writeU32(pExceptRec + 0x00, exceptionCode >>> 0);
@@ -29020,10 +29032,14 @@ export class Win32HleSubsystem {
 		if (nParams > 0) {
 			this.mem.writeU64(pExceptRec + 0x20, info0 & 0xffff_ffff_ffff_ffffn);
 		}
+		if (nParams > 1) {
+			this.mem.writeU64(pExceptRec + 0x28, info1 & 0xffff_ffff_ffff_ffffn);
+		}
 
 		// AMD64 CONTEXT (CONTEXT_FULL = 0x0010000b)
+		const curCs = typeof x64.engine?.cs === 'number' ? x64.engine.cs & 0xffff : 0x33;
 		this.mem.writeU32(pContext + 0x30, 0x0010_000b);
-		this.mem.writeU16(pContext + 0x38, 0x33); // SegCs
+		this.mem.writeU16(pContext + 0x38, curCs); // SegCs
 		this.mem.writeU16(pContext + 0x3a, 0x2b); // SegDs
 		this.mem.writeU16(pContext + 0x3c, 0x2b); // SegEs
 		this.mem.writeU16(pContext + 0x3e, 0x53); // SegFs
@@ -29069,6 +29085,9 @@ export class Win32HleSubsystem {
 			x64.r14 = this.mem.readU64(pContext + 0xe8);
 			x64.r15 = this.mem.readU64(pContext + 0xf0);
 			x64.rip = this.mem.readU64(pContext + 0xf8);
+			if (typeof x64.engine?.cs === 'number') {
+				x64.engine.cs = this.mem.readU16(pContext + 0x38) & 0xffff;
+			}
 			const newEflags = BigInt(this.mem.readU32(pContext + 0x44) >>> 0);
 			x64.rflags = (x64.rflags & ~0xffff_ffffn) | newEflags;
 		};
@@ -29081,28 +29100,95 @@ export class Win32HleSubsystem {
 			}
 		};
 
-		const handlers: number[] = this.vectoredExceptionHandlers.map((e) => e.handler);
-		if (this.unhandledExceptionFilter !== 0) {
-			handlers.push(this.unhandledExceptionFilter);
-		}
-
 		this.dispatchingBreakpoint64 = true;
+		let restoredContext = false;
 		try {
-			for (const handler of handlers) {
+			// Exception handlers in a 64-bit process always execute in 64-bit long mode
+			// (CS=0x33); ContextRecord->SegCs retains the faulting CS (e.g. 0x23).
+			if (typeof x64.engine?.cs === 'number') {
+				x64.engine.cs = 0x33;
+			}
+			// 1. Vectored exception handlers (VEH)
+			for (const entry of this.vectoredExceptionHandlers) {
+				const handler = entry.handler;
 				if (handler === 0 || handler < 0x1000 || handler + 4 > this.mem.byteLength) continue;
 				x64.rsp = BigInt(scratchTop);
 				const disp = await x64.callGuestX64Async(handler, [pExceptPtrs], onHle, 200_000);
 				if ((disp | 0) === -1) {
 					// EXCEPTION_CONTINUE_EXECUTION
 					restoreContext();
+					restoredContext = true;
 					return true;
+				}
+			}
+
+			// 2. Frame-based SEH handlers from .pdata / UNWIND_INFO (UNW_FLAG_EHANDLER)
+			for (let i = 0; i < 0x4d0; i += 4) {
+				this.mem.writeU32(pWalkContext + i, this.mem.readU32(pContext + i));
+			}
+			const gs = Number((x64.gsBase ?? 0n) & 0xffff_ffffn) >>> 0;
+			const stackHigh = gs !== 0 && this.mem.isMapped(gs + 8, 8) ? this.mem.readU64(gs + 8) : 0xffff_ffffn;
+			const stackLow = gs !== 0 && this.mem.isMapped(gs + 0x10, 8) ? this.mem.readU64(gs + 0x10) : 0n;
+			for (let depth = 0; depth < 64; depth++) {
+				const pc = Number(this.mem.readU64(pWalkContext + 0xf8) & 0xffff_ffffn) >>> 0;
+				if (pc === 0 || pc >= this.mem.byteLength) break;
+				const { fn, frame, handler, handlerData } = virtualUnwindFrameX64(this.mem, pWalkContext, pc);
+				if (frame === 0n || (frame & 7n) !== 0n || frame < stackLow || frame > stackHigh) break;
+				if (handler !== 0 && handler >= 0x1000 && handler + 4 <= this.mem.byteLength) {
+					this.mem.writeU64(pDispCtx + 0x00, BigInt(pc));
+					this.mem.writeU64(pDispCtx + 0x08, BigInt(fn ? fn.base : 0));
+					this.mem.writeU64(pDispCtx + 0x10, BigInt(fn ? fn.entry : 0));
+					this.mem.writeU64(pDispCtx + 0x18, frame);
+					this.mem.writeU64(pDispCtx + 0x20, 0n);
+					this.mem.writeU64(pDispCtx + 0x28, BigInt(pWalkContext));
+					this.mem.writeU64(pDispCtx + 0x30, BigInt(handler));
+					this.mem.writeU64(pDispCtx + 0x38, BigInt(handlerData));
+					this.mem.writeU64(pDispCtx + 0x40, 0n);
+					this.mem.writeU32(pDispCtx + 0x48, 0);
+					x64.rsp = BigInt(scratchTop);
+					const disp = await x64.callGuestX64Async(
+						handler,
+						[pExceptRec, frame, pContext, pDispCtx],
+						onHle,
+						200_000,
+					);
+					if (disp === 0) {
+						// ExceptionContinueExecution
+						restoreContext();
+						restoredContext = true;
+						return true;
+					}
+					if (disp !== 1) {
+						// Not ExceptionContinueSearch
+						break;
+					}
+				}
+			}
+
+			// 3. Unhandled exception filter (UEF)
+			if (this.unhandledExceptionFilter !== 0) {
+				const handler = this.unhandledExceptionFilter;
+				if (handler >= 0x1000 && handler + 4 <= this.mem.byteLength) {
+					x64.rsp = BigInt(scratchTop);
+					const disp = await x64.callGuestX64Async(handler, [pExceptPtrs], onHle, 200_000);
+					if ((disp | 0) === -1) {
+						restoreContext();
+						restoredContext = true;
+						return true;
+					}
 				}
 			}
 			return false;
 		} finally {
 			this.dispatchingBreakpoint64 = false;
+			if (!restoredContext && typeof x64.engine?.cs === 'number') {
+				x64.engine.cs = curCs;
+			}
 			if (x64.rsp === BigInt(scratchTop)) {
 				x64.rsp = origRspBig;
+			}
+			if (heapAllocated) {
+				this.mem.heapFree(scratchTop);
 			}
 		}
 	}

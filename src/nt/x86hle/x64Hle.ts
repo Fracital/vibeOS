@@ -525,6 +525,7 @@ export class X64HleCpu {
 		args: readonly (number | bigint)[],
 		onHleThunk?: (thunkAddr: number) => Promise<void> | void,
 		maxSteps = 5_000_000,
+		onFault?: (err: X64Fault) => Promise<boolean> | boolean,
 	): Promise<number> {
 		const savedRip = this.engine.rip;
 		const savedRsp = this.engine.getReg64(REG_RSP);
@@ -583,7 +584,16 @@ export class X64HleCpu {
 					continue;
 				}
 			}
-			const res = this.step();
+			let res;
+			try {
+				res = this.step();
+			} catch (err) {
+				if (err instanceof X64Fault && onFault && (await onFault(err))) {
+					i++;
+					continue;
+				}
+				throw err;
+			}
 			i++;
 			if (res.kind === 'hle') {
 				if (onHleThunk) {

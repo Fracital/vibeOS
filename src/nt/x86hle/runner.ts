@@ -1627,12 +1627,18 @@ export class X86HleKernel {
 		};
 		const dispatchX64Fault = async (err: X64Fault): Promise<boolean> => {
 			const faultRip = Number(activeX64.rip & 0xffff_ffffn) >>> 0;
+			const isPf = err.vector === 14 && err.cr2 !== undefined;
+			const info0 = isPf
+				? ((err.errorCode ?? 0) & 0x10 ? 8n : (err.errorCode ?? 0) & 0x02 ? 1n : 0n)
+				: (err.cr2 ?? 0n);
+			const info1 = isPf ? (err.cr2 ?? 0n) : 0n;
 			return this.win32.dispatchException64(
 				activeX64,
 				classifyX64FaultStatus(this.mem, err.vector, err.errorCode, faultRip),
 				faultRip,
-				err.cr2 ?? 0n,
+				info0,
 				err.cr2 !== undefined ? 2 : 1,
+				info1,
 			);
 		};
 		try {
@@ -1641,15 +1647,9 @@ export class X86HleKernel {
 				[hModule, DLL_PROCESS_ATTACH, 0],
 				onHle,
 				40_000_000,
+				dispatchX64Fault,
 			);
 		} catch (err) {
-			if (err instanceof X64Fault) {
-				if (await dispatchX64Fault(err)) {
-					activeX64.rip = savedRip;
-					activeX64.rsp = savedRsp;
-					return;
-				}
-			}
 			activeX64.rip = savedRip;
 			activeX64.rsp = savedRsp;
 			throw err;
@@ -2451,7 +2451,12 @@ export class X86HleKernel {
 					if (err instanceof X64Fault) {
 						const faultRip = Number(x64.rip & 0xffff_ffffn) >>> 0;
 						const status = classifyX64FaultStatus(this.mem, err.vector, err.errorCode, faultRip);
-						if (await this.win32.dispatchException64(x64, status, faultRip, err.cr2 ?? 0n, err.cr2 !== undefined ? 2 : 1)) {
+						const isPf = err.vector === 14 && err.cr2 !== undefined;
+						const info0 = isPf
+							? ((err.errorCode ?? 0) & 0x10 ? 8n : (err.errorCode ?? 0) & 0x02 ? 1n : 0n)
+							: (err.cr2 ?? 0n);
+						const info1 = isPf ? (err.cr2 ?? 0n) : 0n;
+						if (await this.win32.dispatchException64(x64, status, faultRip, info0, err.cr2 !== undefined ? 2 : 1, info1)) {
 							continue;
 						}
 						x64.halted = true;
@@ -2719,7 +2724,12 @@ export class X86HleKernel {
 						if (err instanceof X64Fault) {
 							const faultRip = Number(x64.rip & 0xffff_ffffn) >>> 0;
 							const status = classifyX64FaultStatus(this.mem, err.vector, err.errorCode, faultRip);
-							if (await this.win32.dispatchException64(x64, status, faultRip, err.cr2 ?? 0n, err.cr2 !== undefined ? 2 : 1)) {
+							const isPf = err.vector === 14 && err.cr2 !== undefined;
+							const info0 = isPf
+								? ((err.errorCode ?? 0) & 0x10 ? 8n : (err.errorCode ?? 0) & 0x02 ? 1n : 0n)
+								: (err.cr2 ?? 0n);
+							const info1 = isPf ? (err.cr2 ?? 0n) : 0n;
+							if (await this.win32.dispatchException64(x64, status, faultRip, info0, err.cr2 !== undefined ? 2 : 1, info1)) {
 								continue;
 							}
 							x64.halted = true;

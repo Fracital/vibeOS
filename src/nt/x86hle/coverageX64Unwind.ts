@@ -359,6 +359,41 @@ class Unwinder {
 	}
 }
 
+export interface VirtualUnwindResult {
+	fn: FunctionEntry | null;
+	frame: bigint;
+	handler: number;
+	handlerData: number;
+}
+
+/**
+ * Unwinds one AMD64 stack frame from the CONTEXT record at `ctx` using the
+ * loaded image's `.pdata` / `UNWIND_INFO` table (or a leaf frame pop when no
+ * RUNTIME_FUNCTION covers `pc`). Used by `Win32HleSubsystem.dispatchException64`
+ * to dispatch x64 SEH handlers.
+ */
+export function virtualUnwindFrameX64(
+	mem: GuestMemory,
+	ctx: number,
+	pc: number,
+	handlerType = UNW_FLAG_EHANDLER,
+): VirtualUnwindResult {
+	const fn = lookupFunctionEntry(mem, pc);
+	const u = new Unwinder(mem, ctx, 0);
+	const sp = lo32(u.rsp);
+	if (fn) {
+		const r = u.unwind(handlerType, fn, pc);
+		return { fn, frame: r.frame, handler: r.handler, handlerData: r.handlerData };
+	}
+	if (!mem.isMapped(sp, 8)) {
+		return { fn: null, frame: 0n, handler: 0, handlerData: 0 };
+	}
+	const frame = u.rsp;
+	u.rip = mem.readU64(sp);
+	u.rsp += 8n;
+	return { fn: null, frame, handler: 0, handlerData: 0 };
+}
+
 // ---------------------------------------------------------------------------
 // exports
 

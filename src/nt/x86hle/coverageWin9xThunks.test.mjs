@@ -205,3 +205,61 @@ test('RtlCaptureContext records the caller frame on x86', async () => {
 	assert.equal(mem.readU32(ctx + 0xa4), 0x4242);
 	assert.equal(mem.readU32(ctx + 0xb8), 0xdead_beef);
 });
+
+test('dispatchException64 walks .pdata SEH handlers and preserves/restores SegCs', async () => {
+	const { mem, win32 } = await createSubsystem();
+	const cpu = new X64HleCpu(mem);
+	const base = 0x0070_0000;
+	buildImage(mem, base);
+	// Handler at base + 0x1080:
+	//   checks ExceptionCode == 0xc0000005, ExceptionInformation[0] == 8,
+	//   ExceptionInformation[1] == 0x0b140000, ContextRecord->SegCs == 0x23,
+	//   sets ContextRecord->Rip = R10, ContextRecord->SegCs = 0x33,
+	//   returns 0 (ExceptionContinueExecution); otherwise returns 1.
+	const resumeAddr = (base + 0x10c0) >>> 0;
+	mem.writeBytes(base + 0x1080, new Uint8Array([
+		// cmp dword ptr [rcx], 0xc0000005; jne fail
+		0x81, 0x39, 0x05, 0x00, 0x00, 0xc0,
+		0x75, 0x30,
+		// cmp qword ptr [rcx+0x20], 8; jne fail
+		0x48, 0x83, 0x79, 0x20, 0x08,
+		0x75, 0x29,
+		// cmp dword ptr [rcx+0x28], 0x00600000; jne fail
+		0x81, 0x79, 0x28, 0x00, 0x00, 0x60, 0x00,
+		0x75, 0x20,
+		// cmp word ptr [r8+0x38], 0x23; jne fail
+		0x66, 0x41, 0x83, 0x78, 0x38, 0x23,
+		0x75, 0x18,
+		// mov rdx, [r8+0xc8] (R10); mov [r8+0xf8], rdx (Rip)
+		0x49, 0x8b, 0x90, 0xc8, 0x00, 0x00, 0x00,
+		0x49, 0x89, 0x90, 0xf8, 0x00, 0x00, 0x00,
+		// mov word ptr [r8+0x38], 0x33
+		0x66, 0x41, 0xc7, 0x40, 0x38, 0x33, 0x00,
+		// xor eax, eax; ret
+		0x31, 0xc0, 0xc3,
+		// fail: mov eax, 1; ret
+		0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3,
+	]));
+	// Resume target returns 0x5a.
+	mem.writeBytes(resumeAddr, new Uint8Array([0xb8, 0x5a, 0x00, 0x00, 0x00, 0xc3]));
+
+	// Set up stack inside TEB64 [StackLimit..StackBase] with return address inside base+0x1050 (covered by RF)
+	const stack = mem.heapAlloc(0x4000, true);
+	const S = (stack + 0x2000) >>> 0;
+	const gs = Number((cpu.gsBase ?? 0n) & 0xffff_ffffn) >>> 0;
+	if (gs !== 0) {
+		mem.writeU64(gs + 0x08, BigInt(stack + 0x4000));
+		mem.writeU64(gs + 0x10, BigInt(stack));
+	}
+	mem.writeU64(S + 0x28, BigInt(base + 0x1050)); // caller frame inside RF
+	mem.writeU64(S - 8, BigInt(base + 0x1050)); // leaf return address on top of RSP
+
+	cpu.rsp = BigInt(S - 8);
+	cpu.r10 = BigInt(resumeAddr);
+	cpu.engine.cs = 0x23;
+	cpu.rip = 0x0060_0000n;
+	const handled = await win32.dispatchException64(cpu, 0xc000_0005, 0x0060_0000, 8n, 2, 0x0060_0000n);
+	assert.equal(handled, true);
+	assert.equal(cpu.rip, BigInt(resumeAddr));
+	assert.equal(cpu.engine.cs, 0x33);
+});
