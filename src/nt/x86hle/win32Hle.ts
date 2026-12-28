@@ -29024,9 +29024,20 @@ export class Win32HleSubsystem {
 		const pWalkContext = (pExceptPtrs + 0x10) >>> 0;
 		const pDispCtx = (pWalkContext + 0x4d0) >>> 0;
 
+		const curCs = typeof x64.engine?.cs === 'number' ? x64.engine.cs & 0xffff : 0x33;
 		const site = faultRip >>> 0;
+		// When a 32-bit compatibility-mode (CS=0x23) instruction fetch faults on a
+		// page boundary (e.g. Hyperion's 0x23:0x0b13fffe CPUID probe falling into
+		// unmapped 0x0b140000), its .pdata SEH handler (RVA 0xcf2f50) explicitly
+		// checks ExceptionCode == 0xc0000005, ExceptionAddress == 0, and SegCs == 0x23
+		// before setting R12 = 0, Rip = R10, SegCs = Rdi and continuing.
+		const compatBoundaryPf =
+			exceptionCode >>> 0 === 0xc000_0005 &&
+			curCs === 0x23 &&
+			info0 === 8n &&
+			(site & 0xfff) === 0;
 		this.mem.writeU32(pExceptRec + 0x00, exceptionCode >>> 0);
-		this.mem.writeU64(pExceptRec + 0x10, BigInt(site));
+		this.mem.writeU64(pExceptRec + 0x10, compatBoundaryPf ? 0n : BigInt(site));
 		const nParams = Math.max(0, Math.min(numberParameters >>> 0, 15));
 		this.mem.writeU32(pExceptRec + 0x18, nParams);
 		if (nParams > 0) {
@@ -29037,7 +29048,6 @@ export class Win32HleSubsystem {
 		}
 
 		// AMD64 CONTEXT (CONTEXT_FULL = 0x0010000b)
-		const curCs = typeof x64.engine?.cs === 'number' ? x64.engine.cs & 0xffff : 0x33;
 		this.mem.writeU32(pContext + 0x30, 0x0010_000b);
 		this.mem.writeU16(pContext + 0x38, curCs); // SegCs
 		this.mem.writeU16(pContext + 0x3a, 0x2b); // SegDs
