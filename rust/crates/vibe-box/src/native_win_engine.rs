@@ -263,7 +263,6 @@ fn native_app_to_recomp_id(app: NativeAppKind, edition: WindowsEdition) -> Optio
         {
             Some(RecompAppId::Settings)
         }
-        NativeAppKind::DevCpp => Some(RecompAppId::DevCpp),
         NativeAppKind::Recomp(rid) => Some(rid),
         _ => None,
     }
@@ -327,24 +326,6 @@ fn recomp_id_title(rid: RecompAppId) -> &'static str {
         RecompAppId::FirewallCpl => "Windows Firewall",
         RecompAppId::WinFile => "File Manager",
         RecompAppId::ProgMan => "Program Manager",
-        RecompAppId::NotepadPlusPlus => "Notepad++",
-        RecompAppId::DevCpp => "Dev-C++",
-        RecompAppId::IdaFree => "IDA Freeware",
-        RecompAppId::WinRar => "WinRAR",
-        RecompAppId::Everything => "Everything",
-        RecompAppId::Foxit => "Foxit Reader",
-        RecompAppId::Audacity => "Audacity",
-        RecompAppId::Blender => "Blender",
-        RecompAppId::Inkscape => "Inkscape",
-        RecompAppId::CaveStory => "Cave Story (Doukutsu Monogatari)",
-        RecompAppId::MilkyTracker => "MilkyTracker",
-        RecompAppId::Freeciv => "Freeciv",
-        RecompAppId::Fasm => "flat assembler",
-        RecompAppId::HyperTrm => "HyperTerminal",
-        RecompAppId::MovieMaker => "Windows Movie Maker",
-        RecompAppId::OutlookExpress => "Outlook Express",
-        RecompAppId::Wmp => "Windows Media Player",
-        RecompAppId::PhotoViewer => "Windows Photo Viewer",
     }
 }
 
@@ -386,24 +367,6 @@ fn recomp_id_exe_name(rid: RecompAppId) -> &'static str {
         RecompAppId::FirewallCpl => "firewall.cpl",
         RecompAppId::WinFile => "winfile.exe",
         RecompAppId::ProgMan => "progman.exe",
-        RecompAppId::NotepadPlusPlus => "notepad++.exe",
-        RecompAppId::DevCpp => "devcpp.exe",
-        RecompAppId::IdaFree => "idag.exe",
-        RecompAppId::WinRar => "WinRAR.exe",
-        RecompAppId::Everything => "Everything.exe",
-        RecompAppId::Foxit => "Foxit Reader.exe",
-        RecompAppId::Audacity => "audacity.exe",
-        RecompAppId::Blender => "Blender.exe",
-        RecompAppId::Inkscape => "inkscape.exe",
-        RecompAppId::CaveStory => "Doukutsu.exe",
-        RecompAppId::MilkyTracker => "MilkyTracker.exe",
-        RecompAppId::Freeciv => "civclient.exe",
-        RecompAppId::Fasm => "FASMW.EXE",
-        RecompAppId::HyperTrm => "hypertrm.exe",
-        RecompAppId::MovieMaker => "moviemk.exe",
-        RecompAppId::OutlookExpress => "msimn.exe",
-        RecompAppId::Wmp => "wmplayer.exe",
-        RecompAppId::PhotoViewer => "PhotoViewer.dll",
     }
 }
 
@@ -5347,11 +5310,6 @@ impl NativeWinEngine {
                 label: "Internet",
                 subtitle: "Internet Explorer",
                 app: NativeAppKind::InternetExplorer,
-            });
-            start_items.push(StartMenuItem {
-                label: "E-mail",
-                subtitle: "Outlook Express",
-                app: NativeAppKind::Recomp(RecompAppId::OutlookExpress),
             });
         }
         start_items.extend([
@@ -10378,7 +10336,6 @@ impl NativeWinEngine {
                 out.push((DwmRect::new(menu.x, menu.bottom() - 40, 48, 36), PopupMenuAction::OpenApp(NativeAppKind::TurnOffComputer)));
                 // Group 1: Life at a glance
                 let tx = menu.x + 276;
-                out.push((DwmRect::new(tx, menu.y + 40, 228, 96), PopupMenuAction::OpenApp(NativeAppKind::Recomp(RecompAppId::OutlookExpress))));
                 out.push((DwmRect::new(tx + 234, menu.y + 40, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::DisplaySettings)));
                 out.push((DwmRect::new(tx, menu.y + 142, 110, 96), PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer)));
                 out.push((DwmRect::new(tx + 116, menu.y + 142, 112, 96), PopupMenuAction::OpenExplorerAt(ExplorerLocation::Pictures)));
@@ -10395,7 +10352,6 @@ impl NativeWinEngine {
                 // Extra Pinned slots beyond self.start_items to fill the 6x3 (18-slot) Win 11 Pinned grid.
                 let extra_pinned: &[PopupMenuAction] = &[
                     PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer),
-                    PopupMenuAction::OpenApp(NativeAppKind::Recomp(RecompAppId::OutlookExpress)),
                     PopupMenuAction::OpenApp(NativeAppKind::DisplaySettings),
                     PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer),
                     PopupMenuAction::OpenExplorerAt(ExplorerLocation::Pictures),
@@ -10909,7 +10865,6 @@ impl NativeWinEngine {
             RecompAppId::EventVwr => NativeAppKind::EventVwr,
             RecompAppId::ProgMan => NativeAppKind::ProgramManager,
             RecompAppId::WinVer => NativeAppKind::AboutWindows,
-            RecompAppId::DevCpp => NativeAppKind::DevCpp,
             other => NativeAppKind::Recomp(other),
         };
         let wid = self.open_app(kind);
@@ -12175,10 +12130,7 @@ impl NativeWinEngine {
                         PopupMenuItem::sep(),
                         PopupMenuItem::disabled("Internet & Development", ""),
                         PopupMenuItem::item("Internet Explorer", "", PopupMenuAction::OpenApp(NativeAppKind::InternetExplorer)),
-                        PopupMenuItem::item("Outlook Express", "", PopupMenuAction::OpenApp(NativeAppKind::Recomp(RecompAppId::OutlookExpress))),
                         PopupMenuItem::item("Dev-C++", "", PopupMenuAction::OpenApp(NativeAppKind::DevCpp)),
-                        PopupMenuItem::item("Notepad++", "", PopupMenuAction::OpenApp(NativeAppKind::Recomp(RecompAppId::NotepadPlusPlus))),
-                        PopupMenuItem::item("IDA Freeware", "", PopupMenuAction::OpenApp(NativeAppKind::Recomp(RecompAppId::IdaFree))),
                         PopupMenuItem::sep(),
                         PopupMenuItem::disabled("Windows Accessories", ""),
                         PopupMenuItem::item("Character Map", "", PopupMenuAction::OpenApp(NativeAppKind::CharMap)),
@@ -18271,11 +18223,6 @@ impl NativeWinEngine {
                 .icon_notepad
                 .as_ref()
                 .or(self.assets.icon_cmd.as_ref()),
-            NativeAppKind::Recomp(RecompAppId::OutlookExpress) => self
-                .assets
-                .icon_mail
-                .as_ref()
-                .or(self.assets.icon_browser.as_ref()),
             NativeAppKind::Recomp(_) | NativeAppKind::CatalogHost(_) => self
                 .assets
                 .icon_computer
@@ -18326,9 +18273,6 @@ impl NativeWinEngine {
                 self.assets.icon_16(&["computer", "information"])
             }
             NativeAppKind::DevCpp => self.assets.icon_16(&["devcpp", "notepad", "cmd"]),
-            NativeAppKind::Recomp(RecompAppId::OutlookExpress) => {
-                self.assets.icon_16(&["outlook-express", "msimn", "mail"])
-            }
             NativeAppKind::Recomp(_) | NativeAppKind::CatalogHost(_) => {
                 self.assets.icon_16(&["computer", "cmd", "notepad"])
             }
@@ -39504,10 +39448,6 @@ mod tests {
         assert_eq!(
             recomp_app_id_for(NativeAppKind::DisplaySettings, WindowsEdition::Win11),
             Some(RecompAppId::Settings)
-        );
-        assert_eq!(
-            recomp_app_id_for(NativeAppKind::Recomp(RecompAppId::Audacity), WindowsEdition::WinXp),
-            Some(RecompAppId::Audacity)
         );
 
         // 2. Upload a real .exe RGBA32 surface to the focused window (calc_id) and verify lockstep rendering.

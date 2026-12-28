@@ -311,11 +311,11 @@ fn recomp_app_id_for(app: WasmAppKind, edition: WindowsEdition) -> Option<Recomp
 			| RecompAppletKind::Cursor
 			| RecompAppletKind::OpenCode
 			| RecompAppletKind::Vesktop
-			| RecompAppletKind::PrismLauncher => return None,
-			RecompAppletKind::NotepadPlusPlus => RecompAppId::NotepadPlusPlus,
-			RecompAppletKind::DevCpp => RecompAppId::DevCpp,
-			RecompAppletKind::Audacity => RecompAppId::Audacity,
-			RecompAppletKind::IdaFree => RecompAppId::IdaFree,
+			| RecompAppletKind::PrismLauncher
+			| RecompAppletKind::NotepadPlusPlus
+			| RecompAppletKind::DevCpp
+			| RecompAppletKind::Audacity
+			| RecompAppletKind::IdaFree => return None,
 		}),
 	}
 }

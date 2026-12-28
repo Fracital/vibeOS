@@ -3736,6 +3736,10 @@ impl Machine {
 		let mut ne2000 = Ne2000::default();
 		if meta["ne2000"].is_object() {
 			ne2000.import(&meta["ne2000"]);
+		} else if meta["nic"].is_object() && meta["nicModel"].as_str() != Some("e1000") {
+			// Legacy TypeScript VDS1 snapshots (win95.vds.br, win98.vds.br) save NE2000 state
+			// under `nic` (with `nicModel: "ne2k"`) instead of `ne2000`.
+			ne2000.import(&meta["nic"]);
 		}
 		let mut e1000 = E1000Nic::default();
 		if meta["e1000"].is_object() {
@@ -7557,6 +7561,47 @@ mod tests {
 		assert_eq!(m2.board.hw.e1000.io_base, 0xC800);
 		assert_eq!(m2.board.hw.ahci.mmio_base, 0xFEBC_0000);
 		assert_eq!(m2.board.hw.ne2000.pstart, 0x4C);
+	}
+
+	#[test]
+	fn legacy_nic_key_restores_ne2000_state() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+		let vds = m.save().expect("save vds");
+		let snap = snapshot::parse(&vds).expect("parse vds");
+		let mut meta = snap.meta.clone();
+		let obj = meta.as_object_mut().expect("meta object");
+		let mut nic = obj.remove("ne2000").expect("ne2000 key");
+		nic["cr"] = serde_json::json!(0x12);
+		nic["pstart"] = serde_json::json!(0x4C);
+		nic["pstop"] = serde_json::json!(0x80);
+		nic["bnry"] = serde_json::json!(0x4C);
+		nic["curr"] = serde_json::json!(0x4D);
+		nic["imr"] = serde_json::json!(0x1B);
+		nic["dcr"] = serde_json::json!(0x49);
+		nic["rcr"] = serde_json::json!(0x0C);
+		nic["irq"] = serde_json::json!(11);
+		obj.insert("nicModel".to_string(), serde_json::json!("ne2k"));
+		obj.insert("nic".to_string(), nic);
+		let legacy_vds = snapshot::serialize_ram(&meta, &m.board.hw.ram, &m.board.hw.svga.vram, &m.board.hw.vga.planes)
+			.expect("serialize legacy vds");
+		let m2 = Machine::restore(&legacy_vds, MachineConfig::default()).expect("restore legacy vds");
+		assert_eq!(m2.board.hw.ne2000.cr, 0x12);
+		assert_eq!(m2.board.hw.ne2000.pstart, 0x4C);
+		assert_eq!(m2.board.hw.ne2000.pstop, 0x80);
+		assert_eq!(m2.board.hw.ne2000.imr, 0x1B);
+		assert_eq!(m2.board.hw.ne2000.dcr, 0x49);
+		assert_eq!(m2.board.hw.ne2000.rcr, 0x0C);
+		assert_eq!(m2.board.hw.ne2000.irq, 11);
 	}
 
 	#[test]

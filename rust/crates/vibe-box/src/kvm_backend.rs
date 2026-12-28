@@ -1920,6 +1920,7 @@ mod tests {
 			has_vcpu_events: false,
 			has_adjust_clock: false,
 			has_xsave: false,
+			has_xcrs: false,
 			has_sync_regs: false,
 			has_hyperv: false,
 			has_hyperv_time: false,

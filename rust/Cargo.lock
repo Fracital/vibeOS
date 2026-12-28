@@ -2576,6 +2576,10 @@ name = "vibe-crypto-wasm"
 version = "0.1.0"
 
 [[package]]
+name = "vibe-cutemouse"
+version = "0.1.0"
+
+[[package]]
 name = "vibe-ddraw-wasm"
 version = "0.1.0"
 

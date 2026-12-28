@@ -511,20 +511,24 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 			shield.setPointerCapture?.(event.pointerId);
 			close();
 		});
-		for (const type of ['pointerup', 'click', 'auxclick', 'contextmenu', 'wheel'] as const) {
+		for (const type of ['pointerup', 'pointercancel', 'click', 'auxclick', 'contextmenu', 'wheel'] as const) {
 			shield.addEventListener(type, (event) => {
-				if (type === 'pointerup') {
-					pointerHandledClick = false;
+				if (type === 'pointerup' || type === 'pointercancel') {
+					cancelPendingHeadSwitch();
+					scheduleResetPointerHandledClick();
 					if (open) open.press = null;
+					delete shield.dataset.pressed;
 				}
 				event.preventDefault();
 				event.stopPropagation();
 			});
 		}
+		shield.addEventListener('pointerleave', cancelPendingHeadSwitch);
 		return shield;
 	};
 
 	const show = (index: number, press: { x: number; y: number } | null, keyboard: boolean): void => {
+		cancelPendingHeadSwitch();
 		const previous = open;
 		const mnemonics = keyboard || !!previous?.mnemonics;
 		if (previous) {
@@ -535,6 +539,7 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 		}
 		const { head, menu } = heads[index];
 		const { popup, items } = build(menu.rows(), mnemonics, false);
+		popup.style.visibility = 'hidden';
 		const shield = previous?.shield ?? makeShield();
 		const mountHost = getPopupMountHost();
 		if (!previous || shield.parentElement !== mountHost) mountHost.append(shield);
@@ -570,30 +575,53 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 		);
 		popup.style.left = `${left}px`;
 		popup.style.top = `${top}px`;
+		popup.style.visibility = '';
 		popup.focus({ preventScroll: true });
 		if (keyboard) step(1, true);
 	};
 
 	let pointerHandledClick = false;
+	let pointerClickResetTimer: ReturnType<typeof setTimeout> | null = null;
+	const scheduleResetPointerHandledClick = (): void => {
+		if (pointerClickResetTimer !== null) {
+			clearTimeout(pointerClickResetTimer);
+		}
+		pointerClickResetTimer = setTimeout(() => {
+			pointerClickResetTimer = null;
+			pointerHandledClick = false;
+		}, 0);
+	};
 	bar.addEventListener('pointerdown', (event) => {
 		if (event.button !== 0) return;
 		const index = heads.findIndex(({ head }) => head.contains(event.target as Node));
 		if (index < 0) return;
+		if (pointerClickResetTimer !== null) {
+			clearTimeout(pointerClickResetTimer);
+			pointerClickResetTimer = null;
+		}
 		pointerHandledClick = true;
-		setTimeout(() => {
-			pointerHandledClick = false;
-		}, 0);
 		event.preventDefault();
 		event.stopPropagation();
 		if (open?.index === index) close();
 		else show(index, { x: event.clientX, y: event.clientY }, false);
 	});
+	bar.addEventListener('pointerup', () => {
+		if (pointerHandledClick) scheduleResetPointerHandledClick();
+	});
+	bar.addEventListener('pointercancel', () => {
+		if (pointerHandledClick) scheduleResetPointerHandledClick();
+	});
+	bar.addEventListener('dragstart', (event) => event.preventDefault());
 	bar.addEventListener('click', (event) => {
 		const index = heads.findIndex(({ head }) => head.contains(event.target as Node));
 		if (index < 0) return;
 		event.preventDefault();
 		event.stopPropagation();
 		if (pointerHandledClick) {
+			if (pointerClickResetTimer !== null) {
+				clearTimeout(pointerClickResetTimer);
+				pointerClickResetTimer = null;
+			}
 			pointerHandledClick = false;
 			return;
 		}
@@ -607,6 +635,10 @@ export function createVBoxMenubar(menus: VBoxMenuSpec[], options: VBoxMenubarOpt
 		isOpen: () => open !== null,
 		close,
 		dispose() {
+			if (pointerClickResetTimer !== null) {
+				clearTimeout(pointerClickResetTimer);
+				pointerClickResetTimer = null;
+			}
 			close();
 		},
 	};

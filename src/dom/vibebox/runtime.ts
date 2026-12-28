@@ -3093,7 +3093,12 @@ export function launchVmRuntime(
 					return;
 				}
 				applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 				if (maximizedChanged && autoResizeGuest && !scaledMode && !seamlessMode) {
@@ -3120,7 +3125,12 @@ export function launchVmRuntime(
 				const winEl = windowHandle.element;
 				if (syncingNativeWinViewport || isWindowInteractivelyMovingOrResizing(winEl)) {
 					applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 					return;
@@ -3128,7 +3138,12 @@ export function launchVmRuntime(
 				if (isAuto) {
 					if (windowHandle.isMaximized() || userResizedWindow) {
 						applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 						return;
@@ -3326,7 +3341,12 @@ export function launchVmRuntime(
 				adjustingWindowSize = true;
 				windowHandle.setBounds(nextLeft, nextTop, nextW, nextH);
 				applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 				if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
@@ -3337,7 +3357,12 @@ export function launchVmRuntime(
 						lastObservedVpW = viewport.clientWidth;
 						lastObservedVpH = viewport.clientHeight;
 						applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 					}
@@ -3384,7 +3409,12 @@ export function launchVmRuntime(
 						scheduleGuestResizeHint(vpW, vpH, true);
 					}
 				});
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 			};
@@ -3568,7 +3598,12 @@ export function launchVmRuntime(
 			const onSeamlessHostResize = (): void => {
 				if (!seamlessMode || closed) return;
 				applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 				syncSeamlessCanvasRect();
@@ -3809,7 +3844,7 @@ export function launchVmRuntime(
 
 			const applySeamlessHitTestAtClientPoint = (clientX: number, clientY: number): void => {
 				if (!seamlessMode || closed) return;
-				if (childDialogs.hasOpen() || miniMenubar?.isOpen()) {
+				if (childDialogs.hasOpen() || runtimeMenubar?.isOpen() || miniMenubar?.isOpen()) {
 					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
 					return;
 				}
@@ -3924,7 +3959,12 @@ export function launchVmRuntime(
 					lastSeamlessResizeH = 0;
 					requestSeamlessHostDisplaySize();
 					applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 					syncSeamlessCanvasRect();
@@ -4039,7 +4079,12 @@ export function launchVmRuntime(
 						savedSeamlessGeometry = null;
 					}
 					applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 				}
@@ -4166,7 +4211,12 @@ export function launchVmRuntime(
 			const applyScaledMode = (enable: boolean): void => {
 				scaledMode = enable;
 				applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 				showStatus(
@@ -4200,7 +4250,12 @@ export function launchVmRuntime(
 				autoResizeGuest = !autoResizeGuest;
 				if (!autoResizeGuest) scaledMode = false;
 				applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 				showStatus(autoResizeGuest ? 'Auto-resize guest display enabled' : 'Auto-resize guest display disabled');
@@ -4211,7 +4266,12 @@ export function launchVmRuntime(
 					scaledMode = false;
 					autoResizeGuest = true;
 					applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 					showStatus('Virtual Screen 1: Auto-fit');
@@ -4220,7 +4280,12 @@ export function launchVmRuntime(
 					autoResizeGuest = false;
 					scalePercent = pct;
 					applyDisplayScale();
-				if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {
+				if (
+					windowHandle.element.classList.contains('is-focused') &&
+					!childDialogs.hasOpen() &&
+					!runtimeMenubar?.isOpen() &&
+					!miniMenubar?.isOpen()
+				) {
 					focusVmDisplay();
 				}
 					showStatus(`Virtual Screen 1 scale: ${pct}%`);
@@ -6009,6 +6074,9 @@ export function launchVmRuntime(
 				label: `${cleanVmDisplayName(vm.name)} menu`,
 				className: 'vibebox-runtime-menubar',
 				resolveIconUrl: VBOX_ICON_URL,
+				onOpen: () => {
+					windowHandle.element.classList.remove('vibebox-seamless-pass-through');
+				},
 				onClose: restoreVmFocusAfterMenu,
 			});
 			runtimeMenubar = menubar;

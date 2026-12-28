@@ -415,3 +415,57 @@ test('vibeBox fullscreen mini-toolbar mounts dropdowns, shield, and submenus ins
 		env.restore();
 	}
 });
+
+test('vibeBox menubar drag-while-clicked does not flicker or toggle-close', async () => {
+	const env = installFakeDom({ width: 1280, height: 720 });
+	try {
+		const menubar = createVBoxMenubar(
+			[
+				{ label: '_File', rows: () => [{ label: '_Preferences...' }] },
+				{ label: '_Machine', rows: () => [{ label: '_Settings...' }] },
+				{ label: '_View', rows: () => [{ label: '_Fullscreen' }] },
+			],
+			{ label: 'VM menu', className: 'vibebox-runtime-menubar' }
+		);
+		env.body.appendChild(menubar.element);
+		const [fileHead, machineHead, viewHead] = menubar.element.children;
+		fileHead.setRect(0, 0, 44, 24);
+		machineHead.setRect(44, 0, 68, 24);
+		viewHead.setRect(112, 0, 48, 24);
+
+		// Press and hold on File across a tick; a trailing click on the head must not close it.
+		fileHead.dispatch('pointerdown', { clientX: 20, clientY: 12 });
+		assert.equal(menubar.isOpen(), true);
+		await new Promise((r) => setTimeout(r, 15));
+		fileHead.dispatch('click', { clientX: 20, clientY: 12 });
+		assert.equal(menubar.isOpen(), true, 'click after held pointerdown must not toggle-close');
+		assert.equal(fileHead.getAttribute('aria-expanded'), 'true');
+
+		const popup = env.body.children.find((c) => c.classList.contains('vo-gtk-menu'));
+		assert.ok(popup);
+		assert.equal(popup.style.visibility, '', 'popup visibility must be restored after positioning');
+
+		// Hover-drag onto Machine (arms 90ms timer), then immediately switch to View via pointerdown.
+		// The stale timer for Machine must be cancelled so the menu never snaps back.
+		const shield = env.body.children.find((c) => c.classList.contains('vo-gtk-menubar-grab'));
+		assert.ok(shield);
+		shield.dispatch('pointermove', { clientX: 70, clientY: 12 });
+		shield.dispatch('pointerdown', { clientX: 130, clientY: 12 });
+		assert.equal(viewHead.getAttribute('aria-expanded'), 'true');
+		await new Promise((r) => setTimeout(r, 120));
+		assert.equal(viewHead.getAttribute('aria-expanded'), 'true', 'stale pending head switch must not revert to Machine');
+		assert.equal(machineHead.getAttribute('aria-expanded'), 'false');
+
+		// Release pointer on shield, wait a tick, then close via Escape and confirm standalone click reopens.
+		shield.dispatch('pointerup', { clientX: 130, clientY: 12 });
+		await new Promise((r) => setTimeout(r, 10));
+		env.window.dispatchKeydown('Escape');
+		assert.equal(menubar.isOpen(), false);
+		fileHead.dispatch('click', { clientX: 20, clientY: 12 });
+		assert.equal(menubar.isOpen(), true, 'standalone click after pointerup must open the menu');
+
+		menubar.dispose();
+	} finally {
+		env.restore();
+	}
+});

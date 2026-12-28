@@ -213,6 +213,18 @@ struct KeyRecord {
 #[derive(Clone, Copy)]
 struct Module {
 	base: u32,
+	os_major: u16,
+	os_minor: u16,
+	subsys_major: u16,
+	subsys_minor: u16,
+}
+
+impl Module {
+	/// True for Windows Vista / 7 / 8.x / 10 / 11 (NT 6.0+), where XP-era SURFOBJ and
+	/// Group::Gdi pool invariants do not match win32k.sys.
+	fn is_nt6_or_later(&self) -> bool {
+		self.os_major >= 6 || self.subsys_major >= 6
+	}
 }
 
 enum Outcome {
@@ -412,6 +424,10 @@ impl Space<'_> {
 
 struct Pe {
 	size: u32,
+	os_major: u16,
+	os_minor: u16,
+	subsys_major: u16,
+	subsys_minor: u16,
 	exports: Vec<(String, u32)>,
 	/// (rva, size, characteristics)
 	sections: Vec<(u32, u32, u32)>,
@@ -436,6 +452,10 @@ fn parse_pe(sp: &Space, base: u32) -> Option<Pe> {
 	if sp.u16(opt)? != 0x10b || optsz < 100 {
 		return None;
 	}
+	let os_major = sp.u16(opt.checked_add(40)?)? as u16;
+	let os_minor = sp.u16(opt.checked_add(42)?)? as u16;
+	let subsys_major = sp.u16(opt.checked_add(48)?)? as u16;
+	let subsys_minor = sp.u16(opt.checked_add(50)?)? as u16;
 	let size = sp.u32(opt.checked_add(56)?)?;
 	let exp_rva = sp.u32(opt.checked_add(96)?)?;
 	let mut sections = Vec::new();
@@ -471,7 +491,7 @@ fn parse_pe(sp: &Space, base: u32) -> Option<Pe> {
 			}
 		}
 	}
-	Some(Pe { size, exports, sections, name })
+	Some(Pe { size, os_major, os_minor, subsys_major, subsys_minor, exports, sections, name })
 }
 
 fn paging_of(cpu: &Cpu, cr3: u64) -> Paging {
@@ -861,7 +881,24 @@ impl Win32kHle {
 				self.locate(cpu, &sp)
 			};
 			let Some(m) = m else { return false };
-			self.log.push(format!("win32k HLE: win32k.sys at 0x{:x}", m.base));
+			if m.is_nt6_or_later() {
+				// XP-era Group::Gdi traps corrupt NT 6.x win32k.sys pool/objects during mode
+				// changes (e.g. Win7 ChangeDisplaySettings -> STOP 0x19 BAD_POOL_HEADER).
+				for (i, t) in TARGETS.iter().enumerate() {
+					if t.group == Group::Gdi {
+						self.states[i].enabled = false;
+					}
+				}
+				self.log.push(format!(
+					"win32k HLE: win32k.sys at 0x{:x} (NT {}.{}, subsys {}.{}), skipping Group::Gdi traps",
+					m.base, m.os_major, m.os_minor, m.subsys_major, m.subsys_minor
+				));
+			} else {
+				self.log.push(format!(
+					"win32k HLE: win32k.sys at 0x{:x} (NT {}.{}, subsys {}.{})",
+					m.base, m.os_major, m.os_minor, m.subsys_major, m.subsys_minor
+				));
+			}
 			self.module = Some(m);
 		}
 		let m = self.module.unwrap();
@@ -893,7 +930,13 @@ impl Win32kHle {
 				if sp.u16(va) == Some(0x5a4d) {
 					if let Some(pe) = parse_pe(sp, va) {
 						if pe.name == "win32k.sys" {
-							return Some(Module { base: va });
+							return Some(Module {
+								base: va,
+								os_major: pe.os_major,
+								os_minor: pe.os_minor,
+								subsys_major: pe.subsys_major,
+								subsys_minor: pe.subsys_minor,
+							});
 						}
 					}
 				}
@@ -909,8 +952,14 @@ impl Win32kHle {
 			self.listed_base = Self::from_module_list(cpu, sp);
 		}
 		let base = self.listed_base?;
-		parse_pe(sp, base)?;
-		Some(Module { base })
+		let pe = parse_pe(sp, base)?;
+		Some(Module {
+			base,
+			os_major: pe.os_major,
+			os_minor: pe.os_minor,
+			subsys_major: pe.subsys_major,
+			subsys_minor: pe.subsys_minor,
+		})
 	}
 
 	/// win32k.sys's base from PsLoadedModuleList (KLDR_DATA_TABLE_ENTRY: DllBase 0x18,
@@ -3461,7 +3510,7 @@ mod tests {
 			let hle = Win32kHle::default();
 			assert!(hle.enabled);
 			for (i, t) in TARGETS.iter().enumerate() {
-				let expect_on = matches!(t.group, Group::Gdi | Group::Cursor);
+				let expect_on = t.group == Group::Gdi;
 				assert_eq!(hle.states[i].enabled, expect_on, "unexpected default for {}", t.name);
 			}
 		}
@@ -3717,5 +3766,54 @@ mod tests {
 		assert_eq!(drained, vec![cmd]);
 		assert!(hle.gpu_ring.is_empty());
 		assert!(!hle.gpu_ring.is_overflowed());
+	}
+
+	fn write_minimal_pe32(ram: &mut [u8], base: u32, os_major: u16, os_minor: u16, subsys_major: u16, subsys_minor: u16) {
+		let b = base as usize;
+		ram[b..b + 2].copy_from_slice(&0x5a4du16.to_le_bytes());
+		ram[b + 0x3c..b + 0x40].copy_from_slice(&0x80u32.to_le_bytes());
+		let nt = b + 0x80;
+		ram[nt..nt + 4].copy_from_slice(&0x0000_4550u32.to_le_bytes());
+		ram[nt + 4..nt + 6].copy_from_slice(&0x014cu16.to_le_bytes()); // i386
+		ram[nt + 6..nt + 8].copy_from_slice(&0u16.to_le_bytes()); // NumberOfSections
+		ram[nt + 20..nt + 22].copy_from_slice(&0x00e0u16.to_le_bytes()); // SizeOfOptionalHeader
+		let opt = nt + 24;
+		ram[opt..opt + 2].copy_from_slice(&0x010bu16.to_le_bytes()); // PE32
+		ram[opt + 40..opt + 42].copy_from_slice(&os_major.to_le_bytes());
+		ram[opt + 42..opt + 44].copy_from_slice(&os_minor.to_le_bytes());
+		ram[opt + 48..opt + 50].copy_from_slice(&subsys_major.to_le_bytes());
+		ram[opt + 50..opt + 52].copy_from_slice(&subsys_minor.to_le_bytes());
+		ram[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+	}
+
+	#[test]
+	fn nt6_win32k_disables_gdi_traps_while_nt5_keeps_them() {
+		let mut m = make_paged_32bit_machine();
+		let paging = paging_of(&m.cpu, m.cpu.sys.cr3);
+
+		// NT 5.1 (XP) PE header keeps Group::Gdi enabled.
+		let xp_base = 0x16_0000u32;
+		write_minimal_pe32(&mut m.board.hw.ram, xp_base, 5, 1, 5, 1);
+		let mut hle_xp = Win32kHle::default();
+		hle_xp.listed_base = Some(xp_base);
+		assert!(hle_xp.poll_space(&m.cpu, &mut m.board.hw, paging));
+		let xp_mod = hle_xp.module.expect("XP win32k module discovered");
+		assert!(!xp_mod.is_nt6_or_later());
+		assert!(hle_xp.states.iter().enumerate().any(|(i, s)| TARGETS[i].group == Group::Gdi && s.enabled));
+
+		// NT 6.1 (Windows 7) PE header disables all Group::Gdi traps.
+		let win7_base = 0x17_0000u32;
+		write_minimal_pe32(&mut m.board.hw.ram, win7_base, 6, 1, 6, 1);
+		let mut hle_win7 = Win32kHle::default();
+		hle_win7.listed_base = Some(win7_base);
+		assert!(hle_win7.poll_space(&m.cpu, &mut m.board.hw, paging));
+		let win7_mod = hle_win7.module.expect("Win7 win32k module discovered");
+		assert!(win7_mod.is_nt6_or_later());
+		for (i, t) in TARGETS.iter().enumerate() {
+			if t.group == Group::Gdi {
+				assert!(!hle_win7.states[i].enabled, "expected {} to be disabled on NT 6.1", t.name);
+			}
+		}
+		assert!(hle_win7.log.iter().any(|l| l.contains("NT 6.1") && l.contains("skipping Group::Gdi")));
 	}
 }
