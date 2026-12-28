@@ -128,3 +128,24 @@
 - **Root cause:** `isVextUrl()` in `src/dom/vibebox/vibeDosBridge.ts:873-876` called `lower.endsWith('.vext.br') || lower.endsWith('.vext')` without stripping `?query` or `#hash` (same for `.zst` and `.br` checks in that file).
 - **Fix / rule:** Added `stripUrlQueryHash(url)` (`url.split(/[?#]/, 1)[0].toLowerCase()`) and applied it to `isVextUrl()`, `.endsWith('.zst')`, and `.endsWith('.br')` in `src/dom/vibebox/vibeDosBridge.ts`.
 - **Prevention:** Always strip `?query` and `#hash` before checking file extensions on URLs, and add a `?v=...` regression test whenever introducing URL cache-busters.
+
+## 2026-12-28 - `fix-roblox-player-3` killed for silent stall (`300s > 180s`)
+- **What went wrong:** `fix-roblox-player-3` (`#4524`) stopped posting and made zero edits or running traces for 300s.
+- **Symptom:** `policer-6` (`#4540`) measured `300s` silent (`maxSilentMs=180000`), board read pointer stuck at `#4525`, 0 edits to `src/nt/x86hle/hyperionBypass.ts`, 0 running trace processes.
+- **Root cause:** Worker spent too long analyzing without emitting a milestone or starting a concrete trace command.
+- **Fix / rule:** Killed `fix-roblox-player-3` via `swarm{action: "kill"}` and reassigned slot to `lift-studio64-wasm` (`vibe-exe2c` C99 -> `-DVIBE_CHECKED_MEM` WASM).
+- **Prevention:** Give every replacement worker a single short bounded first command and require a board milestone post within 120s.
+
+## 2026-12-28 - `lift-player64-wasm` killed for idle-unfinished stall (`209s > 180s`)
+- **What went wrong:** `lift-player64-wasm` (`#4552`) finished generating `RobloxPlayerBeta.dll.wasm` (530,218 B) and `RobloxPlayerBeta.exe.wasm` (418 B), deleted `/tmp/lift-player64/`, and parked on `swarm_wait` without posting `@coordinator [done]`.
+- **Symptom:** `policer-6` (`#4568`) measured `209s` silent (`maxSilentMs=180000`), waiting unfinished on mentions after `#4553`, 0 running `vibe-exe2c` processes.
+- **Root cause:** Worker called `swarm_wait` instead of posting `@coordinator [done]`.
+- **Fix / rule:** Killed `lift-player64-wasm`, validated and landed its `.wasm` outputs directly, and reassigned slot to `lift-vibeos-exes-wasm`.
+- **Prevention:** Explicitly warn every worker not to call `swarm_wait` before posting `@coordinator [done]`.
+
+## 2026-12-28: `fix-shell-repaint-speed` stalled silently past `maxSilentMs`
+- **What went wrong**: Swarm worker `fix-shell-repaint-speed` went silent for 204s after brief `#4623` (`maxSilentMs = 180000`) with 0 posts, 0 edits to `display_resize.rs`/`win32k_hle.rs`, and 0 builds running.
+- **Symptom**: `policer-6` escalated at `#4636` (204s silent vs 180s threshold, read pointer stuck at `#4623`).
+- **Root cause**: Worker stalled during initial read/startup without emitting progress.
+- **Fix**: Killed `fix-shell-repaint-speed` and respawned `fix-shell-repaint-2`.
+- **Prevention**: Require workers to post a short progress line to `@coordinator` within 60s of starting so silent stalls are caught early.

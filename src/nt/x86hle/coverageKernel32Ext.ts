@@ -2133,10 +2133,6 @@ def(K32, 'CheckRemoteDebuggerPresent', 2, (c) => {
 	c.ok();
 });
 
-def(K32, 'GetCurrentProcessorNumber', 0, (c) => {
-	c.ret(0);
-});
-
 def(K32, 'AttachConsole', 1, (c) => {
 	c.fail(ERROR_INVALID_HANDLE);
 });

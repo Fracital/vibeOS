@@ -2525,6 +2525,36 @@ def(NT, 'RtlQueryEnvironmentVariable_U', 3, (c) => {
 	c.ret(STATUS_SUCCESS);
 });
 // RtlQueryEnvironmentVariable(Environment, Name, NameLength, Value, ValueLength, ReturnLength), lengths in characters
+// LdrFindEntryForAddress(Address, TableEntry)
+defBoth(NT, 'LdrFindEntryForAddress', 2, (c) => {
+	const [addr, pEntry] = [c.arg(0), c.arg(1)];
+	if (pEntry === 0) return c.ret(STATUS_INVALID_PARAMETER);
+	const writeEntry = (val: number) => {
+		if (c.x64) c.mem.writeU64(pEntry, BigInt(val >>> 0));
+		else c.mem.writeU32(pEntry, val >>> 0);
+	};
+	const ldr = c.x64
+		? Number(c.mem.readU64(PEB_ADDR + 0x18) & 0xffff_ffffn) >>> 0
+		: c.mem.readU32(PEB_ADDR + 0x0c) >>> 0;
+	if (ldr !== 0) {
+		const head = (ldr + (c.x64 ? 0x10 : 0x0c)) >>> 0;
+		const baseOff = c.x64 ? 0x30 : 0x18;
+		const sizeOff = c.x64 ? 0x40 : 0x20;
+		const readPtr = (p: number) =>
+			c.x64 ? Number(c.mem.readU64(p) & 0xffff_ffffn) >>> 0 : c.mem.readU32(p) >>> 0;
+		for (let e = readPtr(head), guard = 0; e !== head && e !== 0 && guard < 1024; e = readPtr(e), guard++) {
+			const base = readPtr(e + baseOff);
+			const size = c.mem.readU32(e + sizeOff) >>> 0;
+			if (base !== 0 && addr >= base && addr < base + size) {
+				writeEntry(e);
+				return c.ret(STATUS_SUCCESS);
+			}
+		}
+	}
+	writeEntry(0);
+	c.ret(0xc000_0135); // STATUS_DLL_NOT_FOUND
+});
+
 // LdrGetDllHandle(DllPath, DllCharacteristics, DllName, DllHandle)
 defBoth(NT, 'LdrGetDllHandle', 4, (c) => {
 	const pName = c.arg(2);
