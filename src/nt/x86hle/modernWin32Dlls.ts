@@ -144,12 +144,22 @@ const SUPERMIUM_PROGWRP_DLL_MAP: Readonly<Record<string, string>> = {
 	'pwp_shl.dll': 'shell32.dll',
 };
 
+const apiSetDllCache = new Map<string, string>();
+
 /**
  * Resolves Windows API-Set forwarder DLL names and Supermium v150 split progwrp
  * wrapper DLLs to their canonical Win32 HLE DLL.
  * Non-aliased DLL names are returned unchanged.
  */
 export function resolveApiSetDll(dllName: string): string {
+	const cached = apiSetDllCache.get(dllName);
+	if (cached !== undefined) return cached;
+	const resolved = resolveApiSetDllUncached(dllName);
+	if (apiSetDllCache.size < 2048) apiSetDllCache.set(dllName, resolved);
+	return resolved;
+}
+
+function resolveApiSetDllUncached(dllName: string): string {
 	const slashIdx = Math.max(dllName.lastIndexOf('\\'), dllName.lastIndexOf('/'));
 	const base = slashIdx >= 0 ? dllName.slice(slashIdx + 1) : dllName;
 	const lower = base.toLowerCase();

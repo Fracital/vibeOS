@@ -7491,7 +7491,7 @@ export class Win32HleSubsystem {
 				const src = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
 				if (len > 0) {
-					this.mem.writeBytes(dst, this.mem.readBytes(src, len));
+					this.mem.copyBlock(dst, src, len);
 				}
 				this.returnCdecl(cpu, dst);
 				return true;
@@ -7501,9 +7501,7 @@ export class Win32HleSubsystem {
 				const val = this.readArg(cpu, 1) & 0xff;
 				const len = this.readArg(cpu, 2);
 				if (len > 0) {
-					const fill = new Uint8Array(len);
-					fill.fill(val);
-					this.mem.writeBytes(dst, fill);
+					this.mem.fillBlock(dst, val, len);
 				}
 				this.returnCdecl(cpu, dst);
 				return true;
@@ -27284,7 +27282,7 @@ export class Win32HleSubsystem {
 				const src = this.readArg(cpu, 1);
 				const len = this.readArg(cpu, 2);
 				if (len > 0) {
-					this.mem.writeBytes(dst, this.mem.readBytes(src, len));
+					this.mem.copyBlock(dst, src, len);
 				}
 				this.returnCdecl(cpu, dst);
 				return;
@@ -27295,9 +27293,7 @@ export class Win32HleSubsystem {
 				const val = this.readArg(cpu, 1) & 0xff;
 				const len = this.readArg(cpu, 2);
 				if (len > 0) {
-					const fill = new Uint8Array(len);
-					fill.fill(val);
-					this.mem.writeBytes(dst, fill);
+					this.mem.fillBlock(dst, val, len);
 				}
 				this.returnCdecl(cpu, dst);
 				return;

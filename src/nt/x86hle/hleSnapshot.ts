@@ -698,6 +698,7 @@ interface GuestMemoryInternal {
 	freeHeapBuckets: HleSnapshotHeapBlock[][];
 	freeLargeHeapBlocks: HleSnapshotHeapBlock[];
 	freeLargeEndMap: Map<number, HleSnapshotHeapBlock>;
+	rebuildLiveHeapGranules?: () => void;
 }
 
 interface ThreadManagerInternal {
@@ -3083,6 +3084,7 @@ export function restoreX86HleSnapshot(
 	} else {
 		restoreHeapBlockSlice(memInt, header.mem.heapBlocks, 0, header.mem.heapBlocks.length, mem.u32, mem.byteLength >>> 0);
 	}
+	memInt.rebuildLiveHeapGranules?.();
 	restorePostMemoryState(kernel, header, bitmapBlob, options);
 
 	return header;
@@ -3211,6 +3213,7 @@ export async function restoreX86HleSnapshotAsync(
 		}
 		options.onProgress?.({ phase: 'heap', done: heapTotal, total: heapTotal });
 	}
+	memInt.rebuildLiveHeapGranules?.();
 
 	if (performance.now() - sliceStart >= budgetMs) {
 		await yieldToMain();

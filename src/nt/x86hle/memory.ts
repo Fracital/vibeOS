@@ -205,11 +205,15 @@ export class GuestMemory {
 	private readonly highMappings: Array<{ vaStart: number; vaEnd: number; physBase: number }> = [];
 	private lastCodeBase = 0;
 	private lastCodeEnd = 0;
+	private lastVirtualBlock: VirtualAllocBlock | null = null;
 	private readonly heapBlocks = new Map<number, HeapBlock>();
 	private readonly heapBlocksByRawAddr = new Map<number, HeapBlock>();
 	private readonly freeHeapBuckets: HeapBlock[][] = HEAP_SIZE_CLASSES.map(() => []);
 	private readonly freeLargeHeapBlocks: HeapBlock[] = [];
 	private readonly freeLargeEndMap = new Map<number, HeapBlock>();
+	// Refcount of live heap blocks per 64 KiB allocation granule, so overlapsVirtual
+	// and findFreeVirtualRange stay O(size / 64 KiB) instead of scanning all heapBlocks.
+	private readonly liveHeapGranules = new Map<number, number>();
 	private readonly quarantinedRanges: Array<{ start: number; end: number }> = [];
 	private heapOpSeq = 0;
 	private firstBrokenCanary: HeapCanaryViolation | null = null;
@@ -1102,13 +1106,19 @@ export class GuestMemory {
 	}
 
 	private findContainingVirtualBlock(addr: number, size: number): VirtualAllocBlock | null {
+		const end = addr + size;
+		const cached = this.lastVirtualBlock;
+		if (cached && addr >= cached.base && end <= cached.base + cached.size && this.virtualBlocks.get(cached.base) === cached) {
+			return cached;
+		}
 		const exact = this.virtualBlocks.get(addr);
-		if (exact && addr + size <= exact.base + exact.size) {
+		if (exact && end <= exact.base + exact.size) {
+			this.lastVirtualBlock = exact;
 			return exact;
 		}
-		const end = addr + size;
 		for (const blk of this.virtualBlocks.values()) {
 			if (addr >= blk.base && end <= blk.base + blk.size) {
+				this.lastVirtualBlock = blk;
 				return blk;
 			}
 		}
@@ -1418,6 +1428,50 @@ export class GuestMemory {
 		return base;
 	}
 
+	private markHeapGranulesLive(rawAddr: number, rawSize: number): void {
+		if (rawSize === 0) return;
+		const first = rawAddr & ~(ALLOC_GRANULARITY - 1);
+		const last = (rawAddr + rawSize - 1) & ~(ALLOC_GRANULARITY - 1);
+		for (let g = first; g <= last; g = (g + ALLOC_GRANULARITY) >>> 0) {
+			this.liveHeapGranules.set(g, (this.liveHeapGranules.get(g) ?? 0) + 1);
+			if (g === last) break;
+		}
+	}
+
+	private unmarkHeapGranulesLive(rawAddr: number, rawSize: number): void {
+		if (rawSize === 0) return;
+		const first = rawAddr & ~(ALLOC_GRANULARITY - 1);
+		const last = (rawAddr + rawSize - 1) & ~(ALLOC_GRANULARITY - 1);
+		for (let g = first; g <= last; g = (g + ALLOC_GRANULARITY) >>> 0) {
+			const prev = this.liveHeapGranules.get(g);
+			if (prev !== undefined) {
+				if (prev <= 1) this.liveHeapGranules.delete(g);
+				else this.liveHeapGranules.set(g, prev - 1);
+			}
+			if (g === last) break;
+		}
+	}
+
+	private hasLiveHeapGranuleOverlap(base: number, end: number): number {
+		const first = base & ~(ALLOC_GRANULARITY - 1);
+		const last = (end - 1) & ~(ALLOC_GRANULARITY - 1);
+		for (let g = first; g <= last; g = (g + ALLOC_GRANULARITY) >>> 0) {
+			if (this.liveHeapGranules.has(g)) {
+				return (g + ALLOC_GRANULARITY) >>> 0;
+			}
+			if (g === last) break;
+		}
+		return 0;
+	}
+
+	rebuildLiveHeapGranules(): void {
+		this.liveHeapGranules.clear();
+		for (const blk of this.heapBlocks.values()) {
+			if (blk.free) continue;
+			this.markHeapGranulesLive(this.rawAddrOf(blk), this.rawSizeOf(blk));
+		}
+	}
+
 	private detachHeapBlocksInRange(start: number, end: number, op: 'MEM_RELEASE' | 'MEM_DECOMMIT'): number {
 		let liveDetached = 0;
 		let firstLiveAddr = 0;
@@ -1433,6 +1487,7 @@ export class GuestMemory {
 			if (!blk.free) {
 				liveDetached++;
 				if (firstLiveAddr === 0) firstLiveAddr = blk.addr;
+				this.unmarkHeapGranulesLive(this.rawAddrOf(blk), this.rawSizeOf(blk));
 			}
 			blk.free = true;
 			this.heapBlocks.delete(blk.addr);
@@ -1490,6 +1545,7 @@ export class GuestMemory {
 			this.detachHeapBlocksInRange(granBlk.base, (granBlk.base + granBlk.size) >>> 0, 'MEM_RELEASE');
 			this.clearPageProtectsInRange(granBlk.base, (granBlk.base + granBlk.size) >>> 0);
 			this.virtualBlocks.delete(granBase);
+			if (this.lastVirtualBlock === granBlk) this.lastVirtualBlock = null;
 			this.lastCodeBase = 0;
 			this.lastCodeEnd = 0;
 			return true;
@@ -1500,6 +1556,7 @@ export class GuestMemory {
 			this.detachHeapBlocksInRange(pageBlk.base, (pageBlk.base + pageBlk.size) >>> 0, 'MEM_RELEASE');
 			this.clearPageProtectsInRange(pageBlk.base, (pageBlk.base + pageBlk.size) >>> 0);
 			this.virtualBlocks.delete(pageBase);
+			if (this.lastVirtualBlock === pageBlk) this.lastVirtualBlock = null;
 			this.lastCodeBase = 0;
 			this.lastCodeEnd = 0;
 			return true;
@@ -1521,13 +1578,10 @@ export class GuestMemory {
 				return true;
 			}
 		}
-		for (const blk of this.heapBlocks.values()) {
-			if (blk.free) continue;
-			const bStart = this.rawAddrOf(blk);
-			const bEnd = alignUp(bStart + this.rawSizeOf(blk), ALLOC_GRANULARITY);
-			if (base < bEnd && end > bStart) {
-				return true;
-			}
+		// O(size / 64 KiB) live heap granule check (preserves overlap guard even if
+		// a virtualBlocks entry was externally deleted while a heapBlock remains live).
+		if (this.hasLiveHeapGranuleOverlap(base, end) !== 0) {
+			return true;
 		}
 		for (const q of this.quarantinedRanges) {
 			if (base < q.end && end > q.start) {
@@ -1620,15 +1674,7 @@ export class GuestMemory {
 				}
 			}
 			if (conflictEnd === 0) {
-				for (const blk of this.heapBlocks.values()) {
-					if (blk.free) continue;
-					const bStart = this.rawAddrOf(blk);
-					const bEnd = alignUp(bStart + this.rawSizeOf(blk), ALLOC_GRANULARITY);
-					if (candidate < bEnd && candidate + reservedSpan > bStart) {
-						conflictEnd = bEnd;
-						break;
-					}
-				}
+				conflictEnd = this.hasLiveHeapGranuleOverlap(candidate, candidate + reservedSpan);
 			}
 			if (conflictEnd === 0) {
 				for (const q of this.quarantinedRanges) {
@@ -1927,6 +1973,7 @@ export class GuestMemory {
 		};
 		this.heapBlocks.set(userAddr, blk);
 		this.heapBlocksByRawAddr.set(rawAddr, blk);
+		this.markHeapGranulesLive(rawAddr, rawSize);
 		if (zeroInit) this.zero(userAddr, allocSize);
 		this.writeBlockCanaries(blk);
 		return userAddr;
@@ -1947,6 +1994,7 @@ export class GuestMemory {
 				const seq = ++this.heapOpSeq;
 				blk.allocSeq = seq;
 				blk.lastTouchedSeq = seq;
+				this.markHeapGranulesLive(this.rawAddrOf(blk), this.rawSizeOf(blk));
 				if (zeroInit) this.zero(blk.addr, allocSize);
 				if (blk.hasCanary) this.writeBlockCanaries(blk);
 				return blk.addr;
@@ -2000,6 +2048,7 @@ export class GuestMemory {
 				const seq = ++this.heapOpSeq;
 				blk.allocSeq = seq;
 				blk.lastTouchedSeq = seq;
+				this.markHeapGranulesLive(blkRawAddr, this.rawSizeOf(blk));
 				if (zeroInit) this.zero(blk.addr, blk.size);
 				if (blk.hasCanary) this.writeBlockCanaries(blk);
 				return blk.addr;
@@ -2032,6 +2081,7 @@ export class GuestMemory {
 		blk.free = true;
 		blk.freeCount = (blk.freeCount ?? 0) + 1;
 		blk.lastTouchedSeq = ++this.heapOpSeq;
+		this.unmarkHeapGranulesLive(this.rawAddrOf(blk), this.rawSizeOf(blk));
 
 		// If the backing virtualBlock was already released, detach this dead heap block
 		// completely instead of returning it to any free list.
@@ -2128,6 +2178,8 @@ export class GuestMemory {
 					blk.size = alignedReq;
 					blk.requestedSize = req;
 					blk.lastTouchedSeq = ++this.heapOpSeq;
+					this.unmarkHeapGranulesLive(rawAddr, oldRawSize);
+					this.markHeapGranulesLive(rawAddr, newRawSize);
 					if (canUseCanary) this.writeBlockCanaries(blk);
 					const tailBlk: HeapBlock = {
 						addr: tailUserAddr,

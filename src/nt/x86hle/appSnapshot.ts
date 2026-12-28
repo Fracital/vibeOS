@@ -192,6 +192,7 @@ interface GuestMemoryInternal {
 	freeHeapBuckets: SnapshotHeapBlock[][];
 	freeLargeHeapBlocks: SnapshotHeapBlock[];
 	freeLargeEndMap: Map<number, SnapshotHeapBlock>;
+	rebuildLiveHeapGranules?: () => void;
 	heapCursor: number;
 	heapLimit: number;
 	is64BitTeb: boolean;
@@ -689,6 +690,7 @@ export function restoreAppSnapshot(hle: X86HleKernel, snapshot: DecodedAppSnapsh
 			}
 		}
 	}
+	memInt.rebuildLiveHeapGranules?.();
 
 	// Invalidate any stale JIT blocks before resuming.
 	mem.notifyCodeWrite(0, mem.u8.byteLength);
