@@ -13,6 +13,7 @@ import {
 	computeGuestResizeHintDelay,
 	GUEST_RESIZE_HINT_INTERVAL_MS,
 	getCrtDisplaySize,
+	getDefaultPresetDisplaySize,
 	guestSupportsDynamicResize,
 	resolveGuestCanvasScaleMode,
 	shouldSyncOuterWindowOnGuestResize,
@@ -444,8 +445,8 @@ test('WinXP dynamic launch opens at exact 1280x720 when chrome-padded boot box f
 
 	const { readFileSync } = await import('node:fs');
 	const src = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
-	assert.match(src, /const maxW = Math\.min\(work\.width - 32, 1280 \+ initChromeW\);/);
-	assert.match(src, /const maxH = Math\.min\(work\.height - 32, 720 \+ initChromeH\);/);
+	assert.match(src, /const maxW = Math\.min\(work\.width - 32, Math\.max\(1280, initGuest\.width\) \+ initChromeW\);/);
+	assert.match(src, /const maxH = Math\.min\(work\.height - 32, Math\.max\(720, initGuest\.height\) \+ initChromeH\);/);
 	assert.match(src, /const syncOuter = shouldSyncOuterWindowOnGuestResize\(/);
 	assert.match(src, /applyDisplayScale\(!activelyResizing && !vpSizeChanged, vpW, vpH\);/);
 	assert.match(src, /const lockedTarget = !userResizedWindow \? launchAlignedTarget : null;/);
@@ -564,4 +565,58 @@ test('rejected or reverted dynamic guest target snaps outer window to actual gue
 	assert.match(src, /!targetRejected &&\s*launchAlignedTarget !== null/);
 	assert.match(src, /syncWindowToGuest\(true, true, targetRejected\);/);
 	assert.match(src, /snapBoundsToGuestSize\(actual\.width, actual\.height, false, false\);/);
+});
+
+test('getDefaultPresetDisplaySize enforces deterministic preset resolutions across all 20 Windows presets', () => {
+	const cases = [
+		['win31', 'vibedos-win101', 640, 350],
+		['win31', 'vibedos-win203', 640, 480],
+		['win31', 'vibedos-win30', 800, 600],
+		['win31', 'vibedos-win31', 1024, 768],
+		['win95', 'vibedos-win95', 1024, 768],
+		['win98', 'vibedos-win98', 1024, 768],
+		['win98', 'vibedos-winme', 1024, 768],
+		['winxp', 'vibedos-winnt31', 640, 480],
+		['winxp', 'vibedos-winnt35', 1024, 768],
+		['winxp', 'vibedos-winnt4', 1024, 768],
+		['win2k', 'vibedos-win2k', 1024, 768],
+		['win2k', 'vibedos-win2k-smp', 1024, 768],
+		['winxp', 'vibedos-winxp', 1024, 768],
+		['winxp', 'vibedos-winxp-x64', 1024, 768],
+		['other', 'vibedos-reactos', 1024, 768],
+		['win10', 'vibedos-tinyvista', 1024, 768],
+		['win10', 'vibedos-tiny7', 1024, 768],
+		['win10', 'vibedos-tiny81', 1024, 768],
+		['win10', 'vibedos-tiny10', 1024, 768],
+		['win10', 'vibedos-tiny11', 1024, 768],
+	];
+	for (const [osFamily, presetKey, expectedW, expectedH] of cases) {
+		assert.deepEqual(
+			getDefaultPresetDisplaySize(osFamily, presetKey),
+			{ width: expectedW, height: expectedH },
+			`${presetKey} expected ${expectedW}x${expectedH}`
+		);
+	}
+	// 1024x768 fits 1:1 without clamping on a 1920x1080 workarea.
+	const work = { left: 0, top: 26, width: 1920, height: 1054 };
+	const bootBox = {
+		left: Math.round((work.width - (1280 + 2)) / 2),
+		top: work.top + Math.round((work.height - (768 + 80)) / 2),
+		width: 1280 + 2,
+		height: 768 + 80,
+	};
+	const aligned = computeAlignedLaunchBounds({
+		guestWidth: 1024,
+		guestHeight: 768,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea: bootBox,
+		dynamicResize: true,
+		margin: 0,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(aligned.alignedGuestWidth, 1024);
+	assert.equal(aligned.alignedGuestHeight, 768);
+	assert.equal(aligned.clamped, false);
 });

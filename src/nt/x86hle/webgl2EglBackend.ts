@@ -1385,8 +1385,11 @@ export class WebGL2EglBackend {
 			const h = meta && meta.height > 0 ? meta.height : this.height;
 			if (this._loggedFeedbackCount < 16) {
 				this._loggedFeedbackCount++;
+				const isNodeRuntime = Boolean(
+					(globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node,
+				);
 				if (
-					typeof window === 'undefined' ||
+					isNodeRuntime ||
 					Boolean((globalThis as { __VIBE_TRACE_GL__?: boolean }).__VIBE_TRACE_GL__)
 				) {
 					console.warn(

@@ -2937,12 +2937,15 @@ impl NtLogicalCursorSuppressor {
 		if !host_dom_cursor_active {
 			return self.restore(ram, hint_root);
 		}
-		if self.failed_scans >= 12 {
+		let large_ram = ram.len() > 1024 * 1024 * 1024;
+		let max_failed_scans = if large_ram { 1 } else { 6 };
+		let retry_every = if large_ram { 600 } else { 120 };
+		if self.failed_scans >= max_failed_scans {
 			if self.retry_cooldown > 0 {
 				self.retry_cooldown -= 1;
 				return 0;
 			}
-			self.retry_cooldown = 32;
+			self.retry_cooldown = retry_every;
 		}
 		if !self.locate(ram, hint_root, cpu_cr3, cpu_pae) {
 			return 0;

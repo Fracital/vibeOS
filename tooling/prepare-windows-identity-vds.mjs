@@ -4,7 +4,7 @@
 // carrier file on C:\ (leaving NTFS metadata untouched and never modifying base .vpack disks).
 //
 // Usage:
-//   node --experimental-transform-types tooling/prepare-windows-identity-vds.mjs <tiny7|tiny81|tiny10>
+//   node --experimental-transform-types tooling/prepare-windows-identity-vds.mjs <tiny7|tiny81|tiny10|tiny11> [--out PATH]
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync, closeSync } from 'node:fs';
@@ -49,11 +49,21 @@ const TARGETS = {
 		wallpaper: join(root, 'public/icons/windows-real/wallpapers/win10-img0.jpg'),
 		statePrefix: 'tiny10-',
 	},
+	tiny11: {
+		vext: 'win11',
+		arch: 'x64',
+		carrier: '\\Windows\\System32\\Narrator.exe',
+		wallpaper: join(root, 'public/icons/windows-real/wallpapers/win11-img0.jpg'),
+		statePrefix: 'tiny11-',
+	},
 };
 
-const preset = process.argv[2];
+const argv = process.argv.slice(2);
+const preset = argv.find((a) => !a.startsWith('-'));
+const outIdx = argv.indexOf('--out');
+const customOut = outIdx >= 0 ? argv[outIdx + 1] : null;
 if (!preset || !TARGETS[preset]) {
-	console.error('Usage: prepare-windows-identity-vds.mjs <tiny7|tiny81|tiny10>');
+	console.error('Usage: prepare-windows-identity-vds.mjs <tiny7|tiny81|tiny10|tiny11> [--out PATH]');
 	process.exit(1);
 }
 const cfg = TARGETS[preset];
@@ -142,6 +152,7 @@ const baseUrl = `https://pages.eli.gift/vibedos/catalogs/extents/${cfg.vext}.vex
 const rawBr = readFileSync(cachePath(baseUrl));
 const raw = rawBr[0] === 0x56 ? rawBr : zlib.brotliDecompressSync(rawBr);
 const dev = CatalogExtentBlockDevice.fromExtentMapBytes(new Uint8Array(raw), { readOnly: true });
+const missingPacks = new Set();
 const readSectors = (lba, count) => {
 	for (const id of dev.collectMissingPackIdsForRange(lba, count)) {
 		const packUrl = new URL(dev.packUrls[id], baseUrl).href;
@@ -149,6 +160,8 @@ const readSectors = (lba, count) => {
 		if (existsSync(ppath)) {
 			const pb = readFileSync(ppath);
 			dev.setPackData(id, packUrl.endsWith('.br') ? new Uint8Array(zlib.brotliDecompressSync(pb)) : new Uint8Array(pb), false);
+		} else {
+			missingPacks.add(packUrl);
 		}
 	}
 	const out = new Uint8Array(count * 512);
@@ -164,7 +177,10 @@ for (const lba of ntfs.findNtfsPartitions(readSectors)) {
 		break;
 	}
 }
-if (!vol) throw new Error(`No Windows NTFS volume found for ${cfg.vext}`);
+if (!vol) {
+	const missingList = [...missingPacks].slice(0, 10).join(', ');
+	throw new Error(`No Windows NTFS volume found for ${cfg.vext}${missingList ? ` (missing packs: ${missingList})` : ''}`);
+}
 
 const carrier = ntfs.ntfsLookup(vol, cfg.carrier);
 if (!carrier) throw new Error(`Carrier file not found: ${cfg.carrier}`);
@@ -246,6 +262,6 @@ newHdr.writeUInt32LE(newMetaBuf.length, 8);
 
 const snapshotsDir = join(os.homedir(), '.cache/vibebox/snapshots');
 mkdirSync(snapshotsDir, { recursive: true });
-const outPath = join(snapshotsDir, `w21c-staged-${preset}.vds`);
+const outPath = customOut ? resolve(customOut) : join(snapshotsDir, `w21c-staged-${preset}.vds`);
 writeFileSync(outPath, Buffer.concat([newHdr, newMetaBuf, tailBuf]));
 console.log(`[${preset}] source=${vdsName} -> staged VDS1 ${outPath} (${((12 + newMetaBuf.length + tailLen) / 1e6).toFixed(1)} MB)`);

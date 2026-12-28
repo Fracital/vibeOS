@@ -223,6 +223,7 @@ import {
 	computeGuestResizeHintDelay,
 	computeGuestCanvasFit,
 	getCrtDisplaySize,
+	getDefaultPresetDisplaySize,
 	guestSupportsDynamicResize,
 	resolveGuestCanvasScaleMode,
 	shouldSyncOuterWindowOnGuestResize,
@@ -566,6 +567,17 @@ export function launchVmRuntime(
 	// Actual inner chrome height: 30px titlebar + menubar + statusbar + 2px top/bottom borders.
 	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
 	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
+	// Presets with fixed VGA/SVGA resolution where dynamic guest mode-sets must stay strictly disabled.
+	const FIXED_RESOLUTION_PRESET_RE = /win101|win203|win30|win95|win98|winme|winnt31|winnt35/i;
+	const supportsDynamicGuestResize =
+		guestSupportsDynamicResize(vm.osFamily, vm.presetKey) &&
+		!FIXED_RESOLUTION_PRESET_RE.test(vm.presetKey ?? '');
+
+	const initGuest =
+		session instanceof VibeNativeWinSession
+			? session.getNativeDisplaySize()
+			: getDefaultPresetDisplaySize(vm.osFamily, vm.presetKey);
+
 	const getWindowedBootWorkarea = (work: {
 		left: number;
 		top: number;
@@ -573,8 +585,8 @@ export function launchVmRuntime(
 		height: number;
 	}): { left: number; top: number; width: number; height: number } => {
 		if (work.width > 640 && work.height > 480) {
-			const maxW = Math.min(work.width - 32, 1280 + initChromeW);
-			const maxH = Math.min(work.height - 32, 720 + initChromeH);
+			const maxW = Math.min(work.width - 32, Math.max(1280, initGuest.width) + initChromeW);
+			const maxH = Math.min(work.height - 32, Math.max(720, initGuest.height) + initChromeH);
 			return {
 				left: work.left + Math.round((work.width - maxW) / 2),
 				top: work.top + Math.round((work.height - maxH) / 2),
@@ -588,22 +600,6 @@ export function launchVmRuntime(
 	const initWork = getDesktopWorkarea();
 	const initBootWork = getWindowedBootWorkarea(initWork);
 	const cascadeOffset = (runtimeWindows.size % 6) * 28;
-	// Presets with fixed VGA/SVGA resolution where dynamic guest mode-sets must stay strictly disabled.
-	const FIXED_RESOLUTION_PRESET_RE = /win101|win203|win30|win95|win98|winme|winnt31|winnt35/i;
-	const supportsDynamicGuestResize =
-		guestSupportsDynamicResize(vm.osFamily, vm.presetKey) &&
-		!FIXED_RESOLUTION_PRESET_RE.test(vm.presetKey ?? '');
-
-	const initGuest =
-		session instanceof VibeNativeWinSession
-			? session.getNativeDisplaySize()
-			: /win30/i.test(vm.presetKey ?? '')
-				? { width: 944, height: 532 }
-				: supportsDynamicGuestResize
-					? { width: 1280, height: 720 }
-					: /win95|winnt35/i.test(vm.presetKey ?? '')
-						? { width: 1024, height: 768 }
-						: { width: 640, height: 480 };
 	const initBounds = computeAlignedLaunchBounds({
 		guestWidth: initGuest.width,
 		guestHeight: initGuest.height,

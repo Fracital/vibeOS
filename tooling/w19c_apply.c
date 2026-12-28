@@ -578,6 +578,49 @@ static void install_all_shortcuts(void) {
 		}
 	}
 	logf_w(L"created %d shortcuts across Desktop and Start Menu\\Programs", created);
+
+	/* 18 cross-era OS folders on Public Desktop (matching stage_guest_suite.c --era-folders) */
+	static const wchar_t *era_folders[] = {
+		L"Windows 1.01", L"Windows 2.03", L"Windows 3.0", L"Windows 3.1",
+		L"Windows 95", L"Windows 98", L"Windows ME",
+		L"Windows NT 3.1", L"Windows NT 3.51", L"Windows NT 4.0",
+		L"Windows 2000", L"Windows XP", L"Windows XP x64",
+		L"Windows Vista", L"Windows 7", L"Windows 8.1",
+		L"Windows 10", L"Windows 11",
+		NULL
+	};
+	for (int i = 0; era_folders[i]; i++) {
+		wchar_t fdir[MAX_PATH];
+		_snwprintf(fdir, MAX_PATH, L"%ls\\%ls", pub_desktop, era_folders[i]);
+		CreateDirectoryW(fdir, NULL);
+	}
+
+	/* Cross-edition C:\WindowsApps\{Win31,Win95,Win98,WinNT4,Win2k,WinXP}\ and Start Menu entries */
+	static const struct {
+		const wchar_t *dir_name;
+		const wchar_t *label;
+	} editions[] = {
+		{ L"Win31",  L"Windows 3.1" },
+		{ L"Win95",  L"Windows 95" },
+		{ L"Win98",  L"Windows 98" },
+		{ L"WinNT4", L"Windows NT 4.0" },
+		{ L"Win2k",  L"Windows 2000" },
+		{ L"WinXP",  L"Windows XP" },
+		{ NULL, NULL }
+	};
+	ensure_dir_recursive(L"C:\\WindowsApps");
+	for (int i = 0; editions[i].dir_name; i++) {
+		wchar_t ed_dir[MAX_PATH];
+		wchar_t menu_dir[MAX_PATH];
+		wchar_t lnk_path[MAX_PATH];
+		_snwprintf(ed_dir, MAX_PATH, L"C:\\WindowsApps\\%ls", editions[i].dir_name);
+		ensure_dir_recursive(ed_dir);
+		_snwprintf(menu_dir, MAX_PATH, L"%ls\\Windows Apps\\%ls", pub_progs, editions[i].label);
+		ensure_dir_recursive(menu_dir);
+		_snwprintf(lnk_path, MAX_PATH, L"%ls\\Browse %ls Apps.lnk", menu_dir, editions[i].label);
+		create_shortcut(lnk_path, ed_dir, L"", editions[i].label, sh32, 3);
+	}
+	logf_w(L"created 18 cross-era Desktop folders and C:\\WindowsApps edition folders");
 }
 
 typedef struct {

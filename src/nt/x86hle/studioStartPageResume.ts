@@ -317,19 +317,27 @@ export function countUtf16LeInMemory(
 	const p1 = pat[1]!;
 	const end = byteLen - patLen;
 	let hits = 0;
-	for (let i = 0; i <= end; i++) {
-		if (u8[i] !== p0 || u8[i + 1] !== p1) continue;
-		let match = true;
-		for (let j = 2; j < patLen; j++) {
-			if (u8[i + j] !== pat[j]) {
-				match = false;
-				break;
+	let i = 0;
+	// Use Uint8Array.prototype.indexOf (native memchr) instead of a JS byte loop
+	// so scanning ~1.2 GiB HLE2 guest RAM does not stall the worker event loop.
+	while (i <= end) {
+		const idx = u8.indexOf(p0, i);
+		if (idx < 0 || idx > end) break;
+		if (u8[idx + 1] === p1) {
+			let match = true;
+			for (let j = 2; j < patLen; j++) {
+				if (u8[idx + j] !== pat[j]) {
+					match = false;
+					break;
+				}
+			}
+			if (match) {
+				hits++;
+				i = idx + 2;
+				continue;
 			}
 		}
-		if (match) {
-			hits++;
-			i += 1;
-		}
+		i = idx + 1;
 	}
 	return hits;
 }
@@ -352,18 +360,22 @@ export function countUtf8InMemory(
 	const p0 = pat[0]!;
 	const end = byteLen - patLen;
 	let hits = 0;
-	for (let i = 0; i <= end; i++) {
-		if (u8[i] !== p0) continue;
+	let i = 0;
+	while (i <= end) {
+		const idx = u8.indexOf(p0, i);
+		if (idx < 0 || idx > end) break;
 		let match = true;
 		for (let j = 1; j < patLen; j++) {
-			if (u8[i + j] !== pat[j]) {
+			if (u8[idx + j] !== pat[j]) {
 				match = false;
 				break;
 			}
 		}
 		if (match) {
 			hits++;
-			if (patLen > 1) i += patLen - 1;
+			i = idx + (patLen > 1 ? patLen : 1);
+		} else {
+			i = idx + 1;
 		}
 	}
 	return hits;

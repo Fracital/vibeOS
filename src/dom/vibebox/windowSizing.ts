@@ -487,6 +487,29 @@ export function guestSupportsDynamicResize(osFamily: string, presetKey?: string)
 	return true;
 }
 
+/**
+ * Returns the deterministic initial display resolution for a vibeBox preset.
+ * Modern SVGA/VBE/VBoxSVGA Windows presets target 1024x768; legacy planar VGA
+ * and early presets keep their hardware-safe default modes.
+ */
+export function getDefaultPresetDisplaySize(osFamily: string, presetKey?: string): GuestDisplaySize {
+	const key = presetKey ?? '';
+	if (/win101/i.test(key)) return { width: 640, height: 350 };
+	if (/win203|winnt31/i.test(key)) return { width: 640, height: 480 };
+	if (/win30/i.test(key)) return { width: 800, height: 600 };
+	if (
+		/win31|win95|win98|winme|winnt35|winnt4|win2k|winxp|reactos|tinyvista|tiny7|tiny81|tiny10|tiny11/i.test(key)
+	) {
+		return { width: 1024, height: 768 };
+	}
+	if (osFamily === 'win95' || osFamily === 'win98' || osFamily === 'win2k' || osFamily === 'winxp' || osFamily === 'win10') {
+		return { width: 1024, height: 768 };
+	}
+	return guestSupportsDynamicResize(osFamily, presetKey)
+		? { width: 1024, height: 768 }
+		: { width: 640, height: 480 };
+}
+
 export interface GuestScaleModeInput {
 	osFamily: string;
 	presetKey?: string;

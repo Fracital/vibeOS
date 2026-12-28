@@ -1761,8 +1761,12 @@ export class Win3dEngine {
 		// calls before touching the empty browser WebGL2 context so Chromium logs zero
 		// WebGL: INVALID_OPERATION / 0x502 warnings.
 		if (this.pendingContextLostAfterRestore) {
-			if (fn === 'glBufferData' || fn === 'glBufferSubData' || fn === 'glDrawArrays') {
+			if (fn === 'glBufferData' || fn === 'glBufferSubData') {
 				returnStdcall(cpu, 0, 4);
+				return true;
+			}
+			if (fn === 'glDrawArrays') {
+				returnStdcall(cpu, 0, 3);
 				return true;
 			}
 			if (fn === 'glDrawElements') {

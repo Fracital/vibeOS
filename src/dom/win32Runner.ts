@@ -5972,7 +5972,7 @@ async function fetchAndDecodeHleMenuSnapshot(
 	// chunks and an extra contiguous rawBytes copy in RAM at once (~1 GB peak).
 	const chunkBuffers = new Array<Uint8Array>(chunksTotal);
 	let nextChunkIdx = 0;
-	const fetchConcurrency = Math.min(4, chunksTotal);
+	const fetchConcurrency = Math.min(8, chunksTotal);
 	const fetchWorker = async (): Promise<void> => {
 		while (true) {
 			const idx = nextChunkIdx++;
@@ -6031,7 +6031,7 @@ async function fetchAndDecodeHleMenuSnapshot(
 				if (cache) {
 					try {
 						void cache
-							.put(cacheKey, new Response(buf.slice(), { headers: fetched.headers }))
+							.put(cacheKey, new Response(buf, { headers: fetched.headers }))
 							.catch(() => {});
 					} catch {
 						// Ignore CacheStorage quota or opaque-response errors.

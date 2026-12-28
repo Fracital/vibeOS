@@ -199,3 +199,12 @@
 - Root cause: guessed `/var/www/vibeos/vibedos-wasm/` instead of reading `/etc/holywisp/sites-available/vibeos.conf` first.
 - Fix or rule: the live edge webroot for `vibeos.fracit.al` is `/var/cache/holywisp/vibeos/current/` (so WASMs live at `/var/cache/holywisp/vibeos/current/vibedos-wasm/`).
 - Prevention: check `/etc/holywisp/sites-available/vibeos.conf` or use `/var/cache/holywisp/vibeos/current/vibedos-wasm/` directly.
+
+## 2026-12-28 - tiny81-bmide-fix parked without posting [done]
+
+- Date: 2026-12-28
+- What went wrong: `tiny81-bmide-fix` edited `rust/crates/vibe-box/src/kvm_engine.rs` and `rust/crates/vibe-dev/src/ide.rs` and saved `kvm-tiny10-click.png` / `kvm-tiny81-click.png`, then parked in `waiting` without posting `[done]`.
+- Symptom: `policer-6` (#5368) flagged `409s` silent since `#5366` (threshold `maxSilentMs=180000`), `643s` elapsed, `0` active cargo/vibebox procs.
+- Root cause: worker entered `swarm_wait` after saving artifacts instead of reporting its final `[done]` summary.
+- Fix or rule: killed `tiny81-bmide-fix` immediately and inspecting its uncommitted diff and PNGs directly before verifying/rebuilding.
+- Prevention: keep the rule "never call `swarm_wait` before posting `[done]`" in every worker brief and kill immediately when `policer-6` flags `waiting` unfinished past `maxIdleUnfinishedMs=60000`.
