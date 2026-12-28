@@ -524,3 +524,177 @@ test('8. X64AotDispatcher preserves registers/RFLAGS/XMM and auto-quarantines on
 	assert.equal(res2, null);
 	assert.equal(dispatcher.getStats().skippedRejected, 1);
 });
+
+test('9. STUDIO64_VERIFIED_CLEAN_FUNCS entries are unique, lifted, and match X64WasmJit bit-for-bit', () => {
+	assert.equal(STUDIO64_VERIFIED_CLEAN_FUNCS.length, 307);
+	const seen = new Set();
+	for (const va of STUDIO64_VERIFIED_CLEAN_FUNCS) {
+		assert.equal(seen.has(va), false, `duplicate VA 0x${va.toString(16)}`);
+		seen.add(va);
+		assert.equal(sharedManifest.liftedFuncs.has(va), true, `VA 0x${va.toString(16)} missing from manifest`);
+	}
+	assert.equal(seen.has(0x140811a40n), true);
+	// Hot verified functions hit during real WindowsStudio64 boot.
+	for (const hotVa of [0x140816b30n, 0x140828d50n, 0x1408603f0n, 0x1442fd4b0n]) {
+		assert.equal(seen.has(hotVa), true, `missing boot-hit VA 0x${hotVa.toString(16)}`);
+	}
+
+	if (!fs.existsSync(EXE_PATH)) return;
+
+	const fd = fs.openSync(EXE_PATH, 'r');
+	const dosHdr = Buffer.alloc(64);
+	fs.readSync(fd, dosHdr, 0, 64, 0);
+	const peOff = dosHdr.readUInt32LE(0x3c);
+	const peHdr = Buffer.alloc(24);
+	fs.readSync(fd, peHdr, 0, 24, peOff);
+	const numSections = peHdr.readUInt16LE(6);
+	const optHdrSize = peHdr.readUInt16LE(20);
+	const secTable = Buffer.alloc(numSections * 40);
+	fs.readSync(fd, secTable, 0, numSections * 40, peOff + 24 + optHdrSize);
+	const sections = [];
+	for (let i = 0; i < numSections; i++) {
+		const off = i * 40;
+		sections.push({
+			vaddr: secTable.readUInt32LE(off + 12),
+			rawPtr: secTable.readUInt32LE(off + 20),
+			rawSize: secTable.readUInt32LE(off + 16),
+		});
+	}
+	const rvaToFileOffset = (rva) => {
+		for (const s of sections) {
+			if (rva >= s.vaddr && rva < s.vaddr + s.rawSize) return s.rawPtr + (rva - s.vaddr);
+		}
+		return -1;
+	};
+
+	const mem = new GuestMemory(256);
+	const cpu = new X64HleCpu(mem);
+	const aot = new X64AotStudio64({ wasm: sharedModule, manifest: sharedManifest, guestMemory: mem });
+	const WINDOW_SIZE = 0x4000;
+	const codeBuf = mem.heapAlloc(WINDOW_SIZE, true);
+	const codeRead = Buffer.alloc(WINDOW_SIZE);
+	const SCRATCH_SIZE = 0x1000;
+	const sRcx = mem.heapAlloc(SCRATCH_SIZE, true);
+	const sRdx = mem.heapAlloc(SCRATCH_SIZE, true);
+	const sR8 = mem.heapAlloc(SCRATCH_SIZE, true);
+	const sR9 = mem.heapAlloc(SCRATCH_SIZE, true);
+	const haltAddr = mem.heapAlloc(16, true);
+	mem.writeU8(haltAddr, 0xf4);
+	const retSentinel = BigInt(haltAddr >>> 0);
+	const stackWinStart = STACK_TOP - 0x2000;
+	const stackWinEnd = STACK_TOP + 0x100;
+	const stackWinSize = stackWinEnd - stackWinStart;
+	const aotStack = new Uint8Array(stackWinSize);
+	const jitStack = new Uint8Array(stackWinSize);
+	const aotBufs = new Uint8Array(SCRATCH_SIZE * 4);
+	const jitBufs = new Uint8Array(SCRATCH_SIZE * 4);
+	const xmmSeed = new Uint8Array(256);
+	for (let i = 0; i < 256; i++) xmmSeed[i] = (i * 13 + 0x5a) & 0xff;
+
+	const reset = (guestRip) => {
+		mem.u8.fill(0, stackWinStart, stackWinEnd);
+		for (const b of [sRcx, sRdx, sR8, sR9]) {
+			for (let i = 0; i < 63; i++) mem.u8[b + i] = 0x41 + (i % 26);
+			mem.u8[b + 63] = 0;
+			mem.u8.fill(0, b + 64, b + SCRATCH_SIZE);
+		}
+		mem.writeU64(STACK_TOP, retSentinel);
+		cpu.rax = 0n;
+		cpu.rcx = BigInt(sRcx);
+		cpu.rdx = BigInt(sRdx);
+		cpu.r8 = BigInt(sR8);
+		cpu.r9 = BigInt(sR9);
+		cpu.rbx = 0x1122_3344_5566_7788n;
+		cpu.rbp = 0x8877_6655_4433_2211n;
+		cpu.rsi = 0n;
+		cpu.rdi = 0n;
+		cpu.r10 = 0n;
+		cpu.r11 = 0n;
+		cpu.r12 = 0x3333_4444_5555_6666n;
+		cpu.r13 = 0n;
+		cpu.r14 = 0n;
+		cpu.r15 = 0x7777_8888_9999_aaaan;
+		cpu.rsp = BigInt(STACK_TOP);
+		cpu.rflags = 0x246n;
+		cpu.engine.msr.fsBase = 0n;
+		cpu.engine.msr.gsBase = 0n;
+		cpu.rip = guestRip;
+		cpu.engine.xmm.set(xmmSeed, 0);
+	};
+	const snapBufs = (dst) => {
+		dst.set(mem.u8.subarray(sRcx, sRcx + SCRATCH_SIZE), 0);
+		dst.set(mem.u8.subarray(sRdx, sRdx + SCRATCH_SIZE), SCRATCH_SIZE);
+		dst.set(mem.u8.subarray(sR8, sR8 + SCRATCH_SIZE), SCRATCH_SIZE * 2);
+		dst.set(mem.u8.subarray(sR9, sR9 + SCRATCH_SIZE), SCRATCH_SIZE * 3);
+	};
+
+	// Verify all boot-hit VAs plus evenly sampled VAs across the full verified set.
+	const sampleSet = new Set([0x140811a40n, 0x140816b30n, 0x140828d50n, 0x1408603f0n, 0x1442fd4b0n]);
+	for (let i = 0; i < STUDIO64_VERIFIED_CLEAN_FUNCS.length; i += 10) {
+		sampleSet.add(STUDIO64_VERIFIED_CLEAN_FUNCS[i]);
+	}
+	const sample = [...sampleSet];
+	let verifiedParity = 0;
+
+	try {
+		for (const va of sample) {
+			const rva = Number(va - sharedManifest.imageBase);
+			const fileOff = rvaToFileOffset(rva);
+			assert.ok(fileOff >= 0, `no file offset for 0x${va.toString(16)}`);
+			const readStart = Math.max(0, fileOff - 0x200);
+			const delta = fileOff - readStart;
+			const bytesRead = fs.readSync(fd, codeRead, 0, WINDOW_SIZE, readStart);
+			assert.ok(bytesRead > delta);
+			mem.u8.set(codeRead.subarray(0, bytesRead), codeBuf);
+			if (cpu.engine.jit.hasCompiledCode) {
+				const startPage = codeBuf >>> 12;
+				const endPage = (codeBuf + bytesRead + 4095) >>> 12;
+				for (let p = startPage; p < endPage; p++) cpu.engine.jit.invalidateCodePageNum(p);
+			}
+			const guestFn = BigInt((codeBuf + delta) >>> 0);
+
+			reset(guestFn);
+			const aotCall = aot.callFromX64HleCpuFast(cpu, va);
+			assert.equal(aotCall.returnedCleanly, true, `AOT abort on 0x${va.toString(16)}`);
+			assert.equal(cpu.rip, retSentinel, `AOT bad RIP on 0x${va.toString(16)}`);
+			const aotRegs = Array.from(cpu.regs);
+			const aotFlags = cpu.rflags;
+			const aotFs = cpu.engine.msr.fsBase;
+			const aotGs = cpu.engine.msr.gsBase;
+			const aotXmm = Array.from(cpu.xmm.subarray(0, 256));
+			aotStack.set(mem.u8.subarray(stackWinStart, stackWinEnd));
+			snapBufs(aotBufs);
+
+			reset(guestFn);
+			cpu.engine.jit.enabled = true;
+			cpu.engine.jit.hotThreshold = 1;
+			let steps = 0;
+			while (cpu.rip !== retSentinel && steps < 2000) {
+				const ran = cpu.runBurst(2000 - steps);
+				if (ran > 0) {
+					steps += ran;
+				} else {
+					const st = cpu.step();
+					assert.equal(st.kind, 'ok', `JIT fault on 0x${va.toString(16)}`);
+					steps++;
+				}
+			}
+			assert.equal(cpu.rip, retSentinel, `JIT did not ret on 0x${va.toString(16)}`);
+			jitStack.set(mem.u8.subarray(stackWinStart, stackWinEnd));
+			snapBufs(jitBufs);
+
+			assert.deepEqual(Array.from(cpu.regs), aotRegs, `GPR mismatch on 0x${va.toString(16)}`);
+			assert.equal(cpu.rflags, aotFlags, `RFLAGS mismatch on 0x${va.toString(16)}`);
+			assert.equal(cpu.engine.msr.fsBase, aotFs, `FS mismatch on 0x${va.toString(16)}`);
+			assert.equal(cpu.engine.msr.gsBase, aotGs, `GS mismatch on 0x${va.toString(16)}`);
+			assert.deepEqual(Array.from(cpu.xmm.subarray(0, 256)), aotXmm, `XMM mismatch on 0x${va.toString(16)}`);
+			assert.equal(Buffer.compare(jitStack, aotStack), 0, `stack write mismatch on 0x${va.toString(16)}`);
+			assert.equal(Buffer.compare(jitBufs, aotBufs), 0, `scratch buffer mismatch on 0x${va.toString(16)}`);
+			verifiedParity++;
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	assert.equal(verifiedParity, sample.length);
+	console.log('[parity-expanded]', { totalList: STUDIO64_VERIFIED_CLEAN_FUNCS.length, sampledChecked: verifiedParity });
+});
