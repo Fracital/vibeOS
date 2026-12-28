@@ -217,7 +217,7 @@ export const OS_WASM_DIRS: Readonly<Record<OsEraId, string>> = {
 	wince600: '/vibedos-wasm/vibe-wince600.wasm',
 	wince500: '/vibedos-wasm/vibe-wince500.wasm',
 	wince420: '/vibedos-wasm/vibe-wince420.wasm',
-	wince300: '/vibedos-wasm/vibe-wince300.wasm',
+	wince300: '/vibedos-wasm/vibe-wince3.wasm',
 	dos60: '/vibedos-wasm',
 	dos40: '/vibedos-wasm',
 	dos330: '/vibedos-wasm',
@@ -226,7 +226,7 @@ export const OS_WASM_DIRS: Readonly<Record<OsEraId, string>> = {
 // Optional per-version Windows CE kernels (may still be building; missing files never throw).
 export const OPTIONAL_WINCE_WASM_PATHS = {
 	wince3: '/vibedos-wasm/vibe-wince3.wasm',
-	wince300: '/vibedos-wasm/vibe-wince300.wasm',
+	wince300: '/vibedos-wasm/vibe-wince3.wasm',
 	wince420: '/vibedos-wasm/vibe-wince420.wasm',
 	wince500: '/vibedos-wasm/vibe-wince500.wasm',
 	wince600: '/vibedos-wasm/vibe-wince600.wasm',
