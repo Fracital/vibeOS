@@ -2014,10 +2014,10 @@ export class Win32HleSubsystem {
 		return [{ name, isDirectory: found.stat.isDirectory, size: found.stat.size, mtimeMs: found.stat.mtimeMs ?? 0 }];
 	}
 
-	private finishFindFirst(cpu: X86Cpu, entries: DirectVfsEntry[], lpData: number, isWide: boolean): void {
+	private finishFindFirst(cpu: X86Cpu, entries: DirectVfsEntry[], lpData: number, isWide: boolean, argCount = 2): void {
 		if (entries.length === 0) {
 			this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
-			this.returnStdcall(cpu, INVALID_HANDLE_U32, 2);
+			this.returnStdcall(cpu, INVALID_HANDLE_U32, argCount);
 			return;
 		}
 		this.writeFindData(lpData, entries[0], isWide);
@@ -2025,7 +2025,7 @@ export class Win32HleSubsystem {
 		this.nextFindHandle += 4;
 		this.findHandles.set(handle, { entries, index: 1 });
 		this.mem.setLastError(0);
-		this.returnStdcall(cpu, handle, 2);
+		this.returnStdcall(cpu, handle, argCount);
 	}
 
 	// size of a disk file handle, from the direct file object when it has one
@@ -7007,12 +7007,17 @@ export class Win32HleSubsystem {
 				return true;
 			}
 			case 'FindFirstFileA':
-			case 'FindFirstFileW': {
-				const winPath = this.readStr(this.readArg(cpu, 0), fn === 'FindFirstFileW');
-				if (winPath === '') return this.failEmptyPath(cpu, INVALID_HANDLE_U32, 2);
+			case 'FindFirstFileW':
+			case 'FindFirstFileExA':
+			case 'FindFirstFileExW': {
+				const isEx = fn === 'FindFirstFileExA' || fn === 'FindFirstFileExW';
+				const isWide = fn === 'FindFirstFileW' || fn === 'FindFirstFileExW';
+				const argCount = isEx ? 6 : 2;
+				const winPath = this.readStr(this.readArg(cpu, 0), isWide);
+				if (winPath === '') return this.failEmptyPath(cpu, INVALID_HANDLE_U32, argCount);
 				const entries = this.findFirstCached(winPath);
 				if (!entries) return false;
-				this.finishFindFirst(cpu, entries, this.readArg(cpu, 1), fn === 'FindFirstFileW');
+				this.finishFindFirst(cpu, entries, this.readArg(cpu, isEx ? 2 : 1), isWide, argCount);
 				return true;
 			}
 			case 'FindNextFileA':
@@ -14796,12 +14801,16 @@ export class Win32HleSubsystem {
 			}
 
 			case 'FindFirstFileA':
-			case 'FindFirstFileW': {
+			case 'FindFirstFileW':
+			case 'FindFirstFileExA':
+			case 'FindFirstFileExW': {
 				// one directory listing through the direct VFS; FindNextFile walks the copy
-				const isWide = fn === 'FindFirstFileW';
+				const isEx = fn === 'FindFirstFileExA' || fn === 'FindFirstFileExW';
+				const isWide = fn === 'FindFirstFileW' || fn === 'FindFirstFileExW';
+				const argCount = isEx ? 6 : 2;
 				const winPath = this.readStr(this.readArg(cpu, 0), isWide);
 				if (winPath === '') {
-					this.failEmptyPath(cpu, INVALID_HANDLE_U32, 2);
+					this.failEmptyPath(cpu, INVALID_HANDLE_U32, argCount);
 					return;
 				}
 				let entries: DirectVfsEntry[] = [];
@@ -14810,7 +14819,7 @@ export class Win32HleSubsystem {
 				} catch {
 					// unreadable directory: reported as not found
 				}
-				this.finishFindFirst(cpu, entries, this.readArg(cpu, 1), isWide);
+				this.finishFindFirst(cpu, entries, this.readArg(cpu, isEx ? 2 : 1), isWide, argCount);
 				return;
 			}
 
@@ -15249,7 +15258,23 @@ export class Win32HleSubsystem {
 		const isOrd = typeof nameOrOrd === 'number';
 		if (this.moduleLookup?.getProcAddress) {
 			const resolved = this.moduleLookup.getProcAddress(hModule, nameOrOrd);
-			if (resolved !== null && resolved !== undefined) return resolved;
+			if (resolved !== null && resolved !== undefined) {
+				if (resolved !== 0) return resolved;
+				// Synthetic PE64 system DLL images (for example kernel32.dll installed by
+				// hyperionBypass.ts) only export a minimal table. Fall back to HLE coverage
+				// exports that are explicitly x64-safe (like SetDefaultDllDirectories and
+				// SetSearchPathMode) so GetProcAddress matches real Windows behavior.
+				if (!isOrd) {
+					const modName = this.moduleNameForHandle(hModule);
+					if (modName === 'kernel32.dll' || modName === 'kernelbase.dll') {
+						const cov = lookupCoverage(modName, nameOrOrd);
+						if (cov && (cov.x64 || cov.forward)) {
+							return this.imports.register(modName, nameOrOrd, null).thunkAddr;
+						}
+					}
+				}
+				return 0;
+			}
 		}
 		const dllName = this.moduleNamesByHandle.get(hModule) ?? 'kernel32.dll';
 		const funcName = isOrd ? `Ordinal#${nameOrOrd & 0xffff}` : nameOrOrd;

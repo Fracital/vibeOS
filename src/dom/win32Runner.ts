@@ -6788,6 +6788,17 @@ export function openBundledWin32App(
 									},
 								);
 
+								// Ensure maxMemoryMb accommodates the snapshot's guest address space plus
+								// headroom (for example auth-snapshot-v21-hle2 requires ~1187 MiB while
+								// apps.ts defaults roblox-studio to maxMemoryMb: 1024).
+								const snapshotRequiredMb = Math.ceil(
+									(decodedSnapshot.header?.mem?.byteLength ?? 0) / (1024 * 1024),
+								);
+								const resolvedMaxMemoryMb = Math.max(
+									spec.maxMemoryMb ?? 1024,
+									snapshotRequiredMb > 0 ? Math.ceil(snapshotRequiredMb / 64) * 64 + 256 : 0,
+								);
+
 								if (win32SessionWorkersEnabled()) {
 									const vibeFs = (await getKernel()).fs as unknown as NtFsLike;
 									if (disposed || !renderer) return;
@@ -6812,7 +6823,7 @@ export function openBundledWin32App(
 										bootExeByteLength: 60 * 1024 * 1024,
 										env: spec.env,
 										memoryMb: spec.memoryMb ?? 256,
-										maxMemoryMb: spec.maxMemoryMb ?? 1024,
+										maxMemoryMb: resolvedMaxMemoryMb,
 										studioViewportHost: activeStudioViewportHost,
 										isShellLauncherStub: false,
 										stderrChunks,
@@ -6884,7 +6895,7 @@ export function openBundledWin32App(
 									systemProvider: win32SystemProvider,
 									webView2HostAdapter: wv2Host.adapter,
 									memoryMb: spec.memoryMb ?? 256,
-									maxMemoryMb: spec.maxMemoryMb ?? 1024,
+									maxMemoryMb: resolvedMaxMemoryMb,
 									...(spec.env ? { env: spec.env } : {}),
 									netTransport: createFetchWinNetTransport((url, init) =>
 										stompFetch(url, init as Parameters<typeof stompFetch>[1]),

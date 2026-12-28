@@ -17,7 +17,7 @@
 // resolve here. PIDLs made here are recorded in pidlPaths too, so
 // SHGetPathFromIDList answers for them.
 
-import { CoverageCall, ComClass, callComMethod, def, defForward, readGuid, writeGuid } from './apiCoverageCore';
+import { CoverageCall, ComClass, callComMethod, def, defBoth, defForward, readGuid, writeGuid } from './apiCoverageCore';
 import { fileUrlFromPath } from './coverageShlwapi';
 import { RegValueType, type NtFsStat } from '../types';
 
@@ -3294,16 +3294,35 @@ def(SH, ['SHCreateDirectoryExA', 'SHCreateDirectoryExW'], 3, async (c) => {
 	c.ret(err);
 });
 
-def(SH, ['SHGetFolderPathAndSubDirA', 'SHGetFolderPathAndSubDirW'], 6, async (c) => {
+function resolveCsidlFolder(c: CoverageCall, csidl: number): string {
+	const id = csidl & 0xff;
+	if (id === 0x0024) return 'C:\\WINDOWS';
+	if (id === 0x0025) return 'C:\\WINDOWS\\system32';
+	if (id === 0x001a) return c.host.env.get('APPDATA') ?? 'C:\\Documents and Settings\\User\\Application Data';
+	if (id === 0x001c) return c.host.env.get('LOCALAPPDATA') ?? 'C:\\Documents and Settings\\User\\Local Settings\\Application Data';
+	if (id === 0x0023) return 'C:\\Documents and Settings\\All Users\\Application Data';
+	if (id === 0x0026) return 'C:\\Program Files';
+	if (id === 0x0028) return c.host.env.get('USERPROFILE') ?? 'C:\\Documents and Settings\\User';
+	if (id === 0x0010 || id === 0x0000) return 'C:\\Documents and Settings\\User\\Desktop';
+	if (id === 0x0014) return 'C:\\WINDOWS\\Fonts';
+	return 'C:\\Documents and Settings\\User\\My Documents';
+}
+
+defBoth(SH, ['SHGetFolderPathAndSubDirA', 'SHGetFolderPathAndSubDirW'], 6, async (c) => {
 	const [hwnd, csidl, hToken, flags, pSub, pPath] = Array.from({ length: 6 }, (_, i) => c.arg(i));
-	const buf = c.scratch(MAX_PATH * 2);
 	let hr: number;
 	let path: string;
-	try {
-		hr = await c.callHle(SH, 'SHGetFolderPathW', [hwnd, csidl, hToken, flags, buf]);
-		path = c.mem.readWString(buf, MAX_PATH);
-	} finally {
-		c.mem.heapFree(buf);
+	if (c.x64) {
+		hr = S_OK;
+		path = resolveCsidlFolder(c, csidl);
+	} else {
+		const buf = c.scratch(MAX_PATH * 2);
+		try {
+			hr = await c.callHle(SH, 'SHGetFolderPathW', [hwnd, csidl, hToken, flags, buf]);
+			path = c.mem.readWString(buf, MAX_PATH);
+		} finally {
+			c.mem.heapFree(buf);
+		}
 	}
 	if (hr !== S_OK) return c.ret(hr);
 	const sub = pSub !== 0 ? c.str(pSub) : '';

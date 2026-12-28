@@ -321,12 +321,6 @@ def(K32, 'GetSystemWindowsDirectoryA', 2, async (c) => {
 def(K32, 'GetSystemWindowsDirectoryW', 2, async (c) => {
 	c.ret(await c.callHle('kernel32.dll', 'GetWindowsDirectoryW', [c.arg(0), c.arg(1)]));
 });
-def(K32, 'FindFirstFileExA', 6, async (c) => {
-	c.ret(await c.callHle('kernel32.dll', 'FindFirstFileA', [c.arg(0), c.arg(2)]));
-});
-def(K32, 'FindFirstFileExW', 6, async (c) => {
-	c.ret(await c.callHle('kernel32.dll', 'FindFirstFileW', [c.arg(0), c.arg(2)]));
-});
 
 def(K32, 'NeedCurrentDirectoryForExePathW', 1, (c) =>
 	c.ret(c.host.env.has('NODEFAULTCURRENTDIRECTORYINEXEPATH') ? 0 : 1)
@@ -599,8 +593,33 @@ def(K32, 'DisableThreadLibraryCalls', 1, (c) => c.ok());
 def(K32, 'RegisterServiceProcess', 2, (c) => c.ok());
 defConst(K32, 'TermsrvAppInstallMode', 0, 0);
 def(K32, 'SetTermsrvAppInstallMode', 1, (c) => c.ret(0));
-def(K32, ['SetDllDirectoryA', 'SetDllDirectoryW'], 1, (c) => c.ok());
-def(K32, 'SetDefaultDllDirectories', 1, (c) => c.ok());
+const BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE = 0x0000_0001;
+const BASE_SEARCH_PATH_PERMANENT = 0x0000_8000;
+const BASE_SEARCH_PATH_DISABLE_SAFE_SEARCHMODE = 0x0001_0000;
+const BASE_SEARCH_PATH_VALID =
+	BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE |
+	BASE_SEARCH_PATH_PERMANENT |
+	BASE_SEARCH_PATH_DISABLE_SAFE_SEARCHMODE;
+let searchPathMode = 0;
+
+defBoth(K32, ['SetDllDirectoryA', 'SetDllDirectoryW'], 1, (c) => c.ok());
+defBoth(K32, 'SetDefaultDllDirectories', 1, (c) => c.ok());
+defBoth(K32, 'SetSearchPathMode', 1, (c) => {
+	const flags = c.arg(0) >>> 0;
+	if ((flags & ~BASE_SEARCH_PATH_VALID) !== 0) return c.fail(ERROR_INVALID_PARAMETER);
+	const en = (flags & BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE) !== 0;
+	const dis = (flags & BASE_SEARCH_PATH_DISABLE_SAFE_SEARCHMODE) !== 0;
+	if (en && dis) return c.fail(ERROR_INVALID_PARAMETER);
+	const perm = (flags & BASE_SEARCH_PATH_PERMANENT) !== 0;
+	if (perm && !en && !dis) return c.fail(ERROR_INVALID_PARAMETER);
+	const curMode = searchPathMode & (BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_DISABLE_SAFE_SEARCHMODE);
+	const nextMode = flags & (BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_DISABLE_SAFE_SEARCHMODE);
+	if ((searchPathMode & BASE_SEARCH_PATH_PERMANENT) !== 0 && nextMode !== curMode) {
+		return c.fail(ERROR_ACCESS_DENIED);
+	}
+	searchPathMode = (searchPathMode & BASE_SEARCH_PATH_PERMANENT) | flags;
+	c.ok();
+});
 def(K32, 'GetHandleInformation', 2, (c) => {
 	if (c.arg(1) !== 0) c.mem.writeU32(c.arg(1), 0);
 	c.ok();
