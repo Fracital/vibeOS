@@ -434,8 +434,9 @@ export function resolveEffectiveCpuCount(vm: Pick<VmConfig, 'cpuCount' | 'vibeDo
 }
 const STORAGE_KEY = 'vibebox.v1';
 const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
+const EXTENT_CACHE_VERSION = '20261228';
 const edgeExtentUrl = (osId: string): string =>
-	`https://pages.eli.gift/vibedos/catalogs/extents/${osId}.vext.br`;
+	`https://pages.eli.gift/vibedos/catalogs/extents/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
 
 const STALE_TINYVISTA_ISO_RE = /Windows-TinyVista-Rev02-eXPerience_with_programs\.iso/i;
 const LEGACY_IMG_URL_TO_VEXT: Readonly<Record<string, { label: string; url: string }>> = {
