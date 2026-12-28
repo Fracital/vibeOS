@@ -487,6 +487,8 @@ static int load_ini_file(const char *path, SyncConfig *cfg) {
 
 static int resolve_config_path(const SyncOptions *opts, char *out_path, int out_cap) {
     static const char *candidates[] = {
+        "A:\\VIBE_SYNC.INI",
+        "A:\\VIBE_SYN.INI",
         "D:\\VIBE_SYNC.INI",
         "D:\\VIBE_SYN.INI",
         "E:\\VIBE_SYNC.INI",
