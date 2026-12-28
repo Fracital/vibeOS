@@ -503,7 +503,7 @@ export class X64HleCpu {
 
 	private callbackReturnStubBase = 0;
 
-	private getCallbackReturnSentinel(): bigint {
+	getCallbackReturnSentinel(): bigint {
 		if (this.callbackReturnStubBase === 0) {
 			const base = this.mem.heapAlloc(0x1000, true);
 			if (base !== 0) {
