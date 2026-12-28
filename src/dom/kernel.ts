@@ -939,10 +939,24 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			// inline pointer is read (src/dom/nativeSession.ts), so this fetch
 			// lands on the immutable versioned path and reuses the head preload.
 			const { nativeSessionBase } = await import('./nativeSession');
-			const response = await fetch(assetUrl(nativeSessionBase + 'programs.json'), {cache:'no-cache', credentials: 'omit'});
-			if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json'))
-				throw Error('Coreutils native program manifest unavailable');
-			programs = await response.json();
+			const candidates = nativeSessionBase !== '/native/session/'
+				? [nativeSessionBase + 'programs.json', '/native/session/programs.json']
+				: [nativeSessionBase + 'programs.json'];
+			let loaded = false;
+			for (const path of candidates) {
+				try {
+					const response = await fetch(assetUrl(path), { cache: 'no-cache', credentials: 'omit' });
+					if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) continue;
+					programs = await response.json();
+					loaded = true;
+					break;
+				} catch {
+					// try next candidate
+				}
+			}
+			if (!loaded) {
+				console.warn('vibeOS: Coreutils native program manifest unavailable; using default userland commands');
+			}
 		}
 		initializeUserland(manager, fs, vfs);
 		const files = userlandCommandFiles(programs);

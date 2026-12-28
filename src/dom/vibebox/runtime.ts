@@ -6576,7 +6576,10 @@ export function launchVmRuntime(
 					!document.hidden &&
 					isVibeBoxManagerVisible()
 				) {
-					session.capturePreview();
+					const dataUrl = session.capturePreview();
+					if (dataUrl && dataUrl !== vibeBoxStore.getPreview(vmId)) {
+						vibeBoxStore.setPreview(vmId, dataUrl);
+					}
 				}
 				syncLeds();
 			}, 1000);

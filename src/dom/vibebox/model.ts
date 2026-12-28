@@ -895,7 +895,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)',
 		description: 'Windows Vista SP1 (TinyVista Rev02) hard disk image streamed over vibeDOS extent packs.',
 		engine: 'vibedos',
-		cpuCount: 4,
+		cpuCount: 2,
 		memoryMb: 1024,
 		vgaMemoryMb: 64,
 		graphicsController: 'VBoxSVGA',
@@ -903,6 +903,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		acpi: true,
 		netDeviceType: 'e1000',
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: 'https://pages.eli.gift/vibedos/states/tinyvista.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',

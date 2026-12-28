@@ -2414,7 +2414,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				refreshBtn.textContent = 'Refresh';
 				refreshBtn.disabled = !session;
 				refreshBtn.addEventListener('click', () => {
-					session?.capturePreview();
+					const dataUrl = session?.capturePreview();
+					if (dataUrl && dataUrl !== vibeBoxStore.getPreview(vm.id)) {
+						vibeBoxStore.setPreview(vm.id, dataUrl);
+					}
 				});
 				previewHead.append(pTitle, refreshBtn);
 
