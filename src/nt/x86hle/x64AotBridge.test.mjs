@@ -41,6 +41,12 @@ const {
 	X64AotStudio64,
 	X64AotDispatcher,
 	STUDIO64_VERIFIED_CLEAN_FUNCS,
+	STUDIO64_IMAGE_VA_VERIFIED_FUNCS,
+	STUDIO64_ALL_VERIFIED_CLEAN_FUNCS,
+	STUDIO64_IMAGE_VA_LOW32_BASE,
+	STUDIO64_IMAGE_VA_REQUIRED_BYTES,
+	STUDIO64_SECURITY_COOKIE_RVA,
+	mapPeSectionsIntoImageVa,
 } = await import('./x64AotBridge.ts');
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
@@ -697,4 +703,175 @@ test('9. STUDIO64_VERIFIED_CLEAN_FUNCS entries are unique, lifted, and match X64
 	}
 	assert.equal(verifiedParity, sample.length);
 	console.log('[parity-expanded]', { totalList: STUDIO64_VERIFIED_CLEAN_FUNCS.length, sampledChecked: verifiedParity });
+});
+
+test('10. imageVaMapping unlocks 149 newly parity-verified RO Studio64 funcs via real PE sections at 0x40000000', () => {
+	assert.equal(STUDIO64_IMAGE_VA_VERIFIED_FUNCS.length, 149);
+	assert.equal(STUDIO64_ALL_VERIFIED_CLEAN_FUNCS.length, 307 + 149);
+
+	const baseSet = new Set(STUDIO64_VERIFIED_CLEAN_FUNCS);
+	const imgSet = new Set();
+	for (const va of STUDIO64_IMAGE_VA_VERIFIED_FUNCS) {
+		assert.equal(imgSet.has(va), false, `duplicate image-VA func 0x${va.toString(16)}`);
+		assert.equal(baseSet.has(va), false, `overlap with unmapped set 0x${va.toString(16)}`);
+		assert.equal(sharedManifest.liftedFuncs.has(va), true, `VA 0x${va.toString(16)} missing from manifest`);
+		imgSet.add(va);
+	}
+
+	if (!fs.existsSync(EXE_PATH)) return;
+
+	// Reject imageVaMapping when backing memory is too small.
+	const smallMem = new GuestMemory(256);
+	assert.throws(() => new X64AotStudio64({
+		wasm: sharedModule,
+		manifest: sharedManifest,
+		guestMemory: smallMem,
+		imageVaMapping: true,
+	}), /requires >=/);
+
+	const mem = new GuestMemory(1280, 1280);
+	assert.ok(mem.byteLength >= STUDIO64_IMAGE_VA_REQUIRED_BYTES);
+	const imgAlloc = mem.virtualAlloc(STUDIO64_IMAGE_VA_LOW32_BASE, 0x0f70_0000, 0x3000, 0x40);
+	assert.equal(imgAlloc, STUDIO64_IMAGE_VA_LOW32_BASE);
+
+	const exeBytes = fs.readFileSync(EXE_PATH);
+	const mapped = mapPeSectionsIntoImageVa(mem.wasmMemory, exeBytes, 0x140000000n, [
+		'.text',
+		'.rodata',
+		'.rdata',
+		'.data',
+		'.pdata',
+	]);
+	assert.equal(mapped.low32Base, STUDIO64_IMAGE_VA_LOW32_BASE);
+	assert.ok(mapped.sections.length >= 4);
+	// Real MSVC __security_cookie stored in .data at RVA 0x0e104338.
+	assert.equal(mem.readU64(STUDIO64_IMAGE_VA_LOW32_BASE + STUDIO64_SECURITY_COOKIE_RVA), 0x00002b992ddfa232n);
+
+	const aot = new X64AotStudio64({
+		wasm: sharedModule,
+		manifest: sharedManifest,
+		guestMemory: mem,
+		imageVaMapping: true,
+	});
+	assert.equal(aot.imageVaMapped, true);
+	assert.equal(aot.imageVaLimit, 0x14f700000n);
+
+	const cpu = new X64HleCpu(mem);
+	const dispatcher = new X64AotDispatcher({
+		bridge: aot,
+		guestImageBase: BigInt(STUDIO64_IMAGE_VA_LOW32_BASE),
+		imageSize: 0x0f70_0000n,
+	});
+	assert.equal(dispatcher.abortOnUnhandledHle, true);
+	assert.equal(dispatcher.getStats().allowedCount, 456);
+
+	// Verify syncImageQwordFromGuest copies a mutated qword cleanly and restore afterward.
+	const fakeGuestBase = mem.heapAlloc(16, true);
+	const origQword0 = mem.readU64(STUDIO64_IMAGE_VA_LOW32_BASE);
+	mem.writeU64(fakeGuestBase, 0x0123_4567_89ab_cdefn);
+	assert.equal(aot.syncImageQwordFromGuest(BigInt(fakeGuestBase), 0), true);
+	assert.equal(mem.readU64(STUDIO64_IMAGE_VA_LOW32_BASE), 0x0123_4567_89ab_cdefn);
+	mem.writeU64(STUDIO64_IMAGE_VA_LOW32_BASE, origQword0);
+
+	// Parity-verify every single one of the 149 newly unlocked functions against X64WasmJit on real PE bytes.
+	const SCRATCH = 0x1000;
+	const sRcx = mem.heapAlloc(SCRATCH, true);
+	const sRdx = mem.heapAlloc(SCRATCH, true);
+	const sR8 = mem.heapAlloc(SCRATCH, true);
+	const sR9 = mem.heapAlloc(SCRATCH, true);
+	const haltAddr = mem.heapAlloc(16, true);
+	mem.writeU8(haltAddr, 0xf4);
+	const retSentinel = BigInt(haltAddr >>> 0);
+	const stackWinStart = STACK_TOP - 0x2000;
+	const stackWinEnd = STACK_TOP + 0x100;
+	const stackWinSize = stackWinEnd - stackWinStart;
+	const aotStack = new Uint8Array(stackWinSize);
+	const jitStack = new Uint8Array(stackWinSize);
+	const aotBufs = new Uint8Array(SCRATCH * 4);
+	const jitBufs = new Uint8Array(SCRATCH * 4);
+	const xmmSeed = new Uint8Array(256);
+	for (let i = 0; i < 256; i++) xmmSeed[i] = (i * 13 + 0x5a) & 0xff;
+	const reset = (guestRip) => {
+		mem.u8.fill(0, stackWinStart, stackWinEnd);
+		for (const b of [sRcx, sRdx, sR8, sR9]) {
+			for (let i = 0; i < 63; i++) mem.u8[b + i] = 0x41 + (i % 26);
+			mem.u8[b + 63] = 0;
+			mem.u8.fill(0, b + 64, b + SCRATCH);
+		}
+		mem.writeU64(STACK_TOP, retSentinel);
+		cpu.rax = 0n;
+		cpu.rcx = BigInt(sRcx);
+		cpu.rdx = BigInt(sRdx);
+		cpu.r8 = BigInt(sR8);
+		cpu.r9 = BigInt(sR9);
+		cpu.rbx = 0x1122_3344_5566_7788n;
+		cpu.rbp = 0x8877_6655_4433_2211n;
+		cpu.rsi = 0n;
+		cpu.rdi = 0n;
+		cpu.r10 = 0n;
+		cpu.r11 = 0n;
+		cpu.r12 = 0x3333_4444_5555_6666n;
+		cpu.r13 = 0n;
+		cpu.r14 = 0n;
+		cpu.r15 = 0x7777_8888_9999_aaaan;
+		cpu.rsp = BigInt(STACK_TOP);
+		cpu.rflags = 0x246n;
+		cpu.engine.msr.fsBase = 0n;
+		cpu.engine.msr.gsBase = 0n;
+		cpu.rip = guestRip;
+		cpu.engine.xmm.set(xmmSeed, 0);
+	};
+	const snapBufs = (dst) => {
+		dst.set(mem.u8.subarray(sRcx, sRcx + SCRATCH), 0);
+		dst.set(mem.u8.subarray(sRdx, sRdx + SCRATCH), SCRATCH);
+		dst.set(mem.u8.subarray(sR8, sR8 + SCRATCH), SCRATCH * 2);
+		dst.set(mem.u8.subarray(sR9, sR9 + SCRATCH), SCRATCH * 3);
+	};
+
+	let verified = 0;
+	for (const va of STUDIO64_IMAGE_VA_VERIFIED_FUNCS) {
+		const rva = Number(va - sharedManifest.imageBase);
+		const guestFn = BigInt((STUDIO64_IMAGE_VA_LOW32_BASE + rva) >>> 0);
+
+		reset(guestFn);
+		const dRes = dispatcher.tryDispatch(cpu, guestFn);
+		assert.ok(dRes && dRes.returnedCleanly, `AOT abort on 0x${va.toString(16)}`);
+		assert.equal(cpu.rip, retSentinel, `AOT bad RIP on 0x${va.toString(16)}`);
+		const aotRegs = Array.from(cpu.regs);
+		const aotFlags = cpu.rflags;
+		const aotFs = cpu.engine.msr.fsBase;
+		const aotGs = cpu.engine.msr.gsBase;
+		const aotXmm = Array.from(cpu.xmm.subarray(0, 256));
+		aotStack.set(mem.u8.subarray(stackWinStart, stackWinEnd));
+		snapBufs(aotBufs);
+
+		reset(guestFn);
+		cpu.engine.jit.enabled = true;
+		cpu.engine.jit.hotThreshold = 1;
+		let steps = 0;
+		while (cpu.rip !== retSentinel && steps < 5000) {
+			const ran = cpu.runBurst(5000 - steps);
+			if (ran > 0) {
+				steps += ran;
+			} else {
+				const st = cpu.step();
+				assert.equal(st.kind, 'ok', `JIT fault on 0x${va.toString(16)}`);
+				steps++;
+			}
+		}
+		assert.equal(cpu.rip, retSentinel, `JIT did not ret on 0x${va.toString(16)}`);
+		jitStack.set(mem.u8.subarray(stackWinStart, stackWinEnd));
+		snapBufs(jitBufs);
+
+		assert.deepEqual(Array.from(cpu.regs), aotRegs, `GPR mismatch on 0x${va.toString(16)}`);
+		assert.equal(cpu.rflags, aotFlags, `RFLAGS mismatch on 0x${va.toString(16)}`);
+		assert.equal(cpu.engine.msr.fsBase, aotFs, `FS mismatch on 0x${va.toString(16)}`);
+		assert.equal(cpu.engine.msr.gsBase, aotGs, `GS mismatch on 0x${va.toString(16)}`);
+		assert.deepEqual(Array.from(cpu.xmm.subarray(0, 256)), aotXmm, `XMM mismatch on 0x${va.toString(16)}`);
+		assert.equal(Buffer.compare(jitStack, aotStack), 0, `stack mismatch on 0x${va.toString(16)}`);
+		assert.equal(Buffer.compare(jitBufs, aotBufs), 0, `scratch buffer mismatch on 0x${va.toString(16)}`);
+		verified++;
+	}
+	assert.equal(verified, STUDIO64_IMAGE_VA_VERIFIED_FUNCS.length);
+	console.log('[parity-image-va]', { imageVaList: STUDIO64_IMAGE_VA_VERIFIED_FUNCS.length, totalAllowed: 456, verifiedAll: verified });
 });

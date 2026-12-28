@@ -170,3 +170,17 @@
 - **Root cause**: Worker stalled during initial inspection without emitting progress or launching a trace.
 - **Fix**: Killed `player64-kali`.
 - **Prevention**: Require a trace output or edit within 90s for RE tasks instead of open-ended reading.
+
+## 2026-12-28: `player64-disasm` stalled silently past `maxSilentMs`
+- **What went wrong**: Swarm worker `player64-disasm` (`persona:kali-neon@minimax:MiniMax-M3.1-Flash`) posted its initial `ls` result at `#4798` and then went silent for 190s (`maxSilentMs = 180000`) with 0 edits to `hyperionBypass.ts` and 0 running disassembly/trace processes.
+- **Symptom**: `policer-6` escalated at `#4809` (190s silent vs 180s threshold, read pointer stuck at `#4796`).
+- **Root cause**: Worker stalled after locating `/home/dev/.cache/vibeos-roblox-player/{bundle,stage}` without posting progress or running the disassembly script.
+- **Fix**: Killed `player64-disasm`. Reached replacement cap for the Player64 RSMB disassembly task; will run the targeted check directly or shift slot to Studio64/perf work.
+- **Prevention**: Pass the exact path to the staged binary in the brief instead of asking workers to search for it.
+
+## 2026-12-28 - Wave 152 silent NT 5.1 port helpers killed (`nt51-w152-upnphost`, `nt51-w152-wlstore`, `nt51-w152-ipsecpol`)
+- What went wrong: `nt51-w152-upnphost` exceeded `maxSilentMs=180000` (310s silent, no `.c`/`.wasm`/`.o`), and `nt51-w152-wlstore` / `nt51-w152-ipsecpol` had also been silent >300s (though both had just finished writing valid `.c` and `.wasm` files).
+- Symptom: Policier #4860 flagged `nt51-w152-upnphost` silent 310s vs `maxSilentMs=180000`.
+- Root cause: Large NT 5.1 helper briefs without a 60s progress ping requirement allowed helpers to spend >3 min scanning headers/writing oversized C files without posting interim progress.
+- Fix or rule: Killed all three helpers immediately; independently validated `nt51-wlstore.wasm` (12558 bytes, 0 imports, 44 exports) and `nt51-ipsecpol.wasm` (14213 bytes, 0 imports, 36 exports) with `wasm-validate` + Node instantiate; spawned focused replacement `nt51-w152-upnphost-2`.
+- Prevention: Require every C->WASM port helper brief to post a short progress line within 60s and finish within 180s.

@@ -228,6 +228,116 @@ export interface X64AotBridgeStats {
 	traps: number;
 }
 
+export interface X64AotImageVaMapping {
+	/** Unrebased PE64 image base baked into lifted RIP-relative globals (default: manifest.imageBase or 0x140000000n). */
+	imageBase?: bigint;
+	/** SizeOfImage upper bound covering mapped sections (default: 0x0f700000n for RobloxStudioBeta.exe). */
+	imageSize?: bigint;
+}
+
+export interface Studio64PeSectionRange {
+	readonly name: string;
+	readonly virtualAddress: number;
+	readonly virtualSize: number;
+	readonly rawSize: number;
+	readonly rawPtr: number;
+}
+
+export interface MappedPeSectionsResult {
+	readonly imageBase: bigint;
+	readonly low32Base: number;
+	readonly imageSize: number;
+	readonly memSizeLimit: bigint;
+	readonly sections: readonly Studio64PeSectionRange[];
+}
+
+export const STUDIO64_IMAGE_BASE = 0x140000000n;
+export const STUDIO64_IMAGE_SIZE = 0x0f700000n;
+export const STUDIO64_IMAGE_VA_LOW32_BASE = 0x40000000;
+export const STUDIO64_IMAGE_VA_REQUIRED_BYTES = 0x4f700000;
+export const STUDIO64_SECURITY_COOKIE_RVA = 0x0e104338;
+export const STUDIO64_DEFAULT_MIRROR_SECTIONS: readonly string[] = Object.freeze([
+	'.rodata',
+	'.rdata',
+	'.data',
+	'.pdata',
+]);
+
+/**
+ * Parse PE64 section headers from raw image bytes and copy selected sections
+ * directly into linear memory at `(imageBase + virtualAddress) & 0xffffffff`.
+ * Because WASM32 truncates 64-bit guest addresses to u32 linear offsets,
+ * `0x140000000..0x14f66c000` lands at `0x40000000..0x4f66c000`, disjoint from
+ * low RAM, stack, TEB/PEB, and the lower GuestMemory heap.
+ */
+export function mapPeSectionsIntoImageVa(
+	memory: WebAssembly.Memory,
+	peBytes: Uint8Array,
+	imageBaseOverride?: bigint,
+	sectionNames: readonly string[] = STUDIO64_DEFAULT_MIRROR_SECTIONS,
+): MappedPeSectionsResult {
+	if (peBytes.byteLength < 0x40) {
+		throw new Error('mapPeSectionsIntoImageVa: PE buffer too small for DOS header');
+	}
+	const dv = new DataView(peBytes.buffer, peBytes.byteOffset, peBytes.byteLength);
+	const peOff = dv.getUint32(0x3c, true);
+	if (peOff + 24 > peBytes.byteLength || dv.getUint32(peOff, true) !== 0x00004550) {
+		throw new Error('mapPeSectionsIntoImageVa: invalid PE signature');
+	}
+	const numSections = dv.getUint16(peOff + 6, true);
+	const optSize = dv.getUint16(peOff + 20, true);
+	const optOff = peOff + 24;
+	if (optOff + optSize > peBytes.byteLength || optSize < 64) {
+		throw new Error('mapPeSectionsIntoImageVa: truncated PE optional header');
+	}
+	const imageBase = BigInt.asUintN(64, imageBaseOverride ?? dv.getBigUint64(optOff + 24, true));
+	const imageSize = dv.getUint32(optOff + 56, true);
+	const low32Base = Number(imageBase & 0xffff_ffffn) >>> 0;
+	const low32End = low32Base + imageSize;
+	if (low32End > memory.buffer.byteLength) {
+		throw new Error(
+			`mapPeSectionsIntoImageVa: linear memory (${memory.buffer.byteLength} bytes) too small for 0x${low32Base.toString(16)}..0x${low32End.toString(16)}`,
+		);
+	}
+	const wanted = new Set(sectionNames);
+	const secTableOff = optOff + optSize;
+	const u8 = new Uint8Array(memory.buffer);
+	const mapped: Studio64PeSectionRange[] = [];
+	const td = new TextDecoder('ascii');
+	for (let i = 0; i < numSections; i++) {
+		const off = secTableOff + i * 40;
+		if (off + 40 > peBytes.byteLength) break;
+		const rawName = peBytes.subarray(off, off + 8);
+		let nameEnd = 0;
+		while (nameEnd < 8 && rawName[nameEnd] !== 0) nameEnd++;
+		const name = td.decode(rawName.subarray(0, nameEnd));
+		if (!wanted.has(name)) continue;
+		const virtualSize = dv.getUint32(off + 8, true);
+		const virtualAddress = dv.getUint32(off + 12, true);
+		const rawSize = dv.getUint32(off + 16, true);
+		const rawPtr = dv.getUint32(off + 20, true);
+		if (rawPtr + rawSize > peBytes.byteLength) {
+			throw new Error(`mapPeSectionsIntoImageVa: section ${name} exceeds PE buffer`);
+		}
+		const dst = low32Base + virtualAddress;
+		if (dst + Math.max(virtualSize, rawSize) > memory.buffer.byteLength) {
+			throw new Error(`mapPeSectionsIntoImageVa: section ${name} exceeds linear memory`);
+		}
+		u8.set(peBytes.subarray(rawPtr, rawPtr + rawSize), dst);
+		if (virtualSize > rawSize) {
+			u8.fill(0, dst + rawSize, dst + virtualSize);
+		}
+		mapped.push({ name, virtualAddress, virtualSize, rawSize, rawPtr });
+	}
+	return {
+		imageBase,
+		low32Base,
+		imageSize,
+		memSizeLimit: BigInt.asUintN(64, imageBase + BigInt(imageSize)),
+		sections: mapped,
+	};
+}
+
 export interface X64AotStudio64Options {
 	wasm: WebAssembly.Module | ArrayBuffer | Uint8Array;
 	manifest?: Studio64Manifest | RawStudio64Manifest | string;
@@ -237,6 +347,14 @@ export interface X64AotStudio64Options {
 	scratchStackTop?: number;
 	scratchStackBytes?: number;
 	callbacks?: X64AotCallbacks;
+	/**
+	 * Opt-in flat image-VA mirror configuration. When enabled and the backing
+	 * WebAssembly.Memory covers `(imageBase + imageSize) & 0xffffffff`, lifted
+	 * code passes `imageBase + imageSize` as `cpu->mem_size`, allowing direct
+	 * zero-overhead RIP-relative loads/stores into `.rdata`/`.data` globals
+	 * (such as __security_cookie at 0x14e104338).
+	 */
+	imageVaMapping?: X64AotImageVaMapping | boolean;
 }
 
 const GPR_INDICES = [
@@ -507,6 +625,10 @@ export class X64AotStudio64 {
 	readonly scratchStackTop: number | null;
 	readonly compileMs: number;
 	readonly instantiateMs: number;
+	readonly imageVaMapped: boolean;
+	readonly imageVaBase: bigint | null;
+	readonly imageVaLimit: bigint | null;
+	readonly imageVaLow32Base: number | null;
 
 	private readonly vibeDispatch64: (target: bigint, cpuPtr: number, memPtr: number) => void;
 	private readonly vibeExec64: (cpuPtr: number, memPtr: number) => void;
@@ -606,6 +728,64 @@ export class X64AotStudio64 {
 		this.vibeGetEntryVa64 = exp.vibe_get_entry_va64 as () => bigint;
 		this.stackPointerGlobal = exp.__stack_pointer instanceof WebAssembly.Global ? exp.__stack_pointer : null;
 		this.entryVa = BigInt.asUintN(64, BigInt(this.vibeGetEntryVa64()));
+
+		if (options.imageVaMapping) {
+			const cfg = typeof options.imageVaMapping === 'object' ? options.imageVaMapping : {};
+			const imgBase = BigInt.asUintN(64, cfg.imageBase ?? this.manifest?.imageBase ?? STUDIO64_IMAGE_BASE);
+			const imgSize = BigInt.asUintN(64, cfg.imageSize ?? STUDIO64_IMAGE_SIZE);
+			const low32Base = Number(imgBase & 0xffff_ffffn) >>> 0;
+			const low32End = low32Base + Number(imgSize);
+			if (this.memory.buffer.byteLength < low32End) {
+				throw new Error(
+					`X64AotStudio64: imageVaMapping requires >= ${low32End} bytes of linear memory, got ${this.memory.buffer.byteLength}`,
+				);
+			}
+			this.imageVaMapped = true;
+			this.imageVaBase = imgBase;
+			this.imageVaLimit = BigInt.asUintN(64, imgBase + imgSize);
+			this.imageVaLow32Base = low32Base;
+		} else {
+			this.imageVaMapped = false;
+			this.imageVaBase = null;
+			this.imageVaLimit = null;
+			this.imageVaLow32Base = null;
+		}
+	}
+
+	/**
+	 * Copy the live guest's 64-bit __security_cookie (or any image-relative qword)
+	 * from `guestImageBase + rva` into the mapped high-VA window at `imageVaLow32Base + rva`.
+	 */
+	syncImageQwordFromGuest(guestImageBase: bigint, rva: number): boolean {
+		if (!this.imageVaMapped || this.imageVaLow32Base === null || !this.guestMemory) {
+			return false;
+		}
+		const srcAddr = Number(BigInt.asUintN(64, guestImageBase) + BigInt(rva >>> 0)) >>> 0;
+		const dstAddr = (this.imageVaLow32Base + (rva >>> 0)) >>> 0;
+		if (srcAddr + 8 > this.guestMemory.byteLength || dstAddr + 8 > this.memory.buffer.byteLength) {
+			return false;
+		}
+		const { dv } = this.syncMemoryViews();
+		dv.setBigUint64(dstAddr, this.guestMemory.readU64(srcAddr), true);
+		return true;
+	}
+
+	/**
+	 * Copy a byte range from `guestImageBase + rva` in GuestMemory into the
+	 * mapped high-VA window at `imageVaLow32Base + rva`.
+	 */
+	syncImageRangeFromGuest(guestImageBase: bigint, rva: number, byteLength: number): boolean {
+		if (!this.imageVaMapped || this.imageVaLow32Base === null || !this.guestMemory) {
+			return false;
+		}
+		const srcAddr = Number(BigInt.asUintN(64, guestImageBase) + BigInt(rva >>> 0)) >>> 0;
+		const dstAddr = (this.imageVaLow32Base + (rva >>> 0)) >>> 0;
+		if (byteLength <= 0 || srcAddr + byteLength > this.guestMemory.byteLength || dstAddr + byteLength > this.memory.buffer.byteLength) {
+			return false;
+		}
+		const { u8 } = this.syncMemoryViews();
+		u8.copyWithin(dstAddr, srcAddr, srcAddr + byteLength);
+		return true;
 	}
 
 	private handleHleCall64(rawThunkId: number, cpuPtr: number): void {
@@ -759,7 +939,7 @@ export class X64AotStudio64 {
 		readonly error?: string;
 	} {
 		const targetVa = BigInt.asUintN(64, va);
-		const memSize = memSizeOverride ?? (this.guestMemory
+		const memSize = memSizeOverride ?? this.imageVaLimit ?? (this.guestMemory
 			? BigInt(this.guestMemory.byteLength)
 			: BigInt(this.memory.buffer.byteLength));
 		this.writeX64HleCpuFast(cpu, targetVa, memSize);
@@ -850,9 +1030,9 @@ export class X64AotStudio64 {
 		options: X64AotCallOptions = {},
 	): X64AotCallResult {
 		const memPtr = options.memPtr ?? 0;
-		const defaultMemSize = this.guestMemory
+		const defaultMemSize = this.imageVaLimit ?? (this.guestMemory
 			? BigInt(this.guestMemory.byteLength)
-			: BigInt(Math.max(0, this.memory.buffer.byteLength - memPtr));
+			: BigInt(Math.max(0, this.memory.buffer.byteLength - memPtr)));
 		const memSize = options.memSize ?? defaultMemSize;
 
 		const state = createZeroVibeCpu64State(targetVa, memSize);
@@ -1053,6 +1233,57 @@ export const STUDIO64_VERIFIED_CLEAN_FUNCS: readonly bigint[] = Object.freeze([
 	0x14889b7d0n, 0x148b27400n, 0x148bed590n,
 ]);
 
+// Additional read-only lifted Studio64 functions unlocked when real PE sections
+// (.rodata, .rdata, .data, .pdata) are mapped at 0x40000000 + rva with
+// `imageVaMapping` enabled on X64AotStudio64. All 149 entries passed bit-for-bit
+// parity vs X64WasmJit across 16 GPRs, RIP, RFLAGS, FS/GS, 256-byte XMM,
+// 8.4 KiB stack window, 16 KiB scratch buffers, and zero .data writes.
+export const STUDIO64_IMAGE_VA_VERIFIED_FUNCS: readonly bigint[] = Object.freeze([
+	0x140001270n, 0x1408f1810n, 0x14090bf70n, 0x140938410n,
+	0x140938480n, 0x14093b160n, 0x14095bf70n, 0x14096d720n,
+	0x140981f70n, 0x140993000n, 0x1409d05c0n, 0x140a3cb60n,
+	0x140a97610n, 0x140b8c490n, 0x141270a50n, 0x141270d40n,
+	0x141798c60n, 0x141d79f80n, 0x142a500c0n, 0x1432d7be0n,
+	0x1432d7c90n, 0x1432d9f30n, 0x1432db6f0n, 0x1432dbbe0n,
+	0x1432e1670n, 0x1433e5530n, 0x14340b540n, 0x143419a00n,
+	0x1434202c0n, 0x143425110n, 0x143432e50n, 0x143432f90n,
+	0x143433030n, 0x143455730n, 0x143455760n, 0x1434557a0n,
+	0x1434557d0n, 0x143462fc0n, 0x14348d0b0n, 0x1434926e0n,
+	0x1434a5060n, 0x1434a6420n, 0x1434a6580n, 0x1434a6630n,
+	0x1434a66e0n, 0x1434a69a0n, 0x1434a6d10n, 0x1434a6dc0n,
+	0x1434aa970n, 0x1434e2b80n, 0x1434e7e90n, 0x1434f5340n,
+	0x1434f5360n, 0x1434f53a0n, 0x1434f53c0n, 0x1434f7a10n,
+	0x1434f7f30n, 0x14350d8a0n, 0x14350d8b0n, 0x14350da50n,
+	0x143512400n, 0x143519550n, 0x1435369c0n, 0x143538c60n,
+	0x143539bc0n, 0x143552f50n, 0x14357fe10n, 0x143580bc0n,
+	0x143584e10n, 0x143584e20n, 0x143584ff0n, 0x1435850f0n,
+	0x143586220n, 0x143586380n, 0x143586d60n, 0x143586f90n,
+	0x143587010n, 0x1435875a0n, 0x14359a5e0n, 0x14359eca0n,
+	0x1435a4810n, 0x1435b6f20n, 0x1435b8360n, 0x1435b8370n,
+	0x1435c4b40n, 0x1435d6ac0n, 0x14364e670n, 0x14366c330n,
+	0x14368a450n, 0x14368a460n, 0x14368a470n, 0x14368a480n,
+	0x14368a4a0n, 0x14368a4b0n, 0x14368a4c0n, 0x1436af770n,
+	0x1436cb530n, 0x1437168e0n, 0x14371e680n, 0x14372c8e0n,
+	0x143756b60n, 0x14375c660n, 0x1437939d0n, 0x1437b9830n,
+	0x1437b9840n, 0x143b3f8c0n, 0x1440a0b40n, 0x1440a1a60n,
+	0x1442ba870n, 0x1442bae10n, 0x1442baf60n, 0x1442bb230n,
+	0x1442bbb00n, 0x1442bbb50n, 0x1442bbe40n, 0x1442bc380n,
+	0x1442c0d00n, 0x1442da6e0n, 0x1442fd430n, 0x1442fd580n,
+	0x1442fec70n, 0x144768370n, 0x1448a3140n, 0x1448dadd0n,
+	0x144b304b0n, 0x144d099c0n, 0x144dc4810n, 0x1450cc0c0n,
+	0x14595e750n, 0x14595e800n, 0x14595ec20n, 0x14595ed80n,
+	0x14752f9c0n, 0x14766e3d0n, 0x147792830n, 0x1477c2740n,
+	0x1485d2880n, 0x1485d73c0n, 0x14888beb0n, 0x1488ab1d0n,
+	0x148b271b0n, 0x148b27908n, 0x148b27aa0n, 0x148b27d2cn,
+	0x148be09d0n, 0x148be8c80n, 0x148bed600n, 0x148bed670n,
+	0x148bedec0n,
+]);
+
+export const STUDIO64_ALL_VERIFIED_CLEAN_FUNCS: readonly bigint[] = Object.freeze([
+	...STUDIO64_VERIFIED_CLEAN_FUNCS,
+	...STUDIO64_IMAGE_VA_VERIFIED_FUNCS,
+]);
+
 export interface X64AotDispatchResult {
 	readonly dispatched: true;
 	readonly returnedCleanly: boolean;
@@ -1132,7 +1363,8 @@ export class X64AotDispatcher {
 		if (options.allowedFuncs === null) {
 			this.allowedFuncs = null;
 		} else {
-			const src = options.allowedFuncs ?? STUDIO64_VERIFIED_CLEAN_FUNCS;
+			const src = options.allowedFuncs
+				?? (this.bridge.imageVaMapped ? STUDIO64_ALL_VERIFIED_CLEAN_FUNCS : STUDIO64_VERIFIED_CLEAN_FUNCS);
 			this.allowedFuncs = new Set<bigint>();
 			for (const va of src) {
 				this.allowedFuncs.add(BigInt.asUintN(64, va));
