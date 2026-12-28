@@ -11115,9 +11115,12 @@ export class Win32HleSubsystem {
 			case 'GetSystemTimePreciseAsFileTime': {
 				const lpFt = this.readArg(cpu, 0);
 				if (lpFt !== 0) {
-					// 100-ns intervals since 1601-01-01, taken from the shared guest
-					// timeline so the wall clock cannot disagree with the QPC/TSC pair.
-					const ft = guestFileTime();
+					// 100-ns intervals since 1601-01-01. Anchor at least at host Date.now()
+					// so guest OpenSSL/libcurl does not reject live TLS certificates whose
+					// NotBefore is after the stale static GUEST_FILETIME_BASE (2025-12-23).
+					const guestFt = guestFileTime();
+					const hostFt = BigInt(Date.now()) * 10_000n + 116_444_736_000_000_000n;
+					const ft = hostFt > guestFt ? hostFt : guestFt;
 					this.mem.writeU32(lpFt + 0, Number(ft & 0xffff_ffffn));
 					this.mem.writeU32(lpFt + 4, Number((ft >> 32n) & 0xffff_ffffn));
 				}

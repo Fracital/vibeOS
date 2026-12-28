@@ -331,6 +331,19 @@ export function rewriteWinNetHost(rawHost: string): string {
 	return rawHost;
 }
 
+export function rewriteWinNetStreamHost(rawHost: string, port: number): string {
+	const host = rawHost.trim().toLowerCase();
+	if (!host) return rawHost;
+	// Raw TLS streams carry the guest's original SNI and validate the peer cert
+	// against it; redirecting *.roblox.com to roblox.int.eli.gift fails TLS
+	// hostname verification (the relay returns CN=holywisp.fracit.al for unknown
+	// SNI) and returns HTML instead of clientsettingscdn.roblox.com JSON.
+	if (TLS_PACED_PORTS.has(port) && (host === 'roblox.com' || host.endsWith('.roblox.com'))) {
+		return rawHost;
+	}
+	return rewriteWinNetHost(rawHost);
+}
+
 export function rewriteWinNetUrl(rawUrl: string): string {
 	try {
 		const parsed = new URL(rawUrl);
@@ -3421,7 +3434,7 @@ export class Win32NetEngine {
 					}
 				} else if (opener) {
 					// the relay resolves the name; the synthetic address only carried it here
-					this.startOrQueueTlsConnect(sock, opener, rewriteWinNetHost(sock.remoteHost), sock.remotePort);
+					this.startOrQueueTlsConnect(sock, opener, rewriteWinNetStreamHost(sock.remoteHost, sock.remotePort), sock.remotePort);
 				} else if (!FETCH_BRIDGE_HTTP_PORTS.has(port)) {
 					// Without a raw stream opener, tryBridgeHttpSocket() can only parse plaintext HTTP/1.x;
 					// failing connect() here prevents TLS clients (libcurl on 443) from spinning in select()==0.
