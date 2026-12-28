@@ -1059,25 +1059,47 @@ export function dispatchDirectSyscall64(
 				if (pBuf !== 0 && bufLen >= 16 && pBuf + 16 <= mem.byteLength) {
 					const providerSig = mem.readU32(pBuf + 0);
 					const action = mem.readU32(pBuf + 4);
-					let payload: Uint8Array;
+					let payload: Uint8Array | null = null;
 					if (action === 0) {
-						payload = new Uint8Array([0, 0, 0, 0]);
+						if (providerSig === 0x5253_4d42) {
+							payload = new Uint8Array([0, 0, 0, 0]);
+						} else if (providerSig === 0x4143_5049) {
+							// 'FACP' ACPI table ID
+							payload = new Uint8Array([0x46, 0x41, 0x43, 0x50]);
+						} else {
+							// 'FIRM' and unknown providers: no legacy raw firmware tables
+							payload = new Uint8Array(0);
+						}
 					} else if (providerSig === 0x5253_4d42) {
 						payload = getSpoofedSmbiosTable();
+					} else if (providerSig === 0x4143_5049) {
+						// Minimal ACPI FACP header with valid OEM fields and mod-256 checksum
+						const acpi = new Uint8Array(36);
+						acpi.set([0x46, 0x41, 0x43, 0x50, 36, 0, 0, 0, 1, 0], 0);
+						acpi.set([0x41, 0x53, 0x55, 0x53, 0x20, 0x20], 10); // OEMID 'ASUS  '
+						acpi.set([0x41, 0x20, 0x4d, 0x20, 0x49, 0x20, 0x20, 0x20], 16); // OEM Table ID
+						acpi.set([0x01, 0x00, 0x00, 0x00], 24); // OEM Revision
+						acpi.set([0x41, 0x4d, 0x49, 0x20], 28); // Creator ID 'AMI '
+						acpi.set([0x01, 0x00, 0x00, 0x00], 32); // Creator Revision
+						let sum = 0;
+						for (let i = 0; i < acpi.length; i++) sum = (sum + acpi[i]) & 0xff;
+						acpi[9] = (256 - sum) & 0xff;
+						payload = acpi;
 					} else {
-						payload = new Uint8Array(36);
-						payload.set([0x46, 0x41, 0x43, 0x50, 36, 0, 0, 0, 1, 0, 0x41, 0x53, 0x55, 0x53, 0x20, 0x20], 0);
+						status = 0xc000_0225; // STATUS_NOT_FOUND
 					}
-					const totalNeeded = 16 + payload.length;
-					mem.writeU32(pBuf + 12, payload.length >>> 0);
-					if (pRetLen !== 0 && pRetLen + 4 <= mem.byteLength) mem.writeU32(pRetLen, totalNeeded >>> 0);
-					if (bufLen < totalNeeded) {
-						status = 0xc000_0023; // STATUS_BUFFER_TOO_SMALL
-					} else if (pBuf + totalNeeded <= mem.byteLength) {
-						mem.writeBytes(pBuf + 16, payload);
-						status = 0;
-					} else {
-						status = 0xc000_0023;
+					if (payload !== null) {
+						const totalNeeded = 16 + payload.length;
+						mem.writeU32(pBuf + 12, payload.length >>> 0);
+						if (pRetLen !== 0 && pRetLen + 4 <= mem.byteLength) mem.writeU32(pRetLen, totalNeeded >>> 0);
+						if (bufLen < totalNeeded) {
+							status = 0xc000_0023; // STATUS_BUFFER_TOO_SMALL
+						} else if (pBuf + totalNeeded <= mem.byteLength) {
+							if (payload.length > 0) mem.writeBytes(pBuf + 16, payload);
+							status = 0;
+						} else {
+							status = 0xc000_0023;
+						}
 					}
 				} else {
 					status = 0xc000_0004; // STATUS_INFO_LENGTH_MISMATCH
