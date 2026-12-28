@@ -172,6 +172,12 @@ async function loadIconFromDesktopIconName(
 		gicon = gFileIconNew(iconName);
 	}
 
+	// Support web-origin icon URLs written by vibeOS desktop launchers.
+	if (gicon === null && /^\/(?:icons|tango|electron-apps|appfiles)\//.test(iconName)) {
+		gicon = { kind: 'url', url: iconName, path: iconName };
+		image = { url: iconName, source: iconName };
+	}
+
 	// check if the icon theme includes the icon name as-is
 	if (gicon === null) {
 		const found = await services.icons.lookup(iconName, size, scale);

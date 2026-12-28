@@ -421,6 +421,7 @@ export abstract class XfdesktopFileIcon extends XfdesktopIcon implements Desktop
 
 // xfdesktop-file-utils.c xfdesktop_file_utils_is_desktop_file
 export function isDesktopFileInfo(info: GFileInfo): boolean {
-	const isDesktopFile = info.contentType !== undefined && info.contentType === 'application/x-desktop';
+	const isDesktopFile = (info.contentType !== undefined && info.contentType === 'application/x-desktop')
+		|| info.name.endsWith('.desktop');
 	return isDesktopFile && !info.name.endsWith('.directory');
 }

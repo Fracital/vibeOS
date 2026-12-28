@@ -893,14 +893,9 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 				return m.mouse_transport() as u32;
 			}
 			ModernSyncAction::DirectRamWithNudge { dx, dy } => {
-				if (dx != 0 || dy != 0) && btn_changed {
-					// Move the guest cursor to (cx, cy) before asserting or releasing buttons so a direct click never drags.
-					m.mouse_move_rel(dx as f64, dy as f64, prev_buttons);
-					m.mouse_button(btn);
-				} else if dx != 0 || dy != 0 {
+				if dx != 0 || dy != 0 || btn_changed {
+					// Send a single packet with the final button state so Win9x/WinME never drops a back-to-back button edge.
 					m.mouse_move_rel(dx as f64, dy as f64, btn);
-				} else if btn_changed {
-					m.mouse_button(btn);
 				}
 				m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
 				return m.mouse_transport() as u32;
@@ -918,14 +913,9 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 		if !skip_legacy_sync {
 			match h.guest_mouse_sync.apply(&mut m.board.hw.ram, cx, cy, sw, sh) {
 				SyncAction::SyncedWithNudge { dx, dy } => {
-					if (dx != 0 || dy != 0) && btn_changed {
-						// Keep button transitions separate from the sync nudge so direct clicks never turn into drags.
-						m.mouse_move_rel(dx as f64, dy as f64, prev_buttons);
-						m.mouse_button(btn);
-					} else if dx != 0 || dy != 0 {
+					if dx != 0 || dy != 0 || btn_changed {
+						// Send a single packet with the final button state so Win9x/WinME never drops a back-to-back button edge.
 						m.mouse_move_rel(dx as f64, dy as f64, btn);
-					} else if btn_changed {
-						m.mouse_button(btn);
 					}
 					m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
 					return m.mouse_transport() as u32;
