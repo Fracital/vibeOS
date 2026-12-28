@@ -47,6 +47,7 @@ const STEP_HALTED = Object.freeze({ kind: 'halted' } as const);
 export interface X64AotDispatchTarget {
 	enabled: boolean;
 	tryDispatch(cpu: X64HleCpu, guestRip?: bigint): { readonly returnedCleanly: boolean } | null;
+	tryDispatchFast?(cpu: X64HleCpu): boolean;
 }
 
 export class GuestMemoryX64Adapter implements X64PhysMemory {
@@ -261,8 +262,9 @@ export class X64HleCpu {
 		if (isHleThunkAddress(curRip)) return 0;
 		if (!this.mem.isAllocatedCodeAddress(curRip)) return 0;
 		if (this.aotDispatcher?.enabled) {
-			const aot = this.aotDispatcher.tryDispatch(this, this.engine.rip);
-			if (aot?.returnedCleanly) {
+			if (this.aotDispatcher.tryDispatchFast
+				? this.aotDispatcher.tryDispatchFast(this)
+				: Boolean(this.aotDispatcher.tryDispatch(this, this.engine.rip)?.returnedCleanly)) {
 				return 1;
 			}
 		}
@@ -456,8 +458,9 @@ export class X64HleCpu {
 			return STEP_OK;
 		}
 		if (this.aotDispatcher?.enabled) {
-			const aot = this.aotDispatcher.tryDispatch(this, this.engine.rip);
-			if (aot?.returnedCleanly) {
+			if (this.aotDispatcher.tryDispatchFast
+				? this.aotDispatcher.tryDispatchFast(this)
+				: Boolean(this.aotDispatcher.tryDispatch(this, this.engine.rip)?.returnedCleanly)) {
 				if (this.engine.halted) return STEP_HALTED;
 				const nextRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
 				if (isHleThunkAddress(nextRip)) {

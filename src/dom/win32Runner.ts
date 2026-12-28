@@ -3330,6 +3330,105 @@ function createSecondaryDesktopWindowHost(
 		snap.parentHwnd !== 0 &&
 		(snap.style & 0x4000_0000) === 0 && // !WS_CHILD
 		(snap.style & 0x8000_0000) !== 0; // WS_POPUP
+	const isBorderlessPopup =
+		(snap.style & 0x8000_0000) !== 0 && // WS_POPUP
+		(snap.style & 0x00c0_0000) === 0; // !WS_CAPTION
+
+	if (isBorderlessPopup) {
+		const workspaceEl = parentWin.element.parentElement ?? document.body;
+		const overlay = document.createElement('div');
+		overlay.className = 'vo-win32-popup-overlay';
+		overlay.style.position = 'absolute';
+		overlay.style.overflow = 'hidden';
+		overlay.style.margin = '0';
+		overlay.style.padding = '0';
+		overlay.style.border = 'none';
+		overlay.style.background = 'transparent';
+		overlay.style.boxShadow = '0 4px 16px rgba(0,0,0,0.28)';
+		overlay.style.width = `${Math.max(120, Math.round(initClientW))}px`;
+		overlay.style.height = `${Math.max(44, Math.round(initClientH + initMenuBarH))}px`;
+		overlay.appendChild(hostContainer);
+		workspaceEl.appendChild(overlay);
+
+		const syncZIndex = (): void => {
+			const parentZ = Number.parseInt(getComputedStyle(parentWin.element).zIndex || '100', 10);
+			overlay.style.zIndex = String((Number.isFinite(parentZ) ? parentZ : 100) + 2);
+		};
+
+		const positionOverlay = (): void => {
+			if (closed) return;
+			syncZIndex();
+			const wsRect = workspaceEl.getBoundingClientRect();
+			const contentRect = parentWin.content.getBoundingClientRect();
+			const popupW = Math.max(120, Math.round(lastTargetW));
+			const popupH = Math.max(44, Math.round(lastTargetH));
+			// Anchor borderless WS_POPUP (such as Studio's FILE backstage overlay) at the
+			// parent content origin instead of centering it as a separate decorated window.
+			let left = Math.round(contentRect.left - wsRect.left);
+			let top = Math.round(contentRect.top - wsRect.top);
+			if (wsRect.width > 0) {
+				left = Math.max(0, Math.min(left, Math.max(0, Math.round(wsRect.width - popupW))));
+			}
+			if (wsRect.height > 0) {
+				top = Math.max(0, Math.min(top, Math.max(0, Math.round(wsRect.height - popupH))));
+			}
+			overlay.style.left = `${left}px`;
+			overlay.style.top = `${top}px`;
+			overlay.style.width = `${popupW}px`;
+			overlay.style.height = `${popupH}px`;
+		};
+
+		lastTargetW = Math.max(120, Math.round(initClientW));
+		lastTargetH = Math.max(44, Math.round(initClientH + initMenuBarH));
+		let recenterSet = ownedSecondaryRecenterers.get(parentWin);
+		if (!recenterSet) {
+			recenterSet = new Set();
+			ownedSecondaryRecenterers.set(parentWin, recenterSet);
+		}
+		recenterSet.add(positionOverlay);
+		queueMicrotask(positionOverlay);
+
+		const parentObserver = new MutationObserver(() => {
+			if (!closed && !parentWin.element.isConnected) {
+				closed = true;
+				ownedSecondaryRecenterers.get(parentWin)?.delete(positionOverlay);
+				parentObserver.disconnect();
+				overlay.remove();
+			}
+		});
+		if (parentWin.element.parentNode) {
+			parentObserver.observe(parentWin.element.parentNode, { childList: true });
+		}
+
+		return {
+			container: hostContainer,
+			setTitle(): void {
+				// Borderless popups have no host titlebar.
+			},
+			setClientSize(width: number, height: number, menuBarHeight: number): void {
+				if (closed) return;
+				lastTargetW = Math.max(120, Math.round(width));
+				lastTargetH = Math.max(44, Math.round(height)) + Math.max(0, Math.round(menuBarHeight));
+				positionOverlay();
+			},
+			focus(): void {
+				if (!closed) {
+					syncZIndex();
+				}
+			},
+			close(): void {
+				if (closed) return;
+				closingFromGuest = true;
+				closed = true;
+				ownedSecondaryRecenterers.get(parentWin)?.delete(positionOverlay);
+				parentObserver.disconnect();
+				overlay.remove();
+				if (!closingFromGuest) {
+					onUserClose();
+				}
+			},
+		};
+	}
 
 	let recenterOverParent: (() => void) | null = null;
 
@@ -5803,6 +5902,8 @@ export function openEmulatedWinXpApp(
 }
 
 const ROBLOX_STUDIO_AUTH_SNAPSHOT_MANIFEST_URL =
+	'/roblox-studio/auth-snapshot-sidebar-only/studio-auth-sidebar-only.manifest.json';
+const ROBLOX_STUDIO_AUTH_SNAPSHOT_FALLBACK_URL =
 	'/app-bundles/roblox-studio/auth-snapshot/studio-auth.manifest.json';
 const ROBLOX_STUDIO_MENU_SNAPSHOT_MANIFEST_URL =
 	'/app-bundles/roblox-studio/menu-snapshot/studio-menu.manifest.json';
@@ -5842,7 +5943,7 @@ async function fetchAndDecodeHleMenuSnapshot(
 	};
 	if (
 		!manifest ||
-		manifest.format !== 'HLE1' ||
+		(manifest.format !== 'HLE1' && manifest.format !== 'HLE2') ||
 		!Array.isArray(manifest.chunks) ||
 		manifest.chunks.length === 0 ||
 		(manifest.codec !== 'gzip' && manifest.codec !== 'none')
@@ -6623,25 +6724,45 @@ export function openBundledWin32App(
 								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
 							),
 							(async () => {
-								const authSnap = await fetchAndDecodeHleMenuSnapshot(
-									ROBLOX_STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
-									abortController.signal,
-									(p) => {
-										if (p.phase === 'downloading') {
-											const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
-											setBootStatus('Resuming Roblox Studio...', {
-												detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
-												progress: 0.08 + frac * 0.78,
-											});
-										} else if (p.phase === 'decompressing') {
-											setBootStatus('Resuming Roblox Studio...', {
-												detail: 'Decompressing snapshot...',
-												progress: 0.9,
-												forceLog: true,
-											});
-										}
-									},
-								);
+								const authSnap =
+									(await fetchAndDecodeHleMenuSnapshot(
+										ROBLOX_STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
+										abortController.signal,
+										(p) => {
+											if (p.phase === 'downloading') {
+												const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
+												setBootStatus('Resuming Roblox Studio...', {
+													detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
+													progress: 0.08 + frac * 0.78,
+												});
+											} else if (p.phase === 'decompressing') {
+												setBootStatus('Resuming Roblox Studio...', {
+													detail: 'Decompressing snapshot...',
+													progress: 0.9,
+													forceLog: true,
+												});
+											}
+										},
+									)) ??
+									(await fetchAndDecodeHleMenuSnapshot(
+										ROBLOX_STUDIO_AUTH_SNAPSHOT_FALLBACK_URL,
+										abortController.signal,
+										(p) => {
+											if (p.phase === 'downloading') {
+												const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
+												setBootStatus('Resuming Roblox Studio...', {
+													detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
+													progress: 0.08 + frac * 0.78,
+												});
+											} else if (p.phase === 'decompressing') {
+												setBootStatus('Resuming Roblox Studio...', {
+													detail: 'Decompressing snapshot...',
+													progress: 0.9,
+													forceLog: true,
+												});
+											}
+										},
+									));
 								if (authSnap) return authSnap;
 								return fetchAndDecodeHleMenuSnapshot(
 									ROBLOX_STUDIO_MENU_SNAPSHOT_MANIFEST_URL,
