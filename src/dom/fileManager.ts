@@ -204,19 +204,25 @@ export const openFileManager = (api: DesktopAPI, startDirectory = workspace, pre
 			const menubar = node('nav', 'vo-files-menubar');
 			menubar.setAttribute('aria-label', 'File Manager menus');
 			const toolbar = node('div', 'vo-files-toolbar');
-			const goBack = button('‹', () => void goHistory(-1), 'vo-files-tool');
-			const goForward = button('›', () => void goHistory(1), 'vo-files-tool');
-			const goUp = button('↑', () => void navigate(parentOf(location)), 'vo-files-tool');
+			const toolIconButton = (icon: string, label: string, onClick: () => void): HTMLButtonElement => {
+				const btn = button('', onClick, 'vo-files-tool');
+				const img = node('img', 'vo-files-tool-icon');
+				img.src = iconUrl(icon);
+				img.alt = '';
+				img.width = 16;
+				img.height = 16;
+				img.draggable = false;
+				btn.appendChild(img);
+				btn.title = label;
+				btn.setAttribute('aria-label', label);
+				return btn;
+			};
+			const goBack = toolIconButton('actions/16/go-previous.png', 'Back', () => void goHistory(-1));
+			const goForward = toolIconButton('actions/16/go-next.png', 'Forward', () => void goHistory(1));
+			const goUp = toolIconButton('actions/16/go-up.png', 'Up one directory', () => void navigate(parentOf(location)));
 			const goHome = button('Home', () => void navigate(home), 'vo-files-tool');
-			const refreshButton = button('⟳', () => void refresh(), 'vo-files-tool');
-			for (const [control, tooltip] of [
-				[goBack, 'Back'],
-				[goForward, 'Forward'],
-				[goUp, 'Up one directory'],
-				[goHome, 'Home directory'],
-				[refreshButton, 'Refresh directory'],
-			] as const)
-				control.title = tooltip;
+			goHome.title = 'Home directory';
+			const refreshButton = toolIconButton('actions/16/view-refresh.png', 'Refresh directory', () => void refresh());
 			const address = node('input', 'vo-files-address');
 			address.type = 'text';
 			address.spellcheck = false;

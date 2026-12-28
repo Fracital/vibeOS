@@ -172,6 +172,12 @@
 	appearance: none;
 }
 
+.vibebox-chevron-icon {
+	display: block;
+	flex-shrink: 0;
+	pointer-events: none;
+}
+
 .vibebox-split-btn:hover .vibebox-split-main:not(:disabled),
 .vibebox-split-btn:hover .vibebox-split-arrow:not(:disabled) {
 	background: rgba(128, 128, 128, 0.14);
@@ -611,6 +617,12 @@
 	background: var(--gtk-bg, #efefef);
 	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	cursor: var(--vo-cursor-default, default);
+}
+
+.vibebox-group-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 }
 
 .vibebox-vm-row {

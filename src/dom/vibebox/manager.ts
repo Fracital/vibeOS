@@ -76,6 +76,26 @@ import {
 	resetAllWarnings,
 } from './dialogs';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createChevronIcon(direction: 'down' | 'right', size = 10): SVGSVGElement {
+	const svg = document.createElementNS(SVG_NS, 'svg');
+	svg.setAttribute('viewBox', '0 0 12 12');
+	svg.setAttribute('width', String(size));
+	svg.setAttribute('height', String(size));
+	svg.setAttribute('aria-hidden', 'true');
+	svg.classList.add('vibebox-chevron-icon');
+	const path = document.createElementNS(SVG_NS, 'path');
+	path.setAttribute('d', direction === 'down' ? 'M2.5 4.25L6 7.75L9.5 4.25' : 'M4.25 2.5L7.75 6L4.25 9.5');
+	path.setAttribute('fill', 'none');
+	path.setAttribute('stroke', 'currentColor');
+	path.setAttribute('stroke-width', '1.8');
+	path.setAttribute('stroke-linecap', 'round');
+	path.setAttribute('stroke-linejoin', 'round');
+	svg.appendChild(path);
+	return svg;
+}
+
 export interface StartVmOptions {
 	cold?: boolean;
 	headless?: boolean;
@@ -1761,7 +1781,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				startArrow.className = 'vibebox-split-arrow';
 				startArrow.disabled = !vm;
 				startArrow.title = isRunning ? 'Show / machine actions' : 'Start mode';
-				startArrow.textContent = '\u25BE';
+				startArrow.setAttribute('aria-label', startArrow.title);
+				startArrow.appendChild(createChevronIcon('down', 10));
 				startArrow.addEventListener('click', () => {
 					if (!vm) return;
 					const rect = splitWrap.getBoundingClientRect();
@@ -2054,7 +2075,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					const groupHeader = document.createElement('div');
 					groupHeader.className = 'vibebox-group-header';
 					const leftText = document.createElement('span');
-					leftText.textContent = `${collapsed ? '\u25B8' : '\u25BE'} ${groupName} (${groupVms.length})`;
+					leftText.className = 'vibebox-group-label';
+					leftText.append(
+						createChevronIcon(collapsed ? 'right' : 'down', 10),
+						document.createTextNode(`${groupName} (${groupVms.length})`)
+					);
 					groupHeader.appendChild(leftText);
 					groupHeader.addEventListener('click', () => {
 						if (collapsedGroups.has(groupName)) collapsedGroups.delete(groupName);
@@ -2242,7 +2267,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				toggleBtn.type = 'button';
 				toggleBtn.className = 'vibebox-card-toggle';
 				toggleBtn.title = collapsed ? 'Expand section' : 'Collapse section';
-				toggleBtn.textContent = collapsed ? '\u25B8' : '\u25BE';
+				toggleBtn.setAttribute('aria-label', toggleBtn.title);
+				toggleBtn.appendChild(createChevronIcon(collapsed ? 'right' : 'down', 11));
 				toggleBtn.addEventListener('click', () => {
 					if (collapsedCards.has(cardKey)) collapsedCards.delete(cardKey);
 					else collapsedCards.add(cardKey);

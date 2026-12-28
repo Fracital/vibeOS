@@ -75,3 +75,15 @@ test('parseHwndCorrelation extracts explicit #hwnd tokens without touching @vers
 	});
 	assert.ok(!src.includes('most recently opened unbound overlay window'), 'LIFO guesser removed');
 });
+
+test('inVmAppHost retains HWND correlation across async host app imports', () => {
+	assert.ok(src.includes('pendingAppHwnd'), 'pendingAppHwnd map exists');
+	assert.ok(
+		src.includes('const correlateHwnd = activeExpectedHwnd ?? pendingAppHwnd.get(key) ?? null;'),
+		'createOverlayWindow resolves correlation from pendingAppHwnd when async import outlives delegate',
+	);
+	assert.ok(
+		src.includes('pendingAppHwnd.delete(appKey);'),
+		'reconcileAliveHwnds cleans up pendingAppHwnd when guest HWND closes',
+	);
+});

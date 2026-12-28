@@ -191,6 +191,7 @@ export function createInVmAppHost(
 	const appKeyToWindowId = new Map<string, string>();
 	const hwndToWindowId = new Map<number, string>();
 	const launchingHwnds = new Set<number>();
+	const pendingAppHwnd = new Map<string, number>();
 	const pendingHwndSyncs = new Map<number, GuestHwndSyncEvent>();
 	let activeExpectedHwnd: number | null = null;
 	let nextWindowSeq = 1;
@@ -246,7 +247,7 @@ export function createInVmAppHost(
 
 	const createOverlayWindow = (spec: WindowSpec): DesktopWindow => {
 		const winId = `vibebox-invm-win-${nextWindowSeq++}`;
-		const key = activeKey || spec.appId || winId;
+		const key = (activeKey || spec.appId || winId).toLowerCase();
 
 		const root = document.createElement('div');
 		root.className = 'vibebox-invm-window';
@@ -627,13 +628,17 @@ export function createInVmAppHost(
 			applyHwndSync,
 		});
 		appKeyToWindowId.set(key, winId);
-		if (activeExpectedHwnd !== null) {
-			const hwnd = activeExpectedHwnd;
-			activeExpectedHwnd = null;
-			bindToHwnd(hwnd);
-			const buffered = pendingHwndSyncs.get(hwnd);
+		const correlateHwnd = activeExpectedHwnd ?? pendingAppHwnd.get(key) ?? null;
+		if (correlateHwnd !== null) {
+			if (activeExpectedHwnd === correlateHwnd) {
+				activeExpectedHwnd = null;
+			}
+			pendingAppHwnd.delete(key);
+			launchingHwnds.delete(correlateHwnd);
+			bindToHwnd(correlateHwnd);
+			const buffered = pendingHwndSyncs.get(correlateHwnd);
 			if (buffered) {
-				pendingHwndSyncs.delete(hwnd);
+				pendingHwndSyncs.delete(correlateHwnd);
 				if (buffered.opcode === 2) {
 					closeWindow(true);
 					return desktopWin;
@@ -717,10 +722,28 @@ export function createInVmAppHost(
 
 		activeKey = normalizedKey;
 		activeExpectedHwnd = expectedHwnd;
+		if (expectedHwnd !== null) {
+			// Retain correlation across async dynamic imports inside host app launchers
+			// (e.g. claude/antigravity via matched.launch) so openWindow binds the right HWND
+			// and syncGuestWindows does not re-launch on subsequent frames.
+			pendingAppHwnd.set(normalizedKey, expectedHwnd);
+		}
 		try {
-			if (!inVmAppLauncherDelegate || disposed) return;
+			if (!inVmAppLauncherDelegate || disposed) {
+				if (expectedHwnd !== null) {
+					pendingAppHwnd.delete(normalizedKey);
+					launchingHwnds.delete(expectedHwnd);
+				}
+				return;
+			}
 			await inVmAppLauncherDelegate(trimmed, hostApi, presetKey);
 		} catch (err) {
+			if (expectedHwnd !== null) {
+				if (pendingAppHwnd.get(normalizedKey) === expectedHwnd) {
+					pendingAppHwnd.delete(normalizedKey);
+				}
+				launchingHwnds.delete(expectedHwnd);
+			}
 			const msg = err instanceof Error ? err.message : String(err);
 			console.error(`[inVmAppHost] failed to launch "${trimmed}":`, err);
 			if (!disposed) {
@@ -748,9 +771,6 @@ export function createInVmAppHost(
 				});
 			}
 		} finally {
-			if (expectedHwnd !== null) {
-				launchingHwnds.delete(expectedHwnd);
-			}
 			if (activeKey === normalizedKey) {
 				activeKey = '';
 			}
@@ -837,6 +857,11 @@ export function createInVmAppHost(
 					launchingHwnds.delete(hwnd);
 				}
 			}
+			for (const [appKey, hwnd] of [...pendingAppHwnd.entries()]) {
+				if (!aliveHwnds.has(hwnd) && !aliveHwnds.has(hwnd | 0)) {
+					pendingAppHwnd.delete(appKey);
+				}
+			}
 			for (const [hwnd, winId] of [...hwndToWindowId.entries()]) {
 				if (!aliveHwnds.has(hwnd) && !aliveHwnds.has(hwnd | 0)) {
 					hwndToWindowId.delete(hwnd);
@@ -906,6 +931,8 @@ export function createInVmAppHost(
 			windows.clear();
 			appKeyToWindowId.clear();
 			hwndToWindowId.clear();
+			launchingHwnds.clear();
+			pendingAppHwnd.clear();
 		},
 		dispose() {
 			disposed = true;
@@ -915,6 +942,8 @@ export function createInVmAppHost(
 			windows.clear();
 			appKeyToWindowId.clear();
 			hwndToWindowId.clear();
+			launchingHwnds.clear();
+			pendingAppHwnd.clear();
 			overlayRoot.remove();
 		},
 	};
