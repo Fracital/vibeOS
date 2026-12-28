@@ -65,26 +65,6 @@ use crate::recomp::taskmgr::{
     win10::Win10TaskMgrRecomp, win11::Win11TaskMgrRecomp, win2k_xp::Win2kXpTaskMgrRecomp,
     win7::Win7TaskMgrRecomp,
 };
-use crate::recomp::thirdparty::{
-    audacity::AudacityRecomp,
-    blender::BlenderRecomp,
-    cavestory::CaveStoryRecomp,
-    devcpp::DevCppRecomp,
-    everything::EverythingRecomp,
-    fasm::FasmRecomp,
-    foxit::FoxitReaderRecomp,
-    freeciv::FreecivRecomp,
-    hypertrm::HyperTrmRecomp,
-    idafree::IdaFreeRecomp,
-    inkscape::InkscapeRecomp,
-    milkytracker::MilkyTrackerRecomp,
-    moviemaker::MovieMakerRecomp,
-    notepadpp::NotepadPpRecomp,
-    outlook_express::OutlookExpressRecomp,
-    photo_viewer::PhotoViewerRecomp,
-    winrar::WinRarRecomp,
-    wmp::WmpRecomp,
-};
 use crate::recomp::uxtheme::{self, ControlState, ThemeEra, ThemePart, ThemeRect};
 use crate::recomp::wordpad::{
     win2k::{ID_CHAR_BOLD, ID_CHAR_ITALIC, ID_CHAR_UNDERLINE, Win2kWordPadRecomp},
@@ -149,29 +129,9 @@ pub enum RecompAppId {
     FirewallCpl,
     WinFile,
     ProgMan,
-
-    // Third-party Win32 PE applications
-    NotepadPlusPlus,
-    DevCpp,
-    IdaFree,
-    WinRar,
-    Everything,
-    Foxit,
-    Audacity,
-    Blender,
-    Inkscape,
-    CaveStory,
-    MilkyTracker,
-    Freeciv,
-    Fasm,
-    HyperTrm,
-    MovieMaker,
-    OutlookExpress,
-    Wmp,
-    PhotoViewer,
 }
 
-/// Complete list of all 54 [`RecompAppId`] variants.
+/// Complete list of all 36 [`RecompAppId`] variants.
 pub const ALL_RECOMP_APP_IDS: &[RecompAppId] = &[
     RecompAppId::Calculator,
     RecompAppId::Notepad,
@@ -209,24 +169,6 @@ pub const ALL_RECOMP_APP_IDS: &[RecompAppId] = &[
     RecompAppId::FirewallCpl,
     RecompAppId::WinFile,
     RecompAppId::ProgMan,
-    RecompAppId::NotepadPlusPlus,
-    RecompAppId::DevCpp,
-    RecompAppId::IdaFree,
-    RecompAppId::WinRar,
-    RecompAppId::Everything,
-    RecompAppId::Foxit,
-    RecompAppId::Audacity,
-    RecompAppId::Blender,
-    RecompAppId::Inkscape,
-    RecompAppId::CaveStory,
-    RecompAppId::MilkyTracker,
-    RecompAppId::Freeciv,
-    RecompAppId::Fasm,
-    RecompAppId::HyperTrm,
-    RecompAppId::MovieMaker,
-    RecompAppId::OutlookExpress,
-    RecompAppId::Wmp,
-    RecompAppId::PhotoViewer,
 ];
 
 impl RecompAppId {
@@ -279,24 +221,6 @@ impl RecompAppId {
             "firewall.cpl" => Some(Self::FirewallCpl),
             "winfile" => Some(Self::WinFile),
             "progman" => Some(Self::ProgMan),
-            "notepad++" | "notepadpp" => Some(Self::NotepadPlusPlus),
-            "devcpp" | "dev-cpp" | "dev-c++" | "devc++" | "dev c++" | "dev_cpp" => Some(Self::DevCpp),
-            "idag" | "idafree" | "ida" | "ida64" => Some(Self::IdaFree),
-            "winrar" => Some(Self::WinRar),
-            "everything" => Some(Self::Everything),
-            "foxit" | "foxit reader" => Some(Self::Foxit),
-            "audacity" => Some(Self::Audacity),
-            "blender" => Some(Self::Blender),
-            "inkscape" => Some(Self::Inkscape),
-            "cavestory" | "doukutsu" => Some(Self::CaveStory),
-            "milkytracker" => Some(Self::MilkyTracker),
-            "freeciv" => Some(Self::Freeciv),
-            "fasm" | "fasmw" => Some(Self::Fasm),
-            "hypertrm" => Some(Self::HyperTrm),
-            "moviemk" | "moviemaker" | "movie-maker" => Some(Self::MovieMaker),
-            "msimn" | "outlook-express" => Some(Self::OutlookExpress),
-            "wmplayer" | "wmp" => Some(Self::Wmp),
-            "photoviewer" => Some(Self::PhotoViewer),
             _ => None,
         }
     }
@@ -775,26 +699,6 @@ enum RecompAppInner {
     FirewallCpl(Box<FirewallCplRecomp>),
     WinFile(Box<WinfileExeRecomp>),
     ProgMan(Box<ProgmanExeRecomp>),
-
-    // Third-party Win32 PEs
-    NotepadPlusPlus(Box<NotepadPpRecomp>),
-    DevCpp(Box<DevCppRecomp>),
-    IdaFree(Box<IdaFreeRecomp>),
-    WinRar(Box<WinRarRecomp>),
-    Everything(Box<EverythingRecomp>),
-    Foxit(Box<FoxitReaderRecomp>),
-    Audacity(Box<AudacityRecomp>),
-    Blender(Box<BlenderRecomp>),
-    Inkscape(Box<InkscapeRecomp>),
-    CaveStory(Box<CaveStoryRecomp>),
-    MilkyTracker(Box<MilkyTrackerRecomp>),
-    Freeciv(Box<FreecivRecomp>),
-    Fasm(Box<FasmRecomp>),
-    HyperTrm(Box<HyperTrmRecomp>),
-    MovieMaker(Box<MovieMakerRecomp>),
-    OutlookExpress(Box<OutlookExpressRecomp>),
-    Wmp(Box<WmpRecomp>),
-    PhotoViewer(Box<PhotoViewerRecomp>),
 }
 
 impl RecompAppInstance {
@@ -1008,36 +912,6 @@ impl RecompAppInstance {
             }
             RecompAppId::WinFile => RecompAppInner::WinFile(Box::new(WinfileExeRecomp::new())),
             RecompAppId::ProgMan => RecompAppInner::ProgMan(Box::new(ProgmanExeRecomp::new())),
-            RecompAppId::NotepadPlusPlus => {
-                RecompAppInner::NotepadPlusPlus(Box::new(NotepadPpRecomp::new(800, 600)))
-            }
-            RecompAppId::DevCpp => RecompAppInner::DevCpp(Box::new(DevCppRecomp::new(base_hwnd))),
-            RecompAppId::IdaFree => RecompAppInner::IdaFree(Box::new(IdaFreeRecomp::new())),
-            RecompAppId::WinRar => RecompAppInner::WinRar(Box::new(WinRarRecomp::new())),
-            RecompAppId::Everything => {
-                RecompAppInner::Everything(Box::new(EverythingRecomp::new()))
-            }
-            RecompAppId::Foxit => RecompAppInner::Foxit(Box::new(FoxitReaderRecomp::default())),
-            RecompAppId::Audacity => RecompAppInner::Audacity(Box::new(AudacityRecomp::new())),
-            RecompAppId::Blender => RecompAppInner::Blender(Box::new(BlenderRecomp::new())),
-            RecompAppId::Inkscape => RecompAppInner::Inkscape(Box::new(InkscapeRecomp::new())),
-            RecompAppId::CaveStory => RecompAppInner::CaveStory(Box::new(CaveStoryRecomp::new())),
-            RecompAppId::MilkyTracker => {
-                RecompAppInner::MilkyTracker(Box::new(MilkyTrackerRecomp::new()))
-            }
-            RecompAppId::Freeciv => RecompAppInner::Freeciv(Box::new(FreecivRecomp::new())),
-            RecompAppId::Fasm => RecompAppInner::Fasm(Box::new(FasmRecomp::new())),
-            RecompAppId::HyperTrm => RecompAppInner::HyperTrm(Box::new(HyperTrmRecomp::new())),
-            RecompAppId::MovieMaker => {
-                RecompAppInner::MovieMaker(Box::new(MovieMakerRecomp::new()))
-            }
-            RecompAppId::OutlookExpress => {
-                RecompAppInner::OutlookExpress(Box::new(OutlookExpressRecomp::new()))
-            }
-            RecompAppId::Wmp => RecompAppInner::Wmp(Box::new(WmpRecomp::new())),
-            RecompAppId::PhotoViewer => {
-                RecompAppInner::PhotoViewer(Box::new(PhotoViewerRecomp::new()))
-            }
         };
 
         Self {
@@ -1137,24 +1011,6 @@ impl RecompAppInstance {
             RecompAppInner::FirewallCpl(_) => "firewall.cpl",
             RecompAppInner::WinFile(_) => "winfile.exe",
             RecompAppInner::ProgMan(_) => "progman.exe",
-            RecompAppInner::NotepadPlusPlus(_) => "notepad++.exe",
-            RecompAppInner::DevCpp(_) => "devcpp.exe",
-            RecompAppInner::IdaFree(_) => "idag.exe",
-            RecompAppInner::WinRar(_) => "WinRAR.exe",
-            RecompAppInner::Everything(_) => "Everything.exe",
-            RecompAppInner::Foxit(_) => "Foxit Reader.exe",
-            RecompAppInner::Audacity(_) => "audacity.exe",
-            RecompAppInner::Blender(_) => "Blender.exe",
-            RecompAppInner::Inkscape(_) => "inkscape.exe",
-            RecompAppInner::CaveStory(_) => "Doukutsu.exe",
-            RecompAppInner::MilkyTracker(_) => "MilkyTracker.exe",
-            RecompAppInner::Freeciv(_) => "civclient.exe",
-            RecompAppInner::Fasm(_) => "FASMW.EXE",
-            RecompAppInner::HyperTrm(_) => "hypertrm.exe",
-            RecompAppInner::MovieMaker(_) => "moviemk.exe",
-            RecompAppInner::OutlookExpress(_) => "msimn.exe",
-            RecompAppInner::Wmp(_) => "wmplayer.exe",
-            RecompAppInner::PhotoViewer(_) => "PhotoViewer.dll",
         }
     }
 
@@ -1220,24 +1076,6 @@ impl RecompAppInstance {
             RecompAppInner::FirewallCpl(_) => "Windows Firewall",
             RecompAppInner::WinFile(_) => "File Manager",
             RecompAppInner::ProgMan(_) => "Program Manager",
-            RecompAppInner::NotepadPlusPlus(_) => "Notepad++",
-            RecompAppInner::DevCpp(_) => "Dev-C++",
-            RecompAppInner::IdaFree(_) => "IDA Freeware",
-            RecompAppInner::WinRar(_) => "WinRAR",
-            RecompAppInner::Everything(_) => "Everything",
-            RecompAppInner::Foxit(_) => "Foxit Reader",
-            RecompAppInner::Audacity(_) => "Audacity",
-            RecompAppInner::Blender(_) => "Blender",
-            RecompAppInner::Inkscape(_) => "Inkscape",
-            RecompAppInner::CaveStory(_) => "Cave Story (Doukutsu Monogatari)",
-            RecompAppInner::MilkyTracker(_) => "MilkyTracker",
-            RecompAppInner::Freeciv(_) => "Freeciv",
-            RecompAppInner::Fasm(_) => "flat assembler",
-            RecompAppInner::HyperTrm(_) => "HyperTerminal",
-            RecompAppInner::MovieMaker(_) => "Windows Movie Maker",
-            RecompAppInner::OutlookExpress(_) => "Outlook Express",
-            RecompAppInner::Wmp(_) => "Windows Media Player",
-            RecompAppInner::PhotoViewer(_) => "Windows Photo Viewer",
         }
     }
 
@@ -1370,33 +1208,6 @@ impl RecompAppInstance {
             }
             RecompAppInner::WinFile(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
             RecompAppInner::ProgMan(app) => copy_frame_for_era(buf, &app.render_rgba32(w, h), era),
-            RecompAppInner::NotepadPlusPlus(app) => {
-                app.wm_size(w, h);
-                copy_frame(buf, &app.render_rgba32(w, h));
-            }
-            RecompAppInner::DevCpp(app) => {
-                app.wm_size(w as i32, h as i32);
-                copy_frame(buf, &app.render_rgba32(w, h));
-            }
-            RecompAppInner::IdaFree(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::WinRar(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Everything(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Foxit(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Audacity(app) => {
-                app.wm_size(w as i32, h as i32);
-                copy_frame(buf, &app.render_rgba32(w, h));
-            }
-            RecompAppInner::Blender(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Inkscape(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::CaveStory(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::MilkyTracker(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Freeciv(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Fasm(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::HyperTrm(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::MovieMaker(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::OutlookExpress(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::Wmp(app) => copy_frame(buf, &app.render_rgba32(w, h)),
-            RecompAppInner::PhotoViewer(app) => copy_frame(buf, &app.render_rgba32(w, h)),
         }
     }
 
@@ -1511,40 +1322,6 @@ impl RecompAppInstance {
                 app.wnd_proc(WM_LBUTTONDOWN, 1, lp_isize),
                 crate::recomp::cpl::progman_exe::WndProcResult::Unhandled
             ),
-            RecompAppInner::NotepadPlusPlus(app) => {
-                app.wm_size(w, h);
-                app.handle_mouse_click(x, y)
-            }
-            RecompAppInner::DevCpp(app) => {
-                app.wm_size(w as i32, h as i32);
-                app.handle_mouse_click(x, y)
-            }
-            RecompAppInner::Audacity(app) => {
-                app.wm_size(w as i32, h as i32);
-                if let Some(cid) = app
-                    .active_dialog
-                    .as_ref()
-                    .and_then(|dlg| dlg.hit_test_control(x, y))
-                {
-                    return app.dialog_command(cid);
-                }
-                if let Some(cid) = app.main_window.hit_test_control(x, y) {
-                    return app.wm_command(cid as u16);
-                }
-                false
-            }
-            RecompAppInner::Blender(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::Inkscape(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::CaveStory(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::MilkyTracker(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::Freeciv(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::Fasm(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::HyperTrm(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::MovieMaker(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::OutlookExpress(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::Wmp(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::PhotoViewer(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
-            RecompAppInner::Everything(app) => app.dispatch_message(WM_LBUTTONDOWN, 1, lp32),
             _ => false,
         }
     }
@@ -1945,88 +1722,6 @@ impl RecompAppInstance {
                 app.wnd_proc(WM_KEYDOWN, vk as usize, 0),
                 crate::recomp::cpl::progman_exe::WndProcResult::Unhandled
             ),
-            RecompAppInner::HyperTrm(app) => {
-                if let Some(c) = ch {
-                    let s = c.to_string();
-                    app.send_terminal_input(&s);
-                    true
-                } else {
-                    app.dispatch_message(WM_KEYDOWN, vk, 0)
-                }
-            }
-            RecompAppInner::NotepadPlusPlus(app) => {
-                if vk == VK_BACK {
-                    let doc = app.active_doc();
-                    if doc.read_only {
-                        return false;
-                    }
-                    let sel_start = doc.sel_start.min(doc.text.len());
-                    let sel_end = doc.sel_end.min(doc.text.len());
-                    if sel_start < sel_end {
-                        app.set_selection(sel_start, sel_end);
-                        return app.insert_text("");
-                    }
-                    if sel_start > 0 {
-                        let mut prev = sel_start - 1;
-                        while prev > 0 && !doc.text.is_char_boundary(prev) {
-                            prev -= 1;
-                        }
-                        app.set_selection(prev, sel_start);
-                        return app.insert_text("");
-                    }
-                    return false;
-                }
-                if vk == VK_RETURN {
-                    return app.insert_text("\n");
-                }
-                if let Some(c) = ch {
-                    if !c.is_control() || c == '\n' || c == '\t' {
-                        let s = c.to_string();
-                        return app.insert_text(&s);
-                    }
-                }
-                if let Some(cmd) = app.translate_accelerator(0, vk as u16) {
-                    return app.wm_command(cmd as u32);
-                }
-                false
-            }
-            RecompAppInner::Audacity(app) => {
-                if vk == VK_ESCAPE && app.active_dialog.is_some() {
-                    app.close_dialog();
-                    return true;
-                }
-                app.translate_accelerator(0x01, vk as u16).is_some()
-            }
-            RecompAppInner::Blender(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::Inkscape(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::CaveStory(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::MilkyTracker(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::Freeciv(app) => app.dispatch_message(WM_KEYDOWN, vk as usize, 0),
-            RecompAppInner::Fasm(app) => {
-                if let Some(c) = ch {
-                    app.dispatch_message(WM_CHAR, c as u32, 0)
-                } else {
-                    app.dispatch_message(WM_KEYDOWN, vk, 0)
-                }
-            }
-            RecompAppInner::MovieMaker(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::OutlookExpress(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::Wmp(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::PhotoViewer(app) => app.dispatch_message(WM_KEYDOWN, vk, 0),
-            RecompAppInner::DevCpp(app) => {
-                if let Some(c) = ch {
-                    app.handle_char(c)
-                } else {
-                    app.handle_key_down(vk as u16, false, false, false)
-                }
-            }
-            RecompAppInner::Everything(app) => {
-                if let Some(c) = ch {
-                    app.dispatch_message(WM_CHAR, c as u32, 0)
-                } else {
-                    app.dispatch_message(WM_KEYDOWN, vk, 0)
-                }
-            }
             _ => false,
         }
     }
@@ -3937,44 +3632,7 @@ mod tests {
     }
 
     #[test]
-    fn devcpp_resolves_launches_renders_and_handles_input() {
-        for alias in [
-            "devcpp",
-            "devcpp.exe",
-            "dev-cpp",
-            "dev-c++",
-            "Dev-C++",
-            "dev c++",
-            "vapp-dev-cpp",
-            "vapp-dev-cpp@win2k",
-            "C:\\Dev-Cpp\\devcpp.exe",
-        ] {
-            assert_eq!(
-                RecompAppId::from_name(alias),
-                Some(RecompAppId::DevCpp),
-                "alias {:?} should resolve to RecompAppId::DevCpp",
-                alias
-            );
-        }
-
-        let mut ide = RecompAppInstance::open(RecompAppId::DevCpp, 6);
-        assert_eq!(ide.source_pe(), "devcpp.exe");
-        assert_eq!(ide.title(), "Dev-C++");
-
-        let mut buf = vec![0u8; 800 * 600 * 4];
-        ide.render_rgba32(&mut buf, 800, 600);
-        assert!(buf.chunks_exact(4).any(|px| px != &buf[0..4]));
-
-        // Typing into the Dev-C++ editor and clicking inside the IDE must be handled.
-        assert!(ide.handle_key('i' as u32, Some('i')));
-        assert!(ide.handle_key('n' as u32, Some('n')));
-        assert!(ide.handle_key('t' as u32, Some('t')));
-        assert!(ide.handle_key(VK_RETURN, None));
-        assert!(ide.handle_click(300, 200, 800, 600));
-    }
-
-    #[test]
-    fn winmine_solitaire_notepad11_npp_audacity_render_and_handle_input() {
+    fn winmine_solitaire_notepad11_render_and_handle_input() {
         // 1. Minesweeper renders real board and updates framebuffer on cell click.
         let mut mine = RecompAppInstance::open(RecompAppId::Minesweeper, 5);
         let mut mine_before = vec![0u8; 240 * 240 * 4];
@@ -4008,31 +3666,6 @@ mod tests {
             assert_eq!(app.text(), "H");
         } else {
             panic!("expected NotepadWin11 for edition 11");
-        }
-
-        // 4. Notepad++ handles click, typing, and VK_BACK.
-        let mut npp = RecompAppInstance::open(RecompAppId::NotepadPlusPlus, 6);
-        assert!(npp.handle_click(20, 38, 640, 480));
-        assert!(npp.handle_key('A' as u32, Some('A')));
-        assert!(npp.handle_key('B' as u32, Some('B')));
-        assert!(npp.handle_key(VK_BACK, None));
-        if let RecompAppInner::NotepadPlusPlus(ref app) = npp.inner {
-            assert!(app.active_doc().text.contains('A'));
-            assert!(!app.active_doc().text.ends_with('B'));
-        } else {
-            panic!("expected NotepadPlusPlus");
-        }
-
-        // 5. Audacity handles VK_SPACE play/stop accelerator and control click.
-        let mut aud = RecompAppInstance::open(RecompAppId::Audacity, 6);
-        assert!(aud.handle_key(VK_SPACE, Some(' ')));
-        if let RecompAppInner::Audacity(ref app) = aud.inner {
-            assert_ne!(
-                app.transport,
-                crate::recomp::thirdparty::audacity::TransportState::Stopped
-            );
-        } else {
-            panic!("expected Audacity");
         }
     }
 

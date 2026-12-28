@@ -318,7 +318,7 @@ impl Default for Win32kHle {
 						let group_default = if is_eng_gdi {
 							enable_eng_gdi
 						} else {
-							matches!(t.group, Group::Gdi | Group::Cursor) || enable_all_groups
+							t.group == Group::Gdi || enable_all_groups
 						};
 						let enabled = group_default && !off.iter().any(|o| *o == group || *o == t.name.to_ascii_lowercase());
 						TargetState { enabled, trap: None, unresolvable: false, diff_checks: 0, diff_mismatches: 0 }

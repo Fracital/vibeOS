@@ -1652,11 +1652,15 @@ impl Bios {
 				return;
 			}
 			let high_end = low_ram;
-			let mut e = [(0u64, 0u64, 0u32); 6];
+			let mut e = [(0u64, 0u64, 0u32); 7];
 			e[0] = (0, 0x9FC00, 1);
 			e[1] = (0x9FC00, 1024, 2);
-			e[2] = (0xA0000, 0x60000, 2);
-			let mut e_len = 3;
+			e[2] = (0xA0000, 0x5A000, 2);
+			// ACPI 2.0 RSDP (0xFA000) and tables (0xFA100..0x100000) live in ROM space.
+			// Expose this range as Type 3 (ACPI Reclaimable) so loaders such as Vista
+			// Loader 2.1.2 find ACPI Reclaim Memory without overlapping usable RAM.
+			e[3] = (0xFA000, 0x6000, 3);
+			let mut e_len = 4;
 			if high_end > 0x100000 {
 				e[e_len] = (0x100000, high_end - 0x100000, 1);
 				e_len += 1;
@@ -2912,5 +2916,49 @@ mod tests {
 		assert_eq!(ver, 0x0705);
 		assert_eq!(info_cx, 0x0400);
 		assert_eq!(call_int33(&mut m, 0x0032, 0, 0, 0).0, INT33_ADVANCED_FUNCS_MASK);
+	}
+
+	#[test]
+	fn int15_e820_includes_acpi_reclaimable_entry() {
+		let mut m = make_test_machine();
+		m.cpu.load_segment(&mut m.board.hw, ES, 0x1000);
+		let dst = 0x10000usize;
+		let mut entries: Vec<(u64, u64, u32)> = Vec::new();
+		let mut cont: u32 = 0;
+		for _ in 0..16 {
+			m.cpu.gpr[AX] = 0xE820;
+			m.cpu.gpr[BX] = cont as u64;
+			m.cpu.gpr[CX] = 20;
+			m.cpu.gpr[DX] = 0x534D_4150;
+			m.cpu.gpr[DI] = 0;
+			m.board.bios.int15(&mut m.cpu, &mut m.board.hw);
+			assert_eq!(m.cpu.gpr[AX] as u32, 0x534D_4150);
+			assert_eq!(m.cpu.gpr[CX] as u32, 20);
+			let b = &m.board.hw.ram[dst..dst + 20];
+			let base = u64::from_le_bytes(b[0..8].try_into().unwrap());
+			let len = u64::from_le_bytes(b[8..16].try_into().unwrap());
+			let typ = u32::from_le_bytes(b[16..20].try_into().unwrap());
+			entries.push((base, len, typ));
+			cont = m.cpu.gpr[BX] as u32;
+			if cont == 0 {
+				break;
+			}
+		}
+		assert_eq!(cont, 0, "E820 loop must terminate with EBX=0");
+		let acpi: Vec<_> = entries.iter().filter(|e| e.2 == 3).copied().collect();
+		assert_eq!(acpi.len(), 1, "expected exactly one Type 3 ACPI Reclaimable entry");
+		let (acpi_base, acpi_len, _) = acpi[0];
+		assert_eq!(acpi_base, 0xFA000);
+		assert_eq!(acpi_len, 0x6000);
+		let acpi_end = acpi_base + acpi_len;
+		for &(base, len, typ) in &entries {
+			if typ == 1 {
+				let end = base + len;
+				assert!(
+					acpi_end <= base || end <= acpi_base,
+					"ACPI reclaimable region [{acpi_base:#x}, {acpi_end:#x}) overlaps usable RAM [{base:#x}, {end:#x})"
+				);
+			}
+		}
 	}
 }

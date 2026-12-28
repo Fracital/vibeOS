@@ -31,7 +31,6 @@ pub mod runtime_guard;
 pub mod shell32;
 pub mod subsystems;
 pub mod taskmgr;
-pub mod thirdparty;
 pub mod uxtheme;
 pub mod uxtheme_ida;
 pub mod wordpad;
@@ -1109,5 +1108,41 @@ mod tests {
         let buf = tree.render_rgba32(360, 250, bg);
         assert_eq!(buf.len(), 360 * 250 * 4);
         assert!(buf.chunks_exact(4).any(|px| *px != bg));
+    }
+
+    #[test]
+    fn removed_fake_thirdparty_app_modules_never_return() {
+        use std::path::Path;
+
+        const REMOVED: &[&str] = &[
+            "audacity.rs",
+            "blender.rs",
+            "cavestory.rs",
+            "devcpp.rs",
+            "everything.rs",
+            "fasm.rs",
+            "foxit.rs",
+            "freeciv.rs",
+            "hypertrm.rs",
+            "idafree.rs",
+            "inkscape.rs",
+            "milkytracker.rs",
+            "moviemaker.rs",
+            "notepadpp.rs",
+            "outlook_express.rs",
+            "photo_viewer.rs",
+            "winrar.rs",
+            "wmp.rs",
+        ];
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recomp/thirdparty");
+        for name in REMOVED {
+            let path = dir.join(name);
+            assert!(
+                !path.exists(),
+                "removed fake third-party app module must not exist: {}",
+                path.display()
+            );
+        }
     }
 }
