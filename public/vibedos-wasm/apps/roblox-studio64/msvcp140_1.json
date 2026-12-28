@@ -1,0 +1,228 @@
+{
+  "blocks": 207,
+  "c_bytes": 140934,
+  "c_lines": 2271,
+  "c_path": "/tmp/lift-studio64/msvcp140_1.split (2 TUs)",
+  "compile": {
+    "clang": "/home/dev/emsdk/upstream/bin/clang",
+    "clang_flags": [
+      "--target=wasm32-unknown-unknown",
+      "-std=c99",
+      "-O2",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fmerge-all-constants",
+      "-fomit-frame-pointer",
+      "-fno-exceptions",
+      "-fno-stack-protector",
+      "-fno-math-errno",
+      "-DVIBE_CHECKED_MEM",
+      "-msimd128",
+      "-mbulk-memory",
+      "-mmutable-globals",
+      "-mnontrapping-fptoint",
+      "-msign-ext",
+      "-mtail-call",
+      "-mextended-const",
+      "-Wno-unused-label",
+      "-Wno-unused-variable",
+      "-Wno-unused-function"
+    ],
+    "clang_ms": 347.033217,
+    "link_ms": 4.7088909999999995,
+    "lto_wasm_bytes": 56120,
+    "no_baseline": true,
+    "opt_ms": 34.950216,
+    "opt_wasm_bytes": 51111,
+    "raw_wasm_bytes": 0,
+    "split_funcs": 64,
+    "total_ms": 386.83797599999997,
+    "wasm_ld": "/home/dev/emsdk/upstream/bin/wasm-ld",
+    "wasm_ld_flags": [
+      "--gc-sections",
+      "--merge-data-segments",
+      "--strip-debug",
+      "--import-memory",
+      "--no-entry",
+      "--export-dynamic"
+    ],
+    "wasm_opt": "/home/dev/.local/bin/wasm-opt",
+    "wasm_opt_flags": [
+      "-O2",
+      "--enable-simd",
+      "--enable-bulk-memory",
+      "--enable-mutable-globals",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-tail-call",
+      "--enable-extended-const",
+      "--strip-debug",
+      "--strip-producers"
+    ],
+    "wasm_path": "public/vibedos-wasm/apps/roblox-studio64/msvcp140_1.wasm"
+  },
+  "entry_va": "0x00000001800015C0",
+  "exports_seeded": 7,
+  "fallback_insns": 8,
+  "fallback_mnemonics": {
+    "Cmpxchg": 1,
+    "Cpuid": 4,
+    "Int": 1,
+    "Movdqa": 1,
+    "Xgetbv": 1
+  },
+  "ida_json": null,
+  "ida_seeds": 0,
+  "image_base": "0x0000000180000000",
+  "input": "/home/dev/.cache/vibeos-roblox-studio64/stage/msvcp140_1.dll",
+  "insns": 837,
+  "is_64bit": true,
+  "lifted_funcs": [
+    "0x0000000180001100",
+    "0x0000000180001120",
+    "0x0000000180001130",
+    "0x0000000180001150",
+    "0x0000000180001170",
+    "0x0000000180001180",
+    "0x00000001800011A0",
+    "0x00000001800011A8",
+    "0x00000001800012A0",
+    "0x0000000180001408",
+    "0x00000001800015C0",
+    "0x00000001800017C4",
+    "0x0000000180001874",
+    "0x0000000180001884",
+    "0x0000000180001890",
+    "0x0000000180001898",
+    "0x00000001800018A0",
+    "0x00000001800018BC",
+    "0x00000001800018F8",
+    "0x000000018000192C",
+    "0x0000000180001944",
+    "0x000000018000196C",
+    "0x00000001800019E4",
+    "0x0000000180001A14",
+    "0x0000000180001A28",
+    "0x0000000180001A64",
+    "0x0000000180001AF0",
+    "0x0000000180001B88",
+    "0x0000000180001BAC",
+    "0x0000000180001BD8",
+    "0x0000000180001BE0",
+    "0x0000000180001BE8",
+    "0x0000000180001C24",
+    "0x0000000180001C60",
+    "0x0000000180001EFC",
+    "0x0000000180001F04",
+    "0x0000000180001F7C",
+    "0x0000000180001F80"
+  ],
+  "lifted_insns": 751,
+  "machine": "0x8664",
+  "split_funcs": 64,
+  "thunks": [
+    {
+      "delay_load": false,
+      "dll": "VCRUNTIME140.dll",
+      "iat_va": "0x0000000180003048",
+      "name": "__std_type_info_destroy_list",
+      "thunk_id": 2
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x00000001800030B0",
+      "name": "_configure_narrow_argv",
+      "thunk_id": 13
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x00000001800030C0",
+      "name": "_execute_onexit_table",
+      "thunk_id": 15
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x00000001800030C8",
+      "name": "_initterm_e",
+      "thunk_id": 16
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x00000001800030D0",
+      "name": "_initterm",
+      "thunk_id": 17
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x00000001800030D8",
+      "name": "_cexit",
+      "thunk_id": 18
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x00000001800030E0",
+      "name": "_initialize_onexit_table",
+      "thunk_id": 19
+    },
+    {
+      "delay_load": false,
+      "dll": "api-ms-win-crt-runtime-l1-1-0.dll",
+      "iat_va": "0x00000001800030E8",
+      "name": "_initialize_narrow_environment",
+      "thunk_id": 20
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0000000180003000",
+      "name": "DisableThreadLibraryCalls",
+      "thunk_id": 21
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0000000180003008",
+      "name": "QueryPerformanceCounter",
+      "thunk_id": 22
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0000000180003010",
+      "name": "GetCurrentProcessId",
+      "thunk_id": 23
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0000000180003018",
+      "name": "GetCurrentThreadId",
+      "thunk_id": 24
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0000000180003020",
+      "name": "GetSystemTimeAsFileTime",
+      "thunk_id": 25
+    },
+    {
+      "delay_load": false,
+      "dll": "KERNEL32.dll",
+      "iat_va": "0x0000000180003028",
+      "name": "InitializeSListHead",
+      "thunk_id": 26
+    }
+  ],
+  "total_exports": 7,
+  "total_iat_entries": 26,
+  "truncated_by_limit": false,
+  "tu_count": 2,
+  "unlimited": false
+}
