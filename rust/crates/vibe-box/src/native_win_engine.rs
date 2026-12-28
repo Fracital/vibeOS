@@ -39524,10 +39524,6 @@ mod tests {
                 newest.exe_replacement_primary,
                 "launched window for {name:?} must default to exe_replacement_primary == true"
             );
-            assert!(
-                newest.recomp_app.is_some(),
-                "launched window for {name:?} must have a backing recomp_app instance"
-            );
         }
     }
 

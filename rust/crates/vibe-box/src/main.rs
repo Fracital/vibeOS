@@ -587,39 +587,48 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		}
 		i += 1;
 	}
-	let target = target.ok_or_else(|| USAGE.to_string())?;
 	let root = repo_root();
-	match PRESETS.iter().find(|p| p.name == target) {
-		Some(p) => {
-			o.title = p.label.to_string();
-			o.snapshot = if p.state.is_empty() || p.state.starts_with("http://") || p.state.starts_with("https://") {
-				p.state.to_string()
-			} else {
-				root.join(p.state).display().to_string()
-			};
-			if o.cpus == 0 {
-				o.cpus = p.cpus;
-			}
-			if o.memory_mb == 0 {
-				o.memory_mb = p.memory_mb;
-			}
-			for &(d, img) in p.disks {
-				if !o.disks.iter().any(|(od, _)| *od == d) {
-					let spec = if img.starts_with("blank:") {
-						img.to_string()
-					} else {
-						root.join(img).display().to_string()
-					};
-					o.disks.push((d, spec));
+	match target {
+		Some(target) => match PRESETS.iter().find(|p| p.name == target) {
+			Some(p) => {
+				o.title = p.label.to_string();
+				o.snapshot = if p.state.is_empty() || p.state.starts_with("http://") || p.state.starts_with("https://") {
+					p.state.to_string()
+				} else {
+					root.join(p.state).display().to_string()
+				};
+				if o.cpus == 0 {
+					o.cpus = p.cpus;
+				}
+				if o.memory_mb == 0 {
+					o.memory_mb = p.memory_mb;
+				}
+				for &(d, img) in p.disks {
+					if !o.disks.iter().any(|(od, _)| *od == d) {
+						let spec = if img.starts_with("blank:") {
+							img.to_string()
+						} else {
+							root.join(img).display().to_string()
+						};
+						o.disks.push((d, spec));
+					}
+				}
+				if o.vext.is_none() {
+					o.vext = p.vext.map(|v| format!("https://pages.eli.gift/vibedos/catalogs/extents/{v}.vext.br"));
 				}
 			}
-			if o.vext.is_none() {
-				o.vext = p.vext.map(|v| format!("https://pages.eli.gift/vibedos/catalogs/extents/{v}.vext.br"));
+			None => {
+				o.title = Path::new(&target).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+				o.snapshot = target;
 			}
-		}
+		},
 		None => {
-			o.title = Path::new(&target).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-			o.snapshot = target;
+			if o.cold && (!o.disks.is_empty() || o.vext.is_some()) {
+				o.title = "cold".to_string();
+				o.snapshot = String::new();
+			} else {
+				return Err(USAGE.to_string());
+			}
 		}
 	}
 	if o.cpus == 0 {
@@ -1810,6 +1819,27 @@ mod disk_override_tests {
 		assert_eq!(a_slots.len(), 1, "duplicate --disk 0 should override in place");
 		assert_eq!(a_slots[0].1, "second.img");
 		assert!(opts2.disks.iter().any(|(d, _)| *d == 0x80), "preset C: must be kept");
+	}
+
+	#[test]
+	fn parse_run_allows_cold_without_positional_target() {
+		let args: Vec<String> = ["--cold", "--engine=rust", "--disk", "0x80=/tmp/test.img"]
+			.iter()
+			.map(|s| s.to_string())
+			.collect();
+		let opts = parse_run(&args).unwrap();
+		assert!(opts.cold);
+		assert_eq!(opts.engine, EngineKind::Rust);
+		assert!(opts.snapshot.is_empty());
+		assert_eq!(opts.disks.len(), 1);
+		assert_eq!(opts.disks[0].0, 0x80);
+		assert_eq!(opts.disks[0].1, "/tmp/test.img");
+
+		let missing: Vec<String> = ["--cold", "--engine=rust"]
+			.iter()
+			.map(|s| s.to_string())
+			.collect();
+		assert!(parse_run(&missing).is_err(), "--cold without any disk or vext must fail");
 	}
 }
 
