@@ -207,7 +207,7 @@ export class Win32SessionWorker {
 			return;
 		}
 		if (msg.type === 'framebuffer' && msg.width > 0 && msg.height > 0) {
-			const normalized = normalizeWin32FramebufferRgba(new Uint8Array(msg.rgba), msg.width, msg.height);
+			const normalized = normalizeWin32FramebufferRgba(new Uint8Array(msg.rgba), msg.width, msg.height, true);
 			if (!normalized) return;
 			const hash = computeFramebufferHash(normalized, msg.width, msg.height);
 			if (this.lastFrameHashes.get(msg.hwnd) === hash) return;
@@ -283,19 +283,55 @@ export class Win32SessionWorker {
 	}
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
 // Normalize Win32 GDI DIB framebuffers so opaque RGBX pixels (a === 0 with non-zero RGB)
 // are promoted to a = 255 before compositing into vibe-wasm's set_exe_surface.
 // Returns null only if the entire frame is 100% blank (all bytes zero).
+// When inPlace is true (safe for freshly transferred worker buffers), exact-sized
+// aligned buffers are scanned and updated directly without allocating a copy.
 export function normalizeWin32FramebufferRgba(
 	rgba: Uint8Array,
 	width: number,
-	height: number
+	height: number,
+	inPlace = false,
 ): Uint8Array | null {
 	const byteLen = width * height * 4;
 	if (width <= 0 || height <= 0 || rgba.byteLength < byteLen) return null;
+	const pixelCount = width * height;
 	let hasAnyRgb = false;
 	let hasZeroAlphaOnRgb = false;
 	let hasAnyAlpha = false;
+	if (IS_LITTLE_ENDIAN && (rgba.byteOffset & 3) === 0) {
+		const u32 = new Uint32Array(rgba.buffer, rgba.byteOffset, pixelCount);
+		for (let i = 0; i < pixelCount; i++) {
+			const px = u32[i]!;
+			if (px === 0) continue;
+			if ((px & 0xff00_0000) !== 0) {
+				hasAnyAlpha = true;
+				if ((px & 0x00ff_ffff) !== 0) hasAnyRgb = true;
+			} else {
+				hasAnyRgb = true;
+				hasZeroAlphaOnRgb = true;
+			}
+			// Once both conditions are known, no remaining pixel can change the decision.
+			if (hasZeroAlphaOnRgb) break;
+		}
+		if (!hasAnyRgb && !hasAnyAlpha) return null;
+		const out =
+			inPlace && rgba.byteLength === byteLen
+				? rgba
+				: rgba.byteLength === byteLen
+					? rgba.slice()
+					: rgba.slice(0, byteLen);
+		if (hasZeroAlphaOnRgb || !hasAnyAlpha) {
+			const out32 = new Uint32Array(out.buffer, out.byteOffset, pixelCount);
+			for (let i = 0; i < pixelCount; i++) {
+				out32[i] = (out32[i]! | 0xff00_0000) >>> 0;
+			}
+		}
+		return out;
+	}
 	for (let i = 0; i < byteLen; i += 4) {
 		const r = rgba[i]!;
 		const g = rgba[i + 1]!;
@@ -304,11 +340,19 @@ export function normalizeWin32FramebufferRgba(
 		if (a !== 0) hasAnyAlpha = true;
 		if (r !== 0 || g !== 0 || b !== 0) {
 			hasAnyRgb = true;
-			if (a === 0) hasZeroAlphaOnRgb = true;
+			if (a === 0) {
+				hasZeroAlphaOnRgb = true;
+				break;
+			}
 		}
 	}
 	if (!hasAnyRgb && !hasAnyAlpha) return null;
-	const out = rgba.byteLength === byteLen ? rgba.slice() : rgba.slice(0, byteLen);
+	const out =
+		inPlace && rgba.byteLength === byteLen
+			? rgba
+			: rgba.byteLength === byteLen
+				? rgba.slice()
+				: rgba.slice(0, byteLen);
 	if (hasZeroAlphaOnRgb || !hasAnyAlpha) {
 		for (let i = 3; i < byteLen; i += 4) {
 			out[i] = 255;

@@ -86,6 +86,8 @@ test('openBundledWin32App wires getInteractiveBootConfig into kernel creation an
 	assert.match(runnerSrc, /jitTiering:\s*bootConfig\.jitTiering,/);
 	assert.match(runnerSrc, /bootMaxInstructionsPerFrame:\s*bootConfig\.bootMaxInstructionsPerFrame,/);
 	assert.match(runnerSrc, /bootMaxWallMs:\s*bootConfig\.bootMaxWallMs,/);
+	assert.doesNotMatch(runnerSrc, /bootMaxInstructionsPerFrame:\s*250_000,/);
+	assert.doesNotMatch(runnerSrc, /bootMaxWallMs:\s*8,/);
 });
 
 test('X86HleKernel.stepLoop uses boot budget until a visible non-empty top-level window appears', async () => {

@@ -3496,12 +3496,14 @@ function createHostWindowSync(
 		const menuBarH = getRenderer()?.getPrimaryMenuBarHeight() ?? lastMenuBarH;
 		const targetW = Math.max(1, stageW);
 		const targetH = Math.max(1, stageH - menuBarH);
-		if (resizePending) {
-			queuedResize = true;
-			return;
-		}
 		if (!force && targetW === lastSentHostW && targetH === lastSentHostH) return;
 		if (targetW === lastGuestW && targetH === lastGuestH) return;
+		if (resizePending) {
+			if (targetW !== lastSentHostW || targetH !== lastSentHostH) {
+				queuedResize = true;
+			}
+			return;
+		}
 		lastSentHostW = targetW;
 		lastSentHostH = targetH;
 		resizePending = true;
@@ -6838,8 +6840,8 @@ export function openBundledWin32App(
 								stepLoopHandle = hleKernel.stepLoop({
 									maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
 									maxWallMs: bootConfig.maxWallMs,
-									bootMaxInstructionsPerFrame: 250_000,
-									bootMaxWallMs: 8,
+									bootMaxInstructionsPerFrame: bootConfig.bootMaxInstructionsPerFrame,
+									bootMaxWallMs: bootConfig.bootMaxWallMs,
 									frameIntervalMs: bootConfig.frameIntervalMs,
 									onExit: (result: X86HleRunResult) => {
 										if (disposed) return;

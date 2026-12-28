@@ -16,7 +16,7 @@ registerHooks({
 	},
 });
 
-const { Win32SessionWorker } = await import('./win32SessionWorker.ts');
+const { normalizeWin32FramebufferRgba, Win32SessionWorker } = await import('./win32SessionWorker.ts');
 
 function createHarness(serviceOverrides = {}) {
 	let capturedWorker = null;
@@ -240,4 +240,32 @@ test('Win32SessionWorker rejects unknown RPC ops and suppresses replies after st
 	} finally {
 		cleanup();
 	}
+});
+
+test('normalizeWin32FramebufferRgba promotes RGBX alpha, skips blank frames, and avoids copy when inPlace=true', () => {
+	const blank = new Uint8Array(4 * 4 * 4);
+	assert.equal(normalizeWin32FramebufferRgba(blank, 4, 4, true), null);
+
+	// RGBX (alpha=0, non-zero RGB) should promote alpha to 255 in place without reallocating.
+	const rgbx = new Uint8Array([10, 20, 30, 0, 40, 50, 60, 0]);
+	const origBuffer = rgbx.buffer;
+	const inPlaceOut = normalizeWin32FramebufferRgba(rgbx, 2, 1, true);
+	assert.ok(inPlaceOut);
+	assert.equal(inPlaceOut.buffer, origBuffer);
+	assert.deepEqual([...inPlaceOut], [10, 20, 30, 255, 40, 50, 60, 255]);
+
+	// Default (inPlace=false) must not mutate the caller buffer.
+	const src = new Uint8Array([1, 2, 3, 0, 4, 5, 6, 0]);
+	const copiedOut = normalizeWin32FramebufferRgba(src, 2, 1);
+	assert.ok(copiedOut);
+	assert.notEqual(copiedOut.buffer, src.buffer);
+	assert.deepEqual([...src], [1, 2, 3, 0, 4, 5, 6, 0]);
+	assert.deepEqual([...copiedOut], [1, 2, 3, 255, 4, 5, 6, 255]);
+
+	// Already-opaque RGBA keeps existing alpha bytes untouched.
+	const rgba = new Uint8Array([10, 20, 30, 128, 40, 50, 60, 255]);
+	const opaqueOut = normalizeWin32FramebufferRgba(rgba, 2, 1, true);
+	assert.ok(opaqueOut);
+	assert.equal(opaqueOut.buffer, rgba.buffer);
+	assert.deepEqual([...opaqueOut], [10, 20, 30, 128, 40, 50, 60, 255]);
 });
