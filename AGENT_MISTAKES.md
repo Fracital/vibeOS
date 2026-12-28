@@ -15,3 +15,10 @@
 - Root cause: Worker parked on mentions without executing its task.
 - Fix or rule: Killed `perf-desktop-wasm-turbo` per `policer-5` alert (`#3070`/`#3078`).
 - Prevention: Spawn a narrower, focused follow-up brief if browser perf profiling is still needed after Wave 2 ships.
+
+## 2026-12-27: Kept and proposed re-enabling `coexec` bounce bridge (port 0x051B)
+- What went wrong: Proposed re-enabling the invented `coexec` guest-to-host bounce bridge (port `0x051B`) instead of deleting all `coexec` code and running Electron apps in a JS context owned by the vibeBox VM contained inside the guest.
+- Symptom: Master called out `coexec` directly; Win16 launchers stayed as empty gray windows waiting on disabled port `0x051B`.
+- Root cause: Treated the disabled `coexec` bridge as something to revive rather than dead/fake architecture to remove.
+- Fix or rule: Delete all `coexec` / `co_exec` / `co-exec` files, symbols, port handlers, and tests across `src/`, `rust/crates/`, and `tooling/`. Electron apps run in a VM-owned JS context contained inside the guest.
+- Prevention: Never propose, revive, or add guest-to-host `coexec` bounce bridges.
