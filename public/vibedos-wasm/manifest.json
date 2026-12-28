@@ -513,6 +513,8 @@
 	"/vibedos-wasm/nt51-clussvc_dm.wasm": "1ec863b03082",
 	"/vibedos-wasm/nt51-clussvc_fm.wasm": "d379f572ae4a",
 	"/vibedos-wasm/nt51-clussvc_gum.wasm": "1e54b9cf48ed",
+	"/vibedos-wasm/nt51-clussvc_lm.wasm": "009311343936",
+	"/vibedos-wasm/nt51-clussvc_nm.wasm": "2d4140aa83dc",
 	"/vibedos-wasm/nt51-cm.wasm": "699d55818cd4",
 	"/vibedos-wasm/nt51-cmd.wasm": "6a592e18226e",
 	"/vibedos-wasm/nt51-comctl32.wasm": "5f36178342f7",
