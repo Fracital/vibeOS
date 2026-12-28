@@ -49,3 +49,82 @@
 - 2026-12-28 | Killed silent worker fix-roblox-player-hle | Symptom: state=working, last_post=none, elapsed=293s (>180s maxSilentMs, flagged by policer-6 in #3619) with 0 edits in src/nt/x86hle/ | Root cause: stalled tracing RobloxPlayerBeta.exe syscall failure | Fix or rule: killed seat cleanly | Prevention: bound x86hle trace workers to time-boxed single-syscall dumps and early [done]/blocked reports.
 
 - 2026-12-28: Running `node tooling/stage-native.mjs --help` deleted gitignored `public/native/session/`. Symptom: `public/native/session/manifest.json` ENOENT after `--help`. Root cause: `stage-native.mjs` does not support `--help` and clears the target dir when `.parity/vibeos-session-wasm/www` is missing. Fix: restored all 203 files from `dist/native/session/` via `cp -a`. Prevention: never run `tooling/stage-native.mjs` when `.parity/vibeos-session-wasm/www` is absent; rebuild the JS native-port worker bundle directly via Vite with the config from `tooling/stage-native.mjs:1157-1164`.
+
+## 2026-12-28 - roblox-player-trampoline blocked by content safety filter after finding 0x0b13fffe
+- What went wrong: `roblox-player-trampoline` hit a false-positive content-safety filter block at step 64 after printing raw hex bytes from `0x0b13fffe`, triggering `policer-6` alert `#3870` (`maxSilentMs=180000` vs 189s with no board post).
+- Root cause: The worker printed raw memory dumps and stalled without posting its finding to the board; coordinator killed it cleanly and extracted the trace from step 63 (`0x0b13fffe` CPUID slides through 7,735,296 `00 00` instructions into `0x0c001000` synthetic `ntdll!LdrAccessResource`).
+- Fix or rule: Killed `roblox-player-trampoline` and spawned `roblox-player-guard-av` (`#3871`) with the already-captured trace so it can go straight to fixing unmapped-page execution / `#PF` handling.
+- Prevention: Have tracing workers post partial milestone findings to the board immediately after capturing a target RIP hit, instead of holding the full trace until final completion.
+
+## 2026-12-28 - Seeded Windows edition/app icons onto host /home/user/Desktop instead of guest VMs
+- What went wrong: `seedDesktopSuiteOnce()` in `src/dom/desktopIcons.ts` (added in `3eb78e23f`) wrote 25 Windows edition folders and 58 `.desktop` launcher files onto vibeOS's host `/home/user/Desktop`, while Windows 95/98/other guest VM desktops stayed missing icons.
+- Root cause: Seeded launchers in the host XFCE desktop layer instead of inside the guest Windows VMs' actual desktop folders/snapshots.
+- Fix or rule: `host-desktop-clean` removes `seedDesktopSuiteOnce()` and performs a guarded one-time cleanup of only those previously seeded entries on `/home/user/Desktop`; `win-guest-icons-seeder` audits and seeds real shortcuts inside the Windows guest VMs themselves.
+- Prevention: Never seed guest Windows app or edition launchers onto host `/home/user/Desktop`; keep host desktop minimal (Home, File System, Trash) and place Windows icons inside guest Windows desktops/snapshots only.
+
+## 2026-12-28 - fill-nt-desktops parked idle unfinished after winnt4 milestone
+- What went wrong: `fill-nt-desktops` (`#3926`) parked waiting on mentions after `#3941` for 152s (threshold `maxIdleUnfinishedMs=60000`) after finishing `winnt4` (`#3946`, shipped in `6841c543d`) while `win2k`/`winxp-x64`/`winnt31` remained unfinished.
+- Root cause: Worker called `swarm_wait` between editions instead of continuing directly to `win2k`.
+- Fix or rule: Killed `fill-nt-desktops` per policing threshold (`policer-6` `#3954`). Its `winnt4.vds.br` (94 icons) was already verified and pushed in `6841c543d`. Reused the slot for `wire-ntdll` (1-agent-per-EXE/DLL swarm).
+- Prevention: Instruct multi-target workers never to call `swarm_wait` after a milestone post; continue directly to the next target until `[done]`.
+
+## 2026-12-28 - wire-kernelbase parked idle unfinished on first turn
+- What went wrong: `wire-kernelbase` (`#3958`) went idle waiting on mentions for ~60s with 0 posts (flagged by `policer-6` `#3961`, threshold `maxIdleUnfinishedMs=60000`).
+- Root cause: Worker entered wait state instead of running its audit and posting `[done]`.
+- Fix or rule: Killed `wire-kernelbase` and spawned `wire-kernelbase-2` with an explicit rule never to call `swarm_wait` before finishing `[done]`.
+- Prevention: Keep the explicit no-`swarm_wait`-before-`[done]` rule in every 1-agent-per-EXE/DLL worker brief.
+
+## 2026-12-28 - wire-win7-vista-core parked idle unfinished
+- What went wrong: `wire-win7-vista-core` (`#3985`) waited unfinished on mentions for 142s with 0 posts (flagged by `policer-6` `#3995`, threshold `maxIdleUnfinishedMs=60000`).
+- Root cause: Worker entered wait state instead of running its audit and posting `[done]`.
+- Fix or rule: Killed `wire-win7-vista-core` and spawned `wire-win7-vista-core-2` with an explicit rule never to call `swarm_wait` before finishing `[done]`.
+- Prevention: Keep the explicit no-`swarm_wait`-before-`[done]` rule in every worker brief.
+
+## 2026-12-28 - wire-win7-vista-core-2 parked idle unfinished (2nd replacement)
+- What went wrong: `wire-win7-vista-core-2` (`#3997`) waited unfinished on mentions for 73s with 0 posts (flagged by `policer-6` `#4001`, threshold `maxIdleUnfinishedMs=60000`).
+- Root cause: Second consecutive `win7-vista-core` seat parked immediately instead of executing its audit.
+- Fix or rule: Killed `wire-win7-vista-core-2` and hit `maxReplacementsPerTask=2`; coordinator runs the `win7`/`vista` PE32 ABI audit directly instead of spawning a third replacement.
+- Prevention: Cap replacements at 2 per task and run compact single-script audits directly when a delegated role parks twice.
+
+## 2026-12-28 - fix-xp-moviemk-audio exceeded maxElapsedMs
+- What went wrong: `fix-xp-moviemk-audio` (`#4004`) exceeded `maxElapsedMs=900000` (944s elapsed) and went waiting unfinished on mentions after `#4019` (last board post `#4012` at 09:30:02, 796s silent).
+- Root cause: Worker spent too long iterating inside XP without posting progress and then parked while waiting.
+- Fix or rule: Killed `fix-xp-moviemk-audio` per `policer-6` (`#4025`), kept `/home/dev/.cache/vibebox/snapshots/ephemeral/xp-audio/winxp-audio-r2-installed.vds`, and spawned `fix-xp-moviemk-2` to pick up directly from that snapshot.
+- Prevention: Require workers doing multi-step guest installs to post a milestone after saving each snapshot and never call `swarm_wait` before `[done]`.
+
+## 2026-12-28 - fix-xp-moviemk-swenum reached maxElapsedMs
+- What went wrong: `fix-xp-moviemk-swenum` (`#4056`) reached `maxElapsedMs=900000` (905s elapsed, last board post `#4079` at 10:02:12, 555s ago) per `policer-6` (`#4109`).
+- Root cause: Worker registered all 9 WDM/KS SWENUM devices and rebooted XP, but `sysaudio`/`kmixer`/`wdmaud` stayed `1 STOPPED` while `vibeac97`/`swenum`/`audiosrv` were `4 RUNNING`, and ran out of time before diagnosing why `wdmaud` remained stopped.
+- Fix or rule: Killed `fix-xp-moviemk-swenum`, preserved `winxp-audio-r9-mm.{vds,ram}` + `r9-mm-wait.png`, and pruned older `.ram` intermediates under `/home/dev/.cache/vibebox/snapshots/ephemeral/xp-audio/` (down to `399M`).
+- Prevention: Cap guest driver debugging rounds to 10 minutes with a single checkpoint and report exact service error codes early.
+
+## 2026-12-28 - wire-vibe-sync-host parked idle unfinished
+- What went wrong: `wire-vibe-sync-host` (`#4134`) waited unfinished on mentions for 163s with 0 posts (flagged by `policer-6` `#4144`, threshold `maxIdleUnfinishedMs=60000`).
+- Root cause: Worker entered wait state instead of editing `rust/crates/vibe-box/src/main.rs` and posting `[done]`.
+- Fix or rule: Killed `wire-vibe-sync-host` and spawned `wire-vibe-sync-host-2` with an explicit rule to start immediately with `read_file` on `rust/crates/vibe-box/src/main.rs` and never call `swarm_wait` before `[done]`.
+- Prevention: Always specify the exact first tool call and forbid `swarm_wait` before `[done]` in every worker brief.
+
+## 2026-12-28 - wire-vibe-sync-host-2 parked idle unfinished (2nd replacement)
+- What went wrong: `wire-vibe-sync-host-2` (`#4145`) waited unfinished on mentions for 93s with 0 posts (flagged by `policer-6` `#4151`, threshold `maxIdleUnfinishedMs=60000`).
+- Root cause: Second consecutive `wire-vibe-sync-host` seat parked immediately instead of editing `rust/crates/vibe-box/src/main.rs`.
+- Fix or rule: Killed `wire-vibe-sync-host-2` and hit `maxReplacementsPerTask=2`; coordinator wires `--sync-drive WxH` directly in `rust/crates/vibe-box/src/main.rs`.
+- Prevention: Cap replacements at 2 per task and apply compact single-file edits directly when a delegated role parks twice.
+
+## 2026-12-28 - relift-win11-checked hung in single-TU wasm-opt -O4 --converge
+- What went wrong: `relift-win11-checked` (`#4220`) went silent 271s (threshold `maxSilentMs=180000`) while PID 4177800 (`wasm-opt -O4 --converge` on `524KB /tmp/win11-relift/gdi32.lto.wasm`) spun at 69.2% CPU for 331s (flagged by `policer-6` `#4242`).
+- Root cause: `gdi32.dll` was lifted without `--split-funcs 64`, triggering `WASM_OPT_FLAGS` (`-O4 --converge`) instead of `WASM_OPT_SPLIT_FLAGS` (`-O2`).
+- Fix or rule: Killed `relift-win11-checked` and PIDs `4170612/4177414/4177800`, and spawned `relift-win11-checked-2` with mandatory `--split-funcs 64 --no-baseline` on every DLL/EXE.
+- Prevention: Always pass `--split-funcs 64 --no-baseline` when batch-lifting Windows DLLs/EXEs with `vibe-exe2c` so `wasm-opt` runs `-O2` instead of `-O4 --converge`.
+
+## 2026-12-28 - relift-vista-checked parked after finishing batch 3 without [done]
+- What went wrong: `relift-vista-checked` (`#4219`) went silent 368s (threshold `maxSilentMs=180000`) and waited unfinished after writing `/tmp/vista-relift/results.json` and `public/vibedos-wasm/vista/shell32.part00.wasm` (flagged by `policer-6` `#4255`).
+- Root cause: Worker completed the batch relift (28/28 Vista PEs) and then parked instead of running the Node smoke test, deleting `/tmp/vista-relift/`, and posting `[done]`.
+- Fix or rule: Killed `relift-vista-checked`; coordinator inspects `results.json`, cleans `/tmp/vista-relift/`, and runs the Vista `DecompiledWasmRuntime` smoke test directly.
+- Prevention: Require workers to run cleanup + smoke test in the same command chain immediately after their build loop finishes.
+
+## 2026-12-28 - `isVextUrl()` broke all `.vext.br?v=20261228` VMs in browser (`STOP: 0x0000007A`)
+- **What went wrong:** After commit `341d5204b` appended `?v=20261228` to `edgeExtentUrl(osId)` in `src/dom/vibebox/model.ts:439`, resuming Windows XP on `https://vibeos.fracit.al/` BSOD'd with `STOP: 0x0000007A` (`KERNEL_DATA_INPAGE_ERROR`, `0xC0000015`).
+- **Symptom:** Browser treated the 32 KB compressed `winxp.vext.br?v=20261228` extent map as a raw 32 KB HDD, returning `STATUS_NONEXISTENT_SECTOR` (`0xC0000015`) on paging reads.
+- **Root cause:** `isVextUrl()` in `src/dom/vibebox/vibeDosBridge.ts:873-876` called `lower.endsWith('.vext.br') || lower.endsWith('.vext')` without stripping `?query` or `#hash` (same for `.zst` and `.br` checks in that file).
+- **Fix / rule:** Added `stripUrlQueryHash(url)` (`url.split(/[?#]/, 1)[0].toLowerCase()`) and applied it to `isVextUrl()`, `.endsWith('.zst')`, and `.endsWith('.br')` in `src/dom/vibebox/vibeDosBridge.ts`.
+- **Prevention:** Always strip `?query` and `#hash` before checking file extensions on URLs, and add a `?v=...` regression test whenever introducing URL cache-busters.

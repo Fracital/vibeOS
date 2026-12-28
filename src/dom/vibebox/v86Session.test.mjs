@@ -353,7 +353,10 @@ test('v86Session clamps memory <= 512MB, wraps .vext.br in V86VextBlockBuffer, f
 
 	// 2. .vext.br disk wraps in V86VextBlockBuffer with v86 load/get/set contract
 	assert.equal(isVextDiskUrl('https://pages.eli.gift/vibedos/disks/winxp.vext.br'), true);
+	assert.equal(isVextDiskUrl('https://pages.eli.gift/vibedos/catalogs/extents/winxp.vext.br?v=20261228'), true);
+	assert.equal(isVextDiskUrl('https://pages.eli.gift/vibedos/catalogs/extents/winxp.vext.br?v=20261228#x'), true);
 	assert.equal(isVextDiskUrl('https://i.copy.sh/winxp.img'), false);
+	assert.equal(isVextDiskUrl('https://i.copy.sh/winxp.img?v=20261228'), false);
 	const vextVm = makeTestVm({
 		storage: {
 			hda: {

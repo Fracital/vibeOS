@@ -869,10 +869,14 @@ function inferPartfileFormat(slot: VmStorageSlot): 'range' | 'start' {
 	return 'range';
 }
 
+function stripUrlQueryHash(url: string): string {
+	return url.split(/[?#]/, 1)[0].toLowerCase();
+}
+
 function isVextUrl(url: string | undefined): boolean {
 	if (!url) return false;
-	const lower = url.toLowerCase();
-	return lower.endsWith('.vext.br') || lower.endsWith('.vext');
+	const clean = stripUrlQueryHash(url);
+	return clean.endsWith('.vext.br') || clean.endsWith('.vext');
 }
 
 function isStreamedRemoteSlot(slot: VmStorageSlot | undefined): boolean {
@@ -910,7 +914,7 @@ class RemoteDiskChunkStream {
 		if (!slot.url) {
 			throw new Error(`Remote disk slot "${slot.label}" is missing a URL.`);
 		}
-		if (slot.url.toLowerCase().endsWith('.zst')) {
+		if (stripUrlQueryHash(slot.url).endsWith('.zst')) {
 			throw new Error(
 				`vibeDOS does not yet support zstd-compressed disk images ("${slot.label}"). Use an extent map (.vext.br) or uncompressed image.`
 			);
@@ -1047,7 +1051,7 @@ class RemoteDiskChunkStream {
 				cacheKey: this.vextMapVersion ? packCacheKey(url, this.vextMapVersion) : undefined,
 			});
 			if (dev.isPackLoaded(packId)) return;
-			const decoded = url.toLowerCase().endsWith('.br') ? await decodeBrotliOffThread(bytes) : bytes;
+			const decoded = stripUrlQueryHash(url).endsWith('.br') ? await decodeBrotliOffThread(bytes) : bytes;
 			if (!dev.isPackLoaded(packId)) dev.setPackData(packId, decoded, false);
 		})().finally(() => {
 			this.vextPackInFlight.delete(packId);
@@ -1080,7 +1084,7 @@ class RemoteDiskChunkStream {
 		const packId = this.vextPackIndex.get(url);
 		if (packId === undefined || dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) return;
 		const task = (async () => {
-			const decoded = url.toLowerCase().endsWith('.br') ? await decodeBrotliOffThread(bytes) : bytes;
+			const decoded = stripUrlQueryHash(url).endsWith('.br') ? await decodeBrotliOffThread(bytes) : bytes;
 			if (!dev.isPackLoaded(packId)) dev.setPackData(packId, decoded, false);
 		})().finally(() => {
 			this.vextPackInFlight.delete(packId);
@@ -1240,7 +1244,7 @@ export async function loadDiskSlotBytes(
 	}
 
 	if (slot.source === 'remote' && slot.url) {
-		if (slot.url.toLowerCase().endsWith('.zst')) {
+		if (stripUrlQueryHash(slot.url).endsWith('.zst')) {
 			throw new Error(
 				`vibeDOS does not yet support zstd-compressed disk images ("${slot.label}").`
 			);
