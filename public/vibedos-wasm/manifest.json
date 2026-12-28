@@ -776,6 +776,7 @@
 	"/vibedos-wasm/nt51-remotefs.wasm": "897b7d4cd42a",
 	"/vibedos-wasm/nt51-replace.wasm": "1322c5a3b3c1",
 	"/vibedos-wasm/nt51-resmon.wasm": "b87d1199cc69",
+	"/vibedos-wasm/nt51-resutils.wasm": "2a9714ed4413",
 	"/vibedos-wasm/nt51-reversi.wasm": "b69319e1c7e1",
 	"/vibedos-wasm/nt51-rip.wasm": "62b8124cef34",
 	"/vibedos-wasm/nt51-ripagnt.wasm": "1680aa4e0a45",
