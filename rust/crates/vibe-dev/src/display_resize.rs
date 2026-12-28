@@ -242,8 +242,6 @@ enum ShellStep {
 	NotifyTray,
 	PosTray,
 	FindProgman,
-	// Retained for match completeness; FindProgman skips directly to NotifyProgman.
-	#[allow(dead_code)]
 	PosProgman,
 	NotifyProgman,
 	GetDefView,
@@ -1431,17 +1429,18 @@ impl DisplayResizer {
 					}
 					ShellStep::FindProgman => {
 						state.hwnd_progman = ret_val;
-						// Skip PosProgman: calling SetWindowPos directly on Progman stalls inside
-						// win32k on both Win10 (tiny10) and Win11 (tiny11) even with
-						// SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING. Send WM_DISPLAYCHANGE via
-						// NotifyProgman and reposition DefView/ListView directly instead.
-						state.step = if ret_val != 0 { ShellStep::NotifyProgman } else { ShellStep::FindWorkerW };
+						// On Explorer shells (hwnd_tray != 0), skip PosProgman: calling SetWindowPos
+						// directly on Progman stalls inside win32k on Win10 (tiny10) and Win11 (tiny11)
+						// even with SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING. On Progman-only shells
+						// (NT 3.1 / NT 3.51, hwnd_tray == 0), Progman is the real top-level MDI frame,
+						// so resize it directly via PosProgman.
+						state.step = next_step_after_find_progman(state.hwnd_tray, ret_val);
 					}
 					ShellStep::PosProgman => {
 						state.step = ShellStep::NotifyProgman;
 					}
 					ShellStep::NotifyProgman => {
-						state.step = ShellStep::GetDefView;
+						state.step = next_step_after_notify_progman(state.hwnd_tray);
 					}
 					ShellStep::GetDefView => {
 						state.hwnd_defview = ret_val;
@@ -1520,7 +1519,7 @@ impl DisplayResizer {
 								if ret_bool {
 									self.saved_wallpaper = None;
 								}
-								state.step = if state.hwnd_tray != 0 {
+								state.step = if state.hwnd_tray != 0 || state.hwnd_progman != 0 {
 									ShellStep::RedrawTray
 								} else {
 									ShellStep::Done
@@ -2192,7 +2191,7 @@ fn dispatch_shell_step(
 					continue;
 				}
 				if saved_wallpaper.is_none() {
-					st.step = if st.hwnd_tray != 0 { ShellStep::RedrawTray } else { ShellStep::Done };
+					st.step = if st.hwnd_tray != 0 || st.hwnd_progman != 0 { ShellStep::RedrawTray } else { ShellStep::Done };
 					continue;
 				}
 				const SPI_SETDESKWALLPAPER: u64 = 0x0014;
@@ -2246,17 +2245,17 @@ fn dispatch_shell_step(
 				);
 			}
 			ShellStep::RedrawTray => {
-				if shell.redraw_window_va == 0 || st.hwnd_tray == 0 {
+				let target_hwnd = if st.hwnd_tray != 0 { st.hwnd_tray } else { st.hwnd_progman };
+				if shell.redraw_window_va == 0 || target_hwnd == 0 {
 					st.step = ShellStep::Done;
 					return false;
 				}
-				let hwnd = st.hwnd_tray;
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.redraw_window_va,
-					&[hwnd, 0, 0, rdw_shell],
+					&[target_hwnd, 0, 0, rdw_shell],
 				);
 			}
 			ShellStep::Done => return false,
@@ -4290,6 +4289,26 @@ fn win16_find_sys_metrics_off(ram: &Ram, user_ds: Win16LdtDesc, old_w: u16, old_
 	None
 }
 
+fn next_step_after_find_progman(hwnd_tray: u64, hwnd_progman: u64) -> ShellStep {
+	if hwnd_progman == 0 {
+		ShellStep::FindWorkerW
+	} else if hwnd_tray == 0 {
+		ShellStep::PosProgman
+	} else {
+		ShellStep::NotifyProgman
+	}
+}
+
+fn next_step_after_notify_progman(hwnd_tray: u64) -> ShellStep {
+	if hwnd_tray == 0 {
+		// On NT 3.1 / 3.51 Progman shells, Progman's child is MDIClient and its grandchild
+		// is the first MDI group window (not SHELLDLL_DefView / SysListView32).
+		ShellStep::FindWorkerW
+	} else {
+		ShellStep::GetDefView
+	}
+}
+
 fn clamp_win16_top_level_rect(
 	left: i16,
 	top: i16,
@@ -4337,7 +4356,7 @@ fn clamp_win16_mdi_child_rect(
 	if mdi_w <= 0 || mdi_h <= 0 {
 		return None;
 	}
-	if rel_left < 0 || rel_top < 0 || rel_left + width > mdi_w || rel_top + height > mdi_h {
+	if rel_left < 0 || rel_top < 0 || rel_left.saturating_add(width) > mdi_w || rel_top.saturating_add(height) > mdi_h {
 		let cw = width.clamp(120.min(mdi_w), mdi_w);
 		let ch = height.clamp(60.min(mdi_h), mdi_h);
 		let cx = rel_left.clamp(0, mdi_w.saturating_sub(cw));
@@ -5427,6 +5446,19 @@ mod tests {
 		assert_eq!(w9x.send_msg_timeout_va, 0x2002);
 		assert_eq!(w9x.notify_va(), 0x2003);
 		assert_eq!(w9x.redraw_window_va, 0x2004);
+	}
+
+	#[test]
+	fn progman_shell_routing_distinguishes_nt3x_from_explorer() {
+		// Progman-only shell (NT 3.1 / 3.51, hwnd_tray == 0): resize Progman directly and skip DefView/ListView.
+		assert_eq!(next_step_after_find_progman(0, 0x10020), ShellStep::PosProgman);
+		assert_eq!(next_step_after_notify_progman(0), ShellStep::FindWorkerW);
+		assert_eq!(next_step_after_find_progman(0, 0), ShellStep::FindWorkerW);
+
+		// Explorer shell (hwnd_tray != 0): skip PosProgman (Win10/11 deadlock workaround) and realign DefView/ListView.
+		assert_eq!(next_step_after_find_progman(0x20010, 0x10020), ShellStep::NotifyProgman);
+		assert_eq!(next_step_after_notify_progman(0x20010), ShellStep::GetDefView);
+		assert_eq!(next_step_after_find_progman(0x20010, 0), ShellStep::FindWorkerW);
 	}
 
 	#[test]

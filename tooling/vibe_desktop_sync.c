@@ -553,9 +553,29 @@ static void parse_cmdline(const char *cmd, SyncOptions *opts) {
     }
 }
 
+#ifndef WM_DISPLAYCHANGE
+#define WM_DISPLAYCHANGE 0x007E
+#endif
+#ifndef WM_MDICONARRANGE
+#define WM_MDICONARRANGE 0x0228
+#endif
+#ifndef SW_SHOWMAXIMIZED
+#define SW_SHOWMAXIMIZED 3
+#endif
+#ifndef SWP_ASYNCWINDOWPOS
+#define SWP_ASYNCWINDOWPOS 0x4000
+#endif
+#ifndef SMTO_ABORTIFHUNG
+#define SMTO_ABORTIFHUNG 0x0002
+#endif
+
+typedef LONG (WINAPI *PFN_ChangeDisplaySettingsA)(LPDEVMODEA, DWORD);
+
 static int apply_display(const SyncConfig *cfg, int dry_run, int *changed) {
     int cur_w = GetSystemMetrics(SM_CXSCREEN);
     int cur_h = GetSystemMetrics(SM_CYSCREEN);
+    HMODULE user32;
+    PFN_ChangeDisplaySettingsA pfn_cds;
     DEVMODEA dm;
     LONG rc;
 
@@ -565,6 +585,13 @@ static int apply_display(const SyncConfig *cfg, int dry_run, int *changed) {
     if (dry_run) {
         write_log_line("dry-run: would change display mode");
         return 1;
+    }
+
+    user32 = GetModuleHandleA("user32.dll");
+    pfn_cds = user32 ? (PFN_ChangeDisplaySettingsA)(void *)GetProcAddress(user32, "ChangeDisplaySettingsA") : NULL;
+    if (!pfn_cds) {
+        write_log_line("ChangeDisplaySettingsA not exported by user32.dll");
+        return 0;
     }
 
     ZeroMemory(&dm, sizeof(dm));
@@ -577,14 +604,14 @@ static int apply_display(const SyncConfig *cfg, int dry_run, int *changed) {
         dm.dmFields |= DM_BITSPERPEL;
     }
 
-    rc = ChangeDisplaySettingsA(&dm, CDS_UPDATEREGISTRY | CDS_GLOBAL);
+    rc = pfn_cds(&dm, CDS_UPDATEREGISTRY | CDS_GLOBAL);
     if (rc != DISP_CHANGE_SUCCESSFUL && cfg->bpp > 0) {
         dm.dmBitsPerPel = 0;
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-        rc = ChangeDisplaySettingsA(&dm, CDS_UPDATEREGISTRY | CDS_GLOBAL);
+        rc = pfn_cds(&dm, CDS_UPDATEREGISTRY | CDS_GLOBAL);
     }
     if (rc != DISP_CHANGE_SUCCESSFUL) {
-        rc = ChangeDisplaySettingsA(&dm, 0);
+        rc = pfn_cds(&dm, 0);
     }
     if (rc != DISP_CHANGE_SUCCESSFUL) {
         log_with_code("ChangeDisplaySettingsA failed rc=", (DWORD)rc);
@@ -745,11 +772,146 @@ static int apply_icons(const SyncConfig *cfg, int dry_run, int *changed) {
     return ok;
 }
 
+static int build_win_dir_exe(const char *exe_name, char *out_path, int out_cap) {
+    DWORD sys_len;
+    if (out_cap <= 0) return 0;
+    sys_len = GetWindowsDirectoryA(out_path, (DWORD)(out_cap - s_len(exe_name) - 2));
+    if (sys_len > 0 && (int)sys_len < out_cap - s_len(exe_name) - 2) {
+        s_cat(out_path, out_cap, "\\");
+        s_cat(out_path, out_cap, exe_name);
+        if (file_exists(out_path)) return 1;
+    }
+    s_copy(out_path, out_cap, exe_name);
+    return 0;
+}
+
+static void clamp_progman_mdi_children(HWND hwnd_progman) {
+    HWND hwnd_mdi = GetWindow(hwnd_progman, GW_CHILD);
+    RECT mdi_rc;
+    int mdi_w;
+    int mdi_h;
+    HWND child;
+    int count = 0;
+
+    if (!hwnd_mdi) return;
+    if (!GetClientRect(hwnd_mdi, &mdi_rc)) return;
+    mdi_w = mdi_rc.right - mdi_rc.left;
+    mdi_h = mdi_rc.bottom - mdi_rc.top;
+    if (mdi_w <= 0 || mdi_h <= 0) return;
+
+    child = GetWindow(hwnd_mdi, GW_CHILD);
+    while (child && count < 64) {
+        LONG style = GetWindowLongA(child, GWL_STYLE);
+        if ((style & WS_VISIBLE) && !(style & WS_MINIMIZE) && !(style & WS_MAXIMIZE)) {
+            RECT rc;
+            if (GetWindowRect(child, &rc)) {
+                POINT pt_tl;
+                POINT pt_br;
+                int cw;
+                int ch;
+                int nx;
+                int ny;
+                int nw;
+                int nh;
+                pt_tl.x = rc.left;
+                pt_tl.y = rc.top;
+                pt_br.x = rc.right;
+                pt_br.y = rc.bottom;
+                ScreenToClient(hwnd_mdi, &pt_tl);
+                ScreenToClient(hwnd_mdi, &pt_br);
+                cw = pt_br.x - pt_tl.x;
+                ch = pt_br.y - pt_tl.y;
+                if (pt_tl.x < 0 || pt_tl.y < 0 || pt_tl.x + cw > mdi_w || pt_tl.y + ch > mdi_h) {
+                    nw = cw;
+                    nh = ch;
+                    if (nw > mdi_w) nw = mdi_w;
+                    if (nh > mdi_h) nh = mdi_h;
+                    if (nw < 120 && mdi_w >= 120) nw = 120;
+                    if (nh < 60 && mdi_h >= 60) nh = 60;
+                    nx = pt_tl.x;
+                    ny = pt_tl.y;
+                    if (nx > mdi_w - nw) nx = mdi_w - nw;
+                    if (ny > mdi_h - nh) ny = mdi_h - nh;
+                    if (nx < 0) nx = 0;
+                    if (ny < 0) ny = 0;
+                    SetWindowPos(child, NULL, nx, ny, nw, nh,
+                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+                }
+            }
+        }
+        child = GetWindow(child, GW_HWNDNEXT);
+        count++;
+    }
+    PostMessageA(hwnd_mdi, WM_MDICONARRANGE, 0, 0);
+}
+
+static int realign_or_restart_progman(int req_w, int req_h, int req_bpp, int force_restart) {
+    HWND hwnd_progman = FindWindowA("Progman", NULL);
+    int target_w = req_w > 0 ? req_w : GetSystemMetrics(SM_CXSCREEN);
+    int target_h = req_h > 0 ? req_h : GetSystemMetrics(SM_CYSCREEN);
+    int bpp = req_bpp > 0 ? req_bpp : 32;
+
+    if (!force_restart && hwnd_progman) {
+        LPARAM lparam = MAKELPARAM(target_w, target_h);
+        DWORD_PTR res = 0;
+        SendMessageTimeoutA(hwnd_progman, WM_DISPLAYCHANGE, (WPARAM)bpp, lparam,
+                            SMTO_ABORTIFHUNG, 500, &res);
+        ShowWindow(hwnd_progman, SW_SHOWMAXIMIZED);
+        SetWindowPos(hwnd_progman, NULL, 0, 0, target_w, target_h,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+        clamp_progman_mdi_children(hwnd_progman);
+        RedrawWindow(hwnd_progman, NULL, NULL,
+                     RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+        return 1;
+    }
+
+    if (force_restart) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        DWORD self_pid = GetCurrentProcessId();
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32 pe;
+            ZeroMemory(&pe, sizeof(pe));
+            pe.dwSize = sizeof(pe);
+            if (Process32First(snap, &pe)) {
+                do {
+                    if (pe.th32ProcessID != self_pid && s_eq_i(pe.szExeFile, "progman.exe")) {
+                        HANDLE proc = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                        if (proc) {
+                            TerminateProcess(proc, 0);
+                            CloseHandle(proc);
+                        }
+                    }
+                } while (Process32Next(snap, &pe));
+            }
+            CloseHandle(snap);
+            Sleep(300);
+        }
+    }
+
+    {
+        char exe_path[MAX_PATH];
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        build_win_dir_exe("progman.exe", exe_path, sizeof(exe_path));
+        ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_SHOWMAXIMIZED;
+        ZeroMemory(&pi, sizeof(pi));
+        if (!CreateProcessA(NULL, exe_path, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            log_with_code("CreateProcessA(progman.exe) failed err=", GetLastError());
+            return 0;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return 1;
+    }
+}
+
 static int restart_explorer_shell(void) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     DWORD self_pid = GetCurrentProcessId();
     char exe_path[MAX_PATH];
-    DWORD sys_len;
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
 
@@ -772,15 +934,7 @@ static int restart_explorer_shell(void) {
         Sleep(300);
     }
 
-    sys_len = GetWindowsDirectoryA(exe_path, sizeof(exe_path) - 16);
-    if (sys_len > 0 && sys_len < sizeof(exe_path) - 16) {
-        s_cat(exe_path, sizeof(exe_path), "\\explorer.exe");
-        if (!file_exists(exe_path)) {
-            s_copy(exe_path, sizeof(exe_path), "explorer.exe");
-        }
-    } else {
-        s_copy(exe_path, sizeof(exe_path), "explorer.exe");
-    }
+    build_win_dir_exe("explorer.exe", exe_path, sizeof(exe_path));
 
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
@@ -792,6 +946,21 @@ static int restart_explorer_shell(void) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return 1;
+}
+
+static int realign_or_restart_shell(const SyncConfig *cfg, int force_restart) {
+    char explorer_path[MAX_PATH];
+    char progman_path[MAX_PATH];
+    int has_tray = (FindWindowA("Shell_TrayWnd", NULL) != NULL);
+    int has_explorer = has_tray || build_win_dir_exe("explorer.exe", explorer_path, sizeof(explorer_path));
+    if (has_explorer) {
+        return restart_explorer_shell();
+    }
+    if (FindWindowA("Progman", NULL) != NULL ||
+        build_win_dir_exe("progman.exe", progman_path, sizeof(progman_path))) {
+        return realign_or_restart_progman(cfg->width, cfg->height, cfg->bpp, force_restart);
+    }
+    return restart_explorer_shell();
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdShow) {
@@ -831,7 +1000,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nCmdSh
     }
 
     if (!opts.dry_run && (opts.restart_explorer || display_changed || icons_changed)) {
-        if (!restart_explorer_shell()) rc = 6;
+        if (!realign_or_restart_shell(&cfg, opts.restart_explorer)) rc = 6;
     }
 
     return rc;

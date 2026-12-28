@@ -1718,14 +1718,14 @@ export class GuestDisplayResizer {
 					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
 				case ShellStep.ResolveSendNotifyMsg:
 					if (shell.sendNotifyMsgVa !== 0 || shell.sendMsgTimeoutVa !== 0 || gpaVa === 0 || user32Base === 0) {
-						st.step = ShellStep.FindProgman;
+						st.step = ShellStep.FindTray;
 						continue;
 					}
 					if (!writeAsciiZ(ram, pg, strVa, saved.isWin9x ? 'SendNotifyMessageA' : 'SendNotifyMessageW')) return false;
 					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
 				case ShellStep.FindProgman:
 					if (shell.findWindowVa === 0) {
-						st.step = ShellStep.GetForeground;
+						st.step = ShellStep.FindWorkerW;
 						continue;
 					}
 					if (!writeClassName(ram, pg, strVa, 'Progman', saved.isWin9x)) return false;
@@ -1768,7 +1768,7 @@ export class GuestDisplayResizer {
 					]);
 				case ShellStep.GetDefView:
 					if (shell.getWindowVa === 0) {
-						st.step = ShellStep.FindTray;
+						st.step = ShellStep.FindWorkerW;
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndProgman, GW_CHILD]);
@@ -1788,13 +1788,13 @@ export class GuestDisplayResizer {
 					]);
 				case ShellStep.GetListView:
 					if (shell.getWindowVa === 0) {
-						st.step = ShellStep.FindTray;
+						st.step = ShellStep.FindWorkerW;
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowVa, [st.hwndDefView, GW_CHILD]);
 				case ShellStep.PosListView:
 					if (shell.setWindowPosVa === 0) {
-						st.step = ShellStep.FindTray;
+						st.step = ShellStep.FindWorkerW;
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.setWindowPosVa, [
@@ -1844,7 +1844,7 @@ export class GuestDisplayResizer {
 					]);
 				case ShellStep.PosTray: {
 					if (shell.setWindowPosVa === 0) {
-						st.step = ShellStep.FindWorkerW;
+						st.step = ShellStep.FindProgman;
 						continue;
 					}
 					const tbH = Math.max(24, Math.min(64, st.tbH));
@@ -2175,35 +2175,37 @@ export class GuestDisplayResizer {
 					this.target.shell.sendNotifyMsgVa = retVal;
 					resolvedAny = true;
 				}
-				st.step = ShellStep.FindProgman;
+				st.step = ShellStep.FindTray;
 				break;
 			case ShellStep.FindProgman:
 				st.hwndProgman = retVal;
-				st.step = retVal !== 0 ? ShellStep.PosProgman : ShellStep.FindTray;
+				st.step = retVal !== 0 ? ShellStep.PosProgman : ShellStep.FindWorkerW;
 				break;
 			case ShellStep.PosProgman:
 				st.step = ShellStep.NotifyProgman;
 				break;
 			case ShellStep.NotifyProgman:
-				st.step = ShellStep.GetDefView;
+				// On NT 3.1 / 3.51 Progman shells (hwndTray === 0), Progman's child is MDIClient
+				// and its grandchild is an MDI group window, not SHELLDLL_DefView / SysListView32.
+				st.step = st.hwndTray !== 0 ? ShellStep.GetDefView : ShellStep.FindWorkerW;
 				break;
 			case ShellStep.GetDefView:
 				st.hwndDefView = retVal;
-				st.step = retVal !== 0 ? ShellStep.PosDefView : ShellStep.FindTray;
+				st.step = retVal !== 0 ? ShellStep.PosDefView : ShellStep.FindWorkerW;
 				break;
 			case ShellStep.PosDefView:
 				st.step = ShellStep.GetListView;
 				break;
 			case ShellStep.GetListView:
 				st.hwndListView = retVal;
-				st.step = retVal !== 0 ? ShellStep.PosListView : ShellStep.FindTray;
+				st.step = retVal !== 0 ? ShellStep.PosListView : ShellStep.FindWorkerW;
 				break;
 			case ShellStep.PosListView:
-				st.step = ShellStep.FindTray;
+				st.step = ShellStep.FindWorkerW;
 				break;
 			case ShellStep.FindTray:
 				st.hwndTray = retVal;
-				st.step = retVal !== 0 ? ShellStep.RectTray : ShellStep.FindWorkerW;
+				st.step = retVal !== 0 ? ShellStep.RectTray : ShellStep.FindProgman;
 				break;
 			case ShellStep.RectTray: {
 				const rectBuf = new Uint8Array(16);
@@ -2223,7 +2225,7 @@ export class GuestDisplayResizer {
 				st.step = ShellStep.PosTray;
 				break;
 			case ShellStep.PosTray:
-				st.step = ShellStep.FindWorkerW;
+				st.step = ShellStep.FindProgman;
 				break;
 			case ShellStep.FindWorkerW:
 				st.hwndWorker = retVal;
