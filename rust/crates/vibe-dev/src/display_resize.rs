@@ -4697,7 +4697,9 @@ impl DisplayResizer {
 		vbe_write(hw, 0x06, WIN31_PITCH_BYTES); // VIRT_WIDTH
 		vbe_write(hw, 0x08, 0); // X_OFFSET
 		vbe_write(hw, 0x09, 0); // Y_OFFSET
-		vbe_write(hw, 0x04, 0x41); // ENABLE | LFB_ENABLED (clears visible VRAM)
+		// Keep banked 0xA0000 routing enabled for Win3.1 SVGA256.DRV (setting DISPI_LFB_ENABLED
+		// routes 0xA0000 writes to planar VGA, corrupting the 640x480 boot splash).
+		vbe_write(hw, 0x04, 0x01); // ENABLE (banked mode, clears visible VRAM)
 
 		// 8. Build queued Win16 calls for ALL visible maximized/oversized top-level windows,
 		// visible non-minimized MDI children (e.g. Progman groups), and desktop repaint.
