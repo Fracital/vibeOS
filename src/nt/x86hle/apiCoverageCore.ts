@@ -31,6 +31,7 @@ export interface CoverageHost {
 	readonly openProcessHandles: Map<number, number>;
 	readonly windows: Map<number, CoverageWindow>;
 	readonly menus: Map<number, { hmenu: number; items: unknown[] }>;
+	readonly moduleLookup?: { findModule?: (name: string) => number | { loadBase?: number } | undefined };
 	readonly compatProfile: string;
 	readonly pid: number;
 	readonly screenWidth: number;

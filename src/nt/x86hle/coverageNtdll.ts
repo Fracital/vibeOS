@@ -11,7 +11,7 @@
 // thread, the handler here hands it that call first so its state (priority,
 // hard error mode, impersonation) stays the one source of truth.
 
-import { CoverageCall, def, defCdecl, defForward, msToFileTime, readGuid, writeGuid } from './apiCoverageCore';
+import { CoverageCall, def, defBoth, defCdecl, defForward, msToFileTime, readGuid, writeGuid } from './apiCoverageCore';
 import { MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PEB_ADDR, TEB_ADDR } from './memory';
 import { sidBytes } from './coverageAdvapi32';
 import { shortNameOf } from './coverageKernel32';
@@ -146,7 +146,7 @@ const stateOf = (c: CoverageCall): NtdllState => {
 export function readUnicodeString(c: CoverageCall, p: number): string {
 	if (p === 0) return '';
 	const len = c.mem.readU16(p) >>> 1;
-	const buf = c.mem.readU32(p + 4);
+	const buf = c.x64 ? Number(c.mem.readU64(p + 8)) : c.mem.readU32(p + 4);
 	if (len === 0 || buf === 0) return '';
 	let s = '';
 	for (let i = 0; i < len; i++) s += String.fromCharCode(c.mem.readU16(buf + i * 2));
@@ -2525,22 +2525,44 @@ def(NT, 'RtlQueryEnvironmentVariable_U', 3, (c) => {
 	c.ret(STATUS_SUCCESS);
 });
 // RtlQueryEnvironmentVariable(Environment, Name, NameLength, Value, ValueLength, ReturnLength), lengths in characters
-def(NT, 'RtlQueryEnvironmentVariable', 6, (c) => {
+// LdrGetDllHandle(DllPath, DllCharacteristics, DllName, DllHandle)
+defBoth(NT, 'LdrGetDllHandle', 4, (c) => {
+	const pName = c.arg(2);
+	const pHandle = c.arg(3);
+	if (pName === 0 || pHandle === 0) return c.ret(STATUS_INVALID_PARAMETER);
+	const name = readUnicodeString(c, pName);
+	const found = c.host.moduleLookup?.findModule?.(name);
+	const base = typeof found === 'number' ? found : (found?.loadBase ?? 0);
+	if (base === 0) {
+		if (c.x64) c.mem.writeU64(pHandle, 0n);
+		else c.mem.writeU32(pHandle, 0);
+		return c.ret(0xc000_0135); // STATUS_DLL_NOT_FOUND
+	}
+	if (c.x64) c.mem.writeU64(pHandle, BigInt(base));
+	else c.mem.writeU32(pHandle, base >>> 0);
+	c.ret(STATUS_SUCCESS);
+});
+
+defBoth(NT, 'RtlQueryEnvironmentVariable', 6, (c) => {
 	const [env, pName, nameLen, buf, bufLen, pRet] = Array.from({ length: 6 }, (_, i) => c.arg(i));
 	if (pName === 0 || pRet === 0) return c.ret(STATUS_INVALID_PARAMETER);
 	let name = '';
 	for (let i = 0; i < nameLen; i++) name += String.fromCharCode(c.mem.readU16(pName + i * 2));
+	const writeRet = (val: number) => {
+		if (c.x64) c.mem.writeU64(pRet, BigInt(val));
+		else c.mem.writeU32(pRet, val);
+	};
 	const v = envGet(envOf(c, env), name);
 	if (v === undefined) {
-		c.mem.writeU32(pRet, 0);
+		writeRet(0);
 		return c.ret(STATUS_VARIABLE_NOT_FOUND);
 	}
 	if (v.length >= bufLen || buf === 0) {
-		c.mem.writeU32(pRet, v.length + 1);
+		writeRet(v.length + 1);
 		return c.ret(STATUS_BUFFER_TOO_SMALL);
 	}
 	c.mem.writeWString(buf, v, v.length + 1);
-	c.mem.writeU32(pRet, v.length);
+	writeRet(v.length);
 	c.ret(STATUS_SUCCESS);
 });
 // RtlExpandEnvironmentStrings_U(Environment, PCUNICODE_STRING Source, PUNICODE_STRING Destination, PULONG Length)

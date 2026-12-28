@@ -1076,7 +1076,7 @@ defBoth(NT, 'LdrFindResourceDirectory_U', 4, async (c) => {
 
 // RtlPcToFileHeader(PC, PVOID *Base): images map at 64 KB granularity, so the image holding
 // an address is the nearest MZ/PE header at or below it whose SizeOfImage covers it
-def(K32, 'RtlPcToFileHeader', 2, (c) => {
+defBoth(K32, 'RtlPcToFileHeader', 2, (c) => {
 	const [pc, pBase] = [c.arg(0), c.arg(1)];
 	const m = c.mem;
 	let found = 0;
@@ -1087,7 +1087,10 @@ def(K32, 'RtlPcToFileHeader', 2, (c) => {
 		if (pc < base + m.readU32(pe + 24 + 56)) found = base;
 		break;
 	}
-	if (pBase !== 0) m.writeU32(pBase, found);
+	if (pBase !== 0) {
+		if (c.x64) m.writeU64(pBase, BigInt(found));
+		else m.writeU32(pBase, found);
+	}
 	c.ret(found);
 });
 

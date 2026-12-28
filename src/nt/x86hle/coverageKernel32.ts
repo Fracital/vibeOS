@@ -7,7 +7,7 @@
 // for a caller without PROCESS_VM_* rights. Serial port calls fail with
 // ERROR_INVALID_HANDLE: CreateFile never opens a COM device here.
 
-import { CoverageCall, def, defConst, fileTimeToMs, msToFileTime } from './apiCoverageCore';
+import { CoverageCall, def, defBoth, defConst, fileTimeToMs, msToFileTime } from './apiCoverageCore';
 import type { Win32ThreadManager } from './threading';
 
 const K32 = ['kernel32.dll', 'kernelbase.dll'];
@@ -809,19 +809,71 @@ def(K32, 'UnlockFile', 5, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.
 def(K32, 'LockFileEx', 6, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
 def(K32, 'UnlockFileEx', 5, (c) => (c.host.fileHandles.has(c.arg(0)) ? c.ok() : c.fail(ERROR_INVALID_HANDLE)));
 
-def(K32, 'SetFilePointerEx', 5, async (c) => {
-	const hi = c.scratch(4);
-	c.mem.writeU32(hi, c.arg(2));
-	c.mem.setLastError(0);
-	const lo = await c.callHle('kernel32.dll', 'SetFilePointer', [c.arg(0), c.arg(1), hi, c.arg(4)]);
-	const hiOut = c.mem.readU32(hi);
-	c.mem.heapFree(hi);
-	if (lo === 0xffff_ffff && c.mem.getLastError() !== 0) return c.ret(0);
-	if (c.arg(3) !== 0) {
-		c.mem.writeU32(c.arg(3), lo);
-		c.mem.writeU32(c.arg(3) + 4, hiOut);
+defBoth(K32, 'SetFilePointerEx', 5, async (c) => {
+	const rec = c.host.fileHandles.get(c.arg(0));
+	if (!rec) return c.fail(ERROR_INVALID_HANDLE);
+	const move = c.x64
+		? BigInt.asIntN(64, c.arg64(1))
+		: (BigInt(c.arg(2) | 0) << 32n) | BigInt(c.arg(1) >>> 0);
+	const pNewPos = c.x64 ? c.arg(2) : c.arg(3);
+	const method = c.x64 ? c.arg(3) : c.arg(4);
+	let origin = 0n;
+	if (method === 1) {
+		origin = BigInt(rec.position);
+	} else if (method === 2) {
+		try {
+			const s = await c.host.kernel.fs.stat(rec.posixPath);
+			origin = BigInt(s.size ?? 0);
+		} catch {
+			origin = 0n;
+		}
+	}
+	const nextPos = origin + move;
+	if (nextPos < 0n) return c.fail(131); // ERROR_NEGATIVE_SEEK
+	rec.position = Number(nextPos);
+	if (pNewPos !== 0) {
+		c.mem.writeU32(pNewPos, Number(nextPos & 0xffff_ffffn) >>> 0);
+		c.mem.writeU32(pNewPos + 4, Number((nextPos >> 32n) & 0xffff_ffffn) >>> 0);
 	}
 	c.ok();
+});
+
+defBoth(K32, 'GetCurrentProcessorNumber', 0, (c) => c.ret(0));
+
+defBoth(K32, 'GetFileInformationByName', 4, async (c) => {
+	const [pName, cls, buf, size] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3)];
+	if (pName === 0) return c.fail(ERROR_INVALID_PARAMETER);
+	const winPath = c.mem.readWString(pName);
+	if (!winPath) return c.fail(ERROR_INVALID_PARAMETER);
+	const posix = c.host.kernel.objectManager.windowsToPosix(winPath);
+	let st: { size: number; isDirectory: boolean; mtimeMs: number } | null = null;
+	try {
+		const s = await c.host.kernel.fs.stat(posix);
+		st = { size: s.size ?? 0, isDirectory: !!s.isDirectory, mtimeMs: s.mtimeMs || Date.now() };
+	} catch {
+		return c.fail(ERROR_FILE_NOT_FOUND);
+	}
+	if (cls === 0) {
+		// FileStatByNameInfo / FILE_STAT_INFORMATION (72 bytes)
+		if (size < 72) return c.fail(ERROR_INSUFFICIENT_BUFFER);
+		for (let i = 0; i < 72; i += 4) c.mem.writeU32(buf + i, 0);
+		for (let i = 0; i < 4; i++) c.writeFileTime(buf + 8 + i * 8, st.mtimeMs);
+		c.mem.writeU64(buf + 40, BigInt(st.size));
+		c.mem.writeU64(buf + 48, BigInt(st.size));
+		c.mem.writeU32(buf + 56, st.isDirectory ? 0x10 : 0x80);
+		return c.ok();
+	}
+	if (cls === 1) {
+		// FileStatLxByNameInfo (96 bytes)
+		if (size < 96) return c.fail(ERROR_INSUFFICIENT_BUFFER);
+		for (let i = 0; i < 96; i += 4) c.mem.writeU32(buf + i, 0);
+		for (let i = 0; i < 4; i++) c.writeFileTime(buf + 8 + i * 8, st.mtimeMs);
+		c.mem.writeU64(buf + 40, BigInt(st.size));
+		c.mem.writeU64(buf + 48, BigInt(st.size));
+		c.mem.writeU32(buf + 56, st.isDirectory ? 0x10 : 0x80);
+		return c.ok();
+	}
+	return c.fail(ERROR_NOT_SUPPORTED);
 });
 
 def(K32, 'GetFinalPathNameByHandleW', 4, (c) => {
@@ -1423,7 +1475,7 @@ def(K32, 'CheckElevationEnabled', 1, (c) => {
 
 // x86 VerSetConditionMask(ULONGLONG mask, DWORD typeMask, BYTE condition): three
 // bits per VER_* type bit, in bit order
-def(K32, 'VerSetConditionMask', 4, (c) => {
+defBoth(K32, 'VerSetConditionMask', 4, (c) => {
 	let mask = c.arg64(0);
 	const typeMask = c.x64 ? c.arg(1) : c.arg(2);
 	const cond = BigInt((c.x64 ? c.arg(2) : c.arg(3)) & 7);
