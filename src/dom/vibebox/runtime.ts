@@ -4291,6 +4291,7 @@ export function launchVmRuntime(
 				if (!session.getInstance()) return;
 				if (session.isPaused()) {
 					session.resume();
+					focusVmDisplay();
 					showStatus('Running');
 				} else {
 					void session.pause();
@@ -5043,6 +5044,7 @@ export function launchVmRuntime(
 								closeDialogOpen = false;
 								if (shouldResume && session.isPaused()) {
 									session.resume();
+									focusVmDisplay();
 									showStatus(osBootSplash?.isVisible() ? bootProgressStatusText : 'Running');
 									updateWindowTitle();
 									syncLeds();
