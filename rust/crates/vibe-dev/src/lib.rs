@@ -45,6 +45,7 @@ pub mod usb_audio;
 pub mod usb_tablet;
 pub mod vbox_vmmdev;
 pub mod vga;
+pub mod vibe_sync_drive;
 pub mod virtio_balloon;
 pub mod virtual_fat;
 pub mod win30_display_resize;
