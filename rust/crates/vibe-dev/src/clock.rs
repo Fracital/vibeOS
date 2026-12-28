@@ -25,6 +25,12 @@ pub fn wall_ms() -> u64 {
 	unsafe { host::vibe_host_wall_ms() as u64 }
 }
 
+/// Alias for `wall_ms()` (milliseconds since the Unix epoch, UTC).
+#[inline]
+pub fn unix_millis() -> u64 {
+	wall_ms()
+}
+
 /// A monotonic instant in host milliseconds (performance.now), with the subset of the
 /// std::time::Instant API the machine uses.
 #[cfg(target_arch = "wasm32")]

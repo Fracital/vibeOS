@@ -1024,6 +1024,275 @@ pub fn serialize(meta: &Value, ram: &[u8], vram: &[u8], vga_planes: &[Vec<u8>; 4
 	Ok(out)
 }
 
+/// Summary of what `resync_wall_clock_on_restore` updated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WallClockResyncReport {
+	pub cmos_updated: bool,
+	pub kuser_patched: bool,
+	pub bda_updated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UtcDateTime {
+	year: u32,
+	month: u8,
+	day: u8,
+	wday: u8, // 1..=7, Sunday = 1
+	hour: u8,
+	min: u8,
+	sec: u8,
+}
+
+/// Converts Unix epoch milliseconds to UTC date/time fields using pure integer arithmetic
+/// (Howard Hinnant's civil_from_days) so wasm32 builds cleanly with no std::time calls.
+fn unix_millis_to_utc(unix_ms: u64) -> UtcDateTime {
+	let total_secs = unix_ms / 1000;
+	let days = (total_secs / 86_400) as i64;
+	let secs_of_day = total_secs % 86_400;
+	let hour = (secs_of_day / 3600) as u8;
+	let min = ((secs_of_day % 3600) / 60) as u8;
+	let sec = (secs_of_day % 60) as u8;
+	// 1970-01-01 was Thursday (offset 4 with Sunday = 0); MC146818 uses 1..=7 (Sunday = 1).
+	let wday = ((days + 4).rem_euclid(7) + 1) as u8;
+
+	let z = days + 719_468;
+	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+	let doe = (z - era * 146_097) as u64;
+	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+	let y = yoe as i64 + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+	let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+	let year = (y + if month <= 2 { 1 } else { 0 }) as u32;
+
+	UtcDateTime { year, month, day, wday, hour, min, sec }
+}
+
+/// Converts Unix epoch milliseconds to Windows FILETIME (100 ns ticks since 1601-01-01 UTC).
+#[inline]
+fn unix_millis_to_filetime(unix_ms: u64) -> u64 {
+	const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+	EPOCH_DIFF_100NS.saturating_add(unix_ms.saturating_mul(10_000))
+}
+
+#[inline]
+fn to_bcd(n: u32) -> u8 {
+	let v = n % 100;
+	(((v / 10) << 4) | (v % 10)) as u8
+}
+
+/// Updates MC146818 CMOS RTC date/time registers to the given UTC timestamp,
+/// respecting BCD vs binary (reg 0x0B bit 2) and 12h vs 24h (reg 0x0B bit 1).
+fn resync_cmos_rtc(cmos: &mut [u8], unix_ms: u64) -> bool {
+	if cmos.len() <= 0x32 {
+		return false;
+	}
+	let dt = unix_millis_to_utc(unix_ms);
+	let reg_b = cmos[0x0B];
+	let binary = (reg_b & 0x04) != 0;
+	let h24 = (reg_b & 0x02) != 0;
+	let enc = |n: u32| if binary { n as u8 } else { to_bcd(n) };
+
+	cmos[0x00] = enc(dt.sec as u32);
+	cmos[0x02] = enc(dt.min as u32);
+	cmos[0x04] = if h24 {
+		enc(dt.hour as u32)
+	} else {
+		let pm = if dt.hour >= 12 { 0x80 } else { 0 };
+		let h12 = if dt.hour % 12 == 0 { 12 } else { dt.hour % 12 };
+		enc(h12 as u32) | pm
+	};
+	cmos[0x06] = enc(dt.wday as u32);
+	cmos[0x07] = enc(dt.day as u32);
+	cmos[0x08] = enc(dt.month as u32);
+	cmos[0x09] = enc(dt.year % 100);
+	cmos[0x32] = enc(dt.year / 100);
+	true
+}
+
+#[inline]
+fn read_u32_le(ram: &[u8], pa: u64) -> Option<u32> {
+	let off = usize::try_from(pa).ok()?;
+	let s = ram.get(off..off.checked_add(4)?)?;
+	Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+#[inline]
+fn read_u64_le(ram: &[u8], pa: u64) -> Option<u64> {
+	let off = usize::try_from(pa).ok()?;
+	let s = ram.get(off..off.checked_add(8)?)?;
+	Some(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+fn translate_va_x86_non_pae(ram: &[u8], cr3: u64, va: u32) -> Option<u64> {
+	let pd_base = cr3 & 0xFFFF_F000;
+	let pd_idx = ((va >> 22) & 0x3FF) as u64;
+	let pde = read_u32_le(ram, pd_base.checked_add(pd_idx * 4)?)? as u64;
+	if pde & 1 == 0 {
+		return None;
+	}
+	if pde & 0x80 != 0 {
+		let base = (pde & 0xFFC0_0000) | (((pde >> 13) & 0xFF) << 32);
+		return Some(base | ((va as u64) & 0x003F_FFFF));
+	}
+	let pt_base = pde & 0xFFFF_F000;
+	let pt_idx = ((va >> 12) & 0x3FF) as u64;
+	let pte = read_u32_le(ram, pt_base.checked_add(pt_idx * 4)?)? as u64;
+	if pte & 1 == 0 {
+		return None;
+	}
+	Some((pte & 0xFFFF_F000) | ((va as u64) & 0xFFF))
+}
+
+fn translate_va_x86_pae(ram: &[u8], cr3: u64, va: u32) -> Option<u64> {
+	let pdpt_base = cr3 & 0xFFFF_FFE0;
+	let pdpt_idx = ((va >> 30) & 0x3) as u64;
+	let pdpte = read_u64_le(ram, pdpt_base.checked_add(pdpt_idx * 8)?)?;
+	if pdpte & 1 == 0 {
+		return None;
+	}
+	let pd_base = pdpte & 0x000F_FFFF_FFFF_F000;
+	let pd_idx = ((va >> 21) & 0x1FF) as u64;
+	let pde = read_u64_le(ram, pd_base.checked_add(pd_idx * 8)?)?;
+	if pde & 1 == 0 {
+		return None;
+	}
+	if pde & 0x80 != 0 {
+		return Some((pde & 0x000F_FFFF_FFE0_0000) | ((va as u64) & 0x001F_FFFF));
+	}
+	let pt_base = pde & 0x000F_FFFF_FFFF_F000;
+	let pt_idx = ((va >> 12) & 0x1FF) as u64;
+	let pte = read_u64_le(ram, pt_base.checked_add(pt_idx * 8)?)?;
+	if pte & 1 == 0 {
+		return None;
+	}
+	Some((pte & 0x000F_FFFF_FFFF_F000) | ((va as u64) & 0xFFF))
+}
+
+fn translate_va_x64(ram: &[u8], cr3: u64, va: u64) -> Option<u64> {
+	let pml4_base = cr3 & 0x000F_FFFF_FFFF_F000;
+	let pml4e = read_u64_le(ram, pml4_base.checked_add(((va >> 39) & 0x1FF) * 8)?)?;
+	if pml4e & 1 == 0 {
+		return None;
+	}
+	let pdpt_base = pml4e & 0x000F_FFFF_FFFF_F000;
+	let pdpte = read_u64_le(ram, pdpt_base.checked_add(((va >> 30) & 0x1FF) * 8)?)?;
+	if pdpte & 1 == 0 {
+		return None;
+	}
+	if pdpte & 0x80 != 0 {
+		return Some((pdpte & 0x000F_FFFF_C000_0000) | (va & 0x3FFF_FFFF));
+	}
+	let pd_base = pdpte & 0x000F_FFFF_FFFF_F000;
+	let pde = read_u64_le(ram, pd_base.checked_add(((va >> 21) & 0x1FF) * 8)?)?;
+	if pde & 1 == 0 {
+		return None;
+	}
+	if pde & 0x80 != 0 {
+		return Some((pde & 0x000F_FFFF_FFE0_0000) | (va & 0x001F_FFFF));
+	}
+	let pt_base = pde & 0x000F_FFFF_FFFF_F000;
+	let pte = read_u64_le(ram, pt_base.checked_add(((va >> 12) & 0x1FF) * 8)?)?;
+	if pte & 1 == 0 {
+		return None;
+	}
+	Some((pte & 0x000F_FFFF_FFFF_F000) | (va & 0xFFF))
+}
+
+/// Translates Windows `KUSER_SHARED_DATA` through the guest CR3 page tables and, if valid,
+/// patches `SystemTime` (+0x14 LowPart, +0x18 High1Time, +0x1C High2Time) without touching
+/// `InterruptTime` or `TickCount`.
+fn patch_kuser_shared_data(ram: &mut [u8], cr0: u64, cr3: u64, cr4: u64, efer: u64, unix_ms: u64) -> bool {
+	if (cr0 & 0x8000_0000) == 0 || cr3 == 0 {
+		return false;
+	}
+	const KUSER_VA_32: u32 = 0xFFDF_0000;
+	const KUSER_VA_64: u64 = 0xFFFF_F780_0000_0000;
+	const KUSER_SYSTEM_TIME_OFF: u64 = 0x14;
+	const KUSER_NT_MAJOR_OFF: u64 = 0x26C;
+	const KUSER_NT_MINOR_OFF: u64 = 0x270;
+
+	let pa = if (efer & 0x400) != 0 {
+		translate_va_x64(ram, cr3, KUSER_VA_64)
+	} else if (cr4 & 0x20) != 0 {
+		translate_va_x86_pae(ram, cr3, KUSER_VA_32)
+	} else {
+		translate_va_x86_non_pae(ram, cr3, KUSER_VA_32)
+	};
+	let Some(pa) = pa else {
+		return false;
+	};
+	let (Some(nt_major), Some(nt_minor), Some(high1), Some(high2)) = (
+		read_u32_le(ram, pa + KUSER_NT_MAJOR_OFF),
+		read_u32_le(ram, pa + KUSER_NT_MINOR_OFF),
+		read_u32_le(ram, pa + KUSER_SYSTEM_TIME_OFF + 4).map(|v| v as i32),
+		read_u32_le(ram, pa + KUSER_SYSTEM_TIME_OFF + 8).map(|v| v as i32),
+	) else {
+		return false;
+	};
+	if !(3..=10).contains(&nt_major) || nt_minor > 3 || high1 == 0 || high1 != high2 {
+		return false;
+	}
+
+	let ft = unix_millis_to_filetime(unix_ms);
+	let low = (ft as u32).to_le_bytes();
+	let high = ((ft >> 32) as i32).to_le_bytes();
+	let base = (pa + KUSER_SYSTEM_TIME_OFF) as usize;
+	ram[base..base + 4].copy_from_slice(&low);
+	ram[base + 4..base + 8].copy_from_slice(&high);
+	ram[base + 8..base + 12].copy_from_slice(&high);
+	true
+}
+
+/// Updates the BIOS Data Area timer tick counter at 0x046C (ticks since midnight UTC at ~18.2065 Hz)
+/// for real-mode / Win9x guests when BIOS IVT entries look initialized.
+fn resync_bda_timer_ticks(ram: &mut [u8], unix_ms: u64) -> bool {
+	if ram.len() < 0x0500 {
+		return false;
+	}
+	let ivt_vec_valid = |off: usize| -> bool {
+		let v = u32::from_le_bytes([ram[off], ram[off + 1], ram[off + 2], ram[off + 3]]);
+		v != 0 && v != 0xFFFF_FFFF
+	};
+	if !ivt_vec_valid(0x20) && !ivt_vec_valid(0x40) && !ivt_vec_valid(0x68) {
+		return false;
+	}
+	let ms_of_day = unix_ms % 86_400_000;
+	let ticks = ((ms_of_day as f64) * 0.0182065) as u32;
+	ram[0x046C..0x0470].copy_from_slice(&ticks.to_le_bytes());
+	true
+}
+
+/// Resyncs guest wall clock (MC146818 CMOS RTC, NT `KUSER_SHARED_DATA.SystemTime`, or BIOS BDA
+/// tick counter at `0x046C`) to an explicit UTC Unix timestamp in milliseconds.
+pub fn resync_wall_clock_on_restore_at(
+	ram: &mut [u8],
+	cmos: &mut [u8],
+	cr0: u64,
+	cr3: u64,
+	cr4: u64,
+	efer: u64,
+	unix_ms: u64,
+) -> WallClockResyncReport {
+	let cmos_updated = resync_cmos_rtc(cmos, unix_ms);
+	let kuser_patched = patch_kuser_shared_data(ram, cr0, cr3, cr4, efer, unix_ms);
+	let bda_updated = if !kuser_patched { resync_bda_timer_ticks(ram, unix_ms) } else { false };
+	WallClockResyncReport { cmos_updated, kuser_patched, bda_updated }
+}
+
+/// Resyncs guest wall clock after restoring a VDS1 snapshot using `crate::clock::unix_millis()`.
+pub fn resync_wall_clock_on_restore(
+	ram: &mut [u8],
+	cmos: &mut [u8],
+	cr0: u64,
+	cr3: u64,
+	cr4: u64,
+	efer: u64,
+) -> WallClockResyncReport {
+	resync_wall_clock_on_restore_at(ram, cmos, cr0, cr3, cr4, efer, crate::clock::unix_millis())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1176,5 +1445,163 @@ mod tests {
 		assert_eq!(ahci_cow[1].data.as_slice(), &sector1[..]);
 		assert_eq!(ahci_cow[120].lba, 12345);
 		assert_eq!(ahci_cow[120].data.as_slice(), &[9, 8, 7, 6]);
+	}
+
+	#[test]
+	fn resync_cmos_rtc_supports_bcd24_binary24_and_bcd12_pm() {
+		// 2026-12-28 15:04:05 UTC (Monday = 2 in MC146818 Sun=1..Sat=7)
+		// Days from 1970-01-01 to 2026-12-28:
+		// 56 full years (14 leap years: 72,76,80,84,88,92,96,00,04,08,12,16,20,24) = 20454
+		// 2026 is not leap; Jan..Nov = 334, + 27 = 361; total days = 20815.
+		let unix_ms: u64 = (20_815u64 * 86_400 + 15 * 3600 + 4 * 60 + 5) * 1000;
+		let dt = unix_millis_to_utc(unix_ms);
+		assert_eq!(dt, UtcDateTime { year: 2026, month: 12, day: 28, wday: 2, hour: 15, min: 4, sec: 5 });
+
+		// BCD 24h (reg 0x0B = 0x02)
+		let mut cmos = [0u8; 128];
+		cmos[0x0B] = 0x02;
+		assert!(resync_cmos_rtc(&mut cmos, unix_ms));
+		assert_eq!(cmos[0x00], 0x05);
+		assert_eq!(cmos[0x02], 0x04);
+		assert_eq!(cmos[0x04], 0x15);
+		assert_eq!(cmos[0x06], 0x02);
+		assert_eq!(cmos[0x07], 0x28);
+		assert_eq!(cmos[0x08], 0x12);
+		assert_eq!(cmos[0x09], 0x26);
+		assert_eq!(cmos[0x32], 0x20);
+
+		// Binary 24h (reg 0x0B = 0x06)
+		cmos[0x0B] = 0x06;
+		assert!(resync_cmos_rtc(&mut cmos, unix_ms));
+		assert_eq!(cmos[0x00], 5);
+		assert_eq!(cmos[0x02], 4);
+		assert_eq!(cmos[0x04], 15);
+		assert_eq!(cmos[0x06], 2);
+		assert_eq!(cmos[0x07], 28);
+		assert_eq!(cmos[0x08], 12);
+		assert_eq!(cmos[0x09], 26);
+		assert_eq!(cmos[0x32], 20);
+
+		// BCD 12h PM (reg 0x0B = 0x00): 15:04 -> 0x83
+		cmos[0x0B] = 0x00;
+		assert!(resync_cmos_rtc(&mut cmos, unix_ms));
+		assert_eq!(cmos[0x04], 0x83);
+	}
+
+	#[test]
+	fn resync_patches_kuser_shared_data_x86_non_pae() {
+		let mut ram = vec![0u8; 0x8000];
+		let mut cmos = [0u8; 128];
+		cmos[0x0B] = 0x02;
+
+		let pd = 0x1000usize;
+		let pt = 0x2000usize;
+		let kuser = 0x3000usize;
+		let va = 0xFFDF_0000u32;
+		let pd_idx = ((va >> 22) & 0x3FF) as usize;
+		let pt_idx = ((va >> 12) & 0x3FF) as usize;
+
+		ram[pd + pd_idx * 4..pd + pd_idx * 4 + 4].copy_from_slice(&((pt as u32) | 1).to_le_bytes());
+		ram[pt + pt_idx * 4..pt + pt_idx * 4 + 4].copy_from_slice(&((kuser as u32) | 1).to_le_bytes());
+
+		// Populate valid NT 5.1 KUSER_SHARED_DATA fields.
+		ram[kuser + 0x08..kuser + 0x0C].copy_from_slice(&0x1122_3344u32.to_le_bytes()); // InterruptTime Low
+		ram[kuser + 0x14..kuser + 0x18].copy_from_slice(&0x0000_0001u32.to_le_bytes()); // old Low
+		ram[kuser + 0x18..kuser + 0x1C].copy_from_slice(&0x01C5_0000u32.to_le_bytes()); // old High1
+		ram[kuser + 0x1C..kuser + 0x20].copy_from_slice(&0x01C5_0000u32.to_le_bytes()); // old High2
+		ram[kuser + 0x26C..kuser + 0x270].copy_from_slice(&5u32.to_le_bytes()); // NtMajorVersion
+		ram[kuser + 0x270..kuser + 0x274].copy_from_slice(&1u32.to_le_bytes()); // NtMinorVersion
+
+		let unix_ms: u64 = 1_798_470_245_000;
+		let report = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0x8000_0001, pd as u64, 0, 0, unix_ms);
+		assert!(report.cmos_updated);
+		assert!(report.kuser_patched);
+		assert!(!report.bda_updated);
+
+		let ft = unix_millis_to_filetime(unix_ms);
+		assert_eq!(read_u32_le(&ram, (kuser + 0x08) as u64), Some(0x1122_3344)); // InterruptTime untouched
+		assert_eq!(read_u32_le(&ram, (kuser + 0x14) as u64), Some(ft as u32));
+		assert_eq!(read_u32_le(&ram, (kuser + 0x18) as u64), Some((ft >> 32) as u32));
+		assert_eq!(read_u32_le(&ram, (kuser + 0x1C) as u64), Some((ft >> 32) as u32));
+	}
+
+	#[test]
+	fn resync_patches_kuser_shared_data_x64() {
+		let mut ram = vec![0u8; 0x8000];
+		let mut cmos = [0u8; 128];
+		cmos[0x0B] = 0x02;
+
+		let pml4 = 0x1000usize;
+		let pdpt = 0x2000usize;
+		let pd = 0x3000usize;
+		let pt = 0x4000usize;
+		let kuser = 0x5000usize;
+		let va = 0xFFFF_F780_0000_0000u64;
+
+		let pml4_idx = ((va >> 39) & 0x1FF) as usize;
+		let pdpt_idx = ((va >> 30) & 0x1FF) as usize;
+		let pd_idx = ((va >> 21) & 0x1FF) as usize;
+		let pt_idx = ((va >> 12) & 0x1FF) as usize;
+
+		ram[pml4 + pml4_idx * 8..pml4 + pml4_idx * 8 + 8].copy_from_slice(&((pdpt as u64) | 1).to_le_bytes());
+		ram[pdpt + pdpt_idx * 8..pdpt + pdpt_idx * 8 + 8].copy_from_slice(&((pd as u64) | 1).to_le_bytes());
+		ram[pd + pd_idx * 8..pd + pd_idx * 8 + 8].copy_from_slice(&((pt as u64) | 1).to_le_bytes());
+		ram[pt + pt_idx * 8..pt + pt_idx * 8 + 8].copy_from_slice(&((kuser as u64) | 1).to_le_bytes());
+
+		ram[kuser + 0x18..kuser + 0x1C].copy_from_slice(&0x01D0_0000u32.to_le_bytes());
+		ram[kuser + 0x1C..kuser + 0x20].copy_from_slice(&0x01D0_0000u32.to_le_bytes());
+		ram[kuser + 0x26C..kuser + 0x270].copy_from_slice(&10u32.to_le_bytes());
+		ram[kuser + 0x270..kuser + 0x274].copy_from_slice(&0u32.to_le_bytes());
+
+		let unix_ms: u64 = 1_798_470_245_000;
+		let report = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0x8000_0001, pml4 as u64, 0x20, 0x500, unix_ms);
+		assert!(report.cmos_updated);
+		assert!(report.kuser_patched);
+		assert!(!report.bda_updated);
+
+		let ft = unix_millis_to_filetime(unix_ms);
+		assert_eq!(read_u32_le(&ram, (kuser + 0x14) as u64), Some(ft as u32));
+		assert_eq!(read_u32_le(&ram, (kuser + 0x18) as u64), Some((ft >> 32) as u32));
+		assert_eq!(read_u32_le(&ram, (kuser + 0x1C) as u64), Some((ft >> 32) as u32));
+	}
+
+	#[test]
+	fn resync_does_not_corrupt_non_windows_ram_or_zeroed_ivt() {
+		let mut ram = vec![0u8; 0x8000];
+		let mut cmos = [0u8; 128];
+		cmos[0x0B] = 0x02;
+
+		// Zeroed RAM with paging on: no false positive KUSER or BDA patch.
+		let report = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0x8000_0001, 0x1000, 0, 0, 1_798_470_245_000);
+		assert!(report.cmos_updated);
+		assert!(!report.kuser_patched);
+		assert!(!report.bda_updated);
+		assert!(ram.iter().all(|&b| b == 0));
+
+		// Mismatched High1Time != High2Time at translated page: rejected safely.
+		let pd = 0x1000usize;
+		let pt = 0x2000usize;
+		let kuser = 0x3000usize;
+		let va = 0xFFDF_0000u32;
+		let pd_idx = ((va >> 22) & 0x3FF) as usize;
+		let pt_idx = ((va >> 12) & 0x3FF) as usize;
+		ram[pd + pd_idx * 4..pd + pd_idx * 4 + 4].copy_from_slice(&((pt as u32) | 1).to_le_bytes());
+		ram[pt + pt_idx * 4..pt + pt_idx * 4 + 4].copy_from_slice(&((kuser as u32) | 1).to_le_bytes());
+		ram[kuser + 0x18..kuser + 0x1C].copy_from_slice(&0x01C5_0001u32.to_le_bytes());
+		ram[kuser + 0x1C..kuser + 0x20].copy_from_slice(&0x01C5_0002u32.to_le_bytes());
+		ram[kuser + 0x26C..kuser + 0x270].copy_from_slice(&5u32.to_le_bytes());
+		ram[kuser + 0x270..kuser + 0x274].copy_from_slice(&1u32.to_le_bytes());
+		let report2 = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0x8000_0001, pd as u64, 0, 0, 1_798_470_245_000);
+		assert!(!report2.kuser_patched);
+		assert_eq!(read_u32_le(&ram, (kuser + 0x14) as u64), Some(0));
+
+		// Valid BIOS IVT present (INT 0x10 vector): BDA 0x046C ticks updated.
+		ram[0x40..0x44].copy_from_slice(&0xF000_1234u32.to_le_bytes());
+		let unix_ms: u64 = (20_815u64 * 86_400 + 3600) * 1000; // 01:00:00 UTC
+		let report3 = resync_wall_clock_on_restore_at(&mut ram, &mut cmos, 0, 0, 0, 0, unix_ms);
+		assert!(!report3.kuser_patched);
+		assert!(report3.bda_updated);
+		let expected_ticks = (3_600_000.0 * 0.0182065) as u32;
+		assert_eq!(read_u32_le(&ram, 0x046C), Some(expected_ticks));
 	}
 }

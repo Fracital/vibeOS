@@ -2,8 +2,6 @@
 //! BAR1 MMIO 4 KiB at 0xFEBE0000, IRQ 9. Port of src/dos/vboxVmmDev.ts: guest display
 //! resize, host time, mouse status/position, event filter mask, and guest additions info.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use serde_json::{Value, json};
 
 use crate::device::{DevCtx, Device, IrqSink};
@@ -261,7 +259,7 @@ impl VBoxVmmDev {
 				if size < 32 {
 					rc = VERR_INVALID_PARAMETER;
 				} else {
-					let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+					let now_ms = crate::clock::unix_millis();
 					ctx.mem.w32(req_phys.wrapping_add(24), now_ms as u32);
 					ctx.mem.w32(req_phys.wrapping_add(28), (now_ms >> 32) as u32);
 				}

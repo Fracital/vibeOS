@@ -3450,7 +3450,7 @@ impl Machine {
 		let meta = &snap.meta;
 		let snap_ram_size = snap.ram_size.max(crate::ram::MIN_RAM_SIZE);
 		let ram_size_u64 = cfg.ram_size.unwrap_or(snap_ram_size).max(snap_ram_size).max(crate::ram::MIN_RAM_SIZE);
-		let ram = match backing {
+		let mut ram = match backing {
 			Some(b) if ram_size_u64 == snap_ram_size => Ram::open(b, ram_size_u64 as usize)?,
 			_ => {
 				let mut ram = Ram::try_zeroed(ram_size_u64)?;
@@ -3560,6 +3560,29 @@ impl Machine {
 		}
 		let mut cpu = Cpu::new(Mode::Bits16);
 		import_cpu(&mut cpu, &meta["cpu"]);
+		// Sync CMOS RTC, KUSER_SHARED_DATA.SystemTime, or BDA 0x046C to live host UTC on restore.
+		let wall_sync = crate::snapshot::resync_wall_clock_on_restore(
+			&mut ram,
+			&mut chip.cmos,
+			cpu.sys.cr0,
+			cpu.sys.cr3,
+			cpu.sys.cr4,
+			cpu.sys.efer,
+		);
+		#[cfg(not(target_arch = "wasm32"))]
+		if std::env::var_os("VIBE_CLOCK_DEBUG").is_some() {
+			eprintln!(
+				"[clock-resync] cmos={} kuser={} bda={} cr0={:#x} cr3={:#x} cr4={:#x} efer={:#x}",
+				wall_sync.cmos_updated,
+				wall_sync.kuser_patched,
+				wall_sync.bda_updated,
+				cpu.sys.cr0,
+				cpu.sys.cr3,
+				cpu.sys.cr4,
+				cpu.sys.efer
+			);
+		}
+		let _ = wall_sync;
 
 		// vibeDos attachDiskImage: hard disks 0x80 and 0x81 are also the IDE master and slave,
 		// sharing sectors with INT 13h
