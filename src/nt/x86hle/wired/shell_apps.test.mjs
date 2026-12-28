@@ -60,10 +60,11 @@ const SHELL_APP_MODULES = [
 	},
 	{
 		rel: 'win11/taskmgr.wasm',
-		byteLength: 2007698,
+		byteLength: 4240692,
 		entryVa: 0x00000001400744a0n,
 		entryVaHex: '0x00000001400744A0',
-		entryTrapMatch: /fn64_0000000140074738/,
+		checkedMem: true,
+		expectedHalted: 1,
 		cleanVa: 0x140024c7cn,
 		hleProbe: {
 			entryVa: 0x14000cf28n,
@@ -187,27 +188,30 @@ test('all 7 win11 shell app wasm modules execute real entry, unmapped, clean, HL
 		assert.equal(info.hasHleCallImport, true, spec.rel);
 		assert.equal(info.hasFallbackImport, true, spec.rel);
 
-		// taskmgr.wasm carries an 18-byte initialized data segment at 0x10000 (17 non-zero bytes).
+		// taskmgr.wasm rebuilt with --split-funcs 64 leaves 0x10000 zeroed.
 		if (spec.rel === 'win11/taskmgr.wasm') {
 			const data = new Uint8Array(runtime.sharedMemory.buffer, 0x10000, 18);
-			assert.equal(
-				Buffer.from(data).toString('hex'),
-				'8880b0a890b8c00040013801300160016801'
-			);
+			assert.equal(Buffer.from(data).toString('hex'), '00'.repeat(18));
 		}
 
-		// 1. Default entry via vibe_exec64 traps on unchecked guest memory access
-		// because these modules were compiled without -DVIBE_CHECKED_MEM.
+		// 1. Default entry via vibe_exec64: rebuilt modules with -DVIBE_CHECKED_MEM exit
+		// cleanly with zero WebAssembly.RuntimeError OOB traps; older modules still trap.
 		runtime.clearLogs();
-		let entryErr = null;
-		try {
-			runtime.execModule(spec.rel);
-		} catch (err) {
-			entryErr = err;
+		if (spec.checkedMem) {
+			const entryRes = runtime.execModule(spec.rel);
+			assert.equal(entryRes.halted, spec.expectedHalted, spec.rel);
+			assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4), spec.rel);
+		} else {
+			let entryErr = null;
+			try {
+				runtime.execModule(spec.rel);
+			} catch (err) {
+				entryErr = err;
+			}
+			assert.ok(entryErr instanceof WebAssembly.RuntimeError, spec.rel);
+			assert.match(entryErr.message, /memory access out of bounds/, spec.rel);
+			assert.match(entryErr.stack ?? '', spec.entryTrapMatch, spec.rel);
 		}
-		assert.ok(entryErr instanceof WebAssembly.RuntimeError, spec.rel);
-		assert.match(entryErr.message, /memory access out of bounds/, spec.rel);
-		assert.match(entryErr.stack ?? '', spec.entryTrapMatch, spec.rel);
 
 		// 2. Unmapped VA hits vibe_dispatch64 default arm -> halted=2, vibe_fallback64(0x140000000).
 		runtime.clearLogs();

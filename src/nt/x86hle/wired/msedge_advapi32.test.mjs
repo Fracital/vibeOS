@@ -120,17 +120,13 @@ test('win11/msedge.wasm runs through DecompiledWasmRuntime with real dispatch64,
 	assert.equal(cleanRet.hleCallsDuringCall, 0);
 	assert.equal(cleanRet.fallbacksDuringCall, 0);
 
-	// 6. Real entry function via vibe_exec64 (0x1400E26E0) traps in fn64_00000001400E26F4
-	// (wasm-function[638]:0x116e00) on unchecked direct memory access (compiled without -DVIBE_CHECKED_MEM).
+	// 6. Real entry function via vibe_exec64 (0x1400E26E0) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=1, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/msedge.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[638\]:0x116e00/);
-			return true;
-		}
-	);
+	const entryRes = runtime.execModule('win11/msedge.wasm');
+	assert.equal(entryRes.halted, 1);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win11/advapi32.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
@@ -206,17 +202,13 @@ test('win11/advapi32.wasm runs through DecompiledWasmRuntime with real dispatch6
 	assert.equal(cleanRet.hleCallsDuringCall, 0);
 	assert.equal(cleanRet.fallbacksDuringCall, 0);
 
-	// 6. Real entry function via vibe_exec64 (0x1800046F0) traps in fn64_0000000180004740
-	// (wasm-function[67]:0x2000a) on unchecked direct memory access (compiled without -DVIBE_CHECKED_MEM).
+	// 6. Real entry function via vibe_exec64 (0x1800046F0) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=4, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/advapi32.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[67\]:0x2000a/);
-			return true;
-		}
-	);
+	const entryRes = runtime.execModule('win11/advapi32.wasm');
+	assert.equal(entryRes.halted, 4);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win10/win81/win7/vista advapi32.wasm ABIs match expected signatures', async () => {

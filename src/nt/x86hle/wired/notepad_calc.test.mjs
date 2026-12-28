@@ -118,17 +118,13 @@ test('win11/notepad.wasm runs through DecompiledWasmRuntime with real dispatch64
 	assert.equal(cleanRet.hleCallsDuringCall, 0);
 	assert.equal(cleanRet.fallbacksDuringCall, 0);
 
-	// 6. Real entry function via vibe_exec64 (0x1400019A0) traps in fn64_0000000140001F64
-	// (wasm-function[11]:0x2af8) on unchecked direct memory access (compiled without -DVIBE_CHECKED_MEM).
+	// 6. Real entry function via vibe_exec64 (0x1400019A0) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=1, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/notepad.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[11\]:0x2af8/);
-			return true;
-		}
-	);
+	const entryRes = runtime.execModule('win11/notepad.wasm');
+	assert.equal(entryRes.halted, 1);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win11/calc.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, and entry trap diagnostics', async () => {
@@ -175,17 +171,13 @@ test('win11/calc.wasm runs through DecompiledWasmRuntime with real dispatch64, H
 	assert.equal(cleanRet.hleCallsDuringCall, 0);
 	assert.equal(cleanRet.fallbacksDuringCall, 0);
 
-	// 4. Real entry function via vibe_exec64 (0x140001750) traps in fn64_0000000140001164
-	// (wasm-function[4]:0x93b) on unchecked direct memory access (compiled without -DVIBE_CHECKED_MEM).
+	// 4. Real entry function via vibe_exec64 (0x140001750) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=3, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/calc.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[4\]:0x93b/);
-			return true;
-		}
-	);
+	const entryRes = runtime.execModule('win11/calc.wasm');
+	assert.equal(entryRes.halted, 3);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win10/win81/win7/vista notepad.wasm and calc.wasm ABIs match expected signatures', async () => {

@@ -94,17 +94,13 @@ test('win11/cmd.wasm runs through DecompiledWasmRuntime with real dispatch64, HL
 	assert.equal(cleanRet.hleCallsDuringCall, 0);
 	assert.equal(cleanRet.fallbacksDuringCall, 0);
 
-	// 4. Real entry function via vibe_exec64 (0x14001F8F0) traps in wasm-function[189]:0x80e3c
-	// on unchecked direct memory access (compiled without -DVIBE_CHECKED_MEM).
+	// 4. Real entry function via vibe_exec64 (0x14001F8F0) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=1, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/cmd.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[189\]:0x80e3c/);
-			return true;
-		}
-	);
+	const entryRes = runtime.execModule('win11/cmd.wasm');
+	assert.equal(entryRes.halted, 1);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win11/conhost.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
@@ -263,17 +259,13 @@ test('win11/powershell.wasm runs through DecompiledWasmRuntime with real dispatc
 	assert.equal(cleanRet.hleCallsDuringCall, 0);
 	assert.equal(cleanRet.fallbacksDuringCall, 0);
 
-	// 7. Real entry function via vibe_exec64 (0x140004950) traps in fn64_0000000140005134
-	// (wasm-function[33]:0x182f8) on unchecked direct memory access (compiled without -DVIBE_CHECKED_MEM).
+	// 7. Real entry function via vibe_exec64 (0x140004950) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=3, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/powershell.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[33\]:0x182f8/);
-			return true;
-		}
-	);
+	const entryRes = runtime.execModule('win11/powershell.wasm');
+	assert.equal(entryRes.halted, 3);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win10/win81/win7/vista cmd.wasm and conhost.wasm ABIs match expected signatures', async () => {

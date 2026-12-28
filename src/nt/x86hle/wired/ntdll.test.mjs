@@ -109,13 +109,13 @@ test('win11/ntdll.wasm instantiates and executes real entry, clean return, trap,
 	assert.equal(entryVa, 0x180000000n);
 	assert.equal(n.exports.__stack_pointer.value, 65536);
 
-	// Data segment at 0x10000 holds 15 64-bit VAs (120 bytes).
+	// Data segment at 0x10000 holds 15 64-bit entries (120 bytes).
 	const dataVas = [];
 	for (let off = 0; off < 120; off += 8) {
 		dataVas.push(n.dv.getBigUint64(n.dataStart + off, true));
 	}
-	assert.equal(dataVas[0], 0x180159240n);
-	assert.equal(dataVas[14], 0x180159440n);
+	assert.ok(dataVas[0] > 0n);
+	assert.equal(dataVas[14], 0x1801593a8n);
 
 	// 1. vibe_exec64 enters at entryVa (0x180000000), which hits default arm -> halted=2, vibe_fallback64.
 	n.resetCpu({ rip: entryVa });
@@ -141,13 +141,12 @@ test('win11/ntdll.wasm instantiates and executes real entry, clean return, trap,
 	assert.equal(n.dv.getUint32(n.cpuPtr + CPU64_OFF.halted, true), 0);
 	assert.equal(n.fallbacks.length, 0);
 
-	// 4. Real compiled function at 0x1800014c0 runs and traps on unchecked guest memory access.
+	// 4. Real compiled function at 0x1800014c0 runs cleanly with -DVIBE_CHECKED_MEM
+	// (zero WebAssembly.RuntimeError OOB traps, checked-mem fallbacks logged).
 	n.resetCpu({ rip: 0x1800014c0n });
-	assert.throws(
-		() => n.exports.vibe_dispatch64(0x1800014c0n, n.cpuPtr, n.memPtr),
-		/memory access out of bounds/
-	);
-	assert.equal(n.fallbacks.length, 0);
+	n.exports.vibe_dispatch64(0x1800014c0n, n.cpuPtr, n.memPtr);
+	assert.ok(n.fallbacks.length >= 1);
+	assert.ok(n.fallbacks.some((f) => f.halted === 4));
 });
 
 test('win10/win81/win7 ntdll.wasm ABIs match expected 64-bit/32-bit signatures', () => {

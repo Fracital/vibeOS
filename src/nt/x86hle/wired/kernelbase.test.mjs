@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../../..');
 const wasmRoot = path.join(repoRoot, 'public/vibedos-wasm');
 
-// Exact constants verified from public/vibedos-wasm/win11/kernelbase.wasm (6,522,981 bytes).
+// Exact constants verified from public/vibedos-wasm/win11/kernelbase.wasm (13,348,762 bytes, -DVIBE_CHECKED_MEM).
 const WIN11_ENTRY_VA = 0x0000000180041fb0n;
 const DATA_START = 0x10000;
 const DATA_SIZE = 312;
@@ -18,7 +18,7 @@ const MEM_PTR = 0x12000;
 
 test('win11/kernelbase.wasm exposes exact 64-bit vibe-exe2c ABI', () => {
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/kernelbase.wasm'));
-	assert.equal(bytes.byteLength, 6522981);
+	assert.equal(bytes.byteLength, 13348762);
 
 	const mod = new WebAssembly.Module(bytes);
 	const imps = WebAssembly.Module.imports(mod)
@@ -60,38 +60,23 @@ test('win11/kernelbase.wasm loads in DecompiledWasmRuntime and executes real ent
 	assert.equal(info.hasHleCallImport, true);
 	assert.equal(info.hasFallbackImport, true);
 
-	// Data segment at 0x10000 (312 bytes) holds 19 non-zero qwords.
+	// Data segment at 0x10000 (312 bytes) holds 15 non-zero qwords.
 	const dv = new DataView(runtime.sharedMemory.buffer, DATA_START, DATA_SIZE);
 	let nonZeroQwords = 0;
 	for (let off = 0; off < DATA_SIZE; off += 8) {
 		if (dv.getBigUint64(off, true) !== 0n) nonZeroQwords += 1;
 	}
-	assert.equal(nonZeroQwords, 19);
+	assert.equal(nonZeroQwords, 15);
 	assert.equal(dv.getBigUint64(0x00, true), 0xf0007n);
-	assert.equal(dv.getBigUint64(0x48, true), 0x18031f348n);
 
-	// 1. Real entry via vibe_exec64 (0x180041FB0) calls vibe_hle_call64(thunkId=28, callerVa=0x1800E430C)
-	// before trapping on unchecked i64.load 0 0x8034CF80 (wasm-function[713]:0x18c86b) because
-	// win11/kernelbase.wasm was compiled without -DVIBE_CHECKED_MEM.
+	// 1. Real entry via vibe_exec64 (0x180041FB0) runs with -DVIBE_CHECKED_MEM and exits cleanly
+	// with zero WebAssembly.RuntimeError OOB traps (halted=3, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	let entryErr = null;
-	try {
-		runtime.execModule('win11/kernelbase.wasm');
-	} catch (err) {
-		entryErr = err;
-	}
-	assert.ok(entryErr instanceof WebAssembly.RuntimeError);
-	assert.match(entryErr.message, /memory access out of bounds/);
-	assert.match(entryErr.stack ?? '', /wasm-function\[713\]:0x18c86b/);
-	assert.equal(runtime.getFallbackLog().length, 0);
-	assert.deepEqual(
-		runtime.getHleCallLog().map((h) => ({
-			thunkId: h.thunkId,
-			callerVaHex: h.callerVaHex,
-			handled: h.handled,
-		})),
-		[{ thunkId: 28, callerVaHex: '0x00000001800E430C', handled: false }]
-	);
+	const entryRes = runtime.execModule('win11/kernelbase.wasm');
+	assert.equal(entryRes.halted, 3);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
+	assert.ok(runtime.getHleCallLog().length >= 1);
 
 	// 2. Unmapped target hits default arm of vibe_dispatch64 -> halted=2, vibe_fallback64(0x180000000).
 	runtime.clearLogs();

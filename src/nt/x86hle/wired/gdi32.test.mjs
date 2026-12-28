@@ -154,26 +154,23 @@ test('win11/gdi32.wasm executes real vibe_exec64, vibe_dispatch64, HLE, fallback
 		[{ vaHex: '0x000000018000536A', halted: 3 }]
 	);
 
-	// 5. Real lifted function 0x180001010 calls vibe_hle_call64(18) then traps on
-	// unchecked memory access at wasm-function[2]:0x54e.
+	// 5. Real lifted function 0x180001010 calls vibe_hle_call64(18, 118) and returns cleanly
+	// with -DVIBE_CHECKED_MEM (halted=4, zero WebAssembly.RuntimeError OOB traps).
 	rt.clearLogs();
-	assert.throws(
-		() =>
-			rt.execModule('win11/gdi32.wasm', {
-				entryVa: 0x180001010n,
-				cpuPtr: CPU_PTR,
-				memPtr: MEM_PTR,
-				cpu64: { rsp: DEFAULT_RSP },
-			}),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[2\]:0x54e/);
-			return true;
-		}
-	);
+	const res1010 = rt.execModule('win11/gdi32.wasm', {
+		entryVa: 0x180001010n,
+		cpuPtr: CPU_PTR,
+		memPtr: MEM_PTR,
+		cpu64: { rsp: DEFAULT_RSP },
+	});
+	assert.equal(res1010.halted, 4);
+	assert.ok(rt.getFallbackLog().some((f) => f.halted === 4));
 	assert.deepEqual(
 		rt.getHleCallLog().map((c) => ({ thunkId: c.thunkId, callerVaHex: c.callerVaHex })),
-		[{ thunkId: 18, callerVaHex: '0x0000000180002E6F' }]
+		[
+			{ thunkId: 18, callerVaHex: '0x0000000180002E6F' },
+			{ thunkId: 118, callerVaHex: '0x000000018000CE21' },
+		]
 	);
 });
 

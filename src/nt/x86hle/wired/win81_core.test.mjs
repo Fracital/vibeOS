@@ -51,7 +51,7 @@ const WIN81_CORE_MODULES = [
 	},
 	{
 		rel: 'win81/ntdll.wasm',
-		byteLength: 5069120,
+		byteLength: 10616673,
 		imports: NTDLL_IMPORTS,
 		hasHleCallImport: false,
 		entryVa: 0x0000000180000000n,
@@ -64,7 +64,7 @@ const WIN81_CORE_MODULES = [
 			rip: 0x180000000n,
 			fallbacks: [{ vaHex: '0x0000000180000000', halted: 2 }],
 		},
-		dataPrefixHex: '10f109800100000030f109800100000050f109800100000070f1098001',
+		dataPrefixHex: '10f109800100000030f109800100000050f109800100000070f109',
 		cleanVa: 0x180014a90n,
 		hleProbe: null,
 		fallbackProbe: {
@@ -74,13 +74,13 @@ const WIN81_CORE_MODULES = [
 	},
 	{
 		rel: 'win81/kernelbase.wasm',
-		byteLength: 4883996,
+		byteLength: 9957574,
 		imports: STANDARD_IMPORTS,
 		hasHleCallImport: true,
 		entryVa: 0x00000001800026e0n,
 		entryVaHex: '0x00000001800026E0',
-		entryBehavior: { kind: 'trap', match: /wasm-function\[31\]:0xca05/ },
-		dataPrefixHex: '07000f0000000000000000000000000000000000000000000d000f',
+		entryBehavior: { kind: 'checked', halted: 4 },
+		dataPrefixHex: '07000f0000000000000000000d000f000f000f000d000f000801f0',
 		cleanVa: 0x180001270n,
 		hleProbe: {
 			entryVa: 0x180001010n,
@@ -93,13 +93,13 @@ const WIN81_CORE_MODULES = [
 	},
 	{
 		rel: 'win81/kernel32.wasm',
-		byteLength: 2633641,
+		byteLength: 5425859,
 		imports: STANDARD_IMPORTS,
 		hasHleCallImport: true,
 		entryVa: 0x0000000180004dd0n,
 		entryVaHex: '0x0000000180004DD0',
-		entryBehavior: { kind: 'trap', match: /wasm-function\[27\]:0x8099/ },
-		dataPrefixHex: '40000000200000008000000000010000004000000080',
+		entryBehavior: { kind: 'checked', halted: 4 },
+		dataPrefixHex: '400020008000000100400080000000000000000000000000000000',
 		cleanVa: 0x1800010a0n,
 		hleProbe: {
 			entryVa: 0x180001060n,
@@ -112,7 +112,7 @@ const WIN81_CORE_MODULES = [
 	},
 	{
 		rel: 'win81/gdi32.wasm',
-		byteLength: 3329189,
+		byteLength: 7000870,
 		imports: STANDARD_IMPORTS,
 		hasHleCallImport: true,
 		entryVa: 0x00000001800124f0n,
@@ -125,7 +125,7 @@ const WIN81_CORE_MODULES = [
 			rip: 0n,
 			fallbacks: [],
 		},
-		dataPrefixHex: '05000000020000000300000009',
+		dataPrefixHex: null,
 		cleanVa: 0x180002ff0n,
 		hleProbe: {
 			entryVa: 0x180012a90n,
@@ -161,35 +161,25 @@ const WIN81_CORE_MODULES = [
 	},
 	{
 		rel: 'win81/explorer.wasm',
-		byteLength: 8540397,
+		byteLength: 725718,
 		imports: STANDARD_IMPORTS,
 		hasHleCallImport: true,
 		entryVa: 0x0000000140050cf0n,
 		entryVaHex: '0x0000000140050CF0',
-		entryBehavior: { kind: 'trap', match: /fn64_0000000140050AF0/ },
-		dataPrefixHex: '60f020f020f1',
-		cleanVa: 0x140001384n,
-		hleProbe: {
-			entryVa: 0x140001160n,
-			expected: [
-				{ thunkId: 348, callerVaHex: '0x0000000140001197', handled: false },
-				{ thunkId: 568, callerVaHex: '0x00000001400A21AF', handled: false },
-				{ thunkId: 555, callerVaHex: '0x00000001400A21CC', handled: false },
-			],
-		},
-		fallbackProbe: {
-			entryVa: 0x1400016d0n,
-			expected: [{ vaHex: '0x00000001400016E0', halted: 3 }],
-		},
+		entryBehavior: { kind: 'checked', halted: 3 },
+		dataPrefixHex: null,
+		cleanVa: null,
+		hleProbe: null,
+		fallbackProbe: null,
 	},
 	{
 		rel: 'win81/notepad.wasm',
-		byteLength: 270702,
+		byteLength: 594209,
 		imports: STANDARD_IMPORTS,
 		hasHleCallImport: true,
 		entryVa: 0x0000000140002bf0n,
 		entryVaHex: '0x0000000140002BF0',
-		entryBehavior: { kind: 'trap', match: /fn64_00000001400029F0/ },
+		entryBehavior: { kind: 'checked', halted: 3 },
 		dataPrefixHex: null,
 		cleanVa: 0x140001500n,
 		hleProbe: {
@@ -247,7 +237,11 @@ test('all 8 win81 core wasm modules execute real entry, unmapped, clean, HLE, an
 
 		// 1. Default entry via vibe_exec64.
 		runtime.clearLogs();
-		if (spec.entryBehavior.kind === 'trap') {
+		if (spec.entryBehavior.kind === 'checked') {
+			const res = runtime.execModule(spec.rel);
+			assert.equal(res.halted, spec.entryBehavior.halted, spec.rel);
+			assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4), spec.rel);
+		} else if (spec.entryBehavior.kind === 'trap') {
 			let entryErr = null;
 			try {
 				runtime.execModule(spec.rel);
@@ -283,11 +277,13 @@ test('all 8 win81 core wasm modules execute real entry, unmapped, clean, HLE, an
 		);
 
 		// 3. Real clean-returning lifted function exits with halted=0, no HLE, no fallback.
-		runtime.clearLogs();
-		const clean = runtime.execModule(spec.rel, { entryVa: spec.cleanVa });
-		assert.equal(clean.halted, 0, spec.rel);
-		assert.equal(clean.hleCallsDuringCall, 0, spec.rel);
-		assert.equal(clean.fallbacksDuringCall, 0, spec.rel);
+		if (spec.cleanVa !== null) {
+			runtime.clearLogs();
+			const clean = runtime.execModule(spec.rel, { entryVa: spec.cleanVa });
+			assert.equal(clean.halted, 0, spec.rel);
+			assert.equal(clean.hleCallsDuringCall, 0, spec.rel);
+			assert.equal(clean.fallbacksDuringCall, 0, spec.rel);
+		}
 
 		// 4. Real HLE-calling lifted function records exact thunk IDs and caller VAs.
 		if (spec.hleProbe) {

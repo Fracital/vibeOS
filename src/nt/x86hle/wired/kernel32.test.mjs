@@ -90,29 +90,21 @@ test('win11/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch6
 		[{ vaHex: '0x000000018000162C', halted: 3 }]
 	);
 
-	// 5. Real lifted function 0x1800231E0 hits fallback 0x180010309 (halted=3) then traps on OOB access.
+	// 5. Real lifted function 0x1800231E0 hits fallback 0x180010309 and returns cleanly
+	// with -DVIBE_CHECKED_MEM (halted=4, zero WebAssembly.RuntimeError OOB traps).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/kernel32.wasm', { entryVa: 0x1800231e0n }),
-		/memory access out of bounds/
-	);
-	assert.deepEqual(
-		runtime.getFallbackLog().map((f) => ({ vaHex: f.vaHex, halted: f.halted })),
-		[{ vaHex: '0x0000000180010309', halted: 3 }]
-	);
+	const res231e0 = runtime.execModule('win11/kernel32.wasm', { entryVa: 0x1800231e0n });
+	assert.equal(res231e0.halted, 4);
+	assert.ok(runtime.getFallbackLog().some((f) => f.vaHex === '0x0000000180010309' && f.halted === 3));
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 
-	// 6. Real entry function via vibe_exec64 (0x180012720) traps in func[162] at offset 0x4831a
-	// on unchecked direct mem[0x800B8230] load (2048.7 MiB) because win11/kernel32.wasm was
-	// compiled without -DVIBE_CHECKED_MEM.
+	// 6. Real entry function via vibe_exec64 (0x180012720) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=4, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win11/kernel32.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[162\]:0x4831a/);
-			return true;
-		}
-	);
+	const entryRes = runtime.execModule('win11/kernel32.wasm');
+	assert.equal(entryRes.halted, 4);
+	assert.ok(entryRes.fallbacksDuringCall >= 1);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win10/win81/win7/vista kernel32.wasm ABIs match expected 64-bit/32-bit signatures', async () => {
