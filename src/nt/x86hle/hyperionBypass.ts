@@ -1354,6 +1354,17 @@ export function dispatchDirectSyscall64(
 			break;
 		}
 
+		case 'ZwOpenMutant': {
+			// No external mutants exist in the HLE kernel; returning STATUS_SUCCESS
+			// makes probes like \Device\ProcmonExternalLogger appear active.
+			const pHandle = ptr32(arg0);
+			if (pHandle !== 0 && pHandle + 8 <= mem.byteLength) {
+				mem.writeU64(pHandle, 0n);
+			}
+			status = 0xc000_0034; // STATUS_OBJECT_NAME_NOT_FOUND
+			break;
+		}
+
 		case 'ZwRaiseHardError': {
 			// Hard errors are fatal guest notifications; never return to caller (returning 0
 			// lets Hyperion's post-error teardown call 0x0 and slide into TEB_ADDR 0x2000).
