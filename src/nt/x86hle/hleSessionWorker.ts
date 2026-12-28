@@ -9,6 +9,7 @@ import { mountAnyHiveLazy } from '../cregParser';
 import type { NtFsLike, NtFsStat } from '../types';
 import { restoreAppSnapshot } from './appSnapshot';
 import { restoreX86HleSnapshotAsync, type HleSnapshot } from './hleSnapshot';
+import { bindStudioAotModules } from './aotWasmLoader';
 import { enableStudioDefaultDockLayoutFlags, enableStudioLocalCoreScriptsFlag } from './robloxDockLayout';
 import { deliverRobloxStudioAuthCallback, onRobloxTestModeLaunch } from './robloxAuthPipe';
 import type {
@@ -377,10 +378,35 @@ let pendingLaunchPlace: { placeId: string; title: string } | null = null;
 let disposeStudioWindowListeners: (() => void) | null = null;
 let disposeTestModeListener: (() => void) | null = null;
 
+const ROBLOX_STUDIO_AOT_INDEX_URL = '/roblox-studio/aot/aot-index.json';
+
+function startRobloxStudioAotBind(k: X86HleKernel, indexUrl: string): void {
+	if (k.is64Bit || k.win32.loadedModules.size === 0) return;
+	void bindStudioAotModules({
+		indexUrl,
+		loadedModules: k.win32.loadedModules,
+		mem: k.mem,
+		attachModule: (mod) => k.cpu.attachAotModule(mod),
+		fetchImpl: typeof fetch === 'function' ? (input, init) => fetch(input, init) : undefined,
+	})
+		.then((res) => {
+			if (res.indexLoaded && res.modulesLoaded > 0) {
+				console.info(
+					'[vibestudio-aot] loaded %d modules (%d blocks): %s',
+					res.modulesLoaded,
+					res.blocksCount,
+					res.matchedNames.join(', '),
+				);
+			}
+		})
+		.catch(() => {});
+}
+
 export interface HleSessionInitExtended extends HleSessionInit {
 	env?: Record<string, string>;
 	hleSnapshot?: HleSnapshot;
 	bootExeByteLength?: number;
+	aotIndexUrl?: string;
 }
 
 export function dispatchWorkerRobloxAuthCallback(
@@ -918,6 +944,7 @@ async function boot(init: HleSessionInitExtended): Promise<void> {
 		if (init.exeName.toLowerCase() === 'robloxstudiobeta.exe') {
 			enableStudioDefaultDockLayoutFlags(k.mem);
 			enableStudioLocalCoreScriptsFlag(k.mem);
+			startRobloxStudioAotBind(k, init.aotIndexUrl ?? ROBLOX_STUDIO_AOT_INDEX_URL);
 		}
 	} else {
 		const files: Record<string, Uint8Array> = {};

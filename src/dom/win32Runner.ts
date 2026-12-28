@@ -51,7 +51,7 @@ import {
 	type HleSnapshot,
 	type HleSnapshotManifest,
 } from '../nt/x86hle/hleSnapshot';
-import { defaultAotWasmLoader } from '../nt/x86hle/aotWasmLoader';
+import { bindStudioAotModules, defaultAotWasmLoader } from '../nt/x86hle/aotWasmLoader';
 import { resetExplorerDllState } from '../nt/x86hle/explorerDlls';
 import {
 	fetchAppPreviewCatalog,
@@ -4559,6 +4559,7 @@ interface Win32WorkerSessionContext {
 		reason?: string;
 	}) => void;
 	onRobloxTestModeLaunchEvent?: (event: RobloxStudioTestModeLaunchEvent) => void;
+	onRobloxStudioLaunchPlace?: (placeId: string, title: string) => void;
 	isDisposed(): boolean;
 	pushTree(tree: Win32WindowTreeSnapshot): void;
 	dismissPreview(): void;
@@ -5149,6 +5150,13 @@ function startWin32WorkerSession(ctx: Win32WorkerSessionContext): {
 					ctx.onRobloxTestModeLaunchEvent(evMsg.event);
 				} else {
 					notifyRobloxTestModeLaunch(evMsg.event);
+				}
+				return;
+			}
+			if (rawType === 'studio-launch-place') {
+				const placeMsg = msg as unknown as { placeId?: string; title?: string };
+				if (placeMsg.placeId) {
+					ctx.onRobloxStudioLaunchPlace?.(String(placeMsg.placeId), String(placeMsg.title ?? ''));
 				}
 				return;
 			}
@@ -5899,6 +5907,46 @@ export function openEmulatedWinXpApp(
 		];
 	}
 	return openEmulatedWin2kApp(api, { ...spec, companionPaths, source: spec.source ?? 'winxp' }, args);
+}
+
+const ROBLOX_STUDIO_AOT_INDEX_URL = '/roblox-studio/aot/aot-index.json';
+const ROBLOX_STUDIO_PLACE_SNAPSHOTS_BASE_URL = '/roblox-studio/place-snapshots';
+export const ROBLOX_STUDIO_DEFAULT_PLACE_ID = '95206881';
+
+export function resolveRobloxStudioPlaceIdFromLaunch(
+	extraArgs: readonly string[],
+	search?: string,
+): string | null {
+	for (let i = 0; i < extraArgs.length; i++) {
+		const arg = extraArgs[i] ?? '';
+		const eqMatch = /^(?:--|-)?placeId=(\d+)$/i.exec(arg);
+		if (eqMatch) return eqMatch[1]!;
+		if (/^(?:--|-)?placeId$/i.test(arg) && i + 1 < extraArgs.length) {
+			const next = extraArgs[i + 1] ?? '';
+			if (/^\d+$/.test(next)) return next;
+		}
+	}
+	const rawSearch =
+		search !== undefined
+			? search
+			: typeof globalThis.location?.search === 'string'
+				? globalThis.location.search
+				: '';
+	if (rawSearch) {
+		try {
+			const params = new URLSearchParams(rawSearch);
+			if (params.get('placeSnapshot') === '0') return null;
+			const pid = params.get('placeId')?.trim() ?? '';
+			if (/^\d+$/.test(pid)) return pid;
+		} catch {
+			// Ignore malformed query string
+		}
+	}
+	return null;
+}
+
+export function getRobloxStudioPlaceSnapshotManifestUrl(placeId: string): string {
+	return `${ROBLOX_STUDIO_PLACE_SNAPSHOTS_BASE_URL}/${placeId}/studio-place-${placeId}.manifest.json`;
 }
 
 const ROBLOX_STUDIO_AUTH_SNAPSHOT_MANIFEST_URL =
@@ -6709,12 +6757,21 @@ export function openBundledWin32App(
 							: quoteWinArg(exeWinPath);
 
 					const hasCliArgs = extraArgs.length > 0;
-					if (spec.id === 'roblox-studio' && !hasCliArgs) {
-						setBootStatus('Resuming Roblox Studio menu...', {
-							detail: 'Loading menu snapshot...',
-							progress: 0.05,
-							forceLog: true,
-						});
+					const requestedPlaceId =
+						spec.id === 'roblox-studio'
+							? resolveRobloxStudioPlaceIdFromLaunch(extraArgs)
+							: null;
+					if (spec.id === 'roblox-studio' && (!hasCliArgs || requestedPlaceId !== null)) {
+						setBootStatus(
+							requestedPlaceId
+								? `Resuming Roblox Studio place ${requestedPlaceId}...`
+								: 'Resuming Roblox Studio menu...',
+							{
+								detail: requestedPlaceId ? 'Loading place snapshot...' : 'Loading menu snapshot...',
+								progress: 0.05,
+								forceLog: true,
+							},
+						);
 						const runtimeExtras = (spec.extraFiles ?? []).filter(
 							(e) => !/\.(dll|pack|exe)$/i.test(e.name),
 						);
@@ -6724,6 +6781,28 @@ export function openBundledWin32App(
 								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
 							),
 							(async () => {
+								if (requestedPlaceId) {
+									const placeSnap = await fetchAndDecodeHleMenuSnapshot(
+										getRobloxStudioPlaceSnapshotManifestUrl(requestedPlaceId),
+										abortController.signal,
+										(p) => {
+											if (p.phase === 'downloading') {
+												const frac = p.totalBytes > 0 ? p.loadedBytes / p.totalBytes : 0;
+												setBootStatus(`Resuming Roblox Studio place ${requestedPlaceId}...`, {
+													detail: `${formatMb(p.loadedBytes)} / ${formatMb(p.totalBytes)} (${p.chunksDone}/${p.chunksTotal} chunks)`,
+													progress: 0.08 + frac * 0.78,
+												});
+											} else if (p.phase === 'decompressing') {
+												setBootStatus(`Resuming Roblox Studio place ${requestedPlaceId}...`, {
+													detail: 'Decompressing snapshot...',
+													progress: 0.9,
+													forceLog: true,
+												});
+											}
+										},
+									);
+									if (placeSnap) return placeSnap;
+								}
 								const authSnap =
 									(await fetchAndDecodeHleMenuSnapshot(
 										ROBLOX_STUDIO_AUTH_SNAPSHOT_MANIFEST_URL,
@@ -6997,6 +7076,12 @@ export function openBundledWin32App(
 										onRobloxTestModeLaunchEvent: (event) => {
 											notifyRobloxTestModeLaunch(event);
 										},
+										onRobloxStudioLaunchPlace: (placeId) => {
+											if (disposed || !/^\d+$/.test(placeId)) return;
+											if (requestedPlaceId === placeId) return;
+											closeImmediately();
+											openBundledWin32App(api, spec, ['-placeId', placeId]);
+										},
 									});
 									activeWorkerSession = workerSession.session;
 									detachRenderer = workerSession.detachRenderer;
@@ -7109,6 +7194,23 @@ export function openBundledWin32App(
 								if (exeBasename.toLowerCase() === 'robloxstudiobeta.exe') {
 									enableStudioDefaultDockLayoutFlags(hleKernel.mem);
 									enableStudioLocalCoreScriptsFlag(hleKernel.mem);
+									void bindStudioAotModules({
+										indexUrl: ROBLOX_STUDIO_AOT_INDEX_URL,
+										loadedModules: hleKernel.win32.loadedModules,
+										mem: hleKernel.mem,
+										attachModule: (mod) => hleKernel.cpu.attachAotModule(mod),
+									})
+										.then((res) => {
+											if (res.indexLoaded && res.modulesLoaded > 0) {
+												console.info(
+													'[vibestudio-aot] loaded %d modules (%d blocks): %s',
+													res.modulesLoaded,
+													res.blocksCount,
+													res.matchedNames.join(', '),
+												);
+											}
+										})
+										.catch(() => {});
 								}
 								activeKernel = hleKernel;
 								isConsoleApp = false;
