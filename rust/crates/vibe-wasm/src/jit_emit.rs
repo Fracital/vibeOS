@@ -1916,12 +1916,12 @@ fn decode_block(
 					let imm = r.i8()? as i32 as u32;
 					if !m.is_mem { Some(Instr::ImulRRI { dst: m.reg, src: m.rm, imm }) } else { None }
 				}
-				// Shifts / rotates
+				// Shifts / rotates (emit_shift_core ROL/ROR are 32-bit only).
 				0xC0 | 0xC1 => {
 					let w = if opcode == 0xC0 { 1 } else { w_full };
 					let m = r.modrm()?;
 					let imm = r.u8()?;
-					if matches!(m.reg, 0 | 1 | 4 | 5 | 6 | 7) {
+					if matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1)) {
 						if m.is_mem {
 							Some(Instr::ShiftMI { sh: m.reg, m, seg, imm, w })
 						} else {
@@ -1934,7 +1934,7 @@ fn decode_block(
 				0xD0 | 0xD1 => {
 					let w = if opcode == 0xD0 { 1 } else { w_full };
 					let m = r.modrm()?;
-					if matches!(m.reg, 0 | 1 | 4 | 5 | 6 | 7) {
+					if matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1)) {
 						if m.is_mem {
 							Some(Instr::ShiftMI { sh: m.reg, m, seg, imm: 1, w })
 						} else {
@@ -1947,7 +1947,7 @@ fn decode_block(
 				0xD2 | 0xD3 => {
 					let w = if opcode == 0xD2 { 1 } else { w_full };
 					let m = r.modrm()?;
-					if !m.is_mem && matches!(m.reg, 0 | 1 | 4 | 5 | 6 | 7) {
+					if !m.is_mem && (matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1))) {
 						Some(Instr::ShiftRC { sh: m.reg, dst: m.rm, w })
 					} else {
 						None

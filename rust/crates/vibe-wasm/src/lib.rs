@@ -1774,8 +1774,9 @@ pub unsafe extern "C" fn vibe_jit_state_ptr(h: *mut Host) -> *mut jit_emit::JitS
 }
 
 /// Snapshots guest CPU registers and memory pointers into `Host.jit.state`.
-/// Returns 1 if the CPU is currently in a JIT-eligible mode (32-bit flat protected mode or
-/// 16-bit real mode), 0 otherwise.
+/// Returns 1 if the CPU is currently in a JIT-eligible mode (32-bit flat protected mode),
+/// 0 otherwise. 16-bit real mode stays on the interpreter because guests like Windows 1.01
+/// interleave code/data/DMA in the same 4 KiB pages and corrupt under the WASM JIT.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
@@ -1792,16 +1793,11 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	}
 	let protected = m.cpu.sys.protected();
 	let is32 = m.cpu.mode.bitness() == 32;
-	if protected {
-		if !is32 {
-			h.jit.state.mode_flags = 0;
-			return 0;
-		}
-		if m.cpu.seg[1].base != 0 || m.cpu.seg[2].base != 0 || m.cpu.seg[3].base != 0 || m.cpu.seg[0].base != 0 {
-			h.jit.state.mode_flags = 0;
-			return 0;
-		}
-	} else if is32 {
+	if !protected || !is32 {
+		h.jit.state.mode_flags = 0;
+		return 0;
+	}
+	if m.cpu.seg[1].base != 0 || m.cpu.seg[2].base != 0 || m.cpu.seg[3].base != 0 || m.cpu.seg[0].base != 0 {
 		h.jit.state.mode_flags = 0;
 		return 0;
 	}

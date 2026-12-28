@@ -499,6 +499,17 @@ export class VibeWasmJitHost {
 			let view = this.u32();
 			let eip = view[sBase + ST_EIP_IDX] >>> 0;
 			const modeFlags = view[sBase + ST_MODE_FLAGS_IDX] >>> 0;
+			// Keep 16-bit real mode on the interpreter: DOS/Win16 guests share 4 KiB pages
+			// across code, stack, and DMA buffers, and cached WASM blocks go stale/corrupt.
+			if ((modeFlags & MODE_IS32) === 0) {
+				this.consecutiveSyncRejects++;
+				const step = this.consecutiveSyncRejects >= 2 ? INTERP_SYNC_REJECT_INSNS : INTERP_BAIL_INSNS;
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), remMs) >>> 0;
+				total += n;
+				this.stats.interpInsns += n;
+				if (n === 0) break;
+				continue;
+			}
 			const cr3 = view[sBase + ST_CR3_IDX] >>> 0;
 			const csBase = view[sBase + ST_CS_BASE_IDX] >>> 0;
 
