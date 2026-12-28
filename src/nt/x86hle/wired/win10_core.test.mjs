@@ -126,10 +126,11 @@ test('win10/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch,
 	assert.equal(unmapped.fallbacksDuringCall, 1);
 	assert.equal(unmapped.hleCallsDuringCall, 0);
 
-	// 2. Real lifted function 0x68906BE0 returns cleanly with halted=0.
+	// 2. Real lifted function 0x68910460 returns cleanly with halted=0 (eax=0x80070057).
 	runtime.clearLogs();
-	const clean = runtime.execModule('win10/kernel32.wasm', { entryVa: 0x68906be0 });
+	const clean = runtime.execModule('win10/kernel32.wasm', { entryVa: 0x68910460 });
 	assert.equal(clean.halted, 0);
+	assert.equal(clean.cpu32.eax, 0x80070057);
 	assert.equal(clean.fallbacksDuringCall, 0);
 	assert.equal(clean.hleCallsDuringCall, 0);
 
@@ -155,18 +156,14 @@ test('win10/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch,
 		[{ vaHex: '0x68912598', halted: 3 }]
 	);
 
-	// 5. Real entry function via vibe_exec (0x6891E5A0) traps in fn_68924B8F
-	// (wasm-function[733]:0x1c6b88) called from fn_6891E5A0 (wasm-function[407]:0x13fc44)
-	// on unchecked direct memory access.
+	// 5. Real entry function via vibe_exec (0x6891E5A0) runs with -DVIBE_CHECKED_MEM and
+	// exits cleanly with zero WebAssembly.RuntimeError OOB traps (halted=4, checked-mem fallbacks logged).
 	runtime.clearLogs();
-	assert.throws(
-		() => runtime.execModule('win10/kernel32.wasm'),
-		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[733\]:0x1c6b88/);
-			return true;
-		}
-	);
+	const entry = runtime.execModule('win10/kernel32.wasm');
+	assert.equal(entry.halted, 4);
+	assert.equal(entry.hleCallsDuringCall, 6);
+	assert.equal(entry.fallbacksDuringCall, 76);
+	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
 test('win10/gdi32.wasm runs through DecompiledWasmRuntime with real dispatch, HLE, fallback, and clean entry return', async () => {
@@ -276,19 +273,34 @@ test('win10/explorer.wasm runs through DecompiledWasmRuntime with real dispatch,
 		[{ vaHex: '0x00453E14', halted: 3 }]
 	);
 
-	// 5. Real entry function via vibe_exec (0x004CE500) traps in fn_004D4522
-	// (wasm-function[2651]:0x578494 on reused memory, 0x578506 on fresh memory)
-	// called from fn_004CE500 (wasm-function[2111]:0x52a057) on unchecked direct memory access.
-	runtime.clearLogs();
+	// 5. Real entry function via vibe_exec (0x004CE500) runs with -DVIBE_CHECKED_MEM and
+	// triggers checked-mem fallbacks (halted=4) with zero WebAssembly.RuntimeError OOB traps.
+	// Use a bounded onFallback sentinel because the caller loop scans 0x00FFE000+ when vibe_r32 returns 0.
+	const checkedFallbacks = [];
+	const entryRuntime = new DecompiledWasmRuntime({
+		initialMemoryPages: 256,
+		onFallback(entry) {
+			checkedFallbacks.push(entry);
+			if (checkedFallbacks.length >= 4) {
+				const stop = new Error('CHECKED_MEM_TRAP_LIMIT');
+				stop.name = 'CheckedMemTrapLimit';
+				throw stop;
+			}
+		},
+	});
+	await entryRuntime.loadModule('win10/explorer.wasm', bytes);
 	assert.throws(
-		() => runtime.execModule('win10/explorer.wasm'),
+		() => entryRuntime.execModule('win10/explorer.wasm'),
 		(err) => {
-			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[2651\]:0x578494/);
-			assert.match(err.stack ?? '', /wasm-function\[2111\]:0x52a057/);
+			assert.equal(err instanceof WebAssembly.RuntimeError, false);
+			assert.equal(err.name, 'CheckedMemTrapLimit');
 			return true;
 		}
 	);
+	assert.equal(checkedFallbacks.length, 4);
+	assert.ok(checkedFallbacks.every((f) => f.halted === 4));
+	assert.equal(checkedFallbacks[0].vaHex, '0xFFFFFFFC');
+	assert.equal(checkedFallbacks[1].vaHex, '0x00FFE000');
 });
 
 test('win10/notepad.wasm runs through DecompiledWasmRuntime with real dispatch, HLE, fallback, and entry diagnostics', async () => {

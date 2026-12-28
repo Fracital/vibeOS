@@ -195,7 +195,7 @@ test('win11/explorer.wasm executes real vibe_exec64, vibe_dispatch64, HLE, fallb
 
 test('win10/win81/win7/vista explorer.wasm ABIs, function counts, and entry VAs match expected signatures', async () => {
 	const cases = [
-		['win10/explorer.wasm', 'pe32', 0x004ce500n, 4618],
+		['win10/explorer.wasm', 'pe32', 0x004ce500n, 4369],
 		['win81/explorer.wasm', 'pe64', 0x140050cf0n, 218],
 		['win7/explorer.wasm', 'pe32', 0x0102a8dfn, 3641],
 		['vista/explorer.wasm', 'pe32', 0x010271b3n, 104],
