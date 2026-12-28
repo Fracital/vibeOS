@@ -27,151 +27,138 @@ import './desktopIcons.css';
 const desktopDirectory = '/home/user/Desktop';
 const homeDirectory = '/home/user';
 const placementsKey = 'vibeos.desktop.icon-positions.v1';
+const hostCleanupKey = 'vibeos.desktop.host-cleanup.v1';
 
-const WINDOWS_EDITION_FOLDERS: readonly { folder: string; presetKey: string; icon: string }[] = [
-	{ folder: 'Windows 1.01', presetKey: 'vibedos-win101', icon: '/icons/windows-real/win31/progman.png' },
-	{ folder: 'Windows 2.03', presetKey: 'vibedos-win203', icon: '/icons/windows-real/win31/progman.png' },
-	{ folder: 'Windows 3.0', presetKey: 'vibedos-win30', icon: '/icons/windows-real/win31/progman.png' },
-	{ folder: 'Windows 3.1', presetKey: 'vibedos-win31', icon: '/icons/windows-real/win31/progman.png' },
-	{ folder: 'Windows 95', presetKey: 'vibedos-win95', icon: '/icons/vm-os/win95.png' },
-	{ folder: 'Windows 98', presetKey: 'vibedos-win98', icon: '/icons/vm-os/win95.png' },
-	{ folder: 'Windows ME', presetKey: 'vibedos-winme', icon: '/icons/vm-os/win95.png' },
-	{ folder: 'Windows NT 3.1', presetKey: 'vibedos-winnt31', icon: '/icons/windows-real/win31/computer.png' },
-	{ folder: 'Windows NT 3.51', presetKey: 'vibedos-winnt35', icon: '/icons/windows-real/win31/computer.png' },
-	{ folder: 'Windows NT 4.0', presetKey: 'vibedos-winnt4', icon: '/icons/vm-os/win95.png' },
-	{ folder: 'Windows 2000', presetKey: 'vibedos-win2k', icon: '/icons/vm-os/winxp.png' },
-	{ folder: 'Windows 2000 SMP', presetKey: 'vibedos-win2k-smp', icon: '/icons/vm-os/winxp.png' },
-	{ folder: 'Windows XP', presetKey: 'vibedos-winxp', icon: '/icons/windows-real/winxp/computer.png' },
-	{ folder: 'Windows XP x64', presetKey: 'vibedos-winxp-x64', icon: '/icons/windows-real/winxp/computer.png' },
-	{ folder: 'Windows Vista', presetKey: 'vibedos-tinyvista', icon: '/icons/windows-real/win7-aero/start-orb-normal.png' },
-	{ folder: 'Windows 7', presetKey: 'vibedos-tiny7', icon: '/icons/windows-real/win7-aero/start-orb-normal.png' },
-	{ folder: 'Windows 8.1', presetKey: 'vibedos-tiny81', icon: '/icons/windows-real/win81/computer.png' },
-	{ folder: 'Windows 10', presetKey: 'vibedos-tiny10', icon: '/icons/windows-real/win10/computer.png' },
-	{ folder: 'Windows 11', presetKey: 'vibedos-tiny11', icon: '/icons/windows-real/win11/computer.png' },
-	{ folder: 'Windows CE 3.0', presetKey: 'vibedos-wince3', icon: '/icons/vm-os/wince.png' },
-	{ folder: 'Windows CE 4.20', presetKey: 'vibedos-wince420', icon: '/icons/vm-os/wince.png' },
-	{ folder: 'Windows CE 5.00', presetKey: 'vibedos-wince500', icon: '/icons/vm-os/wince.png' },
-	{ folder: 'Windows CE 6.00', presetKey: 'vibedos-wince600', icon: '/icons/vm-os/wince.png' },
-	{ folder: 'Windows Embedded Compact 7', presetKey: 'vibedos-wince700', icon: '/icons/vm-os/wince.png' },
-	{ folder: 'Windows Embedded Compact 2013', presetKey: 'vibedos-wince800', icon: '/icons/vm-os/wince.png' },
+// Exact names previously seeded onto /home/user/Desktop. Retained solely as the
+// one-time cleanup allowlist so host desktop stays clear of guest app spam.
+const LEGACY_SEEDED_HOST_FOLDERS: readonly string[] = [
+	'Windows 1.01',
+	'Windows 2.03',
+	'Windows 3.0',
+	'Windows 3.1',
+	'Windows 95',
+	'Windows 98',
+	'Windows ME',
+	'Windows NT 3.1',
+	'Windows NT 3.51',
+	'Windows NT 4.0',
+	'Windows 2000',
+	'Windows 2000 SMP',
+	'Windows XP',
+	'Windows XP x64',
+	'Windows Vista',
+	'Windows 7',
+	'Windows 8.1',
+	'Windows 10',
+	'Windows 11',
+	'Windows CE 3.0',
+	'Windows CE 4.20',
+	'Windows CE 5.00',
+	'Windows CE 6.00',
+	'Windows Embedded Compact 7',
+	'Windows Embedded Compact 2013',
 ];
 
-const VIBEDOS_SUITE_LAUNCHERS: readonly { file: string; name: string; exec: string; icon: string }[] = [
-	{ file: 'vibeBox.desktop', name: 'vibeBox', exec: 'vibeos-open emulator', icon: '/icons/vm-os/winxp.png' },
-	{ file: 'vibeDOS.desktop', name: 'vibeDOS', exec: 'vibeos-open vibedos', icon: '/tango/apps/32/utilities-terminal.png' },
-	{ file: 'vibeDOS Java 8.desktop', name: 'vibeDOS Java 8', exec: 'vibeos-open vibedos-java', icon: '/tango/apps/32/utilities-terminal.png' },
-	{ file: 'Roblox Player.desktop', name: 'Roblox Player', exec: 'vibeos-open roblox-player', icon: '/icons/roblox-player.png' },
-	{ file: 'Roblox Studio.desktop', name: 'Roblox Studio', exec: 'vibeos-open roblox-studio', icon: '/icons/roblox-studio.png' },
-	{ file: 'Roblox (Web).desktop', name: 'Roblox (Web)', exec: 'vibeos-open game-roblox', icon: '/icons/games/roblox-web.png' },
-	{ file: 'DOOM.desktop', name: 'DOOM', exec: 'vibeos-open game-doom-win32', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Minecraft 1.12.2.desktop', name: 'Minecraft 1.12.2', exec: 'vibeos-open game-minecraft-1122', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Minecraft Launcher.desktop', name: 'Minecraft Launcher', exec: 'vibeos-open game-minecraft-launcher', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Serial Experiments Lain.desktop', name: 'Serial Experiments Lain', exec: 'vibeos-open game-lain-psx', icon: '/icons/games/lain-psx.png' },
-	{ file: 'Terminal.desktop', name: 'Terminal', exec: 'vibeos-open terminal', icon: '/tango/apps/32/utilities-terminal.png' },
-	{ file: 'vibeBrowser.desktop', name: 'vibeBrowser', exec: 'vibeos-open browser', icon: '/tango/apps/32/internet-web-browser.png' },
-	{ file: 'Supermium.desktop', name: 'Supermium', exec: 'vibeos-open supermium', icon: '/tango/apps/32/internet-web-browser.png' },
-	{ file: 'Microsoft Edge.desktop', name: 'Microsoft Edge', exec: 'vibeos-open msedge', icon: '/tango/apps/32/internet-web-browser.png' },
-	{ file: 'File Manager.desktop', name: 'File Manager', exec: 'vibeos-open file-manager', icon: '/tango/apps/32/system-file-manager.png' },
-	{ file: 'Text Editor.desktop', name: 'Text Editor', exec: 'vibeos-open text-editor', icon: '/tango/apps/32/accessories-text-editor.png' },
-	{ file: 'Calculator.desktop', name: 'Calculator', exec: 'vibeos-open win2k-calc', icon: '/icons/windows-real/winxp/calc.png' },
-	{ file: 'Notepad.desktop', name: 'Notepad', exec: 'vibeos-open win2k-notepad', icon: '/icons/windows-real/winxp/notepad.png' },
-	{ file: 'Paint.desktop', name: 'Paint', exec: 'vibeos-open winxp-mspaint', icon: '/icons/windows-real/winxp/mspaint.png' },
-	{ file: 'WordPad.desktop', name: 'WordPad', exec: 'vibeos-open winxp-wordpad', icon: '/icons/windows-real/winxp/wordpad.png' },
-	{ file: 'Windows Explorer.desktop', name: 'Windows Explorer', exec: 'vibeos-open winxp-explorer', icon: '/icons/windows-real/winxp/explorer.png' },
-	{ file: 'Task Manager.desktop', name: 'Task Manager', exec: 'vibeos-open win2k-taskmgr', icon: '/icons/windows-real/winxp/taskmgr.png' },
-	{ file: 'Registry Editor.desktop', name: 'Registry Editor', exec: 'vibeos-open win2k-regedit', icon: '/icons/windows-real/winxp/regedit.png' },
-	{ file: 'Command Prompt.desktop', name: 'Command Prompt', exec: 'vibeos-open winxp-cmd', icon: '/icons/windows-real/winxp/cmd.png' },
-	{ file: 'Visual Studio Code.desktop', name: 'Visual Studio Code', exec: 'vibeos-open vscode', icon: '/electron-apps/vscode/icon.png' },
-	{ file: 'Claude.desktop', name: 'Claude', exec: 'vibeos-open claude', icon: '/electron-apps/claude/icon.png' },
-	{ file: 'Cursor.desktop', name: 'Cursor', exec: 'vibeos-open cursor', icon: '/electron-apps/cursor/icon.png' },
-	{ file: 'Antigravity 2.0.desktop', name: 'Antigravity 2.0', exec: 'vibeos-open antigravity', icon: '/electron-apps/antigravity/icon.png' },
-	{ file: 'OpenCode.desktop', name: 'OpenCode', exec: 'vibeos-open opencode', icon: '/tango/apps/32/utilities-terminal.png' },
-	{ file: 'Vesktop.desktop', name: 'Vesktop', exec: 'vibeos-open vesktop', icon: '/tango/apps/32/internet-web-browser.png' },
-	{ file: 'Program Manager.desktop', name: 'Program Manager', exec: 'vibeos-open win32-progman', icon: '/icons/windows-real/win31/progman.png' },
-	{ file: 'ReactOS.desktop', name: 'ReactOS', exec: 'vibeos-open reactos-desktop', icon: '/icons/vm-os/reactos.png' },
-	{ file: 'Portable Windows Catalog.desktop', name: 'Portable Windows Catalog', exec: 'vibeos-open portable-windows-catalog', icon: '/tango/categories/32/applications-system.png' },
-	{ file: 'WASM App Manager.desktop', name: 'WASM App Manager', exec: 'vibeos-open wasm-app-manager', icon: '/tango/categories/32/applications-system.png' },
-	{ file: 'Minesweeper.desktop', name: 'Minesweeper', exec: 'vibeos-open win2k-winmine', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Solitaire.desktop', name: 'Solitaire', exec: 'vibeos-open win2k-sol', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'FreeCell.desktop', name: 'FreeCell', exec: 'vibeos-open win2k-freecell', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Spider Solitaire.desktop', name: 'Spider Solitaire', exec: 'vibeos-open winxp-spider', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Hearts.desktop', name: 'Hearts', exec: 'vibeos-open winxp-mshearts', icon: '/tango/categories/32/applications-games.png' },
-	{ file: '3D Pinball.desktop', name: '3D Pinball', exec: 'vibeos-open winxp-pinball', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'SkiFree.desktop', name: 'SkiFree', exec: 'vibeos-open vapp-skifree', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Blender 2.04.desktop', name: 'Blender 2.04', exec: 'vibeos-open vapp-blender-204', icon: '/tango/categories/32/applications-graphics.png' },
-	{ file: 'COMMAND.COM.desktop', name: 'COMMAND.COM', exec: 'vibeos-open vapp-dos-command', icon: '/tango/apps/32/utilities-terminal.png' },
-	{ file: 'GIMP 2.0.desktop', name: 'GIMP 2.0', exec: 'vibeos-open vapp-gimp', icon: '/tango/categories/32/applications-graphics.png' },
-	{ file: 'Audacity.desktop', name: 'Audacity', exec: 'vibeos-open vapp-audacity', icon: '/tango/categories/32/applications-multimedia.png' },
-	{ file: 'Cave Story.desktop', name: 'Cave Story', exec: 'vibeos-open vapp-cavestory', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'VLC Media Player.desktop', name: 'VLC Media Player', exec: 'vibeos-open vapp-vlc', icon: '/tango/categories/32/applications-multimedia.png' },
-	{ file: 'Winamp.desktop', name: 'Winamp', exec: 'vibeos-open vapp-winamp', icon: '/tango/categories/32/applications-multimedia.png' },
-	{ file: 'Notepad++.desktop', name: 'Notepad++', exec: 'vibeos-open vapp-notepadpp', icon: '/tango/apps/32/accessories-text-editor.png' },
-	{ file: 'Dev-C++.desktop', name: 'Dev-C++', exec: 'vibeos-open vapp-dev-cpp', icon: '/tango/categories/32/applications-development.png' },
-	{ file: 'WinRAR.desktop', name: 'WinRAR', exec: 'vibeos-open vapp-winrar', icon: '/tango/mimetypes/32/package-x-generic.png' },
-	{ file: 'Everything Search.desktop', name: 'Everything Search', exec: 'vibeos-open vapp-everything', icon: '/tango/actions/32/system-search.png' },
-	{ file: 'Foxit Reader.desktop', name: 'Foxit Reader', exec: 'vibeos-open vapp-foxit', icon: '/tango/mimetypes/32/text-x-generic.png' },
-	{ file: 'IDA Free.desktop', name: 'IDA Free', exec: 'vibeos-open vapp-idafree', icon: '/tango/categories/32/applications-development.png' },
-	{ file: 'NetHack.desktop', name: 'NetHack', exec: 'vibeos-open vapp-nethack', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'Freeciv.desktop', name: 'Freeciv', exec: 'vibeos-open vapp-freeciv', icon: '/tango/categories/32/applications-games.png' },
-	{ file: 'XaoS.desktop', name: 'XaoS', exec: 'vibeos-open vapp-xaos', icon: '/tango/categories/32/applications-graphics.png' },
-	{ file: 'RetroZilla.desktop', name: 'RetroZilla', exec: 'vibeos-open vapp-retrozilla', icon: '/tango/apps/32/internet-web-browser.png' },
+const LEGACY_SEEDED_HOST_LAUNCHERS: readonly string[] = [
+	'vibeBox.desktop',
+	'vibeDOS.desktop',
+	'vibeDOS Java 8.desktop',
+	'Roblox Player.desktop',
+	'Roblox Studio.desktop',
+	'Roblox (Web).desktop',
+	'DOOM.desktop',
+	'Minecraft 1.12.2.desktop',
+	'Minecraft Launcher.desktop',
+	'Serial Experiments Lain.desktop',
+	'Terminal.desktop',
+	'vibeBrowser.desktop',
+	'Supermium.desktop',
+	'Microsoft Edge.desktop',
+	'File Manager.desktop',
+	'Text Editor.desktop',
+	'Calculator.desktop',
+	'Notepad.desktop',
+	'Paint.desktop',
+	'WordPad.desktop',
+	'Windows Explorer.desktop',
+	'Task Manager.desktop',
+	'Registry Editor.desktop',
+	'Command Prompt.desktop',
+	'Visual Studio Code.desktop',
+	'Claude.desktop',
+	'Cursor.desktop',
+	'Antigravity 2.0.desktop',
+	'OpenCode.desktop',
+	'Vesktop.desktop',
+	'Program Manager.desktop',
+	'ReactOS.desktop',
+	'Portable Windows Catalog.desktop',
+	'WASM App Manager.desktop',
+	'Minesweeper.desktop',
+	'Solitaire.desktop',
+	'FreeCell.desktop',
+	'Spider Solitaire.desktop',
+	'Hearts.desktop',
+	'3D Pinball.desktop',
+	'SkiFree.desktop',
+	'Blender 2.04.desktop',
+	'COMMAND.COM.desktop',
+	'GIMP 2.0.desktop',
+	'Audacity.desktop',
+	'Cave Story.desktop',
+	'VLC Media Player.desktop',
+	'Winamp.desktop',
+	'Notepad++.desktop',
+	'Dev-C++.desktop',
+	'WinRAR.desktop',
+	'Everything Search.desktop',
+	'Foxit Reader.desktop',
+	'IDA Free.desktop',
+	'NetHack.desktop',
+	'Freeciv.desktop',
+	'XaoS.desktop',
+	'RetroZilla.desktop',
 ];
 
-const desktopFileBody = (name: string, exec: string, icon: string): string =>
-	`[Desktop Entry]\nType=Application\nVersion=1.0\nName=${name}\nExec=${exec}\nIcon=${icon}\nTerminal=false\n`;
+let hostDesktopCleaned = false;
 
-let desktopSuiteSeeded = false;
-
-const seedDesktopSuiteOnce = async (kernel: Awaited<ReturnType<typeof getKernel>>): Promise<void> => {
-	if (desktopSuiteSeeded) return;
-	desktopSuiteSeeded = true;
-	const enc = new TextEncoder();
-	const writeIfMissing = async (path: string, content: string): Promise<void> => {
-		try {
-			if (await kernel.fs.exists(path)) {
-				const prev = new TextDecoder().decode(await fs.readFile(path));
-				if (prev === content) return;
-				const hasStaleIcon =
-					prev.includes('/tango/apps/32/applications-') ||
-					prev.includes('/tango/apps/32/system-software-install.png') ||
-					prev.includes('/icons/games/doom.png') ||
-					prev.includes('/icons/windows-real/win2k/') ||
-					prev.includes('/icons/windows-real/win95/') ||
-					prev.includes('/icons/windows-real/win98/') ||
-					prev.includes('/icons/windows-real/winme/') ||
-					prev.includes('/icons/windows-real/winnt4/');
-				if (!hasStaleIcon) return;
-			}
-			await fs.writeFile(path, enc.encode(content));
-		} catch {}
-	};
+const cleanupSeededHostDesktopOnce = async (
+	kernel: Awaited<ReturnType<typeof getKernel>>
+): Promise<void> => {
+	if (hostDesktopCleaned) return;
+	hostDesktopCleaned = true;
 	try {
-		await kernel.fs.mkdir(desktopDirectory, { recursive: true });
+		if (localStorage.getItem(hostCleanupKey) === '1') return;
 	} catch {}
-	for (const ed of WINDOWS_EDITION_FOLDERS) {
-		const dir = `${desktopDirectory}/${ed.folder}`;
-		try {
-			if (!(await kernel.fs.exists(dir))) await kernel.fs.mkdir(dir, { recursive: true });
-			await writeIfMissing(
-				`${dir}/${ed.folder}.desktop`,
-				desktopFileBody(ed.folder, `vibeos-open emulator ${ed.presetKey}`, ed.icon)
-			);
-			await writeIfMissing(
-				`${dir}/Roblox Player.desktop`,
-				desktopFileBody('Roblox Player', 'vibeos-open roblox-player', '/icons/roblox-player.png')
-			);
-			await writeIfMissing(
-				`${dir}/Roblox Studio.desktop`,
-				desktopFileBody('Roblox Studio', 'vibeos-open roblox-studio', '/icons/roblox-studio.png')
-			);
-		} catch {}
-	}
-	for (const app of VIBEDOS_SUITE_LAUNCHERS) {
-		await writeIfMissing(
-			`${desktopDirectory}/${app.file}`,
-			desktopFileBody(app.name, app.exec, app.icon)
-		);
-	}
+	try {
+		if (await kernel.fs.exists(desktopDirectory)) {
+			for (const folder of LEGACY_SEEDED_HOST_FOLDERS) {
+				const dir = `${desktopDirectory}/${folder}`;
+				try {
+					if (await kernel.fs.exists(dir)) {
+						const stat = await kernel.fs.stat(dir);
+						if (stat.isDirectory) {
+							await fs.rm(dir, { recursive: true, force: true });
+						}
+					}
+				} catch {}
+			}
+			for (const file of LEGACY_SEEDED_HOST_LAUNCHERS) {
+				const target = `${desktopDirectory}/${file}`;
+				try {
+					if (await kernel.fs.exists(target)) {
+						const stat = await kernel.fs.stat(target);
+						if (!stat.isDirectory) {
+							await fs.rm(target, { force: true });
+						}
+					}
+				} catch {}
+			}
+		}
+	} catch {}
+	try {
+		localStorage.setItem(hostCleanupKey, '1');
+	} catch {}
 };
 
 interface DesktopIconEntry {
@@ -987,7 +974,7 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 			try {
 				const kernel = await getKernel();
 				if (disposed || requested !== generation) return;
-				await seedDesktopSuiteOnce(kernel);
+				await cleanupSeededHostDesktopOnce(kernel);
 				if (disposed || requested !== generation) return;
 				const showHome = xfconf.getProperty('xfdesktop', '/desktop-icons/show-home');
 				const buildEntriesWithHome = (fileEntries: DesktopIconEntry[]): DesktopIconEntry[] => {
