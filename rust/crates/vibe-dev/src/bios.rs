@@ -978,6 +978,7 @@ impl Bios {
 				if hw.svga.is_enabled() {
 					hw.svga.io_write(0x1CE, 2, 4);
 					hw.svga.io_write(0x1CF, 2, 0);
+					hw.svga.clear_mode_switch_hold();
 				}
 				let al = lo(cpu, AX);
 				hw.vga.set_mode(&mut hw.ram, al);
@@ -1273,6 +1274,7 @@ impl Bios {
 				let no_clear = bx & 0x8000 != 0;
 				if mode == 3 {
 					dispi(hw, DISPI_INDEX_ENABLE, 0);
+					hw.svga.clear_mode_switch_hold();
 					hw.vga.set_mode(&mut hw.ram, if no_clear { 0x83 } else { 3 });
 					self.current_vbe_mode = 3;
 					set16(cpu, AX, 0x004F);

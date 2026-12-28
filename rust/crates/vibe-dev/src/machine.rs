@@ -335,6 +335,13 @@ impl Hw {
 				self.svga.write_banked((a - 0xA0000) as u32, v);
 				return;
 			}
+			// Vista vga.sys/vgapnp.sys writes planar VGA memory directly to 0xA0000 while
+			// bootmgr's DISPI_LFB_ENABLED (0x41) is still set; switch rendering to VGA.
+			if a < 0xB0000 && self.svga.is_lfb_enabled() {
+				self.svga.io_write(0x1CE, 2, 4);
+				self.svga.io_write(0x1CF, 2, 0);
+				self.svga.clear_mode_switch_hold();
+			}
 			self.vga.write_mem(&mut self.ram, a as u32, v);
 			return;
 		}
