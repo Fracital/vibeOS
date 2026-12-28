@@ -6950,10 +6950,10 @@ impl Tr<'_, '_> {
 		if self.opts.machine {
 			let old_if = self.b.ins().band_imm_s(rf, FLAG_IF as i64);
 			let if_was_0 = self.b.ins().icmp_imm_s(IntCC::Equal, old_if, 0);
-			let irq_p = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
-			let irq_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_p, 0);
+			// Always honor the 1-instruction STI interrupt shadow on IF 0 -> 1 even if
+			// st.irq_pending was 0 at block entry, so an IRQ arriving mid-block or on a
+			// vCPU boundary never splits `sti; sysexit` with CS=0x08 and user FS=0x3b.
 			let need_inhibit = self.b.ins().band(priv_ok, if_was_0);
-			let need_inhibit = self.b.ins().band(need_inhibit, irq_on);
 			let tb = self.b.create_block();
 			let fb = self.b.create_block();
 			self.b.set_cold_block(tb);

@@ -52,12 +52,6 @@ import {
 	type HotResumeAppAllocation,
 	type HotResumeTableSummary,
 } from './winSnapshotResume';
-import {
-	VibeExeCoExecutor,
-	normalizeExeFrameRgba,
-	type RoutineDivergenceStat,
-	type VibeDosBugCheck,
-} from './vibeExeCoExecutor';
 import { resolveXpAppRoute, type XpAppRoute } from './xpWasmAppRouter';
 import { ComWebViewDomHost } from './comWebViewHost';
 import { InprocServerActivator, type InprocServerHost } from '../../nt/com/inprocServer';
@@ -1772,13 +1766,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	readonly vmId: string;
 	readonly config: VmConfig;
 	readonly engine = 'vibedos' as const;
-	readonly exeReplacementDefault = true;
 
 	private wasm: NativeWinWasmExports | null = null;
-	private readonly exeCoExecutor: VibeExeCoExecutor;
-	private activeParityBugCheck: VibeDosBugCheck | null = null;
-	private bugCheckOverlayEl: HTMLElement | null = null;
-	private bugCheckKeyListener: ((ev: KeyboardEvent) => void) | null = null;
 	private handle = 0;
 	private callbacks: VmSessionCallbacks = {};
 	private container: HTMLElement | null = null;
@@ -1890,175 +1879,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			this.cursorEraSet === 'win10' ||
 			this.cursorEraSet === 'win11';
 		this.cursor = new RustCursor(() => this.canvas, true, isAeroEra, false);
-		this.exeCoExecutor = new VibeExeCoExecutor({
-			enabled: this.exeReplacementDefault,
-			strictParityMode: true,
-			edition: iconSlugForEdition(this.editionId),
-			onSurface: (winId, rgba, w, h) => this.pushExeSurface(winId, rgba, w, h),
-			onClearSurface: (winId) => this.clearExeSurface(winId),
-			onShellExecute: (cmd) => {
-				void this.launchNativeCommand(cmd);
-				return true;
-			},
-			onBugCheck: (bugCheck) => this.handleExeParityBugCheck(bugCheck),
-			onBugCheckPushedPast: (bugCheck) => this.handleExeParityBugCheckPushedPast(bugCheck),
-		});
-	}
-
-	getExeCoExecutor(): VibeExeCoExecutor {
-		return this.exeCoExecutor;
-	}
-
-	getActiveParityBugCheck(): VibeDosBugCheck | null {
-		return this.activeParityBugCheck;
-	}
-
-	pushPastParityBugCheck(bugCheckId?: string): VibeDosBugCheck | null {
-		return this.exeCoExecutor.pushPastBugCheck(bugCheckId);
-	}
-
-	getRankedParityDivergences(): RoutineDivergenceStat[] {
-		return this.exeCoExecutor.getRankedDivergingRoutines();
-	}
-
-	private handleExeParityBugCheck(bugCheck: VibeDosBugCheck): void {
-		if (this.destroyed) return;
-		this.activeParityBugCheck = bugCheck;
-		this.renderParityBugCheckOverlay(bugCheck);
-	}
-
-	private handleExeParityBugCheckPushedPast(_bugCheck: VibeDosBugCheck): void {
-		const next = this.exeCoExecutor.getActiveBugCheck();
-		this.activeParityBugCheck = next;
-		if (next) {
-			this.renderParityBugCheckOverlay(next);
-		} else {
-			this.dismissParityBugCheckOverlay();
-		}
-	}
-
-	private dismissParityBugCheckOverlay(): void {
-		if (this.bugCheckKeyListener && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-			document.removeEventListener('keydown', this.bugCheckKeyListener, true);
-		}
-		this.bugCheckKeyListener = null;
-		if (this.bugCheckOverlayEl) {
-			if (typeof this.bugCheckOverlayEl.remove === 'function') {
-				this.bugCheckOverlayEl.remove();
-			} else if (this.bugCheckOverlayEl.parentNode && typeof this.bugCheckOverlayEl.parentNode.removeChild === 'function') {
-				this.bugCheckOverlayEl.parentNode.removeChild(this.bugCheckOverlayEl);
-			}
-			this.bugCheckOverlayEl = null;
-		}
-	}
-
-	private renderParityBugCheckOverlay(bugCheck: VibeDosBugCheck): void {
-		this.dismissParityBugCheckOverlay();
-		const host = this.container;
-		if (!host || typeof document === 'undefined' || typeof document.createElement !== 'function') {
-			return;
-		}
-		const overlay = document.createElement('div');
-		if (!overlay || typeof overlay.setAttribute !== 'function') {
-			return;
-		}
-		const isModern = this.editionId >= 9;
-		overlay.className = 'vibedos-bsod-parity-overlay';
-		overlay.setAttribute('role', 'alertdialog');
-		overlay.setAttribute('aria-label', `vibeDOS BugCheck ${bugCheck.stopCode} ${bugCheck.bugCheckName}`);
-		overlay.setAttribute('data-stop-code', bugCheck.stopCode);
-		overlay.setAttribute('data-bugcheck-id', bugCheck.id);
-		overlay.setAttribute('data-exe-name', bugCheck.exeName);
-		overlay.setAttribute('data-routine-name', bugCheck.routineName);
-		if (overlay.style) {
-			overlay.style.position = 'absolute';
-			overlay.style.inset = '0';
-			overlay.style.zIndex = '9999';
-			overlay.style.background = isModern ? '#0078D7' : '#0000AA';
-			overlay.style.color = '#FFFFFF';
-			overlay.style.fontFamily = '"Lucida Console", "Consolas", "Courier New", monospace';
-			overlay.style.fontSize = '13px';
-			overlay.style.lineHeight = '1.5';
-			overlay.style.padding = '28px 36px';
-			overlay.style.overflow = 'auto';
-			overlay.style.display = 'flex';
-			overlay.style.flexDirection = 'column';
-			overlay.style.justifyContent = 'space-between';
-			overlay.style.boxSizing = 'border-box';
-		}
-
-		const body = document.createElement('pre');
-		if (body.style) {
-			body.style.margin = '0';
-			body.style.whiteSpace = 'pre-wrap';
-			body.style.wordBreak = 'break-word';
-			body.style.fontFamily = 'inherit';
-		}
-		const lines = [
-			'A parity divergence has been detected and vibeDOS halted to protect 1:1 Windows fidelity.',
-			'',
-			`${bugCheck.bugCheckName}`,
-			'',
-			`*** STOP: ${bugCheck.stopCode} (${bugCheck.divergenceKind.toUpperCase()}, SCORE=${bugCheck.divergenceScore.toFixed(2)}, WIN=${bugCheck.winId})`,
-			`*** ${bugCheck.exeName} - Routine ${bugCheck.routineName}`,
-			`*** IMPLEMENTATION STATUS: ${bugCheck.implementationStatus}`,
-			'',
-			`EXPECTED (REAL EXE TRACE): ${bugCheck.expectedTrace}`,
-			`ACTUAL   (FAKE APP TRACE): ${bugCheck.actualTrace}`,
-			'',
-			'Press ENTER or click "Push past bugcheck & log routine" to log this routine and continue execution.',
-		];
-		body.textContent = lines.join('\n');
-
-		const actions = document.createElement('div');
-		if (actions.style) {
-			actions.style.marginTop = '20px';
-			actions.style.display = 'flex';
-			actions.style.gap = '12px';
-			actions.style.alignItems = 'center';
-		}
-
-		const pushBtn = document.createElement('button');
-		pushBtn.type = 'button';
-		pushBtn.className = 'vibedos-bsod-push-past-btn';
-		pushBtn.textContent = 'Push past bugcheck & log routine';
-		if (pushBtn.style) {
-			pushBtn.style.background = '#FFFFFF';
-			pushBtn.style.color = isModern ? '#0078D7' : '#0000AA';
-			pushBtn.style.border = '2px solid #FFFFFF';
-			pushBtn.style.padding = '8px 16px';
-			pushBtn.style.fontFamily = 'inherit';
-			pushBtn.style.fontWeight = 'bold';
-			pushBtn.style.cursor = 'pointer';
-		}
-		if (typeof pushBtn.addEventListener === 'function') {
-			pushBtn.addEventListener('click', () => {
-				this.pushPastParityBugCheck(bugCheck.id);
-			});
-		}
-
-		if (typeof actions.appendChild === 'function') {
-			actions.appendChild(pushBtn);
-		}
-		if (typeof overlay.appendChild === 'function') {
-			overlay.appendChild(body);
-			overlay.appendChild(actions);
-		}
-		if (typeof host.appendChild === 'function') {
-			host.appendChild(overlay);
-			this.bugCheckOverlayEl = overlay;
-		}
-
-		if (typeof document.addEventListener === 'function') {
-			this.bugCheckKeyListener = (ev: KeyboardEvent) => {
-				if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Escape') {
-					ev.preventDefault();
-					ev.stopPropagation();
-					this.pushPastParityBugCheck(bugCheck.id);
-				}
-			};
-			document.addEventListener('keydown', this.bugCheckKeyListener, true);
-		}
 	}
 
 	getActiveEngine(): 'native' {
@@ -2482,7 +2302,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				if (this.wasm.vibe_native_win_tick(this.handle, dt) !== 0) {
 					this.paintFrame(false);
 				}
-				this.pollExeCoExecEvents();
 			}
 			this.scheduleLoop();
 		});
@@ -2938,95 +2757,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		}
 	}
 
-	private pushExeSurface(winId: number, rgba: Uint8Array, width: number, height: number): void {
-		const wasm = this.wasm;
-		const handle = this.handle;
-		if (
-			this.destroyed ||
-			!wasm ||
-			!handle ||
-			typeof wasm.vibe_native_win_set_exe_surface !== 'function' ||
-			typeof wasm.vibe_alloc !== 'function'
-		) {
-			return;
-		}
-		if (width <= 0 || height <= 0) return;
-		const normalized = normalizeExeFrameRgba(rgba, width, height);
-		if (!normalized) return;
-		const byteLen = width * height * 4;
-		const ptr = wasm.vibe_alloc(byteLen);
-		if (!ptr) return;
-		try {
-			new Uint8Array(wasm.memory.buffer, ptr, byteLen).set(normalized);
-			wasm.vibe_native_win_set_exe_surface(handle, winId, ptr, width, height);
-			if (this.running) {
-				this.schedulePaint();
-			} else {
-				this.paintFrame(false);
-			}
-		} catch {
-			// Ignore surface upload errors if WASM memory was torn down.
-		} finally {
-			try {
-				wasm.vibe_free(ptr, byteLen);
-			} catch {
-				// Ignore free errors if WASM instance was torn down.
-			}
-		}
-	}
-
-	private clearExeSurface(winId: number): void {
-		const wasm = this.wasm;
-		const handle = this.handle;
-		if (this.destroyed || !wasm || !handle || typeof wasm.vibe_native_win_clear_exe_surface !== 'function') {
-			return;
-		}
-		try {
-			wasm.vibe_native_win_clear_exe_surface(handle, winId);
-			if (this.running) {
-				this.schedulePaint();
-			}
-		} catch {
-			// Ignore surface clear errors if WASM instance was torn down.
-		}
-	}
-
-	private pollExeCoExecEvents(): void {
-		const wasm = this.wasm;
-		const handle = this.handle;
-		if (
-			this.destroyed ||
-			!wasm ||
-			!handle ||
-			typeof wasm.vibe_native_win_poll_exe_events !== 'function' ||
-			typeof wasm.vibe_alloc !== 'function'
-		) {
-			return;
-		}
-		const maxLen = 32768;
-		const ptr = wasm.vibe_alloc(maxLen);
-		if (!ptr) return;
-		let eventsJson = '';
-		try {
-			const n = wasm.vibe_native_win_poll_exe_events(handle, ptr, maxLen) | 0;
-			if (n > 0) {
-				const bytes = new Uint8Array(wasm.memory.buffer, ptr, Math.min(n, maxLen));
-				eventsJson = this.statusDecoder.decode(bytes);
-			}
-		} catch {
-			eventsJson = '';
-		} finally {
-			try {
-				wasm.vibe_free(ptr, maxLen);
-			} catch {
-				// Ignore free errors if WASM instance was torn down.
-			}
-		}
-		if (eventsJson) {
-			this.exeCoExecutor.pollAndProcess(eventsJson);
-		}
-	}
-
 	resolveAppRoute(exeName: string): XpAppRoute {
 		return resolveXpAppRoute(exeName);
 	}
@@ -3162,9 +2892,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				}
 			}
 			this.paintFrame(false);
-			if (appRoute.mode === 'emulate') {
-				this.pollExeCoExecEvents();
-			}
 			this.playSystemSound(pid >= 0 ? 'menuPopup' : 'exclamation');
 			return pid;
 		} catch {
@@ -3543,7 +3270,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			}
 			if (dirty) this.paintFrame(false);
 			this.pollHostLaunch();
-			this.pollExeCoExecEvents();
 		};
 		const keydown = (ev: KeyboardEvent): void => {
 			if (!isKeyTargetActive(ev)) return;
@@ -3667,7 +3393,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 				this.syncWallpaperPreset();
 				this.syncWasmVolume();
 				this.pollHostLaunch();
-				this.pollExeCoExecEvents();
 			}
 			if (dirty && allowPaint) {
 				this.paintFrame(false);
@@ -3868,7 +3593,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 					if (this.wasm.vibe_native_win_wheel(this.handle, notches) !== 0) {
 						this.paintFrame(false);
 					}
-					this.pollExeCoExecEvents();
 				}
 			}
 		};
@@ -3999,9 +3723,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		}
 		this.flushGuestPersistence();
 		void this.persistNativeSnapshot();
-		this.dismissParityBugCheckOverlay();
-		this.activeParityBugCheck = null;
-		this.exeCoExecutor.dispose();
 		this.clearAudioShutdownDisposeTimer();
 		if (wasRunning && !this.audioMuted) {
 			this.playSystemSound('shutdown');
@@ -4050,8 +3771,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		this.buttons = 0;
 		this.keyTracker.releaseAll();
 		this.closeAllComWebViews();
-		this.exeCoExecutor.setEnabled(false);
-		this.exeCoExecutor.setEnabled(this.exeReplacementDefault);
 		void this.clearPersistedNativeSnapshot();
 		if (!this.wasm || !this.handle) return;
 		try {
@@ -4153,7 +3872,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		}
 		if (dirty) this.paintFrame(false);
 		this.pollHostLaunch();
-		this.pollExeCoExecEvents();
 	}
 
 	async sendText(text: string): Promise<void> {
@@ -4237,7 +3955,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		this.syncWallpaperPreset();
 		this.syncWasmVolume();
 		this.pollHostLaunch();
-		this.pollExeCoExecEvents();
 	}
 
 	lockMouse(): void {
@@ -4299,7 +4016,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			}
 			this.reuploadActiveWallpaperOnResize(actualW, actualH);
 			this.paintFrame(true, false);
-			this.pollExeCoExecEvents();
 			this.callbacks.onScreenSize?.(actualW, actualH, true);
 		}
 	}
@@ -4520,9 +4236,6 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		if (finalSnapshot && finalSnapshot.byteLength > 0) {
 			void this.nativeSnapshotStorage.save(this.nativeSnapshotStorageKey(), finalSnapshot);
 		}
-		this.dismissParityBugCheckOverlay();
-		this.activeParityBugCheck = null;
-		this.exeCoExecutor.dispose();
 		this.systemAudio.dispose();
 		this.unregisterReplayVerifier();
 		this.cancelPendingMove();

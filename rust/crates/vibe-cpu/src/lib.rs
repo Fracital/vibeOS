@@ -824,13 +824,13 @@ mod vmware_backdoor_tests {
 		assert_eq!(err.vector, vector::GP);
 	}
 
-	struct CoExecPortBus {
+	struct HwndSyncPortBus {
 		mem: [u8; 64],
 		writes: Vec<(u16, u8, u32)>,
 		reads: u32,
 	}
 
-	impl Bus for CoExecPortBus {
+	impl Bus for HwndSyncPortBus {
 		fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
 			let a = addr as usize;
 			if a + buf.len() > self.mem.len() {
@@ -848,7 +848,7 @@ mod vmware_backdoor_tests {
 			true
 		}
 		fn io_read(&mut self, port: u16, size: u8) -> u32 {
-			if matches!(port, 0x051B | 0x051C) && size == 1 {
+			if port == 0x051C && size == 1 {
 				self.reads += 1;
 				return 0x56;
 			}
@@ -860,8 +860,8 @@ mod vmware_backdoor_tests {
 	}
 
 	#[test]
-	fn hwnd_sync_port_0x51c_allowed_and_0x51b_faults_at_ring3_iopl0() {
-		let mut bus = CoExecPortBus { mem: [0; 64], writes: Vec::new(), reads: 0 };
+	fn hwnd_sync_port_0x51c_allowed_at_ring3_iopl0() {
+		let mut bus = HwndSyncPortBus { mem: [0; 64], writes: Vec::new(), reads: 0 };
 		// 0: IN AL, DX (0xEC)
 		// 1: OUT DX, AL (0xEE)
 		// 2: OUT DX, EAX (0xEF) - must still #GP(0) at CPL=3, IOPL=0
@@ -878,27 +878,6 @@ mod vmware_backdoor_tests {
 		cpu.sys.cr0 |= system::CR0_PE;
 		cpu.sys.cpl = 3;
 		cpu.rflags &= !system::IOPL_MASK;
-
-		// Retired co-exec port 0x51B must fault with #GP(0) at CPL=3, IOPL=0.
-		cpu.gpr[0] = 0;
-		cpu.gpr[2] = 0x051B;
-		cpu.rip = 0;
-		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
-		assert_eq!(bus.reads, 0);
-
-		cpu.gpr[0] = b'v' as u64;
-		cpu.gpr[2] = 0x051B;
-		cpu.rip = 1;
-		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
-		assert!(bus.writes.is_empty());
-
-		// Non-byte OUT DX, EAX and IN EAX, DX on 0x51B still fault with #GP(0).
-		cpu.gpr[0] = 0x1234_5678;
-		cpu.gpr[2] = 0x051B;
-		cpu.rip = 2;
-		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
-		cpu.rip = 3;
-		assert_eq!(cpu.step(&mut bus).unwrap_err().vector, vector::GP);
 
 		// Port 0x51C byte I/O (HWND client-rect sync) succeeds at CPL=3, IOPL=0.
 		cpu.gpr[0] = 0;

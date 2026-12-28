@@ -32810,8 +32810,8 @@ pub unsafe extern "C" fn vibe_native_win_take_host_launch(
 	n as u32
 }
 
-/// Uploads a live RGBA8 client surface (`w * h_px * 4` bytes) from the host real x86 `.exe`
-/// `.vab` co-executor for window `win_id`. Returns `0` on success or `-1` on invalid arguments.
+/// Uploads a live RGBA8 client surface (`w * h_px * 4` bytes) for window `win_id`.
+/// Returns `0` on success or `-1` on invalid arguments.
 ///
 /// # Safety
 /// `h` must come from `vibe_native_win_create*`; `ptr` must point to `w * h_px * 4` readable bytes.
@@ -32859,7 +32859,7 @@ pub unsafe extern "C" fn vibe_native_win_clear_exe_surface(
 	if host.clear_exe_surface(win_id) { 0 } else { -1 }
 }
 
-/// Drains pending real-EXE lockstep co-execution events as a UTF-8 JSON array into `out_ptr`
+/// Drains pending real-EXE window events as a UTF-8 JSON array into `out_ptr`
 /// (up to `max_len` bytes) and returns the number of bytes written, or `0` if none.
 ///
 /// # Safety
@@ -37068,7 +37068,7 @@ mod tests {
 	}
 
 	#[test]
-	fn real_exe_primary_default_and_open_coexec_event_for_every_app() {
+	fn real_exe_primary_default_no_open_events_for_every_app() {
 		let mut host = NativeWinWasm::new(WindowsEdition::WinXp, 1024, 768);
 		let apps = [
 			WasmAppKind::Explorer,
@@ -37130,12 +37130,12 @@ mod tests {
 			assert_eq!(w["exeFramesRendered"].as_u64().unwrap(), 0);
 		}
 
-		// Rust-primary apps must never emit VAB co-executor open events.
+		// Rust-primary apps must never emit VAB open events.
 		let events_json = host.poll_exe_events_json();
 		let events: Vec<serde_json::Value> = serde_json::from_str(&events_json).unwrap();
 		assert!(
 			events.is_empty(),
-			"Rust-primary apps must not spawn VibeExeCoExecutor open events, got {events:?}"
+			"Rust-primary apps must not emit open events, got {events:?}"
 		);
 	}
 
@@ -37254,7 +37254,7 @@ mod tests {
 		host.handle_mouse(cx, cy, 1);
 		host.handle_mouse(cx, cy, 0);
 
-		// Key press and release ('a', scancode 0x1E) updates native Notepad AND emits co-exec key events.
+		// Key press and release ('a', scancode 0x1E) updates native Notepad.
 		host.handle_key(0x1E, true);
 		host.handle_key(0x1E, false);
 		let np_win = host.windows.iter().find(|w| w.id == np_id).unwrap();
@@ -40909,7 +40909,7 @@ mod tests {
 		let mut host = NativeWinWasm::new(WindowsEdition::WinXp, 1024, 768);
 		let _ = host.poll_exe_events_json();
 
-		// 1. Verify Rust-primary core apps never spawn VibeExeCoExecutor open events.
+		// 1. Verify Rust-primary core apps never emit open events.
 		let core_apps = [
 			(WasmAppKind::Notepad, "notepad.exe"),
 			(WasmAppKind::Calculator, "calc.exe"),
@@ -40937,7 +40937,7 @@ mod tests {
 				serde_json::from_str(&host.poll_exe_events_json()).unwrap();
 			assert!(
 				events.is_empty(),
-				"Rust-primary {app:?} ({expected_exe}) must not emit co-executor open event, got {events:?}"
+				"Rust-primary {app:?} ({expected_exe}) must not emit open event, got {events:?}"
 			);
 			host.close_window_by_id(wid);
 		}

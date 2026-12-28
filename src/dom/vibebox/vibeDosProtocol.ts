@@ -252,7 +252,6 @@ export type RunnerToHostMsg =
 	| { type: 'mic-demand'; active: boolean }
 	| { type: 'audio-pcm'; pcm: ArrayBuffer; sampleRate: number }
 	| { type: 'host-launch-app'; appId: string }
-	| { type: 'co-exec-app'; appId: string }
 	| { type: 'hwnd-sync'; event: GuestHwndSyncEvent }
 	| { type: 'focus-request' }
 	| {

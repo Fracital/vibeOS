@@ -2667,10 +2667,6 @@ export class VibeDosSession implements VmSession {
 			// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
 		},
 
-		'co-exec-app': (msg) => {
-			this.callbacks.onCoExecApp?.(msg.appId);
-		},
-
 		'hwnd-sync': (msg) => {
 			const ev = msg.event;
 			if (ev && typeof ev.hwnd === 'number' && (ev.opcode === 1 || ev.opcode === 2)) {

@@ -5,7 +5,7 @@
  * Runs inside Windows NT 4.0, 2000, XP, XP x64, and Win7+ with:
  *   - Real Chromium Pickle ASAR archive reader (strict bounds checking)
  *   - Zero console window (-mwindows, no AllocConsole, no cmd.exe)
- *   - Zero 16-bit code / ntvdm.exe risk, zero port 0x051B co-exec
+ *   - Zero 16-bit code / ntvdm.exe risk
  *   - Dynamic LoadLibraryA loading of ole32.dll / shdocvw.dll / mshtml.dll
  *     for IWebBrowser2 hosting on IE4+/XP/Win7+
  *   - Clean native Win32 GDI metadata and scrollable file-tree fallback

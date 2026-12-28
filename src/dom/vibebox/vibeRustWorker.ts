@@ -117,7 +117,6 @@ interface CoreExports {
 	vibe_net_poll_tx?(h: number, outPtr: number, maxLen: number): number;
 	vibe_net_push_rx?(h: number, data: number, len: number): number;
 	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
-	vibe_take_coexec_app?(h: number, outPtr: number, maxLen: number): number;
 	vibe_take_hwnd_sync?(h: number, outPtr: number, maxLen: number): number;
 	vibe_profiler_set_enabled?(h: number, enabled: number): void;
 	vibe_profiler_set_recording?(h: number, recording: number): void;
@@ -475,7 +474,7 @@ function pumpNet(): void {
 }
 
 function pollHostLaunches(now = performance.now()): void {
-	if (!x || !h || (!x.vibe_take_host_launch && !x.vibe_take_coexec_app && !x.vibe_take_hwnd_sync)) return;
+	if (!x || !h || (!x.vibe_take_host_launch && !x.vibe_take_hwnd_sync)) return;
 	if (lastHostLaunchPollMs !== 0 && now - lastHostLaunchPollMs < HOST_LAUNCH_POLL_MS) return;
 	lastHostLaunchPollMs = now;
 	if (!hostLaunchBufPtr) {
@@ -489,16 +488,6 @@ function pollHostLaunches(now = performance.now()): void {
 			const appId = str(hostLaunchBufPtr, n).trim();
 			if (appId) {
 				post({ type: 'hostLaunchApp', appId });
-			}
-		}
-	}
-	if (x.vibe_take_coexec_app) {
-		for (let i = 0; i < 8; i++) {
-			const n = x.vibe_take_coexec_app(h, hostLaunchBufPtr, HOST_LAUNCH_BUF_LEN) >>> 0;
-			if (n === 0) break;
-			const appId = str(hostLaunchBufPtr, n).trim();
-			if (appId) {
-				post({ type: 'coExecApp', appId });
 			}
 		}
 	}

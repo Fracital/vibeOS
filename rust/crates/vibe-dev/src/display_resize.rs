@@ -408,6 +408,7 @@ pub struct DisplayResizer {
 	since_wake: u64,
 	phys_scan_attempted: bool,
 	win16_promoted_pitch: bool,
+	win16_ldtr: Option<(u64, u32)>,
 	win16_batch: Option<Win16ResizeBatch>,
 	win16_pending_resize: Option<(u32, u32)>,
 	saved_wallpaper: Option<String>,
@@ -665,6 +666,7 @@ impl DisplayResizer {
 		self.phys_scan_attempted = false;
 		self.saved_wallpaper = None;
 		self.win16_promoted_pitch = false;
+		self.win16_ldtr = None;
 		self.win16_batch = None;
 		self.win16_pending_resize = None;
 	}
@@ -4405,14 +4407,21 @@ impl DisplayResizer {
 	/// (SVGA256.DRV 8bpp) guest and arms a non-blocking Win16 message-loop batch to resize and
 	/// repaint Program Manager and any maximized top-level windows.
 	pub fn request_win31(&mut self, cpu: &Cpu, hw: &mut Hw, width: u32, height: u32) -> bool {
-		if !cpu.sys.protected() || cpu.sys.paging() || !hw.svga.is_enabled() || hw.svga.bpp != 8 {
+		if cpu.sys.paging() || !hw.svga.is_enabled() || hw.svga.bpp != 8 {
 			return false;
 		}
-		let ldtr_base = cpu.sys.ldtr.base;
-		let ldtr_limit = cpu.sys.ldtr.limit;
-		if ldtr_limit < 0x40 {
+		// Win3.1 Standard Mode (DOSX) frequently dips into real mode for BIOS/idle waits
+		// (e.g. cs=F000 HLT). Reuse the last valid LDT descriptor table when available so
+		// consecutive resizes do not drop silently when the host polls during a real-mode window.
+		let (ldtr_base, ldtr_limit) = if cpu.sys.protected() && cpu.sys.ldtr.limit >= 0x40 {
+			let ldtr = (cpu.sys.ldtr.base, cpu.sys.ldtr.limit);
+			self.win16_ldtr = Some(ldtr);
+			ldtr
+		} else if let Some(cached) = self.win16_ldtr {
+			cached
+		} else {
 			return false;
-		}
+		};
 		let new_w = ((width + 4) / 8 * 8).clamp(640, 2048) as u16;
 		let new_h = ((height + 1) / 2 * 2).clamp(480, 1600) as u16;
 		let old_w = hw.svga.xres as u16;
@@ -4421,9 +4430,16 @@ impl DisplayResizer {
 			return true;
 		}
 		// Never clobber an in-flight Win16 call stack; remember the latest size and apply on return.
-		if self.win16_batch.as_ref().is_some_and(|b| b.saved.is_some()) {
-			self.win16_pending_resize = Some((width, height));
-			return true;
+		// If the in-flight batch already timed out (aborted), report false rather than queuing a
+		// pending resize that on_win16_ret_trap will discard.
+		if let Some(b) = self.win16_batch.as_ref() {
+			if b.saved.is_some() {
+				if b.aborted {
+					return false;
+				}
+				self.win16_pending_resize = Some((width, height));
+				return true;
+			}
 		}
 		self.disarm_win16(hw);
 		self.win16_batch = None;
@@ -5803,5 +5819,187 @@ mod tests {
 		m.cpu.gpr[RAX] = 0; // FALSE
 		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
 		assert!(resizer.in_flight.is_none());
+	}
+
+	#[test]
+	fn win31_consecutive_resizes_update_all_tables() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+
+		// Enable Bochs VBE 1024x768x8.
+		let vbe_write = |hw: &mut Hw, idx: u16, val: u16| {
+			hw.svga.io_write(0x01CE, 2, idx as u32);
+			hw.svga.io_write(0x01CF, 2, val as u32);
+		};
+		vbe_write(&mut m.board.hw, 0x04, 0x00);
+		vbe_write(&mut m.board.hw, 0x01, 1024);
+		vbe_write(&mut m.board.hw, 0x02, 768);
+		vbe_write(&mut m.board.hw, 0x03, 8);
+		vbe_write(&mut m.board.hw, 0x06, 1024);
+		vbe_write(&mut m.board.hw, 0x04, 0x41);
+
+		let ldtr_base = 0x0002_0000u64;
+		let ldtr_limit = 0x01FFu32;
+		let write_desc = |ram: &mut Ram, idx: u16, base: u32, limit: u32, is_code: bool| {
+			let mut desc = [0u8; 8];
+			desc[0..2].copy_from_slice(&(limit as u16).to_le_bytes());
+			desc[2..4].copy_from_slice(&(base as u16).to_le_bytes());
+			desc[4] = ((base >> 16) & 0xFF) as u8;
+			desc[5] = if is_code { 0x9A } else { 0x92 };
+			desc[6] = ((limit >> 16) & 0x0F) as u8;
+			desc[7] = ((base >> 24) & 0xFF) as u8;
+			assert!(ram.write_phys(ldtr_base + (idx as u64) * 8, &desc));
+			(idx << 3) | 7
+		};
+		let write_ne_module = |ram: &mut Ram, base: u32, name: &[u8], auto_ds: u16, seg_sels: &[u16]| {
+			let seg_tab = 0x40u16;
+			let res_off = seg_tab + (seg_sels.len() as u16) * 10;
+			assert!(ram.write_phys(base as u64, &0x454Eu16.to_le_bytes()));
+			assert!(ram.write_phys(base as u64 + 0x0E, &auto_ds.to_le_bytes()));
+			assert!(ram.write_phys(base as u64 + 0x1C, &(seg_sels.len() as u16).to_le_bytes()));
+			assert!(ram.write_phys(base as u64 + 0x22, &seg_tab.to_le_bytes()));
+			assert!(ram.write_phys(base as u64 + 0x26, &res_off.to_le_bytes()));
+			for (i, &sel) in seg_sels.iter().enumerate() {
+				assert!(ram.write_phys(base as u64 + seg_tab as u64 + (i as u64) * 10 + 8, &sel.to_le_bytes()));
+			}
+			assert!(ram.write_phys(base as u64 + res_off as u64, &[name.len() as u8]));
+			assert!(ram.write_phys(base as u64 + res_off as u64 + 1, name));
+		};
+
+		let ram = &mut m.board.hw.ram;
+		// DISPLAY segments (17 entries; segs 0, 1, 4, 10, and auto_ds=17).
+		let disp1_base = 0x0010_0000u32;
+		let disp2_base = 0x0010_4000u32;
+		let disp5_base = 0x0010_6000u32;
+		let disp_bank_base = 0x0010_7000u32;
+		let disp_ds_base = 0x0010_8000u32;
+		let sel_disp1 = write_desc(ram, 1, disp1_base, 0x3000, true);
+		let sel_disp2 = write_desc(ram, 2, disp2_base, 0x1200, true);
+		let sel_disp5 = write_desc(ram, 3, disp5_base, 0x0300, true);
+		let sel_disp_bank = write_desc(ram, 4, disp_bank_base, 0x0020, true);
+		let sel_disp_ds = write_desc(ram, 5, disp_ds_base, 0x0200, false);
+		let mut disp_segs = [0u16; 17];
+		disp_segs[0] = sel_disp1;
+		disp_segs[1] = sel_disp2;
+		disp_segs[4] = sel_disp5;
+		disp_segs[10] = sel_disp_bank;
+		disp_segs[16] = sel_disp_ds;
+		let disp_mod_base = 0x0011_0000u32;
+		let _ = write_desc(ram, 6, disp_mod_base, 0x0200, false);
+		write_ne_module(ram, disp_mod_base, b"DISPLAY", 17, &disp_segs);
+
+		// SVGA256.DRV instruction signatures and initial 0x0400 scanline pitch.
+		assert!(ram.write_phys(disp1_base as u64 + 0x1A80, &[0x3D]));
+		assert!(ram.write_phys(disp1_base as u64 + 0x2903, &[0xBA]));
+		assert!(ram.write_phys(disp1_base as u64 + 0x2904, &0x0400u16.to_le_bytes()));
+		assert!(ram.write_phys(disp_bank_base as u64 + 0x0D, &[0x80, 0xFA, 0x3F]));
+
+		// GDI module with auto_ds=1.
+		let gdi_ds_base = 0x0012_0000u32;
+		let sel_gdi_ds = write_desc(ram, 7, gdi_ds_base, 0x0200, false);
+		assert!(ram.write_phys(gdi_ds_base as u64 + 0x10, &1024u16.to_le_bytes()));
+		assert!(ram.write_phys(gdi_ds_base as u64 + 0x12, &768u16.to_le_bytes()));
+		let gdi_mod_base = 0x0012_1000u32;
+		let _ = write_desc(ram, 8, gdi_mod_base, 0x0200, false);
+		write_ne_module(ram, gdi_mod_base, b"GDI", 1, &[sel_gdi_ds]);
+
+		// USER module with auto_ds=2 (USER:SEG44 + USER DGROUP).
+		let user44_base = 0x0013_0000u32;
+		let user_ds_base = 0x0013_1000u32;
+		let sel_user44 = write_desc(ram, 9, user44_base, 0x0200, false);
+		let sel_user_ds = write_desc(ram, 10, user_ds_base, 0x0800, false);
+		assert!(ram.write_phys(user44_base as u64 + 0x20, &1024u16.to_le_bytes()));
+		assert!(ram.write_phys(user44_base as u64 + 0x22, &768u16.to_le_bytes()));
+		// rgwSysMet at offset 0x40.
+		let sm = user_ds_base as u64 + 0x40;
+		assert!(ram.write_phys(sm, &1024u16.to_le_bytes()));
+		assert!(ram.write_phys(sm + 2, &768u16.to_le_bytes()));
+		assert!(ram.write_phys(sm + 4, &16u16.to_le_bytes()));
+		assert!(ram.write_phys(sm + 6, &16u16.to_le_bytes()));
+		assert!(ram.write_phys(sm + 8, &20u16.to_le_bytes()));
+		assert!(ram.write_phys(sm + 10, &1u16.to_le_bytes()));
+		// Desktop WND at offset 0x500.
+		let desk = user_ds_base as u64 + 0x500;
+		assert!(ram.write_phys(desk + 2, &0x0600u16.to_le_bytes())); // child hwnd
+		assert!(ram.write_phys(desk + 0x0C, &1024u16.to_le_bytes()));
+		assert!(ram.write_phys(desk + 0x0E, &768u16.to_le_bytes()));
+		assert!(ram.write_phys(desk + 0x14, &1024u16.to_le_bytes()));
+		assert!(ram.write_phys(desk + 0x16, &768u16.to_le_bytes()));
+		let user_mod_base = 0x0013_3000u32;
+		let _ = write_desc(ram, 11, user_mod_base, 0x0200, false);
+		write_ne_module(ram, user_mod_base, b"USER", 2, &[sel_user44, sel_user_ds]);
+
+		// Screen PDEVICE (bmType=0x024F).
+		let pdev_base = 0x0014_0000u32;
+		let _ = write_desc(ram, 12, pdev_base, 0x0040, false);
+		assert!(ram.write_phys(pdev_base as u64, &0x024Fu16.to_le_bytes()));
+		assert!(ram.write_phys(pdev_base as u64 + 2, &1024u16.to_le_bytes()));
+		assert!(ram.write_phys(pdev_base as u64 + 4, &768u16.to_le_bytes()));
+
+		// 16-bit protected mode without paging.
+		m.cpu.sys.cr0 = 0x0000_0001;
+		m.cpu.sys.ldtr.base = ldtr_base;
+		m.cpu.sys.ldtr.limit = ldtr_limit;
+
+		let mut resizer = DisplayResizer::default();
+		// First resize: 1024x768 -> 1280x696.
+		assert!(resizer.request_win31(&m.cpu, &mut m.board.hw, 1280, 696));
+		assert_eq!((m.board.hw.svga.xres, m.board.hw.svga.yres), (1280, 696));
+		assert_eq!(m.board.hw.svga.virt_width, WIN31_PITCH_BYTES as u32);
+		assert_eq!(read_phys_u16(&m.board.hw.ram, sm), Some(1280));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, sm + 2), Some(696));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, desk + 0x0C), Some(1280));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, desk + 0x0E), Some(696));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, pdev_base as u64 + 2), Some(1280));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, pdev_base as u64 + 4), Some(696));
+
+		// Second consecutive resize: 1280x696 -> 1600x900 (also while CPU momentarily dips to real mode).
+		m.cpu.sys.cr0 = 0;
+		assert!(resizer.request_win31(&m.cpu, &mut m.board.hw, 1600, 900));
+		assert_eq!((m.board.hw.svga.xres, m.board.hw.svga.yres), (1600, 900));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, sm), Some(1600));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, sm + 2), Some(900));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, desk + 0x0C), Some(1600));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, desk + 0x0E), Some(900));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, pdev_base as u64 + 2), Some(1600));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, pdev_base as u64 + 4), Some(900));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, gdi_ds_base as u64 + 0x10), Some(1600));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, gdi_ds_base as u64 + 0x12), Some(900));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, user44_base as u64 + 0x20), Some(1600));
+		assert_eq!(read_phys_u16(&m.board.hw.ram, user44_base as u64 + 0x22), Some(900));
+
+		// Aborted in-flight Win16 batch must return false rather than queuing a dropped pending resize.
+		resizer.win16_batch = Some(Win16ResizeBatch {
+			hooks: Vec::new(),
+			ret_sel: 0,
+			ret_off: 0,
+			ret_phys: [0; 3],
+			ret_orig: [0; 3],
+			ret_armed: false,
+			calls: Vec::new(),
+			saved: Some(Win16SavedState {
+				gpr: [0; 16],
+				rip: 0,
+				rflags: 0,
+				cs: 0,
+				ds: 0,
+				es: 0,
+				ss: 0,
+				expected_ret_sp: 0,
+			}),
+			in_flight_instrs: IN_FLIGHT_TIMEOUT_INSTRS,
+			polls: 0,
+			aborted: true,
+		});
+		assert!(!resizer.request_win31(&m.cpu, &mut m.board.hw, 1280, 720));
+		assert!(resizer.win16_pending_resize.is_none());
 	}
 }

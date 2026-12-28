@@ -35,7 +35,6 @@ export interface VmSessionCallbacks {
 	onSerialChar?: (port: number, byte: number) => void;
 	onFocusRequest?: () => void;
 	onHostLaunchApp?: (appId: string) => void;
-	onCoExecApp?: (appId: string) => void;
 	onHwndSync?: (ev: GuestHwndSyncEvent) => void;
 	onStopped?: () => void;
 	onKilled?: () => void;

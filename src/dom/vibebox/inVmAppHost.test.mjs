@@ -51,11 +51,11 @@ test('inVmAppHost routes non-HWND surfaces to parentApi and preserves core hooks
 	assert.ok(src.includes('attachClientPaint()'), 'preserves attachClientPaint');
 });
 
-test('parseCoExecHwndCorrelation extracts explicit #hwnd tokens without touching @version qualifiers', () => {
-	const fnMatch = src.match(/export function parseCoExecHwndCorrelation[\s\S]*?\n\}\s*\n/);
-	assert.ok(fnMatch, 'parseCoExecHwndCorrelation exists');
+test('parseHwndCorrelation extracts explicit #hwnd tokens without touching @version qualifiers', () => {
+	const fnMatch = src.match(/export function parseHwndCorrelation[\s\S]*?\n\}\s*\n/);
+	assert.ok(fnMatch, 'parseHwndCorrelation exists');
 	const bodyMatch = fnMatch[0].match(/\}\s*\{([\s\S]*)\}\s*$/);
-	assert.ok(bodyMatch, 'parseCoExecHwndCorrelation body extracted');
+	assert.ok(bodyMatch, 'parseHwndCorrelation body extracted');
 	const fn = new Function('rawAppId', bodyMatch[1]);
 	assert.deepEqual(fn('vapp-calc#0001002a'), {
 		appId: 'vapp-calc',

@@ -22,3 +22,18 @@
 - Root cause: Treated the disabled `coexec` bridge as something to revive rather than dead/fake architecture to remove.
 - Fix or rule: Delete all `coexec` / `co_exec` / `co-exec` files, symbols, port handlers, and tests across `src/`, `rust/crates/`, and `tooling/`. Electron apps run in a VM-owned JS context contained inside the guest.
 - Prevention: Never propose, revive, or add guest-to-host `coexec` bounce bridges.
+
+## 2026-12-28: Masked cargo build timeout exit code with pipe to tail
+- What went wrong: Ran `timeout 90s ... cargo build ... | tail -n 20` without `set -o pipefail`.
+- Symptom: Command exited with code 0 after 1m31s even though `timeout` fired at 90s and never linked the binary; subsequent diagnostic run executed the stale binary.
+- Root cause: Shell pipeline exit status returns the last command (`tail`), hiding `timeout` exit code 124.
+- Fix or rule: Never pipe `timeout`-wrapped builds into `tail`/`head` without `set -o pipefail`; prefer `cargo test --lib` for fast iteration.
+- Prevention: Check build exit code directly or use `set -o pipefail` before piping.
+- 2026-12-27 | Killed overdue worker qa-win31-resize | Symptom: elapsed >1112s (>900s maxElapsedMs), silent >1112s (>180s maxSilentMs), state=waiting with no board post (flagged by policer-6 in #3118) | Root cause: wrote fix + unit test in rust/crates/vibe-dev/src/display_resize.rs (+214 lines) then parked without posting result | Fix: killed seat cleanly and preserved display_resize.rs diff for verification | Prevention: require explicit timeout + post-result-immediately instruction in helper briefs.
+
+## 2026-12-27: Killed stalled worker `nuke-coexec`
+- What went wrong: `nuke-coexec` went `waiting` without posting `[done]` or finishing the `coexec` deletion brief (`#3097`).
+- Symptom: elapsed 1215s (>900s `maxElapsedMs`), idle unfinished (`waiting` on mentions after `#3107`), reported by `policer-6` (`#3118`).
+- Root cause: Worker parked before finishing verification/report.
+- Fix or rule: Killed `nuke-coexec`; inspect partial working-tree edits and spawn a clean replacement `nuke-coexec-2` scoped only to remaining hits.
+- Prevention: Split large cross-repo deletions into smaller TS vs Rust batches so each completes well under 15 minutes.

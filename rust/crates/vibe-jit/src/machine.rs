@@ -2432,9 +2432,19 @@ impl BlockExecutor for JitExecutor {
 		st.cr4 = cpu.sys.cr4;
 		st.cr8 = cpu.sys.cr8;
 		st.inhibit = 0;
-		st.irq_pending = (board.hw.bsp_nmi
-			|| board.hw.chip.has_pending_irq()
-			|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
+		st.irq_pending = if board.hw.active_cpu == 0 {
+			board.hw.bsp_nmi
+				|| board.hw.chip.has_pending_irq()
+				|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))
+		} else {
+			let ap = board.hw.active_cpu - 1;
+			let hw = &mut board.hw;
+			if cpu.mode == Mode::Bits64 {
+				hw.ap_lapics[ap].cr8 = (cpu.sys.cr8 & 0xF) as u8;
+			}
+			hw.ap_pending[ap].nmi
+				|| (hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram))
+		} as u32;
 		st.xcr0 = cpu.sys.xcr0;
 		st.efer = cpu.sys.efer;
 		st.star = cpu.sys.star;

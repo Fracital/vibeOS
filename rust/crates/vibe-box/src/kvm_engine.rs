@@ -2247,7 +2247,7 @@ impl KvmEngine {
 							}
 						}
 					}
-					if self.m.board.hw.has_pending_coexec_apps() || self.m.board.hw.has_pending_hwnd_sync() {
+					if self.m.board.hw.has_pending_hwnd_sync() {
 						break;
 					}
 					if !already_serviced {
@@ -3259,10 +3259,6 @@ impl Engine for KvmEngine {
 	fn is_guest_cursor_suppressed(&self) -> bool {
 		self.m.is_guest_cursor_suppressed()
 			|| (!self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode())
-	}
-
-	fn take_coexec_apps(&mut self) -> Vec<String> {
-		self.m.take_coexec_apps()
 	}
 
 	fn take_hwnd_syncs(&mut self) -> Vec<vibe_dev::machine::GuestHwndSyncEvent> {

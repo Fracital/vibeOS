@@ -3,7 +3,7 @@
  *
  * Hosts an authentic in-guest Internet Explorer / MSHTML ActiveX control inside
  * a native Win32 HWND using ole32.dll + shdocvw.dll + mshtml.dll.
- * Zero port 0x51B co-exec, zero CPUID traps, zero stub dialogs.
+ * Zero CPUID traps, zero stub dialogs.
  *
  * By default, loads "index.html" from the same directory as this executable.
  * Optional command-line arguments:

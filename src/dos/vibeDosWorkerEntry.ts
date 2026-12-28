@@ -603,7 +603,6 @@ export type VibeDosWorkerHostMessage =
 export type VibeDosWorkerOutMessage =
 	| { type: 'booted'; isShared: boolean; width: number; height: number; mode: number }
 	| { type: 'host-launch-app'; appId: string }
-	| { type: 'co-exec-app'; appId: string }
 	| { type: 'mic-demand'; active: boolean }
 	| { type: 'audio-pcm'; pcm: ArrayBuffer; sampleRate: number }
 	| { type: 'net-stats'; net: WispNetStats }
@@ -1624,9 +1623,6 @@ export class VibeDosDedicatedWorker {
 			});
 			machine.onHostLaunchApp = (appId) => {
 				this.post({ type: 'host-launch-app', appId });
-			};
-			machine.onCoExecApp = (appId) => {
-				this.post({ type: 'co-exec-app', appId });
 			};
 			this.lastMicStepMs = 0;
 			this.lastAudioStepMs = 0;

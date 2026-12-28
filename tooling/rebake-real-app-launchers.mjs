@@ -43,7 +43,6 @@ const WIN32_LAUNCHER_TMP_DIR = '/home/dev/.cache/vibebox/snapshots/ephemeral/win
 const WIN32_LAUNCHER_MAX_SIZE = 3584;
 
 // Compact resident Win32 GUI launcher:
-// - Emits appId over co-exec port 0x051B (FS:[0] SEH-guarded for Ring-3 NT safety)
 // - Registers a real WS_OVERLAPPEDWINDOW so Windows draws the border/titlebar/menu
 // - Emits 16-byte LE HWND_SYNC (0x051C, opcode=1) from GetClientRect + ClientToScreen
 //   on WM_MOVE, WM_SIZE, WM_SHOWWINDOW, and WM_ACTIVATE
@@ -106,13 +105,6 @@ static __attribute__((noinline)) void out_bytes_seh(unsigned short port, const u
 		: [regp] "r"(&reg), "d"(port)
 		: "eax", "cc", "memory"
 	);
-}
-
-static __attribute__((noinline)) void emit_coexec_port(const char *app_id) {
-	unsigned int n = 0;
-	while (n < 123 && app_id[n]) n++;
-	if (!n) return;
-	out_bytes_seh(0x051B, (const unsigned char *)app_id, n + 1);
 }
 
 static __attribute__((noinline)) void emit_hwnd_pkt(unsigned char opcode, unsigned char flags, HWND hwnd, short x, short y, unsigned short w, unsigned short h) {
@@ -201,12 +193,12 @@ void __stdcall vibeapp_entry(void) {
 	wc.style = CS_HREDRAW | CS_VREDRAW;
 	wc.lpfnWndProc = vibe_wnd_proc;
 	wc.hInstance = hinst;
-	wc.lpszClassName = "VibeW32CoExec";
+	wc.lpszClassName = "VibeW32App";
 	RegisterClassA(&wc);
 
 	HWND hwnd = CreateWindowExA(
 		0,
-		"VibeW32CoExec",
+		"VibeW32App",
 		app_id[0] ? app_id : "vibeOS",
 		WS_OVERLAPPEDWINDOW,
 		CW_USEDEFAULT,
@@ -219,18 +211,6 @@ void __stdcall vibeapp_entry(void) {
 		NULL
 	);
 	if (!hwnd) ExitProcess(1);
-
-	// Emit app_id#<8-hex-hwnd> over 0x051B so host correlates DOM <-> real HWND without LIFO guesswork.
-	if (i > 0 && i < 112) {
-		unsigned hval = (unsigned)(uintptr_t)hwnd;
-		static const char HEX[] = "0123456789abcdef";
-		app_id[i++] = '#';
-		for (int s = 28; s >= 0; s -= 4) {
-			app_id[i++] = HEX[(hval >> s) & 0xFU];
-		}
-		app_id[i] = '\\0';
-	}
-	emit_coexec_port(app_id);
 
 	ShowWindow(hwnd, SW_SHOWNORMAL);
 	UpdateWindow(hwnd);
@@ -343,7 +323,7 @@ function compileWin32HwndLauncherBase() {
 	}
 }
 
-export function buildWin32HwndCoExecExe(appId = '') {
+export function buildWin32HwndExe(appId = '') {
 	const id = String(appId || '').trim();
 	if (id.length > 122) {
 		throw new Error(`Invalid appId for Win32 HWND launcher (max 122 chars): ${JSON.stringify(appId)}`);
@@ -362,7 +342,7 @@ export function buildWin32HwndCoExecExe(appId = '') {
 let cachedVibeCfgOff = -1;
 function getVibeCfgOff() {
 	if (cachedVibeCfgOff === -1) {
-		cachedVibeCfgOff = buildWin32HwndCoExecExe('').indexOf(VIBE_CFG_MAGIC_FULL);
+		cachedVibeCfgOff = buildWin32HwndExe('').indexOf(VIBE_CFG_MAGIC_FULL);
 	}
 	return cachedVibeCfgOff;
 }
@@ -573,7 +553,7 @@ function patchPrecedingLfn(buf, entryOff, oldExt, newExt) {
 function buildLauncherBytes(appId, cfg, snap) {
 	if (cfg.mode === 'com') return buildDosComLauncher(appId);
 	if (cfg.mode === 'win16') return buildWin16AppForId(appId, snap);
-	return buildWin32HwndCoExecExe(appId);
+	return buildWin32HwndExe(appId);
 }
 
 function isPe32Header(sec) {

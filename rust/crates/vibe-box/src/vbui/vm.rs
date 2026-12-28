@@ -733,11 +733,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 				}
 				Err(err) => return fail(err),
 			}
-			// Always drain port 0x51B co-exec queue so guest launchers never wedge the slice loop.
-			for app_id in e.take_coexec_apps() {
-				post(&app, &vm, "coexec", &format!("\"appId\":{}", json::quote(&app_id)));
-			}
-			// Always drain port 0x51C guest HWND sync queue alongside co-exec launches.
+			// Always drain port 0x51C guest HWND sync queue.
 			for ev in e.take_hwnd_syncs() {
 				post(
 					&app,

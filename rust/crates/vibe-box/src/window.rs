@@ -451,9 +451,6 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 					return;
 				}
 			}
-			for app_id in e.take_coexec_apps() {
-				eprintln!("[vibebox] coexec: {app_id}");
-			}
 		}
 		let r = Instant::now();
 		let (w, h) = e.render(&mut px);

@@ -114,8 +114,6 @@ export type RustWorkerEvent =
 	| { type: 'audioPcm'; pcm: ArrayBuffer; sampleRate: number }
 	// guest requested launching a host vibeOS app via port 0x51A or CPUID 0x40000099
 	| { type: 'hostLaunchApp'; appId: string }
-	// Win16 NE co-exec bridge requested launching a native/web app overlay inside the VM viewport via port 0x51B
-	| { type: 'coExecApp'; appId: string }
 	// real guest Win16/Win32 HWND client-rect sync or destroy emitted via port 0x51C
 	| { type: 'hwndSync'; event: GuestHwndSyncEvent }
 	// worker-side WispNetworkStack HTTP/HTTPS proxy request forwarded to host stompFetch

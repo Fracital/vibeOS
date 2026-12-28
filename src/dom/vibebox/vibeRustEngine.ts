@@ -940,9 +940,6 @@ export class VibeRustSession implements VmSession {
 			case 'hostLaunchApp':
 				// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
 				break;
-			case 'coExecApp':
-				this.callbacks.onCoExecApp?.(ev.appId);
-				break;
 			case 'hwndSync':
 				this.callbacks.onHwndSync?.(ev.event);
 				break;

@@ -1,9 +1,7 @@
 /*
  * Real vibeOS In-Guest Win32 Application Launcher (vibeapp.exe).
  *
- * Launches authentic in-guest Windows OS binaries when present on disk, and
- * emits the canonical appId over co-exec port 0x51B (SEH-guarded for Ring-3)
- * when no authentic in-guest binary exists.
+ * Launches authentic in-guest Windows OS binaries when present on disk.
  *
  * Zero CPUID 0x40000099 traps, zero port 0x51A writes, zero MessageBoxA dialogs,
  * and zero impersonating fallbacks.
@@ -47,49 +45,6 @@ static NOINLINE char *append_str(char *dst, const char *src) {
     while (*src) *dst++ = *src++;
     *dst = '\0';
     return dst;
-}
-
-static EXCEPTION_DISPOSITION __cdecl coexec_seh(
-    EXCEPTION_RECORD *rec,
-    void *frame,
-    CONTEXT *ctx,
-    void *disp
-) {
-    (void)rec;
-    (void)disp;
-    ctx->Eip = ((DWORD *)frame)[2];
-    return ExceptionContinueExecution;
-}
-
-static NOINLINE void emit_coexec_port(const char *app_id) {
-    if (!app_id || !*app_id) return;
-    volatile struct {
-        DWORD next;
-        DWORD handler;
-        DWORD recover_eip;
-    } reg;
-    reg.handler = (DWORD)(void *)coexec_seh;
-    DWORD saved_next = 0;
-    /* Wrap OUT 0x51B in an FS:[0] SEH frame so Ring-3 NT never raises a crash dialog on IOPB deny. */
-    __asm__ __volatile__(
-        "movl $2f, %[rec]\n\t"
-        "movl %%fs:0, %[tmp]\n\t"
-        "movl %[tmp], %[nxt]\n\t"
-        "movl %[regp], %%fs:0\n\t"
-        "cld\n\t"
-        "movl %[ptr], %%esi\n\t"
-        "movw $0x051B, %%dx\n\t"
-        "1:\n\t"
-        "lodsb\n\t"
-        "outb %%al, %%dx\n\t"
-        "testb %%al, %%al\n\t"
-        "jnz 1b\n\t"
-        "2:\n\t"
-        "movl %[tmp], %%fs:0\n\t"
-        : [tmp] "=&r"(saved_next), [nxt] "=m"(reg.next), [rec] "=m"(reg.recover_eip)
-        : [regp] "r"(&reg), [ptr] "r"(app_id)
-        : "eax", "edx", "esi", "cc", "memory"
-    );
 }
 
 /*
@@ -258,6 +213,7 @@ void __stdcall vibeapp_entry(void) {
         if (has_ci(arg, ndl) && exec_kind(kind, *rel ? rel : ndl, self)) ExitProcess(0);
     }
 
-    emit_coexec_port(cfg_len > 0 ? cfg_id : arg);
+    (void)cfg_len;
+    (void)cfg_id;
     ExitProcess(0);
 }

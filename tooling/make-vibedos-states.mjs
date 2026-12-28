@@ -6,7 +6,7 @@
 //   node --experimental-transform-types tooling/make-vibedos-states.mjs --os all
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -670,6 +670,63 @@ class CachedRemoteBlockDevice {
 	}
 }
 
+class FileIdeBlockDevice {
+	constructor(filePath, drive = 0x80) {
+		this.filePath = filePath;
+		this.drive = drive;
+		this.readOnly = false;
+		this.fd = openSync(filePath, 'r');
+		this.sizeBytes = fstatSync(this.fd).size;
+		this.cowOverlay = new Map();
+	}
+
+	readSectors(lba, count) {
+		const out = new Uint8Array(count * IDE_SECTOR_SIZE);
+		if (count <= 0 || lba < 0) return out;
+		const byteOff = lba * IDE_SECTOR_SIZE;
+		if (byteOff < this.sizeBytes) {
+			const toRead = Math.min(out.byteLength, this.sizeBytes - byteOff);
+			readSync(this.fd, out, 0, toRead, byteOff);
+		}
+		if (this.cowOverlay.size > 0) {
+			for (let i = 0; i < count; i++) {
+				const cow = this.cowOverlay.get(lba + i);
+				if (cow !== undefined) {
+					out.set(cow, i * IDE_SECTOR_SIZE);
+				}
+			}
+		}
+		return out;
+	}
+
+	writeSectors(lba, src) {
+		const count = Math.floor(src.byteLength / IDE_SECTOR_SIZE);
+		for (let i = 0; i < count; i++) {
+			this.cowOverlay.set(
+				lba + i,
+				src.slice(i * IDE_SECTOR_SIZE, (i + 1) * IDE_SECTOR_SIZE),
+			);
+		}
+	}
+
+	clearDirtySectors() {
+		this.cowOverlay.clear();
+	}
+
+	exportDirtySectors() {
+		return Array.from(this.cowOverlay.entries())
+			.sort((a, b) => a[0] - b[0])
+			.map(([lba, data]) => ({ lba, data: new Uint8Array(data) }));
+	}
+
+	importDirtySectors(sectors) {
+		this.cowOverlay.clear();
+		for (const entry of sectors) {
+			this.cowOverlay.set(entry.lba, new Uint8Array(entry.data));
+		}
+	}
+}
+
 function applyFatRootPatches(disk, patches) {
 	if (!patches || patches.length === 0) return;
 	const mbr = disk.readSectors(0, 1);
@@ -720,9 +777,15 @@ function applyFatRootPatches(disk, patches) {
 	}
 }
 
-function createDiskSource(osKey, preset, cacheDir) {
+function createDiskSource(osKey, preset, cacheDir, localImage = null) {
 	let disk;
-	if (preset.kind === 'local') {
+	if (localImage) {
+		const fullPath = resolve(localImage);
+		if (!existsSync(fullPath)) {
+			throw new Error(`Missing --local-image disk image: ${fullPath}`);
+		}
+		disk = new FileIdeBlockDevice(fullPath, preset.drive);
+	} else if (preset.kind === 'local') {
 		const fullPath = resolve(REPO_ROOT, preset.localPath);
 		if (!existsSync(fullPath)) {
 			throw new Error(`Missing local disk image: ${fullPath}`);
@@ -853,7 +916,7 @@ function generateOsSnapshot(osKey, opts) {
 	console.log(`\n=== [${osKey}] ${preset.label} (RAM ${preset.memoryMb} MiB, max ${maxInsns.toLocaleString()} insns) ===`);
 	const tStart = performance.now();
 
-	const disk = createDiskSource(osKey, preset, opts.cacheDir);
+	const disk = createDiskSource(osKey, preset, opts.cacheDir, opts.localImage);
 	const vm = new VibeDosMachine({
 		memoryMb: preset.memoryMb,
 		cpuCount: preset.cpuCount ?? 2,
@@ -1062,7 +1125,7 @@ function generateOsSnapshot(osKey, opts) {
 	// Round-trip verification
 	if (!opts.skipVerify) {
 		const tRestore = performance.now();
-		const disk2 = createDiskSource(osKey, preset, opts.cacheDir);
+		const disk2 = createDiskSource(osKey, preset, opts.cacheDir, opts.localImage);
 		const vm2 = new VibeDosMachine({
 			memoryMb: preset.memoryMb,
 			cpuCount: preset.cpuCount ?? 2,
@@ -1126,6 +1189,7 @@ function parseArgs(argv) {
 		os: 'win101',
 		cacheDir: '/tmp/vibedos-cache',
 		outDir: 'public/vibedos-states',
+		localImage: null,
 		previewDir: null,
 		resume: null,
 		saveCkptAt: null,
@@ -1145,6 +1209,8 @@ function parseArgs(argv) {
 			opts.os = argv[++i] || opts.os;
 		} else if (arg === '--cache-dir') {
 			opts.cacheDir = argv[++i] || opts.cacheDir;
+		} else if (arg === '--local-image') {
+			opts.localImage = argv[++i] || null;
 		} else if (arg === '--out-dir') {
 			opts.outDir = argv[++i] || opts.outDir;
 		} else if (arg === '--preview-dir') {
@@ -1184,6 +1250,7 @@ if (opts.help) {
 		`Usage: node --experimental-transform-types tooling/make-vibedos-states.mjs [options]\n` +
 		`  --os <win101|win31|win95|win98|winme|winnt4|win2k|winxp|all>\n` +
 		`  --cache-dir <dir>    (default: /tmp/vibedos-cache)\n` +
+		`  --local-image <file> (boot from a local raw disk image via COW file reader instead of remote URL)\n` +
 		`  --out-dir <dir>      (default: public/vibedos-states)\n` +
 		`  --max-insns <N>      (override instruction limit, e.g. 50m)\n` +
 		`  --memory-mb <N>      (override guest RAM; 4096 clamps to 3584)\n` +

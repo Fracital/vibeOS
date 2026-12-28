@@ -102,7 +102,7 @@ const LOCKSTEP_FALLBACKS = {
 const SC_KEY_A = 0x1e;
 
 // ---------------------------------------------------------------------------
-// Bundle Resolution (mirrors src/dom/vibebox/vibeExeCoExecutor.ts)
+// Bundle Resolution
 // ---------------------------------------------------------------------------
 
 function normalizeEditionSlug(ed) {

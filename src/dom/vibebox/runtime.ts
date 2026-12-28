@@ -6652,10 +6652,6 @@ export function launchVmRuntime(
 							if (closed) return;
 							inVmAppHost.launch(appId);
 						},
-						onCoExecApp: (appId) => {
-							if (closed) return;
-							inVmAppHost.launch(appId);
-						},
 						onHwndSync: (ev: GuestHwndSyncEvent) => {
 							if (closed) return;
 							inVmAppHost.syncGuestHwnd(ev);

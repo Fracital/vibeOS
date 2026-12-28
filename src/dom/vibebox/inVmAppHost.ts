@@ -141,7 +141,7 @@ function stopGuestEventBleed(el: HTMLElement): void {
 	}
 }
 
-export function parseCoExecHwndCorrelation(rawAppId: string): {
+export function parseHwndCorrelation(rawAppId: string): {
 	readonly appId: string;
 	readonly expectedHwnd: number | null;
 } {
@@ -680,7 +680,7 @@ export function createInVmAppHost(
 	});
 
 	const launchAsync = async (rawAppId: string): Promise<void> => {
-		const { appId: trimmed, expectedHwnd } = parseCoExecHwndCorrelation(rawAppId);
+		const { appId: trimmed, expectedHwnd } = parseHwndCorrelation(rawAppId);
 		if (!trimmed || disposed) return;
 		const normalizedKey = trimmed.toLowerCase();
 		const existingId = appKeyToWindowId.get(normalizedKey);

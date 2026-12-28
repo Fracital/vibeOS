@@ -118,10 +118,6 @@ pub trait Engine {
 	fn is_guest_cursor_suppressed(&self) -> bool {
 		true
 	}
-	/// Drains co-exec app IDs queued by guest launchers via port 0x51B so the slice loop never stalls.
-	fn take_coexec_apps(&mut self) -> Vec<String> {
-		Vec::new()
-	}
 	/// Drains real guest HWND lifecycle and client-rect sync packets queued via port 0x51C.
 	fn take_hwnd_syncs(&mut self) -> Vec<vibe_dev::machine::GuestHwndSyncEvent> {
 		Vec::new()
@@ -731,10 +727,6 @@ impl Engine for RustEngine {
 			audio_active: false,
 			guest_modules,
 		}
-	}
-
-	fn take_coexec_apps(&mut self) -> Vec<String> {
-		self.m.take_coexec_apps()
 	}
 
 	fn take_hwnd_syncs(&mut self) -> Vec<vibe_dev::machine::GuestHwndSyncEvent> {

@@ -111,14 +111,6 @@ test('VibeNativeWinSession routes iexplore.exe, claude, antigravity, vscode, and
 		const route = session.resolveAppRoute(app.cmd);
 		assert.equal(route.mode, 'wasm', `expected ${app.cmd} to route to wasm`);
 
-		// Verify co-executor refuses to spawn an x86 worker for this app.
-		session.getExeCoExecutor().handleEvent({ type: 'open', winId: 100 + created.length, exe: app.cmd });
-		assert.equal(
-			session.getExeCoExecutor().getActiveSessions().size,
-			0,
-			`expected 0 x86 emulator spawns for ${app.cmd}`
-		);
-
 		const mounted = session.mountComWebViewForApp(app.cmd);
 		assert.ok(mounted, `expected ${app.cmd} to mount a live ComWebView frame`);
 		assert.equal(mounted.kind, app.expectedKind);
@@ -133,10 +125,8 @@ test('VibeNativeWinSession routes iexplore.exe, claude, antigravity, vscode, and
 	assert.equal(navigated.length, 5);
 	assert.equal(session.getMountedWebViews().length, 5);
 
-	// Non-WebView native WASM app does not mount a WebView and still spawns 0 x86 emulators.
+	// Non-WebView native WASM app does not mount a WebView.
 	assert.equal(session.mountComWebViewForApp('notepad.exe'), null);
-	session.getExeCoExecutor().handleEvent({ type: 'open', winId: 999, exe: 'notepad.exe' });
-	assert.equal(session.getExeCoExecutor().getActiveSessions().size, 0);
 
 	session.closeAllComWebViews();
 	assert.equal(closed.length, 5);

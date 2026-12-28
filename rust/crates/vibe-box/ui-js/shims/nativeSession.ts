@@ -29,7 +29,7 @@ export interface NativeConsumerInfo {
 
 interface VmEvent {
 	vmId: string;
-	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor' | 'cursorBitmap' | 'coexec';
+	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor' | 'cursorBitmap';
 	appId?: string;
 	width?: number;
 	height?: number;
@@ -467,9 +467,6 @@ export class NativeVmSession implements VmSession {
 					const hy = Math.max(0, Math.round(ev.hotY ?? 0));
 					this.applyGuestCursor(`url(${ev.dataUrl}) ${hx} ${hy}, default`);
 				}
-				break;
-			case 'coexec':
-				if (ev.appId) cb.onCoExecApp?.(ev.appId);
 				break;
 			case 'error':
 				cb.onError?.(ev.message ?? 'the machine stopped with an error');

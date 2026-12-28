@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Core Real-EXE Replacement + Native-Port Lockstep Co-Execution engine.
+//! Real-EXE window state and event queue.
 //!
-//! Coordinates two co-executing representations of every Windows application
-//! window across both `vibe-wasm` and `vibe-box`:
+//! Coordinates two representations of every Windows application window across
+//! both `vibe-wasm` and `vibe-box`:
 //!
 //! 1. The real x86 PE `.exe` running from a host `.vab` app bundle (streaming
 //!    its live GDI RGBA framebuffer) or an in-process PE-reassembled
@@ -67,10 +67,10 @@ impl ActiveExeRenderer {
     }
 }
 
-/// Host-bound co-execution lifecycle and input events emitted by `vibe-wasm`
-/// or `vibe-box` to drive the real `.exe` runner in lockstep.
+/// Host-bound window lifecycle and input events emitted by `vibe-wasm`
+/// or `vibe-box`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExeCoExecEvent {
+pub enum ExeWindowEvent {
     /// Launch or attach a real `.exe` window for `win_id`.
     Open {
         win_id: u32,
@@ -100,7 +100,7 @@ pub enum ExeCoExecEvent {
     Close { win_id: u32 },
 }
 
-impl ExeCoExecEvent {
+impl ExeWindowEvent {
     /// Serialize this single event to a compact JSON object string.
     pub fn to_json(&self) -> String {
         let mut out = String::with_capacity(128);
@@ -170,9 +170,9 @@ impl ExeCoExecEvent {
     }
 }
 
-/// Snapshot of co-execution telemetry for a single window.
+/// Snapshot of window telemetry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExeCoExecTelemetry {
+pub struct ExeWindowTelemetry {
     pub mode: ExeReplacementMode,
     pub active_renderer: ActiveExeRenderer,
     pub exe_name: String,
@@ -186,7 +186,7 @@ pub struct ExeCoExecTelemetry {
     pub has_live_exe_surface: bool,
 }
 
-impl ExeCoExecTelemetry {
+impl ExeWindowTelemetry {
     /// Format the telemetry fields as comma-separated JSON object members
     /// (without surrounding `{}`), suitable for embedding in a larger object.
     pub fn to_json_fields(&self) -> String {
@@ -227,9 +227,9 @@ impl ExeCoExecTelemetry {
     }
 }
 
-/// Per-window Real-EXE Replacement + Native-Port Lockstep Co-Execution state.
+/// Per-window Real-EXE state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExeCoExecWindowState {
+pub struct ExeWindowState {
     pub mode: ExeReplacementMode,
     pub exe_name: String,
     pub vab_bundle_id: Option<String>,
@@ -242,7 +242,7 @@ pub struct ExeCoExecWindowState {
     pub has_recomp_instance: bool,
 }
 
-impl Default for ExeCoExecWindowState {
+impl Default for ExeWindowState {
     fn default() -> Self {
         Self {
             mode: ExeReplacementMode::RealExePrimary,
@@ -259,7 +259,7 @@ impl Default for ExeCoExecWindowState {
     }
 }
 
-impl ExeCoExecWindowState {
+impl ExeWindowState {
     /// Create a new window state in default `RealExePrimary` mode and resolve
     /// the corresponding `.vab` bundle key for `exe_name` and `edition_id`.
     pub fn new(exe_name: impl Into<String>, edition_id: u32) -> Self {
@@ -360,10 +360,10 @@ impl ExeCoExecWindowState {
         self.exe_frames_rendered = self.exe_frames_rendered.saturating_add(1);
     }
 
-    /// Build an `ExeCoExecEvent::Open` if this window resolved to a `.vab` bundle.
-    pub fn open_event(&self, win_id: u32, edition: u32, w: u32, h: u32) -> Option<ExeCoExecEvent> {
+    /// Build an `ExeWindowEvent::Open` if this window resolved to a `.vab` bundle.
+    pub fn open_event(&self, win_id: u32, edition: u32, w: u32, h: u32) -> Option<ExeWindowEvent> {
         let bundle_id = self.vab_bundle_id.as_ref()?.clone();
-        Some(ExeCoExecEvent::Open {
+        Some(ExeWindowEvent::Open {
             win_id,
             exe: self.exe_name.clone(),
             bundle_id,
@@ -374,8 +374,8 @@ impl ExeCoExecWindowState {
     }
 
     /// Capture a telemetry summary snapshot for this window.
-    pub fn telemetry(&self) -> ExeCoExecTelemetry {
-        ExeCoExecTelemetry {
+    pub fn telemetry(&self) -> ExeWindowTelemetry {
+        ExeWindowTelemetry {
             mode: self.mode,
             active_renderer: self.active_renderer(),
             exe_name: self.exe_name.clone(),
@@ -390,36 +390,35 @@ impl ExeCoExecWindowState {
         }
     }
 
-    /// Return comma-separated JSON fields describing this window's co-execution
-    /// telemetry (suitable for embedding inside an existing JSON object).
+    /// Return comma-separated JSON fields describing this window's telemetry
+    /// (suitable for embedding inside an existing JSON object).
     pub fn telemetry_json_fields(&self) -> String {
         self.telemetry().to_json_fields()
     }
 
-    /// Return a standalone JSON object describing this window's co-execution
-    /// telemetry.
+    /// Return a standalone JSON object describing this window's telemetry.
     pub fn telemetry_json(&self) -> String {
         self.telemetry().to_json()
     }
 }
 
-/// Bounded ring queue of host-bound [`ExeCoExecEvent`] items.
+/// Bounded ring queue of host-bound [`ExeWindowEvent`] items.
 ///
 /// Both `vibe-wasm` and `vibe-box` push window lifecycle and input events here
-/// and drain them as a JSON array to drive the host real `.exe` runner.
+/// and drain them as a JSON array.
 #[derive(Debug, Clone)]
-pub struct ExeCoExecEventQueue {
-    events: VecDeque<ExeCoExecEvent>,
+pub struct ExeWindowEventQueue {
+    events: VecDeque<ExeWindowEvent>,
     max_len: usize,
 }
 
-impl Default for ExeCoExecEventQueue {
+impl Default for ExeWindowEventQueue {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ExeCoExecEventQueue {
+impl ExeWindowEventQueue {
     /// Default queue capacity before oldest events are evicted.
     pub const DEFAULT_MAX_LEN: usize = 4096;
 
@@ -438,7 +437,7 @@ impl ExeCoExecEventQueue {
 
     /// Push an event onto the back of the queue, evicting the oldest event if
     /// the queue is at its configured capacity.
-    pub fn push(&mut self, event: ExeCoExecEvent) {
+    pub fn push(&mut self, event: ExeWindowEvent) {
         if self.max_len > 0 && self.events.len() >= self.max_len {
             self.events.pop_front();
         }
@@ -460,8 +459,8 @@ impl ExeCoExecEventQueue {
         self.events.clear();
     }
 
-    /// Drain all queued events into a `Vec<ExeCoExecEvent>`.
-    pub fn drain_vec(&mut self) -> Vec<ExeCoExecEvent> {
+    /// Drain all queued events into a `Vec<ExeWindowEvent>`.
+    pub fn drain_vec(&mut self) -> Vec<ExeWindowEvent> {
         self.events.drain(..).collect()
     }
 
@@ -897,12 +896,12 @@ mod tests {
             ExeReplacementMode::default(),
             ExeReplacementMode::RealExePrimary
         );
-        let state = ExeCoExecWindowState::new("notepad.exe", 6);
+        let state = ExeWindowState::new("notepad.exe", 6);
         assert_eq!(state.mode, ExeReplacementMode::RealExePrimary);
         assert_eq!(state.active_renderer(), ActiveExeRenderer::NativePortShadow);
         assert_eq!(state.vab_bundle_id.as_deref(), Some("vapp-notepad@winxp"));
 
-        let default_state = ExeCoExecWindowState::default();
+        let default_state = ExeWindowState::default();
         assert_eq!(default_state.mode, ExeReplacementMode::RealExePrimary);
     }
 
@@ -1036,7 +1035,7 @@ mod tests {
 
     #[test]
     fn surface_upload_switches_renderer_while_native_port_ticks_in_lockstep() {
-        let mut state = ExeCoExecWindowState::new("mspaint.exe", 6);
+        let mut state = ExeWindowState::new("mspaint.exe", 6);
         assert_eq!(state.active_renderer(), ActiveExeRenderer::NativePortShadow);
 
         // Native port ticks immediately on frame 0 while real .exe warms up.
@@ -1094,10 +1093,10 @@ mod tests {
 
     #[test]
     fn event_queue_drain_json_serializes_all_event_variants() {
-        let mut q = ExeCoExecEventQueue::new();
+        let mut q = ExeWindowEventQueue::new();
         assert_eq!(q.drain_json(), "[]");
 
-        q.push(ExeCoExecEvent::Open {
+        q.push(ExeWindowEvent::Open {
             win_id: 7,
             exe: String::from("notepad++.exe"),
             bundle_id: String::from("vapp-notepadpp@win2k"),
@@ -1105,36 +1104,36 @@ mod tests {
             w: 800,
             h: 600,
         });
-        q.push(ExeCoExecEvent::Resize {
+        q.push(ExeWindowEvent::Resize {
             win_id: 7,
             w: 1024,
             h: 768,
         });
-        q.push(ExeCoExecEvent::Pointer {
+        q.push(ExeWindowEvent::Pointer {
             win_id: 7,
             x: 120,
             y: -4,
             buttons: 1,
         });
-        q.push(ExeCoExecEvent::Key {
+        q.push(ExeWindowEvent::Key {
             win_id: 7,
             scancode: 0x1E,
             ch: Some('a'),
             down: true,
         });
-        q.push(ExeCoExecEvent::Key {
+        q.push(ExeWindowEvent::Key {
             win_id: 7,
             scancode: 0x1C,
             ch: Some('\n'),
             down: true,
         });
-        q.push(ExeCoExecEvent::Key {
+        q.push(ExeWindowEvent::Key {
             win_id: 7,
             scancode: 0x2A,
             ch: None,
             down: false,
         });
-        q.push(ExeCoExecEvent::Close { win_id: 7 });
+        q.push(ExeWindowEvent::Close { win_id: 7 });
 
         assert_eq!(q.len(), 7);
         let json = q.drain_json();
@@ -1157,10 +1156,10 @@ mod tests {
 
     #[test]
     fn event_queue_evicts_oldest_at_capacity() {
-        let mut q = ExeCoExecEventQueue::with_max_len(2);
-        q.push(ExeCoExecEvent::Close { win_id: 1 });
-        q.push(ExeCoExecEvent::Close { win_id: 2 });
-        q.push(ExeCoExecEvent::Close { win_id: 3 });
+        let mut q = ExeWindowEventQueue::with_max_len(2);
+        q.push(ExeWindowEvent::Close { win_id: 1 });
+        q.push(ExeWindowEvent::Close { win_id: 2 });
+        q.push(ExeWindowEvent::Close { win_id: 3 });
         assert_eq!(q.len(), 2);
         assert_eq!(
             q.drain_json(),

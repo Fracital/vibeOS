@@ -2,9 +2,7 @@
 // Builds genuine 16-bit Win16 NE launchers compatible with Windows 1.01, 2.03,
 // 3.0, and 3.1:
 //   - WinExec forwarders for real built-in Win 3.0 / 3.1 OS applications
-//   - Compact Win16 NE co-exec bridges (port 0x51B) that launch the real
-//     Win32 .vab bundles / web / suite applications cleanly inside the VM
-//     viewport with zero spoofed UI and zero "Inactive" DOS console boxes.
+//   - Compact Win16 NE window hosts with zero "Inactive" DOS console boxes.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -237,13 +235,13 @@ cmd_str: .asciz "${escAsmStr(cmdLine)}"
 }
 
 /**
- * Builds a genuine Win16 NE co-exec application that registers as a real Win16 task,
- * emits appId over port 0x51B, creates a resident WS_OVERLAPPEDWINDOW so Windows itself
- * draws the border/titlebar/system menu/tiling, and emits 16-byte HWND_SYNC (0x051C)
+ * Builds a genuine Win16 NE window application that registers as a real Win16 task,
+ * creates a resident WS_OVERLAPPEDWINDOW so Windows itself draws the
+ * border/titlebar/system menu/tiling, and emits 16-byte HWND_SYNC (0x051C)
  * packets from GetClientRect + ClientToScreen on WM_MOVE/WM_SIZE/WM_SHOWWINDOW/WM_ACTIVATE
  * and HWND_DESTROY on WM_DESTROY before PostQuitMessage(0).
  */
-export function buildWin16CoExecExe(appId, win3x = true) {
+export function buildWin16HostExe(appId, win3x = true) {
 	const safeId = escAsmStr(appId).slice(0, 112);
 	const modName = sanitizeModName(appId);
 	const className = `VW16_${modName}`;
@@ -267,16 +265,6 @@ _start:
     FCALL 3, 5              # InitApp(hInst)
     orw %ax, %ax
     jz .Lce_fail
-
-    # Emit appId over port 0x051B (byte-only outb, CPL=3/IOPL=0 allowlisted)
-    cld
-    movw $0x051b, %dx
-    movw $app_id, %si
-.Lce_send_id:
-    lodsb
-    outb %al, %dx
-    testb %al, %al
-    jnz .Lce_send_id
 
     # Populate WNDCLASS (26 bytes) in .data
     movw $0x0003, wc_buf+0      # CS_HREDRAW | CS_VREDRAW
@@ -564,7 +552,7 @@ app_id:     .asciz "${safeId}"
 cls_name:   .asciz "${className}"
 win_title:  .asciz "${titleStr}"
 `;
-	return assembleWin16('coexec16', asm, win3x, appId);
+	return assembleWin16('w16host', asm, win3x, appId);
 }
 
 const WINEXEC_WIN31 = {
@@ -611,7 +599,7 @@ export function buildWin16AppForId(appId, edition = 'win31') {
 	} else if (edition === 'win30' && WINEXEC_WIN30[appId]) {
 		buf = buildWin16WinExecExe(WINEXEC_WIN30[appId], true);
 	} else {
-		buf = buildWin16CoExecExe(appId, win3x);
+		buf = buildWin16HostExe(appId, win3x);
 	}
 
 	if (buf.length > 2048) {
@@ -628,8 +616,8 @@ if (import.meta.url === `file://${resolve(process.argv[1] || '')}`) {
 	const outDir = resolve(process.argv[2] || TMP_DIR);
 	mkdirSync(outDir, { recursive: true });
 	const winexec16 = buildWin16AppForId('win2k-notepad', 'win31');
-	const coexec16 = buildWin16AppForId('claude', 'win31');
+	const w16host = buildWin16AppForId('claude', 'win31');
 	writeFileSync(join(outDir, 'WINEXEC16.EXE'), winexec16);
-	writeFileSync(join(outDir, 'COEXEC16.EXE'), coexec16);
-	console.log(`Built Win16 NE launchers in ${outDir}: WINEXEC=${winexec16.length}B COEXEC=${coexec16.length}B`);
+	writeFileSync(join(outDir, 'W16HOST.EXE'), w16host);
+	console.log(`Built Win16 NE launchers in ${outDir}: WINEXEC=${winexec16.length}B W16HOST=${w16host.length}B`);
 }

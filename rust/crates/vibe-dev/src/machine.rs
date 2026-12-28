@@ -183,11 +183,6 @@ pub struct Hw {
 	host_launch_buf: Vec<u8>,
 	/// Legacy guest-to-host app launch queue (always empty; guest apps never bounce to host).
 	pending_host_launches: Vec<String>,
-	/// Legacy retired co-exec channel buffer (unused; port 0x51B is disabled).
-	#[allow(dead_code)]
-	coexec_buf: Vec<u8>,
-	/// Legacy retired co-exec app queue (always empty; port 0x51B is disabled).
-	pending_coexec_apps: Vec<String>,
 	/// Per-vCPU fixed 16-byte binary packet buffers for real guest HWND client-rect sync (port 0x51C).
 	hwnd_sync_bufs: std::collections::HashMap<u8, Vec<u8>>,
 	/// Queued real guest HWND lifecycle and client-rect updates written to port 0x51C.
@@ -213,8 +208,6 @@ pub struct GuestHwndSyncEvent {
 
 /// Legacy I/O port for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
 pub const VIBEOS_HOST_LAUNCH_PORT: u16 = 0x51A;
-/// Dedicated I/O port for real in-VM app co-execution (mounted inside the VM viewport).
-pub const VIBEOS_COEXEC_PORT: u16 = 0x51B;
 /// Dedicated I/O port for real guest HWND client-rect sync (zero fabricated host borders).
 pub const VIBEOS_HWND_SYNC_PORT: u16 = 0x51C;
 /// Legacy CPUID leaf for guest-to-host app launch probes (writes are ignored so apps stay in-guest).
@@ -460,10 +453,6 @@ impl Hw {
 			self.write_host_launch_byte(v);
 			return;
 		}
-		if port == VIBEOS_COEXEC_PORT {
-			// Retired co-exec backdoor: ignore writes so guest apps run inside the VM.
-			return;
-		}
 		if port == VIBEOS_HWND_SYNC_PORT {
 			self.write_hwnd_sync_byte(v);
 			return;
@@ -495,23 +484,6 @@ impl Hw {
 
 	pub fn take_host_launches(&mut self) -> Vec<String> {
 		self.pending_host_launches.clear();
-		Vec::new()
-	}
-
-	#[allow(dead_code)]
-	fn write_coexec_byte(&mut self, _v: u8) {
-		// Guest-to-host co-exec bouncing on port 0x51B is disabled.
-		self.coexec_buf.clear();
-		self.pending_coexec_apps.clear();
-	}
-
-	#[inline]
-	pub fn has_pending_coexec_apps(&self) -> bool {
-		false
-	}
-
-	pub fn take_coexec_apps(&mut self) -> Vec<String> {
-		self.pending_coexec_apps.clear();
 		Vec::new()
 	}
 
@@ -3316,8 +3288,6 @@ impl Machine {
 			bios_rom,
 			host_launch_buf: Vec::new(),
 			pending_host_launches: Vec::new(),
-			coexec_buf: Vec::new(),
-			pending_coexec_apps: Vec::new(),
 			hwnd_sync_bufs: std::collections::HashMap::new(),
 			pending_hwnd_syncs: Vec::new(),
 			seamless_bridge: crate::seamless_bridge::SeamlessBridge::new(),
@@ -3903,8 +3873,6 @@ impl Machine {
 			bios_rom: None,
 			host_launch_buf: Vec::new(),
 			pending_host_launches: Vec::new(),
-			coexec_buf: Vec::new(),
-			pending_coexec_apps: Vec::new(),
 			hwnd_sync_bufs: std::collections::HashMap::new(),
 			pending_hwnd_syncs: Vec::new(),
 			seamless_bridge: crate::seamless_bridge::SeamlessBridge::new(),
@@ -4463,7 +4431,6 @@ impl Machine {
 						|| self.board.hw.wake
 						|| self.board.hw.bsp_nmi
 						|| self.board.hw.has_ap_pending
-						|| !self.board.hw.pending_coexec_apps.is_empty()
 					{
 						break;
 					}
@@ -4489,7 +4456,6 @@ impl Machine {
 						|| self.board.hw.wake
 						|| self.board.hw.bsp_nmi
 						|| self.board.hw.has_ap_pending
-						|| !self.board.hw.pending_coexec_apps.is_empty()
 					{
 						break;
 					}
@@ -4526,7 +4492,6 @@ impl Machine {
 				|| self.board.hw.wake
 				|| self.board.hw.bsp_nmi
 				|| self.board.hw.has_ap_pending
-				|| !self.board.hw.pending_coexec_apps.is_empty()
 			{
 				break;
 			}
@@ -4583,7 +4548,6 @@ impl Machine {
 		while total_done < n {
 			if self.board.hw.powered_off
 				|| self.board.hw.reset_requested
-				|| !self.board.hw.pending_coexec_apps.is_empty()
 			{
 				break;
 			}
@@ -4912,7 +4876,6 @@ impl Machine {
 					if (is_smp && self.cpu.sys.halted)
 						|| self.board.hw.reset_requested
 						|| self.board.hw.has_ap_pending
-						|| !self.board.hw.pending_coexec_apps.is_empty()
 					{
 						break;
 					}
@@ -4936,7 +4899,6 @@ impl Machine {
 					if (is_smp && self.cpu.sys.halted)
 						|| self.board.hw.reset_requested
 						|| self.board.hw.has_ap_pending
-						|| !self.board.hw.pending_coexec_apps.is_empty()
 					{
 						break;
 					}
@@ -4970,7 +4932,6 @@ impl Machine {
 				|| (is_smp && self.cpu.sys.halted)
 				|| self.board.hw.reset_requested
 				|| self.board.hw.has_ap_pending
-				|| !self.board.hw.pending_coexec_apps.is_empty()
 			{
 				break;
 			}
@@ -5008,7 +4969,7 @@ impl Machine {
 			let slice_t0 = Instant::now();
 			instr += self.run_slice_realtime(slice);
 			self.busy_ns = self.busy_ns.saturating_add(slice_t0.elapsed().as_nanos() as u64);
-			if self.board.hw.reset_requested || !self.board.hw.pending_coexec_apps.is_empty() {
+			if self.board.hw.reset_requested {
 				break;
 			}
 		}
@@ -5084,7 +5045,7 @@ impl Machine {
 			let k = self.run_slice_realtime((max - instr).min(slice));
 			instr += k;
 			since_clock = since_clock.saturating_add(k);
-			if self.board.hw.reset_requested || !self.board.hw.pending_coexec_apps.is_empty() {
+			if self.board.hw.reset_requested {
 				break;
 			}
 		}
@@ -5316,11 +5277,6 @@ impl Machine {
 	/// Drains host app IDs queued by the guest via port 0x51A or CPUID leaf 0x40000099.
 	pub fn take_host_launches(&mut self) -> Vec<String> {
 		self.board.hw.take_host_launches()
-	}
-
-	/// Drains co-exec app IDs queued by the guest via dedicated port 0x51B.
-	pub fn take_coexec_apps(&mut self) -> Vec<String> {
-		self.board.hw.take_coexec_apps()
 	}
 
 	/// Updates host-mirrored seamless mode state, windows, and shortcuts for guest ports 0x051D/0x051E.
@@ -7214,68 +7170,6 @@ mod tests {
 		assert!(
 			m.take_host_launches().is_empty(),
 			"CPUID 0x40000099 writes must be ignored so guest apps never bounce to the host UI"
-		);
-
-		assert_eq!(m.board.io_read(VIBEOS_COEXEC_PORT, 1), 0xFF);
-		for &b in b"vapp-blender\0" {
-			m.board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
-		}
-		assert!(
-			m.take_coexec_apps().is_empty(),
-			"port 0x51B writes must be ignored so guest apps never bounce to the host UI"
-		);
-	}
-
-	#[test]
-	fn coexec_writes_do_not_break_slice() {
-		let mut floppy = vec![0u8; 1440 * 1024];
-		floppy[0] = 0xEB; // JMP -2 (tight spin loop)
-		floppy[1] = 0xFE;
-		floppy[510] = 0x55;
-		floppy[511] = 0xAA;
-		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
-		let mut m = Machine::boot_cold(
-			ColdBootConfig::default()
-				.with_ram_size(16 << 20)
-				.with_cpu_count(1)
-				.with_disk(0x00, fd0),
-		)
-		.expect("boot_cold");
-		let done = m.run_slice_with(10_000, |_cpu, board, _max| {
-			for &b in b"vapp-calc\0" {
-				board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
-			}
-			Some(1)
-		});
-		assert!(done >= 1, "retired port 0x51B writes must not abort execution");
-		assert!(m.take_coexec_apps().is_empty());
-	}
-
-	#[test]
-	fn coexec_port_stays_empty_and_unblocked() {
-		let mut floppy = vec![0u8; 1440 * 1024];
-		floppy[0] = 0xEB; // JMP -2
-		floppy[1] = 0xFE;
-		floppy[510] = 0x55;
-		floppy[511] = 0xAA;
-		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
-		let mut m = Machine::boot_cold(
-			ColdBootConfig::default()
-				.with_ram_size(16 << 20)
-				.with_cpu_count(1)
-				.with_disk(0x00, fd0),
-		)
-		.expect("boot_cold");
-		for &b in b"vesktop\0" {
-			m.board.io_write(VIBEOS_COEXEC_PORT, 1, b as u32);
-		}
-		assert!(
-			m.take_coexec_apps().is_empty(),
-			"retired port 0x51B must not queue host apps"
-		);
-		assert!(
-			m.run_frame(100, Instant::now() + std::time::Duration::from_millis(50)).instructions > 0,
-			"guest execution must remain unblocked"
 		);
 	}
 

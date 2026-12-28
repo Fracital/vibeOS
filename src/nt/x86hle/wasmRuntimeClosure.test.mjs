@@ -407,7 +407,6 @@ test('vibeNativeWinSession initializes full OS WASM suite and routes app launche
 	assert.match(sessionSrc, /async start\([\s\S]*?ensureOsWasmModulesInitialized\(\{ resolveUrl: assetUrl \}\);/);
 	assert.match(sessionSrc, /private launchNativeCommandSync\(cmd: string\): number \{[\s\S]*?const appRoute = resolveXpAppRoute\(cmd\);/);
 	assert.match(sessionSrc, /if \(appRoute\.mode === 'wasm'\) \{[\s\S]*?this\.mountComWebViewForApp\(cmd/);
-	assert.match(sessionSrc, /if \(appRoute\.mode === 'emulate'\) \{[\s\S]*?this\.pollExeCoExecEvents\(\);/);
 
 	const eras = [
 		'win101', 'win203', 'win30', 'win31',

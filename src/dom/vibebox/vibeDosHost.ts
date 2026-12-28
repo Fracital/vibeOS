@@ -2244,10 +2244,6 @@ class VibeDosHostApp {
 				this.postToParent({ type: 'host-launch-app', appId: msg.appId });
 				return;
 			}
-			case 'co-exec-app': {
-				this.postToParent({ type: 'co-exec-app', appId: msg.appId });
-				return;
-			}
 
 			case 'frame': {
 				this.workerFrameSeq = msg.seq;
