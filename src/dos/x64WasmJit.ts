@@ -965,6 +965,10 @@ class X64WasmEmitter {
 	readonly code = new WasmByteBuf(8192);
 	dirtyRegsMask = 0;
 	dirtyRflags = false;
+	readRegsMask = 0;
+	readRflags = false;
+	usesFsBase = false;
+	usesGsBase = false;
 	spillCount = 0;
 	firstSpillMask = 0;
 	firstSpillRflags = false;
@@ -973,6 +977,10 @@ class X64WasmEmitter {
 		this.code.length = 0;
 		this.dirtyRegsMask = seedDirtyMask;
 		this.dirtyRflags = seedDirtyRflags;
+		this.readRegsMask = 0;
+		this.readRflags = false;
+		this.usesFsBase = false;
+		this.usesGsBase = false;
 		this.spillCount = 0;
 		this.firstSpillMask = 0;
 		this.firstSpillRflags = false;
@@ -991,6 +999,15 @@ class X64WasmEmitter {
 	}
 
 	localGet(idx: number): void {
+		if (idx >= LOC.RAX && idx < LOC.RAX + 16) {
+			this.readRegsMask |= 1 << (idx - LOC.RAX);
+		} else if (idx === LOC.RFLAGS) {
+			this.readRflags = true;
+		} else if (idx === LOC.FS_BASE) {
+			this.usesFsBase = true;
+		} else if (idx === LOC.GS_BASE) {
+			this.usesGsBase = true;
+		}
 		this.code.push(WASM.LOCAL_GET);
 		pushU32Leb(this.code, idx);
 	}
@@ -2492,8 +2509,8 @@ class X64WasmEmitter {
 const wasmPrefixCache = new Map<string, Uint8Array>();
 const wasmHeaderCache = new Map<string, Uint8Array>();
 
-function getWasmModulePrefix(memPages: number, sharedMem: boolean, useTailCall: boolean): Uint8Array {
-	const cacheKey = `${memPages}:${sharedMem ? 1 : 0}:${useTailCall ? 1 : 0}`;
+function getWasmModulePrefix(memPages: number, sharedMem: boolean, useTailCall: boolean, edgeGlobals: 0 | 1 | 2 = 0): Uint8Array {
+	const cacheKey = `${memPages}:${sharedMem ? 1 : 0}:${useTailCall ? 1 : 0}:${edgeGlobals}`;
 	const cached = wasmPrefixCache.get(cacheKey);
 	if (cached) return cached;
 
@@ -2515,9 +2532,9 @@ function getWasmModulePrefix(memPages: number, sharedMem: boolean, useTailCall: 
 	];
 	pushSection(out, 1, typeSec);
 
-	// Import section (id=2): mem + metaBase global + 10 functions (+ optional funcref table for tail-call chaining)
+	// Import section (id=2): mem + metaBase global + 10 functions (+ optional funcref table + edge globals for tail-call chaining)
 	const impSec: number[] = [];
-	pushU32Leb(impSec, useTailCall ? 13 : 12);
+	pushU32Leb(impSec, (useTailCall ? 13 : 12) + edgeGlobals);
 	pushAscii(impSec, 'e');
 	pushAscii(impSec, 'm');
 	if (sharedMem) {
@@ -2537,6 +2554,16 @@ function getWasmModulePrefix(memPages: number, sharedMem: boolean, useTailCall: 
 		impSec.push(0x01, 0x70, 0x01);
 		pushU32Leb(impSec, FUNC_TABLE_INIT);
 		pushU32Leb(impSec, FUNC_TABLE_MAX);
+	}
+	if (edgeGlobals >= 1) {
+		pushAscii(impSec, 'e');
+		pushAscii(impSec, 'g0');
+		impSec.push(0x03, WASM.TYPE_I32, 0x01); // mutable i32 global idx 1
+	}
+	if (edgeGlobals >= 2) {
+		pushAscii(impSec, 'e');
+		pushAscii(impSec, 'g1');
+		impSec.push(0x03, WASM.TYPE_I32, 0x01); // mutable i32 global idx 2
 	}
 
 	const fnImports: [string, number][] = [
@@ -2563,12 +2590,12 @@ function getWasmModulePrefix(memPages: number, sharedMem: boolean, useTailCall: 
 	return prefix;
 }
 
-function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: boolean): Uint8Array {
-	const cacheKey = `${memPages}:${sharedMem ? 1 : 0}:${useTailCall ? 1 : 0}`;
+function getWasmModuleHeader(memPages: number, sharedMem: boolean, useTailCall: boolean, edgeGlobals: 0 | 1 | 2 = 0): Uint8Array {
+	const cacheKey = `${memPages}:${sharedMem ? 1 : 0}:${useTailCall ? 1 : 0}:${edgeGlobals}`;
 	const cached = wasmHeaderCache.get(cacheKey);
 	if (cached) return cached;
 
-	const prefix = getWasmModulePrefix(memPages, sharedMem, useTailCall);
+	const prefix = getWasmModulePrefix(memPages, sharedMem, useTailCall, edgeGlobals);
 	const out: number[] = Array.from(prefix);
 
 	// Function section (id=3): 1 function of type 0
@@ -2631,8 +2658,8 @@ const EPILOGUE_REGS_BYTES = (() => {
 })();
 
 // Build a single-function WASM module exporting `run(maxInstrs: i32, prevExec: i32) -> i32`.
-function buildX64WasmModuleBytes(bodyCode: WasmByteBuf, memPages: number, sharedMem = false, useTailCall = false): Uint8Array {
-	const header = getWasmModuleHeader(memPages, sharedMem, useTailCall);
+function buildX64WasmModuleBytes(bodyCode: WasmByteBuf, memPages: number, sharedMem = false, useTailCall = false, edgeGlobals: 0 | 1 | 2 = 0): Uint8Array {
+	const header = getWasmModuleHeader(memPages, sharedMem, useTailCall, edgeGlobals);
 	const localsHdr = HAS_WASM_SIMD ? LOCALS_HEADER_SIMD : LOCALS_HEADER_BASE;
 	const bodyLen = bodyCode.length;
 	const fnBodyLen = localsHdr.length + bodyLen + 1;
@@ -2767,6 +2794,9 @@ export interface CompiledX64Block {
 	fallthroughHi: number;
 	nextTaken: CompiledX64Block | null;
 	nextFallthrough: CompiledX64Block | null;
+	takenGlobal: WebAssembly.Global | null;
+	fallthroughGlobal: WebAssembly.Global | null;
+	incomingEdges: WebAssembly.Global[] | null;
 	tableIdx: number;
 	fn: (maxInstrs: number, prevExec: number) => number;
 }
@@ -2893,6 +2923,7 @@ interface X64BlockMeta {
 	usesAvx: boolean;
 	targetRip: bigint;
 	fallthroughRip: bigint;
+	edgeGlobals?: 0 | 1 | 2;
 }
 
 interface EmittedX64Block extends X64BlockMeta {
@@ -2938,6 +2969,7 @@ export class X64WasmJit {
 	private readonly funcTable: WebAssembly.Table | null;
 	private nextTableIdx = 1;
 	private readonly freeTableSlots: number[] = [];
+	private readonly crossPageEdgeGlobals: WebAssembly.Global[] = [];
 	private readonly memPages: number;
 	private readonly isShared: boolean;
 	private readonly metaBase: number;
@@ -3169,6 +3201,7 @@ export class X64WasmJit {
 		this.tlbPhysFlags.fill(0);
 		this.jsTlbFlags.fill(0);
 		this.dispatchIdx.fill(0);
+		this.clearCrossPageEdges();
 		this.execTlbCurGen++;
 		if (this.execTlbCurGen >= 0x7FFFFFFF) {
 			this.execTlbGen.fill(0);
@@ -3177,6 +3210,65 @@ export class X64WasmJit {
 		if (this.metaOwnerMap !== null) {
 			this.metaOwnerMap.set(this.metaBase, this);
 		}
+	}
+
+	private clearCrossPageEdges(): void {
+		const edges = this.crossPageEdgeGlobals;
+		for (let i = 0; i < edges.length; i++) {
+			edges[i].value = 0;
+		}
+		edges.length = 0;
+	}
+
+	private resetAllDirectEdges(): void {
+		this.clearCrossPageEdges();
+		for (const b of this.blocks.values()) {
+			if (b.takenGlobal !== null) b.takenGlobal.value = 0;
+			if (b.fallthroughGlobal !== null) b.fallthroughGlobal.value = 0;
+		}
+		for (const b of this.blocksAlias.values()) {
+			if (b.takenGlobal !== null) b.takenGlobal.value = 0;
+			if (b.fallthroughGlobal !== null) b.fallthroughGlobal.value = 0;
+		}
+	}
+
+	private linkDirectEdge(
+		src: CompiledX64Block,
+		isTaken: boolean,
+		dst: CompiledX64Block,
+		sseAllowed: boolean,
+		avxAllowed: boolean,
+	): void {
+		const g = isTaken ? src.takenGlobal : src.fallthroughGlobal;
+		if (g === null || dst.cacheGen === 0 || dst.tableIdx <= 0 || dst.isUser !== src.isUser) return;
+		const expectRip = isTaken ? src.targetRip : src.fallthroughRip;
+		if (expectRip < 0n || dst.startRip !== expectRip) return;
+		if ((!sseAllowed && dst.usesXmm) || (!avxAllowed && dst.usesAvx)) return;
+		const samePage =
+			dst.secondPhysPageNum < 0 &&
+			(dst.startLo & ~0xFFF) === (src.startLo & ~0xFFF) &&
+			dst.startHi === src.startHi;
+		if (!samePage) {
+			if (dst.secondPhysPageNum >= 0) return;
+			const expectGen = (this.execTlbCurGen << 1) | (dst.isUser ? 1 : 0);
+			const sPageLo = dst.startLo & ~0xFFF;
+			const sPageHi = dst.startHi | 0;
+			if (
+				this.execTlbGen[dst.execSlot] !== expectGen ||
+				this.execTlbPageLo[dst.execSlot] !== sPageLo ||
+				this.execTlbPageHi[dst.execSlot] !== sPageHi ||
+				this.execTlbPhysNum[dst.execSlot] !== dst.physPageNum
+			) {
+				return;
+			}
+			if ((g.value | 0) !== dst.tableIdx) {
+				this.crossPageEdgeGlobals.push(g);
+			}
+		}
+		if ((g.value | 0) === dst.tableIdx) return;
+		g.value = dst.tableIdx;
+		if (dst.incomingEdges === null) dst.incomingEdges = [g];
+		else dst.incomingEdges.push(g);
 	}
 
 	private flushSharedMetaTlb(): void {
@@ -3201,6 +3293,13 @@ export class X64WasmJit {
 		b.cacheGen = 0;
 		b.nextTaken = null;
 		b.nextFallthrough = null;
+		if (b.takenGlobal !== null) b.takenGlobal.value = 0;
+		if (b.fallthroughGlobal !== null) b.fallthroughGlobal.value = 0;
+		if (b.incomingEdges !== null) {
+			const edges = b.incomingEdges;
+			for (let i = 0; i < edges.length; i++) edges[i].value = 0;
+			b.incomingEdges = null;
+		}
 		this.releaseTableSlot(b);
 	}
 
@@ -3314,6 +3413,7 @@ export class X64WasmJit {
 			}
 			this.blocks.clear();
 			this.blocksAlias.clear();
+			this.crossPageEdgeGlobals.length = 0;
 			this.fastBlocks.fill(null);
 			this.blocksByPage.clear();
 			this.jitCodePages.clear();
@@ -4160,6 +4260,7 @@ export class X64WasmJit {
 			const avxAllowed = (cr0Lo & 0x08) === 0 && (cr4Lo & 0x40000) !== 0 && (eng.xcr0U32[0] & 6) === 6;
 			if (avxAllowed !== this.lastAvxAllowed) {
 				this.dispatchIdx.fill(0);
+				this.resetAllDirectEdges();
 				this.lastAvxAllowed = avxAllowed;
 			}
 			if (block.usesAvx && !avxAllowed) return coldExecuted;
@@ -4232,10 +4333,20 @@ export class X64WasmJit {
 				if (useTailCall) {
 					const parentPageLo = block.startLo & ~0xFFF;
 					const parentPageHi = block.startHi | 0;
+					const g0 = block.takenGlobal;
+					const g1 = block.fallthroughGlobal;
+					const g0Linked = g0 !== null && (g0.value | 0) !== 0;
+					const g1Linked = g1 !== null && (g1.value | 0) !== 0;
 					this.insertDispatchEntry(block, isUser, sseAllowed, avxAllowed);
-					// Pre-seed verified successors so return_call_indirect chains in WASM without returning to JS.
-					this.preseedDispatchSuccessor(block.nextTaken, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
-					this.preseedDispatchSuccessor(block.nextFallthrough, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
+					// Pre-seed verified successors only when not already linked via direct mutable global.
+					if (!g0Linked && block.nextTaken !== null) {
+						if (g0 !== null) this.linkDirectEdge(block, true, block.nextTaken, sseAllowed, avxAllowed);
+						else this.preseedDispatchSuccessor(block.nextTaken, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
+					}
+					if (!g1Linked && block.nextFallthrough !== null) {
+						if (g1 !== null) this.linkDirectEdge(block, false, block.nextFallthrough, sseAllowed, avxAllowed);
+						else this.preseedDispatchSuccessor(block.nextFallthrough, parentPageLo, parentPageHi, isUser, sseAllowed, avxAllowed, expectGen);
+					}
 				}
 				if (totalExecuted > 0) {
 					const curTscLo = tscLo + totalExecuted;
@@ -4319,16 +4430,22 @@ export class X64WasmJit {
 				}
 
 				if (chained !== null) {
+					if (useTailCall && ran === prev.instrCount) {
+						const isFt = prev.hasFallthrough && nextLo === prev.fallthroughLo && nextHi === prev.fallthroughHi;
+						this.linkDirectEdge(prev, !isFt, chained, sseAllowed, avxAllowed);
+					}
 					block = chained;
 				} else {
 					block = this.lookupOrCompileNum(nextLo, nextHi, isUser);
-					if (block !== null) {
+					if (block !== null && ran === prev.instrCount) {
 						if (prev.hasFallthrough && nextLo === prev.fallthroughLo && nextHi === prev.fallthroughHi) {
 							prev.nextFallthrough = block;
+							if (useTailCall) this.linkDirectEdge(prev, false, block, sseAllowed, avxAllowed);
 						} else {
 							prev.nextTaken = block;
+							if (useTailCall) this.linkDirectEdge(prev, true, block, sseAllowed, avxAllowed);
 						}
-					} else {
+					} else if (block === null) {
 						this.lastColdMissLo = nextLo;
 						this.lastColdMissHi = nextHi;
 						this.lastColdMissCpl = cpl;
@@ -4753,11 +4870,13 @@ export class X64WasmJit {
 				}
 			}
 		}
+		const useDirectEdges = useTailCall && this.coherency.getMemberCount() === 1;
 		const smcEpochAtStart = this.coherency.getSmcEpoch();
-		const em = this.emitBlockBodyOnly(rootRip, rootPhysStart, rootWin.secondPhysPage, rootWin.firstPageBytes, rootWin.maxBytes, isUser, useTailCall);
+		const em = this.emitBlockBodyOnly(rootRip, rootPhysStart, rootWin.secondPhysPage, rootWin.firstPageBytes, rootWin.maxBytes, isUser, useTailCall, useDirectEdges);
 		if (em === null) return null;
 		try {
-			const bytes = buildX64WasmModuleBytes(this.fullEmitter.code, this.memPages, this.isShared, useTailCall);
+			const edgeGlobals: 0 | 1 | 2 = useDirectEdges ? (em.meta.edgeGlobals ?? 0) : 0;
+			const bytes = buildX64WasmModuleBytes(this.fullEmitter.code, this.memPages, this.isShared, useTailCall, edgeGlobals);
 			const mod = new WebAssembly.Module(bytes as unknown as BufferSource);
 			if (this.coherency.getMemberCount() > 1) {
 				this.coherency.storeSharedModule(
@@ -4788,10 +4907,34 @@ export class X64WasmJit {
 					smcEpochAtStart,
 				);
 			}
+			let takenGlobal: WebAssembly.Global | null = null;
+			let fallthroughGlobal: WebAssembly.Global | null = null;
+			if (edgeGlobals >= 1) {
+				takenGlobal = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+				(imports.e as Record<string, unknown>).g0 = takenGlobal;
+			}
+			if (edgeGlobals >= 2) {
+				fallthroughGlobal = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
+				(imports.e as Record<string, unknown>).g1 = fallthroughGlobal;
+			}
 			const inst = new WebAssembly.Instance(mod, imports);
 			const fn = inst.exports.run as (maxInstrs: number, prevExec: number) => number;
-			const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, em.meta);
+			const compiled = this.buildCompiledBlock(rootKey, rootRip, rootPhysStart, rootPhysPage, isUser, fn, em.meta, takenGlobal, fallthroughGlobal);
 			this.installCompiledBlock(compiled, rootPaddrNum, rootPhysPage, rootFastSlot);
+			if (edgeGlobals >= 1 && compiled.targetRip >= 0n) {
+				const tLo = Number(BigInt.asUintN(32, compiled.targetRip));
+				const tHi = Number(BigInt.asUintN(32, compiled.targetRip >> 32n));
+				const tBlk = this.fastBlocks[(tLo ^ (tLo >>> 16)) & FAST_BLOCK_MASK];
+				if (tBlk !== null && tBlk.cacheGen !== 0 && tBlk.startLo === tLo && tBlk.startHi === tHi && tBlk.isUser === isUser) {
+					compiled.nextTaken = tBlk;
+				}
+			}
+			if (edgeGlobals >= 2 && compiled.hasFallthrough) {
+				const fBlk = this.fastBlocks[(compiled.fallthroughLo ^ (compiled.fallthroughLo >>> 16)) & FAST_BLOCK_MASK];
+				if (fBlk !== null && fBlk.cacheGen !== 0 && fBlk.startLo === compiled.fallthroughLo && fBlk.startHi === compiled.fallthroughHi && fBlk.isUser === isUser) {
+					compiled.nextFallthrough = fBlk;
+				}
+			}
 			return compiled;
 		} catch {
 			return null;
@@ -5146,6 +5289,8 @@ export class X64WasmJit {
 		isUser: boolean,
 		fn: (maxInstrs: number, prevExec: number) => number,
 		meta: X64BlockMeta,
+		takenGlobal: WebAssembly.Global | null = null,
+		fallthroughGlobal: WebAssembly.Global | null = null,
 	): CompiledX64Block {
 		const startLo32 = Number(BigInt.asUintN(32, startRip));
 		const startHi32 = Number(BigInt.asUintN(32, startRip >> 32n));
@@ -5176,7 +5321,7 @@ export class X64WasmJit {
 			startLo: startLo32 >>> 0,
 			startHi: startHi32 >>> 0,
 			startVpn: startRip >> 12n,
-			dispatchSlot: (startLo32 ^ (startLo32 >>> 11)) & DISPATCH_MASK,
+			dispatchSlot: (Math.imul(startLo32, 0x9E3779B1) >>> 20) & DISPATCH_MASK,
 			execSlot: (startLo32 >>> 12) & EXEC_TLB_MASK,
 			endRip: meta.endRip,
 			physPage,
@@ -5201,6 +5346,9 @@ export class X64WasmJit {
 			fallthroughHi: hasFallthrough ? Number(BigInt.asUintN(32, meta.fallthroughRip >> 32n)) : 0,
 			nextTaken: null,
 			nextFallthrough: null,
+			takenGlobal,
+			fallthroughGlobal,
+			incomingEdges: null,
 			tableIdx,
 			fn,
 		};
@@ -5490,6 +5638,7 @@ export class X64WasmJit {
 		maxBytes: number,
 		isUser: boolean,
 		useTailCall: boolean,
+		useDirectEdges = false,
 	): { meta: X64BlockMeta; codeSnapshot: Uint8Array } | null {
 		const codeBuf = this.codeBuf;
 		const body = this.bodyEmitter;
@@ -9948,7 +10097,7 @@ export class X64WasmJit {
 						terminated = true;
 						break;
 					}
-					if (sideExits < 4 && !hadInterruptOp && instrCount < MAX_BLOCK_INSTRS - 4) {
+					if (sideExits < 8 && !hadInterruptOp && instrCount < MAX_BLOCK_INSTRS - 4) {
 						sideExits++;
 						body.emitCond(op2 & 0x0F);
 						body.code.push(WASM.IF, WASM.BLOCK_VOID);
@@ -9991,7 +10140,7 @@ export class X64WasmJit {
 					terminated = true;
 					break;
 				}
-				if (sideExits < 4 && !hadInterruptOp && instrCount < MAX_BLOCK_INSTRS - 4) {
+				if (sideExits < 8 && !hadInterruptOp && instrCount < MAX_BLOCK_INSTRS - 4) {
 					sideExits++;
 					body.emitCond(op & 0x0F);
 					body.code.push(WASM.IF, WASM.BLOCK_VOID);
@@ -10140,7 +10289,25 @@ export class X64WasmJit {
 			full.op(WASM.RETURN);
 			full.op(WASM.END);
 		}
-		full.code.pushBytes(PROLOGUE_REGS_BYTES);
+		const readMask = body.readRegsMask | (sideExits > 0 ? body.dirtyRegsMask : 0);
+		for (let r = 0; r < 16; r++) {
+			if ((readMask & (1 << r)) !== 0) {
+				full.loadStateI64(STATE_OFF.REGS + r * 8);
+				full.regSet(r);
+			}
+		}
+		if (body.readRflags || body.dirtyRflags || useTailCall) {
+			full.loadStateI64(STATE_OFF.RFLAGS);
+			full.localSet(LOC.RFLAGS);
+		}
+		if (body.usesFsBase) {
+			full.loadStateI64(STATE_OFF.FS_BASE);
+			full.localSet(LOC.FS_BASE);
+		}
+		if (body.usesGsBase) {
+			full.loadStateI64(STATE_OFF.GS_BASE);
+			full.localSet(LOC.GS_BASE);
+		}
 
 		full.i32Const(0);
 		full.localSet(LOC.ITERS);
@@ -10195,7 +10362,17 @@ export class X64WasmJit {
 			full.localSet(LOC.ITERS);
 		}
 
-		full.code.pushBytes(EPILOGUE_REGS_BYTES);
+		const dirtyMask = body.dirtyRegsMask;
+		if (dirtyMask !== 0) {
+			for (let r = 0; r < 16; r++) {
+				if ((dirtyMask & (1 << r)) !== 0) {
+					full.storeStateI64(STATE_OFF.REGS + r * 8, LOC.RAX + r);
+				}
+			}
+		}
+		if (body.dirtyRflags) {
+			full.storeStateI64(STATE_OFF.RFLAGS, LOC.RFLAGS);
+		}
 		full.storeStateI64(STATE_OFF.RIP, LOC.NEXT_RIP);
 
 		// Compute totalExecuted = PREV_EXEC + ITERS -> LOC.ITERS
@@ -10204,9 +10381,13 @@ export class X64WasmJit {
 		full.op(WASM.I32_ADD);
 		full.localSet(LOC.ITERS);
 
+		const edgeGlobals: 0 | 1 | 2 = (useTailCall && useDirectEdges && blockTargetRip >= 0n)
+			? (blockFallthroughRip >= 0n ? 2 : 1)
+			: 0;
+
 		if (useTailCall) {
-			// If totalExecuted < MAX_INSTRS && (RFLAGS & FLAG_TF) == 0, probe linear-memory
-			// dispatch table and tail-call directly into the next block via return_call_indirect.
+			// If totalExecuted < MAX_INSTRS && (RFLAGS & FLAG_TF) == 0, try direct mutable-global
+			// edge chaining first (zero hash, zero collisions), then fall back to DISPATCH_RIP table.
 			full.localGet(LOC.ITERS);
 			full.localGet(LOC.MAX_INSTRS);
 			full.op(WASM.I32_LT_S);
@@ -10216,15 +10397,49 @@ export class X64WasmJit {
 			full.op(WASM.I64_EQZ);
 			full.op(WASM.I32_AND);
 			full.code.push(WASM.IF, WASM.BLOCK_VOID);
+
+			if (edgeGlobals >= 1) {
+				full.localGet(LOC.NEXT_RIP);
+				full.i64Const(blockTargetRip);
+				full.op(WASM.I64_EQ);
+				full.code.push(WASM.IF, WASM.BLOCK_VOID);
+				full.globalGet(1);
+				full.localTee(LOC.TMP_I32);
+				full.i32Const(0);
+				full.op(WASM.I32_GT_S);
+				full.code.push(WASM.IF, WASM.BLOCK_VOID);
+				full.localGet(LOC.MAX_INSTRS);
+				full.localGet(LOC.ITERS);
+				full.localGet(LOC.TMP_I32);
+				full.code.push(WASM.RETURN_CALL_INDIRECT, 0x00, 0x00);
+				full.op(WASM.END);
+				if (edgeGlobals === 2) {
+					full.op(WASM.ELSE);
+					full.localGet(LOC.NEXT_RIP);
+					full.i64Const(blockFallthroughRip);
+					full.op(WASM.I64_EQ);
+					full.code.push(WASM.IF, WASM.BLOCK_VOID);
+					full.globalGet(2);
+					full.localTee(LOC.TMP_I32);
+					full.i32Const(0);
+					full.op(WASM.I32_GT_S);
+					full.code.push(WASM.IF, WASM.BLOCK_VOID);
+					full.localGet(LOC.MAX_INSTRS);
+					full.localGet(LOC.ITERS);
+					full.localGet(LOC.TMP_I32);
+					full.code.push(WASM.RETURN_CALL_INDIRECT, 0x00, 0x00);
+					full.op(WASM.END);
+					full.op(WASM.END);
+				}
+				full.op(WASM.END);
+			}
+
 			full.localGet(LOC.NEXT_RIP);
 			full.op(WASM.I32_WRAP_I64);
-			full.localTee(LOC.TMP_I32);
-			full.localGet(LOC.TMP_I32);
-			full.i32Const(11);
+			full.i32Const(-1640531535);
+			full.op(WASM.I32_MUL);
+			full.i32Const(20);
 			full.op(WASM.I32_SHR_U);
-			full.op(WASM.I32_XOR);
-			full.i32Const(DISPATCH_MASK);
-			full.op(WASM.I32_AND);
 			full.localTee(LOC.TLB_SLOT);
 			full.i32Const(3);
 			full.op(WASM.I32_SHL);
@@ -10268,6 +10483,7 @@ export class X64WasmJit {
 				usesAvx,
 				targetRip: blockTargetRip,
 				fallthroughRip: blockFallthroughRip,
+				edgeGlobals,
 			},
 			codeSnapshot: codeBuf.slice(0, cursor),
 		};
