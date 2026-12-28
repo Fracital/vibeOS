@@ -6791,8 +6791,9 @@ export class Win32HleSubsystem {
 		const entry = this.imports.resolve(thunkAddr) ?? ((thunkAddr & 3) !== 0 ? this.imports.resolve((thunkAddr & ~3) >>> 0) : undefined);
 		if (!entry) return false;
 
-		const exportAlias = resolveHleExportAlias(this.normalizedImportDll(entry.dllName), entry.funcName);
-		const dll = exportAlias?.dll ?? this.normalizedImportDll(entry.dllName);
+		const normDll = this.normalizedImportDll(entry.dllName);
+		const exportAlias = resolveHleExportAlias(normDll, entry.funcName);
+		const dll = exportAlias?.dll ?? normDll;
 		const fn = exportAlias?.fn ?? entry.funcName;
 
 		if (dll === 'kernel32.dll' || dll === 'kernelbase.dll') {
@@ -7777,8 +7778,9 @@ export class Win32HleSubsystem {
 			throw new Error(`Unknown HLE thunk address 0x${(thunkAddr >>> 0).toString(16).padStart(8, '0')}`);
 		}
 
-		const exportAlias = resolveHleExportAlias(this.normalizedImportDll(entry.dllName), entry.funcName);
-		const dll = exportAlias?.dll ?? this.normalizedImportDll(entry.dllName);
+		const normDll = this.normalizedImportDll(entry.dllName);
+		const exportAlias = resolveHleExportAlias(normDll, entry.funcName);
+		const dll = exportAlias?.dll ?? normDll;
 		const fn = exportAlias?.fn ?? entry.funcName;
 
 		// CSS wallpaper offload fast-path: suppress guest PaintDesktop before coverage fallback

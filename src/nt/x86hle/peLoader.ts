@@ -285,11 +285,15 @@ export function parseExportTable(
 		result.dllName = mem.readCString((baseAddr + nameRva) >>> 0);
 	}
 
+	const u32 = mem.u32;
+	const u16 = mem.u16;
 	const eatAddr = (baseAddr + addressOfFunctionsRva) >>> 0;
 	const maxFuncs = Math.min(numberOfFunctions, 65536);
 	if (addressOfFunctionsRva > 0 && mem.isMapped(eatAddr, maxFuncs * 4)) {
+		const eatIdx = eatAddr >>> 2;
+		const eatAligned = (eatAddr & 3) === 0;
 		for (let i = 0; i < maxFuncs; i++) {
-			const funcRva = mem.readU32(eatAddr + i * 4);
+			const funcRva = eatAligned ? u32[eatIdx + i] : mem.readU32(eatAddr + i * 4);
 			if (funcRva === 0) continue;
 			const ordinal = (ordinalBase + i) >>> 0;
 
@@ -313,9 +317,13 @@ export function parseExportTable(
 		mem.isMapped(namesAddr, maxNames * 4) &&
 		mem.isMapped(ordinalsAddr, maxNames * 2)
 	) {
+		const namesIdx = namesAddr >>> 2;
+		const namesAligned = (namesAddr & 3) === 0;
+		const ordsIdx = ordinalsAddr >>> 1;
+		const ordsAligned = (ordinalsAddr & 1) === 0;
 		for (let i = 0; i < maxNames; i++) {
-			const symNameRva = mem.readU32(namesAddr + i * 4);
-			const ordIndex = mem.readU16(ordinalsAddr + i * 2);
+			const symNameRva = namesAligned ? u32[namesIdx + i] : mem.readU32(namesAddr + i * 4);
+			const ordIndex = ordsAligned ? u16[ordsIdx + i] : mem.readU16(ordinalsAddr + i * 2);
 			if (symNameRva === 0) continue;
 			const symName = mem.readCString((baseAddr + symNameRva) >>> 0);
 			if (symName.length === 0) continue;
