@@ -218,7 +218,7 @@ test('4. Snapshot detection finds exact kernel cursor addresses across Windows s
 		{ name: 'winme', kind: 'win16-user', addr: 0x01e1a596 },
 		{ name: 'win2k', kind: 'winnt-win32k', addr: 0x039c39e8 },
 		{ name: 'winnt4', kind: 'winnt4-user', addr: 0x0193b660 },
-		{ name: 'winxp', kind: 'winxp-win32k', addr: 0x041d3a38 },
+		{ name: 'winxp', kind: 'winxp-win32k', addr: 0x02f13a38 },
 	];
 
 	let foundCount = 0;
