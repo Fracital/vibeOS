@@ -177,6 +177,8 @@ options:
   --usb-audio              bind UAC1 USB audio to UHCI port 2 (disables USB keyboard, uses PS/2 i8042)
   --disk N=img             attach an image as BIOS drive N (0 floppy, 0x80 hard disk);
                            N=chunks:OS[:BYTES] uses the chunk cache in /tmp/vibedos-cache/OS
+  --sync-drive WxH         synthesize a VIBESYNC FAT12 floppy image (320..3840 x 200..2160) on drive 0
+  --sync-exe PATH          optional VBSYNC.EXE path for --sync-drive (default: ephemeral vibe_desktop_sync.exe)
   --vext PATH|URL|none     streamed hard disk extent map for drive 0x80 (presets set it)
   --breakpoint 0xADDR      pause when ip reaches ADDR, print state, then continue/rewind/save
   --trace-dll NAME         log every guest kernel HLE call whose DLL or function matches NAME (legacy)
@@ -220,6 +222,8 @@ pub struct RunOpts {
 	pub unrestricted: bool,
 	pub usb_audio: bool,
 	pub disks: Vec<(u8, String)>,
+	pub sync_drive: Option<(u32, u32)>,
+	pub sync_exe: Option<PathBuf>,
 	pub vext: Option<String>,
 	pub window: bool,
 	pub profile_view: bool,
@@ -418,6 +422,64 @@ fn parse_drive(d: &str) -> Result<u8, String> {
 	.map_err(|_| format!("bad drive number {d}"))
 }
 
+fn parse_sync_drive(spec: &str) -> Result<(u32, u32), String> {
+	let (ws, hs) = spec
+		.split_once('x')
+		.or_else(|| spec.split_once('X'))
+		.ok_or_else(|| format!("--sync-drive needs WxH, got {spec}"))?;
+	let w: u32 = ws.parse().map_err(|_| format!("--sync-drive bad width {ws}"))?;
+	let h: u32 = hs.parse().map_err(|_| format!("--sync-drive bad height {hs}"))?;
+	if !(320..=3840).contains(&w) || !(200..=2160).contains(&h) {
+		return Err(format!(
+			"--sync-drive {w}x{h} out of range (expected 320..=3840 x 200..=2160)"
+		));
+	}
+	Ok((w, h))
+}
+
+const DEFAULT_SYNC_EXE_PATH: &str = "/home/dev/.cache/vibebox/ephemeral/vibe_desktop_sync.exe";
+const SYNC_DRIVE_DIR: &str = "/home/dev/.cache/vibebox/ephemeral";
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_file(&self.0);
+	}
+}
+
+fn synthesize_sync_drive_image(
+	width: u32,
+	height: u32,
+	exe_override: Option<&Path>,
+	out_path: &Path,
+) -> Result<(usize, bool), String> {
+	let exe_bytes = match exe_override {
+		Some(p) => Some(std::fs::read(p).map_err(|e| format!("--sync-exe {}: {e}", p.display()))?),
+		None => {
+			let p = Path::new(DEFAULT_SYNC_EXE_PATH);
+			if p.is_file() {
+				Some(std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?)
+			} else {
+				None
+			}
+		}
+	};
+	let cfg = vibe_dev::vibe_sync_drive::VibeSyncConfig {
+		width,
+		height,
+		bpp: None,
+		unix_utc_ms: vibe_dev::clock::unix_millis(),
+		icons: Vec::new(),
+	};
+	let img = vibe_dev::vibe_sync_drive::build_vibe_sync_fat_image(&cfg, exe_bytes.as_deref())?;
+	if let Some(parent) = out_path.parent() {
+		std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+	}
+	std::fs::write(out_path, &img).map_err(|e| format!("write {}: {e}", out_path.display()))?;
+	Ok((img.len(), exe_bytes.is_some()))
+}
+
 fn parse_u64(s: &str) -> Result<u64, String> {
 	match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
 		Some(h) => u64::from_str_radix(h, 16),
@@ -481,6 +543,8 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		unrestricted: true,
 		usb_audio: false,
 		disks: Vec::new(),
+		sync_drive: None,
+		sync_exe: None,
 		vext: None,
 		window: false,
 		profile_view: false,
@@ -563,6 +627,8 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 				let (d, p) = spec.split_once('=').ok_or("--disk needs N=path")?;
 				set_disk_override(&mut o.disks, parse_drive(d)?, p.to_string());
 			}
+			"--sync-drive" => o.sync_drive = Some(parse_sync_drive(&val()?)?),
+			"--sync-exe" => o.sync_exe = Some(PathBuf::from(val()?)),
 			"--vext" => o.vext = Some(val()?),
 			"--breakpoint" | "--bp" => o.breakpoints.push(parse_u64(&val()?)?),
 			"--trace-dll" => o.trace_dll.push(val()?),
@@ -1242,6 +1308,24 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 }
 
 pub(crate) fn run(mut o: RunOpts) -> Result<(), String> {
+	let _sync_guard = if let Some((w, h)) = o.sync_drive {
+		if o.disks.iter().any(|(d, _)| *d == 0) {
+			eprintln!("[vibebox] --sync-drive {w}x{h}: drive 0 is already occupied; skipping VIBESYNC image");
+			None
+		} else {
+			let out_path = Path::new(SYNC_DRIVE_DIR).join(format!("vibe-sync-{}.img", std::process::id()));
+			let (size, has_exe) = synthesize_sync_drive_image(w, h, o.sync_exe.as_deref(), &out_path)?;
+			let guard = TempFileGuard(out_path.clone());
+			println!(
+				"[vibebox] synthesized VIBESYNC FAT12 image ({size} bytes, {w}x{h}, vbsync={has_exe}) -> {} (drive 0)",
+				out_path.display()
+			);
+			o.disks.push((0, out_path.display().to_string()));
+			Some(guard)
+		}
+	} else {
+		None
+	};
 	let t0 = Instant::now();
 	let has_disk = !o.disks.is_empty() || o.vext.is_some();
 	let restored_from_hot = o.restore_hot.is_some();
@@ -1888,5 +1972,60 @@ mod file_disk_tests {
 		assert_eq!(on_disk, initial, "backing image file must remain unmodified");
 
 		let _ = std::fs::remove_file(&path);
+	}
+}
+
+#[cfg(test)]
+mod sync_drive_tests {
+	use super::*;
+	use std::time::SystemTime;
+
+	#[test]
+	fn parse_sync_drive_validates_format_and_bounds() {
+		assert_eq!(parse_sync_drive("1024x768").unwrap(), (1024, 768));
+		assert_eq!(parse_sync_drive("320X200").unwrap(), (320, 200));
+		assert_eq!(parse_sync_drive("3840x2160").unwrap(), (3840, 2160));
+		assert!(parse_sync_drive("1024").is_err());
+		assert!(parse_sync_drive("319x200").is_err());
+		assert!(parse_sync_drive("3841x2160").is_err());
+		assert!(parse_sync_drive("800x199").is_err());
+		assert!(parse_sync_drive("800x2161").is_err());
+
+		let args: Vec<String> = ["winxp", "--sync-drive", "1280x720", "--sync-exe", "/tmp/vbsync.exe"]
+			.iter()
+			.map(|s| s.to_string())
+			.collect();
+		let opts = parse_run(&args).unwrap();
+		assert_eq!(opts.sync_drive, Some((1280, 720)));
+		assert_eq!(opts.sync_exe, Some(PathBuf::from("/tmp/vbsync.exe")));
+	}
+
+	#[test]
+	fn synthesize_sync_drive_image_writes_valid_fat12_and_cleans_up() {
+		let nonce = SystemTime::now()
+			.duration_since(SystemTime::UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_nanos();
+		let base = std::env::temp_dir().join(format!("vibebox-sync-test-{}-{nonce}", std::process::id()));
+		let out_path = base.with_extension("img");
+		let exe_path = base.with_extension("exe");
+		let fake_pe = b"MZ\x90\x00VBSYNC_CLI_TEST";
+		std::fs::write(&exe_path, fake_pe).unwrap();
+
+		let (size, has_exe) = synthesize_sync_drive_image(1024, 768, Some(&exe_path), &out_path).unwrap();
+		assert!(has_exe);
+		assert!(size > 0);
+		let img = std::fs::read(&out_path).unwrap();
+		assert_eq!(img.len(), size);
+		assert_eq!(img[0x1FE], 0x55);
+		assert_eq!(img[0x1FF], 0xAA);
+		assert!(img.windows(b"width=1024".len()).any(|w| w == b"width=1024"));
+		assert!(img.windows(b"height=768".len()).any(|w| w == b"height=768"));
+		assert!(img.windows(fake_pe.len()).any(|w| w == fake_pe));
+
+		let guard = TempFileGuard(out_path.clone());
+		drop(guard);
+		assert!(!out_path.exists(), "TempFileGuard must remove synthesized image");
+		let _ = std::fs::remove_file(&exe_path);
 	}
 }
