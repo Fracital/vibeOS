@@ -1953,7 +1953,16 @@ impl KvmEngine {
 								}
 							}
 						}
+						let ide_irq_before = self.m.board.hw.ide.is_irq_pending();
 						if let Some(v) = self.m.board.hw.ide.read_reg_fast(port) {
+							if ide_irq_before
+								&& !self.m.board.hw.ide.is_irq_pending()
+								&& self.kvm.has_irqchip()
+							{
+								let ide_irq = self.m.board.hw.ide.irq as u32;
+								let _ = self.kvm.irq_line(ide_irq, 0);
+								self.last_irq_asserted &= !(1u16 << ide_irq);
+							}
 							if let Some(buf) = self.kvm.run_io_data_mut(data_offset, 1) {
 								buf[0] = v;
 							}
@@ -1966,6 +1975,7 @@ impl KvmEngine {
 				}
 				let total = unit.saturating_mul(count as usize);
 				let mut first_val = 0u32;
+				let ide_irq_before = self.m.board.hw.ide.is_irq_pending();
 				if let Some(buf) = self.kvm.run_io_data_mut(data_offset, total) {
 					for (i, chunk) in buf.chunks_mut(unit).enumerate() {
 						let v = self.m.board.hw.io_read(port, unit as u8);
@@ -1975,6 +1985,14 @@ impl KvmEngine {
 						let bytes = v.to_le_bytes();
 						chunk.copy_from_slice(&bytes[..unit]);
 					}
+				}
+				if ide_irq_before
+					&& !self.m.board.hw.ide.is_irq_pending()
+					&& self.kvm.has_irqchip()
+				{
+					let ide_irq = self.m.board.hw.ide.irq as u32;
+					let _ = self.kvm.irq_line(ide_irq, 0);
+					self.last_irq_asserted &= !(1u16 << ide_irq);
 				}
 				if trace {
 					let rip = self.current_guest_rip();
