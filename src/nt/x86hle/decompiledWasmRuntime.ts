@@ -300,8 +300,13 @@ function detectAbi(wasmModule: WebAssembly.Module): DecompiledModuleAbi {
 	return 'unknown';
 }
 
-function toArrayBufferView(bytes: ArrayBuffer | Uint8Array): Uint8Array {
-	return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+function toArrayBufferView(bytes: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuffer> {
+	if (bytes instanceof Uint8Array) {
+		return bytes.buffer instanceof ArrayBuffer
+			? (bytes as Uint8Array<ArrayBuffer>)
+			: new Uint8Array(bytes);
+	}
+	return new Uint8Array(bytes);
 }
 
 function readCpu64(memory: WebAssembly.Memory, cpuPtr: number): VibeCpu64Snapshot {
@@ -668,11 +673,14 @@ export class DecompiledWasmRuntime {
 					handleFallback(BigInt(off >>> 0), this.defaultCpuPtr);
 				};
 			} else if (imp.name === 'vibe_host_call') {
-				env[imp.name] = (thunkId: number, _cs: number, _ip: number, cpuPtr: number) => {
+				// Win16 NE WASMs invoke vibe_host_call(cpuPtr, memPtr, seg, off).
+				env[imp.name] = (cpuPtr: number, _memPtr: number, seg: number, off: number) => {
+					const thunkId = (((seg & 0xffff) << 16) | (off & 0xffff)) >>> 0;
 					handleHleCall(thunkId, cpuPtr);
 				};
 			} else if (imp.name === 'vibe_host_int') {
-				env[imp.name] = (intNum: number, _ip: number, cpuPtr: number) => {
+				// Win16 NE WASMs invoke vibe_host_int(cpuPtr, memPtr, intNum).
+				env[imp.name] = (cpuPtr: number, _memPtr: number, intNum: number) => {
 					handleHleCall(0x10000 | (intNum & 0xff), cpuPtr);
 				};
 			} else if (imp.name === 'vibe_host_in') {

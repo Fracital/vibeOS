@@ -101,6 +101,16 @@ import { initWinCeWasmFromUrl, isWinCeWasmEnabled } from '../wince/wasmWinCeLoad
 import { initWinCeAppsWasmFromUrl, isWinCeAppsWasmEnabled } from '../wince/wasmWinCeAppsLoader';
 import { initWin10Wasm, isWin10WasmEnabled } from '../win10/wasmWin10Loader';
 import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
+import {
+	DecompiledWasmRuntime,
+	type DecompiledWasmRuntimeOptions,
+	type ExecModuleOptions,
+	type ExecModuleResult,
+	type FallbackDiagnostic,
+	type HleCallDiagnostic,
+	type LoadedCompiledModuleInfo,
+	type LoadModuleOptions,
+} from './decompiledWasmRuntime';
 
 export const OS_WASM_PATHS = {
 	ddraw: '/vibedos-wasm/vibe-ddraw.wasm',
@@ -641,4 +651,152 @@ export function ensureOsWasmModulesInitialized(options: OsWasmInitOptions = {}):
 		bootPromise = p;
 	}
 	return p;
+}
+
+export type DecompiledWasmEdition =
+	| 'win11'
+	| 'win81'
+	| 'win10'
+	| 'win7'
+	| 'vista'
+	| 'win30'
+	| 'win203'
+	| 'win101';
+
+export interface EditionDecompiledRuntimeOptions extends DecompiledWasmRuntimeOptions {
+	/** Override the edition base URL (defaults to `/vibedos-wasm/<edition>/`). */
+	baseUrl?: string;
+	/** Log vibe_hle_call[64] and vibe_fallback[64] diagnostics via console. Defaults to true. */
+	logDiagnostics?: boolean;
+}
+
+export class EditionDecompiledWasmRuntime extends DecompiledWasmRuntime {
+	readonly edition: DecompiledWasmEdition;
+	readonly baseUrl: string;
+
+	constructor(
+		edition: DecompiledWasmEdition,
+		baseUrl: string,
+		options: DecompiledWasmRuntimeOptions = {},
+	) {
+		super(options);
+		this.edition = edition;
+		this.baseUrl = baseUrl;
+	}
+}
+
+export interface LoadAndExecEditionModuleOptions extends LoadModuleOptions, ExecModuleOptions {
+	/** Catch WebAssembly traps (for example unmapped raw PE VA memory access) and return status 'trapped'. */
+	probe?: boolean;
+	/** Log fallback and HLE call diagnostics produced during execution. Defaults to true. */
+	logDiagnostics?: boolean;
+}
+
+export interface LoadAndExecEditionModuleResult {
+	readonly moduleInfo: LoadedCompiledModuleInfo;
+	readonly status: 'returned' | 'trapped';
+	readonly execResult?: ExecModuleResult;
+	readonly error?: string;
+	readonly fallbacks: readonly FallbackDiagnostic[];
+	readonly hleCalls: readonly HleCallDiagnostic[];
+}
+
+export function createEditionDecompiledRuntime(
+	edition: DecompiledWasmEdition,
+	options: EditionDecompiledRuntimeOptions = {},
+): EditionDecompiledWasmRuntime {
+	const rawBase = options.baseUrl ?? `/vibedos-wasm/${edition}/`;
+	const baseUrl = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+	const shouldLog = options.logDiagnostics !== false;
+	const userOnHleCall = options.onHleCall;
+	const userOnFallback = options.onFallback;
+
+	return new EditionDecompiledWasmRuntime(edition, baseUrl, {
+		...options,
+		onHleCall: (moduleName, thunkId, cpuPtr, memory, abi) => {
+			const handled = Boolean(userOnHleCall?.(moduleName, thunkId, cpuPtr, memory, abi));
+			if (shouldLog) {
+				const fnName = abi === 'pe64' ? 'vibe_hle_call64' : 'vibe_hle_call';
+				console.debug(`[decompiled:${edition}] ${fnName} ${moduleName} thunk=${thunkId} handled=${handled}`);
+			}
+			return handled;
+		},
+		onFallback: (entry) => {
+			if (shouldLog) {
+				const fnName = entry.abi === 'pe64' ? 'vibe_fallback64' : 'vibe_fallback';
+				const routed = entry.routedToModule ? ` routed=${entry.routedToModule}` : '';
+				console.warn(
+					`[decompiled:${edition}] ${fnName} ${entry.module} va=${entry.vaHex} halted=${entry.halted}${routed}`,
+				);
+			}
+			userOnFallback?.(entry);
+		},
+	});
+}
+
+export async function loadAndExecEditionModule(
+	runtime: DecompiledWasmRuntime,
+	moduleName: string,
+	bytes: ArrayBuffer | Uint8Array,
+	opts: LoadAndExecEditionModuleOptions = {},
+): Promise<LoadAndExecEditionModuleResult> {
+	const loadOpts: LoadModuleOptions = {};
+	if (opts.vaRanges !== undefined) loadOpts.vaRanges = opts.vaRanges;
+	if (opts.guestMemSize !== undefined) loadOpts.guestMemSize = opts.guestMemSize;
+
+	const initialInfo = await runtime.loadModule(moduleName, bytes, loadOpts);
+	const fallbackStart = runtime.getFallbackLog().length;
+	const hleStart = runtime.getHleCallLog().length;
+	const shouldLog = opts.logDiagnostics !== false;
+
+	const execOpts: ExecModuleOptions = {};
+	if (opts.entryVa !== undefined) execOpts.entryVa = opts.entryVa;
+	if (opts.cpu64 !== undefined) execOpts.cpu64 = opts.cpu64;
+	if (opts.cpu32 !== undefined) execOpts.cpu32 = opts.cpu32;
+	if (opts.neArgs !== undefined) execOpts.neArgs = opts.neArgs;
+	if (opts.cpuPtr !== undefined) execOpts.cpuPtr = opts.cpuPtr;
+	if (opts.memPtr !== undefined) execOpts.memPtr = opts.memPtr;
+	if (opts.guestMemSize !== undefined) execOpts.guestMemSize = opts.guestMemSize;
+
+	const tag =
+		runtime instanceof EditionDecompiledWasmRuntime ? `decompiled:${runtime.edition}` : 'decompiled';
+
+	try {
+		const execResult = runtime.execModule(moduleName, execOpts);
+		const fallbacks = runtime.getFallbackLog().slice(fallbackStart);
+		const hleCalls = runtime.getHleCallLog().slice(hleStart);
+		if (shouldLog && (fallbacks.length > 0 || hleCalls.length > 0)) {
+			const hleLabel = execResult.abi === 'pe64' ? 'vibe_hle_call64' : 'vibe_hle_call';
+			const fbLabel = execResult.abi === 'pe64' ? 'vibe_fallback64' : 'vibe_fallback';
+			console.debug(
+				`[${tag}] ${moduleName} returned entry=${execResult.entryVaHex} halted=${execResult.halted} ${hleLabel}=${hleCalls.length} ${fbLabel}=${fallbacks.length}`,
+			);
+		}
+		return {
+			moduleInfo: runtime.getModuleInfo(moduleName) ?? initialInfo,
+			status: 'returned',
+			execResult,
+			fallbacks,
+			hleCalls,
+		};
+	} catch (err) {
+		const fallbacks = runtime.getFallbackLog().slice(fallbackStart);
+		const hleCalls = runtime.getHleCallLog().slice(hleStart);
+		const error = err instanceof Error ? err.message : String(err);
+		if (opts.probe) {
+			if (shouldLog) {
+				console.warn(
+					`[${tag}] ${moduleName} trapped in probe mode (${error}) hle=${hleCalls.length} fallbacks=${fallbacks.length}`,
+				);
+			}
+			return {
+				moduleInfo: runtime.getModuleInfo(moduleName) ?? initialInfo,
+				status: 'trapped',
+				error,
+				fallbacks,
+				hleCalls,
+			};
+		}
+		throw err;
+	}
 }
