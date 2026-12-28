@@ -1595,6 +1595,13 @@ impl Bus for Hw {
 			return true;
 		}
 		if a >= 0xA0000 && a + data.len() as u64 <= 0xC0000 && (a >= 0xB0000 || !self.svga.banked_enabled()) {
+			// Vista vga.sys/vgapnp.sys writes planar VGA memory directly to 0xA0000 while
+			// bootmgr's DISPI_LFB_ENABLED (0x41) is still set; switch rendering to VGA.
+			if a < 0xB0000 && self.svga.is_lfb_enabled() {
+				self.svga.io_write(0x1CE, 2, 4);
+				self.svga.io_write(0x1CF, 2, 0);
+				self.svga.clear_mode_switch_hold();
+			}
 			self.vga.write_mem_slice(&mut self.ram, a as u32, data);
 			return true;
 		}

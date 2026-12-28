@@ -850,12 +850,18 @@ impl Vga {
 		self.attr_regs[0x10..0x15].copy_from_slice(&p.attr10to14);
 	}
 
+	fn is_register_planar_graphics(&self) -> bool {
+		// Detects direct VGA register switches into planar graphics (e.g. Vista vga.sys)
+		// when INT 10h AH=00h was skipped so self.mode remained 0..3.
+		self.mode <= 3 && (self.gc_regs[6] & 0x01 != 0) && (self.seq_regs[4] & 0x08 == 0)
+	}
+
 	pub fn is_planar_mode(&self) -> bool {
-		matches!(self.mode, 0x0D | 0x0E | 0x10 | 0x12)
+		matches!(self.mode, 0x0D | 0x0E | 0x10 | 0x12) || self.is_register_planar_graphics()
 	}
 
 	pub fn is_text_mode(&self) -> bool {
-		self.mode <= 3 || self.mode == 7
+		(self.mode <= 3 || self.mode == 7) && !self.is_register_planar_graphics()
 	}
 
 	fn is_unchained256(&self) -> bool {
@@ -1954,6 +1960,10 @@ impl Vga {
 			}
 			_ if self.is_planar_mode() => {
 				// EGA/VGA 16-color planar (0Dh/0Eh/10h/12h)
+				if self.is_register_planar_graphics() && self.width == 720 && self.height == 400 {
+					self.width = 640;
+					self.height = 480;
+				}
 				let stride = self.width as usize >> 3;
 				FrameKind::Planar {
 					pal16: self.pal16(),
