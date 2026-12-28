@@ -4338,13 +4338,19 @@ export class Win32NetEngine {
 				};
 				if (fds === 0) return fail(WSAEINVAL);
 				if (fdArray === 0) return fail(WSAEFAULT);
+				const isX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
+				const pollStride = isX64 ? 16 : 8;
+				const eventsOffset = isX64 ? 8 : 4;
+				const reventsOffset = isX64 ? 10 : 6;
+				const readPollFd = (addr: number): number =>
+					isX64 ? Number(mem.readU64(addr) & 0xffff_ffffn) >>> 0 : mem.readU32(addr);
 				const count = Math.min(fds, MAX_FD_SET);
 				const evaluate = (write: boolean): number => {
 					let ready = 0;
 					for (let i = 0; i < count; i++) {
-						const entryAddr = (fdArray + i * 8) >>> 0;
-						const fd = mem.readU32(entryAddr);
-						const events = mem.readU16((entryAddr + 4) >>> 0);
+						const entryAddr = (fdArray + i * pollStride) >>> 0;
+						const fd = readPollFd(entryAddr);
+						const events = mem.readU16((entryAddr + eventsOffset) >>> 0);
 						let revents = 0;
 						if (fd !== INVALID_SOCKET && (fd | 0) >= 0) {
 							const sock = this.sockets.get(fd);
@@ -4358,7 +4364,7 @@ export class Win32NetEngine {
 								else if (sock.type === SOCK_STREAM && !sock.listening && sock.shutdownRecv && this.recvHeld(sock) === 0) revents |= POLLHUP;
 							}
 						}
-						if (write) mem.writeU16((entryAddr + 6) >>> 0, revents & 0xffff);
+						if (write) mem.writeU16((entryAddr + reventsOffset) >>> 0, revents & 0xffff);
 						if (revents !== 0) ready++;
 					}
 					return ready;
@@ -4366,7 +4372,7 @@ export class Win32NetEngine {
 				let ready = evaluate(false);
 				const socks: GuestSocket[] = [];
 				for (let i = 0; i < count; i++) {
-					const sock = this.sockets.get(mem.readU32((fdArray + i * 8) >>> 0));
+					const sock = this.sockets.get(readPollFd((fdArray + i * pollStride) >>> 0));
 					if (sock) socks.push(sock);
 				}
 				const timeoutMs = pollTimeout < 0 ? -1 : pollTimeout;
