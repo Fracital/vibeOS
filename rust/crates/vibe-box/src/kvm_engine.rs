@@ -684,6 +684,20 @@ impl KvmEngine {
 		if kvm.has_coalesced_mmio() {
 			let _ = kvm.register_coalesced_mmio(0xA0000, 0x10000);
 		}
+		// Suppress guest-drawn SVGA/modern/legacy cursors immediately at tick 0 so only the
+		// host cursor renders and no snapshot-baked arrow sits at screen center.
+		let (sw, sh) = if m.board.hw.svga.is_enabled() {
+			(m.board.hw.svga.xres.max(1), m.board.hw.svga.yres.max(1))
+		} else if !m.board.hw.vga.is_text_mode() && m.board.hw.vga.width > 0 && m.board.hw.vga.height > 0 {
+			(m.board.hw.vga.width as u32, m.board.hw.vga.height as u32)
+		} else {
+			((m.board.hw.vga.text_cols as u32 * 8).max(640), (m.board.hw.vga.text_rows as u32 * 16).max(400))
+		};
+		if sw > 0 && sh > 0 {
+			m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+		}
+		m.set_host_dom_cursor_active(true, None);
+		let _ = m.suppress_cursors_immediately(None);
 		let mut eng = Self {
 			m,
 			kvm,
@@ -707,7 +721,7 @@ impl KvmEngine {
 			vram_dirty_log,
 			vram_dirty_bitmap,
 			vram_force_full: true,
-			host_cursor_active: false,
+			host_cursor_active: true,
 			legacy_root_scan_enabled: true,
 			guest_mouse_sync: GuestKernelMouseSync::default(),
 			modern_mouse_sync: ModernMouseSync::new(),
@@ -717,7 +731,7 @@ impl KvmEngine {
 			last_cursor_poll: None,
 			last_cursor_shape: None,
 			last_mouse: None,
-			needs_cursor_erase_nudge: false,
+			needs_cursor_erase_nudge: true,
 			last_buttons: 0,
 			cpu_dirty: false,
 			timer_stop,
@@ -741,6 +755,7 @@ impl KvmEngine {
 		};
 		eng.sync_cpu_to_kvm()?;
 		eng.sync_platform_state_to_kvm();
+		eng.poll_guest_cursor_suppression();
 		Ok(eng)
 	}
 
@@ -2781,10 +2796,7 @@ impl KvmEngine {
 		let cx = (sw / 2) as i32;
 		let cy = (sh / 2) as i32;
 		let nx = if cx > 0 { cx - 1 } else { (cx + 1).min((sw.saturating_sub(1)) as i32) };
-		let cursor_blanked = self.m.mouse_engine.win16_cursor.is_blanked()
-			|| self.m.mouse_engine.nt_logical_cursor.is_suppressed()
-			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
-			|| self.m.mouse_engine.modern_cursor.is_suppressed();
+		let cursor_blanked = self.m.is_guest_cursor_suppressed();
 		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
 		let transport = self.m.mouse_transport();
 		let has_abs_transport = transport.is_absolute()
@@ -2827,11 +2839,17 @@ impl Engine for KvmEngine {
 	}
 
 	fn run(&mut self, n: u64) -> RunStats {
+		if self.needs_cursor_erase_nudge && self.host_cursor_active {
+			self.poll_guest_cursor_suppression();
+		}
 		let budget = (n / 1000).clamp(1, 50_000);
 		self.run_budget(budget, None)
 	}
 
 	fn run_until(&mut self, deadline: Instant) -> RunStats {
+		if self.needs_cursor_erase_nudge && self.host_cursor_active {
+			self.poll_guest_cursor_suppression();
+		}
 		self.run_budget(u64::MAX, Some(deadline))
 	}
 
@@ -3269,8 +3287,7 @@ impl Engine for KvmEngine {
 			}
 		}
 		if turned_on {
-			let (sw, sh) = self.screen_dimensions();
-			self.maybe_nudge_erase_baked_cursor(sw, sh);
+			self.poll_guest_cursor_suppression();
 		}
 	}
 
@@ -3383,6 +3400,7 @@ impl Engine for KvmEngine {
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
+		self.needs_cursor_erase_nudge = self.host_cursor_active;
 		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
 			let (sw, sh) = self.screen_dimensions();
 			if sw > 0 && sh > 0 {
@@ -3446,6 +3464,7 @@ impl Engine for KvmEngine {
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
+		self.needs_cursor_erase_nudge = self.host_cursor_active;
 		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
 			let (sw, sh) = self.screen_dimensions();
 			if sw > 0 && sh > 0 {
