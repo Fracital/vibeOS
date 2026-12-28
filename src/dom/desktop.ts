@@ -2856,6 +2856,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		panelMenus.dismiss();
 	};
 	let launcherHandledDown = false;
+	let lastLauncherDownAt = 0;
 	const toggleApplicationsLauncher = (event: Event) => {
 		event.stopPropagation();
 		desktopMenus.dismiss();
@@ -2865,15 +2866,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	launcher.addEventListener('pointerdown', (event) => {
 		if(event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)return;
 		launcherHandledDown = true;
+		lastLauncherDownAt = Date.now();
 		toggleApplicationsLauncher(event);
 	});
 	launcher.addEventListener('click', (event) => {
-		if(launcherHandledDown){
+		// Ignore click events synthesized from the same pointer press (including
+		// touch/trackpad cases where pointercancel fires or event.detail is 0).
+		if(launcherHandledDown || (lastLauncherDownAt > 0 && Date.now() - lastLauncherDownAt < 400)){
 			launcherHandledDown = false;
-			if(event.detail > 0){
-				event.stopPropagation();
-				return;
-			}
+			event.stopPropagation();
+			return;
 		}
 		toggleApplicationsLauncher(event);
 	});
