@@ -858,6 +858,7 @@
 	"/vibedos-wasm/nt51-tftp.wasm": "806a8e988135",
 	"/vibedos-wasm/nt51-tftpd.wasm": "0778d59b808e",
 	"/vibedos-wasm/nt51-timer16.wasm": "233f9132966c",
+	"/vibedos-wasm/nt51-timeserv.wasm": "ca26471e1728",
 	"/vibedos-wasm/nt51-toolhelp.wasm": "96a69aff69de",
 	"/vibedos-wasm/nt51-tracert.wasm": "2c4988f8f011",
 	"/vibedos-wasm/nt51-tree.wasm": "e0585534b00e",
