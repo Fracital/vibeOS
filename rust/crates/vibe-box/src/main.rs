@@ -1167,10 +1167,47 @@ fn read_or_synthesize_disk(spec: &str) -> Result<Vec<u8>, String> {
 	std::fs::read(&resolved).map_err(|e| format!("{}: {e}", resolved.display()))
 }
 
-/// Cold-boots a machine from its attached disk images without a saved snapshot (using the
-/// legacy TypeScript vibeDOS engine in embedded V8, which implements full BIOS/disk cold boot).
+/// Cold-boots a machine from its attached disk images without a saved snapshot.
+/// Uses the native Rust `Machine::boot_cold` engine when `o.engine == EngineKind::Rust`,
+/// otherwise falls back to the legacy TypeScript vibeDOS engine in embedded V8.
 pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 	let t0 = Instant::now();
+	if o.engine == EngineKind::Rust {
+		let mut cfg = vibe_dev::machine::ColdBootConfig::default()
+			.with_ram_size((o.memory_mb.max(16) as u64) << 20)
+			.with_cpu_count(o.cpus.max(1))
+			.with_vram_size((o.vram_mb.max(16) as u64) << 20);
+		cfg.unrestricted_resources = o.unrestricted;
+		for (drive, p) in &o.disks {
+			cfg.disks.push((*drive, Disk::new(open_disk_source(p)?, *drive, false)));
+		}
+		if let Some(v) = &o.vext {
+			let src = vext::VextSource::parse(&read_vext(v)?)?;
+			cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
+		}
+		let mut m = Machine::boot_cold(cfg).map_err(|e| format!("cold boot: {e}"))?;
+		if o.jit {
+			let mut jc = vibe_jit::machine::Config::default();
+			if o.aot_compile {
+				jc.hot = 1;
+				jc.workers = 0;
+			}
+			m.executor = Some(Box::new(vibe_jit::machine::JitExecutor::with_config(jc)));
+		}
+		println!(
+			"[rust] cold boot ({} MB, {} CPU): {:.1} ms",
+			o.memory_mb.max(16),
+			o.cpus.max(1),
+			t0.elapsed().as_secs_f64() * 1e3
+		);
+		let mut eng = RustEngine::new(m);
+		eng.set_legacy_root_scan_enabled(engine::supports_legacy_window_scan(
+			&o.title,
+			&o.snapshot,
+			o.vext.as_deref(),
+		));
+		return Ok(Box::new(eng));
+	}
 	let mut l = legacy::Legacy::new()?;
 	let t_load = t0.elapsed();
 	for (drive, p) in &o.disks {
