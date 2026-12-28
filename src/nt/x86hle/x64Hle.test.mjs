@@ -1093,3 +1093,44 @@ test('PE64 getaddrinfo/GetAddrInfoW writes 48-byte x64 ADDRINFO struct without h
 	assert.equal(mem.readU16(Number(sockaddr) >>> 0), 2); // AF_INET
 	assert.equal(await callWs2('freeaddrinfo', [ai]), 0);
 });
+
+test('PE64 defBoth coverage for FreeLibraryAndExitThread exits worker with dwExitCode', async () => {
+	const { lookupCoverage, runCoverage } = await import('./apiCoverage.ts');
+	for (const dll of ['kernel32.dll', 'kernelbase.dll']) {
+		const entry = lookupCoverage(dll, 'FreeLibraryAndExitThread');
+		assert.ok(entry, `missing coverage entry for ${dll}!FreeLibraryAndExitThread`);
+		assert.equal(entry.x64, true, `${dll}!FreeLibraryAndExitThread must be registered with defBoth (x64: true)`);
+	}
+
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	const win32 = runner.win32;
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+	const worker = win32.threads.createThread(retStub, 0);
+	const savedTid = win32.threads.currentTid;
+
+	win32.threads.currentTid = worker.tid;
+	win32.inCooperativeThread = true;
+	x64.rsp = BigInt(stack + 0x1000);
+	mem.writeU64(stack + 0x1000, BigInt(retStub));
+	x64.rcx = 0x12340000n; // hLibModule
+	x64.rdx = 0x42n; // dwExitCode
+	x64.halted = false;
+
+	const entry = lookupCoverage('kernel32.dll', 'FreeLibraryAndExitThread');
+	await runCoverage(entry, win32, x64, 'kernel32.dll', 'FreeLibraryAndExitThread');
+
+	assert.equal(x64.halted, true);
+	assert.equal(Number(x64.rax & 0xffff_ffffn), 0x42);
+	const status = win32.threads.getExitCodeThread(worker.handle);
+	assert.equal(status.ok, true);
+	assert.equal(status.exitCode, 0x42);
+	assert.equal(win32.exited, false);
+
+	win32.threads.currentTid = savedTid;
+	win32.inCooperativeThread = false;
+});

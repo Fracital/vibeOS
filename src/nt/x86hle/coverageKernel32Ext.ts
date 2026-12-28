@@ -2450,3 +2450,26 @@ defBoth(K32, 'WaitOnAddress', 4, async (c) => {
 	h.yieldMainThread = true;
 	c.ok();
 });
+
+// FreeLibraryAndExitThread(hLibModule, dwExitCode)
+// PE32 and PE64 via defBoth. FreeLibrary is a no-op returning 1 in win32Hle;
+// dispatch ExitThread(dwExitCode) directly without returning.
+defBoth(K32, 'FreeLibraryAndExitThread', 2, async (c) => {
+	const hModule = c.arg(0);
+	const exitCode = c.arg(1);
+	if (c.x64) {
+		const x = c.cpu as unknown as { rcx: bigint; rax: bigint };
+		x.rcx = BigInt(exitCode >>> 0);
+		c.returned = true;
+		await c.host.dispatch(c.cpu, c.host.imports.register('kernel32.dll', 'ExitThread').thunkAddr);
+		x.rax = BigInt(exitCode >>> 0);
+		return;
+	}
+	await c.callHle('kernel32.dll', 'FreeLibrary', [hModule]);
+	// ExitThread(code) does not return: drop hModule so the frame reads [ret][code]
+	const retAddr = c.mem.readU32(c.cpu.esp);
+	c.cpu.esp = (c.cpu.esp + 4) >>> 0;
+	c.mem.writeU32(c.cpu.esp, retAddr);
+	c.returned = true;
+	await c.host.dispatch(c.cpu, c.host.imports.register('kernel32.dll', 'ExitThread').thunkAddr);
+});

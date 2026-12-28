@@ -472,16 +472,6 @@ def(K32, 'GetExitCodeProcess', 2, (c) => {
 	c.fail(ERROR_INVALID_HANDLE);
 });
 
-def(K32, 'FreeLibraryAndExitThread', 2, async (c) => {
-	await c.callHle('kernel32.dll', 'FreeLibrary', [c.arg(0)]);
-	// ExitThread(code) does not return: drop hModule so the frame reads [ret][code]
-	const retAddr = c.mem.readU32(c.cpu.esp);
-	c.cpu.esp = (c.cpu.esp + 4) >>> 0;
-	c.mem.writeU32(c.cpu.esp, retAddr);
-	c.returned = true;
-	await c.host.dispatch(c.cpu, c.host.imports.register('kernel32.dll', 'ExitThread').thunkAddr);
-});
-
 const forwardSelf = (fn: string, target: string, argc: number, skip = 1): void => {
 	def(K32, fn, argc, async (c) => {
 		if (!isCurrentProcess(c, c.arg(0))) return c.fail(ERROR_ACCESS_DENIED);
