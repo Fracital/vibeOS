@@ -81,6 +81,7 @@
 	"/vibedos-wasm/msdos-subst.wasm": "89f3afac446c",
 	"/vibedos-wasm/msdos-wasm-asm.wasm": "6bba9a8f1a88",
 	"/vibedos-wasm/nt51-advapi32.wasm": "34940e0d6f07",
+	"/vibedos-wasm/nt51-cache.wasm": "e30b6f11c3b1",
 	"/vibedos-wasm/nt51-calc.wasm": "f4a413cea035",
 	"/vibedos-wasm/nt51-charmap.wasm": "084f8e0fd3ab",
 	"/vibedos-wasm/nt51-clipbrd.wasm": "75f0f399caad",
