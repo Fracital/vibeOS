@@ -2499,12 +2499,19 @@ impl NtLogicalCursorSuppressor {
 		if rt != RT_CURSOR as u16 {
 			return None;
 		}
-		// Reject Vista/Win7 CURSOR structs (which carry a GDI bitmap handle in hbmAlpha at +0x30)
-		// so NtLogicalCursorSuppressor never hijacks tiny7 from ModernCursorSuppressor.
-		if layout.cur_color == 0x2C && p + 0x34 <= ram.len() {
-			let maybe_alpha = u32::from_le_bytes(ram[p + 0x30..p + 0x34].try_into().unwrap());
-			if maybe_alpha != 0 && ((maybe_alpha >> 16) & 0x7F) == GDI_TYPE_BITMAP {
+		// Reject Vista/Win7 CURSOR structs so NtLogicalCursorSuppressor never hijacks
+		// tinyvista/tiny7 from ModernCursorSuppressor. On real Win7/Vista x86 snapshots,
+		// hbmAlpha at +0x30 is often 0, while the pool tag at p - 4 is POOL_TAG_USCU
+		// (Win2k/WinXP do not place POOL_TAG_USCU at p - 4).
+		if layout.cur_color == 0x2C {
+			if p >= 4 && u32::from_le_bytes(ram[p - 4..p].try_into().unwrap()) == POOL_TAG_USCU {
 				return None;
+			}
+			if p + 0x34 <= ram.len() {
+				let maybe_alpha = u32::from_le_bytes(ram[p + 0x30..p + 0x34].try_into().unwrap());
+				if maybe_alpha != 0 && ((maybe_alpha >> 16) & 0x7F) == GDI_TYPE_BITMAP {
+					return None;
+				}
 			}
 		}
 		let name = u32::from_le_bytes(ram[p + layout.cur_name..p + layout.cur_name + 4].try_into().unwrap());
@@ -7243,6 +7250,36 @@ mod tests {
 		}
 		assert!(located, "NtLogicalCursorSuppressor must retry and locate gasyscur after >12 misses");
 		assert_eq!(sup.failed_scans, 0);
+	}
+
+	#[test]
+	fn nt_logical_cursor_suppressor_rejects_win7_uscu_with_zero_alpha() {
+		let mut ram = vec![0u8; 0x8000];
+		let pd_pa = 0x1000usize;
+		let pt_pa = 0x2000usize;
+		let cur_pa = 0x3040usize;
+		let cur_va = 0x8000_0040u32;
+		w32_ram(&mut ram, (pd_pa >> 2) + (cur_va >> 22) as usize, (pt_pa as u32) | 0x3);
+		w32_ram(&mut ram, (pt_pa >> 2) + (((cur_va >> 12) & 0x3FF) as usize), (cur_pa & !0xFFF) as u32 | 0x3);
+		let root = PageRoot { mode: PageMode::P32, root_pa: pd_pa, quad: 0 };
+
+		// Real Win7/Vista x86 CURSOR: POOL_TAG_USCU at p - 4, hbmAlpha at +0x30 is 0,
+		// hbmUserAlpha at +0x44 is a GDI bitmap handle.
+		w32_ram(&mut ram, (cur_pa - 4) >> 2, POOL_TAG_USCU);
+		let rt = RT_CURSOR as u16;
+		ram[cur_pa + WIN2K_LOGICAL_LAYOUT.cur_rt..cur_pa + WIN2K_LOGICAL_LAYOUT.cur_rt + 2]
+			.copy_from_slice(&rt.to_le_bytes());
+		w32_ram(&mut ram, (cur_pa + WIN2K_LOGICAL_LAYOUT.cur_name) >> 2, OCR_FIRST);
+		w32_ram(&mut ram, (cur_pa + 0x30) >> 2, 0);
+		w32_ram(&mut ram, (cur_pa + 0x44) >> 2, 0x0305_0098);
+		assert_eq!(NtLogicalCursorSuppressor::cursor_id(&ram, root, WIN2K_LOGICAL_LAYOUT, cur_va), None);
+
+		// Without POOL_TAG_USCU (Win2k/WinXP layout), cursor_id still accepts the cursor.
+		w32_ram(&mut ram, (cur_pa - 4) >> 2, 0);
+		assert_eq!(
+			NtLogicalCursorSuppressor::cursor_id(&ram, root, WIN2K_LOGICAL_LAYOUT, cur_va),
+			Some(OCR_FIRST)
+		);
 	}
 
 	#[test]

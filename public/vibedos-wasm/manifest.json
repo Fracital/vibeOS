@@ -938,7 +938,7 @@
 	"/vibedos-wasm/vibe-charmap.wasm": "fbbd7bd5e3c9",
 	"/vibedos-wasm/vibe-clipbrd.wasm": "6c88228b06dc",
 	"/vibedos-wasm/vibe-cmd.wasm": "ae0722f132ad",
-	"/vibedos-wasm/vibe-core-mt.wasm": "df49f96ec676",
+	"/vibedos-wasm/vibe-core-mt.wasm": "3735927934d0",
 	"/vibedos-wasm/vibe-core.wasm": "88b556735692",
 	"/vibedos-wasm/vibe-creg.wasm": "9de740a5de3d",
 	"/vibedos-wasm/vibe-crt-math.wasm": "9541abd6c18c",
