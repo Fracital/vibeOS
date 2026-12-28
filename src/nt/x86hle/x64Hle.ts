@@ -150,11 +150,12 @@ export class X64HleCpu {
 	 *   0x00 (idx 0): Null descriptor
 	 *   0x08 (idx 1): 64-bit Code (L=1, D=0, G=1, P=1, DPL=3, access=0xFA)
 	 *   0x10 (idx 2): Flat Data (G=1, D/B=1, P=1, DPL=3, access=0xF2)
-	 *   0x18 (idx 3-4): 16-byte Available 64-bit TSS (access=0x89, limit=0x67, base=tssBase)
+	 *   0x18 (idx 3): Flat Data (KGDT64_R0_DATA slot, no overlap with 0x20)
+	 *   0x20 (idx 4): Windows x64 User 32-bit Compat Code (0x23 with RPL=3, D=1, L=0, DPL=3, access=0xFA)
 	 *   0x28 (idx 5): Windows x64 User Data (0x2B with RPL=3, flat, DPL=3, access=0xF2)
 	 *   0x30 (idx 6): Windows x64 User 64-bit Code (0x33 with RPL=3, L=1, D=0, DPL=3, access=0xFA)
-	 *   0x38 (idx 7): Windows x64 User 32-bit Compat Code (D=1, L=0, DPL=3, access=0xFA)
-	 *   0x40 (idx 8-9): 16-byte Available 64-bit TSS alias (Windows standard TSS selector)
+	 *   0x38 (idx 7): Windows x64 User 32-bit Compat Code alias (D=1, L=0, DPL=3, access=0xFA)
+	 *   0x40 (idx 8-9): 16-byte Available 64-bit TSS (Windows standard KGDT64_SYS_TSS selector)
 	 *   0x50 (idx 10): Windows x64 User FS/TEB Data (0x53 with RPL=3, base=TEB_ADDR, limit=0xFFF)
 	 */
 	private initGdtAndTss(): void {
@@ -186,11 +187,12 @@ export class X64HleCpu {
 		this.mem.writeU64(gdtBase + 0 * 8, 0n); // 0x00: Null
 		this.mem.writeU64(gdtBase + 1 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xa0)); // 0x08: 64-bit Code (G=1, L=1, D=0)
 		this.mem.writeU64(gdtBase + 2 * 8, encodeDesc(0, 0xfffff, 0xf2, 0xc0)); // 0x10: Flat Data (G=1, D/B=1)
-		writeTssDesc(3); // 0x18: 64-bit Available TSS (16 bytes: indices 3-4)
+		this.mem.writeU64(gdtBase + 3 * 8, encodeDesc(0, 0xfffff, 0xf2, 0xc0)); // 0x18: Flat Data (keeps 0x20 free)
+		this.mem.writeU64(gdtBase + 4 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xc0)); // 0x20/0x23: User 32-bit Compat Code
 		this.mem.writeU64(gdtBase + 5 * 8, encodeDesc(0, 0xfffff, 0xf2, 0xc0)); // 0x28/0x2B: User Data
 		this.mem.writeU64(gdtBase + 6 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xa0)); // 0x30/0x33: User 64-bit Code
-		this.mem.writeU64(gdtBase + 7 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xc0)); // 0x38: User 32-bit Code
-		writeTssDesc(8); // 0x40: 64-bit Available TSS alias (indices 8-9)
+		this.mem.writeU64(gdtBase + 7 * 8, encodeDesc(0, 0xfffff, 0xfa, 0xc0)); // 0x38: User 32-bit Code alias
+		writeTssDesc(8); // 0x40: 64-bit Available TSS (16 bytes: indices 8-9)
 		this.mem.writeU64(gdtBase + 10 * 8, encodeDesc(TEB_ADDR >>> 0, 0xfff, 0xf2, 0x40)); // 0x50/0x53: TEB Data
 
 		// Populate TSS RSP0 and IOPB offset (0x68 = no IOPB)
@@ -198,7 +200,7 @@ export class X64HleCpu {
 		this.mem.writeU16(tssBase + 0x66, TSS_LIMIT + 1);
 
 		this.engine.gdtr = { base: BigInt(gdtBase >>> 0), limit: GDT_BYTES - 1 };
-		this.engine.tr = { selector: 0x18, base: BigInt(tssBase >>> 0), limit: TSS_LIMIT };
+		this.engine.tr = { selector: 0x40, base: BigInt(tssBase >>> 0), limit: TSS_LIMIT };
 		this.engine.cs = 0x33;
 		this.engine.ss = 0x2b;
 		this.engine.ds = 0x2b;

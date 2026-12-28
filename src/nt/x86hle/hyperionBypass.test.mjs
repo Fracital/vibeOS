@@ -319,12 +319,12 @@ test('8. Companion system DLLs synthesize valid export tables and ZwCreateSectio
 	assert.equal(mem.readU8(mappedBase + 0x2fffe), 0xa2);
 });
 
-test('9. X64HleCpu GDT validates 0x08/0x10/0x2B segment loads, faults #GP on out-of-range selector, and round-trips TR', () => {
+test('9. X64HleCpu GDT validates 0x08/0x10/0x23/0x2B segment loads, faults #GP on out-of-range selector, and round-trips TR', () => {
 	const mem = new GuestMemory(16, 64);
 	const cpu = new X64HleCpu(mem);
 	assert.ok(cpu.engine.gdtr.base > 0n, 'GDTR base must be initialized');
 	assert.equal(cpu.engine.gdtr.limit, 95, 'GDTR limit must cover 12 entries (96 - 1)');
-	assert.equal(cpu.engine.tr.selector, 0x18, 'TR selector must be initialized to 0x18');
+	assert.equal(cpu.engine.tr.selector, 0x40, 'TR selector must be initialized to 0x40 (KGDT64_SYS_TSS)');
 
 	// Program at 0x10000:
 	//   mov ax, 0x10          ; 66 b8 10 00
@@ -347,13 +347,33 @@ test('9. X64HleCpu GDT validates 0x08/0x10/0x2B segment loads, faults #GP on out
 	}
 	assert.equal(cpu.engine.ds, 0x10, 'DS should load flat data selector 0x10 without faulting');
 	assert.equal(cpu.engine.es, 0x10, 'ES should load flat data selector 0x10 without faulting');
-	assert.equal(Number(cpu.rbx & 0xffffn), 0x18, 'STR must round-trip TR selector 0x18');
+	assert.equal(Number(cpu.rbx & 0xffffn), 0x40, 'STR must round-trip TR selector 0x40');
 
 	// Verify code segment 0x08 descriptor has L=1, D=0, Present=1
 	const csDesc = mem.readU64(Number(cpu.engine.gdtr.base) + 0x08);
 	assert.equal((csDesc >> 53n) & 1n, 1n, 'CS 0x08 must have L=1 (64-bit long mode)');
 	assert.equal((csDesc >> 54n) & 1n, 0n, 'CS 0x08 must have D=0');
 	assert.equal((csDesc >> 47n) & 1n, 1n, 'CS 0x08 must be Present');
+
+	// Verify Windows x64 user 32-bit compat code segment 0x20/0x23 has D=1, L=0, Present=1, DPL=3, code=1
+	const cmDesc = mem.readU64(Number(cpu.engine.gdtr.base) + 0x20);
+	assert.equal((cmDesc >> 43n) & 1n, 1n, 'CS 0x20 must be executable code');
+	assert.equal((cmDesc >> 44n) & 1n, 1n, 'CS 0x20 must be non-system descriptor');
+	assert.equal((cmDesc >> 45n) & 3n, 3n, 'CS 0x20 must have DPL=3');
+	assert.equal((cmDesc >> 47n) & 1n, 1n, 'CS 0x20 must be Present');
+	assert.equal((cmDesc >> 53n) & 1n, 0n, 'CS 0x20 must have L=0 (compat mode)');
+	assert.equal((cmDesc >> 54n) & 1n, 1n, 'CS 0x20 must have D=1 (32-bit default)');
+
+	// Verify far jump to selector 0x23 (67 ff 2a = jmp far fword ptr [edx]) succeeds
+	mem.writeU32(0x10200, 0x10210);
+	mem.writeU16(0x10204, 0x23);
+	mem.writeBytes(0x10210, new Uint8Array([0xcc]));
+	mem.writeBytes(0x10180, new Uint8Array([0x67, 0xff, 0x2a]));
+	cpu.rdx = 0x10200n;
+	cpu.rip = 0x10180n;
+	cpu.step();
+	assert.equal(cpu.engine.cs, 0x23, 'far jmp to 0x23 must load CS=0x23');
+	assert.equal(cpu.rip, 0x10210n, 'far jmp to 0x23 must transfer RIP to target');
 
 	// Out-of-range selector 0x80 (past gdtr.limit=95) must raise #GP(0x80)
 	mem.writeBytes(0x10100, new Uint8Array([0x66, 0xb8, 0x80, 0x00, 0x8e, 0xd8]));
