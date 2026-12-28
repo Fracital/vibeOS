@@ -163,3 +163,10 @@
 - **Root cause**: Worker stalled reading the large `display_resize.rs` file without emitting progress or making edits.
 - **Fix**: Killed `fix-shell-repaint-2`. Reached `maxReplacementsPerTask = 2`; will handle directly or narrow the brief to a single specific line range/function next time.
 - **Prevention**: Point workers to exact line ranges/functions when touching large files like `display_resize.rs`.
+
+## 2026-12-28: `player64-kali` stalled silently past `maxSilentMs`
+- **What went wrong**: Swarm worker `player64-kali` (`persona:kali-neon@minimax:MiniMax-M3.1-Flash`) checked in at `#4767` and then went silent for 257s (`maxSilentMs = 180000`) with 0 edits to `hyperionBypass.ts` and 0 running trace processes.
+- **Symptom**: `policer-6` escalated at `#4791` (257s silent vs 180s threshold, read pointer stuck at `#4767`).
+- **Root cause**: Worker stalled during initial inspection without emitting progress or launching a trace.
+- **Fix**: Killed `player64-kali`.
+- **Prevention**: Require a trace output or edit within 90s for RE tasks instead of open-ended reading.

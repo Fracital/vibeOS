@@ -1907,3 +1907,57 @@ test('VibeNativeWinSession awaits real wallpaper and icons before frame 1 and re
 		globalThis.fetch = prevFetch;
 	}
 });
+
+test('VibeNativeWinSession.pollHostLaunch forwards claude/antigravity app IDs to onHostLaunchApp and frees buffer', () => {
+	const session = new VibeNativeWinSession({
+		id: 'test-host-launch',
+		name: 'Windows 11',
+		presetKey: 'vibedos-win11',
+		osFamily: 'win11',
+		memoryMb: 512,
+		cpuCount: 2,
+		audioEnabled: true,
+	});
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const encoder = new TextEncoder();
+	const queue = ['claude', '  antigravity\0', '   ', ''];
+	const freed = [];
+	const launched = [];
+	let shouldThrow = false;
+
+	session.callbacks = {
+		onHostLaunchApp: (appId) => {
+			launched.push(appId);
+		},
+	};
+	session.handle = 1;
+	session.wasm = {
+		memory,
+		vibe_alloc: () => 64,
+		vibe_free: (ptr, len) => {
+			freed.push([ptr, len]);
+		},
+		vibe_native_win_take_host_launch: (_h, outPtr, maxLen) => {
+			if (shouldThrow) throw new Error('wasm torn down');
+			const next = queue.shift();
+			if (!next) return 0;
+			const bytes = encoder.encode(next);
+			const n = Math.min(bytes.length, maxLen);
+			new Uint8Array(memory.buffer, outPtr, n).set(bytes.subarray(0, n));
+			return n;
+		},
+	};
+
+	session.pollHostLaunch();
+	session.pollHostLaunch();
+	session.pollHostLaunch();
+	session.pollHostLaunch();
+	shouldThrow = true;
+	session.pollHostLaunch();
+
+	assert.deepEqual(launched, ['claude', 'antigravity']);
+	assert.equal(freed.length, 5);
+	assert.deepEqual(freed[0], [64, 128]);
+	assert.equal(session.resolveAppRoute('claude.exe').mode, 'wasm');
+	assert.equal(session.resolveAppRoute('antigravity.exe').mode, 'wasm');
+});

@@ -2737,23 +2737,29 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 	}
 
 	private pollHostLaunch(): void {
-		// Drain and discard any legacy host-launch queue bytes from older WASM binaries;
-		// all applications run as in-guest Win32 windows inside the emulator framebuffer.
 		const wasm = this.wasm;
 		if (!wasm || !this.handle || typeof wasm.vibe_native_win_take_host_launch !== 'function') return;
 		const maxLen = 128;
 		const ptr = wasm.vibe_alloc(maxLen);
 		if (!ptr) return;
+		let appId = '';
 		try {
-			wasm.vibe_native_win_take_host_launch(this.handle, ptr, maxLen);
+			const n = wasm.vibe_native_win_take_host_launch(this.handle, ptr, maxLen) | 0;
+			if (n > 0) {
+				const bytes = new Uint8Array(wasm.memory.buffer, ptr, Math.min(n, maxLen));
+				appId = new TextDecoder().decode(bytes).replace(/\0+$/g, '').trim();
+			}
 		} catch {
-			// Ignore drain errors if WASM instance was torn down.
+			appId = '';
 		} finally {
 			try {
 				wasm.vibe_free(ptr, maxLen);
 			} catch {
 				// Ignore free errors if WASM instance was torn down.
 			}
+		}
+		if (appId) {
+			this.callbacks.onHostLaunchApp?.(appId);
 		}
 	}
 
