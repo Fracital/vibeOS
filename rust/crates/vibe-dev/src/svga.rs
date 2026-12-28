@@ -585,10 +585,11 @@ impl Svga {
 		self.enable & (DISPI_ENABLED | DISPI_LFB_ENABLED) == DISPI_ENABLED | DISPI_LFB_ENABLED
 	}
 
-	/// True if the 0xA0000 window is banked SVGA memory instead of VGA (memory.ts routes
-	/// 0xA0000..0xAFFFF here whenever DISPI is enabled).
+	/// True if the 0xA0000 window is banked SVGA memory instead of planar VGA.
+	/// When DISPI_LFB_ENABLED is set, the SVGA framebuffer lives at the LFB BAR,
+	/// so 0xA0000..0xAFFFF must stay routed to planar VGA for vga.sys/vgapnp.sys.
 	pub fn banked_enabled(&self) -> bool {
-		self.is_enabled()
+		self.is_enabled() && !self.is_lfb_enabled()
 	}
 
 	pub fn bank_offset(&self) -> usize {
@@ -2101,7 +2102,7 @@ mod tests {
 			s.io_write(DISPI_INDEX_PORT, 2, i);
 			s.io_write(DISPI_DATA_PORT, 2, v);
 		}
-		assert!(s.is_lfb_enabled() && s.banked_enabled());
+		assert!(s.is_lfb_enabled() && !s.banked_enabled());
 		s.lfb_write(4 * 801, &[0x10, 0x20, 0x30, 0x00]);
 		let mut out = Vec::new();
 		assert_eq!(s.render(&mut out), (800, 600));
