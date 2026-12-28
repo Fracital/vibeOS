@@ -1150,6 +1150,35 @@ impl Vga {
 		(self.width, self.height)
 	}
 
+	/// Switches a text-mode VGA state left behind by bootmgr/winload into 640x480 planar
+	/// mode 0x12 while preserving the guest's active sequencer/GC write registers so
+	/// direct 0xA0000 writes from bootvid.dll/vga.sys land in `planes` instead of plain RAM.
+	pub fn enter_planar_640x480_preserving_regs(&mut self) {
+		if !(self.mode <= 3 || self.mode == 7) {
+			return;
+		}
+		let saved_seq2 = self.seq_regs[2];
+		let saved_gc = self.gc_regs;
+		self.mode = 0x12;
+		(self.text_cols, self.text_rows, self.width, self.height) = (80, 30, 640, 480);
+		self.dynamic_text_rows = None;
+		self.apply_preset(&PRESET_PLANAR_640X480);
+		if saved_seq2 != 0 {
+			self.seq_regs[2] = saved_seq2;
+		}
+		for i in [0, 1, 2, 3, 4, 5, 7, 8] {
+			self.gc_regs[i] = saved_gc[i];
+		}
+		for p in &mut self.planes {
+			p.fill(0);
+		}
+		self.latch = [0; 4];
+		self.dirty = true;
+		self.full_dirty = true;
+		self.dac32_dirty = true;
+		self.invalidate_render_cache();
+	}
+
 	/// The register, DAC and plane half of an INT 10h mode set; set_mode adds the RAM half.
 	fn set_mode_regs(&mut self, raw: u8) {
 		let clear_vram = raw & 0x80 == 0;
@@ -2726,5 +2755,28 @@ mod tests {
 		let _ = vga.take_full_dirty();
 		vga.out8(0x3C2, 0xE3);
 		assert!(vga.dirty && vga.take_full_dirty(), "0x3C2 write must mark full_dirty");
+	}
+
+	#[test]
+	fn enter_planar_640x480_preserving_regs_routes_a0000_to_planes_and_renders() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x03);
+		vga.seq_regs[2] = 0x0F;
+		vga.gc_regs[5] = 0x00;
+		vga.gc_regs[8] = 0xFF;
+		vga.enter_planar_640x480_preserving_regs();
+		assert_eq!(vga.mode, 0x12);
+		assert_eq!((vga.width, vga.height), (640, 480));
+		assert_eq!(vga.seq_regs[2], 0x0F);
+		assert_eq!(vga.gc_regs[5], 0x00);
+		assert_eq!(vga.gc_regs[8], 0xFF);
+		assert_eq!(vga.gc_regs[6], PRESET_PLANAR_640X480.gc[6]);
+		vga.write_mem_slice(&mut ram, 0xA0000, &[0xFF; 8]);
+		assert_eq!(ram[0xA0000], 0, "0xA0000 write must go to planes, not plain RAM");
+		assert_eq!(vga.planes[0][0], 0xFF);
+		let mut out = Vec::new();
+		assert_eq!(vga.render(&ram, 0.0, &mut out), (640, 480));
+		assert!(out[..64].iter().any(|&px| (px & 0x00FF_FFFF) != 0), "rendered planar frame should contain non-black pixels");
 	}
 }

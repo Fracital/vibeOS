@@ -341,6 +341,7 @@ impl Hw {
 				self.svga.io_write(0x1CE, 2, 4);
 				self.svga.io_write(0x1CF, 2, 0);
 				self.svga.clear_mode_switch_hold();
+				self.vga.enter_planar_640x480_preserving_regs();
 			}
 			self.vga.write_mem(&mut self.ram, a as u32, v);
 			return;
@@ -1601,6 +1602,7 @@ impl Bus for Hw {
 				self.svga.io_write(0x1CE, 2, 4);
 				self.svga.io_write(0x1CF, 2, 0);
 				self.svga.clear_mode_switch_hold();
+				self.vga.enter_planar_640x480_preserving_regs();
 			}
 			self.vga.write_mem_slice(&mut self.ram, a as u32, data);
 			return true;
