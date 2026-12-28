@@ -106,6 +106,7 @@
 	"/vibedos-wasm/nt51-io.wasm": "846e14b7e974",
 	"/vibedos-wasm/nt51-iphlpapi.wasm": "908c672f3ef1",
 	"/vibedos-wasm/nt51-kernel32.wasm": "5c8d54e0245d",
+	"/vibedos-wasm/nt51-lpc.wasm": "3c193f2b2b6e",
 	"/vibedos-wasm/nt51-lsass.wasm": "8cf68511c1a1",
 	"/vibedos-wasm/nt51-lz32.wasm": "5f52ceeae608",
 	"/vibedos-wasm/nt51-mm.wasm": "c855e0d8a44f",
