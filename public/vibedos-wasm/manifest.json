@@ -73,6 +73,7 @@
 	"/vibedos-wasm/modern-oleaut32.wasm": "161b937d1aa3",
 	"/vibedos-wasm/modern-shcore.wasm": "9ba666a9a7f5",
 	"/vibedos-wasm/modern-ucrtbase.wasm": "4ba2c9708e40",
+	"/vibedos-wasm/modern-windowscodecs.wasm": "32ef82444d9c",
 	"/vibedos-wasm/modern-winhttp.wasm": "a773f8a48183",
 	"/vibedos-wasm/msdos-backup.wasm": "8dd42f07cb2f",
 	"/vibedos-wasm/msdos-emm.wasm": "458c6f4dae3c",
