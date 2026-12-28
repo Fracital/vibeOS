@@ -518,22 +518,38 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
 
     const char *winApps[][2] = {
         { "Notepad",        "C:\\WINDOWS\\system32\\notepad.exe" },
+        { "Notepad",        "C:\\WINDOWS\\notepad.exe" },
         { "Paint",          "C:\\WINDOWS\\system32\\mspaint.exe" },
+        { "Paint",          "C:\\WINDOWS\\mspaint.exe" },
+        { "Paint",          "C:\\Program Files\\Accessories\\mspaint.exe" },
+        { "Paint",          "C:\\WINDOWS\\pbrush.exe" },
         { "Calculator",     "C:\\WINDOWS\\system32\\calc.exe" },
+        { "Calculator",     "C:\\WINDOWS\\calc.exe" },
         { "Command Prompt", "C:\\WINDOWS\\system32\\cmd.exe" },
+        { "MS-DOS Prompt",  "C:\\WINDOWS\\command.com" },
         { "Task Manager",   "C:\\WINDOWS\\system32\\taskmgr.exe" },
         { "Registry Editor","C:\\WINDOWS\\regedit.exe" },
         { "Character Map",  "C:\\WINDOWS\\system32\\charmap.exe" },
+        { "Character Map",  "C:\\WINDOWS\\charmap.exe" },
         { "About Windows",  "C:\\WINDOWS\\system32\\winver.exe" },
+        { "About Windows",  "C:\\WINDOWS\\winver.exe" },
         { "ClipBook Viewer","C:\\WINDOWS\\system32\\clipbrd.exe" },
+        { "ClipBook Viewer","C:\\WINDOWS\\clipbrd.exe" },
         { "Volume Control", "C:\\WINDOWS\\system32\\sndvol32.exe" },
+        { "Volume Control", "C:\\WINDOWS\\sndvol32.exe" },
         { "Media Player",   "C:\\WINDOWS\\system32\\mplay32.exe" },
+        { "Media Player",   "C:\\WINDOWS\\mplayer.exe" },
         { "Solitaire",      "C:\\WINDOWS\\system32\\sol.exe" },
+        { "Solitaire",      "C:\\WINDOWS\\sol.exe" },
         { "Minesweeper",    "C:\\WINDOWS\\system32\\winmine.exe" },
+        { "Minesweeper",    "C:\\WINDOWS\\winmine.exe" },
         { "FreeCell",       "C:\\WINDOWS\\system32\\freecell.exe" },
+        { "FreeCell",       "C:\\WINDOWS\\freecell.exe" },
         { "Spider Solitaire","C:\\WINDOWS\\system32\\spider.exe" },
         { "Hearts",         "C:\\WINDOWS\\system32\\mshearts.exe" },
+        { "Hearts",         "C:\\WINDOWS\\mshearts.exe" },
         { "WordPad",        "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe" },
+        { "WordPad",        "C:\\Program Files\\Accessories\\wordpad.exe" },
         { "Windows Media Player", "C:\\Program Files\\Windows Media Player\\wmplayer.exe" },
         { "Movie Maker",    "C:\\Program Files\\Movie Maker\\moviemk.exe" },
         { "Pinball",        "C:\\Program Files\\Windows NT\\Pinball\\pinball.exe" },
@@ -549,6 +565,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         NULL
     };
     int ai, ei;
+    int withEraFolders = s_contains_i(lpCmdLine, "--era-folders");
 
     if (prefDesk && prefDesk[0]) {
         if (file_exists("C:\\VIBEOS\\supermium_classic.exe")) {
@@ -576,13 +593,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
             }
         }
 
-        /* Create versioned Windows era folders directly on the Desktop. */
-        for (ei = 0; eraFolders[ei]; ei++) {
-            char fdir[MAX_PATH];
-            s_copy(fdir, sizeof(fdir), prefDesk);
-            s_cat(fdir, sizeof(fdir), "\\");
-            s_cat(fdir, sizeof(fdir), eraFolders[ei]);
-            CreateDirectoryA(fdir, NULL);
+        /* Create versioned Windows era folders only when explicitly requested. */
+        if (withEraFolders) {
+            for (ei = 0; eraFolders[ei]; ei++) {
+                char fdir[MAX_PATH];
+                s_copy(fdir, sizeof(fdir), prefDesk);
+                s_cat(fdir, sizeof(fdir), "\\");
+                s_cat(fdir, sizeof(fdir), eraFolders[ei]);
+                CreateDirectoryA(fdir, NULL);
+            }
         }
 
         /* Also update Microsoft Edge shortcut if already present on Desktop */
