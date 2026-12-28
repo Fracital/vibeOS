@@ -190,6 +190,7 @@
 	"/vibedos-wasm/modern-nlaapi.wasm": "93242be010c2",
 	"/vibedos-wasm/modern-normaliz.wasm": "55db52aca2cc",
 	"/vibedos-wasm/modern-ntdll_etw.wasm": "0799089a8885",
+	"/vibedos-wasm/modern-ntldr_boot.wasm": "a520a9ab2a95",
 	"/vibedos-wasm/modern-ntlm_ssp.wasm": "55db2359ebdc",
 	"/vibedos-wasm/modern-ntp_sntp.wasm": "d0687332b05c",
 	"/vibedos-wasm/modern-ogg_container.wasm": "29ac6eecc22d",
