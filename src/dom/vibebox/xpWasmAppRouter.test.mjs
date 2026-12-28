@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import {
 	FORCE_X86_EMULATION_FLAG,
+	getEditionWasmModuleUrls,
 	listCompiledXpWasmApps,
 	normalizeXpExeName,
 	resolveXpAppRoute,
@@ -183,5 +184,40 @@ test('unported third-party EXEs fall back to emulate with no-wasm-port, and forc
 		});
 	} finally {
 		localStorage.removeItem(FORCE_X86_EMULATION_FLAG);
+	}
+});
+
+test('getEditionWasmModuleUrls returns unique existing .wasm URLs for every Windows edition', () => {
+	const editions = [
+		'win101',
+		'win203',
+		'win30',
+		'win31',
+		'win95',
+		'win98',
+		'winme',
+		'winnt31',
+		'winnt35',
+		'winnt4',
+		'win2k',
+		'winxp',
+		'winxp-x64',
+		'tinyvista',
+		'tiny7',
+		'tiny81',
+		'tiny10',
+		'tiny11',
+		'wince3',
+		'wince800',
+	];
+	for (const edition of editions) {
+		const urls = getEditionWasmModuleUrls(edition);
+		assert.ok(urls.length > 0, `expected non-empty WASM module list for ${edition}`);
+		assert.equal(new Set(urls).size, urls.length, `expected unique WASM URLs for ${edition}`);
+		for (const url of urls) {
+			assert.ok(url.endsWith('.wasm'), `expected .wasm URL for ${edition}: ${url}`);
+			const diskPath = resolve(process.cwd(), 'public', url.replace(/^\//, ''));
+			assert.ok(existsSync(diskPath), `missing WASM file for ${edition}: ${diskPath}`);
+		}
 	}
 });

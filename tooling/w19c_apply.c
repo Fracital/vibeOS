@@ -442,15 +442,12 @@ static void install_all_shortcuts(void) {
 	const wchar_t *sh32 = L"C:\\Windows\\System32\\shell32.dll";
 	const wchar_t *ieico = ie;
 
-	const wchar_t *elec = pick_exe(
-		L"C:\\VIBEOS\\vibe_electron_win32_x64.exe",
-		L"C:\\VIBEOS\\vibe_electron_win32_x86.exe");
-	const wchar_t *cl_tgt = (file_exists(elec) && file_exists(L"C:\\VIBEOS\\electron-apps\\claude\\app.asar")) ? elec : ie;
-	const wchar_t *cl_arg = (cl_tgt == elec) ? L"\"C:\\VIBEOS\\electron-apps\\claude\\app.asar\"" : L"https://claude.ai";
-	const wchar_t *ag_tgt = (file_exists(elec) && file_exists(L"C:\\VIBEOS\\electron-apps\\antigravity\\app.asar")) ? elec : ie;
-	const wchar_t *ag_arg = (ag_tgt == elec) ? L"\"C:\\VIBEOS\\electron-apps\\antigravity\\app.asar\"" : L"https://antigravity.google";
-	const wchar_t *vs_tgt = (file_exists(elec) && file_exists(L"C:\\VIBEOS\\electron-apps\\vscode\\app.asar")) ? elec : ie;
-	const wchar_t *vs_arg = (vs_tgt == elec) ? L"\"C:\\VIBEOS\\electron-apps\\vscode\\app.asar\"" : L"https://vscode.dev";
+	const wchar_t *cl_tgt = ie;
+	const wchar_t *cl_arg = L"https://claude.ai";
+	const wchar_t *ag_tgt = ie;
+	const wchar_t *ag_arg = L"https://antigravity.google";
+	const wchar_t *vs_tgt = ie;
+	const wchar_t *vs_arg = L"https://vscode.dev";
 
 	const ShortcutSpec specs[] = {
 		/* Core & Electron Suite (Desktop + Start Menu root) */

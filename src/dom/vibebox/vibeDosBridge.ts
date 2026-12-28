@@ -32,6 +32,7 @@ import { PRIORITY_BLOCKING } from './vmAssetScheduler';
 import { decodeBrotliOffThread } from './brotliWorkerPool';
 import { guestKernelHleOf, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions } from './session';
+import { preloadEditionWasmModules } from './xpWasmAppRouter';
 import type { VmProcessMeta, VmSession, VmSessionCallbacks, VmSessionStats } from './session';
 import {
 	registerHostProcess,
@@ -1564,6 +1565,7 @@ export class VibeDosSession implements VmSession {
 		this.screenContainer = screenContainer;
 		this.destroyed = false;
 		this.paused = false;
+		void preloadEditionWasmModules(this.config.presetKey || this.config.id || this.config.osFamily);
 		const sequence = ++this.generation;
 
 		this.teardownRunner();

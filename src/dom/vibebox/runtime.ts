@@ -3884,12 +3884,7 @@ export function launchVmRuntime(
 					(era, windows) => {
 						seamlessWatchedWindows = seamlessChromeActive && era ? windows : null;
 						if (closed) return;
-						const alive = new Set<number>();
-						for (const w of windows) {
-							alive.add(w.hwnd >>> 0);
-						}
-						inVmAppHost.reconcileAliveHwnds(alive);
-						inVmAppHost.applyOcclusionForGuestWindows(windows);
+						inVmAppHost.syncGuestWindows(windows);
 					},
 					{ intervalMs: 100 }
 				);
@@ -6642,7 +6637,10 @@ export function launchVmRuntime(
 				) {
 					session.requestGuestResize?.(initBounds.alignedGuestWidth, initBounds.alignedGuestHeight);
 				}
-				const sessionCallbacks: VmSessionCallbacks & { onHwndSync?: (ev: GuestHwndSyncEvent) => void } = {
+				const sessionCallbacks: VmSessionCallbacks & {
+					onHwndSync?: (ev: GuestHwndSyncEvent) => void;
+					onGuestWindows?: (windows: readonly GuestWindowInfo[]) => void;
+				} = {
 						onFocusRequest: () => {
 							if (closed) return;
 							windowHandle.focus();
@@ -6655,6 +6653,10 @@ export function launchVmRuntime(
 						onHwndSync: (ev: GuestHwndSyncEvent) => {
 							if (closed) return;
 							inVmAppHost.syncGuestHwnd(ev);
+						},
+						onGuestWindows: (windows: readonly GuestWindowInfo[]) => {
+							if (closed) return;
+							inVmAppHost.syncGuestWindows(windows);
 						},
 						onProgress: (label, fraction) => {
 							if (closed) return;

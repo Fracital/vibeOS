@@ -35,6 +35,7 @@ import type { WispNetStats } from '../../dos/wispNet';
 import { VmKeyboardTracker, isEditableOrMenuTarget } from './keyboardShortcuts';
 import type { WindowsBootSplashKind } from './osBootSplash';
 import type { GuestHwndSyncEvent, RustRenderStats, RustWorkerEvent, RustWorkerRequest } from './vibeRustProtocol';
+import { preloadEditionWasmModules } from './xpWasmAppRouter';
 
 export function isFrameNearlyBlack(rgba: Uint8Array | Uint8ClampedArray, w: number, h: number): boolean {
 	if (w <= 0 || h <= 0) return true;
@@ -54,7 +55,32 @@ export function isFrameNearlyBlack(rgba: Uint8Array | Uint8ClampedArray, w: numb
 
 export type VibeRustSessionCallbacks = VmSessionCallbacks & {
 	onHwndSync?: (ev: GuestHwndSyncEvent) => void;
+	onGuestWindows?: (windows: readonly GuestWindowInfo[]) => void;
 };
+
+function isWindowsGuest(config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	const fam = String(config.osFamily ?? '').toLowerCase();
+	if (fam.startsWith('win')) return true;
+	const key = String(config.presetKey ?? '').toLowerCase();
+	return (
+		key.includes('win101') ||
+		key.includes('win203') ||
+		key.includes('win30') ||
+		key.includes('win31') ||
+		key.includes('win95') ||
+		key.includes('win98') ||
+		key.includes('winme') ||
+		key.includes('winnt') ||
+		key.includes('win2k') ||
+		key.includes('winxp') ||
+		key.includes('tinyvista') ||
+		key.includes('tiny7') ||
+		key.includes('tiny81') ||
+		key.includes('tiny10') ||
+		key.includes('tiny11') ||
+		key.includes('wince')
+	);
+}
 import {
 	HotResumeHandleTable,
 	editionSlugForVm,
@@ -755,6 +781,7 @@ export class VibeRustSession implements VmSession {
 		this.isGraphical = false;
 		this.resetTelemetry();
 		void this.hydrateHotResumeTable(gen);
+		void preloadEditionWasmModules(this.config.presetKey || this.config.id || this.config.osFamily, abort.signal);
 		// Spawn the machine worker immediately so module loading overlaps with WASM compile,
 		// snapshot fetch, and disk/VEXT metadata fetches.
 		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
@@ -806,7 +833,7 @@ export class VibeRustSession implements VmSession {
 		console.info(`vibeDOS RS: ${this.config.name} on ${r.threaded ? `vibe-core-mt.wasm, ${r.threads} tile threads` : 'vibe-core.wasm, 1 thread'}`);
 		this.send({ type: 'cursorEra', set: this.defaultCursorSet() });
 		this.send({ type: 'hostDomCursor', active: this.hostDomCursorActive });
-		this.send({ type: 'windowPolling', active: this.seamless });
+		this.send({ type: 'windowPolling', active: this.seamless || isWindowsGuest(this.config) });
 		this.send({ type: 'audioMuted', muted: this.audioMuted });
 		if (this.splashHoldKind !== null) {
 			this.send({ type: 'splashHold', kind: this.splashHoldKind });
@@ -931,6 +958,7 @@ export class VibeRustSession implements VmSession {
 				if (this.syncGuestWindowsIntoHotResumeTable(filtered)) {
 					this.publishHotResumeState();
 				}
+				this.callbacks.onGuestWindows?.(filtered);
 				this.publishStats(false);
 				break;
 			}

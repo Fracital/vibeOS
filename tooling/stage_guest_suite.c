@@ -509,23 +509,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
     const char *vsIco = file_exists("C:\\VIBEOS\\Icons\\vscode.ico") ? "C:\\VIBEOS\\Icons\\vscode.ico" : clIco;
     const char *smIco = file_exists("C:\\VIBEOS\\Icons\\supermium.ico") ? "C:\\VIBEOS\\Icons\\supermium.ico" : "C:\\VIBEOS\\supermium_classic.exe";
 
-    const char *elecHost = file_exists("C:\\VIBEOS\\vibe_electron_win32_x64.exe")
-        ? "C:\\VIBEOS\\vibe_electron_win32_x64.exe"
-        : (file_exists("C:\\VIBEOS\\vibe_electron_win32_x86.exe")
-            ? "C:\\VIBEOS\\vibe_electron_win32_x86.exe"
-            : NULL);
-    const char *claudeTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\claude\\app.asar")
-        ? elecHost : "C:\\VIBEOS\\claude.exe";
-    const char *claudeArgs = (claudeTgt == elecHost)
-        ? "\"C:\\VIBEOS\\electron-apps\\claude\\app.asar\"" : "";
-    const char *agTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\antigravity\\app.asar")
-        ? elecHost : ieTarget;
-    const char *agArgs = (agTgt == elecHost)
-        ? "\"C:\\VIBEOS\\electron-apps\\antigravity\\app.asar\"" : "";
-    const char *vsTgt = elecHost && file_exists("C:\\VIBEOS\\electron-apps\\vscode\\app.asar")
-        ? elecHost : ieTarget;
-    const char *vsArgs = (vsTgt == elecHost)
-        ? "\"C:\\VIBEOS\\electron-apps\\vscode\\app.asar\"" : "";
+    const char *claudeTgt = "C:\\VIBEOS\\claude.exe";
+    const char *claudeArgs = "";
+    const char *agTgt = ieTarget;
+    const char *agArgs = "";
+    const char *vsTgt = ieTarget;
+    const char *vsArgs = "";
 
     const char *winApps[][2] = {
         { "Notepad",        "C:\\WINDOWS\\system32\\notepad.exe" },
@@ -623,12 +612,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShowC
         if (file_exists(claudeTgt)) {
             upsert_prog_shortcut(prefProgs, NULL,                        "Claude",            claudeTgt, claudeArgs, clIco);
             upsert_prog_shortcut(prefProgs, "Development & System",      "Claude",            claudeTgt, claudeArgs, clIco);
-        }
-        if (agTgt == elecHost) {
-            upsert_prog_shortcut(prefProgs, NULL,                        "Antigravity",       agTgt,     agArgs,     agIco);
-        }
-        if (vsTgt == elecHost) {
-            upsert_prog_shortcut(prefProgs, NULL,                        "VS Code",           vsTgt,     vsArgs,     vsIco);
         }
         if (file_exists(ieTarget)) {
             upsert_prog_shortcut(prefProgs, NULL,                        "Internet Explorer", ieTarget,  "", ieTarget);

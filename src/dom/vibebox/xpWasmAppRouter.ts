@@ -488,3 +488,113 @@ export function resolveOsAppRoute(
 		runtime: primary.entry.runtime,
 	};
 }
+
+export const compiledWasmModuleCache = new Map<string, Promise<WebAssembly.Module>>();
+
+const CORE_SHARED_WASM_URLS: readonly string[] = [
+	'/vibedos-wasm/vibe-explorer.wasm',
+	'/vibedos-wasm/vibe-notepad.wasm',
+	'/vibedos-wasm/vibe-calc.wasm',
+	'/vibedos-wasm/vibe-mspaint.wasm',
+	'/vibedos-wasm/vibe-cmd.wasm',
+	'/vibedos-wasm/vibe-taskmgr.wasm',
+	'/vibedos-wasm/vibe-regedit.wasm',
+	'/vibedos-wasm/vibe-iexplore.wasm',
+	'/vibedos-wasm/vibe-edge.wasm',
+];
+
+function normalizeEditionPrefix(editionOrPreset: string): string {
+	const raw = String(editionOrPreset || '').toLowerCase().trim();
+	if (raw.includes('tinyvista') || raw.includes('vista')) return 'vista-';
+	if (raw.includes('tiny7') || raw.includes('win7')) return 'win7-';
+	if (raw.includes('tiny81') || raw.includes('win81') || raw.includes('8.1')) return 'win81-';
+	if (raw.includes('tiny10') || (raw.includes('win10') && !raw.includes('win101'))) return 'win10-';
+	if (raw.includes('tiny11') || raw.includes('win11')) return 'win11-';
+	if (raw.includes('win101') || raw.includes('1.01')) return 'win101-';
+	if (raw.includes('win30') || raw.includes('3.0')) return 'win30-';
+	if (raw.includes('wince')) return 'wince';
+	return '';
+}
+
+export function getEditionWasmModuleUrls(editionOrPreset: string): string[] {
+	const prefix = normalizeEditionPrefix(editionOrPreset);
+	const seen = new Set<string>();
+	const urls: string[] = [];
+	const push = (u: string): void => {
+		if (!u || seen.has(u)) return;
+		seen.add(u);
+		urls.push(u);
+	};
+	for (const [exe, entry] of Object.entries(NATIVE_WASM_XP_APPS)) {
+		if (prefix === 'wince') {
+			if (entry.moduleUrl.includes('wince')) push(entry.moduleUrl);
+		} else if (prefix) {
+			if (exe.startsWith(prefix)) push(entry.moduleUrl);
+		} else if (!/^(vista|win7|win81|win10|win11|win101|win30)-/.test(exe)) {
+			push(entry.moduleUrl);
+		}
+	}
+	for (const coreUrl of CORE_SHARED_WASM_URLS) {
+		push(coreUrl);
+	}
+	return urls;
+}
+
+export function getPreloadedWasmModule(url: string): Promise<WebAssembly.Module> | undefined {
+	return compiledWasmModuleCache.get(url);
+}
+
+export async function preloadEditionWasmModules(
+	editionOrPreset: string,
+	signal?: AbortSignal,
+	concurrency = 8
+): Promise<number> {
+	const urls = getEditionWasmModuleUrls(editionOrPreset);
+	if (urls.length === 0) return 0;
+	let loaded = 0;
+	let nextIdx = 0;
+	const workerCount = Math.max(1, Math.min(concurrency, urls.length));
+
+	const loadOne = async (url: string): Promise<void> => {
+		if (signal?.aborted) return;
+		const existing = compiledWasmModuleCache.get(url);
+		if (existing) {
+			try {
+				await existing;
+				loaded++;
+			} catch {}
+			return;
+		}
+		const compilePromise = (async (): Promise<WebAssembly.Module> => {
+			const res = await fetch(url, { signal });
+			if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+			if (typeof WebAssembly.compileStreaming === 'function') {
+				try {
+					return await WebAssembly.compileStreaming(res.clone());
+				} catch {
+					// Fallback when server omits application/wasm or streaming rejects
+				}
+			}
+			const buf = await res.arrayBuffer();
+			return await WebAssembly.compile(buf);
+		})();
+		compiledWasmModuleCache.set(url, compilePromise);
+		try {
+			await compilePromise;
+			loaded++;
+		} catch {
+			if (compiledWasmModuleCache.get(url) === compilePromise) {
+				compiledWasmModuleCache.delete(url);
+			}
+		}
+	};
+
+	const workers = Array.from({ length: workerCount }, async () => {
+		while (nextIdx < urls.length && !signal?.aborted) {
+			const url = urls[nextIdx++];
+			await loadOne(url);
+		}
+	});
+	await Promise.all(workers);
+	return loaded;
+}

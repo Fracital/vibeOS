@@ -219,7 +219,7 @@ If Len(progs) = 0 And fso.FolderExists("C:\\Documents and Settings\\All Users\\S
 End If
 If Len(progs) = 0 Then progs = sh.SpecialFolders("Programs")
 
-Dim ieTgt, supermiumTgt, skifreeTgt, elecHost
+Dim ieTgt, supermiumTgt, skifreeTgt
 ieTgt = FirstExisting(Array( _
   "C:\\Program Files\\Internet Explorer\\iexplore.exe", _
   "C:\\Program Files (x86)\\Internet Explorer\\iexplore.exe" _
@@ -232,10 +232,6 @@ skifreeTgt = FirstExisting(Array( _
   "C:\\VIBEOS\\skifree.exe", _
   "C:\\Program Files\\SkiFree\\ski32.exe" _
 ))
-elecHost = FirstExisting(Array( _
-  "C:\\VIBEOS\\vibe_electron_win32_x64.exe", _
-  "C:\\VIBEOS\\vibe_electron_win32_x86.exe" _
-))
 
 Dim clIco, agIco, vsIco, cuIco, smIco
 clIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\claude.ico", "C:\\VIBEOS\\claude.exe", ieTgt))
@@ -245,10 +241,7 @@ cuIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\cursor.ico", clIco, ieTgt))
 smIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\supermium.ico", supermiumTgt, ieTgt))
 
 Dim claudeTgt, claudeArgs, agTgt, agArgs, vsTgt, vsArgs, cuTgt, cuArgs
-If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\claude\\app.asar") Then
-  claudeTgt = elecHost
-  claudeArgs = """C:\\VIBEOS\\electron-apps\\claude\\app.asar"""
-ElseIf fso.FileExists("C:\\VIBEOS\\claude.exe") Then
+If fso.FileExists("C:\\VIBEOS\\claude.exe") Then
   claudeTgt = "C:\\VIBEOS\\claude.exe"
   claudeArgs = ""
 Else
@@ -256,29 +249,14 @@ Else
   claudeArgs = "https://claude.ai"
 End If
 
-If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\antigravity\\app.asar") Then
-  agTgt = elecHost
-  agArgs = """C:\\VIBEOS\\electron-apps\\antigravity\\app.asar"""
-Else
-  agTgt = ieTgt
-  agArgs = "https://antigravity.google"
-End If
+agTgt = ieTgt
+agArgs = "https://antigravity.google"
 
-If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\vscode\\app.asar") Then
-  vsTgt = elecHost
-  vsArgs = """C:\\VIBEOS\\electron-apps\\vscode\\app.asar"""
-Else
-  vsTgt = ieTgt
-  vsArgs = "https://vscode.dev"
-End If
+vsTgt = ieTgt
+vsArgs = "https://vscode.dev"
 
-If Len(elecHost) > 0 And fso.FileExists("C:\\VIBEOS\\electron-apps\\cursor\\app.asar") Then
-  cuTgt = elecHost
-  cuArgs = """C:\\VIBEOS\\electron-apps\\cursor\\app.asar"""
-Else
-  cuTgt = ieTgt
-  cuArgs = "https://cursor.com"
-End If
+cuTgt = ieTgt
+cuArgs = "https://cursor.com"
 
 ' Desktop and Start Menu vibeOS shortcuts (zero duplicates across user/common Desktop)
 If Len(supermiumTgt) > 0 Then

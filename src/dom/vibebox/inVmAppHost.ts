@@ -35,6 +35,7 @@ export function registerInVmAppLauncherDelegate(
 export interface InVmAppHost {
 	launch(rawAppId: string): void;
 	syncGuestHwnd(ev: GuestHwndSyncEvent): void;
+	syncGuestWindows(windows: readonly GuestWindowInfo[]): void;
 	reconcileAliveHwnds(aliveHwnds: ReadonlySet<number>): void;
 	applyOcclusionForGuestWindows(guestWindows: readonly GuestWindowInfo[]): void;
 	closeAll(): void;
@@ -158,6 +159,18 @@ export function parseHwndCorrelation(rawAppId: string): {
 	return { appId, expectedHwnd: parsed };
 }
 
+export function matchElectronAppIdFromTitle(title: string): string | null {
+	const lower = title.trim().toLowerCase();
+	if (!lower) return null;
+	if (lower.includes('visual studio code') || /\bvs\s*code\b/.test(lower)) return 'vscode';
+	if (lower.includes('antigravity')) return 'antigravity';
+	if (lower.includes('opencode')) return 'opencode';
+	if (lower.includes('vesktop')) return 'vesktop';
+	if (lower.includes('cursor')) return 'cursor';
+	if (lower.includes('claude')) return 'claude';
+	return null;
+}
+
 export function createInVmAppHost(
 	parentApi: DesktopAPI,
 	screenEl: HTMLElement,
@@ -177,6 +190,7 @@ export function createInVmAppHost(
 	const windows = new Map<string, OverlayWindowRecord>();
 	const appKeyToWindowId = new Map<string, string>();
 	const hwndToWindowId = new Map<number, string>();
+	const launchingHwnds = new Set<number>();
 	const pendingHwndSyncs = new Map<number, GuestHwndSyncEvent>();
 	let activeExpectedHwnd: number | null = null;
 	let nextWindowSeq = 1;
@@ -734,6 +748,9 @@ export function createInVmAppHost(
 				});
 			}
 		} finally {
+			if (expectedHwnd !== null) {
+				launchingHwnds.delete(expectedHwnd);
+			}
 			if (activeKey === normalizedKey) {
 				activeKey = '';
 			}
@@ -777,8 +794,49 @@ export function createInVmAppHost(
 				if (oldest !== undefined) pendingHwndSyncs.delete(oldest);
 			}
 		},
+		syncGuestWindows(guestWindows: readonly GuestWindowInfo[]) {
+			if (disposed) return;
+			const alive = new Set<number>();
+			for (const w of guestWindows) {
+				if (!w) continue;
+				alive.add(w.hwnd >>> 0);
+			}
+			this.reconcileAliveHwnds(alive);
+			for (const w of guestWindows) {
+				if (!w || w.depth !== 0) continue;
+				const hwnd = w.hwnd >>> 0;
+				if (hwnd === 0) continue;
+				const appId = matchElectronAppIdFromTitle(w.title || '');
+				if (!appId) continue;
+				const isVisible = Boolean(w.visible && !w.minimized && w.clientWidth > 0 && w.clientHeight > 0);
+				const flags =
+					(isVisible ? 0x01 : 0) |
+					(w.active ? 0x02 : 0) |
+					(w.minimized ? 0x04 : 0) |
+					(w.maximized ? 0x08 : 0);
+				this.syncGuestHwnd({
+					opcode: 1,
+					flags,
+					hwnd,
+					clientX: w.clientX,
+					clientY: w.clientY,
+					clientW: w.clientWidth,
+					clientH: w.clientHeight,
+				});
+				if (isVisible && !hwndToWindowId.has(hwnd) && !launchingHwnds.has(hwnd)) {
+					launchingHwnds.add(hwnd);
+					void launchAsync(`${appId}#${hwnd.toString(16)}`);
+				}
+			}
+			this.applyOcclusionForGuestWindows(guestWindows);
+		},
 		reconcileAliveHwnds(aliveHwnds: ReadonlySet<number>) {
 			if (disposed) return;
+			for (const hwnd of [...launchingHwnds]) {
+				if (!aliveHwnds.has(hwnd) && !aliveHwnds.has(hwnd | 0)) {
+					launchingHwnds.delete(hwnd);
+				}
+			}
 			for (const [hwnd, winId] of [...hwndToWindowId.entries()]) {
 				if (!aliveHwnds.has(hwnd) && !aliveHwnds.has(hwnd | 0)) {
 					hwndToWindowId.delete(hwnd);
