@@ -2264,9 +2264,25 @@ export function launchVmRuntime(
 
 			const measureWindowChrome = (): { chromeW: number; chromeH: number } => {
 				const winEl = windowHandle.element;
-				const menuH = menubar.element.hidden ? 0 : menubar.element.offsetHeight || 24;
-				const statusH = statusBar.element.hidden ? 0 : statusBar.element.offsetHeight || 24;
-				const keybarH = keybarEl.hidden ? 0 : keybarEl.offsetHeight || 34;
+				const winRect = winEl.getBoundingClientRect();
+				const vpRect = viewport.getBoundingClientRect();
+				if (winRect.width > 0 && vpRect.width > 0 && winRect.height > 0 && vpRect.height > 0) {
+					return {
+						chromeW: Math.max(0, Math.round(winRect.width - vpRect.width)),
+						chromeH: Math.max(0, Math.round(winRect.height - vpRect.height)),
+					};
+				}
+				const titleEl = winEl.querySelector<HTMLElement>('.vo-titlebar');
+				const titleH = titleEl ? titleEl.getBoundingClientRect().height || titleEl.offsetHeight : 30;
+				const menuH = menubar.element.hidden
+					? 0
+					: menubar.element.getBoundingClientRect().height || menubar.element.offsetHeight || 24;
+				const statusH = statusBar.element.hidden
+					? 0
+					: statusBar.element.getBoundingClientRect().height || statusBar.element.offsetHeight || 24;
+				const keybarH = keybarEl.hidden
+					? 0
+					: keybarEl.getBoundingClientRect().height || keybarEl.offsetHeight || 34;
 				return {
 					chromeW:
 						winEl.offsetWidth > 0 && viewport.clientWidth > 0
@@ -2275,7 +2291,7 @@ export function launchVmRuntime(
 					chromeH:
 						winEl.offsetHeight > 0 && viewport.clientHeight > 0
 							? Math.max(0, winEl.offsetHeight - viewport.clientHeight)
-							: 30 + menuH + statusH + keybarH + 2,
+							: Math.round(titleH + menuH + statusH + keybarH + 2),
 				};
 			};
 
