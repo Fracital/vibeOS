@@ -3,7 +3,7 @@
 // those. Lookups go through the Winsock of winNet.ts (gethostbyname, gethostbyaddr,
 // getservbyname, getservbyport), so they resolve through the same relay names.
 
-import { CoverageCall, def, defForward } from './apiCoverageCore';
+import { CoverageCall, def, defBoth, defForward } from './apiCoverageCore';
 
 const WS2 = 'ws2_32.dll';
 const WSOCK = 'wsock32.dll';
@@ -417,7 +417,7 @@ function formatIpv6(bytes: Uint8Array): string {
 	return `${left}::${right}`;
 }
 
-def(WS2, 'getnameinfo', 7, async (c) => {
+defBoth(WS2, 'getnameinfo', 7, async (c) => {
 	const [sa, saLen, nodeBuf, nodeSize, svcBuf, svcSize] = [
 		c.arg(0),
 		c.arg(1),

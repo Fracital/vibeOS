@@ -3044,20 +3044,28 @@ def(SH, 'Shell_NotifyIconGetRect', 2, async (c) => {
 const SIID_IMAGERES: Record<number, number> = { 77: -78 };
 const SIID_MAX = 181;
 
-def(SH, 'SHGetStockIconInfo', 3, async (c) => {
+defBoth(SH, 'SHGetStockIconInfo', 3, async (c) => {
 	const [siid, flags, psii] = [c.arg(0), c.arg(1), c.arg(2)];
-	if (psii === 0 || c.mem.readU32(psii) !== 536 || siid >= SIID_MAX) return c.ret(E_INVALIDARG);
+	const expectedSize = c.x64 ? 544 : 536;
+	if (psii === 0 || c.mem.readU32(psii) !== expectedSize || siid >= SIID_MAX) return c.ret(E_INVALIDARG);
 	const sys = await folderPath(c, CSIDL_SYSTEM);
 	const viaImageres = SIID_IMAGERES[siid];
 	const file = joinPath(sys, viaImageres !== undefined ? 'imageres.dll' : 'shell32.dll');
 	const index = viaImageres ?? siid;
-	c.mem.writeU32(psii + 4, 0);
-	c.mem.writeU32(psii + 8, viaImageres === undefined ? siid : 0);
-	c.mem.writeU32(psii + 12, index >>> 0);
-	c.putStr(psii + 16, file, MAX_PATH, true);
+	const hIconOff = c.x64 ? 8 : 4;
+	const sysImgOff = c.x64 ? 16 : 8;
+	const iconIdxOff = c.x64 ? 20 : 12;
+	const pathOff = c.x64 ? 24 : 16;
+	if (c.x64) c.mem.writeU64((psii + hIconOff) >>> 0, 0n);
+	else c.mem.writeU32((psii + hIconOff) >>> 0, 0);
+	c.mem.writeU32((psii + sysImgOff) >>> 0, viaImageres === undefined ? siid : 0);
+	c.mem.writeU32((psii + iconIdxOff) >>> 0, index >>> 0);
+	c.putStr((psii + pathOff) >>> 0, file, MAX_PATH, true);
 	if ((flags & 0x100) !== 0) {
 		// SHGSI_ICON
-		c.mem.writeU32(psii + 4, await callWithStrings(c, SH, 'ExtractIconW', [0, joinPath(sys, 'shell32.dll'), siid]));
+		const hIcon = await callWithStrings(c, SH, 'ExtractIconW', [0, joinPath(sys, 'shell32.dll'), siid]);
+		if (c.x64) c.mem.writeU64((psii + hIconOff) >>> 0, BigInt(hIcon >>> 0));
+		else c.mem.writeU32((psii + hIconOff) >>> 0, hIcon);
 	}
 	c.ret(S_OK);
 });

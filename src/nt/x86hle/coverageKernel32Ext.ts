@@ -295,7 +295,7 @@ async function runCallback(c: CoverageCall, s: TimerState, job: Job, args: numbe
 }
 
 // PoolWorker(job id): the start routine of every pool thread
-def(VK, 'PoolWorker', 1, async (c) => {
+defBoth(VK, 'PoolWorker', 1, async (c) => {
 	const s = timerState(c);
 	const job = s.jobs.get(c.arg(0));
 	const exit = (): void => {
@@ -497,10 +497,11 @@ def(K32, 'CancelWaitableTimer', 1, (c) => {
 // registered waits and pool callbacks
 
 // RegisterWaitForSingleObject(PHANDLE, hObject, callback, context, ms, flags)
-def(K32, 'RegisterWaitForSingleObject', 6, async (c) => {
+defBoth(K32, 'RegisterWaitForSingleObject', 6, async (c) => {
 	const [ph, obj, cb, ctx, ms, flags] = [0, 1, 2, 3, 4, 5].map((i) => c.arg(i));
 	if (ph === 0) return c.fail(ERROR_INVALID_PARAMETER);
-	c.mem.writeU32(ph, 0);
+	if (c.x64) c.mem.writeU64(ph, 0n);
+	else c.mem.writeU32(ph, 0);
 	if (!threadsOf(c).hasHandle(obj)) return c.fail(ERROR_INVALID_HANDLE);
 	if (cb === 0) return c.fail(ERROR_INVALID_PARAMETER);
 	const s = timerState(c);
@@ -525,7 +526,8 @@ def(K32, 'RegisterWaitForSingleObject', 6, async (c) => {
 		s.jobs.delete(job.id);
 		return c.fail(ERROR_NOT_ENOUGH_MEMORY);
 	}
-	c.mem.writeU32(ph, job.id);
+	if (c.x64) c.mem.writeU64(ph, BigInt(job.id >>> 0));
+	else c.mem.writeU32(ph, job.id);
 	c.ok();
 });
 
@@ -548,8 +550,8 @@ async function unregisterWait(c: CoverageCall, h: number, completion: number, ex
 	if (!done || (!exStyle && job.running)) return c.fail(ERROR_IO_PENDING);
 	c.ok();
 }
-def(K32, 'UnregisterWait', 1, (c) => unregisterWait(c, c.arg(0), 0, false));
-def(K32, 'UnregisterWaitEx', 2, (c) => unregisterWait(c, c.arg(0), c.arg(1), true));
+defBoth(K32, 'UnregisterWait', 1, (c) => unregisterWait(c, c.arg(0), 0, false));
+defBoth(K32, 'UnregisterWaitEx', 2, (c) => unregisterWait(c, c.arg(0), c.arg(1), true));
 
 // TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK, context, environment)
 def(K32, 'TrySubmitThreadpoolCallback', 3, async (c) => {

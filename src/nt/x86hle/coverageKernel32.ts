@@ -798,12 +798,13 @@ def(K32, 'DeleteProcThreadAttributeList', 1, (c) => c.ret(0));
 // ---------------------------------------------------------------------------
 // overlapped I/O and locks (every request here completes before it returns)
 
-def(K32, 'GetOverlappedResult', 4, (c) => {
+defBoth(K32, 'GetOverlappedResult', 4, (c) => {
 	const ov = c.arg(1);
 	if (ov === 0) return c.fail(ERROR_INVALID_PARAMETER);
 	const status = c.mem.readU32(ov);
 	if (status === STATUS_PENDING && c.arg(3) === 0) return c.fail(ERROR_IO_INCOMPLETE);
-	if (c.arg(2) !== 0) c.mem.writeU32(c.arg(2), c.mem.readU32(ov + 4));
+	const bytesOff = c.x64 ? 8 : 4;
+	if (c.arg(2) !== 0) c.mem.writeU32(c.arg(2), c.mem.readU32((ov + bytesOff) >>> 0));
 	if (status !== 0 && status !== STATUS_PENDING) {
 		// STATUS_END_OF_FILE
 		return c.fail(status === 0xc000_0011 ? ERROR_HANDLE_EOF : 31);
@@ -1463,7 +1464,7 @@ def(K32, ['GetActiveProcessorCount', 'GetMaximumProcessorCount'], 1, async (c) =
 	c.mem.heapFree(si);
 	c.ret(c.arg(0) === 0 || c.arg(0) === 0xffff ? n : 0);
 });
-def(K32, 'GetPhysicallyInstalledSystemMemory', 1, async (c) => {
+defBoth(K32, 'GetPhysicallyInstalledSystemMemory', 1, async (c) => {
 	if (c.arg(0) === 0) return c.fail(ERROR_INVALID_PARAMETER);
 	const ms = c.scratch(64);
 	c.mem.writeU32(ms, 64);
