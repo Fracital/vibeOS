@@ -1469,6 +1469,7 @@ export class WebView2Engine {
 
 	private readonly comVtables = new Map<string, number>();
 	private readonly streamPayloads = new Map<number, Uint8Array>();
+	private lastIsX64 = false;
 
 	private nextToken = 1n;
 	private nextNavigationId = 1n;
@@ -1694,14 +1695,63 @@ export class WebView2Engine {
 		return new Uint8Array(0);
 	}
 
+	private ptrSize(): number {
+		return this.lastIsX64 ? 8 : 4;
+	}
+
+	private readPtr(mem: GuestMemory, addr: number): number {
+		const u = addr >>> 0;
+		return this.lastIsX64 ? Number(mem.readU64(u) & 0xffff_ffffn) >>> 0 : mem.readU32(u);
+	}
+
+	private writePtr(mem: GuestMemory, addr: number, val: number): void {
+		const u = addr >>> 0;
+		if (u === 0) return;
+		if (this.lastIsX64) {
+			mem.writeU64(u, BigInt(val >>> 0));
+		} else {
+			mem.writeU32(u, val >>> 0);
+		}
+	}
+
+	private readF64Arg(cpu: X86Cpu, readArg: ReadArgFn, x86LoIndex: number, x64XmmIndex: number): number {
+		if (this.lastIsX64) {
+			const xmm = (cpu as unknown as { xmm?: Uint8Array }).xmm;
+			if (xmm && xmm.byteLength >= (x64XmmIndex + 1) * 16) {
+				return new DataView(xmm.buffer, xmm.byteOffset + x64XmmIndex * 16, 8).getFloat64(0, true);
+			}
+		}
+		return bitsToF64(readArg(cpu, x86LoIndex), readArg(cpu, x86LoIndex + 1));
+	}
+
+	private readRectArg(cpu: X86Cpu, mem: GuestMemory, readArg: ReadArgFn, argIndex: number): WebView2Rect {
+		if (this.lastIsX64) {
+			const rectPtr = readArg(cpu, argIndex) >>> 0;
+			if (rectPtr === 0) return { left: 0, top: 0, right: 0, bottom: 0 };
+			return {
+				left: mem.readU32(rectPtr) | 0,
+				top: mem.readU32((rectPtr + 4) >>> 0) | 0,
+				right: mem.readU32((rectPtr + 8) >>> 0) | 0,
+				bottom: mem.readU32((rectPtr + 12) >>> 0) | 0,
+			};
+		}
+		return {
+			left: readArg(cpu, argIndex) | 0,
+			top: readArg(cpu, argIndex + 1) | 0,
+			right: readArg(cpu, argIndex + 2) | 0,
+			bottom: readArg(cpu, argIndex + 3) | 0,
+		};
+	}
+
 	private registerComVtable(mem: GuestMemory, ifaceName: string, methods: readonly string[]): number {
-		const key = `webview2loader!${ifaceName}`;
+		const stride = this.ptrSize();
+		const key = `${this.lastIsX64 ? 'x64:' : 'x86:'}webview2loader!${ifaceName}`;
 		const cached = this.comVtables.get(key);
 		if (cached !== undefined) return cached;
-		const vtableAddr = mem.heapAlloc(methods.length * 4, true);
+		const vtableAddr = mem.heapAlloc(methods.length * stride, true);
 		for (let i = 0; i < methods.length; i++) {
 			const entry = this.imports.register('webview2loader.dll', `${ifaceName}::${methods[i]}`);
-			mem.writeU32(vtableAddr + i * 4, entry.thunkAddr);
+			this.writePtr(mem, (vtableAddr + i * stride) >>> 0, entry.thunkAddr);
 		}
 		this.comVtables.set(key, vtableAddr);
 		return vtableAddr;
@@ -1709,18 +1759,19 @@ export class WebView2Engine {
 
 	private allocComObject(mem: GuestMemory, ifaceName: string, methods: readonly string[]): number {
 		const vtableAddr = this.registerComVtable(mem, ifaceName, methods);
+		const stride = this.ptrSize();
 		const obj = mem.heapAlloc(16, true);
-		mem.writeU32(obj, vtableAddr);
-		mem.writeU32(obj + 4, 1);
+		this.writePtr(mem, obj, vtableAddr);
+		mem.writeU32((obj + stride) >>> 0, 1);
 		return obj >>> 0;
 	}
 
 	private addRefComHandler(mem: GuestMemory, handlerPtr: number): void {
 		const h = handlerPtr >>> 0;
 		if (h === 0 || !this.invokeGuestStdcallSync) return;
-		const vtable = mem.readU32(h);
+		const vtable = this.readPtr(mem, h);
 		if (vtable === 0) return;
-		const addRefAddr = mem.readU32((vtable + 4) >>> 0);
+		const addRefAddr = this.readPtr(mem, (vtable + this.ptrSize()) >>> 0);
 		if (addRefAddr !== 0) {
 			this.invokeGuestStdcallSync(addRefAddr, [h]);
 		}
@@ -1729,9 +1780,9 @@ export class WebView2Engine {
 	private queueReleaseComHandler(mem: GuestMemory, handlerPtr: number): void {
 		const h = handlerPtr >>> 0;
 		if (h === 0 || !this.asyncComCallbacksEnabled) return;
-		const vtable = mem.readU32(h);
+		const vtable = this.readPtr(mem, h);
 		if (vtable === 0) return;
-		const releaseAddr = mem.readU32((vtable + 8) >>> 0);
+		const releaseAddr = this.readPtr(mem, (vtable + this.ptrSize() * 2) >>> 0);
 		if (releaseAddr === 0) return;
 		this.pendingComCallbacks.push({
 			handlerPtr: h,
@@ -1746,10 +1797,10 @@ export class WebView2Engine {
 	private invokeComCallback(mem: GuestMemory, handlerPtr: number, args: number[]): number {
 		const h = handlerPtr >>> 0;
 		if (h === 0) return S_OK;
-		const vtable = mem.readU32(h);
+		const vtable = this.readPtr(mem, h);
 		if (vtable === 0) return E_POINTER;
 		// COM callback interfaces put Invoke at vtable slot 3 (after IUnknown)
-		const invokeAddr = mem.readU32((vtable + 12) >>> 0);
+		const invokeAddr = this.readPtr(mem, (vtable + this.ptrSize() * 3) >>> 0);
 		if (invokeAddr === 0) return E_POINTER;
 		if (this.invokeGuestStdcall) {
 			return this.invokeGuestStdcall(invokeAddr, [h, ...args]) >>> 0;
@@ -1758,7 +1809,7 @@ export class WebView2Engine {
 			// Hold a reference across the async hop because WRL callers Release()
 			// immediately after passing the handler to CreateCoreWebView2* / GetCookies.
 			this.addRefComHandler(mem, h);
-			const releaseAddr = mem.readU32((vtable + 8) >>> 0);
+			const releaseAddr = this.readPtr(mem, (vtable + this.ptrSize() * 2) >>> 0);
 			this.pendingComCallbacks.push({
 				handlerPtr: h,
 				invokeAddr,
@@ -1801,7 +1852,11 @@ export class WebView2Engine {
 		tokenLo: number,
 		tokenHi: number,
 	): number {
-		const token = BigInt(tokenLo >>> 0) | (BigInt(tokenHi >>> 0) << 32n);
+		// On x64 Win64 ABI, 8-byte EventRegistrationToken is passed in a single register (rdx),
+		// so arg 2 (r8) is not the high half of the token.
+		const token = this.lastIsX64
+			? BigInt(tokenLo >>> 0)
+			: BigInt(tokenLo >>> 0) | (BigInt(tokenHi >>> 0) << 32n);
 		const map = events.get(eventName);
 		const existing = map?.get(token);
 		if (existing !== undefined) {
@@ -1846,11 +1901,11 @@ export class WebView2Engine {
 			const guid = readGuidString(mem, riidPtr);
 			if (iidSet.has(guid)) {
 				state.refCount++;
-				mem.writeU32(ppvPtr, state.addr);
+				this.writePtr(mem, ppvPtr, state.addr);
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
-			mem.writeU32(ppvPtr, 0);
+			this.writePtr(mem, ppvPtr, 0);
 			returnStdcall(cpu, E_NOINTERFACE, 3);
 			return true;
 		}
@@ -2423,6 +2478,7 @@ export class WebView2Engine {
 		const d = normalizeDllName(dll);
 		if (d !== 'webview2loader' && d !== 'embeddedbrowserwebview') return false;
 		this.lastMem = mem;
+		this.lastIsX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
 
 		// 1. Flat WebView2Loader.dll exports
 		if (!fn.includes('::')) {
@@ -2561,7 +2617,7 @@ export class WebView2Engine {
 					return true;
 				}
 				const strPtr = allocCoTaskWString(mem, this.browserVersion);
-				mem.writeU32(versionOutPtr, strPtr);
+				this.writePtr(mem, versionOutPtr, strPtr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -2635,7 +2691,7 @@ export class WebView2Engine {
 				const reason = reasonPtr !== 0 ? mem.readWString(reasonPtr) : '';
 				const headers = headersPtr !== 0 ? mem.readWString(headersPtr) : '';
 				const resp = this.createResourceResponseObject(mem, contentPtr, statusCode, reason, headers);
-				mem.writeU32(outPtr, resp.addr);
+				this.writePtr(mem, outPtr, resp.addr);
 				returnStdcall(cpu, S_OK, 6);
 				return true;
 			}
@@ -2645,7 +2701,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, env.browserVersion));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, env.browserVersion));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -2679,7 +2735,7 @@ export class WebView2Engine {
 				const httpMethod = methodPtr !== 0 ? mem.readWString(methodPtr) : 'GET';
 				const rawHeaders = headersPtr !== 0 ? mem.readWString(headersPtr) : '';
 				const req = this.createResourceRequestObject(mem, uri, httpMethod, postDataPtr, rawHeaders);
-				mem.writeU32(outPtr, req.addr);
+				this.writePtr(mem, outPtr, req.addr);
 				returnStdcall(cpu, S_OK, 6);
 				return true;
 			}
@@ -2689,7 +2745,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, env.userDataFolder));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, env.userDataFolder));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -2699,7 +2755,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, env.failureReportFolderPath));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, env.failureReportFolderPath));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -2726,7 +2782,7 @@ export class WebView2Engine {
 					isEnabled: true,
 					isChecked: false,
 				});
-				mem.writeU32(outPtr, itemAddr);
+				this.writePtr(mem, outPtr, itemAddr);
 				returnStdcall(cpu, S_OK, 5);
 				return true;
 			}
@@ -2743,7 +2799,7 @@ export class WebView2Engine {
 					profileName: 'Default',
 					isInPrivateModeEnabled: false,
 				});
-				mem.writeU32(outPtr, optAddr);
+				this.writePtr(mem, outPtr, optAddr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -2770,8 +2826,7 @@ export class WebView2Engine {
 			}
 			case 'CreateSharedBuffer': {
 				const sizeLo = readArg(cpu, 1) >>> 0;
-				const _sizeHi = readArg(cpu, 2) >>> 0;
-				const outPtr = readArg(cpu, 3);
+				const outPtr = this.lastIsX64 ? readArg(cpu, 2) : readArg(cpu, 3);
 				if (outPtr === 0) {
 					returnStdcall(cpu, E_POINTER, 4);
 					return true;
@@ -2786,7 +2841,7 @@ export class WebView2Engine {
 					bufferAddr,
 					closed: false,
 				});
-				mem.writeU32(outPtr, sbAddr);
+				this.writePtr(mem, outPtr, sbAddr);
 				returnStdcall(cpu, S_OK, 4);
 				return true;
 			}
@@ -2795,26 +2850,26 @@ export class WebView2Engine {
 			case 'GetProcessInfos':
 			case 'GetProcessExtendedInfos': {
 				const outPtr = readArg(cpu, 1);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 2);
 				return true;
 			}
 			case 'GetAutomationProviderForWindow': {
 				const outPtr = readArg(cpu, 2);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 3);
 				return true;
 			}
 			case 'CreateWebFileSystemFileHandle':
 			case 'CreateWebFileSystemDirectoryHandle': {
 				const outPtr = readArg(cpu, 3);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 4);
 				return true;
 			}
 			case 'CreateObjectCollection': {
 				const outPtr = readArg(cpu, 3);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 4);
 				return true;
 			}
@@ -2873,13 +2928,7 @@ export class WebView2Engine {
 				return true;
 			}
 			case 'put_Bounds': {
-				// RECT passed by value on x86-32 stack: 4 DWORDs
-				ctrl.bounds = {
-					left: readArg(cpu, 1) | 0,
-					top: readArg(cpu, 2) | 0,
-					right: readArg(cpu, 3) | 0,
-					bottom: readArg(cpu, 4) | 0,
-				};
+				ctrl.bounds = this.readRectArg(cpu, mem, readArg, 1);
 				this.hostAdapter?.updateBounds(ctrl.id, ctrl.bounds, ctrl.zoomFactor);
 				returnStdcall(cpu, S_OK, 5);
 				return true;
@@ -2895,7 +2944,7 @@ export class WebView2Engine {
 				return true;
 			}
 			case 'put_ZoomFactor': {
-				const nextZoom = bitsToF64(readArg(cpu, 1), readArg(cpu, 2));
+				const nextZoom = this.readF64Arg(cpu, readArg, 1, 1);
 				if (!Number.isFinite(nextZoom) || nextZoom <= 0) {
 					returnStdcall(cpu, E_INVALIDARG, 3);
 					return true;
@@ -2907,13 +2956,8 @@ export class WebView2Engine {
 				return true;
 			}
 			case 'SetBoundsAndZoomFactor': {
-				ctrl.bounds = {
-					left: readArg(cpu, 1) | 0,
-					top: readArg(cpu, 2) | 0,
-					right: readArg(cpu, 3) | 0,
-					bottom: readArg(cpu, 4) | 0,
-				};
-				const nextZoom = bitsToF64(readArg(cpu, 5), readArg(cpu, 6));
+				ctrl.bounds = this.readRectArg(cpu, mem, readArg, 1);
+				const nextZoom = this.readF64Arg(cpu, readArg, 5, 2);
 				if (Number.isFinite(nextZoom) && nextZoom > 0) {
 					ctrl.zoomFactor = nextZoom;
 				}
@@ -2955,7 +2999,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, ctrl.parentWindow);
+				this.writePtr(mem, outPtr, ctrl.parentWindow);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -2983,7 +3027,7 @@ export class WebView2Engine {
 				}
 				const wv = this.webviews.get(ctrl.webviewAddr);
 				if (wv) wv.refCount++;
-				mem.writeU32(outPtr, ctrl.webviewAddr);
+				this.writePtr(mem, outPtr, ctrl.webviewAddr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3014,7 +3058,7 @@ export class WebView2Engine {
 				return true;
 			}
 			case 'put_RasterizationScale': {
-				const scale = bitsToF64(readArg(cpu, 1), readArg(cpu, 2));
+				const scale = this.readF64Arg(cpu, readArg, 1, 1);
 				if (!Number.isFinite(scale) || scale <= 0) {
 					returnStdcall(cpu, E_INVALIDARG, 3);
 					return true;
@@ -3116,7 +3160,7 @@ export class WebView2Engine {
 				}
 				const s = this.settings.get(wv.settingsAddr);
 				if (s) s.refCount++;
-				mem.writeU32(outPtr, wv.settingsAddr);
+				this.writePtr(mem, outPtr, wv.settingsAddr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3126,7 +3170,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, wv.source));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, wv.source));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3466,7 +3510,7 @@ export class WebView2Engine {
 					const existing = this.devToolsReceivers.get(receiverAddr);
 					if (existing) existing.refCount++;
 				}
-				mem.writeU32(outPtr, receiverAddr);
+				this.writePtr(mem, outPtr, receiverAddr);
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
@@ -3481,7 +3525,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, wv.documentTitle));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, wv.documentTitle));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3586,7 +3630,7 @@ export class WebView2Engine {
 				}
 				const cm = this.cookieManagers.get(wv.cookieManagerAddr);
 				if (cm) cm.refCount++;
-				mem.writeU32(outPtr, wv.cookieManagerAddr);
+				this.writePtr(mem, outPtr, wv.cookieManagerAddr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3598,7 +3642,7 @@ export class WebView2Engine {
 				}
 				const env = this.environments.get(wv.envAddr);
 				if (env) env.refCount++;
-				mem.writeU32(outPtr, wv.envAddr);
+				this.writePtr(mem, outPtr, wv.envAddr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3656,7 +3700,7 @@ export class WebView2Engine {
 				}
 				const prof = this.profiles.get(wv.profileAddr);
 				if (prof) prof.refCount++;
-				mem.writeU32(outPtr, wv.profileAddr);
+				this.writePtr(mem, outPtr, wv.profileAddr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3734,7 +3778,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, wv.statusBarText));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, wv.statusBarText));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3744,7 +3788,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, wv.faviconUri));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, wv.faviconUri));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3866,7 +3910,7 @@ export class WebView2Engine {
 				return true;
 			}
 			if (prop === 'UserAgent') {
-				mem.writeU32(outPtr, allocCoTaskWString(mem, s.userAgent));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, s.userAgent));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3933,7 +3977,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, p.profileName));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, p.profileName));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -3953,7 +3997,7 @@ export class WebView2Engine {
 					returnStdcall(cpu, E_POINTER, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, p.defaultDownloadFolderPath));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, p.defaultDownloadFolderPath));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -4032,7 +4076,7 @@ export class WebView2Engine {
 				}
 				const cm = this.cookieManagers.get(p.cookieManagerAddr);
 				if (cm) cm.refCount++;
-				mem.writeU32(outPtr, p.cookieManagerAddr);
+				this.writePtr(mem, outPtr, p.cookieManagerAddr);
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -4143,7 +4187,7 @@ export class WebView2Engine {
 					isSecure: false,
 					isSession: true,
 				});
-				mem.writeU32(outPtr, addr);
+				this.writePtr(mem, outPtr, addr);
 				returnStdcall(cpu, S_OK, 6);
 				return true;
 			}
@@ -4156,7 +4200,7 @@ export class WebView2Engine {
 				}
 				const addr = this.allocComObject(mem, 'ICoreWebView2Cookie', COOKIE_METHODS);
 				this.cookies.set(addr, { ...src, addr, refCount: 1 });
-				mem.writeU32(outPtr, addr);
+				this.writePtr(mem, outPtr, addr);
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
@@ -4261,14 +4305,14 @@ export class WebView2Engine {
 					return true;
 				}
 				if (idx >= list.cookieAddrs.length) {
-					mem.writeU32(outPtr, 0);
+					this.writePtr(mem, outPtr, 0);
 					returnStdcall(cpu, E_INVALIDARG, 3);
 					return true;
 				}
 				const cookieAddr = list.cookieAddrs[idx];
 				const c = this.cookies.get(cookieAddr);
 				if (c) c.refCount++;
-				mem.writeU32(outPtr, cookieAddr >>> 0);
+				this.writePtr(mem, outPtr, cookieAddr >>> 0);
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
@@ -4382,11 +4426,11 @@ export class WebView2Engine {
 				const outPtr = readArg(cpu, 2);
 				const vals = h.headers.get(name);
 				if (!vals || vals.length === 0) {
-					if (outPtr !== 0) mem.writeU32(outPtr, 0);
+					if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 					returnStdcall(cpu, HRESULT_ERROR_FILE_NOT_FOUND, 3);
 					return true;
 				}
-				if (outPtr !== 0) mem.writeU32(outPtr, allocCoTaskWString(mem, vals[0]));
+				if (outPtr !== 0) this.writePtr(mem, outPtr, allocCoTaskWString(mem, vals[0]));
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
@@ -4412,13 +4456,13 @@ export class WebView2Engine {
 			}
 			case 'GetHeaders': {
 				const outPtr = readArg(cpu, 2);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 3);
 				return true;
 			}
 			case 'GetIterator': {
 				const outPtr = readArg(cpu, 1);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 2);
 				return true;
 			}
@@ -4465,23 +4509,23 @@ export class WebView2Engine {
 				const outPtr = readArg(cpu, 2);
 				const vals = h.headers.get(name);
 				if (!vals || vals.length === 0) {
-					if (outPtr !== 0) mem.writeU32(outPtr, 0);
+					if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 					returnStdcall(cpu, HRESULT_ERROR_FILE_NOT_FOUND, 3);
 					return true;
 				}
-				if (outPtr !== 0) mem.writeU32(outPtr, allocCoTaskWString(mem, vals[0]));
+				if (outPtr !== 0) this.writePtr(mem, outPtr, allocCoTaskWString(mem, vals[0]));
 				returnStdcall(cpu, S_OK, 3);
 				return true;
 			}
 			case 'GetHeaders': {
 				const outPtr = readArg(cpu, 2);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 3);
 				return true;
 			}
 			case 'GetIterator': {
 				const outPtr = readArg(cpu, 1);
-				if (outPtr !== 0) mem.writeU32(outPtr, 0);
+				if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 				returnStdcall(cpu, E_NOTIMPL, 2);
 				return true;
 			}
@@ -4693,11 +4737,11 @@ export class WebView2Engine {
 			case 'TryGetWebMessageAsString': {
 				const outPtr = readArg(cpu, 1);
 				if (args.webMessageAsString === null) {
-					if (outPtr !== 0) mem.writeU32(outPtr, 0);
+					if (outPtr !== 0) this.writePtr(mem, outPtr, 0);
 					returnStdcall(cpu, E_INVALIDARG, 2);
 					return true;
 				}
-				mem.writeU32(outPtr, allocCoTaskWString(mem, args.webMessageAsString));
+				this.writePtr(mem, outPtr, allocCoTaskWString(mem, args.webMessageAsString));
 				returnStdcall(cpu, S_OK, 2);
 				return true;
 			}
@@ -5128,12 +5172,12 @@ export class WebView2Engine {
 				const strOut = readArg(cpu, 1);
 				const valOut = readArg(cpu, 2);
 				if (res.resultAsString === null) {
-					if (strOut !== 0) mem.writeU32(strOut, 0);
+					if (strOut !== 0) this.writePtr(mem, strOut, 0);
 					if (valOut !== 0) mem.writeU32(valOut, 0);
 					returnStdcall(cpu, S_OK, 3);
 					return true;
 				}
-				if (strOut !== 0) mem.writeU32(strOut, allocCoTaskWString(mem, res.resultAsString));
+				if (strOut !== 0) this.writePtr(mem, strOut, allocCoTaskWString(mem, res.resultAsString));
 				if (valOut !== 0) mem.writeU32(valOut, 1);
 				returnStdcall(cpu, S_OK, 3);
 				return true;

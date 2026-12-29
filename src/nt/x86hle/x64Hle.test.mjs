@@ -1313,3 +1313,183 @@ test('X64HleCpu opt-in aotDispatcher intercepts runBurst/step and falls back cle
 	cpu.attachAotDispatcher(null);
 	assert.equal(cpu.aotDispatcher, null);
 });
+
+test('PE64 WebView2Engine uses 8-byte COM vtables, Win64 RECT*/XMM1 ABI, and callGuestX64Sync AddRef', async () => {
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	runner.x64Cpu = x64;
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+	x64.rsp = BigInt(stack + 0x1000);
+	mem.writeU64(stack + 0x1000, BigInt(retStub));
+
+	// 1. Test callGuestX64Sync directly: mov eax, ecx; add eax, 1; ret (89 c8 83 c0 01 c3)
+	const fnAddr = mem.heapAlloc(16, true);
+	mem.writeBytes(fnAddr, new Uint8Array([0x89, 0xc8, 0x83, 0xc0, 0x01, 0xc3]));
+	x64.rcx = 0x5555n;
+	const syncRet = x64.callGuestX64Sync(fnAddr, [0x41]);
+	assert.equal(syncRet, 0x42);
+	assert.equal(x64.rcx, 0x5555n);
+
+	// 2. GetAvailableCoreWebView2BrowserVersionString writes full 8-byte pointer (zeroing upper 32 bits)
+	const verOutPtr = mem.heapAlloc(16, true);
+	mem.writeU64(verOutPtr, 0xdeadbeef_cafebaben);
+	const callWv2 = (fn, args, xmm1F64) => {
+		const entry = runner.win32.imports.register('webview2loader.dll', fn);
+		x64.rsp = BigInt(stack + 0x1000);
+		mem.writeU64(stack + 0x1000, BigInt(retStub));
+		x64.rcx = BigInt((args[0] ?? 0) >>> 0);
+		x64.rdx = BigInt((args[1] ?? 0) >>> 0);
+		x64.r8 = BigInt((args[2] ?? 0) >>> 0);
+		x64.r9 = BigInt((args[3] ?? 0) >>> 0);
+		for (let i = 4; i < args.length; i++) {
+			mem.writeU64(stack + 0x1000 + 8 + 0x20 + (i - 4) * 8, BigInt((args[i] ?? 0) >>> 0));
+		}
+		if (xmm1F64 !== undefined) {
+			new DataView(x64.xmm.buffer, x64.xmm.byteOffset + 16, 8).setFloat64(0, xmm1F64, true);
+		}
+		assert.equal(runner.win32.tryDispatchSync(x64, entry.thunkAddr), true);
+		return Number(x64.rax & 0xffff_ffffn) >>> 0;
+	};
+	assert.equal(callWv2('GetAvailableCoreWebView2BrowserVersionString', [0, verOutPtr]), 0);
+	const verPtr64 = mem.readU64(verOutPtr);
+	assert.ok(verPtr64 > 0n && verPtr64 < 0x1_0000_0000n, `expected zero-extended 64-bit LPWSTR, got 0x${verPtr64.toString(16)}`);
+	assert.ok(mem.readWString(Number(verPtr64) >>> 0).includes('.'));
+
+	// 3. CreateCoreWebView2EnvironmentWithOptions with an x64 COM handler (8-byte vtable slots)
+	// AddRef stub: inc dword ptr [rcx + 8]; mov eax, [rcx + 8]; ret
+	const addRefStub = mem.heapAlloc(32, true);
+	mem.writeBytes(addRefStub, new Uint8Array([0xff, 0x41, 0x08, 0x8b, 0x41, 0x08, 0xc3]));
+	// Release stub: dec dword ptr [rcx + 8]; mov eax, [rcx + 8]; ret
+	const releaseStub = mem.heapAlloc(32, true);
+	mem.writeBytes(releaseStub, new Uint8Array([0xff, 0x49, 0x08, 0x8b, 0x41, 0x08, 0xc3]));
+	// Invoke stub: mov [rcx + 16], r8; xor eax, eax; ret (stores created env/ctrl pointer at handler+16)
+	const invokeStub = mem.heapAlloc(32, true);
+	mem.writeBytes(invokeStub, new Uint8Array([0x4c, 0x89, 0x41, 0x10, 0x31, 0xc0, 0xc3]));
+
+	const handlerVtbl = mem.heapAlloc(64, true);
+	mem.writeU64(handlerVtbl + 8, BigInt(addRefStub));
+	mem.writeU64(handlerVtbl + 16, BigInt(releaseStub));
+	mem.writeU64(handlerVtbl + 24, BigInt(invokeStub));
+
+	const envHandler = mem.heapAlloc(32, true);
+	mem.writeU64(envHandler, BigInt(handlerVtbl));
+	mem.writeU32(envHandler + 8, 1);
+
+	assert.equal(callWv2('CreateCoreWebView2EnvironmentWithOptions', [0, 0, 0, envHandler]), 0);
+	// AddRef ran synchronously via callGuestX64Sync so refCount is now 2
+	assert.equal(mem.readU32(envHandler + 8), 2);
+	await runner.win32.webview2.drainPendingComCallbacks((addr, args) => x64.callGuestX64Async(addr, args));
+	// Release ran after Invoke so refCount is back to 1 and env pointer was stored at +16
+	assert.equal(mem.readU32(envHandler + 8), 1);
+	const envAddr = Number(mem.readU64(envHandler + 16) & 0xffff_ffffn) >>> 0;
+	assert.ok(envAddr > 0);
+
+	// Verify 8-byte COM object layout: lpVtbl at +0 has zero upper 32 bits (not clobbered by refCount=1!)
+	const envVtbl64 = mem.readU64(envAddr);
+	assert.ok(envVtbl64 > 0n && envVtbl64 < 0x1_0000_0000n, `env lpVtbl corrupted: 0x${envVtbl64.toString(16)}`);
+	assert.equal(mem.readU32(envAddr + 8), 1);
+
+	// 4. CreateCoreWebView2Controller -> put_Bounds(RECT*) -> put_ZoomFactor(XMM1) -> get_CoreWebView2
+	const ctrlHandler = mem.heapAlloc(32, true);
+	mem.writeU64(ctrlHandler, BigInt(handlerVtbl));
+	mem.writeU32(ctrlHandler + 8, 1);
+	assert.equal(callWv2('ICoreWebView2Environment::CreateCoreWebView2Controller', [envAddr, 0x10080, ctrlHandler]), 0);
+	await runner.win32.webview2.drainPendingComCallbacks((addr, args) => x64.callGuestX64Async(addr, args));
+	const ctrlAddr = Number(mem.readU64(ctrlHandler + 16) & 0xffff_ffffn) >>> 0;
+	assert.ok(ctrlAddr > 0);
+
+	const rectPtr = mem.heapAlloc(16, true);
+	mem.writeU32(rectPtr, 0);
+	mem.writeU32(rectPtr + 4, 0);
+	mem.writeU32(rectPtr + 8, 500);
+	mem.writeU32(rectPtr + 12, 614);
+	assert.equal(callWv2('ICoreWebView2Controller::put_Bounds', [ctrlAddr, rectPtr]), 0);
+	assert.deepEqual(runner.win32.webview2.getControllerState(ctrlAddr)?.bounds, { left: 0, top: 0, right: 500, bottom: 614 });
+
+	assert.equal(callWv2('ICoreWebView2Controller::put_ZoomFactor', [ctrlAddr], 1.25), 0);
+	assert.equal(runner.win32.webview2.getControllerState(ctrlAddr)?.zoomFactor, 1.25);
+
+	const wvOutPtr = mem.heapAlloc(16, true);
+	mem.writeU64(wvOutPtr, 0xdeadbeef_cafebaben);
+	assert.equal(callWv2('ICoreWebView2Controller::get_CoreWebView2', [ctrlAddr, wvOutPtr]), 0);
+	const wvPtr64 = mem.readU64(wvOutPtr);
+	assert.ok(wvPtr64 > 0n && wvPtr64 < 0x1_0000_0000n, `expected zero-extended 64-bit ICoreWebView2*, got 0x${wvPtr64.toString(16)}`);
+});
+
+test('PE64 WSASend/WSARecv use 16-byte WSABUF and 32-byte OVERLAPPED layouts', async () => {
+	const kernel = new NtKernel(createMemoryFs());
+	await kernel.init();
+	const runner = new X86HleKernel({ kernel, enableJit: false });
+	const mem = runner.mem;
+	const x64 = new X64HleCpu(mem);
+	const stack = mem.heapAlloc(0x2000, true);
+	const retStub = mem.heapAlloc(16, true);
+
+	const callWs2 = async (fn, args) => {
+		const entry = runner.win32.imports.register('ws2_32.dll', fn);
+		x64.rsp = BigInt(stack + 0x1000);
+		mem.writeU64(stack + 0x1000, BigInt(retStub));
+		x64.rcx = BigInt((args[0] ?? 0) >>> 0);
+		x64.rdx = BigInt((args[1] ?? 0) >>> 0);
+		x64.r8 = BigInt((args[2] ?? 0) >>> 0);
+		x64.r9 = BigInt((args[3] ?? 0) >>> 0);
+		for (let i = 4; i < args.length; i++) {
+			mem.writeU64(stack + 0x1000 + 8 + 0x20 + (i - 4) * 8, BigInt((args[i] ?? 0) >>> 0));
+		}
+		await runner.win32.dispatch(x64, entry.thunkAddr);
+		return Number(x64.rax & 0xffff_ffffn) >>> 0;
+	};
+
+	const wsaData = mem.heapAlloc(512, true);
+	assert.equal(await callWs2('WSAStartup', [0x0202, wsaData]), 0);
+	const srv = await callWs2('socket', [2, 1, 6]);
+	const sin = mem.heapAlloc(16, true);
+	mem.writeU16(sin, 2); // AF_INET
+	mem.writeU16(sin + 2, 0); // port 0
+	mem.writeU32(sin + 4, 0x0100007f); // 127.0.0.1
+	assert.equal(await callWs2('bind', [srv, sin, 16]), 0);
+	assert.equal(await callWs2('listen', [srv, 4]), 0);
+	const boundSin = mem.heapAlloc(16, true);
+	const boundLen = mem.heapAlloc(8, true);
+	mem.writeU32(boundLen, 16);
+	assert.equal(await callWs2('getsockname', [srv, boundSin, boundLen]), 0);
+
+	const cli = await callWs2('socket', [2, 1, 6]);
+	assert.equal(await callWs2('connect', [cli, boundSin, 16]), 0);
+	const peer = await callWs2('accept', [srv, 0, 0]);
+
+	// 16-byte x64 WSABUF: len at +0 (u32), padding at +4, buf pointer at +8 (u64)
+	const payload = new TextEncoder().encode('hello-x64');
+	const sendData = mem.heapAlloc(32, true);
+	mem.writeBytes(sendData, payload);
+	const sendWsaBuf = mem.heapAlloc(16, true);
+	mem.writeU32(sendWsaBuf, payload.byteLength);
+	mem.writeU32(sendWsaBuf + 4, 0);
+	mem.writeU64(sendWsaBuf + 8, BigInt(sendData));
+	const sentOut = mem.heapAlloc(8, true);
+	assert.equal(await callWs2('WSASend', [cli, sendWsaBuf, 1, sentOut, 0, 0, 0]), 0);
+	assert.equal(mem.readU32(sentOut), payload.byteLength);
+
+	// 32-byte x64 OVERLAPPED: Internal +0 (u64), InternalHigh +8 (u64), Offset +16 (u32), hEvent +24 (u64)
+	const recvData = mem.heapAlloc(32, true);
+	const recvWsaBuf = mem.heapAlloc(16, true);
+	mem.writeU32(recvWsaBuf, 32);
+	mem.writeU64(recvWsaBuf + 8, BigInt(recvData));
+	const recvdOut = mem.heapAlloc(8, true);
+	const flagsOut = mem.heapAlloc(8, true);
+	const ov = mem.heapAlloc(32, true);
+	const hEvent = await callWs2('WSACreateEvent', []);
+	mem.writeU64(ov + 24, BigInt(hEvent));
+	assert.equal(await callWs2('WSARecv', [peer, recvWsaBuf, 1, recvdOut, flagsOut, ov, 0]), 0);
+	assert.equal(mem.readU32(recvdOut), payload.byteLength);
+	assert.equal(new TextDecoder().decode(mem.readBytes(recvData, payload.byteLength)), 'hello-x64');
+	// WSAGetOverlappedResult reads InternalHigh at +8 (u64) on x64
+	const ovTransfer = mem.heapAlloc(8, true);
+	const ovFlags = mem.heapAlloc(8, true);
+	assert.equal(await callWs2('WSAGetOverlappedResult', [peer, ov, ovTransfer, 0, ovFlags]), 1);
+	assert.equal(mem.readU32(ovTransfer), payload.byteLength);
+});

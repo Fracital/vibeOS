@@ -3303,7 +3303,24 @@ export class X86HleKernel {
 	}
 
 	private invokeGuestStdcallSync(entryAddr: number, args: number[], maxInstructions = 8192): number {
-		if (this.x64Cpu) return 0;
+		if (this.x64Cpu) {
+			const x64 = this.x64Cpu;
+			const cpuProxy = x64 as unknown as X86Cpu;
+			this.win32.callbackDepth++;
+			try {
+				return x64.callGuestX64Sync(
+					entryAddr,
+					args,
+					(thunkAddr) => this.win32.tryDispatchSync(cpuProxy, thunkAddr),
+					maxInstructions,
+				);
+			} catch (err) {
+				this.handleGuestExecutionError(err);
+				return 0;
+			} finally {
+				this.win32.callbackDepth--;
+			}
+		}
 		const savedCtx = this.captureCpuContext();
 		this.win32.callbackDepth++;
 		for (let i = args.length - 1; i >= 0; i--) {

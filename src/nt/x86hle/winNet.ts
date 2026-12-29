@@ -862,6 +862,7 @@ export class Win32NetEngine {
 	private activeTlsHandshakeSocket: GuestSocket | null = null;
 	private activeTlsHandshakeTimer: ReturnType<typeof setTimeout> | null = null;
 	private readonly tlsHandshakeQueue: GuestSocket[] = [];
+	private lastIsX64 = false;
 
 	constructor(transport?: WinNetTransport) {
 		this.transport = transport ?? createDefaultWinNetTransport();
@@ -1326,13 +1327,16 @@ export class Win32NetEngine {
 		return entry !== undefined && this.nowMs() >= entry.deadline;
 	}
 
-	// reads a WSABUF array (ULONG len, CHAR *buf) into a list
-	private readWsaBufs(mem: GuestMemory, ptr: number, count: number): Array<{ ptr: number; len: number }> {
+	// reads a WSABUF array (ULONG len, CHAR *buf) into a list (8-byte stride on x86, 16-byte on x64)
+	private readWsaBufs(mem: GuestMemory, ptr: number, count: number, isX64 = this.lastIsX64): Array<{ ptr: number; len: number }> {
 		const out: Array<{ ptr: number; len: number }> = [];
 		const n = Math.min(count, 1024);
+		const stride = isX64 ? 16 : 8;
+		const bufOff = isX64 ? 8 : 4;
 		for (let i = 0; i < n; i++) {
-			const len = mem.readU32((ptr + i * 8) >>> 0);
-			const buf = mem.readU32((ptr + i * 8 + 4) >>> 0);
+			const base = (ptr + i * stride) >>> 0;
+			const len = mem.readU32(base);
+			const buf = isX64 ? Number(mem.readU64((base + bufOff) >>> 0) & 0xffff_ffffn) >>> 0 : mem.readU32((base + bufOff) >>> 0);
 			out.push({ ptr: buf, len });
 		}
 		return out;
@@ -1365,12 +1369,23 @@ export class Win32NetEngine {
 		bytes: number,
 		flags: number,
 	): void {
+		const isX64 = this.lastIsX64;
+		const hEventOff = isX64 ? 24 : 16;
 		if (overlapped !== 0) {
-			mem.writeU32(overlapped, error === 0 ? 0 : 0xc000_0001 >>> 0);
-			mem.writeU32((overlapped + 4) >>> 0, bytes);
-			// WSAOVERLAPPED.Offset carries the flags for WSAGetOverlappedResult, as msafd does
-			mem.writeU32((overlapped + 8) >>> 0, flags);
-			const hEvent = mem.readU32((overlapped + 16) >>> 0);
+			const status = error === 0 ? 0 : 0xc000_0001 >>> 0;
+			if (isX64) {
+				mem.writeU64(overlapped, BigInt(status));
+				mem.writeU64((overlapped + 8) >>> 0, BigInt(bytes >>> 0));
+				// WSAOVERLAPPED.Offset carries the flags for WSAGetOverlappedResult, as msafd does
+				mem.writeU32((overlapped + 16) >>> 0, flags);
+			} else {
+				mem.writeU32(overlapped, status);
+				mem.writeU32((overlapped + 4) >>> 0, bytes);
+				mem.writeU32((overlapped + 8) >>> 0, flags);
+			}
+			const hEvent = isX64
+				? Number(mem.readU64((overlapped + hEventOff) >>> 0) & 0xffff_ffffn) >>> 0
+				: mem.readU32((overlapped + hEventOff) >>> 0);
 			if (routine === 0 && hEvent !== 0) {
 				const ev = this.wsaEvents.get(hEvent);
 				if (ev) ev.signaled = true;
@@ -1382,8 +1397,13 @@ export class Win32NetEngine {
 			this.completionQueue.push({ routine, error, bytes, overlapped, flags });
 			return;
 		}
-		if (overlapped !== 0 && (mem.readU32((overlapped + 16) >>> 0) & 1) === 0) {
-			this.hooks.postCompletion?.(sock.handle, bytes, overlapped);
+		if (overlapped !== 0) {
+			const hEvent = isX64
+				? Number(mem.readU64((overlapped + hEventOff) >>> 0) & 0xffff_ffffn) >>> 0
+				: mem.readU32((overlapped + hEventOff) >>> 0);
+			if ((hEvent & 1) === 0) {
+				this.hooks.postCompletion?.(sock.handle, bytes, overlapped);
+			}
 		}
 	}
 
@@ -3071,6 +3091,7 @@ export class Win32NetEngine {
 		returnStdcall: ReturnStdcallFn,
 		onHleThunk?: (thunkAddr: number) => void,
 	): Promise<boolean> {
+		this.lastIsX64 = (cpu as unknown as { isX64?: boolean }).isX64 === true;
 		const resolvedFn = Win32NetEngine.WS2_ORDINALS[fn] ?? fn;
 		switch (resolvedFn) {
 			case 'WSAStartup': {
@@ -3711,8 +3732,13 @@ export class Win32NetEngine {
 				if (overlapped !== 0) {
 					sock.pendingRecvs.push({ buffers: bufs, overlapped, completionRoutine: routine, flagsPtr, fromPtr, fromLenPtr, mem });
 					// STATUS_PENDING until completePendingRecvs fills it
-					mem.writeU32(overlapped, 0x0000_0103);
-					mem.writeU32((overlapped + 4) >>> 0, 0);
+					if (this.lastIsX64) {
+						mem.writeU64(overlapped, 0x0000_0103n);
+						mem.writeU64((overlapped + 8) >>> 0, 0n);
+					} else {
+						mem.writeU32(overlapped, 0x0000_0103);
+						mem.writeU32((overlapped + 4) >>> 0, 0);
+					}
 					this.wsaLastError = WSA_IO_PENDING;
 					returnStdcall(cpu, SOCKET_ERROR, argc);
 					return true;
@@ -4861,8 +4887,10 @@ export class Win32NetEngine {
 					if (await this.blockOn('WSAGetOverlappedResult', [sock], -1)) return true;
 				}
 				this.unpark('WSAGetOverlappedResult');
-				if (transferPtr !== 0) mem.writeU32(transferPtr, mem.readU32((overlappedPtr + 4) >>> 0));
-				if (flagsPtr !== 0) mem.writeU32(flagsPtr, mem.readU32((overlappedPtr + 8) >>> 0));
+				const bytesOff = this.lastIsX64 ? 8 : 4;
+				const flagsOff = this.lastIsX64 ? 16 : 8;
+				if (transferPtr !== 0) mem.writeU32(transferPtr, mem.readU32((overlappedPtr + bytesOff) >>> 0));
+				if (flagsPtr !== 0) mem.writeU32(flagsPtr, mem.readU32((overlappedPtr + flagsOff) >>> 0));
 				const err = this.overlappedErrors.get(overlappedPtr) ?? 0;
 				this.overlappedErrors.delete(overlappedPtr);
 				if (mem.readU32(overlappedPtr) !== 0) return fail(err || WSAECONNRESET);

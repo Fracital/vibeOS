@@ -695,6 +695,74 @@ export class X64HleCpu {
 		return retVal;
 	}
 
+	callGuestX64Sync(
+		addr: number,
+		args: readonly (number | bigint)[],
+		onHleThunk?: (thunkAddr: number) => boolean,
+		maxSteps = 8192,
+	): number {
+		const savedRip = this.engine.rip;
+		const savedRsp = this.engine.getReg64(REG_RSP);
+		const savedHalted = this.engine.halted;
+		const savedRegs = new BigUint64Array(this.engine.regs);
+		const savedRflags = this.engine.rflags;
+
+		const stackArgs = Math.max(0, args.length - 4);
+		let frameBytes = 32 + stackArgs * 8;
+		if ((frameBytes & 15) !== 0) frameBytes += 8;
+		const alignedSp = ((savedRsp - BigInt(frameBytes)) & ~0xfn) & MASK64;
+		this.engine.setReg64(REG_RSP, alignedSp);
+
+		const toU64 = (v: number | bigint): bigint =>
+			typeof v === 'bigint' ? (v & MASK64) : (Number.isFinite(v) ? BigInt(v >>> 0) : 0n);
+
+		this.engine.setReg64(REG_RCX, args.length > 0 ? toU64(args[0]) : 0n);
+		this.engine.setReg64(REG_RDX, args.length > 1 ? toU64(args[1]) : 0n);
+		this.engine.setReg64(REG_R8, args.length > 2 ? toU64(args[2]) : 0n);
+		this.engine.setReg64(REG_R9, args.length > 3 ? toU64(args[3]) : 0n);
+		for (let i = 4; i < args.length; i++) {
+			const slot = (Number(alignedSp & 0xffff_ffffn) + 0x20 + (i - 4) * 8) >>> 0;
+			this.mem.writeU64(slot, toU64(args[i]));
+		}
+
+		const sentinel64 = this.getCallbackReturnSentinel();
+		this.push64(sentinel64);
+		this.engine.rip = BigInt(addr >>> 0);
+		this.engine.halted = false;
+
+		let i = 0;
+		while (i < maxSteps) {
+			if (this.engine.rip === sentinel64) {
+				break;
+			}
+			const curRip = Number(this.engine.rip & 0xffff_ffffn) >>> 0;
+			if (isHleThunkAddress(curRip)) {
+				i++;
+				if (!onHleThunk || !onHleThunk(curRip)) {
+					break;
+				}
+				continue;
+			}
+			const res = this.step();
+			i++;
+			if (res.kind === 'hle') {
+				if (!onHleThunk || !onHleThunk(res.thunkAddr)) {
+					break;
+				}
+			} else if (res.kind === 'int3' || res.kind === 'halted') {
+				break;
+			}
+		}
+
+		const retVal = this.engine.getReg32(REG_RAX);
+		this.engine.regs.set(savedRegs);
+		this.engine.rflags = savedRflags;
+		this.engine.setReg64(REG_RSP, savedRsp);
+		this.engine.rip = savedRip;
+		this.engine.halted = savedHalted;
+		return retVal;
+	}
+
 	// X86Cpu-compatible callback & FPU shims for CRT/Win32 HLE interop
 	callGuestCdeclAsync(
 		addr: number,
