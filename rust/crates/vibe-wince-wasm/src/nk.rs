@@ -8,6 +8,9 @@
 //! - PSL callstack dispatch grounded in `nk/inc/apicall.h`:
 //!   `MAX_NUM_PSL_ARG=14`, `MAX_NUM_OUT_PTR_ARGS=6`, `CST_*` mode flags.
 
+pub const CE_VER_100: u32 = 100;
+pub const CE_VER_200: u32 = 200;
+pub const CE_VER_211: u32 = 211;
 pub const CE_VER_300: u32 = 300;
 pub const CE_VER_420: u32 = 420;
 pub const CE_VER_500: u32 = 500;
@@ -82,6 +85,57 @@ pub struct CeVersionProfile {
 
 pub const fn profile_for_version(ver: u32) -> CeVersionProfile {
     match ver {
+        CE_VER_100 => CeVersionProfile {
+            version_id: CE_VER_100,
+            major: 1,
+            minor: 0,
+            max_processes: MAX_PROCESSES_LEGACY,
+            user_vm_bytes: LEGACY_SLOT_BYTES,
+            max_handles_per_proc: 128,
+            max_touch_contacts: 1,
+            taskbar_height: 24,
+            titlebar_height: 18,
+            unified_kernel: 0,
+            has_compositor: 0,
+            taskbar_color: 0xFFC0_C0C0,
+            titlebar_color: 0xFF00_0080,
+            titlebar_text_color: 0xFFFF_FFFF,
+            desktop_color: 0xFF00_8080,
+        },
+        CE_VER_200 => CeVersionProfile {
+            version_id: CE_VER_200,
+            major: 2,
+            minor: 0,
+            max_processes: MAX_PROCESSES_LEGACY,
+            user_vm_bytes: LEGACY_SLOT_BYTES,
+            max_handles_per_proc: 256,
+            max_touch_contacts: 1,
+            taskbar_height: 24,
+            titlebar_height: 20,
+            unified_kernel: 0,
+            has_compositor: 0,
+            taskbar_color: 0xFFC0_C0C0,
+            titlebar_color: 0xFF00_0080,
+            titlebar_text_color: 0xFFFF_FFFF,
+            desktop_color: 0xFF00_8080,
+        },
+        CE_VER_211 => CeVersionProfile {
+            version_id: CE_VER_211,
+            major: 2,
+            minor: 11,
+            max_processes: MAX_PROCESSES_LEGACY,
+            user_vm_bytes: LEGACY_SLOT_BYTES,
+            max_handles_per_proc: 256,
+            max_touch_contacts: 1,
+            taskbar_height: 24,
+            titlebar_height: 20,
+            unified_kernel: 0,
+            has_compositor: 0,
+            taskbar_color: 0xFFC0_C0C0,
+            titlebar_color: 0xFF00_0080,
+            titlebar_text_color: 0xFFFF_FFFF,
+            desktop_color: 0xFF00_8080,
+        },
         CE_VER_300 => CeVersionProfile {
             version_id: CE_VER_300,
             major: 3,
@@ -190,7 +244,15 @@ pub const fn profile_for_version(ver: u32) -> CeVersionProfile {
 pub const fn is_valid_version(ver: u32) -> bool {
     matches!(
         ver,
-        CE_VER_300 | CE_VER_420 | CE_VER_500 | CE_VER_600 | CE_VER_700 | CE_VER_800
+        CE_VER_100
+            | CE_VER_200
+            | CE_VER_211
+            | CE_VER_300
+            | CE_VER_420
+            | CE_VER_500
+            | CE_VER_600
+            | CE_VER_700
+            | CE_VER_800
     )
 }
 

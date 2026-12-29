@@ -191,6 +191,9 @@ export type OsEraId =
 	| 'wince500'
 	| 'wince420'
 	| 'wince300'
+	| 'wince211'
+	| 'wince200'
+	| 'wince100'
 	| 'dos60'
 	| 'dos40'
 	| 'dos330';
@@ -218,6 +221,9 @@ export const OS_WASM_DIRS: Readonly<Record<OsEraId, string>> = {
 	wince500: '/vibedos-wasm/vibe-wince500.wasm',
 	wince420: '/vibedos-wasm/vibe-wince420.wasm',
 	wince300: '/vibedos-wasm/vibe-wince3.wasm',
+	wince211: '/vibedos-wasm/vibe-wince211.wasm',
+	wince200: '/vibedos-wasm/vibe-wince200.wasm',
+	wince100: '/vibedos-wasm/vibe-wince100.wasm',
 	dos60: '/vibedos-wasm',
 	dos40: '/vibedos-wasm',
 	dos330: '/vibedos-wasm',
@@ -225,6 +231,9 @@ export const OS_WASM_DIRS: Readonly<Record<OsEraId, string>> = {
 
 // Optional per-version Windows CE kernels (may still be building; missing files never throw).
 export const OPTIONAL_WINCE_WASM_PATHS = {
+	wince100: '/vibedos-wasm/vibe-wince100.wasm',
+	wince200: '/vibedos-wasm/vibe-wince200.wasm',
+	wince211: '/vibedos-wasm/vibe-wince211.wasm',
 	wince3: '/vibedos-wasm/vibe-wince3.wasm',
 	wince300: '/vibedos-wasm/vibe-wince3.wasm',
 	wince420: '/vibedos-wasm/vibe-wince420.wasm',
@@ -257,13 +266,16 @@ export const OS_KERNEL_COMPAT_CHAINS: Readonly<Record<OsEraId, readonly OsEraId[
 	win31: ['win31', 'win30', 'win101'],
 	win30: ['win30', 'win31', 'win101'],
 	win101: ['win101', 'win30', 'win31'],
-	// WinCE family: 8.0 <-> 7.0 <-> 6.0 <-> 5.0 <-> 4.2 <-> 3.0
-	wince800: ['wince800', 'wince700', 'wince600', 'wince500', 'wince420', 'wince300'],
-	wince700: ['wince700', 'wince800', 'wince600', 'wince500', 'wince420', 'wince300'],
-	wince600: ['wince600', 'wince700', 'wince500', 'wince800', 'wince420', 'wince300'],
-	wince500: ['wince500', 'wince600', 'wince420', 'wince700', 'wince300', 'wince800'],
-	wince420: ['wince420', 'wince500', 'wince300', 'wince600', 'wince700', 'wince800'],
-	wince300: ['wince300', 'wince420', 'wince500', 'wince600', 'wince700', 'wince800'],
+	// WinCE family: 8.0 <-> 7.0 <-> 6.0 <-> 5.0 <-> 4.2 <-> 3.0 <-> 2.11 <-> 2.0 <-> 1.0
+	wince800: ['wince800', 'wince700', 'wince600', 'wince500', 'wince420', 'wince300', 'wince211', 'wince200', 'wince100'],
+	wince700: ['wince700', 'wince800', 'wince600', 'wince500', 'wince420', 'wince300', 'wince211', 'wince200', 'wince100'],
+	wince600: ['wince600', 'wince700', 'wince500', 'wince800', 'wince420', 'wince300', 'wince211', 'wince200', 'wince100'],
+	wince500: ['wince500', 'wince600', 'wince420', 'wince700', 'wince300', 'wince211', 'wince200', 'wince100', 'wince800'],
+	wince420: ['wince420', 'wince500', 'wince300', 'wince211', 'wince200', 'wince100', 'wince600', 'wince700', 'wince800'],
+	wince300: ['wince300', 'wince420', 'wince211', 'wince200', 'wince100', 'wince500', 'wince600', 'wince700', 'wince800'],
+	wince211: ['wince211', 'wince200', 'wince100', 'wince300', 'wince420', 'wince500', 'wince600', 'wince700', 'wince800'],
+	wince200: ['wince200', 'wince211', 'wince100', 'wince300', 'wince420', 'wince500', 'wince600', 'wince700', 'wince800'],
+	wince100: ['wince100', 'wince200', 'wince211', 'wince300', 'wince420', 'wince500', 'wince600', 'wince700', 'wince800'],
 	// MS-DOS family
 	dos60: ['dos60', 'dos40', 'dos330'],
 	dos40: ['dos40', 'dos60', 'dos330'],

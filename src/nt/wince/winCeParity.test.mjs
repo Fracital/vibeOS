@@ -9,6 +9,9 @@ import {
 	CE_EDB_MAGIC,
 	CE_ROM_SIGNATURE,
 	CE_ROM_SIGNATURE_OFFSET,
+	CE_VERSION_100,
+	CE_VERSION_200,
+	CE_VERSION_211,
 	CE_VERSION_300,
 	CE_VERSION_420,
 	CE_VERSION_500,
@@ -25,7 +28,7 @@ import {
 const WASM_PATH = path.resolve('public/vibedos-wasm/vibe-wince.wasm');
 const enc = new TextEncoder();
 
-test('vibe-wince.wasm has zero imports and covers all 6 CE versions', async () => {
+test('vibe-wince.wasm has zero imports and covers all 9 CE versions', async () => {
 	resetWinCeWasmForTest();
 	const bytes = fs.readFileSync(WASM_PATH);
 	const mod = await WebAssembly.compile(bytes);
@@ -66,7 +69,17 @@ test('vibe-wince.wasm has zero imports and covers all 6 CE versions', async () =
 	}
 
 	assert.deepEqual(
-		[CE_VERSION_300, CE_VERSION_420, CE_VERSION_500, CE_VERSION_600, CE_VERSION_700, CE_VERSION_800],
+		[
+			CE_VERSION_100,
+			CE_VERSION_200,
+			CE_VERSION_211,
+			CE_VERSION_300,
+			CE_VERSION_420,
+			CE_VERSION_500,
+			CE_VERSION_600,
+			CE_VERSION_700,
+			CE_VERSION_800,
+		],
 		[...ALL_CE_VERSIONS],
 	);
 });

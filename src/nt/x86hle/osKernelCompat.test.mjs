@@ -60,9 +60,10 @@ test('forwards and backwards kernel compatibility chains cover NT, Win16, and Wi
 	assert.deepEqual(osWasmInit.getKernelCompatChain('win101'), ['win101', 'win30', 'win31']);
 
 	const ce800Chain = osWasmInit.getKernelCompatChain('wince800');
-	assert.deepEqual(ce800Chain, ['wince800', 'wince700', 'wince600', 'wince500', 'wince420', 'wince300']);
+	assert.deepEqual(ce800Chain, ['wince800', 'wince700', 'wince600', 'wince500', 'wince420', 'wince300', 'wince211', 'wince200', 'wince100']);
 	const ce300Chain = osWasmInit.getKernelCompatChain('wince300');
-	assert.deepEqual(ce300Chain, ['wince300', 'wince420', 'wince500', 'wince600', 'wince700', 'wince800']);
+	assert.deepEqual(ce300Chain, ['wince300', 'wince420', 'wince211', 'wince200', 'wince100', 'wince500', 'wince600', 'wince700', 'wince800']);
+	assert.equal(osWasmInit.getKernelCompatChain('wince100')[0], 'wince100');
 });
 
 test('resolveOsKernelWasmCandidates produces ordered fallback URLs including shared WinCE fallback', () => {

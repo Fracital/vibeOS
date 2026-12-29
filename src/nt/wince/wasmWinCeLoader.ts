@@ -1,10 +1,13 @@
 // Strictly typed default-ON loader & wrapper for public/vibedos-wasm/vibe-wince.wasm.
-// Supports Windows CE 3.0, 4.20, 5.00, 6.00, 7.00, and 8.00.
+// Supports Windows CE 1.0, 2.0, 2.11, 3.0, 4.20, 5.00, 6.00, 7.00, and 8.00.
 // Opt-out via localStorage['vibebox.winCeWasm'] === '0'.
 
 export const WINCE_WASM_FLAG = 'vibebox.winCeWasm';
 export const DEFAULT_WINCE_WASM_URL = '/vibedos-wasm/vibe-wince.wasm';
 
+export const CE_VERSION_100 = 100;
+export const CE_VERSION_200 = 200;
+export const CE_VERSION_211 = 211;
 export const CE_VERSION_300 = 300;
 export const CE_VERSION_420 = 420;
 export const CE_VERSION_500 = 500;
@@ -13,6 +16,9 @@ export const CE_VERSION_700 = 700;
 export const CE_VERSION_800 = 800;
 
 export const ALL_CE_VERSIONS = [
+	CE_VERSION_100,
+	CE_VERSION_200,
+	CE_VERSION_211,
 	CE_VERSION_300,
 	CE_VERSION_420,
 	CE_VERSION_500,
