@@ -148,6 +148,17 @@ const EDITION_SPECS = [
 	{
 		id: 'WinCE 1..8',
 		label: 'Windows CE 1.0..8.0',
+		requiredDirs: [
+			'wince/ce100',
+			'wince/ce200',
+			'wince/ce211',
+			'wince/ce300',
+			'wince/ce420',
+			'wince/ce500',
+			'wince/ce600',
+			'wince/ce700',
+			'wince/ce800',
+		],
 		requiredFiles: [
 			'vibe-wince.wasm',
 			'vibe-wince-apps.wasm',

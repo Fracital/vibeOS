@@ -243,6 +243,18 @@ export const OPTIONAL_WINCE_WASM_PATHS = {
 	wince800: '/vibedos-wasm/vibe-wince800.wasm',
 } as const;
 
+export const WINCE_DECOMP_WASM_DIRS: Readonly<Record<string, string>> = {
+	wince100: '/vibedos-wasm/wince/ce100',
+	wince200: '/vibedos-wasm/wince/ce200',
+	wince211: '/vibedos-wasm/wince/ce211',
+	wince300: '/vibedos-wasm/wince/ce300',
+	wince420: '/vibedos-wasm/wince/ce420',
+	wince500: '/vibedos-wasm/wince/ce500',
+	wince600: '/vibedos-wasm/wince/ce600',
+	wince700: '/vibedos-wasm/wince/ce700',
+	wince800: '/vibedos-wasm/wince/ce800',
+};
+
 export type OptionalWinCeWasmKey = keyof typeof OPTIONAL_WINCE_WASM_PATHS;
 
 // Explicit forwards/backwards kernel compatibility fallback chains across OS families.
@@ -358,8 +370,16 @@ export function resolveOsKernelWasmCandidates(era: OsEraId, moduleName = 'ntoskr
 		push(candidateEra, `${OS_WASM_DIRS[candidateEra]}/${raw || 'ntoskrnl'}.wasm`);
 	}
 
-	// Shared zero-import WinCE fallback when per-version vibe-wince*.wasm files are still building.
+	// Decompiled per-version WinCE PE modules, followed by shared zero-import WinCE fallback.
 	if (era.startsWith('wince')) {
+		if (raw) {
+			for (const candidateEra of chain) {
+				const decompDir = WINCE_DECOMP_WASM_DIRS[candidateEra];
+				if (decompDir) {
+					push(candidateEra, `${decompDir}/${raw}.wasm`);
+				}
+			}
+		}
 		push(era, OS_WASM_PATHS.winCe);
 	}
 	return out;
@@ -419,6 +439,9 @@ export async function initOptionalWinCeWasmModules(
 	options: { resolveUrl?: (path: string) => string; fetchFn?: typeof fetch } = {},
 ): Promise<Record<OptionalWinCeWasmKey, boolean>> {
 	const result: Record<OptionalWinCeWasmKey, boolean> = {
+		wince100: false,
+		wince200: false,
+		wince211: false,
 		wince3: false,
 		wince300: false,
 		wince420: false,

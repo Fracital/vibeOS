@@ -82,6 +82,15 @@ test('resolveOsKernelWasmCandidates produces ordered fallback URLs including sha
 	assert.equal(ceCandidates[0].url, '/vibedos-wasm/vibe-wince800.wasm');
 	assert.equal(ceCandidates[ceCandidates.length - 1].url, '/vibedos-wasm/vibe-wince.wasm');
 	assert.ok(ceCandidates.some((c) => c.url === '/vibedos-wasm/vibe-wince3.wasm'));
+
+	const ce700Cmd = osWasmInit.resolveOsKernelWasmCandidates('wince700', 'cmd');
+	assert.ok(ce700Cmd.some((c) => c.url === '/vibedos-wasm/wince/ce700/cmd.wasm'));
+	const ce100Shell = osWasmInit.resolveOsKernelWasmCandidates('wince100', 'shell32');
+	assert.ok(ce100Shell.some((c) => c.url === '/vibedos-wasm/wince/ce100/shell32.wasm'));
+	for (const [era, dir] of Object.entries(osWasmInit.WINCE_DECOMP_WASM_DIRS)) {
+		const full = resolve('public', dir.replace(/^\//, ''));
+		assert.ok(existsSync(full), `missing WinCE decomp dir for ${era}: ${full}`);
+	}
 });
 
 test('loadOsEraWasmWithFallback and initOptionalWinCeWasmModules handle missing vibe-wince*.wasm safely', async () => {
