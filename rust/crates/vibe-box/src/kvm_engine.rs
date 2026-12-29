@@ -534,6 +534,8 @@ pub struct KvmEngine {
 	resize_fast_tick: Arc<AtomicBool>,
 	drag_fast_tick: Arc<AtomicBool>,
 	last_irq_asserted: u16,
+	kvm_usb_irq_asserted: bool,
+	usb_enum_deadline: Option<Instant>,
 	last_usb_frame: Instant,
 	last_rtc_tick: Instant,
 	rtc_pie_accum_ns: u64,
@@ -740,6 +742,8 @@ impl KvmEngine {
 			resize_fast_tick,
 			drag_fast_tick,
 			last_irq_asserted: 0,
+			kvm_usb_irq_asserted: false,
+			usb_enum_deadline: None,
 			last_usb_frame: Instant::now(),
 			last_rtc_tick: Instant::now(),
 			rtc_pie_accum_ns: 0,
@@ -902,15 +906,26 @@ impl KvmEngine {
 		let usb = &self.m.board.hw.usb_tablet;
 		if !usb.is_running() {
 			self.last_usb_frame = Instant::now();
+			self.usb_enum_deadline = None;
 			return;
 		}
-		// Tick at 1 ms while enumerating, delivering a pending report, or streaming USB audio.
-		// Once configured and idle, relax to 8 ms (1 frame/tick) so KVM does not reassert UHCI
-		// STS_USBINT / port 0xc202 exits every millisecond with no queued USB work.
-		let busy = !usb.is_configured()
+		let all_configured = usb.is_configured()
+			&& (!usb.is_keyboard_enabled() || usb.is_keyboard_configured());
+		if all_configured {
+			self.usb_enum_deadline = None;
+		} else if self.usb_enum_deadline.is_none() {
+			self.usb_enum_deadline = Some(Instant::now() + Duration::from_secs(3));
+		}
+		let enumerating = !all_configured
+			&& self
+				.usb_enum_deadline
+				.is_some_and(|deadline| Instant::now() < deadline);
+		// Tick at 1 ms only during initial enumeration, pending HID reports, or active
+		// isochronous USB audio streaming. Once idle or unconfigured past the enumeration
+		// window, relax to 8 ms (1 frame/tick) so KVM does not hammer UHCI 0xc202 exits.
+		let busy = enumerating
 			|| usb.is_report_pending()
-			|| usb.is_audio_configured()
-			|| (usb.is_keyboard_enabled() && !usb.is_keyboard_configured());
+			|| (usb.is_audio_enabled() && usb.audio().is_streaming());
 		let interval = if busy {
 			Duration::from_millis(1)
 		} else {
@@ -982,6 +997,12 @@ impl KvmEngine {
 		}
 		self.m.board.hw.service();
 		if self.kvm.has_irqchip() {
+			let usb_irq = self.m.board.hw.usb_tablet.irq as u32;
+			let usb_irq_now = self.m.board.hw.usb_tablet.is_irq_asserted();
+			if self.kvm_usb_irq_asserted && !usb_irq_now {
+				let _ = self.kvm.irq_line(usb_irq, 0);
+				self.kvm_usb_irq_asserted = false;
+			}
 			let pic_mask = self.m.board.hw.chip.pic[0].irr as u16
 				| ((self.m.board.hw.chip.pic[1].irr as u16) << 8);
 			if pic_mask != 0 {
@@ -996,6 +1017,15 @@ impl KvmEngine {
 						continue;
 					}
 					if (pic_mask & (1u16 << irq)) != 0 {
+						if irq == usb_irq {
+							// UHCI INT#A is level-triggered: assert only on 0 -> 1 so
+							// tick_usb_frame() never re-pulses an unacknowledged line.
+							if usb_irq_now && !self.kvm_usb_irq_asserted {
+								let _ = self.kvm.irq_line(irq, 1);
+								self.kvm_usb_irq_asserted = true;
+							}
+							continue;
+						}
 						// Pulse 0 -> 1 on every raised ISA IRQ and clear userspace IRR so
 						// KVM's in-kernel irqchip (which owns IRR/ISR/EOI) never misses a
 						// subsequent IDE IRQ 14 or PS/2 IRQ 1/12.
@@ -1216,9 +1246,21 @@ impl KvmEngine {
 					);
 				}
 				// Offsets verified against struct kvm_ioapic_state on Linux x86_64.
+				// Reconcile UHCI's level-triggered line bit with live usb_tablet state so a
+				// stale snapshot irq_line_state bit cannot wedge KVM IOAPIC in an IRQ 10 storm.
+				let usb_irq = self.m.board.hw.usb_tablet.irq as u32;
+				let usb_asserted = self.m.board.hw.usb_tablet.is_irq_asserted();
+				let mut line_state = ioapic.irq_line_state;
+				if usb_irq < 24 {
+					if usb_asserted {
+						line_state |= 1u32 << usb_irq;
+					} else {
+						line_state &= !(1u32 << usb_irq);
+					}
+				}
 				ic.chip[8..12].copy_from_slice(&ioapic.reg_sel.to_le_bytes());
 				ic.chip[12..16].copy_from_slice(&ioapic.io_apic_id.to_le_bytes());
-				ic.chip[16..20].copy_from_slice(&ioapic.irq_line_state.to_le_bytes());
+				ic.chip[16..20].copy_from_slice(&line_state.to_le_bytes());
 				for i in 0..24 {
 					let off = 24 + i * 8;
 					ic.chip[off..off + 4].copy_from_slice(&ioapic.redir_lo[i].to_le_bytes());
@@ -1227,6 +1269,8 @@ impl KvmEngine {
 				if let Err(e) = self.kvm.set_irqchip(&ic) {
 					eprintln!("[kvm] optional sync skipped: {e}");
 				}
+				self.kvm_usb_irq_asserted = usb_asserted;
+				let _ = self.kvm.irq_line(usb_irq, if usb_asserted { 1 } else { 0 });
 			}
 			if let Ok(mut lapic) = self.kvm.get_lapic() {
 				let a = &self.m.board.hw.lapic;
@@ -2112,6 +2156,7 @@ impl KvmEngine {
 					// UHCI INT#A is level-triggered: lower KVM's line as soon as the guest clears USBSTS.
 					let usb_irq = self.m.board.hw.usb_tablet.irq as u32;
 					let _ = self.kvm.irq_line(usb_irq, 0);
+					self.kvm_usb_irq_asserted = false;
 				}
 				if trace {
 					let rip = self.current_guest_rip();
@@ -3422,6 +3467,8 @@ impl Engine for KvmEngine {
 		self.clear_io_port_counts();
 		self.cached_cmos_index = None;
 		self.last_irq_asserted = 0;
+		self.kvm_usb_irq_asserted = false;
+		self.usb_enum_deadline = None;
 		self.last_rtc_tick = Instant::now();
 		self.rtc_pie_accum_ns = 0;
 		self.rtc_uie_accum_ns = 0;
@@ -3486,6 +3533,8 @@ impl Engine for KvmEngine {
 		self.clear_io_port_counts();
 		self.cached_cmos_index = None;
 		self.last_irq_asserted = 0;
+		self.kvm_usb_irq_asserted = false;
+		self.usb_enum_deadline = None;
 		self.last_rtc_tick = Instant::now();
 		self.rtc_pie_accum_ns = 0;
 		self.rtc_uie_accum_ns = 0;

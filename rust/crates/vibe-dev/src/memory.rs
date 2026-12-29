@@ -808,6 +808,8 @@ impl Chipset {
 				self.aux_resolution = 2;
 				self.aux_scaling21 = false;
 				self.aux_remote = false;
+				// Flush any unread stale mouse packets so i8042prt reads 0xFA/0xAA/0x00 cleanly.
+				self.kbd_queue.retain(|e| !e.aux);
 				self.enqueue(0xFA, true);
 				self.enqueue(0xAA, true);
 				self.enqueue(0x00, true);
@@ -989,6 +991,10 @@ impl Chipset {
 				return;
 			}
 			0xD4 => {
+				// Writing to the auxiliary device enables the aux clock (clears command bit 5),
+				// matching real 8042 hardware so i8042prt reset/init works even after 0xA7.
+				self.aux_enabled = true;
+				self.kbd_command &= !0x20;
 				self.aux_byte(v);
 				return;
 			}
@@ -1459,5 +1465,26 @@ mod tests {
 		assert_eq!(poll_byte(&mut chip), (0xFA, true));
 		assert!(chip.aux_reporting());
 		assert_eq!(chip.aux_device_id(), 3);
+	}
+
+	#[test]
+	fn i8042_d4_enables_aux_and_reset_flushes_stale_aux_bytes() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.set_aux_state(true, true, Some(false));
+		// Queue a stale mouse movement packet and disable aux via 0xA7.
+		chip.push_mouse(5, -3, 1);
+		chip.out8(0x64, 0xA7);
+		assert!(!chip.aux_enabled());
+		assert_ne!(chip.kbd_command & 0x20, 0);
+
+		// Sending 0xD4 + 0xFF must re-enable aux clock and flush stale movement bytes before 0xFA/0xAA/0x00.
+		chip.out8(0x64, 0xD4);
+		chip.out8(0x60, 0xFF);
+		assert!(chip.aux_enabled());
+		assert_eq!(chip.kbd_command & 0x20, 0);
+		assert_eq!(poll_byte(&mut chip), (0xFA, true));
+		assert_eq!(poll_byte(&mut chip), (0xAA, true));
+		assert_eq!(poll_byte(&mut chip), (0x00, true));
+		assert_eq!(chip.in8(0x64) & 0x01, 0);
 	}
 }

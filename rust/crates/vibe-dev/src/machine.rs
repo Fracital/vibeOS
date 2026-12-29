@@ -3531,7 +3531,6 @@ impl Machine {
 		chip.import(&meta["memory"]);
 		let mut pci = PciBus::new();
 		pci.import_state(&meta["pci"], svga.vram.len() as u32);
-		pci.ensure_ac97();
 		let mut bios = Bios::default();
 		bios.import_state(&meta["bios"]);
 		let mut disks: HashMap<u8, Disk> = cfg.disks.into_iter().collect();
@@ -3560,6 +3559,9 @@ impl Machine {
 		}
 		let mut cpu = Cpu::new(Mode::Bits16);
 		import_cpu(&mut cpu, &meta["cpu"]);
+		if cpu.mode != Mode::Bits64 {
+			pci.ensure_ac97();
+		}
 		// Sync CMOS RTC, KUSER_SHARED_DATA.SystemTime, or BDA 0x046C to live host UTC on restore.
 		let wall_sync = crate::snapshot::resync_wall_clock_on_restore(
 			&mut ram,
@@ -5426,6 +5428,17 @@ impl Machine {
 				*dst = (*dst + (*src as f32 / 32_768.0)).clamp(-1.0, 1.0);
 			}
 			hw.sync_ac97_irq(pending);
+		}
+		if hw.usb_tablet.is_audio_enabled() && hw.usb_tablet.audio().buffered_samples() > 0 && clamped_frames > 0 {
+			let muted = hw.usb_tablet.audio().mute;
+			let vol_db = hw.usb_tablet.audio().volume_db256 as f32 / 256.0;
+			let gain = if muted { 0.0 } else { 10.0f32.powf(vol_db / 20.0).clamp(0.0, 1.0) };
+			let usb_pcm = hw.usb_tablet.audio_mut().drain_pcm_i16(clamped_frames * 2);
+			if gain > 0.0 {
+				for (dst, src) in out.iter_mut().zip(usb_pcm.iter()) {
+					*dst = (*dst + ((*src as f32 / 32_768.0) * gain)).clamp(-1.0, 1.0);
+				}
+			}
 		}
 		hw.service();
 		out
@@ -7676,5 +7689,42 @@ mod tests {
 		assert!(restored_uac1.board.hw.usb_tablet.is_audio_enabled());
 		assert!(!restored_uac1.board.hw.usb_tablet.is_keyboard_enabled());
 		assert_eq!(restored_uac1.board.hw.usb_tablet.audio().configuration, 0);
+	}
+
+	#[test]
+	fn usb_audio_uac1_mixes_into_host_output_and_respects_mute() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(8 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot");
+		m.board.hw.usb_tablet.set_keyboard_enabled(false);
+		m.board.hw.usb_tablet.set_audio_enabled(true);
+		m.board.hw.usb_tablet.audio_mut().configuration = 1;
+		m.board.hw.usb_tablet.audio_mut().alt_setting = 1;
+		// Push 2 stereo frames of +16384 / -16384 PCM (0.5 / -0.5 f32 at 0 dB).
+		let mut pcm = Vec::new();
+		for sample in [16_384i16, -16_384, 16_384, -16_384] {
+			pcm.extend_from_slice(&sample.to_le_bytes());
+		}
+		m.board.hw.usb_tablet.audio_mut().consume_iso_out(&pcm);
+		let mixed = m.mix_audio_samples(2, 48_000.0);
+		assert_eq!(mixed.len(), 4);
+		assert!((mixed[0] - 0.5).abs() < 0.01, "left sample expected ~0.5, got {}", mixed[0]);
+		assert!((mixed[1] + 0.5).abs() < 0.01, "right sample expected ~-0.5, got {}", mixed[1]);
+		assert_eq!(m.board.hw.usb_tablet.audio().buffered_samples(), 0);
+
+		// Muted UAC1 stream still drains buffered PCM but contributes silence.
+		m.board.hw.usb_tablet.audio_mut().mute = true;
+		m.board.hw.usb_tablet.audio_mut().consume_iso_out(&pcm);
+		let muted = m.mix_audio_samples(2, 48_000.0);
+		assert!(muted.iter().all(|&s| s.abs() < 1e-6), "muted output should be silent: {muted:?}");
+		assert_eq!(m.board.hw.usb_tablet.audio().buffered_samples(), 0);
 	}
 }
