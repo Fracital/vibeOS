@@ -1,0 +1,146 @@
+name: Deploy Cloudflare Pages
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  deployments: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    name: Build and deploy vibeOS to Cloudflare Pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CF_PAGES_PROJECT: vibeos
+      CF_PAGES_BRANCH: main
+      SITE_URL: https://vibeos.fracit.al
+    steps:
+      - name: Checkout vibeOS
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Verify Cloudflare secrets are configured
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          set -euo pipefail
+          if [ "${HAS_TOKEN}" != "true" ] || [ "${HAS_ACCOUNT}" != "true" ]; then
+            echo "::error::Missing required secrets (CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID)."
+            exit 1
+          fi
+
+      - name: Install dependencies with Bun
+        run: bun install
+
+      - name: Cache native session runtime
+        uses: actions/cache@v4
+        with:
+          path: public/native/session
+          key: native-session-${{ runner.os }}-v1
+
+      - name: Sync native session runtime from live site
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import { createHash } from 'node:crypto';
+          import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          import { dirname, join } from 'node:path';
+
+          const base = `${process.env.SITE_URL}/native/session`;
+          const outDir = 'public/native/session';
+          mkdirSync(outDir, { recursive: true });
+
+          const manifestRes = await fetch(`${base}/manifest.json`, { cache: 'no-store' });
+          if (!manifestRes.ok) throw new Error(`manifest fetch failed: HTTP ${manifestRes.status}`);
+          const manifestText = await manifestRes.text();
+          const manifest = JSON.parse(manifestText);
+          writeFileSync(join(outDir, 'manifest.json'), manifestText);
+
+          let downloaded = 0;
+          let reused = 0;
+          const items = manifest.files ?? [];
+          for (let i = 0; i < items.length; i += 8) {
+            await Promise.all(items.slice(i, i + 8).map(async (item) => {
+              const dest = join(outDir, item.path);
+              if (existsSync(dest)) {
+                const buf = readFileSync(dest);
+                const sha = createHash('sha256').update(buf).digest('hex');
+                if (!item.sha256 || sha === item.sha256) {
+                  reused++;
+                  return;
+                }
+              }
+              const res = await fetch(`${base}/${item.path}`);
+              if (!res.ok) throw new Error(`${item.path}: HTTP ${res.status}`);
+              mkdirSync(dirname(dest), { recursive: true });
+              writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+              downloaded++;
+            }));
+          }
+          console.log(`native/session synced: ${downloaded} downloaded, ${reused} cached (${items.length} total)`);
+          EOF
+
+      - name: Stage assets and generate manifests
+        run: |
+          set -euo pipefail
+          node tooling/stage-dusk.mjs
+          node tooling/stage-vscode.mjs
+          node tooling/build-wasm-manifest.mjs
+          node tooling/build-snapshot-manifest.mjs
+
+      - name: Typecheck desktop bundle
+        run: bunx tsc --project tsconfig.dom.json --noEmit
+
+      - name: Build, protect, and verify dist/
+        run: |
+          set -euo pipefail
+          bunx astro build
+          node tooling/check-build.mjs
+          node tooling/protect-build.mjs dist
+          node tooling/version-native.mjs dist
+          node tooling/check-build.mjs --protected
+
+      - name: Deploy dist/ to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=${{ env.CF_PAGES_PROJECT }} --branch=${{ env.CF_PAGES_BRANCH }} --commit-hash=${{ github.sha }}
+
+      - name: Smoke check live site
+        run: |
+          set -euo pipefail
+          nonce=$(date +%s)
+          page_code=$(curl -sS -o /dev/null -w '%{http_code}' "${SITE_URL}/?ci=${nonce}")
+          manifest_headers=$(curl -sSI "${SITE_URL}/native/session/manifest.json?ci=${nonce}")
+          echo "GET / -> HTTP ${page_code}"
+          echo "${manifest_headers}"
+          test "${page_code}" = "200"
+          echo "${manifest_headers}" | grep -qi '^HTTP/.* 200'
+          echo "${manifest_headers}" | grep -qi '^content-type:.*application/json'
