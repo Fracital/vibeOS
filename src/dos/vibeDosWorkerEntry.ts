@@ -80,9 +80,9 @@ export const DISK_SYNC_CTRL_INTS = 8;
 
 const DEFAULT_CYCLES_PER_SLICE = 64_000_000;
 const CHUNK_CYCLES = 250_000;
-const MAX_SLICE_BUDGET_MS = 16;
+const MAX_SLICE_BUDGET_MS = 8;
 const BOOT_TURBO_SLICE_BUDGET_MS = 32;
-const FRAME_PUBLISH_INTERVAL_MS = 12;
+const FRAME_PUBLISH_INTERVAL_MS = 16;
 const FRAME_ACK_WATCHDOG_MS = 250;
 const MOUSE_STATUS_SLICE_INTERVAL_MS = 50;
 const BOOT_TURBO_FRAME_INTERVAL_MS = 160;
@@ -97,7 +97,7 @@ const SPLASH_HOLD_MAX_MS = 300_000;
 const TEXT_BLINK_INTERVAL_MS = 250;
 const HALT_SLEEP_FAST_MS = 1;
 const HALT_SLEEP_IDLE_MS = 2;
-const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 128;
+const MAX_CONSECUTIVE_IMMEDIATE_SLICES = 16;
 const DEFAULT_MAX_CACHED_CHUNKS = 512;
 const DISK_SYNC_WAIT_TIMEOUT_MS = 30_000;
 const SANDBOXP_MOUSE_OFFSET = 0x02320008;
@@ -1155,10 +1155,17 @@ export class VibeDosDedicatedWorker {
 					const sectorCount = endLba - startLba + 1;
 					const raw = disk.blockDevice.readSectors(startLba, sectorCount);
 					const relStart = offset - startLba * IDE_SECTOR_SIZE;
-					const slice = raw.slice(relStart, relStart + clampedLen);
+					const out =
+						relStart === 0 &&
+						clampedLen === raw.byteLength &&
+						raw.byteOffset === 0 &&
+						raw.byteLength === raw.buffer.byteLength &&
+						raw.buffer instanceof ArrayBuffer
+							? raw
+							: raw.slice(relStart, relStart + clampedLen);
 					this.post(
-						{ type: 'vm-disk-read-result', requestId: msg.requestId, ok: true, data: slice },
-						[slice.buffer]
+						{ type: 'vm-disk-read-result', requestId: msg.requestId, ok: true, data: out },
+						[out.buffer]
 					);
 				} catch (err) {
 					this.post({
@@ -2914,11 +2921,12 @@ export class VibeDosDedicatedWorker {
 					}
 				}
 				const ch0Reload = this.machine.memory.pit.channels[0].reload;
-				const haltDelay = bootTurbo
-					? 0
-					: ch0Reload > 0 && ch0Reload < 20_000
-						? HALT_SLEEP_FAST_MS
-						: HALT_SLEEP_IDLE_MS;
+				const haltDelay =
+					bootTurbo || this.hasPendingSharedInput()
+						? 0
+						: ch0Reload > 0 && ch0Reload < 20_000
+							? HALT_SLEEP_FAST_MS
+							: HALT_SLEEP_IDLE_MS;
 				this.scheduleNextSlice(haltDelay);
 			}
 		} finally {

@@ -616,6 +616,13 @@ class VibeDosGpuRenderer {
 	private videoU32: Uint32Array | null = null;
 	private shadowU32 = new Uint32Array(0);
 	private shadowBytes = new Uint8Array(0);
+	private shadowF64: Float64Array | null = null;
+	private shadowF64Len = 0;
+	private videoF64: Float64Array | null = null;
+	private videoF64Buf: ArrayBufferLike | null = null;
+	private videoF64Offset = -1;
+	private videoF64Len = 0;
+	private uploadScratchBytes = new Uint8Array(0);
 	private shadowValid = false;
 
 	private backend: VibeDosGpuBackend | null = null;
@@ -659,6 +666,8 @@ class VibeDosGpuRenderer {
 	private glVao: WebGLVertexArrayObject | null = null;
 	private glTexture: WebGLTexture | null = null;
 	private glParamsLoc: WebGLUniformLocation | null = null;
+	private glTexWidth = 0;
+	private glTexHeight = 0;
 	private lastGlUniformW = -1;
 	private lastGlUniformH = -1;
 	private lastGlUniformMode = -1;
@@ -791,6 +800,10 @@ class VibeDosGpuRenderer {
 		this.bridge = new SharedControlBridge(controlBuffer, videoBuffer);
 		this.videoBytes = new Uint8Array(videoBuffer);
 		this.videoU32 = new Uint32Array(videoBuffer);
+		this.videoF64 = null;
+		this.videoF64Buf = null;
+		this.videoF64Offset = -1;
+		this.videoF64Len = 0;
 		this.shadowValid = false;
 		this.lastSeq = 0;
 	}
@@ -1073,6 +1086,8 @@ class VibeDosGpuRenderer {
 			this.glVao = vao;
 			this.glTexture = texture;
 			this.glParamsLoc = uParams;
+			this.glTexWidth = 0;
+			this.glTexHeight = 0;
 			canvas.addEventListener?.(
 				'webglcontextlost',
 				(ev) => {
@@ -1241,7 +1256,6 @@ class VibeDosGpuRenderer {
 		const resized = width !== this.width || height !== this.height;
 		const consecutive = !tornMeta && this.lastSeq !== 0 && meta.seq === this.lastSeq + 1;
 		const forceFull = resized || !this.shadowValid || this.lastSeq === 0;
-		this.lastSeq = meta.seq;
 
 		if (resized) {
 			this.width = width;
@@ -1261,8 +1275,15 @@ class VibeDosGpuRenderer {
 
 		if (forceFull) {
 			shadowU32.set(videoU32.subarray(0, pixelCount));
+			if (Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ) !== meta.seq) {
+				// Re-read on next tick if the producer swapped frames mid-copy to avoid tearing on resize.
+				this.shadowValid = false;
+				return false;
+			}
+			this.lastSeq = meta.seq;
 			this.shadowValid = true;
 		} else {
+			this.lastSeq = meta.seq;
 			// Scan only the published dirty band when consecutive; otherwise diff the whole shadow
 			// framebuffer so skipped CPU frames still upload only the tight changed rectangle.
 			const scanY0 = consecutive ? Math.max(0, Math.min(height, meta.dirtyY0)) : 0;
@@ -1278,15 +1299,33 @@ class VibeDosGpuRenderer {
 			let maxX = -1;
 			let minY = height;
 			let maxY = -1;
+			const halfCount = pixelCount >>> 1;
 			const useF64 =
 				(width & 1) === 0 &&
 				(videoU32.byteOffset & 7) === 0 &&
 				(shadowU32.byteOffset & 7) === 0;
 			if (useF64) {
-				// Float64Array gives zero-allocation 64-bit (2 pixels/step) comparison in V8,
-				// unlike BigUint64Array which boxes BigInts. NaN !== NaN fails safe as dirty.
-				const videoF64 = new Float64Array(videoU32.buffer, videoU32.byteOffset, pixelCount >>> 1);
-				const shadowF64 = new Float64Array(shadowU32.buffer, shadowU32.byteOffset, pixelCount >>> 1);
+				// Cache Float64Array views so the hot loop does zero per-frame view allocations.
+				// Float64Array gives 64-bit (2 pixels/step) comparison in V8 without BigInt boxing.
+				let videoF64 = this.videoF64;
+				if (
+					!videoF64 ||
+					this.videoF64Buf !== videoU32.buffer ||
+					this.videoF64Offset !== videoU32.byteOffset ||
+					this.videoF64Len < halfCount
+				) {
+					videoF64 = new Float64Array(videoU32.buffer, videoU32.byteOffset, halfCount);
+					this.videoF64 = videoF64;
+					this.videoF64Buf = videoU32.buffer;
+					this.videoF64Offset = videoU32.byteOffset;
+					this.videoF64Len = halfCount;
+				}
+				let shadowF64 = this.shadowF64;
+				if (!shadowF64 || shadowF64.buffer !== shadowU32.buffer || this.shadowF64Len < halfCount) {
+					shadowF64 = new Float64Array(shadowU32.buffer, shadowU32.byteOffset, halfCount);
+					this.shadowF64 = shadowF64;
+					this.shadowF64Len = halfCount;
+				}
 				const w64 = width >>> 1;
 				for (let y = scanY0; y < scanY1; y++) {
 					const rowBase64 = y * w64;
@@ -1300,7 +1339,10 @@ class VibeDosGpuRenderer {
 					if (videoU32[rowBase + x] === shadowU32[rowBase + x]) x++;
 					let rx = (rqx << 1) + 1;
 					if (rx > x && videoU32[rowBase + rx] === shadowU32[rowBase + rx]) rx--;
-					shadowF64.set(videoF64.subarray(rowBase64 + qx, rowBase64 + rqx + 1), rowBase64 + qx);
+					const end64 = rowBase64 + rqx;
+					for (let i = rowBase64 + qx; i <= end64; i++) {
+						shadowF64[i] = videoF64[i];
+					}
 					if (x < minX) minX = x;
 					if (rx > maxX) maxX = rx;
 					if (y < minY) minY = y;
@@ -1314,7 +1356,10 @@ class VibeDosGpuRenderer {
 					if (x === width) continue;
 					let rx = width - 1;
 					while (rx > x && videoU32[rowBase + rx] === shadowU32[rowBase + rx]) rx--;
-					shadowU32.set(videoU32.subarray(rowBase + x, rowBase + rx + 1), rowBase + x);
+					const end = rowBase + rx;
+					for (let i = rowBase + x; i <= end; i++) {
+						shadowU32[i] = videoU32[i];
+					}
 					if (x < minX) minX = x;
 					if (rx > maxX) maxX = rx;
 					if (y < minY) minY = y;
@@ -1382,8 +1427,13 @@ class VibeDosGpuRenderer {
 					{ binding: 3, resource: { buffer: this.gpuUniformBuffer } },
 				],
 			});
-			this.shadowU32 = new Uint32Array(width * height);
-			this.shadowBytes = new Uint8Array(this.shadowU32.buffer);
+			const pixelCount = width * height;
+			if (this.shadowU32.length !== pixelCount) {
+				this.shadowU32 = new Uint32Array(pixelCount);
+				this.shadowBytes = new Uint8Array(this.shadowU32.buffer);
+				this.shadowF64 = null;
+				this.shadowF64Len = 0;
+			}
 			return;
 		}
 
@@ -1397,8 +1447,16 @@ class VibeDosGpuRenderer {
 				this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, glFilter);
 				this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, glFilter);
 			}
-			this.shadowU32 = new Uint32Array(width * height);
-			this.shadowBytes = new Uint8Array(this.shadowU32.buffer);
+			// Invalidate tracked GL texture size so the next upload allocates the new size via texImage2D.
+			this.glTexWidth = 0;
+			this.glTexHeight = 0;
+			const pixelCount = width * height;
+			if (this.shadowU32.length !== pixelCount) {
+				this.shadowU32 = new Uint32Array(pixelCount);
+				this.shadowBytes = new Uint8Array(this.shadowU32.buffer);
+				this.shadowF64 = null;
+				this.shadowF64Len = 0;
+			}
 			return;
 		}
 
@@ -1407,7 +1465,31 @@ class VibeDosGpuRenderer {
 			this.imageData2d = this.ctx2d.createImageData(width, height);
 			this.shadowU32 = new Uint32Array(this.imageData2d.data.buffer);
 			this.shadowBytes = new Uint8Array(this.imageData2d.data.buffer);
+			this.shadowF64 = null;
+			this.shadowF64Len = 0;
 		}
+	}
+
+	private packTightRect(
+		src: Uint8Array,
+		srcRowBytes: number,
+		x: number,
+		y: number,
+		w: number,
+		h: number
+	): Uint8Array {
+		const dstRowBytes = w * 4;
+		const needed = dstRowBytes * h;
+		if (this.uploadScratchBytes.byteLength < needed) {
+			this.uploadScratchBytes = new Uint8Array(needed);
+		}
+		const dst = this.uploadScratchBytes;
+		const srcColByte = x * 4;
+		for (let row = 0; row < h; row++) {
+			const sOff = (y + row) * srcRowBytes + srcColByte;
+			dst.set(src.subarray(sOff, sOff + dstRowBytes), row * dstRowBytes);
+		}
+		return dst.subarray(0, needed);
 	}
 
 	private uploadDirtyRect(
@@ -1421,9 +1503,22 @@ class VibeDosGpuRenderer {
 		resized: boolean,
 		srcStridePixels = width
 	): void {
+		// Clamp rectangle strictly inside the destination texture bounds.
+		if (x < 0) {
+			w += x;
+			x = 0;
+		}
+		if (y < 0) {
+			h += y;
+			y = 0;
+		}
+		if (x + w > width) w = width - x;
+		if (y + h > height) h = height - y;
 		if (w <= 0 || h <= 0) return;
+
 		const stridePixels = Math.max(width, Math.trunc(srcStridePixels) || width);
 		const rowBytes = stridePixels * 4;
+		if (shadowBytes.byteLength < (y + h - 1) * rowBytes + (x + w) * 4) return;
 		this.uploadCount++;
 
 		if (this.backend === 'webgpu' && this.gpuDevice && this.gpuTexture) {
@@ -1439,11 +1534,19 @@ class VibeDosGpuRenderer {
 
 		if (this.backend === 'webgl2' && this.gl && this.glTexture) {
 			const gl = this.gl;
+			const mustRealloc = resized || this.glTexWidth !== width || this.glTexHeight !== height;
 			gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
-			if (resized) {
-				if (stridePixels !== width) {
-					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stridePixels);
-				}
+			// Always reset unpack state and pass tightly packed rows so ANGLE/SwiftShader never
+			// apply stale or misaligned UNPACK_ROW_LENGTH / UNPACK_SKIP_ROWS (diagonal taskbar shear).
+			gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+			gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+			gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+			gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+			if (mustRealloc) {
+				const payload =
+					stridePixels === width
+						? shadowBytes.subarray(0, height * rowBytes)
+						: this.packTightRect(shadowBytes, rowBytes, 0, 0, width, height);
 				gl.texImage2D(
 					gl.TEXTURE_2D,
 					0,
@@ -1453,16 +1556,12 @@ class VibeDosGpuRenderer {
 					0,
 					gl.RGBA,
 					gl.UNSIGNED_BYTE,
-					shadowBytes.subarray(0, height * rowBytes)
+					payload
 				);
-				if (stridePixels !== width) {
-					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-				}
-			} else if (x === 0 && w === width) {
+				this.glTexWidth = width;
+				this.glTexHeight = height;
+			} else if (x === 0 && w === width && stridePixels === width) {
 				const byteOffset = y * rowBytes;
-				if (stridePixels !== width) {
-					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stridePixels);
-				}
 				gl.texSubImage2D(
 					gl.TEXTURE_2D,
 					0,
@@ -1474,13 +1573,8 @@ class VibeDosGpuRenderer {
 					gl.UNSIGNED_BYTE,
 					shadowBytes.subarray(byteOffset, byteOffset + h * rowBytes)
 				);
-				if (stridePixels !== width) {
-					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-				}
 			} else {
-				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stridePixels);
-				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
-				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+				const payload = this.packTightRect(shadowBytes, rowBytes, x, y, w, h);
 				gl.texSubImage2D(
 					gl.TEXTURE_2D,
 					0,
@@ -1490,11 +1584,8 @@ class VibeDosGpuRenderer {
 					h,
 					gl.RGBA,
 					gl.UNSIGNED_BYTE,
-					shadowBytes
+					payload
 				);
-				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
 			}
 			return;
 		}
@@ -1564,6 +1655,7 @@ class VibeDosGpuRenderer {
 		}
 
 		if (this.backend === 'webgl2' && this.gl && this.glProgram && this.glVao) {
+			if (this.glTexWidth !== w || this.glTexHeight !== h) return;
 			if (
 				this.glParamsLoc &&
 				(w !== this.lastGlUniformW ||
@@ -1728,6 +1820,8 @@ class VibeDosGpuRenderer {
 		this.glVao = null;
 		this.glProgram = null;
 		this.glParamsLoc = null;
+		this.glTexWidth = 0;
+		this.glTexHeight = 0;
 		this.lastGlUniformW = -1;
 		this.lastGlUniformH = -1;
 		this.lastGlUniformMode = -1;
@@ -1741,8 +1835,15 @@ class VibeDosGpuRenderer {
 		this.bridge = null;
 		this.videoBytes = null;
 		this.videoU32 = null;
+		this.videoF64 = null;
+		this.videoF64Buf = null;
+		this.videoF64Offset = -1;
+		this.videoF64Len = 0;
 		this.shadowU32 = new Uint32Array(0);
 		this.shadowBytes = new Uint8Array(0);
+		this.shadowF64 = null;
+		this.shadowF64Len = 0;
+		this.uploadScratchBytes = new Uint8Array(0);
 		this.shadowValid = false;
 		this.width = 0;
 		this.height = 0;

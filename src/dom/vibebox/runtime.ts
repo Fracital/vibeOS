@@ -831,7 +831,12 @@ export function launchVmRuntime(
 			seamlessCanvas.style.pointerEvents = 'none';
 			seamlessCanvas.hidden = true;
 			screenEl.append(canvasScreen, seamlessCanvas);
-			const inVmAppHost = createInVmAppHost(api, screenEl, vm.presetKey ?? vm.id);
+			const inVmAppHost = createInVmAppHost(api, screenEl, vm.presetKey ?? vm.id, () => {
+				if (closed) return;
+				if (!windowHandle.element.classList.contains('vo-active')) {
+					windowHandle.focus();
+				}
+			});
 
 			// Keep the active guest cursor mirrored across the viewport, screen container, and
 			// overlays so hovering over any VM overlay or seamless surface never reverts to the
@@ -3091,14 +3096,99 @@ export function launchVmRuntime(
 			});
 			windowResizeClassObserver.observe(windowHandle.element, { attributes: true, attributeFilter: ['class'] });
 
+			const isWindowFullyOccluded = (winEl: HTMLElement): boolean => {
+				const parent = winEl.parentElement;
+				if (!parent) return false;
+				const selfRect = winEl.getBoundingClientRect();
+				if (selfRect.width <= 0 || selfRect.height <= 0) return false;
+				const selfZ = Number.parseFloat(winEl.style.zIndex) || 0;
+				let seenSelf = false;
+				for (let i = 0; i < parent.children.length; i++) {
+					const node = parent.children[i];
+					if (node === winEl) {
+						seenSelf = true;
+						continue;
+					}
+					if (!(node instanceof HTMLElement) || !node.classList.contains('vo-window')) continue;
+					if (
+						node.hidden ||
+						node.classList.contains('vo-workspace-hidden') ||
+						node.classList.contains('vo-window-closing') ||
+						node.classList.contains('vo-shaded')
+					) {
+						continue;
+					}
+					const otherZ = Number.parseFloat(node.style.zIndex) || 0;
+					if (otherZ < selfZ || (otherZ === selfZ && !seenSelf)) continue;
+					const otherRect = node.getBoundingClientRect();
+					if (
+						otherRect.left <= selfRect.left &&
+						otherRect.top <= selfRect.top &&
+						otherRect.right >= selfRect.right &&
+						otherRect.bottom >= selfRect.bottom
+					) {
+						return true;
+					}
+				}
+				return false;
+			};
+
+			let effectiveVmVisible = true;
+			let visibilitySyncRaf = 0;
+			const syncVmVisibility = (): void => {
+				if (closed) return;
+				const winEl = windowHandle.element;
+				const movingOrResizing = isWindowInteractivelyMovingOrResizing(winEl);
+				const nextVisible =
+					!document.hidden &&
+					!winEl.hidden &&
+					!winEl.classList.contains('vo-workspace-hidden') &&
+					(movingOrResizing || !isWindowFullyOccluded(winEl));
+				if (nextVisible === effectiveVmVisible) return;
+				effectiveVmVisible = nextVisible;
+				// Throttle frame delivery for background/minimized/occluded VMs without pausing audio or guest execution.
+				session.setVisible(nextVisible);
+			};
+			const scheduleVmVisibilitySync = (): void => {
+				if (closed || visibilitySyncRaf || typeof requestAnimationFrame !== 'function') return;
+				visibilitySyncRaf = window.requestAnimationFrame(() => {
+					visibilitySyncRaf = 0;
+					syncVmVisibility();
+				});
+			};
+			const onHostVisibilityChange = (): void => {
+				scheduleVmVisibilitySync();
+			};
+			document.addEventListener('visibilitychange', onHostVisibilityChange);
+			window.addEventListener('resize', onHostVisibilityChange);
+			window.addEventListener('pointerup', onHostVisibilityChange, true);
+			const windowsLayerParent = windowHandle.element.parentElement;
+			const siblingWindowsObserver = windowsLayerParent
+				? new MutationObserver(scheduleVmVisibilitySync)
+				: null;
+			if (siblingWindowsObserver && windowsLayerParent) {
+				siblingWindowsObserver.observe(windowsLayerParent, { childList: true });
+			}
+
 			// a maximize or restore that changes the viewport size reaches applyDisplayScale again
 			// through viewportResizeObserver, so no follow-up animation frame is needed here
 			let lastMaximizedState = windowHandle.isMaximized();
-			const unsubWindowState = windowHandle.onStateChange?.(() => {
+			let lastHostFocusedState = windowHandle.isFocused?.() ?? windowHandle.element.classList.contains('vo-active');
+			inVmAppHost.setHostFocused(lastHostFocusedState);
+			const unsubWindowState = windowHandle.onStateChange?.((state) => {
 				if (closed) return;
 				const curMaximized = windowHandle.isMaximized();
 				const maximizedChanged = curMaximized !== lastMaximizedState;
 				lastMaximizedState = curMaximized;
+				const hostFocused = state?.focused ?? windowHandle.element.classList.contains('vo-active');
+				if (hostFocused !== lastHostFocusedState) {
+					lastHostFocusedState = hostFocused;
+					inVmAppHost.setHostFocused(hostFocused);
+					if (!hostFocused && !childDialogs.hasOpen()) {
+						session.setFocused(false);
+					}
+				}
+				scheduleVmVisibilitySync();
 				const vpW = viewport.clientWidth;
 				const vpH = viewport.clientHeight;
 				if (syncNativeWinViewportSize(vpW, vpH, maximizedChanged)) {
@@ -6584,6 +6674,7 @@ export function launchVmRuntime(
 			// Periodic 1s LED telemetry refresh + 4s lightweight downscaled preview capture
 			const previewInterval = window.setInterval(() => {
 				if (closed) return;
+				syncVmVisibility();
 				previewTickCounter++;
 				if (
 					previewTickCounter % 4 === 0 &&
@@ -6591,6 +6682,7 @@ export function launchVmRuntime(
 					!osBootSplash?.isVisible() &&
 					session.isRunning() &&
 					!session.isPaused() &&
+					effectiveVmVisible &&
 					!document.hidden &&
 					isVibeBoxManagerVisible()
 				) {
@@ -6599,7 +6691,9 @@ export function launchVmRuntime(
 						vibeBoxStore.setPreview(vmId, dataUrl);
 					}
 				}
-				syncLeds();
+				if (effectiveVmVisible) {
+					syncLeds();
+				}
 			}, 1000);
 
 			let bsodErrorActive = false;
@@ -7128,6 +7222,11 @@ export function launchVmRuntime(
 				perfOverlay.destroy();
 				devtoolsProfiler.destroy();
 				unsubWindowState?.();
+				document.removeEventListener('visibilitychange', onHostVisibilityChange);
+				window.removeEventListener('resize', onHostVisibilityChange);
+				window.removeEventListener('pointerup', onHostVisibilityChange, true);
+				siblingWindowsObserver?.disconnect();
+				if (visibilitySyncRaf) window.cancelAnimationFrame(visibilitySyncRaf);
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);

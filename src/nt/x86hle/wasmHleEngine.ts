@@ -182,10 +182,23 @@ export class WasmHleEngine {
 	readonly exports: VibeHleWasmExports;
 	readonly handle: number;
 	private stateView: Uint32Array;
+	private stateXmmView: Uint32Array;
+	private stateStView: Uint32Array;
 	private stateBuf: ArrayBufferLike;
 	private registeredThunks = new Set<number>();
 	private scratchPtr = 0;
 	private scratchCap = 0;
+	private scratchBuf: ArrayBufferLike | null = null;
+	private scratchView: Uint8Array | null = null;
+	private lastCpuStBuf: ArrayBufferLike | null = null;
+	private lastCpuStOffset = -1;
+	private lastCpuStBits: Uint32Array | null = null;
+	private readonly burstResult: WasmBurstResult = {
+		exitReason: 0,
+		exitParam: 0,
+		insnsExecuted: 0,
+		fastHleHits: 0,
+	};
 
 	totalBursts = 0;
 	totalFastHleHits = 0;
@@ -221,6 +234,8 @@ export class WasmHleEngine {
 		this.stateBuf = exports.memory.buffer;
 		const ptr = exports.hle_state_ptr(this.handle) >>> 0;
 		this.stateView = new Uint32Array(this.stateBuf, ptr, 72);
+		this.stateXmmView = this.stateView.subarray(22, 54);
+		this.stateStView = this.stateView.subarray(54, 70);
 	}
 
 	private getState(): Uint32Array {
@@ -228,9 +243,25 @@ export class WasmHleEngine {
 			this.stateBuf = this.exports.memory.buffer;
 			const ptr = this.exports.hle_state_ptr(this.handle) >>> 0;
 			this.stateView = new Uint32Array(this.stateBuf, ptr, 72);
+			this.stateXmmView = this.stateView.subarray(22, 54);
+			this.stateStView = this.stateView.subarray(54, 70);
 			this.syncAttachedMemory();
 		}
 		return this.stateView;
+	}
+
+	private getCpuStBits(cpu: X86Cpu): Uint32Array {
+		const st = cpu.st;
+		if (
+			this.lastCpuStBits === null ||
+			this.lastCpuStBuf !== st.buffer ||
+			this.lastCpuStOffset !== st.byteOffset
+		) {
+			this.lastCpuStBuf = st.buffer;
+			this.lastCpuStOffset = st.byteOffset;
+			this.lastCpuStBits = new Uint32Array(st.buffer, st.byteOffset, 16);
+		}
+		return this.lastCpuStBits;
 	}
 
 	destroy(): void {
@@ -238,6 +269,8 @@ export class WasmHleEngine {
 			this.exports.hle_free(this.scratchPtr, this.scratchCap);
 			this.scratchPtr = 0;
 			this.scratchCap = 0;
+			this.scratchBuf = null;
+			this.scratchView = null;
 		}
 		this.exports.hle_destroy(this.handle);
 	}
@@ -294,7 +327,7 @@ export class WasmHleEngine {
 		this.syncAttachedMemory();
 	}
 
-	runBurstForCpu(cpu: X86Cpu, maxInsns: number, stopSentinel = 0): WasmBurstResult {
+	private runBurstInto(cpu: X86Cpu, maxInsns: number, stopSentinel = 0): WasmBurstResult {
 		const st = this.getState();
 		for (let i = 0; i < 8; i++) {
 			st[i] = cpu.regs[i] >>> 0;
@@ -306,7 +339,7 @@ export class WasmHleEngine {
 		const fpuTop = cpu.fpuTop & 7;
 		const fpuTag = cpu.fpuTagWord & 0xffff;
 		const mxcsr = (cpu as unknown as { mxcsr?: number }).mxcsr ?? 0x1f80;
-		const stBits = new Uint32Array(cpu.st.buffer, cpu.st.byteOffset, 16);
+		const stBits = this.getCpuStBits(cpu);
 
 		let fpuDirty = 0;
 		if (!this.hasSyncedFpuOnce) {
@@ -315,8 +348,10 @@ export class WasmHleEngine {
 			if (mxcsr !== this.lastSyncedMxcsr) {
 				fpuDirty |= FPU_DIRTY_XMM;
 			} else {
+				const xmm = cpu.xmmU32;
+				const lastXmm = this.lastSyncedXmm;
 				for (let i = 0; i < 32; i++) {
-					if (cpu.xmmU32[i] !== this.lastSyncedXmm[i]) {
+					if (xmm[i] !== lastXmm[i]) {
 						fpuDirty |= FPU_DIRTY_XMM;
 						break;
 					}
@@ -325,8 +360,9 @@ export class WasmHleEngine {
 			if (fpuTop !== this.lastSyncedFpuTop || fpuTag !== this.lastSyncedFpuTag) {
 				fpuDirty |= FPU_DIRTY_X87;
 			} else {
+				const lastSt = this.lastSyncedSt;
 				for (let i = 0; i < 16; i++) {
-					if (stBits[i] !== this.lastSyncedSt[i]) {
+					if (stBits[i] !== lastSt[i]) {
 						fpuDirty |= FPU_DIRTY_X87;
 						break;
 					}
@@ -364,10 +400,10 @@ export class WasmHleEngine {
 		if ('mxcsr' in cpu) {
 			(cpu as unknown as { mxcsr: number }).mxcsr = outMxcsr;
 		}
-		cpu.xmmU32.set(out.subarray(22, 54));
-		stBits.set(out.subarray(54, 70));
-		this.lastSyncedXmm.set(cpu.xmmU32);
-		this.lastSyncedSt.set(stBits);
+		cpu.xmmU32.set(this.stateXmmView);
+		stBits.set(this.stateStView);
+		this.lastSyncedXmm.set(this.stateXmmView);
+		this.lastSyncedSt.set(this.stateStView);
 		this.lastSyncedFpuTop = cpu.fpuTop;
 		this.lastSyncedFpuTag = cpu.fpuTagWord;
 		this.lastSyncedMxcsr = outMxcsr;
@@ -386,7 +422,22 @@ export class WasmHleEngine {
 		if (exitReason === HLE_EXIT_HLE_THUNK) this.totalJsHleExits++;
 		if (exitReason === HLE_EXIT_FAULT) this.totalFaultExits++;
 
-		return { exitReason, exitParam, insnsExecuted, fastHleHits };
+		const res = this.burstResult;
+		res.exitReason = exitReason;
+		res.exitParam = exitParam;
+		res.insnsExecuted = insnsExecuted;
+		res.fastHleHits = fastHleHits;
+		return res;
+	}
+
+	runBurstForCpu(cpu: X86Cpu, maxInsns: number, stopSentinel = 0): WasmBurstResult {
+		const res = this.runBurstInto(cpu, maxInsns, stopSentinel);
+		return {
+			exitReason: res.exitReason,
+			exitParam: res.exitParam,
+			insnsExecuted: res.insnsExecuted,
+			fastHleHits: res.fastHleHits,
+		};
 	}
 
 	/**
@@ -452,8 +503,14 @@ export class WasmHleEngine {
 			}
 			this.scratchPtr = p;
 			this.scratchCap = nextCap;
+			this.scratchBuf = null;
+			this.scratchView = null;
 		}
-		new Uint8Array(this.exports.memory.buffer, this.scratchPtr, len).set(
+		if (this.scratchView === null || this.scratchBuf !== this.exports.memory.buffer) {
+			this.scratchBuf = this.exports.memory.buffer;
+			this.scratchView = new Uint8Array(this.scratchBuf, this.scratchPtr, this.scratchCap);
+		}
+		this.scratchView.set(
 			rgba.byteLength === len ? rgba : rgba.subarray(0, len),
 		);
 		const ok =
@@ -552,7 +609,7 @@ export class WasmHleEngine {
 					returnedNormally = true;
 					break;
 				}
-				const burst = self.runBurstForCpu(cpu, Math.min(maxSteps - i, 100_000), CALLBACK_RETURN_SENTINEL);
+				const burst = self.runBurstInto(cpu, Math.min(maxSteps - i, 100_000), CALLBACK_RETURN_SENTINEL);
 				i += burst.insnsExecuted;
 				if (burst.exitReason === HLE_EXIT_CALLBACK_RET) {
 					returnedNormally = true;
@@ -607,7 +664,7 @@ export class WasmHleEngine {
 					returnedNormally = true;
 					break;
 				}
-				const burst = self.runBurstForCpu(cpu, Math.min(maxSteps - i, 100_000), CALLBACK_RETURN_SENTINEL);
+				const burst = self.runBurstInto(cpu, Math.min(maxSteps - i, 100_000), CALLBACK_RETURN_SENTINEL);
 				i += burst.insnsExecuted;
 				if (burst.exitReason === HLE_EXIT_CALLBACK_RET) {
 					returnedNormally = true;
@@ -753,7 +810,9 @@ export class WasmHleEngine {
 						performance.now(),
 					);
 					for (const ct of coopThreads) {
+						if (kernel.win32.exited || performance.now() >= deadline) break;
 						if (kAny.suspendedGuiThreads?.has(ct.tid)) continue;
+						ct.recentlySignaled = false;
 						await kernel.threads.runThreadCooperative(ct);
 					}
 				}
@@ -777,7 +836,7 @@ export class WasmHleEngine {
 					);
 					if (remaining <= 0) break;
 
-					const burst = self.runBurstForCpu(kernel.cpu, remaining, 0);
+					const burst = self.runBurstInto(kernel.cpu, remaining, 0);
 					steps += burst.insnsExecuted;
 
 					if (burst.exitReason === HLE_EXIT_HLE_THUNK) {

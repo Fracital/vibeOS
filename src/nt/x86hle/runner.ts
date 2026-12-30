@@ -2439,6 +2439,7 @@ export class X86HleKernel {
 				performance.now(),
 			);
 			for (const ct of coopThreads) {
+				if (this.win32.exited) break;
 				if (this.suspendedGuiThreads.has(ct.tid)) continue;
 				ct.recentlySignaled = false;
 				await this.threads.runThreadCooperative(ct);
@@ -3061,10 +3062,13 @@ export class X86HleKernel {
 					// Completely idle: wait for wakeNow() from input, resize, or network event.
 					return;
 				}
-				const backedOff = Math.max(
-					idleDelay,
-					computeAdaptiveIdleBackoffMs(consecutiveIdleFrames, intervalMs),
-				);
+				const adaptiveBackoff = computeAdaptiveIdleBackoffMs(consecutiveIdleFrames, intervalMs);
+				// Honor explicit finite timer/cooperative wake deadlines instead of
+				// stretching short wakes up to 100ms under adaptive idle backoff.
+				const backedOff =
+					idleDelay > 0 && idleDelay < adaptiveBackoff
+						? idleDelay
+						: Math.max(idleDelay, adaptiveBackoff);
 				if (backedOff > intervalMs) {
 					timeoutId = setTimeout(() => {
 						timeoutId = null;
@@ -3981,7 +3985,11 @@ export class X86HleKernel {
 			this.threads.getCurrentTid(),
 			nowMs,
 		);
-		const eligible = coopThreads.filter((ct) => !this.suspendedGuiThreads.has(ct.tid));
+		if (coopThreads.length === 0) return;
+		const eligible =
+			this.suspendedGuiThreads.size === 0
+				? coopThreads
+				: coopThreads.filter((ct) => !this.suspendedGuiThreads.has(ct.tid));
 		const count = eligible.length;
 		if (count === 0) return;
 
@@ -4029,16 +4037,17 @@ export class X86HleKernel {
 			const remainingBudgetMs = Number.isFinite(deadline)
 				? Math.max(0, deadline - pumpStartMs)
 				: Number.POSITIVE_INFINITY;
-			const frameCoopWallBudgetMs = Math.min(mainBusy ? 16 : 48, remainingBudgetMs);
+			const frameCoopWallBudgetMs = Math.min(mainBusy ? 6 : 16, remainingBudgetMs);
 			if (expiredThreads.length > 0 && !this.win32.exited) {
 				const startIdx = this.coopExpiredRoundRobinCursor % expiredThreads.length;
 				const maxExpired = mainBusy ? Math.min(2, expiredThreads.length) : expiredThreads.length;
-				const perThreadMaxGuard = mainBusy ? 50_000 : 250_000;
-				const perThreadWallMs = mainBusy ? 4 : 12;
+				const perThreadMaxGuard = mainBusy ? 40_000 : 200_000;
+				const perThreadWallMs = mainBusy ? 2 : 6;
 				let ran = 0;
 				for (let i = 0; i < maxExpired; i++) {
 					if (this.win32.exited) break;
 					if (performance.now() >= deadline) break;
+					if (ran > 0 && performance.now() - pumpStartMs >= frameCoopWallBudgetMs) break;
 					const ct = expiredThreads[(startIdx + i) % expiredThreads.length];
 					ct.recentlySignaled = false;
 					this.activeCoopMaxGuard = perThreadMaxGuard;
@@ -4051,8 +4060,8 @@ export class X86HleKernel {
 			if (priorityThreads.length > 0 && !this.win32.exited) {
 				const startIdx = this.coopPriorityRoundRobinCursor % priorityThreads.length;
 				const maxPriority = mainBusy ? Math.min(4, priorityThreads.length) : priorityThreads.length;
-				const perThreadMaxGuard = 250_000;
-				const perThreadWallMs = mainBusy ? 6 : 12;
+				const perThreadMaxGuard = mainBusy ? 150_000 : 250_000;
+				const perThreadWallMs = mainBusy ? 3 : 8;
 				let ran = 0;
 				for (let i = 0; i < maxPriority; i++) {
 					if (this.win32.exited) break;
@@ -4068,8 +4077,8 @@ export class X86HleKernel {
 				this.coopPriorityRoundRobinCursor = (startIdx + Math.max(1, ran)) % priorityThreads.length;
 			}
 			if (normalThreads.length > 0 && !this.win32.exited) {
-				const perThreadMaxGuard = mainBusy ? 50_000 : 250_000;
-				const perThreadWallMs = mainBusy ? 4 : 16;
+				const perThreadMaxGuard = mainBusy ? 40_000 : 200_000;
+				const perThreadWallMs = mainBusy ? 2 : 8;
 				const startIdx = this.coopRoundRobinCursor % normalThreads.length;
 				let ran = 0;
 				for (let i = 0; i < normalThreads.length; i++) {

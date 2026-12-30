@@ -226,7 +226,7 @@ use vibe_win::ported::wordpad_regedit::{
 
 fn edition_to_recomp_id(edition: WindowsEdition) -> u32 {
     match edition {
-        WindowsEdition::Win31 => 0,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => 0,
         WindowsEdition::Win95 => 1,
         WindowsEdition::Win98 => 2,
         WindowsEdition::WinMe => 3,
@@ -372,7 +372,7 @@ fn recomp_id_exe_name(rid: RecompAppId) -> &'static str {
 
 fn to_ported_explorer_era(edition: WindowsEdition) -> PortedExplorerEra {
     match edition {
-        WindowsEdition::Win31 => PortedExplorerEra::Win31FileManager,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => PortedExplorerEra::Win31FileManager,
         WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe
@@ -409,7 +409,7 @@ fn explorer_location_to_nav_path(loc: ExplorerLocation) -> &'static str {
 
 fn to_ported_browser_edition(edition: WindowsEdition) -> PortedBrowserEdition {
     match edition {
-        WindowsEdition::Win31 | WindowsEdition::Win95 => PortedBrowserEdition::Win95,
+        WindowsEdition::Win101 | WindowsEdition::Win31 | WindowsEdition::Win95 => PortedBrowserEdition::Win95,
         WindowsEdition::Win98 => PortedBrowserEdition::Win98,
         WindowsEdition::WinMe => PortedBrowserEdition::WinMe,
         WindowsEdition::WinNt4 | WindowsEdition::Win2000 => PortedBrowserEdition::Win2000,
@@ -423,7 +423,7 @@ fn to_ported_browser_edition(edition: WindowsEdition) -> PortedBrowserEdition {
 
 fn to_ported_help_edition(edition: WindowsEdition) -> PortedHelpEdition {
     match edition {
-        WindowsEdition::Win31 | WindowsEdition::Win95 => PortedHelpEdition::Win95,
+        WindowsEdition::Win101 | WindowsEdition::Win31 | WindowsEdition::Win95 => PortedHelpEdition::Win95,
         WindowsEdition::Win98 => PortedHelpEdition::Win98,
         WindowsEdition::WinMe => PortedHelpEdition::WinMe,
         WindowsEdition::WinNt4 => PortedHelpEdition::WinNt4,
@@ -438,7 +438,7 @@ fn to_ported_help_edition(edition: WindowsEdition) -> PortedHelpEdition {
 
 fn to_ported_display_edition(edition: WindowsEdition) -> PortedDisplayEdition {
     match edition {
-        WindowsEdition::Win31 | WindowsEdition::Win95 => PortedDisplayEdition::Win95,
+        WindowsEdition::Win101 | WindowsEdition::Win31 | WindowsEdition::Win95 => PortedDisplayEdition::Win95,
         WindowsEdition::Win98 => PortedDisplayEdition::Win98,
         WindowsEdition::WinMe => PortedDisplayEdition::WinMe,
         WindowsEdition::WinNt4 => PortedDisplayEdition::WinNt4,
@@ -453,7 +453,7 @@ fn to_ported_display_edition(edition: WindowsEdition) -> PortedDisplayEdition {
 
 fn to_ported_shell_dialog_era(edition: WindowsEdition) -> PortedShellDialogEra {
     match edition {
-        WindowsEdition::Win31
+        WindowsEdition::Win101 | WindowsEdition::Win31
         | WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe
@@ -470,7 +470,7 @@ fn to_ported_shell_dialog_era(edition: WindowsEdition) -> PortedShellDialogEra {
 
 fn to_ported_winver_edition(edition: WindowsEdition) -> PortedWinverEdition {
     match edition {
-        WindowsEdition::Win31 | WindowsEdition::Win95 => PortedWinverEdition::Win95,
+        WindowsEdition::Win101 | WindowsEdition::Win31 | WindowsEdition::Win95 => PortedWinverEdition::Win95,
         WindowsEdition::Win98 => PortedWinverEdition::Win98,
         WindowsEdition::WinMe => PortedWinverEdition::WinMe,
         WindowsEdition::WinNt4 => PortedWinverEdition::WinNt4,
@@ -2617,7 +2617,7 @@ impl Default for TaskMgrState {
 
 fn taskmgr_era_for_edition(ed: WindowsEdition) -> TaskMgrEra {
     match ed {
-        WindowsEdition::Win31 => TaskMgrEra::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => TaskMgrEra::Win31,
         WindowsEdition::Win95 | WindowsEdition::Win98 | WindowsEdition::WinMe => TaskMgrEra::Win9xMe,
         WindowsEdition::WinNt4 | WindowsEdition::Win2000 => TaskMgrEra::WinNt4_2k,
         WindowsEdition::WinXp => TaskMgrEra::WinXpLuna,
@@ -2629,7 +2629,7 @@ fn taskmgr_era_for_edition(ed: WindowsEdition) -> TaskMgrEra {
 
 fn start_menu_era_for_edition(ed: WindowsEdition) -> StartMenuEra {
     match ed {
-        WindowsEdition::Win31
+        WindowsEdition::Win101 | WindowsEdition::Win31
         | WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe
@@ -5719,7 +5719,7 @@ impl NativeWinEngine {
                 let desktop = DesktopHostState::new(ExplorerEdition::Win11, w, h, tray.taskbar_height(), 96);
                 ShellHost::Modern { tray, start, desktop }
             }
-            WindowsEdition::Win31 => ShellHost::Classic { host: ClassicExplorerHost::new(ClassicExplorerEdition::Win31Progman, w, h) },
+            WindowsEdition::Win101 | WindowsEdition::Win31 => ShellHost::Classic { host: ClassicExplorerHost::new(ClassicExplorerEdition::Win31Progman, w, h) },
             WindowsEdition::Win95 => ShellHost::Classic { host: ClassicExplorerHost::new(ClassicExplorerEdition::Win95, w, h) },
             WindowsEdition::Win98 => ShellHost::Classic { host: ClassicExplorerHost::new(ClassicExplorerEdition::Win98, w, h) },
             WindowsEdition::WinMe => ShellHost::Classic { host: ClassicExplorerHost::new(ClassicExplorerEdition::WinMe, w, h) },
@@ -25050,7 +25050,7 @@ impl NativeWinEngine {
             return;
         }
         let prev_ed = match self.edition {
-            WindowsEdition::Win31 => TaskbarPreviewEdition::Win31,
+            WindowsEdition::Win101 | WindowsEdition::Win31 => TaskbarPreviewEdition::Win31,
             WindowsEdition::Win95 => TaskbarPreviewEdition::Win95,
             WindowsEdition::Win98 => TaskbarPreviewEdition::Win98,
             WindowsEdition::WinMe => TaskbarPreviewEdition::WinMe,
@@ -29267,7 +29267,7 @@ impl NativeWinEngine {
             "winnt"
         };
         let font_smoothing_mode = match self.edition {
-            WindowsEdition::Win31
+            WindowsEdition::Win101 | WindowsEdition::Win31
             | WindowsEdition::Win95
             | WindowsEdition::Win98
             | WindowsEdition::WinMe
@@ -29723,7 +29723,7 @@ struct NativeWinWindowExt {
 
 fn vbs2_slug_for_edition(edition: WindowsEdition) -> &'static str {
     match edition {
-        WindowsEdition::Win31 => "win31",
+        WindowsEdition::Win101 | WindowsEdition::Win31 => "win31",
         WindowsEdition::Win95 => "win95",
         WindowsEdition::Win98 => "win98",
         WindowsEdition::WinMe => "winme",
@@ -33096,7 +33096,7 @@ fn winver_details(edition: WindowsEdition, sub: ClassicSubEdition) -> (&'static 
             "Copyright (C) 1985-1990 Microsoft Corp.",
         ),
         ClassicSubEdition::None => match edition {
-            WindowsEdition::Win31 => (
+            WindowsEdition::Win101 | WindowsEdition::Win31 => (
                 "Microsoft Windows 3.1",
                 "Version 3.1 (386 Enhanced Mode)",
                 "Copyright (C) 1985-1992 Microsoft Corp.",
@@ -33341,7 +33341,7 @@ fn resize_edge_cursor_name(edge: u8) -> &'static str {
 
 fn to_aero_snap_edition(ed: WindowsEdition) -> AeroSnapEdition {
     match ed {
-        WindowsEdition::Win31 => AeroSnapEdition::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => AeroSnapEdition::Win31,
         WindowsEdition::Win95 => AeroSnapEdition::Win95,
         WindowsEdition::Win98 => AeroSnapEdition::Win98,
         WindowsEdition::WinMe => AeroSnapEdition::WinMe,
@@ -33358,7 +33358,7 @@ fn to_aero_snap_edition(ed: WindowsEdition) -> AeroSnapEdition {
 
 fn to_dwm_snap_edition(ed: WindowsEdition) -> DwmSnapEdition {
     match ed {
-        WindowsEdition::Win31 => DwmSnapEdition::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => DwmSnapEdition::Win31,
         WindowsEdition::Win95 => DwmSnapEdition::Win95,
         WindowsEdition::Win98 => DwmSnapEdition::Win98,
         WindowsEdition::WinMe => DwmSnapEdition::WinMe,
@@ -34578,7 +34578,7 @@ fn with_argb32_rect(
 
 fn to_desktop_icons_edition(ed: WindowsEdition) -> DesktopIconsEdition {
     match ed {
-        WindowsEdition::Win31 | WindowsEdition::Win95 => DesktopIconsEdition::Win95,
+        WindowsEdition::Win101 | WindowsEdition::Win31 | WindowsEdition::Win95 => DesktopIconsEdition::Win95,
         WindowsEdition::Win98 => DesktopIconsEdition::Win98,
         WindowsEdition::WinMe => DesktopIconsEdition::WinMe,
         WindowsEdition::WinNt4 => DesktopIconsEdition::WinNt4,
@@ -34595,7 +34595,7 @@ fn to_desktop_icons_edition(ed: WindowsEdition) -> DesktopIconsEdition {
 
 fn to_scrollbar_edition(ed: WindowsEdition) -> ScrollbarEdition {
     match ed {
-        WindowsEdition::Win31 => ScrollbarEdition::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => ScrollbarEdition::Win31,
         WindowsEdition::Win95 => ScrollbarEdition::Win95,
         WindowsEdition::Win98 => ScrollbarEdition::Win98,
         WindowsEdition::WinMe => ScrollbarEdition::WinMe,
@@ -35726,7 +35726,7 @@ fn draw_xp_waving_flag_aa(surf: &mut Surface, x: i32, y: i32, size: i32) {
 
 fn to_cpl_edition(ed: WindowsEdition) -> ControlPanelEdition {
     match ed {
-        WindowsEdition::Win31 | WindowsEdition::Win95 => ControlPanelEdition::Win95,
+        WindowsEdition::Win101 | WindowsEdition::Win31 | WindowsEdition::Win95 => ControlPanelEdition::Win95,
         WindowsEdition::Win98 => ControlPanelEdition::Win98,
         WindowsEdition::WinMe => ControlPanelEdition::WinMe,
         WindowsEdition::WinNt4 => ControlPanelEdition::WinNt4,
@@ -35749,7 +35749,7 @@ fn variant_rgba_to_rgba8(c: VariantRgba) -> Rgba8 {
 
 fn to_paint_edition(ed: WindowsEdition) -> PaintEdition {
     match ed {
-        WindowsEdition::Win31 => PaintEdition::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => PaintEdition::Win31,
         WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe
@@ -35765,7 +35765,7 @@ fn to_paint_edition(ed: WindowsEdition) -> PaintEdition {
 
 fn to_notepad_edition(ed: WindowsEdition) -> NotepadEdition {
     match ed {
-        WindowsEdition::Win31 => NotepadEdition::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => NotepadEdition::Win31,
         WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe
@@ -35783,7 +35783,7 @@ fn to_notepad_edition(ed: WindowsEdition) -> NotepadEdition {
 
 fn to_calc_edition(ed: WindowsEdition) -> CalcEdition {
     match ed {
-        WindowsEdition::Win31 => CalcEdition::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => CalcEdition::Win31,
         WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe
@@ -35844,13 +35844,13 @@ fn to_cli_tools_edition(ed: WindowsEdition) -> CliToolsEdition {
         WindowsEdition::WinNt4 => CliToolsEdition::WinNt4,
         WindowsEdition::Win98 | WindowsEdition::WinMe => CliToolsEdition::Win98,
         WindowsEdition::Win95 => CliToolsEdition::Win95,
-        WindowsEdition::Win31 => CliToolsEdition::Win31,
+        WindowsEdition::Win101 | WindowsEdition::Win31 => CliToolsEdition::Win31,
     }
 }
 
 fn to_rename_theme_era(ed: WindowsEdition) -> RenameThemeEra {
     match ed {
-        WindowsEdition::Win31
+        WindowsEdition::Win101 | WindowsEdition::Win31
         | WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe
@@ -36261,7 +36261,7 @@ struct NavTreeEntry {
 
 fn parity_edition_for(edition: WindowsEdition) -> ParityEdition {
     match edition {
-        WindowsEdition::Win31 | WindowsEdition::Win95 => ParityEdition::Win95,
+        WindowsEdition::Win101 | WindowsEdition::Win31 | WindowsEdition::Win95 => ParityEdition::Win95,
         WindowsEdition::Win98 => ParityEdition::Win98,
         WindowsEdition::WinMe => ParityEdition::WinMe,
         WindowsEdition::WinNt4 => ParityEdition::WinNt4,

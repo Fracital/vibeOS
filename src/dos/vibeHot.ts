@@ -554,6 +554,48 @@ let f32OutCap = 0;
 let f32AuxPtr = 0;
 let f32AuxCap = 0;
 
+// Cached TypedArray views over ex.memory.buffer to avoid per-call view wrapper allocations.
+let cachedMemBuf: ArrayBufferLike | null = null;
+let cachedMemU8: Uint8Array | null = null;
+let cachedMemU32: Uint32Array | null = null;
+let cachedMemF32: Float32Array | null = null;
+
+function refreshMemViews(buf: ArrayBufferLike): void {
+	cachedMemBuf = buf;
+	cachedMemU8 = new Uint8Array(buf);
+	cachedMemU32 = new Uint32Array(buf);
+	cachedMemF32 = new Float32Array(buf);
+}
+
+function getMemU8(ex: VibeHotExports): Uint8Array {
+	const buf = ex.memory.buffer;
+	if (buf !== cachedMemBuf || !cachedMemU8) refreshMemViews(buf);
+	return cachedMemU8!;
+}
+
+function getMemU32(ex: VibeHotExports): Uint32Array {
+	const buf = ex.memory.buffer;
+	if (buf !== cachedMemBuf || !cachedMemU32) refreshMemViews(buf);
+	return cachedMemU32!;
+}
+
+function getMemF32(ex: VibeHotExports): Float32Array {
+	const buf = ex.memory.buffer;
+	if (buf !== cachedMemBuf || !cachedMemF32) refreshMemViews(buf);
+	return cachedMemF32!;
+}
+
+// Static lookup table for ROP3 dispatch: bit 0 = fast ROP, bit 1 = write-only (ignores dst).
+const ROP3_FAST_BIT = 1;
+const ROP3_WRITE_ONLY_BIT = 2;
+const ROP3_FLAGS = new Uint8Array(256);
+for (const rop of [0xcc, 0xee, 0x88, 0x66, 0x33, 0x44, 0x11, 0xbb, 0xc0, 0x5a, 0xf0, 0x55, 0x00, 0xff]) {
+	ROP3_FLAGS[rop] |= ROP3_FAST_BIT;
+}
+for (const rop of [0x00, 0xff, 0xf0, 0xcc, 0x33, 0xc0]) {
+	ROP3_FLAGS[rop] |= ROP3_WRITE_ONLY_BIT;
+}
+
 export const HOT_DIB_FLAG_TOP_DOWN = 1 << 0;
 export const HOT_DIB_FLAG_BITFIELDS = 1 << 1;
 export const HOT_DIB_FLAG_PRESERVE_ALPHA = 1 << 2;
@@ -621,20 +663,33 @@ function packRectU32(
 	span: number,
 	rows: number,
 	out: Uint32Array,
+	outBase = 0,
 ): void {
 	if (span === srcW && x0 === 0) {
 		const off = y0 * srcW;
-		out.set(src.subarray(off, off + span * rows), 0);
+		const len = span * rows;
+		out.set(off === 0 && len === src.length ? src : src.subarray(off, off + len), outBase);
+		return;
+	}
+	if (span <= 32) {
+		for (let r = 0; r < rows; r++) {
+			const sOff = (y0 + r) * srcW + x0;
+			const dOff = outBase + r * span;
+			for (let c = 0; c < span; c++) {
+				out[dOff + c] = src[sOff + c];
+			}
+		}
 		return;
 	}
 	for (let r = 0; r < rows; r++) {
 		const sOff = (y0 + r) * srcW + x0;
-		out.set(src.subarray(sOff, sOff + span), r * span);
+		out.set(src.subarray(sOff, sOff + span), outBase + r * span);
 	}
 }
 
 function unpackRectU32(
 	buf: Uint32Array,
+	bufBase: number,
 	dst: Uint32Array,
 	dstW: number,
 	x0: number,
@@ -643,12 +698,23 @@ function unpackRectU32(
 	rows: number,
 ): void {
 	if (span === dstW && x0 === 0) {
-		dst.set(buf.subarray(0, span * rows), y0 * dstW);
+		dst.set(buf.subarray(bufBase, bufBase + span * rows), y0 * dstW);
+		return;
+	}
+	if (span <= 32) {
+		for (let r = 0; r < rows; r++) {
+			const sOff = bufBase + r * span;
+			const dOff = (y0 + r) * dstW + x0;
+			for (let c = 0; c < span; c++) {
+				dst[dOff + c] = buf[sOff + c];
+			}
+		}
 		return;
 	}
 	for (let r = 0; r < rows; r++) {
+		const sOff = bufBase + r * span;
 		const dOff = (y0 + r) * dstW + x0;
-		dst.set(buf.subarray(r * span, (r + 1) * span), dOff);
+		dst.set(buf.subarray(sOff, sOff + span), dOff);
 	}
 }
 
@@ -696,6 +762,10 @@ function resetScratchPointers(): void {
 	f32OutCap = 0;
 	f32AuxPtr = 0;
 	f32AuxCap = 0;
+	cachedMemBuf = null;
+	cachedMemU8 = null;
+	cachedMemU32 = null;
+	cachedMemF32 = null;
 }
 
 export async function initVibeHotFromBytes(bytes: Uint8Array | ArrayBuffer): Promise<VibeHotExports | null> {
@@ -707,8 +777,8 @@ export async function initVibeHotFromBytes(bytes: Uint8Array | ArrayBuffer): Pro
 				: bytes.slice().buffer
 			: bytes;
 		const { instance } = await WebAssembly.instantiate(buf as ArrayBuffer, {});
-		cachedExports = instance.exports as unknown as VibeHotExports;
 		resetScratchPointers();
+		cachedExports = instance.exports as unknown as VibeHotExports;
 		return cachedExports;
 	} catch {
 		return null;
@@ -724,9 +794,9 @@ export async function reloadVibeHot(url = `/vibedos-wasm/vibe-hot.wasm?t=${Date.
 		if (!res.ok) return null;
 		const buf = await res.arrayBuffer();
 		const { instance } = await WebAssembly.instantiate(buf, {});
+		resetScratchPointers();
 		cachedExports = instance.exports as unknown as VibeHotExports;
 		loadPromise = Promise.resolve(cachedExports);
-		resetScratchPointers();
 		return cachedExports;
 	} catch {
 		return null;
@@ -776,13 +846,13 @@ export function ensureVibeHotLoaded(url = '/vibedos-wasm/vibe-hot.wasm'): Promis
 // Synchronous streaming Brotli decode via vibe-hot.wasm.
 // Returns null if WASM is not loaded yet or if the stream is invalid (caller falls back to JS).
 export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
-	if (disabled || !cachedExports) return null;
 	const ex = cachedExports;
+	if (disabled || !ex) return null;
 	const job = ex.hot_brotli_open(input.byteLength) >>> 0;
 	if (job === 0) return null;
 	try {
 		const inPtr = ex.hot_brotli_in_ptr(job) >>> 0;
-		new Uint8Array(ex.memory.buffer, inPtr, input.byteLength).set(input);
+		getMemU8(ex).set(input, inPtr);
 
 		// Fast path for streams that finish in a single pull (<= 8 MiB output):
 		// avoids both intermediate chunk arrays and ResizableArrayBuffer reservation.
@@ -792,7 +862,7 @@ export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
 			const out = new Uint8Array(firstLen);
 			if (firstLen > 0) {
 				const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
-				out.set(new Uint8Array(ex.memory.buffer, outPtr, firstLen));
+				out.set(getMemU8(ex).subarray(outPtr, outPtr + firstLen));
 			}
 			return out;
 		}
@@ -811,7 +881,7 @@ export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
 			let total = firstLen;
 			if (firstLen > 0) {
 				const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
-				out.set(new Uint8Array(ex.memory.buffer, outPtr, firstLen), 0);
+				out.set(getMemU8(ex).subarray(outPtr, outPtr + firstLen), 0);
 			}
 			for (;;) {
 				const n = ex.hot_brotli_pull(job) >>> 0;
@@ -828,7 +898,7 @@ export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
 						ab.resize(nextTotal);
 					}
 					const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
-					out.set(new Uint8Array(ex.memory.buffer, outPtr, n), total);
+					out.set(getMemU8(ex).subarray(outPtr, outPtr + n), total);
 					total = nextTotal;
 				}
 				const status = ex.hot_brotli_status(job) | 0;
@@ -845,7 +915,7 @@ export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
 		if (firstLen > 0) {
 			const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
 			const copy = new Uint8Array(firstLen);
-			copy.set(new Uint8Array(ex.memory.buffer, outPtr, firstLen));
+			copy.set(getMemU8(ex).subarray(outPtr, outPtr + firstLen));
 			chunks.push(copy);
 			total = firstLen;
 		}
@@ -854,7 +924,7 @@ export function hotBrotliDecode(input: Uint8Array): Uint8Array | null {
 			if (n > 0) {
 				const outPtr = ex.hot_brotli_out_ptr(job) >>> 0;
 				const copy = new Uint8Array(n);
-				copy.set(new Uint8Array(ex.memory.buffer, outPtr, n));
+				copy.set(getMemU8(ex).subarray(outPtr, outPtr + n));
 				chunks.push(copy);
 				total += n;
 			}
@@ -900,7 +970,8 @@ export function hotGdiAlphaBlend(
 	useSrcAlpha: boolean,
 	preserveDstAlpha: boolean,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_gdi_alpha_blend) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_gdi_alpha_blend) return false;
 	const dstPixels = span * rows;
 	if (dstPixels < HOT_GDI_ALPHA_MIN_PIXELS) return false;
 
@@ -917,14 +988,12 @@ export function hotGdiAlphaBlend(
 	const cropW = cMax - cMin + 1;
 	const cropH = rMax - rMin + 1;
 	const srcPixels = cropW * cropH;
-	const ex = cachedExports;
 	if (!ensureGdiScratch(ex, dstPixels, srcPixels)) return false;
 
-	const memBuf = ex.memory.buffer;
-	const dstScratch = new Uint32Array(memBuf, gdiDstPtr, dstPixels);
-	const srcScratch = new Uint32Array(memBuf, gdiSrcPtr, srcPixels);
-	packRectU32(dstU32, dstW, dstX, dstY, span, rows, dstScratch);
-	packRectU32(srcU32, srcW, cMin, rMin, cropW, cropH, srcScratch);
+	const memU32 = getMemU32(ex);
+	const dstBase = gdiDstPtr >>> 2;
+	packRectU32(dstU32, dstW, dstX, dstY, span, rows, memU32, dstBase);
+	packRectU32(srcU32, srcW, cMin, rMin, cropW, cropH, memU32, gdiSrcPtr >>> 2);
 
 	const flags = (useSrcAlpha ? 1 : 0) | (preserveDstAlpha ? 2 : 0);
 	ex.hot_gdi_alpha_blend(
@@ -945,7 +1014,7 @@ export function hotGdiAlphaBlend(
 		sca & 0xff,
 		flags,
 	);
-	unpackRectU32(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), dstU32, dstW, dstX, dstY, span, rows);
+	unpackRectU32(getMemU32(ex), dstBase, dstU32, dstW, dstX, dstY, span, rows);
 	return true;
 }
 
@@ -966,46 +1035,30 @@ export function hotGdiRop3Blt(
 	solidPatRgb: number,
 	preserveSrcAlpha: boolean,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_gdi_rop3_blt) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_gdi_rop3_blt) return false;
 	const count = span * rows;
 	const r = ropIdx & 0xff;
-	const isFastRop =
-		r === 0xcc ||
-		r === 0xee ||
-		r === 0x88 ||
-		r === 0x66 ||
-		r === 0x33 ||
-		r === 0x44 ||
-		r === 0x11 ||
-		r === 0xbb ||
-		r === 0xc0 ||
-		r === 0x5a ||
-		r === 0xf0 ||
-		r === 0x55 ||
-		r === 0x00 ||
-		r === 0xff;
-	if (count < (isFastRop ? HOT_GDI_ROP3_FAST_MIN_PIXELS : HOT_GDI_ROP3_GENERAL_MIN_PIXELS)) {
+	const ropMeta = ROP3_FLAGS[r];
+	if (count < ((ropMeta & ROP3_FAST_BIT) !== 0 ? HOT_GDI_ROP3_FAST_MIN_PIXELS : HOT_GDI_ROP3_GENERAL_MIN_PIXELS)) {
 		return false;
 	}
 
-	const ex = cachedExports;
 	const hasSrc = srcU32 !== null;
 	if (!ensureGdiScratch(ex, count, hasSrc ? count : 0)) return false;
 
-	const memBuf = ex.memory.buffer;
-	const dstScratch = new Uint32Array(memBuf, gdiDstPtr, count);
+	const memU32 = getMemU32(ex);
+	const dstBase = gdiDstPtr >>> 2;
 	// Write-only ROPs do not depend on destination pixels, so skip copying dst into WASM.
-	const writeOnly = r === 0x00 || r === 0xff || r === 0xf0 || r === 0xcc || r === 0x33 || r === 0xc0;
-	if (!writeOnly) {
-		packRectU32(dstU32, dstW, dstX, dstY, span, rows, dstScratch);
+	if ((ropMeta & ROP3_WRITE_ONLY_BIT) === 0) {
+		packRectU32(dstU32, dstW, dstX, dstY, span, rows, memU32, dstBase);
 	}
 	if (hasSrc) {
-		const srcScratch = new Uint32Array(memBuf, gdiSrcPtr, count);
-		packRectU32(srcU32, srcW, srcX, srcY, span, rows, srcScratch);
+		packRectU32(srcU32, srcW, srcX, srcY, span, rows, memU32, gdiSrcPtr >>> 2);
 	}
 	const flags = (preserveSrcAlpha ? 1 : 0) | (hasSrc ? 2 : 0);
 	ex.hot_gdi_rop3_blt(gdiDstPtr, hasSrc ? gdiSrcPtr : 0, count, r, solidPatRgb & 0x00ff_ffff, flags);
-	unpackRectU32(new Uint32Array(ex.memory.buffer, gdiDstPtr, count), dstU32, dstW, dstX, dstY, span, rows);
+	unpackRectU32(getMemU32(ex), dstBase, dstU32, dstW, dstX, dstY, span, rows);
 	return true;
 }
 
@@ -1035,7 +1088,8 @@ export function hotGdiStretchBlt(
 	solidPatRgb: number,
 	preserveDstAlpha: boolean,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_gdi_stretch_blt) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_gdi_stretch_blt) return false;
 	const dstPixels = span * rows;
 	const r = ropIdx & 0xff;
 	if (dstPixels < (r === 0xcc ? HOT_GDI_STRETCH_MIN_PIXELS : HOT_GDI_ROP3_GENERAL_MIN_PIXELS)) {
@@ -1068,17 +1122,15 @@ export function hotGdiStretchBlt(
 	}
 
 	const srcPixels = hasSrcCrop ? cropW * cropH : 0;
-	const ex = cachedExports;
 	if (!ensureGdiScratch(ex, dstPixels, srcPixels)) return false;
 
-	const memBuf = ex.memory.buffer;
-	const dstScratch = new Uint32Array(memBuf, gdiDstPtr, dstPixels);
+	const memU32 = getMemU32(ex);
+	const dstBase = gdiDstPtr >>> 2;
 	if (r !== 0xcc) {
-		packRectU32(dstU32, dstW, dstX, dstY, span, rows, dstScratch);
+		packRectU32(dstU32, dstW, dstX, dstY, span, rows, memU32, dstBase);
 	}
 	if (hasSrcCrop && srcU32 !== null) {
-		const srcScratch = new Uint32Array(memBuf, gdiSrcPtr, srcPixels);
-		packRectU32(srcU32, srcW, cMin, rMin, cropW, cropH, srcScratch);
+		packRectU32(srcU32, srcW, cMin, rMin, cropW, cropH, memU32, gdiSrcPtr >>> 2);
 	}
 
 	const flags =
@@ -1105,7 +1157,7 @@ export function hotGdiStretchBlt(
 		solidPatRgb & 0x00ff_ffff,
 		flags,
 	);
-	unpackRectU32(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), dstU32, dstW, dstX, dstY, span, rows);
+	unpackRectU32(getMemU32(ex), dstBase, dstU32, dstW, dstX, dstY, span, rows);
 	return true;
 }
 
@@ -1130,7 +1182,8 @@ export function hotGdiTransparentBlt(
 	srcY0: number,
 	keyRgb24: number,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_gdi_transparent_blt) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_gdi_transparent_blt) return false;
 	const dstPixels = span * rows;
 	if (dstPixels < HOT_GDI_TRANSPARENT_MIN_PIXELS) return false;
 
@@ -1147,14 +1200,12 @@ export function hotGdiTransparentBlt(
 	const cropW = cMax - cMin + 1;
 	const cropH = rMax - rMin + 1;
 	const srcPixels = cropW * cropH;
-	const ex = cachedExports;
 	if (!ensureGdiScratch(ex, dstPixels, srcPixels)) return false;
 
-	const memBuf = ex.memory.buffer;
-	const dstScratch = new Uint32Array(memBuf, gdiDstPtr, dstPixels);
-	const srcScratch = new Uint32Array(memBuf, gdiSrcPtr, srcPixels);
-	packRectU32(dstU32, dstW, dstX, dstY, span, rows, dstScratch);
-	packRectU32(srcU32, srcW, cMin, rMin, cropW, cropH, srcScratch);
+	const memU32 = getMemU32(ex);
+	const dstBase = gdiDstPtr >>> 2;
+	packRectU32(dstU32, dstW, dstX, dstY, span, rows, memU32, dstBase);
+	packRectU32(srcU32, srcW, cMin, rMin, cropW, cropH, memU32, gdiSrcPtr >>> 2);
 
 	ex.hot_gdi_transparent_blt(
 		gdiDstPtr,
@@ -1173,7 +1224,7 @@ export function hotGdiTransparentBlt(
 		srcY0 - rMin,
 		keyRgb24 & 0x00ff_ffff,
 	);
-	unpackRectU32(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), dstU32, dstW, dstX, dstY, span, rows);
+	unpackRectU32(getMemU32(ex), dstBase, dstU32, dstW, dstX, dstY, span, rows);
 	return true;
 }
 
@@ -1252,22 +1303,21 @@ export function hotDibDecodeRgba(
 	aMask = 0,
 	flags = 0,
 ): number {
-	if (disabled || !cachedExports || !cachedExports.hot_dib_decode_rgba) return 0;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_dib_decode_rgba) return 0;
 	const total = width * height;
 	if (total <= 0 || dstU32.length < total) return 0;
 
-	const ex = cachedExports;
 	const palLen = paletteU32 ? paletteU32.length : 0;
 	if (!ensureGdiScratch(ex, total, 0)) return 0;
 	if (srcBytes.byteLength > 0 && !ensureByteScratch(ex, srcBytes.byteLength)) return 0;
 	if (palLen > 0 && !ensureAuxU32(ex, palLen)) return 0;
 
-	const memBuf = ex.memory.buffer;
 	if (srcBytes.byteLength > 0) {
-		new Uint8Array(memBuf, byteScratchPtr, srcBytes.byteLength).set(srcBytes);
+		getMemU8(ex).set(srcBytes, byteScratchPtr);
 	}
 	if (paletteU32 && palLen > 0) {
-		new Uint32Array(memBuf, auxU32Ptr, palLen).set(paletteU32);
+		getMemU32(ex).set(paletteU32, auxU32Ptr >>> 2);
 	}
 
 	const written = ex.hot_dib_decode_rgba(
@@ -1287,7 +1337,8 @@ export function hotDibDecodeRgba(
 		flags >>> 0,
 	) >>> 0;
 	if (written === 0) return 0;
-	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, total), 0);
+	const dstBase = gdiDstPtr >>> 2;
+	dstU32.set(getMemU32(ex).subarray(dstBase, dstBase + total), 0);
 	return written;
 }
 
@@ -1301,24 +1352,25 @@ export function hotDibDecodeRle(
 	height: number,
 	flags: number,
 ): number {
-	if (disabled || !cachedExports || !cachedExports.hot_dib_decode_rle) return -1;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_dib_decode_rle) return -1;
 	const total = width * height;
 	if (total <= 0 || dstU32.length < total) return -1;
 
-	const ex = cachedExports;
 	if (!ensureGdiScratch(ex, total, 0)) return -1;
 	if (srcBytes.byteLength > 0 && !ensureByteScratch(ex, srcBytes.byteLength)) return -1;
 	if (paletteU32.length > 0 && !ensureAuxU32(ex, paletteU32.length)) return -1;
 
-	const memBuf = ex.memory.buffer;
+	const memU32 = getMemU32(ex);
+	const dstBase = gdiDstPtr >>> 2;
 	if ((flags & HOT_RLE_FLAG_CLEAR_BG) === 0) {
-		new Uint32Array(memBuf, gdiDstPtr, total).set(dstU32.subarray(0, total));
+		memU32.set(dstU32.length === total ? dstU32 : dstU32.subarray(0, total), dstBase);
 	}
 	if (srcBytes.byteLength > 0) {
-		new Uint8Array(memBuf, byteScratchPtr, srcBytes.byteLength).set(srcBytes);
+		getMemU8(ex).set(srcBytes, byteScratchPtr);
 	}
 	if (paletteU32.length > 0) {
-		new Uint32Array(memBuf, auxU32Ptr, paletteU32.length).set(paletteU32);
+		memU32.set(paletteU32, auxU32Ptr >>> 2);
 	}
 
 	const consumed = ex.hot_dib_decode_rle(
@@ -1331,7 +1383,7 @@ export function hotDibDecodeRle(
 		height,
 		flags >>> 0,
 	) >>> 0;
-	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, total), 0);
+	dstU32.set(getMemU32(ex).subarray(dstBase, dstBase + total), 0);
 	return consumed;
 }
 
@@ -1356,22 +1408,23 @@ export function hotDibDrawIcon(
 	outH: number,
 	flags: number,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_dib_draw_icon) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_dib_draw_icon) return false;
 	const dstPixels = span * rows;
 	const colorPixels = colorW * colorH;
 	if (dstPixels <= 0 || colorPixels <= 0) return false;
 
 	const hasMask = maskU32 !== null && maskW > 0 && maskH > 0;
 	const maskPixels = hasMask ? maskW * maskH : 0;
-	const ex = cachedExports;
 	if (!ensureGdiScratch(ex, dstPixels, colorPixels)) return false;
 	if (hasMask && !ensureAuxU32(ex, maskPixels)) return false;
 
-	const memBuf = ex.memory.buffer;
-	packRectU32(dstU32, dstW, dstX, dstY, span, rows, new Uint32Array(memBuf, gdiDstPtr, dstPixels));
-	new Uint32Array(memBuf, gdiSrcPtr, colorPixels).set(colorU32.subarray(0, colorPixels));
+	const memU32 = getMemU32(ex);
+	const dstBase = gdiDstPtr >>> 2;
+	packRectU32(dstU32, dstW, dstX, dstY, span, rows, memU32, dstBase);
+	memU32.set(colorU32.length === colorPixels ? colorU32 : colorU32.subarray(0, colorPixels), gdiSrcPtr >>> 2);
 	if (hasMask && maskU32) {
-		new Uint32Array(memBuf, auxU32Ptr, maskPixels).set(maskU32.subarray(0, maskPixels));
+		memU32.set(maskU32.length === maskPixels ? maskU32 : maskU32.subarray(0, maskPixels), auxU32Ptr >>> 2);
 	}
 
 	const effFlags = hasMask ? (flags | HOT_ICON_FLAG_HAS_MASK) : (flags & ~HOT_ICON_FLAG_HAS_MASK);
@@ -1391,7 +1444,7 @@ export function hotDibDrawIcon(
 		outH,
 		effFlags >>> 0,
 	);
-	unpackRectU32(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), dstU32, dstW, dstX, dstY, span, rows);
+	unpackRectU32(getMemU32(ex), dstBase, dstU32, dstW, dstX, dstY, span, rows);
 	return true;
 }
 
@@ -1406,18 +1459,19 @@ export function hotMipDownscaleRgba(
 	srcH: number,
 	flags = 0,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_mip_downscale_rgba) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_mip_downscale_rgba) return false;
 	const dstPixels = dstW * dstH;
 	const srcPixels = srcW * srcH;
 	if (dstPixels <= 0 || srcPixels <= 0 || dstU32.length < dstPixels || srcU32.length < srcPixels) return false;
 
-	const ex = cachedExports;
 	if (!ensureGdiScratch(ex, dstPixels, srcPixels)) return false;
 
-	new Uint32Array(ex.memory.buffer, gdiSrcPtr, srcPixels).set(srcU32.subarray(0, srcPixels));
+	getMemU32(ex).set(srcU32.length === srcPixels ? srcU32 : srcU32.subarray(0, srcPixels), gdiSrcPtr >>> 2);
 	const written = ex.hot_mip_downscale_rgba(gdiDstPtr, dstW, dstH, gdiSrcPtr, srcW, srcH, flags >>> 0) >>> 0;
 	if (written === 0) return false;
-	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), 0);
+	const dstBase = gdiDstPtr >>> 2;
+	dstU32.set(getMemU32(ex).subarray(dstBase, dstBase + dstPixels), 0);
 	return true;
 }
 
@@ -1430,20 +1484,21 @@ export function hotMipHalveRgba(
 	srcH: number,
 	flags = 0,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_mip_halve_rgba) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_mip_halve_rgba) return false;
 	const dstW = Math.max(1, srcW >>> 1);
 	const dstH = Math.max(1, srcH >>> 1);
 	const dstPixels = dstW * dstH;
 	const srcPixels = srcW * srcH;
 	if (srcPixels <= 0 || dstU32.length < dstPixels || srcU32.length < srcPixels) return false;
 
-	const ex = cachedExports;
 	if (!ensureGdiScratch(ex, dstPixels, srcPixels)) return false;
 
-	new Uint32Array(ex.memory.buffer, gdiSrcPtr, srcPixels).set(srcU32.subarray(0, srcPixels));
+	getMemU32(ex).set(srcU32.length === srcPixels ? srcU32 : srcU32.subarray(0, srcPixels), gdiSrcPtr >>> 2);
 	const written = ex.hot_mip_halve_rgba(gdiDstPtr, gdiSrcPtr, srcW, srcH, flags >>> 0) >>> 0;
 	if (written === 0) return false;
-	dstU32.set(new Uint32Array(ex.memory.buffer, gdiDstPtr, dstPixels), 0);
+	const dstBase = gdiDstPtr >>> 2;
+	dstU32.set(getMemU32(ex).subarray(dstBase, dstBase + dstPixels), 0);
 	return true;
 }
 
@@ -1461,19 +1516,21 @@ export function hotAudioSb16ResampleMix(
 	gainR: number,
 	flags: number,
 ): number {
-	if (disabled || !cachedExports || !cachedExports.hot_audio_sb16_resample_mix) return -1;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_audio_sb16_resample_mix) return -1;
 	const outSamples = numFrames * 2;
 	if (numFrames <= 0 || out.length < outSamples || state.length < HOT_SB16_STATE_LEN) return -1;
 
-	const ex = cachedExports;
 	if (!ensureF32Scratch(ex, outSamples, HOT_SB16_STATE_LEN)) return -1;
 	if (srcBytes.byteLength > 0 && !ensureByteScratch(ex, srcBytes.byteLength)) return -1;
 
-	const memBuf = ex.memory.buffer;
-	new Float32Array(memBuf, f32OutPtr, outSamples).set(out.subarray(0, outSamples));
-	new Float32Array(memBuf, f32AuxPtr, HOT_SB16_STATE_LEN).set(state.subarray(0, HOT_SB16_STATE_LEN));
+	const memF32 = getMemF32(ex);
+	const outBase = f32OutPtr >>> 2;
+	const auxBase = f32AuxPtr >>> 2;
+	memF32.set(out.length === outSamples ? out : out.subarray(0, outSamples), outBase);
+	memF32.set(state.length === HOT_SB16_STATE_LEN ? state : state.subarray(0, HOT_SB16_STATE_LEN), auxBase);
 	if (srcBytes.byteLength > 0) {
-		new Uint8Array(memBuf, byteScratchPtr, srcBytes.byteLength).set(srcBytes);
+		getMemU8(ex).set(srcBytes, byteScratchPtr);
 	}
 
 	const consumed = ex.hot_audio_sb16_resample_mix(
@@ -1489,9 +1546,9 @@ export function hotAudioSb16ResampleMix(
 		flags >>> 0,
 	) >>> 0;
 
-	const postBuf = ex.memory.buffer;
-	out.set(new Float32Array(postBuf, f32OutPtr, outSamples), 0);
-	state.set(new Float32Array(postBuf, f32AuxPtr, HOT_SB16_STATE_LEN), 0);
+	const postF32 = getMemF32(ex);
+	out.set(postF32.subarray(outBase, outBase + outSamples), 0);
+	state.set(postF32.subarray(auxBase, auxBase + HOT_SB16_STATE_LEN), 0);
 	return consumed;
 }
 
@@ -1508,17 +1565,19 @@ export function hotAudioOpl3RenderStereo(
 	gainR: number,
 	opl3Mode: boolean,
 ): boolean {
-	if (disabled || !cachedExports || !cachedExports.hot_audio_opl3_render_stereo) return false;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_audio_opl3_render_stereo) return false;
 	const outSamples = numFrames * 2;
 	const chFloats = numChannels * HOT_OPL_CH_STRIDE;
 	if (numFrames <= 0 || numChannels <= 0 || out.length < outSamples || channels.length < chFloats) return false;
 
-	const ex = cachedExports;
 	if (!ensureF32Scratch(ex, outSamples, chFloats)) return false;
 
-	const memBuf = ex.memory.buffer;
-	new Float32Array(memBuf, f32OutPtr, outSamples).set(out.subarray(0, outSamples));
-	new Float32Array(memBuf, f32AuxPtr, chFloats).set(channels.subarray(0, chFloats));
+	const memF32 = getMemF32(ex);
+	const outBase = f32OutPtr >>> 2;
+	const auxBase = f32AuxPtr >>> 2;
+	memF32.set(out.length === outSamples ? out : out.subarray(0, outSamples), outBase);
+	memF32.set(channels.length === chFloats ? channels : channels.subarray(0, chFloats), auxBase);
 
 	ex.hot_audio_opl3_render_stereo(
 		f32OutPtr,
@@ -1531,9 +1590,9 @@ export function hotAudioOpl3RenderStereo(
 		opl3Mode ? 1 : 0,
 	);
 
-	const postBuf = ex.memory.buffer;
-	out.set(new Float32Array(postBuf, f32OutPtr, outSamples), 0);
-	channels.set(new Float32Array(postBuf, f32AuxPtr, chFloats), 0);
+	const postF32 = getMemF32(ex);
+	out.set(postF32.subarray(outBase, outBase + outSamples), 0);
+	channels.set(postF32.subarray(auxBase, auxBase + chFloats), 0);
 	return true;
 }
 
@@ -1550,16 +1609,18 @@ export function hotAudioSoftGateMix(
 	gateStep: number,
 	clampOutput = false,
 ): number | null {
-	if (disabled || !cachedExports || !cachedExports.hot_audio_soft_gate_mix) return null;
+	const ex = cachedExports;
+	if (disabled || !ex || !ex.hot_audio_soft_gate_mix) return null;
 	const samples = numFrames * 2;
 	if (numFrames <= 0 || dst.length < samples || src.length < samples) return null;
 
-	const ex = cachedExports;
 	if (!ensureF32Scratch(ex, samples, samples)) return null;
 
-	const memBuf = ex.memory.buffer;
-	new Float32Array(memBuf, f32OutPtr, samples).set(dst.subarray(0, samples));
-	new Float32Array(memBuf, f32AuxPtr, samples).set(src.subarray(0, samples));
+	const memF32 = getMemF32(ex);
+	const outBase = f32OutPtr >>> 2;
+	const auxBase = f32AuxPtr >>> 2;
+	memF32.set(dst.length === samples ? dst : dst.subarray(0, samples), outBase);
+	memF32.set(src.length === samples ? src : src.subarray(0, samples), auxBase);
 
 	const endGate = ex.hot_audio_soft_gate_mix(
 		f32OutPtr,
@@ -1572,7 +1633,7 @@ export function hotAudioSoftGateMix(
 		gateStep,
 		clampOutput ? 1 : 0,
 	);
-	dst.set(new Float32Array(ex.memory.buffer, f32OutPtr, samples), 0);
+	dst.set(getMemF32(ex).subarray(outBase, outBase + samples), 0);
 	return endGate;
 }
 

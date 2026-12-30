@@ -293,3 +293,10 @@
 - Root cause: Worker ended turn without posting progress or `[done]` (likely waiting on `tsc` or parked prematurely after editing).
 - Fix or rule: Escalated to `@coordinator` to inspect/kill (swarm denied peer kill).
 - Prevention: Require a short board progress line before waiting on any background command and never call `swarm_wait` before posting `[done]`.
+
+## 2026-12-30: Flagged silent/parked workers `w20-win311` and `w20-ce100`
+- What went wrong: `w20-win311` (`#632`, 13:47:10) finished writing `scratch/w20-win311.md` (13,174 B at 13:50) then parked in `waiting` without posting `[done]`; `w20-ce100` (`#649`, 13:48:02) parked in `waiting` with 0 posts, 0 running processes, and no `scratch/w20-ce100*` output.
+- Symptom: At 13:53:10, `w20-win311` was 360s silent/elapsed (`>180s maxSilentMs`, `parked on: mentions after #668`, `last_post: none`); `w20-ce100` was 308s silent/elapsed (`>180s maxSilentMs`, `parked on: mentions after #660`, `last_post: none`).
+- Root cause: Workers called `swarm_wait` or ended turn without posting `[done]` or progress.
+- Fix or rule: Escalated both to `@coordinator` to kill (`scratch/w20-win311.md` already saved outside worker scratch).
+- Prevention: Never call `swarm_wait` before posting `[done]` mentioning `@coordinator`, and post progress within 90s on non-Chrome Node tests.

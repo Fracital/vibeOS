@@ -841,7 +841,7 @@ pub struct WindowsAssetPack {
 
 fn edition_slug(edition: WindowsEdition) -> &'static str {
     match edition {
-        WindowsEdition::Win31 => "win31",
+        WindowsEdition::Win101 | WindowsEdition::Win31 => "win31",
         WindowsEdition::Win95 => "win95",
         WindowsEdition::Win98 => "win98",
         WindowsEdition::WinMe => "winme",
@@ -1768,7 +1768,8 @@ impl WindowsAssetPack {
         // Real per-version Windows arrow cursor from public/vibedos-boot/cursors-<era>/
         // with authentic era drop shadow (Windows 2000+ SPI_SETCURSORSHADOW) when not baked in.
         let cursor_era = match edition {
-            WindowsEdition::Win31
+            WindowsEdition::Win101
+            | WindowsEdition::Win31
             | WindowsEdition::Win95
             | WindowsEdition::Win98
             | WindowsEdition::WinMe
@@ -1788,7 +1789,8 @@ impl WindowsAssetPack {
             if let Some(ref pub_dir) = public_dir {
                 let boot_dir = pub_dir.join("vibedos-boot");
                 let (cursor_dir, names): (&str, &[&str]) = match edition {
-                    WindowsEdition::Win31
+                    WindowsEdition::Win101
+                    | WindowsEdition::Win31
                     | WindowsEdition::Win95
                     | WindowsEdition::Win98
                     | WindowsEdition::WinMe

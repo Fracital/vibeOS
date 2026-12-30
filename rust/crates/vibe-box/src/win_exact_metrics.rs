@@ -47,6 +47,7 @@ pub struct SystemNonClientMetrics {
 impl SystemNonClientMetrics {
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
+            WindowsEdition::Win101 => Self::win101(),
             WindowsEdition::Win31 => Self {
                 sm_cxiconspacing: 75,
                 sm_cyiconspacing: 68,
@@ -173,9 +174,6 @@ impl SystemNonClientMetrics {
     }
 
     /// Windows 1.01 non-client metrics matching `electronWindowsBridge.ts:1103-1120`.
-    /// Note: `vibe_win::native_win_host::WindowsEdition` does not yet carry a `Win101` variant,
-    /// so callers select this directly until the enum is extended.
-    #[allow(dead_code)]
     pub const fn win101() -> Self {
         Self {
             sm_cxiconspacing: 75,
@@ -571,6 +569,7 @@ pub struct DesktopIconMetrics {
 impl DesktopIconMetrics {
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
+            WindowsEdition::Win101 => Self::win101(),
             WindowsEdition::Win31 => Self {
                 icon_size: 32,
                 icon_visual_max_px: 32,
@@ -914,6 +913,7 @@ impl TaskbarMetrics {
 
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
+            WindowsEdition::Win101 => Self::win101(),
             WindowsEdition::Win31 => Self {
                 height: 0,
                 top_border: TaskbarTopBorder {
@@ -1199,6 +1199,7 @@ impl ExplorerChromeMetrics {
 
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
+            WindowsEdition::Win101 => Self::win101(),
             WindowsEdition::Win31 => Self {
                 kind: ExplorerChromeKind::Win31FileManager,
                 titlebar_height: 18,
@@ -1644,6 +1645,7 @@ impl StartMenuMetrics {
 
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
+            WindowsEdition::Win101 => Self::win101(),
             WindowsEdition::Win31 => Self {
                 width: 0,
                 height: 0,

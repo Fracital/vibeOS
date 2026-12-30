@@ -182,10 +182,10 @@ const WINDOWS_POLL_MS = 50;
 const WINDOWS_SCAN_MS = 3000;
 const WINDOWS_SCAN_BACKOFF_MS = 15_000;
 const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
-const FRAME_ACK_WATCHDOG_MS = 2000;
+const FRAME_ACK_WATCHDOG_MS = 500;
 const STATS_MS = 500;
-// cursor shape: polled at 60Hz (16ms) while active, backed off when CPU is halted
-const CURSOR_POLL_MS = 16;
+// cursor shape: polled at 250Hz (4ms) while active, backed off when CPU is halted
+const CURSOR_POLL_MS = 4;
 const CURSOR_POLL_HALTED_MS = 50;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
@@ -213,7 +213,13 @@ let inflightSinceMs = 0;
 let frameEpoch = 0;
 let failed = false;
 let recycledRectsBuf: ArrayBuffer | null = null;
+let recycledRectsView: Uint16Array | null = null;
 let recycledPixelsBuf: ArrayBuffer | null = null;
+let recycledPixelsView: Uint8Array | null = null;
+let recycledPixelsU32: Uint32Array | null = null;
+let lastPresentedSeq = -1;
+let lastPresentedW = 0;
+let lastPresentedH = 0;
 let msgChain: Promise<void> = Promise.resolve();
 let lifecycleOpsInFlight = 0;
 const pool: Worker[] = [];
@@ -266,6 +272,8 @@ let cachedDvBuf: ArrayBuffer | null = null;
 let cachedDv: DataView | null = null;
 let cachedU8Buf: ArrayBuffer | null = null;
 let cachedU8: Uint8Array | null = null;
+let cachedU32Buf: ArrayBuffer | null = null;
+let cachedU32: Uint32Array | null = null;
 let cachedAudioF32Buf: ArrayBuffer | null = null;
 let cachedAudioF32Ptr = 0;
 let cachedAudioF32: Float32Array | null = null;
@@ -576,6 +584,13 @@ function pollResizeFrameHold(now: number): 'idle' | 'holding' | 'release' {
 	return 'holding';
 }
 
+function invalidateDisplay(): void {
+	lastPresentedSeq = -1;
+	lastPresentedW = 0;
+	lastPresentedH = 0;
+	if (x && h) x.vibe_display_invalidate(h);
+}
+
 function runResizeBurstIfActive(wallCapMs = RESIZE_BURST_WALL_CAP_MS): boolean {
 	if (!x || !h || !isDisplayResizeActive()) return false;
 	const burstStart = performance.now();
@@ -586,14 +601,14 @@ function runResizeBurstIfActive(wallCapMs = RESIZE_BURST_WALL_CAP_MS): boolean {
 	const doneAt = performance.now();
 	if (!isDisplayResizeActive()) {
 		resetResizeFrameHold();
-		x.vibe_display_invalidate(h);
+		invalidateDisplay();
 		if (!inflight) present(doneAt);
 		emitScreenSize();
 		return false;
 	}
 	const holdState = pollResizeFrameHold(doneAt);
 	if (holdState === 'release') {
-		x.vibe_display_invalidate(h);
+		invalidateDisplay();
 		if (!inflight) present(doneAt);
 		emitScreenSize();
 	}
@@ -611,7 +626,7 @@ function flushPendingDisplayResize(isInitial = false): void {
 	lastRequestedResizeW = width;
 	lastRequestedResizeH = height;
 	x.vibe_request_display_resize(h, width, height);
-	x.vibe_display_invalidate(h);
+	invalidateDisplay();
 	// Defer legacy full-RAM window table rescans while the guest handles the mode switch.
 	lastWindowsScan = performance.now();
 	if (isDisplayResizeActive()) {
@@ -858,6 +873,15 @@ function memU8(): Uint8Array {
 	return cachedU8;
 }
 
+function memU32(): Uint32Array {
+	const buf = mem();
+	if (cachedU32Buf !== buf || !cachedU32 || cachedU32.byteLength !== buf.byteLength) {
+		cachedU32Buf = buf;
+		cachedU32 = new Uint32Array(buf);
+	}
+	return cachedU32;
+}
+
 function str(ptr: number, len: number): string {
 	if (!ptr || !len) return '';
 	const view = memU8().subarray(ptr >>> 0, (ptr >>> 0) + len);
@@ -956,7 +980,13 @@ async function init(
 	hostLaunchBufPtr = 0;
 	profilerLenPtr = 0;
 	recycledRectsBuf = null;
+	recycledRectsView = null;
 	recycledPixelsBuf = null;
+	recycledPixelsView = null;
+	recycledPixelsU32 = null;
+	lastPresentedSeq = -1;
+	lastPresentedW = 0;
+	lastPresentedH = 0;
 	inflight = false;
 	inflightSinceMs = 0;
 	resetResizeFrameHold();
@@ -1126,6 +1156,8 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	cachedDv = null;
 	cachedU8Buf = null;
 	cachedU8 = null;
+	cachedU32Buf = null;
+	cachedU32 = null;
 	cachedAudioF32Buf = null;
 	cachedAudioF32Ptr = 0;
 	cachedAudioF32 = null;
@@ -1175,7 +1207,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 		hasInitialResize &&
 		(initialResize!.width !== restoredW || initialResize!.height !== restoredH)
 	);
-	x!.vibe_display_invalidate(h);
+	invalidateDisplay();
 	inflight = false;
 	inflightSinceMs = 0;
 	lastCursorPoll = 0;
@@ -1260,7 +1292,7 @@ function setSplashHold(kind: WindowsBootSplashKind | null): void {
 	splashDesktopSamples = 0;
 	if (wasHeld && kind === null && x && h) {
 		flushPendingDisplayResize();
-		x.vibe_display_invalidate(h);
+		invalidateDisplay();
 	}
 }
 
@@ -1311,13 +1343,13 @@ function present(now: number): void {
 		if (released === null) return;
 		// Publish the full frame before splashRelease so the canvas already holds the live
 		// desktop or BSOD on the exact frame the page lifts the splash.
-		ex.vibe_display_invalidate(h);
+		invalidateDisplay();
 	}
 	if (pendingDisplayResize !== null) return;
 	const holdState = pollResizeFrameHold(now);
 	if (holdState === 'holding') return;
 	if (holdState === 'release') {
-		ex.vibe_display_invalidate(h);
+		invalidateDisplay();
 	}
 	syncWin16DisplayCursor();
 	const t0 = performance.now();
@@ -1343,18 +1375,35 @@ function present(now: number): void {
 	const width = dv.getUint32(header + OFF_WIDTH, true);
 	const height = dv.getUint32(header + OFF_HEIGHT, true);
 	if (width === 0 || height === 0) return;
+	if (seq === lastPresentedSeq && width === lastPresentedW && height === lastPresentedH) {
+		dv.setUint32(header + OFF_CONSUMED, seq, true);
+		if (holdState === 'release') emitScreenSize();
+		if (released !== null) {
+			pollCursor(now, true);
+			post({ type: 'splashRelease', reason: released });
+		}
+		return;
+	}
 	const isGraphical = isGuestGraphical(ex, width, height);
 	lastGraphical = isGraphical;
 	// Re-acquire DataView after isGuestGraphical because WASM calls may grow memory.
 	dv = memView();
 	const atlas = dv.getUint32(header + OFF_ATLAS, true);
 	const rectsNeeded = n * 4 * 2;
-	const rectsBuf =
-		recycledRectsBuf && recycledRectsBuf.byteLength >= rectsNeeded
-			? recycledRectsBuf
-			: new ArrayBuffer(rectsNeeded);
-	recycledRectsBuf = null;
-	const rects = new Uint16Array(rectsBuf, 0, n * 4);
+	let rectsBuf: ArrayBuffer;
+	let rects: Uint16Array;
+	if (recycledRectsBuf && recycledRectsBuf.byteLength >= rectsNeeded) {
+		rectsBuf = recycledRectsBuf;
+		rects =
+			recycledRectsView && recycledRectsView.buffer === rectsBuf && recycledRectsView.length >= n * 4
+				? recycledRectsView
+				: new Uint16Array(rectsBuf);
+		recycledRectsBuf = null;
+		recycledRectsView = null;
+	} else {
+		rectsBuf = new ArrayBuffer(rectsNeeded);
+		rects = new Uint16Array(rectsBuf);
+	}
 	let total = 0;
 	let allFullTiles = true;
 	for (let i = 0; i < n; i++) {
@@ -1371,12 +1420,29 @@ function present(now: number): void {
 		total += w * th * 4;
 		if (w !== TILE || th !== TILE) allFullTiles = false;
 	}
-	const pixelsBuf =
-		recycledPixelsBuf && recycledPixelsBuf.byteLength >= total
-			? recycledPixelsBuf
-			: new ArrayBuffer(total);
-	recycledPixelsBuf = null;
-	const pixels = new Uint8Array(pixelsBuf, 0, total);
+	let pixelsBuf: ArrayBuffer;
+	let pixels: Uint8Array;
+	let pixelsU32: Uint32Array | null;
+	if (recycledPixelsBuf && recycledPixelsBuf.byteLength >= total) {
+		pixelsBuf = recycledPixelsBuf;
+		pixels =
+			recycledPixelsView && recycledPixelsView.buffer === pixelsBuf && recycledPixelsView.byteLength >= total
+				? recycledPixelsView
+				: new Uint8Array(pixelsBuf);
+		pixelsU32 =
+			recycledPixelsU32 && recycledPixelsU32.buffer === pixelsBuf
+				? recycledPixelsU32
+				: (pixelsBuf.byteLength & 3) === 0
+					? new Uint32Array(pixelsBuf)
+					: null;
+		recycledPixelsBuf = null;
+		recycledPixelsView = null;
+		recycledPixelsU32 = null;
+	} else {
+		pixelsBuf = new ArrayBuffer(total);
+		pixels = new Uint8Array(pixelsBuf);
+		pixelsU32 = (total & 3) === 0 ? new Uint32Array(pixelsBuf) : null;
+	}
 	let off = 0;
 	for (let first = 0; first < n; first += BATCH) {
 		const done = ex.vibe_display_convert_batch(h, first, BATCH);
@@ -1397,6 +1463,21 @@ function present(now: number): void {
 			const batchBytes = done * SLOT_BYTES;
 			pixels.set(srcU8.subarray(atlas, atlas + batchBytes), off);
 			off += batchBytes;
+		} else if (pixelsU32 && (atlas & 3) === 0) {
+			const srcU32 = memU32();
+			const atlasU32 = atlas >>> 2;
+			const slotWords = SLOT_BYTES >>> 2;
+			let offU32 = off >>> 2;
+			for (let i = 0; i < done; i++) {
+				const r = (first + i) * 4;
+				const words = rects[r + 2] * rects[r + 3];
+				const srcWordOff = atlasU32 + i * slotWords;
+				for (let k = 0; k < words; k++) {
+					pixelsU32[offU32 + k] = srcU32[srcWordOff + k];
+				}
+				offU32 += words;
+			}
+			off = offU32 << 2;
 		} else {
 			for (let i = 0; i < done; i++) {
 				const r = (first + i) * 4;
@@ -1409,6 +1490,9 @@ function present(now: number): void {
 	}
 	inflight = true;
 	inflightSinceMs = performance.now();
+	lastPresentedSeq = seq;
+	lastPresentedW = width;
+	lastPresentedH = height;
 	const convertMs = inflightSinceMs - t0;
 	win.frames++;
 	win.tiles += n;
@@ -1454,7 +1538,7 @@ function bench(n: number): void {
 	}
 	const t2 = performance.now();
 	// the next real frame repaints everything, so the page never misses tiles the bench consumed
-	ex.vibe_display_invalidate(h);
+	invalidateDisplay();
 	post({ type: 'bench', width, height, tiles, tileMs: (t1 - t0) / n, frameMs: (t2 - t1) / n, threads });
 }
 
@@ -1875,7 +1959,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			if (x && h && !restoring) bench(msg.n);
 			break;
 		case 'invalidate':
-			if (x && h && !restoring) x.vibe_display_invalidate(h);
+			if (x && h && !restoring) invalidateDisplay();
 			frameEpoch = Math.max(frameEpoch + 1, typeof msg.epoch === 'number' ? msg.epoch : 0);
 			inflight = false;
 			break;
@@ -1987,9 +2071,12 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 	if (msg.type === 'ack') {
 		if (msg.rects && (!recycledRectsBuf || msg.rects.byteLength >= recycledRectsBuf.byteLength)) {
 			recycledRectsBuf = msg.rects;
+			recycledRectsView = new Uint16Array(msg.rects);
 		}
 		if (msg.pixels && (!recycledPixelsBuf || msg.pixels.byteLength >= recycledPixelsBuf.byteLength)) {
 			recycledPixelsBuf = msg.pixels;
+			recycledPixelsView = new Uint8Array(msg.pixels);
+			recycledPixelsU32 = (msg.pixels.byteLength & 3) === 0 ? new Uint32Array(msg.pixels) : null;
 		}
 		if (msg.epoch !== frameEpoch) {
 			return;
@@ -2003,7 +2090,7 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 			const ackNow = performance.now();
 			const holdState = pollResizeFrameHold(ackNow);
 			if (holdState === 'release') {
-				x.vibe_display_invalidate(h);
+				invalidateDisplay();
 				present(ackNow);
 				emitScreenSize();
 			} else if (holdState === 'idle') {

@@ -239,6 +239,7 @@ interface LoadedModuleRecord {
 	module: WebAssembly.Module;
 	instance: WebAssembly.Instance;
 	memory: WebAssembly.Memory;
+	memViews: MemoryViewCache;
 	usesSharedMemory: boolean;
 	entryVa: bigint;
 	vaRanges: VaRange[];
@@ -309,31 +310,50 @@ function toArrayBufferView(bytes: ArrayBuffer | Uint8Array): Uint8Array<ArrayBuf
 	return new Uint8Array(bytes);
 }
 
-function readCpu64(memory: WebAssembly.Memory, cpuPtr: number): VibeCpu64Snapshot {
-	const dv = new DataView(memory.buffer, cpuPtr, VIBE_CPU64_SIZE);
+interface MemoryViewCache {
+	buffer: ArrayBufferLike | null;
+	u8: Uint8Array | null;
+	dv: DataView | null;
+}
+
+function getMemoryViews(
+	cache: MemoryViewCache,
+	memory: WebAssembly.Memory
+): { u8: Uint8Array; dv: DataView } {
+	const buf = memory.buffer;
+	if (cache.buffer !== buf || cache.u8 === null || cache.dv === null) {
+		cache.buffer = buf;
+		cache.u8 = new Uint8Array(buf);
+		cache.dv = new DataView(buf);
+	}
+	return { u8: cache.u8, dv: cache.dv };
+}
+
+function readCpu64(memory: WebAssembly.Memory, cpuPtr: number, cache?: MemoryViewCache): VibeCpu64Snapshot {
+	const dv = cache ? getMemoryViews(cache, memory).dv : new DataView(memory.buffer);
 	return {
-		rax: dv.getBigUint64(VIBE_CPU64_OFF.rax, true),
-		rcx: dv.getBigUint64(VIBE_CPU64_OFF.rcx, true),
-		rdx: dv.getBigUint64(VIBE_CPU64_OFF.rdx, true),
-		rbx: dv.getBigUint64(VIBE_CPU64_OFF.rbx, true),
-		rsp: dv.getBigUint64(VIBE_CPU64_OFF.rsp, true),
-		rbp: dv.getBigUint64(VIBE_CPU64_OFF.rbp, true),
-		rsi: dv.getBigUint64(VIBE_CPU64_OFF.rsi, true),
-		rdi: dv.getBigUint64(VIBE_CPU64_OFF.rdi, true),
-		r8: dv.getBigUint64(VIBE_CPU64_OFF.r8, true),
-		r9: dv.getBigUint64(VIBE_CPU64_OFF.r9, true),
-		r10: dv.getBigUint64(VIBE_CPU64_OFF.r10, true),
-		r11: dv.getBigUint64(VIBE_CPU64_OFF.r11, true),
-		r12: dv.getBigUint64(VIBE_CPU64_OFF.r12, true),
-		r13: dv.getBigUint64(VIBE_CPU64_OFF.r13, true),
-		r14: dv.getBigUint64(VIBE_CPU64_OFF.r14, true),
-		r15: dv.getBigUint64(VIBE_CPU64_OFF.r15, true),
-		rip: dv.getBigUint64(VIBE_CPU64_OFF.rip, true),
-		rflags: dv.getBigUint64(VIBE_CPU64_OFF.rflags, true),
-		fsBase: dv.getBigUint64(VIBE_CPU64_OFF.fsBase, true),
-		gsBase: dv.getBigUint64(VIBE_CPU64_OFF.gsBase, true),
-		memSize: dv.getBigUint64(VIBE_CPU64_OFF.memSize, true),
-		halted: dv.getUint32(VIBE_CPU64_OFF.halted, true),
+		rax: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rax, true),
+		rcx: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rcx, true),
+		rdx: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rdx, true),
+		rbx: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rbx, true),
+		rsp: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rsp, true),
+		rbp: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rbp, true),
+		rsi: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rsi, true),
+		rdi: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rdi, true),
+		r8: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r8, true),
+		r9: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r9, true),
+		r10: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r10, true),
+		r11: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r11, true),
+		r12: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r12, true),
+		r13: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r13, true),
+		r14: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r14, true),
+		r15: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.r15, true),
+		rip: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rip, true),
+		rflags: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.rflags, true),
+		fsBase: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.fsBase, true),
+		gsBase: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.gsBase, true),
+		memSize: dv.getBigUint64(cpuPtr + VIBE_CPU64_OFF.memSize, true),
+		halted: dv.getUint32(cpuPtr + VIBE_CPU64_OFF.halted, true),
 	};
 }
 
@@ -342,53 +362,56 @@ function writeCpu64(
 	cpuPtr: number,
 	entryVa: bigint,
 	guestMemSize: number,
-	overrides?: Partial<VibeCpu64Snapshot>
+	overrides?: Partial<VibeCpu64Snapshot>,
+	cache?: MemoryViewCache
 ): void {
-	const u8 = new Uint8Array(memory.buffer, cpuPtr, VIBE_CPU64_SIZE);
-	u8.fill(0);
-	const dv = new DataView(memory.buffer, cpuPtr, VIBE_CPU64_SIZE);
+	const views = cache
+		? getMemoryViews(cache, memory)
+		: { u8: new Uint8Array(memory.buffer), dv: new DataView(memory.buffer) };
+	views.u8.fill(0, cpuPtr, cpuPtr + VIBE_CPU64_SIZE);
+	const dv = views.dv;
 	const defaultRsp = guestMemSize >= 0x1000 ? BigInt((guestMemSize - 0x100) & ~0xf) : 0n;
-	dv.setBigUint64(VIBE_CPU64_OFF.rax, overrides?.rax ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rcx, overrides?.rcx ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rdx, overrides?.rdx ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rbx, overrides?.rbx ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rsp, overrides?.rsp ?? defaultRsp, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rbp, overrides?.rbp ?? defaultRsp, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rsi, overrides?.rsi ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rdi, overrides?.rdi ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r8, overrides?.r8 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r9, overrides?.r9 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r10, overrides?.r10 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r11, overrides?.r11 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r12, overrides?.r12 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r13, overrides?.r13 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r14, overrides?.r14 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.r15, overrides?.r15 ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rip, overrides?.rip ?? entryVa, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.rflags, overrides?.rflags ?? 0x202n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.fsBase, overrides?.fsBase ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.gsBase, overrides?.gsBase ?? 0n, true);
-	dv.setBigUint64(VIBE_CPU64_OFF.memSize, overrides?.memSize ?? BigInt(guestMemSize), true);
-	dv.setUint32(VIBE_CPU64_OFF.halted, overrides?.halted ?? 0, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rax, overrides?.rax ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rcx, overrides?.rcx ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rdx, overrides?.rdx ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rbx, overrides?.rbx ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rsp, overrides?.rsp ?? defaultRsp, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rbp, overrides?.rbp ?? defaultRsp, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rsi, overrides?.rsi ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rdi, overrides?.rdi ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r8, overrides?.r8 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r9, overrides?.r9 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r10, overrides?.r10 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r11, overrides?.r11 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r12, overrides?.r12 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r13, overrides?.r13 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r14, overrides?.r14 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.r15, overrides?.r15 ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rip, overrides?.rip ?? entryVa, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.rflags, overrides?.rflags ?? 0x202n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.fsBase, overrides?.fsBase ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.gsBase, overrides?.gsBase ?? 0n, true);
+	dv.setBigUint64(cpuPtr + VIBE_CPU64_OFF.memSize, overrides?.memSize ?? BigInt(guestMemSize), true);
+	dv.setUint32(cpuPtr + VIBE_CPU64_OFF.halted, overrides?.halted ?? 0, true);
 }
 
-function readCpu32(memory: WebAssembly.Memory, cpuPtr: number): VibeCpu32Snapshot {
-	const dv = new DataView(memory.buffer, cpuPtr, VIBE_CPU32_SIZE);
+function readCpu32(memory: WebAssembly.Memory, cpuPtr: number, cache?: MemoryViewCache): VibeCpu32Snapshot {
+	const dv = cache ? getMemoryViews(cache, memory).dv : new DataView(memory.buffer);
 	return {
-		eax: dv.getUint32(VIBE_CPU32_OFF.eax, true),
-		ecx: dv.getUint32(VIBE_CPU32_OFF.ecx, true),
-		edx: dv.getUint32(VIBE_CPU32_OFF.edx, true),
-		ebx: dv.getUint32(VIBE_CPU32_OFF.ebx, true),
-		esp: dv.getUint32(VIBE_CPU32_OFF.esp, true),
-		ebp: dv.getUint32(VIBE_CPU32_OFF.ebp, true),
-		esi: dv.getUint32(VIBE_CPU32_OFF.esi, true),
-		edi: dv.getUint32(VIBE_CPU32_OFF.edi, true),
-		eip: dv.getUint32(VIBE_CPU32_OFF.eip, true),
-		eflags: dv.getUint32(VIBE_CPU32_OFF.eflags, true),
-		fsBase: dv.getUint32(VIBE_CPU32_OFF.fsBase, true),
-		gsBase: dv.getUint32(VIBE_CPU32_OFF.gsBase, true),
-		halted: dv.getUint32(VIBE_CPU32_OFF.halted, true),
-		memSize: dv.getUint32(VIBE_CPU32_OFF.memSize, true),
+		eax: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.eax, true),
+		ecx: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.ecx, true),
+		edx: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.edx, true),
+		ebx: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.ebx, true),
+		esp: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.esp, true),
+		ebp: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.ebp, true),
+		esi: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.esi, true),
+		edi: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.edi, true),
+		eip: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.eip, true),
+		eflags: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.eflags, true),
+		fsBase: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.fsBase, true),
+		gsBase: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.gsBase, true),
+		halted: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.halted, true),
+		memSize: dv.getUint32(cpuPtr + VIBE_CPU32_OFF.memSize, true),
 	};
 }
 
@@ -397,26 +420,29 @@ function writeCpu32(
 	cpuPtr: number,
 	entryVa: number,
 	guestMemSize: number,
-	overrides?: Partial<VibeCpu32Snapshot>
+	overrides?: Partial<VibeCpu32Snapshot>,
+	cache?: MemoryViewCache
 ): void {
-	const u8 = new Uint8Array(memory.buffer, cpuPtr, VIBE_CPU32_SIZE);
-	u8.fill(0);
-	const dv = new DataView(memory.buffer, cpuPtr, VIBE_CPU32_SIZE);
+	const views = cache
+		? getMemoryViews(cache, memory)
+		: { u8: new Uint8Array(memory.buffer), dv: new DataView(memory.buffer) };
+	views.u8.fill(0, cpuPtr, cpuPtr + VIBE_CPU32_SIZE);
+	const dv = views.dv;
 	const defaultEsp = guestMemSize >= 0x1000 ? (guestMemSize - 0x100) & ~0xf : 0;
-	dv.setUint32(VIBE_CPU32_OFF.eax, overrides?.eax ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.ecx, overrides?.ecx ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.edx, overrides?.edx ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.ebx, overrides?.ebx ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.esp, overrides?.esp ?? defaultEsp, true);
-	dv.setUint32(VIBE_CPU32_OFF.ebp, overrides?.ebp ?? defaultEsp, true);
-	dv.setUint32(VIBE_CPU32_OFF.esi, overrides?.esi ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.edi, overrides?.edi ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.eip, overrides?.eip ?? entryVa >>> 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.eflags, overrides?.eflags ?? 0x202, true);
-	dv.setUint32(VIBE_CPU32_OFF.fsBase, overrides?.fsBase ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.gsBase, overrides?.gsBase ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.halted, overrides?.halted ?? 0, true);
-	dv.setUint32(VIBE_CPU32_OFF.memSize, overrides?.memSize ?? guestMemSize >>> 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.eax, overrides?.eax ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.ecx, overrides?.ecx ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.edx, overrides?.edx ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.ebx, overrides?.ebx ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.esp, overrides?.esp ?? defaultEsp, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.ebp, overrides?.ebp ?? defaultEsp, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.esi, overrides?.esi ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.edi, overrides?.edi ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.eip, overrides?.eip ?? entryVa >>> 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.eflags, overrides?.eflags ?? 0x202, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.fsBase, overrides?.fsBase ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.gsBase, overrides?.gsBase ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.halted, overrides?.halted ?? 0, true);
+	dv.setUint32(cpuPtr + VIBE_CPU32_OFF.memSize, overrides?.memSize ?? guestMemSize >>> 0, true);
 }
 
 function nowMs(): number {
@@ -456,7 +482,8 @@ export class DecompiledWasmRuntime {
 
 	private pushFallback(entry: FallbackDiagnostic): void {
 		if (this.fallbackLog.length >= this.maxLogEntries) {
-			this.fallbackLog.shift();
+			const drop = Math.max(1, this.maxLogEntries >>> 2);
+			this.fallbackLog.splice(0, Math.min(drop, this.fallbackLog.length));
 		}
 		this.fallbackLog.push(entry);
 		this.onFallback?.(entry);
@@ -464,7 +491,8 @@ export class DecompiledWasmRuntime {
 
 	private pushHleCall(entry: HleCallDiagnostic): void {
 		if (this.hleCallLog.length >= this.maxLogEntries) {
-			this.hleCallLog.shift();
+			const drop = Math.max(1, this.maxLogEntries >>> 2);
+			this.hleCallLog.splice(0, Math.min(drop, this.hleCallLog.length));
 		}
 		this.hleCallLog.push(entry);
 	}
@@ -486,7 +514,8 @@ export class DecompiledWasmRuntime {
 		normalizedName: string,
 		abi: DecompiledModuleAbi,
 		wasmModule: WebAssembly.Module,
-		activeMemoryRef: { current: WebAssembly.Memory }
+		activeMemoryRef: { current: WebAssembly.Memory },
+		memViews: MemoryViewCache
 	): WebAssembly.Imports {
 		const env: Record<string, WebAssembly.ImportValue> = {};
 		const imports = WebAssembly.Module.imports(wasmModule);
@@ -505,13 +534,13 @@ export class DecompiledWasmRuntime {
 			let callerVa = 0n;
 			try {
 				if (abi === 'pe64' && cpuPtr + VIBE_CPU64_SIZE <= mem.buffer.byteLength) {
-					callerVa = new DataView(mem.buffer, cpuPtr, VIBE_CPU64_SIZE).getBigUint64(
-						VIBE_CPU64_OFF.rip,
+					callerVa = getMemoryViews(memViews, mem).dv.getBigUint64(
+						cpuPtr + VIBE_CPU64_OFF.rip,
 						true
 					);
 				} else if (abi === 'pe32' && cpuPtr + VIBE_CPU32_SIZE <= mem.buffer.byteLength) {
 					callerVa = BigInt(
-						new DataView(mem.buffer, cpuPtr, VIBE_CPU32_SIZE).getUint32(VIBE_CPU32_OFF.eip, true)
+						getMemoryViews(memViews, mem).dv.getUint32(cpuPtr + VIBE_CPU32_OFF.eip, true)
 					);
 				}
 			} catch {
@@ -541,13 +570,13 @@ export class DecompiledWasmRuntime {
 			let halted = 0;
 			try {
 				if (abi === 'pe64' && cpuPtr + VIBE_CPU64_SIZE <= mem.buffer.byteLength) {
-					halted = new DataView(mem.buffer, cpuPtr, VIBE_CPU64_SIZE).getUint32(
-						VIBE_CPU64_OFF.halted,
+					halted = getMemoryViews(memViews, mem).dv.getUint32(
+						cpuPtr + VIBE_CPU64_OFF.halted,
 						true
 					);
 				} else if (abi === 'pe32' && cpuPtr + VIBE_CPU32_SIZE <= mem.buffer.byteLength) {
-					halted = new DataView(mem.buffer, cpuPtr, VIBE_CPU32_SIZE).getUint32(
-						VIBE_CPU32_OFF.halted,
+					halted = getMemoryViews(memViews, mem).dv.getUint32(
+						cpuPtr + VIBE_CPU32_OFF.halted,
 						true
 					);
 				}
@@ -634,7 +663,7 @@ export class DecompiledWasmRuntime {
 				};
 			} else if (imp.name === 'strlen') {
 				env.strlen = (ptr: number): number => {
-					const mem = new Uint8Array(activeMemoryRef.current.buffer);
+					const mem = getMemoryViews(memViews, activeMemoryRef.current).u8;
 					let i = ptr >>> 0;
 					while (i < mem.length && mem[i] !== 0) i += 1;
 					return i - (ptr >>> 0);
@@ -651,7 +680,7 @@ export class DecompiledWasmRuntime {
 					const a = (aHi << 64n) | (aLo & mask64);
 					const b = (bHi << 64n) | (bLo & mask64);
 					const prod = (a * b) & 0xffffffffffffffffffffffffffffffffn;
-					const dv = new DataView(activeMemoryRef.current.buffer);
+					const dv = getMemoryViews(memViews, activeMemoryRef.current).dv;
 					dv.setBigUint64(retPtr >>> 0, prod & mask64, true);
 					dv.setBigUint64((retPtr >>> 0) + 8, (prod >> 64n) & mask64, true);
 				};
@@ -723,11 +752,12 @@ export class DecompiledWasmRuntime {
 		);
 
 		const activeMemoryRef: { current: WebAssembly.Memory } = { current: this.sharedMemory };
+		const memViews: MemoryViewCache = { buffer: null, u8: null, dv: null };
 		let usesSharedMemory = wantsSharedMemory;
 		let instance: WebAssembly.Instance;
 
 		try {
-			const importObj = this.buildImportObject(name, normalizedName, abi, wasmModule, activeMemoryRef);
+			const importObj = this.buildImportObject(name, normalizedName, abi, wasmModule, activeMemoryRef, memViews);
 			instance = await WebAssembly.instantiate(wasmModule, importObj);
 		} catch (err) {
 			if (!wantsSharedMemory) throw err;
@@ -735,7 +765,7 @@ export class DecompiledWasmRuntime {
 			const fallbackMem = new WebAssembly.Memory({ initial: Math.max(16, DEFAULT_INITIAL_MEMORY_PAGES) });
 			activeMemoryRef.current = fallbackMem;
 			usesSharedMemory = false;
-			const importObj = this.buildImportObject(name, normalizedName, abi, wasmModule, activeMemoryRef);
+			const importObj = this.buildImportObject(name, normalizedName, abi, wasmModule, activeMemoryRef, memViews);
 			instance = await WebAssembly.instantiate(wasmModule, importObj);
 		}
 
@@ -806,6 +836,7 @@ export class DecompiledWasmRuntime {
 			module: wasmModule,
 			instance,
 			memory,
+			memViews,
 			usesSharedMemory,
 			entryVa,
 			vaRanges,
@@ -905,7 +936,7 @@ export class DecompiledWasmRuntime {
 				options.entryVa !== undefined
 					? BigInt.asUintN(64, BigInt(options.entryVa))
 					: (rec.vibeGetEntryVa64 ? BigInt.asUintN(64, BigInt(rec.vibeGetEntryVa64())) : rec.entryVa);
-			writeCpu64(rec.memory, cpuPtr, entryVa, guestMemSize, options.cpu64);
+			writeCpu64(rec.memory, cpuPtr, entryVa, guestMemSize, options.cpu64, rec.memViews);
 			if (options.entryVa !== undefined && rec.vibeDispatch64) {
 				rec.vibeDispatch64(entryVa, cpuPtr, memPtr);
 			} else if (rec.vibeExec64) {
@@ -913,7 +944,7 @@ export class DecompiledWasmRuntime {
 			} else if (rec.vibeDispatch64) {
 				rec.vibeDispatch64(entryVa, cpuPtr, memPtr);
 			}
-			const cpu64 = readCpu64(rec.memory, cpuPtr);
+			const cpu64 = readCpu64(rec.memory, cpuPtr, rec.memViews);
 			return {
 				module: rec.name,
 				abi: rec.abi,
@@ -939,7 +970,7 @@ export class DecompiledWasmRuntime {
 					? Number(BigInt(options.entryVa) & 0xffffffffn) >>> 0
 					: (rec.vibeGetEntryVa32 ? rec.vibeGetEntryVa32() >>> 0 : Number(rec.entryVa & 0xffffffffn) >>> 0);
 			const entryVa = BigInt(entryVaNum);
-			writeCpu32(rec.memory, cpuPtr, entryVaNum, guestMemSize, options.cpu32);
+			writeCpu32(rec.memory, cpuPtr, entryVaNum, guestMemSize, options.cpu32, rec.memViews);
 			if (options.entryVa !== undefined && rec.vibeDispatch32) {
 				rec.vibeDispatch32(entryVaNum, cpuPtr, memPtr);
 			} else if (rec.vibeExec32) {
@@ -947,7 +978,7 @@ export class DecompiledWasmRuntime {
 			} else if (rec.vibeDispatch32) {
 				rec.vibeDispatch32(entryVaNum, cpuPtr, memPtr);
 			}
-			const cpu32 = readCpu32(rec.memory, cpuPtr);
+			const cpu32 = readCpu32(rec.memory, cpuPtr, rec.memViews);
 			return {
 				module: rec.name,
 				abi: rec.abi,

@@ -40,11 +40,343 @@ export interface CatalogExtentMapData {
 	extents: Uint32Array;
 }
 
+export const VEXT_IDB_NAME = 'vibeos-vext-packs-v1';
+export const VEXT_IDB_STORE = 'packs';
+export const VEXT_IDB_VERSION = 1;
+export const DEFAULT_MAX_PERSISTENT_CACHE_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAX_READ_AHEAD_IN_FLIGHT = 2;
+
+export interface VextPackCacheStats {
+	hits: number;
+	misses: number;
+	writes: number;
+	evictions: number;
+	quotaErrors: number;
+	bytes: number;
+	enabled: boolean;
+}
+
+export interface VextPackIdbCacheOptions {
+	dbName?: string;
+	maxBytes?: number;
+	idbFactory?: IDBFactory | null;
+}
+
+interface CachedPackRecord {
+	url: string;
+	data: ArrayBuffer;
+	byteLength: number;
+	lastUsed: number;
+}
+
+function getDefaultIdbFactory(): IDBFactory | null {
+	try {
+		if (typeof globalThis !== 'undefined' && 'indexedDB' in globalThis && globalThis.indexedDB) {
+			return globalThis.indexedDB;
+		}
+	} catch {
+		// Accessing indexedDB can throw in sandboxed iframes or restricted contexts.
+	}
+	return null;
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+	if (!err || typeof err !== 'object') return false;
+	const name = (err as { name?: unknown }).name;
+	if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') return true;
+	const code = (err as { code?: unknown }).code;
+	return code === 22 || code === 1014;
+}
+
+function toStandaloneArrayBuffer(data: Uint8Array): ArrayBuffer {
+	const copy = new Uint8Array(data.byteLength);
+	copy.set(data);
+	return copy.buffer;
+}
+
+function idbRequestToPromise<T>(req: IDBRequest<T>): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error ?? new Error('IndexedDB request failed.'));
+	});
+}
+
+// Persistent IndexedDB cache for decoded .vpack.br buffers with bounded LRU eviction.
+// Gracefully disables itself when IndexedDB is unavailable (Node, private mode, quota block).
+export class VextPackIdbCache {
+	private readonly dbName: string;
+	private readonly maxBytes: number;
+	private readonly factory: IDBFactory | null;
+	private dbPromise: Promise<IDBDatabase | null> | null = null;
+	private disabled = false;
+	private estimatedBytes = 0;
+	private bytesScanned = false;
+	private writeChain: Promise<void> = Promise.resolve();
+	private hits = 0;
+	private misses = 0;
+	private writes = 0;
+	private evictions = 0;
+	private quotaErrors = 0;
+
+	constructor(options: VextPackIdbCacheOptions = {}) {
+		this.dbName = options.dbName ?? VEXT_IDB_NAME;
+		this.maxBytes = Math.max(0, options.maxBytes ?? DEFAULT_MAX_PERSISTENT_CACHE_BYTES);
+		this.factory = options.idbFactory === undefined ? getDefaultIdbFactory() : options.idbFactory;
+		if (this.factory === null || this.maxBytes === 0) {
+			this.disabled = true;
+		}
+	}
+
+	isAvailable(): boolean {
+		return !this.disabled && this.factory !== null;
+	}
+
+	getStats(): VextPackCacheStats {
+		return {
+			hits: this.hits,
+			misses: this.misses,
+			writes: this.writes,
+			evictions: this.evictions,
+			quotaErrors: this.quotaErrors,
+			bytes: this.estimatedBytes,
+			enabled: this.isAvailable(),
+		};
+	}
+
+	private open(): Promise<IDBDatabase | null> {
+		if (!this.isAvailable()) return Promise.resolve(null);
+		if (this.dbPromise !== null) return this.dbPromise;
+		this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+			let req: IDBOpenDBRequest;
+			try {
+				req = this.factory!.open(this.dbName, VEXT_IDB_VERSION);
+			} catch {
+				this.disabled = true;
+				resolve(null);
+				return;
+			}
+			req.onupgradeneeded = () => {
+				try {
+					const db = req.result;
+					if (!db.objectStoreNames.contains(VEXT_IDB_STORE)) {
+						const store = db.createObjectStore(VEXT_IDB_STORE, { keyPath: 'url' });
+						store.createIndex('by_lastUsed', 'lastUsed', { unique: false });
+					}
+				} catch {
+					// Schema creation failed; onerror/onsuccess will settle.
+				}
+			};
+			req.onsuccess = () => {
+				const db = req.result;
+				db.onversionchange = () => {
+					try {
+						db.close();
+					} catch {
+						// Ignore close failures during version change.
+					}
+					this.dbPromise = null;
+				};
+				resolve(db);
+			};
+			req.onerror = () => {
+				this.disabled = true;
+				resolve(null);
+			};
+			req.onblocked = () => {
+				resolve(null);
+			};
+		});
+		return this.dbPromise;
+	}
+
+	private async ensureBytesScanned(db: IDBDatabase): Promise<void> {
+		if (this.bytesScanned) return;
+		this.bytesScanned = true;
+		try {
+			const tx = db.transaction(VEXT_IDB_STORE, 'readonly');
+			const store = tx.objectStore(VEXT_IDB_STORE);
+			let total = 0;
+			await new Promise<void>((resolve) => {
+				const req = store.openCursor();
+				req.onsuccess = () => {
+					const cursor = req.result;
+					if (!cursor) {
+						resolve();
+						return;
+					}
+					const val = cursor.value as Partial<CachedPackRecord> | undefined;
+					if (val && typeof val.byteLength === 'number') {
+						total += val.byteLength;
+					}
+					cursor.continue();
+				};
+				req.onerror = () => resolve();
+			});
+			this.estimatedBytes = total;
+		} catch {
+			// Leave estimatedBytes at 0 if cursor scan is unsupported or fails.
+		}
+	}
+
+	async get(url: string): Promise<Uint8Array | null> {
+		if (!this.isAvailable()) return null;
+		const db = await this.open();
+		if (db === null) return null;
+		try {
+			const tx = db.transaction(VEXT_IDB_STORE, 'readonly');
+			const store = tx.objectStore(VEXT_IDB_STORE);
+			const record = (await idbRequestToPromise(store.get(url))) as CachedPackRecord | undefined;
+			if (!record || !record.data) {
+				this.misses++;
+				return null;
+			}
+			this.hits++;
+			// Fire-and-forget LRU timestamp bump so cache reads stay on the fast path.
+			void this.touch(db, record);
+			return new Uint8Array(record.data);
+		} catch {
+			this.misses++;
+			return null;
+		}
+	}
+
+	private async touch(db: IDBDatabase, record: CachedPackRecord): Promise<void> {
+		try {
+			const tx = db.transaction(VEXT_IDB_STORE, 'readwrite');
+			const store = tx.objectStore(VEXT_IDB_STORE);
+			const updated: CachedPackRecord = {
+				url: record.url,
+				data: record.data,
+				byteLength: record.byteLength,
+				lastUsed: Date.now(),
+			};
+			await idbRequestToPromise(store.put(updated));
+		} catch {
+			// Best-effort LRU bump; ignore quota or transient write failures.
+		}
+	}
+
+	put(url: string, data: Uint8Array): Promise<void> {
+		if (!this.isAvailable() || data.byteLength === 0 || data.byteLength > this.maxBytes) {
+			return Promise.resolve();
+		}
+		const buf = toStandaloneArrayBuffer(data);
+		const byteLength = buf.byteLength;
+		const task = this.writeChain.then(() => this.writeInternal(url, buf, byteLength));
+		this.writeChain = task.catch(() => {});
+		return task;
+	}
+
+	private async writeInternal(url: string, data: ArrayBuffer, byteLength: number): Promise<void> {
+		const db = await this.open();
+		if (db === null) return;
+		await this.ensureBytesScanned(db);
+
+		const existingBytes = await this.readEntryByteLength(db, url);
+		const projected = this.estimatedBytes - existingBytes + byteLength;
+		if (projected > this.maxBytes) {
+			await this.evictToFit(db, this.maxBytes - byteLength, url);
+		}
+
+		const record: CachedPackRecord = {
+			url,
+			data,
+			byteLength,
+			lastUsed: Date.now(),
+		};
+
+		try {
+			const tx = db.transaction(VEXT_IDB_STORE, 'readwrite');
+			await idbRequestToPromise(tx.objectStore(VEXT_IDB_STORE).put(record));
+			this.estimatedBytes = Math.max(0, this.estimatedBytes - existingBytes) + byteLength;
+			this.writes++;
+		} catch (err) {
+			if (!isQuotaExceededError(err)) return;
+			this.quotaErrors++;
+			// Evict oldest entries down to half budget and retry once.
+			await this.evictToFit(db, Math.floor(this.maxBytes * 0.5), url);
+			try {
+				const retryTx = db.transaction(VEXT_IDB_STORE, 'readwrite');
+				await idbRequestToPromise(retryTx.objectStore(VEXT_IDB_STORE).put(record));
+				this.estimatedBytes = Math.max(0, this.estimatedBytes) + byteLength;
+				this.writes++;
+			} catch {
+				// Still over quota; silently skip persistent write and keep in-memory cache working.
+			}
+		}
+	}
+
+	private async readEntryByteLength(db: IDBDatabase, url: string): Promise<number> {
+		try {
+			const tx = db.transaction(VEXT_IDB_STORE, 'readonly');
+			const record = (await idbRequestToPromise(tx.objectStore(VEXT_IDB_STORE).get(url))) as
+				| CachedPackRecord
+				| undefined;
+			return record && typeof record.byteLength === 'number' ? record.byteLength : 0;
+		} catch {
+			return 0;
+		}
+	}
+
+	private async evictToFit(db: IDBDatabase, targetBytes: number, protectedUrl?: string): Promise<number> {
+		const goal = Math.max(0, targetBytes);
+		let removed = 0;
+		try {
+			const tx = db.transaction(VEXT_IDB_STORE, 'readwrite');
+			const store = tx.objectStore(VEXT_IDB_STORE);
+			const source: IDBObjectStore | IDBIndex = store.indexNames.contains('by_lastUsed')
+				? store.index('by_lastUsed')
+				: store;
+			await new Promise<void>((resolve) => {
+				const req = source.openCursor();
+				req.onsuccess = () => {
+					const cursor = req.result;
+					if (!cursor || this.estimatedBytes <= goal) {
+						resolve();
+						return;
+					}
+					const val = cursor.value as Partial<CachedPackRecord> | undefined;
+					if (val && val.url !== protectedUrl) {
+						const sz = typeof val.byteLength === 'number' ? val.byteLength : 0;
+						cursor.delete();
+						this.estimatedBytes = Math.max(0, this.estimatedBytes - sz);
+						this.evictions++;
+						removed++;
+					}
+					cursor.continue();
+				};
+				req.onerror = () => resolve();
+			});
+		} catch {
+			// Ignore cursor eviction errors; caller still catches QuotaExceededError.
+		}
+		return removed;
+	}
+
+	flush(): Promise<void> {
+		return this.writeChain;
+	}
+}
+
+let defaultPersistentCache: VextPackIdbCache | null = null;
+
+export function getDefaultVextPackCache(): VextPackIdbCache {
+	if (defaultPersistentCache === null) {
+		defaultPersistentCache = new VextPackIdbCache();
+	}
+	return defaultPersistentCache;
+}
+
 export interface CatalogExtentBlockDeviceOptions {
 	readOnly?: boolean;
 	packs?: ReadonlyArray<Uint8Array | null>;
 	syncPackLoader?: (packId: number, url: string) => Uint8Array | null;
+	asyncPackLoader?: (url: string) => Promise<Uint8Array>;
 	maxCachedBytes?: number;
+	persistentCache?: VextPackIdbCache | boolean;
+	maxPersistentCacheBytes?: number;
+	readAhead?: boolean | PackReadAheadOptions;
+	maxReadAheadInFlight?: number;
 }
 
 const DEFAULT_MAX_CACHED_BYTES = 128 * 1024 * 1024;
@@ -404,6 +736,13 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 	private minDirtyLba = Number.POSITIVE_INFINITY;
 	private maxDirtyLba = -1;
 	private readonly syncPackLoader: ((packId: number, url: string) => Uint8Array | null) | null;
+	private asyncPackLoader: ((url: string) => Promise<Uint8Array>) | null;
+	private readonly persistentCache: VextPackIdbCache | null;
+	private readAhead: PackReadAhead | null;
+	private readAheadEpoch = 0;
+	private readAheadInFlight = 0;
+	private readonly maxReadAheadInFlight: number;
+	private readonly readAheadQueue: number[] = [];
 
 	constructor(map: CatalogExtentMapData, options: CatalogExtentBlockDeviceOptions = {}) {
 		if (map.extents.length % EXTENT_STRIDE !== 0) {
@@ -417,7 +756,29 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		this.extents = map.extents;
 		this.extentCount = map.extents.length >>> 2;
 		this.syncPackLoader = options.syncPackLoader ?? null;
+		this.asyncPackLoader = options.asyncPackLoader ?? null;
 		this.maxCachedBytes = options.maxCachedBytes ?? DEFAULT_MAX_CACHED_BYTES;
+		this.maxReadAheadInFlight = Math.max(1, options.maxReadAheadInFlight ?? DEFAULT_MAX_READ_AHEAD_IN_FLIGHT);
+
+		if (options.persistentCache === false) {
+			this.persistentCache = null;
+		} else if (options.persistentCache && typeof options.persistentCache === 'object') {
+			this.persistentCache = options.persistentCache;
+		} else if (options.maxPersistentCacheBytes !== undefined) {
+			this.persistentCache = new VextPackIdbCache({ maxBytes: options.maxPersistentCacheBytes });
+		} else {
+			this.persistentCache = getDefaultVextPackCache();
+		}
+
+		if (options.readAhead === false) {
+			this.readAhead = null;
+		} else if (options.readAhead && typeof options.readAhead === 'object') {
+			this.readAhead = new PackReadAhead(this, options.readAhead);
+		} else if (options.readAhead === true || this.asyncPackLoader !== null) {
+			this.readAhead = new PackReadAhead(this);
+		} else {
+			this.readAhead = null;
+		}
 
 		this.packs = new Array<Uint8Array | null>(this.packUrls.length).fill(null);
 		if (options.packs) {
@@ -492,6 +853,73 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		return decoded;
 	}
 
+	setAsyncPackLoader(loader: ((url: string) => Promise<Uint8Array>) | null, readAheadOptions?: PackReadAheadOptions): void {
+		this.asyncPackLoader = loader;
+		if (loader !== null && this.readAhead === null) {
+			this.readAhead = new PackReadAhead(this, readAheadOptions);
+		}
+		if (loader === null) {
+			this.readAheadQueue.length = 0;
+		}
+	}
+
+	flushPersistentCache(): Promise<void> {
+		return this.persistentCache ? this.persistentCache.flush() : Promise.resolve();
+	}
+
+	private scheduleReadAhead(lba: number, count: number): void {
+		if (this.readAhead === null || this.asyncPackLoader === null) return;
+		const ahead = this.readAhead.note(lba, count);
+		if (this.readAhead.epoch !== this.readAheadEpoch) {
+			this.readAheadEpoch = this.readAhead.epoch;
+			this.readAheadQueue.length = 0;
+		}
+		if (ahead.length === 0) return;
+		const maxQueue = this.maxReadAheadInFlight * 4;
+		for (let i = 0; i < ahead.length; i++) {
+			if (this.readAheadQueue.length >= maxQueue) break;
+			const packId = ahead[i];
+			if (
+				packId < 0 ||
+				packId >= this.packs.length ||
+				this.packs[packId] !== null ||
+				this.failedPacks.has(packId) ||
+				this.inFlightPacks.has(packId) ||
+				this.readAheadQueue.includes(packId)
+			) {
+				continue;
+			}
+			this.readAheadQueue.push(packId);
+		}
+		this.drainReadAhead();
+	}
+
+	private drainReadAhead(): void {
+		const loader = this.asyncPackLoader;
+		if (loader === null) return;
+		while (this.readAheadInFlight < this.maxReadAheadInFlight && this.readAheadQueue.length > 0) {
+			const packId = this.readAheadQueue.shift()!;
+			if (
+				packId < 0 ||
+				packId >= this.packs.length ||
+				this.packs[packId] !== null ||
+				this.failedPacks.has(packId) ||
+				this.inFlightPacks.has(packId)
+			) {
+				continue;
+			}
+			this.readAheadInFlight++;
+			this.preloadPacks(loader, [packId])
+				.catch(() => {
+					// Background read-ahead failures are silent so demand reads can retry cleanly.
+				})
+				.finally(() => {
+					this.readAheadInFlight--;
+					this.drainReadAhead();
+				});
+		}
+	}
+
 	async preloadPacks(
 		fetcher: (url: string) => Promise<Uint8Array>,
 		packIds?: ReadonlyArray<number>
@@ -502,7 +930,11 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		for (let i = 0; i < ids.length; i++) {
 			const packId = ids[i];
 			if (packId < 0 || packId >= this.packUrls.length) continue;
-			if (this.packs[packId] !== null || this.failedPacks.has(packId) || seen.has(packId)) continue;
+			if (this.packs[packId] !== null) {
+				this.touchPack(packId);
+				continue;
+			}
+			if (this.failedPacks.has(packId) || seen.has(packId)) continue;
 			seen.add(packId);
 			const existing = this.inFlightPacks.get(packId);
 			if (existing !== undefined) {
@@ -510,12 +942,25 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 				continue;
 			}
 			const url = this.packUrls[packId];
+			const cache = this.persistentCache;
 			const task = (async () => {
 				try {
+					if (cache !== null && cache.isAvailable()) {
+						const cached = await cache.get(url);
+						if (cached !== null) {
+							if (this.packs[packId] === null) {
+								this.storePack(packId, cached);
+							}
+							return;
+						}
+					}
 					const bytes = await fetcher(url);
 					if (this.packs[packId] === null) {
 						const decoded = isBrotliUrl(url) ? brotliDecode(bytes) : bytes;
 						this.storePack(packId, decoded);
+						if (cache !== null && cache.isAvailable()) {
+							void cache.put(url, decoded).catch(() => {});
+						}
 					}
 				} catch (err) {
 					if (isPermanentFetchError(err)) {
@@ -634,6 +1079,9 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 			if (loaded !== null) {
 				pack = isBrotliUrl(url) ? brotliDecode(loaded) : loaded;
 				this.storePack(packId, pack);
+				if (this.persistentCache !== null && this.persistentCache.isAvailable()) {
+					void this.persistentCache.put(url, pack).catch(() => {});
+				}
 				return pack;
 			}
 			this.failedPacks.add(packId);
@@ -649,6 +1097,9 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		if (lba < 0 || lba >= this.totalSectors) {
 			dest.fill(0, destOffset, destOffset + totalBytes);
 			return true;
+		}
+		if (this.readAhead !== null && this.asyncPackLoader !== null) {
+			this.scheduleReadAhead(lba, count);
 		}
 
 		// Hot path: single-sector read.

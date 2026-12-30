@@ -54,6 +54,17 @@ pub struct Host {
 	machine: Option<Machine>,
 	display: Display,
 	fb: Vec<u32>,
+	fb_mode: u8,
+	fb_svga_layout: [u32; 6],
+	fb_vga_mode: u8,
+	fb_vga_w: u32,
+	fb_vga_h: u32,
+	fb_vga_is_text: bool,
+	display_dirty_invalidated: bool,
+	display_mode: u8,
+	display_svga_layout: [u32; 6],
+	display_vga_mode: u8,
+	display_vga_is_text: bool,
 	width: u32,
 	height: u32,
 	error: String,
@@ -84,6 +95,8 @@ fn install_panic_hook() {
 	ONCE.call_once(|| {
 		std::panic::set_hook(Box::new(|info| {
 			let msg = info.to_string();
+			#[cfg(test)]
+			eprintln!("{msg}");
 			PANIC.with(|p| *p.borrow_mut() = msg);
 		}));
 	});
@@ -124,6 +137,17 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		machine: None,
 		display: Display::new(),
 		fb: Vec::new(),
+		fb_mode: 0,
+		fb_svga_layout: [0; 6],
+		fb_vga_mode: 0,
+		fb_vga_w: 0,
+		fb_vga_h: 0,
+		fb_vga_is_text: false,
+		display_dirty_invalidated: true,
+		display_mode: 0,
+		display_svga_layout: [0; 6],
+		display_vga_mode: 0,
+		display_vga_is_text: false,
 		width: 0,
 		height: 0,
 		error: String::new(),
@@ -413,6 +437,17 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 				hw.vga.prepare(&hw.ram, 0.0)
 			};
 			h.fb.clear();
+			h.fb_mode = 0;
+			h.fb_svga_layout = [0; 6];
+			h.fb_vga_mode = 0;
+			h.fb_vga_w = 0;
+			h.fb_vga_h = 0;
+			h.fb_vga_is_text = false;
+			h.display_dirty_invalidated = true;
+			h.display_mode = 0;
+			h.display_svga_layout = [0; 6];
+			h.display_vga_mode = 0;
+			h.display_vga_is_text = false;
 			h.width = w;
 			h.height = hh;
 			if h.host_dom_cursor_active && w > 0 && hh > 0 {
@@ -503,9 +538,14 @@ pub unsafe extern "C" fn vibe_save_snapshot(h: *mut Host, out_len_ptr: *mut u32)
 pub unsafe extern "C" fn vibe_run_ms(h: *mut Host, max_insns: u32, budget_ms: f64) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_mut() else { return 0 };
+	if max_insns == 0 {
+		return 0;
+	}
 	let clamped_ms = if budget_ms.is_finite() { budget_ms.clamp(0.0, 60_000.0) } else { 0.0 };
-	let deadline = Instant::now() + std::time::Duration::from_secs_f64(clamped_ms / 1000.0);
-	m.run_frame(max_insns as u64, deadline).instructions as u32
+	if clamped_ms == 0.0 {
+		return 0;
+	}
+	m.run_frame_for(max_insns as u64, std::time::Duration::from_secs_f64(clamped_ms / 1000.0)) as u32
 }
 
 /// vibe_run_ms with a 12 ms budget, about three quarters of a 60 Hz frame.
@@ -544,9 +584,56 @@ pub unsafe extern "C" fn vibe_total_instructions(h: *mut Host) -> f64 {
 pub unsafe extern "C" fn vibe_get_framebuffer(h: *mut Host) -> *const u8 {
 	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null() };
 	let Some(m) = h.machine.as_mut() else { return std::ptr::null() };
+	if !h.fb.is_empty() {
+		let hw = &mut m.board.hw;
+		if !hw.vga.is_s3_mmio_enabled() {
+			if hw.svga.is_active_for_render() {
+				if h.fb_mode == 2
+					&& !hw.svga.dirty
+					&& !(hw.vga.dac_dirty && hw.svga.active_bpp() == 8)
+				{
+					let layout = hw.svga.layout_key();
+					if layout == h.fb_svga_layout
+						&& h.fb.len() == (layout[0] as usize).saturating_mul(layout[1] as usize)
+					{
+						hw.svga.tick_mode_switch_hold();
+						m.board.win32k.begin_gpu_frame();
+						return h.fb.as_ptr() as *const u8;
+					}
+				}
+			} else if h.fb_mode == 1
+				&& !h.fb_vga_is_text
+				&& !hw.vga.is_text_mode()
+				&& !hw.vga.dirty
+				&& !hw.vga.full_dirty
+				&& !hw.vga.dac_dirty
+				&& hw.vga.mode == h.fb_vga_mode
+				&& hw.vga.width == h.fb_vga_w
+				&& hw.vga.height == h.fb_vga_h
+				&& h.fb.len() == (h.fb_vga_w as usize).saturating_mul(h.fb_vga_h as usize)
+				&& !hw.vga.prepare_if_dirty(&hw.ram, 0.0)
+			{
+				m.board.win32k.begin_gpu_frame();
+				return h.fb.as_ptr() as *const u8;
+			}
+		}
+	}
 	let (w, hh) = m.render(&mut h.fb);
 	h.width = w;
 	h.height = hh;
+	let hw = &m.board.hw;
+	if hw.vga.is_s3_mmio_enabled() {
+		h.fb_mode = 3;
+	} else if hw.svga.is_active_for_render() {
+		h.fb_mode = 2;
+		h.fb_svga_layout = hw.svga.layout_key();
+	} else {
+		h.fb_mode = 1;
+		h.fb_vga_mode = hw.vga.mode;
+		h.fb_vga_w = w;
+		h.fb_vga_h = hh;
+		h.fb_vga_is_text = hw.vga.is_text_mode();
+	}
 	h.fb.as_ptr() as *const u8
 }
 
@@ -581,13 +668,60 @@ pub unsafe extern "C" fn vibe_display_header(h: *mut Host) -> u32 {
 /// `h` from vibe_create_machine.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_display_present(h: *mut Host) -> u32 {
+	use std::sync::atomic::Ordering;
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_mut() else { return 0 };
+	if !h.display_dirty_invalidated {
+		let hdr = h.display.header();
+		if hdr.tile_count == 0
+			&& hdr.width > 0
+			&& hdr.height > 0
+			&& hdr.seq.load(Ordering::Relaxed) == hdr.consumed.load(Ordering::Acquire)
+		{
+			let hw = &mut m.board.hw;
+			if !hw.vga.is_s3_mmio_enabled() {
+				if hw.svga.is_enabled() {
+					if h.display_mode == 2
+						&& !hw.svga.display_dirty
+						&& !(hw.vga.dac_dirty && hw.svga.active_bpp() == 8)
+						&& hw.svga.layout_key() == h.display_svga_layout
+					{
+						return 0;
+					}
+				} else if !hw.svga.is_active_for_render()
+					&& h.display_mode == 1
+					&& !h.display_vga_is_text
+					&& !hw.vga.is_text_mode()
+					&& !hw.vga.dirty
+					&& !hw.vga.full_dirty
+					&& !hw.vga.dac_dirty
+					&& hw.vga.mode == h.display_vga_mode
+					&& hw.vga.width == hdr.width
+					&& hw.vga.height == hdr.height
+					&& !hw.vga.prepare_if_dirty(&hw.ram, 0.0)
+				{
+					return 0;
+				}
+			}
+		}
+	}
 	let count = h.display.present(m) as u32;
 	let hdr = h.display.header();
 	if hdr.width > 0 && hdr.height > 0 {
 		h.width = hdr.width;
 		h.height = hdr.height;
+	}
+	h.display_dirty_invalidated = false;
+	let hw = &m.board.hw;
+	if hw.vga.is_s3_mmio_enabled() {
+		h.display_mode = 3;
+	} else if hw.svga.is_active_for_render() {
+		h.display_mode = 2;
+		h.display_svga_layout = hw.svga.layout_key();
+	} else {
+		h.display_mode = 1;
+		h.display_vga_mode = hw.vga.mode;
+		h.display_vga_is_text = hw.vga.is_text_mode();
 	}
 	count
 }
@@ -624,6 +758,7 @@ pub unsafe extern "C" fn vibe_display_convert_tile(h: *mut Host, tx: u32, ty: u3
 pub unsafe extern "C" fn vibe_display_invalidate(h: *mut Host) {
 	if let Some(h) = unsafe { host(h) } {
 		h.display.invalidate();
+		h.display_dirty_invalidated = true;
 	}
 }
 
@@ -1299,11 +1434,6 @@ pub unsafe extern "C" fn vibe_is_display_resize_active(h: *mut Host) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_take_host_launch(h: *mut Host, out_ptr: *mut u8, max_len: u32) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
-	if let Some(m) = h.machine.as_mut() {
-		for id in m.take_host_launches() {
-			h.host_launches.push_back(id);
-		}
-	}
 	let Some(app_id) = h.host_launches.pop_front() else {
 		return 0;
 	};
@@ -1329,8 +1459,10 @@ pub unsafe extern "C" fn vibe_take_host_launch(h: *mut Host, out_ptr: *mut u8, m
 pub unsafe extern "C" fn vibe_take_hwnd_sync(h: *mut Host, out_ptr: *mut u8, max_len: u32) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	if let Some(m) = h.machine.as_mut() {
-		for ev in m.board.hw.take_hwnd_syncs() {
-			h.hwnd_syncs.push_back(ev);
+		if m.board.hw.has_pending_hwnd_sync() {
+			for ev in m.board.hw.take_hwnd_syncs() {
+				h.hwnd_syncs.push_back(ev);
+			}
 		}
 	}
 	if out_ptr.is_null() || max_len < 16 {
@@ -1374,10 +1506,12 @@ pub unsafe extern "C" fn vibe_send_wheel(h: *mut Host, notches: i32, _buttons: u
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_text_screen(h: *mut Host) -> *const u8 {
 	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null() };
-	h.text = match h.machine.as_ref() {
-		Some(m) if m.board.hw.vga.is_text_mode() && !m.board.hw.svga.is_enabled() => m.text_screen(),
-		_ => String::new(),
-	};
+	match h.machine.as_ref() {
+		Some(m) if m.board.hw.vga.is_text_mode() && !m.board.hw.svga.is_enabled() => {
+			h.text = m.text_screen();
+		}
+		_ => h.text.clear(),
+	}
 	h.text.as_ptr()
 }
 
@@ -1850,10 +1984,10 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.ram_base = m.board.hw.ram.as_ptr() as u32;
 	h.jit.state.ram_len = m.board.hw.ram.len() as u32;
 	h.jit.state.cr3 = cr3;
-	h.jit.state.cs_base = m.cpu.seg[1].base as u32;
-	h.jit.state.ds_base = m.cpu.seg[3].base as u32;
-	h.jit.state.ss_base = m.cpu.seg[2].base as u32;
-	h.jit.state.es_base = m.cpu.seg[0].base as u32;
+	h.jit.state.cs_base = 0;
+	h.jit.state.ds_base = 0;
+	h.jit.state.ss_base = 0;
+	h.jit.state.es_base = 0;
 	h.jit.state.fs_base = m.cpu.seg[4].base as u32;
 	let mut flags = jit_emit::MODE_ELIGIBLE;
 	if is32 {
@@ -2046,7 +2180,7 @@ mod tests {
 			},
 			"memory": { "ramSize": ram_bytes, "a20Enabled": true },
 			"vga": {},
-			"svga": { "enable": 0x41u32, "xres": 800u32, "yres": 600u32, "virtWidth": 800u32, "bpp": 32u32 },
+			"svga": { "enableFlags": 0x41u32, "xres": 800u32, "yres": 600u32, "virtWidth": 800u32, "bpp": 32u32 },
 			"pci": { "configAddress": 0, "devices": [] },
 			"bios": {},
 		});
@@ -2317,6 +2451,52 @@ mod tests {
 		assert_eq!(u16::from_le_bytes([buf[14], buf[15]]), ev.client_h);
 
 		assert_eq!(unsafe { vibe_take_hwnd_sync(h, buf.as_mut_ptr(), 16) }, 0);
+		unsafe { vibe_destroy_machine(h) };
+	}
+
+	#[test]
+	fn clean_idle_fb_present_and_zero_budget_run_fast_path() {
+		use std::sync::atomic::Ordering;
+		let vds = build_test_vds(2 * 1024 * 1024, 0, 0, false, false, false);
+		let h = unsafe { make_restored_host(&vds) };
+
+		// Zero budget / zero insns returns 0 immediately.
+		assert_eq!(unsafe { vibe_run_ms(h, 0, 12.0) }, 0);
+		assert_eq!(unsafe { vibe_run_ms(h, 1000, 0.0) }, 0);
+
+		// First framebuffer render populates cache; second clean render hits fast path.
+		let p1 = unsafe { vibe_get_framebuffer(h) };
+		assert!(!p1.is_null());
+		assert_eq!(unsafe { vibe_get_screen_width(h) }, 800);
+		assert_eq!(unsafe { vibe_get_screen_height(h) }, 600);
+		let host_ref = unsafe { &mut *h };
+		assert_eq!(host_ref.fb_mode, 2);
+		assert!(!host_ref.machine.as_ref().unwrap().board.hw.svga.dirty);
+		let p2 = unsafe { vibe_get_framebuffer(h) };
+		assert_eq!(p1, p2);
+
+		// First present publishes restored tiles; acknowledge them, then second clean present
+		// skips bumping seq and returns 0.
+		let n1 = unsafe { vibe_display_present(h) };
+		assert!(n1 > 0);
+		{
+			let hdr = host_ref.display.header();
+			hdr.consumed.store(hdr.seq.load(Ordering::Relaxed), Ordering::Release);
+		}
+		assert_eq!(unsafe { vibe_display_present(h) }, 0);
+		let seq_after_idle1 = {
+			let hdr = host_ref.display.header();
+			let s = hdr.seq.load(Ordering::Relaxed);
+			hdr.consumed.store(s, Ordering::Release);
+			s
+		};
+		assert_eq!(unsafe { vibe_display_present(h) }, 0);
+		assert_eq!(host_ref.display.header().seq.load(Ordering::Relaxed), seq_after_idle1);
+
+		// vibe_display_invalidate forces the next present to run again.
+		unsafe { vibe_display_invalidate(h) };
+		assert!(unsafe { &*h }.display_dirty_invalidated);
+
 		unsafe { vibe_destroy_machine(h) };
 	}
 }

@@ -5105,15 +5105,31 @@ impl Machine {
 	/// returns as soon as the guest halts with nothing pending instead of sleeping. This is the
 	/// slice a browser frame runs (vibe-wasm), where the host cannot block.
 	pub fn run_frame(&mut self, max: u64, deadline: Instant) -> RunStats {
-		const CLOCK_CHECK_BATCH: u64 = 65_536;
 		let t0 = Instant::now();
+		let instr = self.run_frame_inner(max, t0, deadline);
+		let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
+		RunStats { instructions: instr, halted: all_halted, elapsed: t0.elapsed() }
+	}
+
+	/// Same loop as `run_frame`, taking a relative duration so callers avoid a second
+	/// `Instant::now()` / `elapsed()` pair across the WASM/JS clock boundary.
+	pub fn run_frame_for(&mut self, max: u64, budget: Duration) -> u64 {
+		if max == 0 || budget.is_zero() {
+			return 0;
+		}
+		let t0 = Instant::now();
+		let deadline = t0 + budget;
+		self.run_frame_inner(max, t0, deadline)
+	}
+
+	fn run_frame_inner(&mut self, max: u64, t0: Instant, deadline: Instant) -> u64 {
+		const CLOCK_CHECK_BATCH: u64 = 65_536;
 		let mut instr = 0;
 		let mut since_clock = 0u64;
 		let mut warp_rounds = 0u8;
 		self.advance_time(t0);
 		if t0 >= deadline {
-			let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
-			return RunStats { instructions: 0, halted: all_halted, elapsed: t0.elapsed() };
+			return 0;
 		}
 		while instr < max {
 			if since_clock >= CLOCK_CHECK_BATCH {
@@ -5125,13 +5141,20 @@ impl Machine {
 				}
 			}
 			if self.all_cpus_halted() {
+				// On wasm32, return immediately to the JS event loop on HLT with no pending IRQ
+				// so idle desktops do not burn CPU on synthetic timer wakeups. Keep the accelerated
+				// warp loop while a display resize is active so 18.2 Hz PIT guests finish quickly.
+				let resize_active = self.board.display_resize.is_active() || self.board.win30_display_resize.is_active();
+				#[cfg(target_arch = "wasm32")]
+				if !resize_active {
+					break;
+				}
 				// Warp short HLT timer waits (up to 20 ms, 8 rounds/frame; widened to 100 ms,
 				// 48 rounds/frame while a display resize is active so 18.2 Hz PIT guests do not
 				// stall waiting for real-time ticks between resize steps) when not blocked in
 				// BIOS ROM INT 16h keyboard wait. Loop without calling Instant::now() on every
 				// warp round to limit WASM to JS clock crossings.
 				let in_bios_kbd_wait = !self.cpu.sys.protected() && self.cpu.seg[CS].selector == 0xF000;
-				let resize_active = self.board.display_resize.is_active() || self.board.win30_display_resize.is_active();
 				let max_warp_rounds = if resize_active { 48 } else { 8 };
 				let max_warp_ns = if resize_active { 100_000_000.0 } else { 20_000_000.0 };
 				let mut woke = false;
@@ -5176,8 +5199,7 @@ impl Machine {
 		if since_clock > 0 {
 			self.advance_time(Instant::now());
 		}
-		let all_halted = self.cpu.sys.halted && self.ap_cpus.iter().all(|ap| ap.sys.halted);
-		RunStats { instructions: instr, halted: all_halted, elapsed: t0.elapsed() }
+		instr
 	}
 
 	/// Runs a fixed number of instructions on virtual time (one PIT clock per 1000 guest
@@ -5250,7 +5272,11 @@ impl Machine {
 			}
 			return hw.svga.render(out);
 		}
-		let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+		let ms = if !hw.vga.is_text_mode() && !hw.vga.dirty && !hw.vga.full_dirty && !hw.vga.dac_dirty {
+			0.0
+		} else {
+			self.start.elapsed().as_secs_f64() * 1000.0
+		};
 		hw.vga.render(&hw.ram, ms, out)
 	}
 

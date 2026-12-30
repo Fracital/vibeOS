@@ -621,8 +621,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(element.classList.contains('vo-win32-toolwindow') || element.classList.contains('vo-transient-dialog')){
 				applyToolWindowButtons();
 			}
-			schedulePanelOcclusion();
-			nativeShellChanged();
+			// Defer panel occlusion and native shell notifications until interactive drag/resize ends
+			// so dragging windows over live VMs only mutates the dragged frame's geometry per RAF.
+			if(!isWindowInteractivelyMovingOrResizing(element)){
+				schedulePanelOcclusion();
+				nativeShellChanged();
+			}
 			emitStateChange();
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});

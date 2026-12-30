@@ -2539,6 +2539,7 @@ impl NativeExeInterceptor {
 /// Supported Windows editions booted by `NativeWindowsSession`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WindowsEdition {
+    Win101,
     Win31,
     Win95,
     Win98,
@@ -2558,6 +2559,7 @@ impl WindowsEdition {
     /// Human-readable edition label.
     pub fn display_name(&self) -> &'static str {
         match self {
+            Self::Win101 => "Windows 1.01",
             Self::Win31 => "Windows 3.1",
             Self::Win95 => "Windows 95",
             Self::Win98 => "Windows 98",
@@ -2577,6 +2579,7 @@ impl WindowsEdition {
     /// Major, minor, and build version numbers.
     pub fn version_tuple(&self) -> (u32, u32, u32) {
         match self {
+            Self::Win101 => (1, 0, 1),
             Self::Win31 => (3, 10, 103),
             Self::Win95 => (4, 0, 950),
             Self::Win98 => (4, 10, 2222),
@@ -2604,7 +2607,7 @@ impl WindowsEdition {
     /// Numeric edition identifier used by `crate::recomp::app_launcher::RecompAppInstance`.
     pub const fn recomp_edition_id(&self) -> u32 {
         match self {
-            Self::Win31 => 0,
+            Self::Win101 | Self::Win31 => 0,
             Self::Win95 => 1,
             Self::Win98 => 2,
             Self::WinMe => 3,
@@ -2622,7 +2625,7 @@ impl WindowsEdition {
     /// Ordered boot process list for this edition.
     pub fn boot_sequence(&self) -> &'static [&'static str] {
         match self {
-            Self::Win31 => &["progman.exe", "winfile.exe"],
+            Self::Win101 | Self::Win31 => &["progman.exe", "winfile.exe"],
             Self::Win95 | Self::Win98 | Self::WinMe => &["explorer.exe"],
             Self::WinNt4 | Self::Win2000 | Self::WinXp => &[
                 "smss.exe",
@@ -3506,6 +3509,7 @@ mod tests {
     #[test]
     fn every_windows_edition_boots_cleanly_with_zero_fallbacks() {
         let editions = [
+            WindowsEdition::Win101,
             WindowsEdition::Win31,
             WindowsEdition::Win95,
             WindowsEdition::Win98,

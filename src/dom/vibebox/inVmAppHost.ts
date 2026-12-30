@@ -38,6 +38,7 @@ export interface InVmAppHost {
 	syncGuestWindows(windows: readonly GuestWindowInfo[]): void;
 	reconcileAliveHwnds(aliveHwnds: ReadonlySet<number>): void;
 	applyOcclusionForGuestWindows(guestWindows: readonly GuestWindowInfo[]): void;
+	setHostFocused(focused: boolean): void;
 	closeAll(): void;
 	dispose(): void;
 }
@@ -175,6 +176,7 @@ export function createInVmAppHost(
 	parentApi: DesktopAPI,
 	screenEl: HTMLElement,
 	presetKey: string,
+	onHostFocusRequest?: () => void,
 ): InVmAppHost {
 	ensureOverlayStyles();
 
@@ -197,6 +199,8 @@ export function createInVmAppHost(
 	let nextWindowSeq = 1;
 	let topZ = 20;
 	let activeKey = '';
+	let hostFocused = true;
+	let lastFocusedWinId: string | null = null;
 	let disposed = false;
 
 	type PaintedFramebufferRect = {
@@ -382,6 +386,9 @@ export function createInVmAppHost(
 			}
 			root.remove();
 			windows.delete(winId);
+			if (lastFocusedWinId === winId) {
+				lastFocusedWinId = null;
+			}
 			if (appKeyToWindowId.get(key) === winId) {
 				appKeyToWindowId.delete(key);
 			}
@@ -465,15 +472,16 @@ export function createInVmAppHost(
 				contentEl.style.display = '';
 				applyBounds();
 			}
+			lastFocusedWinId = winId;
 			for (const rec of windows.values()) {
 				const isTarget = rec.id === winId;
-				rec.root.dataset.active = isTarget ? 'true' : 'false';
+				rec.root.dataset.active = isTarget && hostFocused ? 'true' : 'false';
 				if (isTarget) {
 					topZ += 1;
 					rec.root.style.zIndex = String(topZ);
 				}
 			}
-			focused = true;
+			focused = hostFocused;
 			if (focusSurface) {
 				if (!focusAppSurface()) {
 					root.focus({ preventScroll: true });
@@ -552,6 +560,9 @@ export function createInVmAppHost(
 					}
 				};
 				const onUp = (): void => {
+					if (rafId !== null) {
+						flushMove();
+					}
 					cleanup();
 				};
 				root.dataset.interacting = 'true';
@@ -566,6 +577,10 @@ export function createInVmAppHost(
 
 		root.addEventListener('pointerdown', (ev) => {
 			const insideContent = contentEl.contains(ev.target as Node | null);
+			// Raise the owning VM window when interacting with an overlay inside a background VM,
+			// because stopGuestEventBleed stops pointerdown propagation before desktop.ts sees it.
+			hostFocused = true;
+			onHostFocusRequest?.();
 			// Do not steal focus onto wrapper root when clicking inside contentEl (preserves app canvas/input focus).
 			focusWindow(!insideContent);
 		});
@@ -960,6 +975,24 @@ export function createInVmAppHost(
 				}
 				const clip = computeOcclusionClipPath(target, occluders);
 				rec.root.style.clipPath = clip === 'none' ? '' : clip;
+			}
+		},
+		setHostFocused(nextFocused: boolean) {
+			if (disposed || hostFocused === nextFocused) return;
+			hostFocused = nextFocused;
+			if (!nextFocused) {
+				for (const rec of windows.values()) {
+					rec.root.dataset.active = 'false';
+				}
+				return;
+			}
+			const restoreId =
+				(lastFocusedWinId && windows.has(lastFocusedWinId) ? lastFocusedWinId : null) ??
+				([...windows.keys()].at(-1) ?? null);
+			if (restoreId) {
+				for (const rec of windows.values()) {
+					rec.root.dataset.active = rec.id === restoreId ? 'true' : 'false';
+				}
 			}
 		},
 		closeAll() {

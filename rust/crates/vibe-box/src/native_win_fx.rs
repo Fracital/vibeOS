@@ -53,7 +53,10 @@ impl AltTabItem {
 #[inline]
 fn to_snap_edition(edition: WindowsEdition) -> SnapEdition {
     match edition {
-        WindowsEdition::Win31 | WindowsEdition::Win95 | WindowsEdition::WinNt4 => SnapEdition::Win95,
+        WindowsEdition::Win101
+        | WindowsEdition::Win31
+        | WindowsEdition::Win95
+        | WindowsEdition::WinNt4 => SnapEdition::Win95,
         WindowsEdition::Win98 | WindowsEdition::WinMe => SnapEdition::Win98,
         WindowsEdition::Win2000 => SnapEdition::Win2000,
         WindowsEdition::WinXp => SnapEdition::WinXp,
@@ -69,7 +72,10 @@ fn to_snap_edition(edition: WindowsEdition) -> SnapEdition {
 #[inline]
 fn to_flyout_edition(edition: WindowsEdition) -> FlyoutEdition {
     match edition {
-        WindowsEdition::Win31 | WindowsEdition::Win95 | WindowsEdition::WinNt4 => FlyoutEdition::Win95,
+        WindowsEdition::Win101
+        | WindowsEdition::Win31
+        | WindowsEdition::Win95
+        | WindowsEdition::WinNt4 => FlyoutEdition::Win95,
         WindowsEdition::Win98 => FlyoutEdition::Win98,
         WindowsEdition::WinMe => FlyoutEdition::WinMe,
         WindowsEdition::Win2000 => FlyoutEdition::Win2000,
@@ -87,7 +93,8 @@ fn to_flyout_edition(edition: WindowsEdition) -> FlyoutEdition {
 #[inline]
 fn to_overlay_edition(edition: WindowsEdition) -> OverlayEdition {
     match edition {
-        WindowsEdition::Win31
+        WindowsEdition::Win101
+        | WindowsEdition::Win31
         | WindowsEdition::Win95
         | WindowsEdition::Win98
         | WindowsEdition::WinMe

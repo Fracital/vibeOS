@@ -1801,6 +1801,9 @@ export class VibeDosSession implements VmSession {
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
 	private lastMouseButtons = 0;
+	private pendingMouseMove: { x: number; y: number; buttons: number } | null = null;
+	private pendingMouseHandle = 0;
+	private pendingMouseTimerKind: 'raf' | 'timeout' | null = null;
 	private hostPid: number | null = null;
 	private cpuUserMicros = 0;
 	private cpuSystemMicros = 0;
@@ -2647,6 +2650,7 @@ export class VibeDosSession implements VmSession {
 		this.micCapture.stop();
 		this.audioPlayer.clearQueue();
 		this.uninstallParentKeyboardBridge();
+		this.cancelPendingMouseMove();
 		this.lastMouseX = null;
 		this.lastMouseY = null;
 		this.lastMouseButtons = 0;
@@ -3225,6 +3229,7 @@ export class VibeDosSession implements VmSession {
 		this.guestMicDemanded = false;
 		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
+		this.cancelPendingMouseMove();
 		this.lastMouseX = null;
 		this.lastMouseY = null;
 		this.lastMouseButtons = 0;
@@ -3269,6 +3274,7 @@ export class VibeDosSession implements VmSession {
 
 	async sendCtrlAltDel(): Promise<void> {
 		if (!this.port || this.destroyed) return;
+		this.flushPendingMouseMove();
 		this.releaseParentModifiers();
 		// Send real PS/2 Set 1 Ctrl+Alt+Del (with 0xE0 extended Delete) spaced across make/hold/break
 		// so Windows NT/2000/XP/7+ registers the Secure Attention Sequence (SAS) and releases modifiers cleanly.
@@ -3295,33 +3301,114 @@ export class VibeDosSession implements VmSession {
 
 	async sendScancodes(codes: number[]): Promise<void> {
 		if (!this.port || codes.length === 0) return;
+		this.flushPendingMouseMove();
 		this.postToRunner({ type: 'send-scancodes', codes });
 	}
 
 	async sendText(text: string): Promise<void> {
 		if (!this.port || !text) return;
+		this.flushPendingMouseMove();
 		this.postToRunner({ type: 'send-text', text });
+	}
+
+	private cancelPendingMouseMove(): void {
+		if (this.pendingMouseHandle !== 0) {
+			if (
+				this.pendingMouseTimerKind === 'raf' &&
+				typeof window !== 'undefined' &&
+				typeof window.cancelAnimationFrame === 'function'
+			) {
+				window.cancelAnimationFrame(this.pendingMouseHandle);
+			} else if (this.pendingMouseTimerKind === 'timeout') {
+				clearTimeout(this.pendingMouseHandle);
+			}
+			this.pendingMouseHandle = 0;
+			this.pendingMouseTimerKind = null;
+		}
+		this.pendingMouseMove = null;
+	}
+
+	private flushPendingMouseMove(): void {
+		if (this.pendingMouseHandle !== 0) {
+			if (
+				this.pendingMouseTimerKind === 'raf' &&
+				typeof window !== 'undefined' &&
+				typeof window.cancelAnimationFrame === 'function'
+			) {
+				window.cancelAnimationFrame(this.pendingMouseHandle);
+			} else if (this.pendingMouseTimerKind === 'timeout') {
+				clearTimeout(this.pendingMouseHandle);
+			}
+			this.pendingMouseHandle = 0;
+			this.pendingMouseTimerKind = null;
+		}
+		const pending = this.pendingMouseMove;
+		this.pendingMouseMove = null;
+		if (!pending || !this.port || this.destroyed) return;
+		const changed =
+			this.lastMouseX === null ||
+			this.lastMouseY === null ||
+			pending.x !== this.lastMouseX ||
+			pending.y !== this.lastMouseY ||
+			pending.buttons !== this.lastMouseButtons;
+		if (!changed) return;
+		this.postToRunner({
+			type: 'send-mouse',
+			x: pending.x,
+			y: pending.y,
+			buttons: pending.buttons,
+		});
+		this.lastMouseX = pending.x;
+		this.lastMouseY = pending.y;
+		this.lastMouseButtons = pending.buttons;
 	}
 
 	sendMouse(x: number, y: number, buttons: number): void {
 		if (!this.port) return;
 		const btn = buttons & 0x07;
-		const moved =
-			this.lastMouseX === null ||
-			this.lastMouseY === null ||
-			x !== this.lastMouseX ||
-			y !== this.lastMouseY;
 		const btnChanged = btn !== this.lastMouseButtons;
-		if (moved && btnChanged) {
-			// Move the guest cursor to (x, y) before asserting or releasing buttons so a direct click never drags.
-			this.postToRunner({ type: 'send-mouse', x, y, buttons: this.lastMouseButtons });
-			this.postToRunner({ type: 'send-mouse', x, y, buttons: btn });
-		} else {
-			this.postToRunner({ type: 'send-mouse', x, y, buttons: btn });
+		if (btnChanged) {
+			// Drop any stale queued move so button-down/up edges apply immediately at (x, y).
+			this.cancelPendingMouseMove();
+			const moved =
+				this.lastMouseX === null ||
+				this.lastMouseY === null ||
+				x !== this.lastMouseX ||
+				y !== this.lastMouseY;
+			if (moved) {
+				// Move the guest cursor to (x, y) before asserting or releasing buttons so a direct click never drags.
+				this.postToRunner({ type: 'send-mouse', x, y, buttons: this.lastMouseButtons });
+				this.postToRunner({ type: 'send-mouse', x, y, buttons: btn });
+			} else {
+				this.postToRunner({ type: 'send-mouse', x, y, buttons: btn });
+			}
+			this.lastMouseX = x;
+			this.lastMouseY = y;
+			this.lastMouseButtons = btn;
+			return;
 		}
-		this.lastMouseX = x;
-		this.lastMouseY = y;
-		this.lastMouseButtons = btn;
+		const refX = this.pendingMouseMove ? this.pendingMouseMove.x : this.lastMouseX;
+		const refY = this.pendingMouseMove ? this.pendingMouseMove.y : this.lastMouseY;
+		if (refX === x && refY === y) return;
+		// Coalesce high-frequency move-only events to max 1 per animation frame.
+		this.pendingMouseMove = { x, y, buttons: btn };
+		if (this.pendingMouseHandle === 0) {
+			if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+				this.pendingMouseTimerKind = 'raf';
+				this.pendingMouseHandle = window.requestAnimationFrame(() => {
+					this.pendingMouseHandle = 0;
+					this.pendingMouseTimerKind = null;
+					this.flushPendingMouseMove();
+				});
+			} else {
+				this.pendingMouseTimerKind = 'timeout';
+				this.pendingMouseHandle = setTimeout(() => {
+					this.pendingMouseHandle = 0;
+					this.pendingMouseTimerKind = null;
+					this.flushPendingMouseMove();
+				}, 16) as unknown as number;
+			}
+		}
 	}
 
 	private isIframeFocusedInActiveWindow(): boolean {
@@ -3646,9 +3733,9 @@ export class VibeDosSession implements VmSession {
 				}
 				cleanHeaders[k] = v;
 			}
-			const bodyPayload =
+			const bodyPayload: BodyInit | undefined =
 				msg.body && msg.body.byteLength > 0 && msg.method !== 'GET' && msg.method !== 'HEAD'
-					? msg.body.slice()
+					? (toTransferableUint8Array(msg.body) as unknown as BodyInit)
 					: undefined;
 			let resp: Response;
 			if (isRelayAvailable()) {
