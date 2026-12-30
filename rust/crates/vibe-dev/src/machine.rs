@@ -4320,7 +4320,8 @@ impl Machine {
 	fn adaptive_slice(&self) -> u64 {
 		const BASE_SLICE: u64 = 4096;
 		const BURST_SLICE: u64 = 65_536;
-		let any_interruptible = self.cpu.interruptible() || self.ap_cpus.iter().any(|ap| ap.interruptible());
+		let any_interruptible = self.cpu.interruptible()
+			|| (!self.ap_cpus.is_empty() && self.ap_cpus.iter().any(|ap| ap.interruptible()));
 		if (any_interruptible && self.has_any_irq_candidate())
 			|| self.board.hw.wake
 			|| !self.board.hw.irq.events.is_empty()
@@ -4335,12 +4336,14 @@ impl Machine {
 			}
 			slice = slice.min(c as u64);
 		}
-		for ap_lapic in &hw.ap_lapics {
-			if let Some(c) = ap_lapic.next_timer_deadline_cycles() {
-				if c < BASE_SLICE as f64 {
-					return BASE_SLICE;
+		if !hw.ap_lapics.is_empty() {
+			for ap_lapic in &hw.ap_lapics {
+				if let Some(c) = ap_lapic.next_timer_deadline_cycles() {
+					if c < BASE_SLICE as f64 {
+						return BASE_SLICE;
+					}
+					slice = slice.min(c as u64);
 				}
-				slice = slice.min(c as u64);
 			}
 		}
 		if let Some(hpet_ns) = hw.hpet.next_deadline_ns() {
@@ -4454,16 +4457,20 @@ impl Machine {
 		false
 	}
 
+	#[inline]
 	fn all_cpus_halted(&mut self) -> bool {
-		if std::mem::take(&mut self.board.hw.wake) {
+		if self.board.hw.wake {
+			self.board.hw.wake = false;
 			self.cpu.sys.halted = false;
 		}
-		self.apply_ap_pending();
+		if !self.ap_cpus.is_empty() {
+			self.apply_ap_pending();
+		}
 		let bsp_idle = self.cpu.sys.halted && !self.board.hw.bsp_nmi && !(self.cpu.interruptible() && self.irq_pending());
 		if !bsp_idle {
 			return false;
 		}
-		!self.any_ap_runnable()
+		self.ap_cpus.is_empty() || !self.any_ap_runnable()
 	}
 
 	fn deliver_ap_irq(&mut self, i: usize) -> bool {
@@ -4677,7 +4684,8 @@ impl Machine {
 			}
 			self.apply_ap_pending();
 			let any_ap_active = self.any_ap_runnable();
-			if std::mem::take(&mut self.board.hw.wake) {
+			if self.board.hw.wake {
+				self.board.hw.wake = false;
 				self.cpu.sys.halted = false;
 			}
 			let bsp_active = !self.cpu.sys.halted || self.board.hw.bsp_nmi || (self.cpu.interruptible() && self.irq_pending());
@@ -4936,7 +4944,8 @@ impl Machine {
 				self.cpu.sys.halted = true;
 				break;
 			}
-			if std::mem::take(&mut self.board.hw.wake) {
+			if self.board.hw.wake {
+				self.board.hw.wake = false;
 				self.cpu.sys.halted = false;
 			}
 			if self.cpu.sys.halted {
@@ -4997,16 +5006,15 @@ impl Machine {
 					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 						self.board.hw.reset_requested = true;
 					}
-					if (is_smp && self.cpu.sys.halted)
+					if (is_smp && (self.cpu.sys.halted || self.board.hw.has_ap_pending))
 						|| self.board.hw.reset_requested
-						|| self.board.hw.has_ap_pending
 					{
 						break;
 					}
 					continue;
 				}
 			}
-			if self.trace == 0 {
+			if !trace_on {
 				let max = n - done;
 				let t_b = if perf { Some(Instant::now()) } else { None };
 				let res = block(&mut self.cpu, &mut self.board, max);
@@ -5020,9 +5028,8 @@ impl Machine {
 					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 						self.board.hw.reset_requested = true;
 					}
-					if (is_smp && self.cpu.sys.halted)
+					if (is_smp && (self.cpu.sys.halted || self.board.hw.has_ap_pending))
 						|| self.board.hw.reset_requested
-						|| self.board.hw.has_ap_pending
 					{
 						break;
 					}
@@ -5053,9 +5060,8 @@ impl Machine {
 				self.board.hw.reset_requested = true;
 			}
 			if is_pause
-				|| (is_smp && self.cpu.sys.halted)
+				|| (is_smp && (self.cpu.sys.halted || self.board.hw.has_ap_pending))
 				|| self.board.hw.reset_requested
-				|| self.board.hw.has_ap_pending
 			{
 				break;
 			}
@@ -5124,6 +5130,10 @@ impl Machine {
 
 	fn run_frame_inner(&mut self, max: u64, t0: Instant, deadline: Instant) -> u64 {
 		const CLOCK_CHECK_BATCH: u64 = 65_536;
+		const BASE_SLICE: u64 = 4096;
+		if self.board.hw.powered_off {
+			return 0;
+		}
 		let mut instr = 0;
 		let mut since_clock = 0u64;
 		let mut warp_rounds = 0u8;
@@ -5188,8 +5198,9 @@ impl Machine {
 				}
 				break;
 			}
-			let slice = self.adaptive_slice();
-			let k = self.run_slice_realtime((max - instr).min(slice));
+			let rem = max - instr;
+			let slice = if rem <= BASE_SLICE { rem } else { self.adaptive_slice().min(rem) };
+			let k = self.run_slice_realtime(slice);
 			instr += k;
 			since_clock = since_clock.saturating_add(k);
 			if self.board.hw.reset_requested {

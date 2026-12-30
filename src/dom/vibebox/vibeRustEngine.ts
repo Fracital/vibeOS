@@ -2004,7 +2004,7 @@ export class VibeRustSession implements VmSession {
 		let lastMoveSentAt = 0;
 		let pendingMove: { x: number; y: number; buttons: number } | null = null;
 		let moveFlushTimer: number | null = null;
-		const MOVE_COALESCE_MS = 8;
+		const MOVE_COALESCE_MS = 0;
 		const flushPendingMove = (): void => {
 			if (moveFlushTimer !== null) {
 				window.clearTimeout(moveFlushTimer);

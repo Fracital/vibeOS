@@ -739,6 +739,12 @@ pub struct Vga {
 	last_text_vram_hash_valid: bool,
 	/// 2-slot render cache keyed by `(ptr, cap, w, h)` + 3 sentinel pixels so unchanged VGA frames return in O(1).
 	render_cache: [VgaRenderCacheSlot; 2],
+	/// Cached `[lo, hi)` relative planar byte range for the last marked scanline, avoiding
+	/// division on sequential writes within the same row (`hi == 0` when invalid).
+	planar_cache_start: usize,
+	planar_cache_stride: usize,
+	planar_cache_lo: usize,
+	planar_cache_hi: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -854,6 +860,10 @@ impl Vga {
 			last_text_vram_hash: 0,
 			last_text_vram_hash_valid: false,
 			render_cache: [VgaRenderCacheSlot::default(); 2],
+			planar_cache_start: 0,
+			planar_cache_stride: 0,
+			planar_cache_lo: 0,
+			planar_cache_hi: 0,
 		};
 		v.set_mode_regs(0x03);
 		v
@@ -911,6 +921,7 @@ impl Vga {
 	}
 
 	fn invalidate_render_cache(&mut self) {
+		self.planar_cache_hi = 0;
 		for s in &mut self.render_cache {
 			s.valid = false;
 			s.dirty_all = true;
@@ -921,6 +932,7 @@ impl Vga {
 
 	#[inline]
 	fn mark_render_dirty_all(&mut self) {
+		self.planar_cache_hi = 0;
 		for s in &mut self.render_cache {
 			if s.valid {
 				s.dirty_all = true;
@@ -952,7 +964,9 @@ impl Vga {
 
 	#[inline]
 	fn mark_planar_offset_dirty(&mut self, off: usize) {
-		if self.render_cache.iter().all(|s| !s.valid || s.dirty_all) {
+		if (!self.render_cache[0].valid || self.render_cache[0].dirty_all)
+			&& (!self.render_cache[1].valid || self.render_cache[1].dirty_all)
+		{
 			return;
 		}
 		let row_stride = if self.crtc_regs[0x13] > 0 {
@@ -966,9 +980,21 @@ impl Vga {
 		}
 		let start = self.start_addr() as usize & 0xFFFF;
 		let rel = off.wrapping_sub(start) & 0xFFFF;
+		if self.planar_cache_hi > self.planar_cache_lo
+			&& self.planar_cache_start == start
+			&& self.planar_cache_stride == row_stride
+			&& rel >= self.planar_cache_lo
+			&& rel < self.planar_cache_hi
+		{
+			return;
+		}
 		let y = rel / row_stride;
 		if y < self.height as usize {
 			self.mark_planar_row_dirty(y);
+			self.planar_cache_start = start;
+			self.planar_cache_stride = row_stride;
+			self.planar_cache_lo = y * row_stride;
+			self.planar_cache_hi = self.planar_cache_lo + row_stride;
 		}
 	}
 
@@ -2064,6 +2090,7 @@ impl Vga {
 						FrameKind::Planar { .. } if hu <= VGA_MAX_DIRTY_ROWS => {
 							let rows = self.render_cache[idx].planar_dirty_rows;
 							self.render_cache[idx].planar_dirty_rows.fill(0);
+							self.planar_cache_hi = 0;
 							let mut y = 0usize;
 							let me = &*self;
 							while y < hu {
@@ -2184,6 +2211,7 @@ impl Vga {
 			crate::raster::rows(out, w as usize, 0, h as usize, |y, line| me.span(ram, y, 0, line));
 		}
 		if n > 0 {
+			self.planar_cache_hi = 0;
 			let mut slot = VgaRenderCacheSlot {
 				valid: true,
 				ptr: out.as_ptr() as usize,
@@ -2527,6 +2555,41 @@ impl Vga {
 				let pan = if in_split && *ppm { 0 } else { *pel_pan };
 				let [p0, p1, p2, p3] = &self.planes;
 				let end = x0 + out.len();
+				if pan == 0 && (x0 & 7) == 0 && (out.len() & 7) == 0 {
+					let bx0 = x0 >> 3;
+					let bx_end = end >> 3;
+					if bx_end <= *stride && row_off + bx_end <= 0x10000 {
+						let s0 = &p0[row_off + bx0..row_off + bx_end];
+						let s1 = &p1[row_off + bx0..row_off + bx_end];
+						let s2 = &p2[row_off + bx0..row_off + bx_end];
+						let s3 = &p3[row_off + bx0..row_off + bx_end];
+						for (k, dst) in out.chunks_exact_mut(8).enumerate() {
+							let b0 = s0[k];
+							let b1 = s1[k];
+							let b2 = s2[k];
+							let b3 = s3[k];
+							// Fast path for uniform 8-pixel runs (each plane byte is 0x00 or 0xFF).
+							if ((b0.wrapping_add(1) | b1.wrapping_add(1) | b2.wrapping_add(1) | b3.wrapping_add(1)) & 0xFE) == 0 {
+								let c = ((b0 & 1) | (b1 & 2) | (b2 & 4) | (b3 & 8)) as usize;
+								dst.fill(pal16[c]);
+								continue;
+							}
+							let packed = PLANAR_NIBBLE_LUT[b0 as usize]
+								| (PLANAR_NIBBLE_LUT[b1 as usize] << 1)
+								| (PLANAR_NIBBLE_LUT[b2 as usize] << 2)
+								| (PLANAR_NIBBLE_LUT[b3 as usize] << 3);
+							dst[0] = pal16[(packed & 0x0F) as usize];
+							dst[1] = pal16[((packed >> 4) & 0x0F) as usize];
+							dst[2] = pal16[((packed >> 8) & 0x0F) as usize];
+							dst[3] = pal16[((packed >> 12) & 0x0F) as usize];
+							dst[4] = pal16[((packed >> 16) & 0x0F) as usize];
+							dst[5] = pal16[((packed >> 20) & 0x0F) as usize];
+							dst[6] = pal16[((packed >> 24) & 0x0F) as usize];
+							dst[7] = pal16[(packed >> 28) as usize];
+						}
+						return;
+					}
+				}
 				let mut x = x0;
 				let mut o = 0;
 				while x < end {
@@ -2586,8 +2649,9 @@ impl Vga {
 		let end = x0 + out.len();
 		let mut x = x0;
 		let mut o = 0;
+		let mut col = x0 / t.cw;
+		let mut col_x = col * t.cw;
 		while x < end {
-			let col = x / t.cw;
 			if col >= t.cols {
 				out[o..].fill(OPAQUE_BLACK);
 				break;
@@ -2602,8 +2666,8 @@ impl Vga {
 			let gfg = if blinks && !t.blink_on { bg } else { fg };
 			let cursor = cell == t.cur_cell && gy >= t.cur_start && gy <= t.cur_end;
 			let dup9 = t.cw == 9 && t.lge && (0xC0..=0xDF).contains(&ch);
-			let last = t.cw.min(end - col * t.cw);
-			if x == col * t.cw && last == t.cw {
+			let last = t.cw.min(end - col_x);
+			if x == col_x && last == t.cw {
 				if cursor {
 					out[o..o + t.cw].fill(fg);
 				} else {
@@ -2613,16 +2677,20 @@ impl Vga {
 					} else {
 						font[(ch << font_shift) + gy]
 					};
-					out[o] = if bits & 0x80 != 0 { gfg } else { bg };
-					out[o + 1] = if bits & 0x40 != 0 { gfg } else { bg };
-					out[o + 2] = if bits & 0x20 != 0 { gfg } else { bg };
-					out[o + 3] = if bits & 0x10 != 0 { gfg } else { bg };
-					out[o + 4] = if bits & 0x08 != 0 { gfg } else { bg };
-					out[o + 5] = if bits & 0x04 != 0 { gfg } else { bg };
-					out[o + 6] = if bits & 0x02 != 0 { gfg } else { bg };
-					out[o + 7] = if bits & 0x01 != 0 { gfg } else { bg };
-					if t.cw == 9 {
-						out[o + 8] = if dup9 && bits & 1 != 0 { gfg } else { bg };
+					if bits == 0 {
+						out[o..o + t.cw].fill(bg);
+					} else {
+						out[o] = if bits & 0x80 != 0 { gfg } else { bg };
+						out[o + 1] = if bits & 0x40 != 0 { gfg } else { bg };
+						out[o + 2] = if bits & 0x20 != 0 { gfg } else { bg };
+						out[o + 3] = if bits & 0x10 != 0 { gfg } else { bg };
+						out[o + 4] = if bits & 0x08 != 0 { gfg } else { bg };
+						out[o + 5] = if bits & 0x04 != 0 { gfg } else { bg };
+						out[o + 6] = if bits & 0x02 != 0 { gfg } else { bg };
+						out[o + 7] = if bits & 0x01 != 0 { gfg } else { bg };
+						if t.cw == 9 {
+							out[o + 8] = if dup9 && bits & 1 != 0 { gfg } else { bg };
+						}
 					}
 				}
 				o += t.cw;
@@ -2633,7 +2701,7 @@ impl Vga {
 				} else {
 					font[(ch << font_shift) + gy]
 				};
-				for p in (x - col * t.cw)..last {
+				for p in (x - col_x)..last {
 					out[o] = if cursor {
 						fg
 					} else if p < 8 {
@@ -2646,7 +2714,9 @@ impl Vga {
 					o += 1;
 				}
 			}
-			x = col * t.cw + last;
+			x = col_x + last;
+			col += 1;
+			col_x += t.cw;
 		}
 	}
 
@@ -3314,5 +3384,84 @@ mod tests {
 		assert_eq!(restored.s3_crtc[0x5A], ((crate::svga::LFB_BASE_DEFAULT >> 16) & 0xFF) as u8);
 		assert_eq!(restored.s3_seq, [0u8; 32]);
 		assert!(!restored.is_s3_mmio_enabled());
+	}
+
+	#[test]
+	fn planar_fast_path_and_dirty_row_range_cache_match_reference() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x12);
+		let mut out = Vec::new();
+		let (w, h) = vga.render(&ram, 0.0, &mut out);
+		assert_eq!((w, h), (640, 480));
+		assert!(!vga.render_cache[0].dirty_all);
+
+		// Paint all 16 solid patterns and mixed nibbles across consecutive rows via write_mem
+		// to exercise the sequential planar dirty-row cache.
+		vga.gc_regs[5] = 0;
+		vga.gc_regs[8] = 0xFF;
+		vga.gc_regs[1] = 0;
+		vga.gc_regs[3] = 0;
+		for y in [10usize, 11, 25] {
+			for bx in 0..80usize {
+				let off = 0xA0000 + (y * 80 + bx) as u32;
+				let val = if y == 10 {
+					0xFF
+				} else if y == 11 {
+					(bx as u8).wrapping_mul(37)
+				} else {
+					0xAA
+				};
+				vga.seq_regs[2] = if y == 10 {
+					(bx as u8) & 0x0F
+				} else {
+					0x05
+				};
+				vga.write_mem(&mut ram, off, val);
+			}
+		}
+		assert_eq!(vga.render(&ram, 16.0, &mut out), (640, 480));
+		// Row range cache must be cleared after render() drains planar_dirty_rows.
+		assert_eq!(vga.planar_cache_hi, 0);
+
+		let mut ref_out = vec![0u32; 640 * 480];
+		for y in 0..480usize {
+			let row_off = y * 80;
+			let FrameKind::Planar { pal16, .. } = &vga.frame else { panic!("expected planar") };
+			for bx in 0..80usize {
+				let (b0, b1, b2, b3) = (
+					vga.planes[0][row_off + bx],
+					vga.planes[1][row_off + bx],
+					vga.planes[2][row_off + bx],
+					vga.planes[3][row_off + bx],
+				);
+				for bit in 0..8usize {
+					let m = 0x80u8 >> bit;
+					let c = ((b0 & m != 0) as usize)
+						| (((b1 & m != 0) as usize) << 1)
+						| (((b2 & m != 0) as usize) << 2)
+						| (((b3 & m != 0) as usize) << 3);
+					ref_out[y * 640 + bx * 8 + bit] = pal16[c];
+				}
+			}
+		}
+		assert_eq!(out, ref_out);
+	}
+
+	#[test]
+	fn text_span_matches_subspan_and_blank_fill() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x03);
+		for i in 0..20usize {
+			ram[0xB8000 + i * 2] = if i % 2 == 0 { b' ' } else { b'A' + (i as u8 % 26) };
+			ram[0xB8000 + i * 2 + 1] = ((i as u8 % 7) << 4) | 0x0E;
+		}
+		let mut full = Vec::new();
+		let (w, h) = vga.render(&ram, 0.0, &mut full);
+		assert_eq!((w, h), (720, 400));
+		let mut sub = vec![0u32; 123];
+		vga.render_rect(&ram, 5, 0, 123, 1, &mut sub);
+		assert_eq!(&sub[..], &full[5..128]);
 	}
 }

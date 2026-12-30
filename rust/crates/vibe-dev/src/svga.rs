@@ -1047,12 +1047,21 @@ impl Svga {
 				let was_enabled = self.is_enabled();
 				self.enable = v;
 				if !was_enabled && v & DISPI_ENABLED != 0 {
+					let same_committed = self.has_committed_mode
+						&& self.committed_xres == self.xres
+						&& self.committed_yres == self.yres
+						&& self.committed_bpp == self.bpp
+						&& self.committed_virt_width == self.virt_width.max(self.xres);
 					self.virt_width = self.virt_width.max(self.xres);
 					self.x_offset = 0;
 					self.y_offset = 0;
 					self.bank = 0;
 					self.recompute_virt_height();
-					if v & DISPI_NOCLEARMEM == 0 {
+					// When an orchestrated display resize holds the committed mode and the guest
+					// re-enables the exact same geometry without DISPI_NOCLEARMEM, preserve VRAM
+					// to avoid a black flash. Geometry/BPP changes still clear VRAM to prevent
+					// diagonal stride shear from the previous mode.
+					if v & DISPI_NOCLEARMEM == 0 && !(self.resize_hold_active && same_committed) {
 						let visible = ((self.virt_width * self.yres * self.bytes_per_pixel()) as usize).min(self.vram.len());
 						self.vram[..visible].fill(0);
 					}
@@ -1331,9 +1340,8 @@ impl Svga {
 			if !self.has_committed_mode || pal_visible {
 				self.commit_geometry();
 			}
-		} else {
+		} else if !self.resize_hold_active && self.disable_hold_frames == 0 {
 			self.has_committed_mode = false;
-			self.disable_hold_frames = 0;
 			self.invalidate_render_cache();
 		}
 		if pal_visible {
@@ -1953,6 +1961,7 @@ impl Svga {
 		let n = pal.len().min(768);
 		self.palette[..n].copy_from_slice(&pal[..n]);
 		self.rebuild_palette32();
+		self.resize_hold_active = false;
 		if self.is_enabled() {
 			self.commit_geometry();
 		} else {
@@ -2890,5 +2899,67 @@ mod tests {
 				assert_eq!(out555[px as usize], RGB555_LO[lo] | RGB555_HI[hi]);
 			}
 		}
+	}
+
+	#[test]
+	fn xp_resize_hold_preserves_non_black_frame_across_disable_palette_and_same_mode_reenable() {
+		let mut s = Svga::new(16 << 20);
+		let write_reg = |s: &mut Svga, idx: u16, val: u16| {
+			s.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			s.io_write(DISPI_DATA_PORT, 2, val as u32);
+		};
+		// Start in 800x600x32 (Windows XP desktop snapshot geometry) with a lit Bliss-blue pixel.
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 800);
+		write_reg(&mut s, DISPI_INDEX_YRES, 600);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		// BGRA for RGB(0x3A, 0x6E, 0xA5)
+		s.lfb_write(4 * (10 * 800 + 20), &[0xA5, 0x6E, 0x3A, 0x00]);
+		let mut out = Vec::new();
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[10 * 800 + 20], rgba(0x3A, 0x6E, 0xA5));
+
+		// Orchestrated resize begins: hold committed frame across DISPI disable, >4 frame ticks,
+		// and a mid-switch palette write.
+		s.set_resize_hold(true);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		for _ in 0..8 {
+			s.tick_mode_switch_hold();
+		}
+		let pal = [0x11u8; 768];
+		s.set_palette(&pal);
+		assert!(s.is_active_for_render(), "resize hold must survive >4 ticks and set_palette");
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[10 * 800 + 20], rgba(0x3A, 0x6E, 0xA5));
+
+		// Re-enabling the exact same geometry without DISPI_NOCLEARMEM under resize hold must
+		// preserve VRAM (no black flash).
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[10 * 800 + 20], rgba(0x3A, 0x6E, 0xA5));
+
+		// Changing geometry (1024x768) without DISPI_NOCLEARMEM must still clear VRAM so old
+		// 800px rows never appear with diagonal stride shear.
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 1024);
+		write_reg(&mut s, DISPI_INDEX_YRES, 768);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (1024, 768));
+		assert_eq!(out[10 * 800 + 20], OPAQUE_BLACK);
+
+		// import_state must clear any stale resize_hold_active flag.
+		s.import_state(&json!({
+			"lfbBase": LFB_BASE_DEFAULT,
+			"xres": 800,
+			"yres": 600,
+			"bpp": 32,
+			"enableFlags": 0,
+			"virtWidth": 800,
+			"virtHeight": 600,
+		}));
+		assert!(!s.is_resize_hold_active());
+		assert!(!s.is_active_for_render());
 	}
 }

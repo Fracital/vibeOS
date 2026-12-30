@@ -366,8 +366,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	let edgeHits = 0;
 	let edgeArmed = true;
 	let cachedViewportWidth = window.innerWidth;
-	const edgeWrap = (event: Pick<PointerEvent, 'clientX'>, dragged: HTMLElement | null): void => {
-		const side = event.clientX <= 0 ? -1 : event.clientX >= cachedViewportWidth - 1 ? 1 : 0;
+	const edgeWrap = (clientX: number, dragged: HTMLElement | null): void => {
+		const side = clientX <= 0 ? -1 : clientX >= cachedViewportWidth - 1 ? 1 : 0;
 		if(!side){
 			edgeHits = 0;
 			edgeArmed = true;
@@ -617,8 +617,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				try { listener(snapshot); } catch { /* ignore listener errors */ }
 			}
 		};
-		const windowGeometryObserver = new MutationObserver(() => {
-			if(element.classList.contains('vo-win32-toolwindow') || element.classList.contains('vo-transient-dialog')){
+		const windowGeometryObserver = new MutationObserver((records) => {
+			let classChanged = false;
+			for(let i = 0; i < records.length; i++){
+				if(records[i].attributeName === 'class'){
+					classChanged = true;
+					break;
+				}
+			}
+			if(classChanged && (element.classList.contains('vo-win32-toolwindow') || element.classList.contains('vo-transient-dialog'))){
 				applyToolWindowButtons();
 			}
 			// Defer panel occlusion and native shell notifications until interactive drag/resize ends
@@ -1043,7 +1050,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				pendingTile = xfwmMoveTile(x, y);
 				const nextHint = pendingTile ?? '';
 				if((moving.dataset.xfwmTileHint ?? '') !== nextHint)moving.dataset.xfwmTileHint = nextHint;
-				edgeWrap({clientX: x}, element);
+				edgeWrap(x, element);
 			};
 			const flushMove = (): void => {
 				if(rafId){
@@ -3117,7 +3124,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		scrollDesktopWorkspace(event.deltaY > 0 ? 1 : -1);
 	}, {passive: true});
 	document.addEventListener('pointermove', (event) => {
-		if(event.buttons === 0)edgeWrap(event, null);
+		if(event.buttons === 0)edgeWrap(event.clientX, null);
 	}, {capture: true, passive: true});
 	const shortcutFromEvent = (event: KeyboardEvent): string | null => {
 		const raw = event.key === ' ' ? 'Space' : event.key.startsWith('Arrow') ? event.key.slice(5) : event.key;
@@ -3403,6 +3410,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(desktopResizeFrame)return;
 		desktopResizeFrame = requestAnimationFrame(() => {
 			desktopResizeFrame = 0;
+			const vw = window.innerWidth;
+			const vh = window.innerHeight;
 			const nodes = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')];
 			const regular: Array<{element: HTMLElement; w: number; h: number; x: number; y: number}> = [];
 			for(const element of nodes) {
@@ -3417,7 +3426,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 			for(const element of nodes) {
 				if(element.classList.contains('vo-xfwm-fullscreen')){
-					Object.assign(element.style, {width: window.innerWidth + 'px', height: window.innerHeight + 'px'});
+					Object.assign(element.style, {width: vw + 'px', height: vh + 'px'});
 				}else if(element.classList.contains('vo-maximized')){
 					fillWorkarea(element);
 				}

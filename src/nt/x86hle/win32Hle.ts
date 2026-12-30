@@ -3784,7 +3784,12 @@ export class Win32HleSubsystem {
 			if (peer === this) continue;
 			if (signaled) {
 				peer.threads.setEvent(peerHandle);
-				if (peer.waitingForMessage || peer.waitingForConsoleInput || peer.mainInfiniteWaitDeadlines.size > 0) {
+				if (
+					peer.waitingForMessage ||
+					peer.waitingForConsoleInput ||
+					peer.mainInfiniteWaitDeadlines.size > 0 ||
+					peer.mainNetWaitDeadlines.size > 0
+				) {
 					peer.onWake?.();
 				}
 			} else {
@@ -13270,7 +13275,13 @@ export class Win32HleSubsystem {
 						this.yieldMainThread = true;
 					}
 				}
-				if (ok && (this.waitingForMessage || this.waitingForConsoleInput || this.mainInfiniteWaitDeadlines.size > 0)) {
+				if (
+					ok &&
+					(this.waitingForMessage ||
+						this.waitingForConsoleInput ||
+						this.mainInfiniteWaitDeadlines.size > 0 ||
+						this.mainNetWaitDeadlines.size > 0)
+				) {
 					this.onWake?.();
 				}
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
@@ -13513,12 +13524,15 @@ export class Win32HleSubsystem {
 						}
 						this.audio.advanceVirtualTime(adv);
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
+						const hasPeerSharedEvent =
+							this.sharedIpc.instances.size > 1 &&
+							this.sharedEventNamesByHandle.has(hHandle >>> 0);
 						let keepWaitingFinite = false;
-						if (!isNearInfinite && this.net.hasActiveStreams()) {
+						if (!isNearInfinite && (this.net.hasActiveStreams() || hasPeerSharedEvent)) {
 							const now = Date.now();
 							let deadline = this.mainNetWaitDeadlines.get(curTid);
 							if (deadline === undefined) {
-								deadline = now + dwMilliseconds;
+								deadline = now + Math.min(dwMilliseconds, hasPeerSharedEvent ? this.mainInfiniteWaitTimeoutMs : dwMilliseconds);
 								this.mainNetWaitDeadlines.set(curTid, deadline);
 							}
 							if (now < deadline) {
@@ -13536,9 +13550,6 @@ export class Win32HleSubsystem {
 						// Park main-thread INFINITE/near-infinite waits without spinning, bounded by
 						// mainInfiniteWaitTimeoutMs (paused while network streams are active) so a
 						// never-signaled handle cannot permanently wedge the GUI thread.
-						const hasPeerSharedEvent =
-							this.sharedIpc.instances.size > 1 &&
-							this.sharedEventNamesByHandle.has(hHandle >>> 0);
 						const canParkInfinite =
 							isNearInfinite &&
 							this.interactiveMode &&
@@ -13549,7 +13560,7 @@ export class Win32HleSubsystem {
 							keepWaitingFinite &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread);
+							(hasCoopThreads || hasPeerSharedEvent || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread);
 						if (canParkInfinite || canParkFinite) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, 1);
 							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + 16);
@@ -13742,12 +13753,15 @@ export class Win32HleSubsystem {
 						}
 						this.audio.advanceVirtualTime(adv);
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
+						const hasPeerSharedEvent =
+							this.sharedIpc.instances.size > 1 &&
+							handles.some((h) => this.sharedEventNamesByHandle.has(h >>> 0));
 						let keepWaitingFinite = false;
-						if (!isNearInfinite && this.net.hasActiveStreams()) {
+						if (!isNearInfinite && (this.net.hasActiveStreams() || hasPeerSharedEvent)) {
 							const now = Date.now();
 							let deadline = this.mainNetWaitDeadlines.get(tid);
 							if (deadline === undefined) {
-								deadline = now + dwMilliseconds;
+								deadline = now + Math.min(dwMilliseconds, hasPeerSharedEvent ? this.mainInfiniteWaitTimeoutMs : dwMilliseconds);
 								this.mainNetWaitDeadlines.set(tid, deadline);
 							}
 							if (now < deadline) {
@@ -13769,15 +13783,16 @@ export class Win32HleSubsystem {
 							isNearInfinite &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread) &&
+							(hasCoopThreads || hasPeerSharedEvent || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread) &&
 							this.shouldKeepMainInfiniteWaitParked(fn, tid, handles);
 						const canParkFinite =
 							keepWaitingFinite &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread);
+							(hasCoopThreads || hasPeerSharedEvent || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread);
 						if (canParkInfinite || canParkFinite) {
 							this.waitHandleCount = Math.max(this.waitHandleCount, nCount || 1);
+							this.sleepUntilMs = Math.max(this.sleepUntilMs, Date.now() + 16);
 							this.waitingForMessage = true;
 							return;
 						}

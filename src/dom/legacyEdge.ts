@@ -808,13 +808,186 @@ export const EDGE_ICON_DATA_URL =
 		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="4" fill="#0078D7"/><path d="M26.5 17.5c.2-.8.3-1.6.3-2.5 0-6.2-5-11-11.4-11-5.8 0-10.5 4.1-11.2 9.6 1.9-2.3 5.1-3.8 8.7-3.8 4.1 0 6.8 1.9 6.8 4.4 0 1-.4 1.7-1.1 2.2h-7.3c.5 2.9 3.1 4.9 6.7 4.9 2.6 0 4.9-.8 6.7-2.1l-1.1 4.3c-2 1.2-4.6 1.9-7.5 1.9-6.7 0-11.6-4.5-11.6-10.8 0-6.5 5.2-11.5 11.8-11.5 6.8 0 11.4 4.6 11.4 11.2 0 1.1-.1 2.1-.4 3.2h-.8z" fill="#FFFFFF"/></svg>`
 	);
 
+const COMPACT_STYLE_ID = 'vibe-edge-compact-styles';
+
+function ensureCompactStyles(): void {
+	if (typeof document === 'undefined' || document.getElementById(COMPACT_STYLE_ID)) return;
+	const style = document.createElement('style');
+	style.id = COMPACT_STYLE_ID;
+	style.textContent = `
+.vibe-edge {
+	min-width: 0;
+	min-height: 0;
+	box-sizing: border-box;
+}
+.vibe-edge-hub,
+.vibe-edge-aside-drawer,
+.vibe-edge-menu,
+.vibe-edge-fav-popover {
+	max-width: 100%;
+	box-sizing: border-box;
+}
+.vibe-edge.is-compact .vibe-edge-tabbar-btn {
+	width: 28px;
+}
+.vibe-edge.is-compact .vibe-edge-win-btn {
+	width: 34px;
+}
+.vibe-edge.is-compact .vibe-edge-tabbar-spacer {
+	min-width: 4px;
+}
+.vibe-edge.is-compact .vibe-edge-tabs {
+	flex: 1 1 auto;
+	max-width: none;
+	min-width: 0;
+}
+.vibe-edge.is-compact .vibe-edge-tab {
+	min-width: 68px;
+	max-width: 170px;
+	width: auto;
+	flex: 0 1 150px;
+	padding: 0 4px 0 6px;
+	gap: 4px;
+}
+.vibe-edge.is-compact .vibe-edge-tab-close,
+.vibe-edge.is-compact .vibe-edge-tab-mute {
+	width: 16px;
+	height: 16px;
+}
+.vibe-edge.is-compact .vibe-edge-inprivate-pill {
+	padding: 0 6px;
+	margin: 5px 2px;
+	font-size: 10px;
+}
+.vibe-edge.is-compact .vibe-edge-toolbar {
+	height: 36px;
+	min-height: 36px;
+	padding: 0 2px;
+	gap: 1px;
+}
+.vibe-edge.is-compact .vibe-edge-nav-btn {
+	width: 28px;
+	height: 30px;
+}
+.vibe-edge.is-compact .vibe-edge-omnibox-wrap {
+	min-width: 60px;
+	margin: 0 3px;
+}
+.vibe-edge.is-compact .vibe-edge-omnibox {
+	height: 28px;
+}
+.vibe-edge.is-compact .vibe-edge-lock-btn,
+.vibe-edge.is-compact .vibe-edge-omnibox-btn {
+	width: 26px;
+	height: 26px;
+}
+.vibe-edge.is-compact .vibe-edge-address {
+	padding: 0 6px;
+	font-size: 12px;
+}
+.vibe-edge.is-compact .vibe-edge-menu {
+	top: 68px;
+	max-width: calc(100% - 8px);
+}
+.vibe-edge.is-compact .vibe-edge-fav-popover {
+	top: 38px;
+	right: 8px;
+	max-width: calc(100% - 16px);
+}
+.vibe-edge.is-compact .vibe-edge-settings-rail {
+	width: 132px;
+}
+.vibe-edge.is-compact .vibe-edge-settings-main {
+	padding: 14px 16px;
+}
+.vibe-edge.is-compact .vibe-edge-subbar {
+	padding: 0 6px;
+	gap: 4px;
+	overflow-x: auto;
+}
+.vibe-edge.is-compact .vibe-edge-find-input {
+	flex: 1 1 100px;
+	min-width: 60px;
+	max-width: 220px;
+}
+.vibe-edge.is-compact .vibe-edge-pdf-toolbar {
+	padding: 0 6px;
+	gap: 4px;
+	overflow-x: auto;
+}
+.vibe-edge.is-compact .vibe-edge-pdf-viewport {
+	padding: 12px;
+}
+.vibe-edge.is-compact .vibe-edge-pdf-sheet {
+	max-width: 100%;
+	min-height: 0;
+	padding: 24px 28px;
+}
+.vibe-edge.is-compact .vibe-edge-start {
+	padding: 16px 14px;
+}
+.vibe-edge.is-compact .vibe-edge-start-title {
+	font-size: 22px;
+}
+.vibe-edge.is-compact .vibe-edge-tiles {
+	grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+	gap: 8px;
+}
+.vibe-edge.is-compact .vibe-edge-body.devtools-right .vibe-edge-devtools {
+	min-width: 0;
+	max-width: 55%;
+}
+.vibe-edge.is-compact .vibe-edge-devtools-header {
+	overflow-x: auto;
+}
+.vibe-edge.is-ultra-compact .vibe-edge-tabbar-btn {
+	width: 24px;
+}
+.vibe-edge.is-ultra-compact .vibe-edge-win-btn {
+	width: 28px;
+}
+.vibe-edge.is-ultra-compact .vibe-edge-tabbar-spacer {
+	min-width: 0;
+}
+.vibe-edge.is-ultra-compact .vibe-edge-tab {
+	min-width: 44px;
+	flex: 1 1 80px;
+}
+.vibe-edge.is-ultra-compact .vibe-edge-nav-btn {
+	width: 24px;
+}
+.vibe-edge.is-ultra-compact .vibe-edge-lock-btn,
+.vibe-edge.is-ultra-compact .vibe-edge-omnibox-btn {
+	width: 22px;
+}
+.vibe-edge.is-ultra-compact .vibe-edge-settings-rail {
+	width: 108px;
+}
+.vibe-edge.is-short .vibe-edge-devtools {
+	height: 180px;
+	max-height: 45%;
+}
+`;
+	document.head.appendChild(style);
+}
+
 export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {}): DesktopWindow {
+	ensureCompactStyles();
 	const inPrivate = Boolean(options.inPrivate);
 	const engine = new VibeEdgeEngineBridge(inPrivate);
 	let closed = false;
 	let nextTabId = 1;
 	let nextConsoleId = 1;
 	let nextNetId = 1;
+
+	const viewportW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1040;
+	const viewportH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 680;
+	const maxInitW = Math.max(240, viewportW - 16);
+	const maxInitH = Math.max(180, viewportH - 40);
+	const initW = Math.min(1040, maxInitW);
+	const initH = Math.min(680, maxInitH);
+	const minW = Math.min(460, maxInitW);
+	const minH = Math.min(320, maxInitH);
 
 	const tabs: EdgeTab[] = [];
 	let activeTab: EdgeTab | null = null;
@@ -848,10 +1021,10 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 		title: inPrivate ? 'Microsoft Edge (InPrivate)' : 'Microsoft Edge',
 		appId: 'msedge',
 		icon: EDGE_ICON_DATA_URL,
-		width: 1040,
-		height: 680,
-		minWidth: 460,
-		minHeight: 320,
+		width: initW,
+		height: initH,
+		minWidth: minW,
+		minHeight: minH,
 		position: 'center',
 		frameless: true,
 		render: (win) => {
@@ -859,6 +1032,22 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			root.className = 'vibe-edge';
 			if (inPrivate) root.classList.add('is-dark', 'is-inprivate');
 			win.content.replaceChildren(root);
+
+			const updateResponsiveClasses = (): void => {
+				const styledW = parseFloat(win.element.style.width);
+				const styledH = parseFloat(win.element.style.height);
+				const w = root.clientWidth || win.content.clientWidth || (Number.isFinite(styledW) && styledW > 0 ? styledW : initW);
+				const h = root.clientHeight || win.content.clientHeight || (Number.isFinite(styledH) && styledH > 0 ? styledH : initH);
+				root.classList.toggle('is-compact', w <= 660);
+				root.classList.toggle('is-ultra-compact', w <= 460);
+				root.classList.toggle('is-short', h <= 480);
+			};
+			updateResponsiveClasses();
+			let resizeObserver: ResizeObserver | null = null;
+			if (typeof ResizeObserver === 'function') {
+				resizeObserver = new ResizeObserver(() => updateResponsiveClasses());
+				resizeObserver.observe(root);
+			}
 
 			// ---- 1. Tab Bar ----
 			const tabBar = document.createElement('div');
@@ -2970,12 +3159,15 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			const onKeyDown = (e: KeyboardEvent): void => {
 				if (e.key === 'F12') {
 					e.preventDefault();
+					if (!engine.isWasmActive()) return;
 					toggleDevTools();
 				} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
 					e.preventDefault();
+					if (!engine.isWasmActive()) return;
 					createTab(START_URL, true);
 				} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
 					e.preventDefault();
+					if (!engine.isWasmActive()) return;
 					if (activeTab) closeTab(activeTab);
 				} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
 					e.preventDefault();
@@ -2983,6 +3175,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					addressInput.select();
 				} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
 					e.preventDefault();
+					if (!engine.isWasmActive()) return;
 					findBarOpen = !findBarOpen;
 					findBar.hidden = !findBarOpen;
 					if (findBarOpen) {
@@ -2995,9 +3188,11 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 					}
 				} else if (e.key === 'F3' && findBarOpen && findInput.value.trim()) {
 					e.preventDefault();
+					if (!engine.isWasmActive()) return;
 					runFindOnPage(findInput.value, e.shiftKey, true);
 				} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
 					e.preventDefault();
+					if (!engine.isWasmActive()) return;
 					reloadOrStop();
 				} else if (e.key === 'Escape') {
 					closeTransientPopups();
@@ -3006,8 +3201,8 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 			root.tabIndex = -1;
 			root.addEventListener('keydown', onKeyDown);
 			const onWindowF12 = (e: KeyboardEvent): void => {
-				if (e.key !== 'F12' || e.defaultPrevented) return;
-				if (!root.isConnected || !root.closest('.vo-window.is-focused')) return;
+				if (e.key !== 'F12' || e.defaultPrevented || !engine.isWasmActive()) return;
+				if (!root.isConnected || (!root.closest('.vo-window.is-focused') && !root.closest('.vibebox-invm-window[data-active="true"]'))) return;
 				e.preventDefault();
 				toggleDevTools();
 			};
@@ -3091,6 +3286,7 @@ export function openLegacyEdge(api: DesktopAPI, options: LegacyEdgeOptions = {})
 
 			return () => {
 				closed = true;
+				resizeObserver?.disconnect();
 				stopTitlebarDrag();
 				root.removeEventListener('keydown', onKeyDown);
 				window.removeEventListener('keydown', onWindowF12);

@@ -147,7 +147,10 @@ function decodedOf<E extends AppBundleEntryBase>(s: StoredEntry<E>): Promise<Uin
 	return s.decoded;
 }
 
+let indexMissing = false;
+
 export function loadAppBundleIndex(): Promise<AppBundleIndex | null> {
+	if (indexMissing) return Promise.resolve(null);
 	if (indexPromise) return indexPromise;
 	if (typeof fetch !== 'function' || typeof globalThis.location === 'undefined') {
 		return Promise.resolve(null);
@@ -155,15 +158,29 @@ export function loadAppBundleIndex(): Promise<AppBundleIndex | null> {
 	const run = (async () => {
 		try {
 			const res = await fetch(APP_BUNDLE_INDEX_URL);
+			if (res.status === 404 || res.status === 410) {
+				indexMissing = true;
+				return null;
+			}
 			if (!res.ok) {
 				indexPromise = null;
 				return null;
 			}
+			const contentType = res.headers?.get?.('content-type') ?? '';
+			if (contentType.toLowerCase().includes('text/html')) {
+				// SPA fallback served HTML instead of a staged bundle index.
+				indexMissing = true;
+				return null;
+			}
 			const parsed = (await res.json()) as AppBundleIndex;
 			if (parsed && parsed.bundles) return parsed;
-			indexPromise = null;
+			indexMissing = true;
 			return null;
-		} catch {
+		} catch (err) {
+			if (err instanceof SyntaxError) {
+				indexMissing = true;
+				return null;
+			}
 			indexPromise = null;
 			return null;
 		}

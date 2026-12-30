@@ -138,8 +138,16 @@ const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
 /// Tight per-step instruction budget during post-resize shell realignment and redraw.
 const SHELL_STEP_TIMEOUT_INSTRS: u64 = 25_000_000;
 /// Wall-clock safety timeouts for KVM DR0 execution where `in_flight_instrs` is not incremented.
+/// Browser WASM runs significantly slower in software (~6 to 15 MIPS), so give wasm32 generous
+/// wall-clock headroom to avoid aborting ChangeDisplaySettingsW or ShellRealign mid-flight.
+#[cfg(not(target_arch = "wasm32"))]
 const IN_FLIGHT_TIMEOUT_MS: u64 = 2_000;
+#[cfg(target_arch = "wasm32")]
+const IN_FLIGHT_TIMEOUT_MS: u64 = 15_000;
+#[cfg(not(target_arch = "wasm32"))]
 const SHELL_STEP_TIMEOUT_MS: u64 = 250;
+#[cfg(target_arch = "wasm32")]
+const SHELL_STEP_TIMEOUT_MS: u64 = 3_000;
 
 /// Standard VBE and common maximized-desktop modes supported by Windows display drivers
 /// (fallback order when an exact arbitrary window size is rejected with DISP_CHANGE_BADMODE).
@@ -513,7 +521,6 @@ impl DisplayResizer {
 				let elapsed_ms = wall_clock_elapsed_ms(self.in_flight_started);
 				self.in_flight_instrs = 0;
 				self.in_flight_started = None;
-				self.in_flight_ctx = None;
 				self.pending = None;
 				self.note(format!(
 					"in-flight {phase_dbg} marked timed out after {elapsed_ms} ms (keeping TRAP_RET armed)"
@@ -568,6 +575,7 @@ impl DisplayResizer {
 		});
 		if in_flight_expired {
 			self.disarm_ret(hw);
+			hw.svga.set_resize_hold(false);
 			self.in_flight = None;
 			self.in_flight_instrs = 0;
 			self.in_flight_started = None;
@@ -843,6 +851,7 @@ impl DisplayResizer {
 	/// Clears all pending state and restores any patched bytes (called on reset/restore).
 	pub fn reset(&mut self, hw: &mut Hw) {
 		self.disarm_all(hw);
+		hw.svga.set_resize_hold(false);
 		self.pending = None;
 		self.target = None;
 		self.mode_cache.clear();
@@ -992,8 +1001,10 @@ impl DisplayResizer {
 			return;
 		}
 		if self.in_flight.as_ref().is_some_and(|s| s.aborted) {
-			// Keep TRAP_RET armed and SavedCall intact so the guest can still restore cleanly
-			// if it eventually returns from the timed-out call (re-arming if KVM unpatched it).
+			// Release any resize hold set before timeout while keeping TRAP_RET armed and
+			// SavedCall intact so the guest can still restore cleanly if it returns later
+			// (re-arming if KVM unpatched it).
+			hw.svga.set_resize_hold(false);
 			if self.target.as_ref().is_some_and(|t| !t.ret_armed) {
 				self.repatch_ret_after_kvm(hw);
 			}
@@ -1041,6 +1052,7 @@ impl DisplayResizer {
 			let elapsed_ms = wall_clock_elapsed_ms(self.in_flight_started);
 			if self.in_flight_instrs >= timeout || elapsed_ms >= wall_timeout_ms {
 				saved.aborted = true;
+				hw.svga.set_resize_hold(false);
 				let phase_dbg = format!("{:?}", saved.phase);
 				let instrs = self.in_flight_instrs;
 				self.in_flight_started = None;
@@ -1242,7 +1254,11 @@ impl DisplayResizer {
 		// from dwm.exe deadlocks because ChangeDisplaySettings synchronously waits on DWM to
 		// handle the mode switch, and dinotify.exe (Win7 device-install notification host)
 		// hangs inside ChangeDisplaySettingsW without returning.
-		let proc_name = read_process_name(cpu, &hw.ram).unwrap_or_default();
+		let proc_name = if target_is_win9x {
+			String::new()
+		} else {
+			read_process_name(cpu, &hw.ram).unwrap_or_default()
+		};
 		let proc_lower = proc_name.to_ascii_lowercase();
 		if proc_lower.ends_with("dwm.exe")
 			|| proc_lower.ends_with("csrss.exe")
@@ -1437,6 +1453,10 @@ impl DisplayResizer {
 		self.in_flight_started = wall_clock_now();
 		self.in_flight_ctx = Some((cpu.sys.cr3, teb_base, effective_ret_va));
 
+		// Hold the last committed SVGA geometry across transient DISPI disable/re-enable
+		// frames while ChangeDisplaySettings and ShellRealign execute.
+		hw.svga.set_resize_hold(true);
+
 		// Redirect CPU to ChangeDisplaySettingsW / ChangeDisplaySettingsA.
 		if is_64 {
 			cpu.gpr[RCX] = devmode_va;
@@ -1455,6 +1475,7 @@ impl DisplayResizer {
 
 	fn finish_in_flight(&mut self, cpu: &mut Cpu, hw: &mut Hw, saved: &SavedCall) {
 		self.disarm_ret(hw);
+		hw.svga.set_resize_hold(false);
 		self.in_flight = None;
 		self.in_flight_instrs = 0;
 		self.in_flight_started = None;
@@ -1499,8 +1520,37 @@ impl DisplayResizer {
 		self.in_flight_instrs = 0;
 		self.in_flight_started = wall_clock_now();
 		if saved.aborted {
-			self.note("timed-out call hit TRAP_RET; restoring registers and disarming".to_string());
-			self.finish_in_flight(cpu, hw, &saved);
+			let ctx_matches = self.in_flight_ctx.is_none_or(|(expected_cr3, expected_teb, _)| {
+				let cur_teb = if saved.is_win9x {
+					0
+				} else if saved.is_64bit {
+					cpu.seg[5].base
+				} else {
+					cpu.seg[4].base & 0xFFFF_FFFF
+				};
+				let cr3_ok = expected_cr3 == 0 || cpu.sys.cr3 == expected_cr3;
+				let teb_ok = expected_teb == 0 || cur_teb == expected_teb;
+				cr3_ok && teb_ok
+			});
+			if ctx_matches {
+				self.note("timed-out call hit TRAP_RET; restoring registers and disarming".to_string());
+				self.finish_in_flight(cpu, hw, &saved);
+			} else {
+				// A sibling process hit the shared TRAP_RET after timeout; disarm without
+				// overwriting its registers with the timed-out thread's SavedCall state.
+				if let Some((_, _, expected_ret_va)) = self.in_flight_ctx {
+					if expected_ret_va != 0 && cpu.rip == expected_ret_va.wrapping_add(3) {
+						cpu.rip = expected_ret_va;
+					}
+				}
+				self.disarm_ret(hw);
+				hw.svga.set_resize_hold(false);
+				self.in_flight = None;
+				self.in_flight_instrs = 0;
+				self.in_flight_started = None;
+				self.in_flight_ctx = None;
+				self.note("timed-out call TRAP_RET hit by sibling process; disarmed without clobbering regs".to_string());
+			}
 			return true;
 		}
 
@@ -2089,9 +2139,8 @@ fn write_class_name(cpu: &Cpu, hw: &mut Hw, va: u64, name: &str, is_win9x: bool)
 		write_guest_virt(cpu, hw, va, &buf)
 	} else {
 		let mut buf = Vec::with_capacity((name.len() + 1) * 2);
-		for b in name.bytes() {
-			buf.push(b);
-			buf.push(0);
+		for unit in name.encode_utf16() {
+			buf.extend_from_slice(&unit.to_le_bytes());
 		}
 		buf.push(0);
 		buf.push(0);
@@ -2483,7 +2532,11 @@ fn dispatch_shell_step(
 				return dispatch_win32_call(cpu, hw, saved, shell.is_zoomed_va, &[hwnd]);
 			}
 			ShellStep::PosFg => {
-				let work_h = h.saturating_sub(st.tb_h as u64);
+				let work_h = if st.hwnd_tray != 0 {
+					h.saturating_sub(st.tb_h.clamp(24, 64) as u64)
+				} else {
+					h
+				};
 				let hwnd = st.hwnd_fg;
 				let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOSENDCHANGING | SWP_ASYNCWINDOWPOS;
 				return dispatch_win32_call(
@@ -5536,6 +5589,7 @@ impl DisplayResizer {
 		let mut dispatch_failed = false;
 		if !batch.aborted && !batch.calls.is_empty() {
 			if Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
+				self.win16_started = wall_clock_now();
 				self.win16_batch = Some(batch);
 				return true;
 			}
@@ -5837,6 +5891,7 @@ mod tests {
 		assert_eq!(patched, 1);
 		assert_eq!(read_phys_u16(&ram, mn_base + 18), Some(VBE_LFB_DYNAMIC_32BPP));
 		assert_eq!(read_phys_u16(&ram, mi_base + 0x10), Some(1280 * 4));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0x32), Some(1280 * 4));
 		assert_eq!(read_phys_u16(&ram, mi_base + 0x12), Some(1280));
 		assert_eq!(read_phys_u16(&ram, mi_base + 0x14), Some(696));
 	}
@@ -6756,5 +6811,127 @@ mod tests {
 
 		resizer.reset(&mut m.board.hw);
 		assert!(!resizer.fixed_resolution);
+	}
+
+	#[test]
+	fn aborted_ret_trap_preserves_sibling_regs_and_releases_resize_hold() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.board.hw.svga.io_write(0x01CE, 2, 0x04);
+		m.board.hw.svga.io_write(0x01CF, 2, 0x41);
+		m.board.hw.svga.set_resize_hold(true);
+
+		let ret_pa = 0x0020_0100u64;
+		let orig = [0xCCu8, 0xCC, 0xCC];
+		assert!(m.board.hw.ram.write_phys(ret_pa, &TRAP_RET));
+
+		let mut saved_gpr = [0u64; 16];
+		saved_gpr[RAX] = 0x1111_2222;
+		let mut resizer = DisplayResizer::default();
+		resizer.target = Some(User32Target {
+			base_va: 0x7E41_0000,
+			is_64bit: false,
+			is_win9x: false,
+			change_display_va: 0x7E42_0000,
+			ret_va: ret_pa,
+			ret_phys: [ret_pa, ret_pa + 1, ret_pa + 2],
+			ret_orig: orig,
+			ret_armed: true,
+			hooks: Vec::new(),
+			unmapped_hooks: Vec::new(),
+			shell: User32ShellApi::default(),
+			get_proc_addr_va: 0,
+		});
+		resizer.in_flight = Some(SavedCall {
+			gpr: saved_gpr,
+			rip: 0x7E43_0000,
+			rflags: 0x202,
+			width: 1024,
+			height: 768,
+			bpp: 32,
+			include_bpp: true,
+			is_64bit: false,
+			is_win9x: false,
+			is_shell: true,
+			use_stack_trampoline: false,
+			call_rsp: 0x0012_F000,
+			ret_va: ret_pa,
+			frame_size: 0x220,
+			prev_xres: 800,
+			prev_yres: 600,
+			aborted: false,
+			phase: CallPhase::ChangeDisplay,
+		});
+		resizer.in_flight_ctx = Some((0x0238_0000, 0x7FFD_F000, ret_pa));
+
+		assert!(resizer.mark_in_flight_timeout());
+		assert!(resizer.in_flight_ctx.is_some());
+
+		// Sibling process hits shared TRAP_RET after timeout: disarm and release resize hold
+		// without clobbering the sibling's registers.
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.sys.cr3 = 0x0333_0000;
+		m.cpu.seg[4].base = 0x7FFD_E000;
+		m.cpu.gpr[RAX] = 0xAAAA_BBBB;
+		m.cpu.rip = ret_pa + 3;
+		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
+		assert_eq!(m.cpu.gpr[RAX], 0xAAAA_BBBB);
+		assert_eq!(m.cpu.rip, ret_pa);
+		assert!(bytes_are(&m.board.hw.ram, &[ret_pa, ret_pa + 1, ret_pa + 2], &orig));
+		assert!(!m.board.hw.svga.is_resize_hold_active());
+		assert!(resizer.in_flight.is_none());
+
+		// Verify poll() also clears resize hold when a call is already marked aborted.
+		m.board.hw.svga.set_resize_hold(true);
+		resizer.in_flight = Some(SavedCall {
+			gpr: saved_gpr,
+			rip: 0x7E43_0000,
+			rflags: 0x202,
+			width: 1024,
+			height: 768,
+			bpp: 32,
+			include_bpp: true,
+			is_64bit: false,
+			is_win9x: false,
+			is_shell: true,
+			use_stack_trampoline: false,
+			call_rsp: 0x0012_F000,
+			ret_va: ret_pa,
+			frame_size: 0x220,
+			prev_xres: 800,
+			prev_yres: 600,
+			aborted: true,
+			phase: CallPhase::ChangeDisplay,
+		});
+		resizer.poll(&m.cpu, &mut m.board.hw, 0);
+		assert!(!m.board.hw.svga.is_resize_hold_active());
+	}
+
+	#[test]
+	fn write_class_name_encodes_utf16le_for_non_ascii_paths() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.sys.cr0 = 0x0000_0001; // PE, identity
+		let va = 0x0020_0000u64;
+		let path = "C:\\café.bmp";
+		assert!(write_class_name(&m.cpu, &mut m.board.hw, va, path, false));
+		assert_eq!(read_queried_wallpaper(&m.cpu, &m.board.hw.ram, va), Some(path.to_string()));
 	}
 }

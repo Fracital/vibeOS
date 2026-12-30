@@ -244,7 +244,7 @@ export const SOURCE_OS_WIZARD_OPTIONS: readonly WizardOsOptionSpec[] = [
 	{
 		id: 'wince70',
 		name: 'Windows Embedded Compact 7',
-		osLabel: 'Windows Embedded Compact 7 (CE 7.0)',
+		osLabel: 'Windows Embedded Compact 7 (CE 7.00)',
 		osFamily: 'win2k',
 		group: 'Windows',
 		memoryMb: 256,
@@ -332,9 +332,9 @@ export function buildNewVmConfig(input: NewVmWizardInput): VmConfig {
 		Math.min(VIBEDOS_MAX_MEMORY_MB, Math.round(input.memoryMb ?? input.selectedPreset?.memoryMb ?? info.defaultRam))
 	);
 	const cpuCount = Math.max(1, Math.min(32, Math.floor(input.cpuCount ?? Math.max(2, input.selectedPreset?.cpuCount ?? 2))));
-	const vramMb = Math.max(2, Math.min(128, Math.round(input.selectedPreset?.vramMb ?? input.selectedPreset?.vgaMemoryMb ?? info.defaultVram)));
+	const vramMb = Math.max(1, Math.min(128, Math.round(input.selectedPreset?.vramMb ?? input.selectedPreset?.vgaMemoryMb ?? info.defaultVram)));
 	const graphicsController = input.selectedPreset?.graphicsController ?? defaultGraphicsController({ engine, osFamily: input.osFamily });
-	const enable3d = defaultEnable3d({ engine, graphicsController });
+	const enable3d = input.selectedPreset?.enable3d ?? defaultEnable3d({ engine, graphicsController });
 	const netMode: NetworkAttachment = input.netMode ?? 'wisp-nat';
 
 	const adapters = createDefaultAdapters();

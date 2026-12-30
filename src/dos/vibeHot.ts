@@ -853,12 +853,16 @@ async function fetchVibeHotBytesDedupe(url: string): Promise<ArrayBuffer | null>
 		const buf = await res.arrayBuffer();
 		if (cache) {
 			try {
-				await cache.put(
-					key,
-					new Response(buf.slice(0), { headers: { 'content-type': 'application/wasm' } }),
-				);
+				void cache
+					.put(
+						key,
+						new Response(buf.slice(0), { headers: { 'content-type': 'application/wasm' } }),
+					)
+					.catch(() => {
+						// Ignore Cache API quota or opaque-storage errors.
+					});
 			} catch {
-				// Ignore Cache API quota or opaque-storage errors.
+				// Ignore Cache API errors.
 			}
 		}
 		return buf;
@@ -1690,7 +1694,5 @@ export function hotAudioSoftGateMix(
 	return endGate;
 }
 
-// Eagerly warm vibe-hot.wasm in browser and Web Worker contexts.
-if (typeof self !== 'undefined' && typeof fetch === 'function' && typeof location !== 'undefined' && /^https?:/.test(location.protocol)) {
-	void ensureVibeHotLoaded();
-}
+// Load vibe-hot.wasm on demand via ensureVibeHotLoaded() rather than eagerly at
+// module import time so unrelated main-thread/worker imports do not issue duplicate fetches.

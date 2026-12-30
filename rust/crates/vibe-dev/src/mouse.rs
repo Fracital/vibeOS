@@ -195,10 +195,29 @@ impl MouseRouter {
 		self.last_y = Some(y.max(0.0));
 	}
 
-	/// Sends PS/2 relative delta `(dx, dy)` in `[-127, 127]` clamped packets without
-	/// micro-packet splitting. Only the final packet carries the new button state.
-	fn push_ps2_clamped_127(chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
-		const MAX_PS2_PACKET_STEP: i32 = 127;
+	/// Encodes a PS/2 relative delta `(dx, dy)` (PS/2 Y-up) for Windows CE's `kbdmouse.dll`,
+	/// which applies exact 2x acceleration to any axis with `|d| >= 7` (`MouseThreshold1 = 6`).
+	/// Uses minimal packets (never overshooting the target pixel):
+	/// - `|r| >= 14`: sends `(r / 2).clamp(-127, 127)` (CE doubles it to `2 * s` exact pixels).
+	/// - `7 <= |r| <= 13`: sends `6 * sign` (CE moves 6 px at 1x, leaving `|r| <= 7`).
+	/// - `|r| <= 6`: sends `r` (CE moves `r` px at 1x).
+	/// Only the final packet carries the new button state.
+	fn wince_axis_step(rem: i32) -> (i32, i32) {
+		let abs = rem.abs();
+		let step = if abs == 0 {
+			0
+		} else if abs <= 6 {
+			rem
+		} else if abs <= 13 {
+			6 * rem.signum()
+		} else {
+			(rem / 2).clamp(-127, 127)
+		};
+		let moved = if step.abs() >= 7 { step * 2 } else { step };
+		(step, moved)
+	}
+
+	fn push_ps2_wince_exact(chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
 		let mut rx = dx;
 		let mut ry = dy;
 		if rx == 0 && ry == 0 {
@@ -206,10 +225,10 @@ impl MouseRouter {
 			return;
 		}
 		while rx != 0 || ry != 0 {
-			let sx = rx.clamp(-MAX_PS2_PACKET_STEP, MAX_PS2_PACKET_STEP);
-			let sy = ry.clamp(-MAX_PS2_PACKET_STEP, MAX_PS2_PACKET_STEP);
-			rx -= sx;
-			ry -= sy;
+			let (sx, mx) = Self::wince_axis_step(rx);
+			let (sy, my) = Self::wince_axis_step(ry);
+			rx -= mx;
+			ry -= my;
 			let b = if rx == 0 && ry == 0 { buttons } else { prev_buttons };
 			chip.push_mouse(sx, sy, b);
 		}
@@ -217,7 +236,7 @@ impl MouseRouter {
 
 	fn push_ps2_delta(&self, chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
 		if self.wince_mode {
-			Self::push_ps2_clamped_127(chip, dx, dy, buttons, prev_buttons);
+			Self::push_ps2_wince_exact(chip, dx, dy, buttons, prev_buttons);
 		} else {
 			Self::push_ps2_unaccel(chip, dx, dy, buttons, prev_buttons);
 		}
@@ -227,7 +246,7 @@ impl MouseRouter {
 		let hx = -(w as i32 + 32);
 		let hy = h as i32 + 32;
 		if self.wince_mode {
-			Self::push_ps2_clamped_127(chip, hx, hy, buttons, buttons);
+			Self::push_ps2_wince_exact(chip, hx, hy, buttons, buttons);
 		} else {
 			chip.push_mouse(hx, hy, buttons);
 		}
@@ -293,7 +312,9 @@ impl MouseRouter {
 		if vmmouse_active {
 			return MouseTransport::VmMouse;
 		}
-		if usb_tablet.is_active() {
+		// WinCE USB HID mouse drivers interpret the 0..32767 tablet coordinates as signed relative
+		// deltas, pinning the cursor to the bottom-right corner. Prefer PS/2 AUX when active.
+		if usb_tablet.is_active() && !(self.wince_mode && chip.aux_reporting()) {
 			return MouseTransport::UsbTablet;
 		}
 		if chip.aux_reporting() {
@@ -431,12 +452,12 @@ impl MouseRouter {
 				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
 					if is_home {
 						if wince {
-							Self::push_ps2_clamped_127(t.chip, -(w as i32 + 32), h as i32 + 32, b, b);
+							Self::push_ps2_wince_exact(t.chip, -(w as i32 + 32), h as i32 + 32, b, b);
 						} else {
 							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
 						}
 					} else if wince {
-						Self::push_ps2_clamped_127(t.chip, ix as i32, -(iy as i32), b, prev);
+						Self::push_ps2_wince_exact(t.chip, ix as i32, -(iy as i32), b, prev);
 					} else {
 						Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), b, prev);
 					}
@@ -476,12 +497,12 @@ impl MouseRouter {
 					self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
 						if is_home {
 							if wince {
-								Self::push_ps2_clamped_127(t.chip, -(w as i32 + 32), h as i32 + 32, b, b);
+								Self::push_ps2_wince_exact(t.chip, -(w as i32 + 32), h as i32 + 32, b, b);
 							} else {
 								t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
 							}
 						} else if wince {
-							Self::push_ps2_clamped_127(t.chip, ix as i32, -(iy as i32), b, prev);
+							Self::push_ps2_wince_exact(t.chip, ix as i32, -(iy as i32), b, prev);
 						} else {
 							Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), b, prev);
 						}
@@ -7647,8 +7668,18 @@ mod tests {
 		out
 	}
 
+	fn sim_wince_displacement(pkts: &[(i32, i32, u8)]) -> (i32, i32) {
+		let mut x = 0i32;
+		let mut y = 0i32;
+		for &(dx, dy, _) in pkts {
+			x += if dx.abs() >= 7 { dx * 2 } else { dx };
+			y += if dy.abs() >= 7 { dy * 2 } else { dy };
+		}
+		(x, y)
+	}
+
 	#[test]
-	fn wince_mode_sends_single_clamped_ps2_packet_without_micro_splitting() {
+	fn wince_mode_compensates_2x_accel_for_exact_pixel_move() {
 		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
 		chip.set_aux_state(true, true, Some(true));
 		let mut router = MouseRouter::default();
@@ -7675,11 +7706,13 @@ mod tests {
 		};
 		assert_eq!(tr, MouseTransport::Ps2Aux);
 		let pkts = drain_ps2_3byte_packets(&mut chip);
-		assert_eq!(pkts, vec![(20, -10, 0)]);
+		// dx=+20 -> 1 packet of +10 (CE 2x => +20); dy=-10 -> -6, -4 (CE 1x => -10).
+		assert_eq!(pkts, vec![(10, -6, 0), (0, -4, 0)]);
+		assert_eq!(sim_wince_displacement(&pkts), (20, -10));
 	}
 
 	#[test]
-	fn wince_mode_splits_large_deltas_at_127_and_preserves_button_edges() {
+	fn wince_mode_splits_large_deltas_without_overshoot_and_preserves_button_edges() {
 		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
 		chip.set_aux_state(true, true, Some(true));
 		let mut router = MouseRouter::default();
@@ -7702,16 +7735,37 @@ mod tests {
 				screen_w: 800,
 				screen_h: 600,
 			};
-			router.move_abs(&mut targets, 300.0, 110.0, 1);
+			router.move_abs(&mut targets, 580.0, 110.0, 1);
 		}
 		let pkts = drain_ps2_3byte_packets(&mut chip);
-		assert_eq!(pkts.len(), 2);
 		for (dx, dy, _) in &pkts {
 			assert!((-127..=127).contains(dx));
 			assert!((-127..=127).contains(dy));
 		}
-		assert_eq!(pkts[0], (127, -10, 0));
-		assert_eq!(pkts[1], (73, 0, 1));
+		assert_eq!(sim_wince_displacement(&pkts), (480, -10));
+		assert_eq!(pkts.last().map(|p| p.2), Some(1));
+		for &(_, _, btn) in &pkts[..pkts.len() - 1] {
+			assert_eq!(btn, 0);
+		}
+		// Exhaustive single-axis exactness and zero overshoot check for -832..=832.
+		for target in -832..=832 {
+			let mut rem = target;
+			let mut moved_total = 0;
+			let mut packets = 0;
+			while rem != 0 {
+				let (step, moved) = MouseRouter::wince_axis_step(rem);
+				assert!((-127..=127).contains(&step));
+				assert_ne!(step, 0);
+				assert_eq!(moved, if step.abs() >= 7 { step * 2 } else { step });
+				assert!(moved.abs() <= rem.abs(), "overshoot for target={target} rem={rem} moved={moved}");
+				assert_eq!(moved.signum(), rem.signum());
+				rem -= moved;
+				moved_total += moved;
+				packets += 1;
+				assert!(packets <= 16, "too many packets for target={target}");
+			}
+			assert_eq!(moved_total, target);
+		}
 	}
 
 	#[test]
@@ -7749,5 +7803,31 @@ mod tests {
 		for &(_, _, btn) in &pkts[..pkts.len() - 1] {
 			assert_eq!(btn, 0);
 		}
+		// Net displacement = homing (-672, +512) + target (+40, -460) = (-632, +52).
+		assert_eq!(sim_wince_displacement(&pkts), (-632, 52));
+	}
+
+	#[test]
+	fn wince_mode_prefers_ps2_over_usb_tablet() {
+		let (_ram, _irq, mut chip, _svga, serial, inport, mut usb, vmm, _bios, win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+		usb.import(&serde_json::json!({
+			"usbCmd": 1,
+			"portSc1": 0x05,
+			"configuration": 1,
+			"frBaseAdd": 0x1000
+		}));
+		assert!(usb.is_active());
+
+		let mut router = MouseRouter::default();
+		assert_eq!(
+			router.select_transport(&chip, &serial, &inport, &usb, &vmm, &win32k),
+			MouseTransport::UsbTablet
+		);
+		router.set_wince_mode(true);
+		assert_eq!(
+			router.select_transport(&chip, &serial, &inport, &usb, &vmm, &win32k),
+			MouseTransport::Ps2Aux
+		);
 	}
 }

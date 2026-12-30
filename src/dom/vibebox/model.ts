@@ -579,9 +579,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		engine: 'vibedos',
 		cpuCount: 1,
 		memoryMb: 16,
-		vgaMemoryMb: 8,
-		graphicsController: 'VBoxSVGA',
-		enable3d: true,
+		vgaMemoryMb: 1,
+		graphicsController: 'VBoxVGA',
+		enable3d: false,
 		stateImageUrl: '/vibedos-states/win101.vds.br',
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
@@ -599,9 +599,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		engine: 'vibedos',
 		cpuCount: 1,
 		memoryMb: 16,
-		vgaMemoryMb: 8,
-		graphicsController: 'VBoxSVGA',
-		enable3d: true,
+		vgaMemoryMb: 1,
+		graphicsController: 'VBoxVGA',
+		enable3d: false,
 		stateImageUrl: '/vibedos-states/win203.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -2233,6 +2233,18 @@ export class VibeBoxStore {
 							norm.vramMb = def.vgaMemoryMb;
 							migrated = true;
 						}
+						if (
+							(norm.id === 'vibedos-win101' || norm.id === 'vibedos-win203') &&
+							norm.vgaMemoryMb === 8 &&
+							norm.graphicsController === 'VBoxSVGA' &&
+							norm.enable3d === true
+						) {
+							norm.vgaMemoryMb = def.vgaMemoryMb;
+							norm.vramMb = def.vgaMemoryMb;
+							norm.graphicsController = def.graphicsController;
+							norm.enable3d = def.enable3d;
+							migrated = true;
+						}
 					}
 					if (def && def.stateImageUrl !== undefined) {
 						const curState = typeof norm.stateImageUrl === 'string' ? norm.stateImageUrl.trim() : '';
@@ -2352,7 +2364,7 @@ export class VibeBoxStore {
 		}
 		if (copy.serialPorts.length === 0) copy.serialPorts = createDefaultSerialPorts();
 		const resolvedVram = Math.max(
-			2,
+			1,
 			Math.min(
 				VIBEDOS_MAX_VRAM_MB,
 				typeof copy.vgaMemoryMb === 'number' && Number.isFinite(copy.vgaMemoryMb) && copy.vgaMemoryMb > 0

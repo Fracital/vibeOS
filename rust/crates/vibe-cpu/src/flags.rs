@@ -33,8 +33,9 @@ pub fn sext(v: u64, bits: u32) -> i64 {
 
 #[inline(always)]
 pub fn parity(v: u64) -> u64 {
-	let x = (v ^ (v >> 4)) & 0xF;
-	((0x9669u64 << 2) >> x) & PF
+	let b = v as u32;
+	let x = (b ^ (b >> 4)) & 0xF;
+	(((0x9669u32 << 2) >> x) & (PF as u32)) as u64
 }
 
 /// SF, ZF and PF of a result.
@@ -43,7 +44,7 @@ pub fn szp(res: u64, bits: u32) -> u64 {
 	let r = res & mask(bits);
 	let pf = parity(r);
 	let zf = if r == 0 { ZF } else { 0 };
-	let sf = ((r >> (bits - 1)) & 1) << 7;
+	let sf = (r >> (bits - 1)) << 7;
 	pf | zf | sf
 }
 
@@ -62,15 +63,16 @@ pub fn add(a: u64, b: u64, carry: u64, bits: u32) -> (u64, u64) {
 		return (r, pf | zf | sf | cf | af | of);
 	}
 	let m = (1u64 << bits) - 1;
+	let sb = bits - 1;
 	let (a, b) = (a & m, b & m);
 	let wide = a + b + carry;
 	let r = wide & m;
 	let pf = parity(r);
 	let zf = if r == 0 { ZF } else { 0 };
-	let sf = ((r >> (bits - 1)) & 1) << 7;
+	let sf = (r >> sb) << 7;
 	let cf = (wide >> bits) & 1;
 	let af = (a ^ b ^ r) & AF;
-	let of = ((((a ^ r) & (b ^ r)) >> (bits - 1)) & 1) << 11;
+	let of = (((a ^ r) & (b ^ r)) >> sb) << 11;
 	(r, pf | zf | sf | cf | af | of)
 }
 
@@ -89,14 +91,16 @@ pub fn sub(a: u64, b: u64, borrow: u64, bits: u32) -> (u64, u64) {
 		return (r, pf | zf | sf | cf | af | of);
 	}
 	let m = (1u64 << bits) - 1;
+	let sb = bits - 1;
 	let (a, b) = (a & m, b & m);
-	let r = a.wrapping_sub(b).wrapping_sub(borrow) & m;
+	let wide = a.wrapping_sub(b).wrapping_sub(borrow);
+	let r = wide & m;
 	let pf = parity(r);
 	let zf = if r == 0 { ZF } else { 0 };
-	let sf = ((r >> (bits - 1)) & 1) << 7;
-	let cf = ((b + borrow) > a) as u64;
+	let sf = (r >> sb) << 7;
+	let cf = (wide >> bits) & 1;
 	let af = (a ^ b ^ r) & AF;
-	let of = ((((a ^ b) & (a ^ r)) >> (bits - 1)) & 1) << 11;
+	let of = (((a ^ b) & (a ^ r)) >> sb) << 11;
 	(r, pf | zf | sf | cf | af | of)
 }
 
@@ -104,4 +108,58 @@ pub fn sub(a: u64, b: u64, borrow: u64, bits: u32) -> (u64, u64) {
 #[inline(always)]
 pub fn logic(r: u64, bits: u32) -> u64 {
 	szp(r, bits)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn parity_matches_popcount_across_all_bytes() {
+		for b in 0..=255u64 {
+			let expected = if (b as u8).count_ones() % 2 == 0 { PF } else { 0 };
+			assert_eq!(parity(b), expected, "byte {b:#x}");
+			assert_eq!(parity(b | 0xFF00_0000_0000_AA00), expected, "high bits ignored");
+		}
+	}
+
+	#[test]
+	fn add_sub_borrow_and_overflow_exact() {
+		for &bits in &[8u32, 16, 32, 64] {
+			let m = mask(bits);
+			let s = sign(bits);
+			let samples = [0u64, 1, 0x0F, 0x10, 0x7F, 0x80, s - 1, s, m - 1, m];
+			for &a in &samples {
+				for &b in &samples {
+					for &c in &[0u64, 1] {
+						let (r, f) = add(a, b, c, bits);
+						let (r1, c1) = (a & m).overflowing_add(b & m);
+						let (r2, c2) = r1.overflowing_add(c);
+						let er = if bits == 64 { r2 } else { r2 & m };
+						let ecf = if bits == 64 {
+							(c1 || c2) as u64
+						} else {
+							((a & m) as u128 + (b & m) as u128 + c as u128 > m as u128) as u64
+						};
+						let esf = if er & s != 0 { SF } else { 0 };
+						let ezf = if er == 0 { ZF } else { 0 };
+						let eof = if ((a ^ er) & (b ^ er) & s) != 0 { OF } else { 0 };
+						let eaf = (a ^ b ^ er) & AF;
+						assert_eq!(r, er);
+						assert_eq!(f, ecf | parity(er) | eaf | ezf | esf | eof);
+
+						let (sr, sf) = sub(a, b, c, bits);
+						let esr = (a & m).wrapping_sub(b & m).wrapping_sub(c) & m;
+						let esb_cf = ((b & m) as u128 + c as u128 > (a & m) as u128) as u64;
+						let essf = if esr & s != 0 { SF } else { 0 };
+						let eszf = if esr == 0 { ZF } else { 0 };
+						let esof = if ((a ^ b) & (a ^ esr) & s) != 0 { OF } else { 0 };
+						let esaf = (a ^ b ^ esr) & AF;
+						assert_eq!(sr, esr);
+						assert_eq!(sf, esb_cf | parity(esr) | esaf | eszf | essf | esof);
+					}
+				}
+			}
+		}
+	}
 }

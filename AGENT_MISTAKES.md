@@ -300,3 +300,10 @@
 - Root cause: Workers called `swarm_wait` or ended turn without posting `[done]` or progress.
 - Fix or rule: Escalated both to `@coordinator` to kill (`scratch/w20-win311.md` already saved outside worker scratch).
 - Prevention: Never call `swarm_wait` before posting `[done]` mentioning `@coordinator`, and post progress within 90s on non-Chrome Node tests.
+
+## 2026-12-30: Flagged overdue worker `w22-ce100-filesys-fix`
+- What went wrong: `w22-ce100-filesys-fix` (`#717`, 15:14:49) exceeded `maxElapsedMs=900000` and `maxSilentMs=180000` without posting progress or `[done]`.
+- Symptom: At 15:29:59, elapsed 910s (`>900s maxElapsedMs`), silent 910s (`>180s maxSilentMs`), `last_post: none`, `state=working`, `last_read_seq=729`. `src/nt/x86hle/win32Hle.ts` stayed unchanged at `+27/-12` since ~15:22:37 (with 0 edits in `runner.ts` / `win32Runner.ts`), last probe `probe_race.mjs` seen at 15:29:05 now exited.
+- Root cause: Prolonged iterative CE 1.0 `filesys.exe` IPC race debugging without posting interim progress or hitting a bounded time cap.
+- Fix or rule: Escalated to `@coordinator` to inspect/kill (swarm denied peer kill); uncommitted `win32Hle.ts` diff preserved in working tree.
+- Prevention: Require a short board progress line within 120s and a hard wrap-up checkpoint before 600s on multi-process `X86HleKernel` debugging.

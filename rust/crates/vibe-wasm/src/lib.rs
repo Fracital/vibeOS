@@ -455,6 +455,9 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
 			m.mouse_engine.router.set_wince_mode(is_wince);
 			h.guest_mouse_sync.set_disabled(is_wince);
+			if is_wince {
+				m.board.hw.chip.align_wince_aux_phase_if_needed();
+			}
 			if h.host_dom_cursor_active && w > 0 && hh > 0 && !is_wince {
 				m.mouse_engine.router.set_last_pos((w / 2) as f64, (hh / 2) as f64);
 				if h.rust_cursor_suppression_enabled {

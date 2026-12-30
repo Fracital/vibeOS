@@ -14,7 +14,7 @@
 // changes in between accumulate in Rust and go out with the next frame.
 import { CatalogExtentBlockDevice } from './core/catalogExtentBlockDevice';
 import { brotliDecode, isVds1Snapshot } from './core/brotliDecode';
-import { ensureVibeHotLoaded, isVibeHotReady } from './core/vibeHot';
+import { initVibeHotFromBytes, isVibeHotReady, type VibeHotExports } from './core/vibeHot';
 import type { GuestNic } from '../../dos/guestNic';
 import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHttpResponse } from '../../dos/wispNet';
 import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
@@ -229,13 +229,77 @@ const fetched = { packs: 0, bytes: 0, ms: 0, drive: 0 };
 
 let lastStats = performance.now();
 let lastInsns = 0;
+const VIBE_HOT_WASM_URL = '/vibedos-wasm/vibe-hot.wasm';
+const VIBE_HOT_CACHE_NAME = 'vibeos-vm-assets-v1';
+let workerVibeHotPromise: Promise<VibeHotExports | null> | null = null;
+
+function ensureWorkerVibeHotLoaded(): Promise<VibeHotExports | null> {
+	if (isVibeHotReady()) return Promise.resolve(null);
+	if (workerVibeHotPromise) return workerVibeHotPromise;
+	if (typeof fetch !== 'function' || typeof WebAssembly === 'undefined') {
+		return Promise.resolve(null);
+	}
+	const g = globalThis as { __vibeHotBytePromises?: Map<string, Promise<ArrayBuffer | null>> };
+	const promise = (async (): Promise<VibeHotExports | null> => {
+		try {
+			let cache: Cache | null = null;
+			let buf: ArrayBuffer | null = null;
+			if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
+				try {
+					cache = await caches.open(VIBE_HOT_CACHE_NAME);
+					const hit = await cache.match(VIBE_HOT_WASM_URL);
+					if (hit && hit.ok) {
+						buf = await hit.arrayBuffer();
+					}
+				} catch {
+					cache = null;
+				}
+			}
+			if (!buf) {
+				const shared = g.__vibeHotBytePromises;
+				const inflight = shared?.get(VIBE_HOT_WASM_URL);
+				if (inflight) {
+					buf = await inflight;
+				}
+			}
+			if (!buf) {
+				const res = await fetch(VIBE_HOT_WASM_URL);
+				if (!res.ok) return null;
+				buf = await res.arrayBuffer();
+				if (cache) {
+					try {
+						void cache
+							.put(
+								VIBE_HOT_WASM_URL,
+								new Response(buf.slice(0), { headers: { 'content-type': 'application/wasm' } }),
+							)
+							.catch(() => {});
+					} catch {
+						// Ignore Cache API quota errors.
+					}
+				}
+			}
+			return await initVibeHotFromBytes(buf);
+		} catch {
+			return null;
+		}
+	})();
+	workerVibeHotPromise = promise;
+	void promise.then((ex) => {
+		if (!ex && workerVibeHotPromise === promise) workerVibeHotPromise = null;
+	});
+	return promise;
+}
+
 let lastWindowsPoll = 0;
 let lastWindowsScan = -Infinity;
 let lastWindowsMiss = false;
 let lastWindowsJson = '';
+let lastWindowsBytes: Uint8Array | null = null;
 let windowPollingActive = false;
 let lastCursorPoll = 0;
 let lastRawCursorJson = '';
+let lastRawCursorBytes: Uint8Array | null = null;
 let lastRustGuestCursorOwned: boolean | null = null;
 let lastWheelOk: boolean | null = null;
 let hostDomCursorActive = true;
@@ -278,8 +342,10 @@ let cachedAudioF32Buf: ArrayBuffer | null = null;
 let cachedAudioF32Ptr = 0;
 let cachedAudioF32: Float32Array | null = null;
 let haltedTimer: number | null = null;
-let pendingAbsPointer: { x: number; y: number; buttons: number } | null = null;
-let pendingRelMouse: { dx: number; dy: number; buttons: number } | null = null;
+let hasPendingAbs = false;
+const pendingAbsSlot = { x: 0, y: 0, buttons: 0 };
+let hasPendingRel = false;
+const pendingRelSlot = { dx: 0, dy: 0, buttons: 0 };
 let lastAppliedButtons = 0;
 let lastPointerX: number | null = null;
 let lastPointerY: number | null = null;
@@ -768,6 +834,7 @@ function pollCursor(now: number, force = false): void {
 				post({ type: 'cursorGuestOwned', active: guestOwns });
 				if (!guestOwns) {
 					lastRawCursorJson = '';
+					lastRawCursorBytes = null;
 					lastModernShapeKey = '';
 				}
 			}
@@ -781,8 +848,13 @@ function pollCursor(now: number, force = false): void {
 		}
 		if (modLen > 0 && x!.vibe_cursor_json) {
 			try {
-				const rawJson = str(x!.vibe_cursor_json(h), modLen);
-				if (rawJson === lastRawCursorJson) return;
+				const cursorPtr = x!.vibe_cursor_json(h);
+				if (matchesCachedBytes(cursorPtr, modLen, lastRawCursorBytes)) return;
+				const rawJson = str(cursorPtr, modLen);
+				if (rawJson === lastRawCursorJson) {
+					lastRawCursorBytes = copyWasmBytes(cursorPtr, modLen);
+					return;
+				}
 				const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
 				const set = cursorIconSetForEra(cursorEraSet) ?? 'win7';
 				const resolvedName = parsed.name || lastValidCursorName || 'arrow';
@@ -795,6 +867,7 @@ function pollCursor(now: number, force = false): void {
 					busyCursorStreak = 0;
 				}
 				lastRawCursorJson = rawJson;
+				lastRawCursorBytes = copyWasmBytes(cursorPtr, modLen);
 				if (parsed.name) {
 					lastValidCursorSet = set;
 					lastValidCursorName = parsed.name;
@@ -880,6 +953,21 @@ function memU32(): Uint32Array {
 		cachedU32 = new Uint32Array(buf);
 	}
 	return cachedU32;
+}
+
+function matchesCachedBytes(ptr: number, len: number, prev: Uint8Array | null): boolean {
+	if (!ptr || !prev || prev.byteLength !== len) return false;
+	const view = memU8();
+	const base = ptr >>> 0;
+	for (let i = 0; i < len; i++) {
+		if (view[base + i] !== prev[i]) return false;
+	}
+	return true;
+}
+
+function copyWasmBytes(ptr: number, len: number): Uint8Array {
+	const base = ptr >>> 0;
+	return memU8().slice(base, base + len);
 }
 
 function str(ptr: number, len: number): string {
@@ -991,8 +1079,8 @@ async function init(
 	inflightSinceMs = 0;
 	resetResizeFrameHold();
 	const cappedWant = Math.min(4, Math.max(1, Math.floor(want) || 1));
-	// Warm vibe-hot.wasm Rust Brotli decoder concurrently with vibe-core instantiation and pool startup.
-	void ensureVibeHotLoaded();
+	// Warm vibe-hot.wasm Rust Brotli decoder concurrently via shared Cache API lookup.
+	void ensureWorkerVibeHotLoaded();
 	shared = WebAssembly.Module.imports(module).some((i) => i.kind === 'memory');
 	if (shared) {
 		try {
@@ -1136,7 +1224,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	const input = new Uint8Array(vds);
 	let raw: Uint8Array = input;
 	if (!isVds1Snapshot(input)) {
-		if (!isVibeHotReady()) await ensureVibeHotLoaded();
+		if (!isVibeHotReady()) await ensureWorkerVibeHotLoaded();
 		raw = brotliDecode(input);
 		if (!isVds1Snapshot(raw)) {
 			throw new Error('Decompressed vibeDOS snapshot does not start with VDS1 magic.');
@@ -1172,12 +1260,14 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	lastValidCursorName = 'arrow';
 	lastModernShapeKey = '';
 	lastRawCursorJson = '';
+	lastRawCursorBytes = null;
 	lastRustGuestCursorOwned = null;
 	lastWindowsScan = -Infinity;
 	lastWindowsMiss = false;
 	lastWindowsJson = '';
-	pendingAbsPointer = null;
-	pendingRelMouse = null;
+	lastWindowsBytes = null;
+	hasPendingAbs = false;
+	hasPendingRel = false;
 	lastAppliedButtons = 0;
 	lastPointerX = null;
 	lastPointerY = null;
@@ -1549,6 +1639,7 @@ function pollWindows(now: number): void {
 	if (shouldSkipLegacyWindowScan()) {
 		if (lastWindowsJson !== '') {
 			lastWindowsJson = '';
+			lastWindowsBytes = null;
 			post({ type: 'windows', era: null, windows: [] });
 		}
 		return;
@@ -1564,9 +1655,22 @@ function pollWindows(now: number): void {
 	} else if (scan) {
 		lastWindowsMiss = true;
 	}
-	const json = len ? str(x!.vibe_guest_windows_json(h), len) : '';
-	if (json === lastWindowsJson) return;
+	if (!len) {
+		if (lastWindowsJson === '') return;
+		lastWindowsJson = '';
+		lastWindowsBytes = null;
+		post({ type: 'windows', era: null, windows: [] });
+		return;
+	}
+	const jsonPtr = x!.vibe_guest_windows_json(h);
+	if (matchesCachedBytes(jsonPtr, len, lastWindowsBytes)) return;
+	const json = str(jsonPtr, len);
+	if (json === lastWindowsJson) {
+		lastWindowsBytes = copyWasmBytes(jsonPtr, len);
+		return;
+	}
 	lastWindowsJson = json;
+	lastWindowsBytes = copyWasmBytes(jsonPtr, len);
 	const parsed = json ? (JSON.parse(json) as { era: GuestWindowEra; windows: GuestWindowInfo[] }) : { era: null, windows: [] };
 	post({ type: 'windows', era: parsed.era, windows: parsed.windows });
 }
@@ -1684,15 +1788,13 @@ function applyRelativeMouse(dx: number, dy: number, buttons: number): void {
 }
 
 function flushPendingMouse(): void {
-	if (pendingAbsPointer) {
-		const p = pendingAbsPointer;
-		pendingAbsPointer = null;
-		applyPointer(p.x, p.y, p.buttons);
+	if (hasPendingAbs) {
+		hasPendingAbs = false;
+		applyPointer(pendingAbsSlot.x, pendingAbsSlot.y, pendingAbsSlot.buttons);
 	}
-	if (pendingRelMouse) {
-		const m = pendingRelMouse;
-		pendingRelMouse = null;
-		applyRelativeMouse(m.dx, m.dy, m.buttons);
+	if (hasPendingRel) {
+		hasPendingRel = false;
+		applyRelativeMouse(pendingRelSlot.dx, pendingRelSlot.dy, pendingRelSlot.buttons);
 	}
 }
 
@@ -1864,8 +1966,11 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 					flushPendingMouse();
 					applyPointer(msg.x, msg.y, btn);
 				} else {
-					pendingRelMouse = null;
-					pendingAbsPointer = { x: msg.x, y: msg.y, buttons: btn };
+					hasPendingRel = false;
+					hasPendingAbs = true;
+					pendingAbsSlot.x = msg.x;
+					pendingAbsSlot.y = msg.y;
+					pendingAbsSlot.buttons = btn;
 				}
 				wakeOnInput();
 			}
@@ -1884,6 +1989,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			windowPollingActive = Boolean(msg.active);
 			if (!windowPollingActive && lastWindowsJson !== '') {
 				lastWindowsJson = '';
+				lastWindowsBytes = null;
 				post({ type: 'windows', era: null, windows: [] });
 			}
 			break;
@@ -1966,12 +2072,15 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 				if (btn !== lastAppliedButtons) {
 					flushPendingMouse();
 					applyRelativeMouse(msg.dx, msg.dy, btn);
-				} else if (pendingRelMouse && pendingRelMouse.buttons === btn) {
-					pendingRelMouse.dx += msg.dx;
-					pendingRelMouse.dy += msg.dy;
+				} else if (hasPendingRel && pendingRelSlot.buttons === btn) {
+					pendingRelSlot.dx += msg.dx;
+					pendingRelSlot.dy += msg.dy;
 				} else {
-					pendingAbsPointer = null;
-					pendingRelMouse = { dx: msg.dx, dy: msg.dy, buttons: btn };
+					hasPendingAbs = false;
+					hasPendingRel = true;
+					pendingRelSlot.dx = msg.dx;
+					pendingRelSlot.dy = msg.dy;
+					pendingRelSlot.buttons = btn;
 				}
 				wakeOnInput();
 			}

@@ -3,7 +3,14 @@
 // uploads only dirty scanlines from SharedArrayBuffer directly to the GPU, and presents
 // with WebGPU (primary), WebGL2 (automatic fallback), or OffscreenCanvas 2D (final fallback).
 
-import { CTRL_FRAME_SEQ, SharedControlBridge } from '../../dos/worker';
+import {
+	CTRL_DIRTY_Y0,
+	CTRL_DIRTY_Y1,
+	CTRL_FRAME_SEQ,
+	CTRL_VIDEO_HEIGHT,
+	CTRL_VIDEO_WIDTH,
+	SharedControlBridge,
+} from '../../dos/worker';
 import type {
 	VibeDosGpuBackend,
 	VibeDosGpuInfo,
@@ -1197,22 +1204,26 @@ class VibeDosGpuRenderer {
 		this.scheduleLoop();
 	}
 
+	private readonly onRafTick = (): void => {
+		this.rafId = 0;
+		if (this.stopped || !this.active || !this.bridge) return;
+		this.stepRenderTick();
+	};
+
+	private readonly onTimeoutTick = (): void => {
+		this.timeoutId = null;
+		if (this.stopped || !this.active || !this.bridge) return;
+		this.stepRenderTick();
+	};
+
 	private scheduleLoop(): void {
 		if (this.stopped || !this.active || !this.bridge || !this.backend) return;
 		if (this.rafId || this.timeoutId !== null) return;
 
 		if (typeof this.scope.requestAnimationFrame === 'function') {
-			this.rafId = this.scope.requestAnimationFrame(() => {
-				this.rafId = 0;
-				if (this.stopped || !this.active || !this.bridge) return;
-				this.stepRenderTick();
-			});
+			this.rafId = this.scope.requestAnimationFrame(this.onRafTick);
 		} else {
-			this.timeoutId = setTimeout(() => {
-				this.timeoutId = null;
-				if (this.stopped || !this.active || !this.bridge) return;
-				this.stepRenderTick();
-			}, 8);
+			this.timeoutId = setTimeout(this.onTimeoutTick, 8);
 		}
 	}
 
@@ -1234,19 +1245,26 @@ class VibeDosGpuRenderer {
 		const canvas = this.canvas;
 		if (!bridge || !videoBytes || !videoU32 || !canvas || !this.backend) return false;
 
-		const seq = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
+		const ctrl = bridge.ctrl;
+		const seq = Atomics.load(ctrl, CTRL_FRAME_SEQ);
 		if (seq === this.lastSeq) return false;
 
-		let meta = bridge.readFrameMeta();
-		let seqAfter = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
-		if (seqAfter !== meta.seq) {
-			meta = bridge.readFrameMeta();
-			seqAfter = Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ);
+		let metaSeq = Atomics.load(ctrl, CTRL_FRAME_SEQ);
+		let width = Atomics.load(ctrl, CTRL_VIDEO_WIDTH);
+		let height = Atomics.load(ctrl, CTRL_VIDEO_HEIGHT);
+		let dirtyY0 = Atomics.load(ctrl, CTRL_DIRTY_Y0);
+		let dirtyY1 = Atomics.load(ctrl, CTRL_DIRTY_Y1);
+		let seqAfter = Atomics.load(ctrl, CTRL_FRAME_SEQ);
+		if (seqAfter !== metaSeq) {
+			metaSeq = Atomics.load(ctrl, CTRL_FRAME_SEQ);
+			width = Atomics.load(ctrl, CTRL_VIDEO_WIDTH);
+			height = Atomics.load(ctrl, CTRL_VIDEO_HEIGHT);
+			dirtyY0 = Atomics.load(ctrl, CTRL_DIRTY_Y0);
+			dirtyY1 = Atomics.load(ctrl, CTRL_DIRTY_Y1);
+			seqAfter = Atomics.load(ctrl, CTRL_FRAME_SEQ);
 		}
-		const tornMeta = seqAfter !== meta.seq;
+		const tornMeta = seqAfter !== metaSeq;
 		if (tornMeta) return false;
-		const width = meta.width;
-		const height = meta.height;
 		const maxTex = this.gpuInfo?.maxTextureSize ?? 4096;
 		if (width <= 0 || height <= 0 || width > maxTex || height > maxTex) return false;
 
@@ -1254,7 +1272,7 @@ class VibeDosGpuRenderer {
 		if (!Number.isSafeInteger(pixelCount) || pixelCount * 4 > videoBytes.byteLength) return false;
 
 		const resized = width !== this.width || height !== this.height;
-		const consecutive = !tornMeta && this.lastSeq !== 0 && meta.seq === this.lastSeq + 1;
+		const consecutive = !tornMeta && this.lastSeq !== 0 && metaSeq === this.lastSeq + 1;
 		const forceFull = resized || !this.shadowValid || this.lastSeq === 0;
 
 		if (resized) {
@@ -1275,19 +1293,19 @@ class VibeDosGpuRenderer {
 
 		if (forceFull) {
 			shadowU32.set(videoU32.subarray(0, pixelCount));
-			if (Atomics.load(bridge.ctrl, CTRL_FRAME_SEQ) !== meta.seq) {
+			if (Atomics.load(ctrl, CTRL_FRAME_SEQ) !== metaSeq) {
 				// Re-read on next tick if the producer swapped frames mid-copy to avoid tearing on resize.
 				this.shadowValid = false;
 				return false;
 			}
-			this.lastSeq = meta.seq;
+			this.lastSeq = metaSeq;
 			this.shadowValid = true;
 		} else {
-			this.lastSeq = meta.seq;
+			this.lastSeq = metaSeq;
 			// Scan only the published dirty band when consecutive; otherwise diff the whole shadow
 			// framebuffer so skipped CPU frames still upload only the tight changed rectangle.
-			const scanY0 = consecutive ? Math.max(0, Math.min(height, meta.dirtyY0)) : 0;
-			const scanY1 = consecutive ? Math.max(scanY0, Math.min(height, meta.dirtyY1)) : height;
+			const scanY0 = consecutive ? Math.max(0, Math.min(height, dirtyY0)) : 0;
+			const scanY1 = consecutive ? Math.max(scanY0, Math.min(height, dirtyY1)) : height;
 			if (scanY1 <= scanY0) {
 				if (this.backend === 'webgl2') {
 					this.drawCurrentTexture();
@@ -1481,7 +1499,8 @@ class VibeDosGpuRenderer {
 		const dstRowBytes = w * 4;
 		const needed = dstRowBytes * h;
 		if (this.uploadScratchBytes.byteLength < needed) {
-			this.uploadScratchBytes = new Uint8Array(needed);
+			const nextCap = Math.max(needed, (this.uploadScratchBytes.byteLength << 1) || 65536);
+			this.uploadScratchBytes = new Uint8Array(nextCap);
 		}
 		const dst = this.uploadScratchBytes;
 		const srcColByte = x * 4;

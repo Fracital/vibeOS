@@ -309,7 +309,11 @@ impl Pit {
 				c.latched = s["latched"].as_u64().map(|x| x as u16);
 				c.read_high = flag(s, "readHigh");
 				c.write_high = flag(s, "writeHigh");
-				c.fired = false;
+				c.fired = if c.mode == 0 {
+					s["outHigh"].as_bool().unwrap_or(false)
+				} else {
+					false
+				};
 			}
 		}
 	}
@@ -327,6 +331,7 @@ impl Pit {
 					"latched": c.latched,
 					"readHigh": c.read_high,
 					"writeHigh": c.write_high,
+					"outHigh": !(c.mode == 0 && !c.fired),
 				})
 			})
 			.collect();
@@ -979,6 +984,28 @@ impl Chipset {
 
 	pub fn aux_enabled(&self) -> bool {
 		self.aux_enabled
+	}
+
+	/// Repairs the `wince3.vds.br` mid-packet PS/2 state where slave PIC IRQ12 (`0x10`) is
+	/// latched with an empty `kbd_queue` (`auxDeviceId == 0`, `lastByte == 0`, `lastIsAux`).
+	/// Enqueues three zero bytes so the stale IRQ12 read completes a full 3-byte packet and
+	/// subsequent packets stay byte-aligned.
+	pub fn align_wince_aux_phase_if_needed(&mut self) -> bool {
+		if self.aux_device_id == 0
+			&& self.aux_enabled
+			&& self.aux_reporting
+			&& self.kbd_last == 0
+			&& self.kbd_last_aux
+			&& self.kbd_queue.is_empty()
+			&& (self.pic[1].irr & 0x10) != 0
+		{
+			self.aux_tail_coalescible = false;
+			self.enqueue(0, true);
+			self.enqueue(0, true);
+			self.enqueue(0, true);
+			return true;
+		}
+		false
 	}
 
 	/// See repairInterruptStateAfterRestore in memory.ts: drop stale in-service bits when the
@@ -2047,5 +2074,73 @@ mod tests {
 		assert_eq!(pkts.len(), 12);
 		assert_eq!(pkts[10], (0, 0, 0, 2), "wheel packet must remain intact");
 		assert_eq!(pkts[11], (8, -2, 0, 0), "motion packets after wheel coalesce cleanly");
+	}
+
+	#[test]
+	fn pit_out_bit_parity_across_modes_0_2_3_and_snapshot_roundtrip() {
+		let mut pit = Pit::default();
+		// Mode 0 before firing (reload 0x40 > read-back advance of 17 ticks): out_bit (0x80) must be 0.
+		pit.write_control(0x30);
+		pit.write_channel(0, 0x40);
+		pit.write_channel(0, 0x00);
+		pit.write_control(0xC2);
+		let s0_low = pit.read_channel(0);
+		assert_eq!(s0_low & 0x80, 0);
+		let _ = (pit.read_channel(0), pit.read_channel(0));
+		assert_eq!(pit.export()["channels"][0]["outHigh"], serde_json::json!(false));
+
+		// Mode 0 after firing: out_bit must be 0x80 and survive export/import.
+		pit.ch[0].fired = true;
+		let exported = pit.export();
+		assert_eq!(exported["channels"][0]["outHigh"], serde_json::json!(true));
+		let mut restored = Pit::default();
+		restored.import(&exported);
+		restored.write_control(0xC2);
+		assert_eq!(restored.read_channel(0) & 0x80, 0x80);
+
+		// Modes 2 and 3 always report out_bit = 0x80 (matching memory.ts outHigh !== false).
+		for mode in [2u8, 3u8] {
+			let mut p = Pit::default();
+			p.write_control(0x30 | (mode << 1));
+			p.write_channel(0, 0x34);
+			p.write_channel(0, 0x12);
+			p.write_control(0xC2);
+			assert_eq!(p.read_channel(0) & 0x80, 0x80, "mode {mode} out_bit");
+			let exp = p.export();
+			assert_eq!(exp["channels"][0]["outHigh"], serde_json::json!(true));
+			let mut imp = Pit::default();
+			imp.import(&exp);
+			imp.write_control(0xC2);
+			assert_eq!(imp.read_channel(0) & 0x80, 0x80, "mode {mode} restored out_bit");
+		}
+	}
+
+	#[test]
+	fn align_wince_aux_phase_pads_only_interrupted_3byte_packet() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.set_aux_state(true, true, Some(true));
+		chip.kbd_last = 0;
+		chip.kbd_last_aux = true;
+		chip.pic[1].irr = 0x10;
+		assert!(chip.align_wince_aux_phase_if_needed());
+		assert_eq!(chip.kbd_queue_len(), (3, 3));
+		// Second call sees non-empty queue and does nothing.
+		assert!(!chip.align_wince_aux_phase_if_needed());
+		assert_eq!(chip.in8(0x60), 0);
+		assert_eq!(chip.in8(0x60), 0);
+		assert_eq!(chip.in8(0x60), 0);
+
+		// Aligned snapshot with IRR12 clear must not be padded.
+		chip.kbd_last = 0;
+		chip.kbd_last_aux = true;
+		chip.pic[1].irr = 0;
+		assert!(!chip.align_wince_aux_phase_if_needed());
+		assert_eq!(chip.kbd_queue_len(), (0, 0));
+
+		// IntelliMouse (aux_device_id == 3) must not be padded.
+		chip.set_aux_device_id(3);
+		chip.pic[1].irr = 0x10;
+		assert!(!chip.align_wince_aux_phase_if_needed());
+		assert_eq!(chip.kbd_queue_len(), (0, 0));
 	}
 }

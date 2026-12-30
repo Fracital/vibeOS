@@ -49,6 +49,7 @@ interface OverlayWindowRecord {
 	readonly root: HTMLElement;
 	readonly close: (force?: boolean) => void;
 	readonly focus: () => void;
+	readonly reclampToHost: () => void;
 	readonly getBoundHwnd: () => number | null;
 	readonly bindToHwnd: (hwnd: number) => void;
 	readonly applyHwndSync: (ev: GuestHwndSyncEvent) => void;
@@ -265,6 +266,11 @@ export function createInVmAppHost(
 		return cachedFbRect;
 	};
 
+	const getHostSize = (): { w: number; h: number } => ({
+		w: Math.max(1, Math.floor(screenEl.clientWidth || 640)),
+		h: Math.max(1, Math.floor(screenEl.clientHeight || 480)),
+	});
+
 	const clampBounds = (
 		x: number,
 		y: number,
@@ -273,14 +279,33 @@ export function createInVmAppHost(
 		minW = 240,
 		minH = 160,
 	) => {
-		const maxW = Math.max(minW + 16, screenEl.clientWidth || 640);
-		const maxH = Math.max(minH + 16, screenEl.clientHeight || 480);
-		const width = clamp(w, minW, maxW - 8);
-		const height = clamp(h, minH, maxH - 8);
-		const left = clamp(x, 4, maxW - width - 4);
-		const top = clamp(y, 4, maxH - height - 4);
+		const { w: hostW, h: hostH } = getHostSize();
+		const availW = Math.max(1, hostW - 8);
+		const availH = Math.max(1, hostH - 8);
+		const effMinW = Math.min(minW, availW);
+		const effMinH = Math.min(minH, availH);
+		const width = clamp(w, effMinW, availW);
+		const height = clamp(h, effMinH, availH);
+		const padX = Math.min(4, Math.max(0, Math.floor((hostW - width) / 2)));
+		const padY = Math.min(4, Math.max(0, Math.floor((hostH - height) / 2)));
+		const left = clamp(x, padX, Math.max(padX, hostW - width - padX));
+		const top = clamp(y, padY, Math.max(padY, hostH - height - padY));
 		return { left, top, width, height };
 	};
+
+	let screenResizeObserver: ResizeObserver | null = null;
+	if (typeof ResizeObserver === 'function') {
+		screenResizeObserver = new ResizeObserver(() => {
+			if (disposed) return;
+			invalidateFbRectCache();
+			for (const rec of windows.values()) {
+				if (rec.getBoundHwnd() === null) {
+					rec.reclampToHost();
+				}
+			}
+		});
+		screenResizeObserver.observe(screenEl);
+	}
 
 	const createOverlayWindow = (spec: WindowSpec): DesktopWindow => {
 		const winId = `vibebox-invm-win-${nextWindowSeq++}`;
@@ -295,11 +320,10 @@ export function createInVmAppHost(
 
 		const minWidth = spec.minWidth ?? 240;
 		const minHeight = spec.minHeight ?? 160;
-		const screenW = screenEl.clientWidth || 640;
-		const screenH = screenEl.clientHeight || 480;
+		const { w: screenW, h: screenH } = getHostSize();
 		const cascade = ((nextWindowSeq - 1) % 6) * 20;
-		const initW = spec.width ?? Math.min(720, Math.max(320, screenW - 48));
-		const initH = spec.height ?? Math.min(480, Math.max(220, screenH - 48));
+		const initW = spec.width ?? Math.min(720, Math.max(240, screenW - 48));
+		const initH = spec.height ?? Math.min(480, Math.max(180, screenH - 48));
 		const initX =
 			spec.x ?? Math.max(12, Math.floor((screenW - initW) / 2) + (spec.position === 'center' ? 0 : cascade));
 		const initY =
@@ -339,12 +363,11 @@ export function createInVmAppHost(
 			}
 			root.style.display = 'flex';
 			if (maximized || fullscreen) {
-				const maxW = Math.max(minWidth + 16, screenEl.clientWidth || 640);
-				const maxH = Math.max(minHeight + 16, screenEl.clientHeight || 480);
+				const { w: hostW, h: hostH } = getHostSize();
 				root.style.left = '0px';
 				root.style.top = '0px';
-				root.style.width = `${maxW}px`;
-				root.style.height = `${maxH}px`;
+				root.style.width = `${hostW}px`;
+				root.style.height = `${hostH}px`;
 			} else {
 				root.style.left = `${bounds.left}px`;
 				root.style.top = `${bounds.top}px`;
@@ -514,7 +537,8 @@ export function createInVmAppHost(
 
 		const bindDrag = (handle: HTMLElement): (() => void) => {
 			const onDown = (ev: PointerEvent): void => {
-				if (ev.button !== 0 || (ev.target as HTMLElement)?.closest('button')) return;
+				const target = ev.target as HTMLElement | null;
+				if (ev.button !== 0 || target?.closest('button, [data-no-window-drag="true"]')) return;
 				focusWindow();
 				if (maximized || fullscreen || closed || boundHwnd !== null) return;
 				ev.preventDefault();
@@ -676,6 +700,13 @@ export function createInVmAppHost(
 			root,
 			close: closeWindow,
 			focus: focusWindow,
+			reclampToHost: () => {
+				if (closed || boundHwnd !== null) return;
+				if (!maximized && !fullscreen) {
+					bounds = clampBounds(bounds.left, bounds.top, bounds.width, bounds.height, minWidth, minHeight);
+				}
+				applyBounds();
+			},
 			getBoundHwnd: () => boundHwnd,
 			bindToHwnd,
 			applyHwndSync,
@@ -1007,6 +1038,8 @@ export function createInVmAppHost(
 		},
 		dispose() {
 			disposed = true;
+			screenResizeObserver?.disconnect();
+			screenResizeObserver = null;
 			invalidateFbRectCache();
 			for (const rec of [...windows.values()]) {
 				rec.close(true);

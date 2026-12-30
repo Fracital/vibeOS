@@ -35,24 +35,37 @@ const RBP: usize = 5;
 const RSI: usize = 6;
 const RDI: usize = 7;
 
-/// Bitmasks for verifying `len` (0..=15) instruction bytes packed into `(lo: u64, hi: u64)`.
-const LEN_MASK: [(u64, u64); 16] = [
-	(0, 0),
-	(0x0000_0000_0000_00FF, 0),
-	(0x0000_0000_0000_FFFF, 0),
-	(0x0000_0000_00FF_FFFF, 0),
-	(0x0000_0000_FFFF_FFFF, 0),
-	(0x0000_00FF_FFFF_FFFF, 0),
-	(0x0000_FFFF_FFFF_FFFF, 0),
-	(0x00FF_FFFF_FFFF_FFFF, 0),
-	(0xFFFF_FFFF_FFFF_FFFF, 0),
-	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_0000_00FF),
-	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_0000_FFFF),
-	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_00FF_FFFF),
-	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_0000_FFFF_FFFF),
-	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_00FF_FFFF_FFFF),
-	(0xFFFF_FFFF_FFFF_FFFF, 0x0000_FFFF_FFFF_FFFF),
-	(0xFFFF_FFFF_FFFF_FFFF, 0x00FF_FFFF_FFFF_FFFF),
+/// Low-64-bit masks for verifying `len` (0..=8) instruction bytes packed into `lo: u64`.
+const LEN_MASK_LO: [u64; 9] = [
+	0,
+	0x0000_0000_0000_00FF,
+	0x0000_0000_0000_FFFF,
+	0x0000_0000_00FF_FFFF,
+	0x0000_0000_FFFF_FFFF,
+	0x0000_00FF_FFFF_FFFF,
+	0x0000_FFFF_FFFF_FFFF,
+	0x00FF_FFFF_FFFF_FFFF,
+	0xFFFF_FFFF_FFFF_FFFF,
+];
+
+/// High-64-bit masks for verifying `len` (9..=15) instruction bytes packed into `hi: u64`.
+const LEN_MASK_HI: [u64; 16] = [
+	0,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0,
+	0x0000_0000_0000_00FF,
+	0x0000_0000_0000_FFFF,
+	0x0000_0000_00FF_FFFF,
+	0x0000_0000_FFFF_FFFF,
+	0x0000_00FF_FFFF_FFFF,
+	0x0000_FFFF_FFFF_FFFF,
+	0x00FF_FFFF_FFFF_FFFF,
 ];
 
 #[cold]
@@ -1321,7 +1334,11 @@ fn ea_fast(cpu: &Cpu, base: u8, idx: u8, scale_shift: u8, disp: u64, asz: u32) -
 	if idx < 16 {
 		a = a.wrapping_add(cpu.gpr[idx as usize] << (scale_shift & 3));
 	}
-	if asz == 64 { a } else { a & ((1u64 << asz) - 1) }
+	match asz {
+		64 => a,
+		32 => a as u32 as u64,
+		_ => a & 0xFFFF,
+	}
 }
 
 #[inline(always)]
@@ -2076,7 +2093,7 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			if !matches!(op, AluOp::Cmp | AluOp::Test) {
 				gset_cpu(cpu, dst, w, r);
 			}
-			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rflags = (cpu.rflags & !ARITH) | f;
 			cpu.rip = next;
 			Ok(())
 		}
@@ -2086,7 +2103,7 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			if !matches!(op, AluOp::Cmp | AluOp::Test) {
 				gset_cpu(cpu, dst, w, r);
 			}
-			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rflags = (cpu.rflags & !ARITH) | f;
 			cpu.rip = next;
 			Ok(())
 		}
@@ -2100,7 +2117,7 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			if !matches!(op, AluOp::Cmp | AluOp::Test) {
 				gset_cpu(cpu, dst, w, r);
 			}
-			cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+			cpu.rflags = (cpu.rflags & !ARITH) | f;
 			cpu.rip = next;
 			Ok(())
 		}
@@ -2113,7 +2130,7 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			if matches!(op, AluOp::Cmp | AluOp::Test) {
 				let a = read_mem_fast(cpu, bus, lin, size)?;
 				let (_, f) = alu_compute(op, a, b, cf, w);
-				cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+				cpu.rflags = (cpu.rflags & !ARITH) | f;
 				cpu.rip = next;
 				return Ok(());
 			}
@@ -2124,7 +2141,7 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 						let a = u64::from_le_bytes(buf);
 						let (r, f) = alu_compute(op, a, b, cf, w);
 						bus.write(pa, &r.to_le_bytes()[..size]);
-						cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+						cpu.rflags = (cpu.rflags & !ARITH) | f;
 						cpu.rip = next;
 						return Ok(());
 					}
@@ -2141,7 +2158,7 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 			if matches!(op, AluOp::Cmp | AluOp::Test) {
 				let a = read_mem_fast(cpu, bus, lin, size)?;
 				let (_, f) = alu_compute(op, a, b, cf, w);
-				cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+				cpu.rflags = (cpu.rflags & !ARITH) | f;
 				cpu.rip = next;
 				return Ok(());
 			}
@@ -2152,7 +2169,7 @@ fn exec_fast<B: Bus>(cpu: &mut Cpu, bus: &mut B, fast: FastOp, asz: u32, next: u
 						let a = u64::from_le_bytes(buf);
 						let (r, f) = alu_compute(op, a, b, cf, w);
 						bus.write(pa, &r.to_le_bytes()[..size]);
-						cpu.rflags = (cpu.rflags & !ARITH) | (f & ARITH);
+						cpu.rflags = (cpu.rflags & !ARITH) | f;
 						cpu.rip = next;
 						return Ok(());
 					}
@@ -3430,12 +3447,11 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 			let e = &cpu.icache_fast[slot];
 			if e.ip == ip && e.mode_amd == mode_amd {
 				let len = (e.len as usize) & 15;
-				let (mlo, mhi) = LEN_MASK[len];
 				let hit = if len <= 8 {
-					((lo ^ e.raw_lo) & mlo) == 0
+					((lo ^ e.raw_lo) & LEN_MASK_LO[len]) == 0
 				} else {
 					let hi = u64::from_le_bytes(buf16[8..16].try_into().unwrap());
-					(((lo ^ e.raw_lo) & mlo) | ((hi ^ e.raw_hi) & mhi)) == 0
+					((lo ^ e.raw_lo) | ((hi ^ e.raw_hi) & LEN_MASK_HI[len])) == 0
 				};
 				if hit {
 					let fast = e.fast;
