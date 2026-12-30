@@ -312,3 +312,10 @@
 - **Worker:** `w24-ce100-shared-mutex` (assigned #749 at 2026-12-30 21:51:24Z)
 - **Issue:** Exceeded `maxElapsedMs=720000` (12 min 29 sec elapsed at 22:03:49Z) with no board post or status update.
 - **Action:** Killed by `policer-24` and escalated to coordinator.
+
+## Wave 24-30: Missed WinCE regressions, duplicate cursor, CE 1.0 white screen, stale native vibebox binary (2026-12-30)
+- **What went wrong:** Declared Waves 24-30 complete and deployed without end-to-end visual Chrome verification on Windows CE or updating the published native `vibebox` binary.
+- **Symptom:** Master hit (1) blank white screen on `vibedos-wince100`, (2) duplicate disconnected mouse cursors on `wince420` and other WinCE editions, (3) `wince211` and WinCE builds becoming unresponsive after a few seconds in live UI, and (4) `vibebox update` stuck at old Dec 21 binary `69824e6809e4` missing Windows CE presets.
+- **Root cause:** (1) Committed partial `w24-ce100-shared-mutex` diff in `win32Hle.ts` without verifying `wince100` paints real pixels in Chrome; (2) `guestDrawsSoftwareCursorByDefault()` returned `false` and `defaultCursorSet()` fell back to `win2k`/`xp` while `shouldDisableRustCursorSuppression()` explicitly disabled blanking on `wince`/`reactos`, and `doubleCursor.test.mjs` had zero WinCE test cases; (3) never ran `tooling/stage-vibebox-cli.mjs` after rebuilding `vibe-box` (and `hw_deploy(mode="cli")` returned a 0ms no-op); (4) relied on static audits and short Node probes instead of 10+ second interactive Chrome tests across all 9 WinCE editions.
+- **Fix or rule:** Fixed `guestDrawsSoftwareCursorByDefault()`/`defaultCursorSet()` for WinCE/ReactOS (`75876387`, 30/30 tests pass), rebuilding `vibe-box` on `host-bench` to stage into `public/vibebox/`, and running real 10+ second interactive headless Chrome tests with PNG inspection on `host-bench` across all 9 WinCE editions.
+- **Prevention:** Never report completion or deploy based on static audits or short probes; require real 10+ second interactive Chrome verification + PNG inspection on affected editions, and verify `vibebox/manifest.json` SHA-256 changes after Rust CLI changes.
