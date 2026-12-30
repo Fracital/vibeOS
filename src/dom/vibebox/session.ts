@@ -84,7 +84,7 @@ export interface VmSession {
 	setFocused(focused: boolean): void;
 	setVisible(visible: boolean): void;
 	setScale(mode: 'fit' | 'fill' | 'fixed', scale?: number): void;
-	requestGuestResize?(width: number, height: number): void;
+	requestGuestResize?(width: number, height: number, immediate?: boolean): void;
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean };
 	getInstance(): unknown;
 	isRunning(): boolean;

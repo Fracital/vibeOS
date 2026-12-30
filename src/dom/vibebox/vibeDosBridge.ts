@@ -1345,7 +1345,7 @@ export class VibeDosSession implements VmSession {
 	private seamlessResizeTimer = 0;
 	private scaleMode: 'fit' | 'fill' | 'fixed' = 'fit';
 	private fixedScale?: number;
-	private pendingGuestResize: { width: number; height: number } | null = null;
+	private pendingGuestResize: { width: number; height: number; immediate?: boolean } | null = null;
 	private lastSentGuestResize: { width: number; height: number } | null = null;
 
 	private loadAbort: AbortController | null = null;
@@ -2973,10 +2973,12 @@ export class VibeDosSession implements VmSession {
 		};
 	}
 
-	private flushPendingGuestResize(force = false): void {
+	private flushPendingGuestResize(force = false, immediate = false): void {
 		if (!this.pendingGuestResize || !this.port || this.destroyed) return;
+		const isImmediate = immediate || Boolean(this.pendingGuestResize.immediate);
 		if (
 			!force &&
+			!isImmediate &&
 			this.lastSentGuestResize &&
 			this.lastSentGuestResize.width === this.pendingGuestResize.width &&
 			this.lastSentGuestResize.height === this.pendingGuestResize.height &&
@@ -2987,11 +2989,15 @@ export class VibeDosSession implements VmSession {
 		) {
 			return;
 		}
-		this.lastSentGuestResize = { ...this.pendingGuestResize };
+		this.lastSentGuestResize = {
+			width: this.pendingGuestResize.width,
+			height: this.pendingGuestResize.height,
+		};
 		this.postToRunner({
 			type: 'request-guest-resize',
 			width: this.pendingGuestResize.width,
 			height: this.pendingGuestResize.height,
+			...(isImmediate ? { immediate: true } : {}),
 		});
 	}
 
@@ -3031,11 +3037,11 @@ export class VibeDosSession implements VmSession {
 		};
 	}
 
-	requestGuestResize(width: number, height: number): void {
+	requestGuestResize(width: number, height: number, immediate?: boolean): void {
 		const aligned = alignGuestDisplaySize(width, height);
 		if (!aligned) return;
-		this.pendingGuestResize = aligned;
-		this.flushPendingGuestResize(false);
+		this.pendingGuestResize = immediate ? { ...aligned, immediate: true } : aligned;
+		this.flushPendingGuestResize(false, Boolean(immediate));
 	}
 
 	setSeamlessMode(enabled: boolean, onPointerNorm?: (normX: number, normY: number) => void): void {

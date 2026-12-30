@@ -1,4 +1,4 @@
-//! Network, Wisp v1/v2, RetroProxy, and Guest Winsock HLE I/O subsystem.
+//! Network, Wisp v1/v2, RetroProxy, and Guest Winsock HRT I/O subsystem.
 //!
 //! Zero external crate dependencies; compiles for both `x86_64` and `wasm32-unknown-unknown`.
 

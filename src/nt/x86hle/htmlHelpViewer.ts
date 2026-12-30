@@ -1,4 +1,4 @@
-// Windows XP HTML Help Viewer (hh.exe / hhctrl.ocx) for vibeOS Win32 HLE apps.
+// Windows XP HTML Help Viewer (hh.exe / hhctrl.ocx) for vibeOS Win32 HRT apps.
 // Provides a 1:1 Windows XP HTML Help window (Hide/Show, Back, Forward, Print toolbar,
 // Contents/Index/Search navigation pane with resizable splitter, and XP-styled topic viewport)
 // backed by a catalog of Windows XP Help documentation books.

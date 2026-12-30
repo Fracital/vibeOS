@@ -593,10 +593,16 @@ export class NtLogicalCursorState {
 		const width = Math.abs(bm.delta);
 		const pas: number[] = [];
 		for (let y = 0; y < bm.height; y++) {
-			for (let x = 0; x < width; x++) {
-				const p = this.pa(ram, cr4, bm.scan0 + y * bm.delta + x);
+			let va = (bm.scan0 + y * bm.delta) >>> 0;
+			let rem = width;
+			while (rem > 0) {
+				const p = this.pa(ram, cr4, va);
 				if (p < 0) return null;
-				pas.push(p);
+				const n = Math.min(rem, 0x1000 - (p & 0xfff));
+				if (p + n > ram.length) return null;
+				for (let k = 0; k < n; k++) pas.push(p + k);
+				va = (va + n) >>> 0;
+				rem -= n;
 			}
 		}
 		return pas;

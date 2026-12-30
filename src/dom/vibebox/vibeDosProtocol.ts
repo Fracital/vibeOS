@@ -72,7 +72,7 @@ export type HostToRunnerMsg =
 		cyclesPerSlice?: number;
 		bootTelemetry?: boolean;
 		splashHold?: WindowsBootSplashKind | null;
-		// guest kernel HLE (src/dos/guestKernelHle.ts, win32kHle.ts) on for this VM
+		// guest kernel HRT (src/dos/guestKernelHle.ts, win32kHle.ts) on for this VM
 		guestKernelHle?: boolean;
 	}
 	| { type: 'set-boot-telemetry'; enabled: boolean }
@@ -130,7 +130,7 @@ export type HostToRunnerMsg =
 		mode: 'fit' | 'fill' | 'fixed';
 		scale?: number;
 	}
-	| { type: 'request-guest-resize'; width: number; height: number }
+	| { type: 'request-guest-resize'; width: number; height: number; immediate?: boolean }
 	| { type: 'set-shader-mode'; mode: VibeDosShaderMode }
 	| { type: 'set-seamless'; enabled: boolean; hostWidth?: number; hostHeight?: number }
 	| { type: 'request-seamless-frame' }

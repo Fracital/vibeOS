@@ -80,7 +80,34 @@ const OPAQUE_BLACK: u32 = 0xFF00_0000;
 /// disables DISPI (`VBE_DISPI_DISABLED`) to reprogram XRES/YRES/BPP and re-enable it.
 const SVGA_DISABLE_HOLD_FRAMES: u8 = 4;
 const DIRTY_PAGE_SHIFT: usize = 12;
+const MAX_DIRTY_ROWS: usize = DISPI_MAX_YRES as usize;
+pub const DIRTY_ROW_WORDS: usize = MAX_DIRTY_ROWS.div_ceil(64);
 const HASH_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
+
+#[inline]
+fn set_row_bits(bits: &mut [u64; DIRTY_ROW_WORDS], y0: u32, y1: u32) {
+	let a = (y0 as usize).min(MAX_DIRTY_ROWS);
+	let b = (y1 as usize).min(MAX_DIRTY_ROWS);
+	if a >= b {
+		return;
+	}
+	let last = b - 1;
+	let w0 = a >> 6;
+	let w1 = last >> 6;
+	if w0 == w1 {
+		let start = a & 63;
+		let count = (last & 63) - start + 1;
+		let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << start };
+		bits[w0] |= mask;
+	} else {
+		bits[w0] |= u64::MAX << (a & 63);
+		for w in (w0 + 1)..w1 {
+			bits[w] = u64::MAX;
+		}
+		let end_bits = (last & 63) + 1;
+		bits[w1] |= if end_bits == 64 { u64::MAX } else { (1u64 << end_bits) - 1 };
+	}
+}
 
 const fn build_rgb565_lo() -> [u32; 256] {
 	let mut t = [0u32; 256];
@@ -313,7 +340,7 @@ pub struct HwCursor {
 	pub rgba: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct RenderCacheSlot {
 	ptr: usize,
 	cap: usize,
@@ -322,10 +349,30 @@ struct RenderCacheSlot {
 	bpp: u32,
 	dirty_y0: u32,
 	dirty_y1: u32,
+	dirty_rows: [u64; DIRTY_ROW_WORDS],
 	s0: u32,
 	s_mid: u32,
 	s_last: u32,
 	valid: bool,
+}
+
+impl Default for RenderCacheSlot {
+	fn default() -> Self {
+		Self {
+			ptr: 0,
+			cap: 0,
+			w: 0,
+			h: 0,
+			bpp: 0,
+			dirty_y0: 0,
+			dirty_y1: 0,
+			dirty_rows: [0u64; DIRTY_ROW_WORDS],
+			s0: 0,
+			s_mid: 0,
+			s_last: 0,
+			valid: false,
+		}
+	}
 }
 
 /// Contiguous flat VRAM buffer backed by page-aligned anonymous mmap on native hosts so
@@ -406,6 +453,8 @@ pub struct Svga {
 	/// Scanline band [display_dirty_y0, display_dirty_y1) touched since the last Display::present().
 	pub display_dirty_y0: u32,
 	pub display_dirty_y1: u32,
+	/// Per-row dirty bitset for Display::present() (1 bit per scanline).
+	display_dirty_rows: [u64; DIRTY_ROW_WORDS],
 	/// Set by a write to DISPI register 0x0B (the C000 VBE ROM's AH=00h path). The machine
 	/// takes it with take_legacy_mode and runs Vga::set_mode, as vibeDos.ts onLegacyVgaMode does.
 	pub pending_legacy_mode: Option<u8>,
@@ -428,6 +477,9 @@ pub struct Svga {
 	committed_y_offset: u32,
 	has_committed_mode: bool,
 	disable_hold_frames: u8,
+	/// Set while an orchestrated display resize is in flight so transient disabled frames
+	/// keep showing the last committed SVGA geometry instead of flashing black or text mode.
+	resize_hold_active: bool,
 	/// Two-slot dirty-band cache keyed by output buffer pointer/capacity so double-buffered
 	/// callers (such as vibe-box's GTK window) skip re-converting untouched scanlines.
 	render_cache: [RenderCacheSlot; 2],
@@ -435,6 +487,10 @@ pub struct Svga {
 	/// LFB writes set bits here instead of running integer divisions per write.
 	dirty_pages: Box<[u64]>,
 	dirty_pages_any: bool,
+	/// Tracks the last internal dirty bounding box so external direct writes to
+	/// `self.dirty`/`dirty_y0`/`dirty_y1` (e.g. snapshot restore) are always detected.
+	tracked_dirty_y0: u32,
+	tracked_dirty_y1: u32,
 }
 
 impl Svga {
@@ -472,6 +528,7 @@ impl Svga {
 			display_dirty: true,
 			display_dirty_y0: 0,
 			display_dirty_y1: 480,
+			display_dirty_rows: [0u64; DIRTY_ROW_WORDS],
 			pending_legacy_mode: None,
 			index_reg: 0,
 			dispi_id: DISPI_ID5,
@@ -489,12 +546,16 @@ impl Svga {
 			committed_y_offset: 0,
 			has_committed_mode: false,
 			disable_hold_frames: 0,
+			resize_hold_active: false,
 			render_cache: [RenderCacheSlot::default(); 2],
 			dirty_pages: vec![0u64; flat_len.div_ceil(1usize << DIRTY_PAGE_SHIFT).div_ceil(64)].into_boxed_slice(),
 			dirty_pages_any: false,
+			tracked_dirty_y0: 0,
+			tracked_dirty_y1: 480,
 		};
 		s.rebuild_palette32();
 		s.recompute_virt_height();
+		set_row_bits(&mut s.display_dirty_rows, 0, 480);
 		s
 	}
 
@@ -508,22 +569,39 @@ impl Svga {
 		self.enable & DISPI_ENABLED != 0
 	}
 
-	/// True while DISPI is enabled or briefly holding its last committed geometry across a
-	/// VBE disable -> reconfigure -> re-enable sequence.
+	/// True while DISPI is enabled or holding its last committed geometry across a
+	/// VBE disable -> reconfigure -> re-enable sequence (or an in-flight dynamic resize).
 	pub fn is_active_for_render(&self) -> bool {
-		self.is_enabled() || (self.has_committed_mode && self.disable_hold_frames > 0)
+		self.is_enabled() || (self.has_committed_mode && (self.disable_hold_frames > 0 || self.resize_hold_active))
 	}
 
 	/// Advances the brief mode-switch hold counter once per rendered frame while DISPI is disabled.
 	pub fn tick_mode_switch_hold(&mut self) {
-		if !self.is_enabled() && self.disable_hold_frames > 0 {
+		if !self.is_enabled() && !self.resize_hold_active && self.disable_hold_frames > 0 {
 			self.disable_hold_frames -= 1;
 		}
+	}
+
+	/// Holds the last committed SVGA frame across transient black or text-mode frames while
+	/// a dynamic display resize is in flight. Safe during normal boot because it has no effect
+	/// until a mode has been committed via DISPI enable.
+	pub fn set_resize_hold(&mut self, active: bool) {
+		self.resize_hold_active = active;
+		if active && self.has_committed_mode && !self.is_enabled() {
+			self.disable_hold_frames = self.disable_hold_frames.max(SVGA_DISABLE_HOLD_FRAMES);
+		}
+	}
+
+	/// True when a resize holdover is active and a committed SVGA frame exists.
+	#[inline]
+	pub fn is_resize_hold_active(&self) -> bool {
+		self.resize_hold_active && self.has_committed_mode
 	}
 
 	/// Immediately ends any brief VBE disable hold (for example when switching back to legacy VGA).
 	pub fn clear_mode_switch_hold(&mut self) {
 		self.disable_hold_frames = 0;
+		self.resize_hold_active = false;
 		self.has_committed_mode = false;
 		self.invalidate_render_cache();
 	}
@@ -586,10 +664,12 @@ impl Svga {
 	}
 
 	/// True if the 0xA0000 window is banked SVGA memory instead of planar VGA.
-	/// When DISPI_LFB_ENABLED is set, the SVGA framebuffer lives at the LFB BAR,
-	/// so 0xA0000..0xAFFFF must stay routed to planar VGA for vga.sys/vgapnp.sys.
+	/// Banked access stays enabled when DISPI_LFB_ENABLED is unset, for 8bpp or lower
+	/// modes (Win3.1/FreeGEM write banked 0xA0000 with enableFlags=0x41), or when a
+	/// non-zero bank is selected. High-bpp LFB modes at bank 0 stay routed to planar
+	/// VGA for Vista vga.sys/vgapnp.sys compatibility.
 	pub fn banked_enabled(&self) -> bool {
-		self.is_enabled() && !self.is_lfb_enabled()
+		self.is_enabled() && (!self.is_lfb_enabled() || self.bpp <= 8 || self.bank != 0)
 	}
 
 	pub fn bank_offset(&self) -> usize {
@@ -702,6 +782,8 @@ impl Svga {
 		self.dirty = true;
 		self.dirty_y0 = self.dirty_y0.min(cy0);
 		self.dirty_y1 = self.dirty_y1.max(cy1);
+		self.tracked_dirty_y0 = self.dirty_y0;
+		self.tracked_dirty_y1 = self.dirty_y1;
 		if self.display_dirty && self.display_dirty_y0 < self.display_dirty_y1 {
 			self.display_dirty_y0 = self.display_dirty_y0.min(cy0);
 			self.display_dirty_y1 = self.display_dirty_y1.max(cy1);
@@ -710,10 +792,12 @@ impl Svga {
 			self.display_dirty_y0 = cy0;
 			self.display_dirty_y1 = cy1;
 		}
+		set_row_bits(&mut self.display_dirty_rows, cy0, cy1);
 		for slot in &mut self.render_cache {
 			if slot.valid {
 				slot.dirty_y0 = slot.dirty_y0.min(cy0);
 				slot.dirty_y1 = slot.dirty_y1.max(cy1);
+				set_row_bits(&mut slot.dirty_rows, cy0, cy1);
 			}
 		}
 	}
@@ -731,13 +815,18 @@ impl Svga {
 		self.dirty = true;
 		self.dirty_y0 = 0;
 		self.dirty_y1 = yres;
+		self.tracked_dirty_y0 = 0;
+		self.tracked_dirty_y1 = yres;
 		self.display_dirty = true;
 		self.display_dirty_y0 = 0;
 		self.display_dirty_y1 = yres;
+		self.display_dirty_rows.fill(0);
+		set_row_bits(&mut self.display_dirty_rows, 0, yres);
 		for slot in &mut self.render_cache {
 			if slot.valid {
 				slot.dirty_y0 = 0;
 				slot.dirty_y1 = yres;
+				set_row_bits(&mut slot.dirty_rows, 0, yres);
 			}
 		}
 	}
@@ -802,8 +891,6 @@ impl Svga {
 		let yres_i = yres as i64;
 		let y_off_i = y_off as i64;
 		let vram_last = self.vram.len().saturating_sub(1);
-		let mut min_y = u32::MAX;
-		let mut max_y = 0u32;
 		let scan_words = vis_words.min(self.dirty_pages.len());
 		for wi in 0..scan_words {
 			let mut word = self.dirty_pages[wi];
@@ -846,12 +933,8 @@ impl Svga {
 					}
 					(y_start.max(0) as u32, y_end.min(yres_i) as u32)
 				};
-				min_y = min_y.min(cy0);
-				max_y = max_y.max(cy1);
+				self.mark_dirty_rows(cy0, cy1);
 			}
-		}
-		if min_y < max_y {
-			self.mark_dirty_rows(min_y, max_y);
 		}
 	}
 
@@ -986,12 +1069,15 @@ impl Svga {
 			}
 			DISPI_INDEX_VIRT_WIDTH => {
 				let max_w = ((self.vram.len() / self.bytes_per_pixel().max(1) as usize) as u32).min(0xFFFF);
-				self.virt_width = self.xres.max(max_w.min(v32));
-				self.recompute_virt_height();
-				if self.is_enabled() {
-					self.committed_virt_width = self.virt_width;
+				let next = self.xres.max(max_w.min(v32));
+				if next != self.virt_width {
+					self.virt_width = next;
+					self.recompute_virt_height();
+					if self.is_enabled() {
+						self.committed_virt_width = self.virt_width;
+					}
+					self.mark_full_dirty();
 				}
-				self.mark_full_dirty();
 			}
 			DISPI_INDEX_VIRT_HEIGHT => {
 				self.recompute_virt_height();
@@ -1000,18 +1086,22 @@ impl Svga {
 				}
 			}
 			DISPI_INDEX_X_OFFSET => {
-				self.x_offset = v32;
-				if self.is_enabled() {
-					self.committed_x_offset = self.x_offset;
+				if v32 != self.x_offset {
+					self.x_offset = v32;
+					if self.is_enabled() {
+						self.committed_x_offset = self.x_offset;
+					}
+					self.mark_full_dirty();
 				}
-				self.mark_full_dirty();
 			}
 			DISPI_INDEX_Y_OFFSET => {
-				self.y_offset = v32;
-				if self.is_enabled() {
-					self.committed_y_offset = self.y_offset;
+				if v32 != self.y_offset {
+					self.y_offset = v32;
+					if self.is_enabled() {
+						self.committed_y_offset = self.y_offset;
+					}
+					self.mark_full_dirty();
 				}
-				self.mark_full_dirty();
 			}
 			DISPI_INDEX_LEGACY_MODE => {
 				self.enable &= !DISPI_ENABLED;
@@ -1190,8 +1280,10 @@ impl Svga {
 		if end <= flat_len {
 			let s = o as usize;
 			let dst = &mut self.vram[s..s + data.len()];
-			dst.copy_from_slice(data);
-			self.mark_dirty_range(s, data.len());
+			if dst != data {
+				dst.copy_from_slice(data);
+				self.mark_dirty_range(s, data.len());
+			}
 			return;
 		}
 		if end > self.vram_size() {
@@ -1213,26 +1305,40 @@ impl Svga {
 
 	pub fn set_palette_entry(&mut self, i: u8, r: u8, g: u8, b: u8) {
 		let i = i as usize;
-		self.palette[i * 3] = r;
-		self.palette[i * 3 + 1] = g;
-		self.palette[i * 3 + 2] = b;
+		let base = i * 3;
+		if self.palette[base] == r && self.palette[base + 1] == g && self.palette[base + 2] == b {
+			return;
+		}
+		self.palette[base] = r;
+		self.palette[base + 1] = g;
+		self.palette[base + 2] = b;
 		self.palette32[i] = rgba(r, g, b);
-		self.mark_full_dirty();
+		if self.active_bpp() <= 8 {
+			self.mark_full_dirty();
+		}
 	}
 
 	/// Replaces the palette with 8-bit RGB triplets.
 	pub fn set_palette(&mut self, rgb: &[u8]) {
 		let n = rgb.len().min(768);
-		self.palette[..n].copy_from_slice(&rgb[..n]);
-		self.rebuild_palette32();
+		let changed = &self.palette[..n] != &rgb[..n];
+		if changed {
+			self.palette[..n].copy_from_slice(&rgb[..n]);
+			self.rebuild_palette32();
+		}
+		let pal_visible = changed && self.active_bpp() <= 8;
 		if self.is_enabled() {
-			self.commit_geometry();
+			if !self.has_committed_mode || pal_visible {
+				self.commit_geometry();
+			}
 		} else {
 			self.has_committed_mode = false;
 			self.disable_hold_frames = 0;
 			self.invalidate_render_cache();
 		}
-		self.mark_full_dirty();
+		if pal_visible {
+			self.mark_full_dirty();
+		}
 	}
 
 	/// Copies the 6-bit VGA DAC into the 8 bpp palette, as vibeDos.ts does before rendering
@@ -1416,7 +1522,9 @@ impl Svga {
 					&& out[n - 1] == s.s_last
 			}) {
 				// Pick up any direct `svga.dirty = true` range set by external callers (e.g. restore).
-				if self.dirty {
+				if self.dirty
+					&& (self.dirty_y0 != self.tracked_dirty_y0 || self.dirty_y1 != self.tracked_dirty_y1)
+				{
 					let ext_y0 = self.dirty_y0.min(h);
 					let ext_y1 = self.dirty_y1.clamp(ext_y0, h);
 					if ext_y1 > ext_y0 {
@@ -1424,6 +1532,7 @@ impl Svga {
 							if s.valid {
 								s.dirty_y0 = s.dirty_y0.min(ext_y0);
 								s.dirty_y1 = s.dirty_y1.max(ext_y1);
+								set_row_bits(&mut s.dirty_rows, ext_y0, ext_y1);
 							}
 						}
 					}
@@ -1431,13 +1540,47 @@ impl Svga {
 				let y0 = self.render_cache[idx].dirty_y0.min(h);
 				let y1 = self.render_cache[idx].dirty_y1.clamp(y0, h);
 				if y1 > y0 {
-					self.convert_rows(out, y0, y1);
-					let start = (y0 * w) as usize;
-					let end = (y1 * w) as usize;
-					self.composite_hw_cursor_rect(&mut out[start..end], 0, y0, w, y1 - y0);
+					let rows = self.render_cache[idx].dirty_rows;
+					self.render_cache[idx].dirty_rows.fill(0);
+					let mut y = y0 as usize;
+					let end_y = y1 as usize;
+					while y < end_y {
+						let wi = y >> 6;
+						let bit = y & 63;
+						let shifted = rows[wi] >> bit;
+						if shifted == 0 {
+							y = (wi + 1) << 6;
+							continue;
+						}
+						let first_off = shifted.trailing_zeros() as usize;
+						let ry0 = y + first_off;
+						if ry0 >= end_y {
+							break;
+						}
+						let mut ry1 = ry0;
+						while ry1 < end_y {
+							let cw = ry1 >> 6;
+							let cb = ry1 & 63;
+							let ones = !(rows[cw] >> cb);
+							let run = ones.trailing_zeros() as usize;
+							let step = run.min(64 - cb);
+							ry1 = (ry1 + step).min(end_y);
+							if cb + step < 64 {
+								break;
+							}
+						}
+						let r0 = ry0 as u32;
+						let r1 = ry1 as u32;
+						self.convert_rows(out, r0, r1);
+						let start = (r0 * w) as usize;
+						let end = (r1 * w) as usize;
+						self.composite_hw_cursor_rect(&mut out[start..end], 0, r0, w, r1 - r0);
+						y = ry1;
+					}
 				}
 				self.render_cache[idx].dirty_y0 = h;
 				self.render_cache[idx].dirty_y1 = 0;
+				self.render_cache[idx].dirty_rows.fill(0);
 				self.render_cache[idx].s0 = out[0];
 				self.render_cache[idx].s_mid = out[n / 2];
 				self.render_cache[idx].s_last = out[n - 1];
@@ -1447,6 +1590,8 @@ impl Svga {
 				self.dirty = false;
 				self.dirty_y0 = h;
 				self.dirty_y1 = 0;
+				self.tracked_dirty_y0 = h;
+				self.tracked_dirty_y1 = 0;
 				return (w, h);
 			}
 		}
@@ -1469,6 +1614,7 @@ impl Svga {
 				bpp: depth,
 				dirty_y0: h,
 				dirty_y1: 0,
+				dirty_rows: [0u64; DIRTY_ROW_WORDS],
 				s0: out[0],
 				s_mid: out[n / 2],
 				s_last: out[n - 1],
@@ -1510,6 +1656,8 @@ impl Svga {
 		self.dirty = false;
 		self.dirty_y0 = h;
 		self.dirty_y1 = 0;
+		self.tracked_dirty_y0 = h;
+		self.tracked_dirty_y1 = 0;
 		(w, h)
 	}
 
@@ -1677,7 +1825,38 @@ impl Svga {
 		self.dirty = false;
 		self.dirty_y0 = yres;
 		self.dirty_y1 = 0;
+		self.tracked_dirty_y0 = yres;
+		self.tracked_dirty_y1 = 0;
 		band.filter(|b| b.0 < b.1)
+	}
+
+	/// Read-only view of the per-row dirty bitset for Display::present().
+	#[inline]
+	pub fn display_dirty_rows(&self) -> &[u64; DIRTY_ROW_WORDS] {
+		&self.display_dirty_rows
+	}
+
+	/// The per-row dirty bitset for scanlines written since the last Display::present()
+	/// (None when nothing was), and clears only display dirty tracking so Machine::render()
+	/// stays decoupled.
+	pub fn take_display_dirty_rows(&mut self) -> Option<[u64; DIRTY_ROW_WORDS]> {
+		self.flush_dirty_pages();
+		let (_, yres, _, _, _, _) = self.active_geometry();
+		let any = self.display_dirty && self.display_dirty_y0 < self.display_dirty_y1;
+		let rows = if any {
+			let mut bits = self.display_dirty_rows;
+			if bits.iter().all(|&w| w == 0) {
+				set_row_bits(&mut bits, self.display_dirty_y0.min(yres), self.display_dirty_y1.min(yres));
+			}
+			bits
+		} else {
+			[0u64; DIRTY_ROW_WORDS]
+		};
+		self.display_dirty = false;
+		self.display_dirty_y0 = yres;
+		self.display_dirty_y1 = 0;
+		self.display_dirty_rows.fill(0);
+		(any && rows.iter().any(|&w| w != 0)).then_some(rows)
 	}
 
 	/// The scanline band [y0, y1) written since the last Display::present() (None when nothing
@@ -1693,6 +1872,7 @@ impl Svga {
 		self.display_dirty = false;
 		self.display_dirty_y0 = yres;
 		self.display_dirty_y1 = 0;
+		self.display_dirty_rows.fill(0);
 		band.filter(|b| b.0 < b.1)
 	}
 
@@ -1863,6 +2043,65 @@ unsafe fn convert_line_24_ssse3(src: &[u8], line: &mut [u32]) {
 	}
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn convert_line_16_sse2(src: &[u8], line: &mut [u32]) {
+	use std::arch::x86_64::*;
+	let mask_1f = _mm_set1_epi16(0x001F);
+	let mask_3f = _mm_set1_epi16(0x003F);
+	let alpha = _mm_set1_epi16(0xFF00u16 as i16);
+	let mut out_oct = line.chunks_exact_mut(8);
+	let mut in_oct = src.chunks_exact(16);
+	for (dst, s) in (&mut out_oct).zip(&mut in_oct) {
+		// SAFETY: caller guarantees SSE2; chunks_exact(8)/(16) guarantee in-bounds accesses.
+		unsafe {
+			let v = _mm_loadu_si128(s.as_ptr() as *const __m128i);
+			let r5 = _mm_and_si128(_mm_srli_epi16(v, 11), mask_1f);
+			let r8 = _mm_or_si128(_mm_slli_epi16(r5, 3), _mm_srli_epi16(r5, 2));
+			let g6 = _mm_and_si128(_mm_srli_epi16(v, 5), mask_3f);
+			let g8 = _mm_or_si128(_mm_slli_epi16(g6, 2), _mm_srli_epi16(g6, 4));
+			let b5 = _mm_and_si128(v, mask_1f);
+			let b8 = _mm_or_si128(_mm_slli_epi16(b5, 3), _mm_srli_epi16(b5, 2));
+			let rg = _mm_or_si128(r8, _mm_slli_epi16(g8, 8));
+			let ba = _mm_or_si128(b8, alpha);
+			_mm_storeu_si128(dst.as_mut_ptr() as *mut __m128i, _mm_unpacklo_epi16(rg, ba));
+			_mm_storeu_si128(dst.as_mut_ptr().add(4) as *mut __m128i, _mm_unpackhi_epi16(rg, ba));
+		}
+	}
+	for (p, s) in out_oct.into_remainder().iter_mut().zip(in_oct.remainder().chunks_exact(2)) {
+		*p = RGB565_LO[s[0] as usize] | RGB565_HI[s[1] as usize];
+	}
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn convert_line_15_sse2(src: &[u8], line: &mut [u32]) {
+	use std::arch::x86_64::*;
+	let mask_1f = _mm_set1_epi16(0x001F);
+	let alpha = _mm_set1_epi16(0xFF00u16 as i16);
+	let mut out_oct = line.chunks_exact_mut(8);
+	let mut in_oct = src.chunks_exact(16);
+	for (dst, s) in (&mut out_oct).zip(&mut in_oct) {
+		// SAFETY: caller guarantees SSE2; chunks_exact(8)/(16) guarantee in-bounds accesses.
+		unsafe {
+			let v = _mm_loadu_si128(s.as_ptr() as *const __m128i);
+			let r5 = _mm_and_si128(_mm_srli_epi16(v, 10), mask_1f);
+			let r8 = _mm_or_si128(_mm_slli_epi16(r5, 3), _mm_srli_epi16(r5, 2));
+			let g5 = _mm_and_si128(_mm_srli_epi16(v, 5), mask_1f);
+			let g8 = _mm_or_si128(_mm_slli_epi16(g5, 3), _mm_srli_epi16(g5, 2));
+			let b5 = _mm_and_si128(v, mask_1f);
+			let b8 = _mm_or_si128(_mm_slli_epi16(b5, 3), _mm_srli_epi16(b5, 2));
+			let rg = _mm_or_si128(r8, _mm_slli_epi16(g8, 8));
+			let ba = _mm_or_si128(b8, alpha);
+			_mm_storeu_si128(dst.as_mut_ptr() as *mut __m128i, _mm_unpacklo_epi16(rg, ba));
+			_mm_storeu_si128(dst.as_mut_ptr().add(4) as *mut __m128i, _mm_unpackhi_epi16(rg, ba));
+		}
+	}
+	for (p, s) in out_oct.into_remainder().iter_mut().zip(in_oct.remainder().chunks_exact(2)) {
+		*p = RGB555_LO[s[0] as usize] | RGB555_HI[s[1] as usize];
+	}
+}
+
 /// One scanline of a DISPI mode starting at VRAM offset `row_src`. Rows fully inside VRAM
 /// take the unchecked loop; a row that runs off the end gets black past the last whole pixel.
 #[inline]
@@ -1986,6 +2225,12 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		16 => {
 			if whole {
 				let src = &vram[row_src..row_src + line.len() * 2];
+				#[cfg(target_arch = "x86_64")]
+				if std::arch::is_x86_feature_detected!("sse2") {
+					// SAFETY: SSE2 checked at runtime above.
+					unsafe { convert_line_16_sse2(src, line) };
+					return;
+				}
 				let mut out_quads = line.chunks_exact_mut(4);
 				let mut in_quads = src.chunks_exact(8);
 				for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
@@ -2011,6 +2256,12 @@ fn convert_line(depth: u32, bpp: usize, vram: &[u8], pal32: &[u32; 256], row_src
 		15 => {
 			if whole {
 				let src = &vram[row_src..row_src + line.len() * 2];
+				#[cfg(target_arch = "x86_64")]
+				if std::arch::is_x86_feature_detected!("sse2") {
+					// SAFETY: SSE2 checked at runtime above.
+					unsafe { convert_line_15_sse2(src, line) };
+					return;
+				}
 				let mut out_quads = line.chunks_exact_mut(4);
 				let mut in_quads = src.chunks_exact(8);
 				for (dst, s) in (&mut out_quads).zip(&mut in_quads) {
@@ -2517,5 +2768,127 @@ mod tests {
 		}));
 		assert!(!s.is_active_for_render());
 		assert!(!s.render_cache[0].valid && !s.render_cache[1].valid);
+	}
+
+	#[test]
+	fn banked_enabled_with_lfb_for_8bpp_and_nonzero_bank() {
+		let mut s = Svga::new(16 << 20);
+		let write_reg = |s: &mut Svga, idx: u16, val: u16| {
+			s.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			s.io_write(DISPI_DATA_PORT, 2, val as u32);
+		};
+		// Win3.1 mode 0x105: 1024x768x8 with enableFlags = 0x41 (DISPI_ENABLED | DISPI_LFB_ENABLED)
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 1024);
+		write_reg(&mut s, DISPI_INDEX_YRES, 768);
+		write_reg(&mut s, DISPI_INDEX_BPP, 8);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0x41);
+		assert!(s.is_lfb_enabled());
+		assert!(s.banked_enabled(), "8bpp 0x41 must keep banked 0xA0000 active even at bank 0");
+		write_reg(&mut s, DISPI_INDEX_BANK, 11);
+		assert!(s.banked_enabled(), "8bpp 0x41 at bank 11 must keep banked 0xA0000 active");
+		s.write_banked(0x10, 0x5A);
+		assert_eq!(s.read_banked(0x10), 0x5A);
+
+		// 32bpp 0x41 at bank 0 keeps banked_enabled false (Vista vga.sys compatibility)
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0x41);
+		assert_eq!(s.bank, 0);
+		assert!(!s.banked_enabled());
+		// Non-zero bank enables banked window even at 32bpp
+		write_reg(&mut s, DISPI_INDEX_BANK, 2);
+		assert!(s.banked_enabled());
+	}
+
+	#[test]
+	fn lfb_write_unchanged_bytes_do_not_dirty() {
+		let mut s = Svga::new(16 << 20);
+		for (i, v) in [(4u32, 0u32), (1, 160), (2, 120), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		assert!(s.take_dirty_band().is_some());
+		s.lfb_write(10 * 160 * 4, &[0x11, 0x22, 0x33, 0x00]);
+		assert!(s.take_dirty_band().is_some());
+		assert!(s.take_display_dirty_band().is_some());
+		// Repeating the identical write must not dirty pages or display band.
+		s.lfb_write(10 * 160 * 4, &[0x11, 0x22, 0x33, 0x00]);
+		assert_eq!(s.take_dirty_band(), None);
+		assert_eq!(s.take_display_dirty_band(), None);
+	}
+
+	#[test]
+	fn dirty_pages_preserve_separate_row_spans_without_converting_middle() {
+		let mut s = Svga::new(16 << 20);
+		for (i, v) in [(4u32, 0u32), (1, 1024), (2, 768), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		let mut out = Vec::new();
+		s.render(&mut out);
+		// Place a sentinel on row 350 col 1 (away from s_mid at n/2) to verify untouched rows are skipped.
+		let sentinel_idx = 350 * 1024 + 1;
+		let sentinel = 0xFF12_3456;
+		out[sentinel_idx] = sentinel;
+
+		// Dirty only top row (y=0) and bottom row (y=750).
+		s.lfb_write(0, &[0xAA, 0xBB, 0xCC, 0x00]);
+		s.lfb_write(750 * 1024 * 4, &[0x11, 0x22, 0x33, 0x00]);
+		s.render(&mut out);
+		assert_eq!(out[0], rgba(0xCC, 0xBB, 0xAA));
+		assert_eq!(out[750 * 1024], rgba(0x33, 0x22, 0x11));
+		assert_eq!(out[sentinel_idx], sentinel, "untouched middle row must not be re-converted");
+	}
+
+	#[test]
+	fn palette_and_offset_noops_do_not_dirty_or_invalidate_cache() {
+		let mut s = Svga::new(16 << 20);
+		for (i, v) in [(4u32, 0u32), (1, 64), (2, 64), (3, 32), (4, 0x41)] {
+			s.io_write(DISPI_INDEX_PORT, 2, i);
+			s.io_write(DISPI_DATA_PORT, 2, v);
+		}
+		let mut out = Vec::new();
+		s.render(&mut out);
+		assert!(s.take_display_dirty_band().is_some());
+		// No-op VIRT_WIDTH/X_OFFSET/Y_OFFSET writes stay clean.
+		for (idx, val) in [(DISPI_INDEX_VIRT_WIDTH, 64u32), (DISPI_INDEX_X_OFFSET, 0), (DISPI_INDEX_Y_OFFSET, 0)] {
+			s.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			s.io_write(DISPI_DATA_PORT, 2, val);
+		}
+		assert!(!s.dirty);
+		assert_eq!(s.take_display_dirty_band(), None);
+		// Changing palette in 32bpp must not dirty or invalidate render cache.
+		s.set_palette_entry(0, 0x12, 0x34, 0x56);
+		let mut pal = *s.palette();
+		pal[3] = 0x78;
+		s.set_palette(&pal);
+		assert!(!s.dirty);
+		assert_eq!(s.take_display_dirty_band(), None);
+		assert!(s.render_cache[0].valid);
+	}
+
+	#[test]
+	fn sse2_rgb565_and_rgb555_match_luts_for_all_16bit_pixels() {
+		#[cfg(target_arch = "x86_64")]
+		if std::arch::is_x86_feature_detected!("sse2") {
+			let mut src = Vec::with_capacity(65536 * 2);
+			for px in 0u32..=0xFFFF {
+				src.extend_from_slice(&(px as u16).to_le_bytes());
+			}
+			let mut out565 = vec![0u32; 65536];
+			let mut out555 = vec![0u32; 65536];
+			// SAFETY: SSE2 checked at runtime above.
+			unsafe {
+				convert_line_16_sse2(&src, &mut out565);
+				convert_line_15_sse2(&src, &mut out555);
+			}
+			for px in 0u32..=0xFFFF {
+				let lo = (px & 0xFF) as usize;
+				let hi = ((px >> 8) & 0xFF) as usize;
+				assert_eq!(out565[px as usize], RGB565_LO[lo] | RGB565_HI[hi]);
+				assert_eq!(out555[px as usize], RGB555_LO[lo] | RGB555_HI[hi]);
+			}
+		}
 	}
 }

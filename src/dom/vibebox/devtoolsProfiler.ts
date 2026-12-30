@@ -1,6 +1,6 @@
 // Chrome DevTools-inspired vibeDOS Profiler & Debugger.
 // Tabs: Performance (timeline flamegraph/waterfall, MIPS/FPS/CPU sparkline, frame markers),
-//       Heat Map (DLL/function CPU% heatbar + sortable table + HLE call tracker),
+//       Heat Map (DLL/function CPU% heatbar + sortable table + HRT call tracker),
 //       Debugger (registers, flags, CR0..CR4, disassembly, stack, memory hex dump, breakpoints).
 
 import './devtoolsProfiler.css';
@@ -301,7 +301,7 @@ export function createDevToolsProfiler(
 					<thead><tr><th>Module</th><th>CPU %</th></tr></thead>
 					<tbody data-role="hm-mods"></tbody>
 				</table>
-				<div class="vb-dt-section-title" style="margin-top:4px">HLE Call Tracker</div>
+				<div class="vb-dt-section-title" style="margin-top:4px">HRT Call Tracker</div>
 				<table class="vb-dt-table">
 					<thead><tr><th>Export</th><th>Calls</th><th>Total ms</th></tr></thead>
 					<tbody data-role="hm-hle"></tbody>
@@ -517,7 +517,7 @@ export function createDevToolsProfiler(
 			barEl.innerHTML = '<div style="padding:5px 8px;color:var(--dt-text-muted);font-size:10.5px">Waiting for PC samples from guest CPU...</div>';
 			funcsEl.innerHTML = '<tr><td colspan="5" class="vb-dt-empty">Enable Recording on the Performance tab or click Rescan PE/NE to collect heat map data.</td></tr>';
 			modsEl.innerHTML = '<tr><td colspan="2" class="vb-dt-empty">No modules sampled yet.</td></tr>';
-			hleEl.innerHTML = '<tr><td colspan="3" class="vb-dt-empty">No HLE calls recorded.</td></tr>';
+			hleEl.innerHTML = '<tr><td colspan="3" class="vb-dt-empty">No HRT calls recorded.</td></tr>';
 			return;
 		}
 
@@ -576,7 +576,7 @@ export function createDevToolsProfiler(
 						.slice(0, 24)
 						.map((h) => `<tr><td>${escapeHtml(h.name)}</td><td>${h.count}</td><td>${h.totalMs.toFixed(2)}</td></tr>`)
 						.join('')
-				: '<tr><td colspan="3" class="vb-dt-empty">No HLE calls recorded yet.</td></tr>';
+				: '<tr><td colspan="3" class="vb-dt-empty">No HRT calls recorded yet.</td></tr>';
 	}
 
 	function renderDebugger(dbg: DebuggerSnapshot | null): void {

@@ -1,4 +1,4 @@
-// Win32 High-Level Emulation (HLE) DLL implementations wired directly to NtKernel.
+// Win32 High-Level Emulation (HRT) DLL implementations wired directly to NtKernel.
 // Covers kernel32.dll, user32.dll, gdi32.dll, msimg32.dll, winmm.dll, dsound.dll,
 // msvcrt.dll, advapi32.dll, shell32.dll, comctl32.dll, ddraw.dll, cards.dll,
 // hhctrl.ocx, and ntdll.dll.
@@ -671,7 +671,7 @@ function nearestPaletteIndex(palette: number[], r: number, g: number, b: number)
 }
 
 // a control class registered with a wndproc in guest code (a real comctl32.dll mapped
-// into the process, or an app's own copy) belongs to that code: the HLE control
+// into the process, or an app's own copy) belongs to that code: the HRT control
 // emulation would otherwise swallow its LVM_*, TB_* and RB_* messages before the real
 // control saw them, so a real CDefView never got its columns or items
 function isGuestCodeWndProc(wndProc: number): boolean {
@@ -1761,6 +1761,52 @@ export function resolveWinXpShellIconUrl(fileName: string, iconIndex: number): s
 	return SHELL32_INDEX_ICON_MAP[iconIndex] ?? `${WINXP_ICON_BASE_URL}/application-x-executable.png`;
 }
 
+interface SharedFileMappingView {
+	hle: Win32HleSubsystem;
+	addr: number;
+	offset: number;
+	length: number;
+}
+
+interface SharedFileMappingEntry {
+	name: string;
+	size: number;
+	bytes: Uint8Array;
+	handleCount: number;
+	views: Set<SharedFileMappingView>;
+}
+
+interface SharedNamedEventEntry {
+	name: string;
+	manualReset: boolean;
+	signaled: boolean;
+	handles: Map<Win32HleSubsystem, number>;
+}
+
+interface SharedIpcRegistry {
+	instances: Set<Win32HleSubsystem>;
+	fileMappings: Map<string, SharedFileMappingEntry>;
+	events: Map<string, SharedNamedEventEntry>;
+}
+
+const SHARED_IPC_BY_KERNEL = new WeakMap<NtKernel, SharedIpcRegistry>();
+
+function getSharedIpcRegistry(kernel: NtKernel): SharedIpcRegistry {
+	let reg = SHARED_IPC_BY_KERNEL.get(kernel);
+	if (!reg) {
+		reg = {
+			instances: new Set(),
+			fileMappings: new Map(),
+			events: new Map(),
+		};
+		SHARED_IPC_BY_KERNEL.set(kernel, reg);
+	}
+	return reg;
+}
+
+// Cap backing buffer allocation for named file mappings to prevent OOM on giant sections.
+const MAX_SHARED_MAPPING_BYTES = 64 * 1024 * 1024;
+
 export class Win32HleSubsystem {
 	readonly kernel: NtKernel;
 	readonly mem: GuestMemory;
@@ -1834,7 +1880,7 @@ export class Win32HleSubsystem {
 	private mainModuleBase = 0x0040_0000;
 	private mainModulePath = 'C:\\app.exe';
 	private currentDir = 'C:\\';
-	// Allocate synthetic HLE module handles at 0x5000_0000 (above guest RAM and below 0x7000_0000 file handles)
+	// Allocate synthetic HRT module handles at 0x5000_0000 (above guest RAM and below 0x7000_0000 file handles)
 	// so they never collide with real PE DLLs mapped at the standard 0x1000_0000 ImageBase (e.g. libfbxsdk.dll).
 	private nextModuleHandle = 0x5000_0000;
 	private readonly startTimeMs = Date.now();
@@ -2525,9 +2571,15 @@ export class Win32HleSubsystem {
 		return hIcon;
 	}
 	private readonly systemMenus = new Map<number, number>();
+	private readonly sharedIpc: SharedIpcRegistry;
+	private readonly sharedMappedViews = new Map<
+		number,
+		{ entry: SharedFileMappingEntry; view: SharedFileMappingView }
+	>();
+	private readonly sharedEventNamesByHandle = new Map<number, string>();
 	private readonly fileMappings = new Map<
 		number,
-		{ fileHandle: number; size: number; sharedAddr?: number }
+		{ fileHandle: number; size: number; sharedAddr?: number; sharedEntry?: SharedFileMappingEntry }
 	>();
 	private readonly mappedViewSizes = new Map<number, number>();
 	private nextFileMapping = 0x0007_0010;
@@ -2637,6 +2689,8 @@ export class Win32HleSubsystem {
 		options: Win32HleOptions = {},
 	) {
 		this.kernel = kernel;
+		this.sharedIpc = getSharedIpcRegistry(kernel);
+		this.sharedIpc.instances.add(this);
 		this.mem = mem;
 		this.imports = imports;
 		this.callbacks = options.callbacks ?? {};
@@ -3564,7 +3618,7 @@ export class Win32HleSubsystem {
 	}
 
 	// Releases held virtual keys (Shift, Ctrl, Alt, etc.) when the browser window
-	// loses focus or the tab is hidden so modifiers never stay stuck in HLE apps.
+	// loses focus or the tab is hidden so modifiers never stay stuck in HRT apps.
 	clearKeyState(emitKeyUp = false): void {
 		let anyDown = this.altTapVk !== 0;
 		if (!anyDown) {
@@ -3618,7 +3672,174 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	private syncSharedMappingsOut(): void {
+		if (this.sharedIpc.instances.size <= 1 || this.sharedMappedViews.size === 0) return;
+		for (const { entry, view } of this.sharedMappedViews.values()) {
+			const len = Math.min(view.length, entry.bytes.length - view.offset);
+			if (len <= 0) continue;
+			let src: Uint8Array;
+			try {
+				src = this.mem.readBytes(view.addr, len);
+			} catch {
+				continue;
+			}
+			let minDiff = -1;
+			let maxDiff = -1;
+			for (let i = 0; i < len; i++) {
+				if (entry.bytes[view.offset + i] !== src[i]) {
+					entry.bytes[view.offset + i] = src[i];
+					if (minDiff === -1) minDiff = i;
+					maxDiff = i;
+				}
+			}
+			if (minDiff === -1) continue;
+			const diffStart = view.offset + minDiff;
+			const diffEnd = view.offset + maxDiff + 1;
+			for (const peer of entry.views) {
+				if (peer.hle === this) continue;
+				const start = Math.max(diffStart, peer.offset);
+				const end = Math.min(diffEnd, peer.offset + peer.length);
+				if (end <= start) continue;
+				try {
+					peer.hle.mem.writeBytes(
+						peer.addr + (start - peer.offset),
+						entry.bytes.subarray(start, end),
+					);
+				} catch {
+					// Peer view may already be unmapped or torn down
+				}
+			}
+		}
+	}
+
+	private createOrOpenSharedEvent(
+		manualReset: boolean,
+		initialState: boolean,
+		name: string | null,
+	): number {
+		if (!name || name.length === 0) {
+			return this.threads.createEvent(manualReset, initialState, name);
+		}
+		const normName = name.toLowerCase();
+		const localExisting = this.threads.openEvent(normName);
+		if (localExisting !== 0) {
+			let entry = this.sharedIpc.events.get(normName);
+			if (!entry) {
+				entry = {
+					name: normName,
+					manualReset,
+					signaled: Boolean(initialState),
+					handles: new Map(),
+				};
+				this.sharedIpc.events.set(normName, entry);
+			}
+			entry.handles.set(this, localExisting);
+			this.sharedEventNamesByHandle.set(localExisting >>> 0, normName);
+			return localExisting;
+		}
+		const shared = this.sharedIpc.events.get(normName);
+		if (shared) {
+			const h = this.threads.createEvent(shared.manualReset, shared.signaled, normName);
+			shared.handles.set(this, h);
+			this.sharedEventNamesByHandle.set(h >>> 0, normName);
+			return h;
+		}
+		const h = this.threads.createEvent(manualReset, initialState, normName);
+		this.sharedIpc.events.set(normName, {
+			name: normName,
+			manualReset,
+			signaled: Boolean(initialState),
+			handles: new Map([[this, h]]),
+		});
+		this.sharedEventNamesByHandle.set(h >>> 0, normName);
+		return h;
+	}
+
+	private openSharedEvent(name: string): number {
+		const normName = name.toLowerCase();
+		const localExisting = this.threads.openEvent(normName);
+		if (localExisting !== 0) {
+			const entry = this.sharedIpc.events.get(normName);
+			if (entry) {
+				entry.handles.set(this, localExisting);
+				this.sharedEventNamesByHandle.set(localExisting >>> 0, normName);
+			}
+			return localExisting;
+		}
+		const shared = this.sharedIpc.events.get(normName);
+		if (!shared) return 0;
+		const h = this.threads.createEvent(shared.manualReset, shared.signaled, normName);
+		shared.handles.set(this, h);
+		this.sharedEventNamesByHandle.set(h >>> 0, normName);
+		return h;
+	}
+
+	private propagateSharedEventSignal(handle: number, signaled: boolean): void {
+		const normName = this.sharedEventNamesByHandle.get(handle >>> 0);
+		if (!normName) return;
+		const entry = this.sharedIpc.events.get(normName);
+		if (!entry) return;
+		entry.signaled = signaled;
+		for (const [peer, peerHandle] of entry.handles) {
+			if (peer === this) continue;
+			if (signaled) {
+				peer.threads.setEvent(peerHandle);
+				if (peer.waitingForMessage || peer.waitingForConsoleInput || peer.mainInfiniteWaitDeadlines.size > 0) {
+					peer.onWake?.();
+				}
+			} else {
+				peer.threads.resetEvent(peerHandle);
+			}
+		}
+	}
+
+	private notifySharedEventWaitAcquired(handle: number): void {
+		const normName = this.sharedEventNamesByHandle.get(handle >>> 0);
+		if (!normName) return;
+		const entry = this.sharedIpc.events.get(normName);
+		if (!entry || entry.manualReset) return;
+		entry.signaled = false;
+		for (const [peer, peerHandle] of entry.handles) {
+			if (peer === this) continue;
+			peer.threads.resetEvent(peerHandle);
+		}
+	}
+
+	private closeSharedEventHandle(handle: number): void {
+		const h = handle >>> 0;
+		const normName = this.sharedEventNamesByHandle.get(h);
+		if (!normName) return;
+		this.sharedEventNamesByHandle.delete(h);
+		const entry = this.sharedIpc.events.get(normName);
+		if (entry && entry.handles.get(this) === h) {
+			entry.handles.delete(this);
+			if (entry.handles.size === 0) {
+				this.sharedIpc.events.delete(normName);
+			}
+		}
+	}
+
 	dispose(): void {
+		this.syncSharedMappingsOut();
+		for (const { entry, view } of this.sharedMappedViews.values()) {
+			entry.views.delete(view);
+			if (entry.handleCount === 0 && entry.views.size === 0) {
+				this.sharedIpc.fileMappings.delete(entry.name);
+			}
+		}
+		this.sharedMappedViews.clear();
+		for (const [h] of [...this.sharedEventNamesByHandle]) {
+			this.closeSharedEventHandle(h);
+		}
+		for (const rec of this.fileMappings.values()) {
+			if (rec.sharedEntry) {
+				rec.sharedEntry.handleCount = Math.max(0, rec.sharedEntry.handleCount - 1);
+				if (rec.sharedEntry.handleCount === 0 && rec.sharedEntry.views.size === 0) {
+					this.sharedIpc.fileMappings.delete(rec.sharedEntry.name);
+				}
+			}
+		}
+		this.sharedIpc.instances.delete(this);
 		this.audio.dispose();
 		this.timers.clear();
 		this.trackedMouseWindows.clear();
@@ -4184,7 +4405,7 @@ export class Win32HleSubsystem {
 	// SetWindowPos offers a guest wndproc the new placement in WM_WINDOWPOSCHANGING and uses
 	// what it leaves in the WINDOWPOS, as user32 does: the ReactOS taskbar calls
 	// SetWindowPos(0, 0, 0, 0) and puts its real rectangle in from that handler, so without it
-	// Shell_TrayWnd stayed 1x1. Null when nothing was asked (SWP_NOSENDCHANGING, an HLE
+	// Shell_TrayWnd stayed 1x1. Null when nothing was asked (SWP_NOSENDCHANGING, an HRT
 	// window, or neither a move nor a size).
 	private async sendWindowPosChanging(
 		win: GuestWindow,
@@ -4300,7 +4521,7 @@ export class Win32HleSubsystem {
 	}
 
 	// MoveWindow and SetWindowPos tell a guest wndproc WM_WINDOWPOSCHANGED with the new
-	// WINDOWPOS before the WM_SIZE this HLE sends itself: comctl32's listview and header
+	// WINDOWPOS before the WM_SIZE this HRT sends itself: comctl32's listview and header
 	// take their new size only from WM_WINDOWPOSCHANGED, so without it the real desktop
 	// listview kept its 0x0 creation size and laid every icon out in a new column
 	private async sendWindowPosChanged(win: GuestWindow, moved: boolean, sized: boolean, swpFlags: number): Promise<void> {
@@ -4329,7 +4550,7 @@ export class Win32HleSubsystem {
 	// WM_STYLECHANGED carrying a STYLESTRUCT, as user32 does; controls cache their style from
 	// these (comctl32's listview keeps LVS_ALIGNLEFT and the view mode in its own copy, so a
 	// silent change left the desktop icons in a row along the top). Only a window whose
-	// wndproc is guest code is told; the HLE's own controls read win.style directly.
+	// wndproc is guest code is told; the HRT's own controls read win.style directly.
 	private async sendStyleChange(win: GuestWindow, nIndex: number, oldStyle: number, newStyle: number): Promise<number> {
 		const invoke = this.callbacks.onInvokeWndProc;
 		if (oldStyle === newStyle || !invoke || !isGuestCodeWndProc(win.wndProc)) return newStyle;
@@ -5377,10 +5598,10 @@ export class Win32HleSubsystem {
 	}
 
 	// lpfnWndProc as GetClassInfo reports it. The built-in control classes have no guest proc
-	// (wndProc 0, the HLE draws them); programs that superclass one (Task Manager's
+	// (wndProc 0, the HRT draws them); programs that superclass one (Task Manager's
 	// DavesFrameClass over BUTTON) call the saved proc for every message they do not handle,
 	// and a 0 sent their first WM_DESTROY to address 0. The DefWindowProc thunk reaches the
-	// same HLE control handling a direct message does.
+	// same HRT control handling a direct message does.
 	private classProcForGuest(wndProc: number, wide: boolean): number {
 		if (wndProc !== 0) return wndProc >>> 0;
 		return this.imports.register('user32.dll', wide ? 'DefWindowProcW' : 'DefWindowProcA').thunkAddr >>> 0;
@@ -6771,7 +6992,7 @@ export class Win32HleSubsystem {
 		return false;
 	}
 
-	// every HLE call normalized its DLL name (regex strip, api-set lookup, lowercase)
+	// every HRT call normalized its DLL name (regex strip, api-set lookup, lowercase)
 	// twice, once for the sync fast path and once for dispatch(); a V8 profile of
 	// Pinball's startup had 180 ms in that alone, so memoize it per import name
 	private readonly normalizedDllNames = new Map<string, string>();
@@ -7775,7 +7996,7 @@ export class Win32HleSubsystem {
 	async dispatch(cpu: X86Cpu, thunkAddr: number): Promise<void> {
 		const entry = this.imports.resolve(thunkAddr) ?? ((thunkAddr & 3) !== 0 ? this.imports.resolve((thunkAddr & ~3) >>> 0) : undefined);
 		if (!entry) {
-			throw new Error(`Unknown HLE thunk address 0x${(thunkAddr >>> 0).toString(16).padStart(8, '0')}`);
+			throw new Error(`Unknown HRT thunk address 0x${(thunkAddr >>> 0).toString(16).padStart(8, '0')}`);
 		}
 
 		const normDll = this.normalizedImportDll(entry.dllName);
@@ -9782,6 +10003,7 @@ export class Win32HleSubsystem {
 					this.returnStdcall(cpu, ok ? 1 : 0, 1);
 					return;
 				}
+				this.closeSharedEventHandle(hObject);
 				if (this.threads.closeHandle(hObject)) {
 					this.returnStdcall(cpu, 1, 1);
 					return;
@@ -9791,7 +10013,15 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.fileMappings.has(hObject)) {
+					const rec = this.fileMappings.get(hObject)!;
 					this.fileMappings.delete(hObject);
+					if (rec.sharedEntry) {
+						this.syncSharedMappingsOut();
+						rec.sharedEntry.handleCount = Math.max(0, rec.sharedEntry.handleCount - 1);
+						if (rec.sharedEntry.handleCount === 0 && rec.sharedEntry.views.size === 0) {
+							this.sharedIpc.fileMappings.delete(rec.sharedEntry.name);
+						}
+					}
 					this.returnStdcall(cpu, 1, 1);
 					return;
 				}
@@ -10659,6 +10889,8 @@ export class Win32HleSubsystem {
 					this.fileMappings.set(hDup, mapRec);
 					if (closeSource) {
 						this.fileMappings.delete(hSource);
+					} else if (mapRec.sharedEntry) {
+						mapRec.sharedEntry.handleCount += 1;
 					}
 				} else {
 					const dupSync = this.threads.duplicateSyncHandle(hSource, closeSource);
@@ -12719,7 +12951,7 @@ export class Win32HleSubsystem {
 				// HANDLE OpenEventW(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpName)
 				const lpName = this.readArg(cpu, 2);
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'OpenEventW') : '';
-				const h = name ? this.threads.openEvent(name) : 0;
+				const h = name ? this.openSharedEvent(name) : 0;
 				if (h === 0) {
 					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
 				} else {
@@ -12735,7 +12967,7 @@ export class Win32HleSubsystem {
 				const bInitialState = this.readArg(cpu, 2) !== 0;
 				const lpName = this.readArg(cpu, 3);
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateEventW') : null;
-				const h = this.threads.createEvent(bManualReset, bInitialState, name);
+				const h = this.createOrOpenSharedEvent(bManualReset, bInitialState, name);
 				this.returnStdcall(cpu, h, 4);
 				return;
 			}
@@ -12828,7 +13060,7 @@ export class Win32HleSubsystem {
 				const bManualReset = (dwFlags & 0x0000_0001) !== 0;
 				const bInitialState = (dwFlags & 0x0000_0002) !== 0;
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateEventExW') : null;
-				const h = this.threads.createEvent(bManualReset, bInitialState, name);
+				const h = this.createOrOpenSharedEvent(bManualReset, bInitialState, name);
 				this.returnStdcall(cpu, h, 4);
 				return;
 			}
@@ -13023,10 +13255,14 @@ export class Win32HleSubsystem {
 
 			case 'SetEvent': {
 				const hEvent = this.readArg(cpu, 0);
+				this.syncSharedMappingsOut();
 				const hadWaiter =
 					!this.inCooperativeThread &&
 					this.threads.hasCooperativeWaiterForHandle(hEvent, this.threads.getCurrentTid());
 				const ok = this.threads.setEvent(hEvent);
+				if (ok) {
+					this.propagateSharedEventSignal(hEvent, true);
+				}
 				this.logEventSignalDiagnostic('SetEvent', hEvent, ok);
 				if (ok && !this.inCooperativeThread) {
 					this.mainSignaledEventGraceFrames = 2;
@@ -13044,6 +13280,9 @@ export class Win32HleSubsystem {
 			case 'ResetEvent': {
 				const hEvent = this.readArg(cpu, 0);
 				const ok = this.threads.resetEvent(hEvent);
+				if (ok) {
+					this.propagateSharedEventSignal(hEvent, false);
+				}
 				this.logEventSignalDiagnostic('ResetEvent', hEvent, ok);
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
@@ -13105,6 +13344,7 @@ export class Win32HleSubsystem {
 						return;
 					}
 					this.coopWaitDeadlines.delete(curTid);
+					if (pollRes === 0) this.notifySharedEventWaitAcquired(hHandle);
 					this.returnStdcall(cpu, pollRes, argCount);
 					return;
 				}
@@ -13150,6 +13390,7 @@ export class Win32HleSubsystem {
 						}
 					}
 					this.clearMainWaitDeadlines(curTid);
+					if (pollRes === 0) this.notifySharedEventWaitAcquired(hHandle);
 					this.returnStdcall(cpu, pollRes, argCount);
 					return;
 				}
@@ -13295,11 +13536,14 @@ export class Win32HleSubsystem {
 						// Park main-thread INFINITE/near-infinite waits without spinning, bounded by
 						// mainInfiniteWaitTimeoutMs (paused while network streams are active) so a
 						// never-signaled handle cannot permanently wedge the GUI thread.
+						const hasPeerSharedEvent =
+							this.sharedIpc.instances.size > 1 &&
+							this.sharedEventNamesByHandle.has(hHandle >>> 0);
 						const canParkInfinite =
 							isNearInfinite &&
 							this.interactiveMode &&
 							this.callbackDepth === 0 &&
-							(hasCoopThreads || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread) &&
+							(hasCoopThreads || hasPeerSharedEvent || this.net.hasActiveStreams() || this.timers.size > 0 || this.hasSuspendedGuiThread) &&
 							this.shouldKeepMainInfiniteWaitParked(fn, curTid, [hHandle]);
 						const canParkFinite =
 							keepWaitingFinite &&
@@ -13315,6 +13559,7 @@ export class Win32HleSubsystem {
 					}
 				}
 				this.clearMainWaitDeadlines(curTid);
+				if (waitRes === 0) this.notifySharedEventWaitAcquired(hHandle);
 				this.returnStdcall(cpu, waitRes, argCount);
 				return;
 			}
@@ -13350,13 +13595,19 @@ export class Win32HleSubsystem {
 					}
 					if (bWaitAll) {
 						const allRes = this.threads.tryAcquireAllObjects(handles, tid);
-						if (allRes === 'acquired') return 0; // WAIT_OBJECT_0
+						if (allRes === 'acquired') {
+							for (const h of handles) this.notifySharedEventWaitAcquired(h);
+							return 0; // WAIT_OBJECT_0
+						}
 						if (allRes === 'failed') return 0xffff_ffff; // WAIT_FAILED
 						return 0x0000_0102; // WAIT_TIMEOUT
 					}
 					for (let i = 0; i < handles.length; i++) {
 						const r = await this.threads.waitForSingleObject(handles[i], 0, tid);
-						if (r === 0) return i; // WAIT_OBJECT_0 + i
+						if (r === 0) {
+							this.notifySharedEventWaitAcquired(handles[i]);
+							return i; // WAIT_OBJECT_0 + i
+						}
 					}
 					return 0x0000_0102; // WAIT_TIMEOUT
 				};
@@ -14661,10 +14912,44 @@ export class Win32HleSubsystem {
 
 			case 'CreateFileMappingA':
 			case 'CreateFileMappingW': {
-				const hFile = this.readArg(cpu, 0);
-				const maxLow = this.readArg(cpu, 4);
+				const hFile = this.readArg(cpu, 0) >>> 0;
+				const maxLow = this.readArg(cpu, 4) >>> 0;
+				const lpName = this.readArg(cpu, 5);
+				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateFileMappingW') : null;
+				const normName = name && name.length > 0 ? name.toLowerCase() : null;
 				const handle = this.nextFileMapping;
 				this.nextFileMapping += 4;
+				if (normName) {
+					let sharedEntry = this.sharedIpc.fileMappings.get(normName);
+					if (sharedEntry) {
+						sharedEntry.handleCount += 1;
+						this.fileMappings.set(handle, {
+							fileHandle: hFile,
+							size: sharedEntry.size,
+							sharedEntry,
+						});
+						this.mem.setLastError(ERROR_ALREADY_EXISTS);
+						this.returnStdcall(cpu, handle, 6);
+						return;
+					}
+					const backingSize = maxLow > 0 ? maxLow : 4096;
+					sharedEntry = {
+						name: normName,
+						size: backingSize,
+						bytes: new Uint8Array(backingSize <= MAX_SHARED_MAPPING_BYTES ? backingSize : 0),
+						handleCount: 1,
+						views: new Set(),
+					};
+					this.sharedIpc.fileMappings.set(normName, sharedEntry);
+					this.fileMappings.set(handle, {
+						fileHandle: hFile,
+						size: backingSize,
+						sharedEntry,
+					});
+					this.mem.setLastError(0);
+					this.returnStdcall(cpu, handle, 6);
+					return;
+				}
 				this.fileMappings.set(handle, { fileHandle: hFile, size: maxLow });
 				this.returnStdcall(cpu, handle, 6);
 				return;
@@ -14672,8 +14957,25 @@ export class Win32HleSubsystem {
 
 			case 'OpenFileMappingA':
 			case 'OpenFileMappingW': {
-				this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
-				this.returnStdcall(cpu, 0, 3);
+				const lpName = this.readArg(cpu, 2);
+				const name = lpName !== 0 ? this.readStr(lpName, fn === 'OpenFileMappingW') : '';
+				const normName = name.toLowerCase();
+				const sharedEntry = normName ? this.sharedIpc.fileMappings.get(normName) : undefined;
+				if (!sharedEntry) {
+					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
+					this.returnStdcall(cpu, 0, 3);
+					return;
+				}
+				sharedEntry.handleCount += 1;
+				const handle = this.nextFileMapping;
+				this.nextFileMapping += 4;
+				this.fileMappings.set(handle, {
+					fileHandle: 0xffff_ffff,
+					size: sharedEntry.size,
+					sharedEntry,
+				});
+				this.mem.setLastError(0);
+				this.returnStdcall(cpu, handle, 3);
 				return;
 			}
 
@@ -14755,7 +15057,8 @@ export class Win32HleSubsystem {
 						// Fall through to zeroed view
 					}
 				}
-				const reqSize = Math.max(4096, nBytes || rec.size || 4096);
+				const sharedEntry = rec.sharedEntry;
+				const reqSize = Math.max(4096, nBytes || sharedEntry?.size || rec.size || 4096);
 				const allocSize = (reqSize + 0xfff) & ~0xfff;
 				if (rec.sharedAddr !== undefined && offsetLow === 0) {
 					this.returnStdcall(cpu, rec.sharedAddr, 5);
@@ -14763,6 +15066,31 @@ export class Win32HleSubsystem {
 				}
 				const ptr = this.mem.virtualAlloc(0, allocSize);
 				if (ptr !== 0) {
+					if (sharedEntry && sharedEntry.bytes.length > offsetLow) {
+						const copyLen = Math.min(sharedEntry.bytes.length - offsetLow, allocSize);
+						if (copyLen > 0) {
+							this.writeGuestBytesGuarded(
+								'MapViewOfFile:shared',
+								ptr,
+								sharedEntry.bytes.subarray(offsetLow, offsetLow + copyLen),
+								allocSize,
+							);
+						}
+						const viewLen = Math.min(
+							nBytes > 0 ? nBytes : sharedEntry.bytes.length - offsetLow,
+							sharedEntry.bytes.length - offsetLow,
+						);
+						if (viewLen > 0) {
+							const view: SharedFileMappingView = {
+								hle: this,
+								addr: ptr,
+								offset: offsetLow,
+								length: viewLen,
+							};
+							sharedEntry.views.add(view);
+							this.sharedMappedViews.set(ptr, { entry: sharedEntry, view });
+						}
+					}
 					this.mappedViewSizes.set(ptr, allocSize);
 					if (offsetLow === 0) rec.sharedAddr = ptr;
 				}
@@ -14772,6 +15100,15 @@ export class Win32HleSubsystem {
 
 			case 'UnmapViewOfFile': {
 				const base = this.readArg(cpu, 0) >>> 0;
+				const sharedRec = this.sharedMappedViews.get(base);
+				if (sharedRec) {
+					this.syncSharedMappingsOut();
+					this.sharedMappedViews.delete(base);
+					sharedRec.entry.views.delete(sharedRec.view);
+					if (sharedRec.entry.handleCount === 0 && sharedRec.entry.views.size === 0) {
+						this.sharedIpc.fileMappings.delete(sharedRec.entry.name);
+					}
+				}
 				if (base !== 0 && !this.mappedViewSizes.has(base)) {
 					this.mem.heapFree(base);
 				}
@@ -15209,7 +15546,7 @@ export class Win32HleSubsystem {
 		const norm = nameLower.endsWith('.dll') || nameLower.endsWith('.exe') ? nameLower : `${nameLower}.dll`;
 		const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
 		if (baseName.startsWith('libgcc_s')) return 0;
-		// a module nothing loaded and no HLE pack or system stub list knows is not in the
+		// a module nothing loaded and no HRT pack or system stub list knows is not in the
 		// process (ReactOS browseui asks for rshell.dll before using its own menu bands)
 		const stubs = getLoadedPeStubRegistry();
 		if (this.moduleLookup?.findModule && stubs && wantsRealImportDll(baseName) && !stubs.getEntry(baseName) && !this.loadedModules.has(norm)) return 0;
@@ -15224,7 +15561,7 @@ export class Win32HleSubsystem {
 		}
 		const norm = nameLower.endsWith('.dll') || nameLower.endsWith('.ocx') ? nameLower : `${nameLower}.dll`;
 		const baseName = norm.slice(Math.max(norm.lastIndexOf('\\'), norm.lastIndexOf('/')) + 1);
-		// a DLL no file, HLE pack or system stub list knows does not exist: LoadLibrary fails
+		// a DLL no file, HRT pack or system stub list knows does not exist: LoadLibrary fails
 		// with ERROR_MOD_NOT_FOUND, as on Windows. ReactOS explorer probes rshell.dll and
 		// falls back to browseui's start menu and shell32's desktop only on NULL; a
 		// pseudo-module made every GetProcAddress on it a stub that returned 0
@@ -15265,7 +15602,7 @@ export class Win32HleSubsystem {
 			if (resolved !== null && resolved !== undefined) {
 				if (resolved !== 0) return resolved;
 				// Synthetic PE64 system DLL images (for example kernel32.dll installed by
-				// hyperionBypass.ts) only export a minimal table. Fall back to HLE coverage
+				// hyperionBypass.ts) only export a minimal table. Fall back to HRT coverage
 				// exports that are explicitly x64-safe (like SetDefaultDllDirectories and
 				// SetSearchPathMode) so GetProcAddress matches real Windows behavior.
 				if (!isOrd) {
@@ -16754,10 +17091,15 @@ export class Win32HleSubsystem {
 					await this.broadcastThemeChanged();
 					qIdx = this.findQueuedMessageIndex(curTid, hWndFilter, wMsgFilterMin, wMsgFilterMax);
 				}
-				if (qIdx === -1 && this.interactiveMode && this.callbackDepth === 0) {
+				if (qIdx === -1 && this.interactiveMode && (this.callbackDepth === 0 || this.inCooperativeThread)) {
 					const hasTopLevel = [...this.windows.values()].some((w) => w.parentHwnd === 0);
 					if (hasTopLevel) {
 						// Yield this frame and re-enter GetMessage on the next message/timer.
+						if (this.inCooperativeThread) {
+							this.threads.markCooperativeWaitBlocked(curTid, 16);
+							this.yieldCooperativeThread = true;
+							return;
+						}
 						this.waitingForMessage = true;
 						return;
 					}
@@ -18708,7 +19050,7 @@ export class Win32HleSubsystem {
 					off += lfSize;
 					writeLogFont(pvParam + off, -11, 400, fontFace); // lfMessageFont
 				} else if (pvParam !== 0 && !this.writeSpiGetValue(uiAction, pvParam, isWide)) {
-					// an SPI_GET* with an out structure this HLE does not model: fail it like a
+					// an SPI_GET* with an out structure this HRT does not model: fail it like a
 					// user32 that lacks the action (Desktop Themes of Windows 98 built a font from
 					// the uninitialised SPI_GETICONTITLELOGFONT LOGFONT, 2 million pixels wide)
 					if (SPI_GET_ACTIONS_WITH_OUT_STRUCT.has(uiAction)) {
@@ -19541,7 +19883,10 @@ export class Win32HleSubsystem {
 						if (dwWakeMask !== 0 && !hasWakeMsg) return null;
 						if (handles.length > 0) {
 							const allRes = this.threads.tryAcquireAllObjects(handles, curTid);
-							if (allRes === 'acquired') return 0; // WAIT_OBJECT_0
+							if (allRes === 'acquired') {
+								for (const h of handles) this.notifySharedEventWaitAcquired(h);
+								return 0; // WAIT_OBJECT_0
+							}
 							if (allRes === 'failed') return 0xffff_ffff; // WAIT_FAILED
 							return null;
 						}
@@ -19551,7 +19896,10 @@ export class Win32HleSubsystem {
 					// Check if any waited handle is already signaled (0ms poll) before low-priority WM_PAINT.
 					for (let i = 0; i < handles.length; i++) {
 						const w = await this.threads.waitForSingleObject(handles[i], 0, curTid);
-						if (w === 0 /* WAIT_OBJECT_0 */) return i;
+						if (w === 0 /* WAIT_OBJECT_0 */) {
+							this.notifySharedEventWaitAcquired(handles[i]);
+							return i;
+						}
 					}
 					if (hasPaint) return nCount;
 					return null;
@@ -31952,7 +32300,7 @@ export class Win32HleSubsystem {
 
 	private ensureShellDesktopAndTaskbar(): void {
 		// a real shell32.dll mapped into the process (the ReactOS shell) builds and paints its
-		// own desktop and taskbar; the stand-ins below are only for the HLE shell32
+		// own desktop and taskbar; the stand-ins below are only for the HRT shell32
 		if (this.moduleLookup?.findModule?.('shell32.dll')) return;
 		const sw = this.screenWidth;
 		const sh = this.screenHeight;
@@ -33469,7 +33817,7 @@ export class Win32HleSubsystem {
 	}
 
 	// =========================================================================
-	// cards.dll built-in HLE fallback (Solitaire / FreeCell playing cards)
+	// cards.dll built-in HRT fallback (Solitaire / FreeCell playing cards)
 	// =========================================================================
 	private getOrCreateRichEditOle(): number {
 		if (this.richEditOleObjAddr !== 0) return this.richEditOleObjAddr;

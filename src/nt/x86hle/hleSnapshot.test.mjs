@@ -388,7 +388,7 @@ test('decodeHleSnapshotFromChunks restores bit-identical RAM and bitmaps across 
 	assert.equal(k2.cpu.regs[0], 0x7788_99aa);
 });
 
-test('synthetic HLE module handles do not collide with real PE DLLs at 0x10000000 after snapshot restore', async () => {
+test('synthetic HRT module handles do not collide with real PE DLLs at 0x10000000 after snapshot restore', async () => {
 	const k1 = await makeKernel('C:\\studio.exe');
 	// Simulate a real PE DLL mapped at the standard 0x1000_0000 ImageBase (e.g. libfbxsdk.dll)
 	// that does not export Direct3DCreate9.
@@ -440,7 +440,7 @@ test('synthetic HLE module handles do not collide with real PE DLLs at 0x1000000
 		},
 	});
 
-	// Call LoadLibraryA("d3d9.dll") and GetProcAddress(hMod, "Direct3DCreate9") via HLE dispatch.
+	// Call LoadLibraryA("d3d9.dll") and GetProcAddress(hMod, "Direct3DCreate9") via HRT dispatch.
 	const strDll = 0x0050_0100;
 	const strProc = 0x0050_0140;
 	k2.mem.writeCString(strDll, 'd3d9.dll');

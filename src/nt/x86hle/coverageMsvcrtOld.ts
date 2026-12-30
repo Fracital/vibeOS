@@ -6,7 +6,7 @@
 //   layout of the VC 4 headers because application code inlines member access
 //   (rdbuf, good, width, sputc, getline). Classes deriving from ios reach it
 //   through a vbtable, constructors take the hidden "most derived" flag after
-//   their arguments, and every streambuf carries an 11 slot vtable of HLE
+//   their arguments, and every streambuf carries an 11 slot vtable of HRT
 //   thunks, so an inline sputc that hits a full buffer calls overflow here.
 //   A streambuf subclass written by the application is reached through its own
 //   vtable. ios and streambuf both hold a critical section that inline lock()
@@ -17,7 +17,7 @@
 //   page _ismbc* tests and _mtlock/_mtunlock.
 //
 // File I/O goes through the CRT descriptor calls (_sopen, _read, _write,
-// _lseek), which do no CR/LF translation in this HLE, so filebuf::sync seeks
+// _lseek), which do no CR/LF translation in this HRT, so filebuf::sync seeks
 // back by the unread byte count alone.
 
 import { CoverageCall, def, defCdecl, defForward } from './apiCoverageCore';

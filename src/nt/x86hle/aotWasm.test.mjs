@@ -270,11 +270,11 @@ test('AOT WASM: base-relocated image executes identically at a different loadBas
 	});
 });
 
-test('AOT WASM: high-mapped KUSER_SHARED_DATA read and HLE thunk exit cleanly', () => {
+test('AOT WASM: high-mapped KUSER_SHARED_DATA read and HRT thunk exit cleanly', () => {
 	const code = [
 		0xa1, ...u32le(KUSER_SHARED_DATA_VA + 0x26c), // mov eax, [0x7FFE026C] (NtMajorVersion = 5)
 		0xb9, ...u32le(HLE_THUNK_BASE),               // mov ecx, HLE_THUNK_BASE
-		0xff, 0xd1,                                   // call ecx (exits cleanly to HLE thunk)
+		0xff, 0xd1,                                   // call ecx (exits cleanly to HRT thunk)
 		0xcc,
 	];
 	const { cpuAot } = assertAotParity({ code });

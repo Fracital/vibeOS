@@ -1,5 +1,5 @@
 // Microsoft Edge WebView2 (WebView2Loader.dll + COM vtable hierarchy) and
-// Stomp / vibeBrowser iframe host bridge for x86-32 Win32 HLE.
+// Stomp / vibeBrowser iframe host bridge for x86-32 Win32 HRT.
 
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
@@ -2463,7 +2463,7 @@ export class WebView2Engine {
 	}
 
 	// =========================================================================
-	// Top-level Win32 HLE dispatch
+	// Top-level Win32 HRT dispatch
 	// =========================================================================
 
 	dispatch(

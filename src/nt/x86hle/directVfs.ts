@@ -1,4 +1,4 @@
-// Direct VFS access for kernel32 and shell32 file calls in the Win32 HLE.
+// Direct VFS access for kernel32 and shell32 file calls in the Win32 HRT.
 //
 // CreateFile used to go through NtKernel.NtCreateFile (exists, a case-insensitive
 // walk, stat, an object manager handle), and every ReadFile and WriteFile through
@@ -14,7 +14,7 @@
 // (listDirWithStats when the fs has it, otherwise readdir plus stats in parallel).
 // Results are cached per fs write generation, so the stats a listing returns answer
 // the GetFileAttributes and FindNextFile calls that follow without touching the fs,
-// and the HLE serves those on its synchronous dispatch path with no Promise.
+// and the HRT serves those on its synchronous dispatch path with no Promise.
 //
 // NtCreateFile and friends stay for code that calls ntdll directly.
 

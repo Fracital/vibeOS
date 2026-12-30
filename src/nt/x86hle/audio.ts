@@ -1,5 +1,5 @@
 // Win32 Multimedia (winmm.dll), DirectSound (dsound.dll), MMCSS (avrt.dll),
-// and WASAPI (mmdevapi.dll) HLE audio subsystem.
+// and WASAPI (mmdevapi.dll) HRT audio subsystem.
 // Parses RIFF/WAVE PCM (8-bit unsigned & 16-bit signed, mono/stereo), implements
 // PlaySoundA/W, waveOut*, timeGetTime, DirectSound8 COM vtables, Avrt thread priority,
 // and WASAPI IMMDeviceEnumerator/IMMDevice/IAudioClient/IAudioRenderClient COM vtables,

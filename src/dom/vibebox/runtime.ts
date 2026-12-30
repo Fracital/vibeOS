@@ -568,7 +568,7 @@ export function launchVmRuntime(
 	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
 	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
 	// Presets with fixed VGA/SVGA resolution where dynamic guest mode-sets must stay strictly disabled.
-	const FIXED_RESOLUTION_PRESET_RE = /win101|win203|win30|win95|win98|winme|winnt31|winnt35/i;
+	const FIXED_RESOLUTION_PRESET_RE = /win101|win95|win98|winme|winnt31|winnt35/i;
 	const supportsDynamicGuestResize =
 		guestSupportsDynamicResize(vm.osFamily, vm.presetKey) &&
 		!FIXED_RESOLUTION_PRESET_RE.test(vm.presetKey ?? '');
@@ -1009,6 +1009,7 @@ export function launchVmRuntime(
 			preBootCover.style.cursor = 'inherit';
 			preBootCover.style.pointerEvents = 'none';
 			preBootCover.hidden = true;
+			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 3500;
 			let preBootCoverActive = false;
 			let preBootCoverTimer = 0;
 			let preBootCoverStartMs = 0;
@@ -1052,7 +1053,7 @@ export function launchVmRuntime(
 						}
 					}
 				}
-				if (preBootCoverStartMs > 0 && performance.now() - preBootCoverStartMs >= 6000) {
+				if (preBootCoverStartMs > 0 && performance.now() - preBootCoverStartMs >= PRE_REVEAL_RESIZE_TIMEOUT_MS) {
 					hidePreBootCover();
 				}
 			};
@@ -1072,8 +1073,9 @@ export function launchVmRuntime(
 				if (preBootCoverActive) {
 					preBootCoverTimer = window.setTimeout(() => {
 						preBootCoverTimer = 0;
+						if (preRevealResizeWaiter !== null) return;
 						hidePreBootCover();
-					}, 6000);
+					}, PRE_REVEAL_RESIZE_TIMEOUT_MS);
 				}
 			};
 
@@ -2220,7 +2222,7 @@ export function launchVmRuntime(
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas and isolated runner iframe)
 			let syncSeamlessCanvasRect = (): void => {};
 			let guestResizeHintTimer = 0;
-			let pendingHintTarget: { w: number; h: number } | null = null;
+			let pendingHintTarget: { w: number; h: number; immediate?: boolean } | null = null;
 			let lastGuestResizeW = 0;
 			let lastGuestResizeH = 0;
 			const guestResizeGuard = new GuestResizeLoopGuard();
@@ -2252,7 +2254,6 @@ export function launchVmRuntime(
 			let preRevealResizeWaiter: (() => void) | null = null;
 			let preRevealResizeTimer = 0;
 			let preRevealResizeDone = false;
-			const PRE_REVEAL_RESIZE_TIMEOUT_MS = 9000;
 
 			const clearPreRevealResizeGate = (): void => {
 				preRevealResizeWaiter = null;
@@ -2430,6 +2431,9 @@ export function launchVmRuntime(
 						snapBoundsToGuestSize(actual.width, actual.height, false, false);
 					}
 					applyDisplayScale(true);
+					if (preBootCoverActive) {
+						checkPreBootCoverReveal();
+					}
 					onComplete();
 				};
 				if (!dynamicGuestResize) {
@@ -2487,7 +2491,7 @@ export function launchVmRuntime(
 				guestResizeHintTimer = 0;
 				if (closed || !pendingHintTarget) return;
 				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
-				const { w: targetW, h: targetH } = pendingHintTarget;
+				const { w: targetW, h: targetH, immediate } = pendingHintTarget;
 				pendingHintTarget = null;
 				const cur = session.getNativeDisplaySize();
 				if (cur.width === targetW && cur.height === targetH) {
@@ -2554,7 +2558,7 @@ export function launchVmRuntime(
 					}
 					applyDisplayScale(true);
 				}, 6000);
-				session.requestGuestResize?.(targetW, targetH);
+				session.requestGuestResize?.(targetW, targetH, Boolean(immediate));
 				applyDisplayScale(true);
 			};
 
@@ -2628,7 +2632,7 @@ export function launchVmRuntime(
 					window.clearTimeout(guestResizeHintTimer);
 					guestResizeHintTimer = 0;
 				}
-				pendingHintTarget = { w: targetW, h: targetH };
+				pendingHintTarget = { w: targetW, h: targetH, immediate };
 				// Never spam guest mode-sets mid-drag; hold until pointerup/drag-end or debounce settle.
 				if (isWindowInteractivelyMovingOrResizing(windowHandle.element)) return;
 				const hintDelay = Math.min(computeGuestResizeHintDelay(sinceLast, immediate), 32);

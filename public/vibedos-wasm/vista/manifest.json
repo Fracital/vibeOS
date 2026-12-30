@@ -16,6 +16,12 @@
     "validated": true
   },
   {
+    "name": "charmap",
+    "file": "/vibedos-wasm/vista/charmap.wasm",
+    "bytes": 378806,
+    "sha256": "90a589bd2059a6ed81aae8cc9bfd6b961983daecc6b3e6e018805317188a6b12"
+  },
+  {
     "name": "cmd",
     "file": "/vibedos-wasm/vista/cmd.wasm",
     "bytes": 1015980,
@@ -30,6 +36,12 @@
     "sha256": "0ff71dea1ca0e63bfbcc89064ae49bf2697cdb12fba246d3b2dfcc4daf8ed832",
     "peSha256": "02925f01b662bf88246ea64ecf4062dc93dc26207dd5bcf9130d957ca80d8720",
     "validated": true
+  },
+  {
+    "name": "comdlg32",
+    "file": "/vibedos-wasm/vista/comdlg32.wasm",
+    "bytes": 2994449,
+    "sha256": "d5d5490b33dbec2b7e8d85f8c226372ba61538c9a4718d18f28d0e94853b15d7"
   },
   {
     "name": "control",
@@ -66,8 +78,8 @@
   {
     "name": "explorer",
     "file": "/vibedos-wasm/vista/explorer.wasm",
-    "bytes": 315425,
-    "sha256": "26e33986da3b40b0a5f2a6ce8b4c6318c0a25c4871c1e1d6b930f6818b3b5c0c",
+    "bytes": 3685432,
+    "sha256": "04917ae03d04fedbc5cdae129a3eddb168a7ec82918f5bdbab53cb9c98bce8c9",
     "peSha256": "b5559af2bb51134acea925ee633eb60d804e57848c1587ce0f9ff026e426d5f1",
     "validated": true
   },
@@ -112,12 +124,24 @@
     "validated": true
   },
   {
+    "name": "mmc",
+    "file": "/vibedos-wasm/vista/mmc.wasm",
+    "bytes": 8654208,
+    "sha256": "921e34bed8943e3cd3a80b6577dfa453aca9141e15954e44331e7c216477400c"
+  },
+  {
     "name": "mspaint",
     "file": "/vibedos-wasm/vista/mspaint.wasm",
     "bytes": 18284,
     "sha256": "a8c918e456c8ab30ef7ed08ba6708270bfc116e07f72a194de385522edb66a74",
     "peSha256": "8705ce03bbac53f8872ba9457916b894a067d49a5df426b10e6ea0fc2a07329d",
     "validated": true
+  },
+  {
+    "name": "mstsc",
+    "file": "/vibedos-wasm/vista/mstsc.wasm",
+    "bytes": 2016035,
+    "sha256": "d6b3c82066c99dc788e4428002d195b108111fab224cf6d71760ceacb1df7799"
   },
   {
     "name": "notepad",
@@ -144,6 +168,12 @@
     "validated": true
   },
   {
+    "name": "ole32",
+    "file": "/vibedos-wasm/vista/ole32.wasm",
+    "bytes": 11537156,
+    "sha256": "46e49785180f5b5e92ba4037c56e1a5e0dc31405736c2eb6344c079dcc70236e"
+  },
+  {
     "name": "regedit",
     "file": "/vibedos-wasm/vista/regedit.wasm",
     "bytes": 651030,
@@ -152,12 +182,16 @@
     "validated": true
   },
   {
-    "name": "shell32",
-    "file": "/vibedos-wasm/vista/shell32.wasm",
+    "name": "rpcrt4",
+    "file": "/vibedos-wasm/vista/rpcrt4.wasm",
+    "bytes": 5529273,
+    "sha256": "a0abe8b58a1097aa650d4754db2c7914d5f38a75054b11cc4c5ef4dcd8c6075d"
+  },
+  {
+    "name": "shell32.part00",
+    "file": "/vibedos-wasm/vista/shell32.part00.wasm",
     "bytes": 10759477,
-    "sha256": "d13581c9468e3932904da339118557b4d3ce9d9f967cc8afd2c874accd5d3a3d",
-    "peSha256": "da2f57d75626ed3c176a2ab4c40eaeb513ee15738df7acd5e9840f67e361e014",
-    "validated": true
+    "sha256": "d13581c9468e3932904da339118557b4d3ce9d9f967cc8afd2c874accd5d3a3d"
   },
   {
     "name": "smss",
@@ -166,6 +200,12 @@
     "sha256": "83fff3d70bfa68eb51ac83e12fc509bca8497a6a9178ca19bf2241f09acc3dd4",
     "peSha256": "a5b163a43ab91012d47f36926140562d06c46aa9659f748ba160501a526b9a89",
     "validated": true
+  },
+  {
+    "name": "sndvol",
+    "file": "/vibedos-wasm/vista/sndvol.wasm",
+    "bytes": 918487,
+    "sha256": "fdc08ae689edbbf88611e7c3d2bf29a2710b0dcca57d03ad0b5655ffa3705d24"
   },
   {
     "name": "snippingtool",
@@ -214,6 +254,12 @@
     "sha256": "b801288b1abe469db2ea686f56dfc5acd23b9025ca65921dea5be76cfecdcc2f",
     "peSha256": "22effc8c584efb847e279b90ab76a00b2e0adf95f89ea92e4e61bfd97969543d",
     "validated": true
+  },
+  {
+    "name": "wmplayer",
+    "file": "/vibedos-wasm/vista/wmplayer.wasm",
+    "bytes": 61314,
+    "sha256": "71dae454e090101320bd6b3be83353238d759b84d9fe7ce9d8d3ab729fe67974"
   },
   {
     "name": "wordpad",

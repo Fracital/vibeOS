@@ -1,5 +1,5 @@
 //! Windows Control Panel (`control.exe`) host, era-authentic `.cpl` applet catalog,
-//! and `rundll32.exe` command-line parser and built-in HLE dispatcher.
+//! and `rundll32.exe` command-line parser and built-in HRT dispatcher.
 
 use std::collections::HashMap;
 
@@ -649,7 +649,7 @@ fn split_win32_args(input: &str) -> Vec<String> {
     out
 }
 
-/// Built-in `rundll32.exe` HLE dispatcher wired to a [`ControlPanelHost`].
+/// Built-in `rundll32.exe` HRT dispatcher wired to a [`ControlPanelHost`].
 #[derive(Debug, Clone)]
 pub struct Rundll32Dispatcher {
     pub control_panel: ControlPanelHost,

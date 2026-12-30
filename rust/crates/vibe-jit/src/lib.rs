@@ -97,7 +97,7 @@ pub type SegLoad = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, sre
 /// Segment verification callback for VERR/VERW (`ctx`, `st`, `is_write`, `sel`).
 /// Returns 1 when accessible (ZF=1), 0 otherwise (ZF=0).
 pub type SegVer = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, is_write: u32, sel: u16) -> u32;
-/// Inline HLE BIOS hypercall callback for `0xFE 0x38 <id>` (`ctx`, `st`, `id`).
+/// Inline HRT BIOS hypercall callback for `0xFE 0x38 <id>` (`ctx`, `st`, `id`).
 /// Returns 1 when handled inline (caller advances IP by 3 and reloads flags), or 0 to fall back to interpreter.
 pub type HleCb = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32;
 /// Inline byte I/O port-out callback (`ctx`, `port`, `val`).
@@ -223,7 +223,7 @@ pub struct JitState {
 	/// Segment load and verification callbacks (populated by machine executor).
 	pub seg_load: Option<SegLoad>,
 	pub seg_ver: Option<SegVer>,
-	/// Inline HLE hypercall callback for `0xFE 0x38 <id>` traps in machine mode.
+	/// Inline HRT hypercall callback for `0xFE 0x38 <id>` traps in machine mode.
 	pub hle_cb: Option<HleCb>,
 	/// Inline byte I/O port-out callback (used for PIC1 EOI `out 0x20, al` in real mode).
 	pub out8_cb: Option<Out8Cb>,
@@ -3527,8 +3527,14 @@ impl Jit {
 	/// was planned (or that was planned before a flush) is dropped and planned again later.
 	fn install_finished(&mut self, st: &JitState) {
 		let Some(pool) = &self.pool else { return };
+		if !pool.done_ready.load(Ordering::Acquire) {
+			return;
+		}
 		pool.done_ready.swap(false, Ordering::AcqRel);
 		let done: Vec<Done> = pool.done.try_iter().collect();
+		if done.is_empty() {
+			return;
+		}
 		self.in_flight = self.in_flight.saturating_sub(done.len());
 		for d in done {
 			if d.epoch != self.epoch {

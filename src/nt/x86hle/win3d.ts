@@ -1,4 +1,4 @@
-// Supermium / ANGLE / Chromium 3D, composition, and modern Win32 HLE bridge.
+// Supermium / ANGLE / Chromium 3D, composition, and modern Win32 HRT bridge.
 // Implements:
 //   1. dxgi.dll (CreateDXGIFactory/1/2, IDXGIFactory, IDXGIAdapter, IDXGISwapChain)
 //   2. libEGL.dll & libGLESv2.dll (ANGLE / WebGL / WebGPU bridge with RGBA framebuffer present)

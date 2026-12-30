@@ -74,7 +74,7 @@ test('vibe-hle.wasm instantiates with zero imports and exposes the complete C AB
 	}
 });
 
-test('vibe-hle.wasm executes x86-32 loop + fast in-WASM Win32/CRT HLE on zero-copy GuestMemory', async () => {
+test('vibe-hle.wasm executes x86-32 loop + fast in-WASM Win32/CRT HRT on zero-copy GuestMemory', async () => {
 	const bytes = fs.readFileSync(wasmPath);
 	const ex = await instantiateVibeHleWasmFromBytes(bytes);
 	const engine = new WasmHleEngine(ex, 16, 32);
@@ -110,11 +110,11 @@ test('vibe-hle.wasm executes x86-32 loop + fast in-WASM Win32/CRT HLE on zero-co
 		//   jnz loop            ; 75 FB
 		//   mov esi, ecx        ; 89 CE          (esi = 5050)
 		//   mov eax, thunkGetTid; B8 <imm32>
-		//   call eax            ; FF D0          (eax = 0x1337 via in-WASM fast HLE)
+		//   call eax            ; FF D0          (eax = 0x1337 via in-WASM fast HRT)
 		//   mov ebx, eax        ; 89 C3          (ebx = 0x1337)
 		//   push 3              ; 6A 03
 		//   mov eax, thunkTlsGet; B8 <imm32>
-		//   call eax            ; FF D0          (eax = 0xCAFEBABE via in-WASM fast HLE)
+		//   call eax            ; FF D0          (eax = 0xCAFEBABE via in-WASM fast HRT)
 		//   mov edi, eax        ; 89 C7          (edi = 0xCAFEBABE)
 		//   push 16             ; 6A 10
 		//   push srcBuf         ; 68 <imm32>
@@ -155,7 +155,7 @@ test('vibe-hle.wasm executes x86-32 loop + fast in-WASM Win32/CRT HLE on zero-co
 
 		const res = engine.runBurstForCpu(cpu, 10_000, 0);
 		assert.equal(res.exitReason, HLE_EXIT_INT3);
-		assert.equal(res.fastHleHits, 3, 'all 3 fast HLE calls must execute inside WASM with zero JS exits');
+		assert.equal(res.fastHleHits, 3, 'all 3 fast HRT calls must execute inside WASM with zero JS exits');
 		assert.equal(cpu.esi >>> 0, 5050);
 		assert.equal(cpu.ebx >>> 0, 0x1337);
 		assert.equal(cpu.edi >>> 0, 0xcafebabe);

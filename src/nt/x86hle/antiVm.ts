@@ -1,4 +1,4 @@
-// Anti-VM, anti-debugger, and host-probe normalization for Win32/x64 HLE.
+// Anti-VM, anti-debugger, and host-probe normalization for Win32/x64 HRT.
 // Every value returned here is boring, plausible for a consumer Windows 10/11
 // desktop, and strictly stable across consecutive calls so delta-consistency
 // checks never observe contradictory hardware or OS state.
@@ -67,7 +67,7 @@ export const BLOCKED_PROCESS_NAMES: readonly string[] = [
 /**
  * Registry key path fragments whose presence tells a protection layer that it
  * is running inside a VM or a sandbox. A real consumer machine does not have
- * these, so the HLE layer reports them as absent.
+ * these, so the HRT layer reports them as absent.
  */
 export const BLOCKED_REGISTRY_KEY_PATTERNS: readonly RegExp[] = [
 	/vmware/i,
@@ -265,7 +265,7 @@ export class GuestTimeline {
 }
 
 /**
- * The process-wide guest timeline. The Win32 HLE subsystem and the x64 direct
+ * The process-wide guest timeline. The Win32 HRT subsystem and the x64 direct
  * syscall path both read this, so the two paths cannot drift apart.
  */
 export const guestTimeline = new GuestTimeline();

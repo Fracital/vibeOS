@@ -27,6 +27,7 @@ pub struct Timings {
 
 unsafe extern "C" {
 	fn vibe_html_open(path: *const c_char, w: c_int, h: c_int, dpr: c_float) -> c_int;
+	fn vibe_html_doc_resize(fb_w: c_int, fb_h: c_int);
 	fn vibe_html_close();
 	fn vibe_html_set_clock(ms: f64);
 	fn vibe_html_set_hide_scrollbars(hide: c_int);
@@ -72,19 +73,38 @@ pub fn open_with_dpr(path: &str, w: u32, h: u32, dpr: f32) -> Result<(), String>
 	Ok(())
 }
 
+#[allow(dead_code)]
+pub fn resize(w: u32, h: u32) {
+	unsafe { vibe_html_doc_resize(w as c_int, h as c_int) }
+}
+
 pub fn close() {
 	unsafe { vibe_html_close() }
 }
 
-/// Lays out, paints and rasterizes into straight RGBA (the engine draws premultiplied over
-/// the buffer, which starts opaque white like a browser page).
-pub fn render(w: u32, h: u32) -> (Vec<u8>, Timings) {
-	let mut px = vec![255u8; (w * h * 4) as usize];
+/// Lays out, paints and rasterizes into `px` as straight RGBA (the engine draws premultiplied
+/// over the buffer, which starts opaque white like a browser page). Reuses `px`'s allocation.
+pub fn render_into(px: &mut Vec<u8>, w: u32, h: u32) -> Timings {
+	let len = (w as usize) * (h as usize) * 4;
+	if px.len() != len {
+		px.clear();
+		px.resize(len, 255);
+	} else {
+		px.fill(255);
+	}
 	let mut t = Timings::default();
 	unsafe {
 		vibe_html_render(px.as_mut_ptr(), w as c_int, h as c_int, (w * 4) as c_int);
 		vibe_html_timings(&mut t);
 	}
+	t
+}
+
+/// Lays out, paints and rasterizes into straight RGBA (the engine draws premultiplied over
+/// the buffer, which starts opaque white like a browser page).
+pub fn render(w: u32, h: u32) -> (Vec<u8>, Timings) {
+	let mut px = Vec::new();
+	let t = render_into(&mut px, w, h);
 	(px, t)
 }
 

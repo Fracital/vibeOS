@@ -1,4 +1,4 @@
-// Win32 networking HLE for winhttp.dll, wininet.dll, ws2_32.dll, wsock32.dll,
+// Win32 networking HRT for winhttp.dll, wininet.dll, ws2_32.dll, wsock32.dll,
 // dnsapi.dll, iphlpapi.dll, and libcurl.dll.
 // Uses a pluggable WinNetTransport so browser runs can route through stompFetch / Wisp
 // while Node and unit tests default to globalThis.fetch or a mock transport.

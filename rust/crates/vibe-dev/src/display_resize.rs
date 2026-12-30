@@ -69,8 +69,78 @@ const RDW_UPDATENOW: u64 = 0x0100;
 const RDW_ERASENOW: u64 = 0x0200;
 const RDW_FRAME: u64 = 0x0400;
 
-/// Maximum guest RAM size for the physical USER32.dll fallback scan (1024 MiB for XP x64).
-const MAX_PHYS_SCAN_RAM: usize = 1024 * 1024 * 1024;
+/// Identifies Windows CE guests (CE 2.11 through Compact 2013) by their unique PIC vector bases
+/// (`0x40`/`0x48`), verified across all 7 CE snapshots with zero overlap with DOS/Win16/9x/NT.
+#[inline]
+pub fn is_wince_guest(hw: &Hw) -> bool {
+	hw.chip.pic[0].vector_base == 0x40 && hw.chip.pic[1].vector_base == 0x48
+}
+
+/// Returns true for fixed-resolution Windows editions whose `USER32.dll` lives at a unique,
+/// non-ASLR image base and whose `ChangeDisplaySettings` path cannot switch modes cleanly:
+/// - `0xBFF6_0000`: Windows 95 (fixed resolution; avoids 1.2M+ insn wasted resize polls/calls)
+/// - `0x77EA_0000`, `0x77E6_0000`: Windows NT 3.51 (fixed resolution; avoids 1B+ insn kernel spin)
+#[inline]
+fn is_fixed_resolution_user32_base(base_va: u64) -> bool {
+	matches!(base_va, 0xBFF6_0000 | 0x77EA_0000 | 0x77E6_0000)
+}
+
+/// Returns true on ReactOS (`0x77A2_0000`) and Vista+ (x64 or ASLR USER32 bases outside
+/// the fixed NT 3.51/4.0/2000/XP/2003 range), where XP-era `ClearWallpaper`/`RestoreWallpaper`
+/// disk reloads are unnecessary or stall for seconds.
+#[inline]
+fn is_reactos_or_vista_plus(base_va: u64, is_64bit: bool) -> bool {
+	is_64bit
+		|| base_va == 0x77A2_0000
+		|| !matches!(
+			base_va,
+			0x7E41_0000
+				| 0x77D4_0000
+				| 0x77E7_0000
+				| 0x77E1_0000
+				| 0x77EA_0000
+				| 0x77E6_0000
+				| 0x77D1_0000
+		)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type WallClock = std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+type WallClock = ();
+
+#[inline]
+fn wall_clock_now() -> Option<WallClock> {
+	#[cfg(not(target_arch = "wasm32"))]
+	{
+		Some(std::time::Instant::now())
+	}
+	#[cfg(target_arch = "wasm32")]
+	{
+		None
+	}
+}
+
+#[inline]
+fn wall_clock_elapsed_ms(start: Option<WallClock>) -> u64 {
+	#[cfg(not(target_arch = "wasm32"))]
+	{
+		start.map_or(0, |t| t.elapsed().as_millis().min(u64::MAX as u128) as u64)
+	}
+	#[cfg(target_arch = "wasm32")]
+	{
+		let _ = start;
+		0
+	}
+}
+
+/// Maximum guest RAM size for the physical USER32.dll fallback scan (4 GiB on 64-bit hosts,
+/// covering 2 GiB modern Windows presets with zero-page skipping).
+const MAX_PHYS_SCAN_RAM: usize = if cfg!(target_pointer_width = "64") {
+	(4u64 * 1024 * 1024 * 1024) as usize
+} else {
+	usize::MAX
+};
 
 /// Cached `VIBEBOX_RESIZE_LOG` flag so hot poll paths avoid repeated `getenv` calls.
 #[inline]
@@ -84,6 +154,9 @@ fn resize_log_enabled() -> bool {
 const IN_FLIGHT_TIMEOUT_INSTRS: u64 = 4_000_000_000;
 /// Tight per-step instruction budget during post-resize shell realignment and redraw.
 const SHELL_STEP_TIMEOUT_INSTRS: u64 = 25_000_000;
+/// Wall-clock safety timeouts for KVM DR0 execution where `in_flight_instrs` is not incremented.
+const IN_FLIGHT_TIMEOUT_MS: u64 = 2_000;
+const SHELL_STEP_TIMEOUT_MS: u64 = 250;
 
 /// Standard VBE and common maximized-desktop modes supported by Windows display drivers
 /// (fallback order when an exact arbitrary window size is rejected with DISP_CHANGE_BADMODE).
@@ -155,6 +228,7 @@ struct ResizeRequest {
 	attempts: u32,
 	polls: u32,
 	is_fallback: bool,
+	needs_mode_patch: bool,
 	fallbacks: Vec<(u32, u32)>,
 }
 
@@ -331,11 +405,20 @@ struct DynamicModeCache {
 	/// dynamic 32bpp slots `[slot9, slot10]` as `(mi_pa, mn_pa)`. Alternating between two slots
 	/// guarantees consecutive arbitrary resizes never short-circuit `CurrentMode == RequestedMode`.
 	vbemp_nt4_pair: Option<[(u64, u64); 2]>,
+	/// Original mode numbers for the NT 4.0 alternating slot pair (e.g. `[0x4140, 0x4141]`)
+	/// so activating one slot restores the inactive slot instead of leaving two `0x4161` entries.
+	nt4_orig_mn: [u16; 2],
 	nt4_slot_parity: usize,
 	nt4_dm_slot: [Option<u64>; 2],
+	/// Additional `"framebuf"` `DEVMODEW` copies matching each NT 4.0 slot beyond the first
+	/// (NT 4.0 keeps up to 4 duplicate copies across pool allocations).
+	nt4_dm_extra: [Vec<u64>; 2],
 	/// Last `(width, height)` written into `vbemp_nt4_pair`, used to locate `win32k.sys`'s
 	/// cached `"framebuf"` `DEVMODEW` entries created on the first NT 4.0 mode switch.
 	last_nt4_dim: Option<(u32, u32)>,
+	/// Initial snapshot `(width, height)` recorded before the first NT 4.0 dynamic mode patch,
+	/// used to locate the pre-existing `win32k.sys` `"framebuf"` `DEVMODEW` for `nt4_dm_slot[1]`.
+	initial_nt4_dim: Option<(u32, u32)>,
 	/// Set after the first full RAM scan so guests without dynamic VBE modes do not rescan on
 	/// every subsequent resize request.
 	scanned_once: bool,
@@ -354,9 +437,12 @@ impl DynamicModeCache {
 		self.win32k_devmodes.clear();
 		self.vmi_entries.clear();
 		self.vbemp_nt4_pair = None;
+		self.nt4_orig_mn = [0, 0];
 		self.nt4_slot_parity = 0;
 		self.nt4_dm_slot = [None, None];
+		self.nt4_dm_extra = [Vec::new(), Vec::new()];
 		self.last_nt4_dim = None;
+		self.initial_nt4_dim = None;
 		self.scanned_once = false;
 	}
 }
@@ -402,12 +488,17 @@ pub struct DisplayResizer {
 	mode_cache: DynamicModeCache,
 	in_flight: Option<SavedCall>,
 	in_flight_instrs: u64,
+	in_flight_started: Option<WallClock>,
+	/// Expected `(cr3, teb_base, ret_va)` captured at `on_entry_trap` to validate `TRAP_RET` / DR0 hits.
+	in_flight_ctx: Option<(u64, u64, u64)>,
 	since_poll: u64,
 	since_wake: u64,
 	phys_scan_attempted: bool,
+	fixed_resolution: bool,
 	win16_promoted_pitch: bool,
 	win16_ldtr: Option<(u64, u32)>,
 	win16_batch: Option<Win16ResizeBatch>,
+	win16_started: Option<WallClock>,
 	win16_pending_resize: Option<(u32, u32)>,
 	saved_wallpaper: Option<String>,
 	pub last_result: Option<i32>,
@@ -421,8 +512,55 @@ impl DisplayResizer {
 			|| self.win16_batch.as_ref().is_some_and(|b| !b.aborted)
 	}
 
+	fn in_flight_wall_timeout_ms(saved: &SavedCall) -> u64 {
+		match saved.phase {
+			CallPhase::ChangeDisplay => IN_FLIGHT_TIMEOUT_MS,
+			CallPhase::ShellRealign(_) => SHELL_STEP_TIMEOUT_MS,
+		}
+	}
+
+	/// Marks the active in-flight call (NT/Win9x or Win16) as timed out/aborted so KVM DR0
+	/// execution never wedges permanently when a guest thread stalls without bumping
+	/// `in_flight_instrs`. Returns `true` if a live call was marked aborted.
+	pub fn mark_in_flight_timeout(&mut self) -> bool {
+		if let Some(saved) = self.in_flight.as_mut() {
+			if !saved.aborted {
+				saved.aborted = true;
+				let phase_dbg = format!("{:?}", saved.phase);
+				let elapsed_ms = wall_clock_elapsed_ms(self.in_flight_started);
+				self.in_flight_instrs = 0;
+				self.in_flight_started = None;
+				self.in_flight_ctx = None;
+				self.pending = None;
+				self.note(format!(
+					"in-flight {phase_dbg} marked timed out after {elapsed_ms} ms (keeping TRAP_RET armed)"
+				));
+				return true;
+			}
+		}
+		if let Some(batch) = self.win16_batch.as_mut() {
+			if batch.saved.is_some() && !batch.aborted {
+				batch.aborted = true;
+				batch.calls.clear();
+				let elapsed_ms = wall_clock_elapsed_ms(self.win16_started);
+				self.win16_started = None;
+				self.win16_pending_resize = None;
+				self.note(format!(
+					"Win16 resize batch marked timed out after {elapsed_ms} ms (keeping TRAP_RET armed)"
+				));
+				return true;
+			}
+		}
+		false
+	}
+
 	/// Queues a guest display resize to `width` x `height` at `bpp`.
 	pub fn request(&mut self, hw: &mut Hw, width: u32, height: u32, bpp: u32) {
+		if is_wince_guest(hw) || !hw.svga.is_enabled() || self.fixed_resolution {
+			self.disarm_all_hooks(hw);
+			self.pending = None;
+			return;
+		}
 		// Already at target with no in-flight call: cancel any stale pending resize and return.
 		if self.in_flight.is_none()
 			&& hw.svga.is_enabled()
@@ -440,11 +578,17 @@ impl DisplayResizer {
 				return;
 			}
 		}
-		// If a previous request timed out and stayed aborted, clear it so new resizes are not wedged.
-		if self.in_flight.as_ref().is_some_and(|s| s.aborted) {
+		// If a previous request timed out (aborted or exceeded its wall-clock deadline), clear it
+		// so new resizes are never permanently wedged.
+		let in_flight_expired = self.in_flight.as_ref().is_some_and(|s| {
+			s.aborted || wall_clock_elapsed_ms(self.in_flight_started) >= Self::in_flight_wall_timeout_ms(s)
+		});
+		if in_flight_expired {
 			self.disarm_ret(hw);
 			self.in_flight = None;
 			self.in_flight_instrs = 0;
+			self.in_flight_started = None;
+			self.in_flight_ctx = None;
 		}
 		// If a previous request left hooks armed (not in-flight), disarm them cleanly first.
 		if self.in_flight.is_none() {
@@ -452,10 +596,17 @@ impl DisplayResizer {
 		}
 		// Update cached in-RAM Windows video miniport / win32k mode tables for the dynamic VBE
 		// modes (0x0160 / 0x0161) so ChangeDisplaySettingsW accepts arbitrary viewport sizes.
-		let patched = self.patch_guest_dynamic_modes(hw, width, height);
-		if patched > 0 {
-			self.note(format!("patched {patched} in-RAM dynamic mode entries to {width}x{height}"));
-		}
+		// Defer patching while a previous resize or ShellRealign call is still in-flight so NT 4.0
+		// never sees mutated mode tables mid-PosTray.
+		let needs_mode_patch = if self.in_flight.is_none() {
+			let patched = self.patch_guest_dynamic_modes(hw, width, height);
+			if patched > 0 {
+				self.note(format!("patched {patched} in-RAM dynamic mode entries to {width}x{height}"));
+			}
+			false
+		} else {
+			true
+		};
 		let fallbacks = fallback_modes_for(width, height);
 		self.pending = Some(ResizeRequest {
 			requested_width: width,
@@ -467,6 +618,7 @@ impl DisplayResizer {
 			attempts: 0,
 			polls: 0,
 			is_fallback: false,
+			needs_mode_patch,
 			fallbacks,
 		});
 		self.since_poll = POLL_INTERVAL_DISCOVER;
@@ -481,51 +633,110 @@ impl DisplayResizer {
 		self.disarm_win16(hw);
 	}
 
-	/// Returns true when a guest ChangeDisplaySettings / ShellRealign call is currently in-flight.
+	/// Returns true when a guest ChangeDisplaySettings / ShellRealign or Win16 resize batch call
+	/// is currently in-flight.
 	pub fn is_in_flight(&self) -> bool {
 		self.in_flight.is_some()
+			|| self.win16_batch.as_ref().is_some_and(|b| b.saved.is_some())
 	}
 
-	/// Returns the return-trampoline VA when a guest call is in-flight and safe for a KVM DR0
-	/// hardware execute breakpoint (not using an inline stack trampoline).
+	/// Returns the return-trampoline linear VA when a flat NT/Win9x guest call is in-flight so
+	/// KVM can trap on it via a DR0 hardware execute breakpoint. Win16 batches mutate `CS`/`DS`/
+	/// `ES` across calls and on restore, so they run in the interpreter with `TRAP_RET` armed
+	/// (KVM's `sync_regs_to_kvm_only()` does not sync segment registers).
 	pub fn in_flight_kvm_ret_va(&self) -> Option<(u64, bool)> {
-		let saved = self.in_flight.as_ref()?;
-		if saved.aborted || saved.use_stack_trampoline || saved.ret_va == 0 {
-			return None;
+		if let Some(saved) = self.in_flight.as_ref() {
+			if saved.aborted || saved.ret_va == 0 {
+				return None;
+			}
+			return Some((saved.ret_va, saved.is_64bit));
 		}
-		Some((saved.ret_va, saved.is_64bit))
+		None
+	}
+
+	/// Returns `(expected_cr3, ret_va, is_64bit)` for the active in-flight call so KVM DR0
+	/// handlers can verify exact owning process context (`expected_cr3 == 0` when unpaged Win16
+	/// or unset).
+	pub fn in_flight_kvm_ret_ctx(&self) -> Option<(u64, u64, bool)> {
+		let (ret_va, is_64bit) = self.in_flight_kvm_ret_va()?;
+		let cr3 = if self.in_flight.is_some() {
+			self.in_flight_ctx.map_or(0, |(c, _, _)| c)
+		} else {
+			0
+		};
+		Some((cr3, ret_va, is_64bit))
 	}
 
 	/// Restores original guest bytes at the armed return trampoline without dropping `in_flight`,
 	/// allowing KVM to execute the call natively and trap on `ret_va` via a DR0 breakpoint.
 	pub fn unpatch_ret_for_kvm(&mut self, hw: &mut Hw) {
-		self.disarm_ret(hw);
+		if self.in_flight.is_some() {
+			self.disarm_ret(hw);
+		} else if let Some(batch) = self.win16_batch.as_mut() {
+			if batch.ret_armed && bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
+				write_phys_3(hw, &batch.ret_phys, &batch.ret_orig);
+			}
+			batch.ret_armed = false;
+		}
 	}
 
-	/// Re-installs `TRAP_RET` bytes at `target.ret_phys` when an in-flight non-stack return
-	/// trampoline was unpatched for KVM DR0 and execution is falling back to the interpreter.
+	/// Re-installs `TRAP_RET` bytes at `target.ret_phys` (or `win16_batch.ret_phys`) when an
+	/// in-flight return trampoline was unpatched for KVM DR0 and execution is falling back to
+	/// the interpreter.
 	pub fn repatch_ret_after_kvm(&mut self, hw: &mut Hw) {
-		let Some(saved) = self.in_flight.as_ref() else {
-			return;
-		};
-		if saved.use_stack_trampoline || saved.ret_va == 0 {
+		if let Some(saved) = self.in_flight.as_ref() {
+			if saved.ret_va == 0 {
+				return;
+			}
+			let Some(target) = self.target.as_mut() else {
+				return;
+			};
+			if saved.use_stack_trampoline && target.ret_phys == [0, 0, 0] {
+				return;
+			}
+			if !target.ret_armed && bytes_are(&hw.ram, &target.ret_phys, &target.ret_orig) {
+				write_phys_3(hw, &target.ret_phys, &TRAP_RET);
+				target.ret_armed = true;
+			}
 			return;
 		}
-		let Some(target) = self.target.as_mut() else {
-			return;
-		};
-		if !target.ret_armed && bytes_are(&hw.ram, &target.ret_phys, &target.ret_orig) {
-			write_phys_3(hw, &target.ret_phys, &TRAP_RET);
-			target.ret_armed = true;
+		if let Some(batch) = self.win16_batch.as_mut() {
+			if batch.saved.is_some()
+				&& batch.ret_phys[0] != 0
+				&& !batch.ret_armed
+				&& bytes_are(&hw.ram, &batch.ret_phys, &batch.ret_orig)
+			{
+				write_phys_3(hw, &batch.ret_phys, &TRAP_RET);
+				batch.ret_armed = true;
+			}
 		}
 	}
 
-	/// Returns up to 4 armed NT entry-hook VAs (highest-frequency message-pump hooks first)
-	/// so KVM can wait for entry using hardware execute breakpoints DR0..DR3 instead of the
-	/// interpreter.
+	/// Returns up to 4 armed NT or Win16 entry-hook linear VAs (highest-frequency message-pump
+	/// hooks first) so KVM can wait for entry using hardware execute breakpoints DR0..DR3
+	/// instead of the interpreter.
 	pub fn armed_entry_kvm_vas(&self) -> Option<(Vec<u64>, bool)> {
-		if self.in_flight.is_some() || self.win16_batch.is_some() {
+		if self.in_flight.is_some() {
 			return None;
+		}
+		if let Some(batch) = self.win16_batch.as_ref() {
+			if batch.saved.is_some() || batch.aborted {
+				return None;
+			}
+			// Win3.1 Standard Mode runs without paging, so h.phys[0] is the exact linear VA.
+			let mut vas: Vec<u64> = Vec::with_capacity(4);
+			for h in &batch.hooks {
+				if h.armed && h.phys[0] != 0 && !vas.contains(&h.phys[0]) {
+					vas.push(h.phys[0]);
+					if vas.len() == 4 {
+						break;
+					}
+				}
+			}
+			if vas.is_empty() {
+				return None;
+			}
+			return Some((vas, false));
 		}
 		let target = self.target.as_ref()?;
 		// Prefer Unicode and wait hooks (PeekMessageW, GetMessageW, WaitMessage,
@@ -583,12 +794,17 @@ impl DisplayResizer {
 		self.arm_hooks_if_mapped(cpu, hw)
 	}
 
-	/// Restores original guest bytes at all armed entry hooks without dropping `target`, allowing
-	/// KVM to trap on entry via DR0..DR3 hardware execute breakpoints.
-	/// Restores original 3-byte prologues in RAM for armed entry hooks before KVM DR0..DR3
-	/// execution without clearing `h.armed`, so `repatch_entries_after_kvm` can re-arm them
-	/// cleanly if the KVM slice times out with zero hits.
+	/// Restores original 3-byte prologues in RAM for armed entry hooks (NT or Win16) before KVM
+	/// DR0..DR3 execution without clearing `h.armed`, so `repatch_entries_after_kvm` can re-arm
+	/// them cleanly if the KVM slice times out with zero hits.
 	pub fn unpatch_entries_for_kvm(&mut self, hw: &mut Hw) {
+		if let Some(batch) = self.win16_batch.as_ref() {
+			for h in &batch.hooks {
+				if h.armed && bytes_are(&hw.ram, &h.phys, &TRAP_ENTRY) {
+					write_phys_3(hw, &h.phys, &h.orig);
+				}
+			}
+		}
 		let Some(target) = self.target.as_mut() else {
 			return;
 		};
@@ -599,8 +815,16 @@ impl DisplayResizer {
 		}
 	}
 
-	/// Re-installs `TRAP_ENTRY` bytes for every entry hook whose `h.armed` flag is still set.
+	/// Re-installs `TRAP_ENTRY` bytes for every entry hook (NT or Win16) whose `h.armed` flag is
+	/// still set.
 	pub fn repatch_entries_after_kvm(&mut self, hw: &mut Hw) {
+		if let Some(batch) = self.win16_batch.as_ref() {
+			for h in &batch.hooks {
+				if h.armed && bytes_are(&hw.ram, &h.phys, &h.orig) {
+					write_phys_3(hw, &h.phys, &TRAP_ENTRY);
+				}
+			}
+		}
 		let Some(target) = self.target.as_mut() else {
 			return;
 		};
@@ -660,23 +884,32 @@ impl DisplayResizer {
 		self.mode_cache.clear();
 		self.in_flight = None;
 		self.in_flight_instrs = 0;
+		self.in_flight_started = None;
+		self.in_flight_ctx = None;
 		self.since_poll = 0;
 		self.phys_scan_attempted = false;
+		self.fixed_resolution = false;
 		self.saved_wallpaper = None;
 		self.win16_promoted_pitch = false;
 		self.win16_ldtr = None;
 		self.win16_batch = None;
+		self.win16_started = None;
 		self.win16_pending_resize = None;
 	}
 
 	/// Safely pre-warms `USER32.dll` and `DynamicModeCache` discovery after snapshot restore.
 	///
 	/// Runs only when the CPU is in protected or 64-bit mode with paging enabled, a non-zero CR3,
-	/// and SVGA active. Never arms traps, never writes to guest RAM, and skips full physical
-	/// scans over `MAX_PHYS_SCAN_RAM` so restore stays fast. Works on Ring 0 idle snapshots via
-	/// O(1) known-base probing and, if needed within `MAX_PHYS_SCAN_RAM`, physical discovery.
+	/// and SVGA active. Never arms traps, never writes to guest RAM, and avoids full physical RAM
+	/// fallback scans on restore so non-NT/Win9x/WinCE restores stay fast (falling back lazily in
+	/// `poll()` only when a resize is actually requested).
 	pub fn prewarm_on_restore(&mut self, cpu: &Cpu, hw: &mut Hw) {
-		if !cpu.sys.protected() || !cpu.sys.paging() || cpu.sys.cr3 == 0 || !hw.svga.is_enabled() {
+		if is_wince_guest(hw)
+			|| !cpu.sys.protected()
+			|| !cpu.sys.paging()
+			|| cpu.sys.cr3 == 0
+			|| !hw.svga.is_enabled()
+		{
 			return;
 		}
 		if self.target.is_none() {
@@ -685,16 +918,16 @@ impl DisplayResizer {
 			} else {
 				None
 			}
-			.or_else(|| probe_known_user32(cpu, &hw.ram))
-			.or_else(|| {
-				if !self.phys_scan_attempted && hw.ram.len() <= MAX_PHYS_SCAN_RAM {
-					self.phys_scan_attempted = true;
-					discover_user32_phys(cpu, &hw.ram, hw.svga.xres as i32, hw.svga.yres as i32)
-				} else {
-					None
-				}
-			});
+			.or_else(|| probe_known_user32(cpu, &hw.ram));
 			if let Some(t) = found {
+				if is_fixed_resolution_user32_base(t.base_va) {
+					self.fixed_resolution = true;
+					self.note(format!(
+						"prewarmed fixed-resolution USER32.dll at {:#x}; dynamic resize disabled",
+						t.base_va,
+					));
+					return;
+				}
 				self.note(format!(
 					"prewarmed USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks)",
 					if t.is_64bit { "x64" } else if t.is_win9x { "win9x" } else { "x86-nt" },
@@ -705,8 +938,22 @@ impl DisplayResizer {
 				self.target = Some(t);
 			}
 		}
-		if self.mode_cache.is_empty() && !self.mode_cache.scanned_once && hw.ram.len() <= MAX_PHYS_SCAN_RAM {
-			self.mode_cache = scan_guest_dynamic_modes(&hw.ram, hw.svga.lfb_base);
+		if self.mode_cache.is_empty()
+			&& !self.mode_cache.scanned_once
+			&& self.target.as_ref().is_some_and(|t| !t.is_win9x)
+			&& hw.ram.len() <= MAX_PHYS_SCAN_RAM
+		{
+			let skip_nt4 = (cpu.sys.efer & 0x400) != 0
+				|| self.target.as_ref().is_some_and(|t| t.is_64bit || t.base_va == 0x77A2_0000)
+				|| hw.ram.len() > 512 * 1024 * 1024;
+			self.mode_cache = scan_guest_dynamic_modes_with_opts(&hw.ram, hw.svga.lfb_base, skip_nt4);
+			if self.mode_cache.vbemp_nt4_pair.is_some()
+				&& self.mode_cache.initial_nt4_dim.is_none()
+				&& hw.svga.xres > 0
+				&& hw.svga.yres > 0
+			{
+				self.mode_cache.initial_nt4_dim = Some((hw.svga.xres, hw.svga.yres));
+			}
 			if !self.mode_cache.is_empty() {
 				self.note(format!(
 					"prewarmed dynamic mode cache (vgapnp={}, devmode={}, vmi={}, nt4={})",
@@ -727,43 +974,48 @@ impl DisplayResizer {
 	///
 	/// Returns the number of entries patched.
 	fn patch_guest_dynamic_modes(&mut self, hw: &mut Hw, width: u32, height: u32) -> usize {
+		if is_wince_guest(hw) || self.target.as_ref().is_some_and(|t| t.is_win9x) {
+			return 0;
+		}
 		let lfb_base = hw.svga.lfb_base;
 		let vram_cap = hw.svga.vram_size().min(u32::MAX as u64) as u32;
 
-		// Fast path: revalidate and patch cached physical addresses without rescanning RAM.
+		// Fast path: revalidate per-entry so one moved/freed copy never discards valid entries.
 		if !self.mode_cache.is_empty() {
-			let cache_valid = self.mode_cache.vgapnp_modes.iter().all(|&(pa, mode)| {
+			self.mode_cache.vgapnp_modes.retain(|&(pa, mode)| {
 				is_vgapnp_dynamic_entry(&hw.ram, pa, mode, lfb_base)
-			}) && self.mode_cache.win32k_devmodes.iter().all(|&(pa, bpp)| {
-				is_framebuf_devmode(&hw.ram, pa, Some(bpp))
-			}) && self.mode_cache.vmi_entries.iter().all(|&(pa, len, bpp)| {
-				is_vmi_entry(&hw.ram, pa, len, Some(bpp))
-			}) && self.mode_cache.vbemp_nt4_pair.map_or(true, |pair| {
-				is_vbemp_nt4_modeinfo(&hw.ram, pair[0].0, lfb_base)
-					&& is_vbemp_nt4_modeinfo(&hw.ram, pair[1].0, lfb_base)
 			});
-			if !cache_valid {
-				self.mode_cache.clear();
+			self.mode_cache.win32k_devmodes.retain(|&(pa, bpp)| {
+				is_framebuf_devmode(&hw.ram, pa, Some(bpp))
+			});
+			self.mode_cache.vmi_entries.retain(|&(pa, len, bpp)| {
+				is_vmi_entry(&hw.ram, pa, len, Some(bpp))
+			});
+			if self.mode_cache.vbemp_nt4_pair.is_some_and(|pair| {
+				!is_vbemp_nt4_modeinfo(&hw.ram, pair[0].0, lfb_base)
+					|| !is_vbemp_nt4_modeinfo(&hw.ram, pair[1].0, lfb_base)
+			}) {
+				self.mode_cache.vbemp_nt4_pair = None;
+				self.mode_cache.nt4_orig_mn = [0, 0];
+				self.mode_cache.nt4_slot_parity = 0;
+				self.mode_cache.nt4_dm_slot = [None, None];
+				self.mode_cache.nt4_dm_extra = [Vec::new(), Vec::new()];
+				self.mode_cache.last_nt4_dim = None;
+				self.mode_cache.initial_nt4_dim = None;
 			}
 		}
 
 		if self.mode_cache.is_empty() && !self.mode_cache.scanned_once && hw.ram.len() <= MAX_PHYS_SCAN_RAM {
-			self.mode_cache = scan_guest_dynamic_modes(&hw.ram, lfb_base);
+			let skip_nt4 = self.target.as_ref().is_some_and(|t| t.is_64bit || t.base_va == 0x77A2_0000)
+				|| hw.ram.len() > 512 * 1024 * 1024;
+			self.mode_cache = scan_guest_dynamic_modes_with_opts(&hw.ram, lfb_base, skip_nt4);
 		}
 		// On NT 4.0, alternate between slot 9 and slot 10 on consecutive resizes so vbemp.sys
 		// never short-circuits CurrentMode == RequestedMode, and pick up win32k.sys's cached
-		// `"framebuf"` DEVMODEW entries created on the first ChangeDisplaySettingsW call.
-		if self.mode_cache.vbemp_nt4_pair.is_some() {
-			if let Some((pw, ph)) = self.mode_cache.last_nt4_dim {
-				self.mode_cache.nt4_slot_parity ^= 1;
-				if self.mode_cache.nt4_dm_slot[0].is_none() {
-					self.mode_cache.nt4_dm_slot[0] = find_nt4_cached_framebuf_devmode(&hw.ram, pw, ph);
-				}
-				if self.mode_cache.nt4_dm_slot[1].is_none() {
-					self.mode_cache.nt4_dm_slot[1] = find_nt4_cached_framebuf_devmode(&hw.ram, 800, 600);
-				}
-			}
-		}
+		// `"framebuf"` DEVMODEW entries using the snapshot's initial mode (not hardcoded 800x600).
+		let cur_svga = (hw.svga.is_enabled() && hw.svga.xres > 0 && hw.svga.yres > 0)
+			.then_some((hw.svga.xres, hw.svga.yres));
+		update_nt4_dm_slots(&hw.ram, &mut self.mode_cache, cur_svga);
 
 		let patched = apply_dynamic_mode_patches(&mut hw.ram, &self.mode_cache, width, height, vram_cap);
 		if self.mode_cache.vbemp_nt4_pair.is_some() {
@@ -778,12 +1030,15 @@ impl DisplayResizer {
 			self.poll_win16(cpu, hw, executed);
 			return;
 		}
-		if let Some(saved) = self.in_flight.as_mut() {
-			if saved.aborted {
-				// Keep TRAP_RET armed and SavedCall intact so the guest can still restore cleanly
-				// if it eventually returns from the timed-out call.
-				return;
+		if self.in_flight.as_ref().is_some_and(|s| s.aborted) {
+			// Keep TRAP_RET armed and SavedCall intact so the guest can still restore cleanly
+			// if it eventually returns from the timed-out call (re-arming if KVM unpatched it).
+			if self.target.as_ref().is_some_and(|t| !t.ret_armed) {
+				self.repatch_ret_after_kvm(hw);
 			}
+			return;
+		}
+		if let Some(saved) = self.in_flight.as_mut() {
 			self.in_flight_instrs = self.in_flight_instrs.saturating_add(executed);
 			if resize_log_enabled()
 				&& executed > 0
@@ -821,19 +1076,42 @@ impl DisplayResizer {
 				CallPhase::ChangeDisplay => IN_FLIGHT_TIMEOUT_INSTRS,
 				CallPhase::ShellRealign(_) => SHELL_STEP_TIMEOUT_INSTRS,
 			};
-			if self.in_flight_instrs >= timeout {
+			let wall_timeout_ms = Self::in_flight_wall_timeout_ms(saved);
+			let elapsed_ms = wall_clock_elapsed_ms(self.in_flight_started);
+			if self.in_flight_instrs >= timeout || elapsed_ms >= wall_timeout_ms {
 				saved.aborted = true;
 				let phase_dbg = format!("{:?}", saved.phase);
 				let instrs = self.in_flight_instrs;
+				self.in_flight_started = None;
 				self.pending = None;
 				self.note(format!(
-					"in-flight {phase_dbg} timed out after {instrs} instructions; marking aborted (keeping TRAP_RET armed)"
+					"in-flight {phase_dbg} timed out after {instrs} instructions ({elapsed_ms} ms); marking aborted (keeping TRAP_RET armed)"
 				));
 			}
 			return;
 		}
 		if self.pending.is_none() {
 			return;
+		}
+		if is_wince_guest(hw) || self.fixed_resolution {
+			self.disarm_all_hooks(hw);
+			self.pending = None;
+			return;
+		}
+		// Apply any dynamic mode table patch that was deferred while a previous call was in-flight.
+		let deferred_patch = self.pending.as_mut().and_then(|req| {
+			if req.needs_mode_patch {
+				req.needs_mode_patch = false;
+				Some((req.width, req.height))
+			} else {
+				None
+			}
+		});
+		if let Some((pw, ph)) = deferred_patch {
+			let patched = self.patch_guest_dynamic_modes(hw, pw, ph);
+			if patched > 0 {
+				self.note(format!("patched {patched} deferred in-RAM dynamic mode entries to {pw}x{ph}"));
+			}
 		}
 		self.since_poll = self.since_poll.saturating_add(executed);
 		self.since_wake = self.since_wake.saturating_add(executed);
@@ -901,6 +1179,15 @@ impl DisplayResizer {
 				}
 			});
 			if let Some(t) = found {
+				if is_fixed_resolution_user32_base(t.base_va) {
+					self.fixed_resolution = true;
+					self.pending = None;
+					self.note(format!(
+						"detected fixed-resolution USER32.dll at {:#x}; cancelling dynamic resize",
+						t.base_va,
+					));
+					return;
+				}
 				self.note(format!(
 					"discovered USER32.dll ({}, change_display={:#x}, ret={:#x}, {} hooks, smto={:#x} getw={:#x} rdw={:#x} swp={:#x})",
 					if t.is_64bit { "x64" } else if t.is_win9x { "win9x" } else { "x86-nt" },
@@ -1018,6 +1305,20 @@ impl DisplayResizer {
 		// demand-page it cleanly as soon as we transfer Ring 3 RIP to it.
 		// Resolve return trampoline: either USER32 .text slack (ret_va != 0) or an inline
 		// 3-byte trampoline on the thread's own user stack (32-bit non-NX guests like NT 3.51/4.0).
+		// When target.ret_va was 0 at discovery time (e.g. paged-out padding in NT 4.0), probe
+		// live mapped pages near the active Ring 3 trap and ChangeDisplaySettings before falling
+		// back to the stack trampoline.
+		let mut ret_va = ret_va;
+		if ret_va == 0 && !is_64 {
+			if let Some(va) = find_padding_near(cpu, &hw.ram, trap_va)
+				.or_else(|| find_padding_near(cpu, &hw.ram, change_va))
+			{
+				if let Some(target) = self.target.as_mut() {
+					target.ret_va = va;
+				}
+				ret_va = va;
+			}
+		}
 		let use_stack_trampoline = ret_va == 0 && !is_64 && (cpu.sys.efer & 0x800) == 0;
 		let ret_phys_opt = if use_stack_trampoline {
 			None
@@ -1088,9 +1389,26 @@ impl DisplayResizer {
 		}
 
 		// Arm return trampoline in USER32 .text slack or on the thread's user stack.
+		// Track ret_phys/ret_orig/ret_armed for stack trampolines too so KVM unpatch/repatch
+		// and snapshot scrubbing handle both trampoline kinds uniformly.
 		if use_stack_trampoline {
+			let Some(ret_phys) = translate_3(cpu, &hw.ram, effective_ret_va) else {
+				return true;
+			};
+			let mut ret_orig = [0u8; 3];
+			for k in 0..3 {
+				let Some(b) = read_phys_u8(&hw.ram, ret_phys[k]) else {
+					return true;
+				};
+				ret_orig[k] = b;
+			}
 			if !write_guest_virt(cpu, hw, effective_ret_va, &TRAP_RET) {
 				return true;
+			}
+			if let Some(target) = self.target.as_mut() {
+				target.ret_phys = ret_phys;
+				target.ret_orig = ret_orig;
+				target.ret_armed = true;
 			}
 		} else if let (Some(target), Some(ret_phys)) = (self.target.as_mut(), ret_phys_opt) {
 			target.ret_phys = ret_phys;
@@ -1147,7 +1465,16 @@ impl DisplayResizer {
 			aborted: false,
 			phase: CallPhase::ChangeDisplay,
 		});
+		let teb_base = if target_is_win9x {
+			0
+		} else if is_64 {
+			cpu.seg[5].base
+		} else {
+			cpu.seg[4].base & 0xFFFF_FFFF
+		};
 		self.in_flight_instrs = 0;
+		self.in_flight_started = wall_clock_now();
+		self.in_flight_ctx = Some((cpu.sys.cr3, teb_base, effective_ret_va));
 
 		// Redirect CPU to ChangeDisplaySettingsW / ChangeDisplaySettingsA.
 		if is_64 {
@@ -1169,6 +1496,8 @@ impl DisplayResizer {
 		self.disarm_ret(hw);
 		self.in_flight = None;
 		self.in_flight_instrs = 0;
+		self.in_flight_started = None;
+		self.in_flight_ctx = None;
 		cpu.gpr = saved.gpr;
 		cpu.rip = saved.rip;
 		cpu.rflags = saved.rflags;
@@ -1179,8 +1508,35 @@ impl DisplayResizer {
 			self.disarm_ret(hw);
 			return false;
 		};
+		// Validate owning (cr3, rip) before touching guest registers so sibling Ring 3
+		// processes sharing an ASLR USER32 ret_va cannot corrupt registers or steal the trap.
+		// Accept either ret_va (KVM DR0 fires before executing) or ret_va + 3 (interpreter FE 38 C2).
+		if !saved.aborted {
+			if let Some((expected_cr3, expected_teb, expected_ret_va)) = self.in_flight_ctx {
+				let cur_teb = if saved.is_win9x {
+					0
+				} else if saved.is_64bit {
+					cpu.seg[5].base
+				} else {
+					cpu.seg[4].base & 0xFFFF_FFFF
+				};
+				let rip_ok = expected_ret_va == 0
+					|| cpu.rip == expected_ret_va
+					|| cpu.rip == expected_ret_va.wrapping_add(3);
+				let cr3_ok = expected_cr3 == 0 || cpu.sys.cr3 == expected_cr3;
+				let teb_ok = expected_teb == 0 || cur_teb == expected_teb;
+				if !rip_ok || !cr3_ok || !teb_ok {
+					if expected_ret_va != 0 && cpu.rip == expected_ret_va.wrapping_add(3) {
+						cpu.rip = expected_ret_va;
+					}
+					self.in_flight = Some(saved);
+					return true;
+				}
+			}
+		}
 		let step_instrs = self.in_flight_instrs;
 		self.in_flight_instrs = 0;
+		self.in_flight_started = wall_clock_now();
 		if saved.aborted {
 			self.note("timed-out call hit TRAP_RET; restoring registers and disarming".to_string());
 			self.finish_in_flight(cpu, hw, &saved);
@@ -1325,6 +1681,7 @@ impl DisplayResizer {
 									req.height = fh;
 									req.is_fallback = true;
 									req.include_bpp = req.bpp >= 16;
+									req.needs_mode_patch = true;
 								}
 							} else {
 								note_msg = Some(format!(
@@ -1500,14 +1857,18 @@ impl DisplayResizer {
 						} else {
 							None
 						};
+						let skip_wp_reload = self
+							.target
+							.as_ref()
+							.is_some_and(|t| is_reactos_or_vista_plus(t.base_va, t.is_64bit));
 						if resize_log_enabled() {
-							eprintln!("[display-resize] QueryWallpaper ret_bool={ret_bool} path={queried:?}");
+							eprintln!("[display-resize] QueryWallpaper ret_bool={ret_bool} path={queried:?} skip_reload={skip_wp_reload}");
 						}
 						match queried {
 							Some(path) => {
 								let lower = path.to_ascii_lowercase();
 								let is_bmp = !lower.ends_with(".jpg") && !lower.ends_with(".jpeg");
-								if is_bmp {
+								if is_bmp && !skip_wp_reload {
 									self.saved_wallpaper = Some(path);
 									state.step = ShellStep::ClearWallpaper;
 								} else {
@@ -2166,7 +2527,8 @@ fn dispatch_shell_step(
 				);
 			}
 			ShellStep::QueryWallpaper => {
-				if is_win9x || shell.system_params_info_va == 0 {
+				let skip_wp = is_win9x || is_reactos_or_vista_plus(user32_base, saved.is_64bit);
+				if skip_wp || shell.system_params_info_va == 0 {
 					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
 				}
@@ -2183,10 +2545,10 @@ fn dispatch_shell_step(
 			}
 			ShellStep::ClearWallpaper => {
 				// Windows XP's xxxSetDeskWallpaper short-circuits when the new path equals the
-				// current path, leaving the solid background color after resize. Only refresh
-				// when QueryWallpaper returned a non-empty .bmp path (already stored in
-				// saved_wallpaper by on_ret_trap).
-				if is_win9x || shell.system_params_info_va == 0 {
+				// current path, leaving the solid background color after resize. Skip on Win9x,
+				// ReactOS (stalls 1-2.5s reloading BMP from disk), and Vista+ (native DWM scaling).
+				let skip_wp = is_win9x || is_reactos_or_vista_plus(user32_base, saved.is_64bit);
+				if skip_wp || shell.system_params_info_va == 0 {
 					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
 				}
@@ -2210,8 +2572,9 @@ fn dispatch_shell_step(
 			ShellStep::RestoreWallpaper => {
 				// Re-apply the queried wallpaper path with fWinIni = 0 so win32k reloads and
 				// stretches the bitmap in-kernel without stalling on a synchronous
-				// WM_SETTINGCHANGE broadcast across every window.
-				if is_win9x || shell.system_params_info_va == 0 {
+				// WM_SETTINGCHANGE broadcast across every window. Skip on Win9x/ReactOS/Vista+.
+				let skip_wp = is_win9x || is_reactos_or_vista_plus(user32_base, saved.is_64bit);
+				if skip_wp || shell.system_params_info_va == 0 {
 					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
 				}
@@ -2292,7 +2655,7 @@ const DEVMODEW_SIZE: u64 = 220;
 const VGAPNP_MODE_SIZE: u64 = 0x3C;
 const VBE_LFB_DYNAMIC_16BPP: u16 = VBE_DYNAMIC_MODE_16BPP | 0x4000;
 const VBE_LFB_DYNAMIC_32BPP: u16 = VBE_DYNAMIC_MODE_32BPP | 0x4000;
-const DYNAMIC_MODE_SCAN_CAP: usize = 1024 * 1024 * 1024;
+const DYNAMIC_MODE_SCAN_CAP: usize = MAX_PHYS_SCAN_RAM;
 
 fn read_phys_u16(ram: &Ram, pa: u64) -> Option<u16> {
 	let mut b = [0u8; 2];
@@ -2416,7 +2779,14 @@ fn is_zero_page(page: &[u8]) -> bool {
 
 /// Scans physical RAM once for kernel-cached dynamic VBE mode entries (`vgapnp.sys` `VIDEOMODE`,
 /// `win32k.sys` `"framebuf"` `DEVMODEW`, and `vbemp.sys` `VIDEO_MODE_INFORMATION`).
+#[cfg_attr(not(test), allow(dead_code))]
 fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
+	scan_guest_dynamic_modes_with_opts(ram, lfb_base, false)
+}
+
+/// Variant of `scan_guest_dynamic_modes` that skips the NT 4.0 `NT4_MODE_NUMS` fallback scan on
+/// Vista+, x64, and ReactOS guests where it cannot match.
+fn scan_guest_dynamic_modes_with_opts(ram: &Ram, lfb_base: u32, skip_nt4: bool) -> DynamicModeCache {
 	let mut cache = DynamicModeCache::default();
 	let scan_end = ram.len().min(DYNAMIC_MODE_SCAN_CAP);
 	if scan_end <= 0x10_0000 + 4 {
@@ -2508,7 +2878,7 @@ fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
 	// `ModeNumbers` table (`0x4101..0x4142`) and the matching 32bpp `VBE_MODEINFO` triple
 	// (`640x480x32`, `800x600x32`, `1024x768x32` spaced 0xFF bytes apart) and repurpose the
 	// `0x4140` slot as dynamic mode `0x4161`.
-	if cache.is_empty() {
+	if cache.is_empty() && !skip_nt4 {
 		const NT4_MODE_NUMS: [u8; 24] = [
 			0x01, 0x41, 0x03, 0x41, 0x05, 0x41, 0x11, 0x41, 0x12, 0x41, 0x14, 0x41,
 			0x15, 0x41, 0x17, 0x41, 0x18, 0x41, 0x40, 0x41, 0x41, 0x41, 0x42, 0x41,
@@ -2558,6 +2928,10 @@ fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
 								&& read_phys_u16(ram, base0 + 0x1FE + 0x14) == Some(768)
 							{
 								cache.vbemp_nt4_pair = Some([(base0, mn_pa), (base0 + 0xFF, mn_pa + 2)]);
+								cache.nt4_orig_mn = [
+									read_phys_u16(ram, mn_pa).unwrap_or(0x4140),
+									read_phys_u16(ram, mn_pa + 2).unwrap_or(0x4141),
+								];
 								break 'lfb_search;
 							}
 						}
@@ -2573,11 +2947,68 @@ fn scan_guest_dynamic_modes(ram: &Ram, lfb_base: u32) -> DynamicModeCache {
 	cache
 }
 
-/// Scans RAM for an NT 4.0 `win32k.sys` cached `"framebuf"` `DEVMODEW` entry matching `(w, h, 32)`.
-fn find_nt4_cached_framebuf_devmode(ram: &Ram, w: u32, h: u32) -> Option<u64> {
+/// Updates NT 4.0 `vbemp.sys` dynamic mode slot parity and resolves all `win32k.sys` cached
+/// `"framebuf"` `DEVMODEW` copies without overwriting the currently active mode's entries.
+fn update_nt4_dm_slots(ram: &Ram, cache: &mut DynamicModeCache, cur_svga: Option<(u32, u32)>) {
+	if cache.vbemp_nt4_pair.is_none() {
+		return;
+	}
+	if cache.initial_nt4_dim.is_none() {
+		cache.initial_nt4_dim = cur_svga;
+	}
+	if let Some((pw, ph)) = cache.last_nt4_dim {
+		cache.nt4_slot_parity ^= 1;
+		let claim_slot = |slot: usize, w: u32, h: u32, cache: &mut DynamicModeCache| {
+			let other = slot ^ 1;
+			let matches = find_nt4_cached_framebuf_devmodes(ram, w, h);
+			for dm in matches {
+				let in_other = cache.nt4_dm_slot[other] == Some(dm)
+					|| cache.nt4_dm_extra[other].contains(&dm);
+				if in_other {
+					continue;
+				}
+				if cache.nt4_dm_slot[slot].is_none() {
+					cache.nt4_dm_slot[slot] = Some(dm);
+				} else if cache.nt4_dm_slot[slot] != Some(dm)
+					&& !cache.nt4_dm_extra[slot].contains(&dm)
+				{
+					cache.nt4_dm_extra[slot].push(dm);
+				}
+			}
+		};
+		let prev_slot = cache.nt4_slot_parity ^ 1;
+		let cur_slot = cache.nt4_slot_parity;
+		if cache.nt4_dm_slot[prev_slot].is_none() {
+			claim_slot(prev_slot, pw, ph, cache);
+		}
+		if cache.nt4_dm_slot[1].is_none() {
+			if let Some((iw, ih)) = cache.initial_nt4_dim {
+				claim_slot(1, iw, ih, cache);
+			}
+		}
+		if cache.nt4_dm_slot[cur_slot].is_none() {
+			if let Some(pair) = cache.vbemp_nt4_pair {
+				let mi_pa = pair[cur_slot].0;
+				if let (Some(mi_w), Some(mi_h)) =
+					(read_phys_u16(ram, mi_pa + 0x12), read_phys_u16(ram, mi_pa + 0x14))
+				{
+					let mi_dim = (mi_w as u32, mi_h as u32);
+					if Some(mi_dim) != cur_svga {
+						claim_slot(cur_slot, mi_dim.0, mi_dim.1, cache);
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Scans RAM for all NT 4.0 `win32k.sys` cached `"framebuf"` `DEVMODEW` copies matching
+/// `(w, h, 32)`. NT 4.0 can keep up to 4 identical copies across pool allocations.
+fn find_nt4_cached_framebuf_devmodes(ram: &Ram, w: u32, h: u32) -> Vec<u64> {
+	let mut found = Vec::new();
 	let scan_end = ram.len().min(DYNAMIC_MODE_SCAN_CAP);
 	if scan_end <= 0x10_0000 + DEVMODEW_SIZE as usize {
-		return None;
+		return found;
 	}
 	const FRAMEBUF_PREFIX: u32 = 0x0072_0066; // "fr" in UTF-16LE
 	let raw: &[u8] = &ram[..scan_end];
@@ -2595,8 +3026,9 @@ fn find_nt4_cached_framebuf_devmode(ram: &Ram, w: u32, h: u32) -> Option<u64> {
 					if is_framebuf_devmode(ram, base_pa, Some(32))
 						&& read_phys_u32(ram, base_pa + 172) == Some(w)
 						&& read_phys_u32(ram, base_pa + 176) == Some(h)
+						&& !found.contains(&base_pa)
 					{
-						return Some(base_pa);
+						found.push(base_pa);
 					}
 				}
 				pa += 4;
@@ -2604,7 +3036,7 @@ fn find_nt4_cached_framebuf_devmode(ram: &Ram, w: u32, h: u32) -> Option<u64> {
 		}
 		page_start = page_end;
 	}
-	None
+	found
 }
 
 /// Validates a 255-byte packed BearWindows `vbemp.sys` 32bpp `VBE_MODEINFO` entry at `pa`.
@@ -2688,6 +3120,19 @@ fn apply_dynamic_mode_patches(
 
 	if let Some(pair) = cache.vbemp_nt4_pair {
 		let idx = cache.nt4_slot_parity & 1;
+		let other = idx ^ 1;
+		let (_, other_mn_pa) = pair[other];
+		let orig_other = if cache.nt4_orig_mn[other] != 0 {
+			cache.nt4_orig_mn[other]
+		} else if other == 0 {
+			0x4140
+		} else {
+			0x4141
+		};
+		// Restore the inactive slot's original mode number so consecutive NT 4.0 resizes never
+		// leave two slots aliased to 0x4161 (which causes CurrentMode == RequestedMode no-ops).
+		let _ = ram.write_phys(other_mn_pa, &orig_other.to_le_bytes());
+
 		let (mi_pa, mn_pa) = pair[idx];
 		let pitch = ((width * 4) as u16).to_le_bytes();
 		let ok = ram.write_phys(mn_pa, &VBE_LFB_DYNAMIC_32BPP.to_le_bytes())
@@ -2697,7 +3142,10 @@ fn apply_dynamic_mode_patches(
 		if ok {
 			count += 1;
 		}
-		if let Some(dm_pa) = cache.nt4_dm_slot[idx] {
+		for dm_pa in cache.nt4_dm_slot[idx]
+			.into_iter()
+			.chain(cache.nt4_dm_extra[idx].iter().copied())
+		{
 			if is_framebuf_devmode(ram, dm_pa, Some(32))
 				&& ram.write_phys(dm_pa + 172, &width.to_le_bytes())
 				&& ram.write_phys(dm_pa + 176, &height.to_le_bytes())
@@ -2831,7 +3279,8 @@ fn resolve_x64_sibling_pt_hooks(
 	const PTE_USER: u64 = 1 << 2;
 	const PTE_NX: u64 = 1 << 63;
 	const PTE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
-	const MAX_SCAN_RAM: usize = 2 * 1024 * 1024 * 1024;
+	const MAX_SCAN_RAM: usize = MAX_PHYS_SCAN_RAM;
+	const QUORUM_VOTES: usize = 3;
 
 	if hooks.is_empty() || unmapped_hooks.is_empty() || ram.len() > MAX_SCAN_RAM {
 		return 0;
@@ -2858,8 +3307,15 @@ fn resolve_x64_sibling_pt_hooks(
 
 	let mut votes: Vec<Vec<([u64; 3], usize)>> = vec![Vec::new(); eligible.len()];
 	let ram_len = ram.len() as u64;
+	let raw: &[u8] = ram;
 	let mut pt_pa = 0u64;
 	while pt_pa + 0x1000 <= ram_len {
+		if let Some(page) = raw.get(pt_pa as usize..(pt_pa + 0x1000) as usize) {
+			if is_zero_page(page) {
+				pt_pa += 0x1000;
+				continue;
+			}
+		}
 		if let Some(anchor_pte) = read_phys_u64(ram, pt_pa + anchor_off) {
 			if (anchor_pte & (PTE_PRESENT | PTE_USER)) == (PTE_PRESENT | PTE_USER)
 				&& (anchor_pte & PTE_NX) == 0
@@ -2896,6 +3352,9 @@ fn resolve_x64_sibling_pt_hooks(
 							votes[slot].push((phys, 1));
 						}
 					}
+				}
+				if votes.iter().all(|sv| sv.iter().any(|&(_, c)| c >= QUORUM_VOTES)) {
+					break;
 				}
 			}
 		}
@@ -3697,9 +4156,10 @@ const KNOWN_USER32_NT_BASES: &[u64] = &[
 	0x77E1_0000, // Win 2000
 	0x77EA_0000, // NT 3.51
 	0x77E6_0000, // NT 3.51 (alt)
+	0x77A2_0000, // ReactOS
 	0x77D1_0000,
 ];
-const KNOWN_USER32_9X_BASES: &[u64] = &[0xBFF5_0000, 0xBFF2_0000];
+const KNOWN_USER32_9X_BASES: &[u64] = &[0xBFF6_0000, 0xBFF5_0000, 0xBFF2_0000];
 const KNOWN_USER32_X64_BASES: &[u64] = &[
 	0x77C2_0000, // Windows XP x64 / Server 2003 x64 SP2
 	0x77C3_0000,
@@ -3714,6 +4174,7 @@ const KNOWN_USER32_X64_BASES: &[u64] = &[
 const KNOWN_NT_PAGING: &[Paging] = &[
 	Paging::Pae(0x0368_0040), // XP
 	Paging::Pae(0x02cc_0040), // XP
+	Paging::X86(0x04fc_e000), // NT 4.0 explorer.exe
 	Paging::X86(0x0003_0000), // Win 2000 / NT 4.0
 	Paging::X86(0x136a_2000), // Win 7 x86
 ];
@@ -3791,10 +4252,22 @@ fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> O
 	let is_64 = (cpu.sys.efer & 0x400) != 0;
 	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
 
-	if cpu.sys.paging() {
-		if let Some(t) = probe_known_user32(cpu, ram) {
-			return Some(t);
+	if !cpu.sys.protected() || !cpu.sys.paging() || cpu.sys.cr3 == 0 || screen_w <= 0 || screen_h <= 0 {
+		if log_en {
+			eprintln!(
+				"[display-resize] discover_user32_phys: skipping fallback scan (protected={} paging={} cr3={:#x} screen={}x{})",
+				cpu.sys.protected(),
+				cpu.sys.paging(),
+				cpu.sys.cr3,
+				screen_w,
+				screen_h
+			);
 		}
+		return None;
+	}
+
+	if let Some(t) = probe_known_user32(cpu, ram) {
+		return Some(t);
 	}
 
 	if ram.len() > MAX_PHYS_SCAN_RAM {
@@ -4430,19 +4903,28 @@ impl DisplayResizer {
 			return false;
 		}
 		// Win3.1 Standard Mode (DOSX) frequently dips into real mode for BIOS/idle waits
-		// (e.g. cs=F000 HLT). Reuse the last valid LDT descriptor table when available so
-		// consecutive resizes do not drop silently when the host polls during a real-mode window.
-		let (ldtr_base, ldtr_limit) = if cpu.sys.protected() && cpu.sys.ldtr.limit >= 0x40 {
-			let ldtr = (cpu.sys.ldtr.base, cpu.sys.ldtr.limit);
-			self.win16_ldtr = Some(ldtr);
-			ldtr
+		// (e.g. cs=F000 HLT). Reuse the last valid LDT descriptor table during real-mode dips,
+		// but invalidate it if protected mode reports a cleared/small LDTR or if the cached
+		// table no longer contains the Win16 DISPLAY module (DOSX exit/relaunch).
+		let used_cached_ldtr;
+		let (ldtr_base, ldtr_limit) = if cpu.sys.protected() {
+			if cpu.sys.ldtr.limit >= 0x40 {
+				let ldtr = (cpu.sys.ldtr.base, cpu.sys.ldtr.limit);
+				self.win16_ldtr = Some(ldtr);
+				used_cached_ldtr = false;
+				ldtr
+			} else {
+				self.win16_ldtr = None;
+				return false;
+			}
 		} else if let Some(cached) = self.win16_ldtr {
+			used_cached_ldtr = true;
 			cached
 		} else {
 			return false;
 		};
-		let new_w = ((width + 4) / 8 * 8).clamp(640, 2048) as u16;
-		let new_h = ((height + 1) / 2 * 2).clamp(480, 1600) as u16;
+		let new_w = (width / 8 * 8).clamp(640, 2048) as u16;
+		let new_h = (height / 2 * 2).clamp(480, 1600) as u16;
 		let old_w = hw.svga.xres as u16;
 		let old_h = hw.svga.yres as u16;
 		if old_w == new_w && old_h == new_h {
@@ -4464,6 +4946,9 @@ impl DisplayResizer {
 		self.win16_batch = None;
 
 		let Some(mod_disp) = win16_find_ne_module(&hw.ram, ldtr_base, ldtr_limit, "DISPLAY") else {
+			if used_cached_ldtr {
+				self.win16_ldtr = None;
+			}
 			return false;
 		};
 		let Some(mod_gdi) = win16_find_ne_module(&hw.ram, ldtr_base, ldtr_limit, "GDI") else {
@@ -4698,8 +5183,9 @@ impl DisplayResizer {
 		vbe_write(hw, 0x08, 0); // X_OFFSET
 		vbe_write(hw, 0x09, 0); // Y_OFFSET
 		// Keep banked 0xA0000 routing enabled for Win3.1 SVGA256.DRV (setting DISPI_LFB_ENABLED
-		// routes 0xA0000 writes to planar VGA, corrupting the 640x480 boot splash).
-		vbe_write(hw, 0x04, 0x01); // ENABLE (banked mode, clears visible VRAM)
+		// routes 0xA0000 writes to planar VGA, corrupting the 640x480 boot splash), and set
+		// DISPI_NOCLEARMEM (0x80) to avoid flashing black before WM_PAINT (2048px pitch is fixed).
+		vbe_write(hw, 0x04, 0x81); // ENABLE | DISPI_NOCLEARMEM
 
 		// 8. Build queued Win16 calls for ALL visible maximized/oversized top-level windows,
 		// visible non-minimized MDI children (e.g. Progman groups), and desktop repaint.
@@ -4804,7 +5290,7 @@ impl DisplayResizer {
 				calls.push(Win16CallSpec {
 					sel: msel,
 					off: moff,
-					args: vec![h, x as u16, y as u16, w, ht, 1],
+					args: vec![h, x as u16, y as u16, w, ht, 0],
 				});
 				if arrange_children {
 					if let Some((asel, aoff)) = fn_arrange {
@@ -4819,7 +5305,7 @@ impl DisplayResizer {
 				calls.push(Win16CallSpec {
 					sel: msel,
 					off: moff,
-					args: vec![ch, cx as u16, cy as u16, cw, ch_px, 1],
+					args: vec![ch, cx as u16, cy as u16, cw, ch_px, 0],
 				});
 			}
 		}
@@ -4831,9 +5317,6 @@ impl DisplayResizer {
 		}
 		if let Some((usel, uoff)) = fn_update {
 			calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![hwnd_desktop] });
-			for &h in &visible_windows {
-				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![h] });
-			}
 		}
 
 		let mut hooks = Vec::new();
@@ -4918,20 +5401,25 @@ impl DisplayResizer {
 	}
 
 	fn poll_win16(&mut self, cpu: &Cpu, hw: &mut Hw, executed: u64) {
+		if self.win16_batch.as_ref().is_some_and(|b| b.aborted) {
+			// Keep TRAP_RET armed and batch intact so the guest can still restore cleanly
+			// if it eventually returns from the timed-out call (re-arming if KVM unpatched it).
+			if self.win16_batch.as_ref().is_some_and(|b| b.saved.is_some() && !b.ret_armed) {
+				self.repatch_ret_after_kvm(hw);
+			}
+			return;
+		}
 		let mut timed_out_entry = false;
 		let mut timed_out_in_flight: Option<u64> = None;
 		let mut need_wake = false;
 		if let Some(batch) = self.win16_batch.as_mut() {
-			if batch.aborted {
-				// Keep TRAP_RET armed and batch intact so the guest can still restore cleanly
-				// if it eventually returns from the timed-out call.
-				return;
-			}
 			if batch.saved.is_some() {
 				batch.in_flight_instrs = batch.in_flight_instrs.saturating_add(executed);
-				if batch.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS {
+				let elapsed_ms = wall_clock_elapsed_ms(self.win16_started);
+				if batch.in_flight_instrs >= IN_FLIGHT_TIMEOUT_INSTRS || elapsed_ms >= IN_FLIGHT_TIMEOUT_MS {
 					batch.aborted = true;
 					batch.calls.clear();
+					self.win16_started = None;
 					timed_out_in_flight = Some(batch.in_flight_instrs);
 				}
 			} else {
@@ -4984,6 +5472,7 @@ impl DisplayResizer {
 		write_phys_u16(hw, ss_base + sp as u64, batch.ret_off);
 		cpu.gpr[RSP] = (cpu.gpr[RSP] & !0xFFFF) | (sp as u64);
 		if !cpu.load_segment(hw, CS, call.sel) {
+			cpu.gpr[RSP] = (cpu.gpr[RSP] & !0xFFFF) | (orig_sp as u64);
 			return false;
 		}
 		cpu.rip = call.off as u64;
@@ -5012,6 +5501,7 @@ impl DisplayResizer {
 			expected_ret_sp: (cpu.gpr[RSP] & 0xFFFF) as u16,
 		});
 		batch.in_flight_instrs = 0;
+		self.win16_started = wall_clock_now();
 
 		write_phys_3(hw, &batch.ret_phys, &TRAP_RET);
 		batch.ret_armed = true;
@@ -5026,6 +5516,9 @@ impl DisplayResizer {
 				let _ = cpu.load_segment(hw, DS, saved.ds);
 				let _ = cpu.load_segment(hw, ES, saved.es);
 			}
+			self.win16_started = None;
+			self.last_result = Some(DISP_CHANGE_FAILED);
+			self.note("Win16 resize batch failed to dispatch initial call: could not load CS selector".to_string());
 			return true;
 		}
 		self.win16_batch = Some(batch);
@@ -5044,16 +5537,22 @@ impl DisplayResizer {
 				let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
 				let wrong_task = cur_ss != saved.ss || cur_sp != saved.expected_ret_sp;
 				if wrong_task {
-					cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+					if (cpu.rip & 0xFFFF) == batch.ret_off.wrapping_add(3) as u64 {
+						cpu.rip = batch.ret_off as u64;
+					}
 					self.win16_batch = Some(batch);
 					return true;
 				}
 			}
 		}
 		batch.in_flight_instrs = 0;
-		if !batch.aborted && !batch.calls.is_empty() && Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
-			self.win16_batch = Some(batch);
-			return true;
+		let mut dispatch_failed = false;
+		if !batch.aborted && !batch.calls.is_empty() {
+			if Self::dispatch_next_win16_call(cpu, hw, &mut batch) {
+				self.win16_batch = Some(batch);
+				return true;
+			}
+			dispatch_failed = true;
 		}
 		if batch.ret_armed {
 			if bytes_are(&hw.ram, &batch.ret_phys, &TRAP_RET) {
@@ -5068,10 +5567,20 @@ impl DisplayResizer {
 			let _ = cpu.load_segment(hw, CS, saved.cs);
 			let _ = cpu.load_segment(hw, DS, saved.ds);
 			let _ = cpu.load_segment(hw, ES, saved.es);
+			if cpu.seg[SS].selector != saved.ss {
+				let _ = cpu.load_segment(hw, SS, saved.ss);
+			}
 		}
 		if batch.aborted {
+			self.win16_started = None;
 			self.note("timed-out Win16 resize batch hit TRAP_RET; restoring registers and disarming".to_string());
+		} else if dispatch_failed {
+			self.win16_started = None;
+			self.last_result = Some(DISP_CHANGE_FAILED);
+			self.win16_pending_resize = None;
+			self.note("Win16 resize batch aborted: failed to load CS selector for queued Win16 call".to_string());
 		} else {
+			self.win16_started = None;
 			self.last_result = Some(DISP_CHANGE_SUCCESSFUL);
 			if let Some((pw, ph)) = self.win16_pending_resize.take() {
 				let _ = self.request_win31(cpu, hw, pw, ph);
@@ -5546,11 +6055,13 @@ mod tests {
 		assert!(cache.scanned_once);
 		assert_eq!(cache.vbemp_nt4_pair, Some([(mi_base, mn_base + 18), (mi_base + 0xFF, mn_base + 20)]));
 
-		// Also verify find_nt4_cached_framebuf_devmode skips zero pages and finds entry.
+		// Also verify find_nt4_cached_framebuf_devmodes skips zero pages and finds all entries.
 		let dm_pa = 0x0025_0080u64;
+		let dm_pa2 = 0x0025_0480u64;
 		write_framebuf_dm(&mut ram, dm_pa, 1280, 720, 32);
-		assert_eq!(find_nt4_cached_framebuf_devmode(&ram, 1280, 720), Some(dm_pa));
-		assert_eq!(find_nt4_cached_framebuf_devmode(&ram, 1920, 1080), None);
+		write_framebuf_dm(&mut ram, dm_pa2, 1280, 720, 32);
+		assert_eq!(find_nt4_cached_framebuf_devmodes(&ram, 1280, 720), vec![dm_pa, dm_pa2]);
+		assert_eq!(find_nt4_cached_framebuf_devmodes(&ram, 1920, 1080), Vec::<u64>::new());
 	}
 
 	#[test]
@@ -5572,6 +6083,184 @@ mod tests {
 		assert!(resizer.target.is_none());
 		assert!(!resizer.mode_cache.scanned_once);
 		assert!(!resizer.is_active());
+	}
+
+	#[test]
+	fn nt4_dm_slot_uses_initial_snapshot_dims_and_avoids_aliasing() {
+		let mut ram = Ram::zeroed(4 * 1024 * 1024);
+		let mi_base = 0x0021_0000u64;
+		let mn_base = 0x0020_F000u64;
+		for (idx, (w, h)) in [(640u16, 480u16), (800, 600), (1024, 768)].iter().enumerate() {
+			let pa = mi_base + (idx as u64) * 0xFF;
+			assert!(ram.write_phys(pa + 0x10, &(*w * 4).to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x12, &w.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x14, &h.to_le_bytes()));
+			assert!(ram.write_phys(pa + 0x18, &[1u8, 32u8]));
+			assert!(ram.write_phys(pa + 0x28, &crate::svga::LFB_BASE_DEFAULT.to_le_bytes()));
+		}
+		// Place cached win32k DEVMODEWs for 800x600 (resize #1) and 1024x768 (initial snapshot).
+		let dm_800 = 0x0025_0080u64;
+		let dm_1024 = 0x0025_0400u64;
+		write_framebuf_dm(&mut ram, dm_800, 800, 600, 32);
+		write_framebuf_dm(&mut ram, dm_1024, 1024, 768, 32);
+
+		let mut cache = DynamicModeCache {
+			vbemp_nt4_pair: Some([(mi_base, mn_base), (mi_base + 0xFF, mn_base + 2)]),
+			..Default::default()
+		};
+
+		// Resize #1: 1024x768 -> 800x600. Captures initial_nt4_dim=(1024, 768), patches slot 0.
+		update_nt4_dm_slots(&ram, &mut cache, Some((1024, 768)));
+		assert_eq!(cache.initial_nt4_dim, Some((1024, 768)));
+		assert_eq!(cache.nt4_slot_parity, 0);
+		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 800, 600, 16 * 1024 * 1024), 1);
+		cache.last_nt4_dim = Some((800, 600));
+
+		// Resize #2: 800x600 -> 1024x768. Flips to slot 1; slot 0 finds dm_800, slot 1 finds
+		// dm_1024 (initial snapshot dims, NOT hardcoded 800x600).
+		update_nt4_dm_slots(&ram, &mut cache, Some((800, 600)));
+		assert_eq!(cache.nt4_slot_parity, 1);
+		assert_eq!(cache.nt4_dm_slot, [Some(dm_800), Some(dm_1024)]);
+		assert_eq!(apply_dynamic_mode_patches(&mut ram, &cache, 1024, 768, 16 * 1024 * 1024), 2);
+		// Current 800x600 DEVMODEW stays untouched at 800x600; slot 1 modeinfo and dm_1024 update.
+		assert_eq!(read_phys_u32(&ram, dm_800 + 172), Some(800));
+		assert_eq!(read_phys_u32(&ram, dm_800 + 176), Some(600));
+		assert_eq!(read_phys_u32(&ram, dm_1024 + 172), Some(1024));
+		assert_eq!(read_phys_u32(&ram, dm_1024 + 176), Some(768));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0xFF + 0x12), Some(1024));
+		assert_eq!(read_phys_u16(&ram, mi_base + 0xFF + 0x14), Some(768));
+
+		// If dm_1024 does not exist, slot 1 must remain None rather than aliasing dm_800.
+		let mut ram_only_800 = Ram::zeroed(4 * 1024 * 1024);
+		write_framebuf_dm(&mut ram_only_800, dm_800, 800, 600, 32);
+		let mut cache2 = DynamicModeCache {
+			vbemp_nt4_pair: Some([(mi_base, mn_base), (mi_base + 0xFF, mn_base + 2)]),
+			last_nt4_dim: Some((800, 600)),
+			initial_nt4_dim: Some((1024, 768)),
+			..Default::default()
+		};
+		update_nt4_dm_slots(&ram_only_800, &mut cache2, Some((800, 600)));
+		assert_eq!(cache2.nt4_dm_slot, [Some(dm_800), None]);
+
+		// clear() resets initial_nt4_dim.
+		cache.clear();
+		assert_eq!(cache.initial_nt4_dim, None);
+	}
+
+	#[test]
+	fn in_flight_kvm_ret_va_allows_stack_trampoline() {
+		let mut resizer = DisplayResizer::default();
+		let make_call = |use_stack_trampoline: bool, ret_va: u64, aborted: bool| SavedCall {
+			gpr: [0; 16],
+			rip: 0x77E7_1000,
+			rflags: 0x202,
+			width: 800,
+			height: 600,
+			bpp: 32,
+			include_bpp: true,
+			is_64bit: false,
+			is_win9x: false,
+			is_shell: true,
+			use_stack_trampoline,
+			call_rsp: 0x0012_F000,
+			ret_va,
+			frame_size: 0x220,
+			prev_xres: 1024,
+			prev_yres: 768,
+			aborted,
+			phase: CallPhase::ChangeDisplay,
+		};
+
+		resizer.in_flight = Some(make_call(true, 0x0012_F210, false));
+		assert_eq!(resizer.in_flight_kvm_ret_va(), Some((0x0012_F210, false)));
+
+		resizer.in_flight = Some(make_call(true, 0x0012_F210, true));
+		assert_eq!(resizer.in_flight_kvm_ret_va(), None);
+
+		resizer.in_flight = Some(make_call(true, 0, false));
+		assert_eq!(resizer.in_flight_kvm_ret_va(), None);
+
+		// Verify unpatch_ret_for_kvm and repatch_ret_after_kvm work for stack trampolines
+		// when ret_phys is tracked, and safely skip when ret_phys is zero.
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		let pa = 0x0020_0210u64;
+		let orig = [0x90u8, 0x90, 0x90];
+		assert!(m.board.hw.ram.write_phys(pa, &TRAP_RET));
+		resizer.in_flight = Some(make_call(true, 0x0020_0210, false));
+		resizer.target = Some(User32Target {
+			base_va: 0x77E7_0000,
+			is_64bit: false,
+			is_win9x: false,
+			change_display_va: 0x77E7_2000,
+			ret_va: 0,
+			ret_phys: [pa, pa + 1, pa + 2],
+			ret_orig: orig,
+			ret_armed: true,
+			hooks: Vec::new(),
+			unmapped_hooks: Vec::new(),
+			shell: User32ShellApi::default(),
+			get_proc_addr_va: 0,
+		});
+		resizer.unpatch_ret_for_kvm(&mut m.board.hw);
+		assert!(bytes_are(&m.board.hw.ram, &[pa, pa + 1, pa + 2], &orig));
+		resizer.repatch_ret_after_kvm(&mut m.board.hw);
+		assert!(bytes_are(&m.board.hw.ram, &[pa, pa + 1, pa + 2], &TRAP_RET));
+
+		// Safe no-op when ret_phys is unset on a stack trampoline target.
+		resizer.target.as_mut().unwrap().ret_phys = [0, 0, 0];
+		resizer.target.as_mut().unwrap().ret_armed = false;
+		resizer.repatch_ret_after_kvm(&mut m.board.hw);
+		assert!(!resizer.target.as_ref().unwrap().ret_armed);
+	}
+
+	#[test]
+	fn discover_user32_phys_bails_fast_without_paging_or_svga() {
+		let ram = Ram::zeroed(4 * 1024 * 1024);
+		let mut cpu = Cpu::new(Mode::Bits32);
+		// Real mode / no paging must return None immediately.
+		assert!(discover_user32_phys(&cpu, &ram, 800, 600).is_none());
+		// Protected mode + paging + CR3=0 must return None immediately.
+		cpu.sys.cr0 = 0x8000_0001;
+		cpu.sys.cr3 = 0;
+		assert!(discover_user32_phys(&cpu, &ram, 800, 600).is_none());
+		// Non-zero CR3 with inactive SVGA dimensions must return None immediately.
+		cpu.sys.cr3 = 0x0010_0000;
+		assert!(discover_user32_phys(&cpu, &ram, 0, 0).is_none());
+	}
+
+	#[test]
+	fn prewarm_on_restore_skips_full_phys_scan_when_known_probes_miss() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.sys.cr0 = 0x8000_0001;
+		m.cpu.sys.cr3 = 0x0010_0000;
+		m.board.hw.svga.enable = 1;
+		m.board.hw.svga.xres = 800;
+		m.board.hw.svga.yres = 600;
+		m.board.hw.svga.bpp = 32;
+		let mut resizer = DisplayResizer::default();
+		resizer.prewarm_on_restore(&m.cpu, &mut m.board.hw);
+		assert!(resizer.target.is_none());
+		assert!(!resizer.phys_scan_attempted);
+		assert!(!resizer.mode_cache.scanned_once);
 	}
 
 	#[test]
@@ -6035,5 +6724,50 @@ mod tests {
 		});
 		assert!(!resizer.request_win31(&m.cpu, &mut m.board.hw, 1280, 720));
 		assert!(resizer.win16_pending_resize.is_none());
+	}
+
+	#[test]
+	fn fixed_resolution_fast_returns_for_win95_nt351_and_win101_ega() {
+		assert!(is_fixed_resolution_user32_base(0xBFF6_0000)); // Win95
+		assert!(is_fixed_resolution_user32_base(0x77EA_0000)); // NT 3.51
+		assert!(is_fixed_resolution_user32_base(0x77E6_0000)); // NT 3.51 (alt)
+		assert!(!is_fixed_resolution_user32_base(0xBFF5_0000)); // Win98
+		assert!(!is_fixed_resolution_user32_base(0x77E7_0000)); // NT 4.0
+		assert!(!is_fixed_resolution_user32_base(0x7E41_0000)); // WinXP
+
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+
+		// Win1.01 EGA 640x350 (SVGA disabled): request() and request_win31() must fast-return
+		// without queuing pending state or scanning RAM.
+		m.board.hw.svga.enable = 0;
+		m.board.hw.vga.width = 640;
+		m.board.hw.vga.height = 350;
+		let mut resizer = DisplayResizer::default();
+		resizer.request(&mut m.board.hw, 800, 600, 32);
+		assert!(!resizer.is_active());
+		assert!(!resizer.mode_cache.scanned_once);
+		assert!(!resizer.request_win31(&m.cpu, &mut m.board.hw, 800, 600));
+
+		// Fixed-resolution guest (Win95 / NT 3.51): request() must fast-return immediately
+		// without queuing pending work or scanning RAM, and reset() clears the flag.
+		m.board.hw.svga.enable = 1;
+		m.board.hw.svga.xres = 1024;
+		m.board.hw.svga.yres = 768;
+		resizer.fixed_resolution = true;
+		resizer.request(&mut m.board.hw, 1280, 720, 32);
+		assert!(!resizer.is_active());
+		assert!(!resizer.mode_cache.scanned_once);
+
+		resizer.reset(&mut m.board.hw);
+		assert!(!resizer.fixed_resolution);
 	}
 }

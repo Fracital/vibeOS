@@ -1672,6 +1672,7 @@ class VibeDosHostApp {
 			case 'request-guest-resize': {
 				const aligned = alignGuestDisplaySize(msg.width, msg.height);
 				if (aligned) {
+					const immediate = Boolean((msg as { immediate?: boolean }).immediate);
 					if (aligned.width === this.nativeWidth && aligned.height === this.nativeHeight) {
 						if (this.pendingGuestResizeTimer) {
 							clearTimeout(this.pendingGuestResizeTimer);
@@ -1681,6 +1682,7 @@ class VibeDosHostApp {
 						return;
 					}
 					if (
+						!immediate &&
 						this.pendingGuestResize &&
 						this.pendingGuestResize.width === aligned.width &&
 						this.pendingGuestResize.height === aligned.height
@@ -1688,12 +1690,18 @@ class VibeDosHostApp {
 						return;
 					}
 					this.pendingGuestResize = aligned;
-					this.releaseHeldMouseButtons();
-					if (this.pendingGuestResizeTimer) clearTimeout(this.pendingGuestResizeTimer);
-					this.pendingGuestResizeTimer = window.setTimeout(() => {
+					if (this.pendingGuestResizeTimer) {
+						clearTimeout(this.pendingGuestResizeTimer);
 						this.pendingGuestResizeTimer = 0;
+					}
+					if (immediate) {
 						this.forwardPendingGuestResize();
-					}, 180);
+					} else {
+						this.pendingGuestResizeTimer = window.setTimeout(() => {
+							this.pendingGuestResizeTimer = 0;
+							this.forwardPendingGuestResize();
+						}, 180);
+					}
 				}
 				return;
 			}
@@ -2801,6 +2809,7 @@ class VibeDosHostApp {
 			this.pendingGuestResizeTimer = 0;
 		}
 		if (!this.worker || !this.pendingGuestResize) return;
+		this.releaseHeldMouseButtons();
 		this.postToWorker({
 			type: 'request-display-resize',
 			width: this.pendingGuestResize.width,

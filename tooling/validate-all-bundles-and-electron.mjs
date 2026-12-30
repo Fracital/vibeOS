@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Validates all Windows PE .vab bundles in public/app-bundles/index.json and all
 // 6 Electron apps plus Prism Launcher across disk assets, PE/COFF headers,
-// Win32/HLE DLL coverage, catalog/Start Menu wiring, and Windows edition chrome.
+// Win32/HRT DLL coverage, catalog/Start Menu wiring, and Windows edition chrome.
 //
 // Usage:
 //   node tooling/validate-all-bundles-and-electron.mjs [--json=/tmp/all-bundles-electron-report.json]
@@ -275,7 +275,7 @@ function parsePeBinary(buf) {
 }
 
 // ---------------------------------------------------------------------------
-// Win32/HLE DLL Coverage Scanner (rust/crates/vibe-win/src, src/dos, src/nt)
+// Win32/HRT DLL Coverage Scanner (rust/crates/vibe-win/src, src/dos, src/nt)
 // ---------------------------------------------------------------------------
 
 function scanImplementedDlls(dir, exts) {
@@ -647,7 +647,7 @@ function validateAllVabBundles() {
 				warnings.push('catalog entry missing icon_slug');
 			}
 		} else if (isHleDesktop) {
-			// Desktop shell bundles provide explorer.exe + hives + desk.cpl for HLE boot.
+			// Desktop shell bundles provide explorer.exe + hives + desk.cpl for HRT boot.
 			const explorerEntry = catalogInfo.allEntries.find((e) => e.id === 'explorer');
 			if (explorerEntry) {
 				catalogLinkedCount++;
@@ -656,7 +656,7 @@ function validateAllVabBundles() {
 				iconSlugs = [explorerEntry.iconSlug];
 			} else {
 				catalogStatus = 'orphaned';
-				warnings.push('HLE desktop shell bundle has no explorer catalog entry');
+				warnings.push('HRT desktop shell bundle has no explorer catalog entry');
 			}
 		} else {
 			catalogStatus = 'orphaned';

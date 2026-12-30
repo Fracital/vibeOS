@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Headless Win32 HLE startup profiler for the vibeOS app catalog.
+// Headless Win32 HRT startup profiler for the vibeOS app catalog.
 //
 // Boots every x86/x64 catalog target in Node (one fresh process per target, so a
 // guest that spins inside a synchronous handler cannot stall the run), then records
 // per target: time to first window, guest instructions to first window, self time in
-// each DLL!function HLE handler, calls that landed in stub fallbacks (bulkApiCompat
+// each DLL!function HRT handler, calls that landed in stub fallbacks (bulkApiCompat
 // packs or the win32ApiCatalog arity table), JS to WASM transitions, AOT vs JIT vs
 // interpreter instruction share, and crashes with their cause. The parent aggregates
 // a ranked blocker table across the catalog.
@@ -22,7 +22,7 @@
 //   node --cpu-prof tooling/bench-hle-startup.mjs --inline --apps=pinball@win2k
 //
 // Downloads (portable packages, OS catalog blobs, AOT modules) are cached on disk
-// under --cache so repeated runs measure the HLE, not the network.
+// under --cache so repeated runs measure the HRT, not the network.
 
 import { fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -37,7 +37,7 @@ const argValue = (name, fallback) => {
 	const hit = args.find((a) => a.startsWith(`--${name}=`));
 	return hit ? hit.slice(name.length + 3) : fallback;
 };
-// --src-root loads the HLE modules from a frozen copy of the tree (made with
+// --src-root loads the HRT modules from a frozen copy of the tree (made with
 // --snapshot-src), so other agents' half-finished edits in the shared checkout
 // cannot break a run partway through
 const srcRoot = resolve(argValue('src-root', repoRoot));
@@ -149,7 +149,7 @@ async function loadCompanionDll(name) {
 	}
 }
 
-// BENCH_TRACE_TAIL=N keeps the last N HLE calls of a target that never showed a window
+// BENCH_TRACE_TAIL=N keeps the last N HRT calls of a target that never showed a window
 const TRACE_TAIL = Math.max(12, Number(process.env.BENCH_TRACE_TAIL ?? 12));
 
 const COMPAT_PROFILES = new Set(['win95', 'win98', 'winme', 'winnt4', 'win2k', 'winxp', 'win7', 'win81', 'win10', 'win11']);
@@ -370,9 +370,9 @@ function formatGuid(mem, p) {
 }
 
 function crashCause(message) {
-	const m = /Unimplemented (?:Win32 HLE import )?([\w.-]+)!([\w@#?$]+)/.exec(message);
+	const m = /Unimplemented (?:Win32 HRT import )?([\w.-]+)!([\w@#?$]+)/.exec(message);
 	if (m) return { kind: 'unimplemented', fn: `${m[1].toLowerCase()}!${m[2]}` };
-	if (/Unknown HLE thunk/.test(message)) return { kind: 'bad-thunk' };
+	if (/Unknown HRT thunk/.test(message)) return { kind: 'bad-thunk' };
 	if (/opcode|Unsupported instruction|#UD|invalid instruction/i.test(message)) return { kind: 'cpu-opcode', detail: message.slice(0, 120) };
 	if (/out of bounds|memory access|page fault|access violation/i.test(message)) return { kind: 'memory-fault', detail: message.slice(0, 120) };
 	return { kind: 'error', detail: message.slice(0, 160) };
@@ -781,11 +781,11 @@ function printReport(results, agg, top) {
 		statusCounts: agg.statusCounts,
 		crashKinds: agg.crashKinds,
 	}, null, 1));
-	console.log(`\n## Costliest HLE handlers before first window (self ms summed across catalog, top ${top})`);
+	console.log(`\n## Costliest HRT handlers before first window (self ms summed across catalog, top ${top})`);
 	console.log('| DLL!function | self ms | calls | apps |');
 	console.log('|---|---|---|---|');
 	for (const f of agg.byFn.slice(0, top)) console.log(`| ${f.fn} | ${f.ms} | ${f.calls} | ${f.apps} |`);
-	console.log('\n## HLE self time by DLL');
+	console.log('\n## HRT self time by DLL');
 	console.log('| DLL | self ms | calls | apps |');
 	console.log('|---|---|---|---|');
 	for (const d of agg.byDll.slice(0, top)) console.log(`| ${d.dll} | ${d.ms} | ${d.calls} | ${d.apps} |`);

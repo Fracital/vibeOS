@@ -147,8 +147,29 @@ pub mod abi {
 	pub const KVM_EXIT_FAIL_ENTRY: u32 = 9;
 	pub const KVM_EXIT_INTERNAL_ERROR: u32 = 17;
 
+	pub const KVM_INTERNAL_ERROR_EMULATION: u32 = 1;
+	pub const KVM_INTERNAL_ERROR_SIMUL_EX: u32 = 2;
+	pub const KVM_INTERNAL_ERROR_DELIVERY_EV: u32 = 3;
+	pub const KVM_INTERNAL_ERROR_UNEXPECTED_EXIT_REASON: u32 = 4;
+
 	pub const KVM_EXIT_IO_IN: u8 = 0;
 	pub const KVM_EXIT_IO_OUT: u8 = 1;
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmRunFailEntry {
+		pub hardware_entry_failure_reason: u64,
+		pub cpu: u32,
+		pub _pad: u32,
+	}
+
+	#[repr(C)]
+	#[derive(Clone, Copy, Debug, Default)]
+	pub struct KvmRunInternalError {
+		pub suberror: u32,
+		pub ndata: u32,
+		pub data: [u64; 16],
+	}
 
 	#[repr(C)]
 	#[derive(Clone, Copy, Debug)]
@@ -676,8 +697,38 @@ pub enum KvmExit {
 	Debug { exception: u32, pc: u64, dr6: u64, dr7: u64 },
 	Interrupted,
 	Shutdown,
-	InternalError,
+	FailEntry { hardware_entry_failure_reason: u64, cpu: u32 },
+	InternalError { suberror: u32, ndata: u32, data: [u64; 16] },
 	Other(u32),
+}
+
+/// Human-readable description for `KVM_EXIT_FAIL_ENTRY` hardware entry failure reasons.
+pub fn decode_fail_entry_reason(reason: u64) -> String {
+	match reason {
+		0x8000_0021 => "VMX invalid guest state (0x80000021)".into(),
+		0x8000_0022 => "VMX MSR loading failure (0x80000022)".into(),
+		0x8000_0024 => "VMX machine-check event (0x80000024)".into(),
+		0x0000_0400 => "SVM invalid guest state (0x400)".into(),
+		0xFFFF_FFFF_FFFF_FFFF | 0x0000_0000_FFFF_FFFF => format!("SVM VMEXIT_INVALID (0x{reason:x})"),
+		_ => format!("0x{reason:x}"),
+	}
+}
+
+/// Human-readable description for `KVM_EXIT_INTERNAL_ERROR` suberror codes.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn decode_internal_error_suberror(suberror: u32) -> &'static str {
+	match suberror {
+		abi::KVM_INTERNAL_ERROR_EMULATION => "EMULATION",
+		abi::KVM_INTERNAL_ERROR_SIMUL_EX => "SIMUL_EX",
+		abi::KVM_INTERNAL_ERROR_DELIVERY_EV => "DELIVERY_EV",
+		abi::KVM_INTERNAL_ERROR_UNEXPECTED_EXIT_REASON => "UNEXPECTED_EXIT_REASON",
+		_ => "UNKNOWN",
+	}
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub fn decode_internal_error_suberror(_suberror: u32) -> &'static str {
+	"UNKNOWN"
 }
 
 /// Probes `/dev/kvm` without modifying system state.
@@ -1773,7 +1824,31 @@ impl KvmSession {
 			}
 			abi::KVM_EXIT_HLT => Ok(KvmExit::Hlt),
 			abi::KVM_EXIT_SHUTDOWN => Ok(KvmExit::Shutdown),
-			abi::KVM_EXIT_INTERNAL_ERROR => Ok(KvmExit::InternalError),
+			abi::KVM_EXIT_FAIL_ENTRY => {
+				let fe = unsafe {
+					self.run_ptr
+						.add(abi::KVM_RUN_PAYLOAD_OFFSET)
+						.cast::<abi::KvmRunFailEntry>()
+						.read_volatile()
+				};
+				Ok(KvmExit::FailEntry {
+					hardware_entry_failure_reason: fe.hardware_entry_failure_reason,
+					cpu: fe.cpu,
+				})
+			}
+			abi::KVM_EXIT_INTERNAL_ERROR => {
+				let ie = unsafe {
+					self.run_ptr
+						.add(abi::KVM_RUN_PAYLOAD_OFFSET)
+						.cast::<abi::KvmRunInternalError>()
+						.read_volatile()
+				};
+				Ok(KvmExit::InternalError {
+					suberror: ie.suberror,
+					ndata: ie.ndata,
+					data: ie.data,
+				})
+			}
 			other => Ok(KvmExit::Other(other)),
 		}
 	}
@@ -1848,6 +1923,8 @@ mod tests {
 		assert_eq!(std::mem::size_of::<abi::KvmRegs>(), 144);
 		assert_eq!(std::mem::size_of::<abi::KvmSegment>(), 24);
 		assert_eq!(std::mem::size_of::<abi::KvmDtable>(), 16);
+		assert_eq!(std::mem::size_of::<abi::KvmRunFailEntry>(), 16);
+		assert_eq!(std::mem::size_of::<abi::KvmRunInternalError>(), 136);
 		assert_eq!(std::mem::size_of::<abi::KvmSregs>(), 312);
 		assert_eq!(std::mem::size_of::<abi::KvmIrqLevel>(), 8);
 		assert_eq!(std::mem::size_of::<abi::KvmInterrupt>(), 4);

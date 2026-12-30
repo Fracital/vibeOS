@@ -142,9 +142,9 @@ impl WindowsEdition {
             | WindowsEdition::WinMe
             | WindowsEdition::WinNt4
             | WindowsEdition::Win2000
-            | WindowsEdition::WinXp => 16,
-            WindowsEdition::WinVista
-            | WindowsEdition::Win7
+            | WindowsEdition::WinXp
+            | WindowsEdition::WinVista => 16,
+            WindowsEdition::Win7
             | WindowsEdition::Win8
             | WindowsEdition::Win81 => 32,
             WindowsEdition::Win10 | WindowsEdition::Win11 => 24,
@@ -157,7 +157,9 @@ impl WindowsEdition {
             WindowsEdition::Win11 => 0xFF60_CDFF,
             WindowsEdition::Win10 => 0xFF00_78D7,
             WindowsEdition::Win8 | WindowsEdition::Win81 => 0xFF1B_A1E2,
-            WindowsEdition::Win7 | WindowsEdition::WinVista => 0xFF45_9AE9,
+            WindowsEdition::Win7 => 0xFF45_9AE9,
+            // Matches system_overlays_exact::types::default_accent_color for Vista.
+            WindowsEdition::WinVista => 0xFF1F_62A8,
             WindowsEdition::WinXp => 0xFF3C_81F3,
             _ => 0xFF0A_246A,
         }

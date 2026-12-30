@@ -1,4 +1,4 @@
-// rpcrt4.dll exports without another handler in the Win32 HLE: the COM
+// rpcrt4.dll exports without another handler in the Win32 HRT: the COM
 // proxy/stub entry points every MIDL-generated proxy DLL imports (stub
 // buffers, the PSFactoryBuffer class object, proxy DLL self-registration),
 // binding handles over string bindings, a local RPC server registry, and RPC

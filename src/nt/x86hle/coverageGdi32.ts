@@ -1,4 +1,4 @@
-// gdi32 exports without another handler in the Win32 HLE: DC attribute
+// gdi32 exports without another handler in the Win32 HRT: DC attribute
 // get/set pairs the GDI engine does not keep (poly fill mode, arc direction,
 // character extra, graphics mode and world transform), color and palette
 // queries, region constructors from rectangle lists, poly-line variants over

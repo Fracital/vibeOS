@@ -66,13 +66,13 @@ function assertJitParity({
 		}
 	}
 
-	// Run interpreter until INT3 (0xCC), HLE thunk, halted, or maxSteps.
+	// Run interpreter until INT3 (0xCC), HRT thunk, halted, or maxSteps.
 	for (let i = 0; i < maxSteps && !cpuInterp.halted; i++) {
 		const res = cpuInterp.step();
 		if (res.kind !== 'ok') break;
 	}
 
-	// Run JIT burst + fallback step until INT3 / HLE / halted / maxSteps.
+	// Run JIT burst + fallback step until INT3 / HRT / halted / maxSteps.
 	let jitSteps = 0;
 	while (jitSteps < maxSteps && !cpuJit.halted) {
 		const ran = cpuJit.stepBurst(maxSteps - jitSteps);
@@ -351,7 +351,7 @@ test('x86Jit parity: REP STOSB/STOSD, REP MOVSB/MOVSD (forward, backward, overla
 	assert.equal(memJit.readU8(DATA_BASE + 0x400), 0x99);
 });
 
-test('x86Jit: stops cleanly on HLE thunk calls and invalidates on self-modifying code', () => {
+test('x86Jit: stops cleanly on HRT thunk calls and invalidates on self-modifying code', () => {
 	const mem = new GuestMemory(16, 32);
 	const cpu = new X86Cpu(mem);
 	cpu.jit.hotThreshold = 1;

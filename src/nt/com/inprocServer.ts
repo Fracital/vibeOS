@@ -1,11 +1,11 @@
-// In-process COM server activation for the Win32 HLE: CoCreateInstance and CoGetClassObject
-// for a CLSID that no HLE class or CoRegisterClassObject registration covers.
+// In-process COM server activation for the Win32 HRT: CoCreateInstance and CoGetClassObject
+// for a CLSID that no HRT class or CoRegisterClassObject registration covers.
 //
 // Follows ole32's path for CLSCTX_INPROC_SERVER: HKCR\CLSID\{clsid}\TreatAs, then
 // InprocServer32's default value (REG_EXPAND_SZ expanded), LoadLibrary of that DLL, its
 // DllGetClassObject(rclsid, IID_IClassFactory, &pcf), and IClassFactory::CreateInstance.
 // Factories are cached per CLSID for the life of the process, like the apartment's class
-// cache. Only DLLs with a real PE image are activated: an HLE-only module has no
+// cache. Only DLLs with a real PE image are activated: an HRT-only module has no
 // DllGetClassObject of its own, and the unresolved-import fallback would return S_OK
 // without writing the out pointer.
 
@@ -29,7 +29,7 @@ export interface InprocServerHost {
 	expandEnv(text: string): string;
 	// LoadLibrary of the server; 0 when it cannot be loaded
 	loadLibrary(path: string): Promise<number>;
-	// export of a real PE image only; 0 for HLE pseudo modules or a missing export
+	// export of a real PE image only; 0 for HRT pseudo modules or a missing export
 	realProcAddress(hModule: number, name: string): number;
 	invokeStdcall(fnAddr: number, args: number[]): Promise<number>;
 	// optional trace of what was activated, for the startup profiler

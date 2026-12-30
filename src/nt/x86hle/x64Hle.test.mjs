@@ -228,7 +228,7 @@ test('PE32+ loader rebases 64-bit ImageBase via IMAGE_REL_BASED_DIR64, patches 6
 	const relocatedPtr = mem.readU64(loaded.loadBase + rdataRva);
 	assert.equal(relocatedPtr, 0x0000_0000_0040_2008n);
 
-	// Verify 64-bit IAT slot was patched with synthetic HLE thunk address
+	// Verify 64-bit IAT slot was patched with synthetic HRT thunk address
 	const exitIatRva = iatSlots.get('kernel32.dll!ExitProcess');
 	const patchedThunk = mem.readU64(loaded.loadBase + exitIatRva);
 	const entry = imports.resolve(Number(patchedThunk));
@@ -309,7 +309,7 @@ test('X64HleCpu executes REX, RIP-relative loads, GS: TEB64 reads, and Windows x
 });
 
 test('E2E: synthetic PE32+ (AMD64) binary calls GetStdHandle, WriteFile, and ExitProcess(42) in X86HleKernel', async () => {
-	const msg = 'Hello from AMD64 PE32+ HLE!\n';
+	const msg = 'Hello from AMD64 PE32+ HRT!\n';
 	const rdataPayload = enc.encode(msg);
 
 	// Assemble x64 code:

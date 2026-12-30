@@ -1,4 +1,4 @@
-// Win32 HLE DLL dispatcher for WinRT & UWP APIs.
+// Win32 HRT DLL dispatcher for WinRT & UWP APIs.
 // Covers:
 //   - combase.dll
 //   - api-ms-win-core-winrt-l1-1-0.dll

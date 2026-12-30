@@ -3,7 +3,7 @@
 // in src/dom/win32Runner.ts) as they open from the applications menu.
 //
 // For each profile it opens <profile>-hle-desktop through window.vibeosApps.open (the
-// Windows Desktops > HLE Sessions entries, win95 to winxp), then
+// Windows Desktops > HRT Sessions entries, win95 to winxp), then
 // reports:
 //   - the vibeos-explorer:<profile>:<phase> marks (kernel, prefix, ntkernel, exe,
 //     bundle, first-window) relative to the launch

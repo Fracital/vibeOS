@@ -128,7 +128,7 @@ test('3. unlifted dispatch and real execEntry report exact vibe_fallback64 reaso
 	assert.equal(unlifted.fallbacks[0].reason, 'unlifted_dispatch');
 	assert.equal(unlifted.fallbacks[0].ripOrAddr, 0x149999990n);
 
-	// Real entry point (0x148B26FB8) either hits a real HLE thunk or a real fallback/mem_trap.
+	// Real entry point (0x148B26FB8) either hits a real HRT thunk or a real fallback/mem_trap.
 	const entryRes = aot.execEntry({
 		cpu: { rsp: BigInt(STACK_TOP) },
 		returnSentinel: 0xdeadbeefn,
@@ -138,7 +138,7 @@ test('3. unlifted dispatch and real execEntry report exact vibe_fallback64 reaso
 	assert.ok(entryRes.fallbacks.length > 0 || entryRes.hleCalls.length > 0);
 });
 
-test('4. probes 200 real lifted Studio64 functions for clean returns, mem_trap, fallback, and HLE thunk resolution', () => {
+test('4. probes 200 real lifted Studio64 functions for clean returns, mem_trap, fallback, and HRT thunk resolution', () => {
 	const mem = new GuestMemory(256);
 	const hleSeen = [];
 	const aot = new X64AotStudio64({
@@ -183,7 +183,7 @@ test('4. probes 200 real lifted Studio64 functions for clean returns, mem_trap, 
 
 	assert.ok(cleanRet >= 50, `expected >=50 clean returns out of 200, got ${cleanRet}`);
 	assert.ok(memTraps >= 30, `expected >=30 real mem traps, got ${memTraps}`);
-	assert.ok(hleHits >= 10, `expected >=10 real HLE thunk hits, got ${hleHits}`);
+	assert.ok(hleHits >= 10, `expected >=10 real HRT thunk hits, got ${hleHits}`);
 	assert.ok(hleSeen.every((ev) => ev.thunk && ev.thunk.dll.length > 0 && ev.thunk.name.length > 0));
 	console.log('[probe-200]', { testCount, cleanRet, memTraps, otherFallbacks, hleHits, traps });
 });
@@ -312,7 +312,7 @@ test('5. executes real lifted Studio64 function 0x140811A40 with exact parity an
 	assert.ok(aotMips > 100, `expected lifted WASM AOT > 100 MIPS on 0x140811A40, got ${aotMips.toFixed(2)}`);
 });
 
-test('6. callbackLimit aborts cleanly on repeated handled HLE callbacks', () => {
+test('6. callbackLimit aborts cleanly on repeated handled HRT callbacks', () => {
 	const mem = new GuestMemory(256);
 	const aot = new X64AotStudio64({
 		wasm: sharedModule,
@@ -477,7 +477,7 @@ test('7. X64AotDispatcher wires real Studio64 0x140811A40 into X64HleCpu.runBurs
 	assert.equal(x64Cpu.aotDispatcher, null);
 });
 
-test('8. X64AotDispatcher preserves registers/RFLAGS/XMM and auto-quarantines on unhandled HLE abort', () => {
+test('8. X64AotDispatcher preserves registers/RFLAGS/XMM and auto-quarantines on unhandled HRT abort', () => {
 	const mem = new GuestMemory(256);
 	const x64Cpu = new X64HleCpu(mem);
 	const aot = new X64AotStudio64({
@@ -487,7 +487,7 @@ test('8. X64AotDispatcher preserves registers/RFLAGS/XMM and auto-quarantines on
 		callbacks: {
 			abortOnUnhandledHle: true,
 			onHleCall() {
-				return false; // never fake HLE return values
+				return false; // never fake HRT return values
 			},
 		},
 	});

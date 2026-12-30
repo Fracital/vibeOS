@@ -361,7 +361,7 @@ fn write_ram_pages(f: &File, size: u64, ram_pages: &[(u32, &[u8])]) -> std::io::
 /// snapshot does not parse or the write fails.
 fn write_ram(vds: &[u8], ram: &Path) -> bool {
 	let Ok((raw_ram_size, ram_pages)) = vibe_dev::snapshot::parse_ram_image(vds) else { return false };
-	// same floor as Machine::restore: the HLE BIOS needs the first MiB plus the HMA
+	// same floor as Machine::restore: the HRT BIOS needs the first MiB plus the HMA
 	let size = raw_ram_size.max(0x11_0000);
 	let tmp = ram.with_extension(format!("ram.{}.tmp", std::process::id()));
 	let ok = (|| -> std::io::Result<()> {

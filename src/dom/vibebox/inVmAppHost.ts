@@ -199,33 +199,66 @@ export function createInVmAppHost(
 	let activeKey = '';
 	let disposed = false;
 
-	const getPaintedFramebufferRect = (): {
+	type PaintedFramebufferRect = {
 		left: number;
 		top: number;
 		width: number;
 		height: number;
 		guestWidth: number;
 		guestHeight: number;
-	} | null => {
+	};
+	let cachedFbRect: PaintedFramebufferRect | null = null;
+	let cachedFbRectValid = false;
+	let fbRectInvalidateRaf = 0;
+
+	const invalidateFbRectCache = (): void => {
+		cachedFbRectValid = false;
+		cachedFbRect = null;
+		if (fbRectInvalidateRaf) {
+			cancelAnimationFrame(fbRectInvalidateRaf);
+			fbRectInvalidateRaf = 0;
+		}
+	};
+
+	const getPaintedFramebufferRect = (): PaintedFramebufferRect | null => {
+		if (cachedFbRectValid) return cachedFbRect;
 		const canvas = screenEl.querySelector<HTMLCanvasElement>('canvas.vibebox-canvas, canvas');
-		if (!canvas) return null;
-		const canvasRect = canvas.getBoundingClientRect();
-		if (canvasRect.width <= 0 || canvasRect.height <= 0) return null;
-		const overlayRect = overlayRoot.getBoundingClientRect();
-		const computed = typeof getComputedStyle === 'function' ? getComputedStyle(canvas) : null;
-		const objectFit = computed?.objectFit === 'fill' ? 'fill' : 'contain';
-		const guestWidth = canvas.width > 0 ? canvas.width : canvasRect.width;
-		const guestHeight = canvas.height > 0 ? canvas.height : canvasRect.height;
-		const painted = computePaintedVideoRect(canvasRect, guestWidth, guestHeight, objectFit);
-		if (painted.width <= 0 || painted.height <= 0) return null;
-		return {
-			left: painted.left - overlayRect.left,
-			top: painted.top - overlayRect.top,
-			width: painted.width,
-			height: painted.height,
-			guestWidth,
-			guestHeight,
-		};
+		if (!canvas) {
+			cachedFbRect = null;
+		} else {
+			const canvasRect = canvas.getBoundingClientRect();
+			if (canvasRect.width <= 0 || canvasRect.height <= 0) {
+				cachedFbRect = null;
+			} else {
+				const overlayRect = overlayRoot.getBoundingClientRect();
+				const computed = typeof getComputedStyle === 'function' ? getComputedStyle(canvas) : null;
+				const objectFit = computed?.objectFit === 'fill' ? 'fill' : 'contain';
+				const guestWidth = canvas.width > 0 ? canvas.width : canvasRect.width;
+				const guestHeight = canvas.height > 0 ? canvas.height : canvasRect.height;
+				const painted = computePaintedVideoRect(canvasRect, guestWidth, guestHeight, objectFit);
+				if (painted.width <= 0 || painted.height <= 0) {
+					cachedFbRect = null;
+				} else {
+					cachedFbRect = {
+						left: painted.left - overlayRect.left,
+						top: painted.top - overlayRect.top,
+						width: painted.width,
+						height: painted.height,
+						guestWidth,
+						guestHeight,
+					};
+				}
+			}
+		}
+		cachedFbRectValid = true;
+		if (!fbRectInvalidateRaf && typeof requestAnimationFrame === 'function') {
+			fbRectInvalidateRaf = requestAnimationFrame(() => {
+				fbRectInvalidateRaf = 0;
+				cachedFbRectValid = false;
+				cachedFbRect = null;
+			});
+		}
+		return cachedFbRect;
 	};
 
 	const clampBounds = (
@@ -936,6 +969,7 @@ export function createInVmAppHost(
 		},
 		dispose() {
 			disposed = true;
+			invalidateFbRectCache();
 			for (const rec of [...windows.values()]) {
 				rec.close(true);
 			}

@@ -1283,7 +1283,7 @@ function writeRealModeVbeModeDesc(
 // Install a pure 16-bit 8086 VBE 2.0 + legacy VGA mode-set INT 10h handler in the C000:0000
 // VGA Option ROM and point IVT[0x10] at it. Windows 7+ vgapnp.sys / videoprt.sys execute
 // INT 10h inside hal!x86BiosCall (a software real-mode x86 emulator) which rejects the custom
-// FE 38 HLE trap opcode. Handling VBE (AX=4F00..4F08) and core VGA calls in real 8086 code
+// FE 38 HRT trap opcode. Handling VBE (AX=4F00..4F08) and core VGA calls in real 8086 code
 // via Bochs DISPI I/O ports (0x01CE/0x01CF) lets vgapnp.sys probe and set true-color VBE LFB
 // modes while delegating other INT 10h functions (teletype, cursor, fonts) to the prior vector.
 export function installRealModeVbeRom(

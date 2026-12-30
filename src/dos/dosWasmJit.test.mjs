@@ -1291,11 +1291,11 @@ test('15. PM32 idle loop with a two-instruction STI window takes a pending inter
 test('16. Direct WASM hleCall executes 0xFE 0x38 0xC0 inside JIT blocks (register return, EIP update, restartable fault)', async () => {
 	const { CpuException } = await import('./pmode.ts');
 
-	// Case A: 32-bit flat paged mode, caller invokes HLE-trapped function at 0x22000:
+	// Case A: 32-bit flat paged mode, caller invokes HRT-trapped function at 0x22000:
 	//   0x21000: B8 10 00 00 00   MOV EAX, 0x10
 	//   0x21005: B9 25 00 00 00   MOV ECX, 0x25
 	//   0x2100A: E8 F1 0F 00 00   CALL 0x22000
-	//   0x2100F: 83 C0 07         ADD EAX, 7        (returns here directly from HLE trap)
+	//   0x2100F: 83 C0 07         ADD EAX, 7        (returns here directly from HRT trap)
 	//   0x21012: F4               HLT
 	//   0x22000: FE 38 C0         CB_GUEST_HLE      (direct WASM call $hleCall)
 	const mem = new DosMemory({ memoryMb: 4 });
@@ -1333,11 +1333,11 @@ test('16. Direct WASM hleCall executes 0xFE 0x38 0xC0 inside JIT blocks (registe
 	assert.equal(cpu.halted, true);
 	assert.equal(hleCalls, 1, 'direct WASM hleCall must invoke CB_GUEST_HLE once');
 	assert.equal(sawEipAfterTrap, 0x22003, 'hleCall must receive nextEip = trapEip + 3');
-	assert.equal(cpu.regs[0] >>> 0, 0x3D, 'EAX must carry HLE return value (0x35) + post-call ADD 7 + ADD 1 = 0x3D');
-	assert.equal(cpu.regs[4] >>> 0, 0x00040000, 'ESP must be restored by HLE pop');
-	assert.ok(cpu.jit.getStats().compiledBlocks >= 3, 'caller, HLE trap block, and continuation must compile into WASM');
+	assert.equal(cpu.regs[0] >>> 0, 0x3D, 'EAX must carry HRT return value (0x35) + post-call ADD 7 + ADD 1 = 0x3D');
+	assert.equal(cpu.regs[4] >>> 0, 0x00040000, 'ESP must be restored by HRT pop');
+	assert.ok(cpu.jit.getStats().compiledBlocks >= 3, 'caller, HRT trap block, and continuation must compile into WASM');
 
-	// Case B: Restartable page fault inside HLE handler raises #PF (vec 14) at exact trap EIP 0x23005.
+	// Case B: Restartable page fault inside HRT handler raises #PF (vec 14) at exact trap EIP 0x23005.
 	const memPf = new DosMemory({ memoryMb: 4 });
 	const cpuPf = new Cpu16(memPf);
 	cpuPf.jit.enabled = true;
@@ -1364,7 +1364,7 @@ test('16. Direct WASM hleCall executes 0xFE 0x38 0xC0 inside JIT blocks (registe
 	cpuPf.run(500);
 
 	assert.equal(cpuPf.halted, true);
-	assert.equal(cpuPf.regs[0] >>> 0, 0xAA, 'pre-trap register EAX must remain intact across restartable HLE fault');
+	assert.equal(cpuPf.regs[0] >>> 0, 0xAA, 'pre-trap register EAX must remain intact across restartable HRT fault');
 	assert.equal(cpuPf.regs[3] >>> 0, 0x02, 'IDT #PF handler must receive exact error code 0x02');
 	assert.equal(cpuPf.regs[2] >>> 0, 0x23005, 'IDT #PF handler must receive exact restartable trap EIP 0x23005');
 });

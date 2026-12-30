@@ -3286,7 +3286,7 @@ export class WasmJitCache {
 	// runs consecutive compiled basic blocks (including inlined self-loops and
 	// Tier-2 hot regions) directly through CPU_STATE_ADDR, and syncs registers
 	// back once when leaving JIT. Stops immediately if stopAtAddr is reached,
-	// and can dispatch synchronous HLE thunks in-place via onSyncHleThunk.
+	// and can dispatch synchronous HRT thunks in-place via onSyncHleThunk.
 	tryExecuteBurst(
 		cpu: X86Cpu,
 		maxInstructions: number,

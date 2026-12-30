@@ -1149,7 +1149,7 @@ mod tests {
 		assert_eq!(v86.rip, 0x1000);
 		assert_eq!(ud.ud_intercepted_count, 0);
 
-		// 3. ARPL (0x63) and BIOS/DOS HLE trap (FE 38 41) are forwarded
+		// 3. ARPL (0x63) and BIOS/DOS HRT trap (FE 38 41) are forwarded
 		bus.load(0x2000, &[0x63, 0xC0]);
 		bus.load(0x2100, &[0xFE, 0x38, 0x41]);
 		let mut r3_arpl = ring3_cpu(Mode::Bits32, 0x2000);

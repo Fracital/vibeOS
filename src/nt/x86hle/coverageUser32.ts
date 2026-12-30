@@ -1,4 +1,4 @@
-// user32 exports without another handler in the Win32 HLE: dialog tab order,
+// user32 exports without another handler in the Win32 HRT: dialog tab order,
 // character classes, tabbed and grayed text, DDE lParam packing, accelerator
 // copies, menu and window queries, keyboard layout and input helpers, the DPI
 // and touch APIs of later Windows versions, and shell window registration.
@@ -576,7 +576,7 @@ def(U32, ['EnumThreadWindows', 'EnumDesktopWindows'], 3, async (c) => {
 def(U32, 'IsTopLevelWindow', 1, (c) => c.ret(win(c, c.arg(0))?.parentHwnd === 0 ? 1 : 0));
 def(U32, ['IsServerSideWindow', 'IsWindowInDestroy', 'IsWindowRedirectedForPrint'], 1, (c) => c.ret(0));
 defConst(U32, ['GhostWindowFromHungWindow', 'HungWindowFromGhostWindow'], 1, 0);
-// windows created by the HLE carry no region
+// windows created by the HRT carry no region
 def(U32, 'GetWindowRgn', 2, (c) => c.ret(0));
 def(U32, 'GetWindowRgnBox', 2, (c) => c.ret(0));
 def(U32, 'ExcludeUpdateRgn', 2, (c) => c.ret(1)); // NULLREGION
@@ -851,7 +851,7 @@ def(U32, 'GetTitleBarInfo', 2, async (c) => {
 	if ((w.style & 0x00c0_0000) !== 0x00c0_0000) c.mem.writeU32(p + 20, 0x8000);
 	c.ok();
 });
-// SCROLLBARINFO with the bar reported invisible: the HLE draws no native scroll bars
+// SCROLLBARINFO with the bar reported invisible: the HRT draws no native scroll bars
 def(U32, 'GetScrollBarInfo', 3, (c) => {
 	const p = c.arg(2);
 	if (p === 0) return c.fail(ERROR_INVALID_PARAMETER);
@@ -1213,9 +1213,9 @@ def(U32, aw('PrivateExtractIcons'), 8, async (c) => {
 def(U32, aw('PrivateExtractIconEx'), 5, (c) => c.tailCall('shell32.dll', c.wide ? 'ExtractIconExW' : 'ExtractIconExA'));
 
 // ---------------------------------------------------------------------------
-// display settings and DPI (the HLE desktop is 96 dpi and DPI unaware)
+// display settings and DPI (the HRT desktop is 96 dpi and DPI unaware)
 
-// games switch to their full-screen mode here; the HLE window is sized from the
+// games switch to their full-screen mode here; the HRT window is sized from the
 // mode they then create, so the change is reported as done
 def(U32, aw('ChangeDisplaySettings'), 2, (c) => c.ret(0));
 def(U32, aw('ChangeDisplaySettingsEx'), 5, (c) => c.ret(0));

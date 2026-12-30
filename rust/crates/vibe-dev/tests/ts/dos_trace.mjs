@@ -9,7 +9,7 @@
 // `cpu` (registers after the op) and `tty` (bytes the BIOS teletype got during the op).
 // ops:
 //   { op: 'regs', set: { ax, eax, cs, ip, flags, ... } }   applied in key order
-//   { op: 'cb', id }                    invokes HLE callback `id` (0x40-0x43, 0x50-0x53)
+//   { op: 'cb', id }                    invokes HRT callback `id` (0x40-0x43, 0x50-0x53)
 //   { op: 'poke', addr, bytes }         raw RAM
 //   { op: 'peek', addr, len }           RAM bytes (len <= 64) or their FNV-1a hash
 //   { op: 'mw', addr, bytes } / { op: 'mr', addr, len }   DosMemory write8 / read8 (MMIO, ROM)

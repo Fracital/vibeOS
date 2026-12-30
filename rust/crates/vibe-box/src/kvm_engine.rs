@@ -40,7 +40,7 @@ fn irq_trace_enabled() -> bool {
 	})
 }
 
-/// Unused 8-bit I/O port used by KVM to trap BIOS ROM `FE 38 <id>` HLE callbacks
+/// Unused 8-bit I/O port used by KVM to trap BIOS ROM `FE 38 <id>` HRT callbacks
 /// in real-mode guests (Windows 3.1, Windows 3.0, MS-DOS) without triggering `#UD`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const KVM_HLE_CB_PORT: u16 = 0xF9;
@@ -49,7 +49,7 @@ const BIOS_ROM_START: usize = 0x000F_0000;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const BIOS_ROM_END: usize = 0x0010_0000;
 
-/// Returns true if `(off, id)` matches a vibe-dev BIOS ROM HLE callback slot at `F000:off`:
+/// Returns true if `(off, id)` matches a vibe-dev BIOS ROM HRT callback slot at `F000:off`:
 /// either the regular callback table at `F000:(0x1000 + id * 8)` or one of the dedicated
 /// interrupt ROM stubs (`INT 08h/09h/10h/13h/74h`).
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -63,12 +63,11 @@ fn is_known_bios_cb_trap(off: usize, id: u8) -> bool {
 	)
 }
 
-/// Rewrites `FE 38 <id>` HLE callback opcodes in `0xF0000..0xFFFFF` to `90 E6 F9`
-/// (`nop; out 0xF9, al`) for non-paged guests (`CR0.PG == 0`), covering both real-mode
-/// guests (MS-DOS, Windows 3.0) and 16-bit protected-mode guests (Windows 3.1 Standard
-/// Mode, `CR0 = 0x11`) that drop into real mode to invoke BIOS stubs. On real x86 silicon
-/// under KVM, `FE 38` raises `#UD` (`INT 06h`), which points to `F000:11F8`
-/// (`FE 38 3F CF`), wedging the guest in an infinite `#UD` loop.
+/// Rewrites `FE 38 <id>` HRT callback opcodes in physical BIOS ROM `0xF0000..0xFFFFF` to
+/// `90 E6 F9` (`nop; out 0xF9, al`) for both non-paged guests (`CR0.PG == 0`) and paged guests
+/// (`CR0.PG == 1`, e.g. Win95/Win98 V86 BIOS stubs and WinCE). Only vibe-dev's known BIOS ROM
+/// callback slots are rewritten. On real x86 silicon under KVM, `FE 38` raises `#UD` (`INT 06h`),
+/// which points to `F000:11F8` (`FE 38 3F CF`), wedging the guest in an infinite `#UD` loop.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn patch_bios_hle_traps(ram: &mut [u8], enable: bool) -> HashMap<u64, u8> {
 	let mut traps = HashMap::new();
@@ -111,12 +110,15 @@ fn effective_kvm_lvt_lint0(lvt_lint0: u32, svr: u32, pic0_imr: u8, pic1_imr: u8)
 }
 
 /// Copies vibe-dev's modeled PIT channel fields into a Linux `struct kvm_pit_channel_state`
-/// buffer returned by `KVM_GET_PIT2`, preserving `count_latched`, `status_latched`, `status`,
-/// `read_state`, `write_state`, `write_latch`, `bcd`, `gate`, and `count_load_time`.
+/// buffer returned by `KVM_GET_PIT2`, writing live `count` (falling back to `reload` when
+/// `count <= 0`) and preserving `count_latched`, `status_latched`, `status`, `read_state`,
+/// `write_state`, `write_latch`, `bcd`, `gate`, and `count_load_time`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn apply_pit_channel_to_kvm(dst: &mut [u8; 24], ch: &vibe_dev::memory::PitChannel) {
-	// In 8254/KVM ABI, reload 0 represents full-scale 65536 (0x10000).
-	let count = if ch.reload == 0 {
+	// In 8254/KVM ABI, reload/count 0 represents full-scale 65536 (0x10000).
+	let count = if ch.count > 0 {
+		(ch.count as u64).min(0x10000) as u32
+	} else if ch.reload == 0 {
 		0x10000
 	} else {
 		ch.reload.min(0x10000)
@@ -133,6 +135,126 @@ fn apply_pit_channel_to_kvm(dst: &mut [u8; 24], ch: &vibe_dev::memory::PitChanne
 		7 => 3,
 		m => m,
 	};
+}
+
+/// Identifies Windows CE guests (CE 2.11 through Compact 2013) by their unique PIC vector bases
+/// (`0x40`/`0x48`), verified across all 7 CE snapshots with zero overlap with DOS/Win16/9x/NT.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn is_wince_guest(m: &Machine) -> bool {
+	m.board.hw.chip.pic[0].vector_base == 0x40 && m.board.hw.chip.pic[1].vector_base == 0x48
+}
+
+/// Sanitizes segment registers for hardware VM-entry requirements:
+/// - In real mode (`CR0.PE == 0`), synthesizes a valid busy 32-bit TSS (`type=11`, `limit>=0x67`,
+///   `present=1`, `s=0`, `unusable=0`) when `tr` is unusable/absent/invalid, and normalizes
+///   conforming code segments (`cs.type_ == 0x0F` -> `0x0B`, `0x0E` -> `0x0A`, e.g. Win3.0).
+/// - In Virtual-8086 mode (`CR0.PE == 1 && EFLAGS.VM == 1`), normalizes all six segment
+///   descriptors to Intel VT-x requirements (`type=3`, `dpl=3`, `present=1`, `s=1`, `db=0`,
+///   `g=0`, `limit=0xFFFF`, `unusable=0`).
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn sanitize_kvm_sregs(sregs: &mut abi::KvmSregs, rflags: u64) {
+	if (sregs.cr0 & 1) == 0 {
+		if sregs.tr.unusable != 0 || sregs.tr.present == 0 || !matches!(sregs.tr.type_, 3 | 11) {
+			sregs.tr.type_ = 11;
+			sregs.tr.s = 0;
+			sregs.tr.dpl = 0;
+			sregs.tr.present = 1;
+			sregs.tr.db = 0;
+			sregs.tr.g = 0;
+			sregs.tr.l = 0;
+			sregs.tr.avl = 0;
+			sregs.tr.unusable = 0;
+			sregs.tr.padding = 0;
+			if sregs.tr.limit < 0x67 {
+				sregs.tr.limit = 0x67;
+			}
+		}
+		if matches!(sregs.cs.type_, 0x0E | 0x0F) {
+			sregs.cs.type_ &= !0x04;
+			sregs.cs.present = 1;
+			sregs.cs.unusable = 0;
+		}
+	} else if (rflags & 0x2_0000) != 0 {
+		for seg in [
+			&mut sregs.es,
+			&mut sregs.cs,
+			&mut sregs.ss,
+			&mut sregs.ds,
+			&mut sregs.fs,
+			&mut sregs.gs,
+		] {
+			seg.limit = 0xFFFF;
+			seg.type_ = 3;
+			seg.s = 1;
+			seg.dpl = 3;
+			seg.present = 1;
+			seg.db = 0;
+			seg.g = 0;
+			seg.l = 0;
+			seg.avl = 0;
+			seg.unusable = 0;
+			seg.padding = 0;
+		}
+	}
+}
+
+/// Converts a KVM 4 KiB-page dirty bitmap into merged, disjoint display row spans `(y0, y1)` so
+/// sparse top-and-bottom writes do not collapse into a single full-frame band.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn collect_dirty_vram_row_spans(
+	bitmap: &[u8],
+	yres: u32,
+	stride: usize,
+	base_off: usize,
+) -> Vec<(u32, u32)> {
+	let mut spans: Vec<(u32, u32)> = Vec::new();
+	let max_y = yres as usize;
+	let stride = stride.max(1);
+	let mut run_start: Option<usize> = None;
+	let mut run_end = 0usize;
+
+	let mut push_run = |p0: usize, p1_excl: usize| {
+		let d_start = (p0 * 4096).saturating_sub(base_off);
+		let d_end = (p1_excl * 4096).saturating_sub(base_off);
+		let y0 = (d_start / stride).min(max_y) as u32;
+		let y1 = ((d_end + stride - 1) / stride).min(max_y) as u32;
+		if y1 > y0 {
+			if let Some(last) = spans.last_mut() {
+				if y0 <= last.1 {
+					last.1 = last.1.max(y1);
+					return;
+				}
+			}
+			spans.push((y0, y1));
+		}
+	};
+
+	for (byte_idx, &orig_byte) in bitmap.iter().enumerate() {
+		let mut b = orig_byte;
+		while b != 0 {
+			let bit = b.trailing_zeros() as usize;
+			let page = byte_idx * 8 + bit;
+			match run_start {
+				Some(_p0) if page == run_end => {
+					run_end += 1;
+				}
+				Some(p0) => {
+					push_run(p0, run_end);
+					run_start = Some(page);
+					run_end = page + 1;
+				}
+				None => {
+					run_start = Some(page);
+					run_end = page + 1;
+				}
+			}
+			b &= b - 1;
+		}
+	}
+	if let Some(p0) = run_start {
+		push_run(p0, run_end);
+	}
+	spans
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -547,6 +669,7 @@ pub struct KvmEngine {
 	io_trace_logged: u32,
 	io_trace_dumped_64: bool,
 	bios_cb_traps: HashMap<u64, u8>,
+	fatal_exit: Option<String>,
 	disk_bases: Vec<(u8, bool, u32, Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>)>,
 }
 
@@ -586,11 +709,9 @@ impl KvmEngine {
 		// Disarm host-only UD2 / FE 38 xx traps before KVM_RUN so guests never take unhandled #UD BSODs.
 		let _ = m.board.hle64.detach_all(&mut m.board.hw);
 		m.board.display_resize.disarm_all(&mut m.board.hw);
-		m.board.win30_display_resize.disarm_all(&mut m.board.hw);
 		m.board.rust_replace.disable_and_disarm(&mut m.board.hw);
 		m.board.win32k.set_enabled(&mut m.board.hw, false);
-		let non_paged_bios = (m.cpu.sys.cr0 & 0x8000_0000) == 0;
-		let bios_cb_traps = patch_bios_hle_traps(&mut m.board.hw.ram, non_paged_bios);
+		let bios_cb_traps = patch_bios_hle_traps(&mut m.board.hw.ram, true);
 		// KVM advances acpi_pm.clock_ns from real monotonic host elapsed time;
 		// disable the 280 ns software-interpreter read tick so KeStallExecutionProcessor
 		// does not spin 10x longer in IN 0x608 exit loops.
@@ -686,20 +807,13 @@ impl KvmEngine {
 		if kvm.has_coalesced_mmio() {
 			let _ = kvm.register_coalesced_mmio(0xA0000, 0x10000);
 		}
-		// Suppress guest-drawn SVGA/modern/legacy cursors immediately at tick 0 so only the
-		// host cursor renders and no snapshot-baked arrow sits at screen center.
-		let (sw, sh) = if m.board.hw.svga.is_enabled() {
-			(m.board.hw.svga.xres.max(1), m.board.hw.svga.yres.max(1))
-		} else if !m.board.hw.vga.is_text_mode() && m.board.hw.vga.width > 0 && m.board.hw.vga.height > 0 {
-			(m.board.hw.vga.width as u32, m.board.hw.vga.height as u32)
-		} else {
-			((m.board.hw.vga.text_cols as u32 * 8).max(640), (m.board.hw.vga.text_rows as u32 * 16).max(400))
-		};
-		if sw > 0 && sh > 0 {
-			m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+		// Defer cursor suppression full-RAM scans until a host window explicitly calls
+		// set_host_cursor_active(true) so headless init stays fast (~10-50 ms instead of 3-14 s).
+		let mut guest_mouse_sync = GuestKernelMouseSync::default();
+		if is_wince_guest(&m) {
+			m.mouse_engine.set_skip_nt_cursor_scan(true);
+			guest_mouse_sync.set_disabled(true);
 		}
-		m.set_host_dom_cursor_active(true, None);
-		let _ = m.suppress_cursors_immediately(None);
 		let mut eng = Self {
 			m,
 			kvm,
@@ -723,9 +837,9 @@ impl KvmEngine {
 			vram_dirty_log,
 			vram_dirty_bitmap,
 			vram_force_full: true,
-			host_cursor_active: true,
+			host_cursor_active: false,
 			legacy_root_scan_enabled: true,
-			guest_mouse_sync: GuestKernelMouseSync::default(),
+			guest_mouse_sync,
 			modern_mouse_sync: ModernMouseSync::new(),
 			windows_root: None,
 			last_root_scan: None,
@@ -733,7 +847,7 @@ impl KvmEngine {
 			last_cursor_poll: None,
 			last_cursor_shape: None,
 			last_mouse: None,
-			needs_cursor_erase_nudge: true,
+			needs_cursor_erase_nudge: false,
 			last_buttons: 0,
 			cpu_dirty: false,
 			timer_stop,
@@ -755,11 +869,11 @@ impl KvmEngine {
 			io_trace_logged: 0,
 			io_trace_dumped_64: false,
 			bios_cb_traps,
+			fatal_exit: None,
 			disk_bases,
 		};
 		eng.sync_cpu_to_kvm()?;
 		eng.sync_platform_state_to_kvm();
-		eng.poll_guest_cursor_suppression();
 		Ok(eng)
 	}
 
@@ -991,7 +1105,28 @@ impl KvmEngine {
 	fn service_and_inject_irqs(&mut self) {
 		self.tick_usb_tablet();
 		self.tick_rtc();
-		if self.last_8042_tick.elapsed() >= Duration::from_millis(16) {
+		let need_8042 = self.last_8042_tick.elapsed() >= Duration::from_millis(16);
+		let need_inport = self.m.board.hw.inport_mouse.is_listening();
+		let need_serial = self.m.board.hw.serial_mouse.is_listening()
+			&& self.m.board.hw.serial_mouse.has_pending_packet();
+		let mut kvm_pic_isr = 0u16;
+		let mut synced_pic_isr = false;
+		if self.kvm.has_irqchip() && (need_8042 || need_inport || need_serial) {
+			if let Ok(ic0) = self.kvm.get_irqchip(abi::KVM_IRQCHIP_PIC_MASTER) {
+				self.m.board.hw.chip.pic[0].imr = ic0.chip[2];
+				self.m.board.hw.chip.pic[0].isr = ic0.chip[3];
+				kvm_pic_isr |= ic0.chip[3] as u16;
+				synced_pic_isr = true;
+			}
+			if need_8042 {
+				if let Ok(ic1) = self.kvm.get_irqchip(abi::KVM_IRQCHIP_PIC_SLAVE) {
+					self.m.board.hw.chip.pic[1].imr = ic1.chip[2];
+					self.m.board.hw.chip.pic[1].isr = ic1.chip[3];
+					kvm_pic_isr |= (ic1.chip[3] as u16) << 8;
+				}
+			}
+		}
+		if need_8042 {
 			self.last_8042_tick = Instant::now();
 			self.m.board.hw.chip.tick_8042();
 		}
@@ -1006,9 +1141,32 @@ impl KvmEngine {
 			let pic_mask = self.m.board.hw.chip.pic[0].irr as u16
 				| ((self.m.board.hw.chip.pic[1].irr as u16) << 8);
 			if pic_mask != 0 {
-				if mouse_trace_enabled() && (pic_mask & (1u16 << 12)) != 0 {
-					eprintln!("[kvm-mouse-trace] inject irq12 pic_mask=0x{pic_mask:04x}");
+				let legacy_pic_mode = !(self.m.board.hw.chip.pic[0].imr == 0xFF
+					&& self.m.board.hw.chip.pic[1].imr == 0xFF);
+				if legacy_pic_mode && !synced_pic_isr {
+					if let Ok(ic0) = self.kvm.get_irqchip(abi::KVM_IRQCHIP_PIC_MASTER) {
+						self.m.board.hw.chip.pic[0].imr = ic0.chip[2];
+						self.m.board.hw.chip.pic[0].isr = ic0.chip[3];
+						kvm_pic_isr |= ic0.chip[3] as u16;
+					}
+					if let Ok(ic1) = self.kvm.get_irqchip(abi::KVM_IRQCHIP_PIC_SLAVE) {
+						self.m.board.hw.chip.pic[1].imr = ic1.chip[2];
+						self.m.board.hw.chip.pic[1].isr = ic1.chip[3];
+						kvm_pic_isr |= (ic1.chip[3] as u16) << 8;
+					}
+				} else if legacy_pic_mode && !need_8042 && (pic_mask >> 8) != 0 {
+					if let Ok(ic1) = self.kvm.get_irqchip(abi::KVM_IRQCHIP_PIC_SLAVE) {
+						self.m.board.hw.chip.pic[1].imr = ic1.chip[2];
+						self.m.board.hw.chip.pic[1].isr = ic1.chip[3];
+						kvm_pic_isr |= (ic1.chip[3] as u16) << 8;
+					}
 				}
+				if mouse_trace_enabled() && (pic_mask & (1u16 << 12)) != 0 {
+					eprintln!(
+						"[kvm-mouse-trace] inject irq12 pic_mask=0x{pic_mask:04x} kvm_pic_isr=0x{kvm_pic_isr:04x}"
+					);
+				}
+				let mut deferred_mask = 0u16;
 				for irq in 0..16u32 {
 					// Skip cascade IRQ 2 under in-kernel irqchip: in APIC mode GSI 2 is
 					// overridden to the PIT timer input on IOAPIC pin 2, so pulsing it on
@@ -1016,7 +1174,8 @@ impl KvmEngine {
 					if irq == 2 {
 						continue;
 					}
-					if (pic_mask & (1u16 << irq)) != 0 {
+					let bit = 1u16 << irq;
+					if (pic_mask & bit) != 0 {
 						if irq == usb_irq {
 							// UHCI INT#A is level-triggered: assert only on 0 -> 1 so
 							// tick_usb_frame() never re-pulses an unacknowledged line.
@@ -1026,16 +1185,19 @@ impl KvmEngine {
 							}
 							continue;
 						}
-						// Pulse 0 -> 1 on every raised ISA IRQ and clear userspace IRR so
-						// KVM's in-kernel irqchip (which owns IRR/ISR/EOI) never misses a
-						// subsequent IDE IRQ 14 or PS/2 IRQ 1/12.
-						let _ = self.kvm.irq_line(irq, 0);
+						if legacy_pic_mode && (kvm_pic_isr & bit) != 0 {
+							deferred_mask |= bit;
+							continue;
+						}
+						// Edge-triggered pulse 1 -> 0 so KVM's in-kernel irqchip latches the
+						// edge without leaving the line held high across nested EOIs.
 						let _ = self.kvm.irq_line(irq, 1);
+						let _ = self.kvm.irq_line(irq, 0);
 					}
 				}
-				self.m.board.hw.chip.pic[0].irr = 0;
-				self.m.board.hw.chip.pic[1].irr = 0;
-				self.last_irq_asserted = pic_mask;
+				self.m.board.hw.chip.pic[0].irr = (deferred_mask & 0xFF) as u8;
+				self.m.board.hw.chip.pic[1].irr = (deferred_mask >> 8) as u8;
+				self.last_irq_asserted = pic_mask & !deferred_mask;
 			}
 		} else if self.kvm.ready_for_interrupt_injection() && self.m.board.hw.chip.has_pending_irq() {
 			if let Some(vec) = self.m.board.hw.chip.ack_irq() {
@@ -1074,7 +1236,8 @@ impl KvmEngine {
 		if c.sys.apic_base != 0 {
 			sregs.apic_base = c.sys.apic_base;
 		}
-		// Keep NE/ET sane and preserve real/protected/long mode from snapshot.
+		// Keep NE/ET sane and sanitize real-mode / V86 segment descriptors for Intel VT-x/SVM.
+		sanitize_kvm_sregs(&mut sregs, c.rflags);
 		self.kvm.set_sregs(&sregs)?;
 
 		let base_msrs = [
@@ -1215,11 +1378,17 @@ impl KvmEngine {
 			] {
 				if let Ok(mut ic) = self.kvm.get_irqchip(chip_id) {
 					let p = &self.m.board.hw.chip.pic[idx];
+					let p_meta = p.export();
+					let read_isr = p_meta["readIsr"].as_bool().unwrap_or(false);
+					let icw4_needed = p_meta["icw4Needed"].as_bool().unwrap_or(false);
 					// Offsets verified against struct kvm_pic_state on Linux x86_64.
+					ic.chip[0] = p.irr; // last_irr
 					ic.chip[1] = p.irr;
 					ic.chip[2] = p.imr;
 					ic.chip[3] = p.isr;
 					ic.chip[5] = p.vector_base;
+					ic.chip[6] = u8::from(read_isr); // read_reg_select
+					ic.chip[13] = u8::from(icw4_needed); // init4
 					if let Err(e) = self.kvm.set_irqchip(&ic) {
 						eprintln!("[kvm] optional sync skipped: {e}");
 					}
@@ -1374,10 +1543,14 @@ impl KvmEngine {
 			] {
 				if let Ok(ic) = self.kvm.get_irqchip(chip_id) {
 					let p = &mut self.m.board.hw.chip.pic[idx];
-					p.irr = ic.chip[1];
-					p.imr = ic.chip[2];
-					p.isr = ic.chip[3];
-					p.vector_base = ic.chip[5];
+					let mut p_meta = p.export();
+					p_meta["irr"] = serde_json::json!(ic.chip[1]);
+					p_meta["imr"] = serde_json::json!(ic.chip[2]);
+					p_meta["isr"] = serde_json::json!(ic.chip[3]);
+					p_meta["vectorBase"] = serde_json::json!(ic.chip[5]);
+					p_meta["readIsr"] = serde_json::json!(ic.chip[6] != 0);
+					p_meta["icw4Needed"] = serde_json::json!(ic.chip[13] != 0);
+					p.import(&p_meta);
 				}
 			}
 			if let Ok(ic) = self.kvm.get_irqchip(abi::KVM_IRQCHIP_IOAPIC) {
@@ -1645,6 +1818,11 @@ impl KvmEngine {
 		c.sys.cr3 = sregs.cr3;
 		c.sys.cr4 = sregs.cr4;
 		c.sys.efer = sregs.efer;
+		if sregs.cs.db == 0 && (sregs.efer & (1 << 10)) == 0 {
+			c.sys.ldtr = kvm_to_sys_seg(sregs.ldt);
+			c.sys.gdtr.base = sregs.gdt.base;
+			c.sys.gdtr.limit = sregs.gdt.limit as u32;
+		}
 		let in_pmode = (sregs.cr0 & 1) != 0 && (regs.rflags & (1 << 17)) == 0;
 		c.sys.cpl = if in_pmode { (sregs.cs.selector & 3) as u8 } else { 0 };
 		c.mode = if (sregs.efer & (1 << 10)) != 0 && sregs.cs.l != 0 {
@@ -1656,6 +1834,22 @@ impl KvmEngine {
 		};
 		c.sys.halted = false;
 		Ok(())
+	}
+
+	/// Pushes segment registers plus GPR/RIP/RFLAGS back to KVM without overwriting
+	/// GDTR/LDTR/TR/CR/FPU/MSRs (used when Win16 `CB_DISPLAY_RESIZE_RET` mutates CS/DS/ES).
+	fn sync_segs_and_regs_to_kvm(&mut self) -> Result<(), String> {
+		let mut sregs = self.kvm.get_sregs()?;
+		let c = &self.m.cpu;
+		sregs.es = seg_to_kvm(c.seg[0], c.sys.seg_attr[0]);
+		sregs.cs = seg_to_kvm(c.seg[1], c.sys.seg_attr[1]);
+		sregs.ss = seg_to_kvm(c.seg[2], c.sys.seg_attr[2]);
+		sregs.ds = seg_to_kvm(c.seg[3], c.sys.seg_attr[3]);
+		sregs.fs = seg_to_kvm(c.seg[4], c.sys.seg_attr[4]);
+		sregs.gs = seg_to_kvm(c.seg[5], c.sys.seg_attr[5]);
+		sanitize_kvm_sregs(&mut sregs, c.rflags);
+		self.kvm.set_sregs(&sregs)?;
+		self.sync_regs_to_kvm_only()
 	}
 
 	/// Fast GPR/RIP/RFLAGS-only push back to KVM for intermediate `run_resize_kvm_until_ret` hits.
@@ -1889,10 +2083,40 @@ impl KvmEngine {
 	fn handle_bios_cb_exit(&mut self) {
 		let Ok(regs) = self.kvm.get_regs() else { return };
 		let Ok(mut sregs) = self.kvm.get_sregs() else { return };
+		// Sync paging control registers and flush vibe-cpu's software TLB before both
+		// trap lookup and bios.callback. Win95/Win98 V86 BIOS stubs at 0xF000:xxxx match
+		// bios_cb_traps directly (identity-mapped ROM), so previously c.sys.cr3/cr4 stayed
+		// stale and INT 13h read_linear/write_linear/set_cf hit wrong pages or faulted.
+		let saved_cr2 = self.m.cpu.sys.cr2;
+		let paging_changed = self.m.cpu.sys.cr0 != sregs.cr0
+			|| self.m.cpu.sys.cr3 != sregs.cr3
+			|| self.m.cpu.sys.cr4 != sregs.cr4
+			|| self.m.cpu.sys.efer != sregs.efer;
+		self.m.cpu.sys.cr0 = sregs.cr0;
+		self.m.cpu.sys.cr3 = sregs.cr3;
+		self.m.cpu.sys.cr4 = sregs.cr4;
+		self.m.cpu.sys.efer = sregs.efer;
+		if paging_changed || (sregs.cr0 & 0x8000_0000) != 0 {
+			self.m.cpu.sys.flush_tlb();
+		}
 		// On KVM_EXIT_IO for `90 E6 F9` (`nop; out 0xF9, al`), `regs.rip` points at the
 		// `out` instruction itself (`stub_phys + 1`). KVM advances RIP past `E6 F9` on resume.
-		let stub_phys = sregs.cs.base.wrapping_add(regs.rip).wrapping_sub(1);
-		let Some(&id) = self.bios_cb_traps.get(&stub_phys) else {
+		let stub_va = sregs.cs.base.wrapping_add(regs.rip).wrapping_sub(1);
+		let id = if let Some(&id) = self.bios_cb_traps.get(&stub_va) {
+			id
+		} else if (sregs.cr0 & 0x8000_0000) != 0 {
+			let pa = self.m.cpu.sys.translate(
+				&mut self.m.board.hw,
+				stub_va,
+				vibe_cpu::system::Access::Read,
+				0,
+			);
+			self.m.cpu.sys.cr2 = saved_cr2;
+			match pa.ok().and_then(|p| self.bios_cb_traps.get(&p).copied()) {
+				Some(id) => id,
+				None => return,
+			}
+		} else {
 			return;
 		};
 		let c = &mut self.m.cpu;
@@ -1928,6 +2152,7 @@ impl KvmEngine {
 		};
 		c.sys.halted = false;
 		let _ = self.m.board.bios.callback(&mut self.m.cpu, &mut self.m.board.hw, id);
+		self.m.cpu.sys.cr2 = saved_cr2;
 
 		let c = &self.m.cpu;
 		let mut new_regs = regs;
@@ -2201,15 +2426,41 @@ impl KvmEngine {
 							eprintln!("[kvm] deferred resize DR0 reg read failed: {e}");
 							return false;
 						}
+						let expected_cr3 = self
+							.m
+							.board
+							.display_resize
+							.in_flight_kvm_ret_ctx()
+							.map(|(cr3, _, _)| cr3)
+							.unwrap_or(0);
+						let cr3_ok = expected_cr3 == 0 || self.m.cpu.sys.cr3 == expected_cr3;
 						let ctx_ok = self.m.cpu.sys.cpl == 3
-							&& (self.m.cpu.mode == vibe_cpu::Mode::Bits64) == is_64bit;
+							&& (self.m.cpu.mode == vibe_cpu::Mode::Bits64) == is_64bit
+							&& cr3_ok;
 						if ctx_ok {
+							let segs_before = [
+								self.m.cpu.seg[0].selector,
+								self.m.cpu.seg[1].selector,
+								self.m.cpu.seg[2].selector,
+								self.m.cpu.seg[3].selector,
+							];
 							self.m.board.display_resize.callback(
 								&mut self.m.cpu,
 								&mut self.m.board.hw,
 								vibe_dev::display_resize::CB_DISPLAY_RESIZE_RET,
 							);
-							if let Err(e) = self.sync_regs_to_kvm_only() {
+							let segs_changed = [
+								self.m.cpu.seg[0].selector,
+								self.m.cpu.seg[1].selector,
+								self.m.cpu.seg[2].selector,
+								self.m.cpu.seg[3].selector,
+							] != segs_before;
+							let sync_res = if segs_changed {
+								self.sync_segs_and_regs_to_kvm()
+							} else {
+								self.sync_regs_to_kvm_only()
+							};
+							if let Err(e) = sync_res {
 								eprintln!("[kvm] deferred resize DR0 reg write failed: {e}");
 							}
 							match self.m.board.display_resize.in_flight_kvm_ret_va() {
@@ -2225,8 +2476,8 @@ impl KvmEngine {
 							return false;
 						}
 						eprintln!(
-							"[kvm] deferred resize DR0 hit outside target context (pc=0x{pc:x} cpl={} mode={:?} dr6=0x{dr6:x} dr7=0x{dr7:x} exc={exception})",
-							self.m.cpu.sys.cpl, self.m.cpu.mode
+							"[kvm] deferred resize DR0 hit outside target context (pc=0x{pc:x} cpl={} mode={:?} cr3=0x{:x} exp_cr3=0x{expected_cr3:x} dr6=0x{dr6:x} dr7=0x{dr7:x} exc={exception})",
+							self.m.cpu.sys.cpl, self.m.cpu.mode, self.m.cpu.sys.cr3
 						);
 						return false;
 					}
@@ -2241,14 +2492,93 @@ impl KvmEngine {
 				self.service_and_inject_irqs();
 				false
 			}
-			KvmExit::Shutdown | KvmExit::InternalError | KvmExit::Other(_) => {
+			KvmExit::FailEntry { hardware_entry_failure_reason, cpu } => {
 				self.other_exits += 1;
+				let _ = self.sync_kvm_to_cpu_light();
+				let reason_str = crate::kvm_backend::decode_fail_entry_reason(hardware_entry_failure_reason);
+				let msg = format!(
+					"KVM_EXIT_FAIL_ENTRY cpu={cpu} reason={reason_str} rip=0x{:x} rflags=0x{:x} cr0=0x{:x} cs=0x{:x}(attr=0x{:x}) tr=0x{:x}(attr=0x{:x})",
+					self.m.cpu.rip,
+					self.m.cpu.rflags,
+					self.m.cpu.sys.cr0,
+					self.m.cpu.seg[1].selector,
+					self.m.cpu.sys.seg_attr[1],
+					self.m.cpu.sys.tr.selector,
+					self.m.cpu.sys.tr.attr,
+				);
+				if self.fatal_exit.is_none() {
+					eprintln!("[kvm] fatal exit: {msg}");
+					self.fatal_exit = Some(msg);
+				}
+				true
+			}
+			KvmExit::InternalError { suberror, ndata, data } => {
+				self.other_exits += 1;
+				let _ = self.sync_kvm_to_cpu_light();
+				let sub_name = crate::kvm_backend::decode_internal_error_suberror(suberror);
+				let n = (ndata as usize).min(data.len());
+				let msg = format!(
+					"KVM_EXIT_INTERNAL_ERROR suberror={suberror}({sub_name}) ndata={ndata} data={:x?} rip=0x{:x} rflags=0x{:x} cr0=0x{:x}",
+					&data[..n],
+					self.m.cpu.rip,
+					self.m.cpu.rflags,
+					self.m.cpu.sys.cr0,
+				);
+				if self.fatal_exit.is_none() {
+					eprintln!("[kvm] fatal exit: {msg}");
+					self.fatal_exit = Some(msg);
+				}
+				true
+			}
+			KvmExit::Shutdown => {
+				self.other_exits += 1;
+				let _ = self.sync_kvm_to_cpu_light();
+				let msg = format!(
+					"KVM_EXIT_SHUTDOWN (triple fault) rip=0x{:x} rflags=0x{:x} cr0=0x{:x} cs=0x{:x}",
+					self.m.cpu.rip,
+					self.m.cpu.rflags,
+					self.m.cpu.sys.cr0,
+					self.m.cpu.seg[1].selector,
+				);
+				if self.fatal_exit.is_none() {
+					eprintln!("[kvm] fatal exit: {msg}");
+					self.fatal_exit = Some(msg);
+				}
+				true
+			}
+			KvmExit::Other(reason) => {
+				self.other_exits += 1;
+				let _ = self.sync_kvm_to_cpu_light();
+				let msg = format!(
+					"KVM exit reason={reason} rip=0x{:x} rflags=0x{:x} cr0=0x{:x}",
+					self.m.cpu.rip,
+					self.m.cpu.rflags,
+					self.m.cpu.sys.cr0,
+				);
+				if self.fatal_exit.is_none() {
+					eprintln!("[kvm] fatal exit: {msg}");
+					self.fatal_exit = Some(msg);
+				}
 				true
 			}
 		}
 	}
 
 	fn run_budget(&mut self, max_exits: u64, deadline: Option<Instant>) -> RunStats {
+		let t0 = Instant::now();
+		if self.fatal_exit.is_some() {
+			if let Some(dl) = deadline {
+				let rem = dl.saturating_duration_since(Instant::now());
+				if !rem.is_zero() {
+					std::thread::sleep(rem.min(Duration::from_millis(10)));
+				}
+			}
+			return RunStats {
+				instructions: 0,
+				elapsed: t0.elapsed(),
+				halted: true,
+			};
+		}
 		struct VcpuTidGuard {
 			imm: crate::kvm_backend::KvmImmediateExit,
 			gate: Arc<(Mutex<bool>, Condvar)>,
@@ -2274,7 +2604,6 @@ impl KvmEngine {
 			cv.notify_one();
 		}
 		self.ensure_memory_slots();
-		let t0 = Instant::now();
 		let mut exits = 0u64;
 		let mut rdtsc_cycles = 0u64;
 		let mut halted = false;
@@ -2305,13 +2634,26 @@ impl KvmEngine {
 				0
 			};
 			let run_res = self.kvm.run_once();
-			if !self.perf.has_hw_cycles() {
-				let t_exit = unsafe { std::arch::x86_64::_rdtsc() };
-				rdtsc_cycles = rdtsc_cycles.saturating_add(t_exit.wrapping_sub(t_enter));
-			}
+			let t_exit = if !self.perf.has_hw_cycles() {
+				unsafe { std::arch::x86_64::_rdtsc() }
+			} else {
+				0
+			};
 			match run_res {
 				Ok(exit) => {
 					exits += 1;
+					let is_idle_or_fatal = matches!(
+						exit,
+						KvmExit::Hlt
+							| KvmExit::Interrupted
+							| KvmExit::FailEntry { .. }
+							| KvmExit::InternalError { .. }
+							| KvmExit::Shutdown
+							| KvmExit::Other(_)
+					);
+					if !self.perf.has_hw_cycles() && !is_idle_or_fatal {
+						rdtsc_cycles = rdtsc_cycles.saturating_add(t_exit.wrapping_sub(t_enter));
+					}
 					let already_serviced = matches!(exit, KvmExit::Hlt | KvmExit::Interrupted);
 					let check_clock = already_serviced || (exits & 0x3F) == 0;
 					if self.handle_exit(exit) {
@@ -2339,6 +2681,9 @@ impl KvmEngine {
 				}
 				Err(e) => {
 					eprintln!("[kvm] KVM_RUN error: {e}");
+					if self.fatal_exit.is_none() {
+						self.fatal_exit = Some(format!("KVM_RUN error: {e}"));
+					}
 					halted = true;
 					break;
 				}
@@ -2346,7 +2691,13 @@ impl KvmEngine {
 		}
 		let (hw_cycles, hw_insns) = if use_hw_perf { self.perf.end() } else { (None, None) };
 		let cycles = hw_cycles.unwrap_or(rdtsc_cycles);
-		let insns = hw_insns.unwrap_or(cycles).max(exits);
+		// Never report synthetic RDTSC cycles as guest instructions/MIPS when hardware
+		// instruction counters are unavailable.
+		let insns = if self.fatal_exit.is_some() {
+			0
+		} else {
+			hw_insns.unwrap_or(0)
+		};
 		self.guest_cycles = self.guest_cycles.saturating_add(cycles);
 		self.guest_insns = self.guest_insns.saturating_add(hw_insns.unwrap_or(0));
 		self.cpu_dirty = true;
@@ -2442,16 +2793,31 @@ impl KvmEngine {
 							loop_err = Some(e);
 							break;
 						}
+						let expected_cr3 = self
+							.m
+							.board
+							.display_resize
+							.in_flight_kvm_ret_ctx()
+							.map(|(cr3, _, _)| cr3)
+							.unwrap_or(0);
+						let cr3_ok = expected_cr3 == 0 || self.m.cpu.sys.cr3 == expected_cr3;
 						let ctx_ok = self.m.cpu.sys.cpl == 3
-							&& (self.m.cpu.mode == vibe_cpu::Mode::Bits64) == is_64bit;
+							&& (self.m.cpu.mode == vibe_cpu::Mode::Bits64) == is_64bit
+							&& cr3_ok;
 						if !ctx_ok {
 							eprintln!(
-								"[kvm] resize DR0 hit outside target context (pc=0x{pc:x} cpl={} mode={:?} dr6=0x{dr6:x} dr7=0x{dr7:x} exc={exception})",
-								self.m.cpu.sys.cpl, self.m.cpu.mode
+								"[kvm] resize DR0 hit outside target context (pc=0x{pc:x} cpl={} mode={:?} cr3=0x{:x} exp_cr3=0x{expected_cr3:x} dr6=0x{dr6:x} dr7=0x{dr7:x} exc={exception})",
+								self.m.cpu.sys.cpl, self.m.cpu.mode, self.m.cpu.sys.cr3
 							);
 							break;
 						}
 						ret_hits += 1;
+						let segs_before = [
+							self.m.cpu.seg[0].selector,
+							self.m.cpu.seg[1].selector,
+							self.m.cpu.seg[2].selector,
+							self.m.cpu.seg[3].selector,
+						];
 						let t_cb = trace_resize.then(Instant::now);
 						self.m.board.display_resize.callback(
 							&mut self.m.cpu,
@@ -2461,7 +2827,18 @@ impl KvmEngine {
 						if let Some(t) = t_cb {
 							ret_cb_ns = ret_cb_ns.saturating_add(t.elapsed().as_nanos());
 						}
-						if let Err(e) = self.sync_regs_to_kvm_only() {
+						let segs_changed = [
+							self.m.cpu.seg[0].selector,
+							self.m.cpu.seg[1].selector,
+							self.m.cpu.seg[2].selector,
+							self.m.cpu.seg[3].selector,
+						] != segs_before;
+						let sync_res = if segs_changed {
+							self.sync_segs_and_regs_to_kvm()
+						} else {
+							self.sync_regs_to_kvm_only()
+						};
+						if let Err(e) = sync_res {
 							loop_err = Some(e);
 							break;
 						}
@@ -2650,7 +3027,8 @@ impl KvmEngine {
 						entry_hits += 1;
 						// on_entry_trap computes trap_va = cpu.rip - 3 assuming the 3-byte
 						// FE 38 C1 trap executed; DR0..DR3 exits BEFORE execution (rip == pc).
-						self.m.cpu.rip = pc.wrapping_add(3);
+						// Advance cpu.rip (not linear pc) so 16-bit PM (cs.base != 0, Win3.1) stays valid.
+						self.m.cpu.rip = self.m.cpu.rip.wrapping_add(3);
 						self.m.board.display_resize.callback(
 							&mut self.m.cpu,
 							&mut self.m.board.hw,
@@ -2737,8 +3115,24 @@ impl KvmEngine {
 		}
 	}
 
+	/// Enables or disables legacy `guest_windows::detect` and NT cursor RAM scans
+	/// (skipping unsupported guests such as WinCE, ReactOS, NT 3.1/3.51, and DOS/BSD/Linux).
+	pub fn set_legacy_root_scan_enabled(&mut self, enabled: bool) {
+		self.legacy_root_scan_enabled = enabled;
+		let skip_wince = is_wince_guest(&self.m);
+		let skip_legacy = !enabled || skip_wince;
+		self.m.mouse_engine.set_skip_nt_cursor_scan(skip_legacy);
+		self.guest_mouse_sync.set_skip_full_scan(skip_legacy);
+		self.guest_mouse_sync.set_disabled(skip_wince);
+	}
+
 	fn reset_cursor_tracking(&mut self) {
 		self.guest_mouse_sync = GuestKernelMouseSync::default();
+		let skip_wince = is_wince_guest(&self.m);
+		let skip_legacy = skip_wince || !self.legacy_root_scan_enabled;
+		self.m.mouse_engine.set_skip_nt_cursor_scan(skip_legacy);
+		self.guest_mouse_sync.set_skip_full_scan(skip_legacy);
+		self.guest_mouse_sync.set_disabled(skip_wince);
 		self.modern_mouse_sync = ModernMouseSync::new();
 		self.windows_root = None;
 		self.last_root_scan = None;
@@ -2751,7 +3145,10 @@ impl KvmEngine {
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy NT queue hiding)
 	/// and caches the current guest cursor shape for `cursor_name()`.
 	fn poll_guest_cursor_suppression(&mut self) {
-		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
+		if !self.host_cursor_active || is_wince_guest(&self.m) {
+			return;
+		}
+		if !self.m.host_dom_cursor_active() {
 			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
 		}
 		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
@@ -2760,9 +3157,6 @@ impl KvmEngine {
 		let (sw, sh) = self.screen_dimensions();
 		if self.guest_mouse_sync.target().is_none() {
 			let _ = self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh);
-		}
-		if !self.host_cursor_active {
-			return;
 		}
 		if let Some(target) = self.guest_mouse_sync.target() {
 			if target.kind == GuestKernelMouseKind::Win16User {
@@ -2783,9 +3177,11 @@ impl KvmEngine {
 		}
 		let (w_i32, h_i32) = (sw as i32, sh as i32);
 		if let Some(root) = self.windows_root {
-			if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&self.m.board.hw.ram, &root) {
+			let resized = root.width != w_i32 || root.height != h_i32;
+			if resized || !guest_windows::validate(&self.m.board.hw.ram, &root) {
 				self.windows_root = None;
-				self.last_root_scan = None;
+				// Defer rescanning on resize instead of running a synchronous full-RAM detect inside render().
+				self.last_root_scan = if resized { Some(now) } else { None };
 			}
 		}
 		let skip_legacy_root_scan = !self.legacy_root_scan_enabled
@@ -2809,16 +3205,25 @@ impl KvmEngine {
 				self.legacy_root_scan_misses = self.legacy_root_scan_misses.saturating_add(1);
 			}
 		}
-		let cr3 = self.m.cpu.sys.cr3 as u32;
-		let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
-		if let Some(shape) = self.m.mouse_engine.poll_cursor_suppression_with_cpu(
-			&mut self.m.board.hw.ram,
-			self.windows_root.as_ref(),
-			cr3,
-			pae,
-		) {
-			if shape.name.is_some() || self.last_cursor_shape.is_none() {
-				self.last_cursor_shape = Some(shape);
+		let allow_cursor_suppress_poll = self.legacy_root_scan_enabled
+			|| self.windows_root.is_some()
+			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
+			|| self.m.mouse_engine.modern_cursor.is_located()
+			|| self.guest_mouse_sync.target().is_some_and(|t| {
+				t.kind == GuestKernelMouseKind::WinNt4User
+			});
+		if allow_cursor_suppress_poll {
+			let cr3 = self.m.cpu.sys.cr3 as u32;
+			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
+			if let Some(shape) = self.m.mouse_engine.poll_cursor_suppression_with_cpu(
+				&mut self.m.board.hw.ram,
+				self.windows_root.as_ref(),
+				cr3,
+				pae,
+			) {
+				if shape.name.is_some() || self.last_cursor_shape.is_none() {
+					self.last_cursor_shape = Some(shape);
+				}
 			}
 		}
 		self.maybe_nudge_erase_baked_cursor(sw, sh);
@@ -2828,7 +3233,7 @@ impl KvmEngine {
 	/// Nudges the guest pointer by 1 pixel once after snapshot restore/cursor blanking so
 	/// DISPLAY.DRV / win32k erases any stale software cursor baked into the restored framebuffer.
 	fn maybe_nudge_erase_baked_cursor(&mut self, sw: u32, sh: u32) {
-		if !self.needs_cursor_erase_nudge || !self.host_cursor_active {
+		if !self.needs_cursor_erase_nudge || !self.host_cursor_active || is_wince_guest(&self.m) {
 			return;
 		}
 		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
@@ -2844,8 +3249,14 @@ impl KvmEngine {
 		let cursor_blanked = self.m.is_guest_cursor_suppressed();
 		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
 		let transport = self.m.mouse_transport();
-		let has_abs_transport = transport.is_absolute()
-			|| (self.m.board.hw.svga.is_enabled() && matches!(transport, MouseTransport::Ps2Aux));
+		// Never inject boot-time corner mouse_abs packets on unblanked Ps2Aux guests
+		// (e.g. WinCE): with last_x == None this emits homing + corner bursts into kbd_queue
+		// at zero user input and triggers IRQ12 storms / keyboard starvation.
+		if !cursor_blanked && matches!(transport, MouseTransport::Ps2Aux) {
+			self.needs_cursor_erase_nudge = false;
+			return;
+		}
+		let has_abs_transport = transport.is_absolute();
 		if !has_guest_cursor && !has_abs_transport {
 			return;
 		}
@@ -3060,7 +3471,7 @@ impl Engine for KvmEngine {
 
 	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
 		self.poll_guest_cursor_suppression();
-		if self.mapped_vram.is_some() {
+		if self.mapped_vram.is_some() && self.m.board.hw.svga.is_active_for_render() {
 			if self.vram_force_full || !self.vram_dirty_log {
 				if self.vram_dirty_log {
 					let _ = self.kvm.get_dirty_log(1, &mut self.vram_dirty_bitmap);
@@ -3071,33 +3482,38 @@ impl Engine for KvmEngine {
 				svga.dirty_y1 = svga.yres;
 				self.vram_force_full = false;
 			} else if self.kvm.get_dirty_log(1, &mut self.vram_dirty_bitmap).is_ok() {
-				let mut first_page = None;
-				let mut last_page = 0usize;
-				for (i, &byte) in self.vram_dirty_bitmap.iter().enumerate() {
-					if byte != 0 {
-						let p0 = i * 8 + byte.trailing_zeros() as usize;
-						let p1 = i * 8 + (7 - byte.leading_zeros() as usize);
-						if first_page.is_none() {
-							first_page = Some(p0);
-						}
-						last_page = p1;
-					}
-				}
-				if let Some(p0) = first_page {
-					let svga = &mut self.m.board.hw.svga;
+				let (yres, stride, base_off, was_dirty, prev_y0, prev_y1) = {
+					let svga = &self.m.board.hw.svga;
 					let bpp_bytes = (svga.bpp.max(8) / 8) as usize;
 					let stride = (svga.virt_width.max(svga.xres) as usize * bpp_bytes).max(1);
-					let base_off = (svga.y_offset as usize) * stride + (svga.x_offset as usize) * bpp_bytes;
-					let d_start = (p0 * 4096).saturating_sub(base_off);
-					let d_end = ((last_page + 1) * 4096).saturating_sub(base_off);
-					let y0 = (d_start / stride).min(svga.yres as usize) as u32;
-					let y1 = ((d_end + stride - 1) / stride).min(svga.yres as usize) as u32;
-					if y1 > y0 {
-						let was_dirty = svga.dirty;
+					let base_off = (svga.y_offset as usize) * stride
+						+ (svga.x_offset as usize) * bpp_bytes;
+					(svga.yres, stride, base_off, svga.dirty, svga.dirty_y0, svga.dirty_y1)
+				};
+				let spans = collect_dirty_vram_row_spans(
+					&self.vram_dirty_bitmap,
+					yres,
+					stride,
+					base_off,
+				);
+				if spans.len() > 1 && !was_dirty {
+					let mut res = (0, 0);
+					for &(y0, y1) in &spans {
+						let svga = &mut self.m.board.hw.svga;
 						svga.dirty = true;
-						svga.dirty_y0 = if was_dirty { svga.dirty_y0.min(y0) } else { y0 };
-						svga.dirty_y1 = if was_dirty { svga.dirty_y1.max(y1) } else { y1 };
+						svga.dirty_y0 = y0;
+						svga.dirty_y1 = y1;
+						res = self.m.render(out);
 					}
+					return res;
+				} else if let Some(&(first_y0, _)) = spans.first() {
+					let last_y1 = spans.last().map(|s| s.1).unwrap_or(first_y0);
+					let y0 = if was_dirty { prev_y0.min(first_y0) } else { first_y0 };
+					let y1 = if was_dirty { prev_y1.max(last_y1) } else { last_y1 };
+					let svga = &mut self.m.board.hw.svga;
+					svga.dirty = true;
+					svga.dirty_y0 = y0;
+					svga.dirty_y1 = y1;
 				}
 			} else {
 				self.vram_dirty_log = false;
@@ -3120,7 +3536,11 @@ impl Engine for KvmEngine {
 			const DISCOVER_SLICE_INSNS: u64 = 4_000;
 			const SLICE_INSNS: u64 = 250_000;
 			const MAX_RESIZE_INSNS: u64 = 120_000_000;
-			const MAX_RESIZE_TIME: Duration = Duration::from_millis(5000);
+			const MAX_RESIZE_TIME: Duration = Duration::from_millis(2000);
+			const SHELL_STEP_WALL_TIMEOUT: Duration = Duration::from_millis(250);
+			const MAX_CPL0_STUCK_TIME: Duration = Duration::from_millis(350);
+			const SHELL_STEP_TIMEOUT_INSNS_COMPAT: u64 = 25_000_000;
+			const IN_FLIGHT_TIMEOUT_INSNS_COMPAT: u64 = 4_000_000_000;
 			const KVM_ENTRY_SLICE: Duration = Duration::from_millis(50);
 			const MAX_KVM_ENTRY_MISSES: u32 = 4;
 			const MAX_KVM_ENTRY_ATTEMPTS: u32 = 8;
@@ -3135,19 +3555,59 @@ impl Engine for KvmEngine {
 			let mut used_kvm = false;
 			let mut kvm_failed = false;
 			let mut kvm_wake_sent = false;
+			let mut step_ret_va: Option<u64> = None;
+			let mut step_started_at = t0;
+			let mut shell_step_timeout_sent = false;
+			let mut cpl0_stuck_since: Option<Instant> = None;
+			let mut aborted_in_flight = false;
 
 			while self.m.board.display_resize.is_active() && Instant::now() < deadline {
 				if let Some((ret_va, is_64bit)) =
 					self.m.board.display_resize.in_flight_kvm_ret_va()
 				{
+					cpl0_stuck_since = None;
+					if step_ret_va != Some(ret_va) {
+						step_ret_va = Some(ret_va);
+						step_started_at = Instant::now();
+						shell_step_timeout_sent = false;
+					}
 					if !kvm_failed {
-						match self.run_resize_kvm_until_ret(ret_va, is_64bit, deadline) {
+						let call_deadline = if !shell_step_timeout_sent {
+							(step_started_at + SHELL_STEP_WALL_TIMEOUT).min(deadline)
+						} else {
+							deadline
+						};
+						match self.run_resize_kvm_until_ret(ret_va, is_64bit, call_deadline) {
 							Ok((exits, hits, halted)) => {
 								used_kvm = true;
 								kvm_exits = kvm_exits.saturating_add(exits);
 								kvm_ret_hits = kvm_ret_hits.saturating_add(hits);
+								if hits > 0 {
+									step_started_at = Instant::now();
+									shell_step_timeout_sent = false;
+								}
 								if halted {
 									break;
+								}
+								if hits == 0
+									&& !shell_step_timeout_sent
+									&& self.m.board.display_resize.is_in_flight()
+									&& step_started_at.elapsed() >= SHELL_STEP_WALL_TIMEOUT
+								{
+									shell_step_timeout_sent = true;
+									// Matches SHELL_STEP_TIMEOUT_INSTRS (25M) in display_resize.rs:
+									// aborts ShellRealign immediately at 250 ms while giving
+									// ChangeDisplay the full 2 s call deadline.
+									self.m.board.display_resize.poll(
+										&self.m.cpu,
+										&mut self.m.board.hw,
+										SHELL_STEP_TIMEOUT_INSNS_COMPAT,
+									);
+									if !self.m.board.display_resize.is_active() {
+										aborted_in_flight = true;
+										let _ = self.kvm.set_hw_exec_breakpoint(None);
+										break;
+									}
 								}
 								continue;
 							}
@@ -3156,6 +3616,23 @@ impl Engine for KvmEngine {
 								kvm_failed = true;
 							}
 						}
+					}
+				}
+				if !self.m.board.display_resize.is_in_flight() {
+					if self.m.cpu.sys.cpl == 0 {
+						let since = *cpl0_stuck_since.get_or_insert_with(Instant::now);
+						if since.elapsed() >= MAX_CPL0_STUCK_TIME
+							|| (kvm_entry_misses >= MAX_KVM_ENTRY_MISSES
+								&& t0.elapsed() >= MAX_CPL0_STUCK_TIME)
+						{
+							eprintln!(
+								"[kvm] resize aborting: guest stuck at CPL=0 for {:.1} ms (entry_misses={kvm_entry_misses})",
+								t0.elapsed().as_secs_f64() * 1e3
+							);
+							break;
+						}
+					} else {
+						cpl0_stuck_since = None;
 					}
 				}
 				if !kvm_failed
@@ -3207,6 +3684,17 @@ impl Engine for KvmEngine {
 						}
 					}
 				}
+				if !self.m.board.display_resize.is_in_flight()
+					&& kvm_entry_misses >= MAX_KVM_ENTRY_MISSES
+					&& self.m.cpu.sys.cpl == 0
+					&& t0.elapsed() >= MAX_CPL0_STUCK_TIME
+				{
+					eprintln!(
+						"[kvm] resize aborting interpreter fallback: guest stuck at CPL=0 for {:.1} ms (entry_misses={kvm_entry_misses})",
+						t0.elapsed().as_secs_f64() * 1e3
+					);
+					break;
+				}
 				if executed >= MAX_RESIZE_INSNS {
 					break;
 				}
@@ -3222,12 +3710,29 @@ impl Engine for KvmEngine {
 				executed = executed.saturating_add(st.instructions.max(1));
 			}
 
+			// KVM DR0 execution never increments display_resize.in_flight_instrs, so force a
+			// wall-clock timeout abort here when a call wedges past the 2 s deadline (or hits
+			// MAX_RESIZE_INSNS). Clear DR0 so no spurious debug exit fires when the guest returns.
+			if !aborted_in_flight
+				&& self.m.board.display_resize.is_active()
+				&& self.m.board.display_resize.is_in_flight()
+			{
+				let _ = self.m.board.display_resize.mark_in_flight_timeout();
+				self.m.board.display_resize.poll(
+					&self.m.cpu,
+					&mut self.m.board.hw,
+					IN_FLIGHT_TIMEOUT_INSNS_COMPAT,
+				);
+				if !kvm_failed {
+					let _ = self.kvm.set_hw_exec_breakpoint(None);
+				}
+			}
+
 			let still_active = self.m.board.display_resize.is_active();
 			let in_flight = self.m.board.display_resize.is_in_flight();
 			if !in_flight {
 				self.m.board.display_resize.disarm_all(&mut self.m.board.hw);
 			}
-			self.m.board.win30_display_resize.disarm_all(&mut self.m.board.hw);
 			self.m.board.rust_replace.disable_and_disarm(&mut self.m.board.hw);
 			self.m.board.win32k.set_enabled(&mut self.m.board.hw, false);
 			let (cur_w, cur_h) = (self.m.board.hw.svga.xres, self.m.board.hw.svga.yres);
@@ -3261,6 +3766,31 @@ impl Engine for KvmEngine {
 					self.m.cpu.sys.cr3,
 				);
 			}
+			self.ensure_memory_slots();
+			let _ = self.sync_cpu_to_kvm();
+			self.cpu_dirty = false;
+		} else if self.m.board.win30_display_resize.is_active() {
+			const WIN30_SLICE_INSNS: u64 = 250_000;
+			const MAX_WIN30_RESIZE_INSNS: u64 = 60_000_000;
+			const MAX_WIN30_RESIZE_TIME: Duration = Duration::from_millis(5000);
+			let t0 = Instant::now();
+			let deadline = t0 + MAX_WIN30_RESIZE_TIME;
+			let mut executed = 0u64;
+			while self.m.board.win30_display_resize.is_active()
+				&& executed < MAX_WIN30_RESIZE_INSNS
+				&& Instant::now() < deadline
+			{
+				let st = self.m.run_instructions(WIN30_SLICE_INSNS);
+				executed = executed.saturating_add(st.instructions.max(1));
+			}
+			let still_active = self.m.board.win30_display_resize.is_active();
+			let (cur_w, cur_h) = (self.m.board.hw.vga.width, self.m.board.hw.vga.height);
+			eprintln!(
+				"[kvm] win30 display resize {width}x{height} -> {cur_w}x{cur_h} (interp={executed} insns, {:.1} ms, active={still_active})",
+				t0.elapsed().as_secs_f64() * 1e3
+			);
+			self.m.board.hw.vga.dirty = true;
+			self.m.board.hw.vga.full_dirty = true;
 			self.ensure_memory_slots();
 			let _ = self.sync_cpu_to_kvm();
 			self.cpu_dirty = false;
@@ -3309,6 +3839,9 @@ impl Engine for KvmEngine {
 	fn set_host_cursor_active(&mut self, active: bool) {
 		let turned_on = active && !self.host_cursor_active;
 		self.host_cursor_active = active;
+		if is_wince_guest(&self.m) {
+			return;
+		}
 		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
 		if turned_on {
 			self.needs_cursor_erase_nudge = true;
@@ -3424,9 +3957,10 @@ impl Engine for KvmEngine {
 		let mut m = Machine::restore(vds, cfg).map_err(|e| format!("vds load: {e:?}"))?;
 		let _ = m.board.hle64.detach_all(&mut m.board.hw);
 		m.board.display_resize.disarm_all(&mut m.board.hw);
-		m.board.win30_display_resize.disarm_all(&mut m.board.hw);
 		m.board.rust_replace.disable_and_disarm(&mut m.board.hw);
 		m.board.win32k.set_enabled(&mut m.board.hw, false);
+		self.bios_cb_traps = patch_bios_hle_traps(&mut m.board.hw.ram, true);
+		self.fatal_exit = None;
 		self.m = m;
 		let (p, l, h, hp) = Self::map_machine_ram(
 			&mut self.kvm,
@@ -3445,8 +3979,9 @@ impl Engine for KvmEngine {
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
-		self.needs_cursor_erase_nudge = self.host_cursor_active;
-		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+		let skip_wince = is_wince_guest(&self.m);
+		self.needs_cursor_erase_nudge = self.host_cursor_active && !skip_wince;
+		if self.host_cursor_active && !skip_wince && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
 			let (sw, sh) = self.screen_dimensions();
 			if sw > 0 && sh > 0 {
 				self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
@@ -3491,9 +4026,10 @@ impl Engine for KvmEngine {
 		self.m.reboot_preserving_disks()?;
 		let _ = self.m.board.hle64.detach_all(&mut self.m.board.hw);
 		self.m.board.display_resize.disarm_all(&mut self.m.board.hw);
-		self.m.board.win30_display_resize.disarm_all(&mut self.m.board.hw);
 		self.m.board.rust_replace.disable_and_disarm(&mut self.m.board.hw);
 		self.m.board.win32k.set_enabled(&mut self.m.board.hw, false);
+		self.bios_cb_traps = patch_bios_hle_traps(&mut self.m.board.hw.ram, true);
+		self.fatal_exit = None;
 		let (p, l, h, hp) = Self::map_machine_ram(
 			&mut self.kvm,
 			&mut self.m,
@@ -3511,8 +4047,9 @@ impl Engine for KvmEngine {
 		self.vram_dirty_bitmap = vram_dirty_bitmap;
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
-		self.needs_cursor_erase_nudge = self.host_cursor_active;
-		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+		let skip_wince = is_wince_guest(&self.m);
+		self.needs_cursor_erase_nudge = self.host_cursor_active && !skip_wince;
+		if self.host_cursor_active && !skip_wince && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
 			let (sw, sh) = self.screen_dimensions();
 			if sw > 0 && sh > 0 {
 				self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
@@ -3555,7 +4092,13 @@ impl Engine for KvmEngine {
 
 	fn extra_stats(&mut self) -> String {
 		let vram_mb = self.mapped_vram.map(|(_, l, _)| l / (1024 * 1024)).unwrap_or(0);
-		let perf_src = if self.perf.has_hw_cycles() { "hw" } else { "rdtsc" };
+		let perf_src = if self.perf.has_hw_insns() {
+			"hw"
+		} else if self.perf.has_hw_cycles() {
+			"hw-cycles-no-insns"
+		} else {
+			"rdtsc-no-hw-insns"
+		};
 		let mut top_io = String::new();
 		let all_ports = self.snapshot_io_port_counts();
 		if !all_ports.is_empty() {
@@ -3707,11 +4250,12 @@ mod tests {
 			mode: 6, // alias for mode 2
 			access: 0, // invalid rw_mode should leave dst[12] intact
 			latched: None,
+			latched_status: None,
 			read_high: false,
 			write_high: false,
 		};
 		apply_pit_channel_to_kvm(&mut dst, &ch);
-		assert_eq!(u32::from_le_bytes([dst[0], dst[1], dst[2], dst[3]]), 0x10000);
+		assert_eq!(u32::from_le_bytes([dst[0], dst[1], dst[2], dst[3]]), 0x4000);
 		assert_eq!(u16::from_le_bytes([dst[4], dst[5]]), 0x1234);
 		assert_eq!(dst[6], 2);
 		assert_eq!(dst[7], 1);
@@ -3730,10 +4274,11 @@ mod tests {
 
 		let ch_zero = vibe_dev::memory::PitChannel {
 			reload: 0,
-			count: 100,
+			count: 0,
 			mode: 7, // alias for mode 3
 			access: 3,
 			latched: Some(0x55AA),
+			latched_status: None,
 			read_high: false,
 			write_high: false,
 		};
@@ -3801,7 +4346,7 @@ mod tests {
 	}
 
 	#[test]
-	fn patch_bios_hle_traps_rewrites_non_paged_stubs_only() {
+	fn patch_bios_hle_traps_rewrites_known_stubs_when_enabled() {
 		let mut ram = vec![0u8; BIOS_ROM_END];
 		// Callback table slot for CB_DEFAULT_IRET (0x3F) at F000:11F8.
 		let default_iret = BIOS_ROM_START + 0x11F8;
@@ -3813,21 +4358,85 @@ mod tests {
 		let noise = BIOS_ROM_START + 0x2003;
 		ram[noise..noise + 3].copy_from_slice(&[0xFE, 0x38, 0x99]);
 
-		// Paged protected-mode guests (CR0.PG=1) must not be patched.
-		let paged_cr0: u64 = 0x8000_0011;
-		let pmode_traps = patch_bios_hle_traps(&mut ram, (paged_cr0 & 0x8000_0000) == 0);
-		assert!(pmode_traps.is_empty());
+		// Disabled call leaves BIOS ROM untouched.
+		let disabled_traps = patch_bios_hle_traps(&mut ram, false);
+		assert!(disabled_traps.is_empty());
 		assert_eq!(&ram[default_iret..default_iret + 3], &[0xFE, 0x38, 0x3F]);
 
-		// Non-paged guests (CR0=0 real mode, CR0=0x11 Win3.1 16-bit pmode) rewrite known
-		// BIOS traps to `90 E6 F9` (`nop; out 0xF9, al`).
-		let win31_cr0: u64 = 0x11;
-		let traps = patch_bios_hle_traps(&mut ram, (win31_cr0 & 0x8000_0000) == 0);
+		// Enabled call rewrites known BIOS traps to `90 E6 F9` (`nop; out 0xF9, al`) for both
+		// non-paged and paged guests (Win95/Win98 V86 BIOS stubs and WinCE).
+		let traps = patch_bios_hle_traps(&mut ram, true);
 		assert_eq!(traps.len(), 2);
 		assert_eq!(traps.get(&(default_iret as u64)), Some(&0x3F));
 		assert_eq!(traps.get(&(int74 as u64)), Some(&0x34));
 		assert_eq!(&ram[default_iret..default_iret + 4], &[0x90, 0xE6, KVM_HLE_CB_PORT as u8, 0xCF]);
 		assert_eq!(&ram[int74..int74 + 3], &[0x90, 0xE6, KVM_HLE_CB_PORT as u8]);
 		assert_eq!(&ram[noise..noise + 3], &[0xFE, 0x38, 0x99]);
+	}
+
+	#[test]
+	fn sanitize_kvm_sregs_fixes_real_mode_tr_cs_and_v86_segments() {
+		// Real mode with zero/unusable TR and conforming CS (Win3.0 cs_acc=0x009f).
+		let mut rm = abi::KvmSregs::default();
+		rm.cr0 = 0;
+		rm.tr.unusable = 1;
+		rm.tr.present = 0;
+		rm.tr.type_ = 0;
+		rm.tr.limit = 0;
+		rm.cs.type_ = 0x0F;
+		rm.cs.present = 1;
+		sanitize_kvm_sregs(&mut rm, 0x246);
+		assert_eq!(rm.tr.type_, 11);
+		assert_eq!(rm.tr.present, 1);
+		assert_eq!(rm.tr.s, 0);
+		assert_eq!(rm.tr.unusable, 0);
+		assert_eq!(rm.tr.limit, 0x67);
+		assert_eq!(rm.cs.type_, 0x0B);
+
+		// Virtual-8086 mode (Win98 eflags=0x23246, cs.type_=11).
+		let mut v86 = abi::KvmSregs::default();
+		v86.cr0 = 0x8000_0011;
+		v86.cs.type_ = 11;
+		v86.cs.dpl = 0;
+		v86.cs.db = 1;
+		v86.cs.g = 1;
+		v86.cs.limit = 0xFFFF_FFFF;
+		v86.ds.type_ = 2;
+		sanitize_kvm_sregs(&mut v86, 0x23246);
+		for seg in [v86.es, v86.cs, v86.ss, v86.ds, v86.fs, v86.gs] {
+			assert_eq!(seg.type_, 3);
+			assert_eq!(seg.s, 1);
+			assert_eq!(seg.dpl, 3);
+			assert_eq!(seg.present, 1);
+			assert_eq!(seg.db, 0);
+			assert_eq!(seg.g, 0);
+			assert_eq!(seg.limit, 0xFFFF);
+			assert_eq!(seg.unusable, 0);
+		}
+
+		// Regular protected mode (VM=0) must remain untouched.
+		let mut pm = abi::KvmSregs::default();
+		pm.cr0 = 0x8000_0011;
+		pm.cs.type_ = 11;
+		pm.cs.dpl = 0;
+		pm.cs.db = 1;
+		pm.cs.g = 1;
+		pm.cs.limit = 0xFFFF_FFFF;
+		sanitize_kvm_sregs(&mut pm, 0x202);
+		assert_eq!(pm.cs.type_, 11);
+		assert_eq!(pm.cs.dpl, 0);
+		assert_eq!(pm.cs.db, 1);
+		assert_eq!(pm.cs.limit, 0xFFFF_FFFF);
+	}
+
+	#[test]
+	fn collect_dirty_vram_row_spans_preserves_sparse_gaps() {
+		// 1024x768 32bpp -> stride = 4096 bytes (1 page per row).
+		let mut bitmap = vec![0u8; 96]; // 768 pages
+		// Page 0 (row 0), page 1 (row 1), and page 767 (row 767).
+		bitmap[0] = 0b0000_0011;
+		bitmap[95] = 0b1000_0000;
+		let spans = collect_dirty_vram_row_spans(&bitmap, 768, 4096, 0);
+		assert_eq!(spans, vec![(0, 2), (767, 768)]);
 	}
 }

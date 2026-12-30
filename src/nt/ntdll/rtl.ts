@@ -3083,7 +3083,7 @@ export class NtdllRtlRuntime {
 }
 
 // ============================================================================
-// 6. One-line HLE dispatcher: tryDispatchRtl(fnName, args, ctx)
+// 6. One-line HRT dispatcher: tryDispatchRtl(fnName, args, ctx)
 // ============================================================================
 
 export interface NtdllRtlDispatchContext {

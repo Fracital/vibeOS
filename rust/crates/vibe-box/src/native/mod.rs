@@ -301,6 +301,7 @@ impl Surface {
 	}
 
 	/// Writes the pixels (resize first with `resize`); the apps showing it repaint.
+	#[allow(dead_code)]
 	pub fn write(&self, f: impl FnOnce(&mut [u8], u32, u32)) {
 		{
 			let mut b = self.0.buf.lock().unwrap();
@@ -312,6 +313,7 @@ impl Surface {
 	}
 
 	/// Writes pixels into the surface and notifies watchers only when `f` returns true.
+	#[allow(dead_code)]
 	pub fn write_if_changed(&self, f: impl FnOnce(&mut [u8], u32, u32) -> bool) -> bool {
 		let changed = {
 			let mut b = self.0.buf.lock().unwrap();
@@ -328,6 +330,38 @@ impl Surface {
 		changed
 	}
 
+	/// Atomically resizes the backing buffer (without emitting a transient zeroed `seq` bump)
+	/// and writes pixels via `f`. Notifies watchers only when resized or when `f` returns true.
+	pub fn resize_and_write_if_changed(
+		&self,
+		w: u32,
+		h: u32,
+		f: impl FnOnce(&mut [u8], u32, u32, bool) -> bool,
+	) -> bool {
+		let changed = {
+			let mut b = self.0.buf.lock().unwrap();
+			let resized = b.w != w || b.h != h;
+			if resized {
+				b.w = w;
+				b.h = h;
+				let need = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+				b.rgba.clear();
+				b.rgba.resize(need, 0);
+			}
+			let wrote = f(&mut b.rgba, w, h, resized);
+			let changed = resized || wrote;
+			if changed {
+				b.seq += 1;
+			}
+			changed
+		};
+		if changed {
+			self.notify();
+		}
+		changed
+	}
+
+	#[allow(dead_code)]
 	pub fn resize(&self, w: u32, h: u32) {
 		let mut b = self.0.buf.lock().unwrap();
 		if b.w != w || b.h != h {
@@ -341,8 +375,7 @@ impl Surface {
 	/// Copies `src` (w x h, `stride` bytes per row, BGRA when `bgra`) in, resizing as needed.
 	#[allow(dead_code)]
 	pub fn put(&self, src: &[u8], w: u32, h: u32, stride: usize, bgra: bool) {
-		self.resize(w, h);
-		self.write(|dst, w, h| {
+		self.resize_and_write_if_changed(w, h, |dst, w, h, _| {
 			for y in 0..h as usize {
 				let s = &src[y * stride..y * stride + w as usize * 4];
 				let d = &mut dst[y * w as usize * 4..(y + 1) * w as usize * 4];
@@ -357,6 +390,7 @@ impl Surface {
 					d.copy_from_slice(s);
 				}
 			}
+			true
 		});
 	}
 

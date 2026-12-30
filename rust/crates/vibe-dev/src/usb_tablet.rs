@@ -646,6 +646,7 @@ impl UsbTablet {
 		if !changed {
 			return;
 		}
+		let was_pending = self.report_pending;
 		if !self.report_pending {
 			self.abs_x = nx;
 			self.abs_y = ny;
@@ -660,17 +661,49 @@ impl UsbTablet {
 			tail.1 = ny;
 		} else {
 			if self.report_queue.len() >= 32 {
-				self.report_queue.pop_front();
+				// Preserve button-down edges when the queue is full: evict oldest pure motion,
+				// then wheel-only, then non-button-down before falling back to pop_front.
+				let mut prev = self.buttons;
+				let mut motion_idx = None;
+				let mut wheel_idx = None;
+				let mut non_down_idx = None;
+				for (i, &(_, _, b, w)) in self.report_queue.iter().enumerate() {
+					if b == prev {
+						if w == 0 && motion_idx.is_none() {
+							motion_idx = Some(i);
+							break;
+						}
+						if wheel_idx.is_none() {
+							wheel_idx = Some(i);
+						}
+					} else if b & !prev == 0 && non_down_idx.is_none() {
+						non_down_idx = Some(i);
+					}
+					prev = b;
+				}
+				if let Some(i) = motion_idx.or(wheel_idx) {
+					self.report_queue.remove(i);
+				} else if btn == prev {
+					// Do not evict a button edge for an incoming wheel-only report.
+					return;
+				} else if let Some(i) = non_down_idx {
+					self.report_queue.remove(i);
+				} else {
+					self.report_queue.pop_front();
+				}
 			}
 			self.report_queue.push_back((nx, ny, btn, wh));
 		}
 		if self.is_running() && self.fr_base_add != 0 && self.port_sc1 & PORT_SUSP == 0 {
 			// Windows usbuhci.sys schedules the 10 ms interrupt IN endpoint every 8 frames;
-			// walk up to 8 frames so the report lands in the active TD immediately.
-			for _ in 0..8 {
-				self.process_frame(ctx);
-				if !self.report_pending {
-					break;
+			// walk up to 8 frames only on an idle->pending transition so moves while a report
+			// is still pending do not synchronously walk 8 frame lists each.
+			if !was_pending {
+				for _ in 0..8 {
+					self.process_frame(ctx);
+					if !self.report_pending {
+						break;
+					}
 				}
 			}
 		} else if self.is_configured() {
@@ -1499,6 +1532,36 @@ mod tests {
 		assert_eq!(u16::from_le_bytes([ram[buf + 3], ram[buf + 4]]), expected_y);
 		assert_eq!(ram[buf + 5] as i8, -2);
 		assert_eq!(tab.wheel, 0);
+	}
+
+	#[test]
+	fn tablet_skips_frame_walk_when_pending_and_preserves_button_edges_at_cap() {
+		let mut tab = UsbTablet::default();
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+		// Wire an empty frame list so report_pending stays true.
+		let fl = 0x1000usize;
+		for i in 0..1024 {
+			ram[fl + i * 4..fl + i * 4 + 4].copy_from_slice(&1u32.to_le_bytes());
+		}
+		tab.usb_cmd = CMD_RS;
+		tab.fr_base_add = fl as u32;
+		tab.fr_num = 0;
+		tab.port_sc1 = PORT_CCS | PORT_PE | PORT_LINE_DPLUS | PORT_ALWAYS_ONE;
+		tab.configuration = 1;
+		tab.report_pending = true;
+
+		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+		// Push button down, button up, then 40 wheel-only reports.
+		tab.set_absolute_position(&mut ctx, 100.0, 100.0, 1024.0, 768.0, 1, 0.0);
+		tab.set_absolute_position(&mut ctx, 100.0, 100.0, 1024.0, 768.0, 0, 0.0);
+		for i in 0..40 {
+			tab.set_absolute_position(&mut ctx, 100.0 + i as f64, 100.0, 1024.0, 768.0, 0, -1.0);
+		}
+		assert_eq!(tab.fr_num, 0, "must not synchronously walk UHCI frames while report_pending stays set");
+		assert_eq!(tab.report_queue.len(), 32);
+		assert_eq!(tab.report_queue[0].2, 1, "button-down edge must be preserved");
+		assert_eq!(tab.report_queue[1].2, 0, "button-up edge must be preserved");
 	}
 
 	#[test]

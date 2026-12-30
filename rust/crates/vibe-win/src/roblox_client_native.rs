@@ -9,7 +9,7 @@
 //!    in [`crate::pe_native_loader::NativeModuleLinker`] with live native symbol
 //!    addresses so PE32+ guests (`RobloxPlayerBeta.exe`) resolve them via
 //!    `LdrLoadDll` / `LdrGetProcedureAddress`.
-//! 3. Registering x64 HLE thunks in [`crate::runtime::hle::HleDispatcher`].
+//! 3. Registering x64 HRT thunks in [`crate::runtime::hle::HleDispatcher`].
 
 #[cfg(any(target_os = "linux", test))]
 use std::ffi::{CStr, CString};
@@ -783,7 +783,7 @@ impl ClientDecompNativeLib {
         base
     }
 
-    /// Registers all 59 native symbols as x64 HLE thunks in `HleDispatcher`.
+    /// Registers all 59 native symbols as x64 HRT thunks in `HleDispatcher`.
     pub fn register_with_hle_dispatcher(&self, dispatcher: &mut HleDispatcher) -> Vec<u64> {
         let mut addrs = Vec::with_capacity(self.symbols.len());
         for &(name, _native_addr) in self.symbols.iter() {

@@ -1,4 +1,4 @@
-// kernel32 exports without another handler in the Win32 HLE: file times, temp
+// kernel32 exports without another handler in the Win32 HRT: file times, temp
 // and short names, environment expansion, disk and volume queries, process and
 // memory calls on the current process, heap and lock helpers, NLS and calendar
 // queries, profile sections, job objects, thread pools and the console extras.
@@ -1085,7 +1085,7 @@ def(K32, ['BuildCommDCBA', 'BuildCommDCBW'], 2, (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// national language support (the HLE runs as en-US, LCID 0x0409)
+// national language support (the HRT runs as en-US, LCID 0x0409)
 
 const LOCALES: ReadonlyArray<[number, string, string]> = [
 	[0x0409, 'en-US', 'English (United States)'],

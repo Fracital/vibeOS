@@ -1,5 +1,5 @@
-// win32k.sys HLE for Windows NT guests: the cursor and GDI entry points of the guest's own
-// win32k.sys run as host code through the guest kernel HLE trap (guestKernelHle.ts), so the
+// win32k.sys HRT for Windows NT guests: the cursor and GDI entry points of the guest's own
+// win32k.sys run as host code through the guest kernel HRT trap (guestKernelHle.ts), so the
 // guest stops executing them as x86.
 //
 // Cursor: a display driver without a hardware pointer (framebuf.dll on the Bochs VBE adapter
@@ -319,7 +319,7 @@ export class Win32kHle {
 			const base = listed?.() ?? null;
 			if (base === null) return null;
 			this.listedBase = base;
-			this.log?.(`win32k HLE: PsLoadedModuleList has win32k.sys at 0x${base.toString(16)}`);
+			this.log?.(`win32k HRT: PsLoadedModuleList has win32k.sys at 0x${base.toString(16)}`);
 		}
 		if (space.readU16(this.listedBase) !== 0x5a4d) return null;
 		const mod = loadModuleAt(space, this.listedBase, 'win32k.sys');
@@ -352,7 +352,7 @@ export class Win32kHle {
 			const m = this.locate(space, listed);
 			if (m === null) return false;
 			this.mod = m;
-			this.log?.(`win32k HLE: win32k.sys at 0x${m.base.toString(16)}`);
+			this.log?.(`win32k HRT: win32k.sys at 0x${m.base.toString(16)}`);
 		}
 		if (!this.mapsWin32k(space)) return false;
 		this.polls++;
@@ -366,7 +366,7 @@ export class Win32kHle {
 				s.target.scan === undefined
 					? this.installExport(space, s.target)
 					: this.installScanned(space, s.target, s.target.scan);
-			if (s.trap !== null) this.log?.(`win32k HLE: trapped ${s.trap.spec.name} at 0x${s.trap.va.toString(16)}`);
+			if (s.trap !== null) this.log?.(`win32k HRT: trapped ${s.trap.spec.name} at 0x${s.trap.va.toString(16)}`);
 		}
 		return true;
 	}
@@ -1270,7 +1270,7 @@ export class Win32kHle {
 			s.diffChecks++;
 			if (bad >= 0) {
 				s.diffMismatches++;
-				this.log?.(`win32k HLE diff: ${p.target.name} differs at byte ${bad} (${p.plan.note}); trap disabled`);
+				this.log?.(`win32k HRT diff: ${p.target.name} differs at byte ${bad} (${p.plan.note}); trap disabled`);
 				this.setTrapEnabled(p.target.name, false);
 			}
 		}

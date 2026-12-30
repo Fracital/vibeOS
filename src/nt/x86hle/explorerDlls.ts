@@ -1,4 +1,4 @@
-// Explorer.exe Win32 DLL & ordinal HLE pack.
+// Explorer.exe Win32 DLL & ordinal HRT pack.
 // Covers shlwapi.dll (including StopWatch* #241..#254 and shell ordinals),
 // browseui.dll, shdocvw.dll, shell32.dll ordinals, uxtheme.dll ordinals,
 // themeui.dll, dwmapi.dll ordinals, explorerframe.dll, slc.dll, shcore.dll,

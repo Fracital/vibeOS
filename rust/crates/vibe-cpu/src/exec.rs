@@ -3421,7 +3421,7 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 		};
 		if bus.read(pa, &mut buf16[..15]) {
 			let lo = u64::from_le_bytes(buf16[..8].try_into().unwrap());
-			// the HLE callback trap FE 38 id (FE /7 is otherwise undefined)
+			// the HRT callback trap FE 38 id (FE /7 is otherwise undefined)
 			if (lo as u16) == 0x38FE {
 				return step_hle(cpu, bus, ip, mask_ip, buf16[2]);
 			}

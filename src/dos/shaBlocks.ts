@@ -1,5 +1,5 @@
 // Synchronous SHA-1 and SHA-256 compression over whole 64-byte blocks with caller-held chaining
-// state, the shape of SymCrypt's Sha1AppendBlocks / Sha256AppendBlocks. Guest HLE handlers run
+// state, the shape of SymCrypt's Sha1AppendBlocks / Sha256AppendBlocks. Guest HRT handlers run
 // inside one CPU instruction, so WebCrypto (async, one-shot) cannot stand in for them.
 
 const K256 = new Uint32Array([

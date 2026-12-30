@@ -24,9 +24,12 @@ import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWor
 import { VibeWasmJitHost, type JitCoreExports } from './vibeWasmJitHost';
 
 type WorkerRequest =
-	| Exclude<RustWorkerRequest, { type: 'ack' | 'restore' }>
-	| { type: 'restore'; vds: ArrayBuffer; initialResize?: { width: number; height: number } }
-	| { type: 'ack'; seq?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
+	| Exclude<RustWorkerRequest, { type: 'ack' | 'restore' | 'init' | 'invalidate' | 'pause' }>
+	| (Extract<RustWorkerRequest, { type: 'init' }> & { epoch?: number })
+	| { type: 'restore'; vds: ArrayBuffer; epoch?: number; initialResize?: { width: number; height: number } }
+	| { type: 'invalidate'; epoch?: number }
+	| { type: 'pause'; epoch?: number }
+	| { type: 'ack'; seq?: number; epoch?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
@@ -44,7 +47,7 @@ type WorkerRequest =
 
 type WorkerEvent =
 	| RustWorkerEvent
-	| { type: 'frame'; seq: number; width: number; height: number; isGraphical: boolean; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
+	| { type: 'frame'; seq: number; epoch: number; width: number; height: number; isGraphical: boolean; count: number; rects: ArrayBuffer; pixels: ArrayBuffer }
 	| { type: 'screenSize'; width: number; height: number; isGraphical: boolean }
 	| { type: 'splashRelease'; reason: VibeDosSplashReleaseReason }
 	| { type: 'profilerData'; profileJson: string | null; debuggerJson: string | null; paused: boolean };
@@ -180,8 +183,9 @@ const WINDOWS_SCAN_BACKOFF_MS = 15_000;
 const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
 const FRAME_ACK_WATCHDOG_MS = 2000;
 const STATS_MS = 500;
-// cursor shape: polled at >= 120Hz (<= 4ms)
+// cursor shape: polled at >= 120Hz (<= 4ms) while active, backed off when CPU is halted
 const CURSOR_POLL_MS = 4;
+const CURSOR_POLL_HALTED_MS = 50;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
 const MT_MAXIMUM_PAGES = 65536;
@@ -205,6 +209,7 @@ let looping = false;
 let restoring = false;
 let inflight = false;
 let inflightSinceMs = 0;
+let frameEpoch = 0;
 let failed = false;
 let recycledRectsBuf: ArrayBuffer | null = null;
 let recycledPixelsBuf: ArrayBuffer | null = null;
@@ -571,16 +576,14 @@ function runResizeBurstIfActive(wallCapMs = RESIZE_BURST_WALL_CAP_MS): boolean {
 	if (!isDisplayResizeActive()) {
 		resetResizeFrameHold();
 		x.vibe_display_invalidate(h);
-		inflight = false;
-		present(doneAt);
+		if (!inflight) present(doneAt);
 		emitScreenSize();
 		return false;
 	}
 	const holdState = pollResizeFrameHold(doneAt);
 	if (holdState === 'release') {
 		x.vibe_display_invalidate(h);
-		inflight = false;
-		present(doneAt);
+		if (!inflight) present(doneAt);
 		emitScreenSize();
 	}
 	return true;
@@ -605,8 +608,7 @@ function flushPendingDisplayResize(isInitial = false): void {
 		resizeHoldReleased = false;
 		runResizeBurstIfActive(isInitial ? INITIAL_RESIZE_BURST_WALL_CAP_MS : RESIZE_BURST_WALL_CAP_MS);
 	} else {
-		inflight = false;
-		present(performance.now());
+		if (!inflight) present(performance.now());
 		emitScreenSize();
 	}
 	wakeOnInput();
@@ -670,7 +672,15 @@ function cursorIconSetForEra(era: string | null): string | null {
 // Win16/9x and NT4/2k cursor decoding + RAM blanking + Pointer Lock restore are owned solely by
 // JS RustGuestPointer so Rust and JS never double-blank guest RAM or decode already-blanked masks.
 function usesJsCursorBlanking(): boolean {
-	return cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4';
+	return cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4' || cursorEraSet === 'win2k';
+}
+
+// Disable Rust's synchronous full-RAM cursor suppressor for JS-blanked eras as well as DOS,
+// WinCE, and ReactOS guests where it triggers costly scans without a matching cursor layout.
+function shouldDisableRustCursorSuppression(): boolean {
+	if (usesJsCursorBlanking()) return true;
+	if (cursorEraSet === null || cursorEraSet === 'wince' || cursorEraSet === 'reactos') return true;
+	return Boolean(guestName && /win(?:dows\s*)?ce|reactos/i.test(guestName));
 }
 
 function shouldSkipLegacyWindowScan(): boolean {
@@ -696,6 +706,12 @@ function maybeNudgeEraseBakedCursor(): void {
 	const sh = x.vibe_get_screen_height(h);
 	if (sw <= 0 || sh <= 0) return;
 	const tr = x.vibe_mouse_transport?.(h) ?? 0;
+	// WinCE guests use Ps2Aux (5) with a slow 0x60 drain; a synthetic boot-time move_abs
+	// emits homing + corner IntelliMouse packets that flood IRQ12 and starve keyboard input.
+	if (tr === 5 && guestName && /win(?:dows\s*)?ce/i.test(guestName)) {
+		needsCursorEraseNudge = false;
+		return;
+	}
 	const cx = Math.floor(sw / 2);
 	const cy = Math.floor(sh / 2);
 	const nx = cx > 0 ? cx - 1 : Math.min(sw - 1, cx + 1);
@@ -786,6 +802,8 @@ function pollCursor(now: number, force = false): void {
 		const isBusy = report.name === 'wait' || report.name === 'appstarting';
 		if (isBusy) {
 			if (++busyCursorStreak < BUSY_CURSOR_DEBOUNCE && lastValidCursorName !== report.name) {
+				// Let the next poll re-emit the same shape so busyCursorStreak can reach the threshold.
+				pointer.invalidateLastShapeKey();
 				return;
 			}
 		} else {
@@ -1040,6 +1058,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	const ptr = x!.vibe_alloc(len) >>> 0;
 	if (!ptr) throw new Error(`restore: out of memory allocating ${len} bytes`);
 	memU8().set(raw, ptr);
+	x!.vibe_set_rust_cursor_suppression?.(h, shouldDisableRustCursorSuppression() ? 0 : 1);
 	const rc = x!.vibe_restore_snapshot(h, ptr, len);
 	x!.vibe_free(ptr, len);
 	reportFetches();
@@ -1110,14 +1129,24 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 		// never flashes/stretches before the initial display resize runs.
 		pendingDisplayResize = { width: initialResize!.width, height: initialResize!.height };
 		flushPendingDisplayResize(true);
+	} else {
+		present(now);
 	}
-	present(now);
 	pollMicDemand();
 	initWispNet();
 	post({ type: 'restored', ms: performance.now() - t0 });
 	if (hasInitialResize && !initialResizeDiffers) {
-		pendingDisplayResize = { width: initialResize!.width, height: initialResize!.height };
-		flushPendingDisplayResize(true);
+		// Inform EDID/VBE of the matching target size without invalidating or re-presenting
+		// the already-presented restored frame.
+		x!.vibe_request_display_resize(h, initialResize!.width, initialResize!.height);
+		if (isDisplayResizeActive()) {
+			resetResizeFrameHold();
+			lastRequestedResizeW = initialResize!.width;
+			lastRequestedResizeH = initialResize!.height;
+			resizeHoldSinceMs = performance.now();
+			resizeHoldReleased = false;
+			runResizeBurstIfActive(INITIAL_RESIZE_BURST_WALL_CAP_MS);
+		}
 	}
 }
 
@@ -1174,7 +1203,6 @@ function setSplashHold(kind: WindowsBootSplashKind | null): void {
 	if (wasHeld && kind === null && x && h) {
 		flushPendingDisplayResize();
 		x.vibe_display_invalidate(h);
-		inflight = false;
 	}
 }
 
@@ -1330,7 +1358,7 @@ function present(now: number): void {
 	if (profilerEnabled && ex.vibe_profiler_record_present_ms) {
 		ex.vibe_profiler_record_present_ms(h, convertMs);
 	}
-	post({ type: 'frame', seq, width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
+	post({ type: 'frame', seq, epoch: frameEpoch, width, height, isGraphical, count: n, rects: rectsBuf, pixels: pixelsBuf }, [rectsBuf, pixelsBuf]);
 	if (holdState === 'release') emitScreenSize();
 	if (released !== null) {
 		pollCursor(now, true);
@@ -1548,7 +1576,8 @@ function slice(): void {
 				tickChannel.port2.postMessage(0);
 				return;
 			}
-			if (splashHoldKind === null) {
+			const halted = x.vibe_is_halted(h) !== 0;
+			if (splashHoldKind === null && (!halted || t1 - lastCursorPoll >= CURSOR_POLL_HALTED_MS)) {
 				pollCursor(t1);
 			}
 			stats(t1);
@@ -1556,7 +1585,7 @@ function slice(): void {
 			pollMicDemand(t1);
 			pollHostLaunches(t1);
 			pumpNet();
-			schedule(x.vibe_is_halted(h) !== 0);
+			schedule(halted);
 			return;
 		}
 		const sliceMs = t0 < inputBurstUntilMs ? INPUT_BURST_SLICE_MS : inflight ? SLICE_INFLIGHT_MS : SLICE_MS;
@@ -1570,18 +1599,21 @@ function slice(): void {
 			inflight = false;
 		}
 		if (!inflight) present(t1);
+		const halted = x.vibe_is_halted(h) !== 0;
 		if (splashHoldKind === null) {
 			if (!isDisplayResizeActive()) {
 				pollWindows(t1);
 			}
-			pollCursor(t1);
+			if (!halted || t1 - lastCursorPoll >= CURSOR_POLL_HALTED_MS) {
+				pollCursor(t1);
+			}
 		}
 		stats(t1);
 		pollAudio(t0, t1);
 		pollMicDemand(t1);
 		pollHostLaunches(t1);
 		pumpNet();
-		schedule(x.vibe_is_halted(h) !== 0);
+		schedule(halted);
 	} catch (err) {
 		looping = false;
 		fail(err);
@@ -1633,6 +1665,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			restoring = true;
 			inflight = false;
 			inflightSinceMs = 0;
+			frameEpoch = Math.max(frameEpoch + 1, typeof msg.epoch === 'number' ? msg.epoch : 0);
 			resetResizeFrameHold();
 			if (haltedTimer !== null) {
 				clearTimeout(haltedTimer);
@@ -1716,7 +1749,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			cursorEraSet = msg.set ?? null;
 			if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorIconSetForEra(cursorEraSet);
 			if (x && h && !restoring) {
-				x.vibe_set_rust_cursor_suppression?.(h, usesJsCursorBlanking() ? 0 : 1);
+				x.vibe_set_rust_cursor_suppression?.(h, shouldDisableRustCursorSuppression() ? 0 : 1);
 				syncWin16DisplayCursor();
 			}
 			break;
@@ -1785,6 +1818,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			break;
 		case 'invalidate':
 			if (x && h && !restoring) x.vibe_display_invalidate(h);
+			frameEpoch = Math.max(frameEpoch + 1, typeof msg.epoch === 'number' ? msg.epoch : 0);
 			inflight = false;
 			break;
 		case 'splashHold':
@@ -1899,6 +1933,9 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 		if (msg.pixels && (!recycledPixelsBuf || msg.pixels.byteLength >= recycledPixelsBuf.byteLength)) {
 			recycledPixelsBuf = msg.pixels;
 		}
+		if (msg.epoch !== frameEpoch) {
+			return;
+		}
 		if (h !== 0 && header !== 0 && typeof msg.seq === 'number') {
 			const dv = memView();
 			dv.setUint32(header + OFF_CONSUMED, msg.seq >>> 0, true);
@@ -1916,6 +1953,9 @@ self.onmessage = (ev: MessageEvent<WorkerRequest>): void => {
 			}
 		}
 		return;
+	}
+	if (msg.type === 'init' || msg.type === 'restore' || msg.type === 'invalidate' || msg.type === 'pause') {
+		frameEpoch = Math.max(frameEpoch + 1, typeof msg.epoch === 'number' ? msg.epoch : 0);
 	}
 	if (msg.type === 'pause') {
 		running = false;

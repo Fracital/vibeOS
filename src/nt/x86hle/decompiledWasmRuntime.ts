@@ -1,7 +1,7 @@
 // Browser-safe runtime and multi-module linker for decompiled Windows PE/DLL WASM modules
 // produced by rust/crates/vibe-exe2c (PE64 `*64` ABI, PE32 32-bit ABI, and Win16 NE ABI).
 // Executes real compiled .wasm binaries directly through WebAssembly.instantiate without
-// an x86/x64 CPU emulator and records exact fallback VAs and HLE calls without faking returns.
+// an x86/x64 CPU emulator and records exact fallback VAs and HRT calls without faking returns.
 
 export type DecompiledModuleAbi = 'pe64' | 'pe32' | 'ne16' | 'unknown';
 
@@ -163,7 +163,7 @@ export interface DecompiledWasmRuntimeOptions {
 	initialMemoryPages?: number;
 	/** Optional maximum pages for the shared WebAssembly.Memory. */
 	maxMemoryPages?: number;
-	/** Optional host HLE thunk callback. Return true when handled. */
+	/** Optional host HRT thunk callback. Return true when handled. */
 	onHleCall?: HleCallHandler;
 	/** Optional fallback observer called whenever an uncompiled VA is reached. */
 	onFallback?: FallbackHandler;

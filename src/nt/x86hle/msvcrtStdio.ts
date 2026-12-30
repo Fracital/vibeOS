@@ -1,5 +1,5 @@
 // Standalone msvcrt.dll C stdio, stdlib, string, ctype, and MinGW CRT runtime
-// backed by NtKernel VFS and GuestMemory for the x86-32 Win32 HLE runner.
+// backed by NtKernel VFS and GuestMemory for the x86-32 Win32 HRT runner.
 
 import type { NtKernel } from '../ntoskrnl';
 import type { GuestMemory } from './memory';

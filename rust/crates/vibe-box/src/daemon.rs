@@ -205,6 +205,7 @@ struct VmWorker {
 	width: u32,
 	height: u32,
 	frame_serial: u64,
+	render_buf: Vec<u32>,
 	last_frame: Vec<u32>,
 	last_shot_frame: Vec<u32>,
 	last_shot_dims: (u32, u32),
@@ -962,8 +963,9 @@ fn vm_thread_main(
 		}
 	};
 
-	let mut frame = Vec::new();
-	let (w, h) = engine.render(&mut frame);
+	let mut render_buf = Vec::new();
+	let (w, h) = engine.render(&mut render_buf);
+	let last_frame = render_buf.clone();
 
 	let mut worker = VmWorker {
 		vm_id: vm_id.clone(),
@@ -981,7 +983,8 @@ fn vm_thread_main(
 		width: w,
 		height: h,
 		frame_serial: 1,
-		last_frame: frame,
+		render_buf,
+		last_frame,
 		last_shot_frame: Vec::new(),
 		last_shot_dims: (0, 0),
 		bugcheck: None,
@@ -1150,8 +1153,7 @@ impl VmWorker {
 
 	fn reset_vm(&mut self) -> Result<Value, String> {
 		let mut eng = open_vm_engine(&self.opts)?;
-		let mut px = Vec::new();
-		let (w, h) = eng.render(&mut px);
+		let (w, h) = eng.render(&mut self.render_buf);
 		self.engine = Some(eng);
 		self.paused = false;
 		self.total_instructions = 0;
@@ -1160,19 +1162,18 @@ impl VmWorker {
 		self.width = w;
 		self.height = h;
 		self.frame_serial += 1;
-		self.last_frame = px;
+		self.last_frame.clone_from(&self.render_buf);
 		self.bugcheck = None;
 		Ok(self.status_json())
 	}
 
 	fn refresh_frame_and_check_bugcheck(&mut self) {
 		let Some(eng) = self.engine.as_mut() else { return };
-		let mut px = Vec::new();
-		let (w, h) = eng.render(&mut px);
-		if w != self.width || h != self.height || px != self.last_frame {
+		let (w, h) = eng.render(&mut self.render_buf);
+		if w != self.width || h != self.height || self.render_buf != self.last_frame {
 			self.width = w;
 			self.height = h;
-			self.last_frame = px;
+			self.last_frame.clone_from(&self.render_buf);
 			self.frame_serial += 1;
 		}
 		self.check_bugcheck_after_step();
@@ -1385,12 +1386,11 @@ impl VmWorker {
 		let roi = parse_roi(params.get("roi"))?;
 
 		let eng = self.engine.as_mut().unwrap();
-		let mut baseline = Vec::new();
-		let (bw, bh) = eng.render(&mut baseline);
+		let (bw, bh) = eng.render(&mut self.render_buf);
+		let baseline = self.render_buf.clone();
 
 		let t0 = Instant::now();
 		let deadline = t0 + Duration::from_millis(timeout_ms);
-		let mut cur = Vec::new();
 		let mut changed = false;
 		let mut last_diff = 0.0f64;
 		let mut stable_since: Option<Instant> = None;
@@ -1403,8 +1403,8 @@ impl VmWorker {
 			self.total_instructions += st.instructions;
 			self.last_halted = st.halted;
 
-			let (cw, ch) = eng.render(&mut cur);
-			let diff = pixel_diff_pct(&baseline, (bw, bh), &cur, (cw, ch), roi);
+			let (cw, ch) = eng.render(&mut self.render_buf);
+			let diff = pixel_diff_pct(&baseline, (bw, bh), &self.render_buf, (cw, ch), roi);
 			last_diff = diff;
 
 			if diff >= min_diff_pct {
@@ -1412,28 +1412,28 @@ impl VmWorker {
 				if stable_ms == 0 {
 					self.width = cw;
 					self.height = ch;
-					self.last_frame = cur;
+					self.last_frame.clone_from(&self.render_buf);
 					self.frame_serial += 1;
 					break;
 				}
 				let step_diff = if prev_cur.is_empty() {
 					100.0
 				} else {
-					pixel_diff_pct(&prev_cur, prev_dims, &cur, (cw, ch), roi)
+					pixel_diff_pct(&prev_cur, prev_dims, &self.render_buf, (cw, ch), roi)
 				};
 				if step_diff < 0.05 {
 					let since = stable_since.get_or_insert_with(Instant::now);
 					if since.elapsed() >= Duration::from_millis(stable_ms) {
 						self.width = cw;
 						self.height = ch;
-						self.last_frame = cur;
+						self.last_frame.clone_from(&self.render_buf);
 						self.frame_serial += 1;
 						break;
 					}
 				} else {
 					stable_since = None;
 				}
-				prev_cur.clone_from(&cur);
+				prev_cur.clone_from(&self.render_buf);
 				prev_dims = (cw, ch);
 			}
 		}
@@ -1466,8 +1466,7 @@ impl VmWorker {
 		eng.set_host_cursor_active(!show_guest_cursor);
 
 		let t0 = Instant::now();
-		let mut px = Vec::new();
-		let (w, h) = eng.render(&mut px);
+		let (w, h) = eng.render(&mut self.render_buf);
 		let render_ms = t0.elapsed().as_secs_f64() * 1e3;
 
 		if show_guest_cursor {
@@ -1476,7 +1475,7 @@ impl VmWorker {
 
 		let diff_prev_pct = if compare_prev && !self.last_shot_frame.is_empty() {
 			Some(
-				(pixel_diff_pct(&self.last_shot_frame, self.last_shot_dims, &px, (w, h), roi) * 1000.0)
+				(pixel_diff_pct(&self.last_shot_frame, self.last_shot_dims, &self.render_buf, (w, h), roi) * 1000.0)
 					.round()
 					/ 1000.0,
 			)
@@ -1484,21 +1483,22 @@ impl VmWorker {
 			None
 		};
 
-		if w != self.width || h != self.height || px != self.last_frame {
+		if w != self.width || h != self.height || self.render_buf != self.last_frame {
 			self.width = w;
 			self.height = h;
-			self.last_frame = px.clone();
+			self.last_frame.clone_from(&self.render_buf);
 			self.frame_serial += 1;
 		}
-		self.last_shot_frame = px.clone();
+		self.last_shot_frame.clone_from(&self.render_buf);
 		self.last_shot_dims = (w, h);
 
-		let (out_w, out_h, out_px) = match roi {
-			Some(r) => crop_rgba(&px, w, h, r),
-			None => (w, h, px),
+		let (out_w, out_h, png_bytes) = match roi {
+			Some(r) => {
+				let (cw, ch, cropped) = crop_rgba(&self.render_buf, w, h, r);
+				(cw, ch, encode_png_bytes(cw, ch, &cropped)?)
+			}
+			None => (w, h, encode_png_bytes(w, h, &self.render_buf)?),
 		};
-
-		let png_bytes = encode_png_bytes(out_w, out_h, &out_px)?;
 		let target_path = match out_path {
 			Some(p) => PathBuf::from(p),
 			None => self.ephemeral_dir.join(format!("shot-{}.png", self.frame_serial)),
@@ -1686,21 +1686,51 @@ impl VmWorker {
 		let height = params.get("height").and_then(Value::as_u64).ok_or("vm_resize requires height")? as u32;
 		let wait_change_ms = params.get("wait_change_ms").and_then(Value::as_u64).unwrap_or(500);
 
+		if width == self.width && height == self.height {
+			return Ok(json!({
+				"vm_id": self.vm_id,
+				"requested": [width, height],
+				"aligned": [self.width, self.height],
+				"actual": [self.width, self.height],
+				"frame_serial": self.frame_serial,
+			}));
+		}
+
 		let eng = self.engine.as_mut().unwrap();
 		let (aw, ah) = eng.request_display_resize(width, height);
+		if aw == self.width && ah == self.height {
+			return Ok(json!({
+				"vm_id": self.vm_id,
+				"requested": [width, height],
+				"aligned": [aw, ah],
+				"actual": [self.width, self.height],
+				"frame_serial": self.frame_serial,
+			}));
+		}
+
 		let deadline = Instant::now() + Duration::from_millis(wait_change_ms);
-		let mut px = Vec::new();
+		let mut last_dims = (self.width, self.height);
+		let mut rendered = false;
 		while Instant::now() < deadline {
 			let st = eng.run_until(Instant::now() + Duration::from_millis(50));
 			self.total_instructions += st.instructions;
-			let (cw, ch) = eng.render(&mut px);
-			self.width = cw;
-			self.height = ch;
+			let (cw, ch) = eng.render(&mut self.render_buf);
+			last_dims = (cw, ch);
+			rendered = true;
 			if cw == aw && ch == ah {
 				break;
 			}
 		}
-		self.refresh_frame_and_check_bugcheck();
+		if !rendered {
+			last_dims = eng.render(&mut self.render_buf);
+		}
+		if last_dims.0 != self.width || last_dims.1 != self.height || self.render_buf != self.last_frame {
+			self.width = last_dims.0;
+			self.height = last_dims.1;
+			self.last_frame.clone_from(&self.render_buf);
+			self.frame_serial += 1;
+		}
+		self.check_bugcheck_after_step();
 		Ok(json!({
 			"vm_id": self.vm_id,
 			"requested": [width, height],

@@ -5016,6 +5016,7 @@ pub struct NativeWinEngine {
     captured_atlas: Option<CapturedUiAtlas>,
     wallpaper: Surface,
     wallpaper_dirty: bool,
+    frame_fresh_from_resize: bool,
     shortcuts: Vec<DesktopShortcut>,
     desktop_icon_mgr: DesktopIconManager,
     desktop_icon_apps: HashMap<u64, NativeAppKind>,
@@ -5449,6 +5450,7 @@ impl NativeWinEngine {
             captured_atlas,
             wallpaper,
             wallpaper_dirty: false,
+            frame_fresh_from_resize: false,
             shortcuts,
             desktop_icon_mgr,
             desktop_icon_apps,
@@ -6031,11 +6033,11 @@ impl NativeWinEngine {
         let ty = self.height as i32 - th;
         let right = self.width as i32;
         match self.edition {
-            WindowsEdition::Win11 => DwmRect::new(right - 160, ty + 8, 66, 32),
+            WindowsEdition::Win11 => DwmRect::new(right - 132, ty + 8, 38, 32),
             WindowsEdition::Win10 => DwmRect::new(right - 138, ty, 24, th),
             WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 132, ty, 24, th),
-            WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 154, ty, 54, th),
-            WindowsEdition::WinXp => DwmRect::new(right - 112, ty, 48, th),
+            WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 130, ty, 30, th),
+            WindowsEdition::WinXp => DwmRect::new(right - 90, ty, 26, th),
             _ => DwmRect::new(right - 96, ty + 3, 24, th - 6),
         }
     }
@@ -6051,8 +6053,8 @@ impl NativeWinEngine {
             WindowsEdition::Win11 => DwmRect::new(right - 160, ty + 8, 28, 32),
             WindowsEdition::Win10 => DwmRect::new(right - 162, ty, 24, th),
             WindowsEdition::Win8 | WindowsEdition::Win81 => DwmRect::new(right - 156, ty, 24, th),
-            WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 150, ty, 22, th),
-            WindowsEdition::WinXp => DwmRect::new(right - 106, ty, 18, th),
+            WindowsEdition::Win7 | WindowsEdition::WinVista => DwmRect::new(right - 154, ty, 24, th),
+            WindowsEdition::WinXp => DwmRect::new(right - 112, ty, 22, th),
             _ => DwmRect::new(0, 0, 0, 0),
         }
     }
@@ -30233,7 +30235,10 @@ impl NativeWinEngine {
 
         let mut frame = std::mem::replace(&mut self.frame_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
         if frame.width != self.wallpaper.width || frame.height != self.wallpaper.height {
-            frame = self.wallpaper.clone();
+            frame.width = self.wallpaper.width;
+            frame.height = self.wallpaper.height;
+            frame.pixels.clear();
+            frame.pixels.extend_from_slice(&self.wallpaper.pixels);
         } else {
             frame.pixels.copy_from_slice(&self.wallpaper.pixels);
         }
@@ -30560,14 +30565,19 @@ impl Engine for NativeWinEngine {
             let sb_w = 17;
             let text_rect = match w.app {
                 NativeAppKind::Notepad => {
-                    let menubar_h = 23;
-                    let status_h = if w.notepad.show_status_bar { 20 } else { 0 };
-                    DwmRect::new(
-                        client.x,
-                        client.y + menubar_h,
-                        (client.w - sb_w).max(0),
-                        (client.h - menubar_h - status_h).max(0),
-                    )
+                    let np_ed = to_notepad_edition(self.edition);
+                    let np_layout = compute_notepad_layout(
+                        np_ed,
+                        VariantRect::new(client.x, client.y, client.w, client.h),
+                        w.notepad.tab_count,
+                    );
+                    let mut ed_r = variant_rect_to_dwm(np_layout.editor_rect);
+                    if !w.notepad.show_status_bar {
+                        if let Some(sr) = np_layout.status_bar_rect {
+                            ed_r.h += sr.h;
+                        }
+                    }
+                    DwmRect::new(ed_r.x, ed_r.y, (ed_r.w - sb_w).max(0), ed_r.h.max(0))
                 }
                 NativeAppKind::WordPad => {
                     let chrome_top = 74;
@@ -32427,7 +32437,17 @@ impl Engine for NativeWinEngine {
                 }
             }
         }
-        self.render_frame_surface_internal();
+        let expected_bytes = (self.width as usize).saturating_mul(self.height as usize).saturating_mul(4);
+        if self.frame_fresh_from_resize
+            && self.frame_scratch.width == self.width
+            && self.frame_scratch.height == self.height
+            && self.frame_scratch.pixels.len() == expected_bytes
+        {
+            self.frame_fresh_from_resize = false;
+        } else {
+            self.frame_fresh_from_resize = false;
+            self.render_frame_surface_internal();
+        }
 
         let pixel_count = (self.width as usize) * (self.height as usize);
         out.clear();
@@ -32479,6 +32499,7 @@ impl Engine for NativeWinEngine {
         // Immediately render a complete new frame into `frame_scratch` so desktop, icons,
         // taskbar, and every resized program are up to date in realtime right on resize.
         self.render_frame_surface_internal();
+        self.frame_fresh_from_resize = true;
         (w, h)
     }
 
@@ -32634,6 +32655,19 @@ fn draw_system_dialog_client(
     }
 }
 
+/// Caches decoded wallpaper sprites in memory so resize ticks avoid repeated disk reads and JPEG decodes.
+fn load_cached_wallpaper_file(filename: &'static str) -> Option<Arc<RgbaSprite>> {
+    static CACHE: OnceLock<Mutex<HashMap<&'static str, Option<Arc<RgbaSprite>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(entry) = cache.lock().unwrap().get(filename) {
+        return entry.clone();
+    }
+    let loaded = WindowsAssetPack::load_wallpaper_file(filename).map(Arc::new);
+    let mut map = cache.lock().unwrap();
+    let entry = map.entry(filename).or_insert(loaded);
+    entry.clone()
+}
+
 /// Builds the wallpaper surface, applying any live Display Settings override (preset, position, solid color).
 fn build_wallpaper_with_override(
     edition: WindowsEdition,
@@ -32679,7 +32713,7 @@ fn build_wallpaper_with_override(
         WallpaperPreset::TealClassic => Surface::new(width, height, Rgba8::new(0, 128, 128, 255)),
         WallpaperPreset::Win2000Blue => Surface::new(width, height, Rgba8::new(58, 110, 165, 255)),
         WallpaperPreset::HarmonyWin7 => {
-            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win7-img0.jpg") {
+            if let Some(wp) = load_cached_wallpaper_file("win7-img0.jpg") {
                 apply_sprite_wallpaper(&wp)
             } else {
                 Surface::win7_harmony_wallpaper(width, height)
@@ -32696,7 +32730,7 @@ fn build_wallpaper_with_override(
             s
         }
         WallpaperPreset::HeroWin10 => {
-            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win10-img0.jpg") {
+            if let Some(wp) = load_cached_wallpaper_file("win10-img0.jpg") {
                 apply_sprite_wallpaper(&wp)
             } else {
                 let mut s = Surface::new(width, height, bg_col);
@@ -32705,7 +32739,7 @@ fn build_wallpaper_with_override(
             }
         }
         WallpaperPreset::BloomWin11 => {
-            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win11-img0.jpg") {
+            if let Some(wp) = load_cached_wallpaper_file("win11-img0.jpg") {
                 apply_sprite_wallpaper(&wp)
             } else {
                 let mut s = Surface::new(width, height, bg_col);
@@ -32714,7 +32748,7 @@ fn build_wallpaper_with_override(
             }
         }
         WallpaperPreset::LinesAndColorsWin81 => {
-            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("win81-img0.jpg") {
+            if let Some(wp) = load_cached_wallpaper_file("win81-img0.jpg") {
                 apply_sprite_wallpaper(&wp)
             } else {
                 let mut s = Surface::new(width, height, Rgba8::new(0x09, 0x3A, 0x62, 255));
@@ -32738,7 +32772,7 @@ fn build_wallpaper_with_override(
             }
         }
         WallpaperPreset::Bliss | WallpaperPreset::WindowsXp => {
-            if let Some(wp) = WindowsAssetPack::load_wallpaper_file("winxp-bliss.jpg") {
+            if let Some(wp) = load_cached_wallpaper_file("winxp-bliss.jpg") {
                 apply_sprite_wallpaper(&wp)
             } else if let Some(ref wp) = assets.wallpaper {
                 apply_sprite_wallpaper(wp)

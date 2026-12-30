@@ -1,4 +1,4 @@
-// User-mode x86-64 (AMD64 / PE32+) HLE CPU adapter for the Win32 HLE kernel runner.
+// User-mode x86-64 (AMD64 / PE32+) HRT CPU adapter for the Win32 HRT kernel runner.
 // Bridges the full 64-bit X64Engine (16 GPRs, RIP-relative addressing, GS: TEB64, SSE2)
 // onto GuestMemory and implements the Windows x64 fastcall ABI (RCX, RDX, R8, R9,
 // 32-byte shadow space, caller-clean stack returns) so PE32+ binaries dispatch directly
@@ -119,15 +119,15 @@ export class GuestMemoryX64Adapter implements X64PhysMemory {
 	}
 
 	writePort8(_port: number, _val: number): void {
-		// User-mode HLE does not use port I/O.
+		// User-mode HRT does not use port I/O.
 	}
 
 	writePort16(_port: number, _val: number): void {
-		// User-mode HLE does not use port I/O.
+		// User-mode HRT does not use port I/O.
 	}
 
 	writePort32(_port: number, _val: number): void {
-		// User-mode HLE does not use port I/O.
+		// User-mode HRT does not use port I/O.
 	}
 }
 
@@ -609,7 +609,7 @@ export class X64HleCpu {
 		const savedRip = this.engine.rip;
 		const savedRsp = this.engine.getReg64(REG_RSP);
 		const savedHalted = this.engine.halted;
-		// a host-initiated callback can run while the guest is parked on an HLE thunk (GetMessage
+		// a host-initiated callback can run while the guest is parked on an HRT thunk (GetMessage
 		// waiting for input): the thunk re-reads its arguments from rcx, rdx, r8 and r9 when it
 		// resumes, so the callee's use of the volatile registers must not leak back
 		const savedRegs = new BigUint64Array(this.engine.regs);
@@ -763,7 +763,7 @@ export class X64HleCpu {
 		return retVal;
 	}
 
-	// X86Cpu-compatible callback & FPU shims for CRT/Win32 HLE interop
+	// X86Cpu-compatible callback & FPU shims for CRT/Win32 HRT interop
 	callGuestCdeclAsync(
 		addr: number,
 		args: readonly number[],

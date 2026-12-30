@@ -815,6 +815,140 @@ impl Ac97 {
 			ch.cur_loaded = true;
 		}
 	}
+
+	/// Export AC'97 controller state for VDS1 snapshot serialization.
+	pub fn export_state(&self) -> serde_json::Value {
+		let channels: Vec<serde_json::Value> = self
+			.channels
+			.iter()
+			.map(|ch| {
+				serde_json::json!({
+					"bdbar": ch.bdbar,
+					"civ": ch.civ,
+					"lvi": ch.lvi,
+					"sr": ch.sr,
+					"picb": ch.picb,
+					"piv": ch.piv,
+					"cr": ch.cr,
+					"curOffset": ch.cur_offset,
+					"curBdl": {
+						"addr": ch.cur_bdl.addr,
+						"samples": ch.cur_bdl.samples,
+						"flags": ch.cur_bdl.flags,
+					},
+					"curLoaded": ch.cur_loaded,
+					"lastSample": [ch.last_sample[0], ch.last_sample[1]],
+				})
+			})
+			.collect();
+		serde_json::json!({
+			"nam": self.nam.as_slice(),
+			"channels": channels,
+			"globCnt": self.glob_cnt,
+			"globStaLatched": self.glob_sta_latched,
+			"cas": self.cas,
+			"namBase": self.nam_base,
+			"nabmBase": self.nabm_base,
+		})
+	}
+
+	/// Restore AC'97 controller state from a VDS1 snapshot JSON object.
+	///
+	/// Resets to power-on defaults first and keeps defaults for omitted fields,
+	/// so old or partial snapshots restore cleanly. `Ac97` owns no live host
+	/// audio backend handle, so no stale host handles can survive import.
+	pub fn import_state(&mut self, v: &serde_json::Value) {
+		let prev_nam_base = self.nam_base;
+		let prev_nabm_base = self.nabm_base;
+		self.reset();
+		self.nam_base = prev_nam_base;
+		self.nabm_base = prev_nabm_base;
+
+		if !v.is_object() {
+			return;
+		}
+		if let Some(arr) = v.get("nam").and_then(|x| x.as_array()) {
+			for (i, item) in arr.iter().enumerate().take(self.nam.len()) {
+				if let Some(val) = item.as_u64() {
+					self.nam[i] = val as u16;
+				}
+			}
+		}
+		// Keep powerdown ready bits and read-only codec IDs consistent after import.
+		let pd = self.nam_raw(NAM_POWERDOWN);
+		self.set_nam_raw(NAM_POWERDOWN, pd | NAM_POWERDOWN_READY);
+		self.set_nam_raw(NAM_EXT_AUDIO_ID, NAM_EXT_AUDIO_VRA);
+		self.set_nam_raw(NAM_VENDOR_ID1, CODEC_VENDOR_ID1);
+		self.set_nam_raw(NAM_VENDOR_ID2, CODEC_VENDOR_ID2);
+
+		if let Some(arr) = v.get("channels").and_then(|x| x.as_array()) {
+			for (i, item) in arr.iter().enumerate().take(self.channels.len()) {
+				let ch = &mut self.channels[i];
+				if let Some(x) = item.get("bdbar").and_then(|x| x.as_u64()) {
+					ch.bdbar = (x as u32) & !0x7;
+				}
+				if let Some(x) = item.get("civ").and_then(|x| x.as_u64()) {
+					ch.civ = (x as u8) & 0x1F;
+				}
+				if let Some(x) = item.get("lvi").and_then(|x| x.as_u64()) {
+					ch.lvi = (x as u8) & 0x1F;
+				}
+				if let Some(x) = item.get("sr").and_then(|x| x.as_u64()) {
+					ch.sr = x as u16;
+				}
+				if let Some(x) = item.get("picb").and_then(|x| x.as_u64()) {
+					ch.picb = x as u16;
+				}
+				if let Some(x) = item.get("piv").and_then(|x| x.as_u64()) {
+					ch.piv = (x as u8) & 0x1F;
+				}
+				if let Some(x) = item.get("cr").and_then(|x| x.as_u64()) {
+					ch.cr = (x as u8) & (CR_RPBM | CR_LVBIE | CR_FEIE | CR_IOCE);
+				}
+				if let Some(x) = item.get("curOffset").and_then(|x| x.as_u64()) {
+					ch.cur_offset = x as u32;
+				}
+				if let Some(bdl) = item.get("curBdl").and_then(|x| x.as_object()) {
+					if let Some(x) = bdl.get("addr").and_then(|x| x.as_u64()) {
+						ch.cur_bdl.addr = x as u32;
+					}
+					if let Some(x) = bdl.get("samples").and_then(|x| x.as_u64()) {
+						ch.cur_bdl.samples = x as u16;
+					}
+					if let Some(x) = bdl.get("flags").and_then(|x| x.as_u64()) {
+						ch.cur_bdl.flags = x as u16;
+					}
+				}
+				if let Some(x) = item.get("curLoaded").and_then(|x| x.as_bool()) {
+					ch.cur_loaded = x;
+				}
+				if let Some(ls) = item.get("lastSample").and_then(|x| x.as_array()) {
+					if let Some(l) = ls.first().and_then(|x| x.as_i64()) {
+						ch.last_sample[0] = l.clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+					}
+					if let Some(r) = ls.get(1).and_then(|x| x.as_i64()) {
+						ch.last_sample[1] = r.clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+					}
+				}
+			}
+		}
+
+		if let Some(x) = v.get("globCnt").and_then(|x| x.as_u64()) {
+			self.glob_cnt = x as u32;
+		}
+		if let Some(x) = v.get("globStaLatched").and_then(|x| x.as_u64()) {
+			self.glob_sta_latched = (x as u32) | GLOB_STA_PCR;
+		}
+		if let Some(x) = v.get("cas").and_then(|x| x.as_u64()) {
+			self.cas = (x as u8) & 1;
+		}
+		if let Some(x) = v.get("namBase").and_then(|x| x.as_u64()) {
+			self.nam_base = x as u16;
+		}
+		if let Some(x) = v.get("nabmBase").and_then(|x| x.as_u64()) {
+			self.nabm_base = x as u16;
+		}
+	}
 }
 
 #[cfg(test)]
@@ -1011,5 +1145,91 @@ mod tests {
 		assert_eq!(dev.nabm_read8(NABM_CAS), 1);
 		dev.nabm_write8(NABM_CAS, 0);
 		assert_eq!(dev.nabm_read8(NABM_CAS), 0);
+	}
+
+	#[test]
+	fn export_import_round_trip_preserves_state_and_dma() {
+		let mut dev = Ac97::new();
+		let mut ram = vec![0u8; 64 * 1024];
+
+		dev.nam_base = 0xD000;
+		dev.nabm_base = 0xD100;
+		dev.nam_write16(NAM_MASTER_VOL, 0x0402);
+		dev.nam_write16(NAM_PCM_OUT_VOL, 0x0000);
+		dev.nam_write16(NAM_EXT_AUDIO_CTRL, NAM_EXT_AUDIO_VRA);
+		dev.nam_write16(NAM_FRONT_DAC_RATE, 44_100);
+		dev.nam_write16(NAM_ADC_RATE, 22_050);
+
+		let bdbar: u32 = 0x1000;
+		let buf0: u32 = 0x2000;
+		let buf1: u32 = 0x3000;
+		write_pcm(&mut ram, buf0, &[1000, -1000, 2000, -2000]);
+		write_pcm(&mut ram, buf1, &[3000, -3000, 4000, -4000]);
+		write_bdl(&mut ram, bdbar, 0, buf0, 4, BDL_IOC | BDL_BUP);
+		write_bdl(&mut ram, bdbar, 1, buf1, 4, BDL_IOC);
+
+		dev.nabm_write32(NABM_PCM_OUT_BASE + CH_BDBAR, bdbar);
+		dev.nabm_write8(NABM_PCM_OUT_BASE + CH_LVI, 1);
+		dev.nabm_write8(NABM_PCM_OUT_BASE + CH_CR, CR_RPBM | CR_IOCE | CR_LVBIE);
+		dev.nabm_write32(NABM_GLOB_CNT, GLOB_CNT_COLD_RESET_N | GLOB_CNT_GIE);
+		// Acquire CAS so it becomes 1.
+		assert_eq!(dev.nabm_read8(NABM_CAS), 0);
+
+		// Also populate non-default state on PCM In channel.
+		dev.nabm_write32(NABM_PCM_IN_BASE + CH_BDBAR, 0x5000);
+		dev.nabm_write8(NABM_PCM_IN_BASE + CH_LVI, 3);
+
+		// Step 1 stereo frame so cur_offset, picb, cur_bdl, cur_loaded, last_sample are live.
+		let mut before_out = Vec::new();
+		assert!(!dev.step_playback(&ram, 1, &mut before_out));
+
+		let json = dev.export_state();
+		let mut restored = Ac97::new();
+		restored.import_state(&json);
+
+		assert_eq!(restored.nam_base, 0xD000);
+		assert_eq!(restored.nabm_base, 0xD100);
+		assert_eq!(restored.nam_read16(NAM_MASTER_VOL), 0x0402);
+		assert_eq!(restored.nam_read16(NAM_PCM_OUT_VOL), 0x0000);
+		assert!(restored.vra_enabled());
+		assert_eq!(restored.front_dac_rate(), 44_100);
+		assert_eq!(restored.adc_rate(), 22_050);
+		assert_eq!(restored.glob_cnt, GLOB_CNT_COLD_RESET_N | GLOB_CNT_GIE);
+		assert_eq!(restored.cas, 1);
+		assert_eq!(restored.nabm_read32(NABM_PCM_IN_BASE + CH_BDBAR), 0x5000);
+		assert_eq!(restored.nabm_read8(NABM_PCM_IN_BASE + CH_LVI), 3);
+
+		let ch = &restored.channels[CH_PCM_OUT];
+		assert_eq!(ch.bdbar, bdbar);
+		assert_eq!(ch.civ, 0);
+		assert_eq!(ch.lvi, 1);
+		assert_eq!(ch.picb, 2);
+		assert_eq!(ch.piv, 1);
+		assert_eq!(ch.cur_offset, 4);
+		assert!(ch.cur_loaded);
+		assert_eq!(ch.cur_bdl, BdlEntry { addr: buf0, samples: 4, flags: BDL_IOC | BDL_BUP });
+		assert_eq!(ch.last_sample, dev.channels[CH_PCM_OUT].last_sample);
+		assert!(ch.last_sample[1] < 0);
+
+		// Continue playback on both instances and verify identical output and IRQ assertion.
+		let mut cont_orig = Vec::new();
+		let mut cont_restored = Vec::new();
+		let irq_orig = dev.step_playback(&ram, 2, &mut cont_orig);
+		let irq_restored = restored.step_playback(&ram, 2, &mut cont_restored);
+		assert_eq!(irq_restored, irq_orig);
+		assert!(irq_restored);
+		assert_eq!(cont_restored, cont_orig);
+		assert_eq!(restored.nabm_read8(NABM_PCM_OUT_BASE + CH_CIV), 1);
+		assert_eq!(restored.nabm_read16(NABM_PCM_OUT_BASE + CH_PICB), 2);
+		assert_ne!(restored.nabm_read16(NABM_PCM_OUT_BASE + CH_SR) & SR_BCIS, 0);
+
+		// Partial/empty object resets safely while preserving assigned BAR bases.
+		restored.import_state(&serde_json::json!({}));
+		assert_eq!(restored.nam_base, 0xD000);
+		assert_eq!(restored.nabm_base, 0xD100);
+		assert_eq!(restored.nam_read16(NAM_MASTER_VOL), 0x8000);
+		assert_eq!(restored.front_dac_rate(), DEFAULT_SAMPLE_RATE);
+		assert_eq!(restored.nabm_read16(NABM_PCM_OUT_BASE + CH_SR), SR_DCH);
+		assert_eq!(restored.cas, 0);
 	}
 }

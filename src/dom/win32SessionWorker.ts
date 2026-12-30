@@ -1,4 +1,4 @@
-// Page side of a Win32 HLE session that runs in its own worker
+// Page side of a Win32 HRT session that runs in its own worker
 // (src/nt/x86hle/hleSessionWorker.ts). One worker per program: the guest CPU, JITs and
 // Win32 subsystem execute on their own core while this thread keeps the desktop, the
 // window chrome and the renderer. The page answers the worker's requests for what only

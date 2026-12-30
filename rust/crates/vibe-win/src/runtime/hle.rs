@@ -1,4 +1,4 @@
-//! x86/x64 HLE thunk address allocator, `dll!Export` and `dll!#Ordinal` registry,
+//! x86/x64 HRT thunk address allocator, `dll!Export` and `dll!#Ordinal` registry,
 //! calling-convention ABI readers/return fixers (stdcall, cdecl, fastcall, Win64),
 //! x86 SEH (`FS:[0]`) chain walking/unwinding, and x64 `.pdata` `RUNTIME_FUNCTION`
 //! binary-search unwind lookup.
@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 
 use super::RuntimeError;
 
-/// Default x86 HLE thunk address range (`0xF100_0000`..`0xF1FF_FFFF`).
+/// Default x86 HRT thunk address range (`0xF100_0000`..`0xF1FF_FFFF`).
 pub const X86_THUNK_BASE: u64 = 0xF100_0000;
 pub const X86_THUNK_LIMIT: u64 = 0xF1FF_FFFF;
 pub const X86_THUNK_STRIDE: u64 = 4;
 
-/// Default x64 HLE thunk address range (canonical high user-mode range).
+/// Default x64 HRT thunk address range (canonical high user-mode range).
 pub const X64_THUNK_BASE: u64 = 0x0000_7FFF_F100_0000;
 pub const X64_THUNK_LIMIT: u64 = 0x0000_7FFF_F1FF_FFFF;
 pub const X64_THUNK_STRIDE: u64 = 8;
@@ -183,7 +183,7 @@ impl HleMemory for VecMemory {
     }
 }
 
-/// Minimal x86 register snapshot for HLE ABI dispatch.
+/// Minimal x86 register snapshot for HRT ABI dispatch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct X86Regs {
     pub eax: u32,
@@ -255,7 +255,7 @@ pub fn read_x86_args(
     Ok(args)
 }
 
-/// Completes an x86 HLE call: sets `EAX`, pops return address into `EIP`,
+/// Completes an x86 HRT call: sets `EAX`, pops return address into `EIP`,
 /// and adjusts `ESP` according to `stdcall`, `cdecl`, or `fastcall`.
 pub fn return_x86(
     regs: &mut X86Regs,
@@ -536,7 +536,7 @@ pub fn lookup_pdata_in_memory(
     None
 }
 
-/// Central x86/x64 HLE thunk dispatcher and symbol/unwind registry.
+/// Central x86/x64 HRT thunk dispatcher and symbol/unwind registry.
 #[derive(Debug, Clone)]
 pub struct HleDispatcher {
     next_x86_thunk: u64,

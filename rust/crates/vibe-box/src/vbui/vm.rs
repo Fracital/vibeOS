@@ -462,6 +462,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let mut last_cursor_suppressed: Option<bool> = None;
 	let mut black_guard = ResizeBlackGuard::default();
 	let mut resize_throttle = ResizeThrottle::default();
+	let mut resize_deadline: Option<Instant> = None;
 	let mut last_status = Instant::now();
 	let started_at = Instant::now();
 	let mut tracker = ProfileTracker::new();
@@ -515,6 +516,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							last_cursor = None;
 							prev_dims = (0, 0);
 							resize_throttle.reset();
+							resize_deadline = None;
 							if o.engine == EngineKind::Native {
 								match crate::open_engine_with_ram(EngineKind::Native, &o, &[], None) {
 									Ok(next) => {
@@ -557,6 +559,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							last_cursor = None;
 							prev_dims = (0, 0);
 							resize_throttle.reset();
+							resize_deadline = None;
 							let t = Instant::now();
 							let from = e.name();
 							if kind == EngineKind::Native {
@@ -643,6 +646,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 								have_cursor_bitmap = false;
 								prev_dims = (0, 0);
 								resize_throttle.reset();
+								resize_deadline = None;
 								if stop_flag.load(Ordering::Acquire) {
 		drop(e);
 		post(&app, &vm, "stopped", "");
@@ -719,14 +723,32 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			if stop_flag.load(Ordering::Acquire) {
 				break;
 			}
-			e.request_display_resize(rw, rh);
-			resize_throttle.mark_done(Instant::now());
+			let (aw, ah) = e.request_display_resize(rw, rh);
+			let now = Instant::now();
+			resize_throttle.mark_done(now);
+			if aw > 0 && ah > 0 && (aw, ah) != (last_w, last_h) {
+				resize_deadline = Some(now + Duration::from_millis(250));
+			} else {
+				resize_deadline = None;
+			}
 		}
 		if stop_flag.load(Ordering::Acquire) {
 			break;
 		}
 		if !paused {
-			match tools.run_until(e.as_mut(), start + frame.saturating_sub(Duration::from_micros(600))) {
+			let slice_deadline = match resize_deadline {
+				Some(deadline) => {
+					let now = Instant::now();
+					if now >= deadline {
+						resize_deadline = None;
+						start + frame.saturating_sub(Duration::from_micros(600))
+					} else {
+						(start + Duration::from_millis(8)).min(deadline)
+					}
+				}
+				None => start + frame.saturating_sub(Duration::from_micros(600)),
+			};
+			match tools.run_until(e.as_mut(), slice_deadline) {
 				Ok(st) => {
 					insns += st.instructions;
 					run_ms += st.elapsed.as_secs_f64() * 1e3;
@@ -840,17 +862,17 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 			let resized = (w, h) != (last_w, last_h);
 			if resized {
 				(last_w, last_h) = (w, h);
-				surface.resize(w, h);
+				resize_deadline = None;
 				post(&app, &vm, "size", &format!("\"width\":{w},\"height\":{h},\"graphical\":{}", w != 720 || h != 400));
 			}
 			let expected_len = (w as usize).saturating_mul(h as usize);
 			let frame_px = if px.len() >= expected_len { &px[..expected_len] } else { &px[..] };
 			let force_write = resized || (w, h) != prev_dims;
-			// Single-pass diff + straight-alpha RGBA write directly into the surface buffer,
-			// avoiding a redundant 3.7 MB prev_px clone and comparison on every 120 Hz frame.
-			surface.write_if_changed(|dst, sw, sh| {
+			// Atomic resize + single-pass diff + straight-alpha RGBA write directly into the
+			// surface buffer, avoiding a transient zeroed seq bump and redundant 3.7 MB clone.
+			surface.resize_and_write_if_changed(w, h, |dst, sw, sh, buf_resized| {
 				let n = (sw as usize).saturating_mul(sh as usize).min(frame_px.len());
-				copy_frame_if_changed(dst, &frame_px[..n], force_write)
+				copy_frame_if_changed(dst, &frame_px[..n], force_write || buf_resized)
 			});
 			prev_dims = (w, h);
 		}
@@ -1323,7 +1345,7 @@ impl Default for ResizeBlackGuard {
 		Self {
 			have_nonblack: false,
 			black_since: None,
-			grace: Duration::from_millis(6000),
+			grace: Duration::from_millis(1200),
 		}
 	}
 }
@@ -1506,13 +1528,13 @@ mod tests {
 		// Transient black frames during mode switch are suppressed within grace.
 		let t2 = t1 + Duration::from_millis(50);
 		assert!(!guard.should_present(true, t2));
-		assert!(!guard.should_present(true, t2 + Duration::from_millis(5999)));
+		assert!(!guard.should_present(true, t2 + Duration::from_millis(1199)));
 
 		// After grace expires (e.g. genuine power-off), black is presented.
-		assert!(guard.should_present(true, t2 + Duration::from_millis(6000)));
+		assert!(guard.should_present(true, t2 + Duration::from_millis(1200)));
 
 		// A painted frame resets the timer immediately.
-		let t3 = t2 + Duration::from_millis(6500);
+		let t3 = t2 + Duration::from_millis(1500);
 		assert!(guard.should_present(false, t3));
 		assert!(!guard.should_present(true, t3 + Duration::from_millis(10)));
 		assert!(guard.should_present(false, t3 + Duration::from_millis(20)));

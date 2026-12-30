@@ -191,6 +191,7 @@ pub struct Tools {
 	perf_insns: u64,
 	perf_frames: u64,
 	perf_frame_ms: f64,
+	break_frame: Vec<u32>,
 }
 
 impl Tools {
@@ -205,6 +206,7 @@ impl Tools {
 			perf_insns: 0,
 			perf_frames: 0,
 			perf_frame_ms: 0.0,
+			break_frame: Vec::new(),
 		}
 	}
 
@@ -335,9 +337,8 @@ impl Tools {
 				},
 				"p" => {
 					let p = parts.next().unwrap_or("break.png");
-					let mut px = Vec::new();
-					let (w, h) = e.render(&mut px);
-					match crate::write_png(p, w, h, &px) {
+					let (w, h) = e.render(&mut self.break_frame);
+					match crate::write_png(p, w, h, &self.break_frame) {
 						Ok(()) => println!("[break] wrote {p}"),
 						Err(err) => println!("[break] {err}"),
 					}
@@ -481,13 +482,13 @@ pub fn diff(o: &RunOpts, vds: &[u8]) -> Result<(), String> {
 	let mut slices = 0u64;
 	let mut frame_diffs: Vec<(u64, f64)> = Vec::new();
 	let (mut ta, mut tb) = (Duration::ZERO, Duration::ZERO);
-	let mut compare = |a: &mut dyn Engine, b: &mut dyn Engine, slices: u64, first_cpu: &mut Option<(u64, CpuState, CpuState)>| {
+	let mut compare = |a: &mut dyn Engine, b: &mut dyn Engine, pa: &mut Vec<u32>, pb: &mut Vec<u32>, slices: u64, first_cpu: &mut Option<(u64, CpuState, CpuState)>| {
 		let (sa, sb) = (a.cpu_state(), b.cpu_state());
 		if sa != sb && first_cpu.is_none() {
 			*first_cpu = Some((slices * SLICE, sa, sb));
 		}
-		let (wa, ha) = a.render(&mut pa);
-		let (wb, hb) = b.render(&mut pb);
+		let (wa, ha) = a.render(pa);
+		let (wb, hb) = b.render(pb);
 		let d = if (wa, ha) != (wb, hb) {
 			100.0
 		} else {
@@ -497,7 +498,7 @@ pub fn diff(o: &RunOpts, vds: &[u8]) -> Result<(), String> {
 		};
 		frame_diffs.push((slices * SLICE, d));
 	};
-	compare(a.as_mut(), b.as_mut(), 0, &mut first_cpu);
+	compare(a.as_mut(), b.as_mut(), &mut pa, &mut pb, 0, &mut first_cpu);
 	for (flag, val) in &o.steps {
 		let n = match flag.as_str() {
 			"--run" => val.parse::<u64>().map_err(|_| "--run needs a count")?,
@@ -505,16 +506,15 @@ pub fn diff(o: &RunOpts, vds: &[u8]) -> Result<(), String> {
 			"--type" => {
 				crate::type_text(a.as_mut(), &val.replace("\\r", "\r"));
 				crate::type_text(b.as_mut(), &val.replace("\\r", "\r"));
-				compare(a.as_mut(), b.as_mut(), slices, &mut first_cpu);
+				compare(a.as_mut(), b.as_mut(), &mut pa, &mut pb, slices, &mut first_cpu);
 				continue;
 			}
 			"--png" => {
 				let (stem, ext) = val.rsplit_once('.').unwrap_or((val, "png"));
-				let mut px = Vec::new();
-				let w = a.render(&mut px);
-				crate::write_png(&format!("{stem}-rust.{ext}"), w.0, w.1, &px)?;
-				let w = b.render(&mut px);
-				crate::write_png(&format!("{stem}-legacy.{ext}"), w.0, w.1, &px)?;
+				let w = a.render(&mut pa);
+				crate::write_png(&format!("{stem}-rust.{ext}"), w.0, w.1, &pa)?;
+				let w = b.render(&mut pb);
+				crate::write_png(&format!("{stem}-legacy.{ext}"), w.0, w.1, &pb)?;
 				println!("[diff] wrote {stem}-rust.{ext} and {stem}-legacy.{ext}");
 				continue;
 			}
@@ -527,7 +527,7 @@ pub fn diff(o: &RunOpts, vds: &[u8]) -> Result<(), String> {
 			tb += b.run(s).elapsed;
 			left -= s;
 			slices += 1;
-			compare(a.as_mut(), b.as_mut(), slices, &mut first_cpu);
+			compare(a.as_mut(), b.as_mut(), &mut pa, &mut pb, slices, &mut first_cpu);
 		}
 	}
 	let total = slices * SLICE;

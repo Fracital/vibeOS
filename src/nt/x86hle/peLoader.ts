@@ -1,8 +1,8 @@
-// Real PE32 (i386) image and multi-DLL loader for the x86-32 Win32 HLE kernel runner.
+// Real PE32 (i386) image and multi-DLL loader for the x86-32 Win32 HRT kernel runner.
 // Maps headers and sections into GuestMemory, zeroes BSS, applies .reloc base
 // relocations, parses export tables (including forwarded exports) and .rsrc resources,
 // resolves guest-to-guest DLL imports recursively, and patches remaining IAT entries
-// with synthetic HLE thunk addresses in 0xF100_0000..0xF1FF_FFFF.
+// with synthetic HRT thunk addresses in 0xF100_0000..0xF1FF_FFFF.
 
 import { parsePeImage, PeParseError } from '../pe';
 import { PeMachine, type PeImageInfo } from '../types';
@@ -32,9 +32,10 @@ const IMAGE_REL_BASED_LOW = 2;
 const IMAGE_REL_BASED_HIGHLOW = 3;
 const IMAGE_REL_BASED_DIR64 = 10;
 
-const MIN_MODULE_BASE = 0x0020_0000;
+const MIN_MODULE_BASE = 0x0030_0000;
+const LOW_FIXED_EXE_BASE = 0x0001_0000;
 
-// DLLs that always route to HLE thunks instead of loading guest x86 binaries
+// DLLs that always route to HRT thunks instead of loading guest x86 binaries
 // (for example ANGLE/SwiftShader/D3DCompiler/Supermium runtime shims).
 export const HLE_OVERRIDE_DLLS = new Set<string>([
 	'libegl.dll',
@@ -46,7 +47,7 @@ export const HLE_OVERRIDE_DLLS = new Set<string>([
 	'ffmpeg.dll',
 ]);
 
-// Stateless pure leaf CRT functions that can be HLE-interposed even when a guest
+// Stateless pure leaf CRT functions that can be HRT-interposed even when a guest
 // msvcrt.dll is loaded, avoiding slow byte-by-byte guest x86 string/memory loops.
 const HLE_INTERPOSED_CRT_FUNCS = new Set<string>([
 	'memcpy',
@@ -93,7 +94,7 @@ export class HleImportRegistry {
 		const id = this.nextId++;
 		const thunkAddr = (HLE_THUNK_BASE + id * HLE_THUNK_STRIDE) >>> 0;
 		if (thunkAddr >= HLE_THUNK_LIMIT) {
-			throw new Error('HLE import thunk address space exhausted');
+			throw new Error('HRT import thunk address space exhausted');
 		}
 		const entry: HleThunkEntry = {
 			id,
@@ -157,14 +158,14 @@ export interface ResolvedImportRecord {
 export interface ImportResolutionStats {
 	// export of a guest DLL loaded from a real file, or a CRT data export
 	guest: number;
-	// HLE thunk for a system DLL export that PeStubRegistry lists
+	// HRT thunk for a system DLL export that PeStubRegistry lists
 	stub: number;
-	// HLE thunk with no stub evidence: pack not loaded yet, ordinal import, API set,
+	// HRT thunk with no stub evidence: pack not loaded yet, ordinal import, API set,
 	// or an export the pack's partial export list does not carry
 	hle: number;
-	// HLE thunk for a DLL that is neither on disk nor in PeStubRegistry
+	// HRT thunk for a DLL that is neither on disk nor in PeStubRegistry
 	unknownDll: number;
-	// DLL loaded from a file, but the export was missing, so it fell back to an HLE thunk
+	// DLL loaded from a file, but the export was missing, so it fell back to an HRT thunk
 	guestMissing: number;
 }
 
@@ -598,7 +599,7 @@ export class ModuleLoader {
 		return this.stubRegistryOverride !== undefined ? this.stubRegistryOverride : getLoadedPeStubRegistry();
 	}
 
-	// classifies an HLE thunk import of a DLL that no guest file supplied; reads the
+	// classifies an HRT thunk import of a DLL that no guest file supplied; reads the
 	// registry only when it is already in memory so the load path never waits on it
 	private classifyHleImport(
 		registry: PeStubRegistry | null,
@@ -639,8 +640,25 @@ export class ModuleLoader {
 		return false;
 	}
 
-	private chooseLoadBase(preferredBase: number, alignedImageSize: number, hasRelocations = true): number {
+	private chooseLoadBase(
+		preferredBase: number,
+		alignedImageSize: number,
+		hasRelocations = true,
+		allowLowFixedBase = false,
+	): number {
 		const pref = preferredBase >>> 0;
+		const fitsLowFixedBase =
+			allowLowFixedBase &&
+			!hasRelocations &&
+			pref >= LOW_FIXED_EXE_BASE &&
+			pref + alignedImageSize <= STACK_LIMIT &&
+			!this.overlapsLoadedModule(pref, alignedImageSize);
+		if (fitsLowFixedBase) {
+			// Fixed-base PE32 EXEs with no .reloc (such as WinCE 2.0 Explorem.exe and filesys.exe
+			// at 0x00010000) sit below STACK_LIMIT and cannot be rebased.
+			return pref;
+		}
+
 		const fitsInMemory =
 			pref >= MIN_MODULE_BASE &&
 			pref + alignedImageSize <= this.mem.maxBytes &&
@@ -810,7 +828,7 @@ export class ModuleLoader {
 		const isPe64 = info.machine === PeMachine.AMD64 && info.isPe32Plus;
 		if (!isPe32 && !isPe64) {
 			throw new PeParseError(
-				`Unsupported PE architecture for HLE: ${info.machineName} (expected i386 PE32 or AMD64 PE32+)`,
+				`Unsupported PE architecture for HRT: ${info.machineName} (expected i386 PE32 or AMD64 PE32+)`,
 			);
 		}
 
@@ -822,7 +840,8 @@ export class ModuleLoader {
 		const alignedImageSize = alignUp(Math.max(info.sizeOfImage, PAGE_SIZE), PAGE_SIZE);
 		const relocDir = info.dataDirectories[5];
 		const hasRelocations = !!(relocDir && relocDir.virtualAddress !== 0 && relocDir.size > 0);
-		const loadBase = this.chooseLoadBase(requestedBase, alignedImageSize, hasRelocations);
+		const isDll = info.isDll || treatAsDll;
+		const loadBase = this.chooseLoadBase(requestedBase, alignedImageSize, hasRelocations, isPe32 && !isDll);
 
 		mapPeSections(bytes, info, this.mem, loadBase, alignedImageSize);
 		const relocationsApplied = applyRelocations(this.mem, loadBase, preferredBase64, info);
@@ -830,7 +849,6 @@ export class ModuleLoader {
 		const resources = ResourceTable.fromPeImage(this.mem, loadBase, info);
 		const tls = parseTlsDirectory(this.mem, loadBase, info);
 
-		const isDll = info.isDll || treatAsDll;
 		const dllMainRva = isDll && info.entryPointRva !== 0 ? info.entryPointRva : undefined;
 		const entryPoint = info.entryPointRva !== 0 ? (loadBase + info.entryPointRva) >>> 0 : 0;
 
@@ -906,8 +924,8 @@ export class ModuleLoader {
 			const lookupRva = originalFirstThunk !== 0 ? originalFirstThunk : firstThunk;
 			if (lookupRva === 0 || firstThunk === 0) continue;
 
-			// Attempt to load secondary guest DLL before falling back to HLE thunks,
-			// unless the DLL is in the HLE-override list.
+			// Attempt to load secondary guest DLL before falling back to HRT thunks,
+			// unless the DLL is in the HRT-override list.
 			const forceHle = HLE_OVERRIDE_DLLS.has(normImportDll);
 			let guestTarget = forceHle ? null : this.getModule(dllName);
 			if (!guestTarget && !forceHle && fileResolver) {
@@ -1055,7 +1073,7 @@ export class ModuleLoader {
 			return this.resolveExportInternal(mod, nameOrOrdinal, fileResolver, null, 0);
 		}
 
-		// Fall back to HLE thunk registration for system DLL names not mapped as guest DLLs.
+		// Fall back to HRT thunk registration for system DLL names not mapped as guest DLLs.
 		if (typeof moduleNameOrHandle === 'string') {
 			const normDll = normalizeModuleName(moduleNameOrHandle);
 			const dllWithExt = normDll.includes('.') ? normDll : `${normDll}.dll`;
@@ -1132,7 +1150,7 @@ export class ModuleLoader {
 			if (resolved !== null) return resolved;
 		}
 
-		// Forwarded to an HLE-implemented system DLL (for example NTDLL.RtlAllocateHeap).
+		// Forwarded to an HRT-implemented system DLL (for example NTDLL.RtlAllocateHeap).
 		const funcName = targetOrdinal !== null ? `Ordinal#${targetOrdinal}` : targetSym;
 		return this.imports.register(targetDll, funcName, targetOrdinal).thunkAddr;
 	}
@@ -1150,7 +1168,7 @@ export function loadPe32(
 
 	if (!isPe32 && !isPe64) {
 		throw new PeParseError(
-			`Unsupported PE architecture for HLE: ${info.machineName} (expected i386 PE32 or AMD64 PE32+)`,
+			`Unsupported PE architecture for HRT: ${info.machineName} (expected i386 PE32 or AMD64 PE32+)`,
 		);
 	}
 
@@ -1163,7 +1181,7 @@ export function loadPe32(
 	mapPeSections(bytes, info, mem, loadBase, alignedImageSize);
 	const relocationsApplied = applyRelocations(mem, loadBase, preferredBase64, info);
 
-	// Walk Import Directory Table and patch guest IAT with synthetic HLE thunk addresses
+	// Walk Import Directory Table and patch guest IAT with synthetic HRT thunk addresses
 	const resolvedImports: ResolvedImportRecord[] = [];
 	const importDir = info.dataDirectories[IMAGE_DIRECTORY_ENTRY_IMPORT];
 	if (importDir && importDir.virtualAddress > 0) {

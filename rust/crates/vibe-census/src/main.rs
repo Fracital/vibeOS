@@ -6,10 +6,10 @@
 //!       and out/probes.json (one real instruction per encoding, for `vibe-cpu-diff probes`)
 //!   vibe-cpu-diff probes                   (writes out/engine-support.json)
 //!   vibe-census rank [--out DIR] [--registry hle-registry.json] [--top 50]
-//!       joins census.json with engine-support.json and the HLE binding registry and writes
+//!       joins census.json with engine-support.json and the HRT binding registry and writes
 //!       out/ranked.json, out/top.txt and out/report.html
 //!
-//! The HLE registry is the `dispatch` table of public/analyzer/graph.json.br (written by
+//! The HRT registry is the `dispatch` table of public/analyzer/graph.json.br (written by
 //! tooling/compile-symbols.mjs), decompressed to JSON: { "<module>": [[name, status, ..]] }
 //! with status 1 implemented, 2 stub, 3 forward.
 
@@ -92,7 +92,7 @@ struct Agg {
 	dropped: u64,
 	truncated: u32,
 	unreadable: u32,
-	/// imports of a DLL the same catalog package ships (guest code, not an HLE binding)
+	/// imports of a DLL the same catalog package ships (guest code, not an HRT binding)
 	app_provided: HashMap<String, u32>,
 	enc: HashMap<u32, EncAgg>,
 	imp: HashMap<String, ImpAgg>,

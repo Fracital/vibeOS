@@ -94,7 +94,7 @@ async function createSubsystem() {
 	mem.initTebPeb(0x0040_0000, 1200, 1204);
 	const cpu = new X86Cpu(mem);
 	const imports = new HleImportRegistry();
-	// window procedures run on the CPU, and HLE thunks they reach dispatch as usual
+	// window procedures run on the CPU, and HRT thunks they reach dispatch as usual
 	const callbacks = {
 		onInvokeWndProc: (proc, hwnd, msg, wParam, lParam) =>
 			cpu.callGuestStdcallAsync(proc, [hwnd, msg, wParam, lParam], async (thunk) => {
@@ -158,7 +158,7 @@ const guid = (mem, s) => {
 	return p;
 };
 
-// a guest COM object whose methods are HLE handlers registered for the test
+// a guest COM object whose methods are HRT handlers registered for the test
 let fakeSeq = 0;
 function fakeCom(t, methods) {
 	const { mem, imports } = t;

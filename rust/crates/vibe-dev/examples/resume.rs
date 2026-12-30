@@ -128,7 +128,7 @@ fn main() {
 		println!("unimplemented: {}", u);
 	}
 	if !m.board.bios.unknown_callbacks.is_empty() {
-		println!("unknown HLE callbacks: {:02X?}", m.board.bios.unknown_callbacks);
+		println!("unknown HRT callbacks: {:02X?}", m.board.bios.unknown_callbacks);
 	}
 	if !m.board.hw.unknown_ports.is_empty() {
 		println!("unknown ports: {:04X?}", m.board.hw.unknown_ports);

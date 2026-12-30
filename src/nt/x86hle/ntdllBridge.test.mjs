@@ -379,7 +379,7 @@ const STUB_IMPORTS = [
 	{ dll: 'comctl32.dll', funcs: [17] },
 ];
 
-test('imports from a DLL absent on disk resolve to HLE thunks backed by PeStubRegistry', () => {
+test('imports from a DLL absent on disk resolve to HRT thunks backed by PeStubRegistry', () => {
 	const registry = PeStubRegistry.fromBytes(new Uint8Array(fs.readFileSync(path.join(ROOT, 'public/catalogs/pe-stubs.json.br'))));
 	const mem = new GuestMemory();
 	const imports = new HleImportRegistry();
@@ -391,7 +391,7 @@ test('imports from a DLL absent on disk resolve to HLE thunks backed by PeStubRe
 	const flush = byName.get('dwmapi.dll!DwmFlush');
 	assert.equal(flush.stub, true);
 	assert.equal(imports.resolve(flush.thunkAddr).funcName, 'DwmFlush');
-	assert.equal(mem.readU32(flush.iatAddr), flush.thunkAddr, 'IAT patched with the HLE thunk');
+	assert.equal(mem.readU32(flush.iatAddr), flush.thunkAddr, 'IAT patched with the HRT thunk');
 	assert.equal(byName.get('dwmapi.dll!DwmIsCompositionEnabled').stub, true);
 
 	// unknown DLLs and pack ordinals (synthetic positions) give no stub evidence

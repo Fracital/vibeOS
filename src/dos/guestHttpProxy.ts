@@ -1,4 +1,4 @@
-// HTTP endpoint for guest sockets that the Winsock HLE (guestWinsockHle.ts) opens to port 80 or to
+// HTTP endpoint for guest sockets that the Winsock HRT (guestWinsockHle.ts) opens to port 80 or to
 // the proxy address 10.0.2.2:8080. The guest browser speaks plain HTTP/1.0 or 1.1 into one end of
 // an in-page stream pair; this end parses the request, fetches it on the host through
 // retroProxy.fetchForGuest (HTTPS upgrade, windows-1252 transcoding, https:// links rewritten to

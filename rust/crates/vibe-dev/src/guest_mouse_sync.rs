@@ -728,6 +728,12 @@ pub fn linearize_xp_ballistics_blocks(ram: &mut [u8], blocks: &[usize]) -> bool 
 	ok
 }
 
+/// Returns true if a guest title, snapshot name, or extension tag identifies Windows CE.
+pub fn is_wince_guest_label(label: &str) -> bool {
+	let lower = label.to_ascii_lowercase();
+	lower.contains("wince") || lower.contains("windows ce")
+}
+
 /// Stateful direct-RAM mouse synchronizer for Windows 1.0 through Windows XP.
 #[derive(Clone, Debug)]
 pub struct GuestKernelMouseSync {
@@ -745,6 +751,8 @@ pub struct GuestKernelMouseSync {
 	xp_ballistics: Option<Vec<usize>>,
 	xp_linear: bool,
 	scan_interval_ms: u64,
+	skip_full_scan: bool,
+	disabled: bool,
 	#[cfg(not(target_arch = "wasm32"))]
 	clock_epoch: Option<Instant>,
 	#[cfg(target_arch = "wasm32")]
@@ -780,6 +788,8 @@ impl GuestKernelMouseSync {
 			xp_ballistics: None,
 			xp_linear: false,
 			scan_interval_ms,
+			skip_full_scan: false,
+			disabled: false,
 			#[cfg(not(target_arch = "wasm32"))]
 			clock_epoch: None,
 			#[cfg(target_arch = "wasm32")]
@@ -803,6 +813,26 @@ impl GuestKernelMouseSync {
 		self.pending_pre_y = 0;
 		self.xp_ballistics = None;
 		self.xp_linear = false;
+	}
+
+	/// Configures whether full RAM signature scans are skipped (O(1) known-offset checks still run).
+	pub fn set_skip_full_scan(&mut self, skip: bool) {
+		self.skip_full_scan = skip;
+	}
+
+	/// Disables detection completely for unsupported guests such as Windows CE.
+	pub fn set_disabled(&mut self, disabled: bool) {
+		self.disabled = disabled;
+		if disabled {
+			self.target = None;
+		}
+	}
+
+	/// Configures WinCE skipping from a guest title, snapshot path, or extension label.
+	pub fn set_guest_label(&mut self, label: &str) {
+		if is_wince_guest_label(label) {
+			self.set_disabled(true);
+		}
 	}
 
 	/// Returns the currently tracked guest kernel mouse target, if any.
@@ -855,8 +885,17 @@ impl GuestKernelMouseSync {
 	/// structure using the internal monotonic clock, with exponential backoff and > 512 MiB
 	/// large-RAM protection (known offsets only on > 512 MiB; `apply()` enables full large scan).
 	pub fn detect(&mut self, ram: &[u8], screen_w: u32, screen_h: u32) -> bool {
+		if self.disabled {
+			return false;
+		}
 		let now_ms = self.now_ms();
-		self.detect_at(ram, screen_w, screen_h, now_ms, false, false)
+		let prev_scan_ms = self.last_scan_ms;
+		let found = self.detect_at(ram, screen_w, screen_h, now_ms, false, false);
+		if self.last_scan_ms != prev_scan_ms {
+			// Stamp completion time so a slow full-RAM scan never immediately re-triggers next frame.
+			self.last_scan_ms = Some(self.now_ms());
+		}
+		found
 	}
 
 	/// Deterministic-clock variant of [`Self::detect`] with explicit `force_scan` and
@@ -870,6 +909,9 @@ impl GuestKernelMouseSync {
 		force_scan: bool,
 		allow_large_scan: bool,
 	) -> bool {
+		if self.disabled {
+			return false;
+		}
 		let w = screen_w as i32;
 		let h = screen_h as i32;
 
@@ -921,16 +963,16 @@ impl GuestKernelMouseSync {
 			return false;
 		}
 
-		if large && !allow_large_scan && !force_scan {
-			// Known offsets only; the full scan waits for apply().
+		if (large && !allow_large_scan && !force_scan) || (self.skip_full_scan && !force_scan) {
+			// Known offsets only; avoid full RAM scans when disabled or on > 512 MiB passive polls.
 			self.target = detect_guest_kernel_mouse(ram, screen_w, screen_h, false);
 			return self.target.is_some();
 		}
 
+		self.target = detect_guest_kernel_mouse(ram, screen_w, screen_h, true);
 		self.last_scan_ms = Some(now_ms);
 		self.last_scan_width = screen_w;
 		self.last_scan_height = screen_h;
-		self.target = detect_guest_kernel_mouse(ram, screen_w, screen_h, true);
 		if self.target.is_some() {
 			self.failed_scans = 0;
 			true

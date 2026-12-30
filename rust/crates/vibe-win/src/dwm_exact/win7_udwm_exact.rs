@@ -228,23 +228,17 @@ pub fn win7_gaussian_kernel_f32() -> [f32; WIN7_GAUSSIAN_TAPS] {
     k
 }
 
-/// Convert the normalized 25-tap Gaussian kernel to Q16 fixed-point weights summing to `65536`.
-fn win7_gaussian_kernel_q16() -> [u32; WIN7_GAUSSIAN_TAPS] {
-    let kf = win7_gaussian_kernel_f32();
-    let mut q = [0u32; WIN7_GAUSSIAN_TAPS];
-    let mut sum = 0u32;
-    for i in 0..WIN7_GAUSSIAN_TAPS {
-        let v = (kf[i] * 65536.0 + 0.5) as u32;
-        q[i] = v;
-        sum += v;
-    }
-    // Absorb any +-1 rounding drift into the center tap so sum == 65536 exactly.
-    if sum < 65536 {
-        q[WIN7_GAUSSIAN_RADIUS] += 65536 - sum;
-    } else if sum > 65536 {
-        q[WIN7_GAUSSIAN_RADIUS] = q[WIN7_GAUSSIAN_RADIUS].saturating_sub(sum - 65536);
-    }
-    q
+/// Precomputed Q16 fixed-point weights for the 25-tap Windows 7 Gaussian blur
+/// kernel (`sigma = 4.0`, `radius = 12`), summing to `65536` exactly.
+const WIN7_GAUSSIAN_KERNEL_Q16: [u32; WIN7_GAUSSIAN_TAPS] = [
+    73, 149, 288, 521, 886, 1416, 2126, 2998, 3971, 4942, 5778, 6346, 6548,
+    6346, 5778, 4942, 3971, 2998, 2126, 1416, 886, 521, 288, 149, 73,
+];
+
+/// Return the cached Q16 fixed-point weights for the 25-tap Gaussian kernel.
+#[inline]
+const fn win7_gaussian_kernel_q16() -> &'static [u32; WIN7_GAUSSIAN_TAPS] {
+    &WIN7_GAUSSIAN_KERNEL_Q16
 }
 
 /// Reusable scratch buffers for zero-allocation 2-pass Gaussian dirty-rect blur.
@@ -269,28 +263,13 @@ impl GaussianBlurScratch {
     }
 }
 
-/// 2-pass separable Gaussian blur (`sigma = 4.0`, radius `12 px`) matching
-/// `dwmcore!CBlurRenderingGraphBuilder`.
-///
-/// Reads a `dirty` rectangle padded by `12 px` from `src`, runs horizontal then
-/// vertical 25-tap Gaussian passes, and writes only the unpadded `dirty` region
-/// into `dst`. Tiled dirty rects are bit-identical to full-surface blur.
-pub fn gaussian_blur_2pass_dirty(
+/// Copy the padded `region` from `src` into `scratch.buf_a` and run pass 1
+/// (horizontal 25-tap Gaussian) into `scratch.buf_b`. Returns `(rw, rh)`.
+fn gaussian_blur_pass1_horizontal(
     src: &Surface,
-    dst: &mut Surface,
-    dirty: Rect,
+    region: Rect,
     scratch: &mut GaussianBlurScratch,
-) {
-    assert_eq!(src.width, dst.width, "src and dst width must match");
-    assert_eq!(src.height, dst.height, "src and dst height must match");
-
-    let clipped = dirty.clamp_to_bounds(src.width, src.height);
-    if clipped.is_empty() {
-        return;
-    }
-
-    let pad = WIN7_GAUSSIAN_RADIUS as i32;
-    let region = clipped.expand(pad).clamp_to_bounds(src.width, src.height);
+) -> (usize, usize) {
     let rw = region.w as usize;
     let rh = region.h as usize;
     let byte_len = rw * rh * 4;
@@ -309,9 +288,7 @@ pub fn gaussian_blur_2pass_dirty(
     let weights = win7_gaussian_kernel_q16();
     let r_i = WIN7_GAUSSIAN_RADIUS as isize;
     let max_x = (rw - 1) as isize;
-    let max_y = (rh - 1) as isize;
 
-    // Pass 1: Horizontal 25-tap Gaussian (buf_a -> buf_b)
     for y in 0..rh {
         let row_off = y * reg_stride;
         for x in 0..rw {
@@ -336,17 +313,36 @@ pub fn gaussian_blur_2pass_dirty(
         }
     }
 
-    // Pass 2: Vertical 25-tap Gaussian (buf_b -> buf_a)
+    (rw, rh)
+}
+
+/// Run pass 2 (vertical 25-tap Gaussian) from `buf_b` into `dst` at `(dst_x0, dst_y0)`
+/// with row stride `dst_stride` bytes.
+#[allow(clippy::too_many_arguments)]
+fn gaussian_blur_pass2_vertical(
+    clipped: Rect,
+    region: Rect,
+    rw: usize,
+    rh: usize,
+    buf_b: &[u8],
+    dst: &mut [u8],
+    dst_stride: usize,
+    dst_x0: usize,
+    dst_y0: usize,
+) {
+    let weights = win7_gaussian_kernel_q16();
+    let r_i = WIN7_GAUSSIAN_RADIUS as isize;
+    let max_y = (rh - 1) as isize;
+    let reg_stride = rw * 4;
     let ox = (clipped.x - region.x) as usize;
     let oy = (clipped.y - region.y) as usize;
     let cw = clipped.w as usize;
     let ch = clipped.h as usize;
-    let dst_stride = dst.width as usize * 4;
 
     for row in 0..ch {
         let y = oy + row;
         let yi = y as isize;
-        let dst_row_off = ((clipped.y as usize) + row) * dst_stride + (clipped.x as usize) * 4;
+        let dst_row_off = (dst_y0 + row) * dst_stride + dst_x0 * 4;
         for col in 0..cw {
             let x = ox + col;
             let col_off = x * 4;
@@ -357,18 +353,88 @@ pub fn gaussian_blur_2pass_dirty(
             for (t, &w) in weights.iter().enumerate() {
                 let sy = (yi + t as isize - r_i).clamp(0, max_y) as usize;
                 let idx = sy * reg_stride + col_off;
-                ar += scratch.buf_b[idx] as u32 * w;
-                ag += scratch.buf_b[idx + 1] as u32 * w;
-                ab += scratch.buf_b[idx + 2] as u32 * w;
-                aa += scratch.buf_b[idx + 3] as u32 * w;
+                ar += buf_b[idx] as u32 * w;
+                ag += buf_b[idx + 1] as u32 * w;
+                ab += buf_b[idx + 2] as u32 * w;
+                aa += buf_b[idx + 3] as u32 * w;
             }
             let out_idx = dst_row_off + col * 4;
-            dst.pixels[out_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
-            dst.pixels[out_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
-            dst.pixels[out_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
-            dst.pixels[out_idx + 3] = ((aa + 0x8000) >> 16).min(255) as u8;
+            dst[out_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
+            dst[out_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
+            dst[out_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
+            dst[out_idx + 3] = ((aa + 0x8000) >> 16).min(255) as u8;
         }
     }
+}
+
+/// 2-pass separable Gaussian blur (`sigma = 4.0`, radius `12 px`) for a single
+/// glass band, writing tightly packed `clipped.w * clipped.h * 4` RGBA bytes
+/// into `scratch.buf_a` (avoiding a full-screen `Surface` allocation per paint).
+///
+/// Safe to reuse `scratch.buf_a` because pass 2 only reads `scratch.buf_b`,
+/// and the padded `region` is always at least as large as `clipped`.
+fn gaussian_blur_2pass_into_scratch(
+    src: &Surface,
+    band: Rect,
+    scratch: &mut GaussianBlurScratch,
+) -> Rect {
+    let clipped = band.clamp_to_bounds(src.width, src.height);
+    if clipped.is_empty() {
+        return Rect::new(0, 0, 0, 0);
+    }
+    let pad = WIN7_GAUSSIAN_RADIUS as i32;
+    let region = clipped.expand(pad).clamp_to_bounds(src.width, src.height);
+    let (rw, rh) = gaussian_blur_pass1_horizontal(src, region, scratch);
+    let band_stride = clipped.w as usize * 4;
+    gaussian_blur_pass2_vertical(
+        clipped,
+        region,
+        rw,
+        rh,
+        &scratch.buf_b,
+        &mut scratch.buf_a,
+        band_stride,
+        0,
+        0,
+    );
+    clipped
+}
+
+/// 2-pass separable Gaussian blur (`sigma = 4.0`, radius `12 px`) matching
+/// `dwmcore!CBlurRenderingGraphBuilder`.
+///
+/// Reads a `dirty` rectangle padded by `12 px` from `src`, runs horizontal then
+/// vertical 25-tap Gaussian passes, and writes only the unpadded `dirty` region
+/// into `dst`. Tiled dirty rects are bit-identical to full-surface blur.
+pub fn gaussian_blur_2pass_dirty(
+    src: &Surface,
+    dst: &mut Surface,
+    dirty: Rect,
+    scratch: &mut GaussianBlurScratch,
+) {
+    assert_eq!(src.width, dst.width, "src and dst width must match");
+    assert_eq!(src.height, dst.height, "src and dst height must match");
+
+    let clipped = dirty.clamp_to_bounds(src.width, src.height);
+    if clipped.is_empty() {
+        return;
+    }
+
+    let pad = WIN7_GAUSSIAN_RADIUS as i32;
+    let region = clipped.expand(pad).clamp_to_bounds(src.width, src.height);
+    let (rw, rh) = gaussian_blur_pass1_horizontal(src, region, scratch);
+    let dst_stride = dst.width as usize * 4;
+    gaussian_blur_pass2_vertical(
+        clipped,
+        region,
+        rw,
+        rh,
+        &scratch.buf_b,
+        &mut dst.pixels,
+        dst_stride,
+        clipped.x as usize,
+        clipped.y as usize,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1689,10 +1755,6 @@ pub fn render_win7_udwm_window_with_sprites(
         return metrics;
     }
 
-    // 2. 2-pass separable Gaussian blur (sigma = 4.0, radius = 12 px) over the dirty region.
-    let mut blurred = Surface::new(desktop_bg.width, desktop_bg.height, Rgba8::default());
-    gaussian_blur_2pass_dirty(desktop_bg, &mut blurred, region, scratch);
-
     let w_f = win.w as f32;
     let h_f = win.h as f32;
     let max_r = (w_f * 0.5).min(h_f * 0.5);
@@ -1709,62 +1771,115 @@ pub fn render_win7_udwm_window_with_sprites(
 
     let cr = metrics.client_rect;
 
-    // 3. Shade non-client Aero Glass pixels + 1px dark outer + 1px subtle inner highlight.
-    for y in region.y..region.bottom() {
-        let ly = (y - win.y) as f32 + 0.5;
-        for x in region.x..region.right() {
-            if cr.contains(x, y) {
-                continue;
+    // 2. Decompose `region` minus the opaque interior `client_rect` into up to
+    //    4 non-overlapping glass bands so we never blur pixels behind the client
+    //    area and reuse `scratch` with zero per-window full-screen allocation.
+    let mut bands = [Rect::new(0, 0, 0, 0); 4];
+    let mut band_count = 0usize;
+    let cr_hit = if cr.is_empty() {
+        Rect::new(0, 0, 0, 0)
+    } else {
+        region.intersect(cr)
+    };
+    if cr_hit.is_empty() {
+        bands[0] = region;
+        band_count = 1;
+    } else {
+        let mid_y0 = cr_hit.y;
+        let mid_y1 = cr_hit.bottom();
+        let mid_x0 = cr_hit.x;
+        let mid_x1 = cr_hit.right();
+        if mid_y0 > region.y {
+            bands[band_count] = Rect::new(region.x, region.y, region.w, mid_y0 - region.y);
+            band_count += 1;
+        }
+        if region.bottom() > mid_y1 {
+            bands[band_count] =
+                Rect::new(region.x, mid_y1, region.w, region.bottom() - mid_y1);
+            band_count += 1;
+        }
+        let mid_h = mid_y1 - mid_y0;
+        if mid_h > 0 {
+            if mid_x0 > region.x {
+                bands[band_count] = Rect::new(region.x, mid_y0, mid_x0 - region.x, mid_h);
+                band_count += 1;
             }
-            let lx = (x - win.x) as f32 + 0.5;
-            let sdf = rounded_rect_sdf(lx, ly, w_f, h_f, r_top, r_bot);
-            let cov = sdf_coverage(sdf);
-            if cov <= 0.0 {
-                continue;
+            if region.right() > mid_x1 {
+                bands[band_count] =
+                    Rect::new(mid_x1, mid_y0, region.right() - mid_x1, mid_h);
+                band_count += 1;
             }
+        }
+    }
 
-            let bg_px = blurred.get_pixel(x, y);
-            // Screen-space (x, y) keeps reflection streaks fixed on the desktop.
-            let glass = shade_win7_glass_pixel(bg_px, &spec.colorization, spec.active, x, y);
-            let glass_a = (cov * 255.0 + 0.5) as u8;
-            out.blend_pixel(x, y, Rgba8::new(glass.r, glass.g, glass.b, glass_a));
+    // 3. Blur each non-client glass band into `scratch` and shade Aero Glass pixels
+    //    + 1px dark outer + 1px subtle inner highlight + client-well edges.
+    for &band in &bands[..band_count] {
+        let b = gaussian_blur_2pass_into_scratch(desktop_bg, band, scratch);
+        if b.is_empty() {
+            continue;
+        }
+        let band_stride = b.w as usize * 4;
+        for y in b.y..b.bottom() {
+            let ly = (y - win.y) as f32 + 0.5;
+            let row_off = (y - b.y) as usize * band_stride;
+            for x in b.x..b.right() {
+                let lx = (x - win.x) as f32 + 0.5;
+                let sdf = rounded_rect_sdf(lx, ly, w_f, h_f, r_top, r_bot);
+                let cov = sdf_coverage(sdf);
+                if cov <= 0.0 {
+                    continue;
+                }
 
-            // Outer 1px dark edge (#283848).
-            let ring0 = sdf_ring_coverage(sdf, 0.0);
-            if ring0 > 0.0 {
-                out.blend_pixel(
-                    x,
-                    y,
-                    Rgba8::new(0x28, 0x38, 0x48, (ring0 * outer_dark_a + 0.5) as u8),
+                let idx = row_off + (x - b.x) as usize * 4;
+                let bg_px = Rgba8::new(
+                    scratch.buf_a[idx],
+                    scratch.buf_a[idx + 1],
+                    scratch.buf_a[idx + 2],
+                    scratch.buf_a[idx + 3],
                 );
-            }
-            // Inner 1px subtle glass specular highlight.
-            let ring1 = sdf_ring_coverage(sdf, 1.0);
-            if ring1 > 0.0 {
-                out.blend_pixel(
-                    x,
-                    y,
-                    Rgba8::new(255, 255, 255, (ring1 * inner_spec_a + 0.5) as u8),
-                );
-            }
+                // Screen-space (x, y) keeps reflection streaks fixed on the desktop.
+                let glass = shade_win7_glass_pixel(bg_px, &spec.colorization, spec.active, x, y);
+                let glass_a = (cov * 255.0 + 0.5) as u8;
+                out.blend_pixel(x, y, Rgba8::new(glass.r, glass.g, glass.b, glass_a));
 
-            // Crisp 1px dark client-well edge on all 4 sides. Omit the extra bright
-            // horizontal stripe at y == cr.bottom() + 1 so the 8px bottom frame stays
-            // uniform frosted Aero glass without a double white/blue border.
-            if !cr.is_empty() {
-                let on_client_dark = ((x >= cr.x - 1 && x <= cr.right())
-                    && (y == cr.y - 1 || y == cr.bottom()))
-                    || ((y >= cr.y - 1 && y <= cr.bottom())
-                        && (x == cr.x - 1 || x == cr.right()));
-                if on_client_dark {
-                    out.blend_pixel(x, y, Rgba8::new(0, 0, 0, client_dark_a));
-                } else {
-                    let on_client_light = ((x >= cr.x - 2 && x <= cr.right() + 1)
-                        && y == cr.y - 2)
-                        || ((y >= cr.y - 2 && y <= cr.bottom())
-                            && (x == cr.x - 2 || x == cr.right() + 1));
-                    if on_client_light {
-                        out.blend_pixel(x, y, Rgba8::new(255, 255, 255, client_light_a));
+                // Outer 1px dark edge (#283848).
+                let ring0 = sdf_ring_coverage(sdf, 0.0);
+                if ring0 > 0.0 {
+                    out.blend_pixel(
+                        x,
+                        y,
+                        Rgba8::new(0x28, 0x38, 0x48, (ring0 * outer_dark_a + 0.5) as u8),
+                    );
+                }
+                // Inner 1px subtle glass specular highlight.
+                let ring1 = sdf_ring_coverage(sdf, 1.0);
+                if ring1 > 0.0 {
+                    out.blend_pixel(
+                        x,
+                        y,
+                        Rgba8::new(255, 255, 255, (ring1 * inner_spec_a + 0.5) as u8),
+                    );
+                }
+
+                // Crisp 1px dark client-well edge on all 4 sides. Omit the extra bright
+                // horizontal stripe at y == cr.bottom() + 1 so the 8px bottom frame stays
+                // uniform frosted Aero glass without a double white/blue border.
+                if !cr.is_empty() {
+                    let on_client_dark = ((x >= cr.x - 1 && x <= cr.right())
+                        && (y == cr.y - 1 || y == cr.bottom()))
+                        || ((y >= cr.y - 1 && y <= cr.bottom())
+                            && (x == cr.x - 1 || x == cr.right()));
+                    if on_client_dark {
+                        out.blend_pixel(x, y, Rgba8::new(0, 0, 0, client_dark_a));
+                    } else {
+                        let on_client_light = ((x >= cr.x - 2 && x <= cr.right() + 1)
+                            && y == cr.y - 2)
+                            || ((y >= cr.y - 2 && y <= cr.bottom())
+                                && (x == cr.x - 2 || x == cr.right() + 1));
+                        if on_client_light {
+                            out.blend_pixel(x, y, Rgba8::new(255, 255, 255, client_light_a));
+                        }
                     }
                 }
             }
@@ -2174,17 +2289,24 @@ pub fn render_win7_taskbar_with_sprites(
     }
 
     // 1. 2-pass separable Gaussian blur (sigma = 4.0, radius = 12 px) behind taskbar.
-    let mut blurred = Surface::new(desktop_bg.width, desktop_bg.height, Rgba8::default());
-    gaussian_blur_2pass_dirty(desktop_bg, &mut blurred, region, scratch);
+    let b = gaussian_blur_2pass_into_scratch(desktop_bg, region, scratch);
+    let band_stride = b.w as usize * 4;
 
     // 2. Shade taskbar glass with smoked Aero Superbar tint + top 1px dark line + 1px white specular highlight.
     let bar_h = spec.bounds.h.max(1) as f32;
-    for y in region.y..region.bottom() {
+    for y in b.y..b.bottom() {
         let t = ((y - spec.bounds.y) as f32 / bar_h).clamp(0.0, 1.0);
         let smoke_a = (112.0 + 26.0 * t).round() as u8;
         let smoke = Rgba8::new(6, 18, 34, smoke_a);
-        for x in region.x..region.right() {
-            let bg_px = blurred.get_pixel(x, y);
+        let row_off = (y - b.y) as usize * band_stride;
+        for x in b.x..b.right() {
+            let idx = row_off + (x - b.x) as usize * 4;
+            let bg_px = Rgba8::new(
+                scratch.buf_a[idx],
+                scratch.buf_a[idx + 1],
+                scratch.buf_a[idx + 2],
+                scratch.buf_a[idx + 3],
+            );
             let glass = shade_win7_glass_pixel(bg_px, &spec.colorization, true, x, y);
             out.set_pixel(x, y, glass);
             out.blend_pixel(x, y, smoke);
@@ -2433,6 +2555,24 @@ mod tests {
         let sum: f32 = k.iter().sum();
         assert!((sum - 1.0).abs() < 1e-4, "Gaussian kernel sum must be 1.0, got {sum}");
         assert!(k[WIN7_GAUSSIAN_RADIUS] > k[0]);
+
+        // Verify cached Q16 table matches the f32 kernel and sums to 65536 exactly.
+        let mut expected_q = [0u32; WIN7_GAUSSIAN_TAPS];
+        let mut expected_sum = 0u32;
+        for i in 0..WIN7_GAUSSIAN_TAPS {
+            let v = (k[i] * 65536.0 + 0.5) as u32;
+            expected_q[i] = v;
+            expected_sum += v;
+        }
+        if expected_sum < 65536 {
+            expected_q[WIN7_GAUSSIAN_RADIUS] += 65536 - expected_sum;
+        } else if expected_sum > 65536 {
+            expected_q[WIN7_GAUSSIAN_RADIUS] =
+                expected_q[WIN7_GAUSSIAN_RADIUS].saturating_sub(expected_sum - 65536);
+        }
+        let q = win7_gaussian_kernel_q16();
+        assert_eq!(*q, expected_q);
+        assert_eq!(q.iter().sum::<u32>(), 65536);
 
         let src = Surface::win7_harmony_wallpaper(160, 120);
         let mut full = Surface::new(160, 120, Rgba8::default());

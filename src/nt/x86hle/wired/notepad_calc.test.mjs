@@ -47,7 +47,7 @@ test('win11 notepad.wasm and calc.wasm expose exact 64-bit vibe-exe2c ABI', () =
 	}
 });
 
-test('win11/notepad.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/notepad.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/notepad.wasm'));
 	const info = await runtime.loadModule('win11/notepad.wasm', bytes);
@@ -127,7 +127,7 @@ test('win11/notepad.wasm runs through DecompiledWasmRuntime with real dispatch64
 	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
-test('win11/calc.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, and entry trap diagnostics', async () => {
+test('win11/calc.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/calc.wasm'));
 	const info = await runtime.loadModule('win11/calc.wasm', bytes);

@@ -9,7 +9,7 @@
 // callback when due and otherwise yields the thread, so the scheduler polls it once a
 // slice. A wait that nothing else can satisfy moves the guest clock to the next due
 // time (GuestTimerHooks in threading.ts). Waitable timer completion routines are not
-// queued: the HLE has no APC delivery (QueueUserAPC succeeds without queueing), so a
+// queued: the HRT has no APC delivery (QueueUserAPC succeeds without queueing), so a
 // timer set with one still signals but its routine never runs.
 
 import { CoverageCall, def, defBoth, type CoverageHost } from './apiCoverageCore';

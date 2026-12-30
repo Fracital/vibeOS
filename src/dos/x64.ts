@@ -1318,7 +1318,7 @@ export class X64Engine {
 	set rip(v: bigint) { this.ripU64[0] = v; }
 	get rflags(): bigint { return this.rflagsU64[0]; }
 	set rflags(v: bigint) { this.rflagsU64[0] = v; }
-	// Direct host HLE callback invoked on 0xFE 0x38 0xC0 (CB_GUEST_HLE).
+	// Direct host HRT callback invoked on 0xFE 0x38 0xC0 (CB_GUEST_HLE).
 	// Returns 0 when handled (updating rip/regs/rflags), or non-zero on fault/unhandled.
 	hleCallback: ((nextRip: bigint) => number) | null = null;
 	// General host callback trap invoked on 0xFE 0x38 0xC1/0xC2 (display resize hooks).

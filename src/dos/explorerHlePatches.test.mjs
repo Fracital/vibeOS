@@ -457,7 +457,7 @@ test('msimg32 GradientFill, AlphaBlend and TransparentBlt track telemetry and su
 	assert.equal(explorer.telemetry.msimgTransparentBltCalls, 2);
 });
 
-test('dwmapi.dll 32-bit HLE handlers provide 1:1 Win32 semantics and telemetry', () => {
+test('dwmapi.dll 32-bit HRT handlers provide 1:1 Win32 semantics and telemetry', () => {
 	const { ram, explorer, callTrap, installExport } = makeHarness();
 	const isCompVa = 0x21000;
 	const extendVa = 0x21100;

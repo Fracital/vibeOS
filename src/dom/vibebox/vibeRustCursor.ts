@@ -22,7 +22,7 @@ interface CursorEntry {
 
 // the same arrows vibeDosHost.ts falls back to (tooling/extract-windows-boot-assets.mjs writes them)
 const CLASSIC_ARROW: CursorBitmap = { url: '/vibedos-boot/cursor-xp-arrow.png', width: 32, height: 32, hotX: 10, hotY: 10 };
-const AERO_ARROW: CursorBitmap = { url: '/vibedos-boot/cursor-aero-arrow.png', width: 32, height: 32, hotX: 0, hotY: 0 };
+const AERO_ARROW: CursorBitmap = { url: '/vibedos-boot/cursor-aero-arrow.png', width: 32, height: 32, hotX: 10, hotY: 10 };
 // Chromium refuses cursor images above 128 CSS px
 const CSS_CURSOR_MAX = 128;
 
@@ -547,6 +547,19 @@ function hashCursorRgba(rgba: Uint8Array): number {
 	return h >>> 0;
 }
 
+function setLruEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries = 64): void {
+	if (map.has(key)) {
+		map.delete(key);
+	} else {
+		while (map.size >= maxEntries) {
+			const oldest = map.keys().next().value;
+			if (oldest === undefined) break;
+			map.delete(oldest);
+		}
+	}
+	map.set(key, value);
+}
+
 const systemCursorCssCache = new Map<string, Promise<string>>();
 
 function renderCursorBitmapToCss(
@@ -1049,7 +1062,10 @@ export class RustCursor {
 		const activeScheme = this.scheme;
 		const shapeKey = `${normSet}|${activeScheme}|${normName ?? ''}|${hidden ? 1 : 0}`;
 		if (shapeKey === this.appliedShapeKey) {
-			this.apply();
+			const el = this.target();
+			if (el && (el !== this.lastTargetEl || this.shouldHideHostCursor(el) !== (this.lastAppliedCss === 'none'))) {
+				this.apply();
+			}
 			return;
 		}
 		if (shapeKey === this.pendingShapeKey) {
@@ -1070,16 +1086,16 @@ export class RustCursor {
 			this.apply();
 			return;
 		}
-		const hasSyncBase = loadedSets.has(set);
-		const hasSyncFiles = activeScheme === 'normal' || loadedFileSets.has(set);
+		const hasSyncBase = loadedSets.has(normSet);
+		const hasSyncFiles = activeScheme === 'normal' || loadedFileSets.has(normSet);
 		if (hasSyncBase && hasSyncFiles) {
-			const entries = loadedSets.get(set) ?? null;
-			const files = activeScheme === 'normal' ? null : (loadedFileSets.get(set) ?? null);
+			const entries = loadedSets.get(normSet) ?? null;
+			const files = activeScheme === 'normal' ? null : (loadedFileSets.get(normSet) ?? null);
 			const e = resolveCursorVariant(normName, activeScheme, entries, files);
 			this.known = Boolean(e);
 			this.current = e
 				? {
-						url: `/vibedos-boot/cursors-${set}/${e.file ?? `${normName}.png`}`,
+						url: `/vibedos-boot/cursors-${normSet}/${e.file ?? `${normName}.png`}`,
 						width: e.width,
 						height: e.height,
 						hotX: e.hotX,
@@ -1098,7 +1114,7 @@ export class RustCursor {
 			this.current = null;
 			this.apply();
 		}
-		void Promise.all([loadSet(set), activeScheme === 'normal' ? Promise.resolve(null) : loadCursorFiles(set)])
+		void Promise.all([loadSet(normSet), activeScheme === 'normal' ? Promise.resolve(null) : loadCursorFiles(normSet)])
 			.then(([entries, files]) => {
 				if (seq !== this.seq || this.disposed) return;
 				this.pendingShapeKey = null;
@@ -1106,7 +1122,7 @@ export class RustCursor {
 				this.known = Boolean(e);
 				this.current = e
 					? {
-							url: `/vibedos-boot/cursors-${set}/${e.file ?? `${normName}.png`}`,
+							url: `/vibedos-boot/cursors-${normSet}/${e.file ?? `${normName}.png`}`,
 							width: e.width,
 							height: e.height,
 							hotX: e.hotX,
@@ -1149,11 +1165,13 @@ export class RustCursor {
 		}
 		const imgKey = `${id}|${width}x${height}|${hashCursorRgba(rgba)}`;
 		let url = this.images.get(imgKey);
-		if (!url) {
+		if (url) {
+			this.images.delete(imgKey);
+			this.images.set(imgKey, url);
+		} else {
 			url = rgbaToUrl(width, height, rgba) ?? undefined;
 			if (url) {
-				if (this.images.size > 64) this.images.clear();
-				this.images.set(imgKey, url);
+				setLruEntry(this.images, imgKey, url, 64);
 			}
 		}
 		this.known = Boolean(url);
@@ -1185,6 +1203,9 @@ export class RustCursor {
 	}
 
 	private setElementCursor(el: HTMLElement, value: string): void {
+		if (value === this.lastAppliedCss && el === this.lastTargetEl && this.lastCursorEls.length > 0) {
+			return;
+		}
 		this.lastAppliedCss = value;
 		const nextEls: HTMLElement[] = [el];
 		if (typeof el.closest === 'function') {
@@ -1244,15 +1265,17 @@ export class RustCursor {
 		const key = `${w}x${h}|${hx},${hy}|${haloKey}|${bmp.url}`;
 		const hit = this.css.get(key);
 		if (hit !== undefined) {
+			this.css.delete(key);
+			this.css.set(key, hit);
 			this.setElementCursor(el, hit ?? 'default');
 			return;
 		}
-		// Fast synchronous path for 1:1 data URL bitmaps (e.g. Win16 decoded cursors) so cursor
-		// switches never flicker waiting on an async Image decode.
-		if (!wantsHalo && w === bmp.width && h === bmp.height && bmp.url.startsWith('data:')) {
-			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
-			if (this.css.size > 64) this.css.clear();
-			this.css.set(key, value);
+		// Fast synchronous path for unscaled non-halo bitmaps (data URLs and static PNGs) so
+		// cursor switches avoid async Image decode, canvas allocation, and toDataURL overhead.
+		if (!wantsHalo && w === bmp.width && h === bmp.height) {
+			const fallback = bmp.url.startsWith('data:') ? 'default' : fallbackKeywordForCursorName(bmp.name);
+			const value = `url("${bmp.url}") ${hx} ${hy}, ${fallback}`;
+			setLruEntry(this.css, key, value, 64);
 			this.setElementCursor(el, value);
 			return;
 		}
@@ -1261,8 +1284,7 @@ export class RustCursor {
 		const immediateCss = `url("${bmp.url}") ${hx} ${hy}, ${fallbackKeywordForCursorName(bmp.name)}`;
 		if (typeof Image === 'undefined') {
 			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
-			if (this.css.size > 64) this.css.clear();
-			this.css.set(key, value);
+			setLruEntry(this.css, key, value, 64);
 			this.setElementCursor(el, value);
 			return;
 		}
@@ -1273,6 +1295,7 @@ export class RustCursor {
 			let value: string | null = null;
 			try {
 				let source: CanvasImageSource = img;
+				let readyCanvas: HTMLCanvasElement | null = null;
 				if (wantsHalo) {
 					const nw = Math.max(1, bmp.width);
 					const nh = Math.max(1, bmp.height);
@@ -1287,34 +1310,40 @@ export class RustCursor {
 							const haloed = applyWhiteCursorHalo(imgData.data, nw, nh);
 							hcx.putImageData(new ImageData(haloed, nw, nh), 0, 0);
 							source = hc;
+							if (w === nw && h === nh) {
+								readyCanvas = hc;
+							}
 						} catch {
 							// Ignore pixel read errors and fall back to the original image.
 						}
 					}
 				}
-				const c = document.createElement('canvas');
-				c.width = w;
-				c.height = h;
-				const cx = c.getContext('2d');
-				if (cx) {
-					// Use high-quality smoothing when downscaling so 1px Win3.1 cursor outlines and
-					// I-beam stems stay intact; keep square nearest-neighbor pixels when upscaling.
-					cx.imageSmoothingEnabled = effScale < 1;
-					if (effScale < 1 && 'imageSmoothingQuality' in cx) {
-						cx.imageSmoothingQuality = 'high';
+				if (readyCanvas) {
+					value = `url("${readyCanvas.toDataURL('image/png')}") ${hx} ${hy}, default`;
+				} else {
+					const c = document.createElement('canvas');
+					c.width = w;
+					c.height = h;
+					const cx = c.getContext('2d');
+					if (cx) {
+						// Use high-quality smoothing when downscaling so 1px Win3.1 cursor outlines and
+						// I-beam stems stay intact; keep square nearest-neighbor pixels when upscaling.
+						cx.imageSmoothingEnabled = effScale < 1;
+						if (effScale < 1 && 'imageSmoothingQuality' in cx) {
+							cx.imageSmoothingQuality = 'high';
+						}
+						cx.drawImage(source, 0, 0, w, h);
+						value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
 					}
-					cx.drawImage(source, 0, 0, w, h);
-					value = `url("${c.toDataURL('image/png')}") ${hx} ${hy}, default`;
 				}
 			} catch {
 				value = `url("${bmp.url}") ${hx} ${hy}, default`;
 			}
-			if (this.css.size > 64) this.css.clear();
-			this.css.set(key, value);
+			setLruEntry(this.css, key, value, 64);
 			if (!this.disposed && seq === this.seq && appliedScale === this.scale) this.apply();
 		};
 		img.onerror = () => {
-			this.css.set(key, null);
+			setLruEntry(this.css, key, null, 64);
 			if (!this.disposed && seq === this.seq && appliedScale === this.scale) this.apply();
 		};
 		img.src = bmp.url;

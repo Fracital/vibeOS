@@ -1,4 +1,4 @@
-// ntdll.dll exports without another handler in the Win32 HLE: process and
+// ntdll.dll exports without another handler in the Win32 HRT: process and
 // thread queries beyond what the ported syscall bridge answers, volume, file
 // and directory information over the NtKernel file handles, object and key
 // queries, SIDs, ACLs and security descriptors over their documented layouts,

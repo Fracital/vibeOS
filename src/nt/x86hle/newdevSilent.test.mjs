@@ -127,7 +127,7 @@ async function createHarness() {
 	return { mem, call, strW, strA };
 }
 
-test('newdev.dll silent HLE stubs succeed with zero UI and clear reboot flags', async () => {
+test('newdev.dll silent HRT stubs succeed with zero UI and clear reboot flags', async () => {
 	resetNewDevSilentStats();
 	const { mem, call, strW, strA } = await createHarness();
 	const rebootPtr = mem.heapAlloc(4, true);

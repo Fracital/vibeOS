@@ -1023,7 +1023,7 @@ impl IdeController {
 			return Some(self.bus_master_read8(port));
 		}
 		if port == self.ctrl_port {
-			return Some(if self.has_selected() { self.status } else { 0 });
+			return Some(if self.has_selected() { self.status } else { 0xFF });
 		}
 		let reg = port.wrapping_sub(self.base_port);
 		if !(1..=7).contains(&reg) {
@@ -1039,7 +1039,7 @@ impl IdeController {
 			6 => self.drive_head,
 			7 => {
 				self.irq_pending = false;
-				if self.has_selected() { self.status } else { 0 }
+				if self.has_selected() { self.status } else { 0xFF }
 			}
 			_ => unreachable!(),
 		})
@@ -1248,7 +1248,7 @@ impl IdeController {
 		}
 		if port == self.ctrl_port {
 			// alternate status leaves the pending interrupt alone
-			return if self.has_selected() { self.status } else { 0 };
+			return if self.has_selected() { self.status } else { 0xFF };
 		}
 		if port == self.ctrl_port.wrapping_add(1) {
 			let ds = if self.selected() == 0 { 0x01 } else { 0x02 };
@@ -1266,7 +1266,7 @@ impl IdeController {
 			6 => self.drive_head,
 			7 => {
 				self.irq_pending = false;
-				if self.has_selected() { self.status } else { 0 }
+				if self.has_selected() { self.status } else { 0xFF }
 			}
 			_ => 0xFF,
 		}
@@ -1899,5 +1899,38 @@ mod tests {
 		assert!(ide.is_irq_pending());
 		assert_eq!(ide.read_reg_fast(0x1F7), Some(SR_DRDY | SR_DSC));
 		assert!(!ide.is_irq_pending());
+	}
+
+	#[test]
+	fn unattached_ide_status_returns_floating_bus_ff() {
+		let mut ram = vec![0u8; 4096];
+		let mut irq = IrqSink::default();
+		let mut ide = IdeController::default();
+		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+
+		// No drives attached: both primary status (0x1F7) and alt status (0x3F6) float to 0xFF.
+		assert_eq!(ide.in8(&mut ctx, 0x3F6), 0xFF);
+		assert_eq!(ide.in8(&mut ctx, 0x1F7), 0xFF);
+		assert_eq!(ide.read_reg_fast(0x3F6), Some(0xFF));
+		assert_eq!(ide.read_reg_fast(0x1F7), Some(0xFF));
+
+		// With only drive 0 attached, selecting unattached drive 1 also floats to 0xFF.
+		ide.attach_drive(0, Box::new(MemoryBlockDevice::new(vec![0u8; 4 * SECTOR], true)), DriveOptions::default());
+		ide.out8(&mut ctx, 0x1F6, 0xB0);
+		ide.irq_pending = true;
+		assert_eq!(ide.in8(&mut ctx, 0x3F6), 0xFF);
+		assert!(ide.is_irq_pending());
+		assert_eq!(ide.read_reg_fast(0x3F6), Some(0xFF));
+		assert!(ide.is_irq_pending());
+		assert_eq!(ide.in8(&mut ctx, 0x1F7), 0xFF);
+		assert!(!ide.is_irq_pending());
+		ide.irq_pending = true;
+		assert_eq!(ide.read_reg_fast(0x1F7), Some(0xFF));
+		assert!(!ide.is_irq_pending());
+
+		// Selecting attached drive 0 still reports SR_DRDY | SR_DSC.
+		ide.out8(&mut ctx, 0x1F6, 0xA0);
+		assert_eq!(ide.in8(&mut ctx, 0x1F7), SR_DRDY | SR_DSC);
+		assert_eq!(ide.read_reg_fast(0x1F7), Some(SR_DRDY | SR_DSC));
 	}
 }

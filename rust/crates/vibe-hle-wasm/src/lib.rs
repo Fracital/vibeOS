@@ -1,9 +1,9 @@
-//! wasm32-unknown-unknown x86-32 PE32 HLE execution engine for vibeOS / Roblox Studio.
+//! wasm32-unknown-unknown x86-32 PE32 HRT execution engine for vibeOS / Roblox Studio.
 //!
 //! Owns guest linear RAM (`Vec<u8>`) and a 16-byte aligned RGBA8888 composed framebuffer
 //! directly inside WASM linear memory (zero `memmap2`, zero `libc`, zero OS threads).
 //! Executes guest x86-32 instructions via `vibe_cpu::Cpu`, serves high-volume Win32/CRT
-//! HLE calls directly in WASM without crossing back to JS, and exposes zero-copy
+//! HRT calls directly in WASM without crossing back to JS, and exposes zero-copy
 //! linear-memory pointers for guest RAM and the composed window framebuffer.
 
 use vibe_cpu::{Bus, Cpu, Mode, CS, DS, ES, FS, GS, SS};
@@ -22,7 +22,7 @@ pub const EXIT_HALTED: u32 = 3;
 pub const EXIT_FAULT: u32 = 4;
 pub const EXIT_CALLBACK_RET: u32 = 5;
 
-// Fast in-WASM Win32/CRT HLE operation IDs (registered per thunk address).
+// Fast in-WASM Win32/CRT HRT operation IDs (registered per thunk address).
 pub const FAST_OP_NONE: u8 = 0;
 pub const FAST_OP_MEMCPY: u8 = 1; // cdecl: (dst, src, len) -> dst
 pub const FAST_OP_MEMMOVE: u8 = 2; // cdecl: (dst, src, len) -> dst
@@ -373,7 +373,7 @@ impl HleEngine {
 		}
 	}
 
-	/// Executes a registered fast in-WASM Win32/CRT HLE function.
+	/// Executes a registered fast in-WASM Win32/CRT HRT function.
 	/// Returns `true` if handled completely inside WASM, `false` to fall back to JS.
 	#[inline]
 	fn try_fast_hle(&mut self, op: u8) -> bool {

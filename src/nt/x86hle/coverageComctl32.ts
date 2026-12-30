@@ -1,12 +1,12 @@
-// comctl32.dll exports without another handler in the Win32 HLE: the comctl32 heap
+// comctl32.dll exports without another handler in the Win32 HRT: the comctl32 heap
 // (Alloc, ReAlloc, Free, GetSize), Str_GetPtr/Str_SetPtr, the private string helpers
 // imported by ordinal, MRU lists kept in the registry, DPA_Clone, DPA_Merge and the
 // DPA stream calls, notifications, flat scroll bars over the normal scroll bar calls,
 // MenuHelp, CreateToolbar and CreateUpDownControl, property sheet page handles, and
-// the image list calls that extend the image list state the HLE already keeps.
+// the image list calls that extend the image list state the HRT already keeps.
 //
-// DPAs use the structure the DPA handlers elsewhere in the HLE use:
-// {cp, pp, hHeap, cpAlloc, cpGrow}, with pp a block from the HLE heap.
+// DPAs use the structure the DPA handlers elsewhere in the HRT use:
+// {cp, pp, hHeap, cpAlloc, cpGrow}, with pp a block from the HRT heap.
 
 import { CoverageCall, callComMethod, def, defForward } from './apiCoverageCore';
 
@@ -35,7 +35,7 @@ const wstr = (c: CoverageCall, s: string): number => {
 };
 
 // ---------------------------------------------------------------------------
-// the comctl32 heap: zero-filled blocks from the HLE heap, which Str_SetPtrW also uses
+// the comctl32 heap: zero-filled blocks from the HRT heap, which Str_SetPtrW also uses
 
 def(CC, 'Alloc', 1, (c) => c.ret(c.mem.heapAlloc(Math.max(1, c.arg(0)), true)));
 def(CC, 'ReAlloc', 2, (c) => {

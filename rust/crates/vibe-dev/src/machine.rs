@@ -1,5 +1,5 @@
 //! The vibeDOS PC as one native machine: guest RAM and the physical address map, the port
-//! bus, the HLE BIOS, snapshot restore and a run loop with the PIT on host time.
+//! bus, the HRT BIOS, snapshot restore and a run loop with the PIT on host time.
 //!
 //! This is the API the vibeBox host (CLI, window) drives:
 //!
@@ -83,6 +83,7 @@ pub struct Hw {
 	pub chip: Chipset,
 	pub vga: Vga,
 	pub svga: Svga,
+	pub s3: crate::s3_trio64::S3Trio64,
 	pub pci: PciBus,
 	pub disks: HashMap<u8, Disk>,
 	/// Ports read or written that no device decodes, for diagnostics.
@@ -298,6 +299,9 @@ impl Hw {
 
 	fn read_byte(&mut self, a: u64) -> u8 {
 		if (0xA0000..0xC0000).contains(&a) {
+			if self.vga.is_s3_mmio_enabled() && crate::s3_trio64::S3Trio64::is_mmio_addr(a) {
+				return self.s3.mmio_read((a - crate::s3_trio64::S3_MMIO_BASE) as u32, 1) as u8;
+			}
 			if a < 0xB0000 && self.svga.banked_enabled() {
 				return self.svga.read_banked((a - 0xA0000) as u32);
 			}
@@ -323,6 +327,13 @@ impl Hw {
 			return self.svga.mmio_read((a - mm) as u32, 1) as u8;
 		}
 		let lfb = self.svga.lfb_base as u64;
+		if self.vga.is_s3_mmio_enabled() {
+			let s3_lfb = self.vga.s3_lfb_base() as u64;
+			if a >= s3_lfb && a < s3_lfb.saturating_add(crate::s3_trio64::S3_VRAM_BYTES as u64) {
+				let off = (a - s3_lfb) as usize;
+				return if off < self.svga.vram.len() { self.svga.vram[off] } else { 0xFF };
+			}
+		}
 		if a >= lfb && a < self.svga_lfb_end() {
 			return self.svga.lfb_read_byte(a - lfb);
 		}
@@ -331,6 +342,10 @@ impl Hw {
 
 	fn write_byte(&mut self, a: u64, v: u8) {
 		if (0xA0000..0xC0000).contains(&a) {
+			if self.vga.is_s3_mmio_enabled() && crate::s3_trio64::S3Trio64::is_mmio_addr(a) {
+				self.s3.mmio_write((a - crate::s3_trio64::S3_MMIO_BASE) as u32, 1, v as u32, &mut self.svga.vram);
+				return;
+			}
 			if a < 0xB0000 && self.svga.banked_enabled() {
 				self.svga.write_banked((a - 0xA0000) as u32, v);
 				return;
@@ -372,6 +387,16 @@ impl Hw {
 			return;
 		}
 		let lfb = self.svga.lfb_base as u64;
+		if self.vga.is_s3_mmio_enabled() {
+			let s3_lfb = self.vga.s3_lfb_base() as u64;
+			if a >= s3_lfb && a < s3_lfb.saturating_add(crate::s3_trio64::S3_VRAM_BYTES as u64) {
+				let off = (a - s3_lfb) as usize;
+				if off < self.svga.vram.len() {
+					self.svga.vram[off] = v;
+				}
+				return;
+			}
+		}
 		if a >= lfb && a < self.svga_lfb_end() {
 			self.svga.lfb_write((a - lfb) as u32, &[v]);
 		}
@@ -1556,6 +1581,12 @@ impl Bus for Hw {
 			return true;
 		}
 		if a >= 0xA0000 && a + buf.len() as u64 <= 0xC0000 && (a >= 0xB0000 || !self.svga.banked_enabled()) {
+			if buf.len() <= 4 && self.vga.is_s3_mmio_enabled() && crate::s3_trio64::S3Trio64::is_mmio_addr(a) {
+				let v = self.s3.mmio_read((a - crate::s3_trio64::S3_MMIO_BASE) as u32, buf.len() as u8);
+				let bytes = v.to_le_bytes();
+				buf.copy_from_slice(&bytes[..buf.len()]);
+				return true;
+			}
 			self.vga.read_mem_slice(&self.ram, a as u32, buf);
 			return true;
 		}
@@ -1571,6 +1602,18 @@ impl Bus for Hw {
 			return true;
 		}
 		let lfb = self.svga.lfb_base as u64;
+		if self.vga.is_s3_mmio_enabled() {
+			let s3_lfb = self.vga.s3_lfb_base() as u64;
+			if a >= s3_lfb && a + buf.len() as u64 <= s3_lfb.saturating_add(crate::s3_trio64::S3_VRAM_BYTES as u64) {
+				let off = (a - s3_lfb) as usize;
+				if off + buf.len() <= self.svga.vram.len() {
+					buf.copy_from_slice(&self.svga.vram[off..off + buf.len()]);
+				} else {
+					buf.fill(0xFF);
+				}
+				return true;
+			}
+		}
 		if a >= lfb && a + buf.len() as u64 <= self.svga_lfb_end() {
 			self.svga.lfb_read((a - lfb) as u32, buf);
 			return true;
@@ -1596,6 +1639,12 @@ impl Bus for Hw {
 			return true;
 		}
 		if a >= 0xA0000 && a + data.len() as u64 <= 0xC0000 && (a >= 0xB0000 || !self.svga.banked_enabled()) {
+			if data.len() <= 4 && self.vga.is_s3_mmio_enabled() && crate::s3_trio64::S3Trio64::is_mmio_addr(a) {
+				let mut b = [0u8; 4];
+				b[..data.len()].copy_from_slice(data);
+				self.s3.mmio_write((a - crate::s3_trio64::S3_MMIO_BASE) as u32, data.len() as u8, u32::from_le_bytes(b), &mut self.svga.vram);
+				return true;
+			}
 			// Vista vga.sys/vgapnp.sys writes planar VGA memory directly to 0xA0000 while
 			// bootmgr's DISPI_LFB_ENABLED (0x41) is still set; switch rendering to VGA.
 			if a < 0xB0000 && self.svga.is_lfb_enabled() {
@@ -1619,6 +1668,16 @@ impl Bus for Hw {
 			return true;
 		}
 		let lfb = self.svga.lfb_base as u64;
+		if self.vga.is_s3_mmio_enabled() {
+			let s3_lfb = self.vga.s3_lfb_base() as u64;
+			if a >= s3_lfb && a + data.len() as u64 <= s3_lfb.saturating_add(crate::s3_trio64::S3_VRAM_BYTES as u64) {
+				let off = (a - s3_lfb) as usize;
+				if off + data.len() <= self.svga.vram.len() {
+					self.svga.vram[off..off + data.len()].copy_from_slice(data);
+				}
+				return true;
+			}
+		}
 		if a >= lfb && a + data.len() as u64 <= self.svga_lfb_end() {
 			self.svga.lfb_write((a - lfb) as u32, data);
 			return true;
@@ -1846,7 +1905,7 @@ pub struct Board {
 	pub bios: Bios,
 	/// win32k.sys entry points run as host code (`FE 38 C0`, see win32k_hle.rs)
 	pub win32k: Win32kHle,
-	/// 64-bit live in-VM HLE trap bridge (see hle64.rs)
+	/// 64-bit live in-VM HRT trap bridge (see hle64.rs)
 	pub hle64: Hle64Bridge,
 	/// Live guest display resizer (`FE 38 C1`/`C2`, see display_resize.rs)
 	pub display_resize: DisplayResizer,
@@ -3083,7 +3142,7 @@ impl Machine {
 	}
 
 	/// Cold-boots a fresh PC from either an external BIOS ROM (`CS=0xF000, IP=0xFFF0`) or a
-	/// bootable floppy/HDD/CD-ROM disk using the built-in HLE BIOS (`0x7C00` MBR / El Torito
+	/// bootable floppy/HDD/CD-ROM disk using the built-in HRT BIOS (`0x7C00` MBR / El Torito
 	/// loader), with no VDS1 snapshot required.
 	pub fn boot_cold(cfg: ColdBootConfig) -> Result<Machine, String> {
 		let ram_size = cfg.ram_size.max(crate::ram::MIN_RAM_SIZE);
@@ -3151,7 +3210,7 @@ impl Machine {
 			cpu.sys.flush_tlb();
 			Some(rom)
 		} else {
-			// HLE BIOS cold boot: install IVT, BDA, VGA mode 03h, and ROM stubs, then load MBR/El Torito.
+			// HRT BIOS cold boot: install IVT, BDA, VGA mode 03h, and ROM stubs, then load MBR/El Torito.
 			bios.install(&mut ram, &mut vga, &disks);
 			if let Some(vrom) = cfg.vga_bios_rom.as_ref() {
 				let vlen = vrom.len().min(0x20000);
@@ -3171,7 +3230,7 @@ impl Machine {
 			}
 			ram[load_phys..end].copy_from_slice(&payload);
 
-			// Install ACPI 2.0 tables (RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT) for HLE BIOS boots.
+			// Install ACPI 2.0 tables (RSDP/RSDT/XSDT/FADT/MADT/HPET/FACS/DSDT) for HRT BIOS boots.
 			const ACPI2_RSDP_ROM_PHYS: usize = 0x000F_A000;
 			const ACPI2_TABLES_ROM_PHYS: usize = 0x000F_A100;
 			const ACPI2_RSDP_EBDA_PHYS: usize = 0x0009_FC10;
@@ -3252,6 +3311,7 @@ impl Machine {
 			chip,
 			vga,
 			svga,
+			s3: crate::s3_trio64::S3Trio64::new(),
 			pci,
 			disks,
 			unknown_ports: Default::default(),
@@ -3415,6 +3475,7 @@ impl Machine {
 			"ahci": hw.ahci.export(),
 			"dma": hw.dma.export(),
 			"audio": hw.audio.export(),
+			"ac97": hw.ac97.export_state(),
 		});
 		let mut vds = snapshot::serialize_ram(&meta, &hw.ram, &hw.svga.vram, &hw.vga.planes)?;
 		self.board.rust_replace.scrub_vds1_snapshot(&mut vds);
@@ -3815,6 +3876,9 @@ impl Machine {
 		let mut ac97 = Ac97::new();
 		ac97.nam_base = crate::pci::AC97_DEFAULT_NAM_BASE;
 		ac97.nabm_base = crate::pci::AC97_DEFAULT_NABM_BASE;
+		if meta["ac97"].is_object() {
+			ac97.import_state(&meta["ac97"]);
+		}
 		// Sync relocated PCI BARs for IDE Bus Master (1:1 BAR4), USB UHCI (1:2 BAR4), VBoxVmmDev (5:0 BAR0/BAR1), and AC97 (6:0 BAR0/BAR1)
 		for dev in &pci.devices {
 			if (dev.slot, dev.func) == (1, 1) {
@@ -3857,11 +3921,13 @@ impl Machine {
 			}
 		}
 
+		let ac97_irq_asserted = ac97.irq_pending();
 		let mut hw = Hw {
 			ram,
 			chip,
 			vga,
 			svga,
+			s3: crate::s3_trio64::S3Trio64::new(),
 			pci,
 			disks,
 			unknown_ports: Default::default(),
@@ -3895,7 +3961,7 @@ impl Machine {
 			ac97,
 			audio_playback_ns: 0,
 			ac97_playback_ns: 0,
-			ac97_irq_asserted: false,
+			ac97_irq_asserted,
 			audio_host_pull_until_ns: 0,
 			usb_frame_ns: 0,
 			kbd_watchdog_ns: 0,
@@ -5154,6 +5220,9 @@ impl Machine {
 	pub fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
 		self.board.win32k.begin_gpu_frame();
 		let hw = &mut self.board.hw;
+		if hw.vga.is_s3_mmio_enabled() {
+			return hw.s3.render_with_crtc(&hw.svga.vram, &hw.vga.dac, &hw.vga.crtc_regs, &hw.vga.s3_crtc, out);
+		}
 		if hw.svga.is_active_for_render() {
 			hw.svga.tick_mode_switch_hold();
 			if hw.vga.dac_dirty && hw.svga.active_bpp() == 8 {
@@ -5265,8 +5334,8 @@ impl Machine {
 		if w == 0 || h == 0 {
 			return self.board.hw.svga.preferred_display_size();
 		}
-		let aligned_w = ((w + 4) / 8 * 8).clamp(640, 2560);
-		let aligned_h = ((h + 1) / 2 * 2).clamp(480, 1600);
+		let aligned_w = (w / 8 * 8).clamp(640, 2560);
+		let aligned_h = (h / 2 * 2).clamp(480, 1600);
 		let hw = &mut self.board.hw;
 		let (sw, sh) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
 		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
@@ -5281,13 +5350,50 @@ impl Machine {
 		if width == 0 || height == 0 {
 			return self.board.hw.svga.preferred_display_size();
 		}
-		let aligned_w = ((width + 4) / 8 * 8).clamp(640, 2560);
-		let aligned_h = ((height + 1) / 2 * 2).clamp(480, 1600);
+		let aligned_w = (width / 8 * 8).clamp(640, 2560);
+		let aligned_h = (height / 2 * 2).clamp(480, 1600);
 		let hw = &mut self.board.hw;
+		// WinCE guests (unique PIC vector bases 0x40/0x48) use fixed display drivers with no
+		// SVGA/VMMDev dynamic resize support; return actual current dimensions untouched.
+		if crate::display_resize::is_wince_guest(hw) {
+			return if hw.svga.is_enabled() {
+				(hw.svga.xres.max(1), hw.svga.yres.max(1))
+			} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
+				(hw.vga.width as u32, hw.vga.height as u32)
+			} else {
+				(
+					(hw.vga.text_cols as u32 * 8).max(640),
+					(hw.vga.text_rows as u32 * 16).max(400),
+				)
+			};
+		}
 		if !self.cpu.sys.protected() && !hw.svga.is_enabled() && hw.vga.is_text_mode() {
 			let (tw, th) = hw.vga.resize_text_mode(&mut hw.ram, width, height);
 			self.board.bios.sync_mouse_bounds_to_video_mode(&hw.vga, &hw.svga);
 			return (tw, th);
+		}
+		// Real-mode planar VGA guests (Win1.01/2.03/3.0): resolve before mutating SVGA/EDID/
+		// VMMDev so fixed guests like Win1.01 return their real VGA dimensions cleanly.
+		if !self.cpu.sys.protected() && !hw.svga.is_enabled() && hw.vga.is_planar_mode() {
+			if let Some((rw, rh)) = self.board.win30_display_resize.request(&self.cpu, hw, width, height) {
+				return (rw, rh);
+			}
+			return (hw.vga.width.max(1) as u32, hw.vga.height.max(1) as u32);
+		}
+		// Fixed non-SVGA protected-mode guests (e.g. NT 3.1 640x480 planar VGA): return actual
+		// VGA dimensions without mutating preferred_display_size, EDID, or VMMDev state.
+		if self.cpu.sys.protected() && !hw.svga.is_enabled() && !hw.vga.is_text_mode() {
+			return (hw.vga.width.max(1) as u32, hw.vga.height.max(1) as u32);
+		}
+		// Fast-return current dimensions on duplicate resize requests (no redundant EDID/ROM/
+		// VMMDev IRQ).
+		if hw.svga.is_enabled()
+			&& hw.svga.xres == aligned_w
+			&& hw.svga.yres == aligned_h
+			&& hw.svga.preferred_display_size() == (aligned_w, aligned_h)
+			&& !self.board.display_resize.is_active()
+		{
+			return (hw.svga.xres, hw.svga.yres);
 		}
 		let (w, h) = hw.svga.set_preferred_display_size(aligned_w, aligned_h);
 		hw.svga.sync_dynamic_vbe_rom_modes(&mut hw.ram);
@@ -5306,10 +5412,6 @@ impl Machine {
 				if self.board.display_resize.request_win31(&self.cpu, hw, w31, h31) {
 					return (w31, h31);
 				}
-			}
-		} else if !self.cpu.sys.protected() && !hw.svga.is_enabled() && hw.vga.is_planar_mode() {
-			if let Some((rw, rh)) = self.board.win30_display_resize.request(&self.cpu, hw, width, height) {
-				return (rw, rh);
 			}
 		}
 		(w, h)
@@ -5563,7 +5665,7 @@ impl Machine {
 		if user_seg == 0 && user_off == 0 {
 			return;
 		}
-		// Install a one-byte HLE sentinel return target in BIOS ROM (F000:EFA0 -> RETF).
+		// Install a one-byte HRT sentinel return target in BIOS ROM (F000:EFA0 -> RETF).
 		const SENTINEL_SEG: u16 = 0xF000;
 		const SENTINEL_OFF: u16 = 0xEFA0;
 		let sentinel_pa = ((SENTINEL_SEG as usize) << 4) + SENTINEL_OFF as usize;
@@ -5647,7 +5749,7 @@ impl Machine {
 			self.cpu.sys.halted = false;
 			return true;
 		}
-		// Fallback for guests without IntelliMouse 4-byte wheel, USB tablet, or Win32k HLE input
+		// Fallback for guests without IntelliMouse 4-byte wheel, USB tablet, or Win32k HRT input
 		// (e.g. Windows 1.x/2.x/3.x Progman, Win95, DOS): synthesize Up/Down arrow key strokes.
 		if notches != 0 {
 			let steps = notches.unsigned_abs().clamp(1, 3);
@@ -6301,7 +6403,7 @@ mod tests {
 		//   mov word ptr es:[4], 0x0F42 ('B')
 		//   mov word ptr es:[6], 0x0F45 ('E')
 		//   mov ah, 0x02; xor bh, bh; mov dx, 0x0004; int 0x10 (set cursor to row 0, col 4)
-		//   mov ax, 0x0E21; int 0x10 (HLE BIOS teletype '!')
+		//   mov ax, 0x0E21; int 0x10 (HRT BIOS teletype '!')
 		//   cli; hlt
 		let mut mbr = vec![0u8; 512];
 		let code: &[u8] = &[

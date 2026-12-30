@@ -3,7 +3,7 @@
 // so vibeBox (the page and vibebox native, rust/crates/vibe-box/ui-js) gets the icons without the
 // NT desktop runtime.
 
-// win32Hle.ts exports the same path for the Win32 HLE; importing it here would load that runtime
+// win32Hle.ts exports the same path for the Win32 HRT; importing it here would load that runtime
 const WINXP_ICON_BASE_URL = '/icons/windows-xp';
 export const WIN_MODERN_ICON_BASE_URL = '/icons/windows-modern';
 export const WIN_REAL_ICON_BASE_URL = '/icons/windows-real';

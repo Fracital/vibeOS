@@ -160,7 +160,7 @@ export class ThreadPoolWorkerHost {
 				const res = mailbox.requestSyscall(thunkId, cpu.esp, tid);
 				cpu.eax = res.eax >>> 0;
 				cpu.esp = res.esp >>> 0;
-				// Pop return address left on guest stack by the call to the HLE thunk if unchanged.
+				// Pop return address left on guest stack by the call to the HRT thunk if unchanged.
 				const retAddr = mem.readU32(cpu.esp);
 				cpu.esp = (cpu.esp + 4) >>> 0;
 				cpu.eip = retAddr >>> 0;

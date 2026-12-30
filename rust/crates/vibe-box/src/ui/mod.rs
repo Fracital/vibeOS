@@ -388,14 +388,54 @@ pub mod serde_json_lite {
 pub struct HtmlChrome {
 	pub w: u32,
 	pub h: u32,
+	title: String,
+	shell: PathBuf,
 	canvas: dom::El,
 	msg: Option<dom::El>,
 	last_msg: String,
+	surface: Vec<u8>,
+	last_timings: dom::Timings,
+	chrome_dirty: bool,
+	canvas_dirty_in_dom: bool,
+	canvas_rect: Option<dom::HtmlRect>,
+	last_fw: u32,
+	last_fh: u32,
+	last_rgba: Vec<u8>,
 }
 
 /// Rows the runtime window adds around the guest screen (title bar, menubar, status bar and
 /// borders), from the 720x400 MS-DOS guest in its 720x478 browser window.
 pub const CHROME_EXTRA_H: u32 = 78;
+
+fn build_chrome(
+	shell: &Path,
+	title: &str,
+	w: u32,
+	h: u32,
+	status: &str,
+	surface: &mut Vec<u8>,
+) -> Result<(dom::El, Option<dom::El>, dom::Timings, bool, Option<dom::HtmlRect>), String> {
+	dom::open(&shell.display().to_string(), w, h)?;
+	let host = dom::query("#vo-windows").unwrap_or_else(dom::body);
+	let (win, canvas) = scenes::runtime(title, w, h);
+	host.child(win);
+	let msg = dom::query(".vibebox-statusbar .vqt-statusbar-msg");
+	if !status.is_empty() {
+		if let Some(m) = msg {
+			m.set_text(status);
+		}
+	}
+	let last_timings = dom::render_into(surface, w, h);
+	let mut chrome_dirty = false;
+	if let Some(r) = win.rect() {
+		if r.x != 0.0 || r.y != 0.0 {
+			win.style(&format!("width: {w}px; height: {h}px; left: {}px; top: {}px; z-index: 102;", -r.x.round(), -r.y.round()));
+			chrome_dirty = true;
+		}
+	}
+	let canvas_rect = if chrome_dirty { None } else { canvas.rect() };
+	Ok((canvas, msg, last_timings, chrome_dirty, canvas_rect))
+}
 
 impl HtmlChrome {
 	/// Opens the page for a guest of `fw` x `fh`; None when the UI references are missing.
@@ -403,30 +443,128 @@ impl HtmlChrome {
 		let dir = ref_dir();
 		let shell = write_shell(&dir)?;
 		let (w, h) = (fw, fh + CHROME_EXTRA_H);
-		dom::open(&shell.display().to_string(), w, h)?;
-		let host = dom::query("#vo-windows").unwrap_or_else(dom::body);
-		let (win, canvas) = scenes::runtime(title, w, h);
-		host.child(win);
-		let _ = dom::render(w, h);
-		if let Some(r) = win.rect() {
-			if r.x != 0.0 || r.y != 0.0 {
-				win.style(&format!("width: {w}px; height: {h}px; left: {}px; top: {}px; z-index: 102;", -r.x.round(), -r.y.round()));
-			}
-		}
-		let msg = dom::query(".vibebox-statusbar .vqt-statusbar-msg");
-		Ok(HtmlChrome { w, h, canvas, msg, last_msg: String::new() })
+		let mut surface = Vec::new();
+		let (canvas, msg, last_timings, chrome_dirty, canvas_rect) = build_chrome(&shell, title, w, h, "", &mut surface)?;
+		Ok(HtmlChrome {
+			w,
+			h,
+			title: title.to_string(),
+			shell,
+			canvas,
+			msg,
+			last_msg: String::new(),
+			surface,
+			last_timings,
+			chrome_dirty,
+			canvas_dirty_in_dom: false,
+			canvas_rect,
+			last_fw: 0,
+			last_fh: 0,
+			last_rgba: Vec::new(),
+		})
 	}
 
-	/// Puts the guest frame into the canvas, updates the status message and renders the page.
-	pub fn frame(&mut self, rgba: &[u8], fw: u32, fh: u32, status: &str) -> (Vec<u8>, dom::Timings) {
-		self.canvas.canvas_put(rgba, fw, fh);
-		if status != self.last_msg {
+	/// Resizes the chrome layout to match a new guest framebuffer size so the 1:1 blit fast
+	/// path stays active after guest mode switches instead of falling back to full HTML renders.
+	pub fn resize(&mut self, fw: u32, fh: u32) -> Result<(), String> {
+		if fw == 0 || fh == 0 {
+			return Ok(());
+		}
+		let (w, h) = (fw, fh.saturating_add(CHROME_EXTRA_H));
+		if self.w == w && self.h == h {
+			return Ok(());
+		}
+		let (canvas, msg, last_timings, chrome_dirty, canvas_rect) =
+			build_chrome(&self.shell, &self.title, w, h, &self.last_msg, &mut self.surface)?;
+		self.w = w;
+		self.h = h;
+		self.canvas = canvas;
+		self.msg = msg;
+		self.last_timings = last_timings;
+		self.chrome_dirty = chrome_dirty;
+		self.canvas_rect = canvas_rect;
+		self.canvas_dirty_in_dom = false;
+		self.last_fw = 0;
+		self.last_fh = 0;
+		Ok(())
+	}
+
+	/// Puts the guest frame into the canvas, updates the status message and renders the page
+	/// into the persistent surface buffer, skipping full chrome re-rasterization when clean.
+	/// Alpha is forced to 255 during the blit/upload so callers can pass raw `R8g8b8x8` bytes.
+	pub fn frame(&mut self, rgba: &[u8], fw: u32, fh: u32, status: &str) -> (&[u8], dom::Timings) {
+		let status_changed = status != self.last_msg;
+		let expected_len = (fw as usize).saturating_mul(fh as usize).saturating_mul(4);
+		let can_blit_1to1 = !self.chrome_dirty
+			&& !status_changed
+			&& rgba.len() == expected_len
+			&& self.surface.len() == (self.w as usize).saturating_mul(self.h as usize).saturating_mul(4)
+			&& self.canvas_rect.is_some_and(|r| {
+				let rx = r.x.round();
+				let ry = r.y.round();
+				let rw = r.w.round();
+				let rh = r.h.round();
+				rx >= 0.0
+					&& ry >= 0.0
+					&& rw == fw as f32
+					&& rh == fh as f32
+					&& (rx as u32).saturating_add(fw) <= self.w
+					&& (ry as u32).saturating_add(fh) <= self.h
+			});
+		// Fast path: when chrome layout/status are clean and the canvas maps 1:1 into surface,
+		// blit the guest frame straight into the persistent surface with fused opaque alpha fixup.
+		if can_blit_1to1 {
+			let r = self.canvas_rect.unwrap();
+			let rx = r.x.round() as usize;
+			let ry = r.y.round() as usize;
+			let row_bytes = (fw as usize) * 4;
+			let dst_stride = (self.w as usize) * 4;
+			let dx = rx * 4;
+			for row in 0..fh as usize {
+				let src_off = row * row_bytes;
+				let dst_off = (ry + row) * dst_stride + dx;
+				let src_row = &rgba[src_off..src_off + row_bytes];
+				let dst_row = &mut self.surface[dst_off..dst_off + row_bytes];
+				for (dp, sp) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+					dp[0] = sp[0];
+					dp[1] = sp[1];
+					dp[2] = sp[2];
+					dp[3] = 255;
+				}
+			}
+			self.last_fw = fw;
+			self.last_fh = fh;
+			self.canvas_dirty_in_dom = true;
+			return (&self.surface, self.last_timings);
+		}
+		if status_changed {
 			if let Some(m) = self.msg {
 				m.set_text(status);
 			}
 			self.last_msg = status.to_string();
+			self.chrome_dirty = true;
 		}
-		dom::render(self.w, self.h)
+		if self.canvas_dirty_in_dom || fw != self.last_fw || fh != self.last_fh || rgba != self.last_rgba.as_slice() {
+			self.last_fw = fw;
+			self.last_fh = fh;
+			self.last_rgba.resize(rgba.len(), 0);
+			let n = (rgba.len() / 4) * 4;
+			for (dp, sp) in self.last_rgba[..n].chunks_exact_mut(4).zip(rgba[..n].chunks_exact(4)) {
+				dp[0] = sp[0];
+				dp[1] = sp[1];
+				dp[2] = sp[2];
+				dp[3] = 255;
+			}
+			if n < rgba.len() {
+				self.last_rgba[n..].copy_from_slice(&rgba[n..]);
+			}
+			self.canvas.canvas_put(&self.last_rgba, self.last_fw, self.last_fh);
+			self.canvas_dirty_in_dom = false;
+		}
+		self.last_timings = dom::render_into(&mut self.surface, self.w, self.h);
+		self.canvas_rect = self.canvas.rect();
+		self.chrome_dirty = false;
+		(&self.surface, self.last_timings)
 	}
 
 	/// The canvas box in page pixels.

@@ -509,9 +509,6 @@ function detectProfileFromTheme(
 			nameLower.includes('fluent') ||
 			visualStyles.visualStyleVersion === 10
 		) {
-			if (hasModernMode) {
-				return { profile: 'mica-11', isDark };
-			}
 			return { profile: 'fluent-10', isDark };
 		}
 		if (nameLower.includes('windows 8') || nameLower.includes('metro')) {

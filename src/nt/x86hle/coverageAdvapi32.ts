@@ -1,4 +1,4 @@
-// advapi32 exports without another handler in the Win32 HLE: security
+// advapi32 exports without another handler in the Win32 HRT: security
 // descriptor, SID and ACL accessors over the documented layouts, well-known
 // SIDs, file and named-object security queries, RegQueryValue, the event log
 // and ETW calls a process makes when nobody is tracing, and service process

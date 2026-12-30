@@ -104,7 +104,7 @@ test('win10/ntdll.wasm runs through DecompiledWasmRuntime with real dispatch, fa
 	);
 });
 
-test('win10/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch, HLE, fallback, and entry trap diagnostics', async () => {
+test('win10/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win10/kernel32.wasm'));
 	const info = await runtime.loadModule('win10/kernel32.wasm', bytes);
@@ -166,7 +166,7 @@ test('win10/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch,
 	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
-test('win10/gdi32.wasm runs through DecompiledWasmRuntime with real dispatch, HLE, fallback, and clean entry return', async () => {
+test('win10/gdi32.wasm runs through DecompiledWasmRuntime with real dispatch, HRT, fallback, and clean entry return', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win10/gdi32.wasm'));
 	const info = await runtime.loadModule('win10/gdi32.wasm', bytes);
@@ -224,7 +224,7 @@ test('win10/gdi32.wasm runs through DecompiledWasmRuntime with real dispatch, HL
 	assert.equal(entry.hleCallsDuringCall, 0);
 });
 
-test('win10/explorer.wasm runs through DecompiledWasmRuntime with real dispatch, HLE, fallback, and entry trap diagnostics', async () => {
+test('win10/explorer.wasm runs through DecompiledWasmRuntime with real dispatch, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win10/explorer.wasm'));
 	const info = await runtime.loadModule('win10/explorer.wasm', bytes);
@@ -303,7 +303,7 @@ test('win10/explorer.wasm runs through DecompiledWasmRuntime with real dispatch,
 	assert.equal(checkedFallbacks[1].vaHex, '0x00FFE000');
 });
 
-test('win10/notepad.wasm runs through DecompiledWasmRuntime with real dispatch, HLE, fallback, and entry diagnostics', async () => {
+test('win10/notepad.wasm runs through DecompiledWasmRuntime with real dispatch, HRT, fallback, and entry diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win10/notepad.wasm'));
 	const info = await runtime.loadModule('win10/notepad.wasm', bytes);
@@ -343,7 +343,7 @@ test('win10/notepad.wasm runs through DecompiledWasmRuntime with real dispatch, 
 		[{ thunkId: 12, callerVaHex: '0x0040503E' }]
 	);
 
-	// 4. Real entry function via vibe_exec (0x0041BF90) invokes HLE thunk 28 and hits 3 fallbacks.
+	// 4. Real entry function via vibe_exec (0x0041BF90) invokes HRT thunk 28 and hits 3 fallbacks.
 	runtime.clearLogs();
 	const entry = runtime.execModule('win10/notepad.wasm');
 	assert.equal(entry.halted, 3);
@@ -364,7 +364,7 @@ test('win10/notepad.wasm runs through DecompiledWasmRuntime with real dispatch, 
 	);
 });
 
-test('win10/calc.wasm runs through DecompiledWasmRuntime with real dispatch, HLE, fallback, and entry diagnostics', async () => {
+test('win10/calc.wasm runs through DecompiledWasmRuntime with real dispatch, HRT, fallback, and entry diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win10/calc.wasm'));
 	const info = await runtime.loadModule('win10/calc.wasm', bytes);
@@ -385,7 +385,7 @@ test('win10/calc.wasm runs through DecompiledWasmRuntime with real dispatch, HLE
 	assert.equal(unmapped.cpu32.eip, 0x00010000);
 	assert.equal(unmapped.fallbacksDuringCall, 1);
 
-	// 2. Real entry function via vibe_exec (0x00401B30) invokes HLE thunk 30 and hits 3 fallbacks.
+	// 2. Real entry function via vibe_exec (0x00401B30) invokes HRT thunk 30 and hits 3 fallbacks.
 	runtime.clearLogs();
 	const entry = runtime.execModule('win10/calc.wasm');
 	assert.equal(entry.halted, 3);

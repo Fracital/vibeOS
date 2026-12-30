@@ -1,4 +1,5 @@
 import type { BrowserHost, DesktopAPI, DesktopWindow } from './types';
+import type { BundledWin32AppSpec } from './win32Runner';
 import './vibebox/vibebox.css';
 import { openVibeBoxManager } from './vibebox/manager';
 import { vibeBoxStore } from './vibebox/model';
@@ -44,18 +45,87 @@ export function getEmulatorHost(): BrowserHost | null {
 	return emulatorHost;
 }
 
+const WINCE_HLE_SPECS: Readonly<Record<string, BundledWin32AppSpec>> = {
+	'vibedos-wince100': {
+		id: 'wince100',
+		title: 'Windows CE 1.0',
+		exeUrl: '/wince/ce100/shell32.exe.gz',
+		exeName: 'shell32.exe',
+		companionExes: [
+			{ name: 'filesys.exe', url: '/wince/ce100/filesys.exe.gz' },
+		],
+		extraFiles: [
+			{ url: '/wince/ce100/coredll.dll.gz', name: 'coredll.dll' },
+			{ url: '/wince/ce100/wceobstr.dat.gz', name: 'wceobstr.dat' },
+		],
+		env: { PegEmulDir: 'C:\\Windows' },
+		cwd: 'C:\\Windows',
+		compatProfile: 'win95',
+		preferGui: true,
+		width: 480,
+		height: 240,
+	},
+	'vibedos-wince200': {
+		id: 'wince200',
+		title: 'Windows CE 2.0',
+		exeUrl: '/wince/ce200/Explorem.exe.gz',
+		exeName: 'Explorem.exe',
+		extraFiles: [
+			{ url: '/wince/ce200/filesys.exe.gz', name: 'filesys.exe' },
+			{ url: '/wince/ce200/ceshell.dll.gz', name: 'ceshell.dll' },
+			{ url: '/wince/ce200/coredll.dll.gz', name: 'coredll.dll' },
+			{ url: '/wince/ce200/krnl32em.dll.gz', name: 'krnl32em.dll' },
+			{ url: '/wince/ce200/ole32m.dll.gz', name: 'ole32m.dll' },
+			{ url: '/wince/ce200/oleautm.dll.gz', name: 'oleautm.dll' },
+			{ url: '/wince/ce200/asform.dll.gz', name: 'asform.dll' },
+			{ url: '/wince/ce200/commctrl.dll.gz', name: 'commctrl.dll' },
+			{ url: '/wince/ce200/wininetm.dll.gz', name: 'wininetm.dll' },
+			{ url: '/wince/ce200/winsockm.dll.gz', name: 'winsockm.dll' },
+			{ url: '/wince/ce200/webview.dll.gz', name: 'webview.dll' },
+			{ url: '/wince/ce200/imgdecmp.dll.gz', name: 'imgdecmp.dll' },
+			{ url: '/wince/ce200/wince.nls.gz', name: 'wince.nls' },
+		],
+		cwd: 'C:\\Windows',
+		compatProfile: 'win95',
+		preferGui: true,
+		width: 480,
+		height: 240,
+	},
+};
+
+function maybeLaunchWinCeHle(
+	api: DesktopAPI,
+	presetKey: string | undefined,
+	vm?: VmConfig
+): boolean {
+	if (!presetKey) return false;
+	if (presetKey === 'vibedos-wince200' && vm?.stateImageUrl) return false;
+	const spec = WINCE_HLE_SPECS[presetKey];
+	if (!spec) return false;
+	void import('./win32Runner').then(({ openBundledWin32App }) => {
+		const win = openBundledWin32App(api, spec);
+		if (vm) {
+			win.setIcon(vmDeviceIconUrl(vm));
+		}
+	});
+	return true;
+}
+
 const startVm = (
 	api: DesktopAPI,
 	vmId: string,
 	opts?: { cold?: boolean; headless?: boolean; restoreSnapshotBytes?: ArrayBuffer }
 ): void => {
+	const vm = vibeBoxStore.getVm(vmId);
+	if (maybeLaunchWinCeHle(api, vm?.presetKey, vm)) {
+		return;
+	}
 	const win = launchVmRuntime(api, vmId, {
 		openSettings: (id: string, category?: string, parent?: DesktopWindow) => {
 			openVmSettings(api, id, category, parent);
 		},
 		...opts,
 	});
-	const vm = vibeBoxStore.getVm(vmId);
 	if (win && vm) {
 		win.setIcon(vmDeviceIconUrl(vm));
 	}
@@ -68,7 +138,11 @@ export function launchStandaloneEmulator(
 ): void {
 	const matched = resolveRustVmProfile(profile);
 	if (matched) ensureRustVmInStore(matched);
-	const handle = launchStandaloneVibeDos(api, matched?.presetKey ?? matched?.id ?? profile);
+	const presetKey = matched?.presetKey ?? matched?.id ?? profile?.trim();
+	if (maybeLaunchWinCeHle(api, presetKey, matched)) {
+		return;
+	}
+	const handle = launchStandaloneVibeDos(api, presetKey);
 	const requested = profile?.trim();
 	if (matched) {
 		handle.window?.setIcon(vmDeviceIconUrl(matched));

@@ -1,4 +1,4 @@
-//! Low-overhead sampling profiler, guest PE/NE symbol resolver, HLE tracker,
+//! Low-overhead sampling profiler, guest PE/NE symbol resolver, HRT tracker,
 //! and live debugger snapshot generator for vibeDOS.
 //!
 //! Zero overhead when closed: `Machine` only checks `self.profiler.enabled`
@@ -53,7 +53,7 @@ impl GuestModule {
 	}
 }
 
-/// Aggregated HLE call telemetry.
+/// Aggregated HRT call telemetry.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HleStat {
 	pub count: u64,

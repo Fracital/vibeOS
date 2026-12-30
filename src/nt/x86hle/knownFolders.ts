@@ -1,5 +1,5 @@
 // Single canonical source for Windows user profile and LOCALAPPDATA paths
-// across Win32 HLE surfaces (SHGetFolderPathW, SHGetKnownFolderPath,
+// across Win32 HRT surfaces (SHGetFolderPathW, SHGetKnownFolderPath,
 // SHGetFolderLocation, CreateEnvironmentBlock, ExpandEnvironmentStrings,
 // and Winlogon).
 //

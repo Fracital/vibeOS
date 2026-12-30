@@ -1,6 +1,6 @@
 // Flat 32-bit guest linear address space backed by WebAssembly.Memory.
 // Shared directly between the x86-32 CPU interpreter, the WASM basic-block JIT,
-// the PE32 loader, and the Win32 HLE subsystem.
+// the PE32 loader, and the Win32 HRT subsystem.
 
 export const PAGE_SIZE = 0x1000;
 export const WASM_PAGE_SIZE = 0x10000; // 64 KiB
@@ -11,8 +11,8 @@ export const TEB_ADDR = 0x0000_2000; // 4 KiB: Thread Environment Block (FS base
 export const PEB_ADDR = 0x0000_3000; // 4 KiB: Process Environment Block
 export const KUSER_SHARED_DATA_PHYS = 0x0000_4000; // 4 KiB: backing page for KUSER_SHARED_DATA (0x7FFE0000)
 export const KUSER_SHARED_DATA_VA = 0x7ffe_0000;
-export const KERNEL_STRINGS_BASE = 0x0001_0000; // 960 KiB: command line, env, static HLE strings
-export const KERNEL_STRINGS_LIMIT = 0x0010_0000;
+export const KERNEL_STRINGS_BASE = 0x0020_0000; // 1 MiB: command line, env, static HRT strings (leaves 0x00010000..0x00100000 free for fixed-base CE 2.0 EXEs)
+export const KERNEL_STRINGS_LIMIT = 0x0030_0000;
 export const STACK_LIMIT = 0x0010_0000; // 1 MiB guest stack
 export const STACK_TOP = 0x001f_f000;
 export const DEFAULT_IMAGE_BASE = 0x0040_0000;
@@ -20,7 +20,7 @@ export const DYNAMIC_ALLOC_BASE = 0x0080_0000; // VirtualAlloc / HeapAlloc regio
 export const IMAGE_ALLOC_BASE = 0x1000_0000; // Base for dynamically mapped PE images (DLLs / relocated EXEs)
 export const IMAGE_ALLOC_ALIGNMENT = 0x10000; // 64 KiB Windows allocation granularity
 
-// Reserved synthetic HLE import thunk address range (not backed by RAM).
+// Reserved synthetic HRT import thunk address range (not backed by RAM).
 export const HLE_THUNK_BASE = 0xf100_0000;
 export const HLE_THUNK_LIMIT = 0xf200_0000;
 export const HLE_THUNK_STRIDE = 4;
@@ -563,7 +563,7 @@ export class GuestMemory {
 		if (mapped) return mapped.phys;
 		if (isHleThunkAddress(u)) {
 			throw new GuestMemoryError(
-				`Attempted memory access to unbacked HLE thunk address (missing guest DLL data export? size=${size})`,
+				`Attempted memory access to unbacked HRT thunk address (missing guest DLL data export? size=${size})`,
 				u,
 			);
 		}

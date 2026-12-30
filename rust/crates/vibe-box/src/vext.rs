@@ -14,12 +14,18 @@ struct Extent {
 	off: u64,
 }
 
+enum PackState {
+	Unloaded,
+	Loaded(crate::legacy::PackBuf),
+	Failed,
+}
+
 pub struct VextSource {
 	total_sectors: u64,
 	sector: u64,
 	urls: Vec<String>,
 	extents: Vec<Extent>,
-	packs: Vec<Option<crate::legacy::PackBuf>>,
+	packs: Vec<PackState>,
 	trace: bool,
 	loaded_packs: u64,
 	total_load_ms: f64,
@@ -89,7 +95,7 @@ impl VextSource {
 		Ok(VextSource {
 			total_sectors,
 			sector,
-			packs: (0..urls.len()).map(|_| None).collect(),
+			packs: (0..urls.len()).map(|_| PackState::Unloaded).collect(),
 			urls,
 			extents,
 			trace,
@@ -98,22 +104,31 @@ impl VextSource {
 		})
 	}
 
-	fn pack(&mut self, id: usize) -> Option<&[u8]> {
-		if self.packs[id].is_none() {
+	fn pack_with(&mut self, id: usize, loader: impl FnOnce(&str) -> Option<crate::legacy::PackBuf>) -> Option<&[u8]> {
+		if matches!(self.packs[id], PackState::Unloaded) {
 			let t0 = if self.trace { Some(Instant::now()) } else { None };
-			if let Some(bytes) = crate::legacy::load_pack_cached(&self.urls[id]) {
+			if let Some(bytes) = loader(&self.urls[id]) {
 				if let Some(t0) = t0 {
 					let ms = t0.elapsed().as_secs_f64() * 1e3;
 					self.loaded_packs += 1;
 					self.total_load_ms += ms;
 					eprintln!("[vext] loaded pack {id} ({} bytes) in {ms:.2} ms: {}", bytes.len(), self.urls[id]);
 				}
-				self.packs[id] = Some(bytes);
+				self.packs[id] = PackState::Loaded(bytes);
 			} else {
-				return None;
+				// Negative-cache failed packs so subsequent sector reads do not retry synchronously.
+				eprintln!("[vext] pack {id} failed to load; caching failure and returning zero sectors: {}", self.urls[id]);
+				self.packs[id] = PackState::Failed;
 			}
 		}
-		self.packs[id].as_deref()
+		match &self.packs[id] {
+			PackState::Loaded(bytes) => Some(bytes.as_ref()),
+			PackState::Unloaded | PackState::Failed => None,
+		}
+	}
+
+	fn pack(&mut self, id: usize) -> Option<&[u8]> {
+		self.pack_with(id, crate::legacy::load_pack_cached)
 	}
 
 	fn read_sector(&mut self, lba: u64, out: &mut [u8]) {
@@ -136,7 +151,9 @@ impl VextSource {
 				out.fill(0);
 			}
 			None => {
-				eprintln!("[vext] pack {pack_id} failed to load; returning zero sector for lba {lba}");
+				if self.trace {
+					eprintln!("[vext] pack {pack_id} unavailable; returning zero sector for lba {lba}");
+				}
 				out.fill(0);
 			}
 		}
@@ -214,7 +231,9 @@ impl SectorSource for VextSource {
 					buf[pos..pos + bytes].fill(0);
 				}
 				None => {
-					eprintln!("[vext] pack {pack_id} failed to load; returning {bytes} zero bytes for lba {lba}");
+					if self.trace {
+						eprintln!("[vext] pack {pack_id} unavailable; returning {bytes} zero bytes for lba {lba}");
+					}
 					buf[pos..pos + bytes].fill(0);
 				}
 			}
@@ -222,5 +241,47 @@ impl SectorSource for VextSource {
 			pos += bytes;
 			remaining -= avail;
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn build_test_vext(url: &str) -> Vec<u8> {
+		let mut raw = Vec::new();
+		raw.extend_from_slice(b"VEXT");
+		raw.extend_from_slice(&1u16.to_le_bytes()); // version
+		raw.extend_from_slice(&0u16.to_le_bytes()); // reserved
+		raw.extend_from_slice(&4u64.to_le_bytes()); // total_sectors
+		raw.extend_from_slice(&512u32.to_le_bytes()); // sector
+		raw.extend_from_slice(&1u32.to_le_bytes()); // packs
+		raw.extend_from_slice(&1u32.to_le_bytes()); // extents
+		raw.extend_from_slice(&(url.len() as u16).to_le_bytes());
+		raw.extend_from_slice(url.as_bytes());
+		// Single extent: gap=0, count=4, pack=0, delta=0.
+		raw.extend_from_slice(&[0, 4, 0, 0]);
+		raw
+	}
+
+	#[test]
+	fn failed_pack_is_negative_cached_and_requested_only_once() {
+		let raw = build_test_vext("https://example.invalid/missing.vpack.br");
+		let mut src = VextSource::parse(&raw).expect("parse minimal vext");
+		let mut calls = 0usize;
+
+		for _ in 0..5 {
+			let res = src.pack_with(0, |_url| {
+				calls += 1;
+				None
+			});
+			assert!(res.is_none());
+		}
+		assert_eq!(calls, 1, "failed pack fetch must not be retried");
+		assert!(matches!(src.packs[0], PackState::Failed));
+
+		let mut buf = vec![0xAAu8; 1024];
+		src.read_at(0, &mut buf);
+		assert!(buf.iter().all(|&b| b == 0), "failed pack reads must zero-fill");
 	}
 }

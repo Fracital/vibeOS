@@ -832,7 +832,7 @@ test('X64WasmJit executes 0xFE 0x38 0xC0 (CB_GUEST_HLE) directly via WASM hleCal
 	assert.equal(hleCalls[1].nextRip, 0x10011n);
 	assert.equal(hleCalls[1].rcx, 0x12340000n);
 	assert.equal(hleCalls[1].rdx, 0x00005678n);
-	assert.ok(cpu.jit.stats.jitInstructions >= 4, `Expected JIT execution of HLE block, got ${cpu.jit.stats.jitInstructions}`);
+	assert.ok(cpu.jit.stats.jitInstructions >= 4, `Expected JIT execution of HRT block, got ${cpu.jit.stats.jitInstructions}`);
 
 	// Verify non-zero hleCallback return exits JIT cleanly with rewound RIP (restartable fault path).
 	failNext = true;

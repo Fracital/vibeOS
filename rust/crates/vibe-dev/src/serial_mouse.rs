@@ -206,8 +206,10 @@ impl SerialMouse {
 	}
 
 	/// Host motion as 3-byte Microsoft packets (buttons bit 0 left, bit 1 right), split into
-	/// small steps so the guest driver never applies its acceleration.
+	/// small steps for short pure-motion deltas so the guest driver never applies its acceleration,
+	/// and emitted directly without heap allocation or delaying button edges behind 2px micro-steps.
 	pub fn on_pointer_move(&mut self, ctx: &mut DevCtx, dx: f64, dy: f64, buttons: u8, max_step: f64) {
+		const MAX_SERIAL_UNACCEL_PACKETS: i32 = 12;
 		if !self.mouse_attached {
 			return;
 		}
@@ -218,10 +220,29 @@ impl SerialMouse {
 			return;
 		}
 		self.last_buttons = btn;
-		let steps = if ix == 0.0 && iy == 0.0 { vec![(0, 0)] } else { split_mouse_delta(ix as i32, iy as i32, (max_step.trunc() as i32).clamp(1, 127)) };
-		let last = steps.len() - 1;
-		for (i, (sx, sy)) in steps.into_iter().enumerate() {
-			let sb = if i == last { btn } else { prev };
+		let mut rx = ix as i32;
+		let mut ry = iy as i32;
+		if rx == 0 && ry == 0 {
+			let b0 = 0x40 | ((btn & 1) << 5) | (((btn >> 1) & 1) << 4);
+			self.enqueue_packet(b0, 0, 0);
+			self.update_irq(ctx);
+			return;
+		}
+		let unaccel = (max_step.trunc() as i32).clamp(1, 127);
+		let max_delta = rx.abs().max(ry.abs());
+		// On a button edge or long sweep, step up to 127 per packet so the click lands at the
+		// exact destination without queuing dozens of 2px micro-packets in front of it.
+		let limit = if btn != prev || max_delta > unaccel * MAX_SERIAL_UNACCEL_PACKETS {
+			127
+		} else {
+			unaccel
+		};
+		while rx != 0 || ry != 0 {
+			let sx = rx.clamp(-limit, limit);
+			let sy = ry.clamp(-limit, limit);
+			rx -= sx;
+			ry -= sy;
+			let sb = if rx == 0 && ry == 0 { btn } else { prev };
 			let bx = sx as u8;
 			let by = sy as u8;
 			let b0 = 0x40 | ((sb & 1) << 5) | (((sb >> 1) & 1) << 4) | (((by >> 6) & 3) << 2) | ((bx >> 6) & 3);
@@ -403,6 +424,8 @@ pub struct InPortMouse {
 	id_toggle: bool,
 	accum_dx: f64,
 	accum_dy: f64,
+	homing_active: bool,
+	after_home: Option<(f64, f64, u8)>,
 	buttons: u8,
 	last_latched_buttons: u8,
 	latched_status: u8,
@@ -420,7 +443,7 @@ impl Default for InPortMouse {
 
 impl InPortMouse {
 	pub fn new(base_port: u16, irq: u8) -> InPortMouse {
-		InPortMouse { base_port, irq, addr: 0, mode: 0, id_toggle: false, accum_dx: 0.0, accum_dy: 0.0, buttons: 0, last_latched_buttons: 0, latched_status: 0, latched_dx: 0, latched_dy: 0, mouse_attached: true, frac: SubpixelDelta::default() }
+		InPortMouse { base_port, irq, addr: 0, mode: 0, id_toggle: false, accum_dx: 0.0, accum_dy: 0.0, homing_active: false, after_home: None, buttons: 0, last_latched_buttons: 0, latched_status: 0, latched_dx: 0, latched_dy: 0, mouse_attached: true, frac: SubpixelDelta::default() }
 	}
 
 	pub fn set_mouse_attached(&mut self, attached: bool) {
@@ -462,7 +485,7 @@ impl InPortMouse {
 		if self.mode & 0x20 != 0 || self.mode & 0x19 == 0 {
 			return;
 		}
-		if self.accum_dx == 0.0 && self.accum_dy == 0.0 && self.buttons == self.last_latched_buttons {
+		if self.accum_dx == 0.0 && self.accum_dy == 0.0 && self.after_home.is_none() && self.buttons == self.last_latched_buttons {
 			return;
 		}
 		if self.irq < 8 && pic_master_isr & (1 << self.irq) != 0 {
@@ -471,18 +494,53 @@ impl InPortMouse {
 		ctx.irq.raise(self.irq);
 	}
 
+	/// Queues a top-left corner homing sweep kept separate from any immediately following
+	/// target move so the two deltas never cancel inside `accum_dx`/`accum_dy`.
+	pub fn on_homing_move(&mut self, ctx: &mut DevCtx, dx: f64, dy: f64, buttons: u8) {
+		if !self.mouse_attached {
+			return;
+		}
+		let btn = buttons & 7;
+		let (ix, iy) = self.frac.add(dx, dy);
+		self.accum_dx = clamp_step(ix, MAX_INPORT_ACCUM);
+		self.accum_dy = clamp_step(iy, MAX_INPORT_ACCUM);
+		self.homing_active = self.accum_dx != 0.0 || self.accum_dy != 0.0;
+		self.after_home = None;
+		self.buttons = btn;
+		if self.mode & 0x20 == 0 {
+			let sx = clamp_step(self.accum_dx, 127.0);
+			let sy = clamp_step(self.accum_dy, 127.0);
+			self.latched_status = Self::status_byte(sx != 0.0 || sy != 0.0, btn, self.last_latched_buttons);
+			self.latched_dx = sx as i32 as u8;
+			self.latched_dy = sy as i32 as u8;
+		}
+		if self.mode & 0x19 != 0 {
+			ctx.irq.raise(self.irq);
+		}
+	}
+
 	pub fn on_pointer_move(&mut self, ctx: &mut DevCtx, dx: f64, dy: f64, buttons: u8) {
 		if !self.mouse_attached {
 			return;
 		}
 		let btn = buttons & 7;
 		let (ix, iy) = self.frac.add(dx, dy);
+		if self.homing_active {
+			let (px, py, _) = self.after_home.unwrap_or((0.0, 0.0, btn));
+			let nx = clamp_step(px + ix, MAX_INPORT_ACCUM);
+			let ny = clamp_step(py + iy, MAX_INPORT_ACCUM);
+			self.after_home = Some((nx, ny, btn));
+			if self.mode & 0x19 != 0 {
+				ctx.irq.raise(self.irq);
+			}
+			return;
+		}
 		self.accum_dx = clamp_step(self.accum_dx + ix, MAX_INPORT_ACCUM);
 		self.accum_dy = clamp_step(self.accum_dy + iy, MAX_INPORT_ACCUM);
 		self.buttons = btn;
 		if self.mode & 0x20 == 0 {
-			// not held: expose the whole signed 8-bit step so Windows 1.0x/2.0x bus mouse
-			// drivers move at once instead of 3 pixels per interrupt
+			// not held: expose a signed 8-bit step capped to [-127, 127] so Windows 1.0x/2.0x bus
+			// mouse drivers move promptly without overflowing a single latch byte
 			let sx = clamp_step(self.accum_dx, 127.0);
 			let sy = clamp_step(self.accum_dy, 127.0);
 			self.latched_status = Self::status_byte(sx != 0.0 || sy != 0.0, btn, self.last_latched_buttons);
@@ -541,6 +599,14 @@ impl InPortMouse {
 				self.latched_dy = sy as i32 as u8;
 				self.accum_dx -= sx;
 				self.accum_dy -= sy;
+				if self.accum_dx == 0.0 && self.accum_dy == 0.0 && self.homing_active {
+					self.homing_active = false;
+					if let Some((tx, ty, tb)) = self.after_home.take() {
+						self.accum_dx = tx;
+						self.accum_dy = ty;
+						self.buttons = tb;
+					}
+				}
 			}
 			self.mode = v;
 			// drivers probe the IRQ line in timer/test mode: 0x16 asserts it, 0x10 or 0x00
@@ -562,6 +628,8 @@ impl InPortMouse {
 			"idToggle": self.id_toggle,
 			"accumDx": self.accum_dx,
 			"accumDy": self.accum_dy,
+			"homingActive": self.homing_active,
+			"afterHome": self.after_home.map(|(x, y, b)| json!([x, y, b])),
 			"buttons": self.buttons & 7,
 			"lastLatchedButtons": self.last_latched_buttons & 7,
 			"latchedStatus": self.latched_status,
@@ -585,6 +653,14 @@ impl InPortMouse {
 		if let Some(attached) = s["mouseAttached"].as_bool() {
 			self.mouse_attached = attached;
 		}
+		self.homing_active = flag(s, "homingActive");
+		self.after_home = s["afterHome"].as_array().and_then(|arr| {
+			if arr.len() == 3 {
+				Some((arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_u64()? as u8 & 7))
+			} else {
+				None
+			}
+		});
 		self.frac.reset();
 	}
 }
@@ -699,6 +775,64 @@ mod tests {
 			let rstatus = mouse.in8(0x23D);
 			assert_eq!(rstatus & 0x01, 0x01, "InPort right button bit (0x01) must be set on buttons=2");
 			assert_eq!(rstatus & 0x04, 0x00, "InPort left button bit (0x04) must be clear on buttons=2");
+		}
+	}
+
+	#[test]
+	fn serial_mouse_on_pointer_move_delivers_button_edge_without_2px_backlog() {
+		let mut ram = vec![0u8; 64];
+		let mut irq = IrqSink::default();
+		let mut mouse = SerialMouse::default();
+		{
+			let mut ctx = test_ctx(&mut ram, &mut irq);
+			mouse.out8(&mut ctx, 0x3F8 + 4, 0x0B);
+			let _ = mouse.in8(&mut ctx, 0x3F8);
+			mouse.out8(&mut ctx, 0x3F8 + 1, 0x01);
+			mouse.on_pointer_move(&mut ctx, 100.0, 0.0, 1, MAX_UNACCEL_MOUSE_STEP as f64);
+			assert_eq!(mouse.rx.len(), 3, "move+click must emit a single 3-byte packet");
+			let b0 = mouse.in8(&mut ctx, 0x3F8);
+			let b1 = mouse.in8(&mut ctx, 0x3F8);
+			let b2 = mouse.in8(&mut ctx, 0x3F8);
+			assert_eq!(b0 & 0x20, 0x20);
+			let dx = ((((b0 & 0x03) << 6) | (b1 & 0x3F)) as i8) as i32;
+			let dy = (((((b0 >> 2) & 0x03) << 6) | (b2 & 0x3F)) as i8) as i32;
+			assert_eq!((dx, dy), (100, 0));
+		}
+	}
+
+	#[test]
+	fn inport_mouse_homing_does_not_cancel_target_move() {
+		let mut ram = vec![0u8; 64];
+		let mut irq = IrqSink::default();
+		let mut mouse = InPortMouse::default();
+		{
+			let mut ctx = test_ctx(&mut ram, &mut irq);
+			mouse.out8(&mut ctx, 0x23C, 0x07);
+			mouse.out8(&mut ctx, 0x23D, 0x08);
+			mouse.on_homing_move(&mut ctx, -200.0, -150.0, 0);
+			mouse.on_pointer_move(&mut ctx, 42.0, 24.0, 0);
+
+			let mut home_x = 0i32;
+			let mut home_y = 0i32;
+			for _ in 0..2 {
+				mouse.out8(&mut ctx, 0x23C, 0x07);
+				mouse.out8(&mut ctx, 0x23D, 0x28);
+				mouse.out8(&mut ctx, 0x23C, 0x01);
+				home_x += mouse.in8(0x23D) as i8 as i32;
+				mouse.out8(&mut ctx, 0x23C, 0x02);
+				home_y += mouse.in8(0x23D) as i8 as i32;
+				mouse.out8(&mut ctx, 0x23C, 0x07);
+				mouse.out8(&mut ctx, 0x23D, 0x08);
+			}
+			assert_eq!((home_x, home_y), (-200, -150), "homing sweep must drain intact first");
+
+			mouse.out8(&mut ctx, 0x23C, 0x07);
+			mouse.out8(&mut ctx, 0x23D, 0x28);
+			mouse.out8(&mut ctx, 0x23C, 0x01);
+			let tx = mouse.in8(0x23D) as i8 as i32;
+			mouse.out8(&mut ctx, 0x23C, 0x02);
+			let ty = mouse.in8(0x23D) as i8 as i32;
+			assert_eq!((tx, ty), (42, 24), "target move must stay separate from homing sweep");
 		}
 	}
 }

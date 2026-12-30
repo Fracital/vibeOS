@@ -1,4 +1,4 @@
-// Unified live 32-bit (x86 stdcall) and 64-bit (Microsoft x64 ABI) Guest VM HLE
+// Unified live 32-bit (x86 stdcall) and 64-bit (Microsoft x64 ABI) Guest VM HRT
 // dispatcher routing hot Windows UI and shell traps directly into Rust vibe-hot.wasm
 // via src/nt/x86hle/vibeHotUiShellBridge.ts:
 //
@@ -604,7 +604,7 @@ const DECLINED = (stdcallArgDwords = 0): InternalDispatchOutcome => ({
 });
 
 // ---------------------------------------------------------------------------
-// UiShellRustHle: Unified 32-bit and 64-bit live Rust WASM HLE dispatcher
+// UiShellRustHle: Unified 32-bit and 64-bit live Rust WASM HRT dispatcher
 // ---------------------------------------------------------------------------
 
 export class UiShellRustHle {

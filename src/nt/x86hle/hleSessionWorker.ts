@@ -1,4 +1,4 @@
-// Worker entry for one Win32 HLE session: the NtKernel, the x86 CPU, both JITs, the AOT
+// Worker entry for one Win32 HRT session: the NtKernel, the x86 CPU, both JITs, the AOT
 // modules, the Win32 subsystem and GDI all run here, so every Win32 program gets its own
 // core and a busy or hung program never stalls the desktop. The page
 // (src/dom/win32SessionWorker.ts) keeps the DOM, serves the file systems and dialogs,

@@ -795,7 +795,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				};
 				const durationLabel = init.bootDurationMs < 1 ? `${init.bootDurationMs.toFixed(2)}ms` : `${init.bootDurationMs.toFixed(1)}ms`;
 				showStatusMessage(
-					`Booted "${displayName}" via Winlogon HLE desktop (WinSta0\\${init.activeDesktopName}) in ${durationLabel}.`
+					`Booted "${displayName}" via Winlogon HRT desktop (WinSta0\\${init.activeDesktopName}) in ${durationLabel}.`
 				);
 			})
 			.catch((err) => {
@@ -1555,7 +1555,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 									},
 								},
 								{
-									label: 'Start: Fast _Desktop (Winlogon HLE)',
+									label: 'Start: Fast _Desktop (Winlogon HRT)',
 									icon: vbIconUrl('vm_start_separate_16px.png'),
 									sensitive: Boolean(vm && resolveWinlogonFastDesktopTarget(vm)),
 									activate: () => {
@@ -1769,7 +1769,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				startMain.title = isRunning
 					? 'Show running VM window'
 					: autoFastStart
-						? 'Start Fast Desktop (Winlogon HLE)'
+						? 'Start Fast Desktop (Winlogon HRT)'
 						: 'Start virtual machine';
 				startMain.append(vbIconEl('vm_start_32px.png', 32), document.createTextNode(isRunning ? 'Show' : 'Start'));
 				startMain.addEventListener('click', () => {
@@ -1791,7 +1791,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							...(fastTarget
 								? [
 										{
-											label: 'Fast Desktop (Winlogon HLE)',
+											label: 'Fast Desktop (Winlogon HRT)',
 											iconFile: 'vm_start_32px.png',
 											onClick: () => {
 												startFastDesktop(vm);
@@ -1956,7 +1956,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								...(resolveWinlogonFastDesktopTarget(vm)
 									? [
 											{
-												label: 'Fast Desktop (Winlogon HLE)',
+												label: 'Fast Desktop (Winlogon HRT)',
 												iconFile: 'vm_start_32px.png',
 												onClick: () => {
 													startFastDesktop(vm);

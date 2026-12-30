@@ -88,7 +88,7 @@ test('win11/explorer.wasm exposes exact 64-bit vibe-exe2c ABI and expected funct
 	assert.equal(countDefinedFunctions(bytes), 645);
 });
 
-test('win11/explorer.wasm executes real vibe_exec64, vibe_dispatch64, HLE, fallback, and trap paths', async () => {
+test('win11/explorer.wasm executes real vibe_exec64, vibe_dispatch64, HRT, fallback, and trap paths', async () => {
 	const rt = new DecompiledWasmRuntime({ initialMemoryPages: INITIAL_PAGES, maxLogEntries: 2048 });
 	const info = await rt.loadModule('win11/explorer.wasm', readWasmBytes('win11/explorer.wasm'));
 
@@ -128,7 +128,7 @@ test('win11/explorer.wasm executes real vibe_exec64, vibe_dispatch64, HLE, fallb
 
 	// 3. Real clean lifted functions return concrete values with halted=0.
 	// 3. Rebuilt entry-reachable win11/explorer.wasm (645 funcs, -DVIBE_CHECKED_MEM) keeps
-	// real HLE and fallback entry points working with zero WebAssembly.RuntimeError OOB traps.
+	// real HRT and fallback entry points working with zero WebAssembly.RuntimeError OOB traps.
 	// 4. Real lifted functions invoke vibe_hle_call64 with exact thunk IDs and caller RIPs.
 	rt.clearLogs();
 	const hleRes1 = rt.execModule('win11/explorer.wasm', {

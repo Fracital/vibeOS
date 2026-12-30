@@ -6,10 +6,10 @@
 //! cache) and calls the module's exports once per step, so the instruction loop stays in V8.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
@@ -258,7 +258,26 @@ fn raw_sidecar_path(file: &Path) -> PathBuf {
 	PathBuf::from(os)
 }
 
+fn failed_pack_urls() -> &'static Mutex<HashSet<String>> {
+	// Per-session negative cache so unreachable .vpack/.vext URLs are only requested once.
+	static FAILED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+	FAILED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_pack_url_failed(url: &str) -> bool {
+	failed_pack_urls().lock().map(|s| s.contains(url)).unwrap_or(false)
+}
+
+fn mark_pack_url_failed(url: &str) {
+	if let Ok(mut s) = failed_pack_urls().lock() {
+		s.insert(url.to_string());
+	}
+}
+
 fn fetch_pack_file(url: &str, file: &Path) -> bool {
+	if is_pack_url_failed(url) {
+		return false;
+	}
 	static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 	if let Some(dir) = file.parent() {
 		let _ = std::fs::create_dir_all(dir);
@@ -274,6 +293,7 @@ fn fetch_pack_file(url: &str, file: &Path) -> bool {
 		.unwrap_or(false);
 	if !ok || std::fs::rename(&tmp, file).is_err() {
 		let _ = std::fs::remove_file(&tmp);
+		mark_pack_url_failed(url);
 		return false;
 	}
 	true
@@ -313,9 +333,14 @@ fn write_and_map_sidecar(raw_file: &Path, data: &[u8]) -> Option<memmap2::Mmap> 
 pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 	let file = pack_cache_path(url);
 	if !url.ends_with(".br") {
-		if !file.exists() && !fetch_pack_file(url, &file) {
-			eprintln!("vibebox: cannot fetch pack {url}");
-			return None;
+		if !file.exists() {
+			if is_pack_url_failed(url) {
+				return None;
+			}
+			if !fetch_pack_file(url, &file) {
+				eprintln!("vibebox: cannot fetch pack {url}");
+				return None;
+			}
 		}
 		if let Ok(f) = std::fs::File::open(&file) {
 			if let Ok(m) = unsafe { memmap2::Mmap::map(&f) } {
@@ -334,9 +359,14 @@ pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 		}
 	}
 
-	if !file.exists() && !fetch_pack_file(url, &file) {
-		eprintln!("vibebox: cannot fetch pack {url}");
-		return None;
+	if !file.exists() {
+		if is_pack_url_failed(url) {
+			return None;
+		}
+		if !fetch_pack_file(url, &file) {
+			eprintln!("vibebox: cannot fetch pack {url}");
+			return None;
+		}
 	}
 	for attempt in 0..2 {
 		let raw = match std::fs::read(&file) {
@@ -375,9 +405,14 @@ pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 /// decompressed here so the JS side never runs its brotli decoder.
 pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 	let file = pack_cache_path(url);
-	if !file.exists() && !fetch_pack_file(url, &file) {
-		eprintln!("vibebox: cannot fetch pack {url}");
-		return None;
+	if !file.exists() {
+		if is_pack_url_failed(url) {
+			return None;
+		}
+		if !fetch_pack_file(url, &file) {
+			eprintln!("vibebox: cannot fetch pack {url}");
+			return None;
+		}
 	}
 	for attempt in 0..2 {
 		let raw = match std::fs::read(&file) {
@@ -774,7 +809,7 @@ impl Engine for Legacy {
 				}
 			}
 		}
-		let mut guest_modules: Vec<(String, String, f64)> = by_mod.into_iter().map(|(m, w)| (m, "HLE/V8".to_string(), w)).collect();
+		let mut guest_modules: Vec<(String, String, f64)> = by_mod.into_iter().map(|(m, w)| (m, "HRT/V8".to_string(), w)).collect();
 		guest_modules.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 		EngineProfileProbe {
 			rip: st.ip,

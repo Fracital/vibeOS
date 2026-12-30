@@ -1,6 +1,6 @@
 // vibeBox v86 VM Session: integrates the vendored v86 WASM x86 emulator with vibeBox's
 // VmSession interface, Wisp guest networking, snapshot save/restore, and V86HleBridge
-// (direct attachment to v86's WASM linear memory and I/O hooks for host HLE integration).
+// (direct attachment to v86's WASM linear memory and I/O hooks for host HRT integration).
 
 import { assetUrl } from '../types';
 import { V86WorkerEmulator, canUseV86Worker, type V86WorkerEmulatorInit } from './v86WorkerClient';
@@ -338,9 +338,9 @@ export const V64_MISSING_MESSAGE =
 	'The v64 (x86-64) engine is not vendored: /scripts/v64/v64.wasm and libv64.js are missing. Build github.com/debugdoctor/v64 and copy libv64.js and v64.wasm into scripts/v64/.';
 
 /**
- * Direct WASM-memory + host HLE bridge for v86.
+ * Direct WASM-memory + host HRT bridge for v86.
  * Attaches to v86's `cpu.wasm_memory` and `cpu.mem8` linear memory views plus
- * event hooks so vibeBox HLE features (cursor sync, clipboard bridge, Wisp network
+ * event hooks so vibeBox HRT features (cursor sync, clipboard bridge, Wisp network
  * telemetry, and bulk guest RAM operations) run cleanly alongside v86's WASM JIT.
  */
 export class V86HleBridge {

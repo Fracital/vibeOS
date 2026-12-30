@@ -99,7 +99,7 @@ test('win11/ntoskrnl.wasm exposes exact 64-bit vibe-exe2c ABI', () => {
 	]);
 });
 
-test('win11/ntoskrnl.wasm instantiates and executes real dispatch64 HLE, fallback, and default paths', () => {
+test('win11/ntoskrnl.wasm instantiates and executes real dispatch64 HRT, fallback, and default paths', () => {
 	const k = createWin11KernelInstance();
 	const entryVa = BigInt.asUintN(64, k.exports.vibe_get_entry_va64());
 

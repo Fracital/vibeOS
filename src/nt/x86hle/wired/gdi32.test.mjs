@@ -61,7 +61,7 @@ test('win11/gdi32.wasm and win11/gdi32full.wasm expose exact 64-bit vibe-exe2c A
 	}
 });
 
-test('win11/gdi32.wasm executes real vibe_exec64, vibe_dispatch64, HLE, fallback, and trap paths', async () => {
+test('win11/gdi32.wasm executes real vibe_exec64, vibe_dispatch64, HRT, fallback, and trap paths', async () => {
 	const rt = new DecompiledWasmRuntime({ initialMemoryPages: INITIAL_PAGES, maxLogEntries: 2048 });
 	const info = await rt.loadModule('win11/gdi32.wasm', readWasmBytes('win11/gdi32.wasm'));
 
@@ -174,7 +174,7 @@ test('win11/gdi32.wasm executes real vibe_exec64, vibe_dispatch64, HLE, fallback
 	);
 });
 
-test('win11/gdi32full.wasm executes real vibe_dispatch64, HLE, fallback, and records entry trap', async () => {
+test('win11/gdi32full.wasm executes real vibe_dispatch64, HRT, fallback, and records entry trap', async () => {
 	const rt = new DecompiledWasmRuntime({ initialMemoryPages: INITIAL_PAGES, maxLogEntries: 2048 });
 	const info = await rt.loadModule('win11/gdi32full.wasm', readWasmBytes('win11/gdi32full.wasm'));
 

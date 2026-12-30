@@ -92,7 +92,7 @@ pub trait Engine {
 	fn save(&mut self) -> Option<Vec<u8>>;
 	/// Replaces the machine state with a VDS1 snapshot from `save` (rewind, hot reload).
 	fn load(&mut self, vds: &[u8]) -> Result<(), String>;
-	/// Engine-specific numbers for the perf overlay (V8 heap, HLE call counts).
+	/// Engine-specific numbers for the perf overlay (V8 heap, HRT call counts).
 	fn extra_stats(&mut self) -> String {
 		String::new()
 	}
@@ -171,7 +171,10 @@ impl vibe_dev::disk::SectorSource for SharedDiskBase {
 
 impl RustEngine {
 	pub fn new(mut m: Machine) -> RustEngine {
-		// Suppress guest-drawn SVGA/modern/legacy cursors immediately at tick 0 so only the 0ms host cursor renders.
+		// Defer host cursor ownership and full-RAM cursor suppression until callers configure
+		// preset flags (`set_legacy_root_scan_enabled`) and explicitly activate the host cursor
+		// via `set_host_cursor_active(true)`. This avoids 3-6s startup stalls and keeps guest
+		// cursor sprites visible in headless CLI PNGs.
 		let (sw, sh) = if m.board.hw.svga.is_enabled() {
 			(m.board.hw.svga.xres.max(1), m.board.hw.svga.yres.max(1))
 		} else if !m.board.hw.vga.is_text_mode() && m.board.hw.vga.width > 0 && m.board.hw.vga.height > 0 {
@@ -182,8 +185,7 @@ impl RustEngine {
 		if sw > 0 && sh > 0 {
 			m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
 		}
-		m.set_host_dom_cursor_active(true, None);
-		let _ = m.suppress_cursors_immediately(None);
+		m.set_host_dom_cursor_active(false, None);
 		let mut disk_bases: Vec<_> = m
 			.board
 			.hw
@@ -196,10 +198,10 @@ impl RustEngine {
 			Some(spec) => crate::net_backend::NetBackendMode::from_spec(spec),
 			None => crate::net_backend::NetBackendMode::HostNat,
 		};
-		let mut engine = RustEngine {
+		RustEngine {
 			m,
 			disk_bases,
-			host_cursor_active: true,
+			host_cursor_active: false,
 			legacy_root_scan_enabled: true,
 			last_mouse: None,
 			last_buttons: 0,
@@ -210,12 +212,10 @@ impl RustEngine {
 			legacy_root_scan_misses: 0,
 			last_cursor_poll: None,
 			last_cursor_shape: None,
-			needs_cursor_erase_nudge: true,
-			delayed_park_pending: true,
+			needs_cursor_erase_nudge: false,
+			delayed_park_pending: false,
 			net: crate::net_backend::SlirpNatStack::new(net_mode),
-		};
-		engine.poll_guest_cursor_suppression();
-		engine
+		}
 	}
 
 	/// Pumps Ethernet frames between the active guest NIC (E1000/NE2000) and `SlirpNatStack`.
@@ -229,9 +229,10 @@ impl RustEngine {
 	}
 
 	/// Enables or disables the legacy `guest_windows::detect` RAM scan (useful for skipping
-	/// known-unsupported 32-bit guests such as NT 3.1/3.51, ReactOS, and BSD/Linux).
+	/// known-unsupported 32-bit guests such as NT 3.1/3.51, WinCE, ReactOS, and BSD/Linux).
 	pub fn set_legacy_root_scan_enabled(&mut self, enabled: bool) {
 		self.legacy_root_scan_enabled = enabled;
+		self.guest_mouse_sync.set_skip_full_scan(!enabled);
 	}
 
 	fn screen_dimensions(&self) -> (u32, u32) {
@@ -250,7 +251,10 @@ impl RustEngine {
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy NT queue hiding)
 	/// so no second lagging guest cursor appears inside the VM framebuffer.
 	fn poll_guest_cursor_suppression(&mut self) {
-		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
+		if !self.host_cursor_active {
+			return;
+		}
+		if !self.m.host_dom_cursor_active() {
 			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
 		}
 		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
@@ -259,9 +263,6 @@ impl RustEngine {
 		let (sw, sh) = self.screen_dimensions();
 		if self.guest_mouse_sync.target().is_none() {
 			let _ = self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh);
-		}
-		if !self.host_cursor_active {
-			return;
 		}
 		if let Some(target) = self.guest_mouse_sync.target() {
 			if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
@@ -283,13 +284,15 @@ impl RustEngine {
 
 		let (w_i32, h_i32) = (sw as i32, sh as i32);
 		if let Some(root) = self.windows_root {
-			if root.width != w_i32 || root.height != h_i32 || !guest_windows::validate(&self.m.board.hw.ram, &root) {
+			let resized = root.width != w_i32 || root.height != h_i32;
+			if resized || !guest_windows::validate(&self.m.board.hw.ram, &root) {
 				self.windows_root = None;
-				self.last_root_scan = None;
+				// Defer rescanning on resize instead of running a synchronous full-RAM detect inside render().
+				self.last_root_scan = if resized { Some(now) } else { None };
 			}
 		}
 		// guest_windows::detect only knows 32-bit Win16/Win9x/NT4/2k/XP/Win7 layouts; skip on
-		// known-unsupported guests (e.g. NT 3.51/3.1, ReactOS, BSD/Linux), 64-bit, and >=1 GiB
+		// known-unsupported guests (e.g. NT 3.51/3.1, WinCE, ReactOS, BSD/Linux), 64-bit, and >=1 GiB
 		// modern guests (Win7/8.1/10/11 use ModernCursorSuppressor) to avoid 100ms-1.3s RAM
 		// scans inside render(), and back off to 15s after a miss.
 		let skip_legacy_root_scan = !self.legacy_root_scan_enabled
@@ -313,9 +316,18 @@ impl RustEngine {
 				self.legacy_root_scan_misses = self.legacy_root_scan_misses.saturating_add(1);
 			}
 		}
-		if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
-			if shape.name.is_some() || self.last_cursor_shape.is_none() {
-				self.last_cursor_shape = Some(shape);
+		let allow_cursor_suppress_poll = self.legacy_root_scan_enabled
+			|| self.windows_root.is_some()
+			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
+			|| self.m.mouse_engine.modern_cursor.is_located()
+			|| self.guest_mouse_sync.target().is_some_and(|t| {
+				t.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::WinNt4User
+			});
+		if allow_cursor_suppress_poll {
+			if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
+				if shape.name.is_some() || self.last_cursor_shape.is_none() {
+					self.last_cursor_shape = Some(shape);
+				}
 			}
 		}
 		self.maybe_nudge_erase_baked_cursor(sw, sh);
@@ -338,14 +350,16 @@ impl RustEngine {
 		let cx = (sw / 2) as i32;
 		let cy = (sh / 2) as i32;
 		let nx = if cx > 0 { cx - 1 } else { (cx + 1).min((sw.saturating_sub(1)) as i32) };
-		// Only nudge when we have located a guest cursor structure or an active graphics mode
-		// cursor transport so we never inject spurious movement on non-GUI boots.
+		// Only nudge when we have located a guest cursor structure or an active absolute
+		// transport so we never flood unblanked Ps2Aux guests (such as WinCE) with homing bytes.
 		let cursor_blanked = self.m.is_guest_cursor_suppressed();
 		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
 		let transport = self.m.mouse_transport();
-		let has_abs_transport = transport.is_absolute()
-			|| (self.m.board.hw.svga.is_enabled() && matches!(transport, MouseTransport::Ps2Aux));
+		let has_abs_transport = transport.is_absolute();
 		if !has_guest_cursor && !has_abs_transport {
+			return;
+		}
+		if !cursor_blanked && !has_abs_transport && !self.legacy_root_scan_enabled {
 			return;
 		}
 		self.needs_cursor_erase_nudge = false;
@@ -455,7 +469,7 @@ impl Engine for RustEngine {
 	}
 
 	// True absolute mouse path:
-	// 1. Hardware/HLE absolute transports (Win32kHle, VBoxVmmDev, UsbTablet)
+	// 1. Hardware/HRT absolute transports (Win32kHle, VBoxVmmDev, UsbTablet)
 	// 2. Modern Windows direct gptCursorAsync RAM sync (+ rate-limited USB tablet reconnect)
 	// 3. Win16/Win9x/NT/Win2k/WinXP direct ptCursor/gptCursorAsync RAM sync (+ XP ballistics linearization)
 	// 4. Unified fallback router (PS/2 unaccelerated / Serial / InPort / INT 33h)
@@ -463,7 +477,7 @@ impl Engine for RustEngine {
 		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
 			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
 		}
-		if self.last_cursor_poll.is_none() {
+		if self.host_cursor_active && self.last_cursor_poll.is_none() {
 			self.poll_guest_cursor_suppression();
 		}
 		let (sw, sh) = self.screen_dimensions();
@@ -555,7 +569,9 @@ impl Engine for RustEngine {
 	}
 
 	fn render(&mut self, out: &mut Vec<u32>) -> (u32, u32) {
-		self.poll_guest_cursor_suppression();
+		if self.host_cursor_active {
+			self.poll_guest_cursor_suppression();
+		}
 		self.m.render(out)
 	}
 
@@ -584,8 +600,14 @@ impl Engine for RustEngine {
 	}
 
 	fn set_host_cursor_active(&mut self, active: bool) {
+		let turned_on = active && !self.host_cursor_active;
 		self.host_cursor_active = active;
 		self.m.set_host_dom_cursor_active(active, self.windows_root.as_ref());
+		if turned_on {
+			self.needs_cursor_erase_nudge = true;
+			self.delayed_park_pending = true;
+			self.last_cursor_poll = None;
+		}
 	}
 
 	fn is_guest_cursor_suppressed(&self) -> bool {
@@ -594,7 +616,63 @@ impl Engine for RustEngine {
 	}
 
 	fn request_display_resize(&mut self, width: u32, height: u32) -> (u32, u32) {
-		self.m.request_display_resize(width, height)
+		let aligned = self.m.request_display_resize(width, height);
+		if self.m.board.display_resize.is_active() {
+			const SLICE_INSNS: u64 = 250_000;
+			const MAX_RESIZE_INSNS: u64 = 60_000_000;
+			const MAX_RESIZE_TIME: Duration = Duration::from_millis(2000);
+			const WAKE_CTRL_BREAK: u8 = 0x9D;
+			let deadline = Instant::now() + MAX_RESIZE_TIME;
+			let mut executed = 0u64;
+			let mut wake_sent = false;
+
+			while self.m.board.display_resize.is_active()
+				&& executed < MAX_RESIZE_INSNS
+				&& Instant::now() < deadline
+			{
+				if !wake_sent {
+					self.m.board.display_resize.refresh_hooks_if_mapped(&self.m.cpu, &mut self.m.board.hw);
+					if self.m.board.display_resize.armed_entry_kvm_vas().is_some()
+						&& self.m.board.hw.chip.kbd_queue_len().0 == 0
+					{
+						// Emit only Left Ctrl break (0x9D) once so an idle desktop wakes from
+						// NtUserGetMessage without leaving a modifier key stuck down.
+						self.m.board.hw.chip.push_scancode(WAKE_CTRL_BREAK);
+						self.m.board.hw.service();
+						self.m.cpu.sys.halted = false;
+						wake_sent = true;
+					}
+				}
+				let st = self.m.run_instructions(SLICE_INSNS);
+				executed = executed.saturating_add(st.instructions.max(1));
+			}
+
+			if !self.m.board.display_resize.is_in_flight() {
+				self.m.board.display_resize.disarm_all(&mut self.m.board.hw);
+			}
+			self.m.board.rust_replace.disable_and_disarm(&mut self.m.board.hw);
+			self.m.board.win32k.set_enabled(&mut self.m.board.hw, false);
+			let svga = &mut self.m.board.hw.svga;
+			svga.dirty = true;
+			svga.dirty_y0 = 0;
+			svga.dirty_y1 = svga.yres;
+		} else if self.m.board.win30_display_resize.is_active() {
+			const WIN30_SLICE_INSNS: u64 = 250_000;
+			const MAX_WIN30_RESIZE_INSNS: u64 = 60_000_000;
+			const MAX_WIN30_RESIZE_TIME: Duration = Duration::from_millis(2000);
+			let deadline = Instant::now() + MAX_WIN30_RESIZE_TIME;
+			let mut executed = 0u64;
+			while self.m.board.win30_display_resize.is_active()
+				&& executed < MAX_WIN30_RESIZE_INSNS
+				&& Instant::now() < deadline
+			{
+				let st = self.m.run_instructions(WIN30_SLICE_INSNS);
+				executed = executed.saturating_add(st.instructions.max(1));
+			}
+			self.m.board.hw.vga.dirty = true;
+			self.m.board.hw.vga.full_dirty = true;
+		}
+		aligned
 	}
 
 	fn cpu_state(&mut self) -> CpuState {
@@ -643,7 +721,7 @@ impl Engine for RustEngine {
 			fresh.executor = Some(Box::new(vibe_jit::machine::JitExecutor::new()));
 		}
 		fresh.set_host_dom_cursor_active(self.host_cursor_active, None);
-		if self.host_cursor_active {
+		if self.host_cursor_active && self.legacy_root_scan_enabled {
 			let (sw, sh) = if fresh.board.hw.svga.is_enabled() {
 				(fresh.board.hw.svga.xres.max(1), fresh.board.hw.svga.yres.max(1))
 			} else if !fresh.board.hw.vga.is_text_mode() && fresh.board.hw.vga.width > 0 && fresh.board.hw.vga.height > 0 {
@@ -668,7 +746,9 @@ impl Engine for RustEngine {
 		self.modern_mouse_sync.reset();
 		self.needs_cursor_erase_nudge = self.host_cursor_active;
 		self.delayed_park_pending = self.host_cursor_active;
-		self.poll_guest_cursor_suppression();
+		if self.host_cursor_active {
+			self.poll_guest_cursor_suppression();
+		}
 		Ok(())
 	}
 
@@ -710,7 +790,7 @@ impl Engine for RustEngine {
 		let cow_sectors = hw.ide.cow_sector_count(0) as u64 + hw.ide.cow_sector_count(1) as u64;
 		let mut guest_modules = Vec::new();
 		if self.m.board.win32k.enabled {
-			guest_modules.push(("win32k.sys".into(), "HLE trap".into(), 1.0));
+			guest_modules.push(("win32k.sys".into(), "HRT trap".into(), 1.0));
 		}
 		EngineProfileProbe {
 			rip: c.rip,
@@ -748,7 +828,7 @@ impl Engine for RustEngine {
 }
 
 /// Returns false for guests known not to use `guest_windows::detect` layouts (NT 3.1/3.51,
-/// ReactOS, DOS/Win1-3.0, BSD/Linux) so `RustEngine::render` avoids a 100-400 ms RAM scan on frame 1.
+/// Windows CE, ReactOS, DOS/Win1-3.0, BSD/Linux) so `RustEngine::render` avoids a 100-400 ms RAM scan on frame 1.
 pub fn supports_legacy_window_scan(title: &str, snapshot: &str, vext: Option<&str>) -> bool {
 	let hay = format!(
 		"{} {} {}",
@@ -761,6 +841,8 @@ pub fn supports_legacy_window_scan(title: &str, snapshot: &str, vext: Option<&st
 		"winnt35",
 		"nt 3.1",
 		"nt 3.5",
+		"wince",
+		"windows ce",
 		"reactos",
 		"openbsd",
 		"freebsd",
@@ -789,6 +871,8 @@ mod tests {
 	fn supports_legacy_window_scan_skips_unsupported_guests_only() {
 		assert!(!super::supports_legacy_window_scan("Windows NT 3.51", "https://pages.eli.gift/vibedos/states/winnt35.vds.br", Some("winnt351")));
 		assert!(!super::supports_legacy_window_scan("Windows NT 3.1", "winnt31.vds.br", Some("winnt31")));
+		assert!(!super::supports_legacy_window_scan("Windows CE 5.00", "wince500.vds.br", None));
+		assert!(!super::supports_legacy_window_scan("Embedded", "wince3.vds.br", None));
 		assert!(!super::supports_legacy_window_scan("ReactOS", "reactos.vds.br", Some("reactos")));
 		assert!(!super::supports_legacy_window_scan("OpenBSD", "openbsd.vds.br", Some("openbsd")));
 

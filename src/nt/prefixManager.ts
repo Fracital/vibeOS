@@ -778,7 +778,7 @@ export class CatalogShadowFs implements NtFsLike {
 		return [...byLower.values()].sort((a, b) => a.name.localeCompare(b.name));
 	}
 
-	// a directory's entries with sizes and times in one call (the Win32 HLE direct VFS
+	// a directory's entries with sizes and times in one call (the Win32 HRT direct VFS
 	// path): catalog and overlay entries come from the in-memory index, and only names
 	// that exist in the backing fs alone are stat'ed there, all at once
 	async listDirWithStats(path: string): Promise<Array<{ name: string; isDirectory: boolean; size: number; mtimeMs: number }>> {

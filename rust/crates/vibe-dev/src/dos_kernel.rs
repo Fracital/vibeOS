@@ -40,7 +40,7 @@ pub const DOS_ATTR_VOLUME: u16 = 0x08;
 pub const DOS_ATTR_DIRECTORY: u16 = 0x10;
 pub const DOS_ATTR_ARCHIVE: u16 = 0x20;
 
-/// memory.ts constants for the HLE callback stubs in the BIOS ROM.
+/// memory.ts constants for the HRT callback stubs in the BIOS ROM.
 pub const BIOS_ROM_SEG: u32 = 0xF000;
 pub const CALLBACK_BASE_OFF: u32 = 0x1000;
 pub const CALLBACK_STRIDE: u32 = 8;

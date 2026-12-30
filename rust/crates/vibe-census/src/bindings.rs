@@ -43,7 +43,7 @@ pub fn pe_imports(img: &PeImage<'_>) -> Vec<String> {
 
 /// Win16 imports come from the relocation records: module index into the module
 /// reference table plus an ordinal or an imported name. Module names are lowercased
-/// without an extension ("kernel", "user", "gdi"), as the Win16 HLE routes them.
+/// without an extension ("kernel", "user", "gdi"), as the Win16 HRT routes them.
 pub fn ne_imports(img: &NeImage) -> Vec<String> {
 	let mut out = Vec::new();
 	let module = |i: u16| img.module_refs.get((i as usize).wrapping_sub(1)).map(|m| m.to_ascii_lowercase());
@@ -78,7 +78,7 @@ pub struct ExportTable {
 	pub forwards: HashMap<String, String>,
 }
 
-/// Which copy of a DLL resolves ordinals when several eras ship one: XP first (the HLE's
+/// Which copy of a DLL resolves ordinals when several eras ship one: XP first (the HRT's
 /// main target), then the other NT releases, then 9x, then whatever an app ships.
 pub fn os_priority(source: &str, os: &str) -> u32 {
 	if !source.starts_with("disk:") {

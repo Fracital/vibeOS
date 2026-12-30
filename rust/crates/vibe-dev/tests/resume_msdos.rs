@@ -1,5 +1,5 @@
 //! Resumes public/vibedos-states/msdos.vds.br with the MS-DOS 4.01 boot floppy, types
-//! `dir` and checks the listing reaches the text screen: CPU (real mode, HLE traps,
+//! `dir` and checks the listing reaches the text screen: CPU (real mode, HRT traps,
 //! interrupts), PIC, 8042, INT 09h/10h/13h/16h and VGA text memory working together.
 
 use std::io::Read;

@@ -554,7 +554,7 @@ export type VibeDosWorkerHostMessage =
 		ntDirectBoot?: boolean;
 		// the boot splash the page shows over this VM, null when none (see 'splash-hold')
 		splashHold?: WindowsBootSplashKind | null;
-		// guest kernel HLE (guestKernelHle.ts, win32kHle.ts) on for this VM
+		// guest kernel HRT (guestKernelHle.ts, win32kHle.ts) on for this VM
 		guestKernelHle?: boolean;
 		// COM1 Microsoft Serial Mouse PnP device attached (false on NT-family/modern OSes)
 		serialMouseEnabled?: boolean;
@@ -1578,7 +1578,7 @@ export class VibeDosDedicatedWorker {
 			);
 			const guestKernelHle32 = guestKernelHle && !is64BitGuest;
 
-			// AP workers have no callback table, so 32-bit guest kernel HLE keeps every CPU in this worker,
+			// AP workers have no callback table, so 32-bit guest kernel HRT keeps every CPU in this worker,
 			// where a trap hit on any CPU dispatches through that CPU's own page tables
 			const canUseSmpWorkers =
 				cpuCount > 1 &&
@@ -2439,7 +2439,7 @@ export class VibeDosDedicatedWorker {
 	private canSpawnSmpApWorkers(machine: VibeDosMachine, cpuCount: number): boolean {
 		return (
 			cpuCount > 1 &&
-			// AP workers cannot dispatch guest kernel HLE traps (see handleBoot)
+			// AP workers cannot dispatch guest kernel HRT traps (see handleBoot)
 			!machine.guestKernelHle.isEnabled() &&
 			machine.memory.isShared &&
 			typeof SharedArrayBuffer !== 'undefined' &&

@@ -1,4 +1,4 @@
-// Standalone 32-bit x86-to-WASM Win32 HLE kernel runner.
+// Standalone 32-bit x86-to-WASM Win32 HRT kernel runner.
 // Designed to run directly beside NtKernel OR inside a dedicated Web Worker
 // or separate-origin iframe via a typed postMessage protocol (framebuffer blits,
 // structured Win32 window/control tree snapshots, stdout/stderr, audio PCM,
@@ -1769,10 +1769,10 @@ export class X86HleKernel {
 				const existing = this.moduleLoader.getModule(name);
 				if (existing) return existing.loadBase;
 				// LoadLibrary("kernel32.dll"), ("comctl32.dll") and the other
-				// HLE-native DLLs used to search the VFS and the OS catalog, map the
+				// HRT-native DLLs used to search the VFS and the OS catalog, map the
 				// real system image (2 s of catalog fetches across the catalog run)
-				// and hand GetProcAddress real code that bypasses the HLE; return
-				// null so the caller falls back to the HLE pseudo-module
+				// and hand GetProcAddress real code that bypasses the HRT; return
+				// null so the caller falls back to the HRT pseudo-module
 				if (!wantsRealImportDll(normWithExt)) return null;
 				const bytes = await this.resolveDllBytesAsync(name);
 				if (!bytes || bytes.byteLength < 0x40) return null;

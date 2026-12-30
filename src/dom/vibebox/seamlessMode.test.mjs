@@ -238,7 +238,7 @@ test('alignGuestDisplaySize clamps, aligns width to 8px and height to 2px, and r
 	assert.equal(alignGuestDisplaySize(Number.POSITIVE_INFINITY, 600), null);
 
 	assert.deepEqual(alignGuestDisplaySize(100, 100), { width: 320, height: 200 });
-	assert.deepEqual(alignGuestDisplaySize(1366, 743), { width: 1368, height: 744 });
+	assert.deepEqual(alignGuestDisplaySize(1366, 743), { width: 1360, height: 742 });
 	assert.deepEqual(alignGuestDisplaySize(1920, 1054), { width: 1920, height: 1054 });
 	assert.deepEqual(alignGuestDisplaySize(4096, 2160), { width: 2560, height: 1600 });
 });

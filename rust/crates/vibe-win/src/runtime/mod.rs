@@ -1,5 +1,5 @@
 //! DirectDraw/Win3D surfaces, WinMM/DirectSound/WASAPI audio, Win16 NE/GRP/INI subsystem,
-//! and x86/x64 HLE thunk/ABI/SEH dispatch.
+//! and x86/x64 HRT thunk/ABI/SEH dispatch.
 
 pub mod audio;
 pub mod ddraw;

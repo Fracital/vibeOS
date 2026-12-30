@@ -17,7 +17,7 @@ firejail-style CLI for running Windows programs in isolation.
 4. A command line tool in the spirit of firejail: `vjail run app.exe` with a profile that decides what
    the program can see (files, network, registry, clipboard, display).
 5. x64 is first-class from day one: PE32+ parsing, 64-bit long mode and compatibility mode (WOW64),
-   x64 calling conventions in the HLE, and 64-bit programs in every census and differential run.
+   x64 calling conventions in the HRT, and 64-bit programs in every census and differential run.
    The CPU core is 64-bit native with 32-bit and 16-bit as modes of it.
 6. Keep the TypeScript desktop (src/dom/) as the UI. Rust takes the parts that are hot, parse
    untrusted input, or must also run outside the browser.
@@ -25,7 +25,7 @@ firejail-style CLI for running Windows programs in isolation.
 ## Language decision: Rust, C, or stay in TypeScript
 
 The codebase is about 790,000 lines of TypeScript (src/), of which about 63,000 are the CPU, JITs and
-Win32 HLE core (src/dos/cpu16.ts, x64.ts, dosWasmJit.ts, x64WasmJit.ts, src/nt/x86hle/win32Hle.ts,
+Win32 HRT core (src/dos/cpu16.ts, x64.ts, dosWasmJit.ts, x64WasmJit.ts, src/nt/x86hle/win32Hle.ts,
 peLoader.ts and friends).
 
 | | Rust | C | TypeScript (today) |
@@ -59,7 +59,7 @@ wasm32-unknown-unknown.
 | vibe-jit | block compiler: a wasm backend for the browser (emits wasm modules like dosWasmJit.ts does today) and a native backend (Cranelift) for Linux/Windows; dead-flag elimination, lazy flags, register promotion, whole-function compilation | dosWasmJit.ts, x64WasmJit.ts, x86Jit.ts, aotWasmCompiler.ts |
 | vibe-pe | PE32/PE32+/NE/LE/MZ parsing, resources (icons, dialogs, menus, version, manifests), imports/exports/forwarders/ordinals, relocations, TLS, .pdata | src/nt/pe.ts, peLoader.ts (parsing half), peIconExtractor.ts, resources.ts, neLoader parsing |
 | vibe-nt | NT object manager, handles, processes/threads, sync objects, registry hives (regf), VFS with a sandbox policy, NLS tables | objectManager.ts, registry.ts, regfParser.ts, syscalls.ts, parts of win32Hle.ts |
-| vibe-win32 | the Win32 HLE: ABI thunks (stdcall/cdecl/fastcall/x64), per-DLL modules (kernel32, user32, gdi32, advapi32, comctl32, shell32, ole32/combase, ...), the binding registry that records what is implemented | win32Hle.ts, modernWin32Dlls.ts, liberntDlls.ts, explorerDlls.ts, winSecurityDlls.ts |
+| vibe-win32 | the Win32 HRT: ABI thunks (stdcall/cdecl/fastcall/x64), per-DLL modules (kernel32, user32, gdi32, advapi32, comctl32, shell32, ole32/combase, ...), the binding registry that records what is implemented | win32Hle.ts, modernWin32Dlls.ts, liberntDlls.ts, explorerDlls.ts, winSecurityDlls.ts |
 | vibe-gdi | GDI rasterization, regions, font engine and metrics | gdi.ts, gdiPrimitives, fontEngine.ts |
 | vibe-dev | vibeDOS device models: PIC, PIT, RTC, APIC, HPET, ACPI, VGA/SVGA, IDE/AHCI, PS/2, USB, NE2000, SB16 | src/dos/*.ts device files |
 | vibe-host | traits for Display, Input, Audio, Net, Clipboard, Files, Clock, with backends: web (wasm-bindgen into the DOM desktop), linux (GTK4 on Wayland/X11, PipeWire, a native file sandbox), windows (windows-rs) | the DOM glue in src/dom/ stays; this is the seam |
@@ -78,16 +78,16 @@ The fastest way to find what is broken is to run everything, everywhere, at once
    system binaries on every hosted Windows disk image indexed by public/catalogs/vm-dir-index.json.br):
    find code from entry points, exports, relocations, .pdata, call targets and jump tables, decode it
    with iced-x86, and record every distinct encoding (opcode, prefixes, operand size, mode). Diff that
-   set against what each of our engines handles (cpu16, x64, both wasm JITs, the HLE cpu/x86Jit),
+   set against what each of our engines handles (cpu16, x64, both wasm JITs, the HRT cpu/x86Jit),
    using a table each engine exports. Output: every unsupported encoding, ranked by how many binaries
    and how many static sites use it, with an example address.
 2. Binding census. Collect every import (DLL!name and DLL!ordinal, resolving forwarders and api-ms-win
-   apisets) from the same binaries and diff against the HLE binding registry. Output: missing
+   apisets) from the same binaries and diff against the HRT binding registry. Output: missing
    functions ranked by how many programs import them, and functions that exist but are stubs.
 3. Dynamic ram. Run each program with every block compiled on first touch and a keep-going policy:
    an unimplemented function returns its documented failure value and is logged instead of
    throwing, and a scripted input driver opens menus and dialogs. Run until exit, crash or a time
-   budget. Record crash classes (bad opcode, page fault in HLE, wrong struct layout, deadlock) and the
+   budget. Record crash classes (bad opcode, page fault in HRT, wrong struct layout, deadlock) and the
    path that led there. This finds the bindings static analysis cannot see (GetProcAddress,
    COM vtables, LoadLibrary at run time).
 4. Differential execution. Run the same instruction streams (real code from the census plus
@@ -147,9 +147,9 @@ Each phase ends with a measurable gate. Phases 1 and 2 run in parallel.
 | 0 | Workspace at rust/, CI targets x86_64 + wasm32, shared CARGO_TARGET_DIR on disk, wasm loading wrapper in TypeScript | `cargo build` for both targets, one wasm module loads in vibeOS |
 | 1 | vibe-census static instruction census and binding census over every shipped binary | ranked lists for all binaries; the first top-50 missing bindings and top-50 unsupported encodings handed to the Win32 and CPU streams |
 | 2 | vibe-pe with differential tests against src/nt/pe.ts and peLoader.ts on every catalog binary; switch the TypeScript loader to call it | identical parse results on 100% of the catalog, faster load |
-| 3 | vibe-x86 + vibe-cpu interpreter for 16/32/64-bit with the differential tester against a reference emulator | zero state mismatches over a fixed corpus; Win3.1 and XP HLE apps run on it in Node |
+| 3 | vibe-x86 + vibe-cpu interpreter for 16/32/64-bit with the differential tester against a reference emulator | zero state mismatches over a fixed corpus; Win3.1 and XP HRT apps run on it in Node |
 | 4 | vibe-jit wasm backend; dynamic ram mode of vibe-census on top of it | catalog apps reach first window faster than the TypeScript JIT; dynamic ram report per app |
-| 5 | vibe-nt and vibe-win32 core DLLs (kernel32, ntdll, advapi32, user32, gdi32) moved behind the binding registry; TypeScript modules become thin until removed | catalog sweep results equal or better than the TypeScript HLE |
+| 5 | vibe-nt and vibe-win32 core DLLs (kernel32, ntdll, advapi32, user32, gdi32) moved behind the binding registry; TypeScript modules become thin until removed | catalog sweep results equal or better than the TypeScript HRT |
 | 6 | vibe-host linux backend and vjail run on Fedora 44 and Debian with native windows | Notepad, Paint, Solitaire, Minesweeper and one Win3.1 app open as native windows |
 | 7 | vibe-host windows backend; 16-bit apps on Windows 11 x64 | Win3.1 apps run on host Windows via vjail |
 | 8 | vibe-dev device models and the vibeDOS machine on vibe-cpu, so full guest VMs run on the Rust core too | winxp.vds.br and tiny10.vds.br resume and run at least as fast as today |

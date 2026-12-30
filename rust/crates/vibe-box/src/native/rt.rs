@@ -65,6 +65,7 @@ struct Rt {
 	viewport: Cell<(u32, u32)>,
 	screen: Cell<(u32, u32)>,
 	screen_explicit: Cell<bool>,
+	frame_bufs: RefCell<HashMap<String, Vec<u8>>>,
 }
 
 thread_local! {
@@ -1803,7 +1804,7 @@ fn sync_canvases(r: &Rt) {
 /// Renders every view when the document changed. Returns true when a frame was published.
 fn render(r: &Rt, force: bool) -> bool {
 	let t0 = Instant::now();
-	let views: Vec<(String, f32, f32, f32, f32, Option<Arc<Frame>>)> = r.shared.views.lock().unwrap().iter().map(|v| (v.id.clone(), v.x, v.y, v.w, v.h, v.frame.clone())).collect();
+	let views: Vec<(String, f32, f32, f32, f32)> = r.shared.views.lock().unwrap().iter().map(|v| (v.id.clone(), v.x, v.y, v.w, v.h)).collect();
 	if views.is_empty() {
 		return false;
 	}
@@ -1819,16 +1820,18 @@ fn render(r: &Rt, force: bool) -> bool {
 		r.view_dirty.set(false);
 		let dpr = r.dpr;
 		let mut sum = ffi::Timings::default();
-		for (id, x, y, w, h, old) in &views {
+		for (id, x, y, w, h) in &views {
 			let (pw, ph) = (((w * dpr).round() as u32).max(1), ((h * dpr).round() as u32).max(1));
-			// reuse the previous buffer when nobody holds that frame any more
-			let mut px = match old.clone().and_then(|f| Arc::try_unwrap(f).ok()) {
-				Some(f) if f.w == pw && f.h == ph => {
-					let mut v = f.rgba;
-					v.fill(0);
+			let need = (pw as usize).saturating_mul(ph as usize).saturating_mul(4);
+			// Take the recycled per-view buffer (populated when the previous frame Arc is evicted)
+			// instead of trying Arc::try_unwrap while shared.views and local views still hold refs.
+			let mut px = match r.frame_bufs.borrow_mut().remove(id) {
+				Some(mut v) => {
+					v.clear();
+					v.resize(need, 0);
 					v
 				}
-				_ => vec![0u8; (pw * ph * 4) as usize],
+				None => vec![0u8; need],
 			};
 			unsafe { ffi::vibe_html_doc_render(px.as_mut_ptr(), pw as c_int, ph as c_int, (pw * 4) as c_int, x * dpr, y * dpr) };
 			let mut t = ffi::Timings::default();
@@ -1855,14 +1858,22 @@ fn render(r: &Rt, force: bool) -> bool {
 	let seq = super::next_seq(&r.shared);
 	let ids: Vec<String> = {
 		let mut views = r.shared.views.lock().unwrap();
+		let mut spare = r.frame_bufs.borrow_mut();
 		let mut ids = Vec::new();
 		for (id, mut f) in out {
 			f.seq = seq;
 			f.render_ms = ms;
 			if let Some(v) = views.iter_mut().find(|v| v.id == id) {
-				v.frame = Some(Arc::new(f));
+				if let Some(old_arc) = v.frame.replace(Arc::new(f)) {
+					if let Ok(old_frame) = Arc::try_unwrap(old_arc) {
+						spare.insert(id.clone(), old_frame.rgba);
+					}
+				}
 				ids.push(id);
 			}
+		}
+		if spare.len() > views.len() {
+			spare.retain(|k, _| views.iter().any(|v| &v.id == k));
 		}
 		ids
 	};
@@ -2173,6 +2184,7 @@ pub(super) fn run(mut spec: AppSpec, shared: Arc<Shared>, rx: Receiver<Input>) -
 			viewport: Cell::new((spec.width, spec.height)),
 			screen: Cell::new((spec.width, spec.height)),
 			screen_explicit: Cell::new(false),
+			frame_bufs: RefCell::new(HashMap::new()),
 		});
 		RT.with(|s| *s.borrow_mut() = Some(r.clone()));
 		let loop_res = (|| -> Result<LoopExit, String> {

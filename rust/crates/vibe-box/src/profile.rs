@@ -486,7 +486,7 @@ impl ProfileTracker {
 		let guest_share = if paused { 0.0 } else { (guest_ms / total_frame_ms) * cpu_pct };
 		let render_share = if paused { 0.0 } else { (render_ms / total_frame_ms) * cpu_pct };
 
-		// 1. Guest EXE / kernel module consumers derived from CPU context and HLE probes.
+		// 1. Guest EXE / kernel module consumers derived from CPU context and HRT probes.
 		if !probe.guest_modules.is_empty() {
 			let wsum: f64 = probe.guest_modules.iter().map(|m| m.2.max(0.1)).sum::<f64>().max(0.1);
 			let exe_budget = guest_share * 0.55;

@@ -1,4 +1,4 @@
-// LiberNT / Wine / Proton extended Win32 & NT system DLL HLE pack.
+// LiberNT / Wine / Proton extended Win32 & NT system DLL HRT pack.
 // Implements ntdll.dll, ole32.dll, oleaut32.dll, shlwapi.dll, version.dll,
 // uxtheme.dll, imm32.dll, crypt32.dll, bcrypt.dll, psapi.dll, dbghelp.dll,
 // iphlpapi.dll, powrprof.dll, setupapi.dll, wtsapi32.dll, and the Supermium /
@@ -144,9 +144,9 @@ function buildDxDiagTree(): DxDiagNode {
 		szLanguagesLocalized: 'English (Regional Setting: English)',
 		szLanguagesEnglish: 'English (Regional Setting: English)',
 		szSystemManufacturerEnglish: 'vibeOS',
-		szSystemModelEnglish: 'vibeOS x86 HLE Workstation',
+		szSystemModelEnglish: 'vibeOS x86 HRT Workstation',
 		szBIOSEnglish: 'vibeOS Virtual BIOS 1.0',
-		szProcessorEnglish: 'Intel Pentium 4 3.00GHz (x86 HLE)',
+		szProcessorEnglish: 'Intel Pentium 4 3.00GHz (x86 HRT)',
 		szPhysicalMemoryEnglish: '512MB RAM',
 		ullPhysicalMemory: '536870912',
 		ullUsedPageFile: '134217728',
@@ -173,7 +173,7 @@ function buildDxDiagTree(): DxDiagNode {
 	const display0 = makeNode('0', {
 		szDescription: 'vibeOS Virtual SVGA 3D Adapter',
 		szManufacturer: 'vibeOS',
-		szChipType: 'vibeOS HLE GPU',
+		szChipType: 'vibeOS HRT GPU',
 		szDACType: 'Internal RAMDAC',
 		szDeviceKey: 'Enum\\PCI\\VEN_15AD&DEV_0405',
 		szKeyDeviceID: 'Enum\\PCI\\VEN_15AD&DEV_0405',
@@ -1000,7 +1000,7 @@ export class LiberNtDllPack {
 		this.invokeStdcallCb = cb;
 	}
 
-	// registry-driven InprocServer32 activation (src/nt/com/inprocServer.ts) for CLSIDs no HLE
+	// registry-driven InprocServer32 activation (src/nt/com/inprocServer.ts) for CLSIDs no HRT
 	// class covers; win32Hle.ts wires it to its LoadLibrary and registry
 	private inprocActivator: InprocServerActivator | null = null;
 
@@ -1795,7 +1795,7 @@ export class LiberNtDllPack {
 			}
 
 			case 'NtDelayExecution': {
-				// Alertable, DelayInterval*: complete immediately in HLE
+				// Alertable, DelayInterval*: complete immediately in HRT
 				returnStdcall(cpu, STATUS_SUCCESS, 2);
 				return true;
 			}

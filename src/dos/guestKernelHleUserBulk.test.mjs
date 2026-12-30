@@ -102,7 +102,7 @@ function writeHex(ram, va, hex) {
 	}
 }
 
-test('32-bit user-mode bulk HLE specs handle memcpy, memmove, memset, memcmp, strlen, wcslen, and cross-page restartable page faults', () => {
+test('32-bit user-mode bulk HRT specs handle memcpy, memmove, memset, memcmp, strlen, wcslen, and cross-page restartable page faults', () => {
 	assert.ok(USER_BULK_TARGETS_X86.length >= 20);
 	const { ram, present, host, callTrap } = makeMock32Env();
 	const reg = new GuestTrapManager(host);

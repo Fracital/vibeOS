@@ -1,4 +1,4 @@
-// shlwapi exports without another handler in the Win32 HLE: path parsing and
+// shlwapi exports without another handler in the Win32 HRT: path parsing and
 // rewriting, string helpers, URL parsing and escaping, the SHReg* user-specific
 // registry layer over advapi32, and the association queries.
 //

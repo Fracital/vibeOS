@@ -54,20 +54,18 @@ const HOOK_NAMES_NT = [
 
 const SKIP_PROCESS_SUFFIXES = ['dwm.exe', 'csrss.exe', 'winlogon.exe', 'smss.exe', 'logonui.exe'];
 
-const KNOWN_SIZES: ReadonlyArray<readonly [number, number]> = [
-	[1920, 1080],
-	[1600, 900],
-	[1536, 864],
-	[1440, 900],
-	[1366, 768],
-	[1280, 1024],
-	[1280, 800],
-	[1280, 720],
-	[1152, 864],
-	[1024, 768],
-	[800, 600],
-	[640, 480],
+const KNOWN_USER32_X64_BASES: readonly bigint[] = [
+	0x77C2_0000n, // Windows XP x64 / Server 2003 x64 SP2
+	0x77C3_0000n,
+	0x77C1_0000n,
+	0x77C0_0000n,
+	0x77D4_0000n,
+	0x77D0_0000n,
 ];
+
+const FRAMEBUF_UTF16 = new Uint8Array([
+	0x66, 0, 0x72, 0, 0x61, 0, 0x6D, 0, 0x65, 0, 0x62, 0, 0x75, 0, 0x66, 0, 0, 0,
+]);
 
 interface EntryHook64 {
 	name: string;
@@ -402,11 +400,31 @@ function readProcessName64(ram: Uint8Array, cr3: bigint, gsBase: bigint): string
 	return readWideStrV(ram, cr3, buf, len).toLowerCase();
 }
 
-function isKnownSize(w: number, h: number): boolean {
-	for (const [kw, kh] of KNOWN_SIZES) {
-		if (kw === w && kh === h) return true;
+function makeU32View(ram: Uint8Array): Uint32Array | null {
+	return (ram.byteOffset & 3) === 0 && (ram.byteLength & 3) === 0
+		? new Uint32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2)
+		: null;
+}
+
+function isZeroPage(ram: Uint8Array, u32: Uint32Array | null, pageStart: number, pageEnd: number): boolean {
+	if (u32 !== null && ((pageStart | pageEnd) & 3) === 0) {
+		const start = pageStart >>> 2;
+		const end = pageEnd >>> 2;
+		for (let i = start; i < end; i++) {
+			if (u32[i] !== 0) return false;
+		}
+		return true;
 	}
-	return false;
+	for (let i = pageStart; i < pageEnd; i++) {
+		if (ram[i] !== 0) return false;
+	}
+	return true;
+}
+
+function nextPowerOfTwo(v: number): number {
+	let p = 1;
+	while (p < v && p < 0x4000_0000) p <<= 1;
+	return p;
 }
 
 function isVmiEntry(ram: Uint8Array, pa: number, expectedLen: number, expectedBpp: number): boolean {
@@ -430,36 +448,32 @@ function isVmiEntry(ram: Uint8Array, pa: number, expectedLen: number, expectedBp
 
 function isVgapnpDynamicEntry(ram: Uint8Array, pa: number, mode: number, lfbBase: number): boolean {
 	if (pa < 0x10_0000 || pa + VGAPNP_MODE_SIZE > ram.length) return false;
-	const lfb = readU32(ram, pa + 0x1C);
+	const expectedBpp = mode === VBE_LFB_DYNAMIC_16BPP ? 16 : mode === VBE_LFB_DYNAMIC_32BPP ? 32 : 0;
+	if (expectedBpp === 0) return false;
+	if (readU16(ram, pa + 0x24) !== 0x4F02 || readU16(ram, pa + 0x26) !== mode) return false;
+	const lfb = readU32(ram, pa + 0x28);
 	if (lfb !== lfbBase && lfb !== LFB_BASE_DEFAULT) return false;
-	const setWord = readU32(ram, pa + 0x24);
-	if (setWord !== (((mode << 16) | 0x4F02) >>> 0)) return false;
-	const w = readU16(ram, pa + 0x02);
-	const h = readU16(ram, pa + 0x04);
-	const bpp = readU16(ram, pa + 0x06);
-	return w >= 320 && w <= 4096 && h >= 200 && h <= 4096 && (bpp === 16 || bpp === 32);
+	if (readU16(ram, pa + 0x0A) !== 1 || readU16(ram, pa + 0x0C) !== expectedBpp) return false;
+	const w = readU16(ram, pa + 0x12);
+	const h = readU16(ram, pa + 0x14);
+	const stride = readU32(ram, pa + 0x18);
+	const bitmapW = readU32(ram, pa + 0x38);
+	return w >= 320 && w <= 4096 && h >= 200 && h <= 4096 && stride === w * (expectedBpp / 8) && bitmapW === w;
 }
 
-function isFramebufDevmode(ram: Uint8Array, pa: number): boolean {
-	if (pa + DEVMODEW_SIZE > ram.length) return false;
-	// UTF-16LE "framebuf" prefix
-	if (
-		readU16(ram, pa) !== 0x66 ||
-		readU16(ram, pa + 2) !== 0x72 ||
-		readU16(ram, pa + 4) !== 0x61 ||
-		readU16(ram, pa + 6) !== 0x6D ||
-		readU16(ram, pa + 8) !== 0x65 ||
-		readU16(ram, pa + 10) !== 0x62 ||
-		readU16(ram, pa + 12) !== 0x75 ||
-		readU16(ram, pa + 14) !== 0x66
-	) {
-		return false;
+function isFramebufDevmode(ram: Uint8Array, pa: number, expectedBpp = 0): boolean {
+	if (pa < 0x10_0000 || pa + DEVMODEW_SIZE > ram.length) return false;
+	for (let i = 0; i < FRAMEBUF_UTF16.length; i++) {
+		if (ram[pa + i] !== FRAMEBUF_UTF16[i]) return false;
 	}
 	const dmSize = readU16(ram, pa + 68);
+	if (dmSize !== DEVMODEW_SIZE) return false;
+	if ((readU32(ram, pa + 72) & (DM_PELSWIDTH | DM_PELSHEIGHT)) !== (DM_PELSWIDTH | DM_PELSHEIGHT)) return false;
 	const dmBpp = readU32(ram, pa + 168);
+	if (expectedBpp > 0 ? dmBpp !== expectedBpp : dmBpp !== 16 && dmBpp !== 32) return false;
 	const dmW = readU32(ram, pa + 172);
 	const dmH = readU32(ram, pa + 176);
-	return dmSize >= 188 && dmSize <= 256 && (dmBpp === 16 || dmBpp === 32) && isKnownSize(dmW, dmH);
+	return dmW >= 320 && dmW <= 4096 && dmH >= 200 && dmH <= 4096;
 }
 
 export class GuestDisplayResizer64 {
@@ -492,43 +506,49 @@ export class GuestDisplayResizer64 {
 		this.modeTablesScanned = false;
 	}
 
-	private patchDynamicModes(ram: Uint8Array, w: number, h: number, bpp: number, lfbBase: number): void {
+	private patchDynamicModes(ram: Uint8Array, w: number, h: number, bpp: number, lfbBase: number, vramCap: number): void {
 		if (!this.modeTablesScanned) {
 			this.modeTablesScanned = true;
 			const cap = Math.min(ram.length, 1024 * 1024 * 1024);
 			const sig16 = (((VBE_LFB_DYNAMIC_16BPP << 16) | 0x4F02) >>> 0);
 			const sig32 = (((VBE_LFB_DYNAMIC_32BPP << 16) | 0x4F02) >>> 0);
-			for (let pa = 0x10_0000; pa + 4 <= cap; pa += 4) {
-				const d = readU32(ram, pa);
-				if (d === sig16 || d === sig32) {
-					const mode = (d >>> 16) & 0xFFFF;
-					const basePa = pa - 0x24;
-					if (isVgapnpDynamicEntry(ram, basePa, mode, lfbBase)) {
-						this.vgapnpOffsets.push({ pa: basePa, mode });
-					}
-				} else if (d === 0x00720066 && pa + DEVMODEW_SIZE <= cap && isFramebufDevmode(ram, pa)) {
-					// Anchor only on fixed mode 0x0152 (2560x1440x32); dynamic slots follow at +1 and +2.
-					if (readU32(ram, pa + 168) === 32 && readU32(ram, pa + 172) === 2560 && readU32(ram, pa + 176) === 1440) {
-						for (let step = 1; step <= 2; step++) {
-							const cand = pa + step * DEVMODEW_SIZE;
-							if (cand + DEVMODEW_SIZE <= cap && isFramebufDevmode(ram, cand)) {
-								if (!this.framebufOffsets.includes(cand)) this.framebufOffsets.push(cand);
+			const u32 = makeU32View(ram);
+			for (let pageStart = 0x10_0000; pageStart + 4 <= cap; pageStart += 0x1000) {
+				const pageEnd = Math.min(pageStart + 0x1000, cap);
+				if (isZeroPage(ram, u32, pageStart, pageEnd)) continue;
+				for (let pa = pageStart; pa + 4 <= pageEnd; pa += 4) {
+					const d = readU32(ram, pa);
+					if (d === 0) continue;
+					if (d === sig16 || d === sig32) {
+						const mode = (d >>> 16) & 0xFFFF;
+						const basePa = pa - 0x24;
+						if (isVgapnpDynamicEntry(ram, basePa, mode, lfbBase)) {
+							this.vgapnpOffsets.push({ pa: basePa, mode });
+						}
+					} else if (d === 0x00720066 && pa + DEVMODEW_SIZE <= cap && isFramebufDevmode(ram, pa, 32)) {
+						// Anchor only on fixed mode 0x0152 (2560x1440x32); dynamic slots follow at +1 and +2.
+						if (readU32(ram, pa + 172) === 2560 && readU32(ram, pa + 176) === 1440) {
+							for (let step = 1; step <= 2; step++) {
+								const cand = pa + step * DEVMODEW_SIZE;
+								if (cand + DEVMODEW_SIZE <= cap && isFramebufDevmode(ram, cand, 0)) {
+									if (!this.framebufOffsets.includes(cand)) this.framebufOffsets.push(cand);
+								}
 							}
 						}
-					}
-				} else if ((d === 0x74 || d === 0x50) && isVmiEntry(ram, pa, d, 0)) {
-					const modeIdx = readU32(ram, pa + 0x04);
-					const vw = readU32(ram, pa + 0x08);
-					const vh = readU32(ram, pa + 0x0C);
-					const lowMode = modeIdx & 0x0FFF;
-					const ebpp = readU32(ram, pa + 0x18);
-					if (lowMode === VBE_DYNAMIC_MODE_16BPP || lowMode === VBE_DYNAMIC_MODE_32BPP) {
-						this.vmiOffsets.push({ pa, len: d, bpp: ebpp });
-					} else if (vw === 2560 && vh === 1440 && ebpp === 32) {
-						for (let step = 1; step <= 2; step++) {
-							const cand = pa + step * d;
-							if (isVmiEntry(ram, cand, d, 0)) {
-								this.vmiOffsets.push({ pa: cand, len: d, bpp: readU32(ram, cand + 0x18) });
+					} else if ((d === 0x74 || d === 0x50) && isVmiEntry(ram, pa, d, 0)) {
+						const modeIdx = readU32(ram, pa + 0x04);
+						const vw = readU32(ram, pa + 0x08);
+						const vh = readU32(ram, pa + 0x0C);
+						const lowMode = modeIdx & 0x0FFF;
+						const ebpp = readU32(ram, pa + 0x18);
+						if (lowMode === VBE_DYNAMIC_MODE_16BPP || lowMode === VBE_DYNAMIC_MODE_32BPP) {
+							this.vmiOffsets.push({ pa, len: d, bpp: ebpp });
+						} else if (vw === 2560 && vh === 1440 && ebpp === 32) {
+							for (let step = 1; step <= 2; step++) {
+								const cand = pa + step * d;
+								if (isVmiEntry(ram, cand, d, 0)) {
+									this.vmiOffsets.push({ pa: cand, len: d, bpp: readU32(ram, cand + 0x18) });
+								}
 							}
 						}
 					}
@@ -536,12 +556,21 @@ export class GuestDisplayResizer64 {
 			}
 		}
 
+		const cap = Math.max(vramCap, 0x20_0000);
 		for (const entry of this.vgapnpOffsets) {
-			const stride = w * (entry.mode === VBE_LFB_DYNAMIC_16BPP ? 2 : 4);
-			writeU16(ram, entry.pa + 0x02, w);
-			writeU16(ram, entry.pa + 0x04, h);
-			writeU16(ram, entry.pa + 0x08, stride);
-			writeU32(ram, entry.pa + 0x18, stride * h);
+			const entryBpp = entry.mode === VBE_LFB_DYNAMIC_16BPP ? 16 : 32;
+			const stride = w * (entryBpp / 8);
+			const rawFb = stride * h;
+			const fbSize = Math.min(cap, Math.max(0x20_0000, nextPowerOfTwo(rawFb)));
+			writeU16(ram, entry.pa + 0x0E, (w / 8) | 0);
+			writeU16(ram, entry.pa + 0x10, (h / 16) | 0);
+			writeU16(ram, entry.pa + 0x12, w);
+			writeU16(ram, entry.pa + 0x14, h);
+			writeU32(ram, entry.pa + 0x18, stride);
+			writeU32(ram, entry.pa + 0x1C, fbSize);
+			writeU32(ram, entry.pa + 0x30, fbSize);
+			writeU32(ram, entry.pa + 0x34, fbSize);
+			writeU32(ram, entry.pa + 0x38, w);
 		}
 		for (const pa of this.framebufOffsets) {
 			writeU32(ram, pa + 172, w);
@@ -557,11 +586,13 @@ export class GuestDisplayResizer64 {
 	}
 
 	request(machine: VibeDosMachine, width: number, height: number, bpp: number): void {
-		const w = Math.max(640, Math.min(2560, Math.round(width / 8) * 8));
-		const h = Math.max(480, Math.min(1600, Math.round(height / 2) * 2));
+		const w = Math.max(640, Math.min(2560, Math.floor(width / 8) * 8));
+		const h = Math.max(480, Math.min(1600, Math.floor(height / 2) * 2));
 		const effectiveBpp = bpp === 16 || bpp === 32 ? bpp : 32;
 		const ram = machine.memory.ram;
-		this.patchDynamicModes(ram, w, h, effectiveBpp, LFB_BASE_DEFAULT);
+		const lfbBase = machine.svga?.lfbBase ? (machine.svga.lfbBase >>> 0) : LFB_BASE_DEFAULT;
+		const vramCap = machine.svga?.vram?.length ?? 0x0100_0000;
+		this.patchDynamicModes(ram, w, h, effectiveBpp, lfbBase, vramCap);
 
 		if (this.savedCall) {
 			// Update target for after current in-flight call completes.
@@ -623,6 +654,17 @@ export class GuestDisplayResizer64 {
 		}
 	}
 
+	private probeKnownUser32(ram: Uint8Array, cr3: bigint): User32Target64 | null {
+		for (const base of KNOWN_USER32_X64_BASES) {
+			const found = inspectUser32Pe64(ram, cr3, base);
+			if (found) {
+				this.discoveredBase = base;
+				return found;
+			}
+		}
+		return null;
+	}
+
 	private scanPhysicalUser32Base(ram: Uint8Array, cr3: bigint): User32Target64 | null {
 		if (this.discoveredBase !== null) {
 			return inspectUser32Pe64(ram, cr3, this.discoveredBase);
@@ -630,8 +672,10 @@ export class GuestDisplayResizer64 {
 		if (this.scannedRamSize === ram.length) return null;
 		this.scannedRamSize = ram.length;
 		const cap = Math.min(ram.length, 1024 * 1024 * 1024);
+		const u32 = makeU32View(ram);
 		for (let pa = 0; pa + 0x1000 <= cap; pa += 0x1000) {
 			if (ram[pa] !== 0x4D || ram[pa + 1] !== 0x5A) continue;
+			if (isZeroPage(ram, u32, pa, pa + 0x1000)) continue;
 			const lfanew = readU32(ram, pa + 0x3C);
 			if (lfanew === 0 || lfanew > 0x400 || pa + lfanew + 0x100 > cap) continue;
 			const pe = pa + lfanew;
@@ -677,6 +721,9 @@ export class GuestDisplayResizer64 {
 		if (!this.target) {
 			if (cpu.cpl === 3) {
 				this.target = discoverUser32FromTeb64(ram, x.cr3, x.msr.gsBase);
+			}
+			if (!this.target) {
+				this.target = this.probeKnownUser32(ram, x.cr3);
 			}
 			if (!this.target && this.pending.polls >= 2) {
 				this.target = this.scanPhysicalUser32Base(ram, x.cr3);

@@ -337,8 +337,8 @@ const ARCH = [
 			['Object Manager', /^src\/nt\/(objectManager|alpc|types|ntoskrnl)\./],
 			['Registry', /^src\/nt\/(registry|regfParser|prefixManager)\./],
 			['ntdll', /^src\/nt\/ntdll\//],
-			['Win32 HLE', /^src\/nt\/x86hle\//],
-			['Win16 HLE', /^src\/nt\/win16\//],
+			['Win32 HRT', /^src\/nt\/x86hle\//],
+			['Win16 HRT', /^src\/nt\/win16\//],
 			['Drivers', /^src\/nt\/(drivers|win32k)\//],
 			['Boot Daemons', /^src\/nt\/(smss|csrss|wininit|services|svchost|lsass|userinit)\./],
 			['CLR', /^src\/nt\/clr\//],
@@ -418,7 +418,7 @@ function archView(g, dllBytes) {
 	};
 }
 
-// DLL boxes for the Win32 HLE: bytes of each dispatch function split over the DLLs it serves
+// DLL boxes for the Win32 HRT: bytes of each dispatch function split over the DLLs it serves
 function dllWeights(g) {
 	const symMods = new Map();
 	for (const [mod, list] of Object.entries(g.dispatch)) {

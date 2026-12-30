@@ -219,7 +219,7 @@ impl WindowsEdition {
         }
     }
 
-    /// Real HLE desktop bundle key in `public/app-bundles/index.json` for this edition.
+    /// Real HRT desktop bundle key in `public/app-bundles/index.json` for this edition.
     pub const fn hle_desktop_bundle_key(self) -> &'static str {
         match self {
             WindowsEdition::Win95 | WindowsEdition::Win98 => "win95-hle-desktop",
@@ -531,7 +531,7 @@ pub const APP_BUNDLE_INDEX: &[AppBundleRecord] = &[
     AppBundleRecord { bundle_key: "win7-cmd@win7", app_id: "cmd", edition_tag: "win7", bytes: 281_349, entries: 3, is_hle_desktop: false },
     AppBundleRecord { bundle_key: "win7-notepad@win7", app_id: "notepad", edition_tag: "win7", bytes: 198_186, entries: 4, is_hle_desktop: false },
     AppBundleRecord { bundle_key: "win7-snippingtool@win7", app_id: "snippingtool", edition_tag: "win7", bytes: 265_873, entries: 3, is_hle_desktop: false },
-    // HLE desktop bundles for classic editions
+    // HRT desktop bundles for classic editions
     AppBundleRecord { bundle_key: "win95-hle-desktop", app_id: "win95-hle-desktop", edition_tag: "win95", bytes: 530_927, entries: 5, is_hle_desktop: true },
     AppBundleRecord { bundle_key: "winme-hle-desktop", app_id: "winme-hle-desktop", edition_tag: "winme", bytes: 1_090_629, entries: 5, is_hle_desktop: true },
     AppBundleRecord { bundle_key: "winnt4-hle-desktop", app_id: "winnt4-hle-desktop", edition_tag: "winnt4", bytes: 498_969, entries: 5, is_hle_desktop: true },
@@ -2447,13 +2447,13 @@ impl UnifiedCatalog {
         resolve_bundle_record_for_edition(app_id, edition)
     }
 
-    /// Returns the HLE desktop bundle key for the edition.
+    /// Returns the HRT desktop bundle key for the edition.
     pub const fn hle_desktop_bundle_for_edition(&self, edition: WindowsEdition) -> &'static str {
         edition.hle_desktop_bundle_key()
     }
 
     /// Verifies that there are no duplicate app ids, no duplicate bundle keys,
-    /// every non-HLE bundle in `APP_BUNDLE_INDEX` maps to a catalog app, and every
+    /// every non-HRT bundle in `APP_BUNDLE_INDEX` maps to a catalog app, and every
     /// Start Menu category is populated.
     pub fn validate_integrity(&self) -> Result<CatalogStats, Vec<String>> {
         let mut errors = Vec::new();
@@ -3117,7 +3117,7 @@ mod tests {
         let all_keys: BTreeSet<&str> = APP_BUNDLE_INDEX.iter().map(|b| b.bundle_key).collect();
         for edition in WindowsEdition::ALL {
             let key = edition.hle_desktop_bundle_key();
-            assert!(all_keys.contains(key), "missing HLE desktop bundle {} for {:?}", key, edition);
+            assert!(all_keys.contains(key), "missing HRT desktop bundle {} for {:?}", key, edition);
         }
     }
 }

@@ -2,7 +2,7 @@
 // Real Roblox Studio (RobloxStudioBeta.exe) performance profiler for vibeOS X86HleKernel.
 // Loads the exact chunked HLE1 menu snapshot used by https://roblox.in.net/studiowin
 // and measures boot/resume, idle FPS, mouse move/click event-to-pixel latency,
-// window resize end-to-end cost, and HLE/GDI hot spots.
+// window resize end-to-end cost, and HRT/GDI hot spots.
 //
 // Usage:
 //   /home/dev/.local/opt/node/bin/node --experimental-transform-types tooling/studio-perf-profile.mjs [--jit=eager|interp-only] [--json=path]
@@ -280,7 +280,7 @@ if (typeof k.win32.gdi.bitBltFromDibDirect === 'function') {
 	};
 }
 
-// Instrument HLE dispatch (both async and sync)
+// Instrument HRT dispatch (both async and sync)
 const origDispatch = k.win32.dispatch.bind(k.win32);
 k.win32.dispatch = async function (cpu, thunkAddr) {
 	const entry = k.imports.resolve(thunkAddr);

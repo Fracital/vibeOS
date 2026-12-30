@@ -29,6 +29,9 @@ const CURSOR_BLINK_HALF_PERIOD_MS: f64 = 533.0;
 /// Windows 2000/9x palette updates and mode transitions do not flash black or garbled colors.
 const MAX_BLANK_HOLD_FRAMES: u8 = 4;
 const MAX_ATTR_HOLD_FRAMES: u8 = 12;
+const VGA_MAX_DIRTY_ROWS: usize = 1024;
+const VGA_DIRTY_ROW_WORDS: usize = VGA_MAX_DIRTY_ROWS / 64;
+const VGA_MAX_TEXT_ROWS: usize = 64;
 
 /// Standard 16-color EGA/VGA text palette, 8 bits per channel.
 const EGA_PALETTE_16: [[u8; 3]; 16] = [
@@ -677,6 +680,9 @@ pub struct Vga {
 	pub crtc_regs: [u8; 32],
 	pub attr_regs: [u8; 32],
 	pub attr_palette: [u8; 16],
+	/// Extended S3 Trio64 CRTC registers (0x30..=0x6C) and SEQ registers (0x08, 0x10..=0x15).
+	pub s3_crtc: [u8; 128],
+	pub s3_seq: [u8; 32],
 	/// Bumped by every render, saved in the snapshot as `blinkTick`.
 	pub blink_tick: u64,
 
@@ -735,7 +741,7 @@ pub struct Vga {
 	render_cache: [VgaRenderCacheSlot; 2],
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct VgaRenderCacheSlot {
 	valid: bool,
 	ptr: usize,
@@ -746,6 +752,34 @@ struct VgaRenderCacheSlot {
 	s0: u32,
 	s_mid: u32,
 	s_last: u32,
+	dirty_all: bool,
+	planar_dirty_rows: [u64; VGA_DIRTY_ROW_WORDS],
+	prev_cur_cell: usize,
+	prev_blink_on: bool,
+	text_row_hashes: [u64; VGA_MAX_TEXT_ROWS],
+	text_hashes_valid: bool,
+}
+
+impl Default for VgaRenderCacheSlot {
+	fn default() -> Self {
+		Self {
+			valid: false,
+			ptr: 0,
+			cap: 0,
+			w: 0,
+			h: 0,
+			mode: 0,
+			s0: 0,
+			s_mid: 0,
+			s_last: 0,
+			dirty_all: true,
+			planar_dirty_rows: [0u64; VGA_DIRTY_ROW_WORDS],
+			prev_cur_cell: usize::MAX,
+			prev_blink_on: false,
+			text_row_hashes: [0u64; VGA_MAX_TEXT_ROWS],
+			text_hashes_valid: false,
+		}
+	}
 }
 
 impl Default for Vga {
@@ -774,6 +808,14 @@ impl Vga {
 			crtc_regs: [0; 32],
 			attr_regs: [0; 32],
 			attr_palette: DEFAULT_EGA_ATTR_PALETTE,
+			s3_crtc: {
+				let mut regs = [0u8; 128];
+				regs[0x30] = 0xE1;
+				regs[0x59] = (crate::svga::LFB_BASE_DEFAULT >> 24) as u8;
+				regs[0x5A] = ((crate::svga::LFB_BASE_DEFAULT >> 16) & 0xFF) as u8;
+				regs
+			},
+			s3_seq: [0; 32],
 			blink_tick: 0,
 			latch: [0; 4],
 			dac_write_index: 0,
@@ -871,6 +913,62 @@ impl Vga {
 	fn invalidate_render_cache(&mut self) {
 		for s in &mut self.render_cache {
 			s.valid = false;
+			s.dirty_all = true;
+			s.planar_dirty_rows.fill(0);
+			s.text_hashes_valid = false;
+		}
+	}
+
+	#[inline]
+	fn mark_render_dirty_all(&mut self) {
+		for s in &mut self.render_cache {
+			if s.valid {
+				s.dirty_all = true;
+			}
+		}
+	}
+
+	#[inline]
+	fn mark_full_dirty(&mut self) {
+		self.full_dirty = true;
+		self.last_text_vram_hash_valid = false;
+		self.mark_render_dirty_all();
+	}
+
+	#[inline]
+	fn mark_planar_row_dirty(&mut self, y: usize) {
+		if y >= VGA_MAX_DIRTY_ROWS {
+			self.mark_render_dirty_all();
+			return;
+		}
+		let word = y >> 6;
+		let bit = 1u64 << (y & 63);
+		for s in &mut self.render_cache {
+			if s.valid && !s.dirty_all {
+				s.planar_dirty_rows[word] |= bit;
+			}
+		}
+	}
+
+	#[inline]
+	fn mark_planar_offset_dirty(&mut self, off: usize) {
+		if self.render_cache.iter().all(|s| !s.valid || s.dirty_all) {
+			return;
+		}
+		let row_stride = if self.crtc_regs[0x13] > 0 {
+			self.crtc_regs[0x13] as usize * 2
+		} else {
+			(self.width as usize >> 3).max(1)
+		};
+		if row_stride == 0 || self.split_row() < self.height {
+			self.mark_render_dirty_all();
+			return;
+		}
+		let start = self.start_addr() as usize & 0xFFFF;
+		let rel = off.wrapping_sub(start) & 0xFFFF;
+		let y = rel / row_stride;
+		if y < self.height as usize {
+			self.mark_planar_row_dirty(y);
 		}
 	}
 
@@ -907,10 +1005,12 @@ impl Vga {
 	pub fn set_attr_palette(&mut self, i: u8, v: u8) {
 		let idx = (i & 0x0F) as usize;
 		let val = v & 0x3F;
-		self.attr_palette[idx] = val;
-		self.committed_attr_palette[idx] = val;
-		self.dirty = true;
-		self.full_dirty = true;
+		if self.attr_palette[idx] != val || self.committed_attr_palette[idx] != val {
+			self.attr_palette[idx] = val;
+			self.committed_attr_palette[idx] = val;
+			self.dirty = true;
+			self.mark_full_dirty();
+		}
 	}
 
 	pub fn get_attr_palette(&self, i: u8) -> u8 {
@@ -919,8 +1019,6 @@ impl Vga {
 
 	pub fn set_overscan(&mut self, v: u8) {
 		self.attr_regs[0x11] = v;
-		self.dirty = true;
-		self.full_dirty = true;
 	}
 
 	/// Returns true and clears the flag when a register, scroll, palette or mode change
@@ -991,7 +1089,7 @@ impl Vga {
 		if !needs {
 			return false;
 		}
-		self.prepare(ram, now_ms);
+		self.prepare_inner(ram, now_ms);
 		true
 	}
 
@@ -1146,7 +1244,7 @@ impl Vga {
 		self.crtc_regs[0x01] = (new_cols - 1).min(255) as u8;
 		self.crtc_regs[0x13] = (new_cols / 2).min(255) as u8;
 		self.dirty = true;
-		self.full_dirty = true;
+		self.mark_full_dirty();
 		(self.width, self.height)
 	}
 
@@ -1174,7 +1272,7 @@ impl Vga {
 		}
 		self.latch = [0; 4];
 		self.dirty = true;
-		self.full_dirty = true;
+		self.mark_full_dirty();
 		self.dac32_dirty = true;
 		self.invalidate_render_cache();
 	}
@@ -1244,7 +1342,7 @@ impl Vga {
 		self.dac_dirty = true;
 		self.dac32_dirty = true;
 		self.dirty = true;
-		self.full_dirty = true;
+		self.mark_full_dirty();
 		self.last_text_vram_hash = 0;
 		self.last_text_vram_hash_valid = false;
 		self.invalidate_render_cache();
@@ -1376,18 +1474,23 @@ impl Vga {
 
 	pub fn write_mem(&mut self, ram: &mut [u8], addr: u32, v: u8) {
 		self.sync_bda(ram);
-		self.dirty = true;
 		let in_a = (0xA0000..0xB0000).contains(&addr);
 		if in_a && self.is_text_font_plane_access() {
 			let off = (addr - 0xA0000) as usize;
 			let map_mask = self.seq_regs[2] & 0x0F;
+			let mut changed = false;
 			for (p, plane) in self.planes.iter_mut().enumerate() {
-				if map_mask & (1 << p) != 0 {
+				if map_mask & (1 << p) != 0 && plane[off] != v {
 					plane[off] = v;
+					changed = true;
 				}
 			}
 			if map_mask & 4 != 0 {
 				self.custom_font_loaded = true;
+			}
+			if changed {
+				self.dirty = true;
+				self.mark_render_dirty_all();
 			}
 			return;
 		}
@@ -1395,7 +1498,11 @@ impl Vga {
 			self.write_planar(addr - 0xA0000, v);
 			return;
 		}
-		ram[addr as usize] = v;
+		let idx = addr as usize;
+		if ram[idx] != v {
+			ram[idx] = v;
+			self.dirty = true;
+		}
 	}
 
 	fn write_planar(&mut self, off: u32, v: u8) {
@@ -1407,13 +1514,19 @@ impl Vga {
 		let write_mode = self.gc_regs[5] & 3;
 		let bit_mask = self.gc_regs[8];
 		let latch = self.latch;
+		let mut changed = false;
 
 		// write mode 1, or a zero bit mask in any mode, writes the latches back unchanged
 		if write_mode == 1 || bit_mask == 0 {
 			for p in 0..4 {
-				if map_mask & (1 << p) != 0 {
+				if map_mask & (1 << p) != 0 && self.planes[p][off] != latch[p] {
 					self.planes[p][off] = latch[p];
+					changed = true;
 				}
+			}
+			if changed {
+				self.dirty = true;
+				self.mark_planar_offset_dirty(off);
 			}
 			return;
 		}
@@ -1435,7 +1548,7 @@ impl Vga {
 				}
 				let sr = set_reset & (1 << p) != 0;
 				let l = latch[p];
-				self.planes[p][off] = match alu {
+				let next = match alu {
 					0 => (if sr { mask } else { 0 }) | (l & inv),
 					1 => {
 						if sr {
@@ -1459,6 +1572,14 @@ impl Vga {
 						}
 					}
 				};
+				if self.planes[p][off] != next {
+					self.planes[p][off] = next;
+					changed = true;
+				}
+			}
+			if changed {
+				self.dirty = true;
+				self.mark_planar_offset_dirty(off);
 			}
 			return;
 		}
@@ -1486,7 +1607,15 @@ impl Vga {
 				3 => data ^= l,
 				_ => {}
 			}
-			self.planes[p][off] = (data & bit_mask) | (l & inv_mask);
+			let next = (data & bit_mask) | (l & inv_mask);
+			if self.planes[p][off] != next {
+				self.planes[p][off] = next;
+				changed = true;
+			}
+		}
+		if changed {
+			self.dirty = true;
+			self.mark_planar_offset_dirty(off);
 		}
 	}
 
@@ -1505,7 +1634,14 @@ impl Vga {
 				if idx < 16 { self.attr_palette[idx] } else { self.attr_regs[idx] }
 			}
 			0x3C4 => self.seq_index,
-			0x3C5 => self.seq_regs[(self.seq_index & 7) as usize],
+			0x3C5 => {
+				let idx = self.seq_index as usize;
+				if idx == 0x08 || (0x10..=0x15).contains(&idx) {
+					self.s3_seq[idx]
+				} else {
+					self.seq_regs[idx & 7]
+				}
+			}
 			0x3C6 => self.dac_mask,
 			0x3C7 => self.dac_state,
 			0x3C8 => self.dac_write_index,
@@ -1523,7 +1659,14 @@ impl Vga {
 			0x3CE => self.gc_index,
 			0x3CF => self.gc_regs[(self.gc_index & 15) as usize],
 			0x3B4 | 0x3D4 => self.crtc_index,
-			0x3B5 | 0x3D5 => self.crtc_regs[(self.crtc_index & 31) as usize],
+			0x3B5 | 0x3D5 => {
+				let idx = self.crtc_index as usize;
+				if (0x30..=0x6C).contains(&idx) {
+					self.s3_crtc[idx]
+				} else {
+					self.crtc_regs[idx & 31]
+				}
+			}
 			_ => 0xFF,
 		}
 	}
@@ -1542,7 +1685,7 @@ impl Vga {
 							self.attr_palette_updating = false;
 							self.attr_hold_frames = 0;
 							self.dirty = true;
-							self.full_dirty = true;
+							self.mark_full_dirty();
 						}
 					} else if (v & 0x1F) < 16 {
 						// PAS bit 5 == 0 targeting a palette register: hold committed palette
@@ -1554,46 +1697,56 @@ impl Vga {
 					let idx = (self.attr_index & 0x1F) as usize;
 					if idx < 16 {
 						let val = v & 0x3F;
-						self.attr_palette[idx] = val;
-						// Match src/dos/vga.ts: apply ATC palette writes immediately so text/mode12
-						// color updates never stall behind a held committed palette.
-						self.committed_attr_palette[idx] = val;
-						self.full_dirty = true;
-					} else {
+						if self.attr_palette[idx] != val || self.committed_attr_palette[idx] != val {
+							self.attr_palette[idx] = val;
+							// Match src/dos/vga.ts: apply ATC palette writes immediately so text/mode12
+							// color updates never stall behind a held committed palette.
+							self.committed_attr_palette[idx] = val;
+							self.dirty = true;
+							self.mark_full_dirty();
+						}
+					} else if self.attr_regs[idx] != v {
 						self.attr_regs[idx] = v;
 						if matches!(idx, 0x10 | 0x12 | 0x13 | 0x14) {
-							self.full_dirty = true;
+							self.mark_full_dirty();
 						}
+						self.dirty = true;
 					}
-					self.dirty = true;
 				}
 				self.attr_flip_flop = !self.attr_flip_flop;
 			}
 			0x3C2 => {
-				self.misc_output = v;
-				self.dirty = true;
-				self.full_dirty = true;
-				self.last_text_vram_hash_valid = false;
+				if self.misc_output != v {
+					self.misc_output = v;
+					self.dirty = true;
+					self.mark_full_dirty();
+				}
 			}
-			0x3C4 => self.seq_index = v & 7,
+			0x3C4 => self.seq_index = v,
 			0x3C5 => {
-				let idx = (self.seq_index & 7) as usize;
-				self.seq_regs[idx] = v;
-				if idx == 1 && self.is_text_mode() {
-					self.sync_text_dimensions();
+				let raw = self.seq_index as usize;
+				if raw == 0x08 || (0x10..=0x15).contains(&raw) {
+					self.s3_seq[raw] = v;
+				} else {
+					let idx = raw & 7;
+					if self.seq_regs[idx] != v {
+						self.seq_regs[idx] = v;
+						if idx == 1 && self.is_text_mode() {
+							self.sync_text_dimensions();
+						}
+						if matches!(idx, 1 | 3 | 4) {
+							self.mark_full_dirty();
+						}
+						self.dirty = true;
+					}
 				}
-				if matches!(idx, 1 | 3 | 4) {
-					self.full_dirty = true;
-					self.last_text_vram_hash_valid = false;
-				}
-				self.dirty = true;
 			}
 			0x3C6 => {
 				if self.dac_mask != v {
-					self.full_dirty = true;
+					self.dac_mask = v;
+					self.mark_full_dirty();
+					self.dirty = true;
 				}
-				self.dac_mask = v;
-				self.dirty = true;
 			}
 			0x3C7 => {
 				self.dac_read_index = v;
@@ -1621,54 +1774,87 @@ impl Vga {
 					}
 					_ => {
 						let base = self.dac_write_index as usize * 3;
-						self.dac[base] = self.dac_pending[0];
-						self.dac[base + 1] = self.dac_pending[1];
-						self.dac[base + 2] = c;
+						let r = self.dac_pending[0];
+						let g = self.dac_pending[1];
+						if self.dac[base] != r || self.dac[base + 1] != g || self.dac[base + 2] != c {
+							self.dac[base] = r;
+							self.dac[base + 1] = g;
+							self.dac[base + 2] = c;
+							self.dac_dirty = true;
+							self.dac32_dirty = true;
+							self.dirty = true;
+							self.mark_full_dirty();
+						}
 						self.dac_write_comp = 0;
 						self.dac_write_index = self.dac_write_index.wrapping_add(1);
-						self.dac_dirty = true;
-						self.dac32_dirty = true;
-						self.dirty = true;
-						self.full_dirty = true;
 					}
 				}
 			}
 			0x3CE => self.gc_index = v & 15,
 			0x3CF => {
 				let idx = (self.gc_index & 15) as usize;
-				self.gc_regs[idx] = v;
-				if matches!(idx, 5 | 6) {
-					self.dirty = true;
-					self.full_dirty = true;
-					self.last_text_vram_hash_valid = false;
+				if self.gc_regs[idx] != v {
+					self.gc_regs[idx] = v;
+					if matches!(idx, 5 | 6) {
+						self.dirty = true;
+						self.mark_full_dirty();
+					}
 				}
 			}
-			0x3B4 | 0x3D4 => self.crtc_index = v & 31,
+			0x3B4 | 0x3D4 => self.crtc_index = v,
 			0x3B5 | 0x3D5 => {
-				let idx = (self.crtc_index & 31) as usize;
-				self.crtc_regs[idx] = v;
-				if idx == 0x09 && self.is_text_mode() {
-					self.sync_text_dimensions();
-				} else if idx == 0x0A || idx == 0x0B {
-					self.bda_shape_pending = true;
-				} else if idx == 0x0E || idx == 0x0F {
-					self.bda_pos_pending = true;
+				let raw = self.crtc_index as usize;
+				if (0x30..=0x6C).contains(&raw) {
+					if matches!(raw, 0x38 | 0x39)
+						|| (raw <= 0x3F && self.s3_crtc[0x38] == 0x48)
+						|| (raw >= 0x40 && self.s3_crtc[0x39] == 0xA5)
+					{
+						self.s3_crtc[raw] = v;
+						self.dirty = true;
+					}
+				} else {
+					let idx = raw & 31;
+					self.crtc_regs[idx] = v;
+					if idx == 0x09 && self.is_text_mode() {
+						self.sync_text_dimensions();
+					} else if idx == 0x0A || idx == 0x0B {
+						self.bda_shape_pending = true;
+					} else if idx == 0x0E || idx == 0x0F {
+						self.bda_pos_pending = true;
+					}
+					if matches!(idx, 0x01 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0C | 0x0D | 0x12 | 0x13 | 0x17 | 0x18) {
+						self.mark_full_dirty();
+					}
+					self.dirty = true;
 				}
-				if matches!(idx, 0x01 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0C | 0x0D | 0x12 | 0x13 | 0x17 | 0x18) {
-					self.full_dirty = true;
-					self.last_text_vram_hash_valid = false;
-				}
-				self.dirty = true;
 			}
 			0x3D9 => {
-				self.cga_background = v & 0x0F;
-				self.cga_intensity = (v >> 4) & 1;
-				self.cga_palette = (v >> 5) & 1;
-				self.dirty = true;
-				self.full_dirty = true;
+				let bg = v & 0x0F;
+				let inten = (v >> 4) & 1;
+				let pal = (v >> 5) & 1;
+				if self.cga_background != bg || self.cga_intensity != inten || self.cga_palette != pal {
+					self.cga_background = bg;
+					self.cga_intensity = inten;
+					self.cga_palette = pal;
+					self.dirty = true;
+					self.mark_full_dirty();
+				}
 			}
 			_ => {}
 		}
+	}
+
+	/// True when the guest enabled S3 Trio64 linear addressing and enhanced MMIO via CR58.
+	/// CR38/CR39 only gate writes in `out8(0x3D5)`; CE 2.0 `DDI.dll` re-locks them after init.
+	#[inline]
+	pub fn is_s3_mmio_enabled(&self) -> bool {
+		(self.s3_crtc[0x58] & 0x13) == 0x13
+	}
+
+	/// Physical base address of the S3 Trio64 linear framebuffer from CR59/CR5A.
+	#[inline]
+	pub fn s3_lfb_base(&self) -> u32 {
+		((self.s3_crtc[0x59] as u32) << 24) | ((self.s3_crtc[0x5A] as u32) << 16)
 	}
 
 	/// out8 with RAM at hand: the exact vga.ts behavior for CRTC cursor writes.
@@ -1686,7 +1872,7 @@ impl Vga {
 			self.cga_palette = bl & 1;
 		}
 		self.dirty = true;
-		self.full_dirty = true;
+		self.mark_full_dirty();
 	}
 
 	/// INT 10h AH=0Ch. Bit 7 of the color XORs the pixel.
@@ -1746,6 +1932,7 @@ impl Vga {
 					plane[off] &= !bit;
 				}
 			}
+			self.mark_planar_row_dirty(y as usize);
 		}
 	}
 
@@ -1802,10 +1989,20 @@ impl Vga {
 		let p54s = self.attr_regs[0x10] & 0x80 != 0;
 		let select_hi = (self.attr_regs[0x14] & 0x0C) << 4;
 		let select_full = (self.attr_regs[0x14] & 0x0F) << 4;
+		let text_mode = self.is_text_mode();
+		let dac_mask = if text_mode && self.dac_mask == 0 { 0xFF } else { self.dac_mask };
+		// Win95 drops from SVGA into 720x400 text mode for disk errors with attr_palette
+		// zeroed and attr_regs[0x10]=0x41 while keeping a valid DAC; fall back to the
+		// default EGA mapping in text mode so error screens stay readable.
+		let pal_src = if text_mode && plane_enable != 0 && self.committed_attr_palette == [0; 16] {
+			&DEFAULT_EGA_ATTR_PALETTE
+		} else {
+			&self.committed_attr_palette
+		};
 		let mut out = [0u32; 16];
 		for (c, o) in out.iter_mut().enumerate() {
-			let raw = self.committed_attr_palette[c & plane_enable as usize] & 0x3F;
-			let idx = ((if p54s { (raw & 0x0F) | select_full } else { raw | select_hi }) & self.dac_mask) as usize;
+			let raw = pal_src[c & plane_enable as usize] & 0x3F;
+			let idx = ((if p54s { (raw & 0x0F) | select_full } else { raw | select_hi }) & dac_mask) as usize;
 			*o = rgba(dac6_to_8(self.dac[idx * 3]), dac6_to_8(self.dac[idx * 3 + 1]), dac6_to_8(self.dac[idx * 3 + 2]));
 		}
 		out
@@ -1838,11 +2035,11 @@ impl Vga {
 		let dirty = self.prepare_if_dirty(ram, now_ms);
 		let (w, h) = (self.width, self.height);
 		let n = (w as usize).saturating_mul(h as usize);
-		if !dirty && n > 0 && out.len() == n {
+		if n > 0 && out.len() == n {
 			let ptr = out.as_ptr() as usize;
 			let cap = out.capacity();
 			let mode = self.mode;
-			if self.render_cache.iter().any(|s| {
+			if let Some(idx) = self.render_cache.iter().position(|s| {
 				s.valid
 					&& s.ptr == ptr
 					&& s.cap == cap
@@ -1853,24 +2050,141 @@ impl Vga {
 					&& out[n / 2] == s.s_mid
 					&& out[n - 1] == s.s_last
 			}) {
-				return (w, h);
+				if !dirty {
+					if idx == 1 {
+						self.render_cache.swap(0, 1);
+					}
+					return (w, h);
+				}
+				if !self.render_cache[idx].dirty_all {
+					let wu = w as usize;
+					let hu = h as usize;
+					let mut handled_partial = false;
+					match &self.frame {
+						FrameKind::Planar { .. } if hu <= VGA_MAX_DIRTY_ROWS => {
+							let rows = self.render_cache[idx].planar_dirty_rows;
+							self.render_cache[idx].planar_dirty_rows.fill(0);
+							let mut y = 0usize;
+							let me = &*self;
+							while y < hu {
+								let wi = y >> 6;
+								let bit = y & 63;
+								let shifted = rows[wi] >> bit;
+								if shifted == 0 {
+									y = (wi + 1) << 6;
+									continue;
+								}
+								let ry0 = y + shifted.trailing_zeros() as usize;
+								if ry0 >= hu {
+									break;
+								}
+								let mut ry1 = ry0;
+								while ry1 < hu {
+									let cw = ry1 >> 6;
+									let cb = ry1 & 63;
+									let run = (!(rows[cw] >> cb)).trailing_zeros() as usize;
+									let step = run.min(64 - cb);
+									ry1 = (ry1 + step).min(hu);
+									if cb + step < 64 {
+										break;
+									}
+								}
+								if ry1 - ry0 <= 16 {
+									for row in ry0..ry1 {
+										me.span(ram, row, 0, &mut out[row * wu..(row + 1) * wu]);
+									}
+								} else {
+									crate::raster::rows(out, wu, ry0, ry1, |row, line| me.span(ram, row, 0, line));
+								}
+								y = ry1;
+							}
+							handled_partial = true;
+						}
+						FrameKind::Text(t)
+							if self.render_cache[idx].text_hashes_valid
+								&& t.rows <= VGA_MAX_TEXT_ROWS
+								&& t.vram_base + 0x8000 <= ram.len() =>
+						{
+							let mut dirty_mask = 0u64;
+							let row_bytes = t.cols * 2;
+							let cells = &ram[t.vram_base..t.vram_base + 0x8000];
+							let blink_flip = t.blink_enabled && t.blink_on != self.render_cache[idx].prev_blink_on;
+							let mut new_hashes = self.render_cache[idx].text_row_hashes;
+							for r in 0..t.rows {
+								let off = ((t.start + r * t.cols) * 2) & 0x7FFF;
+								let h_row = if off + row_bytes <= 0x8000 {
+									crate::svga::hash_bytes(0xCBF2_9CE4_8422_2325, &cells[off..off + row_bytes])
+								} else {
+									dirty_mask |= 1u64 << r;
+									0
+								};
+								if h_row != new_hashes[r] {
+									new_hashes[r] = h_row;
+									dirty_mask |= 1u64 << r;
+								} else if blink_flip && off + row_bytes <= 0x8000 {
+									let slice = &cells[off..off + row_bytes];
+									if slice.chunks_exact(2).any(|c| c[1] & 0x80 != 0) {
+										dirty_mask |= 1u64 << r;
+									}
+								}
+							}
+							let prev_cur = self.render_cache[idx].prev_cur_cell;
+							if prev_cur != t.cur_cell {
+								if prev_cur != usize::MAX && t.cols > 0 {
+									let pr = prev_cur / t.cols;
+									if pr < t.rows {
+										dirty_mask |= 1u64 << pr;
+									}
+								}
+								if t.cur_cell != usize::MAX && t.cols > 0 {
+									let cr = t.cur_cell / t.cols;
+									if cr < t.rows {
+										dirty_mask |= 1u64 << cr;
+									}
+								}
+							}
+							let me = &*self;
+							let mut mask = dirty_mask;
+							while mask != 0 {
+								let r = mask.trailing_zeros() as usize;
+								mask &= mask - 1;
+								let py0 = r * t.chh;
+								let py1 = ((r + 1) * t.chh).min(hu);
+								for py in py0..py1 {
+									me.text_span(ram, t, py, 0, &mut out[py * wu..(py + 1) * wu]);
+								}
+							}
+							self.render_cache[idx].text_row_hashes = new_hashes;
+							self.render_cache[idx].prev_cur_cell = t.cur_cell;
+							self.render_cache[idx].prev_blink_on = t.blink_on;
+							handled_partial = true;
+						}
+						_ => {}
+					}
+					if handled_partial {
+						self.render_cache[idx].s0 = out[0];
+						self.render_cache[idx].s_mid = out[n / 2];
+						self.render_cache[idx].s_last = out[n - 1];
+						if idx == 1 {
+							self.render_cache.swap(0, 1);
+						}
+						return (w, h);
+					}
+				}
 			}
-		}
-		if dirty {
-			self.invalidate_render_cache();
 		}
 		size_frame(out, n);
 		let me = &*self;
-		if matches!(me.frame, FrameKind::Text(_)) {
+		if let FrameKind::Text(t) = &me.frame {
 			let wu = w as usize;
 			for y in 0..h as usize {
-				me.span(ram, y, 0, &mut out[y * wu..(y + 1) * wu]);
+				me.text_span(ram, t, y, 0, &mut out[y * wu..(y + 1) * wu]);
 			}
 		} else {
 			crate::raster::rows(out, w as usize, 0, h as usize, |y, line| me.span(ram, y, 0, line));
 		}
 		if n > 0 {
-			let slot = VgaRenderCacheSlot {
+			let mut slot = VgaRenderCacheSlot {
 				valid: true,
 				ptr: out.as_ptr() as usize,
 				cap: out.capacity(),
@@ -1880,7 +2194,32 @@ impl Vga {
 				s0: out[0],
 				s_mid: out[n / 2],
 				s_last: out[n - 1],
+				dirty_all: false,
+				planar_dirty_rows: [0u64; VGA_DIRTY_ROW_WORDS],
+				prev_cur_cell: usize::MAX,
+				prev_blink_on: false,
+				text_row_hashes: [0u64; VGA_MAX_TEXT_ROWS],
+				text_hashes_valid: false,
 			};
+			if let FrameKind::Text(t) = &self.frame {
+				slot.prev_cur_cell = t.cur_cell;
+				slot.prev_blink_on = t.blink_on;
+				if t.rows <= VGA_MAX_TEXT_ROWS && t.vram_base + 0x8000 <= ram.len() {
+					let cells = &ram[t.vram_base..t.vram_base + 0x8000];
+					let row_bytes = t.cols * 2;
+					let mut ok = true;
+					for r in 0..t.rows {
+						let off = ((t.start + r * t.cols) * 2) & 0x7FFF;
+						if off + row_bytes <= 0x8000 {
+							slot.text_row_hashes[r] = crate::svga::hash_bytes(0xCBF2_9CE4_8422_2325, &cells[off..off + row_bytes]);
+						} else {
+							ok = false;
+							break;
+						}
+					}
+					slot.text_hashes_valid = ok;
+				}
+			}
 			if self.render_cache[0].valid && self.render_cache[0].ptr != slot.ptr {
 				self.render_cache[1] = self.render_cache[0];
 			}
@@ -1893,9 +2232,28 @@ impl Vga {
 	/// `out` (w pixels per row), without touching device state. The browser display calls
 	/// this per dirty tile, so no full frame is ever built.
 	pub fn render_rect(&self, ram: &[u8], x: u32, y: u32, w: u32, h: u32, out: &mut [u32]) {
-		let w = w as usize;
-		for r in 0..h as usize {
-			self.span(ram, y as usize + r, x as usize, &mut out[r * w..(r + 1) * w]);
+		let wu = w as usize;
+		let hu = h as usize;
+		if wu == 0 || hu == 0 {
+			return;
+		}
+		let x0 = x as usize;
+		let y0 = y as usize;
+		match &self.frame {
+			FrameKind::Black => {
+				let n = (hu * wu).min(out.len());
+				out[..n].fill(OPAQUE_BLACK);
+			}
+			FrameKind::Text(t) => {
+				for r in 0..hu {
+					self.text_span(ram, t, y0 + r, x0, &mut out[r * wu..(r + 1) * wu]);
+				}
+			}
+			_ => {
+				for r in 0..hu {
+					self.span(ram, y0 + r, x0, &mut out[r * wu..(r + 1) * wu]);
+				}
+			}
 		}
 	}
 
@@ -1903,12 +2261,16 @@ impl Vga {
 	/// the BDA sync, blink counter, cursor mirroring, frame size and palettes. Returns the
 	/// frame size; span() and render_rect() then convert any part of it.
 	pub fn prepare(&mut self, ram: &[u8], now_ms: f64) -> (u32, u32) {
-		self.sync_bda(ram);
-		self.blink_tick += 1;
-		self.dirty = false;
 		// Invalidate render_cache whenever prepare() runs directly (e.g. from Display::present)
 		// so a subsequent render() with the same buffer pointer and dimensions cannot return stale pixels.
 		self.invalidate_render_cache();
+		self.prepare_inner(ram, now_ms)
+	}
+
+	fn prepare_inner(&mut self, ram: &[u8], now_ms: f64) -> (u32, u32) {
+		self.sync_bda(ram);
+		self.blink_tick += 1;
+		self.dirty = false;
 		self.refresh_dac32();
 
 		if self.attr_palette_updating {
@@ -1919,7 +2281,7 @@ impl Vga {
 				self.committed_attr_palette = self.attr_palette;
 				self.attr_palette_updating = false;
 				self.attr_hold_frames = 0;
-				self.full_dirty = true;
+				self.mark_full_dirty();
 			}
 		}
 
@@ -1948,13 +2310,13 @@ impl Vga {
 				self.sync_text_dimensions();
 			}
 			if !matches!(self.frame, FrameKind::Black) {
-				self.full_dirty = true;
+				self.mark_full_dirty();
 			}
 			self.frame = FrameKind::Black;
 			return (self.width, self.height);
 		}
 		if matches!(self.frame, FrameKind::Black) {
-			self.full_dirty = true;
+			self.mark_full_dirty();
 		}
 		self.blank_hold_frames = 0;
 		if self.mode == 0x13 {
@@ -2313,6 +2675,16 @@ impl Vga {
 		copy_regs(&mut self.gc_regs, &bytes(v, "gcRegs"));
 		self.crtc_index = num(v, "crtcIndex") as u8;
 		copy_regs(&mut self.crtc_regs, &bytes(v, "crtcRegs"));
+		let s3_crtc = bytes(v, "s3Crtc");
+		if s3_crtc.is_empty() {
+			self.s3_crtc.fill(0);
+			self.s3_crtc[0x30] = 0xE1;
+			self.s3_crtc[0x59] = (crate::svga::LFB_BASE_DEFAULT >> 24) as u8;
+			self.s3_crtc[0x5A] = ((crate::svga::LFB_BASE_DEFAULT >> 16) & 0xFF) as u8;
+		} else {
+			copy_regs(&mut self.s3_crtc, &s3_crtc);
+		}
+		copy_regs(&mut self.s3_seq, &bytes(v, "s3Seq"));
 		self.attr_index = num(v, "attrIndex") as u8;
 		self.attr_flip_flop = flag(v, "attrFlipFlop");
 		copy_regs(&mut self.attr_palette, &bytes(v, "attrPalette"));
@@ -2331,8 +2703,7 @@ impl Vga {
 		self.dac_dirty = true;
 		self.dac32_dirty = true;
 		self.dirty = true;
-		self.full_dirty = true;
-		self.last_text_vram_hash_valid = false;
+		self.mark_full_dirty();
 		self.invalidate_render_cache();
 		// vga.ts reads the BDA cursor baseline from the restored RAM here
 		self.bda_pos_pending = true;
@@ -2364,6 +2735,8 @@ impl Vga {
 			"gcRegs": self.gc_regs,
 			"crtcIndex": self.crtc_index,
 			"crtcRegs": self.crtc_regs,
+			"s3Crtc": self.s3_crtc.as_slice(),
+			"s3Seq": self.s3_seq.as_slice(),
 			"attrIndex": self.attr_index,
 			"attrFlipFlop": self.attr_flip_flop,
 			"attrPalette": self.attr_palette,
@@ -2778,5 +3151,168 @@ mod tests {
 		let mut out = Vec::new();
 		assert_eq!(vga.render(&ram, 0.0, &mut out), (640, 480));
 		assert!(out[..64].iter().any(|&px| (px & 0x00FF_FFFF) != 0), "rendered planar frame should contain non-black pixels");
+	}
+
+	#[test]
+	fn planar_dirty_rows_skip_untouched_rows_on_partial_write() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x10); // 640x350 planar
+		let mut out = Vec::new();
+		assert_eq!(vga.render(&ram, 0.0, &mut out), (640, 350));
+		// Sentinel on row 100 col 1 (away from s_mid) proves untouched rows stay skipped.
+		let sentinel_idx = 100 * 640 + 1;
+		let sentinel = 0xFF55_AA33;
+		out[sentinel_idx] = sentinel;
+
+		// Write only row 5 (offset 5 * 80 = 400) via planar register write.
+		vga.out8(0x3C4, 0x02);
+		vga.out8(0x3C5, 0x01); // plane 0
+		vga.out8(0x3CE, 0x05);
+		vga.out8(0x3CF, 0x00); // write mode 0
+		vga.out8(0x3CE, 0x08);
+		vga.out8(0x3CF, 0xFF);
+		vga.write_mem(&mut ram, 0xA0000 + 5 * 80, 0xFF);
+
+		vga.render(&ram, 16.0, &mut out);
+		assert_ne!(out[5 * 640], OPAQUE_BLACK, "dirty planar row 5 must redraw");
+		assert_eq!(out[sentinel_idx], sentinel, "untouched planar row 100 must not be re-rasterized");
+
+		// Re-writing the exact same byte must not mark dirty.
+		vga.dirty = false;
+		vga.write_mem(&mut ram, 0xA0000 + 5 * 80, 0xFF);
+		assert!(!vga.dirty);
+	}
+
+	#[test]
+	fn text_dirty_rows_skip_untouched_rows_on_cursor_blink_and_cell_write() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x03);
+		ram[0xB8000] = b'A';
+		ram[0xB8001] = 0x07;
+		let mut out = Vec::new();
+		assert_eq!(vga.render(&ram, 0.0, &mut out), (720, 400));
+
+		// Sentinel on text row 10 (pixel row 160 col 1, away from s_mid).
+		let sentinel_idx = 160 * 720 + 1;
+		let sentinel = 0xFF12_3456;
+		out[sentinel_idx] = sentinel;
+
+		// Write only text row 0 and trigger a cursor blink phase change.
+		ram[0xB8000] = b'B';
+		vga.render(&ram, 600.0, &mut out);
+		assert_eq!(out[sentinel_idx], sentinel, "untouched text row 10 must not be re-rasterized");
+	}
+
+	#[test]
+	fn dac_noop_write_and_overscan_do_not_mark_dirty() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x13);
+		let mut out = Vec::new();
+		vga.render(&ram, 0.0, &mut out);
+		let _ = vga.take_full_dirty();
+		vga.dac_dirty = false;
+		vga.dirty = false;
+
+		// Re-write the exact existing RGB triplet for index 0.
+		let [r, g, b] = [vga.dac[0], vga.dac[1], vga.dac[2]];
+		vga.out8(0x3C8, 0);
+		vga.out8(0x3C9, r);
+		vga.out8(0x3C9, g);
+		vga.out8(0x3C9, b);
+		assert!(!vga.dac_dirty, "unchanged 0x3C9 triplet must not mark dac_dirty");
+		assert!(!vga.dirty, "unchanged 0x3C9 triplet must not mark dirty");
+		assert!(!vga.take_full_dirty(), "unchanged 0x3C9 triplet must not mark full_dirty");
+
+		// Overscan is not rendered and must not dirty the frame.
+		vga.set_overscan(0x12);
+		assert_eq!(vga.get_overscan(), 0x12);
+		assert!(!vga.dirty);
+		assert!(!vga.take_full_dirty());
+
+		// No-op attr palette write must not dirty the frame.
+		let cur = vga.get_attr_palette(1);
+		vga.set_attr_palette(1, cur);
+		assert!(!vga.dirty);
+		assert!(!vga.take_full_dirty());
+	}
+
+	#[test]
+	fn text_mode_zero_attr_palette_and_zero_dac_mask_remain_readable() {
+		let mut ram = vec![0u8; 0x110000];
+		let mut vga = Vga::new();
+		vga.set_mode(&mut ram, 0x03);
+		ram[0xB8000] = b'X';
+		ram[0xB8001] = 0x0F; // bright white on black
+		// Simulate Win95 disk-error text state: attr_palette all 0, attr_regs[0x10]=0x41.
+		for i in 0..16 {
+			vga.set_attr_palette(i, 0);
+		}
+		vga.attr_regs[0x10] = 0x41;
+		vga.out8(0x3C6, 0x00); // zero dac_mask in text mode
+		let mut out = Vec::new();
+		assert_eq!(vga.render(&ram, 0.0, &mut out), (720, 400));
+		assert!(out.iter().any(|&px| px != OPAQUE_BLACK), "text error screen must not render pure black");
+	}
+
+	#[test]
+	fn s3_mmio_stays_enabled_after_lock_regs_relocked() {
+		let mut vga = Vga::new();
+		assert!(!vga.is_s3_mmio_enabled());
+
+		// Unlock extended CRTC 0x40..=0x6C and enable LFB/MMIO via CR58.
+		vga.out8(0x3D4, 0x39);
+		vga.out8(0x3D5, 0xA5);
+		vga.out8(0x3D4, 0x58);
+		vga.out8(0x3D5, 0x13);
+		assert!(vga.is_s3_mmio_enabled());
+
+		// Re-lock CR38/CR39 (as CE 2.0 DDI.dll does after init): active state persists.
+		vga.out8(0x3D4, 0x38);
+		vga.out8(0x3D5, 0x00);
+		vga.out8(0x3D4, 0x39);
+		vga.out8(0x3D5, 0x00);
+		assert!(vga.is_s3_mmio_enabled());
+
+		// Writes to CR58 remain blocked while CR39 is locked.
+		vga.out8(0x3D4, 0x58);
+		vga.out8(0x3D5, 0x00);
+		assert_eq!(vga.s3_crtc[0x58], 0x13);
+		assert!(vga.is_s3_mmio_enabled());
+	}
+
+	#[test]
+	fn s3_regs_export_import_round_trip_and_legacy_defaults() {
+		let mut vga = Vga::new();
+		vga.s3_crtc[0x30] = 0xE1;
+		vga.s3_crtc[0x58] = 0x13;
+		vga.s3_crtc[0x59] = 0xE2;
+		vga.s3_crtc[0x5A] = 0x00;
+		vga.s3_crtc[0x6C] = 0x55;
+		vga.s3_seq[0x15] = 0x0A;
+		vga.s3_seq[0x1F] = 0x7B;
+
+		let snap = vga.export_state();
+		let mut restored = Vga::new();
+		restored.import_state(&snap);
+		assert_eq!(restored.s3_crtc, vga.s3_crtc);
+		assert_eq!(restored.s3_seq, vga.s3_seq);
+		assert!(restored.is_s3_mmio_enabled());
+
+		// Older VDS1 snapshots omit s3Crtc and s3Seq; import falls back to defaults.
+		let mut legacy = snap.clone();
+		if let Some(obj) = legacy.as_object_mut() {
+			obj.remove("s3Crtc");
+			obj.remove("s3Seq");
+		}
+		restored.import_state(&legacy);
+		assert_eq!(restored.s3_crtc[0x30], 0xE1);
+		assert_eq!(restored.s3_crtc[0x58], 0x00);
+		assert_eq!(restored.s3_crtc[0x59], (crate::svga::LFB_BASE_DEFAULT >> 24) as u8);
+		assert_eq!(restored.s3_crtc[0x5A], ((crate::svga::LFB_BASE_DEFAULT >> 16) & 0xFF) as u8);
+		assert_eq!(restored.s3_seq, [0u8; 32]);
+		assert!(!restored.is_s3_mmio_enabled());
 	}
 }

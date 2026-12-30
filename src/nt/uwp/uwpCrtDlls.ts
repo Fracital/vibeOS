@@ -1,4 +1,4 @@
-// Windows 10/11 UWP, C++/CX, Concurrency Runtime, and Universal CRT (UCRT) HLE pack.
+// Windows 10/11 UWP, C++/CX, Concurrency Runtime, and Universal CRT (UCRT) HRT pack.
 // Covers:
 //   - vccorlib140_app.dll / vccorlib140.dll (C++/CX WinRT runtime)
 //   - vcruntime140_app.dll / vcruntime140_1_app.dll / vcruntime140.dll / vcruntime140_1.dll

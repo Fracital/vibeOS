@@ -1,4 +1,4 @@
-// setupapi.dll exports without another handler in the Win32 HLE, plus the
+// setupapi.dll exports without another handler in the Win32 HRT, plus the
 // cfgmgr32 calls setupapi re-exports.
 //
 // - INF files: a parser (setupapiInf.ts) over files read from the guest file
@@ -779,7 +779,7 @@ def(SA, aw('SetupDiGetINFClass'), 5, async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// registry helpers over the advapi32 HLE
+// registry helpers over the advapi32 HRT
 
 const HKEY_CLASSES_ROOT = 0x8000_0000;
 const HKEY_CURRENT_USER = 0x8000_0001;

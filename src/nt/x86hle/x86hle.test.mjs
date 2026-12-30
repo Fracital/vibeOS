@@ -475,7 +475,7 @@ test('E2E: real x86-32 CUI PE binary prints via GetStdHandle + WriteFile + ExitP
 	const kernel = new NtKernel(fs);
 	await kernel.init();
 
-	const message = 'Hello from x86-32 Win32 HLE!\n';
+	const message = 'Hello from x86-32 Win32 HRT!\n';
 	const rdata = enc.encode(message);
 
 	const peBytes = buildPe32({
@@ -626,7 +626,7 @@ test('E2E: real x86-32 GUI PE binary paints RGBA framebuffer via GDI and emits W
 	const kernel = new NtKernel(fs);
 	await kernel.init();
 
-	const strings = ['MyWinClass\0', 'Win32 HLE Window\0', 'BUTTON\0', 'Click Me\0'];
+	const strings = ['MyWinClass\0', 'Win32 HRT Window\0', 'BUTTON\0', 'Click Me\0'];
 	const offsets = [];
 	let totalLen = 0;
 	for (const s of strings) {
@@ -656,7 +656,7 @@ test('E2E: real x86-32 GUI PE binary paints RGBA framebuffer via GDI and emits W
 			asm.movRegReg(REG.EBP, REG.ESP);
 			asm.subEspImm8(96);
 
-			// 1. CreateWindowExA(0, "MyWinClass", "Win32 HLE Window", WS_POPUP | WS_VISIBLE=0x90000000, 10, 20, 64, 48, 0, 0, 0, 0)
+			// 1. CreateWindowExA(0, "MyWinClass", "Win32 HRT Window", WS_POPUP | WS_VISIBLE=0x90000000, 10, 20, 64, 48, 0, 0, 0, 0)
 			asm.pushImm8(0); // lpParam
 			asm.pushImm8(0); // hInstance
 			asm.pushImm8(0); // hMenu
@@ -763,7 +763,7 @@ test('E2E: real x86-32 GUI PE binary paints RGBA framebuffer via GDI and emits W
 	assert.equal(res.windowTree.windows.length, 1);
 	const mainWin = res.windowTree.windows[0];
 	assert.equal(mainWin.className, 'MyWinClass');
-	assert.equal(mainWin.text, 'Win32 HLE Window');
+	assert.equal(mainWin.text, 'Win32 HRT Window');
 	assert.equal(mainWin.isStandardControl, false);
 	assert.equal(mainWin.children.length, 1);
 	assert.equal(mainWin.children[0].className, 'BUTTON');

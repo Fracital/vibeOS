@@ -70,7 +70,7 @@ function memoryFs() {
 	};
 }
 
-test('a managed exe runs through mscoree.dll!_CorExeMain on the Win32 HLE', async () => {
+test('a managed exe runs through mscoree.dll!_CorExeMain on the Win32 HRT', async () => {
 	const ab = new AssemblyBuilder('Hello');
 	const con = ab.ref('System.Console');
 	const wlS = ab.memberRef(con, 'WriteLine', { ret: T.void, params: [T.string] });

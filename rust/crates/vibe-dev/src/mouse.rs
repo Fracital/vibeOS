@@ -82,11 +82,16 @@ pub struct MouseTargets<'a> {
 	pub screen_h: u32,
 }
 
+const VMMOUSE_UNPOLLED_FALLBACK_THRESHOLD: u32 = 16;
+
 /// Single-device mouse router with subpixel relative delta conversion.
 #[derive(Clone, Debug)]
 pub struct MouseRouter {
 	pub host_dom_cursor_active: bool,
 	pub vmmouse_absolute: bool,
+	vmmouse_last_queue_len: usize,
+	vmmouse_unpolled_events: u32,
+	vmmouse_stalled: bool,
 	last_x: Option<f64>,
 	last_y: Option<f64>,
 	last_screen_w: u32,
@@ -101,6 +106,9 @@ impl Default for MouseRouter {
 		Self {
 			host_dom_cursor_active: true,
 			vmmouse_absolute: false,
+			vmmouse_last_queue_len: 0,
+			vmmouse_unpolled_events: 0,
+			vmmouse_stalled: false,
 			last_x: None,
 			last_y: None,
 			last_screen_w: 0,
@@ -114,6 +122,9 @@ impl Default for MouseRouter {
 
 impl MouseRouter {
 	pub fn reset(&mut self) {
+		self.vmmouse_last_queue_len = 0;
+		self.vmmouse_unpolled_events = 0;
+		self.vmmouse_stalled = false;
 		self.last_x = None;
 		self.last_y = None;
 		self.last_screen_w = 0;
@@ -121,6 +132,34 @@ impl MouseRouter {
 		self.last_buttons = 0;
 		self.subpixel.reset();
 		self.active_transport = MouseTransport::None;
+	}
+
+	fn observe_vmmouse_poll(&mut self, vmmouse: Option<&VmMouse>) {
+		let Some(vm) = vmmouse else {
+			return;
+		};
+		let qlen = vm.queue_len();
+		if !vm.is_absolute_active() {
+			self.vmmouse_last_queue_len = qlen;
+			self.vmmouse_unpolled_events = 0;
+			self.vmmouse_stalled = false;
+			return;
+		}
+		if qlen < self.vmmouse_last_queue_len || (qlen == 0 && self.vmmouse_last_queue_len > 0) {
+			self.vmmouse_unpolled_events = 0;
+			self.vmmouse_stalled = false;
+		}
+		self.vmmouse_last_queue_len = qlen;
+	}
+
+	fn record_vmmouse_push(&mut self, qlen_before: usize, qlen_after: usize) {
+		if qlen_before > 0 && qlen_before >= self.vmmouse_last_queue_len {
+			self.vmmouse_unpolled_events = self.vmmouse_unpolled_events.saturating_add(1);
+			if self.vmmouse_unpolled_events >= VMMOUSE_UNPOLLED_FALLBACK_THRESHOLD {
+				self.vmmouse_stalled = true;
+			}
+		}
+		self.vmmouse_last_queue_len = qlen_after;
 	}
 
 	pub fn active_transport(&self) -> MouseTransport {
@@ -195,7 +234,10 @@ impl MouseRouter {
 		if vmmdev_mouse_active(vmm_dev) {
 			return MouseTransport::VBoxVmmDev;
 		}
-		if vmmouse.map(|vm| vm.is_absolute_active()).unwrap_or(self.vmmouse_absolute) {
+		let vmmouse_active = vmmouse
+			.map(|vm| vm.is_absolute_active() && !self.vmmouse_stalled)
+			.unwrap_or(self.vmmouse_absolute && !self.vmmouse_stalled);
+		if vmmouse_active {
 			return MouseTransport::VmMouse;
 		}
 		if usb_tablet.is_active() {
@@ -253,6 +295,7 @@ impl MouseRouter {
 		let ty = y.clamp(0.0, (h - 1) as f64);
 		let btn = buttons & 7;
 
+		self.observe_vmmouse_poll(vmmouse.as_deref());
 		let mut transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
 		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
@@ -284,8 +327,28 @@ impl MouseRouter {
 			}
 			MouseTransport::VmMouse => {
 				if let Some(vm) = vmmouse {
+					let qlen_before = vm.queue_len();
 					if vm.set_absolute_position(tx, ty, w, h, btn, 0) && t.chip.aux_reporting() {
-						t.chip.push_mouse(0, 0, btn);
+						self.record_vmmouse_push(qlen_before, vm.queue_len());
+						if self.vmmouse_stalled {
+							// Guest never polled 0x5658/0x5659: fall back to relative PS/2 packets
+							// instead of locking the guest into zero-delta doorbells.
+							let (dx, dy) = match (self.last_x, self.last_y) {
+								(Some(lx), Some(ly)) => (tx - lx, ty - ly),
+								_ => {
+									t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, 0);
+									(tx, ty)
+								}
+							};
+							let (ix, iy) = self.subpixel.add(dx, dy);
+							if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
+								Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
+							}
+							transport = MouseTransport::Ps2Aux;
+							self.active_transport = MouseTransport::Ps2Aux;
+						} else {
+							t.chip.push_mouse(0, 0, btn);
+						}
 					}
 				} else if t.chip.aux_reporting() {
 					let (dx, dy) = match (self.last_x, self.last_y) {
@@ -335,7 +398,7 @@ impl MouseRouter {
 				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, _| {
 					if is_home {
 						t.inport_mouse.reset_fraction();
-						t.inport_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), b);
+						t.inport_mouse.on_homing_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), b);
 					} else {
 						t.inport_mouse.on_pointer_move(&mut ctx, ix, iy, b);
 					}
@@ -380,6 +443,7 @@ impl MouseRouter {
 		let w = t.screen_w.max(1);
 		let h = t.screen_h.max(1);
 		let btn = buttons & 7;
+		self.observe_vmmouse_poll(vmmouse.as_deref());
 		let mut transport = self.select_transport_with_vmmouse(t.chip, t.serial_mouse, t.inport_mouse, t.usb_tablet, t.vmm_dev, t.win32k, vmmouse.as_deref());
 		if transport != self.active_transport || (self.last_screen_w != 0 && (self.last_screen_w != w || self.last_screen_h != h)) {
 			self.subpixel.reset();
@@ -428,20 +492,26 @@ impl MouseRouter {
 			}
 			MouseTransport::VmMouse => {
 				if let Some(vm) = vmmouse {
-					if dx == 0.0 && dy == 0.0 {
-						if btn != self.last_buttons && vm.push_relative_packet(0, 0, btn, 0) && t.chip.aux_reporting() {
-							t.chip.push_mouse(0, 0, btn);
-						}
+					let qlen_before = vm.queue_len();
+					let pushed = if dx == 0.0 && dy == 0.0 {
+						btn != self.last_buttons && vm.push_relative_packet(0, 0, btn, 0)
 					} else if let Some((nx, ny)) = next_pos {
-						if vm.set_absolute_position(nx, ny, w, h, btn, 0) && t.chip.aux_reporting() {
-							t.chip.push_mouse(0, 0, btn);
-						}
+						vm.set_absolute_position(nx, ny, w, h, btn, 0)
 					} else {
 						let (ix, iy) = self.subpixel.add(dx, dy);
-						if (ix != 0.0 || iy != 0.0 || btn != self.last_buttons)
+						(ix != 0.0 || iy != 0.0 || btn != self.last_buttons)
 							&& vm.push_relative_packet(ix as i32, iy as i32, btn, 0)
-							&& t.chip.aux_reporting()
-						{
+					};
+					if pushed && t.chip.aux_reporting() {
+						self.record_vmmouse_push(qlen_before, vm.queue_len());
+						if self.vmmouse_stalled {
+							let (ix, iy) = self.subpixel.add(dx, dy);
+							if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
+								t.chip.push_mouse(ix as i32, -(iy as i32), btn);
+							}
+							transport = MouseTransport::Ps2Aux;
+							self.active_transport = MouseTransport::Ps2Aux;
+						} else {
 							t.chip.push_mouse(0, 0, btn);
 						}
 					}
@@ -595,7 +665,7 @@ impl MouseRouter {
 			}
 			_ => {
 				// VBoxVmmDev has no native wheel field: prefer PS/2 IntelliMouse when negotiated,
-				// then USB HID tablet or Win32k HLE so wheel events never drop silently.
+				// then USB HID tablet or Win32k HRT so wheel events never drop silently.
 				if t.chip.aux_reporting() && t.chip.push_mouse_wheel(n, self.last_buttons) {
 					true
 				} else if t.usb_tablet.is_active() {
@@ -2144,6 +2214,11 @@ impl ModernCursorSuppressor {
 		let Some(root) = self.page_root else {
 			return false;
 		};
+		if self.surface_pas.is_empty()
+			|| self.surface_pas.keys().all(|h| self.blanked_handles.contains(h))
+		{
+			return false;
+		}
 		let pending: Vec<usize> = self
 			.surface_pas
 			.iter()
@@ -2843,12 +2918,17 @@ impl NtLogicalCursorSuppressor {
 		let mut pas = Vec::with_capacity(total);
 		for y in 0..height {
 			let row_va = bm.scan0.wrapping_add((y as i32).wrapping_mul(bm.delta) as u32);
-			for x in 0..width {
-				let p = translate_session_va(ram, root, row_va.wrapping_add(x as u32), 0)?;
-				if p >= ram.len() {
+			let mut x = 0usize;
+			while x < width {
+				let va = row_va.wrapping_add(x as u32);
+				let page_off = (va & 0xFFF) as usize;
+				let chunk_len = (width - x).min(0x1000 - page_off);
+				let p = translate_session_va(ram, root, va, 0)?;
+				if p.checked_add(chunk_len).is_none_or(|end| end > ram.len()) {
 					return None;
 				}
-				pas.push(p);
+				pas.extend(p..p + chunk_len);
+				x += chunk_len;
 			}
 		}
 		Some(pas)
@@ -2946,13 +3026,14 @@ impl NtLogicalCursorSuppressor {
 		}
 		let large_ram = ram.len() > 1024 * 1024 * 1024;
 		let max_failed_scans = if large_ram { 1 } else { 6 };
-		let retry_every = if large_ram { 600 } else { 120 };
+		let base_retry = if large_ram { 600 } else { 120 };
 		if self.failed_scans >= max_failed_scans {
 			if self.retry_cooldown > 0 {
 				self.retry_cooldown -= 1;
 				return 0;
 			}
-			self.retry_cooldown = retry_every;
+			let shift = (self.failed_scans - max_failed_scans).min(4);
+			self.retry_cooldown = (base_retry << shift).min(if large_ram { 2400 } else { 1920 });
 		}
 		if !self.locate(ram, hint_root, cpu_cr3, cpu_pae) {
 			return 0;
@@ -3188,6 +3269,7 @@ pub struct WinNt35CursorSuppressor {
 	suppressed: bool,
 	located: bool,
 	failed_scans: u32,
+	retry_cooldown: u32,
 }
 
 impl WinNt35CursorSuppressor {
@@ -3327,6 +3409,10 @@ impl WinNt35CursorSuppressor {
 		if self.failed_scans >= 4 {
 			return 0;
 		}
+		if self.retry_cooldown > 0 {
+			self.retry_cooldown -= 1;
+			return 0;
+		}
 
 		let mut bm64_by_handle: HashMap<u32, Vec<(u32, usize)>> = HashMap::new();
 		let mut cursor_mask_handles: HashSet<u32> = HashSet::new();
@@ -3404,6 +3490,7 @@ impl WinNt35CursorSuppressor {
 		}
 		if matched_bits.len() < 3 {
 			self.failed_scans = self.failed_scans.saturating_add(1);
+			self.retry_cooldown = 120u32.saturating_mul(1u32 << self.failed_scans.min(3));
 			return 0;
 		}
 
@@ -4099,10 +4186,18 @@ fn find_win16_display_cursor_entries(
 		return None;
 	}
 
-	for p in 0x1000..scan_end {
-		if ram[p] != 0x07 || ram[p + 1] != b'D' || &ram[p..p + PAT.len()] != PAT {
+	let mut p = 0x1000usize;
+	while p < scan_end {
+		if (p & 0xFFF) == 0 && p + 4096 <= ram.len() && is_all_zero(&ram[p..p + 4096]) {
+			p += 4096;
 			continue;
 		}
+		let page_end = ((p & !0xFFF) + 4096).min(scan_end);
+		while p < page_end {
+			if ram[p] != 0x07 || ram[p + 1] != b'D' || &ram[p..p + PAT.len()] != PAT {
+				p += 1;
+				continue;
+			}
 		let max_back = p.min(0x2000);
 		for back in 0x40..=max_back {
 			let ne = p - back;
@@ -4279,6 +4374,8 @@ fn find_win16_display_cursor_entries(
 				return Some((a, b, c));
 			}
 		}
+		p += 1;
+	}
 	}
 	None
 }
@@ -4965,12 +5062,17 @@ pub struct MouseEngine {
 	pub winnt35_cursor: WinNt35CursorSuppressor,
 	pub legacy_cursor: LegacyCursorSuppressor,
 	pub win16_cursor: Win16GuestCursorState,
+	pub skip_nt_cursor_scan: bool,
 	last_modern_shape: Option<ModernCursorShape>,
 	cursor_bitmap_seq: u64,
 	last_cursor_bitmap: Option<(u32, u32, i32, i32, Vec<u8>)>,
 }
 
 impl MouseEngine {
+	pub fn set_skip_nt_cursor_scan(&mut self, skip: bool) {
+		self.skip_nt_cursor_scan = skip;
+	}
+
 	pub fn reset(&mut self) {
 		self.router.reset();
 		self.modern_cursor.reset();
@@ -5164,6 +5266,9 @@ impl MouseEngine {
 		cpu_cr3: u32,
 		cpu_pae: bool,
 	) -> Option<ModernCursorShape> {
+		if self.skip_nt_cursor_scan {
+			return None;
+		}
 		let active = self.router.host_dom_cursor_active;
 		let pos = self.router.last_pos();
 		let is_legacy_era = root.is_some_and(|r| {
@@ -5225,6 +5330,9 @@ impl MouseEngine {
 		cpu_cr3: u32,
 		cpu_pae: bool,
 	) -> Option<ModernCursorShape> {
+		if self.skip_nt_cursor_scan {
+			return None;
+		}
 		let active = self.router.host_dom_cursor_active;
 		let pos = self.router.last_pos();
 		let is_legacy_era = root.is_some_and(|r| {
@@ -6243,8 +6351,11 @@ mod tests {
 			assert_eq!(tr, MouseTransport::InPortMouse);
 			assert_eq!(engine.router.last_pos(), Some((100, 50)));
 			let snap = inport.export();
-			assert_eq!(snap["buttons"].as_u64(), Some(1));
-			assert_ne!(snap["accumDx"].as_f64().unwrap_or(0.0), 0.0);
+			assert_eq!(snap["buttons"].as_u64(), Some(0), "homing sweep must not press button 1 early");
+			assert_eq!(snap["homingActive"].as_bool(), Some(true));
+			assert_eq!(snap["accumDx"].as_f64(), Some(-832.0));
+			assert_eq!(snap["accumDy"].as_f64(), Some(-632.0));
+			assert_eq!(snap["afterHome"], serde_json::json!([100.0, 50.0, 1]));
 		}
 	}
 
@@ -7211,11 +7322,13 @@ mod tests {
 	fn nt_logical_cursor_suppressor_recovers_after_failed_scans() {
 		let mut ram = vec![0u8; 0x10000];
 		let mut sup = NtLogicalCursorSuppressor::default();
-		// Burn past the initial 12 failed scans before gasyscur exists.
-		for _ in 0..13 {
+		// Burn past the initial 6 failed scans before gasyscur exists; the 7th miss triggers
+		// cooldown (120 calls).
+		for _ in 0..7 {
 			assert_eq!(sup.sync(&mut ram, None, 0x1000, false, true), 0);
 		}
-		assert!(sup.failed_scans >= 12);
+		assert_eq!(sup.failed_scans, 7);
+		assert_eq!(sup.retry_cooldown, 120);
 
 		// Place a valid Win2k gasyscur table + page tables in RAM so retry recovers.
 		let pd_pa = 0x1000usize;
@@ -7239,16 +7352,16 @@ mod tests {
 			w32_ram(&mut ram, (table_pa >> 2) + n * 2 + 1, cur_va);
 		}
 
-		// Within the cooldown window (<= 33 calls), NtLogicalCursorSuppressor must re-scan and locate gasyscur.
+		// Within the first cooldown window (<= 121 calls), NtLogicalCursorSuppressor must re-scan and locate gasyscur.
 		let mut located = false;
-		for _ in 0..34 {
+		for _ in 0..121 {
 			let _ = sup.sync(&mut ram, None, pd_pa as u32, false, true);
 			if sup.gasyscur_pa.is_some() {
 				located = true;
 				break;
 			}
 		}
-		assert!(located, "NtLogicalCursorSuppressor must retry and locate gasyscur after >12 misses");
+		assert!(located, "NtLogicalCursorSuppressor must retry and locate gasyscur after cooldown");
 		assert_eq!(sup.failed_scans, 0);
 	}
 

@@ -1,8 +1,8 @@
 // Winsock for Windows NT guests that have no network stack: no tcpip.sys, no NetBT, no NIC
 // driver. The guest's own ws2_32.dll exports (every Winsock caller on NT 4.0 passes through them:
 // wsock32.dll forwards its Winsock 1.1 functions there, and ws2_32 is the layer above msafd.dll
-// and afd.sys) are redirected to host code through the guest HLE trap (guestKernelHle.ts). The host
-// code is the Winsock engine of the Win32 HLE (src/nt/x86hle/winNet.ts), one instance per guest
+// and afd.sys) are redirected to host code through the guest HRT trap (guestKernelHle.ts). The host
+// code is the Winsock engine of the Win32 HRT (src/nt/x86hle/winNet.ts), one instance per guest
 // process, whose sockets are Wisp streams (wispStream.ts). TCP port 80 and the proxy address
 // 10.0.2.2:8080 go to the host HTTP endpoint instead (guestHttpProxy.ts), which fetches over HTTPS,
 // so Internet Explorer 2.0 loads modern sites over plain HTTP/1.0.

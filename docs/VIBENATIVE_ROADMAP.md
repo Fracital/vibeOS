@@ -52,7 +52,7 @@ Plan:
    through the browser's DOM (the same thin JS shim KrunkNative uses for its web build).
 4. Phase D: port the engine to Rust module by module behind pixel-diff gates (vida: "rust
    everything"); C stays only until each Rust module matches it.
-5. Electron apps (VSCodium, Vesktop): run them through the Win32 HLE or as native Linux processes
+5. Electron apps (VSCodium, Vesktop): run them through the Win32 HRT or as native Linux processes
    under vjail, not through an embedded JS engine. The HTML engine renders their UI.
 
 ## The kernel
@@ -228,7 +228,7 @@ compares each scene with Chromium's rendering of the browser vibeBox.
 Everything written in TypeScript for vibeOS that is not UI moves to Rust crates over time (vida: the
 DLLs and systems we made, too): the NT boot daemons (src/nt/smss.ts, csrss.ts, services.ts, lsass.ts,
 winlogon), the NT utilities (cmdProcessor.ts, msiexec.ts, mmc.ts, controlPanelHost.ts logic),
-the ntdll port, registry and object manager, the Win32 DLL modules, the guest kernel HLE layer, the
+the ntdll port, registry and object manager, the Win32 DLL modules, the guest kernel HRT layer, the
 vibeDOS devices, and the userland ports. Each follows the rule in RUST_RUNTIME_ROADMAP.md: a
 differential test against the TypeScript version first, then the switch, then deleting the
 TypeScript.

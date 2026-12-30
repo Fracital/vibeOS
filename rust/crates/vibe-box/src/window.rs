@@ -109,6 +109,7 @@ struct Shared {
 	profile_serial: u64,
 	error: Option<String>,
 	first_frame_ms: Option<f64>,
+	last_aligned_resize: (u32, u32),
 }
 
 /// Linux evdev key codes (GDK hardware keycode minus 8 on X11 and Wayland) to PC set 1
@@ -393,6 +394,7 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 									e = next;
 									e.set_host_cursor_active(true);
 									resize_hold = None;
+									shared.lock().unwrap().last_aligned_resize = (0, 0);
 									o.engine = kind;
 									hot = (o.hot && o.engine == EngineKind::Legacy).then(HotWatch::new);
 									rust_hot = (o.hot && o.engine == EngineKind::Rust).then(|| crate::hot_rust::RustHotWatch::new(&crate::repo_root()));
@@ -417,7 +419,9 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 			let (aw, ah) = e.request_display_resize(rw, rh);
 			if aw == 0 || ah == 0 || (aw, ah) == (last_w, last_h) {
 				resize_hold = None;
+				shared.lock().unwrap().last_aligned_resize = (0, 0);
 			} else if last_w > 0 && last_h > 0 {
+				shared.lock().unwrap().last_aligned_resize = (aw, ah);
 				let now = Instant::now();
 				let deadline = match resize_hold {
 					Some((ow, oh, tw, th, d)) if tw == aw && th == ah => {
@@ -475,12 +479,15 @@ fn guest_thread(mut o: RunOpts, vds: Option<crate::snapcache::SnapBytes>, shared
 			let mut s = shared.lock().unwrap();
 			let can_hold = hold_old_frame && s.first_frame_ms.is_some() && s.w > 0 && s.h > 0;
 			if !can_hold {
-				std::mem::swap(&mut s.frame, &mut px);
-				s.w = w;
-				s.h = h;
+				let frame_changed = s.first_frame_ms.is_none() || s.w != w || s.h != h || s.frame != px;
+				if frame_changed {
+					std::mem::swap(&mut s.frame, &mut px);
+					s.w = w;
+					s.h = h;
+					s.serial += 1;
+				}
 				s.cursor_name = cur_name;
 				s.guest_cursor_suppressed = cur_suppressed;
-				s.serial += 1;
 			}
 			if s.first_frame_ms.is_none() && w > 0 {
 				let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -730,7 +737,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					let (mon_w, mon_h) = monitor_size_for_window(Some(&w_adj));
 					let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
 					pend_adj.set(None);
-					sup_adj.set(Some(Instant::now() + Duration::from_millis(180)));
+					sup_adj.set(Some(Instant::now() + Duration::from_millis(350)));
 					w_adj.set_default_size(tw, th);
 				}
 			});
@@ -955,29 +962,29 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				*m = (gx, gy, m.2);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, sync_cur, pi) = (tx.clone(), mouse_state.clone(), sync_host_cursor.clone(), pointer_inside.clone());
+			let (sync_cur, pi) = (sync_host_cursor.clone(), pointer_inside.clone());
 			motion.connect_leave(move |_| {
 				pi.set(false);
 				sync_cur(false);
-				let mut m = ms.lock().unwrap();
-				if m.2 != 0 {
-					m.2 = 0;
-					let _ = t.send(Input::Mouse(m.0, m.1, 0));
-				}
+				// Preserve active button state when the pointer leaves the widget so drags at the
+				// edge continue until GestureClick emits released or cancel.
 			});
 		}
 		picture.add_controller(motion);
 		let click = gtk::GestureClick::new();
 		click.set_button(0);
 		{
-			let pressed_btn = std::rc::Rc::new(std::cell::Cell::new(0u32));
-			let (t, ms, tg, pic, sync_cur, pb, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), sync_host_cursor.clone(), pressed_btn.clone(), pointer_inside.clone());
+			let pressed_btns = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
+			let (t, ms, tg, pic, sync_cur, pbs, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), picture.clone(), sync_host_cursor.clone(), pressed_btns.clone(), pointer_inside.clone());
 			click.connect_pressed(move |g, _, x, y| {
 				pic.grab_focus();
 				let raw = g.current_button();
 				let bit = match raw { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
 				if bit == 0 { return; }
-				pb.set(raw);
+				let mut btns = pbs.borrow_mut();
+				if !btns.contains(&raw) {
+					btns.push(raw);
+				}
 				let (gx, gy, inside) = tg(x, y);
 				pi.set(inside);
 				sync_cur(inside);
@@ -985,23 +992,42 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				*m = (gx, gy, m.2 | bit);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, tg, sync_cur, pb, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone(), pressed_btn.clone(), pointer_inside.clone());
+			let (t, ms, tg, sync_cur, pbs, pi) = (tx.clone(), mouse_state.clone(), to_guest.clone(), sync_host_cursor.clone(), pressed_btns.clone(), pointer_inside.clone());
 			click.connect_released(move |g, _, x, y| {
-				let raw = g.current_button();
-				let used = if raw != 0 { raw } else { pb.get() };
-				pb.set(0);
-				let bit = match used { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
-				if bit == 0 { return; }
+				let mut raw = g.current_button();
+				if raw == 0 {
+					raw = g
+						.current_event()
+						.and_then(|ev| ev.downcast::<gdk::ButtonEvent>().ok())
+						.map(|be| be.button())
+						.unwrap_or(0);
+				}
+				let mut clear_mask = 0u8;
+				{
+					let mut btns = pbs.borrow_mut();
+					if raw != 0 {
+						btns.retain(|&b| b != raw);
+						clear_mask = match raw { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+					} else {
+						// When GTK ends a gesture without reporting a button id, release all
+						// tracked chorded buttons so none stay stuck down.
+						for b in btns.drain(..) {
+							clear_mask |= match b { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+						}
+					}
+				}
 				let (gx, gy, inside) = tg(x, y);
 				pi.set(inside);
 				sync_cur(inside);
 				let mut m = ms.lock().unwrap();
-				*m = (gx, gy, m.2 & !bit);
+				let next_buttons = if raw == 0 { 0 } else { m.2 & !clear_mask };
+				if clear_mask == 0 && next_buttons == m.2 { return; }
+				*m = (gx, gy, next_buttons);
 				let _ = t.send(Input::Mouse(gx, gy, m.2));
 			});
-			let (t, ms, pb, sync_cur, pi) = (tx.clone(), mouse_state.clone(), pressed_btn.clone(), sync_host_cursor.clone(), pointer_inside.clone());
+			let (t, ms, pbs, sync_cur, pi) = (tx.clone(), mouse_state.clone(), pressed_btns.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			click.connect_cancel(move |_, _| {
-				pb.set(0);
+				pbs.borrow_mut().clear();
 				let mut m = ms.lock().unwrap();
 				if m.2 != 0 {
 					*m = (m.0, m.1, 0);
@@ -1051,6 +1077,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 		let last_guest_size = std::cell::Cell::new((0u32, 0u32));
 		let last_pic_size = std::cell::Cell::new((0i32, 0i32));
 		let last_sent_resize = std::cell::Cell::new((0u32, 0u32));
+		let last_resize_sent_at = std::cell::Cell::new(None::<Instant>);
 		let shot_done = std::cell::Cell::new(false);
 		let opened = Instant::now();
 		{
@@ -1059,7 +1086,6 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			let (t_resize, sup_resize, pend_resize) = (tx.clone(), suppress_resize_until.clone(), pending_user_resize.clone());
 			let chrome: std::cell::RefCell<Option<crate::ui::HtmlChrome>> = std::cell::RefCell::new(None);
 			let chrome_failed = std::cell::Cell::new(false);
-			let opaque_buf: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::new());
 			let np = nearest_paintable.clone();
 			let (pg, vm_title, sync_cur_tick, pi_tick) = (page_geom.clone(), vm_title.clone(), sync_host_cursor.clone(), pointer_inside.clone());
 			picture.add_tick_callback(move |pic, _| {
@@ -1069,6 +1095,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					eprintln!("vibebox: {err}");
 				}
 				let mut resized_guest: Option<(u32, u32)> = None;
+				let last_aligned_resize = s.last_aligned_resize;
 				if s.serial != last_gen.get() && s.w > 0 {
 					last_gen.set(s.serial);
 					if (s.w, s.h) != last_guest_size.get() {
@@ -1093,18 +1120,21 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 								eprintln!("vibebox: --html-ui: {err}; showing the plain frame");
 							}
 						}
+					} else if let Some(c) = chrome.as_mut() {
+						if resized_guest.is_some() && (c.w != s.w || c.h != s.h.saturating_add(crate::ui::CHROME_EXTRA_H)) {
+							if let Err(err) = c.resize(s.w, s.h) {
+								eprintln!("vibebox: --html-ui resize: {err}");
+							} else if let Some(r) = c.canvas_rect() {
+								*pg.lock().unwrap() = Some((c.w as f64, c.h as f64, r.x as f64, r.y as f64, r.w as f64, r.h as f64));
+							}
+						}
 					}
 					let tex = match chrome.as_mut() {
 						Some(c) => {
-							let mut opaque = opaque_buf.borrow_mut();
-							opaque.resize(bytes.len(), 0);
-							opaque.copy_from_slice(bytes);
-							for px in opaque.chunks_exact_mut(4) {
-								px[3] = 255;
-							}
-							let msg = s.status.split("  |  ").next().unwrap_or("Running").to_string();
-							let (page, _) = c.frame(&opaque, s.w, s.h, &msg);
-							gdk::MemoryTexture::new(c.w as i32, c.h as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from(&page[..]), (c.w * 4) as usize)
+							let (cw, ch) = (c.w, c.h);
+							let msg = s.status.split("  |  ").next().unwrap_or("Running");
+							let (page, _) = c.frame(bytes, s.w, s.h, msg);
+							gdk::MemoryTexture::new(cw as i32, ch as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from(&page[..]), (cw * 4) as usize)
 						}
 						None => gdk::MemoryTexture::new(s.w as i32, s.h as i32, gdk::MemoryFormat::R8g8b8x8, &glib::Bytes::from(bytes), (s.w * 4) as usize),
 					};
@@ -1122,16 +1152,20 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 				sync_cur_tick(pi_tick.get());
 				if let Some((gw, gh)) = resized_guest {
 					let (lrw, lrh) = last_sent_resize.get();
-					let echo_of_user_resize = lrw > 0 && lrh > 0 && gw.abs_diff(lrw) <= 8 && gh.abs_diff(lrh) <= 2;
+					let (arw, arh) = last_aligned_resize;
+					let matches_sent = lrw > 0 && lrh > 0 && gw.abs_diff(lrw) <= 8 && gh.abs_diff(lrh) <= 2;
+					let matches_aligned = arw > 0 && arh > 0 && gw.abs_diff(arw) <= 8 && gh.abs_diff(arh) <= 2;
+					let echo_of_user_resize = matches_sent || matches_aligned;
 					if echo_of_user_resize {
 						last_sent_resize.set((0, 0));
+						sh.lock().unwrap().last_aligned_resize = (0, 0);
 					} else if !w2.is_maximized() && !w2.is_fullscreen() {
 						let chrome_h = measure_window_chrome_height(&w2, pic, &hdr2, &bar2, &st, html_ui);
 						let (mon_w, mon_h) = monitor_size_for_window(Some(&w2));
 						let (tw, th) = compute_clamped_window_size(gw, gh, 0, chrome_h, mon_w, mon_h);
-						// Suppress the GTK size-change echo caused by this guest-driven resize.
+						// Suppress the GTK size-change echo past the 250 ms guest resize hold.
 						pend_resize.set(None);
-						sup_resize.set(Some(Instant::now() + Duration::from_millis(180)));
+						sup_resize.set(Some(Instant::now() + Duration::from_millis(350)));
 						w2.set_default_size(tw, th);
 					}
 				}
@@ -1154,15 +1188,22 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 							let matches_guest = (pw as u32).abs_diff(gw) <= 8 && (ph as u32).abs_diff(gh) <= 2;
 							if !suppressed && !matches_guest && pw >= 320 && ph >= 240 {
 								pend_resize.set(Some((pw as u32, ph as u32, now)));
+							} else if matches_guest {
+								pend_resize.set(None);
 							}
 						}
 					}
 					if let Some((rw, rh, at)) = pend_resize.get() {
-						if now.saturating_duration_since(at) >= Duration::from_millis(16) {
+						let debounced = now.saturating_duration_since(at) >= Duration::from_millis(150);
+						let cooled = last_resize_sent_at
+							.get()
+							.map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_millis(250));
+						if debounced && cooled {
 							pend_resize.set(None);
 							let differs_from_guest = rw.abs_diff(gw) > 8 || rh.abs_diff(gh) > 2;
 							if rw >= 320 && rh >= 240 && differs_from_guest && (rw, rh) != last_sent_resize.get() {
 								last_sent_resize.set((rw, rh));
+								last_resize_sent_at.set(Some(now));
 								let _ = t_resize.send(Input::Resize(rw, rh));
 							}
 						}

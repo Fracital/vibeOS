@@ -311,7 +311,7 @@ export class StartupApiPack {
 				return true;
 			case 'SetThreadDpiAwarenessContext':
 			case 'GetThreadDpiAwarenessContext':
-				// DPI_AWARENESS_CONTEXT_UNAWARE: the HLE desktop never scales
+				// DPI_AWARENESS_CONTEXT_UNAWARE: the HRT desktop never scales
 				returnStdcall(cpu, 0xffff_ffff, fn.startsWith('Set') ? 1 : 0);
 				return true;
 			case 'VkKeyScanA':
@@ -361,7 +361,7 @@ export class StartupApiPack {
 	private dispatchGdi32(cpu: X86Cpu, fn: string): boolean {
 		const { readArg, returnStdcall } = this.host;
 		switch (fn) {
-			// every HLE DC is 32 bits per pixel, so each colour is its own nearest match
+			// every HRT DC is 32 bits per pixel, so each colour is its own nearest match
 			case 'GetNearestColor':
 				returnStdcall(cpu, readArg(cpu, 1) & 0x00ff_ffff, 2);
 				return true;

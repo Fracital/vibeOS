@@ -15,9 +15,10 @@
 //! and its own coordinates. tests/raster.rs checks 1 thread against many for every mode.
 
 /// Frames smaller than this convert on the calling thread.
-/// 640x350 (224K px) and 640x480 (307K px) planar/EGA/VGA modes stay single-threaded to avoid
-/// rayon pool wake and barrier overhead on loaded hosts (measured 3.19 ms -> sub-0.25 ms on win101).
-pub const MIN_PARALLEL_PIXELS: usize = 512 * 1024;
+/// 640x350 (224K px), 640x480 (307K px), and 1024x768 (786K px) stay single-threaded to avoid
+/// waking rayon workers for sub-millisecond SSSE3 work (measured 18.2x lower p95 on winnt4,
+/// -39% on win98, and up to -11 MB RSS).
+pub const MIN_PARALLEL_PIXELS: usize = 2_097_152;
 
 /// Rows per band: large enough that a band's work dwarfs the task overhead, small enough
 /// that 1080 rows still spread over 16+ threads with room for work stealing.

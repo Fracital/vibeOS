@@ -114,10 +114,10 @@ test('RobloxStudioBeta.exe repro without local DLLs identifies thunk 0xf1004a50 
 	const thunkAddr = 0xf1004a50;
 	const entry = imports.resolve(thunkAddr);
 	assert.equal(loaded.module.loadBase, 0x400000);
-	assert.ok(entry, 'Expected 0xf1004a50 to map to a registered HLE thunk when local DLLs are absent');
+	assert.ok(entry, 'Expected 0xf1004a50 to map to a registered HRT thunk when local DLLs are absent');
 	assert.equal(entry.dllName, 'qt5core.dll');
 	assert.equal(entry.funcName, '?shared_null@QListData@@2UData@1@B');
-	assert.throws(() => mem.readU32(thunkAddr), /unbacked HLE thunk address/);
+	assert.throws(() => mem.readU32(thunkAddr), /unbacked HRT thunk address/);
 });
 
 test('RobloxStudioBeta.exe loads all 13 local DLLs via X86HleKernel and runs real x86 frames with zero crashes', { skip: !fs.existsSync(path.join(STAGE_DIR, EXE_NAME)) }, async () => {

@@ -1,10 +1,10 @@
 // What every network tool in the page reports: ipconfig in cmd.exe, ifconfig and ip in the Linux
 // shell, /proc/net and Node's os.networkInterfaces. Two adapters: eth0, the virtual NIC behind the
 // Wisp relay (10.0.2.15, gateway 10.0.2.2), and vlan0, the address the relay's virtual LAN (holyWisp
-// extension 0xE6) assigned. The HLE Winsock mux (src/nt/x86hle/wispStream.ts) joins the vLAN for the
+// extension 0xE6) assigned. The HRT Winsock mux (src/nt/x86hle/wispStream.ts) joins the vLAN for the
 // page; a vibeDOS guest bridge (src/dos/wispNet.ts) publishes its own join as the 'vm' adapter.
 // State crosses workers over a BroadcastChannel, so a cmd window on the main thread sees a join made
-// by an HLE worker.
+// by an HRT worker.
 
 export type VlanLinkState = 'off' | 'connecting' | 'joined' | 'refused' | 'released' | 'left' | 'unsupported' | 'down';
 

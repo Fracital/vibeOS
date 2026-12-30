@@ -39,51 +39,69 @@ fn max_cache_bytes() -> u64 {
 		.saturating_mul(1024 * 1024)
 }
 
+fn segment_filename_version(path: &Path) -> Option<u64> {
+	let name = path.file_name()?.to_str()?;
+	let rest = name.strip_prefix("seg-v")?;
+	let hex = rest.get(..16)?;
+	if rest.as_bytes().get(16) != Some(&b'-') {
+		return None;
+	}
+	u64::from_str_radix(hex, 16).ok()
+}
+
 fn segment_matches_version(path: &Path, version: u64) -> Option<bool> {
 	use std::io::Read;
 	let mut file = std::fs::File::open(path).ok()?;
 	let mut header = [0u8; 12];
 	match file.read_exact(&mut header) {
 		Ok(()) => Some(&header[..4] == MAGIC && u64::from_le_bytes(header[4..12].try_into().unwrap()) == version),
-		Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Some(false),
 		Err(_) => None,
 	}
 }
 
-/// Removes stale-version/corrupt `.vja` segments and deletes oldest current-version segments
-/// until total size is at or below `max_bytes`. A newly written `keep` segment is never deleted.
+/// Evicts oldest current-version `.vja` segments until current-version total size is at or
+/// below `max_bytes`. Segments from other versions, short/in-flight files, and `keep` are
+/// never deleted.
 fn prune_dir(dir: &Path, version: u64, max_bytes: u64, keep: Option<&Path>) -> usize {
 	let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
-	let mut removed = 0usize;
-	let mut current: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
-	let mut total = 0u64;
+	let mut candidates: Vec<(PathBuf, u64, std::time::SystemTime, Option<u64>)> = Vec::new();
+	let mut total_all = 0u64;
 	for entry in rd.filter_map(|e| e.ok()) {
 		let path = entry.path();
 		if path.extension().is_none_or(|x| x != "vja") {
 			continue;
 		}
-		if keep.is_some_and(|k| k == path) {
-			if let Ok(meta) = entry.metadata() {
-				let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-				total = total.saturating_add(meta.len());
-				current.push((path, meta.len(), mtime));
-			}
-			continue;
-		}
-		if segment_matches_version(&path, version) == Some(false) {
-			if std::fs::remove_file(&path).is_ok() {
-				removed += 1;
-			}
+		let name_ver = segment_filename_version(&path);
+		if name_ver.is_some_and(|v| v != version) {
 			continue;
 		}
 		let Ok(meta) = entry.metadata() else { continue };
+		let len = meta.len();
 		let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-		total = total.saturating_add(meta.len());
-		current.push((path, meta.len(), mtime));
+		total_all = total_all.saturating_add(len);
+		candidates.push((path, len, mtime, name_ver));
+	}
+	// Fast path: zero file opens or header reads when total directory bytes fit the budget.
+	if total_all <= max_bytes {
+		return 0;
+	}
+	let mut current: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::with_capacity(candidates.len());
+	let mut total = 0u64;
+	for (path, len, mtime, name_ver) in candidates {
+		let is_current = match name_ver {
+			Some(v) => v == version,
+			None => segment_matches_version(&path, version) == Some(true),
+		};
+		if !is_current {
+			continue;
+		}
+		total = total.saturating_add(len);
+		current.push((path, len, mtime));
 	}
 	if total <= max_bytes {
-		return removed;
+		return 0;
 	}
+	let mut removed = 0usize;
 	current.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
 	for (path, size, _) in current {
 		if total <= max_bytes {
@@ -239,7 +257,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 
 // Bumped from 13 to 14 after deferring 64-bit canonical checks to TLB-miss slow path and adding intra-block TLB caching.
 // Bumped from 16 to 17 for STI IF 0->1 interrupt shadow in machine mode (invalidates stale v16 blocks missing OFF_INHIBIT).
-const AOT_CODEGEN_ABI_VERSION: u32 = 17;
+// Bumped from 17 to 18 for non-flat seg_cache, Xlat_m8 inline IR, and PM Iretd/Int_imm8/16-bit far HRT fast paths.
+const AOT_CODEGEN_ABI_VERSION: u32 = 18;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
@@ -268,6 +287,12 @@ pub fn default_dir() -> PathBuf {
 /// Partitioned AOT subdirectory for a guest execution mode/preset tag (e.g. `"m16"`, `"m32"`, `"m64"`).
 pub fn mode_subdir(base: &Path, tag: &str) -> PathBuf {
 	base.join(tag)
+}
+
+/// Version-isolated AOT subdirectory so binaries with different codegen/ISA versions never share
+/// or prune each other's segments.
+pub fn version_subdir(base: &Path, version: u64) -> PathBuf {
+	base.join(format!("v{version:016x}"))
 }
 
 struct Rd<'a> {
@@ -393,7 +418,6 @@ impl Db {
 		};
 		let Ok(rd) = std::fs::read_dir(dir) else { return db };
 		let max_bytes = max_cache_bytes();
-		let mut to_remove = Vec::new();
 		let mut loaded: Vec<(PathBuf, memmap2::Mmap, usize, usize)> = Vec::new();
 		let mut total_bytes = 0u64;
 
@@ -402,26 +426,26 @@ impl Db {
 			if path.extension().is_none_or(|x| x != "vja") {
 				continue;
 			}
+			// Skip foreign-version segments by filename without opening or deleting them.
+			if segment_filename_version(&path).is_some_and(|v| v != version) {
+				continue;
+			}
 			let Ok(file) = std::fs::File::open(&path) else { continue };
 			// a segment is never written in place (temporary name, then rename)
 			let Ok(b) = (unsafe { memmap2::Mmap::map(&file) }) else { continue };
 			if b.len() < 28 || &b[..4] != MAGIC || u64::from_le_bytes(b[4..12].try_into().unwrap()) != version || &b[b.len() - 4..] != INDEX_MAGIC {
-				drop(b);
-				to_remove.push(path);
 				continue;
 			}
 			let n = u32::from_le_bytes(b[b.len() - 16..b.len() - 12].try_into().unwrap()) as usize;
 			let at = u64::from_le_bytes(b[b.len() - 12..b.len() - 4].try_into().unwrap()) as usize;
 			if at.checked_add(n.saturating_mul(32)) != Some(b.len() - 16) {
-				drop(b);
-				to_remove.push(path);
 				continue;
 			}
 			total_bytes = total_bytes.saturating_add(b.len() as u64);
 			loaded.push((path, b, n, at));
 		}
 
-		// Evict oldest valid segments only when over budget, avoiding stat syscalls otherwise.
+		// Skip loading oldest valid segments when over budget; never delete files during open().
 		if total_bytes > max_bytes {
 			let mut by_age: Vec<(std::time::SystemTime, usize)> = loaded
 				.iter()
@@ -442,18 +466,11 @@ impl Db {
 			}
 			let mut kept = Vec::with_capacity(loaded.len());
 			for (i, item) in loaded.into_iter().enumerate() {
-				if drop_flags[i] {
-					drop(item.1);
-					to_remove.push(item.0);
-				} else {
+				if !drop_flags[i] {
 					kept.push(item);
 				}
 			}
 			loaded = kept;
-		}
-
-		for path in to_remove {
-			let _ = std::fs::remove_file(path);
 		}
 
 		// Sort ascending (oldest first) so prepending reversed index entries leaves the newest
@@ -590,7 +607,7 @@ impl Db {
 		out.extend_from_slice(&at.to_le_bytes());
 		out.extend_from_slice(INDEX_MAGIC);
 		let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-		let name = format!("seg-{ms}-{}.vja", std::process::id());
+		let name = format!("seg-v{:016x}-{ms}-{}.vja", self.version, std::process::id());
 		let tmp = self.dir.join(format!(".{name}.tmp"));
 		std::fs::write(&tmp, &out)?;
 		let path = self.dir.join(name);
@@ -640,21 +657,23 @@ mod tests {
 	}
 
 	#[test]
-	fn prune_dir_removes_stale_and_enforces_budget_oldest_first() {
+	fn prune_dir_preserves_other_versions_and_enforces_budget_oldest_first() {
 		let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
 		let dir = std::env::temp_dir().join(format!("vibe-jit-aot-test-{}-{unique}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let _guard = TempDir(dir.clone());
 
 		let current_ver = 0x1234_5678_9ABC_DEF0u64;
-		let stale_ver = current_ver ^ 1;
-		let stale = dir.join("seg-100-1.vja");
+		let other_ver = current_ver ^ 1;
+		let other = dir.join(format!("seg-v{other_ver:016x}-100-1.vja"));
+		let legacy_other = dir.join("seg-100-1.vja");
 		let corrupt = dir.join("seg-101-1.vja");
-		let old_ok = dir.join("seg-200-1.vja");
+		let old_ok = dir.join(format!("seg-v{current_ver:016x}-200-1.vja"));
 		let mid_ok = dir.join("seg-300-1.vja");
-		let new_ok = dir.join("seg-400-1.vja");
+		let new_ok = dir.join(format!("seg-v{current_ver:016x}-400-1.vja"));
 
-		std::fs::write(&stale, make_segment_bytes(stale_ver, 64)).unwrap();
+		std::fs::write(&other, make_segment_bytes(other_ver, 512)).unwrap();
+		std::fs::write(&legacy_other, make_segment_bytes(other_ver, 512)).unwrap();
 		std::fs::write(&corrupt, b"BAD").unwrap();
 		let seg_bytes = make_segment_bytes(current_ver, 512);
 		let seg_len = seg_bytes.len() as u64;
@@ -666,16 +685,62 @@ mod tests {
 
 		let budget = seg_len * 2;
 		let removed = prune_dir(&dir, current_ver, budget, Some(&new_ok));
-		assert_eq!(removed, 3);
-		assert!(!stale.exists(), "stale-version segment should be deleted");
-		assert!(!corrupt.exists(), "corrupt segment should be deleted");
+		assert_eq!(removed, 1);
+		assert!(other.exists(), "versioned other-version segment must not be deleted");
+		assert!(legacy_other.exists(), "legacy other-version segment must not be deleted");
+		assert!(corrupt.exists(), "short/in-flight segment must not be deleted");
 		assert!(!old_ok.exists(), "oldest current-version segment should be evicted");
-		assert!(mid_ok.exists(), "newer segment within budget should be kept");
+		assert!(mid_ok.exists(), "newer legacy current-version segment within budget should be kept");
 		assert!(new_ok.exists(), "newest segment should be kept");
 
 		let db = Db::open(&dir, current_ver);
 		assert_eq!(db.segments, 2);
 		assert_eq!(db.records, 2);
+		assert!(other.exists(), "Db::open must not delete other-version segments");
+		assert!(legacy_other.exists(), "Db::open must not delete legacy other-version segments");
+		assert!(corrupt.exists(), "Db::open must not delete short/corrupt segments");
+
+		let db_other = Db::open(&dir, other_ver);
+		assert_eq!(db_other.segments, 2);
+		assert_eq!(db_other.records, 2);
+	}
+
+	#[test]
+	fn version_subdir_and_write_isolate_versions_without_wipeout() {
+		let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+		let base = std::env::temp_dir().join(format!("vibe-jit-aot-iso-{}-{unique}", std::process::id()));
+		std::fs::create_dir_all(&base).unwrap();
+		let _guard = TempDir(base.clone());
+
+		let ver_a = 0x1111_2222_3333_4444u64;
+		let ver_b = 0x5555_6666_7777_8888u64;
+		let m32 = mode_subdir(&base, "m32");
+		let dir_a = version_subdir(&m32, ver_a);
+		let dir_b = version_subdir(&m32, ver_b);
+		assert_ne!(dir_a, dir_b);
+
+		let rec = Record {
+			idx: Idx { rip: 0x4000, cs_base: 0, mode: 32, cs_limit: 0xFFFF_FFFF, ss_big: 1 },
+			cand: Cand {
+				off: 0,
+				code_len: 1,
+				bytes: vec![0x90],
+				block: CompiledBlock { code: vec![0xC3; 16], align: 16, relocs: Vec::new(), slots: Vec::new(), len: 1 },
+			},
+		};
+		let db_a = Db::open(&dir_a, ver_a);
+		let path_a = db_a.write(std::slice::from_ref(&rec)).unwrap().expect("expected segment path");
+		assert!(path_a.file_name().unwrap().to_str().unwrap().starts_with(&format!("seg-v{ver_a:016x}-")));
+		let db_b = Db::open(&dir_b, ver_b);
+		let path_b = db_b.write(std::slice::from_ref(&rec)).unwrap().expect("expected segment path");
+		assert!(path_b.file_name().unwrap().to_str().unwrap().starts_with(&format!("seg-v{ver_b:016x}-")));
+
+		assert!(path_a.exists());
+		assert!(path_b.exists());
+		assert_eq!(Db::open(&dir_a, ver_a).records, 1);
+		assert_eq!(Db::open(&dir_b, ver_b).records, 1);
+		assert_eq!(segment_filename_version(&path_a), Some(ver_a));
+		assert_eq!(segment_filename_version(&path_b), Some(ver_b));
 	}
 
 	#[test]

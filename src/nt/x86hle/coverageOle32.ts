@@ -1,4 +1,4 @@
-// ole32 exports without another handler in the Win32 HLE, with the COM objects
+// ole32 exports without another handler in the Win32 HRT, with the COM objects
 // they hand out implemented here: IMalloc over CoTaskMem*, IStream over an
 // HGLOBAL, a file or memory, IBindCtx, IRunningObjectTable, the OLE and data
 // advise holders, and an IDataObject over the Win32 clipboard. In-process
@@ -1148,7 +1148,7 @@ def(OLE, 'FreePropVariantArray', 2, async (c) => {
 	c.ret(S_OK);
 });
 
-// icons for OLE objects come from metafile pictures, which this HLE does not draw
+// icons for OLE objects come from metafile pictures, which this HRT does not draw
 def(OLE, 'OleGetIconOfClass', 3, (c) => c.ret(0));
 def(OLE, 'OleGetIconOfFile', 2, (c) => c.ret(0));
 def(OLE, 'OleMetafilePictFromIconAndLabel', 4, (c) => c.ret(0));

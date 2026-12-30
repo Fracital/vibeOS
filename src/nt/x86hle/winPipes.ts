@@ -1,5 +1,5 @@
 // Win32 Named Pipes, Anonymous Pipes, Mailslots, and Windows Device / Extended-Length Path Resolution.
-// Provides real FIFO byte-stream and message-framed IPC for Win32 HLE without editing win32Hle.ts directly.
+// Provides real FIFO byte-stream and message-framed IPC for Win32 HRT without editing win32Hle.ts directly.
 
 import type { X86Cpu } from './cpu';
 import type { GuestMemory } from './memory';
@@ -261,7 +261,7 @@ export function resolveWinDevicePath(rawPath: string): WinDevicePath {
 
 /**
  * Circular FIFO byte ring buffer that grows dynamically when needed so
- * single-threaded HLE writers never deadlock before a reader drains the pipe.
+ * single-threaded HRT writers never deadlock before a reader drains the pipe.
  */
 export class ByteRingBuffer {
 	private buf: Uint8Array;
@@ -1575,7 +1575,7 @@ export class Win32PipeManager {
 	}
 
 	// -----------------------------------------------------------------------
-	// Win32 HLE Subsystem Dispatch
+	// Win32 HRT Subsystem Dispatch
 	// -----------------------------------------------------------------------
 
 	dispatch(

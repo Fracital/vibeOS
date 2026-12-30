@@ -46,8 +46,8 @@ const WS_POPUP = 0x8000_0000;
 const WS_EX_CLIENTEDGE = 0x0000_0200;
 const WS_EX_LAYERED = 0x0008_0000;
 
-// control classes the HLE draws as HTML stand-ins. A window of one of these classes that is
-// not an HLE standard control was registered by guest code (a real comctl32.dll loaded into
+// control classes the HRT draws as HTML stand-ins. A window of one of these classes that is
+// not an HRT standard control was registered by guest code (a real comctl32.dll loaded into
 // the process, as the ReactOS shell does): its own wndproc paints it, so its framebuffer is
 // shown as is instead of an invented HTML list, button or toolbar
 const HTML_STAND_IN_CONTROL_CLASSES = new Set([

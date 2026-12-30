@@ -3,7 +3,7 @@
 // pointers, the thunk entry points of the 32 to 16 bit layer, and the unnamed
 // ordinals (GetProcessDword, the 16-bit module calls, PK16FNF).
 //
-// There is no 16-bit side behind the Win32 HLE: ThunkConnect32 fails, so a thunk
+// There is no 16-bit side behind the Win32 HRT: ThunkConnect32 fails, so a thunk
 // that still reaches QT_Thunk gets the result a missing 16-bit target gives
 // (DX:AX = 0). The selector table is real, though: MapLS hands out LDT style
 // selectors with a base and a 64 KiB limit, and MapSL resolves them again, so

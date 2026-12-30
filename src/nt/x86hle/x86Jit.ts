@@ -4307,7 +4307,7 @@ export class X86HleJit {
 	}
 
 	// Execute consecutive compiled basic blocks in a tight loop until maxSteps
-	// is reached, an HLE thunk or callback sentinel is hit, cpu.halted is set,
+	// is reached, an HRT thunk or callback sentinel is hit, cpu.halted is set,
 	// or an uncompiled/unsupported instruction is reached.
 	runJitBurst(
 		cpu: X86Cpu,

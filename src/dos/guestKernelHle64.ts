@@ -1,4 +1,4 @@
-// 64-bit Live In-VM Windows 11 HLE Trap Bridge.
+// 64-bit Live In-VM Windows 11 HRT Trap Bridge.
 //
 // Provides a 4-level x86-64 page-table walker (4 KiB, 2 MiB, 1 GiB pages), a PE32+ (0x020B)
 // export table resolver, a Microsoft x64 calling convention helper, and a trap table that
@@ -1795,7 +1795,7 @@ export class GuestKernelHle64 {
 			});
 		}
 
-		// Hot user-mode bulk memory & string HLE handlers (ntdll.dll, msvcrt.dll, kernel32.dll).
+		// Hot user-mode bulk memory & string HRT handlers (ntdll.dll, msvcrt.dll, kernel32.dll).
 		// Every handler probes all touched pages before mutating RAM so page faults decline cleanly.
 		const MAX_BULK64_BYTES = 16 * 1024 * 1024;
 		const readSafeLen = (raw: bigint | null): number | null => {

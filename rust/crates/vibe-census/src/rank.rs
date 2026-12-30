@@ -1,4 +1,4 @@
-//! Joins the scan with engine support and the HLE binding registry into ranked lists.
+//! Joins the scan with engine support and the HRT binding registry into ranked lists.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -168,7 +168,7 @@ pub fn cmd_rank(a: &Args) {
 	let _ = writeln!(t, "vibe-census: {} blobs ({} catalog), formats {}", census["blobs"], census["catalogBlobs"], census["formats"]);
 	let _ = writeln!(t, "instructions decoded 16/32/64: {}/{}/{}; distinct encodings {}", census["instructions"]["16"], census["instructions"]["32"], census["instructions"]["64"], enc_rows.len());
 	let _ = writeln!(t, "engine status counts over distinct encodings: {}", serde_json::to_string(&per_engine).unwrap());
-	let _ = writeln!(t, "imports: {total} distinct, {bound} implemented, {} stubs, {} missing ({} in modules the HLE has)\n", stubs.len(), missing.len(), missing_in_present.len());
+	let _ = writeln!(t, "imports: {total} distinct, {bound} implemented, {} stubs, {} missing ({} in modules the HRT has)\n", stubs.len(), missing.len(), missing_in_present.len());
 	let _ = writeln!(t, "== top {top} unsupported encodings (a TypeScript engine of the mode raises #UD or reports it unimplemented), by binaries");
 	for r in unsupported.iter().take(top) {
 		let _ = writeln!(t, "{}", enc_line(r));
@@ -185,7 +185,7 @@ pub fn cmd_rank(a: &Args) {
 	for i in missing.iter().take(top) {
 		let _ = writeln!(t, "{}", imp_line(i));
 	}
-	let _ = writeln!(t, "\n== top {top} missing bindings in modules the HLE already has");
+	let _ = writeln!(t, "\n== top {top} missing bindings in modules the HRT already has");
 	for i in missing_in_present.iter().take(top) {
 		let _ = writeln!(t, "{}", imp_line(i));
 	}
@@ -193,7 +193,7 @@ pub fn cmd_rank(a: &Args) {
 	for i in stubs.iter().take(top) {
 		let _ = writeln!(t, "{}", imp_line(i));
 	}
-	let _ = writeln!(t, "\n== top {top} modules with no HLE dispatch at all (missing functions, max catalog importers, max binaries)");
+	let _ = writeln!(t, "\n== top {top} modules with no HRT dispatch at all (missing functions, max catalog importers, max binaries)");
 	for (m, v) in absent.iter().take(top) {
 		let _ = writeln!(t, "{:>6} fns {:>5} cat {:>6} bin  {m}", v.0, v.1, v.2);
 	}

@@ -1,4 +1,4 @@
-// ddraw.dll for the Win32 HLE: IDirectDraw 1/2/4/7, IDirectDrawSurface 1/2/3/4/7,
+// ddraw.dll for the Win32 HRT: IDirectDraw 1/2/4/7, IDirectDrawSurface 1/2/3/4/7,
 // IDirectDrawClipper and IDirectDrawPalette over guest-memory surfaces. Surfaces keep their
 // pixels in guest memory (Lock hands the pointer to the game), GetDC wraps that memory in a
 // DIB section so GDI drawing lands in the surface, and writes to the primary surface are

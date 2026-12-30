@@ -194,7 +194,7 @@ test('Anonymous CreatePipe -> write -> PeekNamedPipe -> read -> EOF and ERROR_BR
 	assert.equal(wr.ok, true);
 	assert.equal(wr.bytesWritten, msg.length);
 
-	// Peek via HLE dispatch without consuming
+	// Peek via HRT dispatch without consuming
 	const peekBuf = mem.heapAlloc(64, true);
 	const bytesReadPtr = mem.heapAlloc(4, true);
 	const availPtr = mem.heapAlloc(4, true);
@@ -364,7 +364,7 @@ test('Full duplex Named Pipe: byte mode, message mode, PeekNamedPipe, TransactNa
 	assert.equal(msg2.ok, true);
 	assert.equal(dec.decode(msg2.data), 'SECOND');
 
-	// TransactNamedPipe via HLE dispatch with request handler
+	// TransactNamedPipe via HRT dispatch with request handler
 	pipes.setPipeRequestHandler('\\\\.\\pipe\\msgpipe', (req) => {
 		return enc.encode(`ECHO:${dec.decode(req)}`);
 	});

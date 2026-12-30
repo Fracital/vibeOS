@@ -1,5 +1,5 @@
 // Side-effect-free guest page walker, PE export/import parser and Windows kernel module
-// discovery over guest RAM. Used by the guest kernel HLE layer (guestKernelHle.ts) to find
+// discovery over guest RAM. Used by the guest kernel HRT layer (guestKernelHle.ts) to find
 // ntoskrnl.exe, hal.dll and later drivers after the guest loads them.
 //
 // Nothing in this file raises guest faults, sets accessed/dirty bits or touches CR2: a probe
@@ -421,7 +421,7 @@ export function walkLoadedModuleList(space: GuestAddressSpace, listHead: bigint,
 	return out;
 }
 
-// Every module the HLE layer can see: ntoskrnl from the IDT, the rest from PsLoadedModuleList
+// Every module the HRT layer can see: ntoskrnl from the IDT, the rest from PsLoadedModuleList
 // (Windows 2000 and later) or, on NT 4.0, hal.dll through ntoskrnl's import table.
 export function discoverKernelModules(space: GuestAddressSpace, idtBase: bigint): GuestModule[] {
 	const nt = findKernelFromIdt(space, idtBase);

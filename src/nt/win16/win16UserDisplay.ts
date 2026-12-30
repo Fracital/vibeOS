@@ -1,5 +1,5 @@
 // Native TypeScript Win16 KERNEL.EXE + USER.EXE + GDI.EXE + DISPLAY.DRV + MOUSE.DRV +
-// KEYBOARD.DRV + SYSTEM.DRV HLE kernel with 1:1 native host cursor and zero x86 DISPLAY.DRV rasterizer overhead.
+// KEYBOARD.DRV + SYSTEM.DRV HRT kernel with 1:1 native host cursor and zero x86 DISPLAY.DRV rasterizer overhead.
 
 import type { NeFarAddress, NeImportResolver } from './neLoader';
 
@@ -508,7 +508,7 @@ export class Win16Kernel {
 		return 1;
 	}
 
-	// Creates a NeImportResolver that binds Win16 NE imports to deterministic HLE thunks.
+	// Creates a NeImportResolver that binds Win16 NE imports to deterministic HRT thunks.
 	createImportResolver(): NeImportResolver {
 		return (moduleName, target): NeFarAddress | null => {
 			const upper = moduleName.toUpperCase() as Win16ModuleName;
@@ -1242,7 +1242,7 @@ export class Win16Kernel {
 				this.mouseEventProc = 0;
 				return 1;
 			case 'MouseGetIntVect':
-				return 0xffff; // HLE virtualized mouse, no legacy IRQ12/COM1 vector
+				return 0xffff; // HRT virtualized mouse, no legacy IRQ12/COM1 vector
 			default:
 				return 0;
 		}

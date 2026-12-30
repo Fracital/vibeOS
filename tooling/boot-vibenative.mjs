@@ -6,7 +6,7 @@
 //   qemu-mb     QEMU -kernel kernel.bin (Multiboot 1, SeaBIOS)
 //   qemu-bios   QEMU booting disk.img through the BIOS loader
 //   qemu-uefi   QEMU with OVMF booting esp/EFI/BOOT/BOOTX64.EFI
-//   vibedos     vibeDOS (src/dos/vibeDos.ts) in this process, booting disk.img from its HLE BIOS
+//   vibedos     vibeDOS (src/dos/vibeDos.ts) in this process, booting disk.img from its HRT BIOS
 //
 // Usage:
 //   node --experimental-transform-types tooling/boot-vibenative.mjs --target qemu-mb

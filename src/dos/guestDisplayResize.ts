@@ -23,6 +23,7 @@ const TRAP_RET = new Uint8Array([0xFE, 0x38, CB_DISPLAY_RESIZE_RET]);
 const DM_BITSPERPEL = 0x0004_0000;
 const DM_PELSWIDTH = 0x0008_0000;
 const DM_PELSHEIGHT = 0x0010_0000;
+const SPI_SETWORKAREA = 0x002F;
 
 const DISP_CHANGE_SUCCESSFUL = 0;
 const DISP_CHANGE_FAILED = -1;
@@ -95,6 +96,30 @@ const HOOK_NAMES_9X = [
 	'DispatchMessageA',
 ];
 
+const KNOWN_USER32_NT_BASES: ReadonlyArray<number> = [
+	0x7E41_0000, // XP SP2/SP3
+	0x77D4_0000, // XP SP1/2003
+	0x77E7_0000, // NT 4.0
+	0x77E1_0000, // Win 2000
+	0x77EA_0000, // NT 3.51
+	0x77E6_0000, // NT 3.51 (alt)
+	0x77D1_0000,
+	0x77A2_0000, // ReactOS
+];
+const KNOWN_USER32_9X_BASES: ReadonlyArray<number> = [0xBFF6_0000, 0xBFF5_0000, 0xBFF2_0000];
+
+const KNOWN_NT_PAGING: ReadonlyArray<Paging32> = [
+	{ cr3: 0x0368_0040, pae: true, pse: true }, // XP
+	{ cr3: 0x02CC_0040, pae: true, pse: true }, // XP
+	{ cr3: 0x0003_0000, pae: false, pse: true }, // Win 2000 / NT 4.0
+	{ cr3: 0x136A_2000, pae: false, pse: true }, // Win 7 x86
+];
+const KNOWN_9X_PAGING: ReadonlyArray<Paging32> = [
+	{ cr3: 0x006B_0000, pae: false, pse: false },
+	{ cr3: 0x007E_8000, pae: false, pse: false },
+	{ cr3: 0x005E_2000, pae: false, pse: false },
+];
+
 const FALLBACK_MODES: ReadonlyArray<readonly [number, number]> = [
 	[2560, 1440],
 	[1920, 1080],
@@ -149,6 +174,7 @@ interface User32ShellApi {
 	getForegroundVa: number;
 	isZoomedVa: number;
 	isWindowVisibleVa: number;
+	systemParamsInfoVa: number;
 }
 
 interface User32Target {
@@ -169,36 +195,38 @@ const enum ShellStep {
 	ResolveRedrawWindow = 1,
 	ResolveSendMsgTimeout = 2,
 	ResolveSendNotifyMsg = 3,
-	FindProgman = 4,
-	PosProgman = 5,
-	NotifyProgman = 6,
-	GetDefView = 7,
-	PosDefView = 8,
-	GetListView = 9,
-	PosListView = 10,
-	FindTray = 11,
-	RectTray = 12,
-	NotifyTray = 13,
-	PosTray = 14,
-	FindWorkerW = 15,
-	CheckWorkerVisible = 16,
-	PosWorkerW = 17,
-	GetForeground = 18,
-	CheckFgZoomed = 19,
-	PosFg = 20,
-	RedrawAllDesktop = 21,
-	PaintProgman = 22,
-	PaintDefView = 23,
-	PaintListView = 24,
-	PaintTray = 25,
-	GetTrayFirstChild = 26,
-	PaintTrayChild = 27,
-	GetTrayFirstGrandchild = 28,
-	PaintTrayGrandchild = 29,
-	GetTrayNextGrandchild = 30,
-	GetTrayNextChild = 31,
-	PaintFg = 32,
-	Done = 33,
+	ResolveSystemParamsInfo = 4,
+	FindProgman = 5,
+	PosProgman = 6,
+	NotifyProgman = 7,
+	GetDefView = 8,
+	PosDefView = 9,
+	GetListView = 10,
+	PosListView = 11,
+	FindTray = 12,
+	RectTray = 13,
+	SetWorkArea = 14,
+	NotifyTray = 15,
+	PosTray = 16,
+	FindWorkerW = 17,
+	CheckWorkerVisible = 18,
+	PosWorkerW = 19,
+	GetForeground = 20,
+	CheckFgZoomed = 21,
+	PosFg = 22,
+	RedrawAllDesktop = 23,
+	PaintProgman = 24,
+	PaintDefView = 25,
+	PaintListView = 26,
+	PaintTray = 27,
+	GetTrayFirstChild = 28,
+	PaintTrayChild = 29,
+	GetTrayFirstGrandchild = 30,
+	PaintTrayGrandchild = 31,
+	GetTrayNextGrandchild = 32,
+	GetTrayNextChild = 33,
+	PaintFg = 34,
+	Done = 35,
 }
 
 interface ShellRealignState {
@@ -254,6 +282,7 @@ interface DynamicModeCache {
 	nt4SlotParity: number;
 	nt4DmSlot: [number, number];
 	lastNt4Dim: [number, number] | null;
+	scannedOnce: boolean;
 }
 
 interface Paging32 {
@@ -506,14 +535,16 @@ function isShellExportName(fname: string, isWin9x: boolean): boolean {
 			fname === 'FindWindowA' ||
 			fname === 'SendMessageTimeoutA' ||
 			fname === 'SendNotifyMessageA' ||
-			fname === 'PostMessageA'
+			fname === 'PostMessageA' ||
+			fname === 'SystemParametersInfoA'
 		);
 	}
 	return (
 		fname === 'FindWindowW' ||
 		fname === 'SendMessageTimeoutW' ||
 		fname === 'SendNotifyMessageW' ||
-		fname === 'PostMessageW'
+		fname === 'PostMessageW' ||
+		fname === 'SystemParametersInfoW'
 	);
 }
 
@@ -564,6 +595,12 @@ function recordShellExport(shell: User32ShellApi, fname: string, fnVa: number, i
 		case 'IsWindowVisible':
 			shell.isWindowVisibleVa = fnVa;
 			break;
+		case 'SystemParametersInfoW':
+			if (!isWin9x) shell.systemParamsInfoVa = fnVa;
+			break;
+		case 'SystemParametersInfoA':
+			if (isWin9x) shell.systemParamsInfoVa = fnVa;
+			break;
 	}
 }
 
@@ -572,7 +609,12 @@ function writeClassName(ram: Uint8Array, pg: Paging32, va: number, s: string, is
 }
 
 function hasAnyShellApi(shell: User32ShellApi): boolean {
-	return shell.findWindowVa !== 0 || shell.redrawWindowVa !== 0 || shell.getForegroundVa !== 0;
+	return (
+		shell.findWindowVa !== 0 ||
+		shell.redrawWindowVa !== 0 ||
+		shell.getForegroundVa !== 0 ||
+		shell.systemParamsInfoVa !== 0
+	);
 }
 
 function writeUtf16Z(ram: Uint8Array, pg: Paging32, va: number, s: string): boolean {
@@ -811,6 +853,7 @@ function inspectUser32Pe(ram: Uint8Array, pg: Paging32, base: number, isWin9x: b
 		getForegroundVa: 0,
 		isZoomedVa: 0,
 		isWindowVisibleVa: 0,
+		systemParamsInfoVa: 0,
 	};
 	const origBuf = new Uint8Array(3);
 
@@ -965,6 +1008,35 @@ function derivePaging32(ram: Uint8Array, va: number, targetPa: number, pse: bool
 	return null;
 }
 
+function probeKnownUser32(cpu: Cpu16, ram: Uint8Array): User32Target | null {
+	const curPg = cpuPaging(cpu);
+	for (const base of KNOWN_USER32_NT_BASES) {
+		const t = inspectUser32Pe(ram, curPg, base, false);
+		if (t) return t;
+	}
+	for (const base of KNOWN_USER32_9X_BASES) {
+		const t = inspectUser32Pe(ram, curPg, base, true);
+		if (t) return t;
+	}
+	for (const pg of KNOWN_NT_PAGING) {
+		for (const base of KNOWN_USER32_NT_BASES) {
+			if (translateRo32(ram, pg, base) >= 0) {
+				const t = inspectUser32Pe(ram, pg, base, false);
+				if (t) return t;
+			}
+		}
+	}
+	for (const pg of KNOWN_9X_PAGING) {
+		for (const base of KNOWN_USER32_9X_BASES) {
+			if (translateRo32(ram, pg, base) >= 0 || translateRo32(ram, pg, (base + 0x1000) >>> 0) >= 0) {
+				const t = inspectUser32Pe(ram, pg, base, true);
+				if (t) return t;
+			}
+		}
+	}
+	return null;
+}
+
 function discoverUser32Cpl3(cpu: Cpu16, ram: Uint8Array): User32Target | null {
 	const pg = cpuPaging(cpu);
 	const teb = cpu.segCache[4].base >>> 0;
@@ -1085,6 +1157,27 @@ function isVbempNt4ModeInfo(ram: Uint8Array, pa: number, lfbBase: number): boole
 	return w >= 320 && w <= 4096 && h >= 200 && h <= 4096 && pitch === w * 4;
 }
 
+function makeU32View(ram: Uint8Array): Uint32Array | null {
+	return (ram.byteOffset & 3) === 0 && (ram.byteLength & 3) === 0
+		? new Uint32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2)
+		: null;
+}
+
+function isZeroPage(ram: Uint8Array, u32: Uint32Array | null, pageStart: number, pageEnd: number): boolean {
+	if (u32 !== null && ((pageStart | pageEnd) & 3) === 0) {
+		const start = pageStart >>> 2;
+		const end = pageEnd >>> 2;
+		for (let i = start; i < end; i++) {
+			if (u32[i] !== 0) return false;
+		}
+		return true;
+	}
+	for (let i = pageStart; i < pageEnd; i++) {
+		if (ram[i] !== 0) return false;
+	}
+	return true;
+}
+
 function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCache {
 	const cache: DynamicModeCache = {
 		vgapnpModes: [],
@@ -1094,6 +1187,7 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 		nt4SlotParity: 0,
 		nt4DmSlot: [-1, -1],
 		lastNt4Dim: null,
+		scannedOnce: true,
 	};
 	const scanEnd = Math.min(ram.length, DYNAMIC_MODE_SCAN_CAP);
 	if (scanEnd <= 0x10_0004) return cache;
@@ -1101,42 +1195,48 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 	const sig16 = (((VBE_LFB_DYNAMIC_16BPP << 16) | 0x4F02) >>> 0);
 	const sig32 = (((VBE_LFB_DYNAMIC_32BPP << 16) | 0x4F02) >>> 0);
 	const FRAMEBUF_PREFIX = 0x0072_0066;
+	const u32 = makeU32View(ram);
 
-	for (let pa = 0x10_0000; pa + 4 <= scanEnd; pa += 4) {
-		const word = rd32(ram, pa);
-		if (word === sig16 || word === sig32) {
-			const mode = (word >>> 16) & 0xFFFF;
-			const basePa = pa - 0x24;
-			if (basePa >= 0x10_0000 && isVgapnpDynamicEntry(ram, basePa, mode, lfbBase)) {
-				cache.vgapnpModes.push([basePa, mode]);
-			}
-		} else if (word === FRAMEBUF_PREFIX) {
-			if (
-				isFramebufDevmode(ram, pa, 32) &&
-				rd32(ram, pa + 172) === 2560 &&
-				rd32(ram, pa + 176) === 1440
-			) {
-				for (let step = 1; step <= 2; step++) {
-					const cand = pa + step * DEVMODEW_SIZE;
-					if (isFramebufDevmode(ram, cand, 0)) {
-						cache.win32kDevmodes.push([cand, rd32(ram, cand + 168)]);
+	for (let pageStart = 0x10_0000; pageStart + 4 <= scanEnd; pageStart += 0x1000) {
+		const pageEnd = Math.min(pageStart + 0x1000, scanEnd);
+		if (isZeroPage(ram, u32, pageStart, pageEnd)) continue;
+		for (let pa = pageStart; pa + 4 <= pageEnd; pa += 4) {
+			const word = rd32(ram, pa);
+			if (word === 0) continue;
+			if (word === sig16 || word === sig32) {
+				const mode = (word >>> 16) & 0xFFFF;
+				const basePa = pa - 0x24;
+				if (basePa >= 0x10_0000 && isVgapnpDynamicEntry(ram, basePa, mode, lfbBase)) {
+					cache.vgapnpModes.push([basePa, mode]);
+				}
+			} else if (word === FRAMEBUF_PREFIX) {
+				if (
+					isFramebufDevmode(ram, pa, 32) &&
+					rd32(ram, pa + 172) === 2560 &&
+					rd32(ram, pa + 176) === 1440
+				) {
+					for (let step = 1; step <= 2; step++) {
+						const cand = pa + step * DEVMODEW_SIZE;
+						if (isFramebufDevmode(ram, cand, 0)) {
+							cache.win32kDevmodes.push([cand, rd32(ram, cand + 168)]);
+						}
 					}
 				}
-			}
-		} else if (word === 0x74 || word === 0x50) {
-			if (isVmiEntry(ram, pa, word, 0)) {
-				const modeIdx = rd32(ram, pa + 0x04);
-				const w = rd32(ram, pa + 0x08);
-				const h = rd32(ram, pa + 0x0C);
-				const bpp = rd32(ram, pa + 0x18);
-				const lowMode = modeIdx & 0x0FFF;
-				if (lowMode === VBE_DYNAMIC_MODE_16BPP || lowMode === VBE_DYNAMIC_MODE_32BPP) {
-					cache.vmiEntries.push([pa, word, bpp]);
-				} else if (w === 2560 && h === 1440 && bpp === 32) {
-					for (let step = 1; step <= 2; step++) {
-						const cand = pa + step * word;
-						if (isVmiEntry(ram, cand, word, 0)) {
-							cache.vmiEntries.push([cand, word, rd32(ram, cand + 0x18)]);
+			} else if (word === 0x74 || word === 0x50) {
+				if (isVmiEntry(ram, pa, word, 0)) {
+					const modeIdx = rd32(ram, pa + 0x04);
+					const w = rd32(ram, pa + 0x08);
+					const h = rd32(ram, pa + 0x0C);
+					const bpp = rd32(ram, pa + 0x18);
+					const lowMode = modeIdx & 0x0FFF;
+					if (lowMode === VBE_DYNAMIC_MODE_16BPP || lowMode === VBE_DYNAMIC_MODE_32BPP) {
+						cache.vmiEntries.push([pa, word, bpp]);
+					} else if (w === 2560 && h === 1440 && bpp === 32) {
+						for (let step = 1; step <= 2; step++) {
+							const cand = pa + step * word;
+							if (isVmiEntry(ram, cand, word, 0)) {
+								cache.vmiEntries.push([cand, word, rd32(ram, cand + 0x18)]);
+							}
 						}
 					}
 				}
@@ -1146,18 +1246,22 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 
 	if (cache.vgapnpModes.length === 0 && cache.win32kDevmodes.length === 0 && cache.vmiEntries.length === 0) {
 		let modeNumPa = -1;
-		for (let p = 0x10_0000; p + 24 <= scanEnd; p += 2) {
-			if (ram[p] === 0x01 && ram[p + 1] === 0x41 && ram[p + 2] === 0x03 && ram[p + 3] === 0x41) {
-				let ok = true;
-				for (let k = 4; k < 24; k++) {
-					if (ram[p + k] !== NT4_MODE_NUMS[k]) {
-						ok = false;
+		for (let pPage = 0x10_0000; pPage + 24 <= scanEnd && modeNumPa < 0; pPage += 0x1000) {
+			const pEnd = Math.min(pPage + 0x1000, scanEnd);
+			if (isZeroPage(ram, u32, pPage, pEnd)) continue;
+			for (let p = pPage; p < pEnd && p + 24 <= scanEnd; p += 2) {
+				if (ram[p] === 0x01 && ram[p + 1] === 0x41 && ram[p + 2] === 0x03 && ram[p + 3] === 0x41) {
+					let ok = true;
+					for (let k = 4; k < 24; k++) {
+						if (ram[p + k] !== NT4_MODE_NUMS[k]) {
+							ok = false;
+							break;
+						}
+					}
+					if (ok) {
+						modeNumPa = p + 18;
 						break;
 					}
-				}
-				if (ok) {
-					modeNumPa = p + 18;
-					break;
 				}
 			}
 		}
@@ -1166,24 +1270,30 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 			const b1 = (lfbBase >>> 8) & 0xFF;
 			const b2 = (lfbBase >>> 16) & 0xFF;
 			const b3 = (lfbBase >>> 24) & 0xFF;
-			for (let q = 0x10_0000; q + 0x2C + 0x1FE <= scanEnd; q++) {
-				if (ram[q + 0x28] === b0 && ram[q + 0x29] === b1 && ram[q + 0x2A] === b2 && ram[q + 0x2B] === b3) {
-					if (
-						isVbempNt4ModeInfo(ram, q, lfbBase) &&
-						isVbempNt4ModeInfo(ram, q + 0xFF, lfbBase) &&
-						isVbempNt4ModeInfo(ram, q + 0x1FE, lfbBase) &&
-						rd16(ram, q + 0x12) === 640 &&
-						rd16(ram, q + 0x14) === 480 &&
-						rd16(ram, q + 0xFF + 0x12) === 800 &&
-						rd16(ram, q + 0xFF + 0x14) === 600 &&
-						rd16(ram, q + 0x1FE + 0x12) === 1024 &&
-						rd16(ram, q + 0x1FE + 0x14) === 768
-					) {
-						cache.vbempNt4Pair = [
-							[q, modeNumPa],
-							[q + 0xFF, modeNumPa + 2],
-						];
-						break;
+			let foundPair = false;
+			for (let qPage = 0x10_0000; qPage + 0x2C + 0x1FE <= scanEnd && !foundPair; qPage += 0x1000) {
+				const qEnd = Math.min(qPage + 0x1000, scanEnd);
+				if (isZeroPage(ram, u32, qPage, qEnd)) continue;
+				for (let q = qPage; q < qEnd && q + 0x2C + 0x1FE <= scanEnd; q++) {
+					if (ram[q + 0x28] === b0 && ram[q + 0x29] === b1 && ram[q + 0x2A] === b2 && ram[q + 0x2B] === b3) {
+						if (
+							isVbempNt4ModeInfo(ram, q, lfbBase) &&
+							isVbempNt4ModeInfo(ram, q + 0xFF, lfbBase) &&
+							isVbempNt4ModeInfo(ram, q + 0x1FE, lfbBase) &&
+							rd16(ram, q + 0x12) === 640 &&
+							rd16(ram, q + 0x14) === 480 &&
+							rd16(ram, q + 0xFF + 0x12) === 800 &&
+							rd16(ram, q + 0xFF + 0x14) === 600 &&
+							rd16(ram, q + 0x1FE + 0x12) === 1024 &&
+							rd16(ram, q + 0x1FE + 0x14) === 768
+						) {
+							cache.vbempNt4Pair = [
+								[q, modeNumPa],
+								[q + 0xFF, modeNumPa + 2],
+							];
+							foundPair = true;
+							break;
+						}
 					}
 				}
 			}
@@ -1196,10 +1306,15 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 function findNt4CachedFramebufDevmode(ram: Uint8Array, w: number, h: number): number {
 	const scanEnd = Math.min(ram.length, DYNAMIC_MODE_SCAN_CAP);
 	const FRAMEBUF_PREFIX = 0x0072_0066;
-	for (let pa = 0x10_0000; pa + DEVMODEW_SIZE <= scanEnd; pa += 4) {
-		if (rd32(ram, pa) === FRAMEBUF_PREFIX) {
-			if (isFramebufDevmode(ram, pa, 32) && rd32(ram, pa + 172) === w && rd32(ram, pa + 176) === h) {
-				return pa;
+	const u32 = makeU32View(ram);
+	for (let pageStart = 0x10_0000; pageStart + DEVMODEW_SIZE <= scanEnd; pageStart += 0x1000) {
+		const pageEnd = Math.min(pageStart + 0x1000, scanEnd);
+		if (isZeroPage(ram, u32, pageStart, pageEnd)) continue;
+		for (let pa = pageStart; pa < pageEnd && pa + DEVMODEW_SIZE <= scanEnd; pa += 4) {
+			if (rd32(ram, pa) === FRAMEBUF_PREFIX) {
+				if (isFramebufDevmode(ram, pa, 32) && rd32(ram, pa + 172) === w && rd32(ram, pa + 176) === h) {
+					return pa;
+				}
 			}
 		}
 	}
@@ -1306,10 +1421,12 @@ export class GuestDisplayResizer {
 		nt4SlotParity: 0,
 		nt4DmSlot: [-1, -1],
 		lastNt4Dim: null,
+		scannedOnce: false,
 	};
 	private inFlight: SavedCall | null = null;
 	private inFlightInstrs = 0;
 	private sincePoll = 0;
+	private physScanAttempted = false;
 
 	isActive(): boolean {
 		return this.pending !== null || this.inFlight !== null;
@@ -1330,10 +1447,12 @@ export class GuestDisplayResizer {
 			nt4SlotParity: 0,
 			nt4DmSlot: [-1, -1],
 			lastNt4Dim: null,
+			scannedOnce: false,
 		};
 		this.inFlight = null;
 		this.inFlightInstrs = 0;
 		this.sincePoll = 0;
+		this.physScanAttempted = false;
 	}
 
 	request(machine: VibeDosMachine, width: number, height: number, bpp: number): void {
@@ -1360,6 +1479,10 @@ export class GuestDisplayResizer {
 			this.disarmAllHooks(machine);
 		}
 
+		if (this.target === null) {
+			const probed = probeKnownUser32(machine.cpu, machine.memory.ram);
+			if (probed) this.target = probed;
+		}
 		this.patchGuestDynamicModes(machine, width, height);
 		this.pending = {
 			requestedWidth: width,
@@ -1377,6 +1500,7 @@ export class GuestDisplayResizer {
 	}
 
 	private patchGuestDynamicModes(machine: VibeDosMachine, width: number, height: number): number {
+		if (this.target?.isWin9x) return 0;
 		const ram = machine.memory.ram;
 		const lfbBase = machine.svga.lfbBase >>> 0;
 		const vramCap = machine.svga.vram.length;
@@ -1404,6 +1528,7 @@ export class GuestDisplayResizer {
 					nt4SlotParity: 0,
 					nt4DmSlot: [-1, -1],
 					lastNt4Dim: null,
+					scannedOnce: false,
 				};
 			}
 		}
@@ -1412,7 +1537,8 @@ export class GuestDisplayResizer {
 			this.modeCache.vgapnpModes.length === 0 &&
 			this.modeCache.win32kDevmodes.length === 0 &&
 			this.modeCache.vmiEntries.length === 0 &&
-			this.modeCache.vbempNt4Pair === null
+			this.modeCache.vbempNt4Pair === null &&
+			!this.modeCache.scannedOnce
 		) {
 			this.modeCache = scanGuestDynamicModes(ram, lfbBase);
 		}
@@ -1484,7 +1610,11 @@ export class GuestDisplayResizer {
 			if (cpu.cpl === 3) {
 				found = discoverUser32Cpl3(cpu, machine.memory.ram);
 			}
-			if (!found && (req.polls === 1 || req.polls % 40 === 0)) {
+			if (!found) {
+				found = probeKnownUser32(cpu, machine.memory.ram);
+			}
+			if (!found && !this.physScanAttempted && (req.polls === 1 || req.polls % 40 === 0)) {
+				this.physScanAttempted = true;
 				found = discoverUser32Phys(cpu, machine.memory.ram);
 			}
 			if (found) {
@@ -1496,10 +1626,10 @@ export class GuestDisplayResizer {
 			this.armHooksIfMapped(machine);
 		}
 
-		// Gently wake a halted desktop with a harmless Left Shift tap+release.
+		// Gently wake a halted desktop with a harmless Left Ctrl break (0x9D).
+		// Never inject Shift (can trigger StickyKeys) or stray input into an active guest.
 		if (cpu.halted && req.polls % 15 === 1 && machine.memory.isKeyboardControllerIdle()) {
-			machine.memory.pushHardwareScancode(0x2A);
-			machine.memory.pushHardwareScancode(0xAA);
+			machine.memory.pushHardwareScancode(0x9D);
 		}
 	}
 
@@ -1718,10 +1848,17 @@ export class GuestDisplayResizer {
 					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
 				case ShellStep.ResolveSendNotifyMsg:
 					if (shell.sendNotifyMsgVa !== 0 || shell.sendMsgTimeoutVa !== 0 || gpaVa === 0 || user32Base === 0) {
-						st.step = ShellStep.FindTray;
+						st.step = ShellStep.ResolveSystemParamsInfo;
 						continue;
 					}
 					if (!writeAsciiZ(ram, pg, strVa, saved.isWin9x ? 'SendNotifyMessageA' : 'SendNotifyMessageW')) return false;
+					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
+				case ShellStep.ResolveSystemParamsInfo:
+					if (shell.systemParamsInfoVa !== 0 || gpaVa === 0 || user32Base === 0) {
+						st.step = ShellStep.FindTray;
+						continue;
+					}
+					if (!writeAsciiZ(ram, pg, strVa, saved.isWin9x ? 'SystemParametersInfoA' : 'SystemParametersInfoW')) return false;
 					return this.dispatchWin32Call(cpu, machine, saved, gpaVa, [user32Base, strVa]);
 				case ShellStep.FindProgman:
 					if (shell.findWindowVa === 0) {
@@ -1808,7 +1945,7 @@ export class GuestDisplayResizer {
 					]);
 				case ShellStep.FindTray:
 					if (shell.findWindowVa === 0) {
-						st.step = ShellStep.GetForeground;
+						st.step = ShellStep.SetWorkArea;
 						continue;
 					}
 					if (!writeClassName(ram, pg, strVa, 'Shell_TrayWnd', saved.isWin9x)) return false;
@@ -1816,10 +1953,35 @@ export class GuestDisplayResizer {
 				case ShellStep.RectTray:
 					if (shell.getWindowRectVa === 0) {
 						st.tbH = 30;
-						st.step = ShellStep.NotifyTray;
+						st.step = ShellStep.SetWorkArea;
 						continue;
 					}
 					return this.dispatchWin32Call(cpu, machine, saved, shell.getWindowRectVa, [st.hwndTray, rectVa]);
+				case ShellStep.SetWorkArea: {
+					if (shell.systemParamsInfoVa === 0) {
+						st.step = st.hwndTray !== 0 ? ShellStep.NotifyTray : ShellStep.FindProgman;
+						continue;
+					}
+					const workH =
+						st.hwndTray !== 0
+							? Math.max(0, st.actualH - Math.max(24, Math.min(64, st.tbH)))
+							: st.actualH;
+					const rect = new Uint8Array(16);
+					wr32(rect, 0, 0);
+					wr32(rect, 4, 0);
+					wr32(rect, 8, st.actualW);
+					wr32(rect, 12, workH);
+					if (!writeGuestVirt(ram, pg, rectVa, rect)) {
+						st.step = st.hwndTray !== 0 ? ShellStep.NotifyTray : ShellStep.FindProgman;
+						continue;
+					}
+					return this.dispatchWin32Call(cpu, machine, saved, shell.systemParamsInfoVa, [
+						SPI_SETWORKAREA,
+						0,
+						rectVa,
+						0,
+					]);
+				}
 				case ShellStep.NotifyTray:
 					if (shell.sendMsgTimeoutVa !== 0) {
 						return this.dispatchWin32Call(cpu, machine, saved, shell.sendMsgTimeoutVa, [
@@ -2070,7 +2232,8 @@ export class GuestDisplayResizer {
 						this.target.getProcAddrVa === 0 &&
 						(this.target.shell.setWindowPosVa === 0 ||
 							this.target.shell.redrawWindowVa === 0 ||
-							this.target.shell.sendMsgTimeoutVa === 0)
+							this.target.shell.sendMsgTimeoutVa === 0 ||
+							this.target.shell.systemParamsInfoVa === 0)
 					) {
 						this.target.getProcAddrVa = discoverGetProcAddress(cpu, machine.memory.ram, pg, this.target.isWin9x);
 					}
@@ -2175,6 +2338,13 @@ export class GuestDisplayResizer {
 					this.target.shell.sendNotifyMsgVa = retVal;
 					resolvedAny = true;
 				}
+				st.step = ShellStep.ResolveSystemParamsInfo;
+				break;
+			case ShellStep.ResolveSystemParamsInfo:
+				if (retVal !== 0 && this.target) {
+					this.target.shell.systemParamsInfoVa = retVal;
+					resolvedAny = true;
+				}
 				st.step = ShellStep.FindTray;
 				break;
 			case ShellStep.FindProgman:
@@ -2205,7 +2375,7 @@ export class GuestDisplayResizer {
 				break;
 			case ShellStep.FindTray:
 				st.hwndTray = retVal;
-				st.step = retVal !== 0 ? ShellStep.RectTray : ShellStep.FindProgman;
+				st.step = retVal !== 0 ? ShellStep.RectTray : ShellStep.SetWorkArea;
 				break;
 			case ShellStep.RectTray: {
 				const rectBuf = new Uint8Array(16);
@@ -2218,9 +2388,12 @@ export class GuestDisplayResizer {
 				} else {
 					st.tbH = 30;
 				}
-				st.step = ShellStep.NotifyTray;
+				st.step = ShellStep.SetWorkArea;
 				break;
 			}
+			case ShellStep.SetWorkArea:
+				st.step = st.hwndTray !== 0 ? ShellStep.NotifyTray : ShellStep.FindProgman;
+				break;
 			case ShellStep.NotifyTray:
 				st.step = ShellStep.PosTray;
 				break;

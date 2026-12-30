@@ -1,4 +1,4 @@
-// 16-bit Windows (Win16) Protected-Mode Memory Manager and KERNEL/USER/GDI HLE bridge.
+// 16-bit Windows (Win16) Protected-Mode Memory Manager and KERNEL/USER/GDI HRT bridge.
 // Runs real Windows 1.0/2.0/3.0/3.1 NE executables on Cpu16 + DosMemory and bridges
 // GDI drawing and window trees directly into vibeOS's GdiSubsystem and Win32HtmlRenderer.
 
@@ -379,7 +379,7 @@ export class Win16MemoryManager {
 
 		// LDT[0]: null
 		this.writeDescriptor(LDT_BASE, 0, 0, 0, 0, 0);
-		// LDT[1] (WIN16_THUNK_SEL = 0x000C): 16-bit code segment for HLE thunks & sentinels
+		// LDT[1] (WIN16_THUNK_SEL = 0x000C): 16-bit code segment for HRT thunks & sentinels
 		this.writeDescriptor(LDT_BASE, 1, THUNK_PHYS_BASE, 0xffff, 0x9a, 0x00);
 		this.selectors.set(WIN16_THUNK_SEL, {
 			selector: WIN16_THUNK_SEL,
@@ -1192,7 +1192,7 @@ export function win16DecompressSzdd(input: Uint8Array): Uint8Array | null {
 }
 
 // ---------------------------------------------------------------------------
-// Win16Hle: Complete Win16 HLE subsystem bridging into GdiSubsystem
+// Win16Hle: Complete Win16 HRT subsystem bridging into GdiSubsystem
 // ---------------------------------------------------------------------------
 
 export class Win16Hle {

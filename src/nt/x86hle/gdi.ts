@@ -1,4 +1,4 @@
-// Complete 32-bit RGBA Software GDI Engine for the x86-32 Win32 HLE subsystem.
+// Complete 32-bit RGBA Software GDI Engine for the x86-32 Win32 HRT subsystem.
 // Implements GDI objects (bitmaps, brushes, pens, fonts, palettes, regions),
 // device contexts with SaveDC/RestoreDC state stacks, all 256 Win32 ternary ROPs,
 // 2D primitives, Win95/Win2k 3D bevels (DrawEdge/DrawFrameControl), DIB decoding,
@@ -989,7 +989,7 @@ export class GdiEngine {
 		return h;
 	}
 
-	// resolves once the era font tables this engine needs are decoded; the HLE
+	// resolves once the era font tables this engine needs are decoded; the HRT
 	// awaits it before guest code runs so the first GetTextExtentPoint32 already
 	// measures with the Windows font
 	fontsReady(): Promise<void> {

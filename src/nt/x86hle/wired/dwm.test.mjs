@@ -34,7 +34,7 @@ test('win11 dwm.wasm, dwmcore.wasm, and dwmapi.wasm expose exact 64-bit vibe-exe
 	}
 });
 
-test('win11/dwm.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/dwm.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/dwm.wasm'));
 	const info = await runtime.loadModule('win11/dwm.wasm', bytes);
@@ -113,7 +113,7 @@ test('win11/dwm.wasm runs through DecompiledWasmRuntime with real dispatch64, HL
 	);
 });
 
-test('win11/dwmcore.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/dwmcore.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/dwmcore.wasm'));
 	const info = await runtime.loadModule('win11/dwmcore.wasm', bytes);
@@ -184,7 +184,7 @@ test('win11/dwmcore.wasm runs through DecompiledWasmRuntime with real dispatch64
 	);
 });
 
-test('win11/dwmapi.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/dwmapi.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/dwmapi.wasm'));
 	const info = await runtime.loadModule('win11/dwmapi.wasm', bytes);
@@ -235,7 +235,7 @@ test('win11/dwmapi.wasm runs through DecompiledWasmRuntime with real dispatch64,
 		[{ vaHex: '0x00000001800043D9', halted: 3 }]
 	);
 
-	// 4. Real lifted function 0x180010C70 invokes HLE calls (128, 99), hits fallback 0x180010A19 (halted=3), then traps OOB.
+	// 4. Real lifted function 0x180010C70 invokes HRT calls (128, 99), hits fallback 0x180010A19 (halted=3), then traps OOB.
 	runtime.clearLogs();
 	assert.throws(
 		() => runtime.execModule('win11/dwmapi.wasm', { entryVa: 0x180010c70n }),

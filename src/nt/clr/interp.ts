@@ -1,5 +1,5 @@
 // CIL execution engine. Each managed thread keeps an explicit frame stack so the main
-// thread can stop between instructions, hand control back to the Win32 HLE frame loop
+// thread can stop between instructions, hand control back to the Win32 HRT frame loop
 // (window messages, console input, time slices) and resume later. Native methods may
 // return a Promise (awaited) or PENDING (re-issued after yielding). Exception handling
 // follows the two-pass model: catch and filter clauses are searched first, then finally

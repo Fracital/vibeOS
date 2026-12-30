@@ -6,7 +6,7 @@ symbols           51,283 (29,298 exported)
                   method 16,668, function 13,026, const 10,567, interface 4,165, module 1,867, type 1,337, class 1,321, constructor 1,127, let 502, getter 419, setter 136, enum 133, namespace 15
 call edges        64,932 (3,500 guessed from a unique method name), 161,843 call sites left unresolved (builtins, locals, untyped receivers)
 import edges      7,638, 90 dynamic import sites
-HLE dispatch      9,843 API names in 174 modules (2,780 stubs), 147 dispatch functions, 63 attributed by name only
+HRT dispatch      9,843 API names in 174 modules (2,780 stubs), 147 dispatch functions, 63 attributed by name only
 
 areas (files, lines, bytes)
   src/nt                149    254955    11176023
@@ -94,7 +94,7 @@ largest functions and methods (lines)
     2495  openVibeBoxManager  (src/dom/vibebox/manager.ts:511)
     2356  Win32HleSubsystem.dispatchGdi32  (src/nt/x86hle/win32Hle.ts:20054)
 
-HLE modules by API count (implemented / stub)
+HRT modules by API count (implemented / stub)
   kernel32.dll               765 / 145
   kernelbase.dll             747 / 130
   user32.dll                 469 / 103

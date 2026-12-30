@@ -32,6 +32,17 @@ impl Pic {
 		self.irr &= !(1 << irq);
 	}
 
+	pub fn has_pending(&self) -> bool {
+		let pending = self.irr & !self.imr;
+		if pending == 0 {
+			return false;
+		}
+		if self.isr == 0 {
+			return true;
+		}
+		(pending & pending.wrapping_neg()) < (self.isr & self.isr.wrapping_neg())
+	}
+
 	/// Acknowledges the highest-priority pending IRQ: moves it from IRR to ISR.
 	pub fn ack(&mut self) -> Option<u8> {
 		let pending = self.irr & !self.imr;
@@ -126,13 +137,15 @@ pub struct PitChannel {
 	pub mode: u8,
 	pub access: u8,
 	pub latched: Option<u16>,
+	pub latched_status: Option<u8>,
 	pub read_high: bool,
 	pub write_high: bool,
+	pub fired: bool,
 }
 
 impl Default for PitChannel {
 	fn default() -> Self {
-		PitChannel { reload: 0x10000, count: 0xFFFF, mode: 3, access: 3, latched: None, read_high: false, write_high: false }
+		PitChannel { reload: 0x10000, count: 0xFFFF, mode: 3, access: 3, latched: None, latched_status: None, read_high: false, write_high: false, fired: false }
 	}
 }
 
@@ -144,6 +157,18 @@ pub struct Pit {
 impl Pit {
 	fn advance(&mut self, i: usize, cycles: i64) -> bool {
 		let c = &mut self.ch[i];
+		if c.mode == 0 {
+			c.count -= cycles;
+			if c.count <= 0 {
+				let wrap = c.count.rem_euclid(0x10000);
+				c.count = if wrap == 0 { 0x10000 } else { wrap };
+				if !c.fired {
+					c.fired = true;
+					return true;
+				}
+			}
+			return false;
+		}
 		let reload = if c.reload > 0 { c.reload as i64 } else { 0x10000 };
 		c.count -= cycles;
 		if c.count <= 0 {
@@ -166,15 +191,27 @@ impl Pit {
 	/// PIT clocks until channel 0 fires next.
 	pub fn ticks_to_fire(&self) -> i64 {
 		let c = &self.ch[0];
+		if c.mode == 0 && c.fired {
+			return 0x10000;
+		}
 		if c.count > 0 { c.count } else if c.reload > 0 { c.reload as i64 } else { 0x10000 }
 	}
 
 	pub fn write_control(&mut self, v: u8) {
 		let i = (v >> 6) as usize & 3;
 		if i == 3 {
-			if v & 0x20 == 0 {
-				for j in 0..3 {
-					if v & (2 << j) != 0 {
+			// Intel 8254 Read-Back Command: bit 5 = 0 latches count, bit 4 = 0 latches status.
+			// Windows CE 7.0/8.0 OAL sends 0xC2 (both) and reads status first, then count lo/hi.
+			for j in 0..3 {
+				if v & (2 << j) != 0 {
+					if v & 0x10 == 0 && self.ch[j].latched_status.is_none() {
+						let c = &self.ch[j];
+						let out_bit = if c.mode == 0 && !c.fired { 0 } else { 0x80 };
+						let null_count = if c.write_high { 0x40 } else { 0 };
+						let status = out_bit | null_count | ((c.access & 3) << 4) | ((c.mode & 7) << 1);
+						self.ch[j].latched_status = Some(status);
+					}
+					if v & 0x20 == 0 && self.ch[j].latched.is_none() {
 						self.advance(j, 17);
 						self.ch[j].latched = Some(self.ch[j].count as u16);
 						self.ch[j].read_high = false;
@@ -194,14 +231,20 @@ impl Pit {
 		let c = &mut self.ch[i];
 		c.access = access;
 		c.mode = (v >> 1) & 7;
+		c.latched = None;
+		c.latched_status = None;
 		c.read_high = false;
 		c.write_high = false;
+		c.fired = false;
 	}
 
 	pub fn write_channel(&mut self, i: usize, v: u8) {
 		let c = &mut self.ch[i];
 		let v = v as u32;
-		let load = |c: &mut PitChannel| c.count = if c.reload == 0 { 0x10000 } else { c.reload as i64 };
+		let load = |c: &mut PitChannel| {
+			c.count = if c.reload == 0 { 0x10000 } else { c.reload as i64 };
+			c.fired = false;
+		};
 		match c.access {
 			1 => {
 				c.reload = (c.reload & 0xFF00) | v;
@@ -225,6 +268,9 @@ impl Pit {
 	}
 
 	pub fn read_channel(&mut self, i: usize) -> u8 {
+		if let Some(status) = self.ch[i].latched_status.take() {
+			return status;
+		}
 		if self.ch[i].latched.is_none() && !self.ch[i].read_high {
 			self.advance(i, 17);
 		}
@@ -263,6 +309,7 @@ impl Pit {
 				c.latched = s["latched"].as_u64().map(|x| x as u16);
 				c.read_high = flag(s, "readHigh");
 				c.write_high = flag(s, "writeHigh");
+				c.fired = false;
 			}
 		}
 	}
@@ -305,6 +352,7 @@ pub struct Chipset {
 	pub pit: Pit,
 	pub a20: bool,
 	kbd_queue: VecDeque<KbdEntry>,
+	aux_count: usize,
 	kbd_last: u8,
 	kbd_last_aux: bool,
 	kbd_pending: u8,
@@ -390,6 +438,7 @@ impl Chipset {
 			pit: Pit::default(),
 			a20: true,
 			kbd_queue: VecDeque::new(),
+			aux_count: 0,
 			kbd_last: 0,
 			kbd_last_aux: false,
 			kbd_pending: 0,
@@ -445,6 +494,14 @@ impl Chipset {
 		c
 	}
 
+	fn sync_slave_cascade(&mut self) {
+		if self.pic[1].has_pending() {
+			self.pic[0].irr |= 4;
+		} else {
+			self.pic[0].irr &= !4;
+		}
+	}
+
 	pub fn raise_irq(&mut self, irq: u8) {
 		// the machine also pulses this ISA line on the I/O APIC (memory.ts onIrq)
 		if irq < 16 {
@@ -454,7 +511,7 @@ impl Chipset {
 			self.pic[0].raise(irq);
 		} else if irq < 16 {
 			self.pic[1].raise(irq - 8);
-			self.pic[0].raise(2);
+			self.sync_slave_cascade();
 		}
 	}
 
@@ -463,9 +520,7 @@ impl Chipset {
 			self.pic[0].lower(irq);
 		} else if irq < 16 {
 			self.pic[1].lower(irq - 8);
-			if self.pic[1].irr == 0 {
-				self.pic[0].lower(2);
-			}
+			self.sync_slave_cascade();
 		}
 	}
 
@@ -473,8 +528,12 @@ impl Chipset {
 	pub fn has_pending_irq(&self) -> bool {
 		let m = &self.pic[0];
 		let mut pending = m.irr & !m.imr;
-		if m.imr & 4 == 0 && self.pic[1].irr & !self.pic[1].imr != 0 {
-			pending |= 4;
+		if self.pic[1].has_pending() {
+			if m.imr & 4 == 0 {
+				pending |= 4;
+			}
+		} else {
+			pending &= !4;
 		}
 		if pending == 0 {
 			return false;
@@ -487,13 +546,12 @@ impl Chipset {
 
 	/// INTA cycle: the vector of the highest-priority pending IRQ, cascading through IRQ 2.
 	pub fn ack_irq(&mut self) -> Option<u8> {
+		self.sync_slave_cascade();
 		let irq = self.pic[0].ack()?;
 		if irq == 2 {
 			match self.pic[1].ack() {
 				Some(s) => {
-					if self.pic[1].irr & !self.pic[1].imr == 0 {
-						self.pic[0].irr &= !4;
-					}
+					self.sync_slave_cascade();
 					return Some(self.pic[1].vector_base.wrapping_add(s));
 				}
 				None => {
@@ -511,7 +569,7 @@ impl Chipset {
 	}
 
 	fn kbd_irq_deliverable(&self) -> bool {
-		self.kbd_command & 1 != 0 && (self.fully_masked() || self.pic[0].imr & 2 == 0)
+		self.kbd_command & 0x10 == 0 && self.kbd_command & 1 != 0 && (self.fully_masked() || self.pic[0].imr & 2 == 0)
 	}
 
 	fn aux_irq_deliverable(&self) -> bool {
@@ -523,7 +581,7 @@ impl Chipset {
 			if self.kbd_command & 2 != 0 {
 				self.raise_irq(12);
 			}
-		} else if self.kbd_command & 1 != 0 {
+		} else if self.kbd_command & 1 != 0 && self.kbd_command & 0x10 == 0 {
 			self.raise_irq(1);
 		}
 	}
@@ -558,7 +616,7 @@ impl Chipset {
 	}
 
 	fn aux_byte_count(&self) -> usize {
-		self.kbd_queue.iter().filter(|e| e.aux).count()
+		self.aux_count
 	}
 
 	/// Drops one complete `pkt_len`-byte PS/2 mouse packet from `kbd_queue` without disturbing
@@ -585,6 +643,7 @@ impl Chipset {
 				true
 			}
 		});
+		self.aux_count = self.aux_count.saturating_sub(dropped);
 		dropped == pkt_len
 	}
 
@@ -602,28 +661,56 @@ impl Chipset {
 		let e = KbdEntry { byte, aux };
 		if self.kbd_queue.is_empty() {
 			self.kbd_queue.push_back(e);
+			if aux {
+				self.aux_count += 1;
+			}
 			self.raise_8042(aux);
 			return;
 		}
 		let apic_mode = self.fully_masked();
-		if !aux && !self.aux_irq_deliverable() {
-			// keyboard bytes must not starve behind aux bytes nobody reads
-			let idx = self.kbd_queue.iter().position(|q| q.aux).unwrap_or(self.kbd_queue.len());
+		if !aux && self.kbd_command & 0x10 == 0 {
+			let idx = if !self.aux_irq_deliverable() {
+				// keyboard bytes must not starve behind aux bytes nobody reads
+				self.kbd_queue.iter().position(|q| q.aux).unwrap_or(self.kbd_queue.len())
+			} else {
+				// Do not starve keyboard bytes behind queued aux homing packets, while keeping
+				// any partial in-flight 3- or 4-byte PS/2 packet intact at the front.
+				let pkt_len = if self.aux_device_id == 3 { 4 } else { 3 };
+				let skip = self.aux_count % pkt_len;
+				let mut aux_skipped = 0usize;
+				let mut pos = 0usize;
+				while pos < self.kbd_queue.len() {
+					if self.kbd_queue[pos].aux {
+						if aux_skipped >= skip {
+							break;
+						}
+						aux_skipped += 1;
+					}
+					pos += 1;
+				}
+				pos
+			};
 			self.kbd_queue.insert(idx, e);
-			if idx == 0 || apic_mode || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0) {
+			if idx == 0 || (!self.kbd_queue[0].aux && (apic_mode || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0))) {
 				self.raise_8042(false);
+			} else if self.kbd_queue[0].aux && (apic_mode || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0)) {
+				self.raise_8042(true);
 			}
 			return;
 		}
 		if aux && !self.kbd_irq_deliverable() {
 			let idx = self.kbd_queue.iter().position(|q| !q.aux).unwrap_or(self.kbd_queue.len());
 			self.kbd_queue.insert(idx, e);
+			self.aux_count += 1;
 			if idx == 0 || apic_mode || (self.pic[1].irr & 0x10 == 0 && self.pic[1].isr & 0x10 == 0) {
 				self.raise_8042(true);
 			}
 			return;
 		}
 		self.kbd_queue.push_back(e);
+		if aux {
+			self.aux_count += 1;
+		}
 		let head_aux = self.kbd_queue[0].aux;
 		if !aux && !head_aux && (apic_mode || (self.pic[0].irr & 2 == 0 && self.pic[0].isr & 2 == 0)) {
 			self.raise_8042(false);
@@ -724,7 +811,7 @@ impl Chipset {
 
 	/// Bytes waiting in the 8042 output queue, and how many of them came from the mouse.
 	pub fn kbd_queue_len(&self) -> (usize, usize) {
-		(self.kbd_queue.len(), self.kbd_queue.iter().filter(|e| e.aux).count())
+		(self.kbd_queue.len(), self.aux_count)
 	}
 
 	/// The PS/2 mouse protocol: 0 for 3-byte packets, 3 for IntelliMouse 4-byte packets.
@@ -766,6 +853,7 @@ impl Chipset {
 			self.pic[0].isr = 0;
 			self.pic[1].isr = 0;
 		}
+		self.sync_slave_cascade();
 		if self.kbd_pending >= 0xF0 {
 			self.kbd_pending = 0;
 		}
@@ -810,6 +898,7 @@ impl Chipset {
 				self.aux_remote = false;
 				// Flush any unread stale mouse packets so i8042prt reads 0xFA/0xAA/0x00 cleanly.
 				self.kbd_queue.retain(|e| !e.aux);
+				self.aux_count = 0;
 				self.enqueue(0xFA, true);
 				self.enqueue(0xAA, true);
 				self.enqueue(0x00, true);
@@ -888,6 +977,9 @@ impl Chipset {
 			0x40..=0x42 => self.pit.read_channel((port - 0x40) as usize),
 			0x60 => {
 				if let Some(e) = self.kbd_queue.pop_front() {
+					if e.aux {
+						self.aux_count = self.aux_count.saturating_sub(1);
+					}
 					self.kbd_last = e.byte;
 					self.kbd_last_aux = e.aux;
 					if !self.kbd_queue.is_empty() {
@@ -909,7 +1001,9 @@ impl Chipset {
 							}
 						}
 						let a = self.kbd_queue[0].aux;
-						self.raise_8042(a);
+						if (a && self.aux_irq_deliverable()) || (!a && self.kbd_irq_deliverable()) {
+							self.raise_8042(a);
+						}
 					}
 				}
 				self.kbd_last
@@ -943,9 +1037,13 @@ impl Chipset {
 				self.pic[0].write_data(v);
 				self.tick_8042();
 			}
-			0xA0 => self.pic[1].write_command(v),
+			0xA0 => {
+				self.pic[1].write_command(v);
+				self.sync_slave_cascade();
+			}
 			0xA1 => {
 				self.pic[1].write_data(v);
+				self.sync_slave_cascade();
 				self.tick_8042();
 			}
 			0x40..=0x42 => self.pit.write_channel((port - 0x40) as usize, v),
@@ -1254,9 +1352,14 @@ impl Chipset {
 		self.pit.import(&v["pit"]);
 		let k = &v["kbd"];
 		self.kbd_queue.clear();
+		self.aux_count = 0;
 		if let Some(q) = k["queue"].as_array() {
 			for e in q {
-				self.kbd_queue.push_back(KbdEntry { byte: num(e, "byte") as u8, aux: flag(e, "isAux") });
+				let aux = flag(e, "isAux");
+				if aux {
+					self.aux_count += 1;
+				}
+				self.kbd_queue.push_back(KbdEntry { byte: num(e, "byte") as u8, aux });
 			}
 		}
 		self.kbd_last = num(k, "lastByte") as u8;
@@ -1486,5 +1589,191 @@ mod tests {
 		assert_eq!(poll_byte(&mut chip), (0xAA, true));
 		assert_eq!(poll_byte(&mut chip), (0x00, true));
 		assert_eq!(chip.in8(0x64) & 0x01, 0);
+	}
+
+	#[test]
+	fn pic_slave_cascade_delivers_when_master_irr2_was_cleared() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.pic[0].vector_base = 0x40;
+		chip.pic[1].vector_base = 0x48;
+		chip.pic[0].imr = 0xD0; // IRQ 0,1,2,3,5 unmasked
+		chip.pic[1].imr = 0x6E; // IRQ 8, 12 unmasked
+		// Simulate stale state where slave IRR has IRQ 12 (0x10) pending while master IRR2 is 0.
+		chip.pic[0].irr = 0;
+		chip.pic[1].irr = 0x10;
+		assert!(chip.has_pending_irq());
+		assert_eq!(chip.ack_irq(), Some(0x4C)); // vector 0x48 + 4 (IRQ 12)
+	}
+
+	#[test]
+	fn pit_read_back_0xc2_returns_status_then_count_lo_hi() {
+		let mut pit = Pit::default();
+		// Program channel 0: lo/hi (access=3), mode 3, binary (0x36).
+		pit.write_control(0x36);
+		pit.write_channel(0, 0x34);
+		// Only low byte written: null count bit (bit 6) must be set.
+		pit.write_control(0xC2);
+		let status_loading = pit.read_channel(0);
+		assert_eq!(status_loading & 0x40, 0x40);
+		assert_eq!(status_loading, 0xF6);
+		// Reprogram channel 0 and load both bytes (0x1234).
+		pit.write_control(0x36);
+		assert!(pit.ch[0].latched_status.is_none());
+		assert!(pit.ch[0].latched.is_none());
+		pit.write_channel(0, 0x34);
+		pit.write_channel(0, 0x12);
+		// 8254 Read-Back Command 0xC2: latch status and count for channel 0.
+		pit.write_control(0xC2);
+		let status = pit.read_channel(0);
+		assert_eq!(status & 0x40, 0);
+		assert_eq!(status, 0xB6);
+		let lo = pit.read_channel(0);
+		let hi = pit.read_channel(0);
+		assert_eq!((lo, hi), (0x23, 0x12)); // 0x1234 - 17 = 0x1223
+	}
+
+	#[test]
+	fn pic_masked_slave_irq12_does_not_assert_cascade_or_spurious_irq15() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.pic[0].vector_base = 0x40;
+		chip.pic[1].vector_base = 0x48;
+		chip.out8(0x21, 0x00); // master unmasked (including cascade IRQ 2)
+		chip.out8(0xA1, 0xFF); // all slave IRQs masked
+
+		// Masked IRQ 12 must not assert master IRQ 2 or trigger spurious IRQ 15.
+		chip.raise_irq(12);
+		assert_ne!(chip.pic[1].irr & 0x10, 0);
+		assert_eq!(chip.pic[0].irr & 4, 0);
+		assert!(!chip.has_pending_irq());
+		assert_eq!(chip.ack_irq(), None);
+
+		// Unmasking IRQ 12 asserts cascade IRQ 2; re-masking via 0xA1 clears cascade IRQ 2.
+		chip.out8(0xA1, 0xEF);
+		assert_ne!(chip.pic[0].irr & 4, 0);
+		assert!(chip.has_pending_irq());
+		chip.out8(0xA1, 0xFF);
+		assert_eq!(chip.pic[0].irr & 4, 0);
+		assert!(!chip.has_pending_irq());
+		assert_eq!(chip.ack_irq(), None);
+
+		// Lowering the only unmasked slave IRQ clears cascade even when a masked slave IRQ remains.
+		chip.raise_irq(8); // masked
+		chip.out8(0xA1, 0xEF); // unmask IRQ 12 only
+		chip.raise_irq(12);
+		assert_ne!(chip.pic[0].irr & 4, 0);
+		chip.lower_irq(12);
+		assert_ne!(chip.pic[1].irr & 0x01, 0);
+		assert_eq!(chip.pic[0].irr & 4, 0);
+		assert_eq!(chip.ack_irq(), None);
+
+		// In-service slave IRQ 12 blocks a re-raised IRQ 12: master cascade must stay low
+		// until slave EOI (otherwise master EOI before slave EOI triggers spurious IRQ 15).
+		chip.lower_irq(8);
+		chip.out8(0xA1, 0xEF);
+		chip.raise_irq(12);
+		assert_eq!(chip.ack_irq(), Some(0x4C)); // IRQ 12 now in service on slave + IRQ 2 on master
+		chip.raise_irq(12); // re-raised while IRQ 12 is still in service
+		assert_eq!(chip.pic[0].irr & 4, 0);
+		chip.out8(0x20, 0x20); // master EOI before slave EOI
+		assert!(!chip.has_pending_irq());
+		assert_eq!(chip.ack_irq(), None); // must NOT return spurious IRQ 15 (0x4F)
+		chip.out8(0xA0, 0x20); // slave EOI releases cascade for the pending IRQ 12
+		assert_ne!(chip.pic[0].irr & 4, 0);
+		assert_eq!(chip.ack_irq(), Some(0x4C));
+	}
+
+	#[test]
+	fn i8042_disabled_kbd_port_suppresses_irq1_until_reenabled() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.out8(0x21, 0x00);
+		chip.out8(0xA1, 0x00);
+		chip.kbd_command = 0x47; // IRQ1 + IRQ12 enabled
+		chip.set_aux_state(true, true, Some(true));
+		chip.out8(0x64, 0xAD); // disable keyboard interface (bit 4 = 0x10)
+		assert_ne!(chip.kbd_command & 0x10, 0);
+
+		chip.irq_out.raise = 0;
+		chip.push_scancode(0x1E);
+		assert_eq!(chip.pic[0].irr & 2, 0);
+		assert_eq!(chip.irq_out.raise & 2, 0);
+		chip.tick_8042();
+		assert_eq!(chip.pic[0].irr & 2, 0);
+
+		// Aux bytes must jump ahead of disabled keyboard bytes and still fire IRQ 12.
+		chip.push_mouse(1, 0, 0);
+		assert_ne!(chip.pic[1].irr & 0x10, 0);
+		for _ in 0..3 {
+			let (_, aux) = poll_byte(&mut chip);
+			assert!(aux);
+		}
+		// Remaining disabled keyboard byte must still not raise IRQ 1.
+		chip.pic[0].irr = 0;
+		chip.irq_out.raise = 0;
+		chip.tick_8042();
+		assert_eq!(chip.pic[0].irr & 2, 0);
+
+		// Re-enabling keyboard (0xAE) raises IRQ 1 and drains the queued scancode cleanly.
+		chip.out8(0x64, 0xAE);
+		assert_ne!(chip.pic[0].irr & 2, 0);
+		assert_eq!(poll_byte(&mut chip), (0x1E, false));
+	}
+
+	#[test]
+	fn i8042_keyboard_not_starved_behind_aux_homing_packets() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.out8(0x21, 0x00);
+		chip.out8(0xA1, 0x00);
+		chip.kbd_command = 0x47;
+		chip.set_aux_device_id(3); // 4-byte IntelliMouse packets
+		chip.set_aux_state(true, true, Some(true));
+
+		for i in 0..11 {
+			chip.push_mouse(i + 1, 0, 0);
+		}
+		assert_eq!(chip.kbd_queue_len(), (44, 44));
+
+		// Aligned queue: scancode jumps ahead of all 44 queued aux bytes without splitting any packet.
+		chip.push_scancode(0x1E);
+		assert_eq!(chip.kbd_queue_len(), (45, 44));
+		assert_ne!(chip.pic[0].irr & 2, 0);
+		assert_eq!(poll_byte(&mut chip), (0x1E, false));
+		assert_eq!(chip.kbd_queue_len(), (44, 44));
+
+		// Mid-packet: reading 1 byte leaves 3 in-flight bytes; next scancode must follow those 3 bytes
+		// and precede the remaining 40 homing bytes.
+		let (_, aux0) = poll_byte(&mut chip);
+		assert!(aux0);
+		assert_eq!(chip.kbd_queue_len(), (43, 43));
+		chip.push_scancode(0x9E);
+		assert_eq!(chip.kbd_queue_len(), (44, 43));
+		for _ in 0..3 {
+			assert!(poll_byte(&mut chip).1);
+		}
+		assert_eq!(poll_byte(&mut chip), (0x9E, false));
+		assert_eq!(chip.kbd_queue_len(), (40, 40));
+		for _ in 0..40 {
+			assert!(poll_byte(&mut chip).1);
+		}
+		assert_eq!(chip.kbd_queue_len(), (0, 0));
+	}
+
+	#[test]
+	fn pit_mode0_fires_once_and_wraps_modulo_65536() {
+		let mut pit = Pit::default();
+		pit.write_control(0x30); // ch 0, lo/hi, mode 0
+		pit.write_channel(0, 0x10);
+		pit.write_channel(0, 0x00);
+		// Before terminal count: OUT bit 7 is 0.
+		pit.write_control(0xE2);
+		assert_eq!(pit.read_channel(0) & 0x80, 0);
+
+		assert!(!pit.tick(10));
+		assert_eq!(pit.ch[0].count, 6);
+		assert!(pit.tick(10));
+		assert_eq!(pit.ch[0].count, 0xFFFC);
+		assert!(!pit.tick(0x10000));
+		// After terminal count: OUT bit 7 is 1.
+		pit.write_control(0xE2);
+		assert_eq!(pit.read_channel(0) & 0x80, 0x80);
 	}
 }

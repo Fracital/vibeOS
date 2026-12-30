@@ -1,4 +1,4 @@
-// Guest function HLE: finds known exports in a running Windows guest (ntoskrnl.exe, hal.dll,
+// Guest function HRT: finds known exports in a running Windows guest (ntoskrnl.exe, hal.dll,
 // and through the same API any user-mode image) and redirects their entry to a host
 // implementation through the DOSBox-style callback trap (0xFE 0x38 <id>, see memory.ts).
 //
@@ -1064,13 +1064,13 @@ export class GuestTrapManager {
 
 	private emulatePrologue(cpu: GuestHleCpu, ctx: GuestHleCallContext, trap: GuestHleTrap, entry: number): void {
 		const pro = trap.prologue;
-		if (pro === null) throw new Error(`guest HLE ${trap.spec.name} declined without an emulable prologue`);
+		if (pro === null) throw new Error(`guest HRT ${trap.spec.name} declined without an emulable prologue`);
 		// probe the pushes first so a fault leaves every register untouched
 		let sp = Number(cpu.getReg(REG_ESP) & 0xFFFFFFFFn);
 		const pushes = pro.ops.filter((o) => o.kind === 'push' || o.kind === 'pushImm').length;
 		if (pushes > 0) {
 			const needed = pushes * 4;
-			if (sp < needed) throw new Error(`guest HLE ${trap.spec.name} stack underflow on prologue decline (esp=0x${sp.toString(16)})`);
+			if (sp < needed) throw new Error(`guest HRT ${trap.spec.name} stack underflow on prologue decline (esp=0x${sp.toString(16)})`);
 			ctx.probe((sp - needed) >>> 0, needed, true);
 		}
 		const loads: number[] = [];
@@ -1821,7 +1821,7 @@ export function installScannedTraps(
 	return installed;
 }
 
-// Per-VM kernel HLE driver: polls for ntoskrnl/hal after they load, traps the targets and
+// Per-VM kernel HRT driver: polls for ntoskrnl/hal after they load, traps the targets and
 // keeps the traps valid. vibeDos.stepFrame calls poll() and folds takeTimeCycles() into
 // guest time.
 export class GuestKernelHle {
@@ -1989,7 +1989,7 @@ export class GuestKernelHle {
 			for (const t of targets) {
 				if (!res.pending.includes(t.export)) this.pendingExports.delete(`${t.module}!${t.export}`);
 			}
-			for (const trap of [...res.installed, ...scanned]) this.log?.(`guest HLE: trapped ${trap.spec.name} at 0x${trap.va.toString(16)}`);
+			for (const trap of [...res.installed, ...scanned]) this.log?.(`guest HRT: trapped ${trap.spec.name} at 0x${trap.va.toString(16)}`);
 		}
 		// drop targets whose module never appears (ntoskrnl-exported stall on older kernels)
 		if (mods.some((m) => m.name === 'hal.dll')) {

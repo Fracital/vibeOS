@@ -2642,7 +2642,7 @@ function restorePostMemoryState(
 	// Re-register already-mapped real PE DLLs (Qt5Core, Qt5Qml, Qt5Quick, etc.)
 	// into kernel.moduleLoader from guest RAM so dynamically loaded plugins
 	// (such as QtQuick.Layouts after login) resolve real exports instead of
-	// falling back to synthetic HLE thunks.
+	// falling back to synthetic HRT thunks.
 	for (const [modName, rawBase] of kernel.win32.loadedModules.entries()) {
 		const base = rawBase >>> 0;
 		if (base < 0x10000 || base + 0x1000 > mem.byteLength) continue;
@@ -2662,7 +2662,7 @@ function restorePostMemoryState(
 				info,
 			});
 		} catch {
-			// Pseudo-modules or non-standard headers are handled by HLE.
+			// Pseudo-modules or non-standard headers are handled by HRT.
 		}
 	}
 

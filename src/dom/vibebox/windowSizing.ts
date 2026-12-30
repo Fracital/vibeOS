@@ -87,8 +87,11 @@ export const AUTO_RESIZE_MAX_HEIGHT = 1600;
 export function getCrtDisplaySize(nativeW: number, nativeH: number): CrtDisplaySize {
 	const w = Math.max(1, Math.round(Number.isFinite(nativeW) ? nativeW : 640));
 	const h = Math.max(1, Math.round(Number.isFinite(nativeH) ? nativeH : 480));
-	if ((w === 640 || w === 320) && h === 200) {
+	if (w === 640 && h === 200) {
 		return { width: 640, height: 400, aspectCorrected: true };
+	}
+	if (w === 320 && h === 200) {
+		return { width: 320, height: 200, aspectCorrected: false };
 	}
 	if (w === 320 && h === 240) {
 		return { width: 640, height: 480, aspectCorrected: false };
@@ -481,7 +484,7 @@ export function guestSupportsDynamicResize(osFamily: string, presetKey?: string)
 	if (osFamily === 'win95' || osFamily === 'win98') {
 		return false;
 	}
-	if (presetKey && /winnt3|win2k|win101|win203|win30|win95|win98|winme/i.test(presetKey)) {
+	if (presetKey && /wince|winnt3|win2k|win101|win203|win30|win95|win98|winme/i.test(presetKey)) {
 		return false;
 	}
 	return true;
@@ -489,11 +492,15 @@ export function guestSupportsDynamicResize(osFamily: string, presetKey?: string)
 
 /**
  * Returns the deterministic initial display resolution for a vibeBox preset.
- * Modern SVGA/VBE/VBoxSVGA Windows presets target 1024x768; legacy planar VGA
- * and early presets keep their hardware-safe default modes.
+ * Modern SVGA/VBE/VBoxSVGA Windows presets target 1024x768; legacy planar VGA,
+ * WinCE, and early presets keep their hardware-safe default modes.
  */
 export function getDefaultPresetDisplaySize(osFamily: string, presetKey?: string): GuestDisplaySize {
 	const key = presetKey ?? '';
+	if (/wince100|wince10(?:$|[^0-9])/i.test(key)) return { width: 480, height: 240 };
+	if (/wince200|wince20(?:$|[^0-9])/i.test(key)) return { width: 640, height: 480 };
+	if (/wince2(?:11|12)|wince21(?:$|[^0-9])/i.test(key)) return { width: 320, height: 200 };
+	if (/wince/i.test(key)) return { width: 800, height: 600 };
 	if (/win101/i.test(key)) return { width: 640, height: 350 };
 	if (/win203|winnt31/i.test(key)) return { width: 640, height: 480 };
 	if (/win30/i.test(key)) return { width: 800, height: 600 };
@@ -582,12 +589,17 @@ export class GuestResizeLoopGuard {
 	}
 
 	public matchesTarget(actualW: number, actualH: number, targetW: number, targetH: number): boolean {
+		const alignedTargetW = Math.floor(targetW / 8) * 8;
+		const alignedTargetH = Math.floor(targetH / 2) * 2;
+		const alignedActualW = Math.floor(actualW / 8) * 8;
+		const alignedActualH = Math.floor(actualH / 2) * 2;
 		if (actualW === targetW && actualH === targetH) return true;
+		if (alignedActualW === alignedTargetW && alignedActualH === alignedTargetH) return true;
 		return (
-			actualW <= targetW &&
-			actualH <= targetH &&
-			targetW - actualW <= 8 &&
-			targetH - actualH <= 4
+			actualW <= alignedTargetW &&
+			actualH <= alignedTargetH &&
+			alignedTargetW - actualW <= 8 &&
+			alignedTargetH - actualH <= 4
 		);
 	}
 

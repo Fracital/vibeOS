@@ -50,7 +50,10 @@ export function getSeamlessTaskbarHeightPx(osFamily: string, vmIdentity = ''): n
 	if (osFamily === 'win11' || /tiny11|windows ?11/.test(id)) {
 		return 52;
 	}
-	if (osFamily === 'win7' || osFamily === 'win81' || osFamily === 'win10' || /tiny7|tiny81|tiny10|windows ?(?:7|8\.1|10)/.test(id)) {
+	if (osFamily === 'win7' || /tiny7|windows ?7/.test(id)) {
+		return 40;
+	}
+	if (osFamily === 'win81' || osFamily === 'win10' || /tiny81|tiny10|windows ?(?:8\.1|10)/.test(id)) {
 		return 44;
 	}
 	if (osFamily === 'win95' || osFamily === 'win98' || osFamily === 'win2k' || osFamily === 'reactos') {
@@ -578,8 +581,8 @@ export function alignGuestDisplaySize(
 	const capH = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.floor(maxHeight / 2) * 2);
 	const clampedW = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.min(capW, width));
 	const clampedH = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.min(capH, height));
-	const alignedW = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.min(capW, Math.round(clampedW / 8) * 8));
-	const alignedH = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.min(capH, Math.round(clampedH / 2) * 2));
+	const alignedW = Math.max(GUEST_DISPLAY_MIN_WIDTH, Math.min(capW, Math.floor(clampedW / 8) * 8));
+	const alignedH = Math.max(GUEST_DISPLAY_MIN_HEIGHT, Math.min(capH, Math.floor(clampedH / 2) * 2));
 	return { width: alignedW, height: alignedH };
 }
 

@@ -277,7 +277,7 @@ test('Z:\\ <-> / path mapping and NtObjectManager drive mapping', () => {
 	assert.equal((driveMask & (1 << 25)) !== 0, true, 'Z: bit set');
 });
 
-test('openVmDiskFile routes .exe/.com/.bat/.scr to vibeDOS Win32 HLE and non-EXE to native apps', async () => {
+test('openVmDiskFile routes .exe/.com/.bat/.scr to vibeDOS Win32 HRT and non-EXE to native apps', async () => {
 	clearMountedVmDisks();
 	const mockFs = makeMockDiskFs({
 		WINDOWS: {

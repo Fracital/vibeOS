@@ -102,9 +102,9 @@ export function setTrace(filters: string): void {
 		.filter((f) => f.length > 0);
 }
 
-// logs each guest kernel HLE call (src/dos/guestKernelHle.ts) whose trap name matches a filter,
+// logs each guest kernel HRT call (src/dos/guestKernelHle.ts) whose trap name matches a filter,
 // with its stack or register arguments, by wrapping the call context's bind on this instance;
-// tracing turns the HLE layer on, since it is off by default
+// tracing turns the HRT layer on, since it is off by default
 function installTrace(m: VibeDosMachine): void {
 	const traps = m.guestKernelHle.traps as unknown as {
 		ctx: { bind(cpu: unknown, trap: { spec: { name: string; argCount: number } }): { arg(i: number): bigint } };
@@ -182,7 +182,7 @@ export function bootCold(memoryMb: number, cpus: number): string {
 	return JSON.stringify({ ramSize: mem * 1024 * 1024, cold: true });
 }
 
-// installed HLE traps and their call counts, for --trace-dll summaries
+// installed HRT traps and their call counts, for --trace-dll summaries
 export function hleStats(): string {
 	const traps = machine().guestKernelHle.traps.installed;
 	return traps

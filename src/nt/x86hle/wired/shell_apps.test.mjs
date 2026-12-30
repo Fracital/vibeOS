@@ -168,7 +168,7 @@ test('all 7 win11 shell app wasm modules expose exact pe64 vibe-exe2c ABI', () =
 	}
 });
 
-test('all 7 win11 shell app wasm modules execute real entry, unmapped, clean, HLE, and fallback paths in DecompiledWasmRuntime', async () => {
+test('all 7 win11 shell app wasm modules execute real entry, unmapped, clean, HRT, and fallback paths in DecompiledWasmRuntime', async () => {
 	for (const spec of SHELL_APP_MODULES) {
 		const bytes = fs.readFileSync(path.join(wasmRoot, spec.rel));
 		const runtime = new DecompiledWasmRuntime({
@@ -225,14 +225,14 @@ test('all 7 win11 shell app wasm modules execute real entry, unmapped, clean, HL
 			spec.rel
 		);
 
-		// 3. Real clean-returning lifted function exits with halted=0, no HLE, no fallback.
+		// 3. Real clean-returning lifted function exits with halted=0, no HRT, no fallback.
 		runtime.clearLogs();
 		const clean = runtime.execModule(spec.rel, { entryVa: spec.cleanVa });
 		assert.equal(clean.halted, 0, spec.rel);
 		assert.equal(clean.hleCallsDuringCall, 0, spec.rel);
 		assert.equal(clean.fallbacksDuringCall, 0, spec.rel);
 
-		// 4. Real HLE-calling lifted function records exact thunk IDs and caller VAs.
+		// 4. Real HRT-calling lifted function records exact thunk IDs and caller VAs.
 		runtime.clearLogs();
 		const hleRes = runtime.execModule(spec.rel, { entryVa: spec.hleProbe.entryVa });
 		assert.equal(hleRes.halted, 0, spec.rel);

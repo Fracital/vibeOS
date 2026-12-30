@@ -209,7 +209,7 @@ export const xfceApplicationsMenu = `<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD 
         </Include>
 
         <Menu>
-            <Name>HLE Sessions</Name>
+            <Name>HRT Sessions</Name>
             <Directory>xfce-windows-hle.directory</Directory>
             <Include>
                 <Category>X-vibeOS-WindowsHle</Category>
@@ -253,7 +253,7 @@ export const xfceDirectoryFiles: Readonly<Record<string, string>> = {
 	'xfce-system.directory': directory('applications-system', 'System', 'System tools and utilities'),
 	'xfce-wine.directory': directory('preferences-desktop-remote-desktop', 'vibeDOS Suite', 'Windows applications in vibeDOS Suite'),
 	'xfce-windows-desktops.directory': directory('computer', 'Windows Desktops', 'Windows and ReactOS desktop environments'),
-	'xfce-windows-hle.directory': directory('computer', 'HLE Sessions', 'Windows shells run on the Win32 HLE without a virtual machine'),
+	'xfce-windows-hle.directory': directory('computer', 'HRT Sessions', 'Windows shells run on the Win32 HRT without a virtual machine'),
 };
 
 type MenuRule =

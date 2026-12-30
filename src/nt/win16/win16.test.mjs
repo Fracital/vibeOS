@@ -320,7 +320,7 @@ test('loadNeImage resolves imports into Win16Kernel thunks and dispatches them n
 	assert.equal(kernel.messageBoxes[0].text, 'Hello from NE!');
 });
 
-test('Win16 USER, GDI, DISPLAY, MOUSE, KEYBOARD, and SYSTEM HLE ordinal dispatch', () => {
+test('Win16 USER, GDI, DISPLAY, MOUSE, KEYBOARD, and SYSTEM HRT ordinal dispatch', () => {
 	const cursorMoves = [];
 	const mouseCallbacks = [];
 	const kernel = new Win16Kernel({
@@ -789,7 +789,7 @@ test('parseNeMenuResource decodes Windows 2.0 headerless 8-bit-flag menu resourc
 	assert.equal(items[1].children[0].id, 0x2001);
 });
 
-test('Win16 HLE supports Win 2.0 WRITE.EXE primitives: indirect LMEM_MOVEABLE handles, temp files, EnumFonts, and ordinals', () => {
+test('Win16 HRT supports Win 2.0 WRITE.EXE primitives: indirect LMEM_MOVEABLE handles, temp files, EnumFonts, and ordinals', () => {
 	// Verify newly added Win 2.0 / 3.1 ordinal mappings
 	assert.equal(resolveWin16OrdinalName('KERNEL', 55), 'Catch');
 	assert.equal(resolveWin16OrdinalName('KERNEL', 56), 'Throw');
@@ -864,7 +864,7 @@ test('Win16 HLE supports Win 2.0 WRITE.EXE primitives: indirect LMEM_MOVEABLE ha
 	assert.ok(procAddr.retVal !== 0, 'GetProcAddress(KERNEL, #310) must resolve to LocalHandleDelta thunk');
 });
 
-test('WASM-accelerated Win16 HLE paths match TS fallbacks bit-for-bit', async () => {
+test('WASM-accelerated Win16 HRT paths match TS fallbacks bit-for-bit', async () => {
 	const { readFileSync } = await import('node:fs');
 	const { resolve, dirname } = await import('node:path');
 	const { fileURLToPath } = await import('node:url');

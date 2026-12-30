@@ -172,7 +172,7 @@ for (const r of manifest) {
 	tasks.set(r.sha256, { sha256: r.sha256, size: r.size, programId: r.app ?? r.program ?? r.source, name, path: r.path, os: r.os });
 }
 
-// Catalog packages ship only an app's private DLLs; the HLE loader fetches the real system
+// Catalog packages ship only an app's private DLLs; the HRT loader fetches the real system
 // DLLs it does not implement (MFC42, ATL, riched32, ...) from the session OS's catalog and
 // runs them as guest code (src/nt/x86hle/importPrefetch.ts wantsRealImportDll). WordPad runs
 // 99% of its start-up in MFC42.DLL. So the build adds, per OS, the disk-image copy of every

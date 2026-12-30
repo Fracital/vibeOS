@@ -1,5 +1,5 @@
 // Shared guest exception inspection, SEH3 scope-table walking, and structured
-// fault reporting for x86-32 Win32 HLE (_CxxThrowException, RaiseException,
+// fault reporting for x86-32 Win32 HRT (_CxxThrowException, RaiseException,
 // RtlRaiseException, and CRT raise()).
 
 import type { X86Cpu } from './cpu';

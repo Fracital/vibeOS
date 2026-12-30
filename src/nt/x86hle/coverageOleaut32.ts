@@ -1,9 +1,9 @@
-// oleaut32 exports without another handler in the Win32 HLE: the SAFEARRAY API, BSTR
+// oleaut32 exports without another handler in the Win32 HRT: the SAFEARRAY API, BSTR
 // reallocation and wire marshaling, variant copies and type coercion with the
 // VarXxxFromYyy family, variant dates, error objects, active objects, type library
 // registration and the IDispatch helpers that run over a guest ITypeInfo.
 //
-// BSTRs use the layout of the SysAllocString handlers elsewhere in the HLE: a heap
+// BSTRs use the layout of the SysAllocString handlers elsewhere in the HRT: a heap
 // block holding the byte length, then the characters, the BSTR pointing past the
 // length. SAFEARRAY descriptors created here carry the 16-byte prefix oleaut32 keeps
 // in front of a descriptor (the IID, or the VARTYPE in its last DWORD). Descriptors
@@ -1612,7 +1612,7 @@ const VAR_CONVERSIONS =
 	'429:UI8FromUI1 430:UI8FromI2 431:UI8FromR4 432:UI8FromR8 433:UI8FromCy 434:UI8FromDate 435:UI8FromStr ' +
 	'436:UI8FromDisp 437:UI8FromBool 438:UI8FromI1 439:UI8FromUI2 440:UI8FromUI4 441:UI8FromDec';
 
-// the ordinals above whose numbers another handler in the HLE answers already
+// the ordinals above whose numbers another handler in the HRT answers already
 const VAR_ORDINALS_TAKEN = new Set([248, 249, 250, 251, 252, 253, 254]);
 
 const twoSlot = (vt: number): boolean =>

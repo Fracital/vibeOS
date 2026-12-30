@@ -512,6 +512,20 @@ export class GuestWindowLayer {
 		});
 	}
 
+	// returns true if a tile rectangle overlaps at least one live window canvas with a 2D context
+	hasOverlap(x: number, y: number, width: number, height: number): boolean {
+		if (width <= 0 || height <= 0 || this.entries.size === 0) return false;
+		const x1 = x + width;
+		const y1 = y + height;
+		for (const e of this.entries.values()) {
+			const r = e.rect;
+			if (e.ctx && x < r.x + r.width && y < r.y + r.height && x1 > r.x && y1 > r.y) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// puts one changed tile (guest pixel coordinates) on every window canvas it overlaps; the canvas
 	// clips what falls outside, so a window is painted only from the tiles inside its rectangle
 	paintTile(img: ImageData, x: number, y: number): void {

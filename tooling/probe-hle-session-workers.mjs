@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Page responsiveness with several Win32 HLE sessions open, with each session on the
+// Page responsiveness with several Win32 HRT sessions open, with each session on the
 // page thread (?hleWorker=0) and in its own worker (src/dom/win32SessionWorker.ts).
 //
 // Per mode it opens the apps one after another through window.vibeosApps.open and

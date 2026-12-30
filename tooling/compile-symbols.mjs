@@ -11,7 +11,7 @@
 //   - calls: direct calls, this.method(), namespace and static member calls,
 //     new X(), names bound by `await import()` destructuring, and (flagged as
 //     guesses) obj.method() calls whose method name exists on one class only
-//   - dispatch: every switch on an API name in the HLE (win32Hle.ts,
+//   - dispatch: every switch on an API name in the HRT (win32Hle.ts,
 //     bulkApiCompat.ts, explorerDlls.ts, win16Hle.ts, ...) with the DLL its
 //     router sends there, plus the def()/defConst() coverage packs
 //
@@ -75,7 +75,7 @@ export const API_IMPLEMENTED = 1;
 export const API_STUB = 2;
 export const API_FORWARD = 3;
 
-// identifiers the HLE switches on when it picks the handler for an export name
+// identifiers the HRT switches on when it picks the handler for an export name
 const DISPATCH_VARS = new Set(['fn', 'name', 'funcName', 'fnName', 'api', 'apiName', 'exportName', 'func', 'procName', 'normFn', 'fname', 'functionName']);
 const MODULE_VARS = new Set(['dll', 'mod', 'module', 'moduleName', 'dllName', 'lowerDll', 'lib', 'normDll', 'dllLower']);
 const MODULE_FILE = /^[A-Za-z0-9_.-]+\.(dll|drv|ocx|cpl|exe|sys|acm|ax|tlb)$/i;
@@ -991,7 +991,7 @@ export function compileSymbols({ root = ROOT, dirs = ['src'], log = () => {} } =
 		});
 	});
 
-	// HLE dispatch tables: which DLL each API switch serves
+	// HRT dispatch tables: which DLL each API switch serves
 	const modulesOf = new Map(); // gid -> Set(module)
 	const addModules = (gid, mods) => {
 		let set = modulesOf.get(gid);
@@ -1173,7 +1173,7 @@ export function summarize(g, extraLines = []) {
 	out.push('                  ' + Object.entries(s.kinds).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${n(v)}`).join(', '));
 	out.push(`call edges        ${n(s.callEdges)} (${n(s.guessedCallEdges)} guessed from a unique method name), ${n(s.unresolvedCallSites)} call sites left unresolved (builtins, locals, untyped receivers)`);
 	out.push(`import edges      ${n(s.importEdges)}, ${n(s.dynamicImports)} dynamic import sites`);
-	out.push(`HLE dispatch      ${n(s.dispatchApis)} API names in ${n(s.dispatchModules)} modules (${n(s.dispatchStubs)} stubs), ${n(s.dispatchFunctions)} dispatch functions, ${n(s.dispatchUnattributed)} attributed by name only`);
+	out.push(`HRT dispatch      ${n(s.dispatchApis)} API names in ${n(s.dispatchModules)} modules (${n(s.dispatchStubs)} stubs), ${n(s.dispatchFunctions)} dispatch functions, ${n(s.dispatchUnattributed)} attributed by name only`);
 	out.push('');
 	const top = (label, arr, count = 15) => {
 		out.push(label);
@@ -1206,7 +1206,7 @@ export function summarize(g, extraLines = []) {
 	top('most called symbols (distinct callers)', [...callers].sort((a, b) => b[1] - a[1]).map(([id, c]) => `${String(c).padStart(5)}  ${qual(id)}  (${g.files.path[g.symbols.file[id]]}:${g.symbols.line[id]})`), 20);
 	const big = g.symbols.name.map((_, i) => i).filter((i) => g.symbols.kind[i] !== 0 && g.symbols.kind[i] !== 2).sort((a, b) => g.symbols.lines[b] - g.symbols.lines[a]);
 	top('largest functions and methods (lines)', big.map((id) => `${String(g.symbols.lines[id]).padStart(6)}  ${qual(id)}  (${g.files.path[g.symbols.file[id]]}:${g.symbols.line[id]})`), 15);
-	top('HLE modules by API count (implemented / stub)', Object.entries(g.dispatch).sort((a, b) => b[1].length - a[1].length).map(([m, list]) => `${m.padEnd(24)} ${String(list.filter((e) => e[1] !== API_STUB).length).padStart(5)} / ${list.filter((e) => e[1] === API_STUB).length}`), 40);
+	top('HRT modules by API count (implemented / stub)', Object.entries(g.dispatch).sort((a, b) => b[1].length - a[1].length).map(([m, list]) => `${m.padEnd(24)} ${String(list.filter((e) => e[1] !== API_STUB).length).padStart(5)} / ${list.filter((e) => e[1] === API_STUB).length}`), 40);
 	out.push(...extraLines);
 	return out.join('\n') + '\n';
 }

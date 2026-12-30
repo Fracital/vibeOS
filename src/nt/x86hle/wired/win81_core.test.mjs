@@ -208,7 +208,7 @@ test('all 8 win81 core wasm modules expose exact pe64 vibe-exe2c ABI', () => {
 	}
 });
 
-test('all 8 win81 core wasm modules execute real entry, unmapped, clean, HLE, and fallback paths in DecompiledWasmRuntime', async () => {
+test('all 8 win81 core wasm modules execute real entry, unmapped, clean, HRT, and fallback paths in DecompiledWasmRuntime', async () => {
 	for (const spec of WIN81_CORE_MODULES) {
 		const bytes = fs.readFileSync(path.join(wasmRoot, spec.rel));
 		const runtime = new DecompiledWasmRuntime({
@@ -276,7 +276,7 @@ test('all 8 win81 core wasm modules execute real entry, unmapped, clean, HLE, an
 			spec.rel
 		);
 
-		// 3. Real clean-returning lifted function exits with halted=0, no HLE, no fallback.
+		// 3. Real clean-returning lifted function exits with halted=0, no HRT, no fallback.
 		if (spec.cleanVa !== null) {
 			runtime.clearLogs();
 			const clean = runtime.execModule(spec.rel, { entryVa: spec.cleanVa });
@@ -285,7 +285,7 @@ test('all 8 win81 core wasm modules execute real entry, unmapped, clean, HLE, an
 			assert.equal(clean.fallbacksDuringCall, 0, spec.rel);
 		}
 
-		// 4. Real HLE-calling lifted function records exact thunk IDs and caller VAs.
+		// 4. Real HRT-calling lifted function records exact thunk IDs and caller VAs.
 		if (spec.hleProbe) {
 			runtime.clearLogs();
 			const hleRes = runtime.execModule(spec.rel, { entryVa: spec.hleProbe.entryVa });

@@ -393,7 +393,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		Ok(())
 	}
 
-	/// MOV, POP, LxS and the HLE: load a data or stack segment register.
+	/// MOV, POP, LxS and the HRT: load a data or stack segment register.
 	pub(super) fn load_sreg(&mut self, s: usize, sel: u16) -> Result<(), Fault> {
 		if !self.protected() || self.v86() {
 			self.load_real(s, sel);

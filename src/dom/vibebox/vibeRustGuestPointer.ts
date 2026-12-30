@@ -84,6 +84,12 @@ export class RustGuestPointer {
 		this.lastTargetKey = null;
 	}
 
+	// Allows a caller that debounces transient shapes (such as busy cursors) to receive the same
+	// report again on the next poll instead of suppressing it via lastShapeKey.
+	invalidateLastShapeKey(): void {
+		this.lastShapeKey = '';
+	}
+
 	private win16Cpu() {
 		return {
 			ldtr: { base: this.core.reg(REG_LDTR_BASE) >>> 0 },

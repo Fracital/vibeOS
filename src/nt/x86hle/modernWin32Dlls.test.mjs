@@ -86,7 +86,7 @@ function createHarness(options = {}) {
 	return { mem, cpu, imports, pack, callStdcall, callCdecl, callCdecl64, callCom };
 }
 
-test('resolveApiSetDll maps Windows API-Set forwarders to canonical HLE DLLs', () => {
+test('resolveApiSetDll maps Windows API-Set forwarders to canonical HRT DLLs', () => {
 	assert.equal(resolveApiSetDll('api-ms-win-crt-runtime-l1-1-0.dll'), 'msvcrt.dll');
 	assert.equal(resolveApiSetDll('API-MS-WIN-CRT-HEAP-L1-1-0.DLL'), 'msvcrt.dll');
 	assert.equal(resolveApiSetDll('api-ms-win-core-shlwapi-legacy-l1-1-0.dll'), 'shlwapi.dll');

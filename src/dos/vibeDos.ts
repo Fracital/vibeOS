@@ -140,7 +140,7 @@ export interface VibeDosOptions {
 	nicModel?: NicModel;
 	enableAhci?: boolean;
 	hdaBytes?: Uint8Array | IdeBlockDevice;
-	// guest kernel function HLE (guestKernelHle.ts), off unless true
+	// guest kernel function HRT (guestKernelHle.ts), off unless true
 	guestKernelHle?: boolean;
 	// boot NTLDR disks through the TypeScript NT loader (ntDirectBootDisk.ts), on unless false
 	directNtBoot?: boolean;
@@ -1298,7 +1298,7 @@ export class VibeDosMachine {
 				if (apWoke || resumed === 0) break;
 			}
 		} else {
-			// stall loops skipped by guest kernel HLE still take their guest time
+			// stall loops skipped by guest kernel HRT still take their guest time
 			const timeInsns = executed + this.guestKernelHle.takeTimeCycles();
 			const alreadyTickedAp = externalCount < this.apCpus.length ? Math.max(executed, 1) : 0;
 			this.advanceActiveTimers(timeInsns, wallNs, externalCount, alreadyTickedAp);
@@ -1789,7 +1789,7 @@ export class VibeDosMachine {
 	}
 
 	saveState(): Uint8Array {
-		// snapshots never carry HLE trap bytes, so they restore on machines without the layer
+		// snapshots never carry HRT trap bytes, so they restore on machines without the layer
 		return this.guestKernelHle.withUnpatched(() =>
 			this.guestKernelHle64.withUnpatched(() => saveVibeDosSnapshot(this)),
 		);

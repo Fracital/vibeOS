@@ -1,4 +1,4 @@
-// Modern Win32 & Supermium DLL HLE pack.
+// Modern Win32 & Supermium DLL HRT pack.
 // Implements:
 //   - resolveApiSetDll() for Windows API-Set forwarder DLL resolution
 //   - rpcrt4.dll (UUID generation, formatting, parsing, comparison)
@@ -148,7 +148,7 @@ const apiSetDllCache = new Map<string, string>();
 
 /**
  * Resolves Windows API-Set forwarder DLL names and Supermium v150 split progwrp
- * wrapper DLLs to their canonical Win32 HLE DLL.
+ * wrapper DLLs to their canonical Win32 HRT DLL.
  * Non-aliased DLL names are returned unchanged.
  */
 export function resolveApiSetDll(dllName: string): string {
@@ -1035,7 +1035,7 @@ export class ModernWin32DllPack {
 	}
 
 	/**
-	 * Synchronous HLE dispatcher for Modern Win32 & Supermium DLLs.
+	 * Synchronous HRT dispatcher for Modern Win32 & Supermium DLLs.
 	 * Returns true if the call was handled, false otherwise.
 	 */
 	dispatch(cpu: X86Cpu, dllName: string, fnName: string): boolean {

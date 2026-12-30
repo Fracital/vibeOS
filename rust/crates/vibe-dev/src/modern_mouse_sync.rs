@@ -23,6 +23,9 @@ const RECONNECT_COOLDOWN_NS: u64 = 2_000_000_000;
 /// Maximum automatic USB tablet hot-reconnect attempts before stopping.
 const MAX_RECONNECT_ATTEMPTS: u32 = 3;
 
+/// Window during which an unconsumed direct-RAM nudge suppresses duplicate nudges (250 ms).
+const NUDGE_IN_FLIGHT_NS: u64 = 250_000_000;
+
 /// Modern Windows edition layout for `win32k` / `win32kbase` cursor globals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModernWindowsEdition {
@@ -62,7 +65,15 @@ const KNOWN_MODERN_SYNC_HINTS: &[KnownModernHint] = &[
 		pos_offset: 0x20,
 		clip_offset: None,
 	},
-	// Tiny 8.1 x64 (win32k.sys): gpcur pair at 0x03E76978, gptCursorAsync at +0x408.
+	// Tiny 8.1 x64 (resnapped, win32k.sys): gpcur pair at 0x5D1CE978, gptCursorAsync at +0x408.
+	KnownModernHint {
+		edition: ModernWindowsEdition::Win81,
+		pair_pa: 0x5D1C_E978,
+		ptr_bytes: 8,
+		pos_offset: 0x408,
+		clip_offset: None,
+	},
+	// Tiny 8.1 x64 (legacy, win32k.sys): gpcur pair at 0x03E76978, gptCursorAsync at +0x408.
 	KnownModernHint {
 		edition: ModernWindowsEdition::Win81,
 		pair_pa: 0x03E7_6978,
@@ -70,7 +81,15 @@ const KNOWN_MODERN_SYNC_HINTS: &[KnownModernHint] = &[
 		pos_offset: 0x408,
 		clip_offset: None,
 	},
-	// Tiny 11 x64 (win32kbase.sys): gpcur pair at 0x0199DE40.
+	// Tiny 11 x64 (resnapped, win32kbase.sys): gpcur pair at 0x0D09FE40.
+	KnownModernHint {
+		edition: ModernWindowsEdition::Win11,
+		pair_pa: 0x0D09_FE40,
+		ptr_bytes: 8,
+		pos_offset: 0x20,
+		clip_offset: None,
+	},
+	// Tiny 11 x64 (legacy, win32kbase.sys): gpcur pair at 0x0199DE40.
 	KnownModernHint {
 		edition: ModernWindowsEdition::Win11,
 		pair_pa: 0x0199_DE40,
@@ -183,6 +202,9 @@ fn valid_cursor_clip(ram: &[u8], clip_pa: usize, screen_w: u32, screen_h: u32) -
 pub struct ModernMouseSync {
 	target: Option<ModernMouseTarget>,
 	last_pos: Option<(i32, i32)>,
+	pending_pre_x: i32,
+	pending_pre_y: i32,
+	pending_nudge_at_ns: Option<u64>,
 	reconnect_attempts: u32,
 	last_reconnect_ns: u64,
 }
@@ -195,6 +217,9 @@ impl ModernMouseSync {
 	pub fn reset(&mut self) {
 		self.target = None;
 		self.last_pos = None;
+		self.pending_pre_x = 0;
+		self.pending_pre_y = 0;
+		self.pending_nudge_at_ns = None;
 		self.reconnect_attempts = 0;
 		self.last_reconnect_ns = 0;
 	}
@@ -376,6 +401,22 @@ impl ModernMouseSync {
 		screen_h: u32,
 		pair_hint: Option<(usize, usize)>,
 	) -> ModernSyncAction {
+		self.apply_direct_ram_at(ram, x, y, screen_w, screen_h, pair_hint, None)
+	}
+
+	/// Timestamped variant of [`Self::apply_direct_ram`] that deduplicates in-flight nudges
+	/// until the guest consumes the previous nudge or `NUDGE_IN_FLIGHT_NS` elapses.
+	#[allow(clippy::too_many_arguments)]
+	pub fn apply_direct_ram_at(
+		&mut self,
+		ram: &mut [u8],
+		x: f64,
+		y: f64,
+		screen_w: u32,
+		screen_h: u32,
+		pair_hint: Option<(usize, usize)>,
+		now_ns: Option<u64>,
+	) -> ModernSyncAction {
 		if screen_w < 64 || screen_h < 64 {
 			return ModernSyncAction::Fallback;
 		}
@@ -383,6 +424,7 @@ impl ModernMouseSync {
 		if let Some(t) = self.target {
 			if t.screen_w != screen_w || t.screen_h != screen_h || !valid_gpcur_pair(ram, t.pair_pa, t.ptr_bytes) {
 				self.target = None;
+				self.pending_nudge_at_ns = None;
 			}
 		}
 		if self.target.is_none() {
@@ -398,10 +440,12 @@ impl ModernMouseSync {
 		};
 		let (Some(cur_x), Some(cur_y)) = (read_i32(ram, t.pos_pa), read_i32(ram, t.pos_pa + 4)) else {
 			self.target = None;
+			self.pending_nudge_at_ns = None;
 			return ModernSyncAction::Fallback;
 		};
 		if !point_in_screen(cur_x, cur_y, screen_w, screen_h) {
 			self.target = None;
+			self.pending_nudge_at_ns = None;
 			return ModernSyncAction::Fallback;
 		}
 
@@ -412,14 +456,30 @@ impl ModernMouseSync {
 		self.last_pos = Some((tx, ty));
 
 		if cur_x == tx && cur_y == ty {
+			self.pending_nudge_at_ns = None;
 			return ModernSyncAction::DirectRamWithNudge { dx: 0, dy: 0 };
 		}
 
 		// Pre-offset by 1 pixel so a single-count PS/2 nudge lands on (tx, ty) without acceleration.
 		let (pre_x, dx) = if tx > 0 { (tx - 1, 1) } else { (1.min(max_x), -1) };
 		let (pre_y, dy) = if ty > 0 { (ty - 1, 1) } else { (1.min(max_y), -1) };
+
+		let in_flight = match (now_ns, self.pending_nudge_at_ns) {
+			(Some(now), Some(sent)) => {
+				cur_x == self.pending_pre_x
+					&& cur_y == self.pending_pre_y
+					&& now.saturating_sub(sent) < NUDGE_IN_FLIGHT_NS
+			}
+			_ => false,
+		};
 		write_i32(ram, t.pos_pa, pre_x);
 		write_i32(ram, t.pos_pa + 4, pre_y);
+		self.pending_pre_x = pre_x;
+		self.pending_pre_y = pre_y;
+		if in_flight {
+			return ModernSyncAction::DirectRamWithNudge { dx: 0, dy: 0 };
+		}
+		self.pending_nudge_at_ns = now_ns;
 		ModernSyncAction::DirectRamWithNudge { dx, dy }
 	}
 
@@ -465,7 +525,7 @@ impl ModernMouseSync {
 
 		// USB tablet is not configured yet: poke UHCI port 1 if needed and fall back to direct RAM sync.
 		self.maybe_reconnect_usb_tablet(usb_tablet, now_ns);
-		self.apply_direct_ram(ram, tx, ty, w, h, pair_hint)
+		self.apply_direct_ram_at(ram, tx, ty, w, h, pair_hint, Some(now_ns))
 	}
 }
 
@@ -604,5 +664,40 @@ mod tests {
 				y: scale_to_vmmdev_coord(150.0, 768),
 			}
 		);
+	}
+
+	#[test]
+	fn dedups_in_flight_nudge_until_consumed_or_timeout() {
+		let mut ram = vec![0u8; 0x10000];
+		let pair_pa = 0x4000usize;
+		write_u32(&mut ram, pair_pa, 0x8EC4_0000);
+		write_u32(&mut ram, pair_pa + 4, 0x8EC4_0000);
+		// Keep +0x18 out of screen bounds so locate_from_pair picks +0x20 (Win10 layout).
+		write_u32(&mut ram, pair_pa + 0x18, u32::MAX);
+		write_u32(&mut ram, pair_pa + 0x1C, u32::MAX);
+		write_u32(&mut ram, pair_pa + 0x20, 100);
+		write_u32(&mut ram, pair_pa + 0x24, 100);
+
+		let mut sync = ModernMouseSync::new();
+		let a1 = sync.apply_direct_ram_at(&mut ram, 200.0, 150.0, 1024, 768, Some((pair_pa, 4)), Some(1_000_000_000));
+		assert_eq!(a1, ModernSyncAction::DirectRamWithNudge { dx: 1, dy: 1 });
+		assert_eq!(read_i32_at(&ram, pair_pa + 0x20), 199);
+		assert_eq!(read_i32_at(&ram, pair_pa + 0x24), 149);
+
+		// Before guest consumes (199, 149) and within 250 ms, rapid sweep updates target without stacking nudges.
+		let a2 = sync.apply_direct_ram_at(&mut ram, 240.0, 180.0, 1024, 768, Some((pair_pa, 4)), Some(1_050_000_000));
+		assert_eq!(a2, ModernSyncAction::DirectRamWithNudge { dx: 0, dy: 0 });
+		assert_eq!(read_i32_at(&ram, pair_pa + 0x20), 239);
+		assert_eq!(read_i32_at(&ram, pair_pa + 0x24), 179);
+
+		// After 250 ms timeout without consumption, nudge is resent.
+		let a3 = sync.apply_direct_ram_at(&mut ram, 260.0, 190.0, 1024, 768, Some((pair_pa, 4)), Some(1_300_000_000));
+		assert_eq!(a3, ModernSyncAction::DirectRamWithNudge { dx: 1, dy: 1 });
+
+		// Once guest consumes the nudge, next move emits a fresh nudge immediately.
+		write_u32(&mut ram, pair_pa + 0x20, 260);
+		write_u32(&mut ram, pair_pa + 0x24, 190);
+		let a4 = sync.apply_direct_ram_at(&mut ram, 300.0, 210.0, 1024, 768, Some((pair_pa, 4)), Some(1_310_000_000));
+		assert_eq!(a4, ModernSyncAction::DirectRamWithNudge { dx: 1, dy: 1 });
 	}
 }

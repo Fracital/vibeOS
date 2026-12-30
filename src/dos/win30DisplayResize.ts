@@ -272,8 +272,7 @@ function invokeRealWin16Calls(
 		}
 		if (hit) break;
 		if (step % 40_000 === 10_000) {
-			machine.injectHardwareScancode(0x2a);
-			machine.injectHardwareScancode(0xaa);
+			machine.injectHardwareScancode(0x9d);
 		}
 		if (cpu.halted) {
 			machine.stepFrame(2000, 16);

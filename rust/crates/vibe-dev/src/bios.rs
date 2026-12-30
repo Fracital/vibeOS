@@ -1,4 +1,4 @@
-//! The HLE PC BIOS of src/dos/bios.ts: interrupt services reached through the `FE 38 id`
+//! The HRT PC BIOS of src/dos/bios.ts: interrupt services reached through the `FE 38 id`
 //! trap in the ROM stubs that the snapshot's RAM already holds (INT 08h/09h/10h/11h/12h/
 //! 13h/15h/16h/1Ah/1Ch/33h/74h and the default IRET). Each handler reads and writes the
 //! guest registers directly; results that the stub's IRET would overwrite (CF, ZF) are
@@ -556,7 +556,7 @@ impl Bios {
 	}
 
 	/// The INT 74h ROM stub of bios.ts, rewritten on every restore as PcBios.importState does:
-	/// states saved before its EOI-ordering fix carry a stub that sends EOI and calls the HLE
+	/// states saved before its EOI-ordering fix carry a stub that sends EOI and calls the HRT
 	/// callback without reading 0x64/0x60 first, so the 8042 queue fills, the guest's mouse
 	/// driver never sees a byte and the pointer is dead (Windows 3.1 and 9x VMOUSE trap the
 	/// reads in V86 mode and need them).
@@ -576,7 +576,7 @@ impl Bios {
 			0xE6, 0xA0, // out 0xA0, al
 			0xE6, 0x20, // out 0x20, al
 			0x58, // pop ax
-			0xFE, 0x38, CB_INT74, // HLE callback: consumes AL, CF=1 with a full packet and a handler
+			0xFE, 0x38, CB_INT74, // HRT callback: consumes AL, CF=1 with a full packet and a handler
 			0x73, 0x14, // jnc done
 			0x50, 0x53, 0x51, 0x52, // push status, dx, dy, z
 			0x2E, 0xFF, 0x1E, ptr as u8, (ptr >> 8) as u8, // call far cs:[INT74_CB_PTR_OFF]
@@ -596,7 +596,7 @@ impl Bios {
 		}
 	}
 
-	/// Populates the IVT, BIOS Data Area (BDA), VGA mode 03h text buffer, and HLE BIOS ROM
+	/// Populates the IVT, BIOS Data Area (BDA), VGA mode 03h text buffer, and HRT BIOS ROM
 	/// stubs at `0xF0000..0xFFFFF` for a cold-booted machine without an external BIOS ROM.
 	pub fn install(
 		&mut self,
@@ -651,17 +651,17 @@ impl Bios {
 			}
 		}
 
-		// INT 08h (IRQ 0): HLE tick update, EOI, INT 1Ch, IRET.
+		// INT 08h (IRQ 0): HRT tick update, EOI, INT 1Ch, IRET.
 		const INT08_ROM_OFF: u32 = 0xFEA5;
 		write_rom(ram, INT08_ROM_OFF, &[0xFE, 0x38, CB_INT08, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCD, 0x1C, 0xCF]);
 		set_ivt(ram, 0x08, BIOS_ROM_SEG as u16, INT08_ROM_OFF as u16);
 
-		// INT 09h (IRQ 1): HLE scancode translate/enqueue, EOI, IRET.
+		// INT 09h (IRQ 1): HRT scancode translate/enqueue, EOI, IRET.
 		const INT09_ROM_OFF: u32 = 0xE987;
 		write_rom(ram, INT09_ROM_OFF, &[0xFE, 0x38, CB_INT09, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]);
 		set_ivt(ram, 0x09, BIOS_ROM_SEG as u16, INT09_ROM_OFF as u16);
 
-		// INT 10h: HLE video BIOS + real OUT DX, AX loop for port table at cs:[0xF100].
+		// INT 10h: HRT video BIOS + real OUT DX, AX loop for port table at cs:[0xF100].
 		const INT10_ROM_OFF: u32 = 0xF065;
 		write_rom(
 			ram,
@@ -689,7 +689,7 @@ impl Bios {
 		install_cb(ram, 0x11, CB_INT11);
 		install_cb(ram, 0x12, CB_INT12);
 
-		// INT 13h: FDC DOR poke for floppy 0 + HLE INT 13h + IRET.
+		// INT 13h: FDC DOR poke for floppy 0 + HRT INT 13h + IRET.
 		const INT13_ROM_OFF: u32 = 0xEC59;
 		write_rom(
 			ram,
@@ -753,7 +753,7 @@ impl Bios {
 	}
 
 	/// Dispatches a `FE 38 id` trap. Unknown ids are recorded and treated as no-ops so a
-	/// snapshot with an HLE service this port lacks keeps running.
+	/// snapshot with an HRT service this port lacks keeps running.
 	pub fn callback(&mut self, cpu: &mut Cpu, hw: &mut Hw, id: u8) -> bool {
 		match id {
 			CB_INT08 => self.int08(hw),

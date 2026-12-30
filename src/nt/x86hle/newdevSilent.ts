@@ -1,4 +1,4 @@
-// Silent HLE stubs for Windows Plug and Play hardware installation DLLs:
+// Silent HRT stubs for Windows Plug and Play hardware installation DLLs:
 // newdev.dll, cfgmgr32.dll, hotplug.dll, devmgr.dll, and umpnpmgr.dll.
 //
 // Every entry point completes silently with zero wizards, zero dialogs, and
@@ -157,7 +157,7 @@ function extractDeviceOrPipeId(cmdline: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// newdev.dll silent HLE stubs
+// newdev.dll silent HRT stubs
 
 for (const fn of ['ClientSideInstall', 'ClientSideInstallW', 'ClientSideInstallA']) {
 	const wide = fn !== 'ClientSideInstallA';

@@ -134,11 +134,11 @@ test('win101 representative NE modules load and run real entry VAs through Decom
 		assert.equal(res.abi, 'ne16');
 		assert.equal(res.entryVa, tc.entryVa);
 		assert.equal(res.neReturnCode, tc.ret, `${tc.rel} return code`);
-		assert.equal(res.hleCallsDuringCall, tc.hle, `${tc.rel} HLE call count`);
+		assert.equal(res.hleCallsDuringCall, tc.hle, `${tc.rel} HRT call count`);
 		assert.equal(res.fallbacksDuringCall, tc.fb, `${tc.rel} fallback count`);
 		if (tc.hle > 0) {
 			const hleLog = runtime.getHleCallLog();
-			assert.equal(hleLog.length, tc.hle, `${tc.rel} HLE log length`);
+			assert.equal(hleLog.length, tc.hle, `${tc.rel} HRT log length`);
 			assert.equal(hleLog[0].thunkId, 0xffff0000, `${tc.rel} vibe_host_call (seg << 16) | off`);
 			assert.equal(hleLog[0].cpuPtr, cpuPtr, `${tc.rel} vibe_host_call cpuPtr`);
 			assert.equal(hleLog[1].thunkId, 0x10021, `${tc.rel} vibe_host_int 0x21`);
@@ -169,12 +169,12 @@ test('win203 representative NE modules load and dispatch through DecompiledWasmR
 		assert.equal(info.hasFallbackImport, true, `${tc.rel} hasFallbackImport`);
 
 		// Unmapped target VA proves vibe_ne_exec dispatch path returns 0 without trapping.
-		// Calling the real startup entry VA without Win16 kernel HLE enters lifted loops.
+		// Calling the real startup entry VA without Win16 kernel HRT enters lifted loops.
 		const { cpuPtr, memPtr } = prepareNeArena(runtime, tc.rel, bytes);
 		runtime.clearLogs();
 		const res = runtime.execModule(tc.rel, { neArgs: [cpuPtr, memPtr, 0x7fffffff] });
 		assert.equal(res.neReturnCode, 0, `${tc.rel} unmapped VA return`);
-		assert.equal(res.hleCallsDuringCall, 0, `${tc.rel} unmapped VA HLE count`);
+		assert.equal(res.hleCallsDuringCall, 0, `${tc.rel} unmapped VA HRT count`);
 		assert.equal(res.fallbacksDuringCall, 0, `${tc.rel} unmapped VA fallback count`);
 	}
 	assert.equal(runtime.getLoadedEditionStats().ne16Count, cases.length);
@@ -200,11 +200,11 @@ test('win30 kernel, user, gdi, progman, calc, notepad, sol, and winver load and 
 		runtime.clearLogs();
 		const res = runtime.execModule(tc.rel, { neArgs: [cpuPtr, memPtr, Number(info.entryVa)] });
 		assert.equal(res.neReturnCode, tc.ret, `${tc.rel} return code`);
-		assert.equal(res.hleCallsDuringCall, tc.hle, `${tc.rel} HLE call count`);
+		assert.equal(res.hleCallsDuringCall, tc.hle, `${tc.rel} HRT call count`);
 		assert.equal(res.fallbacksDuringCall, tc.fb, `${tc.rel} fallback count`);
 	}
 
-	// These Win30 app modules enter real lifted startup loops when Win16 kernel HLE is unhandled.
+	// These Win30 app modules enter real lifted startup loops when Win16 kernel HRT is unhandled.
 	const unmappedCases = [
 		{ rel: 'win30/progman.exe.wasm', entryVa: 0x00000274n },
 		{ rel: 'win30/calc.exe.wasm', entryVa: 0x00004474n },
@@ -223,7 +223,7 @@ test('win30 kernel, user, gdi, progman, calc, notepad, sol, and winver load and 
 		runtime.clearLogs();
 		const res = runtime.execModule(tc.rel, { neArgs: [cpuPtr, memPtr, 0x7fffffff] });
 		assert.equal(res.neReturnCode, 0, `${tc.rel} unmapped VA return`);
-		assert.equal(res.hleCallsDuringCall, 0, `${tc.rel} unmapped VA HLE count`);
+		assert.equal(res.hleCallsDuringCall, 0, `${tc.rel} unmapped VA HRT count`);
 		assert.equal(res.fallbacksDuringCall, 0, `${tc.rel} unmapped VA fallback count`);
 	}
 	assert.equal(runtime.getLoadedEditionStats().ne16Count, directEntryCases.length + unmappedCases.length);

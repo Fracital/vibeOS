@@ -723,7 +723,7 @@ export class EditionDecompiledWasmRuntime extends DecompiledWasmRuntime {
 export interface LoadAndExecEditionModuleOptions extends LoadModuleOptions, ExecModuleOptions {
 	/** Catch WebAssembly traps (for example unmapped raw PE VA memory access) and return status 'trapped'. */
 	probe?: boolean;
-	/** Log fallback and HLE call diagnostics produced during execution. Defaults to true. */
+	/** Log fallback and HRT call diagnostics produced during execution. Defaults to true. */
 	logDiagnostics?: boolean;
 }
 

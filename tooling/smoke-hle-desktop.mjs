@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Headless check and profile of the real explorer.exe desktop sessions (the
-// Win32 HLE running the catalog explorer.exe, as openRealExplorerDesktop in
+// Win32 HRT running the catalog explorer.exe, as openRealExplorerDesktop in
 // src/dom/win32Runner.ts does) for every Windows era in the applications menu.
 //
 // Each profile boots in its own Node process, the same way the browser does it:
@@ -8,10 +8,10 @@
 // hives, explorer.exe from the OS catalog, X86HleKernel.loadBundle, then
 // runFrame ticks like stepLoop. It reports:
 //   - boot phases (prefix, ntkernel, exe, bundle) and time to first window and to idle
-//   - the HLE functions with the most self time before idle (startup blockers)
+//   - the HRT functions with the most self time before idle (startup blockers)
 //   - a steady state window after idle: wall ms per tick, guest instructions per
 //     tick, share of ticks that end blocked in the message loop, window tree and
-//     framebuffer callbacks per tick, and the HLE calls made while idle
+//     framebuffer callbacks per tick, and the HRT calls made while idle
 //   - crashes, message boxes and [win32-fallback] lines
 //   - shell layout checks: Shell_TrayWnd flush with the bottom edge, the task
 //     switcher parented inside the tray

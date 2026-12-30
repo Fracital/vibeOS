@@ -8,8 +8,16 @@
 import {tryGrabKeyboard} from './xfwmKeyboardGrab';
 import {keyboardResizeIncrement} from './xfwmGeometry';
 
-export type MoveResizeHandle = 'bottom-right' | 'left' | 'right' | 'top' | 'bottom';
-export type ResizeEdge = MoveResizeHandle | 'top-left' | 'top-right' | 'bottom-left';
+export type MoveResizeHandle =
+	| 'bottom-right'
+	| 'bottom-left'
+	| 'top-right'
+	| 'top-left'
+	| 'left'
+	| 'right'
+	| 'top'
+	| 'bottom';
+export type ResizeEdge = MoveResizeHandle;
 
 // edgeGetPart() in xfwm4 events.c: corners occupy a third of each side
 // (at least 50 pixels); elsewhere use the nearest normalized side.
@@ -49,6 +57,9 @@ export interface MoveResizeTarget {
 const moveStep = 16;
 const cursors: Record<MoveResizeHandle, string> = {
 	'bottom-right': 'se-resize',
+	'bottom-left': 'sw-resize',
+	'top-right': 'ne-resize',
+	'top-left': 'nw-resize',
 	left: 'w-resize',
 	right: 'e-resize',
 	top: 'n-resize',
@@ -71,6 +82,8 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 	let handle: MoveResizeHandle = 'bottom-right';
 	let start = original;
 	let anchor: { x: number; y: number } | null = null;
+	let pendingPoint: { x: number; y: number } | null = null;
+	let moveRaf = 0;
 	// The shield takes every click while the operation runs, as xfwm4's pointer grab does, so
 	// the click that ends it never reaches a window below. It exists only during the operation.
 	const shield = document.createElement('div');
@@ -81,23 +94,46 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 
 	const resized = (base: Bounds, dx: number, dy: number): Bounds => {
 		let { left, top, width, height } = base;
-		const cw = (size: number) => target.constrainWidth?.(size) ?? Math.max(target.minWidth,size);
-		const ch = (size: number) => target.constrainHeight?.(size) ?? Math.max(target.minHeight,size);
-		if (handle === 'bottom-right' || handle === 'right') width = cw(width + dx);
-		if (handle === 'bottom-right' || handle === 'bottom') height = ch(height + dy);
-		if (handle === 'left') {
+		const cw = (size: number) => target.constrainWidth?.(size) ?? Math.max(target.minWidth, size);
+		const ch = (size: number) => target.constrainHeight?.(size) ?? Math.max(target.minHeight, size);
+		if (handle.includes('right')) width = cw(width + dx);
+		if (handle.includes('bottom')) height = ch(height + dy);
+		if (handle.includes('left')) {
 			const next = cw(width - dx);
 			left += width - next;
 			width = next;
 		}
-		if (handle === 'top') {
+		if (handle.includes('top')) {
 			const next = ch(height - dy);
 			top += height - next;
 			height = next;
 		}
 		return { left, top, width, height };
 	};
+	const cancelPendingMove = (): void => {
+		if (moveRaf) {
+			window.cancelAnimationFrame(moveRaf);
+			moveRaf = 0;
+		}
+		pendingPoint = null;
+	};
+	const flushPendingMove = (): void => {
+		if (moveRaf) {
+			window.cancelAnimationFrame(moveRaf);
+			moveRaf = 0;
+		}
+		if (!pendingPoint || !anchor || !target.element.isConnected) {
+			pendingPoint = null;
+			return;
+		}
+		const dx = pendingPoint.x - anchor.x;
+		const dy = pendingPoint.y - anchor.y;
+		pendingPoint = null;
+		if (mode === 'move') target.apply({ ...start, left: start.left + dx, top: start.top + dy });
+		else target.apply(resized(start, dx, dy));
+	};
 	const rebase = (): void => {
+		cancelPendingMove();
 		start = target.bounds();
 		anchor = null;
 	};
@@ -108,6 +144,8 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 	const end = (restore: boolean): void => {
 		if (cancelCurrent !== cancel) return;
 		cancelCurrent = null;
+		if (restore) cancelPendingMove();
+		else flushPendingMove();
 		unlock();
 		shield.remove();
 		window.removeEventListener('keydown', keydown, true);
@@ -156,10 +194,10 @@ export const startMoveResize = (target: MoveResizeTarget, mode: 'move' | 'resize
 			anchor = { x: event.clientX, y: event.clientY };
 			return;
 		}
-		const dx = event.clientX - anchor.x;
-		const dy = event.clientY - anchor.y;
-		if (mode === 'move') target.apply({ ...start, left: start.left + dx, top: start.top + dy });
-		else target.apply(resized(start, dx, dy));
+		pendingPoint = { x: event.clientX, y: event.clientY };
+		if (!moveRaf) {
+			moveRaf = window.requestAnimationFrame(flushPendingMove);
+		}
 	});
 	shield.addEventListener('pointerdown', (event) => {
 		swallow(event);

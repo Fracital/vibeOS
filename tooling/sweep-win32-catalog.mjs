@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// Behaviour sweep for every program in the vibeOS Win32 HLE catalog.
+// Behaviour sweep for every program in the vibeOS Win32 HRT catalog.
 //
 // Boots each target headless in Node (one forked process per target, so a guest
-// that spins inside a synchronous HLE handler cannot stall the sweep), drives a
+// that spins inside a synchronous HRT handler cannot stall the sweep), drives a
 // short scripted interaction, and records what a user would see go wrong:
 //   boot: time to first window, title, size, non-blank pixels, PNG
 //   menus: WM_INITMENU + WM_INITMENUPOPUP for every top-level menu
 //   about: the first "About" menu command, the dialog it opens and its PNG
 //   open: the first "Open" menu command and whether a file dialog was requested
 //   resize: the primary window grown by 160x100, then a PNG
-// plus every MessageBox text with the HLE calls just before it, each
+// plus every MessageBox text with the HRT calls just before it, each
 // [win32-fallback] line, crashes (OOB, missing opcode, unimplemented import),
 // and the DLLs the loader could not find.
 //
@@ -299,9 +299,9 @@ function createMemoryFs() {
 }
 
 function crashCause(message) {
-	const m = /Unimplemented (?:Win32 HLE import )?([\w.-]+)!([\w@#?$]+)/.exec(message);
+	const m = /Unimplemented (?:Win32 HRT import )?([\w.-]+)!([\w@#?$]+)/.exec(message);
 	if (m) return { kind: 'missing-import', fn: `${m[1].toLowerCase()}!${m[2]}` };
-	if (/Unknown HLE thunk/.test(message)) return { kind: 'bad-thunk' };
+	if (/Unknown HRT thunk/.test(message)) return { kind: 'bad-thunk' };
 	if (/opcode|Unsupported instruction|#UD|invalid instruction/i.test(message)) return { kind: 'missing-opcode' };
 	if (/out of bounds|memory access|page fault|access violation|unmapped/i.test(message)) return { kind: 'oob' };
 	if (/Maximum call stack|stack overflow/i.test(message)) return { kind: 'js-stack-overflow' };
@@ -538,7 +538,7 @@ async function runChild(target, budgetMs, outDir) {
 		},
 	});
 
-	// ring buffer of the last HLE calls with their EAX, so a MessageBox or crash can be
+	// ring buffer of the last HRT calls with their EAX, so a MessageBox or crash can be
 	// traced to the API that returned something real Windows would not
 	const w = hle.win32;
 	const nameCache = new Map();
@@ -601,7 +601,7 @@ async function runChild(target, budgetMs, outDir) {
 	const isConsole = hle.loadedImage?.info?.subsystem === 3;
 	r.console = isConsole;
 
-	// top-level means not WS_CHILD: the HLE stores an owned popup's owner (a dialog box's parent
+	// top-level means not WS_CHILD: the HRT stores an owned popup's owner (a dialog box's parent
 	// window) in parentHwnd, so parentHwnd === 0 alone missed every modal About box
 	const topWindows = () => w.getWindowTreeSnapshot().windows.filter((s) => s.visible && (s.parentHwnd === 0 || (s.style & 0x4000_0000) === 0));
 	const primaryWin = () => selectPrimaryWin32Window(w.getWindowTreeSnapshot().windows) ?? null;
@@ -809,7 +809,7 @@ async function runChild(target, budgetMs, outDir) {
 		r.com = comActivations;
 		r.errors = errors.slice(0, 20);
 		r.dllMisses = [...new Set(dllMisses)];
-		// every export the guest bound to an HLE thunk (all loaded modules), for the import
+		// every export the guest bound to an HRT thunk (all loaded modules), for the import
 		// count column of the gap table
 		r.hleImports = w.imports.list().map((e) => `${resolveApiSetDll(e.dllName.replace(/^.*[/\\]/, '')).toLowerCase().replace(/\.dll$/, '')}!${e.ordinal !== null && !e.funcName ? `Ordinal#${e.ordinal}` : e.funcName}`);
 	}
@@ -950,7 +950,7 @@ async function main() {
 		summary.buckets[r.bucket] = (summary.buckets[r.bucket] ?? 0) + 1;
 		for (const c of new Set(r.classes)) (summary.classes[c] ??= []).push(r.id);
 	}
-	// gap table: each HLE import with the number of targets that bind it, and the targets whose
+	// gap table: each HRT import with the number of targets that bind it, and the targets whose
 	// call to it ended in a catalog fallback instead of a handler
 	const imports = new Map();
 	for (const r of results) {

@@ -1,4 +1,4 @@
-// vLAN plumbing for the page: the HLE Wisp mux joins the relay's virtual LAN (holyWisp 0xE6),
+// vLAN plumbing for the page: the HRT Wisp mux joins the relay's virtual LAN (holyWisp 0xE6),
 // publishes the adapter to src/dom/networkState.ts, ipconfig shows it, and Node servers listen on it
 // through the Dusk relay adapter. Run: node --experimental-transform-types --test src/nt/vlanNetwork.test.mjs
 import assert from 'node:assert/strict';

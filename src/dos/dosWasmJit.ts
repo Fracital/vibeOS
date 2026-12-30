@@ -7437,7 +7437,7 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// Group 4 byte (0xFE): /0 INC r/m8; /1 DEC r/m8; or direct WASM HLE trap 0xFE 0x38 0xC0 (CB_GUEST_HLE)
+				// Group 4 byte (0xFE): /0 INC r/m8; /1 DEC r/m8; or direct WASM HRT trap 0xFE 0x38 0xC0 (CB_GUEST_HLE)
 				if (op === 0xFE) {
 					if (
 						!hasLock &&

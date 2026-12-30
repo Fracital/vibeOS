@@ -1,4 +1,4 @@
-// Guest-memory marshalling between the x86 Win32 HLE and the ported ntdll layers:
+// Guest-memory marshalling between the x86 Win32 HRT and the ported ntdll layers:
 // Nt*/Zw* executive calls (syscalls.ts), Ldr* loader calls and NTDLL CRT leaf
 // functions (ldrCrt.ts). The ported tables take host values (strings, objects,
 // bigints); this file reads stdcall/cdecl arguments out of guest memory, calls
@@ -34,7 +34,7 @@ export interface NtdllBridgeModule {
 }
 
 export interface NtdllBridgeHost {
-	// shared kernel state, so file paths and the object namespace match the rest of the HLE
+	// shared kernel state, so file paths and the object namespace match the rest of the HRT
 	syscallOptions?: () => NtdllSyscallTableOptions;
 	pebAddress?: number;
 	tebAddress?: number;
@@ -47,7 +47,7 @@ export interface NtdllBridgeHost {
 }
 
 // handles created by the ported syscall table live in their own guest range so
-// they never collide with kernel32, NtKernel file handles or other HLE pools
+// they never collide with kernel32, NtKernel file handles or other HRT pools
 // (0x69xx, 0x62xx and 0x64xx are taken by bulkApiCompat, modernWin32Dlls and winSecurityDlls)
 export const NTDLL_BRIDGE_HANDLE_BASE = 0x6a00_0000;
 const HANDLE_RANGE_MASK = 0xff00_0000;
@@ -186,8 +186,8 @@ export class NtdllHleBridge {
 		if (this.ldr) return this.ldr;
 		this.ldr = new NtdllLoader({
 			memory: this.mem,
-			// only ever answers with a module the HLE already resolved, so the
-			// loader never falls through to a PeStubRegistry image the HLE cannot run
+			// only ever answers with a module the HRT already resolved, so the
+			// loader never falls through to a PeStubRegistry image the HRT cannot run
 			onResolveModule: () => this.pendingModule,
 		});
 		return this.ldr;
@@ -620,7 +620,7 @@ export class NtdllHleBridge {
 				return this.ok(res.status, 2);
 			}
 
-			// waits only cover objects the table created: kernel32 handles keep going to the HLE scheduler
+			// waits only cover objects the table created: kernel32 handles keep going to the HRT scheduler
 			case 'NtWaitForSingleObject': {
 				const h = fromBridgeHandle(a(0));
 				if (h === null) return null;
@@ -653,7 +653,7 @@ export class NtdllHleBridge {
 
 	// =========================================================================
 	// Ldr* loader calls (ldrCrt.ts NtdllLoader for refcounts, pinning and
-	// notifications; module addresses always come from the HLE's own loader)
+	// notifications; module addresses always come from the HRT's own loader)
 	// =========================================================================
 	private ensureLdrModuleByName(name: string): { base: number } | null {
 		const known = this.loader.getModuleByName(name);
@@ -727,7 +727,7 @@ export class NtdllHleBridge {
 			case 'LdrUnloadDll': {
 				if (ldr.getModuleByBase(a(0))) return this.ok(ldr.LdrUnloadDll(a(0)), 1);
 
-				// the HLE never unmaps modules, so a handle it knows is a successful no-op
+				// the HRT never unmaps modules, so a handle it knows is a successful no-op
 				return this.ok(this.host.moduleName?.(a(0)) ? NtdllStatus.STATUS_SUCCESS : STATUS_DLL_NOT_FOUND, 1);
 			}
 			case 'LdrDisableThreadCalloutsForDll': {

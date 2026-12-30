@@ -98,7 +98,7 @@ test('parseControlRunDllArgs parses applet, @idx, and tab forms', () => {
 });
 
 // ============================================================================
-// rundll32.exe HLE Dispatch & Guest Fallback Tests
+// rundll32.exe HRT Dispatch & Guest Fallback Tests
 // ============================================================================
 
 test('runDll32 dispatches Control_RunDLL desk.cpl directly to Control Panel applet and tab', async () => {
@@ -229,7 +229,7 @@ test('runDll32 falls back to guest PE loader callback for unknown DLLs and handl
 	assert.equal(parseErr.via, 'parse-error');
 });
 
-test('Rundll32Dispatcher supports registering custom HLE handlers', async () => {
+test('Rundll32Dispatcher supports registering custom HRT handlers', async () => {
 	const dispatcher = new Rundll32Dispatcher();
 	dispatcher.registerHandler('demo.dll', 'Ping', (cmd) => ({
 		ok: true,

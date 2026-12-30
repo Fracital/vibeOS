@@ -1,6 +1,6 @@
 // Real 32-bit x86 (i386) CPU state, instruction decoder, and executor.
 // Supports the Win32 C-compiler instruction set, ModRM/SIB addressing,
-// FS: TEB segment overrides, REP string ops, and HLE thunk trapping.
+// FS: TEB segment overrides, REP string ops, and HRT thunk trapping.
 
 import {
 	CPU_STATE_ADDR,
@@ -275,7 +275,7 @@ export class X86Cpu {
 				if (onHleThunk) {
 					onHleThunk(res.thunkAddr);
 				} else {
-					throw new X86DecodeError('Unhandled HLE thunk during guest callback', this.eip, 0);
+					throw new X86DecodeError('Unhandled HRT thunk during guest callback', this.eip, 0);
 				}
 			} else if (res.kind === 'halted' || res.kind === 'int3') {
 				break;
@@ -348,7 +348,7 @@ export class X86Cpu {
 				if (onHleThunk) {
 					await onHleThunk(res.thunkAddr);
 				} else {
-					throw new X86DecodeError('Unhandled HLE thunk during guest callback', this.eip, 0);
+					throw new X86DecodeError('Unhandled HRT thunk during guest callback', this.eip, 0);
 				}
 			} else if (res.kind === 'halted' || res.kind === 'int3') {
 				break;
@@ -1198,9 +1198,9 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0x6c: // INSB (ring-3 HLE safe port read -> 0xFF)
+			case 0x6c: // INSB (ring-3 HRT safe port read -> 0xFF)
 			case 0x6d: // INSW / INSD
-			case 0x6e: // OUTSB (ring-3 HLE safe no-op)
+			case 0x6e: // OUTSB (ring-3 HRT safe no-op)
 			case 0x6f: { // OUTSW / OUTSD
 				if (rep !== 0 && this.regs[REG.ECX] === 0) return STEP_OK;
 				const isByte = (op & 1) === 0;
@@ -1702,20 +1702,20 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0xe4: { // IN AL, imm8 (ring-3 HLE safe fallback)
+			case 0xe4: { // IN AL, imm8 (ring-3 HRT safe fallback)
 				this.fetchU8();
 				this.setReg8(REG.EAX, 0xff);
 				return STEP_OK;
 			}
 
-			case 0xe5: { // IN AX/EAX, imm8 (ring-3 HLE safe fallback)
+			case 0xe5: { // IN AX/EAX, imm8 (ring-3 HRT safe fallback)
 				this.fetchU8();
 				if (op16) this.setReg16(REG.EAX, 0xffff);
 				else this.regs[REG.EAX] = 0xffff_ffff;
 				return STEP_OK;
 			}
 
-			case 0xe6: // OUT imm8, AL (ring-3 HLE safe no-op)
+			case 0xe6: // OUT imm8, AL (ring-3 HRT safe no-op)
 			case 0xe7: { // OUT imm8, AX/EAX
 				this.fetchU8();
 				return STEP_OK;
@@ -1759,18 +1759,18 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0xec: { // IN AL, DX (ring-3 HLE safe fallback)
+			case 0xec: { // IN AL, DX (ring-3 HRT safe fallback)
 				this.setReg8(REG.EAX, 0xff);
 				return STEP_OK;
 			}
 
-			case 0xed: { // IN AX/EAX, DX (ring-3 HLE safe fallback)
+			case 0xed: { // IN AX/EAX, DX (ring-3 HRT safe fallback)
 				if (op16) this.setReg16(REG.EAX, 0xffff);
 				else this.regs[REG.EAX] = 0xffff_ffff;
 				return STEP_OK;
 			}
 
-			case 0xee: // OUT DX, AL (ring-3 HLE safe no-op)
+			case 0xee: // OUT DX, AL (ring-3 HRT safe no-op)
 			case 0xef: // OUT DX, AX/EAX
 				return STEP_OK;
 
@@ -2740,7 +2740,7 @@ export class X86Cpu {
 				return STEP_OK;
 			}
 
-			case 0x05: // SYSCALL (ring-3 HLE no-op)
+			case 0x05: // SYSCALL (ring-3 HRT no-op)
 			case 0x06: // CLTS
 			case 0x08: // INVD
 			case 0x09: // WBINVD

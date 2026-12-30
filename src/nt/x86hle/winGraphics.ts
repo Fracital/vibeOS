@@ -1,4 +1,4 @@
-// Modular Proton/DXVK-inspired Win32 3D/2D graphics and game-input HLE engine.
+// Modular Proton/DXVK-inspired Win32 3D/2D graphics and game-input HRT engine.
 // Implements:
 //   1. opengl32.dll & glu32.dll (WGL + fixed-function OpenGL software rasterizer)
 //   2. d3d9.dll & d3d8.dll (DXVK-style Direct3D 8/9 COM vtables + software rasterizer)

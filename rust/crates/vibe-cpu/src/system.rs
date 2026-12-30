@@ -187,7 +187,7 @@ pub struct System {
 	/// Implicit supervisor accesses (descriptor tables, TSS, ring 0 stack pushes).
 	pub(crate) supervisor: bool,
 	/// A supervisor data access to a user page is allowed under CR4.SMAP: EFLAGS.AC for
-	/// explicit accesses below CPL 3. True outside instruction execution, so HLE reads and
+	/// explicit accesses below CPL 3. True outside instruction execution, so HRT reads and
 	/// writes through [`Cpu::read_linear`](crate::Cpu::read_linear) are never refused.
 	pub(crate) smap_ok: bool,
 	pub exit: Option<Exit>,

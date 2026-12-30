@@ -1114,7 +1114,7 @@ export function createLoopbackPair(clientHost: string, clientPort: number, serve
 
 let sharedMux: WispMux | null = null;
 
-// one relay connection for every HLE process in the page or worker; null outside a browser
+// one relay connection for every HRT process in the page or worker; null outside a browser
 // context so mock fetch-only transports in Node keep using the HTTP bridge. Headless callers
 // that want raw TCP use createDefaultWinNetTransport() or tryCreateNodeTcpStreamOpener().
 export function defaultWinNetStreamOpener(): WinNetStreamOpener | null {

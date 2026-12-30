@@ -1377,7 +1377,7 @@ export function dispatchDirectSyscall64(
 		}
 
 		case 'ZwOpenMutant': {
-			// No external mutants exist in the HLE kernel; returning STATUS_SUCCESS
+			// No external mutants exist in the HRT kernel; returning STATUS_SUCCESS
 			// makes probes like \Device\ProcmonExternalLogger appear active.
 			const pHandle = ptr32(arg0);
 			if (pHandle !== 0 && pHandle + 8 <= mem.byteLength) {

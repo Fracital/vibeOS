@@ -1,4 +1,4 @@
-// ReactOS shell session on the Win32 HLE: the ReactOS install on the vibedos-reactos disk
+// ReactOS shell session on the Win32 HRT: the ReactOS install on the vibedos-reactos disk
 // (C:\ReactOS, FAT32) supplies explorer.exe, its shell DLLs, its registry hives and its
 // wallpaper, so the ReactOS Desktop entry runs ReactOS's own shell code and draws ReactOS's
 // own windows and icons.
@@ -10,10 +10,10 @@ import type { NtFsLike, NtFsStat } from './types';
 
 export const REACTOS_SYSTEM_ROOT = 'ReactOS';
 
-// real ReactOS images mapped into explorer.exe instead of the HLE packs: the shell namespace
+// real ReactOS images mapped into explorer.exe instead of the HRT packs: the shell namespace
 // and folder views (shell32), the controls they draw with (comctl32) and the explorer
 // window, address bar and start menu (browseui). Their imports of user32, gdi32, kernel32 and
-// the rest still bind to the HLE.
+// the rest still bind to the HRT.
 export const REACTOS_SHELL_DLLS: readonly string[] = ['shell32.dll', 'comctl32.dll', 'browseui.dll', 'shlwapi.dll', 'uxtheme.dll'];
 
 // the default profile of the installed system; HKCU comes from its ntuser.dat
@@ -39,7 +39,7 @@ function normalize(path: string): string {
 	return path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/';
 }
 
-// ReactOS keeps its system tree in C:\ReactOS, while the Win32 HLE answers C:\Windows for
+// ReactOS keeps its system tree in C:\ReactOS, while the Win32 HRT answers C:\Windows for
 // GetWindowsDirectory and GetSystemDirectory and builds shell32.dll, imageres.dll and font
 // paths from it. Paths under drive_c/Windows read the same files from drive_c/ReactOS, so
 // SHGetFileInfo and ExtractIconEx on C:\Windows\system32\shell32.dll get ReactOS's icons.
@@ -122,7 +122,7 @@ export async function mountReactOsHives(registry: NtRegistry, fs: NtFsLike, driv
 			mountRegfHiveLazy(registry, mountPoint, bytes);
 			mounted++;
 		} catch {
-			// a damaged hive leaves that key to the HLE defaults
+			// a damaged hive leaves that key to the HRT defaults
 		}
 	});
 	return mounted;
@@ -162,7 +162,7 @@ export async function activateReactOsVisualStyle(hle: ReactOsVisualStyleHost): P
 export interface VisualStyleChrome {
 	// CSS for windows under `scope`
 	css: string;
-	// SysMetrics CaptionBarHeight: the HLE's iCaptionHeight, so client areas line up
+	// SysMetrics CaptionBarHeight: the HRT's iCaptionHeight, so client areas line up
 	captionHeight: number;
 }
 

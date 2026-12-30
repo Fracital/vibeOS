@@ -1129,7 +1129,7 @@ impl ConsoleHost {
         Ok(self.active_buffer_mut()?.take_dirty_rows())
     }
 
-    // Win32 PascalCase aliases for direct HLE dispatch convenience.
+    // Win32 PascalCase aliases for direct HRT dispatch convenience.
     #[allow(non_snake_case)]
     pub fn AllocConsole(&mut self) -> Result<(), ConsoleError> {
         self.alloc_console()

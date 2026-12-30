@@ -457,6 +457,7 @@ export interface BundledWin32AppSpec {
 	title: string;
 	exeUrl: string;
 	exeName: string;
+	companionExes?: readonly BundledWin32AppExtraFile[];
 	manifestUrl?: string;
 	extraFiles?: readonly BundledWin32AppExtraFile[];
 	extraDirs?: readonly BundledWin32AppExtraDir[];
@@ -690,6 +691,9 @@ function createCoalescedTreeSink(
 	};
 }
 
+// Checked 2026-12-30: pages.eli.gift is unreachable (connect timeout/refused) and
+// https://vibedos-catalog.pages.dev/vibedos/catalogs/companions/ (and mfc42u.dll.br) return HTTP 404.
+// Keep pages.eli.gift until the companion DLL catalog is uploaded to vibedos-catalog.pages.dev.
 const CATALOG_COMPANIONS_BASE = 'https://pages.eli.gift/vibedos/catalogs/companions/';
 const KNOWN_CATALOG_COMPANIONS = new Set(['mfc42u.dll', 'getuname.dll', 'cards.dll']);
 const catalogCompanionCache = new Map<string, Uint8Array>();
@@ -6446,6 +6450,9 @@ export function openBundledWin32App(
 			let detachRenderer: (() => void) | null = null;
 			let conhostView: MountedConhostView | null = null;
 			let stepLoopHandle: X86HleStepLoopHandle | null = null;
+			const companionKernels: X86HleKernel[] = [];
+			const companionStepLoops: X86HleStepLoopHandle[] = [];
+			const companionHandles: LiveWin32ProcessHandle[] = [];
 			const stderrChunks: string[] = [];
 
 			let stopRuntime = (): void => {};
@@ -6486,6 +6493,15 @@ export function openBundledWin32App(
 					stepLoopHandle.stop();
 					stepLoopHandle = null;
 				}
+				for (const loop of companionStepLoops) {
+					loop.stop();
+				}
+				companionStepLoops.length = 0;
+				companionKernels.length = 0;
+				for (const handle of companionHandles) {
+					handle.unregister();
+				}
+				companionHandles.length = 0;
 				if (conhostView) {
 					conhostView.dispose();
 					conhostView = null;
@@ -7283,6 +7299,7 @@ export function openBundledWin32App(
 					}
 
 					const extraList = spec.extraFiles ?? [];
+					const companionList = spec.companionExes ?? [];
 					const extraDirList = spec.extraDirs ?? [];
 					setBootStatus('Loading bundle manifest...', { progress: 0.02, forceLog: true });
 					void ensureAppPreviewCatalogWarmed();
@@ -7291,12 +7308,14 @@ export function openBundledWin32App(
 						spec.id,
 						exeBasename,
 						...extraList.map((e) => basenameOf(e.name)),
+						...companionList.map((e) => basenameOf(e.name)),
 					]);
 
 					const wantedNames = new Set<string>([
 						exeBasename,
 						exeBasename.toLowerCase(),
 						...extraList.flatMap((e) => [e.name, e.name.toLowerCase()]),
+						...companionList.flatMap((e) => [e.name, e.name.toLowerCase()]),
 					]);
 					const chunkedFiles =
 						spec.manifestUrl && !matchChunkedBundleUrl(spec.exeUrl)
@@ -7307,7 +7326,13 @@ export function openBundledWin32App(
 								)
 							: null;
 
-					let totalFilesPlanned = 1 + extraList.length;
+					const extraNamesLower = new Set<string>(extraList.map((e) => e.name.toLowerCase()));
+					const uniqueCompanions = companionList.filter(
+						(c) =>
+							c.name.toLowerCase() !== exeBasename.toLowerCase() &&
+							!extraNamesLower.has(c.name.toLowerCase()),
+					);
+					let totalFilesPlanned = 1 + extraList.length + uniqueCompanions.length;
 					let filesCompleted = 0;
 					let bytesCompleted = 0;
 					let lastUiUpdateAt = 0;
@@ -7323,8 +7348,11 @@ export function openBundledWin32App(
 						});
 					};
 
-					const explicitNamesLower = new Set<string>(extraList.map((e) => e.name.toLowerCase()));
-					const [[ntKernel, catalogExeBytes], extraEntries, extraDirEntries] = await Promise.all([
+					const explicitNamesLower = new Set<string>([
+						...extraNamesLower,
+						...companionList.map((c) => c.name.toLowerCase()),
+					]);
+					const [[ntKernel, catalogExeBytes], extraEntries, companionEntries, extraDirEntries] = await Promise.all([
 						getKernel().then((vibeKernel) =>
 							Promise.all([
 								initNtKernelForProfile(vibeKernel.fs, resolvedCompatProfile),
@@ -7344,6 +7372,14 @@ export function openBundledWin32App(
 							reportDownloadProgress();
 							return [extra.name, data] as const;
 						}),
+						runWithConcurrency(uniqueCompanions, 12, async (companion) => {
+							const fromChunked = chunkedFiles?.[companion.name];
+							const data = fromChunked ?? (await fetchStaticAsset(companion.url));
+							filesCompleted++;
+							bytesCompleted += data.byteLength;
+							reportDownloadProgress();
+							return [companion.name, data] as const;
+						}),
 						chunkedFiles
 							? Promise.resolve(
 									Object.entries(chunkedFiles).filter(
@@ -7361,7 +7397,7 @@ export function openBundledWin32App(
 										reportDownloadProgress();
 									},
 									(filesToFetch, cachedFiles) => {
-										totalFilesPlanned = 1 + extraList.length + filesToFetch + cachedFiles;
+										totalFilesPlanned = 1 + extraList.length + uniqueCompanions.length + filesToFetch + cachedFiles;
 										filesCompleted += cachedFiles;
 										reportDownloadProgress(true);
 									},
@@ -7387,7 +7423,7 @@ export function openBundledWin32App(
 					filesCompleted++;
 					bytesCompleted += exeBytes.byteLength;
 					setBootStatus(`Initializing ${exeBasename}...`, {
-						detail: `${filesCompleted} files (${formatMb(bytesCompleted)}) · mounting into x86 HLE runtime`,
+						detail: `${filesCompleted} files (${formatMb(bytesCompleted)}) · mounting into x86 HRT runtime`,
 						progress: 0.98,
 						forceLog: true,
 					});
@@ -7399,6 +7435,9 @@ export function openBundledWin32App(
 
 					const files: Record<string, Uint8Array> = { [exeBasename]: exeBytes };
 					for (const [name, data] of extraEntries) {
+						files[name] = data;
+					}
+					for (const [name, data] of companionEntries) {
 						files[name] = data;
 					}
 					for (const [name, data] of extraDirEntries) {
@@ -7529,6 +7568,64 @@ export function openBundledWin32App(
 					});
 
 					activeKernel = hleKernel;
+
+					for (const companion of companionList) {
+						const companionBasename = basenameOf(companion.name);
+						const companionWinPath = `${mountCwd.replace(/\\+$/, '')}\\${companionBasename}`;
+						const companionHandle = registerLiveWin32Process({
+							imageName: companionBasename,
+							windowTitle: `${spec.title} (${companionBasename})`,
+							workingSetBytes: (spec.memoryMb ?? 48) * 512 * 1024,
+							terminate: () => win.close(),
+						});
+						companionHandles.push(companionHandle);
+						const companionKernel = await createMainThreadHleKernel({
+							kernel: ntKernel,
+							commandLine: quoteWinArg(companionWinPath),
+							pid: companionHandle.pid,
+							compatProfile: resolvedCompatProfile,
+							jitTiering: bootConfig.jitTiering,
+							systemProvider: win32SystemProvider,
+							memoryMb: spec.memoryMb ?? 48,
+							maxMemoryMb: spec.maxMemoryMb ?? 128,
+							...(spec.env ? { env: spec.env } : {}),
+							callbacks: {
+								onStderr: (text) => {
+									if (stderrChunks.length < 64) stderrChunks.push(text);
+								},
+							},
+						});
+						companionKernels.push(companionKernel);
+						await companionKernel.loadBundle({
+							exeName: companionBasename,
+							files,
+							cwd: mountCwd,
+						});
+						if (disposed || !renderer) return;
+						const companionLoop = companionKernel.stepLoop({
+							maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+							maxWallMs: bootConfig.maxWallMs,
+							bootMaxInstructionsPerFrame: bootConfig.bootMaxInstructionsPerFrame,
+							bootMaxWallMs: bootConfig.bootMaxWallMs,
+							frameIntervalMs: bootConfig.frameIntervalMs,
+							onExit: (result: X86HleRunResult) => {
+								if (disposed) return;
+								if (result.exitCode !== 0) {
+									console.warn(
+										'[win32] companion %s exited with code %d after %d instructions',
+										companionBasename,
+										result.exitCode,
+										result.instructions,
+									);
+								}
+							},
+							onError: (err: unknown) => {
+								if (disposed || isAbortError(err)) return;
+								console.warn('[win32] companion %s runtime error:', companionBasename, err);
+							},
+						});
+						companionStepLoops.push(companionLoop);
+					}
 
 					await hleKernel.loadBundle({
 						exeName: exeBasename,
@@ -8383,7 +8480,7 @@ export function openWin32ExeFromVmDisk(
 						return;
 					}
 					// Route 16-bit MS-DOS MZ/COM binaries (e.g. DOSREP.EXE, COMMAND.COM) through the
-					// in-process DOS HLE loader (accelerated by vibe-hot.wasm) instead of failing in the PE loader.
+					// in-process DOS HRT loader (accelerated by vibe-hot.wasm) instead of failing in the PE loader.
 					if (vmBinKind === 'mz' || vmBinKind === 'com') {
 						void ensureVibeHotLoaded();
 						const { VibeDosMachine, MemoryDosFs } = await loadLegacyDosMachine();
@@ -11908,7 +12005,7 @@ export function openRealProgmanDesktop(
 
 export interface RealExplorerDesktopOptions {
 	// 'reactos' runs the ReactOS install on the vibedos-reactos disk: its explorer.exe, its
-	// shell32, comctl32 and browseui, its registry and its wallpaper, with the HLE metrics of
+	// shell32, comctl32 and browseui, its registry and its wallpaper, with the HRT metrics of
 	// the classic (Windows 2000) profile it is compatible with
 	guestSystem?: 'reactos';
 }
@@ -12009,7 +12106,7 @@ export function openRealExplorerDesktop(
 				osProfile: profile,
 				embedded: false,
 				// the ReactOS shell draws its own desktop, taskbar and folder views; the HTML
-				// desktop icons, taskbar and start menu are only for the HLE shell32
+				// desktop icons, taskbar and start menu are only for the HRT shell32
 				desktopShell: !reactos,
 			});
 
@@ -13221,7 +13318,7 @@ export function openPortableVapp(
 					const exeBasename = basenameOf(installResult.entrypointWinPath) || `${appId}.exe`;
 					const kind = detectPortableBinaryKind(exeBytes, exeBasename);
 
-					// 16-bit DOS MZ / COM path: run in the in-process DOS HLE VGA console (accelerated by vibe-hot.wasm).
+					// 16-bit DOS MZ / COM path: run in the in-process DOS HRT VGA console (accelerated by vibe-hot.wasm).
 					if (kind === 'mz' || kind === 'com') {
 						void ensureVibeHotLoaded();
 						const { VibeDosMachine, MemoryDosFs } = await loadLegacyDosMachine();

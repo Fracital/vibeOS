@@ -519,7 +519,7 @@ export class AlpcBus {
 	}
 
 	/**
-	 * Synchronous LPC/ALPC request/reply for synchronous kernel and HLE syscall paths.
+	 * Synchronous LPC/ALPC request/reply for synchronous kernel and HRT syscall paths.
 	 * Returns STATUS_PENDING if the port handler returns a Promise.
 	 */
 	requestWaitReplySync<TReq = unknown, TReply = unknown>(

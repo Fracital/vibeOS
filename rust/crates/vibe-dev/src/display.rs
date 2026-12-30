@@ -70,8 +70,9 @@ pub const OFF_TILES: usize = 36;
 pub const BATCH: usize = 64;
 
 const SCRATCH_PX: usize = (TILE * TILE) as usize;
-/// Minimum tile count before waking rayon's thread pool (avoids pool overhead on small updates).
-const RAYON_TILE_THRESHOLD: usize = 16;
+/// Minimum tile count before waking rayon's thread pool (avoids pool overhead on small updates
+/// and keeps 1024x768 frames of 192 tiles single-threaded).
+const RAYON_TILE_THRESHOLD: usize = 256;
 
 #[inline]
 fn hash_pixels(px: &[u32]) -> u64 {
@@ -129,6 +130,10 @@ pub struct Display {
 	pending: Vec<bool>,
 	/// Number of `true` entries in `pending` for O(1) idle publish() and early exit.
 	pending_count: usize,
+	/// Cached RGBA pixels of changed VGA tiles rendered during present() so convert_tile() and
+	/// convert_batch() copy them instead of rendering and hashing each tile a second time.
+	vga_tile_cache: Vec<u32>,
+	vga_tile_cached: Vec<bool>,
 	/// Reused scratch buffers to avoid per-frame allocations in present() and convert_batch().
 	scratch_coords: Vec<(u32, u32)>,
 	scratch_rects: Vec<(u32, u32, u32, u32)>,
@@ -172,6 +177,8 @@ impl Display {
 			hash_valid: Vec::new(),
 			pending: Vec::new(),
 			pending_count: 0,
+			vga_tile_cache: Vec::new(),
+			vga_tile_cached: Vec::new(),
 			scratch_coords: Vec::new(),
 			scratch_rects: Vec::new(),
 			scratch_tiles: Vec::new(),
@@ -219,6 +226,9 @@ impl Display {
 						*p = false;
 						self.pending_count -= 1;
 					}
+				}
+				if let Some(c) = self.vga_tile_cached.get_mut(i) {
+					*c = false;
 				}
 			}
 		}
@@ -314,7 +324,7 @@ impl Display {
 							}
 						}
 					}
-					hw.svga.take_display_dirty_band();
+					hw.svga.take_display_dirty_rows();
 				}
 				Layout::Vga(..) => {
 					let n = hw.vga.dac.len().min(self.vga_dac.len());
@@ -329,18 +339,26 @@ impl Display {
 
 		match layout {
 			Layout::Svga(_) => {
-				if let Some((y0, y1)) = hw.svga.take_display_dirty_band() {
+				if let Some(dirty_rows) = hw.svga.take_display_dirty_rows() {
 					let tiles_x = self.tiles_x;
-					let ty_start = y0 / TILE;
-					let ty_end = y1.div_ceil(TILE).min(self.tiles_y);
-					let band_tiles = (ty_end.saturating_sub(ty_start) as usize).saturating_mul(tiles_x as usize);
+					let tiles_y = self.tiles_y;
 					let svga = &hw.svga;
+					let dirty_ty_count = (0..tiles_y)
+						.filter(|&ty| {
+							let idx = ty as usize;
+							idx < dirty_rows.len() && dirty_rows[idx] != 0
+						})
+						.count();
+					let band_tiles = dirty_ty_count.saturating_mul(tiles_x as usize);
 					if band_tiles >= RAYON_TILE_THRESHOLD {
 						self.scratch_coords.clear();
 						self.scratch_coords.reserve(band_tiles.saturating_sub(self.scratch_coords.capacity()));
-						for ty in ty_start..ty_end {
-							for tx in 0..tiles_x {
-								self.scratch_coords.push((tx, ty));
+						for ty in 0..tiles_y {
+							let idx = ty as usize;
+							if idx < dirty_rows.len() && dirty_rows[idx] != 0 {
+								for tx in 0..tiles_x {
+									self.scratch_coords.push((tx, ty));
+								}
 							}
 						}
 						self.scratch_coords
@@ -357,8 +375,12 @@ impl Display {
 							let (i, hash) = self.scratch_hashes[k];
 							self.note_idx(i, hash);
 						}
-					} else {
-						for ty in ty_start..ty_end {
+					} else if band_tiles > 0 {
+						for ty in 0..tiles_y {
+							let idx = ty as usize;
+							if idx >= dirty_rows.len() || dirty_rows[idx] == 0 {
+								continue;
+							}
 							let y = ty * TILE;
 							let th = TILE.min(h - y);
 							let row_base = (ty * tiles_x) as usize;
@@ -398,6 +420,7 @@ impl Display {
 						self.note_idx(i, hash);
 					}
 				} else {
+					let need = tile_count.saturating_mul(SCRATCH_PX);
 					let mut px_buf = [0u32; SCRATCH_PX];
 					for i in 0..tile_count {
 						let (tx, ty) = (i as u32 % tiles_x, i as u32 / tiles_x);
@@ -405,9 +428,20 @@ impl Display {
 						let y = ty * TILE;
 						let tw = TILE.min(w - x);
 						let th = TILE.min(h - y);
-						let px = &mut px_buf[..(tw * th) as usize];
+						let px_len = (tw * th) as usize;
+						let px = &mut px_buf[..px_len];
 						vga.render_rect(ram, x, y, tw, th, px);
-						self.note_idx(i, hash_pixels(px));
+						let hash = hash_pixels(px);
+						let changed = !self.hash_valid[i] || self.hashes[i] != hash;
+						self.note_idx(i, hash);
+						if self.pending[i] && (changed || !self.vga_tile_cached[i]) {
+							if self.vga_tile_cache.len() < need {
+								self.vga_tile_cache.resize(need, 0);
+							}
+							let dst = &mut self.vga_tile_cache[i * SCRATCH_PX..i * SCRATCH_PX + px_len];
+							dst.copy_from_slice(px);
+							self.vga_tile_cached[i] = true;
+						}
 					}
 				}
 			}
@@ -433,11 +467,16 @@ impl Display {
 		match self.layout {
 			Layout::Svga(_) => hw.svga.convert_rect(x, y, w, h, px),
 			Layout::Vga(..) => {
-				hw.vga.render_rect(&hw.ram, x, y, w, h, px);
 				let i = (ty * self.tiles_x + tx) as usize;
-				if i < self.hashes.len() {
-					self.hashes[i] = hash_pixels(px);
-					self.hash_valid[i] = true;
+				if self.vga_tile_cached.get(i).copied().unwrap_or(false) {
+					let base = i * SCRATCH_PX;
+					px.copy_from_slice(&self.vga_tile_cache[base..base + px.len()]);
+				} else {
+					hw.vga.render_rect(&hw.ram, x, y, w, h, px);
+					if i < self.hashes.len() {
+						self.hashes[i] = hash_pixels(px);
+						self.hash_valid[i] = true;
+					}
 				}
 			}
 			Layout::None => return (0, 0),
@@ -514,9 +553,14 @@ impl Display {
 				match layout {
 					Layout::Svga(_) => svga.convert_rect(x, y, w, h, slot),
 					Layout::Vga(..) => {
-						vga.render_rect(ram, x, y, w, h, slot);
 						let ti = (ty.saturating_mul(tiles_x).saturating_add(tx)) as usize;
-						self.scratch_hashes.push((ti, hash_pixels(slot)));
+						if self.vga_tile_cached.get(ti).copied().unwrap_or(false) {
+							let base = ti * SCRATCH_PX;
+							slot.copy_from_slice(&self.vga_tile_cache[base..base + slot.len()]);
+						} else {
+							vga.render_rect(ram, x, y, w, h, slot);
+							self.scratch_hashes.push((ti, hash_pixels(slot)));
+						}
 					}
 					Layout::None => {}
 				}
@@ -588,6 +632,8 @@ impl Display {
 		self.pending.clear();
 		self.pending.resize(n, true);
 		self.pending_count = n;
+		self.vga_tile_cached.clear();
+		self.vga_tile_cached.resize(n, false);
 		self.valid = true;
 	}
 
@@ -712,5 +758,68 @@ mod tests {
 		// full_dirty set alone (without dirty) must still force a full repaint in Display::present().
 		m.board.hw.vga.full_dirty = true;
 		assert_eq!(d.present(&mut m), 20, "full_dirty must not be skipped by prepare_if_dirty");
+		assert_eq!(d.convert_batch(&mut m, 0, 20), 20);
+		ack(&d);
+
+		// Partial VGA VRAM write (!invalidated) caches changed tile pixels in present() so
+		// convert_tile()/convert_batch() match direct render_rect() output without re-rendering.
+		m.board.hw.vga.write_mem(&mut m.board.hw.ram, 0xA0000, 0x0F);
+		let dirty = d.present(&mut m);
+		assert!(dirty >= 1, "VGA write must dirty at least one tile");
+		let (tx, ty) = d.tiles()[0];
+		assert!(d.vga_tile_cached[(ty * d.tiles_x + tx) as usize]);
+		let (tw, th) = d.convert_tile(&m, tx, ty);
+		let mut ref_px = vec![0u32; (tw * th) as usize];
+		m.board.hw.vga.render_rect(&m.board.hw.ram, tx * TILE, ty * TILE, tw, th, &mut ref_px);
+		assert_eq!(&d.scratch()[..(tw * th) as usize], &ref_px[..]);
+		assert_eq!(d.convert_batch(&mut m, 0, dirty), dirty);
+		assert_eq!(&d.atlas()[..(tw * th) as usize], &ref_px[..]);
+	}
+
+	#[test]
+	fn svga_present_skips_untouched_middle_tiles_between_distant_writes() {
+		let mut mbr = vec![0u8; 512];
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = crate::disk::Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			crate::machine::ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot test machine");
+		let mut d = Display::new();
+		let ack = |d: &Display| {
+			let seq = d.header().seq.load(Ordering::Acquire);
+			d.header().consumed.store(seq, Ordering::Release);
+		};
+
+		{
+			let s = &mut m.board.hw.svga;
+			for (i, v) in [(4u32, 0u32), (1, 1024), (2, 768), (3, 32), (4, 0x41)] {
+				s.io_write(crate::svga::DISPI_INDEX_PORT, 2, i);
+				s.io_write(crate::svga::DISPI_DATA_PORT, 2, v);
+			}
+		}
+		// 1024x768 = 16 x 12 = 192 tiles.
+		assert_eq!(d.present(&mut m), 192);
+		ack(&d);
+
+		// Corrupt an untouched middle tile's stored hash so we detect if present() hashes it.
+		let mid_idx = (5 * d.tiles_x) as usize;
+		let sentinel = d.hashes[mid_idx] ^ 0xDEAD_BEEF_CAFE_BABEu64;
+		d.hashes[mid_idx] = sentinel;
+
+		// Two distant 4-byte writes: row 0 (tile row 0) and row 750 (tile row 11).
+		m.board.hw.svga.lfb_write(0, &[0xAA, 0xBB, 0xCC, 0x00]);
+		m.board.hw.svga.lfb_write(750 * 1024 * 4, &[0x11, 0x22, 0x33, 0x00]);
+
+		let dirty = d.present(&mut m);
+		assert!(dirty >= 2, "both distant writes must dirty their tiles");
+		let tiles = d.tiles();
+		assert!(tiles.contains(&(0, 0)), "top tile (0, 0) must be listed");
+		assert!(tiles.contains(&(0, 11)), "bottom tile (0, 11) must be listed");
+		assert!(!tiles.contains(&(0, 5)), "untouched middle tile (0, 5) must not be listed");
+		assert_eq!(d.hashes[mid_idx], sentinel, "untouched middle tile must not be hashed");
 	}
 }

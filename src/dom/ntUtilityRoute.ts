@@ -28,7 +28,7 @@ export type NtUtilityRoute =
 	| { kind: 'admin-tools' };
 
 export interface NtUtilityRouteOptions {
-	// true inside an HLE Windows desktop or while a Win32 compat profile is active; outside one,
+	// true inside an HRT Windows desktop or while a Win32 compat profile is active; outside one,
 	// control.exe and cmd.exe keep their XFCE and guest-binary routes
 	windowsSession: boolean;
 }

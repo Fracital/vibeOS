@@ -269,7 +269,7 @@ const IMP = {
 	W16: 5, // (lo: i32, hi: i32, val: i32) -> void
 	W32: 6, // (lo: i32, hi: i32, val: i32) -> void
 	W64: 7, // (lo: i32, hi: i32) -> void (reads STATE_OFF.MEM_VAL)
-	HLE_CALL: 8, // (rip: i64) -> i32 (direct guest HLE trap 0xFE 0x38 0xC0)
+	HLE_CALL: 8, // (rip: i64) -> i32 (direct guest HRT trap 0xFE 0x38 0xC0)
 	AUX: 9, // (op: i32, arg: i32) -> i32 (AES-NI, RDRAND, VERR/VERW, CR write, RDMSR)
 } as const;
 
@@ -7137,7 +7137,7 @@ export class X64WasmJit {
 			}
 
 			// Group 4/5: INC (/0), DEC (/1), CALL r/m64 (/2), JMP r/m64 (/4), PUSH r/m64 (/6) (0xFE, 0xFF)
-			// Also handles the 3-byte guest HLE callback trap 0xFE 0x38 0xC0 (CB_GUEST_HLE) directly in WASM.
+			// Also handles the 3-byte guest HRT callback trap 0xFE 0x38 0xC0 (CB_GUEST_HLE) directly in WASM.
 			if (op === 0xFE || op === 0xFF) {
 				if (
 					op === 0xFE &&

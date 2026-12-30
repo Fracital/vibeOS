@@ -815,6 +815,8 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 			{
 				let (app, id) = (ui.app.clone(), id.to_string());
 				let last_sent = std::cell::Cell::new((0i32, 0i32));
+				let pending_ipc = std::cell::Cell::new(None::<(i32, i32, Instant)>);
+				let last_ipc_at = std::cell::Cell::new(None::<Instant>);
 				picture.add_tick_callback(move |pic, _| {
 					let (pw, ph) = (pic.width(), pic.height());
 					if pw > 0 && ph > 0 {
@@ -831,9 +833,27 @@ fn open_view(id: &str, x: f32, y: f32, w: f32, h: f32) {
 							TickResizeAction::SyncLastSent(w, h) => last_sent.set((w, h)),
 							TickResizeAction::EmitResize(w, h) => {
 								last_sent.set((w, h));
-								post_win(&app, &id, "resize", &format!(",\"width\":{w},\"height\":{h}"));
+								if is_vm_runtime {
+									// Coalesce rapid drag ticks before emitting resize IPC for VM runtimes.
+									pending_ipc.set(Some((w, h, now)));
+								} else {
+									post_win(&app, &id, "resize", &format!(",\"width\":{w},\"height\":{h}"));
+								}
 							}
 							TickResizeAction::WaitPending | TickResizeAction::Noop => {}
+						}
+						if is_vm_runtime {
+							if let Some((rw, rh, at)) = pending_ipc.get() {
+								let debounced = now.saturating_duration_since(at) >= Duration::from_millis(80);
+								let cooled = last_ipc_at
+									.get()
+									.map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_millis(120));
+								if debounced && cooled {
+									pending_ipc.set(None);
+									last_ipc_at.set(Some(now));
+									post_win(&app, &id, "resize", &format!(",\"width\":{rw},\"height\":{rh}"));
+								}
+							}
 						}
 					}
 					glib::ControlFlow::Continue

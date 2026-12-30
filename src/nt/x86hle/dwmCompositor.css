@@ -946,12 +946,12 @@
 }
 
 .w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn-close:hover {
-	background: #c42b1c;
+	background: #E81123;
 	color: #ffffff;
 }
 
 .w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn-close:active {
-	background: #b32619;
+	background: #c50f1f;
 	color: #ffffff;
 }
 
@@ -981,12 +981,12 @@
 }
 
 .w32-dwm-win[data-dwm-style='fluent-10'][data-dark-mode='true'] .w32-dwm-btn-close:hover {
-	background: #c42b1c;
+	background: #E81123;
 	color: #ffffff;
 }
 
 .w32-dwm-win[data-dwm-style='fluent-10'][data-dark-mode='true'] .w32-dwm-btn-close:active {
-	background: #b32619;
+	background: #c50f1f;
 	color: #ffffff;
 }
 

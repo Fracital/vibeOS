@@ -1,5 +1,5 @@
-// Pure JS/TS Win32 rundll32.exe command-line parser and HLE dispatcher.
-// Implements built-in HLE handlers for common Windows rundll32 entrypoints
+// Pure JS/TS Win32 rundll32.exe command-line parser and HRT dispatcher.
+// Implements built-in HRT handlers for common Windows rundll32 entrypoints
 // (Control_RunDLL, FileProtocolHandler, LockWorkStation, SetSuspendState,
 // EditEnvironmentVariables, PrintUIEntry) and a fallback hook for loading real
 // guest DLLs via peLoader.ts.
@@ -417,7 +417,7 @@ function parseWin32BoolFlag(raw: string | undefined, defaultValue = false): bool
 }
 
 // ============================================================================
-// Built-In HLE Dispatchers
+// Built-In HRT Dispatchers
 // ============================================================================
 
 function handleControlRunDll(
@@ -701,7 +701,7 @@ export class Rundll32Dispatcher {
 			via: 'unhandled',
 			exitCode: 1,
 			command: parsed,
-			error: `No HLE handler or guest DLL loader for ${parsed.dllName},${parsed.entryPoint}`,
+			error: `No HRT handler or guest DLL loader for ${parsed.dllName},${parsed.entryPoint}`,
 		};
 	}
 }

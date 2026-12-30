@@ -148,7 +148,7 @@ const K = 'kernel32.dll';
 const NT = 'ntdll.dll';
 const SENTINEL = 0xfeed_f00d;
 
-// a cooperative scheduler for HLE-only threads: runs thunks until the thread returns or yields
+// a cooperative scheduler for HRT-only threads: runs thunks until the thread returns or yields
 function installRunner(win32, cpu, mem) {
 	win32.threads.setCooperativeRunner(async (thread) => {
 		const saved = { regs: new Uint32Array(cpu.regs), eip: cpu.eip, eflags: cpu.eflags, fs: cpu.fsBase };

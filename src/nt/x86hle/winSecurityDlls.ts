@@ -1,4 +1,4 @@
-// Windows Security, DPAPI, Credential Manager, Vault, CNG (bcrypt), WinTrust & NetAPI DLL HLE pack.
+// Windows Security, DPAPI, Credential Manager, Vault, CNG (bcrypt), WinTrust & NetAPI DLL HRT pack.
 // Synchronous, zero-Promise implementation with disjoint handle range 0x6400_0004+.
 // Covers:
 //   - dpapi.dll / crypt32.dll (CryptProtectMemory, CryptUnprotectMemory, CryptProtectDataNoUI, CryptUnprotectDataNoUI)
@@ -1372,7 +1372,7 @@ export class WinSecurityDllPack {
 	}
 
 	/**
-	 * Synchronous HLE dispatcher for Windows security, credential, crypto, trust and NetAPI DLLs.
+	 * Synchronous HRT dispatcher for Windows security, credential, crypto, trust and NetAPI DLLs.
 	 * Returns true if the call was handled, false otherwise.
 	 */
 	dispatch(cpu: X86Cpu, dllName: string, fnName: string): boolean {

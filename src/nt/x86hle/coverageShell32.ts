@@ -1,4 +1,4 @@
-// shell32.dll exports without another handler in the Win32 HLE: the shell
+// shell32.dll exports without another handler in the Win32 HRT: the shell
 // namespace over the file system (IShellFolder, IEnumIDList, IShellItem and
 // IShellItem2, IShellItemArray, a CF_HDROP data object and a default context
 // menu), the ordinal PIDL, path and string helpers, recent documents, the

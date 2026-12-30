@@ -1,4 +1,4 @@
-// Real browser WebGL2-backed OpenGL 3.2 Core bridge for Win32 opengl32.dll HLE.
+// Real browser WebGL2-backed OpenGL 3.2 Core bridge for Win32 opengl32.dll HRT.
 //
 // Forwards guest OpenGL 3.2 Core calls (such as Roblox Studio's DeviceGL backend)
 // directly to a real host WebGL2RenderingContext (native GPU or browser ANGLE/SwiftShader),

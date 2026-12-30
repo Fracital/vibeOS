@@ -1,13 +1,13 @@
-# win32k.sys HLE
+# win32k.sys HRT
 
 `src/dos/win32kHle.ts` (TypeScript engine) and `rust/crates/vibe-dev/src/win32k_hle.rs` (Rust
 engine) run a few entry points of a Windows NT guest's own win32k.sys as host code, through the
-guest kernel HLE trap (opcode `FE 38 C0` written over the first three bytes of the function). The
+guest kernel HRT trap (opcode `FE 38 C0` written over the first three bytes of the function). The
 guest then stops executing those functions as emulated x86.
 
-- TypeScript: part of the guest kernel HLE layer (`src/dos/guestKernelHle.ts`), on when the
+- TypeScript: part of the guest kernel HRT layer (`src/dos/guestKernelHle.ts`), on when the
   machine is created with `guestKernelHle: true`. In vibeBox that is the per-VM setting Settings >
-  System > Acceleration > Guest Kernel HLE (`VmConfig.guestKernelHle`), on by default for the
+  System > Acceleration > Guest Kernel HRT (`VmConfig.guestKernelHle`), on by default for the
   presets in `GUEST_KERNEL_HLE_PRESETS` (Windows XP, which therefore runs on the TypeScript
   engine). With it on, every CPU runs in the machine worker: AP workers have no callback table.
 - Rust: `Board.win32k`, off by default; `VIBEBOX_WIN32K_HLE=1` turns it on in vibebox, and

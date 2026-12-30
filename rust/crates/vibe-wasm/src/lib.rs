@@ -132,7 +132,7 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		windows_json: String::new(),
 		last_root_scan: None,
 		host_dom_cursor_active: true,
-		rust_cursor_suppression_enabled: true,
+		rust_cursor_suppression_enabled: false,
 		cursor_json: String::new(),
 		last_mouse: None,
 		last_buttons: 0,
@@ -821,9 +821,10 @@ pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u
 	}
 }
 
-/// Enables (1, default) or disables (0) Rust-side guest RAM cursor blanking/suppression while
+/// Enables (1) or disables (0, default) Rust-side guest RAM cursor blanking/suppression while
 /// keeping SVGA hardware cursor suppression active. Used by browser workers when JS owns
-/// cursor decoding and blanking for Win16/9x or NT4/2k so Rust and JS never double-blank RAM.
+/// cursor decoding and blanking for Win16/9x or NT4/2k so Rust and JS never double-blank RAM,
+/// and left off by default so WinCE/ReactOS/NT3.x/DOS skip the synchronous restore RAM scan.
 ///
 /// # Safety
 /// `h` from vibe_create_machine.
@@ -1156,7 +1157,7 @@ pub unsafe extern "C" fn vibe_is_guest_cursor_suppressed(h: *mut Host) -> u32 {
 }
 
 /// 1 when any guest mouse transport (PS/2 AUX, SerialMouse, InPort, USB Tablet, VBoxVmmDev,
-/// win32k HLE) is active and listening, else 0.
+/// win32k HRT) is active and listening, else 0.
 ///
 /// # Safety
 /// `h` from vibe_create_machine.
@@ -1412,7 +1413,7 @@ pub extern "C" fn vibe_panic_message_len() -> usize {
 	PANIC.with(|p| p.borrow().len())
 }
 
-// ---- win32k.sys HLE (vibe-dev win32k_hle.rs): the per-VM guest kernel HLE setting ----
+// ---- win32k.sys HRT (vibe-dev win32k_hle.rs): the per-VM guest kernel HRT setting ----
 
 thread_local! {
 	static WIN32K_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1651,7 +1652,7 @@ pub unsafe extern "C" fn vibe_profiler_set_recording(h: *mut Host, recording: u3
 	}
 }
 
-/// Clears all recorded PC samples, timeline entries, and HLE counters.
+/// Clears all recorded PC samples, timeline entries, and HRT counters.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_profiler_reset(h: *mut Host) {
 	if let Some(h) = unsafe { host(h) } {

@@ -14,7 +14,7 @@ AUDITORS = [
     ),
     (
         "tooling/audit-win32-dll-graph.mjs",
-        "Walk all Win32 DLL emulation/HLE/recomp surfaces across rust/crates/vibe-win/src/, rust/crates/vibe-wasm/src/, rust/crates/vibe-box/src/, and src/dos/ (ntdll, kernel32, user32, gdi32, comctl32, comdlg32, shell32, shlwapi, advapi32, uxtheme, dwmapi, winmm, ole32, wininet), build a per-DLL export/caller dependency graph, flag missing/stubbed APIs, and write /tmp/vibeos-tree-audit/dll-graph.json + concise summary.",
+        "Walk all Win32 DLL emulation/HRT/recomp surfaces across rust/crates/vibe-win/src/, rust/crates/vibe-wasm/src/, rust/crates/vibe-box/src/, and src/dos/ (ntdll, kernel32, user32, gdi32, comctl32, comdlg32, shell32, shlwapi, advapi32, uxtheme, dwmapi, winmm, ole32, wininet), build a per-DLL export/caller dependency graph, flag missing/stubbed APIs, and write /tmp/vibeos-tree-audit/dll-graph.json + concise summary.",
     ),
     (
         "tooling/audit-ts-module-graph.mjs",

@@ -589,11 +589,12 @@ export function defaultEditionCursorCssVars(editionId: number): EditionCursorCss
 		arrow: `url("${base}/${arrowFile}") ${arrowHotspot}, default`,
 		ibeam: `url("${base}/ibeam.png") 8 9, text`,
 		hand: handExpr,
-		sizens: `url("${base}/${usesAeroFiles ? 'aero_ns.png' : 'sizens.png'}") 8 8, ns-resize`,
-		sizewe: `url("${base}/${usesAeroFiles ? 'aero_ew.png' : 'sizewe.png'}") 8 8, ew-resize`,
+		sizens: `url("${base}/${usesAeroFiles ? 'aero_ns.png' : 'sizens.png'}") ${usesAeroFiles ? '4 11' : '8 8'}, ns-resize`,
+		sizewe: `url("${base}/${usesAeroFiles ? 'aero_ew.png' : 'sizewe.png'}") ${usesAeroFiles ? '11 4' : '8 8'}, ew-resize`,
 		sizenwse: `url("${base}/${usesAeroFiles ? 'aero_nwse.png' : 'sizenwse.png'}") 8 8, nwse-resize`,
 		sizenesw: `url("${base}/${usesAeroFiles ? 'aero_nesw.png' : 'sizenesw.png'}") 8 8, nesw-resize`,
-		wait: `url("${base}/${usesAeroFiles ? 'aero_busy.png' : 'wait.png'}") 16 16, wait`,
+		// aero_busy.png is a 576x32 18-frame sprite strip, which browsers reject or clip as a static CSS cursor URL.
+		wait: usesAeroFiles ? 'wait' : `url("${base}/wait.png") 16 16, wait`,
 	};
 }
 

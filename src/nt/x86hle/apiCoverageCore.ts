@@ -1,6 +1,6 @@
 // Registry and call context for the Win32 export coverage packs (coverage*.ts).
 //
-// Each pack registers exports that no other handler in the Win32 HLE takes. The
+// Each pack registers exports that no other handler in the Win32 HRT takes. The
 // dispatcher (Win32HleSubsystem.dispatch) consults this table before its own
 // routing, so a name registered here shadows any later handler with the same
 // name: apiCoverage.test.mjs fails when another x86hle source file starts
@@ -103,7 +103,7 @@ interface CoverageEntry {
 	x64?: boolean;
 }
 
-// keyed by function name first: the dispatcher probes this map on every HLE
+// keyed by function name first: the dispatcher probes this map on every HRT
 // call, and a miss on the function name is one string hash
 const TABLE = new Map<string, Map<string, CoverageEntry>>();
 
@@ -347,7 +347,7 @@ export class CoverageCall {
 		return p;
 	}
 
-	// calls another HLE export with x86 stack arguments and returns EAX. The
+	// calls another HRT export with x86 stack arguments and returns EAX. The
 	// forwarded handler pops its own frame; ESP and EIP are restored afterwards.
 	async callHle(dll: string, fn: string, args: readonly number[]): Promise<number> {
 		const cpu = this.cpu;
@@ -376,7 +376,7 @@ export class CoverageCall {
 		if (!this.host.tryDispatchSync(this.cpu, thunk)) await this.host.dispatch(this.cpu, thunk);
 	}
 
-	// runs a guest stdcall callback; HLE calls it makes are dispatched as usual
+	// runs a guest stdcall callback; HRT calls it makes are dispatched as usual
 	callGuest(addr: number, args: readonly number[], cdecl = false): Promise<number> {
 		const onThunk = async (thunk: number): Promise<void> => {
 			if (!this.host.tryDispatchSync(this.cpu, thunk)) await this.host.dispatch(this.cpu, thunk);
@@ -459,7 +459,7 @@ function normalizeDots(p: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// COM objects implemented here: a vtable of HLE thunks (module vibe-com.dll)
+// COM objects implemented here: a vtable of HRT thunks (module vibe-com.dll)
 // over a guest object [vtable, refcount]. State lives on the JS side by address.
 
 const E_NOINTERFACE = 0x8000_4002;
@@ -494,7 +494,7 @@ export class ComClass<S> {
 	readonly name: string;
 	private readonly iids: Set<string>;
 	private readonly methods: ComMethod<S>[];
-	// one vtable per guest address space: a page can run several HLE processes, each with its
+	// one vtable per guest address space: a page can run several HRT processes, each with its
 	// own GuestMemory, and a vtable address from one points at unrelated bytes in another
 	private readonly vtables = new WeakMap<GuestMemory, number>();
 	private readonly states = new Map<number, S>();

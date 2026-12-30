@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Pure Node.js audit of Win32 DLL emulation, HLE, and recomp surfaces across:
+// Pure Node.js audit of Win32 DLL emulation, HRT, and recomp surfaces across:
 //   - rust/crates/vibe-win/src/
 //   - rust/crates/vibe-wasm/src/
 //   - rust/crates/vibe-box/src/
@@ -292,7 +292,7 @@ function classifyStubBody(body, lang) {
 		}
 		const trimmed = body.slice(1, -1).replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
 		if (/^return\s+['"]decline['"];?$/.test(trimmed)) {
-			return { kind: 'soft_stub', reason: 'always declines HLE trap' };
+			return { kind: 'soft_stub', reason: 'always declines HRT trap' };
 		}
 	}
 	return null;
@@ -662,7 +662,7 @@ function main() {
 						category: 'missing_core_api',
 						dll,
 						api,
-						detail: `Core ${dll}.dll export ${api} was not found across scanned emulation/HLE/recomp surfaces`,
+						detail: `Core ${dll}.dll export ${api} was not found across scanned emulation/HRT/recomp surfaces`,
 					});
 				}
 			}

@@ -517,7 +517,7 @@ impl Win30DisplayResizer {
 				calls.push(Win16CallSpec {
 					sel: msel,
 					off: moff,
-					args: vec![h, x as u16, y as u16, w, ht, 1],
+					args: vec![h, x as u16, y as u16, w, ht, 0],
 				});
 				if arrange_children {
 					let child = read_phys_u16(&hw.ram, user_ds_base + h as u64 + 0x02).unwrap_or(0);
@@ -530,6 +530,31 @@ impl Win30DisplayResizer {
 						}
 						if let Some((usel, uoff)) = fn_update {
 							calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![child] });
+						}
+						// Repaint visible MDI child panes (Progman group windows) so icons redraw cleanly
+						// while keeping bRepaint=0 on MoveWindow to avoid double-painting.
+						let mut gc = if (child as u32) + 0x34 <= user_ds_sz {
+							read_phys_u16(&hw.ram, user_ds_base + child as u64 + 0x02).unwrap_or(0)
+						} else {
+							0
+						};
+						for _ in 0..16 {
+							if gc == 0 || (gc as u32) + 0x34 > user_ds_sz {
+								break;
+							}
+							let ga = user_ds_base + gc as u64;
+							let g_style_lo = read_phys_u16(&hw.ram, ga + 0x2E).unwrap_or(0) as u32;
+							let g_style_hi = read_phys_u16(&hw.ram, ga + 0x30).unwrap_or(0) as u32;
+							let g_style = g_style_lo | (g_style_hi << 16);
+							if (g_style & WS_VISIBLE) != 0 {
+								if let Some((isel, ioff)) = fn_inval {
+									calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![gc, 0, 0, 1] });
+								}
+								if let Some((usel, uoff)) = fn_update {
+									calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![gc] });
+								}
+							}
+							gc = read_phys_u16(&hw.ram, ga).unwrap_or(0);
 						}
 					}
 				}
@@ -876,7 +901,7 @@ impl Win30DisplayResizer {
 				calls.push(Win16CallSpec {
 					sel: msel,
 					off: moff,
-					args: vec![h, x as u16, y as u16, w, ht, 1],
+					args: vec![h, x as u16, y as u16, w, ht, 0],
 				});
 			}
 		}
@@ -977,8 +1002,7 @@ impl Win30DisplayResizer {
 			return;
 		}
 		if need_wake {
-			hw.chip.push_scancode(0x2A);
-			hw.chip.push_scancode(0xAA);
+			hw.chip.push_scancode(0x9D);
 			hw.service();
 		}
 	}
@@ -1085,16 +1109,19 @@ impl Win30DisplayResizer {
 		let Some(mut batch) = self.batch.take() else {
 			return false;
 		};
-		// Guard against cooperative task switches hitting TRAP_RET on a different stack.
-		if let Some(saved) = batch.saved.as_ref() {
-			let cur_ss = cpu.seg[SS].selector;
-			let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
-			if cur_ss != saved.ss || cur_sp != saved.expected_ret_sp {
-				// Put batch back and keep TRAP_RET armed so the owning guest task still completes
-				// or restores cleanly instead of leaking patched bytes.
-				cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
-				self.batch = Some(batch);
-				return true;
+		// Guard against cooperative task switches hitting TRAP_RET on a different stack;
+		// check aborted first so a timed-out batch disarms TRAP_RET and bails cleanly.
+		if !batch.aborted {
+			if let Some(saved) = batch.saved.as_ref() {
+				let cur_ss = cpu.seg[SS].selector;
+				let cur_sp = (cpu.gpr[RSP] & 0xFFFF) as u16;
+				if cur_ss != saved.ss || cur_sp != saved.expected_ret_sp {
+					// Put batch back and keep TRAP_RET armed so the owning guest task still completes
+					// or restores cleanly instead of leaking patched bytes.
+					cpu.rip = cpu.rip.wrapping_sub(3) & 0xFFFF;
+					self.batch = Some(batch);
+					return true;
+				}
 			}
 		}
 		batch.in_flight_instrs = 0;

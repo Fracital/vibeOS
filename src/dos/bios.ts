@@ -1025,10 +1025,10 @@ export class PcBios {
 			this.memory.setInterruptVector(hwIrqVector(irq), BIOS_ROM_SEG, HWIRQ_DEFAULT_ROM_OFF + irq * HWIRQ_DEFAULT_STUB_SIZE);
 		}
 
-		// INT 08h (IRQ 0): HLE tick update, real x86 EOI (so V86 VPICD traps port 0x20), INT 1Ch, IRET.
+		// INT 08h (IRQ 0): HRT tick update, real x86 EOI (so V86 VPICD traps port 0x20), INT 1Ch, IRET.
 		this.memory.registerCallback<Cpu16>(CB_INT08, (cpu) => this.handleInt08(cpu));
 		this.installRomStub(INT08_ROM_OFF, [
-			0xFE, 0x38, CB_INT08, // HLE callback: BDA 0x46C/0x470 update
+			0xFE, 0x38, CB_INT08, // HRT callback: BDA 0x46C/0x470 update
 			0x50,                 // push ax
 			0xB0, 0x20,           // mov al, 0x20
 			0xE6, 0x20,           // out 0x20, al
@@ -1038,10 +1038,10 @@ export class PcBios {
 		]);
 		this.memory.setInterruptVector(0x08, BIOS_ROM_SEG, INT08_ROM_OFF);
 
-		// INT 09h (IRQ 1): HLE scancode translate/enqueue, real x86 EOI, IRET.
+		// INT 09h (IRQ 1): HRT scancode translate/enqueue, real x86 EOI, IRET.
 		this.memory.registerCallback<Cpu16>(CB_INT09, (cpu) => this.handleInt09(cpu));
 		this.installRomStub(INT09_ROM_OFF, [
-			0xFE, 0x38, CB_INT09, // HLE callback: key translation/enqueue
+			0xFE, 0x38, CB_INT09, // HRT callback: key translation/enqueue
 			0x50,                 // push ax
 			0xB0, 0x20,           // mov al, 0x20
 			0xE6, 0x20,           // out 0x20, al
@@ -1049,11 +1049,11 @@ export class PcBios {
 			0xCF,                 // iret
 		]);
 		this.memory.setInterruptVector(0x09, BIOS_ROM_SEG, INT09_ROM_OFF);
-		// INT 10h: HLE video BIOS, followed by real x86 OUT DX, AX loop for AH=00h mode sets
+		// INT 10h: HRT video BIOS, followed by real x86 OUT DX, AX loop for AH=00h mode sets
 		// so Windows 9x/ME VDD.VXD traps CRTC/SEQ/GC register programming in V86 mode.
 		this.memory.registerCallback<Cpu16>(CB_INT10, (cpu) => this.handleInt10(cpu));
 		this.installRomStub(INT10_ROM_OFF, [
-			0xFE, 0x38, CB_INT10,               // HLE callback: INT 10h
+			0xFE, 0x38, CB_INT10,               // HRT callback: INT 10h
 			0x2E, 0x83, 0x3E, 0x00, 0xF1, 0x00, // cmp word ptr cs:[0xF100], 0
 			0x74, 0x1A,                         // jz done (+26 -> 0x25)
 			0x50, 0x52, 0x56,                   // push ax; push dx; push si
@@ -1094,7 +1094,7 @@ export class PcBios {
 			0xEE,                   // out dx, al
 			0x5A,                   // pop dx
 			0x58,                   // pop ax
-			0xFE, 0x38, CB_INT13,   // HLE callback: INT 13h
+			0xFE, 0x38, CB_INT13,   // HRT callback: INT 13h
 			0xCF,                   // iret
 		]);
 		this.memory.setInterruptVector(0x13, BIOS_ROM_SEG, INT13_ROM_OFF);
@@ -1129,7 +1129,7 @@ export class PcBios {
 			0xE6, 0xA0,             // 16: out 0xA0, al (slave PIC EOI after 8042 read)
 			0xE6, 0x20,             // 18: out 0x20, al (master PIC EOI)
 			0x58,                   // 1A: pop ax (restore mouse byte in AL)
-			0xFE, 0x38, CB_INT74,   // 1B: HLE callback: consumes AL; CF=1 if full packet + handler ready
+			0xFE, 0x38, CB_INT74,   // 1B: HRT callback: consumes AL; CF=1 if full packet + handler ready
 			0x73, 0x14,             // 1E: jnc done (+20 -> 0x34)
 			0x50, 0x53, 0x51, 0x52, // 20: push status, dx, dy, z (IBM PS/2 BIOS convention)
 			0x2E, 0xFF, 0x1E, INT74_CB_PTR_OFF & 0xFF, (INT74_CB_PTR_OFF >> 8) & 0xFF, // 24: call far cs:[0xEF80]

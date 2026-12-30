@@ -1,4 +1,4 @@
-// Win32 HLE warm app snapshot (.vsnap.br) serializer and deserializer.
+// Win32 HRT warm app snapshot (.vsnap.br) serializer and deserializer.
 // Captures CPU registers (GPR/x87/MMX/XMM/segments), sparse non-zero 4 KiB
 // GuestMemory pages + allocator state, Win32HleSubsystem HWND/class/menu/TLS
 // state, and GDI/window RGBA bitmaps so apps resume instantly with pre-rendered
@@ -628,7 +628,7 @@ export function decodeAppSnapshot(
 
 /**
  * Restore a decoded VSNAP1 snapshot into an already-loaded X86HleKernel instance.
- * Call after `hle.loadBundle(...)` so PE module descriptors and HLE import thunks
+ * Call after `hle.loadBundle(...)` so PE module descriptors and HRT import thunks
  * match the snapshotted binary, then emit the restored window tree and framebuffers.
  */
 export function restoreAppSnapshot(hle: X86HleKernel, snapshot: DecodedAppSnapshot): void {

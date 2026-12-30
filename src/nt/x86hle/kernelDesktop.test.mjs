@@ -866,7 +866,7 @@ test('KernelDesktopSession reconciles taskbar buttons in place, defers Win11 ifr
 	}
 });
 
-test('Win32HtmlRenderer caches Start Menu DOM and toggles instantly without HLE round-trips across all 10 profiles', () => {
+test('Win32HtmlRenderer caches Start Menu DOM and toggles instantly without HRT round-trips across all 10 profiles', () => {
 	class MockEl {
 		constructor(tag, doc) {
 			this.tagName = tag.toUpperCase();
@@ -1117,10 +1117,10 @@ test('Win32HtmlRenderer caches Start Menu DOM and toggles instantly without HLE 
 					: container.querySelector('.w32-shell-start-btn');
 		assert.ok(startTrigger, `${profile}: Start trigger button exists`);
 
-		// First click opens cached Start Menu synchronously with 0 HLE host messages
+		// First click opens cached Start Menu synchronously with 0 HRT host messages
 		startTrigger.dispatchEvent('click');
 		assert.equal(startMenuEl.hidden, false, `${profile}: Start Menu opens immediately on click`);
-		assert.equal(hostMessages.length, 0, `${profile}: Start click needs zero HLE round-trip messages`);
+		assert.equal(hostMessages.length, 0, `${profile}: Start click needs zero HRT round-trip messages`);
 
 		// Second click closes cached Start Menu without removing its DOM node
 		startTrigger.dispatchEvent('click');

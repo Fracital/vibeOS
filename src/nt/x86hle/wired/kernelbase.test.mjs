@@ -41,7 +41,7 @@ test('win11/kernelbase.wasm exposes exact 64-bit vibe-exe2c ABI', () => {
 	]);
 });
 
-test('win11/kernelbase.wasm loads in DecompiledWasmRuntime and executes real entry, HLE, fallback, and clean paths', async () => {
+test('win11/kernelbase.wasm loads in DecompiledWasmRuntime and executes real entry, HRT, fallback, and clean paths', async () => {
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/kernelbase.wasm'));
 	const runtime = new DecompiledWasmRuntime({
 		initialMemoryPages: 256, // 16 MiB shared linear memory
@@ -89,7 +89,7 @@ test('win11/kernelbase.wasm loads in DecompiledWasmRuntime and executes real ent
 		[{ vaHex: '0x0000000180000000', halted: 2 }]
 	);
 
-	// 3. Real clean-returning functions execute with halted=0, no HLE calls, and no fallbacks.
+	// 3. Real clean-returning functions execute with halted=0, no HRT calls, and no fallbacks.
 	for (const va of [0x180001064n, 0x1800010a8n]) {
 		runtime.clearLogs();
 		const res = runtime.execModule('win11/kernelbase.wasm', { entryVa: va });

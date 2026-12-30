@@ -80,7 +80,7 @@ pub struct Segment {
 
 /// Memory, linear while paging is off and physical once CR0.PG is set. A false return is a
 /// page fault; nothing may have been written then. The provided methods are the machine
-/// side (ports, HLE callbacks) and default to an empty bus.
+/// side (ports, HRT callbacks) and default to an empty bus.
 pub trait Bus {
 	fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool;
 	fn write(&mut self, addr: u64, data: &[u8]) -> bool;
@@ -120,7 +120,7 @@ pub trait Bus {
 		None
 	}
 
-	/// The HLE trap `FE 38 id`: RIP already points past it. False raises #UD.
+	/// The HRT trap `FE 38 id`: RIP already points past it. False raises #UD.
 	fn callback(&mut self, _cpu: &mut Cpu, _id: u8) -> bool {
 		false
 	}
@@ -707,7 +707,7 @@ impl Cpu {
 	}
 
 	/// Loads a segment register the way the current mode does (real and V86 mode: base =
-	/// selector * 16), for HLE code that sets ES or DS on return.
+	/// selector * 16), for HRT code that sets ES or DS on return.
 	pub fn load_segment<B: Bus>(&mut self, bus: &mut B, sreg: usize, selector: u16) -> bool {
 		exec::load_segment(self, bus, sreg, selector).is_ok()
 	}

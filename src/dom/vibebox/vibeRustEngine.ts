@@ -90,9 +90,12 @@ import {
 } from './winSnapshotResume';
 
 type EngineWorkerRequest =
-	| Exclude<RustWorkerRequest, { type: 'ack' | 'restore' }>
-	| { type: 'restore'; vds: ArrayBuffer; initialResize?: { width: number; height: number } }
-	| { type: 'ack'; seq?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
+	| Exclude<RustWorkerRequest, { type: 'ack' | 'restore' | 'init' | 'invalidate' | 'pause' }>
+	| (Extract<RustWorkerRequest, { type: 'init' }> & { epoch?: number })
+	| { type: 'restore'; vds: ArrayBuffer; epoch?: number; initialResize?: { width: number; height: number } }
+	| { type: 'invalidate'; epoch?: number }
+	| { type: 'pause'; epoch?: number }
+	| { type: 'ack'; seq?: number; epoch?: number; rects?: ArrayBuffer; pixels?: ArrayBuffer }
 	| { type: 'splashHold'; kind: WindowsBootSplashKind | null }
 	| { type: 'hostDomCursor'; active: boolean }
 	| { type: 'mouseButton'; buttons: number }
@@ -108,7 +111,7 @@ type EngineWorkerRequest =
 	| { type: 'profilerBpClear' }
 	| { type: 'profilerSetPaused'; paused: boolean };
 
-type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { seq?: number; isGraphical?: boolean };
+type EngineFrameEvent = Extract<RustWorkerEvent, { type: 'frame' }> & { seq?: number; epoch?: number; isGraphical?: boolean };
 
 type EngineWorkerEvent =
 	| Exclude<RustWorkerEvent, { type: 'frame' }>
@@ -633,11 +636,15 @@ export class VibeRustSession implements VmSession {
 	private lastCursorName = 'arrow';
 	private lastPointerClient: { clientX: number; clientY: number } | null = null;
 	private syncPointerAfterRestore: (() => void) | null = null;
+	private resetLastSentPointer: (() => void) | null = null;
+	private frameEpoch = 0;
 	// one canvas per guest top-level window over the screen canvas, enabled only in seamless mode
 	private windowCanvases = false;
 	private lastWindows: GuestWindowInfo[] = [];
+	private backingPoolBuf: ArrayBuffer | null = null;
 	private backingImage: ImageData | null = null;
 	private backingBytes: Uint8Array | null = null;
+	private backingU32: Uint32Array | null = null;
 	private haveNonBlackFrame = false;
 	private blackFrameSince = 0;
 	private static readonly BLACK_FRAME_GRACE_MS = 5000;
@@ -818,6 +825,7 @@ export class VibeRustSession implements VmSession {
 				guestIp,
 				guestName: this.config.name,
 				netEnabled,
+				epoch: this.nextFrameEpoch(),
 			});
 			return (await ready) as Extract<EngineWorkerEvent, { type: 'ready' }>;
 		});
@@ -850,8 +858,11 @@ export class VibeRustSession implements VmSession {
 			this.pendingGuestResize = null;
 		}
 		// Transfer the snapshot buffer zero-copy into the worker; compressed .vds.br decodes off-thread via vibe-hot.wasm.
+		const restoreEpoch = this.nextFrameEpoch();
 		this.send(
-			initialResize ? { type: 'restore', vds: stateBuf, initialResize } : { type: 'restore', vds: stateBuf },
+			initialResize
+				? { type: 'restore', vds: stateBuf, epoch: restoreEpoch, initialResize }
+				: { type: 'restore', vds: stateBuf, epoch: restoreEpoch },
 			[stateBuf]
 		);
 		await restored;
@@ -870,6 +881,10 @@ export class VibeRustSession implements VmSession {
 		this.send({ type: 'run' });
 		progress('Running', 1);
 		cb.onReady?.();
+	}
+
+	private nextFrameEpoch(): number {
+		return ++this.frameEpoch;
 	}
 
 	private send(msg: EngineWorkerRequest, transfer: Transferable[] = []): void {
@@ -899,16 +914,16 @@ export class VibeRustSession implements VmSession {
 				this.paint(ev);
 				break;
 			case 'screenSize': {
-				const sizeChanged =
-					!this.sized ||
-					ev.width !== this.width ||
-					ev.height !== this.height ||
-					ev.isGraphical !== this.isGraphical;
+				const resChanged = !this.sized || ev.width !== this.width || ev.height !== this.height;
+				const sizeChanged = resChanged || ev.isGraphical !== this.isGraphical;
 				if (sizeChanged && ev.width > 0 && ev.height > 0) {
 					this.sized = true;
 					this.width = ev.width;
 					this.height = ev.height;
 					this.isGraphical = ev.isGraphical;
+					if (resChanged) {
+						this.resetLastSentPointer?.();
+					}
 					this.placeOverlay();
 					this.callbacks.onScreenSize?.(ev.width, ev.height, this.isGraphical);
 				}
@@ -1191,7 +1206,7 @@ export class VibeRustSession implements VmSession {
 				antialias: false,
 				depth: false,
 				stencil: false,
-				preserveDrawingBuffer: true,
+				preserveDrawingBuffer: false,
 				powerPreference: 'high-performance',
 			});
 		} catch {
@@ -1336,6 +1351,12 @@ export class VibeRustSession implements VmSession {
 		}
 		if (prevBacking && (this.ctx || this.gl)) {
 			this.backingImage = prevBacking;
+			this.backingPoolBuf = prevBacking.data.buffer as ArrayBuffer;
+			this.backingBytes = new Uint8Array(prevBacking.data.buffer, prevBacking.data.byteOffset, prevBacking.data.byteLength);
+			this.backingU32 =
+				(prevBacking.data.byteOffset & 3) === 0 && (prevBacking.data.byteLength & 3) === 0
+					? new Uint32Array(prevBacking.data.buffer, prevBacking.data.byteOffset, prevBacking.data.byteLength >>> 2)
+					: null;
 			this.dirtyMinX = 0;
 			this.dirtyMinY = 0;
 			this.dirtyMaxX = prevBacking.width;
@@ -1382,7 +1403,10 @@ export class VibeRustSession implements VmSession {
 		if (gl && this.glTexture) {
 			const texSizeChanged = this.glTexWidth !== backing.width || this.glTexHeight !== backing.height;
 			const pixels =
-				this.backingBytes && this.backingBytes.buffer === backing.data.buffer
+				this.backingBytes &&
+				this.backingBytes.buffer === backing.data.buffer &&
+				this.backingBytes.byteOffset === backing.data.byteOffset &&
+				this.backingBytes.byteLength === backing.data.byteLength
 					? this.backingBytes
 					: (this.backingBytes = new Uint8Array(backing.data.buffer, backing.data.byteOffset, backing.data.byteLength));
 			// Resize canvas, viewport, and RGBA8 texture atomically so no cleared frame flashes.
@@ -1408,7 +1432,8 @@ export class VibeRustSession implements VmSession {
 				gl.drawArrays(gl.TRIANGLES, 0, 3);
 				return;
 			}
-			const glRects = !this.dirtyRectsOverflow && this.dirtyRects.length > 0 ? this.dirtyRects : null;
+			const rawGlRects = !this.dirtyRectsOverflow && this.dirtyRects.length > 0 ? this.dirtyRects : null;
+			const glRects = rawGlRects ? this.coalesceDirtyRects(rawGlRects) : null;
 			const bw = backing.width;
 			const bh = backing.height;
 			if (dx < 0) {
@@ -1465,9 +1490,10 @@ export class VibeRustSession implements VmSession {
 			return;
 		}
 		// Resize canvas and repaint atomically in the same synchronous turn so no wiped frame flashes.
-		const rectsToDraw = !sizeChanged && !this.dirtyRectsOverflow && this.dirtyRects.length > 0
+		const rawRectsToDraw = !sizeChanged && !this.dirtyRectsOverflow && this.dirtyRects.length > 0
 			? this.dirtyRects
 			: null;
+		const rectsToDraw = rawRectsToDraw ? this.coalesceDirtyRects(rawRectsToDraw) : null;
 		if (sizeChanged && ctx) {
 			canvas.width = backing.width;
 			canvas.height = backing.height;
@@ -1521,28 +1547,96 @@ export class VibeRustSession implements VmSession {
 		this.resetDirtyRect();
 	}
 
+	private coalesceDirtyRects(
+		rects: Array<{ x: number; y: number; w: number; h: number }>
+	): Array<{ x: number; y: number; w: number; h: number }> {
+		if (rects.length <= 1) return rects;
+		const sorted = rects.slice().sort((a, b) => a.y - b.y || a.h - b.h || a.x - b.x);
+		const horiz: Array<{ x: number; y: number; w: number; h: number }> = [];
+		for (let i = 0; i < sorted.length; i++) {
+			const r = sorted[i];
+			const prev = horiz.length > 0 ? horiz[horiz.length - 1] : null;
+			if (prev && prev.y === r.y && prev.h === r.h && r.x <= prev.x + prev.w) {
+				const end = Math.max(prev.x + prev.w, r.x + r.w);
+				prev.w = end - prev.x;
+			} else {
+				horiz.push({ x: r.x, y: r.y, w: r.w, h: r.h });
+			}
+		}
+		if (horiz.length <= 1) return horiz;
+		horiz.sort((a, b) => a.x - b.x || a.w - b.w || a.y - b.y);
+		const merged: Array<{ x: number; y: number; w: number; h: number }> = [];
+		for (let i = 0; i < horiz.length; i++) {
+			const r = horiz[i];
+			const prev = merged.length > 0 ? merged[merged.length - 1] : null;
+			if (prev && prev.x === r.x && prev.w === r.w && r.y <= prev.y + prev.h) {
+				const end = Math.max(prev.y + prev.h, r.y + r.h);
+				prev.h = end - prev.y;
+			} else {
+				merged.push(r);
+			}
+		}
+		return merged;
+	}
+
 	// Copies each changed tile into the persistent backing ImageData and coalesces screen paints onto one rAF.
 	private paint(f: EngineFrameEvent): void {
+		const recycleBuffers = (): void => {
+			const transfer: Transferable[] = [];
+			if (f.rects.byteLength > 0) transfer.push(f.rects);
+			if (f.pixels.byteLength > 0) transfer.push(f.pixels);
+			this.send(
+				{
+					type: 'ack',
+					seq: f.seq,
+					epoch: f.epoch,
+					rects: f.rects.byteLength > 0 ? f.rects : undefined,
+					pixels: f.pixels.byteLength > 0 ? f.pixels : undefined,
+				},
+				transfer
+			);
+		};
+		if (typeof f.epoch === 'number') {
+			if (f.epoch < this.frameEpoch) {
+				// Drop stale frames from before a restore/invalidate/pause while recycling transferred buffers.
+				recycleBuffers();
+				return;
+			}
+			if (f.epoch > this.frameEpoch) {
+				this.frameEpoch = f.epoch;
+			}
+		}
 		const t0 = performance.now();
 		const canvas = this.canvas;
 		if (canvas && (this.ctx || this.gl) && f.width > 0 && f.height > 0) {
 			const nextGraphical = typeof f.isGraphical === 'boolean' ? f.isGraphical : !(f.width === 720 && f.height === 400);
 			const backingResized = !this.backingImage || this.backingImage.width !== f.width || this.backingImage.height !== f.height;
 			if (backingResized) {
-				this.backingImage = new ImageData(f.width, f.height);
-				this.backingBytes = new Uint8Array(this.backingImage.data.buffer, this.backingImage.data.byteOffset, this.backingImage.data.byteLength);
+				const neededBytes = f.width * f.height * 4;
+				if (!this.backingPoolBuf || this.backingPoolBuf.byteLength < neededBytes) {
+					this.backingPoolBuf = new ArrayBuffer(neededBytes);
+				}
+				const clamped = new Uint8ClampedArray(this.backingPoolBuf, 0, neededBytes);
+				this.backingImage = new ImageData(clamped, f.width, f.height);
+				this.backingBytes = new Uint8Array(this.backingPoolBuf, 0, neededBytes);
+				this.backingU32 = new Uint32Array(this.backingPoolBuf, 0, neededBytes >>> 2);
+				this.backingU32.fill(0);
 				this.dirtyMinX = 0;
 				this.dirtyMinY = 0;
 				this.dirtyMaxX = f.width;
 				this.dirtyMaxY = f.height;
 				this.hasDirty = true;
 			}
+			const resChanged = !this.sized || f.width !== this.width || f.height !== this.height;
 			const sizeChanged = canvas.width !== f.width || canvas.height !== f.height || backingResized;
-			if (!this.sized || f.width !== this.width || f.height !== this.height || nextGraphical !== this.isGraphical || sizeChanged) {
+			if (resChanged || nextGraphical !== this.isGraphical || sizeChanged) {
 				this.sized = true;
 				this.width = f.width;
 				this.height = f.height;
 				this.isGraphical = nextGraphical;
+				if (resChanged) {
+					this.resetLastSentPointer?.();
+				}
 				this.placeOverlay();
 				this.callbacks.onScreenSize?.(f.width, f.height, this.isGraphical);
 			}
@@ -1550,11 +1644,29 @@ export class VibeRustSession implements VmSession {
 			const dst = backing.data;
 			const dstW = backing.width;
 			const dstH = backing.height;
-			const srcAll = new Uint8Array(f.pixels);
+			let dstU32 = this.backingU32;
+			if (
+				!dstU32 ||
+				dstU32.buffer !== dst.buffer ||
+				dstU32.byteOffset !== dst.byteOffset ||
+				dstU32.byteLength !== dst.byteLength
+			) {
+				dstU32 =
+					(dst.byteOffset & 3) === 0 && (dst.byteLength & 3) === 0
+						? new Uint32Array(dst.buffer, dst.byteOffset, dst.byteLength >>> 2)
+						: null;
+				this.backingU32 = dstU32;
+			}
+			const srcU32 =
+				(f.pixels.byteLength & 3) === 0
+					? new Uint32Array(f.pixels, 0, f.pixels.byteLength >>> 2)
+					: null;
+			const srcAll = dstU32 && srcU32 ? null : new Uint8Array(f.pixels);
 			const rectCount = Math.min(f.count * 4, f.rects.byteLength >>> 1);
 			const rects = new Uint16Array(f.rects, 0, rectCount);
 			const tileCount = Math.min(f.count, rectCount >>> 2);
 			let off = 0;
+			const MAX_DIRTY_RECTS = 256;
 			for (let i = 0; i < tileCount; i++) {
 				const x = rects[i * 4];
 				const y = rects[i * 4 + 1];
@@ -1562,17 +1674,36 @@ export class VibeRustSession implements VmSession {
 				const h = rects[i * 4 + 3];
 				const rowBytes = w * 4;
 				const tileBytes = rowBytes * h;
-				if (w > 0 && h > 0 && x < dstW && y < dstH && off + tileBytes <= srcAll.byteLength) {
+				if (w > 0 && h > 0 && x < dstW && y < dstH && off + tileBytes <= f.pixels.byteLength) {
 					const copyW = Math.min(w, dstW - x);
 					const copyH = Math.min(h, dstH - y);
-					if (x === 0 && copyW === dstW && w === dstW) {
-						dst.set(srcAll.subarray(off, off + copyH * rowBytes), y * dstW * 4);
-					} else {
-						const copyRowBytes = copyW * 4;
-						for (let row = 0; row < copyH; row++) {
-							const srcRowStart = off + row * rowBytes;
-							const dstRowStart = ((y + row) * dstW + x) * 4;
-							dst.set(srcAll.subarray(srcRowStart, srcRowStart + copyRowBytes), dstRowStart);
+					if (dstU32 && srcU32) {
+						const srcIdx = off >>> 2;
+						if (x === 0 && copyW === dstW && w === dstW) {
+							const dstIdx = y * dstW;
+							const count = copyH * dstW;
+							for (let k = 0; k < count; k++) {
+								dstU32[dstIdx + k] = srcU32[srcIdx + k];
+							}
+						} else {
+							for (let row = 0; row < copyH; row++) {
+								const sBase = srcIdx + row * w;
+								const dBase = (y + row) * dstW + x;
+								for (let col = 0; col < copyW; col++) {
+									dstU32[dBase + col] = srcU32[sBase + col];
+								}
+							}
+						}
+					} else if (srcAll) {
+						if (x === 0 && copyW === dstW && w === dstW) {
+							dst.set(srcAll.subarray(off, off + copyH * rowBytes), y * dstW * 4);
+						} else {
+							const copyRowBytes = copyW * 4;
+							for (let row = 0; row < copyH; row++) {
+								const srcRowStart = off + row * rowBytes;
+								const dstRowStart = ((y + row) * dstW + x) * 4;
+								dst.set(srcAll.subarray(srcRowStart, srcRowStart + copyRowBytes), dstRowStart);
+							}
 						}
 					}
 					if (!this.hasDirty) {
@@ -1588,14 +1719,26 @@ export class VibeRustSession implements VmSession {
 						if (y + copyH > this.dirtyMaxY) this.dirtyMaxY = y + copyH;
 					}
 					if (!this.dirtyRectsOverflow) {
-						if (this.dirtyRects.length < 32) {
+						const prev = this.dirtyRects.length > 0 ? this.dirtyRects[this.dirtyRects.length - 1] : null;
+						if (prev && prev.y === y && prev.h === copyH && prev.x + prev.w === x) {
+							prev.w += copyW;
+						} else if (prev && prev.y === y && prev.h === copyH && x + copyW === prev.x) {
+							prev.x = x;
+							prev.w += copyW;
+						} else if (this.dirtyRects.length < MAX_DIRTY_RECTS) {
 							this.dirtyRects.push({ x, y, w: copyW, h: copyH });
 						} else {
-							this.dirtyRectsOverflow = true;
-							this.dirtyRects.length = 0;
+							const coalesced = this.coalesceDirtyRects(this.dirtyRects);
+							if (coalesced.length < MAX_DIRTY_RECTS) {
+								this.dirtyRects = coalesced;
+								this.dirtyRects.push({ x, y, w: copyW, h: copyH });
+							} else {
+								this.dirtyRectsOverflow = true;
+								this.dirtyRects.length = 0;
+							}
 						}
 					}
-					if (this.windowCanvases && this.layer && this.layer.size > 0) {
+					if (this.windowCanvases && this.layer && this.layer.size > 0 && this.layer.hasOverlap(x, y, copyW, copyH)) {
 						const img = new ImageData(new Uint8ClampedArray(f.pixels, off, tileBytes), w, h);
 						this.layer.paintTile(img, x, y);
 					}
@@ -1616,18 +1759,7 @@ export class VibeRustSession implements VmSession {
 		// never stalls waiting on rAF or reallocates megabytes per frame.
 		const worker = this.worker;
 		if (worker === this.worker) {
-			const transfer: Transferable[] = [];
-			if (f.rects.byteLength > 0) transfer.push(f.rects);
-			if (f.pixels.byteLength > 0) transfer.push(f.pixels);
-			this.send(
-				{
-					type: 'ack',
-					seq: f.seq,
-					rects: f.rects.byteLength > 0 ? f.rects : undefined,
-					pixels: f.pixels.byteLength > 0 ? f.pixels : undefined,
-				},
-				transfer
-			);
+			recycleBuffers();
 		}
 	}
 
@@ -1670,6 +1802,7 @@ export class VibeRustSession implements VmSession {
 		this.layer = new GuestWindowLayer(overlay);
 		this.resizeObserver = new ResizeObserver((entries) => {
 			this.canvasRect = null;
+			this.cachedFitMode = null;
 			const rect = entries[0]?.contentRect;
 			this.placeOverlay(rect?.width, rect?.height);
 		});
@@ -1677,7 +1810,7 @@ export class VibeRustSession implements VmSession {
 		this.placeOverlay();
 		// Apply the era-matched Windows cursor immediately so 1x viewports never show the host vibeOS cursor.
 		this.syncHostDomCursor(document.pointerLockElement !== canvas);
-		this.send({ type: 'invalidate' });
+		this.send({ type: 'invalidate', epoch: this.nextFrameEpoch() });
 
 		if (container.tabIndex < 0) container.tabIndex = 0;
 
@@ -1812,7 +1945,7 @@ export class VibeRustSession implements VmSession {
 		let lastMoveSentAt = 0;
 		let pendingMove: { x: number; y: number; buttons: number } | null = null;
 		let moveFlushTimer: number | null = null;
-		const MOVE_COALESCE_MS = 0;
+		const MOVE_COALESCE_MS = 8;
 		const flushPendingMove = (): void => {
 			if (moveFlushTimer !== null) {
 				window.clearTimeout(moveFlushTimer);
@@ -1830,6 +1963,10 @@ export class VibeRustSession implements VmSession {
 		};
 		const onMove = (ev: PointerEvent): void => {
 			if (isInsideInVmOverlay(ev.target)) return;
+			if (ev.type === 'pointerenter') {
+				this.canvasRect = null;
+				this.cachedFitMode = null;
+			}
 			this.lastPointerClient = { clientX: ev.clientX, clientY: ev.clientY };
 			if (!live() || !this.canvas) return;
 			// Under Pointer Lock, document mousemove handles relative motion exclusively so we never double-inject.
@@ -1843,7 +1980,7 @@ export class VibeRustSession implements VmSession {
 			if (!p.inside && this.buttons === 0 && ev.currentTarget === this.canvas) return;
 			if (p.x === lastSentX && p.y === lastSentY && this.buttons === lastSentButtons) return;
 			const now = performance.now();
-			if (ev.type === 'pointerenter' || now - lastMoveSentAt >= MOVE_COALESCE_MS) {
+			if (ev.type === 'pointerenter' || this.buttons !== lastSentButtons || now - lastMoveSentAt >= MOVE_COALESCE_MS) {
 				pendingMove = { x: p.x, y: p.y, buttons: this.buttons };
 				flushPendingMove();
 				return;
@@ -1852,6 +1989,11 @@ export class VibeRustSession implements VmSession {
 			if (moveFlushTimer === null) {
 				moveFlushTimer = window.setTimeout(flushPendingMove, MOVE_COALESCE_MS - (now - lastMoveSentAt));
 			}
+		};
+		this.resetLastSentPointer = () => {
+			lastSentX = -1;
+			lastSentY = -1;
+			this.canvasRect = null;
 		};
 		this.syncPointerAfterRestore = () => {
 			lastSentX = -1;
@@ -1871,6 +2013,8 @@ export class VibeRustSession implements VmSession {
 		const onButtons = (ev: PointerEvent): void => {
 			if (isInsideInVmOverlay(ev.target)) return;
 			if (ev.type === 'pointerdown') {
+				this.canvasRect = null;
+				this.cachedFitMode = null;
 				for (const w of container.querySelectorAll('.vibebox-invm-window[data-active="true"]')) {
 					(w as HTMLElement).dataset.active = 'false';
 				}
@@ -2014,6 +2158,23 @@ export class VibeRustSession implements VmSession {
 			this.canvasRect = null;
 			this.cachedFitMode = null;
 		};
+		const observedAncestors: HTMLElement[] = [];
+		let cur: HTMLElement | null = canvas;
+		for (let depth = 0; cur && depth < 12; depth++) {
+			if (cur === document.body || cur === document.documentElement) break;
+			observedAncestors.push(cur);
+			if (cur.classList?.contains('vo-window')) break;
+			cur = cur.parentElement;
+		}
+		let ancestorObserver: MutationObserver | null = null;
+		if (typeof MutationObserver === 'function' && observedAncestors.length > 0) {
+			ancestorObserver = new MutationObserver(() => {
+				invalidateCanvasRect();
+			});
+			for (const el of observedAncestors) {
+				ancestorObserver.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+			}
+		}
 		document.addEventListener('mousemove', sendLockedMove);
 		document.addEventListener('pointerlockchange', onPointerLockChange);
 		window.addEventListener('pointerup', onWindowPointerUp);
@@ -2028,6 +2189,9 @@ export class VibeRustSession implements VmSession {
 			}
 			pendingMove = null;
 			this.syncPointerAfterRestore = null;
+			this.resetLastSentPointer = null;
+			ancestorObserver?.disconnect();
+			ancestorObserver = null;
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
 			window.removeEventListener('paste', onPaste, true);
@@ -2121,6 +2285,8 @@ export class VibeRustSession implements VmSession {
 		this.resetDirtyRect();
 		this.backingImage = null;
 		this.backingBytes = null;
+		this.backingU32 = null;
+		this.backingPoolBuf = null;
 		this.haveNonBlackFrame = false;
 		this.blackFrameSince = 0;
 		this.disposeWebGl();
@@ -2177,7 +2343,7 @@ export class VibeRustSession implements VmSession {
 		this.paused = false;
 		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
-		this.send({ type: 'pause' });
+		this.send({ type: 'pause', epoch: this.nextFrameEpoch() });
 		this.releaseSessionGuestIp();
 		this.pauseTelemetryCounters();
 		vibeBoxStore.setState(this.vmId, 'powered-off');
@@ -2189,7 +2355,7 @@ export class VibeRustSession implements VmSession {
 		this.paused = true;
 		this.audioPlayer.clearQueue();
 		this.syncMicCaptureState();
-		this.send({ type: 'pause' });
+		this.send({ type: 'pause', epoch: this.nextFrameEpoch() });
 		this.pauseTelemetryCounters();
 		vibeBoxStore.setState(this.vmId, 'paused');
 	}
@@ -2240,13 +2406,25 @@ export class VibeRustSession implements VmSession {
 	}
 
 	async sendText(text: string): Promise<void> {
+		let batch: number[] = [];
 		for (const ch of text) {
 			const key = TEXT_KEYS.get(ch);
 			if (!key) continue;
 			const make = domCodeToPs2Scancodes(key.code, false);
 			const brk = domCodeToPs2Scancodes(key.code, true);
 			if (!make || !brk) continue;
-			this.sendBytes(key.shift ? [0x2a, ...make, ...brk, 0xaa] : [...make, ...brk]);
+			if (key.shift) {
+				batch.push(0x2a, ...make, ...brk, 0xaa);
+			} else {
+				batch.push(...make, ...brk);
+			}
+			if (batch.length >= 512) {
+				this.sendBytes(batch);
+				batch = [];
+			}
+		}
+		if (batch.length > 0) {
+			this.sendBytes(batch);
 		}
 	}
 
@@ -2658,6 +2836,9 @@ export class VibeRustSession implements VmSession {
 	capturePreview(): string | null {
 		if (!this.canvas || !this.worker) return this.lastPreview;
 		if (this.hasDirty) this.flushPresent();
+		else if (this.gl && this.glTexture && this.glTexWidth > 0 && this.glTexHeight > 0) {
+			this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+		}
 		// the preview keeps the guest resolution (the canvas is sized to the frame). Shrinking it
 		// to 320 px wide here, then again into the manager's preview box, blurred 8pt guest text
 		// twice; the img element does the one smooth downscale at the size it is shown
@@ -2668,6 +2849,9 @@ export class VibeRustSession implements VmSession {
 	captureScreenshot(): string | null {
 		if (!this.canvas || !this.worker) return this.lastScreenshot;
 		if (this.hasDirty) this.flushPresent();
+		else if (this.gl && this.glTexture && this.glTexWidth > 0 && this.glTexHeight > 0) {
+			this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+		}
 		this.lastScreenshot = this.canvas.toDataURL('image/png');
 		return this.lastScreenshot;
 	}
@@ -2762,8 +2946,11 @@ export class VibeRustSession implements VmSession {
 			if (initialResize) {
 				this.pendingGuestResize = null;
 			}
+			const restoreEpoch = this.nextFrameEpoch();
 			this.send(
-				initialResize ? { type: 'restore', vds: buf, initialResize } : { type: 'restore', vds: buf },
+				initialResize
+					? { type: 'restore', vds: buf, epoch: restoreEpoch, initialResize }
+					: { type: 'restore', vds: buf, epoch: restoreEpoch },
 				[buf]
 			);
 			await restored;

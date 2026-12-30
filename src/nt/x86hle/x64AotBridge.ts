@@ -181,7 +181,7 @@ export interface X64AotCallbacks {
 	 */
 	onFallback?: (event: X64AotFallbackEvent, cpuPtr: number, view: DataView) => X64AotFallbackAction | void;
 	/**
-	 * Abort cleanly when an unhandled HLE thunk is encountered. Default: true.
+	 * Abort cleanly when an unhandled HRT thunk is encountered. Default: true.
 	 */
 	abortOnUnhandledHle?: boolean;
 	/**
@@ -1538,7 +1538,7 @@ export interface X64AotDispatcherOptions {
  * pre-lifted functions in X64AotStudio64 (RobloxStudioBeta.wasm).
  *
  * Preserves abortOnUnhandledHle semantics on the underlying bridge: on any
- * unhandled HLE call, fallback, callback limit, or trap, X64HleCpu registers
+ * unhandled HRT call, fallback, callback limit, or trap, X64HleCpu registers
  * remain untouched, the function VA is quarantined, and execution falls back
  * transparently to X64WasmJit.
  */

@@ -320,7 +320,7 @@ export function parseFloatCoreTs(getChar: (i: number) => number): { value: numbe
 
 // Rust/WASM number conversion (rust/crates/vibe-crt-num). Default ON: initialized
 // by ensureOsWasmModulesInitialized() (awaited before guest execution on the main
-// thread via createMainThreadHleKernel and in the HLE worker before kernel creation).
+// thread via createMainThreadHleKernel and in the HRT worker before kernel creation).
 // Opt out with VIBE_CRT_NUM_WASM=0 or globalThis.VIBE_CRT_NUM_WASM = false.
 // Early synchronous callers before init resolves deterministically fall back to
 // parseIntCoreTs/parseFloatCoreTs above.

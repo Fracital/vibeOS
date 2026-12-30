@@ -6,7 +6,7 @@
 // (tooling/bench-hle-startup.mjs) measured 8.1 s of ReadFile in Inferno before
 // its first window and 3.7 s of _lread/_hread in Pinball. This keeps one copy of
 // each file's bytes and serves reads from it, synchronously when the copy is
-// current, so the runner's sync HLE fast path can take ReadFile without a
+// current, so the runner's sync HRT fast path can take ReadFile without a
 // Promise per call.
 //
 // Freshness: every write through an fs object (writeFile, writeFileBytes, rm,
@@ -17,7 +17,7 @@
 // invalidates everything, as the bare counter did. Before the log, one log line
 // written by an app dropped every cached file and listing, so an app reading a
 // 16 MiB file in 64 KiB pieces while logging reloaded the whole file per read
-// (4 GiB copied). All HLE file writes go through kernel.fs, so a process always
+// (4 GiB copied). All HRT file writes go through kernel.fs, so a process always
 // sees its own writes.
 
 import type { NtFsLike } from '../types';

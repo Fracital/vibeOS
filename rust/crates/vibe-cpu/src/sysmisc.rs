@@ -420,6 +420,44 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		self.cpu.update_mode();
 	}
 
+	/// Models the 486/Pentium instruction prefetch queue across `mov cr0, r32` when a 32-bit
+	/// kernel enables paging without identity-mapping the immediately following jump (Windows CE
+	/// 2.0 `KernelStart` executes `mov cr0, eax; jmp ebx` into `0x80203d78`). Only fires when the
+	/// next instruction is unmapped under the new page tables and is a jump to a mapped target.
+	fn prefetch_jmp_after_enable_paging(&mut self) {
+		let cs_base = self.cpu.seg[CS].base;
+		let lin = cs_base.wrapping_add(self.next) & 0xFFFF_FFFF;
+		let saved_cr2 = self.cpu.sys.cr2;
+		if self.cpu.sys.translate(self.bus, lin, Access::Fetch, 0).is_ok() {
+			return;
+		}
+		self.cpu.sys.cr2 = saved_cr2;
+		let mut op = [0u8; 5];
+		if !self.bus.read(lin, &mut op[..2]) {
+			return;
+		}
+		let target = if op[0] == 0xFF && (0xE0..=0xE7).contains(&op[1]) {
+			let reg = (op[1] & 7) as usize;
+			self.gget(reg, 32)
+		} else if op[0] == 0xEB {
+			self.next.wrapping_add(2).wrapping_add(op[1] as i8 as i64 as u64) & 0xFFFF_FFFF
+		} else if op[0] == 0xE9 && self.bus.read(lin, &mut op[..5]) {
+			let disp = i32::from_le_bytes([op[1], op[2], op[3], op[4]]) as i64 as u64;
+			self.next.wrapping_add(5).wrapping_add(disp) & 0xFFFF_FFFF
+		} else {
+			return;
+		};
+		if target > self.cpu.seg[CS].limit as u64 {
+			return;
+		}
+		let target_lin = cs_base.wrapping_add(target) & 0xFFFF_FFFF;
+		if self.cpu.sys.translate(self.bus, target_lin, Access::Fetch, 0).is_ok() {
+			self.next = target;
+		} else {
+			self.cpu.sys.cr2 = saved_cr2;
+		}
+	}
+
 	pub(super) fn mov_control(&mut self, r0: Register, r1: Register) -> Result<(), Fault> {
 		self.need_cpl0()?;
 		if r0.is_tr() || r1.is_tr() {
@@ -464,7 +502,18 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Ok(());
 		}
 		match r0 {
-			Register::CR0 => self.write_cr0(v),
+			Register::CR0 => {
+				let old_cr0 = self.cpu.sys.cr0;
+				self.write_cr0(v);
+				if old_cr0 & CR0_PG == 0
+					&& self.cpu.sys.cr0 & CR0_PG != 0
+					&& self.cpu.mode == Mode::Bits32
+					&& self.cpu.sys.efer & EFER_LMA == 0
+					&& self.cpu.sys.cpl == 0
+				{
+					self.prefetch_jmp_after_enable_paging();
+				}
+			}
 			Register::CR2 => self.cpu.sys.cr2 = v,
 			Register::CR3 => {
 				// with CR4.PCIDE, bit 63 asks to keep the TLB and is not stored; the TLB has no
@@ -1167,5 +1216,43 @@ mod tests {
 		cpu.step(&mut bus).unwrap();
 		assert_eq!(cpu.sys.tsc.wrapping_add(cpu.sys.icount), 2000);
 		assert_eq!(*cpu.sys.msrs.get(&0x3B).unwrap(), 1000);
+	}
+
+	#[test]
+	fn mov_cr0_pg_prefetches_following_jmp_when_unmapped() {
+		let mut bus = FlatBus(vec![0u8; 0x20000]);
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = CR0_PE | CR0_ET;
+		cpu.sys.cpl = 0;
+		cpu.seg[CS].base = 0;
+		cpu.seg[CS].limit = 0xFFFF_FFFF;
+		cpu.sys.seg_attr[CS] |= ATTR_DB;
+		cpu.update_mode();
+
+		// Page directory at 0x10000, page table at 0x11000 mapping only 0x80002000 -> 0x00002000
+		// PDE index for 0x80000000 is 0x200 (byte offset 0x800). PDE 0 (0x00000000) stays empty.
+		let pd = 0x10000u64;
+		let pt = 0x11000u64;
+		bus.write(pd + 0x800, &((pt as u32) | 0x03).to_le_bytes());
+		bus.write(pt + 0x008, &0x0000_2003u32.to_le_bytes());
+		cpu.sys.cr3 = pd;
+
+		// At 0x1000 (unmapped after PG=1): mov cr0, eax; jmp ebx
+		bus.write(0x1000, &[0x0F, 0x22, 0xC0, 0xFF, 0xE3]);
+		cpu.rip = 0x1000;
+		cpu.gpr[RAX] = CR0_PG | CR0_PE | CR0_ET | (1 << 16);
+		cpu.gpr[RBX] = 0x8000_2000;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.rip, 0x8000_2000);
+		assert_ne!(cpu.sys.cr0 & CR0_PG, 0);
+
+		// When the next instruction IS identity-mapped, leave RIP pointing at it normally.
+		bus.write(pd, &((pt as u32) | 0x03).to_le_bytes());
+		bus.write(pt + 0x004, &0x0000_1003u32.to_le_bytes());
+		cpu.sys.cr0 = CR0_PE | CR0_ET;
+		cpu.sys.flush_tlb();
+		cpu.rip = 0x1000;
+		cpu.step(&mut bus).unwrap();
+		assert_eq!(cpu.rip, 0x1003);
 	}
 }

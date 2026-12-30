@@ -1,4 +1,4 @@
-// Real multi-threaded SharedArrayBuffer + Atomics support for x86-32 Win32 HLE.
+// Real multi-threaded SharedArrayBuffer + Atomics support for x86-32 Win32 HRT.
 // Provides SharedGuestMemory (shared WebAssembly.Memory with non-shared fallback),
 // SyscallMailbox (Atomics.wait/notify RPC across worker threads), and Win32ThreadManager
 // (per-thread TEBs, futex-backed Events/Mutexes/Threads, and a reusable Web Worker
@@ -377,7 +377,7 @@ export interface WorkerLike {
 export type WorkerFactory = (url: string) => WorkerLike;
 
 // Guest timers (waitable timers, timer queue timers, registered wait timeouts) run on the
-// guest clock, which Sleep moves forward instead of blocking. The HLE registers these so a
+// guest clock, which Sleep moves forward instead of blocking. The HRT registers these so a
 // wait sees a due timer as signalled and an idle wait lets guest time run to the next one.
 export interface GuestTimerHooks {
 	// signals every timer object whose due time has passed

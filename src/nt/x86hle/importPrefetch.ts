@@ -1,8 +1,8 @@
-// Import closure prefetch for the Win32 HLE loader.
+// Import closure prefetch for the Win32 HRT loader.
 //
 // The PE loader binds imports synchronously: an import DLL that is not in the
-// mounted bundle and has no HLE route becomes a thunk that throws "Unimplemented"
-// on first call, and the MFC family falls to placeholder HLE handlers whose
+// mounted bundle and has no HRT route becomes a thunk that throws "Unimplemented"
+// on first call, and the MFC family falls to placeholder HRT handlers whose
 // AfxWinMain returns 0 at once. Portable catalog packages ship only the app's
 // private DLLs, so mspaint, wordpad and every other MFC app exited before their
 // first window. This walks the static import table of the exe (and of every DLL
@@ -12,8 +12,8 @@
 import { parsePeImage } from '../pe';
 
 // DLLs with a TypeScript implementation in win32Hle.ts and its packs. The real
-// system copies of these import ntdll internals the HLE does not model, so they
-// stay HLE even when the catalog has them.
+// system copies of these import ntdll internals the HRT does not model, so they
+// stay HRT even when the catalog has them.
 const HLE_NATIVE_DLLS = new Set<string>([
 	'advapi32', 'atlthunk', 'avrt', 'bcrypt', 'bcryptprimitives', 'browseui', 'cards', 'cfgmgr32',
 	'chrome_elf', 'combase', 'comctl32', 'comdlg32', 'coremessaging', 'credui', 'crtdll', 'crypt32',
@@ -41,7 +41,7 @@ function normalizeDll(name: string): string {
 }
 
 // True when the loader should get real bytes for this import instead of
-// binding it to HLE thunks.
+// binding it to HRT thunks.
 export function wantsRealImportDll(name: string): boolean {
 	const n = normalizeDll(name);
 	if (!n) return false;

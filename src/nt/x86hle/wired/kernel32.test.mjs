@@ -28,7 +28,7 @@ test('win11/kernel32.wasm exposes exact 64-bit vibe-exe2c ABI', () => {
 	]);
 });
 
-test('win11/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/kernel32.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/kernel32.wasm'));
 	const info = await runtime.loadModule('win11/kernel32.wasm', bytes);

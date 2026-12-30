@@ -1,7 +1,7 @@
 // Live VM Disk Registry and Mount Bridge for vibeOS.
 // Every vibeBox VM appears under /mnt/vm: its primary volume at /mnt/vm/<vmId> and each other
 // disk or partition at /mnt/vm/<vmId>.<suffix> (supporting FAT12/16/32, NTFS, exFAT,
-// ext2/3/4 over cached BlockDevice reads). Routes .exe launches to vibeDOS Suite (Win32 HLE)
+// ext2/3/4 over cached BlockDevice reads). Routes .exe launches to vibeDOS Suite (Win32 HRT)
 // with C:\ = VM disk and Z:\ = vibeOS root (/), and stages non-EXE files to native vibeOS apps.
 //
 // What a volume shows: a stopped VM's disk as its next start will see it, the base image
@@ -14,7 +14,7 @@
 // drag), running or stopped. The VM reads only base + sector overlay, and there is no NTFS
 // or FAT writer that could put host files into that sector overlay, so a host-side file
 // overlay would show files the guest never sees. The in-memory file overlay on the mount
-// object stays for the Win32 HLE prefix sync (prefixManager.ts), which runs programs against
+// object stays for the Win32 HRT prefix sync (prefixManager.ts), which runs programs against
 // it and never claims the guest sees those files.
 
 import type { DesktopAPI } from './types';
@@ -2542,7 +2542,7 @@ export function unregisterRunningVmDisk(vmId: string, options: { keepOffline?: b
 }
 
 // One file from a VM preset's disk image, read whether the VM runs or not: the
-// Win32 HLE takes system files the OS catalogs list but serve no bytes for
+// Win32 HRT takes system files the OS catalogs list but serve no bytes for
 // (aero.msstyles, atl.dll, mfc42.dll) from the image of the same Windows release.
 // null when the VM, the file or the image cannot be read.
 export async function readVmPresetFile(vmId: string, relPath: string): Promise<Uint8Array | null> {
@@ -2817,7 +2817,7 @@ export function createVmMountedNtFs(
 }
 
 // ---------------------------------------------------------------------------
-// File opening bridge (EXE -> vibeDOS Suite Win32 HLE; non-EXE -> native apps)
+// File opening bridge (EXE -> vibeDOS Suite Win32 HRT; non-EXE -> native apps)
 // ---------------------------------------------------------------------------
 
 async function defaultStageVmFile(mount: MountedVmDisk, relPath: string): Promise<string> {

@@ -66,7 +66,7 @@ test('1-byte opcodes: DAA, DAS, AAA, AAS, AAM, AAD, SALC, ARPL, BOUND, FWAIT, CL
 		assert.equal(cpu.halted, false);
 	}
 
-	// IN / OUT / INS / OUTS (safe ring-3 HLE)
+	// IN / OUT / INS / OUTS (safe ring-3 HRT)
 	{
 		const { cpu, mem } = makeCpu([
 			0xe4, 0x60, // IN AL, 0x60

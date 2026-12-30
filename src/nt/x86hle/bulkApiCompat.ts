@@ -52,7 +52,7 @@ const VT_UI1 = 17;
 const VT_UI2 = 18;
 const VT_UI4 = 19;
 
-// Handle bases (disjoint from all other HLE modules)
+// Handle bases (disjoint from all other HRT modules)
 const PRINTER_HANDLE_BASE = 0x6901_0000;
 const IMC_HANDLE_BASE = 0x6902_0000;
 const DEVINFO_HANDLE_BASE = 0x6903_0000;
@@ -571,7 +571,7 @@ function dispatchImm32(cpu: X86Cpu, mem: GuestMemory, fn: string): boolean {
 			returnStdcall(cpu, mem, 0, 1);
 			return true;
 
-		// Cicero (Text Services Framework) queries. The HLE has no TSF, which is a Windows install
+		// Cicero (Text Services Framework) queries. The HRT has no TSF, which is a Windows install
 		// with CUAS off: Cicero is not enabled or started in any thread, the text frame service
 		// counts as disabled, and the toolbar and CoInit skip-mode calls have nothing to act on.
 		// mspaint (XP and later) calls CtfImmIsCiceroEnabled at startup.

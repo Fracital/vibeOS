@@ -1,4 +1,4 @@
-// msvcrt.dll exports without another handler in the Win32 HLE. msvcrtStdio.ts
+// msvcrt.dll exports without another handler in the Win32 HRT. msvcrtStdio.ts
 // (MsvcrtStdio) owns FILE streams and fds, src/nt/crt the string, math and
 // runtime calls and win32Hle.ts dispatchMsvcrt the start-up helpers; this pack
 // adds what programs built against them still import:
@@ -478,7 +478,7 @@ cdecl('__uncaught_exception', (c) => c.ret(stateOf(c).unwindingCxx > 0 ? 1 : 0))
 
 const EXC_SIZE = 12;
 
-// a vtable of HLE thunks { scalar/vector deleting destructor, what } preceded
+// a vtable of HRT thunks { scalar/vector deleting destructor, what } preceded
 // by an RTTI complete object locator, so typeid and dynamic_cast see the class
 function makeVtable(c: CoverageCall, cls: string, bases: string[]): number {
 	const mem = c.mem;

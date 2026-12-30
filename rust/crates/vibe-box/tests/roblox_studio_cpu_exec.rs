@@ -480,7 +480,7 @@ impl PeExecBus {
         let off = (addr - THUNK_BASE) as usize;
         let region = &mut self.regions[self.thunk_region_idx];
         assert!(off + 4 <= region.data.len(), "thunk region exhausted");
-        // FE 38 00 = vibe-cpu HLE callback id=0; 90 = NOP pad
+        // FE 38 00 = vibe-cpu HRT callback id=0; 90 = NOP pad
         region.data[off..off + 4].copy_from_slice(&[0xFE, 0x38, 0x00, 0x90]);
         self.thunks.insert(
             addr,

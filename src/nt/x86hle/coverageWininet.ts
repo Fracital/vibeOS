@@ -1320,7 +1320,7 @@ def(WI, ['InternetCheckConnectionA', 'InternetCheckConnectionW'], 3, async (c) =
 
 // InternetErrorDlg(hWnd, hRequest, dwError, dwFlags, lppvData): with
 // FLAGS_ERROR_UI_FILTER_FOR_ERRORS (1) a request that did not end in 401 or 407 needs nothing.
-// The certificate and password dialogs live in wininet.dll's resources, which this HLE does not
+// The certificate and password dialogs live in wininet.dll's resources, which this HRT does not
 // load, so a case that needs one ends as if the user cancelled it
 def(WI, 'InternetErrorDlg', 5, (c) => {
 	const [hwnd, h, err, flags] = [c.arg(0), c.arg(1), c.arg(2), c.arg(3)];
@@ -2373,7 +2373,7 @@ const monikerClass: ComClass<{ url: string }> = new ComClass<{ url: string }>(
 			},
 		},
 		{ name: 'GetSizeMax', argc: 1, fn: (c, _o, s) => { if (c.arg(1) === 0) return c.ret(E_POINTER); c.mem.writeU64(c.arg(1), BigInt(4 + (s.url.length + 1) * 2)); c.ret(S_OK); } },
-		// no document object server runs in this HLE, so nothing can be instantiated from the data
+		// no document object server runs in this HRT, so nothing can be instantiated from the data
 		{ name: 'BindToObject', argc: 4, fn: (c) => { if (c.arg(4) !== 0) c.mem.writeU32(c.arg(4), 0); c.ret(INET_E_CANNOT_INSTANTIATE_OBJECT); } },
 		{
 			name: 'BindToStorage',

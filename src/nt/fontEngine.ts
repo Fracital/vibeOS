@@ -1,4 +1,4 @@
-// Native host font engine for the Win32 and Win16 HLE GDI.
+// Native host font engine for the Win32 and Win16 HRT GDI.
 //
 // Parses TrueType (glyf outlines, kern, EBLC/EBDT bitmap strikes), Windows
 // .fon/.fnt raster fonts and the compact VFNT tables bundled in src/nt/fonts/,

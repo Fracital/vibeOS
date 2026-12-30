@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Headless Win32 HLE warm snapshot (.vsnap.br) and PNG preview catalog builder.
+// Headless Win32 HRT warm snapshot (.vsnap.br) and PNG preview catalog builder.
 // Boots portable .vapp.br apps in Node.js until their first painted window or
 // idle message loop, renders a real PNG screenshot (compositing real GDI RGBA
 // surfaces + classic Win2k chrome/controls), writes .vsnap.br memory/heap/UI
@@ -520,7 +520,7 @@ function renderChildControl(canvas, winMap, child, originX, originY, scaleX, sca
 					const bh = Math.max(14, Math.min(ch - 4, 20));
 					canvas.fillRect(bx, cy + 2, bw, bh, 212, 208, 200);
 					canvas.strokeBevel(bx, cy + 2, bw, bh, false);
-					// the button's own bitmap cell; a button whose image the HLE could not resolve stays
+					// the button's own bitmap cell; a button whose image the HRT could not resolve stays
 					// blank instead of getting a made-up glyph
 					const icon = decodeToolbarIcon(btn.iconUrl);
 					if (icon) {
@@ -1129,7 +1129,7 @@ function buildShowcaseContactSheet(outDir, catalog, showcasePath) {
 	// Classic Win2k teal desktop backdrop (#008080)
 	sheet.fillRect(0, 0, sheetW, sheetH, 16, 42, 68);
 	sheet.fillRect(0, 0, sheetW, headerH, 10, 36, 106);
-	sheet.drawText(`vibeOS Live Win32 HLE Apps Showcase (${picked.length} real rendered windows)`, 14, 15, 255, 255, 255, sheetW - 28);
+	sheet.drawText(`vibeOS Live Win32 HRT Apps Showcase (${picked.length} real rendered windows)`, 14, 15, 255, 255, 255, sheetW - 28);
 
 	for (let i = 0; i < picked.length; i++) {
 		const id = picked[i];

@@ -798,7 +798,7 @@ export class SmssManager {
 		return { result, durationMs };
 	}
 
-	// Parallelized NT HLE boot pipeline: runs independent subsystem init waves
+	// Parallelized NT HRT boot pipeline: runs independent subsystem init waves
 	// (DOS devices, environment, pending renames, BootExecute, KnownDlls, SubSystems),
 	// Session 0 + Session 1 CSRSS init, and Session 0 wininit + Session 1 winlogon
 	// concurrently via Promise.all, recording per-phase parallel timings in bootMetrics.

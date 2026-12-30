@@ -235,7 +235,7 @@ def(SA, 'SetupDiDestroyClassImageList', 1, async (c) => {
 
 // SetupDiGetWizardPage(DeviceInfoSet, DeviceInfoData, InstallWizardData,
 // PageType, Flags): the select-device page is a property sheet page over
-// setupapi's own dialog and procedure, which the HLE does not carry
+// setupapi's own dialog and procedure, which the HRT does not carry
 const SPWPT_SELECTDEVICE = 1;
 const DIF_INSTALLWIZARD = 0x18;
 def(SA, 'SetupDiGetWizardPage', 5, async (c) => {

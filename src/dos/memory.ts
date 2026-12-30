@@ -1,4 +1,4 @@
-// vibeDOS real-mode 1 MiB + HMA memory, DOSBox-style HLE callback ROM, and PC I/O port bus.
+// vibeDOS real-mode 1 MiB + HMA memory, DOSBox-style HRT callback ROM, and PC I/O port bus.
 
 import { MAX_UNACCEL_MOUSE_STEP, SubpixelDeltaAccumulator, splitMouseDelta } from './mouseSync';
 
@@ -251,6 +251,7 @@ interface PitChannel {
 	mode: number;
 	accessMode: number;
 	latched: number | null;
+	latchedStatus?: number | null;
 	readHigh: boolean;
 	writeHigh: boolean;
 	outHigh?: boolean;
@@ -274,6 +275,7 @@ export class Pit8253 {
 			mode: 3,
 			accessMode: 3,
 			latched: null,
+			latchedStatus: null,
 			readHigh: false,
 			writeHigh: false,
 			outHigh: true,
@@ -312,10 +314,17 @@ export class Pit8253 {
 	writeControl(val: number): void {
 		const chIdx = (val >> 6) & 0x03;
 		if (chIdx === 3) {
-			// 8254 Read-Back Command: bit 5 = 0 latches count for selected channels (bits 1..3).
-			if ((val & 0x20) === 0) {
-				for (let i = 0; i < 3; i++) {
-					if ((val & (2 << i)) !== 0) {
+			// Intel 8254 Read-Back Command: bit 5 = 0 latches count, bit 4 = 0 latches status.
+			// Windows CE 7.0/8.0 OAL sends 0xC2 (both) and reads status first, then count lo/hi.
+			for (let i = 0; i < 3; i++) {
+				if ((val & (2 << i)) !== 0) {
+					if ((val & 0x10) === 0 && (this.channels[i].latchedStatus ?? null) === null) {
+						const ch = this.channels[i];
+						const nullCount = ch.writeHigh ? 0x40 : 0;
+						const outBit = ch.outHigh !== false ? 0x80 : 0;
+						ch.latchedStatus = outBit | nullCount | ((ch.accessMode & 3) << 4) | ((ch.mode & 7) << 1);
+					}
+					if ((val & 0x20) === 0 && this.channels[i].latched === null) {
 						this.advanceChannel(i, 17);
 						this.channels[i].latched = this.channels[i].count & 0xFFFF;
 						this.channels[i].readHigh = false;
@@ -334,6 +343,8 @@ export class Pit8253 {
 		}
 		ch.accessMode = access;
 		ch.mode = (val >> 1) & 0x07;
+		ch.latched = null;
+		ch.latchedStatus = null;
 		ch.readHigh = false;
 		ch.writeHigh = false;
 		ch.outHigh = ch.mode !== 0;
@@ -365,6 +376,11 @@ export class Pit8253 {
 
 	readChannel(chIdx: number): number {
 		const ch = this.channels[chIdx];
+		if (ch.latchedStatus !== null && ch.latchedStatus !== undefined) {
+			const st = ch.latchedStatus;
+			ch.latchedStatus = null;
+			return st;
+		}
 		if (ch.latched === null && !ch.readHigh) {
 			this.advanceChannel(chIdx, 17);
 		}
@@ -525,10 +541,10 @@ export class DosMemory {
 	private readonly fdcSenseQueue: Array<[number, number]> = [];
 	private readonly fdcCyl = new Uint8Array(4);
 
-	// DOSBox-style HLE callbacks indexed by callback ID (0..255)
+	// DOSBox-style HRT callbacks indexed by callback ID (0..255)
 	private readonly callbacks = new Map<number, CallbackHandler>();
 	// callback ids (nonzero entry) whose 32-bit trap DosWasmJit dispatches inside a burst instead
-	// of leaving the JIT for one interpreter step; guest function HLE traps cost about half as
+	// of leaving the JIT for one interpreter step; guest function HRT traps cost about half as
 	// much that way (guestKernelHle.ts)
 	readonly jitInlineCallbacks = new Uint8Array(256);
 
@@ -1181,7 +1197,7 @@ export class DosMemory {
 		return s;
 	}
 
-	// DOSBox-style HLE callback registration in BIOS ROM (F000:1000 + id * 8).
+	// DOSBox-style HRT callback registration in BIOS ROM (F000:1000 + id * 8).
 	// Writes: 0xFE 0x38 <id> 0xCF (IRET) or 0xCB (RETF).
 	registerCallback<TCpu>(
 		id: number,
@@ -1236,7 +1252,9 @@ export class DosMemory {
 			this.picMaster.raiseIrq(irq);
 		} else if (irq >= 8 && irq <= 15) {
 			this.picSlave.raiseIrq(irq - 8);
-			this.picMaster.raiseIrq(2);
+			if ((this.picSlave.irr & ~this.picSlave.imr & 0xFF) !== 0) {
+				this.picMaster.raiseIrq(2);
+			}
 		}
 		this.onIrq?.(irq);
 	}
@@ -1247,7 +1265,7 @@ export class DosMemory {
 			this.picMaster.lowerIrq(irq);
 		} else if (irq >= 8 && irq <= 15) {
 			this.picSlave.lowerIrq(irq - 8);
-			if (this.picSlave.irr === 0) {
+			if ((this.picSlave.irr & ~this.picSlave.imr & 0xFF) === 0) {
 				this.picMaster.lowerIrq(2);
 			}
 		}
@@ -1770,8 +1788,25 @@ export class DosMemory {
 		// PIC 8259A
 		if (port === 0x20) { this.picMaster.writeCommand(v); return; }
 		if (port === 0x21) { this.picMaster.writeData(v); this.tick8042(); return; }
-		if (port === 0xA0) { this.picSlave.writeCommand(v); return; }
-		if (port === 0xA1) { this.picSlave.writeData(v); this.tick8042(); return; }
+		if (port === 0xA0) {
+			this.picSlave.writeCommand(v);
+			if ((this.picSlave.irr & ~this.picSlave.imr & 0xFF) !== 0) {
+				this.picMaster.irr |= 0x04;
+			} else {
+				this.picMaster.irr &= ~0x04;
+			}
+			return;
+		}
+		if (port === 0xA1) {
+			this.picSlave.writeData(v);
+			if ((this.picSlave.irr & ~this.picSlave.imr & 0xFF) !== 0) {
+				this.picMaster.irr |= 0x04;
+			} else {
+				this.picMaster.irr &= ~0x04;
+			}
+			this.tick8042();
+			return;
+		}
 
 		// PIT 8253
 		if (port >= 0x40 && port <= 0x42) { this.pit.writeChannel(port - 0x40, v); return; }

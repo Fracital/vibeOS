@@ -30,7 +30,7 @@
 // Rewind points are sparse VDS1 snapshots (non-zero RAM and VRAM pages plus device state), not
 // page diffs against the previous point; a 256 MiB Windows XP guest is a few tens of MiB each.
 // --trace-dll is accepted for the X86HleKernel runner, which this harness does not host: vibeDOS
-// snapshots run real guest DLLs, so there is no HLE dispatch to trace.
+// snapshots run real guest DLLs, so there is no HRT dispatch to trace.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';

@@ -1,4 +1,4 @@
-// Live user-mode HLE patches for Windows Explorer and shell notifications (Windows 2000, XP, 7, 10).
+// Live user-mode HRT patches for Windows Explorer and shell notifications (Windows 2000, XP, 7, 10).
 //
 // 1. Live taskbar balloon killer (works on already-running snapshots such as winxp.vds.br with no reboot):
 //    - shell32.dll!Shell_NotifyIconW / Shell_NotifyIconA: strips NIF_INFO (0x10) and NIF_REALTIME (0x40),
@@ -548,7 +548,7 @@ export class ExplorerHlePatches {
 
 		const { installed } = this.installForModules(space, mods);
 		for (const trap of installed) {
-			this.log?.(`explorer HLE: trapped ${trap.spec.name} at 0x${trap.va.toString(16)}`);
+			this.log?.(`explorer HRT: trapped ${trap.spec.name} at 0x${trap.va.toString(16)}`);
 		}
 	}
 

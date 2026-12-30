@@ -692,7 +692,7 @@ def('dwmapi.dll', 'DwmDefWindowProc', 5, (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// dbghelp: stack/symbol/minidump helpers (no PDBs or crash dump writer in HLE)
+// dbghelp: stack/symbol/minidump helpers (no PDBs or crash dump writer in HRT)
 
 const DBG = 'dbghelp.dll';
 const ERROR_NOT_SUPPORTED_DBG = 50;

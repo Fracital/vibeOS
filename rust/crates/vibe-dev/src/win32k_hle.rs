@@ -1,4 +1,4 @@
-//! win32k.sys HLE for Windows NT guests, the Rust engine's side of src/dos/win32kHle.ts: entry
+//! win32k.sys HRT for Windows NT guests, the Rust engine's side of src/dos/win32kHle.ts: entry
 //! points of the guest's own win32k.sys run as host code through the `FE 38 C0` trap, so the
 //! guest stops executing them as x86. Same traps, same discovery, same kill switches and the
 //! same differential mode as the TypeScript engine.
@@ -32,7 +32,7 @@ use vibe_cpu::{Bus, Cpu, Mode, CS, SS};
 use crate::guest_windows::{translate, Paging};
 use crate::machine::Hw;
 
-/// The callback id of the guest kernel HLE trap (`FE 38 C0`), as in guestKernelHle.ts.
+/// The callback id of the guest kernel HRT trap (`FE 38 C0`), as in guestKernelHle.ts.
 pub const CB_GUEST_HLE: u8 = 0xC0;
 const TRAP: [u8; 3] = [0xFE, 0x38, CB_GUEST_HLE];
 
@@ -269,7 +269,7 @@ struct WallpaperStretchCache {
 	stretched: Vec<u8>,
 }
 
-/// Per-machine win32k HLE state, owned by the Board and polled by the run loop.
+/// Per-machine win32k HRT state, owned by the Board and polled by the run loop.
 pub struct Win32kHle {
 	/// the whole layer; on by default for Group::Gdi unless VIBEBOX_WIN32K_HLE=0|false|off
 	pub enabled: bool,
@@ -803,8 +803,29 @@ impl Win32kHle {
 			self.mouse_queue.push(MouseRecord { x: lx, y: ly, flags: MOUSE_WHEEL, data: wheel.clamp(-32768, 32767) as i16 as u16 });
 		}
 		if self.mouse_queue.len() > 256 {
-			let n = self.mouse_queue.len() - 256;
-			self.mouse_queue.drain(..n);
+			// Preserve button down/up edges (flags bits 0..9): drop oldest pure moves, then wheel-only.
+			let mut drop_n = self.mouse_queue.len() - 256;
+			self.mouse_queue.retain(|r| {
+				if drop_n > 0 && r.flags == 0 {
+					drop_n -= 1;
+					false
+				} else {
+					true
+				}
+			});
+			if drop_n > 0 {
+				self.mouse_queue.retain(|r| {
+					if drop_n > 0 && r.flags & 0x03ff == 0 {
+						drop_n -= 1;
+						false
+					} else {
+						true
+					}
+				});
+			}
+			if drop_n > 0 {
+				self.mouse_queue.drain(..drop_n);
+			}
 		}
 	}
 
@@ -824,8 +845,24 @@ impl Win32kHle {
 		self.host_owns_keyboard = true;
 		self.key_queue.push(KeyRecord { make: (byte & 0x7f) as u16, flags, bytes });
 		if self.key_queue.len() > 256 {
-			let n = self.key_queue.len() - 256;
-			self.key_queue.drain(..n);
+			// Preserve the in-flight doorbell record at index 0 when key_doorbells > 0, and drop
+			// oldest non-modifier records before touching modifier down/up edges.
+			let start = if self.key_doorbells > 0 { 1 } else { 0 };
+			let mut drop_n = self.key_queue.len() - 256;
+			let mut idx = start;
+			while drop_n > 0 && idx < self.key_queue.len() {
+				let is_mod = matches!(self.key_queue[idx].make, 0x1d | 0x2a | 0x36 | 0x38);
+				if !is_mod {
+					self.key_queue.remove(idx);
+					drop_n -= 1;
+				} else {
+					idx += 1;
+				}
+			}
+			if drop_n > 0 && self.key_queue.len() > start {
+				let avail = self.key_queue.len() - start;
+				self.key_queue.drain(start..start + drop_n.min(avail));
+			}
 		}
 		self.ring_if_idle();
 	}
@@ -903,12 +940,12 @@ impl Win32kHle {
 					}
 				}
 				self.log.push(format!(
-					"win32k HLE: win32k.sys at 0x{:x} (NT {}.{}, subsys {}.{}), skipping Group::Gdi traps",
+					"win32k HRT: win32k.sys at 0x{:x} (NT {}.{}, subsys {}.{}), skipping Group::Gdi traps",
 					m.base, m.os_major, m.os_minor, m.subsys_major, m.subsys_minor
 				));
 			} else {
 				self.log.push(format!(
-					"win32k HLE: win32k.sys at 0x{:x} (NT {}.{}, subsys {}.{})",
+					"win32k HRT: win32k.sys at 0x{:x} (NT {}.{}, subsys {}.{})",
 					m.base, m.os_major, m.os_minor, m.subsys_major, m.subsys_minor
 				));
 			}
@@ -930,7 +967,7 @@ impl Win32kHle {
 			}
 			if let Some(ti) = self.install_target(hw, paging, m, i) {
 				self.states[i].trap = Some(ti);
-				self.log.push(format!("win32k HLE: trapped {} at 0x{:x}", TARGETS[i].name, self.traps[ti].va));
+				self.log.push(format!("win32k HRT: trapped {} at 0x{:x}", TARGETS[i].name, self.traps[ti].va));
 			}
 		}
 		true
@@ -1039,13 +1076,27 @@ impl Win32kHle {
 			let sp = Space { ram: &hw.ram[..], paging };
 			let pe = parse_pe(&sp, m.base)?;
 			let va = if t.export {
-				let rva = pe.exports.iter().find(|(n, _)| n == t.name)?.1;
+				let Some((_, rva)) = pe.exports.iter().find(|(n, _)| n == t.name) else {
+					if !pe.exports.is_empty() {
+						// Export directory is present and parsed, so an absent export (e.g. NT 4.0
+						// lacking EngAlphaBlend / EngSetPointerShape / EngMovePointer) will never appear.
+						self.states[i].unresolvable = true;
+					}
+					return None;
+				};
+				let rva = *rva;
 				let sec = pe.sections.iter().find(|s| rva >= s.0 && rva < s.0 + s.1.max(1))?;
 				if sec.2 & IMAGE_SCN_MEM_EXECUTE == 0 || sec.2 & IMAGE_SCN_MEM_DISCARDABLE != 0 {
 					return None;
 				}
 				m.base.checked_add(rva)?
 			} else {
+				// Signatures starting with XP SP2's hotpatch prologue (8b ff 55 8b ec) never exist in
+				// NT 4.0 (os_major < 5), so skip scanning the multi-MB .text section every poll.
+				if m.os_major < 5 && t.sig.starts_with("8bff558bec") {
+					self.states[i].unresolvable = true;
+					return None;
+				}
 				match self.scan(&sp, m.base, &pe, t.sig) {
 					Ok(v) => v,
 					Err(fatal) => {
@@ -1063,8 +1114,12 @@ impl Win32kHle {
 			let sp = Space { ram: &hw.ram[..], paging };
 			sp.read(va, 160)?
 		};
-		// XP SP2 and later start with the hot patch mov edi,edi; NT 4.0 and 2000 with push ebp
-		if !(entry.starts_with(&[0x8b, 0xff, 0x55, 0x8b, 0xec]) || entry.starts_with(&[0x55, 0x8b, 0xec])) {
+		// XP SP2 and later start with the hot patch mov edi,edi; NT 4.0 and 2000 with push ebp;
+		// NT 4.0 EngCopyBits starts with push ebp; mov ecx, 0; mov ebp, esp.
+		if !(entry.starts_with(&[0x8b, 0xff, 0x55, 0x8b, 0xec])
+			|| entry.starts_with(&[0x55, 0x8b, 0xec])
+			|| entry.starts_with(&[0x55, 0xb9, 0x00, 0x00, 0x00, 0x00, 0x8b, 0xec]))
+		{
 			return None;
 		}
 		let data = match t.kind {
@@ -1160,7 +1215,12 @@ impl Win32kHle {
 		if original.len() < 3 || (original[0] == 0xfe && original[1] == 0x38) {
 			return None;
 		}
-		if !ret_of && !matches!(&original[..3], [0x8b, 0xff, 0x55] | [0x55, 0x8b, 0xec]) {
+		if !ret_of
+			&& !matches!(
+				&original[..3],
+				[0x8b, 0xff, 0x55] | [0x55, 0x8b, 0xec] | [0x55, 0xb9, 0x00]
+			)
+		{
 			return None;
 		}
 		let mut phys = [0u64; 3];
@@ -1348,15 +1408,23 @@ impl Win32kHle {
 			if push_ebp(ctx).is_none() {
 				return false;
 			}
+			ctx.cpu.rip = entry.wrapping_add(3) as u64;
 		} else if o == [0x55, 0x8b, 0xec] {
 			if push_ebp(ctx).is_none() {
 				return false;
 			}
 			ctx.cpu.gpr[5] = ctx.cpu.gpr[4] & 0xffff_ffff;
+			ctx.cpu.rip = entry.wrapping_add(3) as u64;
+		} else if o == [0x55, 0xb9, 0x00] {
+			// NT 4.0 EngCopyBits prologue: push ebp (1); mov ecx, 0 (5); mov ebp, esp (2).
+			if push_ebp(ctx).is_none() {
+				return false;
+			}
+			ctx.cpu.gpr[1] = 0;
+			ctx.cpu.rip = entry.wrapping_add(6) as u64;
 		} else {
 			return false;
 		}
-		ctx.cpu.rip = entry.wrapping_add(3) as u64;
 		true
 	}
 
@@ -2928,7 +2996,7 @@ impl Win32kHle {
 		st.diff_checks += 1;
 		if let Some(b) = bad {
 			st.diff_mismatches += 1;
-			self.log.push(format!("win32k HLE diff: {} differs at byte {} ({}); trap disabled", TARGETS[p.target].name, b, p.note));
+			self.log.push(format!("win32k HRT diff: {} differs at byte {} ({}); trap disabled", TARGETS[p.target].name, b, p.note));
 			let name = TARGETS[p.target].name;
 			self.set_trap_enabled(ctx.hw, name, false);
 		}
@@ -3562,6 +3630,28 @@ mod tests {
 	}
 
 	#[test]
+	fn push_mouse_and_push_scancode_preserve_edges_at_cap() {
+		let mut hle = Win32kHle::default();
+		hle.push_mouse(100, 100, 1, 0, 800, 600); // left down
+		hle.push_mouse(100, 100, 0, 0, 800, 600); // left up
+		for i in 0..300 {
+			hle.push_mouse(100 + (i % 50), 100, 0, -120, 800, 600);
+		}
+		assert_eq!(hle.mouse_queue.len(), 256);
+		assert_eq!(hle.mouse_queue[0].flags, 1); // left down preserved
+		assert_eq!(hle.mouse_queue[1].flags, 2); // left up preserved
+
+		hle.push_scancode(0x2a); // LShift down (in-flight doorbell head)
+		hle.push_scancode(0x1d); // LCtrl down (modifier)
+		for _ in 0..300 {
+			hle.push_scancode(0x1e);
+		}
+		assert_eq!(hle.key_queue.len(), 256);
+		assert_eq!(hle.key_queue[0].make, 0x2a);
+		assert_eq!(hle.key_queue[1].make, 0x1d);
+	}
+
+	#[test]
 	fn signatures_parse_wildcards() {
 		assert_eq!(parse_sig("8bff ??55"), vec![Some(0x8b), Some(0xff), None, Some(0x55)]);
 	}
@@ -3931,5 +4021,72 @@ mod tests {
 			}
 		}
 		assert!(hle_win7.log.iter().any(|l| l.contains("NT 6.1") && l.contains("skipping Group::Gdi")));
+	}
+
+	#[test]
+	fn nt4_eng_copy_bits_prologue_installs_and_declines_cleanly() {
+		let mut m = make_paged_32bit_machine();
+		let paging = paging_of(&m.cpu, m.cpu.sys.cr3);
+
+		// Build a minimal NT 4.0 win32k.sys PE at 0x16_0000 with one executable .text section
+		// exporting only EngCopyBits (prologue: 55 b9 00 00 00 00 8b ec).
+		let base = 0x16_0000u32;
+		write_minimal_pe32(&mut m.board.hw.ram, base, 4, 0, 4, 0);
+		let b = base as usize;
+		let nt = b + 0x80;
+		let opt = nt + 24;
+		let sec = opt + 0x00e0;
+		// NumberOfSections = 1, Export Directory RVA = 0x1200, SizeOfImage = 0x3000.
+		m.board.hw.ram[nt + 6..nt + 8].copy_from_slice(&1u16.to_le_bytes());
+		m.board.hw.ram[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes());
+		m.board.hw.ram[opt + 96..opt + 100].copy_from_slice(&0x1200u32.to_le_bytes());
+		// .text section: rva=0x1000, vsize=0x1000, characteristics=IMAGE_SCN_MEM_EXECUTE
+		m.board.hw.ram[sec..sec + 5].copy_from_slice(b".text");
+		m.board.hw.ram[sec + 8..sec + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+		m.board.hw.ram[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+		m.board.hw.ram[sec + 36..sec + 40].copy_from_slice(&IMAGE_SCN_MEM_EXECUTE.to_le_bytes());
+
+		// Export directory at base + 0x1200: 1 export ("EngCopyBits" -> RVA 0x1000).
+		let ed = b + 0x1200;
+		m.board.hw.ram[ed + 12..ed + 16].copy_from_slice(&0x1240u32.to_le_bytes()); // Name RVA
+		m.board.hw.ram[ed + 20..ed + 24].copy_from_slice(&1u32.to_le_bytes()); // NumberOfFunctions
+		m.board.hw.ram[ed + 24..ed + 28].copy_from_slice(&1u32.to_le_bytes()); // NumberOfNames
+		m.board.hw.ram[ed + 28..ed + 32].copy_from_slice(&0x1260u32.to_le_bytes()); // AddressOfFunctions
+		m.board.hw.ram[ed + 32..ed + 36].copy_from_slice(&0x1264u32.to_le_bytes()); // AddressOfNames
+		m.board.hw.ram[ed + 36..ed + 40].copy_from_slice(&0x1268u32.to_le_bytes()); // AddressOfNameOrdinals
+		m.board.hw.ram[b + 0x1240..b + 0x124b].copy_from_slice(b"win32k.sys\0");
+		m.board.hw.ram[b + 0x1250..b + 0x125c].copy_from_slice(b"EngCopyBits\0");
+		m.board.hw.ram[b + 0x1260..b + 0x1264].copy_from_slice(&0x1000u32.to_le_bytes());
+		m.board.hw.ram[b + 0x1264..b + 0x1268].copy_from_slice(&0x1250u32.to_le_bytes());
+		m.board.hw.ram[b + 0x1268..b + 0x126a].copy_from_slice(&0u16.to_le_bytes());
+
+		// NT 4.0 EngCopyBits prologue at base + 0x1000.
+		let entry_va = base + 0x1000;
+		let prologue = [0x55u8, 0xb9, 0x00, 0x00, 0x00, 0x00, 0x8b, 0xec];
+		m.board.hw.ram[entry_va as usize..entry_va as usize + prologue.len()].copy_from_slice(&prologue);
+
+		let mut hle = Win32kHle::default();
+		hle.listed_base = Some(base);
+		assert!(hle.poll_space(&m.cpu, &mut m.board.hw, paging));
+
+		let copy_idx = TARGETS.iter().position(|t| t.kind == Kind::EngCopyBits).unwrap();
+		let ti = hle.states[copy_idx].trap.expect("NT 4.0 EngCopyBits must be trapped");
+		assert_eq!(&m.board.hw.ram[entry_va as usize..entry_va as usize + 3], &TRAP);
+		// Missing NT 4.0 exports and XP-only hotpatch signatures are marked unresolvable immediately.
+		assert!(hle.all_armed());
+
+		// Decline emulates `push ebp; mov ecx, 0` and resumes at entry + 6 (`mov ebp, esp`).
+		m.cpu.gpr[1] = 0xdead_beef;
+		m.cpu.gpr[4] = 0x11_0000;
+		m.cpu.gpr[5] = 0x1234_5678;
+		let mut ctx = Ctx { cpu: &mut m.cpu, hw: &mut m.board.hw };
+		assert!(hle.decline(&mut ctx, ti, entry_va));
+		assert_eq!(ctx.cpu.gpr[1], 0);
+		assert_eq!(ctx.cpu.gpr[4], 0x10_fffc);
+		assert_eq!(ctx.cpu.rip, (entry_va + 6) as u64);
+		assert_eq!(
+			u32::from_le_bytes(ctx.hw.ram[0x10_fffc..0x11_0000].try_into().unwrap()),
+			0x1234_5678
+		);
 	}
 }

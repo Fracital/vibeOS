@@ -2,7 +2,7 @@
 //
 // Owns guest linear RAM and the 16-byte aligned RGBA8888 composed framebuffer inside
 // WASM linear memory, drives x86-32 execution through Rust `vibe-cpu::Cpu` compiled to
-// wasm32-unknown-unknown, serves high-volume Win32/CRT HLE calls directly in WASM, and
+// wasm32-unknown-unknown, serves high-volume Win32/CRT HRT calls directly in WASM, and
 // exposes zero-copy `Uint8ClampedArray` framebuffer views to the host.
 
 import type { X86Cpu } from './cpu';
@@ -423,8 +423,8 @@ export class WasmHleEngine {
 	 * Binds this WASM engine to an `X86HleKernel` instance without modifying `runner.ts`:
 	 * 1. Rebinds `kernel.mem` zero-copy onto `vibe-hle.wasm` linear memory.
 	 * 2. Replaces `kernel.runFrame` with a WASM-driven execution loop (`hle_run_burst`)
-	 *    using `vibe-cpu::Cpu` + in-WASM fast Win32/CRT HLE, falling back to `kernel.win32`
-	 *    only on complex Win32 HLE thunks or guest faults.
+	 *    using `vibe-cpu::Cpu` + in-WASM fast Win32/CRT HRT, falling back to `kernel.win32`
+	 *    only on complex Win32 HRT thunks or guest faults.
 	 * 3. Mirrors primary window framebuffer updates into the WASM-owned RGBA8888 framebuffer
 	 *    and delivers zero-copy `Uint8ClampedArray` views over WASM linear memory.
 	 */

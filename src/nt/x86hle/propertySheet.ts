@@ -1,6 +1,6 @@
 // comctl32 PropertySheet for 32-bit callers: a #32770 frame that hosts the page dialogs, a
 // tab control (property sheets) or Back/Next/Finish buttons (wizards), and the PSN_ and PSM_
-// protocol between the frame and its pages. The frame's window procedure is an HLE thunk, so
+// protocol between the frame and its pages. The frame's window procedure is an HRT thunk, so
 // button clicks and the PSM_ messages pages send to GetParent(page) come back here.
 
 import type { ParsedDialogControl, ParsedDialogTemplate } from './resources';

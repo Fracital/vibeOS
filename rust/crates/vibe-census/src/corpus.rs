@@ -22,7 +22,7 @@ pub struct Blob {
 }
 
 impl Blob {
-	/// Catalog programs are what the Win32 HLE runs: the game, program and app packs.
+	/// Catalog programs are what the Win32 HRT runs: the game, program and app packs.
 	/// Disk images are system files, run by the full-machine CPUs.
 	pub fn is_catalog(&self) -> bool {
 		self.origins.iter().any(|o| matches!(o.source.as_str(), "games" | "programs" | "apps"))

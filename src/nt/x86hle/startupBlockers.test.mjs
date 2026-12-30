@@ -78,7 +78,7 @@ test('file read cache drops copies after any write through the fs', async () => 
 	assert.deepEqual([...fresh.data], [9, 9, 9]);
 });
 
-test('import prefetch skips HLE-native DLLs and wants app runtimes', () => {
+test('import prefetch skips HRT-native DLLs and wants app runtimes', () => {
 	for (const dll of ['kernel32.dll', 'USER32.DLL', 'comctl32.dll', 'msvcrt.dll', 'api-ms-win-core-heap-l1-1-0.dll', 'ole32.dll']) {
 		assert.equal(wantsRealImportDll(dll), false, dll);
 	}

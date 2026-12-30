@@ -1,4 +1,4 @@
-// Real 32-bit x86 Supermium (v150-r350 / 150.0.7871.289) Win32 HLE runner helpers and profiler.
+// Real 32-bit x86 Supermium (v150-r350 / 150.0.7871.289) Win32 HRT runner helpers and profiler.
 // Tracks PE load timing, instruction throughput, Win32 API call frequencies, and
 // startup milestones (PE load -> TLS init -> CRT init -> PartitionAlloc -> WinMain -> ChromeMain)
 // without ever silently redirecting to vibeBrowser.
@@ -243,7 +243,7 @@ export function formatSupermiumProfileText(snap: SupermiumProfileSnapshot): stri
 		? ((snap.syncApiCalls / snap.totalApiCalls) * 100).toFixed(1)
 		: '0.0';
 	const lines: string[] = [
-		`Supermium ${snap.version} (${snap.releaseTag}) Win32 HLE Profiler`,
+		`Supermium ${snap.version} (${snap.releaseTag}) Win32 HRT Profiler`,
 		`Phase: ${snap.phase} | EIP: 0x${snap.eip.toString(16).padStart(8, '0')}`,
 		`Fetch: ${snap.fetchMs.toFixed(1)} ms | PE Load: ${snap.peLoadMs.toFixed(1)} ms | Run: ${snap.elapsedMs.toFixed(1)} ms`,
 		`Instructions: ${snap.instructions.toLocaleString()} (${snap.mips.toFixed(2)} MIPS)`,

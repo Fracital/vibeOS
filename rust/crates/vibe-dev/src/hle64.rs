@@ -1,4 +1,4 @@
-//! 64-bit live in-VM Windows 11 HLE trap bridge for vibe-dev.
+//! 64-bit live in-VM Windows 11 HRT trap bridge for vibe-dev.
 //!
 //! Mirrors `src/dos/guestKernelHle64.ts`:
 //! - 4-level x86-64 PML4/PDPT/PD/PT page-table walker (4 KiB, 2 MiB, and 1 GiB pages).
@@ -214,6 +214,7 @@ fn canonical_auto_module_name(raw: &str) -> Option<&'static str> {
         "ucrtbase.dll" => Some("ucrtbase.dll"),
         "win32k.sys" => Some("win32k.sys"),
         "win32kfull.sys" => Some("win32kfull.sys"),
+        "win32kbase.sys" => Some("win32kbase.sys"),
         "ci.dll" => Some("ci.dll"),
         "newdev.dll" => Some("newdev.dll"),
         "user32.dll" => Some("user32.dll"),
@@ -227,6 +228,85 @@ fn canonical_auto_module_name(raw: &str) -> Option<&'static str> {
         "ole32.dll" => Some("ole32.dll"),
         _ => None,
     }
+}
+
+const KNOWN_NTOSKRNL_X64_BASES: &[u64] = &[
+    // Windows XP x64 / Server 2003 x64 (NT 5.2)
+    0xFFFF_F800_0080_0000,
+    0xFFFF_F800_0040_0000,
+    0xFFFF_F800_0100_0000,
+    0xFFFF_F800_0180_0000,
+    // Windows Vista / 7 / 8.x / 10 / 11 common bases
+    0xFFFF_F800_0200_0000,
+    0xFFFF_F800_0260_0000,
+    0xFFFF_F800_0280_0000,
+    0xFFFF_F800_02C0_0000,
+    0xFFFF_F800_0300_0000,
+    0xFFFF_F800_0400_0000,
+    0xFFFF_F800_0000_0000,
+];
+
+/// Hard upper bound for the physical RAM fallback scan when `PsLoadedModuleList`
+/// cannot be resolved (16 MiB = 4,096 pages instead of scanning 1 GiB / 262,144 pages).
+const MAX_AUTO_DISCOVER_FALLBACK_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PS_LOADED_MODULES: usize = 512;
+const SPS64_ACCEPT_NOEXCLUDE: u64 = 2;
+
+/// Walks x64 `ntoskrnl!PsLoadedModuleList` (`KLDR_DATA_TABLE_ENTRY`:
+/// `InLoadOrderLinks` at `+0x00`, `DllBase` at `+0x30`, `BaseDllName` at `+0x58`).
+fn collect_ps_loaded_modules<M: GuestPhysMem64 + ?Sized>(
+    phys: &M,
+    cr3: u64,
+    ntos_va: u64,
+) -> Option<Vec<(u64, &'static str)>> {
+    let list_export = resolve_pe64_export(phys, cr3, ntos_va, "PsLoadedModuleList")?;
+    let head = list_export.va;
+    if !is_canonical_va64(head) {
+        return None;
+    }
+    let mut entry = read_va_u64(phys, cr3, head)?;
+    let mut out = Vec::new();
+    let opts = TranslateOptions64::default();
+
+    for _ in 0..MAX_PS_LOADED_MODULES {
+        if entry == 0 || entry == head || !is_canonical_va64(entry) {
+            break;
+        }
+        let Some(dll_base) = read_va_u64(phys, cr3, entry.wrapping_add(0x30)) else {
+            break;
+        };
+        let name_len = read_va_u16(phys, cr3, entry.wrapping_add(0x58)).unwrap_or(0) as usize;
+        let name_buf = read_va_u64(phys, cr3, entry.wrapping_add(0x60)).unwrap_or(0);
+        if dll_base != 0
+            && (dll_base & 0xFFF) == 0
+            && is_canonical_va64(dll_base)
+            && name_len > 0
+            && name_len <= 256
+            && (name_len & 1) == 0
+            && is_canonical_va64(name_buf)
+            && let Some(raw) = read_va_bytes(phys, cr3, name_buf, name_len, opts)
+        {
+            let mut name = String::with_capacity(raw.len() / 2);
+            for chunk in raw.chunks_exact(2) {
+                let code = u16::from_le_bytes([chunk[0], chunk[1]]);
+                if code == 0 {
+                    break;
+                }
+                if let Some(ch) = char::from_u32(code as u32) {
+                    name.push(ch);
+                }
+            }
+            if let Some(canonical) = canonical_auto_module_name(&name) {
+                out.push((dll_base, canonical));
+            }
+        }
+        let Some(next) = read_va_u64(phys, cr3, entry) else {
+            break;
+        };
+        entry = next;
+    }
+
+    Some(out)
 }
 
 /// Checks whether physical address `pa` begins a PE32+ image with an export directory.
@@ -1189,6 +1269,8 @@ pub enum Win11TrapKind {
     AlphaBlend,
     TransparentBlt,
     GradientFill,
+    EngSetPointerShape,
+    EngMovePointer,
     InterlockedIncrement,
     InterlockedDecrement,
     InterlockedExchange,
@@ -1312,6 +1394,21 @@ pub fn trap_key(module_name: &str, export_name: &str) -> String {
 
 pub type Hle64Bridge = Hle64TrapTable;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hle64CursorState {
+    pub visible: bool,
+    pub x: i32,
+    pub y: i32,
+    pub shape_serial: u64,
+    pub move_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hle64TrapProfile {
+    Win11,
+    Nt52,
+}
+
 pub struct Hle64TrapTable {
     pub trap_opcode: Vec<u8>,
     pub qpc_frequency_hz: u64,
@@ -1322,6 +1419,7 @@ pub struct Hle64TrapTable {
     qpc_counter: u64,
     tick_count_ms: u64,
     active_trap_count: usize,
+    cursor64: Hle64CursorState,
     specs: HashMap<String, (Win11TrapKind, bool)>,
     traps_by_va: HashMap<u64, Hle64TrapEntry>,
     active_trap_pas: std::collections::HashSet<u64>,
@@ -1338,6 +1436,14 @@ impl Default for Hle64TrapTable {
 
 impl Hle64TrapTable {
     pub fn new() -> Self {
+        Self::with_profile(Hle64TrapProfile::Win11)
+    }
+
+    pub fn new_nt52() -> Self {
+        Self::with_profile(Hle64TrapProfile::Nt52)
+    }
+
+    pub fn with_profile(profile: Hle64TrapProfile) -> Self {
         let mut table = Self {
             trap_opcode: TRAP_OPCODE_UD2.to_vec(),
             qpc_frequency_hz: DEFAULT_QPC_FREQUENCY_HZ,
@@ -1348,6 +1454,7 @@ impl Hle64TrapTable {
             qpc_counter: 1000,
             tick_count_ms: 1000,
             active_trap_count: 0,
+            cursor64: Hle64CursorState::default(),
             specs: HashMap::new(),
             traps_by_va: HashMap::new(),
             active_trap_pas: std::collections::HashSet::new(),
@@ -1355,8 +1462,15 @@ impl Hle64TrapTable {
             max_trap_va: 0,
             debug_log: VecDeque::new(),
         };
-        table.register_default_win11_traps();
+        match profile {
+            Hle64TrapProfile::Win11 => table.register_default_win11_traps(),
+            Hle64TrapProfile::Nt52 => table.register_default_nt52_traps(),
+        }
         table
+    }
+
+    pub fn cursor_state(&self) -> &Hle64CursorState {
+        &self.cursor64
     }
 
     pub fn with_opcode(mut self, opcode: &[u8]) -> Self {
@@ -1371,7 +1485,70 @@ impl Hle64TrapTable {
             .insert(trap_key(module_name, export_name), (kind, user_mode));
     }
 
+    fn register_win32k_cursor_traps(&mut self) {
+        // 64-bit win32k software cursor suppression traps matching src/dos/guestKernelHle64.ts:
+        // always return SPS_ACCEPT_NOEXCLUDE (2) from EngSetPointerShape and swallow EngMovePointer.
+        for &win32k_mod in &["win32k.sys", "win32kfull.sys", "win32kbase.sys"] {
+            self.register_spec(
+                win32k_mod,
+                "EngSetPointerShape",
+                Win11TrapKind::EngSetPointerShape,
+                false,
+            );
+            self.register_spec(
+                win32k_mod,
+                "EngMovePointer",
+                Win11TrapKind::EngMovePointer,
+                false,
+            );
+        }
+    }
+
+    /// Safe kernel-only trap profile for Windows XP x64 / Server 2003 x64 (NT 5.2).
+    /// Keeps kernel cursor suppression and stall/QPC traps separate from user-mode
+    /// `ntdll.dll` UD2 traps that can stall NT 5.2 hot paths.
+    pub fn register_default_nt52_traps(&mut self) {
+        self.register_spec(
+            "ntoskrnl.exe",
+            "KeStallExecutionProcessor",
+            Win11TrapKind::KeStallExecutionProcessor,
+            false,
+        );
+        self.register_spec(
+            "hal.dll",
+            "KeStallExecutionProcessor",
+            Win11TrapKind::KeStallExecutionProcessor,
+            false,
+        );
+        self.register_spec(
+            "ntoskrnl.exe",
+            "KeQueryPerformanceCounter",
+            Win11TrapKind::KeQueryPerformanceCounter,
+            false,
+        );
+        self.register_spec(
+            "hal.dll",
+            "KeQueryPerformanceCounter",
+            Win11TrapKind::KeQueryPerformanceCounter,
+            false,
+        );
+        self.register_spec(
+            "ntoskrnl.exe",
+            "DbgPrintEx",
+            Win11TrapKind::DbgPrintEx,
+            false,
+        );
+        self.register_spec(
+            "ntoskrnl.exe",
+            "KdRefreshDebuggerNotPresent",
+            Win11TrapKind::KdRefreshDebuggerNotPresent,
+            false,
+        );
+        self.register_win32k_cursor_traps();
+    }
+
     pub fn register_default_win11_traps(&mut self) {
+        self.register_win32k_cursor_traps();
         self.register_spec(
             "ntoskrnl.exe",
             "KeStallExecutionProcessor",
@@ -1555,7 +1732,7 @@ impl Hle64TrapTable {
             self.register_spec(module, "_wcsicmp", Win11TrapKind::Wcsicmp, true);
         }
 
-        for &module in &["win32k.sys", "win32kfull.sys"] {
+        for &module in &["win32k.sys", "win32kfull.sys", "win32kbase.sys"] {
             self.register_spec(module, "memcpy", Win11TrapKind::Memcpy, false);
             self.register_spec(module, "memmove", Win11TrapKind::Memcpy, false);
             self.register_spec(module, "memset", Win11TrapKind::Memset, false);
@@ -1888,19 +2065,73 @@ impl Hle64TrapTable {
         self.install_module_traps_parsed(phys, module_name, cr3, &header, &table)
     }
 
-    /// Scans guest physical RAM for loaded PE32+ (`0x020B`) Microsoft modules and patches
-    /// all registered hot exports in memory under `cr3`.
+    /// Discovers loaded PE32+ (`0x020B`) Microsoft modules by probing known NT x64
+    /// kernel bases and walking `PsLoadedModuleList`, with a bounded low-RAM fallback
+    /// scan (16 MiB max instead of scanning the full 1 GiB physical address space).
     pub fn auto_discover_and_patch(&mut self, mem: &mut dyn GuestPhysMem64, cr3: u64) -> usize {
         let ram_size = mem.size() as u64;
         if cr3 == 0 || ram_size < 0x1000 {
             return 0;
         }
 
+        let mut visited_vas: HashSet<u64> = HashSet::new();
+        let mut total_patched = 0usize;
+        let mut ps_loaded_list_walked = false;
+
+        // Fast path 1: probe known NT 5.2 / NT 6.x x64 ntoskrnl.exe virtual bases
+        // and walk PsLoadedModuleList when exported.
+        for &ntos_va in KNOWN_NTOSKRNL_X64_BASES {
+            if !is_canonical_va64(ntos_va) {
+                continue;
+            }
+            let Some(header) = parse_pe64_header(mem, cr3, ntos_va) else {
+                continue;
+            };
+            let Some(table) = resolve_pe64_exports(mem, cr3, ntos_va) else {
+                continue;
+            };
+            if canonical_auto_module_name(&table.module_name) != Some("ntoskrnl.exe") {
+                continue;
+            }
+            if visited_vas.insert(ntos_va) {
+                total_patched +=
+                    self.install_module_traps_parsed(mem, "ntoskrnl.exe", cr3, &header, &table);
+            }
+            if let Some(loaded) = collect_ps_loaded_modules(mem, cr3, ntos_va) {
+                ps_loaded_list_walked = true;
+                for (mod_va, canonical_name) in loaded {
+                    if !visited_vas.insert(mod_va) {
+                        continue;
+                    }
+                    let Some(mod_header) = parse_pe64_header(mem, cr3, mod_va) else {
+                        continue;
+                    };
+                    let Some(mod_table) = resolve_pe64_exports(mem, cr3, mod_va) else {
+                        continue;
+                    };
+                    total_patched += self.install_module_traps_parsed(
+                        mem,
+                        canonical_name,
+                        cr3,
+                        &mod_header,
+                        &mod_table,
+                    );
+                }
+                break;
+            }
+        }
+
+        if ps_loaded_list_walked {
+            return total_patched;
+        }
+
+        // Bounded fallback: scan at most 16 MiB of physical RAM (4,096 pages).
+        let scan_limit = ram_size.min(MAX_AUTO_DISCOVER_FALLBACK_BYTES);
         let mut candidate_vas: Vec<u64> = Vec::new();
         let mut unresolved_pas: HashSet<u64> = HashSet::new();
 
         let mut pa = 0u64;
-        while pa.saturating_add(0x1000) <= ram_size {
+        while pa.saturating_add(0x1000) <= scan_limit {
             if let Some(opt_image_base) = probe_pe64_header_phys(mem, pa) {
                 let mut resolved_directly = false;
                 if opt_image_base != 0
@@ -1923,9 +2154,6 @@ impl Hle64TrapTable {
         if !unresolved_pas.is_empty() {
             candidate_vas.extend(find_vas_for_phys_pages(mem, cr3, &unresolved_pas));
         }
-
-        let mut visited_vas: HashSet<u64> = HashSet::new();
-        let mut total_patched = 0usize;
 
         for va in candidate_vas {
             if !visited_vas.insert(va) {
@@ -2430,6 +2658,38 @@ impl Hle64TrapTable {
                     return Hle64Action::Return(1);
                 }
                 Hle64Action::Decline
+            }
+            Win11TrapKind::EngSetPointerShape => {
+                let pso_mask = ctx.read_arg(1).unwrap_or(0);
+                let pso_color = ctx.read_arg(2).unwrap_or(0);
+                let x = ctx.read_arg_u32(6).unwrap_or(0) as i32;
+                let y = ctx.read_arg_u32(7).unwrap_or(0) as i32;
+                if pso_mask == 0 && pso_color == 0 {
+                    self.cursor64.visible = false;
+                } else {
+                    self.cursor64.visible = x != -1;
+                    if x != -1 {
+                        self.cursor64.x = x;
+                        self.cursor64.y = y;
+                    }
+                }
+                self.cursor64.shape_serial = self.cursor64.shape_serial.wrapping_add(1);
+                ctx.record_saved_us(25);
+                Hle64Action::Return(SPS64_ACCEPT_NOEXCLUDE)
+            }
+            Win11TrapKind::EngMovePointer => {
+                let x = ctx.read_arg_u32(1).unwrap_or(0) as i32;
+                let y = ctx.read_arg_u32(2).unwrap_or(0) as i32;
+                if x == -1 {
+                    self.cursor64.visible = false;
+                } else {
+                    self.cursor64.visible = true;
+                    self.cursor64.x = x;
+                    self.cursor64.y = y;
+                }
+                self.cursor64.move_count = self.cursor64.move_count.wrapping_add(1);
+                ctx.record_saved_us(12);
+                Hle64Action::Return(0)
             }
             Win11TrapKind::InterlockedIncrement => {
                 let Some(ptr) = ctx.read_arg(0) else {
@@ -5969,5 +6229,79 @@ mod tests {
         write_va_bytes(&mut ram, pt.cr3, buf_a, &oversize, opts_w);
         setup_call(&mut cpu, &mut ram, shl_va + 0x1010, ret_rip, rsp, &[buf_a]);
         assert!(!bridge.handle_trap(&mut cpu, &mut ram));
+    }
+
+    #[test]
+    fn nt52_profile_and_win32k_cursor_traps() {
+        assert_eq!(canonical_auto_module_name("win32kbase.sys"), Some("win32kbase.sys"));
+
+        let mut bridge = Hle64TrapTable::new_nt52();
+        assert!(bridge.specs.contains_key(&trap_key("ntoskrnl.exe", "KeStallExecutionProcessor")));
+        assert!(bridge.specs.contains_key(&trap_key("win32k.sys", "EngSetPointerShape")));
+        assert!(bridge.specs.contains_key(&trap_key("win32kfull.sys", "EngMovePointer")));
+        assert!(bridge.specs.contains_key(&trap_key("win32kbase.sys", "EngSetPointerShape")));
+        assert!(!bridge.specs.contains_key(&trap_key("ntdll.dll", "memcpy")));
+        assert!(!bridge.specs.contains_key(&trap_key("ntdll.dll", "NtDelayExecution")));
+
+        let mut ram = FlatRam64::new(0x40_0000);
+        let mut pt = PtBuilder::new(0x1_0000);
+        let win32k_va = 0xFFFF_F960_0010_0000u64;
+        let stack_va = 0xFFFF_F800_0020_0000u64;
+        for i in 0..4u64 {
+            pt.map_4k(&mut ram, win32k_va + i * 0x1000, 0x10_0000 + i * 0x1000, PTE_PRESENT | PTE_WRITABLE);
+        }
+        pt.map_4k(&mut ram, stack_va, 0x15_0000, PTE_PRESENT | PTE_WRITABLE);
+
+        write_synthetic_pe64(
+            &mut ram,
+            pt.cr3,
+            win32k_va,
+            "win32kbase.sys",
+            &[
+                ("EngSetPointerShape", 0x1010, None),
+                ("EngMovePointer", 0x1020, None),
+            ],
+        );
+
+        let installed = bridge.install_module_traps(&mut ram, "win32kbase.sys", win32k_va, pt.cr3);
+        assert_eq!(installed, 2);
+
+        let mut cpu = MockCpu64 {
+            regs: [0; 16],
+            rip: 0,
+            cr3: pt.cr3,
+            cpl: 0,
+            gs_base: 0,
+        };
+        let ret_rip = 0xFFFF_F800_0090_0000u64;
+        let rsp = stack_va + 0x800;
+
+        // EngSetPointerShape with mask != 0 and x=120, y=340.
+        assert!(write_va_u64(&mut ram, pt.cr3, rsp, ret_rip, TranslateOptions64::default()));
+        assert!(write_va_u64(&mut ram, pt.cr3, rsp + 0x28 + 2 * 8, 120, TranslateOptions64::default()));
+        assert!(write_va_u64(&mut ram, pt.cr3, rsp + 0x28 + 3 * 8, 340, TranslateOptions64::default()));
+        cpu.rip = win32k_va + 0x1010;
+        cpu.regs[Reg64::Rsp as usize] = rsp;
+        cpu.regs[Reg64::Rcx as usize] = 1; // pso
+        cpu.regs[Reg64::Rdx as usize] = 0x1234; // psoMask
+        cpu.regs[Reg64::R8 as usize] = 0; // psoColor
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.regs[Reg64::Rax as usize], SPS64_ACCEPT_NOEXCLUDE);
+        assert!(bridge.cursor_state().visible);
+        assert_eq!(bridge.cursor_state().x, 120);
+        assert_eq!(bridge.cursor_state().y, 340);
+        assert_eq!(bridge.cursor_state().shape_serial, 1);
+
+        // EngMovePointer with x=-1 hides the software cursor.
+        assert!(write_va_u64(&mut ram, pt.cr3, rsp, ret_rip, TranslateOptions64::default()));
+        cpu.rip = win32k_va + 0x1020;
+        cpu.regs[Reg64::Rsp as usize] = rsp;
+        cpu.regs[Reg64::Rcx as usize] = 1;
+        cpu.regs[Reg64::Rdx as usize] = (-1i32) as u64;
+        cpu.regs[Reg64::R8 as usize] = 0;
+        assert!(bridge.handle_trap(&mut cpu, &mut ram));
+        assert_eq!(cpu.regs[Reg64::Rax as usize], 0);
+        assert!(!bridge.cursor_state().visible);
+        assert_eq!(bridge.cursor_state().move_count, 1);
     }
 }

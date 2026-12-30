@@ -57,7 +57,7 @@ export function vibeDosDisplayEngineInfo(
 	const eng = vibeDosEngineOf(vm);
 	const runtimeDesc =
 		eng === 'v86'
-			? 'v86 WASM JIT + HLE'
+			? 'v86 WASM JIT + HRT'
 			: eng === 'v86_64'
 				? 'v86_64 x86-64 WASM JIT'
 				: eng === 'v64'
@@ -137,7 +137,7 @@ export function isSnapshotCompatibleWithEngine(
 	return true;
 }
 
-// presets whose guest kernel HLE (src/dos/guestKernelHle.ts, with the win32k.sys pointer, input and
+// presets whose guest kernel HRT (src/dos/guestKernelHle.ts, with the win32k.sys pointer, input and
 // GDI traps of src/dos/win32kHle.ts) is on unless the VM's settings turn it off
 export const GUEST_KERNEL_HLE_PRESETS: ReadonlySet<string> = new Set([
 	'vibedos-win2k',
@@ -350,7 +350,7 @@ export interface VmConfig {
 	description: string;
 	engine?: VmEngine;
 	vibeDosEngine?: VibeDosEngine;
-	// guest kernel HLE on the TypeScript engine; unset: on for GUEST_KERNEL_HLE_PRESETS
+	// guest kernel HRT on the TypeScript engine; unset: on for GUEST_KERNEL_HLE_PRESETS
 	guestKernelHle?: boolean;
 	cpuCount?: number;
 	cpuExecutionCap?: number;
@@ -434,9 +434,9 @@ export function resolveEffectiveCpuCount(vm: Pick<VmConfig, 'cpuCount' | 'vibeDo
 }
 const STORAGE_KEY = 'vibebox.v1';
 const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
-const EXTENT_CACHE_VERSION = '20261228';
+const EXTENT_CACHE_VERSION = '20261229';
 const edgeExtentUrl = (osId: string): string =>
-	`https://pages.eli.gift/vibedos/catalogs/extents/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
+	`https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
 
 const STALE_TINYVISTA_ISO_RE = /Windows-TinyVista-Rev02-eXPerience_with_programs\.iso/i;
 const LEGACY_IMG_URL_TO_VEXT: Readonly<Record<string, { label: string; url: string }>> = {
@@ -919,12 +919,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 		},
 	},
 	{
-		key: 'vibedos-wince3',
-		name: 'Windows CE 3.0',
+		key: 'vibedos-wince100',
+		name: 'Windows CE 1.0',
 		group: 'Windows',
 		osFamily: 'win2k',
-		osLabel: 'Windows CE 3.0 (Platform Builder)',
-		description: 'Windows CE 3.0 verbatim coredll/CRT WASM module built from ~/src/windows_ce_3_platform_builder_source_code (vibe-wince3.wasm, with vibe-wince.wasm fallback). Bootable CEPC NK.BIN image, .vds.br snapshot, and NK/GWES/shell boot are not yet present.',
+		osLabel: 'Windows CE 1.0 (CEPC x86)',
+		description: 'Real x86 Windows CE 1.0 PE32 binaries (shell32.exe, filesys.exe, coredll.dll, wceobstr.dat) launched via X86HleKernel.',
 		engine: 'vibedos',
 		cpuCount: 1,
 		memoryMb: 64,
@@ -936,12 +936,12 @@ const PRESET_SEEDS: PresetSeed[] = [
 		storage: {},
 	},
 	{
-		key: 'vibedos-wince420',
-		name: 'Windows CE 4.20',
+		key: 'vibedos-wince200',
+		name: 'Windows CE 2.0',
 		group: 'Windows',
 		osFamily: 'win2k',
-		osLabel: 'Windows CE 4.20',
-		description: 'Windows CE 4.20 verbatim coredll/CRT WASM module built from ~/src/WINCE420 (vibe-wince420.wasm, with vibe-wince.wasm fallback). Bootable CEPC NK.BIN image, .vds.br snapshot, and NK/GWES/shell boot are not yet present.',
+		osLabel: 'Windows CE 2.0 (CEPC x86)',
+		description: 'Real x86 Windows CE 2.0 (20xSTD.bin) CEPC snapshot booted at 640x480x8 on S3 Trio64.',
 		engine: 'vibedos',
 		cpuCount: 1,
 		memoryMb: 64,
@@ -949,16 +949,17 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		stateImageUrl: '/vibedos-states/wince200.vds.br',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {},
 	},
 	{
-		key: 'vibedos-wince500',
-		name: 'Windows CE 5.00',
+		key: 'vibedos-wince211',
+		name: 'Windows CE 2.11',
 		group: 'Windows',
 		osFamily: 'win2k',
-		osLabel: 'Windows CE 5.00',
-		description: 'Windows CE 5.00 verbatim coredll/CRT WASM module built from ~/src/WINCE500 (vibe-wince500.wasm, with vibe-wince.wasm fallback). Bootable CEPC NK.BIN image, .vds.br snapshot, and NK/GWES/shell boot are not yet present.',
+		osLabel: 'Windows CE 2.11 (CEPC x86)',
+		description: 'Real x86 Windows CE 2.11 CEPC (XIP desktop snapshot).',
 		engine: 'vibedos',
 		cpuCount: 1,
 		memoryMb: 128,
@@ -967,6 +968,61 @@ const PRESET_SEEDS: PresetSeed[] = [
 		enable3d: true,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/wince211.vds.br',
+		storage: {},
+	},
+	{
+		key: 'vibedos-wince3',
+		name: 'Windows CE 3.0',
+		group: 'Windows',
+		osFamily: 'win2k',
+		osLabel: 'Windows CE 3.0 (CEPC x86)',
+		description: 'Real x86 Windows CE 3.0 CEPC (800x600x16 XIP desktop snapshot with Pocket Word, Internet Explorer, and Inbox).',
+		engine: 'vibedos',
+		cpuCount: 1,
+		memoryMb: 64,
+		vgaMemoryMb: 8,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		acpi: false,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/wince3.vds.br',
+		storage: {},
+	},
+	{
+		key: 'vibedos-wince420',
+		name: 'Windows CE 4.20',
+		group: 'Windows',
+		osFamily: 'win2k',
+		osLabel: 'Windows CE .NET 4.20 (CEPC x86)',
+		description: 'Real x86 Windows CE .NET 4.20 CEPC (800x600x16 XIP desktop snapshot with Internet Explorer and Explorer shell).',
+		engine: 'vibedos',
+		cpuCount: 1,
+		memoryMb: 64,
+		vgaMemoryMb: 8,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		acpi: false,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/wince420.vds.br',
+		storage: {},
+	},
+	{
+		key: 'vibedos-wince500',
+		name: 'Windows CE 5.00',
+		group: 'Windows',
+		osFamily: 'win2k',
+		osLabel: 'Windows CE 5.00 (CEPC x86)',
+		description: 'Real x86 Windows CE 5.00 CEPC (800x600x16 XIP desktop snapshot with WordPad, Internet Explorer, and Messenger).',
+		engine: 'vibedos',
+		cpuCount: 1,
+		memoryMb: 128,
+		vgaMemoryMb: 8,
+		graphicsController: 'VBoxSVGA',
+		enable3d: true,
+		acpi: false,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/wince500.vds.br',
 		storage: {},
 	},
 	{
@@ -974,8 +1030,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		name: 'Windows CE 6.00',
 		group: 'Windows',
 		osFamily: 'win2k',
-		osLabel: 'Windows CE 6.00',
-		description: 'Windows CE 6.00 verbatim corelibc/CRT (string, convert, misc) and coredll arithmetic WASM module built from ~/src/WINCE600 (vibe-wince600.wasm, with vibe-wince.wasm fallback). NK, GWES, and shell boot are not yet compiled/wired.',
+		osLabel: 'Windows Embedded CE 6.00 (CEPC x86)',
+		description: 'Real x86 Windows Embedded CE 6.00 CEPC (800x600x16 XIP desktop snapshot).',
 		engine: 'vibedos',
 		cpuCount: 1,
 		memoryMb: 128,
@@ -984,6 +1040,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		enable3d: true,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/wince600.vds.br',
 		storage: {},
 	},
 	{
@@ -992,15 +1049,16 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win2k',
 		osLabel: 'Windows Embedded Compact 7 (CE 7.00)',
-		description: 'Windows Embedded Compact 7 (CE 7.00) verbatim corelibc/CRT (string, convert, misc) and coredll arithmetic WASM module built from ~/src/WINCE700 (vibe-wince700.wasm, with vibe-wince.wasm fallback). SMP NK, GWES, and shell boot are not yet compiled/wired.',
+		description: 'Real x86 Windows Embedded Compact 7 CEPC (800x600x16 XIP desktop snapshot).',
 		engine: 'vibedos',
-		cpuCount: 2,
+		cpuCount: 1,
 		memoryMb: 256,
 		vgaMemoryMb: 16,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/wince700.vds.br',
 		storage: {},
 	},
 	{
@@ -1009,15 +1067,16 @@ const PRESET_SEEDS: PresetSeed[] = [
 		group: 'Windows',
 		osFamily: 'win2k',
 		osLabel: 'Windows Embedded Compact 2013 (CE 8.00)',
-		description: 'Windows Embedded Compact 2013 (CE 8.00) verbatim corelibc/CRT (string, convert, misc) and coredll arithmetic WASM module built from ~/src/WINCE800 (vibe-wince800.wasm, with vibe-wince.wasm fallback). NK, GWES, and shell boot are not yet compiled/wired.',
+		description: 'Real x86 Windows Embedded Compact 2013 CEPC (800x600x16 XIP desktop snapshot).',
 		engine: 'vibedos',
-		cpuCount: 2,
+		cpuCount: 1,
 		memoryMb: 256,
 		vgaMemoryMb: 16,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
 		bootOrder: ['hda', 'cdrom', 'fda'],
+		stateImageUrl: '/vibedos-states/wince800.vds.br',
 		storage: {},
 	},
 	{
@@ -1814,6 +1873,12 @@ const LEGACY_VM_ALIASES: Record<string, string> = {
 	win11: 'vibedos-tiny11',
 	windows11: 'vibedos-tiny11',
 	tiny11: 'vibedos-tiny11',
+	wince10: 'vibedos-wince100',
+	wince100: 'vibedos-wince100',
+	wince20: 'vibedos-wince200',
+	wince200: 'vibedos-wince200',
+	wince21: 'vibedos-wince211',
+	wince211: 'vibedos-wince211',
 	wince3: 'vibedos-wince3',
 	wince30: 'vibedos-wince3',
 	wince300: 'vibedos-wince3',
@@ -2378,6 +2443,9 @@ export class VibeBoxStore {
 			'vibedos-wince500',
 			'vibedos-wince420',
 			'vibedos-wince3',
+			'vibedos-wince211',
+			'vibedos-wince200',
+			'vibedos-wince100',
 			'vibedos-freegem',
 			'vibedos-freedos',
 			'vibedos-msdos622',

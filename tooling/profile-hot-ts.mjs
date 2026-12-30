@@ -2,7 +2,7 @@
 // TypeScript function: the input for moving hot code to Rust (docs/HOT_TS_PROFILE.md).
 //
 // Every target is profiled with the CDP Profiler domain: the page, its frames and every
-// worker (VM workers, one Win32 HLE worker per app), attached with Target.setAutoAttach.
+// worker (VM workers, one Win32 HRT worker per app), attached with Target.setAutoAttach.
 // Sampled positions in the served modules map back to src/ lines through the inline source
 // maps the dev server emits. The vite HMR socket is stubbed so other agents' edits cannot
 // reload the page while it is measured.
@@ -11,12 +11,12 @@
 //     --out DIR [--seconds 20] [--cdp-port 9741] [--interval 200]
 //
 // Scenarios:
-//   xp-ts      Windows XP resumed on the TypeScript engine (guest kernel HLE with the win32k
+//   xp-ts      Windows XP resumed on the TypeScript engine (guest kernel HRT with the win32k
 //              traps): open My Computer, drag its window, scroll, type into Run
 //   w98-ts     Windows 98 resumed on the TypeScript engine, the same input
 //   resume-xp  the XP resume itself on the TypeScript engine (snapshot download, Brotli
 //              decode, restore) up to the first frame
-//   hle-apps   the vibeOS desktop with Win32 HLE Notepad, Paint and Pinball (one worker
+//   hle-apps   the vibeOS desktop with Win32 HRT Notepad, Paint and Pinball (one worker
 //              each): typing, drawing, dragging
 //   desktop    the vibeOS desktop with Thunar open on a VM disk
 //

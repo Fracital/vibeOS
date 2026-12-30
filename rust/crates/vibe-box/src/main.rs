@@ -92,21 +92,21 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disks: &[], vext: Some("drdos9"), cpus: 2, memory_mb: 32 },
 	Preset { name: "psychdos", label: "PsychDOS", state: "public/vibedos-states/psychdos.vds.br", disks: &[], vext: Some("psychdos"), cpus: 2, memory_mb: 128 },
 	Preset { name: "cpm386", label: "CP/M-386", state: "public/vibedos-states/cpm386.vds.br", disks: &[], vext: Some("cpm386"), cpus: 2, memory_mb: 64 },
-	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disks: &[(0, "scripts/v86/images/windows101.img"), (0x80, "public/vibedos-disks/win101-extras.img")], vext: None, cpus: 2, memory_mb: 16 },
-	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disks: &[(0, "blank:1440"), (1, "blank:1440")], vext: Some("win2"), cpus: 2, memory_mb: 16 },
+	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disks: &[(0, "scripts/v86/images/windows101.img"), (0x80, "public/vibedos-disks/win101-extras.img")], vext: None, cpus: 1, memory_mb: 16 },
+	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disks: &[(0, "blank:1440"), (1, "blank:1440")], vext: Some("win2"), cpus: 1, memory_mb: 16 },
 	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disks: &[(0, "blank:1440"), (1, "blank:1440")], vext: Some("win30"), cpus: 1, memory_mb: 32 },
 	Preset { name: "win31", label: "Windows 3.1", state: "public/vibedos-states/win31.vds.br", disks: &[(0, "blank:1440"), (1, "blank:1440")], vext: Some("win31"), cpus: 1, memory_mb: 64 },
 	// Windows 9x is strictly uniprocessor; route to 1 vCPU so KVM auto-select engages.
 	Preset { name: "win95", label: "Windows 95", state: "public/vibedos-states/win95.vds.br", disks: &[], vext: Some("win95"), cpus: 1, memory_mb: 128 },
 	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disks: &[], vext: Some("win98"), cpus: 1, memory_mb: 256 },
 	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disks: &[], vext: Some("winme"), cpus: 1, memory_mb: 256 },
-	Preset { name: "winnt31", label: "Windows NT 3.1", state: "https://pages.eli.gift/vibedos/states/winnt31.vds.br", disks: &[], vext: Some("winnt31"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winnt31", label: "Windows NT 3.1", state: "public/vibedos-states/winnt31.vds.br", disks: &[], vext: Some("winnt31"), cpus: 1, memory_mb: 256 },
 	Preset { name: "winnt35", label: "Windows NT 3.51", state: "public/vibedos-states/winnt35.vds.br", disks: &[], vext: Some("winnt351"), cpus: 2, memory_mb: 256 },
-	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disks: &[], vext: Some("winnt4"), cpus: 2, memory_mb: 256 },
+	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disks: &[], vext: Some("winnt4"), cpus: 1, memory_mb: 256 },
 	// Single-CPU snapshot (win2k-smp is the 4-vCPU preset); route to 1 vCPU for KVM auto-select.
 	Preset { name: "win2k", label: "Windows 2000", state: "https://pages.eli.gift/vibedos/states/win2k.vds.br", disks: &[], vext: Some("win2k"), cpus: 1, memory_mb: 256 },
 	Preset { name: "win2k-smp", label: "Windows 2000 SMP", state: "https://pages.eli.gift/vibedos/states/win2k-smp.vds.br", disks: &[], vext: Some("win2k-smp"), cpus: 4, memory_mb: 2048 },
-	Preset { name: "winxp", label: "Windows XP", state: "https://pages.eli.gift/vibedos/states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
+	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
 	Preset { name: "winxp-x64", label: "Windows XP x64", state: "https://pages.eli.gift/vibedos/states/winxp-x64.vds.br", disks: &[], vext: Some("winxp-x64"), cpus: 1, memory_mb: 1024 },
 	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 2, memory_mb: 512 },
 	Preset { name: "tinyvista", label: "Windows Vista (TinyVista Rev02)", state: "https://pages.eli.gift/vibedos/states/tinyvista.vds.br", disks: &[], vext: Some("vista"), cpus: 2, memory_mb: 1024 },
@@ -118,12 +118,15 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "tiny11", label: "Windows 11 (Tiny 11)", state: "https://pages.eli.gift/vibedos/states/tiny11.vds.br", disks: &[], vext: Some("win11"), cpus: 4, memory_mb: 2048 },
 	Preset { name: "dos330", label: "MS-DOS 3.30", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 16 },
 	Preset { name: "dos60", label: "MS-DOS 6.00", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 32 },
-	Preset { name: "wince3", label: "Windows CE 3.0", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 64 },
-	Preset { name: "wince420", label: "Windows CE 4.20", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 64 },
-	Preset { name: "wince500", label: "Windows CE 5.00", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 128 },
-	Preset { name: "wince600", label: "Windows CE 6.00", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 128 },
-	Preset { name: "wince700", label: "Windows Embedded Compact 7", state: "", disks: &[], vext: None, cpus: 2, memory_mb: 256 },
-	Preset { name: "wince800", label: "Windows Embedded Compact 2013", state: "", disks: &[], vext: None, cpus: 2, memory_mb: 256 },
+	Preset { name: "wince100", label: "Windows CE 1.0", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 64 },
+	Preset { name: "wince200", label: "Windows CE 2.0", state: "public/vibedos-states/wince200.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 64 },
+	Preset { name: "wince211", label: "Windows CE 2.11", state: "public/vibedos-states/wince211.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 128 },
+	Preset { name: "wince3", label: "Windows CE 3.0", state: "public/vibedos-states/wince3.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 64 },
+	Preset { name: "wince420", label: "Windows CE 4.20", state: "public/vibedos-states/wince420.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 64 },
+	Preset { name: "wince500", label: "Windows CE 5.00", state: "public/vibedos-states/wince500.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 128 },
+	Preset { name: "wince600", label: "Windows CE 6.00", state: "public/vibedos-states/wince600.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 128 },
+	Preset { name: "wince700", label: "Windows Embedded Compact 7", state: "public/vibedos-states/wince700.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 256 },
+	Preset { name: "wince800", label: "Windows Embedded Compact 2013", state: "public/vibedos-states/wince800.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 256 },
 	Preset { name: "elks", label: "ELKS", state: "public/vibedos-states/elks.vds.br", disks: &[], vext: Some("elks-hd32-fat"), cpus: 2, memory_mb: 32 },
 	Preset { name: "openbsd", label: "OpenBSD", state: "public/vibedos-states/openbsd.vds.br", disks: &[], vext: Some("openbsd"), cpus: 4, memory_mb: 512 },
 ];
@@ -185,7 +188,7 @@ options:
   --sync-exe PATH          optional VBSYNC.EXE path for --sync-drive (default: ephemeral vibe_desktop_sync.exe)
   --vext PATH|URL|none     streamed hard disk extent map for drive 0x80 (presets set it)
   --breakpoint 0xADDR      pause when ip reaches ADDR, print state, then continue/rewind/save
-  --trace-dll NAME         log every guest kernel HLE call whose DLL or function matches NAME (legacy)
+  --trace-dll NAME         log every guest kernel HRT call whose DLL or function matches NAME (legacy)
   --diff                   run the rust and legacy engines in lockstep, report CPU and frame divergence
   --screenshot-diff DIR    compare each --png against DIR/<same name> and print the diff percentage
   --hot                    hot reload: rebuild Rust crates and re-exec live (rust), or rebuild src/dos into V8 (legacy)
@@ -413,8 +416,13 @@ pub fn write_png(path: &str, w: u32, h: u32, px: &[u32]) -> Result<(), String> {
 	let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
 	enc.set_color(png::ColorType::Rgba);
 	enc.set_depth(png::BitDepth::Eight);
+	enc.set_compression(png::Compression::Fast);
+	enc.set_filter(png::FilterType::NoFilter);
 	let mut wr = enc.write_header().map_err(|e| e.to_string())?;
-	let bytes: Vec<u8> = px.iter().flat_map(|p| (p | 0xFF00_0000).to_le_bytes()).collect();
+	let mut bytes = vec![0u8; px.len() * 4];
+	for (dst, &p) in bytes.chunks_exact_mut(4).zip(px.iter()) {
+		dst.copy_from_slice(&(p | 0xFF00_0000).to_le_bytes());
+	}
 	wr.write_image_data(&bytes).map_err(|e| e.to_string())
 }
 
@@ -684,7 +692,9 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 					}
 				}
 				if o.vext.is_none() {
-					o.vext = p.vext.map(|v| format!("https://pages.eli.gift/vibedos/catalogs/extents/{v}.vext.br"));
+					o.vext = p.vext.map(|v| {
+						format!("https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/{v}.vext.br")
+					});
 				}
 			}
 			None => {
@@ -711,10 +721,18 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 		o.vext = None;
 	}
 	if !o.engine_explicit && !o.diff && o.jit && std::env::var_os("VIBEBOX_NO_KVM").is_none() && crate::kvm_backend::probe_kvm().available {
-		// kvm_engine currently runs 1 vCPU without AP/SMP support, so route multi-CPU presets to Rust.
+		// kvm_engine currently runs 1 vCPU without AP/SMP support, and Windows CE's PIT channel 0
+		// (mode 2 in baked snapshots) / nested IRQ handling stalls under KVM's in-kernel PIT2 restore;
+		// route both to Rust.
+		let is_wince = o.title.to_ascii_lowercase().contains("windows ce")
+			|| o.title.to_ascii_lowercase().contains("wince")
+			|| o.snapshot.to_ascii_lowercase().contains("wince");
 		if o.cpus > 1 {
 			o.engine = EngineKind::Rust;
 			println!("[vibebox] auto-selected Rust engine for multi-CPU preset (cpus={}; kvm_engine runs 1 vCPU)", o.cpus);
+		} else if is_wince {
+			o.engine = EngineKind::Rust;
+			println!("[vibebox] auto-selected Rust engine for Windows CE (PIT/nested IRQ compatibility)");
 		} else {
 			o.engine = EngineKind::Kvm;
 			println!("[vibebox] auto-selected KVM silicon acceleration (/dev/kvm)");
@@ -882,7 +900,6 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
 			.map_err(|e| format!("restore: {e}"))?;
-			println!("[rust] restore {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
 			if o.jit {
 				let mut jc = vibe_jit::machine::Config::default();
 				if o.aot_compile {
@@ -898,6 +915,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				&o.snapshot,
 				o.vext.as_deref(),
 			));
+			println!("[rust] restore {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
 			Ok(Box::new(eng))
 		}
 		EngineKind::Kvm => {
@@ -926,7 +944,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
 			.map_err(|e| format!("restore: {e}"))?;
-			let eng = match kvm_engine::KvmEngine::new(m) {
+			let mut eng = match kvm_engine::KvmEngine::new(m) {
 				Ok(eng) => eng,
 				Err(err) if !o.engine_explicit => {
 					eprintln!("[kvm] init failed ({err}); falling back to Rust JIT");
@@ -937,6 +955,11 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				}
 				Err(err) => return Err(err),
 			};
+			eng.set_legacy_root_scan_enabled(engine::supports_legacy_window_scan(
+				&o.title,
+				&o.snapshot,
+				o.vext.as_deref(),
+			));
 			println!("[kvm] restore + KVM init {:.1} ms", t0.elapsed().as_secs_f64() * 1e3);
 			Ok(Box::new(eng))
 		}

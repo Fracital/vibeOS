@@ -1,4 +1,4 @@
-// Messages between the page and a Win32 HLE session running in its own worker
+// Messages between the page and a Win32 HRT session running in its own worker
 // (src/nt/x86hle/hleSessionWorker.ts, page side in src/dom/win32SessionWorker.ts).
 // The worker owns the NtKernel, the CPU, both JITs and the AOT modules; the page keeps
 // the DOM desktop, window chrome and per-window canvases and serves what only it has:

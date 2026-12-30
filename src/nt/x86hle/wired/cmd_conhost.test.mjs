@@ -47,7 +47,7 @@ test('win11 cmd.wasm, conhost.wasm, and powershell.wasm expose exact 64-bit vibe
 	}
 });
 
-test('win11/cmd.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/cmd.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/cmd.wasm'));
 	const info = await runtime.loadModule('win11/cmd.wasm', bytes);
@@ -103,7 +103,7 @@ test('win11/cmd.wasm runs through DecompiledWasmRuntime with real dispatch64, HL
 	assert.ok(runtime.getFallbackLog().some((f) => f.halted === 4));
 });
 
-test('win11/conhost.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/conhost.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/conhost.wasm'));
 	const info = await runtime.loadModule('win11/conhost.wasm', bytes);
@@ -182,7 +182,7 @@ test('win11/conhost.wasm runs through DecompiledWasmRuntime with real dispatch64
 	);
 });
 
-test('win11/powershell.wasm runs through DecompiledWasmRuntime with real dispatch64, HLE, fallback, and entry trap diagnostics', async () => {
+test('win11/powershell.wasm runs through DecompiledWasmRuntime with real dispatch64, HRT, fallback, and entry trap diagnostics', async () => {
 	const runtime = new DecompiledWasmRuntime({ initialMemoryPages: 256 });
 	const bytes = fs.readFileSync(path.join(wasmRoot, 'win11/powershell.wasm'));
 	const info = await runtime.loadModule('win11/powershell.wasm', bytes);

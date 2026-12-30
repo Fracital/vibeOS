@@ -563,7 +563,7 @@ describe('GuestKernelHle64 trap bridge and Win11 boot accelerators', () => {
 		);
 	});
 
-	it('dispatches 64-bit dwmapi.dll, shell32.dll, and user32.dll explorer HLE handlers at CPL 3', () => {
+	it('dispatches 64-bit dwmapi.dll, shell32.dll, and user32.dll explorer HRT handlers at CPL 3', () => {
 		const ram = new FlatGuestRam64(0x400000);
 		const pt = new PageTableBuilder64(ram, 0x1000n);
 		const cr3 = pt.cr3;

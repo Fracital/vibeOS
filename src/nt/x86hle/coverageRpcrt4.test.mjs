@@ -198,7 +198,7 @@ test('rpcrt4 coverage: string bindings and binding handles', async () => {
 	assert.equal((await call(RPC, 'RpcBindingFromStringBindingW', [strW('tcp:x'), h])).eax, 1704);
 });
 
-// one interface, IID_IUnknown, so any HLE COM object can serve it
+// one interface, IID_IUnknown, so any HRT COM object can serve it
 async function proxyFile(t) {
 	const { mem, strA } = t;
 	const iid = mem.heapAlloc(16, true);

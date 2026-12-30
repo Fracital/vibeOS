@@ -1,4 +1,4 @@
-//! Guest Winsock HLE state machine (`src/dos/guestWinsockHle.ts` and `src/nt/x86hle/winNet.ts`
+//! Guest Winsock HRT state machine (`src/dos/guestWinsockHle.ts` and `src/nt/x86hle/winNet.ts`
 //! parity), wired directly to holyWisp Wisp v1/v2.1 streams and Virtual LAN `LISTEN`/`UNLISTEN`/`ACCEPT`.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -344,7 +344,7 @@ struct SocketEntry {
     vlan_listening: bool,
 }
 
-/// Guest Winsock HLE state machine.
+/// Guest Winsock HRT state machine.
 pub struct WinsockEngine {
     init_count: u32,
     last_error: i32,
@@ -582,7 +582,7 @@ impl WinsockEngine {
         Ok(WsaData {
             version,
             high_version: 0x0202,
-            description: "vibeOS Winsock 2.2 HLE",
+            description: "vibeOS Winsock 2.2 HRT",
             system_status: "Running",
             max_sockets: 1024,
             max_udp_dg: MAX_UDP_PAYLOAD as u16,

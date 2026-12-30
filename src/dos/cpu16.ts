@@ -4982,7 +4982,7 @@ export class Cpu16 {
 				return;
 			}
 
-			// Group 4 (0xFE) + DOSBox HLE Callback Trap (0xFE 0x38 <id>)
+			// Group 4 (0xFE) + DOSBox HRT Callback Trap (0xFE 0x38 <id>)
 			case 0xFE: {
 				this.syncEipFromFetch();
 				const peek = this.readMem8(SREG_CS, this.eip);

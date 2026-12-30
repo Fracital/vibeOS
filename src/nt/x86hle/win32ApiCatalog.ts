@@ -1,7 +1,7 @@
 // Comprehensive Win32 x86 stdcall argument-count catalog harvested from mingw-w64
 // lib32/*.def and i686-w64-mingw32/lib/lib*.a across 121 Windows DLLs (19,200+ exports),
 // plus ordinal-to-arity tables for ordinal-imported Win32 DLLs.
-// Used by the x86 HLE layer to pop the exact stdcall stack frame for unimplemented APIs
+// Used by the x86 HRT layer to pop the exact stdcall stack frame for unimplemented APIs
 // without corrupting ESP, and to return safe fallback values for benign probes.
 
 export const ERROR_SUCCESS = 0;
