@@ -198,7 +198,7 @@ function writeWin16CrosshairShape(ram, shapePa) {
 	};
 }
 
-test('guestDrawsSoftwareCursorByDefault is false for ALL Windows editions so the instant DOM cursor is always active', () => {
+test('guestDrawsSoftwareCursorByDefault is true for WinCE/ReactOS and false for RAM-blanked Windows editions', () => {
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win31' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win101' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win31', presetKey: 'vibedos-win203' }), false);
@@ -216,6 +216,17 @@ test('guestDrawsSoftwareCursorByDefault is false for ALL Windows editions so the
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win10', presetKey: 'vibedos-tiny10' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win11', presetKey: 'vibedos-tiny11' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'dos', presetKey: 'vibedos-msdos' }), false);
+	// WinCE and ReactOS disable Rust cursor suppression in vibeRustWorker.ts, so the host DOM
+	// cursor must stay hidden to prevent duplicate disconnected cursors.
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince200' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince211' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince3' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince420' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince500' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince600' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince700' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince800' }), true);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-reactos' }), true);
 });
 
 test('Win16GuestCursorState decodes real Win 3.1 CURSORSHAPE, blanks guest RAM AND/XOR masks, caches across reads, and restores on Pointer Lock', () => {

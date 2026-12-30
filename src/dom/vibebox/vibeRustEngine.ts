@@ -293,12 +293,14 @@ export function filterGuestWindows(windows: readonly GuestWindowInfo[]): GuestWi
 	return windows.filter((w) => !blocked.has(w.hwnd));
 }
 
-// Always false: vibeBox blanks guest-drawn software cursors directly in guest RAM (Win16
-// CURSORSHAPE AND/XOR blanking, NT4/Win2k GDI bitmap blanking, Win7-11 Rust cursor suppression,
-// and SVGA hw_cursor suppression) so the instant 0ms-latency host DOM cursor is always active
-// from frame 0 across every Windows edition.
-export function guestDrawsSoftwareCursorByDefault(_config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
-	return false;
+// Returns true for guest families where Rust cursor suppression is explicitly disabled
+// (WinCE and ReactOS in vibeRustWorker.ts shouldDisableRustCursorSuppression) so the browser
+// hides its host DOM cursor and never renders a duplicate disconnected arrow on top of the
+// guest software cursor. All other Windows editions return false because vibeBox blanks their
+// guest cursors directly in RAM (Win16/9x/NT4/2k/XP/7-11).
+export function guestDrawsSoftwareCursorByDefault(config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	const key = (config.presetKey ?? '').toLowerCase();
+	return key.includes('wince') || key.includes('reactos');
 }
 
 // Why this VM cannot run on browser vibe-core.wasm yet, or null when Rust runs it directly.
@@ -693,6 +695,7 @@ export class VibeRustSession implements VmSession {
 		const fam = this.config.osFamily;
 		if (fam === 'dos') return null;
 		const key = (this.config.presetKey ?? '').toLowerCase();
+		if (key.includes('wince') || key.includes('reactos')) return null;
 		if (fam === 'win11' || fam === 'win10' || fam === 'win81' || fam === 'win7') return fam;
 		if (key.includes('winnt31') || key.includes('winnt35')) return 'nt35';
 		if (key.includes('winnt4')) return 'nt4';
