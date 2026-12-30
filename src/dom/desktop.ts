@@ -72,11 +72,38 @@ import './xfceLayout.css';
 
 // The workarea left by the struts of every panel (panelWorkarea() in xfceLayout.ts).
 let workarea: PanelInsets = {top: 26, right: 0, bottom: 0, left: 0};
+const measureBottomDockInset = (): number => {
+	const vh = window.innerHeight;
+	if(!Number.isFinite(vh) || vh <= 0)return 0;
+	let inset = 0;
+	for(const el of document.querySelectorAll<HTMLElement>('.docklike-bar, [data-wm-kind="dock"] > *')){
+		if(el.hidden || el.getAttribute('aria-hidden') === 'true')continue;
+		const rect = el.getBoundingClientRect();
+		if(rect.width <= 0 || rect.height <= 0 || rect.width < rect.height)continue;
+		if(rect.top >= vh * 0.5 && rect.bottom >= vh - 4){
+			inset = Math.max(inset, Math.min(vh, Math.ceil(vh - rect.top)));
+		}
+	}
+	return inset;
+};
+const effectiveWorkarea = (): PanelInsets => ({
+	top: workarea.top,
+	right: workarea.right,
+	bottom: Math.max(workarea.bottom, measureBottomDockInset()),
+	left: workarea.left,
+});
+const workareaRectFrom = (area: PanelInsets, vw: number, vh: number): Rect => ({
+	x: area.left,
+	y: area.top,
+	width: Math.max(0, vw - area.left - area.right),
+	height: Math.max(0, vh - area.top - area.bottom),
+});
 const fillWorkarea = (element: HTMLElement): void => {
-	element.style.left = workarea.left + 'px';
-	element.style.top = workarea.top + 'px';
-	element.style.width = Math.max(0, window.innerWidth - workarea.left - workarea.right) + 'px';
-	element.style.height = Math.max(0, window.innerHeight - workarea.top - workarea.bottom) + 'px';
+	const area = effectiveWorkarea();
+	element.style.left = area.left + 'px';
+	element.style.top = area.top + 'px';
+	element.style.width = Math.max(0, window.innerWidth - area.left - area.right) + 'px';
+	element.style.height = Math.max(0, window.innerHeight - area.top - area.bottom) + 'px';
 };
 // The Default theme title bar is 30px; xfwm4 pixmap themes use their title-3 image height.
 let xfwmEngine: XfwmEngine | null = null;
@@ -161,21 +188,31 @@ const readLayoutPx = (element: HTMLElement, prop: 'left' | 'top' | 'width' | 'he
 	const parsed = Number.parseFloat(element.style[prop]);
 	return Number.isFinite(parsed) ? parsed : offset;
 };
-const positionInsideDesktop = (element: HTMLElement, width: number, height: number, x: number, y: number, fitInside = false) => {
-	const leftMargin = workarea.left;
-	const rightBoundary = window.innerWidth - workarea.right;
+const positionInsideDesktop = (
+	element: HTMLElement,
+	width: number,
+	height: number,
+	x: number,
+	y: number,
+	fitInside = false,
+	area: PanelInsets = effectiveWorkarea(),
+	viewportWidth = window.innerWidth,
+	viewportHeight = window.innerHeight,
+) => {
+	const leftMargin = area.left;
+	const rightBoundary = viewportWidth - area.right;
 	const hinted = hintedFrames.has(element);
 	const minWidth = hinted ? 1 : 120;
 	const minHeight = hinted ? 1 : titlebarHeight();
 	const desktopWidth = Math.max(minWidth, rightBoundary - leftMargin);
-	const panelInset = workarea.top + workarea.bottom;
-	const desktopHeight = window.innerHeight;
+	const panelInset = area.top + area.bottom;
+	const desktopHeight = viewportHeight;
 	const rawWidth = Number.isFinite(width) && width > 0 ? width : readLayoutPx(element, 'width', element.offsetWidth);
 	const rawHeight = Number.isFinite(height) && height > 0 ? height : readLayoutPx(element, 'height', element.offsetHeight);
 	const safeWidth = Math.min(Math.max(minWidth, Number.isFinite(rawWidth) ? rawWidth : minWidth), desktopWidth);
 	const safeHeight = Math.min(Math.max(minHeight, Number.isFinite(rawHeight) ? rawHeight : minHeight), Math.max(minHeight, desktopHeight - panelInset));
-	const topMargin = workarea.top;
-	const bottomBoundary = desktopHeight - workarea.bottom;
+	const topMargin = area.top;
+	const bottomBoundary = desktopHeight - area.bottom;
 	const safeX = Number.isFinite(x) ? x : readLayoutPx(element, 'left', element.offsetLeft);
 	const safeY = Number.isFinite(y) ? y : readLayoutPx(element, 'top', element.offsetTop);
 	element.style.width = `${safeWidth}px`;
@@ -186,12 +223,7 @@ const positionInsideDesktop = (element: HTMLElement, width: number, height: numb
 };
 
 // the work area as a rectangle in page coordinates
-const workareaRect = (): Rect => ({
-	x: workarea.left,
-	y: workarea.top,
-	width: Math.max(0, window.innerWidth - workarea.left - workarea.right),
-	height: Math.max(0, window.innerHeight - workarea.top - workarea.bottom),
-});
+const workareaRect = (): Rect => workareaRectFrom(effectiveWorkarea(), window.innerWidth, window.innerHeight);
 const elementRect = (element: HTMLElement): Rect => ({
 	x: element.offsetLeft, y: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight,
 });
@@ -983,7 +1015,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let dragHeight = readLayoutPx(element, 'height', element.offsetHeight);
 			let previous: Rect = {x: startLeft, y: startTop, width: dragWidth, height: dragHeight};
 			let pendingTile: TileMode | 'maximize' | null = null;
-			let dragArea = workareaRect();
+			let dragViewportW = window.innerWidth;
+			let dragViewportH = window.innerHeight;
+			let dragWorkarea = effectiveWorkarea();
+			let dragArea = workareaRectFrom(dragWorkarea, dragViewportW, dragViewportH);
 			let dragOthers = otherWindowRects(element);
 			let stopped = false;
 			let rafId = 0;
@@ -1021,7 +1056,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					}
 					dragWidth = readLayoutPx(element, 'width', element.offsetWidth) || dragWidth;
 					dragHeight = readLayoutPx(element, 'height', element.offsetHeight) || dragHeight;
-					dragArea = workareaRect();
+					dragViewportW = window.innerWidth;
+					dragViewportH = window.innerHeight;
+					dragWorkarea = effectiveWorkarea();
+					dragArea = workareaRectFrom(dragWorkarea, dragViewportW, dragViewportH);
 					dragOthers = otherWindowRects(element);
 					const restored = computeRestoreDragOrigin({
 						startX,
@@ -1043,9 +1081,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				let nextX = startLeft + dx * speed;
 				let nextY = startTop + dy * speed;
 				const snapped = xfwmSnap({x: nextX, y: nextY, width: dragWidth, height: dragHeight}, previous, dragArea, dragOthers);
-				nextX = snapped.x;
-				nextY = snapped.y;
-				positionInsideDesktop(moving, dragWidth, dragHeight, nextX, nextY);
+				nextX = Math.min(Math.max(snapped.x, dragArea.x), Math.max(dragArea.x, dragArea.x + dragArea.width - dragWidth));
+				nextY = Math.min(Math.max(snapped.y, dragArea.y), Math.max(dragArea.y, dragArea.y + dragArea.height - dragHeight));
+				// Write left/top directly with zero layout reads and without altering window dimensions.
+				moving.style.left = `${Math.round(nextX)}px`;
+				moving.style.top = `${Math.round(nextY)}px`;
 				previous = {x: Math.round(nextX), y: Math.round(nextY), width: dragWidth, height: dragHeight};
 				pendingTile = xfwmMoveTile(x, y);
 				const nextHint = pendingTile ?? '';
@@ -1138,13 +1178,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				element.classList.remove('vo-xfwm-moving');
 				document.body.classList.remove('vo-dragging');
 				if(box){
-					positionInsideDesktop(
-						element,
-						readLayoutPx(element, 'width', element.offsetWidth),
-						readLayoutPx(element, 'height', element.offsetHeight),
-						readLayoutPx(box, 'left', box.offsetLeft),
-						readLayoutPx(box, 'top', box.offsetTop),
-					);
+					const boxLeft = readLayoutPx(box, 'left', box.offsetLeft);
+					const boxTop = readLayoutPx(box, 'top', box.offsetTop);
+					const clampedLeft = Math.min(Math.max(boxLeft, dragArea.x), Math.max(dragArea.x, dragArea.x + dragArea.width - dragWidth));
+					const clampedTop = Math.min(Math.max(boxTop, dragArea.y), Math.max(dragArea.y, dragArea.y + dragArea.height - dragHeight));
+					element.style.left = `${Math.round(clampedLeft)}px`;
+					element.style.top = `${Math.round(clampedTop)}px`;
 					box.remove();
 				}
 				delete element.dataset.xfwmTileHint;
@@ -1177,6 +1216,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const width = readLayoutPx(element, 'width', element.offsetWidth);
 			const height = readLayoutPx(element, 'height', element.offsetHeight);
 			const resizeExtents = frameExtents();
+			const resizeWorkarea = effectiveWorkarea();
+			const resizeViewportW = window.innerWidth;
+			const resizeViewportH = window.innerHeight;
 			const minResizeWidth = spec.minWidth ?? 220;
 			const minResizeHeight = (spec.minHeight ?? 100) + 20;
 			// Capture on handle (the actual pointerdown target); keep shield mounted
@@ -1213,9 +1255,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					dy: y - startY,
 					minWidth: minResizeWidth,
 					minHeight: minResizeHeight,
-					workarea,
-					viewportWidth: window.innerWidth,
-					viewportHeight: window.innerHeight,
+					workarea: resizeWorkarea,
+					viewportWidth: resizeViewportW,
+					viewportHeight: resizeViewportH,
 					constrainWidth: geometryHints
 						? (desired, maxAllowed) => constrainWidth(desired, maxAllowed, resizeExtents.width)
 						: undefined,
@@ -1247,7 +1289,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					stop();
 					return;
 				}
-				if(maximized)return;
+				if(maximized){
+					stop();
+					return;
+				}
 				const nextCoords = coordsFor(current);
 				if(!nextCoords)return;
 				pendingCoords = nextCoords;
@@ -1510,17 +1555,28 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			focus();
 			const activeClass = mode === 'move' ? 'vo-xfwm-moving' : 'vo-xfwm-resizing';
 			element.classList.add(activeClass);
+			const menuWorkarea = effectiveWorkarea();
+			const menuViewportW = window.innerWidth;
+			const menuViewportH = window.innerHeight;
+			const menuArea = workareaRectFrom(menuWorkarea, menuViewportW, menuViewportH);
 			startMoveResize({
 				element,
 				bounds: () => ({left: readLayoutPx(element, 'left', element.offsetLeft), top: readLayoutPx(element, 'top', element.offsetTop), width: readLayoutPx(element, 'width', element.offsetWidth), height: readLayoutPx(element, 'height', element.offsetHeight)}),
 				apply: ({left, top, width, height}) => {
 					if (mode === 'resize') {
-						element.style.width = `${Math.round(width)}px`;
-						element.style.height = `${Math.round(height)}px`;
-						element.style.left = `${Math.round(left)}px`;
-						element.style.top = `${Math.round(top)}px`;
+						const safeW = Math.min(Math.max(1, Math.round(width)), Math.max(1, menuArea.width));
+						const safeH = Math.min(Math.max(1, Math.round(height)), Math.max(1, menuArea.height));
+						const safeL = Math.min(Math.max(Math.round(left), menuArea.x), Math.max(menuArea.x, menuArea.x + menuArea.width - safeW));
+						const safeT = Math.min(Math.max(Math.round(top), menuArea.y), Math.max(menuArea.y, menuArea.y + menuArea.height - safeH));
+						element.style.width = `${safeW}px`;
+						element.style.height = `${safeH}px`;
+						element.style.left = `${safeL}px`;
+						element.style.top = `${safeT}px`;
 					} else {
-						positionInsideDesktop(element, width, height, left, top);
+						const safeL = Math.min(Math.max(Math.round(left), menuArea.x), Math.max(menuArea.x, menuArea.x + menuArea.width - width));
+						const safeT = Math.min(Math.max(Math.round(top), menuArea.y), Math.max(menuArea.y, menuArea.y + menuArea.height - height));
+						element.style.left = `${safeL}px`;
+						element.style.top = `${safeT}px`;
 					}
 				},
 				minWidth: spec.minWidth ?? 220,

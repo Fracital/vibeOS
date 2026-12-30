@@ -1809,9 +1809,11 @@ export class VibeRustSession implements VmSession {
 		this.resizeObserver = new ResizeObserver((entries) => {
 			this.canvasRect = null;
 			this.cachedFitMode = null;
-			const rect = entries[0]?.contentRect;
+			const canvasEntry = entries.find((entry) => entry.target === canvas);
+			const rect = canvasEntry?.contentRect;
 			this.placeOverlay(rect?.width, rect?.height);
 		});
+		this.resizeObserver.observe(container);
 		this.resizeObserver.observe(canvas);
 		this.placeOverlay();
 		// Apply the era-matched Windows cursor immediately so 1x viewports never show the host vibeOS cursor.
@@ -2053,11 +2055,14 @@ export class VibeRustSession implements VmSession {
 			lastSentX = -1;
 			lastSentY = -1;
 			this.canvasRect = null;
+			this.cachedFitMode = null;
 		};
 		this.syncPointerAfterRestore = () => {
 			lastSentX = -1;
 			lastSentY = -1;
 			lastSentButtons = -1;
+			this.canvasRect = null;
+			this.cachedFitMode = null;
 			if (!live() || !this.canvas || document.pointerLockElement === this.canvas) return;
 			const last = this.lastPointerClient;
 			if (!last) return;
@@ -2578,6 +2583,7 @@ export class VibeRustSession implements VmSession {
 
 	// the runtime sizes .vibebox-screen from getNativeDisplaySize and the canvas fills it
 	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {
+		this.canvasRect = null;
 		this.cachedFitMode = null;
 		if (this.layer && this.layer.size > 0) {
 			this.placeOverlay();

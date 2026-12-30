@@ -2962,4 +2962,54 @@ mod tests {
 		assert!(!s.is_resize_hold_active());
 		assert!(!s.is_active_for_render());
 	}
+
+	#[test]
+	fn rapid_back_to_back_mode_switches_under_resize_hold_never_flash_black_or_tear() {
+		let mut s = Svga::new(16 << 20);
+		let write_reg = |s: &mut Svga, idx: u16, val: u16| {
+			s.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			s.io_write(DISPI_DATA_PORT, 2, val as u32);
+		};
+		let sequence: &[(u32, u32, [u8; 4])] = &[
+			(1024, 768, [0xA0, 0x40, 0x20, 0x00]),
+			(800, 600, [0x20, 0x90, 0x30, 0x00]),
+			(1152, 864, [0x10, 0x50, 0xD0, 0x00]),
+			(640, 480, [0xE0, 0x80, 0x10, 0x00]),
+		];
+
+		s.set_resize_hold(true);
+		let mut out = Vec::new();
+		let mut prev_geom: Option<(u32, u32, u32)> = None;
+
+		for &(w, h, bgra) in sequence {
+			// Disable DISPI and tick past normal 4-frame hold before programming next geometry.
+			write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+			for _ in 0..6 {
+				s.tick_mode_switch_hold();
+			}
+			write_reg(&mut s, DISPI_INDEX_XRES, w as u16);
+			write_reg(&mut s, DISPI_INDEX_YRES, h as u16);
+			write_reg(&mut s, DISPI_INDEX_BPP, 32);
+
+			// While disabled mid-switch, the previous committed frame stays active and un-torn.
+			if let Some((pw, ph, prev_px)) = prev_geom {
+				assert!(s.is_active_for_render(), "resize hold must stay active while switching to {w}x{h}");
+				assert_eq!(s.render(&mut out), (pw, ph));
+				assert_eq!(out[10 * pw as usize + 20], prev_px);
+			}
+
+			// Re-enable commits new geometry atomically.
+			write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+			s.lfb_write(4 * (10 * w + 20), &bgra);
+			let expected_px = rgba(bgra[2], bgra[1], bgra[0]);
+			assert_eq!(s.render(&mut out), (w, h));
+			assert_eq!(out[10 * w as usize + 20], expected_px);
+			prev_geom = Some((w, h, expected_px));
+		}
+
+		s.set_resize_hold(false);
+		assert!(!s.is_resize_hold_active());
+		assert!(s.is_active_for_render());
+		assert_eq!(s.active_size(), (640, 480));
+	}
 }

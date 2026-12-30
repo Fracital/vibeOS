@@ -423,6 +423,7 @@ import {
 	getCrtDisplaySize,
 	getDefaultPresetDisplaySize,
 	guestSupportsDynamicResize,
+	resolveDockAwareWorkarea,
 	resolveGuestCanvasScaleMode,
 	shouldSyncOuterWindowOnGuestResize,
 } from './windowSizing';
@@ -739,6 +740,94 @@ export function launchVmRuntime(
 	let allowClose = false;
 	let requestCloseDialog: (() => void) | null = null;
 
+	const measurePanelEdgeHeight = (
+		rootEl: HTMLElement,
+		edge: 'top' | 'bottom',
+		vh: number
+	): number => {
+		if (typeof document === 'undefined' || vh <= 0) return 0;
+		const maxReasonable = Math.floor(vh * 0.35);
+		const isVisible = (el: HTMLElement): boolean => {
+			if (el.hidden) return false;
+			if (typeof getComputedStyle === 'function') {
+				const st = getComputedStyle(el);
+				if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') {
+					return false;
+				}
+			}
+			return true;
+		};
+		let best = 0;
+		const directSelector =
+			edge === 'bottom'
+				? '.docklike-bar, .vo-panel-bottom, .vo-panel[data-edge="bottom"], .task-buttons'
+				: '.vo-panel-top, .vo-panel[data-edge="top"]';
+		const explicitEdgeSelector =
+			edge === 'bottom'
+				? '.vo-panel[data-edge="bottom"], .vo-panel-bottom'
+				: '.vo-panel[data-edge="top"], .vo-panel-top';
+		const candidates = new Set<HTMLElement>();
+		for (const el of rootEl.querySelectorAll<HTMLElement>(directSelector)) {
+			candidates.add(el);
+		}
+		for (const el of document.querySelectorAll<HTMLElement>(directSelector)) {
+			candidates.add(el);
+		}
+		for (const el of candidates) {
+			if (!isVisible(el)) continue;
+			const rect = el.getBoundingClientRect();
+			const layoutH = el.offsetHeight || 0;
+			if ((rect.width <= 0 && el.offsetWidth <= 0) || (layoutH <= 0 && rect.height <= 0)) continue;
+			if (edge === 'bottom') {
+				const onBottomEdge =
+					el.matches(explicitEdgeSelector) ||
+					(rect.height > 0 && rect.top >= vh * 0.5 && rect.bottom >= vh - 12);
+				if (!onBottomEdge) continue;
+				const fromRect =
+					rect.height > 0 && rect.top >= vh * 0.5 && rect.bottom >= vh - 12 ? vh - rect.top : 0;
+				const h = Math.max(fromRect, layoutH);
+				if (h > 0 && h <= maxReasonable) {
+					best = Math.max(best, h);
+				}
+			} else {
+				const onTopEdge =
+					el.matches(explicitEdgeSelector) ||
+					(rect.height > 0 && rect.top <= 12 && rect.bottom <= vh * 0.5);
+				if (!onTopEdge) continue;
+				const fromRect =
+					rect.height > 0 && rect.top <= 12 && rect.bottom <= vh * 0.5 ? rect.bottom : 0;
+				const h = Math.max(fromRect, layoutH);
+				if (h > 0 && h <= maxReasonable) {
+					best = Math.max(best, h);
+				}
+			}
+		}
+		// [data-wm-kind="dock"] holders span inset: 0 in wmHost.ts; inspect their painted children.
+		for (const holder of document.querySelectorAll<HTMLElement>('[data-wm-kind="dock"]')) {
+			if (!isVisible(holder)) continue;
+			const holderRect = holder.getBoundingClientRect();
+			const targets =
+				holderRect.height > 0 && holderRect.height <= maxReasonable
+					? [holder]
+					: Array.from(
+							holder.querySelectorAll<HTMLElement>(
+								':scope > *, [data-vgtk-shell-painted="panel"], .vo-gtk-surface, .docklike-bar, .vo-panel'
+							)
+						);
+			for (const el of targets) {
+				if (!isVisible(el)) continue;
+				const rect = el.getBoundingClientRect();
+				if (rect.width <= 0 || rect.height <= 0 || rect.height > maxReasonable) continue;
+				if (edge === 'bottom' && rect.top >= vh * 0.5 && rect.bottom >= vh - 12) {
+					best = Math.max(best, vh - rect.top);
+				} else if (edge === 'top' && rect.top <= 12 && rect.bottom <= vh * 0.5) {
+					best = Math.max(best, rect.bottom);
+				}
+			}
+		}
+		return Math.ceil(best);
+	};
+
 	const getDesktopWorkarea = (): { top: number; right: number; bottom: number; left: number; width: number; height: number } => {
 		const rootEl = document.getElementById('vibeos-root') ?? document.documentElement;
 		const cs = typeof getComputedStyle === 'function' ? getComputedStyle(rootEl) : null;
@@ -747,18 +836,18 @@ export function launchVmRuntime(
 			const parsed = Number.parseFloat(raw);
 			return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 		};
-		const top = px('--vo-workarea-top', 26);
-		const right = px('--vo-workarea-right', 0);
-		const bottom = px('--vo-workarea-bottom', 0);
-		const left = px('--vo-workarea-left', 0);
-		return {
-			top,
-			right,
-			bottom,
-			left,
-			width: Math.max(1, window.innerWidth - left - right),
-			height: Math.max(1, window.innerHeight - top - bottom),
-		};
+		const vw = window.innerWidth;
+		const vh = window.innerHeight;
+		return resolveDockAwareWorkarea({
+			viewportWidth: vw,
+			viewportHeight: vh,
+			cssTop: px('--vo-workarea-top', 26),
+			cssRight: px('--vo-workarea-right', 0),
+			cssBottom: px('--vo-workarea-bottom', 0),
+			cssLeft: px('--vo-workarea-left', 0),
+			topPanelHeight: measurePanelEdgeHeight(rootEl, 'top', vh),
+			bottomDockHeight: measurePanelEdgeHeight(rootEl, 'bottom', vh),
+		});
 	};
 
 	const initChromeW = 2;
@@ -2766,6 +2855,15 @@ export function launchVmRuntime(
 				// Fixed-resolution guests (DOS, Win 1.x/2.x/3.x, Win95/98/ME, NT 3.x/4.0, winxp-x64)
 				// have no active dynamic mode-set driver; they scale smoothly via 'fit' instead.
 				if (!dynamicGuestResize) return;
+				// Never spam guest mode-sets or mutate pending hints mid-drag; CSS-scale smoothly
+				// until resize-end fires one immediate hint.
+				if (!immediate && isWindowInteractivelyMovingOrResizing(windowHandle.element)) {
+					if (guestResizeHintTimer) {
+						window.clearTimeout(guestResizeHintTimer);
+						guestResizeHintTimer = 0;
+					}
+					return;
+				}
 				// in seamless mode the guest takes the whole vibeOS desktop size, which the
 				// session sends itself (setSeamlessMode and its window resize listener); the
 				// viewport size here could still be the windowed one and fight that request
@@ -3042,7 +3140,8 @@ export function launchVmRuntime(
 					!scaledMode &&
 					autoResizeGuest &&
 					!seamlessMode &&
-					!adjustingWindowSize
+					!adjustingWindowSize &&
+					!isWindowInteractivelyMovingOrResizing(windowHandle.element)
 				) {
 					scheduleGuestResizeHint(vpW, vpH);
 				}
@@ -3267,11 +3366,25 @@ export function launchVmRuntime(
 			});
 			viewportResizeObserver.observe(viewport);
 
-			let wasInteractivelyResizing = isWindowInteractivelyMovingOrResizing(windowHandle.element);
+			// Only true resize drags (`vo-xfwm-resizing`), never plain titlebar moves (`vo-xfwm-moving`),
+			// should snap aspect ratio or send a guest resize hint on drag-end.
+			const isWindowInteractivelyResizing = (winEl: HTMLElement): boolean =>
+				winEl.classList.contains('vo-xfwm-resizing');
+			let wasInteractivelyResizing = isWindowInteractivelyResizing(windowHandle.element);
+			let resizeStartVpW = wasInteractivelyResizing ? viewport.clientWidth : 0;
+			let resizeStartVpH = wasInteractivelyResizing ? viewport.clientHeight : 0;
 			const windowResizeClassObserver = new MutationObserver(() => {
 				if (closed) return;
-				const active = isWindowInteractivelyMovingOrResizing(windowHandle.element);
+				const active = isWindowInteractivelyResizing(windowHandle.element);
+				if (!wasInteractivelyResizing && active) {
+					resizeStartVpW = viewport.clientWidth;
+					resizeStartVpH = viewport.clientHeight;
+				}
 				if (wasInteractivelyResizing && !active) {
+					const prevVpW = resizeStartVpW > 0 ? resizeStartVpW : undefined;
+					const prevVpH = resizeStartVpH > 0 ? resizeStartVpH : undefined;
+					resizeStartVpW = 0;
+					resizeStartVpH = 0;
 					const vpW = viewport.clientWidth;
 					const vpH = viewport.clientHeight;
 					if (pendingNativeWinResize) {
@@ -3305,6 +3418,8 @@ export function launchVmRuntime(
 						const locked = computeAspectLockedWindowBounds({
 							viewportWidth: vpW,
 							viewportHeight: vpH,
+							prevViewportWidth: prevVpW,
+							prevViewportHeight: prevVpH,
 							guestWidth: native.width,
 							guestHeight: native.height,
 							chromeWidth: chromeW,
@@ -3420,6 +3535,7 @@ export function launchVmRuntime(
 			// a maximize or restore that changes the viewport size reaches applyDisplayScale again
 			// through viewportResizeObserver, so no follow-up animation frame is needed here
 			let lastMaximizedState = windowHandle.isMaximized();
+			let maximizeHintRaf = 0;
 			let lastHostFocusedState = windowHandle.isFocused?.() ?? windowHandle.element.classList.contains('vo-active');
 			inVmAppHost.setHostFocused(lastHostFocusedState);
 			const unsubWindowState = windowHandle.onStateChange?.((state) => {
@@ -3427,6 +3543,16 @@ export function launchVmRuntime(
 				const curMaximized = windowHandle.isMaximized();
 				const maximizedChanged = curMaximized !== lastMaximizedState;
 				lastMaximizedState = curMaximized;
+				if (curMaximized && !fullscreenMode && !seamlessMode && !isVibeNativeHost()) {
+					const work = getDesktopWorkarea();
+					const winEl = windowHandle.element;
+					const parsedTop = Number.parseFloat(winEl.style.top);
+					const curTop = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
+					const maxAllowedH = Math.max(240, Math.round(work.top + work.height - curTop));
+					if (winEl.offsetHeight > maxAllowedH + 1) {
+						winEl.style.height = `${maxAllowedH}px`;
+					}
+				}
 				const hostFocused = state?.focused ?? windowHandle.element.classList.contains('vo-active');
 				if (hostFocused !== lastHostFocusedState) {
 					lastHostFocusedState = hostFocused;
@@ -3442,7 +3568,7 @@ export function launchVmRuntime(
 					applyDisplayScale(true);
 					return;
 				}
-				applyDisplayScale();
+				applyDisplayScale(maximizedChanged);
 				if (
 					windowHandle.element.classList.contains('is-focused') &&
 					!childDialogs.hasOpen() &&
@@ -3452,10 +3578,9 @@ export function launchVmRuntime(
 					focusVmDisplay();
 				}
 				if (maximizedChanged && autoResizeGuest && !scaledMode && !seamlessMode) {
-					if (vpW > 0 && vpH > 0) {
-						scheduleGuestResizeHint(vpW, vpH, true);
-					}
-					window.requestAnimationFrame(() => {
+					if (maximizeHintRaf) window.cancelAnimationFrame(maximizeHintRaf);
+					maximizeHintRaf = window.requestAnimationFrame(() => {
+						maximizeHintRaf = 0;
 						if (closed || !autoResizeGuest || scaledMode || seamlessMode) return;
 						const nextW = viewport.clientWidth;
 						const nextH = viewport.clientHeight;
@@ -7474,6 +7599,7 @@ export function launchVmRuntime(
 				window.removeEventListener('pointerup', onHostVisibilityChange, true);
 				siblingWindowsObserver?.disconnect();
 				if (visibilitySyncRaf) window.cancelAnimationFrame(visibilitySyncRaf);
+				if (maximizeHintRaf) window.cancelAnimationFrame(maximizeHintRaf);
 				window.clearInterval(previewInterval);
 				if (splashMinTimer) window.clearTimeout(splashMinTimer);
 				if (guestResizeHintTimer) window.clearTimeout(guestResizeHintTimer);

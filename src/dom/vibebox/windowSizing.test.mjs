@@ -7,6 +7,7 @@ import {
 	GUEST_RESIZE_MAX_AUTO_PER_WINDOW,
 	GUEST_RESIZE_TARGET_BACKOFF_MS,
 	computeAlignedLaunchBounds,
+	computeAspectLockedWindowBounds,
 	computeClampedWindowBounds,
 	computeGuestAutoResizeTarget,
 	computeGuestCanvasFit,
@@ -15,6 +16,7 @@ import {
 	getCrtDisplaySize,
 	getDefaultPresetDisplaySize,
 	guestSupportsDynamicResize,
+	resolveDockAwareWorkarea,
 	resolveGuestCanvasScaleMode,
 	shouldSyncOuterWindowOnGuestResize,
 } from './windowSizing.ts';
@@ -619,4 +621,171 @@ test('getDefaultPresetDisplaySize enforces deterministic preset resolutions acro
 	assert.equal(aligned.alignedGuestWidth, 1024);
 	assert.equal(aligned.alignedGuestHeight, 768);
 	assert.equal(aligned.clamped, false);
+});
+
+test('computeAspectLockedWindowBounds grows proportionally on edge-only widen/heighten with zero snap-back', () => {
+	// 1280x800 screen with 26px top panel and 48px bottom dock => 726px usable height
+	const workarea = resolveDockAwareWorkarea({
+		viewportWidth: 1280,
+		viewportHeight: 800,
+		cssTop: 26,
+		cssRight: 0,
+		cssBottom: 0,
+		cssLeft: 0,
+		topPanelHeight: 26,
+		bottomDockHeight: 48,
+	});
+	assert.equal(workarea.top, 26);
+	assert.equal(workarea.bottom, 48);
+	assert.equal(workarea.height, 726);
+
+	// 1. Edge-only widen on 640x480 (4:3) by +160px: height grows proportionally to 600 (zero snap-back!)
+	const widened = computeAspectLockedWindowBounds({
+		viewportWidth: 800,
+		viewportHeight: 480,
+		prevViewportWidth: 640,
+		prevViewportHeight: 480,
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 100,
+		currentTop: 100,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(widened.viewportWidth, 800);
+	assert.equal(widened.viewportHeight, 600);
+	assert.ok(widened.top + widened.outerHeight <= workarea.top + workarea.height);
+
+	// 2. Edge-only widen beyond workarea height clamps proportionally above bottom dock (maxGuestH=646 => 861x646)
+	const widenClamped = computeAspectLockedWindowBounds({
+		viewportWidth: 1040,
+		viewportHeight: 480,
+		prevViewportWidth: 640,
+		prevViewportHeight: 480,
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 100,
+		currentTop: 100,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(widenClamped.viewportHeight, 646);
+	assert.equal(widenClamped.viewportWidth, 861);
+	assert.ok(widenClamped.viewportWidth > 640);
+	assert.ok(widenClamped.top + widenClamped.outerHeight <= workarea.top + workarea.height);
+
+	// 3. Edge-only heighten on 640x480 (4:3) by +120px: width grows proportionally to 800
+	const heightened = computeAspectLockedWindowBounds({
+		viewportWidth: 640,
+		viewportHeight: 600,
+		prevViewportWidth: 640,
+		prevViewportHeight: 480,
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 100,
+		currentTop: 60,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(heightened.viewportWidth, 800);
+	assert.equal(heightened.viewportHeight, 600);
+	assert.ok(heightened.top + heightened.outerHeight <= workarea.top + workarea.height);
+
+	// 4. Corner shrink and corner grow preserve aspect ratio cleanly within workarea
+	const cornerShrink = computeAspectLockedWindowBounds({
+		viewportWidth: 500,
+		viewportHeight: 380,
+		prevViewportWidth: 640,
+		prevViewportHeight: 480,
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 100,
+		currentTop: 100,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(cornerShrink.viewportWidth, 500);
+	assert.equal(cornerShrink.viewportHeight, 375);
+
+	const cornerGrow = computeAspectLockedWindowBounds({
+		viewportWidth: 800,
+		viewportHeight: 620,
+		prevViewportWidth: 640,
+		prevViewportHeight: 480,
+		guestWidth: 640,
+		guestHeight: 480,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea,
+		currentLeft: 100,
+		currentTop: 40,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.equal(cornerGrow.viewportWidth, 800);
+	assert.equal(cornerGrow.viewportHeight, 600);
+	assert.ok(cornerGrow.top + cornerGrow.outerHeight <= workarea.top + workarea.height);
+});
+
+test('resolveDockAwareWorkarea reserves top panel and bottom dock and keeps 1280x800 VM windows above dock', async () => {
+	const work = resolveDockAwareWorkarea({
+		viewportWidth: 1280,
+		viewportHeight: 800,
+		cssTop: 26,
+		cssRight: 0,
+		cssBottom: 0,
+		cssLeft: 0,
+		topPanelHeight: 26,
+		bottomDockHeight: 48,
+	});
+	assert.deepEqual(work, { top: 26, right: 0, bottom: 48, left: 0, width: 1280, height: 726 });
+
+	// Sanity cap prevents a broken full-height element from collapsing the workarea.
+	const capped = resolveDockAwareWorkarea({
+		viewportWidth: 1280,
+		viewportHeight: 800,
+		cssTop: 26,
+		cssRight: 0,
+		cssBottom: 0,
+		cssLeft: 0,
+		topPanelHeight: 26,
+		bottomDockHeight: 790,
+	});
+	assert.equal(capped.bottom, Math.floor(800 * 0.35));
+	assert.ok(capped.height > 400);
+
+	// Launching a large guest (1024x768) on 1280x800 with bottom dock clamps strictly above dock.
+	const launch = computeAlignedLaunchBounds({
+		guestWidth: 1024,
+		guestHeight: 768,
+		chromeWidth: 2,
+		chromeHeight: 80,
+		workarea: work,
+		dynamicResize: false,
+		margin: 0,
+		minWidth: 420,
+		minHeight: 320,
+	});
+	assert.ok(launch.top >= work.top);
+	assert.ok(launch.top + launch.outerHeight <= work.top + work.height);
+
+	// runtime.ts must separate move (vo-xfwm-moving) from resize (vo-xfwm-resizing) and pass prevViewportWidth/Height.
+	const { readFileSync } = await import('node:fs');
+	const src = readFileSync(new URL('./runtime.ts', import.meta.url), 'utf8');
+	assert.match(src, /const isWindowInteractivelyResizing = \(winEl: HTMLElement\): boolean =>\s*winEl\.classList\.contains\('vo-xfwm-resizing'\);/);
+	assert.match(src, /prevViewportWidth:\s*prevVpW,\s*prevViewportHeight:\s*prevVpH,/);
+	assert.match(src, /if \(!immediate && isWindowInteractivelyMovingOrResizing\(windowHandle\.element\)\)/);
+	assert.match(src, /resolveDockAwareWorkarea\(/);
 });

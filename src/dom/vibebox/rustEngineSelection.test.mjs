@@ -225,12 +225,6 @@ test('createVmSession routes browser Windows VMs (including Windows XP and Vista
 		'vibedos-tiny81',
 		'vibedos-tiny10',
 		'vibedos-tiny11',
-		'vibedos-wince3',
-		'vibedos-wince420',
-		'vibedos-wince500',
-		'vibedos-wince600',
-		'vibedos-wince700',
-		'vibedos-wince800',
 	];
 
 	for (const key of windowsJitPresets) {
@@ -255,6 +249,12 @@ test('createVmSession routes browser Windows VMs (including Windows XP and Vista
 		'vibedos-linux',
 		'vibedos-freebsd',
 		'vibedos-reactos',
+		'vibedos-wince3',
+		'vibedos-wince420',
+		'vibedos-wince500',
+		'vibedos-wince600',
+		'vibedos-wince700',
+		'vibedos-wince800',
 	];
 
 	for (const key of nonWindowsOrRealMode) {

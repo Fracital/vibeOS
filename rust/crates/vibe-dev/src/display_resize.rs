@@ -546,30 +546,16 @@ impl DisplayResizer {
 
 	/// Queues a guest display resize to `width` x `height` at `bpp`.
 	pub fn request(&mut self, hw: &mut Hw, width: u32, height: u32, bpp: u32) {
-		if is_wince_guest(hw) || !hw.svga.is_enabled() || self.fixed_resolution {
+		if is_wince_guest(hw) || self.fixed_resolution || (!hw.svga.is_enabled() && !hw.svga.is_resize_hold_active()) {
 			self.disarm_all_hooks(hw);
-			self.pending = None;
-			return;
-		}
-		// Already at target with no in-flight call: cancel any stale pending resize and return.
-		if self.in_flight.is_none()
-			&& hw.svga.is_enabled()
-			&& hw.svga.xres == width
-			&& hw.svga.yres == height
-		{
-			self.disarm_all_hooks(hw);
-			self.pending = None;
-			return;
-		}
-		// Coalesce duplicate requests for the same target so rapid ResizeObserver events do not
-		// disarm hooks or reset polls/attempts/fallbacks.
-		if let Some(cur) = self.pending.as_ref() {
-			if cur.requested_width == width && cur.requested_height == height && cur.bpp == bpp {
-				return;
+			if self.in_flight.is_none() {
+				hw.svga.set_resize_hold(false);
 			}
+			self.pending = None;
+			return;
 		}
 		// If a previous request timed out (aborted or exceeded its wall-clock deadline), clear it
-		// so new resizes are never permanently wedged.
+		// before coalescing so new or duplicate resizes are never permanently wedged.
 		let in_flight_expired = self.in_flight.as_ref().is_some_and(|s| {
 			s.aborted || wall_clock_elapsed_ms(self.in_flight_started) >= Self::in_flight_wall_timeout_ms(s)
 		});
@@ -580,6 +566,24 @@ impl DisplayResizer {
 			self.in_flight_instrs = 0;
 			self.in_flight_started = None;
 			self.in_flight_ctx = None;
+		}
+		// Already at target with no in-flight call: cancel any stale pending resize and return.
+		if self.in_flight.is_none()
+			&& hw.svga.is_enabled()
+			&& hw.svga.xres == width
+			&& hw.svga.yres == height
+		{
+			self.disarm_all_hooks(hw);
+			hw.svga.set_resize_hold(false);
+			self.pending = None;
+			return;
+		}
+		// Coalesce duplicate requests for the same target so rapid ResizeObserver events do not
+		// disarm hooks or reset polls/attempts/fallbacks.
+		if let Some(cur) = self.pending.as_ref() {
+			if cur.requested_width == width && cur.requested_height == height && cur.bpp == bpp {
+				return;
+			}
 		}
 		// If a previous request left hooks armed (not in-flight), disarm them cleanly first.
 		if self.in_flight.is_none() {
@@ -1068,6 +1072,7 @@ impl DisplayResizer {
 		}
 		if is_wince_guest(hw) || self.fixed_resolution {
 			self.disarm_all_hooks(hw);
+			hw.svga.set_resize_hold(false);
 			self.pending = None;
 			return;
 		}
@@ -1103,12 +1108,18 @@ impl DisplayResizer {
 		// Already at the requested resolution? Done!
 		if hw.svga.is_enabled() && hw.svga.xres == req_w && hw.svga.yres == req_h {
 			self.disarm_all_hooks(hw);
+			hw.svga.set_resize_hold(false);
 			self.pending = None;
 			return;
 		}
 
-		// Need protected mode with paging and SVGA enabled to inspect user-mode USER32.dll.
-		if !cpu.sys.protected() || !cpu.sys.paging() || !hw.svga.is_enabled() {
+		// Need protected mode with paging and SVGA enabled (or held across a rapid resize
+		// transition) to inspect user-mode USER32.dll.
+		if !cpu.sys.protected()
+			|| !cpu.sys.paging()
+			|| (!hw.svga.is_enabled() && !hw.svga.is_resize_hold_active())
+		{
+			hw.svga.set_resize_hold(false);
 			self.pending = None;
 			return;
 		}
@@ -1117,6 +1128,7 @@ impl DisplayResizer {
 		if self.target.is_none() {
 			if polls > 300 {
 				self.note(format!("giving up USER32.dll discovery after {polls} polls"));
+				hw.svga.set_resize_hold(false);
 				self.pending = None;
 				return;
 			}
@@ -1154,6 +1166,7 @@ impl DisplayResizer {
 			if let Some(t) = found {
 				if is_fixed_resolution_user32_base(t.base_va) {
 					self.fixed_resolution = true;
+					hw.svga.set_resize_hold(false);
 					self.pending = None;
 					self.note(format!(
 						"detected fixed-resolution USER32.dll at {:#x}; cancelling dynamic resize",
@@ -1475,7 +1488,8 @@ impl DisplayResizer {
 
 	fn finish_in_flight(&mut self, cpu: &mut Cpu, hw: &mut Hw, saved: &SavedCall) {
 		self.disarm_ret(hw);
-		hw.svga.set_resize_hold(false);
+		let keep_hold = self.pending.is_some() && !saved.aborted && !self.fixed_resolution;
+		hw.svga.set_resize_hold(keep_hold);
 		self.in_flight = None;
 		self.in_flight_instrs = 0;
 		self.in_flight_started = None;
@@ -1483,6 +1497,43 @@ impl DisplayResizer {
 		cpu.gpr = saved.gpr;
 		cpu.rip = saved.rip;
 		cpu.rflags = saved.rflags;
+	}
+
+	/// Immediately prepares and re-arms a newer pending resize right after an earlier
+	/// in-flight call completes so rapid back-to-back resizes never wait an extra poll cycle.
+	fn arm_pending_after_in_flight(&mut self, cpu: &Cpu, hw: &mut Hw) {
+		if self.in_flight.is_some() || self.pending.is_none() || self.fixed_resolution || is_wince_guest(hw) {
+			return;
+		}
+		if let Some(req) = self.pending.as_ref() {
+			if hw.svga.is_enabled() && hw.svga.xres == req.width && hw.svga.yres == req.height {
+				self.disarm_all_hooks(hw);
+				hw.svga.set_resize_hold(false);
+				self.pending = None;
+				return;
+			}
+		}
+		let deferred_patch = self.pending.as_mut().and_then(|req| {
+			if req.needs_mode_patch {
+				req.needs_mode_patch = false;
+				Some((req.width, req.height))
+			} else {
+				None
+			}
+		});
+		if let Some((pw, ph)) = deferred_patch {
+			let patched = self.patch_guest_dynamic_modes(hw, pw, ph);
+			if patched > 0 {
+				self.note(format!("patched {patched} deferred in-RAM dynamic mode entries to {pw}x{ph}"));
+			}
+		}
+		self.since_poll = POLL_INTERVAL_ARMED;
+		if self.target.is_some() && cpu.sys.protected() && cpu.sys.paging() {
+			let newly_armed = self.arm_hooks_if_mapped(cpu, hw);
+			if newly_armed > 0 {
+				self.note(format!("re-armed {newly_armed} USER32 hooks immediately for queued resize"));
+			}
+		}
 	}
 
 	fn on_ret_trap(&mut self, cpu: &mut Cpu, hw: &mut Hw) -> bool {
@@ -1569,7 +1620,9 @@ impl DisplayResizer {
 
 				if rc == DISP_CHANGE_SUCCESSFUL {
 					// Only clear pending if no newer resize was queued while this call was in flight.
-					if self.pending.as_ref().is_some_and(|p| p.width == saved.width && p.height == saved.height) {
+					if self.pending.as_ref().is_some_and(|p| {
+						p.width == saved.width && p.height == saved.height && p.bpp == saved.bpp
+					}) {
 						self.pending = None;
 					} else if self.pending.is_some() {
 						self.since_poll = POLL_INTERVAL_ARMED;
@@ -1588,6 +1641,7 @@ impl DisplayResizer {
 							saved.width, saved.height, hw.svga.xres, hw.svga.yres
 						));
 						self.finish_in_flight(cpu, hw, &saved);
+						hw.svga.set_resize_hold(false);
 						return true;
 					}
 
@@ -1669,14 +1723,18 @@ impl DisplayResizer {
 					}
 
 					self.finish_in_flight(cpu, hw, &saved);
+					if self.pending.is_some() {
+						self.arm_pending_after_in_flight(cpu, hw);
+					}
 					return true;
 				}
 
 				self.finish_in_flight(cpu, hw, &saved);
 
 				let mut note_msg = None;
+				let mut newer_pending = false;
 				if let Some(req) = self.pending.as_mut() {
-					if req.width == saved.width && req.height == saved.height {
+					if req.width == saved.width && req.height == saved.height && req.bpp == saved.bpp {
 						req.attempts += 1;
 						if !req.is_fallback && req.attempts == 1 {
 							// Retry the exact target once with DM_BITSPERPEL toggled in case the driver rejects or requires explicit bpp.
@@ -1690,6 +1748,7 @@ impl DisplayResizer {
 										req.width, req.height, fw, fh
 									));
 									self.pending = None;
+									hw.svga.set_resize_hold(false);
 								} else {
 									note_msg = Some(format!(
 										"mode {}x{} rejected (rc={rc}), falling back to standard mode {}x{}",
@@ -1707,17 +1766,23 @@ impl DisplayResizer {
 									req.width, req.height
 								));
 								self.pending = None;
+								hw.svga.set_resize_hold(false);
 							}
 						} else if req.attempts >= MAX_ATTEMPTS {
 							note_msg = Some(format!("giving up after {} attempts (last rc={rc})", req.attempts));
 							self.pending = None;
+							hw.svga.set_resize_hold(false);
 						}
+					} else {
+						newer_pending = true;
 					}
 				}
 				if let Some(msg) = note_msg {
 					self.note(msg);
 				}
-				if self.pending.is_some() {
+				if newer_pending {
+					self.arm_pending_after_in_flight(cpu, hw);
+				} else if self.pending.is_some() {
 					self.since_poll = POLL_INTERVAL_ARMED;
 				}
 				true
@@ -1954,6 +2019,9 @@ impl DisplayResizer {
 					));
 				}
 				self.finish_in_flight(cpu, hw, &saved);
+				if self.pending.is_some() {
+					self.arm_pending_after_in_flight(cpu, hw);
+				}
 				true
 			}
 		}
@@ -4950,6 +5018,7 @@ impl DisplayResizer {
 		let old_w = hw.svga.xres as u16;
 		let old_h = hw.svga.yres as u16;
 		if old_w == new_w && old_h == new_h {
+			self.win16_pending_resize = None;
 			return true;
 		}
 		// Never clobber an in-flight Win16 call stack; remember the latest size and apply on return.
@@ -5480,6 +5549,7 @@ impl DisplayResizer {
 			// TRAP_RET. Safe to disarm entry hooks and drop the batch.
 			self.disarm_win16(hw);
 			self.win16_batch = None;
+			self.win16_pending_resize = None;
 			return;
 		}
 		if need_wake {
@@ -5525,6 +5595,7 @@ impl DisplayResizer {
 			return true;
 		};
 		if (cpu.gpr[RSP] & 0xFFFF) < 0x200 || batch.calls.is_empty() {
+			self.win16_pending_resize = None;
 			return true;
 		}
 		batch.saved = Some(Win16SavedState {
@@ -5557,6 +5628,7 @@ impl DisplayResizer {
 				}
 			}
 			self.win16_started = None;
+			self.win16_pending_resize = None;
 			self.last_result = Some(DISP_CHANGE_FAILED);
 			self.note("Win16 resize batch failed to dispatch initial call: could not load CS selector".to_string());
 			return true;
@@ -6933,5 +7005,270 @@ mod tests {
 		let path = "C:\\café.bmp";
 		assert!(write_class_name(&m.cpu, &mut m.board.hw, va, path, false));
 		assert_eq!(read_queried_wallpaper(&m.cpu, &m.board.hw.ram, va), Some(path.to_string()));
+	}
+
+	#[test]
+	fn rapid_back_to_back_resizes_queue_latest_hold_frame_and_rearm_immediately() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_ENABLE as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 0);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_XRES as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 1280);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_YRES as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 720);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_BPP as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_ENABLE as u32);
+		m.board.hw.svga.io_write(
+			crate::svga::DISPI_DATA_PORT,
+			2,
+			(crate::svga::DISPI_ENABLED | crate::svga::DISPI_LFB_ENABLED) as u32,
+		);
+
+		let hook_pa = 0x0010_0000u64;
+		let ret_pa = 0x0010_0100u64;
+		let hook_orig = [0x8B, 0xFF, 0x55];
+		let ret_orig = [0x90, 0x90, 0x90];
+		m.board.hw.ram[hook_pa as usize..hook_pa as usize + 3].copy_from_slice(&hook_orig);
+		m.board.hw.ram[ret_pa as usize..ret_pa as usize + 3].copy_from_slice(&TRAP_RET);
+
+		m.cpu.sys.cr0 = 0x8000_0001;
+		m.cpu.sys.cr3 = 0x0020_0000;
+		m.cpu.sys.cpl = 3;
+		m.cpu.mode = Mode::Bits32;
+		m.cpu.rip = ret_pa + 3;
+		m.cpu.gpr[RAX] = 0; // DISP_CHANGE_SUCCESSFUL
+
+		let mut resizer = DisplayResizer::default();
+		resizer.mode_cache.scanned_once = true;
+		resizer.target = Some(User32Target {
+			base_va: 0x77D4_0000,
+			is_64bit: false,
+			is_win9x: false,
+			change_display_va: 0x77D5_0000,
+			ret_va: ret_pa,
+			ret_phys: [ret_pa, ret_pa + 1, ret_pa + 2],
+			ret_orig,
+			ret_armed: true,
+			hooks: vec![EntryHook {
+				va: hook_pa,
+				phys: [hook_pa, hook_pa + 1, hook_pa + 2],
+				orig: hook_orig,
+				armed: false,
+				name: "PeekMessageW",
+				priority: 0,
+			}],
+			unmapped_hooks: Vec::new(),
+			shell: User32ShellApi {
+				find_window_va: 0x77D6_0000,
+				..Default::default()
+			},
+			get_proc_addr_va: 0,
+		});
+
+		// Start first resize (1024x768) in-flight with resize hold active.
+		resizer.request(&mut m.board.hw, 1024, 768, 32);
+		m.board.hw.svga.set_resize_hold(true);
+		resizer.in_flight = Some(SavedCall {
+			gpr: m.cpu.gpr,
+			rip: hook_pa,
+			rflags: m.cpu.rflags,
+			width: 1024,
+			height: 768,
+			bpp: 32,
+			include_bpp: true,
+			is_64bit: false,
+			is_win9x: false,
+			is_shell: true,
+			use_stack_trampoline: false,
+			call_rsp: 0x0012_F000,
+			ret_va: ret_pa,
+			frame_size: 0x220,
+			prev_xres: 1280,
+			prev_yres: 720,
+			aborted: false,
+			phase: CallPhase::ChangeDisplay,
+		});
+		resizer.in_flight_ctx = Some((m.cpu.sys.cr3, 0, ret_pa));
+
+		// Simulate rapid back-to-back resize burst while 1024x768 is in-flight,
+		// including a transient DISPI disable while resize hold is active.
+		resizer.request(&mut m.board.hw, 800, 600, 32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_ENABLE as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 0);
+		assert!(!m.board.hw.svga.is_enabled());
+		assert!(m.board.hw.svga.is_resize_hold_active());
+		resizer.request(&mut m.board.hw, 1152, 864, 32);
+		resizer.request(&mut m.board.hw, 640, 480, 32);
+
+		// Latest target (640x480) must be queued and not dropped by transient DISPI disable.
+		let pending = resizer.pending.as_ref().expect("latest resize must remain pending");
+		assert_eq!((pending.width, pending.height, pending.bpp), (640, 480, 32));
+		assert!(pending.needs_mode_patch);
+
+		// Re-enable SVGA at 1024x768 as the first ChangeDisplaySettings completes.
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_XRES as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 1024);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_YRES as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 768);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_ENABLE as u32);
+		m.board.hw.svga.io_write(
+			crate::svga::DISPI_DATA_PORT,
+			2,
+			(crate::svga::DISPI_ENABLED | crate::svga::DISPI_LFB_ENABLED) as u32,
+		);
+
+		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
+		// First call completion skips ShellRealign, keeps resize hold active (no black flash),
+		// clears needs_mode_patch, keeps 640x480 pending, and re-arms entry hook immediately.
+		assert!(resizer.in_flight.is_none());
+		assert!(m.board.hw.svga.is_resize_hold_active());
+		let pending_after = resizer.pending.as_ref().expect("640x480 must stay pending");
+		assert_eq!((pending_after.width, pending_after.height), (640, 480));
+		assert!(!pending_after.needs_mode_patch);
+		assert!(resizer.target.as_ref().unwrap().hooks[0].armed);
+		assert_eq!(&m.board.hw.ram[hook_pa as usize..hook_pa as usize + 3], &TRAP_ENTRY);
+		assert_eq!(m.cpu.rip, hook_pa);
+
+		// Failure on an older in-flight target must not consume the newer target's attempts or fallbacks.
+		resizer.target.as_mut().unwrap().hooks[0].armed = false;
+		m.board.hw.ram[hook_pa as usize..hook_pa as usize + 3].copy_from_slice(&hook_orig);
+		m.board.hw.ram[ret_pa as usize..ret_pa as usize + 3].copy_from_slice(&TRAP_RET);
+		resizer.target.as_mut().unwrap().ret_armed = true;
+		resizer.in_flight = Some(SavedCall {
+			gpr: m.cpu.gpr,
+			rip: hook_pa,
+			rflags: m.cpu.rflags,
+			width: 1152,
+			height: 864,
+			bpp: 32,
+			include_bpp: true,
+			is_64bit: false,
+			is_win9x: false,
+			is_shell: true,
+			use_stack_trampoline: false,
+			call_rsp: 0x0012_F000,
+			ret_va: ret_pa,
+			frame_size: 0x220,
+			prev_xres: 1024,
+			prev_yres: 768,
+			aborted: false,
+			phase: CallPhase::ChangeDisplay,
+		});
+		resizer.in_flight_ctx = Some((m.cpu.sys.cr3, 0, ret_pa));
+		m.cpu.rip = ret_pa + 3;
+		m.cpu.gpr[RAX] = DISP_CHANGE_BADMODE as u32 as u64;
+		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
+		let pending_fail = resizer.pending.as_ref().expect("640x480 must survive older failure");
+		assert_eq!((pending_fail.width, pending_fail.height, pending_fail.attempts), (640, 480, 0));
+		assert!(resizer.target.as_ref().unwrap().hooks[0].armed);
+		assert!(m.board.hw.svga.is_resize_hold_active());
+
+		// When the final 640x480 call completes, pending clears and resize hold releases.
+		resizer.target.as_mut().unwrap().shell = User32ShellApi::default();
+		resizer.target.as_mut().unwrap().ret_armed = true;
+		m.board.hw.ram[ret_pa as usize..ret_pa as usize + 3].copy_from_slice(&TRAP_RET);
+		resizer.in_flight = Some(SavedCall {
+			gpr: m.cpu.gpr,
+			rip: hook_pa,
+			rflags: m.cpu.rflags,
+			width: 640,
+			height: 480,
+			bpp: 32,
+			include_bpp: true,
+			is_64bit: false,
+			is_win9x: false,
+			is_shell: true,
+			use_stack_trampoline: false,
+			call_rsp: 0x0012_F000,
+			ret_va: ret_pa,
+			frame_size: 0x220,
+			prev_xres: 1024,
+			prev_yres: 768,
+			aborted: false,
+			phase: CallPhase::ChangeDisplay,
+		});
+		resizer.in_flight_ctx = Some((m.cpu.sys.cr3, 0, ret_pa));
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_ENABLE as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 0);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_XRES as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 640);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_YRES as u32);
+		m.board.hw.svga.io_write(crate::svga::DISPI_DATA_PORT, 2, 480);
+		m.board.hw.svga.io_write(crate::svga::DISPI_INDEX_PORT, 2, crate::svga::DISPI_INDEX_ENABLE as u32);
+		m.board.hw.svga.io_write(
+			crate::svga::DISPI_DATA_PORT,
+			2,
+			(crate::svga::DISPI_ENABLED | crate::svga::DISPI_LFB_ENABLED) as u32,
+		);
+		m.cpu.rip = ret_pa + 3;
+		m.cpu.gpr[RAX] = 0;
+		assert!(resizer.on_ret_trap(&mut m.cpu, &mut m.board.hw));
+		assert!(resizer.pending.is_none());
+		assert!(resizer.in_flight.is_none());
+		assert!(!m.board.hw.svga.is_resize_hold_active());
+	}
+
+	#[test]
+	fn win16_rapid_resize_queues_latest_and_cancels_when_back_at_current_size() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = crate::Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.cpu.sys.cr0 = 0x0000_0001;
+		m.cpu.sys.ldtr.base = 0x0001_0000;
+		m.cpu.sys.ldtr.limit = 0x0100;
+		m.board.hw.svga.enable = crate::svga::DISPI_ENABLED | crate::svga::DISPI_LFB_ENABLED;
+		m.board.hw.svga.xres = 1024;
+		m.board.hw.svga.yres = 768;
+		m.board.hw.svga.bpp = 8;
+
+		let mut resizer = DisplayResizer::default();
+		resizer.win16_batch = Some(Win16ResizeBatch {
+			hooks: Vec::new(),
+			ret_sel: 0x0008,
+			ret_off: 0x0100,
+			ret_phys: [0, 0, 0],
+			ret_orig: [0x90, 0x90, 0x90],
+			ret_armed: false,
+			calls: Vec::new(),
+			saved: Some(Win16SavedState {
+				gpr: [0; 16],
+				rip: 0x0200,
+				rflags: 0,
+				cs: 0x0008,
+				ds: 0x0010,
+				es: 0x0010,
+				ss: 0x0010,
+				expected_ret_sp: 0x1000,
+			}),
+			in_flight_instrs: 0,
+			polls: 0,
+			aborted: false,
+		});
+
+		assert!(resizer.request_win31(&m.cpu, &mut m.board.hw, 800, 600));
+		assert!(resizer.request_win31(&m.cpu, &mut m.board.hw, 1152, 864));
+		assert!(resizer.request_win31(&m.cpu, &mut m.board.hw, 640, 480));
+		assert_eq!(resizer.win16_pending_resize, Some((640, 480)));
+
+		// Request matching current SVGA size cancels the stale pending resize.
+		assert!(resizer.request_win31(&m.cpu, &mut m.board.hw, 1024, 768));
+		assert_eq!(resizer.win16_pending_resize, None);
 	}
 }

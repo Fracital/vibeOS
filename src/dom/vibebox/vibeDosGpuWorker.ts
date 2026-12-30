@@ -1275,32 +1275,41 @@ class VibeDosGpuRenderer {
 		const consecutive = !tornMeta && this.lastSeq !== 0 && metaSeq === this.lastSeq + 1;
 		const forceFull = resized || !this.shadowValid || this.lastSeq === 0;
 
-		if (resized) {
-			this.width = width;
-			this.height = height;
-			this.resizeTarget(canvas, width, height);
-			this.post({ type: 'resize', width, height });
-		}
-
-		const shadowU32 = this.shadowU32;
-		const shadowBytes = this.shadowBytes;
-		if (shadowU32.length < pixelCount) return false;
-
 		let dx0 = 0;
 		let dy0 = 0;
 		let dw = width;
 		let dh = height;
 
-		if (forceFull) {
+		if (resized) {
+			// Stage and verify the full frame before resizing the OffscreenCanvas so a torn
+			// producer swap mid-resize never clears the visible surface to black.
+			const staged = new Uint32Array(pixelCount);
+			staged.set(videoU32.subarray(0, pixelCount));
+			if (Atomics.load(ctrl, CTRL_FRAME_SEQ) !== metaSeq) {
+				return false;
+			}
+			this.width = width;
+			this.height = height;
+			this.resizeTarget(canvas, width, height);
+			this.post({ type: 'resize', width, height });
+			if (this.shadowU32.length < pixelCount) return false;
+			this.shadowU32.set(staged);
+			this.lastSeq = metaSeq;
+			this.shadowValid = true;
+		} else if (forceFull) {
+			const shadowU32 = this.shadowU32;
+			if (shadowU32.length < pixelCount) return false;
 			shadowU32.set(videoU32.subarray(0, pixelCount));
 			if (Atomics.load(ctrl, CTRL_FRAME_SEQ) !== metaSeq) {
-				// Re-read on next tick if the producer swapped frames mid-copy to avoid tearing on resize.
+				// Re-read on next tick if the producer swapped frames mid-copy to avoid tearing.
 				this.shadowValid = false;
 				return false;
 			}
 			this.lastSeq = metaSeq;
 			this.shadowValid = true;
 		} else {
+			const shadowU32 = this.shadowU32;
+			if (shadowU32.length < pixelCount) return false;
 			this.lastSeq = metaSeq;
 			// Scan only the published dirty band when consecutive; otherwise diff the whole shadow
 			// framebuffer so skipped CPU frames still upload only the tight changed rectangle.
@@ -1391,7 +1400,7 @@ class VibeDosGpuRenderer {
 			dh = maxY - minY + 1;
 		}
 
-		this.uploadDirtyRect(shadowBytes, width, height, dx0, dy0, dw, dh, resized, width);
+		this.uploadDirtyRect(this.shadowBytes, width, height, dx0, dy0, dw, dh, resized, width);
 		this.drawCurrentTexture();
 		this.hasRenderedFrame = true;
 		return true;

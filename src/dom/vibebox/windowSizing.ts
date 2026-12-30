@@ -717,9 +717,50 @@ export function shouldSyncOuterWindowOnGuestResize(input: {
 	return true;
 }
 
+export interface DockInsetMeasurements {
+	viewportWidth: number;
+	viewportHeight: number;
+	cssTop: number;
+	cssRight: number;
+	cssBottom: number;
+	cssLeft: number;
+	topPanelHeight?: number;
+	bottomDockHeight?: number;
+}
+
+/**
+ * Resolves the usable desktop workarea by combining CSS workarea variables with
+ * live measured top panel and bottom dock heights so VM windows never launch,
+ * snap, or maximize behind the dock (keeping guest taskbar/Start visible).
+ */
+export function resolveDockAwareWorkarea(
+	input: DockInsetMeasurements
+): DesktopWorkarea & { top: number; right: number; bottom: number; left: number } {
+	const vw = Math.max(1, Math.round(Number.isFinite(input.viewportWidth) ? input.viewportWidth : 1280));
+	const vh = Math.max(1, Math.round(Number.isFinite(input.viewportHeight) ? input.viewportHeight : 800));
+	const maxHInset = Math.floor(vh * 0.35);
+	const maxWInset = Math.floor(vw * 0.35);
+	const clampEdge = (val: number | undefined, max: number): number =>
+		Number.isFinite(val) && (val ?? 0) > 0 ? Math.min(max, Math.ceil(val!)) : 0;
+	const top = Math.max(clampEdge(input.cssTop, maxHInset), clampEdge(input.topPanelHeight, maxHInset));
+	const bottom = Math.max(clampEdge(input.cssBottom, maxHInset), clampEdge(input.bottomDockHeight, maxHInset));
+	const left = clampEdge(input.cssLeft, maxWInset);
+	const right = clampEdge(input.cssRight, maxWInset);
+	return {
+		top,
+		right,
+		bottom,
+		left,
+		width: Math.max(1, vw - left - right),
+		height: Math.max(1, vh - top - bottom),
+	};
+}
+
 export interface AspectLockedWindowBoundsParams {
 	viewportWidth: number;
 	viewportHeight: number;
+	prevViewportWidth?: number;
+	prevViewportHeight?: number;
 	guestWidth: number;
 	guestHeight: number;
 	chromeWidth: number;
@@ -759,12 +800,45 @@ export function computeAspectLockedWindowBounds(
 	const maxGuestH = Math.max(1, workH - chromeH);
 
 	const crt = getCrtDisplaySize(params.guestWidth, params.guestHeight);
-	const curVpW = Math.max(1, Math.min(maxGuestW, Math.round(params.viewportWidth)));
-	const curVpH = Math.max(1, Math.min(maxGuestH, Math.round(params.viewportHeight)));
+	const aspect = crt.width / crt.height;
+	const rawVpW = Math.round(params.viewportWidth);
+	const rawVpH = Math.round(params.viewportHeight);
+	const curVpW = Math.max(1, Math.min(maxGuestW, rawVpW));
+	const curVpH = Math.max(1, Math.min(maxGuestH, rawVpH));
 
-	const fit = computeGuestCanvasFit(curVpW, curVpH, crt.width, crt.height, 'fit');
-	let targetVpW = fit.cssWidth;
-	let targetVpH = fit.cssHeight;
+	const hasPrev =
+		typeof params.prevViewportWidth === 'number' &&
+		Number.isFinite(params.prevViewportWidth) &&
+		params.prevViewportWidth > 0 &&
+		typeof params.prevViewportHeight === 'number' &&
+		Number.isFinite(params.prevViewportHeight) &&
+		params.prevViewportHeight > 0;
+	const dw = hasPrev ? rawVpW - Math.round(params.prevViewportWidth!) : 0;
+	const dh = hasPrev ? rawVpH - Math.round(params.prevViewportHeight!) : 0;
+
+	let targetVpW: number;
+	let targetVpH: number;
+	if (hasPrev && Math.abs(dw) > 2 && Math.abs(dh) <= 2) {
+		// Edge-only width drag: scale height proportionally instead of snapping width back down.
+		targetVpW = curVpW;
+		targetVpH = Math.round(targetVpW / aspect);
+		if (targetVpH > maxGuestH) {
+			targetVpH = maxGuestH;
+			targetVpW = Math.max(1, Math.min(maxGuestW, Math.round(targetVpH * aspect)));
+		}
+	} else if (hasPrev && Math.abs(dh) > 2 && Math.abs(dw) <= 2) {
+		// Edge-only height drag: scale width proportionally instead of snapping height back down.
+		targetVpH = curVpH;
+		targetVpW = Math.round(targetVpH * aspect);
+		if (targetVpW > maxGuestW) {
+			targetVpW = maxGuestW;
+			targetVpH = Math.max(1, Math.min(maxGuestH, Math.round(targetVpW / aspect)));
+		}
+	} else {
+		const fit = computeGuestCanvasFit(curVpW, curVpH, crt.width, crt.height, 'fit');
+		targetVpW = fit.cssWidth;
+		targetVpH = fit.cssHeight;
+	}
 
 	const minOuterW = Math.min(workW, Math.max(1, Math.round(params.minWidth ?? 320)));
 	const minOuterH = Math.min(workH, Math.max(1, Math.round(params.minHeight ?? 240)));
@@ -786,7 +860,7 @@ export function computeAspectLockedWindowBounds(
 	const maxTop = workTop + Math.max(0, workH - outerHeight);
 	const left = Math.round(Math.min(maxLeft, Math.max(workLeft, params.currentLeft)));
 	const top = Math.round(Math.min(maxTop, Math.max(workTop, params.currentTop)));
-	const changed = Math.abs(targetVpW - Math.round(params.viewportWidth)) > 1 || Math.abs(targetVpH - Math.round(params.viewportHeight)) > 1;
+	const changed = Math.abs(targetVpW - rawVpW) > 1 || Math.abs(targetVpH - rawVpH) > 1;
 
 	return {
 		outerWidth,

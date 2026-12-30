@@ -1456,6 +1456,14 @@
 	overflow: hidden;
 }
 
+.vo-window.vo-xfwm-resizing .vibebox-viewport {
+	pointer-events: none;
+}
+
+.vo-window.vo-xfwm-resizing .vibebox-screen {
+	transition: none;
+}
+
 .vibebox-screen {
 	position: relative;
 	display: flex;

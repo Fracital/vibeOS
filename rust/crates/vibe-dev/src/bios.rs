@@ -1265,6 +1265,7 @@ impl Bios {
 					b[0x1F..0x27].copy_from_slice(&[8, 16, 8, 8, 8, 0, r[0], r[1]]);
 				}
 				b[0x28..0x2C].copy_from_slice(&hw.svga.lfb_base.to_le_bytes());
+				b[0x32..0x34].copy_from_slice(&(pitch as u16).to_le_bytes());
 				cpu.write_linear(hw, buf, &b);
 				set16(cpu, AX, 0x004F);
 			}
@@ -2961,6 +2962,32 @@ mod tests {
 					"ACPI reclaimable region [{acpi_base:#x}, {acpi_end:#x}) overlaps usable RAM [{base:#x}, {end:#x})"
 				);
 			}
+		}
+	}
+
+	#[test]
+	fn vbe_4f01_writes_lin_bytes_per_scan_line() {
+		let mut m = make_test_machine();
+		m.cpu.load_segment(&mut m.board.hw, ES, 0x1000);
+		let dst = 0x10000usize;
+		for &(mode, expected_w, expected_bpp) in &[
+			(0x0117u16, 1024u32, 16u32),
+			(0x0118u16, 1024u32, 24u32),
+			(0x0142u16, 1024u32, 32u32),
+			(0x0141u16, 800u32, 32u32),
+		] {
+			m.board.hw.ram[dst..dst + 256].fill(0xAA);
+			set16(&mut m.cpu, AX, 0x4F01);
+			set16(&mut m.cpu, CX, mode);
+			set16(&mut m.cpu, DI, 0x0000);
+			m.board.bios.vbe(&mut m.cpu, &mut m.board.hw);
+			assert_eq!(r16(&m.cpu, AX), 0x004F, "mode {mode:#x} failed");
+			let info = &m.board.hw.ram[dst..dst + 256];
+			let expected_pitch = (expected_w * (expected_bpp / 8)) as u16;
+			let bytes_per_scan = u16::from_le_bytes([info[0x10], info[0x11]]);
+			let lin_bytes_per_scan = u16::from_le_bytes([info[0x32], info[0x33]]);
+			assert_eq!(bytes_per_scan, expected_pitch, "mode {mode:#x} BytesPerScanLine");
+			assert_eq!(lin_bytes_per_scan, expected_pitch, "mode {mode:#x} LinBytesPerScanLine");
 		}
 	}
 }

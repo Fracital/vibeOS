@@ -204,9 +204,16 @@ impl Win30DisplayResizer {
 		}
 
 		// Never clobber an in-flight Win16 call stack; queue the latest size and replay on return.
-		if self.batch.as_ref().is_some_and(|b| b.saved.is_some()) {
-			self.pending_resize = Some((req_w, req_h));
-			return Some((new_w_u32, new_h_u32));
+		// If the in-flight batch already timed out (aborted), return None rather than queuing a
+		// pending resize that on_ret_trap will discard.
+		if let Some(b) = self.batch.as_ref() {
+			if b.saved.is_some() {
+				if b.aborted {
+					return None;
+				}
+				self.pending_resize = Some((req_w, req_h));
+				return Some((new_w_u32, new_h_u32));
+			}
 		}
 		self.disarm(hw);
 		self.batch = None;
@@ -1074,6 +1081,7 @@ impl Win30DisplayResizer {
 			return true;
 		};
 		if (cpu.gpr[RSP] & 0xFFFF) < 0x200 || batch.calls.is_empty() {
+			self.pending_resize = None;
 			return true;
 		}
 		batch.saved = Some(SavedRealState {
@@ -1101,6 +1109,7 @@ impl Win30DisplayResizer {
 				let _ = cpu.load_segment(hw, DS, saved.ds);
 				let _ = cpu.load_segment(hw, ES, saved.es);
 			}
+			self.pending_resize = None;
 			return true;
 		}
 		self.batch = Some(batch);
@@ -1952,5 +1961,64 @@ mod tests {
 		enc.set_depth(png::BitDepth::Eight);
 		let mut writer = enc.write_header().expect("png header");
 		writer.write_image_data(&bytes).expect("png data");
+	}
+
+	#[test]
+	fn rapid_back_to_back_resize_coalesces_pending_and_rejects_aborted() {
+		let mut boot = vec![0u8; 512];
+		boot[510] = 0x55;
+		boot[511] = 0xAA;
+		let mut m = Machine::boot_cold(crate::ColdBootConfig {
+			ram_size: 4 * 1024 * 1024,
+			vram_size: 4 * 1024 * 1024,
+			disks: vec![(0, crate::disk::Disk::new(Box::new(crate::disk::MemSource(boot)), 0, false))],
+			..Default::default()
+		})
+		.expect("cold boot test machine");
+		m.cpu.sys.cr0 = 0; // real mode
+		m.board.hw.svga.enable = 0;
+		m.board.hw.vga.set_mode(&mut m.board.hw.ram, 0x12); // 640x480 planar VGA
+		m.board.hw.vga.width = 960;
+		m.board.hw.vga.height = 520;
+
+		let mut resizer = Win30DisplayResizer::default();
+		resizer.batch = Some(RealResizeBatch {
+			hooks: Vec::new(),
+			ret_sel: 0x1000,
+			ret_off: 0x0100,
+			ret_phys: [0, 0, 0],
+			ret_orig: [0x90, 0x90, 0x90],
+			ret_armed: false,
+			calls: Vec::new(),
+			saved: Some(SavedRealState {
+				gpr: [0; 16],
+				rip: 0x0200,
+				rflags: 0,
+				cs: 0x1000,
+				ds: 0x1000,
+				es: 0x1000,
+				ss: 0x1000,
+				expected_ret_sp: 0x1000,
+			}),
+			in_flight_instrs: 0,
+			polls: 0,
+			aborted: false,
+		});
+
+		// Rapid burst while batch is in-flight keeps only the newest target.
+		assert!(resizer.request(&m.cpu, &mut m.board.hw, 1024, 768).is_some());
+		assert!(resizer.request(&m.cpu, &mut m.board.hw, 800, 600).is_some());
+		assert!(resizer.request(&m.cpu, &mut m.board.hw, 1152, 864).is_some());
+		assert!(resizer.request(&m.cpu, &mut m.board.hw, 640, 480).is_some());
+		assert_eq!(resizer.pending_resize, Some((640, 480)));
+
+		// Returning to the current planar VGA size clears the stale pending resize.
+		assert_eq!(resizer.request(&m.cpu, &mut m.board.hw, 960, 520), Some((960, 520)));
+		assert_eq!(resizer.pending_resize, None);
+
+		// Aborted in-flight batch must return None instead of queuing a dropped pending resize.
+		resizer.batch.as_mut().unwrap().aborted = true;
+		assert_eq!(resizer.request(&m.cpu, &mut m.board.hw, 800, 600), None);
+		assert_eq!(resizer.pending_resize, None);
 	}
 }

@@ -2031,7 +2031,7 @@ class VibeDosHostApp {
 			);
 			this.graphicsController = msg.graphicsController ?? 'VBoxSVGA';
 			this.enable3d = this.graphicsController !== 'None' && (msg.enable3d ?? true);
-			this.vramMb = Math.max(2, Math.min(128, Math.round(msg.vramMb ?? 8)));
+			this.vramMb = Math.max(1, Math.min(128, Math.round(msg.vramMb ?? 8)));
 			this.canvas.dataset.graphicsController = this.graphicsController;
 			this.canvas.dataset.enable3d = String(this.enable3d);
 			// Only share control and framebuffer buffers; leave guest RAM private to the worker
@@ -2838,6 +2838,10 @@ class VibeDosHostApp {
 		if (!this.canvasTransferred && (this.canvas.width !== width || this.canvas.height !== height)) {
 			this.canvas.width = width;
 			this.canvas.height = height;
+			if (this.ctx && this.imageData && this.imageDataValid && this.imageData.width === width && this.imageData.height === height) {
+				this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
+				this.ctx.putImageData(this.imageData, 0, 0);
+			}
 		}
 		this.virtualCursor.setBounds(width, height);
 		this.resetMouseSync();
@@ -3032,6 +3036,10 @@ class VibeDosHostApp {
 		if (!this.canvasTransferred && (this.canvas.width !== rawW || this.canvas.height !== rawH)) {
 			this.canvas.width = rawW;
 			this.canvas.height = rawH;
+			if (this.ctx && this.imageData && this.imageDataValid && this.imageData.width === rawW && this.imageData.height === rawH) {
+				this.ctx.imageSmoothingEnabled = this.shaderMode !== 'nearest';
+				this.ctx.putImageData(this.imageData, 0, 0);
+			}
 		}
 		const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 		const fitKey = `${this.seamlessMode ? 1 : 0}|${this.scaleMode}|${this.fixedScale}|${this.shaderMode}|${vpW}x${vpH}|${rawW}x${rawH}|${dpr}`;
@@ -3662,9 +3670,12 @@ class VibeDosHostApp {
 	}
 
 	private attachDomListeners(): void {
-		this.container.addEventListener('scroll', () => {
+		const invalidateCaches = (): void => {
 			this.canvasRectCache = null;
-		}, { passive: true });
+			this.paintedRectCache = null;
+		};
+		this.container.addEventListener('scroll', invalidateCaches, { passive: true });
+		window.addEventListener('scroll', invalidateCaches, { passive: true, capture: true });
 
 		const isInputActive = (): boolean => {
 			if (!this.running || this.paused || !this.worker) return false;
@@ -3845,6 +3856,7 @@ class VibeDosHostApp {
 		};
 
 		this.onCanvasPointerEnter = (event: PointerEvent) => {
+			invalidateCaches();
 			if (!this.pointerInsideContainer) {
 				this.pointerInsideContainer = true;
 				this.updateCanvasCursor();
@@ -3881,6 +3893,7 @@ class VibeDosHostApp {
 			forwardMouse(event, 'move');
 		};
 		this.onCanvasPointerDown = (event: PointerEvent) => {
+			invalidateCaches();
 			this.focused = true;
 			window.focus();
 			this.canvas.focus({ preventScroll: true });
@@ -4047,14 +4060,15 @@ class VibeDosHostApp {
 			this.postToParent({ type: 'pointer-lock', locked });
 		});
 
-		window.addEventListener('resize', () => {
+		const onWindowResize = (): void => {
+			invalidateCaches();
 			this.applyViewportFit();
-		});
+		};
+		window.addEventListener('resize', onWindowResize);
 
 		if (typeof ResizeObserver === 'function') {
 			this.containerResizeObserver = new ResizeObserver((entries) => {
-				this.canvasRectCache = null;
-				this.paintedRectCache = null;
+				invalidateCaches();
 				const containerEntry = entries.find((entry) => entry.target === this.container);
 				const rect = containerEntry?.contentRect;
 				this.applyViewportFit(rect?.width, rect?.height);
@@ -4064,6 +4078,8 @@ class VibeDosHostApp {
 		}
 
 		window.addEventListener('pagehide', () => {
+			window.removeEventListener('scroll', invalidateCaches, true);
+			window.removeEventListener('resize', onWindowResize);
 			if (this.onCanvasContextMenu) {
 				this.container.removeEventListener('contextmenu', this.onCanvasContextMenu);
 			}
