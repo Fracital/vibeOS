@@ -114,6 +114,14 @@ jobs:
           node tooling/build-wasm-manifest.mjs
           node tooling/build-snapshot-manifest.mjs
 
+      - name: Setup Emscripten (for vibeOS C kernel)
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "3.1.74"
+
+      - name: Build vibeOS C kernel
+        run: bash wasm/vibeos-kernel/build-kfs.sh
+
       - name: Typecheck desktop bundle
         run: bunx tsc --project tsconfig.dom.json --noEmit
 
