@@ -413,14 +413,14 @@ test('getSeamlessTaskbarHeightPx returns era-accurate taskbar heights across Win
 	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winnt31 Windows NT 3.1'), 0);
 	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winnt35 Windows NT 3.51'), 0);
 
-	// Classic 28-30px taskbar eras
-	assert.equal(getSeamlessTaskbarHeightPx('win95', 'vibedos-win95 Windows 95'), 36);
-	assert.equal(getSeamlessTaskbarHeightPx('win98', 'vibedos-win98 Windows 98'), 36);
-	assert.equal(getSeamlessTaskbarHeightPx('win98', 'vibedos-winme Windows ME'), 36);
-	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winnt4 Windows NT 4.0'), 36);
-	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-win2k Windows 2000'), 36);
-	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winxp Windows XP'), 36);
-	assert.equal(getSeamlessTaskbarHeightPx('reactos', 'vibedos-reactos ReactOS'), 36);
+	// Classic 28-30px taskbar eras (matches electronWindowsBridge.ts metrics)
+	assert.equal(getSeamlessTaskbarHeightPx('win95', 'vibedos-win95 Windows 95'), 28);
+	assert.equal(getSeamlessTaskbarHeightPx('win98', 'vibedos-win98 Windows 98'), 28);
+	assert.equal(getSeamlessTaskbarHeightPx('win98', 'vibedos-winme Windows ME'), 28);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winnt4 Windows NT 4.0'), 28);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-win2k Windows 2000'), 28);
+	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winxp Windows XP'), 28);
+	assert.equal(getSeamlessTaskbarHeightPx('reactos', 'vibedos-reactos ReactOS'), 28);
 
 	// Modern 40px+ taskbar eras (Win Vista 30px, Win 7 40px, Win 8.1/10, Win 11 48px)
 	assert.equal(getSeamlessTaskbarHeightPx('winvista', 'vibedos-tinyvista Windows Vista'), 30);

@@ -1122,9 +1122,46 @@ export interface ElectronWindowsHostOptions {
 	) => Promise<void>;
 }
 
-// Matches edition_with_sub_from_id(id: u32) in rust/crates/vibe-wasm/src/native_win.rs.
-export function resolveWindowsEditionChrome(editionId: number): WindowsEditionChromeMetrics {
-	switch (editionId) {
+const EXTRA_WINDOWS_EDITION_IDS: Readonly<Record<string, number>> = {
+	winnt31: 16,
+	reactos: 17,
+	wince100: 18,
+	wince200: 19,
+	wince211: 20,
+	wince3: 21,
+	wince300: 21,
+	wince420: 22,
+	wince500: 23,
+	wince600: 24,
+	wince700: 25,
+	wince800: 26,
+};
+
+function makeWinCeChrome(editionId: number, editionKey: string, editionLabel: string): WindowsEditionChromeMetrics {
+	return {
+		editionId,
+		editionKey,
+		editionLabel,
+		era: 'win9x',
+		chromeClass: 'vbe-era-win9x vbe-era-wince',
+		taskbarHeight: 26,
+		titlebarHeight: 20,
+		borderWidth: 2,
+		cornerRadius: 0,
+		centeredTitle: false,
+		closeButtonWidth: 16,
+		closeButtonHeight: 14,
+	};
+}
+
+// Matches edition_with_sub_from_id(id: u32) in rust/crates/vibe-wasm/src/native_win.rs,
+// plus explicit entries for winnt31, reactos, and wince100..wince800 so they do not fall back to win10.
+export function resolveWindowsEditionChrome(editionId: number | string): WindowsEditionChromeMetrics {
+	const resolvedId =
+		typeof editionId === 'string'
+			? (EXTRA_WINDOWS_EDITION_IDS[editionId.trim().toLowerCase().replace(/^vibedos-/, '')] ?? 11)
+			: editionId;
+	switch (resolvedId) {
 		case 13:
 			return {
 				editionId: 13,
@@ -1350,6 +1387,54 @@ export function resolveWindowsEditionChrome(editionId: number): WindowsEditionCh
 				closeButtonWidth: 46,
 				closeButtonHeight: 32,
 			};
+		case 16:
+			return {
+				editionId: 16,
+				editionKey: 'winnt31',
+				editionLabel: 'Windows NT 3.1',
+				era: 'win31',
+				chromeClass: 'vbe-era-win31',
+				taskbarHeight: 0,
+				titlebarHeight: 20,
+				borderWidth: 3,
+				cornerRadius: 0,
+				centeredTitle: true,
+				closeButtonWidth: 18,
+				closeButtonHeight: 18,
+			};
+		case 17:
+			return {
+				editionId: 17,
+				editionKey: 'reactos',
+				editionLabel: 'ReactOS',
+				era: 'win9x',
+				chromeClass: 'vbe-era-win9x',
+				taskbarHeight: 28,
+				titlebarHeight: 20,
+				borderWidth: 3,
+				cornerRadius: 0,
+				centeredTitle: false,
+				closeButtonWidth: 16,
+				closeButtonHeight: 14,
+			};
+		case 18:
+			return makeWinCeChrome(18, 'wince100', 'Windows CE 1.00');
+		case 19:
+			return makeWinCeChrome(19, 'wince200', 'Windows CE 2.0');
+		case 20:
+			return makeWinCeChrome(20, 'wince211', 'Windows CE 2.11');
+		case 21:
+			return makeWinCeChrome(21, 'wince3', 'Windows CE 3.0');
+		case 22:
+			return makeWinCeChrome(22, 'wince420', 'Windows CE .NET 4.20');
+		case 23:
+			return makeWinCeChrome(23, 'wince500', 'Windows CE 5.00');
+		case 24:
+			return makeWinCeChrome(24, 'wince600', 'Windows Embedded CE 6.00');
+		case 25:
+			return makeWinCeChrome(25, 'wince700', 'Windows Embedded Compact 7');
+		case 26:
+			return makeWinCeChrome(26, 'wince800', 'Windows Embedded Compact 2013');
 		case 11:
 		default:
 			return {

@@ -140,7 +140,7 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 		case 'darkmatter': {
 			const { propagateDarkmatterSyncToEdition } = await import('./vibebox/darkmatterSyncBridge');
 			const payload = propagateDarkmatterSyncToEdition('vibeos');
-			api.openWebApp('Darkmatter', payload.launchUrl, '/electron-apps/darkmatter/icon.png', 1220, 780);
+			api.openWebApp('Darkmatter', payload.launchUrl, '/electron-apps/darkmatter/icon.png', 1024, 680);
 			return;
 		}
 		case 'vesktop': {
@@ -2310,7 +2310,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: () => {
 				void import('./vibebox/darkmatterSyncBridge').then(({ propagateDarkmatterSyncToEdition }) => {
 					const payload = propagateDarkmatterSyncToEdition('vibeos');
-					api.openWebApp('Darkmatter', payload.launchUrl, '/electron-apps/darkmatter/icon.png', 1220, 780);
+					api.openWebApp('Darkmatter', payload.launchUrl, '/electron-apps/darkmatter/icon.png', 1024, 680);
 				});
 			},
 		},

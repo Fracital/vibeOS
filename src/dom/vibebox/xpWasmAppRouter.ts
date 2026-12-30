@@ -116,13 +116,38 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'defrag.exe': { moduleUrl: '/vibedos-wasm/vibe-dos-utils.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'scandisk.exe': { moduleUrl: '/vibedos-wasm/vibe-dos-utils.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'mscdex.exe': { moduleUrl: '/vibedos-wasm/vibe-dos-utils.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	// Windows 95 lifted PE32/NE WASM apps.
+	'win95-calc.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win95-explorer.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win95-mspaint.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win95-notepad.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win95-progman.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/progman.ne.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win95-sol.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/sol.ne.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win95-winfile.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/winfile.ne.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win95-winmine.exe': { moduleUrl: '/vibedos-wasm/legacy/win95/winmine.ne.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	// Windows Me lifted PE32/NE WASM apps.
+	'winme-calc.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winme-explorer.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winme-moviemk.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/moviemk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winme-mspaint.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winme-notepad.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winme-progman.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/progman.ne.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winme-rstrui.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/rstrui.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winme-winfile.exe': { moduleUrl: '/vibedos-wasm/legacy/winme/winfile.ne.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// Windows NT 4.0 lifted PE32 WASM apps.
+	'winnt4-calc.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winnt4-cmd.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/cmd.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winnt4-explorer.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winnt4-notepad.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'winnt4-progman.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/progman.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winnt4-regedit.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/regedit.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winnt4-taskmgr.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/taskmgr.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'winnt4-winfile.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/winfile.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'winnt4-mspaint.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// Windows Vista SP1 (TinyVista Rev02) lifted PE32 WASM apps.
 	'vista-notepad.exe': { moduleUrl: '/vibedos-wasm/vista/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-calc.exe': { moduleUrl: '/vibedos-wasm/vista/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'vista-charmap.exe': { moduleUrl: '/vibedos-wasm/vista/charmap.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-mspaint.exe': { moduleUrl: '/vibedos-wasm/vista/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-cmd.exe': { moduleUrl: '/vibedos-wasm/vista/cmd.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-taskmgr.exe': { moduleUrl: '/vibedos-wasm/vista/taskmgr.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -130,9 +155,13 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'vista-control.exe': { moduleUrl: '/vibedos-wasm/vista/control.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-wordpad.exe': { moduleUrl: '/vibedos-wasm/vista/wordpad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-iexplore.exe': { moduleUrl: '/vibedos-wasm/vista/iexplore.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'vista-mmc.exe': { moduleUrl: '/vibedos-wasm/vista/mmc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'vista-mstsc.exe': { moduleUrl: '/vibedos-wasm/vista/mstsc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'vista-sndvol.exe': { moduleUrl: '/vibedos-wasm/vista/sndvol.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-snippingtool.exe': { moduleUrl: '/vibedos-wasm/vista/snippingtool.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-explorer.exe': { moduleUrl: '/vibedos-wasm/vista/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-dwm.exe': { moduleUrl: '/vibedos-wasm/vista/dwm.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'vista-wmplayer.exe': { moduleUrl: '/vibedos-wasm/vista/wmplayer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// Windows 1.01 lifted NE WASM apps.
 	'win101-calc.exe': { moduleUrl: '/vibedos-wasm/win101/calc.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win101-calendar.exe': { moduleUrl: '/vibedos-wasm/win101/calendar.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -147,6 +176,21 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'win101-spooler.exe': { moduleUrl: '/vibedos-wasm/win101/spooler.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win101-terminal.exe': { moduleUrl: '/vibedos-wasm/win101/terminal.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win101-write.exe': { moduleUrl: '/vibedos-wasm/win101/write.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	// Windows 2.03 lifted NE WASM apps.
+	'win203-calc.exe': { moduleUrl: '/vibedos-wasm/win203/calc.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-calendar.exe': { moduleUrl: '/vibedos-wasm/win203/calendar.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-cardfile.exe': { moduleUrl: '/vibedos-wasm/win203/cardfile.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-clipbrd.exe': { moduleUrl: '/vibedos-wasm/win203/clipbrd.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-clock.exe': { moduleUrl: '/vibedos-wasm/win203/clock.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-control.exe': { moduleUrl: '/vibedos-wasm/win203/control.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-cvtpaint.exe': { moduleUrl: '/vibedos-wasm/win203/cvtpaint.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-notepad.exe': { moduleUrl: '/vibedos-wasm/win203/notepad.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-paint.exe': { moduleUrl: '/vibedos-wasm/win203/paint.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-pifedit.exe': { moduleUrl: '/vibedos-wasm/win203/pifedit.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-reversi.exe': { moduleUrl: '/vibedos-wasm/win203/reversi.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-spooler.exe': { moduleUrl: '/vibedos-wasm/win203/spooler.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-terminal.exe': { moduleUrl: '/vibedos-wasm/win203/terminal.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win203-write.exe': { moduleUrl: '/vibedos-wasm/win203/write.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// Windows 3.0 lifted NE WASM apps.
 	'win30-calc.exe': { moduleUrl: '/vibedos-wasm/win30/calc.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win30-calendar.exe': { moduleUrl: '/vibedos-wasm/win30/calendar.exe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -191,11 +235,15 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'win81-cmd.exe': { moduleUrl: '/vibedos-wasm/win81/cmd.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-conhost.exe': { moduleUrl: '/vibedos-wasm/win81/conhost.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-control.exe': { moduleUrl: '/vibedos-wasm/win81/control.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win81-csrss.exe': { moduleUrl: '/vibedos-wasm/win81/csrss.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-dwm.exe': { moduleUrl: '/vibedos-wasm/win81/dwm.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-explorer.exe': { moduleUrl: '/vibedos-wasm/win81/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win81-mmc.exe': { moduleUrl: '/vibedos-wasm/win81/mmc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-mspaint.exe': { moduleUrl: '/vibedos-wasm/win81/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-notepad.exe': { moduleUrl: '/vibedos-wasm/win81/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-regedit.exe': { moduleUrl: '/vibedos-wasm/win81/regedit.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win81-smss.exe': { moduleUrl: '/vibedos-wasm/win81/smss.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win81-sndvol.exe': { moduleUrl: '/vibedos-wasm/win81/sndvol.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-taskmgr.exe': { moduleUrl: '/vibedos-wasm/win81/taskmgr.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win81-wordpad.exe': { moduleUrl: '/vibedos-wasm/win81/wordpad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// Windows 10 lifted PE32 WASM apps.
@@ -205,24 +253,33 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'win10-control.exe': { moduleUrl: '/vibedos-wasm/win10/control.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win10-dwm.exe': { moduleUrl: '/vibedos-wasm/win10/dwm.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win10-explorer.exe': { moduleUrl: '/vibedos-wasm/win10/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win10-mmc.exe': { moduleUrl: '/vibedos-wasm/win10/mmc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win10-mspaint.exe': { moduleUrl: '/vibedos-wasm/win10/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win10-notepad.exe': { moduleUrl: '/vibedos-wasm/win10/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win10-regedit.exe': { moduleUrl: '/vibedos-wasm/win10/regedit.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win10-shellexperiencehost.exe': { moduleUrl: '/vibedos-wasm/win10/ShellExperienceHost.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win10-sndvol.exe': { moduleUrl: '/vibedos-wasm/win10/sndvol.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win10-taskmgr.exe': { moduleUrl: '/vibedos-wasm/win10/taskmgr.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win10-wordpad.exe': { moduleUrl: '/vibedos-wasm/win10/wordpad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// Windows 11 lifted PE32+ WASM apps.
 	'win11-calc.exe': { moduleUrl: '/vibedos-wasm/win11/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win11-charmap.exe': { moduleUrl: '/vibedos-wasm/win11/charmap.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-cmd.exe': { moduleUrl: '/vibedos-wasm/win11/cmd.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-conhost.exe': { moduleUrl: '/vibedos-wasm/win11/conhost.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-control.exe': { moduleUrl: '/vibedos-wasm/win11/control.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-dwm.exe': { moduleUrl: '/vibedos-wasm/win11/dwm.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-explorer.exe': { moduleUrl: '/vibedos-wasm/win11/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win11-magnify.exe': { moduleUrl: '/vibedos-wasm/win11/magnify.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win11-mmc.exe': { moduleUrl: '/vibedos-wasm/win11/mmc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-msedge.exe': { moduleUrl: '/vibedos-wasm/win11/msedge.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-mspaint.exe': { moduleUrl: '/vibedos-wasm/win11/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win11-mstsc.exe': { moduleUrl: '/vibedos-wasm/win11/mstsc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-notepad.exe': { moduleUrl: '/vibedos-wasm/win11/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win11-osk.exe': { moduleUrl: '/vibedos-wasm/win11/osk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-powershell.exe': { moduleUrl: '/vibedos-wasm/win11/powershell.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-regedit.exe': { moduleUrl: '/vibedos-wasm/win11/regedit.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-shellexperiencehost.exe': { moduleUrl: '/vibedos-wasm/win11/ShellExperienceHost.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'win11-sndvol.exe': { moduleUrl: '/vibedos-wasm/win11/sndvol.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-startmenuexperiencehost.exe': { moduleUrl: '/vibedos-wasm/win11/StartMenuExperienceHost.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-taskmgr.exe': { moduleUrl: '/vibedos-wasm/win11/taskmgr.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'win11-wordpad.exe': { moduleUrl: '/vibedos-wasm/win11/wordpad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -232,6 +289,7 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	// The 71 lifted WinCE DLLs (14 unique names) are excluded from this EXE route table.
 	'wince100-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince100-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince100-iexplore.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince100-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince100-shell32.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/shell32.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince200-ctlpnl.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/ctlpnl.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -241,12 +299,14 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince200-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince200-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-calc.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince211-ceshell.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/ceshell.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-cmd.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/cmd.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-ctlpnl.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/ctlpnl.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-device.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/device.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-explorer.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-gwes.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/gwes.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince211-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-iexplore.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/iexplore.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -261,6 +321,7 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince300-explorer.exe': { moduleUrl: '/vibedos-wasm/wince/ce300/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince300-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce300/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince300-gwes.exe': { moduleUrl: '/vibedos-wasm/wince/ce300/gwes.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince300-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce300/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince300-iexplore.exe': { moduleUrl: '/vibedos-wasm/wince/ce300/iexplore.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince300-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce300/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince300-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce300/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -273,6 +334,7 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince420-explorer.exe': { moduleUrl: '/vibedos-wasm/wince/ce420/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince420-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce420/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince420-gwes.exe': { moduleUrl: '/vibedos-wasm/wince/ce420/gwes.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince420-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce420/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince420-iexplore.exe': { moduleUrl: '/vibedos-wasm/wince/ce420/iexplore.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince420-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce420/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince420-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce420/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -284,6 +346,7 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince500-explorer.exe': { moduleUrl: '/vibedos-wasm/wince/ce500/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince500-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce500/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince500-gwes.exe': { moduleUrl: '/vibedos-wasm/wince/ce500/gwes.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince500-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce500/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince500-iesample.exe': { moduleUrl: '/vibedos-wasm/wince/ce500/iesample.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince500-iexplore.exe': { moduleUrl: '/vibedos-wasm/wince/ce500/iexplore.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince500-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce500/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -301,6 +364,7 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince600-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce600/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince600-services.exe': { moduleUrl: '/vibedos-wasm/wince/ce600/services.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince600-shell.exe': { moduleUrl: '/vibedos-wasm/wince/ce600/shell.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince700-ceshell.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/ceshell.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-cetsc.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/cetsc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-cmd.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/cmd.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-compositor.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/compositor.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -310,6 +374,7 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince700-explorer.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/explorer.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-gwes.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/gwes.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince700-ieframe.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/ieframe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-iesample.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/iesample.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince700-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce700/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -321,8 +386,10 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince800-devmgr.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/devmgr.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-gwes.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/gwes.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince800-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// CE 8.00 ships ieframe.wasm and htmlview.wasm without a separate iesample.wasm.
 	'wince800-iesample.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/ieframe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince800-iexplore.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/ieframe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-minshell.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/minshell.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-services.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/services.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -444,6 +511,7 @@ export type OsEraId =
 	| 'win95'
 	| 'win31'
 	| 'win30'
+	| 'win203'
 	| 'win101'
 	| 'wince800'
 	| 'wince700'
@@ -475,6 +543,7 @@ export const OS_WASM_COMPAT_CHAINS: Readonly<Record<OsEraId, readonly OsEraId[]>
 	win95: ['win95', 'win98', 'winme', 'winxp', 'win2k', 'win31'],
 	win31: ['win31', 'win30', 'win101'],
 	win30: ['win30', 'win31', 'win101'],
+	win203: ['win203', 'win101', 'win30', 'win31'],
 	win101: ['win101', 'win30', 'win31'],
 	wince800: ['wince800', 'wince700', 'wince600', 'wince500', 'wince420', 'wince300', 'wince211', 'wince200', 'wince100'],
 	wince700: ['wince700', 'wince800', 'wince600', 'wince500', 'wince420', 'wince300', 'wince211', 'wince200', 'wince100'],
@@ -507,7 +576,11 @@ const ERA_APP_PREFIX: Readonly<Partial<Record<OsEraId, string>>> = {
 	win81: 'win81-',
 	win7: 'win7-',
 	vista: 'vista-',
+	winnt4: 'winnt4-',
+	winme: 'winme-',
+	win95: 'win95-',
 	win30: 'win30-',
+	win203: 'win203-',
 	win101: 'win101-',
 	wince800: 'wince800-',
 	wince700: 'wince700-',
@@ -518,6 +591,13 @@ const ERA_APP_PREFIX: Readonly<Partial<Record<OsEraId, string>>> = {
 	wince211: 'wince211-',
 	wince200: 'wince200-',
 	wince100: 'wince100-',
+};
+
+const CROSS_ERA_BROWSER_EXES: Readonly<Record<string, CompiledAppEntry>> = {
+	'msedge.exe': { moduleUrl: '/vibedos-wasm/vibe-edge.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'iexplore.exe': { moduleUrl: '/vibedos-wasm/vibe-iexplore.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'iesample.exe': { moduleUrl: '/vibedos-wasm/vibe-wince-apps.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 };
 
 function lookupEraCandidate(era: OsEraId, exe: string): CompiledAppEntry | null {
@@ -538,6 +618,10 @@ function lookupEraCandidate(era: OsEraId, exe: string): CompiledAppEntry | null 
 		return NATIVE_WASM_XP_APPS[exe]?.moduleUrl === '/vibedos-wasm/vibe-nt35.wasm'
 			? NATIVE_WASM_XP_APPS[exe]
 			: null;
+	}
+	if (era === 'win30' || era === 'win31') {
+		const browserFallback = CROSS_ERA_BROWSER_EXES[exe];
+		if (browserFallback) return browserFallback;
 	}
 	if (era === 'win31') {
 		const entry = NATIVE_WASM_XP_APPS[exe];
@@ -694,6 +778,8 @@ function normalizeEditionPrefix(editionOrPreset: string): string {
 		return `wince${normalized}-`;
 	}
 	if (raw.includes('winnt4') || raw.includes('nt4')) return 'winnt4-';
+	if (raw.includes('win95')) return 'win95-';
+	if (raw.includes('winme')) return 'winme-';
 	if (raw.includes('tinyvista') || raw.includes('vista')) return 'vista-';
 	if (raw.includes('tiny7') || raw.includes('win7')) return 'win7-';
 	if (raw.includes('tiny81') || raw.includes('win81') || raw.includes('8.1')) return 'win81-';
@@ -729,7 +815,7 @@ export function getEditionWasmModuleUrls(
 		} else if (prefix) {
 			if (exe.startsWith(prefix)) push(entry.moduleUrl);
 		} else if (
-			!/^(winnt4|vista|win7|win81|win10|win11|win101|win203|win30|wince\d+)-/.test(exe) &&
+			!/^(winnt4|win95|winme|vista|win7|win81|win10|win11|win101|win203|win30|wince\d+)-/.test(exe) &&
 			!XP_EXCLUDED_PRELOAD_EXES.has(exe)
 		) {
 			push(entry.moduleUrl);

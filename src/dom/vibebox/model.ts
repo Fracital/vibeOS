@@ -557,6 +557,7 @@ interface PresetSeed {
 	graphicsController?: GraphicsControllerType;
 	enable3d?: boolean;
 	acpi?: boolean;
+	fastBoot?: boolean;
 	bootOrder?: ('fda' | 'cdrom' | 'hda')[];
 	storage: VmConfig['storage'];
 	stateImageUrl?: string;
@@ -884,6 +885,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 32,
 		graphicsController: 'VBoxSVGA',
 		acpi: true,
+		// Keep ne2k and win2k osFamily (NT5.x grouping) to preserve winxp-x64.vds.br snapshot compatibility.
 		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winxp-x64.vds.br',
@@ -1991,7 +1993,7 @@ export function createDefaultVms(): VmConfig[] {
 				seed.osFamily === 'linux' ||
 				seed.osFamily === 'archlinux' ||
 				seed.osFamily === 'debian'),
-		fastBoot: false,
+		fastBoot: seed.fastBoot ?? false,
 		bootMenu: false,
 		scalePercent: 100,
 		audioEnabled: true,
@@ -2236,7 +2238,12 @@ export class VibeBoxStore {
 						norm.osFamily = def.osFamily;
 						migrated = true;
 					}
-					if (def && norm.id === 'vibedos-tiny81' && /64-bit/i.test(norm.osLabel)) {
+					if (
+						def &&
+						norm.id === 'vibedos-tiny81' &&
+						/64-bit/i.test(norm.osLabel) &&
+						(norm.name !== def.name || norm.osLabel !== def.osLabel || norm.description !== def.description)
+					) {
 						norm.name = def.name;
 						norm.osLabel = def.osLabel;
 						norm.description = def.description;

@@ -131,8 +131,11 @@ export const GUEST_HOST_APP_ALIASES: Readonly<Record<string, string>> = Object.f
 	'wince200-iexplore': 'browser',
 	'wince200-htmlview': 'browser',
 	'wince211-iexplore': 'browser',
+	'wince300-htmlview': 'browser',
 	'wince300-iexplore': 'browser',
+	'wince420-htmlview': 'browser',
 	'wince420-iexplore': 'browser',
+	'wince500-htmlview': 'browser',
 	'wince500-iexplore': 'browser',
 	'wince500-iesample': 'browser',
 	'wince600-iesample': 'browser',
@@ -374,6 +377,7 @@ const KNOWN_OS_PREFIXES = new Set([
 	'win95',
 	'win98',
 	'winme',
+	'winnt31',
 	'winnt351',
 	'winnt4',
 	'win2k',
@@ -382,6 +386,7 @@ const KNOWN_OS_PREFIXES = new Set([
 	'win81',
 	'win10',
 	'win11',
+	'wince500',
 ]);
 
 export type ResolvedHostLaunchTarget =

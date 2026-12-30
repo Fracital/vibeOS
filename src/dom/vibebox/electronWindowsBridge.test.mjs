@@ -307,6 +307,51 @@ test('resolveWindowsEditionChrome maps all 15 Windows editions (0..=14) to exact
 	assert.equal(win81.closeButtonHeight, 20);
 });
 
+test('resolveWindowsEditionChrome returns explicit specs for winnt31, reactos, and wince100..wince800 without win10 fallback', () => {
+	const winnt31 = resolveWindowsEditionChrome('winnt31');
+	assert.equal(winnt31.editionKey, 'winnt31');
+	assert.equal(winnt31.era, 'win31');
+	assert.equal(winnt31.chromeClass, 'vbe-era-win31');
+	assert.equal(winnt31.taskbarHeight, 0);
+	assert.equal(winnt31.centeredTitle, true);
+	assert.deepEqual(resolveWindowsEditionChrome(16), winnt31);
+	assert.deepEqual(resolveWindowsEditionChrome('vibedos-winnt31'), winnt31);
+
+	const reactos = resolveWindowsEditionChrome('reactos');
+	assert.equal(reactos.editionKey, 'reactos');
+	assert.equal(reactos.era, 'win9x');
+	assert.equal(reactos.chromeClass, 'vbe-era-win9x');
+	assert.equal(reactos.taskbarHeight, 28);
+	assert.deepEqual(resolveWindowsEditionChrome(17), reactos);
+	assert.deepEqual(resolveWindowsEditionChrome('vibedos-reactos'), reactos);
+
+	const winceCases = [
+		[18, 'wince100'],
+		[19, 'wince200'],
+		[20, 'wince211'],
+		[21, 'wince3'],
+		[22, 'wince420'],
+		[23, 'wince500'],
+		[24, 'wince600'],
+		[25, 'wince700'],
+		[26, 'wince800'],
+	];
+	for (const [id, key] of winceCases) {
+		const byKey = resolveWindowsEditionChrome(key);
+		const byId = resolveWindowsEditionChrome(id);
+		assert.deepEqual(byKey, byId, `wince mismatch for ${key}`);
+		assert.equal(byKey.editionKey, key);
+		assert.equal(byKey.era, 'win9x');
+		assert.equal(byKey.chromeClass, 'vbe-era-win9x vbe-era-wince');
+		assert.equal(byKey.taskbarHeight, 26);
+		assert.equal(byKey.titlebarHeight, 20);
+		assert.equal(byKey.borderWidth, 2);
+		assert.notEqual(byKey.editionKey, 'win10');
+	}
+	assert.deepEqual(resolveWindowsEditionChrome('wince300'), resolveWindowsEditionChrome('wince3'));
+	assert.deepEqual(resolveWindowsEditionChrome('vibedos-wince500'), resolveWindowsEditionChrome('wince500'));
+});
+
 test('clampWindowBounds keeps titlebar reachable and above guest taskbar', () => {
 	const win11 = resolveWindowsEditionChrome(12);
 	const clamped = clampWindowBounds(
