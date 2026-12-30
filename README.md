@@ -4,7 +4,7 @@
   <a href="https://www.npmjs.com/package/vibedos"><img src="https://img.shields.io/npm/v/vibedos?maxAge=3600&label=vibedos" alt="vibedos on npm" /></a>
   <a href="https://www.npmjs.com/package/@sysce/vibebox"><img src="https://img.shields.io/npm/v/@sysce/vibebox?maxAge=3600&label=%40sysce%2Fvibebox" alt="@sysce/vibebox on npm" /></a>
   <a href="https://www.npmjs.com/package/@sysce/vibeos"><img src="https://img.shields.io/npm/v/@sysce/vibeos?maxAge=3600&label=%40sysce%2Fvibeos" alt="@sysce/vibeos on npm" /></a>
-  <a href="https://ci.eli.gift/"><img src="https://img.shields.io/badge/CI-passing-blue" alt="CI" /></a>
+  <a href="https://github.com/Fracital/vibeOS/actions/workflows/deploy-pages.yml"><img src="https://github.com/Fracital/vibeOS/actions/workflows/deploy-pages.yml/badge.svg?branch=master" alt="Deploy Cloudflare Pages" /></a>
   <a href="https://github.com/Fracital/vibeOS/issues"><img src="https://img.shields.io/github/issues/Fracital/vibeOS?style=flat&color=orange" alt="GitHub issues" /></a>
   <a href="https://github.com/Fracital/vibeOS/stargazers"><img src="https://img.shields.io/github/stars/Fracital/vibeOS?style=flat&color=orange" alt="GitHub stars" /></a>
 </div>
