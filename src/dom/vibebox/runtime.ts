@@ -22,6 +22,7 @@ import {
 } from './model';
 import type { VmConfig, VmState } from './model';
 import { BrowserMicCapture } from './micCapture';
+import { getRelayUrl } from '../relayEndpoints';
 import { VibeDosSession } from './vibeDosBridge';
 import { VibeRustSession, rustEngineFallbackReason } from './vibeRustEngine';
 import { vmDeviceIconUrl } from '../vmOsIcons';
@@ -158,7 +159,21 @@ class WinCe100Session implements VmSession {
 	readonly vmId: string;
 	readonly config: VmConfig;
 	readonly engine = 'vibedos' as const;
-	private handle: { stop: () => void; focus: () => void } | null = null;
+	private handle: {
+		stop: () => void;
+		focus: () => void;
+		setCableConnected: (connected: boolean) => void;
+		getNetStats: () => {
+			txBytes: number;
+			rxBytes: number;
+			txPackets: number;
+			rxPackets: number;
+			connected: boolean;
+			backend: 'wisp';
+			relayUrl: string;
+			lastError: string | null;
+		};
+	} | null = null;
 	private container: HTMLElement | null = null;
 	private callbacks: VmSessionCallbacks = {};
 	private running = false;
@@ -166,6 +181,13 @@ class WinCe100Session implements VmSession {
 	private startedAt: number | null = null;
 	private audioMuted = false;
 	private cableConnected = true;
+	private netStats = {
+		txBytes: 0,
+		rxBytes: 0,
+		txPackets: 0,
+		rxPackets: 0,
+		lastError: null as string | null,
+	};
 	private nativeW = 480;
 	private nativeH = 240;
 
@@ -187,6 +209,20 @@ class WinCe100Session implements VmSession {
 			const { mountWinCe100InViewport } = await import('../win32Runner');
 			if (!this.running || this.container !== screenContainer) return;
 			this.handle = mountWinCe100InViewport(screenContainer, {
+				initialCableConnected: this.cableConnected,
+				getRelayUrl: () => getRelayUrl(),
+				onNetActivity: (dir) => {
+					this.callbacks.onNetActivity?.(dir);
+				},
+				onNetStats: (stats) => {
+					this.netStats = {
+						txBytes: stats.txBytes,
+						rxBytes: stats.rxBytes,
+						txPackets: stats.txPackets,
+						rxPackets: stats.rxPackets,
+						lastError: stats.lastError,
+					};
+				},
 				onStatus: (msg) => {
 					if (msg === 'Running') {
 						vibeBoxStore.setState(this.vmId, 'running');
@@ -278,6 +314,7 @@ class WinCe100Session implements VmSession {
 	}
 	setCableConnected(connected: boolean): void {
 		this.cableConnected = connected;
+		this.handle?.setCableConnected(connected);
 	}
 	setFocused(focused: boolean): void {
 		if (focused) this.handle?.focus();
@@ -318,6 +355,7 @@ class WinCe100Session implements VmSession {
 		throw new Error('Windows CE 1.0 viewport session does not support state snapshots.');
 	}
 	getStats() {
+		const live = this.handle?.getNetStats();
 		return {
 			running: this.running,
 			paused: this.paused,
@@ -327,14 +365,14 @@ class WinCe100Session implements VmSession {
 			cpuCount: 1,
 			engine: this.engine,
 			net: {
-				txBytes: 0,
-				rxBytes: 0,
-				txPackets: 0,
-				rxPackets: 0,
+				txBytes: live?.txBytes ?? this.netStats.txBytes,
+				rxBytes: live?.rxBytes ?? this.netStats.rxBytes,
+				txPackets: live?.txPackets ?? this.netStats.txPackets,
+				rxPackets: live?.rxPackets ?? this.netStats.rxPackets,
 				connected: this.cableConnected,
-				backend: 'none' as const,
-				relayUrl: '',
-				lastError: null,
+				backend: 'wisp' as const,
+				relayUrl: live?.relayUrl || getRelayUrl(),
+				lastError: live ? live.lastError : this.netStats.lastError,
 			},
 			diskReads: 0,
 			diskWrites: 0,
@@ -6463,6 +6501,7 @@ export function launchVmRuntime(
 									submenu: (): VBoxMenuRow[] => [
 										launchRow('Claude', 'claude'),
 										launchRow('Antigravity', 'antigravity'),
+										launchRow('Darkmatter', 'darkmatter'),
 										launchRow('VS Code', 'vscode'),
 										launchRow('Cursor', 'cursor'),
 										launchRow('OpenCode', 'opencode'),

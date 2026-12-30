@@ -290,29 +290,30 @@ impl S3Trio64 {
 		let pitch = self.pitch as usize;
 		let max_len = vram.len().min(S3_VRAM_BYTES);
 		let y_rev = self.dest_y > self.cur_y;
-		let x_rev = self.dest_x > self.cur_x && self.dest_y == self.cur_y;
+		let width = self.width as i32;
+		let height = self.height as i32;
+
+		// Compute valid horizontal intersection across both source and destination.
+		let dx_lo = (0 - self.cur_x).max(0 - self.dest_x).max(0);
+		let dx_hi = (width - self.cur_x).min(width - self.dest_x).min(w);
+		if dx_lo >= dx_hi {
+			return;
+		}
+		let copy_w = (dx_hi - dx_lo) as usize;
+		let sx0 = (self.cur_x + dx_lo) as usize;
+		let tx0 = (self.dest_x + dx_lo) as usize;
 
 		for i in 0..h {
 			let dy = if y_rev { h - 1 - i } else { i };
 			let sy = self.cur_y + dy;
 			let ty = self.dest_y + dy;
-			if sy < 0 || sy >= self.height as i32 || ty < 0 || ty >= self.height as i32 {
+			if sy < 0 || sy >= height || ty < 0 || ty >= height {
 				continue;
 			}
-			let srow = sy as usize * pitch;
-			let trow = ty as usize * pitch;
-			for j in 0..w {
-				let dx = if x_rev { w - 1 - j } else { j };
-				let sx = self.cur_x + dx;
-				let tx = self.dest_x + dx;
-				if sx < 0 || sx >= self.width as i32 || tx < 0 || tx >= self.width as i32 {
-					continue;
-				}
-				let si = srow + sx as usize;
-				let ti = trow + tx as usize;
-				if si < max_len && ti < max_len {
-					vram[ti] = vram[si];
-				}
+			let si = sy as usize * pitch + sx0;
+			let ti = ty as usize * pitch + tx0;
+			if si.saturating_add(copy_w) <= max_len && ti.saturating_add(copy_w) <= max_len {
+				vram.copy_within(si..si + copy_w, ti);
 			}
 		}
 	}
@@ -388,6 +389,112 @@ impl S3Trio64 {
 		}
 	}
 
+	/// Builds a 256-entry opaque RGBA palette from a 6-bit VGA DAC slice.
+	pub fn build_palette(dac: &[u8], out: &mut [u32; 256]) {
+		for (i, slot) in out.iter_mut().enumerate() {
+			let base = i * 3;
+			if base + 2 < dac.len() {
+				let r = dac6_to_8(dac[base]) as u32;
+				let g = dac6_to_8(dac[base + 1]) as u32;
+				let b = dac6_to_8(dac[base + 2]) as u32;
+				*slot = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
+			} else {
+				*slot = OPAQUE_BLACK;
+			}
+		}
+	}
+
+	/// Returns the screen-space bounding rectangle `(x0, y0, x1, y1)` of the hardware cursor,
+	/// clipped to `(width, height)`, or `None` if disabled or fully off-screen.
+	pub fn cursor_screen_rect(cursor: &S3CursorState, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+		if !cursor.enabled {
+			return None;
+		}
+		let x0 = (cursor.x as i32).max(0);
+		let y0 = (cursor.y as i32).max(0);
+		let x1 = (cursor.x as i32 + 64 - cursor.hotspot_x as i32).min(width as i32);
+		let y1 = (cursor.y as i32 + 64 - cursor.hotspot_y as i32).min(height as i32);
+		if x0 >= x1 || y0 >= y1 {
+			return None;
+		}
+		Some((x0 as u32, y0 as u32, x1 as u32, y1 as u32))
+	}
+
+	/// Composites the S3 Trio64 64x64 2bpp AND/XOR hardware cursor over a sub-rectangle
+	/// `(rx, ry, rw, rh)` of `out` (row stride `rw`).
+	fn composite_cursor_rect(
+		vram: &[u8],
+		pal: &[u32; 256],
+		cursor: &S3CursorState,
+		rx: u32,
+		ry: u32,
+		rw: u32,
+		rh: u32,
+		out: &mut [u32],
+	) {
+		if !cursor.enabled || rw == 0 || rh == 0 {
+			return;
+		}
+		let base = cursor.storage_addr_bytes;
+		let max_len = vram.len().min(S3_VRAM_BYTES);
+		if base.saturating_add(1024) > max_len {
+			return;
+		}
+		let origin_x = cursor.x as i32;
+		let origin_y = cursor.y as i32;
+		let hot_x = cursor.hotspot_x as usize;
+		let hot_y = cursor.hotspot_y as usize;
+		let rx0 = rx as i32;
+		let ry0 = ry as i32;
+		let rx1 = rx0 + rw as i32;
+		let ry1 = ry0 + rh as i32;
+		let cur_x1 = origin_x + (64 - hot_x as i32);
+		let cur_y1 = origin_y + (64 - hot_y as i32);
+		if origin_x >= rx1 || cur_x1 <= rx0 || origin_y >= ry1 || cur_y1 <= ry0 {
+			return;
+		}
+		let fg = pal[cursor.fg_color as usize];
+		let bg = pal[cursor.bg_color as usize];
+		let stride = rw as usize;
+		let py_start = hot_y + (ry0 - origin_y).max(0) as usize;
+		let py_end = (hot_y + (ry1 - origin_y).max(0) as usize).min(64);
+		for py in py_start..py_end {
+			let dst_y = (origin_y + (py - hot_y) as i32 - ry0) as usize;
+			let row_base = base + py * 16;
+			let dst_row = dst_y * stride;
+			for group in 0..4usize {
+				let g_off = row_base + group * 4;
+				let and_mask = u16::from_be_bytes([vram[g_off], vram[g_off + 1]]);
+				let xor_mask = u16::from_be_bytes([vram[g_off + 2], vram[g_off + 3]]);
+				if and_mask == 0xFFFF && xor_mask == 0 {
+					continue;
+				}
+				for bit in 0..16usize {
+					let px = group * 16 + bit;
+					if px < hot_x {
+						continue;
+					}
+					let dst_x = origin_x + (px - hot_x) as i32;
+					if dst_x < rx0 || dst_x >= rx1 {
+						continue;
+					}
+					let shift = 15 - bit;
+					let a = (and_mask >> shift) & 1;
+					let x = (xor_mask >> shift) & 1;
+					if a == 1 && x == 0 {
+						continue;
+					}
+					let idx = dst_row + (dst_x - rx0) as usize;
+					match (a, x) {
+						(0, 0) => out[idx] = bg,
+						(0, 1) => out[idx] = fg,
+						_ => out[idx] = (out[idx] ^ 0x00FF_FFFF) | OPAQUE_BLACK,
+					}
+				}
+			}
+		}
+	}
+
 	/// Composites the S3 Trio64 64x64 2bpp AND/XOR hardware cursor over `out`.
 	fn composite_cursor(
 		vram: &[u8],
@@ -397,54 +504,74 @@ impl S3Trio64 {
 		height: usize,
 		out: &mut [u32],
 	) {
-		if !cursor.enabled {
-			return;
-		}
-		let base = cursor.storage_addr_bytes;
-		let max_len = vram.len().min(S3_VRAM_BYTES);
-		if base.saturating_add(1024) > max_len {
-			return;
-		}
-		let fg = pal[cursor.fg_color as usize];
-		let bg = pal[cursor.bg_color as usize];
-		let origin_x = cursor.x as i32;
-		let origin_y = cursor.y as i32;
-		let hot_x = cursor.hotspot_x as usize;
-		let hot_y = cursor.hotspot_y as usize;
+		Self::composite_cursor_rect(vram, pal, cursor, 0, 0, width as u32, height as u32, out);
+	}
 
-		for py in hot_y..64 {
-			let dst_y = origin_y + (py - hot_y) as i32;
-			if dst_y < 0 || dst_y >= height as i32 {
-				continue;
-			}
-			let row_base = base + py * 16;
-			let dst_row = dst_y as usize * width;
-			for group in 0..4usize {
-				let g_off = row_base + group * 4;
-				let and_mask = u16::from_be_bytes([vram[g_off], vram[g_off + 1]]);
-				let xor_mask = u16::from_be_bytes([vram[g_off + 2], vram[g_off + 3]]);
-				for bit in 0..16usize {
-					let px = group * 16 + bit;
-					if px < hot_x {
-						continue;
-					}
-					let dst_x = origin_x + (px - hot_x) as i32;
-					if dst_x < 0 || dst_x >= width as i32 {
-						continue;
-					}
-					let shift = 15 - bit;
-					let a = (and_mask >> shift) & 1;
-					let x = (xor_mask >> shift) & 1;
-					let idx = dst_row + dst_x as usize;
-					match (a, x) {
-						(0, 0) => out[idx] = bg,
-						(0, 1) => out[idx] = fg,
-						(1, 0) => {}
-						_ => out[idx] = (out[idx] ^ 0x00FF_FFFF) | OPAQUE_BLACK,
-					}
+	/// Renders a single rectangle `(x, y, w, h)` of the 8 bpp S3 framebuffer using a
+	/// prebuilt palette, compositing the hardware cursor only if it overlaps the rectangle.
+	pub fn render_rect(
+		&self,
+		vram: &[u8],
+		pal: &[u32; 256],
+		fb_offset: usize,
+		cursor: Option<&S3CursorState>,
+		x: u32,
+		y: u32,
+		w: u32,
+		h: u32,
+		out: &mut [u32],
+	) {
+		let wu = w as usize;
+		let hu = h as usize;
+		if wu == 0 || hu == 0 {
+			return;
+		}
+		let pitch = self.pitch as usize;
+		let max_len = vram.len().min(S3_VRAM_BYTES);
+		let xu = x as usize;
+		let yu = y as usize;
+		for r in 0..hu {
+			let dst = &mut out[r * wu..(r + 1) * wu];
+			let src_row = fb_offset.saturating_add((yu + r) * pitch).saturating_add(xu);
+			if src_row.saturating_add(wu) <= max_len {
+				let src = &vram[src_row..src_row + wu];
+				let mut out_q = dst.chunks_exact_mut(4);
+				let mut in_q = src.chunks_exact(4);
+				for (d, s) in (&mut out_q).zip(&mut in_q) {
+					d[0] = pal[s[0] as usize];
+					d[1] = pal[s[1] as usize];
+					d[2] = pal[s[2] as usize];
+					d[3] = pal[s[3] as usize];
 				}
+				for (d, &p) in out_q.into_remainder().iter_mut().zip(in_q.remainder().iter()) {
+					*d = pal[p as usize];
+				}
+			} else {
+				dst.fill(OPAQUE_BLACK);
 			}
 		}
+		if let Some(c) = cursor {
+			Self::composite_cursor_rect(vram, pal, c, x, y, w, h, out);
+		}
+	}
+
+	/// Hashes the raw 8 bpp VRAM bytes for rectangle `(x, y, w, h)` without RGBA conversion.
+	pub fn rect_hash_8bpp(&self, vram: &[u8], fb_offset: usize, x: u32, y: u32, w: u32, h: u32) -> u64 {
+		let mut hash = 0xCBF2_9CE4_8422_2325u64;
+		let pitch = self.pitch as usize;
+		let max_len = vram.len().min(S3_VRAM_BYTES);
+		let wu = w as usize;
+		let xu = x as usize;
+		let yu = y as usize;
+		for r in 0..h as usize {
+			let src_row = fb_offset.saturating_add((yu + r) * pitch).saturating_add(xu);
+			if src_row.saturating_add(wu) <= max_len {
+				hash = crate::svga::hash_bytes(hash ^ wu as u64, &vram[src_row..src_row + wu]);
+			} else {
+				hash = hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (r as u64);
+			}
+		}
+		hash
 	}
 
 	/// Renders the 640x480 8 bpp linear framebuffer using the 6-bit VGA DAC.
@@ -482,15 +609,7 @@ impl S3Trio64 {
 			out.resize(total, OPAQUE_BLACK);
 		}
 		let mut pal = [OPAQUE_BLACK; 256];
-		for (i, slot) in pal.iter_mut().enumerate() {
-			let base = i * 3;
-			if base + 2 < dac.len() {
-				let r = dac6_to_8(dac[base]) as u32;
-				let g = dac6_to_8(dac[base + 1]) as u32;
-				let b = dac6_to_8(dac[base + 2]) as u32;
-				*slot = OPAQUE_BLACK | (b << 16) | (g << 8) | r;
-			}
-		}
+		Self::build_palette(dac, &mut pal);
 		let pitch = self.pitch as usize;
 		let max_len = vram.len().min(S3_VRAM_BYTES);
 		for y in 0..h {
@@ -499,7 +618,15 @@ impl S3Trio64 {
 			if src_row.saturating_add(w) <= max_len {
 				let src = &vram[src_row..src_row + w];
 				let dst = &mut out[dst_row..dst_row + w];
-				for (d, &p) in dst.iter_mut().zip(src.iter()) {
+				let mut out_q = dst.chunks_exact_mut(4);
+				let mut in_q = src.chunks_exact(4);
+				for (d, s) in (&mut out_q).zip(&mut in_q) {
+					d[0] = pal[s[0] as usize];
+					d[1] = pal[s[1] as usize];
+					d[2] = pal[s[2] as usize];
+					d[3] = pal[s[3] as usize];
+				}
+				for (d, &p) in out_q.into_remainder().iter_mut().zip(in_q.remainder().iter()) {
 					*d = pal[p as usize];
 				}
 			} else {

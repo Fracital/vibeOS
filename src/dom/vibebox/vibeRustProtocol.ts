@@ -40,6 +40,8 @@ export type RustWorkerRequest =
 	| { type: 'micPcm'; samples: Int16Array; sampleRate: number }
 	// host audio mute gate: worker skips mixing/posting PCM while muted
 	| { type: 'audioMuted'; muted: boolean }
+	// live virtual network cable toggle
+	| { type: 'setCableConnected'; connected: boolean }
 	// host-side response for an HTTP/HTTPS proxy request made by WispNetworkStack
 	| {
 			type: 'http-proxy-response';
@@ -52,6 +54,18 @@ export type RustWorkerRequest =
 			url?: string;
 			error?: string;
 	  };
+
+export interface RustJitStats {
+	enabled: boolean;
+	jitInsns: number;
+	interpInsns: number;
+	compiledBatches: number;
+	compiledBlocks: number;
+	chains: number;
+	bails: number;
+	smcInvalidations: number;
+	compileErrors: number;
+}
 
 export interface RustRenderStats {
 	// pool threads converting tiles (1 on the single-threaded build)
@@ -67,6 +81,8 @@ export interface RustRenderStats {
 	runMs: number;
 	mips: number;
 	windowMs: number;
+	// optional WASM dynamic block JIT telemetry snapshot
+	jit?: RustJitStats;
 }
 
 // Binary packet emitted over port 0x51C by a real guest Win16/Win32 HWND.

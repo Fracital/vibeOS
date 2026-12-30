@@ -13,6 +13,7 @@ export type ElectronWindowsBuiltinAppId =
 	| 'cursor'
 	| 'opencode'
 	| 'antigravity'
+	| 'darkmatter'
 	| 'vesktop'
 	| 'prism-launcher';
 
@@ -26,6 +27,7 @@ export type ElectronAppLaunchMode =
 	| 'cursor-desktop'
 	| 'opencode-asar'
 	| 'antigravity-jetski'
+	| 'darkmatter-web'
 	| 'vesktop-asar'
 	| 'real-launcher'
 	| 'vab-bundle';
@@ -178,6 +180,28 @@ export const ELECTRON_WINDOWS_APPS: Readonly<Record<ElectronWindowsBuiltinAppId,
 		guestPath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
 		backgroundColor: '#131314',
 		aliases: ['antigravity', 'antigravity.exe', 'antigravity 2.0', 'antigravity agentic workspace', 'jetski'],
+	}),
+	darkmatter: Object.freeze({
+		id: 'darkmatter',
+		title: 'Darkmatter',
+		launchMode: 'darkmatter-web',
+		bootUrl: 'https://kali.best/',
+		bootScriptUrl: null,
+		iframeUrl: 'https://kali.best/',
+		swUrl: null,
+		manifestUrl: null,
+		payloadUrls: Object.freeze([]),
+		sourceUrl: null,
+		licenseUrl: null,
+		stampUrls: Object.freeze([]),
+		iconUrl: '/electron-apps/darkmatter/icon.png',
+		defaultWidth: 1024,
+		defaultHeight: 680,
+		minWidth: 420,
+		minHeight: 300,
+		guestPath: 'C:\\Program Files\\Darkmatter\\Darkmatter.exe',
+		backgroundColor: '#111113',
+		aliases: ['darkmatter', 'darkmatter.exe', 'cantseegravity', 'csg', 'darkmatter ide', 'kali.best'],
 	}),
 	vesktop: Object.freeze({
 		id: 'vesktop',
@@ -479,7 +503,8 @@ export function resolveElectronAppBootPlan(
 			spec.id === 'claude' ||
 			spec.id === 'cursor' ||
 			spec.id === 'opencode' ||
-			spec.id === 'antigravity',
+			spec.id === 'antigravity' ||
+			spec.id === 'darkmatter',
 		requiresAsarRuntime:
 			spec.id === 'vscode' ||
 			spec.id === 'claude' ||
@@ -1482,7 +1507,7 @@ export function resolveElectronWindowsApp(appIdOrCommand: string): ElectronWindo
 	if (lower in ELECTRON_WINDOWS_APPS) {
 		return ELECTRON_WINDOWS_APPS[lower as ElectronWindowsBuiltinAppId];
 	}
-	const electronAppsMatch = lower.match(/[\\/]electron-apps[\\/](claude|vscode|cursor|opencode|antigravity|vesktop)(?:[\\/]|$)/);
+	const electronAppsMatch = lower.match(/[\\/]electron-apps[\\/](claude|vscode|cursor|opencode|antigravity|darkmatter|vesktop)(?:[\\/]|$)/);
 	if (electronAppsMatch) {
 		return ELECTRON_WINDOWS_APPS[electronAppsMatch[1] as ElectronWindowsBuiltinAppId];
 	}

@@ -48,6 +48,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use rayon::prelude::*;
 
 use crate::machine::Machine;
+use crate::s3_trio64::{S3CursorState, S3Trio64};
 
 /// Tile edge in pixels, as in DirtyTileTracker (src/dos/hypervisorWasm.ts).
 pub const TILE: u32 = 64;
@@ -73,25 +74,6 @@ const SCRATCH_PX: usize = (TILE * TILE) as usize;
 /// Minimum tile count before waking rayon's thread pool (avoids pool overhead on small updates
 /// and keeps 1024x768 frames of 192 tiles single-threaded).
 const RAYON_TILE_THRESHOLD: usize = 256;
-
-#[inline]
-fn copy_frame_rect(frame: &[u32], frame_w: u32, x: u32, y: u32, w: u32, h: u32, dst: &mut [u32]) {
-	let fw = frame_w as usize;
-	let rw = w as usize;
-	let rh = h as usize;
-	let sx = x as usize;
-	let sy = y as usize;
-	for row in 0..rh {
-		let src_start = (sy + row).saturating_mul(fw).saturating_add(sx);
-		let dst_start = row * rw;
-		let dst_row = &mut dst[dst_start..dst_start + rw];
-		if let Some(src_row) = frame.get(src_start..src_start + rw) {
-			dst_row.copy_from_slice(src_row);
-		} else {
-			dst_row.fill(0xFF00_0000);
-		}
-	}
-}
 
 #[inline]
 fn hash_pixels(px: &[u32]) -> u64 {
@@ -150,12 +132,20 @@ pub struct Display {
 	pending: Vec<bool>,
 	/// Number of `true` entries in `pending` for O(1) idle publish() and early exit.
 	pending_count: usize,
-	/// Cached S3 Trio64 RGBA frame rendered via `hw.s3.render_with_crtc` for tile hashing/copies.
-	s3_frame: Vec<u32>,
+	/// Cached S3 Trio64 palette and state so idle/partial frames skip full-screen RGBA rendering.
+	s3_dac: Box<[u8; 768]>,
+	s3_pal: Box<[u32; 256]>,
+	s3_fb_offset: usize,
+	s3_cursor: Option<S3CursorState>,
 	/// Cached RGBA pixels of changed VGA tiles rendered during present() so convert_tile() and
 	/// convert_batch() copy them instead of rendering and hashing each tile a second time.
 	vga_tile_cache: Vec<u32>,
 	vga_tile_cached: Vec<bool>,
+	/// Per-row raw VRAM hashes for VGA text mode so untouched text rows are skipped in O(1).
+	vga_text_row_hashes: [u64; 64],
+	vga_text_hashes_valid: bool,
+	vga_text_prev_cur: usize,
+	vga_text_prev_blink: bool,
 	/// Reused scratch buffers to avoid per-frame allocations in present() and convert_batch().
 	scratch_coords: Vec<(u32, u32)>,
 	scratch_rects: Vec<(u32, u32, u32, u32)>,
@@ -199,9 +189,16 @@ impl Display {
 			hash_valid: Vec::new(),
 			pending: Vec::new(),
 			pending_count: 0,
-			s3_frame: Vec::new(),
+			s3_dac: Box::new([0; 768]),
+			s3_pal: Box::new([0xFF00_0000; 256]),
+			s3_fb_offset: 0,
+			s3_cursor: None,
 			vga_tile_cache: Vec::new(),
 			vga_tile_cached: Vec::new(),
+			vga_text_row_hashes: [0; 64],
+			vga_text_hashes_valid: false,
+			vga_text_prev_cur: usize::MAX,
+			vga_text_prev_blink: false,
 			scratch_coords: Vec::new(),
 			scratch_rects: Vec::new(),
 			scratch_tiles: Vec::new(),
@@ -287,14 +284,28 @@ impl Display {
 				return self.header.tile_count as usize;
 			}
 		}
+		let mut s3_dac_changed = false;
+		let mut s3_fb_changed = false;
+		let mut s3_cursor_changed = false;
+		let mut s3_prev_cursor = None;
+		let mut s3_cur_state = None;
 		let (layout, w, h) = if is_s3 {
-			let (sw, sh) = hw.s3.render_with_crtc(
-				&hw.svga.vram,
-				&hw.vga.dac,
-				&hw.vga.crtc_regs,
-				&hw.vga.s3_crtc,
-				&mut self.s3_frame,
-			);
+			let sw = hw.s3.width;
+			let sh = hw.s3.height;
+			let fb_off = S3Trio64::crtc_start_offset_bytes(&hw.vga.crtc_regs);
+			let cur = S3Trio64::read_cursor_state(&hw.vga.s3_crtc);
+			let dac_len = hw.vga.dac.len().min(self.s3_dac.len());
+			s3_dac_changed = hw.vga.dac[..dac_len] != self.s3_dac[..dac_len];
+			if s3_dac_changed {
+				self.s3_dac[..dac_len].copy_from_slice(&hw.vga.dac[..dac_len]);
+				S3Trio64::build_palette(&hw.vga.dac, &mut self.s3_pal);
+			}
+			s3_fb_changed = fb_off != self.s3_fb_offset;
+			s3_prev_cursor = self.s3_cursor;
+			s3_cursor_changed = self.s3_cursor != Some(cur);
+			s3_cur_state = Some(cur);
+			self.s3_fb_offset = fb_off;
+			self.s3_cursor = Some(cur);
 			(Layout::S3(sw, sh), sw, sh)
 		} else if is_svga {
 			hw.svga.tick_mode_switch_hold();
@@ -310,7 +321,8 @@ impl Display {
 		};
 		let svga_palette_changed = matches!(layout, Layout::Svga(k) if k[2] <= 8) && hw.svga.palette32() != &*self.palette;
 		let vga_full_dirty = matches!(layout, Layout::Vga(..)) && hw.vga.take_full_dirty();
-		let invalidated = !self.valid || layout != self.layout || svga_palette_changed || vga_palette_changed || vga_full_dirty;
+		let s3_full_dirty = matches!(layout, Layout::S3(..)) && (s3_dac_changed || s3_fb_changed);
+		let invalidated = !self.valid || layout != self.layout || svga_palette_changed || vga_palette_changed || vga_full_dirty || s3_full_dirty;
 		if invalidated {
 			self.reset_tiles(layout, w, h);
 			match layout {
@@ -357,19 +369,43 @@ impl Display {
 							}
 						}
 					}
-					hw.svga.take_display_dirty_rows();
+					hw.svga.take_display_dirty_tiles();
 				}
 				Layout::Vga(..) => {
 					let n = hw.vga.dac.len().min(self.vga_dac.len());
 					self.vga_dac[..n].copy_from_slice(&hw.vga.dac[..n]);
 					self.vga_attr_palette = *hw.vga.committed_attr_palette();
+					hw.vga.clear_display_dirty();
+					self.vga_text_hashes_valid = false;
+					if let Some((vram_base, start, cols, rows, _, cur_cell, _, blink_on)) = hw.vga.text_frame_info() {
+						if rows <= 64 && vram_base + 0x8000 <= hw.ram.len() {
+							let cells = &hw.ram[vram_base..vram_base + 0x8000];
+							let row_bytes = cols * 2;
+							let mut ok = true;
+							for r in 0..rows {
+								let off = ((start + r * cols) * 2) & 0x7FFF;
+								if off + row_bytes <= 0x8000 {
+									self.vga_text_row_hashes[r] = crate::svga::hash_bytes(0xCBF2_9CE4_8422_2325, &cells[off..off + row_bytes]);
+								} else {
+									ok = false;
+									break;
+								}
+							}
+							self.vga_text_hashes_valid = ok;
+							self.vga_text_prev_cur = cur_cell;
+							self.vga_text_prev_blink = blink_on;
+						}
+					}
 					// Skip rendering all VGA tiles here; pending is already all true.
 					// convert_tile()/convert_batch() render each tile once and record its hash.
 				}
 				Layout::S3(..) => {
+					// Seed raw 8bpp VRAM hashes directly (no full-screen RGBA conversion).
 					let tiles_x = self.tiles_x;
 					let tiles_y = self.tiles_y;
-					let mut px_buf = [0u32; SCRATCH_PX];
+					let fb_off = self.s3_fb_offset;
+					let vram = &hw.svga.vram[..];
+					let s3 = &hw.s3;
 					for ty in 0..tiles_y {
 						let y = ty * TILE;
 						let th = TILE.min(h - y);
@@ -378,9 +414,7 @@ impl Display {
 							let x = tx * TILE;
 							let tw = TILE.min(w - x);
 							let i = row_base + tx as usize;
-							let px = &mut px_buf[..(tw * th) as usize];
-							copy_frame_rect(&self.s3_frame, w, x, y, tw, th, px);
-							self.hashes[i] = hash_pixels(px);
+							self.hashes[i] = s3.rect_hash_8bpp(vram, fb_off, x, y, tw, th);
 							self.hash_valid[i] = true;
 						}
 					}
@@ -391,26 +425,37 @@ impl Display {
 
 		match layout {
 			Layout::Svga(_) => {
-				if let Some(dirty_rows) = hw.svga.take_display_dirty_rows() {
+				if let Some(dirty_cols) = hw.svga.take_display_dirty_tiles() {
 					let tiles_x = self.tiles_x;
 					let tiles_y = self.tiles_y;
 					let svga = &hw.svga;
-					let dirty_ty_count = (0..tiles_y)
-						.filter(|&ty| {
-							let idx = ty as usize;
-							idx < dirty_rows.len() && dirty_rows[idx] != 0
-						})
-						.count();
-					let band_tiles = dirty_ty_count.saturating_mul(tiles_x as usize);
-					if band_tiles >= RAYON_TILE_THRESHOLD {
+					let mut dirty_tile_count = 0usize;
+					for ty in 0..tiles_y {
+						let idx = ty as usize;
+						if idx < dirty_cols.len() {
+							let mut mask = dirty_cols[idx];
+							if tiles_x < 64 {
+								mask &= (1u64 << tiles_x) - 1;
+							}
+							dirty_tile_count += mask.count_ones() as usize;
+						}
+					}
+					if dirty_tile_count >= RAYON_TILE_THRESHOLD {
 						self.scratch_coords.clear();
-						self.scratch_coords.reserve(band_tiles.saturating_sub(self.scratch_coords.capacity()));
+						self.scratch_coords.reserve(dirty_tile_count.saturating_sub(self.scratch_coords.capacity()));
 						for ty in 0..tiles_y {
 							let idx = ty as usize;
-							if idx < dirty_rows.len() && dirty_rows[idx] != 0 {
-								for tx in 0..tiles_x {
-									self.scratch_coords.push((tx, ty));
-								}
+							if idx >= dirty_cols.len() {
+								continue;
+							}
+							let mut mask = dirty_cols[idx];
+							if tiles_x < 64 {
+								mask &= (1u64 << tiles_x) - 1;
+							}
+							while mask != 0 {
+								let tx = mask.trailing_zeros();
+								mask &= mask - 1;
+								self.scratch_coords.push((tx, ty));
 							}
 						}
 						self.scratch_coords
@@ -427,7 +472,43 @@ impl Display {
 							let (i, hash) = self.scratch_hashes[k];
 							self.note_idx(i, hash);
 						}
-					} else if band_tiles > 0 {
+					} else if dirty_tile_count > 0 {
+						for ty in 0..tiles_y {
+							let idx = ty as usize;
+							if idx >= dirty_cols.len() {
+								continue;
+							}
+							let mut mask = dirty_cols[idx];
+							if tiles_x < 64 {
+								mask &= (1u64 << tiles_x) - 1;
+							}
+							if mask == 0 {
+								continue;
+							}
+							let y = ty * TILE;
+							let th = TILE.min(h - y);
+							let row_base = (ty * tiles_x) as usize;
+							while mask != 0 {
+								let tx = mask.trailing_zeros();
+								mask &= mask - 1;
+								let x = tx * TILE;
+								let tw = TILE.min(w - x);
+								let i = row_base + tx as usize;
+								self.note_idx(i, svga.rect_hash(x, y, tw, th));
+							}
+						}
+					}
+				}
+			}
+			Layout::Vga(..) if !invalidated => {
+				let tiles_x = self.tiles_x;
+				let tiles_y = self.tiles_y;
+				let tile_count = (tiles_y * tiles_x) as usize;
+				if hw.vga.is_planar_frame() {
+					if let Some(dirty_rows) = hw.vga.take_display_dirty_rows() {
+						let (vga, ram) = (&hw.vga, &hw.ram[..]);
+						let need = tile_count.saturating_mul(SCRATCH_PX);
+						let mut px_buf = [0u32; SCRATCH_PX];
 						for ty in 0..tiles_y {
 							let idx = ty as usize;
 							if idx >= dirty_rows.len() || dirty_rows[idx] == 0 {
@@ -440,17 +521,138 @@ impl Display {
 								let x = tx * TILE;
 								let tw = TILE.min(w - x);
 								let i = row_base + tx as usize;
-								self.note_idx(i, svga.rect_hash(x, y, tw, th));
+								let px_len = (tw * th) as usize;
+								let px = &mut px_buf[..px_len];
+								vga.render_rect(ram, x, y, tw, th, px);
+								let hash = hash_pixels(px);
+								let changed = !self.hash_valid[i] || self.hashes[i] != hash;
+								self.note_idx(i, hash);
+								if self.pending[i] && (changed || !self.vga_tile_cached[i]) {
+									if self.vga_tile_cache.len() < need {
+										self.vga_tile_cache.resize(need, 0);
+									}
+									let dst = &mut self.vga_tile_cache[i * SCRATCH_PX..i * SCRATCH_PX + px_len];
+									dst.copy_from_slice(px);
+									self.vga_tile_cached[i] = true;
+								}
 							}
 						}
 					}
-				}
-			}
-			Layout::Vga(..) if !invalidated => {
-				let (vga, ram) = (&hw.vga, &hw.ram[..]);
-				let tiles_x = self.tiles_x;
-				let tile_count = (self.tiles_y * tiles_x) as usize;
-				if tile_count >= RAYON_TILE_THRESHOLD {
+				} else if let Some((vram_base, start, cols, rows, chh, cur_cell, blink_enabled, blink_on)) = hw.vga.text_frame_info() {
+					if self.vga_text_hashes_valid && rows <= 64 && vram_base + 0x8000 <= hw.ram.len() {
+						let cells = &hw.ram[vram_base..vram_base + 0x8000];
+						let row_bytes = cols * 2;
+						let blink_flip = blink_enabled && blink_on != self.vga_text_prev_blink;
+						let mut dirty_tile_rows = 0u64;
+						for r in 0..rows {
+							let off = ((start + r * cols) * 2) & 0x7FFF;
+							let mut row_dirty = false;
+							if off + row_bytes <= 0x8000 {
+								let h_row = crate::svga::hash_bytes(0xCBF2_9CE4_8422_2325, &cells[off..off + row_bytes]);
+								if h_row != self.vga_text_row_hashes[r] {
+									self.vga_text_row_hashes[r] = h_row;
+									row_dirty = true;
+								} else if blink_flip && cells[off..off + row_bytes].chunks_exact(2).any(|c| c[1] & 0x80 != 0) {
+									row_dirty = true;
+								}
+							} else {
+								row_dirty = true;
+							}
+							if row_dirty {
+								let py0 = (r * chh) as u32;
+								let py1 = (((r + 1) * chh) as u32).min(h);
+								if py0 < py1 {
+									let ty0 = py0 / TILE;
+									let ty1 = (py1 - 1) / TILE;
+									for ty in ty0..=ty1.min(63) {
+										dirty_tile_rows |= 1u64 << ty;
+									}
+								}
+							}
+						}
+						if self.vga_text_prev_cur != cur_cell && cols > 0 {
+							for cc in [self.vga_text_prev_cur, cur_cell] {
+								if cc != usize::MAX {
+									let r = cc / cols;
+									if r < rows {
+										let py0 = (r * chh) as u32;
+										let py1 = (((r + 1) * chh) as u32).min(h);
+										if py0 < py1 {
+											let ty0 = py0 / TILE;
+											let ty1 = (py1 - 1) / TILE;
+											for ty in ty0..=ty1.min(63) {
+												dirty_tile_rows |= 1u64 << ty;
+											}
+										}
+									}
+								}
+							}
+						}
+						self.vga_text_prev_cur = cur_cell;
+						self.vga_text_prev_blink = blink_on;
+						if dirty_tile_rows != 0 {
+							let (vga, ram) = (&hw.vga, &hw.ram[..]);
+							let need = tile_count.saturating_mul(SCRATCH_PX);
+							let mut px_buf = [0u32; SCRATCH_PX];
+							let mut mask = dirty_tile_rows;
+							while mask != 0 {
+								let ty = mask.trailing_zeros();
+								mask &= mask - 1;
+								if ty >= tiles_y {
+									break;
+								}
+								let y = ty * TILE;
+								let th = TILE.min(h - y);
+								let row_base = (ty * tiles_x) as usize;
+								for tx in 0..tiles_x {
+									let x = tx * TILE;
+									let tw = TILE.min(w - x);
+									let i = row_base + tx as usize;
+									let px_len = (tw * th) as usize;
+									let px = &mut px_buf[..px_len];
+									vga.render_rect(ram, x, y, tw, th, px);
+									let hash = hash_pixels(px);
+									let changed = !self.hash_valid[i] || self.hashes[i] != hash;
+									self.note_idx(i, hash);
+									if self.pending[i] && (changed || !self.vga_tile_cached[i]) {
+										if self.vga_tile_cache.len() < need {
+											self.vga_tile_cache.resize(need, 0);
+										}
+										let dst = &mut self.vga_tile_cache[i * SCRATCH_PX..i * SCRATCH_PX + px_len];
+										dst.copy_from_slice(px);
+										self.vga_tile_cached[i] = true;
+									}
+								}
+							}
+						}
+					} else {
+						let (vga, ram) = (&hw.vga, &hw.ram[..]);
+						let need = tile_count.saturating_mul(SCRATCH_PX);
+						let mut px_buf = [0u32; SCRATCH_PX];
+						for i in 0..tile_count {
+							let (tx, ty) = (i as u32 % tiles_x, i as u32 / tiles_x);
+							let x = tx * TILE;
+							let y = ty * TILE;
+							let tw = TILE.min(w - x);
+							let th = TILE.min(h - y);
+							let px_len = (tw * th) as usize;
+							let px = &mut px_buf[..px_len];
+							vga.render_rect(ram, x, y, tw, th, px);
+							let hash = hash_pixels(px);
+							let changed = !self.hash_valid[i] || self.hashes[i] != hash;
+							self.note_idx(i, hash);
+							if self.pending[i] && (changed || !self.vga_tile_cached[i]) {
+								if self.vga_tile_cache.len() < need {
+									self.vga_tile_cache.resize(need, 0);
+								}
+								let dst = &mut self.vga_tile_cache[i * SCRATCH_PX..i * SCRATCH_PX + px_len];
+								dst.copy_from_slice(px);
+								self.vga_tile_cached[i] = true;
+							}
+						}
+					}
+				} else if tile_count >= RAYON_TILE_THRESHOLD {
+					let (vga, ram) = (&hw.vga, &hw.ram[..]);
 					(0..tile_count)
 						.into_par_iter()
 						.map_init(
@@ -472,6 +674,7 @@ impl Display {
 						self.note_idx(i, hash);
 					}
 				} else {
+					let (vga, ram) = (&hw.vga, &hw.ram[..]);
 					let need = tile_count.saturating_mul(SCRATCH_PX);
 					let mut px_buf = [0u32; SCRATCH_PX];
 					for i in 0..tile_count {
@@ -500,7 +703,9 @@ impl Display {
 			Layout::S3(..) if !invalidated => {
 				let tiles_x = self.tiles_x;
 				let tiles_y = self.tiles_y;
-				let mut px_buf = [0u32; SCRATCH_PX];
+				let fb_off = self.s3_fb_offset;
+				let vram = &hw.svga.vram[..];
+				let s3 = &hw.s3;
 				for ty in 0..tiles_y {
 					let y = ty * TILE;
 					let th = TILE.min(h - y);
@@ -509,9 +714,29 @@ impl Display {
 						let x = tx * TILE;
 						let tw = TILE.min(w - x);
 						let i = row_base + tx as usize;
-						let px = &mut px_buf[..(tw * th) as usize];
-						copy_frame_rect(&self.s3_frame, w, x, y, tw, th, px);
-						self.note_idx(i, hash_pixels(px));
+						self.note_idx(i, s3.rect_hash_8bpp(vram, fb_off, x, y, tw, th));
+					}
+				}
+				if s3_cursor_changed {
+					for cur_opt in [s3_prev_cursor, s3_cur_state] {
+						if let Some(cur) = cur_opt {
+							if let Some((cx0, cy0, cx1, cy1)) = S3Trio64::cursor_screen_rect(&cur, w, h) {
+								let tx0 = cx0 / TILE;
+								let ty0 = cy0 / TILE;
+								let tx1 = (cx1 - 1) / TILE;
+								let ty1 = (cy1 - 1) / TILE;
+								for ty in ty0..=ty1.min(tiles_y.saturating_sub(1)) {
+									let row_base = (ty * tiles_x) as usize;
+									for tx in tx0..=tx1.min(tiles_x.saturating_sub(1)) {
+										let i = row_base + tx as usize;
+										if i < self.pending.len() && !self.pending[i] {
+											self.pending[i] = true;
+											self.pending_count += 1;
+										}
+									}
+								}
+							}
+						}
 					}
 				}
 			}
@@ -549,7 +774,17 @@ impl Display {
 					}
 				}
 			}
-			Layout::S3(fw, _) => copy_frame_rect(&self.s3_frame, fw, x, y, w, h, px),
+			Layout::S3(..) => hw.s3.render_rect(
+				&hw.svga.vram,
+				&self.s3_pal,
+				self.s3_fb_offset,
+				self.s3_cursor.as_ref(),
+				x,
+				y,
+				w,
+				h,
+				px,
+			),
 			Layout::None => return (0, 0),
 		}
 		(w, h)
@@ -601,12 +836,15 @@ impl Display {
 					})
 					.collect_into_vec(&mut self.scratch_hashes);
 			} else {
-				let s3_frame = &self.s3_frame[..];
+				let s3 = &m.board.hw.s3;
+				let s3_pal = &self.s3_pal;
+				let s3_fb_off = self.s3_fb_offset;
+				let s3_cursor = self.s3_cursor.as_ref();
 				atlas_slice.par_chunks_mut(SCRATCH_PX).zip(rects.par_iter()).for_each(|(slot, &(x, y, w, h))| {
 					let px = &mut slot[..(w * h) as usize];
 					match layout {
 						Layout::Svga(_) => svga.convert_rect(x, y, w, h, px),
-						Layout::S3(fw, _) => copy_frame_rect(s3_frame, fw, x, y, w, h, px),
+						Layout::S3(..) => s3.render_rect(&svga.vram, s3_pal, s3_fb_off, s3_cursor, x, y, w, h, px),
 						Layout::Vga(..) | Layout::None => {}
 					}
 				});
@@ -636,7 +874,17 @@ impl Display {
 							self.scratch_hashes.push((ti, hash_pixels(slot)));
 						}
 					}
-					Layout::S3(fw, _) => copy_frame_rect(&self.s3_frame, fw, x, y, w, h, slot),
+					Layout::S3(..) => m.board.hw.s3.render_rect(
+						&svga.vram,
+						&self.s3_pal,
+						self.s3_fb_offset,
+						self.s3_cursor.as_ref(),
+						x,
+						y,
+						w,
+						h,
+						slot,
+					),
 					Layout::None => {}
 				}
 			}
@@ -962,5 +1210,116 @@ mod tests {
 		let (tw2, th2) = d.convert_tile(&m, 2, 1);
 		assert_eq!((tw2, th2), (64, 64));
 		assert_eq!(d.scratch()[2 * 64 + 3], 0xFF00_00FF);
+	}
+
+	#[test]
+	fn svga_hw_cursor_move_only_hashes_overlapping_tiles() {
+		let mut mbr = vec![0u8; 512];
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = crate::disk::Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			crate::machine::ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot test machine");
+		let mut d = Display::new();
+		let ack = |d: &Display| {
+			let seq = d.header().seq.load(Ordering::Acquire);
+			d.header().consumed.store(seq, Ordering::Release);
+		};
+		{
+			let s = &mut m.board.hw.svga;
+			for (i, v) in [(4u32, 0u32), (1, 1024), (2, 768), (3, 32), (4, 0x41)] {
+				s.io_write(crate::svga::DISPI_INDEX_PORT, 2, i);
+				s.io_write(crate::svga::DISPI_DATA_PORT, 2, v);
+			}
+			s.set_host_dom_cursor_active(false);
+			let rgba = vec![0xFFu8; 16 * 16 * 4];
+			s.set_hw_cursor(true, 16, 16, 0, 0, Some(rgba));
+			s.move_hw_cursor(10, 10);
+		}
+		assert_eq!(d.present(&mut m), 192);
+		ack(&d);
+
+		// Place a sentinel on tile (15, 0) (same tile row 0, far right corner).
+		let far_right_idx = 15usize;
+		let sentinel = d.hashes[far_right_idx] ^ 0x1234_5678_9ABC_DEF0;
+		d.hashes[far_right_idx] = sentinel;
+
+		// Move cursor inside tile (0, 0) -> (1, 0).
+		m.board.hw.svga.move_hw_cursor(70, 10);
+		let dirty = d.present(&mut m);
+		assert!(dirty >= 1 && dirty <= 2, "cursor move must only dirty overlapping tiles, got {dirty}");
+		assert_eq!(d.hashes[far_right_idx], sentinel, "far-right tile in same row must not be hashed");
+	}
+
+	#[test]
+	fn vga_planar_and_text_partial_writes_skip_untouched_tile_rows() {
+		let mut mbr = vec![0u8; 512];
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = crate::disk::Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			crate::machine::ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot test machine");
+		let mut d = Display::new();
+		let ack = |d: &Display| {
+			let seq = d.header().seq.load(Ordering::Acquire);
+			d.header().consumed.store(seq, Ordering::Release);
+		};
+
+		// Planar mode 12h: 640x480 (10 x 8 = 80 tiles).
+		{
+			let hw = &mut m.board.hw;
+			hw.vga.set_mode(&mut hw.ram, 0x12);
+		}
+		assert_eq!(d.present(&mut m), 80);
+		assert_eq!(d.convert_batch(&mut m, 0, 64), 64);
+		assert_eq!(d.convert_batch(&mut m, 64, 16), 16);
+		ack(&d);
+
+		// Sentinel on tile row 5 (far from row 0).
+		let planar_sentinel_idx = (5 * d.tiles_x) as usize;
+		let planar_sentinel = d.hashes[planar_sentinel_idx] ^ 0xCAFE_BABE_DEAD_BEEF;
+		d.hashes[planar_sentinel_idx] = planar_sentinel;
+
+		// Single planar write on scanline 5 (tile row 0).
+		m.board.hw.vga.out8(0x3C4, 0x02);
+		m.board.hw.vga.out8(0x3C5, 0x01);
+		m.board.hw.vga.out8(0x3CE, 0x05);
+		m.board.hw.vga.out8(0x3CF, 0x00);
+		m.board.hw.vga.out8(0x3CE, 0x08);
+		m.board.hw.vga.out8(0x3CF, 0xFF);
+		m.board.hw.vga.write_mem(&mut m.board.hw.ram, 0xA0000 + 5 * 80, 0xFF);
+
+		let dirty = d.present(&mut m);
+		assert!(dirty >= 1 && dirty <= 10, "planar single-row write should only dirty row 0 tiles, got {dirty}");
+		assert_eq!(d.hashes[planar_sentinel_idx], planar_sentinel, "untouched planar tile row must not be hashed");
+		ack(&d);
+
+		// Text mode 03h: 720x400 (12 x 7 = 84 tiles).
+		{
+			let hw = &mut m.board.hw;
+			hw.vga.set_mode(&mut hw.ram, 0x03);
+		}
+		assert_eq!(d.present(&mut m), 84);
+		assert_eq!(d.convert_batch(&mut m, 0, 64), 64);
+		assert_eq!(d.convert_batch(&mut m, 64, 20), 20);
+		ack(&d);
+
+		let text_sentinel_idx = (5 * d.tiles_x) as usize;
+		let text_sentinel = d.hashes[text_sentinel_idx] ^ 0x0123_4567_89AB_CDEF;
+		d.hashes[text_sentinel_idx] = text_sentinel;
+
+		// Write one char in text row 0 (tile row 0).
+		m.board.hw.ram[0xB8000] = b'!';
+		let tdirty = d.present(&mut m);
+		assert!(tdirty >= 1 && tdirty <= 12, "text row 0 write should only dirty row 0 tiles, got {tdirty}");
+		assert_eq!(d.hashes[text_sentinel_idx], text_sentinel, "untouched text tile row must not be hashed");
 	}
 }

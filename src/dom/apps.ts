@@ -68,6 +68,7 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 		appId === 'cursor' ||
 		appId === 'opencode' ||
 		appId === 'antigravity' ||
+		appId === 'darkmatter' ||
 		appId === 'vesktop' ||
 		appId === 'prism-launcher';
 	if (!isDirectElectronId) {
@@ -117,8 +118,8 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 			return;
 		}
 		case 'claude': {
-			const { launchClaudeDesktop } = await import('../electron/claudeDesktopShim');
-			await launchClaudeDesktop(api, []);
+			const { launchClaude } = await import('../electron/aiAppsLauncher');
+			await launchClaude(api, []);
 			return;
 		}
 		case 'cursor': {
@@ -127,13 +128,19 @@ registerElectronWindowsLauncherDelegate(async (appId, api, spec) => {
 			return;
 		}
 		case 'opencode': {
-			const { launchOpenCodeDesktop } = await import('../electron/opencodeLauncher');
-			await launchOpenCodeDesktop(api, []);
+			const { launchOpenCode } = await import('../electron/aiAppsLauncher');
+			await launchOpenCode(api, []);
 			return;
 		}
 		case 'antigravity': {
 			const { launchAntigravity } = await import('../electron/aiAppsLauncher');
 			await launchAntigravity(api, []);
+			return;
+		}
+		case 'darkmatter': {
+			const { propagateDarkmatterSyncToEdition } = await import('./vibebox/darkmatterSyncBridge');
+			const payload = propagateDarkmatterSyncToEdition('vibeos');
+			api.openWebApp('Darkmatter', payload.launchUrl, '/electron-apps/darkmatter/icon.png', 1220, 780);
 			return;
 		}
 		case 'vesktop': {
@@ -2255,8 +2262,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							args,
 						},
 						(localApi) =>
-							import('../electron/claudeDesktopShim').then(({ launchClaudeDesktop }) =>
-								launchClaudeDesktop(localApi, args)
+							import('../electron/aiAppsLauncher').then(({ launchClaude }) =>
+								launchClaude(localApi, args)
 							)
 					)
 				);
@@ -2269,7 +2276,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			comment: 'Antigravity 2.0 agentic IDE and workspace hub',
 			icon: '/electron-apps/antigravity/icon.png',
 			categories: ['Development', 'IDE'],
-			keywords: ['ai', 'agent', 'antigravity', 'ide', 'code', 'workspace'],
+			keywords: ['ai', 'agent', 'antigravity', 'darkmatter', 'ide', 'code', 'workspace'],
 			launch: (args) => {
 				void import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
 					launchIsolatedIde(
@@ -2290,6 +2297,21 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							)
 					)
 				);
+			},
+		},
+		{
+			id: 'darkmatter',
+			name: 'Darkmatter',
+			genericName: 'C11+WASM Antigravity IDE',
+			comment: 'Real Darkmatter (cantseegravity) pure C11+WASM Antigravity IDE client (https://kali.best/)',
+			icon: '/electron-apps/darkmatter/icon.png',
+			categories: ['Development', 'IDE'],
+			keywords: ['ai', 'agent', 'darkmatter', 'cantseegravity', 'antigravity', 'ide', 'wasm', 'kali.best'],
+			launch: () => {
+				void import('./vibebox/darkmatterSyncBridge').then(({ propagateDarkmatterSyncToEdition }) => {
+					const payload = propagateDarkmatterSyncToEdition('vibeos');
+					api.openWebApp('Darkmatter', payload.launchUrl, '/electron-apps/darkmatter/icon.png', 1220, 780);
+				});
 			},
 		},
 		{
@@ -2314,8 +2336,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							args,
 						},
 						(localApi) =>
-							import('../electron/opencodeLauncher').then(({ launchOpenCodeDesktop }) =>
-								launchOpenCodeDesktop(localApi, args)
+							import('../electron/aiAppsLauncher').then(({ launchOpenCode }) =>
+								launchOpenCode(localApi, args)
 							)
 					)
 				);

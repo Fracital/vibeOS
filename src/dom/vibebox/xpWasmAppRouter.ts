@@ -231,12 +231,14 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	// These modules import env.vibe_fallback (and env.vibe_hle_call when IAT-backed) via vibe-exe2c.
 	// The 71 lifted WinCE DLLs (14 unique names) are excluded from this EXE route table.
 	'wince100-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince100-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince100-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince100-shell32.exe': { moduleUrl: '/vibedos-wasm/wince/ce100/shell32.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince200-ctlpnl.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/ctlpnl.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince200-device.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/device.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince200-explorem.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/explorem.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince200-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'wince200-htmlview.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/htmlview.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince200-peghelp.exe': { moduleUrl: '/vibedos-wasm/wince/ce200/peghelp.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-calc.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince211-cmd.exe': { moduleUrl: '/vibedos-wasm/wince/ce211/cmd.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -319,6 +321,8 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'wince800-devmgr.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/devmgr.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-filesys.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/filesys.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-gwes.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/gwes.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	// CE 8.00 ships ieframe.wasm and htmlview.wasm without a separate iesample.wasm.
+	'wince800-iesample.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/ieframe.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-minshell.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/minshell.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-nk.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/nk.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'wince800-services.exe': { moduleUrl: '/vibedos-wasm/wince/ce800/services.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -333,12 +337,27 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 		kind: 'webview-wasm',
 		runtime: 'ComWebViewDomHost+V8Js2WasmRuntime',
 	},
+	'darkmatter.exe': {
+		moduleUrl: '/vibedos-wasm/vibe-iexplore.wasm',
+		kind: 'webview-wasm',
+		runtime: 'ComWebViewDomHost+V8Js2WasmRuntime',
+	},
 	'vscode.exe': {
 		moduleUrl: '/vibedos-wasm/vibe-iexplore.wasm',
 		kind: 'webview-wasm',
 		runtime: 'ComWebViewDomHost+V8Js2WasmRuntime',
 	},
 	'code.exe': {
+		moduleUrl: '/vibedos-wasm/vibe-iexplore.wasm',
+		kind: 'webview-wasm',
+		runtime: 'ComWebViewDomHost+V8Js2WasmRuntime',
+	},
+	'cursor.exe': {
+		moduleUrl: '/vibedos-wasm/vibe-iexplore.wasm',
+		kind: 'webview-wasm',
+		runtime: 'ComWebViewDomHost+V8Js2WasmRuntime',
+	},
+	'opencode.exe': {
 		moduleUrl: '/vibedos-wasm/vibe-iexplore.wasm',
 		kind: 'webview-wasm',
 		runtime: 'ComWebViewDomHost+V8Js2WasmRuntime',

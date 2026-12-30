@@ -204,13 +204,14 @@ function findAll(node, predicate, out = []) {
 	return out;
 }
 
-test('ELECTRON_WINDOWS_APPS defines all 7 apps with valid public assets and Windows paths', () => {
+test('ELECTRON_WINDOWS_APPS defines all 8 apps with valid public assets and Windows paths', () => {
 	const expectedIds = [
 		'vscode',
 		'claude',
 		'cursor',
 		'opencode',
 		'antigravity',
+		'darkmatter',
 		'vesktop',
 		'prism-launcher',
 	];
@@ -274,7 +275,7 @@ test('resolveWindowsEditionChrome maps all 15 Windows editions (0..=14) to exact
 		[4, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
 		[5, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
 		[6, 'winxp', 'vbe-era-winxp', 30, 28, 8, false],
-		[7, 'win7', 'vbe-era-win7', 40, 30, 6, false],
+		[7, 'win7', 'vbe-era-win7 vbe-era-winvista', 30, 30, 6, false],
 		[8, 'win7', 'vbe-era-win7', 40, 30, 6, false],
 		[9, 'win81', 'vbe-era-win81', 40, 28, 0, true],
 		[10, 'win81', 'vbe-era-win81', 40, 28, 0, true],
@@ -343,7 +344,9 @@ test('ElectronWindowsHost opens all 7 apps across all 15 editions with SVG capti
 		assert.ok(handle, `failed to open ${appSpec.id} on edition ${editionId}`);
 		assert.equal(handle.appId, appSpec.id);
 		assert.equal(handle.editionId, editionId);
-		assert.ok(handle.element.classList.contains(expectedChrome.chromeClass));
+		for (const cls of expectedChrome.chromeClass.split(/\s+/).filter(Boolean)) {
+			assert.ok(handle.element.classList.contains(cls), `expected class ${cls} for edition ${editionId}`);
+		}
 		assert.equal(handle.element.dataset.vbeEditionKey, expectedChrome.editionKey);
 
 		const resizeHandles = findAll(handle.element, (n) => Boolean(n.dataset?.resizeDir));

@@ -281,6 +281,7 @@ const vibeosAppMimeTypes: Readonly<Record<string, readonly string[]>> = {
 	vscode: ideMimeTypes,
 	cursor: ideMimeTypes,
 	antigravity: ideMimeTypes,
+	darkmatter: ideMimeTypes,
 	opencode: ideMimeTypes,
 	claude: ideMimeTypes,
 	browser: browserMimeTypes,
@@ -302,6 +303,7 @@ const vibeosAppAccepts: Readonly<Record<string, 'files' | 'urls'>> = {
 	vscode: 'files',
 	cursor: 'files',
 	antigravity: 'files',
+	darkmatter: 'files',
 	opencode: 'files',
 	claude: 'files',
 	'text-editor': 'files',
@@ -1104,6 +1106,7 @@ const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> 
 	['code', 'vscode'],
 	['claude-desktop', 'claude'],
 	['antigravity', 'antigravity'],
+	['darkmatter', 'darkmatter'],
 	['opencode-desktop', 'opencode'],
 	['cursor', 'cursor'],
 ];

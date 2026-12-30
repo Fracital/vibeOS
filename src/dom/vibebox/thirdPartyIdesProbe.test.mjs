@@ -7,7 +7,7 @@ import test from 'node:test';
 
 registerHooks({
 	resolve(specifier, context, next) {
-		if (specifier === '@xterm/xterm' || specifier === '@xterm/addon-fit') {
+		if (specifier === '@xterm/xterm' || specifier === '@xterm/addon-fit' || specifier === '@xterm/addon-search') {
 			return { shortCircuit: true, url: `vibeos-mock://${specifier}` };
 		}
 		if (specifier.startsWith('.')) {
@@ -36,7 +36,7 @@ registerHooks({
 			return {
 				format: 'module',
 				shortCircuit: true,
-				source: 'export class Terminal { loadAddon() {} open() {} write() {} dispose() {} onData() {} } export class FitAddon { fit() {} }',
+				source: 'export class Terminal { loadAddon() {} open() {} write() {} dispose() {} onData() {} } export class FitAddon { fit() {} } export class SearchAddon { findNext() { return false; } findPrevious() { return false; } clearDecorations() {} }',
 			};
 		}
 		const clean = url.split('?')[0];
@@ -200,4 +200,35 @@ test('OpenCode server shim supports full project CRUD, config persistence, sessi
 	assert.equal(sesDel.status, 204);
 
 	assert.equal(existsSync(join(publicDir, 'electron-apps', 'opencode', 'app', 'boot.html')), true);
+});
+
+test('Darkmatter/Antigravity, Claude, and OpenCode aliases and AI bridge launchers are wired cleanly', async () => {
+	const { resolveHostLaunchTarget } = await import('./hostLaunchAppResolver.ts');
+	const { resolveElectronWindowsApp } = await import('./electronWindowsBridge.ts');
+	const { matchElectronAppIdFromTitle } = await import('./inVmAppHost.ts');
+
+	for (const alias of ['darkmatter', 'darkmatter-ide', 'darkmatter-agent', 'darkmatter-client', 'cantseegravity']) {
+		assert.deepEqual(resolveHostLaunchTarget(alias), { kind: 'alias', appId: 'darkmatter' });
+	}
+	for (const alias of ['antigravity', 'jetski']) {
+		assert.deepEqual(resolveHostLaunchTarget(alias), { kind: 'alias', appId: 'antigravity' });
+	}
+	assert.equal(resolveElectronWindowsApp('darkmatter')?.id, 'darkmatter');
+	assert.equal(resolveElectronWindowsApp('Darkmatter IDE')?.id, 'darkmatter');
+	assert.equal(matchElectronAppIdFromTitle('Darkmatter'), 'darkmatter');
+	assert.equal(matchElectronAppIdFromTitle('Antigravity 2.0'), 'antigravity');
+	assert.equal(matchElectronAppIdFromTitle('Claude'), 'claude');
+	assert.equal(matchElectronAppIdFromTitle('OpenCode'), 'opencode');
+
+	const appsSrc = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../apps.ts'), 'utf8');
+	assert.match(appsSrc, /launchClaude\(api,\s*\[\]\)/);
+	assert.match(appsSrc, /launchOpenCode\(api,\s*\[\]\)/);
+	assert.match(appsSrc, /launchAntigravity\(api,\s*\[\]\)/);
+	assert.doesNotMatch(appsSrc, /launchClaudeDesktop\(/);
+	assert.doesNotMatch(appsSrc, /launchOpenCodeDesktop\(/);
+
+	const runnerSrc = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../electron/ideRunnerClient.ts'), 'utf8');
+	assert.match(runnerSrc, /launchClaude\(api,\s*options\.args \?\? \[\]\)/);
+	assert.match(runnerSrc, /launchOpenCode\(api,\s*options\.args \?\? \[\]\)/);
+	assert.match(runnerSrc, /launchAntigravity\(api,\s*options\.args \?\? \[\]\)/);
 });

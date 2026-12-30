@@ -109,6 +109,38 @@ fn set_row_bits(bits: &mut [u64; DIRTY_ROW_WORDS], y0: u32, y1: u32) {
 	}
 }
 
+#[inline]
+fn set_tile_cols(cols: &mut [u64; DIRTY_ROW_WORDS], x0: u32, y0: u32, x1: u32, y1: u32) {
+	let ya = (y0 as usize).min(MAX_DIRTY_ROWS);
+	let yb = (y1 as usize).min(MAX_DIRTY_ROWS);
+	if ya >= yb || x0 >= x1 {
+		return;
+	}
+	let tx0 = (x0 >> 6).min(63);
+	let tx1 = ((x1 - 1) >> 6).min(63);
+	let count = tx1 - tx0 + 1;
+	let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << tx0 };
+	let ty0 = ya >> 6;
+	let ty1 = (yb - 1) >> 6;
+	for ty in ty0..=ty1 {
+		cols[ty] |= mask;
+	}
+}
+
+#[inline]
+fn set_full_row_cols(cols: &mut [u64; DIRTY_ROW_WORDS], y0: u32, y1: u32) {
+	let ya = (y0 as usize).min(MAX_DIRTY_ROWS);
+	let yb = (y1 as usize).min(MAX_DIRTY_ROWS);
+	if ya >= yb {
+		return;
+	}
+	let ty0 = ya >> 6;
+	let ty1 = (yb - 1) >> 6;
+	for ty in ty0..=ty1 {
+		cols[ty] = u64::MAX;
+	}
+}
+
 const fn build_rgb565_lo() -> [u32; 256] {
 	let mut t = [0u32; 256];
 	let mut i = 0usize;
@@ -455,6 +487,8 @@ pub struct Svga {
 	pub display_dirty_y1: u32,
 	/// Per-row dirty bitset for Display::present() (1 bit per scanline).
 	display_dirty_rows: [u64; DIRTY_ROW_WORDS],
+	/// Per-tile-row dirty column bitset for Display::present() (bit tx = 64px tile column tx).
+	display_dirty_cols: [u64; DIRTY_ROW_WORDS],
 	/// Set by a write to DISPI register 0x0B (the C000 VBE ROM's AH=00h path). The machine
 	/// takes it with take_legacy_mode and runs Vga::set_mode, as vibeDos.ts onLegacyVgaMode does.
 	pub pending_legacy_mode: Option<u8>,
@@ -529,6 +563,7 @@ impl Svga {
 			display_dirty_y0: 0,
 			display_dirty_y1: 480,
 			display_dirty_rows: [0u64; DIRTY_ROW_WORDS],
+			display_dirty_cols: [0u64; DIRTY_ROW_WORDS],
 			pending_legacy_mode: None,
 			index_reg: 0,
 			dispi_id: DISPI_ID5,
@@ -556,6 +591,7 @@ impl Svga {
 		s.rebuild_palette32();
 		s.recompute_virt_height();
 		set_row_bits(&mut s.display_dirty_rows, 0, 480);
+		set_full_row_cols(&mut s.display_dirty_cols, 0, 480);
 		s
 	}
 
@@ -793,12 +829,51 @@ impl Svga {
 			self.display_dirty_y1 = cy1;
 		}
 		set_row_bits(&mut self.display_dirty_rows, cy0, cy1);
+		set_full_row_cols(&mut self.display_dirty_cols, cy0, cy1);
 		for slot in &mut self.render_cache {
 			if slot.valid {
 				slot.dirty_y0 = slot.dirty_y0.min(cy0);
 				slot.dirty_y1 = slot.dirty_y1.max(cy1);
 				set_row_bits(&mut slot.dirty_rows, cy0, cy1);
 			}
+		}
+	}
+
+	#[inline]
+	fn mark_dirty_rect(&mut self, cx0: u32, cy0: u32, cx1: u32, cy1: u32) {
+		if cx0 >= cx1 || cy0 >= cy1 {
+			return;
+		}
+		self.dirty = true;
+		self.dirty_y0 = self.dirty_y0.min(cy0);
+		self.dirty_y1 = self.dirty_y1.max(cy1);
+		self.tracked_dirty_y0 = self.dirty_y0;
+		self.tracked_dirty_y1 = self.dirty_y1;
+		if self.display_dirty && self.display_dirty_y0 < self.display_dirty_y1 {
+			self.display_dirty_y0 = self.display_dirty_y0.min(cy0);
+			self.display_dirty_y1 = self.display_dirty_y1.max(cy1);
+		} else {
+			self.display_dirty = true;
+			self.display_dirty_y0 = cy0;
+			self.display_dirty_y1 = cy1;
+		}
+		set_row_bits(&mut self.display_dirty_rows, cy0, cy1);
+		set_tile_cols(&mut self.display_dirty_cols, cx0, cy0, cx1, cy1);
+		for slot in &mut self.render_cache {
+			if slot.valid {
+				slot.dirty_y0 = slot.dirty_y0.min(cy0);
+				slot.dirty_y1 = slot.dirty_y1.max(cy1);
+				set_row_bits(&mut slot.dirty_rows, cy0, cy1);
+			}
+		}
+	}
+
+	#[inline]
+	fn mark_dirty_rows_with_cols(&mut self, cy0: u32, cy1: u32, cx0: u32, cx1: u32) {
+		if cx0 == 0 && cx1 >= self.active_geometry().0 {
+			self.mark_dirty_rows(cy0, cy1);
+		} else {
+			self.mark_dirty_rect(cx0, cy0, cx1, cy1);
 		}
 	}
 
@@ -822,6 +897,8 @@ impl Svga {
 		self.display_dirty_y1 = yres;
 		self.display_dirty_rows.fill(0);
 		set_row_bits(&mut self.display_dirty_rows, 0, yres);
+		self.display_dirty_cols.fill(0);
+		set_full_row_cols(&mut self.display_dirty_cols, 0, yres);
 		for slot in &mut self.render_cache {
 			if slot.valid {
 				slot.dirty_y0 = 0;
@@ -911,7 +988,7 @@ impl Svga {
 				word &= !clear_mask;
 				let start_off = ((wi << 6) + bit) << DIRTY_PAGE_SHIFT;
 				let end_off = ((((wi << 6) + end_bit) << DIRTY_PAGE_SHIFT) - 1).min(vram_last);
-				let (cy0, cy1) = if start_off >= x_off {
+				let (cy0, cy1, cx0, cx1) = if start_off >= x_off {
 					let rel_start = start_off - x_off;
 					let rel_end = end_off - x_off;
 					let ys = rel_start / stride;
@@ -924,16 +1001,22 @@ impl Svga {
 					if y_start >= yres as usize {
 						continue;
 					}
-					(y_start as u32, (y_end as u32).min(yres))
+					if ys == ye - 1 && bpp > 0 {
+						let x0 = ((rel_start % stride) / bpp) as u32;
+						let x1 = (((rel_end % stride) / bpp) as u32 + 1).min(xres);
+						(y_start as u32, (y_end as u32).min(yres), x0.min(xres), x1)
+					} else {
+						(y_start as u32, (y_end as u32).min(yres), 0, xres)
+					}
 				} else {
 					let y_start = (start_off as i64 - x_off_i).div_euclid(stride_i) - y_off_i;
 					let y_end = (end_off as i64 - x_off_i).div_euclid(stride_i) - y_off_i + 1;
 					if y_end <= 0 || y_start >= yres_i {
 						continue;
 					}
-					(y_start.max(0) as u32, y_end.min(yres_i) as u32)
+					(y_start.max(0) as u32, y_end.min(yres_i) as u32, 0, xres)
 				};
-				self.mark_dirty_rows(cy0, cy1);
+				self.mark_dirty_rows_with_cols(cy0, cy1, cx0, cx1);
 			}
 		}
 	}
@@ -1396,19 +1479,22 @@ impl Svga {
 		self.host_dom_cursor_active
 	}
 
-	fn hw_cursor_band(&self) -> Option<(u32, u32)> {
-		if !self.hw_cursor.visible || self.hw_cursor.rgba.is_none() || self.hw_cursor.height == 0 {
+	fn hw_cursor_rect(&self) -> Option<(u32, u32, u32, u32)> {
+		if !self.hw_cursor.visible || self.hw_cursor.rgba.is_none() || self.hw_cursor.width == 0 || self.hw_cursor.height == 0 {
 			return None;
 		}
-		let (_, yres, _, _, _, _) = self.active_geometry();
+		let (xres, yres, _, _, _, _) = self.active_geometry();
+		let ox = self.hw_cursor.x - self.hw_cursor.hot_x;
 		let oy = self.hw_cursor.y - self.hw_cursor.hot_y;
+		let x0 = ox.max(0) as u32;
 		let y0 = oy.max(0) as u32;
+		let x1 = (ox + self.hw_cursor.width as i32).min(xres as i32).max(0) as u32;
 		let y1 = (oy + self.hw_cursor.height as i32).min(yres as i32).max(0) as u32;
-		(y0 < y1).then_some((y0, y1))
+		(x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
 	}
 
 	pub fn set_hw_cursor(&mut self, visible: bool, width: u32, height: u32, hot_x: i32, hot_y: i32, rgba: Option<Vec<u8>>) {
-		let prev_band = if !self.host_dom_cursor_active { self.hw_cursor_band() } else { None };
+		let prev_rect = if !self.host_dom_cursor_active { self.hw_cursor_rect() } else { None };
 		self.hw_cursor.visible = visible;
 		self.hw_cursor.width = width;
 		self.hw_cursor.height = height;
@@ -1417,11 +1503,11 @@ impl Svga {
 		self.hw_cursor.revision = self.hw_cursor.revision.wrapping_add(1);
 		self.hw_cursor.rgba = rgba;
 		if !self.host_dom_cursor_active {
-			if let Some((y0, y1)) = prev_band {
-				self.mark_dirty_rows(y0, y1);
+			if let Some((x0, y0, x1, y1)) = prev_rect {
+				self.mark_dirty_rect(x0, y0, x1, y1);
 			}
-			if let Some((y0, y1)) = self.hw_cursor_band() {
-				self.mark_dirty_rows(y0, y1);
+			if let Some((x0, y0, x1, y1)) = self.hw_cursor_rect() {
+				self.mark_dirty_rect(x0, y0, x1, y1);
 			}
 		}
 	}
@@ -1430,15 +1516,15 @@ impl Svga {
 		if self.hw_cursor.x == x && self.hw_cursor.y == y {
 			return;
 		}
-		let prev_band = if !self.host_dom_cursor_active { self.hw_cursor_band() } else { None };
+		let prev_rect = if !self.host_dom_cursor_active { self.hw_cursor_rect() } else { None };
 		self.hw_cursor.x = x;
 		self.hw_cursor.y = y;
 		if !self.host_dom_cursor_active {
-			if let Some((y0, y1)) = prev_band {
-				self.mark_dirty_rows(y0, y1);
+			if let Some((x0, y0, x1, y1)) = prev_rect {
+				self.mark_dirty_rect(x0, y0, x1, y1);
 			}
-			if let Some((y0, y1)) = self.hw_cursor_band() {
-				self.mark_dirty_rows(y0, y1);
+			if let Some((x0, y0, x1, y1)) = self.hw_cursor_rect() {
+				self.mark_dirty_rect(x0, y0, x1, y1);
 			}
 		}
 	}
@@ -1844,6 +1930,29 @@ impl Svga {
 		&self.display_dirty_rows
 	}
 
+	/// The per-tile-row dirty column bitset for tiles touched since the last Display::present()
+	/// (None when nothing was), clearing only display dirty tracking.
+	pub fn take_display_dirty_tiles(&mut self) -> Option<[u64; DIRTY_ROW_WORDS]> {
+		self.flush_dirty_pages();
+		let (_, yres, _, _, _, _) = self.active_geometry();
+		let any = self.display_dirty && self.display_dirty_y0 < self.display_dirty_y1;
+		let cols = if any {
+			let mut bits = self.display_dirty_cols;
+			if bits.iter().all(|&w| w == 0) {
+				set_full_row_cols(&mut bits, self.display_dirty_y0.min(yres), self.display_dirty_y1.min(yres));
+			}
+			bits
+		} else {
+			[0u64; DIRTY_ROW_WORDS]
+		};
+		self.display_dirty = false;
+		self.display_dirty_y0 = yres;
+		self.display_dirty_y1 = 0;
+		self.display_dirty_rows.fill(0);
+		self.display_dirty_cols.fill(0);
+		(any && cols.iter().any(|&w| w != 0)).then_some(cols)
+	}
+
 	/// The per-row dirty bitset for scanlines written since the last Display::present()
 	/// (None when nothing was), and clears only display dirty tracking so Machine::render()
 	/// stays decoupled.
@@ -1864,6 +1973,7 @@ impl Svga {
 		self.display_dirty_y0 = yres;
 		self.display_dirty_y1 = 0;
 		self.display_dirty_rows.fill(0);
+		self.display_dirty_cols.fill(0);
 		(any && rows.iter().any(|&w| w != 0)).then_some(rows)
 	}
 
@@ -1881,6 +1991,7 @@ impl Svga {
 		self.display_dirty_y0 = yres;
 		self.display_dirty_y1 = 0;
 		self.display_dirty_rows.fill(0);
+		self.display_dirty_cols.fill(0);
 		band.filter(|b| b.0 < b.1)
 	}
 

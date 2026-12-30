@@ -415,7 +415,21 @@ const READ_STATE_EXPR = `(() => {
 	if (!win) {
 		return { viewport: { width: vw, height: vh }, dock, win: null };
 	}
-	const canvas = win.querySelector('canvas.vibebox-canvas') || win.querySelector('.vibebox-screen canvas');
+	let canvas = win.querySelector('canvas.vibebox-canvas') || win.querySelector('.vibebox-screen canvas');
+	let frameOffset = null;
+	let canvasView = window;
+	if (!canvas) {
+		const frame = win.querySelector('iframe.vibebox-runner-frame');
+		try {
+			const inner = frame?.contentDocument?.querySelector('canvas') || null;
+			if (inner) {
+				canvas = inner;
+				canvasView = frame.contentWindow;
+				const fr = frame.getBoundingClientRect();
+				frameOffset = { left: fr.left, top: fr.top };
+			}
+		} catch (e) { canvas = null; }
+	}
 	const screen = win.querySelector('.vibebox-screen');
 	const rightHandle = win.querySelector('.vo-resize-right');
 	const brHandle = win.querySelector('.vo-resize-bottom-right');
@@ -431,7 +445,7 @@ const READ_STATE_EXPR = `(() => {
 		bottom: parsePx(rootStyle.getPropertyValue('--vo-workarea-bottom')),
 		left: parsePx(rootStyle.getPropertyValue('--vo-workarea-left')),
 	} : { top: 0, right: 0, bottom: 0, left: 0 };
-	const canvasCs = canvas ? getComputedStyle(canvas) : null;
+	const canvasCs = canvas ? canvasView.getComputedStyle(canvas) : null;
 	return {
 		viewport: { width: vw, height: vh },
 		workareaInsets,
@@ -448,7 +462,16 @@ const READ_STATE_EXPR = `(() => {
 				width: canvas.width,
 				height: canvas.height,
 				objectFit: canvasCs?.objectFit || 'contain',
-				rect: rectObj(canvas),
+				rect: (() => {
+					const r = rectObj(canvas);
+					if (!r || !frameOffset) return r;
+					return {
+						left: r.left + frameOffset.left, top: r.top + frameOffset.top,
+						right: r.right + frameOffset.left, bottom: r.bottom + frameOffset.top,
+						width: r.width, height: r.height,
+					};
+				})(),
+				iframe: Boolean(frameOffset),
 			} : null,
 			rightHandleRect: rectObj(rightHandle),
 			brHandleRect: rectObj(brHandle),
@@ -561,7 +584,12 @@ async function openVibeBoxManager(page, pauseFn) {
 
 async function launchVmPreset(page, preset, pauseFn) {
 	// Ensure the preset row is visible (expand collapsed group headers if needed).
-	let hasRow = await page.eval(`Boolean(document.querySelector('.vibebox-vm-row[data-vm-id=${JSON.stringify(preset)}]'))`);
+	const rowExpr = `Boolean(document.querySelector('.vibebox-vm-row[data-vm-id=${JSON.stringify(preset)}]'))`;
+	let hasRow = await page.eval(rowExpr);
+	for (let i = 0; i < 20 && !hasRow; i++) {
+		await pauseFn(250);
+		hasRow = await page.eval(rowExpr);
+	}
 	if (!hasRow) {
 		await page.eval(`(() => {
 			for (const hdr of document.querySelectorAll('.vibebox-vm-group-header, .vibebox-group-header')) {
@@ -570,6 +598,14 @@ async function launchVmPreset(page, preset, pauseFn) {
 		})()`);
 		await pauseFn(250);
 		hasRow = await page.eval(`Boolean(document.querySelector('.vibebox-vm-row[data-vm-id=${JSON.stringify(preset)}]'))`);
+	}
+	if (!hasRow) {
+		const opened = await page.eval(`(() => {
+			const api = window.vibeosApps;
+			if (api && typeof api.open === 'function') { api.open('emulator', [${JSON.stringify(preset)}]); return true; }
+			return false;
+		})()`);
+		if (opened) return 'apps-open';
 	}
 	if (!hasRow) {
 		const available = await page.eval(`[...document.querySelectorAll('.vibebox-vm-row')].map(el => el.dataset.vmId)`);

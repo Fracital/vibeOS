@@ -367,7 +367,9 @@ import {
 	type Win32WindowSnapshot,
 	type Win32WindowTreeSnapshot,
 } from '../nt/x86hle/win32Hle';
-import { createFetchWinNetTransport } from '../nt/x86hle/winNet';
+import { createFetchWinNetTransport, type WinNetTransport } from '../nt/x86hle/winNet';
+import { defaultWinNetStreamOpener, type WinNetStream } from '../nt/x86hle/wispStream';
+import { getRelayUrl } from './relayEndpoints';
 import {
 	createStompWebView2Host,
 	type StompWebView2HostOptions,
@@ -14498,15 +14500,32 @@ export function openPortableAppCatalog(
 	});
 }
 
+export interface WinCe100NetStats {
+	txBytes: number;
+	rxBytes: number;
+	txPackets: number;
+	rxPackets: number;
+	connected: boolean;
+	backend: 'wisp';
+	relayUrl: string;
+	lastError: string | null;
+}
+
 export interface WinCe100ViewportCallbacks {
 	onStatus?: (msg: string) => void;
 	onError?: (err: string) => void;
 	onSize?: (w: number, h: number) => void;
+	onNetActivity?: (dir: 'tx' | 'rx') => void;
+	onNetStats?: (stats: WinCe100NetStats) => void;
+	initialCableConnected?: boolean;
+	getRelayUrl?: () => string;
 }
 
 export interface WinCe100ViewportHandle {
 	stop: () => void;
 	focus: () => void;
+	setCableConnected: (connected: boolean) => void;
+	getNetStats: () => WinCe100NetStats;
 }
 
 /**
@@ -14545,6 +14564,140 @@ export function mountWinCe100InViewport(
 	let detachRenderer: (() => void) | null = null;
 	let lastW = 0;
 	let lastH = 0;
+	let cableConnected = callbacks.initialCableConnected ?? true;
+	let txBytes = 0;
+	let rxBytes = 0;
+	let txPackets = 0;
+	let rxPackets = 0;
+	let netLastError: string | null = null;
+	const activeStreams = new Set<WinNetStream>();
+
+	const resolveRelayUrl = (): string => {
+		try {
+			return (callbacks.getRelayUrl ? callbacks.getRelayUrl() : getRelayUrl()) || '';
+		} catch {
+			return '';
+		}
+	};
+
+	const getNetStats = (): WinCe100NetStats => ({
+		txBytes,
+		rxBytes,
+		txPackets,
+		rxPackets,
+		connected: cableConnected,
+		backend: 'wisp',
+		relayUrl: resolveRelayUrl(),
+		lastError: netLastError,
+	});
+
+	const emitNetStats = (): void => {
+		callbacks.onNetStats?.(getNetStats());
+	};
+
+	const setCableConnected = (connected: boolean): void => {
+		cableConnected = connected;
+		if (connected) {
+			netLastError = null;
+		} else {
+			for (const stream of activeStreams) {
+				try {
+					stream.close();
+				} catch {
+					// Ignore close errors on already-closed streams.
+				}
+			}
+			activeStreams.clear();
+		}
+		emitNetStats();
+	};
+
+	const baseNetTransport = createFetchWinNetTransport((url, init) =>
+		stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+	);
+	const baseStreamOpener = baseNetTransport.openStream ?? defaultWinNetStreamOpener();
+	const netTransport: WinNetTransport = {
+		async fetch(url, init) {
+			if (!cableConnected) {
+				netLastError = 'Network cable disconnected';
+				emitNetStats();
+				throw new Error('Network cable disconnected');
+			}
+			const reqBytes = init?.body ? init.body.byteLength : 0;
+			txPackets += 1;
+			txBytes += reqBytes;
+			callbacks.onNetActivity?.('tx');
+			emitNetStats();
+			try {
+				const res = await baseNetTransport.fetch(url, init);
+				rxPackets += 1;
+				rxBytes += res.body.byteLength;
+				netLastError = null;
+				callbacks.onNetActivity?.('rx');
+				emitNetStats();
+				return res;
+			} catch (err) {
+				netLastError = err instanceof Error ? err.message : String(err);
+				emitNetStats();
+				throw err;
+			}
+		},
+		...(baseStreamOpener
+			? {
+					openStream(host: string, port: number, kind: 'tcp' | 'udp'): WinNetStream {
+						if (!cableConnected) {
+							netLastError = 'Network cable disconnected';
+							emitNetStats();
+							throw new Error('Network cable disconnected');
+						}
+						const inner = baseStreamOpener(host, port, kind);
+						const wrapped: WinNetStream = {
+							get kind() { return inner.kind; },
+							get host() { return inner.host; },
+							get port() { return inner.port; },
+							get available() { return inner.available; },
+							get closed() { return inner.closed || !cableConnected; },
+							get closeReason() { return inner.closeReason; },
+							get established() { return inner.established; },
+							get bufferedAmount() { return inner.bufferedAmount; },
+							get onReadable() { return inner.onReadable; },
+							set onReadable(cb) { inner.onReadable = cb; },
+							send(data: Uint8Array) {
+								if (!cableConnected) {
+									netLastError = 'Network cable disconnected';
+									emitNetStats();
+									throw new Error('Network cable disconnected');
+								}
+								txPackets += 1;
+								txBytes += data.byteLength;
+								callbacks.onNetActivity?.('tx');
+								emitNetStats();
+								inner.send(data);
+							},
+							read(max: number, peek?: boolean) {
+								const chunk = inner.read(max, peek);
+								if (chunk && chunk.byteLength > 0 && !peek) {
+									rxPackets += 1;
+									rxBytes += chunk.byteLength;
+									callbacks.onNetActivity?.('rx');
+									emitNetStats();
+								}
+								return chunk;
+							},
+							waitReadable(timeoutMs?: number) { return inner.waitReadable(timeoutMs); },
+							waitEstablished(timeoutMs?: number) { return inner.waitEstablished(timeoutMs); },
+							waitWritable(timeoutMs?: number) { return inner.waitWritable(timeoutMs); },
+							close() {
+								activeStreams.delete(wrapped);
+								inner.close();
+							},
+						};
+						activeStreams.add(wrapped);
+						return wrapped;
+					},
+				}
+			: {}),
+	};
 
 	const emitSize = (w: number, h: number): void => {
 		const rw = Math.max(1, Math.round(w));
@@ -14575,6 +14728,14 @@ export function mountWinCe100InViewport(
 		if (disposed) return;
 		disposed = true;
 		abortController.abort();
+		for (const stream of activeStreams) {
+			try {
+				stream.close();
+			} catch {
+				// Ignore close errors during teardown.
+			}
+		}
+		activeStreams.clear();
 		if (shellLoop) {
 			shellLoop.stop();
 			shellLoop = null;
@@ -14642,6 +14803,7 @@ export function mountWinCe100InViewport(
 				memoryMb: 24,
 				maxMemoryMb: 64,
 				env,
+				netTransport,
 				callbacks: {
 					onStderr: (text) => {
 						if (!disposed && text.trim()) {
@@ -14691,9 +14853,7 @@ export function mountWinCe100InViewport(
 				memoryMb: 24,
 				maxMemoryMb: 64,
 				env,
-				netTransport: createFetchWinNetTransport((url, init) =>
-					stompFetch(url, init as Parameters<typeof stompFetch>[1]),
-				),
+				netTransport,
 				callbacks: {
 					onStderr: (text) => {
 						if (!disposed && text.trim()) {
@@ -14790,5 +14950,5 @@ export function mountWinCe100InViewport(
 		}
 	})();
 
-	return { stop, focus };
+	return { stop, focus, setCableConnected, getNetStats };
 }

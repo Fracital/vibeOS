@@ -582,6 +582,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 1,
 		graphicsController: 'VBoxVGA',
 		enable3d: false,
+		netDeviceType: 'ne2k',
 		stateImageUrl: '/vibedos-states/win101.vds.br',
 		bootOrder: ['fda', 'hda', 'cdrom'],
 		storage: {
@@ -602,6 +603,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 1,
 		graphicsController: 'VBoxVGA',
 		enable3d: false,
+		netDeviceType: 'ne2k',
 		stateImageUrl: '/vibedos-states/win203.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -631,6 +633,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 16,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
+		netDeviceType: 'ne2k',
 		stateImageUrl: '/vibedos-states/win30.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -658,6 +661,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 1,
 		memoryMb: 64,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		stateImageUrl: '/vibedos-states/win31.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -684,6 +688,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 1,
 		memoryMb: 128,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		stateImageUrl: '/vibedos-states/win95.vds.br',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		storage: {
@@ -710,6 +715,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 1,
 		memoryMb: 256,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/win98.vds.br',
 		storage: {
@@ -736,6 +742,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 1,
 		memoryMb: 256,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/winme.vds.br',
 		storage: {
@@ -762,6 +769,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 1,
 		memoryMb: 256,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: '/vibedos-states/winnt4.vds.br',
 		storage: {
@@ -788,8 +796,9 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 1,
 		memoryMb: 256,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'fda', 'cdrom'],
-		stateImageUrl: 'https://pages.eli.gift/vibedos/states/win2k.vds.br',
+		stateImageUrl: 'https://vibeos.fracit.al/vibedos-states/win2k.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -818,6 +827,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: true,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'fda', 'cdrom'],
 		stateImageUrl: 'https://pages.eli.gift/vibedos/states/win2k-smp.vds.br',
 		storage: {
@@ -845,6 +855,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 1024,
 		vgaMemoryMb: 32,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/winxp.vds.br',
 		storage: {
@@ -873,6 +884,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 32,
 		graphicsController: 'VBoxSVGA',
 		acpi: true,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: 'https://pages.eli.gift/vibedos/states/winxp-x64.vds.br',
 		storage: {
@@ -932,6 +944,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {},
 	},
@@ -949,6 +962,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		stateImageUrl: '/vibedos-states/wince200.vds.br',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		storage: {},
@@ -967,6 +981,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/wince211.vds.br',
 		storage: {},
@@ -985,6 +1000,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/wince3.vds.br',
 		storage: {},
@@ -1003,6 +1019,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/wince420.vds.br',
 		storage: {},
@@ -1021,6 +1038,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/wince500.vds.br',
 		storage: {},
@@ -1039,6 +1057,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/wince600.vds.br',
 		storage: {},
@@ -1057,6 +1076,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/wince700.vds.br',
 		storage: {},
@@ -1075,6 +1095,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,
 		acpi: false,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/wince800.vds.br',
 		storage: {},
@@ -1296,6 +1317,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 2,
 		memoryMb: 512,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/winnt35.vds.br',
 		storage: {
@@ -1322,6 +1344,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		cpuCount: 1,
 		memoryMb: 256,
 		vgaMemoryMb: 16,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/winnt31.vds.br',
 		storage: {
@@ -1349,6 +1372,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		memoryMb: 512,
 		vgaMemoryMb: 16,
 		acpi: true,
+		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
 		stateImageUrl: '/vibedos-states/reactos.vds.br',
 		storage: {
@@ -1977,7 +2001,7 @@ export function createDefaultVms(): VmConfig[] {
 			...(seed.storage.hda ? { hda: { ...seed.storage.hda } } : {}),
 			...(seed.storage.cdrom
 				? { cdrom: { ...seed.storage.cdrom } }
-				: seed.engine === 'vibedos' && seed.group === 'Windows'
+				: engine === 'vibedos' && seed.group === 'Windows'
 					? { cdrom: { ...VIBEDOS_NET_TOOLS_SLOT } }
 					: {}),
 		},
@@ -2254,7 +2278,10 @@ export class VibeBoxStore {
 							def.presetKey === 'vibedos-winxp' &&
 							def.stateImageUrl === '/vibedos-states/winxp.vds.br' &&
 							curState === 'https://pages.eli.gift/vibedos/states/winxp.vds.br';
-						if (!curState || curState === '/vibedos-states/win2k.vds.br' || curIsStaleLocal || curIsStaleRemoteWinxp) {
+						const curIsStaleRemoteWin2k =
+							def.presetKey === 'vibedos-win2k' &&
+							curState === 'https://pages.eli.gift/vibedos/states/win2k.vds.br';
+						if (!curState || curIsStaleLocal || curIsStaleRemoteWinxp || curIsStaleRemoteWin2k) {
 							if (norm.stateImageUrl !== def.stateImageUrl) {
 								norm.stateImageUrl = def.stateImageUrl;
 								migrated = true;

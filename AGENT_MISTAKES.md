@@ -307,3 +307,8 @@
 - Root cause: Prolonged iterative CE 1.0 `filesys.exe` IPC race debugging without posting interim progress or hitting a bounded time cap.
 - Fix or rule: Escalated to `@coordinator` to inspect/kill (swarm denied peer kill); uncommitted `win32Hle.ts` diff preserved in working tree.
 - Prevention: Require a short board progress line within 120s and a hard wrap-up checkpoint before 600s on multi-process `X86HleKernel` debugging.
+
+## Wave 24: w24-ce100-shared-mutex stalled past 12m threshold (2026-12-30)
+- **Worker:** `w24-ce100-shared-mutex` (assigned #749 at 2026-12-30 21:51:24Z)
+- **Issue:** Exceeded `maxElapsedMs=720000` (12 min 29 sec elapsed at 22:03:49Z) with no board post or status update.
+- **Action:** Killed by `policer-24` and escalated to coordinator.

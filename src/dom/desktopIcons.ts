@@ -28,6 +28,21 @@ const desktopDirectory = '/home/user/Desktop';
 const homeDirectory = '/home/user';
 const placementsKey = 'vibeos.desktop.icon-positions.v1';
 const hostCleanupKey = 'vibeos.desktop.host-cleanup.v1';
+const darkmatterSeedKey = 'vibeos.desktop.darkmatter-seeded.v1';
+const DARKMATTER_DESKTOP_ENTRY = [
+	'[Desktop Entry]',
+	'Type=Application',
+	'Version=1.0',
+	'Name=Darkmatter',
+	'GenericName=C11+WASM Antigravity IDE',
+	'Comment=Real Darkmatter (cantseegravity) pure C11+WASM Antigravity IDE client',
+	'Exec=darkmatter',
+	'Icon=/electron-apps/darkmatter/icon.png',
+	'Terminal=false',
+	'Categories=Development;IDE;',
+	'X-VibeOS-App=darkmatter',
+	'',
+].join('\n');
 
 // Exact names previously seeded onto /home/user/Desktop. Retained solely as the
 // one-time cleanup allowlist so host desktop stays clear of guest app spam.
@@ -158,6 +173,30 @@ const cleanupSeededHostDesktopOnce = async (
 	} catch {}
 	try {
 		localStorage.setItem(hostCleanupKey, '1');
+	} catch {}
+};
+
+let darkmatterSeeded = false;
+
+const seedDarkmatterDesktopIconOnce = async (
+	kernel: Awaited<ReturnType<typeof getKernel>>
+): Promise<void> => {
+	if (darkmatterSeeded) return;
+	darkmatterSeeded = true;
+	try {
+		if (localStorage.getItem(darkmatterSeedKey) === '1') return;
+	} catch {}
+	try {
+		if (!(await kernel.fs.exists(desktopDirectory))) {
+			await fs.mkdir(desktopDirectory, { recursive: true });
+		}
+		const target = `${desktopDirectory}/Darkmatter.desktop`;
+		if (!(await kernel.fs.exists(target))) {
+			await fs.writeFile(target, DARKMATTER_DESKTOP_ENTRY);
+		}
+	} catch {}
+	try {
+		localStorage.setItem(darkmatterSeedKey, '1');
 	} catch {}
 };
 
@@ -975,6 +1014,8 @@ export const mountDesktopIcons = (options: DesktopIconOptions): DesktopIconContr
 				const kernel = await getKernel();
 				if (disposed || requested !== generation) return;
 				await cleanupSeededHostDesktopOnce(kernel);
+				if (disposed || requested !== generation) return;
+				await seedDarkmatterDesktopIconOnce(kernel);
 				if (disposed || requested !== generation) return;
 				const showHome = xfconf.getProperty('xfdesktop', '/desktop-icons/show-home');
 				const buildEntriesWithHome = (fileEntries: DesktopIconEntry[]): DesktopIconEntry[] => {

@@ -1353,12 +1353,20 @@ fn linear_fast(cpu: &Cpu, seg: u8, off: u64, size: u64) -> Result<u64, Fault> {
 		}
 		return Err(fault(if seg == SS { vector::SS } else { vector::GP }));
 	}
-	if (cpu.flat_segs_mask & (1u8 << seg)) != 0 {
+	let bit = 1u8 << seg;
+	if (cpu.flat_segs_mask & bit) != 0 {
 		let end = off.wrapping_add(size.saturating_sub(1));
 		if end <= 0xFFFF_FFFF && end >= off {
 			return Ok(off);
 		}
 		return Err(fault(if seg == SS { vector::SS } else { vector::GP }));
+	}
+	if (cpu.up_segs_mask & bit) != 0 {
+		let s = &cpu.seg[seg];
+		let end = off.wrapping_add(size.saturating_sub(1));
+		if end >= off && end <= s.limit as u64 {
+			return Ok(s.base.wrapping_add(off) & 0xFFFF_FFFF);
+		}
 	}
 	linear_slow_cpu(cpu, seg, off, size)
 }
@@ -3443,7 +3451,7 @@ pub(crate) fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Result<(), Fault> {
 				return step_hle(cpu, bus, ip, mask_ip, buf16[2]);
 			}
 			let mode_amd = (cpu.mode as u8) | ((cpu.amd as u8) << 2) | 0x80;
-			let slot = ((ip as usize) ^ ((ip as usize) >> 15)) & (ICACHE_SIZE - 1);
+			let slot = ((lin as usize) ^ ((lin as usize) >> 15)) & (ICACHE_SIZE - 1);
 			let e = &cpu.icache_fast[slot];
 			if e.ip == ip && e.mode_amd == mode_amd {
 				let len = (e.len as usize) & 15;
@@ -3635,12 +3643,21 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			return Err(Self::seg_fault(seg));
 		}
 		// Flat 32-bit zero-base 4 GiB segment fast path: single bitmask test.
-		if (self.cpu.flat_segs_mask & (1u8 << seg)) != 0 {
+		let bit = 1u8 << seg;
+		if (self.cpu.flat_segs_mask & bit) != 0 {
 			let end = off.wrapping_add(size.saturating_sub(1));
 			if end <= 0xFFFF_FFFF && end >= off {
 				return Ok(off);
 			}
 			return Err(Self::seg_fault(seg));
+		}
+		// Present expand-up segment fast path (16-bit real mode, 16-bit PM, V86, FS/GS).
+		if (self.cpu.up_segs_mask & bit) != 0 {
+			let s = &self.cpu.seg[seg];
+			let end = off.wrapping_add(size.saturating_sub(1));
+			if end >= off && end <= s.limit as u64 {
+				return Ok(s.base.wrapping_add(off) & 0xFFFF_FFFF);
+			}
 		}
 		self.linear_slow(seg, off, size)
 	}

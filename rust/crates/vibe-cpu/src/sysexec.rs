@@ -351,9 +351,16 @@ impl<'a, B: Bus> Ctx<'a, B> {
 		self.cpu.sys.seg_attr[s] = attr;
 		if s == CS {
 			self.cpu.update_mode();
-		} else if self.cpu.mode == Mode::Bits32 && self.cpu.rflags & FLAG_VM == 0 {
-			let is_flat = base == 0 && limit == 0xFFFF_FFFF && (attr & ATTR_P != 0) && (attr & 0x1C != 0x14);
+		} else if self.cpu.mode != Mode::Bits64 {
+			let real_or_vm = !self.cpu.sys.protected() || (self.cpu.rflags & FLAG_VM != 0);
 			let bit = 1u8 << s;
+			let is_up = (attr & 0x1C != 0x14) && (real_or_vm || (attr & ATTR_P != 0));
+			if is_up {
+				self.cpu.up_segs_mask |= bit;
+			} else {
+				self.cpu.up_segs_mask &= !bit;
+			}
+			let is_flat = is_up && self.cpu.mode == Mode::Bits32 && !real_or_vm && base == 0 && limit == 0xFFFF_FFFF;
 			if is_flat {
 				self.cpu.flat_segs_mask |= bit;
 			} else {

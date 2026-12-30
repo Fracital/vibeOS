@@ -1,6 +1,7 @@
 // Zero-emulation 100% Rust Windows desktop session (vibedos-native) backed by vibe-win in vibe-wasm.
 // Runs in both desktop vibebox and web browsers without any x86 emulator or Microsoft EXE/DLL binaries.
 import { assetUrl } from '../types';
+import { resolveDarkmatterLaunchUrl } from './darkmatterSyncBridge';
 import { createMemoryDirectoryHandle, safeGetOpfsDirectory } from '../opfs';
 import { loadAppBundleIndex, type AppBundleIndex } from '../../nt/appBundles';
 import { computePaintedVideoRect, mapClientToGuestCoords } from './core/mouseSync';
@@ -856,6 +857,13 @@ export function iconSpecsForEdition(editionId: number): NativeIconSpec[] {
 			iconId: 49,
 			name: 'prism-launcher',
 			urls: ['/icons/minecraft-1.12.2.png'],
+			maxW: 48,
+			maxH: 48,
+		},
+		{
+			iconId: 50,
+			name: 'darkmatter',
+			urls: ['/electron-apps/darkmatter/icon.png'],
 			maxW: 48,
 			maxH: 48,
 		},
@@ -2844,6 +2852,10 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			case 'antigravity.exe':
 				kind = 'webview2';
 				defaultUrl = 'https://antigravity.google/';
+				break;
+			case 'darkmatter.exe':
+				kind = 'webview2';
+				defaultUrl = resolveDarkmatterLaunchUrl(undefined, String(this.editionId ?? 'vibeos'));
 				break;
 			case 'vscode.exe':
 			case 'code.exe':

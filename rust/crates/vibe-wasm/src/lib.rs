@@ -2003,6 +2003,7 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.ss_base = 0;
 	h.jit.state.es_base = 0;
 	h.jit.state.fs_base = m.cpu.seg[4].base as u32;
+	h.jit.state.gs_base = m.cpu.seg[5].base as u32;
 	let mut flags = jit_emit::MODE_ELIGIBLE;
 	if is32 {
 		flags |= jit_emit::MODE_IS32;

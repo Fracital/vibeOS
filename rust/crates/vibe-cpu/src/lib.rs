@@ -488,6 +488,9 @@ pub struct Cpu {
 	/// Cached bitmask of segments (bits 0..6 for ES..GS) known to be flat 32-bit
 	/// (base == 0, limit == 0xFFFF_FFFF, present, not expand-down), updated on segment loads.
 	pub(crate) flat_segs_mask: u8,
+	/// Cached bitmask of segments (bits 0..6 for ES..GS) known to be present (or real/V86)
+	/// and expand-up in non-64-bit modes, updated on segment/mode loads.
+	pub(crate) up_segs_mask: u8,
 }
 
 impl Cpu {
@@ -528,29 +531,37 @@ impl Cpu {
 			icache_fast: alloc_icache_fast(),
 			icache_ins: alloc_icache_ins(),
 			flat_segs_mask: 0,
+			up_segs_mask: 0,
 		};
 		cpu.refresh_flat_segs();
 		cpu
 	}
 
-	/// Recomputes the cached flat-segment mask from the current segment descriptors and mode.
+	/// Recomputes the cached flat-segment and expand-up-present segment masks.
 	#[inline]
 	pub fn refresh_flat_segs(&mut self) {
-		let mut m = 0u8;
-		if self.mode == Mode::Bits32 && self.rflags & system::FLAG_VM == 0 {
+		let mut flat = 0u8;
+		let mut up = 0u8;
+		if self.mode != Mode::Bits64 {
+			let real_or_vm = !self.sys.protected() || (self.rflags & system::FLAG_VM != 0);
+			let is32_pm = self.mode == Mode::Bits32 && !real_or_vm;
 			for s in 0..6 {
 				let seg = &self.seg[s];
 				let attr = self.sys.seg_attr[s];
-				if seg.base == 0
-					&& seg.limit == 0xFFFF_FFFF
-					&& (attr & system::ATTR_P != 0)
-					&& (attr & 0x1C != 0x14)
-				{
-					m |= 1u8 << s;
+				if attr & 0x1C != 0x14 {
+					let present = real_or_vm || (attr & system::ATTR_P != 0);
+					if present {
+						let bit = 1u8 << s;
+						up |= bit;
+						if is32_pm && seg.base == 0 && seg.limit == 0xFFFF_FFFF {
+							flat |= bit;
+						}
+					}
 				}
 			}
 		}
-		self.flat_segs_mask = m;
+		self.flat_segs_mask = flat;
+		self.up_segs_mask = up;
 	}
 
 	/// True when CS, DS, ES and SS are all flat 32-bit segments (base 0, limit 4 GiB, present).

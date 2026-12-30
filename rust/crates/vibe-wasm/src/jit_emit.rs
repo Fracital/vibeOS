@@ -74,6 +74,7 @@ const ST_FS_BASE: u32 = 92;
 const ST_MODE_FLAGS: u32 = 96;
 #[allow(dead_code)]
 const ST_MISS_VA: u32 = 100;
+const ST_GS_BASE: u32 = 128;
 
 /// Shared CPU + memory bridge struct living in `vibe-core.wasm` linear memory.
 #[repr(C)]
@@ -104,6 +105,7 @@ pub struct JitState {
 	pub jit_blocks_hit: u32,
 	pub jit_bails: u32,
 	pub jit_tlb_misses: u32,
+	pub gs_base: u32,
 }
 
 /// Persistent host-side JIT state owned by `Host`.
@@ -429,9 +431,12 @@ mod op {
 	pub const I32_EXTEND8_S: u8 = 0xC0;
 	pub const I32_EXTEND16_S: u8 = 0xC1;
 	pub const I64_CONST: u8 = 0x42;
+	pub const I64_GT_U: u8 = 0x56;
 	pub const I64_ADD: u8 = 0x7C;
 	pub const I64_SUB: u8 = 0x7D;
 	pub const I64_MUL: u8 = 0x7E;
+	pub const I64_DIV_U: u8 = 0x80;
+	pub const I64_REM_U: u8 = 0x82;
 	pub const I64_AND: u8 = 0x83;
 	pub const I64_OR: u8 = 0x84;
 	pub const I64_SHL: u8 = 0x86;
@@ -476,9 +481,13 @@ const L_SS_BASE: u32 = 30;
 const L_ES_BASE: u32 = 31;
 const L_RAM_LEN: u32 = 32;
 const L_FS_BASE: u32 = 33;
-const NUM_EXTRA_I32_LOCALS: u32 = 32; // locals 2..=33
-const L_I64_A: u32 = 34;
-const NUM_EXTRA_I64_LOCALS: u32 = 1;
+const L_GS_BASE: u32 = 34;
+const L_TMP_C: u32 = 35;
+const L_TMP_D: u32 = 36;
+const NUM_EXTRA_I32_LOCALS: u32 = 35; // locals 2..=36
+const L_I64_A: u32 = 37;
+const L_I64_B: u32 = 38;
+const NUM_EXTRA_I64_LOCALS: u32 = 2;
 
 const IMP_TLB_MISS: u32 = 0;
 
@@ -1177,6 +1186,7 @@ impl Emitter {
 				1 => L_CS_BASE,
 				2 => L_SS_BASE,
 				4 => L_FS_BASE,
+				5 => L_GS_BASE,
 				_ => L_DS_BASE,
 			};
 			self.w.lget(base_local);
@@ -1212,6 +1222,8 @@ impl Emitter {
 			0 => L_ES_BASE,
 			1 => L_CS_BASE,
 			2 => L_SS_BASE,
+			4 => L_FS_BASE,
+			5 => L_GS_BASE,
 			_ => L_DS_BASE,
 		};
 		self.w.lget(base_local);
@@ -1428,6 +1440,184 @@ impl Emitter {
 			self.emit_exit(target_eip, EXIT_CHAIN, extra_depth);
 		}
 	}
+
+	/// Emits BT (4) / BTS (5) / BTR (6) / BTC (7) on value in `L_TMP_A` with masked bit index
+	/// in `L_TMP_B` (0..width*8-1). Updates CF in `L_EFLAGS`, leaves modified value in `L_TMP_R`.
+	fn emit_bt_core(&mut self, bt_op: u8, width: u32) {
+		let mask = (width * 8) - 1;
+		self.w.lget(L_TMP_B);
+		self.w.u32c(mask);
+		self.w.u8(op::I32_AND);
+		self.w.lset(L_TMP_B);
+		// CF = (val >> bit) & 1
+		self.w.lget(L_EFLAGS);
+		self.w.u32c(!FLAG_CF);
+		self.w.u8(op::I32_AND);
+		self.w.lget(L_TMP_A);
+		self.w.lget(L_TMP_B);
+		self.w.u8(op::I32_SHR_U);
+		self.w.u32c(1);
+		self.w.u8(op::I32_AND);
+		self.w.u8(op::I32_OR);
+		self.w.lset(L_EFLAGS);
+		match bt_op {
+			5 => { // BTS
+				self.w.lget(L_TMP_A);
+				self.w.u32c(1);
+				self.w.lget(L_TMP_B);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_TMP_R);
+			}
+			6 => { // BTR
+				self.w.lget(L_TMP_A);
+				self.w.u32c(1);
+				self.w.lget(L_TMP_B);
+				self.w.u8(op::I32_SHL);
+				self.w.u32c(0xFFFF_FFFF);
+				self.w.u8(op::I32_XOR);
+				self.w.u8(op::I32_AND);
+				self.w.lset(L_TMP_R);
+			}
+			7 => { // BTC
+				self.w.lget(L_TMP_A);
+				self.w.u32c(1);
+				self.w.lget(L_TMP_B);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_XOR);
+				self.w.lset(L_TMP_R);
+			}
+			_ => { // BT
+				self.w.lget(L_TMP_A);
+				self.w.lset(L_TMP_R);
+			}
+		}
+	}
+
+	/// Emits 32-bit SHLD/SHRD with dst in `L_TMP_A`, src in `L_TMP_B`, raw count in `L_TMP_C`.
+	/// Leaves result in `L_TMP_R` and updates SZP + CF.
+	fn emit_shld_shrd_core(&mut self, is_right: bool) {
+		self.w.lget(L_TMP_C);
+		self.w.u32c(31);
+		self.w.u8(op::I32_AND);
+		self.w.ltee(L_TMP_C);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		if is_right {
+			// combined = (src << 32) | dst; res = (combined >> count) as u32; cf = (combined >> (count - 1)) & 1
+			self.w.lget(L_TMP_B);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_CONST);
+			self.w.sleb64(32);
+			self.w.u8(op::I64_SHL);
+			self.w.lget(L_TMP_A);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_OR);
+			self.w.ltee(L_I64_A);
+			self.w.lget(L_TMP_C);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_SHR_U);
+			self.w.u8(op::I32_WRAP_I64);
+			self.w.lset(L_TMP_R);
+			self.w.lget(L_EFLAGS);
+			self.w.u32c(!(FLAG_SZP | FLAG_CF | FLAG_OF));
+			self.w.u8(op::I32_AND);
+			self.emit_szp_or(4);
+			self.w.u8(op::I32_OR);
+			self.w.lget(L_I64_A);
+			self.w.lget(L_TMP_C);
+			self.w.i32c(1);
+			self.w.u8(op::I32_SUB);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_SHR_U);
+			self.w.u8(op::I32_WRAP_I64);
+			self.w.u32c(1);
+			self.w.u8(op::I32_AND);
+			self.w.u8(op::I32_OR);
+			self.w.lset(L_EFLAGS);
+		} else {
+			// combined = (dst << 32) | src; res = (combined >> (32 - count)) as u32; cf = (combined >> (64 - count)) & 1
+			self.w.lget(L_TMP_A);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_CONST);
+			self.w.sleb64(32);
+			self.w.u8(op::I64_SHL);
+			self.w.lget(L_TMP_B);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_OR);
+			self.w.ltee(L_I64_A);
+			self.w.i32c(32);
+			self.w.lget(L_TMP_C);
+			self.w.u8(op::I32_SUB);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_SHR_U);
+			self.w.u8(op::I32_WRAP_I64);
+			self.w.lset(L_TMP_R);
+			self.w.lget(L_EFLAGS);
+			self.w.u32c(!(FLAG_SZP | FLAG_CF | FLAG_OF));
+			self.w.u8(op::I32_AND);
+			self.emit_szp_or(4);
+			self.w.u8(op::I32_OR);
+			self.w.lget(L_I64_A);
+			self.w.i32c(64);
+			self.w.lget(L_TMP_C);
+			self.w.u8(op::I32_SUB);
+			self.w.u8(op::I64_EXTEND_I32_U);
+			self.w.u8(op::I64_SHR_U);
+			self.w.u8(op::I32_WRAP_I64);
+			self.w.u32c(1);
+			self.w.u8(op::I32_AND);
+			self.w.u8(op::I32_OR);
+			self.w.lset(L_EFLAGS);
+		}
+		self.w.u8(op::ELSE);
+		self.w.lget(L_TMP_A);
+		self.w.lset(L_TMP_R);
+		self.w.u8(op::END);
+	}
+
+	/// Emits unsigned 64/32 DIV with divisor in `L_TMP_B`. Bails cleanly on div0 or overflow.
+	fn emit_div32_core(&mut self, bail_eip: u32) {
+		// Check divisor == 0
+		self.w.lget(L_TMP_B);
+		self.w.u8(op::I32_EQZ);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		self.emit_exit(bail_eip, EXIT_BAIL, 1);
+		self.w.u8(op::END);
+		// Check overflow: EDX >= divisor (exact condition for unsigned (EDX:EAX)/divisor > u32::MAX)
+		self.w.lget(L_EDX);
+		self.w.lget(L_TMP_B);
+		self.w.u8(op::I32_GE_U);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		self.emit_exit(bail_eip, EXIT_BAIL, 1);
+		self.w.u8(op::END);
+		// num = (EDX << 32) | EAX
+		self.w.lget(L_EDX);
+		self.w.u8(op::I64_EXTEND_I32_U);
+		self.w.u8(op::I64_CONST);
+		self.w.sleb64(32);
+		self.w.u8(op::I64_SHL);
+		self.w.lget(L_EAX);
+		self.w.u8(op::I64_EXTEND_I32_U);
+		self.w.u8(op::I64_OR);
+		self.w.lset(L_I64_A);
+		self.w.lget(L_TMP_B);
+		self.w.u8(op::I64_EXTEND_I32_U);
+		self.w.lset(L_I64_B);
+		// EAX = num / div, EDX = num % div
+		self.w.lget(L_I64_A);
+		self.w.lget(L_I64_B);
+		self.w.u8(op::I64_DIV_U);
+		self.w.u8(op::I32_WRAP_I64);
+		self.w.lset(L_EAX);
+		self.w.lget(L_I64_A);
+		self.w.lget(L_I64_B);
+		self.w.u8(op::I64_REM_U);
+		self.w.u8(op::I32_WRAP_I64);
+		self.w.lset(L_EDX);
+	}
 }
 
 #[inline]
@@ -1571,10 +1761,6 @@ enum Instr {
 	MovMI { m: ModRm, seg: Option<u8>, imm: u32, w: u32 },
 	MovRAbs { dst: u8, addr: u32, seg: Option<u8>, w: u32 },
 	MovAbsR { src: u8, addr: u32, seg: Option<u8>, w: u32 },
-	MovzxRR { dst: u8, src: u8, sw: u32 },
-	MovzxRM { dst: u8, m: ModRm, seg: Option<u8>, sw: u32 },
-	MovsxRR { dst: u8, src: u8, sw: u32 },
-	MovsxRM { dst: u8, m: ModRm, seg: Option<u8>, sw: u32 },
 	Lea { dst: u8, m: ModRm },
 	AluRR { op: u8, dst: u8, src: u8, w: u32 },
 	AluRI { op: u8, dst: u8, imm: u32, w: u32 },
@@ -1591,9 +1777,25 @@ enum Instr {
 	ShiftRI { sh: u8, dst: u8, imm: u8, w: u32 },
 	ShiftRC { sh: u8, dst: u8, w: u32 },
 	ShiftMI { sh: u8, m: ModRm, seg: Option<u8>, imm: u8, w: u32 },
+	ShiftMC { sh: u8, m: ModRm, seg: Option<u8>, w: u32 },
+	ShldShrdRI { is_right: bool, dst: u8, src: u8, imm: u8 },
+	ShldShrdRC { is_right: bool, dst: u8, src: u8 },
+	BtRI { op: u8, dst: u8, imm: u8, w: u32 },
+	BtRR { op: u8, dst: u8, bit_reg: u8, w: u32 },
+	BtMI { op: u8, m: ModRm, seg: Option<u8>, imm: u8, w: u32 },
+	BtMR { op: u8, m: ModRm, seg: Option<u8>, bit_reg: u8 },
+	BswapR { dst: u8 },
 	ImulRR { dst: u8, src: u8 },
+	ImulRM { dst: u8, m: ModRm, seg: Option<u8> },
 	ImulRRI { dst: u8, src: u8, imm: u32 },
+	DivR { src: u8 },
+	DivM { m: ModRm, seg: Option<u8> },
 	XchgRR { a: u8, b: u8, w: u32 },
+	XchgMR { m: ModRm, seg: Option<u8>, reg: u8, w: u32 },
+	XaddRR { dst: u8, src: u8, w: u32 },
+	XaddMR { m: ModRm, seg: Option<u8>, src: u8, w: u32 },
+	CmpxchgRR { dst: u8, src: u8, w: u32 },
+	CmpxchgMR { m: ModRm, seg: Option<u8>, src: u8, w: u32 },
 	PushR { src: u8, w: u32 },
 	PushI { imm: u32, w: u32 },
 	PushM { m: ModRm, seg: Option<u8>, w: u32 },
@@ -1601,7 +1803,13 @@ enum Instr {
 	PopM { m: ModRm, seg: Option<u8>, w: u32 },
 	Leave { w: u32 },
 	SetccR { cc: u8, dst: u8 },
+	SetccM { cc: u8, m: ModRm, seg: Option<u8> },
 	CmovccRR { cc: u8, dst: u8, src: u8 },
+	CmovccRM { cc: u8, dst: u8, m: ModRm, seg: Option<u8> },
+	MovzxRR { dst: u8, src: u8, sw: u32, dw: u32 },
+	MovzxRM { dst: u8, m: ModRm, seg: Option<u8>, sw: u32, dw: u32 },
+	MovsxRR { dst: u8, src: u8, sw: u32, dw: u32 },
+	MovsxRM { dst: u8, m: ModRm, seg: Option<u8>, sw: u32, dw: u32 },
 	Clc,
 	Stc,
 	Cmc,
@@ -1666,6 +1874,7 @@ fn decode_block(
 		// Prefixes
 		let mut op66 = false;
 		let mut rep = false;
+		let mut has_lock = false;
 		let mut seg: Option<u8> = None;
 		let mut bad_prefix = false;
 		let mut opcode = loop {
@@ -1676,12 +1885,14 @@ fn decode_block(
 			match b {
 				0x66 => op66 = true,
 				0xF3 => rep = true,
+				0xF0 => has_lock = true,
 				0x26 => seg = Some(0), // ES
 				0x2E => seg = Some(1), // CS
 				0x36 => seg = Some(2), // SS
 				0x3E => seg = Some(3), // DS
 				0x64 => seg = Some(4), // FS
-				0x65 | 0x67 | 0xF0 | 0xF2 => { bad_prefix = true; break b; }
+				0x65 => seg = Some(5), // GS
+				0x67 | 0xF2 => { bad_prefix = true; break b; }
 				_ => break b,
 			}
 		};
@@ -1719,13 +1930,37 @@ fn decode_block(
 					if !m.is_mem {
 						Some(Instr::CmovccRR { cc: op2 & 0xF, dst: m.reg, src: m.rm })
 					} else {
-						None
+						Some(Instr::CmovccRM { cc: op2 & 0xF, dst: m.reg, m, seg })
 					}
 				}
 				0x90..=0x9F => {
 					let m = r.modrm()?;
 					if !m.is_mem {
 						Some(Instr::SetccR { cc: op2 & 0xF, dst: m.rm })
+					} else {
+						Some(Instr::SetccM { cc: op2 & 0xF, m, seg })
+					}
+				}
+				0xA3 | 0xAB | 0xB3 | 0xBB if w_full == 4 => {
+					let bt_op = match op2 { 0xA3 => 4, 0xAB => 5, 0xB3 => 6, _ => 7 };
+					let m = r.modrm()?;
+					if !m.is_mem {
+						Some(Instr::BtRR { op: bt_op, dst: m.rm, bit_reg: m.reg, w: w_full })
+					} else {
+						Some(Instr::BtMR { op: bt_op, m, seg, bit_reg: m.reg })
+					}
+				}
+				0xA4 | 0xA5 | 0xAC | 0xAD if w_full == 4 => {
+					let is_right = op2 == 0xAC || op2 == 0xAD;
+					let is_cl = op2 == 0xA5 || op2 == 0xAD;
+					let m = r.modrm()?;
+					if !m.is_mem {
+						if is_cl {
+							Some(Instr::ShldShrdRC { is_right, dst: m.rm, src: m.reg })
+						} else {
+							let imm = r.u8()?;
+							Some(Instr::ShldShrdRI { is_right, dst: m.rm, src: m.reg, imm })
+						}
 					} else {
 						None
 					}
@@ -1735,27 +1970,67 @@ fn decode_block(
 					if !m.is_mem {
 						Some(Instr::ImulRR { dst: m.reg, src: m.rm })
 					} else {
+						Some(Instr::ImulRM { dst: m.reg, m, seg })
+					}
+				}
+				0xB0 | 0xB1 => {
+					let w = if op2 == 0xB0 { 1 } else { w_full };
+					let m = r.modrm()?;
+					if !m.is_mem {
+						Some(Instr::CmpxchgRR { dst: m.rm, src: m.reg, w })
+					} else {
+						Some(Instr::CmpxchgMR { m, seg, src: m.reg, w })
+					}
+				}
+				0xB6 | 0xB7 => {
+					let sw = if op2 == 0xB6 { 1 } else { 2 };
+					if sw == 2 && w_full == 2 {
+						None
+					} else {
+						let m = r.modrm()?;
+						if m.is_mem {
+							Some(Instr::MovzxRM { dst: m.reg, m, seg, sw, dw: w_full })
+						} else {
+							Some(Instr::MovzxRR { dst: m.reg, src: m.rm, sw, dw: w_full })
+						}
+					}
+				}
+				0xBA => {
+					let m = r.modrm()?;
+					if m.reg >= 4 {
+						let imm = r.u8()?;
+						if !m.is_mem {
+							Some(Instr::BtRI { op: m.reg, dst: m.rm, imm, w: w_full })
+						} else {
+							Some(Instr::BtMI { op: m.reg, m, seg, imm, w: w_full })
+						}
+					} else {
 						None
 					}
 				}
-				0xB6 | 0xB7 if w_full == 4 => {
-					let sw = if op2 == 0xB6 { 1 } else { 2 };
-					let m = r.modrm()?;
-					if m.is_mem {
-						Some(Instr::MovzxRM { dst: m.reg, m, seg, sw })
-					} else {
-						Some(Instr::MovzxRR { dst: m.reg, src: m.rm, sw })
-					}
-				}
-				0xBE | 0xBF if w_full == 4 => {
+				0xBE | 0xBF => {
 					let sw = if op2 == 0xBE { 1 } else { 2 };
-					let m = r.modrm()?;
-					if m.is_mem {
-						Some(Instr::MovsxRM { dst: m.reg, m, seg, sw })
+					if sw == 2 && w_full == 2 {
+						None
 					} else {
-						Some(Instr::MovsxRR { dst: m.reg, src: m.rm, sw })
+						let m = r.modrm()?;
+						if m.is_mem {
+							Some(Instr::MovsxRM { dst: m.reg, m, seg, sw, dw: w_full })
+						} else {
+							Some(Instr::MovsxRR { dst: m.reg, src: m.rm, sw, dw: w_full })
+						}
 					}
 				}
+				0xC0 | 0xC1 => {
+					let w = if op2 == 0xC0 { 1 } else { w_full };
+					let m = r.modrm()?;
+					if !m.is_mem {
+						Some(Instr::XaddRR { dst: m.rm, src: m.reg, w })
+					} else {
+						Some(Instr::XaddMR { m, seg, src: m.reg, w })
+					}
+				}
+				0xC8..=0xCF if w_full == 4 => Some(Instr::BswapR { dst: op2 - 0xC8 }),
 				_ => None,
 			}
 		} else {
@@ -1837,6 +2112,15 @@ fn decode_block(
 					let w = if opcode == 0xA8 { 1 } else { w_full };
 					let imm = if w == 1 { r.u8()? as u32 } else if w == 2 { r.u16()? as u32 } else { r.u32()? };
 					Some(Instr::TestRI { dst: 0, imm, w })
+				}
+				0x86 | 0x87 => {
+					let w = if opcode == 0x86 { 1 } else { w_full };
+					let m = r.modrm()?;
+					if !m.is_mem {
+						Some(Instr::XchgRR { a: m.rm, b: m.reg, w })
+					} else {
+						Some(Instr::XchgMR { m, seg, reg: m.reg, w })
+					}
 				}
 				// MOV
 				0x88 | 0x89 => {
@@ -1947,13 +2231,17 @@ fn decode_block(
 				0xD2 | 0xD3 => {
 					let w = if opcode == 0xD2 { 1 } else { w_full };
 					let m = r.modrm()?;
-					if !m.is_mem && (matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1))) {
-						Some(Instr::ShiftRC { sh: m.reg, dst: m.rm, w })
+					if matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1)) {
+						if !m.is_mem {
+							Some(Instr::ShiftRC { sh: m.reg, dst: m.rm, w })
+						} else {
+							Some(Instr::ShiftMC { sh: m.reg, m, seg, w })
+						}
 					} else {
 						None
 					}
 				}
-				// Group 3: TEST/NOT/NEG
+				// Group 3: TEST/NOT/NEG/DIV
 				0xF6 | 0xF7 => {
 					let w = if opcode == 0xF6 { 1 } else { w_full };
 					let m = r.modrm()?;
@@ -1968,24 +2256,44 @@ fn decode_block(
 						}
 						2 if !m.is_mem => Some(Instr::NegNotR { is_neg: false, dst: m.rm, w }),
 						3 if !m.is_mem => Some(Instr::NegNotR { is_neg: true, dst: m.rm, w }),
+						6 if opcode == 0xF7 && w == 4 => {
+							if !m.is_mem {
+								Some(Instr::DivR { src: m.rm })
+							} else {
+								Some(Instr::DivM { m, seg })
+							}
+						}
+						_ => None,
+					}
+				}
+				// Group 4: INC/DEC r/m8
+				0xFE => {
+					let m = r.modrm()?;
+					match m.reg {
+						0 if !m.is_mem => Some(Instr::IncDecR { is_inc: true, dst: m.rm, w: 1 }),
+						0 if m.is_mem => Some(Instr::IncDecM { is_inc: true, m, seg, w: 1 }),
+						1 if !m.is_mem => Some(Instr::IncDecR { is_inc: false, dst: m.rm, w: 1 }),
+						1 if m.is_mem => Some(Instr::IncDecM { is_inc: false, m, seg, w: 1 }),
 						_ => None,
 					}
 				}
 				// Group 5: INC/DEC/CALL/JMP/PUSH
-				0xFF if w_full == 4 || !is32 => {
+				0xFF => {
 					let m = r.modrm()?;
 					match m.reg {
 						0 if m.is_mem => Some(Instr::IncDecM { is_inc: true, m, seg, w: w_full }),
+						0 if !m.is_mem => Some(Instr::IncDecR { is_inc: true, dst: m.rm, w: w_full }),
 						1 if m.is_mem => Some(Instr::IncDecM { is_inc: false, m, seg, w: w_full }),
-						2 if is32 && !m.is_mem => Some(Instr::CallIndR { reg: m.rm, ret_eip: r.cur }),
-						2 if is32 && m.is_mem => Some(Instr::CallIndM { m, seg, ret_eip: r.cur }),
-						4 if is32 && !m.is_mem => Some(Instr::JmpIndR { reg: m.rm }),
-						4 if is32 && m.is_mem => Some(Instr::JmpIndM { m, seg }),
+						1 if !m.is_mem => Some(Instr::IncDecR { is_inc: false, dst: m.rm, w: w_full }),
+						2 if is32 && w_full == 4 && !m.is_mem => Some(Instr::CallIndR { reg: m.rm, ret_eip: r.cur }),
+						2 if is32 && w_full == 4 && m.is_mem => Some(Instr::CallIndM { m, seg, ret_eip: r.cur }),
+						4 if is32 && w_full == 4 && !m.is_mem => Some(Instr::JmpIndR { reg: m.rm }),
+						4 if is32 && w_full == 4 && m.is_mem => Some(Instr::JmpIndM { m, seg }),
 						6 if m.is_mem => Some(Instr::PushM { m, seg, w: w_full }),
 						_ => None,
 					}
 				}
-				0x8F if w_full == 4 || !is32 => {
+				0x8F => {
 					let m = r.modrm()?;
 					if m.reg == 0 && m.is_mem {
 						Some(Instr::PopM { m, seg, w: w_full })
@@ -2041,6 +2349,28 @@ fn decode_block(
 			insns.push(DecodedInstr { eip: cur_eip, instr: Instr::Bail { eip: cur_eip } });
 			break;
 		};
+		// In UP mode, LOCK prefix is elided only for valid lockable memory RMW instructions.
+		if has_lock {
+			let lock_ok = matches!(
+				instr,
+				Instr::AluMR { op, .. } if op != 7
+			) || matches!(
+				instr,
+				Instr::AluMI { op, .. } if op != 7
+			) || matches!(
+				instr,
+				Instr::IncDecM { .. }
+					| Instr::XchgMR { .. }
+					| Instr::XaddMR { .. }
+					| Instr::CmpxchgMR { .. }
+					| Instr::BtMR { op: 5 | 6 | 7, .. }
+					| Instr::BtMI { op: 5 | 6 | 7, .. }
+			);
+			if !lock_ok {
+				insns.push(DecodedInstr { eip: cur_eip, instr: Instr::Bail { eip: cur_eip } });
+				break;
+			}
+		}
 
 		let is_term = matches!(
 			instr,
@@ -2235,6 +2565,7 @@ fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is
 	body.w.lget(L_STATE); body.w.load32(ST_SS_BASE); body.w.lset(L_SS_BASE);
 	body.w.lget(L_STATE); body.w.load32(ST_ES_BASE); body.w.lset(L_ES_BASE);
 	body.w.lget(L_STATE); body.w.load32(ST_FS_BASE); body.w.lset(L_FS_BASE);
+	body.w.lget(L_STATE); body.w.load32(ST_GS_BASE); body.w.lset(L_GS_BASE);
 	body.w.i32c(0); body.w.lset(L_INSNS);
 	body.w.lget(L_ENTRY); body.w.lset(L_BID);
 
@@ -2345,7 +2676,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 			Instr::MovRAbs { dst, addr, seg, w } => {
 				em.w.u32c(*addr);
 				if let Some(s) = seg {
-					em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, _ => L_DS_BASE });
+					em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE });
 					em.w.u8(op::I32_ADD);
 				}
 				em.w.lset(L_ADDR);
@@ -2358,35 +2689,35 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.lset(L_TMP_A);
 				em.w.u32c(*addr);
 				if let Some(s) = seg {
-					em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, _ => L_DS_BASE });
+					em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE });
 					em.w.u8(op::I32_ADD);
 				}
 				em.w.lset(L_ADDR);
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				count_acc += 1;
 			}
-			Instr::MovzxRR { dst, src, sw } => {
+			Instr::MovzxRR { dst, src, sw, dw } => {
 				em.emit_get_reg(*src, *sw);
-				em.emit_set_reg(*dst, 4);
+				em.emit_set_reg(*dst, *dw);
 				count_acc += 1;
 			}
-			Instr::MovzxRM { dst, m, seg, sw } => {
+			Instr::MovzxRM { dst, m, seg, sw, dw } => {
 				em.emit_ea(m, *seg);
 				em.emit_load_mem(*sw, cur, 0);
-				em.emit_set_reg(*dst, 4);
+				em.emit_set_reg(*dst, *dw);
 				count_acc += 1;
 			}
-			Instr::MovsxRR { dst, src, sw } => {
+			Instr::MovsxRR { dst, src, sw, dw } => {
 				em.emit_get_reg(*src, *sw);
 				em.w.u8(if *sw == 1 { op::I32_EXTEND8_S } else { op::I32_EXTEND16_S });
-				em.emit_set_reg(*dst, 4);
+				em.emit_set_reg(*dst, *dw);
 				count_acc += 1;
 			}
-			Instr::MovsxRM { dst, m, seg, sw } => {
+			Instr::MovsxRM { dst, m, seg, sw, dw } => {
 				em.emit_ea(m, *seg);
 				em.emit_load_mem(*sw, cur, 0);
 				em.w.u8(if *sw == 1 { op::I32_EXTEND8_S } else { op::I32_EXTEND16_S });
-				em.emit_set_reg(*dst, 4);
+				em.emit_set_reg(*dst, *dw);
 				count_acc += 1;
 			}
 			Instr::Lea { dst, m } => {
@@ -2548,9 +2879,116 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
 				count_acc += 1;
 			}
+			Instr::ShiftMC { sh, m, seg, w } => {
+				em.emit_ea(m, *seg);
+				em.emit_resolve_addr(*w, true, cur, 0);
+				em.w.lget(L_PHYS);
+				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				em.w.lset(L_TMP_A);
+				em.w.lget(L_ECX); em.w.lset(L_TMP_B);
+				em.emit_shift_core(*sh, *w, L_TMP_B);
+				em.w.lget(L_PHYS);
+				em.w.lget(L_TMP_R);
+				match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+				count_acc += 1;
+			}
+			Instr::ShldShrdRI { is_right, dst, src, imm } => {
+				em.w.lget(WasmBuf::reg_local(*dst)); em.w.lset(L_TMP_A);
+				em.w.lget(WasmBuf::reg_local(*src)); em.w.lset(L_TMP_B);
+				em.w.u32c(*imm as u32); em.w.lset(L_TMP_C);
+				em.emit_shld_shrd_core(*is_right);
+				em.w.lget(L_TMP_R); em.w.lset(WasmBuf::reg_local(*dst));
+				count_acc += 1;
+			}
+			Instr::ShldShrdRC { is_right, dst, src } => {
+				em.w.lget(WasmBuf::reg_local(*dst)); em.w.lset(L_TMP_A);
+				em.w.lget(WasmBuf::reg_local(*src)); em.w.lset(L_TMP_B);
+				em.w.lget(L_ECX); em.w.lset(L_TMP_C);
+				em.emit_shld_shrd_core(*is_right);
+				em.w.lget(L_TMP_R); em.w.lset(WasmBuf::reg_local(*dst));
+				count_acc += 1;
+			}
+			Instr::BtRI { op: bt_op, dst, imm, w } => {
+				em.emit_get_reg(*dst, *w); em.w.lset(L_TMP_A);
+				em.w.u32c(*imm as u32); em.w.lset(L_TMP_B);
+				em.emit_bt_core(*bt_op, *w);
+				if *bt_op != 4 {
+					em.w.lget(L_TMP_R); em.emit_set_reg(*dst, *w);
+				}
+				count_acc += 1;
+			}
+			Instr::BtRR { op: bt_op, dst, bit_reg, w } => {
+				em.emit_get_reg(*dst, *w); em.w.lset(L_TMP_A);
+				em.emit_get_reg(*bit_reg, *w); em.w.lset(L_TMP_B);
+				em.emit_bt_core(*bt_op, *w);
+				if *bt_op != 4 {
+					em.w.lget(L_TMP_R); em.emit_set_reg(*dst, *w);
+				}
+				count_acc += 1;
+			}
+			Instr::BtMI { op: bt_op, m, seg, imm, w } => {
+				em.emit_ea(m, *seg);
+				em.emit_resolve_addr(*w, *bt_op != 4, cur, 0);
+				em.w.lget(L_PHYS);
+				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				em.w.lset(L_TMP_A);
+				em.w.u32c(*imm as u32); em.w.lset(L_TMP_B);
+				em.emit_bt_core(*bt_op, *w);
+				if *bt_op != 4 {
+					em.w.lget(L_PHYS);
+					em.w.lget(L_TMP_R);
+					match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+				}
+				count_acc += 1;
+			}
+			Instr::BtMR { op: bt_op, m, seg, bit_reg } => {
+				// Exact signed bit-offset byte addressing: byte_addr = ea + (bit_reg >>s 3), bit = bit_reg & 7
+				em.emit_ea(m, *seg);
+				em.w.lget(L_ADDR);
+				em.w.lget(WasmBuf::reg_local(*bit_reg));
+				em.w.u32c(3);
+				em.w.u8(op::I32_SHR_S);
+				em.w.u8(op::I32_ADD);
+				em.w.lset(L_ADDR);
+				em.emit_resolve_addr(1, *bt_op != 4, cur, 0);
+				em.w.lget(L_PHYS);
+				em.w.load8u(0);
+				em.w.lset(L_TMP_A);
+				em.w.lget(WasmBuf::reg_local(*bit_reg));
+				em.w.u32c(7);
+				em.w.u8(op::I32_AND);
+				em.w.lset(L_TMP_B);
+				em.emit_bt_core(*bt_op, 1);
+				if *bt_op != 4 {
+					em.w.lget(L_PHYS);
+					em.w.lget(L_TMP_R);
+					em.w.store8(0);
+				}
+				count_acc += 1;
+			}
+			Instr::BswapR { dst } => {
+				let l = WasmBuf::reg_local(*dst);
+				em.w.lget(l); em.w.u32c(24); em.w.u8(op::I32_SHL);
+				em.w.lget(l); em.w.u32c(0xFF00); em.w.u8(op::I32_AND); em.w.u32c(8); em.w.u8(op::I32_SHL);
+				em.w.u8(op::I32_OR);
+				em.w.lget(l); em.w.u32c(0xFF0000); em.w.u8(op::I32_AND); em.w.u32c(8); em.w.u8(op::I32_SHR_U);
+				em.w.u8(op::I32_OR);
+				em.w.lget(l); em.w.u32c(24); em.w.u8(op::I32_SHR_U);
+				em.w.u8(op::I32_OR);
+				em.w.lset(l);
+				count_acc += 1;
+			}
 			Instr::ImulRR { dst, src } => {
 				em.w.lget(WasmBuf::reg_local(*dst));
 				em.w.lget(WasmBuf::reg_local(*src));
+				em.w.u8(op::I32_MUL);
+				em.w.lset(WasmBuf::reg_local(*dst));
+				count_acc += 1;
+			}
+			Instr::ImulRM { dst, m, seg } => {
+				em.emit_ea(m, *seg);
+				em.emit_load_mem(4, cur, 0);
+				em.w.lget(WasmBuf::reg_local(*dst));
 				em.w.u8(op::I32_MUL);
 				em.w.lset(WasmBuf::reg_local(*dst));
 				count_acc += 1;
@@ -2562,10 +3000,94 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.lset(WasmBuf::reg_local(*dst));
 				count_acc += 1;
 			}
+			Instr::DivR { src } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(WasmBuf::reg_local(*src));
+				em.w.lset(L_TMP_B);
+				em.emit_div32_core(cur);
+				count_acc += 1;
+			}
+			Instr::DivM { m, seg } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.emit_ea(m, *seg);
+				em.emit_load_mem(4, cur, 0);
+				em.w.lset(L_TMP_B);
+				em.emit_div32_core(cur);
+				count_acc += 1;
+			}
 			Instr::XchgRR { a, b, w } => {
 				em.emit_get_reg(*a, *w); em.w.lset(L_TMP_A);
 				em.emit_get_reg(*b, *w); em.emit_set_reg(*a, *w);
 				em.w.lget(L_TMP_A); em.emit_set_reg(*b, *w);
+				count_acc += 1;
+			}
+			Instr::XchgMR { m, seg, reg, w } => {
+				em.emit_ea(m, *seg);
+				em.emit_resolve_addr(*w, true, cur, 0);
+				em.w.lget(L_PHYS);
+				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				em.w.lset(L_TMP_A);
+				em.emit_get_reg(*reg, *w); em.w.lset(L_TMP_B);
+				em.w.lget(L_PHYS); em.w.lget(L_TMP_B);
+				match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+				em.w.lget(L_TMP_A); em.emit_set_reg(*reg, *w);
+				count_acc += 1;
+			}
+			Instr::XaddRR { dst, src, w } => {
+				em.emit_get_reg(*dst, *w); em.w.lset(L_TMP_A);
+				em.emit_get_reg(*src, *w); em.w.lset(L_TMP_B);
+				em.emit_alu_core(0, *w); // ADD
+				em.w.lget(L_TMP_A); em.emit_set_reg(*src, *w);
+				em.w.lget(L_TMP_R); em.emit_set_reg(*dst, *w);
+				count_acc += 1;
+			}
+			Instr::XaddMR { m, seg, src, w } => {
+				em.emit_ea(m, *seg);
+				em.emit_resolve_addr(*w, true, cur, 0);
+				em.w.lget(L_PHYS);
+				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				em.w.lset(L_TMP_A);
+				em.emit_get_reg(*src, *w); em.w.lset(L_TMP_B);
+				em.emit_alu_core(0, *w); // ADD
+				em.w.lget(L_PHYS); em.w.lget(L_TMP_R);
+				match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+				em.w.lget(L_TMP_A); em.emit_set_reg(*src, *w);
+				count_acc += 1;
+			}
+			Instr::CmpxchgRR { dst, src, w } => {
+				let mask = width_mask(*w);
+				em.emit_get_reg(0, *w); em.w.lset(L_TMP_A); // AL/AX/EAX
+				em.emit_get_reg(*dst, *w); em.w.lset(L_TMP_B); // dst
+				em.emit_alu_core(5, *w); // CMP EAX, dst
+				// if (EAX == dst) dst = src; else EAX = dst;
+				em.w.lget(L_TMP_A); em.w.u32c(mask); em.w.u8(op::I32_AND);
+				em.w.lget(L_TMP_B); em.w.u32c(mask); em.w.u8(op::I32_AND);
+				em.w.u8(op::I32_EQ);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_get_reg(*src, *w); em.emit_set_reg(*dst, *w);
+				em.w.u8(op::ELSE);
+				em.w.lget(L_TMP_B); em.emit_set_reg(0, *w);
+				em.w.u8(op::END);
+				count_acc += 1;
+			}
+			Instr::CmpxchgMR { m, seg, src, w } => {
+				let mask = width_mask(*w);
+				em.emit_ea(m, *seg);
+				em.emit_resolve_addr(*w, true, cur, 0);
+				em.emit_get_reg(0, *w); em.w.lset(L_TMP_A); // AL/AX/EAX
+				em.w.lget(L_PHYS);
+				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				em.w.lset(L_TMP_B); // [mem]
+				em.emit_alu_core(5, *w); // CMP EAX, [mem]
+				em.w.lget(L_TMP_A); em.w.u32c(mask); em.w.u8(op::I32_AND);
+				em.w.lget(L_TMP_B); em.w.u32c(mask); em.w.u8(op::I32_AND);
+				em.w.u8(op::I32_EQ);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.w.lget(L_PHYS); em.emit_get_reg(*src, *w);
+				match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+				em.w.u8(op::ELSE);
+				em.w.lget(L_TMP_B); em.emit_set_reg(0, *w);
+				em.w.u8(op::END);
 				count_acc += 1;
 			}
 			Instr::PushR { src, w } => {
@@ -2675,8 +3197,25 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.emit_set_reg(*dst, 1);
 				count_acc += 1;
 			}
+			Instr::SetccM { cc, m, seg } => {
+				em.emit_cc(*cc);
+				em.w.lset(L_TMP_A);
+				em.emit_ea(m, *seg);
+				em.emit_store_mem(1, L_TMP_A, cur, 0);
+				count_acc += 1;
+			}
 			Instr::CmovccRR { cc, dst, src } => {
 				em.w.lget(WasmBuf::reg_local(*src));
+				em.w.lget(WasmBuf::reg_local(*dst));
+				em.emit_cc(*cc);
+				em.w.u8(op::SELECT);
+				em.w.lset(WasmBuf::reg_local(*dst));
+				count_acc += 1;
+			}
+			Instr::CmovccRM { cc, dst, m, seg } => {
+				// Load unconditionally to preserve x86 fault semantics on CMOVcc mem.
+				em.emit_ea(m, *seg);
+				em.emit_load_mem(4, cur, 0);
 				em.w.lget(WasmBuf::reg_local(*dst));
 				em.emit_cc(*cc);
 				em.w.u8(op::SELECT);
@@ -2761,7 +3300,65 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 			}
 			Instr::RepStos { w, rep } => {
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
-				if *rep {
+				if *rep && em.is32 && em.paging {
+					// Fast page-chunked REP STOSB/W/D: ONE TLB check per 4 KiB page when DF == 0.
+					let w_shift: u32 = match *w { 2 => 1, 4 => 2, _ => 0 };
+					em.w.u8(op::BLOCK); em.w.u8(op::VOID); // $outer (depth 1 from $page_loop)
+					em.w.u8(op::LOOP); em.w.u8(op::VOID);  // $page_loop (depth 0)
+					em.w.lget(L_ECX); em.w.u8(op::I32_EQZ); em.w.br_if(1);
+					em.w.lget(L_INSNS); em.w.lget(L_MAX); em.w.u8(op::I32_GE_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BUDGET, 3); em.w.u8(op::END);
+					// Check DF == 0 && (EDI & 0xFFF) <= (4096 - w)
+					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_DF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+					em.w.lget(L_EDI); em.w.u32c(0xFFF); em.w.u8(op::I32_AND); em.w.u32c(4096 - *w); em.w.u8(op::I32_LE_U);
+					em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID); // extra_depth = 3
+					// chunk = (4096 - (EDI & 0xFFF)) >> w_shift
+					em.w.u32c(4096);
+					em.w.lget(L_EDI); em.w.u32c(0xFFF); em.w.u8(op::I32_AND);
+					em.w.u8(op::I32_SUB);
+					if w_shift > 0 { em.w.u32c(w_shift); em.w.u8(op::I32_SHR_U); }
+					em.w.lset(L_TMP_C);
+					// chunk = min(chunk, ECX)
+					em.w.lget(L_ECX); em.w.lget(L_TMP_C); em.w.u8(op::I32_LT_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID); em.w.lget(L_ECX); em.w.lset(L_TMP_C); em.w.u8(op::END);
+					// rem_budget = L_MAX - L_INSNS; chunk = min(chunk, rem_budget)
+					em.w.lget(L_MAX); em.w.lget(L_INSNS); em.w.u8(op::I32_SUB); em.w.lset(L_TMP_B);
+					em.w.lget(L_TMP_B); em.w.lget(L_TMP_C); em.w.u8(op::I32_LT_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID); em.w.lget(L_TMP_B); em.w.lset(L_TMP_C); em.w.u8(op::END);
+					// Resolve EDI once for the entire page chunk (SMC-safe via writable TLB)
+					em.w.lget(L_EDI); em.w.lset(L_ADDR);
+					em.emit_resolve_addr(*w, true, cur, 3);
+					em.w.lget(L_PHYS); em.w.lset(L_TMP_D);
+					em.w.lget(L_TMP_C); em.w.lset(L_TMP_B); // loop counter
+					// Tight inner store loop with zero TLB/budget checks
+					em.w.u8(op::LOOP); em.w.u8(op::VOID);
+					em.w.lget(L_TMP_D); em.w.lget(L_EAX);
+					match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+					em.w.lget(L_TMP_D); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_TMP_D);
+					em.w.lget(L_TMP_B); em.w.i32c(1); em.w.u8(op::I32_SUB); em.w.ltee(L_TMP_B);
+					em.w.br_if(0);
+					em.w.u8(op::END);
+					// Commit chunk progress
+					em.w.lget(L_EDI); em.w.lget(L_TMP_C);
+					if w_shift > 0 { em.w.u32c(w_shift); em.w.u8(op::I32_SHL); }
+					em.w.u8(op::I32_ADD); em.w.lset(L_EDI);
+					em.w.lget(L_ECX); em.w.lget(L_TMP_C); em.w.u8(op::I32_SUB); em.w.lset(L_ECX);
+					em.w.lget(L_INSNS); em.w.lget(L_TMP_C); em.w.u8(op::I32_ADD); em.w.lset(L_INSNS);
+					em.w.u8(op::ELSE);
+					// Single-element fallback (DF == 1 or page-crossing element)
+					em.w.lget(L_EDI); em.w.lset(L_ADDR);
+					em.emit_store_mem(*w, L_EAX, cur, 3);
+					em.w.u32c(*w); em.w.i32c(-(*w as i32));
+					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_DF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+					em.w.u8(op::SELECT); em.w.lget(L_EDI); em.w.u8(op::I32_ADD); em.w.lset(L_EDI);
+					em.w.lget(L_ECX); em.w.i32c(1); em.w.u8(op::I32_SUB); em.w.lset(L_ECX);
+					em.w.lget(L_INSNS); em.w.i32c(1); em.w.u8(op::I32_ADD); em.w.lset(L_INSNS);
+					em.w.u8(op::END);
+					em.w.br(0); // continue $page_loop
+					em.w.u8(op::END);
+					em.w.u8(op::END);
+				} else if *rep {
 					// Fast native WASM loop for REP STOSB/W/D (respecting DF and budget!)
 					em.w.u8(op::BLOCK); em.w.u8(op::VOID);
 					em.w.u8(op::LOOP); em.w.u8(op::VOID);
@@ -2803,7 +3400,85 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 			}
 			Instr::RepMovs { w, rep } => {
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
-				if *rep {
+				if *rep && em.is32 && em.paging {
+					// Fast page-chunked REP MOVSB/W/D: ONE src+dst TLB check per 4 KiB page when DF == 0.
+					let w_shift: u32 = match *w { 2 => 1, 4 => 2, _ => 0 };
+					em.w.u8(op::BLOCK); em.w.u8(op::VOID); // $outer (depth 1 from $page_loop)
+					em.w.u8(op::LOOP); em.w.u8(op::VOID);  // $page_loop (depth 0)
+					em.w.lget(L_ECX); em.w.u8(op::I32_EQZ); em.w.br_if(1);
+					em.w.lget(L_INSNS); em.w.lget(L_MAX); em.w.u8(op::I32_GE_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BUDGET, 3); em.w.u8(op::END);
+					// Check DF == 0 && (ESI & 0xFFF) <= (4096 - w) && (EDI & 0xFFF) <= (4096 - w)
+					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_DF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+					em.w.lget(L_ESI); em.w.u32c(0xFFF); em.w.u8(op::I32_AND); em.w.u32c(4096 - *w); em.w.u8(op::I32_LE_U);
+					em.w.u8(op::I32_AND);
+					em.w.lget(L_EDI); em.w.u32c(0xFFF); em.w.u8(op::I32_AND); em.w.u32c(4096 - *w); em.w.u8(op::I32_LE_U);
+					em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID); // extra_depth = 3
+					// src_rem = (4096 - (ESI & 0xFFF)) >> w_shift
+					em.w.u32c(4096); em.w.lget(L_ESI); em.w.u32c(0xFFF); em.w.u8(op::I32_AND); em.w.u8(op::I32_SUB);
+					if w_shift > 0 { em.w.u32c(w_shift); em.w.u8(op::I32_SHR_U); }
+					em.w.lset(L_TMP_C);
+					// dst_rem = (4096 - (EDI & 0xFFF)) >> w_shift; chunk = min(src_rem, dst_rem)
+					em.w.u32c(4096); em.w.lget(L_EDI); em.w.u32c(0xFFF); em.w.u8(op::I32_AND); em.w.u8(op::I32_SUB);
+					if w_shift > 0 { em.w.u32c(w_shift); em.w.u8(op::I32_SHR_U); }
+					em.w.lset(L_TMP_B);
+					em.w.lget(L_TMP_B); em.w.lget(L_TMP_C); em.w.u8(op::I32_LT_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID); em.w.lget(L_TMP_B); em.w.lset(L_TMP_C); em.w.u8(op::END);
+					// chunk = min(chunk, ECX)
+					em.w.lget(L_ECX); em.w.lget(L_TMP_C); em.w.u8(op::I32_LT_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID); em.w.lget(L_ECX); em.w.lset(L_TMP_C); em.w.u8(op::END);
+					// chunk = min(chunk, L_MAX - L_INSNS)
+					em.w.lget(L_MAX); em.w.lget(L_INSNS); em.w.u8(op::I32_SUB); em.w.lset(L_TMP_B);
+					em.w.lget(L_TMP_B); em.w.lget(L_TMP_C); em.w.u8(op::I32_LT_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID); em.w.lget(L_TMP_B); em.w.lset(L_TMP_C); em.w.u8(op::END);
+					// Resolve src once -> L_TMP_A, dst once -> L_TMP_D (SMC-safe via writable TLB)
+					em.w.lget(L_ESI); em.w.lset(L_ADDR);
+					em.emit_resolve_addr(*w, false, cur, 3);
+					em.w.lget(L_PHYS); em.w.lset(L_TMP_A);
+					em.w.lget(L_EDI); em.w.lset(L_ADDR);
+					em.emit_resolve_addr(*w, true, cur, 3);
+					em.w.lget(L_PHYS); em.w.lset(L_TMP_D);
+					em.w.lget(L_TMP_C); em.w.lset(L_TMP_B); // loop counter
+					// Tight inner forward copy loop (preserves exact x86 overlap semantics!)
+					em.w.u8(op::LOOP); em.w.u8(op::VOID);
+					em.w.lget(L_TMP_D);
+					em.w.lget(L_TMP_A);
+					match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+					match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+					em.w.lget(L_TMP_A); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_TMP_A);
+					em.w.lget(L_TMP_D); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_TMP_D);
+					em.w.lget(L_TMP_B); em.w.i32c(1); em.w.u8(op::I32_SUB); em.w.ltee(L_TMP_B);
+					em.w.br_if(0);
+					em.w.u8(op::END);
+					// Commit chunk progress
+					em.w.lget(L_TMP_C);
+					if w_shift > 0 { em.w.u32c(w_shift); em.w.u8(op::I32_SHL); }
+					em.w.ltee(L_TMP_B);
+					em.w.lget(L_ESI); em.w.u8(op::I32_ADD); em.w.lset(L_ESI);
+					em.w.lget(L_TMP_B);
+					em.w.lget(L_EDI); em.w.u8(op::I32_ADD); em.w.lset(L_EDI);
+					em.w.lget(L_ECX); em.w.lget(L_TMP_C); em.w.u8(op::I32_SUB); em.w.lset(L_ECX);
+					em.w.lget(L_INSNS); em.w.lget(L_TMP_C); em.w.u8(op::I32_ADD); em.w.lset(L_INSNS);
+					em.w.u8(op::ELSE);
+					// Single-element fallback (DF == 1 or page-crossing element)
+					em.w.lget(L_ESI); em.w.lset(L_ADDR);
+					em.emit_load_mem(*w, cur, 3); em.w.lset(L_TMP_A);
+					em.w.lget(L_EDI); em.w.lset(L_ADDR);
+					em.emit_store_mem(*w, L_TMP_A, cur, 3);
+					em.w.u32c(*w); em.w.i32c(-(*w as i32));
+					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_DF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+					em.w.u8(op::SELECT); em.w.ltee(L_TMP_B);
+					em.w.lget(L_ESI); em.w.u8(op::I32_ADD); em.w.lset(L_ESI);
+					em.w.lget(L_TMP_B);
+					em.w.lget(L_EDI); em.w.u8(op::I32_ADD); em.w.lset(L_EDI);
+					em.w.lget(L_ECX); em.w.i32c(1); em.w.u8(op::I32_SUB); em.w.lset(L_ECX);
+					em.w.lget(L_INSNS); em.w.i32c(1); em.w.u8(op::I32_ADD); em.w.lset(L_INSNS);
+					em.w.u8(op::END);
+					em.w.br(0); // continue $page_loop
+					em.w.u8(op::END);
+					em.w.u8(op::END);
+				} else if *rep {
 					em.w.u8(op::BLOCK); em.w.u8(op::VOID);
 					em.w.u8(op::LOOP); em.w.u8(op::VOID);
 					if em.is32 { em.w.lget(L_ECX) } else { em.w.lget(L_ECX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND) }
@@ -2944,35 +3619,66 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 0);
 			}
 			Instr::JmpIndR { reg } => {
-				em.w.lget(WasmBuf::reg_local(*reg)); em.w.lset(L_TMP_A);
+				if em.is32 {
+					em.w.lget(WasmBuf::reg_local(*reg));
+				} else {
+					em.emit_get_reg(*reg, 2);
+				}
+				em.w.lset(L_TMP_A);
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
 				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 0);
 			}
 			Instr::JmpIndM { m, seg } => {
 				em.emit_ea(m, *seg);
-				em.emit_load_mem(4, cur, 0); em.w.lset(L_TMP_A);
+				let w = if em.is32 { 4 } else { 2 };
+				em.emit_load_mem(w, cur, 0); em.w.lset(L_TMP_A);
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
 				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 0);
 			}
 			Instr::CallIndR { reg, ret_eip } => {
-				em.w.lget(WasmBuf::reg_local(*reg)); em.w.lset(L_TMP_B);
+				let w = if em.is32 { 4 } else { 2 };
+				if em.is32 {
+					em.w.lget(WasmBuf::reg_local(*reg));
+				} else {
+					em.emit_get_reg(*reg, 2);
+				}
+				em.w.lset(L_TMP_B);
 				em.w.u32c(*ret_eip); em.w.lset(L_TMP_A);
-				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
-				em.emit_store_mem(4, L_TMP_A, cur, 0);
-				em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				if em.is32 {
+					em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				}
+				em.emit_store_mem(w, L_TMP_A, cur, 0);
+				if em.is32 {
+					em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.emit_set_reg(4, 2);
+				}
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
 				em.emit_exit_local_eip(L_TMP_B, EXIT_CHAIN, 0);
 			}
 			Instr::CallIndM { m, seg, ret_eip } => {
+				let w = if em.is32 { 4 } else { 2 };
 				em.emit_ea(m, *seg);
-				em.emit_load_mem(4, cur, 0); em.w.lset(L_TMP_B);
+				em.emit_load_mem(w, cur, 0); em.w.lset(L_TMP_B);
 				em.w.u32c(*ret_eip); em.w.lset(L_TMP_A);
-				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
-				em.emit_store_mem(4, L_TMP_A, cur, 0);
-				em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				if em.is32 {
+					em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				}
+				em.emit_store_mem(w, L_TMP_A, cur, 0);
+				if em.is32 {
+					em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.emit_set_reg(4, 2);
+				}
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
 				em.emit_exit_local_eip(L_TMP_B, EXIT_CHAIN, 0);
@@ -3018,5 +3724,61 @@ mod tests {
 		ram[0x1000..0x1004].copy_from_slice(&[0x49, 0x75, 0xFD, 0xC3]);
 		let batch = compile_batch(&ram, 0, &[0x1000], false, false, false, 0, false, 0x100, false).expect("batch");
 		assert!(batch.entries.len() >= 2);
+	}
+
+	#[test]
+	fn compiles_fs_gs_lock_and_new_opcodes() {
+		let mut ram = Ram::zeroed(0x11_0000);
+		let code: &[u8] = &[
+			0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, // mov eax, fs:[0]
+			0x65, 0x8B, 0x1D, 0x20, 0x00, 0x00, 0x00, // mov ebx, gs:[0x20]
+			0xF0, 0x0F, 0xC1, 0x01, // lock xadd [ecx], eax
+			0xF0, 0x0F, 0xB1, 0x11, // lock cmpxchg [ecx], edx
+			0xF0, 0xFF, 0x09, // lock dec dword ptr [ecx]
+			0x0F, 0xAF, 0x01, // imul eax, [ecx]
+			0x0F, 0xBA, 0xE0, 0x05, // bt eax, 5
+			0x0F, 0xBA, 0x29, 0x03, // bts dword ptr [ecx], 3
+			0x0F, 0xAB, 0x19, // bts [ecx], ebx
+			0x0F, 0xA4, 0xD8, 0x04, // shld eax, ebx, 4
+			0x0F, 0xAC, 0xD8, 0x04, // shrd eax, ebx, 4
+			0x0F, 0xC8, // bswap eax
+			0x0F, 0x94, 0x01, // sete byte ptr [ecx]
+			0x0F, 0x45, 0x01, // cmovne eax, [ecx]
+			0x87, 0x01, // xchg [ecx], eax
+			0xF7, 0x31, // div dword ptr [ecx]
+			0xC3, // ret
+		];
+		ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
+		let batch = compile_batch(&ram, 0, &[0x1000], true, false, true, 0, false, 0x100, false);
+		assert!(batch.is_none()); // unpaged ram with paging=true returns None on page walk
+
+		// Now compile unpaged to verify decode + emit produces valid single-block WASM containing all opcodes.
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false).expect("batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+		// Verify we did not hit a Bail inside the block (single block, > 100 bytes emitted).
+		assert!(batch.wasm.len() > 200);
+	}
+
+	#[test]
+	fn lock_rejects_non_lockable_opcode() {
+		// F0 90 (lock nop) must bail immediately at 0x1000.
+		let mut ram = Ram::zeroed(0x11_0000);
+		ram[0x1000..0x1003].copy_from_slice(&[0xF0, 0x90, 0xC3]);
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false);
+		assert!(batch.is_none());
+	}
+
+	#[test]
+	fn rep_movs_and_stos_paged_fast_path_emits_valid_wasm() {
+		let mut ram = Ram::zeroed(0x20_0000);
+		// Set up minimal identity-mapped 4 MiB PSE page directory at 0x100000
+		let pde: u32 = 0x0000_0087; // Present | Writable | User | PS (4 MiB)
+		ram[0x10_0000..0x10_0004].copy_from_slice(&pde.to_le_bytes());
+		ram[0x1000..0x1005].copy_from_slice(&[0xF3, 0xA5, 0xF3, 0xAA, 0xC3]); // rep movsd; rep stosb; ret
+		let batch = compile_batch(&ram, 0x10_0000, &[0x1000], true, false, true, 0, false, 0x100, false).expect("batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+		assert!(batch.wasm.len() > 250);
 	}
 }

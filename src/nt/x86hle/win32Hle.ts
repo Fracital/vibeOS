@@ -1783,7 +1783,16 @@ interface SharedNamedEventEntry {
 	handles: Map<Win32HleSubsystem, number>;
 }
 
+interface SharedNamedMutexEntry {
+	name: string;
+	handles: Map<Win32HleSubsystem, number>;
+}
+
+/** Owner tid mirrored into peer kernels while another process holds a shared named mutex. */
+const SHARED_MUTEX_FOREIGN_TID = 0x7fff_fff1;
+
 interface SharedIpcRegistry {
+	mutexes: Map<string, SharedNamedMutexEntry>;
 	instances: Set<Win32HleSubsystem>;
 	fileMappings: Map<string, SharedFileMappingEntry>;
 	events: Map<string, SharedNamedEventEntry>;
@@ -1795,6 +1804,7 @@ function getSharedIpcRegistry(kernel: NtKernel): SharedIpcRegistry {
 	let reg = SHARED_IPC_BY_KERNEL.get(kernel);
 	if (!reg) {
 		reg = {
+			mutexes: new Map(),
 			instances: new Set(),
 			fileMappings: new Map(),
 			events: new Map(),
@@ -2577,6 +2587,7 @@ export class Win32HleSubsystem {
 		{ entry: SharedFileMappingEntry; view: SharedFileMappingView }
 	>();
 	private readonly sharedEventNamesByHandle = new Map<number, string>();
+	private readonly sharedMutexNamesByHandle = new Map<number, string>();
 	private readonly fileMappings = new Map<
 		number,
 		{ fileHandle: number; size: number; sharedAddr?: number; sharedEntry?: SharedFileMappingEntry }
@@ -3798,7 +3809,83 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	private mutexInternals(
+		subsystem: Win32HleSubsystem,
+		handle: number,
+	): { ownerTid: number; recursionCount: number; futexSlot: number; handle: number } | null {
+		const t = subsystem.threads as unknown as {
+			syncObjects: Map<number, { kind: string; ownerTid: number; recursionCount: number; futexSlot: number; handle: number }>;
+		};
+		const obj = t.syncObjects?.get(handle >>> 0);
+		return obj && obj.kind === 'mutex' ? obj : null;
+	}
+
+	private registerSharedMutex(name: string | null, handle: number): void {
+		if (!name || handle === 0) return;
+		const normName = name.toLowerCase();
+		let entry = this.sharedIpc.mutexes.get(normName);
+		if (!entry) {
+			entry = { name: normName, handles: new Map() };
+			this.sharedIpc.mutexes.set(normName, entry);
+		}
+		entry.handles.set(this, handle >>> 0);
+		this.sharedMutexNamesByHandle.set(handle >>> 0, normName);
+		// A peer may already hold it: mirror that ownership into this kernel's fresh object.
+		const mine = this.mutexInternals(this, handle);
+		if (mine && mine.ownerTid === 0) {
+			for (const [peer, peerHandle] of entry.handles) {
+				if (peer === this) continue;
+				const po = this.mutexInternals(peer, peerHandle);
+				if (po && po.ownerTid !== 0 && po.ownerTid !== SHARED_MUTEX_FOREIGN_TID) {
+					this.setMutexForeignOwned(this, mine);
+					break;
+				}
+			}
+		}
+	}
+
+	private setMutexForeignOwned(
+		subsystem: Win32HleSubsystem,
+		obj: { ownerTid: number; recursionCount: number; futexSlot: number },
+	): void {
+		obj.ownerTid = SHARED_MUTEX_FOREIGN_TID;
+		obj.recursionCount = 1;
+		(subsystem.threads as unknown as { futexStore(slot: number, v: number): void }).futexStore(obj.futexSlot, 1);
+	}
+
+	private notifySharedMutexAcquired(handle: number): void {
+		const normName = this.sharedMutexNamesByHandle.get(handle >>> 0);
+		if (!normName) return;
+		const entry = this.sharedIpc.mutexes.get(normName);
+		if (!entry) return;
+		for (const [peer, peerHandle] of entry.handles) {
+			if (peer === this) continue;
+			const po = this.mutexInternals(peer, peerHandle);
+			if (po && (po.ownerTid === 0 || po.ownerTid === SHARED_MUTEX_FOREIGN_TID)) {
+				this.setMutexForeignOwned(peer, po);
+			}
+		}
+	}
+
+	private notifySharedMutexReleased(handle: number): void {
+		const normName = this.sharedMutexNamesByHandle.get(handle >>> 0);
+		if (!normName) return;
+		const entry = this.sharedIpc.mutexes.get(normName);
+		const mine = this.mutexInternals(this, handle);
+		if (!entry || !mine || mine.ownerTid !== 0) return;
+		for (const [peer, peerHandle] of entry.handles) {
+			if (peer === this) continue;
+			const po = this.mutexInternals(peer, peerHandle);
+			if (po && po.ownerTid === SHARED_MUTEX_FOREIGN_TID) {
+				po.recursionCount = 1;
+				peer.threads.releaseMutex(peerHandle, SHARED_MUTEX_FOREIGN_TID);
+				peer.onWake?.();
+			}
+		}
+	}
+
 	private notifySharedEventWaitAcquired(handle: number): void {
+		this.notifySharedMutexAcquired(handle);
 		const normName = this.sharedEventNamesByHandle.get(handle >>> 0);
 		if (!normName) return;
 		const entry = this.sharedIpc.events.get(normName);
@@ -3836,6 +3923,20 @@ export class Win32HleSubsystem {
 		for (const [h] of [...this.sharedEventNamesByHandle]) {
 			this.closeSharedEventHandle(h);
 		}
+		for (const [h, normName] of [...this.sharedMutexNamesByHandle]) {
+			const mine = this.mutexInternals(this, h);
+			if (mine && mine.ownerTid !== 0 && mine.ownerTid !== SHARED_MUTEX_FOREIGN_TID) {
+				mine.recursionCount = 1;
+				this.threads.releaseMutex(h, mine.ownerTid);
+				this.notifySharedMutexReleased(h);
+			}
+			const entry = this.sharedIpc.mutexes.get(normName);
+			if (entry) {
+				entry.handles.delete(this);
+				if (entry.handles.size === 0) this.sharedIpc.mutexes.delete(normName);
+			}
+		}
+		this.sharedMutexNamesByHandle.clear();
 		for (const rec of this.fileMappings.values()) {
 			if (rec.sharedEntry) {
 				rec.sharedEntry.handleCount = Math.max(0, rec.sharedEntry.handleCount - 1);
@@ -11705,6 +11806,7 @@ export class Win32HleSubsystem {
 				const lpName = this.readArg(cpu, 2);
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'OpenMutexW') : '';
 				const h = name ? this.threads.openMutex(name) : 0;
+				if (h !== 0) this.registerSharedMutex(name, h);
 				if (h === 0) {
 					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
 				} else {
@@ -12983,6 +13085,8 @@ export class Win32HleSubsystem {
 				const lpName = this.readArg(cpu, 2);
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateMutexW') : null;
 				const h = this.threads.createMutex(bInitialOwner, name, this.threads.getCurrentTid());
+				this.registerSharedMutex(name, h);
+				if (bInitialOwner) this.notifySharedMutexAcquired(h);
 				this.returnStdcall(cpu, h, 3);
 				return;
 			}
@@ -12994,6 +13098,8 @@ export class Win32HleSubsystem {
 				const bInitialOwner = (dwFlags & 0x0000_0001) !== 0;
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateMutexExW') : null;
 				const h = this.threads.createMutex(bInitialOwner, name, this.threads.getCurrentTid());
+				this.registerSharedMutex(name, h);
+				if (bInitialOwner) this.notifySharedMutexAcquired(h);
 				this.returnStdcall(cpu, h, 4);
 				return;
 			}
@@ -13302,6 +13408,7 @@ export class Win32HleSubsystem {
 			case 'ReleaseMutex': {
 				const hMutex = this.readArg(cpu, 0);
 				const ok = this.threads.releaseMutex(hMutex, this.threads.getCurrentTid());
+				if (ok) this.notifySharedMutexReleased(hMutex);
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
 				return;
 			}
@@ -13515,6 +13622,24 @@ export class Win32HleSubsystem {
 									}
 								}
 							}
+						}
+					}
+					if (
+						waitRes === 0x0000_0102 &&
+						!this.inCooperativeThread &&
+						!this.interactiveMode &&
+						this.sharedIpc.instances.size > 1 &&
+						(this.sharedEventNamesByHandle.has(hHandle >>> 0) ||
+							this.sharedMutexNamesByHandle.has(hHandle >>> 0))
+					) {
+						// Loader-phase wait (loadBundle, before stepLoop sets interactiveMode) on a handle
+						// shared with a peer process (CE filesys.exe IPC). Burning virtual time would return
+						// WAIT_TIMEOUT before the peer ever runs and desynchronize the READY/DONE lock-step,
+						// so yield real macrotasks until the peer signals.
+						const peerDeadlineMs = Date.now() + Math.min(dwMilliseconds, this.mainInfiniteWaitTimeoutMs);
+						while (waitRes === 0x0000_0102 && Date.now() < peerDeadlineMs && !this.exited) {
+							await new Promise<void>((resolve) => setTimeout(resolve, 1));
+							waitRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
 						}
 					}
 					if (waitRes === 0x0000_0102) {

@@ -87,6 +87,9 @@ const MAX_ASYNC_IN_FLIGHT = 12;
 const MAX_PENDING_QUEUE = 128;
 const MAX_BLACKLIST = 8192;
 const MAX_HOT_COUNTS = 16384;
+const MAX_MISS_COUNTS = 4096;
+const TLB_MISS_COOLDOWN_THRESHOLD = 4;
+const TLB_MISS_COOLDOWN_STEPS = 64;
 const JIT_CHUNK_INSNS = 1_000_000;
 const JIT_RUN_BUDGET = 262_144;
 const INTERP_BAIL_INSNS = 128;
@@ -103,6 +106,10 @@ export class VibeWasmJitHost {
 	private blocksByCtx = new Map<number, Map<number, BlockEntry>>();
 	private hotCounts = new Map<number, Map<number, number>>();
 	private hotCountSize = 0;
+	private missCounts = new Map<number, Map<number, number>>();
+	private missCountSize = 0;
+	private missCooldown = new Map<number, Map<number, number>>();
+	private missCooldownSize = 0;
 	private blacklist = new Map<number, Set<number>>();
 	private blacklistSize = 0;
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
@@ -247,6 +254,59 @@ export class VibeWasmJitHost {
 		if (set && set.delete(eipKey) && set.size === 0) {
 			this.inFlight.delete(ctxKey);
 		}
+	}
+
+	private recordTlbMissExit(ctxKey: number, eipKey: number): boolean {
+		let map = this.missCounts.get(ctxKey);
+		const prev = map ? (map.get(eipKey) ?? 0) : 0;
+		const next = prev + 1;
+		if (next >= TLB_MISS_COOLDOWN_THRESHOLD) {
+			if (map && map.delete(eipKey)) {
+				this.missCountSize--;
+				if (map.size === 0) this.missCounts.delete(ctxKey);
+			}
+			if (this.missCooldownSize >= MAX_MISS_COUNTS) {
+				this.missCooldown.clear();
+				this.missCooldownSize = 0;
+			}
+			let cdMap = this.missCooldown.get(ctxKey);
+			if (!cdMap) {
+				cdMap = new Map();
+				this.missCooldown.set(ctxKey, cdMap);
+			}
+			if (!cdMap.has(eipKey)) this.missCooldownSize++;
+			cdMap.set(eipKey, TLB_MISS_COOLDOWN_STEPS);
+			return true;
+		}
+		if (prev === 0) {
+			if (this.missCountSize >= MAX_MISS_COUNTS) {
+				this.missCounts.clear();
+				this.missCountSize = 0;
+				map = undefined;
+			}
+			if (!map) {
+				map = new Map();
+				this.missCounts.set(ctxKey, map);
+			}
+			this.missCountSize++;
+		}
+		map!.set(eipKey, next);
+		return false;
+	}
+
+	private consumeMissCooldown(ctxKey: number, eipKey: number): boolean {
+		const cdMap = this.missCooldown.get(ctxKey);
+		if (!cdMap) return false;
+		const rem = cdMap.get(eipKey);
+		if (rem === undefined) return false;
+		if (rem <= 1) {
+			cdMap.delete(eipKey);
+			this.missCooldownSize--;
+			if (cdMap.size === 0) this.missCooldown.delete(ctxKey);
+		} else {
+			cdMap.set(eipKey, rem - 1);
+		}
+		return true;
 	}
 
 	// Returns true when the block reached HOT_THRESHOLD and was removed from hotCounts.
@@ -559,12 +619,12 @@ export class VibeWasmJitHost {
 			return n;
 		}
 
-		const deadline = performance.now() + budgetMs;
+		let now = performance.now();
+		const deadline = now + budgetMs;
 		let total = 0;
 		let compiles = 0;
 
 		while (total < maxInsns) {
-			const now = performance.now();
 			const remMs = deadline - now;
 			if (remMs <= 0) break;
 			if (this.x.vibe_is_halted(this.h)) {
@@ -572,6 +632,7 @@ export class VibeWasmJitHost {
 				total += n;
 				this.stats.interpInsns += n;
 				if (this.x.vibe_is_halted(this.h)) break;
+				now = performance.now();
 				continue;
 			}
 
@@ -582,6 +643,7 @@ export class VibeWasmJitHost {
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
+				now = performance.now();
 				continue;
 			}
 			this.consecutiveSyncRejects = 0;
@@ -599,6 +661,7 @@ export class VibeWasmJitHost {
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
+				now = performance.now();
 				continue;
 			}
 			const cr3 = view[sBase + ST_CR3_IDX] >>> 0;
@@ -606,9 +669,10 @@ export class VibeWasmJitHost {
 
 			const ctxKey = this.makeCtxKey(modeFlags, cr3, csBase);
 			let ctxMap = this.blocksByCtx.get(ctxKey);
-			let entry = ctxMap?.get(eip) ?? null;
+			const inMissCooldown = this.consumeMissCooldown(ctxKey, eip);
+			let entry = inMissCooldown ? null : (ctxMap?.get(eip) ?? null);
 
-			if (!entry && compiles < MAX_COMPILES_PER_SLICE) {
+			if (!entry && !inMissCooldown && compiles < MAX_COMPILES_PER_SLICE) {
 				if (!this.isBlacklisted(ctxKey, eip) && this.bumpHotCount(ctxKey, eip)) {
 					compiles++;
 					entry = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
@@ -621,12 +685,15 @@ export class VibeWasmJitHost {
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
+				now = performance.now();
 				continue;
 			}
 
 			// Tight JS chaining loop across compiled batches with zero sync_in/sync_out overhead.
+			const entryEip = eip;
 			let sliceExecuted = 0;
 			let lastReason = EXIT_BUDGET;
+			let tlbMissTripped = false;
 			const chunkCap = Math.min(maxInsns - total, JIT_CHUNK_INSNS);
 			while (entry && sliceExecuted < chunkCap) {
 				const runBudget = Math.min(chunkCap - sliceExecuted, JIT_RUN_BUDGET);
@@ -658,7 +725,8 @@ export class VibeWasmJitHost {
 					}
 					break;
 				} else if (reason === EXIT_BUDGET) {
-					if (performance.now() >= deadline || sliceExecuted >= chunkCap) break;
+					now = performance.now();
+					if (now >= deadline || sliceExecuted >= chunkCap) break;
 					const next = ctxMap?.get(eip);
 					if (next) {
 						this.stats.chains++;
@@ -670,7 +738,15 @@ export class VibeWasmJitHost {
 					const phys = view[sBase + ST_MISS_VA_IDX] >>> 0;
 					this.invalidatePhysPage(phys);
 					break;
-				} else if (reason === EXIT_BAIL || reason === EXIT_TLB_MISS_R || reason === EXIT_TLB_MISS_W) {
+				} else if (reason === EXIT_TLB_MISS_R || reason === EXIT_TLB_MISS_W) {
+					this.stats.bails++;
+					// Track both the exiting EIP and the block entry EIP so tight MMIO/unmapped loops
+					// cool down instead of thrashing sync_in/sync_out on every iteration.
+					if (this.recordTlbMissExit(ctxKey, eip) || (entryEip !== eip && this.recordTlbMissExit(ctxKey, entryEip))) {
+						tlbMissTripped = true;
+					}
+					break;
+				} else if (reason === EXIT_BAIL) {
 					this.stats.bails++;
 					break;
 				} else {
@@ -684,20 +760,24 @@ export class VibeWasmJitHost {
 			total += sliceExecuted;
 			this.stats.jitInsns += sliceExecuted;
 
-			// If we exited on a bail/miss/SMC, step a single instruction in the interpreter
-			// so execution immediately re-enters compiled WASM blocks on the next instruction.
+			now = performance.now();
+			// If we exited on a bail/miss/SMC, step in the interpreter. When a repeated TLB miss
+			// trips cooldown (MMIO/unmapped page), step a full INTERP_BAIL_INSNS batch to skip thrashing.
 			if (lastReason === EXIT_BAIL || lastReason === EXIT_TLB_MISS_R || lastReason === EXIT_TLB_MISS_W || lastReason === EXIT_SMC) {
-				const remAfter = deadline - performance.now();
+				const remAfter = deadline - now;
 				if (remAfter <= 0 || total >= maxInsns) break;
-				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_SINGLE_BAIL_INSNS), Math.min(remAfter, 2)) >>> 0;
+				const bailStep = tlbMissTripped ? INTERP_BAIL_INSNS : INTERP_SINGLE_BAIL_INSNS;
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, bailStep), Math.min(remAfter, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
+				now = performance.now();
 			} else if (sliceExecuted === 0) {
 				// Safety against zero-progress loop
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), Math.min(remMs, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
+				now = performance.now();
 			}
 		}
 

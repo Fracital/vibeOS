@@ -167,7 +167,14 @@ const SLICE_INFLIGHT_MS = 2;
 // brief contiguous slice boost right after user input (keys/click/wheel) without dropping below 120Hz
 const INPUT_BURST_SLICE_MS = 5;
 const INPUT_BURST_WINDOW_MS = 120;
+// adaptive slice ramp for CPU-bound guests when no frame is in flight, no frame was emitted,
+// and no user input is pending; resets immediately on input, frame output, or halt
+const BUSY_SLICE_STEP_MS = 2;
+const BUSY_SLICE_MAX_MS = 12;
+const BUSY_STREAK_THRESHOLD = 2;
 let inputBurstUntilMs = 0;
+let consecutiveBusySlices = 0;
+let lastPresentProducedFrame = false;
 // high-budget burst slice parameters while a live display resize batch is active
 const RESIZE_BURST_MAX_INSNS = 2_000_000;
 const RESIZE_BURST_SLICE_MS = 4;
@@ -184,8 +191,9 @@ const WINDOWS_SCAN_BACKOFF_MS = 15_000;
 const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
 const FRAME_ACK_WATCHDOG_MS = 500;
 const STATS_MS = 500;
-// cursor shape: polled at 250Hz (4ms) while active, backed off when CPU is halted
+// cursor shape: polled at 250Hz (4ms) while active, backed off when busy CPU-bound or halted
 const CURSOR_POLL_MS = 4;
+const CURSOR_POLL_BUSY_MS = 16;
 const CURSOR_POLL_HALTED_MS = 50;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
@@ -347,6 +355,13 @@ const pendingAbsSlot = { x: 0, y: 0, buttons: 0 };
 let hasPendingRel = false;
 const pendingRelSlot = { dx: 0, dy: 0, buttons: 0 };
 let lastAppliedButtons = 0;
+// Button edges (press/release) need at least one guest slice between them. A real browser click
+// delivers pointerdown and pointerup back to back, and guests that poll the PS/2 aux queue (Windows CE)
+// then only observe the final state, so the press is lost. Extra edges wait here, one per slice.
+type QueuedMouse = { kind: 'pointer' | 'button'; x: number; y: number; buttons: number; edge: boolean };
+const queuedMouse: QueuedMouse[] = [];
+let guestRunSeq = 0;
+let lastEdgeRunSeq = -1;
 let lastPointerX: number | null = null;
 let lastPointerY: number | null = null;
 const MIC_BUF_CAP = 16384;
@@ -819,8 +834,8 @@ function maybeNudgeEraseBakedCursor(): void {
 	}
 }
 
-function pollCursor(now: number, force = false): void {
-	if (!force && now - lastCursorPoll < CURSOR_POLL_MS) return;
+function pollCursor(now: number, force = false, intervalMs = CURSOR_POLL_MS): void {
+	if (!force && now - lastCursorPoll < intervalMs) return;
 	lastCursorPoll = now;
 	// Run native Rust cursor suppression only for eras where Rust owns RAM suppression
 	// (Win7/8.1/10/11 CURSOR+ACON blanking and XP queue hiding), never on Win16/9x or NT4/2k
@@ -1426,6 +1441,7 @@ function sampleSplashHold(ex: CoreExports, now: number): VibeDosSplashReleaseRea
 }
 
 function present(now: number): void {
+	lastPresentProducedFrame = false;
 	const ex = x!;
 	let released: VibeDosSplashReleaseReason | null = null;
 	if (splashHoldKind !== null) {
@@ -1579,6 +1595,7 @@ function present(now: number): void {
 		}
 	}
 	inflight = true;
+	lastPresentProducedFrame = true;
 	inflightSinceMs = performance.now();
 	lastPresentedSeq = seq;
 	lastPresentedW = width;
@@ -1632,7 +1649,7 @@ function bench(n: number): void {
 	post({ type: 'bench', width, height, tiles, tileMs: (t1 - t0) / n, frameMs: (t2 - t1) / n, threads });
 }
 
-function pollWindows(now: number): void {
+function pollWindows(now: number, deferFullScan = false): void {
 	if (!windowPollingActive) return;
 	if (now - lastWindowsPoll < WINDOWS_POLL_MS) return;
 	lastWindowsPoll = now;
@@ -1645,7 +1662,7 @@ function pollWindows(now: number): void {
 		return;
 	}
 	const scanInterval = lastWindowsMiss ? WINDOWS_SCAN_BACKOFF_MS : WINDOWS_SCAN_MS;
-	const scan = now - lastWindowsScan >= scanInterval ? 1 : 0;
+	const scan = !deferFullScan && now - lastWindowsScan >= scanInterval ? 1 : 0;
 	if (scan) lastWindowsScan = now;
 	const len = x!.vibe_guest_windows(h, scan);
 	if (len) {
@@ -1687,6 +1704,7 @@ function stats(now: number): void {
 		runMs: win.slices ? win.runMs / win.slices : 0,
 		mips: (insns - lastInsns) / windowMs / 1000,
 		windowMs,
+		...(jitHost ? { jit: { ...jitHost.stats } } : {}),
 	};
 	lastStats = now;
 	lastInsns = insns;
@@ -1725,6 +1743,7 @@ function schedule(halted: boolean): void {
 function wakeOnInput(): void {
 	if (!x || !h || !running || failed) return;
 	inputBurstUntilMs = performance.now() + INPUT_BURST_WINDOW_MS;
+	consecutiveBusySlices = 0;
 	x.vibe_wake(h);
 	if (haltedTimer !== null) {
 		clearTimeout(haltedTimer);
@@ -1787,6 +1806,40 @@ function applyRelativeMouse(dx: number, dy: number, buttons: number): void {
 	lastAppliedButtons = btn;
 }
 
+function applyQueuedMouse(q: QueuedMouse): void {
+	if (!x || !h) return;
+	if (q.kind === 'pointer') {
+		applyPointer(q.x, q.y, q.buttons);
+	} else {
+		pointer.syncButtons(q.buttons);
+		if (x.vibe_mouse_button) x.vibe_mouse_button(h, q.buttons);
+		else x.vibe_send_mouse(h, 0, 0, q.buttons);
+		lastAppliedButtons = q.buttons;
+	}
+}
+
+/** Applies queued input after a guest slice: moves in order, stopping after one button edge. */
+function drainQueuedMouse(): void {
+	while (queuedMouse.length > 0) {
+		const q = queuedMouse.shift()!;
+		applyQueuedMouse(q);
+		if (q.edge) {
+			lastEdgeRunSeq = guestRunSeq;
+			break;
+		}
+	}
+	if (queuedMouse.length > 0) wakeOnInput();
+}
+
+/** Returns true when the event was queued behind an earlier button edge. */
+function queueMouseIfNeeded(q: QueuedMouse): boolean {
+	const tail = queuedMouse.length > 0 ? queuedMouse[queuedMouse.length - 1].buttons : lastAppliedButtons;
+	q.edge = q.buttons !== tail;
+	if (queuedMouse.length === 0 && (!q.edge || lastEdgeRunSeq !== guestRunSeq)) return false;
+	if (queuedMouse.length < 256) queuedMouse.push(q);
+	return true;
+}
+
 function flushPendingMouse(): void {
 	if (hasPendingAbs) {
 		hasPendingAbs = false;
@@ -1832,9 +1885,16 @@ function slice(): void {
 			schedule(halted);
 			return;
 		}
-		const sliceMs = t0 < inputBurstUntilMs ? INPUT_BURST_SLICE_MS : inflight ? SLICE_INFLIGHT_MS : SLICE_MS;
+		const inInputBurst = t0 < inputBurstUntilMs;
+		const adaptiveBusyMs =
+			consecutiveBusySlices >= BUSY_STREAK_THRESHOLD && queuedMouse.length === 0
+				? Math.min(BUSY_SLICE_MAX_MS, SLICE_MS + (consecutiveBusySlices - BUSY_STREAK_THRESHOLD + 1) * BUSY_SLICE_STEP_MS)
+				: SLICE_MS;
+		const sliceMs = inInputBurst ? INPUT_BURST_SLICE_MS : inflight ? SLICE_INFLIGHT_MS : adaptiveBusyMs;
 		if (jitHost) jitHost.runMs(SLICE_MAX_INSTRUCTIONS, sliceMs);
 		else x.vibe_run_ms(h, SLICE_MAX_INSTRUCTIONS, sliceMs);
+		guestRunSeq++;
+		drainQueuedMouse();
 		flushPendingMouse();
 		const t1 = performance.now();
 		win.slices++;
@@ -1844,12 +1904,23 @@ function slice(): void {
 		}
 		if (!inflight) present(t1);
 		const halted = x.vibe_is_halted(h) !== 0;
+		const stillInInputBurst = t1 < inputBurstUntilMs;
+		if (!halted && !inflight && !lastPresentProducedFrame && !stillInInputBurst && queuedMouse.length === 0) {
+			consecutiveBusySlices = Math.min(consecutiveBusySlices + 1, 16);
+		} else {
+			consecutiveBusySlices = 0;
+		}
 		if (splashHoldKind === null) {
 			if (!isDisplayResizeActive()) {
-				pollWindows(t1);
+				pollWindows(t1, stillInInputBurst);
 			}
+			const cursorIntervalMs = halted
+				? CURSOR_POLL_HALTED_MS
+				: consecutiveBusySlices >= BUSY_STREAK_THRESHOLD && !stillInInputBurst
+					? CURSOR_POLL_BUSY_MS
+					: CURSOR_POLL_MS;
 			if (!halted || t1 - lastCursorPoll >= CURSOR_POLL_HALTED_MS) {
-				pollCursor(t1);
+				pollCursor(t1, false, cursorIntervalMs);
 			}
 		}
 		stats(t1);
@@ -1962,9 +2033,12 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 		case 'pointer':
 			if (x && h && !restoring) {
 				const btn = msg.buttons & 7;
-				if (btn !== lastAppliedButtons) {
+				if (queueMouseIfNeeded({ kind: 'pointer', x: msg.x, y: msg.y, buttons: btn, edge: false })) {
+					hasPendingAbs = false;
+				} else if (btn !== lastAppliedButtons) {
 					flushPendingMouse();
 					applyPointer(msg.x, msg.y, btn);
+					lastEdgeRunSeq = guestRunSeq;
 				} else {
 					hasPendingRel = false;
 					hasPendingAbs = true;
@@ -2005,10 +2079,13 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			if (x && h && !restoring) {
 				flushPendingMouse();
 				const btn = msg.buttons & 7;
-				pointer.syncButtons(btn);
-				if (x.vibe_mouse_button) x.vibe_mouse_button(h, btn);
-				else x.vibe_send_mouse(h, 0, 0, btn);
-				lastAppliedButtons = btn;
+				if (!queueMouseIfNeeded({ kind: 'button', x: 0, y: 0, buttons: btn, edge: false })) {
+					pointer.syncButtons(btn);
+					if (x.vibe_mouse_button) x.vibe_mouse_button(h, btn);
+					else x.vibe_send_mouse(h, 0, 0, btn);
+					if (btn !== lastAppliedButtons) lastEdgeRunSeq = guestRunSeq;
+					lastAppliedButtons = btn;
+				}
 				wakeOnInput();
 			}
 			break;
@@ -2018,6 +2095,17 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 				if (!restoring) flushPendingDisplayResize();
 			}
 			break;
+		case 'setCableConnected': {
+			const next = Boolean(msg.connected);
+			if (next === netEnabled) break;
+			netEnabled = next;
+			if (!netEnabled) {
+				closeWispNet();
+			} else if (restoredMachine && !wispNet) {
+				initWispNet();
+			}
+			break;
+		}
 		case 'http-proxy-response': {
 			const pending = pendingProxyRequests.get(msg.requestId);
 			if (!pending) break;

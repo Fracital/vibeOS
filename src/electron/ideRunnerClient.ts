@@ -282,8 +282,8 @@ async function launchIdeInRunner(
 			return;
 		}
 		case 'opencode': {
-			const { launchOpenCodeDesktop } = await import('./opencodeLauncher');
-			await launchOpenCodeDesktop(api, options.args ?? []);
+			const { launchOpenCode } = await import('./aiAppsLauncher');
+			await launchOpenCode(api, options.args ?? []);
 			return;
 		}
 		case 'antigravity': {
@@ -292,8 +292,8 @@ async function launchIdeInRunner(
 			return;
 		}
 		case 'claude': {
-			const { launchClaudeDesktop } = await import('./claudeDesktopShim');
-			await launchClaudeDesktop(api, options.args ?? []);
+			const { launchClaude } = await import('./aiAppsLauncher');
+			await launchClaude(api, options.args ?? []);
 			return;
 		}
 	}

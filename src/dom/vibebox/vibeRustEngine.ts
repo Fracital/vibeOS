@@ -10,14 +10,14 @@
 // vibeDOS RS is the unconditional primary engine for vibeBox VMs. vibeRustEngine.ts runs
 // exclusively on the Rust vibe-core WASM engine with zero VibeDosSession fallback.
 import { assetUrl } from '../types';
-import { getRelayUrl } from '../relayEndpoints';
+import { getRelayUrl, isKnownRelay } from '../relayEndpoints';
 import { isVextUrl } from '../vmDiskMount';
 import { GuestWindowLayer } from './guestWindowLayer';
 import { BrowserMicCapture } from './micCapture';
 import { VmAudioPlayer } from './vmAudioPlayer';
 import { RustCursor, hasVisibleCursorPixels } from './vibeRustCursor';
 import { alignGuestDisplaySize } from './seamlessMode';
-import { isVibeNativeHost, resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
+import { DEFAULT_WISP_RELAY, isVibeNativeHost, resolveEffectiveCpuCount, vibeBoxStore, type VmConfig, type VmStorageSlot } from './model';
 import { activeVmSessions, type VmSession, type VmSessionCallbacks, type VmSessionStats } from './session';
 import { fetchCachedSnapshotBytes, loadDiskSlotBytes } from './vibeDosBridge';
 import { fetchPersistedSmallAsset } from './vmBootPrefetch';
@@ -598,6 +598,7 @@ export class VibeRustSession implements VmSession {
 	private readonly keyTracker = new VmKeyboardTracker();
 	private mouseEnabled = true;
 	private audioMuted = true;
+	private cableConnected = true;
 	private readonly audioPlayer: VmAudioPlayer;
 	private guestMicDemanded = false;
 	private readonly micCapture: BrowserMicCapture;
@@ -761,7 +762,19 @@ export class VibeRustSession implements VmSession {
 	private isNetEnabled(): boolean {
 		const adapters = this.config.adapters;
 		if (!Array.isArray(adapters) || adapters.length === 0) return true;
-		return adapters.some((a) => a.enabled && a.attachment !== 'none');
+		return adapters.some((a) => a.enabled && a.attachment !== 'none' && a.cableConnected !== false);
+	}
+
+	private resolveWispUrl(): string {
+		const adapters = this.config.adapters;
+		const active = Array.isArray(adapters)
+			? adapters.find((a) => a.enabled && a.attachment !== 'none' && a.cableConnected !== false)
+			: undefined;
+		const custom = active?.relayUrl?.trim();
+		if (custom && custom !== DEFAULT_WISP_RELAY && !isKnownRelay(custom) && /^wss?:\/\/\S+$/i.test(custom)) {
+			return custom;
+		}
+		return getRelayUrl();
 	}
 
 	private ensureGuestIp(): number {
@@ -820,6 +833,7 @@ export class VibeRustSession implements VmSession {
 			const want = mt ? poolThreads() : 1;
 			const ready = this.waitFor('ready');
 			const netEnabled = this.isNetEnabled();
+			this.cableConnected = netEnabled;
 			const guestIp = netEnabled ? this.ensureGuestIp() : undefined;
 			if (!netEnabled) this.releaseSessionGuestIp();
 			this.send({
@@ -828,7 +842,7 @@ export class VibeRustSession implements VmSession {
 				threads: want,
 				ramMb: this.config.memoryMb,
 				cpuCount: resolveEffectiveCpuCount(this.config),
-				wispUrl: getRelayUrl(),
+				wispUrl: this.resolveWispUrl(),
 				guestIp,
 				guestName: this.config.name,
 				netEnabled,
@@ -2570,7 +2584,13 @@ export class VibeRustSession implements VmSession {
 		this.syncMicCaptureState();
 	}
 
-	setCableConnected(_connected: boolean): void {}
+	setCableConnected(connected: boolean): void {
+		const next = Boolean(connected);
+		this.cableConnected = next;
+		if (this.worker) {
+			this.send({ type: 'setCableConnected', connected: next });
+		}
+	}
 
 	async attachSecondaryDisk(_slot: VmStorageSlot | null): Promise<void> {}
 
@@ -2897,7 +2917,7 @@ export class VibeRustSession implements VmSession {
 	}
 
 	isCableConnected(): boolean {
-		return false;
+		return this.cableConnected;
 	}
 
 	isRemote(): boolean {

@@ -1,6 +1,7 @@
 import type { ClientPaintHost } from '../xfwmClientPaint';
 import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
 import { computePaintedVideoRect } from './core/mouseSync';
+import { propagateDarkmatterSyncToEdition } from './darkmatterSyncBridge';
 import { computeOcclusionClipPath, type GuestWindowInfo, type RectLike } from './seamlessMode';
 import type { GuestHwndSyncEvent } from './vibeRustProtocol';
 
@@ -165,6 +166,7 @@ export function matchElectronAppIdFromTitle(title: string): string | null {
 	const lower = title.trim().toLowerCase();
 	if (!lower) return null;
 	if (lower.includes('visual studio code') || /\bvs\s*code\b/.test(lower)) return 'vscode';
+	if (lower.includes('darkmatter') || lower.includes('cantseegravity')) return 'darkmatter';
 	if (lower.includes('antigravity')) return 'antigravity';
 	if (lower.includes('opencode')) return 'opencode';
 	if (lower.includes('vesktop')) return 'vesktop';
@@ -819,6 +821,9 @@ export function createInVmAppHost(
 					launchingHwnds.delete(expectedHwnd);
 				}
 				return;
+			}
+			if (normalizedKey === 'darkmatter' || normalizedKey === 'cantseegravity' || normalizedKey === 'csg') {
+				propagateDarkmatterSyncToEdition(presetKey);
 			}
 			await inVmAppLauncherDelegate(trimmed, hostApi, presetKey);
 		} catch (err) {

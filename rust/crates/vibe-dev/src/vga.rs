@@ -30,7 +30,7 @@ const CURSOR_BLINK_HALF_PERIOD_MS: f64 = 533.0;
 const MAX_BLANK_HOLD_FRAMES: u8 = 4;
 const MAX_ATTR_HOLD_FRAMES: u8 = 12;
 const VGA_MAX_DIRTY_ROWS: usize = 1024;
-const VGA_DIRTY_ROW_WORDS: usize = VGA_MAX_DIRTY_ROWS / 64;
+pub const VGA_DIRTY_ROW_WORDS: usize = VGA_MAX_DIRTY_ROWS / 64;
 const VGA_MAX_TEXT_ROWS: usize = 64;
 
 /// Standard 16-color EGA/VGA text palette, 8 bits per channel.
@@ -739,6 +739,10 @@ pub struct Vga {
 	last_text_vram_hash_valid: bool,
 	/// 2-slot render cache keyed by `(ptr, cap, w, h)` + 3 sentinel pixels so unchanged VGA frames return in O(1).
 	render_cache: [VgaRenderCacheSlot; 2],
+	/// Decoupled per-row dirty bitset for Display::present() (1 bit per scanline).
+	display_dirty_rows: [u64; VGA_DIRTY_ROW_WORDS],
+	/// Set when a register, mode, palette, or non-row-tracked change invalidates all display tiles.
+	display_dirty_all: bool,
 	/// Cached `[lo, hi)` relative planar byte range for the last marked scanline, avoiding
 	/// division on sequential writes within the same row (`hi == 0` when invalid).
 	planar_cache_start: usize,
@@ -860,6 +864,8 @@ impl Vga {
 			last_text_vram_hash: 0,
 			last_text_vram_hash_valid: false,
 			render_cache: [VgaRenderCacheSlot::default(); 2],
+			display_dirty_rows: [0u64; VGA_DIRTY_ROW_WORDS],
+			display_dirty_all: true,
 			planar_cache_start: 0,
 			planar_cache_stride: 0,
 			planar_cache_lo: 0,
@@ -922,6 +928,7 @@ impl Vga {
 
 	fn invalidate_render_cache(&mut self) {
 		self.planar_cache_hi = 0;
+		self.display_dirty_all = true;
 		for s in &mut self.render_cache {
 			s.valid = false;
 			s.dirty_all = true;
@@ -933,6 +940,7 @@ impl Vga {
 	#[inline]
 	fn mark_render_dirty_all(&mut self) {
 		self.planar_cache_hi = 0;
+		self.display_dirty_all = true;
 		for s in &mut self.render_cache {
 			if s.valid {
 				s.dirty_all = true;
@@ -944,6 +952,7 @@ impl Vga {
 	fn mark_full_dirty(&mut self) {
 		self.full_dirty = true;
 		self.last_text_vram_hash_valid = false;
+		self.display_dirty_all = true;
 		self.mark_render_dirty_all();
 	}
 
@@ -955,6 +964,9 @@ impl Vga {
 		}
 		let word = y >> 6;
 		let bit = 1u64 << (y & 63);
+		if !self.display_dirty_all {
+			self.display_dirty_rows[word] |= bit;
+		}
 		for s in &mut self.render_cache {
 			if s.valid && !s.dirty_all {
 				s.planar_dirty_rows[word] |= bit;
@@ -964,7 +976,8 @@ impl Vga {
 
 	#[inline]
 	fn mark_planar_offset_dirty(&mut self, off: usize) {
-		if (!self.render_cache[0].valid || self.render_cache[0].dirty_all)
+		if self.display_dirty_all
+			&& (!self.render_cache[0].valid || self.render_cache[0].dirty_all)
 			&& (!self.render_cache[1].valid || self.render_cache[1].dirty_all)
 		{
 			return;
@@ -1051,6 +1064,62 @@ impl Vga {
 	/// invalidated the entire visible frame.
 	pub fn take_full_dirty(&mut self) -> bool {
 		std::mem::take(&mut self.full_dirty)
+	}
+
+	/// Clears decoupled display dirty tracking after a full Display::present() invalidation.
+	#[inline]
+	pub fn clear_display_dirty(&mut self) {
+		self.display_dirty_all = false;
+		self.display_dirty_rows.fill(0);
+	}
+
+	/// Returns and clears the per-row dirty bitset for Display::present() (None if clean).
+	pub fn take_display_dirty_rows(&mut self) -> Option<[u64; VGA_DIRTY_ROW_WORDS]> {
+		if self.display_dirty_all {
+			self.display_dirty_all = false;
+			self.display_dirty_rows.fill(0);
+			let mut bits = [0u64; VGA_DIRTY_ROW_WORDS];
+			let h = (self.height as usize).min(VGA_MAX_DIRTY_ROWS);
+			let full_words = h >> 6;
+			for w in &mut bits[..full_words] {
+				*w = u64::MAX;
+			}
+			let rem = h & 63;
+			if rem > 0 && full_words < VGA_DIRTY_ROW_WORDS {
+				bits[full_words] = (1u64 << rem) - 1;
+			}
+			return Some(bits);
+		}
+		if self.display_dirty_rows.iter().all(|&w| w == 0) {
+			return None;
+		}
+		let bits = self.display_dirty_rows;
+		self.display_dirty_rows.fill(0);
+		Some(bits)
+	}
+
+	/// True when the last prepared frame is a planar 16-color graphics frame.
+	#[inline]
+	pub fn is_planar_frame(&self) -> bool {
+		matches!(self.frame, FrameKind::Planar { .. })
+	}
+
+	/// Metadata for the last prepared text frame so Display::present() can hash raw text rows.
+	#[inline]
+	pub fn text_frame_info(&self) -> Option<(usize, usize, usize, usize, usize, usize, bool, bool)> {
+		match &self.frame {
+			FrameKind::Text(t) => Some((
+				t.vram_base,
+				t.start,
+				t.cols,
+				t.rows,
+				t.chh,
+				t.cur_cell,
+				t.blink_enabled,
+				t.blink_on,
+			)),
+			_ => None,
+		}
 	}
 
 	/// Forces refresh of `cached_dac32` on the next prepare() (used when callers mutate `dac` directly).
