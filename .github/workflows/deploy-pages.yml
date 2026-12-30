@@ -130,7 +130,12 @@ jobs:
           set -euo pipefail
           bunx astro build
           node tooling/check-build.mjs
+          # public/native/session/ is synced already-protected from vibeos.fracit.al,
+          # so move dist/native/session aside during protect-build.mjs to avoid estrogen
+          # rejecting already-obfuscated JS files.
+          mv dist/native/session /tmp/vibeos-native-session
           node tooling/protect-build.mjs dist
+          mv /tmp/vibeos-native-session dist/native/session
           node tooling/version-native.mjs dist
           node tooling/check-build.mjs --protected
 
