@@ -699,10 +699,27 @@ impl Hw {
 			let (mut ctx, _guard, _, pm) = self.ctx();
 			pm.port_in(&mut ctx, port, size)
 		} else if self.serial_mouse_port(port) {
+			let is_lsr = self.serial_mouse.is_lsr_port(port) && size == 1;
+			let is_data = self.serial_mouse.is_data_port(port) && size == 1;
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
-			self.serial_mouse.port_in(&mut ctx, port, size)
+			let val = self.serial_mouse.port_in(&mut ctx, port, size);
+			if is_data {
+				self.chip.reset_uart_lsr_polls();
+			} else if is_lsr {
+				let rx_ready = val.map(|b| b & 1 != 0).unwrap_or(false);
+				if self.chip.record_uart_lsr_poll(rx_ready) {
+					// Back off guests (such as CP/M-86) that busy-poll COM1 LSR (0x3FD) with no RX data ready.
+					#[cfg(not(target_arch = "wasm32"))]
+					if !self.chip.has_pending_irq()
+						&& self.chip.uart_lsr_empty_polls() % crate::memory::UART_LSR_IDLE_POLL_THRESHOLD == 0
+					{
+						std::thread::sleep(Duration::from_micros(500));
+					}
+				}
+			}
+			val
 		} else if self.inport_mouse_port(port) {
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
@@ -776,10 +793,15 @@ impl Hw {
 			let (mut ctx, _guard, _, pm) = self.ctx();
 			pm.port_out(&mut ctx, port, size, v)
 		} else if self.serial_mouse_port(port) {
+			let is_data = self.serial_mouse.is_data_port(port) && size == 1;
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
-			self.serial_mouse.port_out(&mut ctx, port, size, v)
+			let ok = self.serial_mouse.port_out(&mut ctx, port, size, v);
+			if ok && is_data {
+				self.chip.reset_uart_lsr_polls();
+			}
+			ok
 		} else if self.inport_mouse_port(port) {
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);

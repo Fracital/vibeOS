@@ -78,6 +78,9 @@ const {
 	resolveVersionedSnapshotUrl,
 	evictStaleSnapshotCacheEntries,
 	fetchCachedSnapshotBytes,
+	fetchShardedSnapshotBytes,
+	isShardedSnapshotUrl,
+	parseVdsShardManifest,
 	prefetchSnapshot,
 	resetSnapshotCacheStateForTest,
 } = await import('./vibeDosBridge.ts');
@@ -351,5 +354,194 @@ test('generated public/vibedos-states/manifest.json is sorted and matches SHA-25
 	assert.equal(manifest['/vibedos-states/winxp.vds.br'], expected);
 	for (const [url, hash] of Object.entries(remoteHashes)) {
 		assert.equal(manifest[url], hash.slice(0, 12));
+	}
+});
+
+function sha256Hex(bytes) {
+	return createHash('sha256').update(bytes).digest('hex');
+}
+
+function makeTestShardManifest(chunksBytes, overrides = {}) {
+	const full = Buffer.concat(chunksBytes.map((b) => Buffer.from(b)));
+	let offset = 0;
+	const chunks = chunksBytes.map((b) => {
+		const entry = { hash: sha256Hex(b), offset, size: b.length };
+		offset += b.length;
+		return entry;
+	});
+	return {
+		full,
+		manifest: {
+			version: 1,
+			kind: 'vds-brotli',
+			id: 'tiny7',
+			filename: 'tiny7.vds.br',
+			codec: 'br',
+			totalBytes: full.length,
+			sha256: sha256Hex(full),
+			chunkDir: 'chunks',
+			chunkMaxBytes: 16 * 1024 * 1024,
+			chunks,
+			...overrides,
+		},
+	};
+}
+
+test('isShardedSnapshotUrl detects .vds.manifest.json with optional query/fragment', () => {
+	assert.equal(isShardedSnapshotUrl('/vibedos-states/tiny7.vds.manifest.json'), true);
+	assert.equal(isShardedSnapshotUrl('/vibedos-states/WIN2K.VDS.MANIFEST.JSON?h=abc#top'), true);
+	assert.equal(isShardedSnapshotUrl('/vibedos-states/winxp.vds.br'), false);
+	assert.equal(isShardedSnapshotUrl(''), false);
+});
+
+test('parseVdsShardManifest validates version, offsets, sizes, chunkDir, and hashes', () => {
+	const { manifest } = makeTestShardManifest([new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])]);
+	const parsed = parseVdsShardManifest(manifest);
+	assert.equal(parsed.totalBytes, 5);
+	assert.equal(parsed.chunks.length, 2);
+
+	assert.throws(() => parseVdsShardManifest({ ...manifest, version: 2 }), /version/);
+	assert.throws(() => parseVdsShardManifest({ ...manifest, kind: 'other' }), /kind/);
+	assert.throws(() => parseVdsShardManifest({ ...manifest, codec: 'gzip' }), /codec/);
+	assert.throws(() => parseVdsShardManifest({ ...manifest, chunkDir: '../bad' }), /chunkDir/);
+	assert.throws(
+		() => parseVdsShardManifest({ ...manifest, chunks: [manifest.chunks[0], { ...manifest.chunks[1], offset: 4 }] }),
+		/offset/
+	);
+	assert.throws(() => parseVdsShardManifest({ ...manifest, totalBytes: 6 }), /sum/);
+});
+
+test('fetchCachedSnapshotBytes streams sharded chunks with concurrency cap, caches in vibebox-snapshot-chunks-v1, and reports progress', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const chunkPayloads = Array.from({ length: 6 }, (_, i) => new Uint8Array([i, i + 10, i + 20, i + 30]));
+	const { full, manifest } = makeTestShardManifest(chunkPayloads);
+	const chunkMap = new Map(manifest.chunks.map((c, i) => [`/vibedos-states/chunks/${c.hash}.bin`, chunkPayloads[i]]));
+	const openedBuckets = [];
+	const chunkCache = createMockCache();
+	const progressEvents = [];
+	let inFlight = 0;
+	let maxInFlight = 0;
+
+	globalThis.caches = {
+		async open(name) {
+			openedBuckets.push(name);
+			return chunkCache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url) => {
+		const u = String(url);
+		if (u === '/vibedos-states/tiny7.vds.manifest.json') {
+			return new Response(JSON.stringify(manifest), { status: 200 });
+		}
+		if (chunkMap.has(u)) {
+			inFlight++;
+			if (inFlight > maxInFlight) maxInFlight = inFlight;
+			await new Promise((r) => setTimeout(r, 10));
+			inFlight--;
+			return new Response(chunkMap.get(u), { status: 200 });
+		}
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		const buf = await fetchCachedSnapshotBytes('/vibedos-states/tiny7.vds.manifest.json', undefined, (p) => {
+			progressEvents.push(p);
+		});
+		assert.ok(buf instanceof ArrayBuffer);
+		assert.equal(buf.byteLength, full.byteLength);
+		assert.deepEqual(Buffer.from(buf), full);
+		assert.ok(openedBuckets.includes('vibebox-snapshot-chunks-v1'));
+		assert.ok(maxInFlight <= 4, `expected <= 4 concurrent chunks, got ${maxInFlight}`);
+		assert.equal(progressEvents.length, 6);
+		assert.equal(progressEvents[5].loadedBytes, full.byteLength);
+		assert.equal(progressEvents[5].chunksDone, 6);
+
+		// Second call should reuse cached chunks without fetching chunk URLs again.
+		const cachedUrls = Array.from(chunkCache.entries.keys());
+		assert.equal(cachedUrls.length, 6);
+		globalThis.fetch = async (url) => {
+			if (String(url) === '/vibedos-states/tiny7.vds.manifest.json') {
+				return new Response(JSON.stringify(manifest), { status: 200 });
+			}
+			throw new Error(`Unexpected chunk network fetch: ${url}`);
+		};
+		const buf2 = await fetchShardedSnapshotBytes('/vibedos-states/tiny7.vds.manifest.json');
+		assert.deepEqual(Buffer.from(buf2), full);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});
+
+test('fetchShardedSnapshotBytes rejects on full SHA-256 mismatch and handles corrupt cached chunk recovery', async () => {
+	resetSnapshotCacheStateForTest();
+	const prevCaches = globalThis.caches;
+	const prevFetch = globalThis.fetch;
+
+	const c0 = new Uint8Array([1, 2, 3, 4]);
+	const c1 = new Uint8Array([5, 6, 7, 8]);
+	const { full, manifest } = makeTestShardManifest([c0, c1]);
+	const c0Url = `/vibedos-states/chunks/${manifest.chunks[0].hash}.bin`;
+	const c1Url = `/vibedos-states/chunks/${manifest.chunks[1].hash}.bin`;
+	// Seed cache with corrupt bytes for c0 to verify delete + re-fetch recovery.
+	const chunkCache = createMockCache({ [c0Url]: new Uint8Array([9, 9, 9, 9]) });
+
+	globalThis.caches = {
+		async open() {
+			return chunkCache;
+		},
+		async delete() {
+			return true;
+		},
+	};
+	globalThis.fetch = async (url) => {
+		const u = String(url);
+		if (u === '/vibedos-states/good.vds.manifest.json') {
+			return new Response(JSON.stringify(manifest), { status: 200 });
+		}
+		if (u === '/vibedos-states/badfull.vds.manifest.json') {
+			return new Response(JSON.stringify({ ...manifest, sha256: '0'.repeat(64) }), { status: 200 });
+		}
+		if (u === c0Url) return new Response(c0, { status: 200 });
+		if (u === c1Url) return new Response(c1, { status: 200 });
+		return new Response(null, { status: 404 });
+	};
+
+	try {
+		const recovered = await fetchShardedSnapshotBytes('/vibedos-states/good.vds.manifest.json');
+		assert.deepEqual(Buffer.from(recovered), full);
+
+		await assert.rejects(
+			() => fetchShardedSnapshotBytes('/vibedos-states/badfull.vds.manifest.json'),
+			/Reassembled snapshot SHA-256 mismatch/
+		);
+	} finally {
+		globalThis.caches = prevCaches;
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
+	}
+});
+
+test('prefetchSnapshot is a no-op for sharded manifests', () => {
+	resetSnapshotCacheStateForTest();
+	const prevFetch = globalThis.fetch;
+	let called = false;
+	globalThis.fetch = async () => {
+		called = true;
+		return new Response(null, { status: 500 });
+	};
+	try {
+		prefetchSnapshot('/vibedos-states/tiny10.vds.manifest.json');
+		assert.equal(called, false);
+	} finally {
+		globalThis.fetch = prevFetch;
+		resetSnapshotCacheStateForTest();
 	}
 });

@@ -286,3 +286,10 @@
 - Root cause: Worker ended turn without posting a 90s progress ping (likely waiting on `host-bench` release cargo build / live probes).
 - Fix or rule: Escalated to `@coordinator` to inspect/ping/kill (swarm denied peer kill).
 - Prevention: Require a short board progress line before waiting on long remote cargo builds.
+
+## 2026-12-30: Flagged silent worker `w19-audio-worklet`
+- What went wrong: `w19-audio-worklet` exceeded `maxSilentMs=180000` with 0 board posts.
+- Symptom: elapsed 211s (>180s `maxSilentMs`) since brief `#610` (13:33:03), `state=waiting` (`parked on=mentions after #611`), `last_post=none`. All 3 owned files are already modified in working tree.
+- Root cause: Worker ended turn without posting progress or `[done]` (likely waiting on `tsc` or parked prematurely after editing).
+- Fix or rule: Escalated to `@coordinator` to inspect/kill (swarm denied peer kill).
+- Prevention: Require a short board progress line before waiting on any background command and never call `swarm_wait` before posting `[done]`.

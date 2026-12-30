@@ -360,14 +360,397 @@ const WIN2K_EARLY_BOOT_PACK_IDS: readonly number[] = [
 ];
 
 const SNAPSHOT_CACHE_NAME = 'vibebox-snapshots-v21';
+const SNAPSHOT_CHUNK_CACHE_NAME = 'vibebox-snapshot-chunks-v1';
 const LEGACY_SNAPSHOT_CACHE_NAMES = ['vibebox-snapshots-v1'];
 const SNAPSHOT_MANIFEST_PATH = '/vibedos-states/manifest.json';
+const SHARDED_SNAPSHOT_SUFFIX = '.vds.manifest.json';
+const SHARDED_MAX_CHUNK_BYTES = 25 * 1024 * 1024;
+const SHARDED_MAX_CONCURRENT_CHUNKS = 4;
+const SHARDED_RETRY_BACKOFF_MS: readonly number[] = [250, 500, 1000];
+const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
 let legacySnapshotCachesPurged = false;
 let snapshotManifestPromise: Promise<Record<string, string>> | null = null;
 const evictedSnapshotPathHashes = new Set<string>();
 const snapshotPrefetchInFlight = new Map<string, Promise<void>>();
 const snapshotBytesInFlight = new Map<string, Promise<ArrayBuffer | null>>();
 const snapshotRevalidateInFlight = new Set<string>();
+
+export interface VdsShardChunkRef {
+	hash: string;
+	offset: number;
+	size: number;
+}
+
+export interface VdsShardManifest {
+	version: number;
+	kind: 'vds-brotli';
+	id: string;
+	filename: string;
+	codec: 'br';
+	totalBytes: number;
+	sha256: string;
+	chunkDir: string;
+	chunkMaxBytes: number;
+	chunks: VdsShardChunkRef[];
+}
+
+export interface ShardedSnapshotProgress {
+	url: string;
+	loadedBytes: number;
+	totalBytes: number;
+	chunksDone: number;
+	chunksTotal: number;
+}
+
+export function isShardedSnapshotUrl(stateImageUrl: string): boolean {
+	const trimmed = stateImageUrl.trim();
+	if (!trimmed) return false;
+	const q = trimmed.indexOf('?');
+	const h = trimmed.indexOf('#');
+	const end = q === -1 ? (h === -1 ? trimmed.length : h) : h === -1 ? q : Math.min(q, h);
+	return trimmed.slice(0, end).toLowerCase().endsWith(SHARDED_SNAPSHOT_SUFFIX);
+}
+
+function isSafeRelativeChunkDir(dir: string): boolean {
+	if (!dir || dir.startsWith('/') || dir.includes('\\')) return false;
+	const parts = dir.split('/');
+	for (const part of parts) {
+		if (!part || part === '.' || part === '..') return false;
+	}
+	return true;
+}
+
+function createAbortError(message = 'Aborted'): Error {
+	const err = new Error(message);
+	err.name = 'AbortError';
+	return err;
+}
+
+function isAbortError(err: unknown): boolean {
+	return Boolean(err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError');
+}
+
+async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
+	const copy = new Uint8Array(bytes.byteLength);
+	copy.set(bytes);
+	const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+	const view = new Uint8Array(digest);
+	let hex = '';
+	for (let i = 0; i < view.length; i++) {
+		hex += view[i].toString(16).padStart(2, '0');
+	}
+	return hex;
+}
+
+export function parseVdsShardManifest(raw: unknown): VdsShardManifest {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+		throw new Error('Invalid VDS shard manifest: expected object.');
+	}
+	const obj = raw as Record<string, unknown>;
+	if (obj.version !== 1) {
+		throw new Error(`Invalid VDS shard manifest: unsupported version ${String(obj.version)}.`);
+	}
+	if (obj.kind !== 'vds-brotli') {
+		throw new Error(`Invalid VDS shard manifest: unsupported kind ${String(obj.kind)}.`);
+	}
+	if (obj.codec !== 'br') {
+		throw new Error(`Invalid VDS shard manifest: unsupported codec ${String(obj.codec)}.`);
+	}
+	const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+	if (!id) {
+		throw new Error('Invalid VDS shard manifest: missing id.');
+	}
+	const filename = typeof obj.filename === 'string' ? obj.filename.trim() : '';
+	if (!filename) {
+		throw new Error('Invalid VDS shard manifest: missing filename.');
+	}
+	const totalBytes = obj.totalBytes;
+	if (typeof totalBytes !== 'number' || !Number.isSafeInteger(totalBytes) || totalBytes < 0) {
+		throw new Error('Invalid VDS shard manifest: invalid totalBytes.');
+	}
+	const sha256 = typeof obj.sha256 === 'string' ? obj.sha256.trim() : '';
+	if (!SHA256_LOWER_HEX_RE.test(sha256)) {
+		throw new Error('Invalid VDS shard manifest: invalid full sha256.');
+	}
+	const chunkDirRaw = obj.chunkDir === undefined ? 'chunks' : obj.chunkDir;
+	if (typeof chunkDirRaw !== 'string') {
+		throw new Error('Invalid VDS shard manifest: invalid chunkDir.');
+	}
+	const chunkDir = chunkDirRaw.trim().replace(/\/+$/, '');
+	if (!isSafeRelativeChunkDir(chunkDir)) {
+		throw new Error(`Invalid VDS shard manifest: unsafe chunkDir ${JSON.stringify(chunkDirRaw)}.`);
+	}
+	const chunkMaxBytes = obj.chunkMaxBytes;
+	if (
+		typeof chunkMaxBytes !== 'number' ||
+		!Number.isSafeInteger(chunkMaxBytes) ||
+		chunkMaxBytes <= 0 ||
+		chunkMaxBytes > SHARDED_MAX_CHUNK_BYTES
+	) {
+		throw new Error('Invalid VDS shard manifest: invalid chunkMaxBytes.');
+	}
+	if (!Array.isArray(obj.chunks)) {
+		throw new Error('Invalid VDS shard manifest: chunks must be an array.');
+	}
+	if (totalBytes > 0 && obj.chunks.length === 0) {
+		throw new Error('Invalid VDS shard manifest: non-empty snapshot has no chunks.');
+	}
+	let expectedOffset = 0;
+	const chunks: VdsShardChunkRef[] = [];
+	for (let i = 0; i < obj.chunks.length; i++) {
+		const item = obj.chunks[i];
+		if (!item || typeof item !== 'object' || Array.isArray(item)) {
+			throw new Error(`Invalid VDS shard manifest: chunk ${i} must be an object.`);
+		}
+		const entry = item as Record<string, unknown>;
+		const hash = typeof entry.hash === 'string' ? entry.hash.trim() : '';
+		if (!SHA256_LOWER_HEX_RE.test(hash)) {
+			throw new Error(`Invalid VDS shard manifest: chunk ${i} has invalid hash.`);
+		}
+		const offset = entry.offset;
+		const size = entry.size;
+		if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset !== expectedOffset) {
+			throw new Error(
+				`Invalid VDS shard manifest: chunk ${i} offset ${String(offset)} != expected ${expectedOffset}.`
+			);
+		}
+		if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > chunkMaxBytes) {
+			throw new Error(`Invalid VDS shard manifest: chunk ${i} has invalid size ${String(size)}.`);
+		}
+		chunks.push({ hash, offset, size });
+		expectedOffset += size;
+	}
+	if (expectedOffset !== totalBytes) {
+		throw new Error(
+			`Invalid VDS shard manifest: chunk sizes sum to ${expectedOffset}, expected ${totalBytes}.`
+		);
+	}
+	return {
+		version: 1,
+		kind: 'vds-brotli',
+		id,
+		filename,
+		codec: 'br',
+		totalBytes,
+		sha256,
+		chunkDir,
+		chunkMaxBytes,
+		chunks,
+	};
+}
+
+function resolveShardChunkUrl(manifestUrl: string, chunkDir: string, hash: string): string {
+	const rel = `${chunkDir}/${hash}.bin`;
+	const trimmed = manifestUrl.trim();
+	const q = trimmed.indexOf('?');
+	const h = trimmed.indexOf('#');
+	const end = q === -1 ? (h === -1 ? trimmed.length : h) : h === -1 ? q : Math.min(q, h);
+	const clean = trimmed.slice(0, end);
+	const slash = clean.lastIndexOf('/');
+	const baseDir = slash === -1 ? '' : clean.slice(0, slash + 1);
+	return `${baseDir}${rel}`;
+}
+
+async function openSnapshotChunkCache(): Promise<Cache | null> {
+	if (typeof caches === 'undefined' || !caches || typeof caches.open !== 'function') {
+		return null;
+	}
+	try {
+		return await caches.open(SNAPSHOT_CHUNK_CACHE_NAME);
+	} catch {
+		return null;
+	}
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) return Promise.reject(createAbortError());
+	return new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(() => {
+			if (signal) signal.removeEventListener('abort', onAbort);
+			resolve();
+		}, ms);
+		const onAbort = () => {
+			clearTimeout(timer);
+			reject(createAbortError());
+		};
+		if (signal) signal.addEventListener('abort', onAbort, { once: true });
+	});
+}
+
+async function fetchVerifiedShardChunk(
+	chunkUrl: string,
+	chunk: VdsShardChunkRef,
+	chunkCache: Cache | null,
+	signal?: AbortSignal
+): Promise<Uint8Array> {
+	if (signal?.aborted) throw createAbortError();
+
+	if (chunkCache) {
+		try {
+			const cached = await chunkCache.match(chunkUrl);
+			if (cached && cached.ok) {
+				const bytes = new Uint8Array(await cached.arrayBuffer());
+				if (bytes.byteLength === chunk.size && (await computeSha256Hex(bytes)) === chunk.hash) {
+					return bytes;
+				}
+				try {
+					await chunkCache.delete(chunkUrl);
+				} catch {
+					// Ignore CacheStorage delete failures.
+				}
+			}
+		} catch {
+			// Fall through to network fetch on CacheStorage read error.
+		}
+	}
+
+	let verificationRetries = 0;
+	for (;;) {
+		let lastErr: Error | null = null;
+		let bytes: Uint8Array | null = null;
+		for (let attempt = 0; attempt <= SHARDED_RETRY_BACKOFF_MS.length; attempt++) {
+			if (signal?.aborted) throw createAbortError();
+			try {
+				const res = await fetch(chunkUrl, signal ? { signal } : undefined);
+				if (!res.ok) {
+					const retryable = res.status === 429 || res.status >= 500;
+					const err = new Error(`Chunk fetch failed (${res.status}) for ${chunkUrl}`);
+					if (!retryable) throw err;
+					lastErr = err;
+				} else {
+					bytes = new Uint8Array(await res.arrayBuffer());
+					break;
+				}
+			} catch (err) {
+				if (signal?.aborted || isAbortError(err)) {
+					throw createAbortError();
+				}
+				if (err instanceof Error && err.message.startsWith('Chunk fetch failed (')) {
+					const match = /^Chunk fetch failed \((\d+)\)/.exec(err.message);
+					const status = match ? Number(match[1]) : 0;
+					if (status && status !== 429 && status < 500) {
+						throw err;
+					}
+				}
+				lastErr = err instanceof Error ? err : new Error(String(err));
+			}
+			if (attempt < SHARDED_RETRY_BACKOFF_MS.length) {
+				await sleepWithAbort(SHARDED_RETRY_BACKOFF_MS[attempt], signal);
+			}
+		}
+		if (!bytes) {
+			throw lastErr ?? new Error(`Failed to fetch chunk ${chunk.hash} from ${chunkUrl}`);
+		}
+		if (bytes.byteLength !== chunk.size) {
+			if (verificationRetries < 1) {
+				verificationRetries++;
+				continue;
+			}
+			throw new Error(
+				`Chunk size mismatch for ${chunk.hash}: got ${bytes.byteLength}, expected ${chunk.size}`
+			);
+		}
+		const actualHash = await computeSha256Hex(bytes);
+		if (actualHash !== chunk.hash) {
+			if (verificationRetries < 1) {
+				verificationRetries++;
+				continue;
+			}
+			throw new Error(
+				`Chunk SHA-256 mismatch for ${chunkUrl}: expected ${chunk.hash}, got ${actualHash}`
+			);
+		}
+		if (chunkCache) {
+			try {
+				const cacheBody = new Uint8Array(bytes.byteLength);
+				cacheBody.set(bytes);
+				await chunkCache.put(
+					chunkUrl,
+					new Response(cacheBody.buffer, {
+						status: 200,
+						headers: {
+							'Content-Type': 'application/octet-stream',
+							'Cache-Control': 'public, max-age=31536000, immutable',
+						},
+					})
+				);
+			} catch {
+				// Ignore CacheStorage quota or write failures and still return verified bytes.
+			}
+		}
+		return bytes;
+	}
+}
+
+export async function fetchShardedSnapshotBytes(
+	manifestUrl: string,
+	signal?: AbortSignal,
+	onProgress?: (progress: ShardedSnapshotProgress) => void
+): Promise<ArrayBuffer> {
+	if (signal?.aborted) throw createAbortError();
+	const res = await fetch(manifestUrl, { cache: 'no-cache', signal });
+	if (!res.ok) {
+		throw new Error(`Snapshot manifest fetch failed (${res.status}) for ${manifestUrl}`);
+	}
+	const manifest = parseVdsShardManifest(await res.json());
+	const chunkCache = await openSnapshotChunkCache();
+	const out = new Uint8Array(manifest.totalBytes);
+	const chunksTotal = manifest.chunks.length;
+	let loadedBytes = 0;
+	let chunksDone = 0;
+	let nextIndex = 0;
+	let firstError: unknown = null;
+	const workerCount = Math.min(SHARDED_MAX_CONCURRENT_CHUNKS, Math.max(1, chunksTotal));
+
+	const runWorker = async (): Promise<void> => {
+		for (;;) {
+			if (firstError !== null) return;
+			if (signal?.aborted) {
+				firstError = createAbortError();
+				return;
+			}
+			const idx = nextIndex++;
+			if (idx >= chunksTotal) return;
+			const chunk = manifest.chunks[idx];
+			const chunkUrl = resolveShardChunkUrl(manifestUrl, manifest.chunkDir, chunk.hash);
+			try {
+				const bytes = await fetchVerifiedShardChunk(chunkUrl, chunk, chunkCache, signal);
+				out.set(bytes, chunk.offset);
+				loadedBytes += bytes.byteLength;
+				chunksDone++;
+				onProgress?.({
+					url: manifestUrl,
+					loadedBytes,
+					totalBytes: manifest.totalBytes,
+					chunksDone,
+					chunksTotal,
+				});
+			} catch (err) {
+				if (firstError === null) firstError = err;
+				return;
+			}
+		}
+	};
+
+	const workers: Promise<void>[] = [];
+	for (let i = 0; i < workerCount; i++) {
+		workers.push(runWorker());
+	}
+	await Promise.all(workers);
+	if (firstError !== null) throw firstError;
+	if (signal?.aborted) throw createAbortError();
+
+	if (!(chunksTotal === 1 && manifest.chunks[0].hash === manifest.sha256)) {
+		const fullHash = await computeSha256Hex(out);
+		if (fullHash !== manifest.sha256) {
+			throw new Error(
+				`Reassembled snapshot SHA-256 mismatch for ${manifestUrl}: expected ${manifest.sha256}, got ${fullHash}`
+			);
+		}
+	}
+
+	return out.buffer;
+}
 
 export function resetSnapshotCacheStateForTest(): void {
 	snapshotManifestPromise = null;
@@ -608,8 +991,12 @@ function startSnapshotBytesFetch(
 
 export async function fetchCachedSnapshotBytes(
 	stateImageUrl: string,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	onProgress?: (progress: ShardedSnapshotProgress) => void
 ): Promise<ArrayBuffer | null> {
+	if (isShardedSnapshotUrl(stateImageUrl)) {
+		return await fetchShardedSnapshotBytes(assetUrl(stateImageUrl), signal, onProgress);
+	}
 	const [manifest, cache] = await Promise.all([loadSnapshotManifest(), openSnapshotCache()]);
 	const { baseUrl, versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
 	const inFlightBytes = snapshotBytesInFlight.get(versionedUrl);
@@ -658,6 +1045,7 @@ export async function fetchCachedSnapshotBytes(
 
 export function prefetchSnapshot(stateImageUrl: string): void {
 	if (!stateImageUrl || !stateImageUrl.trim()) return;
+	if (isShardedSnapshotUrl(stateImageUrl)) return;
 	const baseUrl = assetUrl(stateImageUrl);
 	if (snapshotPrefetchInFlight.has(baseUrl)) return;
 	let task!: Promise<void>;

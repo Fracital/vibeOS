@@ -117,6 +117,7 @@ interface CoreExports {
 	vibe_push_mic_pcm?(h: number, samples: number, sampleRate: number): void;
 	vibe_is_audio_recording?(h: number): number;
 	vibe_mix_audio_samples?(h: number, outPtr: number, frames: number, sampleRate: number): number;
+	vibe_mix_audio_samples_nonzero?(h: number, outPtr: number, frames: number, sampleRate: number): number;
 	vibe_net_poll_tx?(h: number, outPtr: number, maxLen: number): number;
 	vibe_net_push_rx?(h: number, data: number, len: number): number;
 	vibe_take_host_launch?(h: number, outPtr: number, maxLen: number): number;
@@ -288,7 +289,7 @@ function pollMicDemand(now = performance.now()): void {
 }
 
 function pollAudio(t0: number, t1: number): void {
-	if (audioMuted || !x || !h || !x.vibe_mix_audio_samples) {
+	if (audioMuted || !x || !h || (!x.vibe_mix_audio_samples && !x.vibe_mix_audio_samples_nonzero)) {
 		lastAudioPollMs = 0;
 		return;
 	}
@@ -302,8 +303,17 @@ function pollAudio(t0: number, t1: number): void {
 		audioBufPtr = (x.vibe_alloc_aligned ? x.vibe_alloc_aligned(byteLen, 4) : x.vibe_alloc(byteLen)) >>> 0;
 		if (!audioBufPtr) return;
 	}
-	const got = x.vibe_mix_audio_samples(h, audioBufPtr, frames, AUDIO_SAMPLE_RATE) >>> 0;
-	if (got === 0) return;
+	let got = 0;
+	let nonSilent = false;
+	if (x.vibe_mix_audio_samples_nonzero) {
+		const packed = x.vibe_mix_audio_samples_nonzero(h, audioBufPtr, frames, AUDIO_SAMPLE_RATE) >>> 0;
+		got = packed >>> 1;
+		nonSilent = (packed & 1) !== 0;
+		if (got === 0 || !nonSilent) return;
+	} else {
+		got = x.vibe_mix_audio_samples!(h, audioBufPtr, frames, AUDIO_SAMPLE_RATE) >>> 0;
+		if (got === 0) return;
+	}
 	const sampleCount = Math.min(got, AUDIO_MAX_FRAMES) * 2;
 	const buf = mem();
 	if (cachedAudioF32Buf !== buf || cachedAudioF32Ptr !== audioBufPtr || !cachedAudioF32) {
@@ -312,15 +322,16 @@ function pollAudio(t0: number, t1: number): void {
 		cachedAudioF32 = new Float32Array(buf, audioBufPtr, AUDIO_MAX_FRAMES * 2);
 	}
 	const view = cachedAudioF32;
-	let nonSilent = false;
-	for (let i = 0; i < sampleCount; i++) {
-		const s = view[i];
-		if (s !== 0 && Number.isFinite(s)) {
-			nonSilent = true;
-			break;
+	if (!nonSilent) {
+		for (let i = 0; i < sampleCount; i++) {
+			const s = view[i];
+			if (s !== 0 && Number.isFinite(s)) {
+				nonSilent = true;
+				break;
+			}
 		}
+		if (!nonSilent) return;
 	}
-	if (!nonSilent) return;
 	const out = new Float32Array(sampleCount);
 	out.set(view.subarray(0, sampleCount));
 	post({ type: 'audioPcm', pcm: out.buffer, sampleRate: AUDIO_SAMPLE_RATE }, [out.buffer]);

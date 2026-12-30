@@ -1582,6 +1582,37 @@ pub unsafe extern "C" fn vibe_mix_audio_samples(h: *mut Host, out_ptr: *mut f32,
 	copy_frames as u32
 }
 
+/// Companion to `vibe_mix_audio_samples` that preserves its ABI while reporting whether any mixed
+/// sample is non-zero and finite. Returns `(frames << 1) | non_zero`.
+///
+/// # Safety
+/// `h` from vibe_create_machine; `out_ptr` is valid for at least `min(frames, 16384) * 2` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_mix_audio_samples_nonzero(
+	h: *mut Host,
+	out_ptr: *mut f32,
+	frames: u32,
+	sample_rate: f64,
+) -> u32 {
+	let Some(m) = (unsafe { host(h) }).and_then(|h| h.machine.as_mut()) else { return 0 };
+	if out_ptr.is_null() || frames == 0 {
+		return 0;
+	}
+	let clamped = (frames as usize).min(16_384);
+	let samples = m.mix_audio_samples(clamped, sample_rate);
+	let copy_frames = (samples.len() / 2).min(clamped);
+	if copy_frames == 0 {
+		return 0;
+	}
+	let count = copy_frames * 2;
+	let slice = &samples[..count];
+	let non_zero = slice.iter().any(|&s| s != 0.0 && s.is_finite());
+	if non_zero {
+		unsafe { std::ptr::copy_nonoverlapping(slice.as_ptr(), out_ptr, count) };
+	}
+	((copy_frames as u32) << 1) | (non_zero as u32)
+}
+
 /// Pops the oldest transmitted Ethernet frame from the guest NIC into `out_ptr`.
 /// Returns the frame length on success, `0` when no frame is queued, `-1` if `h` is invalid or
 /// no machine is loaded, or `-frame_len` if `out_ptr` is null or `max_len` is too small (leaving

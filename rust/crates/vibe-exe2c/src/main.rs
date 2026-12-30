@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 use vibe_exe2c::cfg::{cfg64_to_cfg32, discover_cfg_64, seed_from_ida_json, CfgOptions64};
 use vibe_exe2c::compile::{
-    compile_c_to_wasm, compile_split_c_to_wasm, CLANG_FLAGS, CLANG_SPLIT_FLAGS, WASM_LD_FLAGS,
-    WASM_LD_SPLIT_FLAGS, WASM_OPT_FLAGS, WASM_OPT_SPLIT_FLAGS,
+    compile_c_to_wasm_with_options, compile_split_c_to_wasm_with_options, CLANG_FLAGS,
+    CLANG_SPLIT_FLAGS, WASM_LD_FLAGS, WASM_LD_SPLIT_FLAGS, WASM_OPT_FLAGS, WASM_OPT_SPLIT_FLAGS,
 };
 use vibe_exe2c::lift::{
     lift_program_to_c, lift_program_to_c_64, lift_program_to_c_64_split, lift_program_to_c_split,
@@ -38,6 +38,7 @@ fn usage() {
            --split-funcs <N>         Split lifted C99 into N-func translation units + parallel clang\n\
            --no-compile              Only emit C99 (skip clang/wasm-ld/wasm-opt)\n\
            --no-baseline             Skip redundant -O0 raw.o/raw.wasm baseline compile\n\
+           --no-tail-call            Disable WASM tail-call proposal flags for wabt compatibility\n\
            --keep-intermediates      Keep .raw.o/.raw.wasm/.lto.o/.lto.wasm files"
     );
 }
@@ -63,6 +64,7 @@ fn main() {
     let mut split_funcs: Option<usize> = None;
     let mut no_compile = false;
     let mut no_baseline = false;
+    let mut no_tail_call = false;
     let mut keep_intermediates = false;
 
     let mut i = 1;
@@ -144,6 +146,7 @@ fn main() {
             }
             "--no-compile" => no_compile = true,
             "--no-baseline" => no_baseline = true,
+            "--no-tail-call" => no_tail_call = true,
             "--keep-intermediates" => keep_intermediates = true,
             other => {
                 if other.starts_with('-') {
@@ -487,9 +490,21 @@ fn main() {
 
     if !no_compile {
         let compile_res = if let Some((ref split_dir, ref c_files)) = split_compile_inputs {
-            compile_split_c_to_wasm(split_dir, c_files, &wasm_path, keep_intermediates)
+            compile_split_c_to_wasm_with_options(
+                split_dir,
+                c_files,
+                &wasm_path,
+                keep_intermediates,
+                no_tail_call,
+            )
         } else {
-            compile_c_to_wasm(&c_path, &wasm_path, keep_intermediates, no_baseline)
+            compile_c_to_wasm_with_options(
+                &c_path,
+                &wasm_path,
+                keep_intermediates,
+                no_baseline,
+                no_tail_call,
+            )
         };
         let (c_flags, ld_flags, opt_flags) = if split_compile_inputs.is_some() {
             (CLANG_SPLIT_FLAGS, WASM_LD_SPLIT_FLAGS, WASM_OPT_SPLIT_FLAGS)
@@ -512,6 +527,7 @@ fn main() {
                 manifest["compile"] = serde_json::json!({
                     "wasm_path": wasm_path.display().to_string(),
                     "no_baseline": no_baseline,
+                    "no_tail_call": no_tail_call,
                     "split_funcs": split_funcs,
                     "clang": rep.clang_path,
                     "clang_flags": c_flags,

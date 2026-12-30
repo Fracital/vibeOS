@@ -78,7 +78,7 @@ fn safe_name(s: &str) -> String {
 
 /// Extracts the base snapshot stem (for example `"tiny10"` from
 /// `"https://pages.eli.gift/vibedos/states/tiny10.vds.br"`, `"/vibedos-states/tiny10.vds"`,
-/// `"tiny10.vds.br"`, or `"tiny10"`).
+/// `"tiny10.vds.manifest.json"`, `"tiny10.vds.br"`, or `"tiny10"`).
 pub fn snapshot_stem(spec: &str) -> Option<String> {
 	let trimmed = spec.trim();
 	if trimmed.is_empty() {
@@ -89,9 +89,335 @@ pub fn snapshot_stem(spec: &str) -> Option<String> {
 	if file.is_empty() {
 		return None;
 	}
-	let stem = file.strip_suffix(".br").unwrap_or(file);
-	let stem = stem.strip_suffix(".vds").unwrap_or(stem);
+	let stem = file
+		.strip_suffix(".vds.manifest.json")
+		.or_else(|| file.strip_suffix(".br").and_then(|s| s.strip_suffix(".vds")))
+		.or_else(|| file.strip_suffix(".vds"))
+		.unwrap_or(file);
 	if stem.is_empty() { None } else { Some(stem.to_string()) }
+}
+
+/// Returns true when `spec` references a sharded `.vds.manifest.json` snapshot manifest.
+pub fn is_sharded_manifest_spec(spec: &str) -> bool {
+	let trimmed = spec.trim();
+	if trimmed.is_empty() {
+		return false;
+	}
+	let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+	without_query.to_ascii_lowercase().ends_with(".vds.manifest.json")
+}
+
+const SHARD_MAX_CHUNK_BYTES: u64 = 25 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VdsChunk {
+	pub hash: String,
+	pub offset: u64,
+	pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VdsShardManifest {
+	pub version: u64,
+	pub kind: String,
+	pub id: String,
+	pub filename: String,
+	pub codec: String,
+	pub total_bytes: u64,
+	pub sha256: String,
+	pub chunk_dir: String,
+	pub chunk_max_bytes: u64,
+	pub chunks: Vec<VdsChunk>,
+}
+
+fn is_valid_sha256_lower_hex(s: &str) -> bool {
+	s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn json_exact_u64(v: &crate::ui::serde_json_lite::Value) -> Option<u64> {
+	let n = v.num()?;
+	if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > (1u64 << 53) as f64 {
+		return None;
+	}
+	Some(n as u64)
+}
+
+fn validate_chunk_dir(dir: &str) -> Result<String, String> {
+	let cleaned = dir.trim().trim_end_matches('/');
+	if cleaned.is_empty() || cleaned.starts_with('/') || cleaned.contains('\\') {
+		return Err(format!("invalid chunkDir: {dir:?}"));
+	}
+	for part in cleaned.split('/') {
+		if part.is_empty() || part == "." || part == ".." {
+			return Err(format!("invalid chunkDir: {dir:?}"));
+		}
+	}
+	Ok(cleaned.to_string())
+}
+
+/// Parses and validates a `<stem>.vds.manifest.json` payload.
+pub fn parse_vds_shard_manifest(text: &str) -> Result<VdsShardManifest, String> {
+	let root = crate::ui::serde_json_lite::parse(text).map_err(|e| format!("invalid manifest JSON: {e}"))?;
+	let version = root.get("version").and_then(json_exact_u64).ok_or_else(|| "missing or invalid version".to_string())?;
+	if version != 1 {
+		return Err(format!("unsupported manifest version: {version}"));
+	}
+	let kind = root.get("kind").and_then(|v| v.str()).unwrap_or("").trim().to_string();
+	if kind != "vds-brotli" {
+		return Err(format!("unsupported manifest kind: {kind:?}"));
+	}
+	let codec = root.get("codec").and_then(|v| v.str()).unwrap_or("").trim().to_string();
+	if codec != "br" {
+		return Err(format!("unsupported manifest codec: {codec:?}"));
+	}
+	let id = root.get("id").and_then(|v| v.str()).unwrap_or("").trim().to_string();
+	if id.is_empty() {
+		return Err("missing manifest id".into());
+	}
+	let filename = root.get("filename").and_then(|v| v.str()).unwrap_or("").trim().to_string();
+	if filename.is_empty() {
+		return Err("missing manifest filename".into());
+	}
+	let total_bytes = root.get("totalBytes").and_then(json_exact_u64).ok_or_else(|| "missing or invalid totalBytes".to_string())?;
+	let sha256 = root.get("sha256").and_then(|v| v.str()).unwrap_or("").trim().to_string();
+	if !is_valid_sha256_lower_hex(&sha256) {
+		return Err("missing or invalid full sha256".into());
+	}
+	let chunk_dir_raw = match root.get("chunkDir") {
+		Some(v) => v.str().ok_or_else(|| "invalid chunkDir".to_string())?,
+		None => "chunks",
+	};
+	let chunk_dir = validate_chunk_dir(chunk_dir_raw)?;
+	let chunk_max_bytes = root
+		.get("chunkMaxBytes")
+		.and_then(json_exact_u64)
+		.ok_or_else(|| "missing or invalid chunkMaxBytes".to_string())?;
+	if chunk_max_bytes == 0 || chunk_max_bytes > SHARD_MAX_CHUNK_BYTES {
+		return Err(format!("invalid chunkMaxBytes: {chunk_max_bytes}"));
+	}
+	let raw_chunks = match root.get("chunks") {
+		Some(crate::ui::serde_json_lite::Value::Arr(a)) => a.as_slice(),
+		_ => return Err("manifest chunks must be an array".into()),
+	};
+	if total_bytes > 0 && raw_chunks.is_empty() {
+		return Err("non-empty snapshot has no chunks".into());
+	}
+	let mut expected_offset = 0u64;
+	let mut chunks = Vec::with_capacity(raw_chunks.len());
+	for (i, item) in raw_chunks.iter().enumerate() {
+		let hash = item.get("hash").and_then(|v| v.str()).unwrap_or("").trim().to_string();
+		if !is_valid_sha256_lower_hex(&hash) {
+			return Err(format!("chunk {i} has invalid hash"));
+		}
+		let offset = item.get("offset").and_then(json_exact_u64).ok_or_else(|| format!("chunk {i} missing or invalid offset"))?;
+		if offset != expected_offset {
+			return Err(format!("chunk {i} offset {offset} != expected {expected_offset}"));
+		}
+		let size = item.get("size").and_then(json_exact_u64).ok_or_else(|| format!("chunk {i} missing or invalid size"))?;
+		if size == 0 || size > chunk_max_bytes {
+			return Err(format!("chunk {i} has invalid size {size}"));
+		}
+		chunks.push(VdsChunk { hash, offset, size });
+		expected_offset = expected_offset.checked_add(size).ok_or_else(|| format!("chunk {i} offset overflow"))?;
+	}
+	if expected_offset != total_bytes {
+		return Err(format!("chunk sizes sum to {expected_offset}, expected {total_bytes}"));
+	}
+	Ok(VdsShardManifest {
+		version,
+		kind,
+		id,
+		filename,
+		codec,
+		total_bytes,
+		sha256,
+		chunk_dir,
+		chunk_max_bytes,
+		chunks,
+	})
+}
+
+fn manifest_base_dir_url(manifest_url: &str) -> String {
+	let trimmed = manifest_url.trim();
+	let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+	match without_query.rfind('/') {
+		Some(idx) => without_query[..=idx].to_string(),
+		None => String::new(),
+	}
+}
+
+fn file_matches_size_and_sha256(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
+	let Ok(meta) = std::fs::metadata(path) else {
+		return false;
+	};
+	if meta.len() != expected_size {
+		return false;
+	}
+	crate::update::file_sha256(path).as_deref() == Some(expected_sha256)
+}
+
+fn fetch_chunk_verified(url: &str, dest: &Path, expected_size: u64, expected_hash: &str) -> Result<(), String> {
+	if dest.is_file() {
+		if file_matches_size_and_sha256(dest, expected_size, expected_hash) {
+			return Ok(());
+		}
+		let _ = std::fs::remove_file(dest);
+	}
+	if let Some(dir) = dest.parent() {
+		std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+	}
+	let tmp = dest.with_extension(format!("bin.{}.tmp", std::process::id()));
+	for attempt in 0..2 {
+		let ok = std::process::Command::new("curl")
+			.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600", "-o"])
+			.arg(&tmp)
+			.arg(url)
+			.stderr(std::process::Stdio::null())
+			.status()
+			.map(|s| s.success())
+			.unwrap_or(false);
+		if !ok {
+			let _ = std::fs::remove_file(&tmp);
+			if attempt == 0 {
+				continue;
+			}
+			return Err(format!("cannot fetch chunk {expected_hash} from {url}"));
+		}
+		let meta = std::fs::metadata(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+		if meta.len() != expected_size {
+			let _ = std::fs::remove_file(&tmp);
+			if attempt == 0 {
+				continue;
+			}
+			return Err(format!("chunk {expected_hash} size mismatch from {url}: got {}, expected {expected_size}", meta.len()));
+		}
+		let have = crate::update::file_sha256(&tmp).unwrap_or_default();
+		if have != expected_hash {
+			let _ = std::fs::remove_file(&tmp);
+			if attempt == 0 {
+				continue;
+			}
+			return Err(format!("chunk SHA-256 mismatch for {url}: expected {expected_hash}, got {have}"));
+		}
+		std::fs::rename(&tmp, dest).map_err(|e| {
+			let _ = std::fs::remove_file(&tmp);
+			format!("cannot install chunk to {}: {e}", dest.display())
+		})?;
+		return Ok(());
+	}
+	Err(format!("cannot fetch chunk {expected_hash} from {url}"))
+}
+
+fn reassemble_sharded_manifest_with_dir(
+	manifest: &VdsShardManifest,
+	manifest_url: Option<&str>,
+	local_manifest_dir: Option<&Path>,
+	chunks_cache_dir: &Path,
+	dest_vds_br: &Path,
+) -> Result<PathBuf, String> {
+	if dest_vds_br.is_file() && file_matches_size_and_sha256(dest_vds_br, manifest.total_bytes, &manifest.sha256) {
+		return Ok(dest_vds_br.to_path_buf());
+	}
+	let mut chunk_paths: Vec<PathBuf> = Vec::with_capacity(manifest.chunks.len());
+	let base_url = manifest_url.map(manifest_base_dir_url);
+	for chunk in &manifest.chunks {
+		if let Some(local_dir) = local_manifest_dir {
+			let local_chunk = local_dir.join(&manifest.chunk_dir).join(format!("{}.bin", chunk.hash));
+			if local_chunk.is_file() && file_matches_size_and_sha256(&local_chunk, chunk.size, &chunk.hash) {
+				chunk_paths.push(local_chunk);
+				continue;
+			}
+		}
+		let cached_chunk = chunks_cache_dir.join(format!("{}.bin", chunk.hash));
+		if cached_chunk.is_file() && file_matches_size_and_sha256(&cached_chunk, chunk.size, &chunk.hash) {
+			chunk_paths.push(cached_chunk);
+			continue;
+		}
+		let Some(ref base) = base_url else {
+			return Err(format!("missing local chunk {} in {}", chunk.hash, chunks_cache_dir.display()));
+		};
+		let chunk_url = format!("{base}{}/{}.bin", manifest.chunk_dir, chunk.hash);
+		fetch_chunk_verified(&chunk_url, &cached_chunk, chunk.size, &chunk.hash)?;
+		chunk_paths.push(cached_chunk);
+	}
+	if let Some(dir) = dest_vds_br.parent() {
+		std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+	}
+	let tmp = dest_vds_br.with_extension(format!("br.{}.tmp", std::process::id()));
+	let write_res = (|| -> std::io::Result<()> {
+		let mut out = File::create(&tmp)?;
+		for chunk_path in &chunk_paths {
+			let mut src = File::open(chunk_path)?;
+			std::io::copy(&mut src, &mut out)?;
+		}
+		out.flush()?;
+		Ok(())
+	})();
+	if let Err(e) = write_res {
+		let _ = std::fs::remove_file(&tmp);
+		return Err(format!("cannot reassemble {}: {e}", dest_vds_br.display()));
+	}
+	let meta = std::fs::metadata(&tmp).map_err(|e| {
+		let _ = std::fs::remove_file(&tmp);
+		format!("{}: {e}", tmp.display())
+	})?;
+	if meta.len() != manifest.total_bytes {
+		let _ = std::fs::remove_file(&tmp);
+		return Err(format!("reassembled snapshot size mismatch: got {}, expected {}", meta.len(), manifest.total_bytes));
+	}
+	let have = crate::update::file_sha256(&tmp).unwrap_or_default();
+	if have != manifest.sha256 {
+		let _ = std::fs::remove_file(&tmp);
+		return Err(format!("reassembled snapshot SHA-256 mismatch: expected {}, got {have}", manifest.sha256));
+	}
+	std::fs::rename(&tmp, dest_vds_br).map_err(|e| {
+		let _ = std::fs::remove_file(&tmp);
+		format!("cannot install reassembled snapshot to {}: {e}", dest_vds_br.display())
+	})?;
+	Ok(dest_vds_br.to_path_buf())
+}
+
+/// Downloads a sharded `.vds.manifest.json`, caches verified chunks under
+/// `<cache_dir>/chunks/<sha256>.bin`, and stream-reassembles to `dest_vds_br`
+/// only when its SHA-256 mismatches or it does not exist yet.
+pub fn fetch_sharded_manifest(manifest_url: &str, dest_vds_br: &Path) -> Result<PathBuf, String> {
+	let out = std::process::Command::new("curl")
+		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "30", manifest_url])
+		.stderr(std::process::Stdio::null())
+		.output()
+		.map_err(|e| format!("cannot fetch manifest {manifest_url}: {e}"))?;
+	if !out.status.success() {
+		return Err(format!("cannot fetch manifest {manifest_url}"));
+	}
+	let text = String::from_utf8_lossy(&out.stdout);
+	let manifest = parse_vds_shard_manifest(&text)?;
+	let chunks_cache_dir = cache_dir().join("chunks");
+	reassemble_sharded_manifest_with_dir(&manifest, Some(manifest_url), None, &chunks_cache_dir, dest_vds_br)
+}
+
+fn find_local_manifest_path(spec: &str) -> Option<PathBuf> {
+	let trimmed = spec.trim();
+	if !is_sharded_manifest_spec(trimmed) {
+		return None;
+	}
+	if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+		return None;
+	}
+	let direct = PathBuf::from(trimmed);
+	if direct.is_file() {
+		return Some(direct);
+	}
+	let root = crate::repo_root();
+	let rel = trimmed.trim_start_matches('/');
+	let pub_path = root.join("public").join(rel);
+	if pub_path.is_file() {
+		return Some(pub_path);
+	}
+	let root_path = root.join(rel);
+	if root_path.is_file() {
+		return Some(root_path);
+	}
+	None
 }
 
 /// Checks local snapshot locations without performing any network request.
@@ -109,7 +435,7 @@ pub fn find_local_snapshot(spec: &str) -> Option<PathBuf> {
 	}
 	let is_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
 	let root = crate::repo_root();
-	if !is_url {
+	if !is_url && !is_sharded_manifest_spec(trimmed) {
 		let direct = PathBuf::from(trimmed);
 		if direct.is_file() {
 			return Some(direct);
@@ -312,6 +638,28 @@ fn is_in_download_cache(path: &Path) -> bool {
 pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
 	let trimmed = spec.trim();
 	let is_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+	if is_sharded_manifest_spec(trimmed) {
+		let stem = snapshot_stem(trimmed).ok_or_else(|| format!("{trimmed}: invalid manifest snapshot spec"))?;
+		let dest = cache_dir().join("states").join(format!("{stem}.vds.br"));
+		if is_url {
+			return fetch_sharded_manifest(trimmed, &dest);
+		}
+		let remote_url = format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.manifest.json");
+		if let Some(local_manifest) = find_local_manifest_path(trimmed) {
+			let text = std::fs::read_to_string(&local_manifest)
+				.map_err(|e| format!("{}: {e}", local_manifest.display()))?;
+			let manifest = parse_vds_shard_manifest(&text)?;
+			let chunks_cache_dir = cache_dir().join("chunks");
+			return reassemble_sharded_manifest_with_dir(
+				&manifest,
+				Some(&remote_url),
+				local_manifest.parent(),
+				&chunks_cache_dir,
+				&dest,
+			);
+		}
+		return fetch_sharded_manifest(&remote_url, &dest);
+	}
 	if let Some(local) = find_local_snapshot(spec) {
 		if is_in_download_cache(&local) && local.extension() == Some(OsStr::new("br")) {
 			let manifest = remote_snapshot_manifest();
@@ -530,8 +878,109 @@ mod tests {
 		assert_eq!(snapshot_stem("tiny10").as_deref(), Some("tiny10"));
 		assert_eq!(snapshot_stem("tiny10.vds").as_deref(), Some("tiny10"));
 		assert_eq!(snapshot_stem("tiny10.vds.br").as_deref(), Some("tiny10"));
+		assert_eq!(snapshot_stem("tiny10.vds.manifest.json").as_deref(), Some("tiny10"));
+		assert_eq!(snapshot_stem("/vibedos-states/win2k-smp.vds.manifest.json?h=abc").as_deref(), Some("win2k-smp"));
 		assert_eq!(snapshot_stem("/vibedos-states/winxp.vds.br").as_deref(), Some("winxp"));
 		assert_eq!(snapshot_stem("https://pages.eli.gift/vibedos/states/tiny10.vds.br").as_deref(), Some("tiny10"));
+		assert!(is_sharded_manifest_spec("/vibedos-states/tiny7.vds.manifest.json"));
+		assert!(is_sharded_manifest_spec("https://vibeos.fracit.al/vibedos-states/tiny7.vds.manifest.json?v=1"));
+		assert!(!is_sharded_manifest_spec("/vibedos-states/tiny7.vds.br"));
+	}
+
+	#[test]
+	fn parse_vds_shard_manifest_validates_schema_and_contiguity() {
+		let h0 = "a".repeat(64);
+		let h1 = "b".repeat(64);
+		let full = "c".repeat(64);
+		let valid = format!(
+			r#"{{
+				"version": 1,
+				"kind": "vds-brotli",
+				"id": "tiny7",
+				"filename": "tiny7.vds.br",
+				"codec": "br",
+				"totalBytes": 15,
+				"sha256": "{full}",
+				"chunkDir": "chunks",
+				"chunkMaxBytes": 16777216,
+				"chunks": [
+					{{ "hash": "{h0}", "offset": 0, "size": 10 }},
+					{{ "hash": "{h1}", "offset": 10, "size": 5 }}
+				]
+			}}"#
+		);
+		let parsed = parse_vds_shard_manifest(&valid).unwrap();
+		assert_eq!(parsed.id, "tiny7");
+		assert_eq!(parsed.total_bytes, 15);
+		assert_eq!(parsed.chunks.len(), 2);
+
+		let bad_gap = valid.replace(r#""offset": 10"#, r#""offset": 11"#);
+		assert!(parse_vds_shard_manifest(&bad_gap).is_err());
+		let bad_dir = valid.replace(r#""chunks""#, r#""../escape""#);
+		assert!(parse_vds_shard_manifest(&bad_dir).is_err());
+	}
+
+	#[test]
+	fn reassemble_sharded_manifest_caches_and_verifies_sha256() {
+		let dir = std::env::temp_dir().join(format!("vibebox-shard-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let manifest_dir = dir.join("manifest");
+		let chunks_dir = manifest_dir.join("chunks");
+		let cache_chunks = dir.join("cache_chunks");
+		std::fs::create_dir_all(&chunks_dir).unwrap();
+		std::fs::create_dir_all(&cache_chunks).unwrap();
+
+		let c0 = b"hello-shard-0-".to_vec();
+		let c1 = b"world-shard-1".to_vec();
+		let mut full = Vec::new();
+		full.extend_from_slice(&c0);
+		full.extend_from_slice(&c1);
+
+		let p0_tmp = chunks_dir.join("p0.tmp");
+		let p1_tmp = chunks_dir.join("p1.tmp");
+		let full_tmp = dir.join("full.tmp");
+		std::fs::write(&p0_tmp, &c0).unwrap();
+		std::fs::write(&p1_tmp, &c1).unwrap();
+		std::fs::write(&full_tmp, &full).unwrap();
+
+		let Some(h0) = crate::update::file_sha256(&p0_tmp) else {
+			let _ = std::fs::remove_dir_all(&dir);
+			return;
+		};
+		let h1 = crate::update::file_sha256(&p1_tmp).unwrap();
+		let hfull = crate::update::file_sha256(&full_tmp).unwrap();
+
+		std::fs::rename(&p0_tmp, chunks_dir.join(format!("{h0}.bin"))).unwrap();
+		std::fs::rename(&p1_tmp, chunks_dir.join(format!("{h1}.bin"))).unwrap();
+		let _ = std::fs::remove_file(&full_tmp);
+
+		let manifest = VdsShardManifest {
+			version: 1,
+			kind: "vds-brotli".into(),
+			id: "test".into(),
+			filename: "test.vds.br".into(),
+			codec: "br".into(),
+			total_bytes: full.len() as u64,
+			sha256: hfull,
+			chunk_dir: "chunks".into(),
+			chunk_max_bytes: 16 * 1024 * 1024,
+			chunks: vec![
+				VdsChunk { hash: h0, offset: 0, size: c0.len() as u64 },
+				VdsChunk { hash: h1, offset: c0.len() as u64, size: c1.len() as u64 },
+			],
+		};
+
+		let dest = dir.join("states/test.vds.br");
+		let out = reassemble_sharded_manifest_with_dir(&manifest, None, Some(&manifest_dir), &cache_chunks, &dest).unwrap();
+		assert_eq!(out, dest);
+		assert_eq!(std::fs::read(&dest).unwrap(), full);
+
+		// Second call hits verified dest directly even if local chunks are removed.
+		std::fs::remove_dir_all(&chunks_dir).unwrap();
+		let out2 = reassemble_sharded_manifest_with_dir(&manifest, None, Some(&manifest_dir), &cache_chunks, &dest).unwrap();
+		assert_eq!(out2, dest);
+
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]

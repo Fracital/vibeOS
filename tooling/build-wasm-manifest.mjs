@@ -1,6 +1,7 @@
 // Generate public/vibedos-wasm/manifest.json mapping each compiled *.wasm module
-// to the first 12 hex chars of its SHA-256 digest. Used by src/nt/x86hle/wasmManifest.ts
-// to append ?h=<hash> so deploys bust browser and CDN caches cleanly.
+// and *.shards.json manifest to the first 12 hex chars of its SHA-256 digest.
+// Used by src/nt/x86hle/wasmManifest.ts to append ?h=<hash> so deploys bust
+// browser and CDN caches cleanly.
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -8,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const HASH_PREFIX_LEN = 12;
 const MAX_WALK_DEPTH = 8;
-const WASM_FILE_RE = /\.wasm$/i;
+const WASM_FILE_RE = /(\.wasm|\.shards\.json)$/i;
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const wasmDir = join(repoRoot, 'public', 'vibedos-wasm');

@@ -6768,10 +6768,12 @@ mod tests {
 		// SimPointer active surfaces: psoColor (0x00880094, crossing a 4 KiB page boundary into
 		// non-contiguous physical page 0x0A000 via page table at 0x09000), psoMask (0x00890094),
 		// and psoSave (0x008a0094).
+		let pd_pa = 0x1_0000usize;
 		let pt_pa = 0x9000usize;
 		let sim_color_base = 0x4A50usize; // bits start at 0x4AA4 -> 0x55C bytes in page 0x4000, 0xAA4 bytes in page 0xA000
 		let sim_color_va = 0x0026_7AA4u32;
 		let sim_color_page1 = 0xA000usize;
+		write_u32(&mut ram, pd_pa + ((sim_color_va >> 22) as usize) * 4, (pt_pa as u32) | 0x67);
 		let pte_idx = ((sim_color_va >> 12) & 0x3FF) as usize;
 		write_u32(&mut ram, pt_pa + pte_idx * 4, 0x4000 | 0x67);
 		write_u32(&mut ram, pt_pa + (pte_idx + 1) * 4, (sim_color_page1 as u32) | 0x67);
@@ -6820,7 +6822,7 @@ mod tests {
 		assert!(!sup.is_suppressed());
 
 		// Paged mode blanks 3 system cursors + psoMask + psoColor = 5 surfaces
-		let count = sup.sync(&mut ram, 0x0003_0000, true);
+		let count = sup.sync(&mut ram, pd_pa as u32, true);
 		assert_eq!(count, 5);
 		assert!(sup.is_suppressed());
 		for &b in &cur_bases {
@@ -6836,7 +6838,7 @@ mod tests {
 		assert!(ram[sim_save_base + 0x54..sim_save_base + 0x54 + 4096].iter().all(|&x| x == 0x80));
 
 		// Reversible restore for Pointer Lock (6 saved chunks: 3 cursors + psoMask + 2 psoColor pages)
-		let restored = sup.sync(&mut ram, 0x0003_0000, false);
+		let restored = sup.sync(&mut ram, pd_pa as u32, false);
 		assert_eq!(restored, 6);
 		assert!(!sup.is_suppressed());
 		for &b in &cur_bases {

@@ -27,11 +27,89 @@ export interface AudioBufferSourceNodeLike {
 export interface AudioContextLike {
 	readonly currentTime: number;
 	readonly state: string;
+	readonly sampleRate?: number;
 	readonly destination: unknown;
+	readonly audioWorklet?: { addModule(url: string): Promise<void> };
 	createBuffer(numberOfChannels: number, length: number, sampleRate: number): AudioBufferLike;
 	createBufferSource(): AudioBufferSourceNodeLike;
 	resume(): Promise<void>;
 	close(): Promise<void>;
+}
+
+const WORKLET_PROCESSOR_NAME = 'vibebox-audio-player';
+const RING_HEADER_INT32S = 4;
+const RING_HEADER_BYTES = RING_HEADER_INT32S * 4;
+const RING_CAPACITY_FRAMES = 16384; // Power of 2 (~341 ms at 48 kHz, ~371 ms at 44.1 kHz).
+const CTRL_WRITE = 0;
+const CTRL_READ = 1;
+const CTRL_MUTED = 2;
+
+const WORKLET_SOURCE = `
+class VibeBoxAudioPlayerProcessor extends AudioWorkletProcessor {
+	constructor(options) {
+		super();
+		const opts = (options && options.processorOptions) || {};
+		this.ctrl = new Int32Array(opts.sab, 0, ${RING_HEADER_INT32S});
+		this.pcm = new Float32Array(opts.sab, ${RING_HEADER_BYTES}, opts.capacityFrames * 2);
+		this.mask = (opts.capacityFrames - 1) | 0;
+	}
+
+	process(_inputs, outputs) {
+		const output = outputs && outputs[0];
+		const outL = output && output[0];
+		if (!outL || outL.length === 0) return true;
+		const outR = output.length > 1 ? output[1] : null;
+		const writeIdx = Atomics.load(this.ctrl, ${CTRL_WRITE});
+		const readIdx = Atomics.load(this.ctrl, ${CTRL_READ});
+		if (Atomics.load(this.ctrl, ${CTRL_MUTED}) !== 0) {
+			outL.fill(0);
+			if (outR) outR.fill(0);
+			if (readIdx !== writeIdx) {
+				Atomics.store(this.ctrl, ${CTRL_READ}, writeIdx);
+			}
+			return true;
+		}
+		const avail = (writeIdx - readIdx) >>> 0;
+		const count = Math.min(avail, outL.length);
+		const pcm = this.pcm;
+		const mask = this.mask;
+		for (let i = 0; i < count; i++) {
+			const base = ((readIdx + i) & mask) << 1;
+			outL[i] = pcm[base];
+			if (outR) outR[i] = pcm[base + 1];
+		}
+		if (count < outL.length) {
+			outL.fill(0, count);
+			if (outR) outR.fill(0, count);
+		}
+		if (count > 0) {
+			Atomics.store(this.ctrl, ${CTRL_READ}, (readIdx + count) | 0);
+		}
+		return true;
+	}
+}
+registerProcessor('${WORKLET_PROCESSOR_NAME}', VibeBoxAudioPlayerProcessor);
+`;
+
+function canUseSharedAudioWorklet(ctx: AudioContextLike): boolean {
+	const g = globalThis as {
+		crossOriginIsolated?: boolean;
+		SharedArrayBuffer?: typeof SharedArrayBuffer;
+		Atomics?: typeof Atomics;
+		AudioWorkletNode?: typeof AudioWorkletNode;
+		Blob?: typeof Blob;
+		URL?: typeof URL;
+	};
+	return (
+		g.crossOriginIsolated === true &&
+		typeof g.SharedArrayBuffer === 'function' &&
+		typeof g.Atomics === 'object' &&
+		typeof g.AudioWorkletNode === 'function' &&
+		typeof g.Blob === 'function' &&
+		typeof g.URL === 'function' &&
+		typeof g.URL.createObjectURL === 'function' &&
+		Boolean(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function')
+	);
 }
 
 export interface VmAudioPlayerOptions {
@@ -137,6 +215,13 @@ export class VmAudioPlayer {
 	private nextPlayTime = 0;
 	private lastEndMs = 0;
 	private readonly activeSources = new Set<AudioBufferSourceNodeLike>();
+	private workletGeneration = 0;
+	private workletState: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
+	private workletNode: AudioWorkletNode | null = null;
+	private workletBlobUrl: string | null = null;
+	private ringCtrl: Int32Array | null = null;
+	private ringPcm: Float32Array | null = null;
+	private ringMask = RING_CAPACITY_FRAMES - 1;
 
 	constructor(options: VmAudioPlayerOptions = {}) {
 		this.defaultSampleRate = options.sampleRate ?? DEFAULT_VM_AUDIO_SAMPLE_RATE;
@@ -148,12 +233,153 @@ export class VmAudioPlayer {
 
 	private ensureContext(sampleRate: number): AudioContextLike | null {
 		if (this.disposed) return null;
-		if (this.ctx) return this.ctx;
+		if (this.ctx) {
+			if (this.workletState === 'idle') {
+				this.maybeInitWorklet(this.ctx);
+			}
+			return this.ctx;
+		}
 		const created = this.createContext(sampleRate);
 		if (!created) return null;
 		this.ctx = created;
 		this.nextPlayTime = 0;
+		this.maybeInitWorklet(created);
 		return created;
+	}
+
+	private maybeInitWorklet(ctx: AudioContextLike): void {
+		if (this.workletState !== 'idle' || this.disposed) return;
+		if (!canUseSharedAudioWorklet(ctx)) {
+			this.workletState = 'failed';
+			return;
+		}
+		const gen = ++this.workletGeneration;
+		this.workletState = 'loading';
+		const sab = new SharedArrayBuffer(RING_HEADER_BYTES + RING_CAPACITY_FRAMES * 2 * 4);
+		const ctrl = new Int32Array(sab, 0, RING_HEADER_INT32S);
+		const pcm = new Float32Array(sab, RING_HEADER_BYTES, RING_CAPACITY_FRAMES * 2);
+		Atomics.store(ctrl, CTRL_WRITE, 0);
+		Atomics.store(ctrl, CTRL_READ, 0);
+		Atomics.store(ctrl, CTRL_MUTED, this.muted ? 1 : 0);
+
+		let blobUrl = '';
+		try {
+			const blob = new Blob([WORKLET_SOURCE], { type: 'application/javascript' });
+			blobUrl = URL.createObjectURL(blob);
+			this.workletBlobUrl = blobUrl;
+		} catch {
+			this.workletState = 'failed';
+			return;
+		}
+
+		ctx.audioWorklet!
+			.addModule(blobUrl)
+			.then(() => {
+				if (this.disposed || gen !== this.workletGeneration || this.ctx !== ctx) {
+					return;
+				}
+				const node = new AudioWorkletNode(ctx as unknown as BaseAudioContext, WORKLET_PROCESSOR_NAME, {
+					numberOfInputs: 0,
+					numberOfOutputs: 1,
+					outputChannelCount: [2],
+					processorOptions: {
+						sab,
+						capacityFrames: RING_CAPACITY_FRAMES,
+					},
+				});
+				node.connect(ctx.destination as AudioNode);
+				this.workletNode = node;
+				this.ringCtrl = ctrl;
+				this.ringPcm = pcm;
+				this.ringMask = RING_CAPACITY_FRAMES - 1;
+				this.workletState = 'ready';
+				// Stop any in-flight fallback buffer nodes once the persistent worklet takes over.
+				this.clearFallbackSources();
+			})
+			.catch(() => {
+				if (gen !== this.workletGeneration) return;
+				this.workletState = 'failed';
+				this.releaseWorkletBlobUrl();
+			});
+	}
+
+	private releaseWorkletBlobUrl(): void {
+		if (this.workletBlobUrl) {
+			try {
+				URL.revokeObjectURL(this.workletBlobUrl);
+			} catch {
+				// Ignore revoke failures during teardown.
+			}
+			this.workletBlobUrl = null;
+		}
+	}
+
+	private clearFallbackSources(): void {
+		this.nextPlayTime = 0;
+		for (const node of this.activeSources) {
+			node.onended = null;
+			try {
+				node.stop();
+			} catch {
+				// Node may already have stopped.
+			}
+			try {
+				node.disconnect();
+			} catch {
+				// Node may already be disconnected.
+			}
+		}
+		this.activeSources.clear();
+	}
+
+	private writeToWorkletRing(left: Float32Array, right: Float32Array, frames: number, sourceRate: number, ctxRate: number): boolean {
+		const ctrl = this.ringCtrl;
+		const pcm = this.ringPcm;
+		if (!ctrl || !pcm || frames <= 0) return false;
+
+		const writeIdx = Atomics.load(ctrl, CTRL_WRITE);
+		const readIdx = Atomics.load(ctrl, CTRL_READ);
+		const buffered = (writeIdx - readIdx) >>> 0;
+		const maxAheadFrames = Math.max(256, Math.min(RING_CAPACITY_FRAMES, Math.ceil(this.maxAheadSec * ctxRate)));
+		if (buffered > maxAheadFrames) {
+			return false;
+		}
+		const free = RING_CAPACITY_FRAMES - buffered;
+		if (free <= 0) return false;
+
+		const outFrames = sourceRate === ctxRate ? frames : Math.max(1, Math.round((frames * ctxRate) / sourceRate));
+		const toWrite = Math.min(outFrames, free);
+		const mask = this.ringMask;
+
+		if (sourceRate === ctxRate) {
+			for (let i = 0; i < toWrite; i++) {
+				const base = ((writeIdx + i) & mask) << 1;
+				pcm[base] = left[i];
+				pcm[base + 1] = right[i];
+			}
+		} else {
+			const step = sourceRate / ctxRate;
+			const maxSrc = frames - 1;
+			for (let i = 0; i < toWrite; i++) {
+				const pos = i * step;
+				const idx = pos | 0;
+				const frac = pos - idx;
+				const idx2 = idx < maxSrc ? idx + 1 : maxSrc;
+				const base = ((writeIdx + i) & mask) << 1;
+				pcm[base] = left[idx] + (left[idx2] - left[idx]) * frac;
+				pcm[base + 1] = right[idx] + (right[idx2] - right[idx]) * frac;
+			}
+		}
+
+		Atomics.store(ctrl, CTRL_MUTED, 0);
+		Atomics.store(ctrl, CTRL_WRITE, (writeIdx + toWrite) | 0);
+
+		const totalFrames = buffered + toWrite;
+		const endMs = this.now() + (totalFrames / ctxRate) * 1000;
+		if (endMs > this.lastEndMs) {
+			this.lastEndMs = endMs;
+		}
+		return true;
 	}
 
 	unlock(): void {
@@ -176,6 +402,9 @@ export class VmAudioPlayer {
 		const next = Boolean(muted);
 		if (next === this.muted) return;
 		this.muted = next;
+		if (this.ringCtrl) {
+			Atomics.store(this.ringCtrl, CTRL_MUTED, next ? 1 : 0);
+		}
 		if (next) {
 			this.clearQueue();
 		} else {
@@ -192,22 +421,11 @@ export class VmAudioPlayer {
 	}
 
 	clearQueue(): void {
-		this.nextPlayTime = 0;
 		this.lastEndMs = 0;
-		for (const node of this.activeSources) {
-			node.onended = null;
-			try {
-				node.stop();
-			} catch {
-				// Node may already have stopped.
-			}
-			try {
-				node.disconnect();
-			} catch {
-				// Node may already be disconnected.
-			}
+		if (this.ringCtrl) {
+			Atomics.store(this.ringCtrl, CTRL_MUTED, this.muted ? 1 : 0);
 		}
-		this.activeSources.clear();
+		this.clearFallbackSources();
 	}
 
 	enqueueInt16Stereo(pcm: Int16Array, sampleRate = this.defaultSampleRate): boolean {
@@ -263,6 +481,14 @@ export class VmAudioPlayer {
 				// Keep waiting for a user gesture to unlock audio.
 			}
 			if (ctx.state === 'suspended') return false;
+		}
+
+		if (this.workletState === 'ready' && this.ringCtrl && this.ringPcm) {
+			const ctxRate =
+				typeof ctx.sampleRate === 'number' && Number.isFinite(ctx.sampleRate) && ctx.sampleRate >= 4000
+					? ctx.sampleRate
+					: rate;
+			return this.writeToWorkletRing(left, right, frames, rate, ctxRate);
 		}
 
 		const startTime = clampScheduleTime(
@@ -321,7 +547,20 @@ export class VmAudioPlayer {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.workletGeneration++;
 		this.clearQueue();
+		if (this.workletNode) {
+			try {
+				this.workletNode.disconnect();
+			} catch {
+				// Ignore disconnect errors during teardown.
+			}
+			this.workletNode = null;
+		}
+		this.ringCtrl = null;
+		this.ringPcm = null;
+		this.workletState = 'idle';
+		this.releaseWorkletBlobUrl();
 		const ctx = this.ctx;
 		this.ctx = null;
 		if (ctx) {

@@ -5949,6 +5949,8 @@ impl NativeWinEngine {
     #[allow(dead_code)]
     pub fn show_tray_notification(&mut self, msg: impl Into<String>, duration_ms: f32) {
         self.snip_toast = Some((msg.into(), duration_ms.max(100.0)));
+        // Invalidate the cached resize frame so the next render draws the notification.
+        self.frame_fresh_from_resize = false;
     }
 
     #[allow(dead_code)]
@@ -6001,6 +6003,7 @@ impl NativeWinEngine {
         let next = !self.tray_overflow_open;
         self.close_all_tray_flyouts();
         self.tray_overflow_open = next;
+        self.frame_fresh_from_resize = false;
         if next {
             self.set_start_menu_open(false);
             self.popup_menu = None;
@@ -10445,6 +10448,7 @@ impl NativeWinEngine {
     }
 
     fn open_app_with_location(&mut self, app: NativeAppKind, initial_loc: ExplorerLocation) -> u32 {
+        self.frame_fresh_from_resize = false;
         let _ = self.session.launch(app.exe_name());
         let id = self.next_win_id;
         self.next_win_id += 1;
@@ -30648,6 +30652,7 @@ impl Engine for NativeWinEngine {
     }
 
     fn key(&mut self, scancode: u8) {
+        self.frame_fresh_from_resize = false;
         if scancode == 0xE0 {
             self.e0_prefix = true;
             return;
@@ -31877,6 +31882,7 @@ impl Engine for NativeWinEngine {
     }
 
     fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
+        self.frame_fresh_from_resize = false;
         let nx = x.clamp(0, self.width as i32 - 1);
         let ny = y.clamp(0, self.height as i32 - 1);
         if (nx - self.tooltip_anchor_x).abs() >= 4

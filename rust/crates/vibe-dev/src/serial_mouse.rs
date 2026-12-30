@@ -153,6 +153,14 @@ impl SerialMouse {
 		!self.rx.is_empty()
 	}
 
+	pub fn is_lsr_port(&self, port: u16) -> bool {
+		port == self.base_port.wrapping_add(5)
+	}
+
+	pub fn is_data_port(&self, port: u16) -> bool {
+		port == self.base_port && self.lcr & 0x80 == 0
+	}
+
 	pub fn init_epoch(&self) -> u32 {
 		self.init_epoch
 	}

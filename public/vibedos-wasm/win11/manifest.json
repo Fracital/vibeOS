@@ -1,12 +1,12 @@
 [
   {
     "name": "ShellExperienceHost.exe",
-    "file": "ShellExperienceHost.wasm",
+    "file": "/vibedos-wasm/win11/ShellExperienceHost.wasm",
     "bytes": 27360,
     "sha256": "36f39e01098631bf26c589a3e415da9941f1a181d2090a2d4ae18916dec1d32d",
     "peSha256": "9438a65fff7a1d41da062f41aa75ce0c74744a899d5583d5908b9340b3808aeb",
     "validated": true,
-    "funcs": 30,
+    "funcs": 24,
     "blocks": 198,
     "lifted_insns": 930,
     "fallbacks": 6,
@@ -14,12 +14,12 @@
   },
   {
     "name": "StartMenuExperienceHost.exe",
-    "file": "StartMenuExperienceHost.wasm",
+    "file": "/vibedos-wasm/win11/StartMenuExperienceHost.wasm",
     "bytes": 8438192,
     "sha256": "08c04714f919b9b90dbed130b1dc074b5ccaded71fdbf238c3ae15f955dfaea7",
     "peSha256": "5c52c7d28ee614fd313f834cd3b56fc5b2e652029beab58cb873d6596e35dc0a",
     "validated": true,
-    "funcs": 30,
+    "funcs": 10230,
     "blocks": 47888,
     "lifted_insns": 241263,
     "fallbacks": 6,
@@ -27,286 +27,286 @@
   },
   {
     "name": "advapi32.dll",
-    "file": "advapi32.wasm",
+    "file": "/vibedos-wasm/win11/advapi32.wasm",
     "bytes": 4097133,
     "sha256": "affd05016e99bab2283769cf1ae7bd62dce40767558cfaaacb8f3cc41b000156"
   },
   {
     "name": "calc.exe",
-    "file": "calc.wasm",
+    "file": "/vibedos-wasm/win11/calc.wasm",
     "bytes": 17472,
     "sha256": "c3824eebe13c7ec3719a4438b4ad6c187cda813f261505e69c2a6bd15855ec1e"
   },
   {
     "name": "charmap",
-    "file": "charmap.wasm",
+    "file": "/vibedos-wasm/win11/charmap.wasm",
     "bytes": 531763,
     "sha256": "cf170d9fd9db8a500105cc6264c7bf092ad4ff9571673f6921c31d9281ce25e6"
   },
   {
     "name": "cmd.exe",
-    "file": "cmd.wasm",
+    "file": "/vibedos-wasm/win11/cmd.wasm",
     "bytes": 1138922,
     "sha256": "3d65be7fbd6c9c0761040fe9869d183374fda53c2168e94bc5e41be90d6a15e4"
   },
   {
     "name": "comctl32.dll",
-    "file": "comctl32.wasm",
+    "file": "/vibedos-wasm/win11/comctl32.wasm",
     "bytes": 606258,
     "sha256": "caa8b3dee86af782d4b0aaa092b064f5be32ec59954f25b0a23ead03a077be48"
   },
   {
     "name": "comdlg32",
-    "file": "comdlg32.wasm",
+    "file": "/vibedos-wasm/win11/comdlg32.wasm",
     "bytes": 6003895,
     "sha256": "e46c8618b9c2daed5623319af6f91b240ce94e25430de2739967e4a86c0d317c"
   },
   {
     "name": "conhost.exe",
-    "file": "conhost.wasm",
+    "file": "/vibedos-wasm/win11/conhost.wasm",
     "bytes": 230492,
     "sha256": "7700262f7551f11951a3980e98145f1745f687d1c09e7c1832f12bea83ba1578"
   },
   {
     "name": "control.exe",
-    "file": "control.wasm",
+    "file": "/vibedos-wasm/win11/control.wasm",
     "bytes": 25352,
     "sha256": "8771368a7def2dddcf28b7e4eb1ab7f6e6cf30c80c00e239c4f5d78fb48e6f63",
     "validated": true
   },
   {
     "name": "csrss.exe",
-    "file": "csrss.wasm",
+    "file": "/vibedos-wasm/win11/csrss.wasm",
     "bytes": 7593,
     "sha256": "591cff158a006e9588b260cfe7a24b44d85270c89a7d00b17e71d853de7260e0",
     "validated": true
   },
   {
     "name": "dwm.exe",
-    "file": "dwm.wasm",
+    "file": "/vibedos-wasm/win11/dwm.wasm",
     "bytes": 114986,
     "sha256": "0f6a0c1be8c185854d6369173ee5a22bfd62b48c0ae8cec0524be4fdc39c8f78"
   },
   {
     "name": "dwmapi.dll",
-    "file": "dwmapi.wasm",
+    "file": "/vibedos-wasm/win11/dwmapi.wasm",
     "bytes": 320745,
     "sha256": "3df72f9caae2df623941254bee0b70ace01fd15f6e83af955eb4d771a0a1c7a7"
   },
   {
     "name": "dwmcore.dll",
-    "file": "dwmcore.wasm",
+    "file": "/vibedos-wasm/win11/dwmcore.wasm",
     "bytes": 16661976,
     "sha256": "1e8b98dfdecc93bbb7e157fd650747f8e757add489810eb783775f2c99d3496e",
     "validated": true
   },
   {
     "name": "explorer.exe",
-    "file": "explorer.wasm",
+    "file": "/vibedos-wasm/win11/explorer.wasm",
     "bytes": 2120613,
     "sha256": "36cfa6a0b840d1879cc97bff8b73d7503574e61f9770b9b8e9a19a861f55d0cd"
   },
   {
     "name": "gdi32.dll",
-    "file": "gdi32.wasm",
+    "file": "/vibedos-wasm/win11/gdi32.wasm",
     "bytes": 478929,
     "sha256": "9c2e5e565da9e622e1eceeececb6ab9bdb4637eda643be23224f90efe874c626"
   },
   {
     "name": "gdi32full.dll",
-    "file": "gdi32full.wasm",
+    "file": "/vibedos-wasm/win11/gdi32full.wasm",
     "bytes": 2742502,
     "sha256": "9e5fc7936925e5092c978672ad7d313ce896c2d684f530743365761068f6204f"
   },
   {
     "name": "hal.dll",
-    "file": "hal.wasm",
+    "file": "/vibedos-wasm/win11/hal.wasm",
     "bytes": 664,
     "sha256": "ced93e8a0ddf747dc54c691ecda75324fbbf41b2f7c370223952a7e549152674"
   },
   {
     "name": "kernel32.dll",
-    "file": "kernel32.wasm",
+    "file": "/vibedos-wasm/win11/kernel32.wasm",
     "bytes": 4056267,
     "sha256": "c4612cf18b448ecaaaffa15355457aef295a23b217e7d082f2214bfd918c7a52"
   },
   {
     "name": "kernelbase.dll",
-    "file": "kernelbase.wasm",
+    "file": "/vibedos-wasm/win11/kernelbase.wasm",
     "bytes": 13348762,
     "sha256": "ccdbc6f1ac9ff84fc032e7cee4fb22662f0a860a2d543f98e5b32cec23cfbf96"
   },
   {
     "name": "magnify",
-    "file": "magnify.wasm",
+    "file": "/vibedos-wasm/win11/magnify.wasm",
     "bytes": 3674062,
     "sha256": "1f91620bbfe9187ff85c8df324d83b807718ad441f2cbc123800cde7419c26a7"
   },
   {
     "name": "mmc",
-    "file": "mmc.wasm",
+    "file": "/vibedos-wasm/win11/mmc.wasm",
     "bytes": 9039179,
     "sha256": "ffd2e352532911a32dc25926f97579b731d613906ff944aacc0f1c1611cc578a"
   },
   {
     "name": "msedge.exe",
-    "file": "msedge.wasm",
+    "file": "/vibedos-wasm/win11/msedge.wasm",
     "bytes": 5626875,
     "sha256": "ff9cab6bf3def58b413f3e8f6fea0ade67b313309e441e4b115a0c98c9b00541"
   },
   {
     "name": "mspaint.exe",
-    "file": "mspaint.wasm",
+    "file": "/vibedos-wasm/win11/mspaint.wasm",
     "bytes": 4607327,
     "sha256": "1244a5956fdedfa9f40d5b6eeefc4fab55220f300849425fbd525c7901c75dda"
   },
   {
     "name": "mstsc",
-    "file": "mstsc.wasm",
+    "file": "/vibedos-wasm/win11/mstsc.wasm",
     "bytes": 10401220,
     "sha256": "f82d015ba5a60fb6ff484d10455a2b51c0ad8459114b9edfeb4106d43d2516a0"
   },
   {
     "name": "notepad.exe",
-    "file": "notepad.wasm",
+    "file": "/vibedos-wasm/win11/notepad.wasm",
     "bytes": 818626,
     "sha256": "d57c5279606c50767ad7980186bc385b1ceba170035010f7968bdcdd061a3667"
   },
   {
     "name": "ntdll.dll",
-    "file": "ntdll.wasm",
+    "file": "/vibedos-wasm/win11/ntdll.wasm",
     "bytes": 11406521,
     "sha256": "828dcdfd61952d3c31c219b6a412eff79416c24c532e6110107e060dee2cfc64"
   },
   {
     "name": "ntoskrnl.exe",
-    "file": "ntoskrnl.wasm",
+    "file": "/vibedos-wasm/win11/ntoskrnl.wasm",
     "bytes": 21170196,
     "sha256": "225c52fb8af90da56e343bcd7944803c2a4ddc890ac80fc32ac714a79404c75d"
   },
   {
     "name": "ole32",
-    "file": "ole32.wasm",
+    "file": "/vibedos-wasm/win11/ole32.wasm",
     "bytes": 7026703,
     "sha256": "7dc8e48869c0fc7755232cf295a950ccc319f7e213ebf2e27e65cda24880f669"
   },
   {
     "name": "osk",
-    "file": "osk.wasm",
+    "file": "/vibedos-wasm/win11/osk.wasm",
     "bytes": 1082367,
     "sha256": "ac99acd0026f0d7b675451615f14197528b7845febc1a1fcdeaef8cf1c6feb8d"
   },
   {
     "name": "powershell.exe",
-    "file": "powershell.wasm",
+    "file": "/vibedos-wasm/win11/powershell.wasm",
     "bytes": 248401,
     "sha256": "e8e28d8e5b421fca67984e81e1c95d260111201d32206260086405b7d4ba5723"
   },
   {
     "name": "regedit.exe",
-    "file": "regedit.wasm",
+    "file": "/vibedos-wasm/win11/regedit.wasm",
     "bytes": 337601,
     "sha256": "80b4189c6a7f18d4b3cf0ccb5d074024a5e1c1e5baa58992a5333fb6b7b460d3"
   },
   {
     "name": "rpcrt4",
-    "file": "rpcrt4.wasm",
+    "file": "/vibedos-wasm/win11/rpcrt4.wasm",
     "bytes": 6306375,
     "sha256": "e3258693e298f08d199bab0a1d5d9fa7fb5553df2b827b781ae5dd1f0750e97a"
   },
   {
     "name": "shell32.part00",
-    "file": "shell32.part00.wasm",
+    "file": "/vibedos-wasm/win11/shell32.part00.wasm",
     "bytes": 16923865,
     "sha256": "0fb25344f2cf5035a1dc47c67062377cbd74d6dbd43d2885d3c9bb63e1027d15"
   },
   {
     "name": "shell32.part01",
-    "file": "shell32.part01.wasm",
+    "file": "/vibedos-wasm/win11/shell32.part01.wasm",
     "bytes": 16787346,
     "sha256": "00e3946f0e44b7baa819b903a42c4b3474d14964b143228d605d881b43ada326"
   },
   {
     "name": "shell32.part02",
-    "file": "shell32.part02.wasm",
+    "file": "/vibedos-wasm/win11/shell32.part02.wasm",
     "bytes": 15344633,
     "sha256": "31a4fe9ea88ea84d0e7f93bc83f4d2f98bbae4265c768c22ec5bffbd6cd3744c"
   },
   {
     "name": "smss.exe",
-    "file": "smss.wasm",
+    "file": "/vibedos-wasm/win11/smss.wasm",
     "bytes": 196338,
     "sha256": "955eff5250c4cff37c36645196dbde3dd1ceb148a6b3eecbf6db2c31161adacd"
   },
   {
     "name": "sndvol",
-    "file": "sndvol.wasm",
+    "file": "/vibedos-wasm/win11/sndvol.wasm",
     "bytes": 1048796,
     "sha256": "1169606e8fd9be4da8958da607b655ebc1e42ac2ae0b3f6c69611fec50c13cf3"
   },
   {
     "name": "taskmgr.exe",
-    "file": "taskmgr.wasm",
+    "file": "/vibedos-wasm/win11/taskmgr.wasm",
     "bytes": 4240692,
     "sha256": "542289cd5a5632ee9a3d38348e5fd0b22efbcaada52474a59e1617815f8135bb"
   },
   {
     "name": "twinui.part00",
-    "file": "twinui.part00.wasm",
+    "file": "/vibedos-wasm/win11/twinui.part00.wasm",
     "bytes": 16938988,
     "sha256": "f969c653a9e4affc4680ae2b997d3082e480656435f7c1b0ab28e530d802035f"
   },
   {
     "name": "twinui.part01",
-    "file": "twinui.part01.wasm",
+    "file": "/vibedos-wasm/win11/twinui.part01.wasm",
     "bytes": 16757321,
     "sha256": "2dfd834bbce3d35b13b5a5fe8c7a7ec6422c54af8cef30a0734fd96c34fc04f4"
   },
   {
     "name": "twinui.part02",
-    "file": "twinui.part02.wasm",
+    "file": "/vibedos-wasm/win11/twinui.part02.wasm",
     "bytes": 5221071,
     "sha256": "5f725910db7b8dc22db6573abe7265e5f91615a5ac910ec94076882e1784ed89"
   },
   {
     "name": "udwm.dll",
-    "file": "udwm.wasm",
+    "file": "/vibedos-wasm/win11/udwm.wasm",
     "bytes": 1684510,
     "sha256": "50ca5781f6c64a6872c223294871e4e8a681027a69650716b18291447dd4d53e"
   },
   {
     "name": "user32.dll",
-    "file": "user32.wasm",
+    "file": "/vibedos-wasm/win11/user32.wasm",
     "bytes": 5321711,
     "sha256": "01b5f9d9e3f0a04a2396c59fb346bf9d51602c43e165bec2ce9b9a7778e934e9"
   },
   {
     "name": "uxtheme.dll",
-    "file": "uxtheme.wasm",
+    "file": "/vibedos-wasm/win11/uxtheme.wasm",
     "bytes": 1588331,
     "sha256": "613496a97159ca2fc43cd4f521d9e362f7b3f7e872063cfd6aa7000da6c5c136"
   },
   {
     "name": "win32k.sys",
-    "file": "win32k.wasm",
+    "file": "/vibedos-wasm/win11/win32k.wasm",
     "bytes": 299806,
     "sha256": "ebaae7ba40af407c3daa2969194894b2c7eec516de49f321450065c02daf8087"
   },
   {
     "name": "win32kbase.sys",
-    "file": "win32kbase.wasm",
+    "file": "/vibedos-wasm/win11/win32kbase.wasm",
     "bytes": 11200033,
     "sha256": "2aeac406cfbfa6543ae4f2ca453565a02572f04ba01d4e939324ca03be6d156f"
   },
   {
     "name": "win32kfull.sys",
-    "file": "win32kfull.wasm",
+    "file": "/vibedos-wasm/win11/win32kfull.wasm",
     "bytes": 10945381,
     "sha256": "92cd0616905c07c91d2442057ece4911963f3cfc656de9be5e3278c7c9d9f9a4"
   },
   {
     "name": "wordpad.exe",
-    "file": "wordpad.wasm",
+    "file": "/vibedos-wasm/win11/wordpad.wasm",
     "bytes": 3983087,
     "sha256": "a4cea3876c32001c962cd07d9a8bec6b1277bdde5d9196dd1cf6f58b92b44cf7",
     "validated": true
