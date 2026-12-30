@@ -85,13 +85,13 @@ pub(crate) struct Preset {
 // the states shipped in public/vibedos-states or hosted on pages.eli.gift/vibedos/states;
 // cpus follow src/dom/vibebox/model.ts and tinyPresets.ts
 pub(crate) const PRESETS: &[Preset] = &[
-	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disks: &[(0, "scripts/v86/images/msdos4.img")], vext: None, cpus: 2, memory_mb: 16 },
-	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disks: &[], vext: Some("msdos"), cpus: 2, memory_mb: 16 },
-	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disks: &[(0, "scripts/v86/images/freedos722.img")], vext: None, cpus: 2, memory_mb: 16 },
-	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disks: &[], vext: Some("freegem"), cpus: 2, memory_mb: 32 },
-	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disks: &[], vext: Some("drdos9"), cpus: 2, memory_mb: 32 },
-	Preset { name: "psychdos", label: "PsychDOS", state: "public/vibedos-states/psychdos.vds.br", disks: &[], vext: Some("psychdos"), cpus: 2, memory_mb: 128 },
-	Preset { name: "cpm386", label: "CP/M-386", state: "public/vibedos-states/cpm386.vds.br", disks: &[], vext: Some("cpm386"), cpus: 2, memory_mb: 64 },
+	Preset { name: "msdos", label: "MS-DOS 4.0", state: "public/vibedos-states/msdos.vds.br", disks: &[(0, "scripts/v86/images/msdos4.img")], vext: None, cpus: 1, memory_mb: 16 },
+	Preset { name: "msdos622", label: "MS-DOS 6.22", state: "public/vibedos-states/msdos622.vds.br", disks: &[], vext: Some("msdos"), cpus: 1, memory_mb: 16 },
+	Preset { name: "freedos", label: "FreeDOS", state: "public/vibedos-states/freedos.vds.br", disks: &[(0, "scripts/v86/images/freedos722.img")], vext: None, cpus: 1, memory_mb: 16 },
+	Preset { name: "freegem", label: "FreeGEM", state: "public/vibedos-states/freegem.vds.br", disks: &[], vext: Some("freegem"), cpus: 1, memory_mb: 32 },
+	Preset { name: "drdos", label: "DR-DOS", state: "public/vibedos-states/drdos.vds.br", disks: &[], vext: Some("drdos9"), cpus: 1, memory_mb: 32 },
+	Preset { name: "psychdos", label: "PsychDOS", state: "public/vibedos-states/psychdos.vds.br", disks: &[], vext: Some("psychdos"), cpus: 1, memory_mb: 128 },
+	Preset { name: "cpm386", label: "CP/M-386", state: "public/vibedos-states/cpm386.vds.br", disks: &[], vext: Some("cpm386"), cpus: 1, memory_mb: 64 },
 	Preset { name: "win101", label: "Windows 1.01", state: "public/vibedos-states/win101.vds.br", disks: &[(0, "scripts/v86/images/windows101.img"), (0x80, "public/vibedos-disks/win101-extras.img")], vext: None, cpus: 1, memory_mb: 16 },
 	Preset { name: "win203", label: "Windows 2.03", state: "public/vibedos-states/win203.vds.br", disks: &[(0, "blank:1440"), (1, "blank:1440")], vext: Some("win2"), cpus: 1, memory_mb: 16 },
 	Preset { name: "win30", label: "Windows 3.0", state: "public/vibedos-states/win30.vds.br", disks: &[(0, "blank:1440"), (1, "blank:1440")], vext: Some("win30"), cpus: 1, memory_mb: 32 },
@@ -108,9 +108,9 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "win2k-smp", label: "Windows 2000 SMP", state: "https://pages.eli.gift/vibedos/states/win2k-smp.vds.br", disks: &[], vext: Some("win2k-smp"), cpus: 4, memory_mb: 2048 },
 	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
 	Preset { name: "winxp-x64", label: "Windows XP x64", state: "https://pages.eli.gift/vibedos/states/winxp-x64.vds.br", disks: &[], vext: Some("winxp-x64"), cpus: 1, memory_mb: 1024 },
-	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 2, memory_mb: 512 },
-	Preset { name: "tinyvista", label: "Windows Vista (TinyVista Rev02)", state: "https://pages.eli.gift/vibedos/states/tinyvista.vds.br", disks: &[], vext: Some("vista"), cpus: 2, memory_mb: 1024 },
-	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("win7"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 1, memory_mb: 512 },
+	Preset { name: "tinyvista", label: "Windows Vista (TinyVista Rev02)", state: "https://pages.eli.gift/vibedos/states/tinyvista.vds.br", disks: &[], vext: Some("vista"), cpus: 1, memory_mb: 1024 },
+	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("win7"), cpus: 1, memory_mb: 2048 },
 	// tiny81 and tiny10 snapshots target a single APIC destination (0x01); route to 1 vCPU for KVM.
 	// tiny11 targets 4-CPU logical destination (0x0f) and hangs on 1-vCPU KVM, so keep cpus=4.
 	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disks: &[], vext: Some("win81"), cpus: 1, memory_mb: 2048 },
@@ -127,9 +127,44 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "wince600", label: "Windows CE 6.00", state: "public/vibedos-states/wince600.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 128 },
 	Preset { name: "wince700", label: "Windows Embedded Compact 7", state: "public/vibedos-states/wince700.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 256 },
 	Preset { name: "wince800", label: "Windows Embedded Compact 2013", state: "public/vibedos-states/wince800.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 256 },
-	Preset { name: "elks", label: "ELKS", state: "public/vibedos-states/elks.vds.br", disks: &[], vext: Some("elks-hd32-fat"), cpus: 2, memory_mb: 32 },
-	Preset { name: "openbsd", label: "OpenBSD", state: "public/vibedos-states/openbsd.vds.br", disks: &[], vext: Some("openbsd"), cpus: 4, memory_mb: 512 },
+	Preset { name: "elks", label: "ELKS", state: "public/vibedos-states/elks.vds.br", disks: &[], vext: Some("elks-hd32-fat"), cpus: 1, memory_mb: 32 },
+	Preset { name: "openbsd", label: "OpenBSD", state: "public/vibedos-states/openbsd.vds.br", disks: &[], vext: Some("openbsd"), cpus: 1, memory_mb: 512 },
+	Preset { name: "basiclinux", label: "BasicLinux 3.5", state: "public/vibedos-states/basiclinux.vds.br", disks: &[], vext: Some("bl3-5"), cpus: 1, memory_mb: 128 },
+	Preset { name: "tinycore", label: "Tiny Core Linux", state: "public/vibedos-states/tinycore.vds.br", disks: &[], vext: None, cpus: 1, memory_mb: 512 },
+	Preset { name: "netbsd", label: "NetBSD", state: "public/vibedos-states/netbsd.vds.br", disks: &[], vext: Some("netbsd"), cpus: 1, memory_mb: 512 },
+	Preset { name: "kolibri", label: "KolibriOS", state: "public/vibedos-states/kolibri.vds.br", disks: &[(0, "scripts/v86/images/kolibri.img")], vext: None, cpus: 1, memory_mb: 256 },
 ];
+
+const VEXT_CATALOG_BASE: &str = "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents";
+const VEXT_CACHE_VERSION: &str = "20261229";
+
+fn expand_vext_spec(spec: &str) -> String {
+	if spec == "none"
+		|| spec.starts_with("http://")
+		|| spec.starts_with("https://")
+		|| spec.contains('/')
+		|| spec.contains('\\')
+		|| spec.ends_with(".vext")
+		|| spec.ends_with(".vext.br")
+	{
+		spec.to_string()
+	} else {
+		format!("{VEXT_CATALOG_BASE}/{spec}.vext.br?v={VEXT_CACHE_VERSION}")
+	}
+}
+
+fn is_low_vram_preset(title: &str, snapshot: &str) -> bool {
+	let t = title.to_ascii_lowercase();
+	let s = snapshot.to_ascii_lowercase();
+	let keys = [
+		"ms-dos", "msdos", "freedos", "dr-dos", "drdos", "cp/m", "cpm386",
+		"freegem", "psychdos", "dos330", "dos60",
+		"windows 1.01", "win101", "windows 2.03", "win203", "windows 3.0", "win30",
+		"windows ce", "wince", "embedded compact",
+		"elks", "basiclinux", "kolibri",
+	];
+	keys.iter().any(|k| t.contains(k) || s.contains(k))
+}
 
 const USAGE: &str = "usage:
   vibebox [gui [PRESET]]   open vibeBox: the browser vibeBox's manager, VM windows, settings and
@@ -692,9 +727,7 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 					}
 				}
 				if o.vext.is_none() {
-					o.vext = p.vext.map(|v| {
-						format!("https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/{v}.vext.br")
-					});
+					o.vext = p.vext.map(|v| format!("{VEXT_CATALOG_BASE}/{v}.vext.br?v={VEXT_CACHE_VERSION}"));
 				}
 			}
 			None => {
@@ -719,15 +752,23 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 	}
 	if o.vext.as_deref() == Some("none") {
 		o.vext = None;
+	} else if let Some(v) = o.vext.as_deref() {
+		o.vext = Some(expand_vext_spec(v));
 	}
 	if !o.engine_explicit && !o.diff && o.jit && std::env::var_os("VIBEBOX_NO_KVM").is_none() && crate::kvm_backend::probe_kvm().available {
 		// kvm_engine currently runs 1 vCPU without AP/SMP support, and Windows CE's PIT channel 0
 		// (mode 2 in baked snapshots) / nested IRQ handling stalls under KVM's in-kernel PIT2 restore;
-		// route both to Rust.
-		let is_wince = o.title.to_ascii_lowercase().contains("windows ce")
-			|| o.title.to_ascii_lowercase().contains("wince")
-			|| o.snapshot.to_ascii_lowercase().contains("wince");
-		if o.cpus > 1 {
+		// cold boots run on Rust Machine::boot_cold instead of falling into the legacy V8 engine.
+		let title_lower = o.title.to_ascii_lowercase();
+		let snap_lower = o.snapshot.to_ascii_lowercase();
+		let is_wince = title_lower.contains("windows ce")
+			|| title_lower.contains("wince")
+			|| title_lower.contains("embedded compact")
+			|| snap_lower.contains("wince");
+		if o.cold {
+			o.engine = EngineKind::Rust;
+			println!("[vibebox] auto-selected Rust engine for cold boot");
+		} else if o.cpus > 1 {
 			o.engine = EngineKind::Rust;
 			println!("[vibebox] auto-selected Rust engine for multi-CPU preset (cpus={}; kvm_engine runs 1 vCPU)", o.cpus);
 		} else if is_wince {
@@ -1270,15 +1311,26 @@ fn read_or_synthesize_disk(spec: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Cold-boots a machine from its attached disk images without a saved snapshot.
-/// Uses the native Rust `Machine::boot_cold` engine when `o.engine == EngineKind::Rust`,
-/// otherwise falls back to the legacy TypeScript vibeDOS engine in embedded V8.
+/// Uses the native Rust `Machine::boot_cold` engine for `Rust` and `Kvm` (avoiding a silent
+/// fallthrough to the legacy TypeScript V8 bundle), and only uses embedded V8 when explicitly
+/// requested with `--engine=legacy`.
 pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 	let t0 = Instant::now();
-	if o.engine == EngineKind::Rust {
+	if matches!(o.engine, EngineKind::Rust | EngineKind::Kvm) {
+		if o.engine == EngineKind::Kvm {
+			println!("[vibebox] cold boot uses Rust engine instead of KVM");
+		}
+		let vram_mb = if o.vram_explicit {
+			o.vram_mb.max(2)
+		} else if is_low_vram_preset(&o.title, &o.snapshot) {
+			o.vram_mb.max(4)
+		} else {
+			o.vram_mb.max(16)
+		};
 		let mut cfg = vibe_dev::machine::ColdBootConfig::default()
 			.with_ram_size((o.memory_mb.max(16) as u64) << 20)
 			.with_cpu_count(o.cpus.max(1))
-			.with_vram_size((o.vram_mb.max(16) as u64) << 20);
+			.with_vram_size((vram_mb as u64) << 20);
 		cfg.unrestricted_resources = o.unrestricted;
 		for (drive, p) in &o.disks {
 			cfg.disks.push((*drive, Disk::new(open_disk_source(p)?, *drive, false)));

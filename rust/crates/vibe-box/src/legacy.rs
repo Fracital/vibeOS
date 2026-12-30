@@ -71,6 +71,36 @@ pub fn inputs_stamp(inputs: &[PathBuf]) -> Option<SystemTime> {
 	inputs.iter().filter_map(|p| mtime(p)).max()
 }
 
+fn resolve_bundle_script() -> PathBuf {
+	if let Some(root) = std::env::var_os("VIBEOS_ROOT") {
+		let cand = PathBuf::from(root).join("rust/crates/vibe-box/legacy/bundle.mjs");
+		if cand.is_file() {
+			return cand;
+		}
+	}
+	if let Ok(cwd) = std::env::current_dir() {
+		for anc in cwd.ancestors() {
+			for rel in ["rust/crates/vibe-box/legacy/bundle.mjs", "legacy/bundle.mjs"] {
+				let cand = anc.join(rel);
+				if cand.is_file() {
+					return cand;
+				}
+			}
+		}
+	}
+	if let Ok(exe) = std::env::current_exe() {
+		for anc in exe.ancestors() {
+			for rel in ["rust/crates/vibe-box/legacy/bundle.mjs", "legacy/bundle.mjs"] {
+				let cand = anc.join(rel);
+				if cand.is_file() {
+					return cand;
+				}
+			}
+		}
+	}
+	crate::repo_root().join("rust/crates/vibe-box/legacy/bundle.mjs")
+}
+
 /// Rebuilds the bundle when it is missing or older than any input. Stat-ing the inputs
 /// short-circuits on the first newer file without allocating a `Vec<PathBuf>`.
 pub fn ensure_bundle(force: bool) -> Result<PathBuf, String> {
@@ -91,7 +121,7 @@ pub fn ensure_bundle(force: bool) -> Result<PathBuf, String> {
 				.unwrap_or(true),
 		};
 	if stale {
-		let script = crate::repo_root().join("rust/crates/vibe-box/legacy/bundle.mjs");
+		let script = resolve_bundle_script();
 		let out = std::process::Command::new("node").arg(&script).arg(&dir).output().map_err(|e| format!("cannot run node to bundle the legacy engine: {e}"))?;
 		if !out.status.success() {
 			return Err(format!("legacy bundle failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
@@ -274,6 +304,10 @@ fn mark_pack_url_failed(url: &str) {
 	}
 }
 
+fn is_brotli_url(url: &str) -> bool {
+	url.split(['?', '#']).next().unwrap_or(url).ends_with(".br")
+}
+
 fn fetch_pack_file(url: &str, file: &Path) -> bool {
 	if is_pack_url_failed(url) {
 		return false;
@@ -285,7 +319,7 @@ fn fetch_pack_file(url: &str, file: &Path) -> bool {
 	let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 	let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), seq));
 	let ok = std::process::Command::new("curl")
-		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "300", "-o"])
+		.args(["-fsSL", "--retry", "1", "--connect-timeout", "5", "--max-time", "30", "-o"])
 		.arg(&tmp)
 		.arg(url)
 		.status()
@@ -332,7 +366,7 @@ fn write_and_map_sidecar(raw_file: &Path, data: &[u8]) -> Option<memmap2::Mmap> 
 /// winxp-x64). Falls back to an owned Vec if creating or mapping the sidecar fails.
 pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 	let file = pack_cache_path(url);
-	if !url.ends_with(".br") {
+	if !is_brotli_url(url) {
 		if !file.exists() {
 			if is_pack_url_failed(url) {
 				return None;
@@ -394,9 +428,11 @@ pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 		let _ = std::fs::remove_file(&raw_file);
 		if attempt == 0 && !fetch_pack_file(url, &file) {
 			eprintln!("vibebox: corrupt pack {url} and re-fetch failed");
+			mark_pack_url_failed(url);
 			return None;
 		}
 	}
+	mark_pack_url_failed(url);
 	None
 }
 
@@ -427,7 +463,7 @@ pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 				return None;
 			}
 		};
-		if !url.ends_with(".br") {
+		if !is_brotli_url(url) {
 			return Some(raw);
 		}
 		let mut out = Vec::with_capacity(raw.len() * 4);
@@ -438,9 +474,11 @@ pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 		let _ = std::fs::remove_file(&file);
 		if attempt == 0 && !fetch_pack_file(url, &file) {
 			eprintln!("vibebox: corrupt pack {url} and re-fetch failed");
+			mark_pack_url_failed(url);
 			return None;
 		}
 	}
+	mark_pack_url_failed(url);
 	None
 }
 

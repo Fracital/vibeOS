@@ -172,6 +172,30 @@ impl SystemNonClientMetrics {
         }
     }
 
+    /// Windows 1.01 non-client metrics matching `electronWindowsBridge.ts:1103-1120`.
+    /// Note: `vibe_win::native_win_host::WindowsEdition` does not yet carry a `Win101` variant,
+    /// so callers select this directly until the enum is extended.
+    #[allow(dead_code)]
+    pub const fn win101() -> Self {
+        Self {
+            sm_cxiconspacing: 75,
+            sm_cyiconspacing: 68,
+            border_width: 2,
+            padded_border_width: 0,
+            invisible_resize_border: 0,
+            caption_height: 20,
+            sm_caption_height: 15,
+            menu_height: 18,
+            scroll_width: 16,
+            scroll_height: 16,
+            window_corner_radius: 0,
+            top_corners_only: false,
+            caption_btn_width: 18,
+            caption_close_width: 18,
+            caption_btn_height: 18,
+        }
+    }
+
     /// Returns the vertical scrollbar width (`SM_CXVSCROLL`) scaled to `dpi` (`96/120/144/192`).
     #[allow(dead_code)]
     pub const fn scroll_width_for_dpi(&self, dpi: u32) -> i32 {
@@ -769,6 +793,33 @@ impl DesktopIconMetrics {
         }
     }
 
+    /// Windows 1.01 desktop icon metrics matching `electronWindowsBridge.ts:1103-1120`.
+    #[allow(dead_code)]
+    pub const fn win101() -> Self {
+        Self {
+            icon_size: 32,
+            icon_visual_max_px: 32,
+            cell_width: 75,
+            cell_height: 68,
+            desktop_pad_left: 8,
+            desktop_pad_top: 8,
+            icon_to_label_gap: 4,
+            max_label_lines: 2,
+            label_wrap_width: 71,
+            label_line_height: 13,
+            font_family: "System",
+            font_size_px: 12.0,
+            label_color: Rgba8::new(0, 0, 0, 255),
+            opaque_label_bg: Some(Rgba8::new(255, 255, 255, 255)),
+            selection_radius: 0,
+            selection_fill: Rgba8::new(0, 0, 0, 255),
+            selection_border: Rgba8::new(0, 0, 0, 255),
+            hover_fill: Rgba8::new(0, 0, 0, 0),
+            hover_border: Rgba8::new(0, 0, 0, 0),
+            shadow: DrawShadowTextParams::disabled(),
+        }
+    }
+
     /// Computes the `(col, row)` cell rectangle on the desktop for a 0-based icon index
     /// flowing top-to-bottom within `work_height`.
     #[allow(dead_code)]
@@ -855,6 +906,12 @@ pub struct TaskbarMetrics {
 }
 
 impl TaskbarMetrics {
+    /// Windows 1.01 taskbar metrics (`taskbarHeight: 0`), matching `electronWindowsBridge.ts:1103-1120`.
+    #[allow(dead_code)]
+    pub const fn win101() -> Self {
+        Self::for_edition(WindowsEdition::Win31)
+    }
+
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
             WindowsEdition::Win31 => Self {
@@ -1132,6 +1189,14 @@ pub struct ExplorerChromeMetrics {
 }
 
 impl ExplorerChromeMetrics {
+    /// Windows 1.01 chrome metrics (`titlebarHeight: 20`), matching `electronWindowsBridge.ts:1103-1120`.
+    #[allow(dead_code)]
+    pub const fn win101() -> Self {
+        let mut m = Self::for_edition(WindowsEdition::Win31);
+        m.titlebar_height = 20;
+        m
+    }
+
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
             WindowsEdition::Win31 => Self {
@@ -1572,6 +1637,11 @@ pub struct StartMenuMetrics {
 
 #[allow(dead_code)]
 impl StartMenuMetrics {
+    /// Windows 1.01 has no Start menu.
+    pub const fn win101() -> Self {
+        Self::for_edition(WindowsEdition::Win31)
+    }
+
     pub const fn for_edition(edition: WindowsEdition) -> Self {
         match edition {
             WindowsEdition::Win31 => Self {

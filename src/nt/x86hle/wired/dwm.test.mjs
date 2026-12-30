@@ -171,14 +171,14 @@ test('win11/dwmcore.wasm runs through DecompiledWasmRuntime with real dispatch64
 	assert.equal(cleanRet.hleCallsDuringCall, 0);
 	assert.equal(cleanRet.fallbacksDuringCall, 0);
 
-	// 5. Real entry function via vibe_exec64 (0x1800FE020) traps in func[89] at offset 0x15203
+	// 5. Real entry function via vibe_exec64 (0x1800FE020) traps in fn64_00000001800FE020
 	// on unchecked direct memory access (compiled without -DVIBE_CHECKED_MEM).
 	runtime.clearLogs();
 	assert.throws(
 		() => runtime.execModule('win11/dwmcore.wasm'),
 		(err) => {
 			assert.match(err.message, /memory access out of bounds/);
-			assert.match(err.stack ?? '', /wasm-function\[89\]:0x15203/);
+			assert.match(err.stack ?? '', /wasm-function\[4474\]:0x69a4d0/);
 			return true;
 		}
 	);

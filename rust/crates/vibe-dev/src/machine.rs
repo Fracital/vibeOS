@@ -144,6 +144,9 @@ pub struct Hw {
 	audio_playback_ns: u64,
 	/// Nanosecond accumulator for draining active AC'97 PCM Out DMA playback.
 	ac97_playback_ns: u64,
+	/// Fractional sample accumulator and last stereo frame for AC'97 host-rate resampling.
+	ac97_resample_accum: f64,
+	ac97_prev_sample: [i16; 2],
 	/// Last asserted state of the AC'97 PCI IRQ line to avoid redundant edge/level raises.
 	ac97_irq_asserted: bool,
 	/// Virtual timestamp until which a host audio pull owns SB16/AC'97 playback draining.
@@ -403,6 +406,12 @@ impl Hw {
 	}
 
 	fn io_read8(&mut self, port: u16) -> u8 {
+		if port == 0x3F7 {
+			let fdc_bit7 = self.chip.in8(0x3F7) & 0x80;
+			let ide_bits = self.dev_in(0x3F7, 1).map(|v| (v as u8) & 0x7F).unwrap_or(0);
+			self.service();
+			return fdc_bit7 | ide_bits;
+		}
 		if Chipset::owns_port(port) {
 			let mut v = self.chip.in8(port);
 			if port == 0x61 && self.pit2_gate {
@@ -1236,7 +1245,7 @@ impl Hw {
 		for (i, ap_lapic) in self.ap_lapics.iter_mut().enumerate() {
 			if ap_lapic.timer_current_count != 0 {
 				ap_lapic.tick_cycles(apic_cycles);
-				if ap_lapic.is_enabled() && ap_lapic.irr != [0; 8] {
+				if ap_lapic.is_enabled() && ap_lapic.pending_vector(&mut self.ram) >= 16 {
 					self.ap_pending[i].wake = true;
 					self.has_ap_pending = true;
 				}
@@ -1304,10 +1313,9 @@ impl Hw {
 				let consumed_ns = ((raw_frames as f64) * 1e9 / ac97_rate).round() as u64;
 				self.ac97_playback_ns = self.ac97_playback_ns.saturating_sub(consumed_ns);
 				let frames = raw_frames.min(MAX_AC97_DRAIN_FRAMES);
-				let mut scratch = Vec::with_capacity(frames * 2);
 				let pending = {
 					let (flat, _high) = self.ram.split_flat_and_high_mut();
-					self.ac97.step_playback(flat, frames, &mut scratch)
+					self.ac97.step_playback_sink(flat, frames, |_, _| {})
 				};
 				self.sync_ac97_irq(pending);
 			}
@@ -3345,6 +3353,8 @@ impl Machine {
 			ac97,
 			audio_playback_ns: 0,
 			ac97_playback_ns: 0,
+			ac97_resample_accum: 0.0,
+			ac97_prev_sample: [0, 0],
 			ac97_irq_asserted: false,
 			audio_host_pull_until_ns: 0,
 			usb_frame_ns: 0,
@@ -3822,30 +3832,7 @@ impl Machine {
 		}
 		let mut ahci = AhciController::default();
 		if meta["ahci"].is_object() {
-			// ahci.rs only exposes import(&Value) with private cow_overlay fields. When
-			// parse_meta_fast streamed ahci.cowSectors out of the raw metadata JSON, pass them
-			// through until ahci.rs gains import_with_preloaded so no dirty sectors are dropped.
-			if let Some(ref pre_cow) = snap.ahci_cow {
-				if !pre_cow.is_empty() {
-					use base64::Engine as _;
-					let mut ahci_meta = meta["ahci"].clone();
-					let arr: Vec<Value> = pre_cow
-						.iter()
-						.map(|s| {
-							serde_json::json!({
-								"lba": s.lba,
-								"data": base64::engine::general_purpose::STANDARD.encode(s.data.as_slice()),
-							})
-						})
-						.collect();
-					ahci_meta["cowSectors"] = Value::Array(arr);
-					ahci.import(&ahci_meta);
-				} else {
-					ahci.import(&meta["ahci"]);
-				}
-			} else {
-				ahci.import(&meta["ahci"]);
-			}
+			ahci.import_with_preloaded(&meta["ahci"], snap.ahci_cow.as_deref());
 		}
 		let mut dma = DualDma::new();
 		if meta["dma"].is_object() {
@@ -3961,6 +3948,8 @@ impl Machine {
 			ac97,
 			audio_playback_ns: 0,
 			ac97_playback_ns: 0,
+			ac97_resample_accum: 0.0,
+			ac97_prev_sample: [0, 0],
 			ac97_irq_asserted,
 			audio_host_pull_until_ns: 0,
 			usb_frame_ns: 0,
@@ -4059,24 +4048,30 @@ impl Machine {
 		let mut rust_replace = LiveRustReplacer::new();
 		rust_replace.on_restore(&cpu, &mut hw);
 		let mut hle64 = Hle64Bridge::new();
-		// Opt-in only: win11 UD2 traps patch hot ntdll.dll pages on winxp-x64 and stall it in
-		// user-mode Fault(6) loops (2.8M traps/2s, cpl_switch=0). KVM already detaches hle64.
-		if matches!(std::env::var("VIBEBOX_HLE64").as_deref(), Ok("1"))
+		// Opt-in or NT 5.2 x64 (winxp-x64): use Hle64TrapTable::new_nt52() so hot ntdll.dll
+		// pages stay untouched while safe kernel/cursor traps can run.
+		if matches!(std::env::var("VIBEBOX_HLE64").as_deref(), Ok("1") | Ok("nt52"))
 			&& cpu.mode == Mode::Bits64
 			&& cpu.sys.cr3 != 0
 			&& (cpu.sys.cr0 & 0x8000_0001) == 0x8000_0001
 		{
-			hle64.register_default_win11_traps();
+			if matches!(std::env::var("VIBEBOX_HLE64").as_deref(), Ok("nt52")) {
+				hle64.register_default_nt52_traps();
+			} else {
+				hle64.register_default_win11_traps();
+			}
 			hle64.auto_discover_and_patch(&mut hw, cpu.sys.cr3);
 		}
 		let mut display_resize = DisplayResizer::default();
 		display_resize.prewarm_on_restore(&cpu, &mut hw);
+		let mut win32k = Win32kHle::default();
+		win32k.on_restore(&cpu, &mut hw);
 		let now = Instant::now();
 		Ok(Machine {
 			cpu,
 			ap_cpus,
 			ap_wait_for_sipi,
-			board: Board { hw, bios, win32k: Win32kHle::default(), hle64, display_resize, win30_display_resize: Win30DisplayResizer::default(), rust_replace },
+			board: Board { hw, bios, win32k, hle64, display_resize, win30_display_resize: Win30DisplayResizer::default(), rust_replace },
 			ud_intercept: UdInterceptor::new(),
 			profiler: Profiler::new(),
 			perf_breakdown: PerfBreakdown::from_env(),
@@ -4701,7 +4696,7 @@ impl Machine {
 					!self.ap_wait_for_sipi[i] && !ap.sys.halted && !ap.interruptible()
 				});
 			let quantum = if any_non_interruptible {
-				if self.smp_has_pending_irq_or_ipi() { 128 } else { 2048 }
+				if self.smp_has_pending_irq_or_ipi() { 512 } else { 2048 }
 			} else {
 				8192
 			};
@@ -5170,7 +5165,9 @@ impl Machine {
 		let mut done = 0;
 		while done < n {
 			let slice = self.adaptive_slice();
+			let slice_t0 = Instant::now();
 			let k = self.run_slice((n - done).min(slice));
+			self.busy_ns = self.busy_ns.saturating_add(slice_t0.elapsed().as_nanos() as u64);
 			done += k;
 			let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 			let pit_ticks = (k / 1000).max(1) as i64;
@@ -5521,15 +5518,69 @@ impl Machine {
 		};
 		if hw.ac97.channels[crate::ac97::CH_PCM_OUT].running() && clamped_frames > 0 {
 			hw.ac97_playback_ns = 0;
-			let mut ac97_pcm = Vec::with_capacity(clamped_frames * 2);
-			let pending = {
-				let (flat, _high) = hw.ram.split_flat_and_high_mut();
-				hw.ac97.step_playback(flat, clamped_frames, &mut ac97_pcm)
-			};
-			for (dst, src) in out.iter_mut().zip(ac97_pcm.iter()) {
-				*dst = (*dst + (*src as f32 / 32_768.0)).clamp(-1.0, 1.0);
+			let ac97_rate = hw.ac97.front_dac_rate().clamp(8_000, 48_000) as f64;
+			if (ac97_rate - rate).abs() < 1.0 {
+				hw.ac97_resample_accum = 0.0;
+				let mut idx = 0usize;
+				let pending = {
+					let (flat, _high) = hw.ram.split_flat_and_high_mut();
+					hw.ac97.step_playback_sink(flat, clamped_frames, |l, r| {
+						if idx + 1 < out.len() {
+							out[idx] = (out[idx] + (l as f32 / 32_768.0)).clamp(-1.0, 1.0);
+							out[idx + 1] = (out[idx + 1] + (r as f32 / 32_768.0)).clamp(-1.0, 1.0);
+							idx += 2;
+						}
+					})
+				};
+				hw.sync_ac97_irq(pending);
+			} else {
+				let exact = (clamped_frames as f64) * ac97_rate / rate + hw.ac97_resample_accum;
+				let src_frames = exact.floor().max(0.0) as usize;
+				hw.ac97_resample_accum = exact - src_frames as f64;
+				let mut ac97_pcm = Vec::with_capacity(src_frames * 2);
+				let pending = {
+					let (flat, _high) = hw.ram.split_flat_and_high_mut();
+					hw.ac97.step_playback(flat, src_frames, &mut ac97_pcm)
+				};
+				let got = ac97_pcm.len() / 2;
+				let prev = hw.ac97_prev_sample;
+				if got > 0 {
+					let ratio = (got as f64) / (clamped_frames as f64);
+					for i in 0..clamped_frames {
+						let pos = (i as f64) * ratio;
+						let idx0 = (pos.floor() as usize).min(got - 1);
+						let idx1 = (idx0 + 1).min(got - 1);
+						let frac = (pos - pos.floor()) as f32;
+						let l0 = ac97_pcm[idx0 * 2] as f32;
+						let r0 = ac97_pcm[idx0 * 2 + 1] as f32;
+						let l1 = ac97_pcm[idx1 * 2] as f32;
+						let r1 = ac97_pcm[idx1 * 2 + 1] as f32;
+						let l = (l0 + (l1 - l0) * frac) / 32_768.0;
+						let r = (r0 + (r1 - r0) * frac) / 32_768.0;
+						let dst_i = i * 2;
+						if dst_i + 1 < out.len() {
+							out[dst_i] = (out[dst_i] + l).clamp(-1.0, 1.0);
+							out[dst_i + 1] = (out[dst_i + 1] + r).clamp(-1.0, 1.0);
+						}
+					}
+					hw.ac97_prev_sample = [ac97_pcm[(got - 1) * 2], ac97_pcm[(got - 1) * 2 + 1]];
+				} else if prev != [0, 0] {
+					let l = prev[0] as f32 / 32_768.0;
+					let r = prev[1] as f32 / 32_768.0;
+					for i in 0..clamped_frames {
+						let dst_i = i * 2;
+						if dst_i + 1 < out.len() {
+							out[dst_i] = (out[dst_i] + l).clamp(-1.0, 1.0);
+							out[dst_i + 1] = (out[dst_i + 1] + r).clamp(-1.0, 1.0);
+						}
+					}
+				}
+				hw.sync_ac97_irq(pending);
 			}
-			hw.sync_ac97_irq(pending);
+		} else if !hw.ac97.channels[crate::ac97::CH_PCM_OUT].running() {
+			hw.ac97_playback_ns = 0;
+			hw.ac97_resample_accum = 0.0;
+			hw.ac97_prev_sample = [0, 0];
 		}
 		if hw.usb_tablet.is_audio_enabled() && hw.usb_tablet.audio().buffered_samples() > 0 && clamped_frames > 0 {
 			let muted = hw.usb_tablet.audio().mute;

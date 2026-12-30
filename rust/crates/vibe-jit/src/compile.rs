@@ -1339,7 +1339,7 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 	// unpaged RAM hole check, SMC watch), so large superblocks cause superlinear Cranelift
 	// compile latency and RSS spikes during Win16 repaints (win203/win30 resize).
 	let max_total = if mode == 16 && opts.machine {
-		opts.max_insns.min(24).max(1)
+		opts.max_insns.min(16).max(1)
 	} else {
 		opts.max_insns.max(1)
 	};
@@ -1350,7 +1350,7 @@ pub(crate) fn plan(st: &JitState, opts: &Options) -> Option<Plan> {
 	let mut total_insns = bb0_insns.len();
 	let mut blocks = vec![BasicBlock { start, insns: bb0_insns, live_after: Vec::new(), live_in: F_ALL, preds: 0 }];
 	if opts.loops && blocks[0].insns.last().unwrap().fault.is_none() && phys_page_2.is_none() {
-		let max_blocks = if mode == 16 && opts.machine { max_region_blocks().min(8) } else { max_region_blocks() };
+		let max_blocks = if mode == 16 && opts.machine { max_region_blocks().min(4) } else { max_region_blocks() };
 		let win_lo = start.saturating_sub(region_back_window());
 		let win_hi = start.saturating_add(region_fwd_window());
 		let mut bi = 0usize;
@@ -1693,18 +1693,18 @@ struct Tr<'a, 'b> {
 	plan: &'a Plan,
 	tail_sig: SigRef,
 	bus_sig: SigRef,
-	helper_sig: SigRef,
-	div_sig: SigRef,
-	crc32_sig: SigRef,
-	pdep_sig: SigRef,
-	comi_sig: SigRef,
-	rep_sig: SigRef,
-	crypto_sig: SigRef,
-	pcmpstr_sig: SigRef,
-	x87_sig: SigRef,
-	seg_sig: SigRef,
-	hle_sig: SigRef,
-	out8_sig: SigRef,
+	helper_sig: Option<SigRef>,
+	div_sig: Option<SigRef>,
+	crc32_sig: Option<SigRef>,
+	pdep_sig: Option<SigRef>,
+	comi_sig: Option<SigRef>,
+	rep_sig: Option<SigRef>,
+	crypto_sig: Option<SigRef>,
+	pcmpstr_sig: Option<SigRef>,
+	x87_sig: Option<SigRef>,
+	seg_sig: Option<SigRef>,
+	hle_sig: Option<SigRef>,
+	out8_sig: Option<SigRef>,
 	mem_base: Option<Value>,
 	mem_size: Option<Value>,
 	tlb_r: Option<Value>,
@@ -1716,7 +1716,7 @@ struct Tr<'a, 'b> {
 	flat_segs: bool,
 	unpaged_flat: bool,
 	rflags_dirty: bool,
-	probe_sig: SigRef,
+	probe_sig: Option<SigRef>,
 	// per block / instruction
 	cur_bb: usize,
 	idx: usize,
@@ -1855,6 +1855,125 @@ fn int_ty(bytes: usize) -> Type {
 	}
 }
 
+#[inline]
+fn lazy_sig(slot: &mut Option<SigRef>, b: &mut FunctionBuilder, make: fn() -> Signature) -> SigRef {
+	*slot.get_or_insert_with(|| b.import_signature(make()))
+}
+
+fn make_helper_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s
+}
+
+fn make_div_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I32));
+	s
+}
+
+fn make_crc32_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I32));
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I32));
+	s
+}
+
+fn make_pdep_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I64));
+	s
+}
+
+fn make_comi_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I64));
+	s
+}
+
+fn make_rep_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I64));
+	s
+}
+
+fn make_probe_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I64));
+	s
+}
+
+fn make_crypto_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.params.push(AbiParam::new(types::I32));
+	s.params.push(AbiParam::new(types::I32));
+	s.params.push(AbiParam::new(types::I32));
+	s
+}
+
+fn make_pcmpstr_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	for t in [types::I64, types::I32, types::I32, types::I32, types::I64, types::I64] {
+		s.params.push(AbiParam::new(t));
+	}
+	s.returns.push(AbiParam::new(types::I64));
+	s
+}
+
+fn make_x87_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	for t in [types::I64, types::I32, types::I64, types::I64] {
+		s.params.push(AbiParam::new(t));
+	}
+	s.returns.push(AbiParam::new(types::I64));
+	s
+}
+
+fn make_seg_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I32));
+	s
+}
+
+fn make_hle_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I32));
+	s
+}
+
+fn make_out8_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I32));
+	s
+}
+
 pub(crate) fn translate(
 	func: &mut Function,
 	fctx: &mut FunctionBuilderContext,
@@ -1872,81 +1991,6 @@ pub(crate) fn translate(
 	}
 	bus.returns.push(AbiParam::new(types::I32));
 	let bus_sig = b.import_signature(bus);
-	let mut helper = Signature::new(CallConv::SystemV);
-	helper.params.push(AbiParam::new(types::I64));
-	let helper_sig = b.import_signature(helper);
-	let mut div = Signature::new(CallConv::SystemV);
-	div.params.push(AbiParam::new(types::I64));
-	div.params.push(AbiParam::new(types::I32));
-	div.returns.push(AbiParam::new(types::I32));
-	let div_sig = b.import_signature(div);
-	let mut crc32 = Signature::new(CallConv::SystemV);
-	crc32.params.push(AbiParam::new(types::I32));
-	crc32.params.push(AbiParam::new(types::I64));
-	crc32.params.push(AbiParam::new(types::I32));
-	crc32.returns.push(AbiParam::new(types::I32));
-	let crc32_sig = b.import_signature(crc32);
-	let mut pdep = Signature::new(CallConv::SystemV);
-	pdep.params.push(AbiParam::new(types::I64));
-	pdep.params.push(AbiParam::new(types::I64));
-	pdep.params.push(AbiParam::new(types::I32));
-	pdep.returns.push(AbiParam::new(types::I64));
-	let pdep_sig = b.import_signature(pdep);
-	let mut comi = Signature::new(CallConv::SystemV);
-	comi.params.push(AbiParam::new(types::I64));
-	comi.params.push(AbiParam::new(types::I64));
-	comi.params.push(AbiParam::new(types::I64));
-	comi.params.push(AbiParam::new(types::I32));
-	comi.returns.push(AbiParam::new(types::I64));
-	let comi_sig = b.import_signature(comi);
-	let mut rep_s = Signature::new(CallConv::SystemV);
-	rep_s.params.push(AbiParam::new(types::I64));
-	rep_s.params.push(AbiParam::new(types::I64));
-	rep_s.params.push(AbiParam::new(types::I64));
-	rep_s.params.push(AbiParam::new(types::I64));
-	rep_s.params.push(AbiParam::new(types::I32));
-	rep_s.returns.push(AbiParam::new(types::I64));
-	let rep_sig = b.import_signature(rep_s);
-	let mut probe = Signature::new(CallConv::SystemV);
-	probe.params.push(AbiParam::new(types::I64));
-	probe.params.push(AbiParam::new(types::I64));
-	let probe_sig = b.import_signature(probe);
-	let mut crypto = Signature::new(CallConv::SystemV);
-	crypto.params.push(AbiParam::new(types::I64));
-	crypto.params.push(AbiParam::new(types::I32));
-	crypto.params.push(AbiParam::new(types::I32));
-	crypto.params.push(AbiParam::new(types::I32));
-	crypto.params.push(AbiParam::new(types::I32));
-	let crypto_sig = b.import_signature(crypto);
-	let mut pcmpstr = Signature::new(CallConv::SystemV);
-	for t in [types::I64, types::I32, types::I32, types::I32, types::I64, types::I64] {
-		pcmpstr.params.push(AbiParam::new(t));
-	}
-	pcmpstr.returns.push(AbiParam::new(types::I64));
-	let pcmpstr_sig = b.import_signature(pcmpstr);
-	let mut x87_s = Signature::new(CallConv::SystemV);
-	for t in [types::I64, types::I32, types::I64, types::I64] {
-		x87_s.params.push(AbiParam::new(t));
-	}
-	x87_s.returns.push(AbiParam::new(types::I64));
-	let x87_sig = b.import_signature(x87_s);
-	let mut seg_s = Signature::new(CallConv::SystemV);
-	seg_s.params.push(AbiParam::new(types::I64));
-	seg_s.params.push(AbiParam::new(types::I32));
-	seg_s.params.push(AbiParam::new(types::I32));
-	seg_s.returns.push(AbiParam::new(types::I32));
-	let seg_sig = b.import_signature(seg_s);
-	let mut hle_s = Signature::new(CallConv::SystemV);
-	hle_s.params.push(AbiParam::new(types::I64));
-	hle_s.params.push(AbiParam::new(types::I32));
-	hle_s.returns.push(AbiParam::new(types::I32));
-	let hle_sig = b.import_signature(hle_s);
-	let mut out8_s = Signature::new(CallConv::SystemV);
-	out8_s.params.push(AbiParam::new(types::I64));
-	out8_s.params.push(AbiParam::new(types::I32));
-	out8_s.params.push(AbiParam::new(types::I32));
-	out8_s.returns.push(AbiParam::new(types::I32));
-	let out8_sig = b.import_signature(out8_s);
 
 	let entry = b.create_block();
 	b.append_block_params_for_function_params(entry);
@@ -2024,18 +2068,18 @@ pub(crate) fn translate(
 		plan,
 		tail_sig,
 		bus_sig,
-		helper_sig,
-		div_sig,
-		crc32_sig,
-		pdep_sig,
-		comi_sig,
-		rep_sig,
-		crypto_sig,
-		pcmpstr_sig,
-		x87_sig,
-		seg_sig,
-		hle_sig,
-		out8_sig,
+		helper_sig: None,
+		div_sig: None,
+		crc32_sig: None,
+		pdep_sig: None,
+		comi_sig: None,
+		rep_sig: None,
+		crypto_sig: None,
+		pcmpstr_sig: None,
+		x87_sig: None,
+		seg_sig: None,
+		hle_sig: None,
+		out8_sig: None,
 		mem_base,
 		mem_size,
 		tlb_r,
@@ -2046,8 +2090,8 @@ pub(crate) fn translate(
 		ss_big: st.ss_big,
 		flat_segs: st.flat_segs,
 		unpaged_flat: st.unpaged_flat,
-		rflags_dirty: plan.has_loop || plan.blocks.len() > 1,
-		probe_sig,
+		rflags_dirty: plan.has_loop || plan.blocks.iter().any(|bb| bb.preds > 1 && bb.live_in != 0),
+		probe_sig: None,
 		cur_bb: 0,
 		idx: 0,
 		ins: Instruction::default(),
@@ -2528,7 +2572,8 @@ impl Tr<'_, '_> {
 		let f = self.b.ins().load(types::I64, mf(), self.st, OFF_PROBE);
 		let ctx = self.b.ins().load(types::I64, mf(), self.st, OFF_BUS_CTX);
 		let l = self.c(lin);
-		self.b.ins().call_indirect(self.probe_sig, f, &[ctx, l]);
+		let probe_sig = lazy_sig(&mut self.probe_sig, self.b, make_probe_sig);
+		self.b.ins().call_indirect(probe_sig, f, &[ctx, l]);
 	}
 
 	/// Pushes `(ret_rip, ret_slot)` onto the return address stack for CALL/RET direct chaining.
@@ -3800,7 +3845,8 @@ impl Tr<'_, '_> {
 					self.store_lazy_vars();
 				}
 				let f = self.sym(RELOC_HELPER, HELPER_MATERIALIZE);
-				self.b.ins().call_indirect(self.helper_sig, f, &[self.st]);
+				let helper_sig = lazy_sig(&mut self.helper_sig, self.b, make_helper_sig);
+				self.b.ins().call_indirect(helper_sig, f, &[self.st]);
 				let rf = self.b.ins().load(types::I64, mf(), self.st, OFF_RFLAGS);
 				self.set_rflags(rf);
 				if self.plan.needs_lazy_vars {
@@ -4096,21 +4142,24 @@ impl Tr<'_, '_> {
 				let val = self.gget(RAX, bits);
 				let cfg = self.b.ins().iconst(types::I32, (size | ((a as u64) << 8)) as i64);
 				let f = self.sym(RELOC_HELPER, HELPER_REP_STOS);
-				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, di, cx, val, cfg]);
+				let rep_sig = lazy_sig(&mut self.rep_sig, self.b, make_rep_sig);
+				let call = self.b.ins().call_indirect(rep_sig, f, &[self.st, di, cx, val, cfg]);
 				self.b.inst_results(call)[0]
 			} else if matches!(m, Movsb | Movsw | Movsd | Movsq) {
 				let si = self.gget(RSI, a);
 				let di = self.gget(RDI, a);
 				let cfg = self.b.ins().iconst(types::I32, (size | ((a as u64) << 8) | ((src_seg as u64) << 16)) as i64);
 				let f = self.sym(RELOC_HELPER, HELPER_REP_MOVS);
-				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, si, di, cx, cfg]);
+				let rep_sig = lazy_sig(&mut self.rep_sig, self.b, make_rep_sig);
+				let call = self.b.ins().call_indirect(rep_sig, f, &[self.st, si, di, cx, cfg]);
 				self.b.inst_results(call)[0]
 			} else if matches!(m, Scasb | Scasw | Scasd | Scasq) {
 				let di = self.gget(RDI, a);
 				let val = self.gget(RAX, bits);
 				let cfg = self.b.ins().iconst(types::I32, (size | ((a as u64) << 8) | ((f3 as u64) << 16)) as i64);
 				let f = self.sym(RELOC_HELPER, HELPER_REP_SCAS);
-				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, di, cx, val, cfg]);
+				let rep_sig = lazy_sig(&mut self.rep_sig, self.b, make_rep_sig);
+				let call = self.b.ins().call_indirect(rep_sig, f, &[self.st, di, cx, val, cfg]);
 				self.b.inst_results(call)[0]
 			} else {
 				let si = self.gget(RSI, a);
@@ -4120,7 +4169,8 @@ impl Tr<'_, '_> {
 					(size | ((a as u64) << 8) | ((src_seg as u64) << 16) | ((f3 as u64) << 24)) as i64,
 				);
 				let f = self.sym(RELOC_HELPER, HELPER_REP_CMPS);
-				let call = self.b.ins().call_indirect(self.rep_sig, f, &[self.st, si, di, cx, cfg]);
+				let rep_sig = lazy_sig(&mut self.rep_sig, self.b, make_rep_sig);
+				let call = self.b.ins().call_indirect(rep_sig, f, &[self.st, si, di, cx, cfg]);
 				self.b.inst_results(call)[0]
 			};
 			let delta = if size == 1 { done_elems } else { self.b.ins().ishl_imm_s(done_elems, size.trailing_zeros() as i64) };
@@ -5414,7 +5464,8 @@ impl Tr<'_, '_> {
 		self.store_state(cur_ip);
 		let f = self.sym(RELOC_HELPER, HELPER_HLE);
 		let id_v = self.b.ins().iconst(types::I32, cb_id as i64);
-		let call = self.b.ins().call_indirect(self.hle_sig, f, &[self.st, id_v]);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
 		let res = self.b.inst_results(call)[0];
 		let is_chain = self.b.ins().icmp_imm_s(IntCC::Equal, res, 1);
 		let chain_bb = self.b.create_block();
@@ -5647,7 +5698,8 @@ impl Tr<'_, '_> {
 				self.store_state(next_ip);
 				let f = self.sym(RELOC_HELPER, HELPER_HLE);
 				let id_v = self.b.ins().iconst(types::I32, 0x28);
-				let call = self.b.ins().call_indirect(self.hle_sig, f, &[self.st, id_v]);
+				let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
 				let res = self.b.inst_results(call)[0];
 				let is_irq = self.b.ins().icmp_imm_s(IntCC::Equal, res, 1);
 				let irq_bb = self.b.create_block();
@@ -6120,7 +6172,8 @@ impl Tr<'_, '_> {
 			self.b.ins().store(mf(), src, self.st, OFF_SCRATCH + 16);
 			let f = self.sym(RELOC_HELPER, HELPER_DIV64);
 			let s = self.b.ins().iconst(types::I32, signed as i64);
-			let call = self.b.ins().call_indirect(self.div_sig, f, &[self.st, s]);
+			let div_sig = lazy_sig(&mut self.div_sig, self.b, make_div_sig);
+			let call = self.b.ins().call_indirect(div_sig, f, &[self.st, s]);
 			let r = self.b.inst_results(call)[0];
 			let ok = self.b.ins().icmp_imm_s(IntCC::Equal, r, 0);
 			self.check(ok, DE);
@@ -6348,7 +6401,8 @@ impl Tr<'_, '_> {
 				let msk = self.read_op(2);
 				let f = self.sym(RELOC_HELPER, HELPER_PDEP_PEXT);
 				let is_pext = self.b.ins().iconst(types::I32, (m == Pext) as i64);
-				let call = self.b.ins().call_indirect(self.pdep_sig, f, &[s, msk, is_pext]);
+				let pdep_sig = lazy_sig(&mut self.pdep_sig, self.b, make_pdep_sig);
+				let call = self.b.ins().call_indirect(pdep_sig, f, &[s, msk, is_pext]);
 				let r = self.b.inst_results(call)[0];
 				self.write_op(0, r);
 			}
@@ -6419,7 +6473,8 @@ impl Tr<'_, '_> {
 		let crc32 = self.b.ins().ireduce(types::I32, crc);
 		let nv = self.b.ins().iconst(types::I32, n);
 		let f = self.sym(RELOC_HELPER, HELPER_CRC32);
-		let call = self.b.ins().call_indirect(self.crc32_sig, f, &[crc32, src, nv]);
+		let crc32_sig = lazy_sig(&mut self.crc32_sig, self.b, make_crc32_sig);
+		let call = self.b.ins().call_indirect(crc32_sig, f, &[crc32, src, nv]);
 		let r = self.b.inst_results(call)[0];
 		let r64 = self.b.ins().uextend(types::I64, r);
 		let dst = reg_loc(self.ins.op_register(0)).0;
@@ -6552,7 +6607,8 @@ impl Tr<'_, '_> {
 		self.store_state(orig_ip);
 		let f = self.sym(RELOC_HELPER, HELPER_HLE);
 		let id_v = self.b.ins().iconst(types::I32, id as i64);
-		let call = self.b.ins().call_indirect(self.hle_sig, f, &[self.st, id_v]);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
 		let res = self.b.inst_results(call)[0];
 		let handled = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, 0);
 		let cont = self.b.create_block();
@@ -6598,7 +6654,8 @@ impl Tr<'_, '_> {
 		let f = self.sym(RELOC_HELPER, HELPER_OUT8);
 		let port_v = self.b.ins().iconst(types::I32, port as i64);
 		let val_v = self.b.ins().iconst(types::I32, 0x20);
-		let call = self.b.ins().call_indirect(self.out8_sig, f, &[self.st, port_v, val_v]);
+		let out8_sig = lazy_sig(&mut self.out8_sig, self.b, make_out8_sig);
+		let call = self.b.ins().call_indirect(out8_sig, f, &[self.st, port_v, val_v]);
 		let res = self.b.inst_results(call)[0];
 		let handled = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, 0);
 		self.b.ins().brif(handled, cont_bb, &[], miss_bb, &[]);
@@ -6686,7 +6743,8 @@ impl Tr<'_, '_> {
 		let sreg_v = self.b.ins().iconst(types::I32, sreg as i64);
 		let sel_u16 = self.b.ins().band_imm_s(sel, 0xFFFF);
 		let sel32 = self.b.ins().ireduce(types::I32, sel_u16);
-		let call = self.b.ins().call_indirect(self.seg_sig, f, &[self.st, sreg_v, sel32]);
+		let seg_sig = lazy_sig(&mut self.seg_sig, self.b, make_seg_sig);
+		let call = self.b.ins().call_indirect(seg_sig, f, &[self.st, sreg_v, sel32]);
 		if sreg == FS {
 			self.fs_base = None;
 		} else if sreg == GS {
@@ -6748,7 +6806,8 @@ impl Tr<'_, '_> {
 		let iw = self.b.ins().iconst(types::I32, is_write as i64);
 		let sel_u16 = self.b.ins().band_imm_s(sel, 0xFFFF);
 		let sel32 = self.b.ins().ireduce(types::I32, sel_u16);
-		let call = self.b.ins().call_indirect(self.seg_sig, f, &[self.st, iw, sel32]);
+		let seg_sig = lazy_sig(&mut self.seg_sig, self.b, make_seg_sig);
+		let call = self.b.ins().call_indirect(seg_sig, f, &[self.st, iw, sel32]);
 		let zf32 = self.b.inst_results(call)[0];
 		if need_zf {
 			let zf = self.b.ins().uextend(types::I64, zf32);
@@ -6978,7 +7037,8 @@ impl Tr<'_, '_> {
 		};
 		let kind = self.b.ins().iconst(types::I32, (single as i64) | ((quiet as i64) << 1));
 		let f = self.sym(RELOC_HELPER, HELPER_COMI);
-		let call = self.b.ins().call_indirect(self.comi_sig, f, &[self.st, a, b, kind]);
+		let comi_sig = lazy_sig(&mut self.comi_sig, self.b, make_comi_sig);
+		let call = self.b.ins().call_indirect(comi_sig, f, &[self.st, a, b, kind]);
 		let res = self.b.inst_results(call)[0];
 		let ok = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, res, 0);
 		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
@@ -7037,7 +7097,8 @@ impl Tr<'_, '_> {
 		let src1_v = self.b.ins().iconst(types::I32, src1 as i64);
 		let src2_v = self.b.ins().iconst(types::I32, src2);
 		let f = self.sym(RELOC_HELPER, HELPER_CRYPTO);
-		self.b.ins().call_indirect(self.crypto_sig, f, &[self.st, op_imm, dst_v, src1_v, src2_v]);
+		let crypto_sig = lazy_sig(&mut self.crypto_sig, self.b, make_crypto_sig);
+		self.b.ins().call_indirect(crypto_sig, f, &[self.st, op_imm, dst_v, src1_v, src2_v]);
 		if vex {
 			self.mark_ymm_zero(1u16 << dst);
 		}
@@ -9137,7 +9198,8 @@ impl Tr<'_, '_> {
 		self.b.set_cold_block(do_call);
 		self.b.ins().brif(has_cb, do_call, &[], ready, &[]);
 		self.b.switch_to_block(do_call);
-		self.b.ins().call_indirect(self.helper_sig, cb, &[self.st]);
+		let helper_sig = lazy_sig(&mut self.helper_sig, self.b, make_helper_sig);
+		self.b.ins().call_indirect(helper_sig, cb, &[self.st]);
 		self.b.ins().jump(ready, &[]);
 		self.b.switch_to_block(ready);
 	}
@@ -10088,7 +10150,8 @@ impl Tr<'_, '_> {
 		let s1_v = self.b.ins().iconst(types::I32, src1_idx as i64);
 		let s2_v = self.b.ins().iconst(types::I32, src2_idx);
 		let f = self.sym(RELOC_HELPER, HELPER_PCMPSTR);
-		let call = self.b.ins().call_indirect(self.pcmpstr_sig, f, &[self.st, cfg_v, s1_v, s2_v, la_v, lb_v]);
+		let pcmpstr_sig = lazy_sig(&mut self.pcmpstr_sig, self.b, make_pcmpstr_sig);
+		let call = self.b.ins().call_indirect(pcmpstr_sig, f, &[self.st, cfg_v, s1_v, s2_v, la_v, lb_v]);
 		let fl = self.b.inst_results(call)[0];
 		if mask_out {
 			if vex {
@@ -10277,7 +10340,8 @@ impl Tr<'_, '_> {
 	fn call_x87(&mut self, op: u32, arg0: Value, arg1: Value) -> Value {
 		let op_v = self.b.ins().iconst(types::I32, op as i64);
 		let f = self.sym(RELOC_HELPER, HELPER_X87);
-		let call = self.b.ins().call_indirect(self.x87_sig, f, &[self.st, op_v, arg0, arg1]);
+		let x87_sig = lazy_sig(&mut self.x87_sig, self.b, make_x87_sig);
+		let call = self.b.ins().call_indirect(x87_sig, f, &[self.st, op_v, arg0, arg1]);
 		self.b.inst_results(call)[0]
 	}
 

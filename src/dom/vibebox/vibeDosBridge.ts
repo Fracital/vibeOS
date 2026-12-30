@@ -7,6 +7,7 @@ import { CatalogExtentBlockDevice, PackReadAhead } from '../../dos/catalogExtent
 import { trySynthesizeBuiltinVirtualDisk } from '../../dos/virtualFatDisk';
 import { assetUrl } from '../types';
 import { stompFetch } from '../browser';
+import { isRelayAvailable } from '../relayEndpoints';
 import {
 	VIBEDOS_MAX_MEMORY_MB,
 	defaultEnable3d,
@@ -365,12 +366,14 @@ let legacySnapshotCachesPurged = false;
 let snapshotManifestPromise: Promise<Record<string, string>> | null = null;
 const evictedSnapshotPathHashes = new Set<string>();
 const snapshotPrefetchInFlight = new Map<string, Promise<void>>();
+const snapshotBytesInFlight = new Map<string, Promise<ArrayBuffer | null>>();
 const snapshotRevalidateInFlight = new Set<string>();
 
 export function resetSnapshotCacheStateForTest(): void {
 	snapshotManifestPromise = null;
 	evictedSnapshotPathHashes.clear();
 	snapshotPrefetchInFlight.clear();
+	snapshotBytesInFlight.clear();
 	snapshotRevalidateInFlight.clear();
 	legacySnapshotCachesPurged = false;
 }
@@ -563,12 +566,57 @@ function revalidateSnapshotInBackground(cache: Cache, url: string, cachedRespons
 	})();
 }
 
+async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+	if (!signal) return await promise;
+	if (signal.aborted) return null;
+	return await Promise.race([
+		promise,
+		new Promise<null>((resolve) => {
+			signal.addEventListener('abort', () => resolve(null), { once: true });
+		}),
+	]);
+}
+
+function startSnapshotBytesFetch(
+	versionedUrl: string,
+	cache: Cache | null,
+	priority?: 'low'
+): Promise<ArrayBuffer | null> {
+	const existing = snapshotBytesInFlight.get(versionedUrl);
+	if (existing) return existing;
+	const fetchOpts: RequestInit & { priority?: string } | undefined = priority ? { priority } : undefined;
+	const task = (async (): Promise<ArrayBuffer | null> => {
+		const res = await fetch(versionedUrl, fetchOpts);
+		if (!res.ok) return null;
+		if (cache) {
+			try {
+				const toCache = res.clone();
+				void cache.put(versionedUrl, toCache).catch(() => {
+					// Ignore quota or storage errors.
+				});
+			} catch {
+				// Ignore clone or cache errors.
+			}
+		}
+		return await res.arrayBuffer();
+	})().finally(() => {
+		snapshotBytesInFlight.delete(versionedUrl);
+	});
+	snapshotBytesInFlight.set(versionedUrl, task);
+	return task;
+}
+
 export async function fetchCachedSnapshotBytes(
 	stateImageUrl: string,
 	signal?: AbortSignal
 ): Promise<ArrayBuffer | null> {
 	const [manifest, cache] = await Promise.all([loadSnapshotManifest(), openSnapshotCache()]);
 	const { baseUrl, versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
+	const inFlightBytes = snapshotBytesInFlight.get(versionedUrl);
+	if (inFlightBytes) {
+		const shared = await awaitWithAbort(inFlightBytes, signal);
+		return shared ? shared.slice(0) : null;
+	}
 	if (cache) {
 		if (hash) {
 			void evictStaleSnapshotOnce(cache, versionedUrl, hash).catch(() => {});
@@ -584,19 +632,14 @@ export async function fetchCachedSnapshotBytes(
 		} catch {
 			// Fall through to network fetch if CacheStorage read fails.
 		}
-		const pendingPrefetch = snapshotPrefetchInFlight.get(baseUrl);
+		const pendingPrefetch = snapshotPrefetchInFlight.get(versionedUrl) ?? snapshotPrefetchInFlight.get(baseUrl);
 		if (pendingPrefetch) {
-			if (signal) {
-				await Promise.race([
-					pendingPrefetch,
-					new Promise<void>((resolve) => {
-						if (signal.aborted) resolve();
-						else signal.addEventListener('abort', () => resolve(), { once: true });
-					}),
-				]);
-				if (signal.aborted) return null;
-			} else {
-				await pendingPrefetch;
+			await awaitWithAbort(pendingPrefetch, signal);
+			if (signal?.aborted) return null;
+			const afterShared = snapshotBytesInFlight.get(versionedUrl);
+			if (afterShared) {
+				const shared = await awaitWithAbort(afterShared, signal);
+				if (shared) return shared.slice(0);
 			}
 			try {
 				const afterPrefetch = await cache.match(versionedUrl);
@@ -609,29 +652,24 @@ export async function fetchCachedSnapshotBytes(
 		}
 	}
 
-	const res = await fetch(versionedUrl, signal ? { signal } : undefined);
-	if (!res.ok) return null;
-	if (cache) {
-		try {
-			const toCache = res.clone();
-			void cache.put(versionedUrl, toCache).catch(() => {
-				// Ignore quota or storage errors.
-			});
-		} catch {
-			// Ignore clone or cache errors.
-		}
-	}
-	return await res.arrayBuffer();
+	const shared = await awaitWithAbort(startSnapshotBytesFetch(versionedUrl, cache), signal);
+	return shared ? shared.slice(0) : null;
 }
 
 export function prefetchSnapshot(stateImageUrl: string): void {
 	if (!stateImageUrl || !stateImageUrl.trim()) return;
 	const baseUrl = assetUrl(stateImageUrl);
 	if (snapshotPrefetchInFlight.has(baseUrl)) return;
-	const task = (async () => {
+	let task!: Promise<void>;
+	task = (async () => {
 		const [manifest, cache] = await Promise.all([loadSnapshotManifest(), openSnapshotCache()]);
-		if (!cache) return;
 		const { versionedUrl, hash } = resolveVersionedSnapshotUrl(stateImageUrl, manifest);
+		if (snapshotBytesInFlight.has(versionedUrl)) {
+			await snapshotBytesInFlight.get(versionedUrl);
+			return;
+		}
+		if (!cache) return;
+		snapshotPrefetchInFlight.set(versionedUrl, task);
 		if (hash) {
 			void evictStaleSnapshotOnce(cache, versionedUrl, hash).catch(() => {});
 		}
@@ -642,17 +680,16 @@ export function prefetchSnapshot(stateImageUrl: string): void {
 			}
 			return;
 		}
-		const fetchOpts: RequestInit & { priority?: string } = { priority: 'low' };
-		const res = await fetch(versionedUrl, fetchOpts);
-		if (res.ok) {
-			await cache.put(versionedUrl, res);
-		}
+		await startSnapshotBytesFetch(versionedUrl, cache, 'low');
 	})()
 		.catch(() => {
 			// Ignore speculative prefetch errors.
 		})
 		.finally(() => {
 			snapshotPrefetchInFlight.delete(baseUrl);
+			for (const [k, v] of snapshotPrefetchInFlight) {
+				if (v === task) snapshotPrefetchInFlight.delete(k);
+			}
 		});
 	snapshotPrefetchInFlight.set(baseUrl, task);
 }
@@ -783,7 +820,7 @@ async function directFetchWithWispFallback(
 ): Promise<Response> {
 	const origin = originOfUrl(url);
 	const knownRelay = preferRelay || (origin !== null && relayFallbackOrigins.has(origin));
-	if (!knownRelay) {
+	if (!knownRelay || !isRelayAvailable()) {
 		try {
 			const res = await fetch(url, {
 				headers: init.headers,
@@ -793,13 +830,20 @@ async function directFetchWithWispFallback(
 			if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 403)) {
 				return res;
 			}
+			if (!isRelayAvailable()) {
+				return res;
+			}
 			// Fall through to Wisp relay on 403/5xx/opaque error.
 		} catch (err) {
 			if (init.signal?.aborted) throw err;
+			if (!isRelayAvailable()) throw err;
 			if (origin && origin !== location.origin) {
 				relayFallbackOrigins.add(origin);
 			}
 		}
+	}
+	if (!isRelayAvailable()) {
+		throw new Error(`Wisp relay offline for ${url}`);
 	}
 	const relayHeaders: Record<string, string> = {
 		'Accept-Encoding': 'identity',
@@ -903,6 +947,7 @@ class RemoteDiskChunkStream {
 	private vextDevice: CatalogExtentBlockDevice | null = null;
 	private vextInitPromise: Promise<CatalogExtentBlockDevice> | null = null;
 	private readonly vextPackInFlight = new Map<number, Promise<void>>();
+	private readonly vextFailedPacks = new Set<number>();
 	private vextPrefetchInFlight = 0;
 	private vextMapVersion = '';
 	private vextPackIndex: Map<string, number> | null = null;
@@ -975,7 +1020,7 @@ class RemoteDiskChunkStream {
 		}
 		for (const packId of ahead) {
 			if (this.vextPrefetchInFlight >= MAX_VEXT_PREFETCH_IN_FLIGHT) break;
-			if (dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) continue;
+			if (dev.isPackLoaded(packId) || this.vextFailedPacks.has(packId) || this.vextPackInFlight.has(packId)) continue;
 			this.vextReadAheadAbort ??= new AbortController();
 			this.vextPrefetchInFlight++;
 			void this.loadVextPack(dev, packId, this.vextReadAheadAbort.signal)
@@ -1004,7 +1049,7 @@ class RemoteDiskChunkStream {
 			for (const packId of packIds) {
 				if (packId < 0 || packId >= dev.packUrls.length || seen.has(packId)) continue;
 				seen.add(packId);
-				if (dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) continue;
+				if (dev.isPackLoaded(packId) || this.vextFailedPacks.has(packId) || this.vextPackInFlight.has(packId)) continue;
 				queue.push(packId);
 			}
 			if (queue.length === 0) return;
@@ -1014,7 +1059,7 @@ class RemoteDiskChunkStream {
 				while (cursor < queue.length) {
 					if (signal?.aborted) return;
 					const packId = queue[cursor++];
-					if (dev.isPackLoaded(packId) || this.vextPackInFlight.has(packId)) continue;
+					if (dev.isPackLoaded(packId) || this.vextFailedPacks.has(packId) || this.vextPackInFlight.has(packId)) continue;
 					this.vextPrefetchInFlight++;
 					try {
 						await this.loadVextPack(dev, packId, signal);
@@ -1035,10 +1080,16 @@ class RemoteDiskChunkStream {
 		signal?: AbortSignal
 	): Promise<void> {
 		if (dev.isPackLoaded(packId)) return;
+		if (this.vextFailedPacks.has(packId)) {
+			throw new Error(`VEXT pack ${packId} previously failed to load`);
+		}
 		// a prefetch decode that failed leaves the pack unloaded: fetch it here instead
 		for (let existing = this.vextPackInFlight.get(packId); existing; existing = this.vextPackInFlight.get(packId)) {
 			await existing.catch(() => {});
 			if (dev.isPackLoaded(packId)) return;
+			if (this.vextFailedPacks.has(packId)) {
+				throw new Error(`VEXT pack ${packId} previously failed to load`);
+			}
 			if (this.vextPackInFlight.get(packId) === existing) break;
 		}
 		const url = new URL(dev.packUrls[packId], this.url).href;
@@ -1053,9 +1104,16 @@ class RemoteDiskChunkStream {
 			if (dev.isPackLoaded(packId)) return;
 			const decoded = stripUrlQueryHash(url).endsWith('.br') ? await decodeBrotliOffThread(bytes) : bytes;
 			if (!dev.isPackLoaded(packId)) dev.setPackData(packId, decoded, false);
-		})().finally(() => {
-			this.vextPackInFlight.delete(packId);
-		});
+		})()
+			.catch((err) => {
+				if (!signal?.aborted) {
+					this.vextFailedPacks.add(packId);
+				}
+				throw err;
+			})
+			.finally(() => {
+				this.vextPackInFlight.delete(packId);
+			});
 		this.vextPackInFlight.set(packId, task);
 		return task;
 	}
@@ -3205,13 +3263,22 @@ export class VibeDosSession implements VmSession {
 					? msg.body.slice()
 					: undefined;
 			let resp: Response;
-			try {
-				resp = await stompFetch(msg.url, {
-					method: msg.method,
-					headers: cleanHeaders,
-					...(bodyPayload ? { body: bodyPayload } : {}),
-				});
-			} catch {
+			if (isRelayAvailable()) {
+				try {
+					resp = await stompFetch(msg.url, {
+						method: msg.method,
+						headers: cleanHeaders,
+						...(bodyPayload ? { body: bodyPayload } : {}),
+					});
+				} catch {
+					resp = await fetch(msg.url, {
+						method: msg.method,
+						headers: cleanHeaders,
+						redirect: 'follow',
+						...(bodyPayload ? { body: bodyPayload } : {}),
+					});
+				}
+			} else {
 				resp = await fetch(msg.url, {
 					method: msg.method,
 					headers: cleanHeaders,

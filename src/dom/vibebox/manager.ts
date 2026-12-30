@@ -131,7 +131,7 @@ export function resolveWinlogonFastDesktopTarget(vm: VmConfig): WinlogonFastDesk
 			winlogonEra: 'win31',
 			progmanEdition: 'win20',
 			icon: getWindowsEraIcon('win31', 'progman'),
-			label: 'Windows 2.0',
+			label: 'Windows 2.03',
 		};
 	}
 	if (idLower.includes('win30') || textLower.includes('windows 3.0')) {

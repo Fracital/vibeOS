@@ -87,6 +87,7 @@ if [ "$which" = all ]; then
 	run_wasm_opt "$target/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core.wasm"
 	node "$root/tooling/strip-wasm-name.mjs" "$out/vibe-core.wasm"
 	run_wasm_opt "$target/wasm-mt/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm" --enable-threads
+	node "$root/tooling/strip-wasm-name.mjs" "$out/vibe-core-mt.wasm"
 	run_wasm_opt "$target/wasm-native-win/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-native-win.wasm"
 else
 	if [ "$which" = st ]; then
@@ -104,6 +105,7 @@ else
 		RUSTFLAGS="$mt_rustflags" \
 			cargo +nightly build --profile wasm-release -p vibe-wasm --target wasm32-unknown-unknown -Z build-std=std,panic_abort
 		run_wasm_opt "$target/wasm-mt/wasm32-unknown-unknown/wasm-release/vibe_wasm.wasm" "$out/vibe-core-mt.wasm" --enable-threads
+		node "$root/tooling/strip-wasm-name.mjs" "$out/vibe-core-mt.wasm"
 	fi
 	if [ "$which" = native-win ]; then
 		CARGO_TARGET_DIR="$target/wasm-native-win" \

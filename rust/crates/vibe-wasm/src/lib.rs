@@ -469,7 +469,7 @@ pub unsafe extern "C" fn vibe_save_snapshot(h: *mut Host, out_len_ptr: *mut u32)
 		h.error = "save: no machine loaded".into();
 		return std::ptr::null_mut();
 	};
-	let bytes = match m.save() {
+	let mut bytes = match m.save() {
 		Ok(b) => b,
 		Err(e) => {
 			h.error = format!("save: {e}");
@@ -480,13 +480,13 @@ pub unsafe extern "C" fn vibe_save_snapshot(h: *mut Host, out_len_ptr: *mut u32)
 		h.error = "save: empty snapshot".into();
 		return std::ptr::null_mut();
 	}
-	let len = bytes.len();
-	let ptr = vibe_alloc(len);
-	if ptr.is_null() {
-		h.error = "save: out of memory".into();
-		return std::ptr::null_mut();
-	}
-	unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len) };
+	// Transfer ownership of the exact snapshot buffer to the caller (zero extra copy).
+	// vibe_free reconstructs Vec::from_raw_parts(ptr, 0, len.max(1)), which matches Box<[u8]>.
+	bytes.shrink_to_fit();
+	let mut boxed = bytes.into_boxed_slice();
+	let len = boxed.len();
+	let ptr = boxed.as_mut_ptr();
+	std::mem::forget(boxed);
 	if !out_len_ptr.is_null() {
 		unsafe { *out_len_ptr = len as u32 };
 	}

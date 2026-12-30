@@ -403,6 +403,19 @@ fn parse_index_entry(e: &[u8]) -> (Idx, u32) {
 impl Db {
 	/// Loads every segment of `version` in `dir` (a missing directory is an empty cache).
 	pub fn open(dir: &Path, version: u64) -> Db {
+		Self::open_with_budget(dir, version, 0, 0).expect("unbounded Db::open_with_budget")
+	}
+
+	/// Single-scan open that checks `(max_records, max_segments)` on segment footers before
+	/// mapping each file (`0` disables a limit). Returns `Err((records, segments))` as soon
+	/// as either limit is exceeded, avoiding a redundant directory scan and large mmaps.
+	pub fn open_with_budget(
+		dir: &Path,
+		version: u64,
+		max_records: u64,
+		max_segments: usize,
+	) -> Result<Db, (u64, usize)> {
+		use std::io::{Read, Seek, SeekFrom};
 		let t = std::time::Instant::now();
 		let mut db = Db {
 			dir: dir.to_path_buf(),
@@ -416,10 +429,13 @@ impl Db {
 			segments: 0,
 			load_ms: 0.0,
 		};
-		let Ok(rd) = std::fs::read_dir(dir) else { return db };
+		let Ok(rd) = std::fs::read_dir(dir) else { return Ok(db) };
 		let max_bytes = max_cache_bytes();
+		let check_budget = max_records > 0 || max_segments > 0;
 		let mut loaded: Vec<(PathBuf, memmap2::Mmap, usize, usize)> = Vec::new();
 		let mut total_bytes = 0u64;
+		let mut budget_records = 0u64;
+		let mut budget_segments = 0usize;
 
 		for entry in rd.filter_map(|e| e.ok()) {
 			let path = entry.path();
@@ -427,10 +443,46 @@ impl Db {
 				continue;
 			}
 			// Skip foreign-version segments by filename without opening or deleting them.
-			if segment_filename_version(&path).is_some_and(|v| v != version) {
+			let name_ver = segment_filename_version(&path);
+			if name_ver.is_some_and(|v| v != version) {
 				continue;
 			}
-			let Ok(file) = std::fs::File::open(&path) else { continue };
+			let Ok(meta) = entry.metadata() else { continue };
+			let len = meta.len();
+			if len < 28 {
+				continue;
+			}
+			let Ok(mut file) = std::fs::File::open(&path) else { continue };
+			if check_budget {
+				if name_ver.is_none() {
+					let mut header = [0u8; 12];
+					if file.read_exact(&mut header).is_err() {
+						continue;
+					}
+					if &header[..4] != MAGIC || u64::from_le_bytes(header[4..12].try_into().unwrap()) != version {
+						continue;
+					}
+				}
+				let mut footer = [0u8; 16];
+				if file.seek(SeekFrom::End(-16)).is_err() || file.read_exact(&mut footer).is_err() {
+					continue;
+				}
+				if &footer[12..16] != INDEX_MAGIC {
+					continue;
+				}
+				let n = u32::from_le_bytes(footer[0..4].try_into().unwrap()) as u64;
+				let at = u64::from_le_bytes(footer[4..12].try_into().unwrap());
+				if at.checked_add(n.saturating_mul(32)) != Some(len - 16) {
+					continue;
+				}
+				budget_segments += 1;
+				budget_records = budget_records.saturating_add(n);
+				if (max_segments > 0 && budget_segments > max_segments)
+					|| (max_records > 0 && budget_records > max_records)
+				{
+					return Err((budget_records, budget_segments));
+				}
+			}
 			// a segment is never written in place (temporary name, then rename)
 			let Ok(b) = (unsafe { memmap2::Mmap::map(&file) }) else { continue };
 			if b.len() < 28 || &b[..4] != MAGIC || u64::from_le_bytes(b[4..12].try_into().unwrap()) != version || &b[b.len() - 4..] != INDEX_MAGIC {
@@ -457,12 +509,26 @@ impl Db {
 				.collect();
 			by_age.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| loaded[a.1].0.cmp(&loaded[b.1].0)));
 			let mut drop_flags = vec![false; loaded.len()];
+			let mut dropped_segments = 0usize;
+			let mut dropped_bytes = 0u64;
 			for (_, i) in by_age {
 				if total_bytes <= max_bytes {
 					break;
 				}
-				total_bytes = total_bytes.saturating_sub(loaded[i].1.len() as u64);
+				let seg_len = loaded[i].1.len() as u64;
+				total_bytes = total_bytes.saturating_sub(seg_len);
+				dropped_bytes = dropped_bytes.saturating_add(seg_len);
+				dropped_segments += 1;
 				drop_flags[i] = true;
+			}
+			if dropped_segments > 0 {
+				eprintln!(
+					"[jit] aot {}: skipped {} oldest segment(s) ({:.1} MiB) over {:.1} MiB budget",
+					dir.display(),
+					dropped_segments,
+					dropped_bytes as f64 / (1024.0 * 1024.0),
+					max_bytes as f64 / (1024.0 * 1024.0),
+				);
 			}
 			let mut kept = Vec::with_capacity(loaded.len());
 			for (i, item) in loaded.into_iter().enumerate() {
@@ -513,7 +579,7 @@ impl Db {
 			db.segs.push(b);
 		}
 		db.load_ms = t.elapsed().as_secs_f64() * 1e3;
-		db
+		Ok(db)
 	}
 
 	/// True when any cached segment holds a record at `key`'s address.

@@ -85,6 +85,7 @@ const MAX_CACHED_BATCHES = 2048;
 const MAX_ASYNC_IN_FLIGHT = 8;
 const MAX_PENDING_QUEUE = 64;
 const MAX_BLACKLIST = 8192;
+const MAX_HOT_COUNTS = 16384;
 const JIT_CHUNK_INSNS = 1_000_000;
 const JIT_RUN_BUDGET = 262_144;
 const INTERP_BAIL_INSNS = 128;
@@ -528,6 +529,9 @@ export class VibeWasmJitHost {
 						entry = this.compileFromSeed(eip, modeFlags, cr3, csBase);
 						if (entry) ctxMap = this.blocksByCtx.get(ctxKey);
 					} else {
+						if (this.hotCounts.size >= MAX_HOT_COUNTS) {
+							this.hotCounts.clear();
+						}
 						this.hotCounts.set(coldKey, count);
 					}
 				}

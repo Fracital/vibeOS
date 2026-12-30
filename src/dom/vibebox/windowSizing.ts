@@ -484,7 +484,7 @@ export function guestSupportsDynamicResize(osFamily: string, presetKey?: string)
 	if (osFamily === 'win95' || osFamily === 'win98') {
 		return false;
 	}
-	if (presetKey && /wince|winnt3|win2k|win101|win203|win30|win95|win98|winme/i.test(presetKey)) {
+	if (presetKey && /wince|winnt3|win2k|win101|win30|win95|win98|winme/i.test(presetKey)) {
 		return false;
 	}
 	return true;
@@ -502,10 +502,10 @@ export function getDefaultPresetDisplaySize(osFamily: string, presetKey?: string
 	if (/wince2(?:11|12)|wince21(?:$|[^0-9])/i.test(key)) return { width: 320, height: 200 };
 	if (/wince/i.test(key)) return { width: 800, height: 600 };
 	if (/win101/i.test(key)) return { width: 640, height: 350 };
-	if (/win203|winnt31/i.test(key)) return { width: 640, height: 480 };
+	if (/win203|winnt31|winme/i.test(key)) return { width: 640, height: 480 };
 	if (/win30/i.test(key)) return { width: 800, height: 600 };
 	if (
-		/win31|win95|win98|winme|winnt35|winnt4|win2k|winxp|reactos|tinyvista|tiny7|tiny81|tiny10|tiny11/i.test(key)
+		/win31|win95|win98|winnt35|winnt4|win2k|winxp|reactos|tinyvista|tiny7|tiny81|tiny10|tiny11/i.test(key)
 	) {
 		return { width: 1024, height: 768 };
 	}

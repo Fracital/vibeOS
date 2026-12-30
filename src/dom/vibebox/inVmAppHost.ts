@@ -328,6 +328,8 @@ export function createInVmAppHost(
 
 		const applyBounds = (): void => {
 			if (minimized) {
+				root.dataset.active = 'false';
+				focused = false;
 				root.style.display = 'none';
 				return;
 			}
@@ -416,7 +418,10 @@ export function createInVmAppHost(
 
 			if (!visible || isMinimized || ev.clientW <= 0 || ev.clientH <= 0) {
 				minimized = isMinimized;
+				root.dataset.active = 'false';
+				focused = false;
 				root.style.display = 'none';
+				notifyState();
 				return;
 			}
 

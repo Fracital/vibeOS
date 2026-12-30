@@ -879,8 +879,10 @@ impl Win30DisplayResizer {
 					let win_h = bottom.saturating_sub(top);
 					if win_w > 0 && win_h > 0 {
 						let dy = (new_h as i16).saturating_sub(old_h as i16);
+						let bottom_margin = (old_h as i16).saturating_sub(bottom).max(0);
+						let max_y = (new_h as i16).saturating_sub(win_h).saturating_sub(bottom_margin).max(0);
 						let nx = left.clamp(0, (new_w as i16).saturating_sub(win_w).max(0));
-						let ny = top.saturating_add(dy).clamp(0, (new_h as i16).saturating_sub(win_h).max(0));
+						let ny = top.saturating_add(dy).clamp(0, max_y);
 						move_specs.push((hwnd, nx, ny, win_w as u16, win_h as u16));
 					}
 				}
@@ -1384,9 +1386,30 @@ fn reprogram_planar_vga_regs(hw: &mut Hw, new_w: u32, new_h: u32) {
 }
 
 fn reprogram_planar_vga(hw: &mut Hw, new_w: u32, new_h: u32) {
+	let old_stride = (hw.vga.width >> 3) as usize;
+	let old_h = hw.vga.height as usize;
 	reprogram_planar_vga_regs(hw, new_w, new_h);
+	let new_stride = (new_w >> 3) as usize;
+	let new_h_us = new_h as usize;
+	let old_end = old_stride.saturating_mul(old_h);
+	let new_end = new_stride.saturating_mul(new_h_us);
 	for plane in &mut hw.vga.planes {
-		plane.fill(0);
+		let plen = plane.len();
+		if old_stride == 0 || old_h == 0 || new_stride != old_stride {
+			let start = old_end.min(new_end).min(plen);
+			let end = new_end.max(old_end).min(plen);
+			if start < end {
+				plane[start..end].fill(0);
+			}
+			continue;
+		}
+		if new_h_us > old_h {
+			let start = old_end.min(plen);
+			let end = new_end.min(plen);
+			if start < end {
+				plane[start..end].fill(0);
+			}
+		}
 	}
 }
 

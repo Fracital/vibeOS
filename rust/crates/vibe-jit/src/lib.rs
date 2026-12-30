@@ -2787,6 +2787,7 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 struct Job {
 	key: Key,
 	epoch: u64,
+	opts: Options,
 	plan: compile::Plan,
 	inp: compile::TrInput,
 	page: Option<PageInfo>,
@@ -2878,7 +2879,7 @@ struct Pool {
 }
 
 impl Pool {
-	fn new(isa: OwnedTargetIsa, opts: Options, threads: usize) -> Pool {
+	fn new(isa: OwnedTargetIsa, threads: usize) -> Pool {
 		let (jtx, jrx) = std::sync::mpsc::channel::<Job>();
 		let (dtx, drx) = std::sync::mpsc::channel::<Done>();
 		let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
@@ -2896,7 +2897,15 @@ impl Pool {
 							Err(_) => return,
 						};
 						let mut t = (0, 0);
-						let block = codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &opts, &mut t).ok();
+						// Guard against Cranelift egraph panics so one bad block falls back cleanly
+						// instead of killing this worker thread permanently.
+						let block = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+							codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &job.opts, &mut t).ok()
+						}))
+						.unwrap_or_else(|_| {
+							ctx.clear();
+							None
+						});
 						let done = Done { key: job.key, epoch: job.epoch, block, page: job.page, translate_ns: t.0, codegen_ns: t.1 };
 						if dtx.send(done).is_err() {
 							return;
@@ -3169,13 +3178,22 @@ impl Jit {
 		};
 		j.flush();
 		if opts.background > 0 {
-			j.pool = Some(Pool::new(j.isa.clone(), opts, opts.background));
+			j.pool = Some(Pool::new(j.isa.clone(), opts.background));
 		}
 		j
 	}
 
 	pub fn options(&self) -> Options {
 		self.opts
+	}
+
+	/// Switches fastmem mode without tearing down the background worker pool or AOT cache.
+	pub fn set_fastmem(&mut self, fastmem: bool) {
+		if self.opts.fastmem == fastmem {
+			return;
+		}
+		self.opts.fastmem = fastmem;
+		self.flush();
 	}
 
 	/// Drops every compiled block (self-modifying code, a mode or segment change).
@@ -3339,7 +3357,7 @@ impl Jit {
 				}
 			}
 			self.inner_of.insert(key, inner);
-			if pool.jobs.send(Job { key, epoch: self.epoch, plan, inp, page }).is_ok() {
+			if pool.jobs.send(Job { key, epoch: self.epoch, opts: self.opts, plan, inp, page }).is_ok() {
 				self.in_flight += 1;
 				self.cold = true;
 				self.was_queued = true;
@@ -3347,9 +3365,15 @@ impl Jit {
 			return None;
 		}
 		let mut t = (0, 0);
-		let block = match codegen(&*self.isa, &mut self.ctx, &mut self.fctx, &plan, &inp, &self.opts, &mut t) {
-			Ok(b) => b,
-			Err(e) => panic!("vibe-jit: Cranelift rejected block at {:#x}: {e}", st.rip),
+		let block = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+			codegen(&*self.isa, &mut self.ctx, &mut self.fctx, &plan, &inp, &self.opts, &mut t)
+		})) {
+			Ok(Ok(b)) => b,
+			Ok(Err(e)) => panic!("vibe-jit: Cranelift rejected block at {:#x}: {e}", st.rip),
+			Err(_) => {
+				self.ctx.clear();
+				return None;
+			}
 		};
 		self.stats.translate_ns += t.0;
 		self.stats.codegen_ns += t.1;
@@ -3634,6 +3658,11 @@ impl Jit {
 	/// [`Jit::take_aot_records`].
 	pub fn set_aot(&mut self, db: std::sync::Arc<aot::Db>) {
 		self.aot = Some(db);
+	}
+
+	/// Detaches any attached AOT cache.
+	pub fn clear_aot(&mut self) {
+		self.aot = None;
 	}
 
 	/// The AOT cache version for this host and these options.

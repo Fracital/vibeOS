@@ -135,6 +135,7 @@ export class XfceDesktopWindowView {
 		delete this.element.dataset.backdropRaster;
 		clearBackdropSurface(this.element);
 		Object.assign(this.element.style, { backgroundImage: 'none', backgroundColor: 'rgb(0, 0, 0)' });
+		this.signalWallpaperReady();
 	}
 
 	// xfce-desktop.c xfce_desktop_draw with media: draw_backdrop_media

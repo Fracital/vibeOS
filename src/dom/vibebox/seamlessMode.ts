@@ -48,7 +48,10 @@ export function getSeamlessTaskbarHeightPx(osFamily: string, vmIdentity = ''): n
 		return 0;
 	}
 	if (osFamily === 'win11' || /tiny11|windows ?11/.test(id)) {
-		return 52;
+		return 48;
+	}
+	if (osFamily === 'winvista' || /tinyvista|windows ?vista/.test(id)) {
+		return 30;
 	}
 	if (osFamily === 'win7' || /tiny7|windows ?7/.test(id)) {
 		return 40;

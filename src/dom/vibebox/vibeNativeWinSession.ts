@@ -3249,7 +3249,10 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 		if (text) text.hidden = true;
 		if (container.tabIndex < 0) container.tabIndex = 0;
 
+		const isInsideInVmOverlay = (target: EventTarget | null): boolean =>
+			target instanceof Element && Boolean(target.closest('.vibebox-invm-overlay'));
 		const isKeyTargetActive = (ev: KeyboardEvent): boolean => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement)) return false;
 			if (!this.keyboardEnabled || !this.wasm || !this.handle || !this.running || this.paused) return false;
 			const activeEl = document.activeElement;
 			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
@@ -3278,6 +3281,8 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			this.pollHostLaunch();
 		};
 		const keydown = (ev: KeyboardEvent): void => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement)) return;
+			if (ev.isComposing || ev.keyCode === 229) return;
 			if (!isKeyTargetActive(ev)) return;
 			this.unlockSystemAudio();
 			const winCodes = winMetaShortcutScancode(ev);
@@ -3331,6 +3336,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			if (res.codes.length > 0) deliverScancodes(res.codes);
 		};
 		const keyup = (ev: KeyboardEvent): void => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement)) return;
 			const active = isKeyTargetActive(ev);
 			if (
 				active &&
@@ -3351,6 +3357,7 @@ export class VibeNativeWinSession implements VmSession, NativeSnapshotController
 			if (res.codes.length > 0 && this.running && !this.paused) deliverScancodes(res.codes);
 		};
 		const onPaste = (ev: ClipboardEvent): void => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement)) return;
 			if (!this.keyboardEnabled || !this.wasm || !this.handle || !this.running || this.paused) return;
 			const activeEl = document.activeElement;
 			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));

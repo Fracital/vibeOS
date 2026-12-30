@@ -116,6 +116,10 @@ const NATIVE_WASM_XP_APPS: Readonly<Record<string, CompiledAppEntry>> = {
 	'defrag.exe': { moduleUrl: '/vibedos-wasm/vibe-dos-utils.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'scandisk.exe': { moduleUrl: '/vibedos-wasm/vibe-dos-utils.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'mscdex.exe': { moduleUrl: '/vibedos-wasm/vibe-dos-utils.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	// Windows NT 4.0 lifted PE32 WASM apps.
+	'winnt4-progman.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/progman.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winnt4-winfile.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/winfile.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
+	'winnt4-mspaint.exe': { moduleUrl: '/vibedos-wasm/legacy/winnt4/mspaint.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	// Windows Vista SP1 (TinyVista Rev02) lifted PE32 WASM apps.
 	'vista-notepad.exe': { moduleUrl: '/vibedos-wasm/vista/notepad.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
 	'vista-calc.exe': { moduleUrl: '/vibedos-wasm/vista/calc.wasm', kind: 'native-wasm', runtime: 'vibe-wasm' },
@@ -623,8 +627,48 @@ const CORE_SHARED_WASM_URLS: readonly string[] = [
 	'/vibedos-wasm/vibe-edge.wasm',
 ];
 
+const XP_EXCLUDED_PRELOAD_EXES: ReadonlySet<string> = new Set([
+	'shellexperiencehost.exe',
+	'startmenuexperiencehost.exe',
+	'searchui.exe',
+	'applicationframehost.exe',
+	'systemsettings.exe',
+	'powershell.exe',
+	'progman.exe',
+	'control.exe',
+	'winfile.exe',
+	'write.exe',
+	'calendar.exe',
+	'cardfile.exe',
+	'clock.exe',
+	'winhelp.exe',
+	'winhlp32.exe',
+	'pifedit.exe',
+	'recorder.exe',
+	'terminal.exe',
+	'sysedit.exe',
+	'gwes.exe',
+	'iesample.exe',
+	'pword.exe',
+	'pxl.exe',
+	'activesync.exe',
+	'command.exe',
+	'fdisk.exe',
+	'chkdsk.exe',
+	'dblspace.exe',
+	'memmaker.exe',
+	'smartdrv.exe',
+	'dosshell.exe',
+	'edit.exe',
+	'qbasic.exe',
+	'defrag.exe',
+	'scandisk.exe',
+	'mscdex.exe',
+]);
+
 function normalizeEditionPrefix(editionOrPreset: string): string {
 	const raw = String(editionOrPreset || '').toLowerCase().trim();
+	if (raw.includes('winnt4') || raw.includes('nt4')) return 'winnt4-';
 	if (raw.includes('tinyvista') || raw.includes('vista')) return 'vista-';
 	if (raw.includes('tiny7') || raw.includes('win7')) return 'win7-';
 	if (raw.includes('tiny81') || raw.includes('win81') || raw.includes('8.1')) return 'win81-';
@@ -650,7 +694,10 @@ export function getEditionWasmModuleUrls(editionOrPreset: string): string[] {
 			if (entry.moduleUrl.includes('wince')) push(entry.moduleUrl);
 		} else if (prefix) {
 			if (exe.startsWith(prefix)) push(entry.moduleUrl);
-		} else if (!/^(vista|win7|win81|win10|win11|win101|win30|wince\d+)-/.test(exe)) {
+		} else if (
+			!/^(winnt4|vista|win7|win81|win10|win11|win101|win30|wince\d+)-/.test(exe) &&
+			!XP_EXCLUDED_PRELOAD_EXES.has(exe)
+		) {
 			push(entry.moduleUrl);
 		}
 	}

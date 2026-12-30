@@ -109,3 +109,73 @@ export function resolveShardedWasmUrls(
 		return resolveVersionedWasmUrl(shardPath, manifest);
 	});
 }
+
+const shardsManifestCache = new Map<string, Promise<WasmShardsManifest | null>>();
+
+export function resetWasmShardsManifestForTest(): void {
+	shardsManifestCache.clear();
+}
+
+export function deriveWasmShardsManifestUrl(wasmUrl: string): string {
+	const hashIdx = wasmUrl.indexOf('#');
+	const withoutFragment = hashIdx === -1 ? wasmUrl : wasmUrl.slice(0, hashIdx);
+	const queryIdx = withoutFragment.indexOf('?');
+	const pathPart = queryIdx === -1 ? withoutFragment : withoutFragment.slice(0, queryIdx);
+	if (pathPart.toLowerCase().endsWith('.shards.json')) return pathPart;
+	if (pathPart.toLowerCase().endsWith('.wasm')) {
+		return `${pathPart.slice(0, -5)}.shards.json`;
+	}
+	return `${pathPart}.shards.json`;
+}
+
+function isValidShardsManifest(raw: unknown): raw is WasmShardsManifest {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+	const obj = raw as Record<string, unknown>;
+	if (typeof obj.stem !== 'string' || obj.stem.length === 0) return false;
+	if (typeof obj.totalBytes !== 'number' || !Number.isFinite(obj.totalBytes) || obj.totalBytes <= 0) {
+		return false;
+	}
+	if (typeof obj.shardCount !== 'number' || !Number.isInteger(obj.shardCount) || obj.shardCount <= 0) {
+		return false;
+	}
+	if (!Array.isArray(obj.shards) || obj.shards.length === 0) return false;
+	for (const entry of obj.shards) {
+		if (!entry || typeof entry !== 'object') return false;
+		const e = entry as Record<string, unknown>;
+		if (typeof e.file !== 'string' || e.file.length === 0) return false;
+		if (typeof e.bytes !== 'number' || !Number.isFinite(e.bytes) || e.bytes <= 0) return false;
+		if (typeof e.sha256 !== 'string' || e.sha256.length === 0) return false;
+	}
+	return true;
+}
+
+export function loadWasmShardsManifest(
+	wasmUrl: string,
+	options: { resolveUrl?: (path: string) => string; fetchFn?: typeof fetch } = {},
+): Promise<WasmShardsManifest | null> {
+	const doFetch = options.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+	if (!doFetch) return Promise.resolve(null);
+	const manifestUrl = deriveWasmShardsManifestUrl(wasmUrl);
+	const resolve = options.resolveUrl ?? ((p: string) => p);
+	const resolvedUrl = resolve(manifestUrl);
+	// Only cache when using the global fetch so isolated test fetchFns do not share hits/misses.
+	const useCache = !options.fetchFn;
+	if (useCache) {
+		const cached = shardsManifestCache.get(resolvedUrl);
+		if (cached) return cached;
+	}
+	const promise = (async (): Promise<WasmShardsManifest | null> => {
+		try {
+			const res = await doFetch(resolvedUrl, { cache: 'no-cache' });
+			if (!res || !res.ok) return null;
+			const raw: unknown = await res.json();
+			return isValidShardsManifest(raw) ? raw : null;
+		} catch {
+			return null;
+		}
+	})();
+	if (useCache) {
+		shardsManifestCache.set(resolvedUrl, promise);
+	}
+	return promise;
+}

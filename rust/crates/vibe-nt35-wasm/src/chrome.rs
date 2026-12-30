@@ -143,6 +143,45 @@ fn stroke_rect(buf: &mut [u8], stride: usize, x: i32, y: i32, w: i32, h: i32, co
     }
 }
 
+/// Draw a classic NT 3.5 raised 3D bevel inside a button rectangle bordered by a 1px frame.
+fn draw_raised_bevel(buf: &mut [u8], stride: usize, x: i32, y: i32, w: i32, h: i32) {
+    if w < 6 || h < 6 {
+        return;
+    }
+    let ix = x + 1;
+    let iy = y + 1;
+    let iw = w - 2;
+    let ih = h - 2;
+    // Top and left highlight edges (1px white).
+    fill_rect(buf, stride, ix, iy, iw, 1, COL_BTN_HIGHLIGHT);
+    fill_rect(buf, stride, ix, iy, 1, ih, COL_BTN_HIGHLIGHT);
+    // Bottom and right shadow edges (2px dark gray, matching NT 3.5 buttons).
+    fill_rect(buf, stride, ix + 1, iy + ih - 1, iw - 1, 1, COL_BTN_SHADOW);
+    fill_rect(buf, stride, ix + 2, iy + ih - 2, iw - 2, 1, COL_BTN_SHADOW);
+    fill_rect(buf, stride, ix + iw - 1, iy + 1, 1, ih - 1, COL_BTN_SHADOW);
+    fill_rect(buf, stride, ix + iw - 2, iy + 2, 1, ih - 2, COL_BTN_SHADOW);
+}
+
+/// Draw a solid downward-pointing triangle glyph (NT 3.5 minimize button).
+fn draw_triangle_down(buf: &mut [u8], stride: usize, cx: i32, top_y: i32, rows: i32, col: [u8; 4]) {
+    let mut r = 0;
+    while r < rows {
+        let half = rows - 1 - r;
+        fill_rect(buf, stride, cx - half, top_y + r, half * 2 + 1, 1, col);
+        r += 1;
+    }
+}
+
+/// Draw a solid upward-pointing triangle glyph (NT 3.5 maximize button).
+fn draw_triangle_up(buf: &mut [u8], stride: usize, cx: i32, top_y: i32, rows: i32, col: [u8; 4]) {
+    let mut r = 0;
+    while r < rows {
+        let half = r;
+        fill_rect(buf, stride, cx - half, top_y + r, half * 2 + 1, 1, col);
+        r += 1;
+    }
+}
+
 /// Render classic NT 3.5 window chrome (outer black frame, silver sizing border,
 /// caption bar, system menu `[ - ]`, min/max buttons, and client background) into an RGBA buffer.
 /// Returns number of bytes written (`width * height * 4`), or 0 if buffer is too small.
@@ -182,18 +221,20 @@ pub fn render_window_chrome(buf: &mut [u8], width: u32, height: u32, active: boo
     fill_rect(buf, stride, sys_x + 3, f + cap_h / 2 - 1, btn_w - 7, 3, COL_WINDOW_FRAME);
     fill_rect(buf, stride, sys_x + 4, f + cap_h / 2, btn_w - 9, 1, COL_BTN_HIGHLIGHT);
 
-    // Minimize button (second from right).
+    // Minimize button (second from right) with 3D raised bevel and down triangle glyph.
+    let btn_h = cap_h - 1;
     let min_x = w - f - btn_w * 2;
-    fill_rect(buf, stride, min_x, f, btn_w, cap_h - 1, COL_BTN_FACE);
-    stroke_rect(buf, stride, min_x, f, btn_w, cap_h - 1, COL_WINDOW_FRAME);
-    fill_rect(buf, stride, min_x + 5, f + cap_h / 2 - 1, 7, 3, COL_WINDOW_FRAME);
+    fill_rect(buf, stride, min_x, f, btn_w, btn_h, COL_BTN_FACE);
+    stroke_rect(buf, stride, min_x, f, btn_w, btn_h, COL_WINDOW_FRAME);
+    draw_raised_bevel(buf, stride, min_x, f, btn_w, btn_h);
+    draw_triangle_down(buf, stride, min_x + btn_w / 2, f + btn_h / 2 - 2, 4, COL_WINDOW_FRAME);
 
-    // Maximize button (rightmost).
+    // Maximize button (rightmost) with 3D raised bevel and up triangle glyph.
     let max_x = w - f - btn_w;
-    fill_rect(buf, stride, max_x, f, btn_w, cap_h - 1, COL_BTN_FACE);
-    stroke_rect(buf, stride, max_x, f, btn_w, cap_h - 1, COL_WINDOW_FRAME);
-    stroke_rect(buf, stride, max_x + 4, f + 4, btn_w - 8, cap_h - 9, COL_WINDOW_FRAME);
-    fill_rect(buf, stride, max_x + 4, f + 5, btn_w - 8, 1, COL_WINDOW_FRAME);
+    fill_rect(buf, stride, max_x, f, btn_w, btn_h, COL_BTN_FACE);
+    stroke_rect(buf, stride, max_x, f, btn_w, btn_h, COL_WINDOW_FRAME);
+    draw_raised_bevel(buf, stride, max_x, f, btn_w, btn_h);
+    draw_triangle_up(buf, stride, max_x + btn_w / 2, f + btn_h / 2 - 2, 4, COL_WINDOW_FRAME);
 
     // Client area white fill.
     let client_y = f + cap_h;

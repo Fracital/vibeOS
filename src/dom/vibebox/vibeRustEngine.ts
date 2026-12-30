@@ -631,7 +631,9 @@ export class VibeRustSession implements VmSession {
 	private seamlessFrame: { width: number; height: number; rgba: Uint8ClampedArray } | null = null;
 	private seamlessFrameAt = -1;
 	private readonly cursor: RustCursor;
+	private mouseIntegration = true;
 	private hostDomCursorActive = true;
+	private canPasteHostToGuest: (() => boolean) | null = null;
 	private lastCursorSet: string | null = null;
 	private lastCursorName = 'arrow';
 	private lastPointerClient: { clientX: number; clientY: number } | null = null;
@@ -1809,15 +1811,17 @@ export class VibeRustSession implements VmSession {
 		this.resizeObserver.observe(canvas);
 		this.placeOverlay();
 		// Apply the era-matched Windows cursor immediately so 1x viewports never show the host vibeOS cursor.
-		this.syncHostDomCursor(document.pointerLockElement !== canvas);
+		this.syncHostDomCursor(this.mouseIntegration && document.pointerLockElement !== canvas);
 		this.send({ type: 'invalidate', epoch: this.nextFrameEpoch() });
 
 		if (container.tabIndex < 0) container.tabIndex = 0;
 
 		const isInsideInVmOverlay = (target: EventTarget | null): boolean =>
 			target instanceof Element && Boolean(target.closest('.vibebox-invm-overlay'));
-		const hasActiveInVmOverlay = (): boolean =>
-			Boolean(container.querySelector('.vibebox-invm-window[data-active="true"]'));
+		const hasActiveInVmOverlay = (): boolean => {
+			const el = document.activeElement;
+			return Boolean(el instanceof Element && el.closest('.vibebox-invm-overlay'));
+		};
 
 		const isKeyTargetActive = (ev: KeyboardEvent): boolean => {
 			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return false;
@@ -1828,12 +1832,26 @@ export class VibeRustSession implements VmSession {
 			return true;
 		};
 		const hostKey = this.config.hostKey || 'ControlRight';
+		let pendingBareMeta: 'MetaLeft' | 'MetaRight' | null = null;
 		const keydown = (ev: KeyboardEvent): void => {
 			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement) || hasActiveInVmOverlay()) return;
+			if (ev.isComposing || ev.keyCode === 229) return;
 			if (!isKeyTargetActive(ev)) return;
 			this.audioPlayer.unlock();
+			if (ev.code === 'MetaLeft' || ev.code === 'MetaRight') {
+				if (!ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
+					if (!ev.repeat) {
+						pendingBareMeta = ev.code;
+					}
+					ev.preventDefault();
+					ev.stopPropagation();
+					return;
+				}
+				pendingBareMeta = null;
+			}
 			const winCodes = winMetaShortcutScancode(ev);
 			if (winCodes !== null) {
+				pendingBareMeta = null;
 				ev.preventDefault();
 				ev.stopPropagation();
 				if (!ev.repeat) {
@@ -1843,6 +1861,7 @@ export class VibeRustSession implements VmSession {
 			}
 			const taskMgrCodes = ctrlShiftEscShortcutScancode(ev);
 			if (taskMgrCodes !== null) {
+				pendingBareMeta = null;
 				ev.preventDefault();
 				ev.stopPropagation();
 				if (!ev.repeat) {
@@ -1852,6 +1871,7 @@ export class VibeRustSession implements VmSession {
 			}
 			const printScreenCodes = printScreenShortcutScancode(ev);
 			if (printScreenCodes !== null) {
+				pendingBareMeta = null;
 				ev.preventDefault();
 				ev.stopPropagation();
 				if (!ev.repeat) {
@@ -1861,12 +1881,23 @@ export class VibeRustSession implements VmSession {
 			}
 			const altSpaceCodes = altSpaceShortcutScancode(ev);
 			if (altSpaceCodes !== null) {
+				pendingBareMeta = null;
 				ev.preventDefault();
 				ev.stopPropagation();
 				if (!ev.repeat) {
 					this.sendBytes(altSpaceCodes);
 				}
 				return;
+			}
+			if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.code === 'Tab') {
+				pendingBareMeta = null;
+				ev.preventDefault();
+				ev.stopPropagation();
+				this.sendBytes(ev.shiftKey ? [0x2a, 0x38, 0x0f, 0x8f, 0xb8, 0xaa] : [0x38, 0x0f, 0x8f, 0xb8]);
+				return;
+			}
+			if (ev.metaKey) {
+				pendingBareMeta = null;
 			}
 			const res = this.keyTracker.handleKeyDown(ev, { hostKey });
 			if (res.handled) {
@@ -1878,6 +1909,17 @@ export class VibeRustSession implements VmSession {
 		const keyup = (ev: KeyboardEvent): void => {
 			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement) || hasActiveInVmOverlay()) return;
 			const active = isKeyTargetActive(ev);
+			if (ev.code === 'MetaLeft' || ev.code === 'MetaRight') {
+				const matchedBare = pendingBareMeta === ev.code;
+				pendingBareMeta = null;
+				if (matchedBare && active) {
+					ev.preventDefault();
+					ev.stopPropagation();
+					const codes = ev.code === 'MetaLeft' ? [0xe0, 0x5b, 0xe0, 0xdb] : [0xe0, 0x5c, 0xe0, 0xdc];
+					this.sendBytes(codes);
+					return;
+				}
+			}
 			if (
 				active &&
 				(winMetaShortcutScancode(ev) !== null ||
@@ -1898,9 +1940,21 @@ export class VibeRustSession implements VmSession {
 				this.sendBytes(res.codes);
 			}
 		};
+		const onCompositionEnd = (ev: CompositionEvent): void => {
+			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement) || hasActiveInVmOverlay()) return;
+			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return;
+			const activeEl = document.activeElement;
+			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
+			if (!inVm) return;
+			if (isEditableOrMenuTarget(ev.target) || isEditableOrMenuTarget(activeEl)) return;
+			const data = ev.data ?? '';
+			if (!data) return;
+			void this.sendText(data.slice(0, 4096));
+		};
 		const onPaste = (ev: ClipboardEvent): void => {
 			if (isInsideInVmOverlay(ev.target) || isInsideInVmOverlay(document.activeElement) || hasActiveInVmOverlay()) return;
 			if (!this.keyboardEnabled || !this.worker || !this.running || this.paused) return;
+			if (this.canPasteHostToGuest && !this.canPasteHostToGuest()) return;
 			const activeEl = document.activeElement;
 			const inVm = this.focused || Boolean(activeEl && container.contains(activeEl));
 			if (!inVm) return;
@@ -1914,6 +1968,7 @@ export class VibeRustSession implements VmSession {
 		window.addEventListener('keydown', keydown, true);
 		window.addEventListener('keyup', keyup, true);
 		window.addEventListener('paste', onPaste, true);
+		container.addEventListener('compositionend', onCompositionEnd);
 
 		// Outside Pointer Lock the host pointer's position goes to the worker in guest pixels, which
 		// puts it into the guest's own cursor position (vibeRustGuestPointer.ts), so the guest
@@ -2152,7 +2207,7 @@ export class VibeRustSession implements VmSession {
 		}
 		const onPointerLockChange = (): void => {
 			const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
-			this.syncHostDomCursor(!locked);
+			this.syncHostDomCursor(this.mouseIntegration && !locked);
 		};
 		const invalidateCanvasRect = (): void => {
 			this.canvasRect = null;
@@ -2195,6 +2250,7 @@ export class VibeRustSession implements VmSession {
 			window.removeEventListener('keydown', keydown, true);
 			window.removeEventListener('keyup', keyup, true);
 			window.removeEventListener('paste', onPaste, true);
+			container.removeEventListener('compositionend', onCompositionEnd);
 			cv.removeEventListener('pointerenter', onMove);
 			cv.removeEventListener('pointermove', onMove);
 			cv.removeEventListener('pointerdown', onButtons);
@@ -2447,7 +2503,12 @@ export class VibeRustSession implements VmSession {
 		this.mouseEnabled = enabled;
 	}
 
+	setCanPasteHostToGuest(predicate: (() => boolean) | null): void {
+		this.canPasteHostToGuest = predicate;
+	}
+
 	setMouseIntegration(enabled: boolean): void {
+		this.mouseIntegration = enabled;
 		const locked = Boolean(this.canvas) && document.pointerLockElement === this.canvas;
 		this.syncHostDomCursor(enabled && !locked);
 	}

@@ -50,6 +50,12 @@ pub const FAST_OP_TRY_ENTER_CS: u8 = 23; // stdcall: (lpcs) -> BOOL (1)
 pub const FAST_OP_MTX_LOCK: u8 = 24; // cdecl: (mtx) -> 0 (thrd_success)
 pub const FAST_OP_MTX_UNLOCK: u8 = 25; // cdecl: (mtx) -> 0 (thrd_success)
 
+// FPU/XMM dirty flags for HleCpuState::fpu_dirty (slot 71).
+// When fpu_dirty == 0, both banks sync for backwards compatibility with older callers.
+pub const FPU_DIRTY_XMM: u32 = 1 << 0;
+pub const FPU_DIRTY_X87: u32 = 1 << 1;
+pub const FPU_SYNC_SKIP: u32 = 1 << 31;
+
 /// Shared CPU state struct exposed directly in WASM linear memory at `hle_state_ptr()`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -72,7 +78,7 @@ pub struct HleCpuState {
 	pub xmm_u32: [u32; 32], // 22..54 (XMM0..XMM7, 128 bytes)
 	pub st_f64_bits: [u32; 16], // 54..70 (8 x f64 = 64 bytes)
 	pub bulk_fill_pixels: u32, // 70
-	pub _pad2: u32, // 71
+	pub fpu_dirty: u32, // 71: FPU_DIRTY_XMM | FPU_DIRTY_X87 | FPU_SYNC_SKIP
 }
 
 #[derive(Clone, Copy)]
@@ -88,29 +94,37 @@ struct HleRamBus<'a> {
 	high: &'a [HighMapping],
 }
 
-impl<'a> HleRamBus<'a> {
-	#[inline(always)]
-	fn resolve(&self, addr: u64, len: usize) -> Option<usize> {
-		let a = addr as u32;
-		let end = a.checked_add(len as u32)?;
-		if (end as usize) <= self.ram.len() {
-			return Some(a as usize);
+#[inline(always)]
+fn resolve_guest_ram_offset(ram_len: usize, high: &[HighMapping], addr: u32, len: usize) -> Option<usize> {
+	let len_u32 = u32::try_from(len).ok()?;
+	let end = addr.checked_add(len_u32)?;
+	if (end as usize) <= ram_len {
+		return Some(addr as usize);
+	}
+	let kusd_end = KUSER_SHARED_DATA_VA.checked_add(PAGE_SIZE)?;
+	if addr >= KUSER_SHARED_DATA_VA && end <= kusd_end {
+		let phys = KUSER_SHARED_DATA_PHYS.checked_add(addr - KUSER_SHARED_DATA_VA)?;
+		let phys_end = (phys as usize).checked_add(len)?;
+		if phys_end <= ram_len {
+			return Some(phys as usize);
 		}
-		if a >= KUSER_SHARED_DATA_VA && end <= KUSER_SHARED_DATA_VA + PAGE_SIZE {
-			let phys = KUSER_SHARED_DATA_PHYS + (a - KUSER_SHARED_DATA_VA);
-			if (phys as usize) + len <= self.ram.len() {
+	}
+	for m in high {
+		if addr >= m.va_start && end <= m.va_end {
+			let phys = m.phys_base.checked_add(addr - m.va_start)?;
+			let phys_end = (phys as usize).checked_add(len)?;
+			if phys_end <= ram_len {
 				return Some(phys as usize);
 			}
 		}
-		for m in self.high {
-			if a >= m.va_start && end <= m.va_end {
-				let phys = m.phys_base + (a - m.va_start);
-				if (phys as usize) + len <= self.ram.len() {
-					return Some(phys as usize);
-				}
-			}
-		}
-		None
+	}
+	None
+}
+
+impl<'a> HleRamBus<'a> {
+	#[inline(always)]
+	fn resolve(&self, addr: u64, len: usize) -> Option<usize> {
+		resolve_guest_ram_offset(self.ram.len(), self.high, addr as u32, len)
 	}
 }
 
@@ -265,23 +279,31 @@ impl HleEngine {
 		self.cpu.rflags = (self.state.eflags as u64) | 0x202;
 		self.cpu.seg[FS].base = self.state.fs_base as u64;
 		self.cpu.refresh_flat_segs();
-		// Sync XMM0..XMM7
-		for i in 0..8 {
-			let b0 = self.state.xmm_u32[i * 4] as u128;
-			let b1 = self.state.xmm_u32[i * 4 + 1] as u128;
-			let b2 = self.state.xmm_u32[i * 4 + 2] as u128;
-			let b3 = self.state.xmm_u32[i * 4 + 3] as u128;
-			self.cpu.fpu.xmm[i] = b0 | (b1 << 32) | (b2 << 64) | (b3 << 96);
+		let dirty = self.state.fpu_dirty;
+		let skip_all = (dirty & FPU_SYNC_SKIP) != 0;
+		let sync_xmm = !skip_all && (dirty == 0 || (dirty & FPU_DIRTY_XMM) != 0);
+		let sync_x87 = !skip_all && (dirty == 0 || (dirty & FPU_DIRTY_X87) != 0);
+		if sync_xmm {
+			// Sync XMM0..XMM7
+			for i in 0..8 {
+				let b0 = self.state.xmm_u32[i * 4] as u128;
+				let b1 = self.state.xmm_u32[i * 4 + 1] as u128;
+				let b2 = self.state.xmm_u32[i * 4 + 2] as u128;
+				let b3 = self.state.xmm_u32[i * 4 + 3] as u128;
+				self.cpu.fpu.xmm[i] = b0 | (b1 << 32) | (b2 << 64) | (b3 << 96);
+			}
+			self.cpu.fpu.mxcsr = self.state.mxcsr & 0xFFFF;
 		}
-		self.cpu.fpu.top = (self.state.fpu_top & 7) as u8;
-		self.cpu.fpu.tag = (self.state.fpu_tag & 0xFFFF) as u16;
-		self.cpu.fpu.mxcsr = self.state.mxcsr & 0xFFFF;
-		for i in 0..8 {
-			let lo = self.state.st_f64_bits[i * 2] as u64;
-			let hi = self.state.st_f64_bits[i * 2 + 1] as u64;
-			let (unp, _) = vibe_cpu::fpu::float::unpack64(lo | (hi << 32));
-			let (m, se) = vibe_cpu::fpu::float::exact80(&unp);
-			self.cpu.fpu.st[i] = vibe_cpu::fpu::Reg { m, se };
+		if sync_x87 {
+			self.cpu.fpu.top = (self.state.fpu_top & 7) as u8;
+			self.cpu.fpu.tag = (self.state.fpu_tag & 0xFFFF) as u16;
+			for i in 0..8 {
+				let lo = self.state.st_f64_bits[i * 2] as u64;
+				let hi = self.state.st_f64_bits[i * 2 + 1] as u64;
+				let (unp, _) = vibe_cpu::fpu::float::unpack64(lo | (hi << 32));
+				let (m, se) = vibe_cpu::fpu::float::exact80(&unp);
+				self.cpu.fpu.st[i] = vibe_cpu::fpu::Reg { m, se };
+			}
 		}
 	}
 
@@ -294,53 +316,61 @@ impl HleEngine {
 		self.state.fs_base = self.cpu.seg[FS].base as u32;
 		self.state.total_insns_lo = self.total_insns as u32;
 		self.state.total_insns_hi = (self.total_insns >> 32) as u32;
-		for i in 0..8 {
-			let v = self.cpu.fpu.xmm[i];
-			self.state.xmm_u32[i * 4] = v as u32;
-			self.state.xmm_u32[i * 4 + 1] = (v >> 32) as u32;
-			self.state.xmm_u32[i * 4 + 2] = (v >> 64) as u32;
-			self.state.xmm_u32[i * 4 + 3] = (v >> 96) as u32;
+		let dirty = self.state.fpu_dirty;
+		let skip_all = (dirty & FPU_SYNC_SKIP) != 0;
+		let sync_xmm = !skip_all && (dirty == 0 || (dirty & FPU_DIRTY_XMM) != 0);
+		let sync_x87 = !skip_all && (dirty == 0 || (dirty & FPU_DIRTY_X87) != 0);
+		if sync_xmm {
+			for i in 0..8 {
+				let v = self.cpu.fpu.xmm[i];
+				self.state.xmm_u32[i * 4] = v as u32;
+				self.state.xmm_u32[i * 4 + 1] = (v >> 32) as u32;
+				self.state.xmm_u32[i * 4 + 2] = (v >> 64) as u32;
+				self.state.xmm_u32[i * 4 + 3] = (v >> 96) as u32;
+			}
+			self.state.mxcsr = self.cpu.fpu.mxcsr;
 		}
-		self.state.fpu_top = self.cpu.fpu.top as u32;
-		self.state.fpu_tag = self.cpu.fpu.tag as u32;
-		self.state.mxcsr = self.cpu.fpu.mxcsr;
-		for i in 0..8 {
-			let reg = self.cpu.fpu.st[i];
-			let (unp, _, _) = vibe_cpu::fpu::float::unpack80(reg.m, reg.se);
-			let bits = if unp.is_nan() {
-				vibe_cpu::fpu::float::nan64(&unp)
-			} else {
-				let rounded = vibe_cpu::fpu::float::round(
-					vibe_cpu::fpu::float::Raw::from_unp(&unp),
-					vibe_cpu::fpu::float::F64,
-					0,
-				);
-				vibe_cpu::fpu::float::pack64(&rounded)
-			};
-			self.state.st_f64_bits[i * 2] = bits as u32;
-			self.state.st_f64_bits[i * 2 + 1] = (bits >> 32) as u32;
+		if sync_x87 {
+			self.state.fpu_top = self.cpu.fpu.top as u32;
+			self.state.fpu_tag = self.cpu.fpu.tag as u32;
+			for i in 0..8 {
+				let reg = self.cpu.fpu.st[i];
+				let (unp, _, _) = vibe_cpu::fpu::float::unpack80(reg.m, reg.se);
+				let bits = if unp.is_nan() {
+					vibe_cpu::fpu::float::nan64(&unp)
+				} else {
+					let rounded = vibe_cpu::fpu::float::round(
+						vibe_cpu::fpu::float::Raw::from_unp(&unp),
+						vibe_cpu::fpu::float::F64,
+						0,
+					);
+					vibe_cpu::fpu::float::pack64(&rounded)
+				};
+				self.state.st_f64_bits[i * 2] = bits as u32;
+				self.state.st_f64_bits[i * 2 + 1] = (bits >> 32) as u32;
+			}
 		}
+	}
+
+	#[inline(always)]
+	fn resolve_ram_offset(&self, addr: u32, len: usize) -> Option<usize> {
+		resolve_guest_ram_offset(self.ram.len(), &self.high_mappings, addr, len)
 	}
 
 	#[inline(always)]
 	fn read_u32_ram(&self, addr: u32) -> Option<u32> {
-		let a = addr as usize;
-		if a + 4 <= self.ram.len() {
-			Some(u32::from_le_bytes([
-				self.ram[a],
-				self.ram[a + 1],
-				self.ram[a + 2],
-				self.ram[a + 3],
-			]))
-		} else {
-			None
-		}
+		let a = self.resolve_ram_offset(addr, 4)?;
+		Some(u32::from_le_bytes([
+			self.ram[a],
+			self.ram[a + 1],
+			self.ram[a + 2],
+			self.ram[a + 3],
+		]))
 	}
 
 	#[inline(always)]
 	fn write_u32_ram(&mut self, addr: u32, val: u32) -> bool {
-		let a = addr as usize;
-		if a + 4 <= self.ram.len() {
+		if let Some(a) = self.resolve_ram_offset(addr, 4) {
 			let b = val.to_le_bytes();
 			self.ram[a..a + 4].copy_from_slice(&b);
 			true
@@ -351,26 +381,18 @@ impl HleEngine {
 
 	#[inline(always)]
 	fn read_f64_ram(&self, addr: u32) -> Option<f64> {
-		let a = addr as usize;
-		if a + 8 <= self.ram.len() {
-			let mut b = [0u8; 8];
-			b.copy_from_slice(&self.ram[a..a + 8]);
-			Some(f64::from_le_bytes(b))
-		} else {
-			None
-		}
+		let a = self.resolve_ram_offset(addr, 8)?;
+		let mut b = [0u8; 8];
+		b.copy_from_slice(&self.ram[a..a + 8]);
+		Some(f64::from_le_bytes(b))
 	}
 
 	#[inline(always)]
 	fn read_f32_ram(&self, addr: u32) -> Option<f32> {
-		let a = addr as usize;
-		if a + 4 <= self.ram.len() {
-			let mut b = [0u8; 4];
-			b.copy_from_slice(&self.ram[a..a + 4]);
-			Some(f32::from_le_bytes(b))
-		} else {
-			None
-		}
+		let a = self.resolve_ram_offset(addr, 4)?;
+		let mut b = [0u8; 4];
+		b.copy_from_slice(&self.ram[a..a + 4]);
+		Some(f32::from_le_bytes(b))
 	}
 
 	/// Executes a registered fast in-WASM Win32/CRT HRT function.
@@ -760,7 +782,8 @@ impl HleEngine {
 				break;
 			}
 			// User-mode INT 3 (0xCC): vibe-cpu would dispatch through a zero-length IDT and raise #GP.
-			if let Some(&b0) = self.ram.get(eip as usize) {
+			if let Some(off) = self.resolve_ram_offset(eip, 1) {
+				let b0 = self.ram[off];
 				if b0 == 0xCC {
 					exit_reason = EXIT_INT3;
 					exit_param = eip;
@@ -905,18 +928,20 @@ pub unsafe extern "C" fn hle_clear_high_mappings(h: *mut HleEngine) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hle_invalidate_code(h: *mut HleEngine) {
 	if let Some(e) = unsafe { h.as_mut() } {
-		// Rebuilding fresh icache state via a clean Cpu clone preserves registers/FPU while clearing caches.
+		// Rebuilding fresh icache state via a clean Cpu clone preserves registers/FPU/sys while clearing caches.
 		let gpr = e.cpu.gpr;
 		let rip = e.cpu.rip;
 		let rflags = e.cpu.rflags;
 		let seg = e.cpu.seg;
 		let fpu = e.cpu.fpu.clone();
+		let sys = e.cpu.sys.clone();
 		let mut fresh = Cpu::new(Mode::Bits32);
 		fresh.gpr = gpr;
 		fresh.rip = rip;
 		fresh.rflags = rflags;
 		fresh.seg = seg;
 		fresh.fpu = fpu;
+		fresh.sys = sys;
 		fresh.refresh_flat_segs();
 		e.cpu = fresh;
 	}

@@ -838,6 +838,52 @@ impl AhciController {
 			None
 		};
 	}
+
+	/// Imports AHCI state while loading streamed `cowSectors` directly without JSON/base64 round-trips.
+	pub fn import_with_preloaded(&mut self, v: &Value, pre_cow: Option<&[crate::snapshot::ParsedSector]>) {
+		if let Some(sectors) = pre_cow {
+			self.import(&serde_json::json!({
+				"ghc": v["ghc"],
+				"is": v["is"],
+				"pi": v["pi"],
+				"pxClb": v["pxClb"],
+				"pxClbu": v["pxClbu"],
+				"pxFb": v["pxFb"],
+				"pxFbu": v["pxFbu"],
+				"pxIs": v["pxIs"],
+				"pxIe": v["pxIe"],
+				"pxCmd": v["pxCmd"],
+				"pxTfd": v["pxTfd"],
+				"pxSig": v["pxSig"],
+				"pxSsts": v["pxSsts"],
+				"pxSctl": v["pxSctl"],
+				"pxSerr": v["pxSerr"],
+				"pxSact": v["pxSact"],
+				"pxCi": v["pxCi"],
+				"ncqError": v["ncqError"],
+			}));
+			self.cow_overlay.clear();
+			self.cow_overlay.reserve(sectors.len());
+			self.cow_min_lba = u64::MAX;
+			self.cow_max_lba = 0;
+			for s in sectors {
+				let slice = s.data.as_slice();
+				let buf: [u8; SECTOR] = if let Ok(exact) = slice.try_into() {
+					exact
+				} else {
+					let mut tmp = [0u8; SECTOR];
+					let n = slice.len().min(SECTOR);
+					tmp[..n].copy_from_slice(&slice[..n]);
+					tmp
+				};
+				self.cow_overlay.insert(s.lba, buf);
+				self.cow_min_lba = self.cow_min_lba.min(s.lba);
+				self.cow_max_lba = self.cow_max_lba.max(s.lba);
+			}
+		} else {
+			self.import(v);
+		}
+	}
 }
 
 impl Device for AhciController {

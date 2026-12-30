@@ -44,6 +44,21 @@ export interface CatalogExtentBlockDeviceOptions {
 	readOnly?: boolean;
 	packs?: ReadonlyArray<Uint8Array | null>;
 	syncPackLoader?: (packId: number, url: string) => Uint8Array | null;
+	maxCachedBytes?: number;
+}
+
+const DEFAULT_MAX_CACHED_BYTES = 128 * 1024 * 1024;
+
+function isBrotliUrl(url: string): boolean {
+	return url.split(/[?#]/, 1)[0].toLowerCase().endsWith('.br');
+}
+
+function isPermanentFetchError(err: unknown): boolean {
+	if (!err || typeof err !== 'object') return false;
+	const status = (err as { status?: unknown }).status;
+	if (status === 404 || status === 410) return true;
+	const msg = err instanceof Error ? err.message : String(err);
+	return /\b(?:HTTP\s*)?(?:404|410)\b/i.test(msg);
 }
 
 export function isVextBytes(bytes: Uint8Array): boolean {
@@ -381,6 +396,10 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 
 	private readonly packs: (Uint8Array | null)[];
 	private readonly inFlightPacks = new Map<number, Promise<void>>();
+	private readonly failedPacks = new Set<number>();
+	private readonly packLru = new Map<number, number>();
+	private packBytes = 0;
+	private readonly maxCachedBytes: number;
 	private readonly dirtySectors = new Map<number, Uint8Array>();
 	private minDirtyLba = Number.POSITIVE_INFINITY;
 	private maxDirtyLba = -1;
@@ -398,13 +417,49 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		this.extents = map.extents;
 		this.extentCount = map.extents.length >>> 2;
 		this.syncPackLoader = options.syncPackLoader ?? null;
+		this.maxCachedBytes = options.maxCachedBytes ?? DEFAULT_MAX_CACHED_BYTES;
 
 		this.packs = new Array<Uint8Array | null>(this.packUrls.length).fill(null);
 		if (options.packs) {
 			const limit = Math.min(options.packs.length, this.packs.length);
 			for (let i = 0; i < limit; i++) {
-				this.packs[i] = options.packs[i] ?? null;
+				const pack = options.packs[i] ?? null;
+				if (pack !== null) {
+					this.storePack(i, pack);
+				}
 			}
+		}
+	}
+
+	private touchPack(packId: number): void {
+		const size = this.packLru.get(packId);
+		if (size === undefined) return;
+		this.packLru.delete(packId);
+		this.packLru.set(packId, size);
+	}
+
+	private storePack(packId: number, data: Uint8Array): void {
+		const prev = this.packLru.get(packId);
+		if (prev !== undefined) {
+			this.packBytes -= prev;
+			this.packLru.delete(packId);
+		}
+		this.failedPacks.delete(packId);
+		this.packs[packId] = data;
+		const size = data.byteLength;
+		this.packLru.set(packId, size);
+		this.packBytes += size;
+		this.evictPacksIfNeeded(packId);
+	}
+
+	private evictPacksIfNeeded(protectedPackId?: number): void {
+		if (this.packBytes <= this.maxCachedBytes) return;
+		for (const [id, size] of this.packLru) {
+			if (this.packBytes <= this.maxCachedBytes) break;
+			if (id === protectedPackId || this.inFlightPacks.has(id)) continue;
+			this.packLru.delete(id);
+			this.packs[id] = null;
+			this.packBytes -= size;
 		}
 	}
 
@@ -433,7 +488,7 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 			throw new Error(`packId ${packId} out of bounds (0..${this.packs.length - 1}).`);
 		}
 		const decoded = isCompressed ? brotliDecode(data) : data;
-		this.packs[packId] = decoded;
+		this.storePack(packId, decoded);
 		return decoded;
 	}
 
@@ -447,7 +502,7 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 		for (let i = 0; i < ids.length; i++) {
 			const packId = ids[i];
 			if (packId < 0 || packId >= this.packUrls.length) continue;
-			if (this.packs[packId] !== null || seen.has(packId)) continue;
+			if (this.packs[packId] !== null || this.failedPacks.has(packId) || seen.has(packId)) continue;
 			seen.add(packId);
 			const existing = this.inFlightPacks.get(packId);
 			if (existing !== undefined) {
@@ -459,9 +514,14 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 				try {
 					const bytes = await fetcher(url);
 					if (this.packs[packId] === null) {
-						const isBrotli = url.endsWith('.br');
-						this.packs[packId] = isBrotli ? brotliDecode(bytes) : bytes;
+						const decoded = isBrotliUrl(url) ? brotliDecode(bytes) : bytes;
+						this.storePack(packId, decoded);
 					}
+				} catch (err) {
+					if (isPermanentFetchError(err)) {
+						this.failedPacks.add(packId);
+					}
+					throw err;
 				} finally {
 					this.inFlightPacks.delete(packId);
 				}
@@ -563,15 +623,20 @@ export class CatalogExtentBlockDevice implements IdeBlockDevice {
 
 	private resolvePack(packId: number): Uint8Array | null {
 		let pack = this.packs[packId];
-		if (pack !== null) return pack;
+		if (pack !== null) {
+			this.touchPack(packId);
+			return pack;
+		}
+		if (this.failedPacks.has(packId)) return null;
 		if (this.syncPackLoader !== null) {
 			const url = this.packUrls[packId];
 			const loaded = this.syncPackLoader(packId, url);
 			if (loaded !== null) {
-				pack = url.endsWith('.br') ? brotliDecode(loaded) : loaded;
-				this.packs[packId] = pack;
+				pack = isBrotliUrl(url) ? brotliDecode(loaded) : loaded;
+				this.storePack(packId, pack);
 				return pack;
 			}
+			this.failedPacks.add(packId);
 		}
 		return null;
 	}

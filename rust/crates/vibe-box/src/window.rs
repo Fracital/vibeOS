@@ -149,9 +149,10 @@ fn is_modifier_evdev(evdev: u32) -> bool {
 	matches!(evdev, EVDEV_LCTRL | EVDEV_RCTRL | EVDEV_LSHIFT | EVDEV_RSHIFT | EVDEV_LALT | EVDEV_RALT)
 }
 
-fn push_evdev_scancode(out: &mut Vec<u8>, evdev: u32, release: bool) {
+fn push_evdev_scancode(out: &mut Vec<u8>, evdev: u32, release: bool, strip_xt_nav_ext: bool) {
 	let Some((ext, sc)) = evdev_to_set1(evdev) else { return };
-	if ext {
+	let is_xt_nav = matches!(sc, 0x47 | 0x48 | 0x49 | 0x4B | 0x4D | 0x4F | 0x50 | 0x51 | 0x52 | 0x53);
+	if ext && !(strip_xt_nav_ext && is_xt_nav) {
 		out.push(0xE0);
 	}
 	out.push(if release { sc | 0x80 } else { sc });
@@ -165,9 +166,17 @@ pub(crate) struct WindowKeyboardState {
 	held_modifiers: HashSet<u32>,
 	synthetic_modifiers: HashSet<u32>,
 	held_keys: HashSet<u32>,
+	pub(crate) strip_xt_nav_ext: bool,
 }
 
 impl WindowKeyboardState {
+	pub(crate) fn with_strip_xt_nav_ext(strip_xt_nav_ext: bool) -> Self {
+		Self {
+			strip_xt_nav_ext,
+			..Self::default()
+		}
+	}
+
 	fn sync_modifier_group(&mut self, out: &mut Vec<u8>, active: bool, left: u32, right: u32) {
 		let left_held = self.held_modifiers.contains(&left);
 		let right_held = self.held_modifiers.contains(&right);
@@ -175,18 +184,18 @@ impl WindowKeyboardState {
 			if !left_held && !right_held {
 				self.held_modifiers.insert(left);
 				self.synthetic_modifiers.insert(left);
-				push_evdev_scancode(out, left, false);
+				push_evdev_scancode(out, left, false, self.strip_xt_nav_ext);
 			}
 		} else {
 			if left_held {
 				self.held_modifiers.remove(&left);
 				self.synthetic_modifiers.remove(&left);
-				push_evdev_scancode(out, left, true);
+				push_evdev_scancode(out, left, true, self.strip_xt_nav_ext);
 			}
 			if right_held {
 				self.held_modifiers.remove(&right);
 				self.synthetic_modifiers.remove(&right);
-				push_evdev_scancode(out, right, true);
+				push_evdev_scancode(out, right, true, self.strip_xt_nav_ext);
 			}
 		}
 	}
@@ -203,7 +212,7 @@ impl WindowKeyboardState {
 			}
 			self.synthetic_modifiers.remove(&evdev);
 			if self.held_modifiers.insert(evdev) {
-				push_evdev_scancode(&mut out, evdev, false);
+				push_evdev_scancode(&mut out, evdev, false, self.strip_xt_nav_ext);
 			}
 			return out;
 		}
@@ -211,7 +220,7 @@ impl WindowKeyboardState {
 		self.sync_modifier_group(&mut out, mods.contains(gdk::ModifierType::CONTROL_MASK), EVDEV_LCTRL, EVDEV_RCTRL);
 		self.sync_modifier_group(&mut out, mods.contains(gdk::ModifierType::ALT_MASK), EVDEV_LALT, EVDEV_RALT);
 		self.held_keys.insert(evdev);
-		push_evdev_scancode(&mut out, evdev, false);
+		push_evdev_scancode(&mut out, evdev, false, self.strip_xt_nav_ext);
 		out
 	}
 
@@ -224,12 +233,12 @@ impl WindowKeyboardState {
 		if is_modifier_evdev(evdev) {
 			self.synthetic_modifiers.remove(&evdev);
 			if self.held_modifiers.remove(&evdev) {
-				push_evdev_scancode(&mut out, evdev, true);
+				push_evdev_scancode(&mut out, evdev, true, self.strip_xt_nav_ext);
 			}
 			return out;
 		}
 		self.held_keys.remove(&evdev);
-		push_evdev_scancode(&mut out, evdev, true);
+		push_evdev_scancode(&mut out, evdev, true, self.strip_xt_nav_ext);
 		let synth: Vec<u32> = self.synthetic_modifiers.iter().copied().collect();
 		for m in synth {
 			let still_down = match m {
@@ -241,7 +250,7 @@ impl WindowKeyboardState {
 			if !still_down {
 				self.synthetic_modifiers.remove(&m);
 				self.held_modifiers.remove(&m);
-				push_evdev_scancode(&mut out, m, true);
+				push_evdev_scancode(&mut out, m, true, self.strip_xt_nav_ext);
 			}
 		}
 		out
@@ -251,12 +260,13 @@ impl WindowKeyboardState {
 		let mut out = Vec::new();
 		let keys: Vec<u32> = self.held_keys.drain().collect();
 		for k in keys {
-			push_evdev_scancode(&mut out, k, true);
+			push_evdev_scancode(&mut out, k, true, self.strip_xt_nav_ext);
 		}
-		let mods: Vec<u32> = self.held_modifiers.drain().collect();
-		self.synthetic_modifiers.clear();
-		for m in mods {
-			push_evdev_scancode(&mut out, m, true);
+		let mods: Vec<u32> = self.synthetic_modifiers.drain().collect();
+		let _ = mods;
+		let all_mods: Vec<u32> = self.held_modifiers.drain().collect();
+		for m in all_mods {
+			push_evdev_scancode(&mut out, m, true, self.strip_xt_nav_ext);
 		}
 		out
 	}
@@ -578,6 +588,11 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 	let vm_title = o.title.clone();
 	let cursor_era = crate::win_cursors::cursor_era_for_preset(&o.title)
 		.or_else(|| crate::win_cursors::cursor_era_for_preset(&o.snapshot));
+	let strip_xt_nav_ext = {
+		let t = o.title.to_ascii_lowercase();
+		let s = o.snapshot.to_ascii_lowercase();
+		t.contains("win101") || t.contains("windows 1.0") || s.contains("win101")
+	};
 	let close_after = o.window_seconds;
 	let start_engine = o.engine;
 	let app = gtk::Application::builder().application_id("al.fracit.vibebox").flags(gio::ApplicationFlags::NON_UNIQUE).build();
@@ -678,7 +693,7 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 			}
 		};
 
-		let key_state = Arc::new(Mutex::new(WindowKeyboardState::default()));
+		let key_state = Arc::new(Mutex::new(WindowKeyboardState::with_strip_xt_nav_ext(strip_xt_nav_ext)));
 		let suppress_resize_until = std::rc::Rc::new(std::cell::Cell::new(None::<Instant>));
 		let pending_user_resize = std::rc::Rc::new(std::cell::Cell::new(None::<(u32, u32, Instant)>));
 		{

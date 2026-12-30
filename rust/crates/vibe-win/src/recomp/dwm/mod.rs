@@ -53,9 +53,9 @@ impl DwmEdition {
             Self::WinVista
         } else if lower.contains("winxp") || lower.contains("xp") {
             Self::WinXp
-        } else if lower.contains("win2k") || lower.contains("2000") {
+        } else if lower.contains("win2k") || lower.contains("2000") || lower.contains("winme") {
             Self::Win2k
-        } else if lower.contains("win98") || lower.contains("winme") || lower.contains("98") {
+        } else if lower.contains("win98") || lower.contains("98") {
             Self::Win98
         } else if lower.contains("win95") || lower.contains("nt4") || lower.contains("95") {
             Self::Win95

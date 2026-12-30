@@ -117,6 +117,8 @@ export const DOM_CODE_TO_SCANCODE: Readonly<Record<string, number>> = {
 	IntlBackslash: 0x56,
 	F11: 0x57,
 	F12: 0x58,
+	MetaLeft: 0xe05b,
+	MetaRight: 0xe05c,
 	ContextMenu: 0xe05d,
 };
 
@@ -138,6 +140,8 @@ export interface KeyboardEventLike {
 	altKey: boolean;
 	metaKey: boolean;
 	repeat?: boolean;
+	isComposing?: boolean;
+	keyCode?: number;
 	preventDefault?: () => void;
 	stopPropagation?: () => void;
 }
@@ -266,6 +270,9 @@ export class VmKeyboardTracker {
 	}
 
 	handleKeyDown(event: KeyboardEventLike, options: KeyHandleOptions = {}): KeyHandleResult {
+		if (event.isComposing || event.keyCode === 229) {
+			return { handled: false, codes: [] };
+		}
 		if (options.hostKey && event.code === options.hostKey) {
 			return { handled: false, codes: [] };
 		}

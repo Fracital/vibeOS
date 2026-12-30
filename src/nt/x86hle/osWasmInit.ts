@@ -100,7 +100,13 @@ import { initNtAdminWasmFromUrl, isNtAdminWasmEnabled } from '../admin/wasmNtAdm
 import { initWinCeWasmFromUrl, isWinCeWasmEnabled } from '../wince/wasmWinCeLoader';
 import { initWinCeAppsWasmFromUrl, isWinCeAppsWasmEnabled } from '../wince/wasmWinCeAppsLoader';
 import { initWin10Wasm, isWin10WasmEnabled } from '../win10/wasmWin10Loader';
-import { loadWasmManifest, resolveVersionedWasmUrl } from './wasmManifest';
+import {
+	loadWasmManifest,
+	loadWasmShardsManifest,
+	resolveShardedWasmUrls,
+	resolveVersionedWasmUrl,
+	type WasmShardsManifest,
+} from './wasmManifest';
 import {
 	DecompiledWasmRuntime,
 	type DecompiledWasmRuntimeOptions,
@@ -404,6 +410,82 @@ function isValidWasmBytes(bytes: ArrayBuffer): boolean {
 		return WebAssembly.validate(bytes);
 	}
 	return true;
+}
+
+export interface OsEraShardedWasmLoadResult {
+	readonly kind: 'sharded';
+	readonly requestedEra: OsEraId;
+	readonly resolvedEra: OsEraId;
+	readonly url: string;
+	readonly shardsManifest: WasmShardsManifest;
+	readonly shardUrls: readonly string[];
+}
+
+export interface OsEraSingleWasmLoadResult {
+	readonly kind: 'single';
+	readonly requestedEra: OsEraId;
+	readonly resolvedEra: OsEraId;
+	readonly url: string;
+	readonly bytes: ArrayBuffer;
+}
+
+export type OsEraWasmModuleLoadResult = OsEraShardedWasmLoadResult | OsEraSingleWasmLoadResult;
+
+export async function loadOsEraWasmModuleWithFallback(
+	era: OsEraId,
+	moduleName = 'ntoskrnl',
+	options: {
+		resolveUrl?: (path: string) => string;
+		fetchFn?: typeof fetch;
+		wasmManifest?: Readonly<Record<string, string>>;
+	} = {},
+): Promise<OsEraWasmModuleLoadResult | null> {
+	const doFetch = options.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+	if (!doFetch) return null;
+	const resolve = options.resolveUrl ?? ((p: string) => p);
+	const candidates = resolveOsKernelWasmCandidates(era, moduleName);
+	const manifest = options.wasmManifest ?? (await loadWasmManifest(resolve));
+
+	for (const candidate of candidates) {
+		try {
+			// Check .shards.json ahead of the single .wasm file so sharded builds
+			// (such as win81/twinui.part00..03.wasm) take precedence over smaller stubs.
+			const shardsManifest = await loadWasmShardsManifest(candidate.url, {
+				resolveUrl: resolve,
+				fetchFn: doFetch,
+			});
+			if (shardsManifest) {
+				const shardUrls = resolveShardedWasmUrls(candidate.url, manifest, shardsManifest).map(resolve);
+				return {
+					kind: 'sharded',
+					requestedEra: era,
+					resolvedEra: candidate.era,
+					url: resolve(candidate.url),
+					shardsManifest,
+					shardUrls,
+				};
+			}
+		} catch {
+			// Continue to single-file fallback for this candidate.
+		}
+		try {
+			const url = resolve(resolveVersionedWasmUrl(candidate.url, manifest));
+			const res = await doFetch(url);
+			if (!res || !res.ok) continue;
+			const bytes = await res.arrayBuffer();
+			if (!isValidWasmBytes(bytes)) continue;
+			return {
+				kind: 'single',
+				requestedEra: era,
+				resolvedEra: candidate.era,
+				url,
+				bytes,
+			};
+		} catch {
+			// Safe missing-file fallback: keep walking compat chain without throwing.
+		}
+	}
+	return null;
 }
 
 export async function loadOsEraWasmWithFallback(

@@ -1554,6 +1554,11 @@ impl IdeController {
 			d.cow.clear();
 			d.cow_min_lba = u64::MAX;
 			d.cow_max_lba = 0;
+			d.device.clear_dirty();
+			// Machine::restore already applied both cow and device_dirty into the shared Disk overlay.
+			if device_dirty_already_in_disk {
+				continue;
+			}
 			if let Some(pd) = preloaded.and_then(|p| p.get(slot)) {
 				for s in &pd.cow {
 					insert_cow(&mut d.cow, &mut d.cow_min_lba, &mut d.cow_max_lba, s.lba, s.data.as_slice());
@@ -1562,10 +1567,6 @@ impl IdeController {
 				for (lba, data) in sector_list(&src["cowSectors"]) {
 					insert_cow(&mut d.cow, &mut d.cow_min_lba, &mut d.cow_max_lba, lba, &data);
 				}
-			}
-			d.device.clear_dirty();
-			if device_dirty_already_in_disk && !d.use_cow && d.device.can_write() {
-				continue;
 			}
 			let dev_dirty: Vec<DirtySector> = if let Some(pd) = preloaded.and_then(|p| p.get(slot)) {
 				pd.device_dirty.iter().map(|s| (s.lba, s.data.as_slice().to_vec())).collect()

@@ -155,9 +155,53 @@ pub fn find_local_snapshot(spec: &str) -> Option<PathBuf> {
 	None
 }
 
+/// Returns true when the leading bytes look like an HTML error page or SPA fallback.
+fn looks_like_html(head: &[u8]) -> bool {
+	let trimmed = match head.iter().position(|b| !b.is_ascii_whitespace()) {
+		Some(i) => &head[i..],
+		None => return false,
+	};
+	let n = trimmed.len().min(16);
+	let lower = String::from_utf8_lossy(&trimmed[..n]).to_ascii_lowercase();
+	lower.starts_with("<!doctype") || lower.starts_with("<html") || lower.starts_with("<!--")
+}
+
+/// Validates a downloaded snapshot temp file before atomic rename into the cache.
+/// Rejects empty files, HTML fallback pages, invalid brotli streams, and SHA-256 mismatches.
+fn validate_downloaded_file(path: &Path, expect_brotli: bool, expected_sha_prefix: Option<&str>) -> Result<(), String> {
+	let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+	if meta.len() == 0 {
+		return Err("downloaded file is empty".into());
+	}
+	let mut f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+	let mut head = [0u8; 128];
+	let n = f.read(&mut head).map_err(|e| format!("{}: {e}", path.display()))?;
+	if looks_like_html(&head[..n]) {
+		return Err("server returned HTML instead of binary asset".into());
+	}
+	if expect_brotli {
+		let bf = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+		let mut dec = brotli_decompressor::Decompressor::new(bf, 1 << 16);
+		let mut sink = std::io::sink();
+		let decoded = std::io::copy(&mut dec, &mut sink).map_err(|e| format!("invalid brotli stream: {e}"))?;
+		if decoded == 0 {
+			return Err("decoded brotli stream is empty".into());
+		}
+	}
+	if let Some(want) = expected_sha_prefix {
+		let have = crate::update::file_sha256(path).ok_or_else(|| "cannot compute SHA-256 of downloaded file".to_string())?;
+		if !have.starts_with(want) {
+			return Err(format!("SHA-256 mismatch (got {}, want prefix {want})", &have[..want.len().min(have.len())]));
+		}
+	}
+	Ok(())
+}
+
 /// Fetches a URL into `dest` atomically via curl and returns `dest`.
-fn fetch_to(url: &str, dest: PathBuf) -> Result<PathBuf, String> {
-	if dest.is_file() {
+/// Validates the downloaded temp file before renaming so dead mirrors and HTML SPA fallbacks
+/// never clobber an existing working cache entry.
+fn fetch_to_validated(url: &str, dest: PathBuf, force_replace: bool, expect_brotli: bool, expected_sha_prefix: Option<&str>) -> Result<PathBuf, String> {
+	if !force_replace && dest.is_file() {
 		return Ok(dest);
 	}
 	if let Some(dir) = dest.parent() {
@@ -165,36 +209,59 @@ fn fetch_to(url: &str, dest: PathBuf) -> Result<PathBuf, String> {
 	}
 	let tmp = dest.with_extension(format!("{}.tmp", std::process::id()));
 	let ok = std::process::Command::new("curl")
-		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600", "-o"])
+		.args(["-fsSL", "--retry", "2", "--connect-timeout", "10", "--max-time", "600", "-o"])
 		.arg(&tmp)
 		.arg(url)
 		.stderr(std::process::Stdio::null())
 		.status()
 		.map(|s| s.success())
 		.unwrap_or(false);
-	if !ok || std::fs::rename(&tmp, &dest).is_err() {
+	if !ok {
 		let _ = std::fs::remove_file(&tmp);
 		return Err(format!("cannot fetch {url}"));
+	}
+	if let Err(reason) = validate_downloaded_file(&tmp, expect_brotli, expected_sha_prefix) {
+		let _ = std::fs::remove_file(&tmp);
+		return Err(format!("invalid download from {url}: {reason}"));
+	}
+	if std::fs::rename(&tmp, &dest).is_err() {
+		let _ = std::fs::remove_file(&tmp);
+		return Err(format!("cannot install downloaded file to {}", dest.display()));
 	}
 	Ok(dest)
 }
 
+/// Fetches a URL into `dest` atomically via curl and returns `dest`.
+fn fetch_to(url: &str, dest: PathBuf) -> Result<PathBuf, String> {
+	let expect_brotli = dest.extension() == Some(OsStr::new("br"));
+	fetch_to_validated(url, dest, false, expect_brotli, None)
+}
+
 /// Fetches a URL into the cache once (curl, as the pack cache does) and returns the local path.
-/// Refreshes stale cached `.br` snapshots when `manifest.json` publishes a newer SHA-256 prefix.
+/// Refreshes stale cached `.br` snapshots only after validating the replacement download, so a
+/// dead mirror or HTML error page never deletes a working cached snapshot.
 fn fetch(url: &str) -> Result<PathBuf, String> {
 	let dir = cache_dir().join("download");
 	let file = dir.join(safe_name(url.trim_start_matches("https://").trim_start_matches("http://")));
-	if file.is_file() && file.extension() == Some(OsStr::new("br")) {
+	let expect_brotli = file.extension() == Some(OsStr::new("br"));
+	if file.is_file() && expect_brotli {
 		if let Some(want) = remote_snapshot_manifest().get(url) {
 			if let Some(have) = crate::update::file_sha256(&file) {
 				if !have.starts_with(want.as_str()) {
 					println!("[vibebox] updating cached snapshot {url} ({} -> {want})...", &have[..want.len().min(have.len())]);
-					let _ = std::fs::remove_file(&file);
+					match fetch_to_validated(url, file.clone(), true, true, Some(want.as_str())) {
+						Ok(p) => return Ok(p),
+						Err(e) => {
+							eprintln!("[vibebox] warning: snapshot update failed ({e}); keeping existing cache");
+							return Ok(file);
+						}
+					}
 				}
 			}
 		}
+		return Ok(file);
 	}
-	fetch_to(url, file)
+	fetch_to_validated(url, file, false, expect_brotli, None)
 }
 
 const SNAPSHOT_MANIFEST_URL: &str = "https://vibeos.fracit.al/vibedos-states/manifest.json";
@@ -244,10 +311,11 @@ fn is_in_download_cache(path: &Path) -> bool {
 /// For cached `.br` snapshots, verifies against `manifest.json` and refreshes if stale.
 pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
 	let trimmed = spec.trim();
+	let is_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
 	if let Some(local) = find_local_snapshot(spec) {
 		if is_in_download_cache(&local) && local.extension() == Some(OsStr::new("br")) {
 			let manifest = remote_snapshot_manifest();
-			let expected = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+			let expected = if is_url {
 				manifest.get(trimmed)
 			} else {
 				snapshot_stem(trimmed).and_then(|stem| manifest.get(&format!("/vibedos-states/{stem}.vds.br")))
@@ -257,21 +325,33 @@ pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
 					if !have.starts_with(want.as_str()) {
 						let stem = snapshot_stem(trimmed).unwrap_or_else(|| "snapshot".into());
 						println!("[vibebox] updating cached snapshot {stem} ({} -> {want})...", &have[..want.len().min(have.len())]);
-						let _ = std::fs::remove_file(&local);
-					} else {
+						let urls: Vec<String> = if is_url {
+							vec![trimmed.to_string()]
+						} else if trimmed.starts_with("public/vibedos-states/") || trimmed.starts_with("/vibedos-states/") {
+							vec![
+								format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
+								format!("https://vibedos-catalog.pages.dev/vibedos/states/{stem}.vds.br"),
+							]
+						} else {
+							vec![
+								format!("https://vibedos-catalog.pages.dev/vibedos/states/{stem}.vds.br"),
+								format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
+							]
+						};
+						for url in urls {
+							if let Ok(path) = fetch_to_validated(&url, local.clone(), true, true, Some(want.as_str())) {
+								return Ok(path);
+							}
+						}
+						eprintln!("[vibebox] warning: cannot refresh snapshot {stem}; keeping existing cache");
 						return Ok(local);
 					}
-				} else {
-					return Ok(local);
 				}
-			} else {
-				return Ok(local);
 			}
-		} else {
-			return Ok(local);
 		}
+		return Ok(local);
 	}
-	if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+	if is_url {
 		return fetch(trimmed);
 	}
 	if let Some(stem) = snapshot_stem(trimmed) {
@@ -279,16 +359,16 @@ pub fn resolve_snapshot(spec: &str) -> Result<PathBuf, String> {
 		let urls = if trimmed.starts_with("public/vibedos-states/") || trimmed.starts_with("/vibedos-states/") {
 			[
 				format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
-				format!("https://pages.eli.gift/vibedos/states/{stem}.vds.br"),
+				format!("https://vibedos-catalog.pages.dev/vibedos/states/{stem}.vds.br"),
 			]
 		} else {
 			[
-				format!("https://pages.eli.gift/vibedos/states/{stem}.vds.br"),
+				format!("https://vibedos-catalog.pages.dev/vibedos/states/{stem}.vds.br"),
 				format!("https://vibeos.fracit.al/vibedos-states/{stem}.vds.br"),
 			]
 		};
 		for url in urls {
-			if let Ok(path) = fetch_to(&url, dest.clone()) {
+			if let Ok(path) = fetch_to_validated(&url, dest.clone(), false, true, None) {
 				return Ok(path);
 			}
 		}
@@ -542,5 +622,14 @@ mod tests {
 		assert!(is_in_download_cache(&base.join("states/winxp.vds.br")));
 		assert!(is_in_download_cache(&base.join("download/winxp.vds.br")));
 		assert!(!is_in_download_cache(Path::new("/home/dev/src/vibeos/public/vibedos-states/winxp.vds.br")));
+	}
+
+	#[test]
+	fn looks_like_html_rejects_error_pages_and_allows_binary() {
+		assert!(looks_like_html(b"<!DOCTYPE html><html></html>"));
+		assert!(looks_like_html(b"  \n<!-- generated by https://estro.help --><!DOCTYPE html>"));
+		assert!(looks_like_html(b"<html><body>404</body></html>"));
+		assert!(!looks_like_html(b"VDS1\x00\x00\x00\x00"));
+		assert!(!looks_like_html(b"\x1b\x00\x00\x00brotli"));
 	}
 }

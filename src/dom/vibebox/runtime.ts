@@ -567,11 +567,8 @@ export function launchVmRuntime(
 	// Actual inner chrome height: 30px titlebar + menubar + statusbar + 2px top/bottom borders.
 	// desktop.ts openWindow adds 20px to spec.height, so subtract 20 when passing height below.
 	const initChromeH = 30 + (vm.showMenubar ? 24 : 0) + (vm.showStatusbar ? 24 : 0) + 2;
-	// Presets with fixed VGA/SVGA resolution where dynamic guest mode-sets must stay strictly disabled.
-	const FIXED_RESOLUTION_PRESET_RE = /win101|win95|win98|winme|winnt31|winnt35/i;
-	const supportsDynamicGuestResize =
-		guestSupportsDynamicResize(vm.osFamily, vm.presetKey) &&
-		!FIXED_RESOLUTION_PRESET_RE.test(vm.presetKey ?? '');
+	// Delegate dynamic resize capability strictly to guestSupportsDynamicResize in windowSizing.ts.
+	const supportsDynamicGuestResize = guestSupportsDynamicResize(vm.osFamily, vm.presetKey);
 
 	const initGuest =
 		session instanceof VibeNativeWinSession
@@ -6551,6 +6548,9 @@ export function launchVmRuntime(
 				);
 			};
 			screenEl.addEventListener('paste', onScreenPaste);
+			if (session instanceof VibeRustSession) {
+				session.setCanPasteHostToGuest(canPasteHostToGuest);
+			}
 
 			screenEl.addEventListener('blur', (event: FocusEvent) => {
 				// Keep keyboard delivery enabled when focus stays inside screenEl.

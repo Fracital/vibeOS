@@ -38,7 +38,15 @@ import {
 } from './wispV2';
 import type { GuestNic } from './guestNic';
 import { fetchForGuest } from './retroProxy';
-import { getRelayUrl, isKnownRelay, PRIMARY_RELAY, RELAY_ENDPOINTS, RELAY_PROBE_TIMEOUT_MS, reportRelayFailure } from '../dom/relayEndpoints';
+import {
+	getRelayUrl,
+	isKnownRelay,
+	isRelayAvailable,
+	PRIMARY_RELAY,
+	RELAY_ENDPOINTS,
+	RELAY_PROBE_TIMEOUT_MS,
+	reportRelayFailure,
+} from '../dom/relayEndpoints';
 import { emptyVlanState, publishVlanState } from '../dom/networkState';
 
 export const DEFAULT_WISP_URL = PRIMARY_RELAY;
@@ -1288,6 +1296,12 @@ export class WispNetworkStack {
 		if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) {
 			return;
 		}
+		if (this.fixedWispUrl === null && !isRelayAvailable()) {
+			this.failoverAttempts = 0;
+			this.pendingWireFrames.length = 0;
+			this.teardownStreams(true);
+			return;
+		}
 		const url = this.fixedWispUrl ?? getRelayUrl();
 		try {
 			const ws = this.offerV2 ? this.wsFactory(url, [WISP_V2_PROTOCOL]) : this.wsFactory(url);
@@ -1346,8 +1360,13 @@ export class WispNetworkStack {
 				this.wsOpen = false;
 				if (this.fixedWispUrl === null && !this.closed) {
 					const next = reportRelayFailure(url);
-					// never opened: retry queued CONNECTs on the next endpoint instead of failing them
-					if (!opened && next !== url && this.failoverAttempts < RELAY_ENDPOINTS.length - 1) {
+					// never opened: retry queued CONNECTs on the next endpoint while the circuit breaker is closed
+					if (
+						!opened &&
+						isRelayAvailable() &&
+						next !== url &&
+						this.failoverAttempts < RELAY_ENDPOINTS.length - 1
+					) {
 						this.failoverAttempts++;
 						this.ensureWebSocket();
 						return;

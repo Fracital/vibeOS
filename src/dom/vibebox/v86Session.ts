@@ -5,7 +5,7 @@
 import { assetUrl } from '../types';
 import { V86WorkerEmulator, canUseV86Worker, type V86WorkerEmulatorInit } from './v86WorkerClient';
 import { isValidV86StateBuffer, type V86Backend } from './v86WorkerProtocol';
-import { getRelayUrl } from '../relayEndpoints';
+import { getRelayUrl, isRelayAvailable } from '../relayEndpoints';
 import {
 	V86VextBlockBuffer,
 	createV86VextBuffer,
@@ -151,7 +151,8 @@ export function resolveV86RelayUrl(vm: Pick<VmConfig, 'adapters'>): string | und
 	);
 	if (!active) return undefined;
 	const raw = active.relayUrl?.trim();
-	return raw || getRelayUrl();
+	if (raw) return raw;
+	return isRelayAvailable() ? getRelayUrl() : undefined;
 }
 
 export function is64BitOnlyV86Preset(vm: Pick<VmConfig, 'osFamily' | 'presetKey' | 'name'>): boolean {

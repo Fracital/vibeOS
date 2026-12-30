@@ -1515,7 +1515,7 @@ impl Sb16 {
 	}
 
 	pub fn export(&self) -> Value {
-		json!({
+		let mut out = json!({
 			"basePort": self.base_port,
 			"irq": self.irq,
 			"dma8": self.dma8,
@@ -1547,7 +1547,25 @@ impl Sb16 {
 			"currentLeft": self.current_left,
 			"currentRight": self.current_right,
 			"directDacLevel": self.direct_dac_level,
-		})
+		});
+		if let Some(m) = out.as_object_mut() {
+			m.insert("prevLeft".into(), json!(self.prev_left));
+			m.insert("prevRight".into(), json!(self.prev_right));
+			m.insert("outLeft".into(), json!(self.out_left));
+			m.insert("outRight".into(), json!(self.out_right));
+			m.insert("gate".into(), json!(self.gate));
+			m.insert("streaming".into(), json!(self.streaming));
+			m.insert("adcActive".into(), json!(self.adc_active));
+			m.insert("adc16Active".into(), json!(self.adc16_active));
+			m.insert("adcAutoInit".into(), json!(self.adc_auto_init));
+			m.insert("adcExitAutoInit".into(), json!(self.adc_exit_auto_init));
+			m.insert("adcSigned".into(), json!(self.adc_signed));
+			m.insert("adcStereo".into(), json!(self.adc_stereo));
+			m.insert("adcBlockSize".into(), json!(self.adc_block_size));
+			m.insert("adcRemaining".into(), json!(self.adc_remaining));
+			m.insert("adcSampleAccum".into(), json!(self.adc_sample_accum));
+		}
+		out
 	}
 
 	pub fn import(&mut self, v: &Value) {

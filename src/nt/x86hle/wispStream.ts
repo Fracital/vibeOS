@@ -8,7 +8,7 @@
 // download byte credit (0xE2, granted as the guest reads) and upload byte credit (0xE4). A relay
 // that answers v1 gets the v1 protocol unchanged.
 
-import { getRelayUrl, reportRelayFailure } from '../../dom/relayEndpoints';
+import { getRelayUrl, isRelayAvailable, reportRelayFailure } from '../../dom/relayEndpoints';
 import { tryCreateNodeTcpStreamOpener } from './nodeTcpStream';
 import {
 	sharedLoopbackRouter,
@@ -802,6 +802,7 @@ export class WispMux {
 		const canRecover =
 			reason === WISP_CLOSE_NETWORK &&
 			(closeCode === 1001 || closeCode === 1006) &&
+			(this.fixedUrl !== null || isRelayAvailable()) &&
 			this.reconnectAttempt < this.reconnectDelaysMs.length;
 		const recoveredNow: MuxStream[] = [];
 		for (const s of this.streams.values()) {
@@ -855,6 +856,11 @@ export class WispMux {
 
 	private ensureSocket(): void {
 		if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+		if (this.fixedUrl === null && !isRelayAvailable()) {
+			this.ready = false;
+			this.preOpen.length = 0;
+			return;
+		}
 		const url = this.fixedUrl ?? getRelayUrl();
 		const ws = this.offerV2 ? this.wsFactory(url, [WISP_V2_PROTOCOL]) : this.wsFactory(url);
 		ws.binaryType = 'arraybuffer';

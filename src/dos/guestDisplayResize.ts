@@ -53,7 +53,7 @@ const RDW_FRAME = 0x0400;
 
 const IN_FLIGHT_TIMEOUT_INSTRS = 4_000_000_000;
 const SHELL_STEP_TIMEOUT_INSTRS = 500_000_000;
-const POLL_INTERVAL_DISCOVER = 20_000;
+const POLL_INTERVAL_DISCOVER = 1_000;
 const POLL_INTERVAL_ARMED = 50_000;
 const MAX_ATTEMPTS = 8;
 const SHELL_PRIORITY_POLLS = 4;
@@ -64,6 +64,7 @@ const VGAPNP_MODE_SIZE = 0x3C;
 const VBE_LFB_DYNAMIC_16BPP = VBE_DYNAMIC_MODE_16BPP | 0x4000;
 const VBE_LFB_DYNAMIC_32BPP = VBE_DYNAMIC_MODE_32BPP | 0x4000;
 const LFB_BASE_DEFAULT = 0xE000_0000;
+const DYNAMIC_MODE_KERNEL_SCAN_CAP = 64 * 1024 * 1024;
 const DYNAMIC_MODE_SCAN_CAP = 1024 * 1024 * 1024;
 
 const FRAMEBUF_UTF16 = new Uint8Array([
@@ -1197,51 +1198,65 @@ function scanGuestDynamicModes(ram: Uint8Array, lfbBase: number): DynamicModeCac
 	const FRAMEBUF_PREFIX = 0x0072_0066;
 	const u32 = makeU32View(ram);
 
-	for (let pageStart = 0x10_0000; pageStart + 4 <= scanEnd; pageStart += 0x1000) {
-		const pageEnd = Math.min(pageStart + 0x1000, scanEnd);
-		if (isZeroPage(ram, u32, pageStart, pageEnd)) continue;
-		for (let pa = pageStart; pa + 4 <= pageEnd; pa += 4) {
-			const word = rd32(ram, pa);
-			if (word === 0) continue;
-			if (word === sig16 || word === sig32) {
-				const mode = (word >>> 16) & 0xFFFF;
-				const basePa = pa - 0x24;
-				if (basePa >= 0x10_0000 && isVgapnpDynamicEntry(ram, basePa, mode, lfbBase)) {
-					cache.vgapnpModes.push([basePa, mode]);
-				}
-			} else if (word === FRAMEBUF_PREFIX) {
-				if (
-					isFramebufDevmode(ram, pa, 32) &&
-					rd32(ram, pa + 172) === 2560 &&
-					rd32(ram, pa + 176) === 1440
-				) {
-					for (let step = 1; step <= 2; step++) {
-						const cand = pa + step * DEVMODEW_SIZE;
-						if (isFramebufDevmode(ram, cand, 0)) {
-							cache.win32kDevmodes.push([cand, rd32(ram, cand + 168)]);
+	const scanDynamicRange = (rangeStart: number, rangeEnd: number): void => {
+		for (let pageStart = rangeStart; pageStart + 4 <= rangeEnd; pageStart += 0x1000) {
+			const pageEnd = Math.min(pageStart + 0x1000, rangeEnd);
+			if (isZeroPage(ram, u32, pageStart, pageEnd)) continue;
+			for (let pa = pageStart; pa + 4 <= pageEnd; pa += 4) {
+				const word = rd32(ram, pa);
+				if (word === 0) continue;
+				if (word === sig16 || word === sig32) {
+					const mode = (word >>> 16) & 0xFFFF;
+					const basePa = pa - 0x24;
+					if (basePa >= 0x10_0000 && isVgapnpDynamicEntry(ram, basePa, mode, lfbBase)) {
+						cache.vgapnpModes.push([basePa, mode]);
+					}
+				} else if (word === FRAMEBUF_PREFIX) {
+					if (
+						isFramebufDevmode(ram, pa, 32) &&
+						rd32(ram, pa + 172) === 2560 &&
+						rd32(ram, pa + 176) === 1440
+					) {
+						for (let step = 1; step <= 2; step++) {
+							const cand = pa + step * DEVMODEW_SIZE;
+							if (isFramebufDevmode(ram, cand, 0)) {
+								cache.win32kDevmodes.push([cand, rd32(ram, cand + 168)]);
+							}
 						}
 					}
-				}
-			} else if (word === 0x74 || word === 0x50) {
-				if (isVmiEntry(ram, pa, word, 0)) {
-					const modeIdx = rd32(ram, pa + 0x04);
-					const w = rd32(ram, pa + 0x08);
-					const h = rd32(ram, pa + 0x0C);
-					const bpp = rd32(ram, pa + 0x18);
-					const lowMode = modeIdx & 0x0FFF;
-					if (lowMode === VBE_DYNAMIC_MODE_16BPP || lowMode === VBE_DYNAMIC_MODE_32BPP) {
-						cache.vmiEntries.push([pa, word, bpp]);
-					} else if (w === 2560 && h === 1440 && bpp === 32) {
-						for (let step = 1; step <= 2; step++) {
-							const cand = pa + step * word;
-							if (isVmiEntry(ram, cand, word, 0)) {
-								cache.vmiEntries.push([cand, word, rd32(ram, cand + 0x18)]);
+				} else if (word === 0x74 || word === 0x50) {
+					if (isVmiEntry(ram, pa, word, 0)) {
+						const modeIdx = rd32(ram, pa + 0x04);
+						const w = rd32(ram, pa + 0x08);
+						const h = rd32(ram, pa + 0x0C);
+						const bpp = rd32(ram, pa + 0x18);
+						const lowMode = modeIdx & 0x0FFF;
+						if (lowMode === VBE_DYNAMIC_MODE_16BPP || lowMode === VBE_DYNAMIC_MODE_32BPP) {
+							cache.vmiEntries.push([pa, word, bpp]);
+						} else if (w === 2560 && h === 1440 && bpp === 32) {
+							for (let step = 1; step <= 2; step++) {
+								const cand = pa + step * word;
+								if (isVmiEntry(ram, cand, word, 0)) {
+									cache.vmiEntries.push([cand, word, rd32(ram, cand + 0x18)]);
+								}
 							}
 						}
 					}
 				}
 			}
 		}
+	};
+
+	// Scan the bounded kernel-space window first; only sweep up to 1 GiB if nothing matched.
+	const fastEnd = Math.min(scanEnd, DYNAMIC_MODE_KERNEL_SCAN_CAP);
+	scanDynamicRange(0x10_0000, fastEnd);
+	if (
+		fastEnd < scanEnd &&
+		cache.vgapnpModes.length === 0 &&
+		cache.win32kDevmodes.length === 0 &&
+		cache.vmiEntries.length === 0
+	) {
+		scanDynamicRange(fastEnd, scanEnd);
 	}
 
 	if (cache.vgapnpModes.length === 0 && cache.win32kDevmodes.length === 0 && cache.vmiEntries.length === 0) {

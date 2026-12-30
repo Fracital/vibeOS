@@ -747,7 +747,7 @@ export function parseBcdElements(
 				? 9600
 				: osMajorVersion === 6 && osMinorVersion === 1
 					? 7601
-					: 6002);
+					: 6001);
 
 	return {
 		bootmgrGuid: BCD_GUID_BOOTMGR,
@@ -805,7 +805,7 @@ export function buildBcdPlanForRelease(
 			description: 'Windows Vista',
 			major: 6,
 			minor: 0,
-			build: 6002,
+			build: 6001,
 			appPath: '\\Windows\\system32\\winload.exe',
 		},
 		win7: {

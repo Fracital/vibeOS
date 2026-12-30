@@ -31,6 +31,10 @@ import { nativeEnabled } from '../dom/variant';
 						var el=document.getElementById('vibeos-native-pointer');
 						var base='/native/session/';
 						try{var p=el&&JSON.parse(el.textContent||'');if(p&&typeof p.base==='string')base=p.base;}catch(e){}
+						var isVersioned=/^\/native\/v\/[^/]+\/$/.test(base);
+						if(isVersioned){
+							try{if(localStorage.getItem('vibeos.rootfsCacheKey')===base)return;}catch(e){}
+						}
 						var jsonP=fetch(base+'rootfs-light.json');
 						var dataP=fetch(base+'rootfs-light.data.gz');
 						var indexP=jsonP.then(function(r){return r.ok?r.json():undefined;}).catch(function(){return undefined;});

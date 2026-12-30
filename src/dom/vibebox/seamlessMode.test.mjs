@@ -422,11 +422,12 @@ test('getSeamlessTaskbarHeightPx returns era-accurate taskbar heights across Win
 	assert.equal(getSeamlessTaskbarHeightPx('win2k', 'vibedos-winxp Windows XP'), 36);
 	assert.equal(getSeamlessTaskbarHeightPx('reactos', 'vibedos-reactos ReactOS'), 36);
 
-	// Modern 40px+ taskbar eras (Win 7 Aero orb, Win 8.1/10, Win 11 48px)
-	assert.equal(getSeamlessTaskbarHeightPx('win7', 'vibedos-tiny7 Windows 7'), 44);
+	// Modern 40px+ taskbar eras (Win Vista 30px, Win 7 40px, Win 8.1/10, Win 11 48px)
+	assert.equal(getSeamlessTaskbarHeightPx('winvista', 'vibedos-tinyvista Windows Vista'), 30);
+	assert.equal(getSeamlessTaskbarHeightPx('win7', 'vibedos-tiny7 Windows 7'), 40);
 	assert.equal(getSeamlessTaskbarHeightPx('win81', 'vibedos-tiny81 Windows 8.1'), 44);
 	assert.equal(getSeamlessTaskbarHeightPx('win10', 'vibedos-tiny10 Windows 10'), 44);
-	assert.equal(getSeamlessTaskbarHeightPx('win11', 'vibedos-tiny11 Windows 11'), 52);
+	assert.equal(getSeamlessTaskbarHeightPx('win11', 'vibedos-tiny11 Windows 11'), 48);
 });
 
 function createTiny10DesktopFrame(width, height, withWindow = false) {

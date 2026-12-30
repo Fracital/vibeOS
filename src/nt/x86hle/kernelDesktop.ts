@@ -1137,7 +1137,7 @@ function buildMetro81Config(): KernelMetro81Config {
 			{
 				id: 'm81-control',
 				label: 'Control Panel',
-				appId: 'win2k-regedit',
+				appId: 'winxp-dxdiag',
 				color: '#603CBA',
 				size: 'medium',
 				iconUrl: realIcon('win81', 'control-panel'),
@@ -4044,7 +4044,55 @@ export class KernelDesktopSession {
 			grid.appendChild(tileBtn);
 		}
 
-		menu.append(header, grid);
+		const allAppsList = document.createElement('div');
+		allAppsList.className = 'w32-kdesk-metro81-allapps';
+		allAppsList.hidden = true;
+		const entries = collectSearchableEntries(this.theme);
+		let lastLetter = '';
+		for (const entry of entries) {
+			const letter = (entry.label[0] ?? '#').toUpperCase();
+			if (letter !== lastLetter) {
+				lastLetter = letter;
+				const alpha = document.createElement('div');
+				alpha.className = 'w32-kdesk-win10-alpha';
+				alpha.textContent = letter;
+				allAppsList.appendChild(alpha);
+			}
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'w32-kdesk-menuitem';
+			if (entry.iconUrl) {
+				btn.appendChild(createIconImg(entry.iconUrl, 'w32-kdesk-menuitem-icon'));
+			}
+			const lbl = document.createElement('span');
+			lbl.className = 'w32-kdesk-menuitem-label';
+			lbl.textContent = entry.label;
+			btn.appendChild(lbl);
+			btn.addEventListener('click', () => {
+				if (entry.action) this.handleMenuAction(entry.action);
+				else if (entry.appId) this.launchApp(entry.appId);
+			});
+			allAppsList.appendChild(btn);
+		}
+
+		const toggleBar = document.createElement('div');
+		toggleBar.className = 'w32-kdesk-metro81-footer';
+		const allAppsToggle = document.createElement('button');
+		allAppsToggle.type = 'button';
+		allAppsToggle.className = 'w32-kdesk-metro81-allapps-toggle';
+		allAppsToggle.setAttribute('aria-pressed', 'false');
+		allAppsToggle.textContent = 'All apps';
+		allAppsToggle.addEventListener('click', () => {
+			const showingAll = allAppsList.hidden;
+			grid.hidden = showingAll;
+			allAppsList.hidden = !showingAll;
+			allAppsToggle.setAttribute('aria-pressed', String(showingAll));
+			allAppsToggle.textContent = showingAll ? 'Start' : 'All apps';
+			title.textContent = showingAll ? 'Apps' : 'Start';
+		});
+		toggleBar.appendChild(allAppsToggle);
+
+		menu.append(header, grid, allAppsList, toggleBar);
 		return menu;
 	}
 

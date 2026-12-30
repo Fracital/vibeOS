@@ -1545,7 +1545,7 @@ export class VibeDosDedicatedWorker {
 		// Microsoft Serial Mouse" and "Insert Disk" popups on boot (e.g. Windows NT 4.0).
 		const serialMouseEnabled =
 			msg.serialMouseEnabled ??
-			!/winnt(?:31|35|4)|win2k|winxp|xp\.img|win7|tiny7|win81|tiny81|win10|tiny10|win11|tiny11|reactos/i.test(
+			!/winnt(?:31|35|4)|win2k|winxp|xp\.img|win95|windows95|wince|win7|tiny7|win81|tiny81|win10|tiny10|win11|tiny11|reactos/i.test(
 				this.lastHdaRemote?.url ?? ''
 			);
 		this.lastSerialMouseEnabled = serialMouseEnabled;

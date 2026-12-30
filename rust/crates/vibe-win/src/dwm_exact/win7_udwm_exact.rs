@@ -244,7 +244,7 @@ const fn win7_gaussian_kernel_q16() -> &'static [u32; WIN7_GAUSSIAN_TAPS] {
 /// Reusable scratch buffers for zero-allocation 2-pass Gaussian dirty-rect blur.
 #[derive(Debug, Default, Clone)]
 pub struct GaussianBlurScratch {
-    buf_a: Vec<u8>,
+    pub buf_a: Vec<u8>,
     buf_b: Vec<u8>,
 }
 
@@ -373,7 +373,7 @@ fn gaussian_blur_pass2_vertical(
 ///
 /// Safe to reuse `scratch.buf_a` because pass 2 only reads `scratch.buf_b`,
 /// and the padded `region` is always at least as large as `clipped`.
-fn gaussian_blur_2pass_into_scratch(
+pub fn gaussian_blur_2pass_into_scratch(
     src: &Surface,
     band: Rect,
     scratch: &mut GaussianBlurScratch,
@@ -498,6 +498,78 @@ pub fn win7_screen_space_reflection_streak(screen_x: i32, screen_y: i32) -> f32 
     (band1 + band2 + band3 + band4).clamp(0.0, 1.0)
 }
 
+/// Precomputed glass shader constants hoisted once per band/row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrecomputedGlassShader {
+    pub cr: f32,
+    pub cg: f32,
+    pub cb: f32,
+    pub ar: f32,
+    pub ag: f32,
+    pub ab: f32,
+    pub bal: EffectiveGlassBalances,
+    pub opaque_blend: bool,
+    pub opaque_base: f32,
+}
+
+impl PrecomputedGlassShader {
+    #[inline]
+    pub fn new(params: &CGlassColorizationParameters, active: bool) -> Self {
+        let col = Rgba8::from_argb(params.colorization_color);
+        let ag = Rgba8::from_argb(params.colorization_afterglow);
+        Self {
+            cr: col.r as f32 / 255.0,
+            cg: col.g as f32 / 255.0,
+            cb: col.b as f32 / 255.0,
+            ar: ag.r as f32 / 255.0,
+            ag: ag.g as f32 / 255.0,
+            ab: ag.b as f32 / 255.0,
+            bal: params.effective_balances(active),
+            opaque_blend: params.colorization_opaque_blend,
+            opaque_base: if active { 0.86 } else { 0.92 },
+        }
+    }
+
+    #[inline]
+    pub fn shade(&self, blurred: Rgba8, screen_x: i32, screen_y: i32) -> Rgba8 {
+        let (br, bg, bb) = if self.opaque_blend {
+            // Opaque DWM mode replaces live blur with a neutral frosted base.
+            (self.opaque_base, self.opaque_base, self.opaque_base)
+        } else {
+            (
+                blurred.r as f32 / 255.0,
+                blurred.g as f32 / 255.0,
+                blurred.b as f32 / 255.0,
+            )
+        };
+
+        // Step 2: Rec. 709 luminance-weighted afterglow.
+        let lum = 0.2126 * br + 0.7152 * bg + 0.0722 * bb;
+        let afterglow_r = lum * self.ar * self.bal.afterglow_balance;
+        let afterglow_g = lum * self.ag * self.bal.afterglow_balance;
+        let afterglow_b = lum * self.ab * self.bal.afterglow_balance;
+
+        // Step 3: Exact dwmcore colorization mix.
+        let mut r = br * self.bal.blur_balance + afterglow_r + self.cr * self.bal.color_balance;
+        let mut g = bg * self.bal.blur_balance + afterglow_g + self.cg * self.bal.color_balance;
+        let mut b = bb * self.bal.blur_balance + afterglow_b + self.cb * self.bal.color_balance;
+
+        // Step 4: Screen-space diagonal glass reflection streak.
+        let streak =
+            win7_screen_space_reflection_streak(screen_x, screen_y) * self.bal.reflection_intensity;
+        r = (r + streak * (1.0 - r * 0.30)).clamp(0.0, 1.0);
+        g = (g + streak * (1.0 - g * 0.30)).clamp(0.0, 1.0);
+        b = (b + streak * (1.0 - b * 0.30)).clamp(0.0, 1.0);
+
+        Rgba8::new(
+            (r * 255.0 + 0.5) as u8,
+            (g * 255.0 + 0.5) as u8,
+            (b * 255.0 + 0.5) as u8,
+            255,
+        )
+    }
+}
+
 /// Apply the exact `dwmcore!CGlassShader` pixel blending equation:
 ///
 /// 1. Rec. 709 luminance: `Y = 0.2126*R + 0.7152*G + 0.0722*B`
@@ -512,54 +584,7 @@ pub fn shade_win7_glass_pixel(
     screen_x: i32,
     screen_y: i32,
 ) -> Rgba8 {
-    let col = Rgba8::from_argb(params.colorization_color);
-    let ag = Rgba8::from_argb(params.colorization_afterglow);
-
-    let cr = col.r as f32 / 255.0;
-    let cg = col.g as f32 / 255.0;
-    let cb = col.b as f32 / 255.0;
-
-    let ar = ag.r as f32 / 255.0;
-    let ag_g = ag.g as f32 / 255.0;
-    let ab = ag.b as f32 / 255.0;
-
-    let bal = params.effective_balances(active);
-
-    let (br, bg, bb) = if params.colorization_opaque_blend {
-        // Opaque DWM mode replaces live blur with a neutral frosted base.
-        let base = if active { 0.86 } else { 0.92 };
-        (base, base, base)
-    } else {
-        (
-            blurred.r as f32 / 255.0,
-            blurred.g as f32 / 255.0,
-            blurred.b as f32 / 255.0,
-        )
-    };
-
-    // Step 2: Rec. 709 luminance-weighted afterglow.
-    let lum = 0.2126 * br + 0.7152 * bg + 0.0722 * bb;
-    let afterglow_r = lum * ar * bal.afterglow_balance;
-    let afterglow_g = lum * ag_g * bal.afterglow_balance;
-    let afterglow_b = lum * ab * bal.afterglow_balance;
-
-    // Step 3: Exact dwmcore colorization mix.
-    let mut r = br * bal.blur_balance + afterglow_r + cr * bal.color_balance;
-    let mut g = bg * bal.blur_balance + afterglow_g + cg * bal.color_balance;
-    let mut b = bb * bal.blur_balance + afterglow_b + cb * bal.color_balance;
-
-    // Step 4: Screen-space diagonal glass reflection streak.
-    let streak = win7_screen_space_reflection_streak(screen_x, screen_y) * bal.reflection_intensity;
-    r = (r + streak * (1.0 - r * 0.30)).clamp(0.0, 1.0);
-    g = (g + streak * (1.0 - g * 0.30)).clamp(0.0, 1.0);
-    b = (b + streak * (1.0 - b * 0.30)).clamp(0.0, 1.0);
-
-    Rgba8::new(
-        (r * 255.0 + 0.5) as u8,
-        (g * 255.0 + 0.5) as u8,
-        (b * 255.0 + 0.5) as u8,
-        255,
-    )
+    PrecomputedGlassShader::new(params, active).shade(blurred, screen_x, screen_y)
 }
 
 // ---------------------------------------------------------------------------
@@ -1814,6 +1839,7 @@ pub fn render_win7_udwm_window_with_sprites(
 
     // 3. Blur each non-client glass band into `scratch` and shade Aero Glass pixels
     //    + 1px dark outer + 1px subtle inner highlight + client-well edges.
+    let glass_shader = PrecomputedGlassShader::new(&spec.colorization, spec.active);
     for &band in &bands[..band_count] {
         let b = gaussian_blur_2pass_into_scratch(desktop_bg, band, scratch);
         if b.is_empty() {
@@ -1839,7 +1865,7 @@ pub fn render_win7_udwm_window_with_sprites(
                     scratch.buf_a[idx + 3],
                 );
                 // Screen-space (x, y) keeps reflection streaks fixed on the desktop.
-                let glass = shade_win7_glass_pixel(bg_px, &spec.colorization, spec.active, x, y);
+                let glass = glass_shader.shade(bg_px, x, y);
                 let glass_a = (cov * 255.0 + 0.5) as u8;
                 out.blend_pixel(x, y, Rgba8::new(glass.r, glass.g, glass.b, glass_a));
 
@@ -2294,6 +2320,7 @@ pub fn render_win7_taskbar_with_sprites(
 
     // 2. Shade taskbar glass with smoked Aero Superbar tint + top 1px dark line + 1px white specular highlight.
     let bar_h = spec.bounds.h.max(1) as f32;
+    let taskbar_glass = PrecomputedGlassShader::new(&spec.colorization, true);
     for y in b.y..b.bottom() {
         let t = ((y - spec.bounds.y) as f32 / bar_h).clamp(0.0, 1.0);
         let smoke_a = (112.0 + 26.0 * t).round() as u8;
@@ -2307,7 +2334,7 @@ pub fn render_win7_taskbar_with_sprites(
                 scratch.buf_a[idx + 2],
                 scratch.buf_a[idx + 3],
             );
-            let glass = shade_win7_glass_pixel(bg_px, &spec.colorization, true, x, y);
+            let glass = taskbar_glass.shade(bg_px, x, y);
             out.set_pixel(x, y, glass);
             out.blend_pixel(x, y, smoke);
 

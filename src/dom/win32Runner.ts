@@ -6497,6 +6497,9 @@ export function openBundledWin32App(
 					loop.stop();
 				}
 				companionStepLoops.length = 0;
+				for (const k of companionKernels) {
+					k.dispose();
+				}
 				companionKernels.length = 0;
 				for (const handle of companionHandles) {
 					handle.unregister();

@@ -138,83 +138,6 @@ const AOT_WRITE_EVERY: usize = 4096;
 const DEFAULT_AOT_MAX_RECORDS: u64 = 1_000_000;
 const DEFAULT_AOT_MAX_SEGMENTS: usize = 512;
 
-fn aot_segment_filename_version(path: &std::path::Path) -> Option<u64> {
-	let name = path.file_name()?.to_str()?;
-	let rest = name.strip_prefix("seg-v")?;
-	let hex = rest.get(..16)?;
-	if rest.as_bytes().get(16) != Some(&b'-') {
-		return None;
-	}
-	u64::from_str_radix(hex, 16).ok()
-}
-
-/// Fast pre-open scan of AOT segment footers (16 bytes each) to prevent loading
-/// bloated caches (e.g. 60M+ stale records taking 16s+ to index). Returns
-/// `Ok((records, segments))` when within limits, or `Err((records, segments))`
-/// as soon as either limit is exceeded (`0` disables a limit).
-fn check_aot_cache_budget(
-	dir: &std::path::Path,
-	version: u64,
-	max_records: u64,
-	max_segments: usize,
-) -> Result<(u64, usize), (u64, usize)> {
-	use std::io::{Read, Seek, SeekFrom};
-	if max_records == 0 && max_segments == 0 {
-		return Ok((0, 0));
-	}
-	let Ok(rd) = std::fs::read_dir(dir) else {
-		return Ok((0, 0));
-	};
-	let mut total_records = 0u64;
-	let mut total_segments = 0usize;
-	for entry in rd.filter_map(|e| e.ok()) {
-		let path = entry.path();
-		if path.extension().is_none_or(|x| x != "vja") {
-			continue;
-		}
-		let name_ver = aot_segment_filename_version(&path);
-		if name_ver.is_some_and(|v| v != version) {
-			continue;
-		}
-		let Ok(meta) = entry.metadata() else { continue };
-		let len = meta.len();
-		if len < 28 {
-			continue;
-		}
-		let Ok(mut file) = std::fs::File::open(&path) else { continue };
-		// Only read the 12-byte header when the filename does not encode the version.
-		if name_ver.is_none() {
-			let mut header = [0u8; 12];
-			if file.read_exact(&mut header).is_err() {
-				continue;
-			}
-			if &header[..4] != b"VJA2" || u64::from_le_bytes(header[4..12].try_into().unwrap()) != version {
-				continue;
-			}
-		}
-		let mut footer = [0u8; 16];
-		if file.seek(SeekFrom::End(-16)).is_err() || file.read_exact(&mut footer).is_err() {
-			continue;
-		}
-		if &footer[12..16] != b"VJAI" {
-			continue;
-		}
-		let n = u32::from_le_bytes(footer[0..4].try_into().unwrap()) as u64;
-		let at = u64::from_le_bytes(footer[4..12].try_into().unwrap());
-		if at.checked_add(n.saturating_mul(32)) != Some(len - 16) {
-			continue;
-		}
-		total_segments += 1;
-		total_records = total_records.saturating_add(n);
-		if (max_segments > 0 && total_segments > max_segments)
-			|| (max_records > 0 && total_records > max_records)
-		{
-			return Err((total_records, total_segments));
-		}
-	}
-	Ok((total_records, total_segments))
-}
-
 const TLB_DIRTY_CAP: usize = 256;
 const TLB_GLOBAL_WORDS: usize = TLB_SIZE / 64;
 const LARGE_TLB_SIZE: usize = 16;
@@ -2073,7 +1996,11 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	let c = unsafe { &*(ctx as *const Ctx) };
 	let board = unsafe { &mut *c.board };
 	let st = unsafe { &mut *st };
-	if st.cpl != 0 || (st.rflags & VM) != 0 || board.win30_display_resize.is_active() {
+	if st.cpl != 0 || (st.rflags & VM) != 0 {
+		return 0;
+	}
+	// Keep timer and idle callbacks fast even while a Win3.0 display resize is active.
+	if board.win30_display_resize.is_active() && !matches!(id, CB_INT08 | CB_INT1C | CB_INT28) {
 		return 0;
 	}
 	match id {
@@ -2402,10 +2329,12 @@ impl BlockExecutor for JitExecutor {
 		// instruction is PUSHF/POPF (0x9C/0x9D), which require V86 IOPL/VME #GP handling
 		// in the interpreter. Other V86-sensitive opcodes (CLI/STI/INT/IRET/RETF/far CALL/JMP/
 		// MOV SS/POP SS/OUT) already guard RFLAGS.VM in compile.rs and bail to interpreter.
-		let v86_iopl_pushf_popf = cpu.rflags & VM != 0
-			&& (cpu.mode != Mode::Bits16
-				|| (((cpu.rflags >> 12) & 3) < 3 && self.is_pushf_popf_in_v86_window(cpu, board)));
-		if cpu.rflags & TF != 0 || v86_iopl_pushf_popf || cpu.sys.dr[7] & 0xFF != 0 || cpu.sys.cr4 & CR4_SMAP != 0 {
+		// The 16-bit PUSHF/POPF window scan is deferred behind `!hot_jmp_hit`.
+		if cpu.rflags & TF != 0
+			|| (cpu.rflags & VM != 0 && cpu.mode != Mode::Bits16)
+			|| cpu.sys.dr[7] & 0xFF != 0
+			|| cpu.sys.cr4 & CR4_SMAP != 0
+		{
 			// Only invalidate cached TLB slots when the interpreted instruction can actually
 			// change translation state (or when more than one instruction runs before re-entry).
 			let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
@@ -2453,13 +2382,14 @@ impl BlockExecutor for JitExecutor {
 				return None;
 			}
 		}
-		// 32-bit NT 6.1/10.0 guests (tiny7, tiny10, Vista) keep ~15k-20k live compiled blocks
-		// (~70-120 MiB), which thrashed full JIT flushes under the old 64 MiB cap.
 		let max_arena_bytes = self.max_arena_bytes.unwrap_or_else(|| {
+			if let Some(mb) = std::env::var("VIBE_JIT_ARENA_MB").ok().and_then(|v| v.parse::<usize>().ok()) {
+				return mb.clamp(16, 1024) * 1024 * 1024;
+			}
 			match cpu.mode {
-				Mode::Bits64 => 512 * 1024 * 1024,
-				Mode::Bits32 => 256 * 1024 * 1024,
-				Mode::Bits16 => 64 * 1024 * 1024,
+				Mode::Bits64 => 256 * 1024 * 1024,
+				Mode::Bits32 => 192 * 1024 * 1024,
+				Mode::Bits16 => 32 * 1024 * 1024,
 			}
 		});
 		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 200_000 || j.arena_bytes() > max_arena_bytes) {
@@ -2486,48 +2416,10 @@ impl BlockExecutor for JitExecutor {
 			Mode::Bits32 => 32u32,
 			Mode::Bits64 => 64u32,
 		};
-		if self.jit.as_ref().is_none_or(|j| j.options().amd != amd || j.options().fastmem != use_fastmem) {
+		if self.jit.as_ref().is_none_or(|j| j.options().amd != amd) {
 			self.write_aot();
 			let max_insns = self.jit_max_insns;
-			let mut j = Jit::new(Options { memory: MemoryModel::Callback, max_insns, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers, fastmem: use_fastmem });
-			if let Some(dir) = &self.aot_dir {
-				let part_tag = if amd || mode_bits == 64 {
-					"m64"
-				} else if mode_bits == 16 {
-					"m16"
-				} else {
-					"m32"
-				};
-				let ver = j.aot_version();
-				let part_dir = crate::aot::version_subdir(&crate::aot::mode_subdir(dir, part_tag), ver);
-				if self.aot_db_key.as_ref().is_some_and(|(d, v)| d == &part_dir && *v == ver) {
-					if let Some(db) = self.aot_db.as_ref() {
-						j.set_aot(db.clone());
-					}
-				} else {
-					match check_aot_cache_budget(&part_dir, ver, self.aot_max_records, self.aot_max_segments) {
-						Ok(_) => {
-							let db = std::sync::Arc::new(crate::aot::Db::open(&part_dir, ver));
-							STATS.aot_loaded.fetch_add(db.records as u64, Ordering::Relaxed);
-							STATS.aot_load_us.fetch_add((db.load_ms * 1e3) as u64, Ordering::Relaxed);
-							j.set_aot(db.clone());
-							self.aot_db = Some(db);
-						}
-						Err((recs, segs)) => {
-							eprintln!(
-								"[jit] skipping bloated AOT cache {}: >={} records across {} segments (limits: max_records={}, max_segments={}; override with VIBE_JIT_AOT_MAX_RECORDS / VIBE_JIT_AOT_MAX_SEGMENTS)",
-								part_dir.display(),
-								recs,
-								segs,
-								self.aot_max_records,
-								self.aot_max_segments,
-							);
-							self.aot_db = None;
-						}
-					}
-					self.aot_db_key = Some((part_dir, ver));
-				}
-			}
+			let j = Jit::new(Options { memory: MemoryModel::Callback, max_insns, amd, link: true, loops: true, machine: true, hot: self.hot, background: self.workers, fastmem: use_fastmem });
 			self.jit = Some(j);
 			self.blocks_seen = 0;
 			self.compile_ns_seen = 0;
@@ -2535,6 +2427,52 @@ impl BlockExecutor for JitExecutor {
 			self.mark_all_slots_dirty();
 			self.misses_fast.fill(MissFast::EMPTY);
 			self.last_exec_hit_jit = false;
+			self.aot_db_key = None;
+		} else if self.jit.as_ref().is_some_and(|j| j.options().fastmem != use_fastmem) {
+			// Keep the background Pool threads and AOT cache alive across fastmem toggles.
+			self.jit.as_mut().unwrap().set_fastmem(use_fastmem);
+			self.ctx.code_map.clear();
+			self.code_watch.fill(0);
+			board.hw.code_pages.clear();
+			self.mark_all_slots_dirty();
+			self.misses_fast.fill(MissFast::EMPTY);
+			self.last_exec_hit_jit = false;
+		}
+		if let Some(dir) = self.aot_dir.clone() {
+			let part_tag = if mode_bits == 64 {
+				"m64"
+			} else if mode_bits == 16 {
+				"m16"
+			} else {
+				"m32"
+			};
+			let ver = self.jit.as_ref().unwrap().aot_version();
+			let part_dir = crate::aot::version_subdir(&crate::aot::mode_subdir(&dir, part_tag), ver);
+			if self.aot_db_key.as_ref().is_none_or(|(d, v)| d != &part_dir || *v != ver) {
+				self.write_aot();
+				match crate::aot::Db::open_with_budget(&part_dir, ver, self.aot_max_records, self.aot_max_segments) {
+					Ok(db) => {
+						let db = std::sync::Arc::new(db);
+						STATS.aot_loaded.fetch_add(db.records as u64, Ordering::Relaxed);
+						STATS.aot_load_us.fetch_add((db.load_ms * 1e3) as u64, Ordering::Relaxed);
+						self.jit.as_mut().unwrap().set_aot(db.clone());
+						self.aot_db = Some(db);
+					}
+					Err((recs, segs)) => {
+						eprintln!(
+							"[jit] skipping bloated AOT cache {}: >={} records across {} segments (limits: max_records={}, max_segments={}; override with VIBE_JIT_AOT_MAX_RECORDS / VIBE_JIT_AOT_MAX_SEGMENTS)",
+							part_dir.display(),
+							recs,
+							segs,
+							self.aot_max_records,
+							self.aot_max_segments,
+						);
+						self.jit.as_mut().unwrap().clear_aot();
+						self.aot_db = None;
+					}
+				}
+				self.aot_db_key = Some((part_dir, ver));
+			}
 		}
 		let cur_tlb_key = Self::tlb_key_of(cpu, board);
 		let inval_gen = self.jit.as_ref().unwrap().inval_generation();
@@ -2573,6 +2511,30 @@ impl BlockExecutor for JitExecutor {
 			}
 		};
 		let mut pre_matched_slot: Option<usize> = None;
+		if !hot_jmp_hit
+			&& cpu.rflags & VM != 0
+			&& cpu.mode == Mode::Bits16
+			&& ((cpu.rflags >> 12) & 3) < 3
+			&& self.is_pushf_popf_in_v86_window(cpu, board)
+		{
+			let action = match self.translate_code_page_cached(cpu, board, lin) {
+				Some(code_page) => Self::classify_interp_tlb_action_at(cpu, board, lin, code_page),
+				None => PendingTlbAction::None,
+			};
+			self.record_interp_miss(cpu, apic_id, action);
+			if self.profile {
+				*self.exit_reasons.entry("early:tf_vm_dr7_smap".to_string()).or_default() += 1;
+			}
+			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+			self.last_exec_hit_jit = false;
+			if let Some(t0) = t_exec {
+				let el = t0.elapsed().as_nanos() as u64;
+				self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+				self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+				self.perf_early_none = self.perf_early_none.saturating_add(1);
+			}
+			return None;
+		}
 		if !hot_jmp_hit && !self.profile_misses && max > 0 {
 			let (tag, miss_slot) = match miss_key {
 				Some(pair) => pair,
@@ -3634,14 +3596,14 @@ mod tests {
 		let seg1 = dir.join(format!("seg-v{ver:016x}-2-1.vja"));
 		std::fs::write(&seg1, make_fake_seg(ver, 10)).unwrap();
 
-		assert_eq!(check_aot_cache_budget(&dir, ver, 20, 4), Ok((10, 1)));
+		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 20, 4).map(|d| d.segments), Ok(0));
 		// Legacy-named current-version segment with 15 records pushes total to 25 > 20.
 		let seg2 = dir.join("seg-3-1.vja");
 		std::fs::write(&seg2, make_fake_seg(ver, 15)).unwrap();
-		assert_eq!(check_aot_cache_budget(&dir, ver, 20, 4), Err((25, 2)));
+		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 20, 4).err(), Some((25, 2)));
 		// Segment cap also triggers.
-		assert_eq!(check_aot_cache_budget(&dir, ver, 0, 1), Err((25, 2)));
+		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 0, 1).err(), Some((25, 2)));
 		// Zero disables both caps.
-		assert_eq!(check_aot_cache_budget(&dir, ver, 0, 0), Ok((0, 0)));
+		assert_eq!(crate::aot::Db::open_with_budget(&dir, ver, 0, 0).map(|d| d.segments), Ok(0));
 	}
 }

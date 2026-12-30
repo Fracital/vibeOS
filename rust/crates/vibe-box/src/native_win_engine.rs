@@ -20,9 +20,9 @@ use vibe_win::dwm_exact::win7_udwm_exact::{
     CGlassColorizationParameters, GaussianBlurScratch, WIN7_SHOW_DESKTOP_W,
     WIN7_START_ORB_H, WIN7_START_ORB_W, Win7AeroSpriteAtlas, Win7FrameMetrics, Win7HitTest,
     Win7TaskbarButton, Win7TaskbarSpec, Win7WindowSpec, compute_win7_taskbar_metrics,
-    draw_win7_title_glow_clipped, gaussian_blur_2pass_dirty,
-    render_win7_taskbar_with_sprites, render_win7_udwm_window_with_sprites,
-    shade_win7_glass_pixel,
+    draw_win7_title_glow_clipped, gaussian_blur_2pass_into_scratch,
+    PrecomputedGlassShader, render_win7_taskbar_with_sprites,
+    render_win7_udwm_window_with_sprites,
 };
 use vibe_win::dwm_exact::{
     ButtonState, CaptionButtonStates, DwmStyle, FrameMetrics, Rect as DwmRect, Rgba8, Surface,
@@ -19047,12 +19047,20 @@ impl NativeWinEngine {
                         )
                         .clamp_to_bounds(surf.width, surf.height);
                         if !glass_ext.is_empty() {
-                            let mut blurred_nav = Surface::new(live_bg.width, live_bg.height, Rgba8::default());
-                            gaussian_blur_2pass_dirty(&live_bg, &mut blurred_nav, glass_ext, &mut blur_scratch);
-                            for py in glass_ext.y..glass_ext.bottom() {
-                                for px in glass_ext.x..glass_ext.right() {
-                                    let bg_px = blurred_nav.get_pixel(px, py);
-                                    let glass = shade_win7_glass_pixel(bg_px, &colorization, active, px, py);
+                            let b = gaussian_blur_2pass_into_scratch(&live_bg, glass_ext, &mut blur_scratch);
+                            let band_stride = b.w as usize * 4;
+                            let nav_glass = PrecomputedGlassShader::new(&colorization, active);
+                            for py in b.y..b.bottom() {
+                                let row_off = (py - b.y) as usize * band_stride;
+                                for px in b.x..b.right() {
+                                    let idx = row_off + (px - b.x) as usize * 4;
+                                    let bg_px = Rgba8::new(
+                                        blur_scratch.buf_a[idx],
+                                        blur_scratch.buf_a[idx + 1],
+                                        blur_scratch.buf_a[idx + 2],
+                                        blur_scratch.buf_a[idx + 3],
+                                    );
+                                    let glass = nav_glass.shade(bg_px, px, py);
                                     surf.set_pixel(px, py, glass);
                                 }
                             }
@@ -24053,10 +24061,16 @@ impl NativeWinEngine {
                 };
 
                 let mut live_bg = std::mem::replace(&mut self.live_bg_scratch, Surface::new(0, 0, Rgba8::new(0, 0, 0, 0)));
+                let strip_h = (spec.bounds.h + 12).min(surf.height as i32).max(0) as usize;
+                let strip_y0 = (surf.height as usize).saturating_sub(strip_h);
+                let row_bytes = surf.width as usize * 4;
                 if live_bg.width != surf.width || live_bg.height != surf.height {
-                    live_bg = surf.clone();
-                } else {
-                    live_bg.pixels.copy_from_slice(&surf.pixels);
+                    live_bg = Surface::new(surf.width, surf.height, Rgba8::new(0, 0, 0, 0));
+                }
+                let start = strip_y0 * row_bytes;
+                let end = surf.pixels.len().min((strip_y0 + strip_h) * row_bytes);
+                if start < end {
+                    live_bg.pixels[start..end].copy_from_slice(&surf.pixels[start..end]);
                 }
                 let mut blur_scratch = std::mem::take(&mut self.win7_blur_scratch);
                 let _ = render_win7_taskbar_with_sprites(
@@ -28363,15 +28377,15 @@ impl NativeWinEngine {
                 // Translucent Aero glass backdrop blur behind Win7 Start Menu + subtle diagonal reflection bands.
                 let menu_clamped = menu.clamp_to_bounds(surf.width, surf.height);
                 if !menu_clamped.is_empty() {
-                    let mut backdrop = surf.clone();
-                    let mut blurred = Surface::new(surf.width, surf.height, Rgba8::default());
                     let mut blur_scratch = std::mem::take(&mut self.win7_blur_scratch);
-                    gaussian_blur_2pass_dirty(&backdrop, &mut blurred, menu_clamped, &mut blur_scratch);
-                    self.win7_blur_scratch = blur_scratch;
+                    let b = gaussian_blur_2pass_into_scratch(surf, menu_clamped, &mut blur_scratch);
+                    let band_stride = b.w as usize * 4;
                     let colorization = CGlassColorizationParameters::win7_sky_default();
+                    let menu_glass = PrecomputedGlassShader::new(&colorization, true);
                     let r_top = 7.0f32;
-                    for py in menu_clamped.y..menu_clamped.bottom() {
-                        for px in menu_clamped.x..menu_clamped.right() {
+                    for py in b.y..b.bottom() {
+                        let row_off = (py - b.y) as usize * band_stride;
+                        for px in b.x..b.right() {
                             // Top-left and top-right 7px rounded corner mask
                             let lx = (px - menu.x) as f32;
                             let rx_d = (menu.right() - 1 - px) as f32;
@@ -28389,8 +28403,14 @@ impl NativeWinEngine {
                                     continue;
                                 }
                             }
-                            let bg_px = blurred.get_pixel(px, py);
-                            let glass = shade_win7_glass_pixel(bg_px, &colorization, true, px, py);
+                            let idx = row_off + (px - b.x) as usize * 4;
+                            let bg_px = Rgba8::new(
+                                blur_scratch.buf_a[idx],
+                                blur_scratch.buf_a[idx + 1],
+                                blur_scratch.buf_a[idx + 2],
+                                blur_scratch.buf_a[idx + 3],
+                            );
+                            let glass = menu_glass.shade(bg_px, px, py);
                             // Translucent sky-navy Aero glass blend (alpha ~156) so wallpaper shows through
                             let tint_r = 26u32;
                             let tint_g = 52u32;
@@ -28418,7 +28438,7 @@ impl NativeWinEngine {
                             surf.set_pixel(px, py, Rgba8::new(r as u8, g as u8, b as u8, 255));
                         }
                     }
-                    let _ = &mut backdrop;
+                    self.win7_blur_scratch = blur_scratch;
                 } else {
                     fill_rounded_rect_aa(surf, menu, 7.0, 7.0, 0.0, 0.0, Rgba8::new(26, 52, 88, 165));
                 }

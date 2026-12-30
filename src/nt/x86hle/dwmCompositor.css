@@ -349,7 +349,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='classic98'] .w32-dwm-titlebar {
-	height: 19px;
+	height: 18px;
 	margin-bottom: 2px;
 	padding: 0 2px 0 4px;
 	background: linear-gradient(90deg, #000080 0%, #1084d0 100%);
@@ -363,7 +363,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='classic2k'] .w32-dwm-titlebar {
-	height: 20px;
+	height: 18px;
 	margin-bottom: 2px;
 	padding: 0 2px 0 4px;
 	background: linear-gradient(90deg, #0a246a 0%, #a6caf0 100%);
@@ -465,7 +465,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='luna-blue'] .w32-dwm-titlebar {
-	height: 30px;
+	height: 26px;
 	padding: 0 5px 0 6px;
 	border-radius: 7px 7px 0 0;
 	background: linear-gradient(
@@ -503,7 +503,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='luna-olive'] .w32-dwm-titlebar {
-	height: 28px;
+	height: 26px;
 	padding: 0 4px 0 7px;
 	border-radius: 7px 7px 0 0;
 	background: linear-gradient(
@@ -536,7 +536,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='luna-silver'] .w32-dwm-titlebar {
-	height: 28px;
+	height: 26px;
 	padding: 0 4px 0 7px;
 	border-radius: 7px 7px 0 0;
 	background: linear-gradient(
@@ -710,7 +710,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn {
-	height: 18px;
+	height: 20px;
 	border: 0;
 	background-color: transparent;
 	background-repeat: no-repeat;
@@ -726,7 +726,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-min {
-	width: 26px;
+	width: 29px;
 	background-image: url('/icons/windows-real/win7-aero/caption-min-normal.png');
 }
 
@@ -745,7 +745,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-max {
-	width: 26px;
+	width: 29px;
 	background-image: url('/icons/windows-real/win7-aero/caption-max-normal.png');
 }
 
@@ -782,7 +782,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='aero-glass'] .w32-dwm-btn-close {
-	width: 44px;
+	width: 49px;
 	background-image: url('/icons/windows-real/win7-aero/caption-close-normal.png');
 }
 
@@ -904,7 +904,7 @@
 }
 
 .w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-titlebar {
-	height: 31px;
+	height: 30px;
 	padding: 0 0 0 10px;
 	background: var(--dwm-custom-caption, #ffffff);
 	color: #000000;
@@ -929,7 +929,7 @@
 
 .w32-dwm-win[data-dwm-style='fluent-10'] .w32-dwm-btn {
 	width: 46px;
-	height: 31px;
+	height: 30px;
 	color: #000000;
 	font-size: 16px;
 	transition: background-color 110ms ease, color 110ms ease;
@@ -1356,6 +1356,23 @@
 	box-shadow: inset 0 1px 0 rgba(175, 218, 255, 0.55);
 }
 
+.w32-desktop[data-w32-os='winvista'] .w32-window.w32-shell-taskbar {
+	height: 30px;
+	background: linear-gradient(
+		180deg,
+		rgba(160, 180, 200, 0.34) 0%,
+		rgba(36, 46, 58, 0.72) 8%,
+		rgba(12, 18, 26, 0.86) 50%,
+		rgba(6, 10, 16, 0.92) 100%
+	);
+	backdrop-filter: blur(14px) saturate(1.2);
+	-webkit-backdrop-filter: blur(14px) saturate(1.2);
+	border-top: 1px solid rgba(255, 255, 255, 0.42);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.32),
+		0 -2px 10px rgba(0, 0, 0, 0.48);
+}
+
 .w32-desktop[data-w32-os='win7'] .w32-window.w32-shell-taskbar {
 	height: 40px;
 	background: linear-gradient(
@@ -1375,26 +1392,32 @@
 }
 
 .w32-desktop[data-w32-os='winxp'] .w32-window.w32-shell-taskbar > .w32-client,
+.w32-desktop[data-w32-os='winvista'] .w32-window.w32-shell-taskbar > .w32-client,
 .w32-desktop[data-w32-os='win7'] .w32-window.w32-shell-taskbar > .w32-client,
+.w32-desktop[data-w32-os='win8'] .w32-window.w32-shell-taskbar > .w32-client,
 .w32-desktop[data-w32-os='win81'] .w32-window.w32-shell-taskbar > .w32-client,
 .w32-desktop[data-w32-os='win10'] .w32-window.w32-shell-taskbar > .w32-client,
 .w32-desktop[data-w32-os='win11'] .w32-window.w32-shell-taskbar > .w32-client {
 	background: transparent !important;
 }
 
+.w32-desktop[data-w32-os='winvista'] .w32-win7-orb-img,
 .w32-desktop[data-w32-os='win7'] .w32-win7-orb-img {
 	transition: filter 120ms ease, transform 90ms ease;
 }
 
+.w32-desktop[data-w32-os='winvista'] .w32-custom-child:hover .w32-win7-orb-img,
 .w32-desktop[data-w32-os='win7'] .w32-custom-child:hover .w32-win7-orb-img {
 	filter: drop-shadow(0 0 8px rgba(102, 204, 255, 0.85));
 }
 
+.w32-desktop[data-w32-os='winvista'] .w32-custom-child:active .w32-win7-orb-img,
 .w32-desktop[data-w32-os='win7'] .w32-custom-child:active .w32-win7-orb-img {
 	filter: brightness(0.92);
 	transform: scale(0.97);
 }
 
+.w32-desktop[data-w32-os='win8'] .w32-window.w32-shell-taskbar,
 .w32-desktop[data-w32-os='win81'] .w32-window.w32-shell-taskbar {
 	background: rgba(24, 52, 84, 0.84);
 	backdrop-filter: blur(10px) saturate(1.25);
@@ -1437,6 +1460,7 @@
 	font-family: Tahoma, sans-serif;
 }
 
+.w32-tray-flyout[data-w32-os='winvista'],
 .w32-tray-flyout[data-w32-os='win7'] {
 	background: rgba(22, 54, 92, 0.86);
 	backdrop-filter: blur(16px) saturate(1.55);
@@ -1447,6 +1471,7 @@
 	color: #ffffff;
 }
 
+.w32-tray-flyout[data-w32-os='win8'],
 .w32-tray-flyout[data-w32-os='win81'] {
 	background: rgba(24, 46, 74, 0.94);
 	backdrop-filter: blur(12px);
@@ -1492,7 +1517,9 @@
 
 /* Authentic Windows 7 / 8.1 / 10 / 11 Aero/Modern cursors on real explorer.exe desktops
    while respecting any user-selected vibeOS cursor theme (--vo-cursor-default / --vo-cursor-pointer). */
+[data-w32-os="winvista"],
 [data-w32-os="win7"],
+[data-w32-os="win8"],
 [data-w32-os="win81"],
 [data-w32-os="win10"],
 [data-w32-os="win11"],
@@ -1502,7 +1529,9 @@
 	cursor: var(--vo-cursor-default, url("/vibedos-boot/cursor-aero-arrow.png") 0 0, default);
 }
 
+[data-w32-os="winvista"] a,
 [data-w32-os="win7"] a,
+[data-w32-os="win8"] a,
 [data-w32-os="win81"] a,
 [data-w32-os="win10"] a,
 [data-w32-os="win11"] a,

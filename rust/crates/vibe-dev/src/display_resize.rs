@@ -86,7 +86,7 @@ fn is_fixed_resolution_user32_base(base_va: u64) -> bool {
 }
 
 /// Returns true on ReactOS (`0x77A2_0000`) and Vista+ (x64 or ASLR USER32 bases outside
-/// the fixed NT 3.51/4.0/2000/XP/2003 range), where XP-era `ClearWallpaper`/`RestoreWallpaper`
+/// the fixed NT 4.0/2000/XP/2003 range), where XP-era `ClearWallpaper`/`RestoreWallpaper`
 /// disk reloads are unnecessary or stall for seconds.
 #[inline]
 fn is_reactos_or_vista_plus(base_va: u64, is_64bit: bool) -> bool {
@@ -98,8 +98,6 @@ fn is_reactos_or_vista_plus(base_va: u64, is_64bit: bool) -> bool {
 				| 0x77D4_0000
 				| 0x77E7_0000
 				| 0x77E1_0000
-				| 0x77EA_0000
-				| 0x77E6_0000
 				| 0x77D1_0000
 		)
 }
@@ -107,31 +105,16 @@ fn is_reactos_or_vista_plus(base_va: u64, is_64bit: bool) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 type WallClock = std::time::Instant;
 #[cfg(target_arch = "wasm32")]
-type WallClock = ();
+type WallClock = crate::clock::Instant;
 
 #[inline]
 fn wall_clock_now() -> Option<WallClock> {
-	#[cfg(not(target_arch = "wasm32"))]
-	{
-		Some(std::time::Instant::now())
-	}
-	#[cfg(target_arch = "wasm32")]
-	{
-		None
-	}
+	Some(WallClock::now())
 }
 
 #[inline]
 fn wall_clock_elapsed_ms(start: Option<WallClock>) -> u64 {
-	#[cfg(not(target_arch = "wasm32"))]
-	{
-		start.map_or(0, |t| t.elapsed().as_millis().min(u64::MAX as u128) as u64)
-	}
-	#[cfg(target_arch = "wasm32")]
-	{
-		let _ = start;
-		0
-	}
+	start.map_or(0, |t| t.elapsed().as_millis().min(u64::MAX as u128) as u64)
 }
 
 /// Maximum guest RAM size for the physical USER32.dll fallback scan (4 GiB on 64-bit hosts,
@@ -716,27 +699,8 @@ impl DisplayResizer {
 	/// hooks first) so KVM can wait for entry using hardware execute breakpoints DR0..DR3
 	/// instead of the interpreter.
 	pub fn armed_entry_kvm_vas(&self) -> Option<(Vec<u64>, bool)> {
-		if self.in_flight.is_some() {
+		if self.in_flight.is_some() || self.win16_batch.is_some() {
 			return None;
-		}
-		if let Some(batch) = self.win16_batch.as_ref() {
-			if batch.saved.is_some() || batch.aborted {
-				return None;
-			}
-			// Win3.1 Standard Mode runs without paging, so h.phys[0] is the exact linear VA.
-			let mut vas: Vec<u64> = Vec::with_capacity(4);
-			for h in &batch.hooks {
-				if h.armed && h.phys[0] != 0 && !vas.contains(&h.phys[0]) {
-					vas.push(h.phys[0]);
-					if vas.len() == 4 {
-						break;
-					}
-				}
-			}
-			if vas.is_empty() {
-				return None;
-			}
-			return Some((vas, false));
 		}
 		let target = self.target.as_ref()?;
 		// Prefer Unicode and wait hooks (PeekMessageW, GetMessageW, WaitMessage,
@@ -1018,9 +982,6 @@ impl DisplayResizer {
 		update_nt4_dm_slots(&hw.ram, &mut self.mode_cache, cur_svga);
 
 		let patched = apply_dynamic_mode_patches(&mut hw.ram, &self.mode_cache, width, height, vram_cap);
-		if self.mode_cache.vbemp_nt4_pair.is_some() {
-			self.mode_cache.last_nt4_dim = Some((width, height));
-		}
 		patched
 	}
 
@@ -1578,6 +1539,13 @@ impl DisplayResizer {
 						));
 						self.finish_in_flight(cpu, hw, &saved);
 						return true;
+					}
+
+					if self.mode_cache.vbemp_nt4_pair.is_some()
+						&& hw.svga.xres == saved.width
+						&& hw.svga.yres == saved.height
+					{
+						self.mode_cache.last_nt4_dim = Some((saved.width, saved.height));
 					}
 
 					// Chain instant post-resize shell/taskbar/desktop/foreground realignment & redraw
@@ -5005,8 +4973,10 @@ impl DisplayResizer {
 			return false;
 		};
 
+		// Track whether we are transitioning out of the initial 1024px pitch before promoting to 2048px.
+		let promoted_now = !self.win16_promoted_pitch || hw.svga.virt_width != WIN31_PITCH_BYTES as u32;
 		// 1. Promote SVGA256.DRV to 2048-byte scanline pitch (32 scanlines/bank, 127-bank limit).
-		if !self.win16_promoted_pitch || hw.svga.virt_width != WIN31_PITCH_BYTES as u32 {
+		if promoted_now {
 			write_phys_u8(hw, d_disp_bank.base + 0x0F, 0x7F);
 			for off in [0x2904u64, 0x2A7E, 0x2AD1] {
 				if matches!(read_phys_u16(&hw.ram, d_disp1.base + off), Some(0x0400) | Some(WIN31_PITCH_BYTES)) {
@@ -5138,7 +5108,7 @@ impl DisplayResizer {
 					}
 				}
 			}
-			off += 1;
+			off += 2;
 		}
 
 		// 6. Patch USER DGROUP (rgwSysMet, rcScreen, rgptMinMax, Desktop WND).
@@ -5183,9 +5153,11 @@ impl DisplayResizer {
 		vbe_write(hw, 0x08, 0); // X_OFFSET
 		vbe_write(hw, 0x09, 0); // Y_OFFSET
 		// Keep banked 0xA0000 routing enabled for Win3.1 SVGA256.DRV (setting DISPI_LFB_ENABLED
-		// routes 0xA0000 writes to planar VGA, corrupting the 640x480 boot splash), and set
-		// DISPI_NOCLEARMEM (0x80) to avoid flashing black before WM_PAINT (2048px pitch is fixed).
-		vbe_write(hw, 0x04, 0x81); // ENABLE | DISPI_NOCLEARMEM
+		// routes 0xA0000 writes to planar VGA, corrupting the 640x480 boot splash). Drop
+		// DISPI_NOCLEARMEM (0x80) on the initial pitch promotion so wrapped 1024px pixels never
+		// linger; keep it on subsequent resizes at the fixed 2048px pitch to avoid black flash.
+		let enable_flags = if promoted_now { 0x01 } else { 0x81 };
+		vbe_write(hw, 0x04, enable_flags);
 
 		// 8. Build queued Win16 calls for ALL visible maximized/oversized top-level windows,
 		// visible non-minimized MDI children (e.g. Progman groups), and desktop repaint.
@@ -5515,6 +5487,9 @@ impl DisplayResizer {
 				let _ = cpu.load_segment(hw, CS, saved.cs);
 				let _ = cpu.load_segment(hw, DS, saved.ds);
 				let _ = cpu.load_segment(hw, ES, saved.es);
+				if cpu.seg[SS].selector != saved.ss {
+					let _ = cpu.load_segment(hw, SS, saved.ss);
+				}
 			}
 			self.win16_started = None;
 			self.last_result = Some(DISP_CHANGE_FAILED);

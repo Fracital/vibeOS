@@ -62,6 +62,8 @@ const WINCE_HLE_SPECS: Readonly<Record<string, BundledWin32AppSpec>> = {
 		cwd: 'C:\\Windows',
 		compatProfile: 'win95',
 		preferGui: true,
+		memoryMb: 24,
+		maxMemoryMb: 64,
 		width: 480,
 		height: 240,
 	},
@@ -70,8 +72,10 @@ const WINCE_HLE_SPECS: Readonly<Record<string, BundledWin32AppSpec>> = {
 		title: 'Windows CE 2.0',
 		exeUrl: '/wince/ce200/Explorem.exe.gz',
 		exeName: 'Explorem.exe',
+		companionExes: [
+			{ name: 'filesys.exe', url: '/wince/ce200/filesys.exe.gz' },
+		],
 		extraFiles: [
-			{ url: '/wince/ce200/filesys.exe.gz', name: 'filesys.exe' },
 			{ url: '/wince/ce200/ceshell.dll.gz', name: 'ceshell.dll' },
 			{ url: '/wince/ce200/coredll.dll.gz', name: 'coredll.dll' },
 			{ url: '/wince/ce200/krnl32em.dll.gz', name: 'krnl32em.dll' },

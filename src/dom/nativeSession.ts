@@ -189,24 +189,49 @@ const readRootfsCache = async (url: string): Promise<RootfsCacheEntry | null> =>
 	}
 };
 
-const writeRootfsCache = async (entry: RootfsCacheEntry): Promise<void> => {
-	const db = await openRootfsCache();
-	if (!db) return;
+const rootfsCacheKeyStorageKey = 'vibeos.rootfsCacheKey';
+
+const setRootfsCacheKey = (base: string): void => {
 	try {
-		await new Promise<void>((resolve) => {
+		localStorage.setItem(rootfsCacheKeyStorageKey, base);
+	} catch {
+		// Safari Private Mode or sandboxed iframes can throw on localStorage access.
+	}
+};
+
+const clearRootfsCacheKey = (expectedBase?: string): void => {
+	try {
+		if (!expectedBase || localStorage.getItem(rootfsCacheKeyStorageKey) === expectedBase) {
+			localStorage.removeItem(rootfsCacheKeyStorageKey);
+		}
+	} catch {
+		// Ignore localStorage errors.
+	}
+};
+
+const writeRootfsCache = async (entry: RootfsCacheEntry, base?: string): Promise<void> => {
+	const db = await openRootfsCache();
+	if (!db) {
+		clearRootfsCacheKey(base);
+		return;
+	}
+	try {
+		const stored = await new Promise<boolean>((resolve) => {
 			try {
 				const tx = db.transaction(rootfsCacheStore, 'readwrite');
 				const store = tx.objectStore(rootfsCacheStore);
 				// Keep only the current versioned rootfs so old deploys do not accumulate.
 				store.clear();
 				store.put(entry);
-				tx.oncomplete = () => resolve();
-				tx.onerror = () => resolve();
-				tx.onabort = () => resolve();
+				tx.oncomplete = () => resolve(true);
+				tx.onerror = () => resolve(false);
+				tx.onabort = () => resolve(false);
 			} catch {
-				resolve();
+				resolve(false);
 			}
 		});
+		if (stored && base) setRootfsCacheKey(base);
+		else clearRootfsCacheKey(base);
 	} finally {
 		db.close();
 	}
@@ -243,11 +268,13 @@ const primeRootfsLight = (base: string): void => {
 		if (persistable) {
 			const cached = await readRootfsCache(dataUrl);
 			if (cached) {
+				setRootfsCacheKey(base);
 				if (cached.index !== undefined && !pendingIndex) {
 					pendingIndex = Promise.resolve(cached.index);
 				}
 				return new Uint8Array(cached.bytes);
 			}
+			clearRootfsCacheKey(base);
 		}
 		let result: Uint8Array | null = null;
 		if (earlyBytes) {
@@ -287,7 +314,7 @@ const primeRootfsLight = (base: string): void => {
 			// writes never contend with the first frame on a cold boot.
 			void afterShellStart().then(async () => {
 				const index = indexPromise ? await indexPromise.catch(() => undefined) : undefined;
-				await writeRootfsCache({ url: dataUrl, bytes: toStore, ...(index !== undefined ? { index } : {}) });
+				await writeRootfsCache({ url: dataUrl, bytes: toStore, ...(index !== undefined ? { index } : {}) }, base);
 			});
 		}
 		return result;

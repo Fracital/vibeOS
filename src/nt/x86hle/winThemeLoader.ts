@@ -1737,17 +1737,35 @@ export class MsstylesThemeDb {
 		return { left: r.left + m[0], top: r.top + m[2], right: r.right - m[1], bottom: r.bottom - m[3] };
 	}
 
+	private readonly transparencyCache = new Map<number, boolean>();
+
 	isPartiallyTransparent(classId: number, partId: number, stateId: number): boolean {
-		if ((this.getInt(classId, partId, stateId, TMT.TRANSPARENT) ?? 0) !== 0) return true;
-		const img = this.partImage(classId, partId, stateId);
-		if (!img) return false;
-		const { image, sx, sy, sw, sh } = img;
-		for (let y = sy; y < sy + sh; y++) {
-			for (let x = sx; x < sx + sw; x++) {
-				if (image.rgba[(y * image.width + x) * 4 + 3] !== 255) return true;
+		const cacheKey = propKey(classId, partId, stateId, 0);
+		const cached = this.transparencyCache.get(cacheKey);
+		if (cached !== undefined) return cached;
+
+		let result = false;
+		if ((this.getInt(classId, partId, stateId, TMT.TRANSPARENT) ?? 0) !== 0) {
+			result = true;
+		} else {
+			const img = this.partImage(classId, partId, stateId);
+			if (img) {
+				const { image, sx, sy, sw, sh } = img;
+				const rgba = image.rgba;
+				const width = image.width;
+				outer: for (let y = sy; y < sy + sh; y++) {
+					const row = y * width;
+					for (let x = sx; x < sx + sw; x++) {
+						if (rgba[(row + x) * 4 + 3] !== 255) {
+							result = true;
+							break outer;
+						}
+					}
+				}
 			}
 		}
-		return false;
+		this.transparencyCache.set(cacheKey, result);
+		return result;
 	}
 
 	// DrawThemeBackground into a 32-bit target: nine-grid by SIZINGMARGINS with

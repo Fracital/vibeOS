@@ -49,8 +49,8 @@ export const FAST_OP = {
 } as const;
 
 // Map of lowercase Win32/CRT export names -> in-WASM fast op IDs.
-// Restricted strictly to stateless memory/math/atomic/CS primitives that operate solely on
-// guest RAM and CPU registers (never shadowing JS-owned TLS Maps, thread IDs, or timelines).
+// Stateless memory/math/atomic/CS primitives are always registered. Single-threaded
+// TEB/tick ops are registered only when attached without active cooperative threads.
 const FAST_THUNK_BY_NAME: Record<string, number> = {
 	memcpy: FAST_OP.MEMCPY,
 	memmove: FAST_OP.MEMMOVE,
@@ -71,6 +71,21 @@ const FAST_THUNK_BY_NAME: Record<string, number> = {
 	// Do not shadow _Mtx_lock/_Mtx_unlock in WASM: modernWin32Dlls.ts tracks per-thread
 	// mutex ownership for _Mtx_current_owns and _Cnd_timedwait across cooperative threads.
 };
+
+const FAST_TEB_TICK_THUNK_BY_NAME: Record<string, number> = {
+	getlasterror: FAST_OP.GET_LAST_ERROR,
+	setlasterror: FAST_OP.SET_LAST_ERROR,
+	getcurrentthreadid: FAST_OP.GET_CURRENT_THREAD_ID,
+	getcurrentprocessid: FAST_OP.GET_CURRENT_PROCESS_ID,
+	gettickcount: FAST_OP.GET_TICK_COUNT,
+	tlsgetvalue: FAST_OP.TLS_GET_VALUE,
+	tlssetvalue: FAST_OP.TLS_SET_VALUE,
+};
+
+// State struct offset 71 (replaces _pad2 so HleCpuState stays 72 u32s = 288 bytes).
+const STATE_OFF_FPU_DIRTY = 71;
+const FPU_DIRTY_XMM = 1;
+const FPU_DIRTY_X87 = 2;
 
 export interface VibeHleWasmExports {
 	memory: WebAssembly.Memory;
@@ -183,6 +198,13 @@ export class WasmHleEngine {
 	private primaryFbHwnd = 0;
 	private primaryFbArea = 0;
 	private attachedMem: GuestMemory | null = null;
+	private tebTickThunksEnabled = false;
+	private lastSyncedXmm = new Uint32Array(32);
+	private lastSyncedSt = new Uint32Array(16);
+	private lastSyncedFpuTop = -1;
+	private lastSyncedFpuTag = -1;
+	private lastSyncedMxcsr = -1;
+	private hasSyncedFpuOnce = false;
 
 	private syncAttachedMemory(): void {
 		if (this.attachedMem && this.attachedMem.u8.buffer !== this.exports.memory.buffer) {
@@ -242,12 +264,20 @@ export class WasmHleEngine {
 		this.exports.hle_set_tick_count(this.handle, tickMs >>> 0);
 	}
 
-	registerFastThunksFromRegistry(imports: HleImportRegistry): number {
+	registerFastThunksFromRegistry(
+		imports: HleImportRegistry,
+		options: { includeTebTickOps?: boolean } = {},
+	): number {
+		const includeTebTick = options.includeTebTickOps ?? this.tebTickThunksEnabled;
 		let count = 0;
 		const all = imports.list();
 		for (const entry of all) {
 			if (this.registeredThunks.has(entry.thunkAddr)) continue;
-			const op = FAST_THUNK_BY_NAME[entry.funcName.toLowerCase()];
+			const lower = entry.funcName.toLowerCase();
+			let op = FAST_THUNK_BY_NAME[lower];
+			if ((op === undefined || op === FAST_OP.NONE) && includeTebTick) {
+				op = FAST_TEB_TICK_THUNK_BY_NAME[lower];
+			}
 			if (op !== undefined && op !== FAST_OP.NONE) {
 				this.exports.hle_register_fast_thunk(this.handle, entry.thunkAddr >>> 0, op);
 				this.registeredThunks.add(entry.thunkAddr);
@@ -272,12 +302,48 @@ export class WasmHleEngine {
 		st[8] = cpu.eip >>> 0;
 		st[9] = cpu.eflags >>> 0;
 		st[10] = cpu.fsBase >>> 0;
-		st[18] = cpu.fpuTop & 7;
-		st[19] = cpu.fpuTagWord & 0xffff;
-		st[20] = (cpu as unknown as { mxcsr?: number }).mxcsr ?? 0x1f80;
-		st.set(cpu.xmmU32, 22);
+
+		const fpuTop = cpu.fpuTop & 7;
+		const fpuTag = cpu.fpuTagWord & 0xffff;
+		const mxcsr = (cpu as unknown as { mxcsr?: number }).mxcsr ?? 0x1f80;
 		const stBits = new Uint32Array(cpu.st.buffer, cpu.st.byteOffset, 16);
-		st.set(stBits, 54);
+
+		let fpuDirty = 0;
+		if (!this.hasSyncedFpuOnce) {
+			fpuDirty = FPU_DIRTY_XMM | FPU_DIRTY_X87;
+		} else {
+			if (mxcsr !== this.lastSyncedMxcsr) {
+				fpuDirty |= FPU_DIRTY_XMM;
+			} else {
+				for (let i = 0; i < 32; i++) {
+					if (cpu.xmmU32[i] !== this.lastSyncedXmm[i]) {
+						fpuDirty |= FPU_DIRTY_XMM;
+						break;
+					}
+				}
+			}
+			if (fpuTop !== this.lastSyncedFpuTop || fpuTag !== this.lastSyncedFpuTag) {
+				fpuDirty |= FPU_DIRTY_X87;
+			} else {
+				for (let i = 0; i < 16; i++) {
+					if (stBits[i] !== this.lastSyncedSt[i]) {
+						fpuDirty |= FPU_DIRTY_X87;
+						break;
+					}
+				}
+			}
+		}
+
+		st[STATE_OFF_FPU_DIRTY] = fpuDirty;
+		if (fpuDirty & FPU_DIRTY_XMM) {
+			st[20] = mxcsr >>> 0;
+			st.set(cpu.xmmU32, 22);
+		}
+		if (fpuDirty & FPU_DIRTY_X87) {
+			st[18] = fpuTop;
+			st[19] = fpuTag;
+			st.set(stBits, 54);
+		}
 		this.exports.hle_sync_in(this.handle);
 
 		const exitReason = this.exports.hle_run_burst(
@@ -294,11 +360,19 @@ export class WasmHleEngine {
 		cpu.eflags = out[9] >>> 0;
 		cpu.fpuTop = out[18] & 7;
 		cpu.fpuTagWord = out[19] & 0xffff;
+		const outMxcsr = out[20] >>> 0;
 		if ('mxcsr' in cpu) {
-			(cpu as unknown as { mxcsr: number }).mxcsr = out[20] >>> 0;
+			(cpu as unknown as { mxcsr: number }).mxcsr = outMxcsr;
 		}
 		cpu.xmmU32.set(out.subarray(22, 54));
 		stBits.set(out.subarray(54, 70));
+		this.lastSyncedXmm.set(cpu.xmmU32);
+		this.lastSyncedSt.set(stBits);
+		this.lastSyncedFpuTop = cpu.fpuTop;
+		this.lastSyncedFpuTag = cpu.fpuTagWord;
+		this.lastSyncedMxcsr = outMxcsr;
+		this.hasSyncedFpuOnce = true;
+
 		const insnsExecuted = out[13] >>> 0;
 		const fastHleHits = out[14] >>> 0;
 		const exitParam = out[12] >>> 0;
@@ -428,13 +502,19 @@ export class WasmHleEngine {
 	 * 3. Mirrors primary window framebuffer updates into the WASM-owned RGBA8888 framebuffer
 	 *    and delivers zero-copy `Uint8ClampedArray` views over WASM linear memory.
 	 */
-	attachToKernel(kernel: X86HleKernel, options: { registerFastHle?: boolean } = {}): void {
+	attachToKernel(kernel: X86HleKernel, options: { registerFastHle?: boolean; includeTebTickOps?: boolean } = {}): void {
 		const useFastHle = options.registerFastHle ?? true;
+		const hasActiveCoopThreads =
+			typeof kernel.threads?.getRunnableCooperativeThreads === 'function' &&
+			kernel.threads.getRunnableCooperativeThreads(kernel.threads.getCurrentTid(), performance.now()).length > 0;
+		this.tebTickThunksEnabled = options.includeTebTickOps ?? (useFastHle && !hasActiveCoopThreads);
 		this.attachedMem = kernel.mem;
 		kernel.mem.attachWasmBackend(this.createRamBackend());
 		kernel.cpu.jitEnabled = false;
 		if (useFastHle) {
-			this.registerFastThunksFromRegistry(kernel.imports);
+			this.registerFastThunksFromRegistry(kernel.imports, {
+				includeTebTickOps: this.tebTickThunksEnabled,
+			});
 		}
 
 		const origOnFb = (kernel as unknown as {
@@ -641,9 +721,12 @@ export class WasmHleEngine {
 			maxWallMs = 10,
 		): Promise<X86HleFrameResult> => {
 			if (useFastHle) {
-				self.registerFastThunksFromRegistry(kernel.imports);
+				self.registerFastThunksFromRegistry(kernel.imports, {
+					includeTebTickOps: self.tebTickThunksEnabled,
+				});
 			}
 			const now = Date.now();
+			self.setTickCount(Math.floor(performance.now()) >>> 0);
 
 			kernel.win32.interactiveMode = true;
 			kernel.win32.waitingForMessage = false;
@@ -752,7 +835,35 @@ export class WasmHleEngine {
 					if (isPrimaryOrLarger && win.framebuffer.byteLength >= area * 4) {
 						self.primaryFbHwnd = win.hwnd;
 						self.primaryFbArea = area;
-						self.uploadRgbaToFramebuffer(win.framebuffer, win.width, win.height);
+						const dibMeta = win as unknown as {
+							dibGuestAddr?: number;
+							dibTopDown?: boolean;
+							dibBpp?: number;
+						};
+						let blittedDirect = false;
+						if (
+							dibMeta.dibBpp === 32 &&
+							typeof dibMeta.dibGuestAddr === 'number' &&
+							dibMeta.dibGuestAddr !== 0 &&
+							kernel.mem.wasmBackend !== null
+						) {
+							blittedDirect = self.blitGuestDib32ToFramebuffer(
+								dibMeta.dibGuestAddr,
+								win.width,
+								win.height,
+								0,
+								0,
+								0,
+								0,
+								win.width,
+								win.height,
+								Boolean(dibMeta.dibTopDown),
+								true,
+							);
+						}
+						if (!blittedDirect) {
+							self.uploadRgbaToFramebuffer(win.framebuffer, win.width, win.height);
+						}
 						if (origOnFb) {
 							const view = self.getFramebufferView();
 							origOnFb(win.hwnd, view.width, view.height, view.rgba);

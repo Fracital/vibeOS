@@ -49,6 +49,7 @@ impl DiskStats {
 struct PrefetchInner {
 	queue: VecDeque<u64>,
 	in_flight: HashSet<u64>,
+	failed_chunks: HashSet<u64>,
 	workers: usize,
 	shutdown: bool,
 }
@@ -70,6 +71,7 @@ impl PrefetchState {
 			inner: Mutex::new(PrefetchInner {
 				queue: VecDeque::new(),
 				in_flight: HashSet::new(),
+				failed_chunks: HashSet::new(),
 				workers: 0,
 				shutdown: false,
 			}),
@@ -106,6 +108,9 @@ impl PrefetchState {
 			return;
 		}
 		for next_i in candidates {
+			if inner.failed_chunks.contains(&next_i) {
+				continue;
+			}
 			if inner.in_flight.insert(next_i) {
 				inner.queue.push_back(next_i);
 			}
@@ -140,10 +145,16 @@ impl PrefetchState {
 				}
 			};
 			let file = self.dir.join(format!("chunk-{next}.bin"));
+			let mut failed = false;
 			if !file.exists() {
-				let _ = fetch_chunk_file(&self.dir, &self.url, self.size, self.chunk, next, &file, &self.stats, self.trace);
+				if !fetch_chunk_file(&self.dir, &self.url, self.size, self.chunk, next, &file, &self.stats, self.trace) {
+					failed = true;
+				}
 			}
 			let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+			if failed {
+				inner.failed_chunks.insert(next);
+			}
 			inner.in_flight.remove(&next);
 			self.cv.notify_all();
 		}
@@ -154,6 +165,9 @@ impl PrefetchState {
 	fn fetch_foreground(&self, i: u64, file: &Path) -> bool {
 		let should_fetch = {
 			let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+			if inner.failed_chunks.contains(&i) {
+				return false;
+			}
 			if let Some(pos) = inner.queue.iter().position(|&q| q == i) {
 				// Steal queued chunk so the foreground read does not wait behind other prefetches.
 				inner.queue.remove(pos);
@@ -162,7 +176,7 @@ impl PrefetchState {
 				while inner.in_flight.contains(&i) && !inner.shutdown {
 					inner = self.cv.wait(inner).unwrap_or_else(|e| e.into_inner());
 				}
-				if file.exists() {
+				if file.exists() || inner.failed_chunks.contains(&i) {
 					return false;
 				}
 				inner.in_flight.insert(i);
@@ -177,6 +191,9 @@ impl PrefetchState {
 		}
 		let ok = fetch_chunk_file(&self.dir, &self.url, self.size, self.chunk, i, file, &self.stats, self.trace);
 		let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+		if !ok {
+			inner.failed_chunks.insert(i);
+		}
 		inner.in_flight.remove(&i);
 		self.cv.notify_all();
 		ok
@@ -202,7 +219,7 @@ fn fetch_chunk_file(dir: &Path, url: &str, size: u64, chunk: u64, i: u64, file: 
 	let tmp = file.with_extension(format!("bin.{}.{}.{}.tmp", std::process::id(), i, seq));
 	let t0 = Instant::now();
 	let ok = std::process::Command::new("curl")
-		.args(["-fsSL", "--retry", "2", "--max-time", "45", "-r", &format!("{start}-{end}"), "-o"])
+		.args(["-fsSL", "--retry", "1", "--connect-timeout", "5", "--max-time", "30", "-r", &format!("{start}-{end}"), "-o"])
 		.arg(&tmp)
 		.arg(url)
 		.status()

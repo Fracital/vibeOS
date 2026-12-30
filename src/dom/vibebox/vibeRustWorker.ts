@@ -183,8 +183,8 @@ const WINDOWS_SCAN_BACKOFF_MS = 15_000;
 const LEGACY_SCAN_RAM_LIMIT = 1024 * 1024 * 1024;
 const FRAME_ACK_WATCHDOG_MS = 2000;
 const STATS_MS = 500;
-// cursor shape: polled at >= 120Hz (<= 4ms) while active, backed off when CPU is halted
-const CURSOR_POLL_MS = 4;
+// cursor shape: polled at 60Hz (16ms) while active, backed off when CPU is halted
+const CURSOR_POLL_MS = 16;
 const CURSOR_POLL_HALTED_MS = 50;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
@@ -746,8 +746,11 @@ function pollCursor(now: number, force = false): void {
 				}
 			}
 			if (guestOwns) {
-				maybeNudgeEraseBakedCursor();
-				return;
+				const allowXpFallback = cursorEraSet === 'xp' && modLen === 0;
+				if (!allowXpFallback) {
+					maybeNudgeEraseBakedCursor();
+					return;
+				}
 			}
 		}
 		if (modLen > 0 && x!.vibe_cursor_json) {
@@ -850,10 +853,21 @@ function str(ptr: number, len: number): string {
 	return utf8.decode(shared ? view.slice() : view);
 }
 
+function terminatePool(): void {
+	while (pool.length > 0) {
+		try {
+			pool.pop()!.terminate();
+		} catch {
+			// ignore teardown errors
+		}
+	}
+}
+
 function fail(err: unknown): void {
 	if (failed) return;
 	failed = true;
 	running = false;
+	terminatePool();
 	let panic = '';
 	try {
 		if (x) panic = str(x.vibe_panic_message(), x.vibe_panic_message_len());
@@ -867,38 +881,44 @@ function fail(err: unknown): void {
 // with its own stack and TLS. They must be running before vibe_pool_init: rayon's build_global
 // blocks this thread until every pool thread has started, and Chrome does not start a Worker whose
 // creator is blocked, so a Worker created inside vibe_spawn_worker would never start.
-async function startPool(module: WebAssembly.Module, want: number): Promise<void> {
+async function startPool(module: WebAssembly.Module, want: number, preSpawned: Worker[] = []): Promise<void> {
 	const ex = x!;
 	const tlsSize = Math.max(ex.__tls_size!.value as number, 1);
 	const tlsAlign = Math.max(ex.__tls_align!.value as number, 1);
 	const stack = 1 << 20;
-	const waits = Array.from({ length: want }, () => {
-		const stackBase = ex.vibe_alloc_aligned(stack, 16) >>> 0;
-		if (!stackBase) throw new Error(`vibe-core pool: out of memory allocating stack (${stack} bytes)`);
-		const stackTop = stackBase + stack;
-		const tls = ex.vibe_alloc_aligned(tlsSize, tlsAlign) >>> 0;
-		if (!tls) throw new Error(`vibe-core pool: out of memory allocating TLS (${tlsSize} bytes)`);
-		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
-		const w = new Worker(new URL('./vibeRustPoolWorker.ts', import.meta.url), { type: 'module' });
-		pool.push(w);
-		const setup: RustPoolSetup = { module, memory: memory!, stackTop, tls };
-		w.postMessage(setup);
-		return new Promise<void>((resolve, reject) => {
-			w.onmessage = (ev: MessageEvent<{ type: string; message?: string }>) => {
-				if (ev.data.type === 'instantiated') resolve();
-				else if (ev.data.type === 'error') reject(new Error(`vibe-core pool worker: ${ev.data.message ?? 'failed'}`));
-			};
-			w.onerror = (ev) => reject(new Error(`vibe-core pool worker: ${ev.message || 'failed to load'}`));
-		});
-	});
 	let timer = 0;
-	await Promise.race([
-		Promise.all(waits),
-		new Promise<void>((_, reject) => {
-			timer = self.setTimeout(() => reject(new Error(`vibe-core pool: workers not instantiated after ${POOL_READY_TIMEOUT_MS} ms`)), POOL_READY_TIMEOUT_MS);
-		}),
-	]);
-	clearTimeout(timer);
+	try {
+		const waits = Array.from({ length: want }, (_, idx) => {
+			const stackBase = ex.vibe_alloc_aligned(stack, 16) >>> 0;
+			if (!stackBase) throw new Error(`vibe-core pool: out of memory allocating stack (${stack} bytes)`);
+			const stackTop = stackBase + stack;
+			const tls = ex.vibe_alloc_aligned(tlsSize, tlsAlign) >>> 0;
+			if (!tls) throw new Error(`vibe-core pool: out of memory allocating TLS (${tlsSize} bytes)`);
+			// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
+			const w = preSpawned[idx] ?? new Worker(new URL('./vibeRustPoolWorker.ts', import.meta.url), { type: 'module' });
+			if (!pool.includes(w)) pool.push(w);
+			const setup: RustPoolSetup = { module, memory: memory!, stackTop, tls };
+			w.postMessage(setup);
+			return new Promise<void>((resolve, reject) => {
+				w.onmessage = (ev: MessageEvent<{ type: string; message?: string }>) => {
+					if (ev.data.type === 'instantiated') resolve();
+					else if (ev.data.type === 'error') reject(new Error(`vibe-core pool worker: ${ev.data.message ?? 'failed'}`));
+				};
+				w.onerror = (ev) => reject(new Error(`vibe-core pool worker: ${ev.message || 'failed to load'}`));
+			});
+		});
+		await Promise.race([
+			Promise.all(waits),
+			new Promise<void>((_, reject) => {
+				timer = self.setTimeout(() => reject(new Error(`vibe-core pool: workers not instantiated after ${POOL_READY_TIMEOUT_MS} ms`)), POOL_READY_TIMEOUT_MS);
+			}),
+		]);
+	} catch (err) {
+		terminatePool();
+		throw err;
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
 }
 
 async function init(
@@ -909,6 +929,7 @@ async function init(
 	opts?: { wispUrl?: string; guestIp?: number; guestName?: string; netEnabled?: boolean }
 ): Promise<void> {
 	closeWispNet();
+	terminatePool();
 	if (opts?.wispUrl) wispUrl = opts.wispUrl;
 	guestIp = opts?.guestIp;
 	guestName = opts?.guestName;
@@ -932,7 +953,24 @@ async function init(
 	// Warm vibe-hot.wasm Rust Brotli decoder concurrently with vibe-core instantiation and pool startup.
 	void ensureVibeHotLoaded();
 	shared = WebAssembly.Module.imports(module).some((i) => i.kind === 'memory');
-	if (shared) memory = new WebAssembly.Memory({ initial: MT_INITIAL_PAGES, maximum: MT_MAXIMUM_PAGES, shared: true });
+	if (shared) {
+		try {
+			memory = new WebAssembly.Memory({ initial: MT_INITIAL_PAGES, maximum: MT_MAXIMUM_PAGES, shared: true });
+		} catch (err) {
+			const reason = err instanceof Error ? err.message : String(err);
+			shared = false;
+			memory = null;
+			throw new Error(`vibe-core-mt: shared memory allocation failed (${reason}); fallback to single-threaded vibe-core.wasm required`);
+		}
+	}
+	const preSpawned: Worker[] = [];
+	if (shared && cappedWant > 1) {
+		for (let i = 0; i < cappedWant; i++) {
+			const w = new Worker(new URL('./vibeRustPoolWorker.ts', import.meta.url), { type: 'module' });
+			pool.push(w);
+			preSpawned.push(w);
+		}
+	}
 	let spawned = 0;
 	const env: Record<string, unknown> = {
 		vibe_host_now_ms: () => performance.now(),
@@ -950,14 +988,23 @@ async function init(
 		},
 	};
 	if (memory) env.memory = memory;
-	const instance = await WebAssembly.instantiate(module, { env: env as WebAssembly.ModuleImports });
+	let instance: WebAssembly.Instance;
+	try {
+		instance = await WebAssembly.instantiate(module, { env: env as WebAssembly.ModuleImports });
+	} catch (err) {
+		terminatePool();
+		throw err;
+	}
 	x = instance.exports as unknown as CoreExports;
 	if (!memory) memory = x.memory!;
 	// the pool must exist before any parallel work (restore copies pages on it); vibe_pool_init
 	// returns once every pool thread runs
 	if (shared && cappedWant > 1) {
-		await startPool(module, cappedWant);
-		if (x.vibe_pool_init(cappedWant) !== 0) throw new Error('vibe_pool_init failed');
+		await startPool(module, cappedWant, preSpawned);
+		if (x.vibe_pool_init(cappedWant) !== 0) {
+			terminatePool();
+			throw new Error('vibe_pool_init failed');
+		}
 	}
 	threads = x.vibe_pool_threads();
 	h = x.vibe_create_machine(ramMb, cpuCount);
@@ -1509,7 +1556,7 @@ function applyPointer(mx: number, my: number, buttons: number): void {
 			x.vibe_mouse_move_abs(h, tx, ty, btn);
 		}
 	} else {
-		if (moved && btnChanged) {
+		if (moved && btnChanged && pointer.kernelTarget() === null) {
 			pointer.pointer(tx, ty, lastAppliedButtons);
 			pointer.pointer(tx, ty, btn);
 		} else {

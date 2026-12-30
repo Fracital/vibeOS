@@ -170,11 +170,54 @@ fn run_cmd(prog: &str, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn filter_clang_flags(flags: &[&'static str], no_tail_call: bool) -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(flags.len() + 1);
+    for &f in flags {
+        if no_tail_call && f == "-mtail-call" {
+            out.push("-mno-tail-call");
+        } else {
+            out.push(f);
+        }
+    }
+    out
+}
+
+fn filter_wasm_opt_flags(flags: &[&'static str], no_tail_call: bool) -> Vec<&'static str> {
+    let mut out = Vec::with_capacity(flags.len());
+    for &f in flags {
+        if no_tail_call && f == "--enable-tail-call" {
+            continue;
+        }
+        out.push(f);
+    }
+    out
+}
+
+fn no_tail_call_requested() -> bool {
+    std::env::args().any(|a| a == "--no-tail-call")
+}
+
 pub fn compile_c_to_wasm(
     c_path: &Path,
     out_wasm: &Path,
     keep_intermediates: bool,
     no_baseline: bool,
+) -> Result<CompileReport, String> {
+    compile_c_to_wasm_with_options(
+        c_path,
+        out_wasm,
+        keep_intermediates,
+        no_baseline,
+        no_tail_call_requested(),
+    )
+}
+
+pub fn compile_c_to_wasm_with_options(
+    c_path: &Path,
+    out_wasm: &Path,
+    keep_intermediates: bool,
+    no_baseline: bool,
+    no_tail_call: bool,
 ) -> Result<CompileReport, String> {
     let clang_path = find_clang()?;
     let wasm_ld_path = find_wasm_ld()?;
@@ -227,8 +270,9 @@ pub fn compile_c_to_wasm(
     // 2. Max-opt Clang compile with full LTO bitcode output.
     let lto_o_str = lto_obj.to_string_lossy().to_string();
     let t_clang = Instant::now();
-    let mut clang_args: Vec<&str> = Vec::with_capacity(CLANG_FLAGS.len() + 4);
-    clang_args.extend_from_slice(CLANG_FLAGS);
+    let eff_clang_flags = filter_clang_flags(CLANG_FLAGS, no_tail_call);
+    let mut clang_args: Vec<&str> = Vec::with_capacity(eff_clang_flags.len() + 4);
+    clang_args.extend_from_slice(&eff_clang_flags);
     clang_args.extend_from_slice(&["-c", &c_str, "-o", &lto_o_str]);
     run_cmd(&clang_path, &clang_args)?;
     let clang_ms = t_clang.elapsed().as_secs_f64() * 1000.0;
@@ -246,8 +290,9 @@ pub fn compile_c_to_wasm(
     // 4. wasm-opt -O4 --converge ...
     let out_str = out_wasm.to_string_lossy().to_string();
     let t_opt = Instant::now();
-    let mut opt_args: Vec<&str> = Vec::with_capacity(WASM_OPT_FLAGS.len() + 3);
-    opt_args.extend_from_slice(WASM_OPT_FLAGS);
+    let eff_opt_flags = filter_wasm_opt_flags(WASM_OPT_FLAGS, no_tail_call);
+    let mut opt_args: Vec<&str> = Vec::with_capacity(eff_opt_flags.len() + 3);
+    opt_args.extend_from_slice(&eff_opt_flags);
     opt_args.extend_from_slice(&[&lto_w_str, "-o", &out_str]);
     run_cmd(&wasm_opt_path, &opt_args)?;
     let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
@@ -286,6 +331,24 @@ pub fn compile_split_c_to_wasm(
     out_wasm: &Path,
     keep_intermediates: bool,
 ) -> Result<CompileReport, String> {
+    compile_split_c_to_wasm_with_options(
+        split_dir,
+        c_files,
+        out_wasm,
+        keep_intermediates,
+        no_tail_call_requested(),
+    )
+}
+
+/// Same as `compile_split_c_to_wasm` with explicit `no_tail_call` toggle for default
+/// `wabt` `wasm-validate` compatibility.
+pub fn compile_split_c_to_wasm_with_options(
+    split_dir: &Path,
+    c_files: &[PathBuf],
+    out_wasm: &Path,
+    keep_intermediates: bool,
+    no_tail_call: bool,
+) -> Result<CompileReport, String> {
     let clang_path = find_clang()?;
     let wasm_ld_path = find_wasm_ld()?;
     let wasm_opt_path = find_wasm_opt()?;
@@ -308,6 +371,7 @@ pub fn compile_split_c_to_wasm(
         .min(c_files.len().max(1));
     let next_idx = AtomicUsize::new(0);
     let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let eff_clang_flags = filter_clang_flags(CLANG_SPLIT_FLAGS, no_tail_call);
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -321,8 +385,8 @@ pub fn compile_split_c_to_wasm(
                 }
                 let c_str = c_files[idx].to_string_lossy().to_string();
                 let o_str = obj_paths[idx].to_string_lossy().to_string();
-                let mut args: Vec<&str> = Vec::with_capacity(CLANG_SPLIT_FLAGS.len() + 6);
-                args.extend_from_slice(CLANG_SPLIT_FLAGS);
+                let mut args: Vec<&str> = Vec::with_capacity(eff_clang_flags.len() + 6);
+                args.extend_from_slice(&eff_clang_flags);
                 args.extend_from_slice(&["-I", &include_arg, "-c", &c_str, "-o", &o_str]);
                 if let Err(e) = run_cmd(&clang_path, &args) {
                     let mut guard = first_err.lock().unwrap();
@@ -381,8 +445,9 @@ pub fn compile_split_c_to_wasm(
     // 3. Optimize with wasm-opt -O2.
     let out_str = out_wasm.to_string_lossy().to_string();
     let t_opt = Instant::now();
-    let mut opt_args: Vec<&str> = Vec::with_capacity(WASM_OPT_SPLIT_FLAGS.len() + 3);
-    opt_args.extend_from_slice(WASM_OPT_SPLIT_FLAGS);
+    let eff_opt_flags = filter_wasm_opt_flags(WASM_OPT_SPLIT_FLAGS, no_tail_call);
+    let mut opt_args: Vec<&str> = Vec::with_capacity(eff_opt_flags.len() + 3);
+    opt_args.extend_from_slice(&eff_opt_flags);
     opt_args.extend_from_slice(&[&linked_w_str, "-o", &out_str]);
     let opt_res = run_cmd(&wasm_opt_path, &opt_args);
     let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;

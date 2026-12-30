@@ -2716,7 +2716,7 @@ export class X86HleKernel {
 				if (this.win32.mainSignaledEventGraceFrames > 0) {
 					this.win32.mainSignaledEventGraceFrames--;
 				} else {
-					await this.pumpRunnableCooperativeThreads(hasVisibleWindow && maxWallMs < 100);
+					await this.pumpRunnableCooperativeThreads(hasVisibleWindow && maxWallMs < 100, false, deadline);
 				}
 			}
 
@@ -2880,7 +2880,7 @@ export class X86HleKernel {
 					this.win32.mainSignaledEventGraceFrames--;
 				} else {
 					const mainBusy = !this.win32.waitingForMessage && !this.cpu.halted;
-					await this.pumpRunnableCooperativeThreads(true, mainBusy);
+					await this.pumpRunnableCooperativeThreads(true, mainBusy, deadline);
 				}
 			}
 		} catch (err) {
@@ -3972,9 +3972,11 @@ export class X86HleKernel {
 	private async pumpRunnableCooperativeThreads(
 		interactiveBounded: boolean,
 		mainBusy = false,
+		deadline = Number.POSITIVE_INFINITY,
 	): Promise<void> {
 		this.threads.getTimerHooks()?.poll();
 		const nowMs = performance.now();
+		if (nowMs >= deadline) return;
 		const coopThreads = this.threads.getRunnableCooperativeThreads(
 			this.threads.getCurrentTid(),
 			nowMs,
@@ -3988,9 +3990,10 @@ export class X86HleKernel {
 		try {
 			if (!interactiveBounded || (!mainBusy && count === 1)) {
 				this.activeCoopMaxGuard = 2_000_000;
-				this.activeCoopDeadlineMs = Number.POSITIVE_INFINITY;
+				this.activeCoopDeadlineMs = Number.isFinite(deadline) ? deadline : Number.POSITIVE_INFINITY;
 				for (const ct of eligible) {
 					if (this.win32.exited) break;
+					if (performance.now() >= deadline) break;
 					ct.recentlySignaled = false;
 					await this.threads.runThreadCooperative(ct);
 				}
@@ -4023,7 +4026,10 @@ export class X86HleKernel {
 				else normalThreads.push(ct);
 			}
 			const pumpStartMs = performance.now();
-			const frameCoopWallBudgetMs = mainBusy ? 16 : 48;
+			const remainingBudgetMs = Number.isFinite(deadline)
+				? Math.max(0, deadline - pumpStartMs)
+				: Number.POSITIVE_INFINITY;
+			const frameCoopWallBudgetMs = Math.min(mainBusy ? 16 : 48, remainingBudgetMs);
 			if (expiredThreads.length > 0 && !this.win32.exited) {
 				const startIdx = this.coopExpiredRoundRobinCursor % expiredThreads.length;
 				const maxExpired = mainBusy ? Math.min(2, expiredThreads.length) : expiredThreads.length;
@@ -4032,10 +4038,11 @@ export class X86HleKernel {
 				let ran = 0;
 				for (let i = 0; i < maxExpired; i++) {
 					if (this.win32.exited) break;
+					if (performance.now() >= deadline) break;
 					const ct = expiredThreads[(startIdx + i) % expiredThreads.length];
 					ct.recentlySignaled = false;
 					this.activeCoopMaxGuard = perThreadMaxGuard;
-					this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
+					this.activeCoopDeadlineMs = Math.min(performance.now() + perThreadWallMs, deadline);
 					await this.threads.runThreadCooperative(ct);
 					ran++;
 				}
@@ -4049,11 +4056,12 @@ export class X86HleKernel {
 				let ran = 0;
 				for (let i = 0; i < maxPriority; i++) {
 					if (this.win32.exited) break;
+					if (performance.now() >= deadline) break;
 					if (ran > 0 && performance.now() - pumpStartMs >= frameCoopWallBudgetMs) break;
 					const ct = priorityThreads[(startIdx + i) % priorityThreads.length];
 					ct.recentlySignaled = false;
 					this.activeCoopMaxGuard = perThreadMaxGuard;
-					this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
+					this.activeCoopDeadlineMs = Math.min(performance.now() + perThreadWallMs, deadline);
 					await this.threads.runThreadCooperative(ct);
 					ran++;
 				}
@@ -4066,11 +4074,12 @@ export class X86HleKernel {
 				let ran = 0;
 				for (let i = 0; i < normalThreads.length; i++) {
 					if (this.win32.exited) break;
+					if (performance.now() >= deadline) break;
 					if (ran > 0 && performance.now() - pumpStartMs >= frameCoopWallBudgetMs) break;
 					const ct = normalThreads[(startIdx + i) % normalThreads.length];
 					ct.recentlySignaled = false;
 					this.activeCoopMaxGuard = perThreadMaxGuard;
-					this.activeCoopDeadlineMs = performance.now() + perThreadWallMs;
+					this.activeCoopDeadlineMs = Math.min(performance.now() + perThreadWallMs, deadline);
 					await this.threads.runThreadCooperative(ct);
 					ran++;
 					if (mainBusy) break;

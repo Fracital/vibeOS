@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const HASH_PREFIX_LEN = 12;
 const SNAPSHOT_FILE_RE = /\.(?:vds|aot)\.br$/i;
+const SHARD_MANIFEST_FILE_RE = /\.vds\.manifest\.json$/i;
 const HASH_HEX_RE = /^[0-9a-f]{12,64}$/i;
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,7 +21,8 @@ export function buildSnapshotManifest(dir = statesDir, remotePath = remoteHashes
 	const entries = new Map();
 
 	if (existsSync(dir)) {
-		const names = readdirSync(dir)
+		const dirEntries = readdirSync(dir);
+		const names = dirEntries
 			.filter((name) => SNAPSHOT_FILE_RE.test(name))
 			.filter((name) => {
 				try {
@@ -33,6 +35,39 @@ export function buildSnapshotManifest(dir = statesDir, remotePath = remoteHashes
 			const bytes = readFileSync(join(dir, name));
 			const hash = createHash('sha256').update(bytes).digest('hex').slice(0, HASH_PREFIX_LEN);
 			entries.set(`/vibedos-states/${name}`, hash);
+		}
+
+		// Preserve chunked *.vds.manifest.json entries using their full-file sha256 prefix
+		// so both TS loadSnapshotManifest and Rust parse_manifest_hashes stay compatible.
+		const shardManifestNames = dirEntries
+			.filter((name) => SHARD_MANIFEST_FILE_RE.test(name))
+			.filter((name) => {
+				try {
+					return statSync(join(dir, name)).isFile();
+				} catch {
+					return false;
+				}
+			});
+		for (const name of shardManifestNames) {
+			try {
+				const raw = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+				if (
+					raw &&
+					typeof raw === 'object' &&
+					!Array.isArray(raw) &&
+					raw.version === 1 &&
+					raw.kind === 'vds-brotli' &&
+					typeof raw.sha256 === 'string' &&
+					HASH_HEX_RE.test(raw.sha256.trim())
+				) {
+					entries.set(
+						`/vibedos-states/${name}`,
+						raw.sha256.trim().toLowerCase().slice(0, HASH_PREFIX_LEN),
+					);
+				}
+			} catch {
+				// Ignore unreadable or malformed shard manifests.
+			}
 		}
 	}
 

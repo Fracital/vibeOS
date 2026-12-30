@@ -16,10 +16,108 @@ export const RELAY_PROBE_TIMEOUT_MS = 1500;
 
 type RelayListener = (url: string) => void;
 
+export type RelayHealth = 'unknown' | 'online' | 'offline';
+
+const RELAY_BACKOFF_INITIAL_MS = 15_000;
+const RELAY_BACKOFF_MAX_MS = 300_000;
+const RELAY_FAILURE_TTL_MS = 60_000;
+
 let selected = PRIMARY_RELAY;
 let probing: Promise<string> | null = null;
+let health: RelayHealth = 'unknown';
+let offlineUntil = 0;
+let backoffMs = RELAY_BACKOFF_INITIAL_MS;
+let onlineListenerBound = false;
 const failedAt = new Map<string, number>();
 const listeners = new Set<RelayListener>();
+
+function isBrowserOffline(): boolean {
+	try {
+		return typeof navigator !== 'undefined' && navigator.onLine === false;
+	} catch {
+		return false;
+	}
+}
+
+function bindOnlineResetListener(): void {
+	if (onlineListenerBound) return;
+	if (typeof globalThis.addEventListener !== 'function') return;
+	onlineListenerBound = true;
+	try {
+		globalThis.addEventListener('online', () => {
+			if (health === 'offline') {
+				health = 'unknown';
+			}
+			offlineUntil = 0;
+			backoffMs = RELAY_BACKOFF_INITIAL_MS;
+			failedAt.clear();
+			probing = null;
+			notifyListeners();
+		});
+	} catch {
+		// Non-window runtimes may reject global listener registration.
+	}
+}
+
+function notifyListeners(): void {
+	for (const listener of listeners) {
+		try {
+			listener(selected);
+		} catch {
+			// a listener failing must not stop the others from switching
+		}
+	}
+}
+
+function markOffline(): void {
+	bindOnlineResetListener();
+	const wasOffline = health === 'offline';
+	health = 'offline';
+	offlineUntil = Date.now() + backoffMs;
+	backoffMs = Math.min(RELAY_BACKOFF_MAX_MS, backoffMs * 2);
+	if (!wasOffline) {
+		notifyListeners();
+	}
+}
+
+function markOnline(winner: string): void {
+	const changed = winner !== selected;
+	health = 'online';
+	offlineUntil = 0;
+	backoffMs = RELAY_BACKOFF_INITIAL_MS;
+	failedAt.delete(winner);
+	if (changed) {
+		selected = winner;
+		notifyListeners();
+	}
+}
+
+function allEndpointsRecentlyFailed(now: number): boolean {
+	return RELAY_ENDPOINTS.every((endpoint) => {
+		const at = failedAt.get(endpoint);
+		return at !== undefined && now - at <= RELAY_FAILURE_TTL_MS;
+	});
+}
+
+export function getRelayHealth(): RelayHealth {
+	if (isBrowserOffline()) return 'offline';
+	return health;
+}
+
+export function isRelayAvailable(): boolean {
+	if (isBrowserOffline()) return false;
+	if (health === 'offline' && Date.now() < offlineUntil) return false;
+	return true;
+}
+
+export function resetRelayHealthForTest(): void {
+	selected = PRIMARY_RELAY;
+	probing = null;
+	health = 'unknown';
+	offlineUntil = 0;
+	backoffMs = RELAY_BACKOFF_INITIAL_MS;
+	failedAt.clear();
+}
 
 export function isKnownRelay(url: string | null | undefined): boolean {
 	return url != null && RELAY_ENDPOINTS.includes(url);
@@ -66,13 +164,7 @@ export function onRelayChange(listener: RelayListener): () => void {
 function select(url: string): void {
 	if (url === selected) return;
 	selected = url;
-	for (const listener of listeners) {
-		try {
-			listener(url);
-		} catch {
-			// a listener failing must not stop the others from switching
-		}
-	}
+	notifyListeners();
 }
 
 // Opens a WebSocket and resolves true once it is open, false on error, close or timeout.
@@ -112,25 +204,46 @@ export function probeRelay(url: string, timeoutMs = RELAY_PROBE_TIMEOUT_MS): Pro
 }
 
 // Probes every endpoint in parallel once per page session and keeps the first one in list
-// order that opened. If none opened, the selection stays as it was.
+// order that opened. If none opened, opens the offline circuit breaker with exponential backoff.
 export function resolveRelayUrl(timeoutMs = RELAY_PROBE_TIMEOUT_MS): Promise<string> {
+	bindOnlineResetListener();
+	if (getRelayOverride()) return Promise.resolve(getRelayOverride()!);
+	if (!isRelayAvailable()) return Promise.resolve(selected);
 	if (probing) return probing;
 	probing = (async () => {
 		const results = await Promise.all(RELAY_ENDPOINTS.map((url) => probeRelay(url, timeoutMs)));
 		const winner = RELAY_ENDPOINTS.find((_, i) => results[i]);
-		if (winner) select(winner);
+		if (winner) {
+			markOnline(winner);
+		} else {
+			const now = Date.now();
+			for (const url of RELAY_ENDPOINTS) failedAt.set(url, now);
+			markOffline();
+		}
 		return selected;
 	})();
 	return probing;
 }
 
+// Like resolveRelayUrl, but returns null immediately when the browser is offline or the
+// circuit breaker is open, and returns null when all relays fail the probe.
+export async function resolveReachableRelayUrl(timeoutMs = RELAY_PROBE_TIMEOUT_MS): Promise<string | null> {
+	const override = getRelayOverride();
+	if (override) return override;
+	if (!isRelayAvailable()) return null;
+	const url = await resolveRelayUrl(timeoutMs);
+	return health === 'online' ? url : null;
+}
+
 // Starts the session probe without waiting for it.
 export function startRelayProbe(): void {
+	if (!isRelayAvailable()) return;
 	void resolveRelayUrl();
 }
 
 // Called when a connection to url failed or dropped. Switches to the next endpoint that has
-// not failed in the last minute and starts a fresh probe so a recovered primary is picked up.
+// not failed in the last minute. Only starts a fresh probe if the circuit breaker is closed
+// and at least one endpoint has not recently failed.
 export function reportRelayFailure(url: string): string {
 	const now = Date.now();
 	failedAt.set(url, now);
@@ -138,9 +251,22 @@ export function reportRelayFailure(url: string): string {
 		const next = RELAY_ENDPOINTS.find((candidate) => {
 			if (candidate === url) return false;
 			const at = failedAt.get(candidate);
-			return at === undefined || now - at > 60_000;
+			return at === undefined || now - at > RELAY_FAILURE_TTL_MS;
 		});
 		if (next) select(next);
+	}
+	if (isBrowserOffline()) {
+		probing = null;
+		markOffline();
+		return selected;
+	}
+	if (allEndpointsRecentlyFailed(now)) {
+		probing = null;
+		markOffline();
+		return selected;
+	}
+	if (!isRelayAvailable()) {
+		return selected;
 	}
 	probing = null;
 	startRelayProbe();

@@ -185,6 +185,9 @@ impl RustEngine {
 		if sw > 0 && sh > 0 {
 			m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
 		}
+		if vibe_dev::display_resize::is_wince_guest(&m.board.hw) {
+			m.board.win32k.set_enabled(&mut m.board.hw, false);
+		}
 		m.set_host_dom_cursor_active(false, None);
 		let mut disk_bases: Vec<_> = m
 			.board
@@ -717,6 +720,9 @@ impl Engine for RustEngine {
 			}
 		}
 		let mut fresh = Machine::restore(vds, cfg)?;
+		if vibe_dev::display_resize::is_wince_guest(&fresh.board.hw) {
+			fresh.board.win32k.set_enabled(&mut fresh.board.hw, false);
+		}
 		if self.m.executor.is_some() {
 			fresh.executor = Some(Box::new(vibe_jit::machine::JitExecutor::new()));
 		}
@@ -843,6 +849,7 @@ pub fn supports_legacy_window_scan(title: &str, snapshot: &str, vext: Option<&st
 		"nt 3.5",
 		"wince",
 		"windows ce",
+		"embedded compact",
 		"reactos",
 		"openbsd",
 		"freebsd",
@@ -872,6 +879,7 @@ mod tests {
 		assert!(!super::supports_legacy_window_scan("Windows NT 3.51", "https://pages.eli.gift/vibedos/states/winnt35.vds.br", Some("winnt351")));
 		assert!(!super::supports_legacy_window_scan("Windows NT 3.1", "winnt31.vds.br", Some("winnt31")));
 		assert!(!super::supports_legacy_window_scan("Windows CE 5.00", "wince500.vds.br", None));
+		assert!(!super::supports_legacy_window_scan("Windows Embedded Compact 2013", "wince800.vds.br", None));
 		assert!(!super::supports_legacy_window_scan("Embedded", "wince3.vds.br", None));
 		assert!(!super::supports_legacy_window_scan("ReactOS", "reactos.vds.br", Some("reactos")));
 		assert!(!super::supports_legacy_window_scan("OpenBSD", "openbsd.vds.br", Some("openbsd")));

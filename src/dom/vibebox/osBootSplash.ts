@@ -1374,7 +1374,7 @@ function buildSplashController(kind: OsBootSplashKind): OsBootSplashController {
 	else if (kind === 'winnt4') {
 		built = buildCenteredBitmapSplash(kind, 'winnt4-logo.png', 'Microsoft Windows NT Workstation 4.0', 489, 317);
 	} else if (kind === 'winnt35') {
-		built = buildCenteredBitmapSplash(kind, 'winnt35-logo.png', 'Microsoft Windows NT Server 3.51', 425, 337);
+		built = buildCenteredBitmapSplash(kind, 'winnt35-logo.png', 'Microsoft Windows NT Workstation 3.51', 425, 337);
 	} else if (kind === 'winnt31') {
 		built = buildCenteredBitmapSplash(kind, 'winnt31-logo.png', 'Microsoft Windows NT 3.1', 355, 425);
 	} else if (kind === 'winme') {

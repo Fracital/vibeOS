@@ -1281,7 +1281,9 @@ export class RustCursor {
 		}
 		const seq = this.seq;
 		const appliedScale = this.scale;
-		const immediateCss = `url("${bmp.url}") ${hx} ${hy}, ${fallbackKeywordForCursorName(bmp.name)}`;
+		const rawHx = Math.max(0, Math.min(Math.max(1, bmp.width) - 1, Math.round(bmp.hotX)));
+		const rawHy = Math.max(0, Math.min(Math.max(1, bmp.height) - 1, Math.round(bmp.hotY)));
+		const immediateCss = `url("${bmp.url}") ${rawHx} ${rawHy}, ${fallbackKeywordForCursorName(bmp.name)}`;
 		if (typeof Image === 'undefined') {
 			const value = `url("${bmp.url}") ${hx} ${hy}, default`;
 			setLruEntry(this.css, key, value, 64);

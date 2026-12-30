@@ -867,6 +867,7 @@ class VibeDosHostApp {
 	// shape at all: XP on the Bochs display has no hardware cursor and paints none into the
 	// framebuffer, which left no cursor on screen
 	private fallbackCursor: PixelCursorBitmap = CLASSIC_ARROW_CURSOR;
+	private isProtectedModeWindows = false;
 	// the system cursor the guest shows, read from its window manager (XP), and whether the guest
 	// hides its cursor (show count below 0)
 	private guestSystemCursor: PixelCursorBitmap | null = null;
@@ -2004,8 +2005,13 @@ class VibeDosHostApp {
 		this.stopLoop();
 		this.terminateWorker();
 		this.resetGuestCursorState();
+		const bootDiskUrl = (msg.hdaRemote?.url ?? '').toLowerCase();
+		this.isProtectedModeWindows =
+			/win30|win31|win95|win98|winme|winnt|win2k|winxp|vista|tinyvista|win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11|reactos/.test(
+				bootDiskUrl
+			);
 		this.fallbackCursor = /win7|tiny7|win81|tiny81|win10(?!\d)|tiny10|win11|tiny11/.test(
-			(msg.hdaRemote?.url ?? '').toLowerCase()
+			bootDiskUrl
 		)
 			? AERO_ARROW_CURSOR
 			: CLASSIC_ARROW_CURSOR;
@@ -3507,7 +3513,7 @@ class VibeDosHostApp {
 	}
 
 	private pushBiosKey(scancode: number, ascii: number, wake = true): void {
-		if (!this.worker) return;
+		if (!this.worker || this.isProtectedModeWindows) return;
 		const code = scancode & 0xff;
 		const ch = ascii & 0xff;
 		if (this.sharedBridge?.isShared && this.sharedBridge.pushKey(code, ch)) {

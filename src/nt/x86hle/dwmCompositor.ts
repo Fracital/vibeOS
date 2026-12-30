@@ -522,26 +522,32 @@ const QPC_FREQUENCY = 10_000_000n;
 // Map kernel-less Windows session identifiers to their authentic visual style.
 export function getDefaultDwmProfileForOs(osProfile: string): DwmStyleProfile {
 	switch (osProfile.toLowerCase()) {
+		case 'win31':
 		case 'win95':
+		case 'winnt4':
 			return 'classic95';
 		case 'win98':
-		case 'winme':
 			return 'classic98';
-		case 'winnt4':
+		case 'winme':
 		case 'win2k':
 			return 'classic2k';
 		case 'winxp':
 			return 'luna-blue';
+		case 'winvista':
 		case 'win7':
+		case 'tiny7':
 			return 'aero-glass';
+		case 'win8':
 		case 'win81':
 			return 'metro-81';
 		case 'win10':
+		case 'tiny10':
 			return 'fluent-10';
 		case 'win11':
+		case 'tiny11':
 			return 'mica-11';
 		default:
-			return 'aero-glass';
+			return 'classic95';
 	}
 }
 
@@ -555,15 +561,23 @@ export interface DwmTaskbarMetrics {
 export function getDwmTaskbarMetrics(osProfile: string): DwmTaskbarMetrics {
 	switch (osProfile.toLowerCase()) {
 		case 'win11':
+		case 'tiny11':
 			return { heightPx: 48, backdropBlurPx: 28, alignment: 'center', surface: 'mica11' };
 		case 'win10':
+		case 'tiny10':
 			return { heightPx: 40, backdropBlurPx: 22, alignment: 'left', surface: 'fluent10' };
+		case 'win8':
 		case 'win81':
 			return { heightPx: 40, backdropBlurPx: 10, alignment: 'left', surface: 'metro81' };
 		case 'win7':
+		case 'tiny7':
 			return { heightPx: 40, backdropBlurPx: 14, alignment: 'left', surface: 'aero' };
+		case 'winvista':
+			return { heightPx: 30, backdropBlurPx: 14, alignment: 'left', surface: 'aero' };
 		case 'winxp':
 			return { heightPx: 30, backdropBlurPx: 0, alignment: 'left', surface: 'luna' };
+		case 'win31':
+			return { heightPx: 0, backdropBlurPx: 0, alignment: 'left', surface: 'classic' };
 		default:
 			return { heightPx: 28, backdropBlurPx: 0, alignment: 'left', surface: 'classic' };
 	}

@@ -138,7 +138,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 			'Tiny 11 x64 (Windows 11 Pro 22H2) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
 		cpuCount: 4,
-		memoryMb: 2048,
+		memoryMb: 2047,
 		vgaMemoryMb: 64,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,

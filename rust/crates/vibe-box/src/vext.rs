@@ -2,10 +2,21 @@
 //! src/dos/catalogExtentBlockDevice.ts) whose sectors live in brotli packs, loaded on first read
 //! from the shared pack cache (legacy::load_pack). The XP, NT 4 and 9x presets boot from these.
 
+use std::collections::VecDeque;
 use std::io::Read;
 use std::time::Instant;
 
 use vibe_dev::disk::SectorSource;
+
+const DEFAULT_MAX_MAPPED_PACKS: usize = 32;
+
+fn parse_max_mapped_packs() -> usize {
+	std::env::var("VIBE_VEXT_MAX_MAPPED")
+		.ok()
+		.and_then(|v| v.parse::<usize>().ok())
+		.filter(|&n| n > 0)
+		.unwrap_or(DEFAULT_MAX_MAPPED_PACKS)
+}
 
 struct Extent {
 	lba: u64,
@@ -28,6 +39,10 @@ pub struct VextSource {
 	packs: Vec<PackState>,
 	trace: bool,
 	loaded_packs: u64,
+	failed_packs: u64,
+	missing_bytes_zeroed: u64,
+	max_mapped_packs: usize,
+	mapped_lru: VecDeque<usize>,
 	total_load_ms: f64,
 }
 
@@ -100,26 +115,61 @@ impl VextSource {
 			extents,
 			trace,
 			loaded_packs: 0,
+			failed_packs: 0,
+			missing_bytes_zeroed: 0,
+			max_mapped_packs: parse_max_mapped_packs(),
+			mapped_lru: VecDeque::new(),
 			total_load_ms: 0.0,
 		})
+	}
+
+	/// Returns `(loaded_packs, failed_packs, total_packs)` for startup/exit diagnostics.
+	pub fn health_summary(&self) -> (u64, u64, u64) {
+		(self.loaded_packs, self.failed_packs, self.urls.len() as u64)
+	}
+
+	/// Total bytes zero-filled due to failed or out-of-bounds packs.
+	pub fn missing_bytes_zeroed(&self) -> u64 {
+		self.missing_bytes_zeroed
+	}
+
+	fn touch_lru(&mut self, id: usize) {
+		if let Some(pos) = self.mapped_lru.iter().position(|&p| p == id) {
+			self.mapped_lru.remove(pos);
+		}
+		self.mapped_lru.push_back(id);
+	}
+
+	fn evict_if_needed(&mut self) {
+		while self.mapped_lru.len() >= self.max_mapped_packs {
+			let Some(evict_id) = self.mapped_lru.pop_front() else { break };
+			if matches!(self.packs.get(evict_id), Some(PackState::Loaded(_))) {
+				self.packs[evict_id] = PackState::Unloaded;
+			}
+		}
 	}
 
 	fn pack_with(&mut self, id: usize, loader: impl FnOnce(&str) -> Option<crate::legacy::PackBuf>) -> Option<&[u8]> {
 		if matches!(self.packs[id], PackState::Unloaded) {
 			let t0 = if self.trace { Some(Instant::now()) } else { None };
 			if let Some(bytes) = loader(&self.urls[id]) {
+				self.loaded_packs += 1;
 				if let Some(t0) = t0 {
 					let ms = t0.elapsed().as_secs_f64() * 1e3;
-					self.loaded_packs += 1;
 					self.total_load_ms += ms;
 					eprintln!("[vext] loaded pack {id} ({} bytes) in {ms:.2} ms: {}", bytes.len(), self.urls[id]);
 				}
+				self.evict_if_needed();
 				self.packs[id] = PackState::Loaded(bytes);
+				self.mapped_lru.push_back(id);
 			} else {
 				// Negative-cache failed packs so subsequent sector reads do not retry synchronously.
 				eprintln!("[vext] pack {id} failed to load; caching failure and returning zero sectors: {}", self.urls[id]);
 				self.packs[id] = PackState::Failed;
+				self.failed_packs += 1;
 			}
+		} else if matches!(self.packs[id], PackState::Loaded(_)) {
+			self.touch_lru(id);
 		}
 		match &self.packs[id] {
 			PackState::Loaded(bytes) => Some(bytes.as_ref()),
@@ -147,10 +197,13 @@ impl VextSource {
 				out[n..].fill(0);
 			}
 			Some(p) => {
-				eprintln!("[vext] pack {pack_id} offset {off} out of bounds (len={}), returning zero sector for lba {lba}", p.len());
+				let plen = p.len();
+				self.missing_bytes_zeroed += out.len() as u64;
+				eprintln!("[vext] pack {pack_id} offset {off} out of bounds (len={plen}), returning zero sector for lba {lba}");
 				out.fill(0);
 			}
 			None => {
+				self.missing_bytes_zeroed += out.len() as u64;
 				if self.trace {
 					eprintln!("[vext] pack {pack_id} unavailable; returning zero sector for lba {lba}");
 				}
@@ -162,8 +215,13 @@ impl VextSource {
 
 impl Drop for VextSource {
 	fn drop(&mut self) {
-		if self.trace {
-			eprintln!("[vext] summary: loaded_packs={} total_load_ms={:.2}", self.loaded_packs, self.total_load_ms);
+		if self.trace || self.failed_packs > 0 {
+			let (loaded, failed, total) = self.health_summary();
+			eprintln!(
+				"[vext] summary: loaded_packs={loaded} failed_packs={failed} total_packs={total} missing_bytes_zeroed={} total_load_ms={:.2}",
+				self.missing_bytes_zeroed,
+				self.total_load_ms
+			);
 		}
 	}
 }
@@ -227,10 +285,13 @@ impl SectorSource for VextSource {
 					}
 				}
 				Some(p) => {
-					eprintln!("[vext] pack {pack_id} offset {pack_off} out of bounds (len={}), returning {bytes} zero bytes for lba {lba}", p.len());
+					let plen = p.len();
+					self.missing_bytes_zeroed += bytes as u64;
+					eprintln!("[vext] pack {pack_id} offset {pack_off} out of bounds (len={plen}), returning {bytes} zero bytes for lba {lba}");
 					buf[pos..pos + bytes].fill(0);
 				}
 				None => {
+					self.missing_bytes_zeroed += bytes as u64;
 					if self.trace {
 						eprintln!("[vext] pack {pack_id} unavailable; returning {bytes} zero bytes for lba {lba}");
 					}
@@ -283,5 +344,7 @@ mod tests {
 		let mut buf = vec![0xAAu8; 1024];
 		src.read_at(0, &mut buf);
 		assert!(buf.iter().all(|&b| b == 0), "failed pack reads must zero-fill");
+		assert_eq!(src.health_summary(), (0, 1, 1));
+		assert_eq!(src.missing_bytes_zeroed(), 1024);
 	}
 }

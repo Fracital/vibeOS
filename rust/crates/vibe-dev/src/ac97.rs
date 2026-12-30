@@ -708,7 +708,8 @@ impl Ac97 {
 	/// Master and PCM Out mixer gains/mute, appends the resulting stereo samples (`frames * 2`
 	/// entries) to `out_pcm`, updates `CIV`, `PICB`, `PIV`, and `SR` (`BCIS`, `LVBCI`,
 	/// `CELV`, `DCH`), and returns `true` if the IRQ line (INTA#) should be asserted.
-	pub fn step_playback(&mut self, ram: &[u8], frames: usize, out_pcm: &mut Vec<i16>) -> bool {
+	/// Add zero-alloc sink callback so idle drains skip Vec allocation and aligned mixes write directly.
+	pub fn step_playback_sink(&mut self, ram: &[u8], frames: usize, mut sink: impl FnMut(i16, i16)) -> bool {
 		let (gain_l, gain_r) = self.playback_gains();
 		let ch = &mut self.channels[CH_PCM_OUT];
 
@@ -765,8 +766,7 @@ impl Ac97 {
 				let out_l = ((raw_l as f32) * gain_l).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
 				let out_r = ((raw_r as f32) * gain_r).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
 				ch.last_sample = [out_l, out_r];
-				out_pcm.push(out_l);
-				out_pcm.push(out_r);
+				sink(out_l, out_r);
 
 				ch.cur_offset += 4;
 				ch.picb -= 2;
@@ -784,14 +784,20 @@ impl Ac97 {
 
 		// Pad any remaining requested frames after halt with silence or last sample per BUP.
 		if frames_left > 0 {
-			let fill = if ch.cur_bdl.bup() { ch.last_sample } else { [0, 0] };
+			let [pad_l, pad_r] = if ch.cur_bdl.bup() { ch.last_sample } else { [0, 0] };
 			for _ in 0..frames_left {
-				out_pcm.push(fill[0]);
-				out_pcm.push(fill[1]);
+				sink(pad_l, pad_r);
 			}
 		}
 
 		self.irq_pending()
+	}
+
+	pub fn step_playback(&mut self, ram: &[u8], frames: usize, out_pcm: &mut Vec<i16>) -> bool {
+		self.step_playback_sink(ram, frames, |l, r| {
+			out_pcm.push(l);
+			out_pcm.push(r);
+		})
 	}
 
 	fn complete_pcm_out_buffer(ch: &mut DmaChannel, ram: &[u8]) {

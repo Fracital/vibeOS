@@ -35,6 +35,14 @@
   Content-Type: application/octet-stream
   Cache-Control: public, max-age=0, must-revalidate
 
+/vibedos-states/chunks/*
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable
+
+/vibedos-states/*.vds.manifest.json
+  Content-Type: application/json
+  Cache-Control: no-cache
+
 # Per-state sidecars (directory index, icons, guest-written sectors) beside each snapshot,
 # decoded in JS like the snapshots; tooling/build-vm-state-sidecars.mjs writes them.
 /vibedos-states/sidecars/*.br
@@ -71,7 +79,7 @@
 
 /vibedos-wasm/*.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=0, must-revalidate
+  Cache-Control: public, max-age=300, stale-while-revalidate=86400
 
 /replays/*.json
   Content-Type: application/json

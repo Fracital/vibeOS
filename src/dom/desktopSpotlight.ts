@@ -1,7 +1,7 @@
 // Desktop spotlight widget powered by vendored zero-SW Stomp DirectLoader in scripts/stomp/.
 import './desktopSpotlight.css';
 import { assetUrl } from './types';
-import { resolveRelayUrl, supportsWebTransport } from './relayEndpoints';
+import { isRelayAvailable, resolveReachableRelayUrl, supportsWebTransport } from './relayEndpoints';
 
 export interface DirectTransportResponse {
 	body: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string | null;
@@ -480,10 +480,14 @@ async function createWorkerTransport(workerUrl: string, epoxyUrl: string): Promi
 
 	const resolvedFallbackUrl = new URL(assetUrl(`${STOMP_DIR}epoxy/index.mjs`), location.href).href;
 	try {
+		const wispUrl = await resolveReachableRelayUrl();
+		if (!wispUrl) {
+			throw new Error('Wisp relay offline');
+		}
 		await withTimeout(
 			workerRpc.call('init', {
 				module: resolvedEpoxyUrl,
-				options: [{ wisp: await resolveRelayUrl(), webTransport: supportsWebTransport() }],
+				options: [{ wisp: wispUrl, webTransport: supportsWebTransport() }],
 				fallbackModule: resolvedFallbackUrl,
 				webTransport: supportsWebTransport(),
 				transparentDomains: AD_TRANSPARENT_DOMAINS,
@@ -1933,8 +1937,18 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 			dismiss();
 			return;
 		}
+		let loggedOffline = false;
 		booting = true;
 		try {
+			if (!options.createTransport) {
+				const reachableRelay = await resolveReachableRelayUrl();
+				if (!reachableRelay) {
+					if (!disposed && !closed && readAdFreeUntil() <= Date.now()) {
+						renderFallbackCard();
+					}
+					return;
+				}
+			}
 			const directUrl = assetUrl(`${STOMP_DIR}direct.mjs`);
 			const workerUrl = assetUrl(`${STOMP_DIR}transportWorker.js`);
 			const epoxyUrl = assetUrl(`${STOMP_DIR}transport.mjs`);
@@ -1956,6 +1970,13 @@ export function mountDesktopSpotlight(options: DesktopSpotlightOptions): Desktop
 				apiName: '$v$s',
 				frameBridge: FRAME_BRIDGE,
 				onError: (err) => {
+					if (!isRelayAvailable()) {
+						if (!loggedOffline) {
+							loggedOffline = true;
+							console.debug('[desktopSpotlight] relay offline', err.stage ?? 'error', err.url ?? '');
+						}
+						return;
+					}
 					console.warn('[desktopSpotlight]', err.stage ?? 'error', err.url ?? '', err.error ?? err);
 				},
 				onFrameMessage: (data) => {

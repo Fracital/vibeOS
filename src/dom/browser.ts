@@ -21,7 +21,7 @@ import { openVibeosApp } from './appRegistry';
 import { googleDrive } from './googleDriveSync';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
 import type { BrowserBookmark } from './bookmarks';
-import { getRelayUrl, resolveRelayUrl } from './relayEndpoints';
+import { getRelayUrl, isRelayAvailable, onRelayChange, reportRelayFailure, resolveRelayUrl } from './relayEndpoints';
 import {
 	createStompTransportConfig,
 	sharedHostsTable,
@@ -354,6 +354,14 @@ function getLibcurl(): LibcurlGlobal | undefined {
 
 let libcurlScriptPromise: Promise<void> | null = null;
 let libcurlReadyPromise: Promise<LibcurlGlobal> | null = null;
+let libcurlRelayUrl: string | null = null;
+
+onRelayChange((nextUrl) => {
+	if (libcurlRelayUrl && libcurlRelayUrl !== nextUrl) {
+		libcurlReadyPromise = null;
+		libcurlRelayUrl = null;
+	}
+});
 
 function ensureLibcurlScript(): Promise<void> {
 	if (getLibcurl()) return Promise.resolve();
@@ -407,6 +415,9 @@ function ensureLibcurlScript(): Promise<void> {
 }
 
 async function ensureLibcurlFallback(): Promise<LibcurlGlobal> {
+	if (!isRelayAvailable()) {
+		throw new Error('Wisp relay offline');
+	}
 	if (!libcurlReadyPromise) {
 		libcurlReadyPromise = (async () => {
 			await ensureLibcurlScript();
@@ -415,10 +426,16 @@ async function ensureLibcurlFallback(): Promise<LibcurlGlobal> {
 			if (!lc.ready) {
 				await lc.load_wasm(assetUrl('/scripts/net/libcurl.wasm'));
 			}
-			lc.set_websocket(await resolveRelayUrl());
+			const relayUrl = await resolveRelayUrl();
+			if (!isRelayAvailable()) {
+				throw new Error('Wisp relay offline');
+			}
+			libcurlRelayUrl = relayUrl;
+			lc.set_websocket(relayUrl);
 			return lc;
 		})().catch((err: unknown) => {
 			libcurlReadyPromise = null;
+			libcurlRelayUrl = null;
 			throw err;
 		});
 	}
@@ -428,6 +445,9 @@ async function ensureLibcurlFallback(): Promise<LibcurlGlobal> {
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export async function stompFetch(url: string, init: StompFetchInit = {}): Promise<Response> {
+	if (!isRelayAvailable()) {
+		throw new Error('Wisp relay offline');
+	}
 	let currentUrl = url;
 	let currentInit: StompFetchInit = init;
 	for (let hop = 0; hop < 6; hop++) {
@@ -436,6 +456,11 @@ export async function stompFetch(url: string, init: StompFetchInit = {}): Promis
 			res = await transportFetch(async () => (await getController()).transport, currentUrl, currentInit);
 		} catch (primaryErr) {
 			if (currentInit.signal?.aborted) throw primaryErr;
+			const failedRelay = getRelayUrl();
+			reportRelayFailure(failedRelay);
+			if (!isRelayAvailable()) {
+				throw primaryErr;
+			}
 			try {
 				const lc = await ensureLibcurlFallback();
 				const fallbackInit: RequestInit = {

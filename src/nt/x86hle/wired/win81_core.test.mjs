@@ -51,7 +51,7 @@ const WIN81_CORE_MODULES = [
 	},
 	{
 		rel: 'win81/ntdll.wasm',
-		byteLength: 10616673,
+		byteLength: 5804891,
 		imports: NTDLL_IMPORTS,
 		hasHleCallImport: false,
 		entryVa: 0x0000000180000000n,
@@ -112,7 +112,7 @@ const WIN81_CORE_MODULES = [
 	},
 	{
 		rel: 'win81/gdi32.wasm',
-		byteLength: 7000870,
+		byteLength: 3484809,
 		imports: STANDARD_IMPORTS,
 		hasHleCallImport: true,
 		entryVa: 0x00000001800124f0n,

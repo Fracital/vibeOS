@@ -353,6 +353,7 @@ pub struct Chipset {
 	pub a20: bool,
 	kbd_queue: VecDeque<KbdEntry>,
 	aux_count: usize,
+	aux_pkt_rem: u8,
 	kbd_last: u8,
 	kbd_last_aux: bool,
 	kbd_pending: u8,
@@ -386,7 +387,13 @@ pub struct Chipset {
 	/// Optional lock-free SPSC paravirt input ringbuffer (disabled when `paravirt_input_gpa` is `None`).
 	pub paravirt_input: crate::paravirt_input::ParavirtInputRing,
 	pub paravirt_input_gpa: Option<u64>,
+	/// Consecutive empty UART 0x3FD (LSR) reads observed without RX data ready.
+	/// Used to detect idle busy-poll loops (such as CP/M-86 spinning on COM1 LSR).
+	pub uart_lsr_empty_polls: u32,
 }
+
+/// Threshold of consecutive empty UART 0x3FD (LSR) polls before flagging an idle spin loop.
+pub const UART_LSR_IDLE_POLL_THRESHOLD: u32 = 64;
 
 fn to_bcd(n: u32) -> u8 {
 	((((n / 10) % 10) << 4) | (n % 10)) as u8
@@ -439,6 +446,7 @@ impl Chipset {
 			a20: true,
 			kbd_queue: VecDeque::new(),
 			aux_count: 0,
+			aux_pkt_rem: 0,
 			kbd_last: 0,
 			kbd_last_aux: false,
 			kbd_pending: 0,
@@ -469,6 +477,7 @@ impl Chipset {
 			irq_out: IrqOut::default(),
 			paravirt_input: crate::paravirt_input::ParavirtInputRing::new(),
 			paravirt_input_gpa: None,
+			uart_lsr_empty_polls: 0,
 		};
 		c.cmos[0x0A] = 0x26;
 		c.cmos[0x0B] = 0x02;
@@ -675,8 +684,8 @@ impl Chipset {
 			} else {
 				// Do not starve keyboard bytes behind queued aux homing packets, while keeping
 				// any partial in-flight 3- or 4-byte PS/2 packet intact at the front.
-				let pkt_len = if self.aux_device_id == 3 { 4 } else { 3 };
-				let skip = self.aux_count % pkt_len;
+				let _pkt_len = if self.aux_device_id == 3 { 4 } else { 3 };
+				let skip = self.aux_pkt_rem as usize;
 				let mut aux_skipped = 0usize;
 				let mut pos = 0usize;
 				while pos < self.kbd_queue.len() {
@@ -963,6 +972,29 @@ impl Chipset {
 		}
 	}
 
+	/// Records a UART 0x3FD (LSR) status read. Returns `true` once consecutive empty
+	/// polls reach `UART_LSR_IDLE_POLL_THRESHOLD`, signaling callers to yield/throttle
+	/// busy-poll guests such as CP/M-86.
+	pub fn record_uart_lsr_poll(&mut self, rx_ready: bool) -> bool {
+		if rx_ready {
+			self.uart_lsr_empty_polls = 0;
+			false
+		} else {
+			self.uart_lsr_empty_polls = self.uart_lsr_empty_polls.saturating_add(1);
+			self.uart_lsr_empty_polls >= UART_LSR_IDLE_POLL_THRESHOLD
+		}
+	}
+
+	/// Resets the consecutive empty UART 0x3FD (LSR) poll counter.
+	pub fn reset_uart_lsr_polls(&mut self) {
+		self.uart_lsr_empty_polls = 0;
+	}
+
+	/// Returns the number of consecutive empty UART 0x3FD (LSR) polls.
+	pub fn uart_lsr_empty_polls(&self) -> u32 {
+		self.uart_lsr_empty_polls
+	}
+
 	/// Ports this chipset decodes.
 	pub fn owns_port(port: u16) -> bool {
 		matches!(port, 0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x64 | 0x70 | 0x71 | 0x92 | 0x3F0..=0x3F5 | 0x3F7)
@@ -979,6 +1011,12 @@ impl Chipset {
 				if let Some(e) = self.kbd_queue.pop_front() {
 					if e.aux {
 						self.aux_count = self.aux_count.saturating_sub(1);
+						let pkt_len = if self.aux_device_id == 3 { 4 } else { 3 } as u8;
+						if self.aux_pkt_rem == 0 {
+							self.aux_pkt_rem = pkt_len.saturating_sub(1);
+						} else {
+							self.aux_pkt_rem = self.aux_pkt_rem.saturating_sub(1);
+						}
 					}
 					self.kbd_last = e.byte;
 					self.kbd_last_aux = e.aux;
@@ -1109,6 +1147,9 @@ impl Chipset {
 		}
 		match v {
 			0xFF => {
+				// Clear stale keyboard bytes and expected-parameter state while keeping aux entries.
+				self.kbd_queue.retain(|e| e.aux);
+				self.kbd_expect = 0;
 				self.enqueue(0xFA, false);
 				self.enqueue(0xAA, false);
 			}

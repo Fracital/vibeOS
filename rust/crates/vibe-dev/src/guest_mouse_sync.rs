@@ -22,7 +22,7 @@ pub const SANDBOXP_MOUSE_BUFFER_SIZE: usize = 9;
 const KNOWN_WIN16_USER_OFFSETS: &[usize] = &[
 	0x0002_6995, // Windows 1.01
 	0x0002_cb8d, // Windows 2.03
-	0x0003_437d, // Windows 3.0
+	0x0003_437d, // Windows 3.0 (real mode USER.EXE ptCursor)
 	0x0004_5737, // Windows 3.1
 	0x0044_f596, // Windows 98 SE
 	0x011d_40d4, // Windows 95
@@ -731,7 +731,7 @@ pub fn linearize_xp_ballistics_blocks(ram: &mut [u8], blocks: &[usize]) -> bool 
 /// Returns true if a guest title, snapshot name, or extension tag identifies Windows CE.
 pub fn is_wince_guest_label(label: &str) -> bool {
 	let lower = label.to_ascii_lowercase();
-	lower.contains("wince") || lower.contains("windows ce")
+	lower.contains("wince") || lower.contains("windows ce") || lower.contains("embedded compact")
 }
 
 /// Stateful direct-RAM mouse synchronizer for Windows 1.0 through Windows XP.

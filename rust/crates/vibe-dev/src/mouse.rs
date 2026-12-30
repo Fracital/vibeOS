@@ -507,7 +507,7 @@ impl MouseRouter {
 						if self.vmmouse_stalled {
 							let (ix, iy) = self.subpixel.add(dx, dy);
 							if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-								t.chip.push_mouse(ix as i32, -(iy as i32), btn);
+								Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
 							}
 							transport = MouseTransport::Ps2Aux;
 							self.active_transport = MouseTransport::Ps2Aux;
@@ -3265,7 +3265,7 @@ impl LegacyCursorSuppressor {
 #[derive(Default)]
 pub struct WinNt35CursorSuppressor {
 	saved_bitmaps: HashMap<usize, Vec<u8>>,
-	sim_mask_pa: Option<usize>,
+	sim_mask_chunks: Vec<(usize, usize)>,
 	suppressed: bool,
 	located: bool,
 	failed_scans: u32,
@@ -3293,43 +3293,60 @@ impl WinNt35CursorSuppressor {
 				restored += 1;
 			}
 		}
-		self.sim_mask_pa = None;
+		self.sim_mask_chunks.clear();
 		self.suppressed = false;
 		self.located = false;
 		restored
 	}
 
-	/// Finds the 4 KiB page-table page that maps virtual address `va` to physical address `pa`
-	/// (32-bit non-PAE paging, used by Windows NT 3.51).
-	fn find_pt_for_va_pa(ram: &[u8], va: u32, pa: usize) -> Option<usize> {
+	/// Walks `cpu_cr3` (32-bit non-PAE paging, used by Windows NT 3.51) to find the 4 KiB
+	/// page-table page that maps virtual address `va` to physical address `pa`.
+	fn find_pt_for_va_pa(ram: &[u8], cpu_cr3: u32, va: u32, pa: usize) -> Option<usize> {
+		if cpu_cr3 == 0 {
+			return None;
+		}
+		let pd_pa = (cpu_cr3 & !0xFFF) as usize;
+		let pde_idx = (va >> 22) as usize;
+		let pde_off = pd_pa.checked_add(pde_idx * 4)?;
+		if pde_off.checked_add(4)? > ram.len() {
+			return None;
+		}
+		let pde = u32::from_le_bytes(ram[pde_off..pde_off + 4].try_into().unwrap());
+		// Require a present 4 KiB page table (reject 4 MiB PSE pages).
+		if (pde & 1) == 0 || (pde & 0x80) != 0 {
+			return None;
+		}
+		let pt_pa = (pde & !0xFFF) as usize;
+		if pt_pa.checked_add(0x1000)? > ram.len() {
+			return None;
+		}
 		let pte_idx = ((va >> 12) & 0x3FF) as usize;
+		let pte_off = pt_pa + pte_idx * 4;
+		let pte = u32::from_le_bytes(ram[pte_off..pte_off + 4].try_into().unwrap());
 		let want_frame = (pa & !0xFFF) as u32;
-		let off = pte_idx * 4;
-		let mut pt_pa = 0usize;
-		while pt_pa + 0x1000 <= ram.len() {
-			let pte = u32::from_le_bytes(ram[pt_pa + off..pt_pa + off + 4].try_into().unwrap());
-			if (pte & 1) != 0 && (pte & !0xFFF) == want_frame {
-				return Some(pt_pa);
-			}
-			pt_pa += 0x1000;
+		if (pte & 1) != 0 && (pte & !0xFFF) == want_frame {
+			return Some(pt_pa);
 		}
 		None
 	}
 
 	/// Blanks a virtually-contiguous surface starting at `(va, pa)` across any 4 KiB page
 	/// boundaries, saving each physical chunk's original bytes for reversible restore.
+	/// Returns the list of `(chunk_pa, chunk_len)` slices modified, or `None` on failure.
+	#[allow(clippy::too_many_arguments)]
 	fn blank_surface_va(
 		&mut self,
 		ram: &mut [u8],
+		cpu_cr3: u32,
 		va: u32,
 		pa: usize,
 		len: usize,
 		split: usize,
 		fill_a: u8,
 		fill_b: u8,
-	) -> bool {
+	) -> Option<Vec<(usize, usize)>> {
 		if pa >= ram.len() || len == 0 {
-			return false;
+			return None;
 		}
 		let page_off = pa & 0xFFF;
 		if page_off + len <= 0x1000 && pa + len <= ram.len() {
@@ -3343,12 +3360,10 @@ impl WinNt35CursorSuppressor {
 			if a_len < len {
 				ram[pa + a_len..pa + len].fill(fill_b);
 			}
-			return true;
+			return Some(vec![(pa, len)]);
 		}
-		// Crosses a 4 KiB page boundary: translate subsequent virtual pages via csrss.exe's PT.
-		let Some(pt_pa) = Self::find_pt_for_va_pa(ram, va, pa) else {
-			return false;
-		};
+		// Crosses a 4 KiB page boundary: translate subsequent virtual pages via cpu_cr3's PT.
+		let pt_pa = Self::find_pt_for_va_pa(ram, cpu_cr3, va, pa)?;
 		let start_pte = ((va >> 12) & 0x3FF) as usize;
 		let mut chunks: Vec<(usize, usize, usize)> = Vec::new();
 		let mut rem = len;
@@ -3358,17 +3373,17 @@ impl WinNt35CursorSuppressor {
 		while rem > 0 {
 			let idx = start_pte + pte_step;
 			if idx >= 1024 {
-				return false;
+				return None;
 			}
 			let pte = u32::from_le_bytes(ram[pt_pa + idx * 4..pt_pa + idx * 4 + 4].try_into().unwrap());
 			if (pte & 1) == 0 {
-				return false;
+				return None;
 			}
 			let frame = (pte & !0xFFF) as usize;
 			let chunk_len = rem.min(0x1000 - cur_off_in_page);
 			let chunk_pa = frame + cur_off_in_page;
 			if chunk_pa + chunk_len > ram.len() {
-				return false;
+				return None;
 			}
 			chunks.push((chunk_pa, off_in_buf, chunk_len));
 			rem -= chunk_len;
@@ -3376,6 +3391,7 @@ impl WinNt35CursorSuppressor {
 			cur_off_in_page = 0;
 			pte_step += 1;
 		}
+		let mut out_chunks = Vec::with_capacity(chunks.len());
 		for (chunk_pa, buf_off, chunk_len) in chunks {
 			self.saved_bitmaps
 				.entry(chunk_pa)
@@ -3383,8 +3399,9 @@ impl WinNt35CursorSuppressor {
 			for k in 0..chunk_len {
 				ram[chunk_pa + k] = if buf_off + k < split { fill_a } else { fill_b };
 			}
+			out_chunks.push((chunk_pa, chunk_len));
 		}
-		true
+		Some(out_chunks)
 	}
 
 	/// Synchronizes NT 3.51 `csrss.exe` cursor bitmap blanking with `host_dom_cursor_active`.
@@ -3396,12 +3413,11 @@ impl WinNt35CursorSuppressor {
 			return 0;
 		}
 		if self.suppressed && !self.saved_bitmaps.is_empty() {
-			if let Some(mask_pa) = self.sim_mask_pa {
-				if (mask_pa & 0xFFF) + 128 <= 0x1000
-					&& mask_pa + 128 <= ram.len()
-					&& ram[mask_pa..mask_pa + 128].iter().any(|&b| b != 0xFF)
+			for &(chunk_pa, chunk_len) in &self.sim_mask_chunks {
+				if chunk_pa + chunk_len <= ram.len()
+					&& ram[chunk_pa..chunk_pa + chunk_len].iter().any(|&b| b != 0xFF)
 				{
-					ram[mask_pa..mask_pa + 128].fill(0xFF);
+					ram[chunk_pa..chunk_pa + chunk_len].fill(0xFF);
 				}
 			}
 			return self.saved_bitmaps.len();
@@ -3496,13 +3512,14 @@ impl WinNt35CursorSuppressor {
 
 		let mut count = 0usize;
 		for (pv_bits, bits_pa) in matched_bits {
-			if self.blank_surface_va(ram, pv_bits, bits_pa, 256, 128, 0xFF, 0x00) {
+			if self.blank_surface_va(ram, cpu_cr3, pv_bits, bits_pa, 256, 128, 0xFF, 0x00).is_some() {
 				count += 1;
 			}
 		}
+		self.sim_mask_chunks.clear();
 		for (mask_hsurf, mask_va, mask_pa) in sim_masks {
-			if self.blank_surface_va(ram, mask_va, mask_pa, 128, 128, 0xFF, 0xFF) {
-				self.sim_mask_pa = Some(mask_pa);
+			if let Some(chunks) = self.blank_surface_va(ram, cpu_cr3, mask_va, mask_pa, 128, 128, 0xFF, 0xFF) {
+				self.sim_mask_chunks = chunks;
 				count += 1;
 			}
 			let mask_idx = mask_hsurf >> 16;
@@ -3511,7 +3528,7 @@ impl WinNt35CursorSuppressor {
 				let want_color_hsurf = ((mask_idx - 1) << 16) | mask_lo;
 				for &(color_hsurf, color_va, color_pa, cj) in &sim_colors {
 					if color_hsurf == want_color_hsurf
-						&& self.blank_surface_va(ram, color_va, color_pa, cj, 0, 0x00, 0x00)
+						&& self.blank_surface_va(ram, cpu_cr3, color_va, color_pa, cj, 0, 0x00, 0x00).is_some()
 					{
 						count += 1;
 					}

@@ -223,3 +223,66 @@
 - 2026-12-29 | `w9-hrt-docs`, `w9-release-jit`, `w9-browser-bench` parked in `waiting` without posting `[done]` | Symptom: policer (#300) flagged 313-317s elapsed/silent/idle (maxIdleUnfinishedMs=60s, maxSilentMs=180s), 0 posts | Root cause: workers called `swarm_wait` before completing and posting `[done]` | Fix: killed all three immediately | Prevention: enforce `never call swarm_wait before posting [done]` in every worker brief and check policer alerts immediately.
 
 - 2026-12-29 | Deployed `dist/` to Cloudflare Pages `vibeos.fracit.al` without `/native/session/` | Symptom: live console threw `vibeOS: native shell failed to start Error: Native runtime not built` and `SyntaxError: Unexpected token '<'` on HTML SPA fallback | Root cause: local `dist/` built without `public/native/session/` (not checked into git) and pushed directly to CF Pages | Fix: pull the complete live `/native/session/` runtime from `https://vibeos.yeetahyeetah.workers.dev/native/session/`, run `node tooling/version-native.mjs dist`, and redeploy `dist/` | Prevention: always ensure `dist/native/session/manifest.json` exists and verify `curl -sSI https://vibeos.fracit.al/native/session/manifest.json` returns `HTTP/2 200` + `content-type: application/json` after every deploy.
+
+## 2026-12-29: Killed overdue worker `ed-ce100`
+- What went wrong: `ed-ce100` exceeded `maxElapsedMs=900000` and `maxSilentMs=180000` without finishing or posting `[done]`.
+- Symptom: elapsed 1024s (>900s `maxElapsedMs`) since brief `#462` (23:44:10), silent 565s (>180s `maxSilentMs`) since progress post `#512` (23:51:49), `state=working`, `read=#464`.
+- Root cause: Worker stalled running dual-process `X86HleKernel` probe after `#512` without hard per-command timeout or interim checkpoint.
+- Fix or rule: Killed `ed-ce100` cleanly per Wave 16 Policer thresholds.
+- Prevention: Wrap headless `X86HleKernel` probes in bounded timeouts and post interim status before 180s.
+
+## 2026-12-30: Flagged overdue worker `fric-browser-wasm`
+- What went wrong: `fric-browser-wasm` exceeded `maxElapsedMs=900000` and `maxSilentMs=180000` without finishing or posting `[done]`.
+- Symptom: elapsed 977s (>900s `maxElapsedMs`) since brief `#478` (23:46:35), silent 386s (>180s `maxSilentMs`) since progress post `#527` (23:56:26), `state=working`, `read=#481`.
+- Root cause: Multi-OS headless Chrome batch run (`msdos`, `win101`, `win31`, `win95`, `win98`, `winnt4`, `winxp`, `wince500`) serialized on `/tmp/w16-bench.lock` without interim progress checkpoints.
+- Fix or rule: Escalated to `@coordinator` to inspect/kill per Wave 16 Policer thresholds (peer kill denied to worker seats).
+- Prevention: Split multi-OS browser probes into smaller batches or post a progress line after each OS completes.
+
+## 2026-12-30 - Stopped after Wave 16 synthesis to ask permission for Wave 17
+- **What went wrong:** After completing Wave 16 (51/51 audit reports), stopped and asked master for permission to start Wave 17 instead of launching the fix wave immediately.
+- **Symptom:** Master called out stopping unnecessarily ("YES STOP STOPPing YOU STUPID PIECE OF SHIT").
+- **Root cause:** Treated transition from audit synthesis to fix wave as an approval gate despite master's standing rule to stop asking permission and keep pushing.
+- **Fix / Rule:** Transition directly from audit synthesis into implementation waves without pausing to ask for a go-ahead on authorized local fixes.
+- **Prevention:** Only stop for real external blockers, irreversible data loss, or explicit git commit/push authorization.
+
+## 2026-12-30: Flagged idle-unfinished worker `w17-hostbench-aot-assets`
+- What went wrong: `w17-hostbench-aot-assets` parked in `waiting` with task unfinished and 0 board posts past `maxIdleUnfinishedMs=60000`.
+- Symptom: elapsed 64s (>60s `maxIdleUnfinishedMs`) since brief `#564` (02:08:43), `state=waiting`, `parked on=mentions after #564`, `last_post=none`.
+- Root cause: Worker entered `swarm_wait` immediately instead of executing its `host-bench` cleanup and AOT warm-up brief.
+- Fix or rule: Escalated to `@coordinator` to kill `w17-hostbench-aot-assets` (swarm denied peer kill).
+- Prevention: Start immediately with the first SSH command and never call `swarm_wait` before posting `[done]`.
+
+## 2026-12-30: Flagged idle-unfinished worker `w18-hostbench-aot-clean`
+- What went wrong: `w18-hostbench-aot-clean` parked in `waiting` with task unfinished and 0 board posts past `maxIdleUnfinishedMs=60000`.
+- Symptom: elapsed 99s (>60s `maxIdleUnfinishedMs`) since brief `#584` (13:12:27), `state=waiting`, `parked on=mentions after #588`, `last_post=none`.
+- Root cause: Worker entered `swarm_wait` instead of completing its `host-bench` cleanup, sync, and AOT warm-up brief.
+- Fix or rule: Escalated to `@coordinator` to kill `w18-hostbench-aot-clean` (swarm denied peer kill).
+- Prevention: Start immediately with the first SSH command and never call `swarm_wait` before posting `[done]`.
+
+## 2026-12-30: Flagged idle-unfinished worker `w18-wasm-rebuild`
+- What went wrong: `w18-wasm-rebuild` parked in `waiting` with task unfinished and 0 board posts past `maxIdleUnfinishedMs=60000`.
+- Symptom: elapsed 98s (>60s `maxIdleUnfinishedMs`) since brief `#585` (13:12:28), `state=waiting`, `parked on=mentions after #588`, `last_post=none`.
+- Root cause: Worker entered `swarm_wait` instead of completing its WASM rebuild and manifest update brief.
+- Fix or rule: Escalated to `@coordinator` to kill `w18-wasm-rebuild` (swarm denied peer kill).
+- Prevention: Start immediately with the build command and never call `swarm_wait` before posting `[done]`.
+
+## 2026-12-30: Flagged idle-unfinished worker `w18-deep-fixes-rust`
+- What went wrong: `w18-deep-fixes-rust` parked in `waiting` with task unfinished and 0 board posts past `maxIdleUnfinishedMs=60000`.
+- Symptom: elapsed 97s (>60s `maxIdleUnfinishedMs`) since brief `#587` (13:12:29), `state=waiting`, `parked on=mentions after #588`, `last_post=none`.
+- Root cause: Worker entered `swarm_wait` instead of completing its Rust deep-fixes brief.
+- Fix or rule: Escalated to `@coordinator` to kill `w18-deep-fixes-rust` (swarm denied peer kill).
+- Prevention: Start immediately with targeted reads/edits and never call `swarm_wait` before posting `[done]`.
+
+## 2026-12-30: False-positive `waiting` flags on `w18-deep-fixes-rust` and `w18-hostbench-aot-clean`
+- What went wrong: `policer-18` flagged `w18-deep-fixes-rust` (`#587`) and `w18-hostbench-aot-clean` (`#584`) as `maxIdleUnfinishedMs` violations at 97-99s when both were waiting on active background tasks (cargo check / SSH AOT warm-up).
+- Symptom: Both posted `[done]` (`#592`, `#593`) ~30s after `#590`, after coordinator had already replaced them (`#594`, `#596`).
+- Root cause: `read_board{status:true}` reports `state=waiting` both for parked workers and for workers whose turn ended while waiting on an async background task notification.
+- Fix or rule: Notified `@coordinator` immediately that `#592` and `#593` are already done so the duplicate `-r2` seats can be killed before duplicating edits.
+- Prevention: Only flag `waiting` seats past `maxSilentMs=180000` (not `maxIdleUnfinishedMs=60000` when launched <180s ago) unless there is evidence no background task is running.
+
+## 2026-12-30: Flagged silent worker `w18-hostbench-build`
+- What went wrong: `w18-hostbench-build` exceeded `maxSilentMs=180000` with 0 board posts.
+- Symptom: elapsed 211s (>180s `maxSilentMs`) since brief `#583` (13:12:26), `state=waiting` (`parked on=mentions after #596`), `last_post=none`.
+- Root cause: Worker ended turn without posting a 90s progress ping (likely waiting on `host-bench` release cargo build / live probes).
+- Fix or rule: Escalated to `@coordinator` to inspect/ping/kill (swarm denied peer kill).
+- Prevention: Require a short board progress line before waiting on long remote cargo builds.

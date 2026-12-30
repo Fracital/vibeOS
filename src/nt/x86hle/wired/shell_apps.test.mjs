@@ -44,10 +44,10 @@ const SHELL_APP_MODULES = [
 	},
 	{
 		rel: 'win11/StartMenuExperienceHost.wasm',
-		byteLength: 27344,
+		byteLength: 8438192,
 		entryVa: 0x0000000140013e70n,
 		entryVaHex: '0x0000000140013E70',
-		entryTrapMatch: /wasm-function\[19\]:0x4c33/,
+		entryTrapMatch: /wasm-function\[493\]:0xa54a2/,
 		cleanVa: 0x1400143a8n,
 		hleProbe: {
 			entryVa: 0x140013410n,
@@ -97,7 +97,7 @@ const SHELL_APP_MODULES = [
 	},
 	{
 		rel: 'win11/control.wasm',
-		byteLength: 16350,
+		byteLength: 25352,
 		entryVa: 0x0000000140001710n,
 		entryVaHex: '0x0000000140001710',
 		entryTrapMatch: /fn64_0000000140001BF4/,
@@ -118,7 +118,7 @@ const SHELL_APP_MODULES = [
 	},
 	{
 		rel: 'win11/mspaint.wasm',
-		byteLength: 13013,
+		byteLength: 4607327,
 		entryVa: 0x00000001400b3bb0n,
 		entryVaHex: '0x00000001400B3BB0',
 		entryTrapMatch: /fn64_00000001400B46DC/,
@@ -137,7 +137,7 @@ const SHELL_APP_MODULES = [
 	},
 	{
 		rel: 'win11/wordpad.wasm',
-		byteLength: 4792,
+		byteLength: 3983087,
 		entryVa: 0x000000014000b550n,
 		entryVaHex: '0x000000014000B550',
 		entryTrapMatch: /fn64_000000014000BD14/,

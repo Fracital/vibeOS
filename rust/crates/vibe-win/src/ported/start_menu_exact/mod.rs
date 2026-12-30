@@ -195,8 +195,8 @@ mod tests {
 
         let winme = ClassicEdition::WinMe.banner_spec();
         assert_eq!(winme.full_label, "Windows Me");
-        assert_eq!(winme.top_color, Rgba::from_hex(0x000080));
-        assert_eq!(winme.bottom_color, Rgba::from_hex(0x1084D0));
+        assert_eq!(winme.top_color, Rgba::from_hex(0x0A246A));
+        assert_eq!(winme.bottom_color, Rgba::from_hex(0xA6CAF0));
 
         let winnt4 = ClassicEdition::WinNt4.banner_spec();
         assert_eq!(winnt4.full_label, "Windows NT Workstation");

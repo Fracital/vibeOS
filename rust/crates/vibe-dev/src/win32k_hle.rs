@@ -721,6 +721,9 @@ impl Win32kHle {
 
 	/// One line per target, for logs and the page's status.
 	pub fn describe(&self) -> String {
+		if self.polls == 0 && self.module.is_none() {
+			return String::new();
+		}
 		let base = self.module.map(|m| format!("0x{:x}", m.base)).unwrap_or_else(|| "not found".into());
 		let mut s = format!("win32k.sys {}, polls={}\n", base, self.polls);
 		for (i, t) in TARGETS.iter().enumerate() {
@@ -883,6 +886,15 @@ impl Win32kHle {
 	// -------------------------------------------------------------------------------------
 	// discovery and trap lifetime
 	// -------------------------------------------------------------------------------------
+
+	/// Runs a one-shot win32k.sys locate right after snapshot restore on 32-bit protected/PAE guests.
+	pub fn on_restore(&mut self, cpu: &Cpu, hw: &mut Hw) {
+		if !self.enabled || self.module.is_some() || !cpu.sys.paging() || cpu.sys.long_mode() {
+			return;
+		}
+		self.since_poll = POLL_PENDING;
+		self.poll(cpu, hw, 0);
+	}
 
 	/// From the run loop after each slice: finds win32k and installs and revalidates the traps
 	/// while an address space that maps session space is at hand.

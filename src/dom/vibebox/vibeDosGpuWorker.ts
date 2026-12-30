@@ -1328,7 +1328,7 @@ class VibeDosGpuRenderer {
 			dh = maxY - minY + 1;
 		}
 
-		this.uploadDirtyRect(shadowBytes, width, height, dx0, dy0, dw, dh, resized);
+		this.uploadDirtyRect(shadowBytes, width, height, dx0, dy0, dw, dh, resized, width);
 		this.drawCurrentTexture();
 		this.hasRenderedFrame = true;
 		return true;
@@ -1418,10 +1418,12 @@ class VibeDosGpuRenderer {
 		y: number,
 		w: number,
 		h: number,
-		resized: boolean
+		resized: boolean,
+		srcStridePixels = width
 	): void {
 		if (w <= 0 || h <= 0) return;
-		const rowBytes = width * 4;
+		const stridePixels = Math.max(width, Math.trunc(srcStridePixels) || width);
+		const rowBytes = stridePixels * 4;
 		this.uploadCount++;
 
 		if (this.backend === 'webgpu' && this.gpuDevice && this.gpuTexture) {
@@ -1439,6 +1441,9 @@ class VibeDosGpuRenderer {
 			const gl = this.gl;
 			gl.bindTexture(gl.TEXTURE_2D, this.glTexture);
 			if (resized) {
+				if (stridePixels !== width) {
+					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stridePixels);
+				}
 				gl.texImage2D(
 					gl.TEXTURE_2D,
 					0,
@@ -1450,8 +1455,14 @@ class VibeDosGpuRenderer {
 					gl.UNSIGNED_BYTE,
 					shadowBytes.subarray(0, height * rowBytes)
 				);
+				if (stridePixels !== width) {
+					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+				}
 			} else if (x === 0 && w === width) {
 				const byteOffset = y * rowBytes;
+				if (stridePixels !== width) {
+					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stridePixels);
+				}
 				gl.texSubImage2D(
 					gl.TEXTURE_2D,
 					0,
@@ -1463,8 +1474,11 @@ class VibeDosGpuRenderer {
 					gl.UNSIGNED_BYTE,
 					shadowBytes.subarray(byteOffset, byteOffset + h * rowBytes)
 				);
+				if (stridePixels !== width) {
+					gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+				}
 			} else {
-				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, width);
+				gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stridePixels);
 				gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
 				gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
 				gl.texSubImage2D(

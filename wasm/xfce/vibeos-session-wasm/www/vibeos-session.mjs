@@ -171,13 +171,17 @@ let nativePortMetadata = [];
 // time. Otherwise NAME.gz (stage-native.mjs), since the CDN sends a .data
 // file uncompressed (13.0 MB against 6.1 MB for rootfs.data), and NAME where
 // the .gz or DecompressionStream is missing.
-async function fetchRootfsData(name) {
+async function fetchRootfsData(name, shared = undefined) {
 	const url = new URL(name, location.href).href;
 	try {
-		const share = window.parent !== window ? window.parent.vibeosNativeRootfs : null;
-		if(share && share.url === url){
-			window.parent.vibeosNativeRootfs = null;
-			const bytes = await share.bytes;
+		const share = shared !== undefined ? shared : (window.parent !== window ? window.parent.vibeosNativeRootfs : null);
+		if(share && share.url === url && share.bytes){
+			const bytesP = share.bytes;
+			share.bytes = null;
+			if(!share.index && window.parent !== window && window.parent.vibeosNativeRootfs === share){
+				window.parent.vibeosNativeRootfs = null;
+			}
+			const bytes = await bytesP;
 			return bytes.buffer.byteLength === bytes.byteLength ? bytes.buffer : bytes.slice().buffer;
 		}
 	} catch (err) {
@@ -201,16 +205,36 @@ async function fetchRootfsData(name) {
 	return r.arrayBuffer();
 }
 
+async function fetchRootfsIndex(base, shared = undefined) {
+	try {
+		const share = shared !== undefined ? shared : (window.parent !== window ? window.parent.vibeosNativeRootfs : null);
+		if(share && share.index){
+			const indexP = share.index;
+			share.index = null;
+			if(!share.bytes && window.parent !== window && window.parent.vibeosNativeRootfs === share){
+				window.parent.vibeosNativeRootfs = null;
+			}
+			const parsed = await indexP;
+			if(parsed && Array.isArray(parsed.files)){
+				return parsed;
+			}
+		}
+	} catch (err) {
+		console.warn(`vibeOS session: reused ${base}.json failed, fetching`, err);
+	}
+	const r = await fetch(base + '.json');
+	if(!r.ok)throw new Error(`${base}.json: HTTP ${r.status}`);
+	return r.json();
+}
+
 // the root file system: BASE.json (rootfs or rootfs-light) indexes
 // BASE.data, which every process maps read-only (proc-worker.js)
 async function loadRootfs(base = 'rootfs') {
 	const zones=query.get('guest-local-time')==='1' ? await import('./guest-timezone.mjs') : null;
+	const share = window.parent !== window ? window.parent.vibeosNativeRootfs : null;
 	const [index, data, timezone] = await Promise.all([
-		fetch(base + '.json').then((r)=>{
-			if(!r.ok)throw new Error(`${base}.json: HTTP ${r.status}`);
-			return r.json();
-		}),
-		fetchRootfsData(base + '.data'),
+		fetchRootfsIndex(base, share),
+		fetchRootfsData(base + '.data', share),
 		zones ? zones.loadGuestTimeZone() : null
 	]);
 	if(data.byteLength !== index.size)throw new Error(`${base}.data has ${data.byteLength} bytes, the index ${index.size}`);
