@@ -1846,7 +1846,7 @@ function buildKernelOsThemeBase(profile: KernelOsProfileId): KernelOsTheme {
 					{
 						id: 'icon-control',
 						label: 'Control Panel',
-						appId: 'win2k-regedit',
+						appId: 'settings',
 						iconUrl: realIcon('win81', 'control-panel'),
 					},
 					{
@@ -3047,6 +3047,7 @@ export class KernelDesktopSession {
 
 	openCharmsBar(): void {
 		if (this.disposed || !this.charmsEl) return;
+		this.closeStartMenu();
 		this.closeActionCenter();
 		this.closeQuickSettings();
 		this.charmsOpen = true;
@@ -4128,7 +4129,7 @@ export class KernelDesktopSession {
 				} else if (name === 'Search') {
 					this.showRunDialog();
 				} else if (name === 'Settings') {
-					this.launchApp('win2k-regedit');
+					this.launchApp('settings');
 				} else if (name === 'Devices') {
 					this.launchApp('winxp-dxdiag');
 				} else if (name === 'Share') {

@@ -3105,6 +3105,7 @@ fn apply_dynamic_mode_patches(
 		let pitch = ((width * 4) as u16).to_le_bytes();
 		let ok = ram.write_phys(mn_pa, &VBE_LFB_DYNAMIC_32BPP.to_le_bytes())
 			&& ram.write_phys(mi_pa + 0x10, &pitch)
+			&& ram.write_phys(mi_pa + 0x32, &pitch)
 			&& ram.write_phys(mi_pa + 0x12, &(width as u16).to_le_bytes())
 			&& ram.write_phys(mi_pa + 0x14, &(height as u16).to_le_bytes());
 		if ok {
@@ -5153,11 +5154,11 @@ impl DisplayResizer {
 		vbe_write(hw, 0x08, 0); // X_OFFSET
 		vbe_write(hw, 0x09, 0); // Y_OFFSET
 		// Keep banked 0xA0000 routing enabled for Win3.1 SVGA256.DRV (setting DISPI_LFB_ENABLED
-		// routes 0xA0000 writes to planar VGA, corrupting the 640x480 boot splash). Drop
-		// DISPI_NOCLEARMEM (0x80) on the initial pitch promotion so wrapped 1024px pixels never
-		// linger; keep it on subsequent resizes at the fixed 2048px pitch to avoid black flash.
-		let enable_flags = if promoted_now { 0x01 } else { 0x81 };
-		vbe_write(hw, 0x04, enable_flags);
+		// routes 0xA0000 writes to planar VGA, corrupting the 640x480 boot splash). Always keep
+		// DISPI_NOCLEARMEM (0x80) set so initial pitch promotion never wipes VRAM to black before
+		// Win 3.1 repaints the desktop and Program Manager.
+		let _ = promoted_now;
+		vbe_write(hw, 0x04, 0x81);
 
 		// 8. Build queued Win16 calls for ALL visible maximized/oversized top-level windows,
 		// visible non-minimized MDI children (e.g. Progman groups), and desktop repaint.
@@ -5255,6 +5256,7 @@ impl DisplayResizer {
 		let fn_inval = win16_resolve_ordinal(&hw.ram, &mod_user, 125);
 		let fn_update = win16_resolve_ordinal(&hw.ram, &mod_user, 124);
 		let fn_arrange = win16_resolve_ordinal(&hw.ram, &mod_user, 170);
+		let fn_redraw = win16_resolve_ordinal(&hw.ram, &mod_user, 290);
 
 		let mut calls = Vec::new();
 		if let Some((msel, moff)) = fn_move {
@@ -5286,9 +5288,19 @@ impl DisplayResizer {
 		}
 		if let Some((isel, ioff)) = fn_inval {
 			calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![0, 0, 0, 1] });
+			for &vh in &visible_windows {
+				calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![vh, 0, 0, 1] });
+			}
+		}
+		if let Some((rsel, roff)) = fn_redraw {
+			// RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_ERASENOW | RDW_FRAME
+			calls.push(Win16CallSpec { sel: rsel, off: roff, args: vec![hwnd_desktop, 0, 0, 0, 0x0785] });
 		}
 		if let Some((usel, uoff)) = fn_update {
 			calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![hwnd_desktop] });
+			for &vh in &visible_windows {
+				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![vh] });
+			}
 		}
 
 		let mut hooks = Vec::new();

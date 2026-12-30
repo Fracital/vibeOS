@@ -1391,10 +1391,12 @@ function applyDynamicModePatches(
 	if (cache.vbempNt4Pair) {
 		const idx = cache.nt4SlotParity & 1;
 		const [miPa, mnPa] = cache.vbempNt4Pair[idx];
+		const pitch = (width * 4) & 0xFFFF;
 		wr16(ram, mnPa, VBE_LFB_DYNAMIC_32BPP);
-		wr16(ram, miPa + 0x10, (width * 4) & 0xFFFF);
+		wr16(ram, miPa + 0x10, pitch);
 		wr16(ram, miPa + 0x12, width);
 		wr16(ram, miPa + 0x14, height);
+		wr16(ram, miPa + 0x32, pitch);
 		count++;
 		const dmPa = cache.nt4DmSlot[idx];
 		if (dmPa >= 0 && isFramebufDevmode(ram, dmPa, 32)) {

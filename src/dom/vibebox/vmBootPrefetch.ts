@@ -214,6 +214,19 @@ function revalidateLater(url: string, used: Uint8Array): void {
 	else setTimeout(() => void run(), 5000);
 }
 
+// Strip volatile ?v= / ?h= cache-busting query params so CacheStorage lookups
+// share one entry when the normalized asset path matches.
+export function normalizeAssetCacheKey(url: string): string {
+	const q = url.indexOf('?');
+	if (q === -1) return url;
+	const base = url.slice(0, q);
+	const params = new URLSearchParams(url.slice(q + 1));
+	params.delete('v');
+	params.delete('h');
+	const rest = params.toString();
+	return rest ? `${base}?${rest}` : base;
+}
+
 // small persisted assets: served from CacheStorage when present, refreshed behind the boot
 export async function fetchPersistedSmallAsset(
 	url: string,
@@ -222,17 +235,18 @@ export async function fetchPersistedSmallAsset(
 ): Promise<Uint8Array> {
 	const scheduler = vmAssetScheduler();
 	const cache = await openAssetCache();
+	const cacheKey = normalizeAssetCacheKey(url);
 	let cached: Uint8Array | null = null;
 	if (cache) {
 		try {
-			const hit = await cache.match(url);
+			const hit = (await cache.match(url)) ?? (cacheKey !== url ? await cache.match(cacheKey) : undefined);
 			if (hit?.ok) cached = new Uint8Array(await hit.arrayBuffer());
 		} catch {
 			cached = null;
 		}
 	}
 	if (cached) {
-		revalidateLater(url, cached);
+		revalidateLater(cacheKey, cached);
 		return cached;
 	}
 	return scheduler.request(url, { priority, signal });

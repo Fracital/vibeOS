@@ -2018,7 +2018,12 @@ export class VibeDosSession implements VmSession {
 		this.screenContainer = screenContainer;
 		this.destroyed = false;
 		this.paused = false;
-		void preloadEditionWasmModules(this.config.presetKey || this.config.id || this.config.osFamily);
+		void preloadEditionWasmModules(
+			this.config.presetKey || this.config.id || this.config.osFamily,
+			undefined,
+			8,
+			{ skipCoreShared: Boolean(this.config.stateImageUrl) }
+		);
 		const sequence = ++this.generation;
 
 		this.teardownRunner();

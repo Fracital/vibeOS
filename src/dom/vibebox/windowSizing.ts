@@ -716,3 +716,85 @@ export function shouldSyncOuterWindowOnGuestResize(input: {
 	}
 	return true;
 }
+
+export interface AspectLockedWindowBoundsParams {
+	viewportWidth: number;
+	viewportHeight: number;
+	guestWidth: number;
+	guestHeight: number;
+	chromeWidth: number;
+	chromeHeight: number;
+	workarea: DesktopWorkarea;
+	currentLeft: number;
+	currentTop: number;
+	minWidth?: number;
+	minHeight?: number;
+}
+
+export interface AspectLockedWindowBounds {
+	outerWidth: number;
+	outerHeight: number;
+	viewportWidth: number;
+	viewportHeight: number;
+	left: number;
+	top: number;
+	changed: boolean;
+}
+
+/**
+ * Snaps a fixed-resolution guest VM window (such as Windows CE, 95/98/ME, NT 3.x)
+ * to the exact guest CRT aspect ratio after an interactive resize ends so the
+ * framebuffer fills the viewport with zero black letterbox bars and 1:1 mouse mapping.
+ */
+export function computeAspectLockedWindowBounds(
+	params: AspectLockedWindowBoundsParams
+): AspectLockedWindowBounds {
+	const workLeft = Number.isFinite(params.workarea.left) ? Math.round(params.workarea.left) : 0;
+	const workTop = Number.isFinite(params.workarea.top) ? Math.round(params.workarea.top) : 0;
+	const workW = Math.max(1, Math.floor(Number.isFinite(params.workarea.width) ? params.workarea.width : 1024));
+	const workH = Math.max(1, Math.floor(Number.isFinite(params.workarea.height) ? params.workarea.height : 768));
+	const chromeW = Math.max(0, Math.round(Number.isFinite(params.chromeWidth) ? params.chromeWidth : 0));
+	const chromeH = Math.max(0, Math.round(Number.isFinite(params.chromeHeight) ? params.chromeHeight : 0));
+	const maxGuestW = Math.max(1, workW - chromeW);
+	const maxGuestH = Math.max(1, workH - chromeH);
+
+	const crt = getCrtDisplaySize(params.guestWidth, params.guestHeight);
+	const curVpW = Math.max(1, Math.min(maxGuestW, Math.round(params.viewportWidth)));
+	const curVpH = Math.max(1, Math.min(maxGuestH, Math.round(params.viewportHeight)));
+
+	const fit = computeGuestCanvasFit(curVpW, curVpH, crt.width, crt.height, 'fit');
+	let targetVpW = fit.cssWidth;
+	let targetVpH = fit.cssHeight;
+
+	const minOuterW = Math.min(workW, Math.max(1, Math.round(params.minWidth ?? 320)));
+	const minOuterH = Math.min(workH, Math.max(1, Math.round(params.minHeight ?? 240)));
+	const minGuestW = Math.max(1, minOuterW - chromeW);
+	const minGuestH = Math.max(1, minOuterH - chromeH);
+	if (targetVpW < minGuestW || targetVpH < minGuestH) {
+		const upScale = Math.min(
+			maxGuestW / crt.width,
+			maxGuestH / crt.height,
+			Math.max(minGuestW / crt.width, minGuestH / crt.height)
+		);
+		targetVpW = Math.max(1, Math.min(maxGuestW, Math.round(crt.width * upScale)));
+		targetVpH = Math.max(1, Math.min(maxGuestH, Math.round(crt.height * upScale)));
+	}
+
+	const outerWidth = Math.min(workW, Math.max(minOuterW, targetVpW + chromeW));
+	const outerHeight = Math.min(workH, Math.max(minOuterH, targetVpH + chromeH));
+	const maxLeft = workLeft + Math.max(0, workW - outerWidth);
+	const maxTop = workTop + Math.max(0, workH - outerHeight);
+	const left = Math.round(Math.min(maxLeft, Math.max(workLeft, params.currentLeft)));
+	const top = Math.round(Math.min(maxTop, Math.max(workTop, params.currentTop)));
+	const changed = Math.abs(targetVpW - Math.round(params.viewportWidth)) > 1 || Math.abs(targetVpH - Math.round(params.viewportHeight)) > 1;
+
+	return {
+		outerWidth,
+		outerHeight,
+		viewportWidth: targetVpW,
+		viewportHeight: targetVpH,
+		left,
+		top,
+		changed,
+	};
+}

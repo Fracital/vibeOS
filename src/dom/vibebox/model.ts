@@ -2219,7 +2219,7 @@ export class VibeBoxStore {
 						migrated = true;
 					}
 					if (def) {
-						const targetCpus = Math.max(2, def.cpuCount ?? 2);
+						const targetCpus = def.cpuCount ?? 2;
 						if ((norm.cpuCount ?? 0) < targetCpus) {
 							norm.cpuCount = targetCpus;
 							migrated = true;

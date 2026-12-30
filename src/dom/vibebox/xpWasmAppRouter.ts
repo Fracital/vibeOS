@@ -668,6 +668,12 @@ const XP_EXCLUDED_PRELOAD_EXES: ReadonlySet<string> = new Set([
 
 function normalizeEditionPrefix(editionOrPreset: string): string {
 	const raw = String(editionOrPreset || '').toLowerCase().trim();
+	const winceMatch = raw.match(/wince(\d+)/);
+	if (winceMatch) {
+		const digits = winceMatch[1];
+		const normalized = digits.length === 1 ? `${digits}00` : digits;
+		return `wince${normalized}-`;
+	}
 	if (raw.includes('winnt4') || raw.includes('nt4')) return 'winnt4-';
 	if (raw.includes('tinyvista') || raw.includes('vista')) return 'vista-';
 	if (raw.includes('tiny7') || raw.includes('win7')) return 'win7-';
@@ -675,12 +681,21 @@ function normalizeEditionPrefix(editionOrPreset: string): string {
 	if (raw.includes('tiny10') || (raw.includes('win10') && !raw.includes('win101'))) return 'win10-';
 	if (raw.includes('tiny11') || raw.includes('win11')) return 'win11-';
 	if (raw.includes('win101') || raw.includes('1.01')) return 'win101-';
+	if (raw.includes('win203') || raw.includes('2.03')) return 'win203-';
 	if (raw.includes('win30') || raw.includes('3.0')) return 'win30-';
 	if (raw.includes('wince')) return 'wince';
 	return '';
 }
 
-export function getEditionWasmModuleUrls(editionOrPreset: string): string[] {
+export interface EditionWasmPreloadOptions {
+	/** Skip eager CORE_SHARED_WASM_URLS (e.g. vibe-edge.wasm) when a preset resumes from a snapshot. */
+	skipCoreShared?: boolean;
+}
+
+export function getEditionWasmModuleUrls(
+	editionOrPreset: string,
+	options?: EditionWasmPreloadOptions
+): string[] {
 	const prefix = normalizeEditionPrefix(editionOrPreset);
 	const seen = new Set<string>();
 	const urls: string[] = [];
@@ -695,14 +710,16 @@ export function getEditionWasmModuleUrls(editionOrPreset: string): string[] {
 		} else if (prefix) {
 			if (exe.startsWith(prefix)) push(entry.moduleUrl);
 		} else if (
-			!/^(winnt4|vista|win7|win81|win10|win11|win101|win30|wince\d+)-/.test(exe) &&
+			!/^(winnt4|vista|win7|win81|win10|win11|win101|win203|win30|wince\d+)-/.test(exe) &&
 			!XP_EXCLUDED_PRELOAD_EXES.has(exe)
 		) {
 			push(entry.moduleUrl);
 		}
 	}
-	for (const coreUrl of CORE_SHARED_WASM_URLS) {
-		push(coreUrl);
+	if (!options?.skipCoreShared) {
+		for (const coreUrl of CORE_SHARED_WASM_URLS) {
+			push(coreUrl);
+		}
 	}
 	return urls;
 }
@@ -714,9 +731,10 @@ export function getPreloadedWasmModule(url: string): Promise<WebAssembly.Module>
 export async function preloadEditionWasmModules(
 	editionOrPreset: string,
 	signal?: AbortSignal,
-	concurrency = 8
+	concurrency = 8,
+	options?: EditionWasmPreloadOptions
 ): Promise<number> {
-	const urls = getEditionWasmModuleUrls(editionOrPreset);
+	const urls = getEditionWasmModuleUrls(editionOrPreset, options);
 	if (urls.length === 0) return 0;
 	let loaded = 0;
 	let nextIdx = 0;
@@ -735,11 +753,17 @@ export async function preloadEditionWasmModules(
 		const compilePromise = (async (): Promise<WebAssembly.Module> => {
 			const res = await fetch(url, { signal });
 			if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
-			if (typeof WebAssembly.compileStreaming === 'function') {
+			if (
+				typeof WebAssembly.compileStreaming === 'function' &&
+				(res.headers.get('content-type') || '').toLowerCase().includes('application/wasm')
+			) {
 				try {
-					return await WebAssembly.compileStreaming(res.clone());
+					return await WebAssembly.compileStreaming(res);
 				} catch {
-					// Fallback when server omits application/wasm or streaming rejects
+					// If streaming fails, the response body is consumed; retry buffered below.
+					const retry = await fetch(url, { signal });
+					if (!retry.ok) throw new Error(`HTTP ${retry.status} loading ${url}`);
+					return await WebAssembly.compile(await retry.arrayBuffer());
 				}
 			}
 			const buf = await res.arrayBuffer();

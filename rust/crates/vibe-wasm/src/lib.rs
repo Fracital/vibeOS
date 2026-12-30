@@ -427,7 +427,9 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			// Compute initial screen dimensions without allocating or rendering a full RGBA
 			// framebuffer: the tile display path (vibe_display_present / convert_batch) reads
 			// directly from VRAM/VGA, and vibe_get_framebuffer renders h.fb on demand.
-			let (w, hh) = if m.board.hw.svga.is_enabled() {
+			let (w, hh) = if m.board.hw.vga.is_s3_mmio_enabled() {
+				(m.board.hw.s3.width.max(1), m.board.hw.s3.height.max(1))
+			} else if m.board.hw.svga.is_enabled() {
 				if m.board.hw.vga.dac_dirty && m.board.hw.svga.bpp == 8 {
 					m.board.hw.svga.load_vga_dac(&m.board.hw.vga.dac);
 				}
@@ -450,7 +452,10 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			h.display_vga_is_text = false;
 			h.width = w;
 			h.height = hh;
-			if h.host_dom_cursor_active && w > 0 && hh > 0 {
+			let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
+			m.mouse_engine.router.set_wince_mode(is_wince);
+			h.guest_mouse_sync.set_disabled(is_wince);
+			if h.host_dom_cursor_active && w > 0 && hh > 0 && !is_wince {
 				m.mouse_engine.router.set_last_pos((w / 2) as f64, (hh / 2) as f64);
 				if h.rust_cursor_suppression_enabled {
 					let _ = m.suppress_cursors_immediately(None);
@@ -764,7 +769,9 @@ pub unsafe extern "C" fn vibe_display_invalidate(h: *mut Host) {
 
 fn screen_dimensions(m: &Machine) -> (u32, u32) {
 	let hw = &m.board.hw;
-	if hw.svga.is_enabled() {
+	if hw.vga.is_s3_mmio_enabled() {
+		(hw.s3.width.max(1), hw.s3.height.max(1))
+	} else if hw.svga.is_enabled() {
 		(hw.svga.xres.max(1), hw.svga.yres.max(1))
 	} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
 		(hw.vga.width as u32, hw.vga.height as u32)
@@ -808,7 +815,7 @@ fn write_json_str(out: &mut String, s: &str) {
 
 fn should_skip_legacy_window_scan(m: &Machine) -> bool {
 	!m.cpu.sys.protected()
-		|| (!m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode())
+		|| (!m.board.hw.svga.is_enabled() && !m.board.hw.vga.is_s3_mmio_enabled() && m.board.hw.vga.is_text_mode())
 		|| m.cpu.sys.long_mode()
 		|| m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT
 }
@@ -986,12 +993,16 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 	h.last_mouse = Some((cx, cy));
 	h.last_buttons = btn;
 
+	let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
+	m.mouse_engine.router.set_wince_mode(is_wince);
+	h.guest_mouse_sync.set_disabled(is_wince);
+
 	let transport = m.mouse_transport();
 	if transport.is_absolute() {
 		return m.mouse_move_abs(tx, ty, btn) as u32;
 	}
 
-	if m.board.hw.svga.is_enabled() || !m.board.hw.vga.is_text_mode() {
+	if !is_wince && (m.board.hw.svga.is_enabled() || m.board.hw.vga.is_s3_mmio_enabled() || !m.board.hw.vga.is_text_mode()) {
 		let pair_hint = m.mouse_engine.modern_cursor.pair_pa().map(|pa| {
 			(pa, m.mouse_engine.modern_cursor.ptr_bytes())
 		});
@@ -1166,7 +1177,7 @@ pub unsafe extern "C" fn vibe_sync_win16_display_cursor(h: *mut Host) -> u32 {
 	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
 		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
 	}
-	if !m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode() {
+	if !m.board.hw.svga.is_enabled() && !m.board.hw.vga.is_s3_mmio_enabled() && m.board.hw.vga.is_text_mode() {
 		return 0;
 	}
 	let (sw, sh) = screen_dimensions(m);
@@ -1206,7 +1217,7 @@ pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
 	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
 		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
 	}
-	if !m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode() {
+	if !m.board.hw.svga.is_enabled() && !m.board.hw.vga.is_s3_mmio_enabled() && m.board.hw.vga.is_text_mode() {
 		h.cursor_json.clear();
 		return 0;
 	}
@@ -1287,7 +1298,7 @@ pub unsafe extern "C" fn vibe_is_guest_cursor_suppressed(h: *mut Host) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_ref() else { return 0 };
 	let suppressed = m.is_guest_cursor_suppressed()
-		|| (!m.board.hw.svga.is_enabled() && m.board.hw.vga.is_text_mode());
+		|| (!m.board.hw.svga.is_enabled() && !m.board.hw.vga.is_s3_mmio_enabled() && m.board.hw.vga.is_text_mode());
 	if suppressed { 1 } else { 0 }
 }
 
@@ -1507,7 +1518,7 @@ pub unsafe extern "C" fn vibe_send_wheel(h: *mut Host, notches: i32, _buttons: u
 pub unsafe extern "C" fn vibe_text_screen(h: *mut Host) -> *const u8 {
 	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null() };
 	match h.machine.as_ref() {
-		Some(m) if m.board.hw.vga.is_text_mode() && !m.board.hw.svga.is_enabled() => {
+		Some(m) if m.board.hw.vga.is_text_mode() && !m.board.hw.svga.is_enabled() && !m.board.hw.vga.is_s3_mmio_enabled() => {
 			h.text = m.text_screen();
 		}
 		_ => h.text.clear(),

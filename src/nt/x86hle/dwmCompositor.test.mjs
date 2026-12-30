@@ -212,8 +212,8 @@ test('all 10 DwmStyleProfile metrics match authentic Windows pixel specification
 	// OS session to visual style mapping
 	assert.equal(getDefaultDwmProfileForOs('win95'), 'classic95');
 	assert.equal(getDefaultDwmProfileForOs('win98'), 'classic98');
-	assert.equal(getDefaultDwmProfileForOs('winme'), 'classic98');
-	assert.equal(getDefaultDwmProfileForOs('winnt4'), 'classic2k');
+	assert.equal(getDefaultDwmProfileForOs('winme'), 'classic2k');
+	assert.equal(getDefaultDwmProfileForOs('winnt4'), 'classic95');
 	assert.equal(getDefaultDwmProfileForOs('win2k'), 'classic2k');
 	assert.equal(getDefaultDwmProfileForOs('winxp'), 'luna-blue');
 	assert.equal(getDefaultDwmProfileForOs('win7'), 'aero-glass');

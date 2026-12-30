@@ -75,6 +75,25 @@ const SCRATCH_PX: usize = (TILE * TILE) as usize;
 const RAYON_TILE_THRESHOLD: usize = 256;
 
 #[inline]
+fn copy_frame_rect(frame: &[u32], frame_w: u32, x: u32, y: u32, w: u32, h: u32, dst: &mut [u32]) {
+	let fw = frame_w as usize;
+	let rw = w as usize;
+	let rh = h as usize;
+	let sx = x as usize;
+	let sy = y as usize;
+	for row in 0..rh {
+		let src_start = (sy + row).saturating_mul(fw).saturating_add(sx);
+		let dst_start = row * rw;
+		let dst_row = &mut dst[dst_start..dst_start + rw];
+		if let Some(src_row) = frame.get(src_start..src_start + rw) {
+			dst_row.copy_from_slice(src_row);
+		} else {
+			dst_row.fill(0xFF00_0000);
+		}
+	}
+}
+
+#[inline]
 fn hash_pixels(px: &[u32]) -> u64 {
 	const MUL: u64 = 0x9E37_79B9_7F4A_7C15;
 	let mut h = 0xCBF2_9CE4_8422_2325u64;
@@ -113,6 +132,7 @@ enum Layout {
 	None,
 	Vga(u32, u32, u8),
 	Svga([u32; 6]),
+	S3(u32, u32),
 }
 
 pub struct Display {
@@ -130,6 +150,8 @@ pub struct Display {
 	pending: Vec<bool>,
 	/// Number of `true` entries in `pending` for O(1) idle publish() and early exit.
 	pending_count: usize,
+	/// Cached S3 Trio64 RGBA frame rendered via `hw.s3.render_with_crtc` for tile hashing/copies.
+	s3_frame: Vec<u32>,
 	/// Cached RGBA pixels of changed VGA tiles rendered during present() so convert_tile() and
 	/// convert_batch() copy them instead of rendering and hashing each tile a second time.
 	vga_tile_cache: Vec<u32>,
@@ -177,6 +199,7 @@ impl Display {
 			hash_valid: Vec::new(),
 			pending: Vec::new(),
 			pending_count: 0,
+			s3_frame: Vec::new(),
 			vga_tile_cache: Vec::new(),
 			vga_tile_cached: Vec::new(),
 			scratch_coords: Vec::new(),
@@ -235,9 +258,10 @@ impl Display {
 
 		let now_ms = m.elapsed().as_secs_f64() * 1000.0;
 		let hw = &mut m.board.hw;
-		let is_svga = hw.svga.is_active_for_render();
+		let is_s3 = hw.vga.is_s3_mmio_enabled();
+		let is_svga = !is_s3 && hw.svga.is_active_for_render();
 		let mut vga_palette_changed = false;
-		if !is_svga {
+		if !is_s3 && !is_svga {
 			let dac_changed = hw.vga.dac.as_slice() != &self.vga_dac[..];
 			let attr_changed = hw.vga.committed_attr_palette() != &self.vga_attr_palette;
 			vga_palette_changed = dac_changed || attr_changed;
@@ -263,7 +287,16 @@ impl Display {
 				return self.header.tile_count as usize;
 			}
 		}
-		let (layout, w, h) = if is_svga {
+		let (layout, w, h) = if is_s3 {
+			let (sw, sh) = hw.s3.render_with_crtc(
+				&hw.svga.vram,
+				&hw.vga.dac,
+				&hw.vga.crtc_regs,
+				&hw.vga.s3_crtc,
+				&mut self.s3_frame,
+			);
+			(Layout::S3(sw, sh), sw, sh)
+		} else if is_svga {
 			hw.svga.tick_mode_switch_hold();
 			// as Machine::render: an 8 bpp DISPI mode takes its palette from the VGA DAC
 			if hw.vga.dac_dirty && hw.svga.active_bpp() == 8 {
@@ -332,6 +365,25 @@ impl Display {
 					self.vga_attr_palette = *hw.vga.committed_attr_palette();
 					// Skip rendering all VGA tiles here; pending is already all true.
 					// convert_tile()/convert_batch() render each tile once and record its hash.
+				}
+				Layout::S3(..) => {
+					let tiles_x = self.tiles_x;
+					let tiles_y = self.tiles_y;
+					let mut px_buf = [0u32; SCRATCH_PX];
+					for ty in 0..tiles_y {
+						let y = ty * TILE;
+						let th = TILE.min(h - y);
+						let row_base = (ty * tiles_x) as usize;
+						for tx in 0..tiles_x {
+							let x = tx * TILE;
+							let tw = TILE.min(w - x);
+							let i = row_base + tx as usize;
+							let px = &mut px_buf[..(tw * th) as usize];
+							copy_frame_rect(&self.s3_frame, w, x, y, tw, th, px);
+							self.hashes[i] = hash_pixels(px);
+							self.hash_valid[i] = true;
+						}
+					}
 				}
 				Layout::None => {}
 			}
@@ -445,7 +497,25 @@ impl Display {
 					}
 				}
 			}
-			Layout::Vga(..) | Layout::None => {}
+			Layout::S3(..) if !invalidated => {
+				let tiles_x = self.tiles_x;
+				let tiles_y = self.tiles_y;
+				let mut px_buf = [0u32; SCRATCH_PX];
+				for ty in 0..tiles_y {
+					let y = ty * TILE;
+					let th = TILE.min(h - y);
+					let row_base = (ty * tiles_x) as usize;
+					for tx in 0..tiles_x {
+						let x = tx * TILE;
+						let tw = TILE.min(w - x);
+						let i = row_base + tx as usize;
+						let px = &mut px_buf[..(tw * th) as usize];
+						copy_frame_rect(&self.s3_frame, w, x, y, tw, th, px);
+						self.note_idx(i, hash_pixels(px));
+					}
+				}
+			}
+			Layout::S3(..) | Layout::Vga(..) | Layout::None => {}
 		}
 
 		self.header.width = w;
@@ -479,6 +549,7 @@ impl Display {
 					}
 				}
 			}
+			Layout::S3(fw, _) => copy_frame_rect(&self.s3_frame, fw, x, y, w, h, px),
 			Layout::None => return (0, 0),
 		}
 		(w, h)
@@ -530,10 +601,13 @@ impl Display {
 					})
 					.collect_into_vec(&mut self.scratch_hashes);
 			} else {
+				let s3_frame = &self.s3_frame[..];
 				atlas_slice.par_chunks_mut(SCRATCH_PX).zip(rects.par_iter()).for_each(|(slot, &(x, y, w, h))| {
 					let px = &mut slot[..(w * h) as usize];
-					if matches!(layout, Layout::Svga(_)) {
-						svga.convert_rect(x, y, w, h, px);
+					match layout {
+						Layout::Svga(_) => svga.convert_rect(x, y, w, h, px),
+						Layout::S3(fw, _) => copy_frame_rect(s3_frame, fw, x, y, w, h, px),
+						Layout::Vga(..) | Layout::None => {}
 					}
 				});
 			}
@@ -562,6 +636,7 @@ impl Display {
 							self.scratch_hashes.push((ti, hash_pixels(slot)));
 						}
 					}
+					Layout::S3(fw, _) => copy_frame_rect(&self.s3_frame, fw, x, y, w, h, slot),
 					Layout::None => {}
 				}
 			}
@@ -601,6 +676,7 @@ impl Display {
 		match self.layout {
 			Layout::Svga(k) => k[0],
 			Layout::Vga(w, _, _) => w,
+			Layout::S3(w, _) => w,
 			Layout::None => 0,
 		}
 	}
@@ -609,6 +685,7 @@ impl Display {
 		match self.layout {
 			Layout::Svga(k) => k[1],
 			Layout::Vga(_, h, _) => h,
+			Layout::S3(_, h) => h,
 			Layout::None => 0,
 		}
 	}
@@ -821,5 +898,69 @@ mod tests {
 		assert!(tiles.contains(&(0, 11)), "bottom tile (0, 11) must be listed");
 		assert!(!tiles.contains(&(0, 5)), "untouched middle tile (0, 5) must not be listed");
 		assert_eq!(d.hashes[mid_idx], sentinel, "untouched middle tile must not be hashed");
+	}
+
+	#[test]
+	fn s3_trio64_present_and_convert_produces_non_black_pixels() {
+		let mut mbr = vec![0u8; 512];
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = crate::disk::Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut m = Machine::boot_cold(
+			crate::machine::ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_disk(0x80, disk),
+		)
+		.expect("cold boot test machine");
+		let mut d = Display::new();
+		let ack = |d: &Display| {
+			let seq = d.header().seq.load(Ordering::Acquire);
+			d.header().consumed.store(seq, Ordering::Release);
+		};
+
+		// Enable S3 Trio64 LFB/MMIO via unlock CR39=0xA5 and CR58=0x13.
+		{
+			let vga = &mut m.board.hw.vga;
+			vga.out8(0x3D4, 0x39);
+			vga.out8(0x3D5, 0xA5);
+			vga.out8(0x3D4, 0x58);
+			vga.out8(0x3D5, 0x13);
+			assert!(vga.is_s3_mmio_enabled(), "S3 MMIO must be enabled");
+			// Palette index 6: teal (6-bit DAC 0, 32, 32).
+			vga.out8(0x3C8, 6);
+			vga.out8(0x3C9, 0);
+			vga.out8(0x3C9, 32);
+			vga.out8(0x3C9, 32);
+		}
+		m.board.hw.svga.vram[0..640 * 480].fill(6);
+
+		// 640x480 = 10 x 8 = 80 tiles.
+		assert_eq!(d.present(&mut m), 80);
+		assert_eq!((d.header().width, d.header().height), (640, 480));
+		let (tw, th) = d.convert_tile(&m, 0, 0);
+		assert_eq!((tw, th), (64, 64));
+		let px0 = d.scratch()[0];
+		assert_ne!(px0 & 0x00FF_FFFF, 0, "S3 convert_tile must produce non-black pixel");
+		assert_eq!(px0, 0xFF82_8200);
+
+		assert_eq!(d.convert_batch(&mut m, 0, 1), 1);
+		assert_eq!(d.atlas()[0], px0, "S3 convert_batch must match convert_tile");
+		ack(&d);
+
+		// Idle frame with no VRAM changes publishes 0 tiles.
+		assert_eq!(d.present(&mut m), 0);
+		ack(&d);
+
+		// Modifying a pixel inside tile (2, 1) dirties that tile and updates its output.
+		m.board.hw.vga.out8(0x3C8, 1);
+		m.board.hw.vga.out8(0x3C9, 63);
+		m.board.hw.vga.out8(0x3C9, 0);
+		m.board.hw.vga.out8(0x3C9, 0);
+		m.board.hw.svga.vram[(64 + 2) * 640 + (128 + 3)] = 1;
+		assert!(d.present(&mut m) >= 1);
+		assert!(d.tiles().contains(&(2, 1)));
+		let (tw2, th2) = d.convert_tile(&m, 2, 1);
+		assert_eq!((tw2, th2), (64, 64));
+		assert_eq!(d.scratch()[2 * 64 + 3], 0xFF00_00FF);
 	}
 }

@@ -6473,6 +6473,7 @@ export function openBundledWin32App(
 
 			stopRuntime = (): void => {
 				dismissBootOverlay();
+				const kernelToDispose = activeKernel;
 				activeKernel = null;
 				activeWorkerSession = null;
 				activeWorkerNtKernel = null;
@@ -6501,6 +6502,9 @@ export function openBundledWin32App(
 					k.dispose();
 				}
 				companionKernels.length = 0;
+				if (kernelToDispose) {
+					kernelToDispose.dispose();
+				}
 				for (const handle of companionHandles) {
 					handle.unregister();
 				}
@@ -14492,4 +14496,299 @@ export function openPortableAppCatalog(
 			};
 		},
 	});
+}
+
+export interface WinCe100ViewportCallbacks {
+	onStatus?: (msg: string) => void;
+	onError?: (err: string) => void;
+	onSize?: (w: number, h: number) => void;
+}
+
+export interface WinCe100ViewportHandle {
+	stop: () => void;
+	focus: () => void;
+}
+
+/**
+ * Mounts the real Windows CE 1.0 Pegasus PE32 binaries (shell32.exe + filesys.exe
+ * + coredll.dll + wceobstr.dat) inside a vibeBox VM viewport container so CE 1.0
+ * runs with the full VM chrome (menu bar, status bar, Manager Running state).
+ */
+export function mountWinCe100InViewport(
+	container: HTMLElement,
+	callbacks: WinCe100ViewportCallbacks = {},
+): WinCe100ViewportHandle {
+	const stage = document.createElement('div');
+	stage.className = 'wince100-viewport-stage';
+	stage.style.position = 'relative';
+	stage.style.width = '100%';
+	stage.style.height = '100%';
+	stage.style.minWidth = '480px';
+	stage.style.minHeight = '240px';
+	stage.style.overflow = 'hidden';
+	stage.style.background = '#008080';
+	container.replaceChildren(stage);
+
+	let disposed = false;
+	let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+		theme: 'win2k',
+		winTheme: winThemeForProfile('win95'),
+		osProfile: 'win95',
+		embedded: true,
+		autoInjectStyles: true,
+		enableAudio: true,
+	});
+	let shellKernel: X86HleKernel | null = null;
+	let filesysKernel: X86HleKernel | null = null;
+	let shellLoop: X86HleStepLoopHandle | null = null;
+	let filesysLoop: X86HleStepLoopHandle | null = null;
+	let detachRenderer: (() => void) | null = null;
+	let lastW = 0;
+	let lastH = 0;
+
+	const emitSize = (w: number, h: number): void => {
+		const rw = Math.max(1, Math.round(w));
+		const rh = Math.max(1, Math.round(h));
+		if (rw === lastW && rh === lastH) return;
+		lastW = rw;
+		lastH = rh;
+		callbacks.onSize?.(rw, rh);
+	};
+
+	const abortController = new AbortController();
+	const fetchGzippedAsset = async (url: string): Promise<Uint8Array> => {
+		const res = await fetch(url, { signal: abortController.signal });
+		if (!res.ok) {
+			throw new Error(`HTTP ${res.status} ${res.statusText || ''} fetching ${url}`.trim());
+		}
+		if (url.endsWith('.gz')) {
+			if (!res.body) {
+				throw new Error(`Empty response body while decompressing ${url}`);
+			}
+			const buf = await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+			return new Uint8Array(buf);
+		}
+		return new Uint8Array(await res.arrayBuffer());
+	};
+
+	const stop = (): void => {
+		if (disposed) return;
+		disposed = true;
+		abortController.abort();
+		if (shellLoop) {
+			shellLoop.stop();
+			shellLoop = null;
+		}
+		if (filesysLoop) {
+			filesysLoop.stop();
+			filesysLoop = null;
+		}
+		if (detachRenderer) {
+			detachRenderer();
+			detachRenderer = null;
+		}
+		if (shellKernel) {
+			shellKernel.dispose();
+			shellKernel = null;
+		}
+		if (filesysKernel) {
+			filesysKernel.dispose();
+			filesysKernel = null;
+		}
+		if (renderer) {
+			renderer.destroy();
+			renderer = null;
+		}
+		stage.remove();
+	};
+
+	const focus = (): void => {
+		renderer?.focusPrimaryWindow();
+	};
+
+	void (async () => {
+		try {
+			callbacks.onStatus?.('Loading Windows CE 1.0 assets...');
+			emitSize(480, 240);
+			const [vibeKernel, shellBytes, filesysBytes, coredllBytes, obstrBytes] = await Promise.all([
+				getKernel(),
+				fetchGzippedAsset('/wince/ce100/shell32.exe.gz'),
+				fetchGzippedAsset('/wince/ce100/filesys.exe.gz'),
+				fetchGzippedAsset('/wince/ce100/coredll.dll.gz'),
+				fetchGzippedAsset('/wince/ce100/wceobstr.dat.gz'),
+			]);
+			if (disposed || !renderer) return;
+
+			const ntKernel = await initNtKernelForProfile(vibeKernel.fs, 'win95');
+			if (disposed || !renderer) return;
+
+			const files: Record<string, Uint8Array> = {
+				'shell32.exe': shellBytes,
+				'filesys.exe': filesysBytes,
+				'coredll.dll': coredllBytes,
+				'wceobstr.dat': obstrBytes,
+			};
+			const cwd = 'C:\\Windows';
+			const env = { PegEmulDir: cwd };
+			const bootConfig = getInteractiveBootConfig(shellBytes.byteLength);
+
+			callbacks.onStatus?.('Starting filesys.exe...');
+			const fsKernel = await createMainThreadHleKernel({
+				kernel: ntKernel,
+				commandLine: quoteWinArg(`${cwd}\\filesys.exe`),
+				compatProfile: 'win95',
+				jitTiering: bootConfig.jitTiering,
+				systemProvider: win32SystemProvider,
+				memoryMb: 24,
+				maxMemoryMb: 64,
+				env,
+				callbacks: {
+					onStderr: (text) => {
+						if (!disposed && text.trim()) {
+							console.warn('[wince100 filesys]', text.trim());
+						}
+					},
+				},
+			});
+			if (disposed || !renderer) {
+				fsKernel.dispose();
+				return;
+			}
+			filesysKernel = fsKernel;
+			await fsKernel.loadBundle({
+				exeName: 'filesys.exe',
+				files,
+				cwd,
+			});
+			if (disposed || !renderer) return;
+
+			// Give filesys.exe a bounded warm-up slice to initialize wceobstr.dat and IPC handles
+			// before shell32.exe starts querying object store / shell IPC.
+			await fsKernel.runFrame(50_000, 50);
+			if (disposed || !renderer) return;
+
+			callbacks.onStatus?.('Starting shell32.exe...');
+			const treeSink = createCoalescedTreeSink((tree) => {
+				if (disposed || !renderer) return;
+				renderer.renderWindowTree(tree);
+				const primary = tree.windows.find((w) => w.visible && w.parentHwnd === 0);
+				if (primary) {
+					const pw = primary.rect.right - primary.rect.left;
+					const ph = primary.rect.bottom - primary.rect.top;
+					if (pw > 0 && ph > 0) {
+						emitSize(pw, ph);
+						callbacks.onStatus?.('Running');
+					}
+				}
+			});
+
+			const shKernel = await createMainThreadHleKernel({
+				kernel: ntKernel,
+				commandLine: quoteWinArg(`${cwd}\\shell32.exe`),
+				compatProfile: 'win95',
+				jitTiering: bootConfig.jitTiering,
+				systemProvider: win32SystemProvider,
+				memoryMb: 24,
+				maxMemoryMb: 64,
+				env,
+				netTransport: createFetchWinNetTransport((url, init) =>
+					stompFetch(url, init as Parameters<typeof stompFetch>[1]),
+				),
+				callbacks: {
+					onStderr: (text) => {
+						if (!disposed && text.trim()) {
+							console.warn('[wince100 shell32]', text.trim());
+						}
+					},
+					onWindowTreeUpdate: (tree) => {
+						if (disposed || !renderer) return;
+						treeSink.push(tree);
+					},
+					onFramebufferUpdate: (hwnd, width, height, rgba) => {
+						if (disposed || !renderer) return;
+						renderer.updateFramebuffer(hwnd, width, height, rgba);
+					},
+					onAudioPcm: (packet) => {
+						if (disposed || !renderer) return;
+						renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
+					},
+					onExit: (exitCode, reason) => {
+						if (disposed) return;
+						if (exitCode !== 0) {
+							console.warn(`[wince100] shell32.exe exited with code ${exitCode} (${reason})`);
+							callbacks.onError?.(`shell32.exe exited with code ${exitCode} (${reason})`);
+						} else {
+							console.warn(`[wince100] shell32.exe exited cleanly (${reason})`);
+							callbacks.onStatus?.('Stopped');
+						}
+					},
+				},
+			});
+			if (disposed || !renderer) {
+				shKernel.dispose();
+				return;
+			}
+			shellKernel = shKernel;
+			await shKernel.loadBundle({
+				exeName: 'shell32.exe',
+				files,
+				cwd,
+			});
+			if (disposed || !renderer) return;
+
+			detachRenderer = renderer.attachToKernel(shKernel);
+			const initialTree = shKernel.getWindowTreeSnapshot();
+			renderer.renderWindowTree(initialTree);
+			renderer.focusPrimaryWindow();
+			callbacks.onStatus?.('Running');
+
+			filesysLoop = fsKernel.stepLoop({
+				maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+				maxWallMs: bootConfig.maxWallMs,
+				bootMaxInstructionsPerFrame: bootConfig.bootMaxInstructionsPerFrame,
+				bootMaxWallMs: bootConfig.bootMaxWallMs,
+				frameIntervalMs: bootConfig.frameIntervalMs,
+				onExit: (result: X86HleRunResult) => {
+					if (disposed) return;
+					if (result.exitCode !== 0) {
+						callbacks.onError?.(
+							`filesys.exe exited with code ${result.exitCode} after ${result.instructions} instructions`,
+						);
+					}
+				},
+				onError: (err: unknown) => {
+					if (disposed || isAbortError(err)) return;
+					callbacks.onError?.(`filesys.exe error: ${formatError(err).summary}`);
+				},
+			});
+
+			shellLoop = shKernel.stepLoop({
+				maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+				maxWallMs: bootConfig.maxWallMs,
+				bootMaxInstructionsPerFrame: bootConfig.bootMaxInstructionsPerFrame,
+				bootMaxWallMs: bootConfig.bootMaxWallMs,
+				frameIntervalMs: bootConfig.frameIntervalMs,
+				onExit: (result: X86HleRunResult) => {
+					if (disposed) return;
+					if (result.exitCode !== 0) {
+						callbacks.onError?.(
+							`shell32.exe exited with code ${result.exitCode} after ${result.instructions} instructions`,
+						);
+					} else {
+						callbacks.onStatus?.('Stopped');
+					}
+				},
+				onError: (err: unknown) => {
+					if (disposed || isAbortError(err)) return;
+					callbacks.onError?.(`shell32.exe error: ${formatError(err).summary}`);
+				},
+			});
+		} catch (err) {
+			if (disposed || isAbortError(err)) return;
+			const msg = formatError(err).summary;
+			callbacks.onError?.(msg);
+		}
+	})();
+
+	return { stop, focus };
 }

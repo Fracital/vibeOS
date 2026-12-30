@@ -808,6 +808,71 @@ getKernelHmr().registerWasmReloader('vibe-hot', async (event) => {
 	if (!next) throw new Error(`Failed to hot-reload vibe-hot.wasm from ${event.url}`);
 });
 
+const VIBE_HOT_CACHE_NAME = 'vibeos-vm-assets-v1';
+
+function normalizeVibeHotUrl(url: string): string {
+	const q = url.indexOf('?');
+	if (q === -1) return url;
+	const base = url.slice(0, q);
+	const params = new URLSearchParams(url.slice(q + 1));
+	params.delete('v');
+	params.delete('h');
+	const rest = params.toString();
+	return rest ? `${base}?${rest}` : base;
+}
+
+function getSharedVibeHotBytePromises(): Map<string, Promise<ArrayBuffer | null>> {
+	const g = globalThis as { __vibeHotBytePromises?: Map<string, Promise<ArrayBuffer | null>> };
+	if (!g.__vibeHotBytePromises) {
+		g.__vibeHotBytePromises = new Map();
+	}
+	return g.__vibeHotBytePromises;
+}
+
+async function fetchVibeHotBytesDedupe(url: string): Promise<ArrayBuffer | null> {
+	const key = normalizeVibeHotUrl(url);
+	const shared = getSharedVibeHotBytePromises();
+	const inflight = shared.get(key);
+	if (inflight) return inflight;
+
+	const promise = (async (): Promise<ArrayBuffer | null> => {
+		let cache: Cache | null = null;
+		if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
+			try {
+				cache = await caches.open(VIBE_HOT_CACHE_NAME);
+				const hit = await cache.match(key);
+				if (hit && hit.ok) {
+					return await hit.arrayBuffer();
+				}
+			} catch {
+				cache = null;
+			}
+		}
+		const res = await fetch(url);
+		if (!res.ok) return null;
+		const buf = await res.arrayBuffer();
+		if (cache) {
+			try {
+				await cache.put(
+					key,
+					new Response(buf.slice(0), { headers: { 'content-type': 'application/wasm' } }),
+				);
+			} catch {
+				// Ignore Cache API quota or opaque-storage errors.
+			}
+		}
+		return buf;
+	})();
+
+	shared.set(key, promise);
+	promise.then((buf) => {
+		if (!buf && shared.get(key) === promise) shared.delete(key);
+	}, () => {
+		if (shared.get(key) === promise) shared.delete(key);
+	});
+	return promise;
+}
+
 export function ensureVibeHotLoaded(url = '/vibedos-wasm/vibe-hot.wasm'): Promise<VibeHotExports | null> {
 	if (disabled) return Promise.resolve(null);
 	if (cachedExports) return Promise.resolve(cachedExports);
@@ -817,26 +882,14 @@ export function ensureVibeHotLoaded(url = '/vibedos-wasm/vibe-hot.wasm'): Promis
 	}
 	loadPromise = (async () => {
 		try {
-			const res = await fetch(url);
-			if (!res.ok) return null;
-			if (
-				typeof WebAssembly.instantiateStreaming === 'function' &&
-				res.headers.get('content-type')?.includes('application/wasm')
-			) {
-				try {
-					const { instance } = await WebAssembly.instantiateStreaming(res, {});
-					if (!cachedExports) {
-						cachedExports = instance.exports as unknown as VibeHotExports;
-						resetScratchPointers();
-					}
-					return cachedExports;
-				} catch {
-					// Fall back to arrayBuffer instantiation if streaming fails.
-				}
+			const buf = await fetchVibeHotBytesDedupe(url);
+			if (!buf) {
+				loadPromise = null;
+				return null;
 			}
-			const buf = await res.arrayBuffer();
 			return await initVibeHotFromBytes(buf);
 		} catch {
+			loadPromise = null;
 			return null;
 		}
 	})();

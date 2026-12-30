@@ -1936,6 +1936,27 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			if (x && h && !restoring) {
 				flushPendingMouse();
 				lastWheelOk = x.vibe_mouse_wheel ? x.vibe_mouse_wheel(h, msg.notches) !== 0 : pointer.wheel(msg.notches);
+				// Windows 1.x/2.x/3.x and NT 3.x lack 4-byte IntelliMouse wheel support; translate
+				// unhandled wheel notches into bounded Up/Down arrow pulses so scrolling works in apps.
+				if (!lastWheelOk && msg.notches !== 0 && !isModernCursorEra()) {
+					const isLegacyNoWheel =
+						cursorEraSet === 'win31' ||
+						Boolean(
+							guestName &&
+								/windows\s*(?:1\.0|2\.0|3\.0|3\.1|nt\s*3)|win(?:101|203|30|31|311|nt3)/i.test(guestName)
+						);
+					if (isLegacyNoWheel) {
+						const stripXtNavExt = Boolean(guestName && /windows\s*1\.0|win101/i.test(guestName));
+						const base = msg.notches > 0 ? 0x50 : 0x48;
+						const sc = stripXtNavExt ? base : 0xe000 | base;
+						const pulses = Math.min(6, Math.max(1, Math.abs(Math.trunc(msg.notches)) * 2));
+						for (let i = 0; i < pulses; i++) {
+							x.vibe_send_key(h, sc, 1);
+							x.vibe_send_key(h, sc, 0);
+						}
+						lastWheelOk = true;
+					}
+				}
 				wakeOnInput();
 			}
 			break;

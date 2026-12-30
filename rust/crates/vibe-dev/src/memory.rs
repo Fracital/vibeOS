@@ -354,6 +354,9 @@ pub struct Chipset {
 	kbd_queue: VecDeque<KbdEntry>,
 	aux_count: usize,
 	aux_pkt_rem: u8,
+	/// True when the tail complete aux packet in `kbd_queue` is a pure-motion packet
+	/// (same buttons as the preceding packet, dz == 0 on IntelliMouse) safe to coalesce into.
+	aux_tail_coalescible: bool,
 	kbd_last: u8,
 	kbd_last_aux: bool,
 	kbd_pending: u8,
@@ -447,6 +450,7 @@ impl Chipset {
 			kbd_queue: VecDeque::new(),
 			aux_count: 0,
 			aux_pkt_rem: 0,
+			aux_tail_coalescible: false,
 			kbd_last: 0,
 			kbd_last_aux: false,
 			kbd_pending: 0,
@@ -628,42 +632,134 @@ impl Chipset {
 		self.aux_count
 	}
 
+	fn aux_packet_len(&self) -> usize {
+		if self.aux_device_id == 3 { 4 } else { 3 }
+	}
+
+	fn aux_queue_limit(&self) -> usize {
+		// Both caps are multiples of 12 (divisible by both 3-byte and 4-byte PS/2 packets).
+		if self.aux_irq_deliverable() { 4092 } else { 48 }
+	}
+
 	/// Drops one complete `pkt_len`-byte PS/2 mouse packet from `kbd_queue` without disturbing
 	/// `kbd_queue[0]`, any partial in-flight packet being read by the guest, or keyboard bytes.
+	/// Prefers evicting the oldest pure-motion packet (same buttons as previous packet, dz == 0)
+	/// so button edges survive queue saturation.
 	fn evict_oldest_aux_packet(&mut self, pkt_len: usize) -> bool {
 		let aux_count = self.aux_byte_count();
-		let rem = aux_count % pkt_len;
-		let skip = if rem > 0 { rem } else { pkt_len };
+		let skip = if self.aux_pkt_rem > 0 { self.aux_pkt_rem as usize } else { pkt_len };
 		if aux_count < skip + pkt_len {
 			return false;
 		}
+		// Collect positions of all aux entries after `skip` in-flight/head bytes.
+		let mut aux_indices = Vec::new();
 		let mut seen_aux = 0usize;
-		let mut dropped = 0usize;
-		self.kbd_queue.retain(|e| {
+		let mut prev_buttons: Option<u8> = None;
+		for (i, e) in self.kbd_queue.iter().enumerate() {
 			if !e.aux {
-				return true;
+				continue;
 			}
-			let idx = seen_aux;
+			if seen_aux == 0 && self.aux_pkt_rem == 0 && (e.byte & 0xC8) == 0x08 {
+				prev_buttons = Some(e.byte & 7);
+			}
+			if seen_aux >= skip {
+				aux_indices.push((i, e.byte));
+			}
 			seen_aux += 1;
-			if idx >= skip && dropped < pkt_len {
-				dropped += 1;
-				false
+		}
+		if aux_indices.len() < pkt_len {
+			return false;
+		}
+		let mut chosen_start: Option<usize> = None;
+		let mut fallback_start: Option<usize> = None;
+		let mut off = 0usize;
+		while off + pkt_len <= aux_indices.len() {
+			let b0 = aux_indices[off].1;
+			let is_motion_pkt = (b0 & 0xC8) == 0x08;
+			if is_motion_pkt {
+				if fallback_start.is_none() {
+					fallback_start = Some(off);
+				}
+				let btn = b0 & 7;
+				let wheel_zero = pkt_len < 4 || aux_indices[off + 3].1 == 0;
+				if prev_buttons == Some(btn) && wheel_zero {
+					chosen_start = Some(off);
+					break;
+				}
+				prev_buttons = Some(btn);
+				off += pkt_len;
 			} else {
-				true
+				// Do not drop or step across non-packet command responses (e.g. 0xFA/0xAA/0x00).
+				off += 1;
 			}
-		});
-		self.aux_count = self.aux_count.saturating_sub(dropped);
-		dropped == pkt_len
+		}
+		let Some(start) = chosen_start.or(fallback_start) else {
+			return false;
+		};
+		for &(idx, _) in aux_indices[start..start + pkt_len].iter().rev() {
+			self.kbd_queue.remove(idx);
+		}
+		self.aux_count = self.aux_count.saturating_sub(pkt_len);
+		if start + pkt_len == aux_indices.len() {
+			self.aux_tail_coalescible = false;
+		}
+		true
 	}
 
 	fn make_aux_room(&mut self, pkt_len: usize) {
-		// Both caps are multiples of 12 (divisible by both 3-byte and 4-byte PS/2 packets).
-		let limit = if self.aux_irq_deliverable() { 4092 } else { 48 };
+		let limit = self.aux_queue_limit();
 		while self.aux_byte_count() + pkt_len > limit {
 			if !self.evict_oldest_aux_packet(pkt_len) {
 				break;
 			}
 		}
+	}
+
+	/// Attempts to coalesce `(dx, dy)` into the pending tail pure-motion PS/2 packet when
+	/// the aux queue is full, clamping to `[-127, 127]` so signed 8-bit drivers never wrap.
+	/// Returns any remaining `(rx, ry)` that did not fit.
+	fn coalesce_aux_motion(&mut self, dx: i32, dy: i32, buttons: u8) -> (i32, i32) {
+		let pkt_len = self.aux_packet_len();
+		if !self.aux_tail_coalescible || self.aux_count < self.aux_pkt_rem as usize + pkt_len {
+			return (dx, dy);
+		}
+		let mut tail_indices = [0usize; 4];
+		let mut found = 0usize;
+		for (i, e) in self.kbd_queue.iter().enumerate().rev() {
+			if e.aux {
+				tail_indices[pkt_len - 1 - found] = i;
+				found += 1;
+				if found == pkt_len {
+					break;
+				}
+			}
+		}
+		if found != pkt_len {
+			self.aux_tail_coalescible = false;
+			return (dx, dy);
+		}
+		let b0 = self.kbd_queue[tail_indices[0]].byte;
+		let b1 = self.kbd_queue[tail_indices[1]].byte;
+		let b2 = self.kbd_queue[tail_indices[2]].byte;
+		let b3 = if pkt_len == 4 { self.kbd_queue[tail_indices[3]].byte } else { 0 };
+		if (b0 & 0xC8) != 0x08 || (b0 & 7) != (buttons & 7) || (pkt_len == 4 && b3 != 0) {
+			self.aux_tail_coalescible = false;
+			return (dx, dy);
+		}
+		let ox = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
+		let oy = if (b0 & 0x20) != 0 { (b2 as i32) - 256 } else { b2 as i32 };
+		let nx = (ox + dx).clamp(-127, 127);
+		let ny = (oy + dy).clamp(-127, 127);
+		let ax = nx - ox;
+		let ay = ny - oy;
+		if ax == 0 && ay == 0 {
+			return (dx, dy);
+		}
+		let nb0 = 0x08 | (buttons & 7) | if nx < 0 { 0x10 } else { 0 } | if ny < 0 { 0x20 } else { 0 };
+		self.kbd_queue[tail_indices[0]].byte = nb0;
+		self.kbd_queue[tail_indices[1]].byte = nx as u8;
+		self.kbd_queue[tail_indices[2]].byte = ny as u8;
+		(dx - ax, dy - ay)
 	}
 
 	fn enqueue(&mut self, byte: u8, aux: bool) {
@@ -769,14 +865,33 @@ impl Chipset {
 	}
 
 	/// A PS/2 mouse movement packet (dx right, dy up), split into steps of at most 255.
+	/// Strictly packet-atomic (3 bytes, or 4 on IntelliMouse): never enqueues or drops partial
+	/// packet bytes. When the aux queue is full, coalesces consecutive pure-motion packets with
+	/// the same button state (clamped to `[-127, 127]`) instead of overflowing or dropping.
 	pub fn push_mouse(&mut self, dx: i32, dy: i32, buttons: u8) {
 		let prev = self.aux_buttons;
 		self.aux_buttons = buttons & 7;
 		if !self.aux_enabled || !self.aux_reporting {
 			return;
 		}
-		let pkt_len = if self.aux_device_id == 3 { 4 } else { 3 };
-		let (mut rx, mut ry) = (dx, dy);
+		let is_edge = prev != self.aux_buttons;
+		let pkt_len = self.aux_packet_len();
+		let limit = self.aux_queue_limit();
+		// Only coalesce when the queue is full so normal unaccelerated micro-packets (2px),
+		// homing separation, and [-127, 127] packet boundaries stay intact.
+		let (mut rx, mut ry) = if !is_edge
+			&& self.aux_tail_coalescible
+			&& (dx != 0 || dy != 0)
+			&& self.aux_byte_count() + pkt_len > limit
+		{
+			let rem = self.coalesce_aux_motion(dx, dy, self.aux_buttons);
+			if rem.0 == 0 && rem.1 == 0 {
+				return;
+			}
+			rem
+		} else {
+			(dx, dy)
+		};
 		loop {
 			let sx = rx.clamp(-255, 255);
 			let sy = ry.clamp(-255, 255);
@@ -786,13 +901,19 @@ impl Chipset {
 			let b = if last { self.aux_buttons } else { prev };
 			let b0 = 0x08 | (b & 7) | if sx < 0 { 0x10 } else { 0 } | if sy < 0 { 0x20 } else { 0 };
 			self.make_aux_room(pkt_len);
+			if self.aux_byte_count() + pkt_len > limit {
+				// Never push partial PS/2 bytes or exceed the packet-aligned queue cap.
+				self.aux_tail_coalescible = false;
+				return;
+			}
 			self.enqueue(b0, true);
 			self.enqueue(sx as u8, true);
 			self.enqueue(sy as u8, true);
-			if self.aux_device_id == 3 {
+			if pkt_len == 4 {
 				self.enqueue(0, true);
 			}
 			if last {
+				self.aux_tail_coalescible = !is_edge;
 				break;
 			}
 		}
@@ -805,11 +926,16 @@ impl Chipset {
 			return false;
 		}
 		self.aux_buttons = buttons & 7;
+		self.aux_tail_coalescible = false;
+		let limit = self.aux_queue_limit();
 		let mut left = z;
 		while left != 0 {
 			let step = left.clamp(-8, 7);
 			left -= step;
 			self.make_aux_room(4);
+			if self.aux_byte_count() + 4 > limit {
+				return false;
+			}
 			self.enqueue(0x08 | self.aux_buttons, true);
 			self.enqueue(0, true);
 			self.enqueue(0, true);
@@ -878,6 +1004,7 @@ impl Chipset {
 	}
 
 	fn aux_byte(&mut self, v: u8) {
+		self.aux_tail_coalescible = false;
 		if self.aux_expect != 0 {
 			let cmd = self.aux_expect;
 			self.aux_expect = 0;
@@ -1011,11 +1138,14 @@ impl Chipset {
 				if let Some(e) = self.kbd_queue.pop_front() {
 					if e.aux {
 						self.aux_count = self.aux_count.saturating_sub(1);
-						let pkt_len = if self.aux_device_id == 3 { 4 } else { 3 } as u8;
+						let pkt_len = self.aux_packet_len() as u8;
 						if self.aux_pkt_rem == 0 {
 							self.aux_pkt_rem = pkt_len.saturating_sub(1);
 						} else {
 							self.aux_pkt_rem = self.aux_pkt_rem.saturating_sub(1);
+						}
+						if self.aux_count == 0 || self.aux_count <= self.aux_pkt_rem as usize {
+							self.aux_tail_coalescible = false;
 						}
 					}
 					self.kbd_last = e.byte;
@@ -1394,6 +1524,7 @@ impl Chipset {
 		let k = &v["kbd"];
 		self.kbd_queue.clear();
 		self.aux_count = 0;
+		self.aux_tail_coalescible = false;
 		if let Some(q) = k["queue"].as_array() {
 			for e in q {
 				let aux = flag(e, "isAux");
@@ -1816,5 +1947,105 @@ mod tests {
 		// After terminal count: OUT bit 7 is 1.
 		pit.write_control(0xE2);
 		assert_eq!(pit.read_channel(0) & 0x80, 0x80);
+	}
+
+	fn read_all_ps2_packets(chip: &mut Chipset, pkt_len: usize) -> Vec<(i32, i32, u8, i8)> {
+		let mut raw = Vec::new();
+		while chip.kbd_queue_len().0 > 0 {
+			let b = chip.in8(0x60);
+			raw.push(b);
+		}
+		assert_eq!(raw.len() % pkt_len, 0, "aux stream must be strictly packet-aligned");
+		raw.chunks_exact(pkt_len)
+			.map(|c| {
+				assert_eq!(c[0] & 0x08, 0x08, "PS/2 sync bit 3 must stay set");
+				let dx = if (c[0] & 0x10) != 0 { (c[1] as i32) - 256 } else { c[1] as i32 };
+				let dy = if (c[0] & 0x20) != 0 { (c[2] as i32) - 256 } else { c[2] as i32 };
+				let dz = if pkt_len == 4 { c[3] as i8 } else { 0 };
+				(dx, dy, c[0] & 7, dz)
+			})
+			.collect()
+	}
+
+	#[test]
+	fn push_mouse_coalesces_motion_flood_and_preserves_button_edges() {
+		let mut chip = Chipset::new(16 << 20);
+		// Keep IRQ12 masked so queue hits the 48-byte (16 x 3-byte packet) cap under flood.
+		chip.out8(0xA1, 0xFF);
+		chip.kbd_command = 0x45;
+		chip.set_aux_state(true, true, Some(false));
+
+		// Press left button, then flood 60 small pure-motion packets while holding it.
+		chip.push_mouse(0, 0, 1);
+		for _ in 0..60 {
+			chip.push_mouse(2, -1, 1);
+		}
+		// Queue must stay packet-aligned and within the 48-byte cap (no overflow, no eviction of edge).
+		assert_eq!(chip.kbd_queue_len(), (48, 48));
+		// Release left button; queue stays strictly 3-byte aligned at 48 bytes.
+		chip.push_mouse(0, 0, 0);
+		assert_eq!(chip.kbd_queue_len(), (48, 48));
+
+		let pkts = read_all_ps2_packets(&mut chip, 3);
+		assert_eq!(pkts.len(), 16);
+		// Initial press packet preserved at the front.
+		assert_eq!(pkts[0], (0, 0, 1, 0));
+		// Final release packet preserved at the end.
+		assert_eq!(pkts[15], (0, 0, 0, 0));
+		// Every packet stays strictly inside [-127, 127].
+		for (dx, dy, _, _) in &pkts {
+			assert!((-127..=127).contains(dx));
+			assert!((-127..=127).contains(dy));
+		}
+		// One pure-motion packet (2, -1) was evicted to make room for the release edge;
+		// the remaining 14 motion packets stay coalesced and preserve sign/ratio.
+		let sum_x: i32 = pkts.iter().map(|p| p.0).sum();
+		let sum_y: i32 = pkts.iter().map(|p| p.1).sum();
+		assert_eq!((sum_x, sum_y), (118, -59));
+	}
+
+	#[test]
+	fn push_mouse_is_packet_atomic_under_full_queue() {
+		let mut chip = Chipset::new(16 << 20);
+		// Keep IRQ12 masked so queue uses the smaller 48-byte (16 x 3-byte packet) cap.
+		chip.out8(0xA1, 0xFF);
+		chip.kbd_command = 0x45;
+		chip.set_aux_state(true, true, Some(false));
+
+		// Fill with alternating button edges so eviction must stay packet-aligned.
+		for i in 0..30 {
+			let btn = (i & 1) as u8;
+			chip.push_mouse(1, 0, btn);
+			assert_eq!(chip.kbd_queue_len().1 % 3, 0);
+			assert!(chip.kbd_queue_len().1 <= 48);
+		}
+
+		let pkts = read_all_ps2_packets(&mut chip, 3);
+		assert_eq!(pkts.len(), 16);
+	}
+
+	#[test]
+	fn push_mouse_coalesces_4byte_intellimouse_without_touching_wheel() {
+		let mut chip = Chipset::new(16 << 20);
+		// Keep IRQ12 masked so queue uses the 48-byte (12 x 4-byte packet) cap.
+		chip.out8(0xA1, 0xFF);
+		chip.kbd_command = 0x45;
+		chip.set_aux_device_id(3);
+		chip.set_aux_state(true, true, Some(false));
+
+		// Fill with 10 pure-motion packets, then a wheel packet, then 3 more motion packets.
+		for _ in 0..10 {
+			chip.push_mouse(1, 0, 0);
+		}
+		assert!(chip.push_mouse_wheel(2, 0));
+		chip.push_mouse(3, 2, 0);
+		chip.push_mouse(4, -5, 0);
+		chip.push_mouse(1, 1, 0);
+		assert_eq!(chip.kbd_queue_len(), (48, 48));
+
+		let pkts = read_all_ps2_packets(&mut chip, 4);
+		assert_eq!(pkts.len(), 12);
+		assert_eq!(pkts[10], (0, 0, 0, 2), "wheel packet must remain intact");
+		assert_eq!(pkts[11], (8, -2, 0, 0), "motion packets after wheel coalesce cleanly");
 	}
 }

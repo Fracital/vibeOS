@@ -122,6 +122,9 @@ export function shouldPreferBrowserWasmJit(vm: Pick<VmConfig, 'osFamily' | 'pres
 	}
 	if (!BROWSER_WASM_JIT_WINDOWS_FAMILIES.has(vm.osFamily)) return false;
 	if (vm.presetKey && REAL_MODE_WINDOWS_PRESETS.has(vm.presetKey)) return false;
+	// Route Windows CE snapshots onto VibeRustSession (vibe-core-mt.wasm) for S3 Trio64
+	// rendering and packet-atomic WinCE PS/2 mouse handling.
+	if (vm.presetKey && /wince/i.test(vm.presetKey)) return false;
 	return true;
 }
 
@@ -151,11 +154,205 @@ export function shouldPreferNativeWasmOs(vm: Pick<VmConfig, 'osFamily' | 'preset
 // Windows XP boots real Windows XP (VibeDosSession / DosWasmJit + vibe-hot.wasm)
 // by default in the browser. VibeNativeWinSession is only used when explicitly selected or
 // when localStorage['vibebox.nativeWasmOs.force'] === '1'.
+class WinCe100Session implements VmSession {
+	readonly vmId: string;
+	readonly config: VmConfig;
+	readonly engine = 'vibedos' as const;
+	private handle: { stop: () => void; focus: () => void } | null = null;
+	private container: HTMLElement | null = null;
+	private callbacks: VmSessionCallbacks = {};
+	private running = false;
+	private paused = false;
+	private startedAt: number | null = null;
+	private audioMuted = false;
+	private cableConnected = true;
+	private nativeW = 480;
+	private nativeH = 240;
+
+	constructor(config: VmConfig) {
+		this.vmId = config.id;
+		this.config = config;
+	}
+
+	async start(screenContainer: HTMLElement, callbacks: VmSessionCallbacks = {}): Promise<void> {
+		this.stopSync();
+		this.container = screenContainer;
+		this.callbacks = callbacks;
+		this.running = true;
+		this.paused = false;
+		this.startedAt = Date.now();
+		vibeBoxStore.setState(this.vmId, 'running');
+		callbacks.onProgress?.('Starting Windows CE 1.0...', 0.2);
+		try {
+			const { mountWinCe100InViewport } = await import('../win32Runner');
+			if (!this.running || this.container !== screenContainer) return;
+			this.handle = mountWinCe100InViewport(screenContainer, {
+				onStatus: (msg) => {
+					if (msg === 'Running') {
+						vibeBoxStore.setState(this.vmId, 'running');
+						this.callbacks.onProgress?.(msg, 1);
+					} else if (msg === 'Stopped') {
+						this.running = false;
+						vibeBoxStore.setState(this.vmId, 'powered-off');
+						this.callbacks.onStopped?.();
+					} else {
+						this.callbacks.onProgress?.(msg, 0.8);
+					}
+				},
+				onError: (err) => {
+					this.callbacks.onError?.(err);
+				},
+				onSize: (w, h) => {
+					this.nativeW = Math.max(1, Math.round(w));
+					this.nativeH = Math.max(1, Math.round(h));
+					this.callbacks.onScreenSize?.(this.nativeW, this.nativeH, true);
+				},
+			});
+			this.callbacks.onScreenSize?.(this.nativeW, this.nativeH, true);
+			this.callbacks.onReady?.();
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			this.running = false;
+			vibeBoxStore.setState(this.vmId, 'powered-off');
+			this.callbacks.onError?.(msg);
+		}
+	}
+
+	private stopSync(): void {
+		if (this.handle) {
+			try {
+				this.handle.stop();
+			} catch {
+				// Ignore teardown errors from an already-stopped WinCE 1.0 stage.
+			}
+			this.handle = null;
+		}
+		this.running = false;
+		this.paused = false;
+		this.startedAt = null;
+	}
+
+	async stop(): Promise<void> {
+		const wasRunning = this.running;
+		this.stopSync();
+		if (wasRunning) {
+			this.callbacks.onStopped?.();
+		}
+	}
+
+	async pause(): Promise<void> {
+		this.paused = true;
+	}
+
+	resume(): void {
+		this.paused = false;
+	}
+
+	reset(): void {
+		if (this.container) {
+			void this.start(this.container, this.callbacks);
+		}
+	}
+
+	restart(): void {
+		this.reset();
+	}
+
+	acpiShutdown(): void {
+		void this.stop();
+	}
+
+	focus(): void {
+		this.handle?.focus();
+	}
+
+	async sendCtrlAltDel(): Promise<void> {}
+	async sendCtrlAltBackspace(): Promise<void> {}
+	async sendScancodes(_codes: number[]): Promise<void> {}
+	async sendText(_text: string): Promise<void> {}
+	setKeyboardEnabled(_enabled: boolean): void {}
+	setMouseEnabled(_enabled: boolean): void {}
+	lockMouse(): void {}
+	setAudioMuted(muted: boolean): void {
+		this.audioMuted = muted;
+	}
+	setCableConnected(connected: boolean): void {
+		this.cableConnected = connected;
+	}
+	setFocused(focused: boolean): void {
+		if (focused) this.handle?.focus();
+	}
+	setVisible(_visible: boolean): void {}
+	setScale(_mode: 'fit' | 'fill' | 'fixed', _scale?: number): void {}
+	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
+		return { width: this.nativeW, height: this.nativeH, isGraphical: true };
+	}
+	getInstance(): unknown {
+		return this.handle;
+	}
+	isRunning(): boolean {
+		return this.running;
+	}
+	isPaused(): boolean {
+		return this.paused;
+	}
+	isAudioMuted(): boolean {
+		return this.audioMuted;
+	}
+	isCableConnected(): boolean {
+		return this.cableConnected;
+	}
+	isRemote(): boolean {
+		return false;
+	}
+	capturePreview(): string | null {
+		return null;
+	}
+	captureScreenshot(): string | null {
+		return null;
+	}
+	async saveState(): Promise<ArrayBuffer> {
+		throw new Error('Windows CE 1.0 viewport session does not support state snapshots.');
+	}
+	async restoreState(_buf: ArrayBuffer): Promise<void> {
+		throw new Error('Windows CE 1.0 viewport session does not support state snapshots.');
+	}
+	getStats() {
+		return {
+			running: this.running,
+			paused: this.paused,
+			startedAt: this.startedAt,
+			uptimeMs: this.startedAt ? Math.max(0, Date.now() - this.startedAt) : 0,
+			memoryMb: this.config.memoryMb,
+			cpuCount: 1,
+			engine: this.engine,
+			net: {
+				txBytes: 0,
+				rxBytes: 0,
+				txPackets: 0,
+				rxPackets: 0,
+				connected: this.cableConnected,
+				backend: 'none' as const,
+				relayUrl: '',
+				lastError: null,
+			},
+			diskReads: 0,
+			diskWrites: 0,
+		};
+	}
+	async destroy(): Promise<void> {
+		await this.stop();
+	}
+}
+
 export function createVmSession(
 	vm: VmConfig,
 	cold = false,
 	requestedEngine?: SwitchableNativeEngine
 ): VmSession {
+	if (vm.presetKey === 'vibedos-wince100' || vm.id === 'vibedos-wince100') {
+		return new WinCe100Session(vm);
+	}
 	if (isAlwaysNativeWinPreset(vm)) {
 		return new VibeNativeWinSession(vm);
 	}
@@ -218,6 +415,7 @@ import {
 import {
 	GuestResizeLoopGuard,
 	computeAlignedLaunchBounds,
+	computeAspectLockedWindowBounds,
 	computeClampedWindowBounds,
 	computeGuestAutoResizeTarget,
 	computeGuestResizeHintDelay,
@@ -3086,6 +3284,55 @@ export function launchVmRuntime(
 						}
 					} else if (dynamicGuestResize && autoResizeGuest && !scaledMode && !seamlessMode && vpW > 0 && vpH > 0) {
 						scheduleGuestResizeHint(vpW, vpH, true);
+					} else if (
+						!dynamicGuestResize &&
+						autoResizeGuest &&
+						!scaledMode &&
+						!seamlessMode &&
+						!fullscreenMode &&
+						!windowHandle.isMaximized() &&
+						vpW > 0 &&
+						vpH > 0
+					) {
+						const native = session.getNativeDisplaySize();
+						const { chromeW, chromeH } = measureWindowChrome();
+						const winEl = windowHandle.element;
+						const work = getDesktopWorkarea();
+						const parsedLeft = Number.parseFloat(winEl.style.left);
+						const parsedTop = Number.parseFloat(winEl.style.top);
+						const curLeft = Number.isFinite(parsedLeft) ? parsedLeft : winEl.offsetLeft;
+						const curTop = Number.isFinite(parsedTop) ? parsedTop : winEl.offsetTop;
+						const locked = computeAspectLockedWindowBounds({
+							viewportWidth: vpW,
+							viewportHeight: vpH,
+							guestWidth: native.width,
+							guestHeight: native.height,
+							chromeWidth: chromeW,
+							chromeHeight: chromeH,
+							workarea: work,
+							currentLeft: curLeft,
+							currentTop: curTop,
+							minWidth: 420,
+							minHeight: 320,
+						});
+						if (locked.changed) {
+							adjustingWindowSize = true;
+							if (isVibeNativeHost()) {
+								windowHandle.setSize(locked.outerWidth, locked.outerHeight);
+							} else {
+								windowHandle.setBounds(locked.left, locked.top, locked.outerWidth, locked.outerHeight);
+							}
+							lastObservedVpW = locked.viewportWidth;
+							lastObservedVpH = locked.viewportHeight;
+							if (adjustWindowRaf) window.cancelAnimationFrame(adjustWindowRaf);
+							adjustWindowRaf = window.requestAnimationFrame(() => {
+								adjustWindowRaf = 0;
+								adjustingWindowSize = false;
+								if (!closed) {
+									applyDisplayScale(true, viewport.clientWidth, viewport.clientHeight);
+								}
+							});
+						}
 					}
 					applyDisplayScale(true);
 					if (windowHandle.element.classList.contains('is-focused') && !childDialogs.hasOpen() && !miniMenubar?.isOpen()) {

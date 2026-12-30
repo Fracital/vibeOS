@@ -99,6 +99,10 @@ pub struct MouseRouter {
 	last_buttons: u8,
 	subpixel: SubpixelDelta,
 	active_transport: MouseTransport,
+	/// True for Windows CE guests: bypasses 2px ballistic-avoidance splitting and clamps PS/2
+	/// deltas (including homing) strictly to `[-127, 127]` so CE's PS/2 driver never overflows
+	/// or gets flooded by dozens of micro-packets per sweep.
+	wince_mode: bool,
 }
 
 impl Default for MouseRouter {
@@ -116,6 +120,7 @@ impl Default for MouseRouter {
 			last_buttons: 0,
 			subpixel: SubpixelDelta::default(),
 			active_transport: MouseTransport::None,
+			wince_mode: false,
 		}
 	}
 }
@@ -166,6 +171,16 @@ impl MouseRouter {
 		self.active_transport
 	}
 
+	/// Enables or disables Windows CE PS/2 handling (1-packet `[-127, 127]` deltas without
+	/// 2px micro-packet splitting, and `[-127, 127]` clamped homing steps).
+	pub fn set_wince_mode(&mut self, enabled: bool) {
+		self.wince_mode = enabled;
+	}
+
+	pub fn wince_mode(&self) -> bool {
+		self.wince_mode
+	}
+
 	pub fn last_pos(&self) -> Option<(u32, u32)> {
 		match (self.last_x, self.last_y) {
 			(Some(x), Some(y)) => Some((x.max(0.0).round() as u32, y.max(0.0).round() as u32)),
@@ -178,6 +193,44 @@ impl MouseRouter {
 	pub fn set_last_pos(&mut self, x: f64, y: f64) {
 		self.last_x = Some(x.max(0.0));
 		self.last_y = Some(y.max(0.0));
+	}
+
+	/// Sends PS/2 relative delta `(dx, dy)` in `[-127, 127]` clamped packets without
+	/// micro-packet splitting. Only the final packet carries the new button state.
+	fn push_ps2_clamped_127(chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
+		const MAX_PS2_PACKET_STEP: i32 = 127;
+		let mut rx = dx;
+		let mut ry = dy;
+		if rx == 0 && ry == 0 {
+			chip.push_mouse(0, 0, buttons);
+			return;
+		}
+		while rx != 0 || ry != 0 {
+			let sx = rx.clamp(-MAX_PS2_PACKET_STEP, MAX_PS2_PACKET_STEP);
+			let sy = ry.clamp(-MAX_PS2_PACKET_STEP, MAX_PS2_PACKET_STEP);
+			rx -= sx;
+			ry -= sy;
+			let b = if rx == 0 && ry == 0 { buttons } else { prev_buttons };
+			chip.push_mouse(sx, sy, b);
+		}
+	}
+
+	fn push_ps2_delta(&self, chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
+		if self.wince_mode {
+			Self::push_ps2_clamped_127(chip, dx, dy, buttons, prev_buttons);
+		} else {
+			Self::push_ps2_unaccel(chip, dx, dy, buttons, prev_buttons);
+		}
+	}
+
+	fn push_ps2_home(&self, chip: &mut Chipset, w: u32, h: u32, buttons: u8) {
+		let hx = -(w as i32 + 32);
+		let hy = h as i32 + 32;
+		if self.wince_mode {
+			Self::push_ps2_clamped_127(chip, hx, hy, buttons, buttons);
+		} else {
+			chip.push_mouse(hx, hy, buttons);
+		}
 	}
 
 	/// Splits a PS/2 relative delta `(dx, dy)` (PS/2 Y-up sign) into sequential PS/2 packets:
@@ -336,13 +389,13 @@ impl MouseRouter {
 							let (dx, dy) = match (self.last_x, self.last_y) {
 								(Some(lx), Some(ly)) => (tx - lx, ty - ly),
 								_ => {
-									t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, 0);
+									self.push_ps2_home(t.chip, w, h, 0);
 									(tx, ty)
 								}
 							};
 							let (ix, iy) = self.subpixel.add(dx, dy);
 							if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-								Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
+								self.push_ps2_delta(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
 							}
 							transport = MouseTransport::Ps2Aux;
 							self.active_transport = MouseTransport::Ps2Aux;
@@ -354,13 +407,13 @@ impl MouseRouter {
 					let (dx, dy) = match (self.last_x, self.last_y) {
 						(Some(lx), Some(ly)) => (tx - lx, ty - ly),
 						_ => {
-							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, 0);
+							self.push_ps2_home(t.chip, w, h, 0);
 							(tx, ty)
 						}
 					};
 					let (ix, iy) = self.subpixel.add(dx, dy);
 					if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-						Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
+						self.push_ps2_delta(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
 					}
 				}
 			}
@@ -374,9 +427,16 @@ impl MouseRouter {
 				if (t.chip.kbd_command & 2) == 0 {
 					t.chip.set_aux_state(true, true, Some(true));
 				}
+				let wince = self.wince_mode;
 				self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
 					if is_home {
-						t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
+						if wince {
+							Self::push_ps2_clamped_127(t.chip, -(w as i32 + 32), h as i32 + 32, b, b);
+						} else {
+							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
+						}
+					} else if wince {
+						Self::push_ps2_clamped_127(t.chip, ix as i32, -(iy as i32), b, prev);
 					} else {
 						Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), b, prev);
 					}
@@ -412,9 +472,16 @@ impl MouseRouter {
 					if !t.chip.aux_reporting() || (t.chip.kbd_command & 2) == 0 {
 						t.chip.set_aux_state(true, true, Some(true));
 					}
+					let wince = self.wince_mode;
 					self.dispatch_relative_from_abs(tx, ty, btn, |is_home, ix, iy, b, prev| {
 						if is_home {
-							t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
+							if wince {
+								Self::push_ps2_clamped_127(t.chip, -(w as i32 + 32), h as i32 + 32, b, b);
+							} else {
+								t.chip.push_mouse(-(w as i32 + 32), h as i32 + 32, b);
+							}
+						} else if wince {
+							Self::push_ps2_clamped_127(t.chip, ix as i32, -(iy as i32), b, prev);
 						} else {
 							Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), b, prev);
 						}
@@ -507,7 +574,7 @@ impl MouseRouter {
 						if self.vmmouse_stalled {
 							let (ix, iy) = self.subpixel.add(dx, dy);
 							if ix != 0.0 || iy != 0.0 || btn != self.last_buttons {
-								Self::push_ps2_unaccel(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
+								self.push_ps2_delta(t.chip, ix as i32, -(iy as i32), btn, self.last_buttons);
 							}
 							transport = MouseTransport::Ps2Aux;
 							self.active_transport = MouseTransport::Ps2Aux;
@@ -7563,5 +7630,124 @@ mod tests {
 			assert_eq!(tr, MouseTransport::VBoxVmmDev);
 		}
 		assert_eq!(vmm_router.last_pos(), None);
+	}
+
+	fn drain_ps2_3byte_packets(chip: &mut Chipset) -> Vec<(i32, i32, u8)> {
+		let mut out = Vec::new();
+		while chip.kbd_queue_len().1 >= 3 {
+			let b0 = chip.in8(0x60);
+			let b1 = chip.in8(0x60);
+			let b2 = chip.in8(0x60);
+			assert_eq!(b0 & 0x08, 0x08);
+			let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
+			let dy = if (b0 & 0x20) != 0 { (b2 as i32) - 256 } else { b2 as i32 };
+			out.push((dx, dy, b0 & 7));
+		}
+		assert_eq!(chip.kbd_queue_len().1, 0);
+		out
+	}
+
+	#[test]
+	fn wince_mode_sends_single_clamped_ps2_packet_without_micro_splitting() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+		let mut router = MouseRouter::default();
+		router.set_wince_mode(true);
+		router.set_last_pos(100.0, 100.0);
+
+		let tr = {
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			router.move_abs(&mut targets, 120.0, 110.0, 0)
+		};
+		assert_eq!(tr, MouseTransport::Ps2Aux);
+		let pkts = drain_ps2_3byte_packets(&mut chip);
+		assert_eq!(pkts, vec![(20, -10, 0)]);
+	}
+
+	#[test]
+	fn wince_mode_splits_large_deltas_at_127_and_preserves_button_edges() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+		let mut router = MouseRouter::default();
+		router.set_wince_mode(true);
+		router.set_last_pos(100.0, 100.0);
+
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 800,
+				screen_h: 600,
+			};
+			router.move_abs(&mut targets, 300.0, 110.0, 1);
+		}
+		let pkts = drain_ps2_3byte_packets(&mut chip);
+		assert_eq!(pkts.len(), 2);
+		for (dx, dy, _) in &pkts {
+			assert!((-127..=127).contains(dx));
+			assert!((-127..=127).contains(dy));
+		}
+		assert_eq!(pkts[0], (127, -10, 0));
+		assert_eq!(pkts[1], (73, 0, 1));
+	}
+
+	#[test]
+	fn wince_mode_homing_stays_within_127_range() {
+		let (mut ram, mut irq, mut chip, mut svga, mut serial, mut inport, mut usb, mut vmm, mut bios, mut win32k) = make_test_hw();
+		chip.set_aux_state(true, true, Some(true));
+		let mut router = MouseRouter::default();
+		router.set_wince_mode(true);
+		{
+			let mut targets = MouseTargets {
+				ram: &mut ram,
+				irq: &mut irq,
+				now_ns: 0,
+				chip: &mut chip,
+				svga: &mut svga,
+				serial_mouse: &mut serial,
+				inport_mouse: &mut inport,
+				usb_tablet: &mut usb,
+				vmm_dev: &mut vmm,
+				bios: &mut bios,
+				win32k: &mut win32k,
+				screen_w: 640,
+				screen_h: 480,
+			};
+			router.move_abs(&mut targets, 40.0, 460.0, 1);
+		}
+		let pkts = drain_ps2_3byte_packets(&mut chip);
+		assert!(!pkts.is_empty());
+		for (dx, dy, _) in &pkts {
+			assert!((-127..=127).contains(dx), "homing dx={dx} out of range");
+			assert!((-127..=127).contains(dy), "homing dy={dy} out of range");
+		}
+		// Final packet carries the button press after homing and positioning complete.
+		assert_eq!(pkts.last().copied(), Some((0, 0, 1)));
+		for &(_, _, btn) in &pkts[..pkts.len() - 1] {
+			assert_eq!(btn, 0);
+		}
 	}
 }

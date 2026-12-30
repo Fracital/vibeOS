@@ -1204,6 +1204,27 @@ function buildCenteredBitmapSplash(
 	img.src = BOOT_ASSET_BASE + src;
 	img.alt = alt;
 	img.draggable = false;
+	img.style.aspectRatio = `${width} / ${height}`;
+
+	if (kind === 'win31') {
+		// Authentic 1992 VGA 640x480 4:3 frame with VGALOGO.RLE (355x425) centered on teal #3c94b8.
+		// Width stays auto with explicit aspect-ratio and object-fit: contain so Win 3.1 never stretches
+		// on widescreen, narrow, or resized viewports.
+		const frame = document.createElement('div');
+		frame.className = 'vb-splash-4x3-frame vb-splash-4x3-win31';
+		img.style.width = 'auto';
+		img.style.height = `${(height / 480) * 100}%`;
+		img.style.maxWidth = '100%';
+		img.style.maxHeight = '100%';
+		frame.appendChild(img);
+		stage.appendChild(frame);
+		const fitter = attachResponsiveSplashFit(stage, frame, 640, 480);
+		return {
+			node: stage,
+			startAnim: fitter.fit,
+			dispose: fitter.dispose,
+		};
+	}
 
 	stage.appendChild(img);
 	const fitter = attachResponsiveSplashFit(stage, img, width, height);

@@ -16,9 +16,13 @@ registerInVmAppLauncherDelegate(
 		if (!trimmed) return;
 		const normalizedKey = trimmed.toLowerCase();
 
+		if (normalizedKey === 'msedge') {
+			const { openLegacyEdge } = await import('./legacyEdge');
+			openLegacyEdge(hostApi);
+			return;
+		}
 		if (
 			normalizedKey === 'internet-explorer' ||
-			normalizedKey === 'msedge' ||
 			normalizedKey === 'browser'
 		) {
 			launchBrowser(hostApi);

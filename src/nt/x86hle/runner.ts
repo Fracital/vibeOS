@@ -2697,6 +2697,8 @@ export class X86HleKernel {
 				: maxInstructions;
 
 		this.win32.beginWindowTreeBatch();
+		const prevFrameCoopDeadlineMs = this.activeCoopDeadlineMs;
+		this.activeCoopDeadlineMs = deadline;
 		const eventLoopYieldIntervalMs = 12;
 		let nextEventLoopYieldMs = performance.now() + eventLoopYieldIntervalMs;
 		try {
@@ -2743,6 +2745,9 @@ export class X86HleKernel {
 						if (!this.win32.tryDispatchSync(cpuProxy, curRip)) {
 							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, curRip);
 							if (pending !== undefined) await pending;
+						}
+						if ((steps & 0x3f) === 0 && performance.now() >= deadline) {
+							break;
 						}
 						continue;
 					}
@@ -2807,6 +2812,9 @@ export class X86HleKernel {
 					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
 						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
 						if (pending !== undefined) await pending;
+					}
+					if ((steps & 0x3f) === 0 && performance.now() >= deadline) {
+						break;
 					}
 					continue;
 				}
@@ -2887,6 +2895,7 @@ export class X86HleKernel {
 		} catch (err) {
 			this.handleGuestExecutionError(err);
 		} finally {
+			this.activeCoopDeadlineMs = prevFrameCoopDeadlineMs;
 			this.win32.endWindowTreeBatch();
 		}
 
@@ -3393,6 +3402,7 @@ export class X86HleKernel {
 		this.cpu.eip = entryAddr >>> 0;
 
 		const maxGuard = 10_000_000;
+		const coopDeadline = this.win32.inCooperativeThread ? this.activeCoopDeadlineMs : Number.POSITIVE_INFINITY;
 		const onSyncHle = this.getSyncHleHook();
 		let guard = 0;
 		let retVal = 0;
@@ -3403,6 +3413,9 @@ export class X86HleKernel {
 					if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
 						const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
 						if (pending !== undefined) await pending;
+					}
+					if ((guard & 0x3f) === 0 && performance.now() >= coopDeadline) {
+						break;
 					}
 					continue;
 				}
@@ -3415,6 +3428,7 @@ export class X86HleKernel {
 					);
 					if (burst > 0) {
 						guard += burst;
+						if (performance.now() >= coopDeadline) break;
 						continue;
 					}
 				}
@@ -3425,6 +3439,7 @@ export class X86HleKernel {
 					if (burst > 0) {
 						this.recordEipTrace(this.cpu.eip);
 						guard += burst;
+						if (performance.now() >= coopDeadline) break;
 						continue;
 					}
 				}
@@ -3597,6 +3612,9 @@ export class X86HleKernel {
 						if (!this.win32.tryDispatchSync(cpuProxy, curRip)) {
 							const pending: Promise<void> | void = this.win32.dispatch(cpuProxy, curRip);
 							if (pending !== undefined) await pending;
+						}
+						if ((guard & 0x3f) === 0 && performance.now() >= coopDeadline) {
+							break;
 						}
 						continue;
 					}
@@ -3837,6 +3855,9 @@ export class X86HleKernel {
 							if (!this.win32.tryDispatchSync(this.cpu, this.cpu.eip)) {
 								const pending: Promise<void> | void = this.win32.dispatch(this.cpu, this.cpu.eip);
 								if (pending !== undefined) await pending;
+							}
+							if ((guard & 0x3f) === 0 && performance.now() >= coopDeadline) {
+								break;
 							}
 							continue;
 						}

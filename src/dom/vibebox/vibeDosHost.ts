@@ -55,7 +55,7 @@ const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 const WORKER_RUNNER_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const TELEMETRY_INTERVAL_MS = 250;
 const BOOT_PROGRESS_MIN_INTERVAL_MS = 120;
-const GPU_INIT_TIMEOUT_MS = 500;
+const GPU_INIT_TIMEOUT_MS = 3000;
 const HELLO_RETRY_INTERVAL_MS = 50;
 const HELLO_MAX_RETRIES = 60;
 // pointer moves reach the worker at most this often (up to 250Hz / 4ms pacing)
@@ -2835,6 +2835,10 @@ class VibeDosHostApp {
 		if (!forceEmit && width === this.nativeWidth && height === this.nativeHeight) return;
 		this.nativeWidth = width;
 		this.nativeHeight = height;
+		if (!this.canvasTransferred && (this.canvas.width !== width || this.canvas.height !== height)) {
+			this.canvas.width = width;
+			this.canvas.height = height;
+		}
 		this.virtualCursor.setBounds(width, height);
 		this.resetMouseSync();
 		this.updateCanvasCursor();
@@ -3025,6 +3029,10 @@ class VibeDosHostApp {
 			400;
 		const rawW = Math.max(1, this.nativeWidth);
 		const rawH = Math.max(1, this.nativeHeight);
+		if (!this.canvasTransferred && (this.canvas.width !== rawW || this.canvas.height !== rawH)) {
+			this.canvas.width = rawW;
+			this.canvas.height = rawH;
+		}
 		const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 		const fitKey = `${this.seamlessMode ? 1 : 0}|${this.scaleMode}|${this.fixedScale}|${this.shaderMode}|${vpW}x${vpH}|${rawW}x${rawH}|${dpr}`;
 		if (fitKey === this.lastViewportFitKey) {
@@ -4045,10 +4053,14 @@ class VibeDosHostApp {
 
 		if (typeof ResizeObserver === 'function') {
 			this.containerResizeObserver = new ResizeObserver((entries) => {
-				const rect = entries[0]?.contentRect;
+				this.canvasRectCache = null;
+				this.paintedRectCache = null;
+				const containerEntry = entries.find((entry) => entry.target === this.container);
+				const rect = containerEntry?.contentRect;
 				this.applyViewportFit(rect?.width, rect?.height);
 			});
 			this.containerResizeObserver.observe(this.container);
+			this.containerResizeObserver.observe(this.canvas);
 		}
 
 		window.addEventListener('pagehide', () => {

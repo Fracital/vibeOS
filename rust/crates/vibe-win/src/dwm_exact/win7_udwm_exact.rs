@@ -286,31 +286,86 @@ fn gaussian_blur_pass1_horizontal(
     }
 
     let weights = win7_gaussian_kernel_q16();
-    let r_i = WIN7_GAUSSIAN_RADIUS as isize;
+    let r = WIN7_GAUSSIAN_RADIUS;
+    let r_i = r as isize;
     let max_x = (rw - 1) as isize;
+    let w_center = weights[r];
 
     for y in 0..rh {
         let row_off = y * reg_stride;
-        for x in 0..rw {
-            let mut ar = 0u32;
-            let mut ag = 0u32;
-            let mut ab = 0u32;
-            let mut aa = 0u32;
+        let interior_end = rw.saturating_sub(r);
+        let left_end = r.min(rw);
+
+        // Left border (clamped)
+        for x in 0..left_end {
             let xi = x as isize;
-            for (t, &w) in weights.iter().enumerate() {
-                let sx = (xi + t as isize - r_i).clamp(0, max_x) as usize;
-                let idx = row_off + sx * 4;
-                ar += scratch.buf_a[idx] as u32 * w;
-                ag += scratch.buf_a[idx + 1] as u32 * w;
-                ab += scratch.buf_a[idx + 2] as u32 * w;
-                aa += scratch.buf_a[idx + 3] as u32 * w;
+            let c_idx = row_off + x * 4;
+            let mut ar = scratch.buf_a[c_idx] as u32 * w_center;
+            let mut ag = scratch.buf_a[c_idx + 1] as u32 * w_center;
+            let mut ab = scratch.buf_a[c_idx + 2] as u32 * w_center;
+            for d in 1..=r {
+                let w = weights[r - d];
+                let lx = (xi - d as isize).max(0) as usize;
+                let rx = (xi + d as isize).min(max_x) as usize;
+                let li = row_off + lx * 4;
+                let ri = row_off + rx * 4;
+                ar += (scratch.buf_a[li] as u32 + scratch.buf_a[ri] as u32) * w;
+                ag += (scratch.buf_a[li + 1] as u32 + scratch.buf_a[ri + 1] as u32) * w;
+                ab += (scratch.buf_a[li + 2] as u32 + scratch.buf_a[ri + 2] as u32) * w;
             }
-            let out_idx = row_off + x * 4;
-            scratch.buf_b[out_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
-            scratch.buf_b[out_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
-            scratch.buf_b[out_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
-            scratch.buf_b[out_idx + 3] = ((aa + 0x8000) >> 16).min(255) as u8;
+            scratch.buf_b[c_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
+            scratch.buf_b[c_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
+            scratch.buf_b[c_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
+            scratch.buf_b[c_idx + 3] = scratch.buf_a[c_idx + 3];
         }
+
+        // Clamp-free interior with symmetric tap folding (13 ops vs 25) and alpha skip.
+        if interior_end > r {
+            for x in r..interior_end {
+                let c_idx = row_off + x * 4;
+                let mut ar = scratch.buf_a[c_idx] as u32 * w_center;
+                let mut ag = scratch.buf_a[c_idx + 1] as u32 * w_center;
+                let mut ab = scratch.buf_a[c_idx + 2] as u32 * w_center;
+                for d in 1..=r {
+                    let w = weights[r - d];
+                    let off_d = d * 4;
+                    let li = c_idx - off_d;
+                    let ri = c_idx + off_d;
+                    ar += (scratch.buf_a[li] as u32 + scratch.buf_a[ri] as u32) * w;
+                    ag += (scratch.buf_a[li + 1] as u32 + scratch.buf_a[ri + 1] as u32) * w;
+                    ab += (scratch.buf_a[li + 2] as u32 + scratch.buf_a[ri + 2] as u32) * w;
+                }
+                scratch.buf_b[c_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
+                scratch.buf_b[c_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
+                scratch.buf_b[c_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
+                scratch.buf_b[c_idx + 3] = scratch.buf_a[c_idx + 3];
+            }
+        }
+
+        // Right border (clamped)
+        let right_start = interior_end.max(left_end);
+        for x in right_start..rw {
+            let xi = x as isize;
+            let c_idx = row_off + x * 4;
+            let mut ar = scratch.buf_a[c_idx] as u32 * w_center;
+            let mut ag = scratch.buf_a[c_idx + 1] as u32 * w_center;
+            let mut ab = scratch.buf_a[c_idx + 2] as u32 * w_center;
+            for d in 1..=r {
+                let w = weights[r - d];
+                let lx = (xi - d as isize).clamp(0, max_x) as usize;
+                let rx = (xi + d as isize).min(max_x) as usize;
+                let li = row_off + lx * 4;
+                let ri = row_off + rx * 4;
+                ar += (scratch.buf_a[li] as u32 + scratch.buf_a[ri] as u32) * w;
+                ag += (scratch.buf_a[li + 1] as u32 + scratch.buf_a[ri + 1] as u32) * w;
+                ab += (scratch.buf_a[li + 2] as u32 + scratch.buf_a[ri + 2] as u32) * w;
+            }
+            scratch.buf_b[c_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
+            scratch.buf_b[c_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
+            scratch.buf_b[c_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
+            scratch.buf_b[c_idx + 3] = scratch.buf_a[c_idx + 3];
+        }
+        let _ = r_i;
     }
 
     (rw, rh)
@@ -331,7 +386,8 @@ fn gaussian_blur_pass2_vertical(
     dst_y0: usize,
 ) {
     let weights = win7_gaussian_kernel_q16();
-    let r_i = WIN7_GAUSSIAN_RADIUS as isize;
+    let r = WIN7_GAUSSIAN_RADIUS;
+    let w_center = weights[r];
     let max_y = (rh - 1) as isize;
     let reg_stride = rw * 4;
     let ox = (clipped.x - region.x) as usize;
@@ -341,28 +397,56 @@ fn gaussian_blur_pass2_vertical(
 
     for row in 0..ch {
         let y = oy + row;
-        let yi = y as isize;
         let dst_row_off = (dst_y0 + row) * dst_stride + dst_x0 * 4;
-        for col in 0..cw {
-            let x = ox + col;
-            let col_off = x * 4;
-            let mut ar = 0u32;
-            let mut ag = 0u32;
-            let mut ab = 0u32;
-            let mut aa = 0u32;
-            for (t, &w) in weights.iter().enumerate() {
-                let sy = (yi + t as isize - r_i).clamp(0, max_y) as usize;
-                let idx = sy * reg_stride + col_off;
-                ar += buf_b[idx] as u32 * w;
-                ag += buf_b[idx + 1] as u32 * w;
-                ab += buf_b[idx + 2] as u32 * w;
-                aa += buf_b[idx + 3] as u32 * w;
+        if y >= r && y + r < rh {
+            // Clamp-free interior row with symmetric tap folding (13 ops vs 25) and alpha skip.
+            let c_row_off = y * reg_stride;
+            for col in 0..cw {
+                let col_off = (ox + col) * 4;
+                let c_idx = c_row_off + col_off;
+                let mut ar = buf_b[c_idx] as u32 * w_center;
+                let mut ag = buf_b[c_idx + 1] as u32 * w_center;
+                let mut ab = buf_b[c_idx + 2] as u32 * w_center;
+                for d in 1..=r {
+                    let w = weights[r - d];
+                    let off_d = d * reg_stride;
+                    let ti = c_idx - off_d;
+                    let bi = c_idx + off_d;
+                    ar += (buf_b[ti] as u32 + buf_b[bi] as u32) * w;
+                    ag += (buf_b[ti + 1] as u32 + buf_b[bi + 1] as u32) * w;
+                    ab += (buf_b[ti + 2] as u32 + buf_b[bi + 2] as u32) * w;
+                }
+                let out_idx = dst_row_off + col * 4;
+                dst[out_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
+                dst[out_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
+                dst[out_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
+                dst[out_idx + 3] = buf_b[c_idx + 3];
             }
-            let out_idx = dst_row_off + col * 4;
-            dst[out_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
-            dst[out_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
-            dst[out_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
-            dst[out_idx + 3] = ((aa + 0x8000) >> 16).min(255) as u8;
+        } else {
+            let yi = y as isize;
+            let c_row_off = y * reg_stride;
+            for col in 0..cw {
+                let col_off = (ox + col) * 4;
+                let c_idx = c_row_off + col_off;
+                let mut ar = buf_b[c_idx] as u32 * w_center;
+                let mut ag = buf_b[c_idx + 1] as u32 * w_center;
+                let mut ab = buf_b[c_idx + 2] as u32 * w_center;
+                for d in 1..=r {
+                    let w = weights[r - d];
+                    let ty = (yi - d as isize).clamp(0, max_y) as usize;
+                    let by = (yi + d as isize).clamp(0, max_y) as usize;
+                    let ti = ty * reg_stride + col_off;
+                    let bi = by * reg_stride + col_off;
+                    ar += (buf_b[ti] as u32 + buf_b[bi] as u32) * w;
+                    ag += (buf_b[ti + 1] as u32 + buf_b[bi + 1] as u32) * w;
+                    ab += (buf_b[ti + 2] as u32 + buf_b[bi + 2] as u32) * w;
+                }
+                let out_idx = dst_row_off + col * 4;
+                dst[out_idx] = ((ar + 0x8000) >> 16).min(255) as u8;
+                dst[out_idx + 1] = ((ag + 0x8000) >> 16).min(255) as u8;
+                dst[out_idx + 2] = ((ab + 0x8000) >> 16).min(255) as u8;
+                dst[out_idx + 3] = buf_b[c_idx + 3];
+            }
         }
     }
 }
@@ -1027,19 +1111,35 @@ pub fn render_win7_drop_shadow(out: &mut Surface, metrics: &Win7FrameMetrics, ac
     let r_top = (metrics.corner_radius_top as f32).min(max_r);
     let r_bot = (metrics.corner_radius_bottom as f32).min(max_r);
     let inv_r = 1.0 / (radius as f32);
+    // 4-band interior skip: pixels strictly inside this inset rectangle always satisfy win_sdf < -0.5.
+    let inner_pad = (r_top.max(r_bot).ceil() as i32) + 2;
+    let inner_x0 = win.x + inner_pad;
+    let inner_x1 = win.right() - inner_pad;
+    let inner_y0 = win.y + inner_pad;
+    let inner_y1 = win.bottom() - inner_pad;
+    let has_inner_skip = inner_x0 < inner_x1 && inner_y0 < inner_y1;
 
     for y in shadow_bounds.y..shadow_bounds.bottom() {
         let ly = (y - win.y) as f32 + 0.5;
         let sly = ly - y_offset;
-        for x in shadow_bounds.x..shadow_bounds.right() {
+        let row_hits_inner = has_inner_skip && y >= inner_y0 && y < inner_y1;
+        let mut x = shadow_bounds.x;
+        let x_end = shadow_bounds.right();
+        while x < x_end {
+            if row_hits_inner && x >= inner_x0 && x < inner_x1 {
+                x = inner_x1;
+                continue;
+            }
             let lx = (x - win.x) as f32 + 0.5;
             // Skip interior of the window itself.
             let win_sdf = rounded_rect_sdf(lx, ly, w_f, h_f, r_top, r_bot);
             if win_sdf < -0.5 {
+                x += 1;
                 continue;
             }
             let sh_sdf = rounded_rect_sdf(lx, sly, w_f, h_f, r_top, r_bot);
             if sh_sdf <= 0.0 || sh_sdf >= radius as f32 {
+                x += 1;
                 continue;
             }
             // Multi-step smooth Gaussian-like shadow falloff (close penumbra + wide ambient).
@@ -1056,6 +1156,7 @@ pub fn render_win7_drop_shadow(out: &mut Surface, metrics: &Win7FrameMetrics, ac
             if a > 0 {
                 out.blend_pixel(x, y, Rgba8::new(0, 0, 0, a));
             }
+            x += 1;
         }
     }
 }

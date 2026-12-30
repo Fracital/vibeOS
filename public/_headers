@@ -30,10 +30,10 @@
 
 # Pre-compressed Brotli-11 vibeDOS VM snapshots: served raw and decompressed in JS
 # via src/dos/brotliDecode.ts (Cloudflare Workers Static Assets ignores Content-Encoding: br).
-# Revalidate on reload so updated snapshots are never pinned for a year in Firefox.
+# Snapshots are versioned via ?h=<hash>, so they can be cached immutably.
 /vibedos-states/*.vds.br
   Content-Type: application/octet-stream
-  Cache-Control: public, max-age=0, must-revalidate
+  Cache-Control: public, max-age=31536000, immutable
 
 /vibedos-states/chunks/*
   Content-Type: application/octet-stream

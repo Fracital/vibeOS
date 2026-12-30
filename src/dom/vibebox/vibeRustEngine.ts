@@ -790,7 +790,12 @@ export class VibeRustSession implements VmSession {
 		this.isGraphical = false;
 		this.resetTelemetry();
 		void this.hydrateHotResumeTable(gen);
-		void preloadEditionWasmModules(this.config.presetKey || this.config.id || this.config.osFamily, abort.signal);
+		void preloadEditionWasmModules(
+			this.config.presetKey || this.config.id || this.config.osFamily,
+			abort.signal,
+			8,
+			{ skipCoreShared: Boolean(this.config.stateImageUrl) }
+		);
 		// Spawn the machine worker immediately so module loading overlaps with WASM compile,
 		// snapshot fetch, and disk/VEXT metadata fetches.
 		// keep new URL(...) inline inside new Worker(...) so Vite bundles the worker
@@ -1668,7 +1673,6 @@ export class VibeRustSession implements VmSession {
 			const rects = new Uint16Array(f.rects, 0, rectCount);
 			const tileCount = Math.min(f.count, rectCount >>> 2);
 			let off = 0;
-			const MAX_DIRTY_RECTS = 256;
 			for (let i = 0; i < tileCount; i++) {
 				const x = rects[i * 4];
 				const y = rects[i * 4 + 1];
@@ -1727,11 +1731,11 @@ export class VibeRustSession implements VmSession {
 						} else if (prev && prev.y === y && prev.h === copyH && x + copyW === prev.x) {
 							prev.x = x;
 							prev.w += copyW;
-						} else if (this.dirtyRects.length < MAX_DIRTY_RECTS) {
+						} else if (this.dirtyRects.length < 32) {
 							this.dirtyRects.push({ x, y, w: copyW, h: copyH });
 						} else {
 							const coalesced = this.coalesceDirtyRects(this.dirtyRects);
-							if (coalesced.length < MAX_DIRTY_RECTS) {
+							if (coalesced.length < 32) {
 								this.dirtyRects = coalesced;
 								this.dirtyRects.push({ x, y, w: copyW, h: copyH });
 							} else {

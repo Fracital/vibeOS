@@ -16919,6 +16919,38 @@ export class Win32HleSubsystem {
 				if (win && ret === null) {
 					ret = await this.handleStandardControlMessage(win, msg, wParam, lParam, isWide);
 				}
+				if (ret === null && msg === WM_MOUSEWHEEL) {
+					// Fallback for Win16/Win3.1 and classic Win32 apps that do not handle WM_MOUSEWHEEL:
+					// if the target window (or its parent) has WS_VSCROLL, translate the wheel notch into
+					// WM_VSCROLL (SB_LINEUP / SB_LINEDOWN).
+					const rawDelta = (wParam >> 16);
+					if (rawDelta !== 0) {
+						const vscrollFlag = 0x0020_0000; // WS_VSCROLL
+						let scrollTarget = win;
+						if (scrollTarget && (scrollTarget.style & vscrollFlag) === 0 && scrollTarget.parentHwnd !== 0) {
+							const parentWin = this.windows.get(scrollTarget.parentHwnd);
+							if (parentWin && (parentWin.style & vscrollFlag) !== 0) {
+								scrollTarget = parentWin;
+							}
+						}
+						if (scrollTarget && (scrollTarget.style & vscrollFlag) !== 0) {
+							const scrollCode = rawDelta > 0 ? 0 /* SB_LINEUP */ : 1 /* SB_LINEDOWN */;
+							const lines = Math.max(1, Math.min(3, Math.round(Math.abs(rawDelta) / 40)));
+							for (let i = 0; i < lines; i++) {
+								this.postMessage({
+									hwnd: scrollTarget.hwnd,
+									message: 0x0115, // WM_VSCROLL
+									wParam: scrollCode,
+									lParam: 0,
+									time: (Date.now() - this.startTimeMs) >>> 0,
+									ptX: this.cursorX,
+									ptY: this.cursorY,
+								});
+							}
+							ret = 0;
+						}
+					}
+				}
 				if (ret === null && msg === WM_CLOSE) {
 					// DefWindowProc(WM_CLOSE) is DestroyWindow, with its WM_DESTROY/WM_NCDESTROY
 					await this.destroyWindowWithMessages(hwnd);

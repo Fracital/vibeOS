@@ -64,6 +64,88 @@ export interface LinkedShardedWasmModule {
 
 const SHARD_CACHE_NAME = 'vibeos-wasm-shards-v1';
 const compiledModuleCache = new Map<string, Promise<WebAssembly.Module>>();
+const moduleMemoryImportInfo = new WeakMap<WebAssembly.Module, { flags: number; initial: number; maximum?: number }>();
+
+function readWasmEnvMemoryImport(bytes: ArrayBuffer): { flags: number; initial: number; maximum?: number } | null {
+	const buf = new Uint8Array(bytes);
+	if (buf.length < 8 || buf[0] !== 0x00 || buf[1] !== 0x61 || buf[2] !== 0x73 || buf[3] !== 0x6d) {
+		return null;
+	}
+	let pos = 8;
+	const readUleb = (): number => {
+		let result = 0;
+		let shift = 0;
+		while (pos < buf.length) {
+			const b = buf[pos++];
+			result |= (b & 0x7f) << shift;
+			if ((b & 0x80) === 0) return result >>> 0;
+			shift += 7;
+		}
+		return result >>> 0;
+	};
+	while (pos < buf.length) {
+		const id = buf[pos++];
+		const size = readUleb();
+		const end = pos + size;
+		if (end > buf.length) break;
+		if (id === 2) {
+			const count = readUleb();
+			for (let i = 0; i < count && pos < end; i++) {
+				const modLen = readUleb();
+				let modName = '';
+				for (let j = 0; j < modLen && pos < end; j++) modName += String.fromCharCode(buf[pos++]);
+				const fieldLen = readUleb();
+				let fieldName = '';
+				for (let j = 0; j < fieldLen && pos < end; j++) fieldName += String.fromCharCode(buf[pos++]);
+				const kind = buf[pos++];
+				if (kind === 0) {
+					readUleb();
+				} else if (kind === 1) {
+					pos++;
+					const tf = readUleb();
+					readUleb();
+					if (tf & 1) readUleb();
+				} else if (kind === 2) {
+					const flags = readUleb();
+					const initial = readUleb();
+					const maximum = (flags & 1) !== 0 ? readUleb() : undefined;
+					if (modName === 'env' && fieldName === 'memory') {
+						return { flags, initial, maximum };
+					}
+				} else if (kind === 3) {
+					pos += 2;
+				}
+			}
+			break;
+		}
+		pos = end;
+	}
+	return null;
+}
+
+function isSharedWasmMemory(mem: WebAssembly.Memory): boolean {
+	return typeof SharedArrayBuffer === 'function' && mem.buffer instanceof SharedArrayBuffer;
+}
+
+function selectMemoryForModule(
+	mod: WebAssembly.Module,
+	defaultMemory: WebAssembly.Memory,
+	unsharedCache: { mem: WebAssembly.Memory | null },
+): WebAssembly.Memory {
+	const info = moduleMemoryImportInfo.get(mod);
+	if (info && (info.flags & 0x02) === 0 && isSharedWasmMemory(defaultMemory)) {
+		if (!unsharedCache.mem) {
+			const initial = Math.max(info.initial, defaultMemory.buffer.byteLength >>> 16);
+			const desc: WebAssembly.MemoryDescriptor =
+				info.maximum !== undefined
+					? { initial, maximum: Math.max(initial, info.maximum), shared: false }
+					: { initial, shared: false };
+			unsharedCache.mem = new WebAssembly.Memory(desc);
+		}
+		return unsharedCache.mem;
+	}
+	return defaultMemory;
+}
 
 export function resetShardedWasmCacheForTest(): void {
 	compiledModuleCache.clear();
@@ -168,7 +250,10 @@ async function compileShardModule(
 			}
 		}
 		const bytes = await fetchShardBytes(url, shard, doFetch, verifySha256);
-		return WebAssembly.compile(bytes);
+		const memInfo = readWasmEnvMemoryImport(bytes);
+		const mod = await WebAssembly.compile(bytes);
+		if (memInfo) moduleMemoryImportInfo.set(mod, memInfo);
+		return mod;
 	})();
 	if (useMemoryCache) {
 		compiledModuleCache.set(key, promise);
@@ -227,6 +312,7 @@ export async function linkCompiledShardedWasm(
 	},
 ): Promise<LinkedShardedWasmModule> {
 	const { memory, is64Bit, strictLinks = true } = options;
+	const unsharedMemoryCache: { mem: WebAssembly.Memory | null } = { mem: null };
 	const topology = detectShardedWasmTopology(modules);
 	const hleName = is64Bit ? 'vibe_hle_call64' : 'vibe_hle_call';
 	const fallbackName = is64Bit ? 'vibe_fallback64' : 'vibe_fallback';
@@ -272,6 +358,7 @@ export async function linkCompiledShardedWasm(
 		let entryFn: (() => bigint | number) | null = null;
 
 		for (const mod of modules) {
+			env.memory = selectMemoryForModule(mod, memory, unsharedMemoryCache);
 			const inst = await WebAssembly.instantiate(mod, { env } as WebAssembly.Imports);
 			instances.push(inst);
 			const exp = inst.exports as Record<string, unknown>;
@@ -376,6 +463,7 @@ export async function linkCompiledShardedWasm(
 			}
 		}
 
+		env.memory = selectMemoryForModule(mod, memory, unsharedMemoryCache);
 		const inst = await WebAssembly.instantiate(mod, { env } as WebAssembly.Imports);
 		instances.push(inst);
 		const exp = inst.exports as Record<string, unknown>;

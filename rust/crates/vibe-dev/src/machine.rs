@@ -4069,19 +4069,19 @@ impl Machine {
 		bios.refresh_rom_stubs(&mut hw.ram);
 		let mut rust_replace = LiveRustReplacer::new();
 		rust_replace.on_restore(&cpu, &mut hw);
-		let mut hle64 = Hle64Bridge::new();
+		let hle64_env = std::env::var("VIBEBOX_HLE64").ok();
+		let mut hle64 = if matches!(hle64_env.as_deref(), Some("nt52")) {
+			Hle64Bridge::new_nt52()
+		} else {
+			Hle64Bridge::new()
+		};
 		// Opt-in or NT 5.2 x64 (winxp-x64): use Hle64TrapTable::new_nt52() so hot ntdll.dll
 		// pages stay untouched while safe kernel/cursor traps can run.
-		if matches!(std::env::var("VIBEBOX_HLE64").as_deref(), Ok("1") | Ok("nt52"))
+		if matches!(hle64_env.as_deref(), Some("1") | Some("nt52"))
 			&& cpu.mode == Mode::Bits64
 			&& cpu.sys.cr3 != 0
 			&& (cpu.sys.cr0 & 0x8000_0001) == 0x8000_0001
 		{
-			if matches!(std::env::var("VIBEBOX_HLE64").as_deref(), Ok("nt52")) {
-				hle64.register_default_nt52_traps();
-			} else {
-				hle64.register_default_win11_traps();
-			}
 			hle64.auto_discover_and_patch(&mut hw, cpu.sys.cr3);
 		}
 		let mut display_resize = DisplayResizer::default();

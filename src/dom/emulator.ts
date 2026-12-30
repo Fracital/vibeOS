@@ -46,27 +46,6 @@ export function getEmulatorHost(): BrowserHost | null {
 }
 
 const WINCE_HLE_SPECS: Readonly<Record<string, BundledWin32AppSpec>> = {
-	'vibedos-wince100': {
-		id: 'wince100',
-		title: 'Windows CE 1.0',
-		exeUrl: '/wince/ce100/shell32.exe.gz',
-		exeName: 'shell32.exe',
-		companionExes: [
-			{ name: 'filesys.exe', url: '/wince/ce100/filesys.exe.gz' },
-		],
-		extraFiles: [
-			{ url: '/wince/ce100/coredll.dll.gz', name: 'coredll.dll' },
-			{ url: '/wince/ce100/wceobstr.dat.gz', name: 'wceobstr.dat' },
-		],
-		env: { PegEmulDir: 'C:\\Windows' },
-		cwd: 'C:\\Windows',
-		compatProfile: 'win95',
-		preferGui: true,
-		memoryMb: 24,
-		maxMemoryMb: 64,
-		width: 480,
-		height: 240,
-	},
 	'vibedos-wince200': {
 		id: 'wince200',
 		title: 'Windows CE 2.0',
@@ -143,6 +122,18 @@ export function launchStandaloneEmulator(
 	const matched = resolveRustVmProfile(profile);
 	if (matched) ensureRustVmInStore(matched);
 	const presetKey = matched?.presetKey ?? matched?.id ?? profile?.trim();
+	if (presetKey === 'vibedos-wince100') {
+		const vmId = matched?.id ?? 'vibedos-wince100';
+		const win = launchVmRuntime(api, vmId, {
+			openSettings: (id: string, category?: string, parent?: DesktopWindow) => {
+				openVmSettings(api, id, category, parent);
+			},
+		});
+		if (win && matched) {
+			win.setIcon(vmDeviceIconUrl(matched));
+		}
+		return;
+	}
 	if (maybeLaunchWinCeHle(api, presetKey, matched)) {
 		return;
 	}
