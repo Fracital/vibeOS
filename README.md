@@ -83,13 +83,15 @@ Some documentation is available inside vibeOS (under System Docs). Repository do
 
 Full install and update guide: [docs/VIBEBOX_CLI.md](docs/VIBEBOX_CLI.md).
 
-- Supports one-line installers for Linux/macOS/WSL/BSD/Git Bash (`vibedos.sh`), Windows PowerShell (`vibedos.ps1`), and Windows Command Prompt (`vibedos.cmd`) served from the deployed site root.
+- Install with `holywisp add vibebox` (alias for `holywisp add @sysce/vibebox`), or run the installer directly from `https://vibeos.fracit.al/vibebox/install.sh`.
+- Supports one-line installers for Linux/macOS/WSL/BSD/Git Bash (`vibedos.sh`), Windows PowerShell (`vibedos.ps1`), and Windows Command Prompt (`vibedos.cmd`) served from `https://vibeos.fracit.al`.
 - Update later with `vibebox update` (`--check`, `--desktop`, `--clear-cache`, `--force`).
 - `vibedos update` and `vibeos update` are aliases for the same command.
 
 ```sh
-# Replace <origin> with the deployed site URL (see docs/CLI-INSTALL.md for the live URL).
-curl -fsSL https://<origin>/vibebox/install.sh | sh
+holywisp add vibebox
+# or run the real installer script directly:
+curl -fsSL https://vibeos.fracit.al/vibebox/install.sh | sh
 vibebox list
 vibebox run msdos --run 2000000 --type 'dir\r' --run 20000000 --png out.png
 ```
@@ -102,28 +104,27 @@ On Linux, `install.sh` installs `vibebox` (plus `vibedos` and `vibeos` symlinks)
 
 #### Published targets
 
-As of 2026-12-21, `<origin>/vibebox/manifest.json` publishes a prebuilt archive only for `linux-x86_64` (version `0.1.0`, chunked into `vibebox.tar.xz.part-aa` and `vibebox.tar.xz.part-ab` under the 25 MiB Cloudflare Pages file limit). Prebuilt archives are not yet published for `linux-aarch64`, `darwin-arm64`, `darwin-x86_64`, `windows-x86_64`, or `windows-arm64`. See [docs/CLI-INSTALL.md](docs/CLI-INSTALL.md) for the live URL.
+As of 2026-12-30, `https://vibeos.fracit.al/vibebox/manifest.json` publishes a prebuilt single archive (`vibebox.tar.xz`, 19.17 MiB, includes all 9 Windows CE presets `wince100` through `wince800`) for `linux-x86_64` (version `0.1.0`). Prebuilt archives are not yet published for `linux-aarch64`, `darwin-arm64`, `darwin-x86_64`, `windows-x86_64`, or `windows-arm64`. See [docs/CLI-INSTALL.md](docs/CLI-INSTALL.md) for standalone steps.
 
-#### Linux x86_64 (installer script)
+#### Linux x86_64 (holyWisp or installer script)
 
 ```sh
-curl -fsSL https://<origin>/vibebox/install.sh | sh
+holywisp add vibebox
+# or:
+curl -fsSL https://vibeos.fracit.al/vibebox/install.sh | sh
 vibebox --version
 ```
 
-`https://<origin>/vibedos.sh`, `https://<origin>/vibeos.sh`, and `https://<origin>/install.sh` serve the same script. Pass installer flags after `sh -s --`, for example `--prefix ~/.local --no-service`.
+`https://vibeos.fracit.al/vibedos.sh`, `https://vibeos.fracit.al/vibeos.sh`, and `https://vibeos.fracit.al/install.sh` serve the same script. Pass installer flags after `sh -s --`, for example `--prefix ~/.local --no-service`.
 
 #### Linux x86_64 (manual download and SHA-256 verification)
 
-The unchunked `/vibebox/bin/linux-x86_64/vibebox.tar.xz` path returns HTTP 404; download the parts listed in `manifest.json`, verify them against `manifest.sha256`, concatenate, and extract the single `vibebox` binary:
+Download `vibebox.tar.xz` and `manifest.sha256` from `https://vibeos.fracit.al/vibebox/bin/linux-x86_64`, verify SHA-256, and extract the single `vibebox` binary:
 
 ```sh
-BASE=https://<origin>/vibebox/bin/linux-x86_64
+BASE=https://vibeos.fracit.al/vibebox/bin/linux-x86_64
 curl -fsSL "$BASE/manifest.sha256" -o manifest.sha256
-curl -fsSL "$BASE/vibebox.tar.xz.part-aa" -o vibebox.tar.xz.part-aa
-curl -fsSL "$BASE/vibebox.tar.xz.part-ab" -o vibebox.tar.xz.part-ab
-grep '\.part-' manifest.sha256 | sha256sum -c -
-cat vibebox.tar.xz.part-aa vibebox.tar.xz.part-ab > vibebox.tar.xz
+curl -fsSL "$BASE/vibebox.tar.xz" -o vibebox.tar.xz
 grep '  vibebox.tar.xz$' manifest.sha256 | sha256sum -c -
 tar -xJf vibebox.tar.xz
 grep '  vibebox$' manifest.sha256 | sha256sum -c -
@@ -132,12 +133,11 @@ mv vibebox ~/.local/bin/vibebox
 vibebox --version
 ```
 
-Current manifest hashes (`https://<origin>/vibebox/manifest.json`, version `0.1.0`):
+Current manifest hashes (`https://vibeos.fracit.al/vibebox/manifest.json`, version `0.1.0`):
 
-- `archiveBytes`: `26577948`, `archiveSha256`: `9d15e52d025b8b66414bc0518195ce336ce7254afdbf53c753277e5951bcc0ed`
-- `binaryBytes`: `116100488`, `binarySha256`: `3b8aded12bc7809e50f94028566d8ad336c020f6c3e2b5a78dc485ea27b93fbb`
-- `sourceSha256`: `8a92fb444e207c871dddbae8c392bd5058d35132123f23f762692445fc1662e5`
-- `installersSha256.sh`: `00657859c0e21c24d5f032b0df33c3728e8bec14fee342332d02d1b36c39c7b8`
+- `archiveBytes`: `20096780`, `archiveSha256`: `0926d96e872a60a4d364e127179b0d80f0750296739854aaef18df547115922a`
+- `binaryBytes`: `79770744`, `binarySha256`: `dcbce4e22d19007787cea7a18b6cd2c7f32809a6825af981aadd430ff985aef9`
+- `sourceSha256`: `b07238355c8a71cf2033fa249bf7ea760c348ecb49bd34e8fc8c6bc52ad4602e`
 
 #### macOS, Windows, and Linux arm64
 
@@ -155,11 +155,11 @@ See the quick start above for the shortest path to a running guest. Pass `--engi
 
 #### State snapshots
 
-Run `vibebox list` to see available presets, state sizes, and attached disks. Presets reference local or remote `.vds.br` snapshots (under `public/vibedos-states/` in this repository) and streamed `.vext.br` disk extent maps (cached in `~/.cache/vibeos-vpack`). Pass a preset name (for example `msdos`, `win31`, `win95`, `win98`, `winxp`, `reactos`) or a direct path to a `.vds` or `.vds.br` file to `vibebox run`.
+Run `vibebox list` to see available presets, state sizes, and attached disks. Presets reference local or remote `.vds.br` snapshots (under `public/vibedos-states/` in this repository) and streamed `.vext.br` disk extent maps (cached in `~/.cache/vibeos-vpack`). Pass a preset name (for example `msdos`, `win31`, `win95`, `win98`, `winxp`, `reactos`, `wince420`, `wince500`) or a direct path to a `.vds` or `.vds.br` file to `vibebox run`.
 
 #### Verifying the download and related docs
 
-Check `https://<origin>/vibebox/manifest.json` or `https://<origin>/vibebox/bin/linux-x86_64/manifest.sha256` after downloading. See [docs/CLI-INSTALL.md](docs/CLI-INSTALL.md) for the live URL and standalone steps; [docs/VIBEBOX_CLI.md](docs/VIBEBOX_CLI.md) for installer flags, environment variables, completions, and MCP configuration; [windows-drivers/INSTALL.md](windows-drivers/INSTALL.md) for guest drivers; and [tooling/driver-signing/SIGNING.md](tooling/driver-signing/SIGNING.md) for driver signing.
+Check `https://vibeos.fracit.al/vibebox/manifest.json` or `https://vibeos.fracit.al/vibebox/bin/linux-x86_64/manifest.sha256` after downloading. See [docs/CLI-INSTALL.md](docs/CLI-INSTALL.md) for standalone steps; [docs/VIBEBOX_CLI.md](docs/VIBEBOX_CLI.md) for installer flags, environment variables, completions, and MCP configuration; [windows-drivers/INSTALL.md](windows-drivers/INSTALL.md) for guest drivers; and [tooling/driver-signing/SIGNING.md](tooling/driver-signing/SIGNING.md) for driver signing.
 
 ---
 

@@ -4,9 +4,9 @@ Cross-platform PowerShell installer for the vibeDOS, vibeOS, and vibebox CLIs.
 Works on Windows (PowerShell 5.1 & PowerShell 7+), macOS, and Linux.
 
 .EXAMPLE
-irm https://<origin>/vibedos.ps1 | iex
+irm https://vibeos.fracit.al/vibedos.ps1 | iex
 .EXAMPLE
-irm https://<origin>/vibeos.ps1 | iex
+irm https://vibeos.fracit.al/vibeos.ps1 | iex
 #>
 [CmdletBinding()]
 param(

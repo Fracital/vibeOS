@@ -4,9 +4,9 @@
 # Windows (Git Bash / MSYS2 / Cygwin), and BSD.
 #
 # Usage:
-#   curl -fsSL <origin>/vibedos.sh | sh
-#   curl -fsSL <origin>/vibeos.sh | sh
-#   curl -fsSL <origin>/vibebox/install.sh | sh -s -- --prefix ~/.local --no-service
+#   curl -fsSL https://vibeos.fracit.al/vibedos.sh | sh
+#   curl -fsSL https://vibeos.fracit.al/vibeos.sh | sh
+#   curl -fsSL https://vibeos.fracit.al/vibebox/install.sh | sh -s -- --prefix ~/.local --no-service
 #
 # Environment variables (VIBEBOX_*, VIBEDOS_*, and VIBEOS_* are all accepted):
 #   VIBEBOX_INSTALL_DIR   Target binary directory (overrides --prefix and default selection)
