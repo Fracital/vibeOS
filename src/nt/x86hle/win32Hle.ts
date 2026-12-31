@@ -2593,7 +2593,8 @@ export class Win32HleSubsystem {
 		{ fileHandle: number; size: number; sharedAddr?: number; sharedEntry?: SharedFileMappingEntry }
 	>();
 	private readonly mappedViewSizes = new Map<number, number>();
-	private nextFileMapping = 0x0007_0010;
+	// Dedicated handle range so file-mapping handles never collide with threading.ts sync handles (0x0007_xxxx).
+	private nextFileMapping = 0x0013_0004;
 	private readonly iocpPorts = new Map<number, Array<{ bytes: number; key: number; overlapped: number }>>();
 	private nextIocpHandle = 0x0008_0010;
 	// file or socket handle -> the completion port and key CreateIoCompletionPort bound it to

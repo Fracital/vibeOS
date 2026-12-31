@@ -72,22 +72,38 @@ import './xfceLayout.css';
 
 // The workarea left by the struts of every panel (panelWorkarea() in xfceLayout.ts).
 let workarea: PanelInsets = {top: 26, right: 0, bottom: 0, left: 0};
+const measureTopPanelInset = (): number => {
+	const vh = window.innerHeight;
+	if(!Number.isFinite(vh) || vh <= 0)return 0;
+	const maxInset = Math.floor(vh * 0.35);
+	let inset = 0;
+	for(const el of document.querySelectorAll<HTMLElement>('.vo-panel[data-edge="top"], .vo-panel-top, [data-wm-kind="dock"] > *')){
+		if(el.hidden || el.getAttribute('aria-hidden') === 'true')continue;
+		const rect = el.getBoundingClientRect();
+		if(rect.width <= 0 || rect.height <= 0 || rect.width < rect.height)continue;
+		if(rect.top <= 4 && rect.bottom <= vh * 0.5 && rect.height <= maxInset){
+			inset = Math.max(inset, Math.min(maxInset, Math.ceil(rect.bottom)));
+		}
+	}
+	return inset;
+};
 const measureBottomDockInset = (): number => {
 	const vh = window.innerHeight;
 	if(!Number.isFinite(vh) || vh <= 0)return 0;
+	const maxInset = Math.floor(vh * 0.35);
 	let inset = 0;
 	for(const el of document.querySelectorAll<HTMLElement>('.docklike-bar, [data-wm-kind="dock"] > *')){
 		if(el.hidden || el.getAttribute('aria-hidden') === 'true')continue;
 		const rect = el.getBoundingClientRect();
 		if(rect.width <= 0 || rect.height <= 0 || rect.width < rect.height)continue;
-		if(rect.top >= vh * 0.5 && rect.bottom >= vh - 4){
-			inset = Math.max(inset, Math.min(vh, Math.ceil(vh - rect.top)));
+		if(rect.top >= vh * 0.5 && rect.bottom >= vh - 12 && rect.height <= maxInset){
+			inset = Math.max(inset, Math.min(maxInset, Math.ceil(vh - rect.top)));
 		}
 	}
 	return inset;
 };
 const effectiveWorkarea = (): PanelInsets => ({
-	top: workarea.top,
+	top: Math.max(workarea.top, measureTopPanelInset()),
 	right: workarea.right,
 	bottom: Math.max(workarea.bottom, measureBottomDockInset()),
 	left: workarea.left,
@@ -515,6 +531,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(element.hidden || isWindowInteractivelyMovingOrResizing(element))continue;
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
 			else if(!preserveHtmlWindows || element.hasAttribute('data-gtk-surface') ||
+				element.dataset.appId === 'vibebox-runtime' ||
 				element.dataset.appId?.startsWith('native-') || element.querySelector('[data-native-port]'))
 				positionInsideDesktop(
 					element,

@@ -15,7 +15,7 @@ import type { DesktopAPI } from './types';
 import { assetUrl } from './types';
 import type { DesktopEntry } from './desktopEntry';
 import { desktopEntryFromText } from './desktopEntry';
-import { entryIcon, iconSrcset, launchEntry, setIconImage } from './appRegistry';
+import { ensureNativeIconPath, entryIcon, iconSrcset, launchEntry, setIconImage } from './appRegistry';
 import {
 	openFilePropertiesDialog,
 	openLauncherEditorDialog,
@@ -28,7 +28,7 @@ const desktopDirectory = '/home/user/Desktop';
 const homeDirectory = '/home/user';
 const placementsKey = 'vibeos.desktop.icon-positions.v1';
 const hostCleanupKey = 'vibeos.desktop.host-cleanup.v1';
-const darkmatterSeedKey = 'vibeos.desktop.darkmatter-seeded.v1';
+const darkmatterSeedKey = 'vibeos.desktop.darkmatter-seeded.v2';
 const DARKMATTER_DESKTOP_ENTRY = [
 	'[Desktop Entry]',
 	'Type=Application',
@@ -190,9 +190,16 @@ const seedDarkmatterDesktopIconOnce = async (
 		if (!(await kernel.fs.exists(desktopDirectory))) {
 			await fs.mkdir(desktopDirectory, { recursive: true });
 		}
+		const resolvedIconPath = await ensureNativeIconPath(kernel.fs, '/electron-apps/darkmatter/icon.png');
+		const entryText = DARKMATTER_DESKTOP_ENTRY.replace(/^Icon=.*$/m, `Icon=${resolvedIconPath}`);
 		const target = `${desktopDirectory}/Darkmatter.desktop`;
 		if (!(await kernel.fs.exists(target))) {
-			await fs.writeFile(target, DARKMATTER_DESKTOP_ENTRY);
+			await fs.writeFile(target, entryText);
+		} else {
+			const existing = new TextDecoder().decode(await fs.readFile(target));
+			if (existing.includes('Icon=/electron-apps/darkmatter/icon.png') && resolvedIconPath !== '/electron-apps/darkmatter/icon.png') {
+				await fs.writeFile(target, entryText);
+			}
 		}
 	} catch {}
 	try {
@@ -271,7 +278,7 @@ const applyDesktopEntryIcon = (img: HTMLImageElement, entry: DesktopIconEntry, i
 			return;
 		}
 		if (icon.startsWith('/')) {
-			img.src = assetUrl(icon);
+			img.src = assetUrl(entryIcon(icon));
 			return;
 		}
 		const resolved = entryIcon(icon);

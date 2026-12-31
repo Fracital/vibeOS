@@ -940,6 +940,37 @@ const stageWinxpIconTheme = async (fs: KernelFs): Promise<void> => {
 	}
 };
 
+/**
+ * Stages a static web icon (for example `/electron-apps/darkmatter/icon.png`)
+ * into `nativeIconsDir` inside the guest filesystem so native `xfdesktop` and
+ * GTK menus can open it by absolute guest path, and registers the web URL in
+ * `providedIcons` for HTML desktop fallbacks.
+ */
+export const ensureNativeIconPath = async (fs: KernelFs, webPath: string): Promise<string> => {
+	const match = webIconPath.exec(webPath);
+	if (!match || match[1].includes('..')) return webPath;
+	const guestPath = nativeIconsDir + '/' + match[1];
+	provideIcon(guestPath, assetUrl(webPath));
+	if (stagedNativeIcons.has(guestPath)) return guestPath;
+	try {
+		if (await fs.exists(guestPath)) {
+			stagedNativeIcons.add(guestPath);
+			return guestPath;
+		}
+		const response = await fetch(assetUrl(webPath));
+		if (!response.ok) return webPath;
+		const bytes = new Uint8Array(await response.arrayBuffer());
+		const slash = guestPath.lastIndexOf('/');
+		if (slash > 0) await fs.mkdir(guestPath.slice(0, slash), { recursive: true });
+		await fs.writeFileBytes(guestPath, bytes);
+		stagedNativeIcons.add(guestPath);
+		return guestPath;
+	} catch (error) {
+		console.warn('vibeOS: could not stage native icon ' + webPath, error);
+		return webPath;
+	}
+};
+
 const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>): Promise<void> => {
 	await stageWinxpIconTheme(fs);
 	const needed = new Map<string, string>();
