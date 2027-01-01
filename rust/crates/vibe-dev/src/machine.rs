@@ -2486,6 +2486,9 @@ pub trait BlockExecutor: Send {
 	fn take_budget_tail_yield(&mut self) -> bool {
 		false
 	}
+
+	/// Flushes any batched execution counters before a caller reads summary metrics.
+	fn flush_stats(&mut self) {}
 }
 
 fn seg_attr(c: &Value) -> u16 {

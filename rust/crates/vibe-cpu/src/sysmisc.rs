@@ -12,6 +12,7 @@ const MSR_PRED_CMD: u32 = 0x49;
 const MSR_BIOS_SIGN_ID: u32 = 0x8B;
 const MSR_MTRRCAP: u32 = 0xFE;
 const MSR_ARCH_CAPABILITIES: u32 = 0x10A;
+const MSR_MCG_CAP: u32 = 0x179;
 const MSR_MISC_ENABLE: u32 = 0x1A0;
 const MSR_MTRR_DEF_TYPE: u32 = 0x2FF;
 const MSR_TSC_DEADLINE: u32 = 0x6E0;
@@ -731,6 +732,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			MSR_BIOS_SIGN_ID => stored(0xEA_0000_0000),
 			MSR_MTRRCAP => 0x508,
 			MSR_ARCH_CAPABILITIES => 0x13B,
+			MSR_MCG_CAP => 0,
 			0x174 => s.sysenter_cs,
 			0x175 => s.sysenter_esp,
 			0x176 => s.sysenter_eip,
@@ -785,7 +787,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			MSR_BIOS_SIGN_ID => {
 				s.msrs.insert(idx, if v == 0 { 0xEA_0000_0000 } else { v });
 			}
-			MSR_PRED_CMD | MSR_MTRRCAP | MSR_ARCH_CAPABILITIES => {}
+			MSR_PRED_CMD | MSR_MTRRCAP | MSR_ARCH_CAPABILITIES | MSR_MCG_CAP => {}
 			0x174 => s.sysenter_cs = v & 0xFFFF,
 			0x175 => s.sysenter_esp = v,
 			0x176 => s.sysenter_eip = v,

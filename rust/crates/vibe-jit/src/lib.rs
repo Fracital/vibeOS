@@ -4543,11 +4543,21 @@ impl Jit {
 	/// do not flood background workers or repeatedly evict shared stack pages from tlb_w.
 	#[inline(always)]
 	fn hot_threshold(&self, page: u64) -> u32 {
-		if self.opts.hot > 1 && self.is_volatile_page(page) {
-			self.opts.hot.saturating_mul(4).max(256)
-		} else {
-			self.opts.hot
+		let mut hot = self.opts.hot;
+		if hot > 1 && self.is_volatile_page(page) {
+			return hot.saturating_mul(4).max(256);
 		}
+		// Apply backpressure when background workers backlog (e.g. 105k BlockQueued exits on
+		// tiny7 Calc 42 / 36.6 s compile bursts on IE8 at warm HOT=16) so only genuinely hot
+		// blocks enter the queue until in_flight drains below 256.
+		if hot > 1 && self.pool.is_some() {
+			if self.in_flight >= 1024 {
+				hot = hot.max(256);
+			} else if self.in_flight >= 256 {
+				hot = hot.max(64);
+			}
+		}
+		hot
 	}
 
 	/// Blocks currently compiled (machine mode bounds code memory with a full flush).

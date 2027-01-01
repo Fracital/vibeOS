@@ -1819,7 +1819,11 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 					}
 					let action = m.action.into_pending();
 					self.record_interp_miss(cpu, apic_id, action);
-					self.bump_interp_steps();
+					self.interp_steps_local = self.interp_steps_local.wrapping_add(1);
+			if self.interp_steps_local >= 256 {
+				STATS.interp_steps.fetch_add(self.interp_steps_local, Ordering::Relaxed);
+				self.interp_steps_local = 0;
+			}
 					return true;
 				}
 			}
@@ -2509,17 +2513,22 @@ unsafe extern "C" fn probe(ctx: *mut c_void, lin: u64) {
 }
 
 fn refresh_irq_pending(board: &mut Board, st: &mut JitState) {
+	// Bit 0: maskable INTR (gated by RFLAGS.IF); bit 1: NMI (ignores RFLAGS.IF).
 	if board.hw.active_cpu == 0 {
-		st.irq_pending = (board.hw.bsp_nmi
-			|| board.hw.chip.has_pending_irq()
-			|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
-		st.irr_class = board.hw.lapic.highest_irr_class();
+		let irr_cls = board.hw.lapic.highest_irr_class();
+		st.irr_class = irr_cls;
+		let lapic_irq = (irr_cls != 0 || (board.hw.lapic.is_enabled() && board.hw.lapic.assist.as_ref().is_some_and(|a| a.enabled && a.armed)))
+			&& board.hw.lapic.has_pending_interrupt(&mut board.hw.ram);
+		let intr = board.hw.chip.has_pending_irq() || lapic_irq;
+		st.irq_pending = (intr as u32) | ((board.hw.bsp_nmi as u32) << 1);
 	} else {
 		let ap = board.hw.active_cpu - 1;
 		let hw = &mut board.hw;
-		st.irq_pending = (hw.ap_pending[ap].nmi
-			|| (hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram))) as u32;
-		st.irr_class = hw.ap_lapics[ap].highest_irr_class();
+		let irr_cls = hw.ap_lapics[ap].highest_irr_class();
+		st.irr_class = irr_cls;
+		let lapic_irq = (irr_cls != 0 || (hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].assist.as_ref().is_some_and(|a| a.enabled && a.armed)))
+			&& hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram);
+		st.irq_pending = (lapic_irq as u32) | ((hw.ap_pending[ap].nmi as u32) << 1);
 	}
 }
 
@@ -3154,6 +3163,10 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
 		cpu.sys.kernel_gs_base = st.kernel_gs_base;
 	}
+	// Compare post-step segments against live entry_seg (after syncing st.seg_sel/seg_base)
+	// so inline real-mode jmp far/mov ss before lidt/lgdt do not force spurious code 2 exits
+	// (268K TrampCode2 exits at win2k NTLDR 0x03d6). Keep saved_seg for fault rollback.
+	let entry_seg = cpu.seg;
 
 	let code_writes_before = board.hw.code_writes.len();
 	if cpu.step(board).is_err() {
@@ -3197,20 +3210,20 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	// Exit Jit::run across supervisor ring transitions (e.g. WinCE CPL 1<->0): keeping same_supv_ring=true
 	// triggers msmsgs.exe Fatal Application Error at 00035A18 on WinCE 5.00.
 	let same_supv_ring = false;
-	let same_cs_geom = cpu.seg[vibe_cpu::CS].base == saved_seg[vibe_cpu::CS].base
-		&& cpu.seg[vibe_cpu::CS].limit == saved_seg[vibe_cpu::CS].limit
-		&& cpu.seg[vibe_cpu::CS].big == saved_seg[vibe_cpu::CS].big;
-	let same_ss_geom = cpu.seg[SS].base == saved_seg[SS].base
-		&& cpu.seg[SS].limit == saved_seg[SS].limit
-		&& cpu.seg[SS].big == saved_seg[SS].big;
-	let same_data_sels = cpu.seg[crate::DS].selector == saved_seg[crate::DS].selector
-		&& cpu.seg[crate::ES].selector == saved_seg[crate::ES].selector
-		&& cpu.seg[crate::FS].selector == saved_seg[crate::FS].selector
-		&& cpu.seg[crate::GS].selector == saved_seg[crate::GS].selector;
+	let same_cs_geom = cpu.seg[vibe_cpu::CS].base == entry_seg[vibe_cpu::CS].base
+		&& cpu.seg[vibe_cpu::CS].limit == entry_seg[vibe_cpu::CS].limit
+		&& cpu.seg[vibe_cpu::CS].big == entry_seg[vibe_cpu::CS].big;
+	let same_ss_geom = cpu.seg[SS].base == entry_seg[SS].base
+		&& cpu.seg[SS].limit == entry_seg[SS].limit
+		&& cpu.seg[SS].big == entry_seg[SS].big;
+	let same_data_sels = cpu.seg[crate::DS].selector == entry_seg[crate::DS].selector
+		&& cpu.seg[crate::ES].selector == entry_seg[crate::ES].selector
+		&& cpu.seg[crate::FS].selector == entry_seg[crate::FS].selector
+		&& cpu.seg[crate::GS].selector == entry_seg[crate::GS].selector;
 	let same_data_geom = [crate::DS, crate::ES, crate::FS, crate::GS].iter().all(|&s| {
-		cpu.seg[s].base == saved_seg[s].base
-			&& cpu.seg[s].limit == saved_seg[s].limit
-			&& cpu.seg[s].big == saved_seg[s].big
+		cpu.seg[s].base == entry_seg[s].base
+			&& cpu.seg[s].limit == entry_seg[s].limit
+			&& cpu.seg[s].big == entry_seg[s].big
 	});
 	let cur_slot_cpl = c.active_slot_cpl;
 	let target_cpl = cpu.sys.cpl;
@@ -3220,7 +3233,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		&& !c.cpl_slots[cur_slot_cpl as usize].is_null()
 		&& !c.cpl_slots[target_cpl as usize].is_null()
 		&& c.cpl_slot_idxs[target_cpl as usize] != c.active_slot_idx;
-	let ss_64_ok = st.mode == 64 && cpu.seg[SS].base == 0 && saved_seg[SS].base == 0;
+	let ss_64_ok = st.mode == 64 && cpu.seg[SS].base == 0 && entry_seg[SS].base == 0;
 	let can_swap_peer = has_cpl_pair
 		&& saved_cpl == cur_slot_cpl
 		&& same_cs_geom
@@ -3231,12 +3244,12 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	let cpl_ok = cpu.sys.cpl == saved_cpl || ring_ok || can_swap_peer;
 	// emit_jmp_cache_exit matches packed (cs_base, cs_limit) on !is64, so same-CPL, same-bitness
 	// far CALL/JMP/RETF across Win16 code segments can chain directly without exiting Jit::run.
-	let same_cpl_cs_chain = st.mode != 64 && cpu.sys.cpl == saved_cpl && cpu.seg[vibe_cpu::CS].big == saved_seg[vibe_cpu::CS].big;
-	let cs_sel_ok = cpu.seg[vibe_cpu::CS].selector == saved_seg[vibe_cpu::CS].selector
+	let same_cpl_cs_chain = st.mode != 64 && cpu.sys.cpl == saved_cpl && cpu.seg[vibe_cpu::CS].big == entry_seg[vibe_cpu::CS].big;
+	let cs_sel_ok = cpu.seg[vibe_cpu::CS].selector == entry_seg[vibe_cpu::CS].selector
 		|| ring_ok
 		|| can_swap_peer
 		|| same_cpl_cs_chain;
-	let ss_sel_ok = cpu.seg[SS].selector == saved_seg[SS].selector
+	let ss_sel_ok = cpu.seg[SS].selector == entry_seg[SS].selector
 		|| ring_ok
 		|| can_swap_peer;
 	let hit_trap = has_traps && {
@@ -3277,9 +3290,9 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| board.hw.code_writes.len() != code_writes_before
 		|| !attr_ok
 		|| !cs_sel_ok
-		|| cpu.seg[vibe_cpu::CS].big != saved_seg[vibe_cpu::CS].big
+		|| cpu.seg[vibe_cpu::CS].big != entry_seg[vibe_cpu::CS].big
 		|| !ss_sel_ok
-		|| (!ss_64_ok && cpu.seg[SS].big != saved_seg[SS].big)
+		|| (!ss_64_ok && cpu.seg[SS].big != entry_seg[SS].big)
 		|| (irq_pending != 0 && (cpu.rflags & FLAG_IF) != 0);
 	// Clear RAS whenever CS or CPL changes: exit_ret matches only pred_rip == target,
 	// so same_cpl_cs_chain across Win16 code segments would otherwise return into the wrong CS.
@@ -3942,20 +3955,20 @@ unsafe extern "C" fn hle_mov_dr(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let cpu = unsafe { &mut *c.cpu };
 	let st = unsafe { &mut *st };
-	if st.mode != 32 || ((st.cr0 & CR0_PE) != 0 && st.cpl != 0) || (st.rflags & VM) != 0 {
+	if !matches!(st.mode, 32 | 64) || ((st.cr0 & CR0_PE) != 0 && st.cpl != 0) || (st.rflags & VM) != 0 {
 		return 0;
 	}
 	let meta = st.scratch[1];
 	let idx = (meta & 0x7) as usize;
 	let is_write = (meta & 0x10) != 0;
 	if is_write {
-		let val = st.scratch[0] as u32 as u64;
+		let val = if st.mode == 64 { st.scratch[0] } else { st.scratch[0] as u32 as u64 };
 		cpu.sys.dr[idx] = val;
 		if idx == 7 && (val & 0xFF) != 0 {
 			return 2;
 		}
 	} else {
-		st.scratch[0] = cpu.sys.dr[idx] as u32 as u64;
+		st.scratch[0] = if st.mode == 64 { cpu.sys.dr[idx] } else { cpu.sys.dr[idx] as u32 as u64 };
 	}
 	1
 }
@@ -4062,6 +4075,92 @@ unsafe extern "C" fn hle_cpuid(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	1
 }
 
+unsafe extern "C" fn hle_io_iopb(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	let (raw, cr0, cr3, mode) = {
+		let st_ref = unsafe { &*st };
+		(st_ref.scratch[0], st_ref.cr0, st_ref.cr3, st_ref.mode)
+	};
+	if (cr0 & CR0_PE) == 0 {
+		return 0;
+	}
+	let port = raw as u16;
+	let val = (raw >> 16) as u8;
+	let is_in = (raw & (1u64 << 32)) != 0;
+	// Match vibe-cpu check_io(): TSS IOPB applies to CPL > IOPL and V86 (even when IOPL == 3).
+	// Caller IR in compile.rs guarantees TF == 0 before invoking CB_IO_IOPB.
+	let ok_iopb = {
+		let c = unsafe { &*(ctx as *const Ctx) };
+		let cpu = unsafe { &mut *c.cpu };
+		let board = unsafe { &mut *c.board };
+		let tr = cpu.sys.tr;
+		if (tr.attr & 8) == 0 || tr.limit < 0x67 {
+			false
+		} else {
+			let paging = (cr0 & CR0_PG) != 0;
+			let prev_cr3 = cpu.sys.cr3;
+			if paging {
+				cpu.sys.cr3 = cr3;
+			}
+			let read_u16 = |cpu: &mut Cpu, board: &mut Board, mut addr: u64| -> Option<u16> {
+				if mode != 64 {
+					addr &= 0xFFFF_FFFF;
+				}
+				let mut buf = [0u8; 2];
+				if !paging {
+					return if board.read(addr, &mut buf) { Some(u16::from_le_bytes(buf)) } else { None };
+				}
+				let first = (0x1000 - (addr & 0xFFF) as usize).min(2);
+				let p0 = cpu.sys.translate(board, addr, Access::Read, 0).ok()?;
+				if first < 2 {
+					let mut addr1 = addr.wrapping_add(1);
+					if mode != 64 {
+						addr1 &= 0xFFFF_FFFF;
+					}
+					let p1 = cpu.sys.translate(board, addr1, Access::Read, 0).ok()?;
+					board.read(p0, &mut buf[..1]);
+					board.read(p1, &mut buf[1..]);
+				} else {
+					board.read(p0, &mut buf);
+				}
+				Some(u16::from_le_bytes(buf))
+			};
+			let allowed = match read_u16(cpu, board, tr.base.wrapping_add(0x66)) {
+				Some(iopb) => {
+					let first = (iopb as u64) + (port as u64 >> 3);
+					if first + 1 > tr.limit as u64 {
+						false
+					} else {
+						match read_u16(cpu, board, tr.base.wrapping_add(first)) {
+							Some(bits) => (bits & (1u16 << (port & 7))) == 0,
+							None => false,
+						}
+					}
+				}
+				None => false,
+			};
+			if paging {
+				cpu.sys.cr3 = prev_cr3;
+			}
+			allowed
+		}
+	};
+	if !ok_iopb {
+		return 0;
+	}
+	// Re-read ctx cleanly after ending borrows above before calling out8_cb/in8_cb.
+	if is_in {
+		let r = unsafe { in8_cb(ctx, port) };
+		if (r & 0x100) != 0 {
+			unsafe { (*st).scratch[0] = (r & 0xFF) as u64 };
+			1
+		} else {
+			0
+		}
+	} else {
+		unsafe { out8_cb(ctx, port, val) }
+	}
+}
+
 unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 {
 	const CB_INT08: u8 = 0x08;
 	const CB_INT16: u8 = 0x16;
@@ -4074,6 +4173,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_GUEST_HLE: u8 = 0xC0;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_IO_IOPB: u8 = 0xEA;
 	const CB_MOV_DR: u8 = 0xEB;
 	const CB_LAR: u8 = 0xEC;
 	const CB_REP_OUTSW: u8 = 0xED;
@@ -4228,6 +4328,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	}
 	if id == CB_LSL {
 		return unsafe { hle_desc_query(ctx, st, false) };
+	}
+	if id == CB_IO_IOPB {
+		return unsafe { hle_io_iopb(ctx, st) };
 	}
 	if id == CB_MOV_DR {
 		return unsafe { hle_mov_dr(ctx, st) };
@@ -4550,9 +4653,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 						st.seg_sel[vibe_cpu::CS] = new_cs;
 						st.seg_base[vibe_cpu::CS] = (new_cs as u64) << 4;
 						st.rip = (ent & 0xFFFF) as u64;
-						st.irq_pending = (board.hw.bsp_nmi
-							|| board.hw.chip.has_pending_irq()
-							|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
+						let intr = board.hw.chip.has_pending_irq()
+							|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram));
+						st.irq_pending = (intr as u32) | ((board.hw.bsp_nmi as u32) << 1);
 						st.irr_class = board.hw.lapic.highest_irr_class();
 						return 1;
 					}
@@ -4741,7 +4844,11 @@ impl BlockExecutor for JitExecutor {
 				if self.profile {
 					*self.exit_reasons.entry("early:inhibit".to_string()).or_default() += 1;
 				}
-				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+				self.interp_steps_local = self.interp_steps_local.wrapping_add(1);
+			if self.interp_steps_local >= 256 {
+				STATS.interp_steps.fetch_add(self.interp_steps_local, Ordering::Relaxed);
+				self.interp_steps_local = 0;
+			}
 				self.last_exec_hit_jit = false;
 				if let Some(t0) = t_exec {
 					let el = t0.elapsed().as_nanos() as u64;
@@ -4776,7 +4883,11 @@ impl BlockExecutor for JitExecutor {
 			if self.profile {
 				*self.exit_reasons.entry("early:tf_vm_dr7_smap".to_string()).or_default() += 1;
 			}
-			self.bump_interp_steps();
+			self.interp_steps_local = self.interp_steps_local.wrapping_add(1);
+			if self.interp_steps_local >= 256 {
+				STATS.interp_steps.fetch_add(self.interp_steps_local, Ordering::Relaxed);
+				self.interp_steps_local = 0;
+			}
 			self.last_exec_hit_jit = false;
 			if let Some(t0) = t_exec {
 				let el = t0.elapsed().as_nanos() as u64;
@@ -4805,7 +4916,11 @@ impl BlockExecutor for JitExecutor {
 				if self.profile {
 					*self.exit_reasons.entry("early:budget_tail_skip".to_string()).or_default() += 1;
 				}
-				self.bump_interp_steps();
+				self.interp_steps_local = self.interp_steps_local.wrapping_add(1);
+			if self.interp_steps_local >= 256 {
+				STATS.interp_steps.fetch_add(self.interp_steps_local, Ordering::Relaxed);
+				self.interp_steps_local = 0;
+			}
 				self.last_exec_hit_jit = false;
 				if let Some(t0) = t_exec {
 					let el = t0.elapsed().as_nanos() as u64;
@@ -4856,6 +4971,17 @@ impl BlockExecutor for JitExecutor {
 			}
 		});
 		// Win10 ntoskrnl + win32k boot exceeds 200k live blocks before max_arena_bytes is full.
+		let arena_pressure = self.jit.as_ref().is_some_and(|j| {
+			j.live_blocks() >= 350_000 || j.arena_bytes() >= (max_arena_bytes / 4) * 3
+		});
+		if self.hot_auto && self.hot == DEFAULT_HOT_WARM && arena_pressure {
+			// Step warm 64-bit HOT=4 back up to HOT=16 under arena pressure to prevent
+			// mid-run flush thrash (tiny81 Wave 14o: 454K blocks flushed 512 MiB, -12.7% MIPS).
+			self.hot = DEFAULT_HOT;
+			if let Some(jit) = self.jit.as_mut() {
+				jit.set_hot(DEFAULT_HOT);
+			}
+		}
 		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 500_000 || j.arena_bytes() > max_arena_bytes) {
 			// compiled code is freed only by a full flush
 			self.jit.as_mut().unwrap().flush();
@@ -4990,21 +5116,23 @@ impl BlockExecutor for JitExecutor {
 		let cur_tlb_key = Self::tlb_key_of(cpu, board);
 		let inval_gen = self.jit.as_ref().unwrap().inval_generation();
 		let pmode = mode_bits != 64 && cpu.sys.protected() && cpu.rflags & vibe_cpu::system::FLAG_VM == 0;
-		let (cs_limit, flat_segs) = if mode_bits == 64 {
-			(cpu.seg[vibe_cpu::CS].limit, false)
+		let (cs_min, cs_limit, flat_segs, es_ss_ds_bounds) = if mode_bits == 64 {
+			(0u64, cpu.seg[vibe_cpu::CS].limit, false, None)
 		} else {
-			let (_, cs_lim) = seg_bounds(&cpu.seg[vibe_cpu::CS], cpu.sys.seg_attr[vibe_cpu::CS], pmode);
-			let all_flat = mode_bits == 32
+			let (cmin, cs_lim) = seg_bounds(&cpu.seg[vibe_cpu::CS], cpu.sys.seg_attr[vibe_cpu::CS], pmode);
+			if mode_bits == 32
 				&& cpu.seg[crate::ES].base == 0
 				&& cpu.seg[SS].base == 0
 				&& cpu.seg[crate::DS].base == 0
-				&& {
-					let (m0, l0) = seg_bounds(&cpu.seg[crate::ES], cpu.sys.seg_attr[crate::ES], pmode);
-					let (m1, l1) = seg_bounds(&cpu.seg[SS], cpu.sys.seg_attr[SS], pmode);
-					let (m2, l2) = seg_bounds(&cpu.seg[crate::DS], cpu.sys.seg_attr[crate::DS], pmode);
-					m0 == 0 && l0 == u32::MAX && m1 == 0 && l1 == u32::MAX && m2 == 0 && l2 == u32::MAX
-				};
-			(cs_lim, all_flat)
+			{
+				let b_es = seg_bounds(&cpu.seg[crate::ES], cpu.sys.seg_attr[crate::ES], pmode);
+				let b_ss = seg_bounds(&cpu.seg[SS], cpu.sys.seg_attr[SS], pmode);
+				let b_ds = seg_bounds(&cpu.seg[crate::DS], cpu.sys.seg_attr[crate::DS], pmode);
+				let all_flat = b_es == (0, u32::MAX) && b_ss == (0, u32::MAX) && b_ds == (0, u32::MAX);
+				(cmin, cs_lim, all_flat, Some([b_es, b_ss, b_ds]))
+			} else {
+				(cmin, cs_lim, false, None)
+			}
 		};
 		let cfg_bits = (if mode_bits == 64 { 0 } else { cpu.seg[SS].big as u32 }) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
 		// CS.base is excluded because every JmpEntry stores and compares cs_base directly.
@@ -5044,7 +5172,11 @@ impl BlockExecutor for JitExecutor {
 			if self.profile {
 				*self.exit_reasons.entry("early:tf_vm_dr7_smap".to_string()).or_default() += 1;
 			}
-			self.bump_interp_steps();
+			self.interp_steps_local = self.interp_steps_local.wrapping_add(1);
+			if self.interp_steps_local >= 256 {
+				STATS.interp_steps.fetch_add(self.interp_steps_local, Ordering::Relaxed);
+				self.interp_steps_local = 0;
+			}
 			self.last_exec_hit_jit = false;
 			if let Some(t0) = t_exec {
 				let el = t0.elapsed().as_nanos() as u64;
@@ -5077,7 +5209,11 @@ impl BlockExecutor for JitExecutor {
 			pre_matched_slot = m_slot;
 			let Some(code_page) = code_page else {
 				self.record_interp_miss(cpu, apic_id, PendingTlbAction::None);
-				self.bump_interp_steps();
+				self.interp_steps_local = self.interp_steps_local.wrapping_add(1);
+			if self.interp_steps_local >= 256 {
+				STATS.interp_steps.fetch_add(self.interp_steps_local, Ordering::Relaxed);
+				self.interp_steps_local = 0;
+			}
 				self.last_exec_hit_jit = false;
 				if let Some(t0) = t_exec {
 					let el = t0.elapsed().as_nanos() as u64;
@@ -5160,12 +5296,22 @@ impl BlockExecutor for JitExecutor {
 						st.seg_base[vibe_cpu::CS] = cpu.seg[vibe_cpu::CS].base;
 						st.seg_limit[vibe_cpu::CS] = cpu.seg[vibe_cpu::CS].limit;
 					} else {
+						let (es_min, es_lim, ss_min, ss_lim, ds_min, ds_lim) = match es_ss_ds_bounds {
+							Some([(e0, e1), (s0, s1), (d0, d1)]) => (e0, e1, s0, s1, d0, d1),
+							None => {
+								let (e0, e1) = seg_bounds(&cpu.seg[crate::ES], cpu.sys.seg_attr[crate::ES], pmode);
+								let (s0, s1) = seg_bounds(&cpu.seg[SS], cpu.sys.seg_attr[SS], pmode);
+								let (d0, d1) = seg_bounds(&cpu.seg[crate::DS], cpu.sys.seg_attr[crate::DS], pmode);
+								(e0, e1, s0, s1, d0, d1)
+							}
+						};
+						let (fs_min, fs_lim) = seg_bounds(&cpu.seg[vibe_cpu::FS], cpu.sys.seg_attr[vibe_cpu::FS], pmode);
+						let (gs_min, gs_lim) = seg_bounds(&cpu.seg[vibe_cpu::GS], cpu.sys.seg_attr[vibe_cpu::GS], pmode);
+						st.seg_min = [es_min, cs_min, ss_min, ds_min, fs_min, gs_min];
+						st.seg_limit = [es_lim, cs_limit, ss_lim, ds_lim, fs_lim, gs_lim];
 						for i in 0..6 {
-							let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i], pmode);
 							st.seg_sel[i] = cpu.seg[i].selector;
 							st.seg_base[i] = cpu.seg[i].base;
-							st.seg_min[i] = min;
-							st.seg_limit[i] = limit;
 						}
 					}
 					if unpaged_flat {
@@ -5349,11 +5495,22 @@ impl BlockExecutor for JitExecutor {
 				st.seg_sel[i] = cpu.seg[i].selector;
 			}
 		} else {
+			// Reuse CS/ES/SS/DS bounds already computed before the hot_jmp_hit check.
+			let (es_min, es_lim, ss_min, ss_lim, ds_min, ds_lim) = match es_ss_ds_bounds {
+				Some([(e0, e1), (s0, s1), (d0, d1)]) => (e0, e1, s0, s1, d0, d1),
+				None => {
+					let (e0, e1) = seg_bounds(&cpu.seg[crate::ES], cpu.sys.seg_attr[crate::ES], pmode);
+					let (s0, s1) = seg_bounds(&cpu.seg[SS], cpu.sys.seg_attr[SS], pmode);
+					let (d0, d1) = seg_bounds(&cpu.seg[crate::DS], cpu.sys.seg_attr[crate::DS], pmode);
+					(e0, e1, s0, s1, d0, d1)
+				}
+			};
+			let (fs_min, fs_lim) = seg_bounds(&cpu.seg[vibe_cpu::FS], cpu.sys.seg_attr[vibe_cpu::FS], pmode);
+			let (gs_min, gs_lim) = seg_bounds(&cpu.seg[vibe_cpu::GS], cpu.sys.seg_attr[vibe_cpu::GS], pmode);
+			st.seg_min = [es_min, cs_min, ss_min, ds_min, fs_min, gs_min];
+			st.seg_limit = [es_lim, cs_limit, ss_lim, ds_lim, fs_lim, gs_lim];
 			for i in 0..6 {
-				let (min, limit) = seg_bounds(&cpu.seg[i], cpu.sys.seg_attr[i], pmode);
 				st.seg_base[i] = cpu.seg[i].base;
-				st.seg_min[i] = min;
-				st.seg_limit[i] = limit;
 				st.seg_sel[i] = cpu.seg[i].selector;
 			}
 		}
@@ -5800,7 +5957,11 @@ impl BlockExecutor for JitExecutor {
 			} else {
 				self.overflow_pending = true;
 			}
-			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+			self.interp_steps_local = self.interp_steps_local.wrapping_add(1);
+			if self.interp_steps_local >= 256 {
+				STATS.interp_steps.fetch_add(self.interp_steps_local, Ordering::Relaxed);
+				self.interp_steps_local = 0;
+			}
 			self.last_exec_hit_jit = false;
 			// Never cache Exit::Budget in misses_fast: BudgetJmpCacheTooBig clears self.cold and
 			// BudgetBlockTooBig leaves it false, so miss_is_stable() would ban a hot block for 256 steps.
@@ -5809,14 +5970,16 @@ impl BlockExecutor for JitExecutor {
 				let cached_action = CachedTlbAction::from_pending(action);
 				let invlpg = matches!(action, PendingTlbAction::Invlpg(_));
 				if j.miss_is_stable() {
+					let queued = j.was_queued();
+					// Match try_miss_fast(): Unsupported (!queued) entries compare against inval_generation().
 					self.misses_fast[miss_slot] = MissFast {
 						tag,
-						epoch: j.generation(),
+						epoch: if queued { j.generation() } else { j.inval_generation() },
 						left: if invlpg { 0 } else { 256 },
 						skipped: 0,
 						action: cached_action,
 						cold: false,
-						queued: j.was_queued(),
+						queued,
 					};
 				} else if !self.profile_misses && max > 0 {
 					self.misses_fast[miss_slot] = MissFast {
@@ -6055,6 +6218,10 @@ impl BlockExecutor for JitExecutor {
 
 	fn take_budget_tail_yield(&mut self) -> bool {
 		std::mem::take(&mut self.last_budget_tail)
+	}
+
+	fn flush_stats(&mut self) {
+		self.flush_interp_steps();
 	}
 }
 
@@ -6779,6 +6946,50 @@ mod tests {
 		assert_eq!(cpu.gpr[3], 0xBBBB_0002);
 		assert_eq!(cpu.gpr[7], 0xCCCC_0003);
 		assert_eq!(cpu.seg[vibe_cpu::FS].base, 0x3_0000);
+	}
+
+	#[test]
+	fn cr4_pge_3insn_toggle_folds_in_jit() {
+		let mut m = setup_paged_machine(1);
+		let write_u32 = |ram: &mut [u8], addr: usize, val: u32| {
+			ram[addr..addr + 4].copy_from_slice(&val.to_le_bytes());
+		};
+		write_u32(&mut m.board.hw.ram, 0x11_0000, 0x11_1007);
+		for i in 0..512usize {
+			write_u32(&mut m.board.hw.ram, 0x11_1000 + i * 4, ((i as u32) << 12) | 0x7);
+		}
+		// XP ntoskrnl!KiFlushCurrentTb pattern: mov cr4, eax; or eax, 0x80; mov cr4, eax; ud2
+		let code: [u8; 13] = [
+			0x0F, 0x22, 0xE0,                   // mov cr4, eax
+			0x0D, 0x80, 0x00, 0x00, 0x00,       // or eax, 0x80
+			0x0F, 0x22, 0xE0,                   // mov cr4, eax
+			0x0F, 0x0B,                         // ud2
+		];
+		m.board.hw.ram[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = CR0_PE | CR0_PG;
+		cpu.sys.cr3 = 0x11_0000;
+		cpu.sys.cr4 = CR4_PGE;
+		cpu.sys.cpl = 0;
+		cpu.rflags = 0x8D7; // CF|PF|AF|ZF|SF|OF set to verify OR clears them
+		for s in 0..6 {
+			cpu.seg[s].base = 0;
+			cpu.seg[s].limit = 0xFFFF_FFFF;
+			cpu.seg[s].big = true;
+			cpu.sys.seg_attr[s] = if s == vibe_cpu::CS { 0xC9B } else { 0xC93 };
+		}
+		cpu.seg[vibe_cpu::CS].selector = 0x08;
+		cpu.gpr[0] = 0;
+		cpu.rip = 0x2000;
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		// First run folds all 3 instructions via CB_FLUSH_TLB_ALL and chains into ud2 at 0x200B.
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 32), Some(3));
+		assert_eq!(cpu.sys.cr4, CR4_PGE);
+		assert_eq!(cpu.gpr[0], 0x80);
+		assert_eq!(cpu.rflags & 0x8D5, 0);
+		assert_eq!(cpu.rip, 0x200B);
 	}
 
 	#[test]

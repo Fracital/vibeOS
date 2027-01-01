@@ -1242,6 +1242,7 @@ fn run_steps(e: &mut dyn Engine, o: &RunOpts, tools: &mut devtools::Tools) -> Re
 	}
 	println!("[{tag}] {}", e.cpu_state());
 	if o.jit && o.engine == EngineKind::Rust {
+		e.flush_stats();
 		println!("[jit] {}", vibe_jit::machine::summary());
 	}
 	let extra = e.extra_stats();

@@ -96,6 +96,9 @@ pub trait Engine {
 	fn extra_stats(&mut self) -> String {
 		String::new()
 	}
+	/// Flushes batched executor counters before printing live summary lines.
+	fn flush_stats(&mut self) {
+	}
 	/// Lightweight execution and subsystem probe for the VirtualBox Profile Viewer.
 	fn profile_probe(&mut self) -> EngineProfileProbe {
 		EngineProfileProbe::default()
@@ -827,6 +830,12 @@ impl Engine for RustEngine {
 			self.poll_guest_cursor_suppression();
 		}
 		Ok(())
+	}
+
+	fn flush_stats(&mut self) {
+		if let Some(ex) = self.m.executor.as_mut() {
+			ex.flush_stats();
+		}
 	}
 
 	// Busy execution stats for --perf, plus win32k traps when VIBEBOX_WIN32K_HLE=1.

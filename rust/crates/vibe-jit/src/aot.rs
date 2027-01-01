@@ -464,7 +464,11 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 51 to 52 for 32-bit FS/GS and flat absolute disp32 TLB-cache tagging,
 // 16/32-bit MOV CR0 via CB_FAR_PM, 16-bit MOV SS / STI shadow chain when irq_pending == 0,
 // and V86 IOPL=3 IRETW in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 52;
+// Bumped from 52 to 53 for constant-folded CS jmp_cache key, deferred 32-bit flat-segment
+// limit check, 3-insn CR4.PGE toggle fold, MSR_MCG_CAP=0x179, 64-bit MOV DR0..DR7, 16-bit
+// unpaged same-CR3 fast path, CB_IO_IOPB=0xEA, 16-bit PM INT imm8 via CB_INT_PM, and
+// NMI/IF-gated MOV SS inhibit in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 53;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
