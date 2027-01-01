@@ -2976,6 +2976,8 @@ pub(crate) enum Precheck {
 	StableMiss,
 	/// Block is queued or an interior instruction of a queued block; recheck when `has_done_ready()`.
 	QueuedMiss,
+	/// Block is queued or interior and a worker has finished a job; drain without entering `jit.run()`.
+	QueuedCheck,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -3287,73 +3289,101 @@ struct Done {
 }
 
 struct Pool {
-	jobs: std::sync::mpsc::Sender<Job>,
+	jobs: std::sync::Arc<(std::sync::Mutex<JobQueue>, std::sync::Condvar)>,
 	done: std::sync::mpsc::Receiver<Done>,
 	// Set by workers after sending a `Done` item so `precheck_machine` skips `RunJit` while
 	// queued blocks are still compiling and no result is ready to drain.
 	done_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+struct JobQueue {
+	items: std::collections::VecDeque<Job>,
+	closed: bool,
+	pop_cnt: u32,
+}
+
+impl Drop for Pool {
+	fn drop(&mut self) {
+		let (lock, cvar) = &*self.jobs;
+		if let Ok(mut q) = lock.lock() {
+			q.closed = true;
+			cvar.notify_all();
+		}
+	}
+}
+
 impl Pool {
+	fn send(&self, job: Job) {
+		let (lock, cvar) = &*self.jobs;
+		let mut q = lock.lock().unwrap();
+		q.items.push_back(job);
+		cvar.notify_one();
+	}
+
 	fn new(isa: OwnedTargetIsa, threads: usize) -> Pool {
-		let (jtx, jrx) = std::sync::mpsc::channel::<Job>();
+		let jobs = std::sync::Arc::new((
+			std::sync::Mutex::new(JobQueue {
+				items: std::collections::VecDeque::new(),
+				closed: false,
+				pop_cnt: 0,
+			}),
+			std::sync::Condvar::new(),
+		));
 		let (dtx, drx) = std::sync::mpsc::channel::<Done>();
-		let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
 		let done_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 		for i in 0..threads {
-			let (jrx, dtx, isa, done_ready) = (jrx.clone(), dtx.clone(), isa.clone(), done_ready.clone());
+			let (jobs, dtx, isa, done_ready) = (jobs.clone(), dtx.clone(), isa.clone(), done_ready.clone());
 			std::thread::Builder::new()
 				.name(format!("vibe-jit-{i}"))
 				.spawn(move || {
 					let mut ctx = cranelift_codegen::Context::new();
 					let mut fctx = FunctionBuilderContext::new();
-					// Drain one job per mutex lock so small bursts spread across all idle
-					// workers instead of serializing 4x behind one thread (lock << 0.5 ms compile).
-					const WORKER_BATCH: usize = 1;
-					let mut batch: Vec<Job> = Vec::with_capacity(WORKER_BATCH);
 					loop {
-						{
-							let rx = jrx.lock().unwrap();
-							match rx.recv() {
-								Ok(j) => batch.push(j),
-								Err(_) => return,
-							}
-							while batch.len() < WORKER_BATCH {
-								match rx.try_recv() {
-									Ok(j) => batch.push(j),
-									Err(_) => break,
+						let job = {
+							let (lock, cvar) = &*jobs;
+							let mut q = lock.lock().unwrap();
+							loop {
+								if let Some(j) = if q.pop_cnt & 3 == 3 {
+									q.items.pop_front()
+								} else {
+									q.items.pop_back()
+								} {
+									q.pop_cnt = q.pop_cnt.wrapping_add(1);
+									break j;
 								}
-							}
-						}
-						for job in batch.drain(..) {
-							let mut t = (0, 0);
-							// Guard against Cranelift egraph panics so one bad block falls back cleanly
-							// instead of killing this worker thread permanently.
-							let key = job.key;
-							let block = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-								codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &job.opts, &mut t).ok()
-							}))
-							.unwrap_or_else(|_| {
-								if std::env::var_os("VIBE_JIT_TRACE_UNSUP").is_some() {
-									eprintln!(
-										"[jit-panic] cs_base=0x{:x} rip=0x{:x} mode={} cs_limit=0x{:x} ss_big={}",
-										key.cs_base, key.rip, key.mode, key.cs_limit, key.ss_big
-									);
+								if q.closed {
+									return;
 								}
-								ctx.clear();
-								None
-							});
-							let done = Done { key: job.key, epoch: job.epoch, block, page: job.page, translate_ns: t.0, codegen_ns: t.1 };
-							if dtx.send(done).is_err() {
-								return;
+								q = cvar.wait(q).unwrap();
 							}
-							done_ready.store(true, Ordering::Release);
+						};
+						let mut t = (0, 0);
+						// Guard against Cranelift egraph panics so one bad block falls back cleanly
+						// instead of killing this worker thread permanently.
+						let key = job.key;
+						let block = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+							codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &job.opts, &mut t).ok()
+						}))
+						.unwrap_or_else(|_| {
+							if std::env::var_os("VIBE_JIT_TRACE_UNSUP").is_some() {
+								eprintln!(
+									"[jit-panic] cs_base=0x{:x} rip=0x{:x} mode={} cs_limit=0x{:x} ss_big={}",
+									key.cs_base, key.rip, key.mode, key.cs_limit, key.ss_big
+								);
+							}
+							ctx.clear();
+							None
+						});
+						let done = Done { key: job.key, epoch: job.epoch, block, page: job.page, translate_ns: t.0, codegen_ns: t.1 };
+						if dtx.send(done).is_err() {
+							return;
 						}
+						done_ready.store(true, Ordering::Release);
 					}
 				})
 				.expect("vibe-jit worker thread");
 		}
-		Pool { jobs: jtx, done: drx, done_ready }
+		Pool { jobs, done: drx, done_ready }
 	}
 }
 
@@ -3810,12 +3840,11 @@ impl Jit {
 				}
 			}
 			self.inner_of.insert(key, inner);
-			if pool.jobs.send(Job { key, epoch: self.epoch, opts: self.opts, plan, inp, page }).is_ok() {
-				self.in_flight += 1;
-				self.cold = true;
-				self.was_queued = true;
-				self.last_exit_cause = ExitCause::BlockQueued;
-			}
+			pool.send(Job { key, epoch: self.epoch, opts: self.opts, plan, inp, page });
+			self.in_flight += 1;
+			self.cold = true;
+			self.was_queued = true;
+			self.last_exit_cause = ExitCause::BlockQueued;
 			return None;
 		}
 		let mut t = (0, 0);
@@ -4197,6 +4226,20 @@ impl Jit {
 		self.in_flight > 0 && self.pool.as_ref().is_some_and(|p| p.done_ready.load(Ordering::Acquire))
 	}
 
+	/// Drains completed background compiles and rechecks `key` without entering `Jit::run()`.
+	#[cfg(feature = "machine")]
+	pub(crate) fn drain_ready_and_check(&mut self, st: &JitState, key: Key) -> Precheck {
+		if self.in_flight > 0 {
+			self.install_finished(st);
+		}
+		match self.states.get(&key) {
+			Some(Entry::Compiled(_, _)) => Precheck::RunJit,
+			Some(Entry::Unsupported) => Precheck::StableMiss,
+			Some(Entry::Queued | Entry::Interior(_)) => Precheck::QueuedMiss,
+			_ => Precheck::RunJit,
+		}
+	}
+
 	/// True when the last `run()` returned `Exit::Cold` because the block was queued or interior.
 	#[cfg(feature = "machine")]
 	#[inline(always)]
@@ -4214,7 +4257,7 @@ impl Jit {
 				Entry::Unsupported => Precheck::StableMiss,
 				Entry::Queued | Entry::Interior(_) => {
 					// Only enter `Jit::block` to drain `install_finished` once a worker has finished a job.
-					if self.has_done_ready() { Precheck::RunJit } else { Precheck::QueuedMiss }
+					if self.has_done_ready() { Precheck::QueuedCheck } else { Precheck::QueuedMiss }
 				}
 				Entry::Cold(h) => {
 					if self.opts.hot > 1 {
@@ -4309,12 +4352,11 @@ impl Jit {
 				}
 			}
 			self.inner_of.insert(key, inner);
-			if pool.jobs.send(Job { key, epoch: self.epoch, opts: self.opts, plan, inp, page }).is_ok() {
-				self.in_flight += 1;
-				self.cold = true;
-				self.was_queued = true;
-				return true;
-			}
+			pool.send(Job { key, epoch: self.epoch, opts: self.opts, plan, inp, page });
+			self.in_flight += 1;
+			self.cold = true;
+			self.was_queued = true;
+			return true;
 		}
 		false
 	}

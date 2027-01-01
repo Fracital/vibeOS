@@ -40,6 +40,7 @@ pub const HELPER_IN8: u32 = 16;
 pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
+const CB_GUEST_HLE: u8 = 0xC0;
 const CB_RUST_REPLACE: u8 = 0xC3;
 const CB_REP_OUTSW: u8 = 0xED;
 const CB_REP_INSW: u8 = 0xEE;
@@ -516,8 +517,12 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 						| Code::Call_rm64
 						| Code::Jmp_ptr1616
 						| Code::Jmp_m1616
+						| Code::Jmp_ptr1632
+						| Code::Jmp_m1632
 						| Code::Call_ptr1616
 						| Code::Call_m1616
+						| Code::Call_ptr1632
+						| Code::Call_m1632
 				)
 		}
 		Retf => matches!(ins.code(), Code::Retfw | Code::Retfw_imm16 | Code::Retfd | Code::Retfd_imm16),
@@ -539,7 +544,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Pop if ins.op_count() == 1
 			&& ins.op0_kind() == OpKind::Register
 			&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS | Register::SS) => true,
-		Lds | Les | Lfs | Lgs => {
+		Lds | Les | Lfs | Lgs | Lss => {
 			ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_gpr()
@@ -1184,7 +1189,7 @@ pub fn supports(bytes: &[u8], mode: u32, amd: bool) -> bool {
 	if (is_mov_cr3(&ins) || is_mov_cr4(&ins)) && !matches!(mode, 32 | 64) {
 		return false;
 	}
-	if (is_mov_ss(&ins) || is_pop_ss(&ins)) && mode != 16 {
+	if (is_mov_ss(&ins) && !matches!(mode, 16 | 32)) || (is_pop_ss(&ins) && mode != 16) {
 		return false;
 	}
 	if matches!(ins.mnemonic(), Mnemonic::Out | Mnemonic::In) && !matches!(mode, 16 | 32 | 64) {
@@ -1198,7 +1203,7 @@ fn is_terminator(ins: &Instruction) -> bool {
 	use Mnemonic::*;
 	matches!(
 		ins.mnemonic(),
-		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Int | Iret | Iretd | Iretq | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz
+		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Int | Iret | Iretd | Iretq | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz | Lss
 			// POPF can set TF; STI can set inhibit; SYSCALL/SYSRET/SYSENTER/SYSEXIT change CPL (TLB slot key)
 			| Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit
 	) || is_mov_cr3(ins) || is_mov_cr4(ins)
@@ -1417,9 +1422,9 @@ fn decode_bb(
 						ip = next_hle;
 						continue;
 					}
-					if mode == 32 && buf[2] == CB_RUST_REPLACE {
+					if mode == 32 && matches!(buf[2], CB_GUEST_HLE | CB_RUST_REPLACE) {
 						let next_hle = ip.wrapping_add(3) & im;
-						insns.push(Insn { ins, ip, next: next_hle, asz, probe: None, fault: None, hle_id: Some(CB_RUST_REPLACE) });
+						insns.push(Insn { ins, ip, next: next_hle, asz, probe: None, fault: None, hle_id: Some(buf[2]) });
 						break;
 					}
 				}
@@ -1462,8 +1467,13 @@ fn decode_bb(
 			|| (matches!(ins.mnemonic(), Mnemonic::Iret | Mnemonic::Iretd | Mnemonic::Iretq)
 				&& ((mode == 64 && (ins.code() != Code::Iretq || st.hle_cb.is_none()))
 					|| (mode == 32 && st.hle_cb.is_none())))
-			|| (matches!(ins.code(), Code::Retfd | Code::Retfd_imm16) && (!matches!(mode, 16 | 32) || st.hle_cb.is_none()))
-			|| ((is_mov_ss(&ins) || is_pop_ss(&ins)) && mode != 16)
+			|| (matches!(
+				ins.code(),
+				Code::Retfd | Code::Retfd_imm16 | Code::Jmp_ptr1632 | Code::Jmp_m1632 | Code::Call_ptr1632 | Code::Call_m1632
+			) && (!matches!(mode, 16 | 32) || !opts.machine || st.hle_cb.is_none()))
+			|| (ins.mnemonic() == Mnemonic::Lss && (!matches!(mode, 16 | 32) || !opts.machine || st.hle_cb.is_none()))
+			|| (is_pop_ss(&ins) && mode != 16)
+			|| (is_mov_ss(&ins) && (mode == 32 && (!opts.machine || st.seg_load.is_none()) || !matches!(mode, 16 | 32)))
 			|| (ins.mnemonic() == Mnemonic::Out
 				&& (!matches!(mode, 16 | 32 | 64)
 					|| (matches!(ins.code(), Code::Out_DX_AX | Code::Out_DX_EAX) && st.out_n_cb.is_none())
@@ -1571,7 +1581,7 @@ fn bb_static_targets(bb: &BasicBlock) -> [Option<u64>; 2] {
 		return [None, None];
 	}
 	if let Some(id) = last.hle_id {
-		return if id == CB_RUST_REPLACE { [None, None] } else { [Some(last.next), None] };
+		return if matches!(id, CB_GUEST_HLE | CB_RUST_REPLACE) { [None, None] } else { [Some(last.next), None] };
 	}
 	use Mnemonic::*;
 	match last.ins.mnemonic() {
@@ -2450,7 +2460,7 @@ pub(crate) fn translate(
 				break;
 			}
 			if let Some(id) = insn.hle_id {
-				if id == CB_RUST_REPLACE && t.mode == 32 {
+				if matches!(id, CB_GUEST_HLE | CB_RUST_REPLACE) && t.mode == 32 {
 					t.emit_pm_hle_step(id);
 					ended = true;
 					break;
@@ -4860,6 +4870,15 @@ impl Tr<'_, '_> {
 			Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::SS => {
 				return self.load_ss_real_mode(false);
 			}
+			// Route LSS through hle_pm_step(CB_FAR_PM) for exact atomicity, ss_big, and interrupt shadow.
+			Lss => {
+				if self.opts.machine {
+					self.emit_pm_hle_step(CB_FAR_PM);
+				} else {
+					self.emit_bail_cur_ip();
+				}
+				return true;
+			}
 			Lds | Les | Lfs | Lgs => {
 				let w = ins.op0_register().size();
 				let seg = seg_index(ins.memory_segment());
@@ -5578,7 +5597,7 @@ impl Tr<'_, '_> {
 				self.branch2(z, ins.near_branch_target());
 				return true;
 			}
-			Jmp if matches!(ins.code(), Code::Jmp_ptr1616 | Code::Jmp_m1616) => return self.far_real_mode_op(),
+			Jmp if matches!(ins.code(), Code::Jmp_ptr1616 | Code::Jmp_m1616 | Code::Jmp_ptr1632 | Code::Jmp_m1632) => return self.far_real_mode_op(),
 			Jmp => {
 				if is_near_rel(&ins) {
 					let target = ins.near_branch_target();
@@ -5610,7 +5629,7 @@ impl Tr<'_, '_> {
 				}
 				return true;
 			}
-			Call if matches!(ins.code(), Code::Call_ptr1616 | Code::Call_m1616) => return self.far_real_mode_op(),
+			Call if matches!(ins.code(), Code::Call_ptr1616 | Code::Call_m1616 | Code::Call_ptr1632 | Code::Call_m1632) => return self.far_real_mode_op(),
 			Call => {
 				let size = (-ins.stack_pointer_increment()) as u64;
 				let ret = self.c(self.next);
@@ -5991,6 +6010,14 @@ impl Tr<'_, '_> {
 			self.b.def_var(self.regs[RAX], new_rax);
 			let new_rdx = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RDX));
 			self.b.def_var(self.regs[RDX], new_rdx);
+		} else if cb_id == CB_GUEST_HLE {
+			// Win32kHle::callback and decline() only mutate EAX, ECX, ESP, EBP, and EIP.
+			let new_rax = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RAX));
+			self.b.def_var(self.regs[RAX], new_rax);
+			let new_rcx = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RCX));
+			self.b.def_var(self.regs[RCX], new_rcx);
+			let new_rbp = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RBP));
+			self.b.def_var(self.regs[RBP], new_rbp);
 		}
 		let new_rsp = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RSP));
 		self.b.def_var(self.regs[RSP], new_rsp);
@@ -6149,8 +6176,13 @@ impl Tr<'_, '_> {
 	}
 
 	fn far_real_mode_op(&mut self) -> bool {
-		if matches!(self.mode, 16 | 32) && matches!(self.ins.code(), Code::Retfd | Code::Retfd_imm16) {
-			// Route 16/32-bit RETFD through hle_pm_step(CB_FAR_PM) instead of bailing on decode.
+		if matches!(self.mode, 16 | 32)
+			&& matches!(
+				self.ins.code(),
+				Code::Retfd | Code::Retfd_imm16 | Code::Jmp_ptr1632 | Code::Jmp_m1632 | Code::Call_ptr1632 | Code::Call_m1632
+			)
+		{
+			// Route 16/32-bit RETFD and far 16:32 JMP/CALL through hle_pm_step(CB_FAR_PM) instead of bailing on decode.
 			if self.opts.machine {
 				self.emit_pm_hle_step(CB_FAR_PM);
 			} else {

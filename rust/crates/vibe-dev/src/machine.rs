@@ -2479,6 +2479,13 @@ impl Drop for Machine {
 /// contract of the `block` closure of run_slice_with.
 pub trait BlockExecutor: Send {
 	fn execute(&mut self, cpu: &mut Cpu, board: &mut Board, max: u64) -> Option<u64>;
+
+	/// Returns true (and clears the flag) when the preceding `execute` stopped because the next
+	/// compiled block did not fit in the remaining slice budget, so callers with `done > 0` can
+	/// end the slice cleanly instead of single-stepping the tail through the interpreter.
+	fn take_budget_tail_yield(&mut self) -> bool {
+		false
+	}
 }
 
 fn seg_attr(c: &Value) -> u16 {
@@ -4567,13 +4574,13 @@ impl Machine {
 		false
 	}
 
-	/// Adaptive instruction batch size for run loops: up to 131,072 when no short timer
+	/// Adaptive instruction batch size for run loops: up to 262,144 when no short timer
 	/// is armed and no device IRQ is pending, clamping to the nearest PIT, HPET, LAPIC, or
 	/// USB tablet deadline down to the 4,096 base slice.
 	#[inline]
 	fn adaptive_slice(&self) -> u64 {
 		const BASE_SLICE: u64 = 4096;
-		const BURST_SLICE: u64 = 131_072;
+		const BURST_SLICE: u64 = 262_144;
 		let any_interruptible = self.cpu.interruptible()
 			|| (!self.ap_cpus.is_empty() && self.ap_cpus.iter().any(|ap| ap.interruptible()));
 		if (any_interruptible && self.has_any_irq_candidate())
@@ -4833,10 +4840,12 @@ impl Machine {
 				if let Some(k) = res {
 					debug_assert!(k >= 1 && k <= max, "ap block retired {} of {}", k, max);
 					done += k.clamp(1, max);
+					let yield_tail = executor.take_budget_tail_yield();
 					if self.ap_cpus[i].sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 						self.board.hw.reset_requested = true;
 					}
-					if self.ap_cpus[i].sys.halted
+					if yield_tail
+						|| self.ap_cpus[i].sys.halted
 						|| self.board.hw.reset_requested
 						|| self.board.hw.wake
 						|| self.board.hw.bsp_nmi
@@ -4845,6 +4854,9 @@ impl Machine {
 						break;
 					}
 					continue;
+				}
+				if executor.take_budget_tail_yield() && done > 0 {
+					break;
 				}
 			}
 			let is_pause = next_insn_is_pause(&mut self.ap_cpus[i], &mut self.board);
@@ -4951,7 +4963,10 @@ impl Machine {
 				self.board.hw.active_cpu = 0;
 				let tsc_before = effective_tsc(&self.cpu);
 				let done = match ex.as_mut() {
-					Some(executor) => self.run_slice_with(rem, |cpu, board, max| executor.execute(cpu, board, max)),
+					Some(executor) => self.run_slice_with_impl(rem, |cpu, board, max| {
+						let r = executor.execute(cpu, board, max);
+						(r, executor.take_budget_tail_yield())
+					}),
 					None => self.run_slice_with(rem, |_, _, _| None),
 				};
 				total_done += done;
@@ -4987,8 +5002,8 @@ impl Machine {
 			} else if self.smp_has_pending_irq_or_ipi() {
 				8192
 			} else {
-				// Match adaptive_slice() BURST_SLICE (131_072) when IF=1 and no IRQ/IPI is pending.
-				131_072
+				// Match adaptive_slice() BURST_SLICE (262_144) when IF=1 and no IRQ/IPI is pending.
+				262_144
 			};
 			let slice = rem.min(quantum);
 			let base_eff_tsc = effective_tsc(&self.cpu);
@@ -4996,7 +5011,10 @@ impl Machine {
 			self.board.hw.active_cpu = 0;
 			let bsp_done = if bsp_active {
 				match ex.as_mut() {
-					Some(executor) => self.run_slice_with(slice, |cpu, board, max| executor.execute(cpu, board, max)),
+					Some(executor) => self.run_slice_with_impl(slice, |cpu, board, max| {
+						let r = executor.execute(cpu, board, max);
+						(r, executor.take_budget_tail_yield())
+					}),
 					None => self.run_slice_with(slice, |_, _, _| None),
 				}
 			} else {
@@ -5103,7 +5121,10 @@ impl Machine {
 		let tsc_before = effective_tsc(&self.cpu);
 		let done = match self.executor.take() {
 			Some(mut ex) => {
-				let done = self.run_slice_with(n, |cpu, board, max| ex.execute(cpu, board, max));
+				let done = self.run_slice_with_impl(n, |cpu, board, max| {
+					let r = ex.execute(cpu, board, max);
+					(r, ex.take_budget_tail_yield())
+				});
 				self.executor = Some(ex);
 				done
 			}
@@ -5200,6 +5221,10 @@ impl Machine {
 	/// should leave RIP at the faulting instruction and return None, so the interpreter
 	/// re-executes it and delivers the exception through the IDT.
 	pub fn run_slice_with<F: FnMut(&mut Cpu, &mut Board, u64) -> Option<u64>>(&mut self, n: u64, mut block: F) -> u64 {
+		self.run_slice_with_impl(n, |cpu, board, max| (block(cpu, board, max), false))
+	}
+
+	fn run_slice_with_impl<F: FnMut(&mut Cpu, &mut Board, u64) -> (Option<u64>, bool)>(&mut self, n: u64, mut block: F) -> u64 {
 		let mut done = 0;
 		let is_smp = !self.ap_cpus.is_empty();
 		let hle64_active = self.board.hle64.is_active();
@@ -5283,7 +5308,7 @@ impl Machine {
 			if !trace_on {
 				let max = n - done;
 				let t_b = if perf { Some(Instant::now()) } else { None };
-				let res = block(&mut self.cpu, &mut self.board, max);
+				let (res, yield_tail) = block(&mut self.cpu, &mut self.board, max);
 				if let Some(t) = t_b {
 					self.perf_breakdown.block_exec_ns = self.perf_breakdown.block_exec_ns.saturating_add(t.elapsed().as_nanos() as u64);
 					self.perf_breakdown.block_calls = self.perf_breakdown.block_calls.saturating_add(1);
@@ -5294,12 +5319,16 @@ impl Machine {
 					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 						self.board.hw.reset_requested = true;
 					}
-					if (is_smp && (self.cpu.sys.halted || self.board.hw.has_ap_pending))
+					if yield_tail
+						|| (is_smp && (self.cpu.sys.halted || self.board.hw.has_ap_pending))
 						|| self.board.hw.reset_requested
 					{
 						break;
 					}
 					continue;
+				}
+				if yield_tail && done > 0 {
+					break;
 				}
 			}
 			let is_pause = is_smp && next_insn_is_pause(&mut self.cpu, &mut self.board);
@@ -6723,8 +6752,8 @@ mod tests {
 		};
 		let mut m = Machine::restore(&seed_vds, cfg).unwrap();
 
-		// 1. Adaptive slice bursts to 131,072 with no short timers and no pending IRQs.
-		assert_eq!(m.adaptive_slice(), 131_072);
+		// 1. Adaptive slice bursts to 262,144 with no short timers and no pending IRQs.
+		assert_eq!(m.adaptive_slice(), 262_144);
 
 		// Short HPET deadline (< 40.96 us) drops slice back to 4,096.
 		m.board.hw.hpet.write32(0x010, 1);
@@ -6733,12 +6762,12 @@ mod tests {
 		m.board.hw.hpet.write64(0x108, mc + 200); // 20 us
 		assert_eq!(m.adaptive_slice(), 4096);
 		m.board.hw.hpet.write32(0x010, 0);
-		assert_eq!(m.adaptive_slice(), 131_072);
+		assert_eq!(m.adaptive_slice(), 262_144);
 
 		// Masked PIC IRQ does not stall burst slicing; unmasked PIC IRQ drops slice to 4,096.
 		m.board.hw.chip.pic[0].imr = 0xFF;
 		m.board.hw.chip.pic[0].irr |= 1;
-		assert_eq!(m.adaptive_slice(), 131_072);
+		assert_eq!(m.adaptive_slice(), 262_144);
 		m.board.hw.chip.pic[0].imr = 0x00;
 		assert_eq!(m.adaptive_slice(), 4096);
 		m.board.hw.chip.pic[0].irr = 0;
