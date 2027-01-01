@@ -1217,7 +1217,9 @@ export class VibeWasmJitHost {
 			const syncRc = this.x.vibe_jit_sync_in!(this.h);
 			if (syncRc === 0) {
 				this.consecutiveSyncRejects++;
-				const step = INTERP_SYNC_REJECT_INSNS;
+				// Keep brief protected-mode transitions (1..3 rejects) at 1024 insns; ramp sustained
+				// real-mode rejects (win101/win203/win30/DOS) to INTERP_REALMODE_INSNS (8192).
+				const step = this.consecutiveSyncRejects >= 4 ? INTERP_REALMODE_INSNS : INTERP_SYNC_REJECT_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), remMs) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
@@ -1305,6 +1307,7 @@ export class VibeWasmJitHost {
 			let tlbMissTripped = false;
 			const chunkCap = Math.min(maxInsns - total, JIT_CHUNK_INSNS);
 			while (entry && sliceExecuted < chunkCap) {
+				if (sliceExecuted > 0 && performance.now() >= deadline) break;
 				entry.batch.lastUsed = ++this.useClock;
 				const runBudget = Math.min(chunkCap - sliceExecuted, JIT_RUN_BUDGET);
 				const ran = entry.batch.run(entry.blockId, runBudget) >>> 0;
@@ -1397,12 +1400,17 @@ export class VibeWasmJitHost {
 			// trips cooldown (MMIO/unmapped page), step a full INTERP_BAIL_INSNS batch to skip thrashing.
 			if (lastReason === EXIT_BAIL || lastReason === EXIT_TLB_MISS_R || lastReason === EXIT_TLB_MISS_W || lastReason === EXIT_SMC) {
 				const remAfter = deadline - now;
-				if (remAfter <= 0 || total >= maxInsns) break;
+				if (total >= maxInsns) break;
+				// Always step at least 1 instruction even after budget overrun so SMC writes,
+				// bail sites, board timers, and pending IRQs never starve under slow JIT chunks.
 				const bailStep = tlbMissTripped && lastReason !== EXIT_BAIL ? INTERP_BAIL_INSNS : INTERP_SINGLE_BAIL_INSNS;
-				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, bailStep), Math.min(remAfter, 2)) >>> 0;
+				const stepCap = remAfter > 0 ? Math.min(maxInsns - total, bailStep) : 1;
+				const stepBudget = remAfter > 0 ? Math.min(remAfter, 2) : 0.25;
+				const n = this.x.vibe_run_ms(this.h, stepCap, stepBudget) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 				now = performance.now();
+				if (remAfter <= 0) break;
 			} else if (sliceExecuted === 0) {
 				// Safety against zero-progress loop
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), Math.min(remMs, 2)) >>> 0;
@@ -1411,14 +1419,16 @@ export class VibeWasmJitHost {
 				if (n === 0) break;
 				now = performance.now();
 			} else {
-				// Step 1 instruction in vibe-cpu after EXIT_BUDGET or EXIT_CHAIN cache misses so
-				// board timers (PIT/RTC/APIC) and pending IRQs always advance during pure-JIT loops.
+				// Step 1 instruction in vibe-cpu after EXIT_BUDGET or EXIT_CHAIN exits even when
+				// remAfter <= 0 so board timers (PIT/RTC/APIC) and IRQs never starve in pure-JIT loops.
 				const remAfter = deadline - now;
-				if (remAfter <= 0 || total >= maxInsns) break;
-				const n = this.x.vibe_run_ms(this.h, 1, Math.min(remAfter, 0.5)) >>> 0;
+				if (total >= maxInsns) break;
+				const stepBudget = remAfter > 0 ? Math.min(remAfter, 0.5) : 0.25;
+				const n = this.x.vibe_run_ms(this.h, 1, stepBudget) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 				now = performance.now();
+				if (remAfter <= 0) break;
 			}
 		}
 

@@ -14558,6 +14558,8 @@ export function mountWinCe100InViewport(
 		winTheme: winThemeForProfile('win95'),
 		osProfile: 'win95',
 		embedded: true,
+		// CE 1.0 shell32.exe subclasses SysListView32 and draws wallpaper + icons via GDI.
+		preferGdiListView: true,
 		autoInjectStyles: true,
 		enableAudio: true,
 	});
@@ -14813,11 +14815,16 @@ export function mountWinCe100InViewport(
 			const bootConfig = getInteractiveBootConfig(shellBytes.byteLength);
 
 			callbacks.onStatus?.('Starting filesys.exe...');
+			// CE 1.0 binaries are not indexed in public/catalogs/aot-index.json.br; skip the
+			// 250 ms awaitInitialAot stall on filesys.exe, shell32.exe, and child launches.
+			const ce100AotWaitMs = 0;
+
 			const fsKernel = await createMainThreadHleKernel({
 				kernel: ntKernel,
 				commandLine: quoteWinArg(`${cwd}\\filesys.exe`),
 				compatProfile: 'win95',
 				jitTiering: bootConfig.jitTiering,
+				aotWaitMs: ce100AotWaitMs,
 				systemProvider: win32SystemProvider,
 				memoryMb: 24,
 				maxMemoryMb: 64,
@@ -14876,6 +14883,7 @@ export function mountWinCe100InViewport(
 				commandLine: quoteWinArg(`${cwd}\\shell32.exe`),
 				compatProfile: 'win95',
 				jitTiering: bootConfig.jitTiering,
+				aotWaitMs: ce100AotWaitMs,
 				systemProvider: win32SystemProvider,
 				memoryMb: 24,
 				maxMemoryMb: 64,
@@ -14946,6 +14954,7 @@ export function mountWinCe100InViewport(
 								commandLine: childCmd,
 								compatProfile: 'win95',
 								jitTiering: bootConfig.jitTiering,
+								aotWaitMs: ce100AotWaitMs,
 								systemProvider: win32SystemProvider,
 								memoryMb: 16,
 								maxMemoryMb: 32,

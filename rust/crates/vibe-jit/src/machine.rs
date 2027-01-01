@@ -173,7 +173,9 @@ enum PendingTlbAction {
 	Invlpg(u64),
 	/// Non-global TLB flush (MOV CR3 with CR4.PGE set): keeps PTE.G entries valid.
 	FlushNonGlobal,
-	/// Full TLB flush (MOV CR0/CR4, MOV CR3 without CR4.PGE, INVPCID, LMSW, WRMSR).
+	/// Full flush of paged slots (MOV CR0 toggling/keeping CR0.PG=1); keeps unpaged slots warm.
+	FlushPagedVcpuSlots,
+	/// Full TLB flush (MOV CR4, MOV CR3 without CR4.PGE, INVPCID, LMSW, WRMSR).
 	FlushVcpuSlots,
 }
 
@@ -182,6 +184,10 @@ struct VcpuPending {
 	pending: bool,
 	action: PendingTlbAction,
 	last_icount: u64,
+	// Remaining slice budget cap and step counter after BudgetJmpCacheTooBig / BudgetBlockTooBig
+	// so slice-tail bounces do not repeat full JitState setup until a larger budget arrives.
+	tail_skip_len: u64,
+	tail_skip_left: u8,
 }
 
 /// Compact TLB action stored in `MissFast` (`Invlpg` is never cached with `left > 0`).
@@ -192,6 +198,7 @@ enum CachedTlbAction {
 	None = 0,
 	FlushNonGlobal = 1,
 	FlushVcpuSlots = 2,
+	FlushPagedVcpuSlots = 3,
 }
 
 impl CachedTlbAction {
@@ -200,6 +207,7 @@ impl CachedTlbAction {
 		match action {
 			PendingTlbAction::None | PendingTlbAction::Invlpg(_) => Self::None,
 			PendingTlbAction::FlushNonGlobal => Self::FlushNonGlobal,
+			PendingTlbAction::FlushPagedVcpuSlots => Self::FlushPagedVcpuSlots,
 			PendingTlbAction::FlushVcpuSlots => Self::FlushVcpuSlots,
 		}
 	}
@@ -209,6 +217,7 @@ impl CachedTlbAction {
 		match self {
 			Self::None => PendingTlbAction::None,
 			Self::FlushNonGlobal => PendingTlbAction::FlushNonGlobal,
+			Self::FlushPagedVcpuSlots => PendingTlbAction::FlushPagedVcpuSlots,
 			Self::FlushVcpuSlots => PendingTlbAction::FlushVcpuSlots,
 		}
 	}
@@ -1067,6 +1076,27 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		self.invalidate_code_page_cache();
 	}
 
+	/// Marks only paged slots (CR0.PG=1) dirty for `apic_id`. Unpaged slots map
+	/// linearly to physical RAM (modulo A20) and stay valid across MOV CR0 PG transitions.
+	fn mark_vcpu_slots_paged_dirty(&mut self, apic_id: usize) {
+		if apic_id >= VCPU_TRACK {
+			for s in &mut self.slots {
+				if (s.tlb_key.2 & CR0_PG) != 0 {
+					s.dirty = true;
+				}
+			}
+			self.invalidate_code_page_cache();
+			return;
+		}
+		let bit = 1u64 << apic_id;
+		for s in &mut self.slots {
+			if (s.vcpu_mask & bit) != 0 && (s.tlb_key.2 & CR0_PG) != 0 {
+				s.dirty = true;
+			}
+		}
+		self.invalidate_code_page_cache();
+	}
+
 	fn mark_vcpu_slots_nonglobal_dirty(&mut self, apic_id: usize) {
 		if apic_id >= VCPU_TRACK {
 			for s in &mut self.slots {
@@ -1421,15 +1451,26 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 			// kernel mappings stay warm. CR0/CR4 (including CR4.PGE toggles), INVPCID, LMSW,
 			// and WRMSR bump the global epoch via FlushVcpuSlots.
 			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR3 => {
-				if cpu.sys.cr4 & CR4_PGE != 0 {
+				if cpu.sys.cr0 & CR0_PG == 0 {
+					// Unpaged mode maps linear to physical directly; cr3 is already part of TlbKey.
+					PendingTlbAction::None
+				} else if cpu.sys.cr4 & CR4_PGE != 0 {
 					PendingTlbAction::FlushNonGlobal
 				} else {
 					PendingTlbAction::FlushVcpuSlots
 				}
 			}
-			Mnemonic::Mov
-				if ins.op0_kind() == OpKind::Register && matches!(ins.op0_register(), Register::CR0 | Register::CR4) =>
-			{
+			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR0 => {
+				if (cpu.sys.cr0 & CR0_PG) == 0 && ins.op1_kind() == OpKind::Register && ins.op1_register().is_gpr() {
+					let new_cr0 = cpu.gpr[ins.op1_register().full_register().number()];
+					if (new_cr0 & CR0_PG) == 0 {
+						// CR0.PE/WP/PG are in TlbKey, so unpaged PE toggles keep distinct slots warm.
+						return PendingTlbAction::None;
+					}
+				}
+				PendingTlbAction::FlushPagedVcpuSlots
+			}
+			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR4 => {
 				PendingTlbAction::FlushVcpuSlots
 			}
 			Mnemonic::Invlpg => match Self::eval_invlpg_va(cpu, &ins) {
@@ -1448,6 +1489,8 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				pending: true,
 				action,
 				last_icount: cpu.sys.icount,
+				tail_skip_len: 0,
+				tail_skip_left: 0,
 			};
 		} else {
 			self.overflow_pending = true;
@@ -2554,13 +2597,15 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_SYSENTER_PM: u8 = 0xF8;
+	const CB_SYSEXIT_PM: u8 = 0xF9;
 	const CB_INVLPG_PM: u8 = 0xFA;
 	const CB_STI_HLT_PM: u8 = 0xFB;
 	const CB_INT_PM: u8 = 0xFE;
 	if id == CB_RUST_REPLACE {
 		return unsafe { hle_rust_replace(ctx, st) };
 	}
-	if matches!(id, CB_FAR_PM | CB_IRET_PM | CB_INT_PM) {
+	if matches!(id, CB_SYSENTER_PM | CB_SYSEXIT_PM | CB_FAR_PM | CB_IRET_PM | CB_INT_PM) {
 		return unsafe { hle_pm_step(ctx, st, id) };
 	}
 	const BDA_KBD_HEAD: usize = 0x041A;
@@ -2889,6 +2934,8 @@ impl BlockExecutor for JitExecutor {
 				let single_step = cpu.sys.icount == vp.last_icount.wrapping_add(1);
 				if !single_step || vp.action == PendingTlbAction::FlushVcpuSlots {
 					self.mark_vcpu_slots_dirty(apic_id);
+				} else if vp.action == PendingTlbAction::FlushPagedVcpuSlots {
+					self.mark_vcpu_slots_paged_dirty(apic_id);
 				} else if vp.action == PendingTlbAction::FlushNonGlobal {
 					self.mark_vcpu_slots_nonglobal_dirty(apic_id);
 				} else if let PendingTlbAction::Invlpg(va) = vp.action {
@@ -2958,6 +3005,36 @@ impl BlockExecutor for JitExecutor {
 				self.perf_early_none = self.perf_early_none.saturating_add(1);
 			}
 			return None;
+		}
+		if apic_id < VCPU_TRACK && self.vcpu_pending[apic_id].tail_skip_left > 0 {
+			if max > 0 && max < self.vcpu_pending[apic_id].tail_skip_len {
+				let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
+				if cpu.mode != Mode::Bits64 {
+					lin &= 0xFFFF_FFFF;
+				}
+				let action = match self.translate_code_page_cached(cpu, board, lin) {
+					Some(code_page) => Self::classify_interp_tlb_action_at(cpu, board, lin, code_page),
+					None => PendingTlbAction::None,
+				};
+				let vp = &mut self.vcpu_pending[apic_id];
+				vp.pending = true;
+				vp.action = action;
+				vp.last_icount = cpu.sys.icount;
+				vp.tail_skip_left -= 1;
+				if self.profile {
+					*self.exit_reasons.entry("early:budget_tail_skip".to_string()).or_default() += 1;
+				}
+				self.bump_interp_steps();
+				self.last_exec_hit_jit = false;
+				if let Some(t0) = t_exec {
+					let el = t0.elapsed().as_nanos() as u64;
+					self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+					self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+					self.perf_early_none = self.perf_early_none.saturating_add(1);
+				}
+				return None;
+			}
+			self.vcpu_pending[apic_id].tail_skip_left = 0;
 		}
 		// misses that hold until the JIT's generation changes (or cold blocks below `hot`)
 		// skip TLB slot setup, segment bounds, and the full `JitState` copy
@@ -3666,21 +3743,32 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 		}
+		let is_budget_tail = matches!(exit, crate::Exit::Budget)
+			&& matches!(exit_cause, crate::ExitCause::BudgetJmpCacheTooBig | crate::ExitCause::BudgetBlockTooBig);
 		let pending_invlpg = self.ctx.invlpg_pending_va.take();
 		if retired == 0 {
 			let action = Self::classify_interp_tlb_action(cpu, board);
+			let (tail_skip_len, tail_skip_left) = if is_budget_tail && max > 0 {
+				(max.saturating_add(1), max.min(8) as u8)
+			} else {
+				(0, 0)
+			};
 			if apic_id < VCPU_TRACK {
 				self.vcpu_pending[apic_id] = VcpuPending {
 					pending: true,
 					action,
 					last_icount: cpu.sys.icount,
+					tail_skip_len,
+					tail_skip_left,
 				};
 			} else {
 				self.overflow_pending = true;
 			}
 			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
 			self.last_exec_hit_jit = false;
-			if let Some(j) = &self.jit {
+			// Never cache Exit::Budget in misses_fast: BudgetJmpCacheTooBig clears self.cold and
+			// BudgetBlockTooBig leaves it false, so miss_is_stable() would ban a hot block for 256 steps.
+			if !matches!(exit, crate::Exit::Budget) && let Some(j) = &self.jit {
 				let (tag, miss_slot) = miss_key.unwrap_or_else(|| (Self::miss_tag(cpu, lin), Self::miss_slot_of(lin)));
 				let cached_action = CachedTlbAction::from_pending(action);
 				let invlpg = matches!(action, PendingTlbAction::Invlpg(_));
@@ -3728,6 +3816,14 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 			return None;
+		}
+		if is_budget_tail && apic_id < VCPU_TRACK {
+			let rem = st.budget.max(0) as u64;
+			if rem > 0 {
+				let vp = &mut self.vcpu_pending[apic_id];
+				vp.tail_skip_len = rem.saturating_add(1);
+				vp.tail_skip_left = rem.min(8) as u8;
+			}
 		}
 		cpu.gpr = st.gpr;
 		cpu.rip = st.rip;

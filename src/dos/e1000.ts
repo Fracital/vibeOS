@@ -255,6 +255,7 @@ export interface E1000State {
 	txLegacyCso: number;
 	txLegacyCss: number;
 	txLegacyIc: boolean;
+	irqAsserted?: boolean;
 }
 
 export class E1000Nic implements GuestNic, IoPortHandler {
@@ -302,6 +303,7 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 	private readonly descWb = new Uint8Array(8);
 	private readonly ddByte = new Uint8Array([TXD_STA_DD]);
 	private rxIrqDeferred = false;
+	private irqAsserted = false;
 	private inTx = false;
 
 	readonly mmioHandler: MmioHandler;
@@ -364,6 +366,7 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 		this.txTse = false;
 		this.txLegacyIc = false;
 		this.rxIrqDeferred = false;
+		this.irqAsserted = false;
 	}
 
 	attachToMemory(memory: DosMemory): void {
@@ -406,7 +409,19 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 	// --- interrupts ---
 
 	private pulseIrq(): void {
+		this.irqAsserted = true;
 		this.memory?.raiseIrq(this.irq);
+	}
+
+	private syncIrq(): void {
+		const want = (this.regs[ICR >>> 2] & this.regs[IMS >>> 2]) !== 0;
+		if (want && !this.irqAsserted) {
+			this.irqAsserted = true;
+			this.memory?.raiseIrq(this.irq);
+		} else if (!want && this.irqAsserted) {
+			this.irqAsserted = false;
+			this.memory?.lowerIrq(this.irq);
+		}
 	}
 
 	// sets cause bits; interrupts when an enabled cause is newly pending. A pulse can be lost while
@@ -446,6 +461,7 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 			case ICR: {
 				const v = this.regs[idx];
 				this.regs[idx] = 0;
+				this.syncIrq();
 				return v;
 			}
 			case EECD:
@@ -479,13 +495,14 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 		switch (off) {
 			case CTRL: {
 				if ((v & CTRL_RST) !== 0) {
+					const was = this.irqAsserted;
 					this.reset();
+					if (was) this.memory?.lowerIrq(this.irq);
 					return;
 				}
-				const prev = this.regs[idx];
+				// STATUS already reports STATUS_LINK_UP; avoid a spurious synchronous ICR_LSC
+				// storm in e1G5132e.sys before it sets its software interrupts-enabled flag.
 				this.regs[idx] = (v & ~(CTRL_RST | CTRL_PHY_RST)) >>> 0;
-				// drivers that wait for a link change after forcing link up see one at once
-				if ((v & CTRL_SLU) !== 0 && (prev & CTRL_SLU) === 0) this.setCause(E1000_ICR_LSC);
 				return;
 			}
 			case STATUS:
@@ -507,6 +524,7 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 				return;
 			case ICR:
 				this.regs[idx] = (this.regs[idx] & ~v) >>> 0;
+				this.syncIrq();
 				return;
 			case ICS:
 				this.setCause(v);
@@ -517,6 +535,7 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 				return;
 			case IMC:
 				this.regs[IMS >>> 2] = (this.regs[IMS >>> 2] & ~v) >>> 0;
+				this.syncIrq();
 				return;
 			case RCTL: {
 				const prev = this.regs[idx];
@@ -613,9 +632,10 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 		if (reg === 0x00) {
 			// reset (bit 15) and restart autonegotiation (bit 9) complete at once; link stays up
 			this.phy[0] = data & ~0x8200;
+			// PHY reset / autoneg restart completes immediately while link stays up; avoid
+			// a synchronous ICR_LSC storm while drivers such as e1G5132e.sys mask ISR entry.
 			if ((data & 0x8200) !== 0) {
 				this.phy[1] |= 0x0024;
-				this.setCause(E1000_ICR_LSC);
 			}
 			return;
 		}
@@ -1007,6 +1027,7 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 			txLegacyCso: this.txLegacyCso,
 			txLegacyCss: this.txLegacyCss,
 			txLegacyIc: this.txLegacyIc,
+			irqAsserted: this.irqAsserted,
 		};
 	}
 
@@ -1042,6 +1063,7 @@ export class E1000Nic implements GuestNic, IoPortHandler {
 		this.txLegacyCss = state.txLegacyCss;
 		this.txLegacyIc = state.txLegacyIc;
 		this.rxIrqDeferred = false;
+		this.irqAsserted = state.irqAsserted ?? ((this.regs[ICR >>> 2] & this.regs[IMS >>> 2]) !== 0);
 	}
 }
 

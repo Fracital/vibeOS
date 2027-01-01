@@ -52,7 +52,10 @@ pub const MAX_BLOCK_INSNS: usize = 64;
 pub const MAX_BLOCK_BYTES: usize = 512;
 pub const SMC_THRASH_LIMIT: u32 = 4;
 pub const SMC_DATA_ONLY_QUARANTINE_LIMIT: u32 = 8;
-pub const GDT_THRASH_LIMIT: u32 = 8;
+// Strictly below TLB_MISS_COOLDOWN_THRESHOLD (4) so mixed GDT+data pages (e.g. wince600
+// 0x8023097b) move to gdt_thrash_pages + invalidate_seg_cache() before triggering an
+// 8,192-insn interpreter cooldown. FS/GS pops still read live GDT bytes via IMP_LOAD_SEG.
+pub const GDT_THRASH_LIMIT: u32 = 3;
 
 // EFLAGS bit masks
 const FLAG_CF: u32 = 1 << 0;
@@ -3502,7 +3505,7 @@ enum Instr {
 	MovRAbs { dst: u8, addr: u32, seg: Option<u8>, w: u32 },
 	MovAbsR { src: u8, addr: u32, seg: Option<u8>, w: u32 },
 	LoadSegPtr16 { dst: u8, seg_idx: u8, m: ModRm, seg: Option<u8> },
-	MovFromSreg16 { dst: u8, seg_idx: u8 },
+	MovFromSreg { dst: u8, seg_idx: u8, w: u32 },
 	Lea { dst: u8, m: ModRm },
 	AluRR { op: u8, dst: u8, src: u8, w: u32 },
 	AluRI { op: u8, dst: u8, imm: u32, w: u32 },
@@ -4031,8 +4034,8 @@ fn decode_block(
 				0xE4 | 0xE5 if (priv0 || iopl_ok) && !rep && !repne => {
 					let port = r.u8()? as u32;
 					let w = if opcode == 0xE4 { 1 } else { w_full };
-					// Keep i8042 (0x60/0x64) and PIT2 warp port (0x61) on vibe-cpu.
-					if (port..port + w).any(|p| matches!(p, 0x60 | 0x61 | 0x64)) {
+					// Keep i8042 data (0x60), PIT2 warp port (0x61), and multi-byte 0x64 on vibe-cpu.
+					if !(w == 1 && port == 0x64) && (port..port + w).any(|p| matches!(p, 0x60 | 0x61 | 0x64)) {
 						None
 					} else {
 						Some(Instr::InImm { port, w })
@@ -4041,10 +4044,10 @@ fn decode_block(
 				0xE6 | 0xE7 if (priv0 || iopl_ok) && !rep && !repne => {
 					let port = r.u8()? as u32;
 					let w = if opcode == 0xE6 { 1 } else { w_full };
-					// Keep PIC IMR (0x21/0xA1), multi-byte PIC writes, and i8042 (0x60/0x64) on vibe-cpu.
-					// Single-byte 0x20/0xA0 writes dispatch through vibe_jit_io_out so EOI stays in JIT.
-					let single_pic_cmd = w == 1 && matches!(port, 0x20 | 0xA0);
-					if !single_pic_cmd && (port..port + w).any(|p| matches!(p, 0x20 | 0x21 | 0xA0 | 0xA1 | 0x60 | 0x64)) {
+					// Single-byte PIC writes (EOI 0x20/0xA0 and IMR 0x21/0xA1) dispatch through
+					// vibe_jit_io_out so EOI/IMR masking stays in JIT; keep ICW/multi-byte/i8042 gated.
+					let single_pic = w == 1 && matches!(port, 0x20 | 0x21 | 0xA0 | 0xA1);
+					if !single_pic && (port..port + w).any(|p| matches!(p, 0x20 | 0x21 | 0xA0 | 0xA1 | 0x60 | 0x64)) {
 						None
 					} else {
 						Some(Instr::OutImm { port, w, next_eip: r.cur })
@@ -4152,7 +4155,8 @@ fn decode_block(
 					Some(Instr::MovAbsR { src: 0, addr, seg, w })
 				}
 				// Real-mode / V86 fast path: LES/LDS load 16-bit offset + selector with base = sel << 4.
-				0xC4 | 0xC5 if !is32 && w_full == 2 => {
+				// Protected-mode 16-bit (Win 3.1 Standard Mode) must exit to load the LDT/GDT descriptor.
+				0xC4 | 0xC5 if !is32 && !pm16 && w_full == 2 => {
 					let m = r.modrm()?;
 					if m.is_mem {
 						Some(Instr::LoadSegPtr16 { dst: m.reg, seg_idx: if opcode == 0xC4 { 0 } else { 3 }, m, seg })
@@ -4160,11 +4164,11 @@ fn decode_block(
 						None
 					}
 				}
-				// Real-mode / V86 fast path: MOV r16, Sreg (ES=0, CS=1, SS=2, DS=3).
-				0x8C if !is32 && w_full == 2 => {
+				// MOV r16/r32, Sreg (ES=0, CS=1, SS=2, DS=3, FS=4, GS=5); zero-extends on 32-bit write.
+				0x8C if w_full == 2 || (is32 && w_full == 4) => {
 					let m = r.modrm()?;
-					if !m.is_mem && m.reg <= 3 {
-						Some(Instr::MovFromSreg16 { dst: m.rm, seg_idx: m.reg })
+					if !m.is_mem && m.reg <= 5 {
+						Some(Instr::MovFromSreg { dst: m.rm, seg_idx: m.reg, w: w_full })
 					} else {
 						None
 					}
@@ -5094,7 +5098,7 @@ fn instr_flag_rw(instr: &Instr) -> (u32, u32) {
 	match instr {
 		Instr::Nop | Instr::MovRR { .. } | Instr::MovRI { .. } | Instr::Lea { .. }
 		| Instr::MovzxRR { .. } | Instr::MovsxRR { .. } | Instr::BswapR { .. }
-		| Instr::Cwde { .. } | Instr::Cwd | Instr::Cdq | Instr::MovFromSreg16 { .. }
+		| Instr::Cwde { .. } | Instr::Cwd | Instr::Cdq | Instr::MovFromSreg { .. }
 		| Instr::MovFromCr0 { .. } | Instr::MovFromCr2 { .. } | Instr::MovFromCr3 { .. }
 		| Instr::XchgRR { .. } | Instr::Cld | Instr::Std | Instr::Cli => (0, 0),
 		Instr::Clc | Instr::Stc => (0, FLAG_CF),
@@ -5399,15 +5403,20 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.u32c(dirty_bit); em.w.u8(op::I32_OR); em.w.store32(ST_V86_SEG_DIRTY);
 				count_acc += 1;
 			}
-			Instr::MovFromSreg16 { dst, seg_idx } => {
+			Instr::MovFromSreg { dst, seg_idx, w } => {
 				let sel_off = match *seg_idx {
 					0 => ST_ES_SEL,
 					1 => ST_CS_SEL,
 					2 => ST_SS_SEL,
-					_ => ST_DS_SEL,
+					3 => ST_DS_SEL,
+					4 => ST_FS_SEL,
+					_ => ST_GS_SEL,
 				};
 				em.w.lget(L_STATE); em.w.load32(sel_off);
-				em.emit_set_reg(*dst, 2);
+				if *w == 4 {
+					em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+				}
+				em.emit_set_reg(*dst, *w);
 				count_acc += 1;
 			}
 			Instr::MovzxRR { dst, src, sw, dw } => {
@@ -6021,15 +6030,20 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.u8(op::END);
 			}
 			Instr::InDx { w, next_eip } => {
-				let _ = next_eip;
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
-				// Bail before IN on i8042 (0x60/0x64) and PIT2 warp port (0x61) so vibe-cpu executes
-				// the read and re-arms IRQ12 identically to InImm.
-				em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
-				em.w.u32c(0x60); em.w.u8(op::I32_EQ);
-				em.w.lget(L_EDX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-				em.w.u32c(0x61); em.w.u8(op::I32_EQ);
-				em.w.u8(op::I32_OR);
+				// Single-byte i8042 reads (0x60/0x64) dispatch through vibe_jit_io_in (which runs
+				// Board::io_read + service() and refreshes irq_pending for 0x60). Keep PIT2 warp
+				// port (0x61), multi-byte 0x60/0x64, and VMware backdoor ports on vibe-cpu.
+				if *w == 1 {
+					em.w.lget(L_EDX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.u32c(0x61); em.w.u8(op::I32_EQ);
+				} else {
+					em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
+					em.w.u32c(0x60); em.w.u8(op::I32_EQ);
+					em.w.lget(L_EDX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.u32c(0x61); em.w.u8(op::I32_EQ);
+					em.w.u8(op::I32_OR);
+				}
 				// VMware backdoor ports 0x5658/0x5659 mutate EAX..EDI; exit to interpreter before IN.
 				if *w == 4 {
 					em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
@@ -6044,19 +6058,38 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.call(IMP_IO_IN);
 				em.emit_set_reg(0, *w);
 				count_acc += 1;
+				if *w == 1 {
+					flush_budget(em, &mut count_acc, *next_eip, EXIT_BUDGET);
+					// Exit to vibe-cpu if reading 0x60 re-armed IRQ1/IRQ12 while IF=1.
+					em.w.lget(L_EDX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.u32c(0x60); em.w.u8(op::I32_EQ);
+					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.i32c(0); em.w.u8(op::I32_NE);
+					em.w.u8(op::I32_AND);
+					em.w.lget(L_STATE); em.w.load32(ST_IRQ_PENDING);
+					em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(*next_eip, EXIT_BUDGET, 1);
+					em.w.u8(op::END);
+				}
 			}
 			Instr::OutDx { w, next_eip } => {
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
-				// Bail before OUT on PIC (0x20/0x21/0xA0/0xA1) and i8042 (0x60/0x64) so
-				// vibe-cpu handles IRQ masks/EOI and controller state without racing IRQ12.
-				em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
-				em.w.u32c(0x20); em.w.u8(op::I32_EQ);
-				em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
-				em.w.u32c(0xA0); em.w.u8(op::I32_EQ);
-				em.w.u8(op::I32_OR);
-				em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
-				em.w.u32c(0x60); em.w.u8(op::I32_EQ);
-				em.w.u8(op::I32_OR);
+				// Single-byte PIC writes (EOI 0x20/0xA0 and IMR 0x21/0xA1) go through vibe_jit_io_out,
+				// which runs Board::io_write + service() and updates irq_pending. Keep i8042 writes
+				// (0x60/0x64) and multi-byte PIC writes on vibe-cpu.
+				if *w == 1 {
+					em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
+					em.w.u32c(0x60); em.w.u8(op::I32_EQ);
+				} else {
+					em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
+					em.w.u32c(0x20); em.w.u8(op::I32_EQ);
+					em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
+					em.w.u32c(0xA0); em.w.u8(op::I32_EQ);
+					em.w.u8(op::I32_OR);
+					em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
+					em.w.u32c(0x60); em.w.u8(op::I32_EQ);
+					em.w.u8(op::I32_OR);
+				}
 				em.w.u8(op::IF); em.w.u8(op::VOID);
 				em.emit_exit(di.eip, EXIT_BAIL, 1);
 				em.w.u8(op::END);
@@ -7614,11 +7647,9 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.lget(L_ESP); em.w.u32c(8); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
 				em.emit_load_mem(4, cur, 2);
 				em.w.lset(L_TMP_B); // new_eflags
-				// Reject VM86 | NT | TF, IOPL change, or IF=0 return to user mode.
+				// Reject VM86 | NT | TF or IF=0 return to user mode. CPL-0 IRETD may change IOPL
+				// (NT 3.51/4.0/2k/XP csrss.exe threads run at IOPL=3 = 0x3246, normal threads at 0x0246).
 				em.w.lget(L_TMP_B); em.w.u32c(0x24100); em.w.u8(op::I32_AND);
-				em.w.lget(L_TMP_B); em.w.lget(L_EFLAGS); em.w.u8(op::I32_XOR);
-				em.w.u32c(0x3000); em.w.u8(op::I32_AND);
-				em.w.u8(op::I32_OR);
 				em.w.lget(L_TMP_B); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
 				em.w.u8(op::I32_OR);
 				em.w.u8(op::IF); em.w.u8(op::VOID);
@@ -7632,7 +7663,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.emit_load_mem(4, cur, 2);
 				em.w.lset(L_TMP_A); // new_eip
 				// Commit popped Ring-3 ESP, EFLAGS, and sentinel miss_va = 2 (CPL-0 -> CPL-3 IRETD).
-				let r3_mask = 0x0CD5 | FLAG_IF | 0x0025_0000; // arith + IF + RF/AC/ID
+				let r3_mask = 0x0CD5 | FLAG_IF | 0x3000 | 0x0025_0000; // arith + IF + IOPL + RF/AC/ID
 				em.w.lget(L_TMP_B); em.w.u32c(r3_mask); em.w.u8(op::I32_AND);
 				em.w.lget(L_EFLAGS); em.w.u32c(!r3_mask); em.w.u8(op::I32_AND);
 				em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
@@ -8027,6 +8058,20 @@ mod tests {
 		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
 		assert_eq!(batch.entries, vec![(0x1000, 0)]);
 		assert!(batch.wasm.len() > 200);
+	}
+
+	#[test]
+	fn pm16_skips_real_mode_load_seg_ptr16() {
+		let mut ram = Ram::zeroed(0x11_0000);
+		let code: &[u8] = &[
+			0xC4, 0x5E, 0x06, // les bx, [bp+6]
+			0xC3, // ret
+		];
+		ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
+		// With pm16=true, LES must bail instead of emitting real-mode sel << 4 base math.
+		let empty = HashSet::new();
+		let batch = compile_batch_dedup_excluding_ex(&ram, 0, &[0x1000], &[], false, false, false, true, 0, false, false, false, true, 0x100, false, &empty);
+		assert!(batch.is_none());
 	}
 
 	#[test]

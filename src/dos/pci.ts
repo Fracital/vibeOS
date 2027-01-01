@@ -329,7 +329,7 @@ export class PciBus implements IoPortHandler {
 
 		// 00:01.1: Intel 82371SB (PIIX3) IDE Controller, legacy channels plus BMIDE at BAR4
 		// (prog-if 0x80: bus master capable, both channels in compatibility mode)
-		this.addDevice(new PciDevice({
+		const ideDev = new PciDevice({
 			bus: 0,
 			slot: 1,
 			func: 1,
@@ -351,7 +351,14 @@ export class PciBus implements IoPortHandler {
 					onRelocate: options?.onIdeBar4Relocate,
 				},
 			],
-		}));
+		});
+		// PIIX3 IDETIM (0x40 primary, 0x42 secondary): set bit 15 (0x8000 IDE Decode Enable)
+		// on primary so Win2k intelide.sys/pciidex.sys enumerates disk instead of STOP 0x7B.
+		ideDev.config[0x40] = 0x00;
+		ideDev.config[0x41] = 0x80;
+		ideDev.config[0x42] = 0x00;
+		ideDev.config[0x43] = 0x00;
+		this.addDevice(ideDev);
 
 		// 00:01.2: Intel 82371SB (PIIX3) USB 1.1 UHCI Controller (BAR4 I/O 0xC200, 32 bytes, IRQ 10)
 		const usbIoBase = (options?.usbIoBase ?? USB_UHCI_IO_BASE) & 0xFFE0;

@@ -308,6 +308,7 @@ export interface Win32HtmlRendererOptions {
 	osProfile?: Win32CompatProfile;
 	embedded?: boolean;
 	desktopShell?: boolean;
+	preferGdiListView?: boolean;
 	onHostMessage?: (msg: X86HleHostMessage) => void;
 	onTitleChange?: (title: string) => void;
 	createSecondaryWindowHost?: (
@@ -6021,6 +6022,7 @@ export class Win32HtmlRenderer {
 	private readonly enableAudio: boolean;
 	private readonly embedded: boolean;
 	private readonly desktopShell: boolean;
+	private readonly preferGdiListView: boolean;
 	private onHostMessage: ((msg: X86HleHostMessage) => void) | null;
 	private readonly onTitleChange: ((title: string) => void) | null;
 	private readonly createSecondaryWindowHost:
@@ -6061,6 +6063,7 @@ export class Win32HtmlRenderer {
 		this.enableAudio = options.enableAudio ?? true;
 		this.embedded = options.embedded ?? false;
 		this.desktopShell = options.desktopShell ?? false;
+		this.preferGdiListView = options.preferGdiListView ?? false;
 		this.audio = new Win32WebAudioPlayer();
 
 		if (options.autoInjectStyles ?? true) {
@@ -10417,6 +10420,7 @@ export class Win32HtmlRenderer {
 	private isCanvasBackedControl(snap: Win32WindowSnapshot): boolean {
 		if (isGuestDrawnControl(snap)) return true;
 		const cls = snap.className.toLowerCase();
+		if (this.preferGdiListView && cls === 'syslistview32') return true;
 		if (cls === 'button' && (snap.style & BS_TYPEMASK) === BS_OWNERDRAW) return true;
 		return !snap.isStandardControl && cls !== '#32770';
 	}
@@ -10492,7 +10496,7 @@ export class Win32HtmlRenderer {
 	private createControlElement(parentHwnd: number, snap: Win32WindowSnapshot, radioGroupIdx = 0): HTMLElement {
 		const cls = snap.className.toLowerCase();
 
-		if (isGuestDrawnControl(snap)) {
+		if (isGuestDrawnControl(snap) || (this.preferGdiListView && cls === 'syslistview32')) {
 			const wrap = this.doc.createElement('div');
 			wrap.className = 'w32-ctrl w32-custom-child w32-guest-control';
 			return wrap;
@@ -11491,6 +11495,7 @@ export class Win32HtmlRenderer {
 		}
 
 		if (cls === 'syslistview32') {
+			if (this.preferGdiListView) return;
 			if (this.desktopShell && snap.text === 'FolderView') {
 				const items = snap.listItems ?? ['Computer', 'Documents', 'Recycle Bin', 'Network'];
 				const sig = items.join('|');

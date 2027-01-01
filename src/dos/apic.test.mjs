@@ -103,6 +103,7 @@ test('Intel MP Spec v1.4 _MP_ and PCMP tables have valid checksums and processor
 	let busCount = 0;
 	let ioApicCount = 0;
 	let irqCount = 0;
+	let localIrqCount = 0;
 
 	for (let i = 0; i < entryCount; i++) {
 		const type = mem.read8(pos);
@@ -130,6 +131,9 @@ test('Intel MP Spec v1.4 _MP_ and PCMP tables have valid checksums and processor
 		} else if (type === 3) {
 			irqCount++;
 			pos += 8;
+		} else if (type === 4) {
+			localIrqCount++;
+			pos += 8;
 		} else {
 			assert.fail(`Unexpected MP entry type ${type}`);
 		}
@@ -140,7 +144,8 @@ test('Intel MP Spec v1.4 _MP_ and PCMP tables have valid checksums and processor
 	assert.equal(bspCount, 1);
 	assert.equal(busCount, 2);
 	assert.equal(ioApicCount, 1);
-	assert.equal(irqCount, 20); // 16 ISA + 4 PCI
+	assert.equal(irqCount, 20); // 15 ISA (skip cascade 2) + 5 PCI (UHCI/NIC/AHCI/VMMDev/AC97)
+	assert.equal(localIrqCount, 2); // ExtINT -> LINT0, NMI -> LINT1
 
 	// Ensure BIOS ROM landmarks were not clobbered
 	assert.equal(readRomAscii(mem, 0xFE000, 4), 'PCI ');

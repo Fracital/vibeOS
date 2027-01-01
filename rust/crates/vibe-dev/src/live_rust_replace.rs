@@ -555,6 +555,14 @@ impl LiveRustReplacer {
 			if !has_nt_modules && is_nt_teb32_export(cand.kind) {
 				continue;
 			}
+			// In vibe-core.wasm, FE 38 C3 traps cannot run inside V8 TurboFan JIT blocks:
+			// each call to a tiny leaf/REP-string export triggers EXIT_CHAIN + len=0 + sync_out +
+			// vibe_run_ms + sync_in (250-1000x slower than inline WASM execution). Keep
+			// KeStallExecutionProcessor trapped so virtual-time delays advance immediately.
+			#[cfg(target_arch = "wasm32")]
+			if is_wasm_jit_inline_export(cand.kind) {
+				continue;
+			}
 			// Reject traps that cross a 4 KiB page boundary or span non-contiguous physical pages.
 			if (cand.va_hint & 0xFFF) > 0xFFD || (cand.phys_addr & 0xFFF) > 0xFFD {
 				continue;
@@ -1811,6 +1819,21 @@ fn is_nt_teb32_export(kind: ReplaceKind) -> bool {
 			| ReplaceKind::TlsGetValue
 			| ReplaceKind::TlsSetValue
 	)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn is_wasm_jit_inline_export(kind: ReplaceKind) -> bool {
+	is_nt_teb32_export(kind)
+		|| matches!(
+			kind,
+			ReplaceKind::Memcpy
+				| ReplaceKind::Memmove
+				| ReplaceKind::Memset
+				| ReplaceKind::RtlMoveMemory
+				| ReplaceKind::RtlCopyMemory
+				| ReplaceKind::RtlFillMemory
+				| ReplaceKind::RtlZeroMemory
+		)
 }
 
 fn teb32_base(ctx: &CallCtx<'_>) -> Option<u32> {

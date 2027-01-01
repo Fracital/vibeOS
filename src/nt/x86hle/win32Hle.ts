@@ -3843,11 +3843,14 @@ export class Win32HleSubsystem {
 			if (peer === this) continue;
 			if (signaled) {
 				peer.threads.setEvent(peerHandle);
+				// Cooperative worker threads park on shared IPC events (e.g. CE 1.0 filesys_api_*
+				// and shell_req_*) even while peer.waitingForMessage is false; wake the peer step loop.
 				if (
 					peer.waitingForMessage ||
 					peer.waitingForConsoleInput ||
 					peer.mainInfiniteWaitDeadlines.size > 0 ||
-					peer.mainNetWaitDeadlines.size > 0
+					peer.mainNetWaitDeadlines.size > 0 ||
+					this.sharedIpc.instances.size > 1
 				) {
 					peer.onWake?.();
 				}

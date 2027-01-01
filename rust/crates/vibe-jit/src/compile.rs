@@ -41,6 +41,8 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_SYSENTER_PM: u8 = 0xF8;
+const CB_SYSEXIT_PM: u8 = 0xF9;
 const CB_INVLPG_PM: u8 = 0xFA;
 const CB_FAR_PM: u8 = 0xFC;
 const CB_IRET_PM: u8 = 0xFD;
@@ -539,6 +541,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		| Comiss | Comisd | Ucomiss | Ucomisd => true,
 		Syscall => true,
 		Sysret | Sysretq => ins.code() == Code::Sysretq || rex & 0x8 != 0,
+		Sysenter | Sysexit => true,
 		Vcomiss | Vcomisd | Vucomiss | Vucomisd => vex_128_ok(ins) && vex_2op_vec_ok(ins),
 		Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc | Sha256rnds2 | Sha256msg1 | Sha256msg2 => sse_xmm_rm_ok(ins),
 		Aeskeygenassist | Pclmulqdq => {
@@ -1147,8 +1150,8 @@ fn is_terminator(ins: &Instruction) -> bool {
 	matches!(
 		ins.mnemonic(),
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Int | Iret | Iretd | Iretq | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz
-			// POPF can set TF; STI can set inhibit; SYSCALL/SYSRET change CPL (TLB slot key)
-			| Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq
+			// POPF can set TF; STI can set inhibit; SYSCALL/SYSRET/SYSENTER/SYSEXIT change CPL (TLB slot key)
+			| Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit
 	) || is_mov_cr3(ins)
 }
 
@@ -1374,12 +1377,13 @@ fn decode_bb(
 		} else if !supported(&ins, rex)
 			|| (is_mov_cr3(&ins) && (!opts.machine || !matches!(mode, 32 | 64)))
 			|| (matches!(ins.mnemonic(), Mnemonic::Syscall | Mnemonic::Sysret | Mnemonic::Sysretq) && mode != 64)
+			|| (matches!(ins.mnemonic(), Mnemonic::Sysenter | Mnemonic::Sysexit) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
 			|| (matches!(ins.mnemonic(), Mnemonic::Rdmsr | Mnemonic::Wrmsr) && (mode != 64 || !opts.machine))
 			|| (ins.mnemonic() == Mnemonic::Int && (mode == 64 || (mode == 32 && st.hle_cb.is_none())))
 			|| (matches!(ins.mnemonic(), Mnemonic::Iret | Mnemonic::Iretd | Mnemonic::Iretq)
 				&& ((mode == 64 && (ins.code() != Code::Iretq || st.hle_cb.is_none()))
 					|| (mode == 32 && st.hle_cb.is_none())))
-			|| (matches!(ins.code(), Code::Retfd | Code::Retfd_imm16) && (mode != 32 || st.hle_cb.is_none()))
+			|| (matches!(ins.code(), Code::Retfd | Code::Retfd_imm16) && (!matches!(mode, 16 | 32) || st.hle_cb.is_none()))
 			|| ((is_mov_ss(&ins) || is_pop_ss(&ins)) && mode != 16)
 			|| (ins.mnemonic() == Mnemonic::Out
 				&& (!matches!(mode, 16 | 32 | 64)
@@ -1488,7 +1492,7 @@ fn bb_static_targets(bb: &BasicBlock) -> [Option<u64>; 2] {
 			[Some(last.ins.near_branch_target()), Some(last.next)]
 		}
 		_ if is_mov_cr3(&last.ins) => [None, None],
-		Call | Ret | Retf | Int | Iret | Iretd | Iretq | Jmp | Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Invlpg => [None, None],
+		Call | Ret | Retf | Int | Iret | Iretd | Iretq | Jmp | Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit | Invlpg => [None, None],
 		_ => [Some(last.next), None],
 	}
 }
@@ -1794,7 +1798,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		Salc => (F_CF, 0),
 		Sahf => (0, F_CF | F_PF | F_AF | F_ZF | F_SF),
 		Lahf | Pushf | Pushfd | Pushfq | Int => (F_ALL, 0),
-		Popf | Popfd | Popfq | Iret | Syscall | Sysret | Sysretq => (0, F_ALL),
+		Popf | Popfd | Popfq | Iret | Syscall | Sysret | Sysretq | Sysenter | Sysexit => (0, F_ALL),
 		Cmova | Cmovae | Cmovb | Cmovbe | Cmove | Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs
 		| Cmovns | Seta | Setae | Setb | Setbe | Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets
 		| Setns | Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg => {
@@ -5030,6 +5034,22 @@ impl Tr<'_, '_> {
 				self.sysret_64();
 				return true;
 			}
+			Sysenter => {
+				if self.mode == 32 && self.opts.machine {
+					self.emit_pm_hle_step(CB_SYSENTER_PM);
+				} else {
+					self.emit_bail_cur_ip();
+				}
+				return true;
+			}
+			Sysexit => {
+				if self.mode == 32 && self.opts.machine {
+					self.emit_pm_hle_step(CB_SYSEXIT_PM);
+				} else {
+					self.emit_bail_cur_ip();
+				}
+				return true;
+			}
 			Verr | Verw => self.ver_seg_op(m == Verw),
 			Smsw => {
 				let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
@@ -5927,8 +5947,8 @@ impl Tr<'_, '_> {
 	}
 
 	fn far_real_mode_op(&mut self) -> bool {
-		if self.mode == 32 && matches!(self.ins.code(), Code::Retfd | Code::Retfd_imm16) {
-			// Route 32-bit protected-mode RETFD through hle_pm_step(CB_FAR_PM) instead of bailing on decode.
+		if matches!(self.mode, 16 | 32) && matches!(self.ins.code(), Code::Retfd | Code::Retfd_imm16) {
+			// Route 16/32-bit RETFD through hle_pm_step(CB_FAR_PM) instead of bailing on decode.
 			if self.opts.machine {
 				self.emit_pm_hle_step(CB_FAR_PM);
 			} else {

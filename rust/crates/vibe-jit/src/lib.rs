@@ -4342,6 +4342,24 @@ impl Jit {
 		let mut last_lin_page = u64::MAX;
 		let mut last_phys_page = 0u64;
 		let has_jmp_cache = !st.jmp_cache.is_null() && !std::ptr::eq(st.jmp_cache, EMPTY_JMP_CACHE.as_ptr());
+		// Evict a bailing entry on exit code 3 so hot_jmp_hit does not bypass MissFast.
+		let evict_jmp_cache = |st: &mut JitState| {
+			let cs_base = if st.mode == 64 {
+				st.seg_base[CS]
+			} else {
+				(st.seg_base[CS] & 0xFFFF_FFFF) | ((st.seg_limit[CS] as u64) << 32)
+			};
+			let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
+			unsafe {
+				let base = st.jmp_cache.add(set * JMP_CACHE_WAYS);
+				if (*base).rip == st.rip && (*base).cs_base == cs_base {
+					(*base).epoch = 0;
+				}
+				if (*base.add(1)).rip == st.rip && (*base.add(1)).cs_base == cs_base {
+					(*base.add(1)).epoch = 0;
+				}
+			}
+		};
 		let exit = loop {
 			if st.budget <= 0 {
 				st.ic_slot = 0;
@@ -4399,6 +4417,9 @@ impl Jit {
 						break Exit::Budget;
 					}
 					if code == 3 {
+						if has_jmp_cache {
+							evict_jmp_cache(st);
+						}
 						st.ic_slot = 0;
 						self.last_exit_cause = ExitCause::TrampCode3;
 						break Exit::Unsupported;
@@ -4484,6 +4505,9 @@ impl Jit {
 				break Exit::Budget;
 			}
 			if code == 3 {
+				if has_jmp_cache {
+					evict_jmp_cache(st);
+				}
 				st.ic_slot = 0;
 				self.last_exit_cause = ExitCause::TrampCode3;
 				break Exit::Unsupported;

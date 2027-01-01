@@ -439,11 +439,9 @@ impl E1000Nic {
 					}
 					return;
 				}
-				let prev = self.regs[idx];
+				// STATUS already reports STATUS_LINK_UP; avoid a spurious synchronous ICR_LSC
+				// storm in e1G5132e.sys before it sets its software interrupts-enabled flag.
 				self.regs[idx] = v & !(CTRL_RST | CTRL_PHY_RST);
-				if v & CTRL_SLU != 0 && prev & CTRL_SLU == 0 {
-					self.set_cause(ctx.irq, ICR_LSC, false);
-				}
 				return;
 			}
 			STATUS => return,
@@ -585,12 +583,13 @@ impl E1000Nic {
 		}
 	}
 
-	fn write_phy(&mut self, irq: &mut IrqSink, reg: usize, data: u16) {
+	fn write_phy(&mut self, _irq: &mut IrqSink, reg: usize, data: u16) {
 		if reg == 0x00 {
+			// PHY reset / autoneg restart completes immediately while link stays up; avoid
+			// a synchronous ICR_LSC storm while drivers such as e1G5132e.sys mask ISR entry.
 			self.phy[0] = data & !0x8200;
 			if data & 0x8200 != 0 {
 				self.phy[1] |= 0x0024;
-				self.set_cause(irq, ICR_LSC, false);
 			}
 			return;
 		}
@@ -1080,6 +1079,7 @@ impl E1000Nic {
 			"txLegacyCso": self.tx_legacy_cso,
 			"txLegacyCss": self.tx_legacy_css,
 			"txLegacyIc": self.tx_legacy_ic,
+			"irqAsserted": self.irq_asserted,
 		})
 	}
 
@@ -1155,6 +1155,9 @@ impl E1000Nic {
 		self.tx_legacy_css = num(v, "txLegacyCss") as u8;
 		self.tx_legacy_ic = flag(v, "txLegacyIc");
 		self.rx_irq_deferred = false;
+		self.irq_asserted = v["irqAsserted"].as_bool().unwrap_or(
+			(self.regs[(ICR >> 2) as usize] & self.regs[(IMS >> 2) as usize]) != 0,
+		);
 	}
 }
 
@@ -1200,7 +1203,8 @@ impl Device for E1000Nic {
 			2 => self.in16(port) as u32,
 			_ => self.in32(port),
 		};
-		if size == 4 && port.wrapping_sub(self.io_base) == 4 && (self.io_addr & (MMIO_SIZE - 4)) == ICR {
+		let off = port.wrapping_sub(self.io_base);
+		if (4..8).contains(&off) && (self.io_addr & (MMIO_SIZE - 4)) == ICR {
 			self.sync_irq(ctx.irq);
 		}
 		Some(v)

@@ -2537,7 +2537,8 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 		};
 		if m.cpu.sys.cpl == from_cpl && mode_ok {
 			if apply_eflags {
-				let rx_eflags_mask: u64 = 0x0CD5 | 0x0200 | 0x0025_0000; // arith + IF + RF/AC/ID
+				// CPL-0 IRETD updates IOPL (bits 12..13) matching vibe-cpu sysint.rs:621-624.
+				let rx_eflags_mask: u64 = 0x0CD5 | 0x0200 | 0x3000 | 0x0025_0000; // arith + IF + IOPL + RF/AC/ID
 				m.cpu.rflags = (m.cpu.rflags & !rx_eflags_mask) | ((h.jit.state.eflags as u64) & rx_eflags_mask) | 2;
 			}
 			// Set cpl BEFORE load_segment(CS, ...): sysexec.rs:413 masks CS RPL to current cpl
@@ -2648,7 +2649,14 @@ pub unsafe extern "C" fn vibe_jit_io_in(h: *mut Host, port: u32, width: u32) -> 
 	let Some(h) = (unsafe { host(h) }) else { return u32::MAX };
 	let Some(m) = h.machine.as_mut() else { return u32::MAX };
 	let size = width.clamp(1, 4) as u8;
-	m.board.io_read(port as u16, size)
+	let val = m.board.io_read(port as u16, size);
+	if size == 1 && (port as u16) == 0x60 {
+		// Reading i8042 data may re-arm IRQ1/IRQ12 when another byte waits in kbd_queue.
+		let irq_ready = m.board.hw.chip.has_pending_irq()
+			|| (m.board.hw.lapic.is_enabled() && m.board.hw.lapic.irr.iter().any(|&w| w != 0));
+		h.jit.state.irq_pending = irq_ready as u32;
+	}
+	val
 }
 
 /// Called directly by compiled JIT blocks on CPL0 `OUT DX, AL/AX/EAX` (`env.io_out(port, val, width)`).
@@ -2660,12 +2668,13 @@ pub unsafe extern "C" fn vibe_jit_io_out(h: *mut Host, port: u32, val: u32, widt
 	let Some(h) = (unsafe { host(h) }) else { return 1 };
 	let Some(m) = h.machine.as_mut() else { return 1 };
 	let size = width.clamp(1, 4) as u8;
-	m.board.io_write(port as u16, size, val);
 	let p = port as u16;
-	// Single-byte PIC EOI (non-specific 0x20 or specific 0x60..=0x67) only needs an exit
-	// when an unmasked higher-priority IRQ or NMI is waiting after clearing ISR.
+	let was_pic_imr = size == 1 && matches!(p, 0x21 | 0xA1) && !m.board.hw.chip.pic[(p >> 7) as usize].in_icw();
+	m.board.io_write(p, size, val);
+	// Single-byte PIC EOI (non-specific 0x20 or specific 0x60..=0x67) and IMR writes
+	// (0x21/0xA1 outside ICW1-4 init) only need an exit when an IRQ or NMI is waiting.
 	let is_pic_eoi = size == 1 && matches!(p, 0x20 | 0xA0) && (val == 0x20 || (val & 0xF8) == 0x60);
-	let state_changed = if is_pic_eoi {
+	let state_changed = if is_pic_eoi || was_pic_imr {
 		false
 	} else {
 		matches!(p, 0x20..=0x21 | 0xA0..=0xA1 | 0x40..=0x43 | 0x60 | 0x64 | 0x92 | 0xCF9 | 0x0510..=0x051B)
@@ -2674,6 +2683,8 @@ pub unsafe extern "C" fn vibe_jit_io_out(h: *mut Host, port: u32, val: u32, widt
 	// mode (Win7/Vista+) do not force every OUT DX instruction to bail out permanently.
 	let irq_ready = m.board.hw.chip.has_pending_irq()
 		|| (m.board.hw.lapic.is_enabled() && m.board.hw.lapic.irr.iter().any(|&w| w != 0));
+	// Keep irq_pending current for a following POPFD/STI inside the same JIT slice.
+	h.jit.state.irq_pending = irq_ready as u32;
 	((state_changed || m.board.hw.bsp_nmi) as i32) | ((irq_ready as i32) << 1)
 }
 

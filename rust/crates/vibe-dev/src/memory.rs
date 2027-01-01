@@ -107,6 +107,10 @@ impl Pic {
 		if self.read_isr { self.isr } else { self.irr }
 	}
 
+	pub fn in_icw(&self) -> bool {
+		self.icw_step != 0
+	}
+
 	pub fn import(&mut self, v: &Value) {
 		self.imr = num(v, "imr") as u8;
 		self.irr = num(v, "irr") as u8;

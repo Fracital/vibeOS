@@ -34,6 +34,7 @@ const VBE_MODE_LIST_OFF: u32 = 0xF220;
 const VBE_OEM_STR_BYTES: &[u8] = b"Bochs VBE\0";
 const INT74_CB_PTR_OFF: u32 = 0xEF80;
 const INT74_ROM_OFF: u32 = 0xEF40;
+const BIOS_ROM_FONT16_OFF: u32 = 0x8000;
 
 /// Populates the HRT VBE OEM string (F000:F200) and 0xFFFF-terminated mode list (F000:F220)
 /// so INT 10h AX=4F00h never points into option-ROM machine code at C000:0100/C000:0140.
@@ -54,6 +55,19 @@ fn ensure_vbe_rom_tables(ram: &mut [u8]) {
 			ram[at..at + 2].copy_from_slice(&m.0.to_le_bytes());
 		}
 		ram[term_phys..term_phys + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+	}
+}
+
+/// Populates the HRT 8x16 VGA font table at F000:8000 (0xF8000..0xF8FFF) so
+/// INT 10h AX=1130h never points at unpopulated F000:FA6E (which overflows past
+/// 0xFFFFF into HMA code when guests copy 256 * 16 bytes into VGA plane 2).
+fn ensure_vga_font16_rom_table(ram: &mut [u8]) {
+	let phys = ((BIOS_ROM_SEG << 4) + BIOS_ROM_FONT16_OFF) as usize;
+	let font = &crate::vga::FONT_8X16;
+	if let Some(dst) = ram.get_mut(phys..phys + font.len()) {
+		if dst != font {
+			dst.copy_from_slice(font);
+		}
 	}
 }
 
@@ -710,6 +724,7 @@ impl Bios {
 		);
 		write_rom(ram, INT10_PORT_TABLE_OFF, &[0, 0]);
 		ensure_vbe_rom_tables(ram);
+		ensure_vga_font16_rom_table(ram);
 		set_ivt(ram, 0x10, BIOS_ROM_SEG as u16, INT10_ROM_OFF as u16);
 
 		install_cb(ram, 0x11, CB_INT11);
@@ -1109,10 +1124,11 @@ impl Bios {
 						hw.vga.load_default_font_into_plane2();
 					}
 					0x30 => {
+						ensure_vga_font16_rom_table(&mut hw.ram);
 						set16(cpu, CX, 16);
 						set_lo(cpu, DX, (rows - 1) as u8);
 						cpu.load_segment(hw, ES, BIOS_ROM_SEG as u16);
-						set16(cpu, BP, 0xFA6E);
+						set16(cpu, BP, BIOS_ROM_FONT16_OFF as u16);
 					}
 					_ => {}
 				}

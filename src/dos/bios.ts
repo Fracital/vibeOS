@@ -1,6 +1,19 @@
 // vibeDOS PC BIOS interrupts (INT 08h/09h/10h/11h/12h/13h/15h/16h/1Ah/1Ch/33h) via DOSBox callbacks.
 
-import { buildAcpiTables, type AcpiTableBundle } from './acpi';
+import {
+	ACPI_DISABLE_CMD,
+	ACPI_ENABLE_CMD,
+	ACPI_PM1A_CNT_BLK,
+	ACPI_PM1A_EVT_BLK,
+	ACPI_PM1_CNT_LEN,
+	ACPI_PM1_EVT_LEN,
+	ACPI_PM_TMR_BLK,
+	ACPI_PM_TMR_LEN,
+	ACPI_SCI_INT,
+	ACPI_SMI_CMD_PORT,
+	buildAcpiTables,
+	type AcpiTableBundle,
+} from './acpi';
 import { Cpu16, REG_EDI, SREG_ES } from './cpu16';
 import type { DosExtenders } from './dosExtenders';
 import { MemoryIdeBlockDevice, type DirtySectorEntry, type IdeBlockDevice } from './ide';
@@ -589,30 +602,46 @@ export class PcBios {
 		pushU32(0xFEC00000); // I/O APIC physical address
 		entryCount++;
 
-		// Type 3: I/O Interrupt Assignment entries (8 bytes each)
-		// Standard ISA IRQ 0..15 mapped 1:1 to I/O APIC INTIN 0..15
+		// Type 3: ISA IRQ 0..15 aligned with buildMadt ISOs (IRQ 0 -> INTIN 2, skip cascade IRQ 2,
+		// IRQ 9 SCI -> INTIN 9 active-low level-triggered 0x000F).
 		for (let irq = 0; irq < 16; irq++) {
+			if (irq === 2) continue;
+			const flags = irq === 9 ? 0x000F : 0x0000;
+			const intin = irq === 0 ? 2 : irq;
 			pushU8(3); // Entry Type = I/O Interrupt Assignment
 			pushU8(0); // Interrupt Type = INT
-			pushU16(0x0000); // Polarity & Trigger Mode: conforms to ISA bus
+			pushU16(flags);
 			pushU8(0); // Source Bus ID = 0 (ISA)
 			pushU8(irq); // Source Bus IRQ
 			pushU8(ioApicId); // Destination I/O APIC ID
-			pushU8(irq); // Destination I/O APIC INTIN#
+			pushU8(intin); // Destination I/O APIC INTIN#
 			entryCount++;
 		}
 
-		// Standard PCI INTA..INTD mapped to I/O APIC INTIN 16..19
-		for (let pin = 0; pin < 4; pin++) {
+		// Type 3: PCI interrupt entries aligned with DSDT _PRT and actual IOAPIC GSIs (9/10/11).
+		// Intel MP v1.4 4.3.4 encodes source_bus_irq as (slot << 2) | (int_pin - 1).
+		for (const [slot, pinIdx, gsi] of [
+			[1, 3, 10], // 00:01.2 UHCI INTD#
+			[3, 0, 11], // 00:03.0 NE2000/E1000 INTA#
+			[4, 0, 11], // 00:04.0 AHCI INTA#
+			[5, 0, 9], // 00:05.0 VMMDev INTA#
+			[6, 0, 11], // 00:06.0 AC97 INTA#
+		] as const) {
 			pushU8(3); // Entry Type = I/O Interrupt Assignment
 			pushU8(0); // Interrupt Type = INT
 			pushU16(0x000F); // Active-low, level-triggered
 			pushU8(1); // Source Bus ID = 1 (PCI)
-			pushU8(pin); // Source Bus IRQ (dev 0, INT A..D)
+			pushU8((slot << 2) | (pinIdx & 3));
 			pushU8(ioApicId); // Destination I/O APIC ID
-			pushU8(16 + pin); // Destination I/O APIC INTIN#
+			pushU8(gsi); // Destination I/O APIC INTIN#
 			entryCount++;
 		}
+
+		// Type 4: Local Interrupt Assignment entries (ExtINT -> LINT0, NMI -> LINT1 on all CPUs).
+		pushU8(4); pushU8(3); pushU16(0x0000); pushU8(0); pushU8(0); pushU8(0xFF); pushU8(0);
+		entryCount++;
+		pushU8(4); pushU8(1); pushU16(0x0005); pushU8(0); pushU8(0); pushU8(0xFF); pushU8(1);
+		entryCount++;
 
 		// Fill 44-byte PCMP header
 		const totalLen = pcmpBytes.length;
@@ -906,6 +935,55 @@ export class PcBios {
 		}
 		for (let i = 0; i < bundle.reclaimBlob.length; i++) {
 			this.memory.writeRom8(ACPI2_TABLES_ROM_PHYS + i, bundle.reclaimBlob[i]);
+		}
+		// Windows 2000 halaacpi.dll copies RSDT FADT->Length bytes into HalpFixedAcpiDescTable
+		// (0x8006BBA0). A 244-byte rev 3 FADT overflows HalpProcessorCount (0x8006BC44) to 0
+		// and triggers KeBugCheckEx(0x5C, 0xDEAD000A). Point RSDT[0] at a 116-byte ACPI 1.0 FADT
+		// while leaving XSDT pointing at the 244-byte ACPI 2.0 FADT (matches rust acpi.rs).
+		const fadtV1Addr = (ACPI2_TABLES_ROM_PHYS + bundle.totalSize + 15) & ~15;
+		if (fadtV1Addr + 116 <= 0x000FD000 && bundle.tables.rsdt.length >= 40) {
+			const writeU16 = (buf: Uint8Array, off: number, val: number) => {
+				buf[off] = val & 0xff;
+				buf[off + 1] = (val >>> 8) & 0xff;
+			};
+			const f1 = new Uint8Array(116);
+			writeAscii(f1, 0, 'FACP', 4);
+			writeU32(f1, 4, 116);
+			f1[8] = 1; // ACPI 1.0 FADT revision
+			writeAscii(f1, 10, 'VIBEOS', 6);
+			writeAscii(f1, 16, 'VIBEOS  ', 8);
+			writeU32(f1, 24, 1);
+			writeAscii(f1, 28, 'VBOS', 4);
+			writeU32(f1, 32, 1);
+			writeU32(f1, 36, bundle.addresses.facs);
+			writeU32(f1, 40, bundle.addresses.dsdt);
+			f1[44] = 1; // INT_MODEL: Multiple APIC
+			writeU16(f1, 46, ACPI_SCI_INT);
+			writeU32(f1, 48, ACPI_SMI_CMD_PORT);
+			f1[52] = ACPI_ENABLE_CMD;
+			f1[53] = ACPI_DISABLE_CMD;
+			writeU32(f1, 56, ACPI_PM1A_EVT_BLK);
+			writeU32(f1, 64, ACPI_PM1A_CNT_BLK);
+			writeU32(f1, 76, ACPI_PM_TMR_BLK);
+			f1[88] = ACPI_PM1_EVT_LEN;
+			f1[89] = ACPI_PM1_CNT_LEN;
+			f1[91] = ACPI_PM_TMR_LEN;
+			writeU16(f1, 96, 0x0065);
+			writeU16(f1, 98, 0x03E9);
+			f1[108] = 0x32; // CENTURY CMOS index
+			writeU16(f1, 109, 0x0003); // LEGACY_DEVICES | 8042
+			// WBINVD | PROC_C1 | SLP_BUTTON | TMR_VAL_EXT (no RESET_REG_SUP in 116-byte v1 FADT)
+			writeU32(f1, 112, 1 | (1 << 2) | (1 << 5) | (1 << 8));
+			finalizeChecksum(f1, 9);
+			for (let i = 0; i < f1.length; i++) {
+				this.memory.writeRom8(fadtV1Addr + i, f1[i]);
+			}
+			const rsdtV1 = new Uint8Array(bundle.tables.rsdt);
+			writeU32(rsdtV1, 36, fadtV1Addr);
+			finalizeChecksum(rsdtV1, 9);
+			for (let i = 0; i < rsdtV1.length; i++) {
+				this.memory.writeRom8(bundle.addresses.rsdt + i, rsdtV1[i]);
+			}
 		}
 
 		// Register ACPI PM1a_EVT (0x600..0x603), PM1a_CNT (0x604..0x605), PM_TMR (0x608..0x60B).
