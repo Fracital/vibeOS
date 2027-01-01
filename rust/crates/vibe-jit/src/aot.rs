@@ -453,7 +453,9 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 42 to 43 for LSL (CB_LSL=0xF1) and SSE3/AVX MOVSLDUP/MOVSHDUP.
 // Bumped from 43 to 44 for 32-bit available-TSS LTR fast path (CB_LTR=0xF0).
 // Bumped from 44 to 45 for 32/64-bit MOV CR4, r support in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 45;
+// Bumped from 45 to 46 for CB_FLUSH_TLB_ALL=0xEF, 3-byte FE 38 <id> page_info len,
+// load_ss_real_mode save/restore, and real-mode IRET 0x7FD5 mask.
+const AOT_CODEGEN_ABI_VERSION: u32 = 46;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

@@ -3636,6 +3636,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_FLUSH_TLB_ALL: u8 = 0xEF;
 	const CB_LTR: u8 = 0xF0;
 	const CB_LSL: u8 = 0xF1;
 	const CB_FNINIT: u8 = 0xF2;
@@ -3649,6 +3650,86 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_INVLPG_PM: u8 = 0xFA;
 	const CB_STI_HLT_PM: u8 = 0xFB;
 	const CB_INT_PM: u8 = 0xFE;
+	if id == CB_FLUSH_TLB_ALL {
+		let c = unsafe { &mut *(ctx as *mut Ctx) };
+		let st = unsafe { &mut *st };
+		if !matches!(st.mode, 32 | 64)
+			|| st.cpl != 0
+			|| (st.cr0 & (CR0_PE | CR0_PG)) != (CR0_PE | CR0_PG)
+			|| (st.rflags & (VM | TF)) != 0
+			|| st.cr3_dirty != 0
+			|| c.active_slot_ptr.is_null()
+		{
+			return 0;
+		}
+		let board = unsafe { &*c.board };
+		if board.display_resize.has_active_traps() || board.win30_display_resize.is_active() {
+			return 0;
+		}
+		let cur_ptr = c.active_slot_ptr;
+		let cur_idx = c.active_slot_idx;
+		let cur = unsafe { &mut *cur_ptr };
+		if !cur.valid || cur.dirty || cur.jmp_gen == 0 {
+			return 0;
+		}
+		for s_idx in 0..c.vcpu_slot_len {
+			let sp = c.vcpu_slots[s_idx];
+			let idx = c.vcpu_slot_idxs[s_idx];
+			if sp.is_null() || idx == cur_idx || sp == cur_ptr {
+				continue;
+			}
+			unsafe { (*sp).dirty = true };
+		}
+		c.cpl_slots = [std::ptr::null_mut(); 4];
+		c.cpl_slot_idxs = [usize::MAX; 4];
+		c.cr3_slot_count = 0;
+		if c.tlb_r_len > TLB_DIRTY_CAP {
+			for e in cur.tlb_r.iter_mut() {
+				e.tag = u64::MAX;
+			}
+		} else {
+			for &idx in &c.tlb_r_dirty[..c.tlb_r_len] {
+				cur.tlb_r[idx as usize].tag = u64::MAX;
+			}
+		}
+		c.tlb_r_len = 0;
+		cur.tlb_r_len = 0;
+		cur.tlb_r_global.fill(0);
+		if c.tlb_w_len > TLB_DIRTY_CAP {
+			for e in cur.tlb_w.iter_mut() {
+				e.tag = u64::MAX;
+			}
+		} else {
+			for &idx in &c.tlb_w_dirty[..c.tlb_w_len] {
+				cur.tlb_w[idx as usize].tag = u64::MAX;
+			}
+		}
+		c.tlb_w_len = 0;
+		cur.tlb_w_len = 0;
+		cur.tlb_w_global.fill(0);
+		for e in cur.large_tlb.iter_mut() {
+			e.vbase = u64::MAX;
+		}
+		cur.large_tlb_next = 0;
+		cur.has_nonglobal_code = false;
+		cur.code_page_cache.fill((u64::MAX, 0));
+		cur.exec_va_bloom.fill(0);
+		let next_gen = cur.jmp_gen.wrapping_add(1);
+		if next_gen == 0 {
+			for e in cur.jmp_cache.iter_mut() {
+				e.epoch = 0;
+			}
+			cur.jmp_gen = 1;
+		} else {
+			cur.jmp_gen = next_gen;
+		}
+		c.cr3_swapped_nonglobal = true;
+		unsafe { (*c.cpu).sys.flush_tlb() };
+		st.jmp_gen = cur.jmp_gen;
+		st.ras[0].slot = 0;
+		st.ras_top = 0;
+		return 1;
+	}
 	if id == CB_XSAVE {
 		return unsafe { hle_xsave(ctx, st) };
 	}
@@ -4839,7 +4920,6 @@ impl BlockExecutor for JitExecutor {
 			let active_cpl = self.slot_keys[active_idx].1 as usize;
 			let active_cr3 = self.slot_keys[active_idx].0;
 			let can_swap_cr3 = matches!(mode_bits, 32 | 64)
-				&& active_cpl == 0
 				&& (cpu.sys.cr4 & CR4_PCIDE) == 0
 				&& (cpu.sys.cr4 & CR4_PGE) != 0
 				&& apic_id < VCPU_TRACK
@@ -4912,8 +4992,9 @@ impl BlockExecutor for JitExecutor {
 					}
 					continue;
 				}
-				if !s.dirty_nonglobal
-					&& kcpl < 4
+				// Peer slots with dirty_nonglobal=true are safe to arm because
+				// swap_active_and_cpl_slot calls flush_slot_nonglobal_ctx on swap-in.
+				if kcpl < 4
 					&& kcpl != active_cpl
 					&& k.0 == cur_tlb_key.0
 					&& k.2 == cur_tlb_key.2
@@ -4949,7 +5030,7 @@ impl BlockExecutor for JitExecutor {
 					}
 				}
 			}
-			if chosen_cr3_len > 0 {
+			if can_swap_cr3 && (active_cpl == 0 || chosen[0].is_some()) {
 				self.ctx.active_slot_ptr = unsafe { slots_base.add(active_idx) };
 				self.ctx.active_slot_cr3 = active_cr3;
 				let mut count = 0usize;

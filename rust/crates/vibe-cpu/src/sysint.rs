@@ -538,8 +538,11 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			let cs = self.pop(osz)? as u16;
 			let fl = self.pop(osz)?;
 			self.load_real(CS, cs);
+			// Match 386+ real-mode FLAGS mask (0x7FD5 for 16-bit, 0x0027_7FD5 for 32-bit);
+			// leaving bit 15 set causes Win98 WIN.COM to misidentify the CPU as an 8086.
+			let rmask = if osz == 2 { 0x7FD5u64 } else { 0x0027_7FD5u64 };
 			let keep = !fmask | FLAG_VM | FLAG_VIP | FLAG_VIF;
-			self.cpu.rflags = (self.cpu.rflags & keep) | (fl & fmask & !keep) | 2;
+			self.cpu.rflags = (self.cpu.rflags & keep) | (fl & rmask & !keep) | 2;
 			self.next = ip & mask(osz as u32 * 8);
 			return Ok(());
 		}

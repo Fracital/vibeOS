@@ -3157,7 +3157,9 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 		let lin = st.seg_base[CS].wrapping_add(bb.start) & lmask;
 		let off = (lin & 0xFFF) as usize;
 		let last = bb.insns.last().unwrap();
-		let raw_clen = (last.ip.wrapping_sub(bb.start) + last.ins.len() as u64) as usize;
+		// FE 38 <id> HLE traps decode as invalid 2-byte instructions in iced_x86 but span 3 bytes.
+		let last_len = if last.hle_id.is_some() { 3 } else { last.ins.len() };
+		let raw_clen = (last.ip.wrapping_sub(bb.start) + last_len as u64) as usize;
 		let clen = raw_clen.min(0x1000 - off);
 		if raw_clen > 0x1000 - off && plan.phys_page_2.is_some() {
 			bytes_2_len = bytes_2_len.max(raw_clen - (0x1000 - off));
@@ -4738,5 +4740,50 @@ mod w14a_tests {
 		let mut fctx = FunctionBuilderContext::new();
 		let mut times = (0, 0);
 		codegen(&*isa, &mut ctx, &mut fctx, &plan, &inp, &opts, &mut times).expect("exit_ret flat mode must pass CLIF verifier and regalloc");
+	}
+}
+
+#[cfg(test)]
+mod w14e_tests {
+	use super::*;
+
+	#[test]
+	fn mov_ss_real_mode_mem_passes_verifier() {
+		unsafe extern "C" fn test_phys_read(ctx: *mut c_void, phys: u64, buf: *mut u8, len: u32) {
+			let code = unsafe { &*(ctx as *const Vec<u8>) };
+			for i in 0..len as usize {
+				let v = code.get(phys as usize + i).copied().unwrap_or(0x90);
+				unsafe { *buf.add(i) = v };
+			}
+		}
+		unsafe extern "C" fn test_code_xlate(_ctx: *mut c_void, lin: u64) -> u64 {
+			lin
+		}
+		// Matches Win98 IO.SYS 0x8d860:4260 (`mov ss, cs:[0x3f27]`) that panicked with EntryLivein.
+		let mut code = vec![0x2Eu8, 0x8E, 0x16, 0x27, 0x3F, 0xBC, 0xA0, 0x07, 0xFB, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90];
+		let mut st = JitState::new(16);
+		st.rip = 0;
+		st.seg_limit[CS] = 0xFFFF;
+		st.seg_limit[SS] = 0xFFFF;
+		st.mem_base = code.as_mut_ptr();
+		st.mem_size = code.len() as u64;
+		st.bus_ctx = (&code as *const Vec<u8>) as *mut c_void;
+		st.phys_read = Some(test_phys_read);
+		st.code_xlate = Some(test_code_xlate);
+		let opts = Options { memory: MemoryModel::Callback, machine: true, link: true, ..Default::default() };
+		let plan = compile::plan(&st, &opts).expect("plan mov ss, cs:[0x3f27]");
+		let inp = compile::TrInput::of(&st);
+		let mut flags = settings::builder();
+		flags.set("opt_level", "none").unwrap();
+		flags.set("enable_verifier", "true").unwrap();
+		flags.set("use_colocated_libcalls", "false").unwrap();
+		flags.set("is_pic", "false").unwrap();
+		flags.set("preserve_frame_pointers", "true").unwrap();
+		let isa = cranelift_native::builder().expect("host ISA").finish(settings::Flags::new(flags)).expect("ISA flags");
+		let mut ctx = cranelift_codegen::Context::new();
+		let mut fctx = FunctionBuilderContext::new();
+		let mut times = (0, 0);
+		codegen(&*isa, &mut ctx, &mut fctx, &plan, &inp, &opts, &mut times)
+			.expect("mov ss, cs:[mem] must not leak pm_bb cached Values into real_bb");
 	}
 }

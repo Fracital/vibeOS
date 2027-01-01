@@ -41,6 +41,21 @@ const MAX_RESCANS: u32 = 8;
 /// Maximum distinct CR3s tracked for automatic user-DLL discovery.
 const MAX_SEEN_CR3S: usize = 16;
 
+/// Initial cooldown before re-arming a patch after repeated declines, doubled per
+/// decline up to `REARM_BACKOFF_MAX_INSNS` to stop SMC invalidation thrash on hot exports.
+const REARM_BACKOFF_BASE_INSNS: u64 = 5_000_000;
+const REARM_BACKOFF_MAX_INSNS: u64 = 320_000_000;
+
+#[inline]
+fn rearm_delay_for_declines(declines: u64) -> u64 {
+	if declines <= 1 {
+		0
+	} else {
+		let shift = (declines - 2).min(6);
+		(REARM_BACKOFF_BASE_INSNS << shift).min(REARM_BACKOFF_MAX_INSNS)
+	}
+}
+
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const IMAGE_SCN_MEM_DISCARDABLE: u32 = 0x0200_0000;
 
@@ -357,6 +372,7 @@ pub struct LiveRustReplacer {
 	patches: HashMap<u64, PatchedExport>,
 	modules: BTreeSet<String>,
 	pending_rearm: Vec<u64>,
+	rearm_backoff: HashMap<u64, u64>,
 	since_scan: u64,
 	rescans_done: u32,
 	seen_cr3s: Vec<u64>,
@@ -378,6 +394,7 @@ impl LiveRustReplacer {
 			patches: HashMap::new(),
 			modules: BTreeSet::new(),
 			pending_rearm: Vec::new(),
+			rearm_backoff: HashMap::new(),
 			since_scan: 0,
 			rescans_done: 0,
 			seen_cr3s: Vec::new(),
@@ -421,7 +438,7 @@ impl LiveRustReplacer {
 	/// the original prologue instruction (e.g. `8B EC` = `mov ebp, esp` in `nt!memcpy`).
 	pub fn poll_smp(&mut self, cpu: &Cpu, ap_cpus: &[Cpu], hw: &mut Hw, done_insns: u64) {
 		if !self.pending_rearm.is_empty() {
-			self.rearm_pending(cpu, ap_cpus, hw);
+			self.rearm_pending(cpu, ap_cpus, hw, done_insns);
 		}
 		if !self.enabled || !Self::is_32bit_paged(cpu) {
 			return;
@@ -441,11 +458,12 @@ impl LiveRustReplacer {
 		}
 	}
 
-	fn rearm_pending(&mut self, cpu: &Cpu, ap_cpus: &[Cpu], hw: &mut Hw) {
+	fn rearm_pending(&mut self, cpu: &Cpu, ap_cpus: &[Cpu], hw: &mut Hw, done_insns: u64) {
 		if !ap_cpus.is_empty() {
 			// On SMP guests, leave declined traps permanently disarmed with their original
 			// bytes restored so an AP resuming at pa+1/pa+2 never executes `38 C3`.
 			self.pending_rearm.clear();
+			self.rearm_backoff.clear();
 			return;
 		}
 		let cur_pa = Self::cpu_ip_pa(cpu, hw);
@@ -453,6 +471,14 @@ impl LiveRustReplacer {
 		let pending = std::mem::take(&mut self.pending_rearm);
 		let mut still_pending = Vec::new();
 		for pa in pending {
+			if let Some(rem) = self.rearm_backoff.get_mut(&pa) {
+				*rem = rem.saturating_sub(done_insns);
+				if *rem > 0 {
+					still_pending.push(pa);
+					continue;
+				}
+				self.rearm_backoff.remove(&pa);
+			}
 			if let Some(cpa) = cur_pa {
 				if cpa >= pa && cpa < pa + 3 {
 					still_pending.push(pa);
@@ -460,17 +486,21 @@ impl LiveRustReplacer {
 				}
 			}
 			let Some(patch) = self.patches.get_mut(&pa) else {
+				self.rearm_backoff.remove(&pa);
 				continue;
 			};
 			if patch.armed {
+				self.rearm_backoff.remove(&pa);
 				continue;
 			}
 			let Some(idx) = usize::try_from(pa).ok() else {
 				self.patches.remove(&pa);
+				self.rearm_backoff.remove(&pa);
 				continue;
 			};
 			if idx.checked_add(3).is_none_or(|end| end > hw.ram.len()) {
 				self.patches.remove(&pa);
+				self.rearm_backoff.remove(&pa);
 				continue;
 			}
 			if hw.ram[idx..idx + 3] == patch.orig_bytes {
@@ -481,6 +511,7 @@ impl LiveRustReplacer {
 			} else {
 				// Physical page was repurposed by the guest OS; drop this patch cleanly.
 				self.patches.remove(&pa);
+				self.rearm_backoff.remove(&pa);
 			}
 		}
 		self.pending_rearm = still_pending;
@@ -656,12 +687,18 @@ impl LiveRustReplacer {
 
 		// Decline cleanly if CS/SS are 16-bit or DS/ES are non-flat so SP/segment bases are never corrupted.
 		if !cpu.seg[CS].big || !cpu.seg[SS].big || cpu.seg[DS].base != 0 || cpu.seg[ES].base != 0 {
+			let mut declines = 0u64;
 			if let Some(p) = self.patches.get_mut(&pa) {
 				p.declines += 1;
+				declines = p.declines;
 				p.armed = false;
 			}
 			hw.write(pa, &orig_bytes);
 			cpu.rip = entry as u64;
+			let delay = rearm_delay_for_declines(declines);
+			if delay > 0 {
+				self.rearm_backoff.insert(pa, delay);
+			}
 			if !self.pending_rearm.contains(&pa) {
 				self.pending_rearm.push(pa);
 			}
@@ -681,12 +718,18 @@ impl LiveRustReplacer {
 			}
 			None => {
 				// Decline cleanly: restore original 3 bytes, rewind EIP, and schedule re-arm.
+				let mut declines = 0u64;
 				if let Some(p) = self.patches.get_mut(&pa) {
 					p.declines += 1;
+					declines = p.declines;
 					p.armed = false;
 				}
 				ctx.hw.write(pa, &orig_bytes);
 				ctx.cpu.rip = entry as u64;
+				let delay = rearm_delay_for_declines(declines);
+				if delay > 0 {
+					self.rearm_backoff.insert(pa, delay);
+				}
 				if !self.pending_rearm.contains(&pa) {
 					self.pending_rearm.push(pa);
 				}
@@ -707,6 +750,7 @@ impl LiveRustReplacer {
 		self.restore_original_bytes(&mut hw.ram);
 		self.patches.clear();
 		self.pending_rearm.clear();
+		self.rearm_backoff.clear();
 		self.seen_cr3s.clear();
 		self.modules.clear();
 	}
@@ -3793,9 +3837,9 @@ mod tests {
 		);
 		assert_eq!(read_u32_raw(&m, esp + 8), 32);
 
-		// AnimateWindow: dwTime in 1..=40 stays untouched and declines.
+		// AnimateWindow: dwTime in 1..=40 stays untouched and declines (drain backoff after 2nd decline).
 		m.cpu.rip = code_va as u64;
-		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, REARM_BACKOFF_BASE_INSNS);
 		let esp = call_32_expect_decline(
 			&mut m,
 			code_va,
@@ -4522,7 +4566,7 @@ mod tests {
 			m.board.hw.read((sp + 4) as u64, &mut ms_bytes);
 			assert_eq!(u32::from_le_bytes(ms_bytes), expected_ms, "{export}({args:?})");
 			m.cpu.rip = code_va as u64;
-			m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+			m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, REARM_BACKOFF_MAX_INSNS);
 		}
 
 		// 32-bit GetTickCount64 returns 64-bit ms in EAX:EDX.
@@ -4600,7 +4644,7 @@ mod tests {
 		m.board.hw.write(buf_a as u64, &[0x81, b'\\', 0]);
 		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathIsRootA"].1 as u32, &[buf_a]);
 		m.cpu.rip = code_va as u64;
-		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 0);
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, REARM_BACKOFF_BASE_INSNS);
 		let oversize = vec![b'a'; 600];
 		m.board.hw.write(buf_a as u64, &oversize);
 		call_32_expect_decline(&mut m, code_va, stack_top, shl_map["PathIsRootA"].1 as u32, &[buf_a]);
@@ -4637,5 +4681,39 @@ mod tests {
 		);
 		assert!(m.board.rust_replace.pending_rearm.is_empty());
 		assert!(!m.board.rust_replace.patches.get(&entry_pa).unwrap().armed);
+	}
+
+	#[test]
+	fn repeated_declines_apply_exponential_rearm_backoff() {
+		let mut m = new_test_machine();
+		let dll_base = 0x0020_0000usize;
+		let map = build_synthetic_pe32(&mut m.board.hw.ram, dll_base, dll_base as u32, "msvcrt.dll", &["strlen"]);
+		assert_eq!(m.board.rust_replace.scan_and_patch(&m.cpu, &mut m.board.hw), 1);
+
+		let (_, func_pa) = map["strlen"];
+		let code_va = 0x0010_0000u32;
+		let stack_top = 0x0018_0000u32;
+		m.board.hw.w32((stack_top - 4) as usize, 0x0080_0000);
+		m.board.hw.w32((stack_top - 8) as usize, code_va + 5);
+
+		// First decline re-arms immediately.
+		m.cpu.gpr[4] = (stack_top - 8) as u64;
+		m.cpu.rip = func_pa as u64;
+		m.cpu.step(&mut m.board).expect("first decline step failed");
+		assert_eq!(&m.board.hw.ram[func_pa..func_pa + 3], &[0x55, 0x8B, 0xEC]);
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 100);
+		assert_eq!(&m.board.hw.ram[func_pa..func_pa + 3], &TRAP_BYTES);
+
+		// Second decline applies REARM_BACKOFF_BASE_INSNS cooldown.
+		m.cpu.gpr[4] = (stack_top - 8) as u64;
+		m.cpu.rip = func_pa as u64;
+		m.cpu.step(&mut m.board).expect("second decline step failed");
+		assert_eq!(&m.board.hw.ram[func_pa..func_pa + 3], &[0x55, 0x8B, 0xEC]);
+		m.cpu.rip = code_va as u64;
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, REARM_BACKOFF_BASE_INSNS - 1);
+		assert_eq!(&m.board.hw.ram[func_pa..func_pa + 3], &[0x55, 0x8B, 0xEC]);
+		m.board.rust_replace.poll(&m.cpu, &mut m.board.hw, 1);
+		assert_eq!(&m.board.hw.ram[func_pa..func_pa + 3], &TRAP_BYTES);
 	}
 }

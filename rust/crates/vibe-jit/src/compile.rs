@@ -41,6 +41,7 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_FLUSH_TLB_ALL: u8 = 0xEF;
 const CB_LTR: u8 = 0xF0;
 const CB_LSL: u8 = 0xF1;
 const CB_FNINIT: u8 = 0xF2;
@@ -560,14 +561,16 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Cmpxchg8b | Cmpxchg16b => true,
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
 		Cpuid => !ins.has_lock_prefix(),
+		// iced_x86 decodes 0F 00 /2 and /3 without 0x66 as Lldt_r32m16/Lldt_r64m16
+		// and Ltr_r32m16 (op0 is EAX/RAX, not AX); lldt_op/ltr_op mask raw to 16 bits.
 		Lldt if ins.op_count() == 1
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op0_register().is_gpr()
-			&& ins.op0_register().size() == 2 => true,
+			&& matches!(ins.op0_register().size(), 2 | 4 | 8) => true,
 		Ltr if ins.op_count() == 1
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op0_register().is_gpr()
-			&& ins.op0_register().size() == 2 => true,
+			&& matches!(ins.op0_register().size(), 2 | 4) => true,
 		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdpid | Rdmsr | Wrmsr | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
 		| Comiss | Comisd | Ucomiss | Ucomisd => true,
 		Rdrand | Rdseed => {
@@ -1380,6 +1383,7 @@ fn decode_bb(
 	let dopts = if opts.amd { DecoderOptions::AMD } else { DecoderOptions::NONE };
 	let mut ip = start;
 	let mut after_sti_shadow = false;
+	let mut after_mov_cr4 = false;
 	let mut insns = Vec::new();
 	while insns.len() < max_insns.max(1) {
 		let mut lin = st.seg_base[CS].wrapping_add(ip);
@@ -1507,6 +1511,9 @@ fn decode_bb(
 		if after_sti_shadow && (is_straddle || !is_safe_sti_shadow(&ins)) {
 			break;
 		}
+		if after_mov_cr4 && (is_straddle || !is_mov_cr4(&ins)) {
+			break;
+		}
 		for r in info.info(&ins).used_registers() {
 			let reg = r.register();
 			if !reg.is_gpr() {
@@ -1527,15 +1534,21 @@ fn decode_bb(
 				*written |= (1 << RCX) | (1 << 11);
 			}
 		}
-		if after_sti_shadow {
+		if after_sti_shadow || after_mov_cr4 {
 			insns.push(Insn { ins, ip, next, asz, probe, fault: None, hle_id: None });
 			break;
 		}
 		let fold_sti_shadow = opts.machine && ins.mnemonic() == Mnemonic::Sti && !is_straddle && fault.is_none();
+		let fold_mov_cr4_pair = opts.machine && matches!(mode, 32 | 64) && st.hle_cb.is_some() && is_mov_cr4(&ins) && !is_straddle && fault.is_none();
 		let term = is_terminator(&ins);
 		insns.push(Insn { ins, ip, next, asz, probe, fault: None, hle_id: None });
 		if fold_sti_shadow {
 			after_sti_shadow = true;
+			ip = next;
+			continue;
+		}
+		if fold_mov_cr4_pair {
+			after_mov_cr4 = true;
 			ip = next;
 			continue;
 		}
@@ -6460,7 +6473,7 @@ impl Tr<'_, '_> {
 		let nsp = self.mask_w(nsp, sb);
 		self.commit_sp(nsp);
 		let keep = self.b.ins().band_imm_s(rf, !(0xFFFFi64));
-		let fl16 = self.b.ins().band_imm_s(fl, 0xFFFF);
+		let fl16 = self.b.ins().band_imm_s(fl, 0x7FD5);
 		let new_rf = self.b.ins().bor(keep, fl16);
 		let new_rf = self.b.ins().bor_imm_s(new_rf, 2);
 		self.set_rflags(new_rf);
@@ -7950,6 +7963,15 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(is_real, real_bb, &[], bail_bb, &[]);
 
 		let saved = self.flags;
+		let saved_ea = self.ea;
+		let saved_lin = self.lin;
+		let saved_lin_vec = self.lin_vec;
+		let saved_lin_tag = self.lin_tag;
+		let saved_tlb_r = self.tlb_cache_r.clone();
+		let saved_tlb_w = self.tlb_cache_w.clone();
+		let saved_seg = self.seg_cache;
+		let saved_fs = self.fs_base;
+		let saved_gs = self.gs_base;
 		self.b.switch_to_block(bail_bb);
 		if !is_pop && self.opts.machine {
 			// Handle 16-bit protected-mode MOV SS, r/m16 via seg_load to avoid TrampCode3 churn.
@@ -7996,6 +8018,15 @@ impl Tr<'_, '_> {
 		self.b.ins().return_(&[code3]);
 
 		self.flags = saved;
+		self.ea = saved_ea;
+		self.lin = saved_lin;
+		self.lin_vec = saved_lin_vec;
+		self.lin_tag = saved_lin_tag;
+		self.tlb_cache_r = saved_tlb_r;
+		self.tlb_cache_w = saved_tlb_w;
+		self.seg_cache = saved_seg;
+		self.fs_base = saved_fs;
+		self.gs_base = saved_gs;
 		self.b.switch_to_block(real_bb);
 		let sel = if is_pop {
 			let size = self.ins.stack_pointer_increment() as u64;
@@ -8690,11 +8721,71 @@ impl Tr<'_, '_> {
 			let src = reg_loc(self.ins.op_register(1)).0;
 			let v = self.gget(src, w);
 			let old_cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+			let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
+			// Fold adjacent CR4.PGE toggle pairs (KiFlushCurrentTb: mov cr4, rax; mov cr4, rcx)
+			// into one global TLB flush via CB_FLUSH_TLB_ALL without changing slot_keys or exiting.
+			if self.opts.machine && matches!(self.mode, 32 | 64) && self.idx + 1 < self.plan.blocks[self.cur_bb].insns.len() {
+				let ins2_meta = &self.plan.blocks[self.cur_bb].insns[self.idx + 1];
+				if is_mov_cr4(&ins2_meta.ins) {
+					let src2 = reg_loc(ins2_meta.ins.op_register(1)).0;
+					let next2 = ins2_meta.next;
+					let next2_probe = ins2_meta.probe;
+					let v2 = self.gget(src2, w);
+					let diff1 = self.b.ins().bxor(old_cr4, v);
+					let other_bits = self.b.ins().band_imm_s(diff1, !(CR4_PGE as u64) as i64);
+					let only_pge = self.b.ins().icmp_imm_s(IntCC::Equal, other_bits, 0);
+					let same_after = self.b.ins().icmp(IntCC::Equal, v2, old_cr4);
+					let is_pair = self.b.ins().band(only_pge, same_after);
+					let pair_bb = self.b.create_block();
+					let slow_bb = self.b.create_block();
+					let flush_cb_bb = self.b.create_block();
+					let chain2_bb = self.b.create_block();
+					self.b.set_cold_block(slow_bb);
+					self.b.ins().brif(is_pair, pair_bb, &[], slow_bb, &[]);
+
+					let saved = self.flags;
+					self.b.switch_to_block(pair_bb);
+					if let Some(p) = next2_probe {
+						self.emit_probe(p);
+					}
+					let pge_chg = self.b.ins().band_imm_s(diff1, CR4_PGE as i64);
+					let did_toggle = self.b.ins().icmp_imm_s(IntCC::NotEqual, pge_chg, 0);
+					self.b.ins().brif(did_toggle, flush_cb_bb, &[], chain2_bb, &[]);
+
+					self.flags = saved;
+					self.b.switch_to_block(flush_cb_bb);
+					let f = self.sym(RELOC_HELPER, HELPER_HLE);
+					let id_v = self.b.ins().iconst(types::I32, CB_FLUSH_TLB_ALL as i64);
+					let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+					let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+					let res = self.b.inst_results(call)[0];
+					let ok = self.b.ins().icmp_imm_s(IntCC::Equal, res, 1);
+					self.b.ins().brif(ok, chain2_bb, &[], slow_bb, &[]);
+
+					self.flags = saved;
+					self.b.switch_to_block(slow_bb);
+					self.b.ins().store(mf(), v, self.st, OFF_CR4);
+					if rem != 0 {
+						let bv = self.b.use_var(self.budget);
+						let bv = self.b.ins().iadd_imm_s(bv, rem);
+						self.b.def_var(self.budget, bv);
+					}
+					let next_v = self.c(self.next);
+					self.store_state(next_v);
+					let two = self.b.ins().iconst(types::I32, 2);
+					self.b.ins().return_(&[two]);
+
+					self.flags = saved;
+					self.b.switch_to_block(chain2_bb);
+					let next2_v = self.c(next2);
+					self.emit_jmp_cache_exit(next2_v, Some(next2));
+					return true;
+				}
+			}
 			self.b.ins().store(mf(), v, self.st, OFF_CR4);
 			let diff = self.b.ins().bxor(old_cr4, v);
 			let tlb_chg = self.b.ins().band_imm_s(diff, CR4_TLB_MASK as i64);
 			let need_flush = self.b.ins().icmp_imm_s(IntCC::NotEqual, tlb_chg, 0);
-			let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
 			if rem != 0 {
 				let bv = self.b.use_var(self.budget);
 				let bv = self.b.ins().iadd_imm_s(bv, rem);
