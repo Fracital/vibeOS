@@ -4580,7 +4580,9 @@ impl Machine {
 	#[inline]
 	fn adaptive_slice(&self) -> u64 {
 		const BASE_SLICE: u64 = 4096;
-		const BURST_SLICE: u64 = 262_144;
+		// 524,288 insns is ~2.9 ms at 180 MIPS (well under 15.6 ms NT tick / 16.6 ms frame),
+		// halving BudgetJmpCacheTooBig exits in idle ACPI PM polling loops.
+		const BURST_SLICE: u64 = 524_288;
 		let any_interruptible = self.cpu.interruptible()
 			|| (!self.ap_cpus.is_empty() && self.ap_cpus.iter().any(|ap| ap.interruptible()));
 		if (any_interruptible && self.has_any_irq_candidate())
@@ -5007,8 +5009,8 @@ impl Machine {
 			} else if self.smp_has_pending_irq_or_ipi() {
 				8192
 			} else {
-				// Match adaptive_slice() BURST_SLICE (262_144) when IF=1 and no IRQ/IPI is pending.
-				262_144
+				// Match adaptive_slice() BURST_SLICE (524_288) when IF=1 and no IRQ/IPI is pending.
+				524_288
 			};
 			let slice = rem.min(quantum);
 			let base_eff_tsc = effective_tsc(&self.cpu);
@@ -6766,8 +6768,8 @@ mod tests {
 		};
 		let mut m = Machine::restore(&seed_vds, cfg).unwrap();
 
-		// 1. Adaptive slice bursts to 262,144 with no short timers and no pending IRQs.
-		assert_eq!(m.adaptive_slice(), 262_144);
+		// 1. Adaptive slice bursts to 524,288 with no short timers and no pending IRQs.
+		assert_eq!(m.adaptive_slice(), 524_288);
 
 		// Short HPET deadline (< 40.96 us) drops slice back to 4,096.
 		m.board.hw.hpet.write32(0x010, 1);
@@ -6776,12 +6778,12 @@ mod tests {
 		m.board.hw.hpet.write64(0x108, mc + 200); // 20 us
 		assert_eq!(m.adaptive_slice(), 4096);
 		m.board.hw.hpet.write32(0x010, 0);
-		assert_eq!(m.adaptive_slice(), 262_144);
+		assert_eq!(m.adaptive_slice(), 524_288);
 
 		// Masked PIC IRQ does not stall burst slicing; unmasked PIC IRQ drops slice to 4,096.
 		m.board.hw.chip.pic[0].imr = 0xFF;
 		m.board.hw.chip.pic[0].irr |= 1;
-		assert_eq!(m.adaptive_slice(), 262_144);
+		assert_eq!(m.adaptive_slice(), 524_288);
 		m.board.hw.chip.pic[0].imr = 0x00;
 		assert_eq!(m.adaptive_slice(), 4096);
 		m.board.hw.chip.pic[0].irr = 0;

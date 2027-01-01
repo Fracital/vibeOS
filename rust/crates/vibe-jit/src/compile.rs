@@ -223,17 +223,17 @@ const DEFAULT_MAX_REGION_BLOCKS: usize = 1;
 const DEFAULT_REGION_BACK_WINDOW: u64 = 512;
 const DEFAULT_REGION_FWD_WINDOW: u64 = 1024;
 
-fn max_region_blocks() -> usize {
+pub(crate) fn max_region_blocks() -> usize {
 	static V: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 	*V.get_or_init(|| std::env::var("VIBE_JIT_REGION_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MAX_REGION_BLOCKS).clamp(1, 64))
 }
 
-fn region_back_window() -> u64 {
+pub(crate) fn region_back_window() -> u64 {
 	static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 	*V.get_or_init(|| std::env::var("VIBE_JIT_REGION_BACK").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_REGION_BACK_WINDOW))
 }
 
-fn region_fwd_window() -> u64 {
+pub(crate) fn region_fwd_window() -> u64 {
 	static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 	*V.get_or_init(|| std::env::var("VIBE_JIT_REGION_FWD").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_REGION_FWD_WINDOW))
 }
@@ -3314,7 +3314,8 @@ impl Tr<'_, '_> {
 	}
 
 	fn compute_lin_tag(&self, seg: usize, off: Value, size: u64) -> Option<BaseTag> {
-		if self.is64() && (seg == FS || seg == GS) {
+		// Cache FS/GS pages across 32-bit KPCR/TEB accesses too; segment loads call invalidate_tlb_seg.
+		if seg == FS || seg == GS {
 			return Some(BaseTag::Seg(seg));
 		}
 		if seg == SS && self.ea != Some(off) {
@@ -3323,6 +3324,21 @@ impl Tr<'_, '_> {
 		if self.ea == Some(off) {
 			let base = self.ins.memory_base();
 			if matches!(base, Register::RIP | Register::EIP) {
+				let disp = if self.asz < 64 { self.ins.memory_displacement64() & mask(self.asz) } else { self.ins.memory_displacement64() };
+				let p0 = disp & !0xFFF;
+				let p1 = disp.wrapping_add(size.saturating_sub(1)) & !0xFFF;
+				if p0 == p1 {
+					return Some(BaseTag::RipPage(p0));
+				}
+				return None;
+			}
+			// Flat absolute disp32/moffs32 operands (e.g. 0xFFDFF024 KPCR, 0x7FFE0000 KUSER_SHARED_DATA)
+			// resolve to a fixed linear page for the whole block.
+			if base == Register::None
+				&& self.ins.memory_index() == Register::None
+				&& (self.is64() || self.flat_segs)
+				&& matches!(seg, ES | SS | DS)
+			{
 				let disp = if self.asz < 64 { self.ins.memory_displacement64() & mask(self.asz) } else { self.ins.memory_displacement64() };
 				let p0 = disp & !0xFFF;
 				let p1 = disp.wrapping_add(size.saturating_sub(1)) & !0xFFF;
@@ -6577,19 +6593,32 @@ impl Tr<'_, '_> {
 			}
 			return true;
 		}
-		// Fast path for 16-bit real-mode IRETW (CR0.PE == 0 && RFLAGS.VM == 0 && RFLAGS.TF == 0).
+		// Fast path for 16-bit IRETW in real mode (CR0.PE == 0 && VM == 0) or V86 mode with IOPL == 3
+		// (when TF == 0). Matches vibe-cpu/src/sysint.rs:536-577 while preserving IOPL in V86 mode.
 		// In machine mode, yield with code 2 (Exit::Budget) only when IF rises 0->1 or TF becomes 1
 		// so pending IRQs/traps deliver immediately; otherwise chain directly through jmp_cache.
 		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
 		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
 		let rf_guard = self.b.use_var(self.rflags);
-		let vm_tf = self.b.ins().band_imm_s(rf_guard, (FLAG_VM | FLAG_TF) as i64);
-		let blocked = self.b.ins().bor(pe, vm_tf);
-		let is_real = self.b.ins().icmp_imm_s(IntCC::Equal, blocked, 0);
+		let tf = self.b.ins().band_imm_s(rf_guard, FLAG_TF as i64);
+		let no_tf = self.b.ins().icmp_imm_s(IntCC::Equal, tf, 0);
+		let vm = self.b.ins().band_imm_s(rf_guard, FLAG_VM as i64);
+		let pe_vm = self.b.ins().bor(pe, vm);
+		let is_real = self.b.ins().icmp_imm_s(IntCC::Equal, pe_vm, 0);
+		let mode_ok = if self.mode == 16 {
+			let vm_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, vm, 0);
+			let iopl = self.b.ins().band_imm_s(rf_guard, 0x3000);
+			let iopl3 = self.b.ins().icmp_imm_s(IntCC::Equal, iopl, 0x3000);
+			let v86_ok = self.b.ins().band(vm_on, iopl3);
+			self.b.ins().bor(is_real, v86_ok)
+		} else {
+			is_real
+		};
+		let fast_ok = self.b.ins().band(mode_ok, no_tf);
 		let real_bb = self.b.create_block();
 		let bail_bb = self.b.create_block();
 		self.b.set_cold_block(bail_bb);
-		self.b.ins().brif(is_real, real_bb, &[], bail_bb, &[]);
+		self.b.ins().brif(fast_ok, real_bb, &[], bail_bb, &[]);
 
 		let saved = self.flags;
 		self.b.switch_to_block(bail_bb);
@@ -6617,8 +6646,19 @@ impl Tr<'_, '_> {
 		let nsp = self.b.ins().iadd_imm_s(sp, 6);
 		let nsp = self.mask_w(nsp, sb);
 		self.commit_sp(nsp);
-		let keep = self.b.ins().band_imm_s(rf, !(0xFFFFi64));
-		let fl16 = self.b.ins().band_imm_s(fl, 0x7FD5);
+		let (keep, fl16) = if self.mode == 16 {
+			let vm_now = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+			let is_v86 = self.b.ins().icmp_imm_s(IntCC::NotEqual, vm_now, 0);
+			let k_real = self.c(!(0xFFFFu64));
+			let k_v86 = self.c(!(0xFFFFu64) | 0x3000);
+			let k_mask = self.b.ins().select(is_v86, k_v86, k_real);
+			let f_real = self.c(0x7FD5);
+			let f_v86 = self.c(0x4FD5);
+			let f_mask = self.b.ins().select(is_v86, f_v86, f_real);
+			(self.b.ins().band(rf, k_mask), self.b.ins().band(fl, f_mask))
+		} else {
+			(self.b.ins().band_imm_s(rf, !(0xFFFFi64)), self.b.ins().band_imm_s(fl, 0x7FD5))
+		};
 		let new_rf = self.b.ins().bor(keep, fl16);
 		let new_rf = self.b.ins().bor_imm_s(new_rf, 2);
 		self.set_rflags(new_rf);
@@ -8197,12 +8237,32 @@ impl Tr<'_, '_> {
 
 			self.flags = saved;
 			self.b.switch_to_block(pm_ok_bb);
+			// When no IRQ is pending and SS.big is unchanged, chain directly instead of
+			// bouncing out via OFF_INHIBIT=1 / code 2 (484K TrampCode2 exits on NTLDR boot).
+			let irq_on = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+			let no_irq = self.b.ins().icmp_imm_s(IntCC::Equal, irq_on, 0);
+			let new_ss_big = self.b.ins().uload32(mf(), self.st, offset_of!(JitState, ss_big) as i32);
+			let same_big = self.b.ins().icmp_imm_s(IntCC::Equal, new_ss_big, self.ss_big as i64);
+			let can_chain = self.b.ins().band(no_irq, same_big);
+			let pm_chain_bb = self.b.create_block();
+			let pm_inh_bb = self.b.create_block();
+			self.b.set_cold_block(pm_inh_bb);
+			self.b.ins().brif(can_chain, pm_chain_bb, &[], pm_inh_bb, &[]);
+
+			self.flags = saved;
+			self.b.switch_to_block(pm_inh_bb);
 			let one = self.b.ins().iconst(types::I32, 1);
 			self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
-			let nv = self.c(self.next);
-			self.store_state(nv);
+			let nv_inh = self.c(self.next);
+			self.store_state(nv_inh);
 			let two = self.b.ins().iconst(types::I32, 2);
 			self.b.ins().return_(&[two]);
+
+			self.flags = saved;
+			self.b.switch_to_block(pm_chain_bb);
+			self.invalidate_tlb_seg(SS);
+			let nv_ch = self.c(self.next);
+			self.exit_to(nv_ch, Some(self.next));
 
 			self.flags = saved;
 			self.b.switch_to_block(pm_bail_bb);
@@ -8246,12 +8306,24 @@ impl Tr<'_, '_> {
 		// If MOV SS is the last instruction in this block, set inhibit and exit so the next
 		// instruction still runs before any pending IRQ is delivered.
 		if self.opts.machine && self.idx + 1 == self.plan.blocks[self.cur_bb].insns.len() {
+			let irq_on = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+			let has_irq = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_on, 0);
+			let rm_inh_bb = self.b.create_block();
+			let rm_chain_bb = self.b.create_block();
+			self.b.set_cold_block(rm_inh_bb);
+			self.b.ins().brif(has_irq, rm_inh_bb, &[], rm_chain_bb, &[]);
+			let saved_rm = self.flags;
+			self.b.switch_to_block(rm_inh_bb);
 			let one = self.b.ins().iconst(types::I32, 1);
 			self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
-			let nv = self.c(self.next);
-			self.store_state(nv);
+			let nv_inh = self.c(self.next);
+			self.store_state(nv_inh);
 			let two = self.b.ins().iconst(types::I32, 2);
 			self.b.ins().return_(&[two]);
+			self.flags = saved_rm;
+			self.b.switch_to_block(rm_chain_bb);
+			let nv_ch = self.c(self.next);
+			self.exit_to(nv_ch, Some(self.next));
 			return true;
 		}
 		false
@@ -8734,10 +8806,17 @@ impl Tr<'_, '_> {
 			}
 			let old_if = self.b.ins().band_imm_s(rf, FLAG_IF as i64);
 			let if_was_0 = self.b.ins().icmp_imm_s(IntCC::Equal, old_if, 0);
-			// Always honor the 1-instruction STI interrupt shadow on IF 0 -> 1 even if
-			// st.irq_pending was 0 at block entry, so an IRQ arriving mid-block or on a
-			// vCPU boundary never splits `sti; sysexit` with CS=0x08 and user FS=0x3b.
-			let need_inhibit = self.b.ins().band(priv_ok, if_was_0);
+			// In 32/64-bit mode always honor the 1-instruction STI shadow on IF 0 -> 1 so a
+			// mid-block IRQ never splits `sti; sysexit`. In 16-bit mode (no sysexit), skip
+			// the code 2 exit when st.irq_pending is 0 (244K TrampCode2 exits at NTLDR 0x3d6).
+			let need_inhibit = if self.mode == 16 {
+				let irq_on = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+				let has_irq = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_on, 0);
+				let t = self.b.ins().band(priv_ok, if_was_0);
+				self.b.ins().band(t, has_irq)
+			} else {
+				self.b.ins().band(priv_ok, if_was_0)
+			};
 			let tb = self.b.create_block();
 			let fb = self.b.create_block();
 			self.b.set_cold_block(tb);
@@ -8907,16 +8986,24 @@ impl Tr<'_, '_> {
 			self.b.set_cold_block(bail_bb);
 			self.b.ins().brif(only_ts, fast_bb, &[], bail_bb, &[]);
 			let saved = self.flags;
+			let saved_dirty = self.rflags_dirty;
 			self.b.switch_to_block(bail_bb);
-			let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
-			let bv = self.b.use_var(self.budget);
-			let bv = self.b.ins().iadd_imm_s(bv, back);
-			self.b.def_var(self.budget, bv);
-			let cur_ip = self.c(self.ip);
-			self.store_state(cur_ip);
-			let code3 = self.b.ins().iconst(types::I32, 3);
-			self.b.ins().return_(&[code3]);
+			if self.opts.machine && matches!(self.mode, 16 | 32) {
+				// Route CR0.PE/CR0.PG toggles (hot in win2k NTLDR BIOS thunks) through hle_pm_step
+				// to avoid TrampCode3, evict_jmp_cache, and an extra interpreter single-step.
+				self.emit_pm_hle_step(CB_FAR_PM);
+			} else {
+				let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+				let bv = self.b.use_var(self.budget);
+				let bv = self.b.ins().iadd_imm_s(bv, back);
+				self.b.def_var(self.budget, bv);
+				let cur_ip = self.c(self.ip);
+				self.store_state(cur_ip);
+				let code3 = self.b.ins().iconst(types::I32, 3);
+				self.b.ins().return_(&[code3]);
+			}
 			self.flags = saved;
+			self.rflags_dirty = saved_dirty;
 			self.b.switch_to_block(fast_bb);
 			self.b.ins().store(mf(), new_cr0, self.st, OFF_CR0);
 			return false;

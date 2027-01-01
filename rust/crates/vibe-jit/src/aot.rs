@@ -461,7 +461,10 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 49 to 50 for tlb_probe addend hoist, LIDT/LGDT/SIDT/SGDT, and folded sti; cli in compile.rs.
 // Bumped from 50 to 51 for 32-byte JmpEntry layout (u32 len, u32 epoch), CB_MOV_DR=0xEB,
 // 16-bit MOV CR3, and V86 far CALL/JMP/RETF in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 51;
+// Bumped from 51 to 52 for 32-bit FS/GS and flat absolute disp32 TLB-cache tagging,
+// 16/32-bit MOV CR0 via CB_FAR_PM, 16-bit MOV SS / STI shadow chain when irq_pending == 0,
+// and V86 IOPL=3 IRETW in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 52;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
@@ -499,6 +502,32 @@ pub fn version(isa_flags: &str, amd: bool) -> u64 {
 pub fn version_with_fastmem(isa_flags: &str, amd: bool, fastmem: bool) -> u64 {
 	let mut h = version(isa_flags, amd);
 	fnv(&mut h, &[fastmem as u8]);
+	h
+}
+
+/// Cache version variant that also isolates non-default Cranelift `opt_level`
+/// and region-forming settings while keeping the default (`none`, 1-block) hash unchanged.
+pub fn version_with_codegen_opts(
+	isa_flags: &str,
+	amd: bool,
+	fastmem: bool,
+	opt_level: &str,
+	max_region_blocks: usize,
+	region_back: u64,
+	region_fwd: u64,
+) -> u64 {
+	let mut h = version_with_fastmem(isa_flags, amd, fastmem);
+	if opt_level == "none" && max_region_blocks == 1 {
+		return h;
+	}
+	fnv(&mut h, b"codegen-opts");
+	fnv(&mut h, &(opt_level.len() as u64).to_le_bytes());
+	fnv(&mut h, opt_level.as_bytes());
+	fnv(&mut h, &(max_region_blocks as u64).to_le_bytes());
+	if max_region_blocks > 1 {
+		fnv(&mut h, &region_back.to_le_bytes());
+		fnv(&mut h, &region_fwd.to_le_bytes());
+	}
 	h
 }
 
@@ -1395,5 +1424,21 @@ mod tests {
 		assert!(winxp_1.exists());
 		assert!(vista_other_ver.exists(), "foreign-version segment must never be deleted");
 		assert!(legacy_seg.exists(), "legacy shared-dir segment must never be deleted");
+	}
+
+	#[test]
+	fn version_with_codegen_opts_isolates_non_defaults() {
+		let base = version_with_fastmem("has_sse3", false, true);
+		assert_eq!(version_with_codegen_opts("has_sse3", false, true, "none", 1, 512, 1024), base);
+		let speed = version_with_codegen_opts("has_sse3", false, true, "speed", 1, 512, 1024);
+		let speed_size = version_with_codegen_opts("has_sse3", false, true, "speed_and_size", 1, 512, 1024);
+		let reg4 = version_with_codegen_opts("has_sse3", false, true, "none", 4, 512, 1024);
+		let reg4_wide = version_with_codegen_opts("has_sse3", false, true, "none", 4, 1024, 2048);
+		assert_ne!(speed, base);
+		assert_ne!(speed_size, base);
+		assert_ne!(speed_size, speed);
+		assert_ne!(reg4, base);
+		assert_ne!(reg4, speed);
+		assert_ne!(reg4_wide, reg4);
 	}
 }

@@ -3578,6 +3578,8 @@ pub struct Jit {
 	ctx: cranelift_codegen::Context,
 	fctx: FunctionBuilderContext,
 	opts: Options,
+	// Stored because isa_flags() omits Cranelift's shared opt_level setting.
+	opt_level: &'static str,
 	trampoline: Option<Trampoline>,
 	/// Unified table of per-key JIT state (replaces separate cache, unsupported, queued, interior, and heat maps).
 	states: FastMap<Key, Entry>,
@@ -3624,10 +3626,10 @@ pub struct Jit {
 impl Jit {
 	pub fn new(opts: Options) -> Jit {
 		let mut flags = settings::builder();
-		let opt_level = std::env::var("VIBE_JIT_OPT_LEVEL").unwrap_or_else(|_| "none".to_string());
-		let opt_level = match opt_level.as_str() {
-			"none" | "speed" | "speed_and_size" => opt_level.as_str(),
-			_ => "speed",
+		let opt_level: &'static str = match std::env::var("VIBE_JIT_OPT_LEVEL").as_deref() {
+			Ok("none") | Err(_) => "none",
+			Ok("speed_and_size") => "speed_and_size",
+			Ok(_) => "speed",
 		};
 		flags.set("opt_level", opt_level).unwrap();
 		// the verifier costs about a third of compile time; tests turn it back on
@@ -3644,6 +3646,7 @@ impl Jit {
 			ctx: cranelift_codegen::Context::new(),
 			fctx: FunctionBuilderContext::new(),
 			opts,
+			opt_level,
 			trampoline: None,
 			states: FastMap::default(),
 			unsupported_by_page: FastMap::default(),
@@ -3793,6 +3796,7 @@ impl Jit {
 			self.install_finished(st);
 		}
 		let key = Key::of(st);
+		let hot = self.hot_threshold(key.page);
 		if let Some(entry) = self.states.get_mut(&key) {
 			match *entry {
 				Entry::Compiled(f, len) => return Some((f, len)),
@@ -3810,12 +3814,12 @@ impl Jit {
 					return None;
 				}
 				Entry::Cold(ref mut h) => {
-					if self.opts.hot > 1 {
+					if hot > 1 {
 						*h = h.saturating_add(1);
-						if *h < self.opts.hot {
+						if *h < hot {
 							self.cold = true;
 							self.last_exit_cause = ExitCause::BlockCold;
-							self.cold_remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
+							self.cold_remaining = (hot - 1 - *h).min(u16::MAX as u32) as u16;
 							return None;
 						}
 						self.states.remove(&key);
@@ -3826,11 +3830,11 @@ impl Jit {
 			if let Some(e) = self.from_aot(st, key) {
 				return Some(e);
 			}
-			if self.opts.hot > 1 {
+			if hot > 1 {
 				self.states.insert(key, Entry::Cold(1));
 				self.cold = true;
 				self.last_exit_cause = ExitCause::BlockCold;
-				self.cold_remaining = (self.opts.hot - 2).min(u16::MAX as u32) as u16;
+				self.cold_remaining = (hot - 2).min(u16::MAX as u32) as u16;
 				return None;
 			}
 		}
@@ -4227,7 +4231,15 @@ impl Jit {
 	/// The AOT cache version for this host and these options.
 	pub fn aot_version(&self) -> u64 {
 		let flags: Vec<String> = self.isa.isa_flags().iter().map(|v| v.to_string()).collect();
-		aot::version_with_fastmem(&flags.join(","), self.opts.amd, self.opts.fastmem)
+		aot::version_with_codegen_opts(
+			&flags.join(","),
+			self.opts.amd,
+			self.opts.fastmem,
+			self.opt_level,
+			compile::max_region_blocks(),
+			compile::region_back_window(),
+			compile::region_fwd_window(),
+		)
 	}
 
 	/// Changes whenever a stable miss at some address could turn into a hit (see `generation`).
@@ -4291,6 +4303,7 @@ impl Jit {
 	pub(crate) fn precheck_machine(&mut self, key: Key, bonus_heat: u32) -> Precheck {
 		use std::collections::hash_map::Entry as MapEntry;
 		let volatile = self.is_volatile_page(key.page);
+		let hot = self.hot_threshold(key.page);
 		match self.states.entry(key) {
 			MapEntry::Occupied(mut occ) => match occ.get_mut() {
 				Entry::Compiled(_, _) => Precheck::RunJit,
@@ -4300,14 +4313,14 @@ impl Jit {
 					if self.has_done_ready() { Precheck::QueuedCheck } else { Precheck::QueuedMiss }
 				}
 				Entry::Cold(h) => {
-					if self.opts.hot > 1 {
+					if hot > 1 {
 						*h = h.saturating_add(bonus_heat).saturating_add(1);
-						if *h < self.opts.hot {
-							let remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
+						if *h < hot {
+							let remaining = (hot - 1 - *h).min(u16::MAX as u32) as u16;
 							return Precheck::Cold { remaining };
 						}
 						// Leave at hot - 1 so `Jit::block()` or `try_enqueue_hot_machine()` handles compile.
-						*h = self.opts.hot - 1;
+						*h = hot - 1;
 					}
 					if self.pool.is_some() && !self.has_done_ready() {
 						let in_aot = !volatile && self.aot.as_ref().is_some_and(|db| db.contains_key(&key));
@@ -4326,15 +4339,15 @@ impl Jit {
 						}
 					}
 				}
-				if self.opts.hot > 1 {
+				if hot > 1 {
 					let h = bonus_heat.saturating_add(1);
-					if h < self.opts.hot {
+					if h < hot {
 						vac.insert(Entry::Cold(h));
-						let remaining = (self.opts.hot - 1 - h).min(u16::MAX as u32) as u16;
+						let remaining = (hot - 1 - h).min(u16::MAX as u32) as u16;
 						return Precheck::Cold { remaining };
 					}
 					// Leave at hot - 1 so `Jit::block()` or `try_enqueue_hot_machine()` handles compile.
-					vac.insert(Entry::Cold(self.opts.hot - 1));
+					vac.insert(Entry::Cold(hot - 1));
 				} else {
 					vac.insert(Entry::Cold(0));
 				}
@@ -4524,6 +4537,17 @@ impl Jit {
 	fn is_volatile_page(&self, page: u64) -> bool {
 		const VOLATILE_SMC_DROPS: u32 = 4;
 		self.smc_drops.get(&page).copied().unwrap_or(0) >= VOLATILE_SMC_DROPS
+	}
+
+	/// Raises the compile threshold on volatile SMC pages so throwaway code-gen stubs
+	/// do not flood background workers or repeatedly evict shared stack pages from tlb_w.
+	#[inline(always)]
+	fn hot_threshold(&self, page: u64) -> u32 {
+		if self.opts.hot > 1 && self.is_volatile_page(page) {
+			self.opts.hot.saturating_mul(4).max(256)
+		} else {
+			self.opts.hot
+		}
 	}
 
 	/// Blocks currently compiled (machine mode bounds code memory with a full flush).

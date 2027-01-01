@@ -32,6 +32,8 @@ use crate::{Jit, JitState, JmpEntry, MemoryModel, Options, TlbEntry, JMP_CACHE_S
 
 /// Entries of a block address before it is compiled (single-threaded / fewer than 4 workers).
 pub const DEFAULT_HOT: u32 = 16;
+/// Entries of a block address before it is compiled on warm 64-bit AOT runs (>= 64K records).
+pub const DEFAULT_HOT_WARM: u32 = 4;
 /// Entries of a block address before it is compiled when background workers >= 4.
 pub const DEFAULT_HOT_PARALLEL: u32 = 64;
 /// Background compile threads.
@@ -467,10 +469,14 @@ pub struct JitExecutor {
 	blocks_seen: u64,
 	compile_ns_seen: u64,
 	worker_compile_ns_seen: u64,
+	aot_hits_seen: u64,
+	install_ns_seen: u64,
 	/// Batched interpreter step counter flushed to `STATS.interp_steps` to avoid per-step atomic RMWs.
 	interp_steps_local: u64,
 	/// Batched `execute()` call counter flushed to `STATS.calls`.
 	calls_local: u64,
+	/// Batched compiled instruction counter flushed to `STATS.jit_insns`.
+	jit_insns_local: u64,
 	/// entries before a block is compiled (cold code stays on the interpreter)
 	hot: u32,
 	/// true when `hot` may auto-switch by guest bitness (64-bit -> 16, 16/32-bit -> 64)
@@ -809,8 +815,11 @@ impl JitExecutor {
 			blocks_seen: 0,
 			compile_ns_seen: 0,
 			worker_compile_ns_seen: 0,
+			aot_hits_seen: 0,
+			install_ns_seen: 0,
 			interp_steps_local: 0,
 			calls_local: 0,
+			jit_insns_local: 0,
 			// VIBE_JIT_HOT=N overrides; most XP boot code runs a handful of times and costs
 			// more to compile (about 0.3 ms a block) than to interpret
 			hot: cfg.hot,
@@ -1690,6 +1699,10 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		if self.calls_local != 0 {
 			STATS.calls.fetch_add(self.calls_local, Ordering::Relaxed);
 			self.calls_local = 0;
+		}
+		if self.jit_insns_local != 0 {
+			STATS.jit_insns.fetch_add(self.jit_insns_local, Ordering::Relaxed);
+			self.jit_insns_local = 0;
 		}
 	}
 
@@ -3056,9 +3069,22 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	}
 	if let Some(hit_i) = hit {
 		c.cr3_slots[hit_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
-	} else if c.cr3_slot_count < CR3_SWAP_SLOTS {
-		c.cr3_slots[c.cr3_slot_count] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
-		c.cr3_slot_count += 1;
+	} else {
+		// Deduplicate old_cr3 and replace the LRU entry when full so fallback swaps
+		// do not fill cr3_slots with duplicates or re-scan all slots on switch-back.
+		let n = c.cr3_slot_count.min(CR3_SWAP_SLOTS);
+		if let Some(dup_i) = c.cr3_slots[..n].iter().position(|e| e.cr3 == old_cr3) {
+			c.cr3_slots[dup_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
+		} else if n < CR3_SWAP_SLOTS {
+			c.cr3_slots[n] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
+			c.cr3_slot_count = n + 1;
+		} else if let Some((lru_i, _)) = c.cr3_slots[..n]
+			.iter()
+			.enumerate()
+			.min_by_key(|(_, e)| if e.ptr.is_null() { 0 } else { unsafe { (*e.ptr).last_used } })
+		{
+			c.cr3_slots[lru_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
+		}
 	}
 	c.active_slot_idx = target.idx;
 	c.active_slot_ptr = target.ptr;
@@ -4630,6 +4656,10 @@ impl BlockExecutor for JitExecutor {
 		if self.calls_local >= 256 {
 			STATS.calls.fetch_add(self.calls_local, Ordering::Relaxed);
 			self.calls_local = 0;
+			if self.jit_insns_local != 0 {
+				STATS.jit_insns.fetch_add(self.jit_insns_local, Ordering::Relaxed);
+				self.jit_insns_local = 0;
+			}
 		}
 		if !board.hw.code_writes.is_empty() {
 			self.arm_cache_key = None;
@@ -4940,7 +4970,16 @@ impl BlockExecutor for JitExecutor {
 				// On 32-bit guests, keep HOT=64 during cold boots so workers do not flood,
 				// and drop to HOT=16 once a warm AOT cache (>= 16K records) is loaded inside the 384 MiB arena.
 				let warm_32 = mode_bits == 32 && self.aot_db.as_ref().is_some_and(|db| db.records >= 16_384);
-				let target_hot = if mode_bits == 64 || warm_32 { DEFAULT_HOT } else { DEFAULT_HOT_PARALLEL };
+				let warm_64 = mode_bits == 64 && self.aot_db.as_ref().is_some_and(|db| db.records >= 65_536);
+				// On warm 64-bit guests, BlockCold is 82-84% of all exits at HOT=16; HOT=4 cuts
+				// runs 3.3x-4.5x and raises JIT coverage to 99.9% (76.8 MIPS on curl, 42.0 on 40B).
+				let target_hot = if warm_64 {
+					DEFAULT_HOT_WARM
+				} else if mode_bits == 64 || warm_32 {
+					DEFAULT_HOT
+				} else {
+					DEFAULT_HOT_PARALLEL
+				};
 				self.hot = target_hot;
 				if let Some(jit) = self.jit.as_mut() {
 					jit.set_hot(target_hot);
@@ -5678,16 +5717,31 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 		}
-		STATS.aot_hits.store(jit.stats.aot_hits, Ordering::Relaxed);
-		STATS.install_ns.store(jit.stats.finalize_ns, Ordering::Relaxed);
+		// Avoid touching the shared STATS cache line with 0-delta LOCK XADD RMWs on steady-state exits.
+		let ah = jit.stats.aot_hits;
+		if ah != self.aot_hits_seen {
+			STATS.aot_hits.store(ah, Ordering::Relaxed);
+			self.aot_hits_seen = ah;
+		}
+		let ins_ns = jit.stats.finalize_ns;
+		if ins_ns != self.install_ns_seen {
+			STATS.install_ns.store(ins_ns, Ordering::Relaxed);
+			self.install_ns_seen = ins_ns;
+		}
 		let pending_aot = jit.aot_pending();
 		let (b, ns, wns) = (jit.stats.blocks, jit.stats.compile_ns, jit.stats.worker_compile_ns);
-		STATS.blocks.fetch_add(b - self.blocks_seen, Ordering::Relaxed);
-		STATS.compile_ns.fetch_add(ns - self.compile_ns_seen, Ordering::Relaxed);
-		STATS.worker_compile_ns.fetch_add(wns - self.worker_compile_ns_seen, Ordering::Relaxed);
-		self.blocks_seen = b;
-		self.compile_ns_seen = ns;
-		self.worker_compile_ns_seen = wns;
+		if b != self.blocks_seen {
+			STATS.blocks.fetch_add(b - self.blocks_seen, Ordering::Relaxed);
+			self.blocks_seen = b;
+		}
+		if ns != self.compile_ns_seen {
+			STATS.compile_ns.fetch_add(ns - self.compile_ns_seen, Ordering::Relaxed);
+			self.compile_ns_seen = ns;
+		}
+		if wns != self.worker_compile_ns_seen {
+			STATS.worker_compile_ns.fetch_add(wns - self.worker_compile_ns_seen, Ordering::Relaxed);
+			self.worker_compile_ns_seen = wns;
+		}
 		let retired = (max as i64 - st.budget) as u64;
 		if self.profile {
 			self.exit_runs += 1;
@@ -5901,7 +5955,11 @@ impl BlockExecutor for JitExecutor {
 		}
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = st.inhibit != 0;
-		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);
+		self.jit_insns_local = self.jit_insns_local.wrapping_add(retired);
+		if self.jit_insns_local >= (1 << 20) {
+			STATS.jit_insns.fetch_add(self.jit_insns_local, Ordering::Relaxed);
+			self.jit_insns_local = 0;
+		}
 		if cr4_tlb_changed {
 			let apic_id = cpu.sys.apic_id as usize;
 			if cr3_dirty || new_cr3 != cpu.sys.cr3 {
@@ -6659,6 +6717,68 @@ mod tests {
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 32), Some(1));
 		assert_eq!(cpu.sys.dr[7], 0x0000_0401);
 		assert_eq!(cpu.rip, 0x3003);
+	}
+
+	#[test]
+	fn paged_pm32_tlb_cache_abs_and_fs_invalidation() {
+		let mut m = setup_paged_machine(1);
+		let write_u32 = |ram: &mut [u8], addr: usize, val: u32| {
+			ram[addr..addr + 4].copy_from_slice(&val.to_le_bytes());
+		};
+		let write_u64 = |ram: &mut [u8], addr: usize, val: u64| {
+			ram[addr..addr + 8].copy_from_slice(&val.to_le_bytes());
+		};
+		// 32-bit non-PAE identity page tables covering 0x00_0000..0x20_0000.
+		write_u32(&mut m.board.hw.ram, 0x11_0000, 0x11_1007);
+		for i in 0..512usize {
+			write_u32(&mut m.board.hw.ram, 0x11_1000 + i * 4, ((i as u32) << 12) | 0x7);
+		}
+		// GDT at 0x12_0000: 0x10 = RW data base 0x20000, 0x18 = RW data base 0x30000.
+		write_u64(&mut m.board.hw.ram, 0x12_0010, 0x0040_9202_0000_0FFF);
+		write_u64(&mut m.board.hw.ram, 0x12_0018, 0x0040_9203_0000_0FFF);
+		write_u32(&mut m.board.hw.ram, 0x2_0024, 0x1122_3344);
+		write_u32(&mut m.board.hw.ram, 0x2_0000, 0xAAAA_0001);
+		write_u32(&mut m.board.hw.ram, 0x2_0004, 0xBBBB_0002);
+		write_u32(&mut m.board.hw.ram, 0x3_0000, 0xCCCC_0003);
+
+		let code: [u8; 41] = [
+			0xA1, 0x24, 0x00, 0x02, 0x00,             // mov eax, [0x20024]
+			0xA3, 0x28, 0x00, 0x02, 0x00,             // mov [0x20028], eax
+			0x8B, 0x0D, 0x28, 0x00, 0x02, 0x00,       // mov ecx, [0x20028]
+			0x64, 0x8B, 0x15, 0x00, 0x00, 0x00, 0x00, // mov edx, fs:[0x0]
+			0x64, 0x8B, 0x1D, 0x04, 0x00, 0x00, 0x00, // mov ebx, fs:[0x4]
+			0x8E, 0xE6,                               // mov fs, si
+			0x64, 0x8B, 0x3D, 0x00, 0x00, 0x00, 0x00, // mov edi, fs:[0x0]
+			0x0F, 0x0B,                               // ud2
+		];
+		m.board.hw.ram[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = CR0_PE | CR0_PG;
+		cpu.sys.cr3 = 0x11_0000;
+		cpu.sys.cpl = 0;
+		cpu.sys.gdtr.base = 0x12_0000;
+		cpu.sys.gdtr.limit = 0x3F;
+		for s in 0..6 {
+			cpu.seg[s].base = 0;
+			cpu.seg[s].limit = 0xFFFF_FFFF;
+			cpu.seg[s].big = true;
+			cpu.sys.seg_attr[s] = if s == vibe_cpu::CS { 0xC9B } else { 0xC93 };
+		}
+		cpu.seg[vibe_cpu::FS].selector = 0x10;
+		cpu.seg[vibe_cpu::FS].base = 0x2_0000;
+		cpu.seg[vibe_cpu::FS].limit = 0xFFF;
+		cpu.gpr[6] = 0x18; // esi = new FS selector (base 0x30000)
+		cpu.rip = 0x2000;
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let _ = ex.execute(&mut cpu, &mut m.board, 32);
+		assert_eq!(cpu.gpr[0], 0x1122_3344);
+		assert_eq!(cpu.gpr[1], 0x1122_3344);
+		assert_eq!(cpu.gpr[2], 0xAAAA_0001);
+		assert_eq!(cpu.gpr[3], 0xBBBB_0002);
+		assert_eq!(cpu.gpr[7], 0xCCCC_0003);
+		assert_eq!(cpu.seg[vibe_cpu::FS].base, 0x3_0000);
 	}
 
 	#[test]
