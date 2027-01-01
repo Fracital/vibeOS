@@ -729,7 +729,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'win98.vext.br',
 				url: edgeExtentUrl('win98'),
-				size: 314572800,
+				size: 419430400,
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
