@@ -3207,7 +3207,7 @@ pub struct Jit {
 	aot_new: Vec<aot::Record>,
 	epoch: u64,
 	next_id: u64,
-	last_ras_ctx: (u64, usize, u64, u64),
+	last_ras_ctx: (u64, usize, u64, u64, u64, u32),
 	last_exit_cause: ExitCause,
 	pub stats: Stats,
 }
@@ -3258,7 +3258,7 @@ impl Jit {
 			aot_new: Vec::new(),
 			epoch: 0,
 			next_id: 0,
-			last_ras_ctx: (0, 0, u64::MAX, 0),
+			last_ras_ctx: (0, 0, u64::MAX, 0, 0, 0),
 			last_exit_cause: ExitCause::None,
 			stats: Stats::default(),
 		};
@@ -4017,8 +4017,14 @@ impl Jit {
 		// a slot left from before a flush may be gone
 		st.ic_slot = 0;
 		// Keep the RAS valid across non-global CR3 switches when CR4.PGE preserves all cached
-		// global entries in the active slot (neither jmp_gen nor tlb_global_epoch advances).
-		let ras_ctx = (st.jmp_gen, st.tlb_r as usize, self.inval_gen, st.tlb_global_epoch);
+		// global entries in the active slot, while resetting on CS base/limit or CPL changes
+		// (cur_jmp_key excludes CS base/limit for !is64 so Win16 far calls do not bump jmp_gen).
+		let ras_cs_key = if st.mode == 64 {
+			st.seg_base[CS]
+		} else {
+			(st.seg_base[CS] & 0xFFFF_FFFF) | ((st.seg_limit[CS] as u64) << 32)
+		};
+		let ras_ctx = (st.jmp_gen, st.tlb_r as usize, self.inval_gen, st.tlb_global_epoch, ras_cs_key, st.cpl);
 		if self.last_ras_ctx != ras_ctx {
 			st.ras[0].slot = 0;
 			st.ras_top = 0;

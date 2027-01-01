@@ -37,6 +37,7 @@ pub const MODE_PRIV: u32 = 1 << 5;
 pub const MODE_SSE_OK: u32 = 1 << 6;
 pub const MODE_PM16: u32 = 1 << 7;
 pub const MODE_IOPL_OK: u32 = 1 << 8;
+pub const MODE_V86: u32 = 1 << 9;
 
 pub const MAX_BATCH_BLOCKS: usize = 64;
 pub const MAX_BATCH_EST_BYTES: usize = 49_152;
@@ -104,6 +105,10 @@ const ST_MM_ALLOWED: u32 = 384;
 const ST_CR0: u32 = core::mem::offset_of!(JitState, cr0) as u32;
 const ST_IRQ_PENDING: u32 = core::mem::offset_of!(JitState, irq_pending) as u32;
 const ST_CR2: u32 = core::mem::offset_of!(JitState, cr2) as u32;
+const ST_ES_SEL: u32 = core::mem::offset_of!(JitState, es_sel) as u32;
+const ST_DS_SEL: u32 = core::mem::offset_of!(JitState, ds_sel) as u32;
+const ST_SS_SEL: u32 = core::mem::offset_of!(JitState, ss_sel) as u32;
+const ST_V86_SEG_DIRTY: u32 = core::mem::offset_of!(JitState, v86_seg_dirty) as u32;
 const MAX_CODE_SNAPS: usize = 2048; // hard ceiling ~9.0 MiB (4,632 B/page)
 const MAX_CODE_VA_MAPS: usize = 4096;
 const MAX_REMAPPED_PAGES: usize = 1024;
@@ -162,6 +167,8 @@ pub struct JitState {
 	pub ds_sel: u32,
 	pub irq_pending: u32,
 	pub cr2: u32,
+	pub ss_sel: u32,
+	pub v86_seg_dirty: u32,
 }
 
 pub struct JitTlbBank {
@@ -3053,7 +3060,8 @@ impl<'a> Reader<'a> {
 	fn u8(&mut self) -> Option<u8> {
 		let lin = if self.is32 {
 			self.cur
-		} else if self.pm16 {
+		} else if self.pm16 || self.paging {
+			// PM16 and paged V86 (e.g. NT 3.1 NTVDM) do not mask linear cs_base + ip16 to 20 bits.
 			self.cs_base.wrapping_add(self.cur & 0xFFFF)
 		} else {
 			(self.cs_base.wrapping_add(self.cur & 0xFFFF)) & 0xFFFFF
@@ -3146,6 +3154,8 @@ enum Instr {
 	MovMI { m: ModRm, seg: Option<u8>, imm: u32, w: u32 },
 	MovRAbs { dst: u8, addr: u32, seg: Option<u8>, w: u32 },
 	MovAbsR { src: u8, addr: u32, seg: Option<u8>, w: u32 },
+	LoadSegPtr16 { dst: u8, seg_idx: u8, m: ModRm, seg: Option<u8> },
+	MovFromSreg16 { dst: u8, seg_idx: u8 },
 	Lea { dst: u8, m: ModRm },
 	AluRR { op: u8, dst: u8, src: u8, w: u32 },
 	AluRI { op: u8, dst: u8, imm: u32, w: u32 },
@@ -3301,6 +3311,7 @@ fn decode_block(
 	priv0: bool,
 	sse_ok: bool,
 	iopl_ok: bool,
+	v86: bool,
 	touched: &mut Vec<u32>,
 	touched_bytes: &mut Vec<(u32, u16, u8)>,
 	touched_va_pages: &mut Vec<(u32, u32)>,
@@ -3663,7 +3674,7 @@ fn decode_block(
 				0xAA | 0xAB if seg.is_none() => Some(Instr::RepStos { w: if opcode == 0xAA { 1 } else { w_full }, rep }),
 				0xAC | 0xAD if seg.is_none() && !rep => Some(Instr::Lods { w: if opcode == 0xAC { 1 } else { w_full } }),
 				0xAE | 0xAF if seg.is_none() => Some(Instr::Scas { w: if opcode == 0xAE { 1 } else { w_full }, rep, repne }),
-				0xE4 | 0xE5 if priv0 && !rep && !repne => {
+				0xE4 | 0xE5 if (priv0 || iopl_ok) && !rep && !repne => {
 					let port = r.u8()? as u32;
 					let w = if opcode == 0xE4 { 1 } else { w_full };
 					// Keep i8042 (0x60/0x64) and PIT2 warp port (0x61) on vibe-cpu.
@@ -3673,7 +3684,7 @@ fn decode_block(
 						Some(Instr::InImm { port, w })
 					}
 				}
-				0xE6 | 0xE7 if priv0 && !rep && !repne => {
+				0xE6 | 0xE7 if (priv0 || iopl_ok) && !rep && !repne => {
 					let port = r.u8()? as u32;
 					let w = if opcode == 0xE6 { 1 } else { w_full };
 					// Keep PIC (0x20/0x21/0xA0/0xA1) and i8042 (0x60/0x64) writes on vibe-cpu.
@@ -3774,15 +3785,33 @@ fn decode_block(
 						Some(Instr::MovRR { dst: m.reg, src: m.rm, w })
 					}
 				}
-				0xA0 | 0xA1 if is32 => {
+				0xA0 | 0xA1 if is32 || v86 => {
 					let w = if opcode == 0xA0 { 1 } else { w_full };
-					let addr = r.u32()?;
+					let addr = if is32 { r.u32()? } else { r.u16()? as u32 };
 					Some(Instr::MovRAbs { dst: 0, addr, seg, w })
 				}
-				0xA2 | 0xA3 if is32 => {
+				0xA2 | 0xA3 if is32 || v86 => {
 					let w = if opcode == 0xA2 { 1 } else { w_full };
-					let addr = r.u32()?;
+					let addr = if is32 { r.u32()? } else { r.u16()? as u32 };
 					Some(Instr::MovAbsR { src: 0, addr, seg, w })
+				}
+				// V86 fast path: LES/LDS load 16-bit offset + selector with base = sel << 4 (no descriptor lookup).
+				0xC4 | 0xC5 if v86 && !is32 && w_full == 2 => {
+					let m = r.modrm()?;
+					if m.is_mem {
+						Some(Instr::LoadSegPtr16 { dst: m.reg, seg_idx: if opcode == 0xC4 { 0 } else { 3 }, m, seg })
+					} else {
+						None
+					}
+				}
+				// V86 fast path: MOV r16, Sreg (ES=0, CS=1, SS=2, DS=3).
+				0x8C if v86 && !is32 && w_full == 2 => {
+					let m = r.modrm()?;
+					if !m.is_mem && m.reg <= 3 {
+						Some(Instr::MovFromSreg16 { dst: m.rm, seg_idx: m.reg })
+					} else {
+						None
+					}
 				}
 				0xB0..=0xB7 => Some(Instr::MovRI { dst: opcode - 0xB0, imm: r.u8()? as u32, w: 1 }),
 				0xB8..=0xBF => {
@@ -4196,6 +4225,23 @@ fn collect_jumptable_targets(
 /// Extended `compile_batch_dedup_excluding` supporting unpaged 16-bit protected mode
 /// (`pm16 = true`, such as Windows 3.1 Standard Mode) with non-zero 32-bit LDT segment bases.
 #[allow(clippy::too_many_arguments)]
+/// Same as `compile_batch_dedup_excluding_ex`, with explicit paged Virtual-8086 mode (`v86 = true`).
+#[allow(clippy::too_many_arguments)]
+pub fn compile_batch_v86_dedup_excluding(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	skip_eips: &[u32],
+	pae: bool,
+	cs_base: u32,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
+) -> Option<CompiledBatch> {
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, true, pae, false, false, cs_base, true, false, false, false, true, state_ptr, shared_mem, excluded_phys_pages)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn compile_batch_dedup_excluding_ex(
 	ram: &Ram,
 	cr3: u32,
@@ -4210,6 +4256,29 @@ pub fn compile_batch_dedup_excluding_ex(
 	priv0: bool,
 	sse_ok: bool,
 	iopl_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
+) -> Option<CompiledBatch> {
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, false, state_ptr, shared_mem, excluded_phys_pages)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_batch_dedup_inner(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	skip_eips: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	pm16: bool,
+	cs_base: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	iopl_ok: bool,
+	v86: bool,
 	state_ptr: u32,
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
@@ -4247,7 +4316,7 @@ pub fn compile_batch_dedup_excluding_ex(
 		if !excluded_phys_pages.is_empty() {
 			let lin = if is32 {
 				eip
-			} else if pm16 {
+			} else if pm16 || paging {
 				cs_base.wrapping_add(eip & 0xFFFF)
 			} else {
 				(cs_base.wrapping_add(eip & 0xFFFF)) & 0xFFFFF
@@ -4261,7 +4330,7 @@ pub fn compile_batch_dedup_excluding_ex(
 		let saved_touched_len = touched_pages.len();
 		let saved_bytes_len = touched_bytes.len();
 		let saved_va_len = touched_va_pages.len();
-		let b = decode_block(ram, cr3, eip, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, &mut touched_pages, &mut touched_bytes, &mut touched_va_pages);
+		let b = decode_block(ram, cr3, eip, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, v86, &mut touched_pages, &mut touched_bytes, &mut touched_va_pages);
 		if !excluded_phys_pages.is_empty()
 			&& touched_pages[saved_touched_len..].iter().any(|p| excluded_phys_pages.contains(p))
 		{
@@ -4605,6 +4674,9 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				if let Some(s) = seg {
 					em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE });
 					em.w.u8(op::I32_ADD);
+				} else if !em.is32 {
+					em.w.lget(L_DS_BASE);
+					em.w.u8(op::I32_ADD);
 				}
 				em.w.lset(L_ADDR);
 				em.emit_load_mem(*w, cur, 0);
@@ -4618,9 +4690,47 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				if let Some(s) = seg {
 					em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE });
 					em.w.u8(op::I32_ADD);
+				} else if !em.is32 {
+					em.w.lget(L_DS_BASE);
+					em.w.u8(op::I32_ADD);
 				}
 				em.w.lset(L_ADDR);
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
+				count_acc += 1;
+			}
+			Instr::LoadSegPtr16 { dst, seg_idx, m, seg } => {
+				em.emit_ea(m, *seg);
+				em.emit_load_mem(4, cur, 0);
+				em.w.ltee(L_TMP_A);
+				em.w.u32c(0xFFFF);
+				em.w.u8(op::I32_AND);
+				em.emit_set_reg(*dst, 2);
+				em.w.lget(L_TMP_A);
+				em.w.u32c(16);
+				em.w.u8(op::I32_SHR_U);
+				em.w.ltee(L_TMP_B);
+				let (sel_off, base_off, base_local, dirty_bit) = if *seg_idx == 0 {
+					(ST_ES_SEL, ST_ES_BASE, L_ES_BASE, 1u32)
+				} else {
+					(ST_DS_SEL, ST_DS_BASE, L_DS_BASE, 2u32)
+				};
+				em.w.lget(L_STATE); em.w.lget(L_TMP_B); em.w.store32(sel_off);
+				em.w.lget(L_TMP_B); em.w.u32c(4); em.w.u8(op::I32_SHL); em.w.ltee(base_local);
+				em.w.lset(L_TMP_C);
+				em.w.lget(L_STATE); em.w.lget(L_TMP_C); em.w.store32(base_off);
+				em.w.lget(L_STATE); em.w.lget(L_STATE); em.w.load32(ST_V86_SEG_DIRTY);
+				em.w.u32c(dirty_bit); em.w.u8(op::I32_OR); em.w.store32(ST_V86_SEG_DIRTY);
+				count_acc += 1;
+			}
+			Instr::MovFromSreg16 { dst, seg_idx } => {
+				let sel_off = match *seg_idx {
+					0 => ST_ES_SEL,
+					1 => ST_CS_SEL,
+					2 => ST_SS_SEL,
+					_ => ST_DS_SEL,
+				};
+				em.w.lget(L_STATE); em.w.load32(sel_off);
+				em.emit_set_reg(*dst, 2);
 				count_acc += 1;
 			}
 			Instr::MovzxRR { dst, src, sw, dw } => {
@@ -6946,6 +7056,10 @@ mod tests {
 		assert_eq!(core::mem::offset_of!(JitState, cs_sel), ST_CS_SEL as usize);
 		assert_eq!(core::mem::offset_of!(JitState, xmm), ST_XMM as usize);
 		assert_eq!(core::mem::offset_of!(JitState, cr0), ST_CR0 as usize);
+		assert_eq!(core::mem::offset_of!(JitState, es_sel), ST_ES_SEL as usize);
+		assert_eq!(core::mem::offset_of!(JitState, ds_sel), ST_DS_SEL as usize);
+		assert_eq!(core::mem::offset_of!(JitState, ss_sel), ST_SS_SEL as usize);
+		assert_eq!(core::mem::offset_of!(JitState, v86_seg_dirty), ST_V86_SEG_DIRTY as usize);
 		let mut ram = Ram::zeroed(0x11_0000);
 		// retf
 		ram[0x1000] = 0xCB;

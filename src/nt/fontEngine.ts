@@ -1961,6 +1961,7 @@ function aliasFamily(lower: string, era: FontEra): AliasResult | null {
 	switch (lower) {
 		case 'ms shell dlg':
 		case 'microsoft sans serif':
+		case 'pegasusdialog':
 			return { family: 'MS Sans Serif', fromShellDlg: true };
 		case 'ms shell dlg 2':
 			return eraAtLeast(era, 'win2k') ? { family: 'Tahoma' } : { family: 'MS Sans Serif', fromShellDlg: true };

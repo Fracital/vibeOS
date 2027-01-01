@@ -6561,7 +6561,8 @@ export class GdiEngine {
 			charSet: font.charSet ?? 1,
 			outPrecision: font.outPrecision ?? 0,
 			clipPrecision: font.clipPrecision ?? 0,
-			quality: font.quality ?? 0,
+			// Force NONANTIALIASED_QUALITY (3) on the native fontEngine path when crispAliasedText is enabled.
+			quality: this.crispAliasedText ? 3 : (font.quality ?? 0),
 			pitchAndFamily: font.pitchAndFamily ?? 0,
 			faceName: font.faceName,
 		};

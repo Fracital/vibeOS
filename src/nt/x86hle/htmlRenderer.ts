@@ -8627,6 +8627,8 @@ export class Win32HtmlRenderer {
 			const ctx = (this.scaleSourceCtx ??= this.get2dContext(source, false));
 			if (!ctx) return;
 			ctx.putImageData(rec.imageData, 0, 0);
+			const p = String(this.osProfile ?? '');
+			rec.ctx.imageSmoothingEnabled = !(p === 'win31' || p === 'win95' || p === 'win98' || p === 'winme' || p === 'winnt4' || p === 'win2k');
 			rec.ctx.drawImage(source, 0, 0, targetW, targetH);
 		}
 		if (revision !== undefined) rec.lastBlittedRevision = revision;

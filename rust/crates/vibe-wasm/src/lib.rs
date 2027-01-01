@@ -2113,10 +2113,12 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 		h.jit.state.mode_flags = 0;
 		return 0;
 	}
+	let v86 = (m.cpu.rflags & 0x20000) != 0;
+	let paging = m.cpu.sys.paging();
 	if m.cpu.sys.halted
 		|| m.cpu.sys.long_mode()
 		|| (m.cpu.rflags & 0x100) != 0
-		|| (m.cpu.rflags & 0x20000) != 0
+		|| (v86 && !paging)
 		|| m.board.hw.powered_off
 		|| m.board.hw.reset_requested
 	{
@@ -2125,9 +2127,8 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	}
 	let protected = m.cpu.sys.protected();
 	let is32 = m.cpu.mode.bitness() == 32;
-	let paging = m.cpu.sys.paging();
-	let pm16 = protected && !is32 && !paging && m.board.hw.chip.a20;
-	if !protected || (!is32 && !pm16) {
+	let pm16 = protected && !is32 && !paging && !v86 && m.board.hw.chip.a20;
+	if !protected || (v86 && is32) || (!is32 && !pm16 && !(v86 && paging)) {
 		h.jit.state.mode_flags = 0;
 		return 0;
 	}
@@ -2188,17 +2189,20 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.cr0 = m.cpu.sys.cr0 as u32;
 	h.jit.state.cr2 = m.cpu.sys.cr2 as u32;
 	h.jit.state.cr3 = cr3;
-	if pm16 {
+	if pm16 || v86 {
 		h.jit.state.es_base = m.cpu.seg[0].base as u32;
 		h.jit.state.cs_base = m.cpu.seg[1].base as u32;
 		h.jit.state.ss_base = m.cpu.seg[2].base as u32;
 		h.jit.state.ds_base = m.cpu.seg[3].base as u32;
+		h.jit.state.ss_sel = if v86 { m.cpu.seg[2].selector as u32 } else { 0 };
 	} else {
 		h.jit.state.cs_base = 0;
 		h.jit.state.ds_base = 0;
 		h.jit.state.ss_base = 0;
 		h.jit.state.es_base = 0;
+		h.jit.state.ss_sel = 0;
 	}
+	h.jit.state.v86_seg_dirty = 0;
 	h.jit.state.fs_base = m.cpu.seg[4].base as u32;
 	h.jit.state.gs_base = m.cpu.seg[5].base as u32;
 	h.jit.state.fs_sel = m.cpu.seg[4].selector as u32;
@@ -2356,7 +2360,9 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	if m.cpu.sys.cpl == 0 || (m.cpu.sys.cpl < 3 && m.cpu.sys.cpl <= iopl) {
 		flags |= jit_emit::MODE_IOPL_OK;
 	}
-	if (m.cpu.sys.cr0 & 0x0C) == 0 && (m.cpu.sys.cr4 & 0x200) != 0 {
+	if v86 {
+		flags |= jit_emit::MODE_V86;
+	} else if (m.cpu.sys.cr0 & 0x0C) == 0 && (m.cpu.sys.cr4 & 0x200) != 0 {
 		flags |= jit_emit::MODE_SSE_OK;
 	}
 	h.jit.state.code_epoch = m.board.hw.code_writes.len() as u32;
@@ -2390,6 +2396,20 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 	if h.jit.state.exit_reason == jit_emit::EXIT_BUDGET && h.jit.state.miss_va == 1 {
 		m.cpu.sys.inhibit = true;
 		h.jit.state.miss_va = 0;
+	}
+	if (h.jit.state.mode_flags & jit_emit::MODE_V86) != 0 {
+		let vdirty = h.jit.state.v86_seg_dirty;
+		if (vdirty & 1) != 0 {
+			let sel = (h.jit.state.es_sel & 0xFFFF) as u16;
+			m.cpu.seg[0].selector = sel;
+			m.cpu.seg[0].base = (sel as u64) << 4;
+		}
+		if (vdirty & 2) != 0 {
+			let sel = (h.jit.state.ds_sel & 0xFFFF) as u16;
+			m.cpu.seg[3].selector = sel;
+			m.cpu.seg[3].base = (sel as u64) << 4;
+		}
+		h.jit.state.v86_seg_dirty = 0;
 	}
 	if (h.jit.state.fs_gs_dirty & 1) != 0 && h.jit.state.fs_sel as u16 == h.jit.fs_alt.sel && h.jit.fs_alt.valid {
 		std::mem::swap(&mut h.jit.fs_cur, &mut h.jit.fs_alt);
@@ -2667,25 +2687,41 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 	} else {
 		&[]
 	};
+	let v86 = (flags & jit_emit::MODE_V86) != 0;
 	let shared_mem = cfg!(all(target_arch = "wasm32", target_feature = "atomics"));
-	let Some(batch) = jit_emit::compile_batch_dedup_excluding_ex(
-		&m.board.hw.ram,
-		cr3,
-		seeds,
-		skip_eips,
-		paging,
-		pae,
-		is32,
-		pm16,
-		cs_base,
-		user,
-		priv0,
-		sse_ok,
-		iopl_ok,
-		state_ptr,
-		shared_mem,
-		&h.jit.smc_thrash_pages,
-	) else {
+	let maybe_batch = if v86 {
+		jit_emit::compile_batch_v86_dedup_excluding(
+			&m.board.hw.ram,
+			cr3,
+			seeds,
+			skip_eips,
+			pae,
+			cs_base,
+			state_ptr,
+			shared_mem,
+			&h.jit.smc_thrash_pages,
+		)
+	} else {
+		jit_emit::compile_batch_dedup_excluding_ex(
+			&m.board.hw.ram,
+			cr3,
+			seeds,
+			skip_eips,
+			paging,
+			pae,
+			is32,
+			pm16,
+			cs_base,
+			user,
+			priv0,
+			sse_ok,
+			iopl_ok,
+			state_ptr,
+			shared_mem,
+			&h.jit.smc_thrash_pages,
+		)
+	};
+	let Some(batch) = maybe_batch else {
 		return std::ptr::null_mut();
 	};
 	for &(phys_page, off, byte) in &batch.code_bytes {

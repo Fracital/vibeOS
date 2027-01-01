@@ -2276,11 +2276,16 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	cpu.gpr = st.gpr;
 	cpu.rip = st.rip;
 	cpu.rflags = st.flags();
+	cpu.sys.cpl = st.cpl as u8;
+	cpu.sys.cr0 = st.cr0;
+	cpu.sys.cr2 = st.cr2;
+	cpu.sys.cr3 = st.cr3;
+	cpu.sys.inhibit = st.inhibit != 0;
 	if st.mode != 64 {
-		cpu.seg[vibe_cpu::CS].selector = st.seg_sel[vibe_cpu::CS];
-		cpu.seg[vibe_cpu::CS].base = st.seg_base[vibe_cpu::CS];
-		cpu.seg[SS].selector = st.seg_sel[SS];
-		cpu.seg[SS].base = st.seg_base[SS];
+		for &s in &[vibe_cpu::CS, SS, crate::DS, crate::ES, crate::FS, crate::GS] {
+			cpu.seg[s].selector = st.seg_sel[s];
+			cpu.seg[s].base = st.seg_base[s];
+		}
 	}
 
 	let code_writes_before = board.hw.code_writes.len();
@@ -2319,10 +2324,9 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	st.irq_pending = irq_pending;
 
 	// On x86 paging, CPL 0/1/2 share supervisor page permissions (only CPL==3 uses user permissions).
-	// Keep Jit::run alive across same-CR3 supervisor ring switches (e.g. WinCE CPL 1<->0) when
-	// CS/SS geometry and data segment selectors are unchanged; emit_jmp_cache_exit checks (cs_base, cs_limit)
-	// and compiled privilege checks always reload OFF_CPL from JitState.
-	let same_supv_ring = st.mode != 64 && saved_cpl < 3 && cpu.sys.cpl < 3;
+	// Exit Jit::run across supervisor ring transitions (e.g. WinCE CPL 1<->0) so descriptor attrs
+	// and segment/privilege state stay synchronized with the dispatcher.
+	let same_supv_ring = false;
 	let same_cs_geom = cpu.seg[vibe_cpu::CS].base == saved_seg[vibe_cpu::CS].base
 		&& cpu.seg[vibe_cpu::CS].limit == saved_seg[vibe_cpu::CS].limit
 		&& cpu.seg[vibe_cpu::CS].big == saved_seg[vibe_cpu::CS].big;
@@ -2375,11 +2379,21 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| (cpu.rflags & (VM | TF)) != 0
 		|| hit_trap
 		|| board.hw.code_writes.len() != code_writes_before
+		|| cpu.sys.seg_attr != saved_attr
 		|| !cs_sel_ok
 		|| cpu.seg[vibe_cpu::CS].big != saved_seg[vibe_cpu::CS].big
 		|| !ss_sel_ok
 		|| cpu.seg[SS].big != saved_seg[SS].big
 		|| (irq_pending != 0 && (cpu.rflags & FLAG_IF) != 0);
+	// Clear RAS whenever CS or CPL changes: exit_ret matches only pred_rip == target,
+	// so same_cpl_cs_chain across Win16 code segments would otherwise return into the wrong CS.
+	let cs_changed = cpu.seg[vibe_cpu::CS].selector != saved_seg[vibe_cpu::CS].selector
+		|| cpu.seg[vibe_cpu::CS].base != saved_seg[vibe_cpu::CS].base
+		|| cpu.seg[vibe_cpu::CS].limit != saved_seg[vibe_cpu::CS].limit;
+	if cs_changed || (!need_exit && can_swap_peer) || cpu.sys.cpl != saved_cpl {
+		st.ras[0].slot = 0;
+		st.ras_top = 0;
+	}
 	// Check can_swap_peer (not cross_user_supv) so null old_slot_ptr/peer_slot_ptr is never dereferenced.
 	if !need_exit && can_swap_peer {
 		let c_mut = unsafe { &mut *(ctx as *mut Ctx) };
@@ -2388,6 +2402,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	st.cpl = cpu.sys.cpl as u32;
 	if need_exit {
 		st.cr0 = cpu.sys.cr0;
+		st.cr3 = cpu.sys.cr3;
 		st.ss_big = cpu.seg[SS].big as u32;
 		st.inhibit = cpu.sys.inhibit as u32;
 		return 2;

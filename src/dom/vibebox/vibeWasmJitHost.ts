@@ -93,6 +93,7 @@ const MODE_PRIV = 1 << 5;
 const MODE_SSE_OK = 1 << 6;
 const MODE_PM16 = 1 << 7;
 const MODE_IOPL_OK = 1 << 8;
+const MODE_V86 = 1 << 9;
 
 const HOT_THRESHOLD = 16;
 const MAX_COMPILES_PER_SLICE = 4;
@@ -278,6 +279,7 @@ export class VibeWasmJitHost {
 		const sseOk = (modeFlags & MODE_SSE_OK) !== 0;
 		const pm16 = (modeFlags & MODE_PM16) !== 0;
 		const ioplOk = (modeFlags & MODE_IOPL_OK) !== 0;
+		const v86 = (modeFlags & MODE_V86) !== 0;
 		const flags =
 			(is32 ? 1 : 0) |
 			(paging ? 2 : 0) |
@@ -286,18 +288,24 @@ export class VibeWasmJitHost {
 			(priv ? 16 : 0) |
 			(sseOk ? 32 : 0) |
 			(pm16 ? 64 : 0) |
-			(ioplOk ? 128 : 0);
+			(ioplOk ? 128 : 0) |
+			(v86 ? 256 : 0);
 		if (is32) {
 			if (paging) {
 				const base = pae ? (cr3 >>> 5) : (cr3 >>> 12);
-				return base * 256 + flags;
+				return base * 512 + flags;
 			}
 			return flags;
 		}
-		if (pm16) {
-			return (csBase >>> 0) * 256 + flags;
+		if (v86 && paging) {
+			// Include CR3 so two NTVDM processes with the same real-mode csBase keep distinct caches.
+			const base = pae ? (cr3 >>> 5) : (cr3 >>> 12);
+			return (base * 65536 + (csBase >>> 4)) * 512 + flags;
 		}
-		return (csBase >>> 4) * 256 + flags;
+		if (pm16) {
+			return (csBase >>> 0) * 512 + flags;
+		}
+		return (csBase >>> 4) * 512 + flags;
 	}
 
 	private isBlacklisted(ctxKey: number, eipKey: number): boolean {
@@ -973,7 +981,7 @@ export class VibeWasmJitHost {
 			const modeFlags = view[sBase + ST_MODE_FLAGS_IDX] >>> 0;
 			// Keep 16-bit real mode on the interpreter: DOS/Win16 guests share 4 KiB pages
 			// across code, stack, and DMA buffers, and cached WASM blocks go stale/corrupt.
-			if ((modeFlags & (MODE_IS32 | MODE_PM16)) === 0) {
+			if ((modeFlags & (MODE_IS32 | MODE_PM16 | MODE_V86)) === 0) {
 				this.consecutiveSyncRejects++;
 				const step = this.consecutiveSyncRejects >= 2 ? INTERP_REALMODE_INSNS : INTERP_BAIL_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), remMs) >>> 0;

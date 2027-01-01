@@ -14839,6 +14839,7 @@ export function mountWinCe100InViewport(
 			filesysKernel = fsKernel;
 			// Resident CE 1.0 system server: do not kill its main-thread INFINITE wait after 15 s.
 			(fsKernel.win32 as any).mainInfiniteWaitTimeoutMs = 0x7fff_ffff;
+			if ((fsKernel.win32 as any).gdi) (fsKernel.win32 as any).gdi.crispAliasedText = true;
 			await fsKernel.loadBundle({
 				exeName: 'filesys.exe',
 				files,

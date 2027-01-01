@@ -8,6 +8,9 @@ use std::time::Instant;
 
 use vibe_dev::disk::SectorSource;
 
+#[cfg(target_pointer_width = "64")]
+const DEFAULT_MAX_MAPPED_PACKS: usize = 64;
+#[cfg(not(target_pointer_width = "64"))]
 const DEFAULT_MAX_MAPPED_PACKS: usize = 32;
 const PREFETCH_AHEAD: usize = 3;
 const PREFETCH_EXTENT_SCAN: usize = 64;
@@ -51,6 +54,8 @@ pub struct VextSource {
 	failed_packs: u64,
 	missing_bytes_zeroed: u64,
 	zeroed_by_pack: Vec<u64>,
+	pack_seen: Vec<bool>,
+	last_extent_idx: usize,
 	max_mapped_packs: usize,
 	mapped_lru: VecDeque<usize>,
 	total_load_ms: f64,
@@ -129,6 +134,8 @@ impl VextSource {
 			failed_packs: 0,
 			missing_bytes_zeroed: 0,
 			zeroed_by_pack: vec![0; pack_count],
+			pack_seen: vec![false; pack_count],
+			last_extent_idx: 0,
 			max_mapped_packs: parse_max_mapped_packs(),
 			mapped_lru: VecDeque::new(),
 			total_load_ms: 0.0,
@@ -145,11 +152,41 @@ impl VextSource {
 		self.missing_bytes_zeroed
 	}
 
+	#[inline]
 	fn touch_lru(&mut self, id: usize) {
+		if self.mapped_lru.back() == Some(&id) {
+			return;
+		}
 		if let Some(pos) = self.mapped_lru.iter().position(|&p| p == id) {
 			self.mapped_lru.remove(pos);
 		}
 		self.mapped_lru.push_back(id);
+	}
+
+	#[inline]
+	fn find_extent_idx(&mut self, lba: u64) -> usize {
+		let len = self.extents.len();
+		if len == 0 {
+			return 0;
+		}
+		let last = self.last_extent_idx;
+		if last < len {
+			let e = &self.extents[last];
+			if e.lba <= lba && lba < e.lba + e.count {
+				return last;
+			}
+			let next = last + 1;
+			if next < len {
+				let ne = &self.extents[next];
+				if lba >= e.lba + e.count && lba < ne.lba + ne.count {
+					self.last_extent_idx = next;
+					return next;
+				}
+			}
+		}
+		let idx = self.extents.partition_point(|e| e.lba + e.count <= lba);
+		self.last_extent_idx = idx.min(len - 1);
+		idx
 	}
 
 	fn evict_if_needed(&mut self) {
@@ -163,6 +200,7 @@ impl VextSource {
 
 	fn pack_with(&mut self, id: usize, loader: impl FnOnce(&str) -> Option<crate::legacy::PackBuf>) -> Option<&[u8]> {
 		if matches!(self.packs[id], PackState::Unloaded) {
+			self.pack_seen[id] = true;
 			let t0 = if self.trace { Some(Instant::now()) } else { None };
 			if let Some(bytes) = loader(&self.urls[id]) {
 				self.loaded_packs += 1;
@@ -199,7 +237,7 @@ impl VextSource {
 		let end = start.saturating_add(PREFETCH_EXTENT_SCAN).min(self.extents.len());
 		for ext in &self.extents[start..end] {
 			let p = ext.pack;
-			if p == current_pack || !matches!(self.packs.get(p), Some(PackState::Unloaded)) {
+			if p == current_pack || self.pack_seen.get(p).copied().unwrap_or(false) || !matches!(self.packs.get(p), Some(PackState::Unloaded)) {
 				continue;
 			}
 			if seen.contains(&p) {
@@ -216,9 +254,10 @@ impl VextSource {
 
 	fn pack(&mut self, id: usize, extent_idx: usize) -> Option<&[u8]> {
 		let was_unloaded = matches!(self.packs[id], PackState::Unloaded);
+		let was_seen = self.pack_seen[id];
 		// Load the foreground pack first so background prefetch never starves it on slow links.
 		let _ = self.pack_with(id, crate::legacy::load_pack_cached);
-		if was_unloaded && matches!(self.packs[id], PackState::Loaded(_)) {
+		if was_unloaded && !was_seen && matches!(self.packs[id], PackState::Loaded(_)) {
 			let batch = self.collect_prefetch_urls(id, extent_idx, parse_prefetch_ahead());
 			if !batch.is_empty() {
 				crate::legacy::prefetch_packs(batch);
@@ -231,7 +270,7 @@ impl VextSource {
 	}
 
 	fn read_sector(&mut self, lba: u64, out: &mut [u8]) {
-		let idx = self.extents.partition_point(|e| e.lba + e.count <= lba);
+		let idx = self.find_extent_idx(lba);
 		let Some(e) = self.extents.get(idx).filter(|e| e.lba <= lba) else {
 			out.fill(0);
 			return;
@@ -310,7 +349,7 @@ impl SectorSource for VextSource {
 		let mut lba = off / self.sector;
 		let mut pos = 0usize;
 		let mut remaining = (buf.len() / s) as u64;
-		let mut idx = self.extents.partition_point(|e| e.lba + e.count <= lba);
+		let mut idx = self.find_extent_idx(lba);
 		while remaining > 0 {
 			while idx < self.extents.len() && self.extents[idx].lba + self.extents[idx].count <= lba {
 				idx += 1;
@@ -319,6 +358,7 @@ impl SectorSource for VextSource {
 				buf[pos..].fill(0);
 				break;
 			};
+			self.last_extent_idx = idx;
 			if lba < e.lba {
 				let gap = (e.lba - lba).min(remaining);
 				let bytes = gap as usize * s;
@@ -439,6 +479,8 @@ mod tests {
 			failed_packs: 0,
 			missing_bytes_zeroed: 0,
 			zeroed_by_pack: vec![0; 5],
+			pack_seen: vec![false; 5],
+			last_extent_idx: 0,
 			max_mapped_packs: 32,
 			mapped_lru: VecDeque::new(),
 			total_load_ms: 0.0,
@@ -446,5 +488,46 @@ mod tests {
 		let got = src.collect_prefetch_urls(0, 0, 3);
 		assert_eq!(got, vec![urls[3], urls[4], urls[2]]);
 		assert!(src.collect_prefetch_urls(0, 0, 0).is_empty());
+	}
+
+	#[test]
+	fn find_extent_idx_handles_hits_sequential_gaps_and_rewind() {
+		let raw = build_test_vext("https://example.invalid/p0.vpack.br");
+		let mut src = VextSource::parse(&raw).expect("parse minimal vext");
+		src.extents = vec![
+			Extent { lba: 0, count: 2, pack: 0, off: 0 },
+			Extent { lba: 10, count: 4, pack: 0, off: 1024 },
+			Extent { lba: 14, count: 3, pack: 0, off: 3072 },
+		];
+		assert_eq!(src.find_extent_idx(0), 0);
+		assert_eq!(src.find_extent_idx(1), 0);
+		assert_eq!(src.find_extent_idx(5), 1);
+		assert_eq!(src.find_extent_idx(12), 1);
+		assert_eq!(src.find_extent_idx(14), 2);
+		assert_eq!(src.find_extent_idx(16), 2);
+		assert_eq!(src.find_extent_idx(0), 0);
+		assert_eq!(src.find_extent_idx(99), 3);
+	}
+
+	#[test]
+	fn touch_lru_mru_fast_path_preserves_order() {
+		let raw = build_test_vext("https://example.invalid/p0.vpack.br");
+		let mut src = VextSource::parse(&raw).expect("parse minimal vext");
+		src.mapped_lru.extend([1, 2, 3]);
+		src.touch_lru(3);
+		assert_eq!(src.mapped_lru.iter().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+		src.touch_lru(1);
+		assert_eq!(src.mapped_lru.iter().copied().collect::<Vec<_>>(), vec![2, 3, 1]);
+	}
+
+	#[test]
+	fn pack_with_marks_seen_across_eviction() {
+		let raw = build_test_vext("https://example.invalid/p0.vpack.br");
+		let mut src = VextSource::parse(&raw).expect("parse minimal vext");
+		assert!(!src.pack_seen[0]);
+		let _ = src.pack_with(0, |_url| Some(crate::legacy::PackBuf::Owned(vec![0u8; 512])));
+		assert!(src.pack_seen[0]);
+		src.packs[0] = PackState::Unloaded;
+		assert!(src.pack_seen[0], "seen flag must persist after LRU eviction");
 	}
 }

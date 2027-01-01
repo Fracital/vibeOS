@@ -237,6 +237,7 @@ struct EntryHook {
 #[derive(Clone, Debug, Default)]
 struct User32ShellApi {
 	find_window_va: u64,
+	find_window_ex_va: u64,
 	get_window_va: u64,
 	get_window_rect_va: u64,
 	set_window_pos_va: u64,
@@ -329,6 +330,15 @@ enum ShellStep {
 	RestoreWallpaper,
 	RedrawAfterWallpaper,
 	NotifyTrayTheme,
+	FindTrayNotify,
+	NotifyTrayNotifyTheme,
+	RedrawTrayNotify,
+	FindTrayClock,
+	NotifyTrayClockTheme,
+	RedrawTrayClock,
+	FindReBar,
+	NotifyReBarTheme,
+	RedrawReBar,
 	RedrawTray,
 	Done,
 }
@@ -342,6 +352,9 @@ struct ShellRealignState {
 	hwnd_defview: u64,
 	hwnd_listview: u64,
 	hwnd_tray: u64,
+	hwnd_tray_notify: u64,
+	hwnd_tray_clock: u64,
+	hwnd_rebar: u64,
 	hwnd_worker: u64,
 	hwnd_fg: u64,
 	tb_h: u32,
@@ -1689,7 +1702,7 @@ impl DisplayResizer {
 						if let Some(target) = self.target.as_mut() {
 							// Re-scan USER32 exports under the live Ring 3 process CR3 only when
 							// any export is still missing (pages not present at discovery time).
-							if !target.shell.has_all() {
+							if !target.shell.has_all() || target.shell.find_window_ex_va == 0 {
 								refresh_user32_shell_exports(
 									cpu,
 									&hw.ram,
@@ -1738,6 +1751,9 @@ impl DisplayResizer {
 								hwnd_defview: 0,
 								hwnd_listview: 0,
 								hwnd_tray: 0,
+								hwnd_tray_notify: 0,
+								hwnd_tray_clock: 0,
+								hwnd_rebar: 0,
 								hwnd_worker: 0,
 								hwnd_fg: 0,
 								tb_h: 0,
@@ -2015,6 +2031,36 @@ impl DisplayResizer {
 						state.step = ShellStep::NotifyTrayTheme;
 					}
 					ShellStep::NotifyTrayTheme => {
+						state.step = ShellStep::FindTrayNotify;
+					}
+					ShellStep::FindTrayNotify => {
+						state.hwnd_tray_notify = ret_val;
+						state.step = if ret_val != 0 { ShellStep::NotifyTrayNotifyTheme } else { ShellStep::FindReBar };
+					}
+					ShellStep::NotifyTrayNotifyTheme => {
+						state.step = ShellStep::RedrawTrayNotify;
+					}
+					ShellStep::RedrawTrayNotify => {
+						state.step = ShellStep::FindTrayClock;
+					}
+					ShellStep::FindTrayClock => {
+						state.hwnd_tray_clock = ret_val;
+						state.step = if ret_val != 0 { ShellStep::NotifyTrayClockTheme } else { ShellStep::FindReBar };
+					}
+					ShellStep::NotifyTrayClockTheme => {
+						state.step = ShellStep::RedrawTrayClock;
+					}
+					ShellStep::RedrawTrayClock => {
+						state.step = ShellStep::FindReBar;
+					}
+					ShellStep::FindReBar => {
+						state.hwnd_rebar = ret_val;
+						state.step = if ret_val != 0 { ShellStep::NotifyReBarTheme } else { ShellStep::RedrawTray };
+					}
+					ShellStep::NotifyReBarTheme => {
+						state.step = ShellStep::RedrawReBar;
+					}
+					ShellStep::RedrawReBar => {
 						state.step = ShellStep::RedrawTray;
 					}
 					ShellStep::RedrawTray | ShellStep::Done => {
@@ -2172,6 +2218,7 @@ fn is_shell_export_name(fname: &str, is_win9x: bool) -> bool {
 		matches!(
 			fname,
 			"FindWindowA"
+				| "FindWindowExA"
 				| "SendMessageTimeoutA"
 				| "SendNotifyMessageA"
 				| "PostMessageA"
@@ -2181,6 +2228,7 @@ fn is_shell_export_name(fname: &str, is_win9x: bool) -> bool {
 		matches!(
 			fname,
 			"FindWindowW"
+				| "FindWindowExW"
 				| "SendMessageTimeoutW"
 				| "SendNotifyMessageW"
 				| "PostMessageW"
@@ -2193,6 +2241,8 @@ fn record_shell_export(shell: &mut User32ShellApi, fname: &str, fn_va: u64, is_w
 	match fname {
 		"FindWindowW" if !is_win9x => shell.find_window_va = fn_va,
 		"FindWindowA" if is_win9x => shell.find_window_va = fn_va,
+		"FindWindowExW" if !is_win9x => shell.find_window_ex_va = fn_va,
+		"FindWindowExA" if is_win9x => shell.find_window_ex_va = fn_va,
 		"GetWindow" => shell.get_window_va = fn_va,
 		"GetWindowRect" => shell.get_window_rect_va = fn_va,
 		"SetWindowPos" => shell.set_window_pos_va = fn_va,
@@ -2738,7 +2788,7 @@ fn dispatch_shell_step(
 				// uxtheme discards and recreates the invalidated Luna taskbar surfaces.
 				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
 				if !is_xp || st.hwnd_tray == 0 || shell.post_msg_va == 0 {
-					st.step = ShellStep::RedrawTray;
+					st.step = if is_xp && st.hwnd_tray != 0 { ShellStep::FindTrayNotify } else { ShellStep::RedrawTray };
 					continue;
 				}
 				let hwnd_tray = st.hwnd_tray;
@@ -2749,6 +2799,91 @@ fn dispatch_shell_step(
 					shell.post_msg_va,
 					&[hwnd_tray, WM_THEMECHANGED, 0, 0],
 				);
+			}
+			ShellStep::FindTrayNotify => {
+				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
+				if !is_xp || st.hwnd_tray == 0 || shell.find_window_ex_va == 0 {
+					st.step = ShellStep::RedrawTray;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "TrayNotifyWnd", is_win9x) {
+					st.step = ShellStep::RedrawTray;
+					continue;
+				}
+				let hwnd_tray = st.hwnd_tray;
+				return dispatch_win32_call(cpu, hw, saved, shell.find_window_ex_va, &[hwnd_tray, 0, str_va, 0]);
+			}
+			ShellStep::NotifyTrayNotifyTheme => {
+				if st.hwnd_tray_notify == 0 || shell.post_msg_va == 0 {
+					st.step = ShellStep::RedrawTrayNotify;
+					continue;
+				}
+				let hwnd = st.hwnd_tray_notify;
+				return dispatch_win32_call(cpu, hw, saved, shell.post_msg_va, &[hwnd, WM_THEMECHANGED, 0, 0]);
+			}
+			ShellStep::RedrawTrayNotify => {
+				if st.hwnd_tray_notify == 0 || shell.redraw_window_va == 0 {
+					st.step = ShellStep::FindTrayClock;
+					continue;
+				}
+				let hwnd = st.hwnd_tray_notify;
+				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[hwnd, 0, 0, rdw_shell]);
+			}
+			ShellStep::FindTrayClock => {
+				if st.hwnd_tray_notify == 0 || shell.find_window_ex_va == 0 {
+					st.step = ShellStep::FindReBar;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "TrayClockWClass", is_win9x) {
+					st.step = ShellStep::FindReBar;
+					continue;
+				}
+				let hwnd_notify = st.hwnd_tray_notify;
+				return dispatch_win32_call(cpu, hw, saved, shell.find_window_ex_va, &[hwnd_notify, 0, str_va, 0]);
+			}
+			ShellStep::NotifyTrayClockTheme => {
+				if st.hwnd_tray_clock == 0 || shell.post_msg_va == 0 {
+					st.step = ShellStep::RedrawTrayClock;
+					continue;
+				}
+				let hwnd = st.hwnd_tray_clock;
+				return dispatch_win32_call(cpu, hw, saved, shell.post_msg_va, &[hwnd, WM_THEMECHANGED, 0, 0]);
+			}
+			ShellStep::RedrawTrayClock => {
+				if st.hwnd_tray_clock == 0 || shell.redraw_window_va == 0 {
+					st.step = ShellStep::FindReBar;
+					continue;
+				}
+				let hwnd = st.hwnd_tray_clock;
+				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[hwnd, 0, 0, rdw_shell]);
+			}
+			ShellStep::FindReBar => {
+				if st.hwnd_tray == 0 || shell.find_window_ex_va == 0 {
+					st.step = ShellStep::RedrawTray;
+					continue;
+				}
+				if !write_class_name(cpu, hw, str_va, "ReBarWindow32", is_win9x) {
+					st.step = ShellStep::RedrawTray;
+					continue;
+				}
+				let hwnd_tray = st.hwnd_tray;
+				return dispatch_win32_call(cpu, hw, saved, shell.find_window_ex_va, &[hwnd_tray, 0, str_va, 0]);
+			}
+			ShellStep::NotifyReBarTheme => {
+				if st.hwnd_rebar == 0 || shell.post_msg_va == 0 {
+					st.step = ShellStep::RedrawReBar;
+					continue;
+				}
+				let hwnd = st.hwnd_rebar;
+				return dispatch_win32_call(cpu, hw, saved, shell.post_msg_va, &[hwnd, WM_THEMECHANGED, 0, 0]);
+			}
+			ShellStep::RedrawReBar => {
+				if st.hwnd_rebar == 0 || shell.redraw_window_va == 0 {
+					st.step = ShellStep::RedrawTray;
+					continue;
+				}
+				let hwnd = st.hwnd_rebar;
+				return dispatch_win32_call(cpu, hw, saved, shell.redraw_window_va, &[hwnd, 0, 0, rdw_shell]);
 			}
 			ShellStep::RedrawTray => {
 				let target_hwnd = if st.hwnd_tray != 0 { st.hwnd_tray } else { st.hwnd_progman };
@@ -6634,6 +6769,9 @@ mod tests {
 				hwnd_defview: 0,
 				hwnd_listview: 0,
 				hwnd_tray,
+				hwnd_tray_notify: 0,
+				hwnd_tray_clock: 0,
+				hwnd_rebar: 0,
 				hwnd_worker,
 				hwnd_fg: 0,
 				tb_h: 30,
@@ -6709,6 +6847,9 @@ mod tests {
 			hwnd_defview: 0,
 			hwnd_listview: 0,
 			hwnd_tray: 0,
+			hwnd_tray_notify: 0,
+			hwnd_tray_clock: 0,
+			hwnd_rebar: 0,
 			hwnd_worker: 0,
 			hwnd_fg: 0,
 			tb_h: 30,

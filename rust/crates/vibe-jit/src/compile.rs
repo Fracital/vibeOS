@@ -2812,6 +2812,17 @@ impl Tr<'_, '_> {
 		self.b.ins().store(MemFlagsData::trusted(), ret_sa, ent_ptr, OFF_RAS_ENTRY_SLOT);
 	}
 
+	/// Clears the return address stack so a CS switch inside Jit::run cannot alias RET slots.
+	fn clear_ras(&mut self) {
+		if !self.opts.link {
+			return;
+		}
+		let z64 = self.c(0);
+		let z32 = self.b.ins().iconst(types::I32, 0);
+		self.b.ins().store(MemFlagsData::trusted(), z64, self.st, OFF_RAS + OFF_RAS_ENTRY_SLOT);
+		self.b.ins().store(MemFlagsData::trusted(), z32, self.st, OFF_RAS_TOP);
+	}
+
 	/// Ends a RET block: checks the return address stack first (works in both flat and machine
 	/// modes, including cross-page returns), falling back to the inline cache or dispatcher.
 	fn exit_ret(&mut self, target: Value) {
@@ -5984,6 +5995,7 @@ impl Tr<'_, '_> {
 		self.b.ins().store(mf(), cs16, self.st, OFF_SEG_SEL + (CS * 2) as i32);
 		let new_base = self.b.ins().ishl_imm_s(new_cs, 4);
 		self.b.ins().store(mf(), new_base, self.st, off_seg_base(CS));
+		self.clear_ras();
 		let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
 		if rem != 0 {
 			let bv = self.b.use_var(self.budget);
@@ -6143,6 +6155,7 @@ impl Tr<'_, '_> {
 		self.b.ins().store(mf(), cs16, self.st, OFF_SEG_SEL + (CS * 2) as i32);
 		let new_base = self.b.ins().ishl_imm_s(new_cs, 4);
 		self.b.ins().store(mf(), new_base, self.st, off_seg_base(CS));
+		self.clear_ras();
 		let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
 		if rem != 0 {
 			let bv = self.b.use_var(self.budget);
@@ -6219,6 +6232,7 @@ impl Tr<'_, '_> {
 		self.b.ins().store(mf(), cs16, self.st, OFF_SEG_SEL + (CS * 2) as i32);
 		let new_base = self.b.ins().ishl_imm_s(new_cs, 4);
 		self.b.ins().store(mf(), new_base, self.st, off_seg_base(CS));
+		self.clear_ras();
 		let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
 		if rem != 0 {
 			let bv = self.b.use_var(self.budget);
