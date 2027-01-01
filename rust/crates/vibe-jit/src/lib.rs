@@ -2959,6 +2959,8 @@ pub enum ExitCause {
 	CodeXlateFault,
 	TrampFault,
 	BlockCold,
+	BlockQueued,
+	BlockInterior,
 	BlockUnsupported,
 }
 
@@ -3736,9 +3738,16 @@ impl Jit {
 			match *entry {
 				Entry::Compiled(f, len) => return Some((f, len)),
 				Entry::Unsupported => return None,
-				Entry::Queued | Entry::Interior(_) => {
+				Entry::Queued => {
 					self.cold = true;
 					self.was_queued = true;
+					self.last_exit_cause = ExitCause::BlockQueued;
+					return None;
+				}
+				Entry::Interior(_) => {
+					self.cold = true;
+					self.was_queued = true;
+					self.last_exit_cause = ExitCause::BlockInterior;
 					return None;
 				}
 				Entry::Cold(ref mut h) => {
@@ -3746,6 +3755,7 @@ impl Jit {
 						*h = h.saturating_add(1);
 						if *h < self.opts.hot {
 							self.cold = true;
+							self.last_exit_cause = ExitCause::BlockCold;
 							self.cold_remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
 							return None;
 						}
@@ -3760,6 +3770,7 @@ impl Jit {
 			if self.opts.hot > 1 {
 				self.states.insert(key, Entry::Cold(1));
 				self.cold = true;
+				self.last_exit_cause = ExitCause::BlockCold;
 				self.cold_remaining = (self.opts.hot - 2).min(u16::MAX as u32) as u16;
 				return None;
 			}
@@ -3803,6 +3814,7 @@ impl Jit {
 				self.in_flight += 1;
 				self.cold = true;
 				self.was_queued = true;
+				self.last_exit_cause = ExitCause::BlockQueued;
 			}
 			return None;
 		}
@@ -4536,7 +4548,9 @@ impl Jit {
 			let Some((f, len)) = self.block(st) else {
 				st.ic_slot = 0;
 				break if self.cold {
-					self.last_exit_cause = ExitCause::BlockCold;
+					if !matches!(self.last_exit_cause, ExitCause::BlockQueued | ExitCause::BlockInterior) {
+						self.last_exit_cause = ExitCause::BlockCold;
+					}
 					Exit::Cold
 				} else {
 					self.last_exit_cause = ExitCause::BlockUnsupported;

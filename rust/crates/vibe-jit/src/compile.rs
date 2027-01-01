@@ -41,6 +41,8 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_REP_OUTSW: u8 = 0xED;
+const CB_REP_INSW: u8 = 0xEE;
 const CB_FLUSH_TLB_ALL: u8 = 0xEF;
 const CB_LTR: u8 = 0xF0;
 const CB_LSL: u8 = 0xF1;
@@ -571,6 +573,8 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op0_register().is_gpr()
 			&& matches!(ins.op0_register().size(), 2 | 4) => true,
+		Insw | Outsw if ins.has_repe_prefix() && !ins.has_repne_prefix()
+			&& matches!(ins.code(), Code::Insw_m16_DX | Code::Outsw_DX_m16) => true,
 		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdpid | Rdmsr | Wrmsr | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
 		| Comiss | Comisd | Ucomiss | Ucomisd => true,
 		Rdrand | Rdseed => {
@@ -1451,6 +1455,7 @@ fn decode_bb(
 			|| ((is_mov_cr3(&ins) || is_mov_cr4(&ins)) && (!opts.machine || !matches!(mode, 32 | 64)))
 			|| (matches!(ins.mnemonic(), Mnemonic::Syscall | Mnemonic::Sysret | Mnemonic::Sysretq) && mode != 64)
 			|| (matches!(ins.mnemonic(), Mnemonic::Sysenter | Mnemonic::Sysexit) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
+			|| (matches!(ins.mnemonic(), Mnemonic::Insw | Mnemonic::Outsw) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
 			|| (matches!(ins.mnemonic(), Mnemonic::Rdmsr | Mnemonic::Wrmsr) && (mode != 64 || !opts.machine))
 			|| (ins.mnemonic() == Mnemonic::Cpuid && (!opts.machine || st.hle_cb.is_none()))
 			|| (ins.mnemonic() == Mnemonic::Int && (mode == 64 || (mode == 32 && st.hle_cb.is_none())))
@@ -5146,6 +5151,11 @@ impl Tr<'_, '_> {
 			}
 			Verr | Verw => self.ver_seg_op(m == Verw),
 			Lsl => self.lsl_op(),
+			Insw | Outsw => {
+				if self.rep_iow_op(m == Outsw) {
+					return true;
+				}
+			}
 			Smsw => {
 				let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
 				let umip = self.b.ins().band_imm_s(cr4, 1 << 11);
@@ -6639,6 +6649,60 @@ impl Tr<'_, '_> {
 		let id_v = self.b.ins().iconst(types::I32, CB_LLDT_NULL as i64);
 		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
 		let _ = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		false
+	}
+
+	/// Fast path for 32-bit CPL0 forward `REP INSW` / `REP OUTSW` (halaacpi.dll
+	/// READ_PORT_BUFFER_USHORT / WRITE_PORT_BUFFER_USHORT, 100% of win2k cold BlockUnsupported).
+	/// Bails cleanly to the interpreter on non-CPL0, VM86/TF, DF=1, segment override, or fault.
+	fn rep_iow_op(&mut self, is_out: bool) -> bool {
+		if !self.opts.machine || self.mode != 32 || self.asz != 32 {
+			let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+			let bv = self.b.use_var(self.budget);
+			let bv = self.b.ins().iadd_imm_s(bv, back);
+			self.b.def_var(self.budget, bv);
+			let cur_ip = self.c(self.ip);
+			self.store_state(cur_ip);
+			let code3 = self.b.ins().iconst(types::I32, 3);
+			self.b.ins().return_(&[code3]);
+			return true;
+		}
+		let rf = self.b.use_var(self.rflags);
+		let ptr_reg = if is_out { RSI } else { RDI };
+		let cx = self.b.use_var(self.regs[RCX]);
+		let dx = self.b.use_var(self.regs[RDX]);
+		let ptr = self.b.use_var(self.regs[ptr_reg]);
+		self.b.ins().store(mf(), rf, self.st, OFF_RFLAGS);
+		self.b.ins().store(mf(), cx, self.st, off_gpr(RCX));
+		self.b.ins().store(mf(), dx, self.st, off_gpr(RDX));
+		self.b.ins().store(mf(), ptr, self.st, off_gpr(ptr_reg));
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id = if is_out { CB_REP_OUTSW } else { CB_REP_INSW };
+		let id_v = self.b.ins().iconst(types::I32, id as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		let res = self.b.inst_results(call)[0];
+		let ncx = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RCX));
+		let nptr = self.b.ins().load(types::I64, mf(), self.st, off_gpr(ptr_reg));
+		self.b.def_var(self.regs[RCX], ncx);
+		self.b.def_var(self.regs[ptr_reg], nptr);
+		let done = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, 0);
+		let cont_bb = self.b.create_block();
+		let bail_bb = self.b.create_block();
+		self.b.set_cold_block(bail_bb);
+		self.b.ins().brif(done, cont_bb, &[], bail_bb, &[]);
+		let saved = self.flags;
+		self.b.switch_to_block(bail_bb);
+		let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+		let bv = self.b.use_var(self.budget);
+		let bv = self.b.ins().iadd_imm_s(bv, back);
+		self.b.def_var(self.budget, bv);
+		let cur_ip = self.c(self.ip);
+		self.store_state(cur_ip);
+		let code3 = self.b.ins().iconst(types::I32, 3);
+		self.b.ins().return_(&[code3]);
+		self.flags = saved;
+		self.b.switch_to_block(cont_bb);
 		false
 	}
 

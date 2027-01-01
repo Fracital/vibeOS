@@ -549,6 +549,8 @@ pub struct JitExecutor {
 	fastmem_mapped: Option<(i32, usize)>,
 	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 	fastmem_dirty: Vec<u64>,
+	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+	fastmem_in_sync: bool,
 }
 
 const MISS_BITS: u32 = 14;
@@ -868,6 +870,8 @@ impl JitExecutor {
 			fastmem_mapped: None,
 			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 			fastmem_dirty: Vec::new(),
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			fastmem_in_sync: true,
 		}
 	}
 
@@ -910,11 +914,17 @@ impl JitExecutor {
 			let max_pages = aligned_len / crate::fastmem::FASTMEM_PAGE_SIZE;
 			trap.ensure_pages(max_pages);
 			self.fastmem_mapped = Some((fd, aligned_len));
-			// Re-protect all currently watched code pages against the new alias mapping.
+			self.fastmem_in_sync = false;
+		}
+		if !self.fastmem_in_sync {
+			let arena = self.fastmem_arena.as_mut().unwrap();
+			let trap = self.fastmem_trap.as_mut().unwrap();
+			// Re-protect all currently watched code pages before re-entering unpaged fastmem.
 			let pages: Vec<u64> = self.ctx.code_map.keys().copied().collect();
 			for page in pages {
 				let _ = trap.protect_page(arena, page);
 			}
+			self.fastmem_in_sync = true;
 		}
 		true
 	}
@@ -1716,7 +1726,9 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				self.ctx.code_map.remove(&page);
 				Self::set_code_watch(&mut self.code_watch, page, false);
 				#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
-				if let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut()) {
+				if self.fastmem_in_sync
+					&& let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut())
+				{
 					let _ = trap.unprotect_page(arena, page);
 				}
 			}
@@ -2562,7 +2574,12 @@ unsafe fn swap_active_and_cpl_slot(c: &mut Ctx, st: &mut JitState, target_cpl: u
 	c.tlb_w_len = next.tlb_w_len;
 	std::mem::swap(&mut next.tlb_w_dirty, &mut c.tlb_w_dirty);
 
-	if next.dirty_nonglobal {
+	if next.dirty {
+		flush_slot_all_ctx(c, next);
+		if !c.vcpu_slot_idxs[..c.vcpu_slot_len].contains(&next_idx) {
+			c.invlpg_all_covered = false;
+		}
+	} else if next.dirty_nonglobal {
 		let _ = flush_slot_nonglobal_ctx(c, next);
 	}
 
@@ -2860,10 +2877,15 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	c.tlb_w_len = next.tlb_w_len;
 	std::mem::swap(&mut next.tlb_w_dirty, &mut c.tlb_w_dirty);
 
-	if next.dirty {
+	let apic_id = cpu.sys.apic_id as usize;
+	let adopting = apic_id < VCPU_TRACK && (next.vcpu_mask & (1u64 << apic_id)) == 0;
+	if next.dirty || adopting {
 		flush_slot_all_ctx(c, next);
 	} else {
 		let _ = flush_slot_nonglobal_ctx(c, next);
+	}
+	if apic_id < VCPU_TRACK {
+		next.vcpu_mask |= 1u64 << apic_id;
 	}
 
 	let tlb_r_ptr = next.tlb_r.as_mut_ptr();
@@ -2897,7 +2919,6 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 		if kcpl == 0
 			|| kcpl >= 4
 			|| !s.valid
-			|| s.dirty
 			|| s.jmp_gen == 0
 			|| s.tlb_key.0 != new_cr3
 			|| s.tlb_key.2 != next.tlb_key.2
@@ -2920,7 +2941,10 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 		c.cpl_slots[0] = std::ptr::null_mut();
 		c.cpl_slot_idxs[0] = usize::MAX;
 	}
-	c.invlpg_all_covered = false;
+	// Preserve invlpg_all_covered when the swapped-in CR3 slot was already in vcpu_slots.
+	if !c.vcpu_slot_idxs[..c.vcpu_slot_len].contains(&target.idx) {
+		c.invlpg_all_covered = false;
+	}
 	c.cr3_slots[hit_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
 	c.active_slot_idx = target.idx;
 	c.active_slot_ptr = target.ptr;
@@ -3608,6 +3632,90 @@ unsafe extern "C" fn hle_xsave(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	2
 }
 
+/// 32-bit CPL0 forward `REP INSW` / `REP OUTSW` fast path for IDE (`0x0170`, `0x01F0`)
+/// and NE2000 PCI BAR0 (`0xC110`) 16-bit data ports. Commits completed words before bailing
+/// so page faults, MMIO pages, and SMC-watched code pages fall back cleanly.
+unsafe extern "C" fn hle_rep_iow(ctx: *mut c_void, st: *mut JitState, is_out: bool) -> u32 {
+	const RCX: usize = 1;
+	const RDX: usize = 2;
+	const RSI: usize = 6;
+	const RDI: usize = 7;
+	const FLAG_DF: u64 = 0x400;
+	let c = unsafe { &*(ctx as *const Ctx) };
+	let st = unsafe { &mut *st };
+	if st.mode != 32
+		|| st.cpl != 0
+		|| (st.cr0 & 1) == 0
+		|| (st.rflags & (VM | TF | FLAG_DF)) != 0
+	{
+		return 0;
+	}
+	let seg = if is_out { vibe_cpu::DS } else { vibe_cpu::ES };
+	if st.seg_base[seg] != 0 {
+		return 0;
+	}
+	let port = (st.gpr[RDX] & 0xFFFF) as u16;
+	if !matches!(port, 0x0170 | 0x01F0 | 0xC110) {
+		return 0;
+	}
+	let count = (st.gpr[RCX] & 0xFFFF_FFFF) as usize;
+	if count == 0 {
+		return 1;
+	}
+	let ptr_reg = if is_out { RSI } else { RDI };
+	let mut lin = st.gpr[ptr_reg] & 0xFFFF_FFFF;
+	let cpu = unsafe { &mut *c.cpu };
+	let board = unsafe { &mut *c.board };
+	let paging = (st.cr0 & 0x8000_0000) != 0;
+	let prev_cr3 = cpu.sys.cr3;
+	let prev_cr2 = cpu.sys.cr2;
+	if paging {
+		cpu.sys.cr3 = st.cr3;
+	}
+	let limit = count.min(4096);
+	let mut done = 0usize;
+	let access = if is_out { Access::Read } else { Access::Write };
+	while done < limit {
+		if (lin & 0xFFF) > 0xFFE {
+			break;
+		}
+		let p = if !paging {
+			lin
+		} else {
+			match cpu.sys.translate(board, lin, access, 0) {
+				Ok(pa) => pa,
+				Err(_) => break,
+			}
+		};
+		if is_out {
+			let mut b = [0u8; 2];
+			board.read(p, &mut b);
+			board.hw.io_write(port, 2, u16::from_le_bytes(b) as u32);
+		} else {
+			if !direct_write(board, p, 2) {
+				break;
+			}
+			if let Some(m) = c.code_map.get(&(p & !0xFFF))
+				&& overlaps(m, (p & 0xFFF) as usize, 2)
+			{
+				break;
+			}
+			let w = (board.hw.io_read(port, 2) & 0xFFFF) as u16;
+			board.write(p, &w.to_le_bytes());
+		}
+		lin = lin.wrapping_add(2) & 0xFFFF_FFFF;
+		done += 1;
+	}
+	cpu.sys.cr3 = prev_cr3;
+	cpu.sys.cr2 = prev_cr2;
+	if done > 0 {
+		st.gpr[ptr_reg] = lin;
+		st.gpr[RCX] = (count - done) as u64;
+		refresh_irq_pending(board, st);
+	}
+	(done == count) as u32
+}
+
 unsafe extern "C" fn hle_lsl(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let cpu = unsafe { &mut *c.cpu };
@@ -3716,6 +3824,8 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_REP_OUTSW: u8 = 0xED;
+	const CB_REP_INSW: u8 = 0xEE;
 	const CB_FLUSH_TLB_ALL: u8 = 0xEF;
 	const CB_LTR: u8 = 0xF0;
 	const CB_LSL: u8 = 0xF1;
@@ -3730,6 +3840,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_INVLPG_PM: u8 = 0xFA;
 	const CB_STI_HLT_PM: u8 = 0xFB;
 	const CB_INT_PM: u8 = 0xFE;
+	if matches!(id, CB_REP_INSW | CB_REP_OUTSW) {
+		return unsafe { hle_rep_iow(ctx, st, id == CB_REP_OUTSW) };
+	}
 	if id == CB_FLUSH_TLB_ALL {
 		let c = unsafe { &mut *(ctx as *mut Ctx) };
 		let st = unsafe { &mut *st };
@@ -4968,7 +5081,7 @@ impl BlockExecutor for JitExecutor {
 			// Arm every clean same-CR3 slot (CPL 0, 1, 2, 3) so 3-ring guests (WinCE 0<->1<->3)
 			// swap directly between disjoint exact-CPL TlbSlots without exiting Jit::run.
 			let mut chosen: [Option<(usize, u64)>; 4] = [None; 4];
-			let mut chosen_cr3: [Option<(u64, usize, u64)>; CR3_SWAP_SLOTS] = [None; CR3_SWAP_SLOTS];
+			let mut chosen_cr3: [Option<(u64, usize, u64, bool)>; CR3_SWAP_SLOTS] = [None; CR3_SWAP_SLOTS];
 			let mut chosen_cr3_len = 0usize;
 			if active_cpl < 4 {
 				chosen[active_cpl] = Some((active_idx, tick));
@@ -4999,8 +5112,7 @@ impl BlockExecutor for JitExecutor {
 				}
 				let k = self.slot_keys[i];
 				let kcpl = k.1 as usize;
-				if same_vcpu
-					&& can_swap_cr3
+				if can_swap_cr3
 					&& kcpl == 0
 					&& k.0 != active_cr3
 					&& k.2 == cur_tlb_key.2
@@ -5010,33 +5122,34 @@ impl BlockExecutor for JitExecutor {
 					&& k.6 == cur_tlb_key.6
 					&& k.7 == cur_tlb_key.7
 				{
+					// Allow cross-vCPU CR3 slots (hle_swap_cr3 full-flushes and adds apic_id on
+					// adoption), while preferring a same_vcpu slot for the same CR3.
+					let rank = (same_vcpu, s.last_used);
 					if let Some(pos) = chosen_cr3[..chosen_cr3_len]
 						.iter()
-						.position(|e| e.is_some_and(|(cr3, _, _)| cr3 == k.0))
+						.position(|e| e.is_some_and(|(cr3, _, _, _)| cr3 == k.0))
 					{
-						if chosen_cr3[pos].is_some_and(|(_, _, lu)| s.last_used > lu) {
-							chosen_cr3[pos] = Some((k.0, i, s.last_used));
+						if chosen_cr3[pos].is_some_and(|(_, _, lu, sv)| rank > (sv, lu)) {
+							chosen_cr3[pos] = Some((k.0, i, s.last_used, same_vcpu));
 						}
 					} else if chosen_cr3_len < CR3_SWAP_SLOTS {
-						chosen_cr3[chosen_cr3_len] = Some((k.0, i, s.last_used));
+						chosen_cr3[chosen_cr3_len] = Some((k.0, i, s.last_used, same_vcpu));
 						chosen_cr3_len += 1;
-					} else if let Some((min_pos, (_, _, min_lu))) = chosen_cr3[..chosen_cr3_len]
+					} else if let Some((min_pos, (_, _, min_lu, min_sv))) = chosen_cr3[..chosen_cr3_len]
 						.iter()
 						.enumerate()
 						.filter_map(|(p, e)| e.map(|v| (p, v)))
-						.min_by_key(|(_, (_, _, lu))| *lu)
+						.min_by_key(|(_, (_, _, lu, sv))| (*sv, *lu))
 					{
-						if s.last_used > min_lu {
-							chosen_cr3[min_pos] = Some((k.0, i, s.last_used));
+						if rank > (min_sv, min_lu) {
+							chosen_cr3[min_pos] = Some((k.0, i, s.last_used, same_vcpu));
 						}
 					}
 					continue;
 				}
-				// Peer slots with dirty_nonglobal=true are safe to arm because
-				// swap_active_and_cpl_slot calls flush_slot_nonglobal_ctx on swap-in,
-				// but full-dirty slots are only armed in chosen_cr3 (hle_swap_cr3 flushes all).
-				if !s.dirty
-					&& kcpl < 4
+				// Both dirty_nonglobal and full-dirty peer slots are safe to arm because
+				// swap_active_and_cpl_slot flushes them appropriately on swap-in.
+				if kcpl < 4
 					&& kcpl != active_cpl
 					&& k.0 == cur_tlb_key.0
 					&& k.2 == cur_tlb_key.2
@@ -5142,10 +5255,18 @@ impl BlockExecutor for JitExecutor {
 			}
 		}
 		if !new_code_pages.is_empty() {
+			// Skip mprotect calls in paged mode where fastmem is inactive; ensure_fastmem
+			// re-protects code_map if the guest later drops back to unpaged flat mode.
+			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+			if !use_fastmem && self.fastmem_arena.is_some() {
+				self.fastmem_in_sync = false;
+			}
 			for &page in &new_code_pages {
 				Self::set_code_watch(&mut self.code_watch, page, true);
 				#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
-				if let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut()) {
+				if use_fastmem
+					&& let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut())
+				{
 					let _ = trap.protect_page(arena, page);
 				}
 			}
