@@ -145,7 +145,7 @@ const TLB_DIRTY_CAP: usize = 256;
 const TLB_GLOBAL_WORDS: usize = TLB_SIZE / 64;
 const LARGE_TLB_SIZE: usize = 16;
 const TLB_SLOTS: usize = 32;
-const CR3_SWAP_SLOTS: usize = 8;
+const CR3_SWAP_SLOTS: usize = 24;
 
 #[derive(Clone, Copy)]
 struct Cr3SlotEntry {
@@ -2473,6 +2473,10 @@ unsafe fn swap_active_and_cpl_slot(c: &mut Ctx, st: &mut JitState, target_cpl: u
 	c.tlb_w_len = next.tlb_w_len;
 	std::mem::swap(&mut next.tlb_w_dirty, &mut c.tlb_w_dirty);
 
+	if next.dirty_nonglobal {
+		let _ = flush_slot_nonglobal_ctx(c, next);
+	}
+
 	let tlb_r_ptr = next.tlb_r.as_mut_ptr();
 	let tlb_w_ptr = next.tlb_w.as_mut_ptr();
 	c.tlb_r = tlb_r_ptr;
@@ -2491,6 +2495,9 @@ unsafe fn swap_active_and_cpl_slot(c: &mut Ctx, st: &mut JitState, target_cpl: u
 	st.tlb_global_epoch = next.global_epoch;
 	c.active_slot_idx = next_idx;
 	c.active_slot_cpl = target_cpl;
+	if !c.active_slot_ptr.is_null() {
+		c.active_slot_ptr = next_ptr;
+	}
 }
 
 unsafe fn hle_swap_cpl64(ctx: *mut c_void, st: *mut JitState) -> u32 {
@@ -2673,6 +2680,17 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	std::mem::swap(&mut cur.tlb_w_dirty, &mut c.tlb_w_dirty);
 	// Architecturally leaving CR3 marks its non-global entries stale for the next switch back.
 	cur.dirty_nonglobal = true;
+	for s_idx in 0..c.vcpu_slot_len {
+		let sp = c.vcpu_slots[s_idx];
+		let idx = c.vcpu_slot_idxs[s_idx];
+		if sp.is_null() || idx == cur_idx || idx == target.idx || sp == cur_ptr || sp == target.ptr {
+			continue;
+		}
+		let s = unsafe { &mut *sp };
+		if s.tlb_key.0 == old_cr3 {
+			s.dirty_nonglobal = true;
+		}
+	}
 
 	c.tlb_r_len = next.tlb_r_len;
 	std::mem::swap(&mut next.tlb_r_dirty, &mut c.tlb_r_dirty);
@@ -2695,6 +2713,46 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	c.exec_code_page_cache = std::ptr::null_mut();
 	c.cpl_slots = [std::ptr::null_mut(); 4];
 	c.cpl_slot_idxs = [usize::MAX; 4];
+	// Re-arm same-CR3 CPL slots for `new_cr3` from `c.vcpu_slots` so the next `sysexit`/`iret`
+	// after SwapContext swaps in-place into Ring 3 instead of exiting TrampCode2(cpl:0->3).
+	// Peer slots with dirty_nonglobal=true are safe because swap_active_and_cpl_slot flushes them.
+	c.cpl_slots[0] = target.ptr;
+	c.cpl_slot_idxs[0] = target.idx;
+	let mut armed_peer = false;
+	for s_idx in 0..c.vcpu_slot_len {
+		let sp = c.vcpu_slots[s_idx];
+		let idx = c.vcpu_slot_idxs[s_idx];
+		if sp.is_null() || idx == target.idx || sp == target.ptr {
+			continue;
+		}
+		let s = unsafe { &*sp };
+		let kcpl = s.tlb_key.1 as usize;
+		if kcpl == 0
+			|| kcpl >= 4
+			|| !s.valid
+			|| s.dirty
+			|| s.jmp_gen == 0
+			|| s.tlb_key.0 != new_cr3
+			|| s.tlb_key.2 != next.tlb_key.2
+			|| s.tlb_key.3 != next.tlb_key.3
+			|| s.tlb_key.4 != next.tlb_key.4
+			|| s.tlb_key.5 != next.tlb_key.5
+			|| s.tlb_key.6 != next.tlb_key.6
+			|| s.tlb_key.7 != next.tlb_key.7
+			|| s.jmp_key != next.jmp_key
+		{
+			continue;
+		}
+		if c.cpl_slots[kcpl].is_null() || s.last_used > unsafe { (*c.cpl_slots[kcpl]).last_used } {
+			c.cpl_slots[kcpl] = sp;
+			c.cpl_slot_idxs[kcpl] = idx;
+			armed_peer = true;
+		}
+	}
+	if !armed_peer {
+		c.cpl_slots[0] = std::ptr::null_mut();
+		c.cpl_slot_idxs[0] = usize::MAX;
+	}
 	c.invlpg_all_covered = false;
 	c.cr3_slots[hit_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
 	c.active_slot_idx = target.idx;
@@ -2910,11 +2968,11 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		unsafe { swap_active_and_cpl_slot(c_mut, st, target_cpl) };
 	}
 	st.cpl = cpu.sys.cpl as u32;
+	st.inhibit = cpu.sys.inhibit as u32;
 	if need_exit {
 		st.cr0 = cpu.sys.cr0;
 		st.cr3 = cpu.sys.cr3;
 		st.ss_big = cpu.seg[SS].big as u32;
-		st.inhibit = cpu.sys.inhibit as u32;
 		return 2;
 	}
 	1

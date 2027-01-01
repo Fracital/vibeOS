@@ -3093,6 +3093,32 @@ pub(crate) struct PageInfo {
 	no_aot: bool,
 }
 
+fn trace_tramp3_site(st: &JitState) {
+	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	if !*ENABLED.get_or_init(|| std::env::var_os("VIBE_JIT_TRACE_UNSUP").is_some()) {
+		return;
+	}
+	static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+	let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+	if n >= 64 {
+		return;
+	}
+	let mut buf = [0u8; 8];
+	let lmask = if st.mode == 64 { u64::MAX } else { 0xFFFF_FFFF };
+	let lin = st.seg_base[CS].wrapping_add(st.rip) & lmask;
+	let off = lin & 0xFFF;
+	let len = (0x1000 - off).min(8) as u32;
+	if let Some(read) = st.phys_read {
+		unsafe { read(st.bus_ctx, st.code_page + off, buf.as_mut_ptr(), len) };
+	} else if !st.mem_base.is_null() && lin + len as u64 <= st.mem_size {
+		unsafe { std::ptr::copy_nonoverlapping(st.mem_base.add(lin as usize), buf.as_mut_ptr(), len as usize) };
+	}
+	eprintln!(
+		"[jit-tramp3] rip=0x{:x} mode={} cpl={} page=0x{:x} bytes={:02x?}",
+		st.rip, st.mode, st.cpl, st.code_page, &buf[..len as usize]
+	);
+}
+
 fn trace_unsupported_site(key: Key, st: &JitState) {
 	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	if !*ENABLED.get_or_init(|| std::env::var_os("VIBE_JIT_TRACE_UNSUP").is_some()) {
@@ -3277,9 +3303,9 @@ impl Pool {
 				.spawn(move || {
 					let mut ctx = cranelift_codegen::Context::new();
 					let mut fctx = FunctionBuilderContext::new();
-					// Drain up to WORKER_BATCH jobs per mutex lock so burst compiles
-					// (e.g. Win16/NT 3.1 UI repaints) do not serialize on jrx.lock().
-					const WORKER_BATCH: usize = 4;
+					// Drain one job per mutex lock so small bursts spread across all idle
+					// workers instead of serializing 4x behind one thread (lock << 0.5 ms compile).
+					const WORKER_BATCH: usize = 1;
 					let mut batch: Vec<Job> = Vec::with_capacity(WORKER_BATCH);
 					loop {
 						{
@@ -4462,6 +4488,7 @@ impl Jit {
 						break Exit::Budget;
 					}
 					if code == 3 {
+						trace_tramp3_site(st);
 						if has_jmp_cache {
 							evict_jmp_cache(st);
 						}
@@ -4550,6 +4577,7 @@ impl Jit {
 				break Exit::Budget;
 			}
 			if code == 3 {
+				trace_tramp3_site(st);
 				if has_jmp_cache {
 					evict_jmp_cache(st);
 				}

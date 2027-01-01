@@ -473,7 +473,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Mov if ins.op_count() == 2
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op1_kind() == OpKind::Register
-			&& matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR8)
+			&& matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR8)
 			&& ins.op1_register().is_gpr() => true,
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
 		| Div | Idiv => gpr_ops(ins),
@@ -1762,7 +1762,7 @@ fn insn_can_fault(insn: &Insn) -> bool {
 			ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
-				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR8)
+				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR8)
 					|| ins.op0_register().is_segment_register()
 					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8))
 		}
@@ -4784,7 +4784,7 @@ impl Tr<'_, '_> {
 			Inc | Dec | Neg | Not => self.alu1(),
 			Mov if ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
-				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR8)
+				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR8)
 					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)) =>
 			{
 				if self.mov_cr() {
@@ -8424,6 +8424,12 @@ impl Tr<'_, '_> {
 		let ok = self.b.ins().bor(not_prot, cpl0);
 		self.check(ok, GP);
 		let w = if self.is64() { 64 } else { 32 };
+		if self.ins.op0_register() == Register::CR2 {
+			let src = reg_loc(self.ins.op_register(1)).0;
+			let v = self.gget(src, w);
+			self.b.ins().store(mf(), v, self.st, OFF_CR2);
+			return false;
+		}
 		if self.ins.op0_register() == Register::CR0 {
 			// Fast path when MOV CR0 only toggles CR0.MP/EM/TS (or is a no-op), hot in NT `SwapContext`
 			// (0x8013f609 flips 0x80010031 <-> 0x8001003B/0x8001003F). None of MP/EM/TS affect paging,
