@@ -952,9 +952,9 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 					}
 				}
 				(None, None) => {
-					// Both source and destination missed the plain-RAM TLB (MMIO/VGA or uncached).
-					// VGA Write Mode 1 requires each read to load the 4-plane latch before its
-					// matching write stamps it, regardless of the kernel virtual address mapping.
+					// Both source and destination missed the plain-RAM TLB (MMIO/VGA or cold TLB).
+					// Run the first element through br/bw so VGA Write Mode 1 latch ordering holds
+					// and plain-RAM pages populate the TLB; promote the remainder to bulk copy.
 					let mut elem = [0u8; 8];
 					let mut ok = true;
 					for i in 0..chunk_elems {
@@ -965,6 +965,14 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 							done += i;
 							ok = false;
 							break;
+						}
+						if i == 0 && chunk_elems > 1 {
+							if let (Some(sp), Some(dp)) = (unsafe { tlb_lookup_r(st, s_lin) }, unsafe { tlb_lookup_w(st, d_lin) }) {
+								let rem_off = size as usize;
+								let rem_bytes = chunk_bytes - rem_off;
+								unsafe { std::ptr::copy(sp.add(rem_off), dp.add(rem_off), rem_bytes) };
+								break;
+							}
 						}
 					}
 					if !ok {

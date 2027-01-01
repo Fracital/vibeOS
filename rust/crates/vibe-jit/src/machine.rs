@@ -2702,6 +2702,388 @@ unsafe fn hle_rust_replace(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	}
 }
 
+fn xsave_gpr_idx(r: iced_x86::Register) -> Option<usize> {
+	use iced_x86::Register::*;
+	Some(match r {
+		RAX | EAX => 0,
+		RCX | ECX => 1,
+		RDX | EDX => 2,
+		RBX | EBX => 3,
+		RSP | ESP => 4,
+		RBP | EBP => 5,
+		RSI | ESI => 6,
+		RDI | EDI => 7,
+		R8 | R8D => 8,
+		R9 | R9D => 9,
+		R10 | R10D => 10,
+		R11 | R11D => 11,
+		R12 | R12D => 12,
+		R13 | R13D => 13,
+		R14 | R14D => 14,
+		R15 | R15D => 15,
+		_ => return Option::None,
+	})
+}
+
+fn xsave_mem_lin(ins: &iced_x86::Instruction, st: &JitState) -> Option<u64> {
+	use iced_x86::Register;
+	let is64 = st.mode == 64;
+	let base_reg = ins.memory_base();
+	let idx_reg = ins.memory_index();
+	if base_reg == Register::RIP || base_reg == Register::EIP {
+		return None;
+	}
+	let mut off = ins.memory_displacement64();
+	if base_reg != Register::None {
+		if (is64 && base_reg.size() != 8) || (!is64 && base_reg.size() != 4) {
+			return None;
+		}
+		let v = st.gpr[xsave_gpr_idx(base_reg)?];
+		off = off.wrapping_add(if base_reg.size() == 4 { v & 0xFFFF_FFFF } else { v });
+	}
+	if idx_reg != Register::None {
+		if (is64 && idx_reg.size() != 8) || (!is64 && idx_reg.size() != 4) {
+			return None;
+		}
+		let v = st.gpr[xsave_gpr_idx(idx_reg)?];
+		let iv = if idx_reg.size() == 4 { v & 0xFFFF_FFFF } else { v };
+		off = off.wrapping_add(iv.wrapping_mul(ins.memory_index_scale() as u64));
+	}
+	if is64 {
+		let seg_base = match ins.segment_prefix() {
+			Register::FS => st.seg_base[crate::FS],
+			Register::GS => st.seg_base[crate::GS],
+			Register::None | Register::DS | Register::SS | Register::ES | Register::CS => 0,
+			_ => return None,
+		};
+		Some(seg_base.wrapping_add(off))
+	} else {
+		let seg = match ins.segment_prefix() {
+			Register::None => {
+				if matches!(base_reg, Register::ESP | Register::EBP) { SS } else { crate::DS }
+			}
+			Register::ES => crate::ES,
+			Register::CS => vibe_cpu::CS,
+			Register::SS => SS,
+			Register::DS => crate::DS,
+			Register::FS => crate::FS,
+			Register::GS => crate::GS,
+			_ => return None,
+		};
+		Some(st.seg_base[seg].wrapping_add(off & 0xFFFF_FFFF) & 0xFFFF_FFFF)
+	}
+}
+
+unsafe fn xsave_read_bytes(c: &Ctx, board: &mut Board, lin: u64, out: &mut [u8]) -> bool {
+	let mut pos = 0usize;
+	while pos < out.len() {
+		let cur = lin.wrapping_add(pos as u64);
+		let Some((phys, _)) = (unsafe { xlate(c, cur, Access::Read) }) else {
+			return false;
+		};
+		let chunk = (0x1000 - (cur & 0xFFF) as usize).min(out.len() - pos);
+		board.read(phys, &mut out[pos..pos + chunk]);
+		pos += chunk;
+	}
+	true
+}
+
+unsafe extern "C" fn hle_xsave(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
+	const CR0_EM: u64 = 1 << 2;
+	const CR0_TS: u64 = 1 << 3;
+	const CR4_OSFXSR: u64 = 1 << 9;
+	const CR4_OSXSAVE: u64 = 1 << 18;
+	let c = unsafe { &*(ctx as *const Ctx) };
+	let cpu = unsafe { &mut *c.cpu };
+	let board = unsafe { &mut *c.board };
+	let st = unsafe { &mut *st };
+	if st.mode == 16
+		|| (st.rflags & (VM | TF)) != 0
+		|| (st.cr0 & (CR0_EM | CR0_TS)) != 0
+		|| board.win30_display_resize.is_active()
+		|| board.display_resize.has_active_traps()
+	{
+		return 0;
+	}
+	let entry_rip = st.rip;
+	let code_lin = if st.mode == 64 {
+		entry_rip
+	} else {
+		st.seg_base[vibe_cpu::CS].wrapping_add(entry_rip) & 0xFFFF_FFFF
+	};
+	let code_phys = unsafe { code_xlate(ctx, code_lin) };
+	if code_phys == u64::MAX {
+		return 0;
+	}
+	let mut code_buf = [0u8; 15];
+	board.read(code_phys, &mut code_buf);
+	let ins = Decoder::with_ip(st.mode, &code_buf, entry_rip, DecoderOptions::NONE).decode();
+	if ins.is_invalid() || ins.op_count() != 1 || ins.op0_kind() != OpKind::Memory {
+		return 0;
+	}
+	let m = ins.mnemonic();
+	let is_xsave = matches!(m, Mnemonic::Xsave | Mnemonic::Xsave64 | Mnemonic::Xsaveopt | Mnemonic::Xsaveopt64 | Mnemonic::Xsavec | Mnemonic::Xsavec64);
+	let is_xrstor = matches!(m, Mnemonic::Xrstor | Mnemonic::Xrstor64);
+	let is_fxsave = matches!(m, Mnemonic::Fxsave | Mnemonic::Fxsave64);
+	let is_fxrstor = matches!(m, Mnemonic::Fxrstor | Mnemonic::Fxrstor64);
+	if !is_xsave && !is_xrstor && !is_fxsave && !is_fxrstor {
+		return 0;
+	}
+	if (is_xsave || is_xrstor) && (st.cr4 & CR4_OSXSAVE) == 0 {
+		return 0;
+	}
+	let Some(lin) = xsave_mem_lin(&ins, st) else {
+		return 0;
+	};
+	let align = if is_xsave || is_xrstor { 63u64 } else { 15u64 };
+	if (lin & align) != 0 {
+		return 0;
+	}
+	let rfbm = ((st.gpr[0] & 0xFFFF_FFFF) | ((st.gpr[2] & 0xFFFF_FFFF) << 32)) & st.xcr0;
+	let check_size = if is_xsave {
+		if rfbm & 4 != 0 { 832u64 } else { 576u64 }
+	} else if is_xrstor {
+		576u64
+	} else {
+		512u64
+	};
+	let is_write = is_xsave || is_fxsave;
+
+	let saved_gpr = cpu.gpr;
+	let saved_rip = cpu.rip;
+	let saved_rflags = cpu.rflags;
+	let saved_seg = cpu.seg;
+	let saved_attr = cpu.sys.seg_attr;
+	let saved_mode = cpu.mode;
+	let saved_cpl = cpu.sys.cpl;
+	let saved_cr0 = cpu.sys.cr0;
+	let saved_cr2 = cpu.sys.cr2;
+	let saved_cr3 = cpu.sys.cr3;
+	let saved_cr4 = cpu.sys.cr4;
+	let saved_xcr0 = cpu.sys.xcr0;
+	let saved_kernel_gs_base = cpu.sys.kernel_gs_base;
+	let saved_inhibit = cpu.sys.inhibit;
+	let saved_halted = cpu.sys.halted;
+	let saved_icount = cpu.sys.icount;
+	let saved_fpu = cpu.fpu.clone();
+
+	cpu.sys.cpl = st.cpl as u8;
+	cpu.sys.cr0 = st.cr0;
+	cpu.sys.cr2 = st.cr2;
+	cpu.sys.cr3 = st.cr3;
+	cpu.sys.cr4 = st.cr4;
+	cpu.sys.xcr0 = st.xcr0;
+
+	let restore_sys = |cpu: &mut Cpu| {
+		cpu.sys.cpl = saved_cpl;
+		cpu.sys.cr0 = saved_cr0;
+		cpu.sys.cr2 = saved_cr2;
+		cpu.sys.cr3 = saved_cr3;
+		cpu.sys.cr4 = saved_cr4;
+		cpu.sys.xcr0 = saved_xcr0;
+	};
+
+	// Pre-validate every page so #PF/MMIO/SMC falls back to the interpreter with zero RAM touched.
+	let acc = if is_write { Access::Write } else { Access::Read };
+	let mut off = 0u64;
+	while off < check_size {
+		let cur = lin.wrapping_add(off);
+		let chunk = (0x1000 - (cur & 0xFFF)).min(check_size - off);
+		let Some((phys, _)) = (unsafe { xlate(c, cur, acc) }) else {
+			restore_sys(cpu);
+			return 0;
+		};
+		if is_write {
+			if !direct_write(board, phys, chunk as usize) {
+				restore_sys(cpu);
+				return 0;
+			}
+			if let Some(m) = c.code_map.get(&(phys & !0xFFF))
+				&& overlaps(m, (phys & 0xFFF) as usize, chunk as usize)
+			{
+				restore_sys(cpu);
+				return 0;
+			}
+		}
+		off += chunk;
+	}
+
+	// Pre-validate XSAVE header / MXCSR so #GP(0) and compact XRSTOR fall back cleanly.
+	if is_xrstor {
+		let mut hdr = [0u8; 64];
+		if !unsafe { xsave_read_bytes(c, board, lin.wrapping_add(512), &mut hdr) } {
+			restore_sys(cpu);
+			return 0;
+		}
+		let bv = u64::from_le_bytes(hdr[0..8].try_into().unwrap());
+		let comp = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+		if comp != 0 || hdr[16..24].iter().any(|&v| v != 0) || (bv & !st.xcr0) != 0 {
+			restore_sys(cpu);
+			return 0;
+		}
+		if rfbm & 6 != 0 {
+			let mut mxb = [0u8; 4];
+			if !unsafe { xsave_read_bytes(c, board, lin.wrapping_add(24), &mut mxb) } {
+				restore_sys(cpu);
+				return 0;
+			}
+			if (u32::from_le_bytes(mxb) & !st.mxcsr_mask) != 0 {
+				restore_sys(cpu);
+				return 0;
+			}
+		}
+		if (rfbm & 4) != 0 && (bv & 4) != 0 {
+			let mut hi_off = 576u64;
+			while hi_off < 832 {
+				let cur = lin.wrapping_add(hi_off);
+				let chunk = (0x1000 - (cur & 0xFFF)).min(832 - hi_off);
+				if unsafe { xlate(c, cur, Access::Read) }.is_none() {
+					restore_sys(cpu);
+					return 0;
+				}
+				hi_off += chunk;
+			}
+		}
+	} else if is_fxrstor && (st.cr4 & CR4_OSFXSR) != 0 {
+		let mut mxb = [0u8; 4];
+		if !unsafe { xsave_read_bytes(c, board, lin.wrapping_add(24), &mut mxb) } {
+			restore_sys(cpu);
+			return 0;
+		}
+		if (u32::from_le_bytes(mxb) & !st.mxcsr_mask) != 0 {
+			restore_sys(cpu);
+			return 0;
+		}
+	}
+
+	cpu.gpr = st.gpr;
+	cpu.rip = entry_rip;
+	cpu.rflags = st.flags();
+	cpu.sys.inhibit = st.inhibit != 0;
+	if st.mode != 64 {
+		for &s in &[vibe_cpu::CS, SS, crate::DS, crate::ES, crate::FS, crate::GS] {
+			cpu.seg[s].selector = st.seg_sel[s];
+			cpu.seg[s].base = st.seg_base[s];
+		}
+	} else {
+		cpu.seg[vibe_cpu::CS].selector = st.seg_sel[vibe_cpu::CS];
+		cpu.seg[SS].selector = st.seg_sel[SS];
+		cpu.seg[vibe_cpu::FS].base = st.seg_base[vibe_cpu::FS];
+		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
+		cpu.sys.kernel_gs_base = st.kernel_gs_base;
+	}
+	cpu.fpu.mxcsr = st.mxcsr;
+	if st.ymm_zero_mask != 0 {
+		let mut mask = st.ymm_zero_mask;
+		while mask != 0 {
+			let r = mask.trailing_zeros() as usize;
+			cpu.fpu.ymmh[r] = 0;
+			mask &= mask - 1;
+		}
+		st.ymm_zero_mask = 0;
+	}
+	if st.x87_dirty != 0 {
+		cpu.fpu.tag = st.fpu_tag;
+		cpu.fpu.sw = st.fpu_sw;
+		cpu.fpu.cw = st.fpu_cw;
+		cpu.fpu.top = st.fpu_top;
+		for r in 0..8 {
+			cpu.fpu.st[r].m = st.mmx[r];
+			cpu.fpu.st[r].se = st.fpu_se[r];
+		}
+		st.x87_dirty = 0;
+		st.mmx_dirty = 0;
+		st.mmx_written = 0;
+	} else if st.mmx_dirty != 0 {
+		cpu.fpu.tag = st.fpu_tag;
+		cpu.fpu.top = st.fpu_top;
+		let mut wm = st.mmx_written;
+		while wm != 0 {
+			let r = wm.trailing_zeros() as usize;
+			cpu.fpu.st[r].m = st.mmx[r];
+			cpu.fpu.st[r].se = 0xFFFF;
+			wm &= wm - 1;
+		}
+		st.mmx_dirty = 0;
+		st.mmx_written = 0;
+	}
+
+	let code_writes_before = board.hw.code_writes.len();
+	let step_res = cpu.step(board);
+	if step_res.is_err() {
+		cpu.gpr = saved_gpr;
+		cpu.rip = saved_rip;
+		cpu.rflags = saved_rflags;
+		cpu.seg = saved_seg;
+		cpu.sys.seg_attr = saved_attr;
+		cpu.mode = saved_mode;
+		cpu.sys.cpl = saved_cpl;
+		cpu.sys.cr0 = saved_cr0;
+		cpu.sys.cr2 = saved_cr2;
+		cpu.sys.cr3 = saved_cr3;
+		cpu.sys.cr4 = saved_cr4;
+		cpu.sys.xcr0 = saved_xcr0;
+		cpu.sys.kernel_gs_base = saved_kernel_gs_base;
+		cpu.sys.inhibit = saved_inhibit;
+		cpu.sys.halted = saved_halted;
+		cpu.sys.icount = saved_icount;
+		cpu.fpu = saved_fpu;
+		return 0;
+	}
+
+	let expected_ip = entry_rip.wrapping_add(ins.len() as u64);
+	// Write back FPU metadata so subsequent JIT x87/MMX/MXCSR ops see the updated state.
+	st.mxcsr = cpu.fpu.mxcsr;
+	st.fpu_tag = cpu.fpu.tag;
+	st.fpu_sw = cpu.fpu.sw;
+	st.fpu_cw = cpu.fpu.cw;
+	st.fpu_top = cpu.fpu.top;
+	for r in 0..8 {
+		st.mmx[r] = cpu.fpu.st[r].m;
+		st.fpu_se[r] = cpu.fpu.st[r].se;
+	}
+	st.fpu_loaded = 0;
+	st.ymm_zero_mask = 0;
+	st.x87_dirty = 0;
+	st.mmx_dirty = 0;
+	st.mmx_written = 0;
+	cpu.sys.icount = saved_icount;
+
+	if cpu.rip == expected_ip
+		&& cpu.sys.cpl == saved_cpl
+		&& cpu.sys.cr0 == st.cr0
+		&& cpu.sys.cr3 == st.cr3
+		&& cpu.mode == saved_mode
+		&& board.hw.code_writes.len() == code_writes_before
+	{
+		st.rip = cpu.rip;
+		return 1;
+	}
+	// Unexpected exception frame or SMC already committed; sync and exit Jit::run cleanly.
+	st.gpr = cpu.gpr;
+	st.rip = cpu.rip;
+	st.rflags = cpu.rflags;
+	st.lazy.op = crate::lazy_op::NONE;
+	st.cr0 = cpu.sys.cr0;
+	st.cr2 = cpu.sys.cr2;
+	st.cr3 = cpu.sys.cr3;
+	st.kernel_gs_base = cpu.sys.kernel_gs_base;
+	st.cpl = cpu.sys.cpl as u32;
+	st.ss_big = cpu.seg[SS].big as u32;
+	st.inhibit = cpu.sys.inhibit as u32;
+	let pmode = st.mode != 64 && cpu.sys.protected() && (cpu.rflags & vibe_cpu::system::FLAG_VM) == 0;
+	for &s in &[vibe_cpu::CS, SS, crate::DS, crate::ES, crate::FS, crate::GS] {
+		let (min, limit) = seg_bounds(&cpu.seg[s], cpu.sys.seg_attr[s], pmode);
+		st.seg_sel[s] = cpu.seg[s].selector;
+		st.seg_base[s] = cpu.seg[s].base;
+		st.seg_min[s] = min;
+		st.seg_limit[s] = limit;
+	}
+	refresh_irq_pending(board, st);
+	2
+}
+
 unsafe extern "C" fn hle_cpuid(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let c = unsafe { &*(ctx as *const Ctx) };
 	let cpu = unsafe { &mut *c.cpu };
@@ -2742,6 +3124,8 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_XSAVE: u8 = 0xF4;
+	const CB_LLDT_NULL: u8 = 0xF5;
 	const CB_CPUID: u8 = 0xF6;
 	const CB_SWAP_CPL64: u8 = 0xF7;
 	const CB_SYSENTER_PM: u8 = 0xF8;
@@ -2749,6 +3133,20 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_INVLPG_PM: u8 = 0xFA;
 	const CB_STI_HLT_PM: u8 = 0xFB;
 	const CB_INT_PM: u8 = 0xFE;
+	if id == CB_XSAVE {
+		return unsafe { hle_xsave(ctx, st) };
+	}
+	if id == CB_LLDT_NULL {
+		let c = unsafe { &*(ctx as *const Ctx) };
+		let cpu = unsafe { &mut *c.cpu };
+		let st = unsafe { &mut *st };
+		let sel = st.scratch[0] as u16;
+		if (st.cr0 & 1) == 0 || st.cpl != 0 || (sel & !3) != 0 {
+			return 0;
+		}
+		cpu.sys.ldtr = vibe_cpu::system::SysSeg { selector: sel, ..Default::default() };
+		return 1;
+	}
 	if id == CB_CPUID {
 		return unsafe { hle_cpuid(ctx, st) };
 	}

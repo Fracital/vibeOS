@@ -41,6 +41,8 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_XSAVE: u8 = 0xF4;
+const CB_LLDT_NULL: u8 = 0xF5;
 const CB_CPUID: u8 = 0xF6;
 const CB_SWAP_CPL64: u8 = 0xF7;
 const CB_SYSENTER_PM: u8 = 0xF8;
@@ -106,6 +108,7 @@ const CR0_PE: u64 = 1 << 0;
 const CR0_MP: u64 = 1 << 1;
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;
+const CR0_ET: u64 = 1 << 4;
 const CR0_NE: u64 = 1 << 5;
 const CR4_PVI: u64 = 1 << 1;
 const CR4_TSD: u64 = 1 << 2;
@@ -469,7 +472,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Mov if ins.op_count() == 2
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op1_kind() == OpKind::Register
-			&& matches!(ins.op0_register(), Register::CR3 | Register::CR8)
+			&& matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR8)
 			&& ins.op1_register().is_gpr() => true,
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
 		| Div | Idiv => gpr_ops(ins),
@@ -540,8 +543,15 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Cmpxchg8b | Cmpxchg16b => true,
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
 		Cpuid => !ins.has_lock_prefix(),
+		Lldt if ins.op_count() == 1
+			&& ins.op0_kind() == OpKind::Register
+			&& ins.op0_register().is_gpr()
+			&& ins.op0_register().size() == 2 => true,
 		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
 		| Comiss | Comisd | Ucomiss | Ucomisd => true,
+		Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xrstor | Xrstor64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
+			ins.op_count() == 1 && ins.op0_kind() == OpKind::Memory
+		}
 		Syscall => true,
 		Sysret | Sysretq => ins.code() == Code::Sysretq || rex & 0x8 != 0,
 		Sysenter | Sysexit => true,
@@ -1738,7 +1748,7 @@ fn insn_can_fault(insn: &Insn) -> bool {
 			ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
-				&& (matches!(ins.op0_register(), Register::CR3 | Register::CR8)
+				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR8)
 					|| ins.op0_register().is_segment_register()
 					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8))
 		}
@@ -4760,7 +4770,7 @@ impl Tr<'_, '_> {
 			Inc | Dec | Neg | Not => self.alu1(),
 			Mov if ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
-				&& (matches!(ins.op0_register(), Register::CR3 | Register::CR8)
+				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR3 | Register::CR8)
 					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)) =>
 			{
 				if self.mov_cr() {
@@ -5080,8 +5090,18 @@ impl Tr<'_, '_> {
 				let msw = self.b.ins().band_imm_s(cr0, 0xFFFF);
 				self.write_op(0, msw);
 			}
+			Lldt => {
+				if self.lldt_op() {
+					return true;
+				}
+			}
 			Clts => self.clts(),
 			Xgetbv => self.xgetbv(),
+			Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xrstor | Xrstor64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
+				if self.xsave_op() {
+					return true;
+				}
+			}
 			Stac | Clac => self.stac_clac(m == Stac),
 			Rdtsc | Rdtscp => self.rdtsc(m == Rdtscp),
 			Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase => {
@@ -6373,6 +6393,98 @@ impl Tr<'_, '_> {
 			self.b.ins().return_(&[zero]);
 		}
 		true
+	}
+
+	/// Runs XSAVE/XSAVEOPT/XSAVEC/XRSTOR/FXSAVE/FXRSTOR through `HELPER_HLE(CB_XSAVE)`
+	/// so NT SwapContext stays inside compiled blocks instead of exiting to the interpreter.
+	fn xsave_op(&mut self) -> bool {
+		if !self.opts.machine {
+			self.emit_bail_cur_ip();
+			return true;
+		}
+		let cur_ip = self.c(self.ins.ip());
+		self.store_state(cur_ip);
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id_v = self.b.ins().iconst(types::I32, CB_XSAVE as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		let res = self.b.inst_results(call)[0];
+		let is_ok = self.b.ins().icmp_imm_s(IntCC::Equal, res, 1);
+		let cont_bb = self.b.create_block();
+		let slow_bb = self.b.create_block();
+		self.b.set_cold_block(slow_bb);
+		self.b.ins().brif(is_ok, cont_bb, &[], slow_bb, &[]);
+
+		self.b.switch_to_block(slow_bb);
+		let is_exit = self.b.ins().icmp_imm_s(IntCC::Equal, res, 2);
+		let exit_bb = self.b.create_block();
+		let bail_bb = self.b.create_block();
+		self.b.set_cold_block(exit_bb);
+		self.b.set_cold_block(bail_bb);
+		self.b.ins().brif(is_exit, exit_bb, &[], bail_bb, &[]);
+
+		self.b.switch_to_block(exit_bb);
+		let zero = self.b.ins().iconst(types::I32, 0);
+		self.b.ins().return_(&[zero]);
+
+		self.b.switch_to_block(bail_bb);
+		self.emit_bail_cur_ip();
+
+		self.b.switch_to_block(cont_bb);
+		false
+	}
+
+	/// Fast path for CPL0 null-selector `LLDT r16` (hot in NT `SwapContext`);
+	/// non-null descriptors, real/V86 mode, and CPL != 0 bail cleanly to the interpreter.
+	fn lldt_op(&mut self) -> bool {
+		if !self.opts.machine {
+			let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+			let bv = self.b.use_var(self.budget);
+			let bv = self.b.ins().iadd_imm_s(bv, back);
+			self.b.def_var(self.budget, bv);
+			let cur_ip = self.c(self.ip);
+			self.store_state(cur_ip);
+			let code3 = self.b.ins().iconst(types::I32, 3);
+			self.b.ins().return_(&[code3]);
+			return true;
+		}
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let is_prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let not_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let raw = self.read_op(0);
+		let sel = self.b.ins().band_imm_s(raw, 0xFFFF);
+		let idx = self.b.ins().band_imm_s(sel, 0xFFFC);
+		let is_null = self.b.ins().icmp_imm_s(IntCC::Equal, idx, 0);
+		let ok = self.b.ins().band(is_prot, not_v86);
+		let ok = self.b.ins().band(ok, cpl0);
+		let ok = self.b.ins().band(ok, is_null);
+		let fast_bb = self.b.create_block();
+		let bail_bb = self.b.create_block();
+		self.b.set_cold_block(bail_bb);
+		self.b.ins().brif(ok, fast_bb, &[], bail_bb, &[]);
+		let saved = self.flags;
+		self.b.switch_to_block(bail_bb);
+		let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+		let bv = self.b.use_var(self.budget);
+		let bv = self.b.ins().iadd_imm_s(bv, back);
+		self.b.def_var(self.budget, bv);
+		let cur_ip = self.c(self.ip);
+		self.store_state(cur_ip);
+		let code3 = self.b.ins().iconst(types::I32, 3);
+		self.b.ins().return_(&[code3]);
+		self.flags = saved;
+		self.b.switch_to_block(fast_bb);
+		self.b.ins().store(mf(), sel, self.st, OFF_SCRATCH);
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id_v = self.b.ins().iconst(types::I32, CB_LLDT_NULL as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let _ = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		false
 	}
 
 	/// Inline CPUID via `HELPER_HLE(CB_CPUID)` so guest feature/topology probes stay inside
@@ -8199,6 +8311,34 @@ impl Tr<'_, '_> {
 		let ok = self.b.ins().bor(not_prot, cpl0);
 		self.check(ok, GP);
 		let w = if self.is64() { 64 } else { 32 };
+		if self.ins.op0_register() == Register::CR0 {
+			// Fast path when MOV CR0 only toggles CR0.TS (or is a no-op), hot in NT `SwapContext`.
+			// Any other bit change (PG/PE/WP/EM/MP/reserved) bails cleanly to the interpreter.
+			let src = reg_loc(self.ins.op_register(1)).0;
+			let v = self.gget(src, w);
+			let new_cr0 = self.b.ins().bor_imm_s(v, CR0_ET as i64);
+			let diff = self.b.ins().bxor(cr0, new_cr0);
+			let other = self.b.ins().band_imm_s(diff, !(CR0_TS as u64) as i64);
+			let only_ts = self.b.ins().icmp_imm_s(IntCC::Equal, other, 0);
+			let fast_bb = self.b.create_block();
+			let bail_bb = self.b.create_block();
+			self.b.set_cold_block(bail_bb);
+			self.b.ins().brif(only_ts, fast_bb, &[], bail_bb, &[]);
+			let saved = self.flags;
+			self.b.switch_to_block(bail_bb);
+			let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+			let bv = self.b.use_var(self.budget);
+			let bv = self.b.ins().iadd_imm_s(bv, back);
+			self.b.def_var(self.budget, bv);
+			let cur_ip = self.c(self.ip);
+			self.store_state(cur_ip);
+			let code3 = self.b.ins().iconst(types::I32, 3);
+			self.b.ins().return_(&[code3]);
+			self.flags = saved;
+			self.b.switch_to_block(fast_bb);
+			self.b.ins().store(mf(), new_cr0, self.st, OFF_CR0);
+			return false;
+		}
 		if self.ins.op0_register() == Register::CR3 {
 			let src = reg_loc(self.ins.op_register(1)).0;
 			let raw = self.gget(src, w);

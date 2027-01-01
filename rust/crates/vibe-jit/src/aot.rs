@@ -436,7 +436,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 28 to 29 for JitState::irr_class gating MOV CR8, r64 exits in compile.rs.
 // Bumped from 29 to 30 for 32-bit sti; sysexit folding in compile.rs.
 // Bumped from 30 to 31 for near sti; ret shadow folding in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 31;
+// Bumped from 31 to 32 for CB_XSAVE (0xF4), CB_LLDT_NULL (0xF5), and MOV CR0.TS fast path in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 32;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
