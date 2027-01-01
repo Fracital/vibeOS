@@ -59,6 +59,7 @@ interface PendingCompile {
 	batchFlags: number;
 	generation: number;
 	cancelled: boolean;
+	hits: number;
 }
 
 export interface JitStats {
@@ -109,6 +110,9 @@ const MAX_ALIASES_PER_EIP = 8;
 const MAX_ASYNC_IN_FLIGHT = 24;
 const MAX_SYNC_COMPILES_PER_SLICE = 0;
 const MAX_SYNC_COMPILE_BYTES = 24_576;
+const MAX_SYNC_PROMOTE_BYTES = 65_536;
+const MAX_SYNC_PROMOTES_PER_SLICE = 1;
+const PENDING_SYNC_PROMOTE_HITS = 8;
 const MAX_PENDING_QUEUE = 256;
 const MAX_BLACKLIST = 8192;
 const MAX_HOT_COUNTS = 16384;
@@ -158,6 +162,7 @@ export class VibeWasmJitHost {
 	private inFlight = new Map<number, Map<number, number>>();
 	private inFlightJobs = new Set<PendingCompile>();
 	private pendingQueue: PendingCompile[] = [];
+	private pendingByCtx = new Map<number, Map<number, PendingCompile>>();
 	private generation = 0;
 	private disposed = false;
 	private cachedBuf: ArrayBufferLike | null = null;
@@ -252,6 +257,7 @@ export class VibeWasmJitHost {
 		this.inFlightJobs.clear();
 		this.inFlight.clear();
 		this.pendingQueue.length = 0;
+		this.pendingByCtx.clear();
 		this.blocksByCtx.clear();
 		this.hotCounts.clear();
 		this.hotCountSize = 0;
@@ -608,6 +614,7 @@ export class VibeWasmJitHost {
 				}
 				if (hit) {
 					job.cancelled = true;
+					this.unregisterPendingJob(job);
 					if (job.generation === this.generation) this.deleteInFlightJob(job);
 				} else {
 					this.pendingQueue[write++] = job;
@@ -717,6 +724,7 @@ export class VibeWasmJitHost {
 				const job = this.pendingQueue[j];
 				if ((job.cr3 >>> 0) === target) {
 					job.cancelled = true;
+					this.unregisterPendingJob(job);
 					if (job.generation === this.generation) this.deleteInFlightJob(job);
 				} else {
 					this.pendingQueue[write++] = job;
@@ -874,9 +882,94 @@ export class VibeWasmJitHost {
 		}
 	}
 
+	private registerPendingJob(job: PendingCompile): void {
+		const is32 = (job.modeFlags & MODE_IS32) !== 0;
+		let regSeed = false;
+		for (let i = 0; i < job.entries.length; i++) {
+			const eipKey = is32 ? (job.entries[i].eip >>> 0) : (job.entries[i].eip & 0xffff);
+			const ctxKey = this.makeCtxKey(job.modeFlags, job.cr3, job.csBase, eipKey);
+			let map = this.pendingByCtx.get(ctxKey);
+			if (!map) {
+				map = new Map();
+				this.pendingByCtx.set(ctxKey, map);
+			}
+			map.set(eipKey, job);
+			if (ctxKey === job.ctxKey && eipKey === job.eipKey) regSeed = true;
+		}
+		if (!regSeed) {
+			let map = this.pendingByCtx.get(job.ctxKey);
+			if (!map) {
+				map = new Map();
+				this.pendingByCtx.set(job.ctxKey, map);
+			}
+			map.set(job.eipKey, job);
+		}
+	}
+
+	private unregisterPendingJob(job: PendingCompile): void {
+		const is32 = (job.modeFlags & MODE_IS32) !== 0;
+		for (let i = 0; i < job.entries.length; i++) {
+			const eipKey = is32 ? (job.entries[i].eip >>> 0) : (job.entries[i].eip & 0xffff);
+			const ctxKey = this.makeCtxKey(job.modeFlags, job.cr3, job.csBase, eipKey);
+			const map = this.pendingByCtx.get(ctxKey);
+			if (map && map.get(eipKey) === job) {
+				map.delete(eipKey);
+				if (map.size === 0) this.pendingByCtx.delete(ctxKey);
+			}
+		}
+		const seedMap = this.pendingByCtx.get(job.ctxKey);
+		if (seedMap && seedMap.get(job.eipKey) === job) {
+			seedMap.delete(job.eipKey);
+			if (seedMap.size === 0) this.pendingByCtx.delete(job.ctxKey);
+		}
+	}
+
+	// Tracks live hits against queued async jobs and synchronously promotes starved hot jobs
+	// (at most MAX_SYNC_PROMOTES_PER_SLICE per runMs slice) so cold bursts do not stall hot loops.
+	private bumpPendingHitAndMaybePromote(ctxKey: number, eipKey: number): BlockEntry | null {
+		const job = this.pendingByCtx.get(ctxKey)?.get(eipKey);
+		if (!job || job.cancelled || job.generation !== this.generation || this.disposed) return null;
+		job.hits++;
+		if (
+			job.hits < PENDING_SYNC_PROMOTE_HITS ||
+			this.syncCompilesThisSlice >= MAX_SYNC_PROMOTES_PER_SLICE ||
+			job.bytes.length > MAX_SYNC_PROMOTE_BYTES
+		) {
+			return null;
+		}
+		const idx = this.pendingQueue.indexOf(job);
+		if (idx < 0) return null;
+		this.pendingQueue.splice(idx, 1);
+		this.unregisterPendingJob(job);
+		this.deleteInFlightJob(job);
+		const existing = this.resolveActiveEntry(this.blocksByCtx.get(ctxKey)?.get(eipKey));
+		if (existing) return existing;
+		this.syncCompilesThisSlice++;
+		try {
+			const mod = new WebAssembly.Module(job.bytes as BufferSource);
+			this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase, job.batchFlags);
+			return this.resolveActiveEntry(this.blocksByCtx.get(ctxKey)?.get(eipKey));
+		} catch {
+			this.stats.compileErrors++;
+			this.blacklistKey(job.ctxKey, job.eipKey);
+			return null;
+		}
+	}
+
 	private drainPendingQueue(): void {
 		while (this.inFlightJobs.size < MAX_ASYNC_IN_FLIGHT && this.pendingQueue.length > 0) {
-			const job = this.pendingQueue.shift()!;
+			// Prefer the queued job with the most live hits; break ties LIFO so recent hot loops beat stale boot jobs.
+			let bestIdx = this.pendingQueue.length - 1;
+			let bestHits = this.pendingQueue[bestIdx].hits;
+			for (let i = this.pendingQueue.length - 2; i >= 0; i--) {
+				const hits = this.pendingQueue[i].hits;
+				if (hits > bestHits) {
+					bestHits = hits;
+					bestIdx = i;
+				}
+			}
+			const [job] = this.pendingQueue.splice(bestIdx, 1);
+			this.unregisterPendingJob(job);
 			if (job.cancelled || job.generation !== this.generation || this.disposed) {
 				if (job.generation === this.generation) this.deleteInFlightJob(job);
 				continue;
@@ -1015,6 +1108,7 @@ export class VibeWasmJitHost {
 				batchFlags,
 				generation: this.generation,
 				cancelled: false,
+				hits: 0,
 			};
 			this.inFlightJobs.add(job);
 			this.fuseInFlight.add(ctxKey);
@@ -1089,8 +1183,11 @@ export class VibeWasmJitHost {
 			const skipOff = this.skipPtr >>> 2;
 			const seedU = eip >>> 0;
 			const seedPage = seedU & ~0xfff;
-			const lo = seedU > 0x4000 ? seedU - 0x4000 : 0;
-			const hi = seedU <= 0xffffbfff ? seedU + 0x4000 : 0xffffffff;
+			// Multi-context WinCE kernels branch across >16 KiB into shared helper stubs;
+			// widen the dedup window to 128 KiB once >= 2 contexts exist and keep win95 at 16 KiB.
+			const win = this.blocksByCtx.size >= 2 ? 0x20000 : 0x4000;
+			const lo = seedU > win ? seedU - win : 0;
+			const hi = seedU <= 0xffffffff - win ? seedU + win : 0xffffffff;
 			let skipCount = 0;
 			const fillFrom = (iter: Iterable<number> | undefined, samePageOnly: boolean) => {
 				if (!iter || skipCount >= 512) return;
@@ -1114,10 +1211,11 @@ export class VibeWasmJitHost {
 				}
 			};
 			const ctxInFlight = this.inFlight.get(ctxKey);
-			fillActive(ctxBlocks, true);
+			// Prioritize in-flight EIPs so queued async batches are not re-emitted under the 512-entry cap.
 			fillFrom(ctxInFlight?.keys(), true);
-			fillActive(ctxBlocks, false);
+			fillActive(ctxBlocks, true);
 			fillFrom(ctxInFlight?.keys(), false);
+			fillActive(ctxBlocks, false);
 			wasmPtr = this.x.vibe_jit_compile_batch_dedup(this.h, this.scratchPtr, 1, this.skipPtr, skipCount, this.scratchPtr + 4) >>> 0;
 		} else {
 			wasmPtr = this.x.vibe_jit_compile_batch!(this.h, this.scratchPtr, 1, this.scratchPtr + 4) >>> 0;
@@ -1164,11 +1262,13 @@ export class VibeWasmJitHost {
 				batchFlags,
 				generation: this.generation,
 				cancelled: false,
+				hits: 0,
 			};
 			this.addInFlightJob(job);
 			if (this.inFlightJobs.size < MAX_ASYNC_IN_FLIGHT) {
 				this.launchAsyncCompile(job);
 			} else {
+				this.registerPendingJob(job);
 				this.pendingQueue.push(job);
 			}
 			return null;
@@ -1274,8 +1374,11 @@ export class VibeWasmJitHost {
 
 			const isPm16 = (modeFlags & MODE_PM16) !== 0;
 			const hotThreshold = isPm16 ? HOT_THRESHOLD_PM16 : HOT_THRESHOLD;
-			if (!entry && !inMissCooldown && compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile()) {
-				if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip, hotThreshold)) {
+			if (!entry && !inMissCooldown) {
+				if (this.isInFlight(ctxKey, eip)) {
+					entry = this.bumpPendingHitAndMaybePromote(ctxKey, eip);
+					if (entry) ctxMap = this.blocksByCtx.get(ctxKey);
+				} else if (compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile() && !this.isBlacklisted(ctxKey, eip) && this.bumpHotCount(ctxKey, eip, hotThreshold)) {
 					compiles++;
 					entry = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
 					if (entry) ctxMap = this.blocksByCtx.get(ctxKey);
@@ -1290,7 +1393,9 @@ export class VibeWasmJitHost {
 					? INTERP_THRASH_SEED_INSNS
 					: inMissCooldown
 						? INTERP_WARMUP_PM16_INSNS
-						: warmupStep;
+						: this.isInFlight(ctxKey, eip)
+							? INTERP_THRASH_SEED_INSNS
+							: warmupStep;
 				const runWarmup = isWarmup && this.hasRunAligned ? this.x.vibe_run_ms_aligned! : this.x.vibe_run_ms;
 				const n = runWarmup(this.h, Math.min(maxInsns - total, step), Math.min(remMs, 2)) >>> 0;
 				total += n;
@@ -1337,17 +1442,24 @@ export class VibeWasmJitHost {
 						entry = next;
 						continue;
 					}
-					if (compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile()) {
-						if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip, hotThreshold)) {
-							compiles++;
-							const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
-							if (compiled) {
-								ctxMap = this.blocksByCtx.get(ctxKey);
-								this.stats.chains++;
-								curBlockEip = eip;
-								entry = compiled;
-								continue;
-							}
+					if (this.isInFlight(ctxKey, eip)) {
+						const promoted = this.bumpPendingHitAndMaybePromote(ctxKey, eip);
+						if (promoted) {
+							ctxMap = this.blocksByCtx.get(ctxKey);
+							this.stats.chains++;
+							curBlockEip = eip;
+							entry = promoted;
+							continue;
+						}
+					} else if (compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile() && !this.isBlacklisted(ctxKey, eip) && this.bumpHotCount(ctxKey, eip, hotThreshold)) {
+						compiles++;
+						const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
+						if (compiled) {
+							ctxMap = this.blocksByCtx.get(ctxKey);
+							this.stats.chains++;
+							curBlockEip = eip;
+							entry = compiled;
+							continue;
 						}
 					}
 					break;
