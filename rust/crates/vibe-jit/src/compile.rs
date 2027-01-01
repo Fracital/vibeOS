@@ -7321,6 +7321,12 @@ impl Tr<'_, '_> {
 		self.b.ins().return_(&[code]);
 
 		self.b.switch_to_block(cont);
+		if id == 0x1A {
+			for r in [RAX, RCX, RDX] {
+				let v = self.b.ins().load(types::I64, mf(), self.st, off_gpr(r));
+				self.b.def_var(self.regs[r], v);
+			}
+		}
 		self.clear_tlb_cache();
 		let rf = self.b.ins().load(types::I64, mf(), self.st, OFF_RFLAGS);
 		self.b.def_var(self.rflags, rf);

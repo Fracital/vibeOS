@@ -2634,6 +2634,7 @@ unsafe fn hle_rust_replace(ctx: *mut c_void, st: *mut JitState) -> u32 {
 unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 {
 	const CB_INT08: u8 = 0x08;
 	const CB_INT16: u8 = 0x16;
+	const CB_INT1A: u8 = 0x1A;
 	const CB_INT1C: u8 = 0x1C;
 	const CB_INT28: u8 = 0x28;
 	const CB_DEFAULT_IRET: u8 = 0x3F;
@@ -2672,7 +2673,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 		return 0;
 	}
 	// Keep timer and idle callbacks fast even while a Win3.0 display resize is active.
-	if board.win30_display_resize.is_active() && !matches!(id, CB_INT08 | CB_INT1C | CB_INT28 | CB_DEFAULT_IRET | CB_INT2F | CB_STI_HLT_PM) {
+	if board.win30_display_resize.is_active() && !matches!(id, CB_INT08 | CB_INT1A | CB_INT1C | CB_INT28 | CB_DEFAULT_IRET | CB_INT2F | CB_STI_HLT_PM) {
 		return 0;
 	}
 	match id {
@@ -2743,6 +2744,33 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 				unsafe { *st.mem_base.add(BDA_TIMER_MIDNIGHT) = 1 };
 			}
 			unsafe { std::ptr::write_unaligned(ptr as *mut [u8; 4], t.to_le_bytes()) };
+			1
+		}
+		CB_INT1A => {
+			// Fast-path real-mode INT 1Ah AH=0x00 (read BDA 18.2 Hz tick count) to eliminate
+			// bootmgr polling TrampCode3 exits at F000:10D0.
+			if st.mode != 16 || (st.cr0 & 1) != 0 {
+				return 0;
+			}
+			let ah = ((st.gpr[0] >> 8) & 0xFF) as u8;
+			if ah != 0x00 {
+				return 0;
+			}
+			if st.mem_base.is_null() || (st.cr0 & (1 << 31)) != 0 || BDA_TIMER_MIDNIGHT + 1 > st.mem_size as usize {
+				return 0;
+			}
+			let t = u32::from_le_bytes(unsafe {
+				std::ptr::read_unaligned(st.mem_base.add(BDA_TIMER_TICKS) as *const [u8; 4])
+			});
+			let midnight = unsafe {
+				let p = st.mem_base.add(BDA_TIMER_MIDNIGHT);
+				let v = *p;
+				*p = 0;
+				v
+			};
+			st.gpr[1] = (st.gpr[1] & !0xFFFF) | ((t >> 16) as u64);
+			st.gpr[2] = (st.gpr[2] & !0xFFFF) | ((t & 0xFFFF) as u64);
+			st.gpr[0] = (st.gpr[0] & !0xFF) | (midnight as u64);
 			1
 		}
 		CB_INT16 => {

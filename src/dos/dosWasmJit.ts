@@ -5142,8 +5142,8 @@ export class DosWasmJit {
 				}
 				break;
 			}
-			// Jcc rel8 (70..7F) / LOOP rel8 (E2)
-			if ((op >= 0x70 && op <= 0x7F) || op === 0xE2) {
+			// Jcc rel8 (70..7F) / LOOP rel8 (E2) / JECXZ rel8 (E3)
+			if ((op >= 0x70 && op <= 0x7F) || op === 0xE2 || op === 0xE3) {
 				if (cur + 1 > maxBytes) break;
 				const rel = (ram[codeBase + cur++] << 24) >> 24;
 				const fallthrough = is32 ? ((startEip + cur) >>> 0) : ((startEip + cur) & 0xFFFF);
@@ -6420,8 +6420,6 @@ export class DosWasmJit {
 						// a branch right after STI could close a loop inside this block
 						(nextOp >= 0x70 && nextOp <= 0x7F) ||
 						(nextOp >= 0xE0 && nextOp <= 0xE3) ||
-						nextOp === 0xE9 ||
-						nextOp === 0xEB ||
 						nextOp === 0xC2 ||
 						nextOp === 0xC3
 					) {
@@ -9836,6 +9834,54 @@ export class DosWasmJit {
 					break;
 				}
 
+				// JECXZ rel8 (0xE3) - terminator or superblock side-exit (32-bit ECX)
+				if (op === 0xE3) {
+					if (cursor + 1 > maxBytes) { cursor = instrStartCursor; break; }
+					const rel = readS8();
+					const fallthrough = (startEip + cursor) >>> 0;
+					const target = (fallthrough + rel) >>> 0;
+					if (outTargets) outTargets.push(target, fallthrough);
+					blockTargetEip = target;
+					blockFallthroughEip = fallthrough;
+					instrCount++;
+					if (target === startEip) {
+						isSelfLoop = true;
+						body.regGet(1);
+						body.op(WASM.I32_EQZ);
+						terminated = true;
+						break;
+					}
+					if (
+						sideExits < 6 &&
+						!hadFlagInterruptOp &&
+						cursor < crossPageStop &&
+						instrCount < MAX_BLOCK_INSTRS - 4
+					) {
+						sideExits++;
+						body.regGet(1);
+						body.op(WASM.I32_EQZ);
+						body.ifHint(WASM.BLOCK_VOID, 0);
+						body.i32Const(target | 0);
+						body.localSet(LOC.NEXT_EIP);
+						body.localGet(LOC.ITERS);
+						body.i32Const(instrCount);
+						body.op(WASM.I32_ADD);
+						body.localSet(LOC.ITERS);
+						body.op(WASM.BR);
+						body.u32Leb(2);
+						body.op(WASM.END);
+						continue;
+					}
+					body.i32Const(target | 0);
+					body.i32Const(fallthrough | 0);
+					body.regGet(1);
+					body.op(WASM.I32_EQZ);
+					body.op(WASM.SELECT);
+					body.localSet(LOC.NEXT_EIP);
+					terminated = true;
+					break;
+				}
+
 				// JMP rel8 (0xEB) / JMP rel32 (0xE9) - terminator (or forward same-page superblock inline)
 				if (op === 0xEB || op === 0xE9) {
 					const immBytes = op === 0xEB ? 1 : 4;
@@ -9844,7 +9890,7 @@ export class DosWasmJit {
 					const target = ((startEip + cursor) + rel) >>> 0;
 					if (outTargets) outTargets.push(target);
 					instrCount++;
-					if (target === startEip) {
+					if (target === startEip && !hadFlagInterruptOp) {
 						blockTargetEip = target;
 						isSelfLoop = true;
 						body.i32Const(1);
@@ -9854,6 +9900,7 @@ export class DosWasmJit {
 					const nextOff = (target - startEip) | 0;
 					if (
 						!hadMemWrite &&
+						!hadFlagInterruptOp &&
 						nextOff > cursor &&
 						nextOff < maxBytes &&
 						nextOff < crossPageStop &&
