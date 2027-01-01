@@ -3125,7 +3125,8 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 	let mut max_code_end = 0usize;
 	let mut max_bytes_end = 0usize;
 	let mut bytes_2_len = 0usize;
-	let mut no_aot = plan.phys_page_2.is_some();
+	let is_bb0_fault = plan.blocks[0].insns.last().is_some_and(|i| i.fault.is_some());
+	let mut no_aot = plan.phys_page_2.is_some() && is_bb0_fault;
 	for bb in &plan.blocks {
 		let lin = st.seg_base[CS].wrapping_add(bb.start) & lmask;
 		let off = (lin & 0xFFF) as usize;
@@ -3152,6 +3153,9 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 		unsafe { r(st.bus_ctx, st.code_page + min_off as u64, bytes.as_mut_ptr(), n as u32) };
 	}
 	let (page_2, bytes_2) = if let Some(p2) = plan.phys_page_2 {
+		if bytes_2_len == 0 || bytes_2_len > 14 {
+			no_aot = true;
+		}
 		let mut b2 = vec![0u8; bytes_2_len];
 		if bytes_2_len > 0
 			&& let Some(r) = st.phys_read
@@ -3870,7 +3874,7 @@ impl Jit {
 		if let Some(p) = page {
 			if let Some(block) = fresh_block {
 				if self.aot.is_some() && !p.no_aot {
-					self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
+					self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, &p.bytes_2, block));
 				}
 			}
 			let regs: [Option<(u64, u16, u16, Vec<u8>, Option<u64>)>; 2] = [
@@ -4040,22 +4044,52 @@ impl Jit {
 		let r = st.phys_read?;
 		let mut stack_buf = [0u8; 4096];
 		let mut heap_buf = Vec::new();
-		let c = db.find_view(&key, |off, bytes| {
-			if off as usize + bytes.len() > 0x1000 {
-				return false;
-			}
-			let now: &mut [u8] = if bytes.len() <= stack_buf.len() {
-				&mut stack_buf[..bytes.len()]
-			} else {
-				heap_buf.resize(bytes.len(), 0);
-				&mut heap_buf
-			};
-			unsafe { r(st.bus_ctx, st.code_page + off as u64, now.as_mut_ptr(), now.len() as u32) };
-			now == bytes
-		})?;
+		let mut p2_phys: Option<u64> = None;
+		let c = db.find_view_p2(
+			&key,
+			|off, bytes| {
+				if off as usize + bytes.len() > 0x1000 {
+					return false;
+				}
+				let now: &mut [u8] = if bytes.len() <= stack_buf.len() {
+					&mut stack_buf[..bytes.len()]
+				} else {
+					heap_buf.resize(bytes.len(), 0);
+					&mut heap_buf
+				};
+				unsafe { r(st.bus_ctx, st.code_page + off as u64, now.as_mut_ptr(), now.len() as u32) };
+				now == bytes
+			},
+			|bytes_2| {
+				if bytes_2.is_empty() {
+					p2_phys = None;
+					return true;
+				}
+				let Some(x) = st.code_xlate else { return false };
+				let lmask = if st.mode == 64 { u64::MAX } else { 0xFFFF_FFFF };
+				let lin_p1 = st.seg_base[CS].wrapping_add(key.rip) & lmask;
+				let lin_p2 = (lin_p1 & !0xFFF).wrapping_add(0x1000) & lmask;
+				let phys2 = unsafe { x(st.bus_ctx, lin_p2) };
+				if phys2 == u64::MAX {
+					return false;
+				}
+				let phys2 = phys2 & !0xFFF;
+				let mut now2 = [0u8; 14];
+				let n2 = bytes_2.len();
+				if n2 > now2.len() {
+					return false;
+				}
+				unsafe { r(st.bus_ctx, phys2, now2.as_mut_ptr(), n2 as u32) };
+				if &now2[..n2] != bytes_2 {
+					return false;
+				}
+				p2_phys = Some(phys2);
+				true
+			},
+		)?;
 		let code = c.decode_code()?;
 		self.stats.aot_hits += 1;
-		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: None, bytes_2: Vec::new(), no_aot: false };
+		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: p2_phys, bytes_2: c.bytes_2.to_vec(), no_aot: false };
 		Some(self.install_raw(st, key, &code, c.align, c.len, c.slots_len(), c.relocs(), c.slots(), Some(page), None))
 	}
 

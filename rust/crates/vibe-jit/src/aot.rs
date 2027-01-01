@@ -33,6 +33,7 @@ const MAGIC_V2: &[u8; 4] = b"VJA2";
 const INDEX_MAGIC: &[u8; 4] = b"VJAI";
 const CODE_RAW: u8 = 0;
 const CODE_DEFLATE: u8 = 1;
+const CODE_PAGE2: u8 = 0x80;
 const MAX_HOST_CODE_BYTES: usize = 16 * 1024 * 1024;
 // Legacy shared per-ABI directory cap (used when no guests/<key> segment is present).
 const DEFAULT_MAX_CACHE_MB: u64 = 512;
@@ -296,6 +297,7 @@ pub struct Cand {
 	pub(crate) off: u16,
 	pub(crate) code_len: u16,
 	pub(crate) bytes: Vec<u8>,
+	pub(crate) bytes_2: Vec<u8>,
 	pub(crate) block: CompiledBlock,
 }
 
@@ -304,6 +306,7 @@ pub struct CandView<'a> {
 	pub(crate) off: u16,
 	pub(crate) code_len: u16,
 	pub(crate) bytes: &'a [u8],
+	pub(crate) bytes_2: &'a [u8],
 	pub(crate) align: u64,
 	pub(crate) len: u64,
 	pub(crate) code: &'a [u8],
@@ -362,6 +365,7 @@ impl<'a> CandView<'a> {
 			off: self.off,
 			code_len: self.code_len,
 			bytes: self.bytes.to_vec(),
+			bytes_2: self.bytes_2.to_vec(),
 			block: CompiledBlock {
 				code,
 				align: self.align,
@@ -379,8 +383,8 @@ pub struct Record {
 }
 
 impl Record {
-	pub(crate) fn new(key: &Key, off: u16, code_len: u16, bytes: &[u8], block: &CompiledBlock) -> Record {
-		Record { idx: Idx::of(key), cand: Cand { off, code_len, bytes: bytes.to_vec(), block: block.clone() } }
+	pub(crate) fn new(key: &Key, off: u16, code_len: u16, bytes: &[u8], bytes_2: &[u8], block: &CompiledBlock) -> Record {
+		Record { idx: Idx::of(key), cand: Cand { off, code_len, bytes: bytes.to_vec(), bytes_2: bytes_2.to_vec(), block: block.clone() } }
 	}
 }
 
@@ -440,7 +444,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 32 to 33 for CR0.MP/EM/TS, near sti; call, 64-bit CB_INVLPG_PM, and inline RDRAND/RDSEED.
 // Bumped from 33 to 34 for inline #UD/#NM checks in xsave_op() avoiding evict_jmp_cache.
 // Bumped from 34 to 35 for 64-bit sti; hlt folding into CB_STI_HLT_PM.
-const AOT_CODEGEN_ABI_VERSION: u32 = 35;
+// Bumped from 35 to 36 for CODE_PAGE2 trailing page-2 bytes in VJA3 records.
+const AOT_CODEGEN_ABI_VERSION: u32 = 36;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
@@ -580,27 +585,37 @@ fn encode_record_code(code: &[u8]) -> (u8, std::borrow::Cow<'_, [u8]>) {
 fn read_record_tail<'a>(r: &mut Rd<'a>, off: u16, code_len: u16, bytes: &'a [u8], is_v3: bool) -> Option<CandView<'a>> {
 	let align = r.u64()?;
 	let len = r.u64()?;
-	let (code_compressed, raw_code_len, nc) = if is_v3 {
+	let (code_compressed, raw_code_len, nc, has_page2) = if is_v3 {
 		let flags = r.u8()?;
+		let has_page2 = (flags & CODE_PAGE2) != 0;
 		let raw_nc = r.u32()? as usize;
 		let nc = r.u32()? as usize;
 		if raw_nc > MAX_HOST_CODE_BYTES {
 			return None;
 		}
-		match flags {
-			CODE_RAW if nc == raw_nc => (false, raw_nc, nc),
-			CODE_DEFLATE => (true, raw_nc, nc),
+		match flags & !CODE_PAGE2 {
+			CODE_RAW if nc == raw_nc => (false, raw_nc, nc, has_page2),
+			CODE_DEFLATE => (true, raw_nc, nc, has_page2),
 			_ => return None,
 		}
 	} else {
 		let nc = r.u32()? as usize;
-		(false, nc, nc)
+		(false, nc, nc, false)
 	};
 	let code = r.take(nc)?;
 	let nr = r.u32()? as usize;
 	let relocs_raw = r.take(nr.checked_mul(12)?)?;
 	let ns = r.u32()? as usize;
 	let slots_raw = r.take(ns.checked_mul(9)?)?;
+	let bytes_2 = if has_page2 {
+		let nb2 = r.u8()? as usize;
+		if nb2 == 0 || nb2 > 14 {
+			return None;
+		}
+		r.take(nb2)?
+	} else {
+		&[]
+	};
 	if nr > 0 {
 		// a relocation must lie inside the decoded code: a corrupt segment must not patch past it
 		let max_reloc_off = raw_code_len.checked_sub(8)?;
@@ -616,7 +631,7 @@ fn read_record_tail<'a>(r: &mut Rd<'a>, off: u16, code_len: u16, bytes: &'a [u8]
 			}
 		}
 	}
-	Some(CandView { off, code_len, bytes, align, len, code, code_compressed, raw_code_len, relocs_raw, slots_raw })
+	Some(CandView { off, code_len, bytes, bytes_2, align, len, code, code_compressed, raw_code_len, relocs_raw, slots_raw })
 }
 
 fn read_record_view<'a>(r: &mut Rd<'a>, is_v3: bool) -> Option<(Idx, CandView<'a>)> {
@@ -649,7 +664,8 @@ fn write_record_with_code(out: &mut Vec<u8>, rec: &Record, flags: u8, payload: &
 	out.extend_from_slice(&c.bytes);
 	out.extend_from_slice(&c.block.align.to_le_bytes());
 	out.extend_from_slice(&c.block.len.to_le_bytes());
-	out.push(flags);
+	let has_page2 = !c.bytes_2.is_empty();
+	out.push(if has_page2 { flags | CODE_PAGE2 } else { flags });
 	out.extend_from_slice(&(c.block.code.len() as u32).to_le_bytes());
 	out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
 	out.extend_from_slice(payload);
@@ -663,6 +679,10 @@ fn write_record_with_code(out: &mut Vec<u8>, rec: &Record, flags: u8, payload: &
 	for s in &c.block.slots {
 		out.push(s.is_some() as u8);
 		out.extend_from_slice(&s.unwrap_or(0).to_le_bytes());
+	}
+	if has_page2 {
+		out.push(c.bytes_2.len() as u8);
+		out.extend_from_slice(&c.bytes_2);
 	}
 }
 
@@ -893,7 +913,18 @@ impl Db {
 	}
 
 	/// Zero-copy lookup: returns a view into the segment mmap for the first matching record.
-	pub(crate) fn find_view(&self, key: &Key, mut matches: impl FnMut(u16, &[u8]) -> bool) -> Option<CandView<'_>> {
+	#[allow(dead_code)]
+	pub(crate) fn find_view(&self, key: &Key, matches: impl FnMut(u16, &[u8]) -> bool) -> Option<CandView<'_>> {
+		self.find_view_p2(key, matches, |bytes_2| bytes_2.is_empty())
+	}
+
+	/// Zero-copy lookup validating both page-1 bytes and optional page-2 bytes for straddling blocks.
+	pub(crate) fn find_view_p2(
+		&self,
+		key: &Key,
+		mut matches: impl FnMut(u16, &[u8]) -> bool,
+		mut matches_p2: impl FnMut(&[u8]) -> bool,
+	) -> Option<CandView<'_>> {
 		let mut cur = *self.map.get(&Idx::of(key))?;
 		while cur != NO_ENTRY {
 			let entry = self.entries[cur as usize];
@@ -914,7 +945,9 @@ impl Db {
 			let is_v3 = self.seg_v3.get(entry.seg as usize).copied().unwrap_or(false);
 			let mut r = Rd { b, p: bytes_end };
 			if let Some(view) = read_record_tail(&mut r, o, code_len, bytes, is_v3) {
-				return Some(view);
+				if matches_p2(view.bytes_2) {
+					return Some(view);
+				}
 			}
 		}
 		None
@@ -943,8 +976,16 @@ impl Db {
 			}
 			let bytes_start = p + 6;
 			let Some(bytes_end) = bytes_start.checked_add(n) else { continue };
-			if b.get(bytes_start..bytes_end) == Some(r.cand.bytes.as_slice()) {
-				return true;
+			if let Some(bytes) = b.get(bytes_start..bytes_end)
+				&& bytes == r.cand.bytes.as_slice()
+			{
+				let is_v3 = self.seg_v3.get(entry.seg as usize).copied().unwrap_or(false);
+				let mut rd = Rd { b, p: bytes_end };
+				if let Some(view) = read_record_tail(&mut rd, o, code_len, bytes, is_v3)
+					&& view.bytes_2 == r.cand.bytes_2.as_slice()
+				{
+					return true;
+				}
 			}
 		}
 		false
@@ -969,6 +1010,7 @@ impl Db {
 			fnv(&mut h, &r.cand.off.to_le_bytes());
 			fnv(&mut h, &r.cand.code_len.to_le_bytes());
 			fnv(&mut h, &r.cand.bytes);
+			fnv(&mut h, &r.cand.bytes_2);
 			if let Some(&(last_h, count)) = session.get(&r.idx) {
 				if last_h == h || count >= MAX_SESSION_VERSIONS_PER_IDX {
 					continue;
@@ -976,13 +1018,14 @@ impl Db {
 			}
 			let k = (r.idx, r.cand.off, r.cand.code_len);
 			let bucket = seen.entry(k).or_default();
-			if bucket.iter().any(|&ui| unique_recs[ui].0.cand.bytes == r.cand.bytes) {
+			if bucket.iter().any(|&ui| unique_recs[ui].0.cand.bytes == r.cand.bytes && unique_recs[ui].0.cand.bytes_2 == r.cand.bytes_2) {
 				continue;
 			}
 			session.entry(r.idx).and_modify(|e| { e.0 = h; e.1 = e.1.saturating_add(1); }).or_insert((h, 1));
 			let (flags, payload) = encode_record_code(&r.cand.block.code);
+			let p2_extra = if r.cand.bytes_2.is_empty() { 0 } else { 1 + r.cand.bytes_2.len() };
 			bucket.push(unique_recs.len());
-			body_bytes += 63 + r.cand.bytes.len() + payload.len() + r.cand.block.relocs.len() * 12 + r.cand.block.slots.len() * 9;
+			body_bytes += 63 + r.cand.bytes.len() + payload.len() + r.cand.block.relocs.len() * 12 + r.cand.block.slots.len() * 9 + p2_extra;
 			unique_recs.push((r, flags, payload));
 		}
 		if unique_recs.is_empty() {
@@ -1041,6 +1084,7 @@ mod tests {
 				off: 0,
 				code_len: 1,
 				bytes: vec![0x90],
+				bytes_2: Vec::new(),
 				block: CompiledBlock { code: vec![0xC3; payload_len], align: 16, relocs: Vec::new(), slots: Vec::new(), len: 1 },
 			},
 		};
@@ -1131,6 +1175,7 @@ mod tests {
 				off: 0,
 				code_len: 1,
 				bytes: vec![0x90],
+				bytes_2: Vec::new(),
 				block: CompiledBlock { code: vec![0xC3; 16], align: 16, relocs: Vec::new(), slots: Vec::new(), len: 1 },
 			},
 		};
@@ -1167,6 +1212,7 @@ mod tests {
 				off: 0x10,
 				code_len: 3,
 				bytes: vec![0x55, 0x89, 0xE5],
+				bytes_2: Vec::new(),
 				block: CompiledBlock { code: code.clone(), align: 16, relocs: relocs.clone(), slots: slots.clone(), len: 2 },
 			},
 		};
@@ -1220,6 +1266,32 @@ mod tests {
 		let mut bad_slot_buf = Vec::new();
 		write_record(&mut bad_slot_buf, &bad_slot_rec);
 		assert!(read_record_view(&mut Rd { b: &bad_slot_buf, p: 0 }, true).is_none());
+	}
+
+	#[test]
+	fn straddling_page2_roundtrip_and_bounds() {
+		let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+		let dir = std::env::temp_dir().join(format!("vibe-jit-aot-p2-{}-{unique}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let _guard = TempDir(dir.clone());
+
+		let ver = 0x1234_5678_9ABC_DEF0u64;
+		let key = Key { rip: 0xC06A_1FFE, cs_base: 0, page: 0x1000, mode: 32, cs_limit: 0xFFFF_FFFF, ss_big: 1 };
+		let blk = CompiledBlock { code: vec![0x90u8; 16], align: 16, relocs: Vec::new(), slots: Vec::new(), len: 1 };
+		let r1 = Record::new(&key, 0xFFE, 2, &[0x8B, 0x85], &[0x10, 0x20, 0x00, 0x00], &blk);
+		let r2 = Record::new(&key, 0xFFE, 2, &[0x8B, 0x85], &[0x30, 0x40, 0x00, 0x00], &blk);
+		let db = Db::open(&dir, ver);
+		let path = db.write(&[r1, r2]).unwrap().expect("expected segment");
+		assert!(path.exists());
+		let db2 = Db::open(&dir, ver);
+		assert_eq!(db2.records, 2);
+		assert!(db2.find_view(&key, |o, b| o == 0xFFE && b == [0x8B, 0x85]).is_none());
+		let v2 = db2.find_view_p2(&key, |o, b| o == 0xFFE && b == [0x8B, 0x85], |b2| b2 == [0x30, 0x40, 0x00, 0x00]).expect("expected p2 match");
+		assert_eq!(v2.bytes_2, &[0x30, 0x40, 0x00, 0x00]);
+		let bad = Record::new(&key, 0xFFE, 2, &[0x8B, 0x85], &[0xAA; 15], &blk);
+		let mut bad_buf = Vec::new();
+		write_record(&mut bad_buf, &bad);
+		assert!(read_record_view(&mut Rd { b: &bad_buf, p: 0 }, true).is_none());
 	}
 
 	#[test]
