@@ -29,6 +29,7 @@ const NUDGE_IN_FLIGHT_NS: u64 = 250_000_000;
 /// Modern Windows edition layout for `win32k` / `win32kbase` cursor globals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModernWindowsEdition {
+	WinXp64,
 	WinVista,
 	Win7,
 	Win81,
@@ -50,6 +51,14 @@ struct KnownModernHint {
 }
 
 const KNOWN_MODERN_SYNC_HINTS: &[KnownModernHint] = &[
+	// Windows XP x64 (NT 5.2, win32k.sys): gpcur pair at 0x3A2F5E60, gptCursorAsync at +0x28, rcCursorClip at +0x70.
+	KnownModernHint {
+		edition: ModernWindowsEdition::WinXp64,
+		pair_pa: 0x3A2F_5E60,
+		ptr_bytes: 8,
+		pos_offset: 0x28,
+		clip_offset: Some(0x70),
+	},
 	// Tiny 7 x86 (win32k.sys): gpcur pair at 0x1EDD86C0, gptCursorAsync at +0x18, rcCursorClip at +0x50.
 	KnownModernHint {
 		edition: ModernWindowsEdition::Win7,

@@ -380,3 +380,10 @@
 - Root cause: With `vibe_run_ms_aligned` active, `256` warmup instructions compiles hot-looking setup paths before settling, adding bails and SMC invalidations on `win95` (also confirmed by `opt-wince420` where `w256` regressed `wince420` `4.71 -> 1.75` and `win95` `707 -> 103 MIPS`).
 - Fix or rule: Reverted `opt-win98/fix-w12u.patch` cleanly (`INTERP_WARMUP_INSNS = 1024`). `win95` immediately recovered to `99.92%` JIT, `bails=0`, `smc=0`, `875.28 MIPS` peak (under host load ~36).
 - Prevention: Always benchmark `win95` `probe_r11_wasm.mjs` + `bench_r20_w12e.mjs` (and check `bails=0`) before keeping any global `vibeWasmJitHost.ts` warmup/threshold tweak.
+
+## 2027-01-01 - Inverted WASM.SELECT operand order in fix-r13f.patch INT 2Eh
+- What went wrong: `fix-r13f.patch` pushed `(TMP_C & ~FLAG_IF, TMP_C, hi & 0x100)` before `WASM.SELECT` on `INT 2Eh`.
+- Symptom: WebAssembly `select` pops `(cond, val2, val1)` and returns `val1` when `cond != 0`, so interrupt gates (`0x8E`/`0xEE`, bit 8 = 0) kept `IF` while trap gates (`0x8F`/`0xEF`, bit 8 = 1) cleared `IF`. Both live `win2k` and `winxp` IDT `0x2E` gates have `attr=0xee`.
+- Root cause: swapped `val1`/`val2` operand order relative to the WebAssembly spec.
+- Fix or rule: caught during patch review before commit; flipped to `(TMP_C, TMP_C & ~FLAG_IF, hi & 0x100)` in Wave 13f (`d5895589`) and verified 4/4 bit-for-bit against `Cpu16.step()`.
+- Prevention: whenever emitting `WASM.SELECT`, add an inline comment stating `(val1=true, val2=false, cond)` and add a unit test asserting both `cond=0` and `cond!=0` branches.
