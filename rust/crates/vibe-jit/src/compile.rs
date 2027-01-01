@@ -41,6 +41,7 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_FNINIT: u8 = 0xF2;
 const CB_SWAP_CR3: u8 = 0xF3;
 const CB_XSAVE: u8 = 0xF4;
 const CB_LLDT_NULL: u8 = 0xF5;
@@ -1107,7 +1108,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 			(0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i)))
 		}
 		Fchs | Fabs | Fldz | Fld1 | Fldl2t | Fldl2e | Fldpi | Fldlg2 | Fldln2
-		| Fxam | Ftst | Fsqrt | Frndint | Fscale | F2xm1 | Fyl2x | Fcompp | Fucompp | Fnclex | Fclex => ins.op_count() == 0,
+		| Fxam | Ftst | Fsqrt | Frndint | Fscale | F2xm1 | Fyl2x | Fcompp | Fucompp | Fnclex | Fclex | Fninit => ins.op_count() == 0,
 		Fxch => (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
 		Ffree => ins.op_count() <= 1 && (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
 		Fcom | Fcomp => {
@@ -5359,6 +5360,7 @@ impl Tr<'_, '_> {
 			Fnstcw | Fstcw => self.x87_fnstcw(),
 			Fldcw => self.x87_fldcw(),
 			Fnclex | Fclex => self.x87_fnclex(),
+			Fninit => self.x87_fninit(),
 			Fldz | Fld1 => self.x87_const(m == Fld1),
 			Fldl2t | Fldl2e | Fldpi | Fldlg2 | Fldln2 => self.x87_const_extra(m),
 			Fxam => self.x87_misc(0),
@@ -6670,7 +6672,19 @@ impl Tr<'_, '_> {
 		let val = self.b.ins().bor(lo, hi_sh);
 		let miss_bb = self.b.create_block();
 		let hit_bb = self.b.create_block();
+		let done_bb = self.b.create_block();
 		self.b.set_cold_block(miss_bb);
+
+		// IA32_PRED_CMD (0x49, IBPB) is a no-op in vibe-cpu/src/sysmisc.rs:788; NT 10/11
+		// issues it on every kernel entry/context switch. Handling it inline avoids
+		// TrampCode3 and evict_jmp_cache(st) wipes without flushing FS/GS bases.
+		let pred_bb = self.b.create_block();
+		let after_pred_bb = self.b.create_block();
+		let is_pred = self.b.ins().icmp_imm_s(IntCC::Equal, idx, 0x49);
+		self.b.ins().brif(is_pred, pred_bb, &[], after_pred_bb, &[]);
+		self.b.switch_to_block(pred_bb);
+		self.b.ins().jump(done_bb, &[]);
+		self.b.switch_to_block(after_pred_bb);
 
 		let msrs: &[(i64, i32)] = &[
 			(0xC000_0100, off_seg_base(FS)),
@@ -6711,6 +6725,10 @@ impl Tr<'_, '_> {
 		self.gs_base = None;
 		self.invalidate_tlb_seg(FS);
 		self.invalidate_tlb_seg(GS);
+		self.b.ins().jump(done_bb, &[]);
+
+		self.flags = saved_flags;
+		self.b.switch_to_block(done_bb);
 	}
 
 	/// Inline 64-bit IRETQ fast path for same-selector CPL 0 returns (e.g. NT 5.2 x64
@@ -12179,6 +12197,32 @@ impl Tr<'_, '_> {
 		let nsw16 = self.b.ins().ireduce(types::I16, nsw);
 		self.b.ins().store(mf(), nsw16, self.st, OFF_FPU_SW);
 		self.x87_mark_dirty();
+	}
+
+	fn x87_fninit(&mut self) {
+		// Match vibe-cpu::fpu::exec (CR0.TS -> #NM) before modifying FPU state.
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let ts = self.b.ins().band_imm_s(cr0, CR0_TS as i64);
+		let no_ts = self.b.ins().icmp_imm_s(IntCC::Equal, ts, 0);
+		self.check(no_ts, NM);
+		self.ensure_fpu_loaded();
+		let cw = self.b.ins().iconst(types::I16, 0x037F);
+		let zero16 = self.b.ins().iconst(types::I16, 0);
+		let zero8 = self.b.ins().iconst(types::I8, 0);
+		let tag = self.b.ins().iconst(types::I16, 0xFFFFu16 as i16 as i64);
+		self.b.ins().store(mf(), cw, self.st, OFF_FPU_CW);
+		self.b.ins().store(mf(), zero16, self.st, OFF_FPU_SW);
+		self.b.ins().store(mf(), zero8, self.st, OFF_FPU_TOP);
+		self.b.ins().store(mf(), tag, self.st, OFF_FPU_TAG);
+		self.x87_mark_dirty();
+		self.simd_checked &= !(4 | 16);
+		if self.opts.machine {
+			// fpu_writeback does not overwrite fip/fcs/fdp/fds/fop, so clear them on cpu.fpu.
+			let f = self.sym(RELOC_HELPER, HELPER_HLE);
+			let id_v = self.b.ins().iconst(types::I32, CB_FNINIT as i64);
+			let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+			let _ = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		}
 	}
 
 	fn x87_wait(&mut self) {

@@ -4962,13 +4962,13 @@ impl Machine {
 				continue;
 			}
 			// Avoid collapsing to tiny slices whenever IF=0 (spinlocks/syscalls/interrupt
-			// handlers); only tighten to 128 when an IRQ, NMI, or IPI is actually pending.
+			// handlers); only tighten to 1024 when an IRQ, NMI, or IPI is actually pending.
 			let any_non_interruptible = (!self.cpu.sys.halted && !self.cpu.interruptible())
 				|| self.ap_cpus.iter().enumerate().any(|(i, ap)| {
 					!self.ap_wait_for_sipi[i] && !ap.sys.halted && !ap.interruptible()
 				});
 			let quantum = if any_non_interruptible {
-				if self.smp_has_pending_irq_or_ipi() { 512 } else { 2048 }
+				if self.smp_has_pending_irq_or_ipi() { 1024 } else { 8192 }
 			} else if self.smp_has_pending_irq_or_ipi() {
 				8192
 			} else {

@@ -3484,6 +3484,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_FNINIT: u8 = 0xF2;
 	const CB_SWAP_CR3: u8 = 0xF3;
 	const CB_XSAVE: u8 = 0xF4;
 	const CB_LLDT_NULL: u8 = 0xF5;
@@ -3510,6 +3511,16 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	}
 	if id == CB_CPUID {
 		return unsafe { hle_cpuid(ctx, st) };
+	}
+	if id == CB_FNINIT {
+		let c = unsafe { &*(ctx as *const Ctx) };
+		let fpu = unsafe { &mut (*c.cpu).fpu };
+		fpu.fip = 0;
+		fpu.fcs = 0;
+		fpu.fdp = 0;
+		fpu.fds = 0;
+		fpu.fop = 0;
+		return 1;
 	}
 	if id == CB_SWAP_CR3 {
 		return unsafe { hle_swap_cr3(ctx, st) };

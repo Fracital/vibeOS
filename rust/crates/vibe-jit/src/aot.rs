@@ -449,7 +449,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 37 to 38 for Rdsspd/Rdsspq NOPs and Xsaves/Xrstors CB_XSAVE lowering.
 // Bumped from 38 to 39 for in-place 64-bit MOV CR3 slot swap CB_SWAP_CR3 (0xF3).
 // Bumped from 40 to 41 for inline MOV CR2, r64/r32 in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 41;
+// Bumped from 41 to 42 for inline WRMSR IA32_PRED_CMD (0x49) no-op and Fninit (CB_FNINIT=0xF2).
+const AOT_CODEGEN_ABI_VERSION: u32 = 42;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
