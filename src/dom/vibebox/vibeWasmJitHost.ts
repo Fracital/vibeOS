@@ -142,6 +142,7 @@ export class VibeWasmJitHost {
 	private missCooldownSize = 0;
 	private fuseHotTargets = new Map<number, Map<number, number>>();
 	private fuseTotalBounces = new Map<number, number>();
+	private fuseLastJitInsns = new Map<number, number>();
 	private fuseCount = new Map<number, number>();
 	private fuseSeedSet = new Map<number, Set<number>>();
 	private fuseSuperBatchId = new Map<number, number>();
@@ -256,6 +257,7 @@ export class VibeWasmJitHost {
 		this.missCooldownSize = 0;
 		this.fuseHotTargets.clear();
 		this.fuseTotalBounces.clear();
+		this.fuseLastJitInsns.clear();
 		this.fuseCount.clear();
 		this.fuseSeedSet.clear();
 		this.fuseSuperBatchId.clear();
@@ -915,6 +917,16 @@ export class VibeWasmJitHost {
 			return false;
 		}
 		this.fuseTotalBounces.set(ctxKey, 0);
+		// Guard against rare timer/IRQ bounces (~1 per 10k+ JIT insns) evicting a converged
+		// 128-block super-batch; require >= 1 cross-batch bounce per 1024 JIT insns.
+		const curJit = this.stats.jitInsns;
+		const prevJit = this.fuseLastJitInsns.get(ctxKey) ?? 0;
+		this.fuseLastJitInsns.set(ctxKey, curJit);
+		const superIdNow = this.fuseSuperBatchId.get(ctxKey) ?? -1;
+		if (superIdNow !== -1 && (curJit - prevJit) > total * 1024) {
+			map.clear();
+			return false;
+		}
 		const minCount = Math.max(4, Math.floor(total * 0.005));
 		const hot = [...map.entries()].filter(([, c]) => c >= minCount).sort((a, b) => b[1] - a[1]);
 		map.clear();

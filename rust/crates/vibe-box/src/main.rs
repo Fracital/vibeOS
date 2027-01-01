@@ -1349,7 +1349,16 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 		}
 		// Windows Vista+ VIDEOPRT.SYS / vga.sys expects a real VGABIOS Option ROM at 0xC0000
 		// (55 AA signature and x86 INT 10h code) rather than zeros behind the HRT BIOS stub.
-		if o.title.contains("Vista") || o.vext.as_deref().is_some_and(|v| v == "vista" || v.contains("/vista.vext")) {
+		let needs_vgabios = ["Vista", "Windows 7", "Windows 8", "Windows 10", "Windows 11"]
+			.iter()
+			.any(|k| o.title.contains(k))
+			|| o.vext.as_deref().is_some_and(|v| {
+				matches!(v, "vista" | "win7" | "win81" | "win10" | "win11")
+					|| ["/vista.vext", "/win7.vext", "/win81.vext", "/win10.vext", "/win11.vext"]
+						.iter()
+						.any(|pat| v.contains(pat))
+			});
+		if needs_vgabios {
 			let root = repo_root();
 			if let Some(vgabios_path) = ["scripts/v86/bios/vgabios.bin", "scripts/v86/bios/bochs-vgabios.bin"]
 				.into_iter()

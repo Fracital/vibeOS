@@ -20,6 +20,11 @@ pub const TLB_BITS: usize = 12;
 pub const TLB_SIZE: usize = 1 << TLB_BITS;
 pub const TLB_MASK: u32 = (TLB_SIZE as u32) - 1;
 pub const TLB_INVALID: u32 = 0xFFFF_FFFF;
+const TLB_INVALID_U64: u64 = TLB_INVALID as u64;
+#[inline]
+fn pack_tlb(tag: u32, phys: u32) -> u64 {
+	(tag as u64) | ((phys as u64) << 32)
+}
 
 pub const EXIT_BUDGET: u32 = 0;
 pub const EXIT_CHAIN: u32 = 1;
@@ -185,10 +190,8 @@ pub struct JitTlbBank {
 	pub cr3: u32,
 	pub tlb_mode: u32,
 	pub last_used: u32,
-	pub tlb_r_tag: Box<[u32; TLB_SIZE]>,
-	pub tlb_r_phys: Box<[u32; TLB_SIZE]>,
-	pub tlb_w_tag: Box<[u32; TLB_SIZE]>,
-	pub tlb_w_phys: Box<[u32; TLB_SIZE]>,
+	pub tlb_r: Box<[u64; TLB_SIZE]>,
+	pub tlb_w: Box<[u64; TLB_SIZE]>,
 	pub tlb_r_global: Box<[u64; TLB_SIZE / 64]>,
 	pub tlb_w_global: Box<[u64; TLB_SIZE / 64]>,
 	pub tlb_tracked: Vec<(u16, u32, u32, u32, u32)>,
@@ -201,10 +204,8 @@ impl JitTlbBank {
 			cr3,
 			tlb_mode,
 			last_used: 0,
-			tlb_r_tag: Box::new([TLB_INVALID; TLB_SIZE]),
-			tlb_r_phys: Box::new([0; TLB_SIZE]),
-			tlb_w_tag: Box::new([TLB_INVALID; TLB_SIZE]),
-			tlb_w_phys: Box::new([0; TLB_SIZE]),
+			tlb_r: Box::new([TLB_INVALID_U64; TLB_SIZE]),
+			tlb_w: Box::new([TLB_INVALID_U64; TLB_SIZE]),
 			tlb_r_global: Box::new([0; TLB_SIZE / 64]),
 			tlb_w_global: Box::new([0; TLB_SIZE / 64]),
 			tlb_tracked: Vec::with_capacity(512),
@@ -242,10 +243,8 @@ pub struct CachedSegDesc {
 /// Persistent host-side JIT state owned by `Host`.
 pub struct JitContext {
 	pub state: JitState,
-	pub tlb_r_tag: Box<[u32; TLB_SIZE]>,
-	pub tlb_r_phys: Box<[u32; TLB_SIZE]>,
-	pub tlb_w_tag: Box<[u32; TLB_SIZE]>,
-	pub tlb_w_phys: Box<[u32; TLB_SIZE]>,
+	pub tlb_r: Box<[u64; TLB_SIZE]>,
+	pub tlb_w: Box<[u64; TLB_SIZE]>,
 	/// 512-byte bitmasks marking global (PTE.G && CR4.PGE) entries per TLB slot.
 	pub tlb_r_global: Box<[u64; TLB_SIZE / 64]>,
 	pub tlb_w_global: Box<[u64; TLB_SIZE / 64]>,
@@ -308,10 +307,8 @@ impl Default for JitContext {
 	fn default() -> Self {
 		let mut ctx = Self {
 			state: JitState::default(),
-			tlb_r_tag: Box::new([TLB_INVALID; TLB_SIZE]),
-			tlb_r_phys: Box::new([0; TLB_SIZE]),
-			tlb_w_tag: Box::new([TLB_INVALID; TLB_SIZE]),
-			tlb_w_phys: Box::new([0; TLB_SIZE]),
+			tlb_r: Box::new([TLB_INVALID_U64; TLB_SIZE]),
+			tlb_w: Box::new([TLB_INVALID_U64; TLB_SIZE]),
 			tlb_r_global: Box::new([0; TLB_SIZE / 64]),
 			tlb_w_global: Box::new([0; TLB_SIZE / 64]),
 			tlb_banks: Vec::new(),
@@ -357,10 +354,12 @@ impl Default for JitContext {
 
 impl JitContext {
 	pub fn refresh_ptrs(&mut self) {
-		self.state.tlb_r_tag_ptr = self.tlb_r_tag.as_mut_ptr() as u32;
-		self.state.tlb_r_phys_ptr = self.tlb_r_phys.as_mut_ptr() as u32;
-		self.state.tlb_w_tag_ptr = self.tlb_w_tag.as_mut_ptr() as u32;
-		self.state.tlb_w_phys_ptr = self.tlb_w_phys.as_mut_ptr() as u32;
+		// Pack (tag: u32, phys: u32) as u64 in tlb_r/tlb_w so hot reads/writes need 1 i64.load.
+		// Keep JitState *_phys_ptr fields in place (0) to preserve all struct ABI offsets.
+		self.state.tlb_r_tag_ptr = self.tlb_r.as_mut_ptr() as u32;
+		self.state.tlb_r_phys_ptr = 0;
+		self.state.tlb_w_tag_ptr = self.tlb_w.as_mut_ptr() as u32;
+		self.state.tlb_w_phys_ptr = 0;
 	}
 
 	#[inline]
@@ -386,13 +385,13 @@ impl JitContext {
 			let mut r_clear = !rg;
 			while r_clear != 0 {
 				let bit = r_clear.trailing_zeros() as usize;
-				self.tlb_r_tag[base + bit] = TLB_INVALID;
+				self.tlb_r[base + bit] = TLB_INVALID_U64;
 				r_clear &= r_clear - 1;
 			}
 			let mut w_clear = !wg;
 			while w_clear != 0 {
 				let bit = w_clear.trailing_zeros() as usize;
-				self.tlb_w_tag[base + bit] = TLB_INVALID;
+				self.tlb_w[base + bit] = TLB_INVALID_U64;
 				w_clear &= w_clear - 1;
 			}
 		}
@@ -400,8 +399,8 @@ impl JitContext {
 	}
 
 	pub fn flush_tlb(&mut self) {
-		self.tlb_r_tag.fill(TLB_INVALID);
-		self.tlb_w_tag.fill(TLB_INVALID);
+		self.tlb_r.fill(TLB_INVALID_U64);
+		self.tlb_w.fill(TLB_INVALID_U64);
 		self.tlb_r_global.fill(0);
 		self.tlb_w_global.fill(0);
 		self.tlb_banks.clear();
@@ -432,8 +431,8 @@ impl JitContext {
 			} else {
 				let s = slot as usize;
 				if s < TLB_SIZE {
-					self.tlb_r_tag[s] = TLB_INVALID;
-					self.tlb_w_tag[s] = TLB_INVALID;
+					self.tlb_r[s] = TLB_INVALID_U64;
+					self.tlb_w[s] = TLB_INVALID_U64;
 					Self::set_global_bit(&mut self.tlb_r_global, s, false);
 					Self::set_global_bit(&mut self.tlb_w_global, s, false);
 				}
@@ -492,10 +491,8 @@ impl JitContext {
 			let old_cr3 = self.last_cr3;
 			let old_mode = self.last_tlb_mode;
 			if let Some(pos) = self.tlb_banks.iter().position(|b| b.cr3 == old_cr3 && b.tlb_mode == old_mode) {
-				std::mem::swap(&mut self.tlb_r_tag, &mut self.tlb_banks[pos].tlb_r_tag);
-				std::mem::swap(&mut self.tlb_r_phys, &mut self.tlb_banks[pos].tlb_r_phys);
-				std::mem::swap(&mut self.tlb_w_tag, &mut self.tlb_banks[pos].tlb_w_tag);
-				std::mem::swap(&mut self.tlb_w_phys, &mut self.tlb_banks[pos].tlb_w_phys);
+				std::mem::swap(&mut self.tlb_r, &mut self.tlb_banks[pos].tlb_r);
+				std::mem::swap(&mut self.tlb_w, &mut self.tlb_banks[pos].tlb_w);
 				std::mem::swap(&mut self.tlb_r_global, &mut self.tlb_banks[pos].tlb_r_global);
 				std::mem::swap(&mut self.tlb_w_global, &mut self.tlb_banks[pos].tlb_w_global);
 				std::mem::swap(&mut self.tlb_tracked, &mut self.tlb_banks[pos].tlb_tracked);
@@ -504,10 +501,8 @@ impl JitContext {
 			} else if self.tlb_banks.len() < 4 {
 				let mut bank = JitTlbBank::new(old_cr3, old_mode);
 				bank.last_used = clock;
-				std::mem::swap(&mut self.tlb_r_tag, &mut bank.tlb_r_tag);
-				std::mem::swap(&mut self.tlb_r_phys, &mut bank.tlb_r_phys);
-				std::mem::swap(&mut self.tlb_w_tag, &mut bank.tlb_w_tag);
-				std::mem::swap(&mut self.tlb_w_phys, &mut bank.tlb_w_phys);
+				std::mem::swap(&mut self.tlb_r, &mut bank.tlb_r);
+				std::mem::swap(&mut self.tlb_w, &mut bank.tlb_w);
 				std::mem::swap(&mut self.tlb_r_global, &mut bank.tlb_r_global);
 				std::mem::swap(&mut self.tlb_w_global, &mut bank.tlb_w_global);
 				std::mem::swap(&mut self.tlb_tracked, &mut bank.tlb_tracked);
@@ -517,10 +512,8 @@ impl JitContext {
 				self.tlb_banks[evict_idx].cr3 = old_cr3;
 				self.tlb_banks[evict_idx].tlb_mode = old_mode;
 				self.tlb_banks[evict_idx].last_used = clock;
-				std::mem::swap(&mut self.tlb_r_tag, &mut self.tlb_banks[evict_idx].tlb_r_tag);
-				std::mem::swap(&mut self.tlb_r_phys, &mut self.tlb_banks[evict_idx].tlb_r_phys);
-				std::mem::swap(&mut self.tlb_w_tag, &mut self.tlb_banks[evict_idx].tlb_w_tag);
-				std::mem::swap(&mut self.tlb_w_phys, &mut self.tlb_banks[evict_idx].tlb_w_phys);
+				std::mem::swap(&mut self.tlb_r, &mut self.tlb_banks[evict_idx].tlb_r);
+				std::mem::swap(&mut self.tlb_w, &mut self.tlb_banks[evict_idx].tlb_w);
 				std::mem::swap(&mut self.tlb_r_global, &mut self.tlb_banks[evict_idx].tlb_r_global);
 				std::mem::swap(&mut self.tlb_w_global, &mut self.tlb_banks[evict_idx].tlb_w_global);
 				std::mem::swap(&mut self.tlb_tracked, &mut self.tlb_banks[evict_idx].tlb_tracked);
@@ -528,18 +521,16 @@ impl JitContext {
 			}
 		}
 		if let Some(pos) = self.tlb_banks.iter().position(|b| b.cr3 == cr3 && b.tlb_mode == tlb_mode) {
-			std::mem::swap(&mut self.tlb_r_tag, &mut self.tlb_banks[pos].tlb_r_tag);
-			std::mem::swap(&mut self.tlb_r_phys, &mut self.tlb_banks[pos].tlb_r_phys);
-			std::mem::swap(&mut self.tlb_w_tag, &mut self.tlb_banks[pos].tlb_w_tag);
-			std::mem::swap(&mut self.tlb_w_phys, &mut self.tlb_banks[pos].tlb_w_phys);
+			std::mem::swap(&mut self.tlb_r, &mut self.tlb_banks[pos].tlb_r);
+			std::mem::swap(&mut self.tlb_w, &mut self.tlb_banks[pos].tlb_w);
 			std::mem::swap(&mut self.tlb_r_global, &mut self.tlb_banks[pos].tlb_r_global);
 			std::mem::swap(&mut self.tlb_w_global, &mut self.tlb_banks[pos].tlb_w_global);
 			std::mem::swap(&mut self.tlb_tracked, &mut self.tlb_banks[pos].tlb_tracked);
 			std::mem::swap(&mut self.tlb_tracked_overflow, &mut self.tlb_banks[pos].tlb_tracked_overflow);
 			self.tlb_banks.swap_remove(pos);
 		} else {
-			self.tlb_r_tag.fill(TLB_INVALID);
-			self.tlb_w_tag.fill(TLB_INVALID);
+			self.tlb_r.fill(TLB_INVALID_U64);
+			self.tlb_w.fill(TLB_INVALID_U64);
 			self.tlb_r_global.fill(0);
 			self.tlb_w_global.fill(0);
 			self.tlb_tracked.clear();
@@ -809,15 +800,17 @@ impl JitContext {
 		if self.gdt_pages.insert(phys_page) {
 			if let Some(host_ptr) = ram.page_ptr_ro(phys_page as u64).map(|p| p as u32) {
 				for i in 0..TLB_SIZE {
-					if self.tlb_w_tag[i] != TLB_INVALID && self.tlb_w_phys[i] == host_ptr {
-						self.tlb_w_tag[i] = TLB_INVALID;
+					let entry = self.tlb_w[i];
+					if (entry as u32) != TLB_INVALID && ((entry >> 32) as u32) == host_ptr {
+						self.tlb_w[i] = TLB_INVALID_U64;
 						Self::set_global_bit(&mut self.tlb_w_global, i, false);
 					}
 				}
 				for bank in &mut self.tlb_banks {
 					for i in 0..TLB_SIZE {
-						if bank.tlb_w_tag[i] != TLB_INVALID && bank.tlb_w_phys[i] == host_ptr {
-							bank.tlb_w_tag[i] = TLB_INVALID;
+						let entry = bank.tlb_w[i];
+						if (entry as u32) != TLB_INVALID && ((entry >> 32) as u32) == host_ptr {
+							bank.tlb_w[i] = TLB_INVALID_U64;
 							Self::set_global_bit(&mut bank.tlb_w_global, i, false);
 						}
 					}
@@ -1184,10 +1177,10 @@ impl JitContext {
 		for (slot, off) in self.vram_tlb_slots.drain(..) {
 			let s = slot as usize;
 			if s < TLB_SIZE {
-				self.tlb_w_tag[s] = TLB_INVALID;
+				self.tlb_w[s] = TLB_INVALID_U64;
 				Self::set_global_bit(&mut self.tlb_w_global, s, false);
 				for bank in &mut self.tlb_banks {
-					bank.tlb_w_tag[s] = TLB_INVALID;
+					bank.tlb_w[s] = TLB_INVALID_U64;
 					Self::set_global_bit(&mut bank.tlb_w_global, s, false);
 				}
 			}
@@ -1195,10 +1188,10 @@ impl JitContext {
 		}
 		if overflow {
 			// Evict every writable TLB slot so 2049th+ VRAM pages trap and re-dirty next batch.
-			self.tlb_w_tag.fill(TLB_INVALID);
+			self.tlb_w.fill(TLB_INVALID_U64);
 			self.tlb_w_global.fill(0);
 			for bank in &mut self.tlb_banks {
-				bank.tlb_w_tag.fill(TLB_INVALID);
+				bank.tlb_w.fill(TLB_INVALID_U64);
 				bank.tlb_w_global.fill(0);
 			}
 		}
@@ -1246,13 +1239,11 @@ impl JitContext {
 			if is_svga_lfb_page(phys, Some((lfb_base, lfb_len))) {
 				let off = phys - lfb_base;
 				let host_ptr = unsafe { vram_ptr.add(off as usize) } as u32;
-				self.tlb_r_tag[slot] = vpn;
-				self.tlb_r_phys[slot] = host_ptr;
+				self.tlb_r[slot] = pack_tlb(vpn, host_ptr);
 				Self::set_global_bit(&mut self.tlb_r_global, slot, is_global);
 				if writable && (is_write || dirty) {
-					let was_mapped_w = self.tlb_w_tag[slot] == vpn;
-					self.tlb_w_tag[slot] = vpn;
-					self.tlb_w_phys[slot] = host_ptr;
+					let was_mapped_w = (self.tlb_w[slot] as u32) == vpn;
+					self.tlb_w[slot] = pack_tlb(vpn, host_ptr);
 					// Never pin writable VRAM slots as global so dirty-tracking eviction stays exact.
 					Self::set_global_bit(&mut self.tlb_w_global, slot, false);
 					if !was_mapped_w {
@@ -1264,7 +1255,7 @@ impl JitContext {
 						}
 					}
 				} else {
-					self.tlb_w_tag[slot] = TLB_INVALID;
+					self.tlb_w[slot] = TLB_INVALID_U64;
 					Self::set_global_bit(&mut self.tlb_w_global, slot, false);
 				}
 				if paging && !pae {
@@ -1318,11 +1309,10 @@ impl JitContext {
 				return 0;
 			};
 			let host_ptr = ptr as u32;
-			self.tlb_r_tag[slot] = vpn;
-			self.tlb_r_phys[slot] = host_ptr;
+			let packed = pack_tlb(vpn, host_ptr);
+			self.tlb_r[slot] = packed;
 			Self::set_global_bit(&mut self.tlb_r_global, slot, is_global);
-			self.tlb_w_tag[slot] = vpn;
-			self.tlb_w_phys[slot] = host_ptr;
+			self.tlb_w[slot] = packed;
 			Self::set_global_bit(&mut self.tlb_w_global, slot, is_global);
 			if paging && !pae {
 				self.track_tlb_slot_32(ram, cr3, va, slot as u16);
@@ -1333,15 +1323,14 @@ impl JitContext {
 			Some(p) => (p as u32, false),
 			None => (self.zero_page.as_ptr() as u32, true),
 		};
-		self.tlb_r_tag[slot] = vpn;
-		self.tlb_r_phys[slot] = host_ptr;
+		let packed = pack_tlb(vpn, host_ptr);
+		self.tlb_r[slot] = packed;
 		Self::set_global_bit(&mut self.tlb_r_global, slot, is_global);
 		if writable && dirty && !is_zero_backing && !self.code_pages.contains(&phys) && !self.gdt_pages.contains(&phys) {
-			self.tlb_w_tag[slot] = vpn;
-			self.tlb_w_phys[slot] = host_ptr;
+			self.tlb_w[slot] = packed;
 			Self::set_global_bit(&mut self.tlb_w_global, slot, is_global);
 		} else {
-			self.tlb_w_tag[slot] = TLB_INVALID;
+			self.tlb_w[slot] = TLB_INVALID_U64;
 			Self::set_global_bit(&mut self.tlb_w_global, slot, false);
 		}
 		if paging && !pae {
@@ -1360,15 +1349,17 @@ impl JitContext {
 			if let Some(host_ptr) = ptr_opt {
 				self.code_page_ptrs.insert(host_ptr);
 				for i in 0..TLB_SIZE {
-					if self.tlb_w_tag[i] != TLB_INVALID && self.tlb_w_phys[i] == host_ptr {
-						self.tlb_w_tag[i] = TLB_INVALID;
+					let entry = self.tlb_w[i];
+					if (entry as u32) != TLB_INVALID && ((entry >> 32) as u32) == host_ptr {
+						self.tlb_w[i] = TLB_INVALID_U64;
 						Self::set_global_bit(&mut self.tlb_w_global, i, false);
 					}
 				}
 				for bank in &mut self.tlb_banks {
 					for i in 0..TLB_SIZE {
-						if bank.tlb_w_tag[i] != TLB_INVALID && bank.tlb_w_phys[i] == host_ptr {
-							bank.tlb_w_tag[i] = TLB_INVALID;
+						let entry = bank.tlb_w[i];
+						if (entry as u32) != TLB_INVALID && ((entry >> 32) as u32) == host_ptr {
+							bank.tlb_w[i] = TLB_INVALID_U64;
 							Self::set_global_bit(&mut bank.tlb_w_global, i, false);
 						}
 					}
@@ -1705,6 +1696,12 @@ impl WasmBuf {
 		self.uleb(off);
 	}
 	#[inline]
+	fn load64_a3(&mut self, off: u32) {
+		self.u8(op::I64_LOAD);
+		self.u8(3);
+		self.uleb(off);
+	}
+	#[inline]
 	fn store64_u1(&mut self, off: u32) {
 		self.u8(op::I64_STORE);
 		self.u8(0);
@@ -1872,25 +1869,26 @@ impl Emitter {
 				self.emit_exit(bail_eip, EXIT_BAIL, extra_depth + 1);
 				self.w.u8(op::END);
 			}
-			// vpn = addr >> 12; slot = (vpn & TLB_MASK) << 2
+			// vpn = addr >> 12; slot = (vpn & TLB_MASK) << 3 (packed u64: low32=tag, high32=phys)
 			self.w.lget(L_ADDR);
 			self.w.u32c(12);
 			self.w.u8(op::I32_SHR_U);
 			self.w.ltee(L_VPN);
 			self.w.u32c(TLB_MASK);
 			self.w.u8(op::I32_AND);
-			self.w.u32c(2);
+			self.w.u32c(3);
 			self.w.u8(op::I32_SHL);
 			self.w.lset(L_SLOT);
 
-			let tag_ptr = if is_write { L_TLB_WT } else { L_TLB_RT };
-			let phys_ptr = if is_write { L_TLB_WP } else { L_TLB_RP };
+			let tlb_ptr = if is_write { L_TLB_WT } else { L_TLB_RT };
 
-			// Check tag == vpn; on miss, call env.tlb_miss(addr, is_write)
-			self.w.lget(tag_ptr);
+			// Single aligned i64.load fetches both tag and host page pointer from one cache line.
+			self.w.lget(tlb_ptr);
 			self.w.lget(L_SLOT);
 			self.w.u8(op::I32_ADD);
-			self.w.load32(0);
+			self.w.load64_a3(0);
+			self.w.ltee(L_I64_A);
+			self.w.u8(op::I32_WRAP_I64);
 			self.w.lget(L_VPN);
 			self.w.u8(op::I32_NE);
 			self.w.u8(op::IF);
@@ -1916,13 +1914,19 @@ impl Emitter {
 				self.emit_exit(bail_eip, EXIT_TLB_MISS_R, extra_depth + 2);
 			}
 			self.w.u8(op::END);
-			self.w.u8(op::END);
-
-			// L_PHYS = tlb_phys[slot] + (addr & 0xFFF)  (direct host linear-memory pointer!)
-			self.w.lget(phys_ptr);
+			self.w.lget(tlb_ptr);
 			self.w.lget(L_SLOT);
 			self.w.u8(op::I32_ADD);
-			self.w.load32(0);
+			self.w.load64_a3(0);
+			self.w.lset(L_I64_A);
+			self.w.u8(op::END);
+
+			// L_PHYS = (entry >> 32) + (addr & 0xFFF)  (direct host linear-memory pointer!)
+			self.w.lget(L_I64_A);
+			self.w.u8(op::I64_CONST);
+			self.w.sleb64(32);
+			self.w.u8(op::I64_SHR_U);
+			self.w.u8(op::I32_WRAP_I64);
 			if width > 1 {
 				self.w.lget(L_PHYS);
 			} else {
@@ -1981,7 +1985,7 @@ impl Emitter {
 				self.w.ltee(L_VPN);
 				self.w.u32c(TLB_MASK);
 				self.w.u8(op::I32_AND);
-				self.w.u32c(2);
+				self.w.u32c(3);
 				self.w.u8(op::I32_SHL);
 				self.w.lset(L_SLOT);
 				self.w.lget(L_TLB_WT);
@@ -7341,24 +7345,57 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.u8(op::END);
 			}
 			Instr::RetFar { imm } => {
-				// Load new_cs ([esp+4]) and new_eip ([esp]) before mutating ESP so any TLB miss
-				// or cross-CS far return bails cleanly to vibe-cpu.
+				// Same-CS 32-bit RETF fast path, plus WinCE CPL-0 -> CPL-1 RETF (imm==0, CS=0x19,
+				// SS=0x21, miss_va=3; NK.EXE 0x8020d25b/0x8020d212). Reuses ST_R1_IRET_OK and
+				// vibe_jit_sync_out miss_va=3 while leaving EFLAGS untouched.
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
 				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
 				em.emit_load_mem(4, cur, 0);
 				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+				em.w.lset(L_TMP_C); // new_cs
+				em.w.lget(L_TMP_C);
 				em.w.lget(L_STATE); em.w.load32(ST_CS_SEL);
-				em.w.u8(op::I32_NE);
+				em.w.u8(op::I32_EQ);
 				em.w.u8(op::IF); em.w.u8(op::VOID);
-				em.emit_exit(di.eip, EXIT_BAIL, 1);
-				em.w.u8(op::END);
+				// Branch A (depth +1): same-CS RETF
 				em.w.lget(L_ESP); em.w.lset(L_ADDR);
-				em.emit_load_mem(4, cur, 0);
+				em.emit_load_mem(4, cur, 1);
 				em.w.lset(L_TMP_A);
 				em.w.lget(L_ESP); em.w.u32c(8 + *imm as u32); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
-				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 0);
+				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 1);
+				em.w.u8(op::ELSE);
+				// Branch B (depth +1): WinCE CPL-0 -> CPL-1 RETF (imm==0, CS=0x19, SS=0x21)
+				if *imm == 0 {
+					em.w.lget(L_STATE); em.w.load32(ST_R1_IRET_OK); em.w.u8(op::I32_EQZ);
+					em.w.lget(L_TMP_C); em.w.u32c(0x0019); em.w.u8(op::I32_NE);
+					em.w.u8(op::I32_OR);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(di.eip, EXIT_BAIL, 2);
+					em.w.u8(op::END);
+					em.w.lget(L_ESP); em.w.u32c(12); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_load_mem(4, cur, 1);
+					em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.u32c(0x0021); em.w.u8(op::I32_NE);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(di.eip, EXIT_BAIL, 2);
+					em.w.u8(op::END);
+					em.w.lget(L_ESP); em.w.u32c(8); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_load_mem(4, cur, 1);
+					em.w.lset(L_TMP_D); // new_esp
+					em.w.lget(L_ESP); em.w.lset(L_ADDR);
+					em.emit_load_mem(4, cur, 1);
+					em.w.lset(L_TMP_A); // new_eip
+					em.w.lget(L_TMP_D); em.w.lset(L_ESP);
+					em.w.lget(L_STATE); em.w.u32c(3); em.w.store32(ST_MISS_VA);
+					count_acc += 1;
+					flush_budget(em, &mut count_acc, 0, EXIT_BUDGET);
+					em.emit_exit_local_eip(L_TMP_A, EXIT_BUDGET, 1);
+				} else {
+					em.emit_exit(di.eip, EXIT_BAIL, 1);
+				}
+				em.w.u8(op::END);
 			}
 			Instr::JmpIndR { reg } => {
 				if em.is32 {
@@ -7835,17 +7872,17 @@ mod tests {
 		let cr3 = pdpt_pa as u32;
 		assert_eq!(ctx.fill_tlb_pge(&mut ram, cr3, 0x1000, true, true, true, true, None, true), 1);
 		assert_eq!(ctx.fill_tlb_pge(&mut ram, cr3, 0x2000, true, true, true, false, None, true), 1);
-		assert_eq!(ctx.tlb_r_tag[1], 1);
-		assert_eq!(ctx.tlb_r_tag[2], 2);
-		assert_eq!(ctx.tlb_w_tag[2], 2);
+		assert_eq!(ctx.tlb_r[1] as u32, 1);
+		assert_eq!(ctx.tlb_r[2] as u32, 2);
+		assert_eq!(ctx.tlb_w[2] as u32, 2);
 		ctx.flush_tlb_nonglobal();
-		assert_eq!(ctx.tlb_r_tag[1], TLB_INVALID);
-		assert_eq!(ctx.tlb_w_tag[1], TLB_INVALID);
-		assert_eq!(ctx.tlb_r_tag[2], 2);
-		assert_eq!(ctx.tlb_w_tag[2], 2);
+		assert_eq!(ctx.tlb_r[1] as u32, TLB_INVALID);
+		assert_eq!(ctx.tlb_w[1] as u32, TLB_INVALID);
+		assert_eq!(ctx.tlb_r[2] as u32, 2);
+		assert_eq!(ctx.tlb_w[2] as u32, 2);
 		ctx.flush_tlb();
-		assert_eq!(ctx.tlb_r_tag[2], TLB_INVALID);
-		assert_eq!(ctx.tlb_w_tag[2], TLB_INVALID);
+		assert_eq!(ctx.tlb_r[2] as u32, TLB_INVALID);
+		assert_eq!(ctx.tlb_w[2] as u32, TLB_INVALID);
 	}
 
 	#[test]
