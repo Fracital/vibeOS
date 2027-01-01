@@ -234,6 +234,7 @@ export class VibeDosMachine {
 	private lastStepWallMs: number | null = null;
 	private guestTimeNs = 0;
 	private rtcWarpAccumNs = 0;
+	private idleWarpCreditNs = 16_000_000;
 	private usbFrameAccumNs = 0;
 	private lastMouseX: number | null = null;
 	private lastMouseY: number | null = null;
@@ -805,6 +806,7 @@ export class VibeDosMachine {
 		this.lastStepWallMs = null;
 		this.guestTimeNs = 0;
 		this.rtcWarpAccumNs = 0;
+		this.idleWarpCreditNs = 16_000_000;
 		this.usbFrameAccumNs = 0;
 		for (let i = 0; i < this.apCpus.length; i++) {
 			const ap = this.apCpus[i];
@@ -1234,7 +1236,9 @@ export class VibeDosMachine {
 			// Warp directly to the nearest PIT / APIC / HPET interrupt deadline and, if an IRQ
 			// wakes the CPU with remaining frame budget, resume execution inside the same frame
 			// so KiIdleLoop / HalProcessorIdle waits do not stall a full host frame per HLT.
+			this.idleWarpCreditNs = Math.min(32_000_000, this.idleWarpCreditNs + wallNs);
 			for (let warpRound = 0; warpRound < 4 && this.cpu.halted && !this.cpu.terminated; warpRound++) {
+				if (this.idleWarpCreditNs < 1_000_000) break;
 				const ch0 = this.memory.pit.channels[0];
 				const ticksToFire = ch0.count > 0 ? ch0.count : (ch0.reload > 0 ? ch0.reload : 0x10000);
 				const pitNs = Math.max(1_000, Math.ceil((ticksToFire * 1_000_000_000) / 1_193_182));
@@ -1260,16 +1264,22 @@ export class VibeDosMachine {
 					this.guestTimeNs,
 				);
 
-				const warpNs = decision.canWarp ? decision.warpNs : Math.max(1_000, Math.min(pitNs, 8_000_000));
+				const rawWarpNs = decision.canWarp ? decision.warpNs : Math.max(1_000, Math.min(pitNs, 8_000_000));
+				const warpNs = Math.min(rawWarpNs, this.idleWarpCreditNs);
+				this.idleWarpCreditNs -= warpNs;
+				const creditClamped = warpNs < rawWarpNs;
 				this.guestTimeNs += warpNs;
-				if (decision.canWarp && decision.warpCycles > 0) {
-					this.cpu.cycles += decision.warpCycles;
+				const effWarpCycles = decision.canWarp && decision.warpCycles > 0
+					? (creditClamped ? Math.floor((decision.warpCycles * warpNs) / Math.max(1, rawWarpNs)) : decision.warpCycles)
+					: 0;
+				if (effWarpCycles > 0) {
+					this.cpu.cycles += effWarpCycles;
 				}
 
 				this.pitInsnAccum = 0;
 				this.pitTickFrac = 0;
 				const pitAdvanceTicks =
-					!decision.canWarp || (decision.source === 'pit' && !decision.clamped)
+					!creditClamped && (!decision.canWarp || (decision.source === 'pit' && !decision.clamped))
 						? ticksToFire
 						: Math.max(1, Math.min(ticksToFire, Math.ceil((warpNs * 1_193_182) / 1_000_000_000)));
 				const pitFired = this.memory.pit.tick(pitAdvanceTicks);
@@ -1284,7 +1294,7 @@ export class VibeDosMachine {
 				this.hpet.tick(warpNs);
 				this.acpiPm.advanceNs(warpNs);
 				const apicCycles = decision.canWarp
-					? Math.max(lapicCycles ?? 0, decision.warpCycles, Math.max(10000, cycles))
+					? (creditClamped ? Math.max(1, effWarpCycles) : Math.max(lapicCycles ?? 0, effWarpCycles, Math.max(10000, cycles)))
 					: Math.max(10000, cycles);
 				this.apic.tick(apicCycles);
 				for (let i = 0; i < this.apApics.length; i++) {
@@ -1821,6 +1831,7 @@ export class VibeDosMachine {
 		this.resetRequested = false;
 		this.pitTickFrac = 0;
 		this.lastStepWallMs = null;
+		this.idleWarpCreditNs = 16_000_000;
 		restoreVibeDosSnapshot(this, buf);
 		this.guestKernelHle.onRestore();
 		this.guestKernelHle64.onRestore();

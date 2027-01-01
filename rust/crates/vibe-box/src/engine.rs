@@ -421,7 +421,19 @@ impl Engine for RustEngine {
 			done = done.saturating_add(s.instructions);
 			halted = s.halted;
 			remaining = remaining.saturating_sub(step);
-			if s.instructions == 0 || self.m.board.hw.reset_requested {
+			if self.m.board.hw.reset_requested {
+				if let Ok(()) = self.m.reboot_preserving_disks() {
+					self.windows_root = None;
+					self.last_root_scan = None;
+					self.last_cursor_poll = None;
+					self.last_cursor_shape = None;
+					self.guest_mouse_sync.reset();
+					self.modern_mouse_sync.reset();
+					continue;
+				}
+				break;
+			}
+			if s.instructions == 0 {
 				break;
 			}
 		}
