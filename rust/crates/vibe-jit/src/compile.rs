@@ -41,6 +41,7 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_LTR: u8 = 0xF0;
 const CB_LSL: u8 = 0xF1;
 const CB_FNINIT: u8 = 0xF2;
 const CB_SWAP_CR3: u8 = 0xF3;
@@ -554,6 +555,10 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
 		Cpuid => !ins.has_lock_prefix(),
 		Lldt if ins.op_count() == 1
+			&& ins.op0_kind() == OpKind::Register
+			&& ins.op0_register().is_gpr()
+			&& ins.op0_register().size() == 2 => true,
+		Ltr if ins.op_count() == 1
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op0_register().is_gpr()
 			&& ins.op0_register().size() == 2 => true,
@@ -2955,6 +2960,7 @@ impl Tr<'_, '_> {
 		// Flat/non-machine fallback: inline cache on miss.
 		let sa = self.sym(RELOC_SLOT, self.slots.len() as u32);
 		self.slots.push(None);
+		let bv = self.b.use_var(self.budget);
 		let ic_f = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, 0);
 		let ic_need = self.b.ins().load(types::I64, MemFlagsData::trusted(), sa, OFF_SLOT_LEN);
 		let ic_has_budget = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, bv, ic_need);
@@ -4354,6 +4360,8 @@ impl Tr<'_, '_> {
 				let zero = self.b.ins().icmp_imm_s(IntCC::Equal, c, 0);
 				if self.ins.op0_kind() == OpKind::Memory {
 					let saved_w = self.tlb_cache_w.clone();
+					let saved_r = self.tlb_cache_r.clone();
+					let saved_seg = self.seg_cache;
 					let wr = self.b.create_block();
 					let done = self.b.create_block();
 					self.b.ins().brif(zero, done, &[], wr, &[]);
@@ -4362,6 +4370,8 @@ impl Tr<'_, '_> {
 					self.b.ins().jump(done, &[]);
 					self.b.switch_to_block(done);
 					self.tlb_cache_w = saved_w;
+					self.tlb_cache_r = saved_r;
+					self.seg_cache = saved_seg;
 				} else {
 					let nr = self.b.ins().select(zero, d, r);
 					self.write_op(0, nr);
@@ -4385,6 +4395,8 @@ impl Tr<'_, '_> {
 				let zero = self.b.ins().icmp_imm_s(IntCC::Equal, c, 0);
 				if self.ins.op0_kind() == OpKind::Memory {
 					let saved_w = self.tlb_cache_w.clone();
+					let saved_r = self.tlb_cache_r.clone();
+					let saved_seg = self.seg_cache;
 					let wr = self.b.create_block();
 					let done = self.b.create_block();
 					self.b.ins().brif(zero, done, &[], wr, &[]);
@@ -4393,6 +4405,8 @@ impl Tr<'_, '_> {
 					self.b.ins().jump(done, &[]);
 					self.b.switch_to_block(done);
 					self.tlb_cache_w = saved_w;
+					self.tlb_cache_r = saved_r;
+					self.seg_cache = saved_seg;
 				} else {
 					let nr = self.b.ins().select(zero, d, r);
 					self.write_op(0, nr);
@@ -5119,6 +5133,11 @@ impl Tr<'_, '_> {
 			}
 			Lldt => {
 				if self.lldt_op() {
+					return true;
+				}
+			}
+			Ltr => {
+				if self.ltr_op() {
 					return true;
 				}
 			}
@@ -6595,6 +6614,68 @@ impl Tr<'_, '_> {
 		false
 	}
 
+	/// Fast path for 32-bit CPL0 GDT available-TSS `LTR r16` (hot in NT `SwapContext`);
+	/// non-32-bit mode, LDT/null/busy selectors, and faults bail cleanly to the interpreter.
+	fn ltr_op(&mut self) -> bool {
+		if !self.opts.machine || self.mode != 32 {
+			let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+			let bv = self.b.use_var(self.budget);
+			let bv = self.b.ins().iadd_imm_s(bv, back);
+			self.b.def_var(self.budget, bv);
+			let cur_ip = self.c(self.ip);
+			self.store_state(cur_ip);
+			let code3 = self.b.ins().iconst(types::I32, 3);
+			self.b.ins().return_(&[code3]);
+			return true;
+		}
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let is_prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let not_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let raw = self.read_op(0);
+		let sel = self.b.ins().band_imm_s(raw, 0xFFFF);
+		let idx = self.b.ins().band_imm_s(sel, 0xFFFC);
+		let not_null = self.b.ins().icmp_imm_s(IntCC::NotEqual, idx, 0);
+		let ti = self.b.ins().band_imm_s(sel, 4);
+		let is_gdt = self.b.ins().icmp_imm_s(IntCC::Equal, ti, 0);
+		let ok = self.b.ins().band(is_prot, not_v86);
+		let ok = self.b.ins().band(ok, cpl0);
+		let ok = self.b.ins().band(ok, not_null);
+		let ok = self.b.ins().band(ok, is_gdt);
+		let fast_bb = self.b.create_block();
+		let bail_bb = self.b.create_block();
+		self.b.set_cold_block(bail_bb);
+		self.b.ins().brif(ok, fast_bb, &[], bail_bb, &[]);
+		let saved = self.flags;
+		self.b.switch_to_block(bail_bb);
+		let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+		let bv = self.b.use_var(self.budget);
+		let bv = self.b.ins().iadd_imm_s(bv, back);
+		self.b.def_var(self.budget, bv);
+		let cur_ip = self.c(self.ip);
+		self.store_state(cur_ip);
+		let code3 = self.b.ins().iconst(types::I32, 3);
+		self.b.ins().return_(&[code3]);
+		self.flags = saved;
+		self.b.switch_to_block(fast_bb);
+		self.b.ins().store(mf(), sel, self.st, OFF_SCRATCH);
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id_v = self.b.ins().iconst(types::I32, CB_LTR as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		let res = self.b.inst_results(call)[0];
+		let done = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, 0);
+		let cont_bb = self.b.create_block();
+		self.b.ins().brif(done, cont_bb, &[], bail_bb, &[]);
+		self.flags = saved;
+		self.b.switch_to_block(cont_bb);
+		false
+	}
+
 	/// Inline CPUID via `HELPER_HLE(CB_CPUID)` so guest feature/topology probes stay inside
 	/// compiled blocks instead of exiting to the interpreter (CPL 0 and CPL 3, modes 16/32/64).
 	fn cpuid_op(&mut self) {
@@ -6898,6 +6979,8 @@ impl Tr<'_, '_> {
 			if static_cnt.is_none() {
 				if self.ins.op0_kind() == OpKind::Memory {
 					let saved_w = self.tlb_cache_w.clone();
+					let saved_r = self.tlb_cache_r.clone();
+					let saved_seg = self.seg_cache;
 					let zero = self.b.ins().icmp_imm_s(IntCC::Equal, cnt, 0);
 					let wr = self.b.create_block();
 					let done = self.b.create_block();
@@ -6907,6 +6990,8 @@ impl Tr<'_, '_> {
 					self.b.ins().jump(done, &[]);
 					self.b.switch_to_block(done);
 					self.tlb_cache_w = saved_w;
+					self.tlb_cache_r = saved_r;
+					self.seg_cache = saved_seg;
 				} else {
 					let r = if matches!(m, Rol | Ror) && w < 64 {
 						let zero = self.b.ins().icmp_imm_s(IntCC::Equal, cnt, 0);
@@ -7012,6 +7097,8 @@ impl Tr<'_, '_> {
 				if self.ins.op0_kind() == OpKind::Memory {
 					// a zero count reads the operand but does not write it back
 					let saved_w = self.tlb_cache_w.clone();
+					let saved_r = self.tlb_cache_r.clone();
+					let saved_seg = self.seg_cache;
 					let wr = self.b.create_block();
 					let done = self.b.create_block();
 					self.b.ins().brif(zero, done, &[], wr, &[]);
@@ -7020,6 +7107,8 @@ impl Tr<'_, '_> {
 					self.b.ins().jump(done, &[]);
 					self.b.switch_to_block(done);
 					self.tlb_cache_w = saved_w;
+					self.tlb_cache_r = saved_r;
+					self.seg_cache = saved_seg;
 				} else {
 					let r = self.b.ins().select(zero, v, res);
 					self.write_op(0, r);
@@ -11918,6 +12007,8 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(do_write, wr, &[], commit, &[]);
 
 		let saved_w = self.tlb_cache_w.clone();
+		let saved_r = self.tlb_cache_r.clone();
+		let saved_seg = self.seg_cache;
 		self.b.switch_to_block(wr);
 		let lin = self.mem_lin(n as u64, None);
 		if let Some(se) = v1 {
@@ -11929,6 +12020,8 @@ impl Tr<'_, '_> {
 
 		self.b.switch_to_block(commit);
 		self.tlb_cache_w = saved_w;
+		self.tlb_cache_r = saved_r;
+		self.seg_cache = saved_seg;
 		let sw16 = self.b.ins().ireduce(types::I16, res);
 		let tag_s = self.b.ins().ushr_imm_s(res, 16);
 		let tag16 = self.b.ins().ireduce(types::I16, tag_s);

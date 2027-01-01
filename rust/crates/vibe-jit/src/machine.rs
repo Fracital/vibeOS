@@ -499,6 +499,7 @@ pub struct JitExecutor {
 	/// VIBE_JIT_PROFILE: exit reasons and RIPs from Jit::run() and early execute() returns
 	exit_reasons: HashMap<String, u64>,
 	exit_rips: HashMap<u64, u64>,
+	exit_rip_causes: HashMap<u64, HashMap<String, u64>>,
 	exit_runs: u64,
 	exit_retired_sum: u64,
 	budget_min: u64,
@@ -672,7 +673,19 @@ impl Drop for JitExecutor {
 			let mut rips: Vec<_> = self.exit_rips.iter().collect();
 			rips.sort_by(|a, b| b.1.cmp(a.1));
 			for (rip, n) in rips.iter().take(10) {
-				eprintln!("[jit-exit] rip    {n:>9} 0x{rip:016x}");
+				if let Some(causes) = self.exit_rip_causes.get(rip) {
+					let mut cv: Vec<_> = causes.iter().collect();
+					cv.sort_by(|a, b| b.1.cmp(a.1));
+					let summary = cv
+						.iter()
+						.take(2)
+						.map(|(k, c)| format!("{k}:{c}"))
+						.collect::<Vec<_>>()
+						.join(", ");
+					eprintln!("[jit-exit] rip    {n:>9} 0x{rip:016x} ({summary})");
+				} else {
+					eprintln!("[jit-exit] rip    {n:>9} 0x{rip:016x}");
+				}
 			}
 			let mut v: Vec<_> = self.misses.iter().collect();
 			v.sort_by(|a, b| b.1.cmp(a.1));
@@ -807,6 +820,7 @@ impl JitExecutor {
 			misses: HashMap::new(),
 			exit_reasons: HashMap::new(),
 			exit_rips: HashMap::new(),
+			exit_rip_causes: HashMap::new(),
 			exit_runs: 0,
 			exit_retired_sum: 0,
 			budget_min: u64::MAX,
@@ -2255,6 +2269,49 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 			}
 		}
 	}
+	// Fast-path aligned 32-bit IOAPIC (0xFEC00000) and HPET (0xFED00000) writes without
+	// exiting the JIT block via Fault(14)/TrampFault. On Win11 (tiny11), 7 RIPs in IOAPIC
+	// IOREGSEL/IOWIN (0xfffff806601b24aa..c1) and HPET TMR0_CFG/CMP (0xfffff8066032ec7c..f7)
+	// cause 92.6-92.9% of all TrampFault exits (36,393/39,293 on curl, 35,643/38,369 on 40B).
+	if p1.is_none() && data.len() == 4 && (p0 & 3) == 0 {
+		let page = p0 & !0xFFF;
+		if page == vibe_dev::apic::IO_APIC_BASE {
+			let reg = (p0 & 0xFFF) as u32;
+			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+			let off = reg & 0xFF0;
+			if off == 0x00 {
+				board.hw.ioapic.write32(reg, v);
+				return 0;
+			}
+			if off == 0x10 {
+				let st = unsafe { &mut *c.st };
+				if unsafe { (*c.cpu).mode } == Mode::Bits64 {
+					let cr8 = (st.cr8 as u8) & 0xF;
+					let apic = board.hw.active_lapic_mut();
+					apic.cr8 = cr8;
+					apic.tpr = (cr8 as u32) << 4;
+				}
+				board.hw.ioapic.write32(reg, v);
+				board.hw.service();
+				refresh_irq_pending(board, st);
+				return 0;
+			}
+		} else if page == vibe_dev::hpet::HPET_BASE {
+			let reg = (p0 & 0xFFF) as u32;
+			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+			let st = unsafe { &mut *c.st };
+			if unsafe { (*c.cpu).mode } == Mode::Bits64 {
+				let cr8 = (st.cr8 as u8) & 0xF;
+				let apic = board.hw.active_lapic_mut();
+				apic.cr8 = cr8;
+				apic.tpr = (cr8 as u32) << 4;
+			}
+			board.hw.hpet.write32(reg, v);
+			board.hw.service();
+			refresh_irq_pending(board, st);
+			return 0;
+		}
+	}
 	let mut parts = [(p0, first), (0, 0)];
 	if let Some(p1) = p1 {
 		parts[1] = (p1, data.len() - first);
@@ -2379,8 +2436,8 @@ unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
 		// Exclude 0x0064 (KBC reset), 0x0604..=0x0605 (ACPI poweroff), and 0x0CF9 (ACPI RESET_REG)
 		// so reset/poweroff exits immediately to the machine loop.
 		0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x70 | 0x71 | 0x80 | 0xED
-			| 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0278..=0x027F | 0x02E8..=0x02FF
-			| 0x376 | 0x0378..=0x037F | 0x3B0..=0x3DF | 0x03E8..=0x03EF | 0x03F0..=0x03F5 | 0x3F6 | 0x03F7 | 0x3F8..=0x3FF
+			| 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0220..=0x022F | 0x0278..=0x027F | 0x02E8..=0x02FF | 0x0330..=0x0331
+			| 0x376 | 0x0378..=0x037F | 0x0388..=0x038B | 0x3B0..=0x3DF | 0x03E8..=0x03EF | 0x03F0..=0x03F5 | 0x3F6 | 0x03F7 | 0x3F8..=0x3FF
 			| 0x0600..=0x0603 | 0x0608..=0x060B | 0x0CF8 | 0x0CFA..=0x0CFF
 			| 0xC000..=0xC00F | 0xC200..=0xC21F | 0xC500..=0xC5FF | 0xC600..=0xC63F
 	) {
@@ -2398,8 +2455,8 @@ unsafe extern "C" fn in8_cb(ctx: *mut c_void, port: u16) -> u32 {
 	if !matches!(
 		port,
 		0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x64 | 0x70 | 0x71 | 0x80 | 0x92
-			| 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0278..=0x027F | 0x02E8..=0x02FF
-			| 0x376 | 0x0378..=0x037F | 0x3B0..=0x3DF | 0x03E8..=0x03EF | 0x03F0..=0x03F5 | 0x3F6 | 0x03F7 | 0x3F8..=0x3FF
+			| 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0220..=0x022F | 0x0278..=0x027F | 0x02E8..=0x02FF | 0x0330..=0x0331
+			| 0x376 | 0x0378..=0x037F | 0x0388..=0x038B | 0x3B0..=0x3DF | 0x03E8..=0x03EF | 0x03F0..=0x03F5 | 0x3F6 | 0x03F7 | 0x3F8..=0x3FF
 			| 0x0600..=0x060B | 0x0CF8..=0x0CFF
 			| 0xC000..=0xC00F | 0xC200..=0xC21F | 0xC500..=0xC5FF | 0xC600..=0xC63F
 	) {
@@ -3552,6 +3609,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_LTR: u8 = 0xF0;
 	const CB_LSL: u8 = 0xF1;
 	const CB_FNINIT: u8 = 0xF2;
 	const CB_SWAP_CR3: u8 = 0xF3;
@@ -3566,6 +3624,74 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_INT_PM: u8 = 0xFE;
 	if id == CB_XSAVE {
 		return unsafe { hle_xsave(ctx, st) };
+	}
+	if id == CB_LTR {
+		let c = unsafe { &*(ctx as *const Ctx) };
+		let cpu = unsafe { &mut *c.cpu };
+		let board = unsafe { &mut *c.board };
+		let st = unsafe { &mut *st };
+		let sel = st.scratch[0] as u16;
+		if st.mode != 32 || (st.cr0 & 1) == 0 || (st.rflags & VM) != 0 || st.cpl != 0 || (sel & !3) == 0 || (sel & 4) != 0 {
+			return 0;
+		}
+		let idx = (sel & !7) as u64;
+		if idx + 7 > cpu.sys.gdtr.limit as u64 {
+			return 0;
+		}
+		let addr = cpu.sys.gdtr.base.wrapping_add(idx) & 0xFFFF_FFFF;
+		let mut raw = [0u8; 8];
+		let paging = (st.cr0 & 0x8000_0000) != 0;
+		let prev_cr3 = cpu.sys.cr3;
+		if paging {
+			cpu.sys.cr3 = st.cr3;
+		}
+		let ok_read = if !paging {
+			board.read(addr, &mut raw)
+		} else {
+			let first = (0x1000 - (addr & 0xFFF) as usize).min(8);
+			if let Ok(p0) = cpu.sys.translate(board, addr, Access::Read, 0) {
+				if first < 8 {
+					let addr1 = addr.wrapping_add(first as u64) & 0xFFFF_FFFF;
+					if let Ok(p1) = cpu.sys.translate(board, addr1, Access::Read, 0) {
+						board.read(p0, &mut raw[..first]);
+						board.read(p1, &mut raw[first..]);
+						true
+					} else {
+						false
+					}
+				} else {
+					board.read(p0, &mut raw);
+					true
+				}
+			} else {
+				false
+			}
+		};
+		if !ok_read {
+			cpu.sys.cr3 = prev_cr3;
+			return 0;
+		}
+		let d = vibe_cpu::system::Descriptor::parse(u64::from_le_bytes(raw));
+		if d.is_segment() || !matches!(d.typ(), 1 | 9) || !d.present() {
+			cpu.sys.cr3 = prev_cr3;
+			return 0;
+		}
+		let addr5 = addr.wrapping_add(5) & 0xFFFF_FFFF;
+		let ok_write = if !paging {
+			board.write(addr5, &[(d.attr as u8) | 2]);
+			true
+		} else if let Ok(p5) = cpu.sys.translate(board, addr5, Access::Write, 0) {
+			board.write(p5, &[(d.attr as u8) | 2]);
+			true
+		} else {
+			false
+		};
+		cpu.sys.cr3 = prev_cr3;
+		if !ok_write {
+			return 0;
+		}
+		cpu.sys.tr = vibe_cpu::system::SysSeg { selector: sel, base: d.base, limit: d.limit, attr: d.attr | 2 };
+		return 1;
 	}
 	if id == CB_LLDT_NULL {
 		let c = unsafe { &*(ctx as *const Ctx) };
@@ -4939,8 +5065,9 @@ impl BlockExecutor for JitExecutor {
 			} else {
 				format!("{exit:?}/{exit_cause:?}")
 			};
-			*self.exit_reasons.entry(label).or_default() += 1;
+			*self.exit_reasons.entry(label.clone()).or_default() += 1;
 			*self.exit_rips.entry(exit_rip).or_default() += 1;
+			*self.exit_rip_causes.entry(exit_rip).or_default().entry(label).or_default() += 1;
 			if matches!(exit, crate::Exit::Fault(6)) && self.exit_rips.get(&exit_rip).copied() == Some(1) {
 				let mut b = [0u8; 15];
 				let lin = if st.mode == 64 { st.rip } else { st.seg_base[vibe_cpu::CS].wrapping_add(st.rip) & 0xFFFF_FFFF };

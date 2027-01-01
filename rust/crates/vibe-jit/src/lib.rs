@@ -3325,10 +3325,17 @@ impl Pool {
 							let mut t = (0, 0);
 							// Guard against Cranelift egraph panics so one bad block falls back cleanly
 							// instead of killing this worker thread permanently.
+							let key = job.key;
 							let block = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
 								codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &job.opts, &mut t).ok()
 							}))
 							.unwrap_or_else(|_| {
+								if std::env::var_os("VIBE_JIT_TRACE_UNSUP").is_some() {
+									eprintln!(
+										"[jit-panic] cs_base=0x{:x} rip=0x{:x} mode={} cs_limit=0x{:x} ss_big={}",
+										key.cs_base, key.rip, key.mode, key.cs_limit, key.ss_big
+									);
+								}
 								ctx.clear();
 								None
 							});
@@ -4704,3 +4711,32 @@ mod cpu_conv {
 	}
 }
 
+
+#[cfg(test)]
+mod w14a_tests {
+	use super::*;
+
+	#[test]
+	fn exit_ret_flat_mode_passes_verifier() {
+		let mut code = vec![0xC3u8; 16]; // RET near
+		let mut st = JitState::new(16);
+		st.rip = 0;
+		st.seg_limit[CS] = 0xFFFF;
+		st.mem_base = code.as_mut_ptr();
+		st.mem_size = code.len() as u64;
+		let opts = Options { memory: MemoryModel::Flat, machine: false, link: true, ..Default::default() };
+		let plan = compile::plan(&st, &opts).expect("plan ret");
+		let inp = compile::TrInput::of(&st);
+		let mut flags = settings::builder();
+		flags.set("opt_level", "none").unwrap();
+		flags.set("enable_verifier", "true").unwrap();
+		flags.set("use_colocated_libcalls", "false").unwrap();
+		flags.set("is_pic", "false").unwrap();
+		flags.set("preserve_frame_pointers", "true").unwrap();
+		let isa = cranelift_native::builder().expect("host ISA").finish(settings::Flags::new(flags)).expect("ISA flags");
+		let mut ctx = cranelift_codegen::Context::new();
+		let mut fctx = FunctionBuilderContext::new();
+		let mut times = (0, 0);
+		codegen(&*isa, &mut ctx, &mut fctx, &plan, &inp, &opts, &mut times).expect("exit_ret flat mode must pass CLIF verifier and regalloc");
+	}
+}

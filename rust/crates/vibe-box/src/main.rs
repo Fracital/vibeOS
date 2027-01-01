@@ -187,7 +187,8 @@ fn aot_guest_key_for_opts(o: &RunOpts) -> String {
 		}
 		let vext = strip_url_query(o.vext.as_deref()?);
 		let mut hits = PRESETS.iter().filter(|p| {
-			p.vext.is_some_and(|pv| strip_url_query(pv) == vext)
+			// Expand short preset vext names (such as "win2k") before matching expanded RunOpts.vext.
+			p.vext.is_some_and(|pv| strip_url_query(&expand_vext_spec(pv)) == vext)
 		});
 		let first = hits.next()?;
 		hits.next().is_none().then_some(first)
@@ -2271,6 +2272,12 @@ mod aot_isolation_tests {
 
 		// Disabled cache stays disabled.
 		assert_eq!(aot_dir_for_opts(&tinyvista, None), None);
+
+		// Resuming a renamed checkpoint with a short-vext preset reuses the preset cache key.
+		let win2k = parse_run(&["win2k".into()]).unwrap();
+		let d_2k = aot_dir_for_opts(&win2k, Some(base.clone())).unwrap();
+		let win2k_ckpt = parse_run(&["--vext".into(), "win2k".into(), "/tmp/win2k-desktop.vds".into()]).unwrap();
+		assert_eq!(d_2k, aot_dir_for_opts(&win2k_ckpt, Some(base.clone())).unwrap());
 
 		// Custom snapshot path gets its own slugged directory.
 		let snap = parse_run(&["/tmp/my-test.vds.br".into()]).unwrap();
