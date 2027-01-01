@@ -1918,6 +1918,10 @@ impl SlirpNatStack {
     /// Polls non-blocking host sockets and Wisp streams, then drains all
     /// host-to-guest and peer-to-guest Ethernet frames ready for the guest NIC.
     pub fn poll_tx_frames(&mut self) -> Vec<Vec<u8>> {
+        // Drain synchronous control replies (ARP, ICMP echo, DHCP, DNS cache hits)
+        // ahead of bulk TCP/UDP polling so gateway reachability is never delayed behind
+        // large inbound TCP streams.
+        let mut out: Vec<Vec<u8>> = self.tx_queue.drain(..).collect();
         if !matches!(self.mode, NetBackendMode::None) {
             if let Some(lease) = &self.vlan_lease {
                 let peer_frames = vlan_hub()
@@ -1926,14 +1930,15 @@ impl SlirpNatStack {
                     .drain_rx(lease.info.id);
                 for f in peer_frames {
                     self.stats.tx_frames += 1;
-                    self.tx_queue.push_back(f);
+                    out.push(f);
                 }
             }
             self.poll_wisp();
             self.poll_tcp_flows();
             self.poll_udp_flows();
         }
-        self.tx_queue.drain(..).collect()
+        out.extend(self.tx_queue.drain(..));
+        out
     }
 
     fn enqueue_eth_frame(&mut self, dst_mac: [u8; 6], ethertype: u16, payload: &[u8]) {

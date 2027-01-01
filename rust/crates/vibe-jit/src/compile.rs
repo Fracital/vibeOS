@@ -481,7 +481,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Cmova | Cmovae | Cmovb | Cmovbe | Cmove | Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs
 		| Cmovns => true,
 		Seta | Setae | Setb | Setbe | Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns => true,
-		Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta
+		Nop | Endbr32 | Endbr64 | Rdsspd | Rdsspq | Lfence | Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta
 		| Prefetcht0 | Prefetcht1 | Prefetcht2 | Clflush | Clflushopt | Reservednop => true,
 		// F3 REX.B 90 runs as XCHG r8, rAX on the CPU
 		Pause => rex & 1 == 0,
@@ -555,7 +555,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 				&& ins.op0_register().is_gpr()
 				&& matches!(ins.op0_register().size(), 2 | 4 | 8)
 		}
-		Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xrstor | Xrstor64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
+		Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xsaves | Xsaves64 | Xrstor | Xrstor64 | Xrstors | Xrstors64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
 			ins.op_count() == 1 && ins.op0_kind() == OpKind::Memory
 		}
 		Syscall => true,
@@ -1768,7 +1768,7 @@ fn insn_can_fault(insn: &Insn) -> bool {
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Movzx | Movsx | Movsxd | Xchg | Bswap | Cbw
 		| Cwde | Cdqe | Cwd | Cdq | Cqo | Clc | Stc | Cmc | Cld | Std | Lahf | Sahf | Cmova | Cmovae | Cmovb | Cmovbe | Cmove
 		| Cmovne | Cmovg | Cmovge | Cmovl | Cmovle | Cmovo | Cmovno | Cmovp | Cmovnp | Cmovs | Cmovns | Seta | Setae | Setb | Setbe
-		| Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns | Nop | Endbr32 | Endbr64 | Lfence
+		| Sete | Setne | Setg | Setge | Setl | Setle | Seto | Setno | Setp | Setnp | Sets | Setns | Nop | Endbr32 | Endbr64 | Rdsspd | Rdsspq | Lfence
 		| Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta | Prefetcht0 | Prefetcht1
 		| Prefetcht2 | Clflush | Clflushopt | Reservednop | Pause | Rol | Ror | Shl | Sal | Shr
 		| Sar | Shld | Shrd | Imul | Mul | Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe | Salc
@@ -1844,7 +1844,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		}
 		Loope | Loopne => (F_ZF, 0),
 		Loop | Jcxz | Jecxz | Jrcxz | Jmp | Call | Ret | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Bswap | Not | Cbw | Cwde | Cdqe
-		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
+		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Rdsspd | Rdsspq | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
 		| Prefetcht2 | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Clflush | Clflushopt | Reservednop | Pause
 		| Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Xlatb | Push | Pop | Pusha | Pushad | Popa | Popad | Leave | Cli | Sti
 		| Movnti | Clts | Xgetbv | Stac | Clac | Enter | Lds | Les | Lfs | Lgs | Cpuid => (0, 0),
@@ -4931,7 +4931,7 @@ impl Tr<'_, '_> {
 				let v = self.b2i(c);
 				self.write_op(0, v);
 			}
-			Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta
+			Nop | Endbr32 | Endbr64 | Rdsspd | Rdsspq | Lfence | Mfence | Sfence | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Prefetchnta
 			| Prefetcht0 | Prefetcht1 | Prefetcht2 | Clflush | Clflushopt | Reservednop | Pause => {}
 			Cli | Sti => {
 				if self.cli_sti(m == Sti) {
@@ -5111,7 +5111,7 @@ impl Tr<'_, '_> {
 			Clts => self.clts(),
 			Xgetbv => self.xgetbv(),
 			Rdrand | Rdseed => self.rdrand_op(),
-			Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xrstor | Xrstor64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
+			Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xsaves | Xsaves64 | Xrstor | Xrstor64 | Xrstors | Xrstors64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
 				if self.xsave_op() {
 					return true;
 				}
@@ -6473,8 +6473,12 @@ impl Tr<'_, '_> {
 				| Mnemonic::Xsaveopt64
 				| Mnemonic::Xsavec
 				| Mnemonic::Xsavec64
+				| Mnemonic::Xsaves
+				| Mnemonic::Xsaves64
 				| Mnemonic::Xrstor
 				| Mnemonic::Xrstor64
+				| Mnemonic::Xrstors
+				| Mnemonic::Xrstors64
 		) {
 			let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
 			let osxs = self.b.ins().band_imm_s(cr4, CR4_OSXSAVE as i64);

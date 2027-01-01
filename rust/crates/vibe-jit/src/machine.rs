@@ -371,7 +371,13 @@ struct Ctx {
 	active_slot_cpl: u8,
 	/// Target linear address invalidated by CB_INVLPG_PM during the current jit.run call.
 	invlpg_pending_va: Option<u64>,
-	/// True when active_slot + cpl_slots cover every valid non-dirty slot used by this vCPU.
+	/// Deduplicated valid non-dirty slots used by this vCPU (active + cpl_slots + other CR3s).
+	/// CB_INVLPG_PM skips any entry matching active_slot_idx to prevent aliasing active pointers
+	/// and never dereferences cpl_slots during invlpg.
+	vcpu_slots: [*mut TlbSlot; TLB_SLOTS],
+	vcpu_slot_idxs: [usize; TLB_SLOTS],
+	vcpu_slot_len: usize,
+	/// True when active_slot + vcpu_slots cover every valid non-dirty slot used by this vCPU.
 	invlpg_all_covered: bool,
 }
 
@@ -731,6 +737,9 @@ impl JitExecutor {
 				active_slot_idx: 0,
 				active_slot_cpl: 0,
 				invlpg_pending_va: None,
+				vcpu_slots: [std::ptr::null_mut(); TLB_SLOTS],
+				vcpu_slot_idxs: [usize::MAX; TLB_SLOTS],
+				vcpu_slot_len: 0,
 				invlpg_all_covered: false,
 			}),
 			blocks_seen: 0,
@@ -2890,11 +2899,15 @@ unsafe extern "C" fn hle_xsave(ctx: *mut c_void, st: *mut JitState) -> u32 {
 		return 0;
 	}
 	let m = ins.mnemonic();
-	let is_xsave = matches!(m, Mnemonic::Xsave | Mnemonic::Xsave64 | Mnemonic::Xsaveopt | Mnemonic::Xsaveopt64 | Mnemonic::Xsavec | Mnemonic::Xsavec64);
-	let is_xrstor = matches!(m, Mnemonic::Xrstor | Mnemonic::Xrstor64);
+	let is_supervisor = matches!(m, Mnemonic::Xsaves | Mnemonic::Xsaves64 | Mnemonic::Xrstors | Mnemonic::Xrstors64);
+	let is_xsave = matches!(m, Mnemonic::Xsave | Mnemonic::Xsave64 | Mnemonic::Xsaveopt | Mnemonic::Xsaveopt64 | Mnemonic::Xsavec | Mnemonic::Xsavec64 | Mnemonic::Xsaves | Mnemonic::Xsaves64);
+	let is_xrstor = matches!(m, Mnemonic::Xrstor | Mnemonic::Xrstor64 | Mnemonic::Xrstors | Mnemonic::Xrstors64);
 	let is_fxsave = matches!(m, Mnemonic::Fxsave | Mnemonic::Fxsave64);
 	let is_fxrstor = matches!(m, Mnemonic::Fxrstor | Mnemonic::Fxrstor64);
 	if !is_xsave && !is_xrstor && !is_fxsave && !is_fxrstor {
+		return 0;
+	}
+	if is_supervisor && st.cpl != 0 {
 		return 0;
 	}
 	if (is_xsave || is_xrstor) && (st.cr4 & CR4_OSXSAVE) == 0 {
@@ -2907,7 +2920,8 @@ unsafe extern "C" fn hle_xsave(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	if (lin & align) != 0 {
 		return 0;
 	}
-	let rfbm = ((st.gpr[0] & 0xFFFF_FFFF) | ((st.gpr[2] & 0xFFFF_FFFF) << 32)) & st.xcr0;
+	let xss = if is_supervisor { cpu.sys.msrs.get(&0xDA0).copied().unwrap_or(0) } else { 0 };
+	let rfbm = ((st.gpr[0] & 0xFFFF_FFFF) | ((st.gpr[2] & 0xFFFF_FFFF) << 32)) & (st.xcr0 | xss);
 	let check_size = if is_xsave {
 		if rfbm & 4 != 0 { 832u64 } else { 576u64 }
 	} else if is_xrstor {
@@ -2985,11 +2999,20 @@ unsafe extern "C" fn hle_xsave(ctx: *mut c_void, st: *mut JitState) -> u32 {
 		}
 		let bv = u64::from_le_bytes(hdr[0..8].try_into().unwrap());
 		let comp = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
-		if comp != 0 || hdr[16..24].iter().any(|&v| v != 0) || (bv & !st.xcr0) != 0 {
+		let compact = (comp >> 63) != 0;
+		let bad = if compact {
+			hdr[16..64].iter().any(|&v| v != 0)
+				|| (bv & !comp & !(1 << 63)) != 0
+				|| (comp & !(1 << 63) & !(st.xcr0 | xss)) != 0
+		} else {
+			is_supervisor || comp != 0 || hdr[16..24].iter().any(|&v| v != 0) || (bv & !st.xcr0) != 0
+		};
+		if bad {
 			restore_sys(cpu);
 			return 0;
 		}
-		if rfbm & 6 != 0 {
+		let load_mx = if compact { (rfbm & 2) != 0 && (bv & 2) != 0 } else { (rfbm & 6) != 0 };
+		if load_mx {
 			let mut mxb = [0u8; 4];
 			if !unsafe { xsave_read_bytes(c, board, lin.wrapping_add(24), &mut mxb) } {
 				restore_sys(cpu);
@@ -3000,7 +3023,7 @@ unsafe extern "C" fn hle_xsave(ctx: *mut c_void, st: *mut JitState) -> u32 {
 				return 0;
 			}
 		}
-		if (rfbm & 4) != 0 && (bv & 4) != 0 {
+		if (rfbm & 4) != 0 && (bv & 4) != 0 && (!compact || (comp & 4) != 0) {
 			let mut hi_off = 576u64;
 			while hi_off < 832 {
 				let cur = lin.wrapping_add(hi_off);
@@ -3303,9 +3326,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 					}
 				}
 				if !any_code_hit {
-					for s_idx in 0..4 {
-						let sp = c.cpl_slots[s_idx];
-						if sp.is_null() || c.cpl_slot_idxs[s_idx] == c.active_slot_idx {
+					for s_idx in 0..c.vcpu_slot_len {
+						let sp = c.vcpu_slots[s_idx];
+						if sp.is_null() || c.vcpu_slot_idxs[s_idx] == c.active_slot_idx {
 							continue;
 						}
 						let s = unsafe { &*sp };
@@ -3327,9 +3350,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 						if !c.exec_code_page_cache.is_null() && (*c.exec_code_page_cache.add(cslot)).0 == lp {
 							(*c.exec_code_page_cache.add(cslot)).0 = u64::MAX;
 						}
-						for s_idx in 0..4 {
-							let sp = c.cpl_slots[s_idx];
-							if sp.is_null() || c.cpl_slot_idxs[s_idx] == c.active_slot_idx {
+						for s_idx in 0..c.vcpu_slot_len {
+							let sp = c.vcpu_slots[s_idx];
+							if sp.is_null() || c.vcpu_slot_idxs[s_idx] == c.active_slot_idx {
 								continue;
 							}
 							let s = &mut *sp;
@@ -4287,9 +4310,9 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.cpl_slot_idxs = [usize::MAX; 4];
 		self.ctx.active_slot_idx = self.active_slot;
 		self.ctx.active_slot_cpl = self.slot_keys[self.active_slot].1;
+		self.ctx.vcpu_slot_len = 0;
 		self.ctx.invlpg_all_covered = false;
 		if (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
-			self.ctx.invlpg_all_covered = apic_id < VCPU_TRACK;
 			let active_idx = self.active_slot;
 			let active_cpl = self.slot_keys[active_idx].1 as usize;
 			// Arm every clean same-CR3 slot (CPL 0, 1, 2, 3) so 3-ring guests (WinCE 0<->1<->3)
@@ -4298,12 +4321,28 @@ impl BlockExecutor for JitExecutor {
 			if active_cpl < 4 {
 				chosen[active_cpl] = Some((active_idx, tick));
 			}
+			// Record every valid non-dirty slot belonging to this vCPU (including different CR3s
+			// and dirty_nonglobal slots) so multi-process guests keep CB_INVLPG_PM inline on data pages.
+			let mut vcpu_idxs = [usize::MAX; TLB_SLOTS];
+			let mut vcpu_len = 0usize;
+			let mut invlpg_all_covered = apic_id < VCPU_TRACK;
+			let mut push_vcpu = |idx: usize| {
+				if !vcpu_idxs[..vcpu_len].contains(&idx) {
+					if vcpu_len < TLB_SLOTS {
+						vcpu_idxs[vcpu_len] = idx;
+						vcpu_len += 1;
+					} else {
+						invlpg_all_covered = false;
+					}
+				}
+			};
+			push_vcpu(active_idx);
 			for (i, s) in self.slots.iter().enumerate() {
 				let same_vcpu = apic_id < VCPU_TRACK && (s.vcpu_mask & (1u64 << apic_id)) != 0;
+				if i != active_idx && s.valid && !s.dirty && same_vcpu {
+					push_vcpu(i);
+				}
 				if i == active_idx || !s.valid || s.dirty || s.dirty_nonglobal || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
-					if i != active_idx && s.valid && !s.dirty && same_vcpu {
-						self.ctx.invlpg_all_covered = false;
-					}
 					continue;
 				}
 				let k = self.slot_keys[i];
@@ -4319,25 +4358,24 @@ impl BlockExecutor for JitExecutor {
 					&& k.7 == cur_tlb_key.7
 					&& chosen[kcpl].is_none_or(|(_, lu)| s.last_used > lu)
 				{
-					if same_vcpu && chosen[kcpl].is_some() {
-						self.ctx.invlpg_all_covered = false;
-					}
 					chosen[kcpl] = Some((i, s.last_used));
-				} else if same_vcpu {
-					self.ctx.invlpg_all_covered = false;
 				}
 			}
-			if active_cpl < 4 && chosen.iter().enumerate().any(|(c, v)| c != active_cpl && v.is_some()) {
+			let arm_cpl = active_cpl < 4 && chosen.iter().enumerate().any(|(c, v)| c != active_cpl && v.is_some());
+			if arm_cpl {
 				for (c, v) in chosen.iter().enumerate() {
 					if c != active_cpl && let Some((pidx, _)) = *v {
 						self.slots[pidx].last_used = tick;
 						if apic_id < VCPU_TRACK {
 							self.slots[pidx].vcpu_mask |= 1u64 << apic_id;
 						}
+						push_vcpu(pidx);
 					}
 				}
-				// Derive all slot pointers from one base pointer; distinct slot_keys guarantee non-aliasing indices.
-				let slots_base = self.slots.as_mut_ptr();
+			}
+			// Derive all slot pointers from one base pointer; deduplicated indices guarantee zero aliasing.
+			let slots_base = self.slots.as_mut_ptr();
+			if arm_cpl {
 				for (c, v) in chosen.iter().enumerate() {
 					if let Some((idx, _)) = *v {
 						self.ctx.cpl_slots[c] = unsafe { slots_base.add(idx) };
@@ -4345,6 +4383,13 @@ impl BlockExecutor for JitExecutor {
 					}
 				}
 			}
+			for j in 0..vcpu_len {
+				let idx = vcpu_idxs[j];
+				self.ctx.vcpu_slots[j] = unsafe { slots_base.add(idx) };
+				self.ctx.vcpu_slot_idxs[j] = idx;
+			}
+			self.ctx.vcpu_slot_len = vcpu_len;
+			self.ctx.invlpg_all_covered = invlpg_all_covered;
 		}
 		self.ctx.exec_code_page_cache = self.code_page_cache.as_mut_ptr();
 		st.bus_ctx = &mut *self.ctx as *mut Ctx as *mut c_void;
@@ -4906,6 +4951,22 @@ mod tests {
 		let gen_before_code_invlpg = ex.slots[ex.active_slot].jmp_gen;
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
 		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_code_invlpg);
+
+		// Multi-CR3: add a second valid non-dirty slot for apic_id 0 with 0x12_0000 cached.
+		let mut other_slot = TlbSlot::new();
+		other_slot.valid = true;
+		other_slot.vcpu_mask = 1u64 << (cpu.sys.apic_id as usize);
+		other_slot.tlb_r[r_idx].tag = 0x12_0000;
+		let other_gen = other_slot.jmp_gen;
+		ex.slots.push(other_slot);
+		ex.slot_keys.push((0x99_0000, 0, 0, 0, 0, true, 0, 0));
+		let other_idx = ex.slots.len() - 1;
+		cpu.rip = 0x11_0000;
+		let gen_before_multi = ex.slots[ex.active_slot].jmp_gen;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(3));
+		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_before_multi);
+		assert_eq!(ex.slots[other_idx].jmp_gen, other_gen);
+		assert_ne!(ex.slots[other_idx].tlb_r[r_idx].tag, 0x12_0000);
 
 		// Now test MOV CR3 with the SAME CR3 value.
 		let gen_before_cr3 = ex.slots[ex.active_slot].jmp_gen;
