@@ -42,6 +42,7 @@ pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_GUEST_HLE: u8 = 0xC0;
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_MOV_DR: u8 = 0xEB;
 const CB_LAR: u8 = 0xEC;
 const CB_REP_OUTSW: u8 = 0xED;
 const CB_REP_INSW: u8 = 0xEE;
@@ -489,6 +490,8 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 			&& ins.op1_kind() == OpKind::Register
 			&& matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)
 			&& ins.op1_register().is_gpr() => true,
+		// MOV r32, DR0..DR7 and MOV DR0..DR7, r32 (ntoskrnl context-switch debug-register save/restore)
+		Mov if is_mov_dr(ins) => true,
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
 		| Div | Idiv => gpr_ops(ins),
 		Bswap => ins.op_register(0).size() >= 4,
@@ -1188,7 +1191,11 @@ pub fn supports(bytes: &[u8], mode: u32, amd: bool) -> bool {
 	{
 		return false;
 	}
-	if (is_mov_cr3(&ins) || is_mov_cr4(&ins)) && !matches!(mode, 32 | 64) {
+	// 16-bit MOV CR3, r32 runs in machine mode via mov_cr() cr3_dirty exit (bootmgr thunk 0x20000:0x8ac).
+	if (is_mov_cr3(&ins) && !matches!(mode, 16 | 32 | 64)) || (is_mov_cr4(&ins) && !matches!(mode, 32 | 64)) {
+		return false;
+	}
+	if is_mov_dr(&ins) && mode != 32 {
 		return false;
 	}
 	if (is_mov_ss(&ins) && !matches!(mode, 16 | 32)) || (is_pop_ss(&ins) && mode != 16) {
@@ -1208,7 +1215,7 @@ fn is_terminator(ins: &Instruction) -> bool {
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Int | Iret | Iretd | Iretq | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz | Lss | Lidt | Lgdt | Sidt | Sgdt
 			// POPF can set TF; STI can set inhibit; SYSCALL/SYSRET/SYSENTER/SYSEXIT change CPL (TLB slot key)
 			| Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit
-	) || is_mov_cr3(ins) || is_mov_cr4(ins)
+	) || is_mov_cr3(ins) || is_mov_cr4(ins) || is_mov_dr7_write(ins)
 }
 
 /// True when an instruction can run safely inside the 1-instruction STI interrupt shadow
@@ -1358,6 +1365,44 @@ fn is_mov_cr4(ins: &Instruction) -> bool {
 		&& ins.op1_register().is_gpr()
 }
 
+fn is_dr0_7(r: Register) -> bool {
+	matches!(
+		r,
+		Register::DR0 | Register::DR1 | Register::DR2 | Register::DR3 | Register::DR4 | Register::DR5 | Register::DR6 | Register::DR7
+	)
+}
+
+fn dr_reg_index(r: Register) -> u64 {
+	match r {
+		Register::DR0 => 0,
+		Register::DR1 => 1,
+		Register::DR2 => 2,
+		Register::DR3 => 3,
+		Register::DR4 | Register::DR6 => 6,
+		Register::DR5 | Register::DR7 => 7,
+		_ => unreachable!(),
+	}
+}
+
+fn is_mov_dr(ins: &Instruction) -> bool {
+	ins.mnemonic() == Mnemonic::Mov
+		&& ins.op_count() == 2
+		&& ins.op0_kind() == OpKind::Register
+		&& ins.op1_kind() == OpKind::Register
+		&& ((is_dr0_7(ins.op0_register()) && ins.op1_register().is_gpr() && ins.op1_register().size() == 4)
+			|| (ins.op0_register().is_gpr() && ins.op0_register().size() == 4 && is_dr0_7(ins.op1_register())))
+}
+
+fn is_mov_dr7_write(ins: &Instruction) -> bool {
+	ins.mnemonic() == Mnemonic::Mov
+		&& ins.op_count() == 2
+		&& ins.op0_kind() == OpKind::Register
+		&& matches!(ins.op0_register(), Register::DR5 | Register::DR7)
+		&& ins.op1_kind() == OpKind::Register
+		&& ins.op1_register().is_gpr()
+		&& ins.op1_register().size() == 4
+}
+
 fn is_mov_ss(ins: &Instruction) -> bool {
 	ins.mnemonic() == Mnemonic::Mov && ins.op_count() == 2 && ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::SS
 }
@@ -1470,7 +1515,9 @@ fn decode_bb(
 			}
 			break;
 		} else if !supported(&ins, rex)
-			|| ((is_mov_cr3(&ins) || is_mov_cr4(&ins)) && (!opts.machine || !matches!(mode, 32 | 64)))
+			|| (is_mov_cr3(&ins) && (!opts.machine || !matches!(mode, 16 | 32 | 64)))
+			|| (is_mov_cr4(&ins) && (!opts.machine || !matches!(mode, 32 | 64)))
+			|| (is_mov_dr(&ins) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
 			|| (matches!(ins.mnemonic(), Mnemonic::Syscall | Mnemonic::Sysret | Mnemonic::Sysretq) && mode != 64)
 			|| (matches!(ins.mnemonic(), Mnemonic::Sysenter | Mnemonic::Sysexit) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
 			|| (ins.mnemonic() == Mnemonic::Lar && (!opts.machine || st.hle_cb.is_none()))
@@ -1604,7 +1651,7 @@ fn bb_static_targets(bb: &BasicBlock) -> [Option<u64>; 2] {
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz => {
 			[Some(last.ins.near_branch_target()), Some(last.next)]
 		}
-		_ if is_mov_cr3(&last.ins) || is_mov_cr4(&last.ins) => [None, None],
+		_ if is_mov_cr3(&last.ins) || is_mov_cr4(&last.ins) || is_mov_dr7_write(&last.ins) => [None, None],
 		Call | Ret | Retf | Int | Iret | Iretd | Iretq | Jmp | Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit | Invlpg => [None, None],
 		_ => [Some(last.next), None],
 	}
@@ -2765,6 +2812,7 @@ impl Tr<'_, '_> {
 	fn emit_jmp_cache_exit(&mut self, target: Value, static_target: Option<u64>) {
 		const ENTRY_SZ: i64 = std::mem::size_of::<JmpEntry>() as i64;
 		const SET_SZ: i64 = ENTRY_SZ * 2;
+		const _: () = assert!(SET_SZ == 64);
 		let zero = self.b.ins().iconst(types::I32, 0);
 		let is64 = self.is64();
 		let base = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.st, OFF_JMP_CACHE);
@@ -2777,7 +2825,7 @@ impl Tr<'_, '_> {
 				let shifted = self.b.ins().ushr_imm_s(target, JMP_CACHE_BITS as i64);
 				let h = self.b.ins().bxor(target, shifted);
 				let set = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
-				let off = self.b.ins().imul_imm_s(set, SET_SZ);
+				let off = self.b.ins().ishl_imm_s(set, 6);
 				self.b.ins().iadd(base, off)
 			};
 			(None, set_ptr)
@@ -2796,10 +2844,10 @@ impl Tr<'_, '_> {
 				self.b.ins().bxor(h0, cs_base)
 			};
 			let set = self.b.ins().band_imm_s(h, JMP_CACHE_MASK as i64);
-			let off = self.b.ins().imul_imm_s(set, SET_SZ);
+			let off = self.b.ins().ishl_imm_s(set, 6);
 			(Some(cs_base), self.b.ins().iadd(base, off))
 		};
-		let sgen = self.b.ins().load(types::I64, MemFlagsData::trusted(), self.st, OFF_JMP_GEN);
+		let sgen = self.b.ins().load(types::I32, MemFlagsData::trusted(), self.st, OFF_JMP_GEN);
 		let bv = self.b.use_var(self.budget);
 
 		let chain0 = self.b.create_block();
@@ -2810,8 +2858,8 @@ impl Tr<'_, '_> {
 
 		// Way 0 (+0)
 		let erip0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_RIP);
-		let egen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_ENTRY_GEN);
-		let elen0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_LEN);
+		let egen0 = self.b.ins().load(types::I32, MemFlagsData::trusted(), set_ptr, OFF_JMP_ENTRY_GEN);
+		let elen0 = self.b.ins().uload32(MemFlagsData::trusted(), set_ptr, OFF_JMP_LEN);
 		let rip_ok0 = self.b.ins().icmp(IntCC::Equal, erip0, target);
 		let gen_ok0 = self.b.ins().icmp(IntCC::Equal, egen0, sgen);
 		let bud_ok0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen0);
@@ -2832,8 +2880,8 @@ impl Tr<'_, '_> {
 		// Way 1 (+ENTRY_SZ)
 		self.b.switch_to_block(try1);
 		let erip1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_RIP);
-		let egen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_ENTRY_GEN);
-		let elen1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_LEN);
+		let egen1 = self.b.ins().load(types::I32, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_ENTRY_GEN);
+		let elen1 = self.b.ins().uload32(MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_LEN);
 		let rip_ok1 = self.b.ins().icmp(IntCC::Equal, erip1, target);
 		let gen_ok1 = self.b.ins().icmp(IntCC::Equal, egen1, sgen);
 		let bud_ok1 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen1);
@@ -4862,6 +4910,11 @@ impl Tr<'_, '_> {
 					return true;
 				}
 			}
+			Mov if is_mov_dr(&ins) => {
+				if self.mov_dr() {
+					return true;
+				}
+			}
 			Mov if ins.op0_kind() == OpKind::Register
 				&& matches!(ins.op0_register(), Register::ES | Register::DS | Register::FS | Register::GS) =>
 			{
@@ -6230,37 +6283,47 @@ impl Tr<'_, '_> {
 			}
 			return true;
 		}
-		// Fast path for 16-bit real-mode far CALL/JMP/RETF (CR0.PE == 0 && RFLAGS.VM == 0).
-		// Protected mode (CR0.PE == 1 && RFLAGS.VM == 0) dispatches via HELPER_HLE (CB_FAR_PM).
-		// V86 mode falls straight back to the interpreter via exit code 3.
+		// Fast path for 16-bit real-mode and V86-mode far CALL/JMP/RETF (CR0.PE == 0 || RFLAGS.VM == 1).
+		// Matches vibe-cpu/src/sysint.rs:43,234 (!protected() || v86()): CS.base = sel << 4, limit = 0xFFFF,
+		// with no GDT/LDT lookup or CPL change. Protected mode dispatches via HELPER_HLE (CB_FAR_PM).
 		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
 		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
 		let rf = self.b.use_var(self.rflags);
 		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
-		let blocked = self.b.ins().bor(pe, vm);
-		let is_real = self.b.ins().icmp_imm_s(IntCC::Equal, blocked, 0);
+		let is_real = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let is_real_or_v86 = if self.mode == 16 {
+			let is_v86 = self.b.ins().icmp_imm_s(IntCC::NotEqual, vm, 0);
+			self.b.ins().bor(is_real, is_v86)
+		} else {
+			let is_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+			self.b.ins().band(is_real, is_v86)
+		};
 		let real_bb = self.b.create_block();
 		let bail_bb = self.b.create_block();
 		self.b.set_cold_block(bail_bb);
-		self.b.ins().brif(is_real, real_bb, &[], bail_bb, &[]);
+		self.b.ins().brif(is_real_or_v86, real_bb, &[], bail_bb, &[]);
 
 		let saved = self.flags;
 		let saved_dirty = self.rflags_dirty;
 		self.b.switch_to_block(bail_bb);
 		if self.opts.machine {
-			let is_v86 = self.b.ins().icmp_imm_s(IntCC::NotEqual, vm, 0);
-			let pm_bb = self.b.create_block();
-			let v86_bb = self.b.create_block();
-			self.b.set_cold_block(v86_bb);
-			self.b.ins().brif(is_v86, v86_bb, &[], pm_bb, &[]);
+			if self.mode == 16 {
+				self.emit_pm_hle_step(CB_FAR_PM);
+			} else {
+				let is_v86 = self.b.ins().icmp_imm_s(IntCC::NotEqual, vm, 0);
+				let pm_bb = self.b.create_block();
+				let v86_bb = self.b.create_block();
+				self.b.set_cold_block(v86_bb);
+				self.b.ins().brif(is_v86, v86_bb, &[], pm_bb, &[]);
 
-			self.b.switch_to_block(pm_bb);
-			self.emit_pm_hle_step(CB_FAR_PM);
+				self.b.switch_to_block(pm_bb);
+				self.emit_pm_hle_step(CB_FAR_PM);
 
-			self.flags = saved;
-			self.rflags_dirty = saved_dirty;
-			self.b.switch_to_block(v86_bb);
-			self.emit_bail_cur_ip();
+				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
+				self.b.switch_to_block(v86_bb);
+				self.emit_bail_cur_ip();
+			}
 		} else {
 			self.emit_bail_cur_ip();
 		}
@@ -8752,6 +8815,66 @@ impl Tr<'_, '_> {
 		let next_v = self.c(self.next);
 		self.exit_to(next_v, Some(self.next));
 		true
+	}
+
+	fn mov_dr(&mut self) -> bool {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let not_prot = self.b.ins().icmp_imm_s(IntCC::Equal, pe, 0);
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let not_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+		let ring0 = self.b.ins().band(cpl0, not_v86);
+		let ok = self.b.ins().bor(not_prot, ring0);
+		self.check(ok, GP);
+
+		let r0 = self.ins.op0_register();
+		let r1 = self.ins.op1_register();
+		let is_write = is_dr0_7(r0);
+		let dr_idx = dr_reg_index(if is_write { r0 } else { r1 });
+		let meta = self.c(dr_idx | ((is_write as u64) << 4));
+		if is_write {
+			let src = reg_loc(r1).0;
+			let val = self.gget(src, 32);
+			self.b.ins().store(mf(), val, self.st, OFF_SCRATCH);
+		}
+		self.b.ins().store(mf(), meta, self.st, OFF_SCRATCH + 8);
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id_v = self.b.ins().iconst(types::I32, CB_MOV_DR as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		let res = self.b.inst_results(call)[0];
+		if !is_write {
+			let dst = reg_loc(r0).0;
+			let val = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+			self.gset(dst, 32, val);
+			return false;
+		}
+		// Exit cleanly at next_ip when DR7 enables local/global breakpoints so the dispatcher
+		// immediately falls back to the interpreter for breakpoint monitoring.
+		if matches!(r0, Register::DR5 | Register::DR7) {
+			let stop = self.b.ins().icmp_imm_s(IntCC::Equal, res, 2);
+			let stop_bb = self.b.create_block();
+			let cont_bb = self.b.create_block();
+			self.b.set_cold_block(stop_bb);
+			self.b.ins().brif(stop, stop_bb, &[], cont_bb, &[]);
+
+			let saved = self.flags;
+			self.b.switch_to_block(stop_bb);
+			let next_v = self.c(self.next);
+			self.store_state(next_v);
+			let code2 = self.b.ins().iconst(types::I32, 2);
+			self.b.ins().return_(&[code2]);
+
+			self.flags = saved;
+			self.b.switch_to_block(cont_bb);
+			let next_v = self.c(self.next);
+			self.exit_to(next_v, Some(self.next));
+			return true;
+		}
+		false
 	}
 
 	fn mov_cr(&mut self) -> bool {

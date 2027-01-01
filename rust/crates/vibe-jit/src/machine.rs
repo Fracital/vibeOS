@@ -327,7 +327,7 @@ impl TlbSlot {
 			tlb_w_global: Box::new([0; TLB_GLOBAL_WORDS]),
 			large_tlb: Box::new([LargeTlbEntry::EMPTY; LARGE_TLB_SIZE]),
 			large_tlb_next: 0,
-			// Allocate directly on the heap so JMP_CACHE_SET_BITS=15 (2.5 MiB) never overflows debug test stacks.
+			// Allocate directly on the heap so JMP_CACHE_SET_BITS=15 (2.0 MiB) never overflows debug test stacks.
 			jmp_cache: vec![JmpEntry::EMPTY; JMP_CACHE_SIZE].into_boxed_slice(),
 			code_page_cache: Box::new([(u64::MAX, 0); CODE_PAGE_CACHE_SIZE]),
 			exec_va_bloom: Box::new([0; EXEC_VA_BLOOM_WORDS]),
@@ -563,6 +563,10 @@ pub struct JitExecutor {
 	fastmem_dirty: Vec<u64>,
 	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 	fastmem_in_sync: bool,
+	/// Counts `unpaged_flat` toggles so NTLDR-style CR0.PG thunk loops latch fastmem off
+	/// instead of calling `set_fastmem()` -> `flush()` on every BIOS INT 13h call.
+	fastmem_last_unpaged: Option<bool>,
+	fastmem_toggles: u8,
 }
 
 const MISS_BITS: u32 = 16;
@@ -890,6 +894,8 @@ impl JitExecutor {
 			fastmem_dirty: Vec::new(),
 			#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 			fastmem_in_sync: true,
+			fastmem_last_unpaged: None,
+			fastmem_toggles: 0,
 		}
 	}
 
@@ -1436,7 +1442,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 
 	fn bump_active_jmp_gen(&mut self) {
 		let slot = &mut self.slots[self.active_slot];
-		let next = slot.jmp_gen.wrapping_add(1);
+		let next = (slot.jmp_gen as u32).wrapping_add(1) as u64;
 		if next == 0 {
 			for e in slot.jmp_cache.iter_mut() {
 				e.epoch = 0;
@@ -1488,7 +1494,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 					}
 				}
 				if slot_code_hit {
-					let next = s.jmp_gen.wrapping_add(1);
+					let next = (s.jmp_gen as u32).wrapping_add(1) as u64;
 					if next == 0 {
 						for e in s.jmp_cache.iter_mut() {
 							e.epoch = 0;
@@ -2782,7 +2788,7 @@ fn flush_slot_nonglobal_ctx(c: &mut Ctx, slot: &mut TlbSlot) -> bool {
 	}
 	slot.dirty_nonglobal = false;
 	if dropped {
-		let next_gen = slot.jmp_gen.wrapping_add(1);
+		let next_gen = (slot.jmp_gen as u32).wrapping_add(1) as u64;
 		if next_gen == 0 {
 			for e in slot.jmp_cache.iter_mut() {
 				e.epoch = 0;
@@ -2832,7 +2838,7 @@ fn flush_slot_all_ctx(c: &mut Ctx, slot: &mut TlbSlot) {
 	slot.exec_va_bloom.fill(0);
 	slot.dirty = false;
 	slot.dirty_nonglobal = false;
-	let next_gen = slot.jmp_gen.wrapping_add(1);
+	let next_gen = (slot.jmp_gen as u32).wrapping_add(1) as u64;
 	if next_gen == 0 {
 		for e in slot.jmp_cache.iter_mut() {
 			e.epoch = 0;
@@ -2896,19 +2902,49 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 		st.ras_top = 0;
 		return 1;
 	}
-	if c.cr3_slot_count == 0 {
-		return 0;
-	}
-	let mut hit = None;
+	let mut hit: Option<usize> = None;
+	let mut target_opt: Option<Cr3SlotEntry> = None;
 	for i in 0..c.cr3_slot_count.min(CR3_SWAP_SLOTS) {
 		let e = c.cr3_slots[i];
 		if e.cr3 == new_cr3 && !e.ptr.is_null() && e.idx != c.active_slot_idx && e.ptr != c.active_slot_ptr {
 			hit = Some(i);
+			target_opt = Some(e);
 			break;
 		}
 	}
-	let Some(hit_i) = hit else { return 0; };
-	let target = c.cr3_slots[hit_i];
+	if target_opt.is_none() && !c.slots_base.is_null() {
+		let cur_key = unsafe { (*c.active_slot_ptr).tlb_key };
+		let cur_jmp = unsafe { (*c.active_slot_ptr).jmp_key };
+		let mut best: Option<(bool, u64, Cr3SlotEntry)> = None;
+		for idx in 0..c.slots_len {
+			let sp = unsafe { c.slots_base.add(idx) };
+			if idx == c.active_slot_idx || sp == c.active_slot_ptr {
+				continue;
+			}
+			let s = unsafe { &*sp };
+			if s.valid
+				&& s.jmp_gen != 0
+				&& s.tlb_key.0 == new_cr3
+				&& s.tlb_key.1 == 0
+				&& s.tlb_key.2 == cur_key.2
+				&& s.tlb_key.3 == cur_key.3
+				&& s.tlb_key.4 == cur_key.4
+				&& s.tlb_key.5 == cur_key.5
+				&& s.tlb_key.6 == cur_key.6
+				&& s.tlb_key.7 == cur_key.7
+				&& s.jmp_key == cur_jmp
+			{
+				let sv = (cpu.sys.apic_id as usize) < VCPU_TRACK && (s.vcpu_mask & (1u64 << (cpu.sys.apic_id as usize))) != 0;
+				if best.is_none_or(|(bsv, blu, _)| (sv, s.last_used) > (bsv, blu)) {
+					best = Some((sv, s.last_used, Cr3SlotEntry { cr3: new_cr3, idx, ptr: sp }));
+				}
+			}
+		}
+		if let Some((_, _, e)) = best {
+			target_opt = Some(e);
+		}
+	}
+	let Some(target) = target_opt else { return 0; };
 	let cur_ptr = c.active_slot_ptr;
 	let cur_idx = c.active_slot_idx;
 	let cur = unsafe { &mut *cur_ptr };
@@ -3018,7 +3054,12 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	if !c.vcpu_slot_idxs[..c.vcpu_slot_len].contains(&target.idx) {
 		c.invlpg_all_covered = false;
 	}
-	c.cr3_slots[hit_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
+	if let Some(hit_i) = hit {
+		c.cr3_slots[hit_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
+	} else if c.cr3_slot_count < CR3_SWAP_SLOTS {
+		c.cr3_slots[c.cr3_slot_count] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
+		c.cr3_slot_count += 1;
+	}
 	c.active_slot_idx = target.idx;
 	c.active_slot_ptr = target.ptr;
 	c.active_slot_cr3 = new_cr3;
@@ -3871,6 +3912,28 @@ unsafe extern "C" fn hle_rep_iow(ctx: *mut c_void, st: *mut JitState, is_out: bo
 	(done == count) as u32
 }
 
+unsafe extern "C" fn hle_mov_dr(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	let c = unsafe { &mut *(ctx as *mut Ctx) };
+	let cpu = unsafe { &mut *c.cpu };
+	let st = unsafe { &mut *st };
+	if st.mode != 32 || ((st.cr0 & CR0_PE) != 0 && st.cpl != 0) || (st.rflags & VM) != 0 {
+		return 0;
+	}
+	let meta = st.scratch[1];
+	let idx = (meta & 0x7) as usize;
+	let is_write = (meta & 0x10) != 0;
+	if is_write {
+		let val = st.scratch[0] as u32 as u64;
+		cpu.sys.dr[idx] = val;
+		if idx == 7 && (val & 0xFF) != 0 {
+			return 2;
+		}
+	} else {
+		st.scratch[0] = cpu.sys.dr[idx] as u32 as u64;
+	}
+	1
+}
+
 unsafe extern "C" fn hle_desc_query(ctx: *mut c_void, st: *mut JitState, is_lar: bool) -> u32 {
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let cpu = unsafe { &mut *c.cpu };
@@ -3985,6 +4048,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_GUEST_HLE: u8 = 0xC0;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_MOV_DR: u8 = 0xEB;
 	const CB_LAR: u8 = 0xEC;
 	const CB_REP_OUTSW: u8 = 0xED;
 	const CB_REP_INSW: u8 = 0xEE;
@@ -4138,6 +4202,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	}
 	if id == CB_LSL {
 		return unsafe { hle_desc_query(ctx, st, false) };
+	}
+	if id == CB_MOV_DR {
+		return unsafe { hle_mov_dr(ctx, st) };
 	}
 	if id == CB_LAR {
 		return unsafe { hle_desc_query(ctx, st, true) };
@@ -4774,7 +4841,24 @@ impl BlockExecutor for JitExecutor {
 			STATS.flushes.fetch_add(1, Ordering::Relaxed);
 		}
 		let unpaged_flat = !cpu.sys.paging() && board.hw.chip.a20 && !board.hw.ram.is_empty();
-		if unpaged_flat {
+		if self.fastmem_enabled {
+			if let Some(prev) = self.fastmem_last_unpaged
+				&& prev != unpaged_flat
+			{
+				self.fastmem_toggles = self.fastmem_toggles.saturating_add(1);
+				if self.fastmem_toggles >= 4 {
+					// Guest is thrashing CR0.PG (e.g. NTLDR 16<->32 INT 13h thunks). Latch fastmem
+					// off so we stop flushing the JIT, code_watch, misses_fast, and aot_db_mode.
+					self.fastmem_enabled = false;
+					#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
+					if let (Some(trap), Some(arena)) = (self.fastmem_trap.as_mut(), self.fastmem_arena.as_mut()) {
+						trap.unprotect_all(arena);
+					}
+				}
+			}
+			self.fastmem_last_unpaged = Some(unpaged_flat);
+		}
+		if unpaged_flat && self.fastmem_enabled {
 			self.drain_fastmem_dirty(board);
 		}
 		let use_fastmem = unpaged_flat && self.ensure_fastmem(board);
@@ -4899,8 +4983,9 @@ impl BlockExecutor for JitExecutor {
 				let base = set * crate::JMP_CACHE_WAYS;
 				let e0 = s.jmp_cache[base];
 				let e1 = s.jmp_cache[base + 1];
-				(e0.rip == cpu.rip && e0.cs_base == cs_base && e0.epoch == s.jmp_gen)
-					|| (e1.rip == cpu.rip && e1.cs_base == cs_base && e1.epoch == s.jmp_gen)
+				let gen32 = s.jmp_gen as u32;
+				(e0.rip == cpu.rip && e0.cs_base == cs_base && e0.epoch == gen32)
+					|| (e1.rip == cpu.rip && e1.cs_base == cs_base && e1.epoch == gen32)
 			} else {
 				false
 			}
@@ -5877,7 +5962,9 @@ impl BlockExecutor for JitExecutor {
 				let tag = Self::miss_tag(cpu, exit_lin);
 				let miss_slot = Self::miss_slot_of(exit_lin);
 				let prev = self.misses_fast[miss_slot];
-				if prev.tag != tag || prev.epoch != epoch || !prev.cold || prev.left == 0 {
+				// Preserve uncollected skipped heat when prev.left == 0 so compiled fallthroughs
+				// do not reset a cold block back to left=cold_left, skipped=0 before precheck drains it.
+				if prev.tag != tag || prev.epoch != epoch || !prev.cold || (prev.left == 0 && prev.skipped == 0) {
 					let action = Self::classify_interp_tlb_action(cpu, board);
 					let invlpg = matches!(action, PendingTlbAction::Invlpg(_));
 					self.misses_fast[miss_slot] = MissFast {
@@ -6527,6 +6614,51 @@ mod tests {
 		assert_eq!(cpu.rip, 0x3000);
 		assert_eq!(cpu.seg[crate::GS].base, USER_TEB);
 		assert_eq!(cpu.sys.kernel_gs_base, KPCR);
+	}
+
+	#[test]
+	fn mov_dr_pm32_roundtrip_alias_and_dr7_stop() {
+		let mut m = setup_paged_machine(1);
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = CR0_PE;
+		cpu.sys.cpl = 0;
+		cpu.rflags = 0x2;
+		cpu.seg[vibe_cpu::CS].selector = 0x08;
+		cpu.seg[vibe_cpu::CS].base = 0;
+		cpu.seg[vibe_cpu::CS].limit = 0xFFFF_FFFF;
+		cpu.rip = 0x2000;
+		// mov dr0, eax; mov dr4, ebx (aliases dr6); mov ecx, dr6; mov dr5, edx (aliases dr7=0); mov esi, dr7; ud2
+		let code: [u8; 17] = [
+			0x0F, 0x23, 0xC0, // mov dr0, eax
+			0x0F, 0x23, 0xE3, // mov dr4, ebx
+			0x0F, 0x21, 0xF1, // mov ecx, dr6
+			0x0F, 0x23, 0xEA, // mov dr5, edx
+			0x0F, 0x21, 0xFE, // mov esi, dr7
+			0x0F, 0x0B,       // ud2
+		];
+		m.board.hw.ram[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+		cpu.gpr[0] = 0x1234_5678;
+		cpu.gpr[3] = 0xFFFF_0FF0;
+		cpu.gpr[2] = 0x0000_0400;
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		// mov dr5 (0x0000_0400, no breakpoint bits) terminates block 1 (0x2000..0x200C) and
+		// chains straight into block 2 (mov esi, dr7) before stopping at ud2 (0x200F).
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 32), Some(5));
+		assert_eq!(cpu.rip, 0x200F);
+		assert_eq!(cpu.sys.dr[0], 0x1234_5678);
+		assert_eq!(cpu.sys.dr[6], 0xFFFF_0FF0);
+		assert_eq!(cpu.gpr[1], 0xFFFF_0FF0);
+		assert_eq!(cpu.sys.dr[7], 0x0000_0400);
+		assert_eq!(cpu.gpr[6], 0x0000_0400);
+
+		// Enabling local breakpoint bit in DR7 returns cleanly at next_ip after 1 instruction.
+		let code2: [u8; 5] = [0x0F, 0x23, 0xFA, 0x0F, 0x0B]; // mov dr7, edx; ud2
+		m.board.hw.ram[0x3000..0x3000 + code2.len()].copy_from_slice(&code2);
+		cpu.rip = 0x3000;
+		cpu.gpr[2] = 0x0000_0401;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 32), Some(1));
+		assert_eq!(cpu.sys.dr[7], 0x0000_0401);
+		assert_eq!(cpu.rip, 0x3003);
 	}
 
 	#[test]

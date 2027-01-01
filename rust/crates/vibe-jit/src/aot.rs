@@ -459,7 +459,9 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 47 to 48 for 32-bit CB_GUEST_HLE (0xC0) HELPER_HLE lowering in compile.rs.
 // Bumped from 48 to 49 for CB_LAR=0xEC and folded sti; jmp r/m and sti; jcc in compile.rs.
 // Bumped from 49 to 50 for tlb_probe addend hoist, LIDT/LGDT/SIDT/SGDT, and folded sti; cli in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 50;
+// Bumped from 50 to 51 for 32-byte JmpEntry layout (u32 len, u32 epoch), CB_MOV_DR=0xEB,
+// 16-bit MOV CR3, and V86 far CALL/JMP/RETF in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 51;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

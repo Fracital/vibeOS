@@ -146,7 +146,7 @@ impl TlbEntry {
 pub static EMPTY_TLB: [TlbEntry; TLB_SIZE] = [TlbEntry::EMPTY; TLB_SIZE];
 
 /// Inline 2-way set-associative block dispatch cache for cross-page and indirect branches in machine mode.
-/// 32,768 sets x 2 ways = 65,536 entries (2.5 MiB per `TlbSlot`, 80 MiB max across `TLB_SLOTS = 32`).
+/// 32,768 sets x 2 ways = 65,536 entries (2.0 MiB per `TlbSlot`; 64 bytes per 2-way set).
 pub const JMP_CACHE_SET_BITS: usize = 15;
 pub const JMP_CACHE_WAYS: usize = 2;
 pub const JMP_CACHE_SETS: usize = 1 << JMP_CACHE_SET_BITS;
@@ -160,13 +160,13 @@ pub const JMP_CACHE_MASK: u64 = JMP_CACHE_SET_MASK;
 pub struct JmpEntry {
 	pub rip: u64,
 	pub f: u64,
-	pub len: u64,
-	pub epoch: u64,
 	pub cs_base: u64,
+	pub len: u32,
+	pub epoch: u32,
 }
 
 impl JmpEntry {
-	pub const EMPTY: JmpEntry = JmpEntry { rip: u64::MAX, f: 0, len: u64::MAX, epoch: 0, cs_base: 0 };
+	pub const EMPTY: JmpEntry = JmpEntry { rip: u64::MAX, f: 0, cs_base: 0, len: u32::MAX, epoch: 0 };
 }
 
 pub static EMPTY_JMP_CACHE: [JmpEntry; JMP_CACHE_SIZE] = [JmpEntry::EMPTY; JMP_CACHE_SIZE];
@@ -3611,6 +3611,9 @@ pub struct Jit {
 	inval_gen: u64,
 	aot: Option<std::sync::Arc<aot::Db>>,
 	aot_new: Vec<aot::Record>,
+	/// Per-physical-page count of burst SMC drops (`drop_page`). Pages at or above
+	/// `VOLATILE_SMC_DROPS` bypass AOT lookup and recording to avoid remapping churn.
+	smc_drops: FastMap<u64, u32>,
 	epoch: u64,
 	next_id: u64,
 	last_ras_ctx: (u64, usize, u64, u64, u64, u32),
@@ -3662,6 +3665,7 @@ impl Jit {
 			inval_gen: 0,
 			aot: None,
 			aot_new: Vec::new(),
+			smc_drops: FastMap::default(),
 			epoch: 0,
 			next_id: 0,
 			last_ras_ctx: (0, 0, u64::MAX, 0, 0, 0),
@@ -3704,6 +3708,7 @@ impl Jit {
 		self.by_page.clear();
 		self.incoming.clear();
 		self.new_blocks.clear();
+		self.smc_drops.clear();
 		self.inner_of.clear();
 		self.epoch += 1;
 		self.generation += 1;
@@ -3978,7 +3983,11 @@ impl Jit {
 		}
 		if let Some(p) = page {
 			if let Some(block) = fresh_block {
-				if self.aot.is_some() && !p.no_aot {
+				if self.aot.is_some()
+					&& !p.no_aot
+					&& !self.is_volatile_page(p.page)
+					&& p.page_2.is_none_or(|p2| !self.is_volatile_page(p2))
+				{
 					self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, &p.bytes_2, block));
 				}
 			}
@@ -4145,6 +4154,9 @@ impl Jit {
 	/// Machine mode: a block from the AOT cache for this address whose recorded bytes match
 	/// the guest's current code bytes.
 	fn from_aot(&mut self, st: &JitState, key: Key) -> Option<(BlockFn, u64)> {
+		if self.is_volatile_page(key.page) {
+			return None;
+		}
 		let db = self.aot.clone()?;
 		let r = st.phys_read?;
 		let mut stack_buf = [0u8; 4096];
@@ -4192,6 +4204,9 @@ impl Jit {
 				true
 			},
 		)?;
+		if p2_phys.is_some_and(|p2| self.is_volatile_page(p2)) {
+			return None;
+		}
 		let code = c.decode_code()?;
 		self.stats.aot_hits += 1;
 		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: p2_phys, bytes_2: c.bytes_2.to_vec(), no_aot: false };
@@ -4275,6 +4290,7 @@ impl Jit {
 	#[cfg(feature = "machine")]
 	pub(crate) fn precheck_machine(&mut self, key: Key, bonus_heat: u32) -> Precheck {
 		use std::collections::hash_map::Entry as MapEntry;
+		let volatile = self.is_volatile_page(key.page);
 		match self.states.entry(key) {
 			MapEntry::Occupied(mut occ) => match occ.get_mut() {
 				Entry::Compiled(_, _) => Precheck::RunJit,
@@ -4294,7 +4310,7 @@ impl Jit {
 						*h = self.opts.hot - 1;
 					}
 					if self.pool.is_some() && !self.has_done_ready() {
-						let in_aot = self.aot.as_ref().is_some_and(|db| db.contains_key(&key));
+						let in_aot = !volatile && self.aot.as_ref().is_some_and(|db| db.contains_key(&key));
 						if !in_aot {
 							return Precheck::CompileHot;
 						}
@@ -4303,9 +4319,11 @@ impl Jit {
 				}
 			},
 			MapEntry::Vacant(vac) => {
-				if let Some(db) = &self.aot {
-					if db.contains_key(&key) {
-						return Precheck::RunJit;
+				if !volatile {
+					if let Some(db) = &self.aot {
+						if db.contains_key(&key) {
+							return Precheck::RunJit;
+						}
 					}
 				}
 				if self.opts.hot > 1 {
@@ -4340,9 +4358,11 @@ impl Jit {
 		if !matches!(self.states.get(&key), Some(Entry::Cold(_))) {
 			return false;
 		}
-		if let Some(db) = &self.aot {
-			if db.contains_key(&key) {
-				return false;
+		if !self.is_volatile_page(key.page) {
+			if let Some(db) = &self.aot {
+				if db.contains_key(&key) {
+					return false;
+				}
 			}
 		}
 		let t0 = std::time::Instant::now();
@@ -4470,6 +4490,8 @@ impl Jit {
 			}
 		}
 		let Some(list) = self.by_page.remove(&page) else { return };
+		let drops = self.smc_drops.entry(page).or_insert(0);
+		*drops = drops.saturating_add(1);
 		self.generation += 1;
 		self.install_gen += 1;
 		self.inval_gen += 1;
@@ -4496,6 +4518,12 @@ impl Jit {
 				self.waiting.entry(b.key).or_default().push(s);
 			}
 		}
+	}
+
+	#[inline(always)]
+	fn is_volatile_page(&self, page: u64) -> bool {
+		const VOLATILE_SMC_DROPS: u32 = 4;
+		self.smc_drops.get(&page).copied().unwrap_or(0) >= VOLATILE_SMC_DROPS
 	}
 
 	/// Blocks currently compiled (machine mode bounds code memory with a full flush).
@@ -4584,11 +4612,12 @@ impl Jit {
 				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
 				let ent0 = unsafe { *base };
-				let hit = if ent0.rip == st.rip && ent0.cs_base == cs_base && ent0.epoch == st.jmp_gen {
+				let gen32 = st.jmp_gen as u32;
+				let hit = if ent0.rip == st.rip && ent0.cs_base == cs_base && ent0.epoch == gen32 {
 					Some(ent0)
 				} else {
 					let ent1 = unsafe { *base.add(1) };
-					if ent1.rip == st.rip && ent1.cs_base == cs_base && ent1.epoch == st.jmp_gen { Some(ent1) } else { None }
+					if ent1.rip == st.rip && ent1.cs_base == cs_base && ent1.epoch == gen32 { Some(ent1) } else { None }
 				};
 				if let Some(ent) = hit {
 					if ent.len as i64 > st.budget {
@@ -4604,7 +4633,7 @@ impl Jit {
 						unsafe {
 							(*s).len.store(u64::MAX, Ordering::Release);
 							(*s).rip.store(st.rip, Ordering::Release);
-							(*s).fill(f, ent.len);
+							(*s).fill(f, ent.len as u64);
 						}
 						st.ic_slot = 0;
 					}
@@ -4678,11 +4707,12 @@ impl Jit {
 				};
 				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
-				let entry = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen, cs_base };
+				let gen32 = st.jmp_gen as u32;
+				let entry = JmpEntry { rip: st.rip, f: f as u64, cs_base, len: len.min(u32::MAX as u64) as u32, epoch: gen32 };
 				unsafe {
-					if (*base).epoch != st.jmp_gen {
+					if (*base).epoch != gen32 {
 						*base = entry;
-					} else if (*base.add(1)).epoch != st.jmp_gen {
+					} else if (*base.add(1)).epoch != gen32 {
 						*base.add(1) = entry;
 					} else {
 						let way = (self.stats.dispatches as usize) & 1;
