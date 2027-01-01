@@ -426,7 +426,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 22 to 23 for VJA3 per-record deflated host_code, straddling #UD phys_page_2, and unmapped #PF AOT skip.
 // Bumped from 23 to 24 for 32-bit CB_RUST_REPLACE (0xC3) HELPER_HLE lowering in compile.rs.
 // Bumped from 24 to 25 for 16-bit Retfd CB_FAR_PM and PM16 MOV SS HELPER_LOAD_SEG lowering in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 25;
+// Bumped from 25 to 26 for 64-bit SYSCALL/SYSRETQ CB_SWAP_CPL64 in-JIT peer TlbSlot chaining.
+const AOT_CODEGEN_ABI_VERSION: u32 = 26;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

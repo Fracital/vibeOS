@@ -41,6 +41,7 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_SWAP_CPL64: u8 = 0xF7;
 const CB_SYSENTER_PM: u8 = 0xF8;
 const CB_SYSEXIT_PM: u8 = 0xF9;
 const CB_INVLPG_PM: u8 = 0xFA;
@@ -162,7 +163,7 @@ impl TrInput {
 			&& st.seg_limit[SS] == u32::MAX
 			&& st.seg_limit[DS] == u32::MAX;
 		let unpaged_flat = (st.cr0 & (1 << 31)) == 0 && !st.mem_base.is_null() && st.mem_size > 0;
-		TrInput { mode: st.mode, cs_limit: st.seg_limit[CS], cs_base: st.seg_base[CS], ss_big: st.ss_big != 0, flat_segs, unpaged_flat }
+		TrInput { mode: st.mode, cs_limit: st.seg_limit[CS], cs_base: st.seg_base[CS], ss_big: st.mode != 64 && st.ss_big != 0, flat_segs, unpaged_flat }
 	}
 }
 
@@ -7212,13 +7213,45 @@ impl Tr<'_, '_> {
 		self.b.ins().store(mf(), z64, self.st, off_seg_base(CS));
 		self.b.ins().store(mf(), max32, self.st, off_seg_limit(CS));
 
-		self.store_state(target);
-		let code = self.b.ins().iconst(types::I32, 2);
-		self.b.ins().return_(&[code]);
+		self.emit_cpl64_chain_or_exit(target);
 	}
 
-	/// Inline 64-bit SYSRET (REX.W) matching `vibe-cpu/src/sysmisc.rs`. Always exits with code 2
-	/// (`Exit::Budget`) after committing state so `machine.rs` switches `TlbSlot` to CPL 3.
+	/// Swaps active/peer ring-0<->ring-3 TLB slots inside Jit::run for 64-bit SYSCALL/SYSRETQ
+	/// so ring transitions stay chained in compiled code instead of returning code 2.
+	fn emit_cpl64_chain_or_exit(&mut self, target: Value) {
+		let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
+		if rem != 0 {
+			let bv = self.b.use_var(self.budget);
+			let bv = self.b.ins().iadd_imm_s(bv, rem);
+			self.b.def_var(self.budget, bv);
+		}
+		self.store_state(target);
+		if !self.opts.machine {
+			let code = self.b.ins().iconst(types::I32, 2);
+			self.b.ins().return_(&[code]);
+			return;
+		}
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id_v = self.b.ins().iconst(types::I32, CB_SWAP_CPL64 as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		let res = self.b.inst_results(call)[0];
+		let is_chain = self.b.ins().icmp_imm_s(IntCC::Equal, res, 1);
+		let chain_bb = self.b.create_block();
+		let exit_bb = self.b.create_block();
+		self.b.set_cold_block(exit_bb);
+		self.b.ins().brif(is_chain, chain_bb, &[], exit_bb, &[]);
+
+		self.b.switch_to_block(exit_bb);
+		let code2 = self.b.ins().iconst(types::I32, 2);
+		self.b.ins().return_(&[code2]);
+
+		self.b.switch_to_block(chain_bb);
+		self.emit_jmp_cache_exit(target, None);
+	}
+
+	/// Inline 64-bit SYSRET (REX.W) matching `vibe-cpu/src/sysmisc.rs`. Chains across the
+	/// ring-0/ring-3 peer TLB slot when available, else exits with code 2 (`Exit::Budget`).
 	fn sysret_64(&mut self) {
 		let efer = self.b.ins().load(types::I64, mf(), self.st, OFF_EFER);
 		let sce = self.b.ins().band_imm_s(efer, EFER_SCE as i64);
@@ -7261,9 +7294,7 @@ impl Tr<'_, '_> {
 		self.b.ins().store(mf(), z64, self.st, off_seg_base(CS));
 		self.b.ins().store(mf(), max32, self.st, off_seg_limit(CS));
 
-		self.store_state(rcx);
-		let code = self.b.ins().iconst(types::I32, 2);
-		self.b.ins().return_(&[code]);
+		self.emit_cpl64_chain_or_exit(rcx);
 	}
 
 	fn hle_op(&mut self, id: u8) {

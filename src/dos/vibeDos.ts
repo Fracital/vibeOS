@@ -467,7 +467,11 @@ export class VibeDosMachine {
 		this.apic.setCr8 = (cr8) => {
 			if (this.cpu.isLongMode64()) this.cpu.x64.cr8 = BigInt(cr8 & 0x0f);
 		};
-		this.apic.onPendingUnmasked = () => this.cpu.jit.notifyIrqUnmasked();
+		this.apic.onPendingUnmasked = () => {
+			if (this.cpu.isLongMode64()) this.cpu.x64.jit.notifyIrqUnmasked();
+			else this.cpu.jit.notifyIrqUnmasked();
+		};
+		this.cpu.x64.jit.hasPendingIrq = () => this.memory.hasPendingIrq() || this.apic.hasPendingInterrupt();
 		this.apCpus = [];
 		this.apApics = [];
 		for (let id = 1; id < this.cpuCount; id++) {
@@ -485,7 +489,11 @@ export class VibeDosMachine {
 			apApic.setCr8 = (cr8) => {
 				if (ap.isLongMode64()) ap.x64.cr8 = BigInt(cr8 & 0x0f);
 			};
-			apApic.onPendingUnmasked = () => ap.jit.notifyIrqUnmasked();
+			apApic.onPendingUnmasked = () => {
+				if (ap.isLongMode64()) ap.x64.jit.notifyIrqUnmasked();
+				else ap.jit.notifyIrqUnmasked();
+			};
+			ap.x64.jit.hasPendingIrq = () => this.memory.hasPendingIrq() || apApic.hasPendingInterrupt();
 			ap.cpuidMaxBasicLeaf = options?.cpuidMaxBasicLeaf;
 			ap.hyperv = this.hyperv;
 			ap.onHostLaunchCpuid = handleHostLaunchCpuid;
@@ -810,7 +818,11 @@ export class VibeDosMachine {
 				this.apApics[i].setCr8 = (cr8) => {
 					if (ap.isLongMode64()) ap.x64.cr8 = BigInt(cr8 & 0x0f);
 				};
-				this.apApics[i].onPendingUnmasked = () => ap.jit.notifyIrqUnmasked();
+				apApic.onPendingUnmasked = () => {
+					if (ap.isLongMode64()) ap.x64.jit.notifyIrqUnmasked();
+					else ap.jit.notifyIrqUnmasked();
+				};
+				ap.x64.jit.hasPendingIrq = () => this.memory.hasPendingIrq() || apApic.hasPendingInterrupt();
 			}
 			ap.halted = true;
 		}

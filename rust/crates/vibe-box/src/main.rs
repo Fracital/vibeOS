@@ -505,8 +505,9 @@ pub fn send_key_chord(e: &mut dyn Engine, spec: &str) -> Result<(), String> {
 		eng.key(code);
 		eng.run_until(Instant::now() + Duration::from_millis(ms));
 	};
+	// Give Windows NT 6.x message queues time to latch modifier keys (e.g. Win+R) under load.
 	for &(m_sc, m_ext) in &mods {
-		emit(e, m_sc, m_ext, 30);
+		emit(e, m_sc, m_ext, 80);
 	}
 	if implicit_shift {
 		emit(e, 0x2A, false, 30);

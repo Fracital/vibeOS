@@ -2328,6 +2328,52 @@ unsafe fn swap_active_and_peer_slot(c: &mut Ctx, st: &mut JitState) {
 	c.peer_active = !c.peer_active;
 }
 
+unsafe fn hle_swap_cpl64(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	const FLAG_IF: u64 = 0x200;
+	let c_mut = unsafe { &mut *(ctx as *mut Ctx) };
+	let st = unsafe { &mut *st };
+	if st.mode != 64
+		|| c_mut.old_slot_ptr.is_null()
+		|| c_mut.peer_slot_ptr.is_null()
+		|| (st.rflags & (VM | TF)) != 0
+		|| st.cr3_dirty != 0
+		|| (st.irq_pending != 0 && (st.rflags & FLAG_IF) != 0)
+		|| unsafe { &*c_mut.board }.display_resize.has_active_traps()
+	{
+		return 0;
+	}
+	let (cur_slot_cpl, next_slot_cpl) = if c_mut.peer_active {
+		(c_mut.peer_slot_cpl, c_mut.old_slot_cpl)
+	} else {
+		(c_mut.old_slot_cpl, c_mut.peer_slot_cpl)
+	};
+	let cpu = unsafe { &mut *c_mut.cpu };
+	if cpu.sys.cpl != cur_slot_cpl || st.cpl as u8 != next_slot_cpl {
+		return 0;
+	}
+	let (cs_attr, ss_attr) = if next_slot_cpl == 0 { (0xA9Bu16, 0xC93u16) } else { (0xAFBu16, 0xCF3u16) };
+	cpu.sys.cpl = next_slot_cpl;
+	cpu.seg[vibe_cpu::CS] = vibe_cpu::Segment {
+		selector: st.seg_sel[vibe_cpu::CS],
+		base: 0,
+		limit: 0xFFFF_FFFF,
+		big: cs_attr & 0x400 != 0,
+	};
+	cpu.sys.seg_attr[vibe_cpu::CS] = cs_attr;
+	cpu.seg[SS] = vibe_cpu::Segment {
+		selector: st.seg_sel[SS],
+		base: 0,
+		limit: 0xFFFF_FFFF,
+		big: ss_attr & 0x400 != 0,
+	};
+	cpu.sys.seg_attr[SS] = ss_attr;
+	st.ss_big = cpu.seg[SS].big as u32;
+	st.ras[0].slot = 0;
+	st.ras_top = 0;
+	unsafe { swap_active_and_peer_slot(c_mut, st) };
+	1
+}
+
 unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	const FLAG_IF: u64 = 0x200;
 	let c = unsafe { &*(ctx as *const Ctx) };
@@ -2435,14 +2481,15 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	};
 	let cur_is_user = cur_slot_cpl == 3;
 	let target_is_user = cpu.sys.cpl == 3;
-	let cross_user_supv = st.mode != 64 && target_is_user != cur_is_user;
+	let cross_user_supv = target_is_user != cur_is_user;
+	let ss_64_ok = st.mode == 64 && cpu.seg[SS].base == 0 && saved_seg[SS].base == 0;
 	let can_swap_peer = cross_user_supv
 		&& !c.old_slot_ptr.is_null()
 		&& !c.peer_slot_ptr.is_null()
 		&& saved_cpl == cur_slot_cpl
 		&& cpu.sys.cpl == next_slot_cpl
 		&& same_cs_geom
-		&& same_ss_geom
+		&& (same_ss_geom || ss_64_ok)
 		&& same_data_sels
 		&& same_data_geom;
 	let ring_ok = same_supv_ring && same_cs_geom && same_ss_geom && same_data_sels;
@@ -2470,7 +2517,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	let attr_ok = cpu.sys.seg_attr == saved_attr
 		|| (can_swap_peer
 			&& (cpu.sys.seg_attr[vibe_cpu::CS] ^ saved_attr[vibe_cpu::CS]) & !0x61 == 0
-			&& (cpu.sys.seg_attr[SS] ^ saved_attr[SS]) & !0x61 == 0
+			&& (ss_64_ok || (cpu.sys.seg_attr[SS] ^ saved_attr[SS]) & !0x61 == 0)
 			&& cpu.sys.seg_attr[crate::ES] == saved_attr[crate::ES]
 			&& cpu.sys.seg_attr[crate::DS] == saved_attr[crate::DS]
 			&& cpu.sys.seg_attr[crate::FS] == saved_attr[crate::FS]
@@ -2594,11 +2641,15 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_SWAP_CPL64: u8 = 0xF7;
 	const CB_SYSENTER_PM: u8 = 0xF8;
 	const CB_SYSEXIT_PM: u8 = 0xF9;
 	const CB_INVLPG_PM: u8 = 0xFA;
 	const CB_STI_HLT_PM: u8 = 0xFB;
 	const CB_INT_PM: u8 = 0xFE;
+	if id == CB_SWAP_CPL64 {
+		return unsafe { hle_swap_cpl64(ctx, st) };
+	}
 	if id == CB_RUST_REPLACE {
 		return unsafe { hle_rust_replace(ctx, st) };
 	}
@@ -3192,7 +3243,7 @@ impl BlockExecutor for JitExecutor {
 				};
 			(cs_lim, all_flat)
 		};
-		let cfg_bits = (cpu.seg[SS].big as u32) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
+		let cfg_bits = (if mode_bits == 64 { 0 } else { cpu.seg[SS].big as u32 }) | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
 		// CS.base is excluded because every JmpEntry stores and compares cs_base directly.
 		// For !is64, cs_limit is packed into the high 32 bits of JmpEntry.cs_base so Win16 far calls across segments do not wipe jmp_cache.
 		let cur_jmp_key = (if mode_bits == 64 { cs_limit } else { 0 }, cfg_bits, mode_bits, inval_gen);
@@ -3578,7 +3629,7 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.peer_slot_ptr = std::ptr::null_mut();
 		self.ctx.peer_slot_idx = usize::MAX;
 		self.ctx.peer_active = false;
-		if st.mode != 64 && (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
+		if (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
 			let active_idx = self.active_slot;
 			let active_is_user = self.slot_keys[active_idx].1 == 3;
 			// Pick the most recently used opposite-ring slot so 3-ring guests (e.g. WinCE 7.0 CPL 3<->1)

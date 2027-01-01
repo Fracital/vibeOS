@@ -3040,6 +3040,8 @@ export class X64WasmJit {
 	private lastTlbVersion = -1;
 	private lastAvxAllowed = false;
 	private smcInvalidatedInRun = false;
+	private irqUnmaskedInRun = false;
+	hasPendingIrq: (() => boolean) | null = null;
 	private coldSkipRem = 0;
 	private coldSkipLastLo = 0;
 	private coldSkipLastHi = 0;
@@ -4177,6 +4179,11 @@ export class X64WasmJit {
 		}
 	}
 
+	// Exits the active burst after the current block so a newly unmasked IRQ delivers promptly.
+	notifyIrqUnmasked(): void {
+		this.irqUnmaskedInRun = true;
+	}
+
 	tryExecuteBurst(maxInstrs: number): number {
 		if (!this.enabled || maxInstrs <= 0) return 0;
 		if (this.inlineMem && this.stateU32.buffer !== this.wasmMem.buffer) {
@@ -4355,6 +4362,9 @@ export class X64WasmJit {
 				}
 				const budget = block.isSelfLoop ? Math.min(Math.max(remaining, block.instrCount), MAX_LOOP_INSTRS) : Math.max(remaining, block.instrCount);
 				this.smcInvalidatedInRun = false;
+				this.irqUnmaskedInRun = false;
+				const ifBefore = s32[rflagsIdx] & 0x200;
+				const cr8Before = s32[STATE_OFF.CR8 >>> 2] & 0xF;
 
 				let ran: number;
 				try {
@@ -4384,6 +4394,19 @@ export class X64WasmJit {
 
 				if (this.smcInvalidatedInRun || remaining <= 0) break;
 				if ((s32[rflagsIdx] & 0x100) !== 0) break;
+				const cr8After = s32[STATE_OFF.CR8 >>> 2] & 0xF;
+				const ifAfter = s32[rflagsIdx] & 0x200;
+				const cr8Lowered = cr8After < cr8Before;
+				if (this.irqUnmaskedInRun || (ifAfter !== 0 && (ifBefore === 0 || cr8Lowered))) {
+					// Only mirror s32[CR8] when the block itself lowered CR8; an MMIO APIC.TPR write
+					// updates eng.cr8 directly while leaving the WASM CR8 slot stale.
+					if (cr8Lowered && cr8After !== (eng.cr8U32[0] & 0xF)) {
+						eng.cr8U32[0] = cr8After;
+						eng.cr8U32[1] = 0;
+					}
+					this.irqUnmaskedInRun = false;
+					if (ifAfter !== 0 && (this.hasPendingIrq === null || this.hasPendingIrq())) break;
+				}
 
 				const nextLo = s32[ripIdx];
 				const nextHi = s32[ripIdx + 1];
