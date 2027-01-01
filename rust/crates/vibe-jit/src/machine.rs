@@ -2402,6 +2402,19 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		board.display_resize.is_trap_pa(next_pa)
 	};
 
+	// When swapping between disjoint same-CR3 user/supervisor TLB slots (can_swap_peer),
+	// CS/SS DPL (0x60) and Accessed (0x01) bits change legitimately (e.g. WinCE 0x3B <-> 0x19).
+	// Require exact attr equality on ES/DS/FS/GS and on P/S/E/C-ED/R-W bits (0x9E) of CS/SS;
+	// all other paths keep exact full-array equality.
+	let attr_ok = cpu.sys.seg_attr == saved_attr
+		|| (can_swap_peer
+			&& (cpu.sys.seg_attr[vibe_cpu::CS] ^ saved_attr[vibe_cpu::CS]) & !0x61 == 0
+			&& (cpu.sys.seg_attr[SS] ^ saved_attr[SS]) & !0x61 == 0
+			&& cpu.sys.seg_attr[crate::ES] == saved_attr[crate::ES]
+			&& cpu.sys.seg_attr[crate::DS] == saved_attr[crate::DS]
+			&& cpu.sys.seg_attr[crate::FS] == saved_attr[crate::FS]
+			&& cpu.sys.seg_attr[crate::GS] == saved_attr[crate::GS]);
+
 	let need_exit = cpu.mode != saved_mode
 		|| !cpl_ok
 		|| cpu.sys.cr0 != saved_cr0
@@ -2412,7 +2425,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| (cpu.rflags & (VM | TF)) != 0
 		|| hit_trap
 		|| board.hw.code_writes.len() != code_writes_before
-		|| cpu.sys.seg_attr != saved_attr
+		|| !attr_ok
 		|| !cs_sel_ok
 		|| cpu.seg[vibe_cpu::CS].big != saved_seg[vibe_cpu::CS].big
 		|| !ss_sel_ok

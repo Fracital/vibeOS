@@ -2871,28 +2871,64 @@ impl Win32kHle {
 		let src_fmt = if pso_src != 0 { read_surf_info_ex(ctx, pso_src).map(|s| s.fmt) } else { None };
 		let xlate_triv = is_xlate_trivial(ctx, pxlo);
 		let xlo_hdr = if pxlo != 0 && xlate_triv == Some(false) {
-			ctx.read_fixed::<0x14>(pxlo).map(|h| {
+			ctx.read_fixed::<0x40>(pxlo).map(|h| {
 				format!(
-					" xlo_fl=0x{:x} xlo_src={} xlo_dst={} xlo_n={} xlo_p=0x{:08x}",
+					" xlo_fl=0x{:x} xlo_src={} xlo_dst={} xlo_n={} xlo_p=0x{:08x} xlo_ext=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]",
 					rd32(&h, 0x04),
 					rd16(&h, 0x08),
 					rd16(&h, 0x0a),
 					rd32(&h, 0x0c),
 					rd32(&h, 0x10),
+					rd32(&h, 0x14),
+					rd32(&h, 0x18),
+					rd32(&h, 0x1c),
+					rd32(&h, 0x20),
+					rd32(&h, 0x24),
+					rd32(&h, 0x28),
+					rd32(&h, 0x2c),
+					rd32(&h, 0x30),
+					rd32(&h, 0x34),
+					rd32(&h, 0x38),
+					rd32(&h, 0x3c),
 				)
 			}).unwrap_or_default()
 		} else {
 			String::new()
 		};
 		let br_hdr = if pbo != 0 && brush_color == Some(0xffff_ffff) {
-			ctx.read_fixed::<0x0c>(pbo).map(|b| {
-				format!(" pv_rbrush=0x{:08x} br_fl=0x{:x}", rd32(&b, 0x04), rd32(&b, 0x08))
+			ctx.read_fixed::<0x24>(pbo).map(|b| {
+				let ptr8 = rd32(&b, 0x08);
+				let ptr8_d = if ptr8 >= 0x8000_0000 {
+					ctx.read_fixed::<0x18>(ptr8).map(|d| {
+						format!(" p8=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]", rd32(&d, 0x00), rd32(&d, 0x04), rd32(&d, 0x08), rd32(&d, 0x0c), rd32(&d, 0x10), rd32(&d, 0x14))
+					}).unwrap_or_default()
+				} else {
+					String::new()
+				};
+				format!(
+					" pv_rbrush=0x{:08x} br_fl=0x{:x} br_ext=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]{ptr8_d}",
+					rd32(&b, 0x04),
+					ptr8,
+					rd32(&b, 0x0c),
+					rd32(&b, 0x10),
+					rd32(&b, 0x14),
+					rd32(&b, 0x18),
+					rd32(&b, 0x1c),
+					rd32(&b, 0x20),
+				)
+			}).unwrap_or_default()
+		} else {
+			String::new()
+		};
+		let pco_hdr = if pco != 0 {
+			ctx.read_fixed::<0x18>(pco).map(|c| {
+				format!(" pco_id={} pco_mode={} pco_rc=({},{},{},{})", c[0x14], c[0x15], i32_of(rd32(&c, 0x04)), i32_of(rd32(&c, 0x08)), i32_of(rd32(&c, 0x0c)), i32_of(rd32(&c, 0x10)))
 			}).unwrap_or_default()
 		} else {
 			String::new()
 		};
 		let msg = format!(
-			"[win32k-log] EngBitBlt decline={reason} rop4=0x{rop4:04x} mask=0x{pso_mask:08x} pbo=0x{pbo:08x} color={brush_color:?}{br_hdr} dst_fmt={dst_fmt:?} src_fmt={src_fmt:?} pco=0x{pco:08x} pxlo=0x{pxlo:08x} xlate_triv={xlate_triv:?}{xlo_hdr}"
+			"[win32k-log] EngBitBlt decline={reason} rop4=0x{rop4:04x} mask=0x{pso_mask:08x} pbo=0x{pbo:08x} color={brush_color:?}{br_hdr} dst_fmt={dst_fmt:?} src_fmt={src_fmt:?} pco=0x{pco:08x}{pco_hdr} pxlo=0x{pxlo:08x} xlate_triv={xlate_triv:?}{xlo_hdr}"
 		);
 		eprintln!("{msg}");
 		if self.log.len() < 128 {

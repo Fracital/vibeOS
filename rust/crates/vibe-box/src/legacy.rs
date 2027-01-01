@@ -367,9 +367,9 @@ static ACTIVE_PREFETCH: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 const MAX_ACTIVE_PREFETCH: usize = 2;
 const MAX_PREFETCH_BATCH_URLS: usize = 4;
 
-fn try_acquire_prefetch_slot() -> bool {
+fn try_acquire_prefetch_slot(limit: usize) -> bool {
 	let mut cur = ACTIVE_PREFETCH.load(std::sync::atomic::Ordering::Acquire);
-	while cur < MAX_ACTIVE_PREFETCH {
+	while cur < limit {
 		match ACTIVE_PREFETCH.compare_exchange_weak(
 			cur,
 			cur + 1,
@@ -405,6 +405,56 @@ fn next_tmp_path(file: &Path) -> PathBuf {
 	file.with_extension(format!("{}.{}.tmp", std::process::id(), seq))
 }
 
+struct PartLockGuard(PathBuf);
+
+impl Drop for PartLockGuard {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_file(&self.0);
+	}
+}
+
+fn push_suffix(file: &Path, suffix: &str) -> PathBuf {
+	let mut os = file.as_os_str().to_os_string();
+	os.push(suffix);
+	PathBuf::from(os)
+}
+
+/// Claims a deterministic `<file>.part` path guarded by `<file>.part.lock` so interrupted
+/// or timed-out downloads resume across process restarts instead of leaking orphaned `.tmp`
+/// files. Falls back to a PID-scoped `.tmp` path if another live process owns the lock.
+fn claim_part_path(file: &Path) -> (PathBuf, Option<PartLockGuard>) {
+	let part = push_suffix(file, ".part");
+	let lock = push_suffix(file, ".part.lock");
+	for attempt in 0..2 {
+		match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+			Ok(mut f) => {
+				let _ = std::io::Write::write_all(&mut f, std::process::id().to_string().as_bytes());
+				return (part, Some(PartLockGuard(lock)));
+			}
+			Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
+				let stale = std::fs::metadata(&lock)
+					.and_then(|m| m.modified())
+					.ok()
+					.and_then(|t| t.elapsed().ok())
+					.is_some_and(|age| age > std::time::Duration::from_secs(180));
+				if stale {
+					let _ = std::fs::remove_file(&lock);
+					continue;
+				}
+				break;
+			}
+			Err(_) => break,
+		}
+	}
+	(next_tmp_path(file), None)
+}
+
+enum DownloadOutcome {
+	Ok,
+	TransientFail,
+	FatalFail,
+}
+
 fn is_nonempty_file(path: &Path) -> bool {
 	std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
 }
@@ -433,7 +483,7 @@ fn parse_prefetch_parallel(claimed: &[(String, PathBuf)]) -> usize {
 	MAX_PREFETCH_BATCH_URLS
 }
 
-fn run_curl_download(url: &str, tmp: &Path) -> bool {
+fn run_curl_download(url: &str, tmp: &Path) -> DownloadOutcome {
 	// Resume with -C - across transient drops without letting curl --retry discard partial
 	// bytes (4.2-8 MiB packs need >3 resumes when origin sockets close every ~12-13 s).
 	const MAX_RESUME_ATTEMPTS: usize = 24;
@@ -457,12 +507,12 @@ fn run_curl_download(url: &str, tmp: &Path) -> bool {
 		}
 		let code = cmd.arg("-o").arg(tmp).arg(url).status().ok().and_then(|s| s.code());
 		if code == Some(0) {
-			return true;
+			return DownloadOutcome::Ok;
 		}
 		if code == Some(33) {
 			let _ = std::fs::remove_file(tmp);
 			if restarted_after_33 {
-				return false;
+				return DownloadOutcome::FatalFail;
 			}
 			restarted_after_33 = true;
 			use_http1 = true;
@@ -470,7 +520,7 @@ fn run_curl_download(url: &str, tmp: &Path) -> bool {
 			continue;
 		}
 		if !is_transient_curl_exit(code) {
-			return false;
+			return DownloadOutcome::FatalFail;
 		}
 		use_http1 = true;
 		if file_len(tmp) > before {
@@ -478,11 +528,11 @@ fn run_curl_download(url: &str, tmp: &Path) -> bool {
 		} else {
 			stalls += 1;
 			if stalls >= MAX_STALL_ATTEMPTS {
-				return false;
+				return DownloadOutcome::TransientFail;
 			}
 		}
 	}
-	false
+	DownloadOutcome::TransientFail
 }
 
 fn fetch_pack_file(url: &str, file: &Path) -> bool {
@@ -510,21 +560,34 @@ fn fetch_pack_file(url: &str, file: &Path) -> bool {
 	if let Some(dir) = file.parent() {
 		let _ = std::fs::create_dir_all(dir);
 	}
-	let tmp = next_tmp_path(file);
-	let ok = run_curl_download(url, &tmp);
-	if !ok || !is_nonempty_file(&tmp) || std::fs::rename(&tmp, file).is_err() {
-		let _ = std::fs::remove_file(&tmp);
-		mark_pack_url_failed(url);
-		return false;
+	let (tmp, part_guard) = claim_part_path(file);
+	match run_curl_download(url, &tmp) {
+		DownloadOutcome::Ok if is_nonempty_file(&tmp) && std::fs::rename(&tmp, file).is_ok() => true,
+		DownloadOutcome::TransientFail if part_guard.is_some() => {
+			// Keep the locked `.part` file so the next vibebox run resumes where this one stopped.
+			mark_pack_url_failed(url);
+			false
+		}
+		_ => {
+			let _ = std::fs::remove_file(&tmp);
+			mark_pack_url_failed(url);
+			false
+		}
 	}
-	true
 }
 
 /// Prefetches up to 4 uncached extent packs in one multiplexed `curl -Z` transfer.
 /// Parses per-URL exit codes from `%{urlnum}|%{exitcode}|%{http_code}` so healthy shards are
 /// kept, HTTP 404 (exit 22) fails fast without retry, and only transient exits retry over HTTP/1.1.
 pub fn prefetch_packs(urls: Vec<String>) {
-	if !try_acquire_prefetch_slot() {
+	// Cap concurrent prefetch threads at 1 on pages.eli.gift so two threads do not
+	// double-saturate the congested tunnel (matches parse_prefetch_parallel).
+	let slot_limit = if urls.iter().any(|u| u.contains("pages.eli.gift")) {
+		1
+	} else {
+		MAX_ACTIVE_PREFETCH
+	};
+	if !try_acquire_prefetch_slot(slot_limit) {
 		return;
 	}
 	let state = in_flight_packs();
@@ -559,39 +622,62 @@ pub fn prefetch_packs(urls: Vec<String>) {
 		let _guard = BatchInFlightGuard { urls: claimed.iter().map(|(u, _)| u.clone()).collect() };
 		let parallel = parse_prefetch_parallel(&claimed).min(claimed.len()).max(1);
 		let parallel_s = parallel.to_string();
-		let mut items = Vec::with_capacity(claimed.len());
+		let mut fresh_items = Vec::with_capacity(claimed.len());
+		let mut resume_items = Vec::new();
 		for (url, file) in claimed {
 			if let Some(dir) = file.parent() {
 				let _ = std::fs::create_dir_all(dir);
 			}
-			let tmp = next_tmp_path(&file);
-			items.push((url, file, tmp));
+			let (tmp, part_guard) = claim_part_path(&file);
+			// Resume existing `.part` files individually so `-C -` never leaks across curl -Z URLs.
+			if file_len(&tmp) > 0 {
+				resume_items.push((url, file, tmp, part_guard));
+			} else {
+				fresh_items.push((url, file, tmp, part_guard));
+			}
 		}
-		let mut cmd = std::process::Command::new("curl");
-		cmd.args([
-			"-fsSL", "-Z", "--parallel-immediate",
-			"--parallel-max", &parallel_s, "--parallel-max-host", &parallel_s,
-			"--connect-timeout", "8", "--max-time", "60", "--speed-limit", "1024", "--speed-time", "12", "--keepalive-time", "10",
-			"-w", "%{urlnum}|%{exitcode}|%{http_code}\n",
-		]);
-		for (url, _, tmp) in &items {
-			cmd.arg("-o").arg(tmp).arg(url);
-		}
-		let mut per_url_code: Vec<Option<i32>> = vec![None; items.len()];
-		let out = cmd.output().ok();
-		if let Some(o) = out {
-			for line in String::from_utf8_lossy(&o.stdout).lines() {
-				let mut parts = line.trim().split('|');
-				if let (Some(idx_s), Some(code_s)) = (parts.next(), parts.next()) {
-					if let (Ok(idx), Ok(code)) = (idx_s.parse::<usize>(), code_s.parse::<i32>()) {
-						if let Some(slot) = per_url_code.get_mut(idx) {
-							*slot = Some(code);
+		let mut per_url_code: Vec<Option<i32>> = vec![None; fresh_items.len()];
+		if !fresh_items.is_empty() {
+			let mut cmd = std::process::Command::new("curl");
+			cmd.args([
+				"-fsSL", "-Z", "--parallel-immediate",
+				"--parallel-max", &parallel_s, "--parallel-max-host", &parallel_s,
+				"--connect-timeout", "8", "--max-time", "60", "--speed-limit", "1024", "--speed-time", "12", "--keepalive-time", "10",
+				"-w", "%{urlnum}|%{exitcode}|%{http_code}\n",
+			]);
+			for (url, _, tmp, _) in &fresh_items {
+				cmd.arg("-o").arg(tmp).arg(url);
+			}
+			let out = cmd.output().ok();
+			if let Some(o) = out {
+				for line in String::from_utf8_lossy(&o.stdout).lines() {
+					let mut parts = line.trim().split('|');
+					if let (Some(idx_s), Some(code_s)) = (parts.next(), parts.next()) {
+						if let (Ok(idx), Ok(code)) = (idx_s.parse::<usize>(), code_s.parse::<i32>()) {
+							if let Some(slot) = per_url_code.get_mut(idx) {
+								*slot = Some(code);
+							}
 						}
 					}
 				}
 			}
 		}
-		for ((url, file, tmp), code) in items.into_iter().zip(per_url_code.into_iter()) {
+		for (url, file, tmp, part_guard) in resume_items {
+			match run_curl_download(&url, &tmp) {
+				DownloadOutcome::Ok if is_nonempty_file(&tmp) && std::fs::rename(&tmp, &file).is_ok() => {
+					prewarm_raw_sidecar(&url, &file);
+				}
+				DownloadOutcome::TransientFail if part_guard.is_some() => {
+					mark_pack_url_failed(&url);
+				}
+				_ => {
+					let _ = std::fs::remove_file(&tmp);
+					mark_pack_url_failed(&url);
+				}
+			}
+			release_in_flight_url(&url);
+		}
+		for ((url, file, tmp, part_guard), code) in fresh_items.into_iter().zip(per_url_code.into_iter()) {
 			if code == Some(0) && is_nonempty_file(&tmp) {
 				if std::fs::rename(&tmp, &file).is_ok() {
 					prewarm_raw_sidecar(&url, &file);
@@ -609,11 +695,17 @@ pub fn prefetch_packs(urls: Vec<String>) {
 				continue;
 			}
 			// Preserve partial bytes left by curl -Z so run_curl_download resumes with -C -.
-			if run_curl_download(&url, &tmp) && is_nonempty_file(&tmp) && std::fs::rename(&tmp, &file).is_ok() {
-				prewarm_raw_sidecar(&url, &file);
-			} else {
-				let _ = std::fs::remove_file(&tmp);
-				mark_pack_url_failed(&url);
+			match run_curl_download(&url, &tmp) {
+				DownloadOutcome::Ok if is_nonempty_file(&tmp) && std::fs::rename(&tmp, &file).is_ok() => {
+					prewarm_raw_sidecar(&url, &file);
+				}
+				DownloadOutcome::TransientFail if part_guard.is_some() => {
+					mark_pack_url_failed(&url);
+				}
+				_ => {
+					let _ = std::fs::remove_file(&tmp);
+					mark_pack_url_failed(&url);
+				}
 			}
 			release_in_flight_url(&url);
 		}

@@ -109,8 +109,8 @@ const MAX_HOT_COUNTS = 16384;
 const MAX_MISS_COUNTS = 4096;
 const TLB_MISS_COOLDOWN_THRESHOLD = 4;
 const TLB_MISS_COOLDOWN_STEPS = 64;
-const JIT_CHUNK_INSNS = 131_072;
-const JIT_RUN_BUDGET = 65_536;
+const JIT_CHUNK_INSNS = 262_144;
+const JIT_RUN_BUDGET = 131_072;
 const INTERP_BAIL_INSNS = 8192;
 const INTERP_THRASH_SEED_INSNS = 16;
 const INTERP_WARMUP_INSNS = 1024;
@@ -888,19 +888,33 @@ export class VibeWasmJitHost {
 		const meta = this.readMetaSnapshot();
 		if (!meta || meta.entries.length < 2) return false;
 		if (typeof WebAssembly.compile === 'function') {
-			const gen = this.generation;
+			const job: PendingCompile = {
+				ctxKey,
+				eipKey: dstEip >>> 0,
+				bytes,
+				entries: meta.entries,
+				pages: meta.pages,
+				modeFlags,
+				cr3,
+				csBase,
+				generation: this.generation,
+				cancelled: false,
+			};
+			this.inFlightJobs.add(job);
 			WebAssembly.compile(bytes as BufferSource).then(
 				(mod) => {
-					if (this.disposed || gen !== this.generation) return;
+					this.inFlightJobs.delete(job);
+					if (this.disposed || job.cancelled || job.generation !== this.generation) return;
 					try {
-						const first = this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase);
+						const first = this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase);
 						if (first) this.fuseSuperBatchId.set(ctxKey, first.batch.id);
 					} catch {
 						this.stats.compileErrors++;
 					}
 				},
 				() => {
-					if (!this.disposed && gen === this.generation) this.stats.compileErrors++;
+					this.inFlightJobs.delete(job);
+					if (!this.disposed && job.generation === this.generation) this.stats.compileErrors++;
 				}
 			);
 			return false;

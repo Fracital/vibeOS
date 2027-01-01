@@ -2350,6 +2350,9 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.r3_iret_ok = if m.cpu.sys.cpl == 0 && !m.cpu.sys.long_mode() && paging
 		&& m.cpu.seg[1].selector == 0x0008
 		&& is_flat_r3(0x001B, true) && is_flat_r3(0x0023, false) { 1 } else { 0 };
+	h.jit.state.wait_ok = if (m.cpu.sys.cr0 & 0x0A) != 0x0A
+		&& !((m.cpu.fpu.sw & 0x80) != 0 && (m.cpu.sys.cr0 & 0x20) != 0)
+	{ 1 } else { 0 };
 	let mm_allowed = ((m.cpu.sys.cr0 & 0x0C) == 0) as u32;
 	h.jit.state.mm_allowed = mm_allowed;
 	h.jit.state.mm_dirty = 0;

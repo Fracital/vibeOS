@@ -9,7 +9,7 @@ use std::time::Instant;
 use vibe_dev::disk::SectorSource;
 
 #[cfg(target_pointer_width = "64")]
-const DEFAULT_MAX_MAPPED_PACKS: usize = 128;
+const DEFAULT_MAX_MAPPED_PACKS: usize = 256;
 #[cfg(not(target_pointer_width = "64"))]
 const DEFAULT_MAX_MAPPED_PACKS: usize = 32;
 const PREFETCH_AHEAD: usize = 3;
