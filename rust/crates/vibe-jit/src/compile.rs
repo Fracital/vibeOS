@@ -7514,6 +7514,41 @@ impl Tr<'_, '_> {
 
 		let saved = self.flags;
 		self.b.switch_to_block(bail_bb);
+		if !is_pop && self.opts.machine {
+			// Handle 16-bit protected-mode MOV SS, r/m16 via seg_load to avoid TrampCode3 churn.
+			// Faults (res != 0) bail to the interpreter for exact #GP/#SS/#NP error codes.
+			let is_pm = self.b.ins().icmp_imm_s(IntCC::Equal, vm_tf, 0);
+			let pm_bb = self.b.create_block();
+			let pm_ok_bb = self.b.create_block();
+			let pm_bail_bb = self.b.create_block();
+			self.b.set_cold_block(pm_bail_bb);
+			self.b.ins().brif(is_pm, pm_bb, &[], pm_bail_bb, &[]);
+
+			self.flags = saved;
+			self.b.switch_to_block(pm_bb);
+			let pm_sel = self.read_op(1);
+			let f = self.sym(RELOC_HELPER, HELPER_LOAD_SEG);
+			let sreg_v = self.b.ins().iconst(types::I32, SS as i64);
+			let sel_u16 = self.b.ins().band_imm_s(pm_sel, 0xFFFF);
+			let sel32 = self.b.ins().ireduce(types::I32, sel_u16);
+			let seg_sig = lazy_sig(&mut self.seg_sig, self.b, make_seg_sig);
+			let call = self.b.ins().call_indirect(seg_sig, f, &[self.st, sreg_v, sel32]);
+			let res = self.b.inst_results(call)[0];
+			let ok = self.b.ins().icmp_imm_s(IntCC::Equal, res, 0);
+			self.b.ins().brif(ok, pm_ok_bb, &[], pm_bail_bb, &[]);
+
+			self.flags = saved;
+			self.b.switch_to_block(pm_ok_bb);
+			let one = self.b.ins().iconst(types::I32, 1);
+			self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
+			let nv = self.c(self.next);
+			self.store_state(nv);
+			let two = self.b.ins().iconst(types::I32, 2);
+			self.b.ins().return_(&[two]);
+
+			self.flags = saved;
+			self.b.switch_to_block(pm_bail_bb);
+		}
 		let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
 		let bv = self.b.use_var(self.budget);
 		let bv = self.b.ins().iadd_imm_s(bv, back);

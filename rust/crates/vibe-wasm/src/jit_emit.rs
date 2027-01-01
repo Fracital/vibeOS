@@ -4069,9 +4069,10 @@ fn decode_block(
 				0x9B if !rep && !repne => Some(Instr::Fwait),
 				0x0E if is32 && w_full == 4 && seg.is_none() && !rep && !repne => Some(Instr::PushCs),
 				0x0E if !is32 && seg.is_none() && !rep && !repne => Some(Instr::PushSeg { sreg: 1, w: w_full }),
-				0x9C if is32 && w_full == 4 => Some(Instr::Pushfd),
+				0x9C if (is32 && w_full == 4) || (!is32 && w_full == 2 && (!v86 || iopl_ok)) => Some(Instr::Pushfd),
 				// CPL <= IOPL (not only CPL 0) may modify IF in POPFW/POPFD, matching CLI/STI and sync_out.
-				0x9D if is32 && (w_full == 2 || w_full == 4) => Some(Instr::Popfd { w: w_full, allow_if: priv0 || iopl_ok, next_eip: r.cur }),
+				// In 16-bit mode, POPF traps #GP(0) in V86 when IOPL < 3 and bails on TF/IOPL/NT changes.
+				0x9D if (is32 && (w_full == 2 || w_full == 4)) || (!is32 && w_full == 2 && (!v86 || iopl_ok)) => Some(Instr::Popfd { w: w_full, allow_if: priv0 || iopl_ok, next_eip: r.cur }),
 				0x60 if is32 && w_full == 4 => Some(Instr::Pushad),
 				0x61 if is32 && w_full == 4 => Some(Instr::Popad),
 				0xA4 | 0xA5 if seg.is_none() => Some(Instr::RepMovs { w: if opcode == 0xA4 { 1 } else { w_full }, rep }),
@@ -6634,23 +6635,53 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				count_acc += 1;
 			}
 			Instr::Pushfd => {
+				let w = if em.is32 { 4 } else { 2 };
 				em.w.lget(L_EFLAGS); em.w.lset(L_TMP_A);
-				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
-				em.emit_store_mem(4, L_TMP_A, cur, 0);
-				em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				if em.is32 {
+					em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				}
+				em.emit_store_mem(w, L_TMP_A, cur, 0);
+				if em.is32 {
+					em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.emit_set_reg(4, 2);
+				}
 				count_acc += 1;
 			}
 			Instr::Popfd { w, allow_if, next_eip } => {
 				// Mask already stays inside bits 0..11, so w=2 only changes the load width and ESP step.
 				let mask = if *allow_if { 0x0CD5 | FLAG_IF } else { 0x0CD5 };
-				if *allow_if {
-					em.w.lget(L_EFLAGS); em.w.lset(L_TMP_A);
+				if em.is32 {
+					if *allow_if {
+						em.w.lget(L_EFLAGS); em.w.lset(L_TMP_A);
+					}
+					em.w.lget(L_ESP); em.w.lset(L_ADDR);
+					em.emit_load_mem(*w, cur, 0); em.w.u32c(mask); em.w.u8(op::I32_AND);
+					em.w.lget(L_EFLAGS); em.w.u32c(!mask); em.w.u8(op::I32_AND);
+					em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_load_mem(*w, cur, 0); em.w.lset(L_TMP_B);
+					// Bail before committing flags/SP if 16-bit POPF changes TF (0x0100), IOPL (0x3000), or NT (0x4000).
+					flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+					em.w.lget(L_TMP_B); em.w.lget(L_EFLAGS); em.w.u8(op::I32_XOR);
+					em.w.u32c(0x7100); em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(cur, EXIT_BAIL, 1);
+					em.w.u8(op::END);
+					if *allow_if {
+						em.w.lget(L_EFLAGS); em.w.lset(L_TMP_A);
+					}
+					em.w.lget(L_TMP_B); em.w.u32c(mask); em.w.u8(op::I32_AND);
+					em.w.lget(L_EFLAGS); em.w.u32c(!mask); em.w.u8(op::I32_AND);
+					em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, 2);
 				}
-				em.w.lget(L_ESP); em.w.lset(L_ADDR);
-				em.emit_load_mem(*w, cur, 0); em.w.u32c(mask); em.w.u8(op::I32_AND);
-				em.w.lget(L_EFLAGS); em.w.u32c(!mask); em.w.u8(op::I32_AND);
-				em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
-				em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
 				count_acc += 1;
 				if *allow_if {
 					// POPFD has no 1-instruction interrupt shadow on x86; yield on IF 0 -> 1
@@ -8136,6 +8167,31 @@ mod tests {
 		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
 		assert_eq!(batch.entries, vec![(0x1000, 0)]);
 		assert!(batch.wasm.len() > 200);
+	}
+
+	#[test]
+	fn compiles_16bit_pushf_and_popf_and_guards_v86() {
+		let mut ram = Ram::zeroed(0x11_0000);
+		// pushf; cli; popf; ret
+		ram[0x1000..0x1004].copy_from_slice(&[0x9C, 0xFA, 0x9D, 0xC3]);
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, false, 0, false, true, 0x100, false).expect("real-mode batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+		assert!(batch.wasm.len() > 200);
+
+		// pm16 compiles pushf; popf; ret cleanly.
+		ram[0x1010..0x1013].copy_from_slice(&[0x9C, 0x9D, 0xC3]);
+		let empty = HashSet::new();
+		let pm16_batch = compile_batch_dedup_excluding_ex(&ram, 0, &[0x1010], &[], false, false, false, true, 0, true, false, false, false, 0x100, false, &empty).expect("pm16 batch");
+		assert_eq!(&pm16_batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert!(pm16_batch.wasm.len() > 200);
+
+		// V86 with IOPL < 3 (iopl_ok=false) must bail on both pushf and popf.
+		ram[0x1020..0x1024].copy_from_slice(&[0x9C, 0xC3, 0x9D, 0xC3]);
+		let v86_pushf = compile_batch_dedup_inner(&ram, 0, &[0x1020], &[], false, false, false, false, 0, 0xFFFF, true, false, false, false, true, false, 0x100, false, &empty);
+		assert!(v86_pushf.is_none());
+		let v86_popf = compile_batch_dedup_inner(&ram, 0, &[0x1022], &[], false, false, false, false, 0, 0xFFFF, true, false, false, false, true, false, 0x100, false, &empty);
+		assert!(v86_popf.is_none());
 	}
 
 	#[test]

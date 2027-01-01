@@ -182,6 +182,7 @@ enum PendingTlbAction {
 #[derive(Clone, Copy, Default)]
 struct VcpuPending {
 	pending: bool,
+	prev_cr0_pg: bool,
 	action: PendingTlbAction,
 	last_icount: u64,
 	// Remaining slice budget cap and step counter after BudgetJmpCacheTooBig / BudgetBlockTooBig
@@ -1461,13 +1462,8 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				}
 			}
 			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR0 => {
-				if (cpu.sys.cr0 & CR0_PG) == 0 && ins.op1_kind() == OpKind::Register && ins.op1_register().is_gpr() {
-					let new_cr0 = cpu.gpr[ins.op1_register().full_register().number()];
-					if (new_cr0 & CR0_PG) == 0 {
-						// CR0.PE/WP/PG are in TlbKey, so unpaged PE toggles keep distinct slots warm.
-						return PendingTlbAction::None;
-					}
-				}
+				// Do not peek at cpu.gpr here: misses_fast caches the action for 256 steps, so
+				// a later MOV CR0 with CR0.PG=1 would skip flushing. Check prev/new CR0.PG after step.
 				PendingTlbAction::FlushPagedVcpuSlots
 			}
 			Mnemonic::Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR4 => {
@@ -1487,6 +1483,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		if apic_id < VCPU_TRACK {
 			self.vcpu_pending[apic_id] = VcpuPending {
 				pending: true,
+				prev_cr0_pg: (cpu.sys.cr0 & CR0_PG) != 0,
 				action,
 				last_icount: cpu.sys.icount,
 				tail_skip_len: 0,
@@ -2839,6 +2836,9 @@ unsafe extern "C" fn seg_load(ctx: *mut c_void, st: *mut JitState, sreg: u32, se
 	st.seg_base[s] = cpu.seg[s].base;
 	st.seg_min[s] = min;
 	st.seg_limit[s] = limit;
+	if s == SS {
+		st.ss_big = cpu.seg[SS].big as u32;
+	}
 	if st.mode == 32 && matches!(s, crate::ES | crate::DS) {
 		let still_flat = cpu.seg[s].base == 0 && min == 0 && limit == u32::MAX;
 		if !still_flat {
@@ -2935,7 +2935,11 @@ impl BlockExecutor for JitExecutor {
 				if !single_step || vp.action == PendingTlbAction::FlushVcpuSlots {
 					self.mark_vcpu_slots_dirty(apic_id);
 				} else if vp.action == PendingTlbAction::FlushPagedVcpuSlots {
-					self.mark_vcpu_slots_paged_dirty(apic_id);
+					// Unpaged CR0.PE toggles keep distinct slots via CR0_TLB_MASK; only flush when
+					// paging was enabled before or after the instruction.
+					if vp.prev_cr0_pg || (cpu.sys.cr0 & CR0_PG) != 0 {
+						self.mark_vcpu_slots_paged_dirty(apic_id);
+					}
 				} else if vp.action == PendingTlbAction::FlushNonGlobal {
 					self.mark_vcpu_slots_nonglobal_dirty(apic_id);
 				} else if let PendingTlbAction::Invlpg(va) = vp.action {
@@ -3018,6 +3022,7 @@ impl BlockExecutor for JitExecutor {
 				};
 				let vp = &mut self.vcpu_pending[apic_id];
 				vp.pending = true;
+				vp.prev_cr0_pg = (cpu.sys.cr0 & CR0_PG) != 0;
 				vp.action = action;
 				vp.last_icount = cpu.sys.icount;
 				vp.tail_skip_left -= 1;
@@ -3756,6 +3761,7 @@ impl BlockExecutor for JitExecutor {
 			if apic_id < VCPU_TRACK {
 				self.vcpu_pending[apic_id] = VcpuPending {
 					pending: true,
+					prev_cr0_pg: (cpu.sys.cr0 & CR0_PG) != 0,
 					action,
 					last_icount: cpu.sys.icount,
 					tail_skip_len,
@@ -4444,6 +4450,58 @@ mod tests {
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(2));
 		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_before);
 		assert!(!ex.slots[ex.active_slot].dirty);
+	}
+
+	#[test]
+	fn mov_cr0_misses_fast_flushes_paged_slots_on_late_pg_enable() {
+		let mut m = setup_paged_machine(1);
+		// Keep fastmem disabled so toggling CR0.PG does not call mark_all_slots_dirty().
+		m.board.hw.chip.a20 = false;
+		let code_nop = [0x90u8, 0x90, 0x0F, 0x0B]; // nop; nop; ud2
+		let code_cr0 = [0x0Fu8, 0x22, 0xC0]; // mov cr0, eax
+		m.board.hw.ram[0x10000..0x10004].copy_from_slice(&code_nop);
+		m.board.hw.ram[0x10010..0x10013].copy_from_slice(&code_cr0);
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr3 = 0x10_0000;
+		cpu.seg[vibe_cpu::CS].selector = 0x08;
+		cpu.seg[vibe_cpu::CS].base = 0x10000;
+		cpu.seg[vibe_cpu::CS].limit = 0xFFFF;
+
+		// Warm a paged slot first.
+		cpu.sys.cr0 = CR0_PE | CR0_PG;
+		cpu.rip = 0;
+		let _ = ex.execute(&mut cpu, &mut m.board, 10);
+		let paged_slot = ex.active_slot;
+		let paged_gen_before = ex.slots[paged_slot].jmp_gen;
+		ex.slots[paged_slot].dirty = false;
+
+		// Prime misses_fast for MOV CR0, eax with CR0.PG=0 before and after.
+		cpu.sys.cr0 = CR0_PE;
+		cpu.gpr[0] = CR0_PE;
+		cpu.rip = 0x10;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), None);
+		cpu.sys.icount = cpu.sys.icount.wrapping_add(1);
+		cpu.rip = 0;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(2));
+		let unpaged_slot = ex.active_slot;
+		assert!(!ex.slots[paged_slot].dirty);
+		assert!(!ex.slots[unpaged_slot].dirty);
+
+		// Now reuse the same MOV CR0, eax site via misses_fast with eax.PG=1.
+		// The post-step CR0.PG check must still flush paged slots while keeping unpaged warm.
+		cpu.sys.cr0 = CR0_PE;
+		cpu.gpr[0] = CR0_PE | CR0_PG;
+		cpu.rip = 0x10;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), None);
+		cpu.sys.cr0 = CR0_PE | CR0_PG;
+		cpu.sys.icount = cpu.sys.icount.wrapping_add(1);
+		cpu.rip = 0;
+		let _ = ex.execute(&mut cpu, &mut m.board, 10);
+		// Switching back into paged_slot consumes dirty=true and bumps jmp_gen.
+		assert_ne!(ex.slots[paged_slot].jmp_gen, paged_gen_before);
+		assert!(!ex.slots[unpaged_slot].dirty);
 	}
 
 	#[test]

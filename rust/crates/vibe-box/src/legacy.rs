@@ -483,6 +483,20 @@ fn is_transient_curl_exit(code: Option<i32>) -> bool {
 	matches!(code, Some(18 | 28 | 52 | 55 | 56 | 92))
 }
 
+fn is_transient_http_status(http: Option<u16>) -> bool {
+	matches!(http, Some(408 | 429 | 500 | 502 | 503 | 504 | 520..=524))
+}
+
+fn is_transient_curl_result(code: Option<i32>, http: Option<u16>) -> bool {
+	// curl -f exits 22 on HTTP 502/503/504/429/52x; retry those instead of
+	// deleting partial downloads and negative-caching zero sectors.
+	is_transient_curl_exit(code) || (code == Some(22) && is_transient_http_status(http))
+}
+
+fn parse_curl_http_code(stdout: &[u8]) -> Option<u16> {
+	std::str::from_utf8(stdout).ok()?.trim().parse::<u16>().ok()
+}
+
 fn parse_prefetch_parallel(claimed: &[(String, PathBuf)]) -> usize {
 	if let Some(v) = std::env::var("VIBE_VEXT_PREFETCH_PARALLEL")
 		.ok()
@@ -562,24 +576,29 @@ fn download_ranged_chunks(url: &str, tmp: &Path) -> Option<DownloadOutcome> {
 					let range = format!("{start}-{end}");
 					let mut ok = false;
 					for _ in 0..3 {
-						let status = std::process::Command::new("curl")
+						let out = std::process::Command::new("curl")
 							.args([
 								"-fsSL", "--http1.1", "--retry", "0",
 								"--connect-timeout", "8", "--max-time", "30",
 								"--speed-limit", "1024", "--speed-time", "12",
+								"-w", "%{http_code}",
 								"-r", &range, "-o",
 							])
 							.arg(cpath)
 							.arg(url)
-							.status();
-						let code = status.as_ref().ok().and_then(|st| st.code());
+							.output();
+						let code = out.as_ref().ok().and_then(|o| o.status.code());
+						let http = out.as_ref().ok().and_then(|o| parse_curl_http_code(&o.stdout));
 						if code == Some(0) && file_len(cpath) == want {
 							ok = true;
 							break;
 						}
 						let _ = std::fs::remove_file(cpath);
-						if !is_transient_curl_exit(code) {
+						if !is_transient_curl_result(code, http) {
 							break;
+						}
+						if code == Some(22) && is_transient_http_status(http) {
+							std::thread::sleep(std::time::Duration::from_millis(250));
 						}
 					}
 					if !ok {
@@ -633,6 +652,7 @@ fn run_curl_download(url: &str, tmp: &Path) -> DownloadOutcome {
 			"-fsSL", "--retry", "0",
 			"--connect-timeout", "8", "--max-time", "60",
 			"--speed-limit", "1024", "--speed-time", "12", "--keepalive-time", "10",
+			"-w", "%{http_code}",
 		]);
 		if use_http1 {
 			cmd.arg("--http1.1");
@@ -640,7 +660,9 @@ fn run_curl_download(url: &str, tmp: &Path) -> DownloadOutcome {
 		if before > 0 {
 			cmd.args(["-C", "-"]);
 		}
-		let code = cmd.arg("-o").arg(tmp).arg(url).status().ok().and_then(|s| s.code());
+		let out = cmd.arg("-o").arg(tmp).arg(url).output().ok();
+		let code = out.as_ref().and_then(|o| o.status.code());
+		let http = out.as_ref().and_then(|o| parse_curl_http_code(&o.stdout));
 		if code == Some(0) {
 			return DownloadOutcome::Ok;
 		}
@@ -654,7 +676,7 @@ fn run_curl_download(url: &str, tmp: &Path) -> DownloadOutcome {
 			stalls = 0;
 			continue;
 		}
-		if !is_transient_curl_exit(code) {
+		if !is_transient_curl_result(code, http) {
 			return DownloadOutcome::FatalFail;
 		}
 		use_http1 = true;
@@ -664,6 +686,9 @@ fn run_curl_download(url: &str, tmp: &Path) -> DownloadOutcome {
 			stalls += 1;
 			if stalls >= MAX_STALL_ATTEMPTS {
 				return DownloadOutcome::TransientFail;
+			}
+			if code == Some(22) && is_transient_http_status(http) {
+				std::thread::sleep(std::time::Duration::from_millis((250 * stalls as u64).min(1000)));
 			}
 		}
 	}
@@ -771,7 +796,7 @@ pub fn prefetch_packs(urls: Vec<String>) {
 				fresh_items.push((url, file, tmp, part_guard));
 			}
 		}
-		let mut per_url_code: Vec<Option<i32>> = vec![None; fresh_items.len()];
+		let mut per_url_result: Vec<(Option<i32>, Option<u16>)> = vec![(None, None); fresh_items.len()];
 		if !fresh_items.is_empty() {
 			let mut cmd = std::process::Command::new("curl");
 			cmd.args([
@@ -792,8 +817,9 @@ pub fn prefetch_packs(urls: Vec<String>) {
 					let mut parts = line.trim().split('|');
 					if let (Some(idx_s), Some(code_s)) = (parts.next(), parts.next()) {
 						if let (Ok(idx), Ok(code)) = (idx_s.parse::<usize>(), code_s.parse::<i32>()) {
-							if let Some(slot) = per_url_code.get_mut(idx) {
-								*slot = Some(code);
+							let http = parts.next().and_then(|s| s.parse::<u16>().ok());
+							if let Some(slot) = per_url_result.get_mut(idx) {
+								*slot = (Some(code), http);
 							}
 						}
 					}
@@ -815,7 +841,7 @@ pub fn prefetch_packs(urls: Vec<String>) {
 			}
 			release_in_flight_url(&url);
 		}
-		for ((url, file, tmp, part_guard), code) in fresh_items.into_iter().zip(per_url_code.into_iter()) {
+		for ((url, file, tmp, part_guard), (code, http)) in fresh_items.into_iter().zip(per_url_result.into_iter()) {
 			if code == Some(0) && is_nonempty_file(&tmp) {
 				if std::fs::rename(&tmp, &file).is_ok() {
 					prewarm_raw_sidecar(&url, &file);
@@ -826,7 +852,7 @@ pub fn prefetch_packs(urls: Vec<String>) {
 				release_in_flight_url(&url);
 				continue;
 			}
-			if code.is_some() && !is_transient_curl_exit(code) {
+			if code.is_some() && !is_transient_curl_result(code, http) {
 				let _ = std::fs::remove_file(&tmp);
 				mark_pack_url_failed(&url);
 				release_in_flight_url(&url);

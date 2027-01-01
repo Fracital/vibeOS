@@ -112,9 +112,11 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 1, memory_mb: 512 },
 	Preset { name: "tinyvista", label: "Windows Vista (TinyVista Rev02)", state: "https://pages.eli.gift/vibedos/states/tinyvista.vds.br", disks: &[], vext: Some("vista"), cpus: 1, memory_mb: 1024 },
 	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win7.vext.br?v=20270101"), cpus: 1, memory_mb: 2047 },
-	// tiny81 and tiny10 snapshots target a single APIC destination (0x01); route to 1 vCPU for KVM.
+	// tiny10 snapshots target a single APIC destination (0x01); route to 1 vCPU for KVM.
+	// tiny81.vds.br is not yet staged (HTTP 404); cold boot hangs after win81-base-022 on cpus=1
+	// (74 packs, 97.3 insns/run spin) and passes into session init on cpus=2 (118 packs, 0 failed).
 	// tiny11 targets 4-CPU logical destination (0x0f) and hangs on 1-vCPU KVM, so keep cpus=4.
-	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win81.vext.br?v=20270101"), cpus: 1, memory_mb: 2047 },
+	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win81.vext.br?v=20270101"), cpus: 2, memory_mb: 2047 },
 	Preset { name: "tiny10", label: "Windows 10 (Tiny 10)", state: "https://pages.eli.gift/vibedos/states/tiny10.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win10.vext.br?v=20270101"), cpus: 1, memory_mb: 2047 },
 	Preset { name: "tiny11", label: "Windows 11 (Tiny 11)", state: "https://pages.eli.gift/vibedos/states/tiny11.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win11.vext.br?v=20270101"), cpus: 4, memory_mb: 2047 },
 	Preset { name: "dos330", label: "MS-DOS 3.30", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 16 },
