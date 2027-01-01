@@ -2350,7 +2350,13 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	};
 	let r0_iret_base = m.cpu.sys.cpl == 0 && !m.cpu.sys.long_mode() && paging && m.cpu.seg[1].selector == 0x0008;
 	h.jit.state.r3_iret_ok = if r0_iret_base && is_flat_ring(0x001B, true, 3) && is_flat_ring(0x0023, false, 3) { 1 } else { 0 };
-	h.jit.state.r1_iret_ok = if r0_iret_base && is_flat_ring(0x0019, true, 1) && is_flat_ring(0x0021, false, 1) { 1 } else { 0 };
+	// Bit 0: CPL-0 -> CPL-1 IRETD/RETF (0x19/0x21). Bit 1: WinCE CPL-1 -> CPL-3 RETF (0x3B/0x43).
+	let r1_to_r3_retf_ok = m.cpu.sys.cpl == 1 && !m.cpu.sys.long_mode() && paging
+		&& m.cpu.seg[1].selector == 0x0019
+		&& is_flat_ring(0x003B, true, 3) && is_flat_ring(0x0043, false, 3);
+	h.jit.state.r1_iret_ok =
+		if r0_iret_base && is_flat_ring(0x0019, true, 1) && is_flat_ring(0x0021, false, 1) { 1 } else { 0 }
+		| if r1_to_r3_retf_ok { 2 } else { 0 };
 	h.jit.state.wait_ok = if (m.cpu.sys.cr0 & 0x0A) != 0x0A
 		&& !((m.cpu.fpu.sw & 0x80) != 0 && (m.cpu.sys.cr0 & 0x20) != 0)
 	{ 1 } else { 0 };
@@ -2454,21 +2460,29 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 	// already live in m.cpu.sys.seg_attr before the outer-return DPL < 3 data-seg nulling loop.
 	let iret_target_ring = if h.jit.state.exit_reason == jit_emit::EXIT_BUDGET {
 		match h.jit.state.miss_va {
-			2 => Some((3u8, 0x001Bu16, 0x0023u16)),
-			3 => Some((1u8, 0x0019u16, 0x0021u16)),
+			2 => Some((0u8, 3u8, 0x001Bu16, 0x0023u16, true)),
+			3 => Some((0u8, 1u8, 0x0019u16, 0x0021u16, true)),
+			4 => Some((1u8, 3u8, 0x003Bu16, 0x0043u16, false)),
 			_ => None,
 		}
 	} else {
 		None
 	};
 	let iret_r3 = iret_target_ring.is_some();
-	if let Some((target_cpl, target_cs, target_ss)) = iret_target_ring {
+	if let Some((from_cpl, target_cpl, target_cs, target_ss, apply_eflags)) = iret_target_ring {
 		h.jit.state.miss_va = 0;
-		if m.cpu.sys.cpl == 0 && (h.jit.state.mode_flags & jit_emit::MODE_PRIV) != 0 {
-			let rx_eflags_mask: u64 = 0x0CD5 | 0x0200 | 0x0025_0000; // arith + IF + RF/AC/ID
-			m.cpu.rflags = (m.cpu.rflags & !rx_eflags_mask) | ((h.jit.state.eflags as u64) & rx_eflags_mask) | 2;
+		let mode_ok = if from_cpl == 0 {
+			(h.jit.state.mode_flags & jit_emit::MODE_PRIV) != 0
+		} else {
+			(h.jit.state.mode_flags & (jit_emit::MODE_PRIV | jit_emit::MODE_USER)) == 0
+		};
+		if m.cpu.sys.cpl == from_cpl && mode_ok {
+			if apply_eflags {
+				let rx_eflags_mask: u64 = 0x0CD5 | 0x0200 | 0x0025_0000; // arith + IF + RF/AC/ID
+				m.cpu.rflags = (m.cpu.rflags & !rx_eflags_mask) | ((h.jit.state.eflags as u64) & rx_eflags_mask) | 2;
+			}
 			// Set cpl BEFORE load_segment(CS, ...): sysexec.rs:413 masks CS RPL to current cpl
-			// (`(sel & !3) | cpl`), so calling load_segment(CS) at cpl=0 would clear RPL bits.
+			// (`(sel & !3) | cpl`), so calling load_segment(CS) at the old cpl would clear RPL bits.
 			m.cpu.sys.cpl = target_cpl;
 			let _ = m.cpu.load_segment(&mut m.board.hw, 1, target_cs);
 			let _ = m.cpu.load_segment(&mut m.board.hw, 2, target_ss);

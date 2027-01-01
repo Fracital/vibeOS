@@ -143,6 +143,7 @@ export class VibeWasmJitHost {
 	private fuseHotTargets = new Map<number, Map<number, number>>();
 	private fuseTotalBounces = new Map<number, number>();
 	private fuseLastJitInsns = new Map<number, number>();
+	private fuseInFlight = new Set<number>();
 	private fuseCount = new Map<number, number>();
 	private fuseSeedSet = new Map<number, Set<number>>();
 	private fuseSuperBatchId = new Map<number, number>();
@@ -258,6 +259,7 @@ export class VibeWasmJitHost {
 		this.fuseHotTargets.clear();
 		this.fuseTotalBounces.clear();
 		this.fuseLastJitInsns.clear();
+		this.fuseInFlight.clear();
 		this.fuseCount.clear();
 		this.fuseSeedSet.clear();
 		this.fuseSuperBatchId.clear();
@@ -901,7 +903,7 @@ export class VibeWasmJitHost {
 	): boolean {
 		if (!this.scratchPtr || !this.skipPtr || !this.x.vibe_jit_compile_batch) return false;
 		const used = this.fuseCount.get(ctxKey) ?? 0;
-		if (used >= 8) return false;
+		if (used >= 8 || this.fuseInFlight.has(ctxKey)) return false;
 		let map = this.fuseHotTargets.get(ctxKey);
 		if (!map) {
 			map = new Map();
@@ -923,7 +925,8 @@ export class VibeWasmJitHost {
 		const prevJit = this.fuseLastJitInsns.get(ctxKey) ?? 0;
 		this.fuseLastJitInsns.set(ctxKey, curJit);
 		const superIdNow = this.fuseSuperBatchId.get(ctxKey) ?? -1;
-		if (superIdNow !== -1 && (curJit - prevJit) > total * 1024) {
+		const seedCountNow = this.fuseSeedSet.get(ctxKey)?.size ?? 0;
+		if (superIdNow !== -1 && seedCountNow >= 64 && (curJit - prevJit) > total * 8192) {
 			map.clear();
 			return false;
 		}
@@ -978,9 +981,11 @@ export class VibeWasmJitHost {
 				cancelled: false,
 			};
 			this.inFlightJobs.add(job);
+			this.fuseInFlight.add(ctxKey);
 			WebAssembly.compile(bytes as BufferSource).then(
 				(mod) => {
 					this.inFlightJobs.delete(job);
+					this.fuseInFlight.delete(ctxKey);
 					if (this.disposed || job.cancelled || job.generation !== this.generation) return;
 					try {
 						const first = this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase, job.batchFlags);
@@ -991,6 +996,7 @@ export class VibeWasmJitHost {
 				},
 				() => {
 					this.inFlightJobs.delete(job);
+					this.fuseInFlight.delete(ctxKey);
 					if (!this.disposed && job.generation === this.generation) this.stats.compileErrors++;
 				}
 			);
