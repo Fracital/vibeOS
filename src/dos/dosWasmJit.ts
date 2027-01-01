@@ -6666,13 +6666,14 @@ export class DosWasmJit {
 					continue;
 				}
 
-				// MOV FS, r16 (0x8E /4, mod=3) same-selector fast path in CPL=0 (handles 66 8E E3 too).
+				// MOV ES/DS/FS, r16 (0x8E, mod=3) same-selector fast path in CPL=0 (handles 66 8E D8/C0/E3).
 				if (op === 0x8E && !isUser && !hasLock && cursor < maxBytes) {
 					const modrmByte = codeBuf[codeBase + cursor];
-					if ((modrmByte & 0xC0) === 0xC0 && ((modrmByte >> 3) & 7) === SREG_FS) {
+					const sIdx = (modrmByte >> 3) & 7;
+					if ((modrmByte & 0xC0) === 0xC0 && (sIdx === SREG_ES || sIdx === SREG_DS || sIdx === SREG_FS)) {
 						const rm = modrmByte & 7;
 						cursor++;
-						emitReadSreg(SREG_FS);
+						emitReadSreg(sIdx);
 						body.regGet(rm);
 						body.i32Const(0xFFFF);
 						body.op(WASM.I32_AND);
@@ -10078,6 +10079,60 @@ export class DosWasmJit {
 					body.regSet(4);
 					body.i32Const(target | 0);
 					body.localSet(LOC.NEXT_EIP);
+					instrCount++;
+					terminated = true;
+					break;
+				}
+
+				// Same-CPL Ring 0 IRETD (0xCF) - terminator.
+				// Uses EFLAGS_MASK & ~FLAG_VM (0x00257FD5) and FLAGS_FIXED_ON (0x0002), matching performProtectedIret.
+				if (op === 0xCF && !isUser && !op16 && !hasLock) {
+					emitReadSreg(SREG_CS);
+					body.regGet(4);
+					body.i32Const(4);
+					body.op(WASM.I32_ADD);
+					emitMemLoad(4);
+					body.i32Const(0xFFFF);
+					body.op(WASM.I32_AND);
+					body.localGet(LOC.TMP_RES);
+					body.op(WASM.I32_NE);
+					body.ifHint(WASM.BLOCK_VOID, 0);
+					body.emitBailAt(currentInstrEip);
+					sideExits++;
+					body.op(WASM.END);
+					body.regGet(4);
+					body.i32Const(8);
+					body.op(WASM.I32_ADD);
+					emitMemLoad(4);
+					body.localTee(LOC.TMP_B);
+					body.i32Const(FLAG_VM | FLAG_TF | 0x4000);
+					body.op(WASM.I32_AND);
+					body.localGet(LOC.EFLAGS);
+					body.i32Const(0x4000);
+					body.op(WASM.I32_AND);
+					body.op(WASM.I32_OR);
+					body.ifHint(WASM.BLOCK_VOID, 0);
+					body.emitBailAt(currentInstrEip);
+					sideExits++;
+					body.op(WASM.END);
+					body.regGet(4);
+					emitMemLoad(4);
+					body.localSet(LOC.NEXT_EIP);
+					body.regGet(4);
+					body.i32Const(12);
+					body.op(WASM.I32_ADD);
+					body.regSet(4);
+					body.localGet(LOC.EFLAGS);
+					body.i32Const(~0x00257FD5);
+					body.op(WASM.I32_AND);
+					body.localGet(LOC.TMP_B);
+					body.i32Const(0x00257FD5);
+					body.op(WASM.I32_AND);
+					body.op(WASM.I32_OR);
+					body.i32Const(0x0002);
+					body.op(WASM.I32_OR);
+					body.localSet(LOC.EFLAGS);
+					hadFlagInterruptOp = true;
 					instrCount++;
 					terminated = true;
 					break;
