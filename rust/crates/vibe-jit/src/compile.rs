@@ -41,6 +41,7 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_CPUID: u8 = 0xF6;
 const CB_SWAP_CPL64: u8 = 0xF7;
 const CB_SYSENTER_PM: u8 = 0xF8;
 const CB_SYSEXIT_PM: u8 = 0xF9;
@@ -538,6 +539,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Bt | Bts | Btr | Btc | Bsf | Bsr | Tzcnt | Lzcnt | Popcnt | Xadd | Cmpxchg | Movbe => gpr_ops(ins),
 		Cmpxchg8b | Cmpxchg16b => true,
 		Andn | Bextr | Blsi | Blsmsk | Blsr | Bzhi | Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Adcx | Adox | Crc32 => gpr_ops(ins),
+		Cpuid => !ins.has_lock_prefix(),
 		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
 		| Comiss | Comisd | Ucomiss | Ucomisd => true,
 		Syscall => true,
@@ -1204,7 +1206,6 @@ fn is_safe_sti_shadow(ins: &Instruction) -> bool {
 			| Monitor
 			| Mwait
 			| Vmcall
-			| Cpuid
 			| Xsetbv
 			| Sysexit
 			| Sysexitq
@@ -1380,6 +1381,7 @@ fn decode_bb(
 			|| (matches!(ins.mnemonic(), Mnemonic::Syscall | Mnemonic::Sysret | Mnemonic::Sysretq) && mode != 64)
 			|| (matches!(ins.mnemonic(), Mnemonic::Sysenter | Mnemonic::Sysexit) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
 			|| (matches!(ins.mnemonic(), Mnemonic::Rdmsr | Mnemonic::Wrmsr) && (mode != 64 || !opts.machine))
+			|| (ins.mnemonic() == Mnemonic::Cpuid && (!opts.machine || st.hle_cb.is_none()))
 			|| (ins.mnemonic() == Mnemonic::Int && (mode == 64 || (mode == 32 && st.hle_cb.is_none())))
 			|| (matches!(ins.mnemonic(), Mnemonic::Iret | Mnemonic::Iretd | Mnemonic::Iretq)
 				&& ((mode == 64 && (ins.code() != Code::Iretq || st.hle_cb.is_none()))
@@ -1810,7 +1812,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
 		| Prefetcht2 | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Clflush | Clflushopt | Reservednop | Pause
 		| Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Xlatb | Push | Pop | Pusha | Pushad | Popa | Popad | Leave | Cli | Sti
-		| Movnti | Clts | Xgetbv | Stac | Clac | Enter | Lds | Les | Lfs | Lgs => (0, 0),
+		| Movnti | Clts | Xgetbv | Stac | Clac | Enter | Lds | Les | Lfs | Lgs | Cpuid => (0, 0),
 		Ptest | Vptest | Vtestps | Vtestpd
 		| Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm
 		| Vpcmpestri | Vpcmpestri64 | Vpcmpestrm | Vpcmpestrm64 | Vpcmpistri | Vpcmpistrm => (0, F_ALL),
@@ -5528,6 +5530,7 @@ impl Tr<'_, '_> {
 				self.exit_ret(t);
 				return true;
 			}
+			Cpuid => { self.cpuid_op(); return false; }
 			Rdmsr => { self.rdmsr_64_op(); return false; }
 			Wrmsr => { self.wrmsr_64_op(); return false; }
 			Push => {
@@ -6330,6 +6333,23 @@ impl Tr<'_, '_> {
 			self.b.ins().return_(&[zero]);
 		}
 		true
+	}
+
+	/// Inline CPUID via `HELPER_HLE(CB_CPUID)` so guest feature/topology probes stay inside
+	/// compiled blocks instead of exiting to the interpreter (CPL 0 and CPL 3, modes 16/32/64).
+	fn cpuid_op(&mut self) {
+		let rax = self.b.use_var(self.regs[RAX]);
+		let rcx = self.b.use_var(self.regs[RCX]);
+		self.b.ins().store(mf(), rax, self.st, off_gpr(RAX));
+		self.b.ins().store(mf(), rcx, self.st, off_gpr(RCX));
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id_v = self.b.ins().iconst(types::I32, CB_CPUID as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let _ = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		for &r in &[RAX, RBX, RCX, RDX] {
+			let v = self.b.ins().load(types::I64, mf(), self.st, off_gpr(r));
+			self.b.def_var(self.regs[r], v);
+		}
 	}
 
 	/// Inline 64-bit RDMSR for MSRs mirrored directly in `JitState` (SYSCALL/SYSRET MSRs,

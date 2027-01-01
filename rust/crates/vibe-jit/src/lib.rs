@@ -146,8 +146,8 @@ impl TlbEntry {
 pub static EMPTY_TLB: [TlbEntry; TLB_SIZE] = [TlbEntry::EMPTY; TLB_SIZE];
 
 /// Inline 2-way set-associative block dispatch cache for cross-page and indirect branches in machine mode.
-/// 16,384 sets x 2 ways = 32,768 entries (1 MiB per `TlbSlot`); each 2-way set is 64 bytes (1 cache line).
-pub const JMP_CACHE_SET_BITS: usize = 14;
+/// 32,768 sets x 2 ways = 65,536 entries (2.5 MiB per `TlbSlot`, 80 MiB max across `TLB_SLOTS = 32`).
+pub const JMP_CACHE_SET_BITS: usize = 15;
 pub const JMP_CACHE_WAYS: usize = 2;
 pub const JMP_CACHE_SETS: usize = 1 << JMP_CACHE_SET_BITS;
 pub const JMP_CACHE_SET_MASK: u64 = (JMP_CACHE_SETS - 1) as u64;

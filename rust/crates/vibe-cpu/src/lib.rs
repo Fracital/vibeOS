@@ -14,7 +14,7 @@
 //! flow, BMI1, BMI2, ADX, LZCNT, POPCNT, MOVBE, CRC32). Anything else raises #UD with
 //! [`Fault::unimplemented`] set.
 
-mod cpuid;
+pub mod cpuid;
 mod exec;
 pub mod flags;
 pub mod fpu;

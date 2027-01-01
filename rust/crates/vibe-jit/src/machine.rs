@@ -283,7 +283,7 @@ struct TlbSlot {
 	tlb_w_global: Box<[u64; TLB_GLOBAL_WORDS]>,
 	large_tlb: Box<[LargeTlbEntry; LARGE_TLB_SIZE]>,
 	large_tlb_next: usize,
-	jmp_cache: Box<[JmpEntry; JMP_CACHE_SIZE]>,
+	jmp_cache: Box<[JmpEntry]>,
 	code_page_cache: Box<[(u64, u64); CODE_PAGE_CACHE_SIZE]>,
 	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
@@ -310,7 +310,8 @@ impl TlbSlot {
 			tlb_w_global: Box::new([0; TLB_GLOBAL_WORDS]),
 			large_tlb: Box::new([LargeTlbEntry::EMPTY; LARGE_TLB_SIZE]),
 			large_tlb_next: 0,
-			jmp_cache: Box::new([JmpEntry::EMPTY; JMP_CACHE_SIZE]),
+			// Allocate directly on the heap so JMP_CACHE_SET_BITS=15 (2.5 MiB) never overflows debug test stacks.
+			jmp_cache: vec![JmpEntry::EMPTY; JMP_CACHE_SIZE].into_boxed_slice(),
 			code_page_cache: Box::new([(u64::MAX, 0); CODE_PAGE_CACHE_SIZE]),
 			tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 			tlb_r_len: 0,
@@ -2643,6 +2644,35 @@ unsafe fn hle_rust_replace(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	}
 }
 
+unsafe extern "C" fn hle_cpuid(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	let c = unsafe { &*(ctx as *const Ctx) };
+	let cpu = unsafe { &mut *c.cpu };
+	let board = unsafe { &mut *c.board };
+	let st = unsafe { &mut *st };
+	let prev_cr4 = cpu.sys.cr4;
+	let prev_xcr0 = cpu.sys.xcr0;
+	cpu.sys.cr4 = st.cr4;
+	cpu.sys.xcr0 = st.xcr0;
+	const RAX: usize = 0;
+	const RCX: usize = 1;
+	const RDX: usize = 2;
+	const RBX: usize = 3;
+	let leaf = st.gpr[RAX] as u32;
+	let sub = st.gpr[RCX] as u32;
+	let [a, b, ecx, d] = if (0x4000_0000..=0x4000_00FF).contains(&leaf) {
+		board.cpuid(leaf, sub).unwrap_or_else(|| vibe_cpu::cpuid::query(cpu, leaf, sub))
+	} else {
+		vibe_cpu::cpuid::query(cpu, leaf, sub)
+	};
+	cpu.sys.cr4 = prev_cr4;
+	cpu.sys.xcr0 = prev_xcr0;
+	st.gpr[RAX] = a as u64;
+	st.gpr[RBX] = b as u64;
+	st.gpr[RCX] = ecx as u64;
+	st.gpr[RDX] = d as u64;
+	1
+}
+
 unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 {
 	const CB_INT08: u8 = 0x08;
 	const CB_INT16: u8 = 0x16;
@@ -2654,12 +2684,16 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_CPUID: u8 = 0xF6;
 	const CB_SWAP_CPL64: u8 = 0xF7;
 	const CB_SYSENTER_PM: u8 = 0xF8;
 	const CB_SYSEXIT_PM: u8 = 0xF9;
 	const CB_INVLPG_PM: u8 = 0xFA;
 	const CB_STI_HLT_PM: u8 = 0xFB;
 	const CB_INT_PM: u8 = 0xFE;
+	if id == CB_CPUID {
+		return unsafe { hle_cpuid(ctx, st) };
+	}
 	if id == CB_SWAP_CPL64 {
 		return unsafe { hle_swap_cpl64(ctx, st) };
 	}
@@ -4201,8 +4235,8 @@ mod tests {
 			0x0F, 0x28, 0xC1,
 		];
 		m.board.hw.ram[0x11_0000..0x11_0000 + code1.len()].copy_from_slice(&code1);
-		// At 0x11_2000: clts (0F 06); cpuid (0F A2); mov eax, [0x12_0000]; ud2
-		let code2 = [0x0F, 0x06, 0x0F, 0xA2, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00, 0x0F, 0x0B];
+		// At 0x11_2000: clts (0F 06); wbinvd (0F 09); mov eax, [0x12_0000]; ud2
+		let code2 = [0x0F, 0x06, 0x0F, 0x09, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x12, 0x00, 0x0F, 0x0B];
 		m.board.hw.ram[0x11_2000..0x11_2000 + code2.len()].copy_from_slice(&code2);
 
 		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
@@ -4224,9 +4258,9 @@ mod tests {
 		cpu.rip = 0x11_2000;
 		let _ = cpu.run_step(&mut m.board); // clts (clears CR0.TS)
 		assert_eq!(cpu.sys.cr0 & (1 << 3), 0);
-		// Next execute at cpuid -> returns None (non-TLB-flushing).
+		// Next execute at wbinvd -> returns None (non-TLB-flushing).
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
-		let _ = cpu.run_step(&mut m.board); // cpuid
+		let _ = cpu.run_step(&mut m.board); // wbinvd
 		// Next execute runs mov eax, [0x12_0000] then ud2.
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
 

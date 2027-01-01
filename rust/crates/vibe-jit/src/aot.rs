@@ -432,7 +432,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 24 to 25 for 16-bit Retfd CB_FAR_PM and PM16 MOV SS HELPER_LOAD_SEG lowering in compile.rs.
 // Bumped from 25 to 26 for 64-bit SYSCALL/SYSRETQ CB_SWAP_CPL64 in-JIT peer TlbSlot chaining.
 // Bumped from 26 to 27 for CB_INT1A (0x1A) RAX/RCX/RDX reload in compile.rs hle_op.
-const AOT_CODEGEN_ABI_VERSION: u32 = 27;
+// Bumped from 27 to 28 for inline CPUID CB_CPUID (0xF6) HELPER_HLE lowering in compile.rs and JMP_CACHE_SET_BITS 14 -> 15.
+const AOT_CODEGEN_ABI_VERSION: u32 = 28;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
