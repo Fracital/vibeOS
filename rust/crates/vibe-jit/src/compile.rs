@@ -6031,10 +6031,21 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(is_ok, done_bb, &[], bail_bb, &[]);
 		self.flags = saved;
 		self.b.switch_to_block(done_bb);
+		// Return 1 means CB_INVLPG_PM invalidated a non-code page across all covered slots
+		// with jmp_gen unchanged; stay inside Jit::run instead of forcing a TrampCode2 exit.
+		let is_inline = self.b.ins().icmp_imm_s(IntCC::Equal, handled, 1);
+		let cont_bb = self.b.create_block();
+		let exit2_bb = self.b.create_block();
+		self.b.ins().brif(is_inline, cont_bb, &[], exit2_bb, &[]);
+		self.b.switch_to_block(exit2_bb);
 		let nv = self.c(self.next);
 		self.b.ins().store(mf(), nv, self.st, OFF_RIP);
 		let code2 = self.b.ins().iconst(types::I32, 2);
 		self.b.ins().return_(&[code2]);
+		self.flags = saved;
+		self.b.switch_to_block(cont_bb);
+		let nv_c = self.c(self.next);
+		self.exit_to(nv_c, Some(self.next));
 		self.flags = saved;
 		self.b.switch_to_block(bail_bb);
 		let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;

@@ -285,6 +285,9 @@ struct TlbSlot {
 	large_tlb_next: usize,
 	jmp_cache: Box<[JmpEntry]>,
 	code_page_cache: Box<[(u64, u64); CODE_PAGE_CACHE_SIZE]>,
+	/// Sound over-approximation of every 4 KiB linear page fetched for execution since the
+	/// last jmp_gen bump (survives evictions from the 64-entry direct-mapped code_page_cache).
+	exec_va_bloom: Box<[u64; EXEC_VA_BLOOM_WORDS]>,
 	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
 	tlb_w_dirty: Box<[u16; TLB_DIRTY_CAP]>,
@@ -313,6 +316,7 @@ impl TlbSlot {
 			// Allocate directly on the heap so JMP_CACHE_SET_BITS=15 (2.5 MiB) never overflows debug test stacks.
 			jmp_cache: vec![JmpEntry::EMPTY; JMP_CACHE_SIZE].into_boxed_slice(),
 			code_page_cache: Box::new([(u64::MAX, 0); CODE_PAGE_CACHE_SIZE]),
+			exec_va_bloom: Box::new([0; EXEC_VA_BLOOM_WORDS]),
 			tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 			tlb_r_len: 0,
 			tlb_w_dirty: Box::new([0; TLB_DIRTY_CAP]),
@@ -344,6 +348,9 @@ struct Ctx {
 	large_tlb: *mut LargeTlbEntry,
 	large_tlb_next: *mut usize,
 	has_nonglobal_code: *mut bool,
+	code_page_cache: *mut (u64, u64),
+	exec_va_bloom: *mut u64,
+	exec_code_page_cache: *mut (u64, u64),
 	tlb_r_dirty: Box<[u16; TLB_DIRTY_CAP]>,
 	tlb_r_len: usize,
 	tlb_w_dirty: Box<[u16; TLB_DIRTY_CAP]>,
@@ -364,6 +371,8 @@ struct Ctx {
 	active_slot_cpl: u8,
 	/// Target linear address invalidated by CB_INVLPG_PM during the current jit.run call.
 	invlpg_pending_va: Option<u64>,
+	/// True when active_slot + cpl_slots cover every valid non-dirty slot used by this vCPU.
+	invlpg_all_covered: bool,
 }
 
 unsafe extern "C" fn fpu_sync_cb(st_ptr: *mut c_void) {
@@ -514,6 +523,9 @@ const MISS_SLOTS: usize = 1 << MISS_BITS; // 16384 entries (~384 KiB, fits in L2
 const CODE_PAGE_CACHE_BITS: u32 = 6;
 const CODE_PAGE_CACHE_SIZE: usize = 1 << CODE_PAGE_CACHE_BITS;
 const CODE_PAGE_CACHE_MASK: usize = CODE_PAGE_CACHE_SIZE - 1;
+/// 4096-bit (512-byte) per-slot bloom filter tracking linear code pages since jmp_gen bumped.
+const EXEC_VA_BLOOM_WORDS: usize = 64;
+const EXEC_VA_BLOOM_BITS: usize = EXEC_VA_BLOOM_WORDS * 64;
 
 type AotJob = (std::sync::Arc<crate::aot::Db>, Vec<crate::aot::Record>);
 
@@ -665,6 +677,8 @@ impl JitExecutor {
 		let large_tlb_ptr = slots[0].large_tlb.as_mut_ptr();
 		let large_tlb_next_ptr: *mut usize = &mut slots[0].large_tlb_next;
 		let has_nonglobal_code_ptr: *mut bool = &mut slots[0].has_nonglobal_code;
+		let code_page_cache_ptr = slots[0].code_page_cache.as_mut_ptr();
+		let exec_va_bloom_ptr = slots[0].exec_va_bloom.as_mut_ptr();
 		let jmp_cache_ptr = slots[0].jmp_cache.as_mut_ptr();
 		let mut st = Box::new(JitState::new(32));
 		st.bus_read = Some(bus_read);
@@ -699,6 +713,9 @@ impl JitExecutor {
 				large_tlb: large_tlb_ptr,
 				large_tlb_next: large_tlb_next_ptr,
 				has_nonglobal_code: has_nonglobal_code_ptr,
+				code_page_cache: code_page_cache_ptr,
+				exec_va_bloom: exec_va_bloom_ptr,
+				exec_code_page_cache: std::ptr::null_mut(),
 				tlb_r_dirty: Box::new([0; TLB_DIRTY_CAP]),
 				tlb_r_len: 0,
 				tlb_w_dirty: Box::new([0; TLB_DIRTY_CAP]),
@@ -714,6 +731,7 @@ impl JitExecutor {
 				active_slot_idx: 0,
 				active_slot_cpl: 0,
 				invlpg_pending_va: None,
+				invlpg_all_covered: false,
 			}),
 			blocks_seen: 0,
 			compile_ns_seen: 0,
@@ -983,6 +1001,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		if let Some(si) = slot_idx {
 			let (cached_lp, cached_pp) = self.slots[si].code_page_cache[slot];
 			if cached_lp == lp {
+				Self::mark_exec_va(&mut self.slots[si].exec_va_bloom, lp);
 				return (Some(cached_pp), key_match_slot);
 			}
 		} else if self.last_code_tlb_key == tlb_key {
@@ -1009,6 +1028,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		};
 		if let Some(si) = slot_idx {
 			self.slots[si].code_page_cache[slot] = (lp, phys_page);
+			Self::mark_exec_va(&mut self.slots[si].exec_va_bloom, lp);
 		} else {
 			self.code_page_cache[slot] = (lp, phys_page);
 		}
@@ -1135,6 +1155,8 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		let large_tlb_ptr = new.large_tlb.as_mut_ptr();
 		let large_tlb_next_ptr: *mut usize = &mut new.large_tlb_next;
 		let has_nonglobal_code_ptr: *mut bool = &mut new.has_nonglobal_code;
+		let code_page_cache_ptr = new.code_page_cache.as_mut_ptr();
+		let exec_va_bloom_ptr = new.exec_va_bloom.as_mut_ptr();
 		let jmp_cache_ptr = new.jmp_cache.as_mut_ptr();
 		self.ctx.tlb_r = tlb_r_ptr;
 		self.ctx.tlb_w = tlb_w_ptr;
@@ -1143,6 +1165,8 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		self.ctx.large_tlb = large_tlb_ptr;
 		self.ctx.large_tlb_next = large_tlb_next_ptr;
 		self.ctx.has_nonglobal_code = has_nonglobal_code_ptr;
+		self.ctx.code_page_cache = code_page_cache_ptr;
+		self.ctx.exec_va_bloom = exec_va_bloom_ptr;
 		self.st.tlb_r = tlb_r_ptr;
 		self.st.tlb_w = tlb_w_ptr;
 		self.st.jmp_cache = jmp_cache_ptr;
@@ -1292,6 +1316,40 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		large_hit
 	}
 
+	#[inline(always)]
+	fn exec_va_bits(lp: u64) -> (usize, usize) {
+		let p = lp >> 12;
+		let h1 = (p ^ (p >> 11) ^ (p >> 22)) as usize & (EXEC_VA_BLOOM_BITS - 1);
+		let h2 = (p.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - 12)) as usize;
+		(h1, h2)
+	}
+
+	#[inline(always)]
+	fn mark_exec_va(bloom: &mut [u64; EXEC_VA_BLOOM_WORDS], lp: u64) {
+		let (h1, h2) = Self::exec_va_bits(lp & !0xFFF);
+		bloom[h1 >> 6] |= 1u64 << (h1 & 63);
+		bloom[h2 >> 6] |= 1u64 << (h2 & 63);
+	}
+
+	#[inline(always)]
+	unsafe fn mark_exec_va_raw(bloom: *mut u64, lp: u64) {
+		if bloom.is_null() {
+			return;
+		}
+		let (h1, h2) = Self::exec_va_bits(lp & !0xFFF);
+		unsafe {
+			*bloom.add(h1 >> 6) |= 1u64 << (h1 & 63);
+			*bloom.add(h2 >> 6) |= 1u64 << (h2 & 63);
+		}
+	}
+
+	#[inline(always)]
+	fn exec_va_may_hit(bloom: &[u64; EXEC_VA_BLOOM_WORDS], lp: u64) -> bool {
+		let (h1, h2) = Self::exec_va_bits(lp & !0xFFF);
+		(bloom[h1 >> 6] & (1u64 << (h1 & 63))) != 0
+			&& (bloom[h2 >> 6] & (1u64 << (h2 & 63))) != 0
+	}
+
 	fn bump_active_jmp_gen(&mut self) {
 		let slot = &mut self.slots[self.active_slot];
 		let next = slot.jmp_gen.wrapping_add(1);
@@ -1303,6 +1361,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		} else {
 			slot.jmp_gen = next;
 		}
+		slot.exec_va_bloom.fill(0);
 		self.st.jmp_gen = slot.jmp_gen;
 	}
 
@@ -1316,14 +1375,15 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		let page_tag = va & !0xFFF;
 		let active = self.active_slot;
 		let idx = ((va >> 12) & TLB_MASK) as usize;
-		let active_hit = self.slots[active].tlb_r[idx].tag == page_tag
-			|| self.slots[active].tlb_w[idx].tag == page_tag;
+		let cslot = (((page_tag >> 12) as usize) ^ ((page_tag >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
+		let active_code_hit = self.slots[active].code_page_cache[cslot].0 == page_tag
+			|| Self::exec_va_may_hit(&self.slots[active].exec_va_bloom, page_tag);
 		let active_large_hit = self.invlpg_active_slot(va);
 		let bit = 1u64 << apic_id;
-		let cslot = (((page_tag >> 12) as usize) ^ ((page_tag >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
 		for (i, s) in self.slots.iter_mut().enumerate() {
 			if i != active && (s.vcpu_mask & bit != 0) {
-				let mut slot_hit = s.tlb_r[idx].tag == page_tag || s.tlb_w[idx].tag == page_tag;
+				let mut slot_code_hit = s.code_page_cache[cslot].0 == page_tag
+					|| Self::exec_va_may_hit(&s.exec_va_bloom, page_tag);
 				s.tlb_r[idx].tag = u64::MAX;
 				s.tlb_w[idx].tag = u64::MAX;
 				Self::clear_global_bit(&mut s.tlb_r_global, idx);
@@ -1333,7 +1393,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 				}
 				for e in s.large_tlb.iter_mut() {
 					if e.vbase != u64::MAX && (va & !e.mask) == e.vbase {
-						slot_hit = true;
+						slot_code_hit = true;
 						let (vbase, mask) = (e.vbase, e.mask);
 						e.vbase = u64::MAX;
 						for c in s.code_page_cache.iter_mut() {
@@ -1343,7 +1403,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 						}
 					}
 				}
-				if slot_hit {
+				if slot_code_hit {
 					let next = s.jmp_gen.wrapping_add(1);
 					if next == 0 {
 						for e in s.jmp_cache.iter_mut() {
@@ -1353,10 +1413,11 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 					} else {
 						s.jmp_gen = next;
 					}
+					s.exec_va_bloom.fill(0);
 				}
 			}
 		}
-		if active_hit || active_large_hit {
+		if active_code_hit || active_large_hit {
 			self.bump_active_jmp_gen();
 		}
 	}
@@ -2227,6 +2288,9 @@ unsafe extern "C" fn code_xlate(ctx: *mut c_void, lin: u64) -> u64 {
 					*c.has_nonglobal_code = true;
 				}
 			}
+			unsafe {
+				JitExecutor::mark_exec_va_raw(c.exec_va_bloom, lin & !0xFFF);
+			}
 			p
 		}
 		Err(_) => {
@@ -2382,6 +2446,8 @@ unsafe fn swap_active_and_cpl_slot(c: &mut Ctx, st: &mut JitState, target_cpl: u
 	c.large_tlb = next.large_tlb.as_mut_ptr();
 	c.large_tlb_next = &mut next.large_tlb_next;
 	c.has_nonglobal_code = &mut next.has_nonglobal_code;
+	c.code_page_cache = next.code_page_cache.as_mut_ptr();
+	c.exec_va_bloom = next.exec_va_bloom.as_mut_ptr();
 	st.tlb_r = tlb_r_ptr;
 	st.tlb_w = tlb_w_ptr;
 	st.jmp_cache = next.jmp_cache.as_mut_ptr();
@@ -3216,6 +3282,66 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 				return 0;
 			};
 			cpu.sys.flush_page(va);
+			if c.invlpg_all_covered {
+				let lp = va & !0xFFF;
+				let cslot = (((lp >> 12) as usize) ^ ((lp >> 20) as usize)) & CODE_PAGE_CACHE_MASK;
+				let idx = ((va >> 12) & TLB_MASK) as usize;
+				let mut any_code_hit = unsafe {
+					(*c.code_page_cache.add(cslot)).0 == lp
+						|| JitExecutor::exec_va_may_hit(
+							&*(c.exec_va_bloom as *const [u64; EXEC_VA_BLOOM_WORDS]),
+							lp,
+						)
+				};
+				if !any_code_hit {
+					for i in 0..LARGE_TLB_SIZE {
+						let e = unsafe { *c.large_tlb.add(i) };
+						if e.vbase != u64::MAX && (va & !e.mask) == e.vbase {
+							any_code_hit = true;
+							break;
+						}
+					}
+				}
+				if !any_code_hit {
+					for s_idx in 0..4 {
+						let sp = c.cpl_slots[s_idx];
+						if sp.is_null() || c.cpl_slot_idxs[s_idx] == c.active_slot_idx {
+							continue;
+						}
+						let s = unsafe { &*sp };
+						if s.code_page_cache[cslot].0 == lp
+							|| JitExecutor::exec_va_may_hit(&s.exec_va_bloom, lp)
+							|| s.large_tlb.iter().any(|e| e.vbase != u64::MAX && (va & !e.mask) == e.vbase)
+						{
+							any_code_hit = true;
+							break;
+						}
+					}
+				}
+				if !any_code_hit {
+					unsafe {
+						(*c.tlb_r.add(idx)).tag = u64::MAX;
+						(*c.tlb_w.add(idx)).tag = u64::MAX;
+						*c.tlb_r_global.add(idx >> 6) &= !(1u64 << (idx & 63));
+						*c.tlb_w_global.add(idx >> 6) &= !(1u64 << (idx & 63));
+						if !c.exec_code_page_cache.is_null() && (*c.exec_code_page_cache.add(cslot)).0 == lp {
+							(*c.exec_code_page_cache.add(cslot)).0 = u64::MAX;
+						}
+						for s_idx in 0..4 {
+							let sp = c.cpl_slots[s_idx];
+							if sp.is_null() || c.cpl_slot_idxs[s_idx] == c.active_slot_idx {
+								continue;
+							}
+							let s = &mut *sp;
+							s.tlb_r[idx].tag = u64::MAX;
+							s.tlb_w[idx].tag = u64::MAX;
+							JitExecutor::clear_global_bit(&mut s.tlb_r_global, idx);
+							JitExecutor::clear_global_bit(&mut s.tlb_w_global, idx);
+						}
+					}
+					return 1;
+				}
+			}
 			unsafe { (*(ctx as *mut Ctx)).invlpg_pending_va = Some(va) };
 			2
 		}
@@ -4161,7 +4287,9 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.cpl_slot_idxs = [usize::MAX; 4];
 		self.ctx.active_slot_idx = self.active_slot;
 		self.ctx.active_slot_cpl = self.slot_keys[self.active_slot].1;
+		self.ctx.invlpg_all_covered = false;
 		if (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
+			self.ctx.invlpg_all_covered = apic_id < VCPU_TRACK;
 			let active_idx = self.active_slot;
 			let active_cpl = self.slot_keys[active_idx].1 as usize;
 			// Arm every clean same-CR3 slot (CPL 0, 1, 2, 3) so 3-ring guests (WinCE 0<->1<->3)
@@ -4171,7 +4299,11 @@ impl BlockExecutor for JitExecutor {
 				chosen[active_cpl] = Some((active_idx, tick));
 			}
 			for (i, s) in self.slots.iter().enumerate() {
+				let same_vcpu = apic_id < VCPU_TRACK && (s.vcpu_mask & (1u64 << apic_id)) != 0;
 				if i == active_idx || !s.valid || s.dirty || s.dirty_nonglobal || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
+					if i != active_idx && s.valid && !s.dirty && same_vcpu {
+						self.ctx.invlpg_all_covered = false;
+					}
 					continue;
 				}
 				let k = self.slot_keys[i];
@@ -4187,7 +4319,12 @@ impl BlockExecutor for JitExecutor {
 					&& k.7 == cur_tlb_key.7
 					&& chosen[kcpl].is_none_or(|(_, lu)| s.last_used > lu)
 				{
+					if same_vcpu && chosen[kcpl].is_some() {
+						self.ctx.invlpg_all_covered = false;
+					}
 					chosen[kcpl] = Some((i, s.last_used));
+				} else if same_vcpu {
+					self.ctx.invlpg_all_covered = false;
 				}
 			}
 			if active_cpl < 4 && chosen.iter().enumerate().any(|(c, v)| c != active_cpl && v.is_some()) {
@@ -4209,6 +4346,7 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 		}
+		self.ctx.exec_code_page_cache = self.code_page_cache.as_mut_ptr();
 		st.bus_ctx = &mut *self.ctx as *mut Ctx as *mut c_void;
 		let prev_cpl = st.cpl;
 		let t_run = if let Some(t0) = t_exec {
@@ -4236,6 +4374,7 @@ impl BlockExecutor for JitExecutor {
 		} else {
 			None
 		};
+		self.ctx.exec_code_page_cache = std::ptr::null_mut();
 		let exit_cause = jit.last_exit_cause();
 		let exit_rip = st.rip;
 		let cpl_changed = st.cpl != prev_cpl;
@@ -4754,14 +4893,19 @@ mod tests {
 
 		let r_idx = ((0x12_0000u64 >> 12) & TLB_MASK) as usize;
 		let gen_before_invlpg = ex.slots[ex.active_slot].jmp_gen;
-		// 64-bit mov eax, [0x12_0000] + invlpg [0x12_0000] run in one block via CB_INVLPG_PM,
-		// flushing the target page and bumping jmp_gen on exit.
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
-		assert_ne!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
-		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_invlpg);
-		// Second mov eax, [0x12_0000] re-populates the TLB entry cleanly.
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		// Data-only invlpg [0x12_0000] stays inside Jit::run (CB_INVLPG_PM returns 1),
+		// preserving jmp_gen and executing the following mov eax, [0x12_0000] in one call.
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(3));
+		assert_eq!(ex.slots[ex.active_slot].jmp_gen, gen_before_invlpg);
 		assert_eq!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
+
+		// Executable-page invlpg [0x11_0000] MUST exit with code 2 and bump jmp_gen.
+		let code_inv = [0x0F, 0x01, 0x3C, 0x25, 0x00, 0x00, 0x11, 0x00, 0x90, 0x0F, 0x0B];
+		m.board.hw.ram[0x11_1000..0x11_1000 + code_inv.len()].copy_from_slice(&code_inv);
+		cpu.rip = 0x11_1000;
+		let gen_before_code_invlpg = ex.slots[ex.active_slot].jmp_gen;
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
+		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_code_invlpg);
 
 		// Now test MOV CR3 with the SAME CR3 value.
 		let gen_before_cr3 = ex.slots[ex.active_slot].jmp_gen;

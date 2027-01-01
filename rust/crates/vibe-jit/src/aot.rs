@@ -445,7 +445,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 33 to 34 for inline #UD/#NM checks in xsave_op() avoiding evict_jmp_cache.
 // Bumped from 34 to 35 for 64-bit sti; hlt folding into CB_STI_HLT_PM.
 // Bumped from 35 to 36 for CODE_PAGE2 trailing page-2 bytes in VJA3 records.
-const AOT_CODEGEN_ABI_VERSION: u32 = 36;
+// Bumped from 36 to 37 for inline data-page CB_INVLPG_PM return code 1 in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 37;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
