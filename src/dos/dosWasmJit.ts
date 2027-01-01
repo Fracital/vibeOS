@@ -6666,6 +6666,27 @@ export class DosWasmJit {
 					continue;
 				}
 
+				// MOV FS, r16 (0x8E /4, mod=3) same-selector fast path in CPL=0 (handles 66 8E E3 too).
+				if (op === 0x8E && !isUser && !hasLock && cursor < maxBytes) {
+					const modrmByte = codeBuf[codeBase + cursor];
+					if ((modrmByte & 0xC0) === 0xC0 && ((modrmByte >> 3) & 7) === SREG_FS) {
+						const rm = modrmByte & 7;
+						cursor++;
+						emitReadSreg(SREG_FS);
+						body.regGet(rm);
+						body.i32Const(0xFFFF);
+						body.op(WASM.I32_AND);
+						body.localGet(LOC.TMP_RES);
+						body.op(WASM.I32_NE);
+						body.ifHint(WASM.BLOCK_VOID, 0);
+						body.emitBailAt(currentInstrEip);
+						sideExits++;
+						body.op(WASM.END);
+						instrCount++;
+						continue;
+					}
+				}
+
 				// POP r/m32/16 (0x8F /0) - common for Win32 SEH `POP dword ptr FS:[0]` (64 8F 05 00 00 00 00)
 				if (op === 0x8F) {
 					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
@@ -7466,7 +7487,7 @@ export class DosWasmJit {
 						}
 						body.localGet(LOC.TMP_B);
 						body.op(WASM.I32_MUL);
-						body.localTee(LOC.TMP_RES);
+						body.localSet(LOC.TMP_RES);
 						body.emitWriteReg16FromLocal(0, LOC.TMP_RES);
 						if (isSigned) {
 							body.localGet(LOC.TMP_RES);
