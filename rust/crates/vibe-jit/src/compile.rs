@@ -562,6 +562,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && ins.op1_register().is_gpr()))
 		}
 		Smsw => ins.code() == Code::Smsw_rm16 && ins.op_count() == 1 && is_gpr_op(ins, 0),
+		Lidt | Lgdt | Sidt | Sgdt => ins.op_count() == 1 && ins.op0_kind() == OpKind::Memory,
 		Enter if ins.op_count() == 2 && ins.immediate8_2nd() == 0 => true,
 		Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq | Leave => true,
 		Ud2 => true,
@@ -1204,7 +1205,7 @@ fn is_terminator(ins: &Instruction) -> bool {
 	use Mnemonic::*;
 	matches!(
 		ins.mnemonic(),
-		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Int | Iret | Iretd | Iretq | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz | Lss
+		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Int | Iret | Iretd | Iretq | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz | Lss | Lidt | Lgdt | Sidt | Sgdt
 			// POPF can set TF; STI can set inhibit; SYSCALL/SYSRET/SYSENTER/SYSEXIT change CPL (TLB slot key)
 			| Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit
 	) || is_mov_cr3(ins) || is_mov_cr4(ins)
@@ -1261,9 +1262,11 @@ fn is_safe_sti_shadow(ins: &Instruction) -> bool {
 	{
 		return false;
 	}
+	// `cli` inside the 1-instruction STI shadow executes atomically before any maskable
+	// IRQ can be taken and clears IF (or VIF under PVI), leaving inhibit=0.
 	!matches!(
 		ins.mnemonic(),
-		Cli | Sti
+		Sti
 			| Hlt
 			| Ud2
 			| In
@@ -1483,6 +1486,7 @@ fn decode_bb(
 				Code::Retfd | Code::Retfd_imm16 | Code::Jmp_ptr1632 | Code::Jmp_m1632 | Code::Call_ptr1632 | Code::Call_m1632
 			) && (!matches!(mode, 16 | 32) || !opts.machine || st.hle_cb.is_none()))
 			|| (ins.mnemonic() == Mnemonic::Lss && (!matches!(mode, 16 | 32) || !opts.machine || st.hle_cb.is_none()))
+			|| (matches!(ins.mnemonic(), Mnemonic::Lidt | Mnemonic::Lgdt | Mnemonic::Sidt | Mnemonic::Sgdt) && (!opts.machine || st.hle_cb.is_none()))
 			|| (is_pop_ss(&ins) && mode != 16)
 			|| (is_mov_ss(&ins) && (mode == 32 && (!opts.machine || st.seg_load.is_none()) || !matches!(mode, 16 | 32)))
 			|| (ins.mnemonic() == Mnemonic::Out
@@ -3441,18 +3445,21 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(unwatched, fast, &[], slow, &[]);
 	}
 
-	/// Inline software TLB probe for `MemoryModel::Callback`: returns `(ent, hit, end_page)` where
-	/// `hit` is true iff the access stays within one 4 KiB page and matches the cached RAM page tag.
+	/// Inline software TLB probe for `MemoryModel::Callback`: returns `(addend, hit, end_page)`
+	/// where `hit` is true iff the access stays within one 4 KiB page and matches the cached RAM
+	/// page tag. Loading `addend` beside `tag` lets OoO issue both loads from the same 16-byte
+	/// `TlbEntry` line in parallel and removes the `tlb_hit` branch dependency from the fast path.
 	fn tlb_probe(&mut self, lin: Value, size: usize, is_write: bool) -> (Value, Value, Value) {
 		let tlb = if is_write { self.tlb_w.unwrap() } else { self.tlb_r.unwrap() };
 		let shifted = self.b.ins().ushr_imm_s(lin, 8);
 		let off = self.b.ins().band_imm_s(shifted, (TLB_MASK << 4) as i64); // sizeof(TlbEntry) == 16
 		let ent = self.b.ins().iadd(tlb, off);
 		let tag = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 0);
+		let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
 		let end = if size <= 1 { lin } else { self.b.ins().iadd_imm_s(lin, (size - 1) as i64) };
 		let end_page = self.b.ins().band_imm_s(end, !0xFFFi64);
 		let hit = self.b.ins().icmp(IntCC::Equal, tag, end_page);
-		(ent, hit, end_page)
+		(addend, hit, end_page)
 	}
 
 	fn mem_read(&mut self, lin: Value, size: usize) -> Value {
@@ -3521,14 +3528,8 @@ impl Tr<'_, '_> {
 					);
 
 					self.b.switch_to_block(miss_c);
-					let (ent, hit, end_page) = self.tlb_probe(lin, size, false);
-					let tlb_hit = self.b.create_block();
-					self.b.set_cold_block(tlb_hit);
-					self.b.ins().brif(hit, tlb_hit, &[], slow, &[]);
-
-					self.b.switch_to_block(tlb_hit);
-					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
-					self.b.ins().jump(fast, &[BlockArg::Value(end_page), BlockArg::Value(addend)]);
+					let (addend, hit, end_page) = self.tlb_probe(lin, size, false);
+					self.b.ins().brif(hit, fast, &[BlockArg::Value(end_page), BlockArg::Value(addend)], slow, &[]);
 
 					self.b.switch_to_block(fast);
 					let fp = self.b.block_params(fast);
@@ -3538,11 +3539,10 @@ impl Tr<'_, '_> {
 					let fv = if size == 8 { fv } else { self.b.ins().uextend(types::I64, fv) };
 					self.b.ins().jump(done, &[BlockArg::Value(fv), BlockArg::Value(page), BlockArg::Value(addend)]);
 				} else {
-					let (ent, hit, end_page) = self.tlb_probe(lin, size, false);
+					let (addend, hit, end_page) = self.tlb_probe(lin, size, false);
 					self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 					self.b.switch_to_block(fast);
-					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
 					let hp = self.b.ins().iadd(lin, addend);
 					let fv = self.b.ins().load(ty, MemFlagsData::new().with_notrap(), hp, 0);
 					let fv = if size == 8 { fv } else { self.b.ins().uextend(types::I64, fv) };
@@ -3662,14 +3662,13 @@ impl Tr<'_, '_> {
 
 					self.b.switch_to_block(miss_c);
 				}
-				let (ent, hit, end_page) = self.tlb_probe(lin, total, false);
+				let (addend, hit, end_page) = self.tlb_probe(lin, total, false);
 				let fast = self.b.create_block();
 				let slow = self.b.create_block();
 				self.b.set_cold_block(slow);
 				self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 				self.b.switch_to_block(fast);
-				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
 				let hp = self.b.ins().iadd(lin, addend);
 				let mut fvals: Vec<BlockArg> = (0..n_qwords)
 					.map(|k| BlockArg::Value(self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, (k * 8) as i32)))
@@ -3798,14 +3797,13 @@ impl Tr<'_, '_> {
 
 					self.b.switch_to_block(miss_c);
 				}
-				let (ent, hit, end_page) = self.tlb_probe(lin, total, true);
+				let (addend, hit, end_page) = self.tlb_probe(lin, total, true);
 				let fast = self.b.create_block();
 				let slow = self.b.create_block();
 				self.b.set_cold_block(slow);
 				self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 				self.b.switch_to_block(fast);
-				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
 				let hp = self.b.ins().iadd(lin, addend);
 				for (k, v) in vals.iter().enumerate() {
 					let nv = if size == 8 { *v } else { self.b.ins().ireduce(ty, *v) };
@@ -3913,14 +3911,8 @@ impl Tr<'_, '_> {
 					);
 
 					self.b.switch_to_block(miss_c);
-					let (ent, hit, end_page) = self.tlb_probe(lin, size, true);
-					let tlb_hit = self.b.create_block();
-					self.b.set_cold_block(tlb_hit);
-					self.b.ins().brif(hit, tlb_hit, &[], slow, &[]);
-
-					self.b.switch_to_block(tlb_hit);
-					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
-					self.b.ins().jump(fast, &[BlockArg::Value(end_page), BlockArg::Value(addend)]);
+					let (addend, hit, end_page) = self.tlb_probe(lin, size, true);
+					self.b.ins().brif(hit, fast, &[BlockArg::Value(end_page), BlockArg::Value(addend)], slow, &[]);
 
 					self.b.switch_to_block(fast);
 					let fp = self.b.block_params(fast);
@@ -3929,11 +3921,10 @@ impl Tr<'_, '_> {
 					self.b.ins().store(MemFlagsData::new().with_notrap(), nv, hp, 0);
 					self.b.ins().jump(done, &[BlockArg::Value(page), BlockArg::Value(addend)]);
 				} else {
-					let (ent, hit, end_page) = self.tlb_probe(lin, size, true);
+					let (addend, hit, end_page) = self.tlb_probe(lin, size, true);
 					self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 					self.b.switch_to_block(fast);
-					let addend = self.b.ins().load(types::I64, MemFlagsData::trusted(), ent, 8);
 					let hp = self.b.ins().iadd(lin, addend);
 					self.b.ins().store(MemFlagsData::new().with_notrap(), nv, hp, 0);
 					if tag.is_some() {
@@ -4881,8 +4872,9 @@ impl Tr<'_, '_> {
 			Mov if ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::SS => {
 				return self.load_ss_real_mode(false);
 			}
-			// Route LSS through hle_pm_step(CB_FAR_PM) for exact atomicity, ss_big, and interrupt shadow.
-			Lss => {
+			// Route LSS and descriptor table load/store ops through hle_pm_step(CB_FAR_PM)
+			// for exact fault rollback, SMC detection, and ss_big/shadow semantics.
+			Lss | Lidt | Lgdt | Sidt | Sgdt => {
 				if self.opts.machine {
 					self.emit_pm_hle_step(CB_FAR_PM);
 				} else {
@@ -11942,7 +11934,7 @@ impl Tr<'_, '_> {
 				(p[0], p[1])
 			}
 			MemoryModel::Callback => {
-				let (ent, hit, _) = self.tlb_probe(lin, 10, false);
+				let (addend, hit, _) = self.tlb_probe(lin, 10, false);
 				let fast = self.b.create_block();
 				let slow = self.b.create_block();
 				let done = self.b.create_block();
@@ -11952,7 +11944,6 @@ impl Tr<'_, '_> {
 				self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 				self.b.switch_to_block(fast);
-				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
 				let hp = self.b.ins().iadd(lin, addend);
 				let fm = self.b.ins().load(types::I64, MemFlagsData::new().with_notrap(), hp, 0);
 				let fse = self.b.ins().uload16(types::I64, MemFlagsData::new().with_notrap(), hp, 8);
@@ -12017,7 +12008,7 @@ impl Tr<'_, '_> {
 				self.b.switch_to_block(done);
 			}
 			MemoryModel::Callback => {
-				let (ent, hit, _) = self.tlb_probe(lin, 10, true);
+				let (addend, hit, _) = self.tlb_probe(lin, 10, true);
 				let fast = self.b.create_block();
 				let slow = self.b.create_block();
 				let done = self.b.create_block();
@@ -12025,7 +12016,6 @@ impl Tr<'_, '_> {
 				self.b.ins().brif(hit, fast, &[], slow, &[]);
 
 				self.b.switch_to_block(fast);
-				let addend = self.b.ins().load(types::I64, mf(), ent, 8);
 				let hp = self.b.ins().iadd(lin, addend);
 				self.b.ins().store(MemFlagsData::new().with_notrap(), m, hp, 0);
 				self.b.ins().store(MemFlagsData::new().with_notrap(), se16, hp, 8);

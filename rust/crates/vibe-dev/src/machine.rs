@@ -4622,7 +4622,10 @@ impl Machine {
 			}
 			slice = slice.min(pit_instrs);
 		}
-		if hw.usb_tablet.is_running() {
+		// Only clamp BURST_SLICE (262,144) to 1 ms UHCI frame boundaries when USB has pending
+		// reports, IRQ, control work, or buffered audio; otherwise idle USB caps every NT 6.x
+		// guest slice to <= 99,999 (budget_avg ~35k).
+		if hw.usb_tablet.is_running() && hw.usb_tablet.has_pending_work() {
 			let usb_instrs = 1_000_000u64.saturating_sub(hw.usb_frame_ns) / 10;
 			slice = slice.min(usb_instrs.max(BASE_SLICE));
 		}

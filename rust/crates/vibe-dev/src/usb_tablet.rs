@@ -615,6 +615,18 @@ impl UsbTablet {
 		self.report_pending
 	}
 
+	/// True when UHCI has queued HID/audio/control work that needs 1 ms SOF frame pacing.
+	pub fn has_pending_work(&self) -> bool {
+		self.report_pending
+			|| !self.kb_queue.is_empty()
+			|| self.irq_asserted
+			|| self.pending_address >= 0
+			|| self.kb_pending_address >= 0
+			|| self.kb_pending_set_report
+			|| self.resync_pending
+			|| (self.audio_enabled && self.audio.buffered_samples() > 0)
+	}
+
 	pub fn abs_coords(&self) -> (i32, i32) {
 		(self.abs_x, self.abs_y)
 	}

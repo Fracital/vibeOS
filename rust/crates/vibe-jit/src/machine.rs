@@ -565,9 +565,9 @@ pub struct JitExecutor {
 	fastmem_in_sync: bool,
 }
 
-const MISS_BITS: u32 = 14;
-const MISS_SLOTS: usize = 1 << MISS_BITS; // 16384 entries (~384 KiB, fits in L2)
-const CODE_PAGE_CACHE_BITS: u32 = 6;
+const MISS_BITS: u32 = 16;
+const MISS_SLOTS: usize = 1 << MISS_BITS; // 65536 entries (~1.5 MiB, fits in L3)
+const CODE_PAGE_CACHE_BITS: u32 = 8;
 const CODE_PAGE_CACHE_SIZE: usize = 1 << CODE_PAGE_CACHE_BITS;
 const CODE_PAGE_CACHE_MASK: usize = CODE_PAGE_CACHE_SIZE - 1;
 /// 4096-bit (512-byte) per-slot bloom filter tracking linear code pages since jmp_gen bumped.
@@ -2371,21 +2371,36 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 			return 0;
 		}
 	}
-	let mut parts = [(p0, first), (0, 0)];
+	let mut parts = [(p0, first, &data[..first]), (0, 0, &[])];
 	if let Some(p1) = p1 {
-		parts[1] = (p1, data.len() - first);
+		parts[1] = (p1, data.len() - first, &data[first..]);
 	}
-	for &(p, n) in parts.iter().filter(|x| x.1 > 0) {
+	let mut any_code_overlap = false;
+	let mut all_code_noop = true;
+	for &(p, n, chunk) in parts.iter().filter(|x| x.1 > 0) {
 		if !direct_write(board, p, n) {
 			return 1;
 		}
 		// a write over compiled bytes goes to the interpreter too, so the next execute call
 		// drops those blocks before anything runs them again
-		if let Some(m) = c.code_map.get(&(p & !0xFFF))
-			&& overlaps(m, (p & 0xFFF) as usize, n)
+		let a = if board.hw.chip.a20 { p } else { p & !0x10_0000 };
+		if let Some(m) = c.code_map.get(&(a & !0xFFF))
+			&& overlaps(m, (a & 0xFFF) as usize, n)
 		{
-			return 1;
+			// Win 1.01 DISPLAY.DRV re-emits identical BitBlt stub bytes onto stack page
+			// 0x15000. Returning TrampFault for a plain RAM no-op store traps every write
+			// while page_written() sees matching bytes and leaves code_map set.
+			any_code_overlap = true;
+			let ram: &[u8] = &board.hw.ram;
+			if !(plain(board, a, n) && ram.get(a as usize..a as usize + n) == Some(chunk)) {
+				return 1;
+			}
+		} else {
+			all_code_noop = false;
 		}
+	}
+	if any_code_overlap && all_code_noop {
+		return 0;
 	}
 	board.write(p0, &data[..first]);
 	if let Some(p1) = p1 {
@@ -4838,7 +4853,10 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 			if self.hot_auto {
-				let target_hot = if mode_bits == 64 { DEFAULT_HOT } else { DEFAULT_HOT_PARALLEL };
+				// On 32-bit guests, keep HOT=64 during cold boots so workers do not flood,
+				// and drop to HOT=16 once a warm AOT cache (>= 16K records) is loaded inside the 384 MiB arena.
+				let warm_32 = mode_bits == 32 && self.aot_db.as_ref().is_some_and(|db| db.records >= 16_384);
+				let target_hot = if mode_bits == 64 || warm_32 { DEFAULT_HOT } else { DEFAULT_HOT_PARALLEL };
 				self.hot = target_hot;
 				if let Some(jit) = self.jit.as_mut() {
 					jit.set_hot(target_hot);
@@ -5117,7 +5135,6 @@ impl BlockExecutor for JitExecutor {
 			if self.profile {
 				self.hot_jmp_misses += 1;
 			}
-			self.arm_cache_key = None;
 			let prev_slot = self.active_slot;
 			let slot_idx = if let Some(idx) = pre_matched_slot {
 				idx
@@ -5128,6 +5145,7 @@ impl BlockExecutor for JitExecutor {
 			} else if let Some(idx) = self.slots.iter().position(|s| !s.valid) {
 				idx
 			} else if self.slots.len() < TLB_SLOTS {
+				self.arm_cache_key = None;
 				let idx = self.slots.len();
 				self.slots.push(TlbSlot::new());
 				self.slot_keys.push((u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0));
@@ -5135,12 +5153,16 @@ impl BlockExecutor for JitExecutor {
 			} else {
 				self.slots.iter().enumerate().min_by_key(|(_, s)| s.last_used).map(|(i, _)| i).unwrap_or(0)
 			};
-			if self.profile && slot_idx != prev_slot {
-				self.tlb_slot_switches += 1;
+			if slot_idx != prev_slot {
+				self.arm_cache_key = None;
+				if self.profile {
+					self.tlb_slot_switches += 1;
+				}
 			}
 			self.switch_to_slot(slot_idx);
 			self.slots[slot_idx].last_used = tick;
 			if self.slots[slot_idx].dirty || !self.slots[slot_idx].valid || self.slot_keys[slot_idx] != cur_tlb_key {
+				self.arm_cache_key = None;
 				self.flush_active_slot();
 				self.bump_active_jmp_gen();
 				let s = &mut self.slots[slot_idx];
@@ -5153,11 +5175,17 @@ impl BlockExecutor for JitExecutor {
 				s.vcpu_mask = if apic_id < VCPU_TRACK { 1u64 << apic_id } else { 0 };
 			} else {
 				let s = &mut self.slots[slot_idx];
-				if apic_id < VCPU_TRACK {
-					s.vcpu_mask |= 1u64 << apic_id;
+				let vcpu_bit = if apic_id < VCPU_TRACK { 1u64 << apic_id } else { 0 };
+				let vcpu_mask_grew = (s.vcpu_mask & vcpu_bit) != vcpu_bit;
+				if vcpu_mask_grew {
+					s.vcpu_mask |= vcpu_bit;
 				}
 				let need_nonglobal_flush = s.dirty_nonglobal;
 				let jmp_key_changed = s.jmp_key != cur_jmp_key;
+				// Keep arm_cache_key across same-slot hot_jmp_miss when slot metadata is unchanged.
+				if vcpu_mask_grew || need_nonglobal_flush || jmp_key_changed {
+					self.arm_cache_key = None;
+				}
 				let mut bumped = false;
 				if need_nonglobal_flush {
 					let dropped_any = self.flush_active_slot_nonglobal();
@@ -5830,6 +5858,39 @@ impl BlockExecutor for JitExecutor {
 		}
 		if let Some(va) = pending_invlpg {
 			self.invlpg_all_vcpu_slots(cpu.sys.apic_id as usize, va);
+		}
+		// Prime misses_fast after a non-empty run that exited on Exit::Cold(BlockCold) so the
+		// next execute() at the cold RIP skips translate_code_page and precheck_machine.
+		if !self.profile_misses
+			&& max > 0
+			&& matches!(exit, crate::Exit::Cold)
+			&& matches!(exit_cause, crate::ExitCause::BlockCold)
+		{
+			let cold_info = self.jit.as_ref().map(|j| (j.cold_remaining(), j.inval_generation()));
+			if let Some((cold_left, epoch)) = cold_info
+				&& cold_left > 0
+			{
+				let exit_lin = {
+					let l = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
+					if cpu.mode == Mode::Bits64 { l } else { l & 0xFFFF_FFFF }
+				};
+				let tag = Self::miss_tag(cpu, exit_lin);
+				let miss_slot = Self::miss_slot_of(exit_lin);
+				let prev = self.misses_fast[miss_slot];
+				if prev.tag != tag || prev.epoch != epoch || !prev.cold || prev.left == 0 {
+					let action = Self::classify_interp_tlb_action(cpu, board);
+					let invlpg = matches!(action, PendingTlbAction::Invlpg(_));
+					self.misses_fast[miss_slot] = MissFast {
+						tag,
+						epoch,
+						left: if invlpg { 0 } else { cold_left },
+						skipped: 0,
+						action: CachedTlbAction::from_pending(action),
+						cold: true,
+						queued: false,
+					};
+				}
+			}
 		}
 		if let Some(tp) = t_post {
 			let now = std::time::Instant::now();
