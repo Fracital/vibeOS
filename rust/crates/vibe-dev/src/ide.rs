@@ -1566,7 +1566,8 @@ impl IdeController {
 					.saturating_mul(d.cur_heads as u64)
 					.saturating_mul(d.cur_spt as u64);
 				let disk_sectors = d.device.size_bytes() / (SECTOR as u64);
-				if snap_sectors > 0 && disk_sectors > 0 {
+				let chs_clamped = d.cur_cylinders == 16383 && d.cur_heads == 16 && d.cur_spt == 63 && disk_sectors >= snap_sectors;
+				if snap_sectors > 0 && disk_sectors > 0 && !chs_clamped {
 					let diff = snap_sectors.abs_diff(disk_sectors);
 					if diff.saturating_mul(50) > snap_sectors {
 						eprintln!(

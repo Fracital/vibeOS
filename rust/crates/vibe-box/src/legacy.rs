@@ -264,12 +264,41 @@ impl std::ops::Deref for PackBuf {
 	}
 }
 
+fn cleanup_orphan_part_files(file: &Path) {
+	let part = push_suffix(file, ".part");
+	let lock = push_suffix(file, ".part.lock");
+	if lock.exists() && !is_lock_owner_dead(&lock) {
+		return;
+	}
+	let _ = std::fs::remove_file(&part);
+	let _ = std::fs::remove_file(&lock);
+}
+
 fn reap_stale_pack_tmp_files(dir: &Path) {
 	const MAX_TMP_AGE_SECS: u64 = 3600;
 	let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else { return };
 	let Ok(entries) = std::fs::read_dir(dir) else { return };
 	for entry in entries.flatten() {
 		let path = entry.path();
+		let name = entry.file_name();
+		let name = name.to_string_lossy();
+		if let Some(base) = name.strip_suffix(".part").or_else(|| name.strip_suffix(".part.lock")) {
+			let final_path = dir.join(base);
+			if is_nonempty_file(&final_path) {
+				cleanup_orphan_part_files(&final_path);
+			}
+			continue;
+		}
+		if let Some((base, idx)) = name.rsplit_once(".part.r") {
+			if idx.chars().all(|c| c.is_ascii_digit()) && !idx.is_empty() {
+				let final_path = dir.join(base);
+				let lock = push_suffix(&final_path, ".part.lock");
+				if is_nonempty_file(&final_path) && (!lock.exists() || is_lock_owner_dead(&lock)) {
+					let _ = std::fs::remove_file(&path);
+				}
+			}
+			continue;
+		}
 		if path.extension().and_then(|e| e.to_str()) != Some("tmp") {
 			continue;
 		}
@@ -738,7 +767,12 @@ fn fetch_pack_file(url: &str, file: &Path) -> bool {
 	}
 	let (tmp, part_guard) = claim_part_path(file);
 	match run_curl_download(url, &tmp) {
-		DownloadOutcome::Ok if is_nonempty_file(&tmp) && std::fs::rename(&tmp, file).is_ok() => true,
+		DownloadOutcome::Ok if is_nonempty_file(&tmp) && std::fs::rename(&tmp, file).is_ok() => {
+			if part_guard.is_none() {
+				cleanup_orphan_part_files(file);
+			}
+			true
+		}
 		DownloadOutcome::TransientFail if part_guard.is_some() => {
 			// Keep the locked `.part` file so the next vibebox run resumes where this one stopped.
 			mark_pack_url_failed(url);
@@ -845,6 +879,9 @@ pub fn prefetch_packs(urls: Vec<String>) {
 		for (url, file, tmp, part_guard) in resume_items {
 			match run_curl_download(&url, &tmp) {
 				DownloadOutcome::Ok if is_nonempty_file(&tmp) && std::fs::rename(&tmp, &file).is_ok() => {
+					if part_guard.is_none() {
+						cleanup_orphan_part_files(&file);
+					}
 					prewarm_raw_sidecar(&url, &file);
 				}
 				DownloadOutcome::TransientFail if part_guard.is_some() => {
@@ -860,6 +897,9 @@ pub fn prefetch_packs(urls: Vec<String>) {
 		for ((url, file, tmp, part_guard), (code, http)) in fresh_items.into_iter().zip(per_url_result.into_iter()) {
 			if code == Some(0) && is_nonempty_file(&tmp) {
 				if std::fs::rename(&tmp, &file).is_ok() {
+					if part_guard.is_none() {
+						cleanup_orphan_part_files(&file);
+					}
 					prewarm_raw_sidecar(&url, &file);
 				} else {
 					let _ = std::fs::remove_file(&tmp);
@@ -877,6 +917,9 @@ pub fn prefetch_packs(urls: Vec<String>) {
 			// Preserve partial bytes left by curl -Z so run_curl_download resumes with -C -.
 			match run_curl_download(&url, &tmp) {
 				DownloadOutcome::Ok if is_nonempty_file(&tmp) && std::fs::rename(&tmp, &file).is_ok() => {
+					if part_guard.is_none() {
+						cleanup_orphan_part_files(&file);
+					}
 					prewarm_raw_sidecar(&url, &file);
 				}
 				DownloadOutcome::TransientFail if part_guard.is_some() => {

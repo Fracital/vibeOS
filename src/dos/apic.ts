@@ -65,6 +65,7 @@ export class LocalApic implements MmioHandler {
 	apicId: number;
 	onIpi?: LocalApicIpiHandler;
 	onEoi?: LocalApicEoiHandler;
+	onPendingUnmasked?: () => void;
 	getCr8?: () => number;
 	setCr8?: (cr8: number) => void;
 	apicAssistPage: HyperVApicAssistPage | null = null;
@@ -221,8 +222,12 @@ export class LocalApic implements MmioHandler {
 	}
 
 	setTprFromCr8(cr8: number): void {
+		const oldTpr = this.tpr;
 		this.tpr = ((cr8 & 0x0F) << 4) >>> 0;
 		this.setCr8?.(cr8 & 0x0F);
+		if (this.tpr < oldTpr && this.hasPendingInterrupt()) {
+			this.onPendingUnmasked?.();
+		}
 	}
 
 	getCr8FromTpr(): number {
@@ -381,10 +386,15 @@ export class LocalApic implements MmioHandler {
 			case 0x020:
 				this.apicId = (v >>> 24) & 0xFF;
 				return;
-			case 0x080:
+			case 0x080: {
+				const oldTpr = this.tpr;
 				this.tpr = v & 0xFF;
 				this.setCr8?.((v >>> 4) & 0x0F);
+				if (this.tpr < oldTpr && this.hasPendingInterrupt()) {
+					this.onPendingUnmasked?.();
+				}
 				return;
+			}
 			case 0x0B0: {
 				if (this.apicAssistPage && this.assistGuestRam) {
 					this.apicAssistPage.disarm(this.assistGuestRam);
@@ -392,6 +402,9 @@ export class LocalApic implements MmioHandler {
 				const vec = this.clearHighestIsr();
 				if (vec >= 0 && this.onEoi) {
 					this.onEoi(vec);
+				}
+				if (this.hasPendingInterrupt()) {
+					this.onPendingUnmasked?.();
 				}
 				return;
 			}
@@ -401,9 +414,14 @@ export class LocalApic implements MmioHandler {
 			case 0x0E0:
 				this.dfr = (v | 0x0FFFFFFF) >>> 0;
 				return;
-			case 0x0F0:
+			case 0x0F0: {
+				const wasEnabled = this.isEnabled();
 				this.svr = (v & 0x00001FFF) >>> 0;
+				if (!wasEnabled && this.isEnabled() && this.hasPendingInterrupt()) {
+					this.onPendingUnmasked?.();
+				}
 				return;
+			}
 			case 0x280:
 				this.esr = 0;
 				return;
@@ -418,6 +436,9 @@ export class LocalApic implements MmioHandler {
 				const isInitDeassert = deliveryMode === APIC_DELIVERY_INIT && ((v >>> 14) & 0x03) === 0x02;
 				if (!isInitDeassert && this.onIpi) {
 					this.onIpi(destApicId, deliveryMode, vector, shorthand);
+				}
+				if (this.hasPendingInterrupt()) {
+					this.onPendingUnmasked?.();
 				}
 				return;
 			}

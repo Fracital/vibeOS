@@ -3458,6 +3458,7 @@ export class DosWasmJit {
 	private activeRunIs32 = true;
 	private pendingHleException: CpuException | null = null;
 	private hleCalledInRun = false;
+	private irqUnmaskedInRun = false;
 	private activeBurstXmmSynced = false;
 	private activeBurstTotalExecuted = 0;
 	private activeBurstCyclesSynced = 0;
@@ -4111,6 +4112,11 @@ export class DosWasmJit {
 	}
 
 	// Executes consecutive compiled blocks in a tight burst without re-syncing registers between blocks.
+	// Exits the active JIT burst after the current block so a newly unmasked APIC IRQ delivers promptly.
+	notifyIrqUnmasked(): void {
+		this.irqUnmaskedInRun = true;
+	}
+
 	tryExecuteBurst(maxInstructions: number): number {
 		if (!this.enabled || maxInstructions <= 0) return 0;
 
@@ -4309,6 +4315,7 @@ export class DosWasmJit {
 		this.activeRunIs32 = is32;
 		this.pendingHleException = null;
 		this.hleCalledInRun = false;
+		this.irqUnmaskedInRun = false;
 		this.activeBurstTotalExecuted = 0;
 		this.activeBurstCyclesSynced = 0;
 
@@ -4331,6 +4338,7 @@ export class DosWasmJit {
 
 				this.smcInvalidatedInRun = false;
 				this.hleCalledInRun = false;
+				this.irqUnmaskedInRun = false;
 				const ifBefore = s[8] & FLAG_IF;
 				const executed = block.fn(maxIters) >>> 0;
 
@@ -4372,7 +4380,8 @@ export class DosWasmJit {
 				if (this.hleCalledInRun || this.smcInvalidatedInRun || remaining <= 0 || (s[8] & FLAG_TF) !== 0) break;
 				// a block that set IF (it ends one instruction after STI) gets the interrupt check now,
 				// not up to 64 instructions later, when the guest may have cleared IF again
-				if (totalExecuted >= nextIrqCheck || ((s[8] & FLAG_IF) !== 0 && ifBefore === 0)) {
+				if (totalExecuted >= nextIrqCheck || this.irqUnmaskedInRun || ((s[8] & FLAG_IF) !== 0 && ifBefore === 0)) {
+					this.irqUnmaskedInRun = false;
 					nextIrqCheck = totalExecuted + 256;
 					if ((s[8] & FLAG_IF) !== 0 && (mem.hasPendingIrq() || (apic !== null && apic.hasPendingInterrupt()))) break;
 				}

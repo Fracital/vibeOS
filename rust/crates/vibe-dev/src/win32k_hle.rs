@@ -927,6 +927,10 @@ impl Win32kHle {
 		if !self.enabled {
 			return;
 		}
+		// On NT 6.x with Group::Gdi disabled and no other groups armed, skip periodic CR3 walks.
+		if self.module.is_some() && self.traps.is_empty() && self.states.iter().all(|s| !s.enabled) {
+			return;
+		}
 		self.since_poll += executed;
 		let interval = if self.all_armed() { POLL_ARMED } else { POLL_PENDING };
 		if self.since_poll < interval {
