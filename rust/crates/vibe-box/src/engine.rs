@@ -155,6 +155,7 @@ pub struct RustEngine {
 	delayed_park_pending: bool,
 	/// Userspace SLIRP NAT + HTTP/HTTPS-bridging proxy (10.0.2.2:8080) connected to the active guest NIC.
 	net: crate::net_backend::SlirpNatStack,
+	aot_dir: Option<std::path::PathBuf>,
 }
 
 struct SharedDiskBase(std::sync::Arc<std::sync::Mutex<vibe_dev::disk::DiskData>>);
@@ -223,7 +224,13 @@ impl RustEngine {
 			needs_cursor_erase_nudge: false,
 			delayed_park_pending: false,
 			net: crate::net_backend::SlirpNatStack::new(net_mode),
+			aot_dir: None,
 		}
+	}
+
+	/// Stores the guest-isolated AOT cache root so `load()` preserves it across resets.
+	pub fn set_aot_dir(&mut self, dir: Option<std::path::PathBuf>) {
+		self.aot_dir = dir;
 	}
 
 	/// Pumps Ethernet frames between the active guest NIC (E1000/NE2000) and `SlirpNatStack`.
@@ -744,7 +751,11 @@ impl Engine for RustEngine {
 			fresh.board.hw.chip.align_wince_aux_phase_if_needed();
 		}
 		if self.m.executor.is_some() {
-			fresh.executor = Some(Box::new(vibe_jit::machine::JitExecutor::new()));
+			let mut jc = vibe_jit::machine::Config::default();
+			if jc.aot.is_some() && self.aot_dir.is_some() {
+				jc.aot = self.aot_dir.clone();
+			}
+			fresh.executor = Some(Box::new(vibe_jit::machine::JitExecutor::with_config(jc)));
 		}
 		fresh.set_host_dom_cursor_active(self.host_cursor_active, None);
 		if self.host_cursor_active && self.legacy_root_scan_enabled {

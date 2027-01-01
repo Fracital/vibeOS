@@ -154,6 +154,66 @@ fn expand_vext_spec(spec: &str) -> String {
 	}
 }
 
+fn strip_url_query(s: &str) -> &str {
+	s.split_once('?').map_or(s, |(base, _)| base)
+}
+
+fn snapshot_slug(snapshot: &str) -> &str {
+	let base = strip_url_query(snapshot);
+	let file = base.rsplit(['/', '\\']).next().unwrap_or(base);
+	let stem = file.strip_suffix(".br").unwrap_or(file);
+	let stem = stem.strip_suffix(".zst").unwrap_or(stem);
+	let stem = stem.strip_suffix(".gz").unwrap_or(stem);
+	stem.strip_suffix(".vds").unwrap_or(stem)
+}
+
+fn aot_guest_key_for_opts(o: &RunOpts) -> String {
+	let matched_preset = PRESETS.iter().find(|p| {
+		if p.state.is_empty() {
+			p.label == o.title
+		} else {
+			o.snapshot == p.state
+				|| o.snapshot.ends_with(&format!("/{}", p.state))
+				|| (o.title == p.label && o.snapshot.ends_with(p.state))
+		}
+	});
+	let mut parts: Vec<String> = Vec::with_capacity(3 + o.disks.len());
+	let slug = if let Some(p) = matched_preset {
+		parts.push(format!("preset:{}", p.name));
+		p.name.to_string()
+	} else if !o.snapshot.is_empty() {
+		let snap = strip_url_query(&o.snapshot);
+		parts.push(format!("snap:{snap}"));
+		snapshot_slug(snap).to_string()
+	} else {
+		parts.push(format!("cold:{}", o.title));
+		if let Some((_, first_disk)) = o.disks.first() {
+			snapshot_slug(first_disk).to_string()
+		} else {
+			o.title.clone()
+		}
+	};
+	if let Some(vext) = o.vext.as_deref() {
+		parts.push(format!("vext:{}", strip_url_query(vext)));
+	}
+	let mut disks: Vec<(u8, String)> = o
+		.disks
+		.iter()
+		.map(|(d, p)| (*d, strip_url_query(p).to_string()))
+		.collect();
+	disks.sort();
+	for (d, p) in disks {
+		parts.push(format!("disk:{d}={p}"));
+	}
+	let part_refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+	vibe_jit::aot::guest_key(&slug, &part_refs)
+}
+
+fn aot_dir_for_opts(o: &RunOpts, base: Option<PathBuf>) -> Option<PathBuf> {
+	let base = base?;
+	Some(vibe_jit::aot::guest_subdir(&base, &aot_guest_key_for_opts(o)))
+}
+
 fn is_low_vram_preset(title: &str, snapshot: &str) -> bool {
 	let t = title.to_ascii_lowercase();
 	let s = snapshot.to_ascii_lowercase();
@@ -948,8 +1008,11 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				None => Machine::restore(vds, cfg).map_err(|e| format!("{e:?}")),
 			}
 			.map_err(|e| format!("restore: {e}"))?;
+			let mut aot_dir = None;
 			if o.jit {
 				let mut jc = vibe_jit::machine::Config::default();
+				jc.aot = aot_dir_for_opts(o, jc.aot);
+				aot_dir = jc.aot.clone();
 				if o.aot_compile {
 					// compile on first touch, on this thread, so every block reaches the cache
 					jc.hot = 1;
@@ -958,6 +1021,7 @@ pub fn open_engine_with_ram(kind: EngineKind, o: &RunOpts, vds: &[u8], ram: Opti
 				m.executor = Some(Box::new(vibe_jit::machine::JitExecutor::with_config(jc)));
 			}
 			let mut eng = RustEngine::new(m);
+			eng.set_aot_dir(aot_dir);
 			eng.set_legacy_root_scan_enabled(engine::supports_legacy_window_scan(
 				&o.title,
 				&o.snapshot,
@@ -1379,8 +1443,11 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 			cfg.disks.push((0x80, Disk::new(Box::new(src), 0x80, false)));
 		}
 		let mut m = Machine::boot_cold(cfg).map_err(|e| format!("cold boot: {e}"))?;
+		let mut aot_dir = None;
 		if o.jit {
 			let mut jc = vibe_jit::machine::Config::default();
+			jc.aot = aot_dir_for_opts(o, jc.aot);
+			aot_dir = jc.aot.clone();
 			if o.aot_compile {
 				jc.hot = 1;
 				jc.workers = 0;
@@ -1394,6 +1461,7 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 			t0.elapsed().as_secs_f64() * 1e3
 		);
 		let mut eng = RustEngine::new(m);
+		eng.set_aot_dir(aot_dir);
 		eng.set_legacy_root_scan_enabled(engine::supports_legacy_window_scan(
 			&o.title,
 			&o.snapshot,
@@ -2145,5 +2213,48 @@ mod sync_drive_tests {
 		drop(guard);
 		assert!(!out_path.exists(), "TempFileGuard must remove synthesized image");
 		let _ = std::fs::remove_file(&exe_path);
+	}
+}
+
+
+#[cfg(test)]
+mod aot_isolation_tests {
+	use super::*;
+
+	#[test]
+	fn aot_dir_for_opts_isolates_presets_snapshots_and_disk_overrides() {
+		let base = PathBuf::from("/tmp/vibebox-aot-test");
+		let winxp = parse_run(&["winxp".into()]).unwrap();
+		let tinyvista = parse_run(&["tinyvista".into()]).unwrap();
+		let wince500 = parse_run(&["wince500".into()]).unwrap();
+		let d_xp = aot_dir_for_opts(&winxp, Some(base.clone())).unwrap();
+		let d_vista = aot_dir_for_opts(&tinyvista, Some(base.clone())).unwrap();
+		let d_ce5 = aot_dir_for_opts(&wince500, Some(base.clone())).unwrap();
+		assert_ne!(d_xp, d_vista);
+		assert_ne!(d_xp, d_ce5);
+		assert_ne!(d_vista, d_ce5);
+		assert!(d_xp.starts_with(base.join("guests")));
+		assert!(d_xp.file_name().unwrap().to_str().unwrap().starts_with("winxp-"));
+		assert!(d_vista.file_name().unwrap().to_str().unwrap().starts_with("tinyvista-"));
+
+		// Worktree checkout paths and vext query bumps map to the same preset cache key.
+		let mut winxp_wt = winxp.clone();
+		winxp_wt.snapshot = "/home/dev/wt/public/vibedos-states/winxp.vds.br".to_string();
+		winxp_wt.vext = Some("https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winxp.vext.br?v=20990101".to_string());
+		assert_eq!(d_xp, aot_dir_for_opts(&winxp_wt, Some(base.clone())).unwrap());
+
+		// Custom disk overrides isolate from stock preset cache.
+		let mut winxp_custom = winxp;
+		winxp_custom.disks.push((0, "/tmp/custom.img".to_string()));
+		assert_ne!(d_xp, aot_dir_for_opts(&winxp_custom, Some(base.clone())).unwrap());
+
+		// Disabled cache stays disabled.
+		assert_eq!(aot_dir_for_opts(&tinyvista, None), None);
+
+		// Custom snapshot path gets its own slugged directory.
+		let snap = parse_run(&["/tmp/my-test.vds.br".into()]).unwrap();
+		let d_snap = aot_dir_for_opts(&snap, Some(base)).unwrap();
+		assert!(d_snap.file_name().unwrap().to_str().unwrap().starts_with("my-test-"));
+		assert_ne!(d_snap, d_xp);
 	}
 }

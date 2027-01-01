@@ -34,15 +34,35 @@ const INDEX_MAGIC: &[u8; 4] = b"VJAI";
 const CODE_RAW: u8 = 0;
 const CODE_DEFLATE: u8 = 1;
 const MAX_HOST_CODE_BYTES: usize = 16 * 1024 * 1024;
-// Shared per-ABI m32 directory holds Win9x/NT4/Win2K/XP; 128 MiB evicts active editions.
+// Legacy shared per-ABI directory cap (used when no guests/<key> segment is present).
 const DEFAULT_MAX_CACHE_MB: u64 = 512;
+// Per-guest cap inside guests/<key>/<mode>/v<ver>/ (~180K XP records at ~1.08 KiB/rec).
+const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 192;
+// Cross-guest cap across guests/*/*/v<ver>/ for a single codegen version.
+const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 1024;
+const GUESTS_DIR_NAME: &str = "guests";
+
+fn env_mb(name: &str) -> Option<u64> {
+	std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok())
+}
 
 fn max_cache_bytes() -> u64 {
-	std::env::var("VIBEBOX_AOT_MAX_MB")
-		.ok()
-		.and_then(|v| v.trim().parse::<u64>().ok())
+	env_mb("VIBEBOX_AOT_MAX_MB")
 		.unwrap_or(DEFAULT_MAX_CACHE_MB)
 		.saturating_mul(1024 * 1024)
+}
+
+fn max_total_cache_bytes() -> u64 {
+	env_mb("VIBEBOX_AOT_MAX_MB")
+		.unwrap_or(DEFAULT_MAX_TOTAL_CACHE_MB)
+		.saturating_mul(1024 * 1024)
+}
+
+fn max_guest_cache_bytes(total_max_bytes: u64) -> u64 {
+	env_mb("VIBEBOX_AOT_GUEST_MAX_MB")
+		.unwrap_or(DEFAULT_MAX_GUEST_CACHE_MB)
+		.saturating_mul(1024 * 1024)
+		.min(total_max_bytes)
 }
 
 fn segment_filename_version(path: &Path) -> Option<u64> {
@@ -122,6 +142,125 @@ fn prune_dir(dir: &Path, version: u64, max_bytes: u64, keep: Option<&Path>) -> u
 		}
 	}
 	removed
+}
+
+/// If `dir` matches `<aot_root>/guests/<guest>/<mode>/v<version:016x>`, returns
+/// `(aot_root, guest_dir)`.
+fn parse_guest_version_dir(dir: &Path, version: u64) -> Option<(PathBuf, PathBuf)> {
+	let expected_ver = format!("v{version:016x}");
+	if dir.file_name()?.to_str()? != expected_ver {
+		return None;
+	}
+	let mode_dir = dir.parent()?;
+	let guest_dir = mode_dir.parent()?;
+	let guests_dir = guest_dir.parent()?;
+	if guests_dir.file_name()?.to_str()? != GUESTS_DIR_NAME {
+		return None;
+	}
+	let aot_root = guests_dir.parent()?;
+	let root = if aot_root.as_os_str().is_empty() {
+		PathBuf::from(".")
+	} else {
+		aot_root.to_path_buf()
+	};
+	Some((root, guest_dir.to_path_buf()))
+}
+
+/// Enforces `total_max_bytes` across `<aot_root>/guests/*/*/v<version:016x>/` by evicting
+/// least-recently-used other guests first (oldest segment first within each guest).
+/// Foreign versions, legacy root dirs, short/corrupt files, and `keep` are never deleted.
+fn prune_guests_total(
+	aot_root: &Path,
+	current_guest_dir: &Path,
+	version: u64,
+	total_max_bytes: u64,
+	keep: Option<&Path>,
+) -> usize {
+	let guests_dir = aot_root.join(GUESTS_DIR_NAME);
+	let Ok(rd_guests) = std::fs::read_dir(&guests_dir) else { return 0 };
+	let ver_dir_name = format!("v{version:016x}");
+	let mut guests: Vec<(bool, std::time::SystemTime, PathBuf, Vec<(PathBuf, u64, std::time::SystemTime)>)> = Vec::new();
+	let mut total = 0u64;
+
+	for g_entry in rd_guests.filter_map(|e| e.ok()) {
+		let g_path = g_entry.path();
+		if !g_path.is_dir() {
+			continue;
+		}
+		let Ok(rd_modes) = std::fs::read_dir(&g_path) else { continue };
+		let mut segs: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+		let mut latest = std::time::SystemTime::UNIX_EPOCH;
+		for m_entry in rd_modes.filter_map(|e| e.ok()) {
+			let ver_dir = m_entry.path().join(&ver_dir_name);
+			if !ver_dir.is_dir() {
+				continue;
+			}
+			let Ok(rd_files) = std::fs::read_dir(&ver_dir) else { continue };
+			for f_entry in rd_files.filter_map(|e| e.ok()) {
+				let path = f_entry.path();
+				if path.extension().is_none_or(|x| x != "vja") {
+					continue;
+				}
+				let is_current_ver = match segment_filename_version(&path) {
+					Some(v) => v == version,
+					None => segment_matches_version(&path, version) == Some(true),
+				};
+				if !is_current_ver {
+					continue;
+				}
+				let Ok(meta) = f_entry.metadata() else { continue };
+				let len = meta.len();
+				let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+				if mtime > latest {
+					latest = mtime;
+				}
+				total = total.saturating_add(len);
+				segs.push((path, len, mtime));
+			}
+		}
+		if !segs.is_empty() {
+			let is_current = g_path == current_guest_dir;
+			guests.push((is_current, latest, g_path, segs));
+		}
+	}
+
+	if total <= total_max_bytes {
+		return 0;
+	}
+
+	// Evict inactive guests (oldest latest-mtime first) before touching the active guest.
+	guests.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+	let mut removed = 0usize;
+	for (_, _, _, mut segs) in guests {
+		if total <= total_max_bytes {
+			break;
+		}
+		segs.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+		for (path, size, _) in segs {
+			if total <= total_max_bytes {
+				break;
+			}
+			if keep.is_some_and(|k| k == path) {
+				continue;
+			}
+			if std::fs::remove_file(&path).is_ok() {
+				total = total.saturating_sub(size);
+				removed += 1;
+			}
+		}
+	}
+	removed
+}
+
+fn prune_on_write(dir: &Path, version: u64, keep: Option<&Path>) {
+	if let Some((aot_root, current_guest_dir)) = parse_guest_version_dir(dir, version) {
+		let total_max = max_total_cache_bytes();
+		let guest_max = max_guest_cache_bytes(total_max);
+		let _ = prune_dir(dir, version, guest_max, keep);
+		let _ = prune_guests_total(&aot_root, &current_guest_dir, version, total_max, keep);
+	} else {
+		let _ = prune_dir(dir, version, max_cache_bytes(), keep);
+	}
 }
 
 /// What a lookup goes by: everything in [`Key`] except the physical page.
@@ -341,6 +480,48 @@ pub fn mode_subdir(base: &Path, tag: &str) -> PathBuf {
 	base.join(tag)
 }
 
+/// Sanitizes a guest label into a short lowercase ASCII directory slug.
+pub fn sanitize_guest_slug(raw: &str) -> String {
+	let mut out = String::with_capacity(raw.len().min(32));
+	let mut prev_sep = true;
+	for b in raw.bytes() {
+		if b.is_ascii_alphanumeric() {
+			out.push(b.to_ascii_lowercase() as char);
+			prev_sep = false;
+		} else if !prev_sep {
+			out.push('-');
+			prev_sep = true;
+		}
+		if out.len() >= 32 {
+			break;
+		}
+	}
+	while out.ends_with('-') {
+		out.pop();
+	}
+	if out.is_empty() {
+		"guest".to_string()
+	} else {
+		out
+	}
+}
+
+/// Builds a stable, collision-resistant directory key (`<slug>-<16-hex-fnv1a64>`) for one guest.
+pub fn guest_key(slug_hint: &str, identity_parts: &[&str]) -> String {
+	let slug = sanitize_guest_slug(slug_hint);
+	let mut h = 0xCBF2_9CE4_8422_2325u64;
+	for part in identity_parts {
+		fnv(&mut h, &(part.len() as u64).to_le_bytes());
+		fnv(&mut h, part.as_bytes());
+	}
+	format!("{slug}-{h:016x}")
+}
+
+/// Guest-isolated AOT root (`<base>/guests/<key>`) so unrelated guests never evict each other.
+pub fn guest_subdir(base: &Path, key: &str) -> PathBuf {
+	base.join(GUESTS_DIR_NAME).join(key)
+}
+
 /// Version-isolated AOT subdirectory so binaries with different codegen/ISA versions never share
 /// or prune each other's segments.
 pub fn version_subdir(base: &Path, version: u64) -> PathBuf {
@@ -518,7 +699,11 @@ impl Db {
 			load_ms: 0.0,
 		};
 		let Ok(rd) = std::fs::read_dir(dir) else { return Ok(db) };
-		let max_bytes = max_cache_bytes();
+		let max_bytes = if parse_guest_version_dir(dir, version).is_some() {
+			max_guest_cache_bytes(max_total_cache_bytes())
+		} else {
+			max_cache_bytes()
+		};
 		let check_budget = max_records > 0 || max_segments > 0;
 		let mut loaded: Vec<(PathBuf, memmap2::Mmap, usize, usize, bool)> = Vec::new();
 		let mut total_bytes = 0u64;
@@ -806,7 +991,7 @@ impl Db {
 		std::fs::write(&tmp, &out)?;
 		let path = self.dir.join(name);
 		std::fs::rename(&tmp, &path)?;
-		let _ = prune_dir(&self.dir, self.version, max_cache_bytes(), Some(&path));
+		prune_on_write(&self.dir, self.version, Some(&path));
 		Ok(Some(path))
 	}
 }
@@ -1008,5 +1193,92 @@ mod tests {
 		let mut bad_slot_buf = Vec::new();
 		write_record(&mut bad_slot_buf, &bad_slot_rec);
 		assert!(read_record_view(&mut Rd { b: &bad_slot_buf, p: 0 }, true).is_none());
+	}
+
+	#[test]
+	fn guest_key_and_subdir_isolate_guests_and_sanitize_slug() {
+		let xp_a = guest_key("winxp", &["preset:winxp", "vext:https://example.invalid/winxp.vext.br"]);
+		let xp_b = guest_key("winxp", &["preset:winxp", "vext:https://example.invalid/winxp.vext.br"]);
+		let vista = guest_key("tinyvista", &["preset:tinyvista", "vext:https://example.invalid/vista.vext.br"]);
+		assert_eq!(xp_a, xp_b);
+		assert_ne!(xp_a, vista);
+		assert!(xp_a.starts_with("winxp-"));
+		assert!(vista.starts_with("tinyvista-"));
+		// Length-prefixing avoids boundary collisions across adjacent identity parts.
+		assert_ne!(guest_key("x", &["a", "bc"]), guest_key("x", &["ab", "c"]));
+		assert_eq!(sanitize_guest_slug("  WinXP (SP3) / x86!!  "), "winxp-sp3-x86");
+		assert_eq!(sanitize_guest_slug("///"), "guest");
+
+		let base = Path::new("/tmp/aot");
+		let dir = version_subdir(&mode_subdir(&guest_subdir(base, &xp_a), "m32"), 0x5540_d0e7_5d94_98c4);
+		assert_eq!(
+			parse_guest_version_dir(&dir, 0x5540_d0e7_5d94_98c4),
+			Some((base.to_path_buf(), base.join("guests").join(&xp_a))),
+		);
+		assert_eq!(parse_guest_version_dir(&version_subdir(&mode_subdir(base, "m32"), 0x5540_d0e7_5d94_98c4), 0x5540_d0e7_5d94_98c4), None);
+	}
+
+	#[test]
+	fn prune_guests_total_evicts_lru_other_guest_and_preserves_active_and_other_versions() {
+		let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+		let root = std::env::temp_dir().join(format!("vibe-jit-aot-guests-{}-{unique}", std::process::id()));
+		std::fs::create_dir_all(&root).unwrap();
+		let _guard = TempDir(root.clone());
+
+		let ver = 0x5540_d0e7_5d94_98c4u64;
+		let other_ver = ver ^ 1;
+		let g_vista = guest_subdir(&root, "tinyvista-1111");
+		let g_wince = guest_subdir(&root, "wince500-2222");
+		let g_winxp = guest_subdir(&root, "winxp-3333");
+		let d_vista = version_subdir(&mode_subdir(&g_vista, "m32"), ver);
+		let d_wince = version_subdir(&mode_subdir(&g_wince, "m32"), ver);
+		let d_winxp = version_subdir(&mode_subdir(&g_winxp, "m32"), ver);
+		let d_other_ver = version_subdir(&mode_subdir(&g_vista, "m32"), other_ver);
+		let d_legacy = version_subdir(&mode_subdir(&root, "m32"), ver);
+		for d in [&d_vista, &d_wince, &d_winxp, &d_other_ver, &d_legacy] {
+			std::fs::create_dir_all(d).unwrap();
+		}
+
+		let seg = make_segment_bytes(ver, 512);
+		let seg_len = seg.len() as u64;
+		let other_seg = make_segment_bytes(other_ver, 512);
+
+		// Oldest inactive guest: tinyvista ASLR segments.
+		let vista_1 = d_vista.join(format!("seg-v{ver:016x}-100-1.vja"));
+		let vista_2 = d_vista.join(format!("seg-v{ver:016x}-101-1.vja"));
+		std::fs::write(&vista_1, &seg).unwrap();
+		std::thread::sleep(std::time::Duration::from_millis(15));
+		std::fs::write(&vista_2, &seg).unwrap();
+		let vista_other_ver = d_other_ver.join(format!("seg-v{other_ver:016x}-102-1.vja"));
+		let legacy_seg = d_legacy.join(format!("seg-v{ver:016x}-103-1.vja"));
+		std::fs::write(&vista_other_ver, &other_seg).unwrap();
+		std::fs::write(&legacy_seg, &seg).unwrap();
+
+		// Newer inactive guest: wince500.
+		std::thread::sleep(std::time::Duration::from_millis(15));
+		let wince_1 = d_wince.join(format!("seg-v{ver:016x}-200-1.vja"));
+		std::fs::write(&wince_1, &seg).unwrap();
+
+		// Active guest: winxp.
+		std::thread::sleep(std::time::Duration::from_millis(15));
+		let winxp_1 = d_winxp.join(format!("seg-v{ver:016x}-300-1.vja"));
+		std::fs::write(&winxp_1, &seg).unwrap();
+
+		// Per-guest pruning on tinyvista keeps winxp untouched.
+		let removed_vista = prune_dir(&d_vista, ver, seg_len, Some(&vista_2));
+		assert_eq!(removed_vista, 1);
+		assert!(!vista_1.exists());
+		assert!(vista_2.exists());
+		assert!(winxp_1.exists(), "per-guest prune on tinyvista must never evict winxp");
+
+		// Total-budget pruning across guests evicts oldest inactive guest (tinyvista) first,
+		// keeping wince500, active winxp, foreign-version segments, and legacy root files.
+		let removed_total = prune_guests_total(&root, &g_winxp, ver, seg_len * 2, Some(&winxp_1));
+		assert_eq!(removed_total, 1);
+		assert!(!vista_2.exists());
+		assert!(wince_1.exists());
+		assert!(winxp_1.exists());
+		assert!(vista_other_ver.exists(), "foreign-version segment must never be deleted");
+		assert!(legacy_seg.exists(), "legacy shared-dir segment must never be deleted");
 	}
 }

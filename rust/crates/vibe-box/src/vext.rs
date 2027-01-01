@@ -559,7 +559,7 @@ mod tests {
 			sector: 512,
 			urls: urls.iter().map(|s| s.to_string()).collect(),
 			extents,
-			packs: vec![PackState::Unloaded; 3],
+			packs: (0..3).map(|_| PackState::Unloaded).collect(),
 			trace: false,
 			loaded_packs: 0,
 			failed_packs: 0,
