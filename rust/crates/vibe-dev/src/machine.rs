@@ -935,6 +935,21 @@ impl Hw {
 		}
 	}
 
+	/// Fast-path aligned 32-bit Intel e1000 MDIC (0x0020) writes when MDIC_INT_EN is clear.
+	/// Returns true when handled inline with zero interrupt side effect.
+	#[inline]
+	pub fn try_e1000_mdic_write32(&mut self, phys: u64, v: u32) -> bool {
+		let base = self.e1000.mmio_base as u64;
+		if base < 0x10_0000 || phys != base + 0x20 || (v & 0x2000_0000) != 0 || !self.slot3_is_e1000() {
+			return false;
+		}
+		let (flat, high) = self.ram.split_flat_and_high_mut();
+		let _guard = HighRamGuard::enter(high);
+		let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+		self.e1000.write32(&mut ctx, 0x20, v);
+		true
+	}
+
 	#[inline]
 	pub fn active_lapic_write32(&mut self, off: u32, v: u32) {
 		if self.active_cpu == 0 {
