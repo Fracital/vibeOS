@@ -2181,22 +2181,26 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	}
 	let protected = m.cpu.sys.protected();
 	let is32 = m.cpu.mode.bitness() == 32;
-	let pm16 = protected && !is32 && !paging && !v86 && m.board.hw.chip.a20;
+	// Paged (winme) and unpaged (win31, requires A20) 16-bit protected mode.
+	// Requires CPL=3, 16-bit CS/SS (!big), base <= u32::MAX, present (0x80), and expand-up.
+	let pm16 = protected
+		&& !is32
+		&& !v86
+		&& !m.cpu.seg[1].big
+		&& !m.cpu.seg[2].big
+		&& (paging || m.board.hw.chip.a20)
+		&& m.cpu.sys.cpl == 3
+		&& (0..4).all(|i| {
+			let attr = m.cpu.sys.seg_attr[i];
+			m.cpu.seg[i].base <= u32::MAX as u64
+				&& (attr & 0x80) != 0
+				&& (attr & 0x1C) != 0x14
+		});
 	if !protected || (v86 && is32) || (!is32 && !pm16 && !(v86 && paging)) {
 		h.jit.state.mode_flags = 0;
 		return 0;
 	}
 	if is32 && (m.cpu.seg[1].base != 0 || m.cpu.seg[2].base != 0 || m.cpu.seg[3].base != 0 || m.cpu.seg[0].base != 0) {
-		h.jit.state.mode_flags = 0;
-		return 0;
-	}
-	if pm16
-		&& (m.cpu.seg[0].base > u32::MAX as u64
-			|| m.cpu.seg[1].base > u32::MAX as u64
-			|| m.cpu.seg[2].base > u32::MAX as u64
-			|| m.cpu.seg[3].base > u32::MAX as u64
-			|| m.cpu.sys.cpl != 3)
-	{
 		h.jit.state.mode_flags = 0;
 		return 0;
 	}
@@ -2256,6 +2260,9 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 		h.jit.state.cs_base = m.cpu.seg[1].base as u32;
 		h.jit.state.ss_base = m.cpu.seg[2].base as u32;
 		h.jit.state.ds_base = m.cpu.seg[3].base as u32;
+		for i in 0..4 {
+			h.jit.state.seg_limit[i] = if pm16 { m.cpu.seg[i].limit } else { u32::MAX };
+		}
 		h.jit.state.ss_sel = m.cpu.seg[2].selector as u32;
 	} else {
 		h.jit.state.cs_base = 0;
@@ -2765,7 +2772,10 @@ pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u3
 	}
 	let pm16 = (h.jit.state.mode_flags & jit_emit::MODE_PM16) != 0;
 	let seg_ok = if pm16 {
+		let attr = m.cpu.sys.seg_attr[idx];
 		m.cpu.seg[idx].base <= u32::MAX as u64
+			&& (attr & 0x80) != 0
+			&& (attr & 0x1C) != 0x14
 	} else {
 		m.cpu.seg[idx].base == 0 && m.cpu.seg[idx].limit == 0xFFFF_FFFF
 	};
@@ -2780,11 +2790,13 @@ pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u3
 		h.jit.state.es_sel = m.cpu.seg[0].selector as u32;
 		if pm16 {
 			h.jit.state.es_base = m.cpu.seg[0].base as u32;
+			h.jit.state.seg_limit[0] = m.cpu.seg[0].limit;
 		}
 	} else if idx == 3 {
 		h.jit.state.ds_sel = m.cpu.seg[3].selector as u32;
 		if pm16 {
 			h.jit.state.ds_base = m.cpu.seg[3].base as u32;
+			h.jit.state.seg_limit[3] = m.cpu.seg[3].limit;
 		}
 	} else if idx == 4 {
 		h.jit.state.fs_sel = m.cpu.seg[4].selector as u32;
@@ -2876,7 +2888,8 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 			&h.jit.smc_thrash_pages,
 		)
 	} else {
-		jit_emit::compile_batch_dedup_excluding_nobfs(
+		let cs_limit = if pm16 { h.jit.state.seg_limit[1] } else { u32::MAX };
+		jit_emit::compile_batch_dedup_excluding_nobfs_pm16(
 			&m.board.hw.ram,
 			cr3,
 			seeds,
@@ -2886,6 +2899,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 			is32,
 			pm16,
 			cs_base,
+			cs_limit,
 			user,
 			priv0,
 			sse_ok,

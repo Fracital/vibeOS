@@ -31,10 +31,12 @@ export interface JitCoreExports {
 	vibe_jit_load_seg?(h: number, sreg: number, selector: number): number;
 }
 
+type CtxKey = number | string;
+
 interface CompiledBatch {
 	id: number;
 	run: (entryId: number, maxInsns: number) => number;
-	entries: Array<{ ctxKey: number; eipKey: number; blockId: number }>;
+	entries: Array<{ ctxKey: CtxKey; eipKey: number; blockId: number }>;
 	pages: number[];
 	cr3: number;
 	lastUsed: number;
@@ -48,7 +50,7 @@ interface BlockEntry {
 }
 
 interface PendingCompile {
-	ctxKey: number;
+	ctxKey: CtxKey;
 	eipKey: number;
 	bytes: Uint8Array;
 	entries: Array<{ eip: number; blockId: number }>;
@@ -139,30 +141,30 @@ export class VibeWasmJitHost {
 	private scratchPtr = 0;
 	private skipPtr = 0;
 	private nextBatchId = 1;
-	private blocksByCtx = new Map<number, Map<number, BlockEntry>>();
-	private hotCounts = new Map<number, Map<number, number>>();
+	private blocksByCtx = new Map<CtxKey, Map<number, BlockEntry>>();
+	private hotCounts = new Map<CtxKey, Map<number, number>>();
 	private hotCountSize = 0;
-	private missCounts = new Map<number, Map<number, number>>();
+	private missCounts = new Map<CtxKey, Map<number, number>>();
 	private missCountSize = 0;
-	private missCooldown = new Map<number, Map<number, number>>();
+	private missCooldown = new Map<CtxKey, Map<number, number>>();
 	private missCooldownSize = 0;
-	private fuseHotTargets = new Map<number, Map<number, number>>();
-	private fuseTotalBounces = new Map<number, number>();
-	private fuseLastJitInsns = new Map<number, number>();
-	private fuseInFlight = new Set<number>();
-	private fuseCount = new Map<number, number>();
-	private fuseSeedSet = new Map<number, Set<number>>();
-	private fuseSuperBatchId = new Map<number, number>();
-	private blacklist = new Map<number, Set<number>>();
+	private fuseHotTargets = new Map<CtxKey, Map<number, number>>();
+	private fuseTotalBounces = new Map<CtxKey, number>();
+	private fuseLastJitInsns = new Map<CtxKey, number>();
+	private fuseInFlight = new Set<CtxKey>();
+	private fuseCount = new Map<CtxKey, number>();
+	private fuseSeedSet = new Map<CtxKey, Set<number>>();
+	private fuseSuperBatchId = new Map<CtxKey, number>();
+	private blacklist = new Map<CtxKey, Set<number>>();
 	private blacklistSize = 0;
-	private thrashSeeds = new Map<number, Set<number>>();
+	private thrashSeeds = new Map<CtxKey, Set<number>>();
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
 	private batches = new Map<number, CompiledBatch>();
 	private useClock = 0;
-	private inFlight = new Map<number, Map<number, number>>();
+	private inFlight = new Map<CtxKey, Map<number, number>>();
 	private inFlightJobs = new Set<PendingCompile>();
 	private pendingQueue: PendingCompile[] = [];
-	private pendingByCtx = new Map<number, Map<number, PendingCompile>>();
+	private pendingByCtx = new Map<CtxKey, Map<number, PendingCompile>>();
 	private generation = 0;
 	private disposed = false;
 	private cachedBuf: ArrayBufferLike | null = null;
@@ -298,7 +300,7 @@ export class VibeWasmJitHost {
 	// and CS paragraph base in 16-bit real mode. cr3 is always included so every process
 	// context keeps its own page-table view. Include MODE_PRIV so Ring-1 (WinCE) never shares
 	// Ring-0 CLI/STI/IN/OUT blocks.
-	private makeCtxKey(modeFlags: number, cr3: number, csBase: number, _eip = 0): number {
+	private makeCtxKey(modeFlags: number, cr3: number, csBase: number, _eip = 0): CtxKey {
 		const is32 = (modeFlags & MODE_IS32) !== 0;
 		const paging = (modeFlags & MODE_PAGING) !== 0;
 		const user = (modeFlags & MODE_USER) !== 0;
@@ -331,17 +333,20 @@ export class VibeWasmJitHost {
 			return (base * 65536 + (csBase >>> 4)) * 512 + flags;
 		}
 		if (pm16) {
+			if (paging) {
+				return `${cr3 >>> 0}:${csBase >>> 0}:${flags}`;
+			}
 			return (csBase >>> 0) * 512 + flags;
 		}
 		return (csBase >>> 4) * 512 + flags;
 	}
 
-	private isThrashSeed(ctxKey: number, eipKey: number): boolean {
+	private isThrashSeed(ctxKey: CtxKey, eipKey: number): boolean {
 		const set = this.thrashSeeds.get(ctxKey);
 		return set !== undefined && set.has(eipKey);
 	}
 
-	private markThrashSeed(ctxKey: number, eipKey: number): void {
+	private markThrashSeed(ctxKey: CtxKey, eipKey: number): void {
 		let set = this.thrashSeeds.get(ctxKey);
 		if (!set) {
 			set = new Set();
@@ -350,12 +355,12 @@ export class VibeWasmJitHost {
 		set.add(eipKey);
 	}
 
-	private isBlacklisted(ctxKey: number, eipKey: number): boolean {
+	private isBlacklisted(ctxKey: CtxKey, eipKey: number): boolean {
 		const set = this.blacklist.get(ctxKey);
 		return set !== undefined && set.has(eipKey);
 	}
 
-	private blacklistRemove(ctxKey: number, eipKey: number): void {
+	private blacklistRemove(ctxKey: CtxKey, eipKey: number): void {
 		const set = this.blacklist.get(ctxKey);
 		if (set && set.delete(eipKey)) {
 			this.blacklistSize--;
@@ -363,12 +368,12 @@ export class VibeWasmJitHost {
 		}
 	}
 
-	private isInFlight(ctxKey: number, eipKey: number): boolean {
+	private isInFlight(ctxKey: CtxKey, eipKey: number): boolean {
 		const map = this.inFlight.get(ctxKey);
 		return map !== undefined && (map.get(eipKey) ?? 0) > 0;
 	}
 
-	private addInFlight(ctxKey: number, eipKey: number): void {
+	private addInFlight(ctxKey: CtxKey, eipKey: number): void {
 		let map = this.inFlight.get(ctxKey);
 		if (!map) {
 			map = new Map();
@@ -377,7 +382,7 @@ export class VibeWasmJitHost {
 		map.set(eipKey, (map.get(eipKey) ?? 0) + 1);
 	}
 
-	private deleteInFlight(ctxKey: number, eipKey: number): void {
+	private deleteInFlight(ctxKey: CtxKey, eipKey: number): void {
 		const map = this.inFlight.get(ctxKey);
 		if (!map) return;
 		const next = (map.get(eipKey) ?? 0) - 1;
@@ -415,7 +420,7 @@ export class VibeWasmJitHost {
 		if (!deletedSeed) this.deleteInFlight(job.ctxKey, job.eipKey);
 	}
 
-	private recordTlbMissExit(ctxKey: number, eipKey: number): boolean {
+	private recordTlbMissExit(ctxKey: CtxKey, eipKey: number): boolean {
 		let map = this.missCounts.get(ctxKey);
 		const prev = map ? (map.get(eipKey) ?? 0) : 0;
 		const next = prev + 1;
@@ -453,7 +458,7 @@ export class VibeWasmJitHost {
 		return false;
 	}
 
-	private consumeMissCooldown(ctxKey: number, eipKey: number): boolean {
+	private consumeMissCooldown(ctxKey: CtxKey, eipKey: number): boolean {
 		const cdMap = this.missCooldown.get(ctxKey);
 		if (!cdMap) return false;
 		const rem = cdMap.get(eipKey);
@@ -469,7 +474,7 @@ export class VibeWasmJitHost {
 	}
 
 	// Returns true when the block reached HOT_THRESHOLD and was removed from hotCounts.
-	private bumpHotCount(ctxKey: number, eipKey: number, threshold = HOT_THRESHOLD): boolean {
+	private bumpHotCount(ctxKey: CtxKey, eipKey: number, threshold = HOT_THRESHOLD): boolean {
 		let map = this.hotCounts.get(ctxKey);
 		const prev = map ? (map.get(eipKey) ?? 0) : 0;
 		const next = prev + 1;
@@ -529,7 +534,7 @@ export class VibeWasmJitHost {
 		ctxMap.set(eipKey, entry);
 	}
 
-	private removeEntryFromCtx(ctxKey: number, eipKey: number, batch: CompiledBatch): void {
+	private removeEntryFromCtx(ctxKey: CtxKey, eipKey: number, batch: CompiledBatch): void {
 		const ctxMap = this.blocksByCtx.get(ctxKey);
 		if (!ctxMap) return;
 		const origHead = ctxMap.get(eipKey);
@@ -836,7 +841,7 @@ export class VibeWasmJitHost {
 			}
 			this.blacklistRemove(ctxKey, eipKey);
 			batch.entries.push({ ctxKey, eipKey, blockId: entries[i].blockId });
-			if (shareSse) {
+			if (shareSse && typeof ctxKey === 'number') {
 				const altCtxKey = ctxKey + sseDelta;
 				let altMap = this.blocksByCtx.get(altCtxKey);
 				if (!altMap) {
@@ -866,7 +871,7 @@ export class VibeWasmJitHost {
 		return firstEntry;
 	}
 
-	private blacklistKey(ctxKey: number, eipKey: number): void {
+	private blacklistKey(ctxKey: CtxKey, eipKey: number): void {
 		if (this.blacklistSize >= MAX_BLACKLIST) {
 			this.blacklist.clear();
 			this.blacklistSize = 0;
@@ -926,7 +931,7 @@ export class VibeWasmJitHost {
 
 	// Tracks live hits against queued async jobs and synchronously promotes starved hot jobs
 	// (at most MAX_SYNC_PROMOTES_PER_SLICE per runMs slice) so cold bursts do not stall hot loops.
-	private bumpPendingHitAndMaybePromote(ctxKey: number, eipKey: number): BlockEntry | null {
+	private bumpPendingHitAndMaybePromote(ctxKey: CtxKey, eipKey: number): BlockEntry | null {
 		const job = this.pendingByCtx.get(ctxKey)?.get(eipKey);
 		if (!job || job.cancelled || job.generation !== this.generation || this.disposed) return null;
 		job.hits++;
@@ -1025,7 +1030,7 @@ export class VibeWasmJitHost {
 	// indirect transfers inside WASM without JS EXIT_CHAIN round-trips. Capped at 12 async
 	// compiles and 128 seeds per context; skips targets already inside the active super-batch.
 	private recordCrossBatchChain(
-		ctxKey: number,
+		ctxKey: CtxKey,
 		modeFlags: number,
 		cr3: number,
 		csBase: number,
@@ -1158,7 +1163,7 @@ export class VibeWasmJitHost {
 		modeFlags: number,
 		cr3: number,
 		csBase: number,
-		ctxKey: number,
+		ctxKey: CtxKey,
 		eipKey: number
 	): BlockEntry | null {
 		if (!this.scratchPtr) return null;

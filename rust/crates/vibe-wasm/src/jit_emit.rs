@@ -122,6 +122,7 @@ const ST_V86_SEG_DIRTY: u32 = core::mem::offset_of!(JitState, v86_seg_dirty) as 
 const ST_R3_IRET_OK: u32 = core::mem::offset_of!(JitState, r3_iret_ok) as u32;
 const ST_WAIT_OK: u32 = core::mem::offset_of!(JitState, wait_ok) as u32;
 const ST_R1_IRET_OK: u32 = core::mem::offset_of!(JitState, r1_iret_ok) as u32;
+const ST_SEG_LIMIT: u32 = core::mem::offset_of!(JitState, seg_limit) as u32;
 const MAX_CODE_SNAPS: usize = 2048; // hard ceiling ~9.0 MiB (4,632 B/page)
 const MAX_CODE_VA_MAPS: usize = 4096;
 const MAX_ALIASES_PER_VA: usize = 8;
@@ -187,6 +188,8 @@ pub struct JitState {
 	/// 1 when FWAIT (0x9B) cannot raise #NM (CR0.TS && CR0.MP) or #MF (FPU.SW.ES && CR0.NE).
 	pub wait_ok: u32,
 	pub r1_iret_ok: u32,
+	/// Byte-granular descriptor limits for [ES, CS, SS, DS] enforced in MODE_PM16.
+	pub seg_limit: [u32; 4],
 }
 
 pub struct JitTlbBank {
@@ -1562,9 +1565,11 @@ const L_RAS_EIP_2: u32 = 41;
 const L_RAS_BID_2: u32 = 42;
 const L_RAS_EIP_3: u32 = 43;
 const L_RAS_BID_3: u32 = 44;
-const NUM_EXTRA_I32_LOCALS: u32 = 43; // locals 2..=44
-const L_I64_A: u32 = 45;
-const L_I64_B: u32 = 46;
+const L_PM16_OFF: u32 = 45;
+const L_PM16_LIM: u32 = 46;
+const NUM_EXTRA_I32_LOCALS: u32 = 45; // locals 2..=46
+const L_I64_A: u32 = 47;
+const L_I64_B: u32 = 48;
 
 // Internal module function indices (after 5 imports: tlb_miss..load_seg, and exported run=5).
 const FN_LOOKUP_BID: u32 = 6;
@@ -1857,10 +1862,50 @@ impl Emitter {
 		self.emit_exit_local_eip(eip_local, EXIT_CHAIN, extra_depth);
 	}
 
+	#[inline]
+	fn emit_pm16_load_seg_limit(&mut self, seg: u8) {
+		if seg < 4 {
+			self.w.lget(L_STATE);
+			self.w.load32(ST_SEG_LIMIT + (seg as u32) * 4);
+			self.w.lset(L_PM16_LIM);
+		} else {
+			// FS/GS are outside seg_limit[0..4]; force a clean runtime bail.
+			self.w.u32c(1);
+			self.w.lset(L_PM16_OFF);
+			self.w.u32c(0);
+			self.w.lset(L_PM16_LIM);
+		}
+	}
+
+	#[inline]
+	fn emit_seg16_addr(&mut self, seg: u8, base_local: u32) {
+		if self.pm16 {
+			self.w.ltee(L_PM16_OFF);
+			self.emit_pm16_load_seg_limit(seg);
+		}
+		self.w.lget(base_local);
+		self.w.u8(op::I32_ADD);
+		self.w.lset(L_ADDR);
+	}
+
 	/// Resolves `addr_local` (linear address) into `L_PHYS` (linear memory pointer into host heap)
 	/// for a read/write of `width` bytes (1, 2, or 4). Bails cleanly at `bail_eip` on cross-page,
 	/// fault, MMIO, or SMC write.
 	fn emit_resolve_addr(&mut self, width: u32, is_write: bool, bail_eip: u32, extra_depth: u32) {
+		if self.pm16 {
+			// Enforce 16-bit PM descriptor limit before paged TLB or unpaged RAM checks.
+			self.w.lget(L_PM16_OFF);
+			if width > 1 {
+				self.w.u32c(width - 1);
+				self.w.u8(op::I32_ADD);
+			}
+			self.w.lget(L_PM16_LIM);
+			self.w.u8(op::I32_GT_U);
+			self.w.u8(op::IF);
+			self.w.u8(op::VOID);
+			self.emit_exit(bail_eip, EXIT_BAIL, extra_depth + 1);
+			self.w.u8(op::END);
+		}
 		if self.paging {
 			// Check cross-page boundary: (va & 0xFFF) > (4096 - width) -> bail.
 			// Cache page offset in L_PHYS so the final host pointer add skips a second mask.
@@ -2581,9 +2626,7 @@ impl Emitter {
 			5 => L_GS_BASE,
 			_ => L_DS_BASE,
 		};
-		self.w.lget(base_local);
-		self.w.u8(op::I32_ADD);
-		self.w.lset(L_ADDR);
+		self.emit_seg16_addr(seg, base_local);
 	}
 
 	fn emit_ea(&mut self, m: &ModRm, seg_override: Option<u8>) {
@@ -3399,6 +3442,7 @@ struct Reader<'a> {
 	is32: bool,
 	pm16: bool,
 	cs_base: u32,
+	cs_limit: u32,
 	user: bool,
 	touched: &'a mut Vec<u32>,
 	touched_bytes: &'a mut Vec<(u32, u16, u8)>,
@@ -3407,6 +3451,9 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
 	fn u8(&mut self) -> Option<u8> {
+		if self.pm16 && (self.cur & 0xFFFF) > self.cs_limit {
+			return None;
+		}
 		let lin = if self.is32 {
 			self.cur
 		} else if self.pm16 || self.paging {
@@ -3657,6 +3704,7 @@ fn decode_block(
 	is32: bool,
 	pm16: bool,
 	cs_base: u32,
+	cs_limit: u32,
 	user: bool,
 	priv0: bool,
 	sse_ok: bool,
@@ -3667,7 +3715,7 @@ fn decode_block(
 	touched_va_pages: &mut Vec<(u32, u32)>,
 ) -> Block {
 	let mut insns = Vec::with_capacity(16);
-	let mut r = Reader { ram, cr3, cur: entry, paging, pae, is32, pm16, cs_base, user, touched, touched_bytes, touched_va_pages };
+	let mut r = Reader { ram, cr3, cur: entry, paging, pae, is32, pm16, cs_base, cs_limit, user, touched, touched_bytes, touched_va_pages };
 	let start = entry;
 	let mut terminated = false;
 
@@ -4610,7 +4658,7 @@ pub fn compile_batch_v86_dedup_excluding(
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, true, pae, false, false, cs_base, true, false, false, false, true, false, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, true, pae, false, false, cs_base, u32::MAX, true, false, false, false, true, false, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4632,7 +4680,7 @@ pub fn compile_batch_dedup_excluding_ex(
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, false, false, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, u32::MAX, user, priv0, sse_ok, iopl_ok, false, false, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 /// Same as `compile_batch_dedup_excluding_ex`, with optional `no_bfs` hot-set mode
@@ -4657,7 +4705,32 @@ pub fn compile_batch_dedup_excluding_nobfs(
 	excluded_phys_pages: &HashSet<u32>,
 	no_bfs: bool,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, u32::MAX, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
+}
+
+/// Same as `compile_batch_dedup_excluding_nobfs`, enforcing `cs_limit` during PM16 decode.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_batch_dedup_excluding_nobfs_pm16(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	skip_eips: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	pm16: bool,
+	cs_base: u32,
+	cs_limit: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	iopl_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
+	no_bfs: bool,
+) -> Option<CompiledBatch> {
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, cs_limit, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4671,6 +4744,7 @@ fn compile_batch_dedup_inner(
 	is32: bool,
 	pm16: bool,
 	cs_base: u32,
+	cs_limit: u32,
 	user: bool,
 	priv0: bool,
 	sse_ok: bool,
@@ -4730,7 +4804,7 @@ fn compile_batch_dedup_inner(
 		let saved_touched_len = touched_pages.len();
 		let saved_bytes_len = touched_bytes.len();
 		let saved_va_len = touched_va_pages.len();
-		let b = decode_block(ram, cr3, eip, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, v86, &mut touched_pages, &mut touched_bytes, &mut touched_va_pages);
+		let b = decode_block(ram, cr3, eip, paging, pae, is32, pm16, cs_base, cs_limit, user, priv0, sse_ok, iopl_ok, v86, &mut touched_pages, &mut touched_bytes, &mut touched_va_pages);
 		if !excluded_phys_pages.is_empty()
 			&& touched_pages[saved_touched_len..].iter().any(|p| excluded_phys_pages.contains(p))
 		{
@@ -5348,13 +5422,13 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				} else {
 					em.w.u32c(*addr);
 					if let Some(s) = seg {
-						em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE });
-						em.w.u8(op::I32_ADD);
+						let bl = match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE };
+						em.emit_seg16_addr(*s, bl);
 					} else if !em.is32 {
-						em.w.lget(L_DS_BASE);
-						em.w.u8(op::I32_ADD);
+						em.emit_seg16_addr(3, L_DS_BASE);
+					} else {
+						em.w.lset(L_ADDR);
 					}
-					em.w.lset(L_ADDR);
 					em.emit_load_mem(*w, cur, 0);
 				}
 				em.emit_set_reg(*dst, *w);
@@ -5368,13 +5442,13 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				} else {
 					em.w.u32c(*addr);
 					if let Some(s) = seg {
-						em.w.lget(match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE });
-						em.w.u8(op::I32_ADD);
+						let bl = match s { 0 => L_ES_BASE, 1 => L_CS_BASE, 2 => L_SS_BASE, 4 => L_FS_BASE, 5 => L_GS_BASE, _ => L_DS_BASE };
+						em.emit_seg16_addr(*s, bl);
 					} else if !em.is32 {
-						em.w.lget(L_DS_BASE);
-						em.w.u8(op::I32_ADD);
+						em.emit_seg16_addr(3, L_DS_BASE);
+					} else {
+						em.w.lset(L_ADDR);
 					}
-					em.w.lset(L_ADDR);
 					em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				}
 				count_acc += 1;
@@ -5904,7 +5978,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(0, L_ES_BASE);
 					}
 					em.emit_load_mem(*w, cur, 0);
 					em.w.lset(L_TMP_B);
@@ -5925,7 +5999,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(0, L_ES_BASE);
 					}
 					em.emit_load_mem(*w, cur, 2);
 					em.w.lset(L_TMP_B);
@@ -5959,14 +6033,14 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					if em.is32 {
 						em.w.lget(L_ESI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_DS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(3, L_DS_BASE);
 					}
 					em.emit_load_mem(*w, cur, extra_depth);
 					em.w.lset(L_TMP_C);
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(0, L_ES_BASE);
 					}
 					em.emit_load_mem(*w, cur, extra_depth);
 					em.w.lset(L_TMP_B);
@@ -6175,7 +6249,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -6197,7 +6271,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -6217,7 +6291,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_load_mem(*w, cur, 0);
 				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lset(L_TMP_A);
@@ -6361,7 +6435,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -6377,7 +6451,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -6399,7 +6473,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -6414,7 +6488,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_load_mem(*w, cur, 0);
 				em.w.lset(L_TMP_A);
@@ -6446,7 +6520,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_EBP); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_EBP); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_load_mem(*w, cur, 0);
 				em.w.lset(L_TMP_A);
@@ -6463,7 +6537,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_load_mem(*w, cur, 0);
 				em.w.lset(L_TMP_A);
@@ -6664,7 +6738,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				if em.is32 {
 					em.w.lget(L_ESI); em.w.lset(L_ADDR);
 				} else {
-					em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_DS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(3, L_DS_BASE);
 				}
 				em.emit_load_mem(*w, cur, 0);
 				em.emit_set_reg(0, *w);
@@ -6725,9 +6799,13 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.u8(op::I32_ADD);
 					em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
 				}
-				em.w.lget(base_local);
-				em.w.u8(op::I32_ADD);
-				em.w.lset(L_ADDR);
+				if em.is32 {
+					em.w.lget(base_local);
+					em.w.u8(op::I32_ADD);
+					em.w.lset(L_ADDR);
+				} else {
+					em.emit_seg16_addr(seg.unwrap_or(3), base_local);
+				}
 				em.emit_load_mem(1, cur, 0);
 				em.emit_set_reg(0, 1);
 				count_acc += 1;
@@ -6830,7 +6908,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(0, L_ES_BASE);
 					}
 					em.emit_store_mem(*w, L_EAX, cur, 2);
 					// step EDI by +w or -w depending on DF
@@ -6846,7 +6924,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(0, L_ES_BASE);
 					}
 					em.emit_store_mem(*w, L_EAX, cur, 0);
 					em.w.u32c(*w); em.w.i32c(-(*w as i32));
@@ -6945,13 +7023,13 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					if em.is32 {
 						em.w.lget(L_ESI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_DS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(3, L_DS_BASE);
 					}
 					em.emit_load_mem(*w, cur, 2); em.w.lset(L_TMP_A);
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(0, L_ES_BASE);
 					}
 					em.emit_store_mem(*w, L_TMP_A, cur, 2);
 					em.w.u32c(*w); em.w.i32c(-(*w as i32));
@@ -6969,13 +7047,13 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					if em.is32 {
 						em.w.lget(L_ESI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_DS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_ESI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(3, L_DS_BASE);
 					}
 					em.emit_load_mem(*w, cur, 0); em.w.lset(L_TMP_A);
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
-						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.emit_seg16_addr(0, L_ES_BASE);
 					}
 					em.emit_store_mem(*w, L_TMP_A, cur, 0);
 					em.w.u32c(*w); em.w.i32c(-(*w as i32));
@@ -7520,7 +7598,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -7549,7 +7627,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_load_mem(*w, cur, 0);
 				em.w.lset(L_TMP_A);
@@ -7845,7 +7923,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -7881,7 +7959,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 					em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+					em.emit_seg16_addr(2, L_SS_BASE);
 				}
 				em.emit_store_mem(w, L_TMP_A, cur, 0);
 				if em.is32 {
@@ -8164,6 +8242,7 @@ mod tests {
 		assert_eq!(core::mem::offset_of!(JitState, v86_seg_dirty), ST_V86_SEG_DIRTY as usize);
 		assert_eq!(core::mem::offset_of!(JitState, r3_iret_ok), ST_R3_IRET_OK as usize);
 		assert_eq!(core::mem::offset_of!(JitState, r1_iret_ok), ST_R1_IRET_OK as usize);
+		assert_eq!(core::mem::offset_of!(JitState, seg_limit), ST_SEG_LIMIT as usize);
 		let mut ram = Ram::zeroed(0x11_0000);
 		// retf
 		ram[0x1000] = 0xCB;
