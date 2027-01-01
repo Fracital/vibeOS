@@ -468,6 +468,8 @@ pub struct JitExecutor {
 	calls_local: u64,
 	/// entries before a block is compiled (cold code stays on the interpreter)
 	hot: u32,
+	/// true when `hot` may auto-switch by guest bitness (64-bit -> 16, 16/32-bit -> 64)
+	hot_auto: bool,
 	/// compile worker threads (0 compiles inline)
 	workers: usize,
 	aot_dir: Option<std::path::PathBuf>,
@@ -777,6 +779,7 @@ impl JitExecutor {
 			// VIBE_JIT_HOT=N overrides; most XP boot code runs a handful of times and costs
 			// more to compile (about 0.3 ms a block) than to interpret
 			hot: cfg.hot,
+			hot_auto: std::env::var_os("VIBE_JIT_HOT").is_none() && cfg.workers >= 4 && cfg.hot == DEFAULT_HOT_PARALLEL,
 			profile: std::env::var_os("VIBE_JIT_PROFILE").is_some(),
 			profile_misses: std::env::var("VIBE_JIT_PROFILE_MISSES").is_ok_and(|v| v == "1"),
 			workers: cfg.workers,
@@ -4177,6 +4180,13 @@ impl BlockExecutor for JitExecutor {
 						self.aot_db = None;
 					}
 					self.aot_db_key = Some(key);
+				}
+			}
+			if self.hot_auto {
+				let target_hot = if mode_bits == 64 { DEFAULT_HOT } else { DEFAULT_HOT_PARALLEL };
+				self.hot = target_hot;
+				if let Some(jit) = self.jit.as_mut() {
+					jit.set_hot(target_hot);
 				}
 			}
 			self.aot_db_mode = Some(mode_bits);

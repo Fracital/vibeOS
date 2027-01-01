@@ -3623,6 +3623,11 @@ impl Jit {
 		self.flush();
 	}
 
+	/// Updates the block compilation hotness threshold without flushing compiled code.
+	pub fn set_hot(&mut self, hot: u32) {
+		self.opts.hot = hot;
+	}
+
 	/// Drops every compiled block (self-modifying code, a mode or segment change).
 	pub fn flush(&mut self) {
 		self.states.clear();
