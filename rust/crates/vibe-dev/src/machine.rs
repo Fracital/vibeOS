@@ -2428,6 +2428,9 @@ pub struct Machine {
 	tsc_freq_hz: u64,
 	/// Sub-cycle nanosecond remainder accumulator for exact ns-to-TSC conversion.
 	tsc_rem_ns: u64,
+	/// Monotonic instruction-count TSC advance already visible via `effective_tsc()`,
+	/// drained out of `advance_all_tsc_ns_net()` so RDTSC never double-counts icount.
+	tsc_icount_debt: u64,
 	/// Optional low-overhead sampling profiler and debugger (zero cost when `enabled == false`).
 	pub profiler: Profiler,
 	/// Cached VIBE_PERF_BREAKDOWN=1 accounting (zero overhead when unset).
@@ -2624,7 +2627,7 @@ fn export_cpu(cpu: &Cpu) -> Value {
 		"irqInhibit": cpu.sys.inhibit,
 		"apicId": cpu.sys.apic_id,
 		"cpuCount": cpu.sys.cpu_count,
-		"cycles": cpu.sys.tsc,
+		"cycles": effective_tsc(cpu),
 		"cpl": cpu.sys.cpl,
 		"longMode64Active": long_active,
 	});
@@ -2659,7 +2662,7 @@ fn export_cpu(cpu: &Cpu) -> Value {
 			"halted": cpu.sys.halted,
 			"mxcsr": cpu.fpu.mxcsr,
 			"xcr0": cpu.sys.xcr0,
-			"tsc": hex(cpu.sys.tsc),
+			"tsc": hex(effective_tsc(cpu)),
 			"xmm": xmm_bytes,
 			"msr": {
 				"efer": hex(cpu.sys.efer),
@@ -3474,9 +3477,10 @@ impl Machine {
 		let mut acpi_pm = AcpiPm::new(0.0);
 		acpi_pm.read_tick_ns = Some(280.0);
 		let mut hyperv = HyperV::new(Some(cpu_count as f64), Some(cpu_count as f64), true, 0.0);
-		// Match run_slice's 1 cycle / 10 ns virtual clock so cold-booted Windows guests never
-		// calibrate TSC at ~100 MHz and then run advance_all_tsc_ns() 30x fast at 3 GHz.
-		const COLD_BOOT_TSC_FREQ_HZ: u64 = 100_000_000;
+		// Match CPUID 0x15/0x16, Hyper-V default, and INT 15h AH=86h at 3 GHz. Using 100 MHz
+		// let tight 125 ms PM_TMR calibration loops (450-1050 MIPS) swamp wall-clock TSC and
+		// calibrate HalpTscFrequency to 1.15 GHz (leaving idle clocks 11.3x slow at 5.6 Hz).
+		const COLD_BOOT_TSC_FREQ_HZ: u64 = DEFAULT_HV_TSC_FREQ_HZ;
 		hyperv.tsc_freq_hz = COLD_BOOT_TSC_FREQ_HZ;
 		let hv_ref_tsc = HvRefTscPage::new(COLD_BOOT_TSC_FREQ_HZ as f64, 0);
 		let serial_mouse = SerialMouse::default();
@@ -3593,6 +3597,7 @@ impl Machine {
 			unrestricted_resources: cfg.unrestricted_resources,
 			tsc_freq_hz: COLD_BOOT_TSC_FREQ_HZ,
 			tsc_rem_ns: 0,
+			tsc_icount_debt: 0,
 		})
 	}
 
@@ -4288,6 +4293,7 @@ impl Machine {
 			unrestricted_resources: cfg.unrestricted_resources,
 			tsc_freq_hz,
 			tsc_rem_ns: 0,
+			tsc_icount_debt: 0,
 		})
 	}
 
@@ -4352,6 +4358,23 @@ impl Machine {
 		self.active_runnable_vcpus().min(self.host_worker_threads.max(1))
 	}
 
+	/// Records monotonic `icount` TSC advance from an executed slice so the next
+	/// `advance_all_tsc_ns_net()` absorbs it instead of double-counting retired instructions
+	/// on top of wall/virtual time during guest TSC calibration loops.
+	#[inline]
+	fn record_tsc_icount(&mut self, before: u64, after: u64, max_done: u64) {
+		if after >= before {
+			let delta = after - before;
+			if delta <= max_done.saturating_add(1) {
+				let cap = self.tsc_freq_hz / 4;
+				self.tsc_icount_debt = self.tsc_icount_debt.saturating_add(delta).min(cap);
+				return;
+			}
+		}
+		// Guest wrote IA32_TSC (WRMSR 0x10) or jumped non-linearly: drop stale credit.
+		self.tsc_icount_debt = 0;
+	}
+
 	/// Converts elapsed guest/host nanoseconds to TSC cycles at `self.tsc_freq_hz`,
 	/// keeping any sub-cycle remainder in `self.tsc_rem_ns`, and applies it uniformly to BSP and APs.
 	#[inline]
@@ -4363,6 +4386,35 @@ impl Machine {
 		let cycles = (total / 1_000_000_000) as u64;
 		self.tsc_rem_ns = (total % 1_000_000_000) as u64;
 		let next_tsc = effective_tsc(&self.cpu).wrapping_add(cycles);
+		set_effective_tsc(&mut self.cpu, next_tsc);
+		self.board.hw.current_tsc = next_tsc;
+		for ap in &mut self.ap_cpus {
+			set_effective_tsc(ap, next_tsc);
+		}
+	}
+
+	/// Like `advance_all_tsc_ns`, but subtracts `self.tsc_icount_debt` (never negative)
+	/// so RDTSC stays monotonic and locked to `self.tsc_freq_hz` across busy loops.
+	#[inline]
+	fn advance_all_tsc_ns_net(&mut self, ns: u64) {
+		if ns == 0 {
+			return;
+		}
+		let total = (ns as u128) * (self.tsc_freq_hz as u128) + (self.tsc_rem_ns as u128);
+		let cycles = (total / 1_000_000_000) as u64;
+		self.tsc_rem_ns = (total % 1_000_000_000) as u64;
+		let net = if cycles >= self.tsc_icount_debt {
+			let rem = cycles - self.tsc_icount_debt;
+			self.tsc_icount_debt = 0;
+			rem
+		} else {
+			self.tsc_icount_debt -= cycles;
+			0
+		};
+		if net == 0 {
+			return;
+		}
+		let next_tsc = effective_tsc(&self.cpu).wrapping_add(net);
 		set_effective_tsc(&mut self.cpu, next_tsc);
 		self.board.hw.current_tsc = next_tsc;
 		for ap in &mut self.ap_cpus {
@@ -4384,7 +4436,7 @@ impl Machine {
 		let ticks_f = dt.as_secs_f64() * PIT_HZ + self.pit_frac;
 		let ticks = ticks_f.floor() as i64;
 		self.pit_frac = ticks_f - ticks as f64;
-		self.advance_all_tsc_ns(dt_ns);
+		self.advance_all_tsc_ns_net(dt_ns);
 		if ticks > 0 {
 			// fire channel 0 once per elapsed period, at most a few times per call so a stalled
 			// host does not queue a burst the guest can only see as one IRQ anyway
@@ -4879,6 +4931,7 @@ impl Machine {
 			let rem = n - total_done;
 			if !any_ap_active {
 				self.board.hw.active_cpu = 0;
+				let tsc_before = effective_tsc(&self.cpu);
 				let done = match ex.as_mut() {
 					Some(executor) => self.run_slice_with(rem, |cpu, board, max| executor.execute(cpu, board, max)),
 					None => self.run_slice_with(rem, |_, _, _| None),
@@ -4888,9 +4941,11 @@ impl Machine {
 				for ap in &mut self.ap_cpus {
 					set_effective_tsc(ap, bsp_eff);
 				}
+				self.record_tsc_icount(tsc_before, bsp_eff, done);
 				let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 				if advance_virtual_devices {
 					let step = done.max(1);
+					self.advance_all_tsc_ns_net(done * 10);
 					self.board.hw.advance_devices(done * 10, step as f64);
 				}
 				self.sync_warp_tsc();
@@ -4963,13 +5018,15 @@ impl Machine {
 			for ap in &mut self.ap_cpus {
 				set_effective_tsc(ap, round_max_tsc);
 			}
+			self.record_tsc_icount(base_eff_tsc, round_max_tsc, max_vcpu_done);
 			self.apply_ap_pending();
 
 			total_done += round_instrs;
 			let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 			if advance_virtual_devices {
-				self.board.hw.current_tsc = round_max_tsc;
 				let time_cycles = max_vcpu_done.max(1);
+				self.advance_all_tsc_ns_net(time_cycles * 10);
+				self.board.hw.current_tsc = effective_tsc(&self.cpu);
 				self.board.hw.advance_devices(time_cycles * 10, time_cycles as f64);
 			}
 			self.sync_warp_tsc();
@@ -5025,6 +5082,7 @@ impl Machine {
 		}
 		let prof_t0 = if self.profiler.enabled { Some(Instant::now()) } else { None };
 		let t_slice = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
+		let tsc_before = effective_tsc(&self.cpu);
 		let done = match self.executor.take() {
 			Some(mut ex) => {
 				let done = self.run_slice_with(n, |cpu, board, max| ex.execute(cpu, board, max));
@@ -5033,6 +5091,8 @@ impl Machine {
 			}
 			None => self.run_slice_with(n, |_, _, _| None),
 		};
+		let tsc_after = effective_tsc(&self.cpu);
+		self.record_tsc_icount(tsc_before, tsc_after, done);
 		if let Some(t0) = prof_t0 {
 			let elapsed_ns = t0.elapsed().as_nanos() as u64;
 			self.profiler.record_slice(&self.cpu, self.total_instructions, done, elapsed_ns, self.cpu.sys.halted);
@@ -5045,6 +5105,7 @@ impl Machine {
 		if advance_virtual_devices {
 			// stepFrame's guest clock: 10 ns per instruction for the HPET and the PM timer, and
 			// the local APIC timer counts instructions
+			self.advance_all_tsc_ns_net(done * 10);
 			self.board.hw.current_tsc = effective_tsc(&self.cpu);
 			self.board.hw.advance_devices(done * 10, done as f64);
 		}
@@ -7393,6 +7454,39 @@ mod tests {
 		let saved = m.save().unwrap();
 		let m2 = Machine::restore(&saved, MachineConfig::default()).unwrap();
 		assert_eq!(m2.tsc_freq_hz, 100_000_000);
+	}
+
+	#[test]
+	fn cold_boot_tsc_absorbs_icount_without_double_counting() {
+		let mut floppy = vec![0u8; 1440 * 1024];
+		floppy[510] = 0x55;
+		floppy[511] = 0xAA;
+		let fd0 = Disk::new(Box::new(crate::disk::MemSource(floppy)), 0x00, false);
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(16 << 20)
+				.with_cpu_count(1)
+				.with_disk(0x00, fd0),
+		)
+		.expect("cold boot floppy");
+		assert_eq!(m.tsc_freq_hz, DEFAULT_HV_TSC_FREQ_HZ);
+		assert_eq!(m.board.hw.hyperv.tsc_freq_hz, DEFAULT_HV_TSC_FREQ_HZ);
+
+		// Simulate a 125 ms tight PM_TMR calibration loop retiring 131M instructions (1.05 GIPS).
+		let t0 = effective_tsc(&m.cpu);
+		let simulated_icount = 131_000_000u64;
+		m.cpu.sys.icount = m.cpu.sys.icount.wrapping_add(simulated_icount);
+		m.record_tsc_icount(t0, effective_tsc(&m.cpu), simulated_icount);
+		m.advance_all_tsc_ns_net(125_000_000);
+		// Total RDTSC delta must equal 125 ms at 3 GHz (375,000,000), not 506,000,000.
+		assert_eq!(effective_tsc(&m.cpu) - t0, 375_000_000);
+		assert_eq!(m.tsc_icount_debt, 0);
+
+		// A backwards jump (WRMSR 0x10 reset) drops stale icount credit.
+		m.record_tsc_icount(500, 1000, 500);
+		assert_eq!(m.tsc_icount_debt, 500);
+		m.record_tsc_icount(1000, 0, 1);
+		assert_eq!(m.tsc_icount_debt, 0);
 	}
 
 	#[test]

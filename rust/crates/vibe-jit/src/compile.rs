@@ -1167,6 +1167,17 @@ fn is_safe_sti_shadow(ins: &Instruction) -> bool {
 	if ins.mnemonic() == Jmp && is_near_rel(ins) {
 		return true;
 	}
+	// Near RET executes safely inside the 1-instruction STI shadow (e.g. NT `sti; ret` /
+	// `sti; ret 8` spinlock release epilogues); the Ret arm checks `st.irq_pending` right
+	// before transferring to the popped return address.
+	if ins.mnemonic() == Ret
+		&& matches!(
+			ins.code(),
+			Code::Retnw | Code::Retnd | Code::Retnq | Code::Retnw_imm16 | Code::Retnd_imm16 | Code::Retnq_imm16
+		)
+	{
+		return true;
+	}
 	if is_terminator(ins) || is_mov_ss(ins) || is_pop_ss(ins) || requires_seg_load(ins) {
 		return false;
 	}
@@ -5529,6 +5540,25 @@ impl Tr<'_, '_> {
 					sp
 				};
 				self.commit_sp(sp);
+				if self.opts.machine
+					&& self.idx >= 1
+					&& self.plan.blocks[self.cur_bb].insns[self.idx - 1].ins.mnemonic() == Sti
+				{
+					// Deliver pending IRQs at the return address right after the folded `sti; ret` shadow.
+					let irq_p = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+					let irq_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_p, 0);
+					let irq_bb = self.b.create_block();
+					let cont_bb = self.b.create_block();
+					self.b.set_cold_block(irq_bb);
+					self.b.ins().brif(irq_on, irq_bb, &[], cont_bb, &[]);
+					let saved = self.flags;
+					self.b.switch_to_block(irq_bb);
+					self.store_state(t);
+					let two = self.b.ins().iconst(types::I32, 2);
+					self.b.ins().return_(&[two]);
+					self.flags = saved;
+					self.b.switch_to_block(cont_bb);
+				}
 				self.exit_ret(t);
 				return true;
 			}
