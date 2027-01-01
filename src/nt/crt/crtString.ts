@@ -387,7 +387,7 @@ export const CRT_STRING_FUNCTIONS: readonly string[] = [
 	'strlen', 'strnlen', 'strnlen_s',
 	'strcpy', 'strcpy_s', 'strncpy', 'strncpy_s',
 	'strcat', 'strcat_s', 'strncat', 'strncat_s',
-	'strcmp', 'strncmp', '_stricmp', 'stricmp', '_strcmpi', 'strcmpi', '_strnicmp', 'strnicmp',
+	'strcmp', '_tcscmp', 'strncmp', '_stricmp', 'stricmp', '_strcmpi', 'strcmpi', '_strnicmp', 'strnicmp',
 	'strchr', 'strrchr', 'strstr', 'strpbrk', 'strspn', 'strcspn',
 	'strtok', 'strtok_s', '_strdup', 'strdup',
 	'_strlwr', '_strlwr_s', '_strupr', '_strupr_s', '_strrev', '_strset', '_strnset',
@@ -852,7 +852,8 @@ export function dispatchCrtString(ctx: CrtRuntimeContext, cpu: X86Cpu, fn: strin
 			return true;
 		}
 
-		case 'strcmp': {
+		case 'strcmp':
+		case '_tcscmp': {
 			const s1 = readArg(cpu, mem, 0);
 			const s2 = readArg(cpu, mem, 1);
 			let i = 0;

@@ -1277,6 +1277,9 @@ impl Win30DisplayResizer {
 		if cpu.sys.protected() || hw.svga.is_enabled() || !hw.vga.is_planar_mode() {
 			return;
 		}
+		if !(self.cached_d6_pinned && self.cached_d7_pinned && self.cached_d8_pinned) {
+			self.try_pin_win30_lazy_segs(hw, target_w, target_h);
+		}
 		if planar_crtc_matches(hw, target_w, target_h) {
 			return;
 		}
@@ -1320,6 +1323,7 @@ impl Win30DisplayResizer {
 								write_phys_u16(hw, base + 2, target_w);
 								write_phys_u16(hw, base + 4, target_h);
 								write_phys_u16(hw, base + 6, target_stride);
+								relocate_win30_latch_scratch(hw, base, sz);
 								d4_pinned = true;
 							}
 						}
@@ -1336,12 +1340,28 @@ impl Win30DisplayResizer {
 								write_phys_u16(hw, base + 0xA9, target_h);
 								write_phys_u16(hw, base + 0xAE, target_stride);
 								write_phys_u16(hw, base + 0xB8, target_w);
+								relocate_win30_latch_scratch(hw, base, sz);
 								d5_pinned = true;
 							}
 						}
-						let d6_pinned = resolve_seg(6).is_some_and(|(seg, sz)| patch_win30_seg6(hw, (seg as u64) << 4, sz, target_w, target_h, target_stride));
-						let d7_pinned = resolve_seg(7).is_some_and(|(seg, sz)| patch_win30_seg7(hw, (seg as u64) << 4, sz, target_stride));
-						let d8_pinned = resolve_seg(8).is_some_and(|(seg, sz)| patch_win30_seg8(hw, (seg as u64) << 4, sz, target_stride));
+						let d6_pinned = resolve_seg(6).is_some_and(|(seg, sz)| {
+							let base = (seg as u64) << 4;
+							let ok = patch_win30_seg6(hw, base, sz, target_w, target_h, target_stride);
+							if ok { relocate_win30_latch_scratch(hw, base, sz); }
+							ok
+						});
+						let d7_pinned = resolve_seg(7).is_some_and(|(seg, sz)| {
+							let base = (seg as u64) << 4;
+							let ok = patch_win30_seg7(hw, base, sz, target_stride);
+							if ok { relocate_win30_latch_scratch(hw, base, sz); }
+							ok
+						});
+						let d8_pinned = resolve_seg(8).is_some_and(|(seg, sz)| {
+							let base = (seg as u64) << 4;
+							let ok = patch_win30_seg8(hw, base, sz, target_stride);
+							if ok { relocate_win30_latch_scratch(hw, base, sz); }
+							ok
+						});
 						self.cached_disp_base = Some(mod_disp.base);
 						self.cached_d6_pinned = d6_pinned;
 						self.cached_d7_pinned = d7_pinned;
@@ -1358,6 +1378,7 @@ impl Win30DisplayResizer {
 								write_phys_u16(hw, base + 0x0F93, target_stride);
 								write_phys_u16(hw, base + 0x13BA, target_stride);
 								write_phys_u16(hw, base + 0x13BF, target_stride);
+								relocate_win30_latch_scratch(hw, base, sz);
 								d9_pinned = true;
 							}
 						}
@@ -1412,82 +1433,86 @@ impl Win30DisplayResizer {
 				// Check on every slice while seg 6/7/8 are still unpinned so Clock/Paintbrush/Reversi
 				// cannot draw 60 frames with unpatched stride=80 before cooldown expires.
 				self.sync_seg_cooldown = 0;
-				let disp_base = self.cached_disp_base.or_else(|| {
-					let m = find_real_ne_module(&hw.ram, "DISPLAY")?;
-					(m.segs.len() >= 10).then_some(m.base)
-				});
-				if let Some(ne_base) = disp_base {
-					self.cached_disp_base = Some(ne_base);
-					let seg_cnt = read_phys_u16(&hw.ram, ne_base + 0x1C).unwrap_or(0) as usize;
-					if seg_cnt >= 10 {
-						if let Some(seg_tab_off) = read_phys_u16(&hw.ram, ne_base + 0x22) {
-							let seg1_hdl = read_phys_u16(&hw.ram, ne_base + seg_tab_off as u64 + 8).unwrap_or(0);
-							if seg1_hdl >= 0x0500 {
-								if let Some((hmap, smap)) = build_global_heap_maps(&hw.ram, seg1_hdl) {
-									let target_stride = target_w / 8;
-									let (seg6_info, seg7_info, seg8_info) = {
-										let resolve_idx = |idx1: usize| -> Option<(u16, u32)> {
-											let ent = ne_base + seg_tab_off as u64 + ((idx1 - 1) as u64) * 10;
-											let flen = read_phys_u16(&hw.ram, ent + 2).unwrap_or(0) as u32;
-											let hdl = read_phys_u16(&hw.ram, ent + 8).unwrap_or(0);
-											if hdl == 0 {
-												return None;
-											}
-											let seg = if let Some(&s) = hmap.get(&hdl) {
-												s
-											} else if hdl >= 0x0500 {
-												hdl
-											} else {
-												return None;
-											};
-											let sz = smap.get(&seg).copied().unwrap_or(flen);
-											Some((seg, sz))
-										};
-										(resolve_idx(6), resolve_idx(7), resolve_idx(8))
-									};
-									if !self.cached_d6_pinned {
-										if let Some((seg, sz)) = seg6_info {
-											let base = (seg as u64) << 4;
-											if patch_win30_seg6(hw, base, sz, target_w, target_h, target_stride) {
-												relocate_win30_latch_scratch(hw, base, sz);
-												clear_win30_seg_discardable(hw, ne_base, 6);
-												self.cached_d6_pinned = true;
-											}
-										}
-									}
-									if !self.cached_d7_pinned {
-										if let Some((seg, sz)) = seg7_info {
-											let base = (seg as u64) << 4;
-											if patch_win30_seg7(hw, base, sz, target_stride) {
-												relocate_win30_latch_scratch(hw, base, sz);
-												clear_win30_seg_discardable(hw, ne_base, 7);
-												self.cached_d7_pinned = true;
-											}
-										}
-									}
-									if !self.cached_d8_pinned {
-										if let Some((seg, sz)) = seg8_info {
-											let base = (seg as u64) << 4;
-											if patch_win30_seg8(hw, base, sz, target_stride) {
-												relocate_win30_latch_scratch(hw, base, sz);
-												clear_win30_seg_discardable(hw, ne_base, 8);
-												self.cached_d8_pinned = true;
-											}
-										}
-									}
-								}
-							}
-						}
-					} else {
-						self.cached_disp_base = None;
-					}
-				}
+				self.try_pin_win30_lazy_segs(hw, target_w, target_h);
 			}
 		}
 		if planar_crtc_matches(hw, target_w, target_h) {
 			return;
 		}
 		reprogram_planar_vga_regs(hw, target_w as u32, target_h as u32);
+	}
+
+	/// Patches lazily loaded Win3.0 VGA.DRV segments 6/7/8 immediately after INT 13h reads
+	/// (via on_bios_callback) or during sync_planar_mode polling.
+	fn try_pin_win30_lazy_segs(&mut self, hw: &mut Hw, target_w: u16, target_h: u16) {
+		let disp_base = self.cached_disp_base.or_else(|| {
+			let m = find_real_ne_module(&hw.ram, "DISPLAY")?;
+			(m.segs.len() >= 10).then_some(m.base)
+		});
+		let Some(ne_base) = disp_base else { return };
+		self.cached_disp_base = Some(ne_base);
+		let seg_cnt = read_phys_u16(&hw.ram, ne_base + 0x1C).unwrap_or(0) as usize;
+		if seg_cnt < 10 {
+			self.cached_disp_base = None;
+			return;
+		}
+		let Some(seg_tab_off) = read_phys_u16(&hw.ram, ne_base + 0x22) else { return };
+		let seg1_hdl = read_phys_u16(&hw.ram, ne_base + seg_tab_off as u64 + 8).unwrap_or(0);
+		if seg1_hdl < 0x0500 {
+			return;
+		}
+		let Some((hmap, smap)) = build_global_heap_maps(&hw.ram, seg1_hdl) else { return };
+		let target_stride = target_w / 8;
+		let (seg6_info, seg7_info, seg8_info) = {
+			let resolve_idx = |idx1: usize| -> Option<(u16, u32)> {
+				let ent = ne_base + seg_tab_off as u64 + ((idx1 - 1) as u64) * 10;
+				let flen = read_phys_u16(&hw.ram, ent + 2).unwrap_or(0) as u32;
+				let hdl = read_phys_u16(&hw.ram, ent + 8).unwrap_or(0);
+				if hdl == 0 {
+					return None;
+				}
+				let seg = if let Some(&s) = hmap.get(&hdl) {
+					s
+				} else if hdl >= 0x0500 {
+					hdl
+				} else {
+					return None;
+				};
+				let sz = smap.get(&seg).copied().unwrap_or(flen);
+				Some((seg, sz))
+			};
+			(resolve_idx(6), resolve_idx(7), resolve_idx(8))
+		};
+		if !self.cached_d6_pinned {
+			if let Some((seg, sz)) = seg6_info {
+				let base = (seg as u64) << 4;
+				if patch_win30_seg6(hw, base, sz, target_w, target_h, target_stride) {
+					relocate_win30_latch_scratch(hw, base, sz);
+					clear_win30_seg_discardable(hw, ne_base, 6);
+					self.cached_d6_pinned = true;
+				}
+			}
+		}
+		if !self.cached_d7_pinned {
+			if let Some((seg, sz)) = seg7_info {
+				let base = (seg as u64) << 4;
+				if patch_win30_seg7(hw, base, sz, target_stride) {
+					relocate_win30_latch_scratch(hw, base, sz);
+					clear_win30_seg_discardable(hw, ne_base, 7);
+					self.cached_d7_pinned = true;
+				}
+			}
+		}
+		if !self.cached_d8_pinned {
+			if let Some((seg, sz)) = seg8_info {
+				let base = (seg as u64) << 4;
+				if patch_win30_seg8(hw, base, sz, target_stride) {
+					relocate_win30_latch_scratch(hw, base, sz);
+					clear_win30_seg_discardable(hw, ne_base, 8);
+					self.cached_d8_pinned = true;
+				}
+			}
+		}
 	}
 }
 
@@ -1716,19 +1741,30 @@ fn relocate_win30_latch_scratch(hw: &mut Hw, seg_base: u64, seg_sz: u32) {
 	let mut i = 0usize;
 	while i + 4 <= len {
 		let b = &buf[i..i + 4];
-		let is_bffc = matches!(
+		let is_vram_scratch = matches!(
 			b,
-			[0x88, 0x26, 0xFC, 0xBF]
-				| [0x8A, 0x26, 0xFC, 0xBF]
-				| [0xC6, 0x06, 0xFC, 0xBF]
-		);
-		let is_bff8 = matches!(
-			b,
+			// 0xBFF8 (latch scratch)
 			[0x88, 0x3E, 0xF8, 0xBF]
 				| [0x26, 0xA0, 0xF8, 0xBF]
 				| [0x26, 0xA2, 0xF8, 0xBF]
+				// 0xBFF9 (EGA/VGA saved flags byte, shared between seg 1 and seg 4)
+				| [0x26, 0xA0, 0xF9, 0xBF]
+				| [0x26, 0xA2, 0xF9, 0xBF]
+				| [0x80, 0x0E, 0xF9, 0xBF]
+				| [0x88, 0x0E, 0xF9, 0xBF]
+				// 0xBFFA (word), 0xBFFC, 0xBFFD, 0xBFFE, 0xBFFF (save/restore plane scratch)
+				| [0x89, 0x1E, 0xFA, 0xBF]
+				| [0x88, 0x26, 0xFC, 0xBF]
+				| [0x8A, 0x26, 0xFC, 0xBF]
+				| [0xC6, 0x06, 0xFC, 0xBF]
+				| [0x26, 0xA0, 0xFD, 0xBF]
+				| [0x88, 0x26, 0xFD, 0xBF]
+				| [0x88, 0x3E, 0xFE, 0xBF]
+				| [0x88, 0x1E, 0xFE, 0xBF]
+				| [0x26, 0xA0, 0xFF, 0xBF]
+				| [0x26, 0xA2, 0xFF, 0xBF]
 		);
-		if is_bffc || is_bff8 {
+		if is_vram_scratch {
 			// Overwrite only the high byte (0xBF -> 0xFF) of the disp16 operand.
 			write_phys_u8(hw, seg_base + (i as u64) + 3, 0xFF);
 			i += 4;

@@ -170,20 +170,22 @@ const SLOT_BYTES = TILE * TILE * 4;
 // guest instructions one slice may run; the time budget ends most slices first
 const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 8;
-// keep slices short while the previous frame is still presenting without 500 Hz churn
-const SLICE_INFLIGHT_MS = 4;
+const SLICE_MS = 14;
+// keep slices responsive while the previous frame is still presenting without fragmenting paints
+const SLICE_INFLIGHT_MS = 12;
 // brief contiguous slice boost right after user input (keys/click/wheel)
-const INPUT_BURST_SLICE_MS = 8;
+const INPUT_BURST_SLICE_MS = 12;
 const INPUT_BURST_WINDOW_MS = 120;
-// adaptive slice ramp for CPU-bound guests when no frame is in flight, no frame was emitted,
-// and no user input is pending; resets immediately on input, frame output, or halt
+// adaptive slice ramp for CPU-bound guests so WM_PAINT / BitBlt bursts finish before shipping
 const BUSY_SLICE_STEP_MS = 2;
-const BUSY_SLICE_MAX_MS = 16;
+const BUSY_SLICE_MAX_MS = 24;
 const BUSY_STREAK_THRESHOLD = 2;
+// Coalesce tile presents at ~60 Hz so active app repaints ship whole instead of half-drawn fragments.
+const PRESENT_MIN_INTERVAL_MS = 16;
 let inputBurstUntilMs = 0;
 let consecutiveBusySlices = 0;
 let lastPresentProducedFrame = false;
+let lastPresentTimeMs = 0;
 // high-budget burst slice parameters while a live display resize batch is active
 const RESIZE_BURST_MAX_INSNS = 2_000_000;
 const RESIZE_BURST_SLICE_MS = 4;
@@ -1628,6 +1630,7 @@ function present(now: number): void {
 	inflight = true;
 	lastPresentProducedFrame = true;
 	inflightSinceMs = performance.now();
+	lastPresentTimeMs = inflightSinceMs;
 	lastPresentedSeq = seq;
 	lastPresentedW = width;
 	lastPresentedH = height;
@@ -1953,10 +1956,12 @@ function slice(): void {
 		if (inflight && t1 - inflightSinceMs >= FRAME_ACK_WATCHDOG_MS) {
 			inflight = false;
 		}
-		if (!inflight) present(t1);
 		const halted = x.vibe_is_halted(h) !== 0;
+		if (!inflight && (halted || splashHoldKind !== null || t1 - lastPresentTimeMs >= PRESENT_MIN_INTERVAL_MS)) {
+			present(t1);
+		}
 		const stillInInputBurst = t1 < inputBurstUntilMs;
-		if (!halted && !inflight && !lastPresentProducedFrame && !stillInInputBurst && queuedMouse.length === 0) {
+		if (!halted && !stillInInputBurst && queuedMouse.length === 0) {
 			consecutiveBusySlices = Math.min(consecutiveBusySlices + 1, 16);
 		} else {
 			consecutiveBusySlices = 0;

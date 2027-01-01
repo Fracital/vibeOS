@@ -14539,6 +14539,10 @@ export function mountWinCe100InViewport(
 ): WinCe100ViewportHandle {
 	const stage = document.createElement('div');
 	stage.className = 'wince100-viewport-stage';
+	stage.style.imageRendering = 'pixelated';
+	(stage.style as any).webkitFontSmoothing = 'none';
+	(stage.style as any).fontSmooth = 'never';
+	stage.style.textRendering = 'optimizeSpeed';
 	stage.style.position = 'relative';
 	stage.style.width = '100%';
 	stage.style.height = '100%';
@@ -14970,6 +14974,7 @@ export function mountWinCe100InViewport(
 								return;
 							}
 							(childKernel.win32 as any).mainInfiniteWaitTimeoutMs = 0x7fff_ffff;
+							if ((childKernel.win32 as any).gdi) (childKernel.win32 as any).gdi.crispAliasedText = true;
 							const entry: { loop: X86HleStepLoopHandle | null; kernel: X86HleKernel } = {
 								loop: null,
 								kernel: childKernel,
@@ -15024,6 +15029,7 @@ export function mountWinCe100InViewport(
 			shellKernel = shKernel;
 			// Resident CE 1.0 shell main thread parks on an unnamed event while UI worker threads run.
 			(shKernel.win32 as any).mainInfiniteWaitTimeoutMs = 0x7fff_ffff;
+			if ((shKernel.win32 as any).gdi) (shKernel.win32 as any).gdi.crispAliasedText = true;
 			// Start filesys.exe before shell32.exe runs coredll.dll DllMain so
 			// FILESYS_API_READY_EVENT RPCs do not hit two 15s timeouts during loadBundle.
 			filesysLoop = fsKernel.stepLoop({

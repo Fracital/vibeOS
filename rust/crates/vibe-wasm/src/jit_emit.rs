@@ -44,6 +44,7 @@ pub const MAX_BLOCK_INSNS: usize = 64;
 pub const MAX_BLOCK_BYTES: usize = 512;
 pub const SMC_THRASH_LIMIT: u32 = 4;
 pub const SMC_DATA_ONLY_QUARANTINE_LIMIT: u32 = 8;
+pub const GDT_THRASH_LIMIT: u32 = 8;
 
 // EFLAGS bit masks
 const FLAG_CF: u32 = 1 << 0;
@@ -245,6 +246,8 @@ pub struct JitContext {
 	pub code_snaps: HashMap<u32, CodePageSnap>,
 	/// Physical pages containing the active GDT; never mapped writable in `tlb_w` and invalidate FS/GS cache on write.
 	pub gdt_pages: HashSet<u32>,
+	pub gdt_write_hits: HashMap<u32, u32>,
+	pub gdt_thrash_pages: HashSet<u32>,
 	pub gdt_base_cached: u64,
 	pub gdt_limit_cached: u16,
 	pub gdt_cr3_cached: u32,
@@ -296,6 +299,8 @@ impl Default for JitContext {
 			data_only_smc_hits: HashMap::new(),
 			code_snaps: HashMap::new(),
 			gdt_pages: HashSet::new(),
+			gdt_write_hits: HashMap::new(),
+			gdt_thrash_pages: HashSet::new(),
 			gdt_base_cached: 0,
 			gdt_limit_cached: 0,
 			gdt_cr3_cached: 0xFFFF_FFFF,
@@ -527,6 +532,8 @@ impl JitContext {
 		self.code_snaps.clear();
 		self.smc_page_hits.clear();
 		self.smc_thrash_pages.clear();
+		self.gdt_write_hits.clear();
+		self.gdt_thrash_pages.clear();
 		self.data_only_smc_hits.clear();
 		self.code_va_maps.clear();
 		self.remapped_pages.clear();
@@ -660,6 +667,9 @@ impl JitContext {
 	/// Marks `phys_page` as holding part of the active GDT and evicts any pre-existing writable
 	/// TLB slot (active bank and cached CR3 banks) so WinCE 4.20 GDT writes can never bypass `fill_tlb`.
 	pub fn protect_gdt_page(&mut self, ram: &Ram, phys_page: u32) {
+		if self.gdt_thrash_pages.contains(&phys_page) {
+			return;
+		}
 		if self.gdt_pages.insert(phys_page) {
 			if let Some(host_ptr) = ram.page_ptr_ro(phys_page as u64).map(|p| p as u32) {
 				for i in 0..TLB_SIZE {
@@ -1146,7 +1156,17 @@ impl JitContext {
 				if hits_gdt {
 					self.invalidate_seg_cache();
 				}
-				return 0;
+				let hits = self.gdt_write_hits.entry(phys).or_insert(0);
+				*hits = hits.saturating_add(1);
+				if *hits >= GDT_THRASH_LIMIT {
+					// Mixed GDT+data page (e.g. wince800 PA 0x021c7000): stop write-protecting and force
+					// FS/GS pops through IMP_LOAD_SEG so live GDT bytes are read without TLB_MISS_W.
+					self.invalidate_seg_cache();
+					self.gdt_thrash_pages.insert(phys);
+					self.gdt_pages.remove(&phys);
+				} else {
+					return 0;
+				}
 			}
 			if self.code_pages.contains(&phys) {
 				let hits = self.smc_page_hits.entry(phys).or_insert(0);
@@ -3250,6 +3270,7 @@ enum Instr {
 	CallRel { target: u32, ret_eip: u32, w: u32 },
 	Ret { imm: u16, w: u32 },
 	RetFar { imm: u16 },
+	Iretd,
 	JmpIndR { reg: u8 },
 	JmpIndM { m: ModRm, seg: Option<u8> },
 	CallIndR { reg: u8, ret_eip: u32 },
@@ -3640,7 +3661,7 @@ fn decode_block(
 				0xA4 | 0xA5 if seg.is_none() => Some(Instr::RepMovs { w: if opcode == 0xA4 { 1 } else { w_full }, rep }),
 				0xA6 | 0xA7 if seg.is_none() => Some(Instr::Cmps { w: if opcode == 0xA6 { 1 } else { w_full }, rep, repne }),
 				0xAA | 0xAB if seg.is_none() => Some(Instr::RepStos { w: if opcode == 0xAA { 1 } else { w_full }, rep }),
-				0xAC | 0xAD if !rep => Some(Instr::Lods { w: if opcode == 0xAC { 1 } else { w_full } }),
+				0xAC | 0xAD if seg.is_none() && !rep => Some(Instr::Lods { w: if opcode == 0xAC { 1 } else { w_full } }),
 				0xAE | 0xAF if seg.is_none() => Some(Instr::Scas { w: if opcode == 0xAE { 1 } else { w_full }, rep, repne }),
 				0xE4 | 0xE5 if priv0 && !rep && !repne => {
 					let port = r.u8()? as u32;
@@ -3662,8 +3683,8 @@ fn decode_block(
 						Some(Instr::OutImm { port, w, next_eip: r.cur })
 					}
 				}
-				0xEC | 0xED if priv0 => Some(Instr::InDx { w: if opcode == 0xEC { 1 } else { w_full }, next_eip: r.cur }),
-				0xEE | 0xEF if priv0 => Some(Instr::OutDx { w: if opcode == 0xEE { 1 } else { w_full }, next_eip: r.cur }),
+				0xEC | 0xED if priv0 || iopl_ok => Some(Instr::InDx { w: if opcode == 0xEC { 1 } else { w_full }, next_eip: r.cur }),
+				0xEE | 0xEF if priv0 || iopl_ok => Some(Instr::OutDx { w: if opcode == 0xEE { 1 } else { w_full }, next_eip: r.cur }),
 				// ALU r/m, r and r, r/m
 				0x00..=0x3D if (opcode & 7) <= 5 => {
 					let alu = (opcode >> 3) & 7;
@@ -3967,6 +3988,7 @@ fn decode_block(
 					Some(Instr::Ret { imm, w: if is32 { 4 } else { 2 } })
 				}
 				0xCB if is32 && w_full == 4 && !rep && !repne => Some(Instr::RetFar { imm: 0 }),
+				0xCF if is32 && priv0 && w_full == 4 && !rep && !repne => Some(Instr::Iretd),
 				0xCA if is32 && w_full == 4 && !rep && !repne => {
 					let imm = r.u16()?;
 					Some(Instr::RetFar { imm })
@@ -4015,6 +4037,7 @@ fn decode_block(
 				| Instr::CallRel { .. }
 				| Instr::Ret { .. }
 				| Instr::RetFar { .. }
+				| Instr::Iretd
 				| Instr::JmpIndR { .. }
 				| Instr::JmpIndM { .. }
 				| Instr::CallIndR { .. }
@@ -4128,6 +4151,48 @@ pub fn compile_batch_dedup_excluding(
 	)
 }
 
+/// Collects up to 16 switch-table targets for static 32-bit `jmp dword ptr [idx*4 + table_base]`
+/// instructions so BFS packs all targets into the same batch for in-batch `FN_LOOKUP_BID` dispatch.
+#[allow(clippy::too_many_arguments)]
+fn collect_jumptable_targets(
+	ram: &Ram,
+	cr3: u32,
+	cur_eip: u32,
+	m: &ModRm,
+	seg: Option<u8>,
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	user: bool,
+) -> Vec<u32> {
+	let mut out = Vec::new();
+	if !is32 || seg.is_some() || !m.has_sib || m.sib_scale != 2 || m.sib_base != 0xFF || m.sib_index == 4 || m.disp == 0 {
+		return out;
+	}
+	for i in 0..16u32 {
+		let entry_va = m.disp.wrapping_add(i.wrapping_mul(4));
+		if (entry_va & 0xFFF) > 4092 {
+			break;
+		}
+		let Some((t_page, _)) = JitContext::translate_page_ro(ram, cr3, entry_va, paging, pae, false, user) else {
+			break;
+		};
+		let Some(target) = JitContext::read_ram_u32(ram, (t_page as u64) + ((entry_va & 0xFFF) as u64)) else {
+			break;
+		};
+		if target.wrapping_sub(cur_eip) >= 0x2000 && cur_eip.wrapping_sub(target) >= 0x2000 {
+			break;
+		}
+		if JitContext::translate_page_ro(ram, cr3, target, paging, pae, false, user).is_none() {
+			break;
+		}
+		if !out.contains(&target) {
+			out.push(target);
+		}
+	}
+	out
+}
+
 /// Extended `compile_batch_dedup_excluding` supporting unpaged 16-bit protected mode
 /// (`pm16 = true`, such as Windows 3.1 Standard Mode) with non-zero 32-bit LDT segment bases.
 #[allow(clippy::too_many_arguments)]
@@ -4230,6 +4295,11 @@ pub fn compile_batch_dedup_excluding_ex(
 				Instr::CallRel { target, ret_eip, .. } => {
 					push_target(target, &mut queue, &mut seen);
 					push_target(ret_eip, &mut queue, &mut seen);
+				}
+				Instr::JmpIndM { m, seg } => {
+					for t in collect_jumptable_targets(ram, cr3, last.eip, &m, seg, paging, pae, is32, user) {
+						push_target(t, &mut queue, &mut seen);
+					}
 				}
 				_ => {}
 			}
@@ -4971,7 +5041,8 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					// Tight loop for REPE/REPNE SCASB/W/D (eliminates ReactOS ntdll!strcmp/wcslen bails).
 					em.w.u8(op::BLOCK); em.w.u8(op::VOID); // $done (depth 1)
 					em.w.u8(op::LOOP); em.w.u8(op::VOID);  // $scas_loop (depth 0)
-					em.w.lget(L_ECX); em.w.u8(op::I32_EQZ); em.w.u8(op::BR_IF); em.w.uleb(1);
+					if em.is32 { em.w.lget(L_ECX); } else { em.w.lget(L_ECX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); }
+					em.w.u8(op::I32_EQZ); em.w.u8(op::BR_IF); em.w.uleb(1);
 					if em.is32 {
 						em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					} else {
@@ -4986,16 +5057,17 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_DF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
 					em.w.u8(op::SELECT); em.w.lget(L_EDI); em.w.u8(op::I32_ADD);
 					em.emit_set_reg(7, if em.is32 { 4 } else { 2 });
-					em.w.lget(L_ECX); em.w.u32c(1); em.w.u8(op::I32_SUB); em.w.lset(L_ECX);
+					em.w.lget(L_ECX); em.w.u32c(1); em.w.u8(op::I32_SUB); em.emit_set_reg(1, if em.is32 { 4 } else { 2 });
 					em.w.lget(L_INSNS); em.w.u32c(1); em.w.u8(op::I32_ADD); em.w.lset(L_INSNS);
-					// Continue if ECX != 0 and (REPE ? ZF==1 : ZF==0)
+					// Continue if (E)CX != 0 and (REPE ? ZF==1 : ZF==0)
 					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_ZF); em.w.u8(op::I32_AND);
 					if *repne {
 						em.w.u8(op::I32_EQZ);
 					} else {
 						em.w.u32c(0); em.w.u8(op::I32_NE);
 					}
-					em.w.lget(L_ECX); em.w.u32c(0); em.w.u8(op::I32_NE);
+					if em.is32 { em.w.lget(L_ECX); } else { em.w.lget(L_ECX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); }
+					em.w.u32c(0); em.w.u8(op::I32_NE);
 					em.w.u8(op::I32_AND);
 					em.w.u8(op::BR_IF); em.w.uleb(0);
 					em.w.u8(op::END); // $scas_loop
@@ -5034,9 +5106,10 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				} else {
 					em.w.u8(op::BLOCK); em.w.u8(op::VOID); // $done (depth 1)
 					em.w.u8(op::LOOP); em.w.u8(op::VOID);  // $cmps_loop (depth 0)
-					em.w.lget(L_ECX); em.w.u8(op::I32_EQZ); em.w.u8(op::BR_IF); em.w.uleb(1);
+					if em.is32 { em.w.lget(L_ECX); } else { em.w.lget(L_ECX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); }
+					em.w.u8(op::I32_EQZ); em.w.u8(op::BR_IF); em.w.uleb(1);
 					emit_cmps_step(em, 2);
-					em.w.lget(L_ECX); em.w.u32c(1); em.w.u8(op::I32_SUB); em.w.lset(L_ECX);
+					em.w.lget(L_ECX); em.w.u32c(1); em.w.u8(op::I32_SUB); em.emit_set_reg(1, if em.is32 { 4 } else { 2 });
 					em.w.lget(L_INSNS); em.w.u32c(1); em.w.u8(op::I32_ADD); em.w.lset(L_INSNS);
 					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_ZF); em.w.u8(op::I32_AND);
 					if *repne {
@@ -5044,7 +5117,8 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					} else {
 						em.w.u32c(0); em.w.u8(op::I32_NE);
 					}
-					em.w.lget(L_ECX); em.w.u32c(0); em.w.u8(op::I32_NE);
+					if em.is32 { em.w.lget(L_ECX); } else { em.w.lget(L_ECX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); }
+					em.w.u32c(0); em.w.u8(op::I32_NE);
 					em.w.u8(op::I32_AND);
 					em.w.u8(op::BR_IF); em.w.uleb(0);
 					em.w.u8(op::END); // $cmps_loop
@@ -5072,10 +5146,13 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 			Instr::InDx { w, next_eip } => {
 				let _ = next_eip;
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
-				// Bail before IN on i8042 status/data ports (0x60/0x64) so vibe-cpu executes
+				// Bail before IN on i8042 (0x60/0x64) and PIT2 warp port (0x61) so vibe-cpu executes
 				// the read and re-arms IRQ12 identically to InImm.
 				em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
 				em.w.u32c(0x60); em.w.u8(op::I32_EQ);
+				em.w.lget(L_EDX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+				em.w.u32c(0x61); em.w.u8(op::I32_EQ);
+				em.w.u8(op::I32_OR);
 				// VMware backdoor ports 0x5658/0x5659 mutate EAX..EDI; exit to interpreter before IN.
 				if *w == 4 {
 					em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
@@ -6505,6 +6582,54 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.lget(L_RAS_BID_3); em.w.lset(L_RAS_BID_2);
 				em.w.u32c(0xFFFF_FFFF); em.w.lset(L_RAS_BID_3);
 				em.w.br(em.br_dispatch + 1);
+				em.w.u8(op::END);
+				em.emit_indirect_branch(L_TMP_A, 0);
+			}
+			Instr::Iretd => {
+				// Same-CS Ring-0 32-bit IRETD fast path (covers 100% of wince600 0x80230907 frames).
+				// Validate new CS ([esp+4]) and new EFLAGS ([esp+8]) before mutating ESP or EFLAGS;
+				// bail on cross-CS return (Ring-1/Ring-3/V86), VM86 (17), NT (14), TF (8), or IOPL change.
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 0);
+				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+				em.w.lget(L_STATE); em.w.load32(ST_CS_SEL);
+				em.w.u8(op::I32_NE);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(di.eip, EXIT_BAIL, 1);
+				em.w.u8(op::END);
+				em.w.lget(L_ESP); em.w.u32c(8); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 0);
+				em.w.lset(L_TMP_B); // new_eflags
+				em.w.lget(L_TMP_B); em.w.u32c(0x24100); em.w.u8(op::I32_AND); // VM | NT | TF
+				em.w.lget(L_TMP_B); em.w.lget(L_EFLAGS); em.w.u8(op::I32_XOR);
+				em.w.u32c(0x3000); em.w.u8(op::I32_AND); // IOPL change
+				em.w.u8(op::I32_OR);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(di.eip, EXIT_BAIL, 1);
+				em.w.u8(op::END);
+				em.w.lget(L_ESP); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 0);
+				em.w.lset(L_TMP_A); // new_eip
+				// Preserve old IF in L_ADDR to yield on IF 0 -> 1 when an IRQ is pending.
+				em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.lset(L_ADDR);
+				let mask = 0x0CD5 | FLAG_IF;
+				em.w.lget(L_TMP_B); em.w.u32c(mask); em.w.u8(op::I32_AND);
+				em.w.lget(L_EFLAGS); em.w.u32c(!mask); em.w.u8(op::I32_AND);
+				em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
+				em.w.lget(L_ESP); em.w.u32c(12); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
+				count_acc += 1;
+				// Flush before branching so both EXIT_BUDGET and EXIT_CHAIN charge IRETD once.
+				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
+				em.w.lget(L_ADDR); em.w.u8(op::I32_EQZ);
+				em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.i32c(0); em.w.u8(op::I32_NE);
+				em.w.u8(op::I32_AND);
+				em.w.lget(L_STATE); em.w.load32(ST_IRQ_PENDING);
+				em.w.lget(L_INSNS); em.w.u32c(4096); em.w.u8(op::I32_GE_U);
+				em.w.u8(op::I32_OR);
+				em.w.u8(op::I32_AND);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit_local_eip(L_TMP_A, EXIT_BUDGET, 1);
 				em.w.u8(op::END);
 				em.emit_indirect_branch(L_TMP_A, 0);
 			}

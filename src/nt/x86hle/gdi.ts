@@ -846,6 +846,8 @@ export class GdiEngine {
 	private textCanvasUnavailable = false;
 	private readonly fontMetricsCache = new Map<string, CachedFontMetrics>();
 	private readonly textRasterCache = new Map<string, RasterizedText>();
+	// Forces 1-bit aliased alpha thresholding for era-authentic non-smoothed guests (e.g. WinCE 1.0).
+	public crispAliasedText = false;
 	private scratchColMap = new Int32Array(0);
 	private scratchU32 = new Uint32Array(0);
 	// native font engine state: era, private fonts, realized font cache
@@ -6465,8 +6467,9 @@ export class GdiEngine {
 		const fm = this.measureCanvasFont(font);
 		if (!fm) return null;
 		const { css } = buildCssFont(font);
+		const crisp = this.crispAliasedText || (font.quality ?? 0) === 3;
 		const cacheable = text.length <= 128;
-		const cacheKey = cacheable ? `${css}\0${text}` : '';
+		const cacheKey = cacheable ? `${crisp ? '1' : '0'}\0${css}\0${text}` : '';
 		if (cacheable) {
 			const hit = this.textRasterCache.get(cacheKey);
 			if (hit) {
@@ -6501,8 +6504,14 @@ export class GdiEngine {
 
 		const img = drawCtx.getImageData(0, 0, w, h).data;
 		const alpha = new Uint8Array(w * h);
-		for (let i = 0; i < alpha.length; i++) {
-			alpha[i] = img[i * 4 + 3];
+		if (crisp) {
+			for (let i = 0; i < alpha.length; i++) {
+				alpha[i] = img[i * 4 + 3] >= 128 ? 255 : 0;
+			}
+		} else {
+			for (let i = 0; i < alpha.length; i++) {
+				alpha[i] = img[i * 4 + 3];
+			}
 		}
 
 		const raster: RasterizedText = {

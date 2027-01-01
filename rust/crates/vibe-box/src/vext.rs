@@ -10,6 +10,7 @@ use vibe_dev::disk::SectorSource;
 
 const DEFAULT_MAX_MAPPED_PACKS: usize = 32;
 const PREFETCH_AHEAD: usize = 3;
+const PREFETCH_EXTENT_SCAN: usize = 64;
 
 fn parse_max_mapped_packs() -> usize {
 	std::env::var("VIBE_VEXT_MAX_MAPPED")
@@ -188,21 +189,39 @@ impl VextSource {
 		}
 	}
 
-	fn pack(&mut self, id: usize) -> Option<&[u8]> {
+	fn collect_prefetch_urls(&self, current_pack: usize, extent_idx: usize, ahead: usize) -> Vec<String> {
+		if ahead == 0 {
+			return Vec::new();
+		}
+		let mut batch = Vec::with_capacity(ahead);
+		let mut seen = Vec::with_capacity(ahead);
+		let start = extent_idx.saturating_add(1).min(self.extents.len());
+		let end = start.saturating_add(PREFETCH_EXTENT_SCAN).min(self.extents.len());
+		for ext in &self.extents[start..end] {
+			let p = ext.pack;
+			if p == current_pack || !matches!(self.packs.get(p), Some(PackState::Unloaded)) {
+				continue;
+			}
+			if seen.contains(&p) {
+				continue;
+			}
+			seen.push(p);
+			batch.push(self.urls[p].clone());
+			if batch.len() >= ahead {
+				break;
+			}
+		}
+		batch
+	}
+
+	fn pack(&mut self, id: usize, extent_idx: usize) -> Option<&[u8]> {
 		let was_unloaded = matches!(self.packs[id], PackState::Unloaded);
 		// Load the foreground pack first so background prefetch never starves it on slow links.
 		let _ = self.pack_with(id, crate::legacy::load_pack_cached);
 		if was_unloaded && matches!(self.packs[id], PackState::Loaded(_)) {
-			let ahead = parse_prefetch_ahead();
-			if ahead > 0 {
-				let end = (id + 1 + ahead).min(self.urls.len());
-				let batch: Vec<String> = (id + 1..end)
-					.filter(|&k| matches!(self.packs[k], PackState::Unloaded))
-					.map(|k| self.urls[k].clone())
-					.collect();
-				if !batch.is_empty() {
-					crate::legacy::prefetch_packs(batch);
-				}
+			let batch = self.collect_prefetch_urls(id, extent_idx, parse_prefetch_ahead());
+			if !batch.is_empty() {
+				crate::legacy::prefetch_packs(batch);
 			}
 		}
 		match &self.packs[id] {
@@ -220,7 +239,7 @@ impl VextSource {
 		let off = (e.off + (lba - e.lba) * self.sector) as usize;
 		let pack_id = e.pack;
 		let s = self.sector as usize;
-		match self.pack(pack_id) {
+		match self.pack(pack_id, idx) {
 			Some(p) if off < p.len() => {
 				let n = s.min(p.len() - off);
 				out[..n].copy_from_slice(&p[off..off + n]);
@@ -313,7 +332,7 @@ impl SectorSource for VextSource {
 			let bytes = avail as usize * s;
 			let pack_off = (e.off + (lba - e.lba) * self.sector) as usize;
 			let pack_id = e.pack;
-			match self.pack(pack_id) {
+			match self.pack(pack_id, idx) {
 				Some(p) if pack_off < p.len() => {
 					let n = bytes.min(p.len() - pack_off);
 					buf[pos..pos + n].copy_from_slice(&p[pack_off..pack_off + n]);
@@ -385,5 +404,47 @@ mod tests {
 		assert!(buf.iter().all(|&b| b == 0), "failed pack reads must zero-fill");
 		assert_eq!(src.health_summary(), (0, 1, 1));
 		assert_eq!(src.missing_bytes_zeroed(), 1024);
+	}
+
+	#[test]
+	fn extent_prefetch_collects_distinct_upcoming_packs() {
+		let urls = [
+			"https://example.invalid/p0.vpack.br",
+			"https://example.invalid/p1.vpack.br",
+			"https://example.invalid/p2.vpack.br",
+			"https://example.invalid/p15.vpack.br",
+			"https://example.invalid/p299.vpack.br",
+		];
+		let src = VextSource {
+			total_sectors: 64,
+			sector: 512,
+			urls: urls.iter().map(|s| s.to_string()).collect(),
+			extents: vec![
+				Extent { lba: 0, count: 1, pack: 0, off: 0 },
+				Extent { lba: 1, count: 1, pack: 3, off: 0 },
+				Extent { lba: 2, count: 1, pack: 0, off: 512 },
+				Extent { lba: 3, count: 1, pack: 3, off: 512 },
+				Extent { lba: 4, count: 1, pack: 4, off: 0 },
+				Extent { lba: 5, count: 1, pack: 2, off: 0 },
+			],
+			packs: vec![
+				PackState::Unloaded,
+				PackState::Unloaded,
+				PackState::Unloaded,
+				PackState::Unloaded,
+				PackState::Unloaded,
+			],
+			trace: false,
+			loaded_packs: 0,
+			failed_packs: 0,
+			missing_bytes_zeroed: 0,
+			zeroed_by_pack: vec![0; 5],
+			max_mapped_packs: 32,
+			mapped_lru: VecDeque::new(),
+			total_load_ms: 0.0,
+		};
+		let got = src.collect_prefetch_urls(0, 0, 3);
+		assert_eq!(got, vec![urls[3], urls[4], urls[2]]);
+		assert!(src.collect_prefetch_urls(0, 0, 0).is_empty());
 	}
 }

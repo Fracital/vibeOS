@@ -614,7 +614,9 @@ impl DisplayResizer {
 			width,
 			height,
 			bpp,
-			include_bpp: bpp >= 16,
+			// Omit DM_BITSPERPEL when color depth is unchanged so XP uxtheme does not tear down
+			// cached 32bpp Shell_TrayWnd/TrayNotifyWnd surfaces; line 1746 retries toggled on failure.
+			include_bpp: bpp >= 16 && !(hw.svga.is_enabled() && hw.svga.bpp == bpp),
 			attempts: 0,
 			polls: 0,
 			is_fallback: false,
@@ -821,6 +823,27 @@ impl DisplayResizer {
 		let nt_armed = self.target.as_ref().is_some_and(|t| t.ret_armed || t.hooks.iter().any(|h| h.armed));
 		let w16_armed = self.win16_batch.as_ref().is_some_and(|b| b.ret_armed || b.hooks.iter().any(|h| h.armed));
 		nt_armed || w16_armed
+	}
+
+	/// Returns true when `pa` matches any byte of an armed resize entry hook or return trap.
+	/// Used by `hle_pm_step` to keep unpaged Win16 far transfers chaining inside `Jit::run`
+	/// during a resize repaint batch and yield only when control lands on a trap.
+	pub fn is_trap_pa(&self, pa: u64) -> bool {
+		if let Some(t) = self.target.as_ref() {
+			if (t.ret_armed && t.ret_phys.contains(&pa))
+				|| t.hooks.iter().any(|h| h.armed && h.phys.contains(&pa))
+			{
+				return true;
+			}
+		}
+		if let Some(b) = self.win16_batch.as_ref() {
+			if (b.ret_armed && b.ret_phys.contains(&pa))
+				|| b.hooks.iter().any(|h| h.armed && h.phys.contains(&pa))
+			{
+				return true;
+			}
+		}
+		false
 	}
 
 	/// Restores original bytes for every armed resize hook and return trap inside `mem` without

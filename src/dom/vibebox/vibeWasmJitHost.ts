@@ -129,6 +129,11 @@ export class VibeWasmJitHost {
 	private missCountSize = 0;
 	private missCooldown = new Map<number, Map<number, number>>();
 	private missCooldownSize = 0;
+	private fuseHotTargets = new Map<number, Map<number, number>>();
+	private fuseTotalBounces = new Map<number, number>();
+	private fuseCount = new Map<number, number>();
+	private fuseSeedSet = new Map<number, Set<number>>();
+	private fuseSuperBatchId = new Map<number, number>();
 	private blacklist = new Map<number, Set<number>>();
 	private blacklistSize = 0;
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
@@ -235,6 +240,11 @@ export class VibeWasmJitHost {
 		this.missCountSize = 0;
 		this.missCooldown.clear();
 		this.missCooldownSize = 0;
+		this.fuseHotTargets.clear();
+		this.fuseTotalBounces.clear();
+		this.fuseCount.clear();
+		this.fuseSeedSet.clear();
+		this.fuseSuperBatchId.clear();
 		this.blacklist.clear();
 		this.blacklistSize = 0;
 		this.pageToBatches.clear();
@@ -706,6 +716,95 @@ export class VibeWasmJitHost {
 		);
 	}
 
+	// Iteratively close hot cross-batch loops into one super-batch so FN_LOOKUP_BID dispatches
+	// indirect transfers inside WASM without JS EXIT_CHAIN round-trips. Capped at 4 async
+	// compiles and 32 seeds per context; skips targets already inside the active super-batch.
+	private recordCrossBatchChain(
+		ctxKey: number,
+		modeFlags: number,
+		cr3: number,
+		csBase: number,
+		dstEip: number
+	): boolean {
+		if (!this.scratchPtr || !this.skipPtr || !this.x.vibe_jit_compile_batch) return false;
+		const used = this.fuseCount.get(ctxKey) ?? 0;
+		if (used >= 4) return false;
+		let map = this.fuseHotTargets.get(ctxKey);
+		if (!map) {
+			map = new Map();
+			this.fuseHotTargets.set(ctxKey, map);
+		}
+		if (map.has(dstEip) || map.size < 128) {
+			map.set(dstEip, (map.get(dstEip) ?? 0) + 1);
+		}
+		const total = (this.fuseTotalBounces.get(ctxKey) ?? 0) + 1;
+		const threshold = 2000 * (used + 1);
+		if (total < threshold || map.size < 2) {
+			this.fuseTotalBounces.set(ctxKey, total);
+			return false;
+		}
+		this.fuseTotalBounces.set(ctxKey, 0);
+		const minCount = Math.max(4, Math.floor(total * 0.005));
+		const hot = [...map.entries()].filter(([, c]) => c >= minCount).sort((a, b) => b[1] - a[1]);
+		map.clear();
+		if (hot.length === 0) return false;
+		let seedSet = this.fuseSeedSet.get(ctxKey);
+		if (!seedSet) {
+			seedSet = new Set();
+			this.fuseSeedSet.set(ctxKey, seedSet);
+		}
+		const before = seedSet.size;
+		const superId = this.fuseSuperBatchId.get(ctxKey) ?? -1;
+		const ctxMap = this.blocksByCtx.get(ctxKey);
+		for (const [k] of hot) {
+			if (seedSet.size >= 32) break;
+			if (superId !== -1 && ctxMap?.get(k)?.batch.id === superId) continue;
+			seedSet.add(k >>> 0);
+		}
+		if (seedSet.size === before || seedSet.size < 2) return false;
+		this.fuseCount.set(ctxKey, used + 1);
+		const seeds = [...seedSet];
+		const mem32 = this.u32();
+		const sOff = this.skipPtr >>> 2;
+		const outLenOff = (this.scratchPtr >>> 2) + 1;
+		for (let i = 0; i < seeds.length; i++) mem32[sOff + i] = seeds[i];
+		mem32[outLenOff] = 0;
+		const wasmPtr = this.x.vibe_jit_compile_batch(this.h, this.skipPtr, seeds.length, this.scratchPtr + 4) >>> 0;
+		const wasmLen = this.u32()[outLenOff] >>> 0;
+		if (!wasmPtr || !wasmLen) return false;
+		const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
+		this.x.vibe_free(wasmPtr, wasmLen);
+		const meta = this.readMetaSnapshot();
+		if (!meta || meta.entries.length < 2) return false;
+		if (typeof WebAssembly.compile === 'function') {
+			const gen = this.generation;
+			WebAssembly.compile(bytes as BufferSource).then(
+				(mod) => {
+					if (this.disposed || gen !== this.generation) return;
+					try {
+						const first = this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase);
+						if (first) this.fuseSuperBatchId.set(ctxKey, first.batch.id);
+					} catch {
+						this.stats.compileErrors++;
+					}
+				},
+				() => {
+					if (!this.disposed && gen === this.generation) this.stats.compileErrors++;
+				}
+			);
+			return false;
+		}
+		try {
+			const mod = new WebAssembly.Module(bytes);
+			const first = this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase);
+			if (first) this.fuseSuperBatchId.set(ctxKey, first.batch.id);
+			return !!first;
+		} catch {
+			this.stats.compileErrors++;
+			return false;
+		}
+	}
+
 	private compileFromSeed(
 		eip: number,
 		modeFlags: number,
@@ -928,20 +1027,26 @@ export class VibeWasmJitHost {
 				sliceExecuted += ran;
 
 				if (reason === EXIT_CHAIN) {
-					const nextCtxKey = this.makeCtxKey(modeFlags, cr3, csBase, eip);
-					const nextCtxMap = nextCtxKey === ctxKey ? ctxMap : this.blocksByCtx.get(nextCtxKey);
-					const next = nextCtxMap?.get(eip);
+					// modeFlags, cr3, and csBase are invariant inside the chain loop, so reuse ctxMap.
+					const next = ctxMap?.get(eip);
 					if (next) {
 						this.stats.chains++;
+						if (entry.batch.id !== next.batch.id && (this.fuseCount.get(ctxKey) ?? 0) < 4) {
+							if (this.recordCrossBatchChain(ctxKey, modeFlags, cr3, csBase, eip)) {
+								ctxMap = this.blocksByCtx.get(ctxKey);
+								entry = ctxMap?.get(eip) ?? next;
+								continue;
+							}
+						}
 						entry = next;
 						continue;
 					}
 					if (compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile()) {
-						if (!this.isBlacklisted(nextCtxKey, eip) && !this.isInFlight(nextCtxKey, eip) && this.bumpHotCount(nextCtxKey, eip)) {
+						if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip)) {
 							compiles++;
-							const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase, nextCtxKey, eip);
+							const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
 							if (compiled) {
-								if (nextCtxKey === ctxKey) ctxMap = this.blocksByCtx.get(ctxKey);
+								ctxMap = this.blocksByCtx.get(ctxKey);
 								this.stats.chains++;
 								entry = compiled;
 								continue;

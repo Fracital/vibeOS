@@ -1957,11 +1957,9 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 	let board = unsafe { &mut *c.board };
 	// Fast-path 32-bit Local APIC TPR (0xFEE00080) writes without exiting the JIT block
 	// (NT 5.0 halaacpi.dll KfRaiseIrql/KfLowerIrql cause 43-63% of all win2k JIT exits).
-	if p1.is_none()
-		&& (p0 & !0xFFF) == vibe_dev::apic::LOCAL_APIC_BASE
-		&& data.len() == 4
-		&& unsafe { (*c.cpu).mode } != Mode::Bits64
-	{
+	if p1.is_none() && (p0 & !0xFFF) == vibe_dev::apic::LOCAL_APIC_BASE && data.len() == 4 {
+		let cpu = unsafe { &mut *c.cpu };
+		let is_64 = cpu.mode == Mode::Bits64;
 		let reg = (p0 & 0xFFF) as u32;
 		if reg == 0x80 {
 			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
@@ -1974,6 +1972,13 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 			let old_class = old_cr8 as u32 & 0xF;
 			hw.active_lapic_write32(0x80, v);
 			if new_class >= old_class {
+				if is_64 {
+					// Mirror new class into JitState::cr8 and cpu.sys.cr8 so MOV r64, CR8
+					// and exit/entry sync_cr8 never observe a stale priority class.
+					let new_cr8 = new_class as u64;
+					unsafe { (*c.st).cr8 = new_cr8 };
+					cpu.sys.cr8 = new_cr8;
+				}
 				return 0;
 			}
 			let pending = if hw.active_cpu == 0 {
@@ -1983,6 +1988,11 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 				hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram)
 			};
 			if !pending {
+				if is_64 {
+					let new_cr8 = new_class as u64;
+					unsafe { (*c.st).cr8 = new_cr8 };
+					cpu.sys.cr8 = new_cr8;
+				}
 				return 0;
 			}
 			// Restore old TPR/CR8 so the interpreter re-executes the write and takes the IRQ cleanly.
@@ -1991,13 +2001,14 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 			apic.cr8 = old_cr8;
 			return 1;
 		}
-		if reg == 0x310 {
+		if !is_64 && reg == 0x310 {
 			// ICR_HI only latches destination bits with zero interrupt side effect.
 			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
 			board.hw.active_lapic_write32(0x310, v);
 			return 0;
 		}
-		if reg == 0x300 {
+		// Keep 64-bit self-IPI gated off here because in-JIT MOV CR8 updates st.cr8, not lapic.cr8.
+		if !is_64 && reg == 0x300 {
 			// Fast-path masked FIXED self-IPIs (HalRequestSoftwareInterrupt at elevated IRQL).
 			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
 			let vec = v & 0xFF;
@@ -2243,7 +2254,9 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	let board = unsafe { &mut *c.board };
 	let st = unsafe { &mut *st };
 
-	if (st.rflags & (VM | TF)) != 0 || board.win30_display_resize.is_active() || board.display_resize.has_active_traps() {
+	let has_traps = board.display_resize.has_active_traps();
+	let is_paged = cpu.sys.paging() || cpu.sys.long_mode();
+	if (st.rflags & (VM | TF)) != 0 || board.win30_display_resize.is_active() || (has_traps && is_paged) {
 		return 0;
 	}
 
@@ -2347,6 +2360,10 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	let ss_sel_ok = cpu.seg[SS].selector == saved_seg[SS].selector
 		|| ring_ok
 		|| can_swap_peer;
+	let hit_trap = has_traps && {
+		let next_pa = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip) & 0xFFFF_FFFF;
+		board.display_resize.is_trap_pa(next_pa)
+	};
 
 	let need_exit = cpu.mode != saved_mode
 		|| !cpl_ok
@@ -2356,6 +2373,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| cpu.sys.inhibit != saved_inhibit
 		|| cpu.sys.halted != saved_halted
 		|| (cpu.rflags & (VM | TF)) != 0
+		|| hit_trap
 		|| board.hw.code_writes.len() != code_writes_before
 		|| !cs_sel_ok
 		|| cpu.seg[vibe_cpu::CS].big != saved_seg[vibe_cpu::CS].big
@@ -3278,6 +3296,9 @@ impl BlockExecutor for JitExecutor {
 		st.cr8 = cpu.sys.cr8;
 		st.inhibit = 0;
 		st.irq_pending = if board.hw.active_cpu == 0 {
+			if cpu.mode == Mode::Bits64 {
+				board.hw.lapic.set_tpr_from_cr8(cpu.sys.cr8 as u32);
+			}
 			board.hw.bsp_nmi
 				|| board.hw.chip.has_pending_irq()
 				|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))

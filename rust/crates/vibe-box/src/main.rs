@@ -1339,6 +1339,14 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 			.with_cpu_count(o.cpus.max(1))
 			.with_vram_size((vram_mb as u64) << 20);
 		cfg.unrestricted_resources = o.unrestricted;
+		// Win2k Pro ships inbox ne2000.sys (zero e1000.sys) and no Guest Additions,
+		// matching model.ts:804 netDeviceType: 'ne2k' without a VMMDev popup.
+		if o.title == "Windows 2000"
+			|| o.vext.as_deref().is_some_and(|v| v == "win2k" || v.contains("/win2k.vext"))
+		{
+			cfg.enable_e1000 = false;
+			cfg.enable_vmmdev = false;
+		}
 		for (drive, p) in &o.disks {
 			cfg.disks.push((*drive, Disk::new(open_disk_source(p)?, *drive, false)));
 		}

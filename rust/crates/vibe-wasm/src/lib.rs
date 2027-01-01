@@ -747,8 +747,10 @@ pub unsafe extern "C" fn vibe_display_present(h: *mut Host) -> u32 {
 	let count = h.display.present(m) as u32;
 	if count > 0 {
 		// Display::present() consumes hw.vga.dirty via prepare_if_dirty() / take_full_dirty(),
-		// so force vibe_get_framebuffer() to re-render instead of returning a stale cached h.fb.
+		// so force vibe_get_framebuffer() to bypass both h.fb_mode and Vga::render_cache
+		// (which matches on out.len() == w * h) without re-dirtying hw.vga.
 		h.fb_mode = 0;
+		h.fb.clear();
 	}
 	let hdr = h.display.header();
 	if hdr.width > 0 && hdr.height > 0 {
@@ -2260,6 +2262,9 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	let desc_attr_of = |d: u64| -> u16 {
 		(((d >> 40) & 0xFF) | (((d >> 52) & 0xF) << 8)) as u16
 	};
+	if !h.jit.gdt_thrash_pages.is_empty() {
+		h.jit.invalidate_seg_cache();
+	} else {
 	let fs_sel = m.cpu.seg[4].selector;
 	if let Some(d) = read_gdt_desc(fs_sel) {
 		if desc_base_of(d) == m.cpu.seg[4].base
@@ -2319,6 +2324,7 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.gs_alt_sel = h.jit.gs_alt.sel as u32;
 	h.jit.state.gs_alt_base = h.jit.gs_alt.base as u32;
 	h.jit.state.gs_alt_valid = h.jit.gs_alt.valid as u32;
+	}
 	h.jit.state.fs_gs_dirty = 0;
 	let mm_allowed = ((m.cpu.sys.cr0 & 0x0C) == 0) as u32;
 	h.jit.state.mm_allowed = mm_allowed;

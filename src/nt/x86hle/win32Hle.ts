@@ -32385,6 +32385,15 @@ export class Win32HleSubsystem {
 				// shell32 or comctl32 image list (GetIconInfo, DrawIconEx) draws the icon the
 				// file carries instead of an empty square
 				const moduleBytes = fileName ? await this.readGuestModuleFile(fileName) : null;
+				if (!moduleBytes) {
+					const countZero = Math.min(nIcons, 16);
+					for (let i = 0; i < countZero; i++) {
+						if (phiconLarge !== 0) this.mem.writeU32(phiconLarge + i * 4, 0);
+						if (phiconSmall !== 0) this.mem.writeU32(phiconSmall + i * 4, 0);
+					}
+					this.returnStdcall(cpu, 0, 5);
+					return;
+				}
 				const count = Math.min(nIcons, 16);
 				for (let i = 0; i < count; i++) {
 					const url = resolveWinXpShellIconUrl(fileName, nIconIndex + i);

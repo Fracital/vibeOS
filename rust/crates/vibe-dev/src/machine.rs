@@ -2261,6 +2261,10 @@ pub struct ColdBootConfig {
 	/// Optional flat RAM cap override in bytes (`0` = platform default: 2 GiB native,
 	/// 128 MiB wasm32). Bytes beyond this cap use lazy 4 MiB chunked RAM.
 	pub flat_ram_cap: usize,
+	/// Expose Intel 82540EM (e1000) at PCI 00:03.0 when true, or Realtek RTL8029AS (NE2000 PCI) when false.
+	pub enable_e1000: bool,
+	/// Expose VirtualBox VMMDev (80EE:CAFE) at PCI 00:05.0 on cold boot.
+	pub enable_vmmdev: bool,
 }
 
 impl Default for ColdBootConfig {
@@ -2276,6 +2280,8 @@ impl Default for ColdBootConfig {
 			vga_bios_rom: None,
 			boot_drive: None,
 			flat_ram_cap: 0,
+			enable_e1000: true,
+			enable_vmmdev: true,
 		}
 	}
 }
@@ -3308,9 +3314,9 @@ impl Machine {
 		// E1000 NIC (00:03.0), and VirtualBox VMMDev (00:05.0).
 		pci.populate_standard_devices(
 			vram_size.min(crate::svga::MAX_FLAT_VRAM_NATIVE as u64) as u32,
-			true,
+			cfg.enable_e1000,
 			false,
-			true,
+			cfg.enable_vmmdev,
 		);
 
 		let bios_rom = if let Some(rom) = cfg.bios_rom {
