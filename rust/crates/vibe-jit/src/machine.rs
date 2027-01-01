@@ -2083,18 +2083,57 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 			return 0;
 		}
 		if reg == 0x300 {
-			// Fast-path masked FIXED self-IPIs (HalRequestSoftwareInterrupt at elevated IRQL).
+			// Fast-path FIXED IPIs that do not deliver an unmasked interrupt to the sender CPU:
+			// remote-only physical/logical/ALL_EXCL IPIs, and masked self-IPIs.
 			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
 			let vec = v & 0xFF;
 			let delivery_mode = ((v >> 8) & 7) as u8;
+			let dest_mode = ((v >> 11) & 1) as u8;
 			let shorthand = ((v >> 18) & 3) as u8;
 			let deassert = delivery_mode == vibe_dev::apic::APIC_DELIVERY_INIT && ((v >> 14) & 3) == 2;
 			if deassert {
 				board.hw.active_lapic_write32(0x300, v);
 				return 0;
 			}
-			if shorthand == vibe_dev::apic::APIC_SHORTHAND_SELF
-				&& delivery_mode == vibe_dev::apic::APIC_DELIVERY_FIXED
+			if delivery_mode == vibe_dev::apic::APIC_DELIVERY_FIXED && vec >= 16 {
+				let (self_id, dest, matches_self_logical) = {
+					let apic = board.hw.active_lapic();
+					let d = ((apic.icr_hi >> 24) & 0xFF) as u8;
+					(apic.apic_id, d, apic.matches_logical(d))
+				};
+				let targets_self = match shorthand {
+					vibe_dev::apic::APIC_SHORTHAND_SELF | vibe_dev::apic::APIC_SHORTHAND_ALL_INCL => true,
+					vibe_dev::apic::APIC_SHORTHAND_ALL_EXCL => false,
+					vibe_dev::apic::APIC_SHORTHAND_NONE => {
+						if dest_mode == 1 {
+							matches_self_logical
+						} else {
+							dest == 0xFF || dest as u32 == self_id
+						}
+					}
+					_ => false,
+				};
+				if !targets_self {
+					// Sync live 64-bit CR8 before service() so refresh_irq_pending() uses the
+					// current task priority if service() also drains an unrelated device IRQ.
+					let st = unsafe { &mut *c.st };
+					if is_64 {
+						let cr8 = (st.cr8 as u8) & 0xF;
+						let apic = board.hw.active_lapic_mut();
+						apic.cr8 = cr8;
+						apic.tpr = (cr8 as u32) << 4;
+					}
+					board.hw.active_lapic_write32(0x300, v);
+					board.hw.service();
+					refresh_irq_pending(board, st);
+					return 0;
+				}
+			}
+			if (shorthand == vibe_dev::apic::APIC_SHORTHAND_SELF
+				|| (shorthand == vibe_dev::apic::APIC_SHORTHAND_NONE && dest_mode == 0 && {
+					let apic = board.hw.active_lapic();
+					((apic.icr_hi >> 24) & 0xFF) == apic.apic_id
+				})) && delivery_mode == vibe_dev::apic::APIC_DELIVERY_FIXED
 				&& vec >= 16
 			{
 				let hw = &mut board.hw;
