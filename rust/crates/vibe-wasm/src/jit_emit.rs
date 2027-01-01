@@ -282,6 +282,8 @@ pub struct JitContext {
 	/// Pairs of `(entry_eip, block_id)` followed by `0xFFFF_FFFF` sentinel and unique `phys_page` list.
 	/// Layout: `[block_count, page_count, eip0, id0, ..., phys_page0, ...]`
 	pub last_meta: Vec<u32>,
+	/// Metadata flags for the most recently compiled batch: bit 0 = uses SSE.
+	pub last_batch_flags: u32,
 	pub last_cr3: u32,
 	pub last_tlb_flush_seq: u64,
 	pub last_global_flush_seq: u64,
@@ -335,6 +337,7 @@ impl Default for JitContext {
 			gs_cur: CachedSegDesc::default(),
 			gs_alt: CachedSegDesc::default(),
 			last_meta: Vec::new(),
+			last_batch_flags: BATCH_FLAG_USES_SSE,
 			last_cr3: 0xFFFF_FFFF,
 			last_tlb_flush_seq: 0,
 			last_global_flush_seq: 0,
@@ -4353,12 +4356,15 @@ fn decode_block(
 // Batch Compiler: BFS CFG Discovery -> Single WebAssembly.Module
 // ================================================================================================
 
+pub const BATCH_FLAG_USES_SSE: u32 = 1 << 0;
+
 pub struct CompiledBatch {
 	pub wasm: Vec<u8>,
 	pub entries: Vec<(u32, u32)>,
 	pub code_pages: Vec<u32>,
 	pub code_bytes: Vec<(u32, u16, u8)>,
 	pub code_va_pages: Vec<(u32, u32)>,
+	pub flags: u32,
 }
 
 /// Compiles up to `MAX_BATCH_BLOCKS` starting from `seeds` into one valid WebAssembly module
@@ -4711,8 +4717,13 @@ fn compile_batch_dedup_inner(
 		entries.push((b.entry, idx as u32));
 	}
 
+	let uses_sse = sse_ok && blocks.iter().any(|b| b.insns.iter().any(|i| matches!(
+		i.instr,
+		Instr::XmmXorRR { .. } | Instr::XmmMovRR { .. } | Instr::XmmLoadM { .. } | Instr::XmmStoreM { .. }
+	)));
+	let batch_flags = if uses_sse { BATCH_FLAG_USES_SSE } else { 0 };
 	let wasm = emit_module(&blocks, &indirect_hints, &block_map, paging, is32, pm16, state_ptr, shared_mem);
-	Some(CompiledBatch { wasm, entries, code_pages: touched_pages, code_bytes: touched_bytes, code_va_pages: touched_va_pages })
+	Some(CompiledBatch { wasm, entries, code_pages: touched_pages, code_bytes: touched_bytes, code_va_pages: touched_va_pages, flags: batch_flags })
 }
 
 fn emit_module(blocks: &[Block], indirect_hints: &[Option<u32>], block_map: &HashMap<u32, u32>, paging: bool, is32: bool, pm16: bool, state_ptr: u32, shared_mem: bool) -> Vec<u8> {

@@ -1347,6 +1347,20 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 			cfg.enable_e1000 = false;
 			cfg.enable_vmmdev = false;
 		}
+		// Windows Vista+ VIDEOPRT.SYS / vga.sys expects a real VGABIOS Option ROM at 0xC0000
+		// (55 AA signature and x86 INT 10h code) rather than zeros behind the HRT BIOS stub.
+		if o.title.contains("Vista") || o.vext.as_deref().is_some_and(|v| v == "vista" || v.contains("/vista.vext")) {
+			let root = repo_root();
+			if let Some(vgabios_path) = ["scripts/v86/bios/vgabios.bin", "scripts/v86/bios/bochs-vgabios.bin"]
+				.into_iter()
+				.map(|p| root.join(p))
+				.find(|p| p.is_file())
+			{
+				if let Ok(bytes) = std::fs::read(&vgabios_path) {
+					cfg = cfg.with_vga_bios_rom(bytes);
+				}
+			}
+		}
 		for (drive, p) in &o.disks {
 			cfg.disks.push((*drive, Disk::new(open_disk_source(p)?, *drive, false)));
 		}

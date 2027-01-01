@@ -2830,6 +2830,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 			m.board.hw.watch_code_page(page as u64);
 		}
 	}
+	h.jit.last_batch_flags = batch.flags;
 	h.jit.last_meta.clear();
 	h.jit.last_meta.push(batch.entries.len() as u32);
 	h.jit.last_meta.push(batch.code_pages.len() as u32);
@@ -2860,6 +2861,13 @@ pub unsafe extern "C" fn vibe_jit_meta_ptr(h: *mut Host) -> *const u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_jit_meta_len(h: *mut Host) -> u32 {
 	unsafe { host(h) }.map(|h| h.jit.last_meta.len() as u32).unwrap_or(0)
+}
+
+/// Returns metadata flags for the last compiled batch (bit 0 = uses SSE).
+/// Fails safe with bit 0 set when `h` is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_last_batch_flags(h: *mut Host) -> u32 {
+	unsafe { host(h) }.map(|h| h.jit.last_batch_flags).unwrap_or(jit_emit::BATCH_FLAG_USES_SSE)
 }
 
 #[unsafe(no_mangle)]

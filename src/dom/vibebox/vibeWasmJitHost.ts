@@ -21,6 +21,7 @@ export interface JitCoreExports {
 	vibe_jit_compile_batch_dedup?(h: number, seedsPtr: number, seedCount: number, skipPtr: number, skipCount: number, outLenPtr: number): number;
 	vibe_jit_meta_ptr?(h: number): number;
 	vibe_jit_meta_len?(h: number): number;
+	vibe_jit_last_batch_flags?(h: number): number;
 	vibe_jit_flush_code?(h: number): void;
 	vibe_jit_invalidate_page?(h: number, physPage: number): void;
 	vibe_jit_take_dirty_pages?(h: number, outPtr: number, maxCount: number): number;
@@ -54,6 +55,7 @@ interface PendingCompile {
 	modeFlags: number;
 	cr3: number;
 	csBase: number;
+	batchFlags: number;
 	generation: number;
 	cancelled: boolean;
 }
@@ -96,6 +98,7 @@ const MODE_SSE_OK = 1 << 6;
 const MODE_PM16 = 1 << 7;
 const MODE_IOPL_OK = 1 << 8;
 const MODE_V86 = 1 << 9;
+const BATCH_FLAG_USES_SSE = 1 << 0;
 
 const HOT_THRESHOLD = 16;
 const HOT_THRESHOLD_PM16 = 4;
@@ -125,6 +128,7 @@ export class VibeWasmJitHost {
 	private readonly x: JitCoreExports;
 	private readonly h: number;
 	private readonly supported: boolean;
+	private readonly hasBatchFlags: boolean;
 	private statePtr = 0;
 	private scratchPtr = 0;
 	private skipPtr = 0;
@@ -188,6 +192,7 @@ export class VibeWasmJitHost {
 			typeof x.vibe_jit_compile_batch === 'function' &&
 			typeof x.vibe_jit_meta_ptr === 'function' &&
 			typeof x.vibe_jit_meta_len === 'function';
+		this.hasBatchFlags = typeof x.vibe_jit_last_batch_flags === 'function';
 		this.stats.enabled = this.supported && this.enabled;
 		if (this.supported) {
 			this.statePtr = x.vibe_jit_state_ptr!(h) >>> 0;
@@ -717,7 +722,8 @@ export class VibeWasmJitHost {
 		pages: number[],
 		modeFlags: number,
 		cr3: number,
-		csBase: number
+		csBase: number,
+		batchFlags = BATCH_FLAG_USES_SSE
 	): BlockEntry | null {
 		const instance = new WebAssembly.Instance(mod, {
 			env: {
@@ -757,6 +763,14 @@ export class VibeWasmJitHost {
 			}
 		}
 		const is32 = (modeFlags & MODE_IS32) !== 0;
+		// Mirror non-SSE 32-bit batches into the opposite MODE_SSE_OK bucket at install time
+		// so CR0.TS toggles share compiled code with zero overhead in runMs and EXIT_CHAIN.
+		const shareSse =
+			this.hasBatchFlags &&
+			(batchFlags & BATCH_FLAG_USES_SSE) === 0 &&
+			is32 &&
+			(modeFlags & MODE_V86) === 0;
+		const sseDelta = (modeFlags & MODE_SSE_OK) !== 0 ? -32 : 32;
 		for (let i = 0; i < entries.length; i++) {
 			const rawEip = entries[i].eip;
 			const eipKey = is32 ? (rawEip >>> 0) : (rawEip & 0xffff);
@@ -773,6 +787,20 @@ export class VibeWasmJitHost {
 			}
 			this.blacklistRemove(ctxKey, eipKey);
 			batch.entries.push({ ctxKey, eipKey, blockId: entries[i].blockId });
+			if (shareSse) {
+				const altCtxKey = ctxKey + sseDelta;
+				let altMap = this.blocksByCtx.get(altCtxKey);
+				if (!altMap) {
+					altMap = new Map();
+					this.blocksByCtx.set(altCtxKey, altMap);
+				}
+				// Never replace an active SSE-enabled block when mirroring from CR0.TS=1 to CR0.TS=0.
+				if (!this.resolveActiveEntry(altMap.get(eipKey))) {
+					this.insertEntryIntoCtx(altMap, eipKey, { batch, blockId: entries[i].blockId });
+					this.blacklistRemove(altCtxKey, eipKey);
+					batch.entries.push({ ctxKey: altCtxKey, eipKey, blockId: entries[i].blockId });
+				}
+			}
 		}
 		for (let i = 0; i < pages.length; i++) {
 			const phys = pages[i];
@@ -828,7 +856,7 @@ export class VibeWasmJitHost {
 				if (job.generation === this.generation) this.deleteInFlightJob(job);
 				if (!this.disposed && !job.cancelled && job.generation === this.generation) {
 					try {
-						this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase);
+						this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase, job.batchFlags);
 					} catch {
 						this.stats.compileErrors++;
 						this.blacklistKey(job.ctxKey, job.eipKey);
@@ -920,6 +948,7 @@ export class VibeWasmJitHost {
 		if (!wasmPtr || !wasmLen) return false;
 		const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
 		this.x.vibe_free(wasmPtr, wasmLen);
+		const batchFlags = this.hasBatchFlags ? (this.x.vibe_jit_last_batch_flags!(this.h) >>> 0) : BATCH_FLAG_USES_SSE;
 		const meta = this.readMetaSnapshot();
 		if (!meta || meta.entries.length < 2) return false;
 		if (typeof WebAssembly.compile === 'function') {
@@ -932,6 +961,7 @@ export class VibeWasmJitHost {
 				modeFlags,
 				cr3,
 				csBase,
+				batchFlags,
 				generation: this.generation,
 				cancelled: false,
 			};
@@ -941,7 +971,7 @@ export class VibeWasmJitHost {
 					this.inFlightJobs.delete(job);
 					if (this.disposed || job.cancelled || job.generation !== this.generation) return;
 					try {
-						const first = this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase);
+						const first = this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase, job.batchFlags);
 						if (first) this.fuseSuperBatchId.set(ctxKey, first.batch.id);
 					} catch {
 						this.stats.compileErrors++;
@@ -956,7 +986,7 @@ export class VibeWasmJitHost {
 		}
 		try {
 			const mod = new WebAssembly.Module(bytes);
-			const first = this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase);
+			const first = this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase, batchFlags);
 			if (first) this.fuseSuperBatchId.set(ctxKey, first.batch.id);
 			return !!first;
 		} catch {
@@ -1040,6 +1070,7 @@ export class VibeWasmJitHost {
 		const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
 		this.x.vibe_free(wasmPtr, wasmLen);
 
+		const batchFlags = this.hasBatchFlags ? (this.x.vibe_jit_last_batch_flags!(this.h) >>> 0) : BATCH_FLAG_USES_SSE;
 		const meta = this.readMetaSnapshot();
 		if (!meta) return null;
 
@@ -1062,6 +1093,7 @@ export class VibeWasmJitHost {
 				modeFlags,
 				cr3,
 				csBase,
+				batchFlags,
 				generation: this.generation,
 				cancelled: false,
 			};
@@ -1077,7 +1109,7 @@ export class VibeWasmJitHost {
 		try {
 			this.syncCompilesThisSlice++;
 			const mod = new WebAssembly.Module(bytes);
-			return this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase);
+			return this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase, batchFlags);
 		} catch {
 			this.stats.compileErrors++;
 			this.blacklistKey(ctxKey, eipKey);
