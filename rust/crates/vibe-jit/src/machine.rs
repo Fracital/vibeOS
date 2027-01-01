@@ -356,14 +356,12 @@ struct Ctx {
 	fastmem_arena: *mut crate::fastmem::FastmemArena,
 	#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 	fastmem_trap: *mut crate::fastmem::SmcTrap,
-	/// Disjoint same-CR3 (supervisor <-> user) TlbSlot pair for in-place CPL 3<->{0,1,2} swaps inside hle_pm_step.
-	/// Stored in Ctx (not JitState) so JitState layout and offset_of! offsets stay unchanged.
-	old_slot_ptr: *mut TlbSlot,
-	peer_slot_ptr: *mut TlbSlot,
-	peer_slot_idx: usize,
-	old_slot_cpl: u8,
-	peer_slot_cpl: u8,
-	peer_active: bool,
+	/// Disjoint same-CR3 per-CPL TlbSlots for in-place CPL swaps (e.g. WinCE 0<->1<->3, Win64 0<->3)
+	/// inside hle_pm_step/hle_swap_cpl64. Stored in Ctx so JitState layout stays unchanged.
+	cpl_slots: [*mut TlbSlot; 4],
+	cpl_slot_idxs: [usize; 4],
+	active_slot_idx: usize,
+	active_slot_cpl: u8,
 	/// Target linear address invalidated by CB_INVLPG_PM during the current jit.run call.
 	invlpg_pending_va: Option<u64>,
 }
@@ -711,12 +709,10 @@ impl JitExecutor {
 				fastmem_arena: std::ptr::null_mut(),
 				#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 				fastmem_trap: std::ptr::null_mut(),
-				old_slot_ptr: std::ptr::null_mut(),
-				peer_slot_ptr: std::ptr::null_mut(),
-				peer_slot_idx: usize::MAX,
-				old_slot_cpl: 0,
-				peer_slot_cpl: 0,
-				peer_active: false,
+				cpl_slots: [std::ptr::null_mut(); 4],
+				cpl_slot_idxs: [usize::MAX; 4],
+				active_slot_idx: 0,
+				active_slot_cpl: 0,
 				invlpg_pending_va: None,
 			}),
 			blocks_seen: 0,
@@ -2353,12 +2349,20 @@ unsafe extern "C" fn in_n_cb(ctx: *mut c_void, port: u16, size: u8) -> u64 {
 	(1u64 << 32) | (v as u64)
 }
 
-unsafe fn swap_active_and_peer_slot(c: &mut Ctx, st: &mut JitState) {
-	let (cur, next) = if c.peer_active {
-		(unsafe { &mut *c.peer_slot_ptr }, unsafe { &mut *c.old_slot_ptr })
-	} else {
-		(unsafe { &mut *c.old_slot_ptr }, unsafe { &mut *c.peer_slot_ptr })
-	};
+unsafe fn swap_active_and_cpl_slot(c: &mut Ctx, st: &mut JitState, target_cpl: u8) {
+	let cur_cpl = c.active_slot_cpl as usize;
+	let next_cpl = target_cpl as usize;
+	if cur_cpl >= 4 || next_cpl >= 4 || cur_cpl == next_cpl {
+		return;
+	}
+	let cur_ptr = c.cpl_slots[cur_cpl];
+	let next_ptr = c.cpl_slots[next_cpl];
+	let next_idx = c.cpl_slot_idxs[next_cpl];
+	if cur_ptr.is_null() || next_ptr.is_null() || cur_ptr == next_ptr || next_idx == c.active_slot_idx {
+		return;
+	}
+	let cur = unsafe { &mut *cur_ptr };
+	let next = unsafe { &mut *next_ptr };
 	cur.tlb_r_len = c.tlb_r_len;
 	std::mem::swap(&mut cur.tlb_r_dirty, &mut c.tlb_r_dirty);
 	cur.tlb_w_len = c.tlb_w_len;
@@ -2383,16 +2387,23 @@ unsafe fn swap_active_and_peer_slot(c: &mut Ctx, st: &mut JitState) {
 	st.jmp_cache = next.jmp_cache.as_mut_ptr();
 	st.jmp_gen = next.jmp_gen;
 	st.tlb_global_epoch = next.global_epoch;
-	c.peer_active = !c.peer_active;
+	c.active_slot_idx = next_idx;
+	c.active_slot_cpl = target_cpl;
 }
 
 unsafe fn hle_swap_cpl64(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	const FLAG_IF: u64 = 0x200;
 	let c_mut = unsafe { &mut *(ctx as *mut Ctx) };
 	let st = unsafe { &mut *st };
+	let cur_slot_cpl = c_mut.active_slot_cpl;
+	let next_slot_cpl = st.cpl as u8;
 	if st.mode != 64
-		|| c_mut.old_slot_ptr.is_null()
-		|| c_mut.peer_slot_ptr.is_null()
+		|| (cur_slot_cpl as usize) >= 4
+		|| (next_slot_cpl as usize) >= 4
+		|| cur_slot_cpl == next_slot_cpl
+		|| c_mut.cpl_slots[cur_slot_cpl as usize].is_null()
+		|| c_mut.cpl_slots[next_slot_cpl as usize].is_null()
+		|| c_mut.cpl_slot_idxs[next_slot_cpl as usize] == c_mut.active_slot_idx
 		|| (st.rflags & (VM | TF)) != 0
 		|| st.cr3_dirty != 0
 		|| (st.irq_pending != 0 && (st.rflags & FLAG_IF) != 0)
@@ -2400,13 +2411,8 @@ unsafe fn hle_swap_cpl64(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	{
 		return 0;
 	}
-	let (cur_slot_cpl, next_slot_cpl) = if c_mut.peer_active {
-		(c_mut.peer_slot_cpl, c_mut.old_slot_cpl)
-	} else {
-		(c_mut.old_slot_cpl, c_mut.peer_slot_cpl)
-	};
 	let cpu = unsafe { &mut *c_mut.cpu };
-	if cpu.sys.cpl != cur_slot_cpl || st.cpl as u8 != next_slot_cpl {
+	if cpu.sys.cpl != cur_slot_cpl {
 		return 0;
 	}
 	let (cs_attr, ss_attr) = if next_slot_cpl == 0 { (0xA9Bu16, 0xC93u16) } else { (0xAFBu16, 0xCF3u16) };
@@ -2428,7 +2434,7 @@ unsafe fn hle_swap_cpl64(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	st.ss_big = cpu.seg[SS].big as u32;
 	st.ras[0].slot = 0;
 	st.ras_top = 0;
-	unsafe { swap_active_and_peer_slot(c_mut, st) };
+	unsafe { swap_active_and_cpl_slot(c_mut, st, next_slot_cpl) };
 	1
 }
 
@@ -2543,22 +2549,17 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 			&& cpu.seg[s].limit == saved_seg[s].limit
 			&& cpu.seg[s].big == saved_seg[s].big
 	});
-	let (cur_slot_cpl, next_slot_cpl) = if c.peer_active && !c.peer_slot_ptr.is_null() {
-		(c.peer_slot_cpl, c.old_slot_cpl)
-	} else if !c.old_slot_ptr.is_null() {
-		(c.old_slot_cpl, c.peer_slot_cpl)
-	} else {
-		(saved_cpl, saved_cpl)
-	};
-	let cur_is_user = cur_slot_cpl == 3;
-	let target_is_user = cpu.sys.cpl == 3;
-	let cross_user_supv = target_is_user != cur_is_user;
+	let cur_slot_cpl = c.active_slot_cpl;
+	let target_cpl = cpu.sys.cpl;
+	let has_cpl_pair = (cur_slot_cpl as usize) < 4
+		&& (target_cpl as usize) < 4
+		&& target_cpl != cur_slot_cpl
+		&& !c.cpl_slots[cur_slot_cpl as usize].is_null()
+		&& !c.cpl_slots[target_cpl as usize].is_null()
+		&& c.cpl_slot_idxs[target_cpl as usize] != c.active_slot_idx;
 	let ss_64_ok = st.mode == 64 && cpu.seg[SS].base == 0 && saved_seg[SS].base == 0;
-	let can_swap_peer = cross_user_supv
-		&& !c.old_slot_ptr.is_null()
-		&& !c.peer_slot_ptr.is_null()
+	let can_swap_peer = has_cpl_pair
 		&& saved_cpl == cur_slot_cpl
-		&& cpu.sys.cpl == next_slot_cpl
 		&& same_cs_geom
 		&& (same_ss_geom || ss_64_ok)
 		&& same_data_sels
@@ -2619,10 +2620,10 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		st.ras[0].slot = 0;
 		st.ras_top = 0;
 	}
-	// Check can_swap_peer (not cross_user_supv) so null old_slot_ptr/peer_slot_ptr is never dereferenced.
+	// Check can_swap_peer so null/unarmed cpl_slots entries are never dereferenced.
 	if !need_exit && can_swap_peer {
 		let c_mut = unsafe { &mut *(ctx as *mut Ctx) };
-		unsafe { swap_active_and_peer_slot(c_mut, st) };
+		unsafe { swap_active_and_cpl_slot(c_mut, st, target_cpl) };
 	}
 	st.cpl = cpu.sys.cpl as u32;
 	if need_exit {
@@ -4156,46 +4157,56 @@ impl BlockExecutor for JitExecutor {
 			self.ctx.fastmem_arena = std::ptr::null_mut();
 			self.ctx.fastmem_trap = std::ptr::null_mut();
 		}
-		self.ctx.old_slot_ptr = std::ptr::null_mut();
-		self.ctx.peer_slot_ptr = std::ptr::null_mut();
-		self.ctx.peer_slot_idx = usize::MAX;
-		self.ctx.peer_active = false;
+		self.ctx.cpl_slots = [std::ptr::null_mut(); 4];
+		self.ctx.cpl_slot_idxs = [usize::MAX; 4];
+		self.ctx.active_slot_idx = self.active_slot;
+		self.ctx.active_slot_cpl = self.slot_keys[self.active_slot].1;
 		if (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
 			let active_idx = self.active_slot;
-			let active_is_user = self.slot_keys[active_idx].1 == 3;
-			// Pick the most recently used opposite-ring slot so 3-ring guests (e.g. WinCE 7.0 CPL 3<->1)
-			// pair CPL 3 with CPL 1 instead of CPL 0.
-			let peer_idx = self.slots.iter().enumerate().filter(|&(i, s)| {
+			let active_cpl = self.slot_keys[active_idx].1 as usize;
+			// Arm every clean same-CR3 slot (CPL 0, 1, 2, 3) so 3-ring guests (WinCE 0<->1<->3)
+			// swap directly between disjoint exact-CPL TlbSlots without exiting Jit::run.
+			let mut chosen: [Option<(usize, u64)>; 4] = [None; 4];
+			if active_cpl < 4 {
+				chosen[active_cpl] = Some((active_idx, tick));
+			}
+			for (i, s) in self.slots.iter().enumerate() {
 				if i == active_idx || !s.valid || s.dirty || s.dirty_nonglobal || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
-					return false;
+					continue;
 				}
 				let k = self.slot_keys[i];
-				k.0 == cur_tlb_key.0
+				let kcpl = k.1 as usize;
+				if kcpl < 4
+					&& kcpl != active_cpl
+					&& k.0 == cur_tlb_key.0
 					&& k.2 == cur_tlb_key.2
 					&& k.3 == cur_tlb_key.3
 					&& k.4 == cur_tlb_key.4
 					&& k.5 == cur_tlb_key.5
 					&& k.6 == cur_tlb_key.6
 					&& k.7 == cur_tlb_key.7
-					&& ((k.1 == 3) != active_is_user)
-			}).max_by_key(|&(_, s)| s.last_used).map(|(i, _)| i);
-			if let Some(pidx) = peer_idx {
-				self.slots[pidx].last_used = tick;
-				if apic_id < VCPU_TRACK {
-					self.slots[pidx].vcpu_mask |= 1u64 << apic_id;
+					&& chosen[kcpl].is_none_or(|(_, lu)| s.last_used > lu)
+				{
+					chosen[kcpl] = Some((i, s.last_used));
 				}
-				let (old_ptr, peer_ptr) = if active_idx < pidx {
-					let (lo, hi) = self.slots.split_at_mut(pidx);
-					(&mut lo[active_idx] as *mut TlbSlot, &mut hi[0] as *mut TlbSlot)
-				} else {
-					let (lo, hi) = self.slots.split_at_mut(active_idx);
-					(&mut hi[0] as *mut TlbSlot, &mut lo[pidx] as *mut TlbSlot)
-				};
-				self.ctx.old_slot_ptr = old_ptr;
-				self.ctx.peer_slot_ptr = peer_ptr;
-				self.ctx.peer_slot_idx = pidx;
-				self.ctx.old_slot_cpl = self.slot_keys[active_idx].1;
-				self.ctx.peer_slot_cpl = self.slot_keys[pidx].1;
+			}
+			if active_cpl < 4 && chosen.iter().enumerate().any(|(c, v)| c != active_cpl && v.is_some()) {
+				for (c, v) in chosen.iter().enumerate() {
+					if c != active_cpl && let Some((pidx, _)) = *v {
+						self.slots[pidx].last_used = tick;
+						if apic_id < VCPU_TRACK {
+							self.slots[pidx].vcpu_mask |= 1u64 << apic_id;
+						}
+					}
+				}
+				// Derive all slot pointers from one base pointer; distinct slot_keys guarantee non-aliasing indices.
+				let slots_base = self.slots.as_mut_ptr();
+				for (c, v) in chosen.iter().enumerate() {
+					if let Some((idx, _)) = *v {
+						self.ctx.cpl_slots[c] = unsafe { slots_base.add(idx) };
+						self.ctx.cpl_slot_idxs[c] = idx;
+					}
+				}
 			}
 		}
 		st.bus_ctx = &mut *self.ctx as *mut Ctx as *mut c_void;
@@ -4209,12 +4220,9 @@ impl BlockExecutor for JitExecutor {
 		};
 		let jit = self.jit.as_mut().unwrap();
 		let exit = jit.run(st);
-		if self.ctx.peer_active {
-			self.active_slot = self.ctx.peer_slot_idx;
-			self.ctx.peer_active = false;
-		}
-		self.ctx.old_slot_ptr = std::ptr::null_mut();
-		self.ctx.peer_slot_ptr = std::ptr::null_mut();
+		self.active_slot = self.ctx.active_slot_idx;
+		self.ctx.cpl_slots = [std::ptr::null_mut(); 4];
+		self.ctx.cpl_slot_idxs = [usize::MAX; 4];
 		#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 		{
 			self.ctx.fastmem_arena = std::ptr::null_mut();

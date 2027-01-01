@@ -438,7 +438,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 30 to 31 for near sti; ret shadow folding in compile.rs.
 // Bumped from 31 to 32 for CB_XSAVE (0xF4), CB_LLDT_NULL (0xF5), and MOV CR0.TS fast path in compile.rs.
 // Bumped from 32 to 33 for CR0.MP/EM/TS, near sti; call, 64-bit CB_INVLPG_PM, and inline RDRAND/RDSEED.
-const AOT_CODEGEN_ABI_VERSION: u32 = 33;
+// Bumped from 33 to 34 for inline #UD/#NM checks in xsave_op() avoiding evict_jmp_cache.
+const AOT_CODEGEN_ABI_VERSION: u32 = 34;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

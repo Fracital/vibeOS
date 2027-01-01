@@ -494,7 +494,13 @@ impl LiveRustReplacer {
 	}
 
 	pub fn scan_and_patch_smp(&mut self, cpu: &Cpu, ap_cpus: &[Cpu], hw: &mut Hw) -> usize {
-		if !self.enabled {
+		// On SMP guests (including on_restore where ap_cpus is passed empty), concurrent
+		// vCPUs and OS page relocation/compression (e.g. Win10 MemCompression) copy
+		// [0xFE, 0x38, 0xC3] bytes to untracked physical addresses (tiny10 KERNEL32!MulDiv,
+		// GetTickCount, lstrcatW at PA 0x11021080/740/fe0; duplicated at shifted offsets
+		// 0xb6308d0/0xba1dfc4), causing #UD (0xC000001D) in csrss.exe -> CRITICAL_PROCESS_DIED
+		// (0xEF) and leaking traps into VDS1 saves.
+		if !self.enabled || !ap_cpus.is_empty() || cpu.sys.cpu_count > 1 {
 			return 0;
 		}
 		if !self.seen_cr3s.contains(&cpu.sys.cr3) && self.seen_cr3s.len() < MAX_SEEN_CR3S {

@@ -6451,6 +6451,29 @@ impl Tr<'_, '_> {
 			self.emit_bail_cur_ip();
 			return true;
 		}
+		// Match vibe-cpu::fpu::exec fault ordering (#UD on missing OSXSAVE, then #NM on CR0.TS)
+		// inline so expected lazy-FPU #NM traps exit with code 1 (TrampFault) instead of calling
+		// HELPER_HLE(CB_XSAVE), returning code 3 (TrampCode3), and calling evict_jmp_cache(st).
+		if matches!(
+			self.ins.mnemonic(),
+			Mnemonic::Xsave
+				| Mnemonic::Xsave64
+				| Mnemonic::Xsaveopt
+				| Mnemonic::Xsaveopt64
+				| Mnemonic::Xsavec
+				| Mnemonic::Xsavec64
+				| Mnemonic::Xrstor
+				| Mnemonic::Xrstor64
+		) {
+			let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+			let osxs = self.b.ins().band_imm_s(cr4, CR4_OSXSAVE as i64);
+			let has_osxs = self.b.ins().icmp_imm_s(IntCC::NotEqual, osxs, 0);
+			self.check(has_osxs, UD);
+		}
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let ts = self.b.ins().band_imm_s(cr0, CR0_TS as i64);
+		let no_ts = self.b.ins().icmp_imm_s(IntCC::Equal, ts, 0);
+		self.check(no_ts, NM);
 		let cur_ip = self.c(self.ins.ip());
 		self.store_state(cur_ip);
 		let f = self.sym(RELOC_HELPER, HELPER_HLE);
