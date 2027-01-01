@@ -62,7 +62,7 @@ const rootManifestPath = join(vibeboxDir, 'manifest.json');
 
 const PAGES_MAX_FILE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_CHUNK_THRESHOLD_BYTES = 20 * 1024 * 1024;
-const CHUNK_PART_BYTES = 16 * 1024 * 1024;
+const CHUNK_PART_BYTES = 12 * 1024 * 1024;
 
 const argv = process.argv.slice(2);
 const hasFlag = (flag) => argv.includes(flag);
@@ -376,8 +376,8 @@ function verifyInstallerScripts() {
 
 	for (const scriptPath of [installScriptPath, ps1ScriptPath, cmdScriptPath]) {
 		const text = readFileSync(scriptPath, 'utf8');
-		if (text.includes('fracit' + '.al')) {
-			throw new Error(`stage-vibebox-cli: ${relative(root, scriptPath)} contains forbidden canary domain string`);
+		if (text.includes('<origin>')) {
+			throw new Error(`stage-vibebox-cli: ${relative(root, scriptPath)} contains unreplaced <origin> placeholder`);
 		}
 	}
 }

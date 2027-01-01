@@ -1019,8 +1019,8 @@ export class RustCursor {
 	}
 
 	private shouldHideHostCursor(el: HTMLElement | null): boolean {
-		if (this.guestDrawsCursor) return true;
 		if (this.isPointerLockedOn(el)) return true;
+		if (this.guestDrawsCursor && this.allowHidden) return true;
 		return this.allowHidden && this.hidden;
 	}
 

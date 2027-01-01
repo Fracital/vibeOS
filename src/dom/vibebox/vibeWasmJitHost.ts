@@ -15,10 +15,13 @@ export interface JitCoreExports {
 	vibe_jit_sync_in?(h: number): number;
 	vibe_jit_sync_out?(h: number): void;
 	vibe_jit_fill_tlb?(h: number, va: number, isWrite: number): number;
+	vibe_jit_io_in?(h: number, port: number, width: number): number;
+	vibe_jit_io_out?(h: number, port: number, val: number, width: number): number;
 	vibe_jit_compile_batch?(h: number, seedsPtr: number, seedCount: number, outLenPtr: number): number;
 	vibe_jit_meta_ptr?(h: number): number;
 	vibe_jit_meta_len?(h: number): number;
 	vibe_jit_flush_code?(h: number): void;
+	vibe_jit_invalidate_page?(h: number, physPage: number): void;
 }
 
 interface CompiledBatch {
@@ -27,6 +30,7 @@ interface CompiledBatch {
 	entries: Array<{ ctxKey: number; eipKey: number }>;
 	pages: number[];
 	cr3: number;
+	lastUsed: number;
 }
 
 interface BlockEntry {
@@ -84,17 +88,20 @@ const HOT_THRESHOLD = 4;
 const MAX_COMPILES_PER_SLICE = 24;
 const MAX_CACHED_BATCHES = 4096;
 const MAX_ASYNC_IN_FLIGHT = 12;
+const MAX_SYNC_COMPILES_PER_SLICE = 2;
+const MAX_SYNC_COMPILE_BYTES = 16_384;
 const MAX_PENDING_QUEUE = 128;
 const MAX_BLACKLIST = 8192;
 const MAX_HOT_COUNTS = 16384;
 const MAX_MISS_COUNTS = 4096;
 const TLB_MISS_COOLDOWN_THRESHOLD = 4;
 const TLB_MISS_COOLDOWN_STEPS = 64;
-const JIT_CHUNK_INSNS = 1_000_000;
-const JIT_RUN_BUDGET = 262_144;
-const INTERP_BAIL_INSNS = 128;
+const JIT_CHUNK_INSNS = 131_072;
+const JIT_RUN_BUDGET = 65_536;
+const INTERP_BAIL_INSNS = 2048;
+const INTERP_WARMUP_INSNS = 512;
 const INTERP_SINGLE_BAIL_INSNS = 1;
-const INTERP_SYNC_REJECT_INSNS = 65_536;
+const INTERP_SYNC_REJECT_INSNS = 8_192;
 
 export class VibeWasmJitHost {
 	private readonly x: JitCoreExports;
@@ -114,6 +121,7 @@ export class VibeWasmJitHost {
 	private blacklistSize = 0;
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
 	private batches = new Map<number, CompiledBatch>();
+	private useClock = 0;
 	private inFlight = new Map<number, Set<number>>();
 	private inFlightJobs = new Set<PendingCompile>();
 	private pendingQueue: PendingCompile[] = [];
@@ -122,8 +130,11 @@ export class VibeWasmJitHost {
 	private cachedBuf: ArrayBufferLike | null = null;
 	private cachedU32: Uint32Array | null = null;
 	private readonly tlbMissFn: (va: number, isWrite: number) => number;
+	private readonly ioInFn: (port: number, width: number) => number;
+	private readonly ioOutFn: (port: number, val: number, width: number) => number;
 	private enabled = true;
 	private consecutiveSyncRejects = 0;
+	private syncCompilesThisSlice = 0;
 
 	readonly stats: JitStats = {
 		enabled: false,
@@ -155,6 +166,12 @@ export class VibeWasmJitHost {
 		}
 		this.tlbMissFn = (va: number, isWrite: number): number => {
 			return this.x.vibe_jit_fill_tlb!(this.h, va >>> 0, isWrite ? 1 : 0);
+		};
+		this.ioInFn = (port: number, width: number): number => {
+			return this.x.vibe_jit_io_in ? (this.x.vibe_jit_io_in(this.h, port >>> 0, width >>> 0) >>> 0) : 0xffffffff;
+		};
+		this.ioOutFn = (port: number, val: number, width: number): number => {
+			return this.x.vibe_jit_io_out ? (this.x.vibe_jit_io_out(this.h, port >>> 0, val >>> 0, width >>> 0) | 0) : 1;
 		};
 	}
 
@@ -351,19 +368,22 @@ export class VibeWasmJitHost {
 			if (p !== skipPhysPage) {
 				const other = this.pageToBatches.get(p);
 				other?.delete(batch);
-				if (other && other.size === 0) this.pageToBatches.delete(p);
+				if (other && other.size === 0) {
+					this.pageToBatches.delete(p);
+					// Unprotect the page in Rust once no cached batch resides on it.
+					this.x.vibe_jit_invalidate_page?.(this.h, p >>> 0);
+				}
 			}
 		}
 	}
 
 	private evictOldestQuarter(): void {
 		const evictCount = Math.max(1, Math.floor(this.batches.size / 4));
-		let removed = 0;
-		for (const [id, batch] of this.batches) {
-			if (removed >= evictCount) break;
-			this.batches.delete(id);
+		const sorted = Array.from(this.batches.values()).sort((a, b) => a.lastUsed - b.lastUsed);
+		for (let i = 0; i < evictCount && i < sorted.length; i++) {
+			const batch = sorted[i];
+			this.batches.delete(batch.id);
 			this.removeBatchReferences(batch);
-			removed++;
 		}
 	}
 
@@ -393,13 +413,17 @@ export class VibeWasmJitHost {
 			}
 		}
 		const set = this.pageToBatches.get(phys);
-		if (!set) return;
-		this.stats.smcInvalidations++;
-		for (const batch of set) {
-			this.batches.delete(batch.id);
-			this.removeBatchReferences(batch, phys);
+		if (set) {
+			this.stats.smcInvalidations++;
+			for (const batch of set) {
+				this.batches.delete(batch.id);
+				this.removeBatchReferences(batch, phys);
+			}
+			this.pageToBatches.delete(phys);
 		}
-		this.pageToBatches.delete(phys);
+		// Always unprotect in Rust so pages that already evicted their JS batches (e.g.
+		// code+data pages like WinCE 0xdc3000) stop trapping into EXIT_SMC forever.
+		this.x.vibe_jit_invalidate_page?.(this.h, phys);
 	}
 
 	private readMetaSnapshot(): { entries: Array<{ eip: number; blockId: number }>; pages: number[] } | null {
@@ -438,6 +462,8 @@ export class VibeWasmJitHost {
 			env: {
 				memory: this.x.memory,
 				tlb_miss: this.tlbMissFn,
+				io_in: this.ioInFn,
+				io_out: this.ioOutFn,
 			},
 		});
 		const run = instance.exports.run as (entryId: number, maxInsns: number) => number;
@@ -452,6 +478,7 @@ export class VibeWasmJitHost {
 			entries: [],
 			pages,
 			cr3,
+			lastUsed: ++this.useClock,
 		};
 		this.batches.set(batch.id, batch);
 
@@ -572,7 +599,10 @@ export class VibeWasmJitHost {
 		const meta = this.readMetaSnapshot();
 		if (!meta) return null;
 
-		const useAsync = this.batches.size > 0 && typeof WebAssembly.compile === 'function';
+		const useAsync =
+			typeof WebAssembly.compile === 'function' &&
+			this.batches.size > 0 &&
+			!(bytes.length <= MAX_SYNC_COMPILE_BYTES && this.syncCompilesThisSlice < MAX_SYNC_COMPILES_PER_SLICE);
 		if (useAsync) {
 			if (this.inFlightJobs.size >= MAX_ASYNC_IN_FLIGHT && this.pendingQueue.length >= MAX_PENDING_QUEUE) {
 				return null;
@@ -599,6 +629,7 @@ export class VibeWasmJitHost {
 		}
 
 		try {
+			this.syncCompilesThisSlice++;
 			const mod = new WebAssembly.Module(bytes);
 			return this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase);
 		} catch {
@@ -623,6 +654,7 @@ export class VibeWasmJitHost {
 		const deadline = now + budgetMs;
 		let total = 0;
 		let compiles = 0;
+		this.syncCompilesThisSlice = 0;
 
 		while (total < maxInsns) {
 			const remMs = deadline - now;
@@ -681,7 +713,8 @@ export class VibeWasmJitHost {
 			}
 
 			if (!entry) {
-				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, INTERP_BAIL_INSNS), Math.min(remMs, 2)) >>> 0;
+				const step = !inMissCooldown && !this.isBlacklisted(ctxKey, eip) ? INTERP_WARMUP_INSNS : INTERP_BAIL_INSNS;
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), Math.min(remMs, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
@@ -696,6 +729,7 @@ export class VibeWasmJitHost {
 			let tlbMissTripped = false;
 			const chunkCap = Math.min(maxInsns - total, JIT_CHUNK_INSNS);
 			while (entry && sliceExecuted < chunkCap) {
+				entry.batch.lastUsed = ++this.useClock;
 				const runBudget = Math.min(chunkCap - sliceExecuted, JIT_RUN_BUDGET);
 				const ran = entry.batch.run(entry.blockId, runBudget) >>> 0;
 				view = this.u32();
@@ -725,14 +759,8 @@ export class VibeWasmJitHost {
 					}
 					break;
 				} else if (reason === EXIT_BUDGET) {
-					now = performance.now();
-					if (now >= deadline || sliceExecuted >= chunkCap) break;
-					const next = ctxMap?.get(eip);
-					if (next) {
-						this.stats.chains++;
-						entry = next;
-						continue;
-					}
+					// Always sync back to vibe-cpu on EXIT_BUDGET (including state-changing io_out exits)
+					// so pending IRQs and timer ticks are delivered promptly instead of chaining.
 					break;
 				} else if (reason === EXIT_SMC) {
 					const phys = view[sBase + ST_MISS_VA_IDX] >>> 0;
@@ -748,6 +776,9 @@ export class VibeWasmJitHost {
 					break;
 				} else if (reason === EXIT_BAIL) {
 					this.stats.bails++;
+					if (this.recordTlbMissExit(ctxKey, eip) || (entryEip !== eip && this.recordTlbMissExit(ctxKey, entryEip))) {
+						tlbMissTripped = true;
+					}
 					break;
 				} else {
 					break;
@@ -766,7 +797,7 @@ export class VibeWasmJitHost {
 			if (lastReason === EXIT_BAIL || lastReason === EXIT_TLB_MISS_R || lastReason === EXIT_TLB_MISS_W || lastReason === EXIT_SMC) {
 				const remAfter = deadline - now;
 				if (remAfter <= 0 || total >= maxInsns) break;
-				const bailStep = tlbMissTripped ? INTERP_BAIL_INSNS : INTERP_SINGLE_BAIL_INSNS;
+				const bailStep = tlbMissTripped && lastReason !== EXIT_BAIL ? INTERP_BAIL_INSNS : INTERP_SINGLE_BAIL_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, bailStep), Math.min(remAfter, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;

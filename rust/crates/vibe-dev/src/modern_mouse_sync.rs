@@ -204,6 +204,8 @@ pub struct ModernMouseSync {
 	last_pos: Option<(i32, i32)>,
 	pending_pre_x: i32,
 	pending_pre_y: i32,
+	pending_dx: i32,
+	pending_dy: i32,
 	pending_nudge_at_ns: Option<u64>,
 	reconnect_attempts: u32,
 	last_reconnect_ns: u64,
@@ -219,6 +221,8 @@ impl ModernMouseSync {
 		self.last_pos = None;
 		self.pending_pre_x = 0;
 		self.pending_pre_y = 0;
+		self.pending_dx = 0;
+		self.pending_dy = 0;
 		self.pending_nudge_at_ns = None;
 		self.reconnect_attempts = 0;
 		self.last_reconnect_ns = 0;
@@ -457,6 +461,8 @@ impl ModernMouseSync {
 
 		if cur_x == tx && cur_y == ty {
 			self.pending_nudge_at_ns = None;
+			self.pending_dx = 0;
+			self.pending_dy = 0;
 			return ModernSyncAction::DirectRamWithNudge { dx: 0, dy: 0 };
 		}
 
@@ -472,13 +478,22 @@ impl ModernMouseSync {
 			}
 			_ => false,
 		};
+		if in_flight {
+			// Reuse the in-flight nudge's actual delta so boundary flips (e.g. tx == 0) do not land 2px off.
+			let adj_x = (tx - self.pending_dx).clamp(0, max_x);
+			let adj_y = (ty - self.pending_dy).clamp(0, max_y);
+			write_i32(ram, t.pos_pa, adj_x);
+			write_i32(ram, t.pos_pa + 4, adj_y);
+			self.pending_pre_x = adj_x;
+			self.pending_pre_y = adj_y;
+			return ModernSyncAction::DirectRamWithNudge { dx: 0, dy: 0 };
+		}
 		write_i32(ram, t.pos_pa, pre_x);
 		write_i32(ram, t.pos_pa + 4, pre_y);
 		self.pending_pre_x = pre_x;
 		self.pending_pre_y = pre_y;
-		if in_flight {
-			return ModernSyncAction::DirectRamWithNudge { dx: 0, dy: 0 };
-		}
+		self.pending_dx = dx;
+		self.pending_dy = dy;
 		self.pending_nudge_at_ns = now_ns;
 		ModernSyncAction::DirectRamWithNudge { dx, dy }
 	}

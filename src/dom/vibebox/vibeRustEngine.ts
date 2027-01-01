@@ -298,9 +298,9 @@ export function filterGuestWindows(windows: readonly GuestWindowInfo[]): GuestWi
 // hides its host DOM cursor and never renders a duplicate disconnected arrow on top of the
 // guest software cursor. All other Windows editions return false because vibeBox blanks their
 // guest cursors directly in RAM (Win16/9x/NT4/2k/XP/7-11).
-export function guestDrawsSoftwareCursorByDefault(config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
-	const key = (config.presetKey ?? '').toLowerCase();
-	return key.includes('wince') || key.includes('reactos');
+export function guestDrawsSoftwareCursorByDefault(_config: Pick<VmConfig, 'osFamily' | 'presetKey'>): boolean {
+	// Keep the zero-lag host DOM cursor visible outside Pointer Lock across all editions.
+	return false;
 }
 
 // Why this VM cannot run on browser vibe-core.wasm yet, or null when Rust runs it directly.
@@ -1002,7 +1002,9 @@ export class VibeRustSession implements VmSession {
 				break;
 			}
 			case 'cursorGuestOwned':
-				this.cursor.setGuestDrawsCursor(ev.active);
+				// Outside Pointer Lock, keep the instant host DOM cursor active instead of hiding
+				// the page cursor behind an unaccelerated guest framebuffer cursor.
+				this.cursor.setGuestDrawsCursor(this.hostDomCursorActive ? false : ev.active);
 				break;
 			case 'hostLaunchApp':
 				// Guest-to-host app bouncing is disabled; guest executables run inside the VM.

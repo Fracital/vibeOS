@@ -187,6 +187,7 @@ impl RustEngine {
 		}
 		if vibe_dev::display_resize::is_wince_guest(&m.board.hw) {
 			m.board.win32k.set_enabled(&mut m.board.hw, false);
+			m.mouse_engine.router.set_wince_mode(true);
 		}
 		m.set_host_dom_cursor_active(false, None);
 		let mut disk_bases: Vec<_> = m
@@ -531,6 +532,7 @@ impl Engine for RustEngine {
 				}
 				ModernSyncAction::UsbTabletAbsolute { .. } => {
 					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+					self.m.board.hw.tick_usb_frame();
 					self.m.board.hw.service();
 					self.m.cpu.sys.halted = false;
 					return;

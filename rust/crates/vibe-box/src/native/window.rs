@@ -99,8 +99,23 @@ pub fn mods_for_key(m: gdk::ModifierType, evdev: u32, down: bool) -> Mods {
 	mods
 }
 
+struct ArcFrameBytes(std::sync::Arc<super::Frame>);
+
+impl AsRef<[u8]> for ArcFrameBytes {
+	fn as_ref(&self) -> &[u8] {
+		&self.0.rgba
+	}
+}
+
 pub fn texture(f: &super::Frame) -> gdk::MemoryTexture {
 	gdk::MemoryTexture::new(f.w as i32, f.h as i32, gdk::MemoryFormat::R8g8b8a8Premultiplied, &glib::Bytes::from(&f.rgba[..]), (f.w * 4) as usize)
+}
+
+/// Zero-copy `MemoryTexture` backed directly by the `Arc<Frame>` pixel buffer.
+pub fn texture_arc(f: std::sync::Arc<super::Frame>) -> gdk::MemoryTexture {
+	let (w, h) = (f.w as i32, f.h as i32);
+	let stride = (f.w * 4) as usize;
+	gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::R8g8b8a8Premultiplied, &glib::Bytes::from_owned(ArcFrameBytes(f)), stride)
 }
 
 /// Detects the active display's scale factor (supporting fractional scaling via GTK 4.14's

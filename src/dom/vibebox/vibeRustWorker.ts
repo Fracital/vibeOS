@@ -161,16 +161,16 @@ const SLOT_BYTES = TILE * TILE * 4;
 // guest instructions one slice may run; the time budget ends most slices first
 const SLICE_MAX_INSTRUCTIONS = 120_000_000;
 // a slice runs the guest this long, then the worker presents and reads messages (input, acks)
-const SLICE_MS = 4;
-// keep slices short while the previous frame is still presenting so frame pacing stays >= 120Hz
-const SLICE_INFLIGHT_MS = 2;
-// brief contiguous slice boost right after user input (keys/click/wheel) without dropping below 120Hz
-const INPUT_BURST_SLICE_MS = 5;
+const SLICE_MS = 8;
+// keep slices short while the previous frame is still presenting without 500 Hz churn
+const SLICE_INFLIGHT_MS = 4;
+// brief contiguous slice boost right after user input (keys/click/wheel)
+const INPUT_BURST_SLICE_MS = 8;
 const INPUT_BURST_WINDOW_MS = 120;
 // adaptive slice ramp for CPU-bound guests when no frame is in flight, no frame was emitted,
 // and no user input is pending; resets immediately on input, frame output, or halt
 const BUSY_SLICE_STEP_MS = 2;
-const BUSY_SLICE_MAX_MS = 12;
+const BUSY_SLICE_MAX_MS = 16;
 const BUSY_STREAK_THRESHOLD = 2;
 let inputBurstUntilMs = 0;
 let consecutiveBusySlices = 0;
@@ -193,8 +193,8 @@ const FRAME_ACK_WATCHDOG_MS = 500;
 const STATS_MS = 500;
 // cursor shape: polled at 250Hz (4ms) while active, backed off when busy CPU-bound or halted
 const CURSOR_POLL_MS = 4;
-const CURSOR_POLL_BUSY_MS = 16;
-const CURSOR_POLL_HALTED_MS = 50;
+const CURSOR_POLL_BUSY_MS = 8;
+const CURSOR_POLL_HALTED_MS = 16;
 // the threaded module's memory: 32 MiB initial as linked, 4 GiB maximum (XP's disk fits)
 const MT_INITIAL_PAGES = 512;
 const MT_MAXIMUM_PAGES = 65536;
@@ -362,6 +362,8 @@ type QueuedMouse = { kind: 'pointer' | 'button'; x: number; y: number; buttons: 
 const queuedMouse: QueuedMouse[] = [];
 let guestRunSeq = 0;
 let lastEdgeRunSeq = -1;
+let edgeWaitSlices = 0;
+const MAX_EDGE_WAIT_SLICES = 2;
 let lastPointerX: number | null = null;
 let lastPointerY: number | null = null;
 const MIC_BUF_CAP = 16384;
@@ -782,12 +784,11 @@ function usesJsCursorBlanking(): boolean {
 	return cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4' || cursorEraSet === 'win2k';
 }
 
-// Disable Rust's synchronous full-RAM cursor suppressor for JS-blanked eras as well as DOS,
-// WinCE, and ReactOS guests where it triggers costly scans without a matching cursor layout.
+// Disable Rust's synchronous full-RAM cursor suppressor for JS-blanked eras and DOS.
+// WinCE and ReactOS use O(1) verified struct/prologue suppressors in mouse.rs.
 function shouldDisableRustCursorSuppression(): boolean {
 	if (usesJsCursorBlanking()) return true;
-	if (cursorEraSet === null || cursorEraSet === 'wince' || cursorEraSet === 'reactos') return true;
-	return Boolean(guestName && /win(?:dows\s*)?ce|reactos/i.test(guestName));
+	return cursorEraSet === null;
 }
 
 function shouldSkipLegacyWindowScan(): boolean {
@@ -800,7 +801,8 @@ function shouldSkipLegacyWindowScan(): boolean {
 function shouldSkipLegacyCursorScan(): boolean {
 	if (!lastGraphical || !x || !h) return true;
 	if (x.vibe_ram_len(h) >= LEGACY_SCAN_RAM_LIMIT) return true;
-	return cursorEraSet === null || isModernCursorEra();
+	if (cursorEraSet === null || isModernCursorEra() || cursorEraSet === 'wince' || cursorEraSet === 'reactos') return true;
+	return Boolean(guestName && /win(?:dows\s*)?ce|reactos/i.test(guestName));
 }
 
 function maybeNudgeEraseBakedCursor(): void {
@@ -1578,9 +1580,7 @@ function present(now: number): void {
 				const r = (first + i) * 4;
 				const words = rects[r + 2] * rects[r + 3];
 				const srcWordOff = atlasU32 + i * slotWords;
-				for (let k = 0; k < words; k++) {
-					pixelsU32[offU32 + k] = srcU32[srcWordOff + k];
-				}
+				pixelsU32.set(srcU32.subarray(srcWordOff, srcWordOff + words), offU32);
 				offU32 += words;
 			}
 			off = offU32 << 2;
@@ -1820,14 +1820,31 @@ function applyQueuedMouse(q: QueuedMouse): void {
 
 /** Applies queued input after a guest slice: moves in order, stopping after one button edge. */
 function drainQueuedMouse(): void {
+	if (queuedMouse.length === 0) {
+		edgeWaitSlices = 0;
+		return;
+	}
+	if (
+		queuedMouse[0].edge &&
+		(x?.vibe_mouse_transport?.(h) ?? 0) === 5 &&
+		x?.vibe_input_state &&
+		((x.vibe_input_state(h) >>> 8) & 0xff) > 0 &&
+		edgeWaitSlices < MAX_EDGE_WAIT_SLICES
+	) {
+		edgeWaitSlices++;
+		wakeOnInput();
+		return;
+	}
 	while (queuedMouse.length > 0) {
 		const q = queuedMouse.shift()!;
 		applyQueuedMouse(q);
 		if (q.edge) {
+			edgeWaitSlices = 0;
 			lastEdgeRunSeq = guestRunSeq;
 			break;
 		}
 	}
+	if (queuedMouse.length === 0) edgeWaitSlices = 0;
 	if (queuedMouse.length > 0) wakeOnInput();
 }
 

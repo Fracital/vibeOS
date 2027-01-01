@@ -14802,6 +14802,7 @@ export function mountWinCe100InViewport(
 				systemProvider: win32SystemProvider,
 				memoryMb: 24,
 				maxMemoryMb: 64,
+				pid: 1201,
 				env,
 				netTransport,
 				callbacks: {
@@ -14824,10 +14825,14 @@ export function mountWinCe100InViewport(
 			});
 			if (disposed || !renderer) return;
 
-			// Give filesys.exe a bounded warm-up slice to initialize wceobstr.dat and IPC handles
-			// before shell32.exe starts querying object store / shell IPC.
-			await fsKernel.runFrame(50_000, 50);
-			if (disposed || !renderer) return;
+			// Give filesys.exe bounded warm-up rounds to initialize wceobstr.dat and FILESYS_API_*
+			// IPC objects before shell32.exe executes coredll.dll DllMain.
+			for (let i = 0; i < 10; i++) {
+				await fsKernel.runFrame(100_000, 50);
+				if (disposed || !renderer) return;
+				const started = (fsKernel.win32 as any)?.sharedIpc?.events?.get('filesys_started_event');
+				if (started?.signaled) break;
+			}
 
 			callbacks.onStatus?.('Starting shell32.exe...');
 			const treeSink = createCoalescedTreeSink((tree) => {
@@ -14852,6 +14857,7 @@ export function mountWinCe100InViewport(
 				systemProvider: win32SystemProvider,
 				memoryMb: 24,
 				maxMemoryMb: 64,
+				pid: 1202,
 				env,
 				netTransport,
 				callbacks: {

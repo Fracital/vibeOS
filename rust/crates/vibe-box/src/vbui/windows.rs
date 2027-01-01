@@ -225,10 +225,6 @@ fn is_vm_chrome_cursor(raw_name: &str) -> bool {
 }
 
 fn apply_view_cursor(v: &mut ViewWin, raw_name: &str) {
-	if !v.guest_cursor_suppressed && is_vm_runtime_title(&v.title) && !is_vm_chrome_cursor(raw_name) {
-		v.picture.set_cursor_from_name(Some("none"));
-		return;
-	}
 	if let Some(era) = v.cursor_era {
 		let scale = crate::win_cursors::cursor_scale_for_widget(&v.picture);
 		let cur = crate::win_cursors::cursor_for(era, raw_name, scale);
@@ -240,8 +236,9 @@ fn apply_view_cursor(v: &mut ViewWin, raw_name: &str) {
 	}
 }
 
-/// Updates whether the matching VM has confirmed guest software cursor suppression. While false,
-/// the host GTK4 cursor stays hidden (`none`) except over VM chrome resize handles.
+/// Updates whether the matching VM has confirmed guest software cursor suppression. The host GTK4
+/// cursor stays visible (era-matched or default) so the user never sees a hidden pointer behind a
+/// slow guest software cursor.
 pub fn set_vm_cursor_suppressed(vm_name: &str, suppressed: bool) {
 	let key = vm_name.trim().to_ascii_lowercase();
 	with_ui(|ui| {
@@ -249,14 +246,10 @@ pub fn set_vm_cursor_suppressed(vm_name: &str, suppressed: bool) {
 			if matches_vm_view(&v.title, &key) {
 				if v.guest_cursor_suppressed != suppressed {
 					v.guest_cursor_suppressed = suppressed;
-					if suppressed {
-						if let Some(ref cur) = v.vm_cursor {
-							v.picture.set_cursor(Some(cur));
-						} else {
-							apply_view_cursor(v, "arrow");
-						}
+					if let Some(ref cur) = v.vm_cursor {
+						v.picture.set_cursor(Some(cur));
 					} else {
-						v.picture.set_cursor_from_name(Some("none"));
+						apply_view_cursor(v, "arrow");
 					}
 				}
 			}
@@ -373,14 +366,14 @@ pub fn set_vm_cursor_bitmap(
 					cur
 				};
 				v.vm_cursor = Some(cursor.clone());
-				if v.guest_cursor_suppressed || !is_vm_runtime_title(&v.title) {
-					v.picture.set_cursor(Some(&cursor));
-				} else {
-					v.picture.set_cursor_from_name(Some("none"));
-				}
+				v.picture.set_cursor(Some(&cursor));
 			}
 		}
 	});
+}
+
+pub fn has_any_window() -> bool {
+	with_ui(|ui| ui.views.values().any(|v| matches!(v.shell, Shell::Window(_)))).unwrap_or(false)
 }
 
 /// An app event, on the GTK thread.
@@ -397,8 +390,6 @@ pub fn event(ev: AppEvent) {
 						if is_vm_chrome_cursor(&name) {
 							let css = normalize_host_cursor(&name);
 							v.picture.set_cursor_from_name(Some(css));
-						} else if !v.guest_cursor_suppressed && is_vm_runtime_title(&v.title) {
-							v.picture.set_cursor_from_name(Some("none"));
 						} else if let Some(ref cur) = v.vm_cursor {
 							v.picture.set_cursor(Some(cur));
 						} else {
@@ -1026,7 +1017,7 @@ fn present(id: &str) {
 			return;
 		}
 		v.frame_seq = f.seq;
-		v.picture.set_paintable(Some(&native_window::texture(&f)));
+		v.picture.set_paintable(Some(&native_window::texture_arc(f)));
 	});
 }
 

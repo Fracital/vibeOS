@@ -884,7 +884,8 @@ impl Svga {
 		}
 	}
 
-	fn mark_full_dirty(&mut self) {
+	/// Marks the whole visible frame dirty (for example after direct VRAM writes from the WASM JIT TLB).
+	pub fn mark_full_dirty(&mut self) {
 		let (_, yres, _, _, _, _) = self.active_geometry();
 		self.clear_dirty_pages();
 		self.dirty = true;
@@ -909,7 +910,8 @@ impl Svga {
 	}
 
 	#[inline]
-	fn mark_dirty_range(&mut self, off: usize, len: usize) {
+	/// Marks a byte range in flat VRAM dirty for both render() and Display::present().
+	pub fn mark_dirty_range(&mut self, off: usize, len: usize) {
 		if len == 0 {
 			return;
 		}

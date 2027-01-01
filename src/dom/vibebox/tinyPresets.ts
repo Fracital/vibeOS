@@ -26,7 +26,9 @@ export interface TinyPresetSeed {
 }
 
 const EDGE_VIBEDOS_BASE = 'https://pages.eli.gift/vibedos';
-const EDGE_EXTENTS_BASE = `${EDGE_VIBEDOS_BASE}/catalogs/extents`;
+const EXTENT_CACHE_VERSION = '20261229';
+const EDGE_EXTENTS_BASE = 'https://vibedos-catalog.pages.dev/vibedos/catalogs/extents';
+const edgeExtentUrl = (osId: string): string => `${EDGE_EXTENTS_BASE}/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
 
 export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 	{
@@ -54,7 +56,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'win7.vext.br',
-				url: `${EDGE_EXTENTS_BASE}/win7.vext.br`,
+				url: edgeExtentUrl('win7'),
 				size: 34_359_738_368,
 				async: true,
 				fixedChunkSize: 262_144,
@@ -87,7 +89,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'win10.vext.br',
-				url: `${EDGE_EXTENTS_BASE}/win10.vext.br`,
+				url: edgeExtentUrl('win10'),
 				size: 4_294_967_296,
 				async: true,
 				fixedChunkSize: 262_144,
@@ -120,7 +122,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'win81.vext.br',
-				url: `${EDGE_EXTENTS_BASE}/win81.vext.br`,
+				url: edgeExtentUrl('win81'),
 				size: 12_884_901_888,
 				async: true,
 				fixedChunkSize: 262_144,
@@ -153,7 +155,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 				kind: 'hda',
 				source: 'remote',
 				label: 'win11.vext.br',
-				url: `${EDGE_EXTENTS_BASE}/win11.vext.br`,
+				url: edgeExtentUrl('win11'),
 				size: 21_474_836_480,
 				async: true,
 				fixedChunkSize: 262_144,

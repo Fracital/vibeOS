@@ -3523,6 +3523,7 @@ export class Win32HleSubsystem {
 		}
 		const wasWaiting = this.waitingForMessage || this.waitingForConsoleInput;
 		this.waitingForMessage = false;
+		const targetTid = this.resolveMessageTargetTid(msg);
 		if (msg.message === WM_MOUSEMOVE && this.messageQueue.length > 0) {
 			const tail = this.messageQueue[this.messageQueue.length - 1];
 			if (tail.message === WM_MOUSEMOVE && tail.hwnd === msg.hwnd) {
@@ -3531,11 +3532,17 @@ export class Win32HleSubsystem {
 				tail.time = msg.time;
 				tail.ptX = msg.ptX;
 				tail.ptY = msg.ptY;
+				if (targetTid !== 0) {
+					this.threads.wakeCooperativeThreads(targetTid);
+				}
 				if (wasWaiting) this.onWake?.();
 				return;
 			}
 		}
 		this.messageQueue.push(msg);
+		if (targetTid !== 0) {
+			this.threads.wakeCooperativeThreads(targetTid);
+		}
 		if (wasWaiting) this.onWake?.();
 	}
 
@@ -3724,6 +3731,26 @@ export class Win32HleSubsystem {
 		}
 	}
 
+	private dupIpcSeq = 0;
+
+	private resolveProcessSubsystem(hProc: number): Win32HleSubsystem {
+		const h = hProc >>> 0;
+		if (h === 0 || h === 0xffff_ffff) return this;
+		const targetPid =
+			this.openProcessHandles.get(h) ??
+			((h & 0xffff_0000) === 0x0009_0000 ? (h & 0xffff) : null);
+		if (targetPid === null || targetPid === this.pid) return this;
+		for (const inst of this.sharedIpc.instances) {
+			if (inst.pid === targetPid) return inst;
+		}
+		if (targetPid === 0 && this.sharedIpc.instances.size > 1) {
+			for (const inst of this.sharedIpc.instances) {
+				if (inst !== this) return inst;
+			}
+		}
+		return this;
+	}
+
 	private createOrOpenSharedEvent(
 		manualReset: boolean,
 		initialState: boolean,
@@ -3747,6 +3774,7 @@ export class Win32HleSubsystem {
 			}
 			entry.handles.set(this, localExisting);
 			this.sharedEventNamesByHandle.set(localExisting >>> 0, normName);
+			this.mem.setLastError(183); // ERROR_ALREADY_EXISTS
 			return localExisting;
 		}
 		const shared = this.sharedIpc.events.get(normName);
@@ -3754,6 +3782,7 @@ export class Win32HleSubsystem {
 			const h = this.threads.createEvent(shared.manualReset, shared.signaled, normName);
 			shared.handles.set(this, h);
 			this.sharedEventNamesByHandle.set(h >>> 0, normName);
+			this.mem.setLastError(183); // ERROR_ALREADY_EXISTS
 			return h;
 		}
 		const h = this.threads.createEvent(manualReset, initialState, normName);
@@ -3764,6 +3793,7 @@ export class Win32HleSubsystem {
 			handles: new Map([[this, h]]),
 		});
 		this.sharedEventNamesByHandle.set(h >>> 0, normName);
+		this.mem.setLastError(0);
 		return h;
 	}
 
@@ -5579,6 +5609,8 @@ export class Win32HleSubsystem {
 			framebuffer: surface.rgba,
 			surface,
 			dirty: true,
+			needsPaint: true,
+			hasUpdateRegion: true,
 			userData: 0,
 			checkedState: 0,
 			extraBytes: new Map(),
@@ -10984,25 +11016,116 @@ export class Win32HleSubsystem {
 
 			case 'DuplicateHandle': {
 				// BOOL DuplicateHandle(hSrcProc, hSrc, hDstProc, lpTargetHandle, dwDesiredAccess, bInherit, dwOptions)
+				const hSrcProc = this.readArg(cpu, 0) >>> 0;
 				const hSource = this.readArg(cpu, 1) >>> 0;
+				const hDstProc = this.readArg(cpu, 2) >>> 0;
 				const lpTarget = this.readArg(cpu, 3);
 				const dwOptions = this.readArg(cpu, 6) >>> 0;
 				const closeSource = (dwOptions & 1) !== 0; /* DUPLICATE_CLOSE_SOURCE */
+				const srcProc = this.resolveProcessSubsystem(hSrcProc);
+				const dstProc = this.resolveProcessSubsystem(hDstProc);
 				let hDup = hSource;
-				const mapRec = this.fileMappings.get(hSource);
-				if (mapRec) {
-					hDup = this.nextFileMapping;
-					this.nextFileMapping += 4;
-					this.fileMappings.set(hDup, mapRec);
-					if (closeSource) {
-						this.fileMappings.delete(hSource);
-					} else if (mapRec.sharedEntry) {
-						mapRec.sharedEntry.handleCount += 1;
+				if (srcProc === dstProc) {
+					const mapRec = srcProc.fileMappings.get(hSource);
+					if (mapRec) {
+						hDup = srcProc.nextFileMapping;
+						srcProc.nextFileMapping += 4;
+						srcProc.fileMappings.set(hDup, mapRec);
+						if (closeSource) {
+							srcProc.fileMappings.delete(hSource);
+						} else if (mapRec.sharedEntry) {
+							mapRec.sharedEntry.handleCount += 1;
+						}
+					} else {
+						const dupSync = srcProc.threads.duplicateSyncHandle(hSource, closeSource);
+						if (dupSync !== null) {
+							hDup = dupSync;
+							const evName = srcProc.sharedEventNamesByHandle.get(hSource);
+							if (evName) {
+								srcProc.sharedEventNamesByHandle.set(hDup >>> 0, evName);
+								if (closeSource) srcProc.sharedEventNamesByHandle.delete(hSource);
+							}
+							const mxName = srcProc.sharedMutexNamesByHandle.get(hSource);
+							if (mxName) {
+								srcProc.sharedMutexNamesByHandle.set(hDup >>> 0, mxName);
+								if (closeSource) srcProc.sharedMutexNamesByHandle.delete(hSource);
+							}
+						}
 					}
 				} else {
-					const dupSync = this.threads.duplicateSyncHandle(hSource, closeSource);
-					if (dupSync !== null) {
-						hDup = dupSync;
+					const mapRec = srcProc.fileMappings.get(hSource);
+					if (mapRec) {
+						let sharedEntry = mapRec.sharedEntry;
+						if (!sharedEntry) {
+							const synthName = `__dup_map_${srcProc.pid}_${++this.dupIpcSeq}`;
+							sharedEntry = {
+								name: synthName,
+								bytes: new Uint8Array(Math.max(4096, mapRec.size)),
+								size: mapRec.size,
+								handleCount: 1,
+								views: new Set(),
+							};
+							mapRec.sharedEntry = sharedEntry;
+							this.sharedIpc.fileMappings.set(synthName, sharedEntry);
+						}
+						hDup = dstProc.nextFileMapping;
+						dstProc.nextFileMapping += 4;
+						dstProc.fileMappings.set(hDup, {
+							fileHandle: mapRec.fileHandle,
+							size: mapRec.size,
+							sharedEntry,
+						});
+						if (closeSource) {
+							srcProc.fileMappings.delete(hSource);
+						} else {
+							sharedEntry.handleCount += 1;
+						}
+					} else {
+						const info = srcProc.threads.getSyncObjectInfo(hSource);
+						if (info) {
+							if (info.kind === 'event') {
+								let normName = srcProc.sharedEventNamesByHandle.get(hSource);
+								let entry = normName ? this.sharedIpc.events.get(normName) : undefined;
+								if (!normName || !entry) {
+									normName = `__dup_ev_${srcProc.pid}_${++this.dupIpcSeq}`;
+									entry = {
+										name: normName,
+										manualReset: info.manualReset,
+										signaled: info.signaled,
+										handles: new Map([[srcProc, hSource]]),
+									};
+									this.sharedIpc.events.set(normName, entry);
+									srcProc.sharedEventNamesByHandle.set(hSource, normName);
+								}
+								hDup = dstProc.threads.createEvent(info.manualReset, info.signaled, null);
+								entry.handles.set(dstProc, hDup >>> 0);
+								dstProc.sharedEventNamesByHandle.set(hDup >>> 0, normName);
+								if (closeSource) {
+									entry.handles.delete(srcProc);
+									srcProc.sharedEventNamesByHandle.delete(hSource);
+									srcProc.threads.closeHandle(hSource);
+								}
+							} else if (info.kind === 'mutex') {
+								let normName = srcProc.sharedMutexNamesByHandle.get(hSource);
+								if (!normName) {
+									normName = `__dup_mx_${srcProc.pid}_${++this.dupIpcSeq}`;
+									srcProc.registerSharedMutex(normName, hSource);
+								}
+								hDup = dstProc.threads.createMutex(false, null);
+								dstProc.registerSharedMutex(normName, hDup >>> 0);
+								if (closeSource) {
+									const entry = this.sharedIpc.mutexes.get(normName);
+									if (entry) entry.handles.delete(srcProc);
+									srcProc.sharedMutexNamesByHandle.delete(hSource);
+									srcProc.threads.closeHandle(hSource);
+								}
+							} else if (info.kind === 'semaphore') {
+								hDup = dstProc.threads.createSemaphore(info.count, info.maxCount, null);
+								if (closeSource) {
+									srcProc.threads.closeHandle(hSource);
+								}
+							}
+						}
 					}
 				}
 				if (lpTarget !== 0) {
@@ -11806,8 +11929,17 @@ export class Win32HleSubsystem {
 				// HANDLE OpenMutexW(DWORD dwDesiredAccess, BOOL bInheritHandle, LPCWSTR lpName)
 				const lpName = this.readArg(cpu, 2);
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'OpenMutexW') : '';
-				const h = name ? this.threads.openMutex(name) : 0;
-				if (h !== 0) this.registerSharedMutex(name, h);
+				let h = name ? this.threads.openMutex(name) : 0;
+				if (h === 0 && name) {
+					const normName = name.toLowerCase();
+					const shared = this.sharedIpc.mutexes.get(normName);
+					if (shared) {
+						h = this.threads.createMutex(false, normName, this.threads.getCurrentTid());
+						this.registerSharedMutex(normName, h);
+					}
+				} else if (h !== 0) {
+					this.registerSharedMutex(name, h);
+				}
 				if (h === 0) {
 					this.mem.setLastError(2); // ERROR_FILE_NOT_FOUND
 				} else {
@@ -13085,9 +13217,14 @@ export class Win32HleSubsystem {
 				const bInitialOwner = this.readArg(cpu, 1) !== 0;
 				const lpName = this.readArg(cpu, 2);
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateMutexW') : null;
+				const normName = name ? name.toLowerCase() : null;
+				const existed = normName
+					? (this.threads.openMutex(normName) !== 0 || this.sharedIpc.mutexes.has(normName))
+					: false;
 				const h = this.threads.createMutex(bInitialOwner, name, this.threads.getCurrentTid());
 				this.registerSharedMutex(name, h);
 				if (bInitialOwner) this.notifySharedMutexAcquired(h);
+				this.mem.setLastError(existed ? 183 : 0); // ERROR_ALREADY_EXISTS
 				this.returnStdcall(cpu, h, 3);
 				return;
 			}
@@ -13098,9 +13235,14 @@ export class Win32HleSubsystem {
 				const dwFlags = this.readArg(cpu, 2) >>> 0;
 				const bInitialOwner = (dwFlags & 0x0000_0001) !== 0;
 				const name = lpName !== 0 ? this.readStr(lpName, fn === 'CreateMutexExW') : null;
+				const normName = name ? name.toLowerCase() : null;
+				const existed = normName
+					? (this.threads.openMutex(normName) !== 0 || this.sharedIpc.mutexes.has(normName))
+					: false;
 				const h = this.threads.createMutex(bInitialOwner, name, this.threads.getCurrentTid());
 				this.registerSharedMutex(name, h);
 				if (bInitialOwner) this.notifySharedMutexAcquired(h);
+				this.mem.setLastError(existed ? 183 : 0); // ERROR_ALREADY_EXISTS
 				this.returnStdcall(cpu, h, 4);
 				return;
 			}
@@ -22297,6 +22439,8 @@ export class Win32HleSubsystem {
 			framebuffer: surface.rgba,
 			surface,
 			dirty: true,
+			needsPaint: true,
+			hasUpdateRegion: true,
 			userData: dwInitParam,
 			checkedState: 0,
 			extraBytes: dlgExtraBytes,
@@ -35688,6 +35832,8 @@ export class Win32HleSubsystem {
 					framebuffer: dlgSurf.rgba,
 					surface: dlgSurf,
 					dirty: true,
+					needsPaint: true,
+					hasUpdateRegion: true,
 					userData: 0,
 					checkedState: 0,
 					extraBytes: new Map(),

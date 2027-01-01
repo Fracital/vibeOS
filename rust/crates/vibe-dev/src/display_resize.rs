@@ -4278,7 +4278,7 @@ const KNOWN_9X_PAGING: &[Paging] = &[
 /// and stock desktop page table candidates (never scans physical RAM).
 fn probe_known_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
 	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
-	let is_64 = (cpu.sys.efer & 0x400) != 0;
+	let is_64 = cpu.mode == Mode::Bits64;
 	if is_64 {
 		for &base in KNOWN_USER32_X64_BASES {
 			if let Some(t) = inspect_user32_pe(cpu, ram, base, true, false) {
@@ -4339,7 +4339,7 @@ fn probe_known_user32(cpu: &Cpu, ram: &Ram) -> Option<User32Target> {
 /// its `OptionalHeader.ImageBase` in either the current address space or the desktop's page
 /// tables (`guest_windows::detect`), so it works even while the CPU is halted at CPL 0.
 fn discover_user32_phys(cpu: &Cpu, ram: &Ram, screen_w: i32, screen_h: i32) -> Option<User32Target> {
-	let is_64 = (cpu.sys.efer & 0x400) != 0;
+	let is_64 = cpu.mode == vibe_cpu::Mode::Bits64;
 	let log_en = std::env::var_os("VIBEBOX_RESIZE_LOG").is_some();
 
 	if !cpu.sys.protected() || !cpu.sys.paging() || cpu.sys.cr3 == 0 || screen_w <= 0 || screen_h <= 0 {

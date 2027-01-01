@@ -1552,7 +1552,7 @@ export class VibeDosDedicatedWorker {
 		// Microsoft Serial Mouse" and "Insert Disk" popups on boot (e.g. Windows NT 4.0).
 		const serialMouseEnabled =
 			msg.serialMouseEnabled ??
-			!/winnt(?:31|35|4)|win2k|winxp|xp\.img|win95|windows95|wince|win7|tiny7|win81|tiny81|win10|tiny10|win11|tiny11|reactos/i.test(
+			!/winnt(?:31|35|4)|win2k|winxp|xp\.img|win95|windows95|wince|vista|tinyvista|win7|tiny7|win81|tiny81|win10|tiny10|win11|tiny11|reactos/i.test(
 				this.lastHdaRemote?.url ?? ''
 			);
 		this.lastSerialMouseEnabled = serialMouseEnabled;
@@ -1580,7 +1580,7 @@ export class VibeDosDedicatedWorker {
 
 			// 64-bit Windows guests (tiny81/11, winxp-x64, explicit x64) use guestKernelHle64 on X64Engine, NOT 32-bit
 			// guestKernelHle; tiny7 and tiny10 are 32-bit x86 and keep 32-bit guestKernelHle.
-			const is64BitGuest = /tiny(?:81|11)|win(?:xp|7|81|10|11).*(?:x64|64)|(?:^|[/_-])x64(?:[._-]|$)/i.test(
+			const is64BitGuest = /tiny(?:81|11)|win(?:81|11)\.vext|win(?:xp|7|81|10|11).*(?:x64|64)|(?:^|[/_-])x64(?:[._-]|$)/i.test(
 				this.lastHdaRemote?.url ?? ''
 			);
 			const guestKernelHle32 = guestKernelHle && !is64BitGuest;

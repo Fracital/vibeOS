@@ -248,7 +248,7 @@ impl MouseRouter {
 		if self.wince_mode {
 			Self::push_ps2_wince_exact(chip, hx, hy, buttons, buttons);
 		} else {
-			chip.push_mouse(hx, hy, buttons);
+			Self::push_ps2_unaccel(chip, hx, hy, buttons, buttons);
 		}
 	}
 
@@ -260,14 +260,7 @@ impl MouseRouter {
 	///   PS/2 8042 aux queue and guest driver ring-buffer capacity instead of evicting packets.
 	fn push_ps2_unaccel(chip: &mut Chipset, dx: i32, dy: i32, buttons: u8, prev_buttons: u8) {
 		const MAX_PS2_PACKET_STEP: i32 = 127;
-		const MAX_PS2_UNACCEL_PACKETS: i32 = 12;
-		let unaccel = MAX_UNACCEL_MOUSE_STEP.max(1);
-		let max_delta = dx.abs().max(dy.abs());
-		let limit = if max_delta <= unaccel * MAX_PS2_UNACCEL_PACKETS {
-			unaccel
-		} else {
-			MAX_PS2_PACKET_STEP
-		};
+		let limit = MAX_PS2_PACKET_STEP;
 		let mut rx = dx;
 		let mut ry = dy;
 		if rx == 0 && ry == 0 {
@@ -470,7 +463,8 @@ impl MouseRouter {
 						t.serial_mouse.reset_fraction();
 						t.serial_mouse.on_pointer_move(&mut ctx, -(w as f64 + 32.0), -(h as f64 + 32.0), b, 127.0);
 					} else {
-						t.serial_mouse.on_pointer_move(&mut ctx, ix, iy, b, MAX_UNACCEL_MOUSE_STEP as f64);
+						let step = if ix.abs().max(iy.abs()) > 24.0 { 127.0 } else { MAX_UNACCEL_MOUSE_STEP as f64 };
+						t.serial_mouse.on_pointer_move(&mut ctx, ix, iy, b, step);
 					}
 				});
 			}
@@ -784,6 +778,9 @@ const OCR_FIRST: u32 = 32512;
 const OCR_LAST: u32 = 32672;
 const RT_CURSOR: u32 = 1;
 const CURSORF_ACON: u32 = 0x8;
+#[cfg(target_arch = "wasm32")]
+const SLICE_WORDS: usize = (4 * 1024 * 1024) >> 2;
+#[cfg(not(target_arch = "wasm32"))]
 const SLICE_WORDS: usize = (32 * 1024 * 1024) >> 2;
 const MAX_CANDIDATES: usize = 32;
 const POS_WINDOW_WORDS: isize = 0x800 >> 2;
@@ -1471,10 +1468,14 @@ pub struct ModernCursorSuppressor {
 	color_handles: HashSet<u32>,
 	blanked_handles: HashSet<u32>,
 	surface_pas: HashMap<u32, usize>,
+	/// Handles absent after a full surface scan, preventing repeated full-RAM rescans per poll.
+	failed_handles: HashSet<u32>,
 	blanked_chunk_pas: HashSet<usize>,
 	surf_scan_at: usize,
 	blanked_chunks: Vec<BlankedChunk>,
 	suppress_retries: u32,
+	/// Poll ticks remaining before `SuppressPhase::Failed` retries `Idle`.
+	suppress_retry_cooldown: u32,
 	win7_layout: bool,
 	winxp_x64_layout: bool,
 	saved_surfaces: HashMap<u32, SavedSurfaceBitmap>,
@@ -1505,10 +1506,12 @@ impl Default for ModernCursorSuppressor {
 			color_handles: HashSet::new(),
 			blanked_handles: HashSet::new(),
 			surface_pas: HashMap::new(),
+			failed_handles: HashSet::new(),
 			blanked_chunk_pas: HashSet::new(),
 			surf_scan_at: 0,
 			blanked_chunks: Vec::new(),
 			suppress_retries: 0,
+			suppress_retry_cooldown: 0,
 			win7_layout: false,
 			winxp_x64_layout: false,
 			saved_surfaces: HashMap::new(),
@@ -1782,6 +1785,9 @@ impl ModernCursorSuppressor {
 
 	fn is_pair_at(&self, ram: &[u8], idx: usize) -> bool {
 		let step = self.ptr_bytes >> 2;
+		if idx.saturating_add(step * 2) > (ram.len() >> 2) {
+			return false;
+		}
 		if self.system_at(ram, idx).is_none() {
 			return false;
 		}
@@ -1790,7 +1796,7 @@ impl ModernCursorSuppressor {
 
 	fn scan_pairs(&mut self, ram: &[u8], from: usize, to: usize) {
 		let step = self.ptr_bytes >> 2;
-		let end = to.min(ram.len() >> 2);
+		let end = to.min((ram.len() >> 2).saturating_sub(step * 2));
 		let mut i = from - (from % step);
 		while i < end && self.candidates.len() < MAX_CANDIDATES {
 			let byte_off = i * 4;
@@ -2365,7 +2371,12 @@ impl ModernCursorSuppressor {
 	pub fn update_suppression(&mut self, ram: &mut [u8], log_lo: u32, log_hi: u32, host_dom_cursor_active: bool) {
 		if host_dom_cursor_active {
 			if self.suppress_phase == SuppressPhase::Failed && self.suppress_retries < 8 && (log_lo != 0 || log_hi != 0) {
+				if self.suppress_retry_cooldown > 0 {
+					self.suppress_retry_cooldown -= 1;
+					return;
+				}
 				self.suppress_retries += 1;
+				self.suppress_retry_cooldown = 120;
 				self.suppress_phase = SuppressPhase::Idle;
 			}
 			if self.suppress_phase == SuppressPhase::Idle {
@@ -2386,34 +2397,34 @@ impl ModernCursorSuppressor {
 					self.clear_phys_current(ram);
 				}
 				self.refresh_decoded_active();
-				let need_rescan = active_unblanked
-					.iter()
-					.any(|h| !self.blanked_handles.contains(h) && !self.surface_pas.contains_key(h));
+				let need_rescan = active_unblanked.iter().any(|h| {
+					!self.blanked_handles.contains(h)
+						&& !self.surface_pas.contains_key(h)
+						&& !self.failed_handles.contains(h)
+				});
 				if need_rescan {
-					// Immediately scan until every newly active unblanked cursor handle (e.g.
-					// demand-paged IDC_IBEAM or custom app cursor) is blanked in RAM, so the
-					// guest never paints an overlapping cursor into the framebuffer.
 					self.surf_scan_at = 0;
 					self.suppress_phase = SuppressPhase::Scan;
-					while self.suppress_phase == SuppressPhase::Scan {
-						self.scan_surfaces_slice(ram);
-						if active_unblanked.iter().all(|h| self.blanked_handles.contains(h)) {
-							self.clear_phys_current(ram);
-							self.refresh_decoded_active();
-							self.suppress_phase = SuppressPhase::Blanked;
-							break;
-						}
-					}
 				}
 			}
 			if self.suppress_phase == SuppressPhase::Scan {
-				let _ = self.inspect_active_cursor(ram, log_lo, log_hi);
-				let max_slices = ((ram.len() / (SLICE_WORDS * 4)) + 4).max(16);
-				for _ in 0..max_slices {
-					if self.suppress_phase != SuppressPhase::Scan {
-						break;
+				let active_unblanked = self.inspect_active_cursor(ram, log_lo, log_hi);
+				// Run at most ONE bounded slice per poll tick so update_suppression never stalls
+				// the UI/worker thread with an unbounded synchronous full-RAM scan.
+				self.scan_surfaces_slice(ram);
+				if self.suppress_phase != SuppressPhase::Scan {
+					for h in &active_unblanked {
+						if !self.blanked_handles.contains(h) && !self.surface_pas.contains_key(h) {
+							self.failed_handles.insert(*h);
+						}
 					}
-					self.scan_surfaces_slice(ram);
+					self.refresh_decoded_active();
+				} else if !active_unblanked.is_empty()
+					&& active_unblanked.iter().all(|h| self.blanked_handles.contains(h))
+				{
+					self.clear_phys_current(ram);
+					self.refresh_decoded_active();
+					self.suppress_phase = SuppressPhase::Blanked;
 				}
 			}
 		} else if self.suppress_phase == SuppressPhase::Blanked || (self.suppress_phase == SuppressPhase::Scan && !self.blanked_chunks.is_empty()) {
@@ -2883,7 +2894,7 @@ impl NtLogicalCursorSuppressor {
 				let phys = u32::from_le_bytes(ram[hint_pa + 4..hint_pa + 8].try_into().unwrap());
 				let log_ok = log == 0 || Self::cursor_id(ram, root, layout, log).is_some();
 				let phys_ok = phys == 0 || Self::cursor_id(ram, root, layout, phys).is_some();
-				if log_ok && phys_ok {
+				if (log != 0 || phys != 0) && log_ok && phys_ok {
 					self.log_pa = Some(hint_pa);
 					return;
 				}
@@ -5158,6 +5169,188 @@ impl Win16GuestCursorState {
 	}
 }
 
+/// IDA-verified WinCE 3.0-7.0 GPE software cursor suppressor.
+/// Sets only `m_CursorDisabled = 1` (`addr - 4`) inside the unique 10-dword GPE cursor struct and
+/// leaves `m_CursorVisible` (`addr - 8`) untouched so `GPE::CursorOff()` cleanly erases any baked
+/// cursor on the first move / nudge before refusing to redraw it.
+#[derive(Default)]
+pub struct WinCeGpeCursorSuppressor {
+	addr: Option<usize>,
+	saved_dis: u32,
+	suppressed: bool,
+	failed: bool,
+}
+
+impl WinCeGpeCursorSuppressor {
+	const KNOWN_GPE_OFFSETS: &[usize] = &[
+		0x01f4_6480, // WinCE 3.0
+		0x03ea_1994, // WinCE 4.20
+		0x03e4_aa14, // WinCE 5.00
+		0x03da_80a0, // WinCE 6.00
+		0x0fb9_1094, // WinCE 7.00
+	];
+
+	fn read_i32(ram: &[u8], off: usize) -> Option<i32> {
+		let b = ram.get(off..off.checked_add(4)?)?;
+		Some(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+	}
+
+	fn read_u32(ram: &[u8], off: usize) -> Option<u32> {
+		let b = ram.get(off..off.checked_add(4)?)?;
+		Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+	}
+
+	fn validate_at(ram: &[u8], off: usize) -> bool {
+		if off < 8 || off + 32 > ram.len() {
+			return false;
+		}
+		let Some(vis) = Self::read_u32(ram, off - 8) else { return false };
+		let Some(dis) = Self::read_u32(ram, off - 4) else { return false };
+		if vis > 1 || dis > 1 {
+			return false;
+		}
+		let (Some(left), Some(top), Some(right), Some(bottom)) = (
+			Self::read_i32(ram, off),
+			Self::read_i32(ram, off + 4),
+			Self::read_i32(ram, off + 8),
+			Self::read_i32(ram, off + 12),
+		) else { return false };
+		let (Some(cx), Some(cy)) = (Self::read_i32(ram, off + 16), Self::read_i32(ram, off + 20)) else { return false };
+		let (Some(hx), Some(hy)) = (Self::read_i32(ram, off + 24), Self::read_i32(ram, off + 28)) else { return false };
+		cx == 32
+			&& cy == 32
+			&& right.wrapping_sub(left) == 32
+			&& bottom.wrapping_sub(top) == 32
+			&& (0..32).contains(&hx)
+			&& (0..32).contains(&hy)
+			&& left > -64
+			&& top > -64
+			&& left < 4096
+			&& top < 4096
+	}
+
+	pub fn reset(&mut self) {
+		*self = Self::default();
+	}
+
+	pub fn is_suppressed(&self) -> bool {
+		self.suppressed
+	}
+
+	pub fn sync(&mut self, ram: &mut [u8], active: bool) -> bool {
+		if !active {
+			if self.suppressed {
+				if let Some(off) = self.addr {
+					if off >= 4 && off <= ram.len() {
+						ram[off - 4..off].copy_from_slice(&self.saved_dis.to_le_bytes());
+					}
+				}
+				self.suppressed = false;
+			}
+			return false;
+		}
+		if self.failed {
+			return false;
+		}
+		if self.addr.is_none() {
+			for &off in Self::KNOWN_GPE_OFFSETS {
+				if Self::validate_at(ram, off) {
+					self.addr = Some(off);
+					break;
+				}
+			}
+			if self.addr.is_none() {
+				self.failed = true;
+				return false;
+			}
+		}
+		let off = self.addr.unwrap();
+		if !Self::validate_at(ram, off) {
+			self.addr = None;
+			self.suppressed = false;
+			return false;
+		}
+		if !self.suppressed {
+			self.saved_dis = Self::read_u32(ram, off - 4).unwrap_or(0);
+		}
+		// Leave m_CursorVisible (off - 8) untouched so GPE::CursorOff() erases any baked cursor.
+		ram[off - 4..off].copy_from_slice(&1u32.to_le_bytes());
+		self.suppressed = true;
+		true
+	}
+}
+
+/// IDA Pro 9.4 Hex-Rays verified ReactOS `win32k.sys` software cursor suppressor.
+/// Patches only `sub_254A9` (cursor draw routine, PA `0x0163_c4a9`, stdcall 2 args) entry prologue
+/// to `ret 8` (`c2 08 00`), leaving `fShown` intact so the first move runs `sub_25334` to erase
+/// any baked cursor via `psurfSave` and then never redraws.
+#[derive(Default)]
+pub struct ReactOsCursorSuppressor {
+	patch_pa: Option<usize>,
+	orig_bytes: [u8; 3],
+	suppressed: bool,
+	failed: bool,
+	dirty_code_writes: Vec<(u64, usize)>,
+}
+
+impl ReactOsCursorSuppressor {
+	const KNOWN_DRAW_PA: usize = 0x0163_c4a9;
+	const DRAW_PROLOGUE: [u8; 16] = [
+		0x55, 0x89, 0xe5, 0x57, 0x56, 0x53, 0x81, 0xec,
+		0xbc, 0x00, 0x00, 0x00, 0x8b, 0x5d, 0x08, 0x8b,
+	];
+	const RET8: [u8; 3] = [0xc2, 0x08, 0x00];
+
+	pub fn reset(&mut self) {
+		*self = Self::default();
+	}
+
+	pub fn is_suppressed(&self) -> bool {
+		self.suppressed
+	}
+
+	pub fn take_dirty_code_writes(&mut self) -> Vec<(u64, usize)> {
+		std::mem::take(&mut self.dirty_code_writes)
+	}
+
+	pub fn sync(&mut self, ram: &mut [u8], active: bool) -> bool {
+		if !active {
+			if self.suppressed {
+				if let Some(pa) = self.patch_pa {
+					if pa + 3 <= ram.len() && ram[pa..pa + 3] == Self::RET8 {
+						ram[pa..pa + 3].copy_from_slice(&self.orig_bytes);
+						self.dirty_code_writes.push((pa as u64, 3));
+					}
+				}
+				self.suppressed = false;
+			}
+			return false;
+		}
+		if self.failed {
+			return false;
+		}
+		if self.patch_pa.is_none() {
+			let pa = Self::KNOWN_DRAW_PA;
+			if pa + Self::DRAW_PROLOGUE.len() <= ram.len()
+				&& ram[pa..pa + Self::DRAW_PROLOGUE.len()] == Self::DRAW_PROLOGUE
+			{
+				self.patch_pa = Some(pa);
+				self.orig_bytes.copy_from_slice(&ram[pa..pa + 3]);
+			} else {
+				self.failed = true;
+				return false;
+			}
+		}
+		let pa = self.patch_pa.unwrap();
+		if pa + 3 <= ram.len() && ram[pa..pa + 3] != Self::RET8 {
+			ram[pa..pa + 3].copy_from_slice(&Self::RET8);
+			self.dirty_code_writes.push((pa as u64, 3));
+		}
+		self.suppressed = true;
+		true
+	}
+}
+
 /// Unified Rust Mouse & Cursor Suppression Engine owned by `Machine`.
 #[derive(Default)]
 pub struct MouseEngine {
@@ -5165,6 +5358,8 @@ pub struct MouseEngine {
 	pub modern_cursor: ModernCursorSuppressor,
 	pub nt_logical_cursor: NtLogicalCursorSuppressor,
 	pub winnt35_cursor: WinNt35CursorSuppressor,
+	pub wince_gpe_cursor: WinCeGpeCursorSuppressor,
+	pub reactos_cursor: ReactOsCursorSuppressor,
 	pub legacy_cursor: LegacyCursorSuppressor,
 	pub win16_cursor: Win16GuestCursorState,
 	pub skip_nt_cursor_scan: bool,
@@ -5183,6 +5378,8 @@ impl MouseEngine {
 		self.modern_cursor.reset();
 		self.nt_logical_cursor.reset();
 		self.winnt35_cursor.reset();
+		self.wince_gpe_cursor.reset();
+		self.reactos_cursor.reset();
 		self.legacy_cursor.reset();
 		self.win16_cursor.reset();
 		self.last_modern_shape = None;
@@ -5278,6 +5475,8 @@ impl MouseEngine {
 		self.win16_cursor.is_blanked()
 			|| self.nt_logical_cursor.is_suppressed()
 			|| self.winnt35_cursor.is_suppressed()
+			|| self.wince_gpe_cursor.is_suppressed()
+			|| self.reactos_cursor.is_suppressed()
 			|| self.modern_cursor.is_suppressed()
 			|| self.legacy_cursor.is_suppressed()
 	}
@@ -5285,7 +5484,9 @@ impl MouseEngine {
 	/// Drains guest physical code ranges `(pa, len)` modified by live `DISPLAY.DRV` patches,
 	/// trampolines, restores, and zeroing so callers can forward them to `Hw::note_code_write`.
 	pub fn take_dirty_code_writes(&mut self) -> Vec<(u64, usize)> {
-		self.win16_cursor.take_dirty_code_writes()
+		let mut out = self.win16_cursor.take_dirty_code_writes();
+		out.extend(self.reactos_cursor.take_dirty_code_writes());
+		out
 	}
 
 	/// Toggles host DOM cursor ownership and immediately propagates suppression/restore to SVGA
@@ -5299,6 +5500,12 @@ impl MouseEngine {
 		if !active {
 			self.nt_logical_cursor.sync(ram, root, 0, false, false);
 			self.winnt35_cursor.sync(ram, 0, false);
+			self.wince_gpe_cursor.sync(ram, false);
+			self.reactos_cursor.sync(ram, false);
+		} else if self.router.wince_mode() {
+			self.wince_gpe_cursor.sync(ram, true);
+		} else {
+			self.reactos_cursor.sync(ram, true);
 		}
 		self.legacy_cursor.sync(ram, root, active);
 		if !active {
@@ -5439,6 +5646,13 @@ impl MouseEngine {
 			return None;
 		}
 		let active = self.router.host_dom_cursor_active;
+		if self.router.wince_mode() {
+			self.wince_gpe_cursor.sync(ram, active);
+			return None;
+		}
+		if self.reactos_cursor.sync(ram, active) {
+			return None;
+		}
 		let pos = self.router.last_pos();
 		let is_legacy_era = root.is_some_and(|r| {
 			matches!(
@@ -6017,14 +6231,14 @@ mod tests {
 			let b2 = chip.in8(0x60);
 			let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
 			let dy = if (b0 & 0x20) != 0 { (b2 as i32) - 256 } else { b2 as i32 };
-			assert!(dx.abs() <= MAX_UNACCEL_MOUSE_STEP, "dx {dx} exceeds MAX_UNACCEL_MOUSE_STEP");
-			assert!(dy.abs() <= MAX_UNACCEL_MOUSE_STEP, "dy {dy} exceeds MAX_UNACCEL_MOUSE_STEP");
+			assert!(dx.abs() <= 127, "dx {dx} exceeds signed 8-bit PS/2 limit");
+			assert!(dy.abs() <= 127, "dy {dy} exceeds signed 8-bit PS/2 limit");
 			sum_x += dx;
 			sum_y += dy;
 			last_btn = b0 & 7;
 			packets += 1;
 		}
-		assert!(packets >= 6, "expected multiple micro-packets, got {packets}");
+		assert_eq!(packets, 1, "expected single signed 8-bit PS/2 packet, got {packets}");
 		assert_eq!((sum_x, sum_y), (11, 7));
 		assert_eq!(last_btn, 1, "button state must land on the final packet");
 	}
@@ -6119,7 +6333,7 @@ mod tests {
 			let dx = if (b0 & 0x10) != 0 { (b1 as i32) - 256 } else { b1 as i32 };
 			min_dx = min_dx.min(dx);
 		}
-		assert!(min_dx <= -200, "resolution change must emit fast corner-homing step, saw min_dx={min_dx}");
+		assert_eq!(min_dx, -127, "resolution change must emit clamped signed 8-bit corner-homing step, saw min_dx={min_dx}");
 	}
 
 	#[test]
@@ -7829,5 +8043,57 @@ mod tests {
 			router.select_transport(&chip, &serial, &inport, &usb, &vmm, &win32k),
 			MouseTransport::Ps2Aux
 		);
+	}
+
+	#[test]
+	fn wince_gpe_cursor_suppressor_sets_only_disabled_flag_and_restores() {
+		let off = WinCeGpeCursorSuppressor::KNOWN_GPE_OFFSETS[0]; // WinCE 3.0
+		let mut ram = vec![0u8; off + 32];
+		// m_CursorVisible = 1, m_CursorDisabled = 0
+		ram[off - 8..off - 4].copy_from_slice(&1u32.to_le_bytes());
+		ram[off - 4..off].copy_from_slice(&0u32.to_le_bytes());
+		// 32x32 rect at (100, 120) with hotspot (0, 0)
+		ram[off..off + 4].copy_from_slice(&100i32.to_le_bytes());
+		ram[off + 4..off + 8].copy_from_slice(&120i32.to_le_bytes());
+		ram[off + 8..off + 12].copy_from_slice(&132i32.to_le_bytes());
+		ram[off + 12..off + 16].copy_from_slice(&152i32.to_le_bytes());
+		ram[off + 16..off + 20].copy_from_slice(&32i32.to_le_bytes());
+		ram[off + 20..off + 24].copy_from_slice(&32i32.to_le_bytes());
+		ram[off + 24..off + 28].copy_from_slice(&0i32.to_le_bytes());
+		ram[off + 28..off + 32].copy_from_slice(&0i32.to_le_bytes());
+
+		let mut sup = WinCeGpeCursorSuppressor::default();
+		assert!(sup.sync(&mut ram, true));
+		assert!(sup.is_suppressed());
+		assert_eq!(u32::from_le_bytes(ram[off - 8..off - 4].try_into().unwrap()), 1, "m_CursorVisible must stay 1 for CursorOff");
+		assert_eq!(u32::from_le_bytes(ram[off - 4..off].try_into().unwrap()), 1, "m_CursorDisabled must be set to 1");
+
+		assert!(!sup.sync(&mut ram, false));
+		assert!(!sup.is_suppressed());
+		assert_eq!(u32::from_le_bytes(ram[off - 8..off - 4].try_into().unwrap()), 1);
+		assert_eq!(u32::from_le_bytes(ram[off - 4..off].try_into().unwrap()), 0, "m_CursorDisabled must restore to 0");
+	}
+
+	#[test]
+	fn reactos_cursor_suppressor_patches_only_draw_routine_and_restores() {
+		let pa = ReactOsCursorSuppressor::KNOWN_DRAW_PA;
+		let mut ram = vec![0u8; pa + 32];
+		ram[pa..pa + ReactOsCursorSuppressor::DRAW_PROLOGUE.len()]
+			.copy_from_slice(&ReactOsCursorSuppressor::DRAW_PROLOGUE);
+
+		let mut sup = ReactOsCursorSuppressor::default();
+		assert!(sup.sync(&mut ram, true));
+		assert!(sup.is_suppressed());
+		assert_eq!(&ram[pa..pa + 3], &[0xc2, 0x08, 0x00]);
+		assert_eq!(sup.take_dirty_code_writes(), vec![(pa as u64, 3)]);
+
+		// Re-syncing while already suppressed does not emit duplicate dirty writes.
+		assert!(sup.sync(&mut ram, true));
+		assert!(sup.take_dirty_code_writes().is_empty());
+
+		assert!(!sup.sync(&mut ram, false));
+		assert!(!sup.is_suppressed());
+		assert_eq!(&ram[pa..pa + 3], &ReactOsCursorSuppressor::DRAW_PROLOGUE[..3]);
+		assert_eq!(sup.take_dirty_code_writes(), vec![(pa as u64, 3)]);
 	}
 }

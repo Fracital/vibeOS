@@ -825,14 +825,27 @@ impl Display {
 			let rects = &self.scratch_rects[..];
 			if is_vga {
 				let tile_indices = &self.scratch_tiles[..];
+				let cached_flags = &self.vga_tile_cached;
+				let cached_pixels = &self.vga_tile_cache;
+				let cached_hashes = &self.hashes;
 				atlas_slice
 					.par_chunks_mut(SCRATCH_PX)
 					.zip(rects.par_iter())
 					.zip(tile_indices.par_iter())
 					.map(|((slot, &(x, y, w, h)), &ti)| {
-						let px = &mut slot[..(w * h) as usize];
-						vga.render_rect(ram, x, y, w, h, px);
-						(ti, hash_pixels(px))
+						let len = (w * h) as usize;
+						let px = &mut slot[..len];
+						if ti < cached_flags.len()
+							&& cached_flags[ti]
+							&& ti < cached_hashes.len()
+							&& (ti + 1) * SCRATCH_PX <= cached_pixels.len()
+						{
+							px.copy_from_slice(&cached_pixels[ti * SCRATCH_PX..ti * SCRATCH_PX + len]);
+							(ti, cached_hashes[ti])
+						} else {
+							vga.render_rect(ram, x, y, w, h, px);
+							(ti, hash_pixels(px))
+						}
 					})
 					.collect_into_vec(&mut self.scratch_hashes);
 			} else {

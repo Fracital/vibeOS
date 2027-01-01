@@ -34,6 +34,43 @@ fn main() {
 		println!("cargo:rustc-link-lib=brotlidec");
 	}
 	println!("cargo:rustc-link-lib=m");
+	// Fedora 45's libm exports cosh/sinh at GLIBC_2.44 and atan2f/sqrtf/acosf at GLIBC_2.43.
+	// Bind them to GLIBC_2.2.5 via --wrap so published linux-x86_64 binaries run on older glibc hosts.
+	if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+		&& std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+	{
+		let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+		let shim_c = out_dir.join("glibc_compat.c");
+		let shim_o = out_dir.join("glibc_compat.o");
+		let shim_a = out_dir.join("libglibc_compat.a");
+		let c_src = r#"
+double __old_cosh(double x);
+double __old_sinh(double x);
+float __old_atan2f(float y, float x);
+float __old_sqrtf(float x);
+float __old_acosf(float x);
+
+__asm__(".symver __old_cosh,cosh@GLIBC_2.2.5");
+__asm__(".symver __old_sinh,sinh@GLIBC_2.2.5");
+__asm__(".symver __old_atan2f,atan2f@GLIBC_2.2.5");
+__asm__(".symver __old_sqrtf,sqrtf@GLIBC_2.2.5");
+__asm__(".symver __old_acosf,acosf@GLIBC_2.2.5");
+
+double __wrap_cosh(double x) { return __old_cosh(x); }
+double __wrap_sinh(double x) { return __old_sinh(x); }
+float __wrap_atan2f(float y, float x) { return __old_atan2f(y, x); }
+float __wrap_sqrtf(float x) { return __old_sqrtf(x); }
+float __wrap_acosf(float x) { return __old_acosf(x); }
+"#;
+		std::fs::write(&shim_c, c_src).expect("write glibc_compat.c");
+		run(Command::new("cc").args(["-O2", "-c", "-fPIC"]).arg(&shim_c).arg("-o").arg(&shim_o));
+		run(Command::new("ar").args(["crs"]).arg(&shim_a).arg(&shim_o));
+		println!("cargo:rustc-link-search=native={}", out_dir.display());
+		println!("cargo:rustc-link-lib=static=glibc_compat");
+		for sym in ["cosh", "sinh", "atan2f", "sqrtf", "acosf"] {
+			println!("cargo:rustc-link-arg=-Wl,--wrap={sym}");
+		}
+	}
 	println!("cargo::rustc-check-cfg=cfg(has_knwp2)");
 	let knwp2_dir = std::path::Path::new("/home/dev/src/krunkbots/c/knwp2");
 	let knwp2_lib = knwp2_dir.join("libknwp2.a");

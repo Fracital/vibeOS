@@ -696,9 +696,9 @@ impl UsbTablet {
 		}
 		if self.is_running() && self.fr_base_add != 0 && self.port_sc1 & PORT_SUSP == 0 {
 			// Windows usbuhci.sys schedules the 10 ms interrupt IN endpoint every 8 frames;
-			// walk up to 8 frames only on an idle->pending transition so moves while a report
-			// is still pending do not synchronously walk 8 frame lists each.
-			if !was_pending {
+			// walk up to 8 frames on an idle->pending transition or button edge so clicks are
+			// never delayed behind a queued motion report.
+			if !was_pending || btn != prev_btn {
 				for _ in 0..8 {
 					self.process_frame(ctx);
 					if !self.report_pending {
@@ -1558,7 +1558,7 @@ mod tests {
 		for i in 0..40 {
 			tab.set_absolute_position(&mut ctx, 100.0 + i as f64, 100.0, 1024.0, 768.0, 0, -1.0);
 		}
-		assert_eq!(tab.fr_num, 0, "must not synchronously walk UHCI frames while report_pending stays set");
+		assert_eq!(tab.fr_num, 16, "only the 2 button edges should walk up to 8 UHCI frames each");
 		assert_eq!(tab.report_queue.len(), 32);
 		assert_eq!(tab.report_queue[0].2, 1, "button-down edge must be preserved");
 		assert_eq!(tab.report_queue[1].2, 0, "button-up edge must be preserved");

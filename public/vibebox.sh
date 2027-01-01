@@ -626,11 +626,20 @@ vb_install_into_dir() {
 		vb_run_sudo mkdir -p "$VB_DEST_DIR" || return 1
 		vb_run_sudo cp "$VB_STAGED_BIN" "$VB_TMP_BIN" || return 1
 		vb_run_sudo chmod 0755 "$VB_TMP_BIN" || return 1
+		# Smoke-test before replacing an existing binary so an incompatible build never bricks `vibebox update`.
+		if ! VB_PRECHECK_OUT="$("$VB_TMP_BIN" --version 2>&1)"; then
+			vb_run_sudo rm -f "$VB_TMP_BIN" 2>/dev/null || true
+			vb_die "staged binary failed pre-install smoke check (--version): $VB_PRECHECK_OUT"
+		fi
 		vb_run_sudo mv -f "$VB_TMP_BIN" "$VB_FINAL_BIN" || return 1
 	else
 		mkdir -p "$VB_DEST_DIR" || return 1
 		cp "$VB_STAGED_BIN" "$VB_TMP_BIN" || return 1
 		chmod 0755 "$VB_TMP_BIN" || return 1
+		if ! VB_PRECHECK_OUT="$("$VB_TMP_BIN" --version 2>&1)"; then
+			rm -f "$VB_TMP_BIN" 2>/dev/null || true
+			vb_die "staged binary failed pre-install smoke check (--version): $VB_PRECHECK_OUT"
+		fi
 		mv -f "$VB_TMP_BIN" "$VB_FINAL_BIN" || return 1
 	fi
 

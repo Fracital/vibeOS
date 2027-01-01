@@ -1516,6 +1516,46 @@ export class Win32ThreadManager {
 		return 'acquired';
 	}
 
+	getSyncObjectInfo(handle: number): {
+		kind: 'event' | 'mutex' | 'semaphore';
+		manualReset: boolean;
+		signaled: boolean;
+		count: number;
+		maxCount: number;
+		name: string | null;
+	} | null {
+		const obj = this.syncObjects.get(handle >>> 0);
+		if (!obj) return null;
+		if (obj.kind === 'event') {
+			return {
+				kind: 'event',
+				manualReset: obj.manualReset,
+				signaled: this.futexLoad(obj.futexSlot) === 1 || (obj.manualReset && obj.signaled),
+				count: 0,
+				maxCount: 0,
+				name: obj.name,
+			};
+		}
+		if (obj.kind === 'semaphore') {
+			return {
+				kind: 'semaphore',
+				manualReset: false,
+				signaled: obj.count > 0,
+				count: obj.count,
+				maxCount: obj.maxCount,
+				name: obj.name,
+			};
+		}
+		return {
+			kind: 'mutex',
+			manualReset: false,
+			signaled: obj.ownerTid === 0 && this.futexLoad(obj.futexSlot) === 0,
+			count: 0,
+			maxCount: 0,
+			name: obj.name,
+		};
+	}
+
 	duplicateSyncHandle(handle: number, closeSource = false): number | null {
 		const h = handle >>> 0;
 		const obj = this.syncObjects.get(h);

@@ -156,11 +156,11 @@ export function resolveV86RelayUrl(vm: Pick<VmConfig, 'adapters'>): string | und
 }
 
 export function is64BitOnlyV86Preset(vm: Pick<VmConfig, 'osFamily' | 'presetKey' | 'name'>): boolean {
-	if (vm.osFamily === 'win81' || vm.osFamily === 'win10' || vm.osFamily === 'win11') {
+	if (vm.osFamily === 'win81' || vm.osFamily === 'win11') {
 		return true;
 	}
 	const key = `${vm.presetKey ?? ''} ${vm.name ?? ''}`.toLowerCase();
-	return /\b(tiny81|tiny10|tiny11|x64|amd64|64-?bit)\b/.test(key);
+	return /\b(tiny81|tiny11|x64|amd64|64-?bit)\b/.test(key);
 }
 
 

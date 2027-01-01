@@ -461,3 +461,65 @@ fn clts_xgetbv_stac_clac_and_crypto() {
 	assert_eq!(exit, Exit::Fault(13));
 	assert_ne!(st.cr0 & (1 << 3), 0);
 }
+
+#[test]
+fn cpl0_in8_out8_imm_and_dx_callbacks() {
+	struct IoLog {
+		out_ports: Vec<(u16, u8)>,
+		in_ports: Vec<u16>,
+		allow: bool,
+	}
+	unsafe extern "C" fn test_out8(ctx: *mut core::ffi::c_void, port: u16, val: u8) -> u32 {
+		let log = unsafe { &mut *(ctx as *mut IoLog) };
+		if !log.allow {
+			return 0;
+		}
+		log.out_ports.push((port, val));
+		1
+	}
+	unsafe extern "C" fn test_in8(ctx: *mut core::ffi::c_void, port: u16) -> u32 {
+		let log = unsafe { &mut *(ctx as *mut IoLog) };
+		if !log.allow {
+			return 0;
+		}
+		log.in_ports.push(port);
+		0x100 | ((port as u32) ^ 0x5A) & 0xFF
+	}
+
+	// out 0x70, al; in al, 0x71; out dx, al; in al, dx; ud2
+	let code = [
+		0xE6, 0x70, // out 0x70, al
+		0xE4, 0x71, // in al, 0x71
+		0xEE, // out dx, al
+		0xEC, // in al, dx
+		0x0F, 0x0B, // ud2
+	];
+	let mut mem = vec![0u8; 0x10000];
+	mem[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+	let mut log = IoLog { out_ports: Vec::new(), in_ports: Vec::new(), allow: true };
+	let mut st = JitState::new(32);
+	st.rip = 0x1000;
+	st.cpl = 0;
+	st.gpr[0] = 0xAABB_CC0D; // AL = 0x0D
+	st.gpr[2] = 0x03FD; // DX = 0x3FD
+	st.mem_base = mem.as_mut_ptr();
+	st.mem_size = mem.len() as u64;
+	st.bus_ctx = &mut log as *mut IoLog as *mut core::ffi::c_void;
+	st.out8_cb = Some(test_out8);
+	st.in8_cb = Some(test_in8);
+	st.budget = 64;
+	let mut jit = Jit::new(Options { memory: MemoryModel::Flat, ..Options::default() });
+	let exit = jit.run(&mut st);
+	assert_eq!(exit, Exit::Fault(6)); // reached ud2
+	assert_eq!(log.out_ports, vec![(0x70, 0x0D), (0x3FD, 0x71 ^ 0x5A)]);
+	assert_eq!(log.in_ports, vec![0x71, 0x3FD]);
+	assert_eq!(st.gpr[0], 0xAABB_CC00 | (((0x3FDu64) ^ 0x5A) & 0xFF));
+
+	// When callback declines (returns 0), exit as Exit::Unsupported at exact RIP.
+	log.allow = false;
+	st.rip = 0x1000;
+	st.budget = 64;
+	let exit2 = jit.run(&mut st);
+	assert_eq!(exit2, Exit::Unsupported);
+	assert_eq!(st.rip, 0x1000);
+}

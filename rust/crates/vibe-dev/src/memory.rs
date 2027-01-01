@@ -829,9 +829,56 @@ impl Chipset {
 		}
 	}
 
+	/// Translates a PS/2 Set 1 make/break scancode (0x01..0x58, or extended 0xE0-prefixed)
+	/// into Set 2 when the i8042 command byte has translation disabled (bit 6 == 0, e.g. WinCE 4.2-8.0).
+	fn set1_to_set2_code(code: u8) -> u8 {
+		const SET1_TO_SET2: [u8; 0x59] = [
+			0x00, 0x76, 0x16, 0x1E, 0x26, 0x25, 0x2E, 0x36, // 0x00..0x07 (Esc, 1..6)
+			0x3D, 0x3E, 0x46, 0x45, 0x4E, 0x55, 0x66, 0x0D, // 0x08..0x0F (7..=, Backspace, Tab)
+			0x15, 0x1D, 0x24, 0x2D, 0x2C, 0x35, 0x3C, 0x43, // 0x10..0x17 (Q..I)
+			0x44, 0x4D, 0x54, 0x5B, 0x5A, 0x14, 0x1C, 0x1B, // 0x18..0x1F (O..Enter, LCtrl, A, S)
+			0x23, 0x2B, 0x34, 0x33, 0x3B, 0x42, 0x4B, 0x4C, // 0x20..0x27 (D..;)
+			0x52, 0x0E, 0x12, 0x5D, 0x1A, 0x22, 0x21, 0x2A, // 0x28..0x2F (' ` LShift \ Z..V)
+			0x32, 0x31, 0x3A, 0x41, 0x49, 0x4A, 0x59, 0x7C, // 0x30..0x37 (B../, RShift, KP*)
+			0x11, 0x29, 0x58, 0x05, 0x06, 0x04, 0x0C, 0x03, // 0x38..0x3F (LAlt, Space, Caps, F1..F5)
+			0x0B, 0x83, 0x0A, 0x01, 0x09, 0x77, 0x7E, 0x6C, // 0x40..0x47 (F6..F10, Num, Scroll, Home/KP7)
+			0x75, 0x7D, 0x7B, 0x6B, 0x73, 0x74, 0x79, 0x69, // 0x48..0x4F (Up..End/KP1)
+			0x72, 0x7A, 0x70, 0x71, 0x00, 0x00, 0x61, 0x78, // 0x50..0x57 (Down..Del, F11)
+			0x07,                                           // 0x58 (F12)
+		];
+		match code {
+			0x5B => 0x1F, // Left Win
+			0x5C => 0x27, // Right Win
+			0x5D => 0x2F, // Apps / Menu
+			c if (c as usize) < SET1_TO_SET2.len() => SET1_TO_SET2[c as usize],
+			c => c,
+		}
+	}
+
 	/// A make or break scancode from the host keyboard (set 1).
+	/// When i8042 Set 1 translation is off (`kbd_command & 0x40 == 0`), translates incoming
+	/// Set 1 make/break bytes to Set 2 (using `0xF0` break prefix) so guests such as
+	/// Windows CE 4.2-8.0 decode keys properly.
 	pub fn push_scancode(&mut self, sc: u8) {
-		self.enqueue(sc, false);
+		if (self.kbd_command & 0x40) != 0 {
+			self.enqueue(sc, false);
+			return;
+		}
+		if sc == 0xE0 {
+			self.enqueue(0xE0, false);
+			return;
+		}
+		let is_break = (sc & 0x80) != 0;
+		let make = sc & 0x7F;
+		let s2 = Self::set1_to_set2_code(make);
+		if s2 == 0 {
+			self.enqueue(sc, false);
+			return;
+		}
+		if is_break {
+			self.enqueue(0xF0, false);
+		}
+		self.enqueue(s2, false);
 	}
 
 	/// Enables the 4 KiB SPSC paravirt input ringbuffer at guest physical address `gpa`.
@@ -898,8 +945,8 @@ impl Chipset {
 			(dx, dy)
 		};
 		loop {
-			let sx = rx.clamp(-255, 255);
-			let sy = ry.clamp(-255, 255);
+			let sx = rx.clamp(-127, 127);
+			let sy = ry.clamp(-127, 127);
 			rx -= sx;
 			ry -= sy;
 			let last = rx == 0 && ry == 0;
@@ -1003,6 +1050,23 @@ impl Chipset {
 			self.enqueue(0, true);
 			self.enqueue(0, true);
 			self.enqueue(0, true);
+			return true;
+		}
+		// Flush stale complete 4-byte IntelliMouse packets captured in WinCE 4.2/5.0/6.0 snapshots
+		// (44/48 bytes full) so the cursor stays centered instead of warping to (799, 599).
+		// Preserve shorter/in-flight queues such as wince800's 3-byte packet (lastByte == 0x08).
+		if self.aux_device_id == 3
+			&& self.aux_enabled
+			&& self.aux_reporting
+			&& self.aux_count >= 16
+			&& (self.aux_count % 4) == 0
+			&& self.aux_pkt_rem == 0
+		{
+			self.kbd_queue.retain(|e| !e.aux);
+			self.aux_count = 0;
+			self.aux_tail_coalescible = false;
+			self.pic[1].irr &= !0x10;
+			self.sync_slave_cascade();
 			return true;
 		}
 		false
@@ -2142,5 +2206,56 @@ mod tests {
 		chip.pic[1].irr = 0x10;
 		assert!(!chip.align_wince_aux_phase_if_needed());
 		assert_eq!(chip.kbd_queue_len(), (0, 0));
+	}
+
+	#[test]
+	fn push_scancode_translates_set1_to_set2_when_translation_disabled() {
+		let mut chip = Chipset::new(16 << 20);
+		// Translation enabled (bit 6 = 1): raw Set 1 bytes pass through unchanged.
+		chip.kbd_command = 0x47;
+		chip.push_scancode(0x1E); // 'A' make (Set 1)
+		chip.push_scancode(0x9E); // 'A' break (Set 1)
+		assert_eq!(chip.in8(0x60), 0x1E);
+		assert_eq!(chip.in8(0x60), 0x9E);
+
+		// Translation disabled (bit 6 = 0, e.g. WinCE CEPC): translate Set 1 -> Set 2.
+		chip.kbd_command = 0x07;
+		chip.push_scancode(0x1E); // 'A' make -> 0x1C
+		chip.push_scancode(0x9E); // 'A' break -> 0xF0, 0x1C
+		assert_eq!(chip.in8(0x60), 0x1C);
+		assert_eq!(chip.in8(0x60), 0xF0);
+		assert_eq!(chip.in8(0x60), 0x1C);
+
+		// Extended prefix key (e.g. Right Arrow: 0xE0 0x4D make, 0xE0 0xCD break).
+		chip.push_scancode(0xE0);
+		chip.push_scancode(0x4D);
+		chip.push_scancode(0xE0);
+		chip.push_scancode(0xCD);
+		assert_eq!(chip.in8(0x60), 0xE0);
+		assert_eq!(chip.in8(0x60), 0x74);
+		assert_eq!(chip.in8(0x60), 0xE0);
+		assert_eq!(chip.in8(0x60), 0xF0);
+		assert_eq!(chip.in8(0x60), 0x74);
+	}
+
+	#[test]
+	fn align_wince_aux_phase_flushes_stale_intellimouse_queue_and_preserves_inflight_3byte() {
+		let mut chip = Chipset::new(16 << 20);
+		chip.set_aux_state(true, true, Some(true));
+		chip.set_aux_device_id(3);
+		// Queue 4 complete 4-byte IntelliMouse packets (16 bytes, aux_pkt_rem == 0) -> stale, flush.
+		for _ in 0..4 {
+			chip.push_mouse(1, 0, 0);
+		}
+		assert_eq!(chip.kbd_queue_len(), (16, 16));
+		assert!(chip.align_wince_aux_phase_if_needed());
+		assert_eq!(chip.kbd_queue_len(), (0, 0));
+
+		// In-flight 3-byte packet (non-multiple of 4) must be preserved.
+		chip.set_aux_device_id(0);
+		chip.push_mouse(1, 0, 0);
+		assert_eq!(chip.kbd_queue_len(), (3, 3));
+		assert!(!chip.align_wince_aux_phase_if_needed());
+		assert_eq!(chip.kbd_queue_len(), (3, 3));
 	}
 }

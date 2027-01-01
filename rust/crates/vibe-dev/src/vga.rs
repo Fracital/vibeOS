@@ -926,7 +926,7 @@ impl Vga {
 		self.mode == 0x13 && self.seq_regs[4] & 0x08 == 0
 	}
 
-	fn invalidate_render_cache(&mut self) {
+	pub(crate) fn invalidate_render_cache(&mut self) {
 		self.planar_cache_hi = 0;
 		self.display_dirty_all = true;
 		for s in &mut self.render_cache {
@@ -1019,7 +1019,7 @@ impl Vga {
 		mem_map == 0 || mem_map == 1
 	}
 
-	fn load_default_font_into_plane2(&mut self) {
+	pub(crate) fn load_default_font_into_plane2(&mut self) {
 		let plane2 = &mut self.planes[2];
 		plane2[..8192].fill(0);
 		for ch in 0..256 {
@@ -1456,6 +1456,10 @@ impl Vga {
 		if self.is_text_mode() {
 			if clear_vram {
 				self.load_default_font_into_plane2();
+			} else {
+				// Preserve plane 2 bytes for mode 0x12 -> 0x83 -> 0x92 round-trips while
+				// falling back to built-in FONT_8X16 in text_span when font data is unset.
+				self.custom_font_loaded = false;
 			}
 		} else {
 			self.custom_font_loaded = false;
@@ -1580,7 +1584,7 @@ impl Vga {
 					changed = true;
 				}
 			}
-			if map_mask & 4 != 0 {
+			if map_mask & 4 != 0 && v != 0 {
 				self.custom_font_loaded = true;
 			}
 			if changed {
@@ -1890,7 +1894,7 @@ impl Vga {
 				let idx = (self.gc_index & 15) as usize;
 				if self.gc_regs[idx] != v {
 					self.gc_regs[idx] = v;
-					if matches!(idx, 5 | 6) {
+					if idx == 6 {
 						self.dirty = true;
 						self.mark_full_dirty();
 					}
@@ -3211,12 +3215,13 @@ mod tests {
 		assert_eq!(out[200 * 640], expected_red, "row 200 must not wrap back to row 0");
 		assert_eq!(out[400 * 640], expected_blue, "row 400 must remain blue");
 
-		// 4. GC05 write and CRTC 0x17 write must both mark dirty + full_dirty.
+		// 4. GC05 write must NOT invalidate full_dirty (write/read mode toggle only),
+		// while CRTC 0x17 write must mark dirty + full_dirty.
 		vga.dirty = false;
 		let _ = vga.take_full_dirty();
 		vga.out8(0x3CE, 0x05);
 		vga.out8(0x3CF, 0x02);
-		assert!(vga.dirty && vga.take_full_dirty(), "GC05 write must invalidate full_dirty");
+		assert!(!vga.take_full_dirty(), "GC05 write must not invalidate full_dirty");
 		vga.dirty = false;
 		vga.out8(0x3D4, 0x17);
 		vga.out8(0x3D5, 0xE3);

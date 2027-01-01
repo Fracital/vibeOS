@@ -103,6 +103,7 @@ pub type HleCb = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, id: u
 /// Inline byte I/O port-out callback (`ctx`, `port`, `val`).
 /// Returns 1 when handled inline, or 0 to fall back to interpreter.
 pub type Out8Cb = unsafe extern "C" fn(ctx: *mut c_void, port: u16, val: u8) -> u32;
+pub type In8Cb = unsafe extern "C" fn(ctx: *mut c_void, port: u16) -> u32;
 
 /// The arithmetic flags of the last flag-writing instruction, not yet folded into RFLAGS.
 /// Operands and result are zero-extended from `width` bits.
@@ -227,6 +228,7 @@ pub struct JitState {
 	pub hle_cb: Option<HleCb>,
 	/// Inline byte I/O port-out callback (used for PIC1 EOI `out 0x20, al` in real mode).
 	pub out8_cb: Option<Out8Cb>,
+	pub in8_cb: Option<In8Cb>,
 	/// Physical page of the block being compiled (set by the dispatcher in machine mode).
 	pub code_page: u64,
 	/// System and SSE state for SWAPGS, RDTSC/RDTSCP, FSGSBASE, LDMXCSR/STMXCSR, COMI/UCOMI.
@@ -330,6 +332,7 @@ impl JitState {
 			seg_ver: None,
 			hle_cb: None,
 			out8_cb: None,
+			in8_cb: None,
 			code_page: 0,
 			kernel_gs_base: 0,
 			tsc_base: 0,
@@ -2539,6 +2542,14 @@ unsafe extern "C" fn helper_out8(st: *mut JitState, port: u32, val: u32) -> u32 
 	}
 }
 
+unsafe extern "C" fn helper_in8(st: *mut JitState, port: u32) -> u32 {
+	let s = unsafe { &mut *st };
+	match s.in8_cb {
+		Some(f) => unsafe { f(s.bus_ctx, port as u16) },
+		None => 0,
+	}
+}
+
 /// How compiled code reaches guest memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModel {
@@ -2618,6 +2629,8 @@ pub enum ExitCause {
 pub(crate) enum Precheck {
 	/// Block is compiled, queued with work in flight, AOT-indexed, or ready to compile.
 	RunJit,
+	/// Block just reached `opts.hot` with an active worker pool; enqueue directly without `jit.run()`.
+	CompileHot,
 	/// Block is cold (`heat < opts.hot`), with `remaining` fast-skips before reaching `hot`.
 	Cold { remaining: u16 },
 	/// Miss holds until `Jit::generation()` changes (unsupported).
@@ -2739,6 +2752,32 @@ pub(crate) struct PageInfo {
 	/// Optional second physical page and its bytes (starting at offset 0) for straddling blocks.
 	page_2: Option<u64>,
 	bytes_2: Vec<u8>,
+}
+
+fn trace_unsupported_site(key: Key, st: &JitState) {
+	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	if !*ENABLED.get_or_init(|| std::env::var_os("VIBE_JIT_TRACE_UNSUP").is_some()) {
+		return;
+	}
+	static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+	let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+	if n >= 40 {
+		return;
+	}
+	let mut buf = [0u8; 8];
+	let lmask = if st.mode == 64 { u64::MAX } else { 0xFFFF_FFFF };
+	let lin = st.seg_base[CS].wrapping_add(st.rip) & lmask;
+	let off = lin & 0xFFF;
+	let len = (0x1000 - off).min(8) as u32;
+	if let Some(read) = st.phys_read {
+		unsafe { read(st.bus_ctx, st.code_page + off, buf.as_mut_ptr(), len) };
+	} else if !st.mem_base.is_null() && lin + len as u64 <= st.mem_size {
+		unsafe { std::ptr::copy_nonoverlapping(st.mem_base.add(lin as usize), buf.as_mut_ptr(), len as usize) };
+	}
+	eprintln!(
+		"[jit-unsup] rip=0x{:x} mode={} cs_base=0x{:x} page=0x{:x} bytes={:02x?}",
+		key.rip, key.mode, key.cs_base, key.page, &buf[..len as usize]
+	);
 }
 
 fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
@@ -3129,7 +3168,7 @@ pub struct Jit {
 impl Jit {
 	pub fn new(opts: Options) -> Jit {
 		let mut flags = settings::builder();
-		let opt_level = std::env::var("VIBE_JIT_OPT_LEVEL").unwrap_or_else(|_| "speed".to_string());
+		let opt_level = std::env::var("VIBE_JIT_OPT_LEVEL").unwrap_or_else(|_| "none".to_string());
 		let opt_level = match opt_level.as_str() {
 			"none" | "speed" | "speed_and_size" => opt_level.as_str(),
 			_ => "speed",
@@ -3326,6 +3365,7 @@ impl Jit {
 		let t0 = std::time::Instant::now();
 		let plan = compile::plan(st, &self.opts);
 		let Some(plan) = plan else {
+			trace_unsupported_site(key, st);
 			self.mark_unsupported(key);
 			self.stats.unsupported += 1;
 			return None;
@@ -3426,6 +3466,7 @@ impl Jit {
 					(compile::RELOC_HELPER, compile::HELPER_VER_SEG) => helper_ver_seg as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_HLE) => helper_hle as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_OUT8) => helper_out8 as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_IN8) => helper_in8 as *const () as u64,
 					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 				};
 				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
@@ -3732,8 +3773,14 @@ impl Jit {
 							let remaining = (self.opts.hot - 1 - *h).min(u16::MAX as u32) as u16;
 							return Precheck::Cold { remaining };
 						}
-						// Leave at hot - 1 so `Jit::block()` increments to `hot` and compiles.
+						// Leave at hot - 1 so `Jit::block()` or `try_enqueue_hot_machine()` handles compile.
 						*h = self.opts.hot - 1;
+					}
+					if self.pool.is_some() && !self.has_done_ready() {
+						let in_aot = self.aot.as_ref().is_some_and(|db| db.contains_key(&key));
+						if !in_aot {
+							return Precheck::CompileHot;
+						}
 					}
 					Precheck::RunJit
 				}
@@ -3751,12 +3798,74 @@ impl Jit {
 						let remaining = (self.opts.hot - 1 - h).min(u16::MAX as u32) as u16;
 						return Precheck::Cold { remaining };
 					}
-					// Leave at hot - 1 so `Jit::block()` increments to `hot` and compiles.
+					// Leave at hot - 1 so `Jit::block()` or `try_enqueue_hot_machine()` handles compile.
 					vac.insert(Entry::Cold(self.opts.hot - 1));
+				} else {
+					vac.insert(Entry::Cold(0));
+				}
+				if self.pool.is_some() && !self.has_done_ready() {
+					return Precheck::CompileHot;
 				}
 				Precheck::RunJit
 			}
 		}
+	}
+
+	/// When `self.pool` is active and a cold block just reached `opts.hot`, plans and enqueues it
+	/// directly without entering `jit.run()` or copying the full `JitState`.
+	/// Returns `true` if queued or marked unsupported, `false` to fall back to `RunJit`.
+	#[cfg(feature = "machine")]
+	pub(crate) fn try_enqueue_hot_machine(&mut self, key: Key, st: &JitState) -> bool {
+		if self.pool.is_none() || self.has_done_ready() {
+			return false;
+		}
+		if !matches!(self.states.get(&key), Some(Entry::Cold(_))) {
+			return false;
+		}
+		if let Some(db) = &self.aot {
+			if db.contains_key(&key) {
+				return false;
+			}
+		}
+		let t0 = std::time::Instant::now();
+		let Some(plan) = compile::plan(st, &self.opts) else {
+			trace_unsupported_site(key, st);
+			self.mark_unsupported(key);
+			self.stats.unsupported += 1;
+			return true;
+		};
+		self.stats.plan_ns += t0.elapsed().as_nanos() as u64;
+		let page = if self.opts.machine { Some(page_info(st, &plan)) } else { None };
+		let inp = compile::TrInput::of(st);
+		if let Some(pool) = &self.pool {
+			if !matches!(self.states.insert(key, Entry::Queued), Some(Entry::Queued)) {
+				self.queued_count += 1;
+			}
+			let inner: Vec<Key> = plan
+				.blocks
+				.iter()
+				.flat_map(|bb| bb.insns.iter())
+				.filter(|i| i.ip != key.rip)
+				.map(|i| Key { rip: i.ip, ..key })
+				.collect();
+			for k in &inner {
+				match self.states.get_mut(k) {
+					Some(Entry::Interior(n)) => *n = n.saturating_add(1),
+					Some(Entry::Compiled(_, _) | Entry::Unsupported | Entry::Queued) => {}
+					Some(Entry::Cold(_)) | None => {
+						self.states.insert(*k, Entry::Interior(1));
+					}
+				}
+			}
+			self.inner_of.insert(key, inner);
+			if pool.jobs.send(Job { key, epoch: self.epoch, opts: self.opts, plan, inp, page }).is_ok() {
+				self.in_flight += 1;
+				self.cold = true;
+				self.was_queued = true;
+				return true;
+			}
+		}
+		false
 	}
 
 	/// Blocks compiled and not yet taken by [`Jit::take_aot_records`].

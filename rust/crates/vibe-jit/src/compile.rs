@@ -36,6 +36,7 @@ pub const HELPER_LOAD_SEG: u32 = 12;
 pub const HELPER_VER_SEG: u32 = 13;
 pub const HELPER_HLE: u32 = 14;
 pub const HELPER_OUT8: u32 = 15;
+pub const HELPER_IN8: u32 = 16;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_FAR_PM: u8 = 0xFC;
 const CB_IRET_PM: u8 = 0xFD;
@@ -489,7 +490,16 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Retf => matches!(ins.code(), Code::Retfw | Code::Retfw_imm16),
 		Int => ins.code() == Code::Int_imm8,
 		Iret => matches!(ins.code(), Code::Iretw | Code::Iretd),
-		Out => ins.code() == Code::Out_imm8_AL && matches!(ins.immediate8(), 0x20 | 0xA0),
+		Out => {
+			(ins.code() == Code::Out_imm8_AL
+				&& matches!(ins.immediate8(), 0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x70 | 0x71 | 0x80 | 0xED))
+				|| ins.code() == Code::Out_DX_AL
+		}
+		In => {
+			(ins.code() == Code::In_AL_imm8
+				&& matches!(ins.immediate8(), 0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x61 | 0x70 | 0x71 | 0x80))
+				|| ins.code() == Code::In_AL_DX
+		}
 		Xlatb => ins.code() == Code::Xlat_m8,
 		Ret => matches!(ins.code(), Code::Retnw | Code::Retnd | Code::Retnq | Code::Retnw_imm16 | Code::Retnd_imm16 | Code::Retnq_imm16),
 		Push if ins.op0_kind() == OpKind::Register && ins.op0_register().is_segment_register() => true,
@@ -1099,7 +1109,7 @@ pub fn supports(bytes: &[u8], mode: u32, amd: bool) -> bool {
 	if (is_mov_ss(&ins) || is_pop_ss(&ins)) && mode != 16 {
 		return false;
 	}
-	if ins.mnemonic() == Mnemonic::Out && !matches!(mode, 16 | 32) {
+	if matches!(ins.mnemonic(), Mnemonic::Out | Mnemonic::In) && !matches!(mode, 16 | 32) {
 		return false;
 	}
 	let (_, rex) = address_size(&bytes[..ins.len().min(bytes.len())], mode);
@@ -1245,6 +1255,7 @@ fn decode_bb(
 			|| (matches!(ins.mnemonic(), Mnemonic::Int | Mnemonic::Iret) && (mode == 64 || (mode == 32 && st.hle_cb.is_none())))
 			|| ((is_mov_ss(&ins) || is_pop_ss(&ins)) && mode != 16)
 			|| (ins.mnemonic() == Mnemonic::Out && (!matches!(mode, 16 | 32) || st.out8_cb.is_none()))
+			|| (ins.mnemonic() == Mnemonic::In && (!matches!(mode, 16 | 32) || st.in8_cb.is_none()))
 			|| (requires_seg_load(&ins) && st.seg_load.is_none())
 			|| (matches!(ins.mnemonic(), Mnemonic::Verr | Mnemonic::Verw) && st.seg_ver.is_none())
 		{
@@ -1705,6 +1716,7 @@ struct Tr<'a, 'b> {
 	seg_sig: Option<SigRef>,
 	hle_sig: Option<SigRef>,
 	out8_sig: Option<SigRef>,
+	in8_sig: Option<SigRef>,
 	mem_base: Option<Value>,
 	mem_size: Option<Value>,
 	tlb_r: Option<Value>,
@@ -1974,6 +1986,14 @@ fn make_out8_sig() -> Signature {
 	s
 }
 
+fn make_in8_sig() -> Signature {
+	let mut s = Signature::new(CallConv::SystemV);
+	s.params.push(AbiParam::new(types::I64));
+	s.params.push(AbiParam::new(types::I32));
+	s.returns.push(AbiParam::new(types::I32));
+	s
+}
+
 pub(crate) fn translate(
 	func: &mut Function,
 	fctx: &mut FunctionBuilderContext,
@@ -2080,6 +2100,7 @@ pub(crate) fn translate(
 		seg_sig: None,
 		hle_sig: None,
 		out8_sig: None,
+		in8_sig: None,
 		mem_base,
 		mem_size,
 		tlb_r,
@@ -5260,7 +5281,11 @@ impl Tr<'_, '_> {
 			Int => return self.int_real_mode_op(),
 			Iret => return self.iret_real_mode_op(),
 			Out => {
-				self.out_imm8_al_op();
+				self.out_al_op();
+				return false;
+			}
+			In => {
+				self.in_al_op();
 				return false;
 			}
 			Xlatb => {
@@ -6632,18 +6657,16 @@ impl Tr<'_, '_> {
 		self.rflags_dirty = false;
 	}
 
-	fn out_imm8_al_op(&mut self) {
-		// Fast path for real-mode and 32-bit CPL==0 non-specific EOI `out 0x20/0xA0, al` (with AL == 0x20).
-		let port = self.ins.immediate8();
+	fn out_al_op(&mut self) {
+		// Fast path for real-mode and 32-bit CPL==0 8-bit port OUT (whitelisted in machine.rs `out8_cb`).
+		let is_dx = self.ins.code() == Code::Out_DX_AL;
+		let port_imm = if is_dx { 0 } else { self.ins.immediate8() };
 		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
 		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
 		let rf = self.b.use_var(self.rflags);
 		let vm_tf = self.b.ins().band_imm_s(rf, (FLAG_VM | FLAG_TF) as i64);
 		let no_vm_tf = self.b.ins().icmp_imm_s(IntCC::Equal, vm_tf, 0);
-		let priv_ok = self.b.ins().band(cpl0, no_vm_tf);
-		let al = self.gget(RAX, 8);
-		let is_eoi = self.b.ins().icmp_imm_s(IntCC::Equal, al, 0x20);
-		let ok = self.b.ins().band(priv_ok, is_eoi);
+		let ok = self.b.ins().band(cpl0, no_vm_tf);
 		let fast_bb = self.b.create_block();
 		let cont_bb = self.b.create_block();
 		let miss_bb = self.b.create_block();
@@ -6652,8 +6675,14 @@ impl Tr<'_, '_> {
 
 		self.b.switch_to_block(fast_bb);
 		let f = self.sym(RELOC_HELPER, HELPER_OUT8);
-		let port_v = self.b.ins().iconst(types::I32, port as i64);
-		let val_v = self.b.ins().iconst(types::I32, 0x20);
+		let port_v = if is_dx {
+			let dx = self.gget(RDX, 16);
+			self.b.ins().ireduce(types::I32, dx)
+		} else {
+			self.b.ins().iconst(types::I32, port_imm as i64)
+		};
+		let al = self.gget(RAX, 8);
+		let val_v = self.b.ins().ireduce(types::I32, al);
 		let out8_sig = lazy_sig(&mut self.out8_sig, self.b, make_out8_sig);
 		let call = self.b.ins().call_indirect(out8_sig, f, &[self.st, port_v, val_v]);
 		let res = self.b.inst_results(call)[0];
@@ -6673,6 +6702,55 @@ impl Tr<'_, '_> {
 
 		self.flags = saved;
 		self.b.switch_to_block(cont_bb);
+	}
+
+	fn in_al_op(&mut self) {
+		// Fast path for real-mode and 32-bit CPL==0 8-bit port IN (whitelisted in machine.rs `in8_cb`).
+		let is_dx = self.ins.code() == Code::In_AL_DX;
+		let port_imm = if is_dx { 0 } else { self.ins.immediate8() };
+		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
+		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm_tf = self.b.ins().band_imm_s(rf, (FLAG_VM | FLAG_TF) as i64);
+		let no_vm_tf = self.b.ins().icmp_imm_s(IntCC::Equal, vm_tf, 0);
+		let ok = self.b.ins().band(cpl0, no_vm_tf);
+		let fast_bb = self.b.create_block();
+		let cont_bb = self.b.create_block();
+		let miss_bb = self.b.create_block();
+		self.b.set_cold_block(miss_bb);
+		self.b.ins().brif(ok, fast_bb, &[], miss_bb, &[]);
+
+		self.b.switch_to_block(fast_bb);
+		let f = self.sym(RELOC_HELPER, HELPER_IN8);
+		let port_v = if is_dx {
+			let dx = self.gget(RDX, 16);
+			self.b.ins().ireduce(types::I32, dx)
+		} else {
+			self.b.ins().iconst(types::I32, port_imm as i64)
+		};
+		let in8_sig = lazy_sig(&mut self.in8_sig, self.b, make_in8_sig);
+		let call = self.b.ins().call_indirect(in8_sig, f, &[self.st, port_v]);
+		let res = self.b.inst_results(call)[0];
+		let handled_flag = self.b.ins().band_imm_s(res, 0x100);
+		let handled = self.b.ins().icmp_imm_s(IntCC::NotEqual, handled_flag, 0);
+		self.b.ins().brif(handled, cont_bb, &[], miss_bb, &[]);
+
+		let saved = self.flags;
+		self.b.switch_to_block(miss_bb);
+		let back = (self.plan.blocks[self.cur_bb].insns.len() - self.idx) as i64;
+		let bv = self.b.use_var(self.budget);
+		let bv = self.b.ins().iadd_imm_s(bv, back);
+		self.b.def_var(self.budget, bv);
+		let cur_ip = self.c(self.ins.ip());
+		self.store_state(cur_ip);
+		let code3 = self.b.ins().iconst(types::I32, 3);
+		self.b.ins().return_(&[code3]);
+
+		self.flags = saved;
+		self.b.switch_to_block(cont_bb);
+		let val64 = self.b.ins().uextend(types::I64, res);
+		let val8 = self.b.ins().band_imm_s(val64, 0xFF);
+		self.gset(RAX, 8, val8);
 	}
 
 	fn load_seg_op(&mut self, sreg: usize, sel: Value, pop_sp: Option<Value>) -> bool {

@@ -14,6 +14,7 @@ default = []
 native-win = ["dep:vibe-win"]
 
 [dependencies]
+vibe-cpu = { path = "../vibe-cpu" }
 vibe-dev = { path = "../vibe-dev" }
 vibe-win = { path = "../vibe-win", optional = true }
 # already in the graph through vibe-dev; formats the guest window list for the page

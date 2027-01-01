@@ -4251,6 +4251,17 @@ export class GdiEngine {
 		const dstBkG = (dstDc.bkColor >>> 8) & 0xff;
 		const dstBkB = (dstDc.bkColor >>> 16) & 0xff;
 
+		// Match the !needsMonoConv SRCCOPY fast path: when a source-only SRCCOPY lies
+		// completely outside the source bitmap (e.g. CE 1.0 shell32.exe blitting a 1x1
+		// default mono stock bitmap after SelectObject(hdc, NULL)), leave destination intact.
+		if (
+			ropU === SRCCOPY &&
+			srcSurface !== null &&
+			(srcOx + colEnd <= 0 || srcOx + colStart >= srcSurface.width || srcOy + rowEnd <= 0 || srcOy + rowStart >= srcSurface.height)
+		) {
+			return true;
+		}
+
 		// General ternary ROP evaluator for all remaining ROPs
 		let wrote = false;
 		for (let row = rowStart; row < rowEnd; row++) {

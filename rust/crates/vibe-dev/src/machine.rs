@@ -1289,8 +1289,8 @@ impl Hw {
 		}
 		if self.chip.kbd_queue_len().0 > 0 {
 			self.kbd_watchdog_ns = self.kbd_watchdog_ns.saturating_add(ns);
-			if self.kbd_watchdog_ns >= 10_000_000 {
-				self.kbd_watchdog_ns %= 10_000_000;
+			if self.kbd_watchdog_ns >= 2_000_000 {
+				self.kbd_watchdog_ns %= 2_000_000;
 				self.chip.tick_8042();
 			}
 		} else {
@@ -4384,14 +4384,14 @@ impl Machine {
 			}
 			if let Some(vec) = p.sipi {
 				// Per Intel SDM Vol 3A, ignore a second SIPI once the AP has left wait-for-SIPI
-				// and entered protected/long mode.
+				// and entered protected/long mode, while still delivering any queued NMI or wake.
 				if self.ap_wait_for_sipi[i]
 					|| (self.ap_cpus[i].sys.halted && !self.ap_cpus[i].sys.protected())
 				{
 					self.ap_cpus[i] = reset_ap_cpu((i + 1) as u32, cpu_count, Some(vec), bsp_tsc);
 					self.ap_wait_for_sipi[i] = false;
+					continue;
 				}
-				continue;
 			}
 			if self.ap_wait_for_sipi[i] {
 				continue;
@@ -5129,8 +5129,15 @@ impl Machine {
 	}
 
 	fn run_frame_inner(&mut self, max: u64, t0: Instant, deadline: Instant) -> u64 {
-		const CLOCK_CHECK_BATCH: u64 = 65_536;
 		const BASE_SLICE: u64 = 4096;
+		let budget = deadline.saturating_duration_since(t0);
+		let clock_check_batch: u64 = if budget <= Duration::from_millis(8) {
+			4096
+		} else if cfg!(target_arch = "wasm32") || budget <= Duration::from_millis(16) {
+			8192
+		} else {
+			65_536
+		};
 		if self.board.hw.powered_off {
 			return 0;
 		}
@@ -5142,7 +5149,7 @@ impl Machine {
 			return 0;
 		}
 		while instr < max {
-			if since_clock >= CLOCK_CHECK_BATCH {
+			if since_clock >= clock_check_batch {
 				let now = Instant::now();
 				self.advance_time(now);
 				since_clock = 0;
@@ -5199,7 +5206,8 @@ impl Machine {
 				break;
 			}
 			let rem = max - instr;
-			let slice = if rem <= BASE_SLICE { rem } else { self.adaptive_slice().min(rem) };
+			let batch_rem = clock_check_batch.saturating_sub(since_clock).max(1);
+			let slice = if rem <= BASE_SLICE { rem.min(batch_rem) } else { self.adaptive_slice().min(rem).min(batch_rem) };
 			let k = self.run_slice_realtime(slice);
 			instr += k;
 			since_clock = since_clock.saturating_add(k);
@@ -5512,6 +5520,8 @@ impl Machine {
 	/// Sets whether the host DOM cursor is active (suppresses SVGA hw cursor and guest cursors)
 	/// or inactive (raw capture / Pointer Lock: restores guest cursor bitmaps and SVGA hw cursor).
 	pub fn set_host_dom_cursor_active(&mut self, active: bool, root: Option<&Root>) {
+		let was_special = self.mouse_engine.wince_gpe_cursor.is_suppressed()
+			|| self.mouse_engine.reactos_cursor.is_suppressed();
 		let hw = &mut self.board.hw;
 		self.mouse_engine.set_host_dom_cursor_active(active, &mut hw.svga, &mut hw.ram, root);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
@@ -5519,6 +5529,11 @@ impl Machine {
 		}
 		let svga_en = hw.svga.is_enabled();
 		self.board.bios.set_host_dom_cursor_active(active, &mut hw.ram, &mut hw.vga, svga_en);
+		let now_special = self.mouse_engine.wince_gpe_cursor.is_suppressed()
+			|| self.mouse_engine.reactos_cursor.is_suppressed();
+		if active && !was_special && now_special {
+			self.nudge_erase_baked_cursor();
+		}
 	}
 
 	pub fn host_dom_cursor_active(&self) -> bool {
@@ -5975,6 +5990,8 @@ impl Machine {
 		if self.mouse_engine.host_dom_cursor_active()
 			&& (self.mouse_engine.nt_logical_cursor.is_suppressed()
 				|| self.mouse_engine.winnt35_cursor.is_suppressed()
+				|| self.mouse_engine.wince_gpe_cursor.is_suppressed()
+				|| self.mouse_engine.reactos_cursor.is_suppressed()
 				|| self.mouse_engine.modern_cursor.is_suppressed())
 		{
 			self.nudge_erase_baked_cursor();
@@ -6041,11 +6058,13 @@ impl Machine {
 	pub fn text_screen(&self) -> String {
 		let hw = &self.board.hw;
 		let (cols, rows) = (hw.vga.text_cols as usize, hw.vga.text_rows as usize);
+		let start_chars = ((hw.vga.crtc_regs[0x0C] as usize) << 8) | (hw.vga.crtc_regs[0x0D] as usize);
 		let mut s = String::new();
 		for r in 0..rows {
 			let mut line = String::new();
 			for c in 0..cols {
-				let ch = hw.ram[0xB8000 + (r * cols + c) * 2];
+				let off = ((start_chars + r * cols + c) * 2) & 0x7FFF;
+				let ch = hw.ram[0xB8000 + off];
 				line.push(if (0x20..0x7F).contains(&ch) { ch as char } else { ' ' });
 			}
 			s.push_str(line.trim_end());

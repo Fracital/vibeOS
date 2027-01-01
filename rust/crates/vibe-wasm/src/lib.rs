@@ -686,6 +686,7 @@ pub unsafe extern "C" fn vibe_display_present(h: *mut Host) -> u32 {
 			&& hdr.height > 0
 			&& hdr.seq.load(Ordering::Relaxed) == hdr.consumed.load(Ordering::Acquire)
 		{
+			let elapsed_ms = m.elapsed().as_secs_f64() * 1000.0;
 			let hw = &mut m.board.hw;
 			if !hw.vga.is_s3_mmio_enabled() {
 				if hw.svga.is_enabled() {
@@ -698,15 +699,13 @@ pub unsafe extern "C" fn vibe_display_present(h: *mut Host) -> u32 {
 					}
 				} else if !hw.svga.is_active_for_render()
 					&& h.display_mode == 1
-					&& !h.display_vga_is_text
-					&& !hw.vga.is_text_mode()
 					&& !hw.vga.dirty
 					&& !hw.vga.full_dirty
 					&& !hw.vga.dac_dirty
 					&& hw.vga.mode == h.display_vga_mode
 					&& hw.vga.width == hdr.width
 					&& hw.vga.height == hdr.height
-					&& !hw.vga.prepare_if_dirty(&hw.ram, 0.0)
+					&& !hw.vga.prepare_if_dirty(&hw.ram, elapsed_ms)
 				{
 					return 0;
 				}
@@ -714,6 +713,11 @@ pub unsafe extern "C" fn vibe_display_present(h: *mut Host) -> u32 {
 		}
 	}
 	let count = h.display.present(m) as u32;
+	if count > 0 {
+		// Display::present() consumes hw.vga.dirty via prepare_if_dirty() / take_full_dirty(),
+		// so force vibe_get_framebuffer() to re-render instead of returning a stale cached h.fb.
+		h.fb_mode = 0;
+	}
 	let hdr = h.display.header();
 	if hdr.width > 0 && hdr.height > 0 {
 		h.width = hdr.width;
@@ -1961,6 +1965,10 @@ pub unsafe extern "C" fn vibe_jit_state_ptr(h: *mut Host) -> *mut jit_emit::JitS
 pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_ref() else { return 0 };
+	if (m.cpu.rflags & 0x200) != 0 && m.board.hw.chip.has_pending_irq() {
+		h.jit.state.mode_flags = 0;
+		return 0;
+	}
 	if m.cpu.sys.halted
 		|| m.cpu.sys.long_mode()
 		|| (m.cpu.rflags & 0x100) != 0
@@ -1983,10 +1991,10 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	}
 	let paging = m.cpu.sys.paging();
 	let cr3 = m.cpu.sys.cr3 as u32;
-	if cr3 != h.jit.last_cr3 {
-		h.jit.flush_tlb();
-		h.jit.last_cr3 = cr3;
-	}
+	// Always flush the software TLB on entry because vibe-cpu can execute INVLPG, reload CR3,
+	// or mutate PTEs between JIT slices without notifying Host.jit, and CPL0/CPL3 share CR3.
+	h.jit.flush_tlb();
+	h.jit.last_cr3 = cr3;
 	h.jit.refresh_ptrs();
 	for i in 0..8 {
 		h.jit.state.gpr[i] = m.cpu.gpr[i] as u32;
@@ -1995,6 +2003,7 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.eflags = m.cpu.rflags as u32;
 	h.jit.state.executed = 0;
 	h.jit.state.exit_reason = jit_emit::EXIT_BUDGET;
+	h.jit.state.miss_va = 0;
 	h.jit.state.ram_base = m.board.hw.ram.as_ptr() as u32;
 	h.jit.state.ram_len = m.board.hw.ram.len() as u32;
 	h.jit.state.cr3 = cr3;
@@ -2004,6 +2013,8 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.es_base = 0;
 	h.jit.state.fs_base = m.cpu.seg[4].base as u32;
 	h.jit.state.gs_base = m.cpu.seg[5].base as u32;
+	h.jit.state.fs_sel = m.cpu.seg[4].selector as u32;
+	h.jit.state.gs_sel = m.cpu.seg[5].selector as u32;
 	let mut flags = jit_emit::MODE_ELIGIBLE;
 	if is32 {
 		flags |= jit_emit::MODE_IS32;
@@ -2047,10 +2058,28 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 		h.jit.state.jit_insns_total_hi = (next >> 32) as u32;
 		h.jit.state.executed = 0;
 	}
+	// Flush dirty state for any SVGA LFB pages mapped writable into the JIT TLB.
+	let (vram_written, dirty_pages) = h.jit.take_vram_dirty();
+	if vram_written {
+		let svga = &mut m.board.hw.svga;
+		if dirty_pages.is_empty() || dirty_pages.len() >= 2048 {
+			svga.mark_full_dirty();
+		} else {
+			let flat_len = svga.vram.len();
+			for off in dirty_pages {
+				let o = off as usize;
+				if o < flat_len {
+					let len = (flat_len - o).min(4096);
+					svga.mark_dirty_range(o, len);
+				}
+			}
+		}
+	}
 }
 
 /// Called directly by compiled JIT blocks on a software TLB miss (`env.tlb_miss(va, is_write)`).
-/// Returns 1 if the page was resolved to plain RAM and cached in the TLB, 0 to bail to `vibe-cpu`.
+/// Returns 1 if the page was resolved to plain RAM or flat SVGA LFB VRAM and cached in the TLB,
+/// 0 to bail to `vibe-cpu`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_jit_fill_tlb(h: *mut Host, va: u32, is_write: u32) -> i32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
@@ -2060,7 +2089,43 @@ pub unsafe extern "C" fn vibe_jit_fill_tlb(h: *mut Host, va: u32, is_write: u32)
 	let pae = (flags & jit_emit::MODE_PAE) != 0;
 	let user = (flags & jit_emit::MODE_USER) != 0;
 	let cr3 = h.jit.state.cr3;
-	h.jit.fill_tlb(&mut m.board.hw.ram, cr3, va, paging, pae, is_write != 0, user)
+	let hw = &mut m.board.hw;
+	let lfb = if hw.svga.is_enabled() && (hw.svga.enable & vibe_dev::svga::DISPI_LFB_ENABLED) != 0 {
+		let base = hw.svga.lfb_base;
+		let len = hw.svga.vram.len().min(u32::MAX as usize) as u32;
+		if base != 0 && len >= 4096 {
+			Some((base, len, hw.svga.vram.as_mut_ptr()))
+		} else {
+			None
+		}
+	} else {
+		None
+	};
+	h.jit.fill_tlb(&mut hw.ram, cr3, va, paging, pae, is_write != 0, user, lfb)
+}
+
+/// Called directly by compiled JIT blocks on CPL0 `IN AL/AX/EAX, DX` (`env.io_in(port, width)`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_io_in(h: *mut Host, port: u32, width: u32) -> u32 {
+	use vibe_cpu::Bus;
+	let Some(h) = (unsafe { host(h) }) else { return u32::MAX };
+	let Some(m) = h.machine.as_mut() else { return u32::MAX };
+	let size = width.clamp(1, 4) as u8;
+	m.board.io_read(port as u16, size)
+}
+
+/// Called directly by compiled JIT blocks on CPL0 `OUT DX, AL/AX/EAX` (`env.io_out(port, val, width)`).
+/// Returns 1 if the write may have altered interrupt/halt/video state so the JIT exits cleanly.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_io_out(h: *mut Host, port: u32, val: u32, width: u32) -> i32 {
+	use vibe_cpu::Bus;
+	let Some(h) = (unsafe { host(h) }) else { return 1 };
+	let Some(m) = h.machine.as_mut() else { return 1 };
+	let size = width.clamp(1, 4) as u8;
+	m.board.io_write(port as u16, size, val);
+	let p = port as u16;
+	let state_changed = matches!(p, 0x20..=0x21 | 0xA0..=0xA1 | 0x40..=0x43 | 0x60 | 0x64 | 0x92 | 0xCF9 | 0x0510..=0x051B);
+	if state_changed || m.board.hw.bsp_nmi || m.board.hw.chip.pic[0].irr != 0 || m.board.hw.chip.pic[1].irr != 0 { 1 } else { 0 }
 }
 
 /// Compiles a batch of hot x86 basic blocks starting from `seeds_ptr[0..seed_count]` into a
@@ -2137,6 +2202,16 @@ pub unsafe extern "C" fn vibe_jit_meta_len(h: *mut Host) -> u32 {
 pub unsafe extern "C" fn vibe_jit_flush_code(h: *mut Host) {
 	if let Some(h) = unsafe { host(h) } {
 		h.jit.clear_code_pages();
+	}
+}
+
+/// Removes `phys_page` from `Host.jit.code_pages` and `code_page_ptrs` after SMC invalidation or
+/// batch eviction so reused heap/stack/lock pages stop trapping into `EXIT_SMC` permanently.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_invalidate_page(h: *mut Host, phys_page: u32) {
+	let Some(h) = (unsafe { host(h) }) else { return };
+	if let Some(m) = h.machine.as_ref() {
+		h.jit.invalidate_code_page(&m.board.hw.ram, phys_page);
 	}
 }
 

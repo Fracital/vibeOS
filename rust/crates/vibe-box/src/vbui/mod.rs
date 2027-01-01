@@ -423,7 +423,15 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 					windows::install(app.clone(), gapp.clone(), desktop_theme.clone());
 					app.post("open", &format!("{{\"profile\":{}}}", profile.as_deref().map(json::quote).unwrap_or_else(|| "null".into())));
 					// released once the manager window exists; the last window closing quits
-					glib::timeout_add_local_once(std::time::Duration::from_secs(10), move || drop(hold));
+					let gapp_check = gapp.clone();
+					glib::timeout_add_local_once(std::time::Duration::from_secs(10), move || {
+						let has_win = windows::has_any_window();
+						if !has_win {
+							eprintln!("vibebox: timed out waiting for manager window to open after 10s");
+							gapp_check.quit();
+						}
+						drop(hold);
+					});
 					// VIBEBOX_UI_EVAL=script.js[:SECONDS] runs a script in the UI once it is up (default
 					// 3 s), for probing the DOM and layout while comparing with the browser
 					if let Some(spec) = std::env::var("VIBEBOX_UI_EVAL").ok() {

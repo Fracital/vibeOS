@@ -1078,11 +1078,17 @@ impl Bios {
 			}
 			0x10 => self.int10_palette(cpu, hw),
 			0x11 => {
-				if lo(cpu, AX) == 0x30 {
-					set16(cpu, CX, 16);
-					set_lo(cpu, DX, (rows - 1) as u8);
-					cpu.load_segment(hw, ES, BIOS_ROM_SEG as u16);
-					set16(cpu, BP, 0xFA6E);
+				match lo(cpu, AX) {
+					0x02 | 0x04 | 0x12 | 0x14 => {
+						hw.vga.load_default_font_into_plane2();
+					}
+					0x30 => {
+						set16(cpu, CX, 16);
+						set_lo(cpu, DX, (rows - 1) as u8);
+						cpu.load_segment(hw, ES, BIOS_ROM_SEG as u16);
+						set16(cpu, BP, 0xFA6E);
+					}
+					_ => {}
 				}
 			}
 			0x12 => {

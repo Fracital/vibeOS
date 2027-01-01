@@ -24,7 +24,9 @@ const KNOWN_WIN16_USER_OFFSETS: &[usize] = &[
 	0x0002_cb8d, // Windows 2.03
 	0x0003_437d, // Windows 3.0 (real mode USER.EXE ptCursor)
 	0x0004_5737, // Windows 3.1
-	0x0044_f596, // Windows 98 SE
+	0x004a_e596, // Windows 98 SE (snapshot 2026-12-31)
+	0x0044_f596, // Windows 98 SE (legacy)
+	0x011d_00d4, // Windows 95 (snapshot 2026-12-31)
 	0x011d_40d4, // Windows 95
 	0x011d_90d4, // Windows 95 (regenerated snapshot)
 	0x01e1_a596, // Windows ME
@@ -44,12 +46,16 @@ const KNOWN_WINNT_WIN32K_OFFSETS: &[usize] = &[
 ];
 
 const KNOWN_WINXP_WIN32K_OFFSETS: &[usize] = &[
+	0x02f1_3a38, // Windows XP SP3 (snapshot 2026-12-31)
 	0x041d_3a38, // Windows XP SP3 (snapshot regenerated 2026-12-12)
 	0x0383_ca38, // Windows XP SP3 (snapshot regenerated 2026-12-11)
 	0x0387_ba38, // Windows XP SP3 (gptCursorAsync)
 ];
 
 const KNOWN_WINXP_BALLISTICS_OFFSETS: &[usize] = &[
+	0x02e6_fba8, // Windows XP SP3 (snapshot 2026-12-31)
+	0x02f0_6ba8, // Windows XP SP3 (snapshot 2026-12-31)
+	0x02f4_9ba8, // Windows XP SP3 (snapshot 2026-12-31)
 	0x0416_fba8, // Windows XP SP3 (snapshot regenerated 2026-12-12)
 	0x0417_aba8,
 	0x0428_9ba8,
@@ -618,6 +624,10 @@ pub fn detect_guest_kernel_mouse(
 		}
 	}
 
+	#[cfg(target_arch = "wasm32")]
+	if !allow_large_scan {
+		return None;
+	}
 	if ram.len() > LARGE_RAM_BYTES && !allow_large_scan {
 		return None;
 	}
@@ -687,6 +697,13 @@ pub fn find_xp_ballistics_blocks(ram: &[u8]) -> Vec<usize> {
 	if !out.is_empty() {
 		return out;
 	}
+	// Avoid stalling the first pointer event on wasm32 with a synchronous full-RAM scan (>200 ms on winxp).
+	#[cfg(target_arch = "wasm32")]
+	{
+		return out;
+	}
+	#[cfg(not(target_arch = "wasm32"))]
+	{
 	let num_words = ram.len() >> 2;
 	if num_words < 5 {
 		return out;
@@ -709,6 +726,7 @@ pub fn find_xp_ballistics_blocks(ram: &[u8]) -> Vec<usize> {
 		}
 	}
 	out
+	}
 }
 
 /// Flattens Windows XP pointer acceleration blocks in RAM to a 1:1 count-to-pixel mapping
@@ -963,7 +981,11 @@ impl GuestKernelMouseSync {
 			return false;
 		}
 
-		if (large && !allow_large_scan && !force_scan) || (self.skip_full_scan && !force_scan) {
+		#[cfg(target_arch = "wasm32")]
+		let skip_full = !allow_large_scan && !force_scan;
+		#[cfg(not(target_arch = "wasm32"))]
+		let skip_full = false;
+		if skip_full || (large && !allow_large_scan && !force_scan) || (self.skip_full_scan && !force_scan) {
 			// Known offsets only; avoid full RAM scans when disabled or on > 512 MiB passive polls.
 			self.target = detect_guest_kernel_mouse(ram, screen_w, screen_h, false);
 			return self.target.is_some();
@@ -1074,7 +1096,11 @@ impl GuestKernelMouseSync {
 		let w = screen_w.max(1);
 		let h = screen_h.max(1);
 
-		if !self.detect_at(ram, w, h, now_ms, false, true) {
+		#[cfg(target_arch = "wasm32")]
+		let allow_full = false;
+		#[cfg(not(target_arch = "wasm32"))]
+		let allow_full = true;
+		if !self.detect_at(ram, w, h, now_ms, false, allow_full) {
 			return SyncAction::Fallback;
 		}
 		let Some(target) = self.target else {

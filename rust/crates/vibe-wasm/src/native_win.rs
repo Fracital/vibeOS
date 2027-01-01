@@ -550,7 +550,7 @@ fn effective_version_tuple(edition: WindowsEdition, sub: ClassicSubEdition) -> (
 
 fn cmd_banner_lines(edition: WindowsEdition, sub: ClassicSubEdition) -> Vec<String> {
 	match (edition, sub) {
-		(WindowsEdition::Win101 | WindowsEdition::Win31, ClassicSubEdition::Win101) => vec![
+		(WindowsEdition::Win101, _) | (WindowsEdition::Win31, ClassicSubEdition::Win101) => vec![
 			"Microsoft Windows 1.01".into(),
 			"(C) Copyright 1985 Microsoft Corp.".into(),
 			String::new(),
@@ -894,7 +894,7 @@ fn taskbar_height_for_mode(edition: WindowsEdition, small: bool) -> i32 {
 
 fn build_wallpaper(edition: WindowsEdition, sub: ClassicSubEdition, width: u32, height: u32) -> Surface {
 	match (edition, sub) {
-		(WindowsEdition::Win101 | WindowsEdition::Win31, ClassicSubEdition::Win101) => {
+		(WindowsEdition::Win101, _) | (WindowsEdition::Win31, ClassicSubEdition::Win101) => {
 			Surface::new(width, height, Rgba8::new(0x00, 0x78, 0x78, 0xFF))
 		}
 		(WindowsEdition::Win31, ClassicSubEdition::Win203) => {

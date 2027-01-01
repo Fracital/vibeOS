@@ -216,17 +216,16 @@ test('guestDrawsSoftwareCursorByDefault is true for WinCE/ReactOS and false for 
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win10', presetKey: 'vibedos-tiny10' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win11', presetKey: 'vibedos-tiny11' }), false);
 	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'dos', presetKey: 'vibedos-msdos' }), false);
-	// WinCE and ReactOS disable Rust cursor suppression in vibeRustWorker.ts, so the host DOM
-	// cursor must stay hidden to prevent duplicate disconnected cursors.
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince200' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince211' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince3' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince420' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince500' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince600' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince700' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince800' }), true);
-	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-reactos' }), true);
+	// Keep the zero-lag host DOM cursor visible outside Pointer Lock across all editions.
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince200' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince211' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince3' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince420' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince500' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince600' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince700' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-wince800' }), false);
+	assert.equal(guestDrawsSoftwareCursorByDefault({ osFamily: 'win2k', presetKey: 'vibedos-reactos' }), false);
 });
 
 test('Win16GuestCursorState decodes real Win 3.1 CURSORSHAPE, blanks guest RAM AND/XOR masks, caches across reads, and restores on Pointer Lock', () => {
@@ -280,11 +279,11 @@ test('Win16GuestCursorState decodes real Win 3.1 CURSORSHAPE, blanks guest RAM A
 	assert.deepEqual(ram.slice(xorAt, xorAt + maskLen), originalXor);
 });
 
-test('RustCursor hides host DOM cursor with cursor: none !important when guestDrawsCursor is true', () => {
+test('RustCursor keeps host DOM cursor visible with authentic cursor when guestDrawsCursor is true and not pointer-locked', () => {
 	const { central, viewport, screen, canvas } = makeFakeHierarchy();
-	const cursor = new RustCursor(() => canvas, false, false, true);
+	const cursor = new RustCursor(() => canvas, true, false, true);
 	cursor.refresh();
-	assert.equal(cursor.describe(), 'none');
+	assert.notEqual(cursor.describe(), 'none');
 	for (const [name, el] of [
 		['canvas', canvas],
 		['screen', screen],
@@ -292,31 +291,35 @@ test('RustCursor hides host DOM cursor with cursor: none !important when guestDr
 		['central', central],
 	]) {
 		const entry = el.style.getProperty('cursor');
-		assert.ok(entry, `${name} should receive cursor: none`);
-		assert.equal(entry.value, 'none', `${name} must hide host cursor while guest draws its own`);
-		assert.equal(entry.priority, 'important');
+		assert.ok(entry, `${name} should receive a cursor value`);
+		assert.notEqual(entry.value, 'none', `${name} must never hide host cursor outside Pointer Lock`);
 	}
 
-	// Scaling or null shape updates must never re-introduce a fallback host cursor while guestDrawsCursor is true.
+	// Scaling or null shape updates must keep the host cursor visible.
 	cursor.setScale(2);
 	cursor.shape('xp', null, false);
-	assert.equal(cursor.describe(), 'none');
-	assert.equal(canvas.style.getProperty('cursor').value, 'none');
+	assert.notEqual(cursor.describe(), 'none');
+	assert.notEqual(canvas.style.getProperty('cursor').value, 'none');
 
-	// Switching guestDrawsCursor off restores host cursor rendering.
+	// Switching guestDrawsCursor off keeps visible host cursor rendering.
 	cursor.setGuestDrawsCursor(false);
-	assert.equal(cursor.describe(), 'default');
+	assert.notEqual(cursor.describe(), 'none');
+	assert.notEqual(canvas.style.getProperty('cursor').value, 'none');
+
+	// With allowHidden disabled, host cursor stays visible even if guestDrawsCursor is true.
+	const visibleCursor = new RustCursor(() => canvas, false, false, true);
+	visibleCursor.refresh();
+	assert.equal(visibleCursor.describe(), 'default');
 	assert.equal(canvas.style.getProperty('cursor').value, 'default');
 });
 
-test('RustCursor mutual exclusion transitions cleanly from unsuppressed boot to suppressed Windows cursor', () => {
+test('RustCursor keeps host cursor visible during unsuppressed boot when hostDomCursorActive is true', () => {
 	const { canvas } = makeFakeHierarchy();
-	const cursor = new RustCursor(() => canvas, true, false, false, 'xp');
-	// Boot phase: Rust reports guest cursor is NOT suppressed yet -> host hides cursor immediately.
+	const cursor = new RustCursor(() => canvas, false, false, false, 'xp');
+	// Boot phase: allowHidden is false so page cursor is never hidden behind a laggy guest cursor.
 	cursor.setGuestDrawsCursor(true);
-	assert.equal(cursor.describe(), 'none');
-	assert.equal(canvas.style.getProperty('cursor').value, 'none');
-	assert.equal(canvas.style.getProperty('cursor').priority, 'important');
+	assert.notEqual(cursor.describe(), 'none');
+	assert.notEqual(canvas.style.getProperty('cursor').value, 'none');
 	// Suppression confirmed -> host takes over with the authentic Windows XP cursor.
 	cursor.setGuestDrawsCursor(false);
 	cursor.shape('xp', 'arrow', false);
@@ -1090,9 +1093,9 @@ test('bottom-chin container cursor continuity keeps guest cursor and pointer act
 		},
 	};
 	central.parent = runtimeEl;
-	const rc = new RustCursor(() => canvas, false, false, true);
+	const rc = new RustCursor(() => canvas, true, false, true);
 	rc.refresh();
-	assert.equal(central.style.getProperty('cursor')?.value, 'none');
+	assert.notEqual(central.style.getProperty('cursor')?.value, 'none');
 
 	// 5. Top menubar keeps host default cursor while bottom statusbar chin inherits guest cursor.
 	assert.match(cssSrc, /\.vibebox-runtime-menubar\.vo-gtk-menubar \{[\s\S]*?cursor:\s*var\(--vo-cursor-default, default\) !important;/);
@@ -1193,4 +1196,26 @@ test('vibeDosHost.ts uses desynchronized opaque 2D canvas and updates native siz
 		bridgeSrc,
 		/'restore-state-result': \(msg\) => \{[\s\S]*?this\.nativeWidth = msg\.width;[\s\S]*?this\.flushPendingGuestResize\(false\);/
 	);
+});
+
+test('vibeRustWorker shouldSkipLegacyCursorScan skips full-RAM kernel sync on WinCE and ReactOS', async () => {
+	const { readFileSync } = await import('node:fs');
+	const workerSrc = readFileSync(new URL('./vibeRustWorker.ts', import.meta.url), 'utf8');
+	const fnMatch = workerSrc.match(/function shouldSkipLegacyCursorScan\(\): boolean \{[\s\S]*?\n\}/);
+	assert.ok(fnMatch, 'shouldSkipLegacyCursorScan not found in vibeRustWorker.ts');
+	assert.match(fnMatch[0], /cursorEraSet === 'wince'/);
+	assert.match(fnMatch[0], /cursorEraSet === 'reactos'/);
+	assert.ok(fnMatch[0].includes('win(?:dows\\s*)?ce|reactos'));
+});
+
+test('vibeRustWorker drainQueuedMouse waits for PS/2 aux queue to drain before button edges', async () => {
+	const { readFileSync } = await import('node:fs');
+	const workerSrc = readFileSync(new URL('./vibeRustWorker.ts', import.meta.url), 'utf8');
+	const fnMatch = workerSrc.match(/function drainQueuedMouse\(\): void \{[\s\S]*?\n\}/);
+	assert.ok(fnMatch, 'drainQueuedMouse not found in vibeRustWorker.ts');
+	assert.match(fnMatch[0], /MAX_EDGE_WAIT_SLICES/);
+	assert.match(fnMatch[0], /vibe_mouse_transport\?\.\(h\) \?\? 0\) === 5/);
+	assert.match(fnMatch[0], /vibe_input_state\(h\) >>> 8\) & 0xff\) > 0/);
+	assert.match(fnMatch[0], /edgeWaitSlices\+\+/);
+	assert.match(fnMatch[0], /edgeWaitSlices = 0/);
 });

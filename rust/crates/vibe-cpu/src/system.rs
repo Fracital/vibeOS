@@ -517,7 +517,11 @@ impl System {
 				&& (acc != Access::Fetch || (e.phys_meta & RAW_NX) == 0)
 				&& !self.smep_smap(acc);
 			if ok {
-				return Ok((e.phys_meta & !0xFFF) | (lin & 0xFFF));
+				let phys = e.phys_meta & !0xFFF;
+				if self.cr4 & CR4_SMAP == 0 {
+					self.cache_hit(acc, key, phys);
+				}
+				return Ok(phys | (lin & 0xFFF));
 			}
 		}
 		if self.tlb_large_count > 0 {
@@ -728,11 +732,22 @@ impl System {
 		let mut meta = (bucket as u64) << TLB_BUCKET_SHIFT;
 		if usr {
 			meta |= RAW_USER | PERM_USER_R;
+			let smap_off = self.cr4 & CR4_SMAP == 0;
+			let smep_off = self.cr4 & CR4_SMEP == 0;
+			if smap_off {
+				meta |= PERM_SUP_R;
+			}
 			if can_write {
 				meta |= RAW_WRITE | PERM_USER_W;
+				if smap_off {
+					meta |= PERM_SUP_W;
+				}
 			}
 			if !nx {
 				meta |= PERM_USER_X;
+				if smep_off {
+					meta |= PERM_SUP_X;
+				}
 			}
 		} else {
 			meta |= PERM_SUP_R;

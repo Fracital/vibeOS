@@ -1289,7 +1289,7 @@ fn snapshot_widget(win: &gtk::ApplicationWindow, path: &str) -> Result<(), Strin
 pub fn launcher() -> Result<(), String> {
 	let desktop_theme = crate::theme::detect_desktop_theme();
 	let exe = std::env::current_exe().map_err(|e| format!("cannot find the vibebox binary: {e}"))?;
-	let app = gtk::Application::builder().application_id("al.fracit.vibebox.manager").build();
+	let app = gtk::Application::builder().application_id("al.fracit.vibebox.manager").flags(gio::ApplicationFlags::NON_UNIQUE).build();
 	app.connect_activate(move |app| {
 		if let Some(w) = app.active_window() {
 			w.present();
