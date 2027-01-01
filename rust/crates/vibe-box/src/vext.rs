@@ -9,11 +9,12 @@ use std::time::Instant;
 use vibe_dev::disk::SectorSource;
 
 #[cfg(target_pointer_width = "64")]
-const DEFAULT_MAX_MAPPED_PACKS: usize = 64;
+const DEFAULT_MAX_MAPPED_PACKS: usize = 128;
 #[cfg(not(target_pointer_width = "64"))]
 const DEFAULT_MAX_MAPPED_PACKS: usize = 32;
 const PREFETCH_AHEAD: usize = 3;
 const PREFETCH_EXTENT_SCAN: usize = 64;
+const PREFETCH_MAX_SCAN: usize = 8192;
 
 fn parse_max_mapped_packs() -> usize {
 	std::env::var("VIBE_VEXT_MAX_MAPPED")
@@ -255,19 +256,29 @@ impl VextSource {
 		}
 		let mut batch = Vec::with_capacity(ahead);
 		let mut seen = Vec::with_capacity(ahead);
+		// Skip same-pack extents before counting toward PREFETCH_EXTENT_SCAN: real VEXT packs
+		// span up to 1,567 extents on win81 and 4,184 on winxp-x64, so a raw 64-extent cap
+		// leaves the prefetch batch empty on 39-74% of cold pack loads.
 		let start = extent_idx.saturating_add(1).min(self.extents.len());
-		let end = start.saturating_add(PREFETCH_EXTENT_SCAN).min(self.extents.len());
-		for ext in &self.extents[start..end] {
+		let max_end = start.saturating_add(PREFETCH_MAX_SCAN).min(self.extents.len());
+		let mut other_seen = 0usize;
+		for ext in &self.extents[start..max_end] {
 			let p = ext.pack;
-			if p == current_pack || self.pack_seen.get(p).copied().unwrap_or(false) || !matches!(self.packs.get(p), Some(PackState::Unloaded)) {
+			if p == current_pack {
 				continue;
 			}
-			if seen.contains(&p) {
-				continue;
+			other_seen += 1;
+			if !self.pack_seen.get(p).copied().unwrap_or(false)
+				&& matches!(self.packs.get(p), Some(PackState::Unloaded))
+				&& !seen.contains(&p)
+			{
+				seen.push(p);
+				batch.push(self.urls[p].clone());
+				if batch.len() >= ahead {
+					break;
+				}
 			}
-			seen.push(p);
-			batch.push(self.urls[p].clone());
-			if batch.len() >= ahead {
+			if other_seen >= PREFETCH_EXTENT_SCAN {
 				break;
 			}
 		}
@@ -528,6 +539,46 @@ mod tests {
 		let got = src.collect_prefetch_urls(0, 0, 3);
 		assert_eq!(got, vec![urls[3], urls[4], urls[2]]);
 		assert!(src.collect_prefetch_urls(0, 0, 0).is_empty());
+	}
+
+	#[test]
+	fn extent_prefetch_skips_long_same_pack_run() {
+		let urls = [
+			"https://example.invalid/p0.vpack.br",
+			"https://example.invalid/p1.vpack.br",
+			"https://example.invalid/p2.vpack.br",
+		];
+		let mut extents = Vec::with_capacity(202);
+		for i in 0..200u64 {
+			extents.push(Extent { lba: i, count: 1, pack: 0, off: i * 512 });
+		}
+		extents.push(Extent { lba: 200, count: 1, pack: 1, off: 0 });
+		extents.push(Extent { lba: 201, count: 1, pack: 2, off: 0 });
+		let src = VextSource {
+			total_sectors: 202,
+			sector: 512,
+			urls: urls.iter().map(|s| s.to_string()).collect(),
+			extents,
+			packs: vec![PackState::Unloaded; 3],
+			trace: false,
+			loaded_packs: 0,
+			failed_packs: 0,
+			missing_bytes_zeroed: 0,
+			zeroed_by_pack: vec![0; 3],
+			pack_seen: vec![false; 3],
+			last_extent_idx: 0,
+			max_mapped_packs: 32,
+			prefetch_ahead: PREFETCH_AHEAD,
+			mapped_lru: VecDeque::new(),
+			total_load_ms: 0.0,
+			pack_hits: 0,
+			pack_misses: 0,
+			pack_evictions: 0,
+			prefetched_packs: 0,
+			extent_hits: 0,
+			extent_misses: 0,
+		};
+		assert_eq!(src.collect_prefetch_urls(0, 0, 3), vec![urls[1], urls[2]]);
 	}
 
 	#[test]

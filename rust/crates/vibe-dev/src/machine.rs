@@ -1189,13 +1189,16 @@ impl Hw {
 							}
 						}
 						IrqEvent::Gsi(g) => {
-							// HpetDevice onIrq in vibeDos.ts
-							if self.hpet.is_legacy_route() && g == 2 {
-								self.chip.raise_irq(0);
-							} else if g < 16 {
-								self.chip.raise_irq(g);
+							// Only route HPET interrupts to the 8259 PIC in legacy replacement mode
+							// (GSI 2 -> IRQ 0, GSI 8 -> IRQ 8); non-legacy GSIs (e.g. 10/11) are IOAPIC-only.
+							if self.hpet.is_legacy_route() {
+								if g == 2 {
+									self.chip.raise_irq(0);
+								} else if g < 16 {
+									self.chip.raise_irq(g);
+								}
+								self.drain_isa();
 							}
-							self.drain_isa();
 							self.ioapic_pulse(g);
 							self.wake = true;
 						}
@@ -1676,7 +1679,11 @@ impl Bus for Hw {
 			return true;
 		}
 		if let Some((dev, off)) = self.mmio_dev_access(a, buf.len()) {
-			if buf.len() == 8 {
+			if dev == 2 && buf.len() == 8 {
+				let v = self.hpet.read64(&mut self.irq, off);
+				self.service();
+				buf.copy_from_slice(&v.to_le_bytes());
+			} else if buf.len() == 8 {
 				let lo = self.mmio_dev_read(dev, off, 4);
 				let hi = self.mmio_dev_read(dev, off + 4, 4);
 				buf.copy_from_slice(&(lo as u64 | (hi as u64) << 32).to_le_bytes());
@@ -1744,7 +1751,10 @@ impl Bus for Hw {
 		if let Some((dev, off)) = self.mmio_dev_access(a, data.len()) {
 			let mut b = [0u8; 8];
 			b[..data.len()].copy_from_slice(data);
-			if data.len() == 8 {
+			if dev == 2 && data.len() == 8 {
+				self.hpet.write64(off, u64::from_le_bytes(b));
+				self.service();
+			} else if data.len() == 8 {
 				self.mmio_dev_write(dev, off, 4, u32::from_le_bytes(b[..4].try_into().unwrap()));
 				self.mmio_dev_write(dev, off + 4, 4, u32::from_le_bytes(b[4..].try_into().unwrap()));
 			} else {

@@ -40,6 +40,7 @@ pub const HELPER_IN8: u32 = 16;
 pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
+const CB_RUST_REPLACE: u8 = 0xC3;
 const CB_INVLPG_PM: u8 = 0xFA;
 const CB_FAR_PM: u8 = 0xFC;
 const CB_IRET_PM: u8 = 0xFD;
@@ -1319,11 +1320,18 @@ fn decode_bb(
 			// When hle_cb is installed in 16-bit mode and the trap does not straddle a page,
 			// emit an inline callback call; otherwise exit as unsupported to fall back to bus.callback.
 			if opts.machine && n >= 3 && buf[0] == 0xFE && buf[1] == 0x38 {
-				if st.hle_cb.is_some() && mode == 16 && (lin & 0xFFF) + 3 <= 0x1000 {
-					let next_hle = ip.wrapping_add(3) & im;
-					insns.push(Insn { ins, ip, next: next_hle, asz, probe: None, fault: None, hle_id: Some(buf[2]) });
-					ip = next_hle;
-					continue;
+				if st.hle_cb.is_some() && (lin & 0xFFF) + 3 <= 0x1000 {
+					if mode == 16 {
+						let next_hle = ip.wrapping_add(3) & im;
+						insns.push(Insn { ins, ip, next: next_hle, asz, probe: None, fault: None, hle_id: Some(buf[2]) });
+						ip = next_hle;
+						continue;
+					}
+					if mode == 32 && buf[2] == CB_RUST_REPLACE {
+						let next_hle = ip.wrapping_add(3) & im;
+						insns.push(Insn { ins, ip, next: next_hle, asz, probe: None, fault: None, hle_id: Some(CB_RUST_REPLACE) });
+						break;
+					}
 				}
 				if insns.is_empty() {
 					return None;
@@ -1460,8 +1468,8 @@ fn bb_static_targets(bb: &BasicBlock) -> [Option<u64>; 2] {
 	if last.fault.is_some() {
 		return [None, None];
 	}
-	if last.hle_id.is_some() {
-		return [Some(last.next), None];
+	if let Some(id) = last.hle_id {
+		return if id == CB_RUST_REPLACE { [None, None] } else { [Some(last.next), None] };
 	}
 	use Mnemonic::*;
 	match last.ins.mnemonic() {
@@ -2338,6 +2346,11 @@ pub(crate) fn translate(
 				break;
 			}
 			if let Some(id) = insn.hle_id {
+				if id == CB_RUST_REPLACE && t.mode == 32 {
+					t.emit_pm_hle_step(id);
+					ended = true;
+					break;
+				}
 				t.hle_op(id);
 				continue;
 			}
@@ -5752,6 +5765,12 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(is_chain, chain_bb, &[], not_chain_bb, &[]);
 
 		self.b.switch_to_block(chain_bb);
+		if cb_id == CB_RUST_REPLACE {
+			let new_rax = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RAX));
+			self.b.def_var(self.regs[RAX], new_rax);
+			let new_rdx = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RDX));
+			self.b.def_var(self.regs[RDX], new_rdx);
+		}
 		let new_rsp = self.b.ins().load(types::I64, mf(), self.st, off_gpr(RSP));
 		self.b.def_var(self.regs[RSP], new_rsp);
 		let new_rf = self.b.ins().load(types::I64, mf(), self.st, OFF_RFLAGS);

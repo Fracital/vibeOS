@@ -34,7 +34,8 @@ const INDEX_MAGIC: &[u8; 4] = b"VJAI";
 const CODE_RAW: u8 = 0;
 const CODE_DEFLATE: u8 = 1;
 const MAX_HOST_CODE_BYTES: usize = 16 * 1024 * 1024;
-const DEFAULT_MAX_CACHE_MB: u64 = 128;
+// Shared per-ABI m32 directory holds Win9x/NT4/Win2K/XP; 128 MiB evicts active editions.
+const DEFAULT_MAX_CACHE_MB: u64 = 512;
 
 fn max_cache_bytes() -> u64 {
 	std::env::var("VIBEBOX_AOT_MAX_MB")
@@ -284,7 +285,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 20 to 21 for non-readonly OFF_JMP_CACHE reload in emit_jmp_cache_exit across hle_pm_step slot swaps.
 // Bumped from 21 to 22 after rejecting straddling secondary region blocks and hashing opts.fastmem into version.
 // Bumped from 22 to 23 for VJA3 per-record deflated host_code, straddling #UD phys_page_2, and unmapped #PF AOT skip.
-const AOT_CODEGEN_ABI_VERSION: u32 = 23;
+// Bumped from 23 to 24 for 32-bit CB_RUST_REPLACE (0xC3) HELPER_HLE lowering in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 24;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

@@ -264,8 +264,34 @@ impl std::ops::Deref for PackBuf {
 	}
 }
 
+fn reap_stale_pack_tmp_files(dir: &Path) {
+	const MAX_TMP_AGE_SECS: u64 = 3600;
+	let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else { return };
+	let Ok(entries) = std::fs::read_dir(dir) else { return };
+	for entry in entries.flatten() {
+		let path = entry.path();
+		if path.extension().and_then(|e| e.to_str()) != Some("tmp") {
+			continue;
+		}
+		let Ok(meta) = entry.metadata() else { continue };
+		if !meta.is_file() {
+			continue;
+		}
+		let Some(mtime) = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()) else {
+			continue;
+		};
+		if now.saturating_sub(mtime).as_secs() >= MAX_TMP_AGE_SECS {
+			let _ = std::fs::remove_file(&path);
+		}
+	}
+}
+
 fn pack_cache_path(url: &str) -> PathBuf {
-	let dir = PACK_CACHE.get_or_init(default_pack_cache);
+	let dir = PACK_CACHE.get_or_init(|| {
+		let d = default_pack_cache();
+		reap_stale_pack_tmp_files(&d);
+		d
+	});
 	let name: String = url
 		.trim_start_matches("https://")
 		.trim_start_matches("http://")
@@ -338,7 +364,32 @@ impl Drop for BatchInFlightGuard {
 }
 
 static ACTIVE_PREFETCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_ACTIVE_PREFETCH: usize = 2;
 const MAX_PREFETCH_BATCH_URLS: usize = 4;
+
+fn try_acquire_prefetch_slot() -> bool {
+	let mut cur = ACTIVE_PREFETCH.load(std::sync::atomic::Ordering::Acquire);
+	while cur < MAX_ACTIVE_PREFETCH {
+		match ACTIVE_PREFETCH.compare_exchange_weak(
+			cur,
+			cur + 1,
+			std::sync::atomic::Ordering::AcqRel,
+			std::sync::atomic::Ordering::Acquire,
+		) {
+			Ok(_) => return true,
+			Err(next) => cur = next,
+		}
+	}
+	false
+}
+
+fn release_in_flight_url(url: &str) {
+	let state = in_flight_packs();
+	if let Ok(mut set) = state.mu.lock() {
+		set.remove(url);
+	}
+	state.cv.notify_all();
+}
 
 struct PrefetchActiveGuard;
 
@@ -388,7 +439,7 @@ fn run_curl_download(url: &str, tmp: &Path) -> bool {
 	const MAX_RESUME_ATTEMPTS: usize = 24;
 	const MAX_STALL_ATTEMPTS: usize = 3;
 	let mut stalls = 0usize;
-	let mut use_http1 = file_len(tmp) > 0;
+	let mut use_http1 = file_len(tmp) > 0 || url.contains("pages.eli.gift");
 	let mut restarted_after_33 = false;
 	for _ in 0..MAX_RESUME_ATTEMPTS {
 		let before = file_len(tmp);
@@ -473,10 +524,7 @@ fn fetch_pack_file(url: &str, file: &Path) -> bool {
 /// Parses per-URL exit codes from `%{urlnum}|%{exitcode}|%{http_code}` so healthy shards are
 /// kept, HTTP 404 (exit 22) fails fast without retry, and only transient exits retry over HTTP/1.1.
 pub fn prefetch_packs(urls: Vec<String>) {
-	if ACTIVE_PREFETCH
-		.compare_exchange(0, 1, std::sync::atomic::Ordering::Acquire, std::sync::atomic::Ordering::Relaxed)
-		.is_err()
-	{
+	if !try_acquire_prefetch_slot() {
 		return;
 	}
 	let state = in_flight_packs();
@@ -551,11 +599,13 @@ pub fn prefetch_packs(urls: Vec<String>) {
 					let _ = std::fs::remove_file(&tmp);
 					mark_pack_url_failed(&url);
 				}
+				release_in_flight_url(&url);
 				continue;
 			}
 			if code.is_some() && !is_transient_curl_exit(code) {
 				let _ = std::fs::remove_file(&tmp);
 				mark_pack_url_failed(&url);
+				release_in_flight_url(&url);
 				continue;
 			}
 			// Preserve partial bytes left by curl -Z so run_curl_download resumes with -C -.
@@ -565,6 +615,7 @@ pub fn prefetch_packs(urls: Vec<String>) {
 				let _ = std::fs::remove_file(&tmp);
 				mark_pack_url_failed(&url);
 			}
+			release_in_flight_url(&url);
 		}
 	});
 }

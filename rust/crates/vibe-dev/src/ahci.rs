@@ -299,8 +299,12 @@ impl AhciController {
 				self.px_sctl = v;
 				let det = v & 0x0F;
 				if det == 1 {
-					// COMRESET asserted
+					// COMRESET asserted: clear pending commands, SActive, SError, and halt per AHCI 1.2 10.4.2.
 					self.px_ssts = 0;
+					self.px_ci = 0;
+					self.px_sact = 0;
+					self.px_serr = 0;
+					self.halted = false;
 				} else if det == 0 && self.device.is_some() {
 					// COMRESET released (the TS also checks prev_det == 1, which only matters with
 					// no device, where nothing happens anyway): the device signs on again
@@ -326,7 +330,7 @@ impl AhciController {
 	}
 
 	fn write_d2h(&self, ctx: &mut DevCtx, status: u8, error: u8, count: u32, lba: u64, interrupt: bool) {
-		if self.px_fb == 0 {
+		if self.px_fb == 0 || self.px_cmd & PXCMD_FRE == 0 {
 			return;
 		}
 		let base = self.px_fb.wrapping_add(0x40);
@@ -341,19 +345,20 @@ impl AhciController {
 		f[7] = 0x40;
 		f[8] = (lba >> 24) as u8;
 		f[9] = (lba >> 32) as u8;
+		f[10] = (lba >> 40) as u8;
 		f[12] = count as u8;
 		f[13] = (count >> 8) as u8;
 		ctx.mem.write(base, &f);
 	}
 
-	fn write_pio_setup(&self, ctx: &mut DevCtx, status: u8, error: u8, count: u32) {
-		if self.px_fb == 0 {
+	fn write_pio_setup(&self, ctx: &mut DevCtx, status: u8, error: u8, count: u32, to_host: bool) {
+		if self.px_fb == 0 || self.px_cmd & PXCMD_FRE == 0 {
 			return;
 		}
 		let base = self.px_fb.wrapping_add(0x20);
 		let mut f = [0u8; 20];
 		f[0] = 0x5F;
-		f[1] = 0x60;
+		f[1] = if to_host { 0x60 } else { 0x40 };
 		f[2] = status;
 		f[3] = error;
 		f[15] = status;
@@ -596,7 +601,7 @@ impl AhciController {
 	}
 
 	fn write_sdb_fis(&self, ctx: &mut DevCtx, status: u8, error: u8, completed: u32) {
-		if self.px_fb == 0 {
+		if self.px_fb == 0 || self.px_cmd & PXCMD_FRE == 0 {
 			return;
 		}
 		let base = self.px_fb.wrapping_add(0x58);
@@ -627,10 +632,16 @@ impl AhciController {
 			let fis_type = ctx.mem.r8(ctba);
 			let fis_flags = ctx.mem.r8(ctba.wrapping_add(1));
 			if fis_type != 0x27 || fis_flags & 0x80 == 0 {
-				// not an H2D command FIS (an SRST control FIS, for one): complete it as a no-op
 				self.px_ci &= !bit;
+				let srst = fis_type == 0x27 && ctx.mem.r8(ctba.wrapping_add(15)) & 0x04 != 0;
+				if srst {
+					// AHCI 1.2 10.4.1: hold BSY with no D2H interrupt while SRST is asserted.
+					self.px_tfd = 0x80;
+					continue;
+				}
 				self.px_tfd = 0x50;
-				self.write_d2h(ctx, 0x50, 0, 1, 0, true);
+				self.px_sig = SIG_ATA;
+				self.write_d2h(ctx, 0x50, 0, 1, 1, true);
 				self.px_is |= PXIS_DHRS;
 				continue;
 			}
@@ -650,6 +661,7 @@ impl AhciController {
 			let mut error = 0u8;
 			let mut d2h_count = 0u32;
 			let mut pio = false;
+			let mut pio_to_host = true;
 
 			if cmd == 0x60 || cmd == 0x61 {
 				let tag = ((c0 >> 3) & 0x1F) as u8;
@@ -704,6 +716,7 @@ impl AhciController {
 				}
 				0x30 | 0xC5 | 0xCA => {
 					pio = cmd != 0xCA;
+					pio_to_host = false;
 					if !in_range(lba28, count28) {
 						status = 0x51;
 						error = ATA_ERR_IDNF;
@@ -713,6 +726,7 @@ impl AhciController {
 				}
 				0x34 | 0x39 | 0x35 => {
 					pio = cmd != 0x35;
+					pio_to_host = false;
 					if !in_range(lba48, count48) {
 						status = 0x51;
 						error = ATA_ERR_IDNF;
@@ -741,7 +755,7 @@ impl AhciController {
 			self.px_ci &= !bit;
 			self.px_tfd = status as u32 | (error as u32) << 8;
 			if pio && status & 0x01 == 0 {
-				self.write_pio_setup(ctx, status, error, transferred);
+				self.write_pio_setup(ctx, status, error, transferred, pio_to_host);
 				self.write_d2h(ctx, status, error, d2h_count, 0, true);
 				self.px_is |= PXIS_PSS | PXIS_DHRS;
 			} else {

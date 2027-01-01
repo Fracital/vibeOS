@@ -746,13 +746,17 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			0xC000_0101 => self.cpu.seg[GS].base,
 			0xC000_0102 => s.kernel_gs_base,
 			MSR_TSC_AUX => s.tsc_aux as u64,
+			// x2APIC MSRs must not return cached values when bus.msr_read declines (EXTD == 0).
+			0x800..=0x83F => 0,
 			_ => stored(0),
 		}
 	}
 
 	fn wrmsr(&mut self, idx: u32, v: u64) {
-		if Self::device_msr(idx) && self.bus.msr_write(idx, v) {
-			return;
+		if Self::device_msr(idx) {
+			if self.bus.msr_write(idx, v) || (0x800..=0x83F).contains(&idx) {
+				return;
+			}
 		}
 		if idx == 0x1B {
 			// Notify the board so x2APIC MSR gating stays synced with IA32_APIC_BASE.EXTD.

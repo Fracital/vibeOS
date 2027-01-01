@@ -9,6 +9,7 @@
 import { CatalogExtentBlockDevice, parseCatalogExtentMap } from '../../../../src/dos/catalogExtentBlockDevice';
 import { GuestKernelMouseSync, hasSandboXpMouseBuffer, writeSandboXpMouseCoords } from '../../../../src/dos/guestMouseSync';
 import { VibeDosMachine, inspectVibeDosSnapshot } from '../../../../src/dos/vibeDos';
+import { Win30DisplayResizer } from '../../../../src/dos/win30DisplayResize';
 
 interface VibeboxHost {
 	now(): number;
@@ -137,6 +138,7 @@ export function restore(raw: Uint8Array, cpus: number): string {
 	if (pendingHda) vm.attachHda(pendingHda, false);
 	vm.restoreState(raw);
 	mouseSync.reset();
+	win30DisplayResizer.reset();
 	sandboXpMouse = false;
 	lastX = lastY = null;
 	lastButtons = 0;
@@ -175,6 +177,7 @@ export function bootCold(memoryMb: number, cpus: number): string {
 		throw new Error('cold boot failed: attached disk has no bootable sector (0x55AA)');
 	}
 	mouseSync.reset();
+	win30DisplayResizer.reset();
 	sandboXpMouse = false;
 	lastX = lastY = null;
 	lastButtons = 0;
@@ -230,6 +233,7 @@ export function key(code: number): void {
 
 // host pointer state, the same bookkeeping as applyMouseInput in src/dos/vibeDosWorkerEntry.ts
 const mouseSync = new GuestKernelMouseSync();
+const win30DisplayResizer = new Win30DisplayResizer();
 let sandboXpMouse = false;
 let lastX: number | null = null;
 let lastY: number | null = null;
@@ -331,7 +335,17 @@ export function frameSize(): number[] {
 }
 
 export function requestDisplayResize(width: number, height: number): number[] {
-	const sz = machine().requestDisplayResize(width, height);
+	const m = machine();
+	m.requestDisplayResize(width, height);
+	if (win30DisplayResizer.tryResize(m, width, height)) {
+		mouseSync.reset();
+		const next = m.getScreenSize();
+		mouseSync.detect(m.memory.ram, next.width, next.height, false, false);
+		lastScreenW = next.width;
+		lastScreenH = next.height;
+		return [next.width, next.height];
+	}
+	const sz = m.getScreenSize();
 	return [sz.width, sz.height];
 }
 

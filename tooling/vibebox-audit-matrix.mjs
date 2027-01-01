@@ -47,6 +47,7 @@ const ESTIMATED_RSS_MB = {
 	winnt35: 768,
 	winnt4: 1024,
 	win2k: 1536,
+	'win2k-smp': 2048,
 	winxp: 1536,
 	tiny7: 3072,
 	tiny81: 3072,

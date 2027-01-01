@@ -202,10 +202,8 @@ export function createInVmAppHost(
 	const pendingAppHwnd = new Map<string, number>();
 	const pendingHwndSyncs = new Map<number, GuestHwndSyncEvent>();
 	const pendingHwndMeta = new Map<number, { appIdChunks: string[] }>();
-	let activeExpectedHwnd: number | null = null;
 	let nextWindowSeq = 1;
 	let topZ = 20;
-	let activeKey = '';
 	let hostFocused = true;
 	let lastFocusedWinId: string | null = null;
 	let disposed = false;
@@ -311,9 +309,15 @@ export function createInVmAppHost(
 		screenResizeObserver.observe(screenEl);
 	}
 
-	const createOverlayWindow = (spec: WindowSpec): DesktopWindow => {
+	type LaunchCorrelation = {
+		key: string;
+		getExpectedHwnd: () => number | null;
+		consumeExpectedHwnd: (hwnd: number) => void;
+	};
+
+	const createOverlayWindow = (spec: WindowSpec, corr?: LaunchCorrelation): DesktopWindow => {
 		const winId = `vibebox-invm-win-${nextWindowSeq++}`;
-		const key = (activeKey || spec.appId || winId).toLowerCase();
+		const key = (corr?.key || spec.appId || winId).toLowerCase();
 
 		const root = document.createElement('div');
 		root.className = 'vibebox-invm-window';
@@ -728,11 +732,9 @@ export function createInVmAppHost(
 			applyHwndSync,
 		});
 		appKeyToWindowId.set(key, winId);
-		const correlateHwnd = activeExpectedHwnd ?? pendingAppHwnd.get(key) ?? null;
+		const correlateHwnd = corr?.getExpectedHwnd() ?? pendingAppHwnd.get(key) ?? null;
 		if (correlateHwnd !== null) {
-			if (activeExpectedHwnd === correlateHwnd) {
-				activeExpectedHwnd = null;
-			}
+			corr?.consumeExpectedHwnd(correlateHwnd);
 			pendingAppHwnd.delete(key);
 			launchingHwnds.delete(correlateHwnd);
 			bindToHwnd(correlateHwnd);
@@ -767,67 +769,78 @@ export function createInVmAppHost(
 		return desktopWin;
 	};
 
-	const hostApi: DesktopAPI = new Proxy(parentApi, {
-		get(target, prop, receiver) {
-			switch (prop) {
-				case 'openWindow':
-					return (spec: WindowSpec) => createOverlayWindow(spec);
-				case 'openWebApp':
-					return (title: string, url: string, icon?: string, width?: number, height?: number) => {
-						const fallbackKey = activeKey || matchElectronAppIdFromTitle(title) || title.trim().toLowerCase();
-						const correlateHwnd = activeExpectedHwnd ?? (fallbackKey ? pendingAppHwnd.get(fallbackKey) ?? null : null);
-						if (correlateHwnd === null) {
-							return parentApi.openWebApp(title, url, icon, width, height);
-						}
-						// Mount HWND-correlated web apps (e.g. Darkmatter launched from Win1.01) inside
-						// the bound guest client rect instead of escaping to the outer vibeOS desktop.
-						const safeUrl = /^(https?:|\/)/i.test(url) ? url : 'about:blank';
-						return createOverlayWindow({
-							title,
-							appId: fallbackKey || undefined,
-							icon,
-							width,
-							height,
-							render: (win) => {
-								const iframe = document.createElement('iframe');
-								iframe.title = title;
-								iframe.referrerPolicy = 'no-referrer';
-								iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen; clipboard-read; clipboard-write; accelerometer; gyroscope; xr-spatial-tracking; microphone; camera; display-capture; screen-wake-lock; encrypted-media; midi; usb; hid; serial; web-share';
-								iframe.allowFullscreen = true;
-								iframe.style.width = '100%';
-								iframe.style.height = '100%';
-								iframe.style.border = '0';
-								iframe.style.display = 'block';
-								iframe.src = safeUrl;
-								win.content.appendChild(iframe);
-								return () => {
-									iframe.src = 'about:blank';
-									iframe.remove();
-								};
-							},
-						});
-					};
-				case 'openBrowser':
-					return (url?: string) => {
-						if (disposed) return;
-						if (inVmBrowserLauncherDelegate) {
-							inVmBrowserLauncherDelegate(hostApi, url);
-							return;
-						}
-						parentApi.openBrowser(url);
-					};
-				case 'openApp':
-					return (appId: string) => {
-						void launchAsync(appId);
-						return true;
-					};
-				default: {
-					const value = Reflect.get(target, prop, receiver);
-					return typeof value === 'function' ? value.bind(target) : value;
+	const createScopedHostApi = (scopedKey: string, scopedExpectedHwnd: number | null): DesktopAPI => {
+		let remainingExpectedHwnd = scopedExpectedHwnd;
+		const corr: LaunchCorrelation = {
+			key: scopedKey,
+			getExpectedHwnd: () => remainingExpectedHwnd,
+			consumeExpectedHwnd: (hwnd: number) => {
+				if (remainingExpectedHwnd === hwnd) remainingExpectedHwnd = null;
+			},
+		};
+		const scopedApi: DesktopAPI = new Proxy(parentApi, {
+			get(target, prop, receiver) {
+				switch (prop) {
+					case 'openWindow':
+						return (spec: WindowSpec) => createOverlayWindow(spec, corr);
+					case 'openWebApp':
+						return (title: string, url: string, icon?: string, width?: number, height?: number) => {
+							const fallbackKey = scopedKey || matchElectronAppIdFromTitle(title) || title.trim().toLowerCase();
+							const correlateHwnd = remainingExpectedHwnd ?? (fallbackKey ? pendingAppHwnd.get(fallbackKey) ?? null : null);
+							if (correlateHwnd === null) {
+								return parentApi.openWebApp(title, url, icon, width, height);
+							}
+							// Mount HWND-correlated web apps (e.g. Darkmatter launched from Win1.01) inside
+							// the bound guest client rect instead of escaping to the outer vibeOS desktop.
+							const safeUrl = /^(https?:|\/)/i.test(url) ? url : 'about:blank';
+							return createOverlayWindow({
+								title,
+								appId: fallbackKey || undefined,
+								icon,
+								width,
+								height,
+								render: (win) => {
+									const iframe = document.createElement('iframe');
+									iframe.title = title;
+									iframe.referrerPolicy = 'no-referrer';
+									iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen; clipboard-read; clipboard-write; accelerometer; gyroscope; xr-spatial-tracking; microphone; camera; display-capture; screen-wake-lock; encrypted-media; midi; usb; hid; serial; web-share';
+									iframe.allowFullscreen = true;
+									iframe.style.width = '100%';
+									iframe.style.height = '100%';
+									iframe.style.border = '0';
+									iframe.style.display = 'block';
+									iframe.src = safeUrl;
+									win.content.appendChild(iframe);
+									return () => {
+										iframe.src = 'about:blank';
+										iframe.remove();
+									};
+								},
+							}, corr);
+						};
+					case 'openBrowser':
+						return (url?: string) => {
+							if (disposed) return;
+							if (inVmBrowserLauncherDelegate) {
+								inVmBrowserLauncherDelegate(scopedApi, url);
+								return;
+							}
+							parentApi.openBrowser(url);
+						};
+					case 'openApp':
+						return (appId: string) => {
+							void launchAsync(appId);
+							return true;
+						};
+					default: {
+						const value = Reflect.get(target, prop, receiver);
+						return typeof value === 'function' ? value.bind(target) : value;
+					}
 				}
-			}
-		},
-	});
+			},
+		});
+		return scopedApi;
+	};
 
 	const launchAsync = async (rawAppId: string): Promise<void> => {
 		const { appId: trimmed, expectedHwnd } = parseHwndCorrelation(rawAppId);
@@ -852,8 +865,8 @@ export function createInVmAppHost(
 			appKeyToWindowId.delete(normalizedKey);
 		}
 
-		activeKey = normalizedKey;
-		activeExpectedHwnd = expectedHwnd;
+		// Per-launch scoped hostApi prevents concurrent async imports from clobbering correlation.
+		const scopedHostApi = createScopedHostApi(normalizedKey, expectedHwnd);
 		if (expectedHwnd !== null) {
 			// Retain correlation across async dynamic imports inside host app launchers
 			// (e.g. claude/antigravity via matched.launch) so openWindow binds the right HWND
@@ -871,7 +884,7 @@ export function createInVmAppHost(
 			if (normalizedKey === 'darkmatter' || normalizedKey === 'cantseegravity' || normalizedKey === 'csg') {
 				propagateDarkmatterSyncToEdition(presetKey);
 			}
-			await inVmAppLauncherDelegate(trimmed, hostApi, presetKey);
+			await inVmAppLauncherDelegate(trimmed, scopedHostApi, presetKey);
 		} catch (err) {
 			if (expectedHwnd !== null) {
 				if (pendingAppHwnd.get(normalizedKey) === expectedHwnd) {
@@ -904,13 +917,6 @@ export function createInVmAppHost(
 						win.content.replaceChildren(body);
 					},
 				});
-			}
-		} finally {
-			if (activeKey === normalizedKey) {
-				activeKey = '';
-			}
-			if (activeExpectedHwnd === expectedHwnd) {
-				activeExpectedHwnd = null;
 			}
 		}
 	};

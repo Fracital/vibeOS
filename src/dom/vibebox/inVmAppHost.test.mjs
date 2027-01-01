@@ -79,9 +79,11 @@ test('parseHwndCorrelation extracts explicit #hwnd tokens without touching @vers
 test('inVmAppHost retains HWND correlation across async host app imports', () => {
 	assert.ok(src.includes('pendingAppHwnd'), 'pendingAppHwnd map exists');
 	assert.ok(
-		src.includes('const correlateHwnd = activeExpectedHwnd ?? pendingAppHwnd.get(key) ?? null;'),
-		'createOverlayWindow resolves correlation from pendingAppHwnd when async import outlives delegate',
+		src.includes('const correlateHwnd = corr?.getExpectedHwnd() ?? pendingAppHwnd.get(key) ?? null;'),
+		'createOverlayWindow resolves correlation from scoped launch API or pendingAppHwnd',
 	);
+	assert.ok(!src.includes('let activeKey ='), 'shared activeKey removed');
+	assert.ok(!src.includes('let activeExpectedHwnd'), 'shared activeExpectedHwnd removed');
 	assert.ok(
 		src.includes('pendingAppHwnd.delete(appKey);'),
 		'reconcileAliveHwnds cleans up pendingAppHwnd when guest HWND closes',

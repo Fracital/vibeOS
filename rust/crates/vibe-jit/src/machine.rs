@@ -1909,6 +1909,16 @@ unsafe extern "C" fn bus_read(ctx: *mut c_void, addr: u64, buf: *mut u8, len: u3
 		None
 	};
 	let board = unsafe { &mut *c.board };
+	if p1.is_none()
+		&& p0 == vibe_dev::apic::LOCAL_APIC_BASE + 0x80
+		&& out.len() == 4
+		&& unsafe { (*c.cpu).mode } == Mode::Bits64
+	{
+		// Combine live JitState::cr8 (updated by in-JIT MOV CR8) with MMIO TPR[3:0].
+		let tpr = (board.hw.active_lapic().tpr & 0xF) | (((unsafe { (*c.st).cr8 } as u32) & 0xF) << 4);
+		out.copy_from_slice(&tpr.to_le_bytes());
+		return 0;
+	}
 	board.read(p0, &mut out[..first]);
 	if let Some(p1) = p1 {
 		board.read(p1, &mut out[first..]);
@@ -1969,7 +1979,13 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 				(apic.tpr, apic.cr8)
 			};
 			let new_class = (v >> 4) & 0xF;
-			let old_class = old_cr8 as u32 & 0xF;
+			// In 64-bit mode, read live JitState::cr8 so an earlier in-JIT MOV CR8 raise
+			// followed by an MMIO TPR lower never misses a pending interrupt check.
+			let old_class = if is_64 {
+				(unsafe { (*c.st).cr8 } as u32) & 0xF
+			} else {
+				old_cr8 as u32 & 0xF
+			};
 			hw.active_lapic_write32(0x80, v);
 			if new_class >= old_class {
 				if is_64 {
@@ -2001,14 +2017,22 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 			apic.cr8 = old_cr8;
 			return 1;
 		}
-		if !is_64 && reg == 0x310 {
+		if !is_64 && reg == 0xB0 {
+			// Fast-path 32-bit Local APIC EOI without exiting the JIT block; run service() first
+			// so level-triggered IOAPIC EOIs propagate before refreshing st.irq_pending.
+			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+			board.hw.active_lapic_write32(0xB0, v);
+			board.hw.service();
+			refresh_irq_pending(board, unsafe { &mut *c.st });
+			return 0;
+		}
+		if reg == 0x310 {
 			// ICR_HI only latches destination bits with zero interrupt side effect.
 			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
 			board.hw.active_lapic_write32(0x310, v);
 			return 0;
 		}
-		// Keep 64-bit self-IPI gated off here because in-JIT MOV CR8 updates st.cr8, not lapic.cr8.
-		if !is_64 && reg == 0x300 {
+		if reg == 0x300 {
 			// Fast-path masked FIXED self-IPIs (HalRequestSoftwareInterrupt at elevated IRQL).
 			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
 			let vec = v & 0xFF;
@@ -2024,7 +2048,12 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 				&& vec >= 16
 			{
 				let hw = &mut board.hw;
-				let masked = (vec >> 4) <= (hw.active_lapic().cr8 as u32 & 0xF);
+				let active_cr8 = if is_64 {
+					(unsafe { (*c.st).cr8 } as u32) & 0xF
+				} else {
+					hw.active_lapic().cr8 as u32 & 0xF
+				};
+				let masked = (vec >> 4) <= active_cr8;
 				if masked {
 					let apic = hw.active_lapic_mut();
 					apic.icr_lo = v & !(1 << 12);
@@ -2150,7 +2179,7 @@ fn refresh_irq_pending(board: &mut Board, st: &mut JitState) {
 unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
 	if !matches!(
 		port,
-		0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x70 | 0x71 | 0x80 | 0xED | 0x376 | 0x3B0..=0x3DF | 0x3F6 | 0x3F8..=0x3FF
+		0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x70 | 0x71 | 0x80 | 0xED | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x376 | 0x3B0..=0x3DF | 0x3F6 | 0x3F8..=0x3FF | 0x0CF8..=0x0CFF
 	) {
 		return 0;
 	}
@@ -2165,7 +2194,7 @@ unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
 unsafe extern "C" fn in8_cb(ctx: *mut c_void, port: u16) -> u32 {
 	if !matches!(
 		port,
-		0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x64 | 0x70 | 0x71 | 0x80 | 0x376 | 0x3B0..=0x3DF | 0x3F6 | 0x3F8..=0x3FF
+		0x20 | 0x21 | 0xA0 | 0xA1 | 0x40..=0x43 | 0x60 | 0x61 | 0x64 | 0x70 | 0x71 | 0x80 | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x376 | 0x3B0..=0x3DF | 0x3F6 | 0x3F8..=0x3FF | 0x0CF8..=0x0CFF
 	) {
 		return 0;
 	}
@@ -2185,7 +2214,7 @@ unsafe extern "C" fn out_n_cb(ctx: *mut c_void, port: u16, size: u8, val: u32) -
 	}
 	if !matches!(
 		port,
-		0x01CE | 0x01CF | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0600..=0x0603 | 0x0608 | 0x0CF8 | 0x0CFC | 0xC200..=0xC21F
+		0x01CE | 0x01CF | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0600..=0x0603 | 0x0608 | 0x0CF8 | 0x0CFC..=0x0CFF | 0xC200..=0xC21F
 	) {
 		return 0;
 	}
@@ -2201,7 +2230,7 @@ unsafe extern "C" fn out_n_cb(ctx: *mut c_void, port: u16, size: u8, val: u32) -
 unsafe extern "C" fn in_n_cb(ctx: *mut c_void, port: u16, size: u8) -> u64 {
 	if !matches!(
 		port,
-		0x01CE | 0x01CF | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0600..=0x0605 | 0x0608 | 0x060A | 0x0CF8 | 0x0CFC | 0xC200..=0xC21F
+		0x01CE | 0x01CF | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x0600..=0x0605 | 0x0608 | 0x060A | 0x0CF8 | 0x0CFC..=0x0CFF | 0xC200..=0xC21F
 	) {
 		return 0;
 	}
@@ -2327,8 +2356,8 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	st.irq_pending = irq_pending;
 
 	// On x86 paging, CPL 0/1/2 share supervisor page permissions (only CPL==3 uses user permissions).
-	// Exit Jit::run across supervisor ring transitions (e.g. WinCE CPL 1<->0) so descriptor attrs
-	// and segment/privilege state stay synchronized with the dispatcher.
+	// Exit Jit::run across supervisor ring transitions (e.g. WinCE CPL 1<->0): keeping same_supv_ring=true
+	// triggers msmsgs.exe Fatal Application Error at 00035A18 on WinCE 5.00.
 	let same_supv_ring = false;
 	let same_cs_geom = cpu.seg[vibe_cpu::CS].base == saved_seg[vibe_cpu::CS].base
 		&& cpu.seg[vibe_cpu::CS].limit == saved_seg[vibe_cpu::CS].limit
@@ -2414,6 +2443,73 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	1
 }
 
+unsafe fn hle_rust_replace(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	let c = unsafe { &*(ctx as *const Ctx) };
+	let board = unsafe { &mut *c.board };
+	let st = unsafe { &mut *st };
+	if st.mode != 32 || (st.cr0 & 1) == 0 || (st.rflags & (VM | TF)) != 0 || !board.rust_replace.enabled {
+		return 0;
+	}
+	if board.win30_display_resize.is_active() || board.display_resize.has_active_traps() {
+		return 0;
+	}
+	let cpu = unsafe { &mut *c.cpu };
+	let saved_gpr = cpu.gpr;
+	let saved_rip = cpu.rip;
+	let saved_rflags = cpu.rflags;
+	let saved_seg = cpu.seg;
+	let saved_mode = cpu.mode;
+	let saved_cpl = cpu.sys.cpl;
+	let saved_cr0 = cpu.sys.cr0;
+	let saved_cr2 = cpu.sys.cr2;
+	let saved_cr3 = cpu.sys.cr3;
+
+	let entry_rip = st.rip;
+	let rf = st.flags();
+	cpu.gpr = st.gpr;
+	// LiveRustReplacer::callback subtracts 3 (the FE 38 C3 trap length) from cpu.rip.
+	cpu.rip = entry_rip.wrapping_add(3);
+	cpu.rflags = rf;
+	cpu.mode = Mode::Bits32;
+	cpu.sys.cpl = st.cpl as u8;
+	cpu.sys.cr0 = st.cr0;
+	cpu.sys.cr2 = st.cr2;
+	cpu.sys.cr3 = st.cr3;
+	for &s in &[vibe_cpu::CS, SS, crate::DS, crate::ES, crate::FS, crate::GS] {
+		cpu.seg[s].selector = st.seg_sel[s];
+		cpu.seg[s].base = st.seg_base[s];
+	}
+
+	let code_writes_before = board.hw.code_writes.len();
+	if !board.rust_replace.callback(cpu, &mut board.hw) {
+		cpu.gpr = saved_gpr;
+		cpu.rip = saved_rip;
+		cpu.rflags = saved_rflags;
+		cpu.seg = saved_seg;
+		cpu.mode = saved_mode;
+		cpu.sys.cpl = saved_cpl;
+		cpu.sys.cr0 = saved_cr0;
+		cpu.sys.cr2 = saved_cr2;
+		cpu.sys.cr3 = saved_cr3;
+		return 0;
+	}
+
+	st.gpr[0] = cpu.gpr[0];
+	st.gpr[2] = cpu.gpr[2];
+	st.gpr[4] = cpu.gpr[4];
+	st.rip = cpu.rip;
+	st.rflags = rf;
+	st.cr2 = cpu.sys.cr2;
+	st.lazy.op = crate::lazy_op::NONE;
+	refresh_irq_pending(board, st);
+	if board.hw.code_writes.len() == code_writes_before && cpu.rip != entry_rip && st.irq_pending == 0 {
+		1
+	} else {
+		// Declined trap (orig bytes restored), code write (SMC), or pending IRQ: exit Jit::run.
+		2
+	}
+}
+
 unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 {
 	const CB_INT08: u8 = 0x08;
 	const CB_INT16: u8 = 0x16;
@@ -2423,9 +2519,13 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_INT2F: u8 = 0x43;
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
+	const CB_RUST_REPLACE: u8 = 0xC3;
 	const CB_INVLPG_PM: u8 = 0xFA;
 	const CB_STI_HLT_PM: u8 = 0xFB;
 	const CB_INT_PM: u8 = 0xFE;
+	if id == CB_RUST_REPLACE {
+		return unsafe { hle_rust_replace(ctx, st) };
+	}
 	if matches!(id, CB_FAR_PM | CB_IRET_PM | CB_INT_PM) {
 		return unsafe { hle_pm_step(ctx, st, id) };
 	}
@@ -3587,17 +3687,14 @@ impl BlockExecutor for JitExecutor {
 				}
 			}
 			if let Some(va) = pending_invlpg {
-			self.invlpg_all_vcpu_slots(cpu.sys.apic_id as usize, va);
-		}
-		if let Some(tp) = t_post {
+				self.invlpg_all_vcpu_slots(cpu.sys.apic_id as usize, va);
+			}
+			if let Some(tp) = t_post {
 				let now = std::time::Instant::now();
 				self.perf_post_ns = self.perf_post_ns.saturating_add(now.duration_since(tp).as_nanos() as u64);
 				if let Some(t0) = t_exec {
 					self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(now.duration_since(t0).as_nanos() as u64);
 				}
-			}
-			if let Some(va) = pending_invlpg {
-				self.invlpg_all_vcpu_slots(cpu.sys.apic_id as usize, va);
 			}
 			return None;
 		}

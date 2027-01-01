@@ -32,10 +32,11 @@ export interface JitCoreExports {
 interface CompiledBatch {
 	id: number;
 	run: (entryId: number, maxInsns: number) => number;
-	entries: Array<{ ctxKey: number; eipKey: number }>;
+	entries: Array<{ ctxKey: number; eipKey: number; blockId: number }>;
 	pages: number[];
 	cr3: number;
 	lastUsed: number;
+	unmappedPages?: Set<number>;
 }
 
 interface BlockEntry {
@@ -111,6 +112,7 @@ const TLB_MISS_COOLDOWN_STEPS = 64;
 const JIT_CHUNK_INSNS = 131_072;
 const JIT_RUN_BUDGET = 65_536;
 const INTERP_BAIL_INSNS = 8192;
+const INTERP_THRASH_SEED_INSNS = 16;
 const INTERP_WARMUP_INSNS = 1024;
 const INTERP_WARMUP_PM16_INSNS = 256;
 const INTERP_SINGLE_BAIL_INSNS = 8;
@@ -139,6 +141,7 @@ export class VibeWasmJitHost {
 	private fuseSuperBatchId = new Map<number, number>();
 	private blacklist = new Map<number, Set<number>>();
 	private blacklistSize = 0;
+	private thrashSeeds = new Map<number, Set<number>>();
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
 	private batches = new Map<number, CompiledBatch>();
 	private useClock = 0;
@@ -158,6 +161,7 @@ export class VibeWasmJitHost {
 	private consecutiveSyncRejects = 0;
 	private syncCompilesThisSlice = 0;
 	private pendingTlbFlushCr3 = -1;
+	private parkedPagesByCr3 = new Map<number, Set<number>>();
 
 	readonly stats: JitStats = {
 		enabled: false,
@@ -250,9 +254,11 @@ export class VibeWasmJitHost {
 		this.fuseSuperBatchId.clear();
 		this.blacklist.clear();
 		this.blacklistSize = 0;
+		this.thrashSeeds.clear();
 		this.pageToBatches.clear();
 		this.batches.clear();
 		this.pendingTlbFlushCr3 = -1;
+		this.parkedPagesByCr3.clear();
 		this.consecutiveSyncRejects = 0;
 		this.syncCompilesThisSlice = 0;
 		this.x.vibe_jit_flush_code?.(this.h);
@@ -308,6 +314,20 @@ export class VibeWasmJitHost {
 			return (csBase >>> 0) * 512 + flags;
 		}
 		return (csBase >>> 4) * 512 + flags;
+	}
+
+	private isThrashSeed(ctxKey: number, eipKey: number): boolean {
+		const set = this.thrashSeeds.get(ctxKey);
+		return set !== undefined && set.has(eipKey);
+	}
+
+	private markThrashSeed(ctxKey: number, eipKey: number): void {
+		let set = this.thrashSeeds.get(ctxKey);
+		if (!set) {
+			set = new Set();
+			this.thrashSeeds.set(ctxKey, set);
+		}
+		set.add(eipKey);
 	}
 
 	private isBlacklisted(ctxKey: number, eipKey: number): boolean {
@@ -491,6 +511,9 @@ export class VibeWasmJitHost {
 
 	private invalidatePhysPage(physPage: number): void {
 		const phys = physPage >>> 0;
+		for (const [k, s] of this.parkedPagesByCr3) {
+			if (s.delete(phys) && s.size === 0) this.parkedPagesByCr3.delete(k);
+		}
 		if (this.inFlightJobs.size > 0) {
 			for (const job of this.inFlightJobs) {
 				const pages = job.pages;
@@ -539,8 +562,71 @@ export class VibeWasmJitHost {
 
 	// Drops cached JS blocks and pending jobs for cr3 after a guest same-CR3 MOV CR3 flush
 	// so VA->PA remaps (e.g. WinCE slot switches) never execute stale compiled blocks.
+	// Temporarily hides batches touching a VA page unmapped across a WinCE slot switch
+	// without evicting or unprotecting the physical code page, keeping SMC guards armed.
+	private parkPhysPage(cr3: number, physPage: number): void {
+		const target = cr3 >>> 0;
+		const phys = physPage >>> 0;
+		let parked = this.parkedPagesByCr3.get(target);
+		if (!parked) {
+			parked = new Set();
+			this.parkedPagesByCr3.set(target, parked);
+		}
+		parked.add(phys);
+		const set = this.pageToBatches.get(phys);
+		if (!set) return;
+		for (const batch of set) {
+			if ((batch.cr3 >>> 0) !== target) continue;
+			if (!batch.unmappedPages) batch.unmappedPages = new Set();
+			const wasActive = batch.unmappedPages.size === 0;
+			batch.unmappedPages.add(phys);
+			if (wasActive) {
+				for (const ref of batch.entries) {
+					const ctxMap = this.blocksByCtx.get(ref.ctxKey);
+					if (!ctxMap) continue;
+					const cur = ctxMap.get(ref.eipKey);
+					if (cur && cur.batch === batch) {
+						ctxMap.delete(ref.eipKey);
+						if (ctxMap.size === 0) this.blocksByCtx.delete(ref.ctxKey);
+					}
+				}
+			}
+		}
+	}
+
+	private unparkPhysPage(cr3: number, physPage: number, dropOnly = false): void {
+		const target = cr3 >>> 0;
+		const phys = physPage >>> 0;
+		const parked = this.parkedPagesByCr3.get(target);
+		if (parked) {
+			parked.delete(phys);
+			if (parked.size === 0) this.parkedPagesByCr3.delete(target);
+		}
+		if (dropOnly) return;
+		const set = this.pageToBatches.get(phys);
+		if (!set) return;
+		for (const batch of set) {
+			if ((batch.cr3 >>> 0) !== target || !batch.unmappedPages) continue;
+			batch.unmappedPages.delete(phys);
+			if (batch.unmappedPages.size === 0) {
+				batch.unmappedPages = undefined;
+				for (const ref of batch.entries) {
+					let ctxMap = this.blocksByCtx.get(ref.ctxKey);
+					if (!ctxMap) {
+						ctxMap = new Map();
+						this.blocksByCtx.set(ref.ctxKey, ctxMap);
+					}
+					if (!ctxMap.has(ref.eipKey)) {
+						ctxMap.set(ref.eipKey, { batch, blockId: ref.blockId });
+					}
+				}
+			}
+		}
+	}
+
 	private invalidateCr3(cr3: number): void {
 		const target = cr3 >>> 0;
+		this.parkedPagesByCr3.delete(target);
 		for (const job of this.inFlightJobs) {
 			if ((job.cr3 >>> 0) === target) job.cancelled = true;
 		}
@@ -625,6 +711,16 @@ export class VibeWasmJitHost {
 		this.batches.set(batch.id, batch);
 
 		let firstEntry: BlockEntry | null = null;
+		const parkedSet = this.parkedPagesByCr3.get(cr3 >>> 0);
+		if (parkedSet) {
+			for (let i = 0; i < pages.length; i++) {
+				const p = pages[i] >>> 0;
+				if (parkedSet.has(p)) {
+					if (!batch.unmappedPages) batch.unmappedPages = new Set();
+					batch.unmappedPages.add(p);
+				}
+			}
+		}
 		const is32 = (modeFlags & MODE_IS32) !== 0;
 		for (let i = 0; i < entries.length; i++) {
 			const rawEip = entries[i].eip;
@@ -636,10 +732,12 @@ export class VibeWasmJitHost {
 				this.blocksByCtx.set(ctxKey, ctxMap);
 			}
 			const entry: BlockEntry = { batch, blockId: entries[i].blockId };
-			ctxMap.set(eipKey, entry);
+			if (!batch.unmappedPages) {
+				ctxMap.set(eipKey, entry);
+				if (i === 0) firstEntry = entry;
+			}
 			this.blacklistRemove(ctxKey, eipKey);
-			batch.entries.push({ ctxKey, eipKey });
-			if (i === 0) firstEntry = entry;
+			batch.entries.push({ ctxKey, eipKey, blockId: entries[i].blockId });
 		}
 		for (let i = 0; i < pages.length; i++) {
 			const phys = pages[i];
@@ -871,7 +969,10 @@ export class VibeWasmJitHost {
 			wasmPtr = this.x.vibe_jit_compile_batch!(this.h, this.scratchPtr, 1, this.scratchPtr + 4) >>> 0;
 		}
 		const wasmLen = this.u32()[outLenOff] >>> 0;
-		if (!wasmPtr || !wasmLen) {
+		if (!wasmPtr || !wasmLen || wasmLen === 0xffff_ffff) {
+			if (wasmLen === 0xffff_ffff) {
+				this.markThrashSeed(ctxKey, eipKey);
+			}
 			this.blacklistKey(ctxKey, eipKey);
 			return null;
 		}
@@ -1017,7 +1118,11 @@ export class VibeWasmJitHost {
 			if (!entry) {
 				const compileQueueFull = !this.canQueueCompile();
 				const warmupStep = isPm16 ? INTERP_WARMUP_PM16_INSNS : INTERP_WARMUP_INSNS;
-				const step = !inMissCooldown && !compileQueueFull && !this.isBlacklisted(ctxKey, eip) ? warmupStep : INTERP_BAIL_INSNS;
+				const step = this.isThrashSeed(ctxKey, eip)
+					? INTERP_THRASH_SEED_INSNS
+					: !inMissCooldown && !compileQueueFull && !this.isBlacklisted(ctxKey, eip)
+						? warmupStep
+						: INTERP_BAIL_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), Math.min(remMs, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
@@ -1028,6 +1133,7 @@ export class VibeWasmJitHost {
 
 			// Tight JS chaining loop across compiled batches with zero sync_in/sync_out overhead.
 			const entryEip = eip;
+			let curBlockEip = eip;
 			let sliceExecuted = 0;
 			let lastReason = EXIT_BUDGET;
 			let tlbMissTripped = false;
@@ -1048,12 +1154,17 @@ export class VibeWasmJitHost {
 					if (next) {
 						this.stats.chains++;
 						if (entry.batch.id !== next.batch.id && (this.fuseCount.get(ctxKey) ?? 0) < 8) {
-							if (this.recordCrossBatchChain(ctxKey, modeFlags, cr3, csBase, eip)) {
+							// When a non-super batch chains into the super-batch (e.g. post-HLT 0x8022b2fa on
+							// wince800), record the caller block so it fuses into the super-batch instead of bouncing.
+							const fuseEip = next.batch.id === (this.fuseSuperBatchId.get(ctxKey) ?? -1) ? curBlockEip : eip;
+							if (this.recordCrossBatchChain(ctxKey, modeFlags, cr3, csBase, fuseEip)) {
 								ctxMap = this.blocksByCtx.get(ctxKey);
+								curBlockEip = eip;
 								entry = ctxMap?.get(eip) ?? next;
 								continue;
 							}
 						}
+						curBlockEip = eip;
 						entry = next;
 						continue;
 					}
@@ -1064,6 +1175,7 @@ export class VibeWasmJitHost {
 							if (compiled) {
 								ctxMap = this.blocksByCtx.get(ctxKey);
 								this.stats.chains++;
+								curBlockEip = eip;
 								entry = compiled;
 								continue;
 							}
@@ -1116,7 +1228,17 @@ export class VibeWasmJitHost {
 						if (cnt === 0) break;
 						view = this.u32();
 						for (let i = 0; i < cnt; i++) {
-							this.invalidatePhysPage(view[outOff + i] >>> 0);
+							const raw = view[outOff + i] >>> 0;
+							const phys = raw & ~0xfff;
+							const tag = raw & 3;
+							if (tag === 1) {
+								this.parkPhysPage(flushedCr3, phys);
+							} else if (tag === 2) {
+								this.unparkPhysPage(flushedCr3, phys);
+							} else {
+								this.unparkPhysPage(flushedCr3, phys, true);
+								this.invalidatePhysPage(phys);
+							}
 						}
 						if (cnt < 64) break;
 					}

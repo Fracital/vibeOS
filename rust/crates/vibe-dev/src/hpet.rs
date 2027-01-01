@@ -101,6 +101,7 @@ impl Hpet {
 		self.main_counter = 0;
 		self.ns_remainder = 0.0;
 		self.timers = [HpetTimer::default(); HPET_NUM_TIMERS];
+		self.last_now_ns = None;
 	}
 
 	pub fn is_enabled(&self) -> bool {

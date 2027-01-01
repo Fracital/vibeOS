@@ -2158,7 +2158,10 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 		| (((m.cpu.sys.cpl == 3) as u32) << 2)
 		| ((((m.cpu.sys.cr0 & 0x10000) != 0) as u32) << 3)
 		| ((pge as u32) << 4);
-	if tlb_seq != h.jit.last_tlb_flush_seq || tlb_mode != h.jit.last_tlb_mode {
+	// Only paging/PAE/WP/PGE changes require a full flush; CPL==3 flips (bit 2) reuse a
+	// separate (cr3, tlb_mode) bank while tlb_flush_seq and global_flush_seq are unchanged.
+	let mode_geom_changed = h.jit.last_tlb_mode == 0xFFFF_FFFF || ((tlb_mode ^ h.jit.last_tlb_mode) & !0x4) != 0;
+	if tlb_seq != h.jit.last_tlb_flush_seq || global_seq != h.jit.last_global_flush_seq || mode_geom_changed {
 		if pge && global_seq == h.jit.last_global_flush_seq && tlb_mode == h.jit.last_tlb_mode {
 			h.jit.flush_tlb_nonglobal();
 		} else if tlb_mode == h.jit.last_tlb_mode {
@@ -2170,8 +2173,8 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 		h.jit.last_global_flush_seq = global_seq;
 		h.jit.last_cr3 = cr3;
 		h.jit.last_tlb_mode = tlb_mode;
-	} else if cr3 != h.jit.last_cr3 {
-		h.jit.switch_cr3(cr3);
+	} else if cr3 != h.jit.last_cr3 || tlb_mode != h.jit.last_tlb_mode {
+		h.jit.switch_tlb_bank(cr3, tlb_mode);
 	}
 	h.jit.refresh_ptrs();
 	for i in 0..8 {
@@ -2330,6 +2333,23 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.gs_alt_valid = h.jit.gs_alt.valid as u32;
 	}
 	h.jit.state.fs_gs_dirty = 0;
+	// Allow CPL-0 -> CPL-3 IRETD fast path only when GDT entries 0x18 (CS=0x1B) and 0x20 (SS=0x23)
+	// are present, non-conforming 32-bit, G=1, L=0, DPL=3, flat 4 GiB descriptors.
+	let is_flat_r3 = |sel: u16, want_code: bool| -> bool {
+		let Some(d) = read_gdt_desc(sel) else { return false };
+		let attr = desc_attr_of(d);
+		let ty_ok = if want_code {
+			(attr & 0x1C) == 0x18 && (attr & 0x02) != 0
+		} else {
+			(attr & 0x1E) == 0x12
+		};
+		desc_base_of(d) == 0 && desc_limit_of(d) == 0xFFFF_FFFF
+			&& (attr & 0x0E00) == 0x0C00 && (attr & 0x80) != 0
+			&& ((attr >> 5) & 3) == 3 && ty_ok
+	};
+	h.jit.state.r3_iret_ok = if m.cpu.sys.cpl == 0 && !m.cpu.sys.long_mode() && paging
+		&& m.cpu.seg[1].selector == 0x0008
+		&& is_flat_r3(0x001B, true) && is_flat_r3(0x0023, false) { 1 } else { 0 };
 	let mm_allowed = ((m.cpu.sys.cr0 & 0x0C) == 0) as u32;
 	h.jit.state.mm_allowed = mm_allowed;
 	h.jit.state.mm_dirty = 0;
@@ -2397,7 +2417,7 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 		m.cpu.sys.inhibit = true;
 		h.jit.state.miss_va = 0;
 	}
-	if (h.jit.state.mode_flags & jit_emit::MODE_V86) != 0 {
+	if (h.jit.state.mode_flags & jit_emit::MODE_V86) != 0 || !m.cpu.sys.protected() {
 		let vdirty = h.jit.state.v86_seg_dirty;
 		if (vdirty & 1) != 0 {
 			let sel = (h.jit.state.es_sel & 0xFFFF) as u16;
@@ -2426,6 +2446,35 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 		m.cpu.sys.seg_attr[5] = h.jit.gs_cur.attr;
 	}
 	h.jit.state.fs_gs_dirty = 0;
+	// Run miss_va == 2 strictly AFTER fs_gs_dirty commit above so FS=0x3B (DPL=3) and GS are
+	// already live in m.cpu.sys.seg_attr before the outer-return DPL < 3 data-seg nulling loop.
+	let iret_r3 = h.jit.state.exit_reason == jit_emit::EXIT_BUDGET && h.jit.state.miss_va == 2;
+	if iret_r3 {
+		h.jit.state.miss_va = 0;
+		if m.cpu.sys.cpl == 0 && (h.jit.state.mode_flags & jit_emit::MODE_PRIV) != 0 {
+			let r3_eflags_mask: u64 = 0x0CD5 | 0x0200 | 0x0025_0000; // arith + IF + RF/AC/ID
+			m.cpu.rflags = (m.cpu.rflags & !r3_eflags_mask) | ((h.jit.state.eflags as u64) & r3_eflags_mask) | 2;
+			// Set cpl = 3 BEFORE load_segment(CS, 0x001B): sysexec.rs:413 masks CS RPL to current cpl
+			// (`(sel & !3) | cpl`), so calling load_segment(CS) at cpl=0 would corrupt CS to 0x0018.
+			m.cpu.sys.cpl = 3;
+			let _ = m.cpu.load_segment(&mut m.board.hw, 1, 0x001B); // CS -> 0x001B (RPL=3)
+			let _ = m.cpu.load_segment(&mut m.board.hw, 2, 0x0023); // SS -> checks rpl==cpl==3, dpl==3
+			m.cpu.update_mode();
+			for s in [0usize, 3, 4, 5] {
+				let attr = m.cpu.sys.seg_attr[s];
+				let dpl = ((attr >> 5) & 3) as u8;
+				let conforming_code = (attr & 0x1C) == 0x1C;
+				if (attr & 0x10) != 0 && !conforming_code && dpl < 3 {
+					m.cpu.seg[s].selector = 0;
+					m.cpu.seg[s].base = 0;
+					m.cpu.seg[s].limit = 0;
+					m.cpu.sys.seg_attr[s] = 0;
+				}
+			}
+			h.jit.flush_tlb();
+			h.jit.last_tlb_mode = 0xFFFF_FFFF;
+		}
+	}
 	if h.jit.state.mm_dirty != 0 {
 		for i in 0..8 {
 			m.cpu.fpu.st[i].m = h.jit.state.mm[i];
@@ -2439,7 +2488,9 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 		m.cpu.fpu.tag = 0xFFFF;
 		h.jit.state.mm_emms = 0;
 	}
-	m.cpu.rflags = (m.cpu.rflags & !eflags_mask) | ((h.jit.state.eflags as u64) & eflags_mask);
+	if !iret_r3 {
+		m.cpu.rflags = (m.cpu.rflags & !eflags_mask) | ((h.jit.state.eflags as u64) & eflags_mask);
+	}
 	let exec = h.jit.state.executed as u64;
 	if exec > 0 {
 		m.total_instructions = m.total_instructions.saturating_add(exec);
@@ -2515,7 +2566,8 @@ pub unsafe extern "C" fn vibe_jit_io_in(h: *mut Host, port: u32, width: u32) -> 
 }
 
 /// Called directly by compiled JIT blocks on CPL0 `OUT DX, AL/AX/EAX` (`env.io_out(port, val, width)`).
-/// Returns 1 if the write may have altered interrupt/halt/video state so the JIT exits cleanly.
+/// Returns bit 0 if the write may have altered interrupt/halt/video state or NMI is pending,
+/// and bit 1 if an IRQ is ready (gated on live `L_EFLAGS.IF` by the caller).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_jit_io_out(h: *mut Host, port: u32, val: u32, width: u32) -> i32 {
 	use vibe_cpu::Bus;
@@ -2532,12 +2584,11 @@ pub unsafe extern "C" fn vibe_jit_io_out(h: *mut Host, port: u32, val: u32, widt
 	} else {
 		matches!(p, 0x20..=0x21 | 0xA0..=0xA1 | 0x40..=0x43 | 0x60 | 0x64 | 0x92 | 0xCF9 | 0x0510..=0x051B)
 	};
-	let irq_ready = if is_pic_eoi {
-		m.board.hw.chip.has_pending_irq()
-	} else {
-		m.board.hw.chip.pic[0].irr != 0 || m.board.hw.chip.pic[1].irr != 0
-	};
-	if state_changed || m.board.hw.bsp_nmi || irq_ready { 1 } else { 0 }
+	// Use masked pending checks (matching vibe_jit_sync_in) so masked 8259 IRR bits in IOAPIC
+	// mode (Win7/Vista+) do not force every OUT DX instruction to bail out permanently.
+	let irq_ready = m.board.hw.chip.has_pending_irq()
+		|| (m.board.hw.lapic.is_enabled() && m.board.hw.lapic.irr.iter().any(|&w| w != 0));
+	((state_changed || m.board.hw.bsp_nmi) as i32) | ((irq_ready as i32) << 1)
 }
 
 /// Flushes non-global TLB entries in both `vibe-cpu` and `Host.jit` when a compiled CPL0 block
@@ -2575,7 +2626,8 @@ pub unsafe extern "C" fn vibe_jit_flush_tlb(h: *mut Host) {
 	h.jit.last_tlb_mode = tlb_mode;
 }
 
-/// Drains physical code pages whose VA->PA translation changed during a same-CR3 `MOV CR3` flush.
+/// Drains tagged physical code pages whose VA->PA translation changed during a same-CR3 `MOV CR3` flush.
+/// Low 2 bits encode the action: `0` = real remap (evict), `1` = temporarily unmapped (park), `2` = remapped to same PA (unpark).
 /// Returns `0xFFFF_FFFF` on tracking overflow so the host falls back to `invalidateCr3(cr3)`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_jit_take_remapped_pages(h: *mut Host, out_ptr: *mut u32, max_count: u32) -> u32 {
@@ -2736,6 +2788,19 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 		)
 	};
 	let Some(batch) = maybe_batch else {
+		// Signal quarantined mixed code+data seeds (e.g. WinCE 6.00 IRQ0 trampoline 0x80dc3301)
+		// via sentinel length 0xFFFF_FFFF so the JS host steps briefly back to clean JIT code
+		// instead of burning INTERP_BAIL_INSNS (8192) inside the interpreter.
+		if !out_len_ptr.is_null() && !h.jit.smc_thrash_pages.is_empty() {
+			let all_thrash = seeds.iter().all(|&s| {
+				let lin = if is32 { s } else { cs_base.wrapping_add(s & 0xFFFF) & 0xFFFFF };
+				jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, lin, paging, pae, false, user)
+					.is_some_and(|(pa, _)| h.jit.smc_thrash_pages.contains(&pa))
+			});
+			if all_thrash {
+				unsafe { *out_len_ptr = u32::MAX };
+			}
+		}
 		return std::ptr::null_mut();
 	};
 	for &(phys_page, off, byte) in &batch.code_bytes {

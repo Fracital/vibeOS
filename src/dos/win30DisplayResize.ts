@@ -222,8 +222,8 @@ function resolveRealOrdinal(
 	return null;
 }
 
-// Patches Windows 3.0 VGA.DRV hardcoded EGA/VGA latch-scratch memory operands
-// (0xA000:0xBFFC and 0xA000:0xBFF8) to 0xA000:0xFFFC and 0xA000:0xFFF8 so modes
+// Patches Windows 3.0 VGA.DRV hardcoded EGA/VGA latch-scratch and saved-flag
+// memory operands (0xA000:0xBFF8..0xBFFF) to 0xA000:0xFFF8..0xFFFF so modes
 // larger than 48 KiB (944x532, 928x552, 800x600) do not leave stray 8px dashes.
 function relocateWin30LatchScratch(ram: Uint8Array, segBase: number, segSize: number): void {
 	const len = Math.min(segSize, 0x10000);
@@ -234,22 +234,79 @@ function relocateWin30LatchScratch(ram: Uint8Array, segBase: number, segSize: nu
 		const b1 = ram[p + 1];
 		const b2 = ram[p + 2];
 		const b3 = ram[p + 3];
-		const isBffc =
-			b2 === 0xfc &&
-			b3 === 0xbf &&
-			((b0 === 0x88 && b1 === 0x26) ||
-				(b0 === 0x8a && b1 === 0x26) ||
-				(b0 === 0xc6 && b1 === 0x06));
-		const isBff8 =
-			b2 === 0xf8 &&
-			b3 === 0xbf &&
-			((b0 === 0x88 && b1 === 0x3e) ||
-				(b0 === 0x26 && (b1 === 0xa0 || b1 === 0xa2)));
-		if (isBffc || isBff8) {
+		if (b3 !== 0xbf) continue;
+		const match =
+			(b2 === 0xf8 && ((b0 === 0x88 && b1 === 0x3e) || (b0 === 0x26 && (b1 === 0xa0 || b1 === 0xa2)))) ||
+			(b2 === 0xf9 && ((b0 === 0x26 && (b1 === 0xa0 || b1 === 0xa2)) || (b0 === 0x80 && b1 === 0x0e) || (b0 === 0x88 && b1 === 0x0e))) ||
+			(b2 === 0xfa && b0 === 0x89 && b1 === 0x1e) ||
+			(b2 === 0xfc && ((b0 === 0x88 && b1 === 0x26) || (b0 === 0x8a && b1 === 0x26) || (b0 === 0xc6 && b1 === 0x06))) ||
+			(b2 === 0xfd && ((b0 === 0x26 && b1 === 0xa0) || (b0 === 0x88 && b1 === 0x26))) ||
+			(b2 === 0xfe && b0 === 0x88 && (b1 === 0x3e || b1 === 0x1e)) ||
+			(b2 === 0xff && b0 === 0x26 && (b1 === 0xa0 || b1 === 0xa2));
+		if (match) {
 			ram[p + 3] = 0xff;
 			p += 3;
 		}
 	}
+}
+
+// Patches Win3.0 VGA.DRV seg 6 (DO_POLYLINES): 0xE4 mov di, h-1, 0xE7 mov si, w-1,
+// and 0x1DA mov word [bp-0x18], stride.
+function patchWin30Seg6(ram: Uint8Array, base: number, sz: number, newW: number, newH: number, stride: number): boolean {
+	if (
+		sz >= 0x1e0 &&
+		ram[base + 0xe4] === 0xbf &&
+		ram[base + 0xe7] === 0xbe &&
+		ram[base + 0x1da] === 0xc7 &&
+		ram[base + 0x1db] === 0x46 &&
+		ram[base + 0x1dc] === 0xe8
+	) {
+		const hM1 = Math.max(0, newH - 1);
+		const wM1 = Math.max(0, newW - 1);
+		if (rd16(ram, base + 0xe5) !== hM1) wr16(ram, base + 0xe5, hM1);
+		if (rd16(ram, base + 0xe8) !== wM1) wr16(ram, base + 0xe8, wM1);
+		if (rd16(ram, base + 0x1dd) !== stride) wr16(ram, base + 0x1dd, stride);
+		return true;
+	}
+	return false;
+}
+
+// Patches Win3.0 VGA.DRV seg 7 (+0xC7: mov ax, stride; mul [bp+0Eh]).
+function patchWin30Seg7(ram: Uint8Array, base: number, sz: number, stride: number): boolean {
+	if (
+		sz >= 0xce &&
+		ram[base + 0xc7] === 0xb8 &&
+		ram[base + 0xca] === 0xf7 &&
+		ram[base + 0xcb] === 0x66 &&
+		ram[base + 0xcc] === 0x0e
+	) {
+		if (rd16(ram, base + 0xc8) !== stride) wr16(ram, base + 0xc8, stride);
+		return true;
+	}
+	return false;
+}
+
+// Patches Win3.0 VGA.DRV seg 8 (+0x16D: mov ax, stride; mul cx).
+function patchWin30Seg8(ram: Uint8Array, base: number, sz: number, stride: number): boolean {
+	if (
+		sz >= 0x172 &&
+		ram[base + 0x16d] === 0xb8 &&
+		ram[base + 0x170] === 0xf7 &&
+		ram[base + 0x171] === 0xe1
+	) {
+		if (rd16(ram, base + 0x16e) !== stride) wr16(ram, base + 0x16e, stride);
+		return true;
+	}
+	return false;
+}
+
+// Clears SEG_DISCARDABLE (0x1000) in Win3.0 in-memory 10-byte NE segment table
+// so KERNEL never discards a patched VGA.DRV segment back to disk.
+function clearWin30SegDiscardable(ram: Uint8Array, neBase: number, idx1: number): void {
+	const segTabOff = rd16(ram, neBase + 0x22);
+	const flagsPa = neBase + segTabOff + Math.max(0, idx1 - 1) * 10 + 4;
+	const flags = rd16(ram, flagsPa);
+	if ((flags & 0x1000) !== 0) wr16(ram, flagsPa, flags & ~0x1000);
 }
 
 function writeMapXy(ram: Uint8Array, pa: number, newStride: number): void {
@@ -407,7 +464,10 @@ export class Win30DisplayResizer {
 		const resolveSeg = (m: RealNeModule, idx1: number): { seg: number; size: number } | null => {
 			const e = m.segs[idx1 - 1];
 			if (!e || e.handle === 0) return null;
-			const seg = hmap.get(e.handle) ?? e.handle;
+			const mapped = hmap.get(e.handle);
+			// Unloaded moveable segment handles are < 0x0500; never treat them as real-mode paragraphs.
+			const seg = mapped !== undefined ? mapped : e.handle >= 0x0500 ? e.handle : 0;
+			if (seg === 0) return null;
 			const size = smap.get(seg) ?? e.flen;
 			return { seg, size };
 		};
@@ -484,25 +544,61 @@ export class Win30DisplayResizer {
 			}
 
 			const d4 = resolveSeg(modDisp, 4);
+			let d4Pinned = false;
 			if (d4 && d4.size >= 0x10 && rd16(ram, d4.seg << 4) === 0xa000) {
 				wr16(ram, (d4.seg << 4) + 2, newW);
 				wr16(ram, (d4.seg << 4) + 4, newH);
 				wr16(ram, (d4.seg << 4) + 6, newStride);
+				d4Pinned = true;
 			}
 			const d5 = resolveSeg(modDisp, 5);
-			if (d5 && d5.size >= 0xc0 && ram[(d5.seg << 4) + 0x71] === 0xbe && ram[(d5.seg << 4) + 0xa8] === 0x3d) {
+			let d5Pinned = false;
+			if (
+				d5 &&
+				d5.size >= 0xc0 &&
+				ram[(d5.seg << 4) + 0x71] === 0xbe &&
+				ram[(d5.seg << 4) + 0xa8] === 0x3d &&
+				ram[(d5.seg << 4) + 0xad] === 0xbf &&
+				ram[(d5.seg << 4) + 0xb7] === 0xba
+			) {
 				const b = d5.seg << 4;
 				wr16(ram, b + 0x72, newW - 1);
 				wr16(ram, b + 0xa9, newH);
 				wr16(ram, b + 0xae, newStride);
 				wr16(ram, b + 0xb8, newW);
+				d5Pinned = true;
 			}
+			const d6 = resolveSeg(modDisp, 6);
+			const d6Pinned = d6 !== null && patchWin30Seg6(ram, d6.seg << 4, d6.size, newW, newH, newStride);
+			const d7 = resolveSeg(modDisp, 7);
+			const d7Pinned = d7 !== null && patchWin30Seg7(ram, d7.seg << 4, d7.size, newStride);
+			const d8 = resolveSeg(modDisp, 8);
+			const d8Pinned = d8 !== null && patchWin30Seg8(ram, d8.seg << 4, d8.size, newStride);
 			const d9 = resolveSeg(modDisp, 9);
-			if (d9 && d9.size >= 0x13d0 && ram[(d9.seg << 4) + 0x0f90] === 0xc7) {
+			let d9Pinned = false;
+			if (
+				d9 &&
+				d9.size >= 0x13d0 &&
+				ram[(d9.seg << 4) + 0x0f90] === 0xc7 &&
+				ram[(d9.seg << 4) + 0x13b7] === 0xc7 &&
+				ram[(d9.seg << 4) + 0x13bc] === 0xc7
+			) {
 				const b = d9.seg << 4;
 				wr16(ram, b + 0x0f93, newStride);
 				wr16(ram, b + 0x13ba, newStride);
 				wr16(ram, b + 0x13bf, newStride);
+				d9Pinned = true;
+			}
+			const pinned: Array<[number, boolean]> = [
+				[4, d4Pinned],
+				[5, d5Pinned],
+				[6, d6Pinned],
+				[7, d7Pinned],
+				[8, d8Pinned],
+				[9, d9Pinned],
+			];
+			for (const [idx1, ok] of pinned) {
+				if (ok) clearWin30SegDiscardable(ram, modDisp.base, idx1);
 			}
 
 			const uFixBase = userFix.seg << 4;
@@ -510,6 +606,28 @@ export class Win30DisplayResizer {
 				if (rd16(ram, uFixBase + off) === oldW && rd16(ram, uFixBase + off + 2) === oldH) {
 					wr16(ram, uFixBase + off, newW);
 					wr16(ram, uFixBase + off + 2, newH);
+				}
+			}
+			// Clamp ptCursor right after the 10-byte WIN16_USER_PREFIX so shrink resizes
+			// never leave ptCursor outside [0, newW-1] x [0, newH-1] and trigger PS/2 homing.
+			if (userFix.size >= 32) {
+				const prefix = [0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+				for (let p = 10; p + 16 <= userFix.size; p++) {
+					let hit = true;
+					for (let k = 0; k < prefix.length; k++) {
+						if (ram[uFixBase + p - 10 + k] !== prefix[k]) {
+							hit = false;
+							break;
+						}
+					}
+					if (!hit) continue;
+					const cx = (rd16(ram, uFixBase + p) << 16) >> 16;
+					const cy = (rd16(ram, uFixBase + p + 2) << 16) >> 16;
+					const nx = Math.max(0, Math.min(newW - 1, cx));
+					const ny = Math.max(0, Math.min(newH - 1, cy));
+					if (nx !== cx) wr16(ram, uFixBase + p, nx & 0xffff);
+					if (ny !== cy) wr16(ram, uFixBase + p + 2, ny & 0xffff);
+					break;
 				}
 			}
 		} else {
