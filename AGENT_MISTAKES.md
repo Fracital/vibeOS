@@ -387,3 +387,10 @@
 - Root cause: swapped `val1`/`val2` operand order relative to the WebAssembly spec.
 - Fix or rule: caught during patch review before commit; flipped to `(TMP_C, TMP_C & ~FLAG_IF, hi & 0x100)` in Wave 13f (`d5895589`) and verified 4/4 bit-for-bit against `Cpu16.step()`.
 - Prevention: whenever emitting `WASM.SELECT`, add an inline comment stating `(val1=true, val2=false, cond)` and add a unit test asserting both `cond=0` and `cond!=0` branches.
+
+## 2027-01-01 - Missing st.irr_class update in self-IPI fast path (Wave 13k)
+- What went wrong: `fix-r13g-cr8.patch` (Wave 13k, `676d8a19`) gated `MOV CR8, r64` exits on `st.irq_pending != 0 || st.irr_class > new_cr8`, updating `st.irr_class` in `refresh_irq_pending` / `hle_pm_step` / `execute()` entry, but missed the masked `APIC_SHORTHAND_SELF` fixed self-IPI fast path at `rust/crates/vibe-jit/src/machine.rs:2101` (`apic.raise_vector(vec, false)`).
+- Symptom: `winxp-x64` `r13d-ie-clean-launched.vds` deterministically bugchecked and rebooted to the Safe Mode menu at `t=4..5.5 s` because a queued DPC/APC self-IPI stayed invisible to the next in-JIT `MOV CR8, 0`.
+- Root cause: incomplete audit of LAPIC `irr` mutation sites when adding a cached mirror field (`JitState::irr_class`).
+- Fix or rule: applied `fix-r13h-irr-class.patch` updating `st.irr_class = st.irr_class.max(vec >> 4)` right after `apic.raise_vector(vec, false)` (the only `raise_vector` site in `machine.rs`).
+- Prevention: whenever caching a device register mirror on `JitState`, grep every mutation site of the underlying field (`raise_vector`, `icr_lo`, `set_tpr`, etc.) in the same crate before committing.

@@ -2099,6 +2099,13 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 					let apic = hw.active_lapic_mut();
 					apic.icr_lo = v & !(1 << 12);
 					apic.raise_vector(vec, false);
+					// Keep JitState::irr_class live so a subsequent in-JIT MOV CR8 drop
+					// exits immediately and delivers this queued self-IPI (DPC/APC).
+					let st = unsafe { &mut *c.st };
+					let cls = vec >> 4;
+					if cls > st.irr_class {
+						st.irr_class = cls;
+					}
 					return 0;
 				}
 			}

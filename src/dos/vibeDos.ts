@@ -1020,8 +1020,8 @@ export class VibeDosMachine {
 			this.memory.raiseIrq(0);
 		}
 		this.rtcWarpAccumNs += elapsedNs;
-		if (pitFired || this.rtcWarpAccumNs >= 15_625_000) {
-			this.rtcWarpAccumNs = this.rtcWarpAccumNs >= 15_625_000 ? this.rtcWarpAccumNs % 15_625_000 : 0;
+		if (this.rtcWarpAccumNs >= 15_625_000) {
+			this.rtcWarpAccumNs %= 15_625_000;
 			this.memory.tickRtc();
 		}
 
@@ -1277,8 +1277,8 @@ export class VibeDosMachine {
 					this.memory.raiseIrq(0);
 				}
 				this.rtcWarpAccumNs += warpNs;
-				if (pitFired || this.rtcWarpAccumNs >= 15_625_000) {
-					this.rtcWarpAccumNs = this.rtcWarpAccumNs >= 15_625_000 ? this.rtcWarpAccumNs % 15_625_000 : 0;
+				if (this.rtcWarpAccumNs >= 15_625_000) {
+					this.rtcWarpAccumNs %= 15_625_000;
 					this.memory.tickRtc();
 				}
 				this.hpet.tick(warpNs);
