@@ -184,7 +184,11 @@ impl RustEngine {
 			((m.board.hw.vga.text_cols as u32 * 8).max(640), (m.board.hw.vga.text_rows as u32 * 16).max(400))
 		};
 		let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
-		if sw > 0 && sh > 0 && !is_wince {
+		// Only seed last_pos=(sw/2, sh/2) for absolute transports. Relative Ps2Aux
+		// snapshots (such as winxp-x64) do not store the guest cursor position, so a
+		// guessed center causes the first --abs click to send a wrong relative delta
+		// instead of homing to (0, 0) first.
+		if sw > 0 && sh > 0 && !is_wince && m.mouse_transport().is_absolute() {
 			m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
 		}
 		if is_wince {
@@ -776,7 +780,7 @@ impl Engine for RustEngine {
 			} else {
 				((fresh.board.hw.vga.text_cols as u32 * 8).max(640), (fresh.board.hw.vga.text_rows as u32 * 16).max(400))
 			};
-			if sw > 0 && sh > 0 && !is_wince {
+			if sw > 0 && sh > 0 && !is_wince && fresh.mouse_transport().is_absolute() {
 				fresh.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
 			}
 			let _ = fresh.suppress_cursors_immediately(None);

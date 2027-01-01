@@ -314,6 +314,8 @@ const STATE_OFF = {
 	CR2: 212,
 	CYCLES_LO: 216,
 	CYCLES_HI: 220,
+	IDTR_BASE: 224,
+	IDTR_LIMIT: 228,
 } as const;
 
 // Fixed local indices in compiled function `(param maxIters: i32) -> (result i32)`.
@@ -4346,6 +4348,8 @@ export class DosWasmJit {
 			s[51] = (sr[2] & 0xFFFF) | ((sr[3] & 0xFFFF) << 16);
 			s[52] = (sr[4] & 0xFFFF) | ((sr[5] & 0xFFFF) << 16);
 			s[53] = this.mmu.cr2 >>> 0;
+			s[56] = cpu.idtr.base >>> 0;
+			s[57] = cpu.idtr.limit >>> 0;
 			sregsSynced = true;
 		}
 		const regs = cpu.regs;
@@ -4579,6 +4583,8 @@ export class DosWasmJit {
 						s[51] = (sr[2] & 0xFFFF) | ((sr[3] & 0xFFFF) << 16);
 						s[52] = (sr[4] & 0xFFFF) | ((sr[5] & 0xFFFF) << 16);
 						s[53] = this.mmu.cr2 >>> 0;
+						s[56] = cpu.idtr.base >>> 0;
+						s[57] = cpu.idtr.limit >>> 0;
 						sregsSynced = true;
 					}
 				}
@@ -8115,6 +8121,27 @@ export class DosWasmJit {
 						continue;
 					}
 
+					// POP FS (0F A1, CPL=0, 32-bit) same-selector fast path.
+					if (op2 === 0xA1 && !isUser && !op16 && !hasLock) {
+						emitReadSreg(SREG_FS);
+						body.regGet(4);
+						emitMemLoad(4);
+						body.i32Const(0xFFFF);
+						body.op(WASM.I32_AND);
+						body.localGet(LOC.TMP_RES);
+						body.op(WASM.I32_NE);
+						body.ifHint(WASM.BLOCK_VOID, 0);
+						body.emitBailAt(currentInstrEip);
+						sideExits++;
+						body.op(WASM.END);
+						body.regGet(4);
+						body.i32Const(4);
+						body.op(WASM.I32_ADD);
+						body.regSet(4);
+						instrCount++;
+						continue;
+					}
+
 					// PUSH FS (0F A0) / PUSH GS (0F A8)
 					if (op2 === 0xA0 || op2 === 0xA8) {
 						if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
@@ -10171,6 +10198,97 @@ export class DosWasmJit {
 					body.op(WASM.I32_OR);
 					body.i32Const(0x0002);
 					body.op(WASM.I32_OR);
+					body.localSet(LOC.EFLAGS);
+					hadFlagInterruptOp = true;
+					instrCount++;
+					terminated = true;
+					break;
+				}
+
+				// CPL=0 -> CPL=0 INT 2Eh (0xCD 0x2E) - terminator.
+				// Windows 2000 ntoskrnl Zw* stubs execute INT 2E in Ring 0 (29,438 hits).
+				if (op === 0xCD && !isUser && !op16 && !hasLock && cursor < maxBytes && codeBuf[codeBase + cursor] === 0x2E) {
+					cursor++;
+					const retEip = (startEip + cursor) >>> 0;
+					usesSregs = true;
+					body.i32LoadState(STATE_OFF.IDTR_LIMIT);
+					body.i32Const(0x2E * 8 + 7);
+					body.op(WASM.I32_LT_U);
+					body.ifHint(WASM.BLOCK_VOID, 0);
+					body.emitBailAt(currentInstrEip);
+					sideExits++;
+					body.op(WASM.END);
+					body.i32LoadState(STATE_OFF.IDTR_BASE);
+					body.i32Const(0x2E * 8);
+					body.op(WASM.I32_ADD);
+					body.localTee(LOC.TMP_ADDR);
+					emitMemLoad(4);
+					body.localSet(LOC.TMP_A); // gate lo
+					body.localGet(LOC.TMP_ADDR);
+					body.i32Const(4);
+					body.op(WASM.I32_ADD);
+					emitMemLoad(4);
+					body.localSet(LOC.TMP_B); // gate hi
+					emitReadSreg(SREG_CS); // TMP_RES = curCs
+					// Bail if selector !== curCs or gate is not present 32-bit int/trap gate (P=1, S=0, type 0xE/0xF).
+					body.localGet(LOC.TMP_A);
+					body.i32Const(16);
+					body.op(WASM.I32_SHR_U);
+					body.localGet(LOC.TMP_RES);
+					body.op(WASM.I32_NE);
+					body.localGet(LOC.TMP_B);
+					body.i32Const(8);
+					body.op(WASM.I32_SHR_U);
+					body.i32Const(0x9E);
+					body.op(WASM.I32_AND);
+					body.i32Const(0x8E);
+					body.op(WASM.I32_NE);
+					body.op(WASM.I32_OR);
+					body.ifHint(WASM.BLOCK_VOID, 0);
+					body.emitBailAt(currentInstrEip);
+					sideExits++;
+					body.op(WASM.END);
+					// Push EFLAGS, CS, retEip atomically (ESP updated only after all 3 stores succeed).
+					body.regGet(4);
+					body.i32Const(4);
+					body.op(WASM.I32_SUB);
+					body.localGet(LOC.EFLAGS);
+					emitMemStore(4, LOC.EFLAGS);
+					body.regGet(4);
+					body.i32Const(8);
+					body.op(WASM.I32_SUB);
+					body.localGet(LOC.TMP_RES);
+					emitMemStore(4, LOC.EFLAGS);
+					body.regGet(4);
+					body.i32Const(12);
+					body.op(WASM.I32_SUB);
+					body.localTee(LOC.TMP_ADDR);
+					body.i32Const(retEip | 0);
+					emitMemStore(4, LOC.EFLAGS);
+					body.localGet(LOC.TMP_ADDR);
+					body.regSet(4);
+					// target = (hi & 0xFFFF0000) | (lo & 0xFFFF)
+					body.localGet(LOC.TMP_B);
+					body.i32Const(0xFFFF0000 | 0);
+					body.op(WASM.I32_AND);
+					body.localGet(LOC.TMP_A);
+					body.i32Const(0xFFFF);
+					body.op(WASM.I32_AND);
+					body.op(WASM.I32_OR);
+					body.localSet(LOC.NEXT_EIP);
+					// Clear TF/NT/RF/VM; clear IF for interrupt gate (type 0xE, bit 8 == 0), keep IF for trap gate (0xF, bit 8 == 1).
+					// WASM select pops (cond, val2, val1) and returns val1 if cond != 0, else val2.
+					body.localGet(LOC.EFLAGS);
+					body.i32Const(~(FLAG_TF | 0x4000 | 0x10000 | FLAG_VM));
+					body.op(WASM.I32_AND);
+					body.localTee(LOC.TMP_C); // val1: keep IF (trap gate 0xF)
+					body.localGet(LOC.TMP_C);
+					body.i32Const(~FLAG_IF);
+					body.op(WASM.I32_AND); // val2: clear IF (interrupt gate 0xE)
+					body.localGet(LOC.TMP_B);
+					body.i32Const(0x100);
+					body.op(WASM.I32_AND); // cond: nonzero for trap gate 0xF
+					body.op(WASM.SELECT);
 					body.localSet(LOC.EFLAGS);
 					hadFlagInterruptOp = true;
 					instrCount++;
