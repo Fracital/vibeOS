@@ -4258,12 +4258,14 @@ impl Machine {
 		display_resize.prewarm_on_restore(&cpu, &mut hw);
 		let mut win32k = Win32kHle::default();
 		win32k.on_restore(&cpu, &mut hw);
+		let mut win30_display_resize = Win30DisplayResizer::default();
+		win30_display_resize.on_restore(&cpu, &mut hw);
 		let now = Instant::now();
 		Ok(Machine {
 			cpu,
 			ap_cpus,
 			ap_wait_for_sipi,
-			board: Board { hw, bios, win32k, hle64, display_resize, win30_display_resize: Win30DisplayResizer::default(), rust_replace },
+			board: Board { hw, bios, win32k, hle64, display_resize, win30_display_resize, rust_replace },
 			ud_intercept: UdInterceptor::new(),
 			profiler: Profiler::new(),
 			perf_breakdown: PerfBreakdown::from_env(),

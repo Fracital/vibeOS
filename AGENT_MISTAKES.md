@@ -373,3 +373,10 @@
 - Root cause: Shifting `entry >> 32` plus `i64.extend_i32_u` plus `i64.ne` sat directly on the hot tag-compare branch condition in V8 TurboFan, and `emit_load_const_mem` split one `i64.load` into two `i32.load` ops.
 - Fix or rule: Reverted `opt-win95/fix-r26.patch` cleanly and rebuilt `vibe-core.wasm` (`md5 8aed1b48ae5afb0b23cd38033c4b598d`). `win95` recovered to `1,052.05 / 1,039.74 MIPS` peak (`probe_r11 peak 983.93`, `B131 R1 eff 929.53 / med 952.63`), and `wince600` recovered to `45.7%` JIT (`chains 282,579`, `smc=0`).
 - Prevention: Keep the TLB tag in the low 32 bits for 0-cycle `i32.wrap_i64` + `i32.ne` on the branch condition, and always benchmark `win95`, `wince211`, and `wince600` before committing `jit_emit.rs` TLB layout edits.
+
+## 2027-01-01 - opt-win98/fix-w12u.patch INTERP_WARMUP_INSNS 1024 -> 256 regressed win95
+- What went wrong: Lowering `INTERP_WARMUP_INSNS` from `1024` to `256` in `src/dom/vibebox/vibeWasmJitHost.ts` accelerated `win98` (`5.68 -> 8.10 MIPS`, `2.76x` JIT) in isolated testing, but prematurely compiled cold boot/transitional blocks on `win95`.
+- Symptom: `win95` dropped from `99.93%` JIT / `1,052.05 MIPS` peak / `bails=0` to `95.97%` JIT / `148-175 MIPS` peak / `bails=35-64` (`if0EndFrames=0`).
+- Root cause: With `vibe_run_ms_aligned` active, `256` warmup instructions compiles hot-looking setup paths before settling, adding bails and SMC invalidations on `win95` (also confirmed by `opt-wince420` where `w256` regressed `wince420` `4.71 -> 1.75` and `win95` `707 -> 103 MIPS`).
+- Fix or rule: Reverted `opt-win98/fix-w12u.patch` cleanly (`INTERP_WARMUP_INSNS = 1024`). `win95` immediately recovered to `99.92%` JIT, `bails=0`, `smc=0`, `875.28 MIPS` peak (under host load ~36).
+- Prevention: Always benchmark `win95` `probe_r11_wasm.mjs` + `bench_r20_w12e.mjs` (and check `bails=0`) before keeping any global `vibeWasmJitHost.ts` warmup/threshold tweak.

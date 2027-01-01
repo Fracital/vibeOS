@@ -1082,9 +1082,6 @@ pub unsafe extern "C" fn vibe_set_wince_mode(h: *mut Host, enabled: u32) {
 
 fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 	let Some(m) = h.machine.as_mut() else { return 0 };
-	if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
-		m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
-	}
 	let (sw, sh) = screen_dimensions(m);
 	let tx = x.clamp(0.0, (sw - 1) as f64);
 	let ty = y.clamp(0.0, (sh - 1) as f64);
@@ -1103,6 +1100,9 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 
 	let transport = m.mouse_transport();
 	if transport.is_absolute() {
+		if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+			m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
+		}
 		return m.mouse_move_abs(tx, ty, btn) as u32;
 	}
 
@@ -1129,6 +1129,9 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 		};
 		match modern_action {
 			ModernSyncAction::VmmDevAbsolute { .. } => {
+				if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+					m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
+				}
 				if btn_changed && m.board.hw.chip.aux_reporting() {
 					m.board.hw.chip.push_mouse(0, 0, btn);
 				}
@@ -1138,6 +1141,9 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 				return m.mouse_transport() as u32;
 			}
 			ModernSyncAction::UsbTabletAbsolute { .. } => {
+				if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+					m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
+				}
 				m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
 				m.board.hw.tick_usb_frame();
 				m.board.hw.service();
@@ -1145,6 +1151,9 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 				return m.mouse_transport() as u32;
 			}
 			ModernSyncAction::DirectRamWithNudge { dx, dy } => {
+				if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+					m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
+				}
 				if dx != 0 || dy != 0 || btn_changed {
 					// Send a single packet with the final button state so Win9x/WinME never drops a back-to-back button edge.
 					m.mouse_move_rel(dx as f64, dy as f64, btn);
@@ -1165,6 +1174,9 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 		if !skip_legacy_sync {
 			match h.guest_mouse_sync.apply(&mut m.board.hw.ram, cx, cy, sw, sh) {
 				SyncAction::SyncedWithNudge { dx, dy } => {
+					if h.host_dom_cursor_active && !m.host_dom_cursor_active() {
+						m.set_host_dom_cursor_active(true, h.windows_root.as_ref());
+					}
 					if dx != 0 || dy != 0 || btn_changed {
 						// Send a single packet with the final button state so Win9x/WinME never drops a back-to-back button edge.
 						m.mouse_move_rel(dx as f64, dy as f64, btn);
@@ -2204,6 +2216,11 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	// separate (cr3, tlb_mode) bank while tlb_flush_seq and global_flush_seq are unchanged.
 	let mode_geom_changed = h.jit.last_tlb_mode == 0xFFFF_FFFF || ((tlb_mode ^ h.jit.last_tlb_mode) & !0x4) != 0;
 	if tlb_seq != h.jit.last_tlb_flush_seq || global_seq != h.jit.last_global_flush_seq || mode_geom_changed {
+		if paging {
+			// Catch WinCE slot-0 unmaps/unparks caused by MOV CR3 executed in vibe-cpu interpreter;
+			// without this, DDI.DLL (0x77b000/0x778000) stays stale-parked and recompiles in a loop.
+			h.jit.collect_remapped_pages_for_cr3(&m.board.hw.ram, cr3);
+		}
 		if pge && global_seq == h.jit.last_global_flush_seq && tlb_mode == h.jit.last_tlb_mode {
 			h.jit.flush_tlb_nonglobal();
 		} else if tlb_mode == h.jit.last_tlb_mode {
@@ -2239,7 +2256,7 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 		h.jit.state.cs_base = m.cpu.seg[1].base as u32;
 		h.jit.state.ss_base = m.cpu.seg[2].base as u32;
 		h.jit.state.ds_base = m.cpu.seg[3].base as u32;
-		h.jit.state.ss_sel = if v86 { m.cpu.seg[2].selector as u32 } else { 0 };
+		h.jit.state.ss_sel = m.cpu.seg[2].selector as u32;
 	} else {
 		h.jit.state.cs_base = 0;
 		h.jit.state.ds_base = 0;
@@ -2439,7 +2456,7 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	}
 	h.jit.state.code_epoch = m.board.hw.code_writes.len() as u32;
 	h.jit.state.mode_flags = flags;
-	1
+	if h.jit.has_pending_remapped() { 2 } else { 1 }
 }
 
 /// Commits guest CPU registers and executed instruction count from `Host.jit.state` back into
@@ -2735,7 +2752,13 @@ pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u3
 		m.cpu.refresh_flat_segs();
 		return 0;
 	}
-	if matches!(idx, 0 | 3) && (m.cpu.seg[idx].base != 0 || m.cpu.seg[idx].limit != 0xFFFF_FFFF) {
+	let pm16 = (h.jit.state.mode_flags & jit_emit::MODE_PM16) != 0;
+	let seg_ok = if pm16 {
+		m.cpu.seg[idx].base <= u32::MAX as u64
+	} else {
+		m.cpu.seg[idx].base == 0 && m.cpu.seg[idx].limit == 0xFFFF_FFFF
+	};
+	if matches!(idx, 0 | 3) && !seg_ok {
 		m.cpu.seg[idx] = saved_seg;
 		m.cpu.sys.seg_attr[idx] = saved_attr;
 		m.cpu.sys.cr2 = saved_cr2;
@@ -2744,8 +2767,14 @@ pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u3
 	}
 	if idx == 0 {
 		h.jit.state.es_sel = m.cpu.seg[0].selector as u32;
+		if pm16 {
+			h.jit.state.es_base = m.cpu.seg[0].base as u32;
+		}
 	} else if idx == 3 {
 		h.jit.state.ds_sel = m.cpu.seg[3].selector as u32;
+		if pm16 {
+			h.jit.state.ds_base = m.cpu.seg[3].base as u32;
+		}
 	} else if idx == 4 {
 		h.jit.state.fs_sel = m.cpu.seg[4].selector as u32;
 		h.jit.state.fs_base = m.cpu.seg[4].base as u32;

@@ -671,6 +671,40 @@ export class VibeWasmJitHost {
 		}
 	}
 
+	private drainRemappedPages(flushedCr3: number): void {
+		if (this.x.vibe_jit_take_remapped_pages && this.scratchPtr) {
+			const outPtr = this.scratchPtr + 16;
+			const outOff = outPtr >>> 2;
+			let needFull = false;
+			while (true) {
+				const cnt = this.x.vibe_jit_take_remapped_pages(this.h, outPtr, 64) >>> 0;
+				if (cnt === 0xffff_ffff) {
+					needFull = true;
+					break;
+				}
+				if (cnt === 0) break;
+				const view = this.u32();
+				for (let i = 0; i < cnt; i++) {
+					const raw = view[outOff + i] >>> 0;
+					const phys = raw & ~0xfff;
+					const tag = raw & 3;
+					if (tag === 1) {
+						this.parkPhysPage(flushedCr3, phys);
+					} else if (tag === 2) {
+						this.unparkPhysPage(flushedCr3, phys);
+					} else {
+						this.unparkPhysPage(flushedCr3, phys, true);
+						this.invalidatePhysPage(phys);
+					}
+				}
+				if (cnt < 64) break;
+			}
+			if (needFull) this.invalidateCr3(flushedCr3);
+		} else {
+			this.invalidateCr3(flushedCr3);
+		}
+	}
+
 	private invalidateCr3(cr3: number): void {
 		const target = cr3 >>> 0;
 		this.parkedPagesByCr3.delete(target);
@@ -1099,6 +1133,10 @@ export class VibeWasmJitHost {
 
 		const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
 		this.x.vibe_free(wasmPtr, wasmLen);
+		if (this.parkedPagesByCr3.has(cr3 >>> 0)) {
+			// record_code_va_page may have just queued an unpark (pa | 2) for a live page.
+			this.drainRemappedPages(cr3);
+		}
 
 		const batchFlags = this.hasBatchFlags ? (this.x.vibe_jit_last_batch_flags!(this.h) >>> 0) : BATCH_FLAG_USES_SSE;
 		const meta = this.readMetaSnapshot();
@@ -1176,7 +1214,8 @@ export class VibeWasmJitHost {
 				continue;
 			}
 
-			if (this.x.vibe_jit_sync_in!(this.h) === 0) {
+			const syncRc = this.x.vibe_jit_sync_in!(this.h);
+			if (syncRc === 0) {
 				this.consecutiveSyncRejects++;
 				const step = INTERP_SYNC_REJECT_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), remMs) >>> 0;
@@ -1221,6 +1260,10 @@ export class VibeWasmJitHost {
 			}
 			const cr3 = view[sBase + ST_CR3_IDX] >>> 0;
 			const csBase = view[sBase + ST_CS_BASE_IDX] >>> 0;
+			if (syncRc === 2) {
+				this.drainRemappedPages(cr3);
+				view = this.u32();
+			}
 
 			const ctxKey = this.makeCtxKey(modeFlags, cr3, csBase, eip);
 			let ctxMap = this.blocksByCtx.get(ctxKey);
@@ -1339,37 +1382,8 @@ export class VibeWasmJitHost {
 			if (this.pendingTlbFlushCr3 !== -1) {
 				const flushedCr3 = this.pendingTlbFlushCr3;
 				this.pendingTlbFlushCr3 = -1;
-				if (this.x.vibe_jit_take_remapped_pages && this.scratchPtr) {
-					const outPtr = this.scratchPtr + 16;
-					const outOff = outPtr >>> 2;
-					let needFull = false;
-					while (true) {
-						const cnt = this.x.vibe_jit_take_remapped_pages(this.h, outPtr, 64) >>> 0;
-						if (cnt === 0xffff_ffff) {
-							needFull = true;
-							break;
-						}
-						if (cnt === 0) break;
-						view = this.u32();
-						for (let i = 0; i < cnt; i++) {
-							const raw = view[outOff + i] >>> 0;
-							const phys = raw & ~0xfff;
-							const tag = raw & 3;
-							if (tag === 1) {
-								this.parkPhysPage(flushedCr3, phys);
-							} else if (tag === 2) {
-								this.unparkPhysPage(flushedCr3, phys);
-							} else {
-								this.unparkPhysPage(flushedCr3, phys, true);
-								this.invalidatePhysPage(phys);
-							}
-						}
-						if (cnt < 64) break;
-					}
-					if (needFull) this.invalidateCr3(flushedCr3);
-				} else {
-					this.invalidateCr3(flushedCr3);
-				}
+				this.drainRemappedPages(flushedCr3);
+				view = this.u32();
 			}
 
 			// Commit exact executed instruction count back to vibe-core.wasm

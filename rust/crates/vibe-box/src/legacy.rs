@@ -422,6 +422,20 @@ fn push_suffix(file: &Path, suffix: &str) -> PathBuf {
 /// Claims a deterministic `<file>.part` path guarded by `<file>.part.lock` so interrupted
 /// or timed-out downloads resume across process restarts instead of leaking orphaned `.tmp`
 /// files. Falls back to a PID-scoped `.tmp` path if another live process owns the lock.
+fn is_lock_owner_dead(lock: &Path) -> bool {
+	#[cfg(target_os = "linux")]
+	{
+		if let Ok(raw) = std::fs::read_to_string(lock) {
+			if let Ok(pid) = raw.trim().parse::<u32>() {
+				return pid > 0 && !Path::new(&format!("/proc/{pid}")).exists();
+			}
+		}
+	}
+	#[cfg(not(target_os = "linux"))]
+	let _ = lock;
+	false
+}
+
 fn claim_part_path(file: &Path) -> (PathBuf, Option<PartLockGuard>) {
 	let part = push_suffix(file, ".part");
 	let lock = push_suffix(file, ".part.lock");
@@ -432,11 +446,13 @@ fn claim_part_path(file: &Path) -> (PathBuf, Option<PartLockGuard>) {
 				return (part, Some(PartLockGuard(lock)));
 			}
 			Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
-				let stale = std::fs::metadata(&lock)
-					.and_then(|m| m.modified())
-					.ok()
-					.and_then(|t| t.elapsed().ok())
-					.is_some_and(|age| age > std::time::Duration::from_secs(180));
+				let owner_dead = is_lock_owner_dead(&lock);
+				let stale = owner_dead
+					|| std::fs::metadata(&lock)
+						.and_then(|m| m.modified())
+						.ok()
+						.and_then(|t| t.elapsed().ok())
+						.is_some_and(|age| age > std::time::Duration::from_secs(180));
 				if stale {
 					let _ = std::fs::remove_file(&lock);
 					continue;
@@ -483,7 +499,126 @@ fn parse_prefetch_parallel(claimed: &[(String, PathBuf)]) -> usize {
 	MAX_PREFETCH_BATCH_URLS
 }
 
+fn probe_range_content_length(url: &str) -> Option<u64> {
+	let out = std::process::Command::new("curl")
+		.args(["-fsSLI", "--http1.1", "--connect-timeout", "8", "--max-time", "15", url])
+		.output()
+		.ok()?;
+	if !out.status.success() {
+		return None;
+	}
+	let text = String::from_utf8_lossy(&out.stdout);
+	let mut accept_ranges = false;
+	let mut content_len: Option<u64> = None;
+	for line in text.lines() {
+		let Some((k, v)) = line.split_once(':') else { continue };
+		let key = k.trim().to_ascii_lowercase();
+		let val = v.trim();
+		if key == "accept-ranges" && val.eq_ignore_ascii_case("bytes") {
+			accept_ranges = true;
+		} else if key == "content-length" {
+			if let Ok(n) = val.parse::<u64>() {
+				content_len = Some(n);
+			}
+		}
+	}
+	accept_ranges.then_some(content_len).flatten()
+}
+
+/// Downloads large `pages.eli.gift` packs in parallel 768 KiB HTTP Range chunks to avoid
+/// the ~839 KiB single-stream cutoff over cloudflared/Wi-Fi (measured ~981 KB/s vs ~50 KB/s).
+fn download_ranged_chunks(url: &str, tmp: &Path) -> Option<DownloadOutcome> {
+	const RANGE_CHUNK_BYTES: u64 = 768 * 1024;
+	const RANGE_PARALLEL: usize = 4;
+	if !url.contains("pages.eli.gift") || file_len(tmp) > 0 {
+		return None;
+	}
+	let total = probe_range_content_length(url)?;
+	if total <= RANGE_CHUNK_BYTES || total > 64 * 1024 * 1024 {
+		return None;
+	}
+	let count = ((total + RANGE_CHUNK_BYTES - 1) / RANGE_CHUNK_BYTES) as usize;
+	let chunk_paths: Vec<PathBuf> = (0..count)
+		.map(|i| push_suffix(tmp, &format!(".r{i}")))
+		.collect();
+	let next_idx = std::sync::atomic::AtomicUsize::new(0);
+	let failed = std::sync::atomic::AtomicBool::new(false);
+	let workers = RANGE_PARALLEL.min(count);
+	std::thread::scope(|s| {
+		for _ in 0..workers {
+			s.spawn(|| {
+				while !failed.load(std::sync::atomic::Ordering::Relaxed) {
+					let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+					if i >= count {
+						break;
+					}
+					let start = i as u64 * RANGE_CHUNK_BYTES;
+					let end = (start + RANGE_CHUNK_BYTES).min(total) - 1;
+					let want = end - start + 1;
+					let cpath = &chunk_paths[i];
+					if file_len(cpath) == want {
+						continue;
+					}
+					let range = format!("{start}-{end}");
+					let mut ok = false;
+					for _ in 0..3 {
+						let status = std::process::Command::new("curl")
+							.args([
+								"-fsSL", "--http1.1", "--retry", "0",
+								"--connect-timeout", "8", "--max-time", "30",
+								"--speed-limit", "1024", "--speed-time", "12",
+								"-r", &range, "-o",
+							])
+							.arg(cpath)
+							.arg(url)
+							.status();
+						let code = status.as_ref().ok().and_then(|st| st.code());
+						if code == Some(0) && file_len(cpath) == want {
+							ok = true;
+							break;
+						}
+						let _ = std::fs::remove_file(cpath);
+						if !is_transient_curl_exit(code) {
+							break;
+						}
+					}
+					if !ok {
+						failed.store(true, std::sync::atomic::Ordering::Relaxed);
+						break;
+					}
+				}
+			});
+		}
+	});
+	if failed.load(std::sync::atomic::Ordering::Relaxed) {
+		for p in &chunk_paths {
+			let _ = std::fs::remove_file(p);
+		}
+		return None;
+	}
+	let assembled = (|| -> std::io::Result<()> {
+		let mut out = std::fs::File::create(tmp)?;
+		for p in &chunk_paths {
+			let mut src = std::fs::File::open(p)?;
+			std::io::copy(&mut src, &mut out)?;
+		}
+		Ok(())
+	})();
+	for p in &chunk_paths {
+		let _ = std::fs::remove_file(p);
+	}
+	if assembled.is_ok() && file_len(tmp) == total {
+		Some(DownloadOutcome::Ok)
+	} else {
+		let _ = std::fs::remove_file(tmp);
+		None
+	}
+}
+
 fn run_curl_download(url: &str, tmp: &Path) -> DownloadOutcome {
+	if let Some(outcome) = download_ranged_chunks(url, tmp) {
+		return outcome;
+	}
 	// Resume with -C - across transient drops without letting curl --retry discard partial
 	// bytes (4.2-8 MiB packs need >3 resumes when origin sockets close every ~12-13 s).
 	const MAX_RESUME_ATTEMPTS: usize = 24;

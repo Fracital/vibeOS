@@ -105,7 +105,7 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "winnt35", label: "Windows NT 3.51", state: "public/vibedos-states/winnt35.vds.br", disks: &[], vext: Some("winnt351"), cpus: 1, memory_mb: 256 },
 	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disks: &[], vext: Some("winnt4"), cpus: 1, memory_mb: 256 },
 	// Single-CPU snapshot (win2k-smp is the 4-vCPU preset); route to 1 vCPU for KVM auto-select.
-	Preset { name: "win2k", label: "Windows 2000", state: "https://pages.eli.gift/vibedos/states/win2k.vds.br", disks: &[], vext: Some("win2k"), cpus: 1, memory_mb: 256 },
+	Preset { name: "win2k", label: "Windows 2000", state: "", disks: &[], vext: Some("win2k"), cpus: 1, memory_mb: 256 },
 	Preset { name: "win2k-smp", label: "Windows 2000 SMP", state: "https://pages.eli.gift/vibedos/states/win2k-smp.vds.br", disks: &[], vext: Some("win2k-smp"), cpus: 4, memory_mb: 2048 },
 	Preset { name: "winxp", label: "Windows XP", state: "public/vibedos-states/winxp.vds.br", disks: &[], vext: Some("winxp"), cpus: 2, memory_mb: 512 },
 	Preset { name: "winxp-x64", label: "Windows XP x64", state: "https://pages.eli.gift/vibedos/states/winxp-x64.vds.br", disks: &[], vext: Some("winxp-x64"), cpus: 1, memory_mb: 1024 },

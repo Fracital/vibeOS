@@ -197,6 +197,104 @@ impl Win30DisplayResizer {
 		self.log.push(msg);
 	}
 
+	/// Adopts a pre-resized real-mode Windows 3.0 planar VGA snapshot (e.g. un-rebaked
+	/// 944x532 win30.vds.br) on restore so VGA.DRV latch scratch bytes (0xBFF8..0xBFFF)
+	/// are relocated and lazily loaded seg 6/7/8 get patched to the active stride.
+	pub fn on_restore(&mut self, cpu: &Cpu, hw: &mut Hw) {
+		if cpu.sys.protected() || hw.svga.is_enabled() || !hw.vga.is_planar_mode() {
+			return;
+		}
+		let w = hw.vga.width as u16;
+		let h = hw.vga.height as u16;
+		if (w <= 640 && h <= 480) || (w % 8) != 0 {
+			return;
+		}
+		let Some(mod_disp) = find_real_ne_module(&hw.ram, "DISPLAY") else { return };
+		if mod_disp.segs.len() < 10 {
+			return;
+		}
+		let disp1_seg = mod_disp.segs[0].0;
+		if disp1_seg < 0x0500 {
+			return;
+		}
+		let Some((hmap, smap)) = build_global_heap_maps(&hw.ram, disp1_seg) else { return };
+		let resolve_seg = |idx1: usize| -> Option<(u16, u32)> {
+			let &(handle, _flags, flen) = mod_disp.segs.get(idx1.checked_sub(1)?)?;
+			if handle == 0 {
+				return None;
+			}
+			let seg = if let Some(&s) = hmap.get(&handle) {
+				s
+			} else if handle >= 0x0500 {
+				handle
+			} else {
+				return None;
+			};
+			let size = smap.get(&seg).copied().unwrap_or(flen as u32);
+			Some((seg, size))
+		};
+		let target_stride = w / 8;
+		for idx1 in 1..=mod_disp.segs.len() {
+			if let Some((seg, sz)) = resolve_seg(idx1) {
+				relocate_win30_latch_scratch(hw, (seg as u64) << 4, sz);
+			}
+		}
+		let mut d4_pinned = false;
+		if let Some((seg, sz)) = resolve_seg(4) {
+			let base = (seg as u64) << 4;
+			if sz >= 0x10 && read_phys_u16(&hw.ram, base) == Some(0xA000) {
+				write_phys_u16(hw, base + 2, w);
+				write_phys_u16(hw, base + 4, h);
+				write_phys_u16(hw, base + 6, target_stride);
+				d4_pinned = true;
+			}
+		}
+		let mut d5_pinned = false;
+		if let Some((seg, sz)) = resolve_seg(5) {
+			let base = (seg as u64) << 4;
+			if sz >= 0xC0
+				&& read_phys_u8(&hw.ram, base + 0x71) == Some(0xBE)
+				&& read_phys_u8(&hw.ram, base + 0xA8) == Some(0x3D)
+				&& read_phys_u8(&hw.ram, base + 0xAD) == Some(0xBF)
+				&& read_phys_u8(&hw.ram, base + 0xB7) == Some(0xBA)
+			{
+				write_phys_u16(hw, base + 0x72, w.saturating_sub(1));
+				write_phys_u16(hw, base + 0xA9, h);
+				write_phys_u16(hw, base + 0xAE, target_stride);
+				write_phys_u16(hw, base + 0xB8, w);
+				d5_pinned = true;
+			}
+		}
+		let d6_pinned = resolve_seg(6).is_some_and(|(seg, sz)| patch_win30_seg6(hw, (seg as u64) << 4, sz, w, h, target_stride));
+		let d7_pinned = resolve_seg(7).is_some_and(|(seg, sz)| patch_win30_seg7(hw, (seg as u64) << 4, sz, target_stride));
+		let d8_pinned = resolve_seg(8).is_some_and(|(seg, sz)| patch_win30_seg8(hw, (seg as u64) << 4, sz, target_stride));
+		let mut d9_pinned = false;
+		if let Some((seg, sz)) = resolve_seg(9) {
+			let base = (seg as u64) << 4;
+			if sz >= 0x13D0
+				&& read_phys_u8(&hw.ram, base + 0x0F90) == Some(0xC7)
+				&& read_phys_u8(&hw.ram, base + 0x13B7) == Some(0xC7)
+				&& read_phys_u8(&hw.ram, base + 0x13BC) == Some(0xC7)
+			{
+				write_phys_u16(hw, base + 0x0F93, target_stride);
+				write_phys_u16(hw, base + 0x13BA, target_stride);
+				write_phys_u16(hw, base + 0x13BF, target_stride);
+				d9_pinned = true;
+			}
+		}
+		for (idx1, ok) in [(4usize, d4_pinned), (5, d5_pinned), (6, d6_pinned), (7, d7_pinned), (8, d8_pinned), (9, d9_pinned)] {
+			if ok {
+				clear_win30_seg_discardable(hw, mod_disp.base, idx1);
+			}
+		}
+		self.active_planar_size = Some((w, h));
+		self.cached_disp_base = Some(mod_disp.base);
+		self.cached_d6_pinned = d6_pinned;
+		self.cached_d7_pinned = d7_pinned;
+		self.cached_d8_pinned = d8_pinned;
+		self.sync_seg_cooldown = 0;
+	}
+
 	/// Attempts a live dynamic planar VGA resize on a running Real-Mode Windows 3.0 guest.
 	/// Returns `Some((actual_w, actual_h))` if recognized and handled, or `None` otherwise.
 	pub fn request(&mut self, cpu: &Cpu, hw: &mut Hw, req_w: u32, req_h: u32) -> Option<(u32, u32)> {
@@ -210,6 +308,9 @@ impl Win30DisplayResizer {
 		let old_h = hw.vga.height as u16;
 		if old_w == new_w && old_h == new_h {
 			self.pending_resize = None;
+			if self.active_planar_size.is_none() {
+				self.on_restore(cpu, hw);
+			}
 			return Some((new_w_u32, new_h_u32));
 		}
 
@@ -1457,6 +1558,18 @@ impl Win30DisplayResizer {
 			return;
 		}
 		let Some(seg_tab_off) = read_phys_u16(&hw.ram, ne_base + 0x22) else { return };
+		// Skip heap allocation and arena walk on every slice until an unpinned LOADONCALL
+		// segment (6, 7, or 8) has SEG_LOADED (0x0004) set in the 10-byte NE segment table.
+		let seg_loaded = |idx1: usize| -> bool {
+			let ent = ne_base + seg_tab_off as u64 + ((idx1 - 1) as u64) * 10;
+			(read_phys_u16(&hw.ram, ent + 4).unwrap_or(0) & 0x0004) != 0
+		};
+		let any_newly_loaded = (!self.cached_d6_pinned && seg_loaded(6))
+			|| (!self.cached_d7_pinned && seg_loaded(7))
+			|| (!self.cached_d8_pinned && seg_loaded(8));
+		if !any_newly_loaded {
+			return;
+		}
 		let seg1_hdl = read_phys_u16(&hw.ram, ne_base + seg_tab_off as u64 + 8).unwrap_or(0);
 		if seg1_hdl < 0x0500 {
 			return;

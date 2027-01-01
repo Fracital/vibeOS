@@ -1560,6 +1560,22 @@ impl IdeController {
 			d.cur_cylinders = num(src, "currentCylinders") as u32;
 			d.cur_heads = num(src, "currentHeads") as u32;
 			d.cur_spt = num(src, "currentSpt") as u32;
+			#[cfg(not(target_arch = "wasm32"))]
+			{
+				let snap_sectors = (d.cur_cylinders as u64)
+					.saturating_mul(d.cur_heads as u64)
+					.saturating_mul(d.cur_spt as u64);
+				let disk_sectors = d.device.size_bytes() / (SECTOR as u64);
+				if snap_sectors > 0 && disk_sectors > 0 {
+					let diff = snap_sectors.abs_diff(disk_sectors);
+					if diff.saturating_mul(50) > snap_sectors {
+						eprintln!(
+							"[ide] WARNING: drive {} snapshot CHS ({}x{}x{} = {} sectors) mismatches attached disk ({} sectors); demand-paged reads may corrupt guest memory",
+							slot, d.cur_cylinders, d.cur_heads, d.cur_spt, snap_sectors, disk_sectors
+						);
+					}
+				}
+			}
 			d.multiple = num(src, "multipleSectors") as u32;
 			if let Some(m) = src["mwdmaMode"].as_i64() {
 				d.mwdma_mode = m as i8;
