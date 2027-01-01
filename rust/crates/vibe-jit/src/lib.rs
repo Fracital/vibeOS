@@ -2995,7 +2995,7 @@ impl Key {
 			&& st.seg_limit[SS] == u32::MAX
 			&& st.seg_limit[DS] == u32::MAX;
 		let unpaged_flat = (st.cr0 & (1 << 31)) == 0 && !st.mem_base.is_null() && st.mem_size > 0;
-		let ss_big = (st.ss_big != 0) as u32 | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
+		let ss_big = (st.mode != 64 && st.ss_big != 0) as u32 | ((flat_segs as u32) << 1) | ((unpaged_flat as u32) << 2);
 		Key { rip: st.rip, mode: st.mode, cs_base: st.seg_base[CS], page: st.code_page, cs_limit: st.seg_limit[CS], ss_big }
 	}
 }

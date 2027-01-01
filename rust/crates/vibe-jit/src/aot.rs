@@ -41,6 +41,8 @@ const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 512;
 // Cross-guest cap across guests/*/*/v<ver>/ for a single codegen version.
 const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 2048;
 const GUESTS_DIR_NAME: &str = "guests";
+// Cap distinct byte versions persisted per Idx in one session (prevents PatchGuard pool churn).
+const MAX_SESSION_VERSIONS_PER_IDX: u8 = 2;
 
 fn env_mb(name: &str) -> Option<u64> {
 	std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok())
@@ -404,6 +406,8 @@ pub struct Db {
 	/// Compact L1-resident bloom filter of RIP pages (`rip >> 12`) present in `map`.
 	#[cfg(feature = "machine")]
 	rip_page_bloom: Box<[u64; 512]>,
+	/// Cross-batch dedup and per-Idx SMC version cap for segments written in this session.
+	session_written: std::sync::Mutex<FastMap<Idx, (u64, u8)>>,
 	pub records: usize,
 	pub segments: usize,
 	pub load_ms: f64,
@@ -697,6 +701,7 @@ impl Db {
 			entries: Vec::new(),
 			#[cfg(feature = "machine")]
 			rip_page_bloom: Box::new([0u64; 512]),
+			session_written: std::sync::Mutex::new(FastMap::default()),
 			records: 0,
 			segments: 0,
 			load_ms: 0.0,
@@ -943,6 +948,7 @@ impl Db {
 			return Ok(None);
 		}
 		std::fs::create_dir_all(&self.dir)?;
+		let mut session = self.session_written.lock().unwrap_or_else(|e| e.into_inner());
 		let mut seen: FastMap<(Idx, u16, u16), Vec<usize>> = FastMap::default();
 		let mut unique_recs: Vec<(&Record, u8, std::borrow::Cow<'_, [u8]>)> = Vec::with_capacity(records.len());
 		let mut body_bytes = 12usize;
@@ -951,11 +957,21 @@ impl Db {
 			if self.contains_exact(r) {
 				continue;
 			}
+			let mut h = 0xCBF2_9CE4_8422_2325u64;
+			fnv(&mut h, &r.cand.off.to_le_bytes());
+			fnv(&mut h, &r.cand.code_len.to_le_bytes());
+			fnv(&mut h, &r.cand.bytes);
+			if let Some(&(last_h, count)) = session.get(&r.idx) {
+				if last_h == h || count >= MAX_SESSION_VERSIONS_PER_IDX {
+					continue;
+				}
+			}
 			let k = (r.idx, r.cand.off, r.cand.code_len);
 			let bucket = seen.entry(k).or_default();
 			if bucket.iter().any(|&ui| unique_recs[ui].0.cand.bytes == r.cand.bytes) {
 				continue;
 			}
+			session.entry(r.idx).and_modify(|e| { e.0 = h; e.1 = e.1.saturating_add(1); }).or_insert((h, 1));
 			let (flags, payload) = encode_record_code(&r.cand.block.code);
 			bucket.push(unique_recs.len());
 			body_bytes += 63 + r.cand.bytes.len() + payload.len() + r.cand.block.relocs.len() * 12 + r.cand.block.slots.len() * 9;
