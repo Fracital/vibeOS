@@ -3093,7 +3093,7 @@ function buildWasmModuleBytes(
 		const hintPayload: number[] = [];
 		pushAscii(hintPayload, 'metadata.code.branch_hint');
 		pushU32Leb(hintPayload, 1); // 1 function
-		pushU32Leb(hintPayload, 8); // func_idx = 8
+		pushU32Leb(hintPayload, 14); // func_idx = 14
 		pushU32Leb(hintPayload, branchHints.length);
 		for (let i = 0; i < branchHints.length; i++) {
 			pushU32Leb(hintPayload, localsLen + branchHints[i].offset);
@@ -3206,7 +3206,7 @@ export function buildBatchedWasmModuleBytes(
 		for (let i = 0; i < count; i++) {
 			const hints = blocks[i].branchHints;
 			if (hints.length === 0) continue;
-			pushU32Leb(hintPayload, 8 + i);
+			pushU32Leb(hintPayload, 14 + i);
 			pushU32Leb(hintPayload, hints.length);
 			for (let j = 0; j < hints.length; j++) {
 				pushU32Leb(hintPayload, localsLen + hints[j].offset);
@@ -6464,9 +6464,7 @@ export class DosWasmJit {
 						nextOp === 0xEA ||
 						// a branch right after STI could close a loop inside this block
 						(nextOp >= 0x70 && nextOp <= 0x7F) ||
-						(nextOp >= 0xE0 && nextOp <= 0xE3) ||
-						nextOp === 0xC2 ||
-						nextOp === 0xC3
+						(nextOp >= 0xE0 && nextOp <= 0xE3)
 					) {
 						cursor = instrStartCursor;
 						body.truncate(codeMark);
@@ -6507,14 +6505,8 @@ export class DosWasmJit {
 						body.i32Const(0x5658);
 						body.op(WASM.I32_EQ);
 						body.ifHint(WASM.BLOCK_VOID, 0);
-						body.i32Const(((startEip + instrStartCursor) >>> 0) | 0);
-						body.localSet(LOC.NEXT_EIP);
-						body.localGet(LOC.ITERS);
-						body.i32Const(instrCount);
-						body.op(WASM.I32_ADD);
-						body.localSet(LOC.ITERS);
-						body.op(WASM.BR);
-						body.u32Leb(2);
+						body.emitBailAt(currentInstrEip);
+						sideExits++;
 						body.op(WASM.END);
 					}
 					const emitPort = (): void => {
