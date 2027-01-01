@@ -3077,7 +3077,8 @@ impl BlockExecutor for JitExecutor {
 				Mode::Bits32 | Mode::Bits16 => 192 * 1024 * 1024,
 			}
 		});
-		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 200_000 || j.arena_bytes() > max_arena_bytes) {
+		// Win10 ntoskrnl + win32k boot exceeds 200k live blocks before max_arena_bytes is full.
+		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 500_000 || j.arena_bytes() > max_arena_bytes) {
 			// compiled code is freed only by a full flush
 			self.jit.as_mut().unwrap().flush();
 			self.ctx.code_map.clear();

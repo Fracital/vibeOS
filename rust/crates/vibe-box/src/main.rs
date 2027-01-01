@@ -178,6 +178,18 @@ fn aot_guest_key_for_opts(o: &RunOpts) -> String {
 				|| o.snapshot.ends_with(&format!("/{}", p.state))
 				|| (o.title == p.label && o.snapshot.ends_with(p.state))
 		}
+	}).or_else(|| {
+		// When resuming a local checkpoint `.vds`, match by unique preset `vext` so the
+		// guest reuses its existing AOT cache instead of creating duplicate `snap:*` dirs.
+		if !o.disks.is_empty() {
+			return None;
+		}
+		let vext = strip_url_query(o.vext.as_deref()?);
+		let mut hits = PRESETS.iter().filter(|p| {
+			p.vext.is_some_and(|pv| strip_url_query(pv) == vext)
+		});
+		let first = hits.next()?;
+		hits.next().is_none().then_some(first)
 	});
 	let mut parts: Vec<String> = Vec::with_capacity(3 + o.disks.len());
 	let slug = if let Some(p) = matched_preset {

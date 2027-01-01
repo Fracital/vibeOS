@@ -539,19 +539,31 @@ fn probe_range_content_length(url: &str) -> Option<u64> {
 	accept_ranges.then_some(content_len).flatten()
 }
 
-/// Downloads large `pages.eli.gift` packs in parallel 768 KiB HTTP Range chunks to avoid
-/// the ~839 KiB single-stream cutoff over cloudflared/Wi-Fi (measured ~981 KB/s vs ~50 KB/s).
+/// Downloads large `pages.eli.gift` packs in parallel 512 KiB HTTP Range chunks to avoid
+/// the ~582-839 KiB stream cutoff over cloudflared/Wi-Fi (measured ~981 KB/s vs ~50 KB/s).
 fn download_ranged_chunks(url: &str, tmp: &Path) -> Option<DownloadOutcome> {
-	const RANGE_CHUNK_BYTES: u64 = 768 * 1024;
+	// Stay under the ~582 KiB cloudflared Range cutoff (768 KiB hit curl 18 with 204094 B missing).
+	const RANGE_CHUNK_BYTES: u64 = 512 * 1024;
 	const RANGE_PARALLEL: usize = 4;
-	if !url.contains("pages.eli.gift") || file_len(tmp) > 0 {
+	if !url.contains("pages.eli.gift") {
 		return None;
 	}
 	let total = probe_range_content_length(url)?;
 	if total <= RANGE_CHUNK_BYTES || total > 64 * 1024 * 1024 {
 		return None;
 	}
-	let count = ((total + RANGE_CHUNK_BYTES - 1) / RANGE_CHUNK_BYTES) as usize;
+	// Resume stale `.part` files via parallel Range chunks instead of falling back to the
+	// slow single-stream `curl -C -` loop that stalls on the ~582-839 KiB cutoff.
+	let mut base = file_len(tmp);
+	if base == total {
+		return Some(DownloadOutcome::Ok);
+	}
+	if base > total {
+		let _ = std::fs::remove_file(tmp);
+		base = 0;
+	}
+	let remaining = total - base;
+	let count = ((remaining + RANGE_CHUNK_BYTES - 1) / RANGE_CHUNK_BYTES) as usize;
 	let chunk_paths: Vec<PathBuf> = (0..count)
 		.map(|i| push_suffix(tmp, &format!(".r{i}")))
 		.collect();
@@ -566,7 +578,7 @@ fn download_ranged_chunks(url: &str, tmp: &Path) -> Option<DownloadOutcome> {
 					if i >= count {
 						break;
 					}
-					let start = i as u64 * RANGE_CHUNK_BYTES;
+					let start = base + i as u64 * RANGE_CHUNK_BYTES;
 					let end = (start + RANGE_CHUNK_BYTES).min(total) - 1;
 					let want = end - start + 1;
 					let cpath = &chunk_paths[i];
@@ -616,7 +628,11 @@ fn download_ranged_chunks(url: &str, tmp: &Path) -> Option<DownloadOutcome> {
 		return None;
 	}
 	let assembled = (|| -> std::io::Result<()> {
-		let mut out = std::fs::File::create(tmp)?;
+		let mut out = if base > 0 {
+			std::fs::OpenOptions::new().write(true).append(true).open(tmp)?
+		} else {
+			std::fs::File::create(tmp)?
+		};
 		for p in &chunk_paths {
 			let mut src = std::fs::File::open(p)?;
 			std::io::copy(&mut src, &mut out)?;
