@@ -2397,6 +2397,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	let saved_cr0 = cpu.sys.cr0;
 	let saved_cr2 = cpu.sys.cr2;
 	let saved_cr3 = cpu.sys.cr3;
+	let saved_kernel_gs_base = cpu.sys.kernel_gs_base;
 	let saved_inhibit = cpu.sys.inhibit;
 	let saved_halted = cpu.sys.halted;
 
@@ -2413,6 +2414,15 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 			cpu.seg[s].selector = st.seg_sel[s];
 			cpu.seg[s].base = st.seg_base[s];
 		}
+	} else {
+		// Inline SWAPGS, WRMSR(FS/GS/KERNEL_GS_BASE), SYSCALL, and SYSRETQ mutate `st` without
+		// exiting Jit::run. Sync them into `cpu` before cpu.step so post-step writeback cannot
+		// overwrite user GS.base with a stale KPCR (causes an 8.7M #PF/2B storm on x64 Windows).
+		cpu.seg[vibe_cpu::CS].selector = st.seg_sel[vibe_cpu::CS];
+		cpu.seg[SS].selector = st.seg_sel[SS];
+		cpu.seg[vibe_cpu::FS].base = st.seg_base[vibe_cpu::FS];
+		cpu.seg[vibe_cpu::GS].base = st.seg_base[vibe_cpu::GS];
+		cpu.sys.kernel_gs_base = st.kernel_gs_base;
 	}
 
 	let code_writes_before = board.hw.code_writes.len();
@@ -2427,6 +2437,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		cpu.sys.cr0 = saved_cr0;
 		cpu.sys.cr2 = saved_cr2;
 		cpu.sys.cr3 = saved_cr3;
+		cpu.sys.kernel_gs_base = saved_kernel_gs_base;
 		cpu.sys.inhibit = saved_inhibit;
 		cpu.sys.halted = saved_halted;
 		return 0;
@@ -2436,6 +2447,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	st.rip = cpu.rip;
 	st.rflags = cpu.rflags;
 	st.cr2 = cpu.sys.cr2;
+	st.kernel_gs_base = cpu.sys.kernel_gs_base;
 	st.lazy.op = crate::lazy_op::NONE;
 	let pmode = st.mode != 64 && cpu.sys.protected() && (cpu.rflags & vibe_cpu::system::FLAG_VM) == 0;
 	// Sync DS..GS back too: IRETD to V86 (load_real) and outer-ring IRET/RETF
@@ -4582,6 +4594,54 @@ mod tests {
 		// Switching back into paged_slot consumes dirty=true and bumps jmp_gen.
 		assert_ne!(ex.slots[paged_slot].jmp_gen, paged_gen_before);
 		assert!(!ex.slots[unpaged_slot].dirty);
+	}
+
+	#[test]
+	fn swapgs_before_iretq_64_preserves_user_gs_base() {
+		let mut m = setup_paged_machine(1);
+		// GDT at 0x10_8000: 0x10 ring-0 code, 0x18 ring-0 data, 0x2B ring-3 data, 0x33 ring-3 code.
+		let gdt = 0x10_8000usize;
+		let write_u64 = |ram: &mut [u8], addr: usize, val: u64| {
+			ram[addr..addr + 8].copy_from_slice(&val.to_le_bytes());
+		};
+		write_u64(&mut m.board.hw.ram, gdt + 0x10, 0x00AF_9A00_0000_FFFF);
+		write_u64(&mut m.board.hw.ram, gdt + 0x18, 0x00CF_9200_0000_FFFF);
+		write_u64(&mut m.board.hw.ram, gdt + 0x28, 0x00CF_F200_0000_FFFF);
+		write_u64(&mut m.board.hw.ram, gdt + 0x30, 0x00AF_FA00_0000_FFFF);
+
+		// Kernel stub at 0x2000: swapgs; iretq
+		m.board.hw.ram[0x2000..0x2005].copy_from_slice(&[0x0F, 0x01, 0xF8, 0x48, 0xCF]);
+		// User return stub at 0x3000: ud2
+		m.board.hw.ram[0x3000..0x3002].copy_from_slice(&[0x0F, 0x0B]);
+
+		// 64-bit IRETQ frame on kernel stack at 0x18_0000 returning to ring 3 (0x33:0x3000, ss=0x2B).
+		let ksp = 0x18_0000usize;
+		write_u64(&mut m.board.hw.ram, ksp + 0x00, 0x3000);
+		write_u64(&mut m.board.hw.ram, ksp + 0x08, 0x33);
+		write_u64(&mut m.board.hw.ram, ksp + 0x10, 0x202);
+		write_u64(&mut m.board.hw.ram, ksp + 0x18, 0x19_0000);
+		write_u64(&mut m.board.hw.ram, ksp + 0x20, 0x2B);
+
+		let mut cpu = Cpu::new(Mode::Bits64);
+		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x2000);
+		cpu.seg[vibe_cpu::CS].selector = 0x10;
+		cpu.seg[SS].selector = 0x18;
+		cpu.sys.gdtr.base = gdt as u64;
+		cpu.sys.gdtr.limit = 0x3F;
+		cpu.gpr[4] = ksp as u64;
+		const KPCR: u64 = 0xFFFF_F800_8B59_2000;
+		const USER_TEB: u64 = 0x0000_7FF6_0129_7000;
+		cpu.seg[crate::GS].selector = 0x2B;
+		cpu.sys.seg_attr[crate::GS] = 0xCF3;
+		cpu.seg[crate::GS].base = KPCR;
+		cpu.sys.kernel_gs_base = USER_TEB;
+
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 10), Some(2));
+		assert_eq!(cpu.sys.cpl, 3);
+		assert_eq!(cpu.rip, 0x3000);
+		assert_eq!(cpu.seg[crate::GS].base, USER_TEB);
+		assert_eq!(cpu.sys.kernel_gs_base, KPCR);
 	}
 
 	#[test]

@@ -279,6 +279,12 @@ const IMP = {
 	W32: 5,
 	RAISE_EXC: 6,
 	HLE_CALL: 7,
+	IN8: 8,
+	IN16: 9,
+	IN32: 10,
+	OUT8: 11,
+	OUT16: 12,
+	OUT32: 13,
 } as const;
 
 // Offsets in shared 1-page WebAssembly.Memory CPU state block (in bytes).
@@ -2989,9 +2995,9 @@ function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
 	];
 	pushSection(out, 1, typeSec);
 
-	// Import section (id=2): memory + r8..hleCall
+	// Import section (id=2): memory + r8..out32
 	const impSec: number[] = [];
-	pushU32Leb(impSec, 9);
+	pushU32Leb(impSec, 15);
 	pushAscii(impSec, 'env');
 	pushAscii(impSec, 'memory');
 	impSec.push(0x02, memShared ? 0x03 : 0x01);
@@ -3006,6 +3012,12 @@ function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
 		['w32', 1],
 		['raiseExc', 1],
 		['hleCall', 0],
+		['in8', 0],
+		['in16', 0],
+		['in32', 0],
+		['out8', 1],
+		['out16', 1],
+		['out32', 1],
 	];
 	for (const [name, typeIdx] of impFns) {
 		pushAscii(impSec, 'env');
@@ -3026,12 +3038,12 @@ function getWasmSinglePrefix(memPages: number, memShared: boolean): Uint8Array {
 
 	const base = getWasmBasePrefix(memPages, memShared);
 	const tail: number[] = [];
-	// Function section (id=3): 1 function of type 2 (index 8)
+	// Function section (id=3): 1 function of type 2 (index 14)
 	pushSection(tail, 3, [1, 2]);
-	// Export section (id=7): export "run" -> func 8
+	// Export section (id=7): export "run" -> func 14
 	const expSec: number[] = [1];
 	pushAscii(expSec, 'run');
-	expSec.push(0x00, 8);
+	expSec.push(0x00, 14);
 	pushSection(tail, 7, expSec);
 
 	const bytes = new Uint8Array(base.byteLength + tail.length);
@@ -3170,13 +3182,13 @@ export function buildBatchedWasmModuleBytes(
 	const funcSec: number[] = [];
 	pushSection(funcSec, 3, funcSecPayload);
 
-	// Export section (id=7): export "f0" -> 8, "f1" -> 9, ...
+	// Export section (id=7): export "f0" -> 14, "f1" -> 15, ...
 	const expSecPayload: number[] = [];
 	pushU32Leb(expSecPayload, count);
 	for (let i = 0; i < count; i++) {
 		pushAscii(expSecPayload, `f${i}`);
 		expSecPayload.push(0x00);
-		pushU32Leb(expSecPayload, 8 + i);
+		pushU32Leb(expSecPayload, 14 + i);
 	}
 	const expSec: number[] = [];
 	pushSection(expSec, 7, expSecPayload);
@@ -3601,6 +3613,36 @@ export class DosWasmJit {
 			}
 			return 0;
 		};
+		const syncPortSideEffects = (port: number, prevSmc: number): void => {
+			if (mem.smcVersion !== prevSmc) this.smcInvalidatedInRun = true;
+			if (this.cpu.halted || this.cpu.terminated) this.hleCalledInRun = true;
+			// Standard VGA/EGA ports (0x3B0..0x3DF) never assert IRQs; skip APIC IRR/ISR scan on hot BOOTVID loops.
+			if (port < 0x3B0 || port > 0x3DF) {
+				if (mem.hasPendingIrq() || (this.cpu.localApic !== null && this.cpu.localApic.hasPendingInterrupt())) {
+					this.irqUnmaskedInRun = true;
+				}
+			}
+		};
+		const portIoImports = {
+			in8: (p: number) => mem.in8(p & 0xFFFF) & 0xFF,
+			in16: (p: number) => mem.in16(p & 0xFFFF) & 0xFFFF,
+			in32: (p: number) => mem.in32(p & 0xFFFF) | 0,
+			out8: (p: number, v: number) => {
+				const prev = mem.smcVersion;
+				mem.out8(p & 0xFFFF, v & 0xFF);
+				syncPortSideEffects(p & 0xFFFF, prev);
+			},
+			out16: (p: number, v: number) => {
+				const prev = mem.smcVersion;
+				mem.out16(p & 0xFFFF, v & 0xFFFF);
+				syncPortSideEffects(p & 0xFFFF, prev);
+			},
+			out32: (p: number, v: number) => {
+				const prev = mem.smcVersion;
+				mem.out32(p & 0xFFFF, v >>> 0);
+				syncPortSideEffects(p & 0xFFFF, prev);
+			},
+		};
 		this.physImports = {
 			env: {
 				memory: this.wasmMem,
@@ -3626,6 +3668,7 @@ export class DosWasmJit {
 					throw new CpuException(vec | 0, errCode >>> 0);
 				},
 				hleCall,
+				...portIoImports,
 			},
 		};
 		this.pagedImports = {
@@ -3653,6 +3696,7 @@ export class DosWasmJit {
 					throw new CpuException(vec | 0, errCode >>> 0);
 				},
 				hleCall,
+				...portIoImports,
 			},
 		};
 		this.pagedUserImports = {
@@ -3680,6 +3724,7 @@ export class DosWasmJit {
 					throw new CpuException(vec | 0, errCode >>> 0);
 				},
 				hleCall,
+				...portIoImports,
 			},
 		};
 		this.memory.onSmcWrite = (physAddr, width) => this.handleSmcWrite(physAddr, width);
@@ -6437,6 +6482,91 @@ export class DosWasmJit {
 					// behind it so the run loop can deliver a pending interrupt. The MP idle loop
 					// (pause; sti; nop; nop; cli) otherwise never takes the clock interrupt.
 					stiWindowAt = instrCount + 1;
+					continue;
+				}
+
+				// CPL=0 IN/OUT (0xE4..0xE7 imm8, 0xEC..0xEF DX): avoids exiting WASM for BOOTVID/HAL port helpers.
+				if (
+					!isUser &&
+					!hasLock &&
+					((op >= 0xE4 && op <= 0xE7) || (op >= 0xEC && op <= 0xEF))
+				) {
+					const isImm = op <= 0xE7;
+					const isOut = (op & 2) !== 0;
+					const isByte = (op & 1) === 0;
+					let immPort = 0;
+					if (isImm) {
+						if (cursor + 1 > maxBytes) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+						immPort = readU8();
+					}
+					// Guard VMware VMPort backdoor (0x5658, 32-bit IN/OUT via DX).
+					if (!isImm && !isByte && !op16 && this.memory.vmportHandler !== null) {
+						body.regGet(2);
+						body.i32Const(0xFFFF);
+						body.op(WASM.I32_AND);
+						body.i32Const(0x5658);
+						body.op(WASM.I32_EQ);
+						body.ifHint(WASM.BLOCK_VOID, 0);
+						body.i32Const(((startEip + instrStartCursor) >>> 0) | 0);
+						body.localSet(LOC.NEXT_EIP);
+						body.localGet(LOC.ITERS);
+						body.i32Const(instrCount);
+						body.op(WASM.I32_ADD);
+						body.localSet(LOC.ITERS);
+						body.op(WASM.BR);
+						body.u32Leb(2);
+						body.op(WASM.END);
+					}
+					const emitPort = (): void => {
+						if (isImm) {
+							body.i32Const(immPort);
+						} else {
+							body.regGet(2);
+							body.i32Const(0xFFFF);
+							body.op(WASM.I32_AND);
+						}
+					};
+					if (isOut) {
+						emitPort();
+						body.regGet(0);
+						if (isByte) {
+							body.i32Const(0xFF);
+							body.op(WASM.I32_AND);
+							body.call(IMP.OUT8);
+						} else if (op16) {
+							body.i32Const(0xFFFF);
+							body.op(WASM.I32_AND);
+							body.call(IMP.OUT16);
+						} else {
+							body.call(IMP.OUT32);
+						}
+						hadMemWrite = true;
+					} else if (isByte) {
+						body.regGet(0);
+						body.i32Const(~0xFF);
+						body.op(WASM.I32_AND);
+						emitPort();
+						body.call(IMP.IN8);
+						body.i32Const(0xFF);
+						body.op(WASM.I32_AND);
+						body.op(WASM.I32_OR);
+						body.regSet(0);
+					} else if (op16) {
+						body.regGet(0);
+						body.i32Const(~0xFFFF);
+						body.op(WASM.I32_AND);
+						emitPort();
+						body.call(IMP.IN16);
+						body.i32Const(0xFFFF);
+						body.op(WASM.I32_AND);
+						body.op(WASM.I32_OR);
+						body.regSet(0);
+					} else {
+						emitPort();
+						body.call(IMP.IN32);
+						body.regSet(0);
+					}
+					instrCount++;
 					continue;
 				}
 
