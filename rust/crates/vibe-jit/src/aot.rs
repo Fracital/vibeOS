@@ -450,7 +450,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 38 to 39 for in-place 64-bit MOV CR3 slot swap CB_SWAP_CR3 (0xF3).
 // Bumped from 40 to 41 for inline MOV CR2, r64/r32 in compile.rs.
 // Bumped from 41 to 42 for inline WRMSR IA32_PRED_CMD (0x49) no-op and Fninit (CB_FNINIT=0xF2).
-const AOT_CODEGEN_ABI_VERSION: u32 = 42;
+// Bumped from 42 to 43 for LSL (CB_LSL=0xF1) and SSE3/AVX MOVSLDUP/MOVSHDUP.
+const AOT_CODEGEN_ABI_VERSION: u32 = 43;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

@@ -41,6 +41,7 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_LSL: u8 = 0xF1;
 const CB_FNINIT: u8 = 0xF2;
 const CB_SWAP_CR3: u8 = 0xF3;
 const CB_XSAVE: u8 = 0xF4;
@@ -537,6 +538,13 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		}
 		Push | Pop => gpr_ops(ins),
 		Verr | Verw => ins.op_count() == 1 && is_gpr_op(ins, 0),
+		Lsl => {
+			ins.op_count() == 2
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_gpr()
+				&& matches!(ins.op0_register().size(), 2 | 4 | 8)
+				&& (ins.op1_kind() == OpKind::Memory || (ins.op1_kind() == OpKind::Register && ins.op1_register().is_gpr()))
+		}
 		Smsw => ins.code() == Code::Smsw_rm16 && ins.op_count() == 1 && is_gpr_op(ins, 0),
 		Enter if ins.op_count() == 2 && ins.immediate8_2nd() == 0 => true,
 		Pushf | Pushfd | Pushfq | Popf | Popfd | Popfq | Leave => true,
@@ -642,6 +650,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		| Packusdw
 		| Punpcklqdq | Punpckhqdq
 		| Unpcklps | Unpckhps | Unpcklpd | Unpckhpd
+		| Movsldup | Movshdup
 		| Pmovzxbw | Pmovzxbd | Pmovzxbq | Pmovzxwd | Pmovzxwq | Pmovzxdq
 		| Pmovsxbw | Pmovsxbd | Pmovsxbq | Pmovsxwd | Pmovsxwq | Pmovsxdq
 		| Cvtps2pd | Cvtpd2ps | Cvtdq2ps | Cvtdq2pd | Cvtps2dq | Cvtpd2dq | Cvttps2dq | Cvttpd2dq
@@ -872,7 +881,8 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 						&& ins.op1_register().is_xmm()
 						&& ins.op2_kind() == OpKind::Memory))
 		}
-		Vsqrtps | Vsqrtpd | Vrcpps | Vrsqrtps | Vpabsb | Vpabsw | Vpabsd | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq => vex_2op_vec_ok(ins),
+		Vsqrtps | Vsqrtpd | Vrcpps | Vrsqrtps | Vpabsb | Vpabsw | Vpabsd | Vcvtdq2ps | Vcvtps2dq | Vcvttps2dq
+		| Vmovsldup | Vmovshdup => vex_2op_vec_ok(ins),
 		Vcvtps2pd | Vcvtdq2pd | Vcvtpd2ps | Vcvtpd2dq | Vcvttpd2dq => vex_2op_vec_ok(ins),
 		Vpmovzxbw | Vpmovzxbd | Vpmovzxbq | Vpmovzxwd | Vpmovzxwq | Vpmovzxdq
 		| Vpmovsxbw | Vpmovsxbd | Vpmovsxbq | Vpmovsxwd | Vpmovsxwq | Vpmovsxdq => vex_2op_vec_ok(ins),
@@ -1831,7 +1841,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		Rcl | Rcr => (F_CF, F_CF | F_OF),
 		Bt | Bts | Btr | Btc => (0, F_CF),
 		Bsf | Bsr => (0, F_ZF),
-		Verr | Verw => (0, F_ZF),
+		Verr | Verw | Lsl => (0, F_ZF),
 		Tzcnt | Lzcnt => (0, F_CF | F_ZF),
 		Adcx => (F_CF, F_CF),
 		Adox => (F_OF, F_OF),
@@ -1849,7 +1859,8 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Rdsspd | Rdsspq | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
 		| Prefetcht2 | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Clflush | Clflushopt | Reservednop | Pause
 		| Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Xlatb | Push | Pop | Pusha | Pushad | Popa | Popad | Leave | Cli | Sti
-		| Movnti | Clts | Xgetbv | Stac | Clac | Rdpid | Enter | Lds | Les | Lfs | Lgs | Cpuid => (0, 0),
+		| Movnti | Clts | Xgetbv | Stac | Clac | Rdpid | Enter | Lds | Les | Lfs | Lgs | Cpuid
+		| Movsldup | Movshdup | Vmovsldup | Vmovshdup => (0, 0),
 		Ptest | Vptest | Vtestps | Vtestpd
 		| Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm
 		| Vpcmpestri | Vpcmpestri64 | Vpcmpestrm | Vpcmpestrm64 | Vpcmpistri | Vpcmpistrm => (0, F_ALL),
@@ -5092,6 +5103,7 @@ impl Tr<'_, '_> {
 				return true;
 			}
 			Verr | Verw => self.ver_seg_op(m == Verw),
+			Lsl => self.lsl_op(),
 			Smsw => {
 				let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
 				let umip = self.b.ins().band_imm_s(cr4, 1 << 11);
@@ -5270,6 +5282,8 @@ impl Tr<'_, '_> {
 			Pshufw => self.mmx_pshufw(),
 			Pshufd => self.simd_pshufd(false),
 			Vpshufd => self.simd_pshufd(true),
+			Movsldup | Movshdup => self.simd_movdup_s(m == Movshdup, false),
+			Vmovsldup | Vmovshdup => self.simd_movdup_s(m == Vmovshdup, true),
 			Pshuflw | Pshufhw => self.simd_pshufw_hl(m == Pshufhw, false),
 			Vpshuflw | Vpshufhw => self.simd_pshufw_hl(m == Vpshufhw, true),
 			Shufps => self.simd_shufps(false),
@@ -7986,6 +8000,42 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	fn lsl_op(&mut self) {
+		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+		let prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
+		let rf = self.b.use_var(self.rflags);
+		let vm = self.b.ins().band_imm_s(rf, FLAG_VM as i64);
+		let not_v86 = self.b.ins().icmp_imm_s(IntCC::Equal, vm, 0);
+		let ok = self.b.ins().band(prot, not_v86);
+		self.check(ok, UD);
+		let sel = self.read_op(1);
+		let sel_u16 = self.b.ins().band_imm_s(sel, 0xFFFF);
+		let need_zf = self.plan.blocks[self.cur_bb].live_after[self.idx] & F_ZF != 0;
+		if need_zf {
+			self.materialize();
+		}
+		self.b.ins().store(mf(), sel_u16, self.st, OFF_SCRATCH);
+		let f = self.sym(RELOC_HELPER, HELPER_HLE);
+		let id_v = self.b.ins().iconst(types::I32, CB_LSL as i64);
+		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+		let zf32 = self.b.inst_results(call)[0];
+		let ok_bb = self.b.create_block();
+		let done_bb = self.b.create_block();
+		let hit = self.b.ins().icmp_imm_s(IntCC::NotEqual, zf32, 0);
+		self.b.ins().brif(hit, ok_bb, &[], done_bb, &[]);
+		self.b.switch_to_block(ok_bb);
+		let lim = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+		self.write_op(0, lim);
+		self.b.ins().jump(done_bb, &[]);
+		self.b.switch_to_block(done_bb);
+		if need_zf {
+			let zf = self.b.ins().uextend(types::I64, zf32);
+			self.set_flag_bits(ZF, zf);
+		}
+	}
+
 	fn clts(&mut self) {
 		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
 		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
@@ -9834,6 +9884,25 @@ impl Tr<'_, '_> {
 				mask[i * 4 + k] = lane + k as u8;
 			}
 		}
+		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
+		let mut res = [b[0]; 2];
+		for l in 0..lanes {
+			res[l] = self.b.ins().shuffle(b[l], b[l], imm_id);
+		}
+		self.store_vec_lanes(r0, res, wide, vex);
+	}
+
+	fn simd_movdup_s(&mut self, high: bool, vex: bool) {
+		self.check_simd_enabled(vex);
+		let wide = vex && is_wide_vex(&self.ins);
+		let lanes = if wide { 2 } else { 1 };
+		let r0 = xmm_idx(self.ins.op_register(0));
+		let b = self.read_src_lanes(1, types::I8X16, if vex { 0 } else { 16 }, wide);
+		let mask: [u8; 16] = if high {
+			[4, 5, 6, 7, 4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15]
+		} else {
+			[0, 1, 2, 3, 0, 1, 2, 3, 8, 9, 10, 11, 8, 9, 10, 11]
+		};
 		let imm_id = self.b.func.dfg.immediates.push(ConstantData::from(&mask[..]));
 		let mut res = [b[0]; 2];
 		for l in 0..lanes {

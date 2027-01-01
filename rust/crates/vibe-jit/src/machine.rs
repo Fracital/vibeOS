@@ -3444,6 +3444,74 @@ unsafe extern "C" fn hle_xsave(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	2
 }
 
+unsafe extern "C" fn hle_lsl(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	let c = unsafe { &mut *(ctx as *mut Ctx) };
+	let cpu = unsafe { &mut *c.cpu };
+	let board = unsafe { &mut *c.board };
+	let st = unsafe { &mut *st };
+	if (st.cr0 & 1) == 0 || (st.rflags & VM) != 0 {
+		return 0;
+	}
+	let sel = st.scratch[0] as u16;
+	if sel & !3 == 0 {
+		return 0;
+	}
+	let idx = (sel & !7) as u64;
+	let t = if sel & 4 != 0 { cpu.sys.ldtr } else { cpu.sys.gdtr };
+	if idx + 7 > t.limit as u64 {
+		return 0;
+	}
+	let mut addr = t.base.wrapping_add(idx);
+	if st.mode != 64 {
+		addr &= 0xFFFF_FFFF;
+	}
+	let mut raw = [0u8; 8];
+	let paging = (st.cr0 & 0x8000_0000) != 0;
+	let ok_read = if !paging {
+		board.read(addr, &mut raw)
+	} else {
+		let prev_cr3 = cpu.sys.cr3;
+		cpu.sys.cr3 = st.cr3;
+		let first = (0x1000 - (addr & 0xFFF) as usize).min(8);
+		let ok = if let Ok(p0) = cpu.sys.translate(board, addr, Access::Read, 0) {
+			if first < 8 {
+				let mut addr1 = addr.wrapping_add(first as u64);
+				if st.mode != 64 {
+					addr1 &= 0xFFFF_FFFF;
+				}
+				if let Ok(p1) = cpu.sys.translate(board, addr1, Access::Read, 0) {
+					board.read(p0, &mut raw[..first]);
+					board.read(p1, &mut raw[first..]);
+					true
+				} else {
+					false
+				}
+			} else {
+				board.read(p0, &mut raw);
+				true
+			}
+		} else {
+			false
+		};
+		cpu.sys.cr3 = prev_cr3;
+		ok
+	};
+	if !ok_read {
+		return 0;
+	}
+	let d = vibe_cpu::system::Descriptor::parse(u64::from_le_bytes(raw));
+	let cpl = st.cpl as u8;
+	let rpl = (sel & 3) as u8;
+	let priv_ok = (d.is_code() && d.conforming()) || rpl.max(cpl) <= d.dpl();
+	let type_ok = d.is_segment() || matches!(d.typ(), 1 | 2 | 3 | 9 | 0xB);
+	if priv_ok && type_ok {
+		st.scratch[0] = d.limit as u64;
+		1
+	} else {
+		0
+	}
+}
+
 unsafe extern "C" fn hle_cpuid(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let c = unsafe { &*(ctx as *const Ctx) };
 	let cpu = unsafe { &mut *c.cpu };
@@ -3484,6 +3552,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_LSL: u8 = 0xF1;
 	const CB_FNINIT: u8 = 0xF2;
 	const CB_SWAP_CR3: u8 = 0xF3;
 	const CB_XSAVE: u8 = 0xF4;
@@ -3511,6 +3580,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	}
 	if id == CB_CPUID {
 		return unsafe { hle_cpuid(ctx, st) };
+	}
+	if id == CB_LSL {
+		return unsafe { hle_lsl(ctx, st) };
 	}
 	if id == CB_FNINIT {
 		let c = unsafe { &*(ctx as *const Ctx) };
