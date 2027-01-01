@@ -4042,6 +4042,11 @@ impl Machine {
 			// under `nic` (with `nicModel: "ne2k"`) instead of `ne2000`.
 			ne2000.import(&meta["nic"]);
 		}
+		// WinCE 3.0's ISA NE2000 registry entry uses I/O base 0x0320 and IRQ 10 instead of 0x300/11.
+		if !meta["ne2000"]["isaBase"].is_number() && crate::ne2000::is_wince3_isa_ne2000_guest(&chip, &ram) {
+			ne2000.relocate_isa_base(crate::ne2000::WINCE3_ISA_IO_BASE);
+			ne2000.set_irq(crate::ne2000::WINCE3_IRQ);
+		}
 		let mut e1000 = E1000Nic::default();
 		if meta["e1000"].is_object() {
 			e1000.import(&meta["e1000"]);
@@ -4107,8 +4112,20 @@ impl Machine {
 					if let Some(base) = dev.bar_base(0x14) {
 						e1000.relocate_io(base as u16);
 					}
-				} else if let Some(base) = dev.bar_base(0x10) {
-					ne2000.relocate_pci_base(base as u16);
+				} else {
+					if let Some(base) = dev.bar_base(0x10) {
+						ne2000.relocate_pci_base(base as u16);
+					}
+					// Sync NE2000 IRQ from PCI Interrupt Line (offset 0x3C) when the guest routed
+					// slot 3 to a different IRQ line (for example win95.vds.br has 0x3C=10 vs
+					// legacy nic.irq=11). Skip when WinCE 3.0 ISA override already moved isa_base.
+					let pci_irq = dev.config[0x3C];
+					if (1..=15).contains(&pci_irq)
+						&& ne2000.isa_io_base() == crate::ne2000::ISA_IO_BASE
+						&& ne2000.irq != pci_irq
+					{
+						ne2000.set_irq(pci_irq);
+					}
 				}
 			} else if (dev.slot, dev.func) == (crate::dc21x4::PCI_SLOT, 0) {
 				if let Some(base) = dev.bar_base(0x10) {
@@ -5595,7 +5612,14 @@ impl Machine {
 		self.board.win32k.begin_gpu_frame();
 		let hw = &mut self.board.hw;
 		if hw.vga.is_s3_mmio_enabled() {
-			return hw.s3.render_with_crtc(&hw.svga.vram, &hw.vga.dac, &hw.vga.crtc_regs, &hw.vga.s3_crtc, out);
+			return hw.s3.render_with_crtc_cursor(
+				&hw.svga.vram,
+				&hw.vga.dac,
+				&hw.vga.crtc_regs,
+				&hw.vga.s3_crtc,
+				hw.svga.host_dom_cursor_active,
+				out,
+			);
 		}
 		if hw.svga.is_active_for_render() {
 			hw.svga.tick_mode_switch_hold();
@@ -8271,6 +8295,50 @@ mod tests {
 		assert_eq!(m2.board.hw.ne2000.dcr, 0x49);
 		assert_eq!(m2.board.hw.ne2000.rcr, 0x0C);
 		assert_eq!(m2.board.hw.ne2000.irq, 11);
+	}
+
+	#[test]
+	fn ne2000_irq_syncs_from_pci_interrupt_line_on_restore() {
+		let mut mbr = vec![0u8; 512];
+		mbr[0] = 0xF4;
+		mbr[510] = 0x55;
+		mbr[511] = 0xAA;
+		let disk = Disk::new(Box::new(crate::disk::MemSource(mbr)), 0x80, false);
+		let mut boot_cfg = ColdBootConfig::default()
+			.with_ram_size(8 << 20)
+			.with_disk(0x80, disk);
+		boot_cfg.enable_e1000 = false;
+		let mut m = Machine::boot_cold(boot_cfg).expect("cold boot");
+		// Simulate Win95 routing PCI slot 3 (RTL8029) Interrupt Line (0x3C) to IRQ 10
+		// while legacy snapshot metadata still carries nic.irq = 11.
+		for dev in &mut m.board.hw.pci.devices {
+			if (dev.slot, dev.func) == (3, 0) {
+				dev.config[0x3C] = 10;
+			}
+		}
+		m.board.hw.ne2000.set_irq(11);
+		let vds = m.save().expect("save vds");
+		let m2 = Machine::restore(&vds, MachineConfig::default()).expect("restore vds");
+		assert_eq!(m2.board.hw.ne2000.irq, 10);
+
+		let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+		let load = |rel: &str| -> Option<Machine> {
+			use std::io::Read;
+			let p = repo.join(rel);
+			if !p.exists() {
+				return None;
+			}
+			let raw = std::fs::read(&p).ok()?;
+			let mut buf = Vec::new();
+			brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut buf).ok()?;
+			Machine::restore(&buf, MachineConfig::default()).ok()
+		};
+		if let Some(m95) = load("public/vibedos-states/win95.vds.br") {
+			assert_eq!(m95.board.hw.ne2000.irq, 10);
+		}
+		if let Some(m98) = load("public/vibedos-states/win98.vds.br") {
+			assert_eq!(m98.board.hw.ne2000.irq, 11);
+		}
 	}
 
 	#[test]

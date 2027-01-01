@@ -51,6 +51,8 @@ export function cursorEraForPreset(id: string | null | undefined): string | null
 		return 'win31';
 	}
 	if (
+		s.includes('wince') ||
+		s.includes('windows ce') ||
 		s.includes('win95') ||
 		s.includes('windows 95') ||
 		s.includes('win98') ||

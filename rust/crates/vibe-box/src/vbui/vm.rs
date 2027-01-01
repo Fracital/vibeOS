@@ -32,6 +32,7 @@ enum Cmd {
 	Screenshot(Sender<Option<(u32, u32, Vec<u32>)>>),
 	Restore(Vec<u8>, Sender<Result<(), String>>),
 	Resize(u32, u32),
+	SplashHold(Option<String>),
 	Seamless {
 		enabled: bool,
 		windows: Vec<vibe_dev::seamless_bridge::HostWindowEntry>,
@@ -219,6 +220,15 @@ impl Machines {
 				}
 				rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| "{}".into())
 			}
+			"vm.splashHold" => {
+				let kind = a
+					.get("kind")
+					.and_then(Json::as_str)
+					.map(str::trim)
+					.filter(|s| !s.is_empty())
+					.map(str::to_string);
+				ok(self.send(&id, Cmd::SplashHold(kind)))
+			}
 			// mute: no audio device in vibe-dev yet
 			"vm.mute" => "{\"ok\":true}".into(),
 			_ => format!("{{\"ok\":false,\"error\":{}}}", json::quote(&format!("unknown host call {name}"))),
@@ -322,6 +332,12 @@ impl Machines {
 			});
 		}
 		let surface_name = a.get("surface").and_then(Json::as_str).unwrap_or(id).to_string();
+		let splash_hold = a
+			.get("splashHold")
+			.and_then(Json::as_str)
+			.map(str::trim)
+			.filter(|s| !s.is_empty())
+			.map(str::to_string);
 		let app = self.app.get().cloned().ok_or("the UI is not running")?;
 		let surface = Surface::new(1, 1);
 		app.bind_surface(&surface_name, surface.clone());
@@ -332,7 +348,7 @@ impl Machines {
 		let thread = std::thread::Builder::new()
 			.name(format!("vm-{id}"))
 			.stack_size(64 << 20)
-			.spawn(move || guest_thread(vm_id, o, cursor_era, surface, app, rx, thread_stop))
+			.spawn(move || guest_thread(vm_id, o, cursor_era, splash_hold, surface, app, rx, thread_stop))
 			.map_err(|e| e.to_string())?;
 		self.vms.lock().unwrap().insert(id.to_string(), Running { tx, stop_flag, thread: Some(thread) });
 		Ok(())
@@ -365,7 +381,7 @@ fn post(app: &AppHandle, vm: &str, kind: &str, fields: &str) {
 	app.post("vm", &format!("{{\"vmId\":{},\"type\":\"{kind}\"{sep}{fields}}}", json::quote(vm)));
 }
 
-fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static str>, surface: Surface, app: AppHandle, rx: Receiver<Cmd>, stop_flag: Arc<AtomicBool>) {
+fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static str>, mut splash_hold: Option<String>, surface: Surface, app: AppHandle, rx: Receiver<Cmd>, stop_flag: Arc<AtomicBool>) {
 	let fail = |e: String| {
 		eprintln!("vibebox: {vm}: {e}");
 		post(&app, &vm, "error", &format!("\"message\":{}", json::quote(&e)));
@@ -461,6 +477,7 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 	let mut have_cursor_bitmap = false;
 	let mut last_cursor_suppressed: Option<bool> = None;
 	let mut black_guard = ResizeBlackGuard::default();
+	let mut splash_sampler = SplashHoldSampler::default();
 	let mut resize_throttle = ResizeThrottle::default();
 	let mut resize_deadline: Option<Instant> = None;
 	let mut last_status = Instant::now();
@@ -661,6 +678,10 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 							// triggers a guest display mode switch.
 							resize_throttle.request(w, h, Instant::now());
 						}
+						Cmd::SplashHold(kind) => {
+							splash_hold = kind;
+							splash_sampler.reset();
+						}
 						Cmd::Seamless { enabled, windows, shortcuts } => {
 							e.update_seamless_state(enabled, windows, shortcuts);
 						}
@@ -858,23 +879,37 @@ fn guest_thread(vm: String, mut o: crate::RunOpts, cursor_era: Option<&'static s
 				}
 			}
 		}
-		if w > 0 && h > 0 && black_guard.should_present(frame_is_all_black(&px, w, h), Instant::now()) {
-			let resized = (w, h) != (last_w, last_h);
+		let present_frame = |w: u32, h: u32, px: &[u32], last_w: &mut u32, last_h: &mut u32, prev_dims: &mut (u32, u32), resize_deadline: &mut Option<Instant>| {
+			let resized = (w, h) != (*last_w, *last_h);
 			if resized {
-				(last_w, last_h) = (w, h);
-				resize_deadline = None;
+				(*last_w, *last_h) = (w, h);
+				*resize_deadline = None;
 				post(&app, &vm, "size", &format!("\"width\":{w},\"height\":{h},\"graphical\":{}", w != 720 || h != 400));
 			}
 			let expected_len = (w as usize).saturating_mul(h as usize);
-			let frame_px = if px.len() >= expected_len { &px[..expected_len] } else { &px[..] };
-			let force_write = resized || (w, h) != prev_dims;
+			let frame_px = if px.len() >= expected_len { &px[..expected_len] } else { px };
+			let force_write = resized || (w, h) != *prev_dims;
 			// Atomic resize + single-pass diff + straight-alpha RGBA write directly into the
 			// surface buffer, avoiding a transient zeroed seq bump and redundant 3.7 MB clone.
 			surface.resize_and_write_if_changed(w, h, |dst, sw, sh, buf_resized| {
 				let n = (sw as usize).saturating_mul(sh as usize).min(frame_px.len());
 				copy_frame_if_changed(dst, &frame_px[..n], force_write || buf_resized)
 			});
-			prev_dims = (w, h);
+			*prev_dims = (w, h);
+		};
+		if let Some(kind) = splash_hold.as_deref() {
+			let graphical = w != 720 || h != 400;
+			if let Some(reason) = splash_sampler.sample(kind, &px, w, h, graphical, Instant::now()) {
+				splash_hold = None;
+				splash_sampler.reset();
+				if w > 0 && h > 0 {
+					let _ = black_guard.should_present(frame_is_all_black(&px, w, h), Instant::now());
+					present_frame(w, h, &px, &mut last_w, &mut last_h, &mut prev_dims, &mut resize_deadline);
+				}
+				post(&app, &vm, "splashRelease", &format!("\"reason\":\"{reason}\""));
+			}
+		} else if w > 0 && h > 0 && black_guard.should_present(frame_is_all_black(&px, w, h), Instant::now()) {
+			present_frame(w, h, &px, &mut last_w, &mut last_h, &mut prev_dims, &mut resize_deadline);
 		}
 		if last_status.elapsed() >= Duration::from_millis(500) {
 			let secs = last_status.elapsed().as_secs_f64();
@@ -1331,6 +1366,306 @@ fn frame_is_all_black(px: &[u32], w: u32, h: u32) -> bool {
 	dark * 100 >= sampled * 98
 }
 
+/// Frame classification matching src/dom/vibebox/osBootSplash.ts classifyBootFrame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BootFrameClass {
+	BlankOrCursor,
+	BootSplash,
+	BsodOrError,
+	DesktopOrUi,
+	TextOutput,
+}
+
+fn pixel_rgb(p: u32) -> (u8, u8, u8) {
+	// Engine framebuffers store straight R, G, B, unused bytes in little-endian u32 order.
+	let [r, g, b, _] = p.to_le_bytes();
+	(r, g, b)
+}
+
+fn count_bsod_body_text(px: &[u32], w: usize, h: usize) -> (usize, usize) {
+	let x_start = ((w as f64) * 0.03).floor().max(0.0) as usize;
+	let x_end = (((w as f64) * 0.97).ceil() as usize).min(w);
+	let y_start = ((h as f64) * 0.22).floor().max(0.0) as usize;
+	let y_end = (((h as f64) * 0.88).ceil() as usize).min(h);
+	let body_h = y_end.saturating_sub(y_start);
+	if body_h < 16 || x_end.saturating_sub(x_start) < 16 {
+		return (0, 0);
+	}
+	let bands = 24usize;
+	let step_x = ((x_end - x_start) / 160).max(1);
+	let step_y = (body_h / 96).max(1);
+	let mut body_text_bands = 0usize;
+	let mut body_text_pixels = 0usize;
+	for b in 0..bands {
+		let by0 = y_start + (b * body_h) / bands;
+		let by1 = (y_start + ((b + 1) * body_h) / bands).max(by0 + 1).min(h);
+		let mut band_pixels = 0usize;
+		let mut y = by0;
+		while y < by1 {
+			let row_off = y * w;
+			let mut x = x_start;
+			while x < x_end {
+				let (rr, gg, bb) = pixel_rgb(px[row_off + x]);
+				if rr >= 135 && gg >= 135 && bb >= 135 {
+					band_pixels += 1;
+				}
+				x += step_x;
+			}
+			y += step_y;
+		}
+		if band_pixels >= 3 {
+			body_text_bands += 1;
+		}
+		body_text_pixels += band_pixels;
+	}
+	(body_text_bands, body_text_pixels)
+}
+
+fn has_bottom_taskbar_ui(px: &[u32], w: usize, h: usize) -> bool {
+	if w < 64 || h < 64 || px.len() < w.saturating_mul(h) {
+		return false;
+	}
+	let bar_top = h.saturating_sub(48);
+	let left_end = w.min(64);
+	let right_start = w.saturating_sub(120).max(left_end);
+	let mut left_lit = 0usize;
+	let mut right_lit = 0usize;
+	let mut y = bar_top;
+	while y < h {
+		let row_off = y * w;
+		let mut x = 0usize;
+		while x < left_end {
+			let (r, g, b) = pixel_rgb(px[row_off + x]);
+			if r > 40 || g > 40 || b > 40 {
+				left_lit += 1;
+			}
+			x += 2;
+		}
+		let mut x = right_start;
+		while x < w {
+			let (r, g, b) = pixel_rgb(px[row_off + x]);
+			if r > 40 || g > 40 || b > 40 {
+				right_lit += 1;
+			}
+			x += 2;
+		}
+		y += 2;
+	}
+	left_lit >= 6 && right_lit >= 6
+}
+
+pub(crate) fn classify_boot_frame(
+	px: &[u32],
+	w: u32,
+	h: u32,
+	is_graphical: bool,
+	kind: &str,
+) -> BootFrameClass {
+	let w = w as usize;
+	let h = h as usize;
+	if w < 16 || h < 16 || px.len() < w.saturating_mul(h) {
+		return BootFrameClass::BlankOrCursor;
+	}
+	let cols = 24usize;
+	let rows = 16usize;
+	let total = (cols * rows) as f64;
+	let mut non_black = 0usize;
+	let mut non_black_outside_cursor = 0usize;
+	let mut edge_total = 0usize;
+	let mut edge_non_black = 0usize;
+	let mut colorful = 0usize;
+	let mut bsod_blue = 0usize;
+	let mut rsod_red = 0usize;
+	let mut bright_white = 0usize;
+	let mut win2k_desktop_blue = 0usize;
+
+	for r in 0..rows {
+		let y = ((((r as f64) + 0.5) / (rows as f64)) * (h as f64)).floor() as usize;
+		let y = y.min(h - 1);
+		let is_edge_row = r == 0 || r == rows - 1;
+		for c in 0..cols {
+			let x = ((((c as f64) + 0.5) / (cols as f64)) * (w as f64)).floor() as usize;
+			let x = x.min(w - 1);
+			let is_edge = is_edge_row || c == 0 || c == cols - 1;
+			if is_edge {
+				edge_total += 1;
+			}
+			let (rr, gg, bb) = pixel_rgb(px[y * w + x]);
+			if rr > 16 || gg > 16 || bb > 16 {
+				non_black += 1;
+				if is_edge {
+					edge_non_black += 1;
+				}
+				if x >= 32 || y >= 32 {
+					non_black_outside_cursor += 1;
+				}
+				let max_c = rr.max(gg).max(bb);
+				let min_c = rr.min(gg).min(bb);
+				if max_c - min_c >= 20 || (rr > 180 && gg > 180 && bb > 180) {
+					colorful += 1;
+				}
+				if rr >= 230 && gg >= 230 && bb >= 230 {
+					bright_white += 1;
+				}
+				if (40..=78).contains(&rr) && (90..=130).contains(&gg) && (140..=185).contains(&bb)
+					|| (rr <= 25 && (110..=145).contains(&gg) && (110..=145).contains(&bb))
+				{
+					win2k_desktop_blue += 1;
+				}
+				if (rr <= 45 && gg <= 45 && bb >= 110)
+					|| (rr <= 40
+						&& (70..=168).contains(&gg)
+						&& bb >= 155
+						&& bb >= gg.saturating_add(35)
+						&& bb >= rr.saturating_add(115))
+				{
+					bsod_blue += 1;
+				} else if rr >= 130 && gg <= 45 && bb <= 45 {
+					rsod_red += 1;
+				}
+			}
+		}
+	}
+
+	let non_black_ratio = (non_black as f64) / total;
+	let edge_non_black_ratio = if edge_total > 0 { (edge_non_black as f64) / (edge_total as f64) } else { 0.0 };
+	let colorful_ratio = (colorful as f64) / total;
+
+	if (rsod_red as f64) / total >= 0.45 {
+		return BootFrameClass::BsodOrError;
+	}
+	if (bsod_blue as f64) / total >= 0.45 {
+		let is_win16 = matches!(kind, "win1" | "win2" | "win30" | "win31");
+		if !is_win16 {
+			let (body_text_bands, body_text_pixels) = count_bsod_body_text(px, w, h);
+			let is_classic_nt = matches!(kind, "winnt31" | "winnt35" | "winnt4");
+			if is_classic_nt {
+				if body_text_bands >= 5 && body_text_pixels >= 40 {
+					return BootFrameClass::BsodOrError;
+				}
+				return BootFrameClass::BootSplash;
+			}
+			if body_text_bands >= 3 && body_text_pixels >= 20 {
+				return BootFrameClass::BsodOrError;
+			}
+			if !is_graphical {
+				return BootFrameClass::BootSplash;
+			}
+		}
+	}
+
+	let banner_y = (((h as f64) * 0.025).floor() as usize).max(2).min(h - 1);
+	let banner_samples = 16usize;
+	let mut banner_light = 0usize;
+	for i in 0..banner_samples {
+		let bx = ((w as f64) * (0.1 + (0.8 * (i as f64)) / ((banner_samples - 1) as f64))).floor() as usize;
+		let bx = bx.min(w - 1);
+		let (rr, gg, bb) = pixel_rgb(px[banner_y * w + bx]);
+		if rr >= 140
+			&& gg >= 140
+			&& bb >= 140
+			&& rr.abs_diff(gg) <= 24
+			&& gg.abs_diff(bb) <= 24
+		{
+			banner_light += 1;
+		}
+	}
+	if banner_light >= 12 && non_black_ratio < 0.35 {
+		return BootFrameClass::BsodOrError;
+	}
+
+	if non_black == 0 || (non_black_outside_cursor == 0 && non_black <= 3) {
+		return BootFrameClass::BlankOrCursor;
+	}
+	if !is_graphical {
+		if non_black <= 2 {
+			return BootFrameClass::BlankOrCursor;
+		}
+		return BootFrameClass::TextOutput;
+	}
+	if matches!(kind, "win95" | "win98" | "winme") && w <= 320 {
+		return BootFrameClass::BootSplash;
+	}
+	if kind == "win2k"
+		&& w == 640
+		&& h == 480
+		&& (bright_white as f64) / total >= 0.32
+		&& (win2k_desktop_blue as f64) / total < 0.15
+	{
+		return BootFrameClass::BootSplash;
+	}
+	if w >= 640 && h >= 480 && has_bottom_taskbar_ui(px, w, h) {
+		return BootFrameClass::DesktopOrUi;
+	}
+	if edge_non_black_ratio < 0.15 && non_black_ratio < 0.25 {
+		return BootFrameClass::BootSplash;
+	}
+	if (non_black_ratio >= 0.35 && edge_non_black_ratio >= 0.2)
+		|| (non_black_ratio >= 0.3 && colorful_ratio >= 0.2)
+	{
+		return BootFrameClass::DesktopOrUi;
+	}
+	BootFrameClass::BootSplash
+}
+
+/// Tracks boot splash hold duration and desktop confirmation frames, matching vibeRustWorker.ts.
+pub(crate) struct SplashHoldSampler {
+	since: Option<Instant>,
+	desktop_samples: u32,
+	max_hold: Duration,
+}
+
+impl Default for SplashHoldSampler {
+	fn default() -> Self {
+		Self {
+			since: None,
+			desktop_samples: 0,
+			max_hold: Duration::from_secs(300),
+		}
+	}
+}
+
+impl SplashHoldSampler {
+	pub(crate) fn reset(&mut self) {
+		self.since = None;
+		self.desktop_samples = 0;
+	}
+
+	pub(crate) fn sample(
+		&mut self,
+		kind: &str,
+		px: &[u32],
+		w: u32,
+		h: u32,
+		is_graphical: bool,
+		now: Instant,
+	) -> Option<&'static str> {
+		let started = *self.since.get_or_insert(now);
+		if now.saturating_duration_since(started) >= self.max_hold {
+			return Some("timeout");
+		}
+		if w == 0 || h == 0 {
+			self.desktop_samples = 0;
+			return None;
+		}
+		match classify_boot_frame(px, w, h, is_graphical, kind) {
+			BootFrameClass::BsodOrError => Some("error"),
+			BootFrameClass::DesktopOrUi => {
+				self.desktop_samples += 1;
+				if self.desktop_samples >= 1 {
+					Some("desktop")
+				} else {
+					None
+				}
+			}
+			_ => {
+				self.desktop_samples = 0;
+				None
+			}
+		}
+	}
+}
+
 /// Holds the last painted frame across transient all-black frames emitted during
 /// guest display mode switches (BGA off/on + cleared VRAM) so the UI does not
 /// flash black or report a resized frame before the guest repaints.
@@ -1562,5 +1897,76 @@ mod tests {
 		machines.stop_all();
 		assert!(stopped.load(Ordering::Acquire), "stop_flag must be set by stop_all");
 		assert!(machines.vms.lock().unwrap().is_empty(), "vms map must be drained by stop_all");
+	}
+
+	fn rgb(r: u8, g: u8, b: u8) -> u32 {
+		u32::from_le_bytes([r, g, b, 0xFF])
+	}
+
+	#[test]
+	fn splash_classifier_holds_boot_and_releases_desktop_bsod_and_timeout() {
+		let (w, h) = (640usize, 480usize);
+		let black = vec![rgb(0, 0, 0); w * h];
+		assert_eq!(classify_boot_frame(&black, w as u32, h as u32, true, "winxp"), BootFrameClass::BlankOrCursor);
+
+		// Black screen with a small centered XP logo stays held as BootSplash.
+		let mut logo = black.clone();
+		for y in 180..300 {
+			for x in 240..400 {
+				logo[y * w + x] = rgb(80, 140, 220);
+			}
+		}
+		assert_eq!(classify_boot_frame(&logo, w as u32, h as u32, true, "winxp"), BootFrameClass::BootSplash);
+
+		// Bright teal desktop releases immediately.
+		let desktop = vec![rgb(58, 110, 165); w * h];
+		assert_eq!(classify_boot_frame(&desktop, w as u32, h as u32, true, "winxp"), BootFrameClass::DesktopOrUi);
+
+		// Dark Tiny 10 desktop with Start + clock taskbar pixels releases immediately.
+		let mut dark_desktop = black.clone();
+		for y in (h - 24)..h {
+			for x in 8..32 {
+				dark_desktop[y * w + x] = rgb(200, 200, 200);
+			}
+			for x in (w - 60)..(w - 16) {
+				dark_desktop[y * w + x] = rgb(200, 200, 200);
+			}
+		}
+		assert_eq!(classify_boot_frame(&dark_desktop, w as u32, h as u32, true, "win10"), BootFrameClass::DesktopOrUi);
+
+		// Classic Win9x 320x200 LOGO.SYS stays held.
+		let logo9x = vec![rgb(120, 180, 240); 320 * 200];
+		assert_eq!(classify_boot_frame(&logo9x, 320, 200, true, "win98"), BootFrameClass::BootSplash);
+
+		// Blue BSOD with white text rows across the body releases as BsodOrError.
+		let mut bsod = vec![rgb(0, 0, 170); w * h];
+		for row in (120..380).step_by(36) {
+			for x in 40..500 {
+				bsod[row * w + x] = rgb(230, 230, 230);
+			}
+		}
+		assert_eq!(classify_boot_frame(&bsod, w as u32, h as u32, true, "winxp"), BootFrameClass::BsodOrError);
+
+		// Win3.1 blue startup screen is not misclassified as BSOD.
+		assert_ne!(classify_boot_frame(&bsod, w as u32, h as u32, true, "win31"), BootFrameClass::BsodOrError);
+
+		// NT4 sparse blue init screen stays held.
+		let nt_init = vec![rgb(0, 0, 170); w * h];
+		assert_eq!(classify_boot_frame(&nt_init, w as u32, h as u32, false, "winnt4"), BootFrameClass::BootSplash);
+
+		// Win2k white boot screen stays held until desktop blue arrives.
+		let win2k_boot = vec![rgb(255, 255, 255); w * h];
+		assert_eq!(classify_boot_frame(&win2k_boot, w as u32, h as u32, true, "win2k"), BootFrameClass::BootSplash);
+
+		// Sampler holds logo, releases desktop, releases error, and times out after 300s.
+		let t0 = Instant::now();
+		let mut sampler = SplashHoldSampler::default();
+		assert_eq!(sampler.sample("winxp", &logo, w as u32, h as u32, true, t0), None);
+		assert_eq!(sampler.sample("winxp", &desktop, w as u32, h as u32, true, t0 + Duration::from_secs(1)), Some("desktop"));
+		sampler.reset();
+		assert_eq!(sampler.sample("winxp", &bsod, w as u32, h as u32, true, t0), Some("error"));
+		sampler.reset();
+		assert_eq!(sampler.sample("winxp", &logo, w as u32, h as u32, true, t0), None);
+		assert_eq!(sampler.sample("winxp", &logo, w as u32, h as u32, true, t0 + Duration::from_secs(300)), Some("timeout"));
 	}
 }

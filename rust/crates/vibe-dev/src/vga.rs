@@ -1904,9 +1904,12 @@ impl Vga {
 			0x3B5 | 0x3D5 => {
 				let raw = self.crtc_index as usize;
 				if (0x30..=0x6C).contains(&raw) {
+					// S3 Trio64/ViRGE datasheet lock masks: REG_LOCK1 (CR38) unlocks CR2D..=CR3F
+					// on 01xx10xx (0x48, 0x5A); REG_LOCK2 (CR39) unlocks CR40..=CRFF on 101xxxxx
+					// (0xA0..=0xBF, including 0xA5 and WinCE 2.0's 0xBD).
 					if matches!(raw, 0x38 | 0x39)
-						|| (raw <= 0x3F && self.s3_crtc[0x38] == 0x48)
-						|| (raw >= 0x40 && self.s3_crtc[0x39] == 0xA5)
+						|| (raw <= 0x3F && (self.s3_crtc[0x38] & 0xCC) == 0x48)
+						|| (raw >= 0x40 && (self.s3_crtc[0x39] & 0xE0) == 0xA0)
 					{
 						self.s3_crtc[raw] = v;
 						self.dirty = true;
@@ -3425,6 +3428,48 @@ mod tests {
 		vga.out8(0x3D5, 0x00);
 		assert_eq!(vga.s3_crtc[0x58], 0x13);
 		assert!(vga.is_s3_mmio_enabled());
+	}
+
+	#[test]
+	fn s3_lock_regs_match_trio64_bitmasks() {
+		let mut vga = Vga::new();
+
+		// CR38 (REG_LOCK1): 01xx10xx unlocks CR30..=CR3F (0x48 and WinCE 2.0's 0x5A).
+		for unlock in [0x48u8, 0x5A] {
+			vga.out8(0x3D4, 0x38);
+			vga.out8(0x3D5, unlock);
+			vga.out8(0x3D4, 0x31);
+			vga.out8(0x3D5, unlock ^ 0x03);
+			assert_eq!(vga.s3_crtc[0x31], unlock ^ 0x03, "CR38={unlock:#x} must unlock CR31");
+		}
+		for lock in [0x00u8, 0x80, 0x40, 0xCC] {
+			vga.s3_crtc[0x31] = 0x11;
+			vga.out8(0x3D4, 0x38);
+			vga.out8(0x3D5, lock);
+			vga.out8(0x3D4, 0x31);
+			vga.out8(0x3D5, 0x99);
+			assert_eq!(vga.s3_crtc[0x31], 0x11, "CR38={lock:#x} must keep CR31 locked");
+		}
+
+		// CR39 (REG_LOCK2): 101xxxxx (0xA0..=0xBF) unlocks CR40..=CR6C including CR45..=CR4F.
+		for unlock in [0xA0u8, 0xA5, 0xBD, 0xBF] {
+			vga.out8(0x3D4, 0x39);
+			vga.out8(0x3D5, unlock);
+			for reg in 0x45u8..=0x4F {
+				let val = unlock.wrapping_add(reg);
+				vga.out8(0x3D4, reg);
+				vga.out8(0x3D5, val);
+				assert_eq!(vga.s3_crtc[reg as usize], val, "CR39={unlock:#x} must unlock CR{reg:02X}");
+			}
+		}
+		for lock in [0x00u8, 0x50, 0x9F, 0xC0] {
+			vga.s3_crtc[0x45] = 0x11;
+			vga.out8(0x3D4, 0x39);
+			vga.out8(0x3D5, lock);
+			vga.out8(0x3D4, 0x45);
+			vga.out8(0x3D5, 0x00);
+			assert_eq!(vga.s3_crtc[0x45], 0x11, "CR39={lock:#x} must keep CR45 locked");
+		}
 	}
 
 	#[test]

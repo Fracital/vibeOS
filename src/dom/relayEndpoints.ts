@@ -4,9 +4,9 @@
 // the page session or a failover after a dropped connection applies to the next connection.
 
 export const RELAY_ENDPOINTS: readonly string[] = [
-	'wss://vibeos.fracit.al/wisp/',
 	'wss://wisp.baby/',
-	'wss://holywisp.fracit.al/',
+	'wss://wisp.mercurywork.shop/',
+	'wss://anura.pro/',
 ];
 export const PRIMARY_RELAY = RELAY_ENDPOINTS[0];
 
@@ -142,10 +142,27 @@ export function getRelayOverride(): string | null {
 	return devRelay && /^wss?:\/\/\S+$/i.test(devRelay) ? devRelay : null;
 }
 
-// Detect WebTransport availability without throwing on Safari/iOS/older WebViews.
-export function supportsWebTransport(): boolean {
+// Known WebSocket-only relays (e.g. behind Cloudflare without HTTP/3 Extended CONNECT) that
+// reject WebTransport with net::ERR_METHOD_NOT_SUPPORTED before falling back to WebSocket.
+const WS_ONLY_RELAY_HOSTS: ReadonlySet<string> = new Set([
+	'wisp.baby',
+	'wisp.mercurywork.shop',
+	'anura.pro',
+]);
+
+// Detect WebTransport availability without throwing on Safari/iOS/older WebViews, and skip it
+// for relays known to be WebSocket-only so the browser does not log ERR_METHOD_NOT_SUPPORTED.
+export function supportsWebTransport(relayUrl?: string): boolean {
 	try {
-		return typeof (globalThis as { WebTransport?: unknown }).WebTransport === 'function';
+		if (typeof (globalThis as { WebTransport?: unknown }).WebTransport !== 'function') {
+			return false;
+		}
+		const target = relayUrl ?? getRelayUrl();
+		if (target) {
+			const host = new URL(target).hostname.toLowerCase();
+			if (WS_ONLY_RELAY_HOSTS.has(host)) return false;
+		}
+		return true;
 	} catch {
 		return false;
 	}

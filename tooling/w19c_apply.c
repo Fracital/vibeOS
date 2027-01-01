@@ -416,6 +416,43 @@ static const wchar_t *pick_exe(const wchar_t *primary, const wchar_t *fallback) 
 	return fallback;
 }
 
+static const wchar_t *pick_electron_target(
+	const wchar_t *app_exe,
+	const wchar_t *legacy_exe,
+	const wchar_t *app_id,
+	const wchar_t **out_args
+) {
+	if (app_exe && file_exists(app_exe)) {
+		*out_args = L"";
+		return app_exe;
+	}
+	if (legacy_exe && file_exists(legacy_exe)) {
+		*out_args = L"";
+		return legacy_exe;
+	}
+	if (file_exists(L"C:\\Program Files\\vibeOS\\vibeapp.exe")) {
+		*out_args = app_id;
+		return L"C:\\Program Files\\vibeOS\\vibeapp.exe";
+	}
+	if (file_exists(L"C:\\VIBEOS\\vibeapp.exe")) {
+		*out_args = app_id;
+		return L"C:\\VIBEOS\\vibeapp.exe";
+	}
+	*out_args = L"";
+	return app_exe;
+}
+
+static const wchar_t *pick_electron_icon(
+	const wchar_t *primary,
+	const wchar_t *legacy,
+	const wchar_t *legacy83
+) {
+	if (primary && file_exists(primary)) return primary;
+	if (legacy && file_exists(legacy)) return legacy;
+	if (legacy83 && file_exists(legacy83)) return legacy83;
+	return primary;
+}
+
 typedef struct {
 	const wchar_t *folder; /* NULL = Programs root, else subfolder */
 	const wchar_t *name;
@@ -442,23 +479,59 @@ static void install_all_shortcuts(void) {
 	const wchar_t *sh32 = L"C:\\Windows\\System32\\shell32.dll";
 	const wchar_t *ieico = ie;
 
-	const wchar_t *cl_tgt = ie;
-	const wchar_t *cl_arg = L"https://claude.ai";
-	const wchar_t *ag_tgt = ie;
-	const wchar_t *ag_arg = L"https://antigravity.google";
-	const wchar_t *vs_tgt = ie;
-	const wchar_t *vs_arg = L"https://vscode.dev";
+	/* Electron apps point to their real launcher or vibeapp.exe (never iexplore.exe/msedge.exe). */
+	const wchar_t *cl_arg = L"";
+	const wchar_t *cl_tgt = pick_electron_target(
+		L"C:\\Program Files\\Claude\\Claude.exe", L"C:\\VIBEOS\\claude.exe", L"claude", &cl_arg);
+	const wchar_t *cl_ico = pick_electron_icon(
+		L"C:\\ProgramData\\vibeOS\\Icons\\claude.ico", L"C:\\VIBEOS\\Icons\\claude.ico", NULL);
+
+	const wchar_t *ag_arg = L"";
+	const wchar_t *ag_tgt = pick_electron_target(
+		L"C:\\Program Files\\Antigravity\\Antigravity.exe", NULL, L"antigravity", &ag_arg);
+	const wchar_t *ag_ico = pick_electron_icon(
+		L"C:\\ProgramData\\vibeOS\\Icons\\antigravity.ico", L"C:\\VIBEOS\\Icons\\antigravity.ico", L"C:\\VIBEOS\\Icons\\antigrav.ico");
+
+	const wchar_t *vs_arg = L"";
+	const wchar_t *vs_tgt = pick_electron_target(
+		L"C:\\Program Files\\Microsoft VS Code\\Code.exe", NULL, L"vscode", &vs_arg);
+	const wchar_t *vs_ico = pick_electron_icon(
+		L"C:\\ProgramData\\vibeOS\\Icons\\vscode.ico", L"C:\\VIBEOS\\Icons\\vscode.ico", NULL);
+
+	const wchar_t *cu_arg = L"";
+	const wchar_t *cu_tgt = pick_electron_target(
+		L"C:\\Program Files\\Cursor\\Cursor.exe", NULL, L"cursor", &cu_arg);
+	const wchar_t *cu_ico = pick_electron_icon(
+		L"C:\\ProgramData\\vibeOS\\Icons\\cursor.ico", L"C:\\VIBEOS\\Icons\\cursor.ico", NULL);
+
+	const wchar_t *oc_arg = L"";
+	const wchar_t *oc_tgt = pick_electron_target(
+		L"C:\\Program Files\\OpenCode\\OpenCode.exe", NULL, L"opencode", &oc_arg);
+	const wchar_t *oc_ico = pick_electron_icon(
+		L"C:\\ProgramData\\vibeOS\\Icons\\opencode.ico", L"C:\\VIBEOS\\Icons\\opencode.ico", NULL);
+
+	const wchar_t *vk_arg = L"";
+	const wchar_t *vk_tgt = pick_electron_target(
+		L"C:\\Program Files\\Vesktop\\Vesktop.exe", NULL, L"vesktop", &vk_arg);
+	const wchar_t *vk_ico = pick_electron_icon(
+		L"C:\\ProgramData\\vibeOS\\Icons\\vesktop.ico", L"C:\\VIBEOS\\Icons\\vesktop.ico", NULL);
+
+	const wchar_t *pr_arg = L"";
+	const wchar_t *pr_tgt = pick_electron_target(
+		L"C:\\Program Files\\Prism Launcher\\prismlauncher.exe", NULL, L"prism-launcher", &pr_arg);
+	const wchar_t *pr_ico = pick_electron_icon(
+		L"C:\\ProgramData\\vibeOS\\Icons\\prism.ico", L"C:\\VIBEOS\\Icons\\prism.ico", NULL);
 
 	const ShortcutSpec specs[] = {
 		/* Core & Electron Suite (Desktop + Start Menu root) */
-		{ NULL, L"Internet Explorer", ie, L"", ieico, 0, 1 },
-		{ NULL, L"Claude",            cl_tgt, cl_arg, L"C:\\ProgramData\\vibeOS\\Icons\\claude.ico", 0, 1 },
-		{ NULL, L"Antigravity",       ag_tgt, ag_arg, L"C:\\ProgramData\\vibeOS\\Icons\\antigravity.ico", 0, 1 },
-		{ NULL, L"VS Code",           vs_tgt, vs_arg, L"C:\\ProgramData\\vibeOS\\Icons\\vscode.ico", 0, 1 },
-		{ NULL, L"Cursor",            ie, L"https://cursor.com", L"C:\\ProgramData\\vibeOS\\Icons\\cursor.ico", 0, 1 },
-		{ NULL, L"OpenCode",          ie, L"https://opencode.ai", L"C:\\ProgramData\\vibeOS\\Icons\\opencode.ico", 0, 1 },
-		{ NULL, L"Vesktop",           ie, L"https://discord.com/app", L"C:\\ProgramData\\vibeOS\\Icons\\vesktop.ico", 0, 1 },
-		{ NULL, L"Prism Launcher",    ie, L"https://prismlauncher.org", L"C:\\ProgramData\\vibeOS\\Icons\\prism.ico", 0, 1 },
+		{ NULL, L"Internet Explorer", ie,     L"",     ieico,  0, 1 },
+		{ NULL, L"Claude",            cl_tgt, cl_arg, cl_ico, 0, 1 },
+		{ NULL, L"Antigravity",       ag_tgt, ag_arg, ag_ico, 0, 1 },
+		{ NULL, L"VS Code",           vs_tgt, vs_arg, vs_ico, 0, 1 },
+		{ NULL, L"Cursor",            cu_tgt, cu_arg, cu_ico, 0, 1 },
+		{ NULL, L"OpenCode",          oc_tgt, oc_arg, oc_ico, 0, 1 },
+		{ NULL, L"Vesktop",           vk_tgt, vk_arg, vk_ico, 0, 1 },
+		{ NULL, L"Prism Launcher",    pr_tgt, pr_arg, pr_ico, 0, 1 },
 
 		/* Accessories (key ones also on Desktop) */
 		{ L"Accessories", L"Paint",                L"C:\\Windows\\System32\\mspaint.exe",  L"", L"C:\\Windows\\System32\\mspaint.exe",  0, 1 },
@@ -493,7 +566,7 @@ static void install_all_shortcuts(void) {
 		{ L"Games", L"SkiFree",                  ie,   L"", sh32, 43, 0 },
 		{ L"Games", L"NetHack",                  L"C:\\Windows\\System32\\cmd.exe", L"", L"C:\\Windows\\System32\\cmd.exe", 0, 0 },
 		{ L"Games", L"MSN Gaming Zone",          ie,   L"", ieico, 0, 0 },
-		{ L"Games", L"Prism Launcher",           ie,   L"https://prismlauncher.org", L"C:\\ProgramData\\vibeOS\\Icons\\prism.ico", 0, 0 },
+		{ L"Games", L"Prism Launcher",           pr_tgt, pr_arg, pr_ico, 0, 0 },
 
 		/* Multimedia & Graphics */
 		{ L"Multimedia & Graphics", L"Windows Media Player", wmp,  L"", wmp,  0, 0 },
@@ -528,11 +601,11 @@ static void install_all_shortcuts(void) {
 		{ L"Internet & Communications", L"Online Services",     ie, L"", sh32, 13, 0 },
 
 		/* Development & System */
-		{ L"Development & System", L"Claude",                  ie, L"https://claude.ai",          L"C:\\ProgramData\\vibeOS\\Icons\\claude.ico", 0, 0 },
-		{ L"Development & System", L"Antigravity",             ie, L"https://antigravity.google", L"C:\\ProgramData\\vibeOS\\Icons\\antigravity.ico", 0, 0 },
-		{ L"Development & System", L"VS Code",                 ie, L"https://vscode.dev",         L"C:\\ProgramData\\vibeOS\\Icons\\vscode.ico", 0, 0 },
-		{ L"Development & System", L"Cursor",                  ie, L"https://cursor.com",         L"C:\\ProgramData\\vibeOS\\Icons\\cursor.ico", 0, 0 },
-		{ L"Development & System", L"OpenCode",                ie, L"https://opencode.ai",        L"C:\\ProgramData\\vibeOS\\Icons\\opencode.ico", 0, 0 },
+		{ L"Development & System", L"Claude",                  cl_tgt, cl_arg, cl_ico, 0, 0 },
+		{ L"Development & System", L"Antigravity",             ag_tgt, ag_arg, ag_ico, 0, 0 },
+		{ L"Development & System", L"VS Code",                 vs_tgt, vs_arg, vs_ico, 0, 0 },
+		{ L"Development & System", L"Cursor",                  cu_tgt, cu_arg, cu_ico, 0, 0 },
+		{ L"Development & System", L"OpenCode",                oc_tgt, oc_arg, oc_ico, 0, 0 },
 		{ L"Development & System", L"Dev-C++",                 L"C:\\Windows\\System32\\cmd.exe", L"", sh32, 15, 0 },
 		{ L"Development & System", L"FASM",                    L"C:\\Windows\\System32\\cmd.exe", L"", sh32, 15, 0 },
 		{ L"Development & System", L"IDA Free",                L"C:\\Windows\\System32\\cmd.exe", L"", sh32, 15, 0 },

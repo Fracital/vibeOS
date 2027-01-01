@@ -487,9 +487,9 @@ async function createWorkerTransport(workerUrl: string, epoxyUrl: string): Promi
 		await withTimeout(
 			workerRpc.call('init', {
 				module: resolvedEpoxyUrl,
-				options: [{ wisp: wispUrl, webTransport: supportsWebTransport() }],
+				options: [{ wisp: wispUrl, webTransport: supportsWebTransport(wispUrl) }],
 				fallbackModule: resolvedFallbackUrl,
-				webTransport: supportsWebTransport(),
+				webTransport: supportsWebTransport(wispUrl),
 				transparentDomains: AD_TRANSPARENT_DOMAINS,
 			}),
 			'Transport worker init'

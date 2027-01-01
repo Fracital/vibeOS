@@ -222,9 +222,7 @@ export class ThunarShortcutsModel {
 						?`${mount.label} (Paused) - ${targetPath}`
 						:vmState==='running'||isLiveVm
 							?`${mount.label} (Running) - ${targetPath}`
-							:vmState==='saved'
-								?`${mount.label} (Saved) - ${targetPath}`
-								:`${mount.label} (VM disk) - ${targetPath}`)
+							:`${mount.label} (VM disk) - ${targetPath}`)
 					:`${mount.label} (${mount.scheme}://${mount.id}) - ${targetPath}${mount.readOnly?' [Read-only]':''}`)
 				:`${mount.label} (unmounted) - click to mount at ${targetPath}`;
 			deviceRows.push({

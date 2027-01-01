@@ -829,7 +829,7 @@
 /* Real VirtualBox Details Grid & Flat Blue-Tinted Qt Fusion Cards */
 .vibebox-details-grid {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(160px, 210px);
+	grid-template-columns: minmax(0, 1fr) minmax(200px, 260px);
 	gap: 10px;
 	align-items: start;
 }
@@ -2285,6 +2285,14 @@
 	.vibebox-details-grid {
 		grid-template-columns: minmax(0, 1fr);
 	}
+	/* Keep the VM screen preview at the top instead of burying it below 9 cards when stacked. */
+	.vibebox-details-preview-col {
+		order: -1;
+	}
+	.vibebox-details-preview-col .vibebox-preview-box {
+		max-height: 220px;
+		width: 100%;
+	}
 	.vibebox-vm-header {
 		padding: 6px 8px;
 	}
@@ -2293,6 +2301,13 @@
 @media (max-width: 780px) {
 	.vibebox-details-grid {
 		grid-template-columns: minmax(0, 1fr);
+	}
+	.vibebox-details-preview-col {
+		order: -1;
+	}
+	.vibebox-details-preview-col .vibebox-preview-box {
+		max-height: 220px;
+		width: 100%;
 	}
 }
 

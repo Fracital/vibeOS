@@ -44,7 +44,9 @@ pub fn cursor_era_for_preset(id: &str) -> Option<&'static str> {
 	{
 		return Some("win31");
 	}
-	if s.contains("win95")
+	if s.contains("wince")
+		|| s.contains("windows ce")
+		|| s.contains("win95")
 		|| s.contains("windows 95")
 		|| s.contains("win98")
 		|| s.contains("windows 98")
@@ -1071,6 +1073,7 @@ mod tests {
 		assert_eq!(cursor_era_for_preset("win95"), Some("win9x"));
 		assert_eq!(cursor_era_for_preset("win98"), Some("win9x"));
 		assert_eq!(cursor_era_for_preset("winme"), Some("win9x"));
+		assert_eq!(cursor_era_for_preset("wince500"), Some("win9x"));
 		assert_eq!(cursor_era_for_preset("winnt31"), Some("nt4"));
 		assert_eq!(cursor_era_for_preset("winnt4"), Some("nt4"));
 		assert_eq!(cursor_era_for_preset("Windows NT 4.0"), Some("nt4"));

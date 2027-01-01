@@ -89,7 +89,7 @@ export interface StompTransportDescriptor {
 export function createStompTransportConfig(relayUrl: string): StompTransportDescriptor {
 	return {
 		module: assetUrl(STOMP_TRANSPORT_PATH),
-		options: [{ wisp: relayUrl, webTransport: supportsWebTransport() }],
+		options: [{ wisp: relayUrl, webTransport: supportsWebTransport(relayUrl) }],
 		fallbackModule: assetUrl(STOMP_FALLBACK_TRANSPORT_PATH),
 	};
 }
@@ -262,7 +262,7 @@ export async function getSharedWispClient(relayUrl?: string): Promise<WispClient
 		const client = new mod.WispClient({
 			wisp: targetRelay,
 			wispV2: true,
-			webTransport: supportsWebTransport(),
+			webTransport: supportsWebTransport(targetRelay),
 			transparentHttp: true,
 		});
 		try {

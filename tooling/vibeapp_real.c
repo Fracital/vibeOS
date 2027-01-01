@@ -97,6 +97,16 @@ static NOINLINE int exec_kind(char kind, const char *rel, const char *selfPath) 
 }
 
 static const char RULES[] =
+    "Pclaude\0Claude\\Claude\0"
+    "Cclaude\0VIBEOS\\claude\0"
+    "Pantigrav\0Antigravity\\Antigravity\0"
+    "Pvisual studio code\0Microsoft VS Code\\Code\0"
+    "Pvs code\0Microsoft VS Code\\Code\0"
+    "Pvscode\0Microsoft VS Code\\Code\0"
+    "Pcursor\0Cursor\\Cursor\0"
+    "Popencode\0OpenCode\\OpenCode\0"
+    "Pvesktop\0Vesktop\\Vesktop\0"
+    "Pprism\0Prism Launcher\\prismlauncher\0"
     "Piexplore\0Internet Explorer\\iexplore\0"
     "Xiexplore\0Internet Explorer\\iexplore\0"
     "Pinternet\0Internet Explorer\\iexplore\0"

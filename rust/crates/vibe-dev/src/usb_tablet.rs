@@ -1048,7 +1048,6 @@ impl UsbTablet {
 		if !self.is_running() || self.fr_base_add == 0 {
 			return;
 		}
-		let prev_sts = self.usb_sts;
 		let mem = &mut ctx.mem;
 		let idx = (self.fr_num & 0x3FF) as u64;
 		let mut ptr = rd32(mem, self.fr_base_add as u64 + idx * 4);
@@ -1081,10 +1080,10 @@ impl UsbTablet {
 			}
 		}
 		self.fr_num = (self.fr_num + 1) & 0x7FF;
-		// Only reassert IRQ when this frame latched a new interrupt status bit; repeating
-		// irq.raise(10) every idle/unacknowledged frame amplifies guest ISR/0xC202 exits.
-		let new_irq_sts = (self.usb_sts & !prev_sts) & (STS_USBINT | STS_USBERRINT | STS_RD) != 0;
-		self.update_irq(ctx.irq, new_irq_sts);
+		// Re-assert IRQ when any interrupt status bit remains pending so level-triggered
+		// IOAPIC never deadlocks after remote_irr prevented delivery before LAPIC EOI.
+		let pending_irq_sts = (self.usb_sts & (STS_USBINT | STS_USBERRINT | STS_RD)) != 0;
+		self.update_irq(ctx.irq, pending_irq_sts);
 	}
 
 	fn reg_offset(&self, port: u16) -> u16 {
@@ -1884,22 +1883,33 @@ mod tests {
 		assert_eq!(irq.events.len(), 1);
 		assert!(matches!(irq.events[0], crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10)));
 
-		// Subsequent frames with STS_USBINT still latched must not re-raise IRQ 10.
+		// Subsequent frames with STS_USBINT still latched re-assert IRQ 10 so level-triggered
+		// IOAPIC never deadlocks after remote_irr prevented delivery before LAPIC EOI
+		// (matches tests/mouse_reliability.rs).
 		irq.events.clear();
 		for f in 1..=3 {
 			tab.fr_num = f;
 			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
 			tab.process_frame(&mut ctx);
 		}
-		assert!(irq.events.is_empty(), "unacknowledged STS_USBINT must not reassert IRQ every frame");
+		assert_eq!(irq.events.len(), 3, "pending STS_USBINT must reassert IRQ each frame for level IOAPIC");
+		assert!(irq.events.iter().all(|e| matches!(e, crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10))));
 
-		// W1C clear on USBSTS (0xC202) lowers IRQ 10 once.
+		// W1C clear on USBSTS (0xC202) lowers IRQ 10 once, and subsequent idle frames emit no IRQ.
+		irq.events.clear();
 		tab.out16(&mut irq, IO_BASE + REG_USBSTS, STS_USBINT);
 		assert_eq!(tab.usb_sts & STS_USBINT, 0);
 		assert_eq!(irq.events.len(), 1);
 		assert!(matches!(irq.events[0], crate::device::IrqEvent::LowerFrom(IrqSource::Uhci, 10)));
+		irq.events.clear();
+		for f in 4..=6 {
+			tab.fr_num = f;
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+		}
+		assert!(irq.events.is_empty(), "cleared USBSTS must emit no IRQ on subsequent frames");
 
-		// HCRESET while IRQ is asserted must lower IRQ 10 cleanly.
+		// HCRESET while IRQ is asserted must lower IRQ 10 cleanly and emit no follow-up IRQ.
 		write_u32(&mut ram, 0x2004, td as u32);
 		write_u32(&mut ram, td + 4, TD_ACTIVE | TD_IOC | 0x7FF);
 		tab.fr_num = 0;
@@ -1915,6 +1925,12 @@ mod tests {
 		tab.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_HCRESET);
 		assert_eq!(irq.events.len(), 1);
 		assert!(matches!(irq.events[0], crate::device::IrqEvent::LowerFrom(IrqSource::Uhci, 10)));
+		irq.events.clear();
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			tab.process_frame(&mut ctx);
+		}
+		assert!(irq.events.is_empty(), "post-HCRESET frame must emit no IRQ");
 	}
 
 	#[test]

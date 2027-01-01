@@ -272,7 +272,7 @@ html, body {
 				serviceworker: registration,
 				transport: {
 					module: STOMP_DIR + 'transport.mjs',
-					options: [{ wisp: relayUrl, webTransport: typeof WebTransport === 'function' }],
+					options: [{ wisp: relayUrl, webTransport: typeof WebTransport === 'function' && !/^wss?:\/\/(wisp\.baby|wisp\.mercurywork\.shop|anura\.pro)(\/|$)/i.test(relayUrl) }],
 					fallbackModule: STOMP_DIR + 'epoxy/index.mjs',
 				},
 				directory: STOMP_DIR,

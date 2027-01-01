@@ -14521,11 +14521,26 @@ export interface WinCe100ViewportCallbacks {
 	getRelayUrl?: () => string;
 }
 
+export interface WinCe100PerfStats {
+	paintedFrames: number;
+	instructions: number;
+	memoryMb: number;
+	processes: Array<{
+		pid: number;
+		imageName: string;
+		windowTitle: string;
+		workingSetBytes: number;
+		cpuMs: number;
+		state: 'RUN' | 'IDLE';
+	}>;
+}
+
 export interface WinCe100ViewportHandle {
 	stop: () => void;
 	focus: () => void;
 	setCableConnected: (connected: boolean) => void;
 	getNetStats: () => WinCe100NetStats;
+	getPerfStats: () => WinCe100PerfStats;
 }
 
 /**
@@ -14537,23 +14552,58 @@ export function mountWinCe100InViewport(
 	container: HTMLElement,
 	callbacks: WinCe100ViewportCallbacks = {},
 ): WinCe100ViewportHandle {
+	const outer = document.createElement('div');
+	outer.className = 'wince100-viewport-outer';
+	outer.style.position = 'relative';
+	outer.style.width = '100%';
+	outer.style.height = '100%';
+	outer.style.overflow = 'hidden';
+	outer.style.display = 'flex';
+	outer.style.alignItems = 'center';
+	outer.style.justifyContent = 'center';
+	outer.style.background = '#000';
+
 	const stage = document.createElement('div');
 	stage.className = 'wince100-viewport-stage';
+	stage.dataset.scaledViewport = '1';
 	stage.style.imageRendering = 'pixelated';
 	(stage.style as any).webkitFontSmoothing = 'none';
 	(stage.style as any).fontSmooth = 'never';
 	stage.style.textRendering = 'optimizeSpeed';
 	stage.style.position = 'relative';
-	stage.style.width = '100%';
-	stage.style.height = '100%';
-	stage.style.minWidth = '480px';
-	stage.style.minHeight = '240px';
+	stage.style.width = '480px';
+	stage.style.height = '240px';
+	stage.style.flex = '0 0 auto';
 	stage.style.overflow = 'hidden';
 	stage.style.background = '#008080';
-	container.replaceChildren(stage);
+	stage.style.transformOrigin = 'center center';
+	outer.appendChild(stage);
+	container.replaceChildren(outer);
+
+	let logicalW = 480;
+	let logicalH = 240;
+	let paintedFrames = 0;
+	let renderer: Win32HtmlRenderer | null = null;
+	const applyStageScale = (): void => {
+		const cw = outer.clientWidth || outer.getBoundingClientRect().width;
+		const ch = outer.clientHeight || outer.getBoundingClientRect().height;
+		stage.style.width = `${logicalW}px`;
+		stage.style.height = `${logicalH}px`;
+		if (cw > 0 && ch > 0) {
+			const scale = Math.max(0.25, Math.min(cw / logicalW, ch / logicalH));
+			stage.style.transform = `scale(${scale})`;
+		} else {
+			stage.style.transform = 'none';
+		}
+		renderer?.invalidateRectCache();
+	};
+	applyStageScale();
+	const resizeObserver =
+		typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => applyStageScale()) : null;
+	resizeObserver?.observe(outer);
 
 	let disposed = false;
-	let renderer: Win32HtmlRenderer | null = new Win32HtmlRenderer(stage, {
+	renderer = new Win32HtmlRenderer(stage, {
 		theme: 'win2k',
 		winTheme: winThemeForProfile('win95'),
 		osProfile: 'win95',
@@ -14713,7 +14763,70 @@ export function mountWinCe100InViewport(
 		if (rw === lastW && rh === lastH) return;
 		lastW = rw;
 		lastH = rh;
+		logicalW = rw;
+		logicalH = rh;
+		applyStageScale();
 		callbacks.onSize?.(rw, rh);
+	};
+
+	const readKernelInstructions = (k: X86HleKernel | null): number => {
+		if (!k) return 0;
+		const raw = (k as unknown as { instructions?: number; totalInstructions?: number });
+		if (typeof raw.totalInstructions === 'number' && Number.isFinite(raw.totalInstructions)) {
+			return raw.totalInstructions;
+		}
+		if (typeof raw.instructions === 'number' && Number.isFinite(raw.instructions)) {
+			return raw.instructions;
+		}
+		const cpu = (k as unknown as { cpu?: { instructions?: number } }).cpu;
+		return typeof cpu?.instructions === 'number' && Number.isFinite(cpu.instructions)
+			? cpu.instructions
+			: 0;
+	};
+
+	const getPerfStats = (): WinCe100PerfStats => {
+		const fsInsns = readKernelInstructions(filesysKernel);
+		const shInsns = readKernelInstructions(shellKernel);
+		let childInsns = 0;
+		const processes: WinCe100PerfStats['processes'] = [];
+		if (filesysKernel) {
+			processes.push({
+				pid: 1201,
+				imageName: 'filesys.exe',
+				windowTitle: 'Object Store',
+				workingSetBytes: 24 * 1024 * 1024,
+				cpuMs: Math.round(fsInsns / 20_000),
+				state: 'RUN',
+			});
+		}
+		if (shellKernel) {
+			processes.push({
+				pid: 1202,
+				imageName: 'shell32.exe',
+				windowTitle: 'Windows CE 1.0 Shell',
+				workingSetBytes: 24 * 1024 * 1024,
+				cpuMs: Math.round(shInsns / 20_000),
+				state: 'RUN',
+			});
+		}
+		for (let i = 0; i < childRuns.length; i++) {
+			const ci = readKernelInstructions(childRuns[i].kernel);
+			childInsns += ci;
+			processes.push({
+				pid: 1203 + i,
+				imageName: 'ce-app.exe',
+				windowTitle: 'Windows CE App',
+				workingSetBytes: 16 * 1024 * 1024,
+				cpuMs: Math.round(ci / 20_000),
+				state: 'RUN',
+			});
+		}
+		return {
+			paintedFrames,
+			instructions: fsInsns + shInsns + childInsns,
+			memoryMb: 48 + childRuns.length * 16,
+			processes,
+		};
 	};
 
 	const abortController = new AbortController();
@@ -14735,6 +14848,7 @@ export function mountWinCe100InViewport(
 	const stop = (): void => {
 		if (disposed) return;
 		disposed = true;
+		resizeObserver?.disconnect();
 		abortController.abort();
 		for (const stream of activeStreams) {
 			try {
@@ -14781,7 +14895,7 @@ export function mountWinCe100InViewport(
 			renderer.destroy();
 			renderer = null;
 		}
-		stage.remove();
+		outer.remove();
 	};
 
 	const focus = (): void => {
@@ -14898,10 +15012,12 @@ export function mountWinCe100InViewport(
 					},
 					onWindowTreeUpdate: (tree) => {
 						if (disposed || !renderer) return;
+						paintedFrames += 1;
 						treeSink.push(tree);
 					},
 					onFramebufferUpdate: (hwnd, width, height, rgba) => {
 						if (disposed || !renderer) return;
+						paintedFrames += 1;
 						renderer.updateFramebuffer(hwnd, width, height, rgba);
 					},
 					onAudioPcm: (packet) => {
@@ -15113,5 +15229,5 @@ export function mountWinCe100InViewport(
 		}
 	})();
 
-	return { stop, focus, setCableConnected, getNetStats };
+	return { stop, focus, setCableConnected, getNetStats, getPerfStats };
 }

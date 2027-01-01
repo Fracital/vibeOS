@@ -464,10 +464,12 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			h.height = hh;
 			h.guest_mouse_sync.reset();
 			h.modern_mouse_sync.reset();
-			if h.host_dom_cursor_active && w > 0 && hh > 0 && !is_wince {
-				m.mouse_engine.router.set_last_pos((w / 2) as f64, (hh / 2) as f64);
+			if h.host_dom_cursor_active && w > 0 && hh > 0 {
+				if !is_wince {
+					m.mouse_engine.router.set_last_pos((w / 2) as f64, (hh / 2) as f64);
+				}
 				if h.rust_cursor_suppression_enabled {
-					let skip_legacy = m.cpu.sys.long_mode() || m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT;
+					let skip_legacy = is_wince || m.cpu.sys.long_mode() || m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT;
 					let mut win16_done = false;
 					if !skip_legacy && h.guest_mouse_sync.detect(&m.board.hw.ram, w, hh) {
 						if let Some(target) = h.guest_mouse_sync.target() {

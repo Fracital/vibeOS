@@ -951,7 +951,10 @@ fn vm_thread_main(
 ) {
 	let init_res = catch_unwind(AssertUnwindSafe(|| open_vm_engine(&opts)));
 	let mut engine = match init_res {
-		Ok(Ok(e)) => e,
+		Ok(Ok(mut e)) => {
+			e.set_host_cursor_active(true);
+			e
+		}
 		Ok(Err(err)) => {
 			let _ = init_tx.send(Err(err));
 			return;

@@ -286,9 +286,13 @@ impl RustEngine {
 		if self.guest_mouse_sync.target().is_none() {
 			let _ = self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh);
 		}
+		let was_suppressed = self.m.is_guest_cursor_suppressed();
 		if let Some(target) = self.guest_mouse_sync.target() {
 			if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
 				self.m.poll_win16_cursor(target.addr);
+				if !was_suppressed && self.m.is_guest_cursor_suppressed() {
+					self.needs_cursor_erase_nudge = true;
+				}
 				if !self.m.cpu.sys.protected() {
 					self.maybe_nudge_erase_baked_cursor(sw, sh);
 					return;
@@ -352,10 +356,14 @@ impl RustEngine {
 				)
 			});
 		if allow_cursor_suppress_poll {
+			let was_suppressed = self.m.is_guest_cursor_suppressed();
 			if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
 				if shape.name.is_some() || self.last_cursor_shape.is_none() {
 					self.last_cursor_shape = Some(shape);
 				}
+			}
+			if !was_suppressed && self.m.is_guest_cursor_suppressed() {
+				self.needs_cursor_erase_nudge = true;
 			}
 		}
 		self.maybe_nudge_erase_baked_cursor(sw, sh);
@@ -375,25 +383,22 @@ impl RustEngine {
 			self.needs_cursor_erase_nudge = false;
 			return;
 		}
-		let cx = (sw / 2) as i32;
-		let cy = (sh / 2) as i32;
-		let nx = if cx > 0 { cx - 1 } else { (cx + 1).min((sw.saturating_sub(1)) as i32) };
 		// Only nudge when we have located a guest cursor structure or an active absolute
 		// transport so we never flood unblanked Ps2Aux guests (such as WinCE) with homing bytes.
 		let cursor_blanked = self.m.is_guest_cursor_suppressed();
 		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
 		let transport = self.m.mouse_transport();
 		let has_abs_transport = transport.is_absolute();
-		if !has_guest_cursor && !has_abs_transport {
+		if !cursor_blanked && !has_abs_transport {
 			return;
 		}
-		if !cursor_blanked && !has_abs_transport && !self.legacy_root_scan_enabled {
+		if !has_guest_cursor && !has_abs_transport {
 			return;
 		}
 		self.needs_cursor_erase_nudge = false;
 		let saved_last = self.last_mouse;
 		if cursor_blanked {
-			self.mouse_abs(nx, cy, 0);
+			self.m.nudge_erase_baked_cursor();
 		} else {
 			// Guest cursor sprite is not blanked (e.g. ReactOS): park at bottom-right
 			// corner so no phantom arrow sits in the dead center of the desktop.

@@ -248,12 +248,9 @@ export interface NativeSnapshotController {
 // wasm32 Vec capacity ceiling (isize::MAX == 2 GiB - 1 == 2047 MiB).
 export const WASM32_MAX_GUEST_RAM_MB = 2047;
 
-// Presets whose VDS1 snapshot RAM (2048 MB) exceeds wasm32 isize::MAX in vibe-core.wasm.
-// On 64-bit vibeDOS Native there is no wasm32 cap and these run on Rust directly.
-export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string, string>([
-	['vibedos-tiny81', '2048 MB x64 snapshot RAM exceeds wasm32 isize::MAX (2047 MB) in vibe-core.wasm'],
-	['vibedos-tiny11', '2048 MB x64 snapshot RAM exceeds wasm32 isize::MAX (2047 MB) in vibe-core.wasm'],
-]);
+// Presets whose VDS1 snapshot RAM exceeds wasm32 isize::MAX in vibe-core.wasm.
+// tiny81 and tiny11 now run at 2047 MB in tinyPresets.ts, fitting within wasm32 isize::MAX.
+export const RUST_FALLBACK_PRESETS: ReadonlyMap<string, string> = new Map<string, string>();
 
 // Matches spurious NTVDM / 16-bit MS-DOS Subsystem / WOWEXEC helper console windows
 // that early Windows NT/2000/XP can spawn transiently when executing 16-bit code.
@@ -697,7 +694,8 @@ export class VibeRustSession implements VmSession {
 		const fam = this.config.osFamily;
 		if (fam === 'dos') return null;
 		const key = (this.config.presetKey ?? '').toLowerCase();
-		if (key.includes('wince') || key.includes('reactos')) return null;
+		if (key.includes('reactos')) return null;
+		if (key.includes('wince')) return 'win9x';
 		if (fam === 'win11' || fam === 'win10' || fam === 'win81' || fam === 'win7') return fam;
 		if (key.includes('winnt31') || key.includes('winnt35')) return 'nt35';
 		if (key.includes('winnt4')) return 'nt4';
@@ -1942,8 +1940,13 @@ export class VibeRustSession implements VmSession {
 				if (matchedBare && active) {
 					ev.preventDefault();
 					ev.stopPropagation();
-					const codes = ev.code === 'MetaLeft' ? [0xe0, 0x5b, 0xe0, 0xdb] : [0xe0, 0x5c, 0xe0, 0xdc];
-					this.sendBytes(codes);
+					const make = ev.code === 'MetaLeft' ? [0xe0, 0x5b] : [0xe0, 0x5c];
+					const brk = ev.code === 'MetaLeft' ? [0xe0, 0xdb] : [0xe0, 0xdc];
+					// Separate make and break across a guest slice so Win9x registers bare Meta.
+					this.sendBytes(make);
+					setTimeout(() => {
+						if (!this.destroyed && this.running) this.sendBytes(brk);
+					}, 20);
 					return;
 				}
 			}

@@ -12,8 +12,8 @@
   "autoShip": false,
   "sandbox": true,
   "runner": {
-    "prefer": "devbox",
-    "fallback": "devbox"
+    "prefer": "swerble",
+    "fallback": "swerble"
   },
   "commands": {
     "format": "./node_modules/.bin/estrogen fmt --check",

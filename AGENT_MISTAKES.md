@@ -394,3 +394,27 @@
 - Root cause: incomplete audit of LAPIC `irr` mutation sites when adding a cached mirror field (`JitState::irr_class`).
 - Fix or rule: applied `fix-r13h-irr-class.patch` updating `st.irr_class = st.irr_class.max(vec >> 4)` right after `apic.raise_vector(vec, false)` (the only `raise_vector` site in `machine.rs`).
 - Prevention: whenever caching a device register mirror on `JitState`, grep every mutation site of the underlying field (`raise_vector`, `icr_lo`, `set_tpr`, etc.) in the same crate before committing.
+
+## 2027-01-01 - opt-tinyvista omitted --vext vista on local .vds run (Wave 14n)
+- What went wrong: `opt-tinyvista`'s first Wave 14n benchmark omitted `--vext vista` when invoking `vibebox run` on a local `.vds` snapshot.
+- Symptom: `atapi.sys` (`0x890d57ea`) hit `BugCheck 0x4C` (`0xC0000006`/`0xC000009D`) -> `HalpHalt` (`0x81bba2b2`).
+- Root cause: local `.vds` run lacked the `vista` virtual disk extension flag.
+- Fix or rule: caught immediately by PNG inspection, deleted invalid temp artifacts (including 673 MB temp `.vds`), and re-ran full suite cleanly with `--vext vista` (new `264.1 MIPS` settled record, crisp `800x600` PNGs).
+- Prevention: always pass `--vext vista` on `tinyvista` `.vds` runs and visually inspect PNGs before reporting MIPS.
+
+## 2027-01-01 - opt-win2k rm -f *w14q* accidentally deleted sibling tiny11-w14q-wake.png
+- What went wrong: `opt-win2k` ran `rm -f *w14q*` in `/home/dev/.cache/vibebox/snapshots/ephemeral/` during cleanup.
+- Symptom: removed `tiny11-w14q-wake.png` (`2,851,125 B`) belonging to concurrent sibling `opt-tiny11`.
+- Root cause: overly broad glob `*w14q*` in shared ephemeral directory.
+- Fix or rule: disclosed cleanly by `opt-win2k`; workers must delete only their own prefixed files (e.g., `rm -f win2k-w14q-*.png`).
+- Prevention: always include the edition slug prefix in every worker brief's ephemeral cleanup pattern.
+
+## 2027-01-01: `hw_deploy(target="vibeos", mode="web")` returned 0ms stub no-op
+- What went wrong: Called `hw_deploy(target="vibeos", mode="web", build=false)` to deploy `dist/` to `https://vibeos.fracit.al/`.
+- Symptom: Tool returned `{"ok":true,"durationMs":0,"message":"vibeos deploy succeeded in 0ms"}`, while live `https://vibeos.fracit.al/vibebox/install.sh` still had `0` hits for `vb_cleanup_shadowing_local_bin` and `vibe-core-mt.wasm` stayed at old size `3367249 B` instead of `3697836 B`.
+- Root cause: `hw_deploy` for `vibeos` `mode="web"` did not upload `dist/` to the Cloudflare Pages project `vibeos` (`vibeos-a8i.pages.dev`, `production_branch: main`).
+- Fix or rule: Deployed `dist/` directly via `hw_cf_pages(dir="/home/user/src/vibeos/dist", project="vibeos", branch="main")` (uploaded 16 delta assets, deployment `46127511-8d94-4b67-9ae8-3b256ceb75f6`) and verified live sizes (`vibe-core-mt.wasm` `3697836 B`, `install_cleanup_hits=3`).
+- Prevention: After any web deploy, verify live asset byte sizes and a marker string with `curl`, and use `hw_cf_pages` for Cloudflare Pages `vibeos`.
+- 2027-01-01 | Masked curl mid-stream reset with pipe to sha256sum | Symptom: `curl -sL https://pages.eli.gift/vibedos/states/winxp.vds.br | sha256sum` returned misleading hash `e242d449afc4...` because curl reset mid-stream (HTTP/2 code 92, HTTP/1.1 code 18) without `set -o pipefail` | Root cause: pipeline exit status came from `sha256sum` instead of `curl` | Fix: re-verified with `&&` and 3 HTTP Range 206 checks (start/mid/end, all 65536 B match local `fcef349a8c65`) | Prevention: always download to a file with `&&` or enable `set -o pipefail` before hashing streamed HTTP responses.
+
+- 2027-01-01 | Deployed holywisp binary on swerble via `mv /tmp/holywisp.h2fix /usr/local/bin/holywisp` | Symptom: `holywisp.service` failed with `status=203/EXEC Permission denied` (SELinux Enforcing) | Root cause: `mv` from `/tmp` preserved `unconfined_u:object_r:user_tmp_t:s0` instead of `system_u:object_r:bin_t:s0` | Fix: ran `chcon system_u:object_r:bin_t:s0 /usr/local/bin/holywisp`, `reset-failed`, and `restart holywisp` | Prevention: always run `restorecon` (or `install -m 0755`, or stage in `/usr/local/bin/.tmp`) when replacing executables on SELinux-enforcing Fedora hosts like swerble.

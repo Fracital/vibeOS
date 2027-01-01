@@ -17,6 +17,7 @@ const KNOWN_WIN16_USER_OFFSETS: readonly number[] = [
 	0x0003403d, // Windows 3.0 (real mode USER.EXE ptCursor, snapshot 944x532)
 	0x0003437d, // Windows 3.0
 	0x00045737, // Windows 3.1
+	0x00426736, // Windows 98 SE (win98se-mister snapshot 2027-01-01)
 	0x0044f596, // Windows 98 SE
 	0x011d40d4, // Windows 95
 	0x011d90d4, // Windows 95 (regenerated snapshot)

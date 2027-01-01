@@ -185,15 +185,9 @@ float __wrap_acosf(float x) { return __old_acosf(x); }
 			"vibebox-icons",
 			"fonts/open-sans",
 			"fonts/noto-sans",
-			"vibedos-boot/cursors-win31",
-			"vibedos-boot/cursors-win9x",
-			"vibedos-boot/cursors-nt4",
-			"vibedos-boot/cursors-win2k",
-			"vibedos-boot/cursors-xp",
-			"vibedos-boot/cursors-win7",
-			"vibedos-boot/cursors-win81",
-			"vibedos-boot/cursors-win10",
-			"vibedos-boot/cursors-win11",
+			// Embed the full vibedos-boot directory (all OS boot splash PNGs plus cursor subdirs)
+			// so standalone vibebox binaries outside a repo checkout render boot splashes too.
+			"vibedos-boot",
 		] {
 			let d = public_dir.join(sub);
 			if d.is_dir() {

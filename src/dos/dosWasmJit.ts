@@ -5330,6 +5330,12 @@ export class DosWasmJit {
 	private scheduleAsyncInstantiate(emitted: EmittedDosBlock, slot: number): void {
 		const key = emitted.key;
 		const gen = this.cacheGen;
+		// Mark code pages before async WebAssembly.instantiate so guest writes during
+		// compilation bump smcVersion and prevent installing stale pre-write blocks.
+		this.memory.markJitCodePage(emitted.physStart, Math.max(1, emitted.physEnd - emitted.physStart));
+		if (emitted.secondPhysPage >= 0) {
+			this.memory.markJitCodePage(emitted.secondPhysPage, 1);
+		}
 		const smcVer = this.memory.smcVersion;
 		let bytes: Uint8Array;
 		try {

@@ -40,7 +40,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		description:
 			'Tiny 7 x86 (eXPerience) pre-installed 96-DPI desktop disk image with IDE and AHCI dual-boot drivers enabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
-		cpuCount: 4,
+		cpuCount: 1,
 		memoryMb: 2047,
 		vgaMemoryMb: 64,
 		graphicsController: 'VBoxSVGA',
@@ -106,7 +106,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 		description:
 			'Tiny 8.1 x64 (Windows 8.1 Pro Build 9600 64-bit) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
-		cpuCount: 4,
+		cpuCount: 2,
 		memoryMb: 2047,
 		vgaMemoryMb: 64,
 		graphicsController: 'VBoxSVGA',

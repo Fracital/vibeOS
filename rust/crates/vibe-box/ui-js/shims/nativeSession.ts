@@ -14,6 +14,12 @@ import {
 	isEditableOrMenuTarget,
 	sendSpacedCtrlAltDel,
 } from '../../../../../src/dom/vibebox/keyboardShortcuts';
+import type { WindowsBootSplashKind } from '../../../../../src/dom/vibebox/osBootSplash';
+import type {
+	VibeDosBootProgress,
+	VibeDosBootStage,
+	VibeDosSplashReleaseReason,
+} from '../../../../../src/dom/vibebox/vibeDosProtocol';
 import { host, native, on } from './vn';
 
 export type NativeEngine = 'native' | 'rust' | 'kvm' | 'ts';
@@ -29,7 +35,7 @@ export interface NativeConsumerInfo {
 
 interface VmEvent {
 	vmId: string;
-	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor' | 'cursorBitmap';
+	type: 'ready' | 'size' | 'stats' | 'error' | 'stopped' | 'progress' | 'disk' | 'net' | 'engine' | 'cursor' | 'cursorBitmap' | 'splashRelease';
 	appId?: string;
 	width?: number;
 	height?: number;
@@ -45,6 +51,9 @@ interface VmEvent {
 	message?: string;
 	label?: string;
 	fraction?: number;
+	stage?: VibeDosBootStage;
+	moduleName?: string | null;
+	reason?: VibeDosSplashReleaseReason;
 	drive?: 'hd' | 'cd' | 'fd';
 	kind?: 'read' | 'write';
 	dir?: 'tx' | 'rx';
@@ -107,6 +116,10 @@ export class NativeVmSession implements VmSession {
 	private profilerListener: ((data: { profileJson: string | null; debuggerJson: string | null; paused: boolean }) => void) | null = null;
 	private profilerEnabled = true;
 	private profilerRecording = true;
+	private bootTelemetryEnabled = false;
+	private bootProgressListener: ((progress: VibeDosBootProgress) => void) | null = null;
+	private splashHoldKind: WindowsBootSplashKind | null = null;
+	private splashReleaseListener: ((reason: VibeDosSplashReleaseReason) => void) | null = null;
 
 	constructor(config: VmConfig, engine: NativeEngine) {
 		this.vmId = config.id;
@@ -132,6 +145,7 @@ export class NativeVmSession implements VmSession {
 			cpuCount: resolveEffectiveCpuCount(this.config),
 			engine: this.nativeEngine,
 			surface: this.surfaceName(),
+			splashHold: this.splashHoldKind,
 			hda: slotSpec(this.config.storage.hda),
 			fda: slotSpec(this.config.storage.fda),
 			cdrom: slotSpec(this.config.storage.cdrom),
@@ -419,9 +433,27 @@ export class NativeVmSession implements VmSession {
 	onEvent(ev: VmEvent): void {
 		const cb = this.callbacks;
 		switch (ev.type) {
-			case 'progress':
-				cb.onProgress?.(ev.label ?? '', ev.fraction ?? 0);
+			case 'progress': {
+				const label = ev.label ?? '';
+				const fraction = ev.fraction ?? 0;
+				cb.onProgress?.(label, fraction);
+				if (this.bootTelemetryEnabled && this.bootProgressListener) {
+					const pct = Math.max(0, Math.min(99, Math.round(fraction * 100)));
+					this.bootProgressListener({
+						stage: ev.stage ?? 'kernel',
+						moduleName: ev.moduleName !== undefined ? ev.moduleName : label || null,
+						percent: pct,
+					});
+				}
 				break;
+			}
+			case 'splashRelease': {
+				this.splashHoldKind = null;
+				const reason: VibeDosSplashReleaseReason =
+					ev.reason === 'error' || ev.reason === 'timeout' ? ev.reason : 'desktop';
+				this.splashReleaseListener?.(reason);
+				break;
+			}
 			case 'ready':
 				cb.onProgress?.(`Running on ${this.engineLabel()}`, 1);
 				cb.onReady?.();
@@ -490,6 +522,7 @@ export class NativeVmSession implements VmSession {
 	async stop(): Promise<void> {
 		host('vm.stop', { vmId: this.vmId });
 		this.running = false;
+		this.splashHoldKind = null;
 		this.callbacks.onStopped?.();
 	}
 
@@ -690,12 +723,24 @@ export class NativeVmSession implements VmSession {
 		};
 	}
 
-	// the page's TS session API that runtime.ts calls on a VibeDosSession; natively the boot splash
-	// telemetry and GPU info do not exist, the counters do
-	setBootTelemetryEnabled(_enabled: boolean): void {}
-	setSplashHold(_kind: unknown): void {}
-	setBootProgressListener(_fn: unknown): void {}
-	setSplashReleaseListener(_fn: unknown): void {}
+	// Holds boot frames on the Rust guest thread while runtime.ts displays osBootSplash
+	// (public/vibedos-boot/), and emits boot progress + splashRelease on first desktop/UI or BSOD.
+	setBootTelemetryEnabled(enabled: boolean): void {
+		this.bootTelemetryEnabled = Boolean(enabled);
+	}
+	setSplashHold(kind: WindowsBootSplashKind | null): void {
+		if (this.splashHoldKind === kind) return;
+		this.splashHoldKind = kind;
+		if (this.running) {
+			host('vm.splashHold', { vmId: this.vmId, kind });
+		}
+	}
+	setBootProgressListener(fn: ((progress: VibeDosBootProgress) => void) | null): void {
+		this.bootProgressListener = fn;
+	}
+	setSplashReleaseListener(fn: ((reason: VibeDosSplashReleaseReason) => void) | null): void {
+		this.splashReleaseListener = fn;
+	}
 	getGpuInfo(): { uploadsPerSec: number } | null {
 		return { uploadsPerSec: this.hostFps };
 	}
@@ -813,5 +858,6 @@ export class NativeVmSession implements VmSession {
 		sessions.delete(this.vmId);
 		if (activeVmSessions.get(this.vmId) === this) activeVmSessions.delete(this.vmId);
 		this.running = false;
+		this.splashHoldKind = null;
 	}
 }

@@ -234,29 +234,41 @@ skifreeTgt = FirstExisting(Array( _
 ))
 
 Dim clIco, agIco, vsIco, cuIco, smIco
-clIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\claude.ico", "C:\\VIBEOS\\claude.exe", ieTgt))
-agIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\antigravity.ico", clIco, ieTgt))
-vsIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\vscode.ico", clIco, ieTgt))
-cuIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\cursor.ico", clIco, ieTgt))
+clIco = FirstExisting(Array("C:\\ProgramData\\vibeOS\\Icons\\claude.ico", "C:\\VIBEOS\\Icons\\claude.ico", "C:\\VIBEOS\\claude.exe"))
+agIco = FirstExisting(Array("C:\\ProgramData\\vibeOS\\Icons\\antigravity.ico", "C:\\VIBEOS\\Icons\\antigravity.ico", "C:\\VIBEOS\\Icons\\antigrav.ico"))
+vsIco = FirstExisting(Array("C:\\ProgramData\\vibeOS\\Icons\\vscode.ico", "C:\\VIBEOS\\Icons\\vscode.ico"))
+cuIco = FirstExisting(Array("C:\\ProgramData\\vibeOS\\Icons\\cursor.ico", "C:\\VIBEOS\\Icons\\cursor.ico"))
 smIco = FirstExisting(Array("C:\\VIBEOS\\Icons\\supermium.ico", supermiumTgt, ieTgt))
 
+If Len(clIco) = 0 Then clIco = "C:\\ProgramData\\vibeOS\\Icons\\claude.ico"
+If Len(agIco) = 0 Then agIco = "C:\\ProgramData\\vibeOS\\Icons\\antigravity.ico"
+If Len(vsIco) = 0 Then vsIco = "C:\\ProgramData\\vibeOS\\Icons\\vscode.ico"
+If Len(cuIco) = 0 Then cuIco = "C:\\ProgramData\\vibeOS\\Icons\\cursor.ico"
+
+Sub ResolveElectronShortcut(appExe, legacyExe, appId, ByRef outTgt, ByRef outArgs)
+  If Len(appExe) > 0 And fso.FileExists(appExe) Then
+    outTgt = appExe
+    outArgs = ""
+  ElseIf Len(legacyExe) > 0 And fso.FileExists(legacyExe) Then
+    outTgt = legacyExe
+    outArgs = ""
+  ElseIf fso.FileExists("C:\\Program Files\\vibeOS\\vibeapp.exe") Then
+    outTgt = "C:\\Program Files\\vibeOS\\vibeapp.exe"
+    outArgs = appId
+  ElseIf fso.FileExists("C:\\VIBEOS\\vibeapp.exe") Then
+    outTgt = "C:\\VIBEOS\\vibeapp.exe"
+    outArgs = appId
+  Else
+    outTgt = appExe
+    outArgs = ""
+  End If
+End Sub
+
 Dim claudeTgt, claudeArgs, agTgt, agArgs, vsTgt, vsArgs, cuTgt, cuArgs
-If fso.FileExists("C:\\VIBEOS\\claude.exe") Then
-  claudeTgt = "C:\\VIBEOS\\claude.exe"
-  claudeArgs = ""
-Else
-  claudeTgt = ieTgt
-  claudeArgs = "https://claude.ai"
-End If
-
-agTgt = ieTgt
-agArgs = "https://antigravity.google"
-
-vsTgt = ieTgt
-vsArgs = "https://vscode.dev"
-
-cuTgt = ieTgt
-cuArgs = "https://cursor.com"
+ResolveElectronShortcut "C:\\Program Files\\Claude\\Claude.exe", "C:\\VIBEOS\\claude.exe", "claude", claudeTgt, claudeArgs
+ResolveElectronShortcut "C:\\Program Files\\Antigravity\\Antigravity.exe", "", "antigravity", agTgt, agArgs
+ResolveElectronShortcut "C:\\Program Files\\Microsoft VS Code\\Code.exe", "", "vscode", vsTgt, vsArgs
+ResolveElectronShortcut "C:\\Program Files\\Cursor\\Cursor.exe", "", "cursor", cuTgt, cuArgs
 
 ' Desktop and Start Menu vibeOS shortcuts (zero duplicates across user/common Desktop)
 If Len(supermiumTgt) > 0 Then

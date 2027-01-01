@@ -1353,14 +1353,15 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 		x!.vibe_run_ms(h, 500, 5.0);
 	}
 	pollCursor(now, true);
-	maybeNudgeEraseBakedCursor();
 	if (initialResizeDiffers) {
 		// Arm the resize gate BEFORE tick-0 present so the restored wrong-aspect frame
 		// never flashes/stretches before the initial display resize runs.
 		pendingDisplayResize = { width: initialResize!.width, height: initialResize!.height };
 		flushPendingDisplayResize(true);
+		maybeNudgeEraseBakedCursor();
 	} else {
 		present(now);
+		maybeNudgeEraseBakedCursor();
 	}
 	pollMicDemand();
 	initWispNet();
@@ -1798,7 +1799,7 @@ function applyPointer(mx: number, my: number, buttons: number): void {
 	// Rust's MouseRouter::move_abs directly instead of scanning all guest RAM in JS.
 	const tr = x.vibe_mouse_transport?.(h) ?? 0;
 	const isAbsoluteTransport = tr === 1 || tr === 2 || tr === 3 || tr === 4 || tr === 8;
-	const skipKernelSync = isAbsoluteTransport || shouldSkipLegacyCursorScan();
+	const skipKernelSync = isAbsoluteTransport || cursorEraSet === 'win9x' || shouldSkipLegacyCursorScan();
 	if (skipKernelSync && x.vibe_mouse_move_abs) {
 		if (!isAbsoluteTransport && moved && btnChanged) {
 			// Keep button transitions separate from motion on relative/fallback paths so clicks never drag.

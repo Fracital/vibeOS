@@ -123,9 +123,10 @@ export function shouldPreferBrowserWasmJit(vm: Pick<VmConfig, 'osFamily' | 'pres
 	}
 	if (!BROWSER_WASM_JIT_WINDOWS_FAMILIES.has(vm.osFamily)) return false;
 	if (vm.presetKey && REAL_MODE_WINDOWS_PRESETS.has(vm.presetKey)) return false;
-	// Route Windows CE snapshots onto VibeRustSession (vibe-core-mt.wasm) for S3 Trio64
-	// rendering and packet-atomic WinCE PS/2 mouse handling.
+	// Route Windows CE and NT 3.1 snapshots onto VibeRustSession (vibe-core-mt.wasm).
+	// NT 3.1 on VibeDosSession spawns Minesweeper as a stuck console window with a busy cursor.
 	if (vm.presetKey && /wince/i.test(vm.presetKey)) return false;
+	if (vm.presetKey === 'vibedos-winnt31') return false;
 	return true;
 }
 
@@ -172,6 +173,19 @@ class WinCe100Session implements VmSession {
 			backend: 'wisp';
 			relayUrl: string;
 			lastError: string | null;
+		};
+		getPerfStats?: () => {
+			paintedFrames: number;
+			instructions: number;
+			memoryMb: number;
+			processes: Array<{
+				pid: number;
+				imageName: string;
+				windowTitle: string;
+				workingSetBytes: number;
+				cpuMs: number;
+				state: 'RUN' | 'IDLE';
+			}>;
 		};
 	} | null = null;
 	private container: HTMLElement | null = null;
@@ -353,6 +367,14 @@ class WinCe100Session implements VmSession {
 	}
 	async restoreState(_buf: ArrayBuffer): Promise<void> {
 		throw new Error('Windows CE 1.0 viewport session does not support state snapshots.');
+	}
+	getPerfStats() {
+		return this.handle?.getPerfStats?.() ?? {
+			paintedFrames: 0,
+			instructions: 0,
+			memoryMb: this.config.memoryMb,
+			processes: [],
+		};
 	}
 	getStats() {
 		const live = this.handle?.getNetStats();
@@ -2410,6 +2432,36 @@ export function launchVmRuntime(
 							audioActive,
 							resolution,
 							processes: resolvedProcesses,
+						};
+					}
+					if (session instanceof WinCe100Session) {
+						const cePerf = session.getPerfStats();
+						return {
+							hostFps: stats.paused ? 0 : null,
+							guestFrames: cePerf.paintedFrames,
+							instructions: cePerf.instructions,
+							net: {
+								framesFromGuest: stats.net.txPackets,
+								framesToGuest: stats.net.rxPackets,
+								bytesFromGuest: stats.net.txBytes,
+								bytesToGuest: stats.net.rxBytes,
+								tcpActive: 0,
+								relayLatencyMs: 0,
+							},
+							vmName: cleanVmDisplayName(vm.name),
+							engineLabel: 'X86HleKernel (CE 1.0)',
+							stateLabel,
+							paused: stats.paused,
+							uptimeMs: stats.uptimeMs,
+							guestRamMb: cePerf.memoryMb,
+							vramMb: vm.vgaMemoryMb,
+							cpuCount: 1,
+							gpuBackend: 'Win32 GDI HTML',
+							diskReads: 0,
+							diskWrites: 0,
+							audioActive,
+							resolution,
+							processes: cePerf.processes.length > 0 ? cePerf.processes : processes,
 						};
 					}
 					return null;

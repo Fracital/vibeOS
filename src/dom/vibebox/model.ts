@@ -286,7 +286,7 @@ export interface VmSnapshot {
 	savedState?: boolean;
 }
 
-export const VIBEDOS_PREVIEW_VERSION = '20261221';
+export const VIBEDOS_PREVIEW_VERSION = '20270101';
 
 export const STATIC_VIBEDOS_PREVIEWS = new Set([
 	'vibedos-86dos',
@@ -319,6 +319,15 @@ export const STATIC_VIBEDOS_PREVIEWS = new Set([
 	'vibedos-win2k-smp',
 	'vibedos-winxp',
 	'vibedos-winxp-x64',
+	'vibedos-wince100',
+	'vibedos-wince200',
+	'vibedos-wince211',
+	'vibedos-wince3',
+	'vibedos-wince420',
+	'vibedos-wince500',
+	'vibedos-wince600',
+	'vibedos-wince700',
+	'vibedos-wince800',
 	// the Tiny presets ship /vibedos-previews/<key>.png too; without them here the manager showed
 	// the empty black "No preview" box for Tiny 7, Tiny 8.1, Tiny 10 and Tiny 11
 	...TINY_WINDOWS_PRESETS.filter((p) => p.previewUrl === `/vibedos-previews/${p.key}.png`).map((p) => p.key),
@@ -435,8 +444,21 @@ export function resolveEffectiveCpuCount(vm: Pick<VmConfig, 'cpuCount' | 'vibeDo
 const STORAGE_KEY = 'vibebox.v1';
 const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
 const EXTENT_CACHE_VERSION = '20261229';
+const PAGES_ELI_GIFT_EXTENTS: ReadonlySet<string> = new Set([
+	'win95',
+	'winme',
+	'winnt31',
+	'winxp-x64',
+	'vista',
+	'win2k',
+	'win2k-smp',
+	'win7',
+	'win81',
+	'win10',
+	'win11',
+]);
 const edgeExtentUrl = (osId: string): string => {
-	if (osId === 'win7' || osId === 'win81' || osId === 'win10' || osId === 'win11') {
+	if (PAGES_ELI_GIFT_EXTENTS.has(osId)) {
 		return `https://pages.eli.gift/vibedos/catalogs/extents/${osId}.vext.br?v=20270101`;
 	}
 	return `https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
@@ -702,7 +724,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'win95.vext.br',
 				url: edgeExtentUrl('win95'),
-				size: 471859200,
+				size: 527966208,
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
@@ -756,7 +778,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'winme.vext.br',
 				url: edgeExtentUrl('winme'),
-				size: 1073741824,
+				size: 21474836480,
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
@@ -803,7 +825,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 16,
 		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'fda', 'cdrom'],
-		stateImageUrl: '',
+		stateImageUrl: 'https://pages.eli.gift/vibedos/states/win2k.vds.br',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -841,7 +863,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'win2k-smp.vext.br',
 				url: edgeExtentUrl('win2k-smp'),
-				size: 2147483648,
+				size: 21474836480,
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
@@ -914,7 +936,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows Vista SP1 (Build 6001, 32-bit)',
 		description: 'Windows Vista SP1 (TinyVista Rev02) hard disk image streamed over vibeDOS extent packs.',
 		engine: 'vibedos',
-		cpuCount: 2,
+		cpuCount: 1,
 		memoryMb: 1024,
 		vgaMemoryMb: 64,
 		graphicsController: 'VBoxSVGA',
@@ -1359,7 +1381,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 				source: 'remote',
 				label: 'winnt31.vext.br',
 				url: edgeExtentUrl('winnt31'),
-				size: 91226112,
+				size: 169795584,
 				async: true,
 				fixedChunkSize: 262144,
 				useParts: false,
@@ -2289,10 +2311,7 @@ export class VibeBoxStore {
 							def.presetKey === 'vibedos-winxp' &&
 							def.stateImageUrl === '/vibedos-states/winxp.vds.br' &&
 							curState === 'https://pages.eli.gift/vibedos/states/winxp.vds.br';
-						const curIsStaleRemoteWin2k =
-							def.presetKey === 'vibedos-win2k' &&
-							curState === 'https://pages.eli.gift/vibedos/states/win2k.vds.br';
-						if (!curState || curIsStaleLocal || curIsStaleRemoteWinxp || curIsStaleRemoteWin2k) {
+						if (!curState || curIsStaleLocal || curIsStaleRemoteWinxp) {
 							if (norm.stateImageUrl !== def.stateImageUrl) {
 								norm.stateImageUrl = def.stateImageUrl;
 								migrated = true;
@@ -2352,9 +2371,21 @@ export class VibeBoxStore {
 						}
 					}
 					if (
-						norm.id === 'vibedos-tiny10' &&
 						def?.storage.hda &&
 						norm.storage.hda &&
+						norm.storage.hda.source === 'remote' &&
+						norm.storage.hda.label === def.storage.hda.label &&
+						(norm.id === 'vibedos-tiny10' ||
+							norm.id === 'vibedos-tiny11' ||
+							norm.id === 'vibedos-tiny81' ||
+							norm.id === 'vibedos-tiny7' ||
+							norm.id === 'vibedos-tinyvista' ||
+							norm.id === 'vibedos-winxp-x64' ||
+							norm.id === 'vibedos-win2k' ||
+							norm.id === 'vibedos-win2k-smp' ||
+							norm.id === 'vibedos-win95' ||
+							norm.id === 'vibedos-winme' ||
+							norm.id === 'vibedos-winnt31') &&
 						(norm.storage.hda.url !== def.storage.hda.url || norm.storage.hda.size !== def.storage.hda.size)
 					) {
 						norm.storage.hda = { ...def.storage.hda };

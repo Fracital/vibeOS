@@ -177,6 +177,20 @@ test('running and paused vibeBox VMs auto-mount into GVfs, emit live events, and
 		const pausedRow = latestRows.find((r) => r.deviceId === `gvfs:vm:${targetVm.id}`);
 		assert.ok(pausedRow?.label.endsWith('(Paused)'), `expected (Paused) label, got ${pausedRow?.label}`);
 
+		// Transition VM to saved and verify metadata stays intact without "(Saved)" in label or tooltip.
+		vibeBoxStore.setState(targetVm.id, 'saved');
+		const infosSaved = gvfsManager.listMountInfos();
+		const xpSavedInfo = infosSaved.find((m) => m.key === `vm:${targetVm.id}`);
+		assert.equal(xpSavedInfo?.metadata?.vmState, 'saved');
+
+		shortcuts.setGVfsMounts(infosSaved);
+		await shortcuts.reload();
+		const savedRow = latestRows.find((r) => r.deviceId === `gvfs:vm:${targetVm.id}`);
+		assert.ok(savedRow, 'saved VM must appear in Thunar Devices sidebar');
+		assert.ok(!savedRow.label.includes('(Saved)'), `expected no (Saved) in label, got ${savedRow.label}`);
+		assert.ok(!savedRow.tooltip.includes('(Saved)'), `expected no (Saved) in tooltip, got ${savedRow.tooltip}`);
+		assert.equal(savedRow.tooltip, `${xpSavedInfo.label} (VM disk) - /mnt/vm/${targetVm.id}`);
+
 		// Unregister and verify clean removal.
 		unregisterRunningVmDisk(targetVm.id, { keepOffline: false });
 		vibeBoxStore.setState(targetVm.id, 'powered-off');

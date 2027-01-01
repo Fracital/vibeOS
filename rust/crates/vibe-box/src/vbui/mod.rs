@@ -35,21 +35,24 @@ const EMBEDDED_SHELL_HTML: &str = include_str!("../../ui-js/shell.html");
 
 include!(concat!(env!("OUT_DIR"), "/embedded-ui/public_assets.rs"));
 
-/// Materializes embedded UI icons and web fonts into `dir` when running outside a repo checkout.
+/// Extracts embedded UI icons, web fonts, and boot splash/cursor assets into `dir`.
+fn extract_embedded_public_assets(dir: &Path) {
+	for &(rel, bytes) in EMBEDDED_PUBLIC_ASSETS {
+		let dst = dir.join(rel);
+		let ok = std::fs::metadata(&dst).is_ok_and(|m| m.len() == bytes.len() as u64);
+		if !ok {
+			if let Some(parent) = dst.parent() {
+				let _ = std::fs::create_dir_all(parent);
+			}
+			let _ = std::fs::write(&dst, bytes);
+		}
+	}
+}
+
+/// Materializes embedded UI icons, web fonts, and boot splash/cursor assets into `dir` when running outside a repo checkout.
 pub(crate) fn ensure_embedded_public_assets(dir: &Path) {
 	static EXTRACTED: OnceLock<()> = OnceLock::new();
-	let _ = EXTRACTED.get_or_init(|| {
-		for &(rel, bytes) in EMBEDDED_PUBLIC_ASSETS {
-			let dst = dir.join(rel);
-			let ok = std::fs::metadata(&dst).is_ok_and(|m| m.len() == bytes.len() as u64);
-			if !ok {
-				if let Some(parent) = dst.parent() {
-					let _ = std::fs::create_dir_all(parent);
-				}
-				let _ = std::fs::write(&dst, bytes);
-			}
-		}
-	});
+	let _ = EXTRACTED.get_or_init(|| extract_embedded_public_assets(dir));
 }
 
 fn ui_js() -> PathBuf {
@@ -352,7 +355,7 @@ pub fn run(profile: Option<String>) -> Result<(), String> {
 	let app_cell: Arc<OnceLock<AppHandle>> = Arc::new(OnceLock::new());
 	let machines = Arc::new(vm::Machines::new(app_cell.clone()));
 	let mut hosts: Vec<(String, HostFn)> = Vec::new();
-	for name in ["vm.start", "vm.keys", "vm.mouse", "vm.wheel", "vm.type", "vm.pause", "vm.reset", "vm.acpi", "vm.engine", "vm.save", "vm.restore", "vm.screenshot", "vm.stop", "vm.mute", "vm.resize", "vm.profiler", "vm.seamless"] {
+	for name in ["vm.start", "vm.keys", "vm.mouse", "vm.wheel", "vm.type", "vm.pause", "vm.reset", "vm.acpi", "vm.engine", "vm.save", "vm.restore", "vm.screenshot", "vm.stop", "vm.mute", "vm.resize", "vm.profiler", "vm.seamless", "vm.splashHold"] {
 		let m = machines.clone();
 		let n = name.to_string();
 		hosts.push((name.into(), Box::new(move |arg: &str| m.host(&n, arg))));
@@ -603,7 +606,7 @@ mod tests {
 		let started_vm_id: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
 		let machines = Arc::new(vm::Machines::new(app_cell.clone()));
 		let mut hosts: Vec<(String, HostFn)> = Vec::new();
-		for name in ["vm.start", "vm.keys", "vm.mouse", "vm.wheel", "vm.type", "vm.pause", "vm.reset", "vm.acpi", "vm.engine", "vm.save", "vm.restore", "vm.screenshot", "vm.stop", "vm.mute", "vm.resize"] {
+		for name in ["vm.start", "vm.keys", "vm.mouse", "vm.wheel", "vm.type", "vm.pause", "vm.reset", "vm.acpi", "vm.engine", "vm.save", "vm.restore", "vm.screenshot", "vm.stop", "vm.mute", "vm.resize", "vm.splashHold"] {
 			let m = machines.clone();
 			let n = name.to_string();
 			let vid = started_vm_id.clone();
@@ -701,6 +704,51 @@ mod tests {
 		app.quit();
 		drop(machines);
 		let _ = std::fs::remove_dir_all(&temp_storage);
+	}
+
+	#[test]
+	fn embedded_public_assets_include_vibedos_boot_splashes() {
+		let dir = std::env::temp_dir().join(format!("vbui-embedded-boot-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).expect("temp dir");
+		extract_embedded_public_assets(&dir);
+		let required = [
+			"vibedos-boot/winxp-boot.png",
+			"vibedos-boot/winxp-fade.png",
+			"vibedos-boot/winxp-bar.png",
+			"vibedos-boot/vista-boot.png",
+			"vibedos-boot/vista-fade.png",
+			"vibedos-boot/vista-bar.png",
+			"vibedos-boot/win7-starting-windows.png",
+			"vibedos-boot/win7-copyright.png",
+			"vibedos-boot/win7-activity.png",
+			"vibedos-boot/win81-winlogo3n.png",
+			"vibedos-boot/win81-spinner.png",
+			"vibedos-boot/win11-winlogo3n.png",
+			"vibedos-boot/win11-spinner.png",
+			"vibedos-boot/reactos-boot.png",
+			"vibedos-boot/reactos-bar.png",
+			"vibedos-boot/dsl-boot.png",
+			"vibedos-boot/msdos710-boot.png",
+			"vibedos-boot/win2k-logo.png",
+			"vibedos-boot/winnt4-logo.png",
+			"vibedos-boot/winnt35-logo.png",
+			"vibedos-boot/winnt31-logo.png",
+			"vibedos-boot/winme-logo.png",
+			"vibedos-boot/win98-logo.png",
+			"vibedos-boot/win95-logo.png",
+			"vibedos-boot/win31-logo.png",
+			"vibedos-boot/win30-logo.png",
+			"vibedos-boot/win203-logo.png",
+			"vibedos-boot/win101-logo.png",
+		];
+		for rel in required {
+			let p = dir.join(rel);
+			let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("missing embedded asset {rel}: {e}"));
+			assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{rel} is not a valid PNG");
+		}
+		assert!(dir.join("vibedos-boot/cursors-xp").is_dir(), "cursor subdir missing from embedded assets");
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]

@@ -4015,12 +4015,19 @@ export class Win32HleSubsystem {
 		const modal = this.activeModalDialog;
 		if (!modal) return false;
 		this.pumpExpiredTimers();
-		while (this.messageQueue.length > 0 && this.activeDialogResult === null) {
-			const msg = this.messageQueue.shift()!;
+		const curTid = this.threads.getCurrentTid() >>> 0;
+		for (let qi = 0; qi < this.messageQueue.length && this.activeDialogResult === null; ) {
+			const msg = this.messageQueue[qi];
 			if (msg.message === WM_QUIT) {
+				if (msg.targetTid !== undefined && msg.targetTid !== 0 && (msg.targetTid >>> 0) !== curTid) {
+					qi++;
+					continue;
+				}
+				this.messageQueue.splice(qi, 1);
 				this.activeDialogResult = msg.wParam;
 				break;
 			}
+			this.messageQueue.splice(qi, 1);
 			const targetWin = this.windows.get(msg.hwnd) ?? this.windows.get(modal.hwnd);
 			if (msg.message === WM_CLOSE && (!targetWin || targetWin.hwnd === modal.hwnd)) {
 				if (modal.dlgProc !== 0 && this.callbacks.onInvokeWndProc) {
@@ -6243,7 +6250,7 @@ export class Win32HleSubsystem {
 		);
 	}
 
-	private emitFramebuffer(win: GuestWindow): void {
+	private emitFramebuffer(win: GuestWindow, force = false): void {
 		if (win.domBacked) {
 			win.dirty = false;
 			win.surface.dirty = false;
@@ -6265,7 +6272,9 @@ export class Win32HleSubsystem {
 		}
 		// Inside a runFrame batch, coalesce multiple paints/blits to the same HWND
 		// so runFrame's end-of-frame flush publishes at most once per window per frame.
-		if (this.windowTreeBatchDepth > 0) {
+		// Nested modal loops (GetMessageW / DialogBox inside callbackDepth > 0) pass
+		// force=true because runFrame's finally block cannot run until the loop exits.
+		if (!force && this.windowTreeBatchDepth > 0) {
 			win.dirty = true;
 			win.surface.dirty = true;
 			return;
@@ -17691,9 +17700,14 @@ export class Win32HleSubsystem {
 
 			case 'PostQuitMessage': {
 				const code = this.readArg(cpu, 0) | 0;
-				this.quitPosted = true;
-				this.exitCode = code;
-				this.messageQueue.push({
+				const curTid = this.threads.getCurrentTid() >>> 0;
+				const mainTid = this.threads.mainTid >>> 0;
+				const isMainThread = curTid === 0 || curTid === mainTid;
+				if (isMainThread) {
+					this.quitPosted = true;
+					this.exitCode = code;
+				}
+				const quitMsg: Win32QueuedMessage = {
 					hwnd: 0,
 					message: WM_QUIT,
 					wParam: code >>> 0,
@@ -17701,8 +17715,16 @@ export class Win32HleSubsystem {
 					time: (Date.now() - this.startTimeMs) >>> 0,
 					ptX: 0,
 					ptY: 0,
-				});
-				this.notifyProcessExit(code, 'post-quit');
+				};
+				if (!isMainThread) {
+					// Scope worker-thread WM_QUIT to curTid so closing a secondary window
+					// thread (e.g. CE 1.0 Explore) exits only that thread, not the process.
+					quitMsg.targetTid = curTid;
+				}
+				this.messageQueue.push(quitMsg);
+				if (isMainThread) {
+					this.notifyProcessExit(code, 'post-quit');
+				}
 				this.returnStdcall(cpu, 0, 1);
 				return;
 			}
@@ -17766,9 +17788,10 @@ export class Win32HleSubsystem {
 								(wMsgFilterMin === 0 && wMsgFilterMax === 0) ||
 								(WM_PAINT >= wMsgFilterMin && WM_PAINT <= wMsgFilterMax);
 							while (qIdx === -1 && !this.exited && !this.disposed) {
+								this.flushWindowTree();
 								for (const w of this.windows.values()) {
 									if (!w.domBacked && (w.dirty || w.surface.dirty) && this.isWindowChainVisible(w)) {
-										this.emitFramebuffer(w);
+										this.emitFramebuffer(w, true);
 									}
 								}
 								await new Promise<void>((resolve) => {
@@ -19402,15 +19425,19 @@ export class Win32HleSubsystem {
 						}
 						for (const w of this.windows.values()) {
 							if (!w.domBacked && (w.dirty || w.surface.dirty) && this.isWindowChainVisible(w)) {
-								this.emitFramebuffer(w);
+								this.emitFramebuffer(w, true);
 							}
 						}
 						let handledAny = false;
+						const dlgTid = this.threads.getCurrentTid() >>> 0;
 						for (let i = 0; i < this.messageQueue.length && this.activeDialogResult === null; ) {
 							const msg = this.messageQueue[i];
 							const tw = this.windows.get(msg.hwnd);
 							const inDlg = msg.hwnd === dlgWin.hwnd || (tw !== undefined && tw.parentHwnd === dlgWin.hwnd);
-							if (!inDlg && msg.message !== WM_QUIT) {
+							const isQuitForCurTid =
+								msg.message === WM_QUIT &&
+								(msg.targetTid === undefined || msg.targetTid === 0 || (msg.targetTid >>> 0) === dlgTid);
+							if (!inDlg && !isQuitForCurTid) {
 								i++;
 								continue;
 							}
@@ -32927,8 +32954,10 @@ export class Win32HleSubsystem {
 				}
 			}
 		}
-		if (this.messageQueue.length > 0) {
-			const msg = this.messageQueue.shift()!;
+		const desktopTid = this.threads.getCurrentTid();
+		const qIdx = this.findQueuedMessageIndex(desktopTid);
+		if (qIdx !== -1) {
+			const msg = this.messageQueue.splice(qIdx, 1)[0];
 			if (msg.message === WM_QUIT) {
 				this.returnStdcall(cpu, 1, 1);
 				return;

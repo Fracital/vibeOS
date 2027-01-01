@@ -3257,7 +3257,7 @@ impl KvmEngine {
 	/// Polls guest cursor suppression (modern CURSOR+ACON blanking and legacy NT queue hiding)
 	/// and caches the current guest cursor shape for `cursor_name()`.
 	fn poll_guest_cursor_suppression(&mut self) {
-		if !self.host_cursor_active || is_wince_guest(&self.m) {
+		if !self.host_cursor_active {
 			return;
 		}
 		if !self.m.host_dom_cursor_active() {
@@ -3270,9 +3270,13 @@ impl KvmEngine {
 		if self.guest_mouse_sync.target().is_none() {
 			let _ = self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh);
 		}
+		let was_suppressed = self.m.is_guest_cursor_suppressed();
 		if let Some(target) = self.guest_mouse_sync.target() {
 			if target.kind == GuestKernelMouseKind::Win16User {
 				self.m.poll_win16_cursor(target.addr);
+				if !was_suppressed && self.m.is_guest_cursor_suppressed() {
+					self.needs_cursor_erase_nudge = true;
+				}
 				if !self.m.cpu.sys.protected() {
 					self.maybe_nudge_erase_baked_cursor(sw, sh);
 					return;
@@ -3330,6 +3334,7 @@ impl KvmEngine {
 				)
 			});
 		if allow_cursor_suppress_poll {
+			let was_suppressed = self.m.is_guest_cursor_suppressed();
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
 			if let Some(shape) = self.m.mouse_engine.poll_cursor_suppression_ram(
@@ -3342,6 +3347,9 @@ impl KvmEngine {
 					self.last_cursor_shape = Some(shape);
 				}
 			}
+			if !was_suppressed && self.m.is_guest_cursor_suppressed() {
+				self.needs_cursor_erase_nudge = true;
+			}
 		}
 		self.maybe_nudge_erase_baked_cursor(sw, sh);
 		self.last_cursor_poll = Some(Instant::now());
@@ -3350,7 +3358,7 @@ impl KvmEngine {
 	/// Nudges the guest pointer by 1 pixel once after snapshot restore/cursor blanking so
 	/// DISPLAY.DRV / win32k erases any stale software cursor baked into the restored framebuffer.
 	fn maybe_nudge_erase_baked_cursor(&mut self, sw: u32, sh: u32) {
-		if !self.needs_cursor_erase_nudge || !self.host_cursor_active || is_wince_guest(&self.m) {
+		if !self.needs_cursor_erase_nudge || !self.host_cursor_active {
 			return;
 		}
 		if !self.m.board.hw.svga.is_enabled() && self.m.board.hw.vga.is_text_mode() {
@@ -3360,27 +3368,19 @@ impl KvmEngine {
 			self.needs_cursor_erase_nudge = false;
 			return;
 		}
-		let cx = (sw / 2) as i32;
-		let cy = (sh / 2) as i32;
-		let nx = if cx > 0 { cx - 1 } else { (cx + 1).min((sw.saturating_sub(1)) as i32) };
 		let cursor_blanked = self.m.is_guest_cursor_suppressed();
-		let has_guest_cursor = cursor_blanked || self.guest_mouse_sync.target().is_some();
 		let transport = self.m.mouse_transport();
-		// Never inject boot-time corner mouse_abs packets on unblanked Ps2Aux guests
-		// (e.g. WinCE): with last_x == None this emits homing + corner bursts into kbd_queue
-		// at zero user input and triggers IRQ12 storms / keyboard starvation.
-		if !cursor_blanked && matches!(transport, MouseTransport::Ps2Aux) {
-			self.needs_cursor_erase_nudge = false;
-			return;
-		}
 		let has_abs_transport = transport.is_absolute();
-		if !has_guest_cursor && !has_abs_transport {
+		// Keep armed until cursor suppression activates or an absolute transport exists.
+		// Never inject boot-time corner mouse_abs packets on unblanked Ps2Aux guests
+		// (e.g. WinCE): with last_x == None this emits homing + corner bursts into kbd_queue.
+		if !cursor_blanked && !has_abs_transport {
 			return;
 		}
 		self.needs_cursor_erase_nudge = false;
 		let saved_last = self.last_mouse;
 		if cursor_blanked {
-			self.mouse_abs(nx, cy, 0);
+			self.m.nudge_erase_baked_cursor();
 		} else {
 			// Guest cursor sprite is not blanked (e.g. ReactOS): park at bottom-right
 			// corner so no phantom arrow sits in the dead center of the desktop.
@@ -4135,11 +4135,13 @@ impl Engine for KvmEngine {
 		if skip_wince {
 			self.m.board.hw.chip.align_wince_aux_phase_if_needed();
 		}
-		self.needs_cursor_erase_nudge = self.host_cursor_active && !skip_wince;
-		if self.host_cursor_active && !skip_wince && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
-			let (sw, sh) = self.screen_dimensions();
-			if sw > 0 && sh > 0 {
-				self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+		self.needs_cursor_erase_nudge = self.host_cursor_active;
+		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			if !skip_wince {
+				let (sw, sh) = self.screen_dimensions();
+				if sw > 0 && sh > 0 {
+					self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+				}
 			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
@@ -4150,6 +4152,9 @@ impl Engine for KvmEngine {
 				pae,
 			) {
 				self.last_cursor_shape = Some(shape);
+			}
+			if skip_wince && self.m.is_guest_cursor_suppressed() {
+				self.m.nudge_erase_baked_cursor();
 			}
 		}
 		self.guest_cycles = 0;
@@ -4209,11 +4214,13 @@ impl Engine for KvmEngine {
 		if skip_wince {
 			self.m.board.hw.chip.align_wince_aux_phase_if_needed();
 		}
-		self.needs_cursor_erase_nudge = self.host_cursor_active && !skip_wince;
-		if self.host_cursor_active && !skip_wince && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
-			let (sw, sh) = self.screen_dimensions();
-			if sw > 0 && sh > 0 {
-				self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+		self.needs_cursor_erase_nudge = self.host_cursor_active;
+		if self.host_cursor_active && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
+			if !skip_wince {
+				let (sw, sh) = self.screen_dimensions();
+				if sw > 0 && sh > 0 {
+					self.m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
+				}
 			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
@@ -4224,6 +4231,9 @@ impl Engine for KvmEngine {
 				pae,
 			) {
 				self.last_cursor_shape = Some(shape);
+			}
+			if skip_wince && self.m.is_guest_cursor_suppressed() {
+				self.m.nudge_erase_baked_cursor();
 			}
 		}
 		self.guest_cycles = 0;

@@ -13,8 +13,10 @@ use crate::snapshot::{flag, num};
 
 pub const PCI_IO_BASE: u16 = 0xC100;
 pub const ISA_IO_BASE: u16 = 0x300;
+pub const WINCE3_ISA_IO_BASE: u16 = 0x320;
 pub const IO_SIZE: u16 = 0x20;
 pub const DEFAULT_IRQ: u8 = 11;
+pub const WINCE3_IRQ: u8 = 10;
 pub const SRAM_BASE: usize = 0x4000;
 pub const SRAM_SIZE: usize = 0x4000;
 const SRAM_END: usize = SRAM_BASE + SRAM_SIZE;
@@ -183,6 +185,21 @@ impl Ne2000 {
 		}
 		self.pci_base = aligned;
 		self.remapped = true;
+	}
+
+	/// Moves the legacy ISA decode window (for example 0x320 for WinCE 3.0 ISA NE2000).
+	/// Bases under 0x100 would shadow the legacy chipset ports, so they are ignored.
+	pub fn relocate_isa_base(&mut self, new_base: u16) {
+		let aligned = new_base & 0xFFE0;
+		if aligned < 0x100 || aligned == self.isa_base {
+			return;
+		}
+		self.isa_base = aligned;
+		self.remapped = true;
+	}
+
+	pub fn set_irq(&mut self, irq: u8) {
+		self.irq = irq & 0x0F;
 	}
 
 	fn port_offset(&self, port: u16) -> u8 {
@@ -578,7 +595,7 @@ impl Ne2000 {
 	}
 
 	pub fn export(&self) -> Value {
-		json!({
+		let mut obj = json!({
 			"pciBase": self.pci_base,
 			"irq": self.irq & 0x0F,
 			"mac": self.mac.to_vec(),
@@ -606,7 +623,11 @@ impl Ne2000 {
 			"config3": self.config3,
 			"irqAsserted": self.irq_asserted,
 			"sram": jbytes(&self.sram),
-		})
+		});
+		if self.isa_base != ISA_IO_BASE {
+			obj["isaBase"] = json!(self.isa_base);
+		}
+		obj
 	}
 
 	/// importState; the VDS1 metadata stores `sram` as a byte array or base64.
@@ -615,6 +636,13 @@ impl Ne2000 {
 		if target >= 0x100 && target != self.pci_base {
 			self.pci_base = target;
 			self.remapped = true;
+		}
+		if v["isaBase"].is_number() {
+			let target_isa = num(v, "isaBase") as u16 & 0xFFE0;
+			if target_isa >= 0x100 && target_isa != self.isa_base {
+				self.isa_base = target_isa;
+				self.remapped = true;
+			}
 		}
 		if v["irq"].is_number() {
 			self.irq = num(v, "irq") as u8 & 0x0F;
@@ -666,6 +694,76 @@ impl Ne2000 {
 		let n = sram.len().min(SRAM_SIZE);
 		self.sram[..n].copy_from_slice(&sram[..n]);
 	}
+}
+
+/// Detects Windows CE 3.0 XIP ROM images whose ISA NE2000 registry entry uses
+/// I/O base 0x0320 and IRQ 10 (`Comm\NE20001\Parms`).
+/// Checks the WinCE PIC vector bases (`0x40`/`0x48`) first so non-CE guests do zero RAM reads,
+/// then validates `ECEC` at `PA 0x0020_0040`, `ne2000.dll` in the ROMHDR module table, and the
+/// UTF-16LE CE 3.0 kernel build banner year (`2000` or `2001`) to avoid matching CE 2.11 (`1999`)
+/// or CE 4.20 through Compact 2013 (whose `ECEC` sits at `0x240040` or `0x220040`).
+pub fn is_wince3_isa_ne2000_guest(chip: &crate::memory::Chipset, ram: &crate::ram::Ram) -> bool {
+	if chip.pic[0].vector_base != 0x40 || chip.pic[1].vector_base != 0x48 {
+		return false;
+	}
+	let mut ecec = [0u8; 8];
+	if !ram.read_phys(0x0020_0040, &mut ecec) || &ecec[0..4] != b"ECEC" {
+		return false;
+	}
+	let ptoc_va = u32::from_le_bytes([ecec[4], ecec[5], ecec[6], ecec[7]]);
+	let Some(toc_pa) = ptoc_va.checked_sub(0x8000_0000) else {
+		return false;
+	};
+	let mut nbuf = [0u8; 4];
+	if !ram.read_phys(toc_pa as u64 + 16, &mut nbuf) {
+		return false;
+	}
+	let nummods = u32::from_le_bytes(nbuf) as usize;
+	if nummods == 0 || nummods > 512 {
+		return false;
+	}
+	let mut has_ne2000 = false;
+	let mut name_buf = [0u8; 32];
+	for i in 0..nummods {
+		let mut vbuf = [0u8; 4];
+		if !ram.read_phys(toc_pa as u64 + 0x54 + (i as u64) * 32 + 16, &mut vbuf) {
+			return false;
+		}
+		let name_va = u32::from_le_bytes(vbuf);
+		let Some(name_pa) = name_va.checked_sub(0x8000_0000) else {
+			continue;
+		};
+		if !ram.read_phys(name_pa as u64, &mut name_buf) {
+			continue;
+		}
+		let len = name_buf.iter().position(|&b| b == 0).unwrap_or(name_buf.len());
+		if name_buf[..len].eq_ignore_ascii_case(b"ne2000.dll") {
+			has_ne2000 = true;
+			break;
+		}
+	}
+	if !has_ne2000 {
+		return false;
+	}
+	// UTF-16LE "Windows CE Kernel for i486 Built on "
+	const BANNER: &[u8] = &[
+		b'W', 0, b'i', 0, b'n', 0, b'd', 0, b'o', 0, b'w', 0, b's', 0, b' ', 0,
+		b'C', 0, b'E', 0, b' ', 0, b'K', 0, b'e', 0, b'r', 0, b'n', 0, b'e', 0,
+		b'l', 0, b' ', 0, b'f', 0, b'o', 0, b'r', 0, b' ', 0, b'i', 0, b'4', 0,
+		b'8', 0, b'6', 0, b' ', 0, b'B', 0, b'u', 0, b'i', 0, b'l', 0, b't', 0,
+		b' ', 0, b'o', 0, b'n', 0, b' ', 0,
+	];
+	const YEAR_2000: &[u8] = &[b'2', 0, b'0', 0, b'0', 0, b'0', 0];
+	const YEAR_2001: &[u8] = &[b'2', 0, b'0', 0, b'0', 0, b'1', 0];
+	let mut head = [0u8; 0x4000];
+	if !ram.read_phys(0x0020_0000, &mut head) {
+		return false;
+	}
+	if let Some(pos) = head.windows(BANNER.len()).position(|w| w == BANNER) {
+		let after = &head[pos + BANNER.len()..(pos + BANNER.len() + 48).min(head.len())];
+		return after.windows(YEAR_2000.len()).any(|w| w == YEAR_2000 || w == YEAR_2001);
+	}
+	false
 }
 
 impl Device for Ne2000 {
@@ -798,5 +896,109 @@ mod tests {
 		nic.out8(&mut irq, PCI_IO_BASE + 0x0A, 32);
 		nic.out8(&mut irq, PCI_IO_BASE + 0x0B, 0x00);
 		assert_eq!(nic.in16(&mut irq, PCI_IO_BASE + 0x10), 0x5252);
+	}
+
+	#[test]
+	fn ne2000_relocate_isa_base_and_irq_roundtrip() {
+		let mut nic = Ne2000::default();
+		assert_eq!(nic.isa_io_base(), ISA_IO_BASE);
+		assert_eq!(nic.irq, DEFAULT_IRQ);
+
+		// Default export omits isaBase so existing 0x300 snapshots stay unchanged.
+		let default_state = nic.export();
+		assert!(default_state.get("isaBase").is_none());
+
+		// Relocating under 0x100 is ignored.
+		nic.relocate_isa_base(0x0040);
+		assert_eq!(nic.isa_io_base(), ISA_IO_BASE);
+
+		nic.relocate_isa_base(WINCE3_ISA_IO_BASE);
+		nic.set_irq(WINCE3_IRQ);
+		assert!(nic.take_remap());
+		assert_eq!(nic.isa_io_base(), 0x320);
+		assert_eq!(nic.irq, 10);
+		assert!(nic.ports().contains(&(0x320, 0x33F)));
+		assert!(!nic.ports().contains(&(0x300, 0x31F)));
+
+		// Resetting via ISA port 0x33F works and raises ISR_RST.
+		let mut irq = IrqSink::default();
+		nic.out8(&mut irq, WINCE3_ISA_IO_BASE, CR_STA | CR_RD_ABORT);
+		nic.out8(&mut irq, WINCE3_ISA_IO_BASE + 0x0F, 0x1F);
+		let mut frame = vec![0xAAu8; 60];
+		frame[0..6].copy_from_slice(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+		assert!(nic.receive_frame(&mut irq, &frame, false));
+		assert_eq!(irq.events, vec![IrqEvent::RaiseFrom(IrqSource::Ne2000, WINCE3_IRQ)]);
+
+		let exported = nic.export();
+		assert_eq!(exported["isaBase"], 0x320);
+		assert_eq!(exported["irq"], 10);
+
+		let mut restored = Ne2000::default();
+		restored.import(&exported);
+		assert_eq!(restored.isa_io_base(), 0x320);
+		assert_eq!(restored.irq, 10);
+		assert!(restored.take_remap());
+	}
+
+	#[test]
+	fn is_wince3_isa_ne2000_guest_distinguishes_ce3_from_other_versions() {
+		let mut chip = crate::memory::Chipset::new(16 << 20);
+		let mut ram = crate::ram::Ram::zeroed(16 << 20);
+
+		// Standard PC PIC vector bases (0x08/0x70) never match.
+		assert!(!is_wince3_isa_ne2000_guest(&chip, &ram));
+
+		// WinCE PIC vector bases (0x40/0x48) with ECEC at 0x200040 and ne2000.dll.
+		chip.pic[0].vector_base = 0x40;
+		chip.pic[1].vector_base = 0x48;
+		ram.write_phys(0x0020_0040, b"ECEC");
+		ram.write_phys(0x0020_0044, &0x8030_0000u32.to_le_bytes());
+		ram.write_phys(0x0030_0010, &1u32.to_le_bytes());
+		ram.write_phys(0x0030_0054 + 16, &0x8030_2000u32.to_le_bytes());
+		ram.write_phys(0x0030_2000, b"ne2000.dll\0");
+
+		let encode_u16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(|c| c.to_le_bytes()).collect() };
+
+		// WinCE 2.11 (1999) stays false.
+		ram.write_phys(0x0020_1820, &encode_u16("Windows CE Kernel for i486 Built on Jun 14 1999 at 16:58:35\r\n"));
+		assert!(!is_wince3_isa_ne2000_guest(&chip, &ram));
+
+		// WinCE 3.0 (2000) matches.
+		ram.write_phys(0x0020_1820, &vec![0u8; 128]);
+		ram.write_phys(0x0020_1e78, &encode_u16("Windows CE Kernel for i486 Built on May  5 2000 at 17:15:24\r\n"));
+		assert!(is_wince3_isa_ne2000_guest(&chip, &ram));
+
+		// Removing ECEC at 0x200040 (like CE 4.20/5.00/6.00/7.00/8.00) rejects it.
+		ram.write_phys(0x0020_0040, b"\0\0\0\0");
+		assert!(!is_wince3_isa_ne2000_guest(&chip, &ram));
+	}
+
+	#[test]
+	fn wince3_snapshot_restores_ne2000_at_0x320_irq10_without_affecting_ce211_or_ce600() {
+		use std::io::Read;
+		let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+		let load = |rel: &str| -> Option<crate::machine::Machine> {
+			let p = repo.join(rel);
+			if !p.exists() {
+				return None;
+			}
+			let raw = std::fs::read(&p).ok()?;
+			let mut vds = Vec::new();
+			brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut vds).ok()?;
+			crate::machine::Machine::restore(&vds, crate::machine::MachineConfig::default()).ok()
+		};
+
+		if let Some(m3) = load("public/vibedos-states/wince3.vds.br") {
+			assert_eq!(m3.board.hw.ne2000.isa_io_base(), WINCE3_ISA_IO_BASE);
+			assert_eq!(m3.board.hw.ne2000.irq, WINCE3_IRQ);
+		}
+		if let Some(m211) = load("public/vibedos-states/wince211.vds.br") {
+			assert_eq!(m211.board.hw.ne2000.isa_io_base(), ISA_IO_BASE);
+			assert_eq!(m211.board.hw.ne2000.irq, DEFAULT_IRQ);
+		}
+		if let Some(m600) = load("public/vibedos-states/wince600.vds.br") {
+			assert_eq!(m600.board.hw.ne2000.isa_io_base(), ISA_IO_BASE);
+			assert_eq!(m600.board.hw.ne2000.irq, DEFAULT_IRQ);
+		}
 	}
 }

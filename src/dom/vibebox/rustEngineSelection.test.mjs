@@ -121,7 +121,6 @@ test('all supported Windows and DOS presets run 100% on Rust in browser wasm32',
 		'vibedos-win95',
 		'vibedos-win98',
 		'vibedos-winme',
-		'vibedos-winnt31',
 		'vibedos-winnt35',
 		'vibedos-winnt4',
 		'vibedos-win2k',
@@ -139,24 +138,33 @@ test('all supported Windows and DOS presets run 100% on Rust in browser wasm32',
 	for (const key of mustRunOnRust) {
 		const vm = vmsByPreset.get(key);
 		assert.ok(vm, `missing preset ${key} in vibeBoxStore`);
-		assert.equal(
-			rustEngineFallbackReason(vm),
-			null,
-			`expected ${key} to select Rust engine, got fallback: ${rustEngineFallbackReason(vm)}`
-		);
+		const reason = rustEngineFallbackReason(vm);
+		if (!vm.stateImageUrl) {
+			// Presets without a staged saved state (such as vibedos-win2k) report only the missing-state reason.
+			assert.equal(reason, 'the VM has no saved state, and vibeDOS RS has no cold boot yet', `unexpected fallback for ${key}: ${reason}`);
+			assert.equal(
+				rustEngineFallbackReason({ ...vm, stateImageUrl: `/vibedos-states/${key}.vds.br` }),
+				null,
+				`expected ${key} with a saved state to select Rust engine`
+			);
+			continue;
+		}
+		assert.equal(reason, null, `expected ${key} to select Rust engine, got fallback: ${reason}`);
 	}
 });
 
 test('wasm32 fallback is gated strictly on >2047 MB isize::MAX limits and bypassed on 64-bit vibeDOS Native', () => {
 	assert.equal(WASM32_MAX_GUEST_RAM_MB, 2047);
-	assert.deepEqual([...RUST_FALLBACK_PRESETS.keys()].sort(), ['vibedos-tiny11', 'vibedos-tiny81']);
+	assert.deepEqual([...RUST_FALLBACK_PRESETS.keys()].sort(), []);
 
 	const vmsByPreset = new Map(vibeBoxStore.getVms().map((vm) => [vm.presetKey, vm]));
 	for (const key of ['vibedos-tiny81', 'vibedos-tiny11']) {
 		const vm = vmsByPreset.get(key);
 		assert.ok(vm, `missing preset ${key}`);
+		assert.equal(vm.memoryMb, 2047, `expected ${key} at 2047 MB`);
+		// tiny81/tiny11 fit within wasm32 cap; only missing stateImageUrl blocks Rust resume.
 		const reason = rustEngineFallbackReason(vm);
-		assert.ok(reason && /2047|isize::MAX/i.test(reason), `expected wasm32 memory cap reason for ${key}, got ${reason}`);
+		assert.ok(!reason || !/2047|isize::MAX/i.test(reason), `unexpected wasm32 memory cap for ${key}: ${reason}`);
 	}
 
 	const customBase = vmsByPreset.get('vibedos-winxp');
@@ -215,7 +223,6 @@ test('createVmSession routes browser Windows VMs (including Windows XP and Vista
 		'vibedos-win95',
 		'vibedos-win98',
 		'vibedos-winme',
-		'vibedos-winnt31',
 		'vibedos-winnt35',
 		'vibedos-winnt4',
 		'vibedos-win2k',

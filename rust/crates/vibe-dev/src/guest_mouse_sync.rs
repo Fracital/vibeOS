@@ -25,6 +25,7 @@ const KNOWN_WIN16_USER_OFFSETS: &[usize] = &[
 	0x0003_403d, // Windows 3.0 (real mode USER.EXE ptCursor, snapshot 944x532)
 	0x0003_437d, // Windows 3.0 (real mode USER.EXE ptCursor)
 	0x0004_5737, // Windows 3.1
+	0x0042_6736, // Windows 98 SE (win98se-mister snapshot 2027-01-01)
 	0x004a_e596, // Windows 98 SE (snapshot 2026-12-31)
 	0x0044_f596, // Windows 98 SE (legacy)
 	0x011d_00d4, // Windows 95 (snapshot 2026-12-31)

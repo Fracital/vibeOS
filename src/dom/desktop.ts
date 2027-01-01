@@ -92,12 +92,20 @@ const measureBottomDockInset = (): number => {
 	if(!Number.isFinite(vh) || vh <= 0)return 0;
 	const maxInset = Math.floor(vh * 0.35);
 	let inset = 0;
-	for(const el of document.querySelectorAll<HTMLElement>('.docklike-bar, [data-wm-kind="dock"] > *')){
+	const selector = '.docklike-bar, .vo-panel[data-edge="bottom"], .vo-panel-bottom, [data-wm-kind="dock"] > *, [data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]';
+	for(const el of document.querySelectorAll<HTMLElement>(selector)){
 		if(el.hidden || el.getAttribute('aria-hidden') === 'true')continue;
+		const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+		if(cs && (cs.display === 'none' || cs.visibility === 'hidden'))continue;
 		const rect = el.getBoundingClientRect();
-		if(rect.width <= 0 || rect.height <= 0 || rect.width < rect.height)continue;
-		if(rect.top >= vh * 0.5 && rect.bottom >= vh - 12 && rect.height <= maxInset){
-			inset = Math.max(inset, Math.min(maxInset, Math.ceil(vh - rect.top)));
+		const layoutW = el.offsetWidth || rect.width;
+		const layoutH = el.offsetHeight || rect.height;
+		if(layoutW <= 0 || layoutH <= 0 || layoutW < layoutH)continue;
+		// Include bottom-edge docks even while intelligent autohide slides them below vh,
+		// so maximized windows always stop cleanly above the dock.
+		if(rect.top >= vh * 0.5 && rect.bottom >= vh - 12 && layoutH <= maxInset){
+			const fromRect = rect.top < vh ? vh - rect.top : 0;
+			inset = Math.max(inset, Math.min(maxInset, Math.ceil(Math.max(fromRect, layoutH))));
 		}
 	}
 	return inset;

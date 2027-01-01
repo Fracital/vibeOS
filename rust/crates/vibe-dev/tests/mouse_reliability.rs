@@ -212,14 +212,18 @@ fn usb_tablet_5000_moves_and_level_ioapic_remote_irr_never_wedge() {
 		tablet.process_frame(&mut ctx);
 	}
 	assert!(
-		irq.events.iter().any(|e| matches!(e, vibe_dev::device::IrqEvent::Raise(10))),
+		irq.events.iter().any(|e| matches!(
+			e,
+			vibe_dev::device::IrqEvent::Raise(10) | vibe_dev::device::IrqEvent::RaiseFrom(_, 10)
+		)),
 		"process_frame must re-assert IRQ10 while USBSTS is pending so level IOAPIC never deadlocks"
 	);
 	ioapic.raise_irq(10);
 	ioapic.lower_irq(10);
 	assert_eq!(ioapic.delivered.len(), 1, "IRQ10 delivered cleanly after EOI!");
 
-	// 6. Blast 5,000 rapid moves + wheel + clicks and verify latest state + wheel accumulation.
+	// 6. Blast 5,000 rapid moves + wheel + clicks and verify FIFO preserves the unconsumed
+	// wheel notch at the head and the latest button/position at the tail.
 	tablet.out16(&mut irq, tablet.io_base() + 0x02, 0x0001);
 	{
 		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
@@ -233,15 +237,35 @@ fn usb_tablet_5000_moves_and_level_ioapic_remote_irr_never_wedge() {
 		tablet.set_absolute_position(&mut ctx, 777.0, 555.0, 800.0, 600.0, 1, 0.0);
 	}
 	let r = tablet.report_bytes();
-	assert_eq!(r[0], 1, "latest button preserved");
 	assert_eq!(r[5] as i8, -2, "unconsumed wheel notch preserved across rapid moves");
 	arm_td(&mut ram);
 	{
 		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
 		tablet.process_frame(&mut ctx);
 	}
-	assert_eq!(ram[buf_addr as usize], 1);
 	assert_eq!(ram[buf_addr as usize + 5] as i8, -2);
+	let mut last_delivered = [0u8; 6];
+	last_delivered.copy_from_slice(&ram[buf_addr as usize..buf_addr as usize + 6]);
+	for _ in 0..40 {
+		if !tablet.is_report_pending() {
+			break;
+		}
+		tablet.out16(&mut irq, tablet.io_base() + 0x02, 0x0001);
+		arm_td(&mut ram);
+		let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+		tablet.process_frame(&mut ctx);
+		last_delivered.copy_from_slice(&ram[buf_addr as usize..buf_addr as usize + 6]);
+	}
+	assert!(!tablet.is_report_pending(), "tablet report queue should drain completely");
+	assert_eq!(last_delivered[0], 1, "latest button preserved at FIFO tail");
+	assert_eq!(
+		u16::from_le_bytes([last_delivered[1], last_delivered[2]]),
+		vibe_dev::usb_tablet::scale_to_tablet_coord(777.0, 800.0) as u16
+	);
+	assert_eq!(
+		u16::from_le_bytes([last_delivered[3], last_delivered[4]]),
+		vibe_dev::usb_tablet::scale_to_tablet_coord(555.0, 600.0) as u16
+	);
 }
 
 #[test]

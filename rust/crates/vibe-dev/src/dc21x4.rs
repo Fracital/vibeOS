@@ -538,7 +538,7 @@ impl Dc21x4 {
 	}
 }
 
-/// Detects Windows CE XIP ROM images that ship `dc21x4.dll` without `ne2000.dll` (WinCE 5.00).
+/// Detects Windows CE XIP ROM images that ship `dc21x4.dll` (WinCE 4.20 and 5.00).
 /// Checks the WinCE PIC vector bases (`0x40`/`0x48`) first so non-CE guests do zero RAM reads,
 /// then parses the `ECEC` ROMHDR module table at `PA 0x0024_0040`.
 pub fn is_wince_dc21x4_only_guest(chip: &crate::memory::Chipset, ram: &crate::ram::Ram) -> bool {
@@ -562,7 +562,6 @@ pub fn is_wince_dc21x4_only_guest(chip: &crate::memory::Chipset, ram: &crate::ra
 		return false;
 	}
 	let mut has_dc21x4 = false;
-	let mut has_ne2000 = false;
 	let mut name_buf = [0u8; 32];
 	for i in 0..nummods {
 		let mut vbuf = [0u8; 4];
@@ -580,11 +579,10 @@ pub fn is_wince_dc21x4_only_guest(chip: &crate::memory::Chipset, ram: &crate::ra
 		let name = &name_buf[..len];
 		if name.eq_ignore_ascii_case(b"dc21x4.dll") {
 			has_dc21x4 = true;
-		} else if name.eq_ignore_ascii_case(b"ne2000.dll") {
-			has_ne2000 = true;
+			break;
 		}
 	}
-	has_dc21x4 && !has_ne2000
+	has_dc21x4
 }
 
 impl Device for Dc21x4 {
@@ -763,10 +761,11 @@ mod tests {
 		chip.pic[1].vector_base = 0x48;
 		assert!(is_wince_dc21x4_only_guest(&chip, &ram));
 
-		// Adding ne2000.dll (like WinCE 4.20) returns false.
+		// Adding ne2000.dll (like WinCE 4.20) still attaches dc21x4 for Comm\DC211401\Parms.
 		ram.write_phys(0x0030_0010, &2u32.to_le_bytes());
 		ram.write_phys(0x0030_0084, &0x8030_2020u32.to_le_bytes());
+		ram.write_phys(0x0030_0084 - 0x20, &0x8030_2000u32.to_le_bytes());
 		ram.write_phys(0x0030_2020, b"ne2000.dll\0");
-		assert!(!is_wince_dc21x4_only_guest(&chip, &ram));
+		assert!(is_wince_dc21x4_only_guest(&chip, &ram));
 	}
 }

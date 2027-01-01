@@ -791,6 +791,7 @@ export class VibeDosDedicatedWorker {
 	// Windows 3.1 and 98: the cursor handle in USER's data segment and the shape it points at
 	private readonly win16CursorState = new Win16GuestCursorState();
 	private lastWin16CursorKey = '';
+	private needsCursorEraseNudge = false;
 	private readonly guestWindowSync = new GuestWindowSync();
 	private readonly win31DisplayResizer = new Win31DisplayResizer();
 	private readonly win30DisplayResizer = new Win30DisplayResizer();
@@ -958,10 +959,12 @@ export class VibeDosDedicatedWorker {
 					this.win16CursorState.restoreWin16Cursors(this.machine.memory.ram, this.machine.cpu);
 					this.xpCursorState.syncCursorLevelSuppression(this.machine.memory.ram, this.machine.cpu.mmu.cr4, false);
 					this.lastWin16CursorKey = '';
+					this.needsCursorEraseNudge = false;
 					this.cursorSprites.setCurrentKnown(0);
 					this.cursorSprites.setSuppressedInRam(false);
 				} else if (this.hostDomCursorActive && !prevHostDomActive) {
 					this.lastWin16CursorKey = '';
+					this.needsCursorEraseNudge = true;
 				}
 				// the host stopped drawing the cursor: repaint the whole frame from VRAM so the
 				// guest's own cursor, erased from earlier frames, shows again where it is
@@ -1339,6 +1342,7 @@ export class VibeDosDedicatedWorker {
 			this.lastCursorShapeKey = '';
 			this.win16CursorState.reset();
 			this.lastWin16CursorKey = '';
+			this.needsCursorEraseNudge = true;
 			this.guestWindowSync.reset();
 			this.win31DisplayResizer.reset();
 			this.win30DisplayResizer.reset();
@@ -1388,6 +1392,7 @@ export class VibeDosDedicatedWorker {
 					this.machine.usbTablet.setAbsolutePosition(nx, cy, restoredScreen.width, restoredScreen.height, 0, 0);
 					this.lastMouseX = nx;
 					this.lastMouseY = cy;
+					this.needsCursorEraseNudge = false;
 				}
 			}
 			this.lastAotIdleKey = '';
@@ -1808,6 +1813,9 @@ export class VibeDosDedicatedWorker {
 			this.lastCursorShapeKey = '';
 			this.win16CursorState.reset();
 			this.lastWin16CursorKey = '';
+			// Initial boot from a saved state (stateBytes) restores a baked software cursor just like
+			// restore-state; arm the 1px erase nudge so DISPLAY.DRV / win32k clears it on tick 0.
+			this.needsCursorEraseNudge = Boolean(capturedInitialFrame || msg.stateBytes);
 			this.guestWindowSync.reset();
 			this.win31DisplayResizer.reset();
 			this.win30DisplayResizer.reset();
@@ -1936,6 +1944,18 @@ export class VibeDosDedicatedWorker {
 				!this.guestMouseSync.isActive() &&
 				!this.guestMouseSync.detect(ram, screenForSync.width, screenForSync.height, false, false));
 		if (!skipLegacySync) {
+			// If a snapshot cursor is still baked on screen when the first host pointer event
+			// arrives, blank its RAM shape and nudge 1px from its original position BEFORE
+			// guestMouseSync.apply overwrites ptCursor (otherwise DISPLAY.DRV erases at the new
+			// coordinate and leaves a phantom arrow stuck at the snapshot center).
+			if (this.needsCursorEraseNudge && this.hostDomCursorActive) {
+				if (!this.guestMouseSync.isActive()) {
+					this.guestMouseSync.detect(ram, screenForSync.width, screenForSync.height, false, true);
+				}
+				if (this.guestMouseSync.isActive()) {
+					this.reportXpCursorShape(machine);
+				}
+			}
 			const synced = mask !== this.lastMouseButtons
 				? this.guestMouseSync.apply(machine, tx, ty, this.lastMouseButtons) &&
 					this.guestMouseSync.apply(machine, tx, ty, mask)
@@ -2060,6 +2080,7 @@ export class VibeDosDedicatedWorker {
 		if (this.hostDomCursorActive && !trapped) {
 			if (this.ntCursorState.blankSystemCursors(machine.memory.ram, machine.cpu.mmu.cr4) > 0) {
 				this.cursorSprites.setSuppressedInRam(true);
+				this.maybeNudgeEraseBakedCursor(machine);
 			}
 		} else {
 			this.ntCursorState.restoreSystemCursors(machine.memory.ram, machine.cpu.mmu.cr4);
@@ -2101,7 +2122,10 @@ export class VibeDosDedicatedWorker {
 		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
 		if (shape && this.hostDomCursorActive && !trapped) {
 			const blanked = state.blankSystemCursors(ram, cr4);
-			if (blanked > 0) this.cursorSprites.setSuppressedInRam(true);
+			if (blanked > 0) {
+				this.cursorSprites.setSuppressedInRam(true);
+				this.maybeNudgeEraseBakedCursor(machine);
+			}
 		} else if (!this.hostDomCursorActive || trapped) {
 			state.restoreSystemCursors(ram, cr4);
 			this.cursorSprites.setSuppressedInRam(false);
@@ -2113,6 +2137,26 @@ export class VibeDosDedicatedWorker {
 		if (key === this.lastCursorShapeKey) return;
 		this.lastCursorShapeKey = key;
 		this.post({ type: 'guest-cursor-shape', name, hidden, set });
+	}
+
+	// Nudges the guest pointer by 1px once after RAM cursor blanking so DISPLAY.DRV / win32k
+	// erases any stale software cursor baked into the restored snapshot framebuffer.
+	// Matches rust/crates/vibe-box/src/engine.rs maybe_nudge_erase_baked_cursor().
+	private maybeNudgeEraseBakedCursor(machine: VibeDosMachine): void {
+		if (!this.needsCursorEraseNudge || !this.hostDomCursorActive) return;
+		if (!machine.svga.isEnabled() && machine.vga.isTextMode()) return;
+		const screen = machine.getScreenSize();
+		if (screen.width <= 0 || screen.height <= 0) return;
+		this.needsCursorEraseNudge = false;
+		if (machine.isAbsoluteMouseActive()) {
+			const cx = Math.floor(screen.width / 2);
+			const cy = Math.floor(screen.height / 2);
+			const nx = cx > 0 ? cx - 1 : Math.min(screen.width - 1, cx + 1);
+			machine.setMouseState(nx, cy, 0);
+			return;
+		}
+		machine.moveMouseDelta(1, 0, 0);
+		machine.cpu.halted = false;
 	}
 
 	// a new handle/shape is decoded before blanking and posted once; the host keeps the image
@@ -2128,6 +2172,9 @@ export class VibeDosDedicatedWorker {
 			return;
 		}
 		const hit = this.win16CursorState.read(ram, machine.cpu, ptCursorPa, true);
+		if (hit) {
+			this.maybeNudgeEraseBakedCursor(machine);
+		}
 		const key = hit ? `${hit.handle}:${hit.shapePa}` : '';
 		if (key === this.lastWin16CursorKey) return;
 		this.lastWin16CursorKey = key;

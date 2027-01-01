@@ -1617,7 +1617,11 @@ export class Win16GuestCursorState {
 		// Decode the real AND/XOR bitmap first before blanking guest RAM.
 		const image = decodeWin16CursorShape(ram, shapePa, handle);
 		this.cachedImages.set(cacheKey, image);
-		if (blankInRam && !displayNeutralized) {
+		if (blankInRam && !displayManagedByHost) {
+			// Blank CURSORSHAPE masks even when DISPLAY.DRV MoveCursor is patched to SetCursor(NULL):
+			// Win98 leaves SetCursor(lpShape) unpatched, so the first jump can redraw the arrow from
+			// an unblanked shape before MoveCursor runs again. restoreWin16Cursors() restores both.
+			void displayNeutralized;
 			const original = blankWin16CursorShape(ram, shapePa);
 			if (original) {
 				this.savedShapes.set(shapePa, {

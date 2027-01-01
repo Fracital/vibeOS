@@ -631,9 +631,26 @@ impl S3Trio64 {
 		s3_crtc: &[u8],
 		out: &mut Vec<u32>,
 	) -> (u32, u32) {
+		self.render_with_crtc_cursor(vram, dac, crtc_regs, s3_crtc, false, out)
+	}
+
+	/// Renders with optional S3 hardware cursor suppression when the host draws the cursor.
+	pub fn render_with_crtc_cursor(
+		&self,
+		vram: &[u8],
+		dac: &[u8],
+		crtc_regs: &[u8],
+		s3_crtc: &[u8],
+		hide_cursor: bool,
+		out: &mut Vec<u32>,
+	) -> (u32, u32) {
 		let fb_offset = Self::crtc_start_offset_bytes(crtc_regs);
-		let cursor = Self::read_cursor_state(s3_crtc);
-		self.render_at(vram, dac, fb_offset, Some(&cursor), out)
+		if hide_cursor {
+			self.render_at(vram, dac, fb_offset, None, out)
+		} else {
+			let cursor = Self::read_cursor_state(s3_crtc);
+			self.render_at(vram, dac, fb_offset, Some(&cursor), out)
+		}
 	}
 
 	fn render_at(

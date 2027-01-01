@@ -827,8 +827,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		appId: 'emulator',
 		title: 'vibeBox Manager',
 		icon: VBOX_WINDOW_ICON,
-		width: 760,
-		height: 500,
+		width: 920,
+		height: 560,
 		minWidth: 540,
 		minHeight: 360,
 		position: 'center',
@@ -2307,7 +2307,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				leftCol.className = 'vibebox-details-col';
 
 				const rightCol = document.createElement('div');
-				rightCol.className = 'vibebox-details-col';
+				rightCol.className = 'vibebox-details-col vibebox-details-preview-col';
 
 				// General
 				const generalRows: Array<[string, string]> = [

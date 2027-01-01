@@ -73,7 +73,10 @@ const HTML_STAND_IN_CONTROL_CLASSES = new Set([
 // a top-level window that becomes the active window when it is shown: not a tool window,
 // a WS_EX_NOACTIVATE window or a captionless popup (combo box lists, tooltips, menus)
 function isBorderlessPopup(snap: Win32WindowSnapshot): boolean {
-	return (snap.style & WS_POPUP) !== 0 && (snap.style & WS_CAPTION) !== WS_CAPTION;
+	if ((snap.style & WS_CAPTION) === WS_CAPTION) return false;
+	if ((snap.style & WS_POPUP) !== 0) return true;
+	// Windows CE 1.0 popup menus (class "MNU") omit WS_POPUP and use WS_EX_TOOLWINDOW | WS_BORDER.
+	return snap.className.toLowerCase() === 'mnu';
 }
 
 function isActivatingWindow(snap: Win32WindowSnapshot): boolean {
@@ -2589,6 +2592,10 @@ const RENDERER_CSS = `
 	max-width: 100%;
 	max-height: calc(100% - 30px);
 	overflow: auto;
+}
+.w32-window.w32-embedded-secondary.w32-borderless {
+	max-width: 100%;
+	max-height: 100%;
 }
 .w32-window.w32-embedded-secondary.w32-borderless > .w32-client {
 	max-height: 100%;
@@ -6047,7 +6054,7 @@ export class Win32HtmlRenderer {
 	private pendingMove: { hwnd: number; x: number; y: number; buttons: number } | null = null;
 	private moveFlushRaf = 0;
 	private moveFlushTimer: ReturnType<typeof setTimeout> | null = null;
-	private readonly rectCache = new WeakMap<HTMLElement, DOMRect>();
+	private rectCache = new WeakMap<HTMLElement, DOMRect>();
 	private readonly observedRectEls = new Set<HTMLElement>();
 	private rectResizeObserver: ResizeObserver | null = null;
 	private readonly docClickHandler: (ev: MouseEvent) => void;
@@ -6173,6 +6180,17 @@ export class Win32HtmlRenderer {
 		this.rectCache.delete(el);
 	}
 
+	public invalidateRectCache(): void {
+		this.rectCache = new WeakMap<HTMLElement, DOMRect>();
+	}
+
+	private isScaledViewport(): boolean {
+		return (
+			this.container.dataset.scaledViewport === '1' ||
+			this.desktopEl.dataset.scaledViewport === '1'
+		);
+	}
+
 	private invalidateAllRects(): void {
 		for (const el of this.observedRectEls) {
 			this.rectCache.delete(el);
@@ -6190,6 +6208,11 @@ export class Win32HtmlRenderer {
 	}
 
 	private getCachedRect(el: HTMLElement): DOMRect {
+		// Scaled viewports (e.g. CE 1.0) can move or transform without resizing child canvases,
+		// leaving cached DOMRects stale after maximize, restore, or window drags.
+		if (this.isScaledViewport()) {
+			return el.getBoundingClientRect();
+		}
 		let rect = this.rectCache.get(el);
 		if (!rect) {
 			rect = el.getBoundingClientRect();
@@ -8721,10 +8744,13 @@ export class Win32HtmlRenderer {
 			const frame = this.fbCache.get(hwnd);
 			const maxW = Math.max(1, frame?.width || canvas.width || Math.round(rect.width));
 			const maxH = Math.max(1, frame?.height || canvas.height || Math.round(rect.height));
-			// Child canvases are sized 1:1 to their own guest client framebuffer, so
-			// map pointer offsets directly into child client pixels without scaling.
-			const rawX = Math.floor(ev.clientX - rect.left);
-			const rawY = Math.floor(ev.clientY - rect.top);
+			const scaled = this.isScaledViewport();
+			const rawX = scaled
+				? Math.floor((ev.clientX - rect.left) * (rect.width > 0 ? maxW / rect.width : 1))
+				: Math.floor(ev.clientX - rect.left);
+			const rawY = scaled
+				? Math.floor((ev.clientY - rect.top) * (rect.height > 0 ? maxH / rect.height : 1))
+				: Math.floor(ev.clientY - rect.top);
 			const captured =
 				typeof PointerEvent !== 'undefined' &&
 				ev instanceof PointerEvent &&
@@ -9245,7 +9271,9 @@ export class Win32HtmlRenderer {
 		// unscaled canvases (such as embedded dialogs and multi-child windows), and
 		// proportional scaling only for genuinely CSS-scaled surfaces (pure-canvas / external).
 		const isScaledCanvas = (): boolean =>
-			rec.root.classList.contains('w32-pure-canvas') || rec.root.classList.contains('w32-external-secondary');
+			this.isScaledViewport() ||
+			rec.root.classList.contains('w32-pure-canvas') ||
+			rec.root.classList.contains('w32-external-secondary');
 
 		const getClientCoords = (ev: MouseEvent): { x: number; y: number } => {
 			const rect = this.getCachedRect(rec.canvas);
@@ -9281,9 +9309,19 @@ export class Win32HtmlRenderer {
 			}
 			const ctrlEl = target?.closest<HTMLElement>('.w32-ctrl[data-hwnd]');
 			const targetHwnd = ctrlEl ? (Number(ctrlEl.dataset.hwnd) || rec.hwnd) : rec.hwnd;
-			const rect = (ctrlEl ?? rec.clientArea).getBoundingClientRect();
-			const x = Math.max(0, Math.floor(ev.clientX - rect.left));
-			const y = Math.max(0, Math.floor(ev.clientY - rect.top));
+			const targetEl = ctrlEl ?? rec.clientArea;
+			const rect = targetEl.getBoundingClientRect();
+			const scaled = this.isScaledViewport();
+			const logicalW = targetEl.offsetWidth || Math.round(rect.width);
+			const logicalH = targetEl.offsetHeight || Math.round(rect.height);
+			const x = Math.max(
+				0,
+				Math.floor((ev.clientX - rect.left) * (scaled && rect.width > 0 ? logicalW / rect.width : 1)),
+			);
+			const y = Math.max(
+				0,
+				Math.floor((ev.clientY - rect.top) * (scaled && rect.height > 0 ? logicalH / rect.height : 1)),
+			);
 			this.flushPendingMove();
 			this.emitHostMessage({ type: 'mouse-event', hwnd: targetHwnd, kind: 'rdown', x, y, buttons: MK_RBUTTON });
 			this.emitHostMessage({ type: 'mouse-event', hwnd: targetHwnd, kind: 'rup', x, y, buttons: 0 });

@@ -626,11 +626,20 @@ vb_install_into_dir() {
 		vb_run_sudo mkdir -p "$VB_DEST_DIR" || return 1
 		vb_run_sudo cp "$VB_STAGED_BIN" "$VB_TMP_BIN" || return 1
 		vb_run_sudo chmod 0755 "$VB_TMP_BIN" || return 1
+		# Smoke-test before replacing an existing binary so an incompatible build never bricks `vibebox update`.
+		if ! VB_PRECHECK_OUT="$("$VB_TMP_BIN" --version 2>&1)"; then
+			vb_run_sudo rm -f "$VB_TMP_BIN" 2>/dev/null || true
+			vb_die "staged binary failed pre-install smoke check (--version): $VB_PRECHECK_OUT"
+		fi
 		vb_run_sudo mv -f "$VB_TMP_BIN" "$VB_FINAL_BIN" || return 1
 	else
 		mkdir -p "$VB_DEST_DIR" || return 1
 		cp "$VB_STAGED_BIN" "$VB_TMP_BIN" || return 1
 		chmod 0755 "$VB_TMP_BIN" || return 1
+		if ! VB_PRECHECK_OUT="$("$VB_TMP_BIN" --version 2>&1)"; then
+			rm -f "$VB_TMP_BIN" 2>/dev/null || true
+			vb_die "staged binary failed pre-install smoke check (--version): $VB_PRECHECK_OUT"
+		fi
 		mv -f "$VB_TMP_BIN" "$VB_FINAL_BIN" || return 1
 	fi
 
@@ -646,6 +655,27 @@ vb_install_into_dir() {
 	VB_INSTALLED_BIN="$VB_FINAL_BIN"
 	VB_INSTALLED_DIR="$VB_DEST_DIR"
 	return 0
+}
+
+vb_cleanup_shadowing_local_bin() {
+	# Remove stale copies in ~/.local/bin that shadow a fresh /usr/local/bin install on PATH.
+	VB_PRIM_DIR="$1"
+	[ -n "${HOME:-}" ] || return 0
+	VB_SHADOW_DIR="${HOME%/}/.local/bin"
+	[ "$VB_SHADOW_DIR" != "$VB_PRIM_DIR" ] || return 0
+	[ -d "$VB_SHADOW_DIR" ] || return 0
+	for VB_NAME in vibebox vibedos vibeos; do
+		VB_SHADOW_PATH="${VB_SHADOW_DIR}/${VB_NAME}"
+		VB_PRIM_PATH="${VB_PRIM_DIR}/${VB_NAME}"
+		if [ -e "$VB_SHADOW_PATH" ] || [ -L "$VB_SHADOW_PATH" ]; then
+			if [ "$VB_SHADOW_PATH" -ef "$VB_PRIM_PATH" ] 2>/dev/null; then
+				continue
+			fi
+			if [ -e "$VB_PRIM_PATH" ] && rm -f "$VB_SHADOW_PATH" 2>/dev/null; then
+				vb_log "removed stale shadowing $VB_SHADOW_PATH (now using $VB_PRIM_PATH)"
+			fi
+		fi
+	done
 }
 
 vb_select_and_install() {
@@ -678,11 +708,13 @@ vb_select_and_install() {
 
 	if [ "$(id -u 2>/dev/null || printf '1')" = "0" ] || vb_dir_writable_or_creatable "/usr/local/bin"; then
 		if vb_install_into_dir "/usr/local/bin" 0; then
+			vb_cleanup_shadowing_local_bin "/usr/local/bin"
 			return 0
 		fi
 	elif vb_can_prompt_sudo; then
 		vb_log "installing into /usr/local/bin via sudo (pass --prefix ~/.local to install without sudo)..."
 		if vb_install_into_dir "/usr/local/bin" 1; then
+			vb_cleanup_shadowing_local_bin "/usr/local/bin"
 			return 0
 		fi
 		vb_warn "sudo install into /usr/local/bin did not succeed; falling back to ~/.local/bin"
