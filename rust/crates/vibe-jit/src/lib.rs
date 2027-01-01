@@ -3142,8 +3142,8 @@ fn trace_tramp3_site(st: &JitState) {
 		unsafe { std::ptr::copy_nonoverlapping(st.mem_base.add(lin as usize), buf.as_mut_ptr(), len as usize) };
 	}
 	eprintln!(
-		"[jit-tramp3] rip=0x{:x} mode={} cpl={} page=0x{:x} bytes={:02x?}",
-		st.rip, st.mode, st.cpl, st.code_page, &buf[..len as usize]
+		"[jit-tramp3] rip=0x{:x} mode={} cpl={} page=0x{:x} rcx=0x{:x} bytes={:02x?}",
+		st.rip, st.mode, st.cpl, st.code_page, st.gpr[1], &buf[..len as usize]
 	);
 }
 
@@ -4562,6 +4562,13 @@ impl Jit {
 			}
 		}
 		hot
+	}
+
+	/// True when background worker backlog is raising `hot_threshold()` above `opts.hot`.
+	#[cfg(feature = "machine")]
+	#[inline(always)]
+	pub(crate) fn is_backpressured(&self) -> bool {
+		self.opts.hot > 1 && self.pool.is_some() && self.in_flight >= 256
 	}
 
 	/// Blocks currently compiled (machine mode bounds code memory with a full flush).

@@ -471,7 +471,9 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 53 to 54 for packing ss_big into JmpEntry.len bit 31 (!is64) and chaining
 // 16-bit PM MOV SS.big flips, hoisted branch2 store_state_mode, single-predecessor forward
 // TLB/seg cache propagation, and 16/32-bit CB_IO_IOPB=0xEA in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 54;
+// Bumped from 54 to 55 for 16/32-bit INVALID_TLB_PAGE_32 sentinel (cuts emit_tlb_cache_check
+// 4->2 ops), is_u32_clean mask_w(32) skip, and 32-bit non-flat SS.big / ss_flat checks in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 55;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

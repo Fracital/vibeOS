@@ -2037,7 +2037,8 @@ enum BaseTag {
 #[derive(Clone, Copy)]
 struct TlbCacheEntry {
 	tag: BaseTag,
-	/// Valid 4 KiB-aligned canonical page address (low 12 bits == 0), or sentinel `1` if invalid.
+	/// Valid 4 KiB-aligned canonical page address (low 12 bits == 0), or invalid sentinel
+	/// (`1` in 64-bit mode, `INVALID_TLB_PAGE_32` in 16/32-bit mode).
 	page: Value,
 	/// `host_page.wrapping_sub(page)` when `page != 1`.
 	addend: Value,
@@ -2656,13 +2657,38 @@ impl Tr<'_, '_> {
 	// ---- registers ----
 
 	#[inline]
+	fn is_u32_clean(&self, v: Value) -> bool {
+		if self.b.func.dfg.value_type(v) != types::I64 {
+			return false;
+		}
+		let cranelift_codegen::ir::ValueDef::Result(inst, 0) = self.b.func.dfg.value_def(v) else {
+			return false;
+		};
+		let data = &self.b.func.dfg.insts[inst];
+		match data.opcode() {
+			cranelift_codegen::ir::Opcode::Uextend => {
+				let arg = self.b.func.dfg.inst_args(inst)[0];
+				self.b.func.dfg.value_type(arg).bits() <= 32
+			}
+			cranelift_codegen::ir::Opcode::Iconst => matches!(
+				data,
+				cranelift_codegen::ir::InstructionData::UnaryImm { imm, .. }
+					if (imm.bits() as u64) <= u32::MAX as u64
+			),
+			_ => false,
+		}
+	}
+
+	#[inline]
 	fn mask_w(&mut self, v: Value, bits: u32) -> Value {
 		match bits {
 			64.. => v,
-			// Emit ireduce+uextend instead of band_imm_s(0xFFFF_FFFF): on x86-64
-			// 0xFFFF_FFFF does not fit in sign-extended imm32, so Cranelift loads it
-			// from the constant pool (`and r64, [rip+disp]`) instead of `mov r32, r32`.
+			// Skip ireduce+uextend when the SSA value is already zero-extended from <=32 bits;
+			// otherwise emit ireduce+uextend (mov r32, r32) instead of a constant-pool band.
 			32 => {
+				if self.is_u32_clean(v) {
+					return v;
+				}
 				let lo = self.b.ins().ireduce(types::I32, v);
 				self.b.ins().uextend(types::I64, lo)
 			}
@@ -3369,6 +3395,12 @@ impl Tr<'_, '_> {
 		}
 	}
 
+	fn invalid_tlb_page(&mut self) -> Value {
+		// Keep bit 0 set so RipPage/last_lin checks (`page & 1 == 0`) stay valid in all modes.
+		const INVALID_TLB_PAGE_32: u64 = 0x0000_0001_0000_0001;
+		self.c(if self.is64() { 1 } else { INVALID_TLB_PAGE_32 })
+	}
+
 	fn tlb_cache_store(&mut self, entry: TlbCacheEntry, is_write: bool) {
 		let cache = if is_write { &mut self.tlb_cache_w } else { &mut self.tlb_cache_r };
 		if let Some(pos) = cache.iter().position(|e| e.tag == entry.tag) {
@@ -3388,12 +3420,16 @@ impl Tr<'_, '_> {
 			self.b.ins().icmp(IntCC::Equal, lin_page, cached.page)
 		} else if size <= 4096 {
 			// Unsigned range check covers both page match and crossing in one compare.
-			// Valid pages have bit 0 == 0 while invalid sentinel 1 has bit 0 == 1;
-			// shifting bit 0 to bit 63 forces sentinel 1 above (4096 - size) for every `lin`.
+			// In 16/32-bit modes, lin is masked to 32 bits and INVALID_TLB_PAGE_32 (0x1_0000_0001)
+			// is always > u32::MAX, so (lin - sentinel) cannot fall in 0..=(4096 - size).
 			let delta = self.b.ins().isub(lin, cached.page);
-			let invalid = self.b.ins().ishl_imm_s(cached.page, 63);
-			let combined = self.b.ins().bor(delta, invalid);
-			self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, combined, (4096 - size) as i64)
+			let checked = if self.is64() {
+				let invalid = self.b.ins().ishl_imm_s(cached.page, 63);
+				self.b.ins().bor(delta, invalid)
+			} else {
+				delta
+			};
+			self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, checked, (4096 - size) as i64)
 		} else {
 			let lin_page = self.b.ins().band_imm_s(lin, !0xFFFi64);
 			let end = self.b.ins().iadd_imm_s(lin, (size - 1) as i64);
@@ -3749,7 +3785,7 @@ impl Tr<'_, '_> {
 				if tag.is_some() {
 					let (sp, sa) = match cached {
 						Some(c) => (c.page, c.addend),
-						None => (self.c(1), self.c(0)),
+						None => (self.invalid_tlb_page(), self.c(0)),
 					};
 					self.b.ins().jump(done, &[BlockArg::Value(sv), BlockArg::Value(sp), BlockArg::Value(sa)]);
 				} else {
@@ -3876,7 +3912,7 @@ impl Tr<'_, '_> {
 				if tag.is_some() {
 					let (sp, sa) = match cached {
 						Some(c) => (c.page, c.addend),
-						None => (self.c(1), self.c(0)),
+						None => (self.invalid_tlb_page(), self.c(0)),
 					};
 					svals.push(BlockArg::Value(sp));
 					svals.push(BlockArg::Value(sa));
@@ -4013,7 +4049,7 @@ impl Tr<'_, '_> {
 				if tag.is_some() {
 					let (sp, sa) = match cached {
 						Some(c) => (c.page, c.addend),
-						None => (self.c(1), self.c(0)),
+						None => (self.invalid_tlb_page(), self.c(0)),
 					};
 					self.b.ins().jump(done, &[BlockArg::Value(sp), BlockArg::Value(sa)]);
 				} else {
@@ -4129,7 +4165,7 @@ impl Tr<'_, '_> {
 				if tag.is_some() {
 					let (sp, sa) = match cached {
 						Some(c) => (c.page, c.addend),
-						None => (self.c(1), self.c(0)),
+						None => (self.invalid_tlb_page(), self.c(0)),
 					};
 					self.b.ins().jump(done, &[BlockArg::Value(sp), BlockArg::Value(sa)]);
 				} else {
@@ -8546,9 +8582,10 @@ impl Tr<'_, '_> {
 			let new_ss_big = self.b.ins().uload32(mf(), self.st, offset_of!(JitState, ss_big) as i32);
 			let same_big = self.b.ins().icmp_imm_s(IntCC::Equal, new_ss_big, self.ss_big as i64);
 			let saved_dirty = self.rflags_dirty;
-			if self.mode == 16 {
-				// In 16-bit PM, chain SS.big flips (0x10 <-> 0x60) via jmp_cache using new_ss_big
-				// in len bit 31 instead of setting OFF_INHIBIT=1 and exiting code 2 (747K exits in win2k NTLDR).
+			if self.mode == 16 || !self.flat_segs {
+				// In 16-bit PM and 32-bit non-flat PM (flat_segs=false already emits bounds checks),
+				// chain SS.big flips via jmp_cache using new_ss_big in len bit 31 instead of setting
+				// OFF_INHIBIT=1 and exiting code 2 (win2k NTLDR and win98 QT_Thunk returns).
 				let pm_no_irq_bb = self.b.create_block();
 				let pm_same_bb = self.b.create_block();
 				let pm_flip_bb = self.b.create_block();
@@ -8587,13 +8624,40 @@ impl Tr<'_, '_> {
 				let new_ss_bit = self.b.ins().ishl_imm_s(new_ss_big, 31);
 				self.emit_jmp_cache_exit_full(nv_fl, Some(self.next), true, Some(new_ss_bit));
 			} else {
-				let can_chain = self.b.ins().band(no_irq, same_big);
+				// 32-bit flat_segs=true: verify SS kept flat bounds (base=0, min=0, limit=u32::MAX)
+				// before chaining so a non-flat SS with D/B=1 cannot enter flat_segs=true blocks.
+				let pm_no_irq_bb = self.b.create_block();
 				let pm_chain_bb = self.b.create_block();
+				let pm_exit_bb = self.b.create_block();
 				let pm_inh_bb = self.b.create_block();
 				self.b.set_cold_block(pm_inh_bb);
-				self.b.ins().brif(can_chain, pm_chain_bb, &[], pm_inh_bb, &[]);
+				self.b.set_cold_block(pm_exit_bb);
+				self.b.ins().brif(no_irq, pm_no_irq_bb, &[], pm_inh_bb, &[]);
 
 				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
+				self.b.switch_to_block(pm_no_irq_bb);
+				let ss_base = self.b.ins().load(types::I64, mf(), self.st, off_seg_base(SS));
+				let ss_min = self.b.ins().uload32(mf(), self.st, off_seg_min(SS));
+				let ss_lim = self.b.ins().uload32(mf(), self.st, off_seg_limit(SS));
+				let b0 = self.b.ins().icmp_imm_s(IntCC::Equal, ss_base, 0);
+				let m0 = self.b.ins().icmp_imm_s(IntCC::Equal, ss_min, 0);
+				let lf = self.b.ins().icmp_imm_s(IntCC::Equal, ss_lim, u32::MAX as i64);
+				let ss_flat = self.b.ins().band(b0, m0);
+				let ss_flat = self.b.ins().band(ss_flat, lf);
+				let can_chain = self.b.ins().band(same_big, ss_flat);
+				self.b.ins().brif(can_chain, pm_chain_bb, &[], pm_exit_bb, &[]);
+
+				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
+				self.b.switch_to_block(pm_exit_bb);
+				let nv_ex = self.c(self.next);
+				self.store_state(nv_ex);
+				let two_ex = self.b.ins().iconst(types::I32, 2);
+				self.b.ins().return_(&[two_ex]);
+
+				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
 				self.b.switch_to_block(pm_inh_bb);
 				let one = self.b.ins().iconst(types::I32, 1);
 				self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
@@ -8603,6 +8667,7 @@ impl Tr<'_, '_> {
 				self.b.ins().return_(&[two]);
 
 				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
 				self.b.switch_to_block(pm_chain_bb);
 				self.invalidate_tlb_seg(SS);
 				let nv_ch = self.c(self.next);
