@@ -496,6 +496,10 @@ pub struct JitExecutor {
 	last_exec_hit_jit: bool,
 	/// Reusable scratch buffer for multi-page `board.hw.code_writes` drains.
 	code_writes_buf: Vec<u64>,
+	/// Last page that had a partial SMC invalidation (`u64::MAX` when none).
+	smc_burst_page: u64,
+	/// Guest `icount` of `smc_burst_page`'s last partial SMC invalidation.
+	smc_burst_icount: u64,
 	/// VIBE_JIT_PROFILE: count the instructions left to the interpreter, by encoding
 	profile: bool,
 	/// VIBE_JIT_PROFILE_MISSES=1: disable `misses_fast` and decode every miss opcode with iced_x86
@@ -514,7 +518,7 @@ pub struct JitExecutor {
 	hot_jmp_hits: u64,
 	hot_jmp_misses: u64,
 	cpl_switches: u64,
-	/// Cached VIBE_JIT_ARENA_MB limit (None = 512 MiB in 64-bit mode, 64 MiB otherwise)
+	/// Cached VIBE_JIT_ARENA_MB limit (None = 512 MiB in 64-bit mode, 384 MiB otherwise)
 	max_arena_bytes: Option<usize>,
 	/// Cached VIBE_PERF_BREAKDOWN=1 flag (zero overhead when false)
 	perf_breakdown: bool,
@@ -538,6 +542,10 @@ pub struct JitExecutor {
 	vcpu_pending: [VcpuPending; VCPU_TRACK],
 	overflow_pending: bool,
 	last_budget_tail: bool,
+	/// Cached slot-arming key `(active_idx, cur_jmp_key, apic_id, can_swap_cr3)` so repeated
+	/// same-context `execute()` calls skip the 64-slot scan and `ctx` table rebuild.
+	/// Invalidated on any slot switch, eviction, dirty mark, code write, CPL/CR3 change, or `!paged`.
+	arm_cache_key: Option<(usize, JmpKey, usize, bool)>,
 	/// 1-bit-per-4KiB-page watched-code bitmap for unpaged flat-RAM writes.
 	code_watch: Vec<u8>,
 	/// Cached fetch code-page translations to skip 4-level page walks across calls.
@@ -827,6 +835,8 @@ impl JitExecutor {
 				.clamp(16, 1024),
 			last_exec_hit_jit: false,
 			code_writes_buf: Vec::new(),
+			smc_burst_page: u64::MAX,
+			smc_burst_icount: 0,
 			misses: HashMap::new(),
 			exit_reasons: HashMap::new(),
 			exit_rips: HashMap::new(),
@@ -862,6 +872,7 @@ impl JitExecutor {
 			vcpu_pending: [VcpuPending::default(); VCPU_TRACK],
 			overflow_pending: false,
 			last_budget_tail: false,
+			arm_cache_key: None,
 			code_watch: Vec::new(),
 			code_page_cache: [(u64::MAX, 0); CODE_PAGE_CACHE_SIZE],
 			last_code_tlb_key: (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0),
@@ -1037,6 +1048,7 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 	fn invalidate_code_page_cache(&mut self) {
 		self.code_page_cache = [(u64::MAX, 0); CODE_PAGE_CACHE_SIZE];
 		self.last_code_tlb_key = (u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0);
+		self.arm_cache_key = None;
 	}
 
 	fn translate_code_page_with_key_slot(
@@ -1717,13 +1729,33 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		(lin.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - MISS_BITS)) as usize
 	}
 
-	fn handle_code_write_page(&mut self, board: &mut Board, page: u64) {
+	fn handle_code_write_page(&mut self, board: &mut Board, page: u64, icount: u64) {
 		// watched pages are RAM pages (code_xlate only hands out what the bus reads)
 		let p = page as usize;
 		let ram: &[u8] = &board.hw.ram;
 		let now = ram.get(p..p + 0x1000).unwrap_or(&[]);
 		let ranges = match self.jit.as_mut() {
-			Some(j) => j.page_written(page, now),
+			Some(j) => {
+				let res = j.page_written(page, now);
+				match res {
+					Some(ref r) if !r.is_empty() => {
+						if self.smc_burst_page == page
+							&& icount.saturating_sub(self.smc_burst_icount) <= 512
+						{
+							// Drop the remaining blocks on a hot SMC write burst so the writer
+							// completes in JIT instead of trapping once per remaining block.
+							j.drop_page(page);
+							self.smc_burst_page = u64::MAX;
+							Some(Vec::new())
+						} else {
+							self.smc_burst_page = page;
+							self.smc_burst_icount = icount;
+							res
+						}
+					}
+					_ => res,
+				}
+			}
 			None => Some(Vec::new()),
 		};
 		match ranges {
@@ -2475,6 +2507,10 @@ fn trace_port_miss(kind: &'static str, port: u16, size: u8, val: u32) {
 }
 
 unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
+	// Bochs VGA BIOS debug console port (0x0500); drop in-place to avoid >30k TrampCode3 exits per boot.
+	if port == 0x0500 {
+		return 1;
+	}
 	if !matches!(
 		port,
 		// Exclude 0x0064 (KBC reset), 0x0604..=0x0605 (ACPI poweroff), and 0x0CF9 (ACPI RESET_REG)
@@ -3072,11 +3108,8 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		st.seg_min[s] = min;
 		st.seg_limit[s] = limit;
 	}
-	let irq_pending = (board.hw.bsp_nmi
-		|| board.hw.chip.has_pending_irq()
-		|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
-	st.irq_pending = irq_pending;
-	st.irr_class = board.hw.lapic.highest_irr_class();
+	refresh_irq_pending(board, st);
+	let irq_pending = st.irq_pending;
 
 	// On x86 paging, CPL 0/1/2 share supervisor page permissions (only CPL==3 uses user permissions).
 	// Exit Jit::run across supervisor ring transitions (e.g. WinCE CPL 1<->0): keeping same_supv_ring=true
@@ -3164,7 +3197,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| !cs_sel_ok
 		|| cpu.seg[vibe_cpu::CS].big != saved_seg[vibe_cpu::CS].big
 		|| !ss_sel_ok
-		|| cpu.seg[SS].big != saved_seg[SS].big
+		|| (!ss_64_ok && cpu.seg[SS].big != saved_seg[SS].big)
 		|| (irq_pending != 0 && (cpu.rflags & FLAG_IF) != 0);
 	// Clear RAS whenever CS or CPL changes: exit_ret matches only pred_rip == target,
 	// so same_cpl_cs_chain across Win16 code segments would otherwise return into the wrong CS.
@@ -3182,10 +3215,10 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	}
 	st.cpl = cpu.sys.cpl as u32;
 	st.inhibit = cpu.sys.inhibit as u32;
+	st.ss_big = cpu.seg[SS].big as u32;
 	if need_exit {
 		st.cr0 = cpu.sys.cr0;
 		st.cr3 = cpu.sys.cr3;
-		st.ss_big = cpu.seg[SS].big as u32;
 		return 2;
 	}
 	1
@@ -3823,7 +3856,7 @@ unsafe extern "C" fn hle_rep_iow(ctx: *mut c_void, st: *mut JitState, is_out: bo
 	(done == count) as u32
 }
 
-unsafe extern "C" fn hle_lsl(ctx: *mut c_void, st: *mut JitState) -> u32 {
+unsafe extern "C" fn hle_desc_query(ctx: *mut c_void, st: *mut JitState, is_lar: bool) -> u32 {
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let cpu = unsafe { &mut *c.cpu };
 	let board = unsafe { &mut *c.board };
@@ -3882,9 +3915,14 @@ unsafe extern "C" fn hle_lsl(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let cpl = st.cpl as u8;
 	let rpl = (sel & 3) as u8;
 	let priv_ok = (d.is_code() && d.conforming()) || rpl.max(cpl) <= d.dpl();
-	let type_ok = d.is_segment() || matches!(d.typ(), 1 | 2 | 3 | 9 | 0xB);
+	let type_ok = if is_lar {
+		d.is_segment() || matches!(d.typ(), 1 | 2 | 3 | 4 | 5 | 9 | 0xB | 0xC)
+	} else {
+		d.is_segment() || matches!(d.typ(), 1 | 2 | 3 | 9 | 0xB)
+	};
 	if priv_ok && type_ok {
-		st.scratch[0] = d.limit as u64;
+		// Preserve bits 16..19 (limit_hi) alongside access/AVL/D/G for Win9x KRNL386.EXE.
+		st.scratch[0] = if is_lar { (d.raw >> 32) & 0x00FF_FF00 } else { d.limit as u64 };
 		1
 	} else {
 		0
@@ -3932,6 +3970,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_GUEST_HLE: u8 = 0xC0;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_LAR: u8 = 0xEC;
 	const CB_REP_OUTSW: u8 = 0xED;
 	const CB_REP_INSW: u8 = 0xEE;
 	const CB_FLUSH_TLB_ALL: u8 = 0xEF;
@@ -4083,7 +4122,10 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 		return unsafe { hle_cpuid(ctx, st) };
 	}
 	if id == CB_LSL {
-		return unsafe { hle_lsl(ctx, st) };
+		return unsafe { hle_desc_query(ctx, st, false) };
+	}
+	if id == CB_LAR {
+		return unsafe { hle_desc_query(ctx, st, true) };
 	}
 	if id == CB_FNINIT {
 		let c = unsafe { &*(ctx as *const Ctx) };
@@ -4508,9 +4550,10 @@ impl BlockExecutor for JitExecutor {
 			self.calls_local = 0;
 		}
 		if !board.hw.code_writes.is_empty() {
+			self.arm_cache_key = None;
 			if board.hw.code_writes.len() == 1 {
 				let page = (board.hw.code_writes.pop().unwrap() as u64) << 12;
-				self.handle_code_write_page(board, page);
+				self.handle_code_write_page(board, page, cpu.sys.icount);
 			} else {
 				let mut pages = std::mem::take(&mut self.code_writes_buf);
 				pages.clear();
@@ -4518,7 +4561,7 @@ impl BlockExecutor for JitExecutor {
 				pages.sort_unstable();
 				pages.dedup();
 				for &page in &pages {
-					self.handle_code_write_page(board, page);
+					self.handle_code_write_page(board, page, cpu.sys.icount);
 				}
 				pages.clear();
 				self.code_writes_buf = pages;
@@ -4549,30 +4592,53 @@ impl BlockExecutor for JitExecutor {
 			self.mark_all_slots_dirty();
 		}
 		if cpu.sys.inhibit {
-			// Run the single instruction in the STI interrupt shadow in the interpreter
-			// so the run loop can deliver pending IRQs right after it (before a following
-			// CLI in patterns like Windows NT KiIdleLoop: sti; nop; nop; cli).
-			let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
-			if cpu.mode != Mode::Bits64 {
-				lin &= 0xFFFF_FFFF;
-			}
-			let action = match self.translate_code_page_cached(cpu, board, lin) {
-				Some(code_page) => Self::classify_interp_tlb_action_at(cpu, board, lin, code_page),
-				None => PendingTlbAction::None,
+			let has_pending_irq = if board.hw.active_cpu == 0 {
+				board.hw.bsp_nmi
+					|| board.hw.chip.has_pending_irq()
+					|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))
+			} else {
+				let ap = board.hw.active_cpu - 1;
+				let hw = &mut board.hw;
+				hw.ap_pending[ap].nmi
+					|| (hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram))
 			};
-			self.record_interp_miss(cpu, apic_id, action);
-			if self.profile {
-				*self.exit_reasons.entry("early:inhibit".to_string()).or_default() += 1;
+			let cr8_synced = cpu.mode != Mode::Bits64 || (cpu.sys.cr8 & 0xF) as u8 == board.hw.active_lapic().cr8;
+			if max > 0
+				&& !has_pending_irq
+				&& board.hw.irq.events.is_empty()
+				&& (cpu.rflags & (TF | VM)) == 0
+				&& (cpu.sys.dr[7] & 0xFF) == 0
+				&& cr8_synced
+			{
+				// No IRQ/NMI is pending right now, so clear the 1-instruction STI/MOV SS shadow
+				// instead of forcing an interpreter step (245,880 early:inhibit exits/30s on win2k-smp).
+				cpu.sys.inhibit = false;
+			} else {
+				// Run the single instruction in the STI interrupt shadow in the interpreter
+				// so the run loop can deliver pending IRQs right after it (before a following
+				// CLI in patterns like Windows NT KiIdleLoop: sti; nop; nop; cli).
+				let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
+				if cpu.mode != Mode::Bits64 {
+					lin &= 0xFFFF_FFFF;
+				}
+				let action = match self.translate_code_page_cached(cpu, board, lin) {
+					Some(code_page) => Self::classify_interp_tlb_action_at(cpu, board, lin, code_page),
+					None => PendingTlbAction::None,
+				};
+				self.record_interp_miss(cpu, apic_id, action);
+				if self.profile {
+					*self.exit_reasons.entry("early:inhibit".to_string()).or_default() += 1;
+				}
+				STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
+				self.last_exec_hit_jit = false;
+				if let Some(t0) = t_exec {
+					let el = t0.elapsed().as_nanos() as u64;
+					self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
+					self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
+					self.perf_early_none = self.perf_early_none.saturating_add(1);
+				}
+				return None;
 			}
-			STATS.interp_steps.fetch_add(1, Ordering::Relaxed);
-			self.last_exec_hit_jit = false;
-			if let Some(t0) = t_exec {
-				let el = t0.elapsed().as_nanos() as u64;
-				self.perf_setup_ns = self.perf_setup_ns.saturating_add(el);
-				self.perf_total_exec_ns = self.perf_total_exec_ns.saturating_add(el);
-				self.perf_early_none = self.perf_early_none.saturating_add(1);
-			}
-			return None;
 		}
 		// Allow 16-bit V86 mode (RFLAGS.VM=1, CPL=3) in JIT unless IOPL<3 and the current
 		// instruction is PUSHF/POPF (0x9C/0x9D), which require V86 IOPL/VME #GP handling
@@ -4672,8 +4738,9 @@ impl BlockExecutor for JitExecutor {
 			match cpu.mode {
 				// Win11 x64 ntoskrnl+win32k exceeds 256 MiB mid-boot; 512 MiB avoids flush thrash.
 				Mode::Bits64 => 512 * 1024 * 1024,
+				// Win10 x86 ntoskrnl+win32k exceeds 192 MiB mid-boot; 384 MiB avoids flush thrash.
 				// The arena is shared across 16-bit and 32-bit modes; lowering it on Bits16 flushes Win95's 32-bit code.
-				Mode::Bits32 | Mode::Bits16 => 192 * 1024 * 1024,
+				Mode::Bits32 | Mode::Bits16 => 384 * 1024 * 1024,
 			}
 		});
 		// Win10 ntoskrnl + win32k boot exceeds 200k live blocks before max_arena_bytes is full.
@@ -5050,6 +5117,7 @@ impl BlockExecutor for JitExecutor {
 			if self.profile {
 				self.hot_jmp_misses += 1;
 			}
+			self.arm_cache_key = None;
 			let prev_slot = self.active_slot;
 			let slot_idx = if let Some(idx) = pre_matched_slot {
 				idx
@@ -5207,44 +5275,61 @@ impl BlockExecutor for JitExecutor {
 			self.ctx.fastmem_arena = std::ptr::null_mut();
 			self.ctx.fastmem_trap = std::ptr::null_mut();
 		}
-		self.ctx.cpl_slots = [std::ptr::null_mut(); 4];
-		self.ctx.cpl_slot_idxs = [usize::MAX; 4];
-		self.ctx.active_slot_idx = self.active_slot;
-		self.ctx.active_slot_cpl = self.slot_keys[self.active_slot].1;
-		self.ctx.vcpu_slot_len = 0;
-		self.ctx.invlpg_all_covered = false;
-		self.ctx.cr3_slots = [Cr3SlotEntry::EMPTY; CR3_SWAP_SLOTS];
-		self.ctx.cr3_slot_count = 0;
-		self.ctx.active_slot_ptr = std::ptr::null_mut();
-		self.ctx.active_slot_cr3 = u64::MAX;
-		self.ctx.slots_base = std::ptr::null_mut();
-		self.ctx.slots_len = 0;
+		let paged = (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0;
+		let active_idx = self.active_slot;
+		let can_swap_cr3 = paged
+			&& matches!(mode_bits, 32 | 64)
+			&& (cpu.sys.cr4 & CR4_PCIDE) == 0
+			&& (cpu.sys.cr4 & CR4_PGE) != 0
+			&& apic_id < VCPU_TRACK
+			&& !board.display_resize.has_active_traps()
+			&& !board.win30_display_resize.is_active();
+		let want_arm_key = if paged { Some((active_idx, cur_jmp_key, apic_id, can_swap_cr3)) } else { None };
 		self.ctx.cr3_swapped_nonglobal = false;
-		if (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
-			let active_idx = self.active_slot;
+		if want_arm_key.is_some() && self.arm_cache_key == want_arm_key {
+			// Reuse already-armed cpl_slots, cr3_slots, and vcpu_slots from the last same-context call.
+		} else {
+			self.arm_cache_key = None;
+			self.ctx.cpl_slots = [std::ptr::null_mut(); 4];
+			self.ctx.cpl_slot_idxs = [usize::MAX; 4];
+			self.ctx.active_slot_idx = active_idx;
+			self.ctx.active_slot_cpl = self.slot_keys[active_idx].1;
+			self.ctx.vcpu_slot_len = 0;
+			self.ctx.invlpg_all_covered = false;
+			self.ctx.cr3_slot_count = 0;
+			self.ctx.active_slot_ptr = std::ptr::null_mut();
+			self.ctx.active_slot_cr3 = u64::MAX;
+			self.ctx.slots_base = std::ptr::null_mut();
+			self.ctx.slots_len = 0;
+		}
+		if paged && self.arm_cache_key != want_arm_key {
 			let active_cpl = self.slot_keys[active_idx].1 as usize;
 			let active_cr3 = self.slot_keys[active_idx].0;
-			let can_swap_cr3 = matches!(mode_bits, 32 | 64)
-				&& (cpu.sys.cr4 & CR4_PCIDE) == 0
-				&& (cpu.sys.cr4 & CR4_PGE) != 0
-				&& apic_id < VCPU_TRACK
-				&& !board.display_resize.has_active_traps()
-				&& !board.win30_display_resize.is_active();
 			// Arm every clean same-CR3 slot (CPL 0, 1, 2, 3) so 3-ring guests (WinCE 0<->1<->3)
 			// swap directly between disjoint exact-CPL TlbSlots without exiting Jit::run.
 			let mut chosen: [Option<(usize, u64)>; 4] = [None; 4];
 			let mut chosen_cr3: [Option<(u64, usize, u64, bool)>; CR3_SWAP_SLOTS] = [None; CR3_SWAP_SLOTS];
 			let mut chosen_cr3_len = 0usize;
+			let mut cr3_bloom = 0u64;
 			if active_cpl < 4 {
 				chosen[active_cpl] = Some((active_idx, tick));
 			}
-			// Record every valid non-dirty slot belonging to this vCPU (including different CR3s
-			// and dirty_nonglobal slots) so multi-process guests keep CB_INVLPG_PM inline on data pages.
+			// Record every valid slot belonging to this vCPU (including different CR3s
+			// and dirty slots) so CB_INVLPG_PM and hle_swap_cr3 see all peer slots.
 			let mut vcpu_idxs = [usize::MAX; TLB_SLOTS];
 			let mut vcpu_len = 0usize;
+			let mut vcpu_seen_mask = 0u64;
 			let mut invlpg_all_covered = apic_id < VCPU_TRACK;
 			let mut push_vcpu = |idx: usize| {
-				if !vcpu_idxs[..vcpu_len].contains(&idx) {
+				let is_new = if idx < 64 {
+					let bit = 1u64 << idx;
+					let unseen = (vcpu_seen_mask & bit) == 0;
+					vcpu_seen_mask |= bit;
+					unseen
+				} else {
+					!vcpu_idxs[..vcpu_len].contains(&idx)
+				};
+				if is_new {
 					if vcpu_len < TLB_SLOTS {
 						vcpu_idxs[vcpu_len] = idx;
 						vcpu_len += 1;
@@ -5279,16 +5364,22 @@ impl BlockExecutor for JitExecutor {
 					// Allow cross-vCPU CR3 slots (hle_swap_cr3 full-flushes and adds apic_id on
 					// adoption), while preferring a same_vcpu slot for the same CR3.
 					let rank = (same_vcpu, s.last_used);
-					if let Some(pos) = chosen_cr3[..chosen_cr3_len]
-						.iter()
-						.position(|e| e.is_some_and(|(cr3, _, _, _)| cr3 == k.0))
-					{
+					let bbit = 1u64 << ((k.0 >> 12) & 63);
+					let dup = if (cr3_bloom & bbit) != 0 {
+						chosen_cr3[..chosen_cr3_len]
+							.iter()
+							.position(|e| e.is_some_and(|(cr3, _, _, _)| cr3 == k.0))
+					} else {
+						None
+					};
+					if let Some(pos) = dup {
 						if chosen_cr3[pos].is_some_and(|(_, _, lu, sv)| rank > (sv, lu)) {
 							chosen_cr3[pos] = Some((k.0, i, s.last_used, same_vcpu));
 						}
 					} else if chosen_cr3_len < CR3_SWAP_SLOTS {
 						chosen_cr3[chosen_cr3_len] = Some((k.0, i, s.last_used, same_vcpu));
 						chosen_cr3_len += 1;
+						cr3_bloom |= bbit;
 					} else if let Some((min_pos, (_, _, min_lu, min_sv))) = chosen_cr3[..chosen_cr3_len]
 						.iter()
 						.enumerate()
@@ -5297,6 +5388,7 @@ impl BlockExecutor for JitExecutor {
 					{
 						if rank > (min_sv, min_lu) {
 							chosen_cr3[min_pos] = Some((k.0, i, s.last_used, same_vcpu));
+							cr3_bloom |= bbit;
 						}
 					}
 					continue;
@@ -5358,6 +5450,7 @@ impl BlockExecutor for JitExecutor {
 			}
 			self.ctx.vcpu_slot_len = vcpu_len;
 			self.ctx.invlpg_all_covered = invlpg_all_covered;
+			self.arm_cache_key = want_arm_key;
 		}
 		self.ctx.exec_code_page_cache = self.code_page_cache.as_mut_ptr();
 		st.bus_ctx = &mut *self.ctx as *mut Ctx as *mut c_void;
@@ -5369,19 +5462,26 @@ impl BlockExecutor for JitExecutor {
 		} else {
 			None
 		};
+		let prev_active_idx = self.active_slot;
 		let jit = self.jit.as_mut().unwrap();
 		let exit = jit.run(st);
 		self.active_slot = self.ctx.active_slot_idx;
 		let cr3_swapped_nonglobal = self.ctx.cr3_swapped_nonglobal;
 		self.ctx.cr3_swapped_nonglobal = false;
-		self.ctx.cpl_slots = [std::ptr::null_mut(); 4];
-		self.ctx.cpl_slot_idxs = [usize::MAX; 4];
-		self.ctx.cr3_slots = [Cr3SlotEntry::EMPTY; CR3_SWAP_SLOTS];
-		self.ctx.cr3_slot_count = 0;
-		self.ctx.active_slot_ptr = std::ptr::null_mut();
-		self.ctx.active_slot_cr3 = u64::MAX;
-		self.ctx.slots_base = std::ptr::null_mut();
-		self.ctx.slots_len = 0;
+		if self.ctx.active_slot_idx != prev_active_idx || cr3_swapped_nonglobal || st.cpl != prev_cpl {
+			self.arm_cache_key = None;
+		}
+		if self.arm_cache_key.is_none() {
+			self.ctx.cpl_slots = [std::ptr::null_mut(); 4];
+			self.ctx.cpl_slot_idxs = [usize::MAX; 4];
+			self.ctx.cr3_slot_count = 0;
+			self.ctx.vcpu_slot_len = 0;
+			self.ctx.invlpg_all_covered = false;
+			self.ctx.active_slot_ptr = std::ptr::null_mut();
+			self.ctx.active_slot_cr3 = u64::MAX;
+			self.ctx.slots_base = std::ptr::null_mut();
+			self.ctx.slots_len = 0;
+		}
 		#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 		{
 			self.ctx.fastmem_arena = std::ptr::null_mut();

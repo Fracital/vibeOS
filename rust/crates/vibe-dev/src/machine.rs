@@ -4962,12 +4962,12 @@ impl Machine {
 			if !any_ap_active {
 				self.board.hw.active_cpu = 0;
 				let tsc_before = effective_tsc(&self.cpu);
-				let done = match ex.as_mut() {
-					Some(executor) => self.run_slice_with_impl(rem, |cpu, board, max| {
+				let (done, yielded_tail) = match ex.as_mut() {
+					Some(executor) => self.run_slice_with_tail(rem, |cpu, board, max| {
 						let r = executor.execute(cpu, board, max);
 						(r, executor.take_budget_tail_yield())
 					}),
-					None => self.run_slice_with(rem, |_, _, _| None),
+					None => (self.run_slice_with(rem, |_, _, _| None), false),
 				};
 				total_done += done;
 				let bsp_eff = effective_tsc(&self.cpu);
@@ -4986,7 +4986,9 @@ impl Machine {
 					self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
 				}
 				self.apply_ap_pending();
-				if done == 0 && !self.any_ap_runnable() {
+				// Break out on a budget-tail yield instead of looping back with a tiny tail
+				// that triggers repeated early:budget_tail_skip interpreter steps in vibe-jit.
+				if (yielded_tail && total_done > 0) || (done == 0 && !self.any_ap_runnable()) {
 					break;
 				}
 				continue;
@@ -5009,16 +5011,16 @@ impl Machine {
 			let base_eff_tsc = effective_tsc(&self.cpu);
 
 			self.board.hw.active_cpu = 0;
-			let bsp_done = if bsp_active {
+			let (bsp_done, bsp_yielded_tail) = if bsp_active {
 				match ex.as_mut() {
-					Some(executor) => self.run_slice_with_impl(slice, |cpu, board, max| {
+					Some(executor) => self.run_slice_with_tail(slice, |cpu, board, max| {
 						let r = executor.execute(cpu, board, max);
 						(r, executor.take_budget_tail_yield())
 					}),
-					None => self.run_slice_with(slice, |_, _, _| None),
+					None => (self.run_slice_with(slice, |_, _, _| None), false),
 				}
 			} else {
-				0
+				(0, false)
 			};
 			let mut round_max_tsc = effective_tsc(&self.cpu);
 			let mut round_instrs = bsp_done;
@@ -5069,7 +5071,7 @@ impl Machine {
 			if let Some(t) = t_dev {
 				self.perf_breakdown.device_tick_ns = self.perf_breakdown.device_tick_ns.saturating_add(t.elapsed().as_nanos() as u64);
 			}
-			if round_instrs == 0 {
+			if round_instrs == 0 || (bsp_yielded_tail && total_done > 0 && n.saturating_sub(total_done) <= 256) {
 				break;
 			}
 		}
@@ -5224,8 +5226,13 @@ impl Machine {
 		self.run_slice_with_impl(n, |cpu, board, max| (block(cpu, board, max), false))
 	}
 
-	fn run_slice_with_impl<F: FnMut(&mut Cpu, &mut Board, u64) -> (Option<u64>, bool)>(&mut self, n: u64, mut block: F) -> u64 {
+	fn run_slice_with_impl<F: FnMut(&mut Cpu, &mut Board, u64) -> (Option<u64>, bool)>(&mut self, n: u64, block: F) -> u64 {
+		self.run_slice_with_tail(n, block).0
+	}
+
+	fn run_slice_with_tail<F: FnMut(&mut Cpu, &mut Board, u64) -> (Option<u64>, bool)>(&mut self, n: u64, mut block: F) -> (u64, bool) {
 		let mut done = 0;
+		let mut yielded_tail = false;
 		let is_smp = !self.ap_cpus.is_empty();
 		let hle64_active = self.board.hle64.is_active();
 		let perf = self.perf_breakdown.enabled;
@@ -5319,8 +5326,11 @@ impl Machine {
 					if self.cpu.sys.exit == Some(vibe_cpu::system::Exit::Reset) {
 						self.board.hw.reset_requested = true;
 					}
-					if yield_tail
-						|| (is_smp && (self.cpu.sys.halted || self.board.hw.has_ap_pending))
+					if yield_tail {
+						yielded_tail = true;
+						break;
+					}
+					if (is_smp && (self.cpu.sys.halted || self.board.hw.has_ap_pending))
 						|| self.board.hw.reset_requested
 					{
 						break;
@@ -5328,6 +5338,7 @@ impl Machine {
 					continue;
 				}
 				if yield_tail && done > 0 {
+					yielded_tail = true;
 					break;
 				}
 			}
@@ -5362,7 +5373,7 @@ impl Machine {
 			}
 		}
 		self.total_instructions += done;
-		done
+		(done, yielded_tail)
 	}
 
 	/// Runs the guest in real time until `deadline`, sleeping while it is halted.

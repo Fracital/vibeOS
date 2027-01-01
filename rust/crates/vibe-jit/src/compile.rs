@@ -42,6 +42,7 @@ pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_GUEST_HLE: u8 = 0xC0;
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_LAR: u8 = 0xEC;
 const CB_REP_OUTSW: u8 = 0xED;
 const CB_REP_INSW: u8 = 0xEE;
 const CB_FLUSH_TLB_ALL: u8 = 0xEF;
@@ -553,7 +554,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		}
 		Push | Pop => gpr_ops(ins),
 		Verr | Verw => ins.op_count() == 1 && is_gpr_op(ins, 0),
-		Lsl => {
+		Lar | Lsl => {
 			ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op0_register().is_gpr()
@@ -1213,9 +1214,18 @@ fn is_terminator(ins: &Instruction) -> bool {
 /// within the same JIT block before checking `st.irq_pending` at the block tail.
 fn is_safe_sti_shadow(ins: &Instruction) -> bool {
 	use Mnemonic::*;
-	// Unconditional near relative JMP executes safely inside the 1-instruction STI shadow;
-	// the Jmp arm checks `st.irq_pending` right before transferring to the target.
-	if ins.mnemonic() == Jmp && is_near_rel(ins) {
+	// Near JMP (relative or r/m) and near Jcc execute safely inside the 1-instruction STI
+	// shadow; Jmp and branch2 check `st.irq_pending` right before transferring to the target.
+	if ins.mnemonic() == Jmp
+		&& (is_near_rel(ins) || matches!(ins.code(), Code::Jmp_rm16 | Code::Jmp_rm32 | Code::Jmp_rm64))
+	{
+		return true;
+	}
+	if matches!(
+		ins.mnemonic(),
+		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg
+	) && is_near_rel(ins)
+	{
 		return true;
 	}
 	// Near RET executes safely inside the 1-instruction STI shadow (e.g. NT `sti; ret` /
@@ -1460,6 +1470,7 @@ fn decode_bb(
 			|| ((is_mov_cr3(&ins) || is_mov_cr4(&ins)) && (!opts.machine || !matches!(mode, 32 | 64)))
 			|| (matches!(ins.mnemonic(), Mnemonic::Syscall | Mnemonic::Sysret | Mnemonic::Sysretq) && mode != 64)
 			|| (matches!(ins.mnemonic(), Mnemonic::Sysenter | Mnemonic::Sysexit) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
+			|| (ins.mnemonic() == Mnemonic::Lar && (!opts.machine || st.hle_cb.is_none()))
 			|| (matches!(ins.mnemonic(), Mnemonic::Insw | Mnemonic::Outsw) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
 			|| (matches!(ins.mnemonic(), Mnemonic::Rdmsr | Mnemonic::Wrmsr) && (mode != 64 || !opts.machine))
 			|| (ins.mnemonic() == Mnemonic::Cpuid && (!opts.machine || st.hle_cb.is_none()))
@@ -1889,7 +1900,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		Rcl | Rcr => (F_CF, F_CF | F_OF),
 		Bt | Bts | Btr | Btc => (0, F_CF),
 		Bsf | Bsr => (0, F_ZF),
-		Verr | Verw | Lsl => (0, F_ZF),
+		Verr | Verw | Lsl | Lar => (0, F_ZF),
 		Tzcnt | Lzcnt => (0, F_CF | F_ZF),
 		Adcx => (F_CF, F_CF),
 		Adox => (F_OF, F_OF),
@@ -5169,7 +5180,7 @@ impl Tr<'_, '_> {
 				return true;
 			}
 			Verr | Verw => self.ver_seg_op(m == Verw),
-			Lsl => self.lsl_op(),
+			Lar | Lsl => self.desc_query_op(m == Lar),
 			Insw | Outsw => {
 				if self.rep_iow_op(m == Outsw) {
 					return true;
@@ -5625,7 +5636,16 @@ impl Tr<'_, '_> {
 					self.goto_static(target);
 				} else {
 					let t = self.read_op(0);
-					self.goto_dynamic(t);
+					if self.opts.machine
+						&& self.idx >= 1
+						&& self.plan.blocks[self.cur_bb].insns[self.idx - 1].ins.mnemonic() == Sti
+					{
+						self.check_target(t);
+						self.emit_sti_irq_exit(t);
+						self.exit_to(t, None);
+					} else {
+						self.goto_dynamic(t);
+					}
 				}
 				return true;
 			}
@@ -5841,8 +5861,28 @@ impl Tr<'_, '_> {
 		false
 	}
 
+	/// Exits with code 2 at `target` when `st.irq_pending != 0` right after a folded STI shadow.
+	fn emit_sti_irq_exit(&mut self, target: Value) {
+		let irq_p = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+		let irq_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_p, 0);
+		let irq_bb = self.b.create_block();
+		let cont_bb = self.b.create_block();
+		self.b.set_cold_block(irq_bb);
+		self.b.ins().brif(irq_on, irq_bb, &[], cont_bb, &[]);
+		let saved = self.flags;
+		self.b.switch_to_block(irq_bb);
+		self.store_state(target);
+		let two = self.b.ins().iconst(types::I32, 2);
+		self.b.ins().return_(&[two]);
+		self.flags = saved;
+		self.b.switch_to_block(cont_bb);
+	}
+
 	/// Conditional branch at the end of the block.
 	fn branch2(&mut self, take: Value, target: u64) {
+		let after_sti = self.opts.machine
+			&& self.idx >= 1
+			&& self.plan.blocks[self.cur_bb].insns[self.idx - 1].ins.mnemonic() == Mnemonic::Sti;
 		let tb = self.b.create_block();
 		let fb = self.b.create_block();
 		if self.opts.loops {
@@ -5857,10 +5897,18 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(take, tb, &[], fb, &[]);
 		let saved = self.flags;
 		self.b.switch_to_block(tb);
+		if after_sti && (if self.is64() { canonical(target) } else { target <= self.cs_limit }) {
+			let tv = self.c(target);
+			self.emit_sti_irq_exit(tv);
+		}
 		self.goto_static(target);
 		self.flags = saved;
 		self.b.switch_to_block(fb);
 		let next = self.next;
+		if after_sti {
+			let nv = self.c(next);
+			self.emit_sti_irq_exit(nv);
+		}
 		if self.opts.loops
 			&& let Some(dst) = self.plan.find_bb(next)
 		{
@@ -8231,7 +8279,7 @@ impl Tr<'_, '_> {
 		}
 	}
 
-	fn lsl_op(&mut self) {
+	fn desc_query_op(&mut self, is_lar: bool) {
 		let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
 		let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
 		let prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
@@ -8248,7 +8296,7 @@ impl Tr<'_, '_> {
 		}
 		self.b.ins().store(mf(), sel_u16, self.st, OFF_SCRATCH);
 		let f = self.sym(RELOC_HELPER, HELPER_HLE);
-		let id_v = self.b.ins().iconst(types::I32, CB_LSL as i64);
+		let id_v = self.b.ins().iconst(types::I32, if is_lar { CB_LAR } else { CB_LSL } as i64);
 		let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
 		let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
 		let zf32 = self.b.inst_results(call)[0];

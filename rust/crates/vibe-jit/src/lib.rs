@@ -494,11 +494,6 @@ unsafe fn tlb_lookup_w(st: &JitState, lin: u64) -> Option<*mut u8> {
 }
 
 #[inline(always)]
-fn is_mmio_addr(addr: u64) -> bool {
-	(addr >= 0xA0000 && addr < 0xC0000) || addr >= 0xC000_0000
-}
-
-#[inline(always)]
 fn unpaged_plain_ram(st: &JitState, lin: u64, len: usize) -> bool {
 	if st.mem_base.is_null() || (st.cr0 & (1 << 31)) != 0 {
 		return false;
@@ -756,8 +751,6 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 	let es_base = if is64 { 0 } else { st.seg_base[ES] };
 	let min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut buf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
-	let mut filled = 0usize;
 	let mut done = 0u64;
 	while done < count {
 		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
@@ -793,28 +786,31 @@ unsafe extern "C" fn helper_rep_stos(st: *mut JitState, di: u64, count: u64, val
 			};
 			if let Some(dst_ptr) = direct {
 				unsafe { fill_pattern_ptr(dst_ptr, chunk_bytes, size, val) };
-			} else if is_mmio_addr(d_lin) {
-				let pat = val.to_le_bytes();
-				let mut ok = true;
-				for i in 0..chunk_elems {
-					let off = i * size;
-					if unsafe { bw(st.bus_ctx, d_lin + off, pat.as_ptr(), size as u32) } != 0 {
-						done += i;
-						ok = false;
-						break;
-					}
-				}
-				if !ok {
-					break;
-				}
 			} else {
-				let buf_ptr = buf.as_mut_ptr() as *mut u8;
-				if chunk_bytes > filled {
-					unsafe { fill_pattern_ptr(buf_ptr.add(filled), chunk_bytes - filled, size, val) };
-					filled = chunk_bytes;
-				}
-				if unsafe { bw(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+				// Probe element 0 through bw() so physical MMIO/VGA keeps exact transaction size
+				// and plain-RAM pages (including 32/64-bit kernel VAs >= 0xC000_0000) populate tlb_w.
+				let pat = val.to_le_bytes();
+				if unsafe { bw(st.bus_ctx, d_lin, pat.as_ptr(), size as u32) } != 0 {
 					break;
+				}
+				if chunk_elems > 1 {
+					if let Some(dst_ptr) = unsafe { tlb_lookup_w(st, d_lin) } {
+						let rem_off = size as usize;
+						unsafe { fill_pattern_ptr(dst_ptr.add(rem_off), chunk_bytes - rem_off, size, val) };
+					} else {
+						let mut ok = true;
+						for i in 1..chunk_elems {
+							let off = i * size;
+							if unsafe { bw(st.bus_ctx, d_lin + off, pat.as_ptr(), size as u32) } != 0 {
+								done += i;
+								ok = false;
+								break;
+							}
+						}
+						if !ok {
+							break;
+						}
+					}
 				}
 			}
 		} else {
@@ -910,45 +906,64 @@ unsafe extern "C" fn helper_rep_movs(st: *mut JitState, si: u64, di: u64, count:
 					unsafe { std::ptr::copy(sp, dp, chunk_bytes) };
 				}
 				(Some(sp), None) => {
-					if is_mmio_addr(d_lin) {
-						let mut ok = true;
-						for i in 0..chunk_elems {
-							let off = i * size;
-							if unsafe { bw(st.bus_ctx, d_lin + off, sp.add(off as usize), size as u32) } != 0 {
-								done += i;
-								ok = false;
+					// Probe element 0 through a scratch buffer so aliasing RAM stays sound,
+					// physical MMIO/VGA keeps exact transaction size, and plain RAM populates tlb_w.
+					let mut elem = [0u8; 8];
+					unsafe { std::ptr::copy_nonoverlapping(sp, elem.as_mut_ptr(), size as usize) };
+					if unsafe { bw(st.bus_ctx, d_lin, elem.as_ptr(), size as u32) } != 0 {
+						break;
+					}
+					if chunk_elems > 1 {
+						if let Some(dp) = unsafe { tlb_lookup_w(st, d_lin) } {
+							let rem_off = size as usize;
+							unsafe { std::ptr::copy(sp.add(rem_off), dp.add(rem_off), chunk_bytes - rem_off) };
+						} else {
+							let mut ok = true;
+							for i in 1..chunk_elems {
+								let off = i * size;
+								unsafe { std::ptr::copy_nonoverlapping(sp.add(off as usize), elem.as_mut_ptr(), size as usize) };
+								if unsafe { bw(st.bus_ctx, d_lin + off, elem.as_ptr(), size as u32) } != 0 {
+									done += i;
+									ok = false;
+									break;
+								}
+							}
+							if !ok {
 								break;
 							}
-						}
-						if !ok {
-							break;
-						}
-					} else {
-						// Copy through a stack scratch buffer so overlapping source/dest
-						// physical addresses never alias `self.ram` inside `bw`'s `copy_from_slice`.
-						let mut tmp = [0u8; 4096];
-						unsafe { std::ptr::copy_nonoverlapping(sp, tmp.as_mut_ptr(), chunk_bytes) };
-						if unsafe { bw(st.bus_ctx, d_lin, tmp.as_ptr(), chunk_bytes as u32) } != 0 {
-							break;
 						}
 					}
 				}
 				(None, Some(dp)) => {
-					if is_mmio_addr(s_lin) {
-						let mut ok = true;
-						for i in 0..chunk_elems {
-							let off = i * size;
-							if unsafe { br(st.bus_ctx, s_lin + off, dp.add(off as usize), size as u32) } != 0 {
-								done += i;
-								ok = false;
+					// Probe element 0 through a scratch buffer so backward-overlapping same-page
+					// s_lin/d_lin stays sound, physical MMIO/VGA keeps exact transaction size,
+					// and plain-RAM pages (including 32/64-bit kernel VAs >= 0xC000_0000) populate tlb_r.
+					let mut elem = [0u8; 8];
+					if unsafe { br(st.bus_ctx, s_lin, elem.as_mut_ptr(), size as u32) } != 0 {
+						break;
+					}
+					if chunk_elems > 1 {
+						if let Some(sp) = unsafe { tlb_lookup_r(st, s_lin) } {
+							let rem_off = size as usize;
+							unsafe { std::ptr::copy(sp.add(rem_off), dp.add(rem_off), chunk_bytes - rem_off) };
+							unsafe { std::ptr::copy_nonoverlapping(elem.as_ptr(), dp, size as usize) };
+						} else {
+							unsafe { std::ptr::copy_nonoverlapping(elem.as_ptr(), dp, size as usize) };
+							let mut ok = true;
+							for i in 1..chunk_elems {
+								let off = i * size;
+								if unsafe { br(st.bus_ctx, s_lin + off, dp.add(off as usize), size as u32) } != 0 {
+									done += i;
+									ok = false;
+									break;
+								}
+							}
+							if !ok {
 								break;
 							}
 						}
-						if !ok {
-							break;
-						}
-					} else if unsafe { br(st.bus_ctx, s_lin, dp, chunk_bytes as u32) } != 0 {
-						break;
+					} else {
+						unsafe { std::ptr::copy_nonoverlapping(elem.as_ptr(), dp, size as usize) };
 					}
 				}
 				(None, None) => {
@@ -1007,7 +1022,6 @@ unsafe extern "C" fn helper_rep_scas(st: *mut JitState, di: u64, count: u64, val
 	let es_base = if is64 { 0 } else { st.seg_base[ES] };
 	let min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut buf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
 	let mut done = 0u64;
 	while done < count {
 		let cur_di = di.wrapping_add(done.wrapping_mul(size)) & amask;
@@ -1043,14 +1057,22 @@ unsafe extern "C" fn helper_rep_scas(st: *mut JitState, di: u64, count: u64, val
 			};
 			if let Some(p) = direct {
 				unsafe { std::slice::from_raw_parts(p, chunk_bytes) }
-			} else if is_mmio_addr(d_lin) {
-				return done.saturating_sub(1);
 			} else {
-				let buf_ptr = buf.as_mut_ptr() as *mut u8;
-				if unsafe { br(st.bus_ctx, d_lin, buf_ptr, chunk_bytes as u32) } != 0 {
+				// Probe element 0 via br() so plain RAM >= 0xC000_0000 populates tlb_r for bulk scan.
+				let mut elem = [0u8; 8];
+				if unsafe { br(st.bus_ctx, d_lin, elem.as_mut_ptr(), size as u32) } != 0 {
 					return done.saturating_sub(1);
 				}
-				unsafe { std::slice::from_raw_parts(buf_ptr, chunk_bytes) }
+				if let Some(p) = unsafe { tlb_lookup_r(st, d_lin) } {
+					unsafe { std::slice::from_raw_parts(p, chunk_bytes) }
+				} else if scan_slice(&elem[..size as usize], size, val, is_repe).is_some() {
+					return done;
+				} else if chunk_elems > 1 {
+					done += 1;
+					continue;
+				} else {
+					return done.saturating_sub(1);
+				}
 			}
 		} else {
 			if st.mem_base.is_null() || d_lin.checked_add(chunk_bytes as u64).is_none_or(|e| e > st.mem_size) {
@@ -1088,8 +1110,6 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 	let d_min_off = if is64 { 0 } else { st.seg_min[ES] };
 	let s_max_off = if is64 { amask } else { (st.seg_limit[src_seg] as u64).min(amask) };
 	let d_max_off = if is64 { amask } else { (st.seg_limit[ES] as u64).min(amask) };
-	let mut sbuf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
-	let mut dbuf = std::mem::MaybeUninit::<[u8; 4096]>::uninit();
 	let mut done = 0u64;
 	while done < count {
 		let cur_si = si.wrapping_add(done.wrapping_mul(size)) & amask;
@@ -1134,14 +1154,16 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 					p
 				} else if unpaged_plain_ram(st, s_lin, chunk_bytes) {
 					st.mem_base.add(s_lin as usize) as *const u8
-				} else if is_mmio_addr(s_lin) {
-					return done.saturating_sub(1);
 				} else {
-					let bp = sbuf.as_mut_ptr() as *mut u8;
-					if br(st.bus_ctx, s_lin, bp, chunk_bytes as u32) != 0 {
+					let mut elem = [0u8; 8];
+					if br(st.bus_ctx, s_lin, elem.as_mut_ptr(), size as u32) != 0 {
 						return done.saturating_sub(1);
 					}
-					bp as *const u8
+					if let Some(p) = tlb_lookup_r(st, s_lin) {
+						p
+					} else {
+						return done.saturating_sub(1);
+					}
 				}
 			};
 			let d_ptr = unsafe {
@@ -1149,14 +1171,16 @@ unsafe extern "C" fn helper_rep_cmps(st: *mut JitState, si: u64, di: u64, count:
 					p
 				} else if unpaged_plain_ram(st, d_lin, chunk_bytes) {
 					st.mem_base.add(d_lin as usize) as *const u8
-				} else if is_mmio_addr(d_lin) {
-					return done.saturating_sub(1);
 				} else {
-					let bp = dbuf.as_mut_ptr() as *mut u8;
-					if br(st.bus_ctx, d_lin, bp, chunk_bytes as u32) != 0 {
+					let mut elem = [0u8; 8];
+					if br(st.bus_ctx, d_lin, elem.as_mut_ptr(), size as u32) != 0 {
 						return done.saturating_sub(1);
 					}
-					bp as *const u8
+					if let Some(p) = tlb_lookup_r(st, d_lin) {
+						p
+					} else {
+						return done.saturating_sub(1);
+					}
 				}
 			};
 			unsafe { (std::slice::from_raw_parts(s_ptr, chunk_bytes), std::slice::from_raw_parts(d_ptr, chunk_bytes)) }
@@ -4431,6 +4455,47 @@ impl Jit {
 			self.by_page.insert(page, keep);
 		}
 		Some(ranges)
+	}
+
+	/// Machine mode: drops every compiled block touching physical `page`. Used when a burst
+	/// of back-to-back SMC writes hits one page (for example Win 1.01 DISPLAY.DRV building
+	/// stack BitBlt stubs on SS=0x147B page 0x15000) so the writer finishes without one
+	/// TrampFault round-trip per remaining compiled block.
+	pub fn drop_page(&mut self, page: u64) {
+		if let Some(keys) = self.unsupported_by_page.remove(&page) {
+			for k in keys {
+				if matches!(self.states.get(&k), Some(Entry::Unsupported)) {
+					self.states.remove(&k);
+				}
+			}
+		}
+		let Some(list) = self.by_page.remove(&page) else { return };
+		self.generation += 1;
+		self.install_gen += 1;
+		self.inval_gen += 1;
+		for b in list {
+			if matches!(self.states.get(&b.key), Some(Entry::Compiled(_, _))) {
+				self.states.remove(&b.key);
+				self.live_blocks_count = self.live_blocks_count.saturating_sub(1);
+				self.stats.invalidated += 1;
+			}
+			if let Some(partner) = b.partner_page
+				&& partner != page
+				&& let Some(plist) = self.by_page.get_mut(&partner)
+			{
+				plist.retain(|pb| pb.key != b.key);
+				if plist.is_empty() {
+					self.by_page.remove(&partner);
+				}
+			}
+			for s in self.incoming.remove(&b.key).unwrap_or_default() {
+				unsafe {
+					(*s).len.store(u64::MAX, Ordering::Release);
+					(*s).f.store(0, Ordering::Release);
+				}
+				self.waiting.entry(b.key).or_default().push(s);
+			}
+		}
 	}
 
 	/// Blocks currently compiled (machine mode bounds code memory with a full flush).
