@@ -545,7 +545,9 @@ pub fn prefetch_packs(urls: Vec<String>) {
 		}
 		for ((url, file, tmp), code) in items.into_iter().zip(per_url_code.into_iter()) {
 			if code == Some(0) && is_nonempty_file(&tmp) {
-				if std::fs::rename(&tmp, &file).is_err() {
+				if std::fs::rename(&tmp, &file).is_ok() {
+					prewarm_raw_sidecar(&url, &file);
+				} else {
 					let _ = std::fs::remove_file(&tmp);
 					mark_pack_url_failed(&url);
 				}
@@ -557,7 +559,9 @@ pub fn prefetch_packs(urls: Vec<String>) {
 				continue;
 			}
 			// Preserve partial bytes left by curl -Z so run_curl_download resumes with -C -.
-			if !run_curl_download(&url, &tmp) || !is_nonempty_file(&tmp) || std::fs::rename(&tmp, &file).is_err() {
+			if run_curl_download(&url, &tmp) && is_nonempty_file(&tmp) && std::fs::rename(&tmp, &file).is_ok() {
+				prewarm_raw_sidecar(&url, &file);
+			} else {
 				let _ = std::fs::remove_file(&tmp);
 				mark_pack_url_failed(&url);
 			}
@@ -577,20 +581,47 @@ fn is_sidecar_fresh(raw_file: &Path, br_file: &Path) -> bool {
 	}
 }
 
-fn write_and_map_sidecar(raw_file: &Path, data: &[u8]) -> Option<memmap2::Mmap> {
+fn write_raw_sidecar(raw_file: &Path, data: &[u8]) -> bool {
 	static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 	let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 	let tmp = raw_file.with_extension(format!("raw.{}.{}.tmp", std::process::id(), seq));
 	if std::fs::write(&tmp, data).is_err() {
 		let _ = std::fs::remove_file(&tmp);
-		return None;
+		return false;
 	}
 	if std::fs::rename(&tmp, raw_file).is_err() {
 		let _ = std::fs::remove_file(&tmp);
+		return false;
+	}
+	true
+}
+
+fn write_and_map_sidecar(raw_file: &Path, data: &[u8]) -> Option<memmap2::Mmap> {
+	if !write_raw_sidecar(raw_file, data) {
 		return None;
 	}
 	let f = std::fs::File::open(raw_file).ok()?;
 	unsafe { memmap2::Mmap::map(&f).ok() }
+}
+
+/// Pre-decompresses a prefetched `.vpack.br` into its `.raw` sidecar on the background
+/// thread so the foreground guest thread gets an immediate mmap hit instead of blocking
+/// on synchronous brotli decoding and an 8 MiB write.
+fn prewarm_raw_sidecar(url: &str, file: &Path) {
+	if !is_brotli_url(url) {
+		return;
+	}
+	let raw_file = raw_sidecar_path(file);
+	if is_sidecar_fresh(&raw_file, file) {
+		return;
+	}
+	let Ok(raw) = std::fs::read(file) else {
+		return;
+	};
+	let mut out = Vec::with_capacity(raw.len() * 4);
+	if brotli_decompressor::Decompressor::new(&raw[..], 1 << 16).read_to_end(&mut out).is_ok() {
+		let _ = write_raw_sidecar(&raw_file, &out);
+	}
 }
 
 /// Extent packs backed by a lazily created uncompressed `.raw` sidecar file and read-only mmap.

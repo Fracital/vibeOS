@@ -2524,8 +2524,20 @@ pub unsafe extern "C" fn vibe_jit_io_out(h: *mut Host, port: u32, val: u32, widt
 	let size = width.clamp(1, 4) as u8;
 	m.board.io_write(port as u16, size, val);
 	let p = port as u16;
-	let state_changed = matches!(p, 0x20..=0x21 | 0xA0..=0xA1 | 0x40..=0x43 | 0x60 | 0x64 | 0x92 | 0xCF9 | 0x0510..=0x051B);
-	if state_changed || m.board.hw.bsp_nmi || m.board.hw.chip.pic[0].irr != 0 || m.board.hw.chip.pic[1].irr != 0 { 1 } else { 0 }
+	// Single-byte PIC EOI (non-specific 0x20 or specific 0x60..=0x67) only needs an exit
+	// when an unmasked higher-priority IRQ or NMI is waiting after clearing ISR.
+	let is_pic_eoi = size == 1 && matches!(p, 0x20 | 0xA0) && (val == 0x20 || (val & 0xF8) == 0x60);
+	let state_changed = if is_pic_eoi {
+		false
+	} else {
+		matches!(p, 0x20..=0x21 | 0xA0..=0xA1 | 0x40..=0x43 | 0x60 | 0x64 | 0x92 | 0xCF9 | 0x0510..=0x051B)
+	};
+	let irq_ready = if is_pic_eoi {
+		m.board.hw.chip.has_pending_irq()
+	} else {
+		m.board.hw.chip.pic[0].irr != 0 || m.board.hw.chip.pic[1].irr != 0
+	};
+	if state_changed || m.board.hw.bsp_nmi || irq_ready { 1 } else { 0 }
 }
 
 /// Flushes non-global TLB entries in both `vibe-cpu` and `Host.jit` when a compiled CPL0 block

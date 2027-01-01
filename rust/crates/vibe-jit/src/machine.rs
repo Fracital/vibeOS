@@ -2311,7 +2311,10 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	st.cr2 = cpu.sys.cr2;
 	st.lazy.op = crate::lazy_op::NONE;
 	let pmode = st.mode != 64 && cpu.sys.protected() && (cpu.rflags & vibe_cpu::system::FLAG_VM) == 0;
-	for &s in &[vibe_cpu::CS, SS] {
+	// Sync DS..GS back too: IRETD to V86 (load_real) and outer-ring IRET/RETF
+	// (invalidate_data_segs) modify FS/GS, which JitExecutor::execute overwrites
+	// from st.seg_base[FS/GS] on exit.
+	for &s in &[vibe_cpu::CS, SS, crate::DS, crate::ES, crate::FS, crate::GS] {
 		let (min, limit) = seg_bounds(&cpu.seg[s], cpu.sys.seg_attr[s], pmode);
 		st.seg_sel[s] = cpu.seg[s].selector;
 		st.seg_base[s] = cpu.seg[s].base;
@@ -2365,7 +2368,8 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| ring_ok
 		|| can_swap_peer;
 	let hit_trap = has_traps && {
-		let next_pa = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip) & 0xFFFF_FFFF;
+		let next_lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip) & 0xFFFF_FFFF;
+		let next_pa = if board.hw.chip.a20 { next_lin } else { next_lin & 0xF_FFFF };
 		board.display_resize.is_trap_pa(next_pa)
 	};
 

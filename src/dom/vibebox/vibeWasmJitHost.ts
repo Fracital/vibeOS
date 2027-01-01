@@ -96,6 +96,7 @@ const MODE_IOPL_OK = 1 << 8;
 const MODE_V86 = 1 << 9;
 
 const HOT_THRESHOLD = 16;
+const HOT_THRESHOLD_PM16 = 4;
 const MAX_COMPILES_PER_SLICE = 4;
 const MAX_CACHED_BATCHES = 4096;
 const MAX_ASYNC_IN_FLIGHT = 24;
@@ -111,6 +112,7 @@ const JIT_CHUNK_INSNS = 131_072;
 const JIT_RUN_BUDGET = 65_536;
 const INTERP_BAIL_INSNS = 8192;
 const INTERP_WARMUP_INSNS = 1024;
+const INTERP_WARMUP_PM16_INSNS = 256;
 const INTERP_SINGLE_BAIL_INSNS = 8;
 const INTERP_SYNC_REJECT_INSNS = 1024;
 const INTERP_REALMODE_INSNS = 8_192;
@@ -427,11 +429,11 @@ export class VibeWasmJitHost {
 	}
 
 	// Returns true when the block reached HOT_THRESHOLD and was removed from hotCounts.
-	private bumpHotCount(ctxKey: number, eipKey: number): boolean {
+	private bumpHotCount(ctxKey: number, eipKey: number, threshold = HOT_THRESHOLD): boolean {
 		let map = this.hotCounts.get(ctxKey);
 		const prev = map ? (map.get(eipKey) ?? 0) : 0;
 		const next = prev + 1;
-		if (next >= HOT_THRESHOLD) {
+		if (next >= threshold) {
 			if (map && map.delete(eipKey)) {
 				this.hotCountSize--;
 				if (map.size === 0) this.hotCounts.delete(ctxKey);
@@ -1002,8 +1004,10 @@ export class VibeWasmJitHost {
 			const inMissCooldown = this.consumeMissCooldown(ctxKey, eip);
 			let entry = inMissCooldown ? null : (ctxMap?.get(eip) ?? null);
 
+			const isPm16 = (modeFlags & MODE_PM16) !== 0;
+			const hotThreshold = isPm16 ? HOT_THRESHOLD_PM16 : HOT_THRESHOLD;
 			if (!entry && !inMissCooldown && compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile()) {
-				if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip)) {
+				if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip, hotThreshold)) {
 					compiles++;
 					entry = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
 					if (entry) ctxMap = this.blocksByCtx.get(ctxKey);
@@ -1012,7 +1016,8 @@ export class VibeWasmJitHost {
 
 			if (!entry) {
 				const compileQueueFull = !this.canQueueCompile();
-				const step = !inMissCooldown && !compileQueueFull && !this.isBlacklisted(ctxKey, eip) ? INTERP_WARMUP_INSNS : INTERP_BAIL_INSNS;
+				const warmupStep = isPm16 ? INTERP_WARMUP_PM16_INSNS : INTERP_WARMUP_INSNS;
+				const step = !inMissCooldown && !compileQueueFull && !this.isBlacklisted(ctxKey, eip) ? warmupStep : INTERP_BAIL_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), Math.min(remMs, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
@@ -1053,7 +1058,7 @@ export class VibeWasmJitHost {
 						continue;
 					}
 					if (compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile()) {
-						if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip)) {
+						if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip, hotThreshold)) {
 							compiles++;
 							const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
 							if (compiled) {

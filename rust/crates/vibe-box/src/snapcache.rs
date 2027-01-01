@@ -264,13 +264,28 @@ fn is_transient_curl_exit(code: Option<i32>) -> bool {
 /// Retries curl only on transient transport resets or partial transfers (never HTTP 404 exit 22).
 /// Preserves partial downloads and resumes with `--http1.1 -C -` (restarting fresh once on exit 33).
 fn run_curl_with_retry(base_args: &[&str], out_path: Option<&Path>, url: &str) -> Option<std::process::Output> {
-	let mut extra: &[&str] = &[];
+	// Multi-MB downloads from DYNAMIC origins (e.g. pages.eli.gift) can close every ~12 s;
+	// preserve partial bytes immediately on attempt 1+ with `--http1.1 -C -` and stop only
+	// after 3 consecutive zero-progress attempts (matching legacy.rs run_curl_download).
+	const MAX_RESUME_ATTEMPTS: usize = 24;
+	const MAX_STALL_ATTEMPTS: usize = 3;
+	let file_len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+	let max_attempts = if out_path.is_some() { MAX_RESUME_ATTEMPTS } else { 4 };
+	let mut use_http1 = out_path.is_some_and(|p| file_len(p) > 0);
 	let mut restarted_no_range = false;
+	let mut stalls = 0usize;
 	let mut last: Option<std::process::Output> = None;
-	for attempt in 0..4 {
+	for _ in 0..max_attempts {
+		let before = out_path.map(file_len).unwrap_or(0);
 		let mut cmd = std::process::Command::new("curl");
-		cmd.args(base_args).args(extra).args(["--speed-limit", "1024", "--speed-time", "10"]);
+		cmd.args(base_args).args(["--speed-limit", "1024", "--speed-time", "12", "--keepalive-time", "10"]);
+		if use_http1 {
+			cmd.arg("--http1.1");
+		}
 		if let Some(p) = out_path {
+			if before > 0 {
+				cmd.args(["-C", "-"]);
+			}
 			cmd.arg("-o").arg(p);
 		}
 		cmd.arg(url).stderr(std::process::Stdio::null());
@@ -285,16 +300,23 @@ fn run_curl_with_retry(base_args: &[&str], out_path: Option<&Path>, url: &str) -
 			if let Some(p) = out_path {
 				let _ = std::fs::remove_file(p);
 			}
-			extra = &["--http1.1"];
+			use_http1 = true;
+			stalls = 0;
 			continue;
 		}
 		if !is_transient_curl_exit(code) {
 			break;
 		}
-		if out_path.is_some() && attempt >= 1 {
-			extra = &["--http1.1", "-C", "-"];
-		} else if out_path.is_none() {
-			extra = &["--http1.1"];
+		use_http1 = true;
+		if let Some(p) = out_path {
+			if file_len(p) > before {
+				stalls = 0;
+			} else {
+				stalls += 1;
+				if stalls >= MAX_STALL_ATTEMPTS {
+					break;
+				}
+			}
 		}
 	}
 	last
@@ -313,7 +335,7 @@ fn fetch_chunk_verified(url: &str, dest: &Path, expected_size: u64, expected_has
 	let tmp = dest.with_extension(format!("bin.{}.tmp", std::process::id()));
 	for attempt in 0..2 {
 		let out = run_curl_with_retry(
-			&["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600"],
+			&["-fsSL", "--retry", "0", "--connect-timeout", "10", "--max-time", "60"],
 			Some(&tmp),
 			url,
 		);
@@ -578,7 +600,7 @@ fn fetch_to_validated(url: &str, dest: PathBuf, force_replace: bool, expect_brot
 	}
 	let tmp = dest.with_extension(format!("{}.tmp", std::process::id()));
 	let ok = run_curl_with_retry(
-		&["-fsSL", "--retry", "2", "--connect-timeout", "10", "--max-time", "600"],
+		&["-fsSL", "--retry", "0", "--connect-timeout", "10", "--max-time", "60"],
 		Some(&tmp),
 		url,
 	)

@@ -58,15 +58,14 @@ const SWP_NOREDRAW: u64 = 0x0008;
 const SWP_NOACTIVATE: u64 = 0x0010;
 const SWP_FRAMECHANGED: u64 = 0x0020;
 const SWP_SHOWWINDOW: u64 = 0x0040;
+const SWP_NOCOPYBITS: u64 = 0x0100;
 const SWP_NOSENDCHANGING: u64 = 0x0400;
 const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 
 const RDW_INVALIDATE: u64 = 0x0001;
 const RDW_ERASE: u64 = 0x0004;
 const RDW_ALLCHILDREN: u64 = 0x0080;
-#[cfg(test)]
 const RDW_UPDATENOW: u64 = 0x0100;
-#[cfg(test)]
 const RDW_ERASENOW: u64 = 0x0200;
 const RDW_FRAME: u64 = 0x0400;
 
@@ -2514,11 +2513,15 @@ fn dispatch_shell_step(
 				let tb_h = st.tb_h.clamp(24, 64) as u64;
 				let tb_y = h.saturating_sub(tb_h);
 				let hwnd = st.hwnd_tray;
-				let swp_tray = SWP_NOACTIVATE
-					| SWP_NOREDRAW
-					| SWP_SHOWWINDOW
-					| SWP_FRAMECHANGED
-					| SWP_ASYNCWINDOWPOS;
+				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
+				// On XP, discard stale cached bits (SWP_NOCOPYBITS) and drop SWP_NOREDRAW so
+				// Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) repaint instead of
+				// preserving 0x000000 pixels left by ChangeDisplaySettingsW.
+				let swp_tray = if is_xp {
+					SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS
+				} else {
+					SWP_NOACTIVATE | SWP_NOREDRAW | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS
+				};
 				return dispatch_win32_call(
 					cpu,
 					hw,
@@ -2891,12 +2894,19 @@ fn dispatch_shell_step(
 					st.step = ShellStep::Done;
 					return false;
 				}
+				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
+				let rdw_tray = if is_xp && st.hwnd_tray != 0 {
+					// Same-thread Explorer.EXE CTray repaint (bounded by SHELL_STEP_TIMEOUT_MS).
+					rdw_shell | RDW_ERASENOW | RDW_UPDATENOW
+				} else {
+					rdw_shell
+				};
 				return dispatch_win32_call(
 					cpu,
 					hw,
 					saved,
 					shell.redraw_window_va,
-					&[target_hwnd, 0, 0, rdw_shell],
+					&[target_hwnd, 0, 0, rdw_tray],
 				);
 			}
 			ShellStep::Done => return false,

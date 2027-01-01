@@ -3108,8 +3108,8 @@ impl Win32kHle {
 		Some(Outcome::Return)
 	}
 
-	/// Guarded `BMF_1BPP -> BMF_16BPP` `XO_TABLE` blit for NT 4.0 `EngBitBlt`
-	/// (`0xeeee` SRCPAINT, `0xe2e2` DSPDxax with solid `pbo`). Covers 77% of NT 4.0 declines.
+	/// Guarded `BMF_1BPP -> BMF_16BPP | BMF_32BPP` `XO_TABLE` blit for NT 4.0 `EngBitBlt`
+	/// (`0xeeee` SRCPAINT, `0xe2e2` DSPDxax with solid `pbo`).
 	#[allow(clippy::too_many_arguments)]
 	fn rop_blit_1_to_16_impl(
 		&mut self,
@@ -3121,7 +3121,7 @@ impl Win32kHle {
 		pxlo: u32,
 		prcl_dst: u32,
 		pptl_src: u32,
-		pat16: u16,
+		pat: u32,
 		rop4: u32,
 		ret_args: u32,
 	) -> Option<Outcome> {
@@ -3130,9 +3130,11 @@ impl Win32kHle {
 		}
 		let dst_info = read_surf_info(ctx, pso_dst)?;
 		let src_info = read_surf_info_ex(ctx, pso_src)?;
-		if dst_info.fmt != BMF_16BPP || src_info.fmt != BMF_1BPP {
+		if !matches!(dst_info.fmt, BMF_16BPP | BMF_32BPP) || src_info.fmt != BMF_1BPP {
 			return Some(Outcome::Decline);
 		}
+		let is_32 = dst_info.fmt == BMF_32BPP;
+		let dst_bpp = if is_32 { 4usize } else { 2usize };
 		let xhdr = ctx.read_fixed::<0x14>(pxlo)?;
 		let fl = rd32(&xhdr, 0x04);
 		let c_entries = rd32(&xhdr, 0x0c) as usize;
@@ -3142,8 +3144,8 @@ impl Win32kHle {
 		}
 		let mut pal_bytes = [0u8; 8];
 		ctx.read_into(pul_xlate, &mut pal_bytes, &mut self.scratch.chunks)?;
-		let c0 = rd32(&pal_bytes, 0) as u16;
-		let c1 = rd32(&pal_bytes, 4) as u16;
+		let c0 = rd32(&pal_bytes, 0);
+		let c1 = rd32(&pal_bytes, 4);
 		let orig_dst = read_rect(ctx, prcl_dst)?;
 		let (mut sx, mut sy) = read_point(ctx, pptl_src)?;
 		let clipped = match clip_rect(ctx, pco, orig_dst)? {
@@ -3166,7 +3168,7 @@ impl Win32kHle {
 		}
 		let cx_u = cx as usize;
 		let cy_u = cy as usize;
-		let dst_row_bytes = cx_u.checked_mul(2)?;
+		let dst_row_bytes = cx_u.checked_mul(dst_bpp)?;
 		if (dst_row_bytes as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
 			return Some(Outcome::Decline);
 		}
@@ -3176,7 +3178,7 @@ impl Win32kHle {
 		let src_total = src_row_bytes.checked_mul(cy_u)?;
 		let dst_total = dst_row_bytes.checked_mul(cy_u)?;
 		let src0 = src_info.scan0 as i64 + sx_byte as i64 + sy as i64 * src_info.delta;
-		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 2 + clipped.1 as i64 * dst_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * dst_bpp as i64 + clipped.1 as i64 * dst_info.delta;
 		self.scratch.src_buf.resize(src_total, 0);
 		self.scratch.dst_buf.resize(dst_total, 0);
 		self.scratch.rows_meta.clear();
@@ -3193,21 +3195,33 @@ impl Win32kHle {
 			let dr = &mut self.scratch.dst_buf[y * dst_row_bytes..(y + 1) * dst_row_bytes];
 			for x in 0..cx_u {
 				let si = sx_bit + x;
-				let s16 = if (sr[si >> 3] & (0x80 >> (si & 7))) != 0 { c1 } else { c0 };
-				let off = x * 2;
-				let d16 = u16::from_le_bytes([dr[off], dr[off + 1]]);
-				let out = match rop4 {
-					ROP4_SRCPAINT => d16 | s16,
-					ROP4_DSPDXAX => (s16 & pat16) | (!s16 & d16),
-					_ => return Some(Outcome::Decline),
-				};
-				dr[off..off + 2].copy_from_slice(&out.to_le_bytes());
+				let s = if (sr[si >> 3] & (0x80 >> (si & 7))) != 0 { c1 } else { c0 };
+				if is_32 {
+					let off = x * 4;
+					let d = u32::from_le_bytes([dr[off], dr[off + 1], dr[off + 2], dr[off + 3]]);
+					let out = match rop4 {
+						ROP4_SRCPAINT => d | s,
+						ROP4_DSPDXAX => (s & pat) | (!s & d),
+						_ => return Some(Outcome::Decline),
+					};
+					dr[off..off + 4].copy_from_slice(&out.to_le_bytes());
+				} else {
+					let off = x * 2;
+					let s16 = s as u16;
+					let d16 = u16::from_le_bytes([dr[off], dr[off + 1]]);
+					let out = match rop4 {
+						ROP4_SRCPAINT => d16 | s16,
+						ROP4_DSPDXAX => (s16 & (pat as u16)) | (!s16 & d16),
+						_ => return Some(Outcome::Decline),
+					};
+					dr[off..off + 2].copy_from_slice(&out.to_le_bytes());
+				}
 			}
 		}
 		if self.diff {
 			let rows = self.scratch.rows_meta.clone();
 			let expected = self.scratch.dst_buf[..dst_total].to_vec();
-			return self.begin_diff(ctx, ti, rows, expected, format!("rop1to16 rop4=0x{rop4:04x} cx={cx} cy={cy}"));
+			return self.begin_diff(ctx, ti, rows, expected, format!("rop1to{} rop4=0x{rop4:04x} cx={cx} cy={cy}", dst_bpp * 8));
 		}
 		self.scratch.flat_dst_chunks.clear();
 		self.scratch.dst_row_ranges.clear();
@@ -3271,7 +3285,7 @@ impl Win32kHle {
 					self.log_bitblt_decline(ctx, "non_solid_brush", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, Some(color));
 					return Some(Outcome::Decline);
 				}
-				("rop_blit_1_to_16_impl", self.rop_blit_1_to_16_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, color as u16, rop4, 11))
+				("rop_blit_1_to_16_impl", self.rop_blit_1_to_16_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, color, rop4, 11))
 			}
 			ROP4_NOTSRCCOPY | ROP4_SRCINVERT | ROP4_SRCAND => (
 				"rop_blit_32_impl",
@@ -4941,6 +4955,21 @@ mod tests {
 		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
 		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00aa_22ccu32.to_le_bytes());
 		ctx.hw.ram[src_bits as usize..src_bits as usize + 4].copy_from_slice(&0x00a0_0000u32.to_le_bytes());
+
+		// 1bpp -> 32bpp XO_TABLE DSPDxax (0xe2e2) for NT 4.0.
+		ctx.hw.ram[dst_bits as usize..dst_bits as usize + 8].copy_from_slice(&[
+			0x11, 0x22, 0x33, 0x00, 0x44, 0x55, 0x66, 0x00,
+		]);
+		ctx.hw.ram[pal_va as usize..pal_va as usize + 4].copy_from_slice(&0x0000_0000u32.to_le_bytes());
+		ctx.hw.ram[pal_va as usize + 4..pal_va as usize + 8].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+		ctx.hw.ram[pat16_pbo as usize..pat16_pbo as usize + 4].copy_from_slice(&0x00aa_bbccu32.to_le_bytes());
+		write_rect(&mut ctx.hw.ram, rc_src, 0, 0, 2, 1);
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, s1_surf, 0, 0, xlo_va, rc_src, pt_src, 0, pat16_pbo, 0, ROP4_DSPDXAX]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 8], &[
+			0xcc, 0xbb, 0xaa, 0x00, 0x44, 0x55, 0x66, 0x00,
+		]);
 
 		// Unmapped surface pointer returns None (clean decline in callback)
 		write_surf(&mut ctx.hw.ram, dst_surf, 4, 4, 0xdead_0000, 16, BMF_32BPP, 0);

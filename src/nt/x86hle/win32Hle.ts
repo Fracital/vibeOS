@@ -19372,6 +19372,99 @@ export class Win32HleSubsystem {
 					this.waitingForMessage = true;
 					return;
 				}
+				if (this.interactiveMode && this.inCooperativeThread && this.callbackDepth > 0 && this.activeDialogResult === null) {
+					// Nested modal dialog invoked inside a WndProc/menu callback (e.g. CE 1.0 About Windows CE).
+					// Pump dialog messages via nestedMsgWaiters instead of immediately destroying the dialog and returning IDOK.
+					const prevModal = this.activeModalDialog;
+					const prevDlgHwnd = this.activeDialogHwnd;
+					const prevDlgRes = this.activeDialogResult;
+					const modalProc = lpDialogFunc || dlgWin.wndProc;
+					this.activeModalDialog = { hwnd: dlgWin.hwnd, dlgProc: modalProc, argCount: 5 };
+					this.activeDialogHwnd = dlgWin.hwnd;
+					this.activeDialogResult = null;
+					this.emitWindowTree();
+					this.flushWindowTree();
+					while (this.activeDialogResult === null && !this.exited && !this.disposed && this.windows.has(dlgWin.hwnd)) {
+						// Paint the dialog and dirty visible windows before parking.
+						if (this.callbacks.onInvokeWndProc) {
+							for (const w of this.windows.values()) {
+								if (this.activeDialogResult !== null) break;
+								if (w.hwnd === dlgWin.hwnd || w.parentHwnd === dlgWin.hwnd) {
+									if (w.visible && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
+										w.needsPaint = false;
+										await this.callbacks.onInvokeWndProc(w.wndProc, w.hwnd, WM_PAINT, 0, 0);
+									}
+								}
+							}
+						}
+						for (const w of this.windows.values()) {
+							if (!w.domBacked && (w.dirty || w.surface.dirty) && this.isWindowChainVisible(w)) {
+								this.emitFramebuffer(w);
+							}
+						}
+						let handledAny = false;
+						for (let i = 0; i < this.messageQueue.length && this.activeDialogResult === null; ) {
+							const msg = this.messageQueue[i];
+							const tw = this.windows.get(msg.hwnd);
+							const inDlg = msg.hwnd === dlgWin.hwnd || (tw !== undefined && tw.parentHwnd === dlgWin.hwnd);
+							if (!inDlg && msg.message !== WM_QUIT) {
+								i++;
+								continue;
+							}
+							this.messageQueue.splice(i, 1);
+							handledAny = true;
+							if (msg.message === WM_QUIT) {
+								this.activeDialogResult = msg.wParam;
+								break;
+							}
+							if (msg.message === WM_CLOSE && msg.hwnd === dlgWin.hwnd) {
+								if (modalProc !== 0 && this.callbacks.onInvokeWndProc) {
+									await this.callbacks.onInvokeWndProc(modalProc, dlgWin.hwnd, WM_CLOSE, 0, 0);
+								}
+								if (this.activeDialogResult === null) this.activeDialogResult = 2;
+								break;
+							}
+							if (msg.message === WM_KEYDOWN && (msg.wParam === 0x1b || msg.wParam === 0x0d)) {
+								const cmdId = msg.wParam === 0x1b ? 2 : 1;
+								if (modalProc !== 0 && this.callbacks.onInvokeWndProc) {
+									await this.callbacks.onInvokeWndProc(modalProc, dlgWin.hwnd, WM_COMMAND, cmdId, 0);
+								}
+								if (this.activeDialogResult === null) this.activeDialogResult = cmdId;
+								break;
+							}
+							if (msg.message === WM_LBUTTONDOWN && tw && tw.parentHwnd === dlgWin.hwnd && tw.className.toLowerCase() === 'button') {
+								if (modalProc !== 0 && this.callbacks.onInvokeWndProc) {
+									await this.callbacks.onInvokeWndProc(modalProc, dlgWin.hwnd, WM_COMMAND, tw.controlId & 0xffff, tw.hwnd);
+								}
+								continue;
+							}
+							const proc = tw && tw.wndProc !== 0 ? tw.wndProc : modalProc;
+							if (proc !== 0 && this.callbacks.onInvokeWndProc) {
+								await this.callbacks.onInvokeWndProc(proc, tw ? tw.hwnd : dlgWin.hwnd, msg.message, msg.wParam, msg.lParam);
+							}
+						}
+						if (this.activeDialogResult !== null || this.exited || this.disposed || !this.windows.has(dlgWin.hwnd)) break;
+						if (!handledAny) {
+							await new Promise<void>((resolve) => {
+								const done = () => {
+									clearTimeout(t);
+									this.nestedMsgWaiters.delete(done);
+									resolve();
+								};
+								const t = setTimeout(done, 16);
+								this.nestedMsgWaiters.add(done);
+							});
+						}
+					}
+					const nestedRes = this.activeDialogResult ?? 1;
+					this.deleteWindowAndChildren(dlgWin.hwnd);
+					this.activeModalDialog = prevModal;
+					this.activeDialogHwnd = prevDlgHwnd;
+					this.activeDialogResult = prevDlgRes;
+					this.emitWindowTree();
+					this.returnStdcall(cpu, nestedRes, 5);
+					return;
+				}
 				const result = this.activeDialogResult ?? 1; // IDOK
 				this.deleteWindowAndChildren(dlgWin.hwnd);
 				this.activeDialogHwnd = 0;

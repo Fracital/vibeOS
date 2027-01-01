@@ -57,8 +57,15 @@ pub struct VextSource {
 	pack_seen: Vec<bool>,
 	last_extent_idx: usize,
 	max_mapped_packs: usize,
+	prefetch_ahead: usize,
 	mapped_lru: VecDeque<usize>,
 	total_load_ms: f64,
+	pack_hits: u64,
+	pack_misses: u64,
+	pack_evictions: u64,
+	prefetched_packs: u64,
+	extent_hits: u64,
+	extent_misses: u64,
 }
 
 fn varint(raw: &[u8], pos: &mut usize) -> Result<u64, String> {
@@ -123,6 +130,8 @@ impl VextSource {
 		}
 		let trace = std::env::var_os("VIBE_DISK_TRACE").is_some_and(|v| v == "1");
 		let pack_count = urls.len();
+		let max_mapped_packs = parse_max_mapped_packs();
+		let prefetch_ahead = parse_prefetch_ahead();
 		Ok(VextSource {
 			total_sectors,
 			sector,
@@ -136,9 +145,16 @@ impl VextSource {
 			zeroed_by_pack: vec![0; pack_count],
 			pack_seen: vec![false; pack_count],
 			last_extent_idx: 0,
-			max_mapped_packs: parse_max_mapped_packs(),
-			mapped_lru: VecDeque::new(),
+			max_mapped_packs,
+			prefetch_ahead,
+			mapped_lru: VecDeque::with_capacity(max_mapped_packs),
 			total_load_ms: 0.0,
+			pack_hits: 0,
+			pack_misses: 0,
+			pack_evictions: 0,
+			prefetched_packs: 0,
+			extent_hits: 0,
+			extent_misses: 0,
 		})
 	}
 
@@ -173,17 +189,20 @@ impl VextSource {
 		if last < len {
 			let e = &self.extents[last];
 			if e.lba <= lba && lba < e.lba + e.count {
+				self.extent_hits += 1;
 				return last;
 			}
 			let next = last + 1;
 			if next < len {
 				let ne = &self.extents[next];
 				if lba >= e.lba + e.count && lba < ne.lba + ne.count {
+					self.extent_hits += 1;
 					self.last_extent_idx = next;
 					return next;
 				}
 			}
 		}
+		self.extent_misses += 1;
 		let idx = self.extents.partition_point(|e| e.lba + e.count <= lba);
 		self.last_extent_idx = idx.min(len - 1);
 		idx
@@ -194,12 +213,14 @@ impl VextSource {
 			let Some(evict_id) = self.mapped_lru.pop_front() else { break };
 			if matches!(self.packs.get(evict_id), Some(PackState::Loaded(_))) {
 				self.packs[evict_id] = PackState::Unloaded;
+				self.pack_evictions += 1;
 			}
 		}
 	}
 
 	fn pack_with(&mut self, id: usize, loader: impl FnOnce(&str) -> Option<crate::legacy::PackBuf>) -> Option<&[u8]> {
 		if matches!(self.packs[id], PackState::Unloaded) {
+			self.pack_misses += 1;
 			self.pack_seen[id] = true;
 			let t0 = if self.trace { Some(Instant::now()) } else { None };
 			if let Some(bytes) = loader(&self.urls[id]) {
@@ -219,6 +240,7 @@ impl VextSource {
 				self.failed_packs += 1;
 			}
 		} else if matches!(self.packs[id], PackState::Loaded(_)) {
+			self.pack_hits += 1;
 			self.touch_lru(id);
 		}
 		match &self.packs[id] {
@@ -258,8 +280,9 @@ impl VextSource {
 		// Load the foreground pack first so background prefetch never starves it on slow links.
 		let _ = self.pack_with(id, crate::legacy::load_pack_cached);
 		if was_unloaded && !was_seen && matches!(self.packs[id], PackState::Loaded(_)) {
-			let batch = self.collect_prefetch_urls(id, extent_idx, parse_prefetch_ahead());
+			let batch = self.collect_prefetch_urls(id, extent_idx, self.prefetch_ahead);
 			if !batch.is_empty() {
+				self.prefetched_packs += batch.len() as u64;
 				crate::legacy::prefetch_packs(batch);
 			}
 		}
@@ -312,10 +335,20 @@ impl Drop for VextSource {
 					eprintln!("[vext] missing pack {id} zeroed {bytes} bytes: {}", self.urls[id]);
 				}
 			}
+			let pack_total = self.pack_hits + self.pack_misses;
+			let pack_hit_pct = if pack_total > 0 { self.pack_hits as f64 * 100.0 / pack_total as f64 } else { 0.0 };
+			let ext_total = self.extent_hits + self.extent_misses;
+			let ext_hit_pct = if ext_total > 0 { self.extent_hits as f64 * 100.0 / ext_total as f64 } else { 0.0 };
 			eprintln!(
-				"[vext] summary: loaded_packs={loaded} failed_packs={failed} total_packs={total} missing_bytes_zeroed={} total_load_ms={:.2}",
+				"[vext] summary: loaded_packs={loaded} failed_packs={failed} total_packs={total} missing_bytes_zeroed={} total_load_ms={:.2} pack_hits={} pack_misses={} pack_hit_rate={pack_hit_pct:.1}% evictions={} prefetched={} extent_hits={} extent_misses={} extent_hit_rate={ext_hit_pct:.1}%",
 				self.missing_bytes_zeroed,
-				self.total_load_ms
+				self.total_load_ms,
+				self.pack_hits,
+				self.pack_misses,
+				self.pack_evictions,
+				self.prefetched_packs,
+				self.extent_hits,
+				self.extent_misses,
 			);
 		}
 	}
@@ -482,8 +515,15 @@ mod tests {
 			pack_seen: vec![false; 5],
 			last_extent_idx: 0,
 			max_mapped_packs: 32,
+			prefetch_ahead: PREFETCH_AHEAD,
 			mapped_lru: VecDeque::new(),
 			total_load_ms: 0.0,
+			pack_hits: 0,
+			pack_misses: 0,
+			pack_evictions: 0,
+			prefetched_packs: 0,
+			extent_hits: 0,
+			extent_misses: 0,
 		};
 		let got = src.collect_prefetch_urls(0, 0, 3);
 		assert_eq!(got, vec![urls[3], urls[4], urls[2]]);

@@ -3689,8 +3689,10 @@ fn decode_block(
 				0xE6 | 0xE7 if (priv0 || iopl_ok) && !rep && !repne => {
 					let port = r.u8()? as u32;
 					let w = if opcode == 0xE6 { 1 } else { w_full };
-					// Keep PIC (0x20/0x21/0xA0/0xA1) and i8042 (0x60/0x64) writes on vibe-cpu.
-					if (port..port + w).any(|p| matches!(p, 0x20 | 0x21 | 0xA0 | 0xA1 | 0x60 | 0x64)) {
+					// Keep PIC IMR (0x21/0xA1), multi-byte PIC writes, and i8042 (0x60/0x64) on vibe-cpu.
+					// Single-byte 0x20/0xA0 writes dispatch through vibe_jit_io_out so EOI stays in JIT.
+					let single_pic_cmd = w == 1 && matches!(port, 0x20 | 0xA0);
+					if !single_pic_cmd && (port..port + w).any(|p| matches!(p, 0x20 | 0x21 | 0xA0 | 0xA1 | 0x60 | 0x64)) {
 						None
 					} else {
 						Some(Instr::OutImm { port, w, next_eip: r.cur })
@@ -4314,6 +4316,7 @@ fn compile_batch_dedup_inner(
 	let mut queue: VecDeque<u32> = VecDeque::new();
 	let mut seen: HashSet<u32> = HashSet::new();
 	let mut blocks: Vec<Block> = Vec::new();
+	let mut indirect_hints: Vec<Option<u32>> = Vec::new();
 	let mut touched_pages: Vec<u32> = Vec::new();
 	let mut touched_bytes: Vec<(u32, u16, u8)> = Vec::new();
 	let mut touched_va_pages: Vec<(u32, u32)> = Vec::new();
@@ -4372,39 +4375,66 @@ fn compile_batch_dedup_inner(
 		if b.insns.len() == 1 && matches!(b.insns[0].instr, Instr::Bail { .. }) {
 			continue;
 		}
-		if !no_bfs {
+		let mut hint_target: Option<u32> = None;
 		if let Some(last) = b.insns.last() {
-			let push_target = |t: u32, q: &mut VecDeque<u32>, s: &mut HashSet<u32>| {
-				let tt = if is32 { t } else { t & 0xFFFF };
-				if s.len() < max_seen && s.insert(tt) {
-					q.push_back(tt);
-				}
-			};
+			// Record live target of absolute [disp32] indirect jumps/calls (Win95 VMM slots
+			// [0xc001d6d4], [0xc000e734], [0xc000e440], NT IAT thunks) even in no_bfs
+			// super-batches so emit_block can emit an inline equality guard before FN_LOOKUP_BID.
 			match last.instr {
-				Instr::JmpRel { target } => push_target(target, &mut queue, &mut seen),
-				Instr::JccRel { target, fallthrough, .. } => {
-					push_target(target, &mut queue, &mut seen);
-					push_target(fallthrough, &mut queue, &mut seen);
-				}
-				Instr::LoopRel { target, fallthrough, .. } | Instr::Jecxz { target, fallthrough } => {
-					push_target(target, &mut queue, &mut seen);
-					push_target(fallthrough, &mut queue, &mut seen);
-				}
-				Instr::CallRel { target, ret_eip, .. } => {
-					push_target(target, &mut queue, &mut seen);
-					push_target(ret_eip, &mut queue, &mut seen);
-				}
-				Instr::JmpIndM { m, seg } => {
-					for t in collect_jumptable_targets(ram, cr3, last.eip, &m, seg, paging, pae, is32, user) {
-						push_target(t, &mut queue, &mut seen);
+				Instr::JmpIndM { m, seg } | Instr::CallIndM { m, seg, .. }
+					if is32 && seg.is_none() && m.disp_only && (m.disp & 0xFFF) <= 0xFFC =>
+				{
+					if let Some((phys_page, _)) = JitContext::translate_page_ro(ram, cr3, m.disp, paging, pae, false, user) {
+						if let Some(t) = JitContext::read_ram_u32(ram, (phys_page + (m.disp & 0xFFF)) as u64) {
+							if t != 0 && JitContext::translate_page_ro(ram, cr3, t, paging, pae, false, user).is_some() {
+								hint_target = Some(t);
+							}
+						}
 					}
 				}
 				_ => {}
 			}
-		}
+			if !no_bfs {
+				let push_target = |t: u32, q: &mut VecDeque<u32>, s: &mut HashSet<u32>| {
+					let tt = if is32 { t } else { t & 0xFFFF };
+					if s.len() < max_seen && s.insert(tt) {
+						q.push_back(tt);
+					}
+				};
+				match last.instr {
+					Instr::JmpRel { target } => push_target(target, &mut queue, &mut seen),
+					Instr::JccRel { target, fallthrough, .. } => {
+						push_target(target, &mut queue, &mut seen);
+						push_target(fallthrough, &mut queue, &mut seen);
+					}
+					Instr::LoopRel { target, fallthrough, .. } | Instr::Jecxz { target, fallthrough } => {
+						push_target(target, &mut queue, &mut seen);
+						push_target(fallthrough, &mut queue, &mut seen);
+					}
+					Instr::CallRel { target, ret_eip, .. } => {
+						push_target(target, &mut queue, &mut seen);
+						push_target(ret_eip, &mut queue, &mut seen);
+					}
+					Instr::JmpIndM { m, seg } => {
+						if let Some(t) = hint_target {
+							push_target(t, &mut queue, &mut seen);
+						}
+						for t in collect_jumptable_targets(ram, cr3, last.eip, &m, seg, paging, pae, is32, user) {
+							push_target(t, &mut queue, &mut seen);
+						}
+					}
+					Instr::CallIndM { .. } => {
+						if let Some(t) = hint_target {
+							push_target(t, &mut queue, &mut seen);
+						}
+					}
+					_ => {}
+				}
+			}
 		}
 		est_bytes += 64 + b.insns.len() * 48;
 		blocks.push(b);
+		indirect_hints.push(hint_target);
 	}
 
 	if blocks.is_empty() {
@@ -4418,11 +4448,11 @@ fn compile_batch_dedup_inner(
 		entries.push((b.entry, idx as u32));
 	}
 
-	let wasm = emit_module(&blocks, &block_map, paging, is32, pm16, state_ptr, shared_mem);
+	let wasm = emit_module(&blocks, &indirect_hints, &block_map, paging, is32, pm16, state_ptr, shared_mem);
 	Some(CompiledBatch { wasm, entries, code_pages: touched_pages, code_bytes: touched_bytes, code_va_pages: touched_va_pages })
 }
 
-fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is32: bool, pm16: bool, state_ptr: u32, shared_mem: bool) -> Vec<u8> {
+fn emit_module(blocks: &[Block], indirect_hints: &[Option<u32>], block_map: &HashMap<u32, u32>, paging: bool, is32: bool, pm16: bool, state_ptr: u32, shared_mem: bool) -> Vec<u8> {
 	let n = blocks.len();
 	let mut out = WasmBuf::new();
 	// Magic + version
@@ -4580,7 +4610,7 @@ fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is
 		let enclosing = (n - 1 - idx) as u32;
 		body.br_dispatch = enclosing;
 		body.br_exit = enclosing + 1;
-		emit_block(&mut body, block, block_map);
+		emit_block(&mut body, block, block_map, indirect_hints[idx]);
 	}
 
 	body.w.u8(op::END); // closes loop $dispatch
@@ -4648,7 +4678,7 @@ fn emit_lookup_bsearch(w: &mut WasmBuf, sorted: &[(u32, u32)]) {
 	w.u8(op::END);
 }
 
-fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
+fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hint_target: Option<u32>) {
 	let mut count_acc: u32 = 0;
 	em.pending_insns = 0;
 
@@ -4738,7 +4768,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.lget(L_TMP_A);
 				em.w.u32c(16);
 				em.w.u8(op::I32_SHR_U);
-				em.w.ltee(L_TMP_B);
+				em.w.lset(L_TMP_B);
 				let (sel_off, base_off, base_local, dirty_bit) = if *seg_idx == 0 {
 					(ST_ES_SEL, ST_ES_BASE, L_ES_BASE, 1u32)
 				} else {
@@ -5719,7 +5749,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					// otherwise stay in JIT and avoid sync_out/vibe_run_ms(1)/sync_in churn.
 					flush_budget(em, &mut count_acc, cur.wrapping_add(1), EXIT_BUDGET);
 					em.w.lget(L_STATE); em.w.load32(ST_IRQ_PENDING);
-					em.w.lget(L_INSNS); em.w.u32c(4096); em.w.u8(op::I32_GE_U);
+					em.w.lget(L_INSNS); em.w.lget(L_MAX); em.w.u8(op::I32_GE_U);
 					em.w.u8(op::I32_OR);
 					em.w.u8(op::IF); em.w.u8(op::VOID);
 					// Signal 1-instruction irq_inhibit shadow via miss_va (unused on EXIT_BUDGET)
@@ -5763,7 +5793,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.i32c(0); em.w.u8(op::I32_NE);
 					em.w.u8(op::I32_AND);
 					em.w.lget(L_STATE); em.w.load32(ST_IRQ_PENDING);
-					em.w.lget(L_INSNS); em.w.u32c(4096); em.w.u8(op::I32_GE_U);
+					em.w.lget(L_INSNS); em.w.lget(L_MAX); em.w.u8(op::I32_GE_U);
 					em.w.u8(op::I32_OR);
 					em.w.u8(op::I32_AND);
 					em.w.u8(op::IF); em.w.u8(op::VOID);
@@ -6765,7 +6795,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.i32c(0); em.w.u8(op::I32_NE);
 				em.w.u8(op::I32_AND);
 				em.w.lget(L_STATE); em.w.load32(ST_IRQ_PENDING);
-				em.w.lget(L_INSNS); em.w.u32c(4096); em.w.u8(op::I32_GE_U);
+				em.w.lget(L_INSNS); em.w.lget(L_MAX); em.w.u8(op::I32_GE_U);
 				em.w.u8(op::I32_OR);
 				em.w.u8(op::I32_AND);
 				em.w.u8(op::IF); em.w.u8(op::VOID);
@@ -6810,6 +6840,17 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.emit_load_mem(w, cur, 0); em.w.lset(L_TMP_A);
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
+				if let Some(hint) = hint_target {
+					if let Some(&bid) = block_map.get(&hint) {
+						em.w.lget(L_TMP_A); em.w.u32c(hint); em.w.u8(op::I32_EQ);
+						em.w.lget(L_INSNS); em.w.lget(L_MAX); em.w.u8(op::I32_LT_U);
+						em.w.u8(op::I32_AND);
+						em.w.u8(op::IF); em.w.u8(op::VOID);
+						em.w.u32c(bid); em.w.lset(L_BID);
+						em.w.br(em.br_dispatch + 1);
+						em.w.u8(op::END);
+					}
+				}
 				em.emit_indirect_branch(L_TMP_A, 0);
 			}
 			Instr::CallIndR { reg, ret_eip } => {
@@ -6876,6 +6917,17 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				}
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
+				if let Some(hint) = hint_target {
+					if let Some(&bid) = block_map.get(&hint) {
+						em.w.lget(L_TMP_B); em.w.u32c(hint); em.w.u8(op::I32_EQ);
+						em.w.lget(L_INSNS); em.w.lget(L_MAX); em.w.u8(op::I32_LT_U);
+						em.w.u8(op::I32_AND);
+						em.w.u8(op::IF); em.w.u8(op::VOID);
+						em.w.u32c(bid); em.w.lset(L_BID);
+						em.w.br(em.br_dispatch + 1);
+						em.w.u8(op::END);
+					}
+				}
 				em.emit_indirect_branch(L_TMP_B, 0);
 			}
 			Instr::Bail { eip } => {
