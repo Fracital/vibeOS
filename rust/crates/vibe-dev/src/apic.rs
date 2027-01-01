@@ -348,6 +348,17 @@ impl LocalApic {
 		self.pending_vector(ram) >= 16
 	}
 
+	/// Priority class (`vector >> 4`, `1..=15`) of the highest pending IRR vector when the
+	/// Local APIC is enabled, or `0` when disabled or empty. Used by JIT `MOV CR8, r64` to skip
+	/// exiting the block when lowering CR8 cannot unmask any pending LAPIC interrupt.
+	pub fn highest_irr_class(&self) -> u32 {
+		if !self.is_enabled() {
+			return 0;
+		}
+		let vec = highest(&self.irr);
+		if vec < 16 { 0 } else { (vec >> 4) as u32 }
+	}
+
 	pub fn acknowledge_vector(&mut self, vector: u32) -> bool {
 		let vec = vector & 0xFF;
 		if vec < 16 {

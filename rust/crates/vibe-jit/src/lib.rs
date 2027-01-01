@@ -199,6 +199,8 @@ pub struct JitState {
 	pub seg_sel: [u16; 6],
 	/// Nonzero when an external IRQ or NMI may be pending for this vCPU; gates IF 0->1 / STI yields.
 	pub irq_pending: u32,
+	/// Priority class (`vector >> 4`, `0..=15`) of the highest pending LAPIC IRR vector (0 if none).
+	pub irr_class: u32,
 	/// Code size: 16, 32 or 64.
 	pub mode: u32,
 	/// SS D/B bit: 32-bit stack pointer outside 64-bit mode.
@@ -320,6 +322,7 @@ impl JitState {
 			seg_limit: [u32::MAX; 6],
 			seg_sel: [0; 6],
 			irq_pending: 1,
+			irr_class: 15,
 			mode,
 			ss_big: 1,
 			fault: 0,

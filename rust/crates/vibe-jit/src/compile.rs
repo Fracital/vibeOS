@@ -1947,6 +1947,7 @@ const fn off_seg_limit(i: usize) -> i32 {
 }
 const OFF_FAULT: i32 = offset_of!(JitState, fault) as i32;
 const OFF_IRQ_PENDING: i32 = offset_of!(JitState, irq_pending) as i32;
+const OFF_IRR_CLASS: i32 = offset_of!(JitState, irr_class) as i32;
 const OFF_INHIBIT: i32 = offset_of!(JitState, inhibit) as i32;
 const OFF_SEG_SEL: i32 = offset_of!(JitState, seg_sel) as i32;
 const OFF_BUDGET: i32 = offset_of!(JitState, budget) as i32;
@@ -8187,12 +8188,19 @@ impl Tr<'_, '_> {
 			let v = self.b.ins().band_imm_s(v, 0xF);
 			self.b.ins().store(mf(), v, self.st, OFF_CR8);
 			if self.opts.machine {
-				// Exit the block when lowering CR8 so pending interrupts are delivered at the exact IRQL drop.
+				// Exit the block when lowering CR8 only if a pending interrupt exists that can
+				// now be delivered (irq_pending != 0 or highest LAPIC IRR class > new CR8).
 				let lowered = self.b.ins().icmp(IntCC::UnsignedLessThan, v, old_cr8);
+				let irq_p = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+				let has_irq = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_p, 0);
+				let irr_c = self.b.ins().uload32(mf(), self.st, OFF_IRR_CLASS);
+				let unmasked = self.b.ins().icmp(IntCC::UnsignedGreaterThan, irr_c, v);
+				let need_exit = self.b.ins().bor(has_irq, unmasked);
+				let do_exit = self.b.ins().band(lowered, need_exit);
 				let tb = self.b.create_block();
 				let fb = self.b.create_block();
 				self.b.set_cold_block(tb);
-				self.b.ins().brif(lowered, tb, &[], fb, &[]);
+				self.b.ins().brif(do_exit, tb, &[], fb, &[]);
 				let saved = self.flags;
 				self.b.switch_to_block(tb);
 				let next_v = self.c(self.next);

@@ -2205,16 +2205,18 @@ unsafe extern "C" fn probe(ctx: *mut c_void, lin: u64) {
 }
 
 fn refresh_irq_pending(board: &mut Board, st: &mut JitState) {
-	st.irq_pending = if board.hw.active_cpu == 0 {
-		board.hw.bsp_nmi
+	if board.hw.active_cpu == 0 {
+		st.irq_pending = (board.hw.bsp_nmi
 			|| board.hw.chip.has_pending_irq()
-			|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))
+			|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
+		st.irr_class = board.hw.lapic.highest_irr_class();
 	} else {
 		let ap = board.hw.active_cpu - 1;
 		let hw = &mut board.hw;
-		hw.ap_pending[ap].nmi
-			|| (hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram))
-	} as u32;
+		st.irq_pending = (hw.ap_pending[ap].nmi
+			|| (hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram))) as u32;
+		st.irr_class = hw.ap_lapics[ap].highest_irr_class();
+	}
 }
 
 unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
@@ -2465,6 +2467,7 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| board.hw.chip.has_pending_irq()
 		|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
 	st.irq_pending = irq_pending;
+	st.irr_class = board.hw.lapic.highest_irr_class();
 
 	// On x86 paging, CPL 0/1/2 share supervisor page permissions (only CPL==3 uses user permissions).
 	// Exit Jit::run across supervisor ring transitions (e.g. WinCE CPL 1<->0): keeping same_supv_ring=true
@@ -2932,6 +2935,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 						st.irq_pending = (board.hw.bsp_nmi
 							|| board.hw.chip.has_pending_irq()
 							|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))) as u32;
+						st.irr_class = board.hw.lapic.highest_irr_class();
 						return 1;
 					}
 					return 0;
@@ -3657,22 +3661,17 @@ impl BlockExecutor for JitExecutor {
 		st.cr4 = cpu.sys.cr4;
 		st.cr8 = cpu.sys.cr8;
 		st.inhibit = 0;
-		st.irq_pending = if board.hw.active_cpu == 0 {
+		if board.hw.active_cpu == 0 {
 			if cpu.mode == Mode::Bits64 {
 				board.hw.lapic.set_tpr_from_cr8(cpu.sys.cr8 as u32);
 			}
-			board.hw.bsp_nmi
-				|| board.hw.chip.has_pending_irq()
-				|| (board.hw.lapic.is_enabled() && board.hw.lapic.has_pending_interrupt(&mut board.hw.ram))
 		} else {
 			let ap = board.hw.active_cpu - 1;
-			let hw = &mut board.hw;
 			if cpu.mode == Mode::Bits64 {
-				hw.ap_lapics[ap].set_tpr_from_cr8(cpu.sys.cr8 as u32);
+				board.hw.ap_lapics[ap].set_tpr_from_cr8(cpu.sys.cr8 as u32);
 			}
-			hw.ap_pending[ap].nmi
-				|| (hw.ap_lapics[ap].is_enabled() && hw.ap_lapics[ap].has_pending_interrupt(&mut hw.ram))
-		} as u32;
+		}
+		refresh_irq_pending(board, st);
 		st.xcr0 = cpu.sys.xcr0;
 		st.efer = cpu.sys.efer;
 		st.star = cpu.sys.star;
