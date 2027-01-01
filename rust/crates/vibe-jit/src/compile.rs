@@ -41,6 +41,7 @@ pub const HELPER_OUT_N: u32 = 17;
 pub const HELPER_IN_N: u32 = 18;
 // Protected-mode fast-path callback IDs dispatched through HELPER_HLE (`hle_cb` in machine.rs).
 const CB_RUST_REPLACE: u8 = 0xC3;
+const CB_SWAP_CR3: u8 = 0xF3;
 const CB_XSAVE: u8 = 0xF4;
 const CB_LLDT_NULL: u8 = 0xF5;
 const CB_CPUID: u8 = 0xF6;
@@ -547,7 +548,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op0_register().is_gpr()
 			&& ins.op0_register().size() == 2 => true,
-		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
+		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdpid | Rdmsr | Wrmsr | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
 		| Comiss | Comisd | Ucomiss | Ucomisd => true,
 		Rdrand | Rdseed => {
 			ins.op_count() == 1
@@ -1847,7 +1848,7 @@ fn insn_flag_rw(ins: &Instruction) -> (u8, u8) {
 		| Cwd | Cdq | Cqo | Cld | Std | Nop | Endbr32 | Endbr64 | Rdsspd | Rdsspq | Lfence | Mfence | Sfence | Prefetchnta | Prefetcht0 | Prefetcht1
 		| Prefetcht2 | Prefetch | Prefetchw | Prefetchwt1 | Prefetchit0 | Prefetchit1 | Clflush | Clflushopt | Reservednop | Pause
 		| Mulx | Pdep | Pext | Rorx | Sarx | Shlx | Shrx | Crc32 | Movbe | Xlatb | Push | Pop | Pusha | Pushad | Popa | Popad | Leave | Cli | Sti
-		| Movnti | Clts | Xgetbv | Stac | Clac | Enter | Lds | Les | Lfs | Lgs | Cpuid => (0, 0),
+		| Movnti | Clts | Xgetbv | Stac | Clac | Rdpid | Enter | Lds | Les | Lfs | Lgs | Cpuid => (0, 0),
 		Ptest | Vptest | Vtestps | Vtestpd
 		| Pcmpestri | Pcmpestri64 | Pcmpestrm | Pcmpestrm64 | Pcmpistri | Pcmpistrm
 		| Vpcmpestri | Vpcmpestri64 | Vpcmpestrm | Vpcmpestrm64 | Vpcmpistri | Vpcmpistrm => (0, F_ALL),
@@ -5118,6 +5119,10 @@ impl Tr<'_, '_> {
 			}
 			Stac | Clac => self.stac_clac(m == Stac),
 			Rdtsc | Rdtscp => self.rdtsc(m == Rdtscp),
+			Rdpid => {
+				let aux = self.b.ins().uload32(mf(), self.st, OFF_TSC_AUX);
+				self.write_op(0, aux);
+			}
 			Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase => {
 				if !self.is64() {
 					self.fault_now(UD);
@@ -8460,10 +8465,44 @@ impl Tr<'_, '_> {
 			let rsvd = self.b.ins().band_imm_s(v, 0xFFF0_0000_0000_0000u64 as i64);
 			let rsvd_ok = self.b.ins().icmp_imm_s(IntCC::Equal, rsvd, 0);
 			self.check(rsvd_ok, GP);
+			let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
+			if rem != 0 {
+				let bv = self.b.use_var(self.budget);
+				let bv = self.b.ins().iadd_imm_s(bv, rem);
+				self.b.def_var(self.budget, bv);
+			}
+			let next_v = self.c(self.next);
+			if self.opts.machine && self.mode == 64 {
+				// Try in-place CR3 slot swap (CB_SWAP_CR3 = 0xF3) without clobbering st.cr3 on miss.
+				self.b.ins().store(mf(), v, self.st, OFF_SCRATCH);
+				self.store_state(next_v);
+				let f = self.sym(RELOC_HELPER, HELPER_HLE);
+				let id_v = self.b.ins().iconst(types::I32, CB_SWAP_CR3 as i64);
+				let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+				let call = self.b.ins().call_indirect(hle_sig, f, &[self.st, id_v]);
+				let res = self.b.inst_results(call)[0];
+				let is_swap = self.b.ins().icmp_imm_s(IntCC::Equal, res, 1);
+				let chain_bb = self.b.create_block();
+				let exit_bb = self.b.create_block();
+				self.b.set_cold_block(exit_bb);
+				self.b.ins().brif(is_swap, chain_bb, &[], exit_bb, &[]);
+
+				let saved = self.flags;
+				self.b.switch_to_block(exit_bb);
+				self.b.ins().store(mf(), v, self.st, OFF_CR3);
+				let one = self.b.ins().iconst(types::I32, 1);
+				self.b.ins().store(mf(), one, self.st, OFF_CR3_DIRTY);
+				let two = self.b.ins().iconst(types::I32, 2);
+				self.b.ins().return_(&[two]);
+
+				self.flags = saved;
+				self.b.switch_to_block(chain_bb);
+				self.emit_jmp_cache_exit(next_v, Some(self.next));
+				return true;
+			}
 			self.b.ins().store(mf(), v, self.st, OFF_CR3);
 			let one = self.b.ins().iconst(types::I32, 1);
 			self.b.ins().store(mf(), one, self.st, OFF_CR3_DIRTY);
-			let next_v = self.c(self.next);
 			self.store_state(next_v);
 			let two = self.b.ins().iconst(types::I32, 2);
 			self.b.ins().return_(&[two]);

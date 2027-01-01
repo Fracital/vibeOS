@@ -447,7 +447,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 35 to 36 for CODE_PAGE2 trailing page-2 bytes in VJA3 records.
 // Bumped from 36 to 37 for inline data-page CB_INVLPG_PM return code 1 in compile.rs.
 // Bumped from 37 to 38 for Rdsspd/Rdsspq NOPs and Xsaves/Xrstors CB_XSAVE lowering.
-const AOT_CODEGEN_ABI_VERSION: u32 = 38;
+// Bumped from 38 to 39 for in-place 64-bit MOV CR3 slot swap CB_SWAP_CR3 (0xF3).
+const AOT_CODEGEN_ABI_VERSION: u32 = 39;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

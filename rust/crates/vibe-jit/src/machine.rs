@@ -145,6 +145,18 @@ const TLB_DIRTY_CAP: usize = 256;
 const TLB_GLOBAL_WORDS: usize = TLB_SIZE / 64;
 const LARGE_TLB_SIZE: usize = 16;
 const TLB_SLOTS: usize = 32;
+const CR3_SWAP_SLOTS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct Cr3SlotEntry {
+	cr3: u64,
+	idx: usize,
+	ptr: *mut TlbSlot,
+}
+
+impl Cr3SlotEntry {
+	const EMPTY: Self = Self { cr3: u64::MAX, idx: usize::MAX, ptr: std::ptr::null_mut() };
+}
 const VCPU_TRACK: usize = 64;
 
 const CR0_PE: u64 = 1 << 0;
@@ -379,6 +391,16 @@ struct Ctx {
 	vcpu_slot_len: usize,
 	/// True when active_slot + vcpu_slots cover every valid non-dirty slot used by this vCPU.
 	invlpg_all_covered: bool,
+	/// Disjoint same-vCPU/CPL/mode/CR4/EFER non-dirty TlbSlots for distinct CR3 values
+	/// used by CB_SWAP_CR3 (0xF3). Never aliases cpl_slots[0..4] (different CR3).
+	cr3_slots: [Cr3SlotEntry; CR3_SWAP_SLOTS],
+	cr3_slot_count: usize,
+	/// Current active slot pointer/CR3 while cr3_slots are armed during jit.run.
+	active_slot_ptr: *mut TlbSlot,
+	active_slot_cr3: u64,
+	/// Set when hle_swap_cr3 swapped CR3 in-place so post-run marks sibling vCPU slots
+	/// dirty_nonglobal and invalidates executor code_page_cache.
+	cr3_swapped_nonglobal: bool,
 }
 
 unsafe extern "C" fn fpu_sync_cb(st_ptr: *mut c_void) {
@@ -741,6 +763,11 @@ impl JitExecutor {
 				vcpu_slot_idxs: [usize::MAX; TLB_SLOTS],
 				vcpu_slot_len: 0,
 				invlpg_all_covered: false,
+				cr3_slots: [Cr3SlotEntry::EMPTY; CR3_SWAP_SLOTS],
+				cr3_slot_count: 0,
+				active_slot_ptr: std::ptr::null_mut(),
+				active_slot_cr3: u64::MAX,
+				cr3_swapped_nonglobal: false,
 			}),
 			blocks_seen: 0,
 			compile_ns_seen: 0,
@@ -2513,6 +2540,181 @@ unsafe fn hle_swap_cpl64(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	1
 }
 
+/// Drops non-global TLB entries from `slot` (using `c`'s active dirty lists after swapping
+/// them in), preserving PTE.G entries and `global_epoch`. Bumps `jmp_gen` and clears
+/// `exec_va_bloom` when any entry or non-global code page is invalidated.
+fn flush_slot_nonglobal_ctx(c: &mut Ctx, slot: &mut TlbSlot) -> bool {
+	let mut dropped = false;
+	if c.tlb_r_len > TLB_DIRTY_CAP {
+		for (idx, e) in slot.tlb_r.iter_mut().enumerate() {
+			if e.tag != u64::MAX && !JitExecutor::is_global_bit(&slot.tlb_r_global, idx) {
+				e.tag = u64::MAX;
+				dropped = true;
+			}
+		}
+	} else {
+		let mut keep = 0usize;
+		for i in 0..c.tlb_r_len {
+			let idx = c.tlb_r_dirty[i] as usize;
+			if JitExecutor::is_global_bit(&slot.tlb_r_global, idx) {
+				c.tlb_r_dirty[keep] = idx as u16;
+				keep += 1;
+			} else {
+				if slot.tlb_r[idx].tag != u64::MAX {
+					dropped = true;
+				}
+				slot.tlb_r[idx].tag = u64::MAX;
+			}
+		}
+		c.tlb_r_len = keep;
+		slot.tlb_r_len = keep;
+	}
+	if c.tlb_w_len > TLB_DIRTY_CAP {
+		for (idx, e) in slot.tlb_w.iter_mut().enumerate() {
+			if e.tag != u64::MAX && !JitExecutor::is_global_bit(&slot.tlb_w_global, idx) {
+				e.tag = u64::MAX;
+				dropped = true;
+			}
+		}
+	} else {
+		let mut keep = 0usize;
+		for i in 0..c.tlb_w_len {
+			let idx = c.tlb_w_dirty[i] as usize;
+			if JitExecutor::is_global_bit(&slot.tlb_w_global, idx) {
+				c.tlb_w_dirty[keep] = idx as u16;
+				keep += 1;
+			} else {
+				if slot.tlb_w[idx].tag != u64::MAX {
+					dropped = true;
+				}
+				slot.tlb_w[idx].tag = u64::MAX;
+			}
+		}
+		c.tlb_w_len = keep;
+		slot.tlb_w_len = keep;
+	}
+	if slot.has_nonglobal_code {
+		dropped = true;
+		slot.has_nonglobal_code = false;
+		slot.code_page_cache.fill((u64::MAX, 0));
+	}
+	for e in slot.large_tlb.iter_mut() {
+		if e.vbase != u64::MAX && !e.global {
+			e.vbase = u64::MAX;
+			dropped = true;
+		}
+	}
+	slot.dirty_nonglobal = false;
+	if dropped {
+		let next_gen = slot.jmp_gen.wrapping_add(1);
+		if next_gen == 0 {
+			for e in slot.jmp_cache.iter_mut() {
+				e.epoch = 0;
+			}
+			slot.jmp_gen = 1;
+		} else {
+			slot.jmp_gen = next_gen;
+		}
+		slot.exec_va_bloom.fill(0);
+	}
+	dropped
+}
+
+unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
+	let c = unsafe { &mut *(ctx as *mut Ctx) };
+	let st = unsafe { &mut *st };
+	if st.mode != 64
+		|| st.cpl != 0
+		|| (st.cr0 & (CR0_PE | CR0_PG)) != (CR0_PE | CR0_PG)
+		|| (st.cr4 & CR4_PCIDE) != 0
+		|| (st.cr4 & CR4_PGE) == 0
+		|| (st.rflags & (VM | TF)) != 0
+		|| st.cr3_dirty != 0
+		|| c.active_slot_cpl != 0
+		|| c.active_slot_ptr.is_null()
+		|| c.cr3_slot_count == 0
+	{
+		return 0;
+	}
+	let board = unsafe { &*c.board };
+	if board.display_resize.has_active_traps() || board.win30_display_resize.is_active() {
+		return 0;
+	}
+	let new_cr3 = st.scratch[0];
+	let old_cr3 = c.active_slot_cr3;
+	if new_cr3 == old_cr3 {
+		return 0;
+	}
+	let cpu = unsafe { &mut *c.cpu };
+	if cpu.sys.cr3 != old_cr3 || cpu.sys.cpl != 0 {
+		return 0;
+	}
+	let mut hit = None;
+	for i in 0..c.cr3_slot_count.min(CR3_SWAP_SLOTS) {
+		let e = c.cr3_slots[i];
+		if e.cr3 == new_cr3 && !e.ptr.is_null() && e.idx != c.active_slot_idx && e.ptr != c.active_slot_ptr {
+			hit = Some(i);
+			break;
+		}
+	}
+	let Some(hit_i) = hit else { return 0; };
+	let target = c.cr3_slots[hit_i];
+	let cur_ptr = c.active_slot_ptr;
+	let cur_idx = c.active_slot_idx;
+	let cur = unsafe { &mut *cur_ptr };
+	let next = unsafe { &mut *target.ptr };
+	if !next.valid || next.dirty || next.jmp_gen == 0 {
+		return 0;
+	}
+
+	cur.tlb_r_len = c.tlb_r_len;
+	std::mem::swap(&mut cur.tlb_r_dirty, &mut c.tlb_r_dirty);
+	cur.tlb_w_len = c.tlb_w_len;
+	std::mem::swap(&mut cur.tlb_w_dirty, &mut c.tlb_w_dirty);
+	// Architecturally leaving CR3 marks its non-global entries stale for the next switch back.
+	cur.dirty_nonglobal = true;
+
+	c.tlb_r_len = next.tlb_r_len;
+	std::mem::swap(&mut next.tlb_r_dirty, &mut c.tlb_r_dirty);
+	c.tlb_w_len = next.tlb_w_len;
+	std::mem::swap(&mut next.tlb_w_dirty, &mut c.tlb_w_dirty);
+
+	let _ = flush_slot_nonglobal_ctx(c, next);
+
+	let tlb_r_ptr = next.tlb_r.as_mut_ptr();
+	let tlb_w_ptr = next.tlb_w.as_mut_ptr();
+	c.tlb_r = tlb_r_ptr;
+	c.tlb_w = tlb_w_ptr;
+	c.tlb_r_global = next.tlb_r_global.as_mut_ptr();
+	c.tlb_w_global = next.tlb_w_global.as_mut_ptr();
+	c.large_tlb = next.large_tlb.as_mut_ptr();
+	c.large_tlb_next = &mut next.large_tlb_next;
+	c.has_nonglobal_code = &mut next.has_nonglobal_code;
+	c.code_page_cache = next.code_page_cache.as_mut_ptr();
+	c.exec_va_bloom = next.exec_va_bloom.as_mut_ptr();
+	c.exec_code_page_cache = std::ptr::null_mut();
+	c.cpl_slots = [std::ptr::null_mut(); 4];
+	c.cpl_slot_idxs = [usize::MAX; 4];
+	c.invlpg_all_covered = false;
+	c.cr3_slots[hit_i] = Cr3SlotEntry { cr3: old_cr3, idx: cur_idx, ptr: cur_ptr };
+	c.active_slot_idx = target.idx;
+	c.active_slot_ptr = target.ptr;
+	c.active_slot_cr3 = new_cr3;
+	c.cr3_swapped_nonglobal = true;
+
+	st.cr3 = new_cr3;
+	cpu.sys.cr3 = new_cr3;
+	cpu.sys.flush_tlb_nonglobal();
+	st.ras[0].slot = 0;
+	st.ras_top = 0;
+	st.tlb_r = tlb_r_ptr;
+	st.tlb_w = tlb_w_ptr;
+	st.jmp_cache = next.jmp_cache.as_mut_ptr();
+	st.jmp_gen = next.jmp_gen;
+	st.tlb_global_epoch = next.global_epoch;
+	1
+}
+
 unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 	const FLAG_IF: u64 = 0x200;
 	let c = unsafe { &*(ctx as *const Ctx) };
@@ -2665,6 +2867,13 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| (can_swap_peer
 			&& (cpu.sys.seg_attr[vibe_cpu::CS] ^ saved_attr[vibe_cpu::CS]) & !0x61 == 0
 			&& (ss_64_ok || (cpu.sys.seg_attr[SS] ^ saved_attr[SS]) & !0x61 == 0)
+			&& cpu.sys.seg_attr[crate::ES] == saved_attr[crate::ES]
+			&& cpu.sys.seg_attr[crate::DS] == saved_attr[crate::DS]
+			&& cpu.sys.seg_attr[crate::FS] == saved_attr[crate::FS]
+			&& cpu.sys.seg_attr[crate::GS] == saved_attr[crate::GS])
+		|| (same_cpl_cs_chain
+			&& (cpu.sys.seg_attr[vibe_cpu::CS] ^ saved_attr[vibe_cpu::CS]) & !0x965 == 0
+			&& cpu.sys.seg_attr[SS] == saved_attr[SS]
 			&& cpu.sys.seg_attr[crate::ES] == saved_attr[crate::ES]
 			&& cpu.sys.seg_attr[crate::DS] == saved_attr[crate::DS]
 			&& cpu.sys.seg_attr[crate::FS] == saved_attr[crate::FS]
@@ -3214,6 +3423,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	const CB_FAR_PM: u8 = 0xFC;
 	const CB_IRET_PM: u8 = 0xFD;
 	const CB_RUST_REPLACE: u8 = 0xC3;
+	const CB_SWAP_CR3: u8 = 0xF3;
 	const CB_XSAVE: u8 = 0xF4;
 	const CB_LLDT_NULL: u8 = 0xF5;
 	const CB_CPUID: u8 = 0xF6;
@@ -3239,6 +3449,9 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 	}
 	if id == CB_CPUID {
 		return unsafe { hle_cpuid(ctx, st) };
+	}
+	if id == CB_SWAP_CR3 {
+		return unsafe { hle_swap_cr3(ctx, st) };
 	}
 	if id == CB_SWAP_CPL64 {
 		return unsafe { hle_swap_cpl64(ctx, st) };
@@ -4312,12 +4525,27 @@ impl BlockExecutor for JitExecutor {
 		self.ctx.active_slot_cpl = self.slot_keys[self.active_slot].1;
 		self.ctx.vcpu_slot_len = 0;
 		self.ctx.invlpg_all_covered = false;
+		self.ctx.cr3_slots = [Cr3SlotEntry::EMPTY; CR3_SWAP_SLOTS];
+		self.ctx.cr3_slot_count = 0;
+		self.ctx.active_slot_ptr = std::ptr::null_mut();
+		self.ctx.active_slot_cr3 = u64::MAX;
+		self.ctx.cr3_swapped_nonglobal = false;
 		if (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
 			let active_idx = self.active_slot;
 			let active_cpl = self.slot_keys[active_idx].1 as usize;
+			let active_cr3 = self.slot_keys[active_idx].0;
+			let can_swap_cr3 = mode_bits == 64
+				&& active_cpl == 0
+				&& (cpu.sys.cr4 & CR4_PCIDE) == 0
+				&& (cpu.sys.cr4 & CR4_PGE) != 0
+				&& apic_id < VCPU_TRACK
+				&& !board.display_resize.has_active_traps()
+				&& !board.win30_display_resize.is_active();
 			// Arm every clean same-CR3 slot (CPL 0, 1, 2, 3) so 3-ring guests (WinCE 0<->1<->3)
 			// swap directly between disjoint exact-CPL TlbSlots without exiting Jit::run.
 			let mut chosen: [Option<(usize, u64)>; 4] = [None; 4];
+			let mut chosen_cr3: [Option<(u64, usize, u64)>; CR3_SWAP_SLOTS] = [None; CR3_SWAP_SLOTS];
+			let mut chosen_cr3_len = 0usize;
 			if active_cpl < 4 {
 				chosen[active_cpl] = Some((active_idx, tick));
 			}
@@ -4342,12 +4570,46 @@ impl BlockExecutor for JitExecutor {
 				if i != active_idx && s.valid && !s.dirty && same_vcpu {
 					push_vcpu(i);
 				}
-				if i == active_idx || !s.valid || s.dirty || s.dirty_nonglobal || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
+				if i == active_idx || !s.valid || s.dirty || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
 					continue;
 				}
 				let k = self.slot_keys[i];
 				let kcpl = k.1 as usize;
-				if kcpl < 4
+				if same_vcpu
+					&& can_swap_cr3
+					&& kcpl == 0
+					&& k.0 != active_cr3
+					&& k.2 == cur_tlb_key.2
+					&& k.3 == cur_tlb_key.3
+					&& k.4 == cur_tlb_key.4
+					&& k.5 == cur_tlb_key.5
+					&& k.6 == cur_tlb_key.6
+					&& k.7 == cur_tlb_key.7
+				{
+					if let Some(pos) = chosen_cr3[..chosen_cr3_len]
+						.iter()
+						.position(|e| e.is_some_and(|(cr3, _, _)| cr3 == k.0))
+					{
+						if chosen_cr3[pos].is_some_and(|(_, _, lu)| s.last_used > lu) {
+							chosen_cr3[pos] = Some((k.0, i, s.last_used));
+						}
+					} else if chosen_cr3_len < CR3_SWAP_SLOTS {
+						chosen_cr3[chosen_cr3_len] = Some((k.0, i, s.last_used));
+						chosen_cr3_len += 1;
+					} else if let Some((min_pos, (_, _, min_lu))) = chosen_cr3[..chosen_cr3_len]
+						.iter()
+						.enumerate()
+						.filter_map(|(p, e)| e.map(|v| (p, v)))
+						.min_by_key(|(_, (_, _, lu))| *lu)
+					{
+						if s.last_used > min_lu {
+							chosen_cr3[min_pos] = Some((k.0, i, s.last_used));
+						}
+					}
+					continue;
+				}
+				if !s.dirty_nonglobal
+					&& kcpl < 4
 					&& kcpl != active_cpl
 					&& k.0 == cur_tlb_key.0
 					&& k.2 == cur_tlb_key.2
@@ -4383,6 +4645,16 @@ impl BlockExecutor for JitExecutor {
 					}
 				}
 			}
+			if chosen_cr3_len > 0 {
+				self.ctx.active_slot_ptr = unsafe { slots_base.add(active_idx) };
+				self.ctx.active_slot_cr3 = active_cr3;
+				let mut count = 0usize;
+				for entry in chosen_cr3[..chosen_cr3_len].iter().flatten() {
+					self.ctx.cr3_slots[count] = Cr3SlotEntry { cr3: entry.0, idx: entry.1, ptr: unsafe { slots_base.add(entry.1) } };
+					count += 1;
+				}
+				self.ctx.cr3_slot_count = count;
+			}
 			for j in 0..vcpu_len {
 				let idx = vcpu_idxs[j];
 				self.ctx.vcpu_slots[j] = unsafe { slots_base.add(idx) };
@@ -4404,8 +4676,14 @@ impl BlockExecutor for JitExecutor {
 		let jit = self.jit.as_mut().unwrap();
 		let exit = jit.run(st);
 		self.active_slot = self.ctx.active_slot_idx;
+		let cr3_swapped_nonglobal = self.ctx.cr3_swapped_nonglobal;
+		self.ctx.cr3_swapped_nonglobal = false;
 		self.ctx.cpl_slots = [std::ptr::null_mut(); 4];
 		self.ctx.cpl_slot_idxs = [usize::MAX; 4];
+		self.ctx.cr3_slots = [Cr3SlotEntry::EMPTY; CR3_SWAP_SLOTS];
+		self.ctx.cr3_slot_count = 0;
+		self.ctx.active_slot_ptr = std::ptr::null_mut();
+		self.ctx.active_slot_cr3 = u64::MAX;
 		#[cfg(all(unix, target_os = "linux", target_arch = "x86_64"))]
 		{
 			self.ctx.fastmem_arena = std::ptr::null_mut();
@@ -4711,6 +4989,18 @@ impl BlockExecutor for JitExecutor {
 					self.mark_vcpu_slots_dirty(apic_id);
 				}
 			}
+		} else if cr3_swapped_nonglobal {
+			let apic_id = cpu.sys.apic_id as usize;
+			if apic_id < VCPU_TRACK {
+				let bit = 1u64 << apic_id;
+				let active = self.active_slot;
+				for (i, s) in self.slots.iter_mut().enumerate() {
+					if i != active && (s.vcpu_mask & bit) != 0 {
+						s.dirty_nonglobal = true;
+					}
+				}
+			}
+			self.invalidate_code_page_cache();
 		}
 		if let Some(va) = pending_invlpg {
 			self.invlpg_all_vcpu_slots(cpu.sys.apic_id as usize, va);
