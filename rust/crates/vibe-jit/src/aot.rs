@@ -452,7 +452,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 41 to 42 for inline WRMSR IA32_PRED_CMD (0x49) no-op and Fninit (CB_FNINIT=0xF2).
 // Bumped from 42 to 43 for LSL (CB_LSL=0xF1) and SSE3/AVX MOVSLDUP/MOVSHDUP.
 // Bumped from 43 to 44 for 32-bit available-TSS LTR fast path (CB_LTR=0xF0).
-const AOT_CODEGEN_ABI_VERSION: u32 = 44;
+// Bumped from 44 to 45 for 32/64-bit MOV CR4, r support in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 45;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

@@ -116,11 +116,17 @@ const CR0_ET: u64 = 1 << 4;
 const CR0_NE: u64 = 1 << 5;
 const CR4_PVI: u64 = 1 << 1;
 const CR4_TSD: u64 = 1 << 2;
+const CR4_PSE: u64 = 1 << 4;
+const CR4_PAE: u64 = 1 << 5;
+const CR4_PGE: u64 = 1 << 7;
 const CR4_OSFXSR: u64 = 1 << 9;
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
 const CR4_FSGSBASE: u64 = 1 << 16;
 const CR4_PCIDE: u64 = 1 << 17;
 const CR4_OSXSAVE: u64 = 1 << 18;
+const CR4_SMEP: u64 = 1 << 20;
+const CR4_SMAP: u64 = 1 << 21;
+const CR4_TLB_MASK: u64 = CR4_PSE | CR4_PAE | CR4_PGE | CR4_PCIDE | CR4_SMEP | CR4_SMAP;
 const EFER_SCE: u64 = 1 << 0;
 const EFER_LMA: u64 = 1 << 10;
 const FLAG_TF: u64 = 0x0100;
@@ -476,7 +482,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Mov if ins.op_count() == 2
 			&& ins.op0_kind() == OpKind::Register
 			&& ins.op1_kind() == OpKind::Register
-			&& matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR8)
+			&& matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)
 			&& ins.op1_register().is_gpr() => true,
 		Add | Adc | Sub | Sbb | Cmp | And | Or | Xor | Test | Inc | Dec | Neg | Not | Mov | Movzx | Movsx | Movsxd | Lea | Xchg | Imul | Mul
 		| Div | Idiv => gpr_ops(ins),
@@ -1168,7 +1174,7 @@ pub fn supports(bytes: &[u8], mode: u32, amd: bool) -> bool {
 	{
 		return false;
 	}
-	if is_mov_cr3(&ins) && !matches!(mode, 32 | 64) {
+	if (is_mov_cr3(&ins) || is_mov_cr4(&ins)) && !matches!(mode, 32 | 64) {
 		return false;
 	}
 	if (is_mov_ss(&ins) || is_pop_ss(&ins)) && mode != 16 {
@@ -1188,7 +1194,7 @@ fn is_terminator(ins: &Instruction) -> bool {
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Jmp | Call | Ret | Retf | Int | Iret | Iretd | Iretq | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz
 			// POPF can set TF; STI can set inhibit; SYSCALL/SYSRET/SYSENTER/SYSEXIT change CPL (TLB slot key)
 			| Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit
-	) || is_mov_cr3(ins)
+	) || is_mov_cr3(ins) || is_mov_cr4(ins)
 }
 
 /// True when an instruction can run safely inside the 1-instruction STI interrupt shadow
@@ -1318,6 +1324,15 @@ fn is_mov_cr3(ins: &Instruction) -> bool {
 		&& ins.op1_register().is_gpr()
 }
 
+fn is_mov_cr4(ins: &Instruction) -> bool {
+	ins.mnemonic() == Mnemonic::Mov
+		&& ins.op_count() == 2
+		&& ins.op0_kind() == OpKind::Register
+		&& ins.op0_register() == Register::CR4
+		&& ins.op1_kind() == OpKind::Register
+		&& ins.op1_register().is_gpr()
+}
+
 fn is_mov_ss(ins: &Instruction) -> bool {
 	ins.mnemonic() == Mnemonic::Mov && ins.op_count() == 2 && ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::SS
 }
@@ -1429,7 +1444,7 @@ fn decode_bb(
 			}
 			break;
 		} else if !supported(&ins, rex)
-			|| (is_mov_cr3(&ins) && (!opts.machine || !matches!(mode, 32 | 64)))
+			|| ((is_mov_cr3(&ins) || is_mov_cr4(&ins)) && (!opts.machine || !matches!(mode, 32 | 64)))
 			|| (matches!(ins.mnemonic(), Mnemonic::Syscall | Mnemonic::Sysret | Mnemonic::Sysretq) && mode != 64)
 			|| (matches!(ins.mnemonic(), Mnemonic::Sysenter | Mnemonic::Sysexit) && (mode != 32 || !opts.machine || st.hle_cb.is_none()))
 			|| (matches!(ins.mnemonic(), Mnemonic::Rdmsr | Mnemonic::Wrmsr) && (mode != 64 || !opts.machine))
@@ -1546,7 +1561,7 @@ fn bb_static_targets(bb: &BasicBlock) -> [Option<u64>; 2] {
 		Jo | Jno | Jb | Jae | Je | Jne | Jbe | Ja | Js | Jns | Jp | Jnp | Jl | Jge | Jle | Jg | Loop | Loope | Loopne | Jcxz | Jecxz | Jrcxz => {
 			[Some(last.ins.near_branch_target()), Some(last.next)]
 		}
-		_ if is_mov_cr3(&last.ins) => [None, None],
+		_ if is_mov_cr3(&last.ins) || is_mov_cr4(&last.ins) => [None, None],
 		Call | Ret | Retf | Int | Iret | Iretd | Iretq | Jmp | Popf | Popfd | Popfq | Sti | Syscall | Sysret | Sysretq | Sysenter | Sysexit | Invlpg => [None, None],
 		_ => [Some(last.next), None],
 	}
@@ -1778,7 +1793,7 @@ fn insn_can_fault(insn: &Insn) -> bool {
 			ins.op_count() == 2
 				&& ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
-				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR8)
+				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)
 					|| ins.op0_register().is_segment_register()
 					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8))
 		}
@@ -4810,7 +4825,7 @@ impl Tr<'_, '_> {
 			Inc | Dec | Neg | Not => self.alu1(),
 			Mov if ins.op0_kind() == OpKind::Register
 				&& ins.op1_kind() == OpKind::Register
-				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR8)
+				&& (matches!(ins.op0_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)
 					|| matches!(ins.op1_register(), Register::CR0 | Register::CR2 | Register::CR3 | Register::CR4 | Register::CR8)) =>
 			{
 				if self.mov_cr() {
@@ -8669,6 +8684,36 @@ impl Tr<'_, '_> {
 			self.store_state(next_v);
 			let two = self.b.ins().iconst(types::I32, 2);
 			self.b.ins().return_(&[two]);
+			return true;
+		}
+		if self.ins.op0_register() == Register::CR4 {
+			let src = reg_loc(self.ins.op_register(1)).0;
+			let v = self.gget(src, w);
+			let old_cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
+			self.b.ins().store(mf(), v, self.st, OFF_CR4);
+			let diff = self.b.ins().bxor(old_cr4, v);
+			let tlb_chg = self.b.ins().band_imm_s(diff, CR4_TLB_MASK as i64);
+			let need_flush = self.b.ins().icmp_imm_s(IntCC::NotEqual, tlb_chg, 0);
+			let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
+			if rem != 0 {
+				let bv = self.b.use_var(self.budget);
+				let bv = self.b.ins().iadd_imm_s(bv, rem);
+				self.b.def_var(self.budget, bv);
+			}
+			let next_v = self.c(self.next);
+			let flush_bb = self.b.create_block();
+			let chain_bb = self.b.create_block();
+			self.b.ins().brif(need_flush, flush_bb, &[], chain_bb, &[]);
+
+			let saved = self.flags;
+			self.b.switch_to_block(flush_bb);
+			self.store_state(next_v);
+			let two = self.b.ins().iconst(types::I32, 2);
+			self.b.ins().return_(&[two]);
+
+			self.flags = saved;
+			self.b.switch_to_block(chain_bb);
+			self.emit_jmp_cache_exit(next_v, Some(self.next));
 			return true;
 		}
 		if self.ins.op0_register() == Register::CR8 {

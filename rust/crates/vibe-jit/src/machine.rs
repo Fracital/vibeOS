@@ -2699,7 +2699,6 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 		|| st.cr3_dirty != 0
 		|| c.active_slot_cpl != 0
 		|| c.active_slot_ptr.is_null()
-		|| c.cr3_slot_count == 0
 	{
 		return 0;
 	}
@@ -2709,11 +2708,39 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	}
 	let new_cr3 = if st.mode == 32 { st.scratch[0] & 0xFFFF_FFFF } else { st.scratch[0] };
 	let old_cr3 = c.active_slot_cr3;
-	if new_cr3 == old_cr3 {
-		return 0;
-	}
 	let cpu = unsafe { &mut *c.cpu };
 	if cpu.sys.cr3 != old_cr3 || cpu.sys.cpl != 0 {
+		return 0;
+	}
+	if new_cr3 == old_cr3 {
+		// Same-CR3 reload (KiFlushCurrentTb: mov rax, cr3; mov cr3, rax) flushes non-global TLB
+		// entries in place instead of exiting TrampCode2 (0xfffff80660166da6 on Win11).
+		let cur_ptr = c.active_slot_ptr;
+		let cur_idx = c.active_slot_idx;
+		let cur = unsafe { &mut *cur_ptr };
+		if !cur.valid || cur.dirty || cur.jmp_gen == 0 {
+			return 0;
+		}
+		for s_idx in 0..c.vcpu_slot_len {
+			let sp = c.vcpu_slots[s_idx];
+			let idx = c.vcpu_slot_idxs[s_idx];
+			if sp.is_null() || idx == cur_idx || sp == cur_ptr {
+				continue;
+			}
+			let s = unsafe { &mut *sp };
+			if s.tlb_key.0 == old_cr3 {
+				s.dirty_nonglobal = true;
+			}
+		}
+		let _ = flush_slot_nonglobal_ctx(c, cur);
+		c.cr3_swapped_nonglobal = true;
+		cpu.sys.flush_tlb_nonglobal();
+		st.jmp_gen = cur.jmp_gen;
+		st.ras[0].slot = 0;
+		st.ras_top = 0;
+		return 1;
+	}
+	if c.cr3_slot_count == 0 {
 		return 0;
 	}
 	let mut hit = None;
@@ -5248,10 +5275,26 @@ impl BlockExecutor for JitExecutor {
 		if cr3_dirty {
 			st.cr3_dirty = 0;
 		}
+		let new_cr4 = st.cr4;
+		let cr4_changed = new_cr4 != cpu.sys.cr4;
+		let cr4_tlb_changed = cr4_changed && ((cpu.sys.cr4 ^ new_cr4) & CR4_TLB_MASK) != 0;
+		if cr4_changed {
+			cpu.sys.cr4 = new_cr4;
+		}
 		cpu.sys.icount = cpu.sys.icount.wrapping_add(retired);
 		cpu.sys.inhibit = st.inhibit != 0;
 		STATS.jit_insns.fetch_add(retired, Ordering::Relaxed);
-		if cr3_dirty || new_cr3 != cpu.sys.cr3 {
+		if cr4_tlb_changed {
+			let apic_id = cpu.sys.apic_id as usize;
+			if cr3_dirty || new_cr3 != cpu.sys.cr3 {
+				cpu.sys.cr3 = new_cr3;
+			}
+			cpu.sys.flush_tlb();
+			self.flush_active_slot();
+			if apic_id < VCPU_TRACK {
+				self.mark_vcpu_slots_dirty(apic_id);
+			}
+		} else if cr3_dirty || new_cr3 != cpu.sys.cr3 {
 			let apic_id = cpu.sys.apic_id as usize;
 			cpu.sys.cr3 = new_cr3;
 			if cpu.sys.cr4 & CR4_PGE != 0 {

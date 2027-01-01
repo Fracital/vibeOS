@@ -4972,8 +4972,8 @@ impl Machine {
 			} else if self.smp_has_pending_irq_or_ipi() {
 				8192
 			} else {
-				// Match adaptive_slice() BURST_SLICE (65_536) when IF=1 and no IRQ/IPI is pending.
-				65_536
+				// Match adaptive_slice() BURST_SLICE (131_072) when IF=1 and no IRQ/IPI is pending.
+				131_072
 			};
 			let slice = rem.min(quantum);
 			let base_eff_tsc = effective_tsc(&self.cpu);
