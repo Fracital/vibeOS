@@ -42,6 +42,7 @@ interface CompiledBatch {
 interface BlockEntry {
 	batch: CompiledBatch;
 	blockId: number;
+	alt?: BlockEntry;
 }
 
 interface PendingCompile {
@@ -100,6 +101,7 @@ const HOT_THRESHOLD = 16;
 const HOT_THRESHOLD_PM16 = 4;
 const MAX_COMPILES_PER_SLICE = 4;
 const MAX_CACHED_BATCHES = 4096;
+const MAX_ALIASES_PER_EIP = 8;
 const MAX_ASYNC_IN_FLIGHT = 24;
 const MAX_SYNC_COMPILES_PER_SLICE = 0;
 const MAX_SYNC_COMPILE_BYTES = 24_576;
@@ -476,15 +478,70 @@ export class VibeWasmJitHost {
 		return false;
 	}
 
+	private resolveActiveEntry(entry: BlockEntry | undefined): BlockEntry | null {
+		let cur = entry;
+		while (cur) {
+			if (!cur.batch.unmappedPages) return cur;
+			cur = cur.alt;
+		}
+		return null;
+	}
+
+	private insertEntryIntoCtx(ctxMap: Map<number, BlockEntry>, eipKey: number, entry: BlockEntry): void {
+		const head = ctxMap.get(eipKey);
+		if (!head) {
+			ctxMap.set(eipKey, entry);
+			return;
+		}
+		// Deduplicate same batch and bound alias chain length to match MAX_ALIASES_PER_VA.
+		entry.alt = undefined;
+		let tail = entry;
+		let count = 1;
+		let cur: BlockEntry | undefined = head;
+		while (cur && count < MAX_ALIASES_PER_EIP) {
+			const next: BlockEntry | undefined = cur.alt;
+			if (cur.batch !== entry.batch) {
+				cur.alt = undefined;
+				tail.alt = cur;
+				tail = cur;
+				count++;
+			}
+			cur = next;
+		}
+		ctxMap.set(eipKey, entry);
+	}
+
+	private removeEntryFromCtx(ctxKey: number, eipKey: number, batch: CompiledBatch): void {
+		const ctxMap = this.blocksByCtx.get(ctxKey);
+		if (!ctxMap) return;
+		const origHead = ctxMap.get(eipKey);
+		let head = origHead;
+		let prev: BlockEntry | null = null;
+		let cur = head;
+		while (cur) {
+			const next: BlockEntry | undefined = cur.alt;
+			if (cur.batch === batch) {
+				if (prev) {
+					prev.alt = next;
+				} else {
+					head = next;
+				}
+			} else {
+				prev = cur;
+			}
+			cur = next;
+		}
+		if (!head) {
+			ctxMap.delete(eipKey);
+			if (ctxMap.size === 0) this.blocksByCtx.delete(ctxKey);
+		} else if (head !== origHead) {
+			ctxMap.set(eipKey, head);
+		}
+	}
+
 	private removeBatchReferences(batch: CompiledBatch, skipPhysPage?: number): void {
 		for (const ref of batch.entries) {
-			const ctxMap = this.blocksByCtx.get(ref.ctxKey);
-			if (!ctxMap) continue;
-			const cur = ctxMap.get(ref.eipKey);
-			if (cur && cur.batch === batch) {
-				ctxMap.delete(ref.eipKey);
-				if (ctxMap.size === 0) this.blocksByCtx.delete(ref.ctxKey);
-			}
+			this.removeEntryFromCtx(ref.ctxKey, ref.eipKey, batch);
 		}
 		for (const p of batch.pages) {
 			if (p !== skipPhysPage) {
@@ -578,19 +635,7 @@ export class VibeWasmJitHost {
 		for (const batch of set) {
 			if ((batch.cr3 >>> 0) !== target) continue;
 			if (!batch.unmappedPages) batch.unmappedPages = new Set();
-			const wasActive = batch.unmappedPages.size === 0;
 			batch.unmappedPages.add(phys);
-			if (wasActive) {
-				for (const ref of batch.entries) {
-					const ctxMap = this.blocksByCtx.get(ref.ctxKey);
-					if (!ctxMap) continue;
-					const cur = ctxMap.get(ref.eipKey);
-					if (cur && cur.batch === batch) {
-						ctxMap.delete(ref.eipKey);
-						if (ctxMap.size === 0) this.blocksByCtx.delete(ref.ctxKey);
-					}
-				}
-			}
 		}
 	}
 
@@ -610,16 +655,6 @@ export class VibeWasmJitHost {
 			batch.unmappedPages.delete(phys);
 			if (batch.unmappedPages.size === 0) {
 				batch.unmappedPages = undefined;
-				for (const ref of batch.entries) {
-					let ctxMap = this.blocksByCtx.get(ref.ctxKey);
-					if (!ctxMap) {
-						ctxMap = new Map();
-						this.blocksByCtx.set(ref.ctxKey, ctxMap);
-					}
-					if (!ctxMap.has(ref.eipKey)) {
-						ctxMap.set(ref.eipKey, { batch, blockId: ref.blockId });
-					}
-				}
 			}
 		}
 	}
@@ -732,9 +767,9 @@ export class VibeWasmJitHost {
 				this.blocksByCtx.set(ctxKey, ctxMap);
 			}
 			const entry: BlockEntry = { batch, blockId: entries[i].blockId };
-			if (!batch.unmappedPages) {
-				ctxMap.set(eipKey, entry);
-				if (i === 0) firstEntry = entry;
+			this.insertEntryIntoCtx(ctxMap, eipKey, entry);
+			if (!batch.unmappedPages && i === 0) {
+				firstEntry = entry;
 			}
 			this.blacklistRemove(ctxKey, eipKey);
 			batch.entries.push({ ctxKey, eipKey, blockId: entries[i].blockId });
@@ -777,7 +812,7 @@ export class VibeWasmJitHost {
 				if (job.generation === this.generation) this.deleteInFlightJob(job);
 				continue;
 			}
-			if (this.blocksByCtx.get(job.ctxKey)?.has(job.eipKey)) {
+			if (this.resolveActiveEntry(this.blocksByCtx.get(job.ctxKey)?.get(job.eipKey)) !== null) {
 				this.deleteInFlightJob(job);
 				continue;
 			}
@@ -973,10 +1008,21 @@ export class VibeWasmJitHost {
 					mem32[skipOff + skipCount++] = k >>> 0;
 				}
 			};
+			const fillActive = (map: Map<number, BlockEntry> | undefined, samePageOnly: boolean) => {
+				if (!map || skipCount >= 512) return;
+				for (const [k, ent] of map) {
+					if (skipCount >= 512) break;
+					if (k === seedU || k < lo || k > hi) continue;
+					if (samePageOnly && (k & ~0xfff) !== seedPage) continue;
+					if (!samePageOnly && (k & ~0xfff) === seedPage) continue;
+					if (!this.resolveActiveEntry(ent)) continue;
+					mem32[skipOff + skipCount++] = k >>> 0;
+				}
+			};
 			const ctxInFlight = this.inFlight.get(ctxKey);
-			fillFrom(ctxBlocks?.keys(), true);
+			fillActive(ctxBlocks, true);
 			fillFrom(ctxInFlight?.keys(), true);
-			fillFrom(ctxBlocks?.keys(), false);
+			fillActive(ctxBlocks, false);
 			fillFrom(ctxInFlight?.keys(), false);
 			wasmPtr = this.x.vibe_jit_compile_batch_dedup(this.h, this.scratchPtr, 1, this.skipPtr, skipCount, this.scratchPtr + 4) >>> 0;
 		} else {
@@ -1117,7 +1163,7 @@ export class VibeWasmJitHost {
 			const ctxKey = this.makeCtxKey(modeFlags, cr3, csBase, eip);
 			let ctxMap = this.blocksByCtx.get(ctxKey);
 			const inMissCooldown = this.consumeMissCooldown(ctxKey, eip);
-			let entry = inMissCooldown ? null : (ctxMap?.get(eip) ?? null);
+			let entry = inMissCooldown ? null : this.resolveActiveEntry(ctxMap?.get(eip));
 
 			const isPm16 = (modeFlags & MODE_PM16) !== 0;
 			const hotThreshold = isPm16 ? HOT_THRESHOLD_PM16 : HOT_THRESHOLD;
@@ -1164,7 +1210,7 @@ export class VibeWasmJitHost {
 
 				if (reason === EXIT_CHAIN) {
 					// modeFlags, cr3, and csBase are invariant inside the chain loop, so reuse ctxMap.
-					const next = ctxMap?.get(eip);
+					const next = this.resolveActiveEntry(ctxMap?.get(eip));
 					if (next) {
 						this.stats.chains++;
 						if (entry.batch.id !== next.batch.id && (this.fuseCount.get(ctxKey) ?? 0) < 8) {
@@ -1174,7 +1220,7 @@ export class VibeWasmJitHost {
 							if (this.recordCrossBatchChain(ctxKey, modeFlags, cr3, csBase, fuseEip)) {
 								ctxMap = this.blocksByCtx.get(ctxKey);
 								curBlockEip = eip;
-								entry = ctxMap?.get(eip) ?? next;
+								entry = this.resolveActiveEntry(ctxMap?.get(eip)) ?? next;
 								continue;
 							}
 						}

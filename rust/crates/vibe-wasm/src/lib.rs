@@ -2333,9 +2333,10 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.gs_alt_valid = h.jit.gs_alt.valid as u32;
 	}
 	h.jit.state.fs_gs_dirty = 0;
-	// Allow CPL-0 -> CPL-3 IRETD fast path only when GDT entries 0x18 (CS=0x1B) and 0x20 (SS=0x23)
-	// are present, non-conforming 32-bit, G=1, L=0, DPL=3, flat 4 GiB descriptors.
-	let is_flat_r3 = |sel: u16, want_code: bool| -> bool {
+	// Allow CPL-0 -> CPL-3 (NT CS=0x1B/SS=0x23) and CPL-0 -> CPL-1 (WinCE CS=0x19/SS=0x21)
+	// IRETD fast paths only when GDT entries 0x18 and 0x20 are present, non-conforming 32-bit,
+	// G=1, L=0, matching DPL, flat 4 GiB descriptors.
+	let is_flat_ring = |sel: u16, want_code: bool, want_dpl: u16| -> bool {
 		let Some(d) = read_gdt_desc(sel) else { return false };
 		let attr = desc_attr_of(d);
 		let ty_ok = if want_code {
@@ -2345,11 +2346,11 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 		};
 		desc_base_of(d) == 0 && desc_limit_of(d) == 0xFFFF_FFFF
 			&& (attr & 0x0E00) == 0x0C00 && (attr & 0x80) != 0
-			&& ((attr >> 5) & 3) == 3 && ty_ok
+			&& ((attr >> 5) & 3) == want_dpl && ty_ok
 	};
-	h.jit.state.r3_iret_ok = if m.cpu.sys.cpl == 0 && !m.cpu.sys.long_mode() && paging
-		&& m.cpu.seg[1].selector == 0x0008
-		&& is_flat_r3(0x001B, true) && is_flat_r3(0x0023, false) { 1 } else { 0 };
+	let r0_iret_base = m.cpu.sys.cpl == 0 && !m.cpu.sys.long_mode() && paging && m.cpu.seg[1].selector == 0x0008;
+	h.jit.state.r3_iret_ok = if r0_iret_base && is_flat_ring(0x001B, true, 3) && is_flat_ring(0x0023, false, 3) { 1 } else { 0 };
+	h.jit.state.r1_iret_ok = if r0_iret_base && is_flat_ring(0x0019, true, 1) && is_flat_ring(0x0021, false, 1) { 1 } else { 0 };
 	h.jit.state.wait_ok = if (m.cpu.sys.cr0 & 0x0A) != 0x0A
 		&& !((m.cpu.fpu.sw & 0x80) != 0 && (m.cpu.sys.cr0 & 0x20) != 0)
 	{ 1 } else { 0 };
@@ -2451,23 +2452,32 @@ pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 	h.jit.state.fs_gs_dirty = 0;
 	// Run miss_va == 2 strictly AFTER fs_gs_dirty commit above so FS=0x3B (DPL=3) and GS are
 	// already live in m.cpu.sys.seg_attr before the outer-return DPL < 3 data-seg nulling loop.
-	let iret_r3 = h.jit.state.exit_reason == jit_emit::EXIT_BUDGET && h.jit.state.miss_va == 2;
-	if iret_r3 {
+	let iret_target_ring = if h.jit.state.exit_reason == jit_emit::EXIT_BUDGET {
+		match h.jit.state.miss_va {
+			2 => Some((3u8, 0x001Bu16, 0x0023u16)),
+			3 => Some((1u8, 0x0019u16, 0x0021u16)),
+			_ => None,
+		}
+	} else {
+		None
+	};
+	let iret_r3 = iret_target_ring.is_some();
+	if let Some((target_cpl, target_cs, target_ss)) = iret_target_ring {
 		h.jit.state.miss_va = 0;
 		if m.cpu.sys.cpl == 0 && (h.jit.state.mode_flags & jit_emit::MODE_PRIV) != 0 {
-			let r3_eflags_mask: u64 = 0x0CD5 | 0x0200 | 0x0025_0000; // arith + IF + RF/AC/ID
-			m.cpu.rflags = (m.cpu.rflags & !r3_eflags_mask) | ((h.jit.state.eflags as u64) & r3_eflags_mask) | 2;
-			// Set cpl = 3 BEFORE load_segment(CS, 0x001B): sysexec.rs:413 masks CS RPL to current cpl
-			// (`(sel & !3) | cpl`), so calling load_segment(CS) at cpl=0 would corrupt CS to 0x0018.
-			m.cpu.sys.cpl = 3;
-			let _ = m.cpu.load_segment(&mut m.board.hw, 1, 0x001B); // CS -> 0x001B (RPL=3)
-			let _ = m.cpu.load_segment(&mut m.board.hw, 2, 0x0023); // SS -> checks rpl==cpl==3, dpl==3
+			let rx_eflags_mask: u64 = 0x0CD5 | 0x0200 | 0x0025_0000; // arith + IF + RF/AC/ID
+			m.cpu.rflags = (m.cpu.rflags & !rx_eflags_mask) | ((h.jit.state.eflags as u64) & rx_eflags_mask) | 2;
+			// Set cpl BEFORE load_segment(CS, ...): sysexec.rs:413 masks CS RPL to current cpl
+			// (`(sel & !3) | cpl`), so calling load_segment(CS) at cpl=0 would clear RPL bits.
+			m.cpu.sys.cpl = target_cpl;
+			let _ = m.cpu.load_segment(&mut m.board.hw, 1, target_cs);
+			let _ = m.cpu.load_segment(&mut m.board.hw, 2, target_ss);
 			m.cpu.update_mode();
 			for s in [0usize, 3, 4, 5] {
 				let attr = m.cpu.sys.seg_attr[s];
 				let dpl = ((attr >> 5) & 3) as u8;
 				let conforming_code = (attr & 0x1C) == 0x1C;
-				if (attr & 0x10) != 0 && !conforming_code && dpl < 3 {
+				if (attr & 0x10) != 0 && !conforming_code && dpl < target_cpl {
 					m.cpu.seg[s].selector = 0;
 					m.cpu.seg[s].base = 0;
 					m.cpu.seg[s].limit = 0;

@@ -67,6 +67,9 @@ pub const CRYPTO_AESDECLAST: u32 = 3;
 pub const CRYPTO_AESIMC: u32 = 4;
 pub const CRYPTO_AESKEYGENASSIST: u32 = 5;
 pub const CRYPTO_PCLMULQDQ: u32 = 6;
+pub const CRYPTO_SHA256RNDS2: u32 = 7;
+pub const CRYPTO_SHA256MSG1: u32 = 8;
+pub const CRYPTO_SHA256MSG2: u32 = 9;
 
 const F_CF: u8 = 1 << 0;
 const F_PF: u8 = 1 << 1;
@@ -536,7 +539,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Syscall => true,
 		Sysret | Sysretq => ins.code() == Code::Sysretq || rex & 0x8 != 0,
 		Vcomiss | Vcomisd | Vucomiss | Vucomisd => vex_128_ok(ins) && vex_2op_vec_ok(ins),
-		Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc => sse_xmm_rm_ok(ins),
+		Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc | Sha256rnds2 | Sha256msg1 | Sha256msg2 => sse_xmm_rm_ok(ins),
 		Aeskeygenassist | Pclmulqdq => {
 			ins.op_count() == 3
 				&& ins.op0_kind() == OpKind::Register
@@ -5049,7 +5052,7 @@ impl Tr<'_, '_> {
 			Vldmxcsr | Vstmxcsr => self.mxcsr_op(m == Vldmxcsr, true),
 			Comiss | Comisd | Ucomiss | Ucomisd => self.comi(m, false),
 			Vcomiss | Vcomisd | Vucomiss | Vucomisd => self.comi(m, true),
-			Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc | Aeskeygenassist | Pclmulqdq => self.simd_crypto(m, false),
+			Aesenc | Aesenclast | Aesdec | Aesdeclast | Aesimc | Aeskeygenassist | Pclmulqdq | Sha256rnds2 | Sha256msg1 | Sha256msg2 => self.simd_crypto(m, false),
 			Vaesenc | Vaesenclast | Vaesdec | Vaesdeclast | Vaesimc | Vaeskeygenassist | Vpclmulqdq => self.simd_crypto(m, true),
 			Movaps | Movapd | Movdqa | Movups | Movupd | Movdqu | Movntps | Movntpd | Movntdq | Movntdqa | Lddqu => {
 				self.simd_mov(matches!(m, Movaps | Movapd | Movdqa | Movntps | Movntpd | Movntdq | Movntdqa), false);
@@ -7846,6 +7849,9 @@ impl Tr<'_, '_> {
 			Aesimc => (CRYPTO_AESIMC, 0, 1u32, 0u8),
 			Aeskeygenassist => (CRYPTO_AESKEYGENASSIST, 0, 1u32, self.ins.immediate8()),
 			Pclmulqdq => (CRYPTO_PCLMULQDQ, dst, 1u32, self.ins.immediate8()),
+			Sha256rnds2 => (CRYPTO_SHA256RNDS2, dst, 1u32, 0u8),
+			Sha256msg1 => (CRYPTO_SHA256MSG1, dst, 1u32, 0u8),
+			Sha256msg2 => (CRYPTO_SHA256MSG2, dst, 1u32, 0u8),
 			Vaesenc | Vaesenclast | Vaesdec | Vaesdeclast => {
 				let op = match m {
 					Vaesenc => CRYPTO_AESENC,

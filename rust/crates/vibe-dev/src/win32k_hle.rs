@@ -2872,24 +2872,25 @@ impl Win32kHle {
 		let xlate_triv = is_xlate_trivial(ctx, pxlo);
 		let xlo_hdr = if pxlo != 0 && xlate_triv == Some(false) {
 			ctx.read_fixed::<0x40>(pxlo).map(|h| {
+				let psrc = rd32(&h, 0x24);
+				let pdst = rd32(&h, 0x28);
+				let ps = if psrc >= 0x8000_0000 {
+					ctx.read_fixed::<0x38>(psrc).map(|d| {
+						format!(" ppal_s=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]",
+							rd32(&d, 0x0c), rd32(&d, 0x10), rd32(&d, 0x14), rd32(&d, 0x18), rd32(&d, 0x1c),
+							rd32(&d, 0x20), rd32(&d, 0x24), rd32(&d, 0x28), rd32(&d, 0x2c), rd32(&d, 0x30))
+					}).unwrap_or_default()
+				} else { String::new() };
+				let pd = if pdst >= 0x8000_0000 {
+					ctx.read_fixed::<0x38>(pdst).map(|d| {
+						format!(" ppal_d=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]",
+							rd32(&d, 0x0c), rd32(&d, 0x10), rd32(&d, 0x14), rd32(&d, 0x18), rd32(&d, 0x1c),
+							rd32(&d, 0x20), rd32(&d, 0x24), rd32(&d, 0x28), rd32(&d, 0x2c), rd32(&d, 0x30))
+					}).unwrap_or_default()
+				} else { String::new() };
 				format!(
-					" xlo_fl=0x{:x} xlo_src={} xlo_dst={} xlo_n={} xlo_p=0x{:08x} xlo_ext=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]",
-					rd32(&h, 0x04),
-					rd16(&h, 0x08),
-					rd16(&h, 0x0a),
-					rd32(&h, 0x0c),
-					rd32(&h, 0x10),
-					rd32(&h, 0x14),
-					rd32(&h, 0x18),
-					rd32(&h, 0x1c),
-					rd32(&h, 0x20),
-					rd32(&h, 0x24),
-					rd32(&h, 0x28),
-					rd32(&h, 0x2c),
-					rd32(&h, 0x30),
-					rd32(&h, 0x34),
-					rd32(&h, 0x38),
-					rd32(&h, 0x3c),
+					" xlo_fl=0x{:x} xlo_src={} xlo_dst={} xlo_n={} xlo_p=0x{:08x} ppal_s_va=0x{:08x} ppal_d_va=0x{:08x}{ps}{pd}",
+					rd32(&h, 0x04), rd16(&h, 0x08), rd16(&h, 0x0a), rd32(&h, 0x0c), rd32(&h, 0x10), psrc, pdst
 				)
 			}).unwrap_or_default()
 		} else {
@@ -2899,8 +2900,10 @@ impl Win32kHle {
 			ctx.read_fixed::<0x24>(pbo).map(|b| {
 				let ptr8 = rd32(&b, 0x08);
 				let ptr8_d = if ptr8 >= 0x8000_0000 {
-					ctx.read_fixed::<0x18>(ptr8).map(|d| {
-						format!(" p8=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]", rd32(&d, 0x00), rd32(&d, 0x04), rd32(&d, 0x08), rd32(&d, 0x0c), rd32(&d, 0x10), rd32(&d, 0x14))
+					ctx.read_fixed::<0x40>(ptr8).map(|d| {
+						format!(" p8_ext=[{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x},{:08x}]",
+							rd32(&d, 0x18), rd32(&d, 0x1c), rd32(&d, 0x20), rd32(&d, 0x24), rd32(&d, 0x28),
+							rd32(&d, 0x2c), rd32(&d, 0x30), rd32(&d, 0x34), rd32(&d, 0x38), rd32(&d, 0x3c))
 					}).unwrap_or_default()
 				} else {
 					String::new()

@@ -1376,7 +1376,7 @@ fn aes_sub_word(x: u32) -> u32 {
 	u32::from_le_bytes(x.to_le_bytes().map(|b| AES_SBOX[b as usize]))
 }
 
-/// AES-NI and PCLMULQDQ helper: `op_imm = op | (imm << 8)`.
+/// AES-NI, PCLMULQDQ, and SHA-NI (SHA-256) helper: `op_imm = op | (imm << 8)`.
 /// `src2_idx < 0` reads `b` from `st.scratch[0..2]`; otherwise from `xmm[src2_idx]`.
 unsafe extern "C" fn helper_crypto(st: *mut JitState, op_imm: u32, dst_idx: u32, src1_idx: u32, src2_idx: i32) {
 	let st = unsafe { &mut *st };
@@ -1410,6 +1410,41 @@ unsafe extern "C" fn helper_crypto(st: *mut JitState, op_imm: u32, dst_idx: u32,
 			let x3 = aes_sub_word((b >> 96) as u32);
 			let rcon = imm as u32;
 			(x1 as u128) | ((x1.rotate_right(8) ^ rcon) as u128) << 32 | (x3 as u128) << 64 | ((x3.rotate_right(8) ^ rcon) as u128) << 96
+		}
+		compile::CRYPTO_SHA256RNDS2 => {
+			let k = xmm[0];
+			let d = |v: u128, i: u32| (v >> (32 * i)) as u32;
+			let ch = |e: u32, f: u32, g: u32| (e & f) ^ (!e & g);
+			let maj = |x: u32, y: u32, z: u32| (x & y) ^ (x & z) ^ (y & z);
+			let s0 = |x: u32| x.rotate_right(2) ^ x.rotate_right(13) ^ x.rotate_right(22);
+			let s1 = |e: u32| e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+			let (mut ra, mut rb, mut rc, mut rd) = (d(b, 3), d(b, 2), d(a, 3), d(a, 2));
+			let (mut re, mut rf, mut rg, mut rh) = (d(b, 1), d(b, 0), d(a, 1), d(a, 0));
+			for wk in [d(k, 0), d(k, 1)] {
+				let t = ch(re, rf, rg).wrapping_add(s1(re)).wrapping_add(wk).wrapping_add(rh);
+				let na = t.wrapping_add(maj(ra, rb, rc)).wrapping_add(s0(ra));
+				let ne = t.wrapping_add(rd);
+				(rh, rg, rf, re) = (rg, rf, re, ne);
+				(rd, rc, rb, ra) = (rc, rb, ra, na);
+			}
+			(ra as u128) << 96 | (rb as u128) << 64 | (re as u128) << 32 | rf as u128
+		}
+		compile::CRYPTO_SHA256MSG1 => {
+			let d = |v: u128, i: u32| (v >> (32 * i)) as u32;
+			let s = |w: u32| w.rotate_right(7) ^ w.rotate_right(18) ^ (w >> 3);
+			(d(a, 3).wrapping_add(s(d(b, 0))) as u128) << 96
+				| (d(a, 2).wrapping_add(s(d(a, 3))) as u128) << 64
+				| (d(a, 1).wrapping_add(s(d(a, 2))) as u128) << 32
+				| d(a, 0).wrapping_add(s(d(a, 1))) as u128
+		}
+		compile::CRYPTO_SHA256MSG2 => {
+			let d = |v: u128, i: u32| (v >> (32 * i)) as u32;
+			let s = |w: u32| w.rotate_right(17) ^ w.rotate_right(19) ^ (w >> 10);
+			let w16 = d(a, 0).wrapping_add(s(d(b, 2)));
+			let w17 = d(a, 1).wrapping_add(s(d(b, 3)));
+			let w18 = d(a, 2).wrapping_add(s(w16));
+			let w19 = d(a, 3).wrapping_add(s(w17));
+			(w19 as u128) << 96 | (w18 as u128) << 64 | (w17 as u128) << 32 | w16 as u128
 		}
 		_ => {
 			let x = if imm & 1 != 0 { (a >> 64) as u64 } else { a as u64 };

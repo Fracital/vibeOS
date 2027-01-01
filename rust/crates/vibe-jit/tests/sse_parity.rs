@@ -1734,3 +1734,49 @@ fn aes_and_pclmulqdq_legacy_and_vex_parity() {
 	let (_, _, ex_nox) = assert_parity("vex_aesenc_no_osxsave_ud", &vaes_one, 64, &init_nox);
 	assert_eq!(ex_nox, Exit::Fault(6));
 }
+
+#[test]
+fn sha256_ni_parity() {
+	let mut init = InitState::default();
+	init.gpr[6] = 0x2000; // ESI/RSI (16-byte aligned)
+	init.gpr[7] = 0x2013; // EDI/RDI (unaligned)
+	init.xmm[0] = 0x0011_2233_4455_6677_8899_AABB_CCDD_EEFF;
+	init.xmm[1] = 0x6A09_E667_BB67_AE85_3C6E_F372_A54F_F53A;
+	init.xmm[2] = 0x510E_527F_9B05_688C_1F83_D9AB_5BE0_CD19;
+	init.xmm[3] = 0x428A_2F98_7137_4491_B5C0_FBCF_E9B5_DBA5;
+	init.xmm[4] = 0x3956_C25B_59F1_11F1_923F_82A4_AB1C_5ED5;
+	init.xmm[5] = 0xD807_AA98_1283_5B01_2431_85BE_550C_7DC3;
+	init.xmm[6] = 0x72BE_5D74_80DE_B1FE_9BDC_06A7_C19B_F174;
+	init.write_u128(0x2000, 0xE49B_69C1_EFBE_4786_0FC1_9DC6_240C_A1CC);
+	init.write_u128(0x2013, 0x1357_9BDF_2468_ACE0_FDB9_7531_ECA8_6420);
+	for r in 0..8 {
+		init.ymmh[r] = 0xDEAD_BEEF_CAFE_BABE_1111_2222_3333_4444;
+	}
+
+	// 32-bit protected mode (matches Windows 11 bootmgr SHA-NI verification)
+	let code = [
+		0x0F, 0x38, 0xCB, 0xCA, // sha256rnds2 xmm1, xmm2
+		0x0F, 0x38, 0xCB, 0x16, // sha256rnds2 xmm2, [esi]
+		0x0F, 0x38, 0xCB, 0xC2, // sha256rnds2 xmm0, xmm2 (dst == implicit xmm0)
+		0x0F, 0x38, 0xCC, 0xDC, // sha256msg1 xmm3, xmm4
+		0x0F, 0x38, 0xCC, 0x1E, // sha256msg1 xmm3, [esi]
+		0x0F, 0x38, 0xCD, 0xEA, // sha256msg2 xmm5, xmm2
+		0x0F, 0x38, 0xCD, 0x36, // sha256msg2 xmm6, [esi]
+		0x0F, 0x0B, // ud2
+	];
+	let (st32, _, ex32) = assert_parity("sha256_ni_mode32", &code, 32, &init);
+	assert_eq!(ex32, Exit::Fault(6));
+	for r in 0..7 {
+		assert_eq!(st32.ymmh[r], init.ymmh[r], "legacy SHA-NI must preserve ymmh[{r}]");
+	}
+
+	let (st64, _, ex64) = assert_parity("sha256_ni_mode64", &code, 64, &init);
+	assert_eq!(ex64, Exit::Fault(6));
+	for r in 0..7 {
+		assert_eq!(st64.xmm[r], st32.xmm[r]);
+	}
+
+	// Unaligned memory operand raises #GP(13)
+	let (_, _, ex_ua) = assert_parity("sha256rnds2_unaligned_gp", &[0x0F, 0x38, 0xCB, 0x07, 0x0F, 0x0B], 32, &init);
+	assert_eq!(ex_ua, Exit::Fault(13));
+}

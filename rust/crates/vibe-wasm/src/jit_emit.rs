@@ -113,8 +113,10 @@ const ST_SS_SEL: u32 = core::mem::offset_of!(JitState, ss_sel) as u32;
 const ST_V86_SEG_DIRTY: u32 = core::mem::offset_of!(JitState, v86_seg_dirty) as u32;
 const ST_R3_IRET_OK: u32 = core::mem::offset_of!(JitState, r3_iret_ok) as u32;
 const ST_WAIT_OK: u32 = core::mem::offset_of!(JitState, wait_ok) as u32;
+const ST_R1_IRET_OK: u32 = core::mem::offset_of!(JitState, r1_iret_ok) as u32;
 const MAX_CODE_SNAPS: usize = 2048; // hard ceiling ~9.0 MiB (4,632 B/page)
 const MAX_CODE_VA_MAPS: usize = 4096;
+const MAX_ALIASES_PER_VA: usize = 8;
 const MAX_REMAPPED_PAGES: usize = 1024;
 
 /// Shared CPU + memory bridge struct living in `vibe-core.wasm` linear memory.
@@ -176,6 +178,7 @@ pub struct JitState {
 	pub r3_iret_ok: u32,
 	/// 1 when FWAIT (0x9B) cannot raise #NM (CR0.TS && CR0.MP) or #MF (FPU.SW.ES && CR0.NE).
 	pub wait_ok: u32,
+	pub r1_iret_ok: u32,
 }
 
 pub struct JitTlbBank {
@@ -291,8 +294,10 @@ pub struct JitContext {
 	/// Set when more than 2048 VRAM write mappings occur in one batch so `take_vram_dirty()`
 	/// invalidates all writable TLB entries instead of leaving 2049th+ pages permanently mapped.
 	vram_tlb_overflow: bool,
-	/// Tracked `(masked_cr3, pae, user, va_page) -> (pa_page, unmapped)` code translations for selective same-CR3 flushes.
-	code_va_maps: HashMap<(u32, bool, bool, u32), (u32, bool)>,
+	/// Tracked `(masked_cr3, pae, user, va_page) -> [(pa_page, unmapped)]` code translations for
+	/// selective same-CR3 flushes and WinCE slot-0 PA-alias parking.
+	code_va_maps: HashMap<(u32, bool, bool, u32), Vec<(u32, bool)>>,
+	code_va_map_entries: usize,
 	remapped_pages: Vec<u32>,
 	remapped_overflow: bool,
 }
@@ -338,6 +343,7 @@ impl Default for JitContext {
 			vram_tlb_slots: Vec::new(),
 			vram_tlb_overflow: false,
 			code_va_maps: HashMap::new(),
+			code_va_map_entries: 0,
 			remapped_pages: Vec::new(),
 			remapped_overflow: false,
 		};
@@ -546,7 +552,14 @@ impl JitContext {
 		if self.code_pages.remove(&phys_page) {
 			self.code_snaps.remove(&phys_page);
 			self.data_only_smc_hits.remove(&phys_page);
-			self.code_va_maps.retain(|_, &mut (pa, _)| pa != phys_page);
+			let mut removed = 0usize;
+			self.code_va_maps.retain(|_, list| {
+				let before = list.len();
+				list.retain(|&(pa, _)| pa != phys_page);
+				removed += before - list.len();
+				!list.is_empty()
+			});
+			self.code_va_map_entries = self.code_va_map_entries.saturating_sub(removed);
 			self.remapped_pages.retain(|&v| (v & !0xFFF) != phys_page);
 			if let Some(host_ptr) = ram.page_ptr_ro(phys_page as u64).map(|p| p as u32) {
 				self.code_page_ptrs.remove(&host_ptr);
@@ -575,6 +588,7 @@ impl JitContext {
 		self.gdt_thrash_pages.clear();
 		self.data_only_smc_hits.clear();
 		self.code_va_maps.clear();
+		self.code_va_map_entries = 0;
 		self.remapped_pages.clear();
 		self.remapped_overflow = false;
 		self.flush_tlb();
@@ -603,42 +617,70 @@ impl JitContext {
 		self.remapped_pages.push(entry);
 	}
 
+	fn has_unmapped_for_cr3(&self, key_cr3: u32, pa: u32) -> bool {
+		self.code_va_maps.iter().any(|(&(k_cr3, _, _, _), list)| {
+			k_cr3 == key_cr3 && list.iter().any(|&(p, u)| p == pa && u)
+		})
+	}
+
 	/// Records a compiled code page's `(va_page -> pa_page)` mapping under its CR3/PAE/CPL class
-	/// so same-CR3 `MOV CR3` flushes can keep unchanged XIP/DLL/kernel pages alive.
+	/// so same-CR3 `MOV CR3` flushes keep unchanged XIP/DLL/kernel pages alive and park occluded
+	/// slot-0 PA aliases instead of permanently evicting them.
 	pub fn record_code_va_page(&mut self, cr3: u32, pae: bool, user: bool, va_page: u32, pa_page: u32) {
 		let key_cr3 = if pae { cr3 & 0xFFFF_FFE0 } else { cr3 & 0xFFFF_F000 };
 		let key = (key_cr3, pae, user, va_page & !0xFFF);
 		let pa = pa_page & !0xFFF;
-		if !self.code_va_maps.contains_key(&key) && self.code_va_maps.len() >= MAX_CODE_VA_MAPS {
-			self.remapped_overflow = true;
-			return;
-		}
-		if let Some((prev_pa, was_unmapped)) = self.code_va_maps.insert(key, (pa, false)) {
-			if prev_pa != pa {
-				self.queue_remapped_entry(prev_pa);
-			} else if was_unmapped {
-				let still_unmapped = self.code_va_maps.iter().any(|(&(k_cr3, _, _, _), &(p, u))| {
-					k_cr3 == key_cr3 && p == pa && u
-				});
-				if !still_unmapped {
-					self.queue_remapped_entry(pa | 2);
+		let mut to_queue: Vec<u32> = Vec::new();
+		let mut check_unpark = false;
+		{
+			let list = self.code_va_maps.entry(key).or_default();
+			let mut found = false;
+			for &mut (old_pa, ref mut unmapped) in list.iter_mut() {
+				if old_pa == pa {
+					found = true;
+					if *unmapped {
+						*unmapped = false;
+						check_unpark = true;
+					}
+				} else if !*unmapped {
+					*unmapped = true;
+					to_queue.push(old_pa | 1);
 				}
 			}
+			if !found {
+				if self.code_va_map_entries >= MAX_CODE_VA_MAPS {
+					self.remapped_overflow = true;
+					return;
+				}
+				if list.len() >= MAX_ALIASES_PER_VA {
+					let (evicted_pa, _) = list.remove(0);
+					self.code_va_map_entries = self.code_va_map_entries.saturating_sub(1);
+					to_queue.push(evicted_pa);
+				}
+				list.push((pa, false));
+				self.code_va_map_entries += 1;
+			}
+		}
+		for entry in to_queue {
+			self.queue_remapped_entry(entry);
+		}
+		if check_unpark && !self.has_unmapped_for_cr3(key_cr3, pa) {
+			self.queue_remapped_entry(pa | 2);
 		}
 	}
 
 	/// Re-walks tracked code VA pages for `cr3` after a same-CR3 `MOV CR3`.
-	/// Temporary unmaps (e.g. WinCE slot switches) park via `old_pa | 1` and keep code-page
-	/// write protection armed for SMC; returning to the same PA unparks via `old_pa | 2`;
-	/// remapping to a different PA permanently evicts via `old_pa | 0`.
+	/// Both temporary unmaps and WinCE slot-0 VA->different-PA swaps park via `old_pa | 1` while
+	/// keeping code-page write protection armed for SMC; returning to `old_pa` unparks via
+	/// `old_pa | 2`. Permanent eviction (`old_pa | 0`) only occurs on > `MAX_ALIASES_PER_VA`
+	/// distinct PAs sharing one VA page or on real SMC writes.
 	pub fn collect_remapped_pages_for_cr3(&mut self, ram: &Ram, cr3: u32) {
 		if self.remapped_overflow {
 			return;
 		}
-		let mut changed: Vec<(u32, bool, bool, u32)> = Vec::new();
 		let mut to_queue: Vec<u32> = Vec::new();
 		let mut reattach: Vec<(u32, u32)> = Vec::new();
-		for (&key @ (key_cr3, pae, user, va_page), &mut (old_pa, ref mut unmapped)) in &mut self.code_va_maps {
+		for (&(key_cr3, pae, user, va_page), list) in &mut self.code_va_maps {
 			let cur_cr3 = if pae { cr3 & 0xFFFF_FFE0 } else { cr3 & 0xFFFF_F000 };
 			if key_cr3 != cur_cr3 {
 				continue;
@@ -649,27 +691,17 @@ impl JitContext {
 			} else {
 				Self::translate_page_ro(ram, cur_cr3, va_page, true, pae, false, user).map(|(p, _)| p & !0xFFF)
 			};
-			match now_pa {
-				None => {
-					if !*unmapped {
-						*unmapped = true;
-						to_queue.push(old_pa | 1);
-					}
-				}
-				Some(p) if p != old_pa => {
-					changed.push(key);
-					to_queue.push(old_pa);
-				}
-				Some(_) => {
+			for &mut (old_pa, ref mut unmapped) in list.iter_mut() {
+				if now_pa == Some(old_pa) {
 					if *unmapped {
 						*unmapped = false;
 						reattach.push((cur_cr3, old_pa));
 					}
+				} else if !*unmapped {
+					*unmapped = true;
+					to_queue.push(old_pa | 1);
 				}
 			}
-		}
-		for key in changed {
-			self.code_va_maps.remove(&key);
 		}
 		for entry in to_queue {
 			self.queue_remapped_entry(entry);
@@ -678,10 +710,7 @@ impl JitContext {
 			}
 		}
 		for (cur_cr3, old_pa) in reattach {
-			let still_unmapped = self.code_va_maps.iter().any(|(&(k_cr3, _, _, _), &(p, u))| {
-				k_cr3 == cur_cr3 && p == old_pa && u
-			});
-			if !still_unmapped {
+			if !self.has_unmapped_for_cr3(cur_cr3, old_pa) {
 				self.queue_remapped_entry(old_pa | 2);
 				if self.remapped_overflow {
 					return;
@@ -697,6 +726,7 @@ impl JitContext {
 			self.remapped_overflow = false;
 			self.remapped_pages.clear();
 			self.code_va_maps.clear();
+			self.code_va_map_entries = 0;
 			return u32::MAX;
 		}
 		let n = out.len().min(self.remapped_pages.len());
@@ -1422,6 +1452,8 @@ mod op {
 	pub const DROP: u8 = 0x1A;
 	pub const SELECT: u8 = 0x1B;
 	pub const LOCAL_GET: u8 = 0x20;
+	pub const GLOBAL_GET: u8 = 0x23;
+	pub const GLOBAL_SET: u8 = 0x24;
 	pub const LOCAL_SET: u8 = 0x21;
 	pub const LOCAL_TEE: u8 = 0x22;
 	pub const I32_LOAD: u8 = 0x28;
@@ -1615,6 +1647,16 @@ impl WasmBuf {
 		self.uleb(idx);
 	}
 	#[inline]
+	fn gget(&mut self, idx: u32) {
+		self.u8(op::GLOBAL_GET);
+		self.uleb(idx);
+	}
+	#[inline]
+	fn gset(&mut self, idx: u32) {
+		self.u8(op::GLOBAL_SET);
+		self.uleb(idx);
+	}
+	#[inline]
 	fn i32c(&mut self, v: i32) {
 		self.u8(op::I32_CONST);
 		self.sleb(v);
@@ -1719,6 +1761,8 @@ struct Emitter {
 	br_dispatch: u32,
 	br_exit: u32,
 	pending_insns: u32,
+	next_ic_global: u32,
+	ic_global_limit: u32,
 }
 
 impl Emitter {
@@ -1746,9 +1790,50 @@ impl Emitter {
 		self.w.br(self.br_exit + extra_depth);
 	}
 
-	/// Dispatches an indirect target EIP inside the current batch via FN_LOOKUP_BID
-	/// when present and within instruction budget; otherwise exits with EXIT_CHAIN.
+	/// Dispatches an indirect target EIP inside the current batch using a per-callsite
+	/// monomorphic inline cache (module-private mutable i32 global pair) ahead of
+	/// FN_LOOKUP_BID; exits with EXIT_CHAIN on miss or exhausted instruction budget.
 	fn emit_indirect_branch(&mut self, eip_local: u32, extra_depth: u32) {
+		if self.next_ic_global + 2 <= self.ic_global_limit {
+			let g_eip = self.next_ic_global;
+			let g_bid = self.next_ic_global + 1;
+			self.next_ic_global += 2;
+			self.w.lget(L_INSNS);
+			self.w.lget(L_MAX);
+			self.w.u8(op::I32_LT_U);
+			self.w.u8(op::IF);
+			self.w.u8(op::VOID);
+			// Monomorphic IC hit avoids calling FN_LOOKUP_BID and its depth-7 binary search.
+			self.w.lget(eip_local);
+			self.w.gget(g_eip);
+			self.w.u8(op::I32_EQ);
+			self.w.gget(g_bid);
+			self.w.i32c(0);
+			self.w.u8(op::I32_GE_S);
+			self.w.u8(op::I32_AND);
+			self.w.u8(op::IF);
+			self.w.u8(op::VOID);
+			self.w.gget(g_bid);
+			self.w.lset(L_BID);
+			self.w.br(self.br_dispatch + extra_depth + 2);
+			self.w.u8(op::END);
+			self.w.lget(eip_local);
+			self.w.call(FN_LOOKUP_BID);
+			self.w.ltee(L_BID);
+			self.w.i32c(0);
+			self.w.u8(op::I32_GE_S);
+			self.w.u8(op::IF);
+			self.w.u8(op::VOID);
+			self.w.lget(eip_local);
+			self.w.gset(g_eip);
+			self.w.lget(L_BID);
+			self.w.gset(g_bid);
+			self.w.br(self.br_dispatch + extra_depth + 2);
+			self.w.u8(op::END);
+			self.w.u8(op::END);
+			self.emit_exit_local_eip(eip_local, EXIT_CHAIN, extra_depth);
+			return;
+		}
 		self.w.lget(eip_local);
 		self.w.call(FN_LOOKUP_BID);
 		self.w.ltee(L_BID);
@@ -4715,6 +4800,31 @@ fn emit_module(blocks: &[Block], indirect_hints: &[Option<u32>], block_map: &Has
 	sec.uleb(3);
 	out.section(3, &sec.bytes);
 
+	// Section 6: Global section (per-callsite monomorphic IC pairs: g_eip=-1, g_bid=-1)
+	let mut ic_sites: u32 = 0;
+	for block in blocks {
+		for di in &block.insns {
+			if matches!(
+				di.instr,
+				Instr::Ret { .. } | Instr::Iretd | Instr::JmpIndR { .. } | Instr::JmpIndM { .. } | Instr::CallIndR { .. } | Instr::CallIndM { .. }
+			) {
+				ic_sites += 1;
+			}
+		}
+	}
+	let ic_global_count = ic_sites.min(64) * 2;
+	if ic_global_count > 0 {
+		let mut gsec = WasmBuf::new();
+		gsec.uleb(ic_global_count);
+		for _ in 0..ic_global_count {
+			gsec.u8(op::TYPE_I32);
+			gsec.u8(0x01); // mutable
+			gsec.i32c(-1);
+			gsec.u8(op::END);
+		}
+		out.section(6, &gsec.bytes);
+	}
+
 	// Section 7: Export section (export "run" = func index 5)
 	let mut sec = WasmBuf::new();
 	sec.uleb(1);
@@ -4724,7 +4834,7 @@ fn emit_module(blocks: &[Block], indirect_hints: &[Option<u32>], block_map: &Has
 	out.section(7, &sec.bytes);
 
 	// Section 10: Code section
-	let mut body = Emitter { w: WasmBuf::new(), paging, is32, pm16, br_dispatch: 0, br_exit: 0, pending_insns: 0 };
+	let mut body = Emitter { w: WasmBuf::new(), paging, is32, pm16, br_dispatch: 0, br_exit: 0, pending_insns: 0, next_ic_global: 0, ic_global_limit: ic_global_count };
 	// Local declarations: 31 i32 locals + 2 i64 locals
 	body.w.uleb(2);
 	body.w.uleb(NUM_EXTRA_I32_LOCALS);
@@ -7129,23 +7239,23 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.u8(op::END);
 				em.emit_indirect_branch(L_TMP_A, 1);
 				em.w.u8(op::ELSE);
-				// Branch B (depth +1): NT CPL-0 -> CPL-3 IRETD (CS=0x1B, SS=0x23, 5-dword pop).
-				// Requires r3_iret_ok == 1 (validated flat 4 GiB DPL=3 descriptors in vibe_jit_sync_in).
-				em.w.lget(L_STATE); em.w.load32(ST_R3_IRET_OK); em.w.u8(op::I32_EQZ);
-				em.w.lget(L_TMP_C); em.w.u32c(0x001B); em.w.u8(op::I32_NE);
-				em.w.u8(op::I32_OR);
+				// Branch B (depth +1): outer-ring CPL-0 -> CPL-3 (NT CS=0x1B/SS=0x23, miss_va=2)
+				// or CPL-0 -> CPL-1 (WinCE CS=0x19/SS=0x21, miss_va=3) 5-dword IRETD.
+				// Selectors are validated as flat 4 GiB descriptors in vibe_jit_sync_in.
+				em.w.lget(L_STATE); em.w.load32(ST_R3_IRET_OK);
+				em.w.lget(L_TMP_C); em.w.u32c(0x001B); em.w.u8(op::I32_EQ);
+				em.w.u8(op::I32_AND);
 				em.w.u8(op::IF); em.w.u8(op::VOID);
-				em.emit_exit(cur, EXIT_BAIL, 2);
-				em.w.u8(op::END);
+				// Branch B1 (depth +2): NT CPL-0 -> CPL-3 IRETD
 				em.w.lget(L_ESP); em.w.u32c(16); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
-				em.emit_load_mem(4, cur, 1);
+				em.emit_load_mem(4, cur, 2);
 				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
 				em.w.u32c(0x0023); em.w.u8(op::I32_NE); // new_ss != KGDT_R3_DATA | RPL3
 				em.w.u8(op::IF); em.w.u8(op::VOID);
-				em.emit_exit(cur, EXIT_BAIL, 2);
+				em.emit_exit(cur, EXIT_BAIL, 3);
 				em.w.u8(op::END);
 				em.w.lget(L_ESP); em.w.u32c(8); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
-				em.emit_load_mem(4, cur, 1);
+				em.emit_load_mem(4, cur, 2);
 				em.w.lset(L_TMP_B); // new_eflags
 				// Reject VM86 | NT | TF, IOPL change, or IF=0 return to user mode.
 				em.w.lget(L_TMP_B); em.w.u32c(0x24100); em.w.u8(op::I32_AND);
@@ -7155,14 +7265,14 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.lget(L_TMP_B); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
 				em.w.u8(op::I32_OR);
 				em.w.u8(op::IF); em.w.u8(op::VOID);
-				em.emit_exit(cur, EXIT_BAIL, 2);
+				em.emit_exit(cur, EXIT_BAIL, 3);
 				em.w.u8(op::END);
 				// Load new_esp and new_eip before mutating L_ESP / L_EFLAGS so TLB misses bail cleanly.
 				em.w.lget(L_ESP); em.w.u32c(12); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
-				em.emit_load_mem(4, cur, 1);
+				em.emit_load_mem(4, cur, 2);
 				em.w.lset(L_TMP_D); // new_esp
 				em.w.lget(L_ESP); em.w.lset(L_ADDR);
-				em.emit_load_mem(4, cur, 1);
+				em.emit_load_mem(4, cur, 2);
 				em.w.lset(L_TMP_A); // new_eip
 				// Commit popped Ring-3 ESP, EFLAGS, and sentinel miss_va = 2 (CPL-0 -> CPL-3 IRETD).
 				let r3_mask = 0x0CD5 | FLAG_IF | 0x0025_0000; // arith + IF + RF/AC/ID
@@ -7173,7 +7283,50 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				em.w.lget(L_STATE); em.w.u32c(2); em.w.store32(ST_MISS_VA);
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_BUDGET);
-				em.emit_exit_local_eip(L_TMP_A, EXIT_BUDGET, 1);
+				em.emit_exit_local_eip(L_TMP_A, EXIT_BUDGET, 2);
+				em.w.u8(op::ELSE);
+				// Branch B2 (depth +2): WinCE CPL-0 -> CPL-1 IRETD (CS=0x19, SS=0x21, miss_va=3).
+				// Allows IF=0 or IF=1 since WinCE Ring-1 runs at IOPL=3 (e.g. Int22KCall 0x80246e4e).
+				em.w.lget(L_STATE); em.w.load32(ST_R1_IRET_OK); em.w.u8(op::I32_EQZ);
+				em.w.lget(L_TMP_C); em.w.u32c(0x0019); em.w.u8(op::I32_NE);
+				em.w.u8(op::I32_OR);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(cur, EXIT_BAIL, 3);
+				em.w.u8(op::END);
+				em.w.lget(L_ESP); em.w.u32c(16); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 2);
+				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+				em.w.u32c(0x0021); em.w.u8(op::I32_NE); // new_ss != Ring-1 flat data | RPL1
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(cur, EXIT_BAIL, 3);
+				em.w.u8(op::END);
+				em.w.lget(L_ESP); em.w.u32c(8); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 2);
+				em.w.lset(L_TMP_B); // new_eflags
+				// Reject VM86 | NT | TF or IOPL change.
+				em.w.lget(L_TMP_B); em.w.u32c(0x24100); em.w.u8(op::I32_AND);
+				em.w.lget(L_TMP_B); em.w.lget(L_EFLAGS); em.w.u8(op::I32_XOR);
+				em.w.u32c(0x3000); em.w.u8(op::I32_AND);
+				em.w.u8(op::I32_OR);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(cur, EXIT_BAIL, 3);
+				em.w.u8(op::END);
+				em.w.lget(L_ESP); em.w.u32c(12); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 2);
+				em.w.lset(L_TMP_D); // new_esp
+				em.w.lget(L_ESP); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 2);
+				em.w.lset(L_TMP_A); // new_eip
+				let r1_mask = 0x0CD5 | FLAG_IF | 0x0025_0000; // arith + IF + RF/AC/ID
+				em.w.lget(L_TMP_B); em.w.u32c(r1_mask); em.w.u8(op::I32_AND);
+				em.w.lget(L_EFLAGS); em.w.u32c(!r1_mask); em.w.u8(op::I32_AND);
+				em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
+				em.w.lget(L_TMP_D); em.w.lset(L_ESP);
+				em.w.lget(L_STATE); em.w.u32c(3); em.w.store32(ST_MISS_VA);
+				count_acc += 1;
+				flush_budget(em, &mut count_acc, 0, EXIT_BUDGET);
+				em.emit_exit_local_eip(L_TMP_A, EXIT_BUDGET, 2);
+				em.w.u8(op::END);
 				em.w.u8(op::END);
 			}
 			Instr::RetFar { imm } => {
@@ -7537,6 +7690,7 @@ mod tests {
 		assert_eq!(core::mem::offset_of!(JitState, ss_sel), ST_SS_SEL as usize);
 		assert_eq!(core::mem::offset_of!(JitState, v86_seg_dirty), ST_V86_SEG_DIRTY as usize);
 		assert_eq!(core::mem::offset_of!(JitState, r3_iret_ok), ST_R3_IRET_OK as usize);
+		assert_eq!(core::mem::offset_of!(JitState, r1_iret_ok), ST_R1_IRET_OK as usize);
 		let mut ram = Ram::zeroed(0x11_0000);
 		// retf
 		ram[0x1000] = 0xCB;

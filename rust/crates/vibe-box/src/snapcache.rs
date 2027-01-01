@@ -271,7 +271,7 @@ fn run_curl_with_retry(base_args: &[&str], out_path: Option<&Path>, url: &str) -
 	const MAX_STALL_ATTEMPTS: usize = 3;
 	let file_len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
 	let max_attempts = if out_path.is_some() { MAX_RESUME_ATTEMPTS } else { 4 };
-	let mut use_http1 = out_path.is_some_and(|p| file_len(p) > 0);
+	let mut use_http1 = out_path.is_some_and(|p| file_len(p) > 0) || url.contains("pages.eli.gift");
 	let mut restarted_no_range = false;
 	let mut stalls = 0usize;
 	let mut last: Option<std::process::Output> = None;

@@ -2369,21 +2369,30 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		&& cpu.seg[crate::ES].selector == saved_seg[crate::ES].selector
 		&& cpu.seg[crate::FS].selector == saved_seg[crate::FS].selector
 		&& cpu.seg[crate::GS].selector == saved_seg[crate::GS].selector;
-	let cur_is_user = if c.peer_active && !c.peer_slot_ptr.is_null() {
-		c.peer_slot_cpl == 3
+	let same_data_geom = [crate::DS, crate::ES, crate::FS, crate::GS].iter().all(|&s| {
+		cpu.seg[s].base == saved_seg[s].base
+			&& cpu.seg[s].limit == saved_seg[s].limit
+			&& cpu.seg[s].big == saved_seg[s].big
+	});
+	let (cur_slot_cpl, next_slot_cpl) = if c.peer_active && !c.peer_slot_ptr.is_null() {
+		(c.peer_slot_cpl, c.old_slot_cpl)
 	} else if !c.old_slot_ptr.is_null() {
-		c.old_slot_cpl == 3
+		(c.old_slot_cpl, c.peer_slot_cpl)
 	} else {
-		saved_cpl == 3
+		(saved_cpl, saved_cpl)
 	};
+	let cur_is_user = cur_slot_cpl == 3;
 	let target_is_user = cpu.sys.cpl == 3;
 	let cross_user_supv = st.mode != 64 && target_is_user != cur_is_user;
 	let can_swap_peer = cross_user_supv
 		&& !c.old_slot_ptr.is_null()
 		&& !c.peer_slot_ptr.is_null()
+		&& saved_cpl == cur_slot_cpl
+		&& cpu.sys.cpl == next_slot_cpl
 		&& same_cs_geom
 		&& same_ss_geom
-		&& same_data_sels;
+		&& same_data_sels
+		&& same_data_geom;
 	let ring_ok = same_supv_ring && same_cs_geom && same_ss_geom && same_data_sels;
 	let cpl_ok = cpu.sys.cpl == saved_cpl || ring_ok || can_swap_peer;
 	// emit_jmp_cache_exit matches packed (cs_base, cs_limit) on !is64, so same-CPL, same-bitness
@@ -3477,12 +3486,14 @@ impl BlockExecutor for JitExecutor {
 		if st.mode != 64 && (cpu.sys.cr0 & 1) != 0 && (cpu.sys.cr0 & 0x8000_0000) != 0 {
 			let active_idx = self.active_slot;
 			let active_is_user = self.slot_keys[active_idx].1 == 3;
-			let peer_idx = self.slots.iter().enumerate().find_map(|(i, s)| {
+			// Pick the most recently used opposite-ring slot so 3-ring guests (e.g. WinCE 7.0 CPL 3<->1)
+			// pair CPL 3 with CPL 1 instead of CPL 0.
+			let peer_idx = self.slots.iter().enumerate().filter(|&(i, s)| {
 				if i == active_idx || !s.valid || s.dirty || s.dirty_nonglobal || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
-					return None;
+					return false;
 				}
 				let k = self.slot_keys[i];
-				if k.0 == cur_tlb_key.0
+				k.0 == cur_tlb_key.0
 					&& k.2 == cur_tlb_key.2
 					&& k.3 == cur_tlb_key.3
 					&& k.4 == cur_tlb_key.4
@@ -3490,12 +3501,7 @@ impl BlockExecutor for JitExecutor {
 					&& k.6 == cur_tlb_key.6
 					&& k.7 == cur_tlb_key.7
 					&& ((k.1 == 3) != active_is_user)
-				{
-					Some(i)
-				} else {
-					None
-				}
-			});
+			}).max_by_key(|&(_, s)| s.last_used).map(|(i, _)| i);
 			if let Some(pidx) = peer_idx {
 				self.slots[pidx].last_used = tick;
 				if apic_id < VCPU_TRACK {

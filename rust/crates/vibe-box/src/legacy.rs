@@ -645,6 +645,9 @@ pub fn prefetch_packs(urls: Vec<String>) {
 				"--connect-timeout", "8", "--max-time", "60", "--speed-limit", "1024", "--speed-time", "12", "--keepalive-time", "10",
 				"-w", "%{urlnum}|%{exitcode}|%{http_code}\n",
 			]);
+			if fresh_items.iter().any(|(u, _, _, _)| u.contains("pages.eli.gift")) {
+				cmd.arg("--http1.1");
+			}
 			for (url, _, tmp, _) in &fresh_items {
 				cmd.arg("-o").arg(tmp).arg(url);
 			}
