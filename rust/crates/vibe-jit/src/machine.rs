@@ -3187,17 +3187,21 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 			2
 		}
 		CB_INVLPG_PM => {
-			if st.mode != 32 || (st.cr0 & 1) == 0 {
+			if !matches!(st.mode, 32 | 64) || (st.cr0 & 1) == 0 {
 				return 0;
 			}
-			let lin = st.seg_base[vibe_cpu::CS].wrapping_add(st.rip) & 0xFFFF_FFFF;
+			let lin = if st.mode == 64 {
+				st.rip
+			} else {
+				st.seg_base[vibe_cpu::CS].wrapping_add(st.rip) & 0xFFFF_FFFF
+			};
 			let phys = unsafe { code_xlate(ctx, lin) };
 			if phys == u64::MAX {
 				return 0;
 			}
 			let mut buf = [0u8; 15];
 			board.read(phys, &mut buf);
-			let ins = iced_x86::Decoder::with_ip(32, &buf, st.rip, iced_x86::DecoderOptions::NONE).decode();
+			let ins = iced_x86::Decoder::with_ip(st.mode, &buf, st.rip, iced_x86::DecoderOptions::NONE).decode();
 			if ins.mnemonic() != iced_x86::Mnemonic::Invlpg || ins.op_count() < 1 || ins.op0_kind() != iced_x86::OpKind::Memory {
 				return 0;
 			}
@@ -4741,15 +4745,15 @@ mod tests {
 		init_64_cpu(&mut cpu, 0, 0x10_0000, 0, 0x11_0000);
 
 		let r_idx = ((0x12_0000u64 >> 12) & TLB_MASK) as usize;
+		let gen_before_invlpg = ex.slots[ex.active_slot].jmp_gen;
+		// 64-bit mov eax, [0x12_0000] + invlpg [0x12_0000] run in one block via CB_INVLPG_PM,
+		// flushing the target page and bumping jmp_gen on exit.
+		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(2));
+		assert_ne!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
+		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_invlpg);
+		// Second mov eax, [0x12_0000] re-populates the TLB entry cleanly.
 		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
 		assert_eq!(ex.slots[ex.active_slot].tlb_r[r_idx].tag, 0x12_0000);
-		let gen_before_invlpg = ex.slots[ex.active_slot].jmp_gen;
-
-		// invlpg -> None -> step -> next execute must have flushed TLB & bumped jmp_gen.
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), None);
-		let _ = cpu.run_step(&mut m.board);
-		assert_eq!(ex.execute(&mut cpu, &mut m.board, 100), Some(1));
-		assert_ne!(ex.slots[ex.active_slot].jmp_gen, gen_before_invlpg);
 
 		// Now test MOV CR3 with the SAME CR3 value.
 		let gen_before_cr3 = ex.slots[ex.active_slot].jmp_gen;

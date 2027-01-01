@@ -3475,7 +3475,10 @@ impl Machine {
 		let mut hpet = Hpet::new();
 		hpet.read_tick_ns = Some(crate::hpet::HPET_TICK_NS);
 		let mut acpi_pm = AcpiPm::new(0.0);
-		acpi_pm.read_tick_ns = Some(280.0);
+		// Leave read_tick_ns unset: in real-time runs (run_until/run_frame), adding 280 ns
+		// per PM_TMR read inflated tiny10's 125 ms calibration window by +26.2% (25.95 ms),
+		// calibrating HalpTscFrequency to 2.378 GHz instead of 3.000 GHz (80.75 Hz IT).
+		acpi_pm.read_tick_ns = None;
 		let mut hyperv = HyperV::new(Some(cpu_count as f64), Some(cpu_count as f64), true, 0.0);
 		// Match CPUID 0x15/0x16, Hyper-V default, and INT 15h AH=86h at 3 GHz. Using 100 MHz
 		// let tight 125 ms PM_TMR calibration loops (450-1050 MIPS) swamp wall-clock TSC and
@@ -3950,7 +3953,7 @@ impl Machine {
 		if meta["acpiPm"].is_object() {
 			acpi_pm.import(&meta["acpiPm"]);
 		}
-		acpi_pm.read_tick_ns = Some(280.0);
+		acpi_pm.read_tick_ns = None;
 		let mut hyperv = HyperV::new(Some(cpu_count as f64), Some(cpu_count as f64), true, 0.0);
 		if meta["hyperv"].is_object() {
 			hyperv.import_state(&meta["hyperv"]);

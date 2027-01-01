@@ -549,6 +549,12 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 			&& ins.op0_register().size() == 2 => true,
 		Swapgs | Clts | Xgetbv | Stac | Clac | Rdtsc | Rdtscp | Rdmsr | Wrmsr | Rdfsbase | Rdgsbase | Wrfsbase | Wrgsbase | Ldmxcsr | Stmxcsr
 		| Comiss | Comisd | Ucomiss | Ucomisd => true,
+		Rdrand | Rdseed => {
+			ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Register
+				&& ins.op0_register().is_gpr()
+				&& matches!(ins.op0_register().size(), 2 | 4 | 8)
+		}
 		Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xrstor | Xrstor64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
 			ins.op_count() == 1 && ins.op0_kind() == OpKind::Memory
 		}
@@ -1188,6 +1194,14 @@ fn is_safe_sti_shadow(ins: &Instruction) -> bool {
 	{
 		return true;
 	}
+	// Near CALL executes safely inside the 1-instruction STI shadow (e.g. NT
+	// `KiRetireDpcList` `sti; call ecx; cli`); the Call arm checks `st.irq_pending`
+	// right before transferring to the target address.
+	if ins.mnemonic() == Call
+		&& (is_near_rel(ins) || matches!(ins.code(), Code::Call_rm16 | Code::Call_rm32 | Code::Call_rm64))
+	{
+		return true;
+	}
 	if is_terminator(ins) || is_mov_ss(ins) || is_pop_ss(ins) || requires_seg_load(ins) {
 		return false;
 	}
@@ -1384,14 +1398,13 @@ fn decode_bb(
 			// the 0F 0D prefetch group needs a memory operand
 			fault = Some(UD);
 		} else if opts.machine
-			&& mode == 32
+			&& matches!(mode, 32 | 64)
 			&& st.hle_cb.is_some()
-			&& ((after_sti_shadow && matches!(ins.mnemonic(), Mnemonic::Hlt | Mnemonic::Sysexit)) || is_invlpg_pm_ok(&ins))
+			&& ((mode == 32 && after_sti_shadow && matches!(ins.mnemonic(), Mnemonic::Hlt | Mnemonic::Sysexit)) || is_invlpg_pm_ok(&ins))
 			&& fault.is_none()
 		{
 			// Dedicated 32-bit `sti; hlt` idle fast-path, `sti; sysexit` return fold
-			// (ntoskrnl!KiSystemServiceExit), and `invlpg [mem]` exit helper.
-			// 64-bit INVLPG stays on the interpreter path to preserve existing unit expectations.
+			// (ntoskrnl!KiSystemServiceExit), and 32/64-bit `invlpg [mem]` exit helper.
 			let hlt_straddle = (lin & 0xFFF) + ins.len() as u64 > 0x1000;
 			if !hlt_straddle {
 				let probe = if (lin & 0xFFF) + 15 > 0x1000 { Some(((lin & !0xFFF) + 0x1000) & lmask) } else { None };
@@ -5097,6 +5110,7 @@ impl Tr<'_, '_> {
 			}
 			Clts => self.clts(),
 			Xgetbv => self.xgetbv(),
+			Rdrand | Rdseed => self.rdrand_op(),
 			Xsave | Xsave64 | Xsaveopt | Xsaveopt64 | Xsavec | Xsavec64 | Xrstor | Xrstor64 | Fxsave | Fxsave64 | Fxrstor | Fxrstor64 => {
 				if self.xsave_op() {
 					return true;
@@ -5522,6 +5536,9 @@ impl Tr<'_, '_> {
 			Call => {
 				let size = (-ins.stack_pointer_increment()) as u64;
 				let ret = self.c(self.next);
+				let after_sti = self.opts.machine
+					&& self.idx >= 1
+					&& self.plan.blocks[self.cur_bb].insns[self.idx - 1].ins.mnemonic() == Sti;
 				if is_near_rel(&ins) {
 					let t = ins.near_branch_target();
 					if (!self.is64() && t > self.cs_limit) || (self.is64() && !canonical(t)) {
@@ -5532,6 +5549,22 @@ impl Tr<'_, '_> {
 					self.commit_sp(sp);
 					self.push_ras(ret, size);
 					let tv = self.c(t);
+					if after_sti {
+						// Deliver pending IRQs at target right after the folded `sti; call` shadow.
+						let irq_p = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+						let irq_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_p, 0);
+						let irq_bb = self.b.create_block();
+						let cont_bb = self.b.create_block();
+						self.b.set_cold_block(irq_bb);
+						self.b.ins().brif(irq_on, irq_bb, &[], cont_bb, &[]);
+						let saved = self.flags;
+						self.b.switch_to_block(irq_bb);
+						self.store_state(tv);
+						let two = self.b.ins().iconst(types::I32, 2);
+						self.b.ins().return_(&[two]);
+						self.flags = saved;
+						self.b.switch_to_block(cont_bb);
+					}
 					self.exit_to(tv, Some(t));
 				} else {
 					let t = self.read_op(0);
@@ -5539,6 +5572,22 @@ impl Tr<'_, '_> {
 					let sp = self.push_val(ret, size);
 					self.commit_sp(sp);
 					self.push_ras(ret, size);
+					if after_sti {
+						// Deliver pending IRQs at target right after the folded `sti; call` shadow.
+						let irq_p = self.b.ins().uload32(mf(), self.st, OFF_IRQ_PENDING);
+						let irq_on = self.b.ins().icmp_imm_s(IntCC::NotEqual, irq_p, 0);
+						let irq_bb = self.b.create_block();
+						let cont_bb = self.b.create_block();
+						self.b.set_cold_block(irq_bb);
+						self.b.ins().brif(irq_on, irq_bb, &[], cont_bb, &[]);
+						let saved = self.flags;
+						self.b.switch_to_block(irq_bb);
+						self.store_state(t);
+						let two = self.b.ins().iconst(types::I32, 2);
+						self.b.ins().return_(&[two]);
+						self.flags = saved;
+						self.b.switch_to_block(cont_bb);
+					}
 					self.exit_to(t, None);
 				}
 				return true;
@@ -5949,7 +5998,7 @@ impl Tr<'_, '_> {
 	}
 
 
-	/// Dedicated 32-bit CPL0 exit helper for `invlpg [mem]` (`0f 01 /7`).
+	/// Dedicated 32/64-bit CPL0 exit helper for `invlpg [mem]` (`0f 01 /7`).
 	/// Keeps preceding NT kernel instructions inside compiled blocks instead of bailing with
 	/// `BlockUnsupported`. Non-CPL0, VM86, real-mode, or failed decode bails back at `cur_ip`
 	/// so the interpreter raises `#GP(0)` / `#UD` identically.
@@ -7894,6 +7943,27 @@ impl Tr<'_, '_> {
 		self.fpu_ensured = false;
 	}
 
+	/// Inline RDRAND/RDSEED matching vibe-cpu/src/sysmisc.rs:1126.
+	fn rdrand_op(&mut self) {
+		let bits = self.op_bits(0);
+		let tsc_base = self.b.ins().load(types::I64, mf(), self.st, OFF_TSC_BASE);
+		let bv = self.b.use_var(self.budget);
+		let rem = (self.plan.blocks[self.cur_bb].insns.len() - 1 - self.idx) as i64;
+		let t = self.b.ins().isub(tsc_base, bv);
+		let t = if rem != 0 { self.b.ins().iadd_imm_s(t, -rem) } else { t };
+		let mul = self.c(0x9E37_79B9_7F4A_7C15u64);
+		let t = self.b.ins().imul(t, mul);
+		let sh = self.c(17);
+		let t = self.b.ins().rotl(t, sh);
+		let v = self.mask_w(t, bits);
+		self.write_op(0, v);
+		self.materialize();
+		let rf = self.b.use_var(self.rflags);
+		let rf = self.b.ins().band_imm_s(rf, !(ARITH as i64));
+		let rf = self.b.ins().bor_imm_s(rf, CF as i64);
+		self.set_rflags(rf);
+	}
+
 	fn xgetbv(&mut self) {
 		let cr4 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR4);
 		let osxsave = self.b.ins().band_imm_s(cr4, CR4_OSXSAVE as i64);
@@ -8312,13 +8382,14 @@ impl Tr<'_, '_> {
 		self.check(ok, GP);
 		let w = if self.is64() { 64 } else { 32 };
 		if self.ins.op0_register() == Register::CR0 {
-			// Fast path when MOV CR0 only toggles CR0.TS (or is a no-op), hot in NT `SwapContext`.
-			// Any other bit change (PG/PE/WP/EM/MP/reserved) bails cleanly to the interpreter.
+			// Fast path when MOV CR0 only toggles CR0.MP/EM/TS (or is a no-op), hot in NT `SwapContext`
+			// (0x8013f609 flips 0x80010031 <-> 0x8001003B/0x8001003F). None of MP/EM/TS affect paging,
+			// TLB, or CPU mode; x87/SSE ops load OFF_CR0 fresh. Any other bit bails to the interpreter.
 			let src = reg_loc(self.ins.op_register(1)).0;
 			let v = self.gget(src, w);
 			let new_cr0 = self.b.ins().bor_imm_s(v, CR0_ET as i64);
 			let diff = self.b.ins().bxor(cr0, new_cr0);
-			let other = self.b.ins().band_imm_s(diff, !(CR0_TS as u64) as i64);
+			let other = self.b.ins().band_imm_s(diff, !((CR0_MP | CR0_EM | CR0_TS) as u64) as i64);
 			let only_ts = self.b.ins().icmp_imm_s(IntCC::Equal, other, 0);
 			let fast_bb = self.b.create_block();
 			let bail_bb = self.b.create_block();
