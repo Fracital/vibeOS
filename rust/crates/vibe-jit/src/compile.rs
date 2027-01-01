@@ -8472,7 +8472,7 @@ impl Tr<'_, '_> {
 				self.b.def_var(self.budget, bv);
 			}
 			let next_v = self.c(self.next);
-			if self.opts.machine && self.mode == 64 {
+			if self.opts.machine && matches!(self.mode, 32 | 64) {
 				// Try in-place CR3 slot swap (CB_SWAP_CR3 = 0xF3) without clobbering st.cr3 on miss.
 				self.b.ins().store(mf(), v, self.st, OFF_SCRATCH);
 				self.store_state(next_v);

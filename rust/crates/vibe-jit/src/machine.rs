@@ -2623,7 +2623,7 @@ fn flush_slot_nonglobal_ctx(c: &mut Ctx, slot: &mut TlbSlot) -> bool {
 unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let st = unsafe { &mut *st };
-	if st.mode != 64
+	if !matches!(st.mode, 32 | 64)
 		|| st.cpl != 0
 		|| (st.cr0 & (CR0_PE | CR0_PG)) != (CR0_PE | CR0_PG)
 		|| (st.cr4 & CR4_PCIDE) != 0
@@ -2640,7 +2640,7 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	if board.display_resize.has_active_traps() || board.win30_display_resize.is_active() {
 		return 0;
 	}
-	let new_cr3 = st.scratch[0];
+	let new_cr3 = if st.mode == 32 { st.scratch[0] & 0xFFFF_FFFF } else { st.scratch[0] };
 	let old_cr3 = c.active_slot_cr3;
 	if new_cr3 == old_cr3 {
 		return 0;
@@ -4534,7 +4534,7 @@ impl BlockExecutor for JitExecutor {
 			let active_idx = self.active_slot;
 			let active_cpl = self.slot_keys[active_idx].1 as usize;
 			let active_cr3 = self.slot_keys[active_idx].0;
-			let can_swap_cr3 = mode_bits == 64
+			let can_swap_cr3 = matches!(mode_bits, 32 | 64)
 				&& active_cpl == 0
 				&& (cpu.sys.cr4 & CR4_PCIDE) == 0
 				&& (cpu.sys.cr4 & CR4_PGE) != 0
