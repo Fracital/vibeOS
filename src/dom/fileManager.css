@@ -151,7 +151,7 @@
 }
 .vo-files-vm img,
 .vo-files-place img[src*='/icons/vm-os/'] {
-	image-rendering: pixelated;
+	image-rendering: auto;
 }
 .vo-files-vm {
 	margin-top: 2px;

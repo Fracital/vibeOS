@@ -584,7 +584,7 @@ test('getDefaultPresetDisplaySize enforces deterministic preset resolutions acro
 		['win2k', 'vibedos-win2k', 1024, 768],
 		['win2k', 'vibedos-win2k-smp', 1024, 768],
 		['winxp', 'vibedos-winxp', 1024, 768],
-		['winxp', 'vibedos-winxp-x64', 1024, 768],
+		['win2k', 'vibedos-winxp-x64', 1024, 768],
 		['other', 'vibedos-reactos', 1024, 768],
 		['win10', 'vibedos-tinyvista', 1024, 768],
 		['win10', 'vibedos-tiny7', 1024, 768],

@@ -32,7 +32,8 @@ use crate::apic::{
 };
 use crate::audio::AudioHardware;
 use crate::bios::Bios;
-use crate::device::{DevCtx, Device, HighRamGuard, IrqEvent, IrqSink, PhysMem};
+use crate::dc21x4::Dc21x4;
+use crate::device::{DevCtx, Device, HighRamGuard, IrqEvent, IrqSink, IrqSource, PhysMem};
 use crate::disk::Disk;
 use crate::dma::DualDma;
 use crate::e1000::E1000Nic;
@@ -130,6 +131,8 @@ pub struct Hw {
 	pub ne2000: Ne2000,
 	/// Intel 82540EM Gigabit Ethernet NIC (PCI 00:03.0, BAR0 0xFEBA0000, BAR1 0xC400, IRQ 11).
 	pub e1000: E1000Nic,
+	/// DEC 21041 (DC21x4) PCI Ethernet NIC (PCI 00:09.0, BAR0 0xC600, IRQ 11) for WinCE 5.00.
+	pub dc21x4: Dc21x4,
 	/// Intel ICH9 AHCI 1.2 SATA controller (PCI 00:04.0, BAR5 0xFEBF0000, IRQ 11).
 	pub ahci: AhciController,
 	/// Cached guest TSC synced from the active CPU for Hyper-V MSRs and TSC-deadline timers.
@@ -172,6 +175,8 @@ pub struct Hw {
 	pub pit_warp_tsc_ns: u64,
 	/// Interrupt events the devices above raised, routed by service().
 	pub irq: IrqSink,
+	/// Per-IRQ-line asserted-source bitmask for shared PCI/ACPI lines (zero-cost for untagged ISA Raise/Lower).
+	pub irq_sources: [u16; 16],
 	/// Guest time in nanoseconds (the ACPI PM clock and DevCtx::now_ns).
 	pub now_ns: u64,
 	/// An interrupt was routed to the CPU: vibeDos clears cpu.halted on every I/O APIC
@@ -199,7 +204,7 @@ pub struct Hw {
 /// Format (16 bytes LE): [magic=0x56, ver=1, opcode, flags, hwnd:u32, x:i16, y:i16, w:u16, h:u16].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuestHwndSyncEvent {
-	/// 1 = HWND_SYNC (geometry/state), 2 = HWND_DESTROY.
+	/// 1 = HWND_SYNC (geometry/state), 2 = HWND_DESTROY, 3 = HWND_META_CHUNK (8B UTF-8 payload in bytes 8..16).
 	pub opcode: u8,
 	/// Bit 0 = visible, bit 1 = focused, bit 2 = minimized, bit 3 = maximized.
 	pub flags: u8,
@@ -540,12 +545,15 @@ impl Hw {
 		if buf.len() < 16 {
 			return;
 		}
-		let valid = buf[0] == 0x56 && buf[1] == 1 && matches!(buf[2], 1 | 2);
+		let hwnd = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
+		let valid = buf[0] == 0x56
+			&& buf[1] == 1
+			&& (matches!(buf[2], 1 | 2) || (buf[2] == 3 && hwnd != 0 && (buf[3] & 0xC0) == 0));
 		if valid && self.pending_hwnd_syncs.len() < 64 {
 			self.pending_hwnd_syncs.push(GuestHwndSyncEvent {
 				opcode: buf[2],
 				flags: buf[3],
-				hwnd: u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]),
+				hwnd,
 				client_x: i16::from_le_bytes([buf[8], buf[9]]),
 				client_y: i16::from_le_bytes([buf[10], buf[11]]),
 				client_w: u16::from_le_bytes([buf[12], buf[13]]),
@@ -606,6 +614,18 @@ impl Hw {
 			.device(3, 0)
 			.map(|d| d.vendor_device() == (crate::e1000::VENDOR_ID, crate::e1000::DEVICE_ID))
 			.unwrap_or(false)
+	}
+
+	fn slot9_is_dc21x4(&self) -> bool {
+		self.pci
+			.device(crate::dc21x4::PCI_SLOT, 0)
+			.map(|d| d.vendor_device() == (crate::dc21x4::VENDOR_ID, crate::dc21x4::DEVICE_ID))
+			.unwrap_or(false)
+	}
+
+	fn dc21x4_port(&self, port: u16) -> bool {
+		let base = self.dc21x4.io_base;
+		base != 0 && self.slot9_is_dc21x4() && (base..base.saturating_add(crate::dc21x4::IO_SIZE)).contains(&port)
 	}
 
 	fn e1000_port(&self, port: u16) -> bool {
@@ -678,9 +698,9 @@ impl Hw {
 		let irq = self.ac97_irq();
 		self.ac97_irq_asserted = pending;
 		if pending {
-			self.irq.raise(irq);
+			self.irq.raise_from(IrqSource::Ac97, irq);
 		} else {
-			self.irq.lower(irq);
+			self.irq.lower_from(IrqSource::Ac97, irq);
 		}
 	}
 
@@ -735,6 +755,11 @@ impl Hw {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_in(&mut ctx, port, size)
+		} else if self.dc21x4_port(port) {
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.dc21x4.port_in(&mut ctx, port, size)
 		} else if self.e1000_port(port) {
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
@@ -817,6 +842,11 @@ impl Hw {
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
 			self.vmm_dev.port_out(&mut ctx, port, size, v)
+		} else if self.dc21x4_port(port) {
+			let (flat, high) = self.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut self.irq, dma: None, now_ns: self.now_ns };
+			self.dc21x4.port_out(&mut ctx, port, size, v)
 		} else if self.e1000_port(port) {
 			let (flat, high) = self.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
@@ -875,7 +905,9 @@ impl Hw {
 		}
 		if irq == 0 && !self.hpet.is_legacy_route() {
 			self.ioapic.raise_irq(2);
-			self.ioapic.lower_irq(2);
+			if !self.ioapic.is_level_triggered(2) {
+				self.ioapic.lower_irq(2);
+			}
 		}
 	}
 
@@ -1126,7 +1158,28 @@ impl Hw {
 					busy = true;
 					match e {
 						IrqEvent::Raise(n) => self.chip.raise_irq(n),
+						IrqEvent::RaiseFrom(src, n) => {
+							if n < 16 {
+								self.irq_sources[n as usize] |= 1u16 << (src as u8);
+							}
+							self.chip.raise_irq(n);
+						}
 						IrqEvent::Lower(n) => {
+							self.chip.lower_irq(n);
+							if self.ioapic.is_level_triggered(n as i32) {
+								if n < 16 {
+									self.chip.irq_out.raise &= !(1 << n);
+								}
+								self.ioapic.lower_irq(n as i32);
+							}
+						}
+						IrqEvent::LowerFrom(src, n) => {
+							if n < 16 {
+								self.irq_sources[n as usize] &= !(1u16 << (src as u8));
+								if self.irq_sources[n as usize] != 0 {
+									continue;
+								}
+							}
 							self.chip.lower_irq(n);
 							if self.ioapic.is_level_triggered(n as i32) {
 								if n < 16 {
@@ -1258,14 +1311,17 @@ impl Hw {
 		if self.acpi_pm.pm1_en & ACPI_PM1_EN_TMR_EN != 0 {
 			self.acpi_pm.read_pm_timer(&mut self.irq);
 		}
-		if self.lapic.timer_current_count != 0 {
+		if self.lapic.timer_initial_count != 0 {
 			self.lapic.tick_cycles(apic_cycles);
+			if self.lapic.is_enabled() && self.lapic.pending_vector(&mut self.ram) >= 16 {
+				self.wake = true;
+			}
 		}
 		if self.lapic.check_tsc_deadline(self.current_tsc) {
 			self.wake = true;
 		}
 		for (i, ap_lapic) in self.ap_lapics.iter_mut().enumerate() {
-			if ap_lapic.timer_current_count != 0 {
+			if ap_lapic.timer_initial_count != 0 {
 				ap_lapic.tick_cycles(apic_cycles);
 				if ap_lapic.is_enabled() && ap_lapic.pending_vector(&mut self.ram) >= 16 {
 					self.ap_pending[i].wake = true;
@@ -1335,10 +1391,7 @@ impl Hw {
 				let consumed_ns = ((raw_frames as f64) * 1e9 / ac97_rate).round() as u64;
 				self.ac97_playback_ns = self.ac97_playback_ns.saturating_sub(consumed_ns);
 				let frames = raw_frames.min(MAX_AC97_DRAIN_FRAMES);
-				let pending = {
-					let (flat, _high) = self.ram.split_flat_and_high_mut();
-					self.ac97.step_playback_sink(flat, frames, |_, _| {})
-				};
+				let pending = self.ac97.step_playback_sink_ram(&self.ram, frames, |_, _| {});
 				self.sync_ac97_irq(pending);
 			}
 		} else if !self.ac97.channels[crate::ac97::CH_PCM_OUT].running() {
@@ -1579,6 +1632,8 @@ impl Hw {
 				} else if off == 0x10 {
 					self.ne2000.relocate_pci_base(base as u16);
 				}
+			} else if (slot, func) == (crate::dc21x4::PCI_SLOT, 0) && off == 0x10 {
+				self.dc21x4.relocate_io_base(base as u16);
 			} else if (slot, func) == (4, 0) && off == 0x24 {
 				self.ahci.relocate_mmio(base);
 			} else if (slot, func) == (5, 0) {
@@ -2564,7 +2619,7 @@ fn export_cpu(cpu: &Cpu) -> Value {
 		for i in 0..16 {
 			xmm_bytes.extend_from_slice(&cpu.fpu.xmm[i].to_le_bytes());
 		}
-		out["x64"] = serde_json::json!({
+		let mut x64_obj = serde_json::json!({
 			"regs": regs64,
 			"rip": hex(cpu.rip),
 			"rflags": hex(cpu.rflags),
@@ -2605,6 +2660,14 @@ fn export_cpu(cpu: &Cpu) -> Value {
 				"miscEnable": hex(cpu.sys.msrs.get(&0x1A0).copied().unwrap_or(0)),
 			},
 		});
+		if cpu.fpu.ymmh.iter().any(|&v| v != 0) {
+			let mut ymmh_bytes = Vec::with_capacity(256);
+			for i in 0..16 {
+				ymmh_bytes.extend_from_slice(&cpu.fpu.ymmh[i].to_le_bytes());
+			}
+			x64_obj["ymmh"] = serde_json::json!(ymmh_bytes);
+		}
+		out["x64"] = x64_obj;
 	}
 	out
 }
@@ -2689,6 +2752,9 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 		for (k, msr) in [("tscAux", 0xC000_0103u32), ("miscEnable", 0x1A0), ("xss", 0xDA0)] {
 			if let Some(v) = hex(k) {
 				cpu.sys.msrs.insert(msr, v);
+				if msr == 0xC000_0103 {
+					cpu.sys.tsc_aux = v as u32;
+				}
 			}
 		}
 	}
@@ -2808,11 +2874,36 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 			if let Some(h) = x["halted"].as_bool() {
 				cpu.sys.halted = h;
 			}
+			if x["mxcsr"].is_number() {
+				cpu.fpu.mxcsr = num(x, "mxcsr") as u32;
+			}
 			if let Some(v) = hex_or_u64(&x["xcr0"]) {
 				cpu.sys.xcr0 = v;
 			}
 			if let Some(v) = hex_or_u64(&x["tsc"]) {
 				cpu.sys.tsc = v;
+			}
+			if let Some(arr) = x["xmm"].as_array()
+				&& arr.len() == 256
+			{
+				let mut raw = [0u8; 256];
+				for (i, b) in arr.iter().enumerate() {
+					raw[i] = b.as_u64().unwrap_or(0) as u8;
+				}
+				for i in 0..16 {
+					cpu.fpu.xmm[i] = u128::from_le_bytes(raw[i * 16..(i + 1) * 16].try_into().unwrap());
+				}
+			}
+			if let Some(arr) = x["ymmh"].as_array()
+				&& arr.len() == 256
+			{
+				let mut raw = [0u8; 256];
+				for (i, b) in arr.iter().enumerate() {
+					raw[i] = b.as_u64().unwrap_or(0) as u8;
+				}
+				for i in 0..16 {
+					cpu.fpu.ymmh[i] = u128::from_le_bytes(raw[i * 16..(i + 1) * 16].try_into().unwrap());
+				}
 			}
 			let xm = &x["msr"];
 			if xm.is_object() {
@@ -2833,6 +2924,9 @@ fn import_cpu(cpu: &mut Cpu, c: &Value) {
 				for (k, msr) in [("tscAux", 0xC000_0103u32), ("miscEnable", 0x1A0)] {
 					if let Some(v) = hex_or_u64(&xm[k]) {
 						cpu.sys.msrs.insert(msr, v);
+						if msr == 0xC000_0103 {
+							cpu.sys.tsc_aux = v as u32;
+						}
 					}
 				}
 			}
@@ -2854,6 +2948,10 @@ fn reset_ap_cpu(apic_id: u32, cpu_count: u32, sipi_vector: Option<u8>, tsc: u64)
 	cpu.sys = vibe_cpu::system::System::default();
 	cpu.sys.apic_id = apic_id;
 	cpu.sys.cpu_count = cpu_count.max(1);
+	// Intel SDM Vol 3A 10.4.4: IA32_APIC_BASE.BSP (bit 8) is set only on the BSP.
+	if apic_id != 0 {
+		cpu.sys.apic_base &= !(1 << 8);
+	}
 	cpu.sys.cr0 = vibe_cpu::system::CR0_ET;
 	cpu.sys.cpl = 0;
 	cpu.sys.seg_attr = [0x93, 0x9B, 0x93, 0x93, 0x93, 0x93];
@@ -3282,6 +3380,14 @@ impl Machine {
 			if ACPI2_TABLES_ROM_PHYS + acpi_bundle.reclaim_blob.len() <= 0x10_0000 {
 				ram[ACPI2_TABLES_ROM_PHYS..ACPI2_TABLES_ROM_PHYS + acpi_bundle.reclaim_blob.len()].copy_from_slice(&acpi_bundle.reclaim_blob);
 			}
+			crate::acpi::install_rsdt_fadt_v1(
+				&mut ram,
+				acpi_bundle.addresses.rsdt as usize,
+				acpi_bundle.addresses.facs,
+				acpi_bundle.addresses.dsdt,
+				ACPI2_TABLES_ROM_PHYS + acpi_bundle.total_size as usize,
+			);
+			crate::acpi::install_mp_table(&mut ram, cpu_count);
 
 			cpu.seg[CS].selector = init_cs;
 			cpu.seg[CS].base = (init_cs as u64) << 4;
@@ -3329,6 +3435,7 @@ impl Machine {
 		let vmm_dev = VBoxVmmDev::default();
 		let ne2000 = Ne2000::default();
 		let e1000 = E1000Nic::default();
+		let dc21x4 = Dc21x4::default();
 		let ahci = AhciController::default();
 		let dma = DualDma::new();
 		let audio = AudioHardware::new(0.0);
@@ -3368,6 +3475,7 @@ impl Machine {
 			vmm_dev,
 			ne2000,
 			e1000,
+			dc21x4,
 			ahci,
 			current_tsc: 0,
 			dma,
@@ -3390,6 +3498,7 @@ impl Machine {
 			pit2_out: false,
 			pit_warp_tsc_ns: 0,
 			irq: IrqSink::default(),
+			irq_sources: [0; 16],
 			now_ns: 0,
 			wake: false,
 			powered_off: false,
@@ -3504,6 +3613,7 @@ impl Machine {
 			"vmmDev": hw.vmm_dev.export(),
 			"ne2000": hw.ne2000.export(),
 			"e1000": hw.e1000.export(),
+			"dc21x4": hw.dc21x4.export(),
 			"ahci": hw.ahci.export(),
 			"dma": hw.dma.export(),
 			"audio": hw.audio.export(),
@@ -3654,6 +3764,9 @@ impl Machine {
 		import_cpu(&mut cpu, &meta["cpu"]);
 		if cpu.mode != Mode::Bits64 {
 			pci.ensure_ac97();
+			if crate::dc21x4::is_wince_dc21x4_only_guest(&chip, &ram) {
+				pci.ensure_dc21x4();
+			}
 		}
 		// Sync CMOS RTC, KUSER_SHARED_DATA.SystemTime, or BDA 0x046C to live host UTC on restore.
 		let wall_sync = crate::snapshot::resync_wall_clock_on_restore(
@@ -3852,6 +3965,10 @@ impl Machine {
 			// Legacy VDS1 snapshots may store Intel 82540EM state under `nic` with `nicModel: "e1000"`.
 			e1000.import(&meta["nic"]);
 		}
+		let mut dc21x4 = Dc21x4::default();
+		if meta["dc21x4"].is_object() {
+			dc21x4.import(&meta["dc21x4"]);
+		}
 		let mut ahci = AhciController::default();
 		if meta["ahci"].is_object() {
 			ahci.import_with_preloaded(&meta["ahci"], snap.ahci_cow.as_deref());
@@ -3909,6 +4026,10 @@ impl Machine {
 				} else if let Some(base) = dev.bar_base(0x10) {
 					ne2000.relocate_pci_base(base as u16);
 				}
+			} else if (dev.slot, dev.func) == (crate::dc21x4::PCI_SLOT, 0) {
+				if let Some(base) = dev.bar_base(0x10) {
+					dc21x4.relocate_io_base(base as u16);
+				}
 			} else if (dev.slot, dev.func) == (4, 0) {
 				if let Some(base) = dev.bar_base(0x24) {
 					ahci.relocate_mmio(base);
@@ -3963,6 +4084,7 @@ impl Machine {
 			vmm_dev,
 			ne2000,
 			e1000,
+			dc21x4,
 			ahci,
 			current_tsc: bsp_cycles,
 			dma,
@@ -3985,6 +4107,7 @@ impl Machine {
 			pit2_out: false,
 			pit_warp_tsc_ns: 0,
 			irq: IrqSink::default(),
+			irq_sources: [0; 16],
 			now_ns: guest_time_ns,
 			wake: false,
 			powered_off: false,
@@ -4115,8 +4238,11 @@ impl Machine {
 		})
 	}
 
-	/// Pops the oldest transmitted Ethernet frame from the active guest NIC (E1000 or NE2000).
+	/// Pops the oldest transmitted Ethernet frame from the active guest NIC (DC21x4, E1000, or NE2000).
 	pub fn poll_net_tx(&mut self) -> Option<Vec<u8>> {
+		if !self.board.hw.dc21x4.tx_frames.is_empty() {
+			return Some(self.board.hw.dc21x4.tx_frames.remove(0));
+		}
 		if !self.board.hw.e1000.tx_frames.is_empty() {
 			return Some(self.board.hw.e1000.tx_frames.remove(0));
 		}
@@ -4126,11 +4252,16 @@ impl Machine {
 		None
 	}
 
-	/// Delivers an inbound Ethernet frame into the active guest NIC (E1000 if PCI 00:03.0 is
-	/// 8086:100E, otherwise NE2000). Returns true if the NIC accepted the frame.
+	/// Delivers an inbound Ethernet frame into the active guest NIC (DC21x4 if PCI 00:09.0 is
+	/// 1011:0014, E1000 if PCI 00:03.0 is 8086:100E, otherwise NE2000). Returns true if accepted.
 	pub fn push_net_rx(&mut self, frame: &[u8]) -> bool {
 		let hw = &mut self.board.hw;
-		let accepted = if hw.slot3_is_e1000() {
+		let accepted = if hw.slot9_is_dc21x4() {
+			let (flat, high) = hw.ram.split_flat_and_high_mut();
+			let _guard = HighRamGuard::enter(high);
+			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut hw.irq, dma: None, now_ns: hw.now_ns };
+			hw.dc21x4.receive_frame(&mut ctx, frame)
+		} else if hw.slot3_is_e1000() {
 			let (flat, high) = hw.ram.split_flat_and_high_mut();
 			let _guard = HighRamGuard::enter(high);
 			let mut ctx = DevCtx { mem: PhysMem { ram: flat }, irq: &mut hw.irq, dma: None, now_ns: hw.now_ns };
@@ -4385,9 +4516,7 @@ impl Machine {
 			if let Some(vec) = p.sipi {
 				// Per Intel SDM Vol 3A, ignore a second SIPI once the AP has left wait-for-SIPI
 				// and entered protected/long mode, while still delivering any queued NMI or wake.
-				if self.ap_wait_for_sipi[i]
-					|| (self.ap_cpus[i].sys.halted && !self.ap_cpus[i].sys.protected())
-				{
+				if self.ap_wait_for_sipi[i] {
 					self.ap_cpus[i] = reset_ap_cpu((i + 1) as u32, cpu_count, Some(vec), bsp_tsc);
 					self.ap_wait_for_sipi[i] = false;
 					continue;
@@ -4398,6 +4527,7 @@ impl Machine {
 			}
 			if p.nmi {
 				self.board.hw.ap_pending[i].nmi = true;
+				self.board.hw.has_ap_pending = true;
 				self.ap_cpus[i].sys.halted = false;
 			}
 			if p.wake {
@@ -4540,13 +4670,14 @@ impl Machine {
 				}
 				if let Some(va) = self.board.hle64.temporarily_unpatch(&mut self.board.hw, trap_rip) {
 					// Execute the real guest instruction once on decline so patched UD2 never faults on APs.
+					let mut ap_idle_resume = false;
 					let t_i = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 					step_cpu_with_ud_guard(
 						&mut self.ap_cpus[i],
 						&mut self.board,
 						&mut self.ud_intercept,
 						&mut self.unimplemented,
-						&mut self.idle_halt_resume,
+						&mut ap_idle_resume,
 					);
 					if let Some(t) = t_i {
 						self.perf_breakdown.interp_fallback_ns = self.perf_breakdown.interp_fallback_ns.saturating_add(t.elapsed().as_nanos() as u64);
@@ -4828,7 +4959,7 @@ impl Machine {
 	}
 
 	/// Runs up to `n` instructions without advancing virtual device clocks, for wall-clock loops.
-	fn run_slice_realtime(&mut self, n: u64) -> u64 {
+	pub fn run_slice_realtime(&mut self, n: u64) -> u64 {
 		self.run_slice_mode(n, false)
 	}
 
@@ -5215,7 +5346,7 @@ impl Machine {
 				break;
 			}
 		}
-		if since_clock > 0 {
+		if since_clock >= clock_check_batch {
 			self.advance_time(Instant::now());
 		}
 		instr
@@ -5420,7 +5551,9 @@ impl Machine {
 		// WinCE guests (unique PIC vector bases 0x40/0x48) use fixed display drivers with no
 		// SVGA/VMMDev dynamic resize support; return actual current dimensions untouched.
 		if crate::display_resize::is_wince_guest(hw) {
-			return if hw.svga.is_enabled() {
+			return if hw.vga.is_s3_mmio_enabled() {
+				(hw.s3.width.max(1), hw.s3.height.max(1))
+			} else if hw.svga.is_enabled() {
 				(hw.svga.xres.max(1), hw.svga.yres.max(1))
 			} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
 				(hw.vga.width as u32, hw.vga.height as u32)
@@ -5506,7 +5639,9 @@ impl Machine {
 
 	fn screen_dimensions(&self) -> (u32, u32) {
 		let hw = &self.board.hw;
-		if hw.svga.is_enabled() {
+		if hw.vga.is_s3_mmio_enabled() {
+			(hw.s3.width.max(1), hw.s3.height.max(1))
+		} else if hw.svga.is_enabled() {
 			(hw.svga.xres.max(1), hw.svga.yres.max(1))
 		} else if !hw.vga.is_text_mode() && hw.vga.width > 0 && hw.vga.height > 0 {
 			(hw.vga.width as u32, hw.vga.height as u32)
@@ -5521,16 +5656,22 @@ impl Machine {
 	/// or inactive (raw capture / Pointer Lock: restores guest cursor bitmaps and SVGA hw cursor).
 	pub fn set_host_dom_cursor_active(&mut self, active: bool, root: Option<&Root>) {
 		let was_special = self.mouse_engine.wince_gpe_cursor.is_suppressed()
-			|| self.mouse_engine.reactos_cursor.is_suppressed();
+			|| self.mouse_engine.reactos_cursor.is_suppressed()
+			|| self.mouse_engine.kolibri_cursor.is_suppressed()
+			|| self.mouse_engine.winnt35_cursor.is_suppressed()
+			|| self.mouse_engine.winnt31_cursor.is_suppressed();
 		let hw = &mut self.board.hw;
-		self.mouse_engine.set_host_dom_cursor_active(active, &mut hw.svga, &mut hw.ram, root);
+		self.mouse_engine.set_host_dom_cursor_active_ram(active, &mut hw.svga, &mut hw.ram, root);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
 		}
 		let svga_en = hw.svga.is_enabled();
 		self.board.bios.set_host_dom_cursor_active(active, &mut hw.ram, &mut hw.vga, svga_en);
 		let now_special = self.mouse_engine.wince_gpe_cursor.is_suppressed()
-			|| self.mouse_engine.reactos_cursor.is_suppressed();
+			|| self.mouse_engine.reactos_cursor.is_suppressed()
+			|| self.mouse_engine.kolibri_cursor.is_suppressed()
+			|| self.mouse_engine.winnt35_cursor.is_suppressed()
+			|| self.mouse_engine.winnt31_cursor.is_suppressed();
 		if active && !was_special && now_special {
 			self.nudge_erase_baked_cursor();
 		}
@@ -5596,26 +5737,20 @@ impl Machine {
 			if (ac97_rate - rate).abs() < 1.0 {
 				hw.ac97_resample_accum = 0.0;
 				let mut idx = 0usize;
-				let pending = {
-					let (flat, _high) = hw.ram.split_flat_and_high_mut();
-					hw.ac97.step_playback_sink(flat, clamped_frames, |l, r| {
-						if idx + 1 < out.len() {
-							out[idx] = (out[idx] + (l as f32 / 32_768.0)).clamp(-1.0, 1.0);
-							out[idx + 1] = (out[idx + 1] + (r as f32 / 32_768.0)).clamp(-1.0, 1.0);
-							idx += 2;
-						}
-					})
-				};
+				let pending = hw.ac97.step_playback_sink_ram(&hw.ram, clamped_frames, |l, r| {
+					if idx + 1 < out.len() {
+						out[idx] = (out[idx] + (l as f32 / 32_768.0)).clamp(-1.0, 1.0);
+						out[idx + 1] = (out[idx + 1] + (r as f32 / 32_768.0)).clamp(-1.0, 1.0);
+						idx += 2;
+					}
+				});
 				hw.sync_ac97_irq(pending);
 			} else {
 				let exact = (clamped_frames as f64) * ac97_rate / rate + hw.ac97_resample_accum;
 				let src_frames = exact.floor().max(0.0) as usize;
 				hw.ac97_resample_accum = exact - src_frames as f64;
 				let mut ac97_pcm = Vec::with_capacity(src_frames * 2);
-				let pending = {
-					let (flat, _high) = hw.ram.split_flat_and_high_mut();
-					hw.ac97.step_playback(flat, src_frames, &mut ac97_pcm)
-				};
+				let pending = hw.ac97.step_playback_ram(&hw.ram, src_frames, &mut ac97_pcm);
 				let got = ac97_pcm.len() / 2;
 				let prev = hw.ac97_prev_sample;
 				if got > 0 {
@@ -5915,10 +6050,34 @@ impl Machine {
 		cpu_pae: bool,
 	) -> Option<ModernCursorShape> {
 		let hw = &mut self.board.hw;
-		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
+		if !self.cpu.sys.protected() || !self.cpu.sys.paging() {
+			// Real-mode Win16 (e.g. win30 `win /r`) still needs DISPLAY.DRV cursor suppression
+			// polled until locked, instead of dropping out unconditionally after tick 0.
+			if !hw.svga.is_enabled()
+				&& !hw.vga.is_text_mode()
+				&& self.mouse_engine.host_dom_cursor_active()
+				&& !self.mouse_engine.win16_cursor.is_blanked()
+			{
+				let sw = (hw.vga.width as u32).max(1);
+				let sh = (hw.vga.height as u32).max(1);
+				let mut gsync = crate::guest_mouse_sync::GuestKernelMouseSync::default();
+				if gsync.detect(&hw.ram, sw, sh) {
+					if let Some(target) = gsync.target() {
+						if target.kind == crate::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+							let _ = self.mouse_engine.poll_win16_real_mode_cursor(&mut hw.ram, target.addr);
+							for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+								hw.note_code_write(pa, len);
+							}
+						}
+					}
+				}
+			}
 			return None;
 		}
-		let out = self.mouse_engine.poll_cursor_suppression_with_cpu(&mut hw.ram, root, cpu_cr3, cpu_pae);
+		if !hw.svga.is_enabled() && hw.vga.is_text_mode() {
+			return None;
+		}
+		let out = self.mouse_engine.poll_cursor_suppression_ram(&mut hw.ram, root, cpu_cr3, cpu_pae);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
 		}
@@ -5955,8 +6114,20 @@ impl Machine {
 			| MouseTransport::UsbTablet => {
 				self.mouse_move_abs(nx, cy, 0);
 			}
-			MouseTransport::Ps2Aux
-			| MouseTransport::SerialMouse
+			MouseTransport::Ps2Aux => {
+				if self.mouse_engine.router.wince_mode() {
+					// +/-1 px pair stays below WinCE's 2x-accel threshold (6 px), has zero net shift,
+					// and guarantees GPE::CursorOff() runs even if MovePointer skips zero-delta packets.
+					if self.board.hw.chip.aux_reporting() {
+						self.board.hw.chip.push_mouse(1, 0, 0);
+						self.board.hw.chip.push_mouse(-1, 0, 0);
+						self.cpu.sys.halted = false;
+					}
+				} else {
+					self.mouse_move_rel(1.0, 0.0, 0);
+				}
+			}
+			MouseTransport::SerialMouse
 			| MouseTransport::InPortMouse => {
 				self.mouse_move_rel(1.0, 0.0, 0);
 			}
@@ -5980,18 +6151,57 @@ impl Machine {
 		cpu_pae: bool,
 	) -> Option<ModernCursorShape> {
 		let hw = &mut self.board.hw;
-		if !self.cpu.sys.protected() || !self.cpu.sys.paging() || (!hw.svga.is_enabled() && hw.vga.is_text_mode()) {
+		if !self.cpu.sys.protected() || !self.cpu.sys.paging() {
+			if !hw.vga.is_text_mode() && self.mouse_engine.host_dom_cursor_active() {
+				let sw = if hw.vga.is_s3_mmio_enabled() {
+					hw.s3.width.max(1)
+				} else if hw.svga.is_enabled() {
+					hw.svga.xres.max(1)
+				} else {
+					(hw.vga.width as u32).max(1)
+				};
+				let sh = if hw.vga.is_s3_mmio_enabled() {
+					hw.s3.height.max(1)
+				} else if hw.svga.is_enabled() {
+					hw.svga.yres.max(1)
+				} else {
+					(hw.vga.height as u32).max(1)
+				};
+				let mut gsync = crate::guest_mouse_sync::GuestKernelMouseSync::default();
+				let target = if gsync.detect(&hw.ram, sw, sh) {
+					gsync.target()
+				} else {
+					None
+				};
+				if let Some(target) = target {
+					if target.kind == crate::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+						let _ = self.mouse_engine.poll_win16_real_mode_cursor(&mut hw.ram, target.addr);
+						for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
+							hw.note_code_write(pa, len);
+						}
+						if self.mouse_engine.win16_cursor.is_blanked() {
+							self.nudge_erase_baked_cursor();
+						}
+					}
+				}
+			}
 			return None;
 		}
-		let out = self.mouse_engine.suppress_cursors_immediately_with_cpu(&mut hw.ram, root, cpu_cr3, cpu_pae);
+		if !hw.svga.is_enabled() && hw.vga.is_text_mode() {
+			return None;
+		}
+		let out = self.mouse_engine.suppress_cursors_immediately_ram(&mut hw.ram, root, cpu_cr3, cpu_pae);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
 		}
 		if self.mouse_engine.host_dom_cursor_active()
-			&& (self.mouse_engine.nt_logical_cursor.is_suppressed()
+			&& (self.mouse_engine.win16_cursor.is_blanked()
+				|| self.mouse_engine.nt_logical_cursor.is_suppressed()
 				|| self.mouse_engine.winnt35_cursor.is_suppressed()
 				|| self.mouse_engine.wince_gpe_cursor.is_suppressed()
 				|| self.mouse_engine.reactos_cursor.is_suppressed()
+				|| self.mouse_engine.kolibri_cursor.is_suppressed()
+				|| self.mouse_engine.winnt31_cursor.is_suppressed()
 				|| self.mouse_engine.modern_cursor.is_suppressed())
 		{
 			self.nudge_erase_baked_cursor();
@@ -6021,7 +6231,9 @@ impl Machine {
 		let cr0 = self.cpu.sys.cr0 as u32;
 		let cr3 = self.cpu.sys.cr3 as u32;
 		let cr4 = self.cpu.sys.cr4 as u32;
-		let out = self.mouse_engine.sync_win16_display_cursor(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4);
+		// Pass full `Ram` (via `sync_win16_display_cursor_ram`) so Win98 page tables (`0x0c67_6000`)
+		// and LDT (`0x0d03_6000`) above the 128 MiB wasm32 flat slice are readable.
+		let out = self.mouse_engine.sync_win16_display_cursor_ram(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4);
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
 		}
@@ -6041,7 +6253,7 @@ impl Machine {
 			let cr0 = self.cpu.sys.cr0 as u32;
 			let cr3 = self.cpu.sys.cr3 as u32;
 			let cr4 = self.cpu.sys.cr4 as u32;
-			let _ = self.mouse_engine.poll_win16_protected_cursor(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4);
+			let _ = self.mouse_engine.poll_win16_protected_cursor_ram(&mut hw.ram, pt_cursor_pa, ldtr_base, cr0, cr3, cr4);
 		}
 		for (pa, len) in self.mouse_engine.take_dirty_code_writes() {
 			hw.note_code_write(pa, len);
@@ -7170,6 +7382,67 @@ mod tests {
 		m.board.hw.service();
 		assert_eq!(m.board.hw.chip.irq_out.raise & (1 << 10), 0);
 		assert_eq!(m.board.hw.lapic.irr[0xA1 >> 5] & (1 << (0xA1 & 31)), 0);
+	}
+
+	#[test]
+	fn shared_pci_irq_sources_hold_line_until_last_deassert() {
+		let mut m = Machine::restore(
+			&snapshot::serialize(
+				&serde_json::json!({
+					"version": 1,
+					"cpu": {
+						"regs": [0, 0, 0, 0, 0x7C00u32, 0, 0, 0], "eip": 0x7C00u32, "eflags": 0x202u32,
+						"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+						"gdtr": { "base": 0, "limit": 0xFFFF }, "idtr": { "base": 0, "limit": 0x3FF },
+						"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+						"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+						"sregs": [0, 0, 0, 0, 0, 0],
+						"segCache": [
+							{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+							{ "base": 0, "limit": 0xFFFF, "access": 0x9B },
+							{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+							{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+							{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+							{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+						],
+						"dr": [0, 0, 0, 0, 0, 0, 0, 0], "msrs": [],
+						"halted": false, "irqInhibit": false, "apicId": 0, "cpuCount": 1, "cycles": 0, "cpl": 0,
+					},
+					"memory": { "ramSize": 0x20_0000usize, "a20Enabled": true },
+					"vga": {}, "svga": {}, "pci": {}, "bios": {},
+					"ioApic": {
+						"redirLo": [0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0x80A1, 0, 0x80A2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+						"redirHi": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+					},
+				}),
+				&vec![0u8; 0x20_0000],
+				&vec![0u8; 4 << 20],
+				&[vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]],
+			).unwrap(),
+			MachineConfig::default(),
+		).unwrap();
+
+		// IRQ 9: AcpiSci + VmmDev
+		m.board.hw.irq.raise_from(IrqSource::AcpiSci, 9);
+		m.board.hw.irq.raise_from(IrqSource::VmmDev, 9);
+		m.board.hw.irq.lower_from(IrqSource::AcpiSci, 9);
+		m.board.hw.service();
+		assert_eq!(m.board.hw.irq_sources[9], 1u16 << (IrqSource::VmmDev as u8));
+		m.board.hw.irq.lower_from(IrqSource::VmmDev, 9);
+		m.board.hw.service();
+		assert_eq!(m.board.hw.irq_sources[9], 0);
+		assert_eq!(m.board.hw.chip.irq_out.raise & (1 << 9), 0);
+
+		// IRQ 11: Ac97 + Ahci
+		m.board.hw.irq.raise_from(IrqSource::Ac97, 11);
+		m.board.hw.irq.raise_from(IrqSource::Ahci, 11);
+		m.board.hw.irq.lower_from(IrqSource::Ac97, 11);
+		m.board.hw.service();
+		assert_eq!(m.board.hw.irq_sources[11], 1u16 << (IrqSource::Ahci as u8));
+		m.board.hw.irq.lower_from(IrqSource::Ahci, 11);
+		m.board.hw.service();
+		assert_eq!(m.board.hw.irq_sources[11], 0);
+		assert_eq!(m.board.hw.chip.irq_out.raise & (1 << 11), 0);
 	}
 
 	#[test]

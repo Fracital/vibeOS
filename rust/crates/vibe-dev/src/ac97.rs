@@ -330,6 +330,18 @@ fn read_bdl_entry(ram: &[u8], bdbar: u32, index: u8) -> Option<BdlEntry> {
 	Some(BdlEntry { addr, samples, flags })
 }
 
+fn read_bdl_entry_ram(ram: &crate::ram::Ram, bdbar: u32, index: u8) -> Option<BdlEntry> {
+	let off = (bdbar as u64).checked_add((index as u64) * (BDL_ENTRY_BYTES as u64))?;
+	let mut buf = [0u8; BDL_ENTRY_BYTES];
+	if !ram.read_phys(off, &mut buf) {
+		return None;
+	}
+	let addr = u32::from_le_bytes(buf[0..4].try_into().ok()?);
+	let samples = u16::from_le_bytes(buf[4..6].try_into().ok()?);
+	let flags = u16::from_le_bytes(buf[6..8].try_into().ok()?);
+	Some(BdlEntry { addr, samples, flags })
+}
+
 /// Intel ICH AC'97 (8086:2415) PCI audio controller.
 #[derive(Clone, Debug)]
 pub struct Ac97 {
@@ -800,6 +812,97 @@ impl Ac97 {
 		})
 	}
 
+	/// Full-`Ram` variant of [`Self::step_playback_sink`] so BDL entries and DMA PCM buffers
+	/// at `PA >= 128 MiB` (`ChunkedRam` on `wasm32`) play back instead of reading zeros.
+	pub fn step_playback_sink_ram(&mut self, ram: &crate::ram::Ram, frames: usize, mut sink: impl FnMut(i16, i16)) -> bool {
+		let (gain_l, gain_r) = self.playback_gains();
+		let ch = &mut self.channels[CH_PCM_OUT];
+
+		if !ch.running() || frames == 0 {
+			return self.irq_pending();
+		}
+
+		let mut frames_left = frames;
+		while frames_left > 0 && ch.running() {
+			if !ch.cur_loaded {
+				match read_bdl_entry_ram(ram, ch.bdbar, ch.civ) {
+					Some(entry) => {
+						ch.cur_bdl = entry;
+						ch.cur_offset = 0;
+						ch.picb = entry.samples;
+						ch.piv = (ch.civ + 1) & 0x1F;
+						ch.cur_loaded = true;
+					}
+					None => {
+						ch.sr |= SR_DCH | SR_FIFOE;
+						break;
+					}
+				}
+			}
+
+			if ch.picb == 0 {
+				Self::complete_pcm_out_buffer_ram(ch, ram);
+				continue;
+			}
+
+			if ch.picb >= 2 {
+				let byte_addr = match ch.cur_bdl.addr.checked_add(ch.cur_offset) {
+					Some(a) => a as u64,
+					None => {
+						ch.sr |= SR_DCH | SR_FIFOE;
+						break;
+					}
+				};
+				let mut sample = [0u8; 4];
+				let (raw_l, raw_r) = if ram.read_phys(byte_addr, &mut sample) {
+					let l = i16::from_le_bytes([sample[0], sample[1]]);
+					let r = i16::from_le_bytes([sample[2], sample[3]]);
+					(l, r)
+				} else {
+					ch.sr |= SR_FIFOE;
+					if ch.cur_bdl.bup() {
+						(ch.last_sample[0], ch.last_sample[1])
+					} else {
+						(0, 0)
+					}
+				};
+
+				let out_l = ((raw_l as f32) * gain_l).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+				let out_r = ((raw_r as f32) * gain_r).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+				ch.last_sample = [out_l, out_r];
+				sink(out_l, out_r);
+
+				ch.cur_offset += 4;
+				ch.picb -= 2;
+				frames_left -= 1;
+
+				if ch.picb == 0 {
+					Self::complete_pcm_out_buffer_ram(ch, ram);
+				}
+			} else {
+				ch.picb = 0;
+				Self::complete_pcm_out_buffer_ram(ch, ram);
+			}
+		}
+
+		if frames_left > 0 {
+			let [pad_l, pad_r] = if ch.cur_bdl.bup() { ch.last_sample } else { [0, 0] };
+			for _ in 0..frames_left {
+				sink(pad_l, pad_r);
+			}
+		}
+
+		self.irq_pending()
+	}
+
+	/// Full-`Ram` variant of [`Self::step_playback`].
+	pub fn step_playback_ram(&mut self, ram: &crate::ram::Ram, frames: usize, out_pcm: &mut Vec<i16>) -> bool {
+		self.step_playback_sink_ram(ram, frames, |l, r| {
+			out_pcm.push(l);
+			out_pcm.push(r);
+		})
+	}
+
 	fn complete_pcm_out_buffer(ch: &mut DmaChannel, ram: &[u8]) {
 		if ch.cur_bdl.ioc() {
 			ch.sr |= SR_BCIS;
@@ -816,6 +919,28 @@ impl Ac97 {
 		ch.civ = (ch.civ + 1) & 0x1F;
 		ch.piv = (ch.civ + 1) & 0x1F;
 		if let Some(next) = read_bdl_entry(ram, ch.bdbar, ch.civ) {
+			ch.cur_bdl = next;
+			ch.picb = next.samples;
+			ch.cur_loaded = true;
+		}
+	}
+
+	fn complete_pcm_out_buffer_ram(ch: &mut DmaChannel, ram: &crate::ram::Ram) {
+		if ch.cur_bdl.ioc() {
+			ch.sr |= SR_BCIS;
+		}
+		ch.cur_loaded = false;
+		ch.cur_offset = 0;
+
+		if ch.civ == ch.lvi {
+			ch.sr |= SR_LVBCI | SR_CELV | SR_DCH;
+			ch.piv = (ch.civ + 1) & 0x1F;
+			return;
+		}
+
+		ch.civ = (ch.civ + 1) & 0x1F;
+		ch.piv = (ch.civ + 1) & 0x1F;
+		if let Some(next) = read_bdl_entry_ram(ram, ch.bdbar, ch.civ) {
 			ch.cur_bdl = next;
 			ch.picb = next.samples;
 			ch.cur_loaded = true;

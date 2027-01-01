@@ -102,9 +102,11 @@ test('model.ts and tinyPresets.ts declare explicit netDeviceType on all 29 Windo
 	}
 
 	const tiny7 = TINY_WINDOWS_PRESETS.find((p) => p.key === 'vibedos-tiny7');
+	const tiny81 = TINY_WINDOWS_PRESETS.find((p) => p.key === 'vibedos-tiny81');
 	const tiny10 = TINY_WINDOWS_PRESETS.find((p) => p.key === 'vibedos-tiny10');
 	const tiny11 = TINY_WINDOWS_PRESETS.find((p) => p.key === 'vibedos-tiny11');
 	assert.equal(tiny7?.memoryMb, 2047, 'tiny7 memoryMb must be 2047 for wasm32 isize::MAX safety');
+	assert.equal(tiny81?.memoryMb, 2047, 'tiny81 memoryMb must be 2047 for wasm32 isize::MAX safety');
 	assert.equal(tiny10?.memoryMb, 2047, 'tiny10 memoryMb must be 2047 for wasm32 isize::MAX safety');
 	assert.equal(tiny11?.memoryMb, 2047, 'tiny11 memoryMb must be 2047 for wasm32 isize::MAX safety');
 });

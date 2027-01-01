@@ -9,6 +9,7 @@ pub mod apic;
 pub mod audio;
 pub mod bios;
 pub mod clock;
+pub mod dc21x4;
 pub mod device;
 pub mod disk;
 pub mod display;

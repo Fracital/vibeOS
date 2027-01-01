@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use crate::device::{DevCtx, Device, IrqSink, PhysMem};
+use crate::device::{DevCtx, Device, IrqSink, IrqSource, PhysMem};
 use crate::snapshot::{flag, num};
 use crate::usb_audio::{UAC1_EP_OUT, UsbAudio};
 
@@ -718,11 +718,11 @@ impl UsbTablet {
 		if want {
 			if reassert || !self.irq_asserted {
 				self.irq_asserted = true;
-				irq.raise(self.irq);
+				irq.raise_from(IrqSource::Uhci, self.irq);
 			}
 		} else if self.irq_asserted {
 			self.irq_asserted = false;
-			irq.lower(self.irq);
+			irq.lower_from(IrqSource::Uhci, self.irq);
 		}
 	}
 
@@ -1154,7 +1154,7 @@ impl UsbTablet {
 					let was_asserted = self.irq_asserted;
 					self.reset();
 					if was_asserted {
-						irq.lower(self.irq);
+						irq.lower_from(IrqSource::Uhci, self.irq);
 					}
 					return;
 				}
@@ -1650,7 +1650,7 @@ mod tests {
 		assert_ne!(tab.usb_sts & STS_RD, 0);
 		assert_ne!(tab.port_sc1 & PORT_RD, 0);
 		assert!(tab.is_report_pending());
-		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10))));
 
 		// Clear status/port RD and test keyboard wakeup on port 2.
 		tab.out16(&mut irq, IO_BASE + REG_USBSTS, STS_RD);
@@ -1663,7 +1663,7 @@ mod tests {
 		assert_ne!(tab.usb_sts & STS_RD, 0);
 		assert_ne!(tab.port_sc2 & PORT_RD, 0);
 		assert!(!tab.kb_queue.is_empty());
-		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10))));
 	}
 
 	#[test]
@@ -1688,7 +1688,7 @@ mod tests {
 		assert_ne!(tab.usb_sts & STS_RD, 0);
 		assert_ne!(tab.port_sc2 & PORT_RD, 0);
 		assert_eq!(tab.kb_queue.len(), 1);
-		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10))));
 
 		// Clear RD, unsuspend port 2, selectively suspend port 1: tablet move must raise RD.
 		tab.out16(&mut irq, IO_BASE + REG_USBSTS, STS_RD);
@@ -1702,7 +1702,7 @@ mod tests {
 		assert_ne!(tab.usb_sts & STS_RD, 0);
 		assert_ne!(tab.port_sc1 & PORT_RD, 0);
 		assert!(tab.is_report_pending());
-		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+		assert!(irq.events.iter().any(|e| matches!(e, crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10))));
 	}
 
 	#[test]
@@ -1868,7 +1868,7 @@ mod tests {
 		}
 		assert_ne!(tab.usb_sts & STS_USBINT, 0);
 		assert_eq!(irq.events.len(), 1);
-		assert!(matches!(irq.events[0], crate::device::IrqEvent::Raise(10)));
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10)));
 
 		// Subsequent frames with STS_USBINT still latched must not re-raise IRQ 10.
 		irq.events.clear();
@@ -1883,7 +1883,7 @@ mod tests {
 		tab.out16(&mut irq, IO_BASE + REG_USBSTS, STS_USBINT);
 		assert_eq!(tab.usb_sts & STS_USBINT, 0);
 		assert_eq!(irq.events.len(), 1);
-		assert!(matches!(irq.events[0], crate::device::IrqEvent::Lower(10)));
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::LowerFrom(IrqSource::Uhci, 10)));
 
 		// HCRESET while IRQ is asserted must lower IRQ 10 cleanly.
 		write_u32(&mut ram, 0x2004, td as u32);
@@ -1896,11 +1896,11 @@ mod tests {
 			tab.process_frame(&mut ctx);
 		}
 		assert_eq!(irq.events.len(), 1);
-		assert!(matches!(irq.events[0], crate::device::IrqEvent::Raise(10)));
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10)));
 		irq.events.clear();
 		tab.out16(&mut irq, IO_BASE + REG_USBCMD, CMD_HCRESET);
 		assert_eq!(irq.events.len(), 1);
-		assert!(matches!(irq.events[0], crate::device::IrqEvent::Lower(10)));
+		assert!(matches!(irq.events[0], crate::device::IrqEvent::LowerFrom(IrqSource::Uhci, 10)));
 	}
 
 	#[test]
@@ -2027,7 +2027,7 @@ mod tests {
 		assert_eq!(restored_susp.port_sc2 & PORT_PE, 0);
 		assert_ne!(restored_susp.port_sc2 & PORT_RD, 0);
 		assert_ne!(restored_susp.usb_sts & STS_RD, 0);
-		assert!(irq2.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+		assert!(irq2.events.iter().any(|e| matches!(e, crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10))));
 
 		// Case 3: direct set_audio_enabled(true) on a selectively suspended port 2 (keyboard already off).
 		let mut sel = UsbTablet::default();
@@ -2043,7 +2043,7 @@ mod tests {
 		assert_eq!(sel.port_sc2 & PORT_PE, 0);
 		assert_ne!(sel.port_sc2 & PORT_RD, 0);
 		assert_ne!(sel.usb_sts & STS_RD, 0);
-		assert!(irq3.events.iter().any(|e| matches!(e, crate::device::IrqEvent::Raise(10))));
+		assert!(irq3.events.iter().any(|e| matches!(e, crate::device::IrqEvent::RaiseFrom(IrqSource::Uhci, 10))));
 
 		// Case 4: uninitialized halted controller (frBaseAdd == 0, usbCmd == 0, like winxp snapshot).
 		let mut halted = UsbTablet::default();

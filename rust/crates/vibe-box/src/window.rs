@@ -935,15 +935,6 @@ pub fn run(o: &RunOpts, vds: Option<crate::snapcache::SnapBytes>, t0: Instant) -
 					}
 					return;
 				}
-				if !suppressed {
-					let desired = Some(("none", 1u32));
-					let mut cur = lhc.lock().unwrap();
-					if *cur != desired {
-						*cur = desired;
-						pic.set_cursor_from_name(Some("none"));
-					}
-					return;
-				}
 				let desired = raw_opt
 					.filter(|&c| !c.is_empty() && c != "none" && c != "auto")
 					.map(|c| (c, 1u32));

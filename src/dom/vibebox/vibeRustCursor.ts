@@ -1019,9 +1019,9 @@ export class RustCursor {
 	}
 
 	private shouldHideHostCursor(el: HTMLElement | null): boolean {
-		if (this.isPointerLockedOn(el)) return true;
-		if (this.guestDrawsCursor && this.allowHidden) return true;
-		return this.allowHidden && this.hidden;
+		// Outside explicit Pointer Lock, the host OS cursor always renders so the user never
+		// sees a hidden page cursor or sluggish trailing guest framebuffer pointer.
+		return this.isPointerLockedOn(el);
 	}
 
 	restoreArrow(): void {

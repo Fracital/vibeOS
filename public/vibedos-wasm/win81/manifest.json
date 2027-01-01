@@ -28,6 +28,7 @@
     "file": "/vibedos-wasm/win81/comdlg32.wasm",
     "bytes": 4135432,
     "sha256": "118342420ae0b5a08dc688ea994e28f28338ec920ee70b05a6c93c290e010000",
+    "peSha256": "42654e6ef41cd69b31081d9d7d7f3d21c628c4694fe5b766236cdd82ae17d5d5",
     "validated": true
   },
   {
@@ -123,6 +124,7 @@
     "file": "/vibedos-wasm/win81/mmc.wasm",
     "bytes": 10173241,
     "sha256": "015a21bcb31200655be07dcd37a0b687c832852ecc0d19cbd363fadfe66bca21",
+    "peSha256": "30879aab3ed2518ff712bc60833d1b21fdb112587dc7c438c690346362a500ec",
     "validated": true
   },
   {
@@ -162,6 +164,7 @@
     "file": "/vibedos-wasm/win81/ole32.wasm",
     "bytes": 9468097,
     "sha256": "f2c0b0cbc13f93382c6a89a8144c55fd173db32f9e8eeadc5d2b4232a120fb88",
+    "peSha256": "dab94245b5b3acd806798150fc6c734fc43410af4bd5bb6d295461e2b4d16978",
     "validated": true
   },
   {
@@ -177,6 +180,7 @@
     "file": "/vibedos-wasm/win81/rpcrt4.wasm",
     "bytes": 7120602,
     "sha256": "778a0945747e16053fde2781bac6a74a195c5d3a378b2a6730e3cbc8ea258763",
+    "peSha256": "7d0b769351007ac4bba748ee7f1943cb0d030271999aeed0d841cc4c05e77938",
     "validated": true
   },
   {
@@ -184,6 +188,8 @@
     "file": "/vibedos-wasm/win81/shell32.part00.wasm",
     "bytes": 16555386,
     "sha256": "fc915c55c06d4e985c2e23bd658b23da1ea835c2957924f926c87dbbcbc6145d",
+    "parentPeSha256": "27fb61ac6490b44e8ab99d84adcb0f15c1fbf77a1c7232be582ce0b8d2675039",
+    "note": "shard of shell32.dll (5 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -191,6 +197,8 @@
     "file": "/vibedos-wasm/win81/shell32.part01.wasm",
     "bytes": 16805642,
     "sha256": "4fa8e33f1e80f713aa95426a9b2e64b68bc808541b08c64aedb9d530917f65c6",
+    "parentPeSha256": "27fb61ac6490b44e8ab99d84adcb0f15c1fbf77a1c7232be582ce0b8d2675039",
+    "note": "shard of shell32.dll (5 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -198,6 +206,8 @@
     "file": "/vibedos-wasm/win81/shell32.part02.wasm",
     "bytes": 16711633,
     "sha256": "e6642b54b9f4b17169cd77c64be7dab384a10adea3463a706c952d26ce578bbb",
+    "parentPeSha256": "27fb61ac6490b44e8ab99d84adcb0f15c1fbf77a1c7232be582ce0b8d2675039",
+    "note": "shard of shell32.dll (5 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -205,6 +215,8 @@
     "file": "/vibedos-wasm/win81/shell32.part03.wasm",
     "bytes": 16639537,
     "sha256": "facf8ad607d64f6917e121f6c17d9f4e5de5cd69e2086ca77bdaecc85e8d419a",
+    "parentPeSha256": "27fb61ac6490b44e8ab99d84adcb0f15c1fbf77a1c7232be582ce0b8d2675039",
+    "note": "shard of shell32.dll (5 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -212,6 +224,8 @@
     "file": "/vibedos-wasm/win81/shell32.part04.wasm",
     "bytes": 11890076,
     "sha256": "8a2063b8f7aee9c460401da00a11e1d10a9e5870414ef8e823446f24d1450977",
+    "parentPeSha256": "27fb61ac6490b44e8ab99d84adcb0f15c1fbf77a1c7232be582ce0b8d2675039",
+    "note": "shard of shell32.dll (5 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -227,6 +241,7 @@
     "file": "/vibedos-wasm/win81/sndvol.wasm",
     "bytes": 824413,
     "sha256": "8ce540136f3361269c1d0ba433e743d8ca2eb0f788c296ac8124def1f91d2d71",
+    "peSha256": "8b72fc4ca330772da1236d6a809452db4f6fb3ce62f80f2b5750e65a74d799d8",
     "validated": true
   },
   {
@@ -242,6 +257,8 @@
     "file": "/vibedos-wasm/win81/twinui.part00.wasm",
     "bytes": 21400307,
     "sha256": "ad4c0d4ef3d27d84d28085d0a9ae85a44f22847bad82e4cc8a999f2617887125",
+    "parentPeSha256": "bdd07daba2aa38f274e900381cbe3c37f3f39afa8389d78e160e84ec511df73e",
+    "note": "shard of twinui.dll (4 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -249,6 +266,8 @@
     "file": "/vibedos-wasm/win81/twinui.part01.wasm",
     "bytes": 21022215,
     "sha256": "b9003e7cd712abd95114fd6bfe72d099b0d93d24010a0d3260618ff39b28c707",
+    "parentPeSha256": "bdd07daba2aa38f274e900381cbe3c37f3f39afa8389d78e160e84ec511df73e",
+    "note": "shard of twinui.dll (4 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -256,6 +275,8 @@
     "file": "/vibedos-wasm/win81/twinui.part02.wasm",
     "bytes": 23184338,
     "sha256": "4e247b407c0cd9d0d574c5bb3c65d376b583f6e28fe0c6a6573cccf357ce220a",
+    "parentPeSha256": "bdd07daba2aa38f274e900381cbe3c37f3f39afa8389d78e160e84ec511df73e",
+    "note": "shard of twinui.dll (4 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {
@@ -263,6 +284,8 @@
     "file": "/vibedos-wasm/win81/twinui.part03.wasm",
     "bytes": 24873747,
     "sha256": "60c313f9eba8f67d1d113fc3c546a2dc16a648bec96c277c23ba942236b42589",
+    "parentPeSha256": "bdd07daba2aa38f274e900381cbe3c37f3f39afa8389d78e160e84ec511df73e",
+    "note": "shard of twinui.dll (4 independent WASM modules; parent peSha256 in parentPeSha256)",
     "validated": true
   },
   {

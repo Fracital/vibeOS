@@ -380,6 +380,14 @@ export class IdeController implements IoPortHandler {
 		}
 	}
 
+	private clearInterrupt(): void {
+		const hadIrq = this.irqPending;
+		this.irqPending = false;
+		if (hadIrq && (this.controlReg & 0x02) === 0 && this.memory !== null) {
+			this.memory.lowerIrq(this.irq);
+		}
+	}
+
 	private ensureTransferBuf(byteLen: number): Uint8Array {
 		if (this.transferBuf.byteLength < byteLen) {
 			this.transferBuf = new Uint8Array(byteLen);
@@ -1127,7 +1135,7 @@ export class IdeController implements IoPortHandler {
 			case 5: return hob ? this.hobLbaHigh : this.lbaHighReg;
 			case 6: return this.driveHeadReg;
 			case 7:
-				this.irqPending = false;
+				this.clearInterrupt();
 				return this.selectedDrive() !== null ? this.statusReg : 0x00;
 			default:
 				return 0xFF;
@@ -1143,9 +1151,17 @@ export class IdeController implements IoPortHandler {
 		if (port === this.ctrlPort) {
 			const prevSrst = (this.controlReg & 0x04) !== 0;
 			const nextSrst = (v & 0x04) !== 0;
+			const wasNien = (this.controlReg & 0x02) !== 0;
+			const nowNien = (v & 0x02) !== 0;
+			const hadIrq = this.irqPending;
 			this.controlReg = v;
 			if (prevSrst && !nextSrst) {
 				this.softwareReset();
+				if (hadIrq && !wasNien && this.memory !== null) {
+					this.memory.lowerIrq(this.irq);
+				}
+			} else if (!wasNien && nowNien && hadIrq && this.memory !== null) {
+				this.memory.lowerIrq(this.irq);
 			}
 			return;
 		}

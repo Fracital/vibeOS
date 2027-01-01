@@ -32,6 +32,40 @@ WIN16_PALETTE = [
     (255, 255, 255),  # 15: White
 ]
 
+# Live Windows 3.0 VGA.DRV 16-color palette (attrPalette -> DAC in win30.vds.br).
+# Note indices 7 (dark gray) and 8 (light gray) are swapped relative to WIN16_PALETTE.
+WIN30_PALETTE = [
+    (0, 0, 0),        # 0: Black
+    (168, 0, 84),     # 1
+    (0, 168, 84),     # 2
+    (168, 168, 84),   # 3
+    (84, 84, 168),    # 4
+    (168, 84, 168),   # 5
+    (84, 168, 168),   # 6
+    (132, 136, 140),  # 7: Dark Gray
+    (192, 196, 200),  # 8: Light Gray
+    (252, 0, 0),      # 9: Red
+    (0, 252, 0),      # 10: Green
+    (252, 252, 0),    # 11: Yellow
+    (0, 0, 252),      # 12: Blue
+    (252, 0, 252),    # 13: Magenta
+    (0, 252, 252),    # 14: Cyan
+    (252, 252, 252),  # 15: White
+]
+
+# Live Windows 2.03 VGA/EGA 16-color palette (attrPalette -> DAC*4 in win203.vds.br).
+# Indices 8..15 repeat 0..7 (8 distinct colors across 3 active EGA planes).
+WIN203_PALETTE = [
+    (0, 0, 0),        # 0: Black
+    (252, 84, 84),    # 1: Bright Red
+    (84, 252, 84),    # 2: Bright Green
+    (252, 252, 84),   # 3: Bright Yellow
+    (84, 84, 252),    # 4: Bright Blue
+    (252, 84, 252),   # 5: Bright Magenta
+    (84, 252, 252),   # 6: Bright Cyan
+    (252, 252, 252),  # 7: White
+] * 2
+
 
 def _make_and_mask(rgba: Image.Image, alpha_thresh: int = 128) -> bytes:
     w, h = rgba.size
@@ -99,10 +133,22 @@ def encode_dib_24bpp(rgba: Image.Image, alpha_thresh: int = 128) -> bytes:
 
 def encode_dib_8bpp(rgba: Image.Image, alpha_thresh: int = 128) -> bytes:
     w, h = rgba.size
-    # Quantize opaque RGB pixels to 255 colors, reserving index 0 = (0,0,0) for transparency
-    rgb = rgba.convert("RGB")
-    q = rgb.quantize(colors=255, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    raw_pal = q.getpalette()[: 255 * 3]
+    # Build RGB image from opaque pixels only so transparent RGB never pollutes the 255-color palette.
+    px_rgba = rgba.load()
+    opaque_pixels = []
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px_rgba[x, y]
+            if a >= alpha_thresh:
+                opaque_pixels.append((r, g, b))
+    if opaque_pixels:
+        sample = Image.new("RGB", (len(opaque_pixels), 1))
+        sample.putdata(opaque_pixels)
+        pal_img = sample.quantize(colors=255, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+        raw_pal = pal_img.getpalette()[: 255 * 3]
+    else:
+        pal_img = Image.new("P", (1, 1))
+        raw_pal = []
     pal = [(0, 0, 0)]
     for i in range(0, len(raw_pal), 3):
         pal.append((raw_pal[i], raw_pal[i + 1], raw_pal[i + 2]))
@@ -116,15 +162,18 @@ def encode_dib_8bpp(rgba: Image.Image, alpha_thresh: int = 128) -> bytes:
         pal_bytes[i * 4 + 2] = r
         pal_bytes[i * 4 + 3] = 0
 
-    px_rgba = rgba.load()
-    px_q = q.load()
+    if opaque_pixels:
+        q = rgba.convert("RGB").quantize(palette=pal_img, dither=Image.Dither.NONE)
+        px_q = q.load()
+    else:
+        px_q = None
     row_bytes = ((w + 3) // 4) * 4
     xor_buf = bytearray(row_bytes * h)
     for y in range(h):
         src_y = h - 1 - y
         row_off = y * row_bytes
         for x in range(w):
-            if px_rgba[x, src_y][3] < alpha_thresh:
+            if px_rgba[x, src_y][3] < alpha_thresh or px_q is None:
                 xor_buf[row_off + x] = 0  # index 0 = (0,0,0)
             else:
                 xor_buf[row_off + x] = min(255, px_q[x, src_y] + 1)
@@ -136,23 +185,23 @@ def encode_dib_8bpp(rgba: Image.Image, alpha_thresh: int = 128) -> bytes:
     return hdr + bytes(pal_bytes) + bytes(xor_buf) + and_buf
 
 
-def encode_dib_4bpp(rgba: Image.Image, alpha_thresh: int = 128) -> bytes:
+def encode_dib_4bpp(rgba: Image.Image, alpha_thresh: int = 128, palette: list[tuple[int, int, int]] | None = None) -> bytes:
     w, h = rgba.size
-    # Map opaque pixels to standard Windows 16-color VGA palette with light Floyd-Steinberg dithering
+    pal = WIN16_PALETTE if palette is None else palette
+    # Quantize opaque pixels to the target 16-color palette without dithering.
     pal_img = Image.new("P", (1, 1))
     flat_pal = []
-    for r, g, b in WIN16_PALETTE:
+    for r, g, b in pal:
         flat_pal.extend([r, g, b])
     flat_pal.extend([0] * (768 - len(flat_pal)))
     pal_img.putpalette(flat_pal)
 
-    # Composite semi-transparent/transparent onto black before quantizing
-    rgb = Image.new("RGB", (w, h), (0, 0, 0))
-    rgb.paste(rgba, mask=rgba.split()[3])
-    q = rgb.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
+    # Avoid Floyd-Steinberg dithering from transparent black background onto opaque icon edges.
+    rgb = rgba.convert("RGB")
+    q = rgb.quantize(palette=pal_img, dither=Image.Dither.NONE)
 
     pal_bytes = bytearray(16 * 4)
-    for i, (r, g, b) in enumerate(WIN16_PALETTE):
+    for i, (r, g, b) in enumerate(pal):
         pal_bytes[i * 4] = b
         pal_bytes[i * 4 + 1] = g
         pal_bytes[i * 4 + 2] = r
@@ -183,7 +232,7 @@ def encode_dib_4bpp(rgba: Image.Image, alpha_thresh: int = 128) -> bytes:
     return hdr + bytes(pal_bytes) + bytes(xor_buf) + and_buf
 
 
-def build_ico(rgba: Image.Image, specs: list[tuple[int, int]]) -> bytes:
+def build_ico(rgba: Image.Image, specs: list[tuple[int, int]], palette: list[tuple[int, int, int]] | None = None) -> bytes:
     """
     specs: list of (size, bpp) tuples, e.g.:
       Classic (Win95/98/NT4, 7966 bytes <= 8192):
@@ -211,7 +260,7 @@ def build_ico(rgba: Image.Image, specs: list[tuple[int, int]]) -> bytes:
             dib = encode_dib_8bpp(im)
             cc = 0
         elif bpp == 4:
-            dib = encode_dib_4bpp(im)
+            dib = encode_dib_4bpp(im, palette=palette)
             cc = 16
         else:
             raise ValueError(f"Unsupported bpp: {bpp}")

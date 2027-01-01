@@ -86,16 +86,19 @@ export interface RustRenderStats {
 }
 
 // Binary packet emitted over port 0x51C by a real guest Win16/Win32 HWND.
-// opcode: 1 = HWND_SYNC (geometry/state), 2 = HWND_DESTROY.
-// flags: bit 0 = visible, bit 1 = focused, bit 2 = minimized, bit 3 = maximized.
+// opcode: 1 = HWND_SYNC (geometry/state), 2 = HWND_DESTROY, 3 = HWND_META_CHUNK (8B UTF-8 payload).
+// flags (op 1/2): bit 0 = visible, bit 1 = focused, bit 2 = minimized, bit 3 = maximized.
+// flags (op 3): bits 0..3 = seq (0..15), bit 4 = kind (0=appId, 1=title), bit 5 = final.
 export interface GuestHwndSyncEvent {
-	opcode: 1 | 2;
+	opcode: 1 | 2 | 3;
 	flags: number;
 	hwnd: number;
 	clientX: number;
 	clientY: number;
 	clientW: number;
 	clientH: number;
+	// Raw 8-byte UTF-8 metadata chunk (NUL-padded on final chunk) when opcode === 3.
+	metaChunk?: Uint8Array;
 }
 
 // machine worker to page

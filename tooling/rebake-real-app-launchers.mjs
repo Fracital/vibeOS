@@ -38,6 +38,9 @@ const DOS_COM_LAUNCHER_SIG = Buffer.from([
 	0xbe, 0x0e, 0x01, 0xba, 0x1a, 0x05, 0xac, 0xee, 0x84, 0xc0, 0x75, 0xfa, 0xcd, 0x20,
 ]);
 const CPUID_LAUNCHER_SIG = Buffer.from([0xb8, 0x99, 0x00, 0x00, 0x40, 0x0f, 0xa2]);
+const WIN16_LEGACY_051B_SIG = Buffer.from([
+	0xfc, 0xba, 0x1b, 0x05, 0xbe, 0x10, 0x00, 0xac, 0xee, 0x84, 0xc0, 0x75, 0xfa,
+]);
 const VIBE_CFG_MAGIC_FULL = Buffer.from('VIBE\0\0\0\0', 'ascii');
 const WIN32_LAUNCHER_TMP_DIR = '/home/dev/.cache/vibebox/snapshots/ephemeral/win32_hwnd_build';
 const WIN32_LAUNCHER_MAX_SIZE = 3584;
@@ -709,6 +712,26 @@ function rebakeSnapshot(snap, cfg) {
 			if (sec.includes(WIN16_WINMINE_SIG)) {
 				stubClusters.set(cl, { lba, appId: 'win2k-winmine', binBytes: sec, str: '', fromExisting: true, isWin16Winmine: true });
 				continue;
+			}
+			// Upgrade legacy 384-byte Win16 NE port 0x051B bounce stubs (e.g. win203.vds.br)
+			// to resident HWND_SYNC (0x051C) NE window apps with CW_USEDEFAULT on Win 2.0+.
+			if (sec.includes(WIN16_LEGACY_051B_SIG)) {
+				if (!referencedClusters.has(cl)) {
+					sec.fill(0);
+					orphanScrubbed++;
+					continue;
+				}
+				const seg2Off = sec.readUInt16LE(0x80 + 0x48) * 16;
+				const seg2Len = sec.readUInt16LE(0x80 + 0x4a);
+				const idStart = seg2Off + 0x10;
+				const idEnd = Math.min(sec.length, seg2Off + seg2Len);
+				const nul = idStart < idEnd ? sec.indexOf(0, idStart) : -1;
+				if (nul > idStart && nul <= idEnd) {
+					const appId = sec.subarray(idStart, nul).toString('ascii');
+					const binBytes = buildLauncherBytes(appId, cfg, snap);
+					stubClusters.set(cl, { lba, appId, binBytes, str: '', fromExisting: true, oldLen: 1 });
+					continue;
+				}
 			}
 		}
 		const str = sec.toString('latin1');

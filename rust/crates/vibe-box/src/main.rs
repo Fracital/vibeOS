@@ -101,7 +101,8 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "win98", label: "Windows 98", state: "public/vibedos-states/win98.vds.br", disks: &[], vext: Some("win98"), cpus: 1, memory_mb: 256 },
 	Preset { name: "winme", label: "Windows Me", state: "public/vibedos-states/winme.vds.br", disks: &[], vext: Some("winme"), cpus: 1, memory_mb: 256 },
 	Preset { name: "winnt31", label: "Windows NT 3.1", state: "public/vibedos-states/winnt31.vds.br", disks: &[], vext: Some("winnt31"), cpus: 1, memory_mb: 256 },
-	Preset { name: "winnt35", label: "Windows NT 3.51", state: "public/vibedos-states/winnt35.vds.br", disks: &[], vext: Some("winnt351"), cpus: 2, memory_mb: 256 },
+	// Single-CPU snapshot (UP HAL.DLL, AP[0] halted at reset vector, LAPIC SVR=0xFF); route to 1 vCPU for KVM auto-select.
+	Preset { name: "winnt35", label: "Windows NT 3.51", state: "public/vibedos-states/winnt35.vds.br", disks: &[], vext: Some("winnt351"), cpus: 1, memory_mb: 256 },
 	Preset { name: "winnt4", label: "Windows NT 4.0", state: "public/vibedos-states/winnt4.vds.br", disks: &[], vext: Some("winnt4"), cpus: 1, memory_mb: 256 },
 	// Single-CPU snapshot (win2k-smp is the 4-vCPU preset); route to 1 vCPU for KVM auto-select.
 	Preset { name: "win2k", label: "Windows 2000", state: "https://pages.eli.gift/vibedos/states/win2k.vds.br", disks: &[], vext: Some("win2k"), cpus: 1, memory_mb: 256 },
@@ -110,12 +111,12 @@ pub(crate) const PRESETS: &[Preset] = &[
 	Preset { name: "winxp-x64", label: "Windows XP x64", state: "https://pages.eli.gift/vibedos/states/winxp-x64.vds.br", disks: &[], vext: Some("winxp-x64"), cpus: 1, memory_mb: 1024 },
 	Preset { name: "reactos", label: "ReactOS", state: "public/vibedos-states/reactos.vds.br", disks: &[], vext: Some("reactos"), cpus: 1, memory_mb: 512 },
 	Preset { name: "tinyvista", label: "Windows Vista (TinyVista Rev02)", state: "https://pages.eli.gift/vibedos/states/tinyvista.vds.br", disks: &[], vext: Some("vista"), cpus: 1, memory_mb: 1024 },
-	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("win7"), cpus: 1, memory_mb: 2048 },
+	Preset { name: "tiny7", label: "Windows 7 (Tiny 7)", state: "https://pages.eli.gift/vibedos/states/tiny7.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win7.vext.br?v=20270101"), cpus: 1, memory_mb: 2047 },
 	// tiny81 and tiny10 snapshots target a single APIC destination (0x01); route to 1 vCPU for KVM.
 	// tiny11 targets 4-CPU logical destination (0x0f) and hangs on 1-vCPU KVM, so keep cpus=4.
-	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disks: &[], vext: Some("win81"), cpus: 1, memory_mb: 2048 },
-	Preset { name: "tiny10", label: "Windows 10 (Tiny 10)", state: "https://pages.eli.gift/vibedos/states/tiny10.vds.br", disks: &[], vext: Some("win10"), cpus: 1, memory_mb: 2048 },
-	Preset { name: "tiny11", label: "Windows 11 (Tiny 11)", state: "https://pages.eli.gift/vibedos/states/tiny11.vds.br", disks: &[], vext: Some("win11"), cpus: 4, memory_mb: 2048 },
+	Preset { name: "tiny81", label: "Windows 8.1 (Tiny 8.1)", state: "https://pages.eli.gift/vibedos/states/tiny81.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win81.vext.br?v=20270101"), cpus: 1, memory_mb: 2047 },
+	Preset { name: "tiny10", label: "Windows 10 (Tiny 10)", state: "https://pages.eli.gift/vibedos/states/tiny10.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win10.vext.br?v=20270101"), cpus: 1, memory_mb: 2047 },
+	Preset { name: "tiny11", label: "Windows 11 (Tiny 11)", state: "https://pages.eli.gift/vibedos/states/tiny11.vds.br", disks: &[], vext: Some("https://pages.eli.gift/vibedos/catalogs/extents/win11.vext.br?v=20270101"), cpus: 4, memory_mb: 2047 },
 	Preset { name: "dos330", label: "MS-DOS 3.30", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 16 },
 	Preset { name: "dos60", label: "MS-DOS 6.00", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 32 },
 	Preset { name: "wince100", label: "Windows CE 1.0", state: "", disks: &[], vext: None, cpus: 1, memory_mb: 64 },
@@ -727,7 +728,13 @@ pub(crate) fn parse_run(args: &[String]) -> Result<RunOpts, String> {
 					}
 				}
 				if o.vext.is_none() {
-					o.vext = p.vext.map(|v| format!("{VEXT_CATALOG_BASE}/{v}.vext.br?v={VEXT_CACHE_VERSION}"));
+					o.vext = p.vext.map(|v| {
+						if v.starts_with("http://") || v.starts_with("https://") {
+							v.to_string()
+						} else {
+							format!("{VEXT_CATALOG_BASE}/{v}.vext.br?v={VEXT_CACHE_VERSION}")
+						}
+					});
 				}
 			}
 			None => {

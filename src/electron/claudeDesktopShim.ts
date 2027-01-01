@@ -4365,9 +4365,11 @@ async function loadClaudeIonArchive(): Promise<AsarArchive> {
 		for (const part of partBuffers) totalLen += part.byteLength;
 		const combined = new Uint8Array(totalLen);
 		let offset = 0;
-		for (const part of partBuffers) {
+		for (let i = 0; i < partBuffers.length; i++) {
+			const part = partBuffers[i];
 			combined.set(part, offset);
 			offset += part.byteLength;
+			partBuffers[i] = new Uint8Array(0);
 		}
 
 		const rawAsarBytes =
@@ -4399,7 +4401,11 @@ async function waitForClaudeWorkerActivation(reg: ServiceWorkerRegistration): Pr
 		};
 		worker.addEventListener('statechange', onState);
 	});
-	return reg.active || worker;
+	const finalWorker = reg.active || worker;
+	if (finalWorker.state !== 'activated') {
+		throw new Error(`Claude Desktop Service Worker did not activate (state: ${finalWorker.state})`);
+	}
+	return finalWorker;
 }
 
 async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive): Promise<void> {
@@ -4416,15 +4422,31 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 	claudeAsarPortChannel = channel;
 
 	let ackResolve: (() => void) | null = null;
-	const ackPromise = new Promise<void>((resolve) => {
+	let ackTimer = 0;
+	const ackPromise = new Promise<void>((resolve, reject) => {
 		ackResolve = resolve;
-		window.setTimeout(resolve, 3000);
+		ackTimer = window.setTimeout(() => {
+			if (!ackResolve) return;
+			ackResolve = null;
+			if (claudeAsarPortChannel === channel) {
+				claudeAsarPortChannel = null;
+			}
+			try {
+				channel.port1.close();
+			} catch {
+				// Ignore close errors.
+			}
+			reject(new Error('Claude Desktop Service Worker archive ack timed out after 3000 ms'));
+		}, 3000);
 	});
+
+	const patchedEntryCache = new Map<string, Uint8Array>();
 
 	channel.port1.onmessage = (ev: MessageEvent) => {
 		const msg = ev.data as { type?: string; id?: number; relPath?: string } | null;
 		if (!msg) return;
 		if (msg.type === 'vibeos-claude-asar-ack') {
+			window.clearTimeout(ackTimer);
 			if (ackResolve) {
 				const fn = ackResolve;
 				ackResolve = null;
@@ -4435,7 +4457,10 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 		if (msg.type === 'vibeos-claude-asar-read' && typeof msg.id === 'number') {
 			const relPath = String(msg.relPath || '').replace(/^\/+/, '');
 			try {
-				let bytes = archive.readFile(relPath);
+				const cachedBytes = patchedEntryCache.get(relPath);
+				let bytes = cachedBytes ?? archive.readFile(relPath);
+				const needsPatch = cachedBytes === undefined && /^assets\/v1\/(?:shared-(?:0|19|20|37)|ce73cda51|index)-[^/]+\.js$/i.test(relPath);
+				const origBytes = bytes;
 				// Prevent ion-dist from treating our vibeOS app window iframe as a frameless
 				// embedded widget (which suppresses DesktopFrame, the sidebar, and Cmd+K).
 				if (/^assets\/v1\/shared-0-[^/]+\.js$/i.test(relPath)) {
@@ -4528,6 +4553,9 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 						bytes = new TextEncoder().encode(patched);
 					}
 				}
+				if (needsPatch && bytes !== origBytes) {
+					patchedEntryCache.set(relPath, bytes);
+				}
 				// Copy into a standalone ArrayBuffer so we can zero-copy transfer it to the SW.
 				const copy = new Uint8Array(bytes.byteLength);
 				copy.set(bytes);
@@ -4580,7 +4608,10 @@ async function ensureClaudeServiceWorker(archive: AsarArchive): Promise<ServiceW
 		const worker = await waitForClaudeWorkerActivation(reg);
 		await attachClaudeAsarPort(worker, archive);
 		return worker;
-	})();
+	})().catch((err) => {
+		claudeSwReadyPromise = null;
+		throw err;
+	});
 
 	return claudeSwReadyPromise;
 }
@@ -4647,8 +4678,12 @@ export async function launchClaudeDesktop(
 	});
 
 	// Load and decompress ion-dist.asar.gz into memory, then attach to our SW.
-	const archive = await loadClaudeIonArchive();
-	await ensureClaudeServiceWorker(archive);
-
-	await win.loadURL(`${assetUrl(CLAUDE_INDEX_PATH)}?session=${encodeURIComponent(sessionId)}`);
+	try {
+		const archive = await loadClaudeIonArchive();
+		await ensureClaudeServiceWorker(archive);
+		await win.loadURL(`${assetUrl(CLAUDE_INDEX_PATH)}?session=${encodeURIComponent(sessionId)}`);
+	} catch (err) {
+		win.close();
+		throw err;
+	}
 }

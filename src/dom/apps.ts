@@ -32,6 +32,11 @@ registerInVmAppLauncherDelegate(
 		const apps = vibeosApplications(hostApi);
 		const target = resolveHostLaunchTarget(trimmed);
 		if (target?.kind === 'alias') {
+			if (target.appId === 'claude') {
+				const { launchClaude } = await import('../electron/aiAppsLauncher');
+				await launchClaude(hostApi, []);
+				return;
+			}
 			const matched = apps.find((entry) => entry.id === target.appId);
 			if (matched) {
 				matched.launch([]);
@@ -2249,7 +2254,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Development', 'IDE'],
 			keywords: ['ai', 'chat', 'assistant', 'anthropic', 'claude', 'code', 'llm'],
 			launch: (args) => {
-				void import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
+				return import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
 					launchIsolatedIde(
 						api,
 						'claude',

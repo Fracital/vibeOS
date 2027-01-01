@@ -1,37 +1,37 @@
 {
   "stem": "ntoskrnl",
-  "totalBytes": 84054929,
+  "totalBytes": 82547208,
   "shardCount": 6,
   "shards": [
     {
       "file": "ntoskrnl.part00.wasm",
-      "bytes": 16527949,
-      "sha256": "9c5a5b350e68530435374a5b73d9738788b9d22e06b96902037e53979e44cf9b"
+      "bytes": 16377602,
+      "sha256": "7dc076843db94343718ce079a9879ab0ede4060dc2a1cb00fd019a6e6a745a27"
     },
     {
       "file": "ntoskrnl.part01.wasm",
-      "bytes": 16425367,
-      "sha256": "387776cb74b595339492e1089d6c769b7dd0ef1dbbef06445ab98e4be1d9e9ac"
+      "bytes": 16207344,
+      "sha256": "746620ffd0536e2b850cadefa7037af9a3fa4c0f2314d888de2b7302b615cede"
     },
     {
       "file": "ntoskrnl.part02.wasm",
-      "bytes": 16450405,
-      "sha256": "0e6a35efb9b307b45bb647ba5c4fa81515a221b4678729d3c27a728021a9a3d8"
+      "bytes": 16309466,
+      "sha256": "6a846f66030a57e545686c651d75ea76e57539588e7e48fb16da54a8f1e02414"
     },
     {
       "file": "ntoskrnl.part03.wasm",
-      "bytes": 16433812,
-      "sha256": "e5cbb49fbad692c20ea4f58269150a771d361b6e32c46f1a95fdf82947dfe34f"
+      "bytes": 16284739,
+      "sha256": "b6d316bc7a311ed620376f17696931dc531beea7b5a8bff9e395797f9b7e10e4"
     },
     {
       "file": "ntoskrnl.part04.wasm",
-      "bytes": 16231422,
-      "sha256": "15c11cfb05a6b589428377e2595536574bcbc8e4e29ed4886c0b53a90e4cc568"
+      "bytes": 16053649,
+      "sha256": "8cb39e028ed510f820f264bcb666bc63775b784872503f5334adcf5178e87c82"
     },
     {
       "file": "ntoskrnl.part05.wasm",
-      "bytes": 1985974,
-      "sha256": "b6fcef7d8a93c8aa406ad7ce3e6b976db33cbf1dcf62736cd41c79f716bf4faf"
+      "bytes": 1314408,
+      "sha256": "e0d9d860138d5860468b97b9ee5d4d1a16ee388a053b1af4871da7e4601901f1"
     }
   ]
 }

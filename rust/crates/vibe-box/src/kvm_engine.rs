@@ -853,6 +853,8 @@ impl KvmEngine {
 		let mut guest_mouse_sync = GuestKernelMouseSync::default();
 		if is_wince_guest(&m) {
 			m.mouse_engine.set_skip_nt_cursor_scan(true);
+			m.mouse_engine.router.set_wince_mode(true);
+			m.board.hw.chip.align_wince_aux_phase_if_needed();
 			guest_mouse_sync.set_disabled(true);
 		}
 		let mut eng = Self {
@@ -3317,15 +3319,20 @@ impl KvmEngine {
 		}
 		let allow_cursor_suppress_poll = self.legacy_root_scan_enabled
 			|| self.windows_root.is_some()
+			|| self.m.mouse_engine.router.wince_mode()
+			|| self.m.mouse_engine.winnt31_cursor.is_suppressed()
 			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
 			|| self.m.mouse_engine.modern_cursor.is_located()
 			|| self.guest_mouse_sync.target().is_some_and(|t| {
-				t.kind == GuestKernelMouseKind::WinNt4User
+				matches!(
+					t.kind,
+					GuestKernelMouseKind::WinNt31Gpsi | GuestKernelMouseKind::WinNt4User
+				)
 			});
 		if allow_cursor_suppress_poll {
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
-			if let Some(shape) = self.m.mouse_engine.poll_cursor_suppression_with_cpu(
+			if let Some(shape) = self.m.mouse_engine.poll_cursor_suppression_ram(
 				&mut self.m.board.hw.ram,
 				self.windows_root.as_ref(),
 				cr3,
@@ -3484,7 +3491,9 @@ impl Engine for KvmEngine {
 			return;
 		}
 
-		if self.m.board.hw.svga.is_enabled() || !self.m.board.hw.vga.is_text_mode() {
+		if !self.m.mouse_engine.router.wince_mode()
+			&& (self.m.board.hw.svga.is_enabled() || !self.m.board.hw.vga.is_text_mode())
+		{
 			let pair_hint = self.m.mouse_engine.modern_cursor.pair_pa().map(|pa| {
 				(pa, self.m.mouse_engine.modern_cursor.ptr_bytes())
 			});
@@ -3991,7 +4000,7 @@ impl Engine for KvmEngine {
 			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
-			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
+			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_ram(
 				&mut self.m.board.hw.ram,
 				self.windows_root.as_ref(),
 				cr3,
@@ -4122,6 +4131,10 @@ impl Engine for KvmEngine {
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
 		let skip_wince = is_wince_guest(&self.m);
+		self.m.mouse_engine.router.set_wince_mode(skip_wince);
+		if skip_wince {
+			self.m.board.hw.chip.align_wince_aux_phase_if_needed();
+		}
 		self.needs_cursor_erase_nudge = self.host_cursor_active && !skip_wince;
 		if self.host_cursor_active && !skip_wince && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
 			let (sw, sh) = self.screen_dimensions();
@@ -4130,7 +4143,7 @@ impl Engine for KvmEngine {
 			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
-			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
+			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_ram(
 				&mut self.m.board.hw.ram,
 				self.windows_root.as_ref(),
 				cr3,
@@ -4192,6 +4205,10 @@ impl Engine for KvmEngine {
 		self.vram_force_full = true;
 		self.reset_cursor_tracking();
 		let skip_wince = is_wince_guest(&self.m);
+		self.m.mouse_engine.router.set_wince_mode(skip_wince);
+		if skip_wince {
+			self.m.board.hw.chip.align_wince_aux_phase_if_needed();
+		}
 		self.needs_cursor_erase_nudge = self.host_cursor_active && !skip_wince;
 		if self.host_cursor_active && !skip_wince && self.m.cpu.sys.protected() && self.m.cpu.sys.paging() {
 			let (sw, sh) = self.screen_dimensions();
@@ -4200,7 +4217,7 @@ impl Engine for KvmEngine {
 			}
 			let cr3 = self.m.cpu.sys.cr3 as u32;
 			let pae = (self.m.cpu.sys.cr4 & 0x20) != 0;
-			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_with_cpu(
+			if let Some(shape) = self.m.mouse_engine.suppress_cursors_immediately_ram(
 				&mut self.m.board.hw.ram,
 				self.windows_root.as_ref(),
 				cr3,

@@ -22,6 +22,7 @@ pub const SANDBOXP_MOUSE_BUFFER_SIZE: usize = 9;
 const KNOWN_WIN16_USER_OFFSETS: &[usize] = &[
 	0x0002_6995, // Windows 1.01
 	0x0002_cb8d, // Windows 2.03
+	0x0003_403d, // Windows 3.0 (real mode USER.EXE ptCursor, snapshot 944x532)
 	0x0003_437d, // Windows 3.0 (real mode USER.EXE ptCursor)
 	0x0004_5737, // Windows 3.1
 	0x004a_e596, // Windows 98 SE (snapshot 2026-12-31)

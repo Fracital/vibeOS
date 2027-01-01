@@ -14561,6 +14561,8 @@ export function mountWinCe100InViewport(
 	let filesysKernel: X86HleKernel | null = null;
 	let shellLoop: X86HleStepLoopHandle | null = null;
 	let filesysLoop: X86HleStepLoopHandle | null = null;
+	let nextChildPid = 1203;
+	const childRuns: Array<{ loop: X86HleStepLoopHandle | null; kernel: X86HleKernel }> = [];
 	let detachRenderer: (() => void) | null = null;
 	let lastW = 0;
 	let lastH = 0;
@@ -14736,6 +14738,19 @@ export function mountWinCe100InViewport(
 			}
 		}
 		activeStreams.clear();
+		for (const child of childRuns) {
+			try {
+				child.loop?.stop();
+			} catch {
+				// Ignore teardown errors on child CE 1.0 processes.
+			}
+			try {
+				child.kernel.dispose();
+			} catch {
+				// Ignore dispose errors on child CE 1.0 processes.
+			}
+		}
+		childRuns.length = 0;
 		if (shellLoop) {
 			shellLoop.stop();
 			shellLoop = null;
@@ -14818,6 +14833,8 @@ export function mountWinCe100InViewport(
 				return;
 			}
 			filesysKernel = fsKernel;
+			// Resident CE 1.0 system server: do not kill its main-thread INFINITE wait after 15 s.
+			(fsKernel.win32 as any).mainInfiniteWaitTimeoutMs = 0x7fff_ffff;
 			await fsKernel.loadBundle({
 				exeName: 'filesys.exe',
 				files,
@@ -14878,6 +14895,116 @@ export function mountWinCe100InViewport(
 						if (disposed || !renderer) return;
 						renderer.playAudioPcm(packet.sampleRate, packet.channels, packet.format, packet.pcm);
 					},
+					onShellExecute: (req) => {
+						if (disposed) return false;
+						const rawFile = req.file.trim().replace(/^"(.*)"$/, '$1').trim();
+						if (!rawFile || !/\.exe$/i.test(rawFile)) return false;
+						const baseName = rawFile.slice(Math.max(rawFile.lastIndexOf('\\'), rawFile.lastIndexOf('/')) + 1);
+						if (!baseName || baseName.toLowerCase() === 'device.exe') return false;
+						if (childRuns.length >= 4) {
+							callbacks.onError?.(`Cannot launch ${baseName}: child process limit (4) reached`);
+							return false;
+						}
+						void (async () => {
+							const candidates = [rawFile];
+							if (/\\windows\\windows\\/i.test(rawFile)) {
+								candidates.push(rawFile.replace(/\\windows\\windows\\/i, '\\Windows\\'));
+							}
+							const cwdPosix = ntKernel.objectManager.windowsToPosix(cwd);
+							let exeBytes: Uint8Array | null = null;
+							let resolvedWinPath = rawFile;
+							for (const cand of candidates) {
+								try {
+									const posix = ntKernel.objectManager.windowsToPosix(cand, cwdPosix);
+									const data = await ntKernel.fs.readFileBytes(posix);
+									if (data.byteLength >= 64 && data[0] === 0x4d && data[1] === 0x5a) {
+										exeBytes = data;
+										resolvedWinPath = cand;
+										break;
+									}
+								} catch {
+									// Try next normalized candidate path.
+								}
+							}
+							if (!exeBytes || disposed) {
+								if (!disposed) {
+									callbacks.onError?.(`Missing executable in Windows CE 1.0 object store: ${rawFile}`);
+								}
+								return;
+							}
+							const childPid = nextChildPid++;
+							const childFiles: Record<string, Uint8Array> = { ...files, [baseName]: exeBytes };
+							const childCmd = req.parameters ? `${quoteWinArg(resolvedWinPath)} ${req.parameters}` : quoteWinArg(resolvedWinPath);
+							// Keep shell32.exe's hwnd namespace isolated until Win32HtmlRenderer scopes hwnds per PID.
+							const childKernel = await createMainThreadHleKernel({
+								kernel: ntKernel,
+								commandLine: childCmd,
+								compatProfile: 'win95',
+								jitTiering: bootConfig.jitTiering,
+								systemProvider: win32SystemProvider,
+								memoryMb: 16,
+								maxMemoryMb: 32,
+								pid: childPid,
+								env,
+								netTransport,
+								callbacks: {
+									onStderr: (text) => {
+										if (disposed || !text.trim()) return;
+										console.warn(`[wince100 ${baseName}]`, text.trim());
+										if (/win32-fallback|wild-jump/i.test(text)) {
+											callbacks.onError?.(`${baseName}: ${text.trim()}`);
+										}
+									},
+									onExit: (exitCode, reason) => {
+										const idx = childRuns.findIndex((c) => c.kernel === childKernel);
+										if (idx >= 0) childRuns.splice(idx, 1);
+										childKernel.dispose();
+										if (!disposed && exitCode !== 0) {
+											callbacks.onError?.(`${baseName} exited with code ${exitCode} (${reason})`);
+										}
+									},
+								},
+							});
+							if (disposed) {
+								childKernel.dispose();
+								return;
+							}
+							(childKernel.win32 as any).mainInfiniteWaitTimeoutMs = 0x7fff_ffff;
+							const entry: { loop: X86HleStepLoopHandle | null; kernel: X86HleKernel } = {
+								loop: null,
+								kernel: childKernel,
+							};
+							childRuns.push(entry);
+							try {
+								await childKernel.loadBundle({ exeName: baseName, files: childFiles, cwd });
+								if (disposed) return;
+								entry.loop = childKernel.stepLoop({
+									maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
+									maxWallMs: bootConfig.maxWallMs,
+									bootMaxInstructionsPerFrame: bootConfig.bootMaxInstructionsPerFrame,
+									bootMaxWallMs: bootConfig.bootMaxWallMs,
+									frameIntervalMs: bootConfig.frameIntervalMs,
+									onExit: () => {
+										const idx = childRuns.findIndex((c) => c.kernel === childKernel);
+										if (idx >= 0) childRuns.splice(idx, 1);
+										childKernel.dispose();
+									},
+									onError: (err: unknown) => {
+										if (disposed || isAbortError(err)) return;
+										callbacks.onError?.(`${baseName} error: ${formatError(err).summary}`);
+									},
+								});
+							} catch (err) {
+								const idx = childRuns.findIndex((c) => c.kernel === childKernel);
+								if (idx >= 0) childRuns.splice(idx, 1);
+								childKernel.dispose();
+								if (!disposed && !isAbortError(err)) {
+									callbacks.onError?.(`Failed to start ${baseName}: ${formatError(err).summary}`);
+								}
+							}
+						})();
+						return true;
+					},
 					onExit: (exitCode, reason) => {
 						if (disposed) return;
 						if (exitCode !== 0) {
@@ -14895,19 +15022,10 @@ export function mountWinCe100InViewport(
 				return;
 			}
 			shellKernel = shKernel;
-			await shKernel.loadBundle({
-				exeName: 'shell32.exe',
-				files,
-				cwd,
-			});
-			if (disposed || !renderer) return;
-
-			detachRenderer = renderer.attachToKernel(shKernel);
-			const initialTree = shKernel.getWindowTreeSnapshot();
-			renderer.renderWindowTree(initialTree);
-			renderer.focusPrimaryWindow();
-			callbacks.onStatus?.('Running');
-
+			// Resident CE 1.0 shell main thread parks on an unnamed event while UI worker threads run.
+			(shKernel.win32 as any).mainInfiniteWaitTimeoutMs = 0x7fff_ffff;
+			// Start filesys.exe before shell32.exe runs coredll.dll DllMain so
+			// FILESYS_API_READY_EVENT RPCs do not hit two 15s timeouts during loadBundle.
 			filesysLoop = fsKernel.stepLoop({
 				maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,
 				maxWallMs: bootConfig.maxWallMs,
@@ -14927,6 +15045,29 @@ export function mountWinCe100InViewport(
 					callbacks.onError?.(`filesys.exe error: ${formatError(err).summary}`);
 				},
 			});
+
+			try {
+				await shKernel.loadBundle({
+					exeName: 'shell32.exe',
+					files,
+					cwd,
+				});
+			} catch (err) {
+				try {
+					filesysLoop?.stop();
+				} catch {
+					// Ignore teardown errors during failed loadBundle.
+				}
+				filesysLoop = null;
+				throw err;
+			}
+			if (disposed || !renderer) return;
+
+			detachRenderer = renderer.attachToKernel(shKernel);
+			const initialTree = shKernel.getWindowTreeSnapshot();
+			renderer.renderWindowTree(initialTree);
+			renderer.focusPrimaryWindow();
+			callbacks.onStatus?.('Running');
 
 			shellLoop = shKernel.stepLoop({
 				maxInstructionsPerFrame: bootConfig.maxInstructionsPerFrame,

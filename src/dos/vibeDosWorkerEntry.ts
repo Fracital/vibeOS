@@ -1583,6 +1583,10 @@ export class VibeDosDedicatedWorker {
 			const is64BitGuest = /tiny(?:81|11)|win(?:81|11)\.vext|win(?:xp|7|81|10|11).*(?:x64|64)|(?:^|[/_-])x64(?:[._-]|$)/i.test(
 				this.lastHdaRemote?.url ?? ''
 			);
+			const isNt52Guest = /winxp[-_ ]?x64|xp[-_ ]?x64|nt52|nt5\.2|2003.*x64/i.test(
+				this.lastHdaRemote?.url ?? ''
+			);
+			const guestKernelHle64Profile = isNt52Guest ? 'nt52' : 'auto';
 			const guestKernelHle32 = guestKernelHle && !is64BitGuest;
 
 			// AP workers have no callback table, so 32-bit guest kernel HRT keeps every CPU in this worker,
@@ -1604,6 +1608,7 @@ export class VibeDosDedicatedWorker {
 					nicIrq,
 					cpuidMaxBasicLeaf,
 					guestKernelHle: guestKernelHle32,
+					guestKernelHle64Profile,
 					serialMouseEnabled,
 				});
 			} else {
@@ -1618,6 +1623,7 @@ export class VibeDosDedicatedWorker {
 					cpuidMaxBasicLeaf,
 					shared: canUseSmpWorkers,
 					guestKernelHle: guestKernelHle32,
+					guestKernelHle64Profile,
 					serialMouseEnabled,
 				});
 			}

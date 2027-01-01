@@ -3,6 +3,7 @@ import type { DesktopAPI, DesktopWindow, WindowSpec } from '../types';
 import { computePaintedVideoRect } from './core/mouseSync';
 import { propagateDarkmatterSyncToEdition } from './darkmatterSyncBridge';
 import { computeOcclusionClipPath, type GuestWindowInfo, type RectLike } from './seamlessMode';
+import { cursorEraForPreset } from './vibeRustCursor';
 import type { GuestHwndSyncEvent } from './vibeRustProtocol';
 
 export type InVmAppLauncherDelegate = (
@@ -186,6 +187,8 @@ export function createInVmAppHost(
 	const overlayRoot = document.createElement('div');
 	overlayRoot.className = 'vibebox-invm-overlay';
 	overlayRoot.dataset.preset = presetKey;
+	const hostEra = cursorEraForPreset(presetKey);
+	if (hostEra) overlayRoot.dataset.era = hostEra;
 	overlayRoot.addEventListener('contextmenu', (ev) => {
 		ev.preventDefault();
 		ev.stopPropagation();
@@ -198,6 +201,7 @@ export function createInVmAppHost(
 	const launchingHwnds = new Set<number>();
 	const pendingAppHwnd = new Map<string, number>();
 	const pendingHwndSyncs = new Map<number, GuestHwndSyncEvent>();
+	const pendingHwndMeta = new Map<number, { appIdChunks: string[] }>();
 	let activeExpectedHwnd: number | null = null;
 	let nextWindowSeq = 1;
 	let topZ = 20;
@@ -301,9 +305,7 @@ export function createInVmAppHost(
 			if (disposed) return;
 			invalidateFbRectCache();
 			for (const rec of windows.values()) {
-				if (rec.getBoundHwnd() === null) {
-					rec.reclampToHost();
-				}
+				rec.reclampToHost();
 			}
 		});
 		screenResizeObserver.observe(screenEl);
@@ -317,6 +319,7 @@ export function createInVmAppHost(
 		root.className = 'vibebox-invm-window';
 		root.dataset.active = 'true';
 		root.dataset.frameless = 'true';
+		if (hostEra) root.dataset.era = hostEra;
 		root.tabIndex = -1;
 		stopGuestEventBleed(root);
 
@@ -339,6 +342,7 @@ export function createInVmAppHost(
 		let keepAbove = false;
 		let closed = false;
 		let boundHwnd: number | null = null;
+		let lastHwndSync: GuestHwndSyncEvent | null = null;
 		let renderCleanup: (() => void) | undefined;
 		let activeInteractionCleanup: (() => void) | null = null;
 		const stopActiveInteraction = (): void => {
@@ -441,8 +445,21 @@ export function createInVmAppHost(
 			contentEl.style.border = '0';
 		};
 
+		const applyHwndGeometry = (ev: GuestHwndSyncEvent): void => {
+			const fb = getPaintedFramebufferRect();
+			if (!fb) return;
+			const scaleX = fb.width / fb.guestWidth;
+			const scaleY = fb.height / fb.guestHeight;
+			// One-way guest-to-host geometry authority: never echo SetWindowPos back.
+			root.style.left = `${fb.left + ev.clientX * scaleX}px`;
+			root.style.top = `${fb.top + ev.clientY * scaleY}px`;
+			root.style.width = `${ev.clientW * scaleX}px`;
+			root.style.height = `${ev.clientH * scaleY}px`;
+		};
+
 		const applyHwndSync = (ev: GuestHwndSyncEvent): void => {
 			if (closed || boundHwnd === null || ev.opcode !== 1) return;
+			lastHwndSync = ev;
 			const visible = (ev.flags & 0x01) !== 0;
 			const isFocused = (ev.flags & 0x02) !== 0;
 			const isMinimized = (ev.flags & 0x04) !== 0;
@@ -463,16 +480,7 @@ export function createInVmAppHost(
 			contentEl.style.display = '';
 			root.dataset.active = isFocused ? 'true' : 'false';
 
-			const fb = getPaintedFramebufferRect();
-			if (fb) {
-				const scaleX = fb.width / fb.guestWidth;
-				const scaleY = fb.height / fb.guestHeight;
-				// One-way guest-to-host geometry authority: never echo SetWindowPos back.
-				root.style.left = `${fb.left + ev.clientX * scaleX}px`;
-				root.style.top = `${fb.top + ev.clientY * scaleY}px`;
-				root.style.width = `${ev.clientW * scaleX}px`;
-				root.style.height = `${ev.clientH * scaleY}px`;
-			}
+			applyHwndGeometry(ev);
 
 			if (isFocused) {
 				for (const rec of windows.values()) {
@@ -703,7 +711,13 @@ export function createInVmAppHost(
 			close: closeWindow,
 			focus: focusWindow,
 			reclampToHost: () => {
-				if (closed || boundHwnd !== null) return;
+				if (closed) return;
+				if (boundHwnd !== null) {
+					if (lastHwndSync && (lastHwndSync.flags & 0x01) !== 0 && (lastHwndSync.flags & 0x04) === 0 && lastHwndSync.clientW > 0 && lastHwndSync.clientH > 0) {
+						applyHwndGeometry(lastHwndSync);
+					}
+					return;
+				}
 				if (!maximized && !fullscreen) {
 					bounds = clampBounds(bounds.left, bounds.top, bounds.width, bounds.height, minWidth, minHeight);
 				}
@@ -760,7 +774,38 @@ export function createInVmAppHost(
 					return (spec: WindowSpec) => createOverlayWindow(spec);
 				case 'openWebApp':
 					return (title: string, url: string, icon?: string, width?: number, height?: number) => {
-						return parentApi.openWebApp(title, url, icon, width, height);
+						const fallbackKey = activeKey || matchElectronAppIdFromTitle(title) || title.trim().toLowerCase();
+						const correlateHwnd = activeExpectedHwnd ?? (fallbackKey ? pendingAppHwnd.get(fallbackKey) ?? null : null);
+						if (correlateHwnd === null) {
+							return parentApi.openWebApp(title, url, icon, width, height);
+						}
+						// Mount HWND-correlated web apps (e.g. Darkmatter launched from Win1.01) inside
+						// the bound guest client rect instead of escaping to the outer vibeOS desktop.
+						const safeUrl = /^(https?:|\/)/i.test(url) ? url : 'about:blank';
+						return createOverlayWindow({
+							title,
+							appId: fallbackKey || undefined,
+							icon,
+							width,
+							height,
+							render: (win) => {
+								const iframe = document.createElement('iframe');
+								iframe.title = title;
+								iframe.referrerPolicy = 'no-referrer';
+								iframe.allow = 'pointer-lock; autoplay; gamepad; fullscreen; clipboard-read; clipboard-write; accelerometer; gyroscope; xr-spatial-tracking; microphone; camera; display-capture; screen-wake-lock; encrypted-media; midi; usb; hid; serial; web-share';
+								iframe.allowFullscreen = true;
+								iframe.style.width = '100%';
+								iframe.style.height = '100%';
+								iframe.style.border = '0';
+								iframe.style.display = 'block';
+								iframe.src = safeUrl;
+								win.content.appendChild(iframe);
+								return () => {
+									iframe.src = 'about:blank';
+									iframe.remove();
+								};
+							},
+						});
 					};
 				case 'openBrowser':
 					return (url?: string) => {
@@ -800,6 +845,7 @@ export function createInVmAppHost(
 						existing.applyHwndSync(buffered);
 					}
 				}
+				if (expectedHwnd !== null) launchingHwnds.delete(expectedHwnd);
 				existing.focus();
 				return;
 			}
@@ -879,10 +925,40 @@ export function createInVmAppHost(
 			if (hwnd === 0) return;
 			if (ev.opcode === 2) {
 				pendingHwndSyncs.delete(hwnd);
+				pendingHwndMeta.delete(hwnd);
+				launchingHwnds.delete(hwnd);
+				for (const [appKey, pendingHwnd] of [...pendingAppHwnd.entries()]) {
+					if (pendingHwnd === hwnd) {
+						pendingAppHwnd.delete(appKey);
+					}
+				}
 				const existingId = hwndToWindowId.get(hwnd);
 				if (existingId) {
 					hwndToWindowId.delete(hwnd);
 					windows.get(existingId)?.close(true);
+				}
+				return;
+			}
+			if (ev.opcode === 3) {
+				const seq = ev.flags & 0x0f;
+				const kind = (ev.flags >> 4) & 1;
+				const isFinal = (ev.flags & 0x20) !== 0;
+				if (kind !== 0 || seq >= 8 || !ev.metaChunk) return;
+				const entry = pendingHwndMeta.get(hwnd) ?? { appIdChunks: [] };
+				if (seq === 0) entry.appIdChunks.length = 0;
+				let end = ev.metaChunk.length;
+				for (let i = 0; i < end; i++) {
+					if (ev.metaChunk[i] === 0) { end = i; break; }
+				}
+				entry.appIdChunks[seq] = new TextDecoder().decode(ev.metaChunk.subarray(0, end));
+				pendingHwndMeta.set(hwnd, entry);
+				if (isFinal) {
+					const appId = entry.appIdChunks.join('').trim().toLowerCase();
+					pendingHwndMeta.delete(hwnd);
+					if (/^[a-z0-9._-]+$/.test(appId) && !hwndToWindowId.has(hwnd) && !launchingHwnds.has(hwnd)) {
+						launchingHwnds.add(hwnd);
+						void launchAsync(`${appId}#0x${hwnd.toString(16)}`);
+					}
 				}
 				return;
 			}

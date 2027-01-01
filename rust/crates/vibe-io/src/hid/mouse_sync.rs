@@ -389,9 +389,10 @@ impl HostVirtualCursor {
 pub const SANDBOXP_MOUSE_OFFSET: usize = 0x0232_0008;
 pub const SANDBOXP_MOUSE_BUFFER_SIZE: usize = 9;
 
-const KNOWN_WIN16_USER_OFFSETS: [usize; 8] = [
+const KNOWN_WIN16_USER_OFFSETS: [usize; 9] = [
     0x0002_6995, // Windows 1.01
     0x0002_cb8d, // Windows 2.03
+    0x0003_403d, // Windows 3.0 (real mode USER.EXE ptCursor, snapshot 944x532)
     0x0003_437d, // Windows 3.0
     0x0004_5737, // Windows 3.1
     0x0044_f596, // Windows 98 SE

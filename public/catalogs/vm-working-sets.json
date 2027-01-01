@@ -2,7 +2,7 @@
 	"version": 1,
 	"sets": {
 		"vibedos-reactos": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/reactos.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/reactos.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 275,
@@ -83,7 +83,7 @@
 			}
 		},
 		"vibedos-tiny10": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win10.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/win10.vext.br?v=20270101",
 			"resume": {
 				"recorded": "2026-12-11",
 				"windowMs": 60000,
@@ -420,7 +420,7 @@
 			}
 		},
 		"vibedos-tiny7": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win7.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/win7.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 585,
@@ -655,7 +655,7 @@
 			}
 		},
 		"vibedos-tiny81": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win81.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/win81.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 514,
@@ -1104,7 +1104,7 @@
 			}
 		},
 		"vibedos-win2k": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win2k.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win2k.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 392,
@@ -1383,7 +1383,7 @@
 			}
 		},
 		"vibedos-win2k-smp": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win2k-smp.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win2k-smp.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 392,
@@ -1664,7 +1664,7 @@
 			}
 		},
 		"vibedos-win30": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win30.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win30.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 40,
@@ -1693,7 +1693,7 @@
 			}
 		},
 		"vibedos-win31": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win31.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win31.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 65,
@@ -1726,7 +1726,7 @@
 			}
 		},
 		"vibedos-win95": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win95.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win95.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 196,
@@ -1813,7 +1813,7 @@
 			}
 		},
 		"vibedos-win98": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/win98.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/win98.vext.br",
 			"resume": {
 				"recorded": "2026-12-11",
 				"windowMs": 45000,
@@ -2040,7 +2040,7 @@
 			}
 		},
 		"vibedos-winme": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/winme.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winme.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 266,
@@ -2175,7 +2175,7 @@
 			}
 		},
 		"vibedos-winnt31": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/winnt31.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winnt31.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 40,
@@ -2216,7 +2216,7 @@
 			}
 		},
 		"vibedos-winnt35": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/winnt351.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winnt351.vext.br",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 116,
@@ -2265,7 +2265,7 @@
 			}
 		},
 		"vibedos-winnt4": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/winnt4.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winnt4.vext.br",
 			"resume": {
 				"recorded": "2026-12-11",
 				"windowMs": 45000,
@@ -2535,7 +2535,7 @@
 			}
 		},
 		"vibedos-winxp": {
-			"extentMap": "https://vibedos-catalog.pages.dev/catalogs/extents/winxp.vext.br",
+			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/winxp.vext.br",
 			"resume": {
 				"recorded": "2026-12-11",
 				"windowMs": 60000,

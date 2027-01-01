@@ -104,6 +104,11 @@ pub type HleCb = unsafe extern "C" fn(ctx: *mut c_void, st: *mut JitState, id: u
 /// Returns 1 when handled inline, or 0 to fall back to interpreter.
 pub type Out8Cb = unsafe extern "C" fn(ctx: *mut c_void, port: u16, val: u8) -> u32;
 pub type In8Cb = unsafe extern "C" fn(ctx: *mut c_void, port: u16) -> u32;
+/// Inline 16/32-bit I/O callbacks (`ctx`, `port`, `size` 2 or 4[, `val`]).
+/// `OutNCb` returns 1 when handled inline, 0 to fall back to the interpreter.
+/// `InNCb` returns `(1 << 32) | val` when handled inline, 0 to fall back to the interpreter.
+pub type OutNCb = unsafe extern "C" fn(ctx: *mut c_void, port: u16, size: u8, val: u32) -> u32;
+pub type InNCb = unsafe extern "C" fn(ctx: *mut c_void, port: u16, size: u8) -> u64;
 
 /// The arithmetic flags of the last flag-writing instruction, not yet folded into RFLAGS.
 /// Operands and result are zero-extended from `width` bits.
@@ -229,6 +234,8 @@ pub struct JitState {
 	/// Inline byte I/O port-out callback (used for PIC1 EOI `out 0x20, al` in real mode).
 	pub out8_cb: Option<Out8Cb>,
 	pub in8_cb: Option<In8Cb>,
+	pub out_n_cb: Option<OutNCb>,
+	pub in_n_cb: Option<InNCb>,
 	/// Physical page of the block being compiled (set by the dispatcher in machine mode).
 	pub code_page: u64,
 	/// System and SSE state for SWAPGS, RDTSC/RDTSCP, FSGSBASE, LDMXCSR/STMXCSR, COMI/UCOMI.
@@ -258,7 +265,8 @@ pub struct JitState {
 	/// Reset at every Jit::run entry so entries never outlive a page-table or SMC change.
 	pub ras: [RasEntry; 16],
 	pub ras_top: u32,
-	pub _pad_ras: u32,
+	/// Set by compiled MOV CR3, r64 so machine.rs flushes TLB even on a same-CR3 self-flush.
+	pub cr3_dirty: u32,
 	/// Inline software TLB tables for `MemoryModel::Callback` (default to `EMPTY_TLB`).
 	pub tlb_r: *const TlbEntry,
 	pub tlb_w: *mut TlbEntry,
@@ -333,6 +341,8 @@ impl JitState {
 			hle_cb: None,
 			out8_cb: None,
 			in8_cb: None,
+			out_n_cb: None,
+			in_n_cb: None,
 			code_page: 0,
 			kernel_gs_base: 0,
 			tsc_base: 0,
@@ -354,7 +364,7 @@ impl JitState {
 			_pad_ymm: [0; 3],
 			ras: [RasEntry { rip: 0, slot: 0 }; 16],
 			ras_top: 0,
-			_pad_ras: 0,
+			cr3_dirty: 0,
 			tlb_r: EMPTY_TLB.as_ptr(),
 			tlb_w: EMPTY_TLB.as_ptr() as *mut TlbEntry,
 			jmp_cache: EMPTY_JMP_CACHE.as_ptr() as *mut JmpEntry,
@@ -2550,6 +2560,22 @@ unsafe extern "C" fn helper_in8(st: *mut JitState, port: u32) -> u32 {
 	}
 }
 
+unsafe extern "C" fn helper_out_n(st: *mut JitState, port: u32, size: u32, val: u32) -> u32 {
+	let s = unsafe { &mut *st };
+	match s.out_n_cb {
+		Some(f) => unsafe { f(s.bus_ctx, port as u16, size as u8, val) },
+		None => 0,
+	}
+}
+
+unsafe extern "C" fn helper_in_n(st: *mut JitState, port: u32, size: u32) -> u64 {
+	let s = unsafe { &mut *st };
+	match s.in_n_cb {
+		Some(f) => unsafe { f(s.bus_ctx, port as u16, size as u8) },
+		None => 0,
+	}
+}
+
 /// How compiled code reaches guest memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryModel {
@@ -2752,6 +2778,8 @@ pub(crate) struct PageInfo {
 	/// Optional second physical page and its bytes (starting at offset 0) for straddling blocks.
 	page_2: Option<u64>,
 	bytes_2: Vec<u8>,
+	/// Skip AOT caching (straddling page 2 or unmapped page-2 #PF decode window).
+	no_aot: bool,
 }
 
 fn trace_unsupported_site(key: Key, st: &JitState) {
@@ -2786,6 +2814,7 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 	let mut max_code_end = 0usize;
 	let mut max_bytes_end = 0usize;
 	let mut bytes_2_len = 0usize;
+	let mut no_aot = plan.phys_page_2.is_some();
 	for bb in &plan.blocks {
 		let lin = st.seg_base[CS].wrapping_add(bb.start) & lmask;
 		let off = (lin & 0xFFF) as usize;
@@ -2794,6 +2823,9 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 		let clen = raw_clen.min(0x1000 - off);
 		if raw_clen > 0x1000 - off && plan.phys_page_2.is_some() {
 			bytes_2_len = bytes_2_len.max(raw_clen - (0x1000 - off));
+		}
+		if last.fault == Some(compile::PF_VEC) && off + 15 > 0x1000 {
+			no_aot = true;
 		}
 		// a fault block (invalid opcode, fetch fault) compares a whole decode window, so it also
 		// goes when the bytes after it change
@@ -2819,7 +2851,7 @@ fn page_info(st: &JitState, plan: &compile::Plan) -> PageInfo {
 	} else {
 		(None, Vec::new())
 	};
-	PageInfo { page: st.code_page, off: min_off as u16, code_len, bytes, page_2, bytes_2 }
+	PageInfo { page: st.code_page, off: min_off as u16, code_len, bytes, page_2, bytes_2, no_aot }
 }
 
 /// A block for a compile worker.
@@ -2930,26 +2962,41 @@ impl Pool {
 				.spawn(move || {
 					let mut ctx = cranelift_codegen::Context::new();
 					let mut fctx = FunctionBuilderContext::new();
+					// Drain up to WORKER_BATCH jobs per mutex lock so burst compiles
+					// (e.g. Win16/NT 3.1 UI repaints) do not serialize on jrx.lock().
+					const WORKER_BATCH: usize = 4;
+					let mut batch: Vec<Job> = Vec::with_capacity(WORKER_BATCH);
 					loop {
-						let job = match jrx.lock().unwrap().recv() {
-							Ok(j) => j,
-							Err(_) => return,
-						};
-						let mut t = (0, 0);
-						// Guard against Cranelift egraph panics so one bad block falls back cleanly
-						// instead of killing this worker thread permanently.
-						let block = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-							codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &job.opts, &mut t).ok()
-						}))
-						.unwrap_or_else(|_| {
-							ctx.clear();
-							None
-						});
-						let done = Done { key: job.key, epoch: job.epoch, block, page: job.page, translate_ns: t.0, codegen_ns: t.1 };
-						if dtx.send(done).is_err() {
-							return;
+						{
+							let rx = jrx.lock().unwrap();
+							match rx.recv() {
+								Ok(j) => batch.push(j),
+								Err(_) => return,
+							}
+							while batch.len() < WORKER_BATCH {
+								match rx.try_recv() {
+									Ok(j) => batch.push(j),
+									Err(_) => break,
+								}
+							}
 						}
-						done_ready.store(true, Ordering::Release);
+						for job in batch.drain(..) {
+							let mut t = (0, 0);
+							// Guard against Cranelift egraph panics so one bad block falls back cleanly
+							// instead of killing this worker thread permanently.
+							let block = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+								codegen(&*isa, &mut ctx, &mut fctx, &job.plan, &job.inp, &job.opts, &mut t).ok()
+							}))
+							.unwrap_or_else(|_| {
+								ctx.clear();
+								None
+							});
+							let done = Done { key: job.key, epoch: job.epoch, block, page: job.page, translate_ns: t.0, codegen_ns: t.1 };
+							if dtx.send(done).is_err() {
+								return;
+							}
+							done_ready.store(true, Ordering::Release);
+						}
 					}
 				})
 				.expect("vibe-jit worker thread");
@@ -3467,6 +3514,8 @@ impl Jit {
 					(compile::RELOC_HELPER, compile::HELPER_HLE) => helper_hle as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_OUT8) => helper_out8 as *const () as u64,
 					(compile::RELOC_HELPER, compile::HELPER_IN8) => helper_in8 as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_OUT_N) => helper_out_n as *const () as u64,
+					(compile::RELOC_HELPER, compile::HELPER_IN_N) => helper_in_n as *const () as u64,
 					_ => panic!("vibe-jit: unknown relocation {ns}:{idx}"),
 				};
 				buf[off as usize..off as usize + 8].copy_from_slice(&v.to_le_bytes());
@@ -3509,7 +3558,7 @@ impl Jit {
 		}
 		if let Some(p) = page {
 			if let Some(block) = fresh_block {
-				if self.aot.is_some() && p.page_2.is_none() {
+				if self.aot.is_some() && !p.no_aot {
 					self.aot_new.push(aot::Record::new(&key, p.off, p.code_len, &p.bytes, block));
 				}
 			}
@@ -3624,6 +3673,9 @@ impl Jit {
 				continue;
 			};
 			if let (Some(p), Some(r)) = (&d.page, st.phys_read) {
+				if p.page != d.key.page {
+					continue;
+				}
 				let n = p.bytes.len();
 				let mut matched = true;
 				if n <= 4096 {
@@ -3690,9 +3742,10 @@ impl Jit {
 			unsafe { r(st.bus_ctx, st.code_page + off as u64, now.as_mut_ptr(), now.len() as u32) };
 			now == bytes
 		})?;
+		let code = c.decode_code()?;
 		self.stats.aot_hits += 1;
-		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: None, bytes_2: Vec::new() };
-		Some(self.install_raw(st, key, c.code, c.align, c.len, c.slots_len(), c.relocs(), c.slots(), Some(page), None))
+		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: None, bytes_2: Vec::new(), no_aot: false };
+		Some(self.install_raw(st, key, &code, c.align, c.len, c.slots_len(), c.relocs(), c.slots(), Some(page), None))
 	}
 
 	/// Attaches an AOT cache (machine mode). Blocks compiled from now on are recorded for
@@ -3709,7 +3762,7 @@ impl Jit {
 	/// The AOT cache version for this host and these options.
 	pub fn aot_version(&self) -> u64 {
 		let flags: Vec<String> = self.isa.isa_flags().iter().map(|v| v.to_string()).collect();
-		aot::version(&flags.join(","), self.opts.amd)
+		aot::version_with_fastmem(&flags.join(","), self.opts.amd, self.opts.fastmem)
 	}
 
 	/// Changes whenever a stable miss at some address could turn into a hit (see `generation`).
@@ -3815,7 +3868,8 @@ impl Jit {
 	/// directly without entering `jit.run()` or copying the full `JitState`.
 	/// Returns `true` if queued or marked unsupported, `false` to fall back to `RunJit`.
 	#[cfg(feature = "machine")]
-	pub(crate) fn try_enqueue_hot_machine(&mut self, key: Key, st: &JitState) -> bool {
+	pub(crate) fn try_enqueue_hot_machine(&mut self, key: Key, st: &mut JitState) -> bool {
+		st.code_page = key.page;
 		if self.pool.is_none() || self.has_done_ready() {
 			return false;
 		}
@@ -3994,7 +4048,11 @@ impl Jit {
 			// 2-way set-associative block dispatch fast path: avoids code_xlate, Key::of, and HashMap lookup
 			// when the target block is already cached for the active architectural epoch.
 			if has_jmp_cache && st.jmp_gen != 0 {
-				let cs_base = st.seg_base[CS];
+				let cs_base = if st.mode == 64 {
+					st.seg_base[CS]
+				} else {
+					(st.seg_base[CS] & 0xFFFF_FFFF) | ((st.seg_limit[CS] as u64) << 32)
+				};
 				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
 				let ent0 = unsafe { *base };
@@ -4079,7 +4137,11 @@ impl Jit {
 				break Exit::Budget;
 			}
 			if has_jmp_cache {
-				let cs_base = st.seg_base[CS];
+				let cs_base = if st.mode == 64 {
+					st.seg_base[CS]
+				} else {
+					(st.seg_base[CS] & 0xFFFF_FFFF) | ((st.seg_limit[CS] as u64) << 32)
+				};
 				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
 				let entry = JmpEntry { rip: st.rip, f: f as u64, len, epoch: st.jmp_gen, cs_base };

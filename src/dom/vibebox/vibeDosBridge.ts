@@ -960,6 +960,9 @@ async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Pro
 	]);
 }
 
+const MISSING_SNAPSHOT_TTL_MS = 5 * 60_000;
+const snapshotMissingUntil = new Map<string, number>();
+
 function startSnapshotBytesFetch(
 	versionedUrl: string,
 	cache: Cache | null,
@@ -967,10 +970,20 @@ function startSnapshotBytesFetch(
 ): Promise<ArrayBuffer | null> {
 	const existing = snapshotBytesInFlight.get(versionedUrl);
 	if (existing) return existing;
+	const missingUntil = snapshotMissingUntil.get(versionedUrl);
+	if (missingUntil !== undefined && Date.now() < missingUntil) {
+		return Promise.resolve(null);
+	}
 	const fetchOpts: RequestInit & { priority?: string } | undefined = priority ? { priority } : undefined;
 	const task = (async (): Promise<ArrayBuffer | null> => {
 		const res = await fetch(versionedUrl, fetchOpts);
-		if (!res.ok) return null;
+		if (!res.ok) {
+			if (res.status === 404 || res.status === 410) {
+				snapshotMissingUntil.set(versionedUrl, Date.now() + MISSING_SNAPSHOT_TTL_MS);
+			}
+			return null;
+		}
+		snapshotMissingUntil.delete(versionedUrl);
 		if (cache) {
 			try {
 				const toCache = res.clone();
@@ -1469,14 +1482,16 @@ class RemoteDiskChunkStream {
 	): Promise<void> {
 		if (dev.isPackLoaded(packId)) return;
 		if (this.vextFailedPacks.has(packId)) {
-			throw new Error(`VEXT pack ${packId} previously failed to load`);
+			const failUrl = new URL(dev.packUrls[packId], this.url).href;
+			throw new Error(`VEXT pack ${packId} unavailable (${failUrl})`);
 		}
 		// a prefetch decode that failed leaves the pack unloaded: fetch it here instead
 		for (let existing = this.vextPackInFlight.get(packId); existing; existing = this.vextPackInFlight.get(packId)) {
 			await existing.catch(() => {});
 			if (dev.isPackLoaded(packId)) return;
 			if (this.vextFailedPacks.has(packId)) {
-				throw new Error(`VEXT pack ${packId} previously failed to load`);
+				const failUrl = new URL(dev.packUrls[packId], this.url).href;
+				throw new Error(`VEXT pack ${packId} unavailable (${failUrl})`);
 			}
 			if (this.vextPackInFlight.get(packId) === existing) break;
 		}
@@ -1494,8 +1509,12 @@ class RemoteDiskChunkStream {
 			if (!dev.isPackLoaded(packId)) dev.setPackData(packId, decoded, false);
 		})()
 			.catch((err) => {
-				if (!signal?.aborted) {
+				if (!signal?.aborted && !this.vextFailedPacks.has(packId)) {
 					this.vextFailedPacks.add(packId);
+					const msg = err instanceof Error ? err.message : String(err);
+					console.warn(
+						`[vext] ${this.label}: missing pack ${packId} (${this.vextFailedPacks.size}/${dev.packUrls.length} failed): ${url} (${msg})`
+					);
 				}
 				throw err;
 			})

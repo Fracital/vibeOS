@@ -56,6 +56,16 @@ const STYPE_BITMAP: u32 = 0;
 const DC_TRIVIAL: u8 = 0;
 const DC_RECT: u8 = 1;
 const ROP4_SRCCOPY: u32 = 0x0000_cccc;
+const ROP4_NOTSRCCOPY: u32 = 0x0000_3333;
+const ROP4_DSTINVERT: u32 = 0x0000_5555;
+const ROP4_PATINVERT: u32 = 0x0000_5a5a;
+const ROP4_SRCINVERT: u32 = 0x0000_6666;
+const ROP4_SRCAND: u32 = 0x0000_8888;
+const ROP4_SRCPAINT: u32 = 0x0000_eeee;
+const ROP4_DSPDXAX: u32 = 0x0000_e2e2;
+const ROP4_PSDPXAX: u32 = 0x0000_b8b8;
+const ROP4_MASK_SRCCOPY_FG: u32 = 0x0000_aacc;
+const ROP4_MASK_SRCCOPY_BG: u32 = 0x0000_ccaa;
 const ROP4_PATCOPY: u32 = 0x0000_f0f0;
 const ROP4_BLACKNESS: u32 = 0x0000_0000;
 const ROP4_WHITENESS: u32 = 0x0000_ffff;
@@ -110,6 +120,8 @@ enum Kind {
 	EngTransparentBlt,
 	EngStretchBlt,
 	EngGradientFill,
+	StretchTileS32D32,
+	DdaScaleS32D32,
 }
 
 struct Target {
@@ -123,7 +135,7 @@ struct Target {
 	args: u32,
 }
 
-const TARGETS: [Target; 14] = [
+const TARGETS: [Target; 16] = [
 	Target { name: "EngSetPointerShape", group: Group::Cursor, kind: Kind::SetPointerShape, export: true, sig: "", args: 10 },
 	Target { name: "EngMovePointer", group: Group::Cursor, kind: Kind::MovePointer, export: true, sig: "", args: 4 },
 	Target { name: "ProcessMouseInput", group: Group::Input, kind: Kind::MouseInput, export: false, sig: "8bff558bec 5151 53 e8???????? 33db 391d???????? a3???????? 0f85", args: 1 },
@@ -138,6 +150,10 @@ const TARGETS: [Target; 14] = [
 	Target { name: "EngTransparentBlt", group: Group::Gdi, kind: Kind::EngTransparentBlt, export: true, sig: "", args: 8 },
 	Target { name: "EngStretchBlt", group: Group::Gdi, kind: Kind::EngStretchBlt, export: true, sig: "", args: 11 },
 	Target { name: "EngGradientFill", group: Group::Gdi, kind: Kind::EngGradientFill, export: true, sig: "", args: 10 },
+	// Internal XP SP3 32bpp row-copy/tile helper (0xbf816e47, EBX = descriptor*, 0 stack args).
+	Target { name: "vStretchTileS32D32", group: Group::Gdi, kind: Kind::StretchTileS32D32, export: false, sig: "8bff558bec 83ec0c 8b8394000000 3903 8b5308 8b4b18 5657 8955f8 894dfc 7d2b", args: 0 },
+	// Internal XP SP3 32bpp 0.32 DDA horizontal scaler (0xbf8171f4, EAX=DDA_STATE*, EDX=pjDst, stack0=pjSrc, ret 4).
+	Target { name: "vDdaScaleS32D32", group: Group::Gdi, kind: Kind::DdaScaleS32D32, export: false, sig: "8bff558bec 5151 8b4818 53 8b5d08 56 8b701c 8d0c8a 57 8d3cb2 3bcf 8b500c 8b70", args: 1 },
 ];
 
 /// The pointer shape GDI handed over, as straight RGBA.
@@ -274,6 +290,8 @@ pub struct Win32kHle {
 	/// the whole layer; on by default for Group::Gdi unless VIBEBOX_WIN32K_HLE=0|false|off
 	pub enabled: bool,
 	pub diff: bool,
+	log_declines: bool,
+	log_decline_count: u32,
 	module: Option<Module>,
 	listed_base: Option<u32>,
 	locate_attempts: u32,
@@ -317,6 +335,8 @@ impl Default for Win32kHle {
 		Win32kHle {
 			enabled,
 			diff: std::env::var_os("VIBEBOX_WIN32K_DIFF").is_some(),
+			log_declines: std::env::var_os("VIBE_WIN32K_LOG").is_some(),
+			log_decline_count: 0,
 			module: None,
 			listed_base: None,
 			locate_attempts: 0,
@@ -1099,13 +1119,15 @@ impl Win32kHle {
 				let rva = *rva;
 				let sec = pe.sections.iter().find(|s| rva >= s.0 && rva < s.0 + s.1.max(1))?;
 				if sec.2 & IMAGE_SCN_MEM_EXECUTE == 0 || sec.2 & IMAGE_SCN_MEM_DISCARDABLE != 0 {
+					self.states[i].unresolvable = true;
 					return None;
 				}
 				m.base.checked_add(rva)?
 			} else {
 				// Signatures starting with XP SP2's hotpatch prologue (8b ff 55 8b ec) never exist in
-				// NT 4.0 (os_major < 5), so skip scanning the multi-MB .text section every poll.
-				if m.os_major < 5 && t.sig.starts_with("8bff558bec") {
+				// NT 4.0 or Windows 2000 ((os_major, os_minor) < (5, 1)), so skip scanning the
+				// multi-MB .text section every 2M instructions.
+				if (m.os_major, m.os_minor) < (5, 1) && t.sig.starts_with("8bff558bec") {
 					self.states[i].unresolvable = true;
 					return None;
 				}
@@ -1132,6 +1154,10 @@ impl Win32kHle {
 			|| entry.starts_with(&[0x55, 0x8b, 0xec])
 			|| entry.starts_with(&[0x55, 0xb9, 0x00, 0x00, 0x00, 0x00, 0x8b, 0xec]))
 		{
+			if t.export {
+				// Export entry bytes are resident; an unsupported prologue will not change at runtime.
+				self.states[i].unresolvable = true;
+			}
 			return None;
 		}
 		let data = match t.kind {
@@ -1396,6 +1422,8 @@ impl Win32kHle {
 			Kind::EngTransparentBlt => self.eng_transparent_blt(&mut ctx, ti),
 			Kind::EngStretchBlt => self.eng_stretch_blt(&mut ctx, ti),
 			Kind::EngGradientFill => self.eng_gradient_fill(&mut ctx, ti),
+			Kind::StretchTileS32D32 => self.stretch_tile_s32d32(&mut ctx, ti),
+			Kind::DdaScaleS32D32 => self.dda_scale_s32d32(&mut ctx, ti),
 		};
 		match out {
 			Some(Outcome::Return) => true,
@@ -1850,6 +1878,170 @@ impl Win32kHle {
 				ctx.write_pretranslated(&self.scratch.row_buf[..n], &self.scratch.flat_dst_chunks[ds..de])?;
 			}
 		}
+		ctx.ret(0, 1)?;
+		Some(Outcome::Return)
+	}
+
+	/// Internal XP SP3 32bpp tiled/pattern row copy (0xbf816e47, EBX = descriptor*, 0 stack args).
+	/// Accelerates only the hot interior bTileWrap != 0 path with no top/bottom edge work; declines
+	/// DDA scaling, edge rows, negative wrap offsets, overlapping buffers, and unmapped pages.
+	fn stretch_tile_s32d32(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let psb = ctx.cpu.gpr[3] as u32;
+		if psb == 0 {
+			return Some(Outcome::Decline);
+		}
+		let b = ctx.read_fixed::<0xA0>(psb)?;
+		let y_dst_start = i32_of(rd32(&b, 0x00));
+		let y_end_guard = i32_of(rd32(&b, 0x04));
+		let pj_dst = rd32(&b, 0x08);
+		let y_limit = i32_of(rd32(&b, 0x10));
+		let pj_src = rd32(&b, 0x18);
+		let x_src_base = i32_of(rd32(&b, 0x28));
+		let src_width_px = i32_of(rd32(&b, 0x40));
+		let x_dst_start = i32_of(rd32(&b, 0x48));
+		let x_dst_end = i32_of(rd32(&b, 0x4C));
+		let has_interior = rd32(&b, 0x50);
+		let y_dst_row = i32_of(rd32(&b, 0x94));
+		let y_step = i32_of(rd32(&b, 0x98));
+		let b_tile_wrap = rd32(&b, 0x9C);
+		if y_dst_start < y_dst_row || has_interior == 0 || b_tile_wrap == 0 || x_dst_start >= x_dst_end {
+			return Some(Outcome::Decline);
+		}
+		let y_rem = y_limit.checked_sub(y_step)?;
+		if y_end_guard > y_rem {
+			return Some(Outcome::Decline);
+		}
+		let count = x_dst_end.checked_sub(x_dst_start)?;
+		if src_width_px <= 0 || src_width_px > 0x10000 || count <= 0 || count > 0x10000 {
+			return Some(Outcome::Decline);
+		}
+		let src_bytes = (src_width_px as usize) * 4;
+		let dst_bytes = (count as usize) * 4;
+		if (dst_bytes as u64) > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let diff = x_dst_start.checked_sub(x_src_base)?;
+		let rel = diff % src_width_px;
+		if rel < 0 {
+			return Some(Outcome::Decline);
+		}
+		// Matches 0xbf816ea5 and 0xbf816f21: esi = pjSrc + x_src_base*4, edi = pjDst + (y_dst_row + diff)*4.
+		let src_base = (pj_src as i64).checked_add((x_src_base as i64).checked_mul(4)?)?;
+		let dst_base = (pj_dst as i64)
+			.checked_add((y_dst_row as i64).checked_mul(4)?)?
+			.checked_add((diff as i64).checked_mul(4)?)?;
+		let src_va = row_va(src_base, 0, 0, src_bytes)?;
+		let dst_va = row_va(dst_base, 0, 0, dst_bytes)?;
+		let src_end = (src_va as u64) + (src_bytes as u64);
+		let dst_end = (dst_va as u64) + (dst_bytes as u64);
+		if (dst_va as u64) < src_end && (src_va as u64) < dst_end {
+			return Some(Outcome::Decline);
+		}
+		// Translate both source and destination pages completely before writing any byte.
+		self.scratch.chunks.clear();
+		self.scratch.dst_chunks.clear();
+		ctx.append_chunks_into(src_va, src_bytes, false, &mut self.scratch.chunks)?;
+		ctx.append_chunks_into(dst_va, dst_bytes, true, &mut self.scratch.dst_chunks)?;
+		self.scratch.src_buf.resize(src_bytes, 0);
+		ctx.read_pretranslated(&mut self.scratch.src_buf[..src_bytes], &self.scratch.chunks)?;
+		self.scratch.dst_buf.resize(dst_bytes, 0);
+		fill_wrapped_s32_row(&self.scratch.src_buf[..src_bytes], &mut self.scratch.dst_buf[..dst_bytes], rel as usize);
+		if self.diff {
+			return self.begin_diff(
+				ctx,
+				ti,
+				vec![(dst_va, dst_bytes)],
+				self.scratch.dst_buf[..dst_bytes].to_vec(),
+				format!("w={} count={} rel={}", src_width_px, count, rel),
+			);
+		}
+		ctx.write_pretranslated(&self.scratch.dst_buf[..dst_bytes], &self.scratch.dst_chunks)?;
+		ctx.ret(0, 0)?;
+		Some(Outcome::Return)
+	}
+
+	/// Internal XP SP3 32bpp 0.32 fixed-point DDA horizontal scaler (0xbf8171f4).
+	/// ABI: EAX = DDA_STATE*, EDX = pjDst, [esp+4] = pjSrc, ret 4 (args: 1).
+	fn dda_scale_s32d32(&mut self, ctx: &mut Ctx, ti: usize) -> Option<Outcome> {
+		let dda_va = ctx.cpu.gpr[0] as u32;
+		let pj_dst = ctx.cpu.gpr[2] as u32;
+		let pj_src = ctx.arg(0)?;
+		if dda_va == 0 {
+			return Some(Outcome::Decline);
+		}
+		let d = ctx.read_fixed::<0x20>(dda_va)?;
+		let x_src_start = i32_of(rd32(&d, 0x00));
+		let frac = rd32(&d, 0x04);
+		let d_frac = rd32(&d, 0x08);
+		let d_int = i32_of(rd32(&d, 0x0C));
+		let x_dst_start = i32_of(rd32(&d, 0x18));
+		let x_dst_end = i32_of(rd32(&d, 0x1C));
+		if x_dst_start == x_dst_end {
+			ctx.ret(0, 1)?;
+			return Some(Outcome::Return);
+		}
+		if x_dst_start > x_dst_end {
+			return Some(Outcome::Decline);
+		}
+		let count = x_dst_end.checked_sub(x_dst_start)?;
+		if count <= 0 || count > 0x10000 {
+			return Some(Outcome::Decline);
+		}
+		let dst_bytes = (count as usize) * 4;
+		if (dst_bytes as u64) > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		// Because carry is always 0 or 1, step = d_int + carry is monotonic for every i32 d_int
+		// (non-decreasing when d_int >= 0, non-increasing when d_int <= -1).
+		let steps = (count - 1) as u128;
+		let total_carries = ((frac as u128) + steps * (d_frac as u128)) >> 32;
+		let last_idx = (x_src_start as i128) + (steps as i128) * (d_int as i128) + (total_carries as i128);
+		let min_idx = (x_src_start as i128).min(last_idx);
+		let max_idx = (x_src_start as i128).max(last_idx);
+		let span_px = max_idx - min_idx + 1;
+		if span_px <= 0 || span_px > 0x10000 {
+			return Some(Outcome::Decline);
+		}
+		let src_bytes = (span_px as usize) * 4;
+		if (src_bytes as u64) > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let min_idx_i64 = i64::try_from(min_idx).ok()?;
+		let src_base = (pj_src as i64).checked_add(min_idx_i64.checked_mul(4)?)?;
+		let dst_base = (pj_dst as i64).checked_add((x_dst_start as i64).checked_mul(4)?)?;
+		let src_va = row_va(src_base, 0, 0, src_bytes)?;
+		let dst_va = row_va(dst_base, 0, 0, dst_bytes)?;
+		let src_end = (src_va as u64) + (src_bytes as u64);
+		let dst_end = (dst_va as u64) + (dst_bytes as u64);
+		if (dst_va as u64) < src_end && (src_va as u64) < dst_end {
+			return Some(Outcome::Decline);
+		}
+		self.scratch.chunks.clear();
+		self.scratch.dst_chunks.clear();
+		ctx.append_chunks_into(src_va, src_bytes, false, &mut self.scratch.chunks)?;
+		ctx.append_chunks_into(dst_va, dst_bytes, true, &mut self.scratch.dst_chunks)?;
+		self.scratch.src_buf.resize(src_bytes, 0);
+		ctx.read_pretranslated(&mut self.scratch.src_buf[..src_bytes], &self.scratch.chunks)?;
+		self.scratch.dst_buf.resize(dst_bytes, 0);
+		let rel_start = (x_src_start as i64) - min_idx_i64;
+		scale_dda_s32_row(
+			&self.scratch.src_buf[..src_bytes],
+			&mut self.scratch.dst_buf[..dst_bytes],
+			rel_start,
+			frac,
+			d_frac,
+			d_int,
+		)?;
+		if self.diff {
+			return self.begin_diff(
+				ctx,
+				ti,
+				vec![(dst_va, dst_bytes)],
+				self.scratch.dst_buf[..dst_bytes].to_vec(),
+				format!("count={} d_int={} d_frac={:#x}", count, d_int, d_frac),
+			);
+		}
+		ctx.write_pretranslated(&self.scratch.dst_buf[..dst_bytes], &self.scratch.dst_chunks)?;
 		ctx.ret(0, 1)?;
 		Some(Outcome::Return)
 	}
@@ -2457,7 +2649,557 @@ impl Win32kHle {
 		let pxlo = ctx.arg(3)?;
 		let prcl_dst = ctx.arg(4)?;
 		let pptl_src = ctx.arg(5)?;
-		self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 6)
+		let res = self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 6);
+		if !matches!(res, Some(Outcome::Return)) {
+			self.log_bitblt_decline(ctx, "eng_copy_bits", ROP4_SRCCOPY, pso_dst, pso_src, 0, pco, pxlo, 0, None);
+		}
+		res
+	}
+
+	/// Guarded 32bpp XOR fill for `EngBitBlt` (`DSTINVERT`, solid `PATINVERT`).
+	#[allow(clippy::too_many_arguments)]
+	fn xor_fill_32_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		ti: usize,
+		pso_dst: u32,
+		pco: u32,
+		prcl_dst: u32,
+		mask: u32,
+		rop4: u32,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		if pso_dst == 0 || prcl_dst == 0 {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		if dst_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, ret_args)?;
+				return Some(Outcome::Return);
+			}
+		};
+		if mask == 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) {
+			return Some(Outcome::Decline);
+		}
+		let n = (cx as usize).checked_mul(4)?;
+		let cy_u = cy as usize;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let total = n.checked_mul(cy_u)?;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+		let mask_le = mask.to_le_bytes();
+		self.scratch.dst_buf.resize(total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+		for y in 0..cy_u {
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			ctx.read_into(dv, &mut self.scratch.dst_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, n));
+		}
+		for px in self.scratch.dst_buf[..total].chunks_exact_mut(4) {
+			px[0] ^= mask_le[0];
+			px[1] ^= mask_le[1];
+			px[2] ^= mask_le[2];
+			px[3] ^= mask_le[3];
+		}
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("xor rop4=0x{rop4:04x} cx={cx} cy={cy} mask=0x{mask:08x}"));
+		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(cy_u);
+		for &(va, len) in &self.scratch.rows_meta {
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
+		}
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	/// Guarded 32bpp binary ROP blit for `EngBitBlt` (`NOTSRCCOPY`, `SRCINVERT`, `SRCAND`, `SRCPAINT`).
+	#[allow(clippy::too_many_arguments)]
+	fn rop_blit_32_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		ti: usize,
+		pso_dst: u32,
+		pso_src: u32,
+		pco: u32,
+		pxlo: u32,
+		prcl_dst: u32,
+		pptl_src: u32,
+		rop4: u32,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || pptl_src == 0 {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info(ctx, pso_src)?;
+		if dst_info.fmt != BMF_32BPP || src_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let (mut sx, mut sy) = read_point(ctx, pptl_src)?;
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, ret_args)?;
+				return Some(Outcome::Return);
+			}
+		};
+		sx = sx.checked_add(clipped.0.checked_sub(orig_dst.0)?)?;
+		sy = sy.checked_add(clipped.1.checked_sub(orig_dst.1)?)?;
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) || !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info) {
+			return Some(Outcome::Decline);
+		}
+		let n = (cx as usize).checked_mul(4)?;
+		let cy_u = cy as usize;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let total = n.checked_mul(cy_u)?;
+		let src0 = src_info.scan0 as i64 + sx as i64 * 4 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+		self.scratch.src_buf.resize(total, 0);
+		self.scratch.dst_buf.resize(total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+		for y in 0..cy_u {
+			let sv = row_va(src0, src_info.delta, y as i64, n)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			if rop4 != ROP4_NOTSRCCOPY {
+				ctx.read_into(dv, &mut self.scratch.dst_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			}
+			self.scratch.rows_meta.push((dv, n));
+		}
+		let src = &self.scratch.src_buf[..total];
+		let dst = &mut self.scratch.dst_buf[..total];
+		match rop4 {
+			ROP4_NOTSRCCOPY => {
+				for (d, s) in dst.iter_mut().zip(src.iter()) {
+					*d = !*s;
+				}
+			}
+			ROP4_SRCINVERT => {
+				for (d, s) in dst.iter_mut().zip(src.iter()) {
+					*d ^= *s;
+				}
+			}
+			ROP4_SRCAND => {
+				for (d, s) in dst.iter_mut().zip(src.iter()) {
+					*d &= *s;
+				}
+			}
+			ROP4_SRCPAINT => {
+				for (d, s) in dst.iter_mut().zip(src.iter()) {
+					*d |= *s;
+				}
+			}
+			_ => return Some(Outcome::Decline),
+		}
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("rop rop4=0x{rop4:04x} cx={cx} cy={cy}"));
+		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(cy_u);
+		for &(va, len) in &self.scratch.rows_meta {
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
+		}
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn log_bitblt_decline(
+		&mut self,
+		ctx: &mut Ctx,
+		reason: &str,
+		rop4: u32,
+		pso_dst: u32,
+		pso_src: u32,
+		pso_mask: u32,
+		pco: u32,
+		pxlo: u32,
+		pbo: u32,
+		brush_color: Option<u32>,
+	) {
+		if !self.log_declines || self.log_decline_count >= 256 {
+			return;
+		}
+		self.log_decline_count += 1;
+		let dst_fmt = if pso_dst != 0 { read_surf_info_ex(ctx, pso_dst).map(|s| s.fmt) } else { None };
+		let src_fmt = if pso_src != 0 { read_surf_info_ex(ctx, pso_src).map(|s| s.fmt) } else { None };
+		let xlate_triv = is_xlate_trivial(ctx, pxlo);
+		let msg = format!(
+			"[win32k-log] EngBitBlt decline={reason} rop4=0x{rop4:04x} mask=0x{pso_mask:08x} pbo=0x{pbo:08x} color={brush_color:?} dst_fmt={dst_fmt:?} src_fmt={src_fmt:?} pco=0x{pco:08x} pxlo=0x{pxlo:08x} xlate_triv={xlate_triv:?}"
+		);
+		eprintln!("{msg}");
+		if self.log.len() < 128 {
+			self.log.push(msg);
+		}
+	}
+
+	/// Guarded 32bpp->32bpp 1bpp-masked copy for `EngBitBlt` (`0xaacc` fg=SRCCOPY/bg=NOP,
+	/// `0xccaa` fg=NOP/bg=SRCCOPY). Used by Explorer desktop, Start menu, and toolbar icons.
+	#[allow(clippy::too_many_arguments)]
+	fn masked_copy_32_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		ti: usize,
+		pso_dst: u32,
+		pso_src: u32,
+		pso_mask: u32,
+		pco: u32,
+		pxlo: u32,
+		prcl_dst: u32,
+		pptl_src: u32,
+		pptl_mask: u32,
+		copy_when_one: bool,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		if pso_dst == 0 || pso_src == 0 || pso_mask == 0 || prcl_dst == 0 || pptl_src == 0 || pptl_mask == 0 {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info(ctx, pso_src)?;
+		let mask_info = read_surf_info_ex(ctx, pso_mask)?;
+		if dst_info.fmt != BMF_32BPP || src_info.fmt != BMF_32BPP || mask_info.fmt != BMF_1BPP {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let (mut sx, mut sy) = read_point(ctx, pptl_src)?;
+		let (mut mx, mut my) = read_point(ctx, pptl_mask)?;
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, ret_args)?;
+				return Some(Outcome::Return);
+			}
+		};
+		let dx_off = clipped.0.checked_sub(orig_dst.0)?;
+		let dy_off = clipped.1.checked_sub(orig_dst.1)?;
+		sx = sx.checked_add(dx_off)?;
+		sy = sy.checked_add(dy_off)?;
+		mx = mx.checked_add(dx_off)?;
+		my = my.checked_add(dy_off)?;
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info)
+			|| !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info)
+			|| !rect_in_surf((mx, my, mx.checked_add(cx)?, my.checked_add(cy)?), &mask_info)
+		{
+			return Some(Outcome::Decline);
+		}
+		let cx_u = cx as usize;
+		let cy_u = cy as usize;
+		let n = cx_u.checked_mul(4)?;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let total = n.checked_mul(cy_u)?;
+		let mx_byte = (mx as usize) >> 3;
+		let mx_bit = (mx as usize) & 7;
+		let mask_row_bytes = mx_bit.checked_add(cx_u)?.div_ceil(8);
+		let mask_total = mask_row_bytes.checked_mul(cy_u)?;
+		let src0 = src_info.scan0 as i64 + sx as i64 * 4 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+		let mask0 = mask_info.scan0 as i64 + mx_byte as i64 + my as i64 * mask_info.delta;
+		self.scratch.src_buf.resize(total, 0);
+		self.scratch.dst_buf.resize(total, 0);
+		self.scratch.row_buf.resize(mask_total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+		for y in 0..cy_u {
+			let sv = row_va(src0, src_info.delta, y as i64, n)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			let mv = row_va(mask0, mask_info.delta, y as i64, mask_row_bytes)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			ctx.read_into(dv, &mut self.scratch.dst_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			ctx.read_into(mv, &mut self.scratch.row_buf[y * mask_row_bytes..(y + 1) * mask_row_bytes], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, n));
+		}
+		for y in 0..cy_u {
+			let sr = &self.scratch.src_buf[y * n..(y + 1) * n];
+			let dr = &mut self.scratch.dst_buf[y * n..(y + 1) * n];
+			let mr = &self.scratch.row_buf[y * mask_row_bytes..(y + 1) * mask_row_bytes];
+			for x in 0..cx_u {
+				let mi = mx_bit + x;
+				let bit_one = (mr[mi >> 3] & (0x80 >> (mi & 7))) != 0;
+				if bit_one == copy_when_one {
+					dr[x * 4..x * 4 + 4].copy_from_slice(&sr[x * 4..x * 4 + 4]);
+				}
+			}
+		}
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("mask32 cx={cx} cy={cy} fg={copy_when_one}"));
+		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(cy_u);
+		for &(va, len) in &self.scratch.rows_meta {
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
+		}
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	/// Guarded 32bpp->32bpp ternary ROP `0xb8b8` (`PSDPxax`: `(S & D) | (!S & P)`)
+	/// with a solid brush. Covers 44% of remaining NT 4.0 `EngBitBlt` declines after Wave 11c.
+	#[allow(clippy::too_many_arguments)]
+	fn psdp_blit_32_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		ti: usize,
+		pso_dst: u32,
+		pso_src: u32,
+		pco: u32,
+		pxlo: u32,
+		prcl_dst: u32,
+		pptl_src: u32,
+		pat: u32,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || pptl_src == 0 {
+			return Some(Outcome::Decline);
+		}
+		if !is_xlate_trivial(ctx, pxlo)? {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info(ctx, pso_src)?;
+		if dst_info.fmt != BMF_32BPP || src_info.fmt != BMF_32BPP {
+			return Some(Outcome::Decline);
+		}
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let (mut sx, mut sy) = read_point(ctx, pptl_src)?;
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, ret_args)?;
+				return Some(Outcome::Return);
+			}
+		};
+		sx = sx.checked_add(clipped.0.checked_sub(orig_dst.0)?)?;
+		sy = sy.checked_add(clipped.1.checked_sub(orig_dst.1)?)?;
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) || !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info) {
+			return Some(Outcome::Decline);
+		}
+		let n = (cx as usize).checked_mul(4)?;
+		let cy_u = cy as usize;
+		if (n as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let total = n.checked_mul(cy_u)?;
+		let src0 = src_info.scan0 as i64 + sx as i64 * 4 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 4 + clipped.1 as i64 * dst_info.delta;
+		self.scratch.src_buf.resize(total, 0);
+		self.scratch.dst_buf.resize(total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+		for y in 0..cy_u {
+			let sv = row_va(src0, src_info.delta, y as i64, n)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, n)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			ctx.read_into(dv, &mut self.scratch.dst_buf[y * n..(y + 1) * n], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, n));
+		}
+		let p = pat.to_le_bytes();
+		for (dpx, spx) in self.scratch.dst_buf[..total].chunks_exact_mut(4).zip(self.scratch.src_buf[..total].chunks_exact(4)) {
+			for i in 0..4 {
+				dpx[i] = (spx[i] & dpx[i]) | (!spx[i] & p[i]);
+			}
+		}
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("psdp cx={cx} cy={cy} pat=0x{pat:08x}"));
+		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(cy_u);
+		for &(va, len) in &self.scratch.rows_meta {
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
+		}
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
+	}
+
+	/// Guarded `BMF_1BPP -> BMF_16BPP` `XO_TABLE` blit for NT 4.0 `EngBitBlt`
+	/// (`0xeeee` SRCPAINT, `0xe2e2` DSPDxax with solid `pbo`). Covers 77% of NT 4.0 declines.
+	#[allow(clippy::too_many_arguments)]
+	fn rop_blit_1_to_16_impl(
+		&mut self,
+		ctx: &mut Ctx,
+		ti: usize,
+		pso_dst: u32,
+		pso_src: u32,
+		pco: u32,
+		pxlo: u32,
+		prcl_dst: u32,
+		pptl_src: u32,
+		pat16: u16,
+		rop4: u32,
+		ret_args: u32,
+	) -> Option<Outcome> {
+		if pso_dst == 0 || pso_src == 0 || prcl_dst == 0 || pptl_src == 0 || pxlo == 0 {
+			return Some(Outcome::Decline);
+		}
+		let dst_info = read_surf_info(ctx, pso_dst)?;
+		let src_info = read_surf_info_ex(ctx, pso_src)?;
+		if dst_info.fmt != BMF_16BPP || src_info.fmt != BMF_1BPP {
+			return Some(Outcome::Decline);
+		}
+		let xhdr = ctx.read_fixed::<0x14>(pxlo)?;
+		let fl = rd32(&xhdr, 0x04);
+		let c_entries = rd32(&xhdr, 0x0c) as usize;
+		let pul_xlate = rd32(&xhdr, 0x10);
+		if (fl & XO_TABLE) == 0 || pul_xlate == 0 || c_entries < 2 || c_entries > 256 {
+			return Some(Outcome::Decline);
+		}
+		let mut pal_bytes = [0u8; 8];
+		ctx.read_into(pul_xlate, &mut pal_bytes, &mut self.scratch.chunks)?;
+		let c0 = rd32(&pal_bytes, 0) as u16;
+		let c1 = rd32(&pal_bytes, 4) as u16;
+		let orig_dst = read_rect(ctx, prcl_dst)?;
+		let (mut sx, mut sy) = read_point(ctx, pptl_src)?;
+		let clipped = match clip_rect(ctx, pco, orig_dst)? {
+			Some(r) => r,
+			None => {
+				ctx.ret(1, ret_args)?;
+				return Some(Outcome::Return);
+			}
+		};
+		sx = sx.checked_add(clipped.0.checked_sub(orig_dst.0)?)?;
+		sy = sy.checked_add(clipped.1.checked_sub(orig_dst.1)?)?;
+		let cx = clipped.2.checked_sub(clipped.0)?;
+		let cy = clipped.3.checked_sub(clipped.1)?;
+		if cx <= 0 || cy <= 0 {
+			ctx.ret(1, ret_args)?;
+			return Some(Outcome::Return);
+		}
+		if !rect_in_surf(clipped, &dst_info) || !rect_in_surf((sx, sy, sx.checked_add(cx)?, sy.checked_add(cy)?), &src_info) {
+			return Some(Outcome::Decline);
+		}
+		let cx_u = cx as usize;
+		let cy_u = cy as usize;
+		let dst_row_bytes = cx_u.checked_mul(2)?;
+		if (dst_row_bytes as u64).checked_mul(cy_u as u64)? > MAX_BLIT_BYTES {
+			return Some(Outcome::Decline);
+		}
+		let sx_byte = (sx as usize) >> 3;
+		let sx_bit = (sx as usize) & 7;
+		let src_row_bytes = sx_bit.checked_add(cx_u)?.div_ceil(8);
+		let src_total = src_row_bytes.checked_mul(cy_u)?;
+		let dst_total = dst_row_bytes.checked_mul(cy_u)?;
+		let src0 = src_info.scan0 as i64 + sx_byte as i64 + sy as i64 * src_info.delta;
+		let dst0 = dst_info.scan0 as i64 + clipped.0 as i64 * 2 + clipped.1 as i64 * dst_info.delta;
+		self.scratch.src_buf.resize(src_total, 0);
+		self.scratch.dst_buf.resize(dst_total, 0);
+		self.scratch.rows_meta.clear();
+		self.scratch.rows_meta.reserve(cy_u);
+		for y in 0..cy_u {
+			let sv = row_va(src0, src_info.delta, y as i64, src_row_bytes)?;
+			let dv = row_va(dst0, dst_info.delta, y as i64, dst_row_bytes)?;
+			ctx.read_into(sv, &mut self.scratch.src_buf[y * src_row_bytes..(y + 1) * src_row_bytes], &mut self.scratch.chunks)?;
+			ctx.read_into(dv, &mut self.scratch.dst_buf[y * dst_row_bytes..(y + 1) * dst_row_bytes], &mut self.scratch.chunks)?;
+			self.scratch.rows_meta.push((dv, dst_row_bytes));
+		}
+		for y in 0..cy_u {
+			let sr = &self.scratch.src_buf[y * src_row_bytes..(y + 1) * src_row_bytes];
+			let dr = &mut self.scratch.dst_buf[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+			for x in 0..cx_u {
+				let si = sx_bit + x;
+				let s16 = if (sr[si >> 3] & (0x80 >> (si & 7))) != 0 { c1 } else { c0 };
+				let off = x * 2;
+				let d16 = u16::from_le_bytes([dr[off], dr[off + 1]]);
+				let out = match rop4 {
+					ROP4_SRCPAINT => d16 | s16,
+					ROP4_DSPDXAX => (s16 & pat16) | (!s16 & d16),
+					_ => return Some(Outcome::Decline),
+				};
+				dr[off..off + 2].copy_from_slice(&out.to_le_bytes());
+			}
+		}
+		if self.diff {
+			let rows = self.scratch.rows_meta.clone();
+			let expected = self.scratch.dst_buf[..dst_total].to_vec();
+			return self.begin_diff(ctx, ti, rows, expected, format!("rop1to16 rop4=0x{rop4:04x} cx={cx} cy={cy}"));
+		}
+		self.scratch.flat_dst_chunks.clear();
+		self.scratch.dst_row_ranges.clear();
+		self.scratch.dst_row_ranges.reserve(cy_u);
+		for &(va, len) in &self.scratch.rows_meta {
+			let range = ctx.append_chunks_into(va, len, true, &mut self.scratch.flat_dst_chunks)?;
+			self.scratch.dst_row_ranges.push(range);
+		}
+		for (y, (&(_, len), &(start, end))) in self.scratch.rows_meta.iter().zip(&self.scratch.dst_row_ranges).enumerate() {
+			ctx.write_pretranslated(&self.scratch.dst_buf[y * len..(y + 1) * len], &self.scratch.flat_dst_chunks[start..end])?;
+		}
+		ctx.ret(1, ret_args)?;
+		Some(Outcome::Return)
 	}
 
 	/// `EngBitBlt(psoTrg, psoSrc, psoMask, pco, pxlo, prclTrg, pptlSrc, pptlMask, pbo,
@@ -2470,24 +3212,83 @@ impl Win32kHle {
 		let pxlo = ctx.arg(4)?;
 		let prcl_dst = ctx.arg(5)?;
 		let pptl_src = ctx.arg(6)?;
+		let pptl_mask = ctx.arg(7)?;
 		let pbo = ctx.arg(8)?;
 		let rop4 = ctx.arg(10)?;
 		if pso_mask != 0 {
-			return Some(Outcome::Decline);
+			let res = match rop4 {
+				ROP4_MASK_SRCCOPY_FG => self.masked_copy_32_impl(ctx, ti, pso_dst, pso_src, pso_mask, pco, pxlo, prcl_dst, pptl_src, pptl_mask, true, 11),
+				ROP4_MASK_SRCCOPY_BG => self.masked_copy_32_impl(ctx, ti, pso_dst, pso_src, pso_mask, pco, pxlo, prcl_dst, pptl_src, pptl_mask, false, 11),
+				_ => Some(Outcome::Decline),
+			};
+			if !matches!(res, Some(Outcome::Return)) {
+				self.log_bitblt_decline(ctx, "mask", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, None);
+			}
+			return res;
 		}
-		match rop4 {
-			ROP4_SRCCOPY => self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 11),
-			ROP4_BLACKNESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0x0000_0000, ROP4_BLACKNESS, 11),
-			ROP4_WHITENESS => self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0xffff_ffff, ROP4_WHITENESS, 11),
+		let (helper, res) = match rop4 {
+			ROP4_SRCCOPY => ("copy_bits_impl", self.copy_bits_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 11)),
+			ROP4_SRCPAINT => {
+				let r32 = self.rop_blit_32_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, rop4, 11);
+				if matches!(r32, Some(Outcome::Return)) {
+					("rop_blit_32_impl", r32)
+				} else {
+					("rop_blit_1_to_16_impl", self.rop_blit_1_to_16_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, 0, rop4, 11))
+				}
+			}
+			ROP4_PSDPXAX if pbo != 0 => {
+				let color = ctx.u32(pbo)?;
+				if color == 0xffff_ffff {
+					self.log_bitblt_decline(ctx, "non_solid_brush", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, Some(color));
+					return Some(Outcome::Decline);
+				}
+				("psdp_blit_32_impl", self.psdp_blit_32_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, color, 11))
+			}
+			ROP4_DSPDXAX if pbo != 0 => {
+				let color = ctx.u32(pbo)?;
+				if color == 0xffff_ffff {
+					self.log_bitblt_decline(ctx, "non_solid_brush", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, Some(color));
+					return Some(Outcome::Decline);
+				}
+				("rop_blit_1_to_16_impl", self.rop_blit_1_to_16_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, color as u16, rop4, 11))
+			}
+			ROP4_NOTSRCCOPY | ROP4_SRCINVERT | ROP4_SRCAND => (
+				"rop_blit_32_impl",
+				self.rop_blit_32_impl(ctx, ti, pso_dst, pso_src, pco, pxlo, prcl_dst, pptl_src, rop4, 11),
+			),
+			ROP4_BLACKNESS => ("solid_fill_32_black", self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0x0000_0000, ROP4_BLACKNESS, 11)),
+			ROP4_WHITENESS => ("solid_fill_32_white", self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0xffff_ffff, ROP4_WHITENESS, 11)),
+			ROP4_DSTINVERT => ("xor_fill_32_dstinvert", self.xor_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, 0xffff_ffff, ROP4_DSTINVERT, 11)),
+			ROP4_PATINVERT if pbo != 0 => {
+				let color = ctx.u32(pbo)?;
+				if color == 0xffff_ffff {
+					self.log_bitblt_decline(ctx, "non_solid_brush", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, Some(color));
+					return Some(Outcome::Decline);
+				}
+				("xor_fill_32_patinvert", self.xor_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, color, ROP4_PATINVERT, 11))
+			}
 			ROP4_PATCOPY if pbo != 0 => {
 				let color = ctx.u32(pbo)?;
 				if color == 0xffff_ffff {
+					self.log_bitblt_decline(ctx, "non_solid_brush", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, Some(color));
 					return Some(Outcome::Decline);
 				}
-				self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, color, ROP4_PATCOPY, 11)
+				("solid_fill_32_pat", self.solid_fill_32_impl(ctx, ti, pso_dst, pco, prcl_dst, color, ROP4_PATCOPY, 11))
 			}
-			_ => Some(Outcome::Decline),
+			ROP4_PATCOPY | ROP4_PATINVERT => {
+				self.log_bitblt_decline(ctx, "null_pbo", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, None);
+				return Some(Outcome::Decline);
+			}
+			_ => {
+				self.log_bitblt_decline(ctx, "unsupported_rop4", rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, None);
+				return Some(Outcome::Decline);
+			}
+		};
+		if !matches!(res, Some(Outcome::Return)) {
+			let color = if matches!(rop4, ROP4_PATCOPY | ROP4_PATINVERT) && pbo != 0 { ctx.u32(pbo) } else { None };
+			self.log_bitblt_decline(ctx, helper, rop4, pso_dst, pso_src, pso_mask, pco, pxlo, pbo, color);
 		}
+		res
 	}
 
 	/// `EngAlphaBlend(psoDest, psoSrc, pco, pxlo, prclDest, prclSrc, pBlendObj)` (7 stdcall args).
@@ -3038,6 +3839,50 @@ fn row_va(base: i64, delta: i64, y: i64, len: usize) -> Option<u32> {
 		return None;
 	}
 	Some(addr as u32)
+}
+
+/// Copies `dst.len()` bytes of 32bpp pixels from `src` starting at pixel `start_px`, wrapping to
+/// index 0 whenever the end of `src` is reached (matches 0xbf816f3b..0xbf816f60).
+fn fill_wrapped_s32_row(src: &[u8], dst: &mut [u8], start_px: usize) {
+	let src_len = src.len();
+	if src_len == 0 || dst.is_empty() {
+		return;
+	}
+	let mut src_off = (start_px * 4) % src_len;
+	let mut written = 0usize;
+	while written < dst.len() {
+		let take = (src_len - src_off).min(dst.len() - written);
+		dst[written..written + take].copy_from_slice(&src[src_off..src_off + take]);
+		written += take;
+		src_off = 0;
+	}
+}
+
+/// Scales 32bpp pixels using the exact 0.32 fixed-point DDA accumulator from 0xbf817225..0xbf817243.
+fn scale_dda_s32_row(
+	src: &[u8],
+	dst: &mut [u8],
+	mut rel_idx: i64,
+	frac: u32,
+	d_frac: u32,
+	d_int: i32,
+) -> Option<()> {
+	let src_px = (src.len() / 4) as i64;
+	let mut acc = frac as u64;
+	let step_frac = d_frac as u64;
+	let step_int = d_int as i64;
+	for out in dst.chunks_exact_mut(4) {
+		if rel_idx < 0 || rel_idx >= src_px {
+			return None;
+		}
+		let off = (rel_idx as usize) * 4;
+		out.copy_from_slice(&src[off..off + 4]);
+		let next = acc + step_frac;
+		let carry = (next >> 32) as i64;
+		acc = next & 0xffff_ffff;
+		rel_idx = rel_idx.checked_add(step_int + carry)?;
+	}
+	Some(())
 }
 
 fn read_surf_info(ctx: &mut Ctx, so: u32) -> Option<SurfInfo> {
@@ -3904,9 +4749,95 @@ mod tests {
 		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
 		assert_eq!(&ctx.hw.ram[dst_bits as usize + 60..dst_bits as usize + 64], &0x0011_2233u32.to_le_bytes());
 
+		// EngBitBlt DSTINVERT / PATINVERT solid XOR fills
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, rc_dst, 0, 0, 0, 0, ROP4_DSTINVERT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &(!0x0011_2233u32).to_le_bytes());
+
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, rc_dst, 0, 0, pbo, 0, ROP4_PATINVERT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &((!0x0011_2233u32) ^ 0x0011_2233u32).to_le_bytes());
+
+		// EngBitBlt NOTSRCCOPY / SRCINVERT / SRCAND / SRCPAINT
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_dst, pt_src, 0, 0, 0, ROP4_NOTSRCCOPY]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &(!0x00a0_0000u32).to_le_bytes());
+
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_dst, pt_src, 0, 0, 0, ROP4_SRCINVERT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0xffff_ffffu32.to_le_bytes());
+
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_dst, pt_src, 0, 0, 0, ROP4_SRCAND]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00a0_0000u32.to_le_bytes());
+
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_dst, pt_src, 0, 0, 0, ROP4_SRCPAINT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00a0_0000u32.to_le_bytes());
+
+		// PATINVERT with mask=0 is a validated no-op.
+		let zero_pbo = 0x12_0264u32;
+		ctx.hw.ram[zero_pbo as usize..zero_pbo as usize + 4].copy_from_slice(&0u32.to_le_bytes());
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, rc_dst, 0, 0, zero_pbo, 0, ROP4_PATINVERT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00a0_0000u32.to_le_bytes());
+
+		// Bottom-up DIB (negative delta) DSTINVERT + DC_RECT clip inside dst bounds.
+		let pco_va = 0x12_0380u32;
+		let oob_rc = 0x12_03a0u32;
+		write_surf(&mut ctx.hw.ram, dst_surf, 4, 4, dst_bits + 48, -16, BMF_32BPP, 0);
+		write_rect(&mut ctx.hw.ram, oob_rc, -2, 0, 2, 1);
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, oob_rc, 0, 0, 0, 0, ROP4_DSTINVERT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Decline)));
+		ctx.hw.ram[pco_va as usize..pco_va as usize + 0x18].fill(0);
+		write_rect(&mut ctx.hw.ram, pco_va + 4, 0, 0, 1, 1);
+		ctx.hw.ram[pco_va as usize + 0x14] = DC_RECT;
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, pco_va, 0, oob_rc, 0, 0, 0, 0, ROP4_DSTINVERT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize + 48..dst_bits as usize + 52], &(!0x00a0_000cu32).to_le_bytes());
+		write_surf(&mut ctx.hw.ram, dst_surf, 4, 4, dst_bits, 16, BMF_32BPP, 0);
+
+		// Masked 1bpp EngBitBlt (0xaacc fg=SRCCOPY, 0xccaa bg=SRCCOPY).
+		let mask_surf = 0x12_03c0u32;
+		let mask_bits = 0x12_0400u32;
+		let pt_mask = 0x12_0420u32;
+		write_surf(&mut ctx.hw.ram, mask_surf, 4, 4, mask_bits, 1, BMF_1BPP, 0);
+		ctx.hw.ram[mask_bits as usize..mask_bits as usize + 4].copy_from_slice(&[0xa0, 0x00, 0x00, 0x00]); // row 0: 1010
+		ctx.hw.ram[pt_mask as usize..pt_mask as usize + 8].copy_from_slice(&[0; 8]);
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, rc_dst, 0, 0, pbo, 0, ROP4_PATCOPY]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, mask_surf, 0, 0, rc_dst, pt_src, pt_mask, 0, 0, ROP4_MASK_SRCCOPY_FG]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00a0_0000u32.to_le_bytes()); // bit 1 -> src
+		assert_eq!(&ctx.hw.ram[dst_bits as usize + 4..dst_bits as usize + 8], &0x0011_2233u32.to_le_bytes()); // bit 0 -> keep dst
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, rc_dst, 0, 0, pbo, 0, ROP4_PATCOPY]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, mask_surf, 0, 0, rc_dst, pt_src, pt_mask, 0, 0, ROP4_MASK_SRCCOPY_BG]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x0011_2233u32.to_le_bytes()); // bit 1 -> keep dst
+		assert_eq!(&ctx.hw.ram[dst_bits as usize + 4..dst_bits as usize + 8], &0x00a0_0001u32.to_le_bytes()); // bit 0 -> src
+
+		// Restore dst[0] to 0x0011_2233 for the EngTransparentBlt skip assertion below.
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, 0, 0, 0, 0, rc_dst, 0, 0, pbo, 0, ROP4_PATCOPY]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+
 		// EngBitBlt declines unsupported ROP4
 		ctx.cpu.gpr[4] = 0x11_0000;
-		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_dst, pt_src, 0, 0, 0, 0x6666]);
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_dst, pt_src, 0, 0, 0, 0x1234]);
 		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Decline)));
 
 		// EngTransparentBlt skips matching key pixels
@@ -3946,6 +4877,49 @@ mod tests {
 		assert!(matches!(hle.eng_gradient_fill(&mut ctx, 0), Some(Outcome::Return)));
 		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0u32.to_le_bytes());
 		assert_eq!(u32::from_le_bytes(ctx.hw.ram[dst_bits as usize + 12..dst_bits as usize + 16].try_into().unwrap()), 0x00bf_bfbf);
+
+		// 1bpp -> 16bpp XO_TABLE SRCPAINT (0xeeee) and DSPDxax (0xe2e2) for NT 4.0.
+		let d16_surf = 0x12_0440u32;
+		let d16_bits = 0x12_0480u32;
+		let s1_surf = 0x12_04a0u32;
+		let s1_bits = 0x12_04e0u32;
+		let xlo_va = 0x12_0500u32;
+		let pal_va = 0x12_0520u32;
+		let pat16_pbo = 0x12_0540u32;
+		write_surf(&mut ctx.hw.ram, d16_surf, 4, 1, d16_bits, 8, BMF_16BPP, 0);
+		write_surf(&mut ctx.hw.ram, s1_surf, 4, 1, s1_bits, 1, BMF_1BPP, 0);
+		write_rect(&mut ctx.hw.ram, rc_src, 0, 0, 4, 1);
+		// dst16: [0x1234, 0x1234, 0x0000, 0x000f]; src1: 1010 -> c1, c0, c1, c0
+		ctx.hw.ram[d16_bits as usize..d16_bits as usize + 8].copy_from_slice(&[0x34, 0x12, 0x34, 0x12, 0x00, 0x00, 0x0f, 0x00]);
+		ctx.hw.ram[s1_bits as usize] = 0xa0;
+		ctx.hw.ram[xlo_va as usize..xlo_va as usize + 0x14].fill(0);
+		ctx.hw.ram[xlo_va as usize + 0x04..xlo_va as usize + 0x08].copy_from_slice(&XO_TABLE.to_le_bytes());
+		ctx.hw.ram[xlo_va as usize + 0x0c..xlo_va as usize + 0x10].copy_from_slice(&2u32.to_le_bytes());
+		ctx.hw.ram[xlo_va as usize + 0x10..xlo_va as usize + 0x14].copy_from_slice(&pal_va.to_le_bytes());
+		ctx.hw.ram[pal_va as usize..pal_va as usize + 4].copy_from_slice(&0x0000u32.to_le_bytes());
+		ctx.hw.ram[pal_va as usize + 4..pal_va as usize + 8].copy_from_slice(&0xffffu32.to_le_bytes());
+		ctx.hw.ram[pat16_pbo as usize..pat16_pbo as usize + 4].copy_from_slice(&0x5678u32.to_le_bytes());
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[d16_surf, s1_surf, 0, 0, xlo_va, rc_src, pt_src, 0, pat16_pbo, 0, ROP4_DSPDXAX]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[d16_bits as usize..d16_bits as usize + 8], &[0x78, 0x56, 0x34, 0x12, 0x78, 0x56, 0x0f, 0x00]);
+		ctx.hw.ram[pal_va as usize + 4..pal_va as usize + 8].copy_from_slice(&0x00f0u32.to_le_bytes());
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[d16_surf, s1_surf, 0, 0, xlo_va, rc_src, pt_src, 0, pat16_pbo, 0, ROP4_SRCPAINT]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[d16_bits as usize..d16_bits as usize + 8], &[0xf8, 0x56, 0x34, 0x12, 0xf8, 0x56, 0x0f, 0x00]);
+
+		// 32bpp PSDPxax (0xb8b8): (S & D) | (!S & P) with solid brush.
+		let psdp_pat = 0x0011_2233u32;
+		ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4].copy_from_slice(&0x00aa_bbccu32.to_le_bytes());
+		ctx.hw.ram[src_bits as usize..src_bits as usize + 4].copy_from_slice(&0x00ff_00ffu32.to_le_bytes());
+		ctx.hw.ram[pbo as usize..pbo as usize + 4].copy_from_slice(&psdp_pat.to_le_bytes());
+		write_rect(&mut ctx.hw.ram, rc_src, 0, 0, 1, 1);
+		ctx.cpu.gpr[4] = 0x11_0000;
+		push_stdcall_frame(&mut ctx.hw.ram, 0x11_0000, 0x15_0000, &[dst_surf, src_surf, 0, 0, 0, rc_src, pt_src, 0, pbo, 0, ROP4_PSDPXAX]);
+		assert!(matches!(hle.eng_bit_blt(&mut ctx, 0), Some(Outcome::Return)));
+		assert_eq!(&ctx.hw.ram[dst_bits as usize..dst_bits as usize + 4], &0x00aa_22ccu32.to_le_bytes());
+		ctx.hw.ram[src_bits as usize..src_bits as usize + 4].copy_from_slice(&0x00a0_0000u32.to_le_bytes());
 
 		// Unmapped surface pointer returns None (clean decline in callback)
 		write_surf(&mut ctx.hw.ram, dst_surf, 4, 4, 0xdead_0000, 16, BMF_32BPP, 0);
@@ -4100,5 +5074,53 @@ mod tests {
 			u32::from_le_bytes(ctx.hw.ram[0x10_fffc..0x11_0000].try_into().unwrap()),
 			0x1234_5678
 		);
+	}
+
+	#[test]
+	fn fill_wrapped_s32_row_matches_guest_wrap_loop() {
+		// 4-pixel pattern row (16 bytes), start at pixel 2, copy 10 pixels (40 bytes).
+		let src_px: [u32; 4] = [0x0011_2233, 0x0044_5566, 0x0077_8899, 0x00aa_bbcc];
+		let mut src = Vec::with_capacity(16);
+		for p in src_px {
+			src.extend_from_slice(&p.to_le_bytes());
+		}
+		let mut dst = vec![0u8; 40];
+		fill_wrapped_s32_row(&src, &mut dst, 2);
+		for i in 0..10 {
+			let got = u32::from_le_bytes(dst[i * 4..i * 4 + 4].try_into().unwrap());
+			assert_eq!(got, src_px[(2 + i) % 4], "mismatch at pixel {i}");
+		}
+		// Exact single-pixel wrap boundary (start at last pixel, copy 5 pixels).
+		let mut dst2 = vec![0u8; 20];
+		fill_wrapped_s32_row(&src, &mut dst2, 3);
+		for i in 0..5 {
+			let got = u32::from_le_bytes(dst2[i * 4..i * 4 + 4].try_into().unwrap());
+			assert_eq!(got, src_px[(3 + i) % 4], "mismatch at boundary pixel {i}");
+		}
+	}
+
+	#[test]
+	fn scale_dda_s32_row_matches_x86_accumulator() {
+		let src_px: [u32; 4] = [0x0010_2030, 0x0040_5060, 0x0070_8090, 0x00a0_b0c0];
+		let mut src = Vec::with_capacity(16);
+		for p in src_px {
+			src.extend_from_slice(&p.to_le_bytes());
+		}
+		// Forward stretch: 0.5 px/step (frac=0x8000_0000, d_frac=0x8000_0000, d_int=0) over 6 px.
+		let mut dst = vec![0u8; 24];
+		scale_dda_s32_row(&src, &mut dst, 0, 0x8000_0000, 0x8000_0000, 0).unwrap();
+		let expect_fwd = [src_px[0], src_px[1], src_px[1], src_px[2], src_px[2], src_px[3]];
+		for i in 0..6 {
+			let got = u32::from_le_bytes(dst[i * 4..i * 4 + 4].try_into().unwrap());
+			assert_eq!(got, expect_fwd[i], "fwd mismatch at {i}");
+		}
+		// Reverse stretch: d_int=-1, d_frac=0x8000_0000, frac=0 (steps: -1, 0, -1, 0 -> indices 3,2,2,1,1).
+		let mut dst_rev = vec![0u8; 20];
+		scale_dda_s32_row(&src, &mut dst_rev, 3, 0, 0x8000_0000, -1).unwrap();
+		let expect_rev = [src_px[3], src_px[2], src_px[2], src_px[1], src_px[1]];
+		for i in 0..5 {
+			let got = u32::from_le_bytes(dst_rev[i * 4..i * 4 + 4].try_into().unwrap());
+			assert_eq!(got, expect_rev[i], "rev mismatch at {i}");
+		}
 	}
 }

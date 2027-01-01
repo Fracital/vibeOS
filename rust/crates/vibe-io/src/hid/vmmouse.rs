@@ -53,7 +53,9 @@ pub fn scale_to_vmmouse_coord(coord: f64, screen_size: u32) -> u16 {
     }
     let span = (screen_size - 1) as f64;
     let clamped = coord.round().clamp(0.0, span);
-    ((clamped * 65535.0) / span).round().clamp(0.0, 65535.0) as u16
+    // Center within the pixel bucket so guest drivers computing (raw * screen_size) >> 16
+    // land on the exact pixel instead of truncating 1px short (e.g. Win95 vmmouse.vxd).
+    (((clamped + 0.5) * 65536.0) / (screen_size as f64)).floor().clamp(0.0, 65535.0) as u16
 }
 
 /// Encode standard button mask (bit0=L, bit1=R, bit2=M) into VMMouse status word.

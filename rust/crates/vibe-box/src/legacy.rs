@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use crate::engine::{CpuState, Engine, EngineProfileProbe, RunStats};
@@ -308,29 +308,261 @@ fn is_brotli_url(url: &str) -> bool {
 	url.split(['?', '#']).next().unwrap_or(url).ends_with(".br")
 }
 
-fn fetch_pack_file(url: &str, file: &Path) -> bool {
-	if is_pack_url_failed(url) {
-		return false;
+struct InFlightState {
+	mu: Mutex<HashSet<String>>,
+	cv: Condvar,
+}
+
+fn in_flight_packs() -> &'static InFlightState {
+	static STATE: OnceLock<InFlightState> = OnceLock::new();
+	STATE.get_or_init(|| InFlightState {
+		mu: Mutex::new(HashSet::new()),
+		cv: Condvar::new(),
+	})
+}
+
+struct BatchInFlightGuard {
+	urls: Vec<String>,
+}
+
+impl Drop for BatchInFlightGuard {
+	fn drop(&mut self) {
+		let state = in_flight_packs();
+		if let Ok(mut set) = state.mu.lock() {
+			for u in &self.urls {
+				set.remove(u);
+			}
+		}
+		state.cv.notify_all();
 	}
+}
+
+static ACTIVE_PREFETCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_PREFETCH_BATCH_URLS: usize = 4;
+
+struct PrefetchActiveGuard;
+
+impl Drop for PrefetchActiveGuard {
+	fn drop(&mut self) {
+		ACTIVE_PREFETCH.fetch_sub(1, std::sync::atomic::Ordering::Release);
+	}
+}
+
+fn next_tmp_path(file: &Path) -> PathBuf {
 	static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+	let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+	file.with_extension(format!("{}.{}.tmp", std::process::id(), seq))
+}
+
+fn is_nonempty_file(path: &Path) -> bool {
+	std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+}
+
+fn file_len(path: &Path) -> u64 {
+	std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn is_transient_curl_exit(code: Option<i32>) -> bool {
+	matches!(code, Some(18 | 28 | 52 | 55 | 56 | 92))
+}
+
+fn parse_prefetch_parallel(claimed: &[(String, PathBuf)]) -> usize {
+	if let Some(v) = std::env::var("VIBE_VEXT_PREFETCH_PARALLEL")
+		.ok()
+		.and_then(|s| s.parse::<usize>().ok())
+		.filter(|&n| n > 0)
+	{
+		return v.min(MAX_PREFETCH_BATCH_URLS);
+	}
+	// pages.eli.gift currently terminates slow origin sockets after ~12-13 s over Wi-Fi;
+	// keep parallel downloads at 1 so each pack finishes more bytes before reset.
+	if claimed.iter().any(|(u, _)| u.contains("pages.eli.gift")) {
+		return 1;
+	}
+	MAX_PREFETCH_BATCH_URLS
+}
+
+fn run_curl_download(url: &str, tmp: &Path) -> bool {
+	// Resume with -C - across transient drops without letting curl --retry discard partial
+	// bytes (4.2-8 MiB packs need >3 resumes when origin sockets close every ~12-13 s).
+	const MAX_RESUME_ATTEMPTS: usize = 24;
+	const MAX_STALL_ATTEMPTS: usize = 3;
+	let mut stalls = 0usize;
+	let mut use_http1 = file_len(tmp) > 0;
+	let mut restarted_after_33 = false;
+	for _ in 0..MAX_RESUME_ATTEMPTS {
+		let before = file_len(tmp);
+		let mut cmd = std::process::Command::new("curl");
+		cmd.args([
+			"-fsSL", "--retry", "0",
+			"--connect-timeout", "8", "--max-time", "60",
+			"--speed-limit", "1024", "--speed-time", "12", "--keepalive-time", "10",
+		]);
+		if use_http1 {
+			cmd.arg("--http1.1");
+		}
+		if before > 0 {
+			cmd.args(["-C", "-"]);
+		}
+		let code = cmd.arg("-o").arg(tmp).arg(url).status().ok().and_then(|s| s.code());
+		if code == Some(0) {
+			return true;
+		}
+		if code == Some(33) {
+			let _ = std::fs::remove_file(tmp);
+			if restarted_after_33 {
+				return false;
+			}
+			restarted_after_33 = true;
+			use_http1 = true;
+			stalls = 0;
+			continue;
+		}
+		if !is_transient_curl_exit(code) {
+			return false;
+		}
+		use_http1 = true;
+		if file_len(tmp) > before {
+			stalls = 0;
+		} else {
+			stalls += 1;
+			if stalls >= MAX_STALL_ATTEMPTS {
+				return false;
+			}
+		}
+	}
+	false
+}
+
+fn fetch_pack_file(url: &str, file: &Path) -> bool {
+	let state = in_flight_packs();
+	{
+		let mut set = match state.mu.lock() {
+			Ok(g) => g,
+			Err(e) => e.into_inner(),
+		};
+		while set.contains(url) {
+			set = match state.cv.wait(set) {
+				Ok(g) => g,
+				Err(e) => e.into_inner(),
+			};
+		}
+		if is_nonempty_file(file) {
+			return true;
+		}
+		if is_pack_url_failed(url) {
+			return false;
+		}
+		set.insert(url.to_string());
+	}
+	let _guard = BatchInFlightGuard { urls: vec![url.to_string()] };
 	if let Some(dir) = file.parent() {
 		let _ = std::fs::create_dir_all(dir);
 	}
-	let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-	let tmp = file.with_extension(format!("{}.{}.tmp", std::process::id(), seq));
-	let ok = std::process::Command::new("curl")
-		.args(["-fsSL", "--retry", "1", "--connect-timeout", "5", "--max-time", "30", "-o"])
-		.arg(&tmp)
-		.arg(url)
-		.status()
-		.map(|s| s.success())
-		.unwrap_or(false);
-	if !ok || std::fs::rename(&tmp, file).is_err() {
+	let tmp = next_tmp_path(file);
+	let ok = run_curl_download(url, &tmp);
+	if !ok || !is_nonempty_file(&tmp) || std::fs::rename(&tmp, file).is_err() {
 		let _ = std::fs::remove_file(&tmp);
 		mark_pack_url_failed(url);
 		return false;
 	}
 	true
+}
+
+/// Prefetches up to 4 uncached extent packs in one multiplexed `curl -Z` transfer.
+/// Parses per-URL exit codes from `%{urlnum}|%{exitcode}|%{http_code}` so healthy shards are
+/// kept, HTTP 404 (exit 22) fails fast without retry, and only transient exits retry over HTTP/1.1.
+pub fn prefetch_packs(urls: Vec<String>) {
+	if ACTIVE_PREFETCH
+		.compare_exchange(0, 1, std::sync::atomic::Ordering::Acquire, std::sync::atomic::Ordering::Relaxed)
+		.is_err()
+	{
+		return;
+	}
+	let state = in_flight_packs();
+	let claimed: Vec<(String, PathBuf)> = {
+		let mut set = match state.mu.lock() {
+			Ok(g) => g,
+			Err(e) => e.into_inner(),
+		};
+		let mut out = Vec::with_capacity(MAX_PREFETCH_BATCH_URLS);
+		for url in urls {
+			if out.len() >= MAX_PREFETCH_BATCH_URLS {
+				break;
+			}
+			if is_pack_url_failed(&url) || set.contains(&url) {
+				continue;
+			}
+			let file = pack_cache_path(&url);
+			if is_nonempty_file(&file) {
+				continue;
+			}
+			set.insert(url.clone());
+			out.push((url, file));
+		}
+		out
+	};
+	if claimed.is_empty() {
+		ACTIVE_PREFETCH.fetch_sub(1, std::sync::atomic::Ordering::Release);
+		return;
+	}
+	let _ = std::thread::Builder::new().name("vext-prefetch".into()).spawn(move || {
+		let _active = PrefetchActiveGuard;
+		let _guard = BatchInFlightGuard { urls: claimed.iter().map(|(u, _)| u.clone()).collect() };
+		let parallel = parse_prefetch_parallel(&claimed).min(claimed.len()).max(1);
+		let parallel_s = parallel.to_string();
+		let mut items = Vec::with_capacity(claimed.len());
+		for (url, file) in claimed {
+			if let Some(dir) = file.parent() {
+				let _ = std::fs::create_dir_all(dir);
+			}
+			let tmp = next_tmp_path(&file);
+			items.push((url, file, tmp));
+		}
+		let mut cmd = std::process::Command::new("curl");
+		cmd.args([
+			"-fsSL", "-Z", "--parallel-immediate",
+			"--parallel-max", &parallel_s, "--parallel-max-host", &parallel_s,
+			"--connect-timeout", "8", "--max-time", "60", "--speed-limit", "1024", "--speed-time", "12", "--keepalive-time", "10",
+			"-w", "%{urlnum}|%{exitcode}|%{http_code}\n",
+		]);
+		for (url, _, tmp) in &items {
+			cmd.arg("-o").arg(tmp).arg(url);
+		}
+		let mut per_url_code: Vec<Option<i32>> = vec![None; items.len()];
+		let out = cmd.output().ok();
+		if let Some(o) = out {
+			for line in String::from_utf8_lossy(&o.stdout).lines() {
+				let mut parts = line.trim().split('|');
+				if let (Some(idx_s), Some(code_s)) = (parts.next(), parts.next()) {
+					if let (Ok(idx), Ok(code)) = (idx_s.parse::<usize>(), code_s.parse::<i32>()) {
+						if let Some(slot) = per_url_code.get_mut(idx) {
+							*slot = Some(code);
+						}
+					}
+				}
+			}
+		}
+		for ((url, file, tmp), code) in items.into_iter().zip(per_url_code.into_iter()) {
+			if code == Some(0) && is_nonempty_file(&tmp) {
+				if std::fs::rename(&tmp, &file).is_err() {
+					let _ = std::fs::remove_file(&tmp);
+					mark_pack_url_failed(&url);
+				}
+				continue;
+			}
+			if code.is_some() && !is_transient_curl_exit(code) {
+				let _ = std::fs::remove_file(&tmp);
+				mark_pack_url_failed(&url);
+				continue;
+			}
+			// Preserve partial bytes left by curl -Z so run_curl_download resumes with -C -.
+			if !run_curl_download(&url, &tmp) || !is_nonempty_file(&tmp) || std::fs::rename(&tmp, &file).is_err() {
+				let _ = std::fs::remove_file(&tmp);
+				mark_pack_url_failed(&url);
+			}
+		}
+	});
 }
 
 fn is_sidecar_fresh(raw_file: &Path, br_file: &Path) -> bool {
@@ -367,7 +599,7 @@ fn write_and_map_sidecar(raw_file: &Path, data: &[u8]) -> Option<memmap2::Mmap> 
 pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 	let file = pack_cache_path(url);
 	if !is_brotli_url(url) {
-		if !file.exists() {
+		if !is_nonempty_file(&file) {
 			if is_pack_url_failed(url) {
 				return None;
 			}
@@ -393,7 +625,7 @@ pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 		}
 	}
 
-	if !file.exists() {
+	if !is_nonempty_file(&file) {
 		if is_pack_url_failed(url) {
 			return None;
 		}
@@ -441,7 +673,7 @@ pub fn load_pack_cached(url: &str) -> Option<PackBuf> {
 /// decompressed here so the JS side never runs its brotli decoder.
 pub fn load_pack(url: &str) -> Option<Vec<u8>> {
 	let file = pack_cache_path(url);
-	if !file.exists() {
+	if !is_nonempty_file(&file) {
 		if is_pack_url_failed(url) {
 			return None;
 		}

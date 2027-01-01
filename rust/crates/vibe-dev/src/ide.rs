@@ -444,6 +444,14 @@ impl IdeController {
 		}
 	}
 
+	fn clear_irq(&mut self, ctx: &mut DevCtx) {
+		let had_irq = self.irq_pending;
+		self.irq_pending = false;
+		if had_irq && self.control & 0x02 == 0 {
+			ctx.irq.lower(self.irq);
+		}
+	}
+
 	fn ensure_buf(&mut self, n: usize) {
 		if self.buf.len() < n {
 			self.buf.resize(n, 0);
@@ -1265,7 +1273,7 @@ impl IdeController {
 			5 => if hob { self.hob_lba_high } else { self.lba_high },
 			6 => self.drive_head,
 			7 => {
-				self.irq_pending = false;
+				self.clear_irq(ctx);
 				if self.has_selected() { self.status } else { 0xFF }
 			}
 			_ => 0xFF,
@@ -1280,9 +1288,17 @@ impl IdeController {
 		if port == self.ctrl_port {
 			let prev = self.control & 0x04 != 0;
 			let next = v & 0x04 != 0;
+			let was_nien = self.control & 0x02 != 0;
+			let now_nien = v & 0x02 != 0;
+			let had_irq = self.irq_pending;
 			self.control = v;
 			if prev && !next {
 				self.software_reset();
+				if had_irq && !was_nien {
+					ctx.irq.lower(self.irq);
+				}
+			} else if !was_nien && now_nien && had_irq {
+				ctx.irq.lower(self.irq);
 			}
 			return;
 		}

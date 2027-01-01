@@ -954,6 +954,13 @@ export interface Hle64Telemetry {
 	readonly perTrap: Record<string, Hle64TrapStats>;
 }
 
+export type GuestHle64Profile = 'win11' | 'nt52' | 'auto';
+
+export function isNt52GuestHint(hint?: string | null): boolean {
+	if (!hint) return false;
+	return /winxp[-_ ]?x64|xp[-_ ]?x64|nt52|nt5\.2|2003.*x64/i.test(hint);
+}
+
 export interface GuestKernelHle64Options {
 	readonly trapOpcode?: Uint8Array;
 	readonly qpcFrequencyHz?: bigint;
@@ -961,7 +968,9 @@ export interface GuestKernelHle64Options {
 	readonly qpcStepTicks?: bigint;
 	readonly maxBootSleepMs?: number;
 	readonly maxDebugLogEntries?: number;
+	readonly profile?: GuestHle64Profile;
 	readonly registerDefaultWin11Traps?: boolean;
+	readonly registerDefaultNt52Traps?: boolean;
 	readonly dwmCompositionEnabled?: boolean;
 	readonly dwmColorizationColor?: number;
 	readonly dwmOpaqueBlend?: boolean;
@@ -987,6 +996,7 @@ export class GuestKernelHle64 {
 	readonly dwmCompositionEnabled: boolean;
 	readonly dwmColorizationColor: number;
 	readonly dwmOpaqueBlend: boolean;
+	readonly profile: GuestHle64Profile;
 
 	readonly shellHookWindows = new Set<bigint>();
 	taskmanWindow = 0n;
@@ -1024,8 +1034,20 @@ export class GuestKernelHle64 {
 		this.dwmColorizationColor = (options.dwmColorizationColor ?? DWM64_DEFAULT_COLORIZATION_COLOR) >>> 0;
 		this.dwmOpaqueBlend = options.dwmOpaqueBlend ?? true;
 
-		if (options.registerDefaultWin11Traps !== false) {
-			this.registerDefaultWin11Traps();
+		this.profile = options.profile ?? 'auto';
+		if (this.profile === 'nt52') {
+			// NT 5.2 x64 stays kernel-only so hot user-mode ntdll/msvcrt/kernel32/shell32/user32
+			// paths never hit UD2 traps (mirroring rust/crates/vibe-dev/src/hle64.rs:1509-1548).
+			if (options.registerDefaultNt52Traps !== false) {
+				this.registerDefaultNt52Traps();
+			}
+		} else {
+			if (options.registerDefaultWin11Traps !== false) {
+				this.registerDefaultWin11Traps();
+			}
+			if (options.registerDefaultNt52Traps ?? (options.registerDefaultWin11Traps !== false)) {
+				this.registerDefaultNt52Traps();
+			}
 		}
 	}
 
@@ -1904,6 +1926,162 @@ export class GuestKernelHle64 {
 			this.registerSpec({ moduleName: mod, exportName: 'memcmp', handler: crtMemcmpHandler, userMode: true });
 			this.registerSpec({ moduleName: mod, exportName: 'strlen', handler: crtStrlenHandler, userMode: true });
 			this.registerSpec({ moduleName: mod, exportName: 'wcslen', handler: crtWcslenHandler, userMode: true });
+		}
+	}
+
+	// NT 5.2 x64 (Windows XP Professional x64 SP2 / Server 2003 x64) kernel and HAL HRT traps.
+	// Adds HAL QPC forwarding, variadic DbgPrint, and CPL 0 ntoskrnl bulk memory/CRT fast paths.
+	registerDefaultNt52Traps(): void {
+		const stallHandler: Hle64Handler = (ctx) => {
+			const us = ctx.readArg32(0) ?? 0;
+			ctx.recordSavedUs(us);
+			return { kind: 'return', value: 0n };
+		};
+		const qpcHandler: Hle64Handler = (ctx) => {
+			const freqPtr = ctx.readArg(0);
+			if (freqPtr !== null && freqPtr !== 0n) {
+				if (!ctx.mem.writeU64(freqPtr, this.qpcFrequencyHz, { write: true })) {
+					return { kind: 'decline' };
+				}
+			}
+			return { kind: 'return', value: this.advanceQpc() };
+		};
+		const dbgPrintHandler: Hle64Handler = (ctx) => {
+			const fmtPtr = ctx.readArg(0) ?? 0n;
+			const format = fmtPtr !== 0n ? (ctx.mem.readCString(fmtPtr, 256) ?? '') : '';
+			if (this.debugLog.length >= this.maxDebugLogEntries) {
+				this.debugLog.shift();
+			}
+			this.debugLog.push({ componentId: 0, level: 0, format });
+			ctx.recordSavedUs(5);
+			return { kind: 'return', value: STATUS_SUCCESS };
+		};
+		const dbgPrintExHandler: Hle64Handler = (ctx) => {
+			const componentId = ctx.readArg32(0) ?? 0;
+			const level = ctx.readArg32(1) ?? 0;
+			const fmtPtr = ctx.readArg(2) ?? 0n;
+			const format = fmtPtr !== 0n ? (ctx.mem.readCString(fmtPtr, 256) ?? '') : '';
+			if (this.debugLog.length >= this.maxDebugLogEntries) {
+				this.debugLog.shift();
+			}
+			this.debugLog.push({ componentId, level, format });
+			ctx.recordSavedUs(5);
+			return { kind: 'return', value: STATUS_SUCCESS };
+		};
+		const kdNotPresentHandler: Hle64Handler = (ctx) => {
+			ctx.recordSavedUs(10);
+			return { kind: 'return', value: 1n };
+		};
+		const MAX_BULK64_BYTES = 16 * 1024 * 1024;
+		const readSafeLen = (raw: bigint | null): number | null => {
+			if (raw === null || raw > BigInt(MAX_BULK64_BYTES)) return null;
+			return Number(raw);
+		};
+		const rtlZeroMemoryHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const len = readSafeLen(ctx.readArg(1));
+			if (dst === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.fillBytes(dst, 0, len, { write: true, user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: 0n };
+		};
+		const rtlFillMemoryHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const len = readSafeLen(ctx.readArg(1));
+			const fill = ctx.readArg32(2);
+			if (dst === null || len === null || fill === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.fillBytes(dst, fill & 0xFF, len, { write: true, user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: 0n };
+		};
+		const rtlMoveMemoryHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const src = ctx.readArg(1);
+			const len = readSafeLen(ctx.readArg(2));
+			if (dst === null || src === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.moveBytes(dst, src, len, { user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: 0n };
+		};
+		const crtMemsetHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const fill = ctx.readArg32(1);
+			const len = readSafeLen(ctx.readArg(2));
+			if (dst === null || fill === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.fillBytes(dst, fill & 0xFF, len, { write: true, user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: dst };
+		};
+		const crtMemcpyHandler: Hle64Handler = (ctx) => {
+			const dst = ctx.readArg(0);
+			const src = ctx.readArg(1);
+			const len = readSafeLen(ctx.readArg(2));
+			if (dst === null || src === null || len === null) return { kind: 'decline' };
+			if (len > 0 && !ctx.mem.moveBytes(dst, src, len, { user: ctx.cpu.getCpl() === 3 })) {
+				return { kind: 'decline' };
+			}
+			ctx.recordSavedUs(Math.max(1, len >>> 10));
+			return { kind: 'return', value: dst };
+		};
+
+		this.registerSpec({ moduleName: 'hal.dll', exportName: 'KeQueryPerformanceCounter', handler: qpcHandler });
+		this.registerSpec({ moduleName: 'hal.dll', exportName: 'KeStallExecutionProcessor', handler: stallHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'KeStallExecutionProcessor', handler: stallHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'KeQueryPerformanceCounter', handler: qpcHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'DbgPrint', handler: dbgPrintHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'DbgPrintEx', handler: dbgPrintExHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'KdRefreshDebuggerNotPresent', handler: kdNotPresentHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'RtlZeroMemory', handler: rtlZeroMemoryHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'RtlFillMemory', handler: rtlFillMemoryHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'RtlMoveMemory', handler: rtlMoveMemoryHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'RtlCopyMemory', handler: rtlMoveMemoryHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'memset', handler: crtMemsetHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'memcpy', handler: crtMemcpyHandler });
+		this.registerSpec({ moduleName: 'ntoskrnl.exe', exportName: 'memmove', handler: crtMemcpyHandler });
+		const SPS64_ACCEPT_NOEXCLUDE = 2n;
+		const engSetPointerShape64Handler: Hle64Handler = (ctx) => {
+			const psoMask = ctx.readArg(1) ?? 0n;
+			const psoColor = ctx.readArg(2) ?? 0n;
+			const x = (ctx.readArg32(6) ?? 0) | 0;
+			const y = (ctx.readArg32(7) ?? 0) | 0;
+			if (psoMask === 0n && psoColor === 0n) {
+				this.cursor64.visible = false;
+			} else {
+				this.cursor64.visible = x !== -1;
+				if (x !== -1) {
+					this.cursor64.x = x;
+					this.cursor64.y = y;
+				}
+			}
+			this.cursor64.shapeSerial += 1;
+			ctx.recordSavedUs(25);
+			return { kind: 'return', value: SPS64_ACCEPT_NOEXCLUDE };
+		};
+		const engMovePointer64Handler: Hle64Handler = (ctx) => {
+			const x = (ctx.readArg32(1) ?? 0) | 0;
+			const y = (ctx.readArg32(2) ?? 0) | 0;
+			if (x === -1) {
+				this.cursor64.visible = false;
+			} else {
+				this.cursor64.visible = true;
+				this.cursor64.x = x;
+				this.cursor64.y = y;
+			}
+			this.cursor64.moveCount += 1;
+			ctx.recordSavedUs(12);
+			return { kind: 'return', value: 0n };
+		};
+		for (const win32kMod of ['win32k.sys', 'win32kfull.sys', 'win32kbase.sys']) {
+			this.registerSpec({ moduleName: win32kMod, exportName: 'EngSetPointerShape', handler: engSetPointerShape64Handler });
+			this.registerSpec({ moduleName: win32kMod, exportName: 'EngMovePointer', handler: engMovePointer64Handler });
 		}
 	}
 

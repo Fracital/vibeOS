@@ -678,10 +678,11 @@ export class VibeRustSession implements VmSession {
 				this.send({ type: 'micPcm', samples, sampleRate }, [samples.buffer]);
 			},
 		});
+		const winGuest = isWindowsGuest(config);
 		const guestDrawsCursor = guestDrawsSoftwareCursorByDefault(config);
 		this.cursor = new RustCursor(
 			() => this.canvas,
-			config.osFamily !== 'dos' && !guestDrawsCursor,
+			winGuest && !guestDrawsCursor,
 			/^(win7|win81|win10|win11)$/.test(config.osFamily),
 			guestDrawsCursor
 		);
@@ -692,6 +693,7 @@ export class VibeRustSession implements VmSession {
 	}
 
 	private defaultCursorSet(): string | null {
+		if (!isWindowsGuest(this.config)) return null;
 		const fam = this.config.osFamily;
 		if (fam === 'dos') return null;
 		const key = (this.config.presetKey ?? '').toLowerCase();
@@ -719,7 +721,7 @@ export class VibeRustSession implements VmSession {
 			this.cursor.refresh();
 			return;
 		}
-		if (active && this.config.osFamily !== 'dos' && !this.cursor.hasKnownCursor()) {
+		if (active && isWindowsGuest(this.config) && !this.cursor.hasKnownCursor()) {
 			const set = this.lastCursorSet ?? this.defaultCursorSet();
 			if (set) this.cursor.shape(this.cursorIconSet(set), this.lastCursorName || 'arrow', false);
 		}
@@ -1007,7 +1009,7 @@ export class VibeRustSession implements VmSession {
 				this.cursor.setGuestDrawsCursor(this.hostDomCursorActive ? false : ev.active);
 				break;
 			case 'hostLaunchApp':
-				// Guest-to-host app bouncing is disabled; guest executables run inside the VM.
+				this.callbacks.onHostLaunchApp?.(ev.appId);
 				break;
 			case 'hwndSync':
 				this.callbacks.onHwndSync?.(ev.event);

@@ -208,8 +208,11 @@ export class Ne2000Nic implements IoPortHandler {
 			if (this.memory) {
 				this.memory.raiseIrq(this.irq);
 			}
-		} else if (!want) {
+		} else if (!want && this.irqAsserted) {
 			this.irqAsserted = false;
+			if (this.memory) {
+				this.memory.lowerIrq(this.irq);
+			}
 		}
 	}
 
@@ -346,7 +349,9 @@ export class Ne2000Nic implements IoPortHandler {
 
 	private readData8(): number {
 		const val = this.readNicMem8(this.rsar);
-		this.advanceRemoteDma(1);
+		// Match vibe-dev ne2000.rs: step by 2 across doubled PROM bytes when DCR.WTS=1.
+		const step = (this.dcr & 0x01) !== 0 && this.rsar < 32 ? 2 : 1;
+		this.advanceRemoteDma(step);
 		return val;
 	}
 

@@ -72,6 +72,7 @@ pub const DISPI_MAX_BPP: u32 = 32;
 /// Mode numbers in the C000:0200 VBE mode table whose size follows the host display.
 pub const VBE_DYNAMIC_MODE_16BPP: u16 = 0x0160;
 pub const VBE_DYNAMIC_MODE_32BPP: u16 = 0x0161;
+pub const VBE_DYNAMIC_MODE_32BPP_ALT: u16 = 0x0162;
 pub const VBE_DEFAULT_PREFERRED_WIDTH: u32 = 1280;
 pub const VBE_DEFAULT_PREFERRED_HEIGHT: u32 = 720;
 
@@ -1058,7 +1059,10 @@ impl Svga {
 			if mode == 0 {
 				break;
 			}
-			if mode == VBE_DYNAMIC_MODE_16BPP || mode == VBE_DYNAMIC_MODE_32BPP {
+			if mode == VBE_DYNAMIC_MODE_16BPP
+				|| mode == VBE_DYNAMIC_MODE_32BPP
+				|| mode == VBE_DYNAMIC_MODE_32BPP_ALT
+			{
 				let bpp = if mode == VBE_DYNAMIC_MODE_16BPP { 16 } else { 32 };
 				write_vbe_mode_desc(ram, phys, VbeModeDesc { mode, width, height, bpp });
 			}

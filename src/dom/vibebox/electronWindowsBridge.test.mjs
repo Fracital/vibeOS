@@ -276,7 +276,7 @@ test('resolveWindowsEditionChrome maps all 15 Windows editions (0..=14) to exact
 		[5, 'win9x', 'vbe-era-win9x', 28, 20, 0, false],
 		[6, 'winxp', 'vbe-era-winxp', 30, 28, 8, false],
 		[7, 'win7', 'vbe-era-win7 vbe-era-winvista', 30, 30, 6, false],
-		[8, 'win7', 'vbe-era-win7', 40, 30, 6, false],
+		[8, 'win7', 'vbe-era-win7', 40, 28, 7, false],
 		[9, 'win81', 'vbe-era-win81', 40, 28, 0, true],
 		[10, 'win81', 'vbe-era-win81', 40, 28, 0, true],
 		[11, 'win10', 'vbe-era-win10', 40, 32, 0, false],
@@ -296,9 +296,9 @@ test('resolveWindowsEditionChrome maps all 15 Windows editions (0..=14) to exact
 		assert.equal(m.centeredTitle, centeredTitle, `centeredTitle mismatch for ${id}`);
 	}
 
-	// Win 7 Aero uses 47x20 Close button in the unified caption pill.
+	// Win 7 Aero uses 49x20 Close button matching win_exact_metrics.rs.
 	const win7 = resolveWindowsEditionChrome(8);
-	assert.equal(win7.closeButtonWidth, 47);
+	assert.equal(win7.closeButtonWidth, 49);
 	assert.equal(win7.closeButtonHeight, 20);
 
 	// Win 8.1 specifically uses 45x20 red Close button.

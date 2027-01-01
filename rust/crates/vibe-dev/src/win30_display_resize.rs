@@ -127,6 +127,11 @@ pub struct Win30DisplayResizer {
 	batch: Option<RealResizeBatch>,
 	pending_resize: Option<(u32, u32)>,
 	active_planar_size: Option<(u16, u16)>,
+	cached_disp_base: Option<u64>,
+	cached_d6_pinned: bool,
+	cached_d7_pinned: bool,
+	cached_d8_pinned: bool,
+	sync_seg_cooldown: u32,
 	pub log: Vec<String>,
 }
 
@@ -178,6 +183,11 @@ impl Win30DisplayResizer {
 		self.batch = None;
 		self.pending_resize = None;
 		self.active_planar_size = None;
+		self.cached_disp_base = None;
+		self.cached_d6_pinned = false;
+		self.cached_d7_pinned = false;
+		self.cached_d8_pinned = false;
+		self.sync_seg_cooldown = 0;
 	}
 
 	fn note(&mut self, msg: String) {
@@ -246,7 +256,13 @@ impl Win30DisplayResizer {
 			if handle == 0 {
 				return None;
 			}
-			let seg = hmap.get(&handle).copied().unwrap_or(handle);
+			let seg = if let Some(&s) = hmap.get(&handle) {
+				s
+			} else if handle >= 0x0500 {
+				handle
+			} else {
+				return None;
+			};
 			let size = smap.get(&seg).copied().unwrap_or(flen as u32);
 			Some((seg, size))
 		};
@@ -255,6 +271,9 @@ impl Win30DisplayResizer {
 		let (d3_seg, d3_sz) = resolve_seg(&mod_disp, 3)?;
 		let d4 = resolve_seg(&mod_disp, 4);
 		let d5 = resolve_seg(&mod_disp, 5);
+		let d6 = resolve_seg(&mod_disp, 6);
+		let d7 = resolve_seg(&mod_disp, 7);
+		let d8 = resolve_seg(&mod_disp, 8);
 		let d9 = resolve_seg(&mod_disp, 9);
 		let (gdi_ds_seg, gdi_ds_sz) = resolve_seg(&mod_gdi, mod_gdi.auto_ds as usize)?;
 		let (user_fix_seg, user_fix_sz) = resolve_seg(&mod_user, mod_user.auto_ds as usize - 1)?;
@@ -309,6 +328,16 @@ impl Win30DisplayResizer {
 		write_phys_u8(hw, d1_base + 0x0323, new_stride as u8);
 		write_phys_u16(hw, d1_base + 0x034E, new_h);
 
+		// Relocate VGA.DRV's hardcoded latch-scratch bytes (0xBFFC/0xBFF8) to 0xFFFC/0xFFF8
+		// so modes larger than 48 KiB (e.g. 944x532, 928x552, 800x600) do not render stray
+		// 8-pixel black/white horizontal dashes inside visible planar VRAM.
+		// 0xFEE0..0xFFFF is unused above MAX_PLANAR_BYTES (0xFC00) + cursor saves (0x02E0).
+		for idx1 in 1..=mod_disp.segs.len() {
+			if let Some((seg, sz)) = resolve_seg(&mod_disp, idx1) {
+				relocate_win30_latch_scratch(hw, (seg as u64) << 4, sz);
+			}
+		}
+
 		// Patch map_xy (0x0430..0x0448, 24 bytes): si = (ax >> 3) + si * new_stride (preserving dx).
 		let [slo, shi] = new_stride.to_le_bytes();
 		let map_xy_code: [u8; 24] = [
@@ -351,15 +380,20 @@ impl Win30DisplayResizer {
 			write_phys_u16(hw, d3_base + off, new_stride.saturating_sub(1));
 		}
 
-		// 3. Patch VGA.DRV movable segments 4, 5, 9 if loaded in conventional RAM.
+		// 3. Patch VGA.DRV movable/load-on-call segments 4, 5, 7, 8, 9 if loaded in conventional RAM.
+		// Segments 7 (+0xC7: mov ax, stride; mul [bp+0Eh]) and 8 (+0x16D: mov ax, stride; mul cx)
+		// are loaded on demand by Ellipse/Output callers (e.g. REVERSI.EXE) and default to stride 80.
+		let mut d4_pinned = false;
 		if let Some((seg, sz)) = d4 {
 			let base = (seg as u64) << 4;
 			if sz >= 0x10 && read_phys_u16(&hw.ram, base) == Some(0xA000) {
 				write_phys_u16(hw, base + 2, new_w);
 				write_phys_u16(hw, base + 4, new_h);
 				write_phys_u16(hw, base + 6, new_stride);
+				d4_pinned = true;
 			}
 		}
+		let mut d5_pinned = false;
 		if let Some((seg, sz)) = d5 {
 			let base = (seg as u64) << 4;
 			if sz >= 0xC0
@@ -372,8 +406,13 @@ impl Win30DisplayResizer {
 				write_phys_u16(hw, base + 0xA9, new_h);
 				write_phys_u16(hw, base + 0xAE, new_stride);
 				write_phys_u16(hw, base + 0xB8, new_w);
+				d5_pinned = true;
 			}
 		}
+		let d6_pinned = d6.is_some_and(|(seg, sz)| patch_win30_seg6(hw, (seg as u64) << 4, sz, new_w, new_h, new_stride));
+		let d7_pinned = d7.is_some_and(|(seg, sz)| patch_win30_seg7(hw, (seg as u64) << 4, sz, new_stride));
+		let d8_pinned = d8.is_some_and(|(seg, sz)| patch_win30_seg8(hw, (seg as u64) << 4, sz, new_stride));
+		let mut d9_pinned = false;
 		if let Some((seg, sz)) = d9 {
 			let base = (seg as u64) << 4;
 			if sz >= 0x13D0
@@ -384,8 +423,21 @@ impl Win30DisplayResizer {
 				write_phys_u16(hw, base + 0x0F93, new_stride);
 				write_phys_u16(hw, base + 0x13BA, new_stride);
 				write_phys_u16(hw, base + 0x13BF, new_stride);
+				d9_pinned = true;
 			}
 		}
+		// Clear SEG_DISCARDABLE (0x1000) only on segments actually loaded and patched so
+		// unloaded LOADONCALL segments are not locked before patch_win30_seg* runs.
+		for (idx1, ok) in [(4usize, d4_pinned), (5, d5_pinned), (6, d6_pinned), (7, d7_pinned), (8, d8_pinned), (9, d9_pinned)] {
+			if ok {
+				clear_win30_seg_discardable(hw, mod_disp.base, idx1);
+			}
+		}
+		self.cached_disp_base = Some(mod_disp.base);
+		self.cached_d6_pinned = d6_pinned;
+		self.cached_d7_pinned = d7_pinned;
+		self.cached_d8_pinned = d8_pinned;
+		self.sync_seg_cooldown = 0;
 
 		// 4. Patch live screen PDEVICEs in conventional RAM (bmType=0xA000, bmWidth=old_w, bmHeight=old_h, bmWidthBytes=old_stride).
 		let mut pa = 0x10000u64;
@@ -434,6 +486,31 @@ impl Win30DisplayResizer {
 				write_phys_u16(hw, a + 2, new_h);
 			}
 			off += 1;
+		}
+		// Clamp ptCursor immediately preceding rcCursorClip (10-byte WIN16_USER_PREFIX + x, y)
+		// so shrinking width/height never leaves ptCursor outside [0, new_w-1] x [0, new_h-1],
+		// which causes guest_mouse_sync to fall back to (-127,-127) PS/2 homing packets.
+		if user_fix_sz >= 32 {
+			const PREFIX: [u8; 10] = [0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+			let mut p = 10u32;
+			while p + 16 <= user_fix_sz {
+				let pa = user_fix_base + p as u64;
+				let mut hdr = [0u8; 10];
+				if hw.ram.read_phys(pa - 10, &mut hdr) && hdr == PREFIX {
+					let cx = read_phys_u16(&hw.ram, pa).unwrap_or(0) as i16;
+					let cy = read_phys_u16(&hw.ram, pa + 2).unwrap_or(0) as i16;
+					let nx = cx.clamp(0, new_w.saturating_sub(1) as i16);
+					let ny = cy.clamp(0, new_h.saturating_sub(1) as i16);
+					if nx != cx {
+						write_phys_u16(hw, pa, nx as u16);
+					}
+					if ny != cy {
+						write_phys_u16(hw, pa + 2, ny as u16);
+					}
+					break;
+				}
+				p += 1;
+			}
 		}
 
 		// 7. Patch USER DGROUP (rgwSysMet, rcScreen, rgptMinMax, Desktop WND).
@@ -529,40 +606,54 @@ impl Win30DisplayResizer {
 				if arrange_children {
 					let child = read_phys_u16(&hw.ram, user_ds_base + h as u64 + 0x02).unwrap_or(0);
 					if child != 0 {
+						// Clamp open MDI child panes to the updated MDICLIENT width/height before
+						// ArrangeIconicWindows so shrinking (e.g. 944x532 -> 928x552) does not
+						// trigger WS_HSCROLL/WS_VSCROLL over minimized group icon labels.
+						if (child as u32) + 0x34 <= user_ds_sz {
+							let ca = user_ds_base + child as u64;
+							let mc_l = read_phys_u16(&hw.ram, ca + 0x1E).unwrap_or(0) as i16;
+							let mc_t = read_phys_u16(&hw.ram, ca + 0x20).unwrap_or(0) as i16;
+							let mc_r = read_phys_u16(&hw.ram, ca + 0x22).unwrap_or(0) as i16;
+							let mc_b = read_phys_u16(&hw.ram, ca + 0x24).unwrap_or(0) as i16;
+							let new_mc_w = (mc_r.saturating_sub(mc_l) + (new_w as i16).saturating_sub(old_w as i16)).max(64);
+							let new_mc_h = (mc_b.saturating_sub(mc_t) + (new_h as i16).saturating_sub(old_h as i16)).max(48);
+							let mut gc = read_phys_u16(&hw.ram, ca + 0x02).unwrap_or(0);
+							for _ in 0..16 {
+								if gc == 0 || (gc as u32) + 0x34 > user_ds_sz {
+									break;
+								}
+								let ga = user_ds_base + gc as u64;
+								let g_style_lo = read_phys_u16(&hw.ram, ga + 0x2E).unwrap_or(0) as u32;
+								let g_style_hi = read_phys_u16(&hw.ram, ga + 0x30).unwrap_or(0) as u32;
+								let g_style = g_style_lo | (g_style_hi << 16);
+								if (g_style & WS_VISIBLE) != 0 && (g_style & WS_MINIMIZE) == 0 && (g_style & WS_MAXIMIZE) == 0 {
+									let gl = (read_phys_u16(&hw.ram, ga + 0x16).unwrap_or(0) as i16).saturating_sub(mc_l);
+									let gt = (read_phys_u16(&hw.ram, ga + 0x18).unwrap_or(0) as i16).saturating_sub(mc_t);
+									let gr = (read_phys_u16(&hw.ram, ga + 0x1A).unwrap_or(0) as i16).saturating_sub(mc_l);
+									let gb = (read_phys_u16(&hw.ram, ga + 0x1C).unwrap_or(0) as i16).saturating_sub(mc_t);
+									if gr > new_mc_w || gb > new_mc_h || gl < 0 || gt < 0 {
+										let gw = gr.saturating_sub(gl).max(64);
+										let gh = gb.saturating_sub(gt).max(48);
+										let cw = gw.min(new_mc_w);
+										let ch = gh.min(new_mc_h);
+										let cx = gl.clamp(0, new_mc_w.saturating_sub(cw));
+										let cy = gt.clamp(0, new_mc_h.saturating_sub(ch));
+										calls.push(Win16CallSpec {
+											sel: msel,
+											off: moff,
+											args: vec![gc, cx as u16, cy as u16, cw as u16, ch as u16, 0],
+										});
+									}
+								}
+								gc = read_phys_u16(&hw.ram, ga).unwrap_or(0);
+							}
+						}
 						if let Some((asel, aoff)) = fn_arrange {
 							calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![child] });
 						}
-						if let Some((isel, ioff)) = fn_inval {
-							calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![child, 0, 0, 1] });
-						}
-						if let Some((usel, uoff)) = fn_update {
-							calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![child] });
-						}
-						// Repaint visible MDI child panes (Progman group windows) so icons redraw cleanly
-						// while keeping bRepaint=0 on MoveWindow to avoid double-painting.
-						let mut gc = if (child as u32) + 0x34 <= user_ds_sz {
-							read_phys_u16(&hw.ram, user_ds_base + child as u64 + 0x02).unwrap_or(0)
-						} else {
-							0
-						};
-						for _ in 0..16 {
-							if gc == 0 || (gc as u32) + 0x34 > user_ds_sz {
-								break;
-							}
-							let ga = user_ds_base + gc as u64;
-							let g_style_lo = read_phys_u16(&hw.ram, ga + 0x2E).unwrap_or(0) as u32;
-							let g_style_hi = read_phys_u16(&hw.ram, ga + 0x30).unwrap_or(0) as u32;
-							let g_style = g_style_lo | (g_style_hi << 16);
-							if (g_style & WS_VISIBLE) != 0 {
-								if let Some((isel, ioff)) = fn_inval {
-									calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![gc, 0, 0, 1] });
-								}
-								if let Some((usel, uoff)) = fn_update {
-									calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![gc] });
-								}
-							}
-							gc = read_phys_u16(&hw.ram, ga).unwrap_or(0);
-						}
+						// Skip redundant InvalidateRect/UpdateWindow on child and MDI panes:
+						// the trailing InvalidateRect(0, 0, 0, 1) + UpdateWindow pass repaints
+						// the entire desktop and child hierarchy once in planar VGA.
 					}
 				}
 			}
@@ -647,7 +738,13 @@ impl Win30DisplayResizer {
 			if handle == 0 {
 				return None;
 			}
-			let seg = hmap.get(&handle).copied().unwrap_or(handle);
+			let seg = if let Some(&s) = hmap.get(&handle) {
+				s
+			} else if handle >= 0x0500 {
+				handle
+			} else {
+				return None;
+			};
 			let size = smap.get(&seg).copied().unwrap_or(flen as u32);
 			Some((seg, size))
 		};
@@ -688,6 +785,15 @@ impl Win30DisplayResizer {
 		let new_stride = new_w / 8;
 		let save_base = new_stride.checked_mul(new_h)?;
 		let save_base2 = save_base.checked_add(0x00A0)?;
+
+		// Relocate VGA.DRV hardcoded latch-scratch bytes (0xBFF8/0xBFFA..0xBFFF) to 0xFFF8..0xFFFF
+		// so resized planar modes > 48 KiB (e.g. 800x600, 944x532, 1008x512) do not paint stray
+		// black/blue horizontal dashes inside visible VRAM.
+		for idx1 in 1..=mod_disp.segs.len() {
+			if let Some((seg, sz)) = resolve_seg(&mod_disp, idx1) {
+				relocate_win203_latch_scratch(hw, (seg as u64) << 4, sz);
+			}
+		}
 
 		// 1. Patch Win2.03 VGA.DRV seg 1 (combined _TEXT + BitBlt + ExtTextOut).
 		for off in [0x00AAu64, 0x01DA, 0x0214] {
@@ -1183,7 +1289,13 @@ impl Win30DisplayResizer {
 						if handle == 0 {
 							return None;
 						}
-						let seg = hmap.get(&handle).copied().unwrap_or(handle);
+						let seg = if let Some(&s) = hmap.get(&handle) {
+							s
+						} else if handle >= 0x0500 {
+							handle
+						} else {
+							return None;
+						};
 						let size = smap.get(&seg).copied().unwrap_or(flen as u32);
 						Some((seg, size))
 					};
@@ -1201,14 +1313,17 @@ impl Win30DisplayResizer {
 					}
 					let target_stride = target_w / 8;
 					if mod_disp.segs.len() >= 10 {
+						let mut d4_pinned = false;
 						if let Some((seg, sz)) = resolve_seg(4) {
 							let base = (seg as u64) << 4;
 							if sz >= 0x10 && read_phys_u16(&hw.ram, base) == Some(0xA000) {
 								write_phys_u16(hw, base + 2, target_w);
 								write_phys_u16(hw, base + 4, target_h);
 								write_phys_u16(hw, base + 6, target_stride);
+								d4_pinned = true;
 							}
 						}
+						let mut d5_pinned = false;
 						if let Some((seg, sz)) = resolve_seg(5) {
 							let base = (seg as u64) << 4;
 							if sz >= 0xC0
@@ -1221,8 +1336,18 @@ impl Win30DisplayResizer {
 								write_phys_u16(hw, base + 0xA9, target_h);
 								write_phys_u16(hw, base + 0xAE, target_stride);
 								write_phys_u16(hw, base + 0xB8, target_w);
+								d5_pinned = true;
 							}
 						}
+						let d6_pinned = resolve_seg(6).is_some_and(|(seg, sz)| patch_win30_seg6(hw, (seg as u64) << 4, sz, target_w, target_h, target_stride));
+						let d7_pinned = resolve_seg(7).is_some_and(|(seg, sz)| patch_win30_seg7(hw, (seg as u64) << 4, sz, target_stride));
+						let d8_pinned = resolve_seg(8).is_some_and(|(seg, sz)| patch_win30_seg8(hw, (seg as u64) << 4, sz, target_stride));
+						self.cached_disp_base = Some(mod_disp.base);
+						self.cached_d6_pinned = d6_pinned;
+						self.cached_d7_pinned = d7_pinned;
+						self.cached_d8_pinned = d8_pinned;
+						self.sync_seg_cooldown = 0;
+						let mut d9_pinned = false;
 						if let Some((seg, sz)) = resolve_seg(9) {
 							let base = (seg as u64) << 4;
 							if sz >= 0x13D0
@@ -1233,6 +1358,12 @@ impl Win30DisplayResizer {
 								write_phys_u16(hw, base + 0x0F93, target_stride);
 								write_phys_u16(hw, base + 0x13BA, target_stride);
 								write_phys_u16(hw, base + 0x13BF, target_stride);
+								d9_pinned = true;
+							}
+						}
+						for (idx1, ok) in [(4usize, d4_pinned), (5, d5_pinned), (6, d6_pinned), (7, d7_pinned), (8, d8_pinned), (9, d9_pinned)] {
+							if ok {
+								clear_win30_seg_discardable(hw, mod_disp.base, idx1);
 							}
 						}
 					} else if mod_disp.segs.len() == 8 {
@@ -1273,6 +1404,85 @@ impl Win30DisplayResizer {
 		};
 		if cpu.sys.protected() || hw.svga.is_enabled() || !hw.vga.is_planar_mode() {
 			return;
+		}
+		if !(self.cached_d6_pinned && self.cached_d7_pinned && self.cached_d8_pinned) {
+			if self.sync_seg_cooldown > 0 {
+				self.sync_seg_cooldown -= 1;
+			} else {
+				// Check on every slice while seg 6/7/8 are still unpinned so Clock/Paintbrush/Reversi
+				// cannot draw 60 frames with unpatched stride=80 before cooldown expires.
+				self.sync_seg_cooldown = 0;
+				let disp_base = self.cached_disp_base.or_else(|| {
+					let m = find_real_ne_module(&hw.ram, "DISPLAY")?;
+					(m.segs.len() >= 10).then_some(m.base)
+				});
+				if let Some(ne_base) = disp_base {
+					self.cached_disp_base = Some(ne_base);
+					let seg_cnt = read_phys_u16(&hw.ram, ne_base + 0x1C).unwrap_or(0) as usize;
+					if seg_cnt >= 10 {
+						if let Some(seg_tab_off) = read_phys_u16(&hw.ram, ne_base + 0x22) {
+							let seg1_hdl = read_phys_u16(&hw.ram, ne_base + seg_tab_off as u64 + 8).unwrap_or(0);
+							if seg1_hdl >= 0x0500 {
+								if let Some((hmap, smap)) = build_global_heap_maps(&hw.ram, seg1_hdl) {
+									let target_stride = target_w / 8;
+									let (seg6_info, seg7_info, seg8_info) = {
+										let resolve_idx = |idx1: usize| -> Option<(u16, u32)> {
+											let ent = ne_base + seg_tab_off as u64 + ((idx1 - 1) as u64) * 10;
+											let flen = read_phys_u16(&hw.ram, ent + 2).unwrap_or(0) as u32;
+											let hdl = read_phys_u16(&hw.ram, ent + 8).unwrap_or(0);
+											if hdl == 0 {
+												return None;
+											}
+											let seg = if let Some(&s) = hmap.get(&hdl) {
+												s
+											} else if hdl >= 0x0500 {
+												hdl
+											} else {
+												return None;
+											};
+											let sz = smap.get(&seg).copied().unwrap_or(flen);
+											Some((seg, sz))
+										};
+										(resolve_idx(6), resolve_idx(7), resolve_idx(8))
+									};
+									if !self.cached_d6_pinned {
+										if let Some((seg, sz)) = seg6_info {
+											let base = (seg as u64) << 4;
+											if patch_win30_seg6(hw, base, sz, target_w, target_h, target_stride) {
+												relocate_win30_latch_scratch(hw, base, sz);
+												clear_win30_seg_discardable(hw, ne_base, 6);
+												self.cached_d6_pinned = true;
+											}
+										}
+									}
+									if !self.cached_d7_pinned {
+										if let Some((seg, sz)) = seg7_info {
+											let base = (seg as u64) << 4;
+											if patch_win30_seg7(hw, base, sz, target_stride) {
+												relocate_win30_latch_scratch(hw, base, sz);
+												clear_win30_seg_discardable(hw, ne_base, 7);
+												self.cached_d7_pinned = true;
+											}
+										}
+									}
+									if !self.cached_d8_pinned {
+										if let Some((seg, sz)) = seg8_info {
+											let base = (seg as u64) << 4;
+											if patch_win30_seg8(hw, base, sz, target_stride) {
+												relocate_win30_latch_scratch(hw, base, sz);
+												clear_win30_seg_discardable(hw, ne_base, 8);
+												self.cached_d8_pinned = true;
+											}
+										}
+									}
+								}
+							}
+						}
+					} else {
+						self.cached_disp_base = None;
+					}
+				}
+			}
 		}
 		if planar_crtc_matches(hw, target_w, target_h) {
 			return;
@@ -1419,6 +1629,163 @@ fn reprogram_planar_vga(hw: &mut Hw, new_w: u32, new_h: u32) {
 				plane[start..end].fill(0);
 			}
 		}
+	}
+}
+
+/// Patches Windows 3.0 VGA.DRV hardcoded EGA/VGA latch-scratch memory operands
+/// (0xA000:0xBFFC and 0xA000:0xBFF8) to 0xA000:0xFFFC and 0xA000:0xFFF8.
+/// Patches Win3.0 VGA.DRV seg 7 (+0xC7: `mov ax, stride; mul [bp+0Eh]`) and returns true
+/// when the signature matched (whether newly patched or already matching `stride`).
+/// Patches Win3.0 VGA.DRV seg 6 (DO_POLYLINES): 0xE4 `mov di, h-1`, 0xE7 `mov si, w-1`,
+/// and 0x1DA `mov word [bp-0x18], stride`.
+fn patch_win30_seg6(hw: &mut Hw, base: u64, sz: u32, new_w: u16, new_h: u16, stride: u16) -> bool {
+	if sz >= 0x1E0
+		&& read_phys_u8(&hw.ram, base + 0xE4) == Some(0xBF)
+		&& read_phys_u8(&hw.ram, base + 0xE7) == Some(0xBE)
+		&& read_phys_u8(&hw.ram, base + 0x1DA) == Some(0xC7)
+		&& read_phys_u8(&hw.ram, base + 0x1DB) == Some(0x46)
+		&& read_phys_u8(&hw.ram, base + 0x1DC) == Some(0xE8)
+	{
+		let h_m1 = new_h.saturating_sub(1);
+		let w_m1 = new_w.saturating_sub(1);
+		if read_phys_u16(&hw.ram, base + 0xE5) != Some(h_m1) {
+			write_phys_u16(hw, base + 0xE5, h_m1);
+		}
+		if read_phys_u16(&hw.ram, base + 0xE8) != Some(w_m1) {
+			write_phys_u16(hw, base + 0xE8, w_m1);
+		}
+		if read_phys_u16(&hw.ram, base + 0x1DD) != Some(stride) {
+			write_phys_u16(hw, base + 0x1DD, stride);
+		}
+		return true;
+	}
+	false
+}
+
+fn patch_win30_seg7(hw: &mut Hw, base: u64, sz: u32, stride: u16) -> bool {
+	if sz >= 0xCE
+		&& read_phys_u8(&hw.ram, base + 0xC7) == Some(0xB8)
+		&& read_phys_u8(&hw.ram, base + 0xCA) == Some(0xF7)
+		&& read_phys_u8(&hw.ram, base + 0xCB) == Some(0x66)
+		&& read_phys_u8(&hw.ram, base + 0xCC) == Some(0x0E)
+	{
+		if read_phys_u16(&hw.ram, base + 0xC8) != Some(stride) {
+			write_phys_u16(hw, base + 0xC8, stride);
+		}
+		return true;
+	}
+	false
+}
+
+/// Patches Win3.0 VGA.DRV seg 8 (+0x16D: `mov ax, stride; mul cx`) and returns true
+/// when the signature matched (whether newly patched or already matching `stride`).
+fn patch_win30_seg8(hw: &mut Hw, base: u64, sz: u32, stride: u16) -> bool {
+	if sz >= 0x172
+		&& read_phys_u8(&hw.ram, base + 0x16D) == Some(0xB8)
+		&& read_phys_u8(&hw.ram, base + 0x170) == Some(0xF7)
+		&& read_phys_u8(&hw.ram, base + 0x171) == Some(0xE1)
+	{
+		if read_phys_u16(&hw.ram, base + 0x16E) != Some(stride) {
+			write_phys_u16(hw, base + 0x16E, stride);
+		}
+		return true;
+	}
+	false
+}
+
+/// Clears SEG_DISCARDABLE (bit 0x1000) in Win3.0 in-memory 10-byte NE segment table
+/// so KERNEL never discards a patched VGA.DRV segment back to disk.
+fn clear_win30_seg_discardable(hw: &mut Hw, ne_base: u64, idx1: usize) {
+	let Some(seg_tab_off) = read_phys_u16(&hw.ram, ne_base + 0x22) else { return };
+	let flags_pa = ne_base + seg_tab_off as u64 + ((idx1.saturating_sub(1)) as u64) * 10 + 4;
+	let Some(flags) = read_phys_u16(&hw.ram, flags_pa) else { return };
+	if (flags & 0x1000) != 0 {
+		write_phys_u16(hw, flags_pa, flags & !0x1000);
+	}
+}
+
+fn relocate_win30_latch_scratch(hw: &mut Hw, seg_base: u64, seg_sz: u32) {
+	let len = seg_sz.min(0x1_0000) as usize;
+	if len < 4 {
+		return;
+	}
+	let mut buf = vec![0u8; len];
+	if !hw.ram.read_phys(seg_base, &mut buf) {
+		return;
+	}
+	let mut i = 0usize;
+	while i + 4 <= len {
+		let b = &buf[i..i + 4];
+		let is_bffc = matches!(
+			b,
+			[0x88, 0x26, 0xFC, 0xBF]
+				| [0x8A, 0x26, 0xFC, 0xBF]
+				| [0xC6, 0x06, 0xFC, 0xBF]
+		);
+		let is_bff8 = matches!(
+			b,
+			[0x88, 0x3E, 0xF8, 0xBF]
+				| [0x26, 0xA0, 0xF8, 0xBF]
+				| [0x26, 0xA2, 0xF8, 0xBF]
+		);
+		if is_bffc || is_bff8 {
+			// Overwrite only the high byte (0xBF -> 0xFF) of the disp16 operand.
+			write_phys_u8(hw, seg_base + (i as u64) + 3, 0xFF);
+			i += 4;
+			continue;
+		}
+		i += 1;
+	}
+}
+
+/// Relocates Win2.03 VGA.DRV latch-scratch and shadow-register accesses in segment 0xA000
+/// (0xBFF8 and 0xBFFA..0xBFFF) to 0xFFF8..0xFFFF, above MAX_PLANAR_BYTES (0xFC00) + cursor saves.
+fn relocate_win203_latch_scratch(hw: &mut Hw, seg_base: u64, seg_sz: u32) {
+	let len = seg_sz.min(0x1_0000) as usize;
+	if len < 4 {
+		return;
+	}
+	let mut buf = vec![0u8; len];
+	if !hw.ram.read_phys(seg_base, &mut buf) {
+		return;
+	}
+	let mut i = 0usize;
+	while i + 4 <= len {
+		let b = &buf[i..i + 4];
+		let hit = matches!(
+			b,
+			// 0xBFF8
+			[0x88, 0x3E, 0xF8, 0xBF]
+				| [0x26, 0xA0, 0xF8, 0xBF]
+				| [0x26, 0xA2, 0xF8, 0xBF]
+				// 0xBFFA (word)
+				| [0x26, 0xA3, 0xFA, 0xBF]
+				| [0x26, 0xA1, 0xFA, 0xBF]
+				| [0x89, 0x1E, 0xFA, 0xBF]
+				// 0xBFFC
+				| [0x88, 0x26, 0xFC, 0xBF]
+				| [0x8A, 0x26, 0xFC, 0xBF]
+				| [0xC6, 0x06, 0xFC, 0xBF]
+				// 0xBFFD
+				| [0x88, 0x26, 0xFD, 0xBF]
+				| [0x26, 0xA0, 0xFD, 0xBF]
+				// 0xBFFE
+				| [0x86, 0x26, 0xFE, 0xBF]
+				| [0x32, 0x26, 0xFE, 0xBF]
+				| [0x88, 0x3E, 0xFE, 0xBF]
+				| [0x8A, 0x0E, 0xFE, 0xBF]
+				| [0x88, 0x1E, 0xFE, 0xBF]
+				// 0xBFFF
+				| [0x26, 0xA2, 0xFF, 0xBF]
+				| [0x26, 0xA0, 0xFF, 0xBF]
+		);
+		if hit {
+			// Overwrite only the high byte (0xBF -> 0xFF) of the disp16 operand.
+			write_phys_u8(hw, seg_base + (i as u64) + 3, 0xFF);
+			i += 4;
+			continue;
+		}
+		i += 1;
 	}
 }
 
@@ -1661,7 +2028,13 @@ fn resolve_real_ordinal(
 				if ord == target_ord {
 					let off = read_phys_u16(ram, module.base + pos + 1)?;
 					let &(handle, _, _) = module.segs.get(seg_idx.checked_sub(1)?)?;
-					let seg = hmap.get(&handle).copied().unwrap_or(handle);
+					let seg = if let Some(&s) = hmap.get(&handle) {
+						s
+					} else if handle >= 0x0500 {
+						handle
+					} else {
+						return None;
+					};
 					return (seg != 0).then_some((seg, off));
 				}
 				ord = ord.wrapping_add(1);

@@ -168,8 +168,8 @@ EDITIONS = [
     {"id": "winnt4",   "osName": "Windows NT 4.0",    "family": "nt",    "arch": "x86",   "image": "images/winnt4.img",           "offset": 63},
     {"id": "win2k",    "osName": "Windows 2000",      "family": "nt",    "arch": "x86",   "image": "images/win2k.img",            "offset": 63},
     {"id": "winxp",    "osName": "Windows XP",        "family": "nt",    "arch": "x86",   "image": "images/xp.img",               "offset": 63},
-    {"id": "win7",     "osName": "Windows 7",         "family": "nt",    "arch": "x86",   "image": "tiny7-x86.img",               "offset": 206848},
-    {"id": "win81",    "osName": "Windows 8.1",       "family": "nt",    "arch": "x86",   "image": "tiny81-x86.img",              "offset": 2048},
+    {"id": "win7",     "osName": "Windows 7",         "family": "nt",    "arch": "x86",   "image": "tiny7-x86.img",               "offset": 2048},
+    {"id": "win81",    "osName": "Windows 8.1",       "family": "nt",    "arch": "x64",   "image": "tiny81-x86.img",              "offset": 2048},
     {"id": "win10",    "osName": "Windows 10",        "family": "nt",    "arch": "x86",   "image": "tiny10-x86.img",              "offset": 2048},
     {"id": "win11",    "osName": "Windows 11",        "family": "nt",    "arch": "x64",   "image": "tiny11-x64.img",              "offset": 2048},
 ]

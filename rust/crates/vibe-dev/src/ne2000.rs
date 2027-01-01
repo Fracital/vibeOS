@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use crate::device::{DevCtx, Device, IrqSink, jbytes};
+use crate::device::{DevCtx, Device, IrqSink, IrqSource, jbytes};
 use crate::snapshot::{flag, num};
 
 pub const PCI_IO_BASE: u16 = 0xC100;
@@ -202,9 +202,10 @@ impl Ne2000 {
 		let want = self.isr & self.imr & 0x7F != 0;
 		if want && !self.irq_asserted {
 			self.irq_asserted = true;
-			irq.raise(self.irq);
-		} else if !want {
+			irq.raise_from(IrqSource::Ne2000, self.irq);
+		} else if !want && self.irq_asserted {
 			self.irq_asserted = false;
+			irq.lower_from(IrqSource::Ne2000, self.irq);
 		}
 	}
 
@@ -341,7 +342,10 @@ impl Ne2000 {
 
 	fn read_data8(&mut self, irq: &mut IrqSink) -> u8 {
 		let v = self.read_nic_mem(self.rsar);
-		self.advance_remote(irq, 1);
+		// WEC 2013 ne2000.dll sets DCR.WTS=1 (0x49) and reads 6 bytes via IN AL, DX;
+		// step by 2 across the doubled 16-bit PROM so it reads the real MAC instead of 52:52:54:54:00:00.
+		let step = if (self.dcr & 0x01) != 0 && self.rsar < 32 { 2 } else { 1 };
+		self.advance_remote(irq, step);
 		v
 	}
 
@@ -735,7 +739,7 @@ mod tests {
 		assert!(nic.receive_frame(&mut irq, &frame, false));
 		assert_eq!(nic.curr, 0x46); // wrapped from 0x7F -> 0x46
 		assert_eq!(nic.isr & ISR_PRX, ISR_PRX);
-		assert_eq!(irq.events, vec![IrqEvent::Raise(DEFAULT_IRQ)]);
+		assert_eq!(irq.events, vec![IrqEvent::RaiseFrom(IrqSource::Ne2000, DEFAULT_IRQ)]);
 
 		let hdr_off = (0x7Fusize << 8) - SRAM_BASE;
 		assert_eq!(nic.sram[hdr_off], RSR_PRX);
@@ -749,7 +753,7 @@ mod tests {
 		assert!(!nic.irq_asserted);
 		nic.out8(&mut irq, PCI_IO_BASE + 0x03, 0x7F);
 		assert!(nic.receive_frame(&mut irq, &frame, false));
-		assert_eq!(irq.events, vec![IrqEvent::Raise(DEFAULT_IRQ)]);
+		assert_eq!(irq.events, vec![IrqEvent::LowerFrom(IrqSource::Ne2000, DEFAULT_IRQ), IrqEvent::RaiseFrom(IrqSource::Ne2000, DEFAULT_IRQ)]);
 	}
 
 	#[test]
@@ -768,5 +772,31 @@ mod tests {
 		nic.out8(&mut irq, PCI_IO_BASE + 0x07, 0x7F);
 		assert_eq!(nic.in8(&mut irq, PCI_IO_BASE + 0x0F), 1);
 		assert_eq!(nic.in8(&mut irq, PCI_IO_BASE + 0x0F), 0);
+	}
+
+	#[test]
+	fn ne2000_prom_byte_reads_under_wts1_return_mac() {
+		let mut nic = Ne2000::default();
+		let mut irq = IrqSink::default();
+		nic.out8(&mut irq, PCI_IO_BASE, 0x21); // STP, page 0
+		nic.out8(&mut irq, PCI_IO_BASE + 0x0E, 0x49); // DCR WTS=1
+		nic.out8(&mut irq, PCI_IO_BASE + 0x08, 0x00); // RSAR0
+		nic.out8(&mut irq, PCI_IO_BASE + 0x09, 0x00); // RSAR1
+		nic.out8(&mut irq, PCI_IO_BASE + 0x0A, 12); // RBCR0 = 6 doubled words
+		nic.out8(&mut irq, PCI_IO_BASE + 0x0B, 0x00); // RBCR1
+		nic.out8(&mut irq, PCI_IO_BASE, 0x0A); // STA + remote read
+		let mut mac = [0u8; 6];
+		for b in &mut mac {
+			*b = nic.in8(&mut irq, PCI_IO_BASE + 0x10);
+		}
+		assert_eq!(mac, [0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+		assert_eq!(nic.isr & ISR_RDC, ISR_RDC);
+
+		// 16-bit word reads remain doubled for standard NE2000 drivers.
+		nic.out8(&mut irq, PCI_IO_BASE + 0x08, 0x00);
+		nic.out8(&mut irq, PCI_IO_BASE + 0x09, 0x00);
+		nic.out8(&mut irq, PCI_IO_BASE + 0x0A, 32);
+		nic.out8(&mut irq, PCI_IO_BASE + 0x0B, 0x00);
+		assert_eq!(nic.in16(&mut irq, PCI_IO_BASE + 0x10), 0x5252);
 	}
 }

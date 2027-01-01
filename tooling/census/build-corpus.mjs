@@ -61,7 +61,7 @@ const DISKS = [
 	{ os: 'winnt4', image: 'images/winnt4.img' },
 	{ os: 'win2k', image: 'images/win2k.img' },
 	{ os: 'winxp', image: 'images/xp.img' },
-	{ os: 'win7', image: 'tiny7-x86.img', ntfsOffset: 105906176 },
+	{ os: 'win7', image: 'tiny7-x86.img', ntfsOffset: 1048576 },
 	{ os: 'win81', image: 'tiny81-x86.img' },
 	{ os: 'win10', image: 'tiny10-x86.img' },
 	{ os: 'win11', image: 'tiny11-x64.img' },

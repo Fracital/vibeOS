@@ -66,7 +66,7 @@ export function modernCursorSetFromDiskUrl(url: string | null | undefined): Mode
 	if (/win81|tiny81/.test(u)) return 'win81';
 	if (/win11|tiny11/.test(u)) return 'win11';
 	if (/win10(?!\d)|tiny10/.test(u)) return 'win10';
-	if (/win7|tiny7/.test(u)) return 'win7';
+	if (/win7|tiny7|vista|tinyvista/.test(u)) return 'win7';
 	return null;
 }
 
@@ -102,8 +102,9 @@ const UNCONFIRMED_LIMIT = 200;
 // pair physical addresses in the shipped states and checkpoints, tried before the scan; the scan
 // still runs to learn the cursor objects, then confirms the hint
 const KNOWN_PAIR_ADDRESSES: readonly number[] = [
-	0x1edd86c0, // Tiny 7 (states/tiny7.vds.br)
+	0x1edd86c0, // Tiny 7 (legacy states/tiny7.vds.br hint; refresh after rebake from Jan 1 win7.vext.br)
 	0x01d9647c, // Tiny 10 (states/tiny10.vds.br)
+	0x0d09fe40, // Tiny 11 (current)
 	0x0199de40, // Tiny 11 (checkpoint)
 	0x5d1ce978, // Tiny 8.1 (states/tiny81.vds.br)
 	0x03e76978, // Tiny 8.1 (legacy checkpoint)

@@ -29,6 +29,7 @@ const NUDGE_IN_FLIGHT_NS: u64 = 250_000_000;
 /// Modern Windows edition layout for `win32k` / `win32kbase` cursor globals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModernWindowsEdition {
+	WinVista,
 	Win7,
 	Win81,
 	Win10,
@@ -130,32 +131,29 @@ pub enum ModernSyncAction {
 }
 
 #[inline]
-fn read_u32(ram: &[u8], off: usize) -> Option<u32> {
+fn read_u32<M: super::CursorMem + ?Sized>(ram: &M, off: usize) -> Option<u32> {
 	let end = off.checked_add(4)?;
-	if end > ram.len() {
+	if end > ram.byte_len() {
 		return None;
 	}
-	Some(u32::from_le_bytes([ram[off], ram[off + 1], ram[off + 2], ram[off + 3]]))
+	let mut b = [0u8; 4];
+	ram.read_bytes(off, &mut b).then(|| u32::from_le_bytes(b))
 }
 
 #[inline]
-fn read_i32(ram: &[u8], off: usize) -> Option<i32> {
+fn read_i32<M: super::CursorMem + ?Sized>(ram: &M, off: usize) -> Option<i32> {
 	read_u32(ram, off).map(|v| v as i32)
 }
 
 #[inline]
-fn write_i32(ram: &mut [u8], off: usize, val: i32) {
-	if let Some(end) = off.checked_add(4)
-		&& end <= ram.len()
-	{
-		ram[off..end].copy_from_slice(&val.to_le_bytes());
-	}
+fn write_i32<M: super::CursorMem + ?Sized>(ram: &mut M, off: usize, val: i32) {
+	let _ = ram.write_bytes(off, &val.to_le_bytes());
 }
 
 /// Returns true when the two adjacent pointers at `pair_pa` look like kernel `gpcurPhysCurrent`
 /// and `gpcurLogCurrent` (either both matching valid kernel pointers, or phys == 0 and log valid
 /// right after cursor suppression cleared `gpcurPhysCurrent`).
-fn valid_gpcur_pair(ram: &[u8], pair_pa: usize, ptr_bytes: usize) -> bool {
+fn valid_gpcur_pair<M: super::CursorMem + ?Sized>(ram: &M, pair_pa: usize, ptr_bytes: usize) -> bool {
 	if ptr_bytes == 8 {
 		let (Some(p_lo), Some(p_hi), Some(l_lo), Some(l_hi)) = (
 			read_u32(ram, pair_pa),
@@ -165,7 +163,9 @@ fn valid_gpcur_pair(ram: &[u8], pair_pa: usize, ptr_bytes: usize) -> bool {
 		) else {
 			return false;
 		};
-		let log_kernel = l_hi >= 0xFFFF_8000 && (l_lo != 0 || l_hi != 0xFFFF_FFFF);
+		let log_kernel = l_hi >= 0xFFFF_8000
+			&& (l_lo & 7) == 0
+			&& (l_hi < 0xFFFF_FFFF || l_lo < 0xFFFF_F000);
 		let phys_matches = (p_lo == l_lo && p_hi == l_hi) || (p_lo == 0 && p_hi == 0);
 		log_kernel && phys_matches
 	} else {
@@ -185,7 +185,7 @@ fn point_in_screen(x: i32, y: i32, screen_w: u32, screen_h: u32) -> bool {
 }
 
 /// Validates a `RECT { 0, 0, screen_w, screen_h }` at `clip_pa`.
-fn valid_cursor_clip(ram: &[u8], clip_pa: usize, screen_w: u32, screen_h: u32) -> bool {
+fn valid_cursor_clip<M: super::CursorMem + ?Sized>(ram: &M, clip_pa: usize, screen_w: u32, screen_h: u32) -> bool {
 	let (Some(l), Some(t), Some(r), Some(b)) = (
 		read_i32(ram, clip_pa),
 		read_i32(ram, clip_pa + 4),
@@ -202,6 +202,7 @@ fn valid_cursor_clip(ram: &[u8], clip_pa: usize, screen_w: u32, screen_h: u32) -
 pub struct ModernMouseSync {
 	target: Option<ModernMouseTarget>,
 	last_pos: Option<(i32, i32)>,
+	edition_hint: Option<ModernWindowsEdition>,
 	pending_pre_x: i32,
 	pending_pre_y: i32,
 	pending_dx: i32,
@@ -219,6 +220,7 @@ impl ModernMouseSync {
 	pub fn reset(&mut self) {
 		self.target = None;
 		self.last_pos = None;
+		self.edition_hint = None;
 		self.pending_pre_x = 0;
 		self.pending_pre_y = 0;
 		self.pending_dx = 0;
@@ -230,6 +232,11 @@ impl ModernMouseSync {
 
 	pub fn target(&self) -> Option<ModernMouseTarget> {
 		self.target
+	}
+
+	/// Sets the guest OS edition hint so 64-bit fallback scans outside known offsets keep the right label.
+	pub fn set_edition_hint(&mut self, edition: ModernWindowsEdition) {
+		self.edition_hint = Some(edition);
 	}
 
 	pub fn last_pos(&self) -> Option<(i32, i32)> {
@@ -250,6 +257,10 @@ impl ModernMouseSync {
 
 	/// O(1) probe of known `gpcurPhysCurrent`/`gpcurLogCurrent` + `gptCursorAsync` addresses.
 	pub fn detect_known_target(&mut self, ram: &[u8], screen_w: u32, screen_h: u32) -> Option<ModernMouseTarget> {
+		self.detect_known_target_mem(ram, screen_w, screen_h)
+	}
+
+	pub fn detect_known_target_mem<M: super::CursorMem + ?Sized>(&mut self, ram: &M, screen_w: u32, screen_h: u32) -> Option<ModernMouseTarget> {
 		if screen_w < 64 || screen_h < 64 {
 			return None;
 		}
@@ -299,6 +310,18 @@ impl ModernMouseSync {
 		screen_h: u32,
 		expected_pos: Option<(i32, i32)>,
 	) -> Option<ModernMouseTarget> {
+		self.locate_from_pair_mem(ram, pair_pa, ptr_bytes, screen_w, screen_h, expected_pos)
+	}
+
+	pub fn locate_from_pair_mem<M: super::CursorMem + ?Sized>(
+		&mut self,
+		ram: &M,
+		pair_pa: usize,
+		ptr_bytes: usize,
+		screen_w: u32,
+		screen_h: u32,
+		expected_pos: Option<(i32, i32)>,
+	) -> Option<ModernMouseTarget> {
 		if screen_w < 64 || screen_h < 64 || !valid_gpcur_pair(ram, pair_pa, ptr_bytes) {
 			return None;
 		}
@@ -311,7 +334,7 @@ impl ModernMouseSync {
 					&& read_i32(ram, pos_pa + 4) == Some(ey)
 				{
 					let target = ModernMouseTarget {
-						edition: Self::infer_edition(ptr_bytes, off),
+						edition: self.infer_edition_with_hint(ptr_bytes, off),
 						pair_pa,
 						pos_pa,
 						ptr_bytes,
@@ -330,7 +353,7 @@ impl ModernMouseSync {
 					&& read_i32(ram, pos_pa + 4) == Some(ey)
 				{
 					let target = ModernMouseTarget {
-						edition: Self::infer_edition(ptr_bytes, rel),
+						edition: self.infer_edition_with_hint(ptr_bytes, rel),
 						pair_pa,
 						pos_pa,
 						ptr_bytes,
@@ -351,7 +374,7 @@ impl ModernMouseSync {
 				&& point_in_screen(x, y, screen_w, screen_h)
 			{
 				let target = ModernMouseTarget {
-					edition: Self::infer_edition(ptr_bytes, off),
+					edition: self.infer_edition_with_hint(ptr_bytes, off),
 					pair_pa,
 					pos_pa,
 					ptr_bytes,
@@ -365,12 +388,17 @@ impl ModernMouseSync {
 		None
 	}
 
-	fn infer_edition(ptr_bytes: usize, pos_offset: isize) -> ModernWindowsEdition {
+	fn infer_edition_with_hint(&self, ptr_bytes: usize, pos_offset: isize) -> ModernWindowsEdition {
 		match (ptr_bytes, pos_offset) {
 			(4, 0x18) => ModernWindowsEdition::Win7,
 			(4, 0x20) => ModernWindowsEdition::Win10,
 			(8, 0x408) => ModernWindowsEdition::Win81,
-			(8, _) => ModernWindowsEdition::Win11,
+			(8, _) => match self.edition_hint {
+				Some(ModernWindowsEdition::Win81 | ModernWindowsEdition::Win11) => {
+					self.edition_hint.unwrap()
+				}
+				_ => ModernWindowsEdition::Win11,
+			},
 			_ => ModernWindowsEdition::Unknown,
 		}
 	}
@@ -421,6 +449,20 @@ impl ModernMouseSync {
 		pair_hint: Option<(usize, usize)>,
 		now_ns: Option<u64>,
 	) -> ModernSyncAction {
+		self.apply_direct_ram_at_mem(ram, x, y, screen_w, screen_h, pair_hint, now_ns)
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	pub fn apply_direct_ram_at_mem<M: super::CursorMem + ?Sized>(
+		&mut self,
+		ram: &mut M,
+		x: f64,
+		y: f64,
+		screen_w: u32,
+		screen_h: u32,
+		pair_hint: Option<(usize, usize)>,
+		now_ns: Option<u64>,
+	) -> ModernSyncAction {
 		if screen_w < 64 || screen_h < 64 {
 			return ModernSyncAction::Fallback;
 		}
@@ -432,11 +474,12 @@ impl ModernMouseSync {
 			}
 		}
 		if self.target.is_none() {
-			if let Some((pair_pa, ptr_bytes)) = pair_hint {
-				self.locate_from_pair(ram, pair_pa, ptr_bytes, screen_w, screen_h, self.last_pos);
-			}
+			// Check exact edition hints first so Win10 (+0x20) never mislocks onto a plausible Win7 (+0x18) pair.
+			self.detect_known_target_mem(ram, screen_w, screen_h);
 			if self.target.is_none() {
-				self.detect_known_target(ram, screen_w, screen_h);
+				if let Some((pair_pa, ptr_bytes)) = pair_hint {
+					self.locate_from_pair_mem(ram, pair_pa, ptr_bytes, screen_w, screen_h, self.last_pos);
+				}
 			}
 		}
 		let Some(t) = self.target else {
@@ -470,18 +513,20 @@ impl ModernMouseSync {
 		let (pre_x, dx) = if tx > 0 { (tx - 1, 1) } else { (1.min(max_x), -1) };
 		let (pre_y, dy) = if ty > 0 { (ty - 1, 1) } else { (1.min(max_y), -1) };
 
+		let adj_x = tx - self.pending_dx;
+		let adj_y = ty - self.pending_dy;
+		let adj_in_bounds = (0..=max_x).contains(&adj_x) && (0..=max_y).contains(&adj_y);
 		let in_flight = match (now_ns, self.pending_nudge_at_ns) {
 			(Some(now), Some(sent)) => {
-				cur_x == self.pending_pre_x
+				adj_in_bounds
+					&& cur_x == self.pending_pre_x
 					&& cur_y == self.pending_pre_y
 					&& now.saturating_sub(sent) < NUDGE_IN_FLIGHT_NS
 			}
 			_ => false,
 		};
 		if in_flight {
-			// Reuse the in-flight nudge's actual delta so boundary flips (e.g. tx == 0) do not land 2px off.
-			let adj_x = (tx - self.pending_dx).clamp(0, max_x);
-			let adj_y = (ty - self.pending_dy).clamp(0, max_y);
+			// Reuse the in-flight nudge's actual delta only when the pre-offset stays inside [0, max].
 			write_i32(ram, t.pos_pa, adj_x);
 			write_i32(ram, t.pos_pa + 4, adj_y);
 			self.pending_pre_x = adj_x;
@@ -541,6 +586,50 @@ impl ModernMouseSync {
 		// USB tablet is not configured yet: poke UHCI port 1 if needed and fall back to direct RAM sync.
 		self.maybe_reconnect_usb_tablet(usb_tablet, now_ns);
 		self.apply_direct_ram_at(ram, tx, ty, w, h, pair_hint, Some(now_ns))
+	}
+
+	/// Full-`Ram` variant of [`Self::sync_move`] so `gptCursorAsync` pairs at `PA >= 128 MiB`
+	/// (`ChunkedRam` on `wasm32`) remain reachable after `ModernCursorSuppressor` discovers them.
+	#[allow(clippy::too_many_arguments)]
+	pub fn sync_move_ram(
+		&mut self,
+		ram: &mut crate::ram::Ram,
+		irq: &mut IrqSink,
+		now_ns: u64,
+		usb_tablet: &mut UsbTablet,
+		vmm_dev: &mut VBoxVmmDev,
+		x: f64,
+		y: f64,
+		screen_w: u32,
+		screen_h: u32,
+		buttons: u8,
+		wheel: f64,
+		pair_hint: Option<(usize, usize)>,
+	) -> ModernSyncAction {
+		let w = screen_w.max(1);
+		let h = screen_h.max(1);
+		let tx = x.clamp(0.0, (w - 1) as f64);
+		let ty = y.clamp(0.0, (h - 1) as f64);
+
+		if vmmdev_mouse_active(vmm_dev) {
+			self.last_pos = Some((tx.round() as i32, ty.round() as i32));
+			let vx = scale_to_vmmdev_coord(tx, w);
+			let vy = scale_to_vmmdev_coord(ty, h);
+			vmm_dev.set_mouse_position(irq, vx, vy);
+			return ModernSyncAction::VmmDevAbsolute { x: vx, y: vy };
+		}
+
+		if usb_tablet.is_active() {
+			self.last_pos = Some((tx.round() as i32, ty.round() as i32));
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut *ram }, irq, dma: None, now_ns };
+			usb_tablet.set_absolute_position(&mut ctx, tx, ty, w as f64, h as f64, buttons, wheel);
+			let hx = scale_to_tablet_coord(tx, w as f64);
+			let hy = scale_to_tablet_coord(ty, h as f64);
+			return ModernSyncAction::UsbTabletAbsolute { x: hx, y: hy };
+		}
+
+		self.maybe_reconnect_usb_tablet(usb_tablet, now_ns);
+		self.apply_direct_ram_at_mem(ram, tx, ty, w, h, pair_hint, Some(now_ns))
 	}
 }
 

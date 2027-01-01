@@ -72,9 +72,11 @@ pub struct Host {
 	windows_root: Option<Root>,
 	windows_json: String,
 	last_root_scan: Option<Instant>,
+	last_clock_insns: u64,
 	host_dom_cursor_active: bool,
 	rust_cursor_suppression_enabled: bool,
 	cursor_json: String,
+	cursor_bitmap: Option<vibe_dev::mouse::GuestCursorBitmap>,
 	last_mouse: Option<(i32, i32)>,
 	last_buttons: u8,
 	guest_mouse_sync: GuestKernelMouseSync,
@@ -155,9 +157,11 @@ pub extern "C" fn vibe_create_machine(ram_mb: u32, cpu_count: u32) -> *mut Host 
 		windows_root: None,
 		windows_json: String::new(),
 		last_root_scan: None,
+		last_clock_insns: 0,
 		host_dom_cursor_active: true,
 		rust_cursor_suppression_enabled: false,
 		cursor_json: String::new(),
+		cursor_bitmap: None,
 		last_mouse: None,
 		last_buttons: 0,
 		guest_mouse_sync: GuestKernelMouseSync::default(),
@@ -423,6 +427,12 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 	}
 	match Machine::restore(vds, cfg) {
 		Ok(mut m) => {
+			let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
+			m.mouse_engine.router.set_wince_mode(is_wince);
+			h.guest_mouse_sync.set_disabled(is_wince);
+			if is_wince {
+				m.board.hw.chip.align_wince_aux_phase_if_needed();
+			}
 			m.set_host_dom_cursor_active(h.host_dom_cursor_active, None);
 			// Compute initial screen dimensions without allocating or rendering a full RGBA
 			// framebuffer: the tile display path (vibe_display_present / convert_batch) reads
@@ -452,16 +462,27 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			h.display_vga_is_text = false;
 			h.width = w;
 			h.height = hh;
-			let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
-			m.mouse_engine.router.set_wince_mode(is_wince);
-			h.guest_mouse_sync.set_disabled(is_wince);
-			if is_wince {
-				m.board.hw.chip.align_wince_aux_phase_if_needed();
-			}
+			h.guest_mouse_sync.reset();
+			h.modern_mouse_sync.reset();
 			if h.host_dom_cursor_active && w > 0 && hh > 0 && !is_wince {
 				m.mouse_engine.router.set_last_pos((w / 2) as f64, (hh / 2) as f64);
 				if h.rust_cursor_suppression_enabled {
-					let _ = m.suppress_cursors_immediately(None);
+					let skip_legacy = m.cpu.sys.long_mode() || m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT;
+					let mut win16_done = false;
+					if !skip_legacy && h.guest_mouse_sync.detect(&m.board.hw.ram, w, hh) {
+						if let Some(target) = h.guest_mouse_sync.target() {
+							if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+								m.poll_win16_cursor(target.addr);
+								if m.mouse_engine.win16_cursor.is_blanked() {
+									m.nudge_erase_baked_cursor();
+								}
+								win16_done = true;
+							}
+						}
+					}
+					if !win16_done {
+						let _ = m.suppress_cursors_immediately(None);
+					}
 				}
 			}
 			// Keep VGA/SVGA marked full-dirty and invalidate tile hashes so the first
@@ -474,16 +495,17 @@ pub unsafe extern "C" fn vibe_restore_snapshot(h: *mut Host, data: *const u8, le
 			m.board.hw.svga.display_dirty = true;
 			m.board.hw.svga.display_dirty_y0 = 0;
 			m.board.hw.svga.display_dirty_y1 = m.board.hw.svga.yres;
+			m.board.hw.code_writes.clear();
+			m.board.hw.code_pages.clear();
 			h.machine = Some(m);
 			h.display.invalidate();
 			h.windows_root = None;
 			h.windows_json.clear();
 			h.last_root_scan = None;
+			h.last_clock_insns = 0;
 			h.cursor_json.clear();
 			h.last_mouse = None;
 			h.last_buttons = 0;
-			h.guest_mouse_sync.reset();
-			h.modern_mouse_sync.reset();
 			h.jit.clear_code_pages();
 			h.text.clear();
 			h.error.clear();
@@ -553,6 +575,16 @@ pub unsafe extern "C" fn vibe_run_ms(h: *mut Host, max_insns: u32, budget_ms: f6
 	if clamped_ms == 0.0 {
 		return 0;
 	}
+	// Avoid two vibe_host_now_ms() crossings and two advance_time() calls on tiny JIT
+	// warmup/post-exit steps; the next full call catches up wall time from pit_time.
+	if max_insns <= 512
+		&& !m.cpu.sys.halted
+		&& !m.board.hw.powered_off
+		&& m.total_instructions.wrapping_sub(h.last_clock_insns) < 4096
+	{
+		return m.run_slice_realtime(max_insns as u64) as u32;
+	}
+	h.last_clock_insns = m.total_instructions;
 	m.run_frame_for(max_insns as u64, std::time::Duration::from_secs_f64(clamped_ms / 1000.0)) as u32
 }
 
@@ -960,12 +992,21 @@ pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u
 	let Some(h) = (unsafe { host(h) }) else { return };
 	h.host_dom_cursor_active = active != 0;
 	let root = h.windows_root;
+	let win16_target = h.guest_mouse_sync.target().filter(|t| {
+		t.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User
+	}).map(|t| t.addr);
 	if let Some(m) = h.machine.as_mut() {
-		if h.rust_cursor_suppression_enabled {
+		if h.rust_cursor_suppression_enabled || m.mouse_engine.router.wince_mode() || (!h.host_dom_cursor_active && m.is_guest_cursor_suppressed()) {
 			m.set_host_dom_cursor_active(h.host_dom_cursor_active, root.as_ref());
 		} else {
 			m.mouse_engine.router.host_dom_cursor_active = h.host_dom_cursor_active;
 			m.board.hw.svga.set_host_dom_cursor_active(h.host_dom_cursor_active);
+			m.board.bios.host_dom_cursor_active = h.host_dom_cursor_active;
+		}
+		if h.host_dom_cursor_active {
+			if let Some(addr) = win16_target {
+				let _ = m.sync_win16_display_cursor(addr);
+			}
 		}
 	}
 }
@@ -981,6 +1022,18 @@ pub unsafe extern "C" fn vibe_set_host_dom_cursor_active(h: *mut Host, active: u
 pub unsafe extern "C" fn vibe_set_rust_cursor_suppression(h: *mut Host, enabled: u32) {
 	let Some(h) = (unsafe { host(h) }) else { return };
 	h.rust_cursor_suppression_enabled = enabled != 0;
+}
+
+/// Enables (1) or disables (0) WinCE PS/2 2x-accel compensation and GPE cursor suppression mode.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_set_wince_mode(h: *mut Host, enabled: u32) {
+	let Some(h) = (unsafe { host(h) }) else { return };
+	if let Some(m) = h.machine.as_mut() {
+		m.mouse_engine.router.set_wince_mode(enabled != 0);
+	}
 }
 
 fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
@@ -1015,7 +1068,7 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 		});
 		let modern_action = {
 			let hw = &mut m.board.hw;
-			h.modern_mouse_sync.sync_move(
+			h.modern_mouse_sync.sync_move_ram(
 				&mut hw.ram,
 				&mut hw.irq,
 				hw.now_ns,
@@ -1042,6 +1095,7 @@ fn host_mouse_move_abs(h: &mut Host, x: f64, y: f64, buttons: u8) -> u32 {
 			}
 			ModernSyncAction::UsbTabletAbsolute { .. } => {
 				m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
+				m.board.hw.tick_usb_frame();
 				m.board.hw.service();
 				m.cpu.sys.halted = false;
 				return m.mouse_transport() as u32;
@@ -1229,14 +1283,17 @@ pub unsafe extern "C" fn vibe_poll_cursor_suppression(h: *mut Host) -> u32 {
 		return 0;
 	}
 	let (sw, sh) = screen_dimensions(m);
-	if h.guest_mouse_sync.target().is_none() {
-		let _ = h.guest_mouse_sync.detect(&m.board.hw.ram, sw, sh);
-	}
-	if let Some(target) = h.guest_mouse_sync.target() {
-		if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
-			m.poll_win16_cursor(target.addr);
-			h.cursor_json.clear();
-			return 0;
+	let skip_legacy = m.cpu.sys.long_mode() || m.board.hw.ram.total_size() >= LEGACY_SCAN_RAM_LIMIT;
+	if !skip_legacy {
+		if h.guest_mouse_sync.target().is_none() {
+			let _ = h.guest_mouse_sync.detect(&m.board.hw.ram, sw, sh);
+		}
+		if let Some(target) = h.guest_mouse_sync.target() {
+			if target.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::Win16User {
+				m.poll_win16_cursor(target.addr);
+				h.cursor_json.clear();
+				return 0;
+			}
 		}
 	}
 	if !m.cpu.sys.protected() || !m.cpu.sys.paging() {
@@ -1295,6 +1352,80 @@ pub unsafe extern "C" fn vibe_cursor_json(h: *mut Host) -> *const u8 {
 	unsafe { host(h) }.map(|h| h.cursor_json.as_ptr()).unwrap_or(std::ptr::null())
 }
 
+/// Refreshes the cached straight-alpha RGBA cursor bitmap from `MouseEngine::active_cursor_bitmap()`
+/// and returns its monotonic sequence number (or 0 if no cursor bitmap is active).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_bitmap_seq(h: *mut Host) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let bm = h.machine.as_ref().and_then(|m| m.active_cursor_bitmap());
+	let seq = bm.as_ref().map(|b| b.seq as u32).unwrap_or(0);
+	h.cursor_bitmap = bm;
+	seq
+}
+
+/// Width in pixels of the cached cursor bitmap from the last `vibe_cursor_bitmap_seq` call.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_bitmap_width(h: *mut Host) -> u32 {
+	unsafe { host(h) }.and_then(|h| h.cursor_bitmap.as_ref()).map(|b| b.width).unwrap_or(0)
+}
+
+/// Height in pixels of the cached cursor bitmap from the last `vibe_cursor_bitmap_seq` call.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_bitmap_height(h: *mut Host) -> u32 {
+	unsafe { host(h) }.and_then(|h| h.cursor_bitmap.as_ref()).map(|b| b.height).unwrap_or(0)
+}
+
+/// X hotspot offset of the cached cursor bitmap from the last `vibe_cursor_bitmap_seq` call.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_bitmap_hot_x(h: *mut Host) -> i32 {
+	unsafe { host(h) }.and_then(|h| h.cursor_bitmap.as_ref()).map(|b| b.hot_x).unwrap_or(0)
+}
+
+/// Y hotspot offset of the cached cursor bitmap from the last `vibe_cursor_bitmap_seq` call.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_bitmap_hot_y(h: *mut Host) -> i32 {
+	unsafe { host(h) }.and_then(|h| h.cursor_bitmap.as_ref()).map(|b| b.hot_y).unwrap_or(0)
+}
+
+/// Pointer to the straight-alpha RGBA pixel buffer cached by `vibe_cursor_bitmap_seq`.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_bitmap_ptr(h: *mut Host) -> *const u8 {
+	unsafe { host(h) }
+		.and_then(|h| h.cursor_bitmap.as_ref())
+		.map(|b| b.rgba.as_ptr())
+		.unwrap_or(std::ptr::null())
+}
+
+/// Byte length of the straight-alpha RGBA pixel buffer cached by `vibe_cursor_bitmap_seq`.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_cursor_bitmap_len(h: *mut Host) -> u32 {
+	unsafe { host(h) }
+		.and_then(|h| h.cursor_bitmap.as_ref())
+		.map(|b| b.rgba.len() as u32)
+		.unwrap_or(0)
+}
+
 /// Returns 1 when any guest cursor suppressor has actively blanked or hidden the guest software
 /// cursor (or the guest is in text mode where no software pointer is painted), else 0.
 ///
@@ -1305,6 +1436,7 @@ pub unsafe extern "C" fn vibe_is_guest_cursor_suppressed(h: *mut Host) -> u32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_ref() else { return 0 };
 	let suppressed = m.is_guest_cursor_suppressed()
+		|| (m.board.hw.vga.is_s3_mmio_enabled() && h.host_dom_cursor_active)
 		|| (!m.board.hw.svga.is_enabled() && !m.board.hw.vga.is_s3_mmio_enabled() && m.board.hw.vga.is_text_mode());
 	if suppressed { 1 } else { 0 }
 }
@@ -1343,6 +1475,16 @@ pub unsafe extern "C" fn vibe_ram_ptr(h: *mut Host) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vibe_ram_len(h: *mut Host) -> f64 {
 	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.board.hw.ram.len() as f64).unwrap_or(0.0)
+}
+
+/// Total configured guest RAM size in bytes (flat + sparse `ChunkedRam`), for threshold checks
+/// such as `LEGACY_SCAN_RAM_LIMIT`. Keep `vibe_ram_len` as the flat slice length for `Uint8Array` views.
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_ram_total_len(h: *mut Host) -> f64 {
+	unsafe { host(h) }.and_then(|h| h.machine.as_ref()).map(|m| m.board.hw.ram.total_size() as f64).unwrap_or(0.0)
 }
 
 /// One CPU register the cursor readers need: 0 CR0, 1 CR3, 2 CR4, 3 EIP (low 32 bits of RIP),
@@ -1965,7 +2107,7 @@ pub unsafe extern "C" fn vibe_jit_state_ptr(h: *mut Host) -> *mut jit_emit::JitS
 pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	let Some(h) = (unsafe { host(h) }) else { return 0 };
 	let Some(m) = h.machine.as_ref() else { return 0 };
-	if (m.cpu.rflags & 0x200) != 0 && m.board.hw.chip.has_pending_irq() {
+	if m.cpu.sys.inhibit || ((m.cpu.rflags & 0x200) != 0 && m.board.hw.chip.has_pending_irq()) {
 		h.jit.state.mode_flags = 0;
 		return 0;
 	}
@@ -1981,20 +2123,53 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	}
 	let protected = m.cpu.sys.protected();
 	let is32 = m.cpu.mode.bitness() == 32;
-	if !protected || !is32 {
-		h.jit.state.mode_flags = 0;
-		return 0;
-	}
-	if m.cpu.seg[1].base != 0 || m.cpu.seg[2].base != 0 || m.cpu.seg[3].base != 0 || m.cpu.seg[0].base != 0 {
-		h.jit.state.mode_flags = 0;
-		return 0;
-	}
 	let paging = m.cpu.sys.paging();
+	let pm16 = protected && !is32 && !paging && m.board.hw.chip.a20;
+	if !protected || (!is32 && !pm16) {
+		h.jit.state.mode_flags = 0;
+		return 0;
+	}
+	if is32 && (m.cpu.seg[1].base != 0 || m.cpu.seg[2].base != 0 || m.cpu.seg[3].base != 0 || m.cpu.seg[0].base != 0) {
+		h.jit.state.mode_flags = 0;
+		return 0;
+	}
+	if pm16
+		&& (m.cpu.seg[0].base > u32::MAX as u64
+			|| m.cpu.seg[1].base > u32::MAX as u64
+			|| m.cpu.seg[2].base > u32::MAX as u64
+			|| m.cpu.seg[3].base > u32::MAX as u64
+			|| m.cpu.sys.cpl != 3)
+	{
+		h.jit.state.mode_flags = 0;
+		return 0;
+	}
 	let cr3 = m.cpu.sys.cr3 as u32;
-	// Always flush the software TLB on entry because vibe-cpu can execute INVLPG, reload CR3,
-	// or mutate PTEs between JIT slices without notifying Host.jit, and CPL0/CPL3 share CR3.
-	h.jit.flush_tlb();
-	h.jit.last_cr3 = cr3;
+	// Reuse the software TLB across JIT slices while vibe-cpu's tlb_flush_seq, CR3, and
+	// paging/CPL/WP/PGE mode bits are unchanged. Keep CR4.PGE == 0 guests on full flush_tlb().
+	let pge = (m.cpu.sys.cr4 & 0x80) != 0;
+	let pae = (m.cpu.sys.cr4 & 0x20) != 0;
+	let tlb_seq = m.cpu.sys.tlb_flush_seq();
+	let global_seq = m.cpu.sys.global_flush_seq();
+	let tlb_mode = (paging as u32)
+		| ((pae as u32) << 1)
+		| (((m.cpu.sys.cpl == 3) as u32) << 2)
+		| ((((m.cpu.sys.cr0 & 0x10000) != 0) as u32) << 3)
+		| ((pge as u32) << 4);
+	if tlb_seq != h.jit.last_tlb_flush_seq || tlb_mode != h.jit.last_tlb_mode {
+		if pge && global_seq == h.jit.last_global_flush_seq && tlb_mode == h.jit.last_tlb_mode {
+			h.jit.flush_tlb_nonglobal();
+		} else if tlb_mode == h.jit.last_tlb_mode {
+			h.jit.flush_tlb_same_cr3(&m.board.hw.ram, cr3, paging, pae);
+		} else {
+			h.jit.flush_tlb();
+		}
+		h.jit.last_tlb_flush_seq = tlb_seq;
+		h.jit.last_global_flush_seq = global_seq;
+		h.jit.last_cr3 = cr3;
+		h.jit.last_tlb_mode = tlb_mode;
+	} else if cr3 != h.jit.last_cr3 {
+		h.jit.switch_cr3(cr3);
+	}
 	h.jit.refresh_ptrs();
 	for i in 0..8 {
 		h.jit.state.gpr[i] = m.cpu.gpr[i] as u32;
@@ -2004,20 +2179,160 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	h.jit.state.executed = 0;
 	h.jit.state.exit_reason = jit_emit::EXIT_BUDGET;
 	h.jit.state.miss_va = 0;
+	h.jit.state.irq_pending = (m.board.hw.chip.has_pending_irq()
+		|| (m.board.hw.lapic.is_enabled() && m.board.hw.lapic.irr.iter().any(|&w| w != 0))) as u32;
 	h.jit.state.ram_base = m.board.hw.ram.as_ptr() as u32;
 	h.jit.state.ram_len = m.board.hw.ram.len() as u32;
+	h.jit.state.cr0 = m.cpu.sys.cr0 as u32;
+	h.jit.state.cr2 = m.cpu.sys.cr2 as u32;
 	h.jit.state.cr3 = cr3;
-	h.jit.state.cs_base = 0;
-	h.jit.state.ds_base = 0;
-	h.jit.state.ss_base = 0;
-	h.jit.state.es_base = 0;
+	if pm16 {
+		h.jit.state.es_base = m.cpu.seg[0].base as u32;
+		h.jit.state.cs_base = m.cpu.seg[1].base as u32;
+		h.jit.state.ss_base = m.cpu.seg[2].base as u32;
+		h.jit.state.ds_base = m.cpu.seg[3].base as u32;
+	} else {
+		h.jit.state.cs_base = 0;
+		h.jit.state.ds_base = 0;
+		h.jit.state.ss_base = 0;
+		h.jit.state.es_base = 0;
+	}
 	h.jit.state.fs_base = m.cpu.seg[4].base as u32;
 	h.jit.state.gs_base = m.cpu.seg[5].base as u32;
 	h.jit.state.fs_sel = m.cpu.seg[4].selector as u32;
 	h.jit.state.gs_sel = m.cpu.seg[5].selector as u32;
+	h.jit.state.cs_sel = m.cpu.seg[1].selector as u32;
+	h.jit.state.es_sel = m.cpu.seg[0].selector as u32;
+	h.jit.state.ds_sel = m.cpu.seg[3].selector as u32;
+	for i in 0..8 {
+		let v = m.cpu.fpu.xmm[i];
+		h.jit.state.xmm[i] = [
+			v as u32,
+			(v >> 32) as u32,
+			(v >> 64) as u32,
+			(v >> 96) as u32,
+		];
+	}
+	// Refresh GDT physical page watch set on GDTR, CR3, or TLB flush changes and evict any
+	// pre-existing writable TLB slots so WinCE 4.20 GDT rewrites (0x80bd7140) always trap.
+	let gdtr_base = m.cpu.sys.gdtr.base;
+	let gdtr_limit = m.cpu.sys.gdtr.limit;
+	let pae = (m.cpu.sys.cr4 & 0x20) != 0;
+	if gdtr_base != h.jit.gdt_base_cached
+		|| gdtr_limit != h.jit.gdt_limit_cached as u32
+		|| cr3 != h.jit.gdt_cr3_cached
+		|| tlb_seq != h.jit.gdt_tlb_seq_cached
+	{
+		h.jit.gdt_pages.clear();
+		h.jit.invalidate_seg_cache();
+		h.jit.gdt_base_cached = gdtr_base;
+		h.jit.gdt_limit_cached = gdtr_limit as u16;
+		h.jit.gdt_cr3_cached = cr3;
+		h.jit.gdt_tlb_seq_cached = tlb_seq;
+		let mut va = gdtr_base as u32 & !0xFFF;
+		let end_va = (gdtr_base as u32).saturating_add(gdtr_limit as u32) & !0xFFF;
+		loop {
+			if let Some((phys, _)) = jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, va, paging, pae, false, false) {
+				h.jit.protect_gdt_page(&m.board.hw.ram, phys);
+			}
+			if va >= end_va || va == 0xFFFF_F000 { break; }
+			va = va.wrapping_add(0x1000);
+		}
+	}
+	let read_gdt_desc = |sel: u16| -> Option<u64> {
+		if (sel & 4) != 0 || (sel & !7) == 0 || (sel & !7) as u32 + 7 > gdtr_limit as u32 { return None; }
+		let lin = (gdtr_base as u32).wrapping_add((sel & !7) as u32);
+		let mut b = [0u8; 8];
+		for i in 0..8u32 {
+			let a = lin.wrapping_add(i);
+			let (phys, _) = jit_emit::JitContext::translate_page_ro(&m.board.hw.ram, cr3, a, paging, pae, false, false)?;
+			if !m.board.hw.ram.read_phys((phys as u64) + ((a & 0xFFF) as u64), &mut b[i as usize..=i as usize]) { return None; }
+		}
+		Some(u64::from_le_bytes(b))
+	};
+	let desc_base_of = |d: u64| -> u64 {
+		((d >> 16) & 0xFFFF) | (((d >> 32) & 0xFF) << 16) | (((d >> 56) & 0xFF) << 24)
+	};
+	let desc_limit_of = |d: u64| -> u32 {
+		let raw = ((d & 0xFFFF) | (((d >> 48) & 0xF) << 16)) as u32;
+		if (d & (1u64 << 55)) != 0 { (raw << 12) | 0xFFF } else { raw }
+	};
+	let desc_attr_of = |d: u64| -> u16 {
+		(((d >> 40) & 0xFF) | (((d >> 52) & 0xF) << 8)) as u16
+	};
+	let fs_sel = m.cpu.seg[4].selector;
+	if let Some(d) = read_gdt_desc(fs_sel) {
+		if desc_base_of(d) == m.cpu.seg[4].base
+			&& desc_limit_of(d) == m.cpu.seg[4].limit
+			&& (desc_attr_of(d) & 0x0FFE) == (m.cpu.sys.seg_attr[4] & 0x0FFE)
+		{
+			if h.jit.fs_cur.valid && h.jit.fs_cur.sel != fs_sel {
+				h.jit.fs_alt = h.jit.fs_cur;
+			}
+			h.jit.fs_cur = jit_emit::CachedSegDesc {
+				sel: fs_sel, base: m.cpu.seg[4].base, limit: m.cpu.seg[4].limit,
+				attr: m.cpu.sys.seg_attr[4], desc: d, valid: true,
+			};
+		} else {
+			// GDT slot was rewritten in-place before `pop fs` reloaded `seg[4].base` (WinCE 4.20 0x80bd7140).
+			h.jit.fs_cur.valid = false;
+		}
+	} else {
+		h.jit.fs_cur.valid = false;
+	}
+	if h.jit.fs_alt.valid
+		&& (read_gdt_desc(h.jit.fs_alt.sel) != Some(h.jit.fs_alt.desc)
+			|| (((h.jit.fs_alt.desc >> 45) & 3) as u8) < m.cpu.sys.cpl)
+	{
+		h.jit.fs_alt.valid = false;
+	}
+	h.jit.state.fs_cur_valid = h.jit.fs_cur.valid as u32;
+	h.jit.state.fs_alt_sel = h.jit.fs_alt.sel as u32;
+	h.jit.state.fs_alt_base = h.jit.fs_alt.base as u32;
+	h.jit.state.fs_alt_valid = h.jit.fs_alt.valid as u32;
+	let gs_sel = m.cpu.seg[5].selector;
+	if let Some(d) = read_gdt_desc(gs_sel) {
+		if desc_base_of(d) == m.cpu.seg[5].base
+			&& desc_limit_of(d) == m.cpu.seg[5].limit
+			&& (desc_attr_of(d) & 0x0FFE) == (m.cpu.sys.seg_attr[5] & 0x0FFE)
+		{
+			if h.jit.gs_cur.valid && h.jit.gs_cur.sel != gs_sel {
+				h.jit.gs_alt = h.jit.gs_cur;
+			}
+			h.jit.gs_cur = jit_emit::CachedSegDesc {
+				sel: gs_sel, base: m.cpu.seg[5].base, limit: m.cpu.seg[5].limit,
+				attr: m.cpu.sys.seg_attr[5], desc: d, valid: true,
+			};
+		} else {
+			h.jit.gs_cur.valid = false;
+		}
+	} else {
+		h.jit.gs_cur.valid = false;
+	}
+	if h.jit.gs_alt.valid
+		&& (read_gdt_desc(h.jit.gs_alt.sel) != Some(h.jit.gs_alt.desc)
+			|| (((h.jit.gs_alt.desc >> 45) & 3) as u8) < m.cpu.sys.cpl)
+	{
+		h.jit.gs_alt.valid = false;
+	}
+	h.jit.state.gs_cur_valid = h.jit.gs_cur.valid as u32;
+	h.jit.state.gs_alt_sel = h.jit.gs_alt.sel as u32;
+	h.jit.state.gs_alt_base = h.jit.gs_alt.base as u32;
+	h.jit.state.gs_alt_valid = h.jit.gs_alt.valid as u32;
+	h.jit.state.fs_gs_dirty = 0;
+	let mm_allowed = ((m.cpu.sys.cr0 & 0x0C) == 0) as u32;
+	h.jit.state.mm_allowed = mm_allowed;
+	h.jit.state.mm_dirty = 0;
+	h.jit.state.mm_emms = 0;
+	if mm_allowed != 0 {
+		for i in 0..8 { h.jit.state.mm[i] = m.cpu.fpu.st[i].m; }
+	}
 	let mut flags = jit_emit::MODE_ELIGIBLE;
 	if is32 {
 		flags |= jit_emit::MODE_IS32;
+	}
+	if pm16 {
+		flags |= jit_emit::MODE_PM16;
 	}
 	if paging {
 		flags |= jit_emit::MODE_PAGING;
@@ -2025,9 +2340,20 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 	if (m.cpu.sys.cr4 & 0x20) != 0 {
 		flags |= jit_emit::MODE_PAE;
 	}
+	if m.cpu.sys.cpl == 0 {
+		flags |= jit_emit::MODE_PRIV;
+	}
 	if m.cpu.sys.cpl == 3 {
 		flags |= jit_emit::MODE_USER;
 	}
+	let iopl = ((m.cpu.rflags >> 12) & 3) as u8;
+	if m.cpu.sys.cpl == 0 || (m.cpu.sys.cpl < 3 && m.cpu.sys.cpl <= iopl) {
+		flags |= jit_emit::MODE_IOPL_OK;
+	}
+	if (m.cpu.sys.cr0 & 0x0C) == 0 && (m.cpu.sys.cr4 & 0x200) != 0 {
+		flags |= jit_emit::MODE_SSE_OK;
+	}
+	h.jit.state.code_epoch = m.board.hw.code_writes.len() as u32;
 	h.jit.state.mode_flags = flags;
 	1
 }
@@ -2038,16 +2364,55 @@ pub unsafe extern "C" fn vibe_jit_sync_in(h: *mut Host) -> i32 {
 pub unsafe extern "C" fn vibe_jit_sync_out(h: *mut Host) {
 	let Some(h) = (unsafe { host(h) }) else { return };
 	let Some(m) = h.machine.as_mut() else { return };
-	let is_user = (h.jit.state.mode_flags & jit_emit::MODE_USER) != 0;
-	let eflags_mask: u64 = if is_user { 0x0CD5 } else { 0x0CD5 | 0x0200 }; // allow IF in CPL0
+	let allow_if_write = (h.jit.state.mode_flags & (jit_emit::MODE_PRIV | jit_emit::MODE_IOPL_OK)) != 0;
+	let eflags_mask: u64 = if allow_if_write { 0x0CD5 | 0x0200 } else { 0x0CD5 };
 	for i in 0..8 {
 		m.cpu.gpr[i] = h.jit.state.gpr[i] as u64;
+	}
+	for i in 0..8 {
+		let x = h.jit.state.xmm[i];
+		m.cpu.fpu.xmm[i] = (x[0] as u128)
+			| ((x[1] as u128) << 32)
+			| ((x[2] as u128) << 64)
+			| ((x[3] as u128) << 96);
 	}
 	m.cpu.rip = if (h.jit.state.mode_flags & jit_emit::MODE_IS32) != 0 {
 		h.jit.state.eip as u64
 	} else {
 		(h.jit.state.eip & 0xFFFF) as u64
 	};
+	if h.jit.state.exit_reason == jit_emit::EXIT_BUDGET && h.jit.state.miss_va == 1 {
+		m.cpu.sys.inhibit = true;
+		h.jit.state.miss_va = 0;
+	}
+	if (h.jit.state.fs_gs_dirty & 1) != 0 && h.jit.state.fs_sel as u16 == h.jit.fs_alt.sel && h.jit.fs_alt.valid {
+		std::mem::swap(&mut h.jit.fs_cur, &mut h.jit.fs_alt);
+		m.cpu.seg[4].selector = h.jit.fs_cur.sel;
+		m.cpu.seg[4].base = h.jit.fs_cur.base;
+		m.cpu.seg[4].limit = h.jit.fs_cur.limit;
+		m.cpu.sys.seg_attr[4] = h.jit.fs_cur.attr;
+	}
+	if (h.jit.state.fs_gs_dirty & 2) != 0 && h.jit.state.gs_sel as u16 == h.jit.gs_alt.sel && h.jit.gs_alt.valid {
+		std::mem::swap(&mut h.jit.gs_cur, &mut h.jit.gs_alt);
+		m.cpu.seg[5].selector = h.jit.gs_cur.sel;
+		m.cpu.seg[5].base = h.jit.gs_cur.base;
+		m.cpu.seg[5].limit = h.jit.gs_cur.limit;
+		m.cpu.sys.seg_attr[5] = h.jit.gs_cur.attr;
+	}
+	h.jit.state.fs_gs_dirty = 0;
+	if h.jit.state.mm_dirty != 0 {
+		for i in 0..8 {
+			m.cpu.fpu.st[i].m = h.jit.state.mm[i];
+			m.cpu.fpu.st[i].se = 0xFFFF;
+		}
+		m.cpu.fpu.top = 0;
+		m.cpu.fpu.tag = 0;
+		h.jit.state.mm_dirty = 0;
+	}
+	if h.jit.state.mm_emms != 0 {
+		m.cpu.fpu.tag = 0xFFFF;
+		h.jit.state.mm_emms = 0;
+	}
 	m.cpu.rflags = (m.cpu.rflags & !eflags_mask) | ((h.jit.state.eflags as u64) & eflags_mask);
 	let exec = h.jit.state.executed as u64;
 	if exec > 0 {
@@ -2088,9 +2453,18 @@ pub unsafe extern "C" fn vibe_jit_fill_tlb(h: *mut Host, va: u32, is_write: u32)
 	let paging = (flags & jit_emit::MODE_PAGING) != 0;
 	let pae = (flags & jit_emit::MODE_PAE) != 0;
 	let user = (flags & jit_emit::MODE_USER) != 0;
+	let pge = (m.cpu.sys.cr4 & 0x80) != 0;
 	let cr3 = h.jit.state.cr3;
 	let hw = &mut m.board.hw;
-	let lfb = if hw.svga.is_enabled() && (hw.svga.enable & vibe_dev::svga::DISPI_LFB_ENABLED) != 0 {
+	let lfb = if hw.vga.is_s3_mmio_enabled() {
+		let base = hw.vga.s3_lfb_base();
+		let len = hw.svga.vram.len().min(vibe_dev::s3_trio64::S3_VRAM_BYTES) as u32;
+		if base != 0 && len >= 4096 {
+			Some((base, len, hw.svga.vram.as_mut_ptr()))
+		} else {
+			None
+		}
+	} else if hw.svga.is_enabled() && (hw.svga.enable & vibe_dev::svga::DISPI_LFB_ENABLED) != 0 {
 		let base = hw.svga.lfb_base;
 		let len = hw.svga.vram.len().min(u32::MAX as usize) as u32;
 		if base != 0 && len >= 4096 {
@@ -2101,7 +2475,7 @@ pub unsafe extern "C" fn vibe_jit_fill_tlb(h: *mut Host, va: u32, is_write: u32)
 	} else {
 		None
 	};
-	h.jit.fill_tlb(&mut hw.ram, cr3, va, paging, pae, is_write != 0, user, lfb)
+	h.jit.fill_tlb_pge(&mut hw.ram, cr3, va, paging, pae, is_write != 0, user, lfb, pge)
 }
 
 /// Called directly by compiled JIT blocks on CPL0 `IN AL/AX/EAX, DX` (`env.io_in(port, width)`).
@@ -2128,6 +2502,111 @@ pub unsafe extern "C" fn vibe_jit_io_out(h: *mut Host, port: u32, val: u32, widt
 	if state_changed || m.board.hw.bsp_nmi || m.board.hw.chip.pic[0].irr != 0 || m.board.hw.chip.pic[1].irr != 0 { 1 } else { 0 }
 }
 
+/// Flushes non-global TLB entries in both `vibe-cpu` and `Host.jit` when a compiled CPL0 block
+/// executes a same-value `MOV CR3, r32` (WinCE/NT TLB flush) without exiting the batch.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_flush_tlb(h: *mut Host) {
+	let Some(h) = (unsafe { host(h) }) else { return };
+	let Some(m) = h.machine.as_mut() else { return };
+	let pge = (m.cpu.sys.cr4 & 0x80) != 0;
+	let paging = m.cpu.sys.paging();
+	let tlb_mode = (paging as u32)
+		| ((((m.cpu.sys.cr4 & 0x20) != 0) as u32) << 1)
+		| (((m.cpu.sys.cpl == 3) as u32) << 2)
+		| ((((m.cpu.sys.cr0 & 0x10000) != 0) as u32) << 3)
+		| ((pge as u32) << 4);
+	m.cpu.sys.flush_tlb_nonglobal();
+	h.jit.collect_remapped_pages_for_cr3(&m.board.hw.ram, m.cpu.sys.cr3 as u32);
+	let cr3 = m.cpu.sys.cr3 as u32;
+	let pae = (m.cpu.sys.cr4 & 0x20) != 0;
+	let global_seq = m.cpu.sys.global_flush_seq();
+	if pge && global_seq == h.jit.last_global_flush_seq && tlb_mode == h.jit.last_tlb_mode {
+		h.jit.flush_tlb_nonglobal();
+	} else if tlb_mode == h.jit.last_tlb_mode {
+		h.jit.flush_tlb_same_cr3(&m.board.hw.ram, cr3, paging, pae);
+	} else {
+		h.jit.flush_tlb();
+	}
+	h.jit.gdt_pages.clear();
+	h.jit.invalidate_seg_cache();
+	h.jit.gdt_tlb_seq_cached = 0;
+	h.jit.gdt_cr3_cached = 0xFFFF_FFFF;
+	h.jit.last_tlb_flush_seq = m.cpu.sys.tlb_flush_seq();
+	h.jit.last_global_flush_seq = global_seq;
+	h.jit.last_cr3 = m.cpu.sys.cr3 as u32;
+	h.jit.last_tlb_mode = tlb_mode;
+}
+
+/// Drains physical code pages whose VA->PA translation changed during a same-CR3 `MOV CR3` flush.
+/// Returns `0xFFFF_FFFF` on tracking overflow so the host falls back to `invalidateCr3(cr3)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_take_remapped_pages(h: *mut Host, out_ptr: *mut u32, max_count: u32) -> u32 {
+	if out_ptr.is_null() || max_count == 0 {
+		return 0;
+	}
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let out = unsafe { std::slice::from_raw_parts_mut(out_ptr, max_count as usize) };
+	h.jit.take_remapped_pages(out)
+}
+
+/// Loads ES/DS/FS/GS through `vibe_cpu::Cpu::load_segment` so hidden descriptor caches reload
+/// on every `MOV Sreg, r16` / `POP Sreg` miss (safe for in-place GDT edits such as WinCE 4.20
+/// `0x80bd7140`). Returns 0 (leaving CPU state and CR2 intact) on faults, null ES/DS, or
+/// non-flat ES/DS.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_load_seg(h: *mut Host, sreg: u32, selector: u32) -> i32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if !matches!(sreg, 0 | 3 | 4 | 5) {
+		return 0;
+	}
+	let sel = selector as u16;
+	let idx = sreg as usize;
+	// Bail before mutating ES/DS on null selectors so subsequent memory ops raise #GP(0).
+	if matches!(idx, 0 | 3) && (sel & !3) == 0 {
+		return 0;
+	}
+	let saved_seg = m.cpu.seg[idx];
+	let saved_attr = m.cpu.sys.seg_attr[idx];
+	let saved_cr2 = m.cpu.sys.cr2;
+	if !m.cpu.load_segment(&mut m.board, idx, sel) {
+		m.cpu.seg[idx] = saved_seg;
+		m.cpu.sys.seg_attr[idx] = saved_attr;
+		m.cpu.sys.cr2 = saved_cr2;
+		m.cpu.refresh_flat_segs();
+		return 0;
+	}
+	if matches!(idx, 0 | 3) && (m.cpu.seg[idx].base != 0 || m.cpu.seg[idx].limit != 0xFFFF_FFFF) {
+		m.cpu.seg[idx] = saved_seg;
+		m.cpu.sys.seg_attr[idx] = saved_attr;
+		m.cpu.sys.cr2 = saved_cr2;
+		m.cpu.refresh_flat_segs();
+		return 0;
+	}
+	if idx == 0 {
+		h.jit.state.es_sel = m.cpu.seg[0].selector as u32;
+	} else if idx == 3 {
+		h.jit.state.ds_sel = m.cpu.seg[3].selector as u32;
+	} else if idx == 4 {
+		h.jit.state.fs_sel = m.cpu.seg[4].selector as u32;
+		h.jit.state.fs_base = m.cpu.seg[4].base as u32;
+		h.jit.fs_cur.valid = false;
+		h.jit.fs_alt.valid = false;
+		h.jit.state.fs_cur_valid = 0;
+		h.jit.state.fs_alt_valid = 0;
+		h.jit.state.fs_gs_dirty &= !1;
+	} else if idx == 5 {
+		h.jit.state.gs_sel = m.cpu.seg[5].selector as u32;
+		h.jit.state.gs_base = m.cpu.seg[5].base as u32;
+		h.jit.gs_cur.valid = false;
+		h.jit.gs_alt.valid = false;
+		h.jit.state.gs_cur_valid = 0;
+		h.jit.state.gs_alt_valid = 0;
+		h.jit.state.fs_gs_dirty &= !2;
+	}
+	1
+}
+
 /// Compiles a batch of hot x86 basic blocks starting from `seeds_ptr[0..seed_count]` into a
 /// single WebAssembly module importing `env.memory` and `env.tlb_miss`.
 /// Metadata describing compiled `(eip, block_id)` pairs and protected physical code pages is
@@ -2139,11 +2618,25 @@ pub unsafe extern "C" fn vibe_jit_compile_batch(
 	seed_count: u32,
 	out_len_ptr: *mut u32,
 ) -> *mut u8 {
+	unsafe { vibe_jit_compile_batch_dedup(h, seeds_ptr, seed_count, std::ptr::null(), 0, out_len_ptr) }
+}
+
+/// Same as `vibe_jit_compile_batch`, skipping already-compiled or in-flight EIPs listed in
+/// `skip_ptr[0..skip_count]` (capped at 512) during BFS expansion and respecting `smc_thrash_pages`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
+	h: *mut Host,
+	seeds_ptr: *const u32,
+	seed_count: u32,
+	skip_ptr: *const u32,
+	skip_count: u32,
+	out_len_ptr: *mut u32,
+) -> *mut u8 {
 	if !out_len_ptr.is_null() {
 		unsafe { *out_len_ptr = 0 };
 	}
 	let Some(h) = (unsafe { host(h) }) else { return std::ptr::null_mut() };
-	let Some(m) = h.machine.as_ref() else { return std::ptr::null_mut() };
+	let Some(m) = h.machine.as_mut() else { return std::ptr::null_mut() };
 	if seeds_ptr.is_null() || seed_count == 0 {
 		return std::ptr::null_mut();
 	}
@@ -2152,6 +2645,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch(
 		return std::ptr::null_mut();
 	}
 	let is32 = (flags & jit_emit::MODE_IS32) != 0;
+	let pm16 = (flags & jit_emit::MODE_PM16) != 0;
 	let paging = (flags & jit_emit::MODE_PAGING) != 0;
 	let pae = (flags & jit_emit::MODE_PAE) != 0;
 	let user = (flags & jit_emit::MODE_USER) != 0;
@@ -2159,12 +2653,48 @@ pub unsafe extern "C" fn vibe_jit_compile_batch(
 	let cs_base = h.jit.state.cs_base;
 	let state_ptr = (&h.jit.state as *const jit_emit::JitState) as u32;
 	let seeds = unsafe { std::slice::from_raw_parts(seeds_ptr, seed_count.min(32) as usize) };
+	let priv0 = (flags & jit_emit::MODE_PRIV) != 0;
+	let sse_ok = (flags & jit_emit::MODE_SSE_OK) != 0;
+	let iopl_ok = (flags & jit_emit::MODE_IOPL_OK) != 0;
+	let skip_eips: &[u32] = if !skip_ptr.is_null() && skip_count > 0 {
+		unsafe { std::slice::from_raw_parts(skip_ptr, skip_count.min(512) as usize) }
+	} else {
+		&[]
+	};
 	let shared_mem = cfg!(all(target_arch = "wasm32", target_feature = "atomics"));
-	let Some(batch) = jit_emit::compile_batch(&m.board.hw.ram, cr3, seeds, paging, pae, is32, cs_base, user, state_ptr, shared_mem) else {
+	let Some(batch) = jit_emit::compile_batch_dedup_excluding_ex(
+		&m.board.hw.ram,
+		cr3,
+		seeds,
+		skip_eips,
+		paging,
+		pae,
+		is32,
+		pm16,
+		cs_base,
+		user,
+		priv0,
+		sse_ok,
+		iopl_ok,
+		state_ptr,
+		shared_mem,
+		&h.jit.smc_thrash_pages,
+	) else {
 		return std::ptr::null_mut();
 	};
+	for &(phys_page, off, byte) in &batch.code_bytes {
+		h.jit.record_code_byte(phys_page, off, byte);
+	}
+	if paging {
+		for &(va_page, pa_page) in &batch.code_va_pages {
+			h.jit.record_code_va_page(cr3, pae, user, va_page, pa_page);
+		}
+	}
 	for &page in &batch.code_pages {
-		h.jit.protect_code_page(&m.board.hw.ram, page);
+		if !h.jit.smc_thrash_pages.contains(&page) {
+			h.jit.protect_code_page(&m.board.hw.ram, page);
+			m.board.hw.watch_code_page(page as u64);
+		}
 	}
 	h.jit.last_meta.clear();
 	h.jit.last_meta.push(batch.entries.len() as u32);
@@ -2202,7 +2732,50 @@ pub unsafe extern "C" fn vibe_jit_meta_len(h: *mut Host) -> u32 {
 pub unsafe extern "C" fn vibe_jit_flush_code(h: *mut Host) {
 	if let Some(h) = unsafe { host(h) } {
 		h.jit.clear_code_pages();
+		h.jit.state.code_epoch = 0;
+		if let Some(m) = h.machine.as_mut() {
+			m.board.hw.code_writes.clear();
+			m.board.hw.code_pages.clear();
+		}
 	}
+}
+
+/// Drains up to `max_count` physical code pages dirtied by interpreter or DMA writes since the
+/// last check, unprotects them in `Host.jit`, and writes their byte addresses to `out_ptr`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_jit_take_dirty_pages(h: *mut Host, out_ptr: *mut u32, max_count: u32) -> u32 {
+	if out_ptr.is_null() || max_count == 0 {
+		return 0;
+	}
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	let total = m.board.hw.code_writes.len();
+	let mut consumed = 0usize;
+	let mut out_n = 0usize;
+	for i in 0..total {
+		if out_n >= max_count as usize {
+			break;
+		}
+		let pfn = m.board.hw.code_writes[i];
+		let phys = pfn << 12;
+		consumed = i + 1;
+		if !h.jit.has_code_changed(&m.board.hw.ram, phys) {
+			if !h.jit.note_data_only_smc_hit(phys) {
+				// Mixed code+data page (e.g. XP 0x46e828) or rare same-value write: re-arm without eviction.
+				// watch_code_page expects a physical byte address (it shifts >> 12 internally), not a pfn.
+				m.board.hw.watch_code_page(phys as u64);
+				continue;
+			}
+			// Repeated data-only traps (e.g. WinCE 6.00 KData PA 0x00dc3000): quarantined in
+			// smc_thrash_pages; fall through to evict once and stop BFS from re-protecting it.
+		}
+		h.jit.record_dirty_code_page(&m.board.hw.ram, phys);
+		unsafe { *out_ptr.add(out_n) = phys };
+		out_n += 1;
+	}
+	m.board.hw.code_writes.drain(0..consumed);
+	h.jit.state.code_epoch = m.board.hw.code_writes.len() as u32;
+	out_n as u32
 }
 
 /// Removes `phys_page` from `Host.jit.code_pages` and `code_page_ptrs` after SMC invalidation or

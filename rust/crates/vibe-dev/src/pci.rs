@@ -57,6 +57,13 @@ fn bar_layout(slot: u8, func: u8, vendor: u16, device: u16, vram: u32) -> Vec<(u
 				vec![]
 			}
 		}
+		(9, 0) => {
+			if (vendor, device) == (crate::dc21x4::VENDOR_ID, crate::dc21x4::DEVICE_ID) {
+				vec![(0, crate::dc21x4::IO_SIZE as u32, true, false)]
+			} else {
+				vec![]
+			}
+		}
 		_ => vec![],
 	}
 }
@@ -214,7 +221,11 @@ impl PciBus {
 		// 00:01.0: Intel 82371SB (PIIX3) ISA Bridge (multi-function)
 		self.push_device_spec(1, 0, 0x8086, 0x7000, 0x00, 0x06, 0x01, 0x00, 0x80, 0x0007, 0x0200, 0x8086, 0x7000, 0, 0, &[]);
 		// 00:01.1: Intel 82371SB (PIIX3) IDE Controller (BMIDE at BAR4 0xC000)
-		self.push_device_spec(1, 1, 0x8086, 0x7010, 0x00, 0x01, 0x01, 0x80, 0x00, 0x0001, 0x0280, 0x8086, 0x7010, 0, 0, &[(4, 0xC000, 16, true, false)]);
+		// Match QEMU subsystem ID 0x1AF4:0x1100 so Win2k matches PCI\VEN_8086&DEV_7010&SUBSYS_11001AF4&REV_00.
+		let ide = self.push_device_spec(1, 1, 0x8086, 0x7010, 0x00, 0x01, 0x01, 0x80, 0x00, 0x0001, 0x0280, 0x1AF4, 0x1100, 0, 0, &[(4, 0xC000, 16, true, false)]);
+		// PIIX3 IDETIM (0x40 primary, 0x42 secondary): set bit 15 (0x8000 IDE Decode Enable)
+		// on primary (ide.rs wires primary only) so Win2k intelide.sys/pciidex.sys enumerates disk instead of STOP 0x7B.
+		ide.config[0x40..0x44].copy_from_slice(&[0x00, 0x80, 0x00, 0x00]);
 		// 00:01.2: Intel 82371SB (PIIX3) USB 1.1 UHCI Controller (BAR4 0xC200, IRQ 10)
 		let uhci = self.push_device_spec(
 			1,
@@ -465,6 +476,36 @@ impl PciBus {
 				(0, AC97_DEFAULT_NAM_BASE as u32, crate::ac97::NAM_IO_SIZE as u32, true, false),
 				(1, AC97_DEFAULT_NABM_BASE as u32, crate::ac97::NABM_IO_SIZE as u32, true, false),
 			],
+		);
+		true
+	}
+
+	/// Attaches a DEC 21041 (DC21x4, 1011:0014) PCI Ethernet controller at slot 00:09.0
+	/// for unmodified Windows CE 5.00 (`dc21x4.dll`) snapshots.
+	pub fn ensure_dc21x4(&mut self) -> bool {
+		if self.devices.iter().any(|d| {
+			(d.bus == 0 && d.slot == crate::dc21x4::PCI_SLOT && d.func == 0)
+				|| d.vendor_device() == (crate::dc21x4::VENDOR_ID, crate::dc21x4::DEVICE_ID)
+		}) {
+			return false;
+		}
+		self.push_device_spec(
+			crate::dc21x4::PCI_SLOT,
+			0,
+			crate::dc21x4::VENDOR_ID,
+			crate::dc21x4::DEVICE_ID,
+			crate::dc21x4::REVISION_ID,
+			0x02,
+			0x00,
+			0x00,
+			0x00,
+			0x0005,
+			0x0280,
+			crate::dc21x4::SUBSYSTEM_VENDOR_ID,
+			crate::dc21x4::SUBSYSTEM_ID,
+			crate::dc21x4::DEFAULT_IRQ,
+			1,
+			&[(0, crate::dc21x4::DEFAULT_IO_BASE as u32, crate::dc21x4::IO_SIZE as u32, true, false)],
 		);
 		true
 	}

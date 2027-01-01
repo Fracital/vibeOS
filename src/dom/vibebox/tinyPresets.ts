@@ -26,8 +26,8 @@ export interface TinyPresetSeed {
 }
 
 const EDGE_VIBEDOS_BASE = 'https://pages.eli.gift/vibedos';
-const EXTENT_CACHE_VERSION = '20261229';
-const EDGE_EXTENTS_BASE = 'https://vibedos-catalog.pages.dev/vibedos/catalogs/extents';
+const EXTENT_CACHE_VERSION = '20270101';
+const EDGE_EXTENTS_BASE = 'https://pages.eli.gift/vibedos/catalogs/extents';
 const edgeExtentUrl = (osId: string): string => `${EDGE_EXTENTS_BASE}/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
 
 export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
@@ -90,7 +90,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 				source: 'remote',
 				label: 'win10.vext.br',
 				url: edgeExtentUrl('win10'),
-				size: 4_294_967_296,
+				size: 12_884_901_888,
 				async: true,
 				fixedChunkSize: 262_144,
 				useParts: false,
@@ -107,7 +107,7 @@ export const TINY_WINDOWS_PRESETS: readonly TinyPresetSeed[] = [
 			'Tiny 8.1 x64 (Windows 8.1 Pro Build 9600 64-bit) clean pre-installed 96-DPI 1024x768 desktop image with pagefile and hibernation disabled, streamed over HTTP Range requests.',
 		engine: 'vibedos',
 		cpuCount: 4,
-		memoryMb: 2048,
+		memoryMb: 2047,
 		vgaMemoryMb: 64,
 		graphicsController: 'VBoxSVGA',
 		enable3d: true,

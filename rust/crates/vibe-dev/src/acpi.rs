@@ -13,7 +13,7 @@
 
 use serde_json::{Value, json};
 
-use crate::device::{DevCtx, Device, IrqSink};
+use crate::device::{DevCtx, Device, IrqSink, IrqSource};
 use crate::hpet::{HPET_BASE, HPET_GCAP_LO};
 use crate::snapshot::num;
 
@@ -298,12 +298,20 @@ fn resource_template(descs: &[Vec<u8>]) -> Vec<u8> {
 pub fn build_dsdt_aml(hpet_addr: u32) -> Vec<u8> {
 	let s5 = aml_name("\\_S5", &aml_package(&[aml_integer(0), aml_integer(0), aml_integer(0), aml_integer(0)]));
 	let pci0_crs = aml_name("_CRS", &resource_template(&[res_word(0x02, 0x00, 0, 0), res_word(0x01, 0x03, 0x0000, 0x0CF7), res_word(0x01, 0x03, 0x0D00, 0xFFFF), res_dword_memory(0xC000_0000, 0xFEBF_FFFF)]));
-	// slots 1..4 (82540EM replaced RTL8029 at slot 3)
+	// Slots 1..7 match pci.rs::populate_standard_devices (00:01.2 UHCI, 00:02.0 SVGA,
+	// 00:03.0 NIC, 00:04.0 AHCI, 00:05.0 VMMDev, 00:06.0 AC97, plus slot 7 spare).
 	let mut prt = Vec::new();
-	for slot in 1u32..=4 {
+	for slot in 1u32..=7 {
 		let adr = (slot << 16) | 0xFFFF;
 		for pin in 0u32..4 {
-			let gsi = if (slot + pin) % 2 == 0 { 10 } else { 11 };
+			let gsi = match (slot, pin) {
+				(1, 3) => 10, // 00:01.2 UHCI INTD#
+				(3, 0) => 11, // 00:03.0 E1000/NE2000 INTA#
+				(4, 0) => 11, // 00:04.0 AHCI INTA#
+				(5, 0) => 9,  // 00:05.0 VMMDev INTA#
+				(6, 0) => 11, // 00:06.0 AC97 INTA#
+				_ => if (slot + pin) % 2 == 0 { 10 } else { 11 },
+			};
 			prt.push(aml_package(&[aml_dword(adr), aml_integer(pin), aml_integer(0), aml_integer(gsi)]));
 		}
 	}
@@ -574,11 +582,12 @@ pub struct AcpiPm {
 	/// calibration loops see the counter advance within a single execution slice.
 	pub read_tick_ns: Option<f64>,
 	pub events: Vec<AcpiPmEvent>,
+	sci_asserted: bool,
 }
 
 impl AcpiPm {
 	pub fn new(now_ns: f64) -> AcpiPm {
-		AcpiPm { smi_cmd: 0, pm1_sts: 0, pm1_en: 0, pm1_cnt: 0, base_ns: now_ns, manual_ns: 0.0, last_pm_tmr: 0, clock_ns: now_ns, read_tick_ns: None, events: Vec::new() }
+		AcpiPm { smi_cmd: 0, pm1_sts: 0, pm1_en: 0, pm1_cnt: 0, base_ns: now_ns, manual_ns: 0.0, last_pm_tmr: 0, clock_ns: now_ns, read_tick_ns: None, events: Vec::new(), sci_asserted: false }
 	}
 
 	pub fn reset(&mut self) {
@@ -589,6 +598,7 @@ impl AcpiPm {
 		self.base_ns = self.clock_ns;
 		self.manual_ns = 0.0;
 		self.last_pm_tmr = 0;
+		self.sci_asserted = false;
 	}
 
 	pub fn is_acpi_enabled(&self) -> bool {
@@ -608,7 +618,21 @@ impl AcpiPm {
 	pub fn raise_pm1_event(&mut self, irq: &mut IrqSink, sts: u32) {
 		self.pm1_sts = (self.pm1_sts | (sts & 0xFFFF)) & 0xFFFF;
 		if self.is_acpi_enabled() && self.pm1_sts & self.pm1_en != 0 {
-			irq.raise(ACPI_SCI_INT);
+			self.sci_asserted = true;
+			irq.raise_from(IrqSource::AcpiSci, ACPI_SCI_INT);
+		}
+	}
+
+	/// Lowers the level-triggered SCI line (IRQ 9 in MADT) once no enabled PM1 event
+	/// remains active, or re-asserts it if SCI_EN just transitioned on with pending events.
+	fn sync_sci(&mut self, irq: &mut IrqSink) {
+		let active = self.is_acpi_enabled() && self.pm1_sts & self.pm1_en != 0;
+		if self.sci_asserted && !active {
+			self.sci_asserted = false;
+			irq.lower_from(IrqSource::AcpiSci, ACPI_SCI_INT);
+		} else if !self.sci_asserted && active {
+			self.sci_asserted = true;
+			irq.raise_from(IrqSource::AcpiSci, ACPI_SCI_INT);
 		}
 	}
 
@@ -768,6 +792,7 @@ impl AcpiPm {
 		self.base_ns = self.clock_ns;
 		self.manual_ns = v["manualNs"].as_f64().filter(|x| x.is_finite()).map(|x| x.max(0.0)).unwrap_or(0.0);
 		self.last_pm_tmr = num(v, "lastPmTmr") as u32;
+		self.sci_asserted = self.is_acpi_enabled() && self.pm1_sts & self.pm1_en != 0;
 	}
 }
 
@@ -799,6 +824,7 @@ impl Device for AcpiPm {
 			2 => self.out16(port, value),
 			_ => self.out32(port, value),
 		}
+		self.sync_sci(ctx.irq);
 		true
 	}
 
@@ -813,6 +839,145 @@ impl Device for AcpiPm {
 	fn import_state(&mut self, v: &Value) {
 		self.import(v);
 	}
+}
+
+/// Installs Intel MP Specification v1.4 Floating Pointer (`_MP_` at `0xFE600`) and
+/// MP Configuration Table (`PCMP` at `0xFD400`) for MPS HAL guests such as `win2k-smp`.
+pub fn install_mp_table(ram: &mut [u8], cpu_count: u32) {
+	const PCMP_BASE: usize = 0x000F_D400;
+	const MP_BASE: usize = 0x000F_E600;
+	if ram.len() < 0x10_0000 {
+		return;
+	}
+	let count = cpu_count.clamp(1, 32);
+	ram[PCMP_BASE..PCMP_BASE + 0x0C00].fill(0);
+	ram[MP_BASE..MP_BASE + 16].fill(0);
+
+	let mut pcmp = vec![0u8; 44];
+	let mut entry_count: u16 = 0;
+	let cpu_features: u32 = 0x0000_213F | (1 << 9) | if count > 1 { 1 << 28 } else { 0 };
+
+	// Type 0: Processor entries (20 bytes each)
+	for apic_id in 0..count {
+		pcmp.push(0);
+		pcmp.push(apic_id as u8);
+		pcmp.push(0x14);
+		pcmp.push(if apic_id == 0 { 0x03 } else { 0x01 });
+		pcmp.extend_from_slice(&0x0000_0543u32.to_le_bytes());
+		pcmp.extend_from_slice(&cpu_features.to_le_bytes());
+		pcmp.extend_from_slice(&[0u8; 8]);
+		entry_count += 1;
+	}
+	// Type 1: Bus entries (ISA bus 0, PCI bus 1)
+	pcmp.extend_from_slice(&[1, 0, b'I', b'S', b'A', b' ', b' ', b' ']);
+	entry_count += 1;
+	pcmp.extend_from_slice(&[1, 1, b'P', b'C', b'I', b' ', b' ', b' ']);
+	entry_count += 1;
+	// Type 2: I/O APIC entry
+	let io_apic_id = count as u8;
+	pcmp.push(2);
+	pcmp.push(io_apic_id);
+	pcmp.push(0x11);
+	pcmp.push(0x01);
+	pcmp.extend_from_slice(&0xFEC0_0000u32.to_le_bytes());
+	entry_count += 1;
+	// Type 3: ISA IRQ 0..15 aligned with build_madt ISOs (IRQ 0 -> INTIN 2, skip cascade IRQ 2,
+	// IRQ 9 SCI -> INTIN 9 active-low level-triggered 0x000F).
+	for irq in 0..16u8 {
+		if irq == 2 {
+			continue;
+		}
+		let (flags_lo, intin) = match irq {
+			0 => (0x00, 2),
+			9 => (0x0F, 9),
+			_ => (0x00, irq),
+		};
+		pcmp.extend_from_slice(&[3, 0, flags_lo, 0x00, 0, irq, io_apic_id, intin]);
+		entry_count += 1;
+	}
+	// Type 3: PCI interrupt entries (active-low, level-triggered) aligned with build_dsdt_aml _PRT
+	// and the actual IOAPIC GSIs (9/10/11) asserted by vibe-dev devices (not unused INTIN 16..19).
+	// Intel MP v1.4 4.3.4 encodes source_bus_irq as (device << 2) | (int_pin - 1).
+	for (slot, pin_idx, gsi) in [
+		(1u8, 3u8, 10u8), // 00:01.2 UHCI INTD#
+		(3u8, 0u8, 11u8), // 00:03.0 E1000/NE2000 INTA#
+		(4u8, 0u8, 11u8), // 00:04.0 AHCI INTA#
+		(5u8, 0u8, 9u8),  // 00:05.0 VMMDev INTA#
+		(6u8, 0u8, 11u8), // 00:06.0 AC97 INTA#
+	] {
+		let src_irq = (slot << 2) | (pin_idx & 3);
+		pcmp.extend_from_slice(&[3, 0, 0x0F, 0x00, 1, src_irq, io_apic_id, gsi]);
+		entry_count += 1;
+	}
+	// Type 4: Local interrupt entries (ExtINT on LINT0, NMI on LINT1 of all CPUs).
+	pcmp.extend_from_slice(&[4, 3, 0x00, 0x00, 0, 0, 0xFF, 0]);
+	entry_count += 1;
+	pcmp.extend_from_slice(&[4, 1, 0x05, 0x00, 0, 0, 0xFF, 1]);
+	entry_count += 1;
+
+	let total_len = pcmp.len() as u16;
+	pcmp[0..4].copy_from_slice(b"PCMP");
+	pcmp[4..6].copy_from_slice(&total_len.to_le_bytes());
+	pcmp[6] = 4; // Spec revision 1.4
+	pcmp[7] = 0;
+	pcmp[8..16].copy_from_slice(b"VIBEDOS ");
+	pcmp[16..28].copy_from_slice(b"VIBEOS SMP  ");
+	pcmp[34..36].copy_from_slice(&entry_count.to_le_bytes());
+	pcmp[36..40].copy_from_slice(&0xFEE0_0000u32.to_le_bytes());
+	let sum = pcmp.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+	pcmp[7] = 0u8.wrapping_sub(sum);
+	ram[PCMP_BASE..PCMP_BASE + pcmp.len()].copy_from_slice(&pcmp);
+
+	let mut mp = [0u8; 16];
+	mp[0..4].copy_from_slice(b"_MP_");
+	mp[4..8].copy_from_slice(&(PCMP_BASE as u32).to_le_bytes());
+	mp[8] = 1; // 1 paragraph (16 bytes)
+	mp[9] = 4; // Spec revision 1.4
+	let mp_sum = mp.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+	mp[10] = 0u8.wrapping_sub(mp_sum);
+	ram[MP_BASE..MP_BASE + 16].copy_from_slice(&mp);
+}
+
+/// Writes an ACPI 1.0 (116-byte, revision 1) FADT at `align_up(free_addr, 16)` and
+/// redirects `RSDT` entry 0 to it while leaving `XSDT` pointing to the 244-byte ACPI 2.0
+/// FADT. Windows 2000 `halaacpi.dll` copies `FADT->Length` bytes into
+/// `HalpFixedAcpiDescTable` (`0x8006BBA0`), so a 244-byte FADT overflows offset `0xA0`
+/// (`0x8006BC40`, `HalpMpInfoTable`) and zeroes `HalpProcessorCount` (`0x8006BC44`) with
+/// `X_PM1b_EVT_BLK`, triggering `KeBugCheckEx(0x5C, 0xDEAD000A, 0, 0x8006A9C0, 0)`.
+pub fn install_rsdt_fadt_v1(ram: &mut [u8], rsdt_addr: usize, facs_addr: u32, dsdt_addr: u32, free_addr: usize) {
+	let fadt_addr = align_up(free_addr as u32, 16) as usize;
+	if fadt_addr + 116 > 0x000F_D000 || rsdt_addr + 40 > ram.len() {
+		return;
+	}
+	let rsdt_len = u32::from_le_bytes(ram[rsdt_addr + 4..rsdt_addr + 8].try_into().unwrap()) as usize;
+	if rsdt_len < 40 || rsdt_addr + rsdt_len > ram.len() {
+		return;
+	}
+	let mut f = vec![0u8; 116];
+	sdt_header(&mut f, "FACP", 1);
+	w32(&mut f, 36, facs_addr);
+	w32(&mut f, 40, dsdt_addr);
+	f[44] = 1; // ACPI 1.0 INT_MODEL: Multiple APIC
+	w16(&mut f, 46, ACPI_SCI_INT as u32);
+	w32(&mut f, 48, ACPI_SMI_CMD_PORT as u32);
+	f[52] = ACPI_ENABLE_CMD;
+	f[53] = ACPI_DISABLE_CMD;
+	w32(&mut f, 56, ACPI_PM1A_EVT_BLK as u32);
+	w32(&mut f, 64, ACPI_PM1A_CNT_BLK as u32);
+	w32(&mut f, 76, ACPI_PM_TMR_BLK as u32);
+	f[88] = ACPI_PM1_EVT_LEN;
+	f[89] = ACPI_PM1_CNT_LEN;
+	f[91] = ACPI_PM_TMR_LEN;
+	w16(&mut f, 96, 0x0065);
+	w16(&mut f, 98, 0x03E9);
+	f[108] = 0x32; // CENTURY CMOS index
+	w16(&mut f, 109, 0x0003); // legacy devices and an 8042
+	// WBINVD, PROC_C1, SLP_BUTTON, TMR_VAL_EXT (no RESET_REG_SUP in 116-byte v1 FADT)
+	w32(&mut f, 112, 1 | (1 << 2) | (1 << 5) | (1 << 8));
+	finalize_checksum(&mut f, 9, 0, 116);
+	ram[fadt_addr..fadt_addr + 116].copy_from_slice(&f);
+	ram[rsdt_addr + 36..rsdt_addr + 40].copy_from_slice(&(fadt_addr as u32).to_le_bytes());
+	finalize_checksum(ram, rsdt_addr + 9, rsdt_addr, rsdt_len);
 }
 
 #[cfg(test)]

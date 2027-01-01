@@ -78,7 +78,7 @@
 
 .vo-docklike-item img[src*='/icons/vm-os/'],
 .vo-docklike-window-item img[src*='/icons/vm-os/'] {
-	image-rendering: pixelated;
+	image-rendering: auto;
 }
 
 .vo-docklike-item.vo-running::after {

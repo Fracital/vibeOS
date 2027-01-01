@@ -305,8 +305,8 @@ export const WIN2K_LOGICAL_CURSOR_LAYOUT: NtLogicalCursorLayout = {
 	curRt: 0x1e,
 	curMask: 0x28,
 	curColor: 0x2c,
-	tableHint: -5196,
-	logHint: -5068,
+	tableHint: -5200,
+	logHint: -5064,
 	gpqHint: -5328,
 	qSpcur: 0xd4,
 };

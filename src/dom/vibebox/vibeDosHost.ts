@@ -649,11 +649,10 @@ export function computeVibeDosCanvasCursorPolicy(
 	const showOverlay = showDom && input.locked && !input.guestRawCapture;
 	const canApplyCss = input.live && input.hostDomCursorActive && effectiveHasBitmap && !input.locked;
 	const effectiveCss = canApplyCss ? input.cssCursor : null;
-	// Hide the host DOM cursor when locked or when the guest is actively painting its own
-	// software cursor into the framebuffer with no host bitmap yet, preventing duplicate cursors.
+	// Never hide the host DOM cursor outside explicit Pointer Lock.
 	const cursor = showOverlay
 		? 'none'
-		: (effectiveCss ?? (input.locked || guestDrawsOwn ? 'none' : 'default'));
+		: (effectiveCss ?? (input.locked ? 'none' : 'default'));
 	return {
 		allowGuestHide,
 		showDom,

@@ -39,6 +39,21 @@ impl Drop for HighRamGuard {
 	}
 }
 
+/// Device tag for shared level-triggered PCI/ACPI IRQ lines (IRQ 9 and IRQ 11).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrqSource {
+	Other = 0,
+	AcpiSci = 1,
+	VmmDev = 2,
+	Ac97 = 3,
+	E1000 = 4,
+	Ne2000 = 5,
+	Ahci = 6,
+	Dc21x4 = 7,
+	Uhci = 8,
+}
+
 /// One interrupt request line event, in the order the device produced it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrqEvent {
@@ -46,6 +61,10 @@ pub enum IrqEvent {
 	Raise(u8),
 	/// memory.lowerIrq(n).
 	Lower(u8),
+	/// Source-tagged raise for shared level-triggered PCI/ACPI lines.
+	RaiseFrom(IrqSource, u8),
+	/// Source-tagged lower; line drops only once every asserting source lowers.
+	LowerFrom(IrqSource, u8),
 	/// A pulse straight on an I/O APIC input (GSI), for devices wired past the 8259.
 	Gsi(u8),
 }
@@ -62,6 +81,12 @@ impl IrqSink {
 	}
 	pub fn lower(&mut self, irq: u8) {
 		self.events.push(IrqEvent::Lower(irq));
+	}
+	pub fn raise_from(&mut self, src: IrqSource, irq: u8) {
+		self.events.push(IrqEvent::RaiseFrom(src, irq));
+	}
+	pub fn lower_from(&mut self, src: IrqSource, irq: u8) {
+		self.events.push(IrqEvent::LowerFrom(src, irq));
 	}
 	pub fn gsi(&mut self, gsi: u8) {
 		self.events.push(IrqEvent::Gsi(gsi));

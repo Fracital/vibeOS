@@ -83,7 +83,7 @@ const OS_FAMILIES: Array<{
 	{ value: 'win98', label: 'Windows 98', defaultOsLabel: 'Windows 98', defaultRam: 128, defaultVram: 8, defaultGroup: 'Windows' },
 	{ value: 'win2k', label: 'Windows 2000 / NT / XP', defaultOsLabel: 'Windows 2000', defaultRam: 256, defaultVram: 16, defaultGroup: 'Windows' },
 	{ value: 'win7', label: 'Windows 7', defaultOsLabel: 'Windows 7 (32-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Windows' },
-	{ value: 'win81', label: 'Windows 8.1', defaultOsLabel: 'Windows 8.1 (32-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Windows' },
+	{ value: 'win81', label: 'Windows 8.1', defaultOsLabel: 'Windows 8.1 (64-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Windows' },
 	{ value: 'win10', label: 'Windows 10', defaultOsLabel: 'Windows 10 (32-bit)', defaultRam: 512, defaultVram: 16, defaultGroup: 'Windows' },
 	{ value: 'win11', label: 'Windows 11', defaultOsLabel: 'Windows 11 (64-bit)', defaultRam: 1024, defaultVram: 32, defaultGroup: 'Windows' },
 	{ value: 'reactos', label: 'ReactOS', defaultOsLabel: 'ReactOS', defaultRam: 256, defaultVram: 16, defaultGroup: 'Hobby & Retro OS' },

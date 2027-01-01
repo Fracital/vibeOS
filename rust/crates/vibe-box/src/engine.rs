@@ -182,12 +182,14 @@ impl RustEngine {
 		} else {
 			((m.board.hw.vga.text_cols as u32 * 8).max(640), (m.board.hw.vga.text_rows as u32 * 16).max(400))
 		};
-		if sw > 0 && sh > 0 {
+		let is_wince = vibe_dev::display_resize::is_wince_guest(&m.board.hw);
+		if sw > 0 && sh > 0 && !is_wince {
 			m.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
 		}
-		if vibe_dev::display_resize::is_wince_guest(&m.board.hw) {
+		if is_wince {
 			m.board.win32k.set_enabled(&mut m.board.hw, false);
 			m.mouse_engine.router.set_wince_mode(true);
+			m.board.hw.chip.align_wince_aux_phase_if_needed();
 		}
 		m.set_host_dom_cursor_active(false, None);
 		let mut disk_bases: Vec<_> = m
@@ -202,6 +204,8 @@ impl RustEngine {
 			Some(spec) => crate::net_backend::NetBackendMode::from_spec(spec),
 			None => crate::net_backend::NetBackendMode::HostNat,
 		};
+		let mut guest_mouse_sync = GuestKernelMouseSync::default();
+		guest_mouse_sync.set_disabled(is_wince);
 		RustEngine {
 			m,
 			disk_bases,
@@ -209,7 +213,7 @@ impl RustEngine {
 			legacy_root_scan_enabled: true,
 			last_mouse: None,
 			last_buttons: 0,
-			guest_mouse_sync: GuestKernelMouseSync::default(),
+			guest_mouse_sync,
 			modern_mouse_sync: ModernMouseSync::new(),
 			windows_root: None,
 			last_root_scan: None,
@@ -322,10 +326,16 @@ impl RustEngine {
 		}
 		let allow_cursor_suppress_poll = self.legacy_root_scan_enabled
 			|| self.windows_root.is_some()
+			|| self.m.mouse_engine.router.wince_mode()
+			|| self.m.mouse_engine.winnt31_cursor.is_suppressed()
 			|| self.m.mouse_engine.winnt35_cursor.is_suppressed()
 			|| self.m.mouse_engine.modern_cursor.is_located()
 			|| self.guest_mouse_sync.target().is_some_and(|t| {
-				t.kind == vibe_dev::guest_mouse_sync::GuestKernelMouseKind::WinNt4User
+				matches!(
+					t.kind,
+					vibe_dev::guest_mouse_sync::GuestKernelMouseKind::WinNt31Gpsi
+						| vibe_dev::guest_mouse_sync::GuestKernelMouseKind::WinNt4User
+				)
 			});
 		if allow_cursor_suppress_poll {
 			if let Some(shape) = self.m.poll_cursor_suppression(self.windows_root.as_ref()) {
@@ -460,7 +470,9 @@ impl Engine for RustEngine {
 		self.last_root_scan = None;
 		self.last_cursor_poll = None;
 		self.last_cursor_shape = None;
+		let is_wince = vibe_dev::display_resize::is_wince_guest(&self.m.board.hw);
 		self.guest_mouse_sync.reset();
+		self.guest_mouse_sync.set_disabled(is_wince);
 		self.modern_mouse_sync.reset();
 		self.needs_cursor_erase_nudge = self.host_cursor_active;
 		self.delayed_park_pending = self.host_cursor_active;
@@ -499,7 +511,9 @@ impl Engine for RustEngine {
 			return;
 		}
 
-		if self.m.board.hw.svga.is_enabled() || !self.m.board.hw.vga.is_text_mode() {
+		if !self.m.mouse_engine.router.wince_mode()
+			&& (self.m.board.hw.svga.is_enabled() || !self.m.board.hw.vga.is_text_mode())
+		{
 			let pair_hint = self.m.mouse_engine.modern_cursor.pair_pa().map(|pa| {
 				(pa, self.m.mouse_engine.modern_cursor.ptr_bytes())
 			});
@@ -548,7 +562,8 @@ impl Engine for RustEngine {
 				ModernSyncAction::Fallback => {}
 			}
 
-			let skip_legacy_sync = self.m.cpu.sys.long_mode()
+			let skip_legacy_sync = self.m.mouse_engine.router.wince_mode()
+				|| self.m.cpu.sys.long_mode()
 				|| (self.m.board.hw.ram.len() >= 1024 * 1024 * 1024
 					&& !self.guest_mouse_sync.detect(&self.m.board.hw.ram, sw, sh));
 			if !skip_legacy_sync {
@@ -722,8 +737,11 @@ impl Engine for RustEngine {
 			}
 		}
 		let mut fresh = Machine::restore(vds, cfg)?;
-		if vibe_dev::display_resize::is_wince_guest(&fresh.board.hw) {
+		let is_wince = vibe_dev::display_resize::is_wince_guest(&fresh.board.hw);
+		if is_wince {
 			fresh.board.win32k.set_enabled(&mut fresh.board.hw, false);
+			fresh.mouse_engine.router.set_wince_mode(true);
+			fresh.board.hw.chip.align_wince_aux_phase_if_needed();
 		}
 		if self.m.executor.is_some() {
 			fresh.executor = Some(Box::new(vibe_jit::machine::JitExecutor::new()));
@@ -737,7 +755,7 @@ impl Engine for RustEngine {
 			} else {
 				((fresh.board.hw.vga.text_cols as u32 * 8).max(640), (fresh.board.hw.vga.text_rows as u32 * 16).max(400))
 			};
-			if sw > 0 && sh > 0 {
+			if sw > 0 && sh > 0 && !is_wince {
 				fresh.mouse_engine.router.set_last_pos((sw / 2) as f64, (sh / 2) as f64);
 			}
 			let _ = fresh.suppress_cursors_immediately(None);

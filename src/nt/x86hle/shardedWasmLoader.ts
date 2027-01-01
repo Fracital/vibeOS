@@ -177,12 +177,13 @@ async function fetchShardBytes(
 	shard: WasmShardEntry,
 	doFetch: typeof fetch,
 	verifySha256: boolean,
+	preFetched?: Response,
 ): Promise<ArrayBuffer> {
 	let cache: Cache | null = null;
 	if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
 		try {
 			cache = await caches.open(SHARD_CACHE_NAME);
-			const hit = await cache.match(url);
+			const hit = preFetched ? undefined : await cache.match(url);
 			if (hit && hit.ok) {
 				const cachedBytes = await hit.arrayBuffer();
 				if (cachedBytes.byteLength === shard.bytes) {
@@ -194,7 +195,7 @@ async function fetchShardBytes(
 		}
 	}
 
-	const res = await doFetch(url);
+	const res = preFetched ?? (await doFetch(url));
 	if (!res || !res.ok) {
 		throw new Error(`Failed to fetch WASM shard ${shard.file} (${url}): HTTP ${res?.status ?? 0}`);
 	}
@@ -213,14 +214,12 @@ async function fetchShardBytes(
 		}
 	}
 	if (cache) {
-		try {
-			await cache.put(
-				url,
-				new Response(bytes, { headers: { 'content-type': 'application/wasm' } }),
-			);
-		} catch {
-			// Ignore quota or opaque-storage errors.
-		}
+		// Write to CacheStorage asynchronously so compilation starts without waiting on disk I/O.
+		void cache
+			.put(url, new Response(bytes.slice(0), { headers: { 'content-type': 'application/wasm' } }))
+			.catch(() => {
+				// Ignore quota or opaque-storage errors.
+			});
 	}
 	return bytes;
 }
@@ -238,18 +237,45 @@ async function compileShardModule(
 		if (cached) return cached;
 	}
 	const promise = (async (): Promise<WebAssembly.Module> => {
-		if (!verifySha256 && typeof WebAssembly.compileStreaming === 'function') {
-			try {
-				const res = await doFetch(url);
-				const ct = res?.headers?.get?.('content-type') ?? '';
-				if (res && res.ok && ct.toLowerCase().includes('application/wasm')) {
-					return await WebAssembly.compileStreaming(res);
+		let preFetched: Response | undefined;
+		// compileStreaming does not expose raw bytes reliably under crossOriginIsolated
+		// (SharedArrayBuffer memory); skip it there so unshared shards do not LinkError.
+		const mayUseSharedMemory =
+			typeof globalThis !== 'undefined' && Boolean((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated);
+		if (!verifySha256 && !mayUseSharedMemory && typeof WebAssembly.compileStreaming === 'function') {
+			const res = await doFetch(url);
+			if (!res || !res.ok) {
+				throw new Error(`Failed to fetch WASM shard ${shard.file} (${url}): HTTP ${res?.status ?? 0}`);
+			}
+			const ct = res.headers?.get?.('content-type') ?? '';
+			if (ct.toLowerCase().includes('application/wasm')) {
+				// Clone before compileStreaming so env.memory shared/unshared flags can still be
+				// recorded for selectMemoryForModule() and reused if compileStreaming throws.
+				const cloned = typeof res.clone === 'function' ? res.clone() : null;
+				const bytesPromise = cloned ? cloned.arrayBuffer().catch(() => null) : Promise.resolve(null);
+				try {
+					const mod = await WebAssembly.compileStreaming(res);
+					const streamedBytes = await bytesPromise;
+					if (streamedBytes) {
+						const memInfo = readWasmEnvMemoryImport(streamedBytes);
+						if (memInfo) moduleMemoryImportInfo.set(mod, memInfo);
+					}
+					return mod;
+				} catch {
+					const fallbackBytes = await bytesPromise;
+					if (fallbackBytes && fallbackBytes.byteLength === shard.bytes) {
+						const memInfo = readWasmEnvMemoryImport(fallbackBytes);
+						const mod = await WebAssembly.compile(fallbackBytes);
+						if (memInfo) moduleMemoryImportInfo.set(mod, memInfo);
+						return mod;
+					}
 				}
-			} catch {
-				// Fall through to buffered byte fetch and compile.
+			} else {
+				// Reuse the already-fetched response instead of issuing a second HTTP request.
+				preFetched = res;
 			}
 		}
-		const bytes = await fetchShardBytes(url, shard, doFetch, verifySha256);
+		const bytes = await fetchShardBytes(url, shard, doFetch, verifySha256, preFetched);
 		const memInfo = readWasmEnvMemoryImport(bytes);
 		const mod = await WebAssembly.compile(bytes);
 		if (memInfo) moduleMemoryImportInfo.set(mod, memInfo);
@@ -313,7 +339,16 @@ export async function linkCompiledShardedWasm(
 ): Promise<LinkedShardedWasmModule> {
 	const { memory, is64Bit, strictLinks = true } = options;
 	const unsharedMemoryCache: { mem: WebAssembly.Memory | null } = { mem: null };
-	const topology = detectShardedWasmTopology(modules);
+	const moduleImports = modules.map((mod) => WebAssembly.Module.imports(mod));
+	let topology: ShardedWasmTopology = 'standalone';
+	outer: for (const imps of moduleImports) {
+		for (const imp of imps) {
+			if (imp.module === 'env' && imp.kind === 'function' && !RESERVED_ENV_IMPORTS.has(imp.name)) {
+				topology = 'cross-linked';
+				break outer;
+			}
+		}
+	}
 	const hleName = is64Bit ? 'vibe_hle_call64' : 'vibe_hle_call';
 	const fallbackName = is64Bit ? 'vibe_fallback64' : 'vibe_fallback';
 	const dispatchName = is64Bit ? 'vibe_dispatch64' : 'vibe_dispatch';
@@ -322,8 +357,8 @@ export async function linkCompiledShardedWasm(
 
 	let hasHleCallImport = false;
 	let hasFallbackImport = false;
-	for (const mod of modules) {
-		for (const imp of WebAssembly.Module.imports(mod)) {
+	for (const imps of moduleImports) {
+		for (const imp of imps) {
 			if (imp.module !== 'env') continue;
 			if (imp.name === hleName || imp.name === 'vibe_hle_call' || imp.name === 'vibe_hle_call64') {
 				hasHleCallImport = true;
@@ -440,14 +475,16 @@ export async function linkCompiledShardedWasm(
 		[fallbackName]: userFallback,
 	};
 
-	for (const mod of modules) {
-		const imports = WebAssembly.Module.imports(mod);
+	for (let modIdx = 0; modIdx < modules.length; modIdx++) {
+		const mod = modules[modIdx];
+		const imports = moduleImports[modIdx];
 		for (const imp of imports) {
 			if (imp.module !== 'env' || imp.kind !== 'function') continue;
 			if (RESERVED_ENV_IMPORTS.has(imp.name)) continue;
-			const existing = fnTable[imp.name];
-			if (existing) {
-				env[imp.name] = existing;
+			if (fnTable[imp.name]) {
+				if (env[imp.name] !== fnTable[imp.name]) {
+					env[imp.name] = fnTable[imp.name];
+				}
 				continue;
 			}
 			if (!trampolineSyms.has(imp.name)) {
@@ -467,9 +504,13 @@ export async function linkCompiledShardedWasm(
 		const inst = await WebAssembly.instantiate(mod, { env } as WebAssembly.Imports);
 		instances.push(inst);
 		const exp = inst.exports as Record<string, unknown>;
-		for (const [name, value] of Object.entries(exp)) {
+		for (const name in exp) {
+			const value = exp[name];
 			if (typeof value === 'function') {
 				fnTable[name] = value as (...args: unknown[]) => unknown;
+				if (!RESERVED_ENV_IMPORTS.has(name)) {
+					env[name] = value;
+				}
 			}
 		}
 		if (!dispatchFn && typeof exp[dispatchName] === 'function') {
@@ -548,7 +589,7 @@ export async function loadAndLinkShardedWasm(
 	if (!shardsManifest) return null;
 
 	const shardUrls = resolveShardedWasmUrls(options.wasmUrl, wasmManifest, shardsManifest).map(resolve);
-	const concurrency = options.concurrency ?? 3;
+	const concurrency = options.concurrency ?? Math.min(6, Math.max(1, shardsManifest.shards.length));
 	const verifySha256 = options.verifySha256 ?? false;
 	let loadedBytes = 0;
 

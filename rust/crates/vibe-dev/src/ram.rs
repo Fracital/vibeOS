@@ -206,6 +206,11 @@ pub(crate) struct HighRamView {
 
 impl HighRamView {
 	#[inline]
+	pub(crate) fn low_ram_end(&self) -> u64 {
+		self.low_ram_end
+	}
+
+	#[inline]
 	fn contains(&self, pa: u64, len: usize) -> bool {
 		let Some(end) = pa.checked_add(len as u64) else {
 			return false;
@@ -526,6 +531,34 @@ impl Ram {
 	/// Number of 4 MiB chunked RAM blocks currently allocated on the host.
 	pub fn allocated_chunk_count(&self) -> usize {
 		self.high.allocated_chunks()
+	}
+
+	/// Returns the first 4 KiB page index `>= start_page` inside low RAM that lies either
+	/// in the flat slice or in an already-allocated 4 MiB `ChunkedRam` block, skipping
+	/// unallocated sparse chunks in O(1) per chunk.
+	pub fn next_nonzero_page(&self, start_page: usize) -> usize {
+		let max_page = (self.low_ram_end() >> 12) as usize;
+		if start_page >= max_page {
+			return max_page;
+		}
+		let flat_pages = self.flat_len >> 12;
+		if start_page < flat_pages {
+			return start_page;
+		}
+		let pages_per_chunk = RAM_CHUNK_SIZE >> 12;
+		let mut p = start_page;
+		while p < max_page {
+			let chunk_idx = (p as u64) >> (RAM_CHUNK_SHIFT - 12);
+			if chunk_idx >= MAX_CHUNK_INDEX as u64 || (chunk_idx as usize) >= self.high.chunks.len() {
+				return max_page;
+			}
+			if self.high.chunks[chunk_idx as usize].is_some() {
+				return p;
+			}
+			let next = ((chunk_idx as usize) + 1) * pages_per_chunk;
+			p = next.min(max_page);
+		}
+		max_page
 	}
 
 	/// Reclaims all-zero or fully balloon-inflated 4 MiB sparse chunks from `ChunkedRam`.

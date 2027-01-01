@@ -20,7 +20,7 @@ import { DEFAULT_WISP_URL, WispNetworkStack, type ProxyHttpRequest, type ProxyHt
 import { classifyBootFrame, type WindowsBootSplashKind } from './osBootSplash';
 import type { GuestWindowEra, GuestWindowInfo, VibeDosSplashReleaseReason } from './vibeDosProtocol';
 import { RustGuestPointer } from './vibeRustGuestPointer';
-import { RUST_DISK_CHUNK, type RustPoolSetup, type RustRenderStats, type RustWorkerEvent, type RustWorkerRequest } from './vibeRustProtocol';
+import { RUST_DISK_CHUNK, type GuestHwndSyncEvent, type RustPoolSetup, type RustRenderStats, type RustWorkerEvent, type RustWorkerRequest } from './vibeRustProtocol';
 import { VibeWasmJitHost, type JitCoreExports } from './vibeWasmJitHost';
 
 type WorkerRequest =
@@ -84,6 +84,7 @@ interface CoreExports {
 	vibe_send_mouse(h: number, x: number, y: number, buttons: number): void;
 	vibe_set_host_dom_cursor_active?(h: number, active: number): void;
 	vibe_set_rust_cursor_suppression?(h: number, enabled: number): void;
+	vibe_set_wince_mode?(h: number, enabled: number): void;
 	vibe_mouse_move_abs?(h: number, x: number, y: number, buttons: number): number;
 	vibe_mouse_set_pos?(h: number, x: number, y: number): void;
 	vibe_mouse_move_rel?(h: number, dx: number, dy: number, buttons: number): number;
@@ -94,10 +95,18 @@ interface CoreExports {
 	vibe_is_guest_cursor_suppressed?(h: number): number;
 	vibe_sync_win16_display_cursor?(h: number): number;
 	vibe_cursor_json?(h: number): number;
+	vibe_cursor_bitmap_seq?(h: number): number;
+	vibe_cursor_bitmap_width?(h: number): number;
+	vibe_cursor_bitmap_height?(h: number): number;
+	vibe_cursor_bitmap_hot_x?(h: number): number;
+	vibe_cursor_bitmap_hot_y?(h: number): number;
+	vibe_cursor_bitmap_ptr?(h: number): number;
+	vibe_cursor_bitmap_len?(h: number): number;
 	vibe_mouse_reporting(h: number): number;
 	vibe_send_wheel(h: number, notches: number, buttons: number): number;
 	vibe_ram_ptr(h: number): number;
 	vibe_ram_len(h: number): number;
+	vibe_ram_total_len?(h: number): number;
 	vibe_cpu_reg(h: number, which: number): number;
 	vibe_wake(h: number): void;
 	vibe_mouse_protocol(h: number, id: number): number;
@@ -307,6 +316,7 @@ let lastWindowsBytes: Uint8Array | null = null;
 let windowPollingActive = false;
 let lastCursorPoll = 0;
 let lastRawCursorJson = '';
+let lastRustCursorBitmapSeq = 0;
 let lastRawCursorBytes: Uint8Array | null = null;
 let lastRustGuestCursorOwned: boolean | null = null;
 let lastWheelOk: boolean | null = null;
@@ -324,6 +334,7 @@ let splashHoldSinceMs = 0;
 let splashLastSampleMs = 0;
 let splashDesktopSamples = 0;
 let restoredMachine = false;
+let wasmSliceWarmedUp = false;
 let pendingDisplayResize: { width: number; height: number } | null = null;
 let lastRequestedResizeW = 0;
 let lastRequestedResizeH = 0;
@@ -606,19 +617,20 @@ function pollHostLaunches(now = performance.now()): void {
 			const base = hostLaunchBufPtr;
 			if (dv.getUint8(base) !== 0x56 || dv.getUint8(base + 1) !== 1) continue;
 			const opcode = dv.getUint8(base + 2);
-			if (opcode !== 1 && opcode !== 2) continue;
-			post({
-				type: 'hwndSync',
-				event: {
-					opcode,
-					flags: dv.getUint8(base + 3),
-					hwnd: dv.getUint32(base + 4, true),
-					clientX: dv.getInt16(base + 8, true),
-					clientY: dv.getInt16(base + 10, true),
-					clientW: dv.getUint16(base + 12, true),
-					clientH: dv.getUint16(base + 14, true),
-				},
-			});
+			if (opcode !== 1 && opcode !== 2 && opcode !== 3) continue;
+			const event: GuestHwndSyncEvent = {
+				opcode,
+				flags: dv.getUint8(base + 3),
+				hwnd: dv.getUint32(base + 4, true),
+				clientX: dv.getInt16(base + 8, true),
+				clientY: dv.getInt16(base + 10, true),
+				clientW: dv.getUint16(base + 12, true),
+				clientH: dv.getUint16(base + 14, true),
+			};
+			if (opcode === 3) {
+				event.metaChunk = new Uint8Array(dv.buffer.slice(base + 8, base + 16));
+			}
+			post({ type: 'hwndSync', event });
 		}
 	}
 }
@@ -778,39 +790,28 @@ function cursorIconSetForEra(era: string | null): string | null {
 	return era === 'nt35' ? 'nt4' : era;
 }
 
-// Win16/9x and NT4/2k cursor decoding + RAM blanking + Pointer Lock restore are owned solely by
-// JS RustGuestPointer so Rust and JS never double-blank guest RAM or decode already-blanked masks.
-function usesJsCursorBlanking(): boolean {
-	return cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4' || cursorEraSet === 'win2k';
-}
-
-// Disable Rust's synchronous full-RAM cursor suppressor for JS-blanked eras and DOS.
-// WinCE and ReactOS use O(1) verified struct/prologue suppressors in mouse.rs.
+// Disable Rust's synchronous full-RAM cursor suppressor only for DOS/text guests.
+// All GUI Windows editions (1.0-11, NT3.x-NT4, 2k, XP, WinCE, ReactOS) run through Rust MouseEngine.
 function shouldDisableRustCursorSuppression(): boolean {
-	if (usesJsCursorBlanking()) return true;
 	return cursorEraSet === null;
 }
 
 function shouldSkipLegacyWindowScan(): boolean {
 	if (!lastGraphical || !x || !h) return true;
-	if (x.vibe_ram_len(h) >= LEGACY_SCAN_RAM_LIMIT) return true;
+	if ((x.vibe_ram_total_len ? x.vibe_ram_total_len(h) : x.vibe_ram_len(h)) >= LEGACY_SCAN_RAM_LIMIT) return true;
 	// guest_windows::detect only targets 32-bit Win16/Win9x/NT4/2k/XP/Win7; skip DOS and 8.1+.
 	return cursorEraSet === null || cursorEraSet === 'win81' || cursorEraSet === 'win10' || cursorEraSet === 'win11';
 }
 
 function shouldSkipLegacyCursorScan(): boolean {
 	if (!lastGraphical || !x || !h) return true;
-	if (x.vibe_ram_len(h) >= LEGACY_SCAN_RAM_LIMIT) return true;
-	if (cursorEraSet === null || isModernCursorEra() || cursorEraSet === 'wince' || cursorEraSet === 'reactos') return true;
+	if ((x.vibe_ram_total_len ? x.vibe_ram_total_len(h) : x.vibe_ram_len(h)) >= LEGACY_SCAN_RAM_LIMIT) return true;
+	if (cursorEraSet === null || isModernCursorEra() || cursorEraSet === 'nt4' || cursorEraSet === 'wince' || cursorEraSet === 'reactos') return true;
 	return Boolean(guestName && /win(?:dows\s*)?ce|reactos/i.test(guestName));
 }
 
 function maybeNudgeEraseBakedCursor(): void {
 	if (!needsCursorEraseNudge || !hostDomCursorActive || !x || !h || !lastGraphical) return;
-	if (lastPointerX !== null || lastPointerY !== null) {
-		needsCursorEraseNudge = false;
-		return;
-	}
 	const sw = x.vibe_get_screen_width(h);
 	const sh = x.vibe_get_screen_height(h);
 	if (sw <= 0 || sh <= 0) return;
@@ -836,71 +837,94 @@ function maybeNudgeEraseBakedCursor(): void {
 	}
 }
 
+function pollRustCursorBitmap(): boolean {
+	if (!x!.vibe_cursor_bitmap_seq || !x!.vibe_cursor_bitmap_ptr || !x!.vibe_cursor_bitmap_len) return false;
+	const seq = x!.vibe_cursor_bitmap_seq(h) >>> 0;
+	if (seq === 0) return false;
+	if (seq === lastRustCursorBitmapSeq) return true;
+	const w = x!.vibe_cursor_bitmap_width?.(h) ?? 0;
+	const ht = x!.vibe_cursor_bitmap_height?.(h) ?? 0;
+	const len = x!.vibe_cursor_bitmap_len(h) >>> 0;
+	const ptr = x!.vibe_cursor_bitmap_ptr(h) >>> 0;
+	if (w > 0 && ht > 0 && ptr !== 0 && len === w * ht * 4) {
+		const rgba = copyWasmBytes(ptr, len);
+		const hotX = x!.vibe_cursor_bitmap_hot_x?.(h) ?? 0;
+		const hotY = x!.vibe_cursor_bitmap_hot_y?.(h) ?? 0;
+		lastRustCursorBitmapSeq = seq;
+		busyCursorStreak = 0;
+		post({ type: 'cursorImage', id: seq, width: w, height: ht, hotX, hotY, rgba }, [rgba.buffer as ArrayBuffer]);
+		return true;
+	}
+	return false;
+}
+
 function pollCursor(now: number, force = false, intervalMs = CURSOR_POLL_MS): void {
 	if (!force && now - lastCursorPoll < intervalMs) return;
 	lastCursorPoll = now;
-	// Run native Rust cursor suppression only for eras where Rust owns RAM suppression
-	// (Win7/8.1/10/11 CURSOR+ACON blanking and XP queue hiding), never on Win16/9x or NT4/2k
-	// where JS pointer.cursor() decodes and blanks guest RAM directly.
-	if (!usesJsCursorBlanking()) {
-		const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
-		if (typeof x!.vibe_is_guest_cursor_suppressed === 'function') {
-			const guestOwns = x!.vibe_is_guest_cursor_suppressed(h) === 0;
-			if (guestOwns !== lastRustGuestCursorOwned) {
-				lastRustGuestCursorOwned = guestOwns;
-				post({ type: 'cursorGuestOwned', active: guestOwns });
-				if (!guestOwns) {
-					lastRawCursorJson = '';
-					lastRawCursorBytes = null;
-					lastModernShapeKey = '';
-				}
-			}
-			if (guestOwns) {
-				const allowXpFallback = cursorEraSet === 'xp' && modLen === 0;
-				if (!allowXpFallback) {
-					maybeNudgeEraseBakedCursor();
-					return;
-				}
+	// Rust MouseEngine owns guest RAM cursor suppression and RGBA bitmap extraction for every GUI era.
+	const modLen = x!.vibe_poll_cursor_suppression?.(h) ?? 0;
+	const hasRustBitmap = pollRustCursorBitmap();
+	if (typeof x!.vibe_is_guest_cursor_suppressed === 'function') {
+		const guestOwns = x!.vibe_is_guest_cursor_suppressed(h) === 0;
+		if (guestOwns !== lastRustGuestCursorOwned) {
+			lastRustGuestCursorOwned = guestOwns;
+			post({ type: 'cursorGuestOwned', active: guestOwns });
+			if (!guestOwns) {
+				lastRawCursorJson = '';
+				lastRawCursorBytes = null;
+				lastModernShapeKey = '';
 			}
 		}
-		if (modLen > 0 && x!.vibe_cursor_json) {
-			try {
-				const cursorPtr = x!.vibe_cursor_json(h);
-				if (matchesCachedBytes(cursorPtr, modLen, lastRawCursorBytes)) return;
-				const rawJson = str(cursorPtr, modLen);
-				if (rawJson === lastRawCursorJson) {
-					lastRawCursorBytes = copyWasmBytes(cursorPtr, modLen);
-					return;
-				}
-				const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
-				const set = cursorIconSetForEra(cursorEraSet) ?? 'win7';
-				const resolvedName = parsed.name || lastValidCursorName || 'arrow';
-				const isBusy = resolvedName === 'wait' || resolvedName === 'appstarting';
-				if (isBusy) {
-					if (++busyCursorStreak < BUSY_CURSOR_DEBOUNCE && lastValidCursorName !== resolvedName) {
-						return;
-					}
-				} else {
-					busyCursorStreak = 0;
-				}
-				lastRawCursorJson = rawJson;
-				lastRawCursorBytes = copyWasmBytes(cursorPtr, modLen);
-				if (parsed.name) {
-					lastValidCursorSet = set;
-					lastValidCursorName = parsed.name;
-				}
-				const key = `${set}|${resolvedName}|${parsed.hidden}`;
-				if (key !== lastModernShapeKey) {
-					lastModernShapeKey = key;
-					post({ type: 'cursorShape', set, name: resolvedName, hidden: parsed.hidden });
-				}
+		if (guestOwns && !hasRustBitmap) {
+			const allowLegacyFallback = (cursorEraSet === 'xp' || cursorEraSet === 'win31' || cursorEraSet === 'win9x' || cursorEraSet === 'nt4' || cursorEraSet === 'win2k') && modLen === 0;
+			if (!allowLegacyFallback) {
 				maybeNudgeEraseBakedCursor();
 				return;
-			} catch {
-				// Fall through to legacy cursor reader if JSON is malformed.
 			}
 		}
-	} else if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') {
+	}
+	if (hasRustBitmap) {
+		maybeNudgeEraseBakedCursor();
+		return;
+	}
+	if (modLen > 0 && x!.vibe_cursor_json) {
+		try {
+			const cursorPtr = x!.vibe_cursor_json(h);
+			if (matchesCachedBytes(cursorPtr, modLen, lastRawCursorBytes)) return;
+			const rawJson = str(cursorPtr, modLen);
+			if (rawJson === lastRawCursorJson) {
+				lastRawCursorBytes = copyWasmBytes(cursorPtr, modLen);
+				return;
+			}
+			const parsed = JSON.parse(rawJson) as { name: string | null; hidden: boolean };
+			const set = cursorIconSetForEra(cursorEraSet) ?? 'win7';
+			const resolvedName = parsed.name || lastValidCursorName || 'arrow';
+			const isBusy = resolvedName === 'wait' || resolvedName === 'appstarting';
+			if (isBusy) {
+				if (++busyCursorStreak < BUSY_CURSOR_DEBOUNCE && lastValidCursorName !== resolvedName) {
+					return;
+				}
+			} else {
+				busyCursorStreak = 0;
+			}
+			lastRawCursorJson = rawJson;
+			lastRawCursorBytes = copyWasmBytes(cursorPtr, modLen);
+			if (parsed.name) {
+				lastValidCursorSet = set;
+				lastValidCursorName = parsed.name;
+			}
+			const key = `${set}|${resolvedName}|${parsed.hidden}`;
+			if (key !== lastModernShapeKey) {
+				lastModernShapeKey = key;
+				post({ type: 'cursorShape', set, name: resolvedName, hidden: parsed.hidden });
+			}
+			maybeNudgeEraseBakedCursor();
+			return;
+		} catch {
+			// Fall through to legacy cursor reader if JSON is malformed.
+		}
+	}
+	if (cursorEraSet === 'win31' || cursorEraSet === 'win9x') {
 		syncWin16DisplayCursor();
 	}
 	if (shouldSkipLegacyCursorScan()) return;
@@ -1251,6 +1275,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	const ptr = x!.vibe_alloc(len) >>> 0;
 	if (!ptr) throw new Error(`restore: out of memory allocating ${len} bytes`);
 	memU8().set(raw, ptr);
+	x!.vibe_set_wince_mode?.(h, cursorEraSet === 'wince' ? 1 : 0);
 	x!.vibe_set_rust_cursor_suppression?.(h, shouldDisableRustCursorSuppression() ? 0 : 1);
 	const rc = x!.vibe_restore_snapshot(h, ptr, len);
 	x!.vibe_free(ptr, len);
@@ -1277,6 +1302,7 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	lastValidCursorName = 'arrow';
 	lastModernShapeKey = '';
 	lastRawCursorJson = '';
+	lastRustCursorBitmapSeq = 0;
 	lastRawCursorBytes = null;
 	lastRustGuestCursorOwned = null;
 	lastWindowsScan = -Infinity;
@@ -1319,6 +1345,11 @@ async function restore(vds: ArrayBuffer, initialResize?: { width: number; height
 	inflightSinceMs = 0;
 	lastCursorPoll = 0;
 	const now = performance.now();
+	if (!wasmSliceWarmedUp) {
+		// Shift the one-time ~34 ms V8 WASM interpreter tier-up into restore while the cover is up.
+		wasmSliceWarmedUp = true;
+		x!.vibe_run_ms(h, 500, 5.0);
+	}
 	pollCursor(now, true);
 	maybeNudgeEraseBakedCursor();
 	if (initialResizeDiffers) {
@@ -1781,6 +1812,9 @@ function applyPointer(mx: number, my: number, buttons: number): void {
 			pointer.pointer(tx, ty, btn);
 		}
 	}
+	if (hostDomCursorActive && lastGraphical && moved) {
+		needsCursorEraseNudge = false;
+	}
 	lastPointerX = tx;
 	lastPointerY = ty;
 	lastAppliedButtons = btn;
@@ -2088,6 +2122,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
 			cursorEraSet = msg.set ?? null;
 			if (cursorEraSet && !lastValidCursorSet) lastValidCursorSet = cursorIconSetForEra(cursorEraSet);
 			if (x && h && !restoring) {
+				x.vibe_set_wince_mode?.(h, cursorEraSet === 'wince' ? 1 : 0);
 				x.vibe_set_rust_cursor_suppression?.(h, shouldDisableRustCursorSuppression() ? 0 : 1);
 				syncWin16DisplayCursor();
 			}

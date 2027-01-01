@@ -62,7 +62,7 @@ import {
 	splitMouseDelta,
 } from './mouseSync';
 import { GuestKernelHle } from './guestKernelHle';
-import { GuestKernelHle64, type GuestPhysMemory64, type Hle64Telemetry } from './guestKernelHle64';
+import { GuestKernelHle64, isNt52GuestHint, type GuestHle64Profile, type GuestPhysMemory64, type Hle64Telemetry } from './guestKernelHle64';
 import { detectGuestKernelMouse } from './guestMouseSync';
 import { probeBootDisk, type BootDiskProbe } from './bootDiskProbe';
 import { ntDirectBootFromDisk, type NtDirectBootOutcome } from './ntDirectBootDisk';
@@ -142,6 +142,8 @@ export interface VibeDosOptions {
 	hdaBytes?: Uint8Array | IdeBlockDevice;
 	// guest kernel function HRT (guestKernelHle.ts), off unless true
 	guestKernelHle?: boolean;
+	// 64-bit guest kernel HRT profile (nt52 skips Win11-only ci/newdev/dwmapi traps)
+	guestKernelHle64Profile?: GuestHle64Profile;
 	// boot NTLDR disks through the TypeScript NT loader (ntDirectBootDisk.ts), on unless false
 	directNtBoot?: boolean;
 	// attach Microsoft Serial Mouse PnP device on COM1 (default true for DOS/Win16/9x;
@@ -548,7 +550,11 @@ export class VibeDosMachine {
 				}
 			},
 		};
-		this.guestKernelHle64 = new GuestKernelHle64(phys64);
+		const hdaHint = options?.hdaBytes && !(options.hdaBytes instanceof Uint8Array)
+			? (options.hdaBytes as { url?: string; label?: string }).url ?? (options.hdaBytes as { label?: string }).label
+			: undefined;
+		const hle64Profile: GuestHle64Profile = options?.guestKernelHle64Profile ?? (isNt52GuestHint(hdaHint) ? 'nt52' : 'auto');
+		this.guestKernelHle64 = new GuestKernelHle64(phys64, { profile: hle64Profile });
 		this.cpu.x64.hle64 = this.guestKernelHle64;
 		for (const ap of this.apCpus) {
 			ap.x64.hle64 = this.guestKernelHle64;

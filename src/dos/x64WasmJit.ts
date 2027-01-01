@@ -2948,8 +2948,8 @@ interface WarmCompileCandidate {
 export class X64WasmJit {
 	enabled = true;
 	asyncCompile = false;
-	hotThreshold = 48;
-	warmThreshold = 24;
+	hotThreshold = 16;
+	warmThreshold = 8;
 	maxCompileMsPerBurst = 8;
 	private burstCompileMs = 0;
 	private readonly pendingCompilesK = new Set<number>();

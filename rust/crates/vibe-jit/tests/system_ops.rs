@@ -523,3 +523,50 @@ fn cpl0_in8_out8_imm_and_dx_callbacks() {
 	assert_eq!(exit2, Exit::Unsupported);
 	assert_eq!(st.rip, 0x1000);
 }
+
+#[test]
+fn mov_cr3_mode32_machine_and_supports() {
+	assert!(vibe_jit::supports(&[0x0F, 0x22, 0xD8], 32, false));
+	assert!(vibe_jit::supports(&[0x0F, 0x22, 0xD8], 64, false));
+	assert!(!vibe_jit::supports(&[0x0F, 0x22, 0xD8], 16, false));
+
+	// mov cr3, eax; nop
+	let code = [0x0F, 0x22, 0xD8, 0x90];
+	let mut mem = vec![0u8; 0x10000];
+	mem[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+
+	let mut st = JitState::new(32);
+	st.rip = 0x1000;
+	st.cpl = 0;
+	st.cr0 = 0x8000_0001;
+	st.cr3 = 0x0010_0000;
+	st.gpr[0] = 0xFFFF_FFFF_00A0_B000; // stale upper 32 bits must be masked in mode 32
+	st.mem_base = mem.as_mut_ptr();
+	st.mem_size = mem.len() as u64;
+	st.budget = 64;
+	let mut jit = Jit::new(Options { memory: MemoryModel::Flat, machine: true, ..Options::default() });
+	assert_eq!(jit.run(&mut st), Exit::Budget);
+	assert_eq!(st.rip, 0x1003);
+	assert_eq!(st.cr3, 0x00A0_B000);
+	assert_eq!(st.cr3_dirty, 1);
+
+	// CPL 3 must raise #GP(13) without mutating CR3.
+	st.rip = 0x1000;
+	st.cpl = 3;
+	st.cr3 = 0x0010_0000;
+	st.cr3_dirty = 0;
+	st.budget = 64;
+	assert_eq!(jit.run(&mut st), Exit::Fault(13));
+	assert_eq!(st.rip, 0x1000);
+	assert_eq!(st.cr3, 0x0010_0000);
+	assert_eq!(st.cr3_dirty, 0);
+
+	// Non-machine mode must reject MOV CR3 as Unsupported.
+	st.rip = 0x1000;
+	st.cpl = 0;
+	st.cr3_dirty = 0;
+	st.budget = 64;
+	let mut jit_nomach = Jit::new(Options { memory: MemoryModel::Flat, machine: false, ..Options::default() });
+	assert_eq!(jit_nomach.run(&mut st), Exit::Unsupported);
+	assert_eq!(st.rip, 0x1000);
+}

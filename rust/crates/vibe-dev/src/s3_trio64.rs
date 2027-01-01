@@ -252,26 +252,30 @@ impl S3Trio64 {
 		// Decode the Trio64 drawing opcode bits [15:13]; CE 2.0 DDI.dll sets
 		// varying direction, draw, and pixel-transfer flags in the lower bits.
 		match (cmd >> 13) & 0x7 {
-			2 => self.exec_rect(vram),
-			6 => self.exec_bitblt(vram),
-			1 => self.exec_line(vram),
+			2 => self.exec_rect(cmd, vram),
+			6 => self.exec_bitblt(cmd, vram),
+			1 => self.exec_line(cmd, vram),
 			_ => {}
 		}
 	}
 
-	fn exec_rect(&self, vram: &mut [u8]) {
+	fn exec_rect(&self, cmd: u16, vram: &mut [u8]) {
 		let w = self.maj_axis_pcnt + 1;
 		let h = self.min_axis_pcnt + 1;
+		let inc_x = (cmd & 0x0020) != 0;
+		let inc_y = (cmd & 0x0080) != 0;
+		let base_x = if inc_x { self.cur_x } else { self.cur_x - (w as i32 - 1) };
+		let base_y = if inc_y { self.cur_y } else { self.cur_y - (h as i32 - 1) };
 		let pitch = self.pitch as usize;
 		let max_len = vram.len().min(S3_VRAM_BYTES);
 		let color = self.frgd_color;
 		for dy in 0..h {
-			let y = self.cur_y + dy as i32;
+			let y = base_y + dy as i32;
 			if y < 0 || y >= self.height as i32 {
 				continue;
 			}
-			let x0 = self.cur_x.max(0) as u32;
-			let x1 = (self.cur_x + w as i32).min(self.width as i32).max(0) as u32;
+			let x0 = base_x.max(0) as u32;
+			let x1 = (base_x + w as i32).min(self.width as i32).max(0) as u32;
 			if x1 <= x0 {
 				continue;
 			}
@@ -284,63 +288,101 @@ impl S3Trio64 {
 		}
 	}
 
-	fn exec_bitblt(&self, vram: &mut [u8]) {
+	fn exec_bitblt(&self, cmd: u16, vram: &mut [u8]) {
 		let w = (self.maj_axis_pcnt + 1) as i32;
 		let h = (self.min_axis_pcnt + 1) as i32;
+		let inc_x = (cmd & 0x0020) != 0;
+		let inc_y = (cmd & 0x0080) != 0;
+		// DDI.dll sets CUR/DEST to the far edge when INCX/INCY is 0.
+		let sx_base = if inc_x { self.cur_x } else { self.cur_x - (w - 1) };
+		let tx_base = if inc_x { self.dest_x } else { self.dest_x - (w - 1) };
+		let sy_base = if inc_y { self.cur_y } else { self.cur_y - (h - 1) };
+		let ty_base = if inc_y { self.dest_y } else { self.dest_y - (h - 1) };
 		let pitch = self.pitch as usize;
 		let max_len = vram.len().min(S3_VRAM_BYTES);
-		let y_rev = self.dest_y > self.cur_y;
+		let y_rev = !inc_y || ty_base > sy_base;
 		let width = self.width as i32;
 		let height = self.height as i32;
+		// DDI.dll enables color-compare transparency via MULT_MISC (MFC 0xE) bit 8 (0xE100).
+		let cmp_en = (self.multifunc[0x0E] & 0x0100) != 0;
+		let cmp_key = self.color_cmp as u8;
 
 		// Compute valid horizontal intersection across both source and destination.
-		let dx_lo = (0 - self.cur_x).max(0 - self.dest_x).max(0);
-		let dx_hi = (width - self.cur_x).min(width - self.dest_x).min(w);
+		let dx_lo = (0 - sx_base).max(0 - tx_base).max(0);
+		let dx_hi = (width - sx_base).min(width - tx_base).min(w);
 		if dx_lo >= dx_hi {
 			return;
 		}
 		let copy_w = (dx_hi - dx_lo) as usize;
-		let sx0 = (self.cur_x + dx_lo) as usize;
-		let tx0 = (self.dest_x + dx_lo) as usize;
+		let sx0 = (sx_base + dx_lo) as usize;
+		let tx0 = (tx_base + dx_lo) as usize;
 
 		for i in 0..h {
 			let dy = if y_rev { h - 1 - i } else { i };
-			let sy = self.cur_y + dy;
-			let ty = self.dest_y + dy;
+			let sy = sy_base + dy;
+			let ty = ty_base + dy;
 			if sy < 0 || sy >= height || ty < 0 || ty >= height {
 				continue;
 			}
 			let si = sy as usize * pitch + sx0;
 			let ti = ty as usize * pitch + tx0;
 			if si.saturating_add(copy_w) <= max_len && ti.saturating_add(copy_w) <= max_len {
-				vram.copy_within(si..si + copy_w, ti);
+				if cmp_en {
+					let rev_x = !inc_x || (sy == ty && tx0 > sx0);
+					for k in 0..copy_w {
+						let off = if rev_x { copy_w - 1 - k } else { k };
+						let px = vram[si + off];
+						if px != cmp_key {
+							vram[ti + off] = px;
+						}
+					}
+				} else {
+					vram.copy_within(si..si + copy_w, ti);
+				}
 			}
 		}
 	}
 
-	fn exec_line(&self, vram: &mut [u8]) {
-		let len = self.maj_axis_pcnt + 1;
+	fn exec_line(&mut self, cmd: u16, vram: &mut [u8]) {
+		let last_pixel_off = (cmd & 0x0004) != 0;
+		let draw = (cmd & 0x0010) != 0;
+		let inc_x: i32 = if (cmd & 0x0020) != 0 { 1 } else { -1 };
+		let y_major = (cmd & 0x0040) != 0;
+		let inc_y: i32 = if (cmd & 0x0080) != 0 { 1 } else { -1 };
+		let len = if last_pixel_off { self.maj_axis_pcnt } else { self.maj_axis_pcnt + 1 };
+		let ax_step = sign_ext13(self.reg_8108 as u16);
+		let dia_step = sign_ext13((self.reg_8108 >> 16) as u16);
 		let pitch = self.pitch as usize;
 		let max_len = vram.len().min(S3_VRAM_BYTES);
+		let width = self.width as i32;
+		let height = self.height as i32;
 		let mut x = self.cur_x;
 		let mut y = self.cur_y;
 		let mut err = self.err_term;
 		let color = self.frgd_color;
 		for _ in 0..len {
-			if x >= 0 && x < self.width as i32 && y >= 0 && y < self.height as i32 {
+			if draw && x >= 0 && x < width && y >= 0 && y < height {
 				let idx = y as usize * pitch + x as usize;
 				if idx < max_len {
 					vram[idx] = color;
 				}
 			}
 			if err >= 0 {
-				y += 1;
-				err -= 1;
+				err += dia_step;
+				x += inc_x;
+				y += inc_y;
 			} else {
-				err += 1;
+				err += ax_step;
+				if y_major {
+					y += inc_y;
+				} else {
+					x += inc_x;
+				}
 			}
-			x += 1;
 		}
+		self.cur_x = x;
+		self.cur_y = y;
+		self.err_term = err;
 	}
 
 	/// Returns the S3 Trio64 linear framebuffer display start offset in bytes
@@ -674,7 +716,7 @@ mod tests {
 		s3.mmio_write(S3_OFF_MAJ_AXIS_PCNT, 2, 3, &mut vram);
 		s3.mmio_write(S3_OFF_MULTIFUNC_CNTL, 2, 0x0002, &mut vram);
 		s3.mmio_write(S3_OFF_FRGD_COLOR, 2, 0x5A, &mut vram);
-		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, CMD_RECT as u32, &mut vram);
+		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, 0x40B1, &mut vram);
 
 		for y in 20..23 {
 			for x in 10..14 {
@@ -697,7 +739,7 @@ mod tests {
 		s3.mmio_write(S3_OFF_ALT_CURXY, 4, (4 << 16) | 4, &mut vram);
 		s3.mmio_write(S3_OFF_ALT_STEP, 4, (4 << 16) | 6, &mut vram);
 		s3.mmio_write(S3_OFF_ALT_PCNT, 4, (3 << 16) | 3, &mut vram);
-		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, CMD_BITBLT as u32, &mut vram);
+		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, 0xC0B1, &mut vram);
 
 		assert_eq!(vram[6 * 640 + 4], 1);
 		assert_eq!(vram[9 * 640 + 7], 16);
@@ -708,14 +750,43 @@ mod tests {
 		let mut s3 = S3Trio64::new();
 		let mut vram = vec![0u8; S3_VRAM_BYTES];
 		s3.mmio_write(S3_OFF_ALT_CURXY, 4, (5 << 16) | 5, &mut vram);
+		s3.mmio_write(S3_OFF_ALT_STEP, 4, ((-1i16 as u16 as u32) << 16) | 1, &mut vram);
 		s3.mmio_write(S3_OFF_MAJ_AXIS_PCNT, 2, 4, &mut vram);
 		s3.mmio_write(S3_OFF_ERR_TERM, 2, 0, &mut vram);
 		s3.mmio_write(S3_OFF_FRGD_COLOR, 2, 0x77, &mut vram);
-		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, CMD_LINE as u32, &mut vram);
+		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, (CMD_LINE | 0x00A0) as u32, &mut vram);
 
 		assert_eq!(vram[5 * 640 + 5], 0x77);
 		assert_eq!(vram[6 * 640 + 6], 0x77);
 		assert_eq!(vram[6 * 640 + 7], 0x77);
+	}
+
+	#[test]
+	fn cmd_line_respects_octant_and_bresenham_steps() {
+		let mut s3 = S3Trio64::new();
+		let mut vram = vec![0u8; S3_VRAM_BYTES];
+		// Vertical line down from (10, 20) to (10, 24): octant 1 (0x00E0: +X, Y-major, +Y).
+		s3.mmio_write(S3_OFF_ALT_CURXY, 4, (10 << 16) | 20, &mut vram);
+		s3.mmio_write(S3_OFF_ALT_STEP, 4, ((-4i16 as u16 as u32) << 16) | 0, &mut vram);
+		s3.mmio_write(S3_OFF_MAJ_AXIS_PCNT, 2, 4, &mut vram);
+		s3.mmio_write(S3_OFF_ERR_TERM, 2, (-2i16) as u16 as u32, &mut vram);
+		s3.mmio_write(S3_OFF_FRGD_COLOR, 2, 0x42, &mut vram);
+		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, (CMD_LINE | 0x00E0) as u32, &mut vram);
+		for y in 20..=24 {
+			assert_eq!(vram[y * 640 + 10], 0x42);
+		}
+		assert_eq!(vram[21 * 640 + 11], 0);
+		// Horizontal line left from (15, 30) to (11, 30): octant 3 (0x0080: -X, X-major, +Y).
+		s3.mmio_write(S3_OFF_ALT_CURXY, 4, (15 << 16) | 30, &mut vram);
+		s3.mmio_write(S3_OFF_ALT_STEP, 4, ((-4i16 as u16 as u32) << 16) | 0, &mut vram);
+		s3.mmio_write(S3_OFF_MAJ_AXIS_PCNT, 2, 4, &mut vram);
+		s3.mmio_write(S3_OFF_ERR_TERM, 2, (-3i16) as u16 as u32, &mut vram);
+		s3.mmio_write(S3_OFF_FRGD_COLOR, 2, 0x55, &mut vram);
+		s3.mmio_write(S3_OFF_GP_STAT_CMD, 2, (CMD_LINE | 0x0080) as u32, &mut vram);
+		for x in 11..=15 {
+			assert_eq!(vram[30 * 640 + x], 0x55);
+		}
+		assert_eq!(vram[31 * 640 + 14], 0);
 	}
 
 	#[test]

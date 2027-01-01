@@ -33,10 +33,17 @@ pub const MODE_PAGING: u32 = 1 << 1;
 pub const MODE_USER: u32 = 1 << 2;
 pub const MODE_ELIGIBLE: u32 = 1 << 3;
 pub const MODE_PAE: u32 = 1 << 4;
+pub const MODE_PRIV: u32 = 1 << 5;
+pub const MODE_SSE_OK: u32 = 1 << 6;
+pub const MODE_PM16: u32 = 1 << 7;
+pub const MODE_IOPL_OK: u32 = 1 << 8;
 
-pub const MAX_BATCH_BLOCKS: usize = 256;
+pub const MAX_BATCH_BLOCKS: usize = 64;
+pub const MAX_BATCH_EST_BYTES: usize = 49_152;
 pub const MAX_BLOCK_INSNS: usize = 64;
 pub const MAX_BLOCK_BYTES: usize = 512;
+pub const SMC_THRASH_LIMIT: u32 = 4;
+pub const SMC_DATA_ONLY_QUARANTINE_LIMIT: u32 = 8;
 
 // EFLAGS bit masks
 const FLAG_CF: u32 = 1 << 0;
@@ -65,6 +72,7 @@ const ST_TLB_R_TAG: u32 = 56;
 const ST_TLB_R_PHYS: u32 = 60;
 const ST_TLB_W_TAG: u32 = 64;
 const ST_TLB_W_PHYS: u32 = 68;
+const ST_CR3: u32 = 72;
 const ST_CS_BASE: u32 = 76;
 const ST_DS_BASE: u32 = 80;
 const ST_SS_BASE: u32 = 84;
@@ -77,6 +85,27 @@ const ST_MISS_VA: u32 = 100;
 const ST_GS_BASE: u32 = 128;
 const ST_FS_SEL: u32 = 132;
 const ST_GS_SEL: u32 = 136;
+const ST_CS_SEL: u32 = 140;
+const ST_XMM: u32 = 144; // 8 * 16 bytes = 128 bytes (4x u32 per xmm0..xmm7)
+const ST_FS_ALT_SEL: u32 = 272;
+const ST_FS_ALT_BASE: u32 = 276;
+const ST_FS_ALT_VALID: u32 = 280;
+const ST_FS_CUR_VALID: u32 = 284;
+const ST_GS_ALT_SEL: u32 = 288;
+const ST_GS_ALT_BASE: u32 = 292;
+const ST_GS_ALT_VALID: u32 = 296;
+const ST_GS_CUR_VALID: u32 = 300;
+const ST_FS_GS_DIRTY: u32 = 304;
+const ST_MM: u32 = 312; // 8 * 8 bytes = 64 bytes (mm0..mm7, 8-byte aligned)
+const ST_MM_DIRTY: u32 = 376;
+const ST_MM_EMMS: u32 = 380;
+const ST_MM_ALLOWED: u32 = 384;
+const ST_CR0: u32 = core::mem::offset_of!(JitState, cr0) as u32;
+const ST_IRQ_PENDING: u32 = core::mem::offset_of!(JitState, irq_pending) as u32;
+const ST_CR2: u32 = core::mem::offset_of!(JitState, cr2) as u32;
+const MAX_CODE_SNAPS: usize = 2048; // hard ceiling ~9.0 MiB (4,632 B/page)
+const MAX_CODE_VA_MAPS: usize = 4096;
+const MAX_REMAPPED_PAGES: usize = 1024;
 
 /// Shared CPU + memory bridge struct living in `vibe-core.wasm` linear memory.
 #[repr(C)]
@@ -101,6 +130,7 @@ pub struct JitState {
 	pub fs_base: u32,
 	pub mode_flags: u32,
 	pub miss_va: u32,
+	/// Pending `hw.code_writes.len()` count drained by `vibe_jit_take_dirty_pages` (ABI offset 104).
 	pub code_epoch: u32,
 	pub jit_insns_total_lo: u32,
 	pub jit_insns_total_hi: u32,
@@ -110,6 +140,27 @@ pub struct JitState {
 	pub gs_base: u32,
 	pub fs_sel: u32,
 	pub gs_sel: u32,
+	pub cs_sel: u32,
+	pub xmm: [[u32; 4]; 8],
+	pub fs_alt_sel: u32,
+	pub fs_alt_base: u32,
+	pub fs_alt_valid: u32,
+	pub fs_cur_valid: u32,
+	pub gs_alt_sel: u32,
+	pub gs_alt_base: u32,
+	pub gs_alt_valid: u32,
+	pub gs_cur_valid: u32,
+	pub fs_gs_dirty: u32,
+	pub _pad_mm: u32,
+	pub mm: [u64; 8],
+	pub mm_dirty: u32,
+	pub mm_emms: u32,
+	pub mm_allowed: u32,
+	pub cr0: u32,
+	pub es_sel: u32,
+	pub ds_sel: u32,
+	pub irq_pending: u32,
+	pub cr2: u32,
 }
 
 pub struct JitTlbBank {
@@ -119,6 +170,8 @@ pub struct JitTlbBank {
 	pub tlb_r_phys: Box<[u32; TLB_SIZE]>,
 	pub tlb_w_tag: Box<[u32; TLB_SIZE]>,
 	pub tlb_w_phys: Box<[u32; TLB_SIZE]>,
+	pub tlb_r_global: Box<[u64; TLB_SIZE / 64]>,
+	pub tlb_w_global: Box<[u64; TLB_SIZE / 64]>,
 }
 
 impl JitTlbBank {
@@ -130,8 +183,36 @@ impl JitTlbBank {
 			tlb_r_phys: Box::new([0; TLB_SIZE]),
 			tlb_w_tag: Box::new([TLB_INVALID; TLB_SIZE]),
 			tlb_w_phys: Box::new([0; TLB_SIZE]),
+			tlb_r_global: Box::new([0; TLB_SIZE / 64]),
+			tlb_w_global: Box::new([0; TLB_SIZE / 64]),
 		}
 	}
+}
+
+/// Per-page exact byte snapshot of compiled instruction bytes for sub-page SMC filtering.
+pub struct CodePageSnap {
+	/// Bit `off & 63` of `mask[off >> 6]` is 1 iff byte `off` was decoded into a live batch.
+	pub mask: [u64; 64],
+	pub bytes: Box<[u8; 4096]>,
+}
+
+impl CodePageSnap {
+	fn new() -> Self {
+		Self {
+			mask: [0u64; 64],
+			bytes: Box::new([0u8; 4096]),
+		}
+	}
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct CachedSegDesc {
+	pub sel: u16,
+	pub base: u64,
+	pub limit: u32,
+	pub attr: u16,
+	pub desc: u64,
+	pub valid: bool,
 }
 
 /// Persistent host-side JIT state owned by `Host`.
@@ -141,22 +222,56 @@ pub struct JitContext {
 	pub tlb_r_phys: Box<[u32; TLB_SIZE]>,
 	pub tlb_w_tag: Box<[u32; TLB_SIZE]>,
 	pub tlb_w_phys: Box<[u32; TLB_SIZE]>,
+	/// 512-byte bitmasks marking global (PTE.G && CR4.PGE) entries per TLB slot.
+	pub tlb_r_global: Box<[u64; TLB_SIZE / 64]>,
+	pub tlb_w_global: Box<[u64; TLB_SIZE / 64]>,
 	tlb_banks: Vec<JitTlbBank>,
+	/// Tracked non-PAE 32-bit TLB entries `(slot, pde_pa, pde_val, pte_pa, pte_val)` for selective same-CR3 flushes.
+	tlb_tracked: Vec<(u16, u32, u32, u32, u32)>,
+	tlb_tracked_overflow: bool,
 	tlb_bank_clock: u32,
 	/// Static zero page mapped read-only for unallocated sparse chunked RAM reads.
 	pub zero_page: Box<[u8; 4096]>,
 	pub code_pages: HashSet<u32>,
 	/// Maps `host_page_ptr` back to guest `phys_page` only for SMC eviction checks.
 	pub code_page_ptrs: HashSet<u32>,
+	/// Real code-byte SMC invalidation counts per physical page (excludes LRU evictions and data-only writes).
+	pub smc_page_hits: HashMap<u32, u32>,
+	/// Mixed code+data physical pages excluded from future BFS expansion and page watches.
+	pub smc_thrash_pages: HashSet<u32>,
+	/// Count of unchanged-code dirty writes per physical page before quarantine.
+	pub data_only_smc_hits: HashMap<u32, u32>,
+	/// Exact compiled instruction bytes per protected 4 KiB physical page (capped at `MAX_CODE_SNAPS`).
+	pub code_snaps: HashMap<u32, CodePageSnap>,
+	/// Physical pages containing the active GDT; never mapped writable in `tlb_w` and invalidate FS/GS cache on write.
+	pub gdt_pages: HashSet<u32>,
+	pub gdt_base_cached: u64,
+	pub gdt_limit_cached: u16,
+	pub gdt_cr3_cached: u32,
+	pub gdt_tlb_seq_cached: u64,
+	pub fs_cur: CachedSegDesc,
+	pub fs_alt: CachedSegDesc,
+	pub gs_cur: CachedSegDesc,
+	pub gs_alt: CachedSegDesc,
 	/// Pairs of `(entry_eip, block_id)` followed by `0xFFFF_FFFF` sentinel and unique `phys_page` list.
 	/// Layout: `[block_count, page_count, eip0, id0, ..., phys_page0, ...]`
 	pub last_meta: Vec<u32>,
 	pub last_cr3: u32,
+	pub last_tlb_flush_seq: u64,
+	pub last_global_flush_seq: u64,
+	pub last_tlb_mode: u32,
 	/// True when a writable TLB slot was filled pointing at flat SVGA LFB VRAM since the last sync_out.
 	pub vram_written: bool,
 	/// `(tlb_slot, vram_off)` pairs mapped writable into the software TLB since the last `sync_out`.
 	/// Evicted on every `take_vram_dirty()` so later writes always trap and mark VRAM dirty.
 	vram_tlb_slots: Vec<(u16, u32)>,
+	/// Set when more than 2048 VRAM write mappings occur in one batch so `take_vram_dirty()`
+	/// invalidates all writable TLB entries instead of leaving 2049th+ pages permanently mapped.
+	vram_tlb_overflow: bool,
+	/// Tracked `(masked_cr3, pae, user, va_page) -> pa_page` code translations for selective same-CR3 flushes.
+	code_va_maps: HashMap<(u32, bool, bool, u32), u32>,
+	remapped_pages: Vec<u32>,
+	remapped_overflow: bool,
 }
 
 impl Default for JitContext {
@@ -167,15 +282,39 @@ impl Default for JitContext {
 			tlb_r_phys: Box::new([0; TLB_SIZE]),
 			tlb_w_tag: Box::new([TLB_INVALID; TLB_SIZE]),
 			tlb_w_phys: Box::new([0; TLB_SIZE]),
+			tlb_r_global: Box::new([0; TLB_SIZE / 64]),
+			tlb_w_global: Box::new([0; TLB_SIZE / 64]),
 			tlb_banks: Vec::new(),
+			tlb_tracked: Vec::with_capacity(512),
+			tlb_tracked_overflow: false,
 			tlb_bank_clock: 0,
 			zero_page: Box::new([0; 4096]),
 			code_pages: HashSet::new(),
 			code_page_ptrs: HashSet::new(),
+			smc_page_hits: HashMap::new(),
+			smc_thrash_pages: HashSet::new(),
+			data_only_smc_hits: HashMap::new(),
+			code_snaps: HashMap::new(),
+			gdt_pages: HashSet::new(),
+			gdt_base_cached: 0,
+			gdt_limit_cached: 0,
+			gdt_cr3_cached: 0xFFFF_FFFF,
+			gdt_tlb_seq_cached: 0,
+			fs_cur: CachedSegDesc::default(),
+			fs_alt: CachedSegDesc::default(),
+			gs_cur: CachedSegDesc::default(),
+			gs_alt: CachedSegDesc::default(),
 			last_meta: Vec::new(),
 			last_cr3: 0xFFFF_FFFF,
+			last_tlb_flush_seq: 0,
+			last_global_flush_seq: 0,
+			last_tlb_mode: 0xFFFF_FFFF,
 			vram_written: false,
 			vram_tlb_slots: Vec::new(),
+			vram_tlb_overflow: false,
+			code_va_maps: HashMap::new(),
+			remapped_pages: Vec::new(),
+			remapped_overflow: false,
 		};
 		ctx.refresh_ptrs();
 		ctx
@@ -190,11 +329,114 @@ impl JitContext {
 		self.state.tlb_w_phys_ptr = self.tlb_w_phys.as_mut_ptr() as u32;
 	}
 
+	#[inline]
+	fn set_global_bit(bits: &mut [u64; TLB_SIZE / 64], slot: usize, global: bool) {
+		let word = slot >> 6;
+		let mask = 1u64 << (slot & 63);
+		if global {
+			bits[word] |= mask;
+		} else {
+			bits[word] &= !mask;
+		}
+	}
+
+	/// Clears only non-global TLB slots (preserving PTE.G kernel slots while CR4.PGE is set).
+	pub fn flush_tlb_nonglobal(&mut self) {
+		for w in 0..(TLB_SIZE / 64) {
+			let rg = self.tlb_r_global[w];
+			let wg = self.tlb_w_global[w];
+			if rg == u64::MAX && wg == u64::MAX {
+				continue;
+			}
+			let base = w << 6;
+			let mut r_clear = !rg;
+			while r_clear != 0 {
+				let bit = r_clear.trailing_zeros() as usize;
+				self.tlb_r_tag[base + bit] = TLB_INVALID;
+				r_clear &= r_clear - 1;
+			}
+			let mut w_clear = !wg;
+			while w_clear != 0 {
+				let bit = w_clear.trailing_zeros() as usize;
+				self.tlb_w_tag[base + bit] = TLB_INVALID;
+				w_clear &= w_clear - 1;
+			}
+		}
+		self.tlb_banks.clear();
+	}
+
 	pub fn flush_tlb(&mut self) {
 		self.tlb_r_tag.fill(TLB_INVALID);
 		self.tlb_w_tag.fill(TLB_INVALID);
+		self.tlb_r_global.fill(0);
+		self.tlb_w_global.fill(0);
 		self.tlb_banks.clear();
+		self.tlb_tracked.clear();
+		self.tlb_tracked_overflow = false;
 		self.last_cr3 = 0xFFFF_FFFF;
+		self.last_tlb_flush_seq = 0;
+		self.last_global_flush_seq = 0;
+		self.last_tlb_mode = 0xFFFF_FFFF;
+	}
+
+	/// Selectively invalidates only TLB slots whose backing PDE/PTE changed on a same-CR3
+	/// non-PAE 32-bit TLB flush (e.g. WinCE 2.0 slot switch at `0x8020bf12: mov cr3, eax`).
+	/// Falls back to a full `flush_tlb()` when overflowed or when mode/CR3 does not match.
+	pub fn flush_tlb_same_cr3(&mut self, ram: &Ram, cr3: u32, paging: bool, pae: bool) {
+		if !paging || pae || cr3 != self.last_cr3 || self.tlb_tracked_overflow || self.tlb_tracked.is_empty() {
+			self.flush_tlb();
+			return;
+		}
+		let mut i = 0;
+		while i < self.tlb_tracked.len() {
+			let (slot, pde_pa, pde_val, pte_pa, pte_val) = self.tlb_tracked[i];
+			let pde_ok = Self::read_ram_u32(ram, pde_pa as u64) == Some(pde_val);
+			let pte_ok = pde_ok && (pte_pa == u32::MAX || Self::read_ram_u32(ram, pte_pa as u64) == Some(pte_val));
+			if pte_ok {
+				i += 1;
+			} else {
+				let s = slot as usize;
+				if s < TLB_SIZE {
+					self.tlb_r_tag[s] = TLB_INVALID;
+					self.tlb_w_tag[s] = TLB_INVALID;
+					Self::set_global_bit(&mut self.tlb_r_global, s, false);
+					Self::set_global_bit(&mut self.tlb_w_global, s, false);
+				}
+				self.tlb_tracked.swap_remove(i);
+			}
+		}
+	}
+
+	fn track_tlb_slot_32(&mut self, ram: &Ram, cr3: u32, va: u32, slot: u16) {
+		if self.tlb_tracked_overflow {
+			return;
+		}
+		let pde_pa = (cr3 & !0xFFF) + ((va >> 22) * 4);
+		let Some(pde) = Self::read_ram_u32(ram, pde_pa as u64) else {
+			self.tlb_tracked_overflow = true;
+			return;
+		};
+		if pde & 1 == 0 {
+			self.tlb_tracked_overflow = true;
+			return;
+		}
+		let (pte_pa, pte) = if pde & 0x80 != 0 {
+			(u32::MAX, 0)
+		} else {
+			let ppa = (pde & !0xFFF) + (((va >> 12) & 0x3FF) * 4);
+			let Some(pv) = Self::read_ram_u32(ram, ppa as u64) else {
+				self.tlb_tracked_overflow = true;
+				return;
+			};
+			(ppa, pv)
+		};
+		if let Some(existing) = self.tlb_tracked.iter_mut().find(|e| e.0 == slot) {
+			*existing = (slot, pde_pa, pde, pte_pa, pte);
+		} else if self.tlb_tracked.len() < 512 {
+			self.tlb_tracked.push((slot, pde_pa, pde, pte_pa, pte));
+		} else {
+			self.tlb_tracked_overflow = true;
+		}
 	}
 
 	/// Switches the active software TLB to `cr3`, preserving up to 4 hot address-space banks
@@ -212,6 +454,8 @@ impl JitContext {
 				std::mem::swap(&mut self.tlb_r_phys, &mut self.tlb_banks[pos].tlb_r_phys);
 				std::mem::swap(&mut self.tlb_w_tag, &mut self.tlb_banks[pos].tlb_w_tag);
 				std::mem::swap(&mut self.tlb_w_phys, &mut self.tlb_banks[pos].tlb_w_phys);
+				std::mem::swap(&mut self.tlb_r_global, &mut self.tlb_banks[pos].tlb_r_global);
+				std::mem::swap(&mut self.tlb_w_global, &mut self.tlb_banks[pos].tlb_w_global);
 				self.tlb_banks[pos].last_used = clock;
 			} else if self.tlb_banks.len() < 4 {
 				let mut bank = JitTlbBank::new(old_cr3);
@@ -220,6 +464,8 @@ impl JitContext {
 				std::mem::swap(&mut self.tlb_r_phys, &mut bank.tlb_r_phys);
 				std::mem::swap(&mut self.tlb_w_tag, &mut bank.tlb_w_tag);
 				std::mem::swap(&mut self.tlb_w_phys, &mut bank.tlb_w_phys);
+				std::mem::swap(&mut self.tlb_r_global, &mut bank.tlb_r_global);
+				std::mem::swap(&mut self.tlb_w_global, &mut bank.tlb_w_global);
 				self.tlb_banks.push(bank);
 			} else if let Some((evict_idx, _)) = self.tlb_banks.iter().enumerate().min_by_key(|(_, b)| b.last_used) {
 				self.tlb_banks[evict_idx].cr3 = old_cr3;
@@ -228,6 +474,8 @@ impl JitContext {
 				std::mem::swap(&mut self.tlb_r_phys, &mut self.tlb_banks[evict_idx].tlb_r_phys);
 				std::mem::swap(&mut self.tlb_w_tag, &mut self.tlb_banks[evict_idx].tlb_w_tag);
 				std::mem::swap(&mut self.tlb_w_phys, &mut self.tlb_banks[evict_idx].tlb_w_phys);
+				std::mem::swap(&mut self.tlb_r_global, &mut self.tlb_banks[evict_idx].tlb_r_global);
+				std::mem::swap(&mut self.tlb_w_global, &mut self.tlb_banks[evict_idx].tlb_w_global);
 			}
 		}
 		if let Some(pos) = self.tlb_banks.iter().position(|b| b.cr3 == cr3) {
@@ -235,28 +483,201 @@ impl JitContext {
 			std::mem::swap(&mut self.tlb_r_phys, &mut self.tlb_banks[pos].tlb_r_phys);
 			std::mem::swap(&mut self.tlb_w_tag, &mut self.tlb_banks[pos].tlb_w_tag);
 			std::mem::swap(&mut self.tlb_w_phys, &mut self.tlb_banks[pos].tlb_w_phys);
+			std::mem::swap(&mut self.tlb_r_global, &mut self.tlb_banks[pos].tlb_r_global);
+			std::mem::swap(&mut self.tlb_w_global, &mut self.tlb_banks[pos].tlb_w_global);
 			self.tlb_banks.swap_remove(pos);
 		} else {
 			self.tlb_r_tag.fill(TLB_INVALID);
 			self.tlb_w_tag.fill(TLB_INVALID);
+			self.tlb_r_global.fill(0);
+			self.tlb_w_global.fill(0);
 		}
+		self.tlb_tracked.clear();
+		self.tlb_tracked_overflow = false;
 		self.last_cr3 = cr3;
+		// Swapping Box<[u32; TLB_SIZE]> moves active TLB addresses; refresh JitState pointers.
+		self.refresh_ptrs();
 	}
 
 	pub fn invalidate_code_page(&mut self, ram: &Ram, phys_page: u32) {
 		if self.code_pages.remove(&phys_page) {
+			self.code_snaps.remove(&phys_page);
+			self.data_only_smc_hits.remove(&phys_page);
+			self.code_va_maps.retain(|_, &mut pa| pa != phys_page);
 			if let Some(host_ptr) = ram.page_ptr_ro(phys_page as u64).map(|p| p as u32) {
 				self.code_page_ptrs.remove(&host_ptr);
 			}
-			self.state.code_epoch = self.state.code_epoch.wrapping_add(1);
 		}
+	}
+
+	/// Records a real code-byte SMC write against `phys_page`, quarantining it once hits reach
+	/// `SMC_THRASH_LIMIT` so BFS stops expanding into mixed code+data pages (e.g. WinCE KData).
+	pub fn record_dirty_code_page(&mut self, ram: &Ram, phys_page: u32) {
+		let hits = self.smc_page_hits.entry(phys_page).or_insert(0);
+		*hits = hits.saturating_add(1);
+		if *hits >= SMC_THRASH_LIMIT {
+			self.smc_thrash_pages.insert(phys_page);
+		}
+		self.invalidate_code_page(ram, phys_page);
 	}
 
 	pub fn clear_code_pages(&mut self) {
 		self.code_pages.clear();
 		self.code_page_ptrs.clear();
-		self.state.code_epoch = self.state.code_epoch.wrapping_add(1);
+		self.code_snaps.clear();
+		self.smc_page_hits.clear();
+		self.smc_thrash_pages.clear();
+		self.data_only_smc_hits.clear();
+		self.code_va_maps.clear();
+		self.remapped_pages.clear();
+		self.remapped_overflow = false;
 		self.flush_tlb();
+	}
+
+	/// Records a compiled code page's `(va_page -> pa_page)` mapping under its CR3/PAE/CPL class
+	/// so same-CR3 `MOV CR3` flushes can keep unchanged XIP/DLL/kernel pages alive.
+	pub fn record_code_va_page(&mut self, cr3: u32, pae: bool, user: bool, va_page: u32, pa_page: u32) {
+		let key_cr3 = if pae { cr3 & 0xFFFF_FFE0 } else { cr3 & 0xFFFF_F000 };
+		let key = (key_cr3, pae, user, va_page & !0xFFF);
+		if !self.code_va_maps.contains_key(&key) && self.code_va_maps.len() >= MAX_CODE_VA_MAPS {
+			self.remapped_overflow = true;
+			return;
+		}
+		self.code_va_maps.insert(key, pa_page & !0xFFF);
+	}
+
+	/// Re-walks tracked code VA pages for `cr3` after a same-CR3 `MOV CR3` and queues only the
+	/// old physical pages whose translation, presence, U/S permission, or NX bit changed.
+	pub fn collect_remapped_pages_for_cr3(&mut self, ram: &Ram, cr3: u32) {
+		if self.remapped_overflow {
+			return;
+		}
+		let mut changed: Vec<(u32, bool, bool, u32)> = Vec::new();
+		for (&key @ (key_cr3, pae, user, va_page), &old_pa) in &self.code_va_maps {
+			let cur_cr3 = if pae { cr3 & 0xFFFF_FFE0 } else { cr3 & 0xFFFF_F000 };
+			if key_cr3 != cur_cr3 {
+				continue;
+			}
+			let nx_blocked = pae && Self::pae_page_has_nx(ram, cur_cr3, va_page);
+			let now_pa = if nx_blocked {
+				None
+			} else {
+				Self::translate_page_ro(ram, cur_cr3, va_page, true, pae, false, user).map(|(p, _)| p & !0xFFF)
+			};
+			if now_pa != Some(old_pa) {
+				changed.push(key);
+				if !self.remapped_pages.contains(&old_pa) {
+					if self.remapped_pages.len() >= MAX_REMAPPED_PAGES {
+						self.remapped_overflow = true;
+						return;
+					}
+					self.remapped_pages.push(old_pa);
+				}
+			}
+		}
+		for key in changed {
+			self.code_va_maps.remove(&key);
+		}
+	}
+
+	/// Drains changed physical code pages queued by `collect_remapped_pages_for_cr3`.
+	/// Returns `u32::MAX` on overflow so the caller falls back to full `invalidateCr3`.
+	pub fn take_remapped_pages(&mut self, out: &mut [u32]) -> u32 {
+		if self.remapped_overflow {
+			self.remapped_overflow = false;
+			self.remapped_pages.clear();
+			self.code_va_maps.clear();
+			return u32::MAX;
+		}
+		let n = out.len().min(self.remapped_pages.len());
+		for i in 0..n {
+			out[i] = self.remapped_pages[i];
+		}
+		self.remapped_pages.drain(..n);
+		n as u32
+	}
+
+	/// Records a decoded instruction byte so mixed code+data pages only invalidate when actual code changes.
+	pub fn record_code_byte(&mut self, phys_page: u32, off: u16, val: u8) {
+		if !self.code_snaps.contains_key(&phys_page) && self.code_snaps.len() >= MAX_CODE_SNAPS {
+			return;
+		}
+		let o = (off as usize) & 0xFFF;
+		let snap = self.code_snaps.entry(phys_page).or_insert_with(CodePageSnap::new);
+		snap.mask[o >> 6] |= 1u64 << (o & 63);
+		snap.bytes[o] = val;
+	}
+
+	/// Records an unchanged-code dirty trap on a mixed code+data page. Once hits reach
+	/// `SMC_DATA_ONLY_QUARANTINE_LIMIT`, inserts `phys_page` into `smc_thrash_pages` and
+	/// returns true so the caller evicts it once instead of trapping EXIT_SMC on every write.
+	pub fn note_data_only_smc_hit(&mut self, phys_page: u32) -> bool {
+		let entry = self.data_only_smc_hits.entry(phys_page).or_insert(0);
+		*entry = entry.saturating_add(1);
+		if *entry >= SMC_DATA_ONLY_QUARANTINE_LIMIT {
+			self.smc_thrash_pages.insert(phys_page);
+			return true;
+		}
+		false
+	}
+
+	/// Returns true iff any decoded instruction byte recorded on `phys_page` differs from live RAM.
+	/// Missing snapshot (e.g. above `MAX_CODE_SNAPS`) safely falls back to page-granularity invalidation.
+	pub fn has_code_changed(&self, ram: &Ram, phys_page: u32) -> bool {
+		let Some(snap) = self.code_snaps.get(&phys_page) else {
+			return true;
+		};
+		let Some(ptr) = ram.page_ptr_ro(phys_page as u64) else {
+			return true;
+		};
+		for w in 0..64 {
+			let mut m = snap.mask[w];
+			let base = w * 64;
+			while m != 0 {
+				let b = m.trailing_zeros() as usize;
+				m &= m - 1;
+				let off = base + b;
+				let cur = unsafe { *ptr.add(off) };
+				if cur != snap.bytes[off] {
+					return true;
+				}
+			}
+		}
+		false
+	}
+
+	pub fn invalidate_seg_cache(&mut self) {
+		self.fs_cur.valid = false;
+		self.fs_alt.valid = false;
+		self.gs_cur.valid = false;
+		self.gs_alt.valid = false;
+		self.state.fs_cur_valid = 0;
+		self.state.fs_alt_valid = 0;
+		self.state.gs_cur_valid = 0;
+		self.state.gs_alt_valid = 0;
+	}
+
+	/// Marks `phys_page` as holding part of the active GDT and evicts any pre-existing writable
+	/// TLB slot (active bank and cached CR3 banks) so WinCE 4.20 GDT writes can never bypass `fill_tlb`.
+	pub fn protect_gdt_page(&mut self, ram: &Ram, phys_page: u32) {
+		if self.gdt_pages.insert(phys_page) {
+			if let Some(host_ptr) = ram.page_ptr_ro(phys_page as u64).map(|p| p as u32) {
+				for i in 0..TLB_SIZE {
+					if self.tlb_w_tag[i] != TLB_INVALID && self.tlb_w_phys[i] == host_ptr {
+						self.tlb_w_tag[i] = TLB_INVALID;
+						Self::set_global_bit(&mut self.tlb_w_global, i, false);
+					}
+				}
+				for bank in &mut self.tlb_banks {
+					for i in 0..TLB_SIZE {
+						if bank.tlb_w_tag[i] != TLB_INVALID && bank.tlb_w_phys[i] == host_ptr {
+							bank.tlb_w_tag[i] = TLB_INVALID;
+							Self::set_global_bit(&mut bank.tlb_w_global, i, false);
+						}
+					}
+				}
+			}
+		}
 	}
 
 	/// Helper to read a little-endian `u32` from flat or chunked guest `Ram`.
@@ -309,7 +730,9 @@ impl JitContext {
 		if pae {
 			let pdpt_base = (cr3 & !0x1F) as u64;
 			let pdpte = Self::read_ram_u64(ram, pdpt_base + ((va >> 30) as u64) * 8)?;
-			if pdpte & 1 == 0 {
+			// Intel SDM 3A Table 4-18: PAE PDPTE bits 1, 2, 5..=8, and 52..=63 are reserved.
+			const PAE_PDPTE_RSVD: u64 = 0xFFF0_0000_0000_01E6;
+			if pdpte & 1 == 0 || (pdpte & PAE_PDPTE_RSVD) != 0 {
 				return None;
 			}
 			let pd_base = pdpte & 0x000F_FFFF_FFFF_F000;
@@ -325,6 +748,10 @@ impl JitContext {
 				return None;
 			}
 			if pde & 0x80 != 0 {
+				// Intel SDM 3A Table 4-19: PAE 2 MiB PDE bits 13..=20 are reserved (must be 0).
+				if (pde & 0x001F_E000) != 0 {
+					return None;
+				}
 				let phys64 = (pde & 0x000F_FFFF_FFE0_0000) | ((va & 0x001F_F000) as u64);
 				if phys64 >= u32::MAX as u64 {
 					return None;
@@ -370,8 +797,12 @@ impl JitContext {
 			return None;
 		}
 		if pde & 0x80 != 0 {
+			// Non-PAE 4 MiB PDE: bits 13..=20 are PSE-36 high address bits and bit 21 is reserved.
+			if (pde & 0x003F_E000) != 0 {
+				return None;
+			}
 			let phys = (pde & 0xFFC0_0000) | (va & 0x003F_F000);
-			if !is_mapped(phys) {
+			if !is_mapped(phys) || (is_write && !pde_w) {
 				return None;
 			}
 			return Some((phys, pde_w));
@@ -395,9 +826,205 @@ impl JitContext {
 		Some((phys, writable))
 	}
 
+	/// Walks page tables, updates hardware `Accessed` (bit 5) and `Dirty` (bit 6) flags, and
+	/// returns `(phys_page, writable, dirty)` so Windows Mm never discards JIT-written pages.
+	pub fn translate_page_and_mark_ad(
+		ram: &mut Ram,
+		cr3: u32,
+		va: u32,
+		paging: bool,
+		pae: bool,
+		is_write: bool,
+		user: bool,
+		lfb: Option<(u32, u32)>,
+	) -> Option<(u32, bool, bool)> {
+		Self::translate_page_and_mark_ad_global(ram, cr3, va, paging, pae, is_write, user, lfb, false)
+			.map(|(phys, writable, dirty, _)| (phys, writable, dirty))
+	}
+
+	/// Same walk as `translate_page_and_mark_ad`, plus returns whether the leaf carries `PTE.G` while `pge` is enabled.
+	pub fn translate_page_and_mark_ad_global(
+		ram: &mut Ram,
+		cr3: u32,
+		va: u32,
+		paging: bool,
+		pae: bool,
+		is_write: bool,
+		user: bool,
+		lfb: Option<(u32, u32)>,
+		pge: bool,
+	) -> Option<(u32, bool, bool, bool)> {
+		let ram_total = ram.low_ram_end();
+		let is_mapped = |phys: u32| -> bool {
+			is_plain_ram_page(phys, ram_total) || is_svga_lfb_page(phys, lfb)
+		};
+		if !paging {
+			let phys = va & !0xFFF;
+			if is_mapped(phys) {
+				return Some((phys, true, true, false));
+			}
+			return None;
+		}
+		if pae {
+			let pdpt_base = (cr3 & !0x1F) as u64;
+			let pdpte = Self::read_ram_u64(ram, pdpt_base + ((va >> 30) as u64) * 8)?;
+			// Intel SDM 3A Table 4-18: PAE PDPTE bits 1, 2, 5..=8, and 52..=63 are reserved.
+			const PAE_PDPTE_RSVD: u64 = 0xFFF0_0000_0000_01E6;
+			if pdpte & 1 == 0 || (pdpte & PAE_PDPTE_RSVD) != 0 {
+				return None;
+			}
+			let pd_base = pdpte & 0x000F_FFFF_FFFF_F000;
+			let pde_pa = pd_base + (((va >> 21) & 0x1FF) as u64) * 8;
+			let pde = Self::read_ram_u64(ram, pde_pa)?;
+			if pde & 1 == 0 {
+				return None;
+			}
+			if user && (pde & 4 == 0) {
+				return None;
+			}
+			let pde_w = (pde & 2) != 0;
+			if is_write && user && !pde_w {
+				return None;
+			}
+			if pde & 0x80 != 0 {
+				// Intel SDM 3A Table 4-19: PAE 2 MiB PDE bits 13..=20 are reserved (must be 0).
+				if (pde & 0x001F_E000) != 0 {
+					return None;
+				}
+				let phys64 = (pde & 0x000F_FFFF_FFE0_0000) | ((va & 0x001F_F000) as u64);
+				if phys64 >= u32::MAX as u64 {
+					return None;
+				}
+				let phys = phys64 as u32;
+				if !is_mapped(phys) || (is_write && !pde_w) {
+					return None;
+				}
+				let need: u64 = if is_write { 0x60 } else { 0x20 };
+				let updated = pde | need;
+				if updated != pde {
+					ram.write_phys(pde_pa, &updated.to_le_bytes());
+				}
+				return Some((phys, pde_w, (updated & 0x40) != 0, pge && (pde & 0x100) != 0));
+			}
+			let pt_base = pde & 0x000F_FFFF_FFFF_F000;
+			let pte_pa = pt_base + (((va >> 12) & 0x1FF) as u64) * 8;
+			let pte = Self::read_ram_u64(ram, pte_pa)?;
+			if pte & 1 == 0 {
+				return None;
+			}
+			if user && (pte & 4 == 0) {
+				return None;
+			}
+			let writable = pde_w && (pte & 2 != 0);
+			if is_write && !writable {
+				return None;
+			}
+			let phys64 = pte & 0x000F_FFFF_FFFF_F000;
+			if phys64 >= u32::MAX as u64 {
+				return None;
+			}
+			let phys = phys64 as u32;
+			if !is_mapped(phys) {
+				return None;
+			}
+			if (pde & 0x20) == 0 {
+				ram.write_phys(pde_pa, &(pde | 0x20).to_le_bytes());
+			}
+			let need: u64 = if is_write { 0x60 } else { 0x20 };
+			let updated = pte | need;
+			if updated != pte {
+				ram.write_phys(pte_pa, &updated.to_le_bytes());
+			}
+			return Some((phys, writable, (updated & 0x40) != 0, pge && (pte & 0x100) != 0));
+		}
+		let pd_base = (cr3 & !0xFFF) as u64;
+		let pde_pa = pd_base + ((va >> 22) as u64) * 4;
+		let pde = Self::read_ram_u32(ram, pde_pa)?;
+		if pde & 1 == 0 {
+			return None;
+		}
+		if user && (pde & 4 == 0) {
+			return None;
+		}
+		let pde_w = (pde & 2) != 0;
+		if is_write && user && !pde_w {
+			return None;
+		}
+		if pde & 0x80 != 0 {
+			// Non-PAE 4 MiB PDE: bits 13..=20 are PSE-36 high address bits and bit 21 is reserved.
+			if (pde & 0x003F_E000) != 0 {
+				return None;
+			}
+			let phys = (pde & 0xFFC0_0000) | (va & 0x003F_F000);
+			if !is_mapped(phys) || (is_write && !pde_w) {
+				return None;
+			}
+			let need: u32 = if is_write { 0x60 } else { 0x20 };
+			let updated = pde | need;
+			if updated != pde {
+				ram.write_phys(pde_pa, &updated.to_le_bytes());
+			}
+			return Some((phys, pde_w, (updated & 0x40) != 0, pge && (pde & 0x100) != 0));
+		}
+		let pt_base = (pde & !0xFFF) as u64;
+		let pte_pa = pt_base + (((va >> 12) & 0x3FF) as u64) * 4;
+		let pte = Self::read_ram_u32(ram, pte_pa)?;
+		if pte & 1 == 0 {
+			return None;
+		}
+		if user && (pte & 4 == 0) {
+			return None;
+		}
+		let writable = pde_w && (pte & 2 != 0);
+		if is_write && !writable {
+			return None;
+		}
+		let phys = pte & !0xFFF;
+		if !is_mapped(phys) {
+			return None;
+		}
+		if (pde & 0x20) == 0 {
+			ram.write_phys(pde_pa, &(pde | 0x20).to_le_bytes());
+		}
+		let need: u32 = if is_write { 0x60 } else { 0x20 };
+		let updated = pte | need;
+		if updated != pte {
+			ram.write_phys(pte_pa, &updated.to_le_bytes());
+		}
+		Some((phys, writable, (updated & 0x40) != 0, pge && (pte & 0x100) != 0))
+	}
+
 	/// Plain-RAM-only wrapper used by instruction fetch and SMC checks.
 	pub fn translate_page_ro(ram: &Ram, cr3: u32, va: u32, paging: bool, pae: bool, is_write: bool, user: bool) -> Option<(u32, bool)> {
 		Self::translate_page_ro_with_lfb(ram, cr3, va, paging, pae, is_write, user, None)
+	}
+
+	/// Returns true when a PAE translation sets bit 63 (NX when EFER.NXE=1, or reserved when 0)
+	/// so instruction fetch bails to `vibe-cpu` to deliver the exact `#PF`/`#GP` fault.
+	pub fn pae_page_has_nx(ram: &Ram, cr3: u32, va: u32) -> bool {
+		const PAE_NX: u64 = 1u64 << 63;
+		let pdpt_base = (cr3 & !0x1F) as u64;
+		let Some(pdpte) = Self::read_ram_u64(ram, pdpt_base + ((va >> 30) as u64) * 8) else {
+			return true;
+		};
+		if (pdpte & 1) == 0 || (pdpte & PAE_NX) != 0 {
+			return true;
+		}
+		let pd_base = pdpte & 0x000F_FFFF_FFFF_F000;
+		let Some(pde) = Self::read_ram_u64(ram, pd_base + (((va >> 21) & 0x1FF) as u64) * 8) else {
+			return true;
+		};
+		if (pde & 1) == 0 || (pde & PAE_NX) != 0 {
+			return true;
+		}
+		if (pde & 0x80) != 0 {
+			return false;
+		}
+		let pt_base = pde & 0x000F_FFFF_FFFF_F000;
+		let Some(pte) = Self::read_ram_u64(ram, pt_base + (((va >> 12) & 0x1FF) as u64) * 8) else {
+			return true;
+		};
+		(pte & 1) == 0 || (pte & PAE_NX) != 0
 	}
 
 	/// Returns and clears any dirty VRAM page offsets accumulated since the last `sync_out`,
@@ -405,13 +1032,29 @@ impl JitContext {
 	pub fn take_vram_dirty(&mut self) -> (bool, Vec<u32>) {
 		let written = self.vram_written;
 		self.vram_written = false;
+		let overflow = self.vram_tlb_overflow;
+		self.vram_tlb_overflow = false;
 		let mut pages = Vec::with_capacity(self.vram_tlb_slots.len());
 		for (slot, off) in self.vram_tlb_slots.drain(..) {
 			let s = slot as usize;
 			if s < TLB_SIZE {
 				self.tlb_w_tag[s] = TLB_INVALID;
+				Self::set_global_bit(&mut self.tlb_w_global, s, false);
+				for bank in &mut self.tlb_banks {
+					bank.tlb_w_tag[s] = TLB_INVALID;
+					Self::set_global_bit(&mut bank.tlb_w_global, s, false);
+				}
 			}
 			pages.push(off);
+		}
+		if overflow {
+			// Evict every writable TLB slot so 2049th+ VRAM pages trap and re-dirty next batch.
+			self.tlb_w_tag.fill(TLB_INVALID);
+			self.tlb_w_global.fill(0);
+			for bank in &mut self.tlb_banks {
+				bank.tlb_w_tag.fill(TLB_INVALID);
+				bank.tlb_w_global.fill(0);
+			}
 		}
 		(written, pages)
 	}
@@ -430,11 +1073,27 @@ impl JitContext {
 		user: bool,
 		lfb: Option<(u32, u32, *mut u8)>,
 	) -> i32 {
+		self.fill_tlb_pge(ram, cr3, va, paging, pae, is_write, user, lfb, false)
+	}
+
+	/// Same as `fill_tlb`, plus records `PTE.G` in the 512 B global bitmasks when `pge` is set.
+	pub fn fill_tlb_pge(
+		&mut self,
+		ram: &mut Ram,
+		cr3: u32,
+		va: u32,
+		paging: bool,
+		pae: bool,
+		is_write: bool,
+		user: bool,
+		lfb: Option<(u32, u32, *mut u8)>,
+		pge: bool,
+	) -> i32 {
 		self.state.jit_tlb_misses = self.state.jit_tlb_misses.wrapping_add(1);
 		let vpn = va >> 12;
 		let slot = (vpn & TLB_MASK) as usize;
 		let lfb_range = lfb.map(|(base, len, _)| (base, len));
-		let Some((phys, writable)) = Self::translate_page_ro_with_lfb(ram, cr3, va, paging, pae, is_write, user, lfb_range) else {
+		let Some((phys, writable, dirty, is_global)) = Self::translate_page_and_mark_ad_global(ram, cr3, va, paging, pae, is_write, user, lfb_range, pge) else {
 			return 0;
 		};
 		if let Some((lfb_base, lfb_len, vram_ptr)) = lfb {
@@ -443,22 +1102,58 @@ impl JitContext {
 				let host_ptr = unsafe { vram_ptr.add(off as usize) } as u32;
 				self.tlb_r_tag[slot] = vpn;
 				self.tlb_r_phys[slot] = host_ptr;
-				if writable {
+				Self::set_global_bit(&mut self.tlb_r_global, slot, is_global);
+				if writable && (is_write || dirty) {
 					let was_mapped_w = self.tlb_w_tag[slot] == vpn;
 					self.tlb_w_tag[slot] = vpn;
 					self.tlb_w_phys[slot] = host_ptr;
+					// Never pin writable VRAM slots as global so dirty-tracking eviction stays exact.
+					Self::set_global_bit(&mut self.tlb_w_global, slot, false);
 					if !was_mapped_w {
 						self.vram_written = true;
 						if self.vram_tlb_slots.len() < 2048 {
 							self.vram_tlb_slots.push((slot as u16, off));
+						} else {
+							self.vram_tlb_overflow = true;
 						}
 					}
+				} else {
+					self.tlb_w_tag[slot] = TLB_INVALID;
+					Self::set_global_bit(&mut self.tlb_w_global, slot, false);
+				}
+				if paging && !pae {
+					self.track_tlb_slot_32(ram, cr3, va, slot as u16);
 				}
 				return 1;
 			}
 		}
 		if is_write {
+			if self.gdt_pages.contains(&phys) {
+				// Never cache GDT pages writable so WinCE 4.20 GDT patches always trap.
+				// Only drop cached FS/GS descriptors when the physical write can overlap GDTR
+				// (single-page GDT fast check avoids wiping FS/GS on adjacent CurMSec ticks at 0x80bd7db0).
+				let base = self.gdt_base_cached as u32;
+				let limit = self.gdt_limit_cached as u32;
+				let single_page = ((base & 0xFFF).saturating_add(limit)) <= 0xFFF;
+				let hits_gdt = if single_page {
+					let pa = phys.saturating_add(va & 0xFFF);
+					let gdt_lo = phys.saturating_add(base & 0xFFF);
+					let gdt_hi = gdt_lo.saturating_add(limit);
+					pa.saturating_add(16) > gdt_lo && pa <= gdt_hi
+				} else {
+					true
+				};
+				if hits_gdt {
+					self.invalidate_seg_cache();
+				}
+				return 0;
+			}
 			if self.code_pages.contains(&phys) {
+				let hits = self.smc_page_hits.entry(phys).or_insert(0);
+				*hits = hits.saturating_add(1);
+				if *hits >= SMC_THRASH_LIMIT {
+					self.smc_thrash_pages.insert(phys);
+				}
 				self.state.exit_reason = EXIT_SMC;
 				self.state.miss_va = phys;
 				return 0;
@@ -469,8 +1164,13 @@ impl JitContext {
 			let host_ptr = ptr as u32;
 			self.tlb_r_tag[slot] = vpn;
 			self.tlb_r_phys[slot] = host_ptr;
+			Self::set_global_bit(&mut self.tlb_r_global, slot, is_global);
 			self.tlb_w_tag[slot] = vpn;
 			self.tlb_w_phys[slot] = host_ptr;
+			Self::set_global_bit(&mut self.tlb_w_global, slot, is_global);
+			if paging && !pae {
+				self.track_tlb_slot_32(ram, cr3, va, slot as u16);
+			}
 			return 1;
 		}
 		let (host_ptr, is_zero_backing) = match ram.page_ptr_ro(phys as u64) {
@@ -479,15 +1179,26 @@ impl JitContext {
 		};
 		self.tlb_r_tag[slot] = vpn;
 		self.tlb_r_phys[slot] = host_ptr;
-		if writable && !is_zero_backing && !self.code_pages.contains(&phys) {
+		Self::set_global_bit(&mut self.tlb_r_global, slot, is_global);
+		if writable && dirty && !is_zero_backing && !self.code_pages.contains(&phys) && !self.gdt_pages.contains(&phys) {
 			self.tlb_w_tag[slot] = vpn;
 			self.tlb_w_phys[slot] = host_ptr;
+			Self::set_global_bit(&mut self.tlb_w_global, slot, is_global);
+		} else {
+			self.tlb_w_tag[slot] = TLB_INVALID;
+			Self::set_global_bit(&mut self.tlb_w_global, slot, false);
+		}
+		if paging && !pae {
+			self.track_tlb_slot_32(ram, cr3, va, slot as u16);
 		}
 		1
 	}
 
 	/// Marks `phys_page` as holding compiled code and evicts any writable TLB slot pointing to it.
 	pub fn protect_code_page(&mut self, ram: &Ram, phys_page: u32) {
+		if self.smc_thrash_pages.contains(&phys_page) {
+			return;
+		}
 		if self.code_pages.insert(phys_page) {
 			let ptr_opt = ram.page_ptr_ro(phys_page as u64).map(|p| p as u32);
 			if let Some(host_ptr) = ptr_opt {
@@ -495,12 +1206,14 @@ impl JitContext {
 				for i in 0..TLB_SIZE {
 					if self.tlb_w_tag[i] != TLB_INVALID && self.tlb_w_phys[i] == host_ptr {
 						self.tlb_w_tag[i] = TLB_INVALID;
+						Self::set_global_bit(&mut self.tlb_w_global, i, false);
 					}
 				}
 				for bank in &mut self.tlb_banks {
 					for i in 0..TLB_SIZE {
 						if bank.tlb_w_tag[i] != TLB_INVALID && bank.tlb_w_phys[i] == host_ptr {
 							bank.tlb_w_tag[i] = TLB_INVALID;
+							Self::set_global_bit(&mut bank.tlb_w_global, i, false);
 						}
 					}
 				}
@@ -532,13 +1245,33 @@ fn is_svga_lfb_page(phys: u32, lfb: Option<(u32, u32)>) -> bool {
 }
 
 /// Reads guest instruction byte at `lin` across flat or chunked RAM (RO page table walk).
-fn fetch_byte(ram: &Ram, cr3: u32, lin: u32, paging: bool, pae: bool, user: bool, touched: &mut Vec<u32>) -> Option<u8> {
+fn fetch_byte(
+	ram: &Ram,
+	cr3: u32,
+	lin: u32,
+	paging: bool,
+	pae: bool,
+	user: bool,
+	touched: &mut Vec<u32>,
+	touched_bytes: &mut Vec<(u32, u16, u8)>,
+	touched_va_pages: &mut Vec<(u32, u32)>,
+) -> Option<u8> {
+	if paging && pae && JitContext::pae_page_has_nx(ram, cr3, lin) {
+		return None;
+	}
 	let (phys_page, _) = JitContext::translate_page_ro(ram, cr3, lin, paging, pae, false, user)?;
 	if touched.last().copied() != Some(phys_page) && !touched.contains(&phys_page) {
 		touched.push(phys_page);
 	}
+	if paging {
+		let pair = (lin & !0xFFF, phys_page & !0xFFF);
+		if touched_va_pages.last().copied() != Some(pair) && !touched_va_pages.contains(&pair) {
+			touched_va_pages.push(pair);
+		}
+	}
 	let mut b = [0u8; 1];
 	if ram.read_phys((phys_page as u64) + ((lin & 0xFFF) as u64), &mut b) {
+		touched_bytes.push((phys_page, (lin & 0xFFF) as u16, b[0]));
 		Some(b[0])
 	} else {
 		None
@@ -574,6 +1307,8 @@ mod op {
 	pub const I32_LOAD16_S: u8 = 0x2E;
 	pub const I32_LOAD16_U: u8 = 0x2F;
 	pub const I32_STORE: u8 = 0x36;
+	pub const I64_LOAD: u8 = 0x29;
+	pub const I64_STORE: u8 = 0x37;
 	pub const I32_STORE8: u8 = 0x3A;
 	pub const I32_STORE16: u8 = 0x3B;
 	pub const I32_CONST: u8 = 0x41;
@@ -617,6 +1352,7 @@ mod op {
 	pub const I64_REM_U: u8 = 0x82;
 	pub const I64_AND: u8 = 0x83;
 	pub const I64_OR: u8 = 0x84;
+	pub const I64_XOR: u8 = 0x85;
 	pub const I64_SHL: u8 = 0x86;
 	pub const I64_SHR_U: u8 = 0x88;
 	pub const I32_WRAP_I64: u8 = 0xA7;
@@ -673,11 +1409,16 @@ const L_RAS_BID_3: u32 = 44;
 const NUM_EXTRA_I32_LOCALS: u32 = 43; // locals 2..=44
 const L_I64_A: u32 = 45;
 const L_I64_B: u32 = 46;
+
+// Internal module function indices (after 5 imports: tlb_miss..load_seg, and exported run=5).
+const FN_LOOKUP_BID: u32 = 6;
 const NUM_EXTRA_I64_LOCALS: u32 = 2;
 
 const IMP_TLB_MISS: u32 = 0;
 const IMP_IO_IN: u32 = 1;
 const IMP_IO_OUT: u32 = 2;
+const IMP_FLUSH_TLB: u32 = 3;
+const IMP_LOAD_SEG: u32 = 4;
 
 struct WasmBuf {
 	bytes: Vec<u8>,
@@ -790,6 +1531,18 @@ impl WasmBuf {
 		self.uleb(off);
 	}
 	#[inline]
+	fn load64_u1(&mut self, off: u32) {
+		self.u8(op::I64_LOAD);
+		self.u8(0);
+		self.uleb(off);
+	}
+	#[inline]
+	fn store64_u1(&mut self, off: u32) {
+		self.u8(op::I64_STORE);
+		self.u8(0);
+		self.uleb(off);
+	}
+	#[inline]
 	fn store32_u1(&mut self, off: u32) {
 		self.u8(op::I32_STORE);
 		self.u8(0);
@@ -836,15 +1589,25 @@ struct Emitter {
 	w: WasmBuf,
 	paging: bool,
 	is32: bool,
+	pm16: bool,
 	/// Nesting depth of control structures inside the current block relative to `$dispatch` and `$exit`.
 	/// When inside block `b_k` at base depth `0`, `br_dispatch_depth` reaches `loop $dispatch`,
 	/// and `br_exit_depth` reaches `block $exit`.
 	br_dispatch: u32,
 	br_exit: u32,
+	pending_insns: u32,
 }
 
 impl Emitter {
 	fn emit_exit(&mut self, eip: u32, reason: u32, extra_depth: u32) {
+		// Flush committed-in-block instruction count only on cold exit paths
+		// so TLB hits pay zero overhead while L_INSNS stays exact on misses/bails.
+		if self.pending_insns > 0 {
+			self.w.lget(L_INSNS);
+			self.w.u32c(self.pending_insns);
+			self.w.u8(op::I32_ADD);
+			self.w.lset(L_INSNS);
+		}
 		self.w.u32c(eip);
 		self.w.lset(L_EXIT_EIP);
 		self.w.u32c(reason);
@@ -858,6 +1621,25 @@ impl Emitter {
 		self.w.u32c(reason);
 		self.w.lset(L_EXIT_REASON);
 		self.w.br(self.br_exit + extra_depth);
+	}
+
+	/// Dispatches an indirect target EIP inside the current batch via FN_LOOKUP_BID
+	/// when present and within instruction budget; otherwise exits with EXIT_CHAIN.
+	fn emit_indirect_branch(&mut self, eip_local: u32, extra_depth: u32) {
+		self.w.lget(eip_local);
+		self.w.call(FN_LOOKUP_BID);
+		self.w.ltee(L_BID);
+		self.w.i32c(0);
+		self.w.u8(op::I32_GE_S);
+		self.w.lget(L_INSNS);
+		self.w.lget(L_MAX);
+		self.w.u8(op::I32_LT_U);
+		self.w.u8(op::I32_AND);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		self.w.br(self.br_dispatch + extra_depth + 1);
+		self.w.u8(op::END);
+		self.emit_exit_local_eip(eip_local, EXIT_CHAIN, extra_depth);
 	}
 
 	/// Resolves `addr_local` (linear address) into `L_PHYS` (linear memory pointer into host heap)
@@ -937,7 +1719,7 @@ impl Emitter {
 			// Unpaged fast path (16-bit Real Mode or 32-bit unpaged protected mode)
 			// Only plain low RAM (< 0xA0000 - width) or extended RAM (0x100000..ram_len - width).
 			// For writes, also check the TLB write guard (or plain RAM) via miss handler if outside low RAM.
-			if self.is32 {
+			if self.is32 || self.pm16 {
 				self.w.lget(L_ADDR);
 				self.w.u32c(0x100000);
 				self.w.u8(op::I32_LT_U);
@@ -1559,10 +2341,29 @@ impl Emitter {
 				self.w.u8(op::END);
 				self.w.u8(op::I32_OR);
 				self.w.lset(L_EFLAGS);
+				// On count == 1, x86 sets OF = MSB(result) ^ CF (same as MSB(result) ^ MSB(orig)).
+				self.w.lget(count_local);
+				self.w.u32c(1);
+				self.w.u8(op::I32_EQ);
+				self.w.u8(op::IF);
+				self.w.u8(op::VOID);
+				self.w.lget(L_EFLAGS);
+				self.w.lget(L_TMP_R);
+				self.w.lget(L_TMP_A);
+				self.w.u8(op::I32_XOR);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u32c(11);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_EFLAGS);
+				self.w.u8(op::END);
 			}
 			5 => { // SHR
 				self.w.lget(L_TMP_A);
-				if width < 4 { self.w.u32c(mask); self.w.u8(op::I32_AND); }
+				if width < 4 { self.w.u32c(mask); self.w.u8(op::I32_AND); self.w.ltee(L_TMP_A); }
 				self.w.lget(count_local);
 				self.w.u8(op::I32_SHR_U);
 				self.w.lset(L_TMP_R);
@@ -1580,6 +2381,23 @@ impl Emitter {
 				self.w.u8(op::I32_AND);
 				self.w.u8(op::I32_OR);
 				self.w.lset(L_EFLAGS);
+				// On count == 1, x86 sets OF = MSB(original operand).
+				self.w.lget(count_local);
+				self.w.u32c(1);
+				self.w.u8(op::I32_EQ);
+				self.w.u8(op::IF);
+				self.w.u8(op::VOID);
+				self.w.lget(L_EFLAGS);
+				self.w.lget(L_TMP_A);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u32c(11);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_EFLAGS);
+				self.w.u8(op::END);
 			}
 			7 => { // SAR
 				self.w.lget(L_TMP_A);
@@ -1603,11 +2421,33 @@ impl Emitter {
 				self.w.u8(op::I32_OR);
 				self.w.lset(L_EFLAGS);
 			}
-			0 => { // ROL (32-bit)
-				self.w.lget(L_TMP_A);
-				self.w.lget(count_local);
-				self.w.u8(op::I32_ROTL);
-				self.w.lset(L_TMP_R);
+			0 => { // ROL (8/16/32-bit)
+				if width == 4 {
+					self.w.lget(L_TMP_A);
+					self.w.lget(count_local);
+					self.w.u8(op::I32_ROTL);
+					self.w.lset(L_TMP_R);
+				} else {
+					self.w.lget(count_local);
+					self.w.u32c(bits - 1);
+					self.w.u8(op::I32_AND);
+					self.w.lset(L_TMP_C);
+					self.w.lget(L_TMP_A);
+					self.w.u32c(mask);
+					self.w.u8(op::I32_AND);
+					self.w.ltee(L_TMP_A);
+					self.w.lget(L_TMP_C);
+					self.w.u8(op::I32_SHL);
+					self.w.lget(L_TMP_A);
+					self.w.u32c(bits);
+					self.w.lget(L_TMP_C);
+					self.w.u8(op::I32_SUB);
+					self.w.u8(op::I32_SHR_U);
+					self.w.u8(op::I32_OR);
+					self.w.u32c(mask);
+					self.w.u8(op::I32_AND);
+					self.w.lset(L_TMP_R);
+				}
 				self.w.lget(L_EFLAGS);
 				self.w.u32c(!FLAG_CF);
 				self.w.u8(op::I32_AND);
@@ -1616,18 +2456,156 @@ impl Emitter {
 				self.w.u8(op::I32_AND);
 				self.w.u8(op::I32_OR);
 				self.w.lset(L_EFLAGS);
-			}
-			_ => { // ROR (32-bit)
-				self.w.lget(L_TMP_A);
+				// Intel SDM: ROL updates OF = MSB(res) ^ CF when masked count == 1.
 				self.w.lget(count_local);
-				self.w.u8(op::I32_ROTR);
-				self.w.lset(L_TMP_R);
+				self.w.u32c(1);
+				self.w.u8(op::I32_EQ);
+				self.w.u8(op::IF);
+				self.w.u8(op::VOID);
+				self.w.lget(L_EFLAGS);
+				self.w.u32c(!FLAG_OF);
+				self.w.u8(op::I32_AND);
+				self.w.lget(L_TMP_R);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.lget(L_TMP_R);
+				self.w.u8(op::I32_XOR);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u32c(11);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_EFLAGS);
+				self.w.u8(op::END);
+			}
+			1 => { // ROR (8/16/32-bit)
+				if width == 4 {
+					self.w.lget(L_TMP_A);
+					self.w.lget(count_local);
+					self.w.u8(op::I32_ROTR);
+					self.w.lset(L_TMP_R);
+				} else {
+					self.w.lget(count_local);
+					self.w.u32c(bits - 1);
+					self.w.u8(op::I32_AND);
+					self.w.lset(L_TMP_C);
+					self.w.lget(L_TMP_A);
+					self.w.u32c(mask);
+					self.w.u8(op::I32_AND);
+					self.w.ltee(L_TMP_A);
+					self.w.lget(L_TMP_C);
+					self.w.u8(op::I32_SHR_U);
+					self.w.lget(L_TMP_A);
+					self.w.u32c(bits);
+					self.w.lget(L_TMP_C);
+					self.w.u8(op::I32_SUB);
+					self.w.u8(op::I32_SHL);
+					self.w.u8(op::I32_OR);
+					self.w.u32c(mask);
+					self.w.u8(op::I32_AND);
+					self.w.lset(L_TMP_R);
+				}
 				self.w.lget(L_EFLAGS);
 				self.w.u32c(!FLAG_CF);
 				self.w.u8(op::I32_AND);
 				self.w.lget(L_TMP_R);
-				self.w.u32c(31);
+				self.w.u32c(bits - 1);
 				self.w.u8(op::I32_SHR_U);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_EFLAGS);
+				// Intel SDM: ROR updates OF = MSB(res) ^ (MSB-1)(res) when masked count == 1.
+				self.w.lget(count_local);
+				self.w.u32c(1);
+				self.w.u8(op::I32_EQ);
+				self.w.u8(op::IF);
+				self.w.u8(op::VOID);
+				self.w.lget(L_EFLAGS);
+				self.w.u32c(!FLAG_OF);
+				self.w.u8(op::I32_AND);
+				self.w.lget(L_TMP_R);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.lget(L_TMP_R);
+				self.w.u32c(bits - 2);
+				self.w.u8(op::I32_SHR_U);
+				self.w.u8(op::I32_XOR);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u32c(11);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_EFLAGS);
+				self.w.u8(op::END);
+			}
+			2 => { // RCL by 1 (0xD0 / 0xD1)
+				self.w.lget(L_TMP_A);
+				if width < 4 { self.w.u32c(mask); self.w.u8(op::I32_AND); }
+				self.w.ltee(L_TMP_C);
+				self.w.u32c(1);
+				self.w.u8(op::I32_SHL);
+				self.w.lget(L_EFLAGS);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u8(op::I32_OR);
+				if width < 4 { self.w.u32c(mask); self.w.u8(op::I32_AND); }
+				self.w.lset(L_TMP_R);
+				// cf_out = (src >> (bits - 1)) & 1; of_out = ((res >> (bits - 1)) ^ cf_out) & 1
+				self.w.lget(L_EFLAGS);
+				self.w.u32c(!(FLAG_CF | FLAG_OF));
+				self.w.u8(op::I32_AND);
+				self.w.lget(L_TMP_C);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.ltee(L_TMP_C);
+				self.w.u8(op::I32_OR);
+				self.w.lget(L_TMP_R);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.lget(L_TMP_C);
+				self.w.u8(op::I32_XOR);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u32c(11);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_EFLAGS);
+			}
+			_ => { // RCR by 1 (0xD0 / 0xD1)
+				self.w.lget(L_TMP_A);
+				if width < 4 { self.w.u32c(mask); self.w.u8(op::I32_AND); }
+				self.w.ltee(L_TMP_C);
+				self.w.u32c(1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.lget(L_EFLAGS);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHL);
+				self.w.u8(op::I32_OR);
+				self.w.lset(L_TMP_R);
+				// cf_out = src & 1; of_out = ((res >> (bits - 1)) ^ (res >> (bits - 2))) & 1
+				self.w.lget(L_EFLAGS);
+				self.w.u32c(!(FLAG_CF | FLAG_OF));
+				self.w.u8(op::I32_AND);
+				self.w.lget(L_TMP_C);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u8(op::I32_OR);
+				self.w.lget(L_TMP_R);
+				self.w.u32c(bits - 1);
+				self.w.u8(op::I32_SHR_U);
+				self.w.lget(L_TMP_R);
+				self.w.u32c(bits - 2);
+				self.w.u8(op::I32_SHR_U);
+				self.w.u8(op::I32_XOR);
+				self.w.u32c(1);
+				self.w.u8(op::I32_AND);
+				self.w.u32c(11);
+				self.w.u8(op::I32_SHL);
 				self.w.u8(op::I32_OR);
 				self.w.lset(L_EFLAGS);
 			}
@@ -1779,6 +2757,23 @@ impl Emitter {
 			self.w.u8(op::I32_OR);
 			self.w.lset(L_EFLAGS);
 		}
+		// On count == 1, x86 sets OF = MSB(result) ^ MSB(original dst) for SHLD and SHRD.
+		self.w.lget(L_TMP_C);
+		self.w.u32c(1);
+		self.w.u8(op::I32_EQ);
+		self.w.u8(op::IF);
+		self.w.u8(op::VOID);
+		self.w.lget(L_EFLAGS);
+		self.w.lget(L_TMP_R);
+		self.w.lget(L_TMP_A);
+		self.w.u8(op::I32_XOR);
+		self.w.u32c(31);
+		self.w.u8(op::I32_SHR_U);
+		self.w.u32c(11);
+		self.w.u8(op::I32_SHL);
+		self.w.u8(op::I32_OR);
+		self.w.lset(L_EFLAGS);
+		self.w.u8(op::END);
 		self.w.u8(op::ELSE);
 		self.w.lget(L_TMP_A);
 		self.w.lset(L_TMP_R);
@@ -1857,6 +2852,38 @@ impl Emitter {
 			self.w.u32c(0);
 			self.w.u8(op::I32_NE);
 		}
+		self.w.u8(op::IF);
+		self.w.u8(op::TYPE_I32);
+		self.w.u32c(FLAG_CF | FLAG_OF);
+		self.w.u8(op::ELSE);
+		self.w.u32c(0);
+		self.w.u8(op::END);
+		self.w.u8(op::I32_OR);
+		self.w.lset(L_EFLAGS);
+	}
+
+	/// Emits signed 32x32->32 IMUL with `src_local` and `L_TMP_B`, updating CF=OF per Intel SDM.
+	fn emit_imul32_core(&mut self, src_local: u32, dst_local: u32) {
+		self.w.lget(src_local);
+		self.w.u8(op::I64_EXTEND_I32_S);
+		self.w.lget(L_TMP_B);
+		self.w.u8(op::I64_EXTEND_I32_S);
+		self.w.u8(op::I64_MUL);
+		self.w.ltee(L_I64_A);
+		self.w.u8(op::I32_WRAP_I64);
+		self.w.lset(dst_local);
+		self.w.lget(L_EFLAGS);
+		self.w.u32c(!(FLAG_CF | FLAG_OF));
+		self.w.u8(op::I32_AND);
+		self.w.lget(L_I64_A);
+		self.w.u8(op::I64_CONST);
+		self.w.sleb64(32);
+		self.w.u8(op::I64_SHR_U);
+		self.w.u8(op::I32_WRAP_I64);
+		self.w.lget(dst_local);
+		self.w.u32c(31);
+		self.w.u8(op::I32_SHR_S);
+		self.w.u8(op::I32_NE);
 		self.w.u8(op::IF);
 		self.w.u8(op::TYPE_I32);
 		self.w.u32c(FLAG_CF | FLAG_OF);
@@ -1994,15 +3021,24 @@ struct Reader<'a> {
 	paging: bool,
 	pae: bool,
 	is32: bool,
+	pm16: bool,
 	cs_base: u32,
 	user: bool,
 	touched: &'a mut Vec<u32>,
+	touched_bytes: &'a mut Vec<(u32, u16, u8)>,
+	touched_va_pages: &'a mut Vec<(u32, u32)>,
 }
 
 impl<'a> Reader<'a> {
 	fn u8(&mut self) -> Option<u8> {
-		let lin = if self.is32 { self.cur } else { (self.cs_base.wrapping_add(self.cur & 0xFFFF)) & 0xFFFFF };
-		let b = fetch_byte(self.ram, self.cr3, lin, self.paging, self.pae, self.user, self.touched)?;
+		let lin = if self.is32 {
+			self.cur
+		} else if self.pm16 {
+			self.cs_base.wrapping_add(self.cur & 0xFFFF)
+		} else {
+			(self.cs_base.wrapping_add(self.cur & 0xFFFF)) & 0xFFFFF
+		};
+		let b = fetch_byte(self.ram, self.cr3, lin, self.paging, self.pae, self.user, self.touched, self.touched_bytes, self.touched_va_pages)?;
 		self.cur = if self.is32 { self.cur.wrapping_add(1) } else { (self.cur.wrapping_add(1)) & 0xFFFF };
 		Some(b)
 	}
@@ -2118,6 +3154,7 @@ enum Instr {
 	ImulRR { dst: u8, src: u8 },
 	ImulRM { dst: u8, m: ModRm, seg: Option<u8> },
 	ImulRRI { dst: u8, src: u8, imm: u32 },
+	ImulRMI { dst: u8, m: ModRm, seg: Option<u8>, imm: u32 },
 	DivR { src: u8 },
 	DivM { m: ModRm, seg: Option<u8> },
 	MulR { src: u8, signed: bool },
@@ -2130,9 +3167,12 @@ enum Instr {
 	Cwd,
 	Sahf,
 	Lahf,
+	Xlat { seg: Option<u8> },
 	Scas { w: u32, rep: bool, repne: bool },
 	Cmps { w: u32, rep: bool, repne: bool },
-	InDx { w: u32 },
+	InImm { port: u32, w: u32 },
+	OutImm { port: u32, w: u32, next_eip: u32 },
+	InDx { w: u32, next_eip: u32 },
 	OutDx { w: u32, next_eip: u32 },
 	XchgRR { a: u8, b: u8, w: u32 },
 	XchgMR { m: ModRm, seg: Option<u8>, reg: u8, w: u32 },
@@ -2147,7 +3187,9 @@ enum Instr {
 	PopR { dst: u8, w: u32 },
 	PopM { m: ModRm, seg: Option<u8>, w: u32 },
 	PushFsGs { is_gs: bool, w: u32 },
-	PopFsGs { is_gs: bool, w: u32 },
+	PushSeg { sreg: u8, w: u32 },
+	PopSeg { sreg: u8, w: u32 },
+	MovToSeg { sreg: u8, src: u8 },
 	Leave { w: u32 },
 	SetccR { cc: u8, dst: u8 },
 	SetccM { cc: u8, m: ModRm, seg: Option<u8> },
@@ -2164,14 +3206,42 @@ enum Instr {
 	Std,
 	Cli,
 	Sti,
+	PushCs,
 	Pushfd,
-	Popfd { allow_if: bool },
+	Popfd { w: u32, allow_if: bool, next_eip: u32 },
 	Pushad,
 	Popad,
 	Cdq,
 	RepStos { w: u32, rep: bool },
 	RepMovs { w: u32, rep: bool },
 	Lods { w: u32 },
+	XmmXorRR { dst: u8, src: u8 },
+	XmmMovRR { dst: u8, src: u8 },
+	XmmLoadM { dst: u8, m: ModRm, seg: Option<u8>, aligned: bool },
+	XmmStoreM { src: u8, m: ModRm, seg: Option<u8>, aligned: bool },
+	// Minimal MMX subset for XP uxtheme.dll Start-menu shadow blend (0x77446887..0x77446949)
+	MmxPxor { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxMovdLoad { dst: u8, m: ModRm, seg: Option<u8> },
+	MmxMovdStore { src: u8, m: ModRm, seg: Option<u8> },
+	MmxMovqLoad { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxMovqStore { src: u8, dst: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPunpcklbw { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPmullw { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPaddusw { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPsrlwI { dst: u8, imm: u8 },
+	MmxPackuswb { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	// Additional MMX opcodes for XP win32k.sys alpha-blend loop (0xbf8b9d4a..0xbf8b9da5)
+	MmxPunpcklwd { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPunpckhwd { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPunpckldq { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPunpckhbw { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxPaddusb { dst: u8, src: u8, mem: Option<(ModRm, Option<u8>)> },
+	MmxEmms,
+	MovFromCr0 { dst: u8 },
+	MovToCr0 { src: u8 },
+	MovFromCr2 { dst: u8 },
+	MovFromCr3 { dst: u8 },
+	MovToCr3 { src: u8, next_eip: u32 },
 	// Block terminators
 	JmpRel { target: u32 },
 	JccRel { cc: u8, target: u32, fallthrough: u32 },
@@ -2179,6 +3249,7 @@ enum Instr {
 	Jecxz { target: u32, fallthrough: u32 },
 	CallRel { target: u32, ret_eip: u32, w: u32 },
 	Ret { imm: u16, w: u32 },
+	RetFar { imm: u16 },
 	JmpIndR { reg: u8 },
 	JmpIndM { m: ModRm, seg: Option<u8> },
 	CallIndR { reg: u8, ret_eip: u32 },
@@ -2203,12 +3274,18 @@ fn decode_block(
 	paging: bool,
 	pae: bool,
 	is32: bool,
+	pm16: bool,
 	cs_base: u32,
 	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	iopl_ok: bool,
 	touched: &mut Vec<u32>,
+	touched_bytes: &mut Vec<(u32, u16, u8)>,
+	touched_va_pages: &mut Vec<(u32, u32)>,
 ) -> Block {
 	let mut insns = Vec::with_capacity(16);
-	let mut r = Reader { ram, cr3, cur: entry, paging, pae, is32, cs_base, user, touched };
+	let mut r = Reader { ram, cr3, cur: entry, paging, pae, is32, pm16, cs_base, user, touched, touched_bytes, touched_va_pages };
 	let start = entry;
 
 	while insns.len() < MAX_BLOCK_INSNS {
@@ -2264,15 +3341,140 @@ fn decode_block(
 			if opcode == 0x0F {
 			let op2 = r.u8()?;
 			match op2 {
+				// CPL0 mov r32, cr0/cr3 and mov cr0/cr3, r32 (same-value CR0 NOP; same-CR3 TLB flush; changes bail).
+				0x20 if is32 && priv0 && !rep && !repne && w_full == 4 => {
+					let m = r.modrm()?;
+					if !m.is_mem && m.reg == 0 {
+						Some(Instr::MovFromCr0 { dst: m.rm })
+					} else if !m.is_mem && m.reg == 2 {
+						Some(Instr::MovFromCr2 { dst: m.rm })
+					} else if !m.is_mem && m.reg == 3 {
+						Some(Instr::MovFromCr3 { dst: m.rm })
+					} else { None }
+				}
+				0x22 if is32 && priv0 && !rep && !repne && w_full == 4 => {
+					let m = r.modrm()?;
+					if !m.is_mem && m.reg == 0 {
+						Some(Instr::MovToCr0 { src: m.rm })
+					} else if !m.is_mem && m.reg == 3 {
+						Some(Instr::MovToCr3 { src: m.rm, next_eip: r.cur })
+					} else { None }
+				}
 				0x1F => {
 					// Multi-byte NOP
-					let _ = r.modrm();
+					let _ = r.modrm()?;
 					Some(Instr::Nop)
+				}
+				// SSE prefetch* (NOP in single-threaded WASM)
+				0x18 if !rep && !repne => {
+					let m = r.modrm()?;
+					if m.is_mem && m.reg <= 3 { Some(Instr::Nop) } else { None }
+				}
+				0xAE if !rep && !repne => {
+					// LFENCE/MFENCE/SFENCE are NOPs in single-threaded WASM execution.
+					let m = r.modrm()?;
+					if !m.is_mem && matches!(m.reg, 5 | 6 | 7) {
+						Some(Instr::Nop)
+					} else {
+						None
+					}
+				}
+				// SSE xorps/xorpd xmm, xmm (hot in XP ntoskrnl!KiXMMIZeroPagesNoSave)
+				0x57 if is32 && sse_ok && !rep && !repne => {
+					let m = r.modrm()?;
+					if !m.is_mem { Some(Instr::XmmXorRR { dst: m.reg, src: m.rm }) } else { None }
+				}
+				// SSE movups/movaps load
+				0x10 | 0x28 if is32 && sse_ok && !rep && !repne => {
+					let m = r.modrm()?;
+					if m.is_mem {
+						Some(Instr::XmmLoadM { dst: m.reg, m, seg, aligned: op2 == 0x28 })
+					} else {
+						Some(Instr::XmmMovRR { dst: m.reg, src: m.rm })
+					}
+				}
+				// SSE movups/movaps/movntps store (hot in XP ntoskrnl!KiXMMIZeroPagesNoSave)
+				0x11 | 0x29 | 0x2B if is32 && sse_ok && !rep && !repne => {
+					let m = r.modrm()?;
+					if m.is_mem {
+						Some(Instr::XmmStoreM { src: m.reg, m, seg, aligned: op2 != 0x11 })
+					} else if op2 != 0x2B {
+						Some(Instr::XmmMovRR { dst: m.rm, src: m.reg })
+					} else {
+						None
+					}
+				}
+				// Minimal MMX subset (no 0x66/0xF2/0xF3 prefix so SSE2 encodings never collide)
+				0x60 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPunpcklbw { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0x61 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPunpcklwd { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0x62 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPunpckldq { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0x68 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPunpckhbw { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0x69 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPunpckhwd { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0x67 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPackuswb { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0x6E if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxMovdLoad { dst: m.reg, m, seg })
+				}
+				0x6F if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxMovqLoad { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0x71 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					if !m.is_mem && m.reg == 2 {
+						let imm = r.u8()?;
+						Some(Instr::MmxPsrlwI { dst: m.rm, imm })
+					} else {
+						None
+					}
+				}
+				0x77 if is32 && !op66 && !rep && !repne => Some(Instr::MmxEmms),
+				0x7E if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxMovdStore { src: m.reg, m, seg })
+				}
+				0x7F if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxMovqStore { src: m.reg, dst: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0xD5 if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPmullw { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0xDC if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPaddusb { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0xDD if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPaddusw { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
+				}
+				0xEF if is32 && !op66 && !rep && !repne => {
+					let m = r.modrm()?;
+					Some(Instr::MmxPxor { dst: m.reg, src: m.rm, mem: if m.is_mem { Some((m, seg)) } else { None } })
 				}
 				0x80..=0x8F if !rep => {
 					let rel = if w_full == 4 { r.i32()? } else { r.i16()? as i32 };
 					let ft = r.cur;
-					let target = if is32 { ft.wrapping_add(rel as u32) } else { ft.wrapping_add(rel as u32) & 0xFFFF };
+					let target = if is32 && w_full == 4 { ft.wrapping_add(rel as u32) } else { ft.wrapping_add(rel as u32) & 0xFFFF };
 					Some(Instr::JccRel { cc: op2 & 0xF, target, fallthrough: ft })
 				}
 				0x40..=0x4F if w_full == 4 => {
@@ -2292,7 +3494,7 @@ fn decode_block(
 					}
 				}
 				0xA0 | 0xA8 => Some(Instr::PushFsGs { is_gs: op2 == 0xA8, w: w_full }),
-				0xA1 | 0xA9 => Some(Instr::PopFsGs { is_gs: op2 == 0xA9, w: w_full }),
+				0xA1 | 0xA9 => Some(Instr::PopSeg { sreg: if op2 == 0xA9 { 5 } else { 4 }, w: w_full }),
 				0xA3 | 0xAB | 0xB3 | 0xBB if w_full == 4 => {
 					let bt_op = match op2 { 0xA3 => 4, 0xAB => 5, 0xB3 => 6, _ => 7 };
 					let m = r.modrm()?;
@@ -2391,7 +3593,7 @@ fn decode_block(
 					}
 				}
 				0xC8..=0xCF if w_full == 4 => Some(Instr::BswapR { dst: op2 - 0xC8 }),
-				0xBC | 0xBD if w_full == 4 => {
+				0xBC | 0xBD if w_full == 4 && !rep && !repne => {
 					let m = r.modrm()?;
 					let is_bsr = op2 == 0xBD;
 					if m.is_mem {
@@ -2404,30 +3606,64 @@ fn decode_block(
 			}
 		} else {
 			match opcode {
+				0x06 if is32 && w_full == 4 && seg.is_none() && !rep && !repne => Some(Instr::PushSeg { sreg: 0, w: w_full }),
+				0x1E if is32 && w_full == 4 && seg.is_none() && !rep && !repne => Some(Instr::PushSeg { sreg: 3, w: w_full }),
+				0x07 if seg.is_none() && !rep && !repne => Some(Instr::PopSeg { sreg: 0, w: w_full }),
+				0x1F if seg.is_none() && !rep && !repne => Some(Instr::PopSeg { sreg: 3, w: w_full }),
+				0x8E => {
+					let m = r.modrm()?;
+					if !m.is_mem && matches!(m.reg, 0 | 3 | 4 | 5) {
+						Some(Instr::MovToSeg { sreg: m.reg, src: m.rm })
+					} else {
+						None
+					}
+				}
 				0x90 => Some(Instr::Nop),
 				0x91..=0x97 => Some(Instr::XchgRR { a: 0, b: opcode - 0x90, w: w_full }),
 				0x98 => Some(Instr::Cwde { w: w_full }),
 				0x99 => Some(if w_full == 4 { Instr::Cdq } else { Instr::Cwd }),
 				0x9E => Some(Instr::Sahf),
 				0x9F => Some(Instr::Lahf),
+				0xD7 if !rep && !repne => Some(Instr::Xlat { seg }),
 				0xF5 => Some(Instr::Cmc),
 				0xF8 => Some(Instr::Clc),
 				0xF9 => Some(Instr::Stc),
 				0xFC => Some(Instr::Cld),
 				0xFD => Some(Instr::Std),
-				0xFA if !user => Some(Instr::Cli),
-				0xFB if !user => Some(Instr::Sti),
+				0xFA if priv0 || iopl_ok => Some(Instr::Cli),
+				0xFB if priv0 || iopl_ok => Some(Instr::Sti),
+				0x0E if is32 && w_full == 4 && seg.is_none() && !rep && !repne => Some(Instr::PushCs),
 				0x9C if is32 && w_full == 4 => Some(Instr::Pushfd),
-				0x9D if is32 && w_full == 4 => Some(Instr::Popfd { allow_if: !user }),
+				0x9D if is32 && (w_full == 2 || w_full == 4) => Some(Instr::Popfd { w: w_full, allow_if: priv0, next_eip: r.cur }),
 				0x60 if is32 && w_full == 4 => Some(Instr::Pushad),
 				0x61 if is32 && w_full == 4 => Some(Instr::Popad),
 				0xA4 | 0xA5 if seg.is_none() => Some(Instr::RepMovs { w: if opcode == 0xA4 { 1 } else { w_full }, rep }),
-				0xA6 | 0xA7 if false && seg.is_none() => Some(Instr::Cmps { w: if opcode == 0xA6 { 1 } else { w_full }, rep, repne }),
+				0xA6 | 0xA7 if seg.is_none() => Some(Instr::Cmps { w: if opcode == 0xA6 { 1 } else { w_full }, rep, repne }),
 				0xAA | 0xAB if seg.is_none() => Some(Instr::RepStos { w: if opcode == 0xAA { 1 } else { w_full }, rep }),
 				0xAC | 0xAD if !rep => Some(Instr::Lods { w: if opcode == 0xAC { 1 } else { w_full } }),
-				0xAE | 0xAF if false && seg.is_none() => Some(Instr::Scas { w: if opcode == 0xAE { 1 } else { w_full }, rep, repne }),
-				0xEC | 0xED if false && !user => Some(Instr::InDx { w: if opcode == 0xEC { 1 } else { w_full } }),
-				0xEE | 0xEF if false && !user => Some(Instr::OutDx { w: if opcode == 0xEE { 1 } else { w_full }, next_eip: r.cur }),
+				0xAE | 0xAF if seg.is_none() => Some(Instr::Scas { w: if opcode == 0xAE { 1 } else { w_full }, rep, repne }),
+				0xE4 | 0xE5 if priv0 && !rep && !repne => {
+					let port = r.u8()? as u32;
+					let w = if opcode == 0xE4 { 1 } else { w_full };
+					// Keep i8042 (0x60/0x64) and PIT2 warp port (0x61) on vibe-cpu.
+					if (port..port + w).any(|p| matches!(p, 0x60 | 0x61 | 0x64)) {
+						None
+					} else {
+						Some(Instr::InImm { port, w })
+					}
+				}
+				0xE6 | 0xE7 if priv0 && !rep && !repne => {
+					let port = r.u8()? as u32;
+					let w = if opcode == 0xE6 { 1 } else { w_full };
+					// Keep PIC (0x20/0x21/0xA0/0xA1) and i8042 (0x60/0x64) writes on vibe-cpu.
+					if (port..port + w).any(|p| matches!(p, 0x20 | 0x21 | 0xA0 | 0xA1 | 0x60 | 0x64)) {
+						None
+					} else {
+						Some(Instr::OutImm { port, w, next_eip: r.cur })
+					}
+				}
+				0xEC | 0xED if priv0 => Some(Instr::InDx { w: if opcode == 0xEC { 1 } else { w_full }, next_eip: r.cur }),
+				0xEE | 0xEF if priv0 => Some(Instr::OutDx { w: if opcode == 0xEE { 1 } else { w_full }, next_eip: r.cur }),
 				// ALU r/m, r and r, r/m
 				0x00..=0x3D if (opcode & 7) <= 5 => {
 					let alu = (opcode >> 3) & 7;
@@ -2569,19 +3805,19 @@ fn decode_block(
 				0x69 if w_full == 4 => {
 					let m = r.modrm()?;
 					let imm = r.u32()?;
-					if !m.is_mem { Some(Instr::ImulRRI { dst: m.reg, src: m.rm, imm }) } else { None }
+					if !m.is_mem { Some(Instr::ImulRRI { dst: m.reg, src: m.rm, imm }) } else { Some(Instr::ImulRMI { dst: m.reg, m, seg, imm }) }
 				}
 				0x6B if w_full == 4 => {
 					let m = r.modrm()?;
 					let imm = r.i8()? as i32 as u32;
-					if !m.is_mem { Some(Instr::ImulRRI { dst: m.reg, src: m.rm, imm }) } else { None }
+					if !m.is_mem { Some(Instr::ImulRRI { dst: m.reg, src: m.rm, imm }) } else { Some(Instr::ImulRMI { dst: m.reg, m, seg, imm }) }
 				}
-				// Shifts / rotates (emit_shift_core ROL/ROR are 32-bit only).
+				// Shifts / rotates (ROL/ROR 8/16/32-bit; RCL/RCR by 1 on 0xD0/0xD1).
 				0xC0 | 0xC1 => {
 					let w = if opcode == 0xC0 { 1 } else { w_full };
 					let m = r.modrm()?;
 					let imm = r.u8()?;
-					if matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1)) {
+					if matches!(m.reg, 0 | 1 | 4 | 5 | 6 | 7) {
 						if m.is_mem {
 							Some(Instr::ShiftMI { sh: m.reg, m, seg, imm, w })
 						} else {
@@ -2594,7 +3830,7 @@ fn decode_block(
 				0xD0 | 0xD1 => {
 					let w = if opcode == 0xD0 { 1 } else { w_full };
 					let m = r.modrm()?;
-					if matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1)) {
+					if matches!(m.reg, 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7) {
 						if m.is_mem {
 							Some(Instr::ShiftMI { sh: m.reg, m, seg, imm: 1, w })
 						} else {
@@ -2607,7 +3843,7 @@ fn decode_block(
 				0xD2 | 0xD3 => {
 					let w = if opcode == 0xD2 { 1 } else { w_full };
 					let m = r.modrm()?;
-					if matches!(m.reg, 4 | 5 | 6 | 7) || (w == 4 && matches!(m.reg, 0 | 1)) {
+					if matches!(m.reg, 0 | 1 | 4 | 5 | 6 | 7) {
 						if !m.is_mem {
 							Some(Instr::ShiftRC { sh: m.reg, dst: m.rm, w })
 						} else {
@@ -2730,6 +3966,11 @@ fn decode_block(
 					let imm = r.u16()?;
 					Some(Instr::Ret { imm, w: if is32 { 4 } else { 2 } })
 				}
+				0xCB if is32 && w_full == 4 && !rep && !repne => Some(Instr::RetFar { imm: 0 }),
+				0xCA if is32 && w_full == 4 && !rep && !repne => {
+					let imm = r.u16()?;
+					Some(Instr::RetFar { imm })
+				}
 				_ => None,
 			}
 		}
@@ -2773,10 +4014,12 @@ fn decode_block(
 				| Instr::Jecxz { .. }
 				| Instr::CallRel { .. }
 				| Instr::Ret { .. }
+				| Instr::RetFar { .. }
 				| Instr::JmpIndR { .. }
 				| Instr::JmpIndM { .. }
 				| Instr::CallIndR { .. }
 				| Instr::CallIndM { .. }
+				| Instr::MovToCr3 { .. }
 				| Instr::Bail { .. }
 		);
 		insns.push(DecodedInstr { eip: cur_eip, instr });
@@ -2796,6 +4039,8 @@ pub struct CompiledBatch {
 	pub wasm: Vec<u8>,
 	pub entries: Vec<(u32, u32)>,
 	pub code_pages: Vec<u32>,
+	pub code_bytes: Vec<(u32, u16, u8)>,
+	pub code_va_pages: Vec<(u32, u32)>,
 }
 
 /// Compiles up to `MAX_BATCH_BLOCKS` starting from `seeds` into one valid WebAssembly module
@@ -2809,13 +4054,113 @@ pub fn compile_batch(
 	is32: bool,
 	cs_base: u32,
 	user: bool,
+	priv0: bool,
 	state_ptr: u32,
 	shared_mem: bool,
+) -> Option<CompiledBatch> {
+	compile_batch_with_sse(ram, cr3, seeds, paging, pae, is32, cs_base, user, priv0, false, state_ptr, shared_mem)
+}
+
+/// Same as `compile_batch`, allowing SSE (`0x0F 0x10/11/28/29/2B/57`) only when `sse_ok`
+/// confirms `CR0.TS == 0`, `CR0.EM == 0`, and `CR4.OSFXSR == 1`.
+pub fn compile_batch_with_sse(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	cs_base: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+) -> Option<CompiledBatch> {
+	let empty = HashSet::new();
+	compile_batch_with_sse_excluding(ram, cr3, seeds, paging, pae, is32, cs_base, user, priv0, sse_ok, state_ptr, shared_mem, &empty)
+}
+
+/// Same as `compile_batch_with_sse`, stopping BFS expansion at any physical page in
+/// `excluded_phys_pages` so clean caller blocks stay compiled and targets on thrashing pages
+/// exit cleanly via `EXIT_CHAIN`.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_batch_with_sse_excluding(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	cs_base: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
+) -> Option<CompiledBatch> {
+	compile_batch_dedup_excluding(ram, cr3, seeds, &[], paging, pae, is32, cs_base, user, priv0, sse_ok, false, state_ptr, shared_mem, excluded_phys_pages)
+}
+
+/// Compiles up to `MAX_BATCH_BLOCKS` starting from `seeds`, skipping already-compiled or
+/// in-flight EIPs in `skip_eips` during BFS and stopping at `excluded_phys_pages`.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_batch_dedup_excluding(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	skip_eips: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	cs_base: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	iopl_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
+) -> Option<CompiledBatch> {
+	compile_batch_dedup_excluding_ex(
+		ram, cr3, seeds, skip_eips, paging, pae, is32, false, cs_base, user, priv0, sse_ok, iopl_ok, state_ptr, shared_mem, excluded_phys_pages,
+	)
+}
+
+/// Extended `compile_batch_dedup_excluding` supporting unpaged 16-bit protected mode
+/// (`pm16 = true`, such as Windows 3.1 Standard Mode) with non-zero 32-bit LDT segment bases.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_batch_dedup_excluding_ex(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	skip_eips: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	pm16: bool,
+	cs_base: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	iopl_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
 ) -> Option<CompiledBatch> {
 	let mut queue: VecDeque<u32> = VecDeque::new();
 	let mut seen: HashSet<u32> = HashSet::new();
 	let mut blocks: Vec<Block> = Vec::new();
 	let mut touched_pages: Vec<u32> = Vec::new();
+	let mut touched_bytes: Vec<(u32, u16, u8)> = Vec::new();
+	let mut touched_va_pages: Vec<(u32, u32)> = Vec::new();
+	let mut est_bytes: usize = 0;
+
+	for &sk in skip_eips {
+		seen.insert(if is32 { sk } else { sk & 0xFFFF });
+	}
+	let max_seen = seen.len().saturating_add(MAX_BATCH_BLOCKS * 2);
 
 	for &seed in seeds {
 		let s = if is32 { seed } else { seed & 0xFFFF };
@@ -2823,12 +4168,43 @@ pub fn compile_batch(
 			queue.push_back(s);
 		}
 	}
+	if queue.is_empty() {
+		for &seed in seeds {
+			let s = if is32 { seed } else { seed & 0xFFFF };
+			queue.push_back(s);
+		}
+	}
 
 	while let Some(eip) = queue.pop_front() {
-		if blocks.len() >= MAX_BATCH_BLOCKS {
+		if blocks.len() >= MAX_BATCH_BLOCKS || (!blocks.is_empty() && est_bytes >= MAX_BATCH_EST_BYTES) {
 			break;
 		}
-		let b = decode_block(ram, cr3, eip, paging, pae, is32, cs_base, user, &mut touched_pages);
+		if !excluded_phys_pages.is_empty() {
+			let lin = if is32 {
+				eip
+			} else if pm16 {
+				cs_base.wrapping_add(eip & 0xFFFF)
+			} else {
+				(cs_base.wrapping_add(eip & 0xFFFF)) & 0xFFFFF
+			};
+			if let Some((phys_page, _)) = JitContext::translate_page_ro(ram, cr3, lin, paging, pae, false, user) {
+				if excluded_phys_pages.contains(&phys_page) {
+					continue;
+				}
+			}
+		}
+		let saved_touched_len = touched_pages.len();
+		let saved_bytes_len = touched_bytes.len();
+		let saved_va_len = touched_va_pages.len();
+		let b = decode_block(ram, cr3, eip, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, &mut touched_pages, &mut touched_bytes, &mut touched_va_pages);
+		if !excluded_phys_pages.is_empty()
+			&& touched_pages[saved_touched_len..].iter().any(|p| excluded_phys_pages.contains(p))
+		{
+			touched_pages.truncate(saved_touched_len);
+			touched_bytes.truncate(saved_bytes_len);
+			touched_va_pages.truncate(saved_va_len);
+			continue;
+		}
 		// Skip single-instruction immediate bail blocks unless it's a seed? Actually skip them so
 		// we don't waste slots on unsupported instructions.
 		if b.insns.len() == 1 && matches!(b.insns[0].instr, Instr::Bail { .. }) {
@@ -2837,7 +4213,7 @@ pub fn compile_batch(
 		if let Some(last) = b.insns.last() {
 			let push_target = |t: u32, q: &mut VecDeque<u32>, s: &mut HashSet<u32>| {
 				let tt = if is32 { t } else { t & 0xFFFF };
-				if s.len() < MAX_BATCH_BLOCKS * 2 && s.insert(tt) {
+				if s.len() < max_seen && s.insert(tt) {
 					q.push_back(tt);
 				}
 			};
@@ -2858,6 +4234,7 @@ pub fn compile_batch(
 				_ => {}
 			}
 		}
+		est_bytes += 64 + b.insns.len() * 48;
 		blocks.push(b);
 	}
 
@@ -2872,11 +4249,11 @@ pub fn compile_batch(
 		entries.push((b.entry, idx as u32));
 	}
 
-	let wasm = emit_module(&blocks, &block_map, paging, is32, state_ptr, shared_mem);
-	Some(CompiledBatch { wasm, entries, code_pages: touched_pages })
+	let wasm = emit_module(&blocks, &block_map, paging, is32, pm16, state_ptr, shared_mem);
+	Some(CompiledBatch { wasm, entries, code_pages: touched_pages, code_bytes: touched_bytes, code_va_pages: touched_va_pages })
 }
 
-fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is32: bool, state_ptr: u32, shared_mem: bool) -> Vec<u8> {
+fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is32: bool, pm16: bool, state_ptr: u32, shared_mem: bool) -> Vec<u8> {
 	let n = blocks.len();
 	let mut out = WasmBuf::new();
 	// Magic + version
@@ -2885,8 +4262,10 @@ fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is
 	// Section 1: Type section
 	// type 0: (i32, i32) -> i32  (tlb_miss, io_in, run)
 	// type 1: (i32, i32, i32) -> i32  (io_out)
+	// type 2: () -> ()  (flush_tlb)
+	// type 3: (i32) -> i32  (lookup_bid)
 	let mut sec = WasmBuf::new();
-	sec.uleb(2);
+	sec.uleb(4);
 	sec.u8(0x60);
 	sec.uleb(2);
 	sec.u8(op::TYPE_I32);
@@ -2900,11 +4279,19 @@ fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is
 	sec.u8(op::TYPE_I32);
 	sec.uleb(1);
 	sec.u8(op::TYPE_I32);
+	sec.u8(0x60);
+	sec.uleb(0);
+	sec.uleb(0);
+	sec.u8(0x60);
+	sec.uleb(1);
+	sec.u8(op::TYPE_I32);
+	sec.uleb(1);
+	sec.u8(op::TYPE_I32);
 	out.section(1, &sec.bytes);
 
-	// Section 2: Import section (env.memory, env.tlb_miss, env.io_in, env.io_out)
+	// Section 2: Import section (env.memory, env.tlb_miss, env.io_in, env.io_out, env.flush_tlb, env.load_seg)
 	let mut sec = WasmBuf::new();
-	sec.uleb(4);
+	sec.uleb(6);
 	// env.memory: match non-shared (ST) or shared+max=65536 (MT SharedArrayBuffer) memory import.
 	sec.name("env");
 	sec.name("memory");
@@ -2932,24 +4319,35 @@ fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is
 	sec.name("io_out");
 	sec.u8(0x00); // func import
 	sec.uleb(1);
+	// env.flush_tlb: func type 2 (idx 3)
+	sec.name("env");
+	sec.name("flush_tlb");
+	sec.u8(0x00); // func import
+	sec.uleb(2);
+	// env.load_seg: func type 0 (idx 4)
+	sec.name("env");
+	sec.name("load_seg");
+	sec.u8(0x00); // func import
+	sec.uleb(0);
 	out.section(2, &sec.bytes);
 
-	// Section 3: Function section (1 function: run, type 0 -> func index 3)
+	// Section 3: Function section (run=func 5 type 0, lookup_bid=func 6 type 3)
 	let mut sec = WasmBuf::new();
-	sec.uleb(1);
+	sec.uleb(2);
 	sec.uleb(0);
+	sec.uleb(3);
 	out.section(3, &sec.bytes);
 
-	// Section 7: Export section (export "run" = func index 3)
+	// Section 7: Export section (export "run" = func index 5)
 	let mut sec = WasmBuf::new();
 	sec.uleb(1);
 	sec.name("run");
 	sec.u8(0x00);
-	sec.uleb(3);
+	sec.uleb(5);
 	out.section(7, &sec.bytes);
 
 	// Section 10: Code section
-	let mut body = Emitter { w: WasmBuf::new(), paging, is32, br_dispatch: 0, br_exit: 0 };
+	let mut body = Emitter { w: WasmBuf::new(), paging, is32, pm16, br_dispatch: 0, br_exit: 0, pending_insns: 0 };
 	// Local declarations: 31 i32 locals + 2 i64 locals
 	body.w.uleb(2);
 	body.w.uleb(NUM_EXTRA_I32_LOCALS);
@@ -3032,17 +4430,58 @@ fn emit_module(blocks: &[Block], block_map: &HashMap<u32, u32>, paging: bool, is
 	body.w.lget(L_INSNS);
 	body.w.u8(op::END); // end of function
 
+	let mut lookup_w = WasmBuf::new();
+	lookup_w.uleb(0); // 0 local declarations
+	let mut sorted_entries: Vec<(u32, u32)> = block_map.iter().map(|(&eip, &bid)| (eip, bid)).collect();
+	sorted_entries.sort_unstable_by_key(|&(eip, _)| eip);
+	emit_lookup_bsearch(&mut lookup_w, &sorted_entries);
+	lookup_w.u8(op::END);
+
 	let mut code_sec = WasmBuf::new();
-	code_sec.uleb(1); // 1 function body
+	code_sec.uleb(2); // 2 function bodies: run (5), lookup_bid (6)
 	code_sec.uleb(body.w.bytes.len() as u32);
 	code_sec.bytes.extend_from_slice(&body.w.bytes);
+	code_sec.uleb(lookup_w.bytes.len() as u32);
+	code_sec.bytes.extend_from_slice(&lookup_w.bytes);
 	out.section(10, &code_sec.bytes);
 
 	out.bytes
 }
 
+fn emit_lookup_bsearch(w: &mut WasmBuf, sorted: &[(u32, u32)]) {
+	if sorted.is_empty() {
+		w.i32c(-1);
+		return;
+	}
+	if sorted.len() == 1 {
+		let (eip, bid) = sorted[0];
+		w.lget(0);
+		w.u32c(eip);
+		w.u8(op::I32_EQ);
+		w.u8(op::IF);
+	w.u8(op::TYPE_I32);
+		w.u32c(bid);
+		w.u8(op::ELSE);
+		w.i32c(-1);
+		w.u8(op::END);
+		return;
+	}
+	let mid = sorted.len() / 2;
+	let pivot = sorted[mid].0;
+	w.lget(0);
+	w.u32c(pivot);
+	w.u8(op::I32_LT_U);
+	w.u8(op::IF);
+	w.u8(op::TYPE_I32);
+	emit_lookup_bsearch(w, &sorted[..mid]);
+	w.u8(op::ELSE);
+	emit_lookup_bsearch(w, &sorted[mid..]);
+	w.u8(op::END);
+}
+
 fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 	let mut count_acc: u32 = 0;
+	em.pending_insns = 0;
 
 	let flush_budget = |em: &mut Emitter, acc: &mut u32, next_eip: u32, reason: u32| {
 		if *acc > 0 {
@@ -3051,12 +4490,14 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 			em.w.u8(op::I32_ADD);
 			em.w.lset(L_INSNS);
 			*acc = 0;
+			em.pending_insns = 0;
 		}
 		let _ = (next_eip, reason);
 	};
 
-	for di in &block.insns {
+	for (insn_idx, di) in block.insns.iter().enumerate() {
 		let cur = di.eip;
+		em.pending_insns = count_acc;
 		match &di.instr {
 			Instr::Nop => { count_acc += 1; }
 			Instr::MovRR { dst, src, w } => {
@@ -3411,25 +4852,31 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				count_acc += 1;
 			}
 			Instr::ImulRR { dst, src } => {
-				em.w.lget(WasmBuf::reg_local(*dst));
 				em.w.lget(WasmBuf::reg_local(*src));
-				em.w.u8(op::I32_MUL);
-				em.w.lset(WasmBuf::reg_local(*dst));
+				em.w.lset(L_TMP_B);
+				em.emit_imul32_core(WasmBuf::reg_local(*dst), WasmBuf::reg_local(*dst));
 				count_acc += 1;
 			}
 			Instr::ImulRM { dst, m, seg } => {
 				em.emit_ea(m, *seg);
 				em.emit_load_mem(4, cur, 0);
-				em.w.lget(WasmBuf::reg_local(*dst));
-				em.w.u8(op::I32_MUL);
-				em.w.lset(WasmBuf::reg_local(*dst));
+				em.w.lset(L_TMP_B);
+				em.emit_imul32_core(WasmBuf::reg_local(*dst), WasmBuf::reg_local(*dst));
 				count_acc += 1;
 			}
 			Instr::ImulRRI { dst, src, imm } => {
-				em.w.lget(WasmBuf::reg_local(*src));
 				em.w.u32c(*imm);
-				em.w.u8(op::I32_MUL);
-				em.w.lset(WasmBuf::reg_local(*dst));
+				em.w.lset(L_TMP_B);
+				em.emit_imul32_core(WasmBuf::reg_local(*src), WasmBuf::reg_local(*dst));
+				count_acc += 1;
+			}
+			Instr::ImulRMI { dst, m, seg, imm } => {
+				em.emit_ea(m, *seg);
+				em.emit_load_mem(4, cur, 0);
+				em.w.lset(L_TMP_A);
+				em.w.u32c(*imm);
+				em.w.lset(L_TMP_B);
+				em.emit_imul32_core(L_TMP_A, WasmBuf::reg_local(*dst));
 				count_acc += 1;
 			}
 			Instr::DivR { src } => {
@@ -3530,7 +4977,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					} else {
 						em.w.lget(L_EDI); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lget(L_ES_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
 					}
-					em.emit_load_mem(*w, cur, 0);
+					em.emit_load_mem(*w, cur, 2);
 					em.w.lset(L_TMP_B);
 					em.emit_get_reg(0, *w);
 					em.w.lset(L_TMP_A);
@@ -3604,7 +5051,40 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					em.w.u8(op::END); // $done
 				}
 			}
-			Instr::InDx { w } => {
+			Instr::InImm { port, w } => {
+				em.w.u32c(*port);
+				em.w.u32c(*w);
+				em.w.call(IMP_IO_IN);
+				em.emit_set_reg(0, *w);
+				count_acc += 1;
+			}
+			Instr::OutImm { port, w, next_eip } => {
+				em.w.u32c(*port);
+				em.emit_get_reg(0, *w);
+				em.w.u32c(*w);
+				em.w.call(IMP_IO_OUT);
+				count_acc += 1;
+				flush_budget(em, &mut count_acc, *next_eip, EXIT_BUDGET);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(*next_eip, EXIT_BUDGET, 1);
+				em.w.u8(op::END);
+			}
+			Instr::InDx { w, next_eip } => {
+				let _ = next_eip;
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				// Bail before IN on i8042 status/data ports (0x60/0x64) so vibe-cpu executes
+				// the read and re-arms IRQ12 identically to InImm.
+				em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
+				em.w.u32c(0x60); em.w.u8(op::I32_EQ);
+				// VMware backdoor ports 0x5658/0x5659 mutate EAX..EDI; exit to interpreter before IN.
+				if *w == 4 {
+					em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
+					em.w.u32c(0x5658); em.w.u8(op::I32_EQ);
+					em.w.u8(op::I32_OR);
+				}
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(di.eip, EXIT_BAIL, 1);
+				em.w.u8(op::END);
 				em.w.lget(L_EDX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
 				em.w.u32c(*w);
 				em.w.call(IMP_IO_IN);
@@ -3612,6 +5092,20 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				count_acc += 1;
 			}
 			Instr::OutDx { w, next_eip } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				// Bail before OUT on PIC (0x20/0x21/0xA0/0xA1) and i8042 (0x60/0x64) so
+				// vibe-cpu handles IRQ masks/EOI and controller state without racing IRQ12.
+				em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
+				em.w.u32c(0x20); em.w.u8(op::I32_EQ);
+				em.w.lget(L_EDX); em.w.u32c(0xFFFE); em.w.u8(op::I32_AND);
+				em.w.u32c(0xA0); em.w.u8(op::I32_EQ);
+				em.w.u8(op::I32_OR);
+				em.w.lget(L_EDX); em.w.u32c(0xFFFB); em.w.u8(op::I32_AND);
+				em.w.u32c(0x60); em.w.u8(op::I32_EQ);
+				em.w.u8(op::I32_OR);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(di.eip, EXIT_BAIL, 1);
+				em.w.u8(op::END);
 				em.w.lget(L_EDX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
 				em.emit_get_reg(0, *w);
 				em.w.u32c(*w);
@@ -3645,8 +5139,10 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.emit_get_reg(*dst, *w); em.w.lset(L_TMP_A);
 				em.emit_get_reg(*src, *w); em.w.lset(L_TMP_B);
 				em.emit_alu_core(0, *w); // ADD
+				// Save sum before emit_set_reg, which clobbers L_TMP_R for 8/16-bit writes.
+				em.w.lget(L_TMP_R); em.w.lset(L_TMP_B);
 				em.w.lget(L_TMP_A); em.emit_set_reg(*src, *w);
-				em.w.lget(L_TMP_R); em.emit_set_reg(*dst, *w);
+				em.w.lget(L_TMP_B); em.emit_set_reg(*dst, *w);
 				count_acc += 1;
 			}
 			Instr::XaddMR { m, seg, src, w } => {
@@ -3695,8 +5191,24 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				}
 				count_acc += 1;
 			}
-			Instr::PopFsGs { is_gs, w } => {
-				let off = if *is_gs { ST_GS_SEL } else { ST_FS_SEL };
+			Instr::PushSeg { sreg, w } => {
+				let off = if *sreg == 0 {
+					core::mem::offset_of!(JitState, es_sel) as u32
+				} else {
+					core::mem::offset_of!(JitState, ds_sel) as u32
+				};
+				em.w.lget(L_STATE); em.w.load32(off); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lset(L_TMP_A);
+				em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+				em.emit_store_mem(*w, L_TMP_A, cur, 0);
+				em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				count_acc += 1;
+			}
+			Instr::PopSeg { sreg, w } => {
+				// Unified ES/DS/FS/GS pop: keeps sci-winxp's verified 2-slot fs_cur/fs_alt
+				// fast path + null->null skip ahead of IMP_LOAD_SEG for FS/GS, and routes
+				// cache misses plus ES/DS through IMP_LOAD_SEG so hidden descriptor caches
+				// always reload cleanly (safe on WinCE 4.20 0x80bd7140).
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
 				if em.is32 {
 					em.w.lget(L_ESP); em.w.lset(L_ADDR);
 				} else {
@@ -3704,18 +5216,76 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					em.w.lget(L_SS_BASE); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
 				}
 				em.emit_load_mem(*w, cur, 0);
-				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
-				em.w.lget(L_STATE); em.w.load32(off);
-				em.w.u8(op::I32_NE);
-				em.w.u8(op::IF); em.w.u8(op::VOID);
-				// Selector changed: bail to vibe-cpu so descriptor/base reloads safely.
+				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lset(L_TMP_A);
+				if *sreg == 4 || *sreg == 5 {
+					let (sel_off, base_off, alt_sel_off, alt_base_off, alt_val_off, cur_val_off, base_local, dirty_bit) =
+						if *sreg == 5 {
+							(ST_GS_SEL, ST_GS_BASE, ST_GS_ALT_SEL, ST_GS_ALT_BASE, ST_GS_ALT_VALID, ST_GS_CUR_VALID, L_GS_BASE, 2u32)
+						} else {
+							(ST_FS_SEL, ST_FS_BASE, ST_FS_ALT_SEL, ST_FS_ALT_BASE, ST_FS_ALT_VALID, ST_FS_CUR_VALID, L_FS_BASE, 1u32)
+						};
+					em.w.lget(L_TMP_A); em.w.lget(L_STATE); em.w.load32(sel_off); em.w.u8(op::I32_EQ);
+					em.w.lget(L_STATE); em.w.load32(cur_val_off); em.w.u8(op::I32_AND);
+					// Null->null selector pop never reads GDT/LDT, so stay in JIT even if cur_valid was cleared.
+					em.w.lget(L_TMP_A); em.w.lget(L_STATE); em.w.load32(sel_off); em.w.u8(op::I32_OR);
+					em.w.u32c(0xFFFC); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+					em.w.u8(op::I32_OR);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, if em.is32 { 4 } else { 2 });
+					em.w.u8(op::ELSE);
+					em.w.lget(L_TMP_A); em.w.lget(L_STATE); em.w.load32(alt_sel_off); em.w.u8(op::I32_EQ);
+					em.w.lget(L_STATE); em.w.load32(alt_val_off); em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.w.lget(L_STATE); em.w.load32(sel_off); em.w.lset(L_TMP_B);
+					em.w.lget(L_STATE); em.w.load32(base_off); em.w.lset(L_TMP_C);
+					em.w.lget(L_STATE); em.w.load32(cur_val_off); em.w.lset(L_TMP_D);
+					em.w.lget(L_STATE); em.w.lget(L_TMP_A); em.w.store32(sel_off);
+					em.w.lget(L_STATE); em.w.lget(L_STATE); em.w.load32(alt_base_off); em.w.ltee(base_local); em.w.store32(base_off);
+					em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(cur_val_off);
+					em.w.lget(L_STATE); em.w.lget(L_TMP_B); em.w.store32(alt_sel_off);
+					em.w.lget(L_STATE); em.w.lget(L_TMP_C); em.w.store32(alt_base_off);
+					em.w.lget(L_STATE); em.w.lget(L_TMP_D); em.w.store32(alt_val_off);
+					em.w.lget(L_STATE); em.w.lget(L_STATE); em.w.load32(ST_FS_GS_DIRTY); em.w.u32c(dirty_bit); em.w.u8(op::I32_OR); em.w.store32(ST_FS_GS_DIRTY);
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, if em.is32 { 4 } else { 2 });
+					em.w.u8(op::ELSE);
+					// Cache miss or invalidated GDT: reload via IMP_LOAD_SEG; bail with ESP untouched on fault.
+					em.w.u32c(*sreg as u32);
+					em.w.lget(L_TMP_A);
+					em.w.call(IMP_LOAD_SEG);
+					em.w.u8(op::I32_EQZ);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(cur, EXIT_BAIL, 3);
+					em.w.u8(op::END);
+					em.w.lget(L_STATE); em.w.load32(base_off); em.w.lset(base_local);
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, if em.is32 { 4 } else { 2 });
+					em.w.u8(op::END);
+					em.w.u8(op::END);
+				} else {
+					// ES/DS pop: bail with ESP untouched on fault, null, or non-flat descriptor.
+					em.w.u32c(*sreg as u32);
+					em.w.lget(L_TMP_A);
+					em.w.call(IMP_LOAD_SEG);
+					em.w.u8(op::I32_EQZ);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(cur, EXIT_BAIL, 1);
+					em.w.u8(op::END);
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, if em.is32 { 4 } else { 2 });
+				}
+				count_acc += 1;
+			}
+			Instr::MovToSeg { sreg, src } => {
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.u32c(*sreg as u32);
+				em.emit_get_reg(*src, 2);
+				em.w.call(IMP_LOAD_SEG);
+				em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
 				em.emit_exit(cur, EXIT_BAIL, 1);
 				em.w.u8(op::END);
-				if em.is32 {
-					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
-				} else {
-					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, 2);
+				if *sreg == 4 {
+					em.w.lget(L_STATE); em.w.load32(ST_FS_BASE); em.w.lset(L_FS_BASE);
+				} else if *sreg == 5 {
+					em.w.lget(L_STATE); em.w.load32(ST_GS_BASE); em.w.lset(L_GS_BASE);
 				}
 				count_acc += 1;
 			}
@@ -3829,13 +5399,22 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				}
 				em.emit_load_mem(*w, cur, 0);
 				em.w.lset(L_TMP_A);
+				// Compute EA using post-incremented ESP per x86 spec, but keep original ESP
+				// until store completes so EXIT_SMC / TLB_MISS retry never double-pops the stack.
+				em.w.lget(L_ESP); em.w.lset(L_TMP_B);
 				if em.is32 {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, 2);
 				}
 				em.emit_ea(m, *seg);
+				em.w.lget(L_TMP_B); em.w.lset(L_ESP);
 				em.emit_store_mem(*w, L_TMP_A, cur, 0);
+				if em.is32 {
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
+				} else {
+					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, 2);
+				}
 				count_acc += 1;
 			}
 			Instr::Leave { w } => {
@@ -3911,9 +5490,34 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 			Instr::Sti => {
 				em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
 				count_acc += 1;
-				// Yield to vibe-cpu so any pending IRQ delivers immediately on STI.
-				flush_budget(em, &mut count_acc, cur.wrapping_add(1), EXIT_BUDGET);
-				em.emit_exit(cur.wrapping_add(1), EXIT_BUDGET, 0);
+				let next_is_bail = matches!(block.insns.get(insn_idx + 1).map(|n| &n.instr), Some(Instr::Bail { .. }));
+				if next_is_bail {
+					// Always yield after STI when followed by an unsupported instruction (e.g. HLT at wince800
+					// 0x8022b2f8..0x8022b2f9) so vibe-cpu preserves the 1-insn interrupt shadow cleanly.
+					em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MISS_VA);
+					flush_budget(em, &mut count_acc, cur.wrapping_add(1), EXIT_BUDGET);
+					em.emit_exit(cur.wrapping_add(1), EXIT_BUDGET, 0);
+				} else {
+					// Yield only when an IRQ is pending or slice budget reached 4096 insns;
+					// otherwise stay in JIT and avoid sync_out/vibe_run_ms(1)/sync_in churn.
+					flush_budget(em, &mut count_acc, cur.wrapping_add(1), EXIT_BUDGET);
+					em.w.lget(L_STATE); em.w.load32(ST_IRQ_PENDING);
+					em.w.lget(L_INSNS); em.w.u32c(4096); em.w.u8(op::I32_GE_U);
+					em.w.u8(op::I32_OR);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					// Signal 1-instruction irq_inhibit shadow via miss_va (unused on EXIT_BUDGET)
+					// so vibe-cpu executes the instruction after STI (e.g. ret/hlt) before taking an IRQ.
+					em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MISS_VA);
+					em.emit_exit(cur.wrapping_add(1), EXIT_BUDGET, 1);
+					em.w.u8(op::END);
+				}
+			}
+			Instr::PushCs => {
+				em.w.lget(L_STATE); em.w.load32(ST_CS_SEL); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND); em.w.lset(L_TMP_A);
+				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+				em.emit_store_mem(4, L_TMP_A, cur, 0);
+				em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				count_acc += 1;
 			}
 			Instr::Pushfd => {
 				em.w.lget(L_EFLAGS); em.w.lset(L_TMP_A);
@@ -3922,14 +5526,33 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.lget(L_ADDR); em.w.lset(L_ESP);
 				count_acc += 1;
 			}
-			Instr::Popfd { allow_if } => {
+			Instr::Popfd { w, allow_if, next_eip } => {
+				// Mask already stays inside bits 0..11, so w=2 only changes the load width and ESP step.
 				let mask = if *allow_if { 0x0CD5 | FLAG_IF } else { 0x0CD5 };
+				if *allow_if {
+					em.w.lget(L_EFLAGS); em.w.lset(L_TMP_A);
+				}
 				em.w.lget(L_ESP); em.w.lset(L_ADDR);
-				em.emit_load_mem(4, cur, 0); em.w.u32c(mask); em.w.u8(op::I32_AND);
+				em.emit_load_mem(*w, cur, 0); em.w.u32c(mask); em.w.u8(op::I32_AND);
 				em.w.lget(L_EFLAGS); em.w.u32c(!mask); em.w.u8(op::I32_AND);
 				em.w.u8(op::I32_OR); em.w.lset(L_EFLAGS);
-				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
+				em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
 				count_acc += 1;
+				if *allow_if {
+					// POPFD has no 1-instruction interrupt shadow on x86; yield on IF 0 -> 1
+					// only when an IRQ is pending or the slice executed >= 4096 insns.
+					flush_budget(em, &mut count_acc, *next_eip, EXIT_BUDGET);
+					em.w.lget(L_TMP_A); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.u8(op::I32_EQZ);
+					em.w.lget(L_EFLAGS); em.w.u32c(FLAG_IF); em.w.u8(op::I32_AND); em.w.i32c(0); em.w.u8(op::I32_NE);
+					em.w.u8(op::I32_AND);
+					em.w.lget(L_STATE); em.w.load32(ST_IRQ_PENDING);
+					em.w.lget(L_INSNS); em.w.u32c(4096); em.w.u8(op::I32_GE_U);
+					em.w.u8(op::I32_OR);
+					em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(*next_eip, EXIT_BUDGET, 1);
+					em.w.u8(op::END);
+				}
 			}
 			Instr::Pushad => {
 				// Save original ESP in L_TMP_B; push EAX,ECX,EDX,EBX,orig_ESP,EBP,ESI,EDI
@@ -4012,6 +5635,32 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.u8(op::I32_OR); em.w.lset(L_EAX);
 				count_acc += 1;
 			}
+			Instr::Xlat { seg } => {
+				let base_local = match seg.unwrap_or(3) {
+					0 => L_ES_BASE,
+					1 => L_CS_BASE,
+					2 => L_SS_BASE,
+					4 => L_FS_BASE,
+					5 => L_GS_BASE,
+					_ => L_DS_BASE,
+				};
+				if em.is32 {
+					em.w.lget(L_EBX);
+					em.w.lget(L_EAX); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+					em.w.u8(op::I32_ADD);
+				} else {
+					em.w.lget(L_EBX); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.lget(L_EAX); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+					em.w.u8(op::I32_ADD);
+					em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+				}
+				em.w.lget(base_local);
+				em.w.u8(op::I32_ADD);
+				em.w.lset(L_ADDR);
+				em.emit_load_mem(1, cur, 0);
+				em.emit_set_reg(0, 1);
+				count_acc += 1;
+			}
 			Instr::RepStos { w, rep } => {
 				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
 				if *rep && em.is32 && em.paging {
@@ -4044,15 +5693,38 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					em.w.lget(L_EDI); em.w.lset(L_ADDR);
 					em.emit_resolve_addr(*w, true, cur, 3);
 					em.w.lget(L_PHYS); em.w.lset(L_TMP_D);
-					em.w.lget(L_TMP_C); em.w.lset(L_TMP_B); // loop counter
-					// Tight inner store loop with zero TLB/budget checks
-					em.w.u8(op::LOOP); em.w.u8(op::VOID);
-					em.w.lget(L_TMP_D); em.w.lget(L_EAX);
-					match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
-					em.w.lget(L_TMP_D); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_TMP_D);
-					em.w.lget(L_TMP_B); em.w.i32c(1); em.w.u8(op::I32_SUB); em.w.ltee(L_TMP_B);
-					em.w.br_if(0);
-					em.w.u8(op::END);
+					if *w == 4 {
+						// Pure WASM MVP i64 splat loop: 2x fewer iterations for REP STOSD.
+						em.w.lget(L_EAX); em.w.u8(op::I64_EXTEND_I32_U);
+						em.w.ltee(L_I64_A);
+						em.w.u8(op::I64_CONST); em.w.sleb64(32); em.w.u8(op::I64_SHL);
+						em.w.lget(L_I64_A); em.w.u8(op::I64_OR);
+						em.w.lset(L_I64_A);
+						em.w.lget(L_TMP_C); em.w.u32c(1); em.w.u8(op::I32_SHR_U); em.w.ltee(L_TMP_B);
+						em.w.u8(op::IF); em.w.u8(op::VOID);
+						em.w.u8(op::LOOP); em.w.u8(op::VOID);
+						em.w.lget(L_TMP_D); em.w.lget(L_I64_A);
+						em.w.u8(op::I64_STORE); em.w.u8(0); em.w.uleb(0);
+						em.w.lget(L_TMP_D); em.w.u32c(8); em.w.u8(op::I32_ADD); em.w.lset(L_TMP_D);
+						em.w.lget(L_TMP_B); em.w.i32c(1); em.w.u8(op::I32_SUB); em.w.ltee(L_TMP_B);
+						em.w.br_if(0);
+						em.w.u8(op::END);
+						em.w.u8(op::END);
+						em.w.lget(L_TMP_C); em.w.u32c(1); em.w.u8(op::I32_AND);
+						em.w.u8(op::IF); em.w.u8(op::VOID);
+						em.w.lget(L_TMP_D); em.w.lget(L_EAX); em.w.store32_u1(0);
+						em.w.u8(op::END);
+					} else {
+						em.w.lget(L_TMP_C); em.w.lset(L_TMP_B); // loop counter
+						// Tight inner store loop with zero TLB/budget checks
+						em.w.u8(op::LOOP); em.w.u8(op::VOID);
+						em.w.lget(L_TMP_D); em.w.lget(L_EAX);
+						match *w { 1 => em.w.store8(0), _ => em.w.store16(0) }
+						em.w.lget(L_TMP_D); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_TMP_D);
+						em.w.lget(L_TMP_B); em.w.i32c(1); em.w.u8(op::I32_SUB); em.w.ltee(L_TMP_B);
+						em.w.br_if(0);
+						em.w.u8(op::END);
+					}
 					// Commit chunk progress
 					em.w.lget(L_EDI); em.w.lget(L_TMP_C);
 					if w_shift > 0 { em.w.u32c(w_shift); em.w.u8(op::I32_SHL); }
@@ -4244,6 +5916,456 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 					count_acc += 1;
 				}
 			}
+			Instr::XmmXorRR { dst, src } => {
+				let d_off = ST_XMM + (*dst as u32) * 16;
+				if dst == src {
+					for k in 0..4u32 {
+						em.w.lget(L_STATE);
+						em.w.u32c(0);
+						em.w.store32(d_off + k * 4);
+					}
+				} else {
+					let s_off = ST_XMM + (*src as u32) * 16;
+					for k in 0..4u32 {
+						em.w.lget(L_STATE);
+						em.w.lget(L_STATE); em.w.load32(d_off + k * 4);
+						em.w.lget(L_STATE); em.w.load32(s_off + k * 4);
+						em.w.u8(op::I32_XOR);
+						em.w.store32(d_off + k * 4);
+					}
+				}
+				count_acc += 1;
+			}
+			Instr::XmmMovRR { dst, src } => {
+				if dst != src {
+					let d_off = ST_XMM + (*dst as u32) * 16;
+					let s_off = ST_XMM + (*src as u32) * 16;
+					for k in 0..4u32 {
+						em.w.lget(L_STATE);
+						em.w.lget(L_STATE); em.w.load32(s_off + k * 4);
+						em.w.store32(d_off + k * 4);
+					}
+				}
+				count_acc += 1;
+			}
+			Instr::XmmLoadM { dst, m, seg, aligned } => {
+				em.emit_ea(m, *seg);
+				if *aligned {
+					flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+					em.w.lget(L_ADDR); em.w.u32c(15); em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(cur, EXIT_BAIL, 1);
+					em.w.u8(op::END);
+				}
+				em.emit_resolve_addr(16, false, cur, 0);
+				let d_off = ST_XMM + (*dst as u32) * 16;
+				for k in 0..4u32 {
+					em.w.lget(L_STATE);
+					em.w.lget(L_PHYS); em.w.load32_u1(k * 4);
+					em.w.store32(d_off + k * 4);
+				}
+				count_acc += 1;
+			}
+			Instr::XmmStoreM { src, m, seg, aligned } => {
+				em.emit_ea(m, *seg);
+				if *aligned {
+					flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+					em.w.lget(L_ADDR); em.w.u32c(15); em.w.u8(op::I32_AND);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(cur, EXIT_BAIL, 1);
+					em.w.u8(op::END);
+				}
+				em.emit_resolve_addr(16, true, cur, 0);
+				let s_off = ST_XMM + (*src as u32) * 16;
+				for k in 0..4u32 {
+					em.w.lget(L_PHYS);
+					em.w.lget(L_STATE); em.w.load32(s_off + k * 4);
+					em.w.store32_u1(k * 4);
+				}
+				count_acc += 1;
+			}
+			// Minimal MMX emission (pure WASM i32/i64 MVP, guarded by CR0.TS/EM == 0)
+			Instr::MmxPxor { dst, src, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(8, false, cur, 0);
+					em.w.lget(L_STATE);
+					em.w.lget(L_STATE); em.w.load64_u1(d_off);
+					em.w.lget(L_PHYS); em.w.load64_u1(0);
+					em.w.u8(op::I64_XOR);
+					em.w.store64_u1(d_off);
+				} else if dst == src {
+					em.w.lget(L_STATE); em.w.u8(op::I64_CONST); em.w.sleb64(0); em.w.store64_u1(d_off);
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE);
+					em.w.lget(L_STATE); em.w.load64_u1(d_off);
+					em.w.lget(L_STATE); em.w.load64_u1(s_off);
+					em.w.u8(op::I64_XOR);
+					em.w.store64_u1(d_off);
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxMovdLoad { dst, m, seg } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if m.is_mem {
+					em.emit_ea(m, *seg);
+					em.emit_load_mem(4, cur, 0);
+				} else {
+					em.emit_get_reg(m.rm, 4);
+				}
+				em.w.u8(op::I64_EXTEND_I32_U); em.w.lset(L_I64_A);
+				em.w.lget(L_STATE); em.w.lget(L_I64_A); em.w.store64_u1(d_off);
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxMovdStore { src, m, seg } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let s_off = ST_MM + (*src as u32) * 8;
+				em.w.lget(L_STATE); em.w.load32_u1(s_off); em.w.lset(L_TMP_A);
+				if m.is_mem {
+					em.emit_ea(m, *seg);
+					em.emit_store_mem(4, L_TMP_A, cur, 0);
+				} else {
+					em.w.lget(L_TMP_A);
+					em.emit_set_reg(m.rm, 4);
+				}
+				count_acc += 1;
+			}
+			Instr::MmxMovqLoad { dst, src, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(8, false, cur, 0);
+					em.w.lget(L_STATE); em.w.lget(L_PHYS); em.w.load64_u1(0); em.w.store64_u1(d_off);
+				} else if dst != src {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.lget(L_STATE); em.w.load64_u1(s_off); em.w.store64_u1(d_off);
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxMovqStore { src, dst, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let s_off = ST_MM + (*src as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(8, true, cur, 0);
+					em.w.lget(L_PHYS); em.w.lget(L_STATE); em.w.load64_u1(s_off); em.w.store64_u1(0);
+				} else if dst != src {
+					let d_off = ST_MM + (*dst as u32) * 8;
+					em.w.lget(L_STATE); em.w.lget(L_STATE); em.w.load64_u1(s_off); em.w.store64_u1(d_off);
+					em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+					em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				}
+				count_acc += 1;
+			}
+			Instr::MmxPunpcklbw { dst, src, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_load_mem(4, cur, 0);
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.load32_u1(s_off);
+				}
+				em.w.lset(L_TMP_B);
+				em.w.lget(L_STATE); em.w.load32_u1(d_off); em.w.lset(L_TMP_A);
+				for half in 0..2u32 {
+					let base_b = half * 16;
+					em.w.lget(L_STATE);
+					for byte_i in 0..2u32 {
+						let sh_src = base_b + byte_i * 8;
+						let sh_dst = byte_i * 16;
+						em.w.lget(L_TMP_A); em.w.u32c(sh_src); em.w.u8(op::I32_SHR_U); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+						if sh_dst != 0 { em.w.u32c(sh_dst); em.w.u8(op::I32_SHL); }
+						em.w.lget(L_TMP_B); em.w.u32c(sh_src); em.w.u8(op::I32_SHR_U); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+						em.w.u32c(sh_dst + 8); em.w.u8(op::I32_SHL);
+						em.w.u8(op::I32_OR);
+						if byte_i == 1 { em.w.u8(op::I32_OR); }
+					}
+					em.w.store32_u1(d_off + half * 4);
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxPmullw { dst, src, mem } | Instr::MmxPaddusw { dst, src, mem } => {
+				let is_mul = matches!(di.instr, Instr::MmxPmullw { .. });
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(8, false, cur, 0);
+					em.w.lget(L_PHYS); em.w.load64_u1(0); em.w.lset(L_I64_B);
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.load64_u1(s_off); em.w.lset(L_I64_B);
+				}
+				em.w.lget(L_STATE); em.w.load64_u1(d_off); em.w.lset(L_I64_A);
+				for lane in 0..4u32 {
+					em.w.lget(L_I64_A); if lane != 0 { em.w.u8(op::I64_CONST); em.w.sleb64((lane * 16) as i64); em.w.u8(op::I64_SHR_U); }
+					em.w.u8(op::I32_WRAP_I64); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.lget(L_I64_B); if lane != 0 { em.w.u8(op::I64_CONST); em.w.sleb64((lane * 16) as i64); em.w.u8(op::I64_SHR_U); }
+					em.w.u8(op::I32_WRAP_I64); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					if is_mul {
+						em.w.u8(op::I32_MUL); em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					} else {
+						em.w.u8(op::I32_ADD); em.w.ltee(L_TMP_A);
+						em.w.u32c(0xFFFF); em.w.lget(L_TMP_A); em.w.u32c(0xFFFF); em.w.u8(op::I32_GT_U); em.w.u8(op::SELECT);
+					}
+					if lane & 1 == 1 { em.w.u32c(16); em.w.u8(op::I32_SHL); em.w.u8(op::I32_OR); em.w.lset(L_TMP_B); em.w.lget(L_STATE); em.w.lget(L_TMP_B); em.w.store32_u1(d_off + (lane / 2) * 4); }
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxPsrlwI { dst, imm } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if *imm >= 16 {
+					em.w.lget(L_STATE); em.w.u8(op::I64_CONST); em.w.sleb64(0); em.w.store64_u1(d_off);
+				} else {
+					let lane_mask = 0xFFFFu32 >> *imm;
+					let pair_mask = lane_mask | (lane_mask << 16);
+					for half in 0..2u32 {
+						em.w.lget(L_STATE);
+						em.w.lget(L_STATE); em.w.load32_u1(d_off + half * 4);
+						em.w.u32c(*imm as u32); em.w.u8(op::I32_SHR_U);
+						em.w.u32c(pair_mask); em.w.u8(op::I32_AND);
+						em.w.store32_u1(d_off + half * 4);
+					}
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxPackuswb { dst, src, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(8, false, cur, 0);
+					em.w.lget(L_PHYS); em.w.load64_u1(0); em.w.lset(L_I64_B);
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.load64_u1(s_off); em.w.lset(L_I64_B);
+				}
+				em.w.lget(L_STATE); em.w.load64_u1(d_off); em.w.lset(L_I64_A);
+				for half in 0..2u32 {
+					let src_loc = if half == 0 { L_I64_A } else { L_I64_B };
+					em.w.lget(L_STATE);
+					for lane in 0..4u32 {
+						em.w.lget(src_loc); if lane != 0 { em.w.u8(op::I64_CONST); em.w.sleb64((lane * 16) as i64); em.w.u8(op::I64_SHR_U); }
+						em.w.u8(op::I32_WRAP_I64); em.w.u8(op::I32_EXTEND16_S); em.w.ltee(L_TMP_A);
+						em.w.i32c(0); em.w.lget(L_TMP_A); em.w.i32c(0); em.w.u8(op::I32_LT_S); em.w.u8(op::SELECT); em.w.ltee(L_TMP_A);
+						em.w.i32c(255); em.w.lget(L_TMP_A); em.w.i32c(255); em.w.u8(op::I32_GT_S); em.w.u8(op::SELECT);
+						if lane != 0 { em.w.u32c(lane * 8); em.w.u8(op::I32_SHL); em.w.u8(op::I32_OR); }
+					}
+					em.w.store32_u1(d_off + half * 4);
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			// Additional MMX ops for XP win32k.sys alpha-blend loop (0xbf8b9d4a..0xbf8b9da5)
+			Instr::MmxPunpckhbw { dst, src, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(8, false, cur, 0);
+					em.w.lget(L_PHYS); em.w.load32_u1(4);
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.load32_u1(s_off + 4);
+				}
+				em.w.lset(L_TMP_B);
+				em.w.lget(L_STATE); em.w.load32_u1(d_off + 4); em.w.lset(L_TMP_A);
+				for half in 0..2u32 {
+					let base_b = half * 16;
+					em.w.lget(L_STATE);
+					for byte_i in 0..2u32 {
+						let sh_src = base_b + byte_i * 8;
+						let sh_dst = byte_i * 16;
+						em.w.lget(L_TMP_A); em.w.u32c(sh_src); em.w.u8(op::I32_SHR_U); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+						if sh_dst != 0 { em.w.u32c(sh_dst); em.w.u8(op::I32_SHL); }
+						em.w.lget(L_TMP_B); em.w.u32c(sh_src); em.w.u8(op::I32_SHR_U); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+						em.w.u32c(sh_dst + 8); em.w.u8(op::I32_SHL);
+						em.w.u8(op::I32_OR);
+						if byte_i == 1 { em.w.u8(op::I32_OR); }
+					}
+					em.w.store32_u1(d_off + half * 4);
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxPunpcklwd { dst, src, mem } | Instr::MmxPunpckhwd { dst, src, mem } => {
+				let is_hi = matches!(di.instr, Instr::MmxPunpckhwd { .. });
+				let lane_off = if is_hi { 4u32 } else { 0u32 };
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					if is_hi {
+						em.emit_resolve_addr(8, false, cur, 0);
+						em.w.lget(L_PHYS); em.w.load32_u1(4);
+					} else {
+						em.emit_load_mem(4, cur, 0);
+					}
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.load32_u1(s_off + lane_off);
+				}
+				em.w.lset(L_TMP_B);
+				em.w.lget(L_STATE); em.w.load32_u1(d_off + lane_off); em.w.lset(L_TMP_A);
+				for half in 0..2u32 {
+					let sh = half * 16;
+					em.w.lget(L_STATE);
+					em.w.lget(L_TMP_A); if sh != 0 { em.w.u32c(sh); em.w.u8(op::I32_SHR_U); } em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.lget(L_TMP_B); if sh != 0 { em.w.u32c(sh); em.w.u8(op::I32_SHR_U); } em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+					em.w.u32c(16); em.w.u8(op::I32_SHL);
+					em.w.u8(op::I32_OR);
+					em.w.store32_u1(d_off + half * 4);
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxPunpckldq { dst, src, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_load_mem(4, cur, 0);
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.load32_u1(s_off);
+				}
+				em.w.lset(L_TMP_B);
+				em.w.lget(L_STATE); em.w.lget(L_TMP_B); em.w.store32_u1(d_off + 4);
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxPaddusb { dst, src, mem } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				let d_off = ST_MM + (*dst as u32) * 8;
+				if let Some((m, seg)) = mem {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(8, false, cur, 0);
+					em.w.lget(L_PHYS); em.w.load64_u1(0); em.w.lset(L_I64_B);
+				} else {
+					let s_off = ST_MM + (*src as u32) * 8;
+					em.w.lget(L_STATE); em.w.load64_u1(s_off); em.w.lset(L_I64_B);
+				}
+				em.w.lget(L_STATE); em.w.load64_u1(d_off); em.w.lset(L_I64_A);
+				for half in 0..2u32 {
+					em.w.lget(L_STATE);
+					for lane in 0..4u32 {
+						let sh = (half * 4 + lane) * 8;
+						em.w.lget(L_I64_A); if sh != 0 { em.w.u8(op::I64_CONST); em.w.sleb64(sh as i64); em.w.u8(op::I64_SHR_U); }
+						em.w.u8(op::I32_WRAP_I64); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+						em.w.lget(L_I64_B); if sh != 0 { em.w.u8(op::I64_CONST); em.w.sleb64(sh as i64); em.w.u8(op::I64_SHR_U); }
+						em.w.u8(op::I32_WRAP_I64); em.w.u32c(0xFF); em.w.u8(op::I32_AND);
+						em.w.u8(op::I32_ADD); em.w.ltee(L_TMP_A);
+						em.w.u32c(0xFF); em.w.lget(L_TMP_A); em.w.u32c(0xFF); em.w.u8(op::I32_GT_U); em.w.u8(op::SELECT);
+						if lane != 0 { em.w.u32c(lane * 8); em.w.u8(op::I32_SHL); em.w.u8(op::I32_OR); }
+					}
+					em.w.store32_u1(d_off + half * 4);
+				}
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_DIRTY);
+				em.w.lget(L_STATE); em.w.u32c(0); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MmxEmms => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_STATE); em.w.load32(ST_MM_ALLOWED); em.w.u8(op::I32_EQZ);
+				em.w.u8(op::IF); em.w.u8(op::VOID); em.emit_exit(cur, EXIT_BAIL, 1); em.w.u8(op::END);
+				em.w.lget(L_STATE); em.w.u32c(1); em.w.store32(ST_MM_EMMS);
+				count_acc += 1;
+			}
+			Instr::MovFromCr0 { dst } => {
+				em.w.lget(L_STATE);
+				em.w.load32(ST_CR0);
+				em.emit_set_reg(*dst, 4);
+				count_acc += 1;
+			}
+			Instr::MovToCr0 { src } => {
+				// Same-value CR0 writes are NOPs in NT SwapContext when FPU state matches; changes bail.
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.emit_get_reg(*src, 4);
+				em.w.lget(L_STATE);
+				em.w.load32(ST_CR0);
+				em.w.u8(op::I32_NE);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(di.eip, EXIT_BAIL, 1);
+				em.w.u8(op::END);
+				count_acc += 1;
+			}
+			Instr::MovFromCr2 { dst } => {
+				em.w.lget(L_STATE);
+				em.w.load32(ST_CR2);
+				em.emit_set_reg(*dst, 4);
+				count_acc += 1;
+			}
+			Instr::MovFromCr3 { dst } => {
+				em.w.lget(L_STATE);
+				em.w.load32(ST_CR3);
+				em.emit_set_reg(*dst, 4);
+				count_acc += 1;
+			}
+			Instr::MovToCr3 { src, next_eip } => {
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.emit_get_reg(*src, 4);
+				em.w.lget(L_STATE);
+				em.w.load32(ST_CR3);
+				em.w.u8(op::I32_NE);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(di.eip, EXIT_BAIL, 1);
+				em.w.u8(op::END);
+				em.w.call(IMP_FLUSH_TLB);
+				count_acc += 1;
+				// Exit so VibeWasmJitHost drops cached blocks for this CR3 after VA->PA remaps.
+				flush_budget(em, &mut count_acc, *next_eip, EXIT_BUDGET);
+				em.emit_exit(*next_eip, EXIT_BUDGET, 0);
+			}
 			// ====================================================================================
 			// Block Terminators
 			// ====================================================================================
@@ -4335,7 +6457,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.emit_set_reg(4, 2);
 				}
-				if let Some(&ret_bid) = (if false { block_map.get(ret_eip) } else { None }) {
+				if let Some(&ret_bid) = block_map.get(ret_eip) {
 					em.w.lget(L_RAS_EIP_2); em.w.lset(L_RAS_EIP_3);
 					em.w.lget(L_RAS_BID_2); em.w.lset(L_RAS_BID_3);
 					em.w.lget(L_RAS_EIP_1); em.w.lset(L_RAS_EIP_2);
@@ -4384,6 +6506,26 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.u32c(0xFFFF_FFFF); em.w.lset(L_RAS_BID_3);
 				em.w.br(em.br_dispatch + 1);
 				em.w.u8(op::END);
+				em.emit_indirect_branch(L_TMP_A, 0);
+			}
+			Instr::RetFar { imm } => {
+				// Load new_cs ([esp+4]) and new_eip ([esp]) before mutating ESP so any TLB miss
+				// or cross-CS far return bails cleanly to vibe-cpu.
+				flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
+				em.w.lget(L_ESP); em.w.u32c(4); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 0);
+				em.w.u32c(0xFFFF); em.w.u8(op::I32_AND);
+				em.w.lget(L_STATE); em.w.load32(ST_CS_SEL);
+				em.w.u8(op::I32_NE);
+				em.w.u8(op::IF); em.w.u8(op::VOID);
+				em.emit_exit(di.eip, EXIT_BAIL, 1);
+				em.w.u8(op::END);
+				em.w.lget(L_ESP); em.w.lset(L_ADDR);
+				em.emit_load_mem(4, cur, 0);
+				em.w.lset(L_TMP_A);
+				em.w.lget(L_ESP); em.w.u32c(8 + *imm as u32); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
+				count_acc += 1;
+				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
 				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 0);
 			}
 			Instr::JmpIndR { reg } => {
@@ -4395,7 +6537,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.w.lset(L_TMP_A);
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
-				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 0);
+				em.emit_indirect_branch(L_TMP_A, 0);
 			}
 			Instr::JmpIndM { m, seg } => {
 				em.emit_ea(m, *seg);
@@ -4403,7 +6545,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				em.emit_load_mem(w, cur, 0); em.w.lset(L_TMP_A);
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
-				em.emit_exit_local_eip(L_TMP_A, EXIT_CHAIN, 0);
+				em.emit_indirect_branch(L_TMP_A, 0);
 			}
 			Instr::CallIndR { reg, ret_eip } => {
 				let w = if em.is32 { 4 } else { 2 };
@@ -4426,7 +6568,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.emit_set_reg(4, 2);
 				}
-				if let Some(&ret_bid) = (if false { block_map.get(ret_eip) } else { None }) {
+				if let Some(&ret_bid) = block_map.get(ret_eip) {
 					em.w.lget(L_RAS_EIP_2); em.w.lset(L_RAS_EIP_3);
 					em.w.lget(L_RAS_BID_2); em.w.lset(L_RAS_BID_3);
 					em.w.lget(L_RAS_EIP_1); em.w.lset(L_RAS_EIP_2);
@@ -4438,7 +6580,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				}
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
-				em.emit_exit_local_eip(L_TMP_B, EXIT_CHAIN, 0);
+				em.emit_indirect_branch(L_TMP_B, 0);
 			}
 			Instr::CallIndM { m, seg, ret_eip } => {
 				let w = if em.is32 { 4 } else { 2 };
@@ -4457,7 +6599,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(2); em.w.u8(op::I32_SUB); em.emit_set_reg(4, 2);
 				}
-				if let Some(&ret_bid) = (if false { block_map.get(ret_eip) } else { None }) {
+				if let Some(&ret_bid) = block_map.get(ret_eip) {
 					em.w.lget(L_RAS_EIP_2); em.w.lset(L_RAS_EIP_3);
 					em.w.lget(L_RAS_BID_2); em.w.lset(L_RAS_BID_3);
 					em.w.lget(L_RAS_EIP_1); em.w.lset(L_RAS_EIP_2);
@@ -4469,7 +6611,7 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>) {
 				}
 				count_acc += 1;
 				flush_budget(em, &mut count_acc, 0, EXIT_CHAIN);
-				em.emit_exit_local_eip(L_TMP_B, EXIT_CHAIN, 0);
+				em.emit_indirect_branch(L_TMP_B, 0);
 			}
 			Instr::Bail { eip } => {
 				flush_budget(em, &mut count_acc, *eip, EXIT_BAIL);
@@ -4504,7 +6646,7 @@ mod tests {
 			0xC3,                   // ret
 		];
 		ram.write_phys(0x10_0000, code);
-		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, 0x1000, false)
+		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, true, 0x1000, false)
 			.expect("wave 1-4 opcodes must compile into valid WASM batch");
 		assert_eq!(&batch.wasm[0..4], b"\0asm");
 		assert!(batch.entries.len() >= 2, "expected jecxz split blocks");
@@ -4524,7 +6666,7 @@ mod tests {
 			0xC3,                   // inner ret
 		];
 		ram.write_phys(0x10_0000, code);
-		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, 0x1000, false)
+		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, true, 0x1000, false)
 			.expect("wave 6 opcodes must compile into valid WASM batch");
 		assert_eq!(&batch.wasm[0..4], b"\0asm");
 		assert!(batch.entries.len() >= 2, "expected call target/ret split blocks");
@@ -4541,7 +6683,7 @@ mod tests {
 			0xC3,       // ret
 		];
 		ram.write_phys(0x10_0000, code);
-		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, 0x1000, false)
+		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, true, 0x1000, false)
 			.expect("wave 8 io_in/io_out must compile into valid WASM batch");
 		assert_eq!(&batch.wasm[0..4], b"\0asm");
 		assert!(batch.entries.len() == 1);
@@ -4558,7 +6700,7 @@ mod tests {
 			0xC3, // ret
 		];
 		ram.write_phys(0x10_0000, code32);
-		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, 0x1000, false)
+		let batch = compile_batch(&ram, 0, &[0x10_0000], false, false, true, 0, false, true, 0x1000, false)
 			.expect("wave 18 sahf/lahf/cwd/xchg16 must compile into valid WASM batch");
 		assert_eq!(&batch.wasm[0..4], b"\0asm");
 		assert_eq!(batch.entries.len(), 1);
@@ -4569,7 +6711,7 @@ mod tests {
 		// B9 10 00 00 00 (mov ecx, 16); F3 AB (rep stosd); C3 (ret)
 		let mut ram = Ram::zeroed(0x11_0000);
 		ram[0x1000..0x1008].copy_from_slice(&[0xB9, 0x10, 0x00, 0x00, 0x00, 0xF3, 0xAB, 0xC3]);
-		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false).expect("batch");
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false).expect("batch");
 		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
 		assert_eq!(batch.entries, vec![(0x1000, 0)]);
 		assert!(batch.code_pages.contains(&0x1000));
@@ -4580,7 +6722,7 @@ mod tests {
 		// 0x1000: 83 E9 01 (sub ecx, 1); 75 FB (jne 0x1000); C3 (ret)
 		let mut ram = Ram::zeroed(0x11_0000);
 		ram[0x1000..0x1006].copy_from_slice(&[0x83, 0xE9, 0x01, 0x75, 0xFB, 0xC3]);
-		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false).expect("batch");
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false).expect("batch");
 		assert!(batch.entries.len() >= 2);
 		assert_eq!(batch.entries[0].0, 0x1000);
 		assert_eq!(batch.entries[1].0, 0x1005);
@@ -4591,7 +6733,7 @@ mod tests {
 		// 0x1000: 49 (dec cx); 75 FD (jne 0x1000); C3 (ret)
 		let mut ram = Ram::zeroed(0x11_0000);
 		ram[0x1000..0x1004].copy_from_slice(&[0x49, 0x75, 0xFD, 0xC3]);
-		let batch = compile_batch(&ram, 0, &[0x1000], false, false, false, 0, false, 0x100, false).expect("batch");
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, false, 0, false, true, 0x100, false).expect("batch");
 		assert!(batch.entries.len() >= 2);
 	}
 
@@ -4618,11 +6760,11 @@ mod tests {
 			0xC3, // ret
 		];
 		ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
-		let batch = compile_batch(&ram, 0, &[0x1000], true, false, true, 0, false, 0x100, false);
+		let batch = compile_batch(&ram, 0, &[0x1000], true, false, true, 0, false, true, 0x100, false);
 		assert!(batch.is_none()); // unpaged ram with paging=true returns None on page walk
 
 		// Now compile unpaged to verify decode + emit produces valid single-block WASM containing all opcodes.
-		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false).expect("batch");
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false).expect("batch");
 		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
 		assert_eq!(batch.entries, vec![(0x1000, 0)]);
 		// Verify we did not hit a Bail inside the block (single block, > 100 bytes emitted).
@@ -4634,7 +6776,7 @@ mod tests {
 		// F0 90 (lock nop) must bail immediately at 0x1000.
 		let mut ram = Ram::zeroed(0x11_0000);
 		ram[0x1000..0x1003].copy_from_slice(&[0xF0, 0x90, 0xC3]);
-		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, 0x100, false);
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false);
 		assert!(batch.is_none());
 	}
 
@@ -4645,9 +6787,193 @@ mod tests {
 		let pde: u32 = 0x0000_0087; // Present | Writable | User | PS (4 MiB)
 		ram[0x10_0000..0x10_0004].copy_from_slice(&pde.to_le_bytes());
 		ram[0x1000..0x1005].copy_from_slice(&[0xF3, 0xA5, 0xF3, 0xAA, 0xC3]); // rep movsd; rep stosb; ret
-		let batch = compile_batch(&ram, 0x10_0000, &[0x1000], true, false, true, 0, false, 0x100, false).expect("batch");
+		let batch = compile_batch(&ram, 0x10_0000, &[0x1000], true, false, true, 0, false, true, 0x100, false).expect("batch");
 		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
 		assert_eq!(batch.entries, vec![(0x1000, 0)]);
 		assert!(batch.wasm.len() > 250);
+	}
+
+	#[test]
+	fn pop_mem_smc_safe_compiles_valid_wasm() {
+		let mut ram = Ram::zeroed(0x11_0000);
+		// pop dword ptr [0x00001080]; pop dword ptr [esp]; ret
+		let code: &[u8] = &[0x8F, 0x05, 0x80, 0x10, 0x00, 0x00, 0x8F, 0x04, 0x24, 0xC3];
+		ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false).expect("batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+	}
+
+	#[test]
+	fn compiles_mov_cr3_flush() {
+		let mut ram = Ram::zeroed(0x11_0000);
+		// mov eax, cr3; mov cr3, eax; ret
+		let code: &[u8] = &[0x0F, 0x20, 0xD8, 0x0F, 0x22, 0xD8, 0xC3];
+		ram[0x1000..0x1000 + code.len()].copy_from_slice(code);
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false).expect("batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+	}
+
+	#[test]
+	fn compiles_retf() {
+		assert_eq!(core::mem::offset_of!(JitState, cr3), ST_CR3 as usize);
+		assert_eq!(core::mem::offset_of!(JitState, cs_sel), ST_CS_SEL as usize);
+		assert_eq!(core::mem::offset_of!(JitState, xmm), ST_XMM as usize);
+		assert_eq!(core::mem::offset_of!(JitState, cr0), ST_CR0 as usize);
+		let mut ram = Ram::zeroed(0x11_0000);
+		// retf
+		ram[0x1000] = 0xCB;
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false).expect("batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+		// retf 4
+		ram[0x1010..0x1013].copy_from_slice(&[0xCA, 0x04, 0x00]);
+		let batch2 = compile_batch(&ram, 0, &[0x1010], false, false, true, 0, false, true, 0x100, false).expect("batch2");
+		assert_eq!(&batch2.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch2.entries, vec![(0x1010, 0)]);
+	}
+
+	#[test]
+	fn non_pae_pse36_and_rsvd_pde_bail() {
+		let mut ram = Ram::zeroed(0x40_0000);
+		// Non-PAE PD at 0x2000 mapping 0..4 MiB via 4 MiB PS PDE; code at 0x1000.
+		ram[0x1000] = 0xC3; // ret
+		ram.write_phys(0x2000, &0x0000_0083u32.to_le_bytes());
+		assert!(compile_batch(&ram, 0x2000, &[0x1000], true, false, true, 0, false, true, 0x100, false).is_some());
+		// PSE-36 high physical bit 13 set must bail instead of aliasing to low 4 GiB.
+		ram.write_phys(0x2000, &0x0000_2083u32.to_le_bytes());
+		assert!(compile_batch(&ram, 0x2000, &[0x1000], true, false, true, 0, false, true, 0x100, false).is_none());
+		// Reserved bit 21 set must bail so vibe-cpu delivers #PF(RSVD=1).
+		ram.write_phys(0x2000, &0x0020_0083u32.to_le_bytes());
+		assert!(compile_batch(&ram, 0x2000, &[0x1000], true, false, true, 0, false, true, 0x100, false).is_none());
+	}
+
+	#[test]
+	fn compiles_xlatb() {
+		let mut ram = Ram::zeroed(0x11_0000);
+		// xlatb; ret
+		ram[0x1000..0x1002].copy_from_slice(&[0xD7, 0xC3]);
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false).expect("batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+	}
+
+	#[test]
+	fn pae_2m_large_page_translates_marks_ad_and_rejects_reserved_bits() {
+		let mut ram = Ram::zeroed(0x40_0000);
+		let pdpt_pa: u64 = 0x10_0000;
+		let pd_pa: u64 = 0x10_1000;
+		ram.write_phys(pdpt_pa, &(pd_pa | 1).to_le_bytes());
+		// PDE[0]: 2 MiB identity page at PA 0x0, Present | RW | User | PS | PAT(bit 12)
+		let pde_ok: u64 = 0x0000_1087;
+		ram.write_phys(pd_pa, &pde_ok.to_le_bytes());
+		let cr3 = (pdpt_pa as u32) | 0x1C;
+		assert_eq!(
+			JitContext::translate_page_ro(&ram, cr3, 0x10_3456, true, true, false, true),
+			Some((0x10_3000, true))
+		);
+		assert_eq!(JitContext::translate_page_ro(&ram, cr3, 0x0A_0000, true, true, false, false), None);
+		assert_eq!(
+			JitContext::translate_page_and_mark_ad(&mut ram, cr3, 0x10_3000, true, true, false, true, None),
+			Some((0x10_3000, true, false))
+		);
+		let mut buf = [0u8; 8];
+		ram.read_phys(pd_pa, &mut buf);
+		assert_eq!(u64::from_le_bytes(buf) & 0x60, 0x20);
+		assert_eq!(
+			JitContext::translate_page_and_mark_ad(&mut ram, cr3, 0x10_3000, true, true, true, true, None),
+			Some((0x10_3000, true, true))
+		);
+		ram.read_phys(pd_pa, &mut buf);
+		assert_eq!(u64::from_le_bytes(buf) & 0x60, 0x60);
+		// Reserved bit 13 (0x0000_2000) must be rejected by both walkers.
+		ram.write_phys(pd_pa, &(pde_ok | 0x0000_2000).to_le_bytes());
+		assert_eq!(JitContext::translate_page_ro(&ram, cr3, 0x10_3000, true, true, false, true), None);
+		assert_eq!(JitContext::translate_page_and_mark_ad(&mut ram, cr3, 0x10_3000, true, true, false, true, None), None);
+	}
+
+	#[test]
+	fn pae_4k_page_sets_pde_a_and_pte_ad_and_enforces_user_wp() {
+		let mut ram = Ram::zeroed(0x40_0000);
+		let pdpt_pa: u64 = 0x10_0000;
+		let pd_pa: u64 = 0x10_1000;
+		let pt_pa: u64 = 0x10_2000;
+		let target_pa: u64 = 0x15_0000;
+		let va: u32 = 0x0000_2000;
+		ram.write_phys(pdpt_pa, &(pd_pa | 1).to_le_bytes());
+		ram.write_phys(pd_pa, &(pt_pa | 0x7).to_le_bytes());
+		ram.write_phys(pt_pa + 2 * 8, &(target_pa | 0x5).to_le_bytes());
+		let cr3 = pdpt_pa as u32;
+		assert_eq!(JitContext::translate_page_ro(&ram, cr3, va, true, true, true, true), None);
+		assert_eq!(
+			JitContext::translate_page_and_mark_ad(&mut ram, cr3, va, true, true, false, true, None),
+			Some((target_pa as u32, false, false))
+		);
+		let mut buf = [0u8; 8];
+		ram.read_phys(pd_pa, &mut buf);
+		assert_eq!(u64::from_le_bytes(buf) & 0x20, 0x20);
+		ram.read_phys(pt_pa + 2 * 8, &mut buf);
+		assert_eq!(u64::from_le_bytes(buf) & 0x60, 0x20);
+		ram.write_phys(pt_pa + 2 * 8, &(target_pa | 0x3).to_le_bytes());
+		assert_eq!(JitContext::translate_page_ro(&ram, cr3, va, true, true, false, true), None);
+		assert_eq!(
+			JitContext::translate_page_and_mark_ad(&mut ram, cr3, va, true, true, true, false, None),
+			Some((target_pa as u32, true, true))
+		);
+	}
+
+	#[test]
+	fn compiles_pae_2m_large_page_batch_valid_wasm() {
+		let mut ram = Ram::zeroed(0x40_0000);
+		let pdpt_pa: u64 = 0x10_0000;
+		let pd_pa: u64 = 0x10_1000;
+		ram.write_phys(pdpt_pa, &(pd_pa | 1).to_le_bytes());
+		ram.write_phys(pd_pa, &0x0000_0083u64.to_le_bytes());
+		ram.write_phys(0x1000, &[0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3]);
+		let batch = compile_batch(&ram, pdpt_pa as u32, &[0x1000], true, true, true, 0, false, true, 0x100, false)
+			.expect("PAE 2 MiB batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
+		assert!(batch.code_pages.contains(&0x1000));
+	}
+
+	#[test]
+	fn flush_tlb_nonglobal_preserves_only_global_slots() {
+		let mut ram = Ram::zeroed(0x40_0000);
+		let pdpt_pa: u64 = 0x10_0000;
+		let pd_pa: u64 = 0x10_1000;
+		let pt_pa: u64 = 0x10_2000;
+		ram.write_phys(pdpt_pa, &(pd_pa | 1).to_le_bytes());
+		ram.write_phys(pd_pa, &(pt_pa | 0x7).to_le_bytes());
+		// PTE[1] (VA 0x1000): non-global (P|RW|U)
+		ram.write_phys(pt_pa + 1 * 8, &(0x15_0000u64 | 0x7).to_le_bytes());
+		// PTE[2] (VA 0x2000): global (P|RW|G)
+		ram.write_phys(pt_pa + 2 * 8, &(0x16_0000u64 | 0x103).to_le_bytes());
+		let mut ctx = JitContext::default();
+		let cr3 = pdpt_pa as u32;
+		assert_eq!(ctx.fill_tlb_pge(&mut ram, cr3, 0x1000, true, true, true, true, None, true), 1);
+		assert_eq!(ctx.fill_tlb_pge(&mut ram, cr3, 0x2000, true, true, true, false, None, true), 1);
+		assert_eq!(ctx.tlb_r_tag[1], 1);
+		assert_eq!(ctx.tlb_r_tag[2], 2);
+		assert_eq!(ctx.tlb_w_tag[2], 2);
+		ctx.flush_tlb_nonglobal();
+		assert_eq!(ctx.tlb_r_tag[1], TLB_INVALID);
+		assert_eq!(ctx.tlb_w_tag[1], TLB_INVALID);
+		assert_eq!(ctx.tlb_r_tag[2], 2);
+		assert_eq!(ctx.tlb_w_tag[2], 2);
+		ctx.flush_tlb();
+		assert_eq!(ctx.tlb_r_tag[2], TLB_INVALID);
+		assert_eq!(ctx.tlb_w_tag[2], TLB_INVALID);
+	}
+
+	#[test]
+	fn compiles_mov_from_cr2() {
+		let mut ram = Ram::zeroed(0x10_0000);
+		ram.write_phys(0x1000, &[0x0F, 0x20, 0xD7, 0xC3]);
+		let batch = compile_batch(&ram, 0, &[0x1000], false, false, true, 0, false, true, 0x100, false)
+			.expect("mov edi, cr2 batch");
+		assert_eq!(&batch.wasm[..8], &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+		assert_eq!(batch.entries, vec![(0x1000, 0)]);
 	}
 }

@@ -1188,6 +1188,54 @@ export class X86HleKernel {
 				onInvokeWndProc: (wndProc, hwnd, msg, wParam, lParam) =>
 					this.invokeGuestStdcall(wndProc, [hwnd, msg, wParam, lParam]),
 				onInvokeStdcall: (fnAddr, args) => this.invokeGuestStdcall(fnAddr, [...args]),
+				onPumpPeerThreads: async (excludeTid, maxWallMs) => {
+					const savedCtx = this.captureCpuContext();
+					const savedHalted = this.cpu.halted;
+					const savedWaiting = this.win32.waitingForMessage;
+					const savedWaitHandles = this.win32.waitHandleCount;
+					const savedSleep = this.win32.sleepUntilMs;
+					const savedTid = this.threads.getCurrentTid();
+					const savedInCoop = this.win32.inCooperativeThread;
+					const savedYield = this.win32.yieldCooperativeThread;
+					const savedDepth = this.win32.callbackDepth;
+					const savedCoopInProgress = this.coopExecInProgress;
+					try {
+						// Reset callbackDepth and coopExecInProgress so peer threads run at
+						// top-level depth instead of returning STILL_ACTIVE immediately.
+						this.win32.callbackDepth = 0;
+						this.coopExecInProgress = false;
+						this.threads.setCurrentTid(excludeTid);
+						// Never re-enter the main thread (tid=mainTid) from a nested cooperative wait.
+						const mainTid = (this.threads as { mainTid?: number }).mainTid ?? 0;
+						const peers = this.threads.getRunnableCooperativeThreads(excludeTid, performance.now()).filter((ct) => ct.tid !== mainTid && !ct.terminated && !ct.running);
+						const prevMax = this.activeCoopMaxGuard;
+						const prevDl = this.activeCoopDeadlineMs;
+						try {
+							const dl = performance.now() + maxWallMs;
+							for (const ct of peers) {
+								if (this.win32.exited || performance.now() >= dl) break;
+								this.activeCoopMaxGuard = 200_000;
+								this.activeCoopDeadlineMs = dl;
+								ct.recentlySignaled = false;
+								await this.threads.runThreadCooperative(ct);
+							}
+						} finally {
+							this.activeCoopMaxGuard = prevMax;
+							this.activeCoopDeadlineMs = prevDl;
+						}
+					} finally {
+						this.restoreCpuContext(savedCtx);
+						this.cpu.halted = savedHalted;
+						this.win32.waitingForMessage = savedWaiting;
+						this.win32.waitHandleCount = savedWaitHandles;
+						this.win32.sleepUntilMs = savedSleep;
+						this.threads.setCurrentTid(savedTid);
+						this.win32.inCooperativeThread = savedInCoop;
+						this.win32.yieldCooperativeThread = savedYield;
+						this.win32.callbackDepth = savedDepth;
+						this.coopExecInProgress = savedCoopInProgress;
+					}
+				},
 			},
 		});
 		this.win32.setModuleLookup(this.createModuleLookup());
@@ -3402,7 +3450,9 @@ export class X86HleKernel {
 		this.cpu.eip = entryAddr >>> 0;
 
 		const maxGuard = 10_000_000;
-		const coopDeadline = this.win32.inCooperativeThread ? this.activeCoopDeadlineMs : Number.POSITIVE_INFINITY;
+		// Never abort a nested synchronous WndProc/WM_CREATE callback mid-function when
+		// a cross-process IPC wait pushes wall time past activeCoopDeadlineMs.
+		const coopDeadline = Number.POSITIVE_INFINITY;
 		const onSyncHle = this.getSyncHleHook();
 		let guard = 0;
 		let retVal = 0;

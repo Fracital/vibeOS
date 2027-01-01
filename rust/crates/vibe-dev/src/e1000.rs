@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 
-use crate::device::{DevCtx, Device, IrqSink, PhysMem, jbytes};
+use crate::device::{DevCtx, Device, IrqSink, IrqSource, PhysMem, jbytes};
 use crate::snapshot::{b64, flag, num};
 
 pub const VENDOR_ID: u16 = 0x8086;
@@ -243,6 +243,7 @@ pub struct E1000Nic {
 	tx_legacy_ic: bool,
 	rx_scratch: Vec<u8>,
 	rx_irq_deferred: bool,
+	irq_asserted: bool,
 	in_tx: bool,
 
 	/// Transmitted Ethernet frames (not looped back), oldest first.
@@ -287,6 +288,7 @@ impl E1000Nic {
 			tx_legacy_ic: false,
 			rx_scratch: vec![0; MAX_LONG_FRAME + 4],
 			rx_irq_deferred: false,
+			irq_asserted: false,
 			in_tx: false,
 			tx_frames: Vec::new(),
 			rx_irq_wakes: 0,
@@ -329,6 +331,7 @@ impl E1000Nic {
 		self.tx_tse = false;
 		self.tx_legacy_ic = false;
 		self.rx_irq_deferred = false;
+		self.irq_asserted = false;
 	}
 
 	pub fn relocate_mmio(&mut self, new_base: u32) {
@@ -360,15 +363,28 @@ impl E1000Nic {
 			self.rx_irq_deferred = true;
 			return false;
 		}
-		irq.raise(self.irq);
+		self.irq_asserted = true;
+		irq.raise_from(IrqSource::E1000, self.irq);
 		true
 	}
 
-	fn pulse_if_pending(&self, irq: &mut IrqSink) -> bool {
+	fn sync_irq(&mut self, irq: &mut IrqSink) {
+		let want = (self.regs[(ICR >> 2) as usize] & self.regs[(IMS >> 2) as usize]) != 0;
+		if want && !self.irq_asserted {
+			self.irq_asserted = true;
+			irq.raise_from(IrqSource::E1000, self.irq);
+		} else if !want && self.irq_asserted {
+			self.irq_asserted = false;
+			irq.lower_from(IrqSource::E1000, self.irq);
+		}
+	}
+
+	fn pulse_if_pending(&mut self, irq: &mut IrqSink) -> bool {
 		if (self.regs[(ICR >> 2) as usize] & self.regs[(IMS >> 2) as usize]) == 0 {
 			return false;
 		}
-		irq.raise(self.irq);
+		self.irq_asserted = true;
+		irq.raise_from(IrqSource::E1000, self.irq);
 		true
 	}
 
@@ -416,7 +432,11 @@ impl E1000Nic {
 		match off {
 			CTRL => {
 				if v & CTRL_RST != 0 {
+					let was = self.irq_asserted;
 					self.reset();
+					if was {
+						ctx.irq.lower_from(IrqSource::E1000, self.irq);
+					}
 					return;
 				}
 				let prev = self.regs[idx];
@@ -447,6 +467,7 @@ impl E1000Nic {
 			}
 			ICR => {
 				self.regs[idx] &= !v;
+				self.sync_irq(ctx.irq);
 				return;
 			}
 			ICS => {
@@ -460,6 +481,7 @@ impl E1000Nic {
 			}
 			IMC => {
 				self.regs[(IMS >> 2) as usize] &= !v;
+				self.sync_irq(ctx.irq);
 				return;
 			}
 			RCTL => {
@@ -865,11 +887,28 @@ impl E1000Nic {
 		}
 		let is_ipv4 = c.tucmd & TUCMD_IP != 0;
 		let is_tcp = c.tucmd & TUCMD_TCP != 0;
-		let pay_total = total - hdr;
 		let ipcss = c.ipcss as usize;
 		let tucss = c.tucss as usize;
 		let tucso = c.tucso as usize;
 		let ipcso = c.ipcso as usize;
+		// Reject malformed TSO/LSO context offsets before indexing tx_buf/seg_buf
+		// or subtracting the 40-byte IPv6 header length.
+		let ip_need = if is_ipv4 { ipcss + 6 } else { ipcss + 40 };
+		let l4_need = if is_tcp { tucss + 14 } else { tucss + 6 };
+		let csum_need = tucso + 2;
+		let ip_csum_need = if self.tx_popts & TXD_POPTS_IXSM != 0 && is_ipv4 { ipcso + 2 } else { 0 };
+		if hdr < ip_need
+			|| hdr < l4_need
+			|| hdr < csum_need
+			|| hdr < ip_csum_need
+			|| total == hdr
+		{
+			let mut pkt = self.tx_buf[..total].to_vec();
+			self.apply_checksums(&mut pkt, total, false);
+			self.emit(ctx, &pkt);
+			return;
+		}
+		let pay_total = total - hdr;
 		let ip_id = if is_ipv4 { rd16be(&self.tx_buf, ipcss + 4) } else { 0 };
 		let seq = if is_tcp {
 			u32::from_be_bytes([
@@ -1132,13 +1171,17 @@ impl Device for E1000Nic {
 		vec![(self.io_base, self.io_base + IO_SIZE - 1)]
 	}
 
-	fn read(&mut self, _ctx: &mut DevCtx, _region: usize, offset: u64, size: u8) -> Option<u32> {
+	fn read(&mut self, ctx: &mut DevCtx, _region: usize, offset: u64, size: u8) -> Option<u32> {
 		let off = offset as u32;
-		Some(match size {
+		let v = match size {
 			1 => (self.read32(off & !3) >> ((off & 3) * 8)) & 0xFF,
 			2 => (self.read32(off & !3) >> ((off & 2) * 8)) & 0xFFFF,
 			_ => self.read32(off),
-		})
+		};
+		if (off & (MMIO_SIZE - 4)) == ICR {
+			self.sync_irq(ctx.irq);
+		}
+		Some(v)
 	}
 
 	fn write(&mut self, ctx: &mut DevCtx, _region: usize, offset: u64, size: u8, value: u32) -> bool {
@@ -1151,12 +1194,16 @@ impl Device for E1000Nic {
 		true
 	}
 
-	fn port_in(&mut self, _ctx: &mut DevCtx, port: u16, size: u8) -> Option<u32> {
-		Some(match size {
+	fn port_in(&mut self, ctx: &mut DevCtx, port: u16, size: u8) -> Option<u32> {
+		let v = match size {
 			1 => self.in8(port) as u32,
 			2 => self.in16(port) as u32,
 			_ => self.in32(port),
-		})
+		};
+		if size == 4 && port.wrapping_sub(self.io_base) == 4 && (self.io_addr & (MMIO_SIZE - 4)) == ICR {
+			self.sync_irq(ctx.irq);
+		}
+		Some(v)
 	}
 
 	fn port_out(&mut self, ctx: &mut DevCtx, port: u16, size: u8, value: u32) -> bool {
@@ -1391,5 +1438,44 @@ mod tests {
 		assert_eq!(u32::from_be_bytes(nic.tx_frames[0][38..42].try_into().unwrap()), 1000);
 		assert_eq!(u32::from_be_bytes(nic.tx_frames[1][38..42].try_into().unwrap()), 1100);
 		assert_eq!(u32::from_be_bytes(nic.tx_frames[2][38..42].try_into().unwrap()), 1200);
+	}
+
+	#[test]
+	fn tso_malformed_context_offsets_do_not_panic() {
+		let mut ram = vec![0u8; 0x10000];
+		let mut irq = IrqSink::default();
+		let mut nic = E1000Nic::default();
+		let tx_ring = 0x1000u32;
+		let pkt_addr = 0x2000u32;
+		let pkt = vec![0x42u8; 64];
+		ram[pkt_addr as usize..pkt_addr as usize + pkt.len()].copy_from_slice(&pkt);
+
+		// IPv6 TSO context with hdr=32 (< ipcss+40) and tucss=50 (> hdr).
+		let d0 = tx_ring as usize;
+		ram[d0] = 14; // ipcss
+		ram[d0 + 4] = 50; // tucss
+		ram[d0 + 5] = 60; // tucso
+		ram[d0 + 10] = 0x00; // DTYP=0
+		ram[d0 + 11] = TXD_CMD_DEXT | TUCMD_TCP;
+		ram[d0 + 13] = 32; // hdr
+		ram[d0 + 14..d0 + 16].copy_from_slice(&16u16.to_le_bytes()); // MSS=16
+
+		let d1 = tx_ring as usize + 16;
+		ram[d1..d1 + 4].copy_from_slice(&pkt_addr.to_le_bytes());
+		ram[d1 + 8..d1 + 12].copy_from_slice(
+			&((pkt.len() as u32) | (0x10 << 16) | (((TXD_CMD_DEXT | TXD_CMD_TSE | TXD_CMD_EOP | TXD_CMD_RS) as u32) << 24))
+				.to_le_bytes(),
+		);
+		ram[d1 + 13] = TXD_POPTS_TXSM;
+
+		let mut ctx = make_ctx(&mut ram, &mut irq);
+		nic.write32(&mut ctx, TDBAL, tx_ring);
+		nic.write32(&mut ctx, TDLEN, 8 * 16);
+		nic.write32(&mut ctx, TDH, 0);
+		nic.write32(&mut ctx, TCTL, TCTL_EN);
+		nic.write32(&mut ctx, TDT, 2);
+
+		assert_eq!(nic.tx_frames.len(), 1);
+		assert_eq!(nic.tx_frames[0].len(), 64);
 	}
 }

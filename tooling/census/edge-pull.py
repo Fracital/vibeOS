@@ -14,7 +14,7 @@
 #                                   a single-partition MBR)
 #   edge-pull.py ntfs IMAGE OFFSET  built-in NTFS reader for images whose NTFS
 #                                   volume is not the partition 7-Zip opens
-#                                   (tiny7-x86.img: 100M System Reserved first,
+#                                   (legacy tiny7-x86.img had 100M System Reserved; Jan 1 build starts at LBA 2048,
 #                                   and 7-Zip 25.01 cannot open mbr.ntfs nested)
 # Options: --max-size BYTES (default 64 MiB)
 

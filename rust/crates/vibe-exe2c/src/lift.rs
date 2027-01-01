@@ -2026,6 +2026,18 @@ VIBE64_INLINE void vibe64_w64(VibeCpu64 *cpu, uint8_t * restrict mem, uint64_t a
     if (!vibe64_mem_in_bounds(cpu, addr, 8ULL)) { vibe64_mem_trap(cpu, addr); return; }
     __builtin_memcpy(mem + (size_t)addr, &v, sizeof(v));
 }
+VIBE64_INLINE VibeXmm vibe64_r128(VibeCpu64 *cpu, const uint8_t * restrict mem, uint64_t addr) {
+    VibeXmm v = { 0ULL, 0ULL };
+    if (!vibe64_mem_in_bounds(cpu, addr, 16ULL)) { vibe64_mem_trap(cpu, addr); return v; }
+    __builtin_memcpy(&v.lo, mem + (size_t)addr, 8);
+    __builtin_memcpy(&v.hi, mem + (size_t)addr + 8, 8);
+    return v;
+}
+VIBE64_INLINE void vibe64_w128(VibeCpu64 *cpu, uint8_t * restrict mem, uint64_t addr, VibeXmm v) {
+    if (!vibe64_mem_in_bounds(cpu, addr, 16ULL)) { vibe64_mem_trap(cpu, addr); return; }
+    __builtin_memcpy(mem + (size_t)addr, &v.lo, 8);
+    __builtin_memcpy(mem + (size_t)addr + 8, &v.hi, 8);
+}
 #else
 VIBE64_INLINE uint8_t vibe64_r8(VibeCpu64 *cpu, const uint8_t * restrict mem, uint64_t addr) {
     (void)cpu;
@@ -2064,6 +2076,18 @@ VIBE64_INLINE void vibe64_w32(VibeCpu64 *cpu, uint8_t * restrict mem, uint64_t a
 VIBE64_INLINE void vibe64_w64(VibeCpu64 *cpu, uint8_t * restrict mem, uint64_t addr, uint64_t v) {
     (void)cpu;
     __builtin_memcpy(mem + (size_t)addr, &v, sizeof(v));
+}
+VIBE64_INLINE VibeXmm vibe64_r128(VibeCpu64 *cpu, const uint8_t * restrict mem, uint64_t addr) {
+    (void)cpu;
+    VibeXmm v;
+    __builtin_memcpy(&v.lo, mem + (size_t)addr, 8);
+    __builtin_memcpy(&v.hi, mem + (size_t)addr + 8, 8);
+    return v;
+}
+VIBE64_INLINE void vibe64_w128(VibeCpu64 *cpu, uint8_t * restrict mem, uint64_t addr, VibeXmm v) {
+    (void)cpu;
+    __builtin_memcpy(mem + (size_t)addr, &v.lo, 8);
+    __builtin_memcpy(mem + (size_t)addr + 8, &v.hi, 8);
 }
 #endif
 
@@ -2323,6 +2347,14 @@ fn write_reg_64(r: Register, val_expr: &str) -> Option<String> {
         32 => Some(format!("{name} = (uint64_t)(uint32_t)({val_expr});")),
         64 => Some(format!("{name} = (uint64_t)({val_expr});")),
         _ => None,
+    }
+}
+
+fn xmm_reg_idx_64(reg: Register) -> Option<usize> {
+    if reg.is_xmm() && reg.number() < 16 {
+        Some(reg.number())
+    } else {
+        None
     }
 }
 
@@ -2712,6 +2744,65 @@ fn lift_insn_64(
                 }
             }
         }
+        Mnemonic::Xadd => {
+            // Single-threaded cooperative WASM model: LOCK XADD reduces C++/WinRT and COM
+            // AddRef/Release fallbacks (top halted=3 sites in win11/StartMenuExperienceHost.wasm).
+            if let (Some(bits), Some(a), Some(b)) = (
+                op_size_bits_64(insn, 0),
+                read_op_64(insn, 0, op_size_bits_64(insn, 0)),
+                read_op_64(insn, 1, op_size_bits_64(insn, 0)),
+            ) {
+                if let (Some(wa), Some(wb)) = (
+                    write_op_64(insn, 0, "_r", Some(bits)),
+                    write_op_64(insn, 1, "_a", Some(bits)),
+                ) {
+                    let mask = size_mask_64(bits);
+                    let sb = sign_bit_64(bits);
+                    let _ = writeln!(out, "    _a = ({}) & {mask}; _b = ({}) & {mask};", a, b);
+                    let _ = writeln!(out, "    _r = (_a + _b) & {mask};");
+                    let _ = writeln!(
+                        out,
+                        "    cf = (_r < _a); of = (((~(_a ^ _b)) & (_a ^ _r)) & {sb}) != 0ULL;"
+                    );
+                    let _ = writeln!(out, "    af = (uint32_t)(((_a ^ _b ^ _r) >> 4) & 1ULL);");
+                    emit_szp_64(out, bits);
+                    if insn.op0_kind() == OpKind::Register && insn.op0_register() == insn.op1_register() {
+                        // Intel SDM Vol 2 XADD: SRC <- DEST then DEST <- TEMP, so DEST wins when aliased.
+                        let _ = writeln!(out, "    {}", wa);
+                    } else {
+                        let _ = writeln!(out, "    {} {}", wa, wb);
+                    }
+                    return true;
+                }
+            }
+        }
+        Mnemonic::Cmpxchg => {
+            if let (Some(bits), Some(dst), Some(src)) = (
+                op_size_bits_64(insn, 0),
+                read_op_64(insn, 0, op_size_bits_64(insn, 0)),
+                read_op_64(insn, 1, op_size_bits_64(insn, 0)),
+            ) {
+                if let Some(wdst) = write_op_64(insn, 0, "_s", Some(bits)) {
+                    let mask = size_mask_64(bits);
+                    let sb = sign_bit_64(bits);
+                    let acc_update = match bits {
+                        64 => "rax = _b;".to_string(),
+                        32 => "rax = _b & 0xFFFFFFFFULL;".to_string(),
+                        _ => format!("rax = (rax & ~{mask}) | (_b & {mask});"),
+                    };
+                    let _ = writeln!(out, "    {{ uint64_t _s = ({}) & {mask}; _a = rax & {mask}; _b = ({}) & {mask};", src, dst);
+                    let _ = writeln!(out, "      _r = (_a - _b) & {mask};");
+                    let _ = writeln!(
+                        out,
+                        "      cf = (_a < _b); of = (((_a ^ _b) & (_a ^ _r)) & {sb}) != 0ULL;"
+                    );
+                    let _ = writeln!(out, "      af = (uint32_t)(((_a ^ _b ^ _r) >> 4) & 1ULL);");
+                    emit_szp_64(out, bits);
+                    let _ = writeln!(out, "      if (zf) {{ {} }} else {{ {} }} }}", wdst, acc_update);
+                    return true;
+                }
+            }
+        }
         Mnemonic::Bswap => {
             if let Some(bits) = op_size_bits_64(insn, 0) {
                 if let Some(src) = read_op_64(insn, 0, Some(bits)) {
@@ -2725,6 +2816,67 @@ fn lift_insn_64(
                         let _ = writeln!(out, "    {}", w);
                         return true;
                     }
+                }
+            }
+        }
+        Mnemonic::Movdqa
+        | Mnemonic::Movdqu
+        | Mnemonic::Movaps
+        | Mnemonic::Movups
+        | Mnemonic::Movapd
+        | Mnemonic::Movupd => {
+            // Reuses VibeCpu64.xmm[16] (offset 176) to eliminate __tailMerge_* delay-load
+            // fallbacks in shell32.part00 (864x) and twinui.part00 (520x). Aligned variants
+            // fall back on misaligned effective addresses so the host raises #GP(0).
+            if insn.op_count() == 2 {
+                let require_align = matches!(m, Mnemonic::Movdqa | Mnemonic::Movaps | Mnemonic::Movapd);
+                match (insn.op_kind(0), insn.op_kind(1)) {
+                    (OpKind::Register, OpKind::Register) => {
+                        if let (Some(d), Some(s)) = (
+                            xmm_reg_idx_64(insn.op_register(0)),
+                            xmm_reg_idx_64(insn.op_register(1)),
+                        ) {
+                            let _ = writeln!(out, "    cpu->xmm[{d}] = cpu->xmm[{s}];");
+                            return true;
+                        }
+                    }
+                    (OpKind::Register, OpKind::Memory) => {
+                        if let (Some(d), Some(addr)) =
+                            (xmm_reg_idx_64(insn.op_register(0)), mem_addr_expr_64(insn))
+                        {
+                            if require_align {
+                                let _ = writeln!(
+                                    out,
+                                    "    {{ uint64_t _ea = {addr}; if ((_ea & 0xFULL) != 0ULL) {{ VIBE64_SAVE_STATE(0x{va:016X}ULL); cpu->halted = 3u; vibe_fallback64(0x{va:016X}ULL, cpu); return; }} cpu->xmm[{d}] = vibe64_r128(cpu, mem, _ea); }}"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "    cpu->xmm[{d}] = vibe64_r128(cpu, mem, {addr});"
+                                );
+                            }
+                            return true;
+                        }
+                    }
+                    (OpKind::Memory, OpKind::Register) => {
+                        if let (Some(addr), Some(s)) =
+                            (mem_addr_expr_64(insn), xmm_reg_idx_64(insn.op_register(1)))
+                        {
+                            if require_align {
+                                let _ = writeln!(
+                                    out,
+                                    "    {{ uint64_t _ea = {addr}; if ((_ea & 0xFULL) != 0ULL) {{ VIBE64_SAVE_STATE(0x{va:016X}ULL); cpu->halted = 3u; vibe_fallback64(0x{va:016X}ULL, cpu); return; }} vibe64_w128(cpu, mem, _ea, cpu->xmm[{s}]); }}"
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "    vibe64_w128(cpu, mem, {addr}, cpu->xmm[{s}]);"
+                                );
+                            }
+                            return true;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

@@ -71,7 +71,7 @@ test('detectWindowsBootSplashKind recognizes all 17 Windows OS presets including
 		[{ id: 'vibedos-win2k-smp', name: 'Windows 2000 (SMP 4-CPU)' }, 'win2k'],
 		[{ id: 'vibedos-winxp', name: 'Windows XP' }, 'winxp'],
 		[{ id: 'vibedos-tiny7', name: 'Windows 7 (Tiny 7 x86)' }, 'win7'],
-		[{ id: 'vibedos-tiny81', name: 'Windows 8.1 (Tiny 8.1 x86)' }, 'win81'],
+		[{ id: 'vibedos-tiny81', name: 'Windows 8.1 (Tiny 8.1 x64)' }, 'win81'],
 		[{ id: 'vibedos-tiny10', name: 'Windows 10 (Tiny 10 x86)' }, 'win10'],
 		[{ id: 'vibedos-tiny11', name: 'Windows 11 (Tiny 11 x64)' }, 'win11'],
 		[{ id: 'vm-custom-xp', name: 'My Workbox', presetKey: 'vibedos-winxp', osFamily: 'win2k' }, 'winxp'],

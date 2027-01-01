@@ -2500,7 +2500,10 @@ impl Bios {
 
 fn vbe_mode(hw: &Hw, mode: u16) -> Option<(u32, u32, u32)> {
 	use crate::svga::*;
-	if mode == VBE_DYNAMIC_MODE_16BPP || mode == VBE_DYNAMIC_MODE_32BPP {
+	if mode == VBE_DYNAMIC_MODE_16BPP
+		|| mode == VBE_DYNAMIC_MODE_32BPP
+		|| mode == VBE_DYNAMIC_MODE_32BPP_ALT
+	{
 		let (w, h) = hw.svga.preferred_display_size();
 		return Some((w, h, if mode == VBE_DYNAMIC_MODE_16BPP { 16 } else { 32 }));
 	}

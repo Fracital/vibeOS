@@ -2718,6 +2718,7 @@ dependencies = [
  "cranelift-native",
  "iced-x86",
  "memmap2",
+ "miniz_oxide 0.8.9",
  "serde_json",
  "vibe-cpu",
  "vibe-dev",

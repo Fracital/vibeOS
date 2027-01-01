@@ -9,6 +9,7 @@ use std::time::Instant;
 use vibe_dev::disk::SectorSource;
 
 const DEFAULT_MAX_MAPPED_PACKS: usize = 32;
+const PREFETCH_AHEAD: usize = 3;
 
 fn parse_max_mapped_packs() -> usize {
 	std::env::var("VIBE_VEXT_MAX_MAPPED")
@@ -16,6 +17,13 @@ fn parse_max_mapped_packs() -> usize {
 		.and_then(|v| v.parse::<usize>().ok())
 		.filter(|&n| n > 0)
 		.unwrap_or(DEFAULT_MAX_MAPPED_PACKS)
+}
+
+fn parse_prefetch_ahead() -> usize {
+	std::env::var("VIBE_VEXT_PREFETCH_AHEAD")
+		.ok()
+		.and_then(|v| v.parse::<usize>().ok())
+		.unwrap_or(PREFETCH_AHEAD)
 }
 
 struct Extent {
@@ -41,6 +49,7 @@ pub struct VextSource {
 	loaded_packs: u64,
 	failed_packs: u64,
 	missing_bytes_zeroed: u64,
+	zeroed_by_pack: Vec<u64>,
 	max_mapped_packs: usize,
 	mapped_lru: VecDeque<usize>,
 	total_load_ms: f64,
@@ -107,16 +116,18 @@ impl VextSource {
 			prev_pack_end = (off + n * sector) as i64;
 		}
 		let trace = std::env::var_os("VIBE_DISK_TRACE").is_some_and(|v| v == "1");
+		let pack_count = urls.len();
 		Ok(VextSource {
 			total_sectors,
 			sector,
-			packs: (0..urls.len()).map(|_| PackState::Unloaded).collect(),
+			packs: (0..pack_count).map(|_| PackState::Unloaded).collect(),
 			urls,
 			extents,
 			trace,
 			loaded_packs: 0,
 			failed_packs: 0,
 			missing_bytes_zeroed: 0,
+			zeroed_by_pack: vec![0; pack_count],
 			max_mapped_packs: parse_max_mapped_packs(),
 			mapped_lru: VecDeque::new(),
 			total_load_ms: 0.0,
@@ -178,7 +189,26 @@ impl VextSource {
 	}
 
 	fn pack(&mut self, id: usize) -> Option<&[u8]> {
-		self.pack_with(id, crate::legacy::load_pack_cached)
+		let was_unloaded = matches!(self.packs[id], PackState::Unloaded);
+		// Load the foreground pack first so background prefetch never starves it on slow links.
+		let _ = self.pack_with(id, crate::legacy::load_pack_cached);
+		if was_unloaded && matches!(self.packs[id], PackState::Loaded(_)) {
+			let ahead = parse_prefetch_ahead();
+			if ahead > 0 {
+				let end = (id + 1 + ahead).min(self.urls.len());
+				let batch: Vec<String> = (id + 1..end)
+					.filter(|&k| matches!(self.packs[k], PackState::Unloaded))
+					.map(|k| self.urls[k].clone())
+					.collect();
+				if !batch.is_empty() {
+					crate::legacy::prefetch_packs(batch);
+				}
+			}
+		}
+		match &self.packs[id] {
+			PackState::Loaded(bytes) => Some(bytes.as_ref()),
+			PackState::Unloaded | PackState::Failed => None,
+		}
 	}
 
 	fn read_sector(&mut self, lba: u64, out: &mut [u8]) {
@@ -199,11 +229,13 @@ impl VextSource {
 			Some(p) => {
 				let plen = p.len();
 				self.missing_bytes_zeroed += out.len() as u64;
+				self.zeroed_by_pack[pack_id] += out.len() as u64;
 				eprintln!("[vext] pack {pack_id} offset {off} out of bounds (len={plen}), returning zero sector for lba {lba}");
 				out.fill(0);
 			}
 			None => {
 				self.missing_bytes_zeroed += out.len() as u64;
+				self.zeroed_by_pack[pack_id] += out.len() as u64;
 				if self.trace {
 					eprintln!("[vext] pack {pack_id} unavailable; returning zero sector for lba {lba}");
 				}
@@ -217,6 +249,11 @@ impl Drop for VextSource {
 	fn drop(&mut self) {
 		if self.trace || self.failed_packs > 0 {
 			let (loaded, failed, total) = self.health_summary();
+			for (id, &bytes) in self.zeroed_by_pack.iter().enumerate() {
+				if bytes > 0 {
+					eprintln!("[vext] missing pack {id} zeroed {bytes} bytes: {}", self.urls[id]);
+				}
+			}
 			eprintln!(
 				"[vext] summary: loaded_packs={loaded} failed_packs={failed} total_packs={total} missing_bytes_zeroed={} total_load_ms={:.2}",
 				self.missing_bytes_zeroed,
@@ -287,11 +324,13 @@ impl SectorSource for VextSource {
 				Some(p) => {
 					let plen = p.len();
 					self.missing_bytes_zeroed += bytes as u64;
+					self.zeroed_by_pack[pack_id] += bytes as u64;
 					eprintln!("[vext] pack {pack_id} offset {pack_off} out of bounds (len={plen}), returning {bytes} zero bytes for lba {lba}");
 					buf[pos..pos + bytes].fill(0);
 				}
 				None => {
 					self.missing_bytes_zeroed += bytes as u64;
+					self.zeroed_by_pack[pack_id] += bytes as u64;
 					if self.trace {
 						eprintln!("[vext] pack {pack_id} unavailable; returning {bytes} zero bytes for lba {lba}");
 					}

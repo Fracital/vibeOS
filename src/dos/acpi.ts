@@ -414,12 +414,26 @@ export function buildDsdtAml(hpetAddr = ACPI_HPET_ADDR): Uint8Array {
 		]),
 	);
 
-	// PCI0 _PRT: static GSI routing for PCI slots 1..4, pins INTA(0)..INTD(3) to GSIs 10 and 11.
+	// Slots 1..7 match pci.rs::populate_standard_devices (00:01.2 UHCI, 00:02.0 SVGA,
+	// 00:03.0 NIC, 00:04.0 AHCI, 00:05.0 VMMDev, 00:06.0 AC97, plus slot 7 spare).
 	const prtEntries: Uint8Array[] = [];
-	for (let slot = 1; slot <= 4; slot++) {
+	for (let slot = 1; slot <= 7; slot++) {
 		const adr = ((slot << 16) | 0xFFFF) >>> 0;
 		for (let pin = 0; pin < 4; pin++) {
-			const gsi = (slot + pin) % 2 === 0 ? 10 : 11;
+			let gsi: number;
+			if (slot === 1 && pin === 3) {
+				gsi = 10; // 00:01.2 UHCI INTD#
+			} else if (slot === 3 && pin === 0) {
+				gsi = 11; // 00:03.0 E1000/NE2000 INTA#
+			} else if (slot === 4 && pin === 0) {
+				gsi = 11; // 00:04.0 AHCI INTA#
+			} else if (slot === 5 && pin === 0) {
+				gsi = 9; // 00:05.0 VMMDev INTA#
+			} else if (slot === 6 && pin === 0) {
+				gsi = 11; // 00:06.0 AC97 INTA#
+			} else {
+				gsi = (slot + pin) % 2 === 0 ? 10 : 11;
+			}
 			prtEntries.push(
 				amlPackage([
 					amlDWord(adr),

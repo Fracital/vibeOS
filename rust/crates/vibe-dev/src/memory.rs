@@ -1053,12 +1053,12 @@ impl Chipset {
 			return true;
 		}
 		// Flush stale complete 4-byte IntelliMouse packets captured in WinCE 4.2/5.0/6.0 snapshots
-		// (44/48 bytes full) so the cursor stays centered instead of warping to (799, 599).
+		// (4..48 bytes full, e.g. wince600.vds.br carries 4 stale bytes) so the cursor stays centered.
 		// Preserve shorter/in-flight queues such as wince800's 3-byte packet (lastByte == 0x08).
 		if self.aux_device_id == 3
 			&& self.aux_enabled
 			&& self.aux_reporting
-			&& self.aux_count >= 16
+			&& self.aux_count >= 4
 			&& (self.aux_count % 4) == 0
 			&& self.aux_pkt_rem == 0
 		{

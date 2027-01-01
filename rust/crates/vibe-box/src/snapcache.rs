@@ -256,6 +256,50 @@ fn file_matches_size_and_sha256(path: &Path, expected_size: u64, expected_sha256
 	crate::update::file_sha256(path).as_deref() == Some(expected_sha256)
 }
 
+
+fn is_transient_curl_exit(code: Option<i32>) -> bool {
+	matches!(code, Some(18 | 28 | 52 | 55 | 56 | 92))
+}
+
+/// Retries curl only on transient transport resets or partial transfers (never HTTP 404 exit 22).
+/// Preserves partial downloads and resumes with `--http1.1 -C -` (restarting fresh once on exit 33).
+fn run_curl_with_retry(base_args: &[&str], out_path: Option<&Path>, url: &str) -> Option<std::process::Output> {
+	let mut extra: &[&str] = &[];
+	let mut restarted_no_range = false;
+	let mut last: Option<std::process::Output> = None;
+	for attempt in 0..4 {
+		let mut cmd = std::process::Command::new("curl");
+		cmd.args(base_args).args(extra).args(["--speed-limit", "1024", "--speed-time", "10"]);
+		if let Some(p) = out_path {
+			cmd.arg("-o").arg(p);
+		}
+		cmd.arg(url).stderr(std::process::Stdio::null());
+		let out = cmd.output().ok()?;
+		if out.status.success() {
+			return Some(out);
+		}
+		let code = out.status.code();
+		last = Some(out);
+		if code == Some(33) && out_path.is_some() && !restarted_no_range {
+			restarted_no_range = true;
+			if let Some(p) = out_path {
+				let _ = std::fs::remove_file(p);
+			}
+			extra = &["--http1.1"];
+			continue;
+		}
+		if !is_transient_curl_exit(code) {
+			break;
+		}
+		if out_path.is_some() && attempt >= 1 {
+			extra = &["--http1.1", "-C", "-"];
+		} else if out_path.is_none() {
+			extra = &["--http1.1"];
+		}
+	}
+	last
+}
+
 fn fetch_chunk_verified(url: &str, dest: &Path, expected_size: u64, expected_hash: &str) -> Result<(), String> {
 	if dest.is_file() {
 		if file_matches_size_and_sha256(dest, expected_size, expected_hash) {
@@ -268,17 +312,15 @@ fn fetch_chunk_verified(url: &str, dest: &Path, expected_size: u64, expected_has
 	}
 	let tmp = dest.with_extension(format!("bin.{}.tmp", std::process::id()));
 	for attempt in 0..2 {
-		let ok = std::process::Command::new("curl")
-			.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600", "-o"])
-			.arg(&tmp)
-			.arg(url)
-			.stderr(std::process::Stdio::null())
-			.status()
-			.map(|s| s.success())
-			.unwrap_or(false);
-		if !ok {
+		let out = run_curl_with_retry(
+			&["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "600"],
+			Some(&tmp),
+			url,
+		);
+		let code = out.as_ref().and_then(|o| o.status.code());
+		if code != Some(0) {
 			let _ = std::fs::remove_file(&tmp);
-			if attempt == 0 {
+			if attempt == 0 && is_transient_curl_exit(code) {
 				continue;
 			}
 			return Err(format!("cannot fetch chunk {expected_hash} from {url}"));
@@ -381,11 +423,12 @@ fn reassemble_sharded_manifest_with_dir(
 /// `<cache_dir>/chunks/<sha256>.bin`, and stream-reassembles to `dest_vds_br`
 /// only when its SHA-256 mismatches or it does not exist yet.
 pub fn fetch_sharded_manifest(manifest_url: &str, dest_vds_br: &Path) -> Result<PathBuf, String> {
-	let out = std::process::Command::new("curl")
-		.args(["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "30", manifest_url])
-		.stderr(std::process::Stdio::null())
-		.output()
-		.map_err(|e| format!("cannot fetch manifest {manifest_url}: {e}"))?;
+	let out = run_curl_with_retry(
+		&["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "30"],
+		None,
+		manifest_url,
+	)
+	.ok_or_else(|| format!("cannot fetch manifest {manifest_url}"))?;
 	if !out.status.success() {
 		return Err(format!("cannot fetch manifest {manifest_url}"));
 	}
@@ -534,14 +577,13 @@ fn fetch_to_validated(url: &str, dest: PathBuf, force_replace: bool, expect_brot
 		std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
 	}
 	let tmp = dest.with_extension(format!("{}.tmp", std::process::id()));
-	let ok = std::process::Command::new("curl")
-		.args(["-fsSL", "--retry", "2", "--connect-timeout", "10", "--max-time", "600", "-o"])
-		.arg(&tmp)
-		.arg(url)
-		.stderr(std::process::Stdio::null())
-		.status()
-		.map(|s| s.success())
-		.unwrap_or(false);
+	let ok = run_curl_with_retry(
+		&["-fsSL", "--retry", "2", "--connect-timeout", "10", "--max-time", "600"],
+		Some(&tmp),
+		url,
+	)
+	.map(|o| o.status.success())
+	.unwrap_or(false);
 	if !ok {
 		let _ = std::fs::remove_file(&tmp);
 		return Err(format!("cannot fetch {url}"));

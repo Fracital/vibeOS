@@ -170,6 +170,119 @@ fn install_selectively_invalidates_tlb_w_by_ram_page() {
 	assert_eq!(tlb_w[idx_data].tag, 0x2000);
 }
 
+unsafe extern "C" fn noop_hle(_ctx: *mut c_void, _st: *mut JitState, _id: u8) -> u32 {
+	0
+}
+
+fn run_rm_machine(
+	code: &[u8],
+	cs_sel: u16,
+	ip: u64,
+	init_rflags: u64,
+	setup: impl FnOnce(&mut [u8]),
+) -> (JitState, Vec<u8>, Exit) {
+	let mut mem = Box::new(Mem(vec![0u8; 0x40000], 0));
+	let cs_base = (cs_sel as u64) << 4;
+	let lin = (cs_base + ip) as usize;
+	mem.0[lin..lin + code.len()].copy_from_slice(code);
+	setup(&mut mem.0);
+	let mut st = JitState::new(16);
+	st.rip = ip;
+	st.cr0 = 0;
+	st.rflags = init_rflags;
+	st.seg_sel = [0; 6];
+	st.seg_sel[vibe_jit::CS] = cs_sel;
+	st.seg_base = [0; 6];
+	st.seg_base[vibe_jit::CS] = cs_base;
+	st.seg_limit = [0xFFFF; 6];
+	st.ss_big = 0;
+	st.gpr[4] = 0x3000;
+	st.bus_ctx = &mut *mem as *mut Mem as *mut c_void;
+	st.bus_read = Some(rd);
+	st.bus_write = Some(wr);
+	st.code_xlate = Some(xl);
+	st.phys_read = Some(pr);
+	st.probe = Some(probe);
+	st.hle_cb = Some(noop_hle);
+	st.budget = 100;
+	let mut jit = Jit::new(Options {
+		memory: MemoryModel::Callback,
+		machine: true,
+		hot: 1,
+		link: true,
+		..Options::default()
+	});
+	let exit = jit.run(&mut st);
+	(st, mem.0, exit)
+}
+
+#[test]
+fn real_mode_far_ops_preserve_rflags() {
+	// Regression test for win203 0273:1ED0 (mov ax, 0xffff; stc; retf):
+	// emit_pm_hle_step cleared rflags_dirty before compiling real_bb, so
+	// store_state_mode skipped writing OFF_RFLAGS and silently dropped CF=1.
+	let setup_retf = |mem: &mut [u8]| {
+		mem[0x3000..0x3002].copy_from_slice(&0x0500u16.to_le_bytes()); // caller IP
+		mem[0x3002..0x3004].copy_from_slice(&0x0200u16.to_le_bytes()); // caller CS
+		mem[0x2500..0x2502].copy_from_slice(&[0x0F, 0x0B]); // ud2 at 0200:0500
+	};
+
+	// mov ax, 0xffff; stc; retf (CF must survive as 1)
+	let (st, _, exit) = run_rm_machine(&[0xB8, 0xFF, 0xFF, 0xF9, 0xCB], 0x0273, 0x1ED0, 0x2, setup_retf);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.seg_sel[vibe_jit::CS], 0x0200);
+	assert_eq!(st.rip, 0x0500);
+	assert_eq!(st.gpr[0] & 0xFFFF, 0xFFFF);
+	assert_eq!(st.gpr[4] & 0xFFFF, 0x3004);
+	assert_eq!(st.flags() & 0x1, 0x1, "STC before RETF must preserve CF=1");
+
+	// mov ax, 0; clc; retf (CF must be cleared while IF stays set)
+	let (st, _, exit) = run_rm_machine(&[0xB8, 0x00, 0x00, 0xF8, 0xCB], 0x0273, 0x1ED0, 0x203, setup_retf);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.gpr[0] & 0xFFFF, 0x0000);
+	assert_eq!(st.flags() & 0x201, 0x200, "CLC before RETF must clear CF and keep IF=1");
+
+	// std; stc; retf (both DF and CF must survive)
+	let (st, _, exit) = run_rm_machine(&[0xFD, 0xF9, 0xCB], 0x0273, 0x1ED0, 0x2, setup_retf);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.flags() & 0x401, 0x401, "STD; STC before RETF must preserve DF=1 and CF=1");
+
+	// stc; jmp far 0200:0500
+	let (st, _, exit) = run_rm_machine(&[0xF9, 0xEA, 0x00, 0x05, 0x00, 0x02], 0x0273, 0x1ED0, 0x2, setup_retf);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.rip, 0x0500);
+	assert_eq!(st.flags() & 0x1, 0x1, "STC before JMP FAR must preserve CF=1");
+
+	// stc; call far 0200:0500
+	let (st, _, exit) = run_rm_machine(&[0xF9, 0x9A, 0x00, 0x05, 0x00, 0x02], 0x0273, 0x1ED0, 0x2, setup_retf);
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.rip, 0x0500);
+	assert_eq!(st.gpr[4] & 0xFFFF, 0x2FFC);
+	assert_eq!(st.flags() & 0x1, 0x1, "STC before CALL FAR must preserve CF=1");
+}
+
+#[test]
+fn real_mode_int28_preserves_rflags() {
+	// Verifies halt_bb in int_real_mode_op does not clobber flags/rflags_dirty
+	// for push_bb when INT 28h is hooked by a non-IRET handler.
+	let (st, mem, exit) = run_rm_machine(&[0xFB, 0xF9, 0xFD, 0xCD, 0x28], 0x0273, 0x1ED0, 0x2, |mem| {
+		mem[0x28 * 4..0x28 * 4 + 2].copy_from_slice(&0x0600u16.to_le_bytes()); // IP
+		mem[0x28 * 4 + 2..0x28 * 4 + 4].copy_from_slice(&0x0200u16.to_le_bytes()); // CS
+		mem[0x2600..0x2602].copy_from_slice(&[0x0F, 0x0B]); // ud2 at 0200:0600
+	});
+	assert_eq!(exit, Exit::Fault(6));
+	assert_eq!(st.seg_sel[vibe_jit::CS], 0x0200);
+	assert_eq!(st.rip, 0x0600);
+	assert_eq!(st.gpr[4] & 0xFFFF, 0x2FFA);
+	let pushed_ip = u16::from_le_bytes([mem[0x2FFA], mem[0x2FFB]]);
+	let pushed_cs = u16::from_le_bytes([mem[0x2FFC], mem[0x2FFD]]);
+	let pushed_fl = u16::from_le_bytes([mem[0x2FFE], mem[0x2FFF]]);
+	assert_eq!(pushed_ip, 0x1ED5);
+	assert_eq!(pushed_cs, 0x0273);
+	assert_eq!(pushed_fl & 0x601, 0x601, "pushed FLAGS must keep IF=1, DF=1, CF=1");
+	assert_eq!(st.flags() & 0x601, 0x401, "handler entry must keep DF=1, CF=1 and clear IF");
+}
+
 #[cfg(feature = "machine")]
 mod executor_cold_fast_path {
 	use std::sync::atomic::Ordering;
@@ -422,5 +535,58 @@ mod executor_cold_fast_path {
 		let _ = cpu_ref.run_step(&mut m_ref.board);
 		assert_eq!(cpu_jit.gpr[0] as u32, cpu_ref.gpr[0] as u32);
 		assert_eq!(cpu_jit.gpr[0] as u32, 0x5555_6666);
+	}
+
+	#[test]
+	fn io_16_32_fast_path_executes_via_callbacks() {
+		use std::sync::atomic::{AtomicU32, Ordering};
+		use vibe_jit::{Jit, JitState, MemoryModel, Options};
+
+		static LAST_OUT_PORT: AtomicU32 = AtomicU32::new(0);
+		static LAST_OUT_SIZE: AtomicU32 = AtomicU32::new(0);
+		static LAST_OUT_VAL: AtomicU32 = AtomicU32::new(0);
+		static LAST_IN_PORT: AtomicU32 = AtomicU32::new(0);
+		static LAST_IN_SIZE: AtomicU32 = AtomicU32::new(0);
+
+		unsafe extern "C" fn test_out_n(_ctx: *mut core::ffi::c_void, port: u16, size: u8, val: u32) -> u32 {
+			LAST_OUT_PORT.store(port as u32, Ordering::Relaxed);
+			LAST_OUT_SIZE.store(size as u32, Ordering::Relaxed);
+			LAST_OUT_VAL.store(val, Ordering::Relaxed);
+			1
+		}
+		unsafe extern "C" fn test_in_n(_ctx: *mut core::ffi::c_void, port: u16, size: u8) -> u64 {
+			LAST_IN_PORT.store(port as u32, Ordering::Relaxed);
+			LAST_IN_SIZE.store(size as u32, Ordering::Relaxed);
+			let val: u32 = if size == 2 { 0xBEEF } else { 0xCAFE_BABE };
+			(1u64 << 32) | (val as u64)
+		}
+
+		// 32-bit: out dx, eax; in eax, dx; out dx, ax; in ax, dx; ret
+		let mut mem = vec![0u8; 0x2000];
+		let code: &[u8] = &[0xEF, 0xED, 0x66, 0xEF, 0x66, 0xED, 0xC3];
+		mem[..code.len()].copy_from_slice(code);
+
+		let opts = Options { memory: MemoryModel::Flat, max_insns: 16, hot: 1, machine: false, ..Options::default() };
+		let mut jit = Jit::new(opts);
+		let mut st = JitState::new(32);
+		st.mem_base = mem.as_mut_ptr();
+		st.mem_size = mem.len() as u64;
+		st.cpl = 0;
+		st.rflags = 0x2;
+		st.gpr[0] = 0x1234_5678; // EAX
+		st.gpr[2] = 0x0CF8; // DX
+		st.gpr[4] = 0x1000; // ESP
+		mem[0x1000..0x1004].copy_from_slice(&0x0500u32.to_le_bytes());
+		st.out_n_cb = Some(test_out_n);
+		st.in_n_cb = Some(test_in_n);
+
+		st.budget = 16;
+		let _ = jit.run(&mut st);
+		assert_eq!(LAST_OUT_PORT.load(Ordering::Relaxed), 0x0CF8);
+		assert_eq!(LAST_OUT_SIZE.load(Ordering::Relaxed), 2);
+		assert_eq!(LAST_OUT_VAL.load(Ordering::Relaxed), 0xBABE);
+		assert_eq!(LAST_IN_PORT.load(Ordering::Relaxed), 0x0CF8);
+		assert_eq!(LAST_IN_SIZE.load(Ordering::Relaxed), 2);
+		assert_eq!(st.gpr[0] as u32, 0xCAFE_BEEF);
 	}
 }

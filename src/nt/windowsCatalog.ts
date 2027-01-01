@@ -567,6 +567,13 @@ export async function fetchCatalogAssetBytes(
 	const primary = await tryUrl(url);
 	if (primary !== null) return primary;
 
+	// Program packs (.vpack.br) are hosted on vibedos-catalog.pages.dev while pages.eli.gift returns 404.
+	if (url.startsWith('https://pages.eli.gift/vibedos/catalogs/')) {
+		const mirrorUrl = url.replace('https://pages.eli.gift/', 'https://vibedos-catalog.pages.dev/');
+		const mirrored = await tryUrl(mirrorUrl);
+		if (mirrored !== null) return mirrored;
+	}
+
 	// If a .br asset returned 404, fall back to the uncompressed URL; if plain returned 404, try .br.
 	const alternateUrl = url.endsWith('.br') ? url.slice(0, -3) : `${url}.br`;
 	const fallback = await tryUrl(alternateUrl);

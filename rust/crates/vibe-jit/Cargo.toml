@@ -24,6 +24,7 @@ iced-x86 = { version = "1.21", default-features = false, features = ["std", "dec
 vibe-cpu = { path = "../vibe-cpu", optional = true }
 vibe-dev = { path = "../vibe-dev", optional = true }
 memmap2 = "0.9"
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 serde_json = "1"

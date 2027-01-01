@@ -86,11 +86,12 @@ const files = [
 	nativeExe('NOTEPAD.EXE', 'NOTEPAD.EXE'),
 	nativeExe('REVERSI.EXE', 'REVERSI.EXE'),
 	win16App('CLAUDE.EXE', 'claude'),
+	win16App('DARKMATR.EXE', 'darkmatter'),
 	win16App('DOOM.EXE', 'game-doom-win32'),
 	win16App('IEXPLORE.EXE', 'browser'),
 	win16App('MSEDGE.EXE', 'msedge'),
 	win16App('SOL.EXE', 'win2k-sol'),
-	win16App('SUPERMIUM.EXE', 'supermium'),
+	win16App('SUPERMIU.EXE', 'supermium'),
 	win16App('VESKTOP.EXE', 'vesktop'),
 	win16App('VSCODE.EXE', 'vscode'),
 	win16App('WINMINE.EXE', 'win2k-winmine'),
@@ -115,7 +116,7 @@ const files = [
 	// INTERNET/
 	win16App('INTERNET/IEXPLORE.EXE', 'browser'),
 	win16App('INTERNET/MSEDGE.EXE', 'msedge'),
-	win16App('INTERNET/SUPERMIUM.EXE', 'supermium'),
+	win16App('INTERNET/SUPERMIU.EXE', 'supermium'),
 	win16App('INTERNET/KMELEON.EXE', 'vapp-kmforwin2k'),
 	win16App('INTERNET/LYNX.EXE', 'vapp-lynx'),
 	win16App('INTERNET/MSIMN.EXE', 'vapp-outlook-express'),
@@ -128,6 +129,7 @@ const files = [
 
 	// AIDEV/
 	win16App('AIDEV/CLAUDE.EXE', 'claude'),
+	win16App('AIDEV/DARKMATR.EXE', 'darkmatter'),
 	win16App('AIDEV/ANTIGRAV.EXE', 'antigravity'),
 	win16App('AIDEV/VSCODE.EXE', 'vscode'),
 	win16App('AIDEV/CURSOR.EXE', 'cursor'),

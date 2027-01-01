@@ -1335,11 +1335,11 @@ export function resolveWindowsEditionChrome(editionId: number | string): Windows
 				era: 'win7',
 				chromeClass: 'vbe-era-win7',
 				taskbarHeight: 40,
-				titlebarHeight: 30,
-				borderWidth: 6,
-				cornerRadius: 6,
+				titlebarHeight: 28,
+				borderWidth: 5,
+				cornerRadius: 7,
 				centeredTitle: false,
-				closeButtonWidth: 47,
+				closeButtonWidth: 49,
 				closeButtonHeight: 20,
 			};
 		case 9:
@@ -1395,7 +1395,7 @@ export function resolveWindowsEditionChrome(editionId: number | string): Windows
 				era: 'win31',
 				chromeClass: 'vbe-era-win31',
 				taskbarHeight: 0,
-				titlebarHeight: 20,
+				titlebarHeight: 18,
 				borderWidth: 3,
 				cornerRadius: 0,
 				centeredTitle: true,
@@ -2192,6 +2192,20 @@ const OVERLAY_CSS = `
 .vbe-era-win7 .vbe-body {
 	border: 1px solid rgba(35, 58, 82, 0.72);
 	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+/* Windows 7 exact metrics from rust/crates/vibe-box/src/win_exact_metrics.rs (leaves Vista unchanged). */
+.vbe-era-win7:not(.vbe-era-winvista) {
+	padding: 0 5px 5px 5px;
+	border-radius: 7px;
+}
+.vbe-era-win7:not(.vbe-era-winvista) .vbe-titlebar {
+	height: 28px;
+}
+.vbe-era-win7:not(.vbe-era-winvista) .vbe-cap-max {
+	width: 29px;
+}
+.vbe-era-win7:not(.vbe-era-winvista) .vbe-cap-close {
+	width: 49px;
 }
 
 /* Windows 8 / 8.1 Metro square 1px border, flat titlebar, centered title, 28x20 + 45x20 #C75050 Close */

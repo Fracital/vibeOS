@@ -1120,11 +1120,11 @@ impl VmWorker {
 	}
 
 	fn status_json(&mut self) -> Value {
-		let (ip_str, eng_name) = if let Some(eng) = self.engine.as_mut() {
+		let (ip_str, eng_name, cursor_suppressed, cursor_name, probe) = if let Some(eng) = self.engine.as_mut() {
 			let c = eng.cpu_state();
-			(format!("0x{:08X}", c.ip), eng.name())
+			(format!("0x{:08X}", c.ip), eng.name(), eng.is_guest_cursor_suppressed(), eng.cursor_name(), eng.profile_probe())
 		} else {
-			("0x00000000".into(), "crashed")
+			("0x00000000".into(), "crashed", false, None, crate::engine::EngineProfileProbe::default())
 		};
 		let state = if self.engine.is_none() {
 			"crashed"
@@ -1145,6 +1145,14 @@ impl VmWorker {
 			"mips": (self.last_mips * 100.0).round() / 100.0,
 			"fps": (self.last_fps * 100.0).round() / 100.0,
 			"halted": self.last_halted,
+			"cursor_suppressed": cursor_suppressed,
+			"cursor_name": cursor_name,
+			"jit_enabled": probe.jit_enabled,
+			"svga_enabled": probe.svga_enabled,
+			"cpl": probe.cpl,
+			"cr3": format!("0x{:08X}", probe.cr3),
+			"disk_ops": probe.disk_ops,
+			"disk_irq_pending": probe.disk_irq_pending,
 			"frame_serial": self.frame_serial,
 			"rss_mb": (devtools::peak_rss_mb() * 10.0).round() / 10.0,
 			"bugcheck": self.bugcheck,

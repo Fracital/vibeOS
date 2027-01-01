@@ -222,6 +222,36 @@ function resolveRealOrdinal(
 	return null;
 }
 
+// Patches Windows 3.0 VGA.DRV hardcoded EGA/VGA latch-scratch memory operands
+// (0xA000:0xBFFC and 0xA000:0xBFF8) to 0xA000:0xFFFC and 0xA000:0xFFF8 so modes
+// larger than 48 KiB (944x532, 928x552, 800x600) do not leave stray 8px dashes.
+function relocateWin30LatchScratch(ram: Uint8Array, segBase: number, segSize: number): void {
+	const len = Math.min(segSize, 0x10000);
+	const end = Math.min(ram.length, segBase + len);
+	if (end - segBase < 4) return;
+	for (let p = segBase; p + 4 <= end; p++) {
+		const b0 = ram[p];
+		const b1 = ram[p + 1];
+		const b2 = ram[p + 2];
+		const b3 = ram[p + 3];
+		const isBffc =
+			b2 === 0xfc &&
+			b3 === 0xbf &&
+			((b0 === 0x88 && b1 === 0x26) ||
+				(b0 === 0x8a && b1 === 0x26) ||
+				(b0 === 0xc6 && b1 === 0x06));
+		const isBff8 =
+			b2 === 0xf8 &&
+			b3 === 0xbf &&
+			((b0 === 0x88 && b1 === 0x3e) ||
+				(b0 === 0x26 && (b1 === 0xa0 || b1 === 0xa2)));
+		if (isBffc || isBff8) {
+			ram[p + 3] = 0xff;
+			p += 3;
+		}
+	}
+}
+
 function writeMapXy(ram: Uint8Array, pa: number, newStride: number): void {
 	const code = [
 		0x96, 0xd1, 0xfe, 0xd1, 0xfe, 0xd1, 0xfe, 0x52, 0xba, newStride & 0xff, (newStride >>> 8) & 0xff,
@@ -425,6 +455,10 @@ export class Win30DisplayResizer {
 			wr16(ram, d1Base + 0x039c, newStride - 9);
 			ram[d1Base + 0x0323] = newStride & 0xff;
 			wr16(ram, d1Base + 0x034e, newH);
+			for (let idx1 = 1; idx1 <= modDisp.segs.length; idx1++) {
+				const ds = resolveSeg(modDisp, idx1);
+				if (ds) relocateWin30LatchScratch(ram, ds.seg << 4, ds.size);
+			}
 			writeMapXy(ram, d1Base + 0x0430, newStride);
 			wr16(ram, d1Base + 0x08d3, newH);
 			wr16(ram, d1Base + 0x08d9, newH);
@@ -650,10 +684,40 @@ export class Win30DisplayResizer {
 		if (fnMove) {
 			for (let i = 0; i < moveSpecs.length; i++) {
 				const s = moveSpecs[i];
-				calls.push({ fn: fnMove, args: [s.h, s.x & 0xffff, s.y & 0xffff, s.w & 0xffff, s.ht & 0xffff, 1] });
-				if (s.arrangeChildren && fnArrange) {
+				calls.push({ fn: fnMove, args: [s.h, s.x & 0xffff, s.y & 0xffff, s.w & 0xffff, s.ht & 0xffff, 0] });
+				if (s.arrangeChildren) {
 					const child = rd16(ram, userDsBase + s.h + 0x02);
-					if (child) calls.push({ fn: fnArrange, args: [child] });
+					if (child) {
+						if (isWin30 && child + 0x34 <= userDs.size) {
+							const ca = userDsBase + child;
+							const mcL = (rd16(ram, ca + 0x1e) << 16) >> 16;
+							const mcT = (rd16(ram, ca + 0x20) << 16) >> 16;
+							const mcR = (rd16(ram, ca + 0x22) << 16) >> 16;
+							const mcB = (rd16(ram, ca + 0x24) << 16) >> 16;
+							const newMcW = Math.max(64, mcR - mcL + (newW - oldW));
+							const newMcH = Math.max(48, mcB - mcT + (newH - oldH));
+							let gc = rd16(ram, ca + 0x02);
+							for (let gi = 0; gi < 16 && gc && gc + 0x34 <= userDs.size; gi++) {
+								const ga = userDsBase + gc;
+								const gStyle = (rd16(ram, ga + 0x2e) | (rd16(ram, ga + 0x30) << 16)) >>> 0;
+								if ((gStyle & WS_VISIBLE) !== 0 && (gStyle & WS_MINIMIZE) === 0 && (gStyle & WS_MAXIMIZE) === 0) {
+									const gl = ((rd16(ram, ga + 0x16) << 16) >> 16) - mcL;
+									const gt = ((rd16(ram, ga + 0x18) << 16) >> 16) - mcT;
+									const gr = ((rd16(ram, ga + 0x1a) << 16) >> 16) - mcL;
+									const gb = ((rd16(ram, ga + 0x1c) << 16) >> 16) - mcT;
+									if (gr > newMcW || gb > newMcH || gl < 0 || gt < 0) {
+										const cw = Math.min(newMcW, Math.max(64, gr - gl));
+										const ch = Math.min(newMcH, Math.max(48, gb - gt));
+										const cx = Math.max(0, Math.min(newMcW - cw, gl));
+										const cy = Math.max(0, Math.min(newMcH - ch, gt));
+										calls.push({ fn: fnMove, args: [gc, cx & 0xffff, cy & 0xffff, cw & 0xffff, ch & 0xffff, 0] });
+									}
+								}
+								gc = rd16(ram, ga);
+							}
+						}
+						if (fnArrange) calls.push({ fn: fnArrange, args: [child] });
+					}
 				}
 			}
 		}

@@ -45,7 +45,7 @@ const { applyStartupPlan } = await import('./startup-rewrite.mjs');
 
 export const PROFILE_PRESETS = {
 	tiny7: { label: 'Windows 7 (Tiny 7 x86)', url: 'https://pages.eli.gift/vibedos/tiny7-x86.img', totalSize: 34_359_738_368, memoryMb: 1024, cpuCount: 1, minWidth: 800, minHeight: 600, minNonBlack: 0.25 },
-	tiny81: { label: 'Windows 8.1 (Tiny 8.1 x86)', url: 'https://pages.eli.gift/vibedos/tiny81-x86.img', totalSize: 12_884_901_888, memoryMb: 1536, cpuCount: 4, minWidth: 800, minHeight: 600, minNonBlack: 0.2 },
+	tiny81: { label: 'Windows 8.1 (Tiny 8.1 x64)', url: 'https://pages.eli.gift/vibedos/tiny81-x86.img', totalSize: 12_884_901_888, memoryMb: 2048, cpuCount: 4, minWidth: 800, minHeight: 600, minNonBlack: 0.2 },
 	tiny10: { label: 'Windows 10 (Tiny 10 x86)', url: 'https://pages.eli.gift/vibedos/tiny10-x86.img', totalSize: 4_294_967_296, memoryMb: 1536, cpuCount: 1, minWidth: 800, minHeight: 600, minNonBlack: 0.15 },
 	tiny11: { label: 'Windows 11 (Tiny 11 x64)', url: 'https://pages.eli.gift/vibedos/tiny11-x64.img', totalSize: 21_474_836_480, memoryMb: 2048, cpuCount: 4, minWidth: 800, minHeight: 600, minNonBlack: 0.15 },
 	winxp: { label: 'Windows XP (SandboXP)', url: 'https://pages.eli.gift/vibedos/images/xp.img', totalSize: 2_684_215_296, memoryMb: 256, cpuCount: 2, minWidth: 800, minHeight: 600, minNonBlack: 0.25 },

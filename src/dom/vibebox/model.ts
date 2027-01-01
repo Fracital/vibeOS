@@ -435,8 +435,12 @@ export function resolveEffectiveCpuCount(vm: Pick<VmConfig, 'cpuCount' | 'vibeDo
 const STORAGE_KEY = 'vibebox.v1';
 const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
 const EXTENT_CACHE_VERSION = '20261229';
-const edgeExtentUrl = (osId: string): string =>
-	`https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
+const edgeExtentUrl = (osId: string): string => {
+	if (osId === 'win7' || osId === 'win81' || osId === 'win10' || osId === 'win11') {
+		return `https://pages.eli.gift/vibedos/catalogs/extents/${osId}.vext.br?v=20270101`;
+	}
+	return `https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/${osId}.vext.br?v=${EXTENT_CACHE_VERSION}`;
+};
 
 const STALE_TINYVISTA_ISO_RE = /Windows-TinyVista-Rev02-eXPerience_with_programs\.iso/i;
 const LEGACY_IMG_URL_TO_VEXT: Readonly<Record<string, { label: string; url: string }>> = {
@@ -466,10 +470,10 @@ const LEGACY_IMG_URL_TO_VEXT: Readonly<Record<string, { label: string; url: stri
 	'https://pages.eli.gift/vibedos/images/netbsd.img': { label: 'netbsd.vext.br', url: edgeExtentUrl('netbsd') },
 	'https://pages.eli.gift/vibedos/images/unix-v7.img': { label: 'unix-v7.vext.br', url: edgeExtentUrl('unix-v7') },
 	'https://pages.eli.gift/vibedos/win2k-smp.img': { label: 'win2k-smp.vext.br', url: edgeExtentUrl('win2k-smp') },
-	'https://pages.eli.gift/vibedos/tiny7-x86.img': { label: 'win7.vext.br', url: edgeExtentUrl('win7') },
-	'https://pages.eli.gift/vibedos/tiny81-x86.img': { label: 'win81.vext.br', url: edgeExtentUrl('win81') },
-	'https://pages.eli.gift/vibedos/tiny10-x86.img': { label: 'win10.vext.br', url: edgeExtentUrl('win10') },
-	'https://pages.eli.gift/vibedos/tiny11-x64.img': { label: 'win11.vext.br', url: edgeExtentUrl('win11') },
+	'https://pages.eli.gift/vibedos/tiny7-x86.img': { label: 'win7.vext.br', url: 'https://pages.eli.gift/vibedos/catalogs/extents/win7.vext.br?v=20270101' },
+	'https://pages.eli.gift/vibedos/tiny81-x86.img': { label: 'win81.vext.br', url: 'https://pages.eli.gift/vibedos/catalogs/extents/win81.vext.br?v=20270101' },
+	'https://pages.eli.gift/vibedos/tiny10-x86.img': { label: 'win10.vext.br', url: 'https://pages.eli.gift/vibedos/catalogs/extents/win10.vext.br?v=20270101' },
+	'https://pages.eli.gift/vibedos/tiny11-x64.img': { label: 'win11.vext.br', url: 'https://pages.eli.gift/vibedos/catalogs/extents/win11.vext.br?v=20270101' },
 };
 
 export function generateMac(): string {
@@ -799,7 +803,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		vgaMemoryMb: 16,
 		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'fda', 'cdrom'],
-		stateImageUrl: 'https://vibeos.fracit.al/vibedos-states/win2k.vds.br',
+		stateImageUrl: '',
 		storage: {
 			hda: {
 				kind: 'hda',
@@ -1316,8 +1320,8 @@ const PRESET_SEEDS: PresetSeed[] = [
 		osLabel: 'Windows NT 3.51 (32-bit)',
 		description: 'Streamed Windows NT 3.51 hard disk image booted natively on vibeDOS over Wisp chunk streaming.',
 		engine: 'vibedos',
-		cpuCount: 2,
-		memoryMb: 512,
+		cpuCount: 1,
+		memoryMb: 256,
 		vgaMemoryMb: 16,
 		netDeviceType: 'ne2k',
 		bootOrder: ['hda', 'cdrom', 'fda'],
@@ -1670,7 +1674,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 		description: 'Minix 3.3 microkernel live CD streamed over Wisp and booted on vibeDOS.',
 		engine: 'vibedos',
 		cpuCount: 2,
-		memoryMb: 512,
+		memoryMb: 256,
 		vgaMemoryMb: 16,
 		bootOrder: ['cdrom', 'hda', 'fda'],
 		storage: {
@@ -2346,6 +2350,15 @@ export class VibeBoxStore {
 							if (slotKey === 'hda') slot.async = true;
 							migrated = true;
 						}
+					}
+					if (
+						norm.id === 'vibedos-tiny10' &&
+						def?.storage.hda &&
+						norm.storage.hda &&
+						(norm.storage.hda.url !== def.storage.hda.url || norm.storage.hda.size !== def.storage.hda.size)
+					) {
+						norm.storage.hda = { ...def.storage.hda };
+						migrated = true;
 					}
 					loaded.push(norm);
 				}

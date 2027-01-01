@@ -16,10 +16,11 @@
 //! 95 MB for a winxp boot) are paged in when a lookup hits them.
 //!
 //! ```text
-//! "VJA2" | version u64 | records... | index | count u32 | index offset u64 | "VJAI"
+//! "VJA3" | version u64 | records... | index | count u32 | index offset u64 | "VJAI"
+//! ("VJA2" segments remain readable for backward compatibility.)
 //! index entry: rip u64 | cs_base u64 | mode u32 | cs_limit u32 | ss_big u32 | record offset u32
 //! record: rip u64 | cs_base u64 | mode u32 | cs_limit u32 | ss_big u32 | off u16 | code_len u16
-//!         | nbytes u16 | bytes | align u64 | len u64 | ncode u32 | code
+//!         | nbytes u16 | bytes | align u64 | len u64 | flags u8 | raw_ncode u32 | ncode u32 | code
 //!         | nrelocs u32 | (offset u32, namespace u32, index u32)* | nslots u32 | (tag u8, target u64)*
 //! ```
 
@@ -27,9 +28,13 @@ use std::path::{Path, PathBuf};
 
 use crate::{CompiledBlock, FastMap, Key};
 
-const MAGIC: &[u8; 4] = b"VJA2";
+const MAGIC: &[u8; 4] = b"VJA3";
+const MAGIC_V2: &[u8; 4] = b"VJA2";
 const INDEX_MAGIC: &[u8; 4] = b"VJAI";
-const DEFAULT_MAX_CACHE_MB: u64 = 512;
+const CODE_RAW: u8 = 0;
+const CODE_DEFLATE: u8 = 1;
+const MAX_HOST_CODE_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_MAX_CACHE_MB: u64 = 128;
 
 fn max_cache_bytes() -> u64 {
 	std::env::var("VIBEBOX_AOT_MAX_MB")
@@ -54,7 +59,7 @@ fn segment_matches_version(path: &Path, version: u64) -> Option<bool> {
 	let mut file = std::fs::File::open(path).ok()?;
 	let mut header = [0u8; 12];
 	match file.read_exact(&mut header) {
-		Ok(()) => Some(&header[..4] == MAGIC && u64::from_le_bytes(header[4..12].try_into().unwrap()) == version),
+		Ok(()) => Some((&header[..4] == MAGIC || &header[..4] == MAGIC_V2) && u64::from_le_bytes(header[4..12].try_into().unwrap()) == version),
 		Err(_) => None,
 	}
 }
@@ -160,6 +165,8 @@ pub struct CandView<'a> {
 	pub(crate) align: u64,
 	pub(crate) len: u64,
 	pub(crate) code: &'a [u8],
+	code_compressed: bool,
+	raw_code_len: usize,
 	relocs_raw: &'a [u8],
 	slots_raw: &'a [u8],
 }
@@ -193,21 +200,34 @@ impl<'a> CandView<'a> {
 		})
 	}
 
-	pub(crate) fn to_owned(&self) -> Cand {
+	/// Returns raw host machine code, borrowing directly from the mmap when uncompressed.
+	pub(crate) fn decode_code(&self) -> Option<std::borrow::Cow<'a, [u8]>> {
+		if !self.code_compressed {
+			return Some(std::borrow::Cow::Borrowed(self.code));
+		}
+		let out = miniz_oxide::inflate::decompress_to_vec_with_limit(self.code, self.raw_code_len).ok()?;
+		if out.len() != self.raw_code_len {
+			return None;
+		}
+		Some(std::borrow::Cow::Owned(out))
+	}
+
+	pub(crate) fn to_owned(&self) -> Option<Cand> {
+		let code = self.decode_code()?.into_owned();
 		let relocs = self.relocs().collect();
 		let slots = self.slots().collect();
-		Cand {
+		Some(Cand {
 			off: self.off,
 			code_len: self.code_len,
 			bytes: self.bytes.to_vec(),
 			block: CompiledBlock {
-				code: self.code.to_vec(),
+				code,
 				align: self.align,
 				relocs,
 				slots,
 				len: self.len,
 			},
-		}
+		})
 	}
 }
 
@@ -237,6 +257,7 @@ pub struct Db {
 	dir: PathBuf,
 	version: u64,
 	segs: Vec<memmap2::Mmap>,
+	seg_v3: Vec<bool>,
 	/// Head index into `entries` by address (flat intrusive list avoids per-key Vec allocations).
 	map: FastMap<Idx, u32>,
 	entries: Vec<MapEntry>,
@@ -258,7 +279,12 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 13 to 14 after deferring 64-bit canonical checks to TLB-miss slow path and adding intra-block TLB caching.
 // Bumped from 16 to 17 for STI IF 0->1 interrupt shadow in machine mode (invalidates stale v16 blocks missing OFF_INHIBIT).
 // Bumped from 17 to 18 for non-flat seg_cache, Xlat_m8 inline IR, and PM Iretd/Int_imm8/16-bit far HRT fast paths.
-const AOT_CODEGEN_ABI_VERSION: u32 = 18;
+// Bumped from 18 to 19 after adding HELPER_OUT_N (17) and HELPER_IN_N (18) in compile.rs.
+// Bumped from 19 to 20 for packed (cs_base, cs_limit) in JmpEntry.cs_base and IOPL==3 port I/O fast path.
+// Bumped from 20 to 21 for non-readonly OFF_JMP_CACHE reload in emit_jmp_cache_exit across hle_pm_step slot swaps.
+// Bumped from 21 to 22 after rejecting straddling secondary region blocks and hashing opts.fastmem into version.
+// Bumped from 22 to 23 for VJA3 per-record deflated host_code, straddling #UD phys_page_2, and unmapped #PF AOT skip.
+const AOT_CODEGEN_ABI_VERSION: u32 = 23;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
@@ -267,11 +293,35 @@ pub fn version(isa_flags: &str, amd: bool) -> u64 {
 		let mut base = 0xCBF2_9CE4_8422_2325u64;
 		fnv(&mut base, &AOT_CODEGEN_ABI_VERSION.to_le_bytes());
 		fnv(&mut base, std::env::consts::ARCH.as_bytes());
+		// Bind cache version to JitState layout so adding or reordering fields
+		// (such as in8_cb in 0b0b0ef9) can never reuse stale .vja segments and SIGSEGV.
+		let layout: [usize; 10] = [
+			std::mem::size_of::<crate::JitState>(),
+			std::mem::offset_of!(crate::JitState, out8_cb),
+			std::mem::offset_of!(crate::JitState, in8_cb),
+			std::mem::offset_of!(crate::JitState, out_n_cb),
+			std::mem::offset_of!(crate::JitState, in_n_cb),
+			std::mem::offset_of!(crate::JitState, code_page),
+			std::mem::offset_of!(crate::JitState, tlb_r),
+			std::mem::offset_of!(crate::JitState, tlb_w),
+			std::mem::offset_of!(crate::JitState, jmp_cache),
+			std::mem::offset_of!(crate::JitState, mem_base),
+		];
+		for v in layout {
+			fnv(&mut base, &(v as u64).to_le_bytes());
+		}
 		fnv(&mut base, b"cranelift 0.138");
 		base
 	});
 	fnv(&mut h, isa_flags.as_bytes());
 	fnv(&mut h, &[amd as u8]);
+	h
+}
+
+/// Cache version variant that also binds `opts.fastmem` (which omits inline `code_watch` checks).
+pub fn version_with_fastmem(isa_flags: &str, amd: bool, fastmem: bool) -> u64 {
+	let mut h = version(isa_flags, amd);
+	fnv(&mut h, &[fastmem as u8]);
 	h
 }
 
@@ -312,23 +362,50 @@ impl<'a> Rd<'a> {
 	fn u32(&mut self) -> Option<u32> {
 		Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
 	}
+	fn u8(&mut self) -> Option<u8> {
+		Some(self.take(1)?[0])
+	}
 	fn u64(&mut self) -> Option<u64> {
 		Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
 	}
 }
 
-fn read_record_tail<'a>(r: &mut Rd<'a>, off: u16, code_len: u16, bytes: &'a [u8]) -> Option<CandView<'a>> {
+fn encode_record_code(code: &[u8]) -> (u8, std::borrow::Cow<'_, [u8]>) {
+	let z = miniz_oxide::deflate::compress_to_vec(code, 1);
+	if z.len() < code.len() {
+		(CODE_DEFLATE, std::borrow::Cow::Owned(z))
+	} else {
+		(CODE_RAW, std::borrow::Cow::Borrowed(code))
+	}
+}
+
+fn read_record_tail<'a>(r: &mut Rd<'a>, off: u16, code_len: u16, bytes: &'a [u8], is_v3: bool) -> Option<CandView<'a>> {
 	let align = r.u64()?;
 	let len = r.u64()?;
-	let nc = r.u32()? as usize;
+	let (code_compressed, raw_code_len, nc) = if is_v3 {
+		let flags = r.u8()?;
+		let raw_nc = r.u32()? as usize;
+		let nc = r.u32()? as usize;
+		if raw_nc > MAX_HOST_CODE_BYTES {
+			return None;
+		}
+		match flags {
+			CODE_RAW if nc == raw_nc => (false, raw_nc, nc),
+			CODE_DEFLATE => (true, raw_nc, nc),
+			_ => return None,
+		}
+	} else {
+		let nc = r.u32()? as usize;
+		(false, nc, nc)
+	};
 	let code = r.take(nc)?;
 	let nr = r.u32()? as usize;
 	let relocs_raw = r.take(nr.checked_mul(12)?)?;
 	let ns = r.u32()? as usize;
 	let slots_raw = r.take(ns.checked_mul(9)?)?;
 	if nr > 0 {
-		// a relocation must lie inside the code: a corrupt segment must not patch past it
-		let max_reloc_off = code.len().checked_sub(8)?;
+		// a relocation must lie inside the decoded code: a corrupt segment must not patch past it
+		let max_reloc_off = raw_code_len.checked_sub(8)?;
 		for c in relocs_raw.chunks_exact(12) {
 			let o = u32::from_le_bytes(c[0..4].try_into().unwrap()) as usize;
 			let n = u32::from_le_bytes(c[4..8].try_into().unwrap());
@@ -341,26 +418,26 @@ fn read_record_tail<'a>(r: &mut Rd<'a>, off: u16, code_len: u16, bytes: &'a [u8]
 			}
 		}
 	}
-	Some(CandView { off, code_len, bytes, align, len, code, relocs_raw, slots_raw })
+	Some(CandView { off, code_len, bytes, align, len, code, code_compressed, raw_code_len, relocs_raw, slots_raw })
 }
 
-fn read_record_view<'a>(r: &mut Rd<'a>) -> Option<(Idx, CandView<'a>)> {
+fn read_record_view<'a>(r: &mut Rd<'a>, is_v3: bool) -> Option<(Idx, CandView<'a>)> {
 	let idx = Idx { rip: r.u64()?, cs_base: r.u64()?, mode: r.u32()?, cs_limit: r.u32()?, ss_big: r.u32()? };
 	let off = r.u16()?;
 	let code_len = r.u16()?;
 	let nb = r.u16()? as usize;
 	let bytes = r.take(nb)?;
-	let view = read_record_tail(r, off, code_len, bytes)?;
+	let view = read_record_tail(r, off, code_len, bytes, is_v3)?;
 	Some((idx, view))
 }
 
 #[allow(dead_code)]
-fn read_record(r: &mut Rd) -> Option<Record> {
-	let (idx, view) = read_record_view(r)?;
-	Some(Record { idx, cand: view.to_owned() })
+fn read_record(r: &mut Rd, is_v3: bool) -> Option<Record> {
+	let (idx, view) = read_record_view(r, is_v3)?;
+	Some(Record { idx, cand: view.to_owned()? })
 }
 
-fn write_record(out: &mut Vec<u8>, rec: &Record) {
+fn write_record_with_code(out: &mut Vec<u8>, rec: &Record, flags: u8, payload: &[u8]) {
 	let i = &rec.idx;
 	let c = &rec.cand;
 	out.extend_from_slice(&i.rip.to_le_bytes());
@@ -374,8 +451,10 @@ fn write_record(out: &mut Vec<u8>, rec: &Record) {
 	out.extend_from_slice(&c.bytes);
 	out.extend_from_slice(&c.block.align.to_le_bytes());
 	out.extend_from_slice(&c.block.len.to_le_bytes());
+	out.push(flags);
 	out.extend_from_slice(&(c.block.code.len() as u32).to_le_bytes());
-	out.extend_from_slice(&c.block.code);
+	out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+	out.extend_from_slice(payload);
 	out.extend_from_slice(&(c.block.relocs.len() as u32).to_le_bytes());
 	for &(o, ns, idx) in &c.block.relocs {
 		out.extend_from_slice(&o.to_le_bytes());
@@ -387,6 +466,12 @@ fn write_record(out: &mut Vec<u8>, rec: &Record) {
 		out.push(s.is_some() as u8);
 		out.extend_from_slice(&s.unwrap_or(0).to_le_bytes());
 	}
+}
+
+#[cfg(test)]
+fn write_record(out: &mut Vec<u8>, rec: &Record) {
+	let (flags, payload) = encode_record_code(&rec.cand.block.code);
+	write_record_with_code(out, rec, flags, &payload);
 }
 
 #[inline]
@@ -421,6 +506,7 @@ impl Db {
 			dir: dir.to_path_buf(),
 			version,
 			segs: Vec::new(),
+			seg_v3: Vec::new(),
 			map: FastMap::default(),
 			entries: Vec::new(),
 			#[cfg(feature = "machine")]
@@ -432,7 +518,7 @@ impl Db {
 		let Ok(rd) = std::fs::read_dir(dir) else { return Ok(db) };
 		let max_bytes = max_cache_bytes();
 		let check_budget = max_records > 0 || max_segments > 0;
-		let mut loaded: Vec<(PathBuf, memmap2::Mmap, usize, usize)> = Vec::new();
+		let mut loaded: Vec<(PathBuf, memmap2::Mmap, usize, usize, bool)> = Vec::new();
 		let mut total_bytes = 0u64;
 		let mut budget_records = 0u64;
 		let mut budget_segments = 0usize;
@@ -459,7 +545,7 @@ impl Db {
 					if file.read_exact(&mut header).is_err() {
 						continue;
 					}
-					if &header[..4] != MAGIC || u64::from_le_bytes(header[4..12].try_into().unwrap()) != version {
+					if (&header[..4] != MAGIC && &header[..4] != MAGIC_V2) || u64::from_le_bytes(header[4..12].try_into().unwrap()) != version {
 						continue;
 					}
 				}
@@ -485,7 +571,9 @@ impl Db {
 			}
 			// a segment is never written in place (temporary name, then rename)
 			let Ok(b) = (unsafe { memmap2::Mmap::map(&file) }) else { continue };
-			if b.len() < 28 || &b[..4] != MAGIC || u64::from_le_bytes(b[4..12].try_into().unwrap()) != version || &b[b.len() - 4..] != INDEX_MAGIC {
+			let is_v3 = b.len() >= 12 && &b[..4] == MAGIC;
+			let is_v2 = b.len() >= 12 && &b[..4] == MAGIC_V2;
+			if b.len() < 28 || (!is_v3 && !is_v2) || u64::from_le_bytes(b[4..12].try_into().unwrap()) != version || &b[b.len() - 4..] != INDEX_MAGIC {
 				continue;
 			}
 			let n = u32::from_le_bytes(b[b.len() - 16..b.len() - 12].try_into().unwrap()) as usize;
@@ -494,7 +582,7 @@ impl Db {
 				continue;
 			}
 			total_bytes = total_bytes.saturating_add(b.len() as u64);
-			loaded.push((path, b, n, at));
+			loaded.push((path, b, n, at, is_v3));
 		}
 
 		// Skip loading oldest valid segments when over budget; never delete files during open().
@@ -502,7 +590,7 @@ impl Db {
 			let mut by_age: Vec<(std::time::SystemTime, usize)> = loaded
 				.iter()
 				.enumerate()
-				.map(|(i, (path, _, _, _))| {
+				.map(|(i, (path, _, _, _, _))| {
 					let mtime = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
 					(mtime, i)
 				})
@@ -543,12 +631,13 @@ impl Db {
 		// segment and lowest in-segment record at the head of each address chain.
 		loaded.sort_by(|a, b| a.0.cmp(&b.0));
 
-		let total_records: usize = loaded.iter().map(|(_, _, n, _)| *n).sum();
+		let total_records: usize = loaded.iter().map(|(_, _, n, _, _)| *n).sum();
 		db.segs.reserve(loaded.len());
+		db.seg_v3.reserve(loaded.len());
 		db.map.reserve(total_records);
 		db.entries.reserve(total_records);
 
-		for (_, b, n, at) in loaded {
+		for (_, b, n, at, is_v3) in loaded {
 			let seg = db.segs.len() as u32;
 			db.segments += 1;
 			let idx_bytes = &b[at..at + n * 32];
@@ -577,6 +666,7 @@ impl Db {
 				db.records += 1;
 			}
 			db.segs.push(b);
+			db.seg_v3.push(is_v3);
 		}
 		db.load_ms = t.elapsed().as_secs_f64() * 1e3;
 		Ok(db)
@@ -618,8 +708,9 @@ impl Db {
 			if !matches(o, bytes) {
 				continue;
 			}
+			let is_v3 = self.seg_v3.get(entry.seg as usize).copied().unwrap_or(false);
 			let mut r = Rd { b, p: bytes_end };
-			if let Some(view) = read_record_tail(&mut r, o, code_len, bytes) {
+			if let Some(view) = read_record_tail(&mut r, o, code_len, bytes, is_v3) {
 				return Some(view);
 			}
 		}
@@ -629,7 +720,31 @@ impl Db {
 	/// The records for this address whose code bytes `matches` accepts, decoded.
 	#[allow(dead_code)]
 	pub(crate) fn find(&self, key: &Key, matches: impl FnMut(u16, &[u8]) -> bool) -> Option<Cand> {
-		self.find_view(key, matches).map(|v| v.to_owned())
+		self.find_view(key, matches).and_then(|v| v.to_owned())
+	}
+
+	/// True when the loaded segments already contain a record matching `r`'s index and bytes.
+	fn contains_exact(&self, r: &Record) -> bool {
+		let Some(mut cur) = self.map.get(&r.idx).copied() else { return false };
+		while cur != NO_ENTRY {
+			let entry = self.entries[cur as usize];
+			cur = entry.next;
+			let b = &self.segs[entry.seg as usize];
+			let Some(p) = (entry.off as usize).checked_add(28) else { continue };
+			let Some(hdr) = p.checked_add(6).and_then(|e| b.get(p..e)) else { continue };
+			let o = u16::from_le_bytes([hdr[0], hdr[1]]);
+			let code_len = u16::from_le_bytes([hdr[2], hdr[3]]);
+			let n = u16::from_le_bytes([hdr[4], hdr[5]]) as usize;
+			if o != r.cand.off || code_len != r.cand.code_len || n != r.cand.bytes.len() {
+				continue;
+			}
+			let bytes_start = p + 6;
+			let Some(bytes_end) = bytes_start.checked_add(n) else { continue };
+			if b.get(bytes_start..bytes_end) == Some(r.cand.bytes.as_slice()) {
+				return true;
+			}
+		}
+		false
 	}
 
 	/// Writes `records` as a new segment; returns its path (None when there is nothing to write).
@@ -639,26 +754,34 @@ impl Db {
 		}
 		std::fs::create_dir_all(&self.dir)?;
 		let mut seen: FastMap<(Idx, u16, u16), Vec<usize>> = FastMap::default();
-		let mut unique_recs: Vec<&Record> = Vec::with_capacity(records.len());
+		let mut unique_recs: Vec<(&Record, u8, std::borrow::Cow<'_, [u8]>)> = Vec::with_capacity(records.len());
 		let mut body_bytes = 12usize;
 		for r in records {
-			let k = (r.idx, r.cand.off, r.cand.code_len);
-			let bucket = seen.entry(k).or_default();
-			if bucket.iter().any(|&ui| unique_recs[ui].cand.bytes == r.cand.bytes) {
+			// Skip records already persisted in loaded segments to prevent duplicate .vja bloat.
+			if self.contains_exact(r) {
 				continue;
 			}
+			let k = (r.idx, r.cand.off, r.cand.code_len);
+			let bucket = seen.entry(k).or_default();
+			if bucket.iter().any(|&ui| unique_recs[ui].0.cand.bytes == r.cand.bytes) {
+				continue;
+			}
+			let (flags, payload) = encode_record_code(&r.cand.block.code);
 			bucket.push(unique_recs.len());
-			body_bytes += 58 + r.cand.bytes.len() + r.cand.block.code.len() + r.cand.block.relocs.len() * 12 + r.cand.block.slots.len() * 9;
-			unique_recs.push(r);
+			body_bytes += 63 + r.cand.bytes.len() + payload.len() + r.cand.block.relocs.len() * 12 + r.cand.block.slots.len() * 9;
+			unique_recs.push((r, flags, payload));
+		}
+		if unique_recs.is_empty() {
+			return Ok(None);
 		}
 		let total_cap = body_bytes + unique_recs.len() * 32 + 16;
 		let mut out = Vec::with_capacity(total_cap);
 		out.extend_from_slice(MAGIC);
 		out.extend_from_slice(&self.version.to_le_bytes());
 		let mut index = Vec::with_capacity(unique_recs.len() * 32);
-		for r in &unique_recs {
+		for (r, flags, payload) in &unique_recs {
 			let off = out.len() as u32;
-			write_record(&mut out, r);
+			write_record_with_code(&mut out, r, *flags, payload);
 			let i = &r.idx;
 			for v in [i.rip, i.cs_base] {
 				index.extend_from_slice(&v.to_le_bytes());
@@ -672,8 +795,11 @@ impl Db {
 		out.extend_from_slice(&(unique_recs.len() as u32).to_le_bytes());
 		out.extend_from_slice(&at.to_le_bytes());
 		out.extend_from_slice(INDEX_MAGIC);
+		// Monotonic suffix avoids overwriting an earlier segment when two flushes finish in the same ms.
+		static SEG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 		let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-		let name = format!("seg-v{:016x}-{ms}-{}.vja", self.version, std::process::id());
+		let seq = SEG_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+		let name = format!("seg-v{:016x}-{ms}-{}-{seq}.vja", self.version, std::process::id());
 		let tmp = self.dir.join(format!(".{name}.tmp"));
 		std::fs::write(&tmp, &out)?;
 		let path = self.dir.join(name);
@@ -852,24 +978,26 @@ mod tests {
 		assert_eq!(view.off, 0x10);
 		assert_eq!(view.code_len, 3);
 		assert_eq!(view.bytes, &[0x55, 0x89, 0xE5]);
-		assert_eq!(view.code, code.as_slice());
+		assert!(view.code_compressed);
+		assert!(view.code.len() < code.len());
+		assert_eq!(view.decode_code().unwrap().as_ref(), code.as_slice());
 		assert_eq!(view.align, 16);
 		assert_eq!(view.len, 2);
 		assert_eq!(view.slots_len(), 2);
 		assert_eq!(view.relocs().collect::<Vec<_>>(), relocs);
 		assert_eq!(view.slots().collect::<Vec<_>>(), slots);
-		// Confirm the slice points directly inside the segment mmap (no heap copy).
+		// Confirm the stored slice points directly inside the segment mmap.
 		let seg_range = db.segs[0].as_ptr_range();
 		assert!(seg_range.contains(&view.code.as_ptr()));
 		assert!(seg_range.contains(&view.bytes.as_ptr()));
 
-		// Reject a record whose relocation offset extends past code.len().
+		// Reject a record whose relocation offset extends past decoded raw code length.
 		let mut bad = rec.cand.clone();
 		bad.block.relocs = vec![(20u32, crate::compile::RELOC_HELPER, 0u32)];
 		let bad_rec = Record { idx: Idx::of(&key), cand: bad };
 		let mut bad_buf = Vec::new();
 		write_record(&mut bad_buf, &bad_rec);
-		assert!(read_record_view(&mut Rd { b: &bad_buf, p: 0 }).is_none());
+		assert!(read_record_view(&mut Rd { b: &bad_buf, p: 0 }, true).is_none());
 
 		// Reject a record whose RELOC_SLOT index is out of bounds.
 		let mut bad_slot = rec.cand;
@@ -877,6 +1005,6 @@ mod tests {
 		let bad_slot_rec = Record { idx: Idx::of(&key), cand: bad_slot };
 		let mut bad_slot_buf = Vec::new();
 		write_record(&mut bad_slot_buf, &bad_slot_rec);
-		assert!(read_record_view(&mut Rd { b: &bad_slot_buf, p: 0 }).is_none());
+		assert!(read_record_view(&mut Rd { b: &bad_slot_buf, p: 0 }, true).is_none());
 	}
 }

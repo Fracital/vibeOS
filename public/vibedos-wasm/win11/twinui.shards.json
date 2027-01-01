@@ -1,22 +1,22 @@
 {
   "stem": "twinui",
-  "totalBytes": 38917380,
+  "totalBytes": 37496700,
   "shardCount": 3,
   "shards": [
     {
       "file": "twinui.part00.wasm",
-      "bytes": 16938988,
-      "sha256": "f969c653a9e4affc4680ae2b997d3082e480656435f7c1b0ab28e530d802035f"
+      "bytes": 16563747,
+      "sha256": "d0fa3130162788a0a286866da4b13d2d5fb8fc145547e2beeee06efbb1d41f3f"
     },
     {
       "file": "twinui.part01.wasm",
-      "bytes": 16757321,
-      "sha256": "2dfd834bbce3d35b13b5a5fe8c7a7ec6422c54af8cef30a0734fd96c34fc04f4"
+      "bytes": 16428640,
+      "sha256": "ee1e1ddc40d2e3c5aedf69afb2dcc84a77ae585b20744b7611bd703a19b3d1a9"
     },
     {
       "file": "twinui.part02.wasm",
-      "bytes": 5221071,
-      "sha256": "5f725910db7b8dc22db6573abe7265e5f91615a5ac910ec94076882e1784ed89"
+      "bytes": 4504313,
+      "sha256": "ef1a1fe744faa40fc32c62bddb97995ed2dbafd1976b0a554a02f4e3398fe1c4"
     }
   ]
 }

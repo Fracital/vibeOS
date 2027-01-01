@@ -18,10 +18,15 @@ export interface JitCoreExports {
 	vibe_jit_io_in?(h: number, port: number, width: number): number;
 	vibe_jit_io_out?(h: number, port: number, val: number, width: number): number;
 	vibe_jit_compile_batch?(h: number, seedsPtr: number, seedCount: number, outLenPtr: number): number;
+	vibe_jit_compile_batch_dedup?(h: number, seedsPtr: number, seedCount: number, skipPtr: number, skipCount: number, outLenPtr: number): number;
 	vibe_jit_meta_ptr?(h: number): number;
 	vibe_jit_meta_len?(h: number): number;
 	vibe_jit_flush_code?(h: number): void;
 	vibe_jit_invalidate_page?(h: number, physPage: number): void;
+	vibe_jit_take_dirty_pages?(h: number, outPtr: number, maxCount: number): number;
+	vibe_jit_flush_tlb?(h: number): void;
+	vibe_jit_take_remapped_pages?(h: number, outPtr: number, maxCount: number): number;
+	vibe_jit_load_seg?(h: number, sreg: number, selector: number): number;
 }
 
 interface CompiledBatch {
@@ -71,6 +76,7 @@ const ST_CR3_IDX = 72 >> 2;
 const ST_CS_BASE_IDX = 76 >> 2;
 const ST_MODE_FLAGS_IDX = 96 >> 2;
 const ST_MISS_VA_IDX = 100 >> 2;
+const ST_CODE_EPOCH_IDX = 104 >> 2;
 
 const EXIT_BUDGET = 0;
 const EXIT_CHAIN = 1;
@@ -83,14 +89,18 @@ const MODE_IS32 = 1 << 0;
 const MODE_PAGING = 1 << 1;
 const MODE_USER = 1 << 2;
 const MODE_PAE = 1 << 4;
+const MODE_PRIV = 1 << 5;
+const MODE_SSE_OK = 1 << 6;
+const MODE_PM16 = 1 << 7;
+const MODE_IOPL_OK = 1 << 8;
 
-const HOT_THRESHOLD = 4;
-const MAX_COMPILES_PER_SLICE = 24;
+const HOT_THRESHOLD = 16;
+const MAX_COMPILES_PER_SLICE = 4;
 const MAX_CACHED_BATCHES = 4096;
-const MAX_ASYNC_IN_FLIGHT = 12;
-const MAX_SYNC_COMPILES_PER_SLICE = 2;
-const MAX_SYNC_COMPILE_BYTES = 16_384;
-const MAX_PENDING_QUEUE = 128;
+const MAX_ASYNC_IN_FLIGHT = 24;
+const MAX_SYNC_COMPILES_PER_SLICE = 0;
+const MAX_SYNC_COMPILE_BYTES = 24_576;
+const MAX_PENDING_QUEUE = 256;
 const MAX_BLACKLIST = 8192;
 const MAX_HOT_COUNTS = 16384;
 const MAX_MISS_COUNTS = 4096;
@@ -98,10 +108,11 @@ const TLB_MISS_COOLDOWN_THRESHOLD = 4;
 const TLB_MISS_COOLDOWN_STEPS = 64;
 const JIT_CHUNK_INSNS = 131_072;
 const JIT_RUN_BUDGET = 65_536;
-const INTERP_BAIL_INSNS = 2048;
-const INTERP_WARMUP_INSNS = 512;
-const INTERP_SINGLE_BAIL_INSNS = 1;
-const INTERP_SYNC_REJECT_INSNS = 8_192;
+const INTERP_BAIL_INSNS = 8192;
+const INTERP_WARMUP_INSNS = 1024;
+const INTERP_SINGLE_BAIL_INSNS = 8;
+const INTERP_SYNC_REJECT_INSNS = 1024;
+const INTERP_REALMODE_INSNS = 8_192;
 
 export class VibeWasmJitHost {
 	private readonly x: JitCoreExports;
@@ -109,6 +120,7 @@ export class VibeWasmJitHost {
 	private readonly supported: boolean;
 	private statePtr = 0;
 	private scratchPtr = 0;
+	private skipPtr = 0;
 	private nextBatchId = 1;
 	private blocksByCtx = new Map<number, Map<number, BlockEntry>>();
 	private hotCounts = new Map<number, Map<number, number>>();
@@ -122,7 +134,7 @@ export class VibeWasmJitHost {
 	private pageToBatches = new Map<number, Set<CompiledBatch>>();
 	private batches = new Map<number, CompiledBatch>();
 	private useClock = 0;
-	private inFlight = new Map<number, Set<number>>();
+	private inFlight = new Map<number, Map<number, number>>();
 	private inFlightJobs = new Set<PendingCompile>();
 	private pendingQueue: PendingCompile[] = [];
 	private generation = 0;
@@ -132,9 +144,12 @@ export class VibeWasmJitHost {
 	private readonly tlbMissFn: (va: number, isWrite: number) => number;
 	private readonly ioInFn: (port: number, width: number) => number;
 	private readonly ioOutFn: (port: number, val: number, width: number) => number;
+	private readonly flushTlbFn: () => void;
+	private readonly loadSegFn: (sreg: number, sel: number) => number;
 	private enabled = true;
 	private consecutiveSyncRejects = 0;
 	private syncCompilesThisSlice = 0;
+	private pendingTlbFlushCr3 = -1;
 
 	readonly stats: JitStats = {
 		enabled: false,
@@ -162,7 +177,8 @@ export class VibeWasmJitHost {
 		this.stats.enabled = this.supported && this.enabled;
 		if (this.supported) {
 			this.statePtr = x.vibe_jit_state_ptr!(h) >>> 0;
-			this.scratchPtr = x.vibe_alloc(16) >>> 0;
+			this.scratchPtr = x.vibe_alloc(272) >>> 0;
+			this.skipPtr = x.vibe_alloc(2048) >>> 0;
 		}
 		this.tlbMissFn = (va: number, isWrite: number): number => {
 			return this.x.vibe_jit_fill_tlb!(this.h, va >>> 0, isWrite ? 1 : 0);
@@ -172,6 +188,13 @@ export class VibeWasmJitHost {
 		};
 		this.ioOutFn = (port: number, val: number, width: number): number => {
 			return this.x.vibe_jit_io_out ? (this.x.vibe_jit_io_out(this.h, port >>> 0, val >>> 0, width >>> 0) | 0) : 1;
+		};
+		this.flushTlbFn = (): void => {
+			this.pendingTlbFlushCr3 = this.u32()[(this.statePtr >>> 2) + ST_CR3_IDX] >>> 0;
+			this.x.vibe_jit_flush_tlb?.(this.h);
+		};
+		this.loadSegFn = (sreg: number, sel: number): number => {
+			return this.x.vibe_jit_load_seg ? (this.x.vibe_jit_load_seg(this.h, sreg >>> 0, sel & 0xffff) | 0) : 0;
 		};
 	}
 
@@ -188,8 +211,12 @@ export class VibeWasmJitHost {
 		this.disposed = true;
 		this.reset();
 		if (this.scratchPtr) {
-			this.x.vibe_free(this.scratchPtr, 16);
+			this.x.vibe_free(this.scratchPtr, 272);
 			this.scratchPtr = 0;
+		}
+		if (this.skipPtr) {
+			this.x.vibe_free(this.skipPtr, 2048);
+			this.skipPtr = 0;
 		}
 	}
 
@@ -204,10 +231,17 @@ export class VibeWasmJitHost {
 		this.blocksByCtx.clear();
 		this.hotCounts.clear();
 		this.hotCountSize = 0;
+		this.missCounts.clear();
+		this.missCountSize = 0;
+		this.missCooldown.clear();
+		this.missCooldownSize = 0;
 		this.blacklist.clear();
 		this.blacklistSize = 0;
 		this.pageToBatches.clear();
 		this.batches.clear();
+		this.pendingTlbFlushCr3 = -1;
+		this.consecutiveSyncRejects = 0;
+		this.syncCompilesThisSlice = 0;
 		this.x.vibe_jit_flush_code?.(this.h);
 	}
 
@@ -220,23 +254,40 @@ export class VibeWasmJitHost {
 		return this.cachedU32;
 	}
 
-	// Collision-free context key covering mode bits (is32, paging, user/CPL3, PAE),
+	// Collision-free context key covering mode bits (is32, paging, user/CPL3, PAE, priv/CPL0, sseOk),
 	// full 32-byte-aligned CR3 in PAE mode (bits 5..31), 4 KiB-aligned CR3 in non-PAE paging,
-	// and CS paragraph base in 16-bit real mode. Fits within 31 bits (< 2^53 exact integer).
-	private makeCtxKey(modeFlags: number, cr3: number, csBase: number): number {
+	// and CS paragraph base in 16-bit real mode. cr3 is always included so every process
+	// context keeps its own page-table view. Include MODE_PRIV so Ring-1 (WinCE) never shares
+	// Ring-0 CLI/STI/IN/OUT blocks.
+	private makeCtxKey(modeFlags: number, cr3: number, csBase: number, _eip = 0): number {
 		const is32 = (modeFlags & MODE_IS32) !== 0;
 		const paging = (modeFlags & MODE_PAGING) !== 0;
 		const user = (modeFlags & MODE_USER) !== 0;
 		const pae = (modeFlags & MODE_PAE) !== 0;
-		const flags = (is32 ? 1 : 0) | (paging ? 2 : 0) | (user ? 4 : 0) | (pae ? 8 : 0);
+		const priv = (modeFlags & MODE_PRIV) !== 0;
+		const sseOk = (modeFlags & MODE_SSE_OK) !== 0;
+		const pm16 = (modeFlags & MODE_PM16) !== 0;
+		const ioplOk = (modeFlags & MODE_IOPL_OK) !== 0;
+		const flags =
+			(is32 ? 1 : 0) |
+			(paging ? 2 : 0) |
+			(user ? 4 : 0) |
+			(pae ? 8 : 0) |
+			(priv ? 16 : 0) |
+			(sseOk ? 32 : 0) |
+			(pm16 ? 64 : 0) |
+			(ioplOk ? 128 : 0);
 		if (is32) {
 			if (paging) {
 				const base = pae ? (cr3 >>> 5) : (cr3 >>> 12);
-				return base * 16 + flags;
+				return base * 256 + flags;
 			}
 			return flags;
 		}
-		return (csBase >>> 4) * 16 + flags;
+		if (pm16) {
+			return (csBase >>> 0) * 256 + flags;
+		}
+		return (csBase >>> 4) * 256 + flags;
 	}
 
 	private isBlacklisted(ctxKey: number, eipKey: number): boolean {
@@ -253,24 +304,55 @@ export class VibeWasmJitHost {
 	}
 
 	private isInFlight(ctxKey: number, eipKey: number): boolean {
-		const set = this.inFlight.get(ctxKey);
-		return set !== undefined && set.has(eipKey);
+		const map = this.inFlight.get(ctxKey);
+		return map !== undefined && (map.get(eipKey) ?? 0) > 0;
 	}
 
 	private addInFlight(ctxKey: number, eipKey: number): void {
-		let set = this.inFlight.get(ctxKey);
-		if (!set) {
-			set = new Set();
-			this.inFlight.set(ctxKey, set);
+		let map = this.inFlight.get(ctxKey);
+		if (!map) {
+			map = new Map();
+			this.inFlight.set(ctxKey, map);
 		}
-		set.add(eipKey);
+		map.set(eipKey, (map.get(eipKey) ?? 0) + 1);
 	}
 
 	private deleteInFlight(ctxKey: number, eipKey: number): void {
-		const set = this.inFlight.get(ctxKey);
-		if (set && set.delete(eipKey) && set.size === 0) {
-			this.inFlight.delete(ctxKey);
+		const map = this.inFlight.get(ctxKey);
+		if (!map) return;
+		const next = (map.get(eipKey) ?? 0) - 1;
+		if (next > 0) {
+			map.set(eipKey, next);
+		} else {
+			map.delete(eipKey);
+			if (map.size === 0) {
+				this.inFlight.delete(ctxKey);
+			}
 		}
+	}
+
+	private addInFlightJob(job: PendingCompile): void {
+		const is32 = (job.modeFlags & MODE_IS32) !== 0;
+		let addedSeed = false;
+		for (let i = 0; i < job.entries.length; i++) {
+			const eipKey = is32 ? (job.entries[i].eip >>> 0) : (job.entries[i].eip & 0xffff);
+			const ctxKey = this.makeCtxKey(job.modeFlags, job.cr3, job.csBase, eipKey);
+			this.addInFlight(ctxKey, eipKey);
+			if (ctxKey === job.ctxKey && eipKey === job.eipKey) addedSeed = true;
+		}
+		if (!addedSeed) this.addInFlight(job.ctxKey, job.eipKey);
+	}
+
+	private deleteInFlightJob(job: PendingCompile): void {
+		const is32 = (job.modeFlags & MODE_IS32) !== 0;
+		let deletedSeed = false;
+		for (let i = 0; i < job.entries.length; i++) {
+			const eipKey = is32 ? (job.entries[i].eip >>> 0) : (job.entries[i].eip & 0xffff);
+			const ctxKey = this.makeCtxKey(job.modeFlags, job.cr3, job.csBase, eipKey);
+			this.deleteInFlight(ctxKey, eipKey);
+			if (ctxKey === job.ctxKey && eipKey === job.eipKey) deletedSeed = true;
+		}
+		if (!deletedSeed) this.deleteInFlight(job.ctxKey, job.eipKey);
 	}
 
 	private recordTlbMissExit(ctxKey: number, eipKey: number): boolean {
@@ -401,16 +483,25 @@ export class VibeWasmJitHost {
 			}
 		}
 		if (this.pendingQueue.length > 0) {
+			let write = 0;
 			for (let j = 0; j < this.pendingQueue.length; j++) {
 				const job = this.pendingQueue[j];
 				const pages = job.pages;
+				let hit = false;
 				for (let i = 0; i < pages.length; i++) {
 					if (pages[i] === phys) {
-						job.cancelled = true;
+						hit = true;
 						break;
 					}
 				}
+				if (hit) {
+					job.cancelled = true;
+					if (job.generation === this.generation) this.deleteInFlightJob(job);
+				} else {
+					this.pendingQueue[write++] = job;
+				}
 			}
+			this.pendingQueue.length = write;
 		}
 		const set = this.pageToBatches.get(phys);
 		if (set) {
@@ -426,6 +517,34 @@ export class VibeWasmJitHost {
 		this.x.vibe_jit_invalidate_page?.(this.h, phys);
 	}
 
+	// Drops cached JS blocks and pending jobs for cr3 after a guest same-CR3 MOV CR3 flush
+	// so VA->PA remaps (e.g. WinCE slot switches) never execute stale compiled blocks.
+	private invalidateCr3(cr3: number): void {
+		const target = cr3 >>> 0;
+		for (const job of this.inFlightJobs) {
+			if ((job.cr3 >>> 0) === target) job.cancelled = true;
+		}
+		if (this.pendingQueue.length > 0) {
+			let write = 0;
+			for (let j = 0; j < this.pendingQueue.length; j++) {
+				const job = this.pendingQueue[j];
+				if ((job.cr3 >>> 0) === target) {
+					job.cancelled = true;
+					if (job.generation === this.generation) this.deleteInFlightJob(job);
+				} else {
+					this.pendingQueue[write++] = job;
+				}
+			}
+			this.pendingQueue.length = write;
+		}
+		for (const [id, batch] of this.batches) {
+			if ((batch.cr3 >>> 0) === target) {
+				this.batches.delete(id);
+				this.removeBatchReferences(batch);
+			}
+		}
+	}
+
 	private readMetaSnapshot(): { entries: Array<{ eip: number; blockId: number }>; pages: number[] } | null {
 		const metaPtr = this.x.vibe_jit_meta_ptr!(this.h) >>> 0;
 		const metaLen = this.x.vibe_jit_meta_len!(this.h) >>> 0;
@@ -435,6 +554,7 @@ export class VibeWasmJitHost {
 		const mBase = metaPtr >>> 2;
 		const entryCount = view[mBase] >>> 0;
 		const pageCount = view[mBase + 1] >>> 0;
+		if (metaLen < 2 + entryCount * 2 + pageCount) return null;
 		const entries: Array<{ eip: number; blockId: number }> = new Array(entryCount);
 		for (let i = 0; i < entryCount; i++) {
 			entries[i] = {
@@ -464,6 +584,8 @@ export class VibeWasmJitHost {
 				tlb_miss: this.tlbMissFn,
 				io_in: this.ioInFn,
 				io_out: this.ioOutFn,
+				flush_tlb: this.flushTlbFn,
+				load_seg: this.loadSegFn,
 			},
 		});
 		const run = instance.exports.run as (entryId: number, maxInsns: number) => number;
@@ -483,16 +605,16 @@ export class VibeWasmJitHost {
 		this.batches.set(batch.id, batch);
 
 		let firstEntry: BlockEntry | null = null;
-		const ctxKey = this.makeCtxKey(modeFlags, cr3, csBase);
-		let ctxMap = this.blocksByCtx.get(ctxKey);
-		if (!ctxMap) {
-			ctxMap = new Map();
-			this.blocksByCtx.set(ctxKey, ctxMap);
-		}
 		const is32 = (modeFlags & MODE_IS32) !== 0;
 		for (let i = 0; i < entries.length; i++) {
 			const rawEip = entries[i].eip;
 			const eipKey = is32 ? (rawEip >>> 0) : (rawEip & 0xffff);
+			const ctxKey = this.makeCtxKey(modeFlags, cr3, csBase, eipKey);
+			let ctxMap = this.blocksByCtx.get(ctxKey);
+			if (!ctxMap) {
+				ctxMap = new Map();
+				this.blocksByCtx.set(ctxKey, ctxMap);
+			}
 			const entry: BlockEntry = { batch, blockId: entries[i].blockId };
 			ctxMap.set(eipKey, entry);
 			this.blacklistRemove(ctxKey, eipKey);
@@ -534,7 +656,11 @@ export class VibeWasmJitHost {
 		while (this.inFlightJobs.size < MAX_ASYNC_IN_FLIGHT && this.pendingQueue.length > 0) {
 			const job = this.pendingQueue.shift()!;
 			if (job.cancelled || job.generation !== this.generation || this.disposed) {
-				this.deleteInFlight(job.ctxKey, job.eipKey);
+				if (job.generation === this.generation) this.deleteInFlightJob(job);
+				continue;
+			}
+			if (this.blocksByCtx.get(job.ctxKey)?.has(job.eipKey)) {
+				this.deleteInFlightJob(job);
 				continue;
 			}
 			this.launchAsyncCompile(job);
@@ -546,7 +672,7 @@ export class VibeWasmJitHost {
 		WebAssembly.compile(job.bytes as BufferSource).then(
 			(mod) => {
 				this.inFlightJobs.delete(job);
-				this.deleteInFlight(job.ctxKey, job.eipKey);
+				if (job.generation === this.generation) this.deleteInFlightJob(job);
 				if (!this.disposed && !job.cancelled && job.generation === this.generation) {
 					try {
 						this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase);
@@ -559,13 +685,24 @@ export class VibeWasmJitHost {
 			},
 			() => {
 				this.inFlightJobs.delete(job);
-				this.deleteInFlight(job.ctxKey, job.eipKey);
+				if (job.generation === this.generation) this.deleteInFlightJob(job);
 				if (!this.disposed && job.generation === this.generation) {
 					this.stats.compileErrors++;
 					this.blacklistKey(job.ctxKey, job.eipKey);
 				}
 				this.drainPendingQueue();
 			}
+		);
+	}
+
+	private canQueueCompile(): boolean {
+		if (typeof WebAssembly.compile !== 'function' || this.batches.size === 0) {
+			return true;
+		}
+		return (
+			this.syncCompilesThisSlice < MAX_SYNC_COMPILES_PER_SLICE ||
+			this.inFlightJobs.size < MAX_ASYNC_IN_FLIGHT ||
+			this.pendingQueue.length < MAX_PENDING_QUEUE
 		);
 	}
 
@@ -579,6 +716,9 @@ export class VibeWasmJitHost {
 	): BlockEntry | null {
 		if (!this.scratchPtr) return null;
 		if (this.isInFlight(ctxKey, eipKey)) return null;
+		if (!this.canQueueCompile()) {
+			return null;
+		}
 
 		const mem32 = this.u32();
 		const seedOff = this.scratchPtr >>> 2;
@@ -586,7 +726,38 @@ export class VibeWasmJitHost {
 		mem32[seedOff] = eip >>> 0;
 		mem32[outLenOff] = 0;
 
-		const wasmPtr = this.x.vibe_jit_compile_batch!(this.h, this.scratchPtr, 1, this.scratchPtr + 4) >>> 0;
+		let wasmPtr = 0;
+		const ctxBlocks = this.blocksByCtx.get(ctxKey);
+		// Skip cross-batch BFS dedup on single-context small loops (e.g. win95: ~900 blocks) so
+		// tight loops pack into fewer modules (155 -> 290 eff MIPS). Multi-context WinCE guests
+		// (e.g. wince211: 3 contexts at 166..337 live blocks each, 4,702+ compiled blocks) never
+		// reach 1,024 per ctxKey, so also enable dedup once >= 2 contexts exist and total >= 1,024.
+		if (this.x.vibe_jit_compile_batch_dedup && this.skipPtr && ((ctxBlocks?.size ?? 0) >= 1024 || (this.blocksByCtx.size >= 2 && this.stats.compiledBlocks >= 1024))) {
+			const skipOff = this.skipPtr >>> 2;
+			const seedU = eip >>> 0;
+			const seedPage = seedU & ~0xfff;
+			const lo = seedU > 0x4000 ? seedU - 0x4000 : 0;
+			const hi = seedU <= 0xffffbfff ? seedU + 0x4000 : 0xffffffff;
+			let skipCount = 0;
+			const fillFrom = (iter: Iterable<number> | undefined, samePageOnly: boolean) => {
+				if (!iter || skipCount >= 512) return;
+				for (const k of iter) {
+					if (skipCount >= 512) break;
+					if (k === seedU || k < lo || k > hi) continue;
+					if (samePageOnly && (k & ~0xfff) !== seedPage) continue;
+					if (!samePageOnly && (k & ~0xfff) === seedPage) continue;
+					mem32[skipOff + skipCount++] = k >>> 0;
+				}
+			};
+			const ctxInFlight = this.inFlight.get(ctxKey);
+			fillFrom(ctxBlocks?.keys(), true);
+			fillFrom(ctxInFlight?.keys(), true);
+			fillFrom(ctxBlocks?.keys(), false);
+			fillFrom(ctxInFlight?.keys(), false);
+			wasmPtr = this.x.vibe_jit_compile_batch_dedup(this.h, this.scratchPtr, 1, this.skipPtr, skipCount, this.scratchPtr + 4) >>> 0;
+		} else {
+			wasmPtr = this.x.vibe_jit_compile_batch!(this.h, this.scratchPtr, 1, this.scratchPtr + 4) >>> 0;
+		}
 		const wasmLen = this.u32()[outLenOff] >>> 0;
 		if (!wasmPtr || !wasmLen) {
 			this.blacklistKey(ctxKey, eipKey);
@@ -605,6 +776,8 @@ export class VibeWasmJitHost {
 			!(bytes.length <= MAX_SYNC_COMPILE_BYTES && this.syncCompilesThisSlice < MAX_SYNC_COMPILES_PER_SLICE);
 		if (useAsync) {
 			if (this.inFlightJobs.size >= MAX_ASYNC_IN_FLIGHT && this.pendingQueue.length >= MAX_PENDING_QUEUE) {
+				// Consume a sync slot so oversized modules do not re-emit endlessly while the async queue is full.
+				this.syncCompilesThisSlice++;
 				return null;
 			}
 			const job: PendingCompile = {
@@ -619,7 +792,7 @@ export class VibeWasmJitHost {
 				generation: this.generation,
 				cancelled: false,
 			};
-			this.addInFlight(ctxKey, eipKey);
+			this.addInFlightJob(job);
 			if (this.inFlightJobs.size < MAX_ASYNC_IN_FLIGHT) {
 				this.launchAsyncCompile(job);
 			} else {
@@ -660,7 +833,7 @@ export class VibeWasmJitHost {
 			const remMs = deadline - now;
 			if (remMs <= 0) break;
 			if (this.x.vibe_is_halted(this.h)) {
-				const n = this.x.vibe_run_ms(this.h, maxInsns - total, remMs) >>> 0;
+				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, 16), remMs) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 				if (this.x.vibe_is_halted(this.h)) break;
@@ -670,7 +843,7 @@ export class VibeWasmJitHost {
 
 			if (this.x.vibe_jit_sync_in!(this.h) === 0) {
 				this.consecutiveSyncRejects++;
-				const step = this.consecutiveSyncRejects >= 2 ? INTERP_SYNC_REJECT_INSNS : INTERP_BAIL_INSNS;
+				const step = INTERP_SYNC_REJECT_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), remMs) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
@@ -682,13 +855,28 @@ export class VibeWasmJitHost {
 
 			const sBase = this.statePtr >>> 2;
 			let view = this.u32();
+			// Drain physical code pages dirtied by vibe-cpu interpreter or DMA writes before running cached blocks.
+			if (view[sBase + ST_CODE_EPOCH_IDX] !== 0 && this.x.vibe_jit_take_dirty_pages && this.scratchPtr) {
+				const outPtr = this.scratchPtr + 16;
+				const outOff = outPtr >>> 2;
+				while (true) {
+					const cnt = this.x.vibe_jit_take_dirty_pages(this.h, outPtr, 64) >>> 0;
+					if (cnt === 0) break;
+					view = this.u32();
+					for (let i = 0; i < cnt; i++) {
+						this.invalidatePhysPage(view[outOff + i] >>> 0);
+					}
+					if (cnt < 64) break;
+				}
+				view = this.u32();
+			}
 			let eip = view[sBase + ST_EIP_IDX] >>> 0;
 			const modeFlags = view[sBase + ST_MODE_FLAGS_IDX] >>> 0;
 			// Keep 16-bit real mode on the interpreter: DOS/Win16 guests share 4 KiB pages
 			// across code, stack, and DMA buffers, and cached WASM blocks go stale/corrupt.
-			if ((modeFlags & MODE_IS32) === 0) {
+			if ((modeFlags & (MODE_IS32 | MODE_PM16)) === 0) {
 				this.consecutiveSyncRejects++;
-				const step = this.consecutiveSyncRejects >= 2 ? INTERP_SYNC_REJECT_INSNS : INTERP_BAIL_INSNS;
+				const step = this.consecutiveSyncRejects >= 2 ? INTERP_REALMODE_INSNS : INTERP_BAIL_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), remMs) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
@@ -699,13 +887,13 @@ export class VibeWasmJitHost {
 			const cr3 = view[sBase + ST_CR3_IDX] >>> 0;
 			const csBase = view[sBase + ST_CS_BASE_IDX] >>> 0;
 
-			const ctxKey = this.makeCtxKey(modeFlags, cr3, csBase);
+			const ctxKey = this.makeCtxKey(modeFlags, cr3, csBase, eip);
 			let ctxMap = this.blocksByCtx.get(ctxKey);
 			const inMissCooldown = this.consumeMissCooldown(ctxKey, eip);
 			let entry = inMissCooldown ? null : (ctxMap?.get(eip) ?? null);
 
-			if (!entry && !inMissCooldown && compiles < MAX_COMPILES_PER_SLICE) {
-				if (!this.isBlacklisted(ctxKey, eip) && this.bumpHotCount(ctxKey, eip)) {
+			if (!entry && !inMissCooldown && compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile()) {
+				if (!this.isBlacklisted(ctxKey, eip) && !this.isInFlight(ctxKey, eip) && this.bumpHotCount(ctxKey, eip)) {
 					compiles++;
 					entry = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
 					if (entry) ctxMap = this.blocksByCtx.get(ctxKey);
@@ -713,7 +901,8 @@ export class VibeWasmJitHost {
 			}
 
 			if (!entry) {
-				const step = !inMissCooldown && !this.isBlacklisted(ctxKey, eip) ? INTERP_WARMUP_INSNS : INTERP_BAIL_INSNS;
+				const compileQueueFull = !this.canQueueCompile();
+				const step = !inMissCooldown && !compileQueueFull && !this.isBlacklisted(ctxKey, eip) ? INTERP_WARMUP_INSNS : INTERP_BAIL_INSNS;
 				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), Math.min(remMs, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
@@ -739,18 +928,20 @@ export class VibeWasmJitHost {
 				sliceExecuted += ran;
 
 				if (reason === EXIT_CHAIN) {
-					const next = ctxMap?.get(eip);
+					const nextCtxKey = this.makeCtxKey(modeFlags, cr3, csBase, eip);
+					const nextCtxMap = nextCtxKey === ctxKey ? ctxMap : this.blocksByCtx.get(nextCtxKey);
+					const next = nextCtxMap?.get(eip);
 					if (next) {
 						this.stats.chains++;
 						entry = next;
 						continue;
 					}
-					if (compiles < MAX_COMPILES_PER_SLICE) {
-						if (!this.isBlacklisted(ctxKey, eip) && this.bumpHotCount(ctxKey, eip)) {
+					if (compiles < MAX_COMPILES_PER_SLICE && this.canQueueCompile()) {
+						if (!this.isBlacklisted(nextCtxKey, eip) && !this.isInFlight(nextCtxKey, eip) && this.bumpHotCount(nextCtxKey, eip)) {
 							compiles++;
-							const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase, ctxKey, eip);
+							const compiled = this.compileFromSeed(eip, modeFlags, cr3, csBase, nextCtxKey, eip);
 							if (compiled) {
-								ctxMap = this.blocksByCtx.get(ctxKey);
+								if (nextCtxKey === ctxKey) ctxMap = this.blocksByCtx.get(ctxKey);
 								this.stats.chains++;
 								entry = compiled;
 								continue;
@@ -763,8 +954,12 @@ export class VibeWasmJitHost {
 					// so pending IRQs and timer ticks are delivered promptly instead of chaining.
 					break;
 				} else if (reason === EXIT_SMC) {
-					const phys = view[sBase + ST_MISS_VA_IDX] >>> 0;
-					this.invalidatePhysPage(phys);
+					// Let the interpreter perform the write and let vibe_jit_take_dirty_pages verify
+					// whether compiled code bytes actually changed before evicting mixed code+data pages.
+					if (!this.x.vibe_jit_take_dirty_pages) {
+						const phys = view[sBase + ST_MISS_VA_IDX] >>> 0;
+						this.invalidatePhysPage(phys);
+					}
 					break;
 				} else if (reason === EXIT_TLB_MISS_R || reason === EXIT_TLB_MISS_W) {
 					this.stats.bails++;
@@ -776,12 +971,37 @@ export class VibeWasmJitHost {
 					break;
 				} else if (reason === EXIT_BAIL) {
 					this.stats.bails++;
-					if (this.recordTlbMissExit(ctxKey, eip) || (entryEip !== eip && this.recordTlbMissExit(ctxKey, entryEip))) {
-						tlbMissTripped = true;
-					}
+					// Do not poison caller entryEip or trigger 64x2048-insn interp cooldown on EXIT_BAIL:
+					// hot VMM/kernel bail sites are single-instruction transitions, not MMIO loops.
 					break;
 				} else {
 					break;
+				}
+			}
+
+			if (this.pendingTlbFlushCr3 !== -1) {
+				const flushedCr3 = this.pendingTlbFlushCr3;
+				this.pendingTlbFlushCr3 = -1;
+				if (this.x.vibe_jit_take_remapped_pages && this.scratchPtr) {
+					const outPtr = this.scratchPtr + 16;
+					const outOff = outPtr >>> 2;
+					let needFull = false;
+					while (true) {
+						const cnt = this.x.vibe_jit_take_remapped_pages(this.h, outPtr, 64) >>> 0;
+						if (cnt === 0xffff_ffff) {
+							needFull = true;
+							break;
+						}
+						if (cnt === 0) break;
+						view = this.u32();
+						for (let i = 0; i < cnt; i++) {
+							this.invalidatePhysPage(view[outOff + i] >>> 0);
+						}
+						if (cnt < 64) break;
+					}
+					if (needFull) this.invalidateCr3(flushedCr3);
+				} else {
+					this.invalidateCr3(flushedCr3);
 				}
 			}
 
@@ -808,6 +1028,15 @@ export class VibeWasmJitHost {
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
+				now = performance.now();
+			} else {
+				// Step 1 instruction in vibe-cpu after EXIT_BUDGET or EXIT_CHAIN cache misses so
+				// board timers (PIT/RTC/APIC) and pending IRQs always advance during pure-JIT loops.
+				const remAfter = deadline - now;
+				if (remAfter <= 0 || total >= maxInsns) break;
+				const n = this.x.vibe_run_ms(this.h, 1, Math.min(remAfter, 0.5)) >>> 0;
+				total += n;
+				this.stats.interpInsns += n;
 				now = performance.now();
 			}
 		}

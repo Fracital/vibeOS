@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use base64::Engine;
 use serde_json::{Value, json};
 
-use crate::device::{DevCtx, Device};
+use crate::device::{DevCtx, Device, IrqSource};
 use crate::disk::FastU64BuildHasher;
 use crate::ide::{IdeBlockDevice, SECTOR};
 
@@ -71,6 +71,7 @@ pub struct AhciController {
 	cow_max_lba: u64,
 	ncq_error: Option<NcqError>,
 	halted: bool,
+	irq_asserted: bool,
 	remapped: bool,
 	/// Reusable scratch buffer for unaligned or out-of-RAM PRDT transfers.
 	scratch: Vec<u8>,
@@ -127,6 +128,7 @@ impl AhciController {
 			cow_max_lba: 0,
 			ncq_error: None,
 			halted: false,
+			irq_asserted: false,
 			remapped: false,
 			scratch: Vec::new(),
 		}
@@ -190,6 +192,7 @@ impl AhciController {
 		self.px_ci = 0;
 		self.ncq_error = None;
 		self.halted = false;
+		self.irq_asserted = false;
 	}
 
 	fn update_interrupt(&mut self, ctx: &mut DevCtx) {
@@ -198,8 +201,13 @@ impl AhciController {
 		} else {
 			self.is &= !1;
 		}
-		if self.ghc & GHC_IE != 0 && self.is & 1 != 0 {
-			ctx.irq.raise(self.irq);
+		let want = self.ghc & GHC_IE != 0 && self.is & 1 != 0;
+		if want && !self.irq_asserted {
+			self.irq_asserted = true;
+			ctx.irq.raise_from(IrqSource::Ahci, self.irq);
+		} else if !want && self.irq_asserted {
+			self.irq_asserted = false;
+			ctx.irq.lower_from(IrqSource::Ahci, self.irq);
 		}
 	}
 
@@ -233,13 +241,21 @@ impl AhciController {
 		match offset & 0xFFC {
 			0x04 => {
 				if v & GHC_HR != 0 {
+					// Drop the asserted IRQ line before reset clears irq_asserted so winload->msahci
+					// HBA resets never strand IRQ 11 high in IrqSink.
+					if self.irq_asserted {
+						ctx.irq.lower_from(IrqSource::Ahci, self.irq);
+					}
 					self.reset();
 					return;
 				}
 				self.ghc = (v & (GHC_AE | GHC_IE)) | GHC_AE;
 				self.update_interrupt(ctx);
 			}
-			0x08 => self.is &= !v,
+			0x08 => {
+				self.is &= !v;
+				self.update_interrupt(ctx);
+			}
 			0x100 => self.px_clb = v & 0xFFFF_FC00,
 			0x104 => self.px_clbu = v,
 			0x108 => self.px_fb = v & 0xFFFF_FF00,
@@ -291,7 +307,10 @@ impl AhciController {
 					self.px_ssts = SSTS_PRESENT_ACTIVE;
 					self.px_sig = SIG_ATA;
 					self.px_tfd = 0x50;
-					self.write_d2h(ctx, 0x50, 0, 1, 0, false);
+					// AHCI 1.2 section 10.1.2: only post D2H Register FIS into PxFB when FRE is set.
+					if self.px_cmd & PXCMD_FRE != 0 {
+						self.write_d2h(ctx, 0x50, 0, 1, 0, false);
+					}
 				}
 			}
 			0x130 => self.px_serr &= !v,
@@ -1062,5 +1081,47 @@ mod tests {
 		let mut ahci2 = AhciController::default();
 		ahci2.import(&state);
 		assert_eq!(ahci2.export()["cowSectors"], state["cowSectors"]);
+	}
+
+	#[test]
+	fn ghc_hr_lowers_irq_and_comreset_gates_d2h_on_fre() {
+		let img = vec![0u8; 8 * SECTOR];
+		let mut ahci = AhciController::default();
+		ahci.attach_drive(Some(Box::new(MemoryBlockDevice::new(img, true))));
+		let mut ram = vec![0u8; 0x8000];
+		let mut irq = IrqSink::default();
+		let clb = 0x1000u32;
+		let fb = 0x2000u32;
+		let ctba = 0x3000u32;
+		let buf = 0x4000u32;
+		let mut fis = [0u8; 20];
+		fis[0] = 0x27;
+		fis[1] = 0x80;
+		fis[2] = 0xEC; // IDENTIFY
+		setup_cmd(&mut ram, clb, 0, ctba, 1, &fis, buf, SECTOR as u32);
+		{
+			let mut ctx = DevCtx { mem: PhysMem { ram: &mut ram }, irq: &mut irq, dma: None, now_ns: 0 };
+			ahci.write32(&mut ctx, 0x04, GHC_AE | GHC_IE);
+			ahci.write32(&mut ctx, 0x100, clb);
+			ahci.write32(&mut ctx, 0x108, fb);
+			ahci.write32(&mut ctx, 0x114, PXIS_DHRS);
+			ahci.write32(&mut ctx, 0x118, PXCMD_FRE | PXCMD_ST);
+			ahci.write32(&mut ctx, 0x138, 1);
+			assert!(ahci.irq_asserted);
+			// GHC.HR must lower IrqSource::Ahci before clearing irq_asserted.
+			ahci.write32(&mut ctx, 0x04, GHC_HR);
+			assert!(!ahci.irq_asserted);
+			// COMRESET with FRE=0 must not overwrite PxFB.
+			ctx.mem.ram[(fb + 0x40) as usize] = 0xAA;
+			ahci.write32(&mut ctx, 0x108, fb);
+			ahci.write32(&mut ctx, 0x12C, 1);
+			ahci.write32(&mut ctx, 0x12C, 0);
+			assert_eq!(ctx.mem.ram[(fb + 0x40) as usize], 0xAA);
+			// COMRESET with FRE=1 posts the D2H Register FIS.
+			ahci.write32(&mut ctx, 0x118, PXCMD_FRE);
+			ahci.write32(&mut ctx, 0x12C, 1);
+			ahci.write32(&mut ctx, 0x12C, 0);
+			assert_eq!(ctx.mem.ram[(fb + 0x40) as usize], 0x34);
+		}
 	}
 }

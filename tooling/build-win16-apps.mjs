@@ -241,14 +241,14 @@ cmd_str: .asciz "${escAsmStr(cmdLine)}"
  * packets from GetClientRect + ClientToScreen on WM_MOVE/WM_SIZE/WM_SHOWWINDOW/WM_ACTIVATE
  * and HWND_DESTROY on WM_DESTROY before PostQuitMessage(0).
  */
-export function buildWin16HostExe(appId, win3x = true) {
+export function buildWin16HostExe(appId, win3x = true, useDefaultPos = win3x) {
 	const safeId = escAsmStr(appId).slice(0, 112);
 	const modName = sanitizeModName(appId);
 	const className = `VW16_${modName}`;
 	const titleStr = escAsmStr(appId).slice(0, 48);
 	// Win 1.01 tiles windows when x/y/w/h are 0; Win 2.0+ uses CW_USEDEFAULT (0x8000).
-	const defX = win3x ? '0x8000' : '0x0000';
-	const defW = win3x ? '0x8000' : '0x0000';
+	const defX = useDefaultPos ? '0x8000' : '0x0000';
+	const defW = useDefaultPos ? '0x8000' : '0x0000';
 	const asm = `
 .code16
 .section .text
@@ -317,6 +317,8 @@ _start:
     FCALL 3, 124                # UpdateWindow(hwnd)
 
     # Mark visible and send initial HWND_SYNC packet
+    pushw g_hwnd
+    call emit_hwnd_meta_appid
     orb $0x01, g_flags
     pushw g_hwnd
     pushw $1
@@ -434,6 +436,67 @@ emit_hwnd_sync:
     popw %si
     popw %bp
     ret $4
+
+# emit_hwnd_meta_appid(WORD hwnd [sp+2]) - emits opcode=3 (HWND_META_CHUNK, kind=0 appId) on 0x051C
+emit_hwnd_meta_appid:
+    pushw %bp
+    movw %sp, %bp
+    pushw %si
+    pushw %di
+    pushw %dx
+    pushw %cx
+    pushw %bx
+    pushw %ax
+    cld
+    movw $app_id, %si
+    xorw %di, %di               # seq = 0..7
+.Lehm_chunk:
+    movb $0x56, pkt_buf+0
+    movb $0x01, pkt_buf+1
+    movb $0x03, pkt_buf+2       # HWND_META_CHUNK
+    movw %di, %ax
+    movb %al, pkt_buf+3         # seq (kind=0 appId, final=0)
+    movw 4(%bp), %ax
+    movw %ax, pkt_buf+4
+    movw $0, pkt_buf+6
+    xorw %bx, %bx               # chunk byte index 0..7
+.Lehm_fill:
+    testb $0x20, pkt_buf+3
+    jnz .Lehm_zero
+    lodsb
+    testb %al, %al
+    jnz .Lehm_store
+    orb $0x20, pkt_buf+3        # final=1 at NUL terminator
+.Lehm_zero:
+    xorb %al, %al
+.Lehm_store:
+    movb %al, pkt_buf+8(%bx)
+    incw %bx
+    cmpw $8, %bx
+    jb .Lehm_fill
+    movw $0x051c, %dx
+    pushw %si
+    movw $pkt_buf, %si
+    movw $16, %cx
+.Lehm_out:
+    lodsb
+    outb %al, %dx
+    loop .Lehm_out
+    popw %si
+    testb $0x20, pkt_buf+3
+    jnz .Lehm_done
+    incw %di
+    cmpw $8, %di
+    jb .Lehm_chunk
+.Lehm_done:
+    popw %ax
+    popw %bx
+    popw %cx
+    popw %dx
+    popw %di
+    popw %si
+    popw %bp
+    ret $2
 
 # Far Pascal WndProc(HWND [bp+14], WORD msg [bp+12], WORD wParam [bp+10], DWORD lParam [bp+6])
 wnd_proc:
@@ -593,13 +656,14 @@ export function buildWin16AppForId(appId, edition = 'win31') {
 	if (hit) return hit;
 
 	const win3x = edition === 'win30' || edition === 'win31';
+	const useDefaultPos = edition === 'win203' || win3x;
 	let buf;
 	if (edition === 'win31' && WINEXEC_WIN31[appId]) {
 		buf = buildWin16WinExecExe(WINEXEC_WIN31[appId], true);
 	} else if (edition === 'win30' && WINEXEC_WIN30[appId]) {
 		buf = buildWin16WinExecExe(WINEXEC_WIN30[appId], true);
 	} else {
-		buf = buildWin16HostExe(appId, win3x);
+		buf = buildWin16HostExe(appId, win3x, useDefaultPos);
 	}
 
 	if (buf.length > 2048) {

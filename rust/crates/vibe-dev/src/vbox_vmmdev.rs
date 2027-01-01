@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::device::{DevCtx, Device, IrqSink};
+use crate::device::{DevCtx, Device, IrqSink, IrqSource};
 use crate::snapshot::num;
 
 pub const VENDOR_ID: u16 = 0x80EE;
@@ -50,6 +50,7 @@ pub struct VBoxVmmDev {
 	pub io_base: u16,
 	pub mmio_base: u32,
 	pub irq: u8,
+	irq_asserted: bool,
 	remapped: bool,
 
 	pub host_events: u32,
@@ -91,6 +92,7 @@ impl VBoxVmmDev {
 			io_base: io_base & 0xFFE0,
 			mmio_base,
 			irq: irq & 0x0F,
+			irq_asserted: false,
 			remapped: false,
 			host_events: 0,
 			guest_filter_mask: 0,
@@ -138,6 +140,7 @@ impl VBoxVmmDev {
 	pub fn reset(&mut self) {
 		self.host_events = 0;
 		self.guest_filter_mask = 0;
+		self.irq_asserted = false;
 		self.mouse_features = 0;
 		self.pointer_flags = 0;
 		self.pointer_hot_x = 0;
@@ -158,9 +161,14 @@ impl VBoxVmmDev {
 		(self.host_events & self.guest_filter_mask) != 0
 	}
 
-	fn raise_irq_if_pending(&self, irq: &mut IrqSink) {
-		if self.has_filtered_events() {
-			irq.raise(self.irq);
+	fn raise_irq_if_pending(&mut self, irq: &mut IrqSink) {
+		let want = self.has_filtered_events();
+		if want && !self.irq_asserted {
+			self.irq_asserted = true;
+			irq.raise_from(IrqSource::VmmDev, self.irq);
+		} else if !want && self.irq_asserted {
+			self.irq_asserted = false;
+			irq.lower_from(IrqSource::VmmDev, self.irq);
 		}
 	}
 
@@ -270,6 +278,7 @@ impl VBoxVmmDev {
 				} else {
 					ctx.mem.w32(req_phys.wrapping_add(24), self.host_events);
 					self.host_events = 0;
+					self.raise_irq_if_pending(ctx.irq);
 				}
 			}
 			REQ_CTL_GUEST_FILTER_MASK => {
@@ -311,6 +320,7 @@ impl VBoxVmmDev {
 					ctx.mem.w32(req_phys.wrapping_add(32), self.display_bpp);
 					if ack != 0 {
 						self.host_events &= !(EVENT_DISPLAY_CHANGE_REQUEST | EVENT_DISPLAY_CHANGE_REQUEST2);
+						self.raise_irq_if_pending(ctx.irq);
 					}
 				}
 			}
@@ -340,6 +350,7 @@ impl VBoxVmmDev {
 					ctx.mem.w32(req_phys.wrapping_add(40), self.display_index);
 					if ack != 0 {
 						self.host_events &= !(EVENT_DISPLAY_CHANGE_REQUEST | EVENT_DISPLAY_CHANGE_REQUEST2);
+						self.raise_irq_if_pending(ctx.irq);
 					}
 				}
 			}
@@ -401,6 +412,7 @@ impl VBoxVmmDev {
 		self.additions_build = num(v, "additionsBuild") as u32;
 		self.additions_revision = num(v, "additionsRevision") as u32;
 		self.additions_features = num(v, "additionsFeatures") as u32;
+		self.irq_asserted = self.has_filtered_events();
 	}
 }
 

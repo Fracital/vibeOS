@@ -24,7 +24,7 @@ const R9: usize = 9;
 use crate::guest_windows::{self, Paging};
 use crate::machine::Hw;
 use crate::ram::Ram;
-use crate::svga::{VBE_DYNAMIC_MODE_16BPP, VBE_DYNAMIC_MODE_32BPP};
+use crate::svga::{VBE_DYNAMIC_MODE_16BPP, VBE_DYNAMIC_MODE_32BPP, VBE_DYNAMIC_MODE_32BPP_ALT};
 
 /// Callback IDs for `FE 38 id` traps owned by `DisplayResizer`.
 pub const CB_DISPLAY_RESIZE: u8 = 0xC1;
@@ -43,6 +43,7 @@ const DISP_CHANGE_BADMODE: i32 = -2;
 const DISP_CHANGE_BADPARAM: i32 = -5;
 
 const WM_DISPLAYCHANGE: u64 = 0x007E;
+const WM_THEMECHANGED: u64 = 0x031A;
 const LVM_ARRANGE: u64 = 0x1016;
 const SPI_SETWORKAREA: u64 = 0x002F;
 
@@ -270,10 +271,13 @@ impl User32ShellApi {
 	}
 
 	fn notify_va(&self) -> u64 {
-		if self.send_notify_msg_va != 0 {
-			self.send_notify_msg_va
-		} else {
+		// Prefer PostMessageW/A: SendNotifyMessageW runs synchronously when called on
+		// the target window owning thread (Explorer.EXE), stalling NotifyTray for ~1.4M insns.
+		// All callers (WM_DISPLAYCHANGE, LVM_ARRANGE) pass integer wParam/lParam only.
+		if self.post_msg_va != 0 {
 			self.post_msg_va
+		} else {
+			self.send_notify_msg_va
 		}
 	}
 }
@@ -324,6 +328,7 @@ enum ShellStep {
 	ClearWallpaper,
 	RestoreWallpaper,
 	RedrawAfterWallpaper,
+	NotifyTrayTheme,
 	RedrawTray,
 	Done,
 }
@@ -922,7 +927,7 @@ impl DisplayResizer {
 		{
 			let skip_nt4 = (cpu.sys.efer & 0x400) != 0
 				|| self.target.as_ref().is_some_and(|t| t.is_64bit || t.base_va == 0x77A2_0000)
-				|| hw.ram.len() > 512 * 1024 * 1024;
+				|| hw.ram.total_size() > 512 * 1024 * 1024;
 			self.mode_cache = scan_guest_dynamic_modes_with_opts(&hw.ram, hw.svga.lfb_base, skip_nt4);
 			if self.mode_cache.vbemp_nt4_pair.is_some()
 				&& self.mode_cache.initial_nt4_dim.is_none()
@@ -984,7 +989,7 @@ impl DisplayResizer {
 
 		if self.mode_cache.is_empty() && !self.mode_cache.scanned_once && hw.ram.len() <= MAX_PHYS_SCAN_RAM {
 			let skip_nt4 = self.target.as_ref().is_some_and(|t| t.is_64bit || t.base_va == 0x77A2_0000)
-				|| hw.ram.len() > 512 * 1024 * 1024;
+				|| hw.ram.total_size() > 512 * 1024 * 1024;
 			self.mode_cache = scan_guest_dynamic_modes_with_opts(&hw.ram, lfb_base, skip_nt4);
 		}
 		// On NT 4.0, alternate between slot 9 and slot 10 on consecutive resizes so vbemp.sys
@@ -1859,12 +1864,14 @@ impl DisplayResizer {
 						state.step = ShellStep::SetWorkArea;
 					}
 					ShellStep::SetWorkArea => {
-						state.step = if state.hwnd_tray != 0 { ShellStep::NotifyTray } else { ShellStep::FindProgman };
-					}
-					ShellStep::NotifyTray => {
-						state.step = ShellStep::PosTray;
+						// Position Shell_TrayWnd before WM_DISPLAYCHANGE so TrayNotifyWnd computes its
+						// right-edge offset against the new width instead of leaving a black 95px gap.
+						state.step = if state.hwnd_tray != 0 { ShellStep::PosTray } else { ShellStep::FindProgman };
 					}
 					ShellStep::PosTray => {
+						state.step = ShellStep::NotifyTray;
+					}
+					ShellStep::NotifyTray => {
 						state.step = ShellStep::FindProgman;
 					}
 					ShellStep::FindProgman => {
@@ -1982,6 +1989,9 @@ impl DisplayResizer {
 						state.step = ShellStep::RedrawAfterWallpaper;
 					}
 					ShellStep::RedrawAfterWallpaper => {
+						state.step = ShellStep::NotifyTrayTheme;
+					}
+					ShellStep::NotifyTrayTheme => {
 						state.step = ShellStep::RedrawTray;
 					}
 					ShellStep::RedrawTray | ShellStep::Done => {
@@ -2380,7 +2390,7 @@ fn dispatch_shell_step(
 			}
 			ShellStep::SetWorkArea => {
 				if shell.system_params_info_va == 0 {
-					st.step = if st.hwnd_tray != 0 { ShellStep::NotifyTray } else { ShellStep::FindProgman };
+					st.step = if st.hwnd_tray != 0 { ShellStep::PosTray } else { ShellStep::FindProgman };
 					continue;
 				}
 				let work_h = if st.hwnd_tray != 0 {
@@ -2394,7 +2404,7 @@ fn dispatch_shell_step(
 				rect[8..12].copy_from_slice(&(w as i32).to_le_bytes());
 				rect[12..16].copy_from_slice(&(work_h as i32).to_le_bytes());
 				if !write_guest_virt(cpu, hw, rect_va, &rect) {
-					st.step = if st.hwnd_tray != 0 { ShellStep::NotifyTray } else { ShellStep::FindProgman };
+					st.step = if st.hwnd_tray != 0 { ShellStep::PosTray } else { ShellStep::FindProgman };
 					continue;
 				}
 				return dispatch_win32_call(
@@ -2420,7 +2430,7 @@ fn dispatch_shell_step(
 						&[hwnd, WM_DISPLAYCHANGE, bpp, lparam, SMTO_ABORTIFHUNG, SMTO_TIMEOUT_MS, rect_va],
 					);
 				}
-				st.step = ShellStep::PosTray;
+				st.step = ShellStep::FindProgman;
 				continue;
 			}
 			ShellStep::PosTray => {
@@ -2432,9 +2442,9 @@ fn dispatch_shell_step(
 				let tb_y = h.saturating_sub(tb_h);
 				let hwnd = st.hwnd_tray;
 				let swp_tray = SWP_NOACTIVATE
+					| SWP_NOREDRAW
 					| SWP_SHOWWINDOW
 					| SWP_FRAMECHANGED
-					| SWP_NOSENDCHANGING
 					| SWP_ASYNCWINDOWPOS;
 				return dispatch_win32_call(
 					cpu,
@@ -2616,7 +2626,9 @@ fn dispatch_shell_step(
 				);
 			}
 			ShellStep::QueryWallpaper => {
-				let skip_wp = is_win9x || is_reactos_or_vista_plus(user32_base, saved.is_64bit);
+				// Skip XP ClearWallpaper/RestoreWallpaper reload: Bliss.bmp RestoreWallpaper fails
+				// (ret=0) on 1024x768 and times out (253 ms / 3.69M insns) on 1280x720.
+				let skip_wp = is_win9x || is_reactos_or_vista_plus(user32_base, saved.is_64bit) || matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
 				if skip_wp || shell.system_params_info_va == 0 {
 					st.step = ShellStep::RedrawAfterWallpaper;
 					continue;
@@ -2696,6 +2708,25 @@ fn dispatch_shell_step(
 					&[0, 0, 0, rdw_shell],
 				);
 			}
+			ShellStep::NotifyTrayTheme => {
+				// XP Shell_TrayWnd (x=99..103) and TrayNotifyWnd (x=W-95..W-1) both turn pure black
+				// (0,0,0) after ChangeDisplaySettingsW even when HLE is off or running under KVM, while
+				// Start and ReBarWindow32 repaint cleanly. Post non-blocking WM_THEMECHANGED on XP so
+				// uxtheme discards and recreates the invalidated Luna taskbar surfaces.
+				let is_xp = !saved.is_64bit && matches!(user32_base, 0x7E41_0000 | 0x77D4_0000);
+				if !is_xp || st.hwnd_tray == 0 || shell.post_msg_va == 0 {
+					st.step = ShellStep::RedrawTray;
+					continue;
+				}
+				let hwnd_tray = st.hwnd_tray;
+				return dispatch_win32_call(
+					cpu,
+					hw,
+					saved,
+					shell.post_msg_va,
+					&[hwnd_tray, WM_THEMECHANGED, 0, 0],
+				);
+			}
 			ShellStep::RedrawTray => {
 				let target_hwnd = if st.hwnd_tray != 0 { st.hwnd_tray } else { st.hwnd_progman };
 				if shell.redraw_window_va == 0 || target_hwnd == 0 {
@@ -2744,6 +2775,7 @@ const DEVMODEW_SIZE: u64 = 220;
 const VGAPNP_MODE_SIZE: u64 = 0x3C;
 const VBE_LFB_DYNAMIC_16BPP: u16 = VBE_DYNAMIC_MODE_16BPP | 0x4000;
 const VBE_LFB_DYNAMIC_32BPP: u16 = VBE_DYNAMIC_MODE_32BPP | 0x4000;
+const VBE_LFB_DYNAMIC_32BPP_ALT: u16 = VBE_DYNAMIC_MODE_32BPP_ALT | 0x4000;
 const DYNAMIC_MODE_SCAN_CAP: usize = MAX_PHYS_SCAN_RAM;
 
 fn read_phys_u16(ram: &Ram, pa: u64) -> Option<u16> {
@@ -3224,7 +3256,12 @@ fn apply_dynamic_mode_patches(
 
 		let (mi_pa, mn_pa) = pair[idx];
 		let pitch = ((width * 4) as u16).to_le_bytes();
-		let ok = ram.write_phys(mn_pa, &VBE_LFB_DYNAMIC_32BPP.to_le_bytes())
+		let dyn_mode = if idx == 0 {
+			VBE_LFB_DYNAMIC_32BPP
+		} else {
+			VBE_LFB_DYNAMIC_32BPP_ALT
+		};
+		let ok = ram.write_phys(mn_pa, &dyn_mode.to_le_bytes())
 			&& ram.write_phys(mi_pa + 0x10, &pitch)
 			&& ram.write_phys(mi_pa + 0x32, &pitch)
 			&& ram.write_phys(mi_pa + 0x12, &(width as u16).to_le_bytes())
@@ -5408,20 +5445,22 @@ impl DisplayResizer {
 		if let Some((asel, aoff)) = fn_arrange {
 			calls.push(Win16CallSpec { sel: asel, off: aoff, args: vec![hwnd_desktop] });
 		}
-		if let Some((isel, ioff)) = fn_inval {
-			calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![0, 0, 0, 1] });
-			for &vh in &visible_windows {
-				calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![vh, 0, 0, 1] });
-			}
-		}
 		if let Some((rsel, roff)) = fn_redraw {
 			// RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_ERASENOW | RDW_FRAME
+			// covers desktop and all child windows in one pass without redundant InvalidateRect/UpdateWindow calls.
 			calls.push(Win16CallSpec { sel: rsel, off: roff, args: vec![hwnd_desktop, 0, 0, 0, 0x0785] });
-		}
-		if let Some((usel, uoff)) = fn_update {
-			calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![hwnd_desktop] });
-			for &vh in &visible_windows {
-				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![vh] });
+		} else {
+			if let Some((isel, ioff)) = fn_inval {
+				calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![0, 0, 0, 1] });
+				for &vh in &visible_windows {
+					calls.push(Win16CallSpec { sel: isel, off: ioff, args: vec![vh, 0, 0, 1] });
+				}
+			}
+			if let Some((usel, uoff)) = fn_update {
+				calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![hwnd_desktop] });
+				for &vh in &visible_windows {
+					calls.push(Win16CallSpec { sel: usel, off: uoff, args: vec![vh] });
+				}
 			}
 		}
 
@@ -6049,7 +6088,7 @@ mod tests {
 		assert_eq!(nt.get_window_rect_va, 0x1003);
 		assert_eq!(nt.set_window_pos_va, 0x1004);
 		assert_eq!(nt.send_msg_timeout_va, 0x1005);
-		assert_eq!(nt.notify_va(), 0x1006);
+		assert_eq!(nt.notify_va(), 0x1007);
 		assert_eq!(nt.redraw_window_va, 0x1008);
 		assert_eq!(nt.get_foreground_va, 0x1009);
 		assert_eq!(nt.is_zoomed_va, 0x100A);

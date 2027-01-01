@@ -203,6 +203,8 @@ pub struct System {
 	tlb_gen: [u64; 4],
 	/// Monotonic sequence incremented on every TLB/page flush, used to validate page caches.
 	pub(crate) tlb_flush_seq: u64,
+	/// Monotonic sequence incremented only when global (PTE.G) TLB entries are invalidated.
+	pub(crate) global_flush_seq: u64,
 	/// Active large-page virtual ranges (base_lin, mask) cached in the TLB.
 	tlb_large_ranges: [(u64, u64); TLB_LARGE_TRACK],
 	/// Number of valid entries in `tlb_large_ranges`, or > TLB_LARGE_TRACK on overflow.
@@ -259,6 +261,7 @@ impl Default for System {
 			tlb: alloc_tlb(),
 			tlb_gen: [TLB_EPOCH_STEP; 4],
 			tlb_flush_seq: 1,
+			global_flush_seq: 1,
 			tlb_large_ranges: [(0, 0); TLB_LARGE_TRACK],
 			tlb_large_count: 0,
 			data_read_cache: [DataPageCache::default(); DATA_TLB_SIZE],
@@ -306,6 +309,7 @@ impl System {
 		}
 		self.tlb_gen = [TLB_EPOCH_STEP; 4];
 		self.bump_flush_seq();
+		self.bump_global_flush_seq();
 		self.tlb_large_count = 0;
 		for c in self.data_read_cache.iter_mut() {
 			c.key = u64::MAX;
@@ -333,16 +337,33 @@ impl System {
 		}
 	}
 
+	#[inline]
+	pub fn tlb_flush_seq(&self) -> u64 {
+		self.tlb_flush_seq
+	}
+
+	#[inline]
+	pub fn global_flush_seq(&self) -> u64 {
+		self.global_flush_seq
+	}
+
 	#[inline(always)]
 	fn bump_flush_seq(&mut self) {
 		let next = self.tlb_flush_seq.wrapping_add(1);
 		self.tlb_flush_seq = if next == 0 { 1 } else { next };
 	}
 
+	#[inline(always)]
+	fn bump_global_flush_seq(&mut self) {
+		let next = self.global_flush_seq.wrapping_add(1);
+		self.global_flush_seq = if next == 0 { 1 } else { next };
+	}
+
 	/// Drops every TLB entry, global pages included (CR0 and CR4 paging-mode changes,
 	/// INVPCID type 2, snapshot restore) in O(1).
 	pub fn flush_tlb(&mut self) {
 		self.bump_flush_seq();
+		self.bump_global_flush_seq();
 		for i in 0..4 {
 			let next = self.tlb_gen[i].wrapping_add(TLB_EPOCH_STEP);
 			if next == 0 {
@@ -377,6 +398,7 @@ impl System {
 	/// leaves cached large pages intact.
 	pub fn flush_page(&mut self, lin: u64) {
 		self.bump_flush_seq();
+		self.bump_global_flush_seq();
 		let vpn = lin >> 12;
 		let e = &mut self.tlb[tlb_slot(vpn)];
 		if (e.tag_epoch & TLB_VPN_MASK) == vpn {

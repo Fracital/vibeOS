@@ -745,6 +745,7 @@ impl<'a, B: Bus> Ctx<'a, B> {
 			0xC000_0100 => self.cpu.seg[FS].base,
 			0xC000_0101 => self.cpu.seg[GS].base,
 			0xC000_0102 => s.kernel_gs_base,
+			MSR_TSC_AUX => s.tsc_aux as u64,
 			_ => stored(0),
 		}
 	}

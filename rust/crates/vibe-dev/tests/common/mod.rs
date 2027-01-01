@@ -167,8 +167,8 @@ impl Harness {
 			.events
 			.drain(..)
 			.map(|e| match e {
-				IrqEvent::Raise(n) => json!(["raise", n]),
-				IrqEvent::Lower(n) => json!(["lower", n]),
+				IrqEvent::Raise(n) | IrqEvent::RaiseFrom(_, n) => json!(["raise", n]),
+				IrqEvent::Lower(n) | IrqEvent::LowerFrom(_, n) => json!(["lower", n]),
 				IrqEvent::Gsi(n) => json!(["gsi", n]),
 			})
 			.collect();

@@ -1158,7 +1158,7 @@ test('XP_LOGICAL_CURSOR_LAYOUT targets XP win32k 0xbf800000..0xbfa00000 VA range
 	assert.ok(st);
 });
 
-test('computeVibeDosCanvasCursorPolicy suppresses host cursor when Win 3.1 software cursor is active with no host bitmap', async () => {
+test('computeVibeDosCanvasCursorPolicy keeps host cursor visible outside Pointer Lock even when guest has no host bitmap', async () => {
 	const win31SoftwareNoBitmap = computeVibeDosCanvasCursorPolicy({
 		live: true,
 		over: true,
@@ -1174,8 +1174,8 @@ test('computeVibeDosCanvasCursorPolicy suppresses host cursor when Win 3.1 softw
 		cssCursor: null,
 	});
 	assert.equal(win31SoftwareNoBitmap.guestDrawsOwn, true);
-	assert.equal(win31SoftwareNoBitmap.hideHostCursor, true);
-	assert.equal(win31SoftwareNoBitmap.cursor, 'none');
+	assert.equal(win31SoftwareNoBitmap.hideHostCursor, false);
+	assert.equal(win31SoftwareNoBitmap.cursor, 'default');
 
 	const { readFileSync } = await import('node:fs');
 	const hostSrc = readFileSync(new URL('./vibeDosHost.ts', import.meta.url), 'utf8');

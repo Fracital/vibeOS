@@ -778,7 +778,7 @@ impl Display {
 				&hw.svga.vram,
 				&self.s3_pal,
 				self.s3_fb_offset,
-				self.s3_cursor.as_ref(),
+				if hw.svga.host_dom_cursor_active { None } else { self.s3_cursor.as_ref() },
 				x,
 				y,
 				w,
@@ -852,7 +852,7 @@ impl Display {
 				let s3 = &m.board.hw.s3;
 				let s3_pal = &self.s3_pal;
 				let s3_fb_off = self.s3_fb_offset;
-				let s3_cursor = self.s3_cursor.as_ref();
+				let s3_cursor = if svga.host_dom_cursor_active { None } else { self.s3_cursor.as_ref() };
 				atlas_slice.par_chunks_mut(SCRATCH_PX).zip(rects.par_iter()).for_each(|(slot, &(x, y, w, h))| {
 					let px = &mut slot[..(w * h) as usize];
 					match layout {
@@ -891,7 +891,7 @@ impl Display {
 						&svga.vram,
 						&self.s3_pal,
 						self.s3_fb_offset,
-						self.s3_cursor.as_ref(),
+						if svga.host_dom_cursor_active { None } else { self.s3_cursor.as_ref() },
 						x,
 						y,
 						w,

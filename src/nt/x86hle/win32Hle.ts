@@ -1182,7 +1182,9 @@ export interface GuestWindow {
 	};
 	listViewRowParams?: number[];
 	listViewRowStates?: number[];
+	listViewRowPositions?: Array<{ x: number; y: number }>;
 	listViewUsesCallback?: boolean;
+	listViewItemImages?: number[];
 	listViewWide?: boolean;
 	statusSimple?: boolean;
 	statusSimpleText?: string;
@@ -1331,6 +1333,7 @@ export interface Win32HleCallbacks {
 	onBrowseFolder?: (req: Win32BrowseFolderRequest) => Promise<string | null> | string | null;
 	onInvokeWndProc?: (wndProc: number, hwnd: number, msg: number, wParam: number, lParam: number) => Promise<number>;
 	onInvokeStdcall?: (fnAddr: number, args: readonly number[]) => Promise<number>;
+	onPumpPeerThreads?: (excludeTid: number, maxWallMs: number) => Promise<void>;
 	onAudioPlay?: OnAudioPlayCallback;
 	onAudioStop?: OnAudioStopCallback;
 	onConsoleUpdate?: (snapshot: ConhostSnapshot) => void;
@@ -2511,6 +2514,16 @@ export class Win32HleSubsystem {
 	sleepUntilMs = 0;
 	waitHandleCount = 0;
 	private onWake: (() => void) | null = null;
+	private disposed = false;
+	private readonly nestedMsgWaiters = new Set<() => void>();
+	private nestedPumpDepth = 0;
+	private wakeNestedMsgWaiters(): void {
+		if (this.nestedMsgWaiters.size === 0) return;
+		for (const resolve of [...this.nestedMsgWaiters]) {
+			this.nestedMsgWaiters.delete(resolve);
+			resolve();
+		}
+	}
 	private readonly osfFdTable = new Map<number, number>([
 		[0, HANDLE_STDIN],
 		[1, HANDLE_STDOUT],
@@ -2611,9 +2624,11 @@ export class Win32HleSubsystem {
 			cy: number;
 			bkColor: number;
 			icons: number[];
+			ownedBitmaps?: number[];
 			images: Array<{ hBitmap: number; srcX: number; maskColor: number; hIcon: number }>;
 		}
 	>();
+	private readonly listViewImageLists = new Map<string, number>();
 	private readonly iconBitmaps = new Map<number, number>();
 	private readonly iconImages = new Map<
 		number,
@@ -3143,7 +3158,7 @@ export class Win32HleSubsystem {
 			this.windowClasses.set(cls, {
 				className: cls.toUpperCase(),
 				wndProc: 0,
-				style: 0,
+				style: cls === 'syslistview32' ? 0x0008 : 0, // CS_DBLCLKS for icon activation
 				hBrush: whiteBgControls.has(cls) ? ((0x8000_0000 | WHITE_BRUSH) >>> 0) : this.gdi.getSysColorBrush(15),
 				hIcon: 0,
 				hCursor: 0x0001_0001,
@@ -3535,6 +3550,7 @@ export class Win32HleSubsystem {
 				if (targetTid !== 0) {
 					this.threads.wakeCooperativeThreads(targetTid);
 				}
+				this.wakeNestedMsgWaiters();
 				if (wasWaiting) this.onWake?.();
 				return;
 			}
@@ -3543,6 +3559,7 @@ export class Win32HleSubsystem {
 		if (targetTid !== 0) {
 			this.threads.wakeCooperativeThreads(targetTid);
 		}
+		this.wakeNestedMsgWaiters();
 		if (wasWaiting) this.onWake?.();
 	}
 
@@ -3986,6 +4003,8 @@ export class Win32HleSubsystem {
 		this.captureHwnd = 0;
 		this.sleepUntilMs = 0;
 		this.waitHandleCount = 0;
+		this.disposed = true;
+		this.wakeNestedMsgWaiters();
 		this.onWake = null;
 	}
 
@@ -4052,7 +4071,7 @@ export class Win32HleSubsystem {
 		if (!tabWin || !tabWin.tabs) return;
 		if (index < 0 || index >= tabWin.tabs.items.length) return;
 		const parent = this.windows.get(tabWin.parentHwnd);
-		const parentDlgProc = parent ? (parent.extraBytes.get(4) ?? 0) : 0;
+		const parentDlgProc = parent && parent.className === '#32770' ? (parent.extraBytes.get(4) ?? 0) : 0;
 		const proc = parent ? (parentDlgProc || parent.wndProc) : 0;
 		if (parent && proc !== 0 && this.callbacks.onInvokeWndProc) {
 			// Allocate NMHDR { hwndFrom, idFrom, code }
@@ -4095,6 +4114,195 @@ export class Win32HleSubsystem {
 		this.emitWindowTree();
 	}
 
+	private getSysListView32ImageList(win: GuestWindow): { himl: number; il: { cx: number; cy: number; images: unknown[] } | undefined } {
+		const himlLarge = (this.listViewImageLists.get(`${win.hwnd >>> 0}:0`) ?? 0) >>> 0;
+		const himlSmall = (this.listViewImageLists.get(`${win.hwnd >>> 0}:1`) ?? 0) >>> 0;
+		const viewMode = win.style & 0x3; // 0=ICON, 1=REPORT, 2=SMALLICON, 3=LIST
+		const himl = (viewMode === 0 ? himlLarge : himlSmall) || himlLarge || himlSmall;
+		return { himl, il: himl ? this.imageLists.get(himl) : undefined };
+	}
+
+	private getSysListView32ItemCenter(win: GuestWindow, idx: number): { x: number; y: number } {
+		const { il } = this.getSysListView32ImageList(win);
+		const viewMode = win.style & 0x3;
+		const iconW = il?.cx || (viewMode === 0 ? 32 : 16);
+		const iconH = il?.cy || (viewMode === 0 ? 32 : 16);
+		if (viewMode === 0) {
+			const cellW = Math.max(iconW + 44, 80);
+			const cellH = iconH + 30;
+			const maxCols = Math.max(1, Math.floor(Math.max(win.width - 8, cellW) / cellW));
+			const maxRowsPerCol = Math.max(1, Math.floor(Math.max(win.height - 8, cellH) / cellH));
+			const useColFlow = win.wndProc !== 0;
+			const sp = win.listViewRowPositions?.[idx];
+			const gx = sp ? sp.x : useColFlow ? 8 + Math.floor(idx / maxRowsPerCol) * cellW : 8 + (idx % maxCols) * cellW;
+			const gy = sp ? sp.y : useColFlow ? 8 + (idx % maxRowsPerCol) * cellH : 8 + Math.floor(idx / maxCols) * cellH;
+			return { x: (gx + Math.floor(cellW / 2)) | 0, y: (gy + Math.floor(cellH / 2)) | 0 };
+		}
+		if (viewMode === 1) {
+			const headerH = (win.listView?.columns?.length ?? 0) > 0 && (win.style & 0x4000) === 0 ? 18 : 0;
+			const rowH = Math.max(iconH + 2, 18);
+			return { x: 16, y: (headerH + idx * rowH + Math.floor(rowH / 2)) | 0 };
+		}
+		const cellW = Math.max(iconW + 128, 150);
+		const rowH = Math.max(iconH + 4, 20);
+		const maxCols = Math.max(1, Math.floor(Math.max(win.width - 4, cellW) / cellW));
+		const maxRowsPerCol = Math.max(1, Math.floor(Math.max(win.height - 4, rowH) / rowH));
+		const gx = viewMode === 3 ? 4 + Math.floor(idx / maxRowsPerCol) * cellW : 4 + (idx % maxCols) * cellW;
+		const gy = viewMode === 3 ? 4 + (idx % maxRowsPerCol) * rowH : 4 + Math.floor(idx / maxCols) * rowH;
+		return { x: (gx + Math.floor(cellW / 2)) | 0, y: (gy + Math.floor(rowH / 2)) | 0 };
+	}
+
+	private hitTestSysListView32(win: GuestWindow, px: number, py: number): number {
+		const rows = win.listView?.rows ?? [];
+		if (rows.length === 0) return -1;
+		const { il } = this.getSysListView32ImageList(win);
+		const viewMode = win.style & 0x3;
+		const iconW = il?.cx || (viewMode === 0 ? 32 : 16);
+		const iconH = il?.cy || (viewMode === 0 ? 32 : 16);
+		if (viewMode === 0) {
+			const cellW = Math.max(iconW + 44, 80);
+			const cellH = iconH + 30;
+			const maxCols = Math.max(1, Math.floor(Math.max(win.width - 8, cellW) / cellW));
+			const maxRowsPerCol = Math.max(1, Math.floor(Math.max(win.height - 8, cellH) / cellH));
+			const useColFlow = win.wndProc !== 0;
+			for (let idx = 0; idx < rows.length; idx++) {
+				const sp = win.listViewRowPositions?.[idx];
+				const gx = sp ? sp.x : useColFlow ? 8 + Math.floor(idx / maxRowsPerCol) * cellW : 8 + (idx % maxCols) * cellW;
+				const gy = sp ? sp.y : useColFlow ? 8 + (idx % maxRowsPerCol) * cellH : 8 + Math.floor(idx / maxCols) * cellH;
+				if (px >= gx && px < gx + cellW && py >= gy && py < gy + cellH) return idx;
+			}
+			return -1;
+		}
+		if (viewMode === 1) {
+			const headerH = (win.listView?.columns?.length ?? 0) > 0 && (win.style & 0x4000) === 0 ? 18 : 0;
+			const rowH = Math.max(iconH + 2, 18);
+			if (py < headerH) return -1;
+			const idx = Math.floor((py - headerH) / rowH);
+			return idx >= 0 && idx < rows.length ? idx : -1;
+		}
+		const cellW = Math.max(iconW + 128, 150);
+		const rowH = Math.max(iconH + 4, 20);
+		const maxCols = Math.max(1, Math.floor(Math.max(win.width - 4, cellW) / cellW));
+		const maxRowsPerCol = Math.max(1, Math.floor(Math.max(win.height - 4, rowH) / rowH));
+		for (let idx = 0; idx < rows.length; idx++) {
+			const gx = viewMode === 3 ? 4 + Math.floor(idx / maxRowsPerCol) * cellW : 4 + (idx % maxCols) * cellW;
+			const gy = viewMode === 3 ? 4 + (idx % maxRowsPerCol) * rowH : 4 + Math.floor(idx / maxCols) * rowH;
+			if (px >= gx && px < gx + cellW && py >= gy && py < gy + rowH) return idx;
+		}
+		return -1;
+	}
+
+	private paintSysListView32(win: GuestWindow, clearBg: boolean): void {
+		if (!win.surface) return;
+		if (clearBg) {
+			const hdcClear = this.gdi.createWindowDc(win.hwnd, win.surface);
+			const bgBrush = this.gdi.createSolidBrush(0x00ff_ffff);
+			this.gdi.fillRect(hdcClear, 0, 0, win.width, win.height, bgBrush);
+			this.gdi.deleteObject(bgBrush);
+		}
+		if (!win.listView) return;
+		const viewMode = win.style & 0x3; // 0=ICON, 1=REPORT, 2=SMALLICON, 3=LIST
+		const rows = win.listView.rows;
+		const cols = win.listView.columns ?? [];
+		const showReportHeader = viewMode === 1 && cols.length > 0 && (win.style & 0x4000) === 0; // !LVS_NOCOLUMNHEADER
+		if (rows.length === 0 && !showReportHeader) return;
+		const { himl, il } = this.getSysListView32ImageList(win);
+		if (rows.length > 0 && (!il || il.images.length === 0) && !showReportHeader) return;
+		const hdc = this.gdi.createWindowDc(win.hwnd, win.surface);
+		const dc = this.gdi.getDc(hdc);
+		if (dc) {
+			dc.bkMode = 1; // TRANSPARENT so shell wallpaper stays intact when clearBg=false
+			dc.textColor = 0x0000_0000;
+		}
+		this.gdi.selectObject(hdc, win.fontHandle || ((0x8000_0000 | 17 /* DEFAULT_GUI_FONT */) >>> 0));
+		const iconW = il?.cx || (viewMode === 0 ? 32 : 16);
+		const iconH = il?.cy || (viewMode === 0 ? 32 : 16);
+		if (viewMode === 0) {
+			const cellW = Math.max(iconW + 44, 80);
+			const cellH = iconH + 30;
+			const maxCols = Math.max(1, Math.floor(Math.max(win.width - 8, cellW) / cellW));
+			const useColFlow = !clearBg;
+			const maxRowsPerCol = Math.max(1, Math.floor(Math.max(win.height - 8, cellH) / cellH));
+			for (let idx = 0; idx < rows.length; idx++) {
+				const savedPos = win.listViewRowPositions?.[idx];
+				const gx = savedPos ? savedPos.x : useColFlow ? 8 + Math.floor(idx / maxRowsPerCol) * cellW : 8 + (idx % maxCols) * cellW;
+				const gy = savedPos ? savedPos.y : useColFlow ? 8 + (idx % maxRowsPerCol) * cellH : 8 + Math.floor(idx / maxCols) * cellH;
+				const imgIdx = win.listViewItemImages?.[idx] ?? -1;
+				if (il && imgIdx >= 0 && imgIdx < il.images.length) {
+					this.drawImageListItem(himl, imgIdx, hdc, gx + Math.floor((cellW - iconW) / 2), gy, iconW, iconH, 0xffff_ffff, 0);
+				}
+				const label = rows[idx]?.[0] ?? '';
+				if (label) {
+					this.gdi.drawText(hdc, label, { left: gx, top: gy + iconH + 2, right: gx + cellW, bottom: gy + cellH - 2 }, 0x0001 | 0x0010 | 0x0800);
+				}
+			}
+		} else if (viewMode === 1) {
+			const headerH = showReportHeader ? 18 : 0;
+			if (showReportHeader) {
+				const faceBrush = this.gdi.createSolidBrush(0x00c0_c0c0);
+				this.gdi.fillRect(hdc, 0, 0, win.width, headerH, faceBrush);
+				let cx = 0;
+				for (let c = 0; c < cols.length && cx < win.width; c++) {
+					const cw = Math.max(24, cols[c].width || 96);
+					const r: GdiRect = { left: cx, top: 0, right: Math.min(win.width, cx + cw), bottom: headerH };
+					this.gdi.drawEdge(hdc, r, 0x0005 /* EDGE_RAISED */, 0x000f /* BF_RECT */);
+					this.gdi.drawText(hdc, cols[c].text ?? '', { left: cx + 6, top: 1, right: Math.min(win.width - 2, cx + cw - 3), bottom: headerH - 1 }, 0x0004 | 0x0020 | 0x0800);
+					cx += cw;
+				}
+				if (cx < win.width) {
+					this.gdi.drawEdge(hdc, { left: cx, top: 0, right: win.width, bottom: headerH }, 0x0005 /* EDGE_RAISED */, 0x000f /* BF_RECT */);
+				}
+				this.gdi.deleteObject(faceBrush);
+			}
+			const rowH = Math.max(iconH + 2, 18);
+			for (let idx = 0; idx < rows.length; idx++) {
+				const ry = headerH + idx * rowH;
+				if (ry >= win.height) break;
+				let cx = 0;
+				const colCount = Math.max(1, cols.length);
+				for (let c = 0; c < colCount && cx < win.width; c++) {
+					const cw = cols[c]?.width ? Math.max(24, cols[c].width) : win.width;
+					const text = rows[idx]?.[c] ?? '';
+					if (c === 0) {
+						const imgIdx = win.listViewItemImages?.[idx] ?? -1;
+						if (il && imgIdx >= 0 && imgIdx < il.images.length) {
+							this.drawImageListItem(himl, imgIdx, hdc, cx + 4, ry + Math.floor((rowH - iconH) / 2), iconW, iconH, 0xffff_ffff, 0);
+						}
+						if (text) {
+							this.gdi.drawText(hdc, text, { left: cx + 8 + iconW, top: ry, right: Math.min(win.width - 2, cx + cw - 3), bottom: ry + rowH }, 0x0004 | 0x0020 | 0x0800);
+						}
+					} else if (text) {
+						this.gdi.drawText(hdc, text, { left: cx + 4, top: ry, right: Math.min(win.width - 2, cx + cw - 3), bottom: ry + rowH }, 0x0004 | 0x0020 | 0x0800);
+					}
+					cx += cw;
+				}
+			}
+		} else {
+			// LVS_SMALLICON (2, row-major) and LVS_LIST (3, column-major)
+			const cellW = Math.max(iconW + 128, 150);
+			const rowH = Math.max(iconH + 4, 20);
+			const maxCols = Math.max(1, Math.floor(Math.max(win.width - 4, cellW) / cellW));
+			const maxRowsPerCol = Math.max(1, Math.floor(Math.max(win.height - 4, rowH) / rowH));
+			for (let idx = 0; idx < rows.length; idx++) {
+				const gx = viewMode === 3 ? 4 + Math.floor(idx / maxRowsPerCol) * cellW : 4 + (idx % maxCols) * cellW;
+				const gy = viewMode === 3 ? 4 + (idx % maxRowsPerCol) * rowH : 4 + Math.floor(idx / maxCols) * rowH;
+				if (gx >= win.width || gy >= win.height) continue;
+				const imgIdx = win.listViewItemImages?.[idx] ?? -1;
+				if (il && imgIdx >= 0 && imgIdx < il.images.length) {
+					this.drawImageListItem(himl, imgIdx, hdc, gx + 2, gy + Math.floor((rowH - iconH) / 2), iconW, iconH, 0xffff_ffff, 0);
+				}
+				const label = rows[idx]?.[0] ?? '';
+				if (label) {
+					this.gdi.drawText(hdc, label, { left: gx + 6 + iconW, top: gy, right: Math.min(win.width - 2, gx + cellW - 2), bottom: gy + rowH }, 0x0004 | 0x0020 | 0x0800);
+				}
+			}
+		}
+		this.gdi.deleteDc(hdc);
+		win.dirty = true;
+		win.needsPaint = false;
+		this.emitFramebuffer(win);
+	}
+
 	async handleListViewAction(
 		lvHwnd: number,
 		action: 'click' | 'dblclick' | 'rclick',
@@ -4117,45 +4325,62 @@ export class Win32HleSubsystem {
 		lvWin.listViewRowStates[rowIndex] |= 0x0003;
 		lv.selectedIndex = rowIndex;
 
+		const itemPt = this.getSysListView32ItemCenter(lvWin, rowIndex);
 		const parent = this.windows.get(lvWin.parentHwnd);
 		if (parent && parent.wndProc !== 0 && this.callbacks.onInvokeWndProc) {
-			if (prevIndex !== rowIndex) {
-				// NMLISTVIEW (44 bytes): NMHDR(12) + iItem(4) + iSubItem(4) + uNewState(4) + uOldState(4) + uChanged(4) + ptAction(8) + lParam(4)
-				const nmlv = this.mem.heapAlloc(44, true);
-				if (nmlv !== 0) {
-					this.mem.writeU32(nmlv + 0, lvWin.hwnd);
-					this.mem.writeU32(nmlv + 4, lvWin.controlId);
-					this.mem.writeU32(nmlv + 8, 0xffff_ff9b); // LVN_ITEMCHANGED (-101)
-					this.mem.writeU32(nmlv + 12, rowIndex >>> 0);
-					this.mem.writeU32(nmlv + 16, 0);
-					this.mem.writeU32(nmlv + 20, 0x0003); // LVIS_FOCUSED | LVIS_SELECTED
-					this.mem.writeU32(nmlv + 24, oldState >>> 0);
-					this.mem.writeU32(nmlv + 28, 0x0008); // LVIF_STATE
-					this.mem.writeU32(nmlv + 40, (lvWin.listViewRowParams[rowIndex] ?? 0) >>> 0);
-					await this.callbacks.onInvokeWndProc(parent.wndProc, parent.hwnd, 0x004e /* WM_NOTIFY */, lvWin.controlId, nmlv);
-					this.mem.heapFree(nmlv);
+			const origin = this.getWindowScreenOrigin(lvWin);
+			const savedCursorX = this.cursorX;
+			const savedCursorY = this.cursorY;
+			// Keep GetCursorPos + ScreenToClient + LVM_HITTEST aligned with the clicked row
+			// (CE 1.0 shell32.exe queries GetCursorPos inside NM_DBLCLK instead of reading iItem).
+			this.cursorX = (origin.x + itemPt.x) | 0;
+			this.cursorY = (origin.y + itemPt.y) | 0;
+			try {
+				if (prevIndex !== rowIndex) {
+					// NMLISTVIEW (44 bytes): NMHDR(12) + iItem(4) + iSubItem(4) + uNewState(4) + uOldState(4) + uChanged(4) + ptAction(8) + lParam(4)
+					const nmlv = this.mem.heapAlloc(44, true);
+					if (nmlv !== 0) {
+						this.mem.writeU32(nmlv + 0, lvWin.hwnd);
+						this.mem.writeU32(nmlv + 4, lvWin.controlId);
+						this.mem.writeU32(nmlv + 8, 0xffff_ff9b); // LVN_ITEMCHANGED (-101)
+						this.mem.writeU32(nmlv + 12, rowIndex >>> 0);
+						this.mem.writeU32(nmlv + 16, 0);
+						this.mem.writeU32(nmlv + 20, 0x0003); // LVIS_FOCUSED | LVIS_SELECTED
+						this.mem.writeU32(nmlv + 24, oldState >>> 0);
+						this.mem.writeU32(nmlv + 28, 0x0008); // LVIF_STATE
+						this.mem.writeU32(nmlv + 32, itemPt.x >>> 0);
+						this.mem.writeU32(nmlv + 36, itemPt.y >>> 0);
+						this.mem.writeU32(nmlv + 40, (lvWin.listViewRowParams[rowIndex] ?? 0) >>> 0);
+						await this.callbacks.onInvokeWndProc(parent.wndProc, parent.hwnd, 0x004e /* WM_NOTIFY */, lvWin.controlId, nmlv);
+						this.mem.heapFree(nmlv);
+					}
 				}
-			}
-			// NMITEMACTIVATE (48 bytes): NMHDR(12) + iItem(4) + iSubItem(4) + uNewState(4) + uOldState(4) + uChanged(4) + ptAction(8) + lParam(4) + uKeyFlags(4)
-			const sendNmItemActivate = async (code: number) => {
-				const nmia = this.mem.heapAlloc(48, true);
-				if (nmia === 0) return;
-				this.mem.writeU32(nmia + 0, lvWin.hwnd);
-				this.mem.writeU32(nmia + 4, lvWin.controlId);
-				this.mem.writeU32(nmia + 8, code >>> 0);
-				this.mem.writeU32(nmia + 12, rowIndex >>> 0);
-				this.mem.writeU32(nmia + 16, 0);
-				this.mem.writeU32(nmia + 20, 0x0003);
-				this.mem.writeU32(nmia + 24, oldState >>> 0);
-				this.mem.writeU32(nmia + 40, (lvWin.listViewRowParams![rowIndex] ?? 0) >>> 0);
-				await this.callbacks.onInvokeWndProc!(parent.wndProc, parent.hwnd, 0x004e /* WM_NOTIFY */, lvWin.controlId, nmia);
-				this.mem.heapFree(nmia);
-			};
-			const code = action === 'dblclick' ? 0xffff_fffd /* NM_DBLCLK */ : action === 'rclick' ? 0xffff_fffb /* NM_RCLICK */ : 0xffff_fffe /* NM_CLICK */;
-			await sendNmItemActivate(code);
-			if (action === 'dblclick') {
-				// ComCtl32 also sends LVN_ITEMACTIVATE (-114) on double-click activation.
-				await sendNmItemActivate(0xffff_ff8e /* LVN_ITEMACTIVATE (-114) */);
+				// NMITEMACTIVATE (48 bytes): NMHDR(12) + iItem(4) + iSubItem(4) + uNewState(4) + uOldState(4) + uChanged(4) + ptAction(8) + lParam(4) + uKeyFlags(4)
+				const sendNmItemActivate = async (code: number) => {
+					const nmia = this.mem.heapAlloc(48, true);
+					if (nmia === 0) return;
+					this.mem.writeU32(nmia + 0, lvWin.hwnd);
+					this.mem.writeU32(nmia + 4, lvWin.controlId);
+					this.mem.writeU32(nmia + 8, code >>> 0);
+					this.mem.writeU32(nmia + 12, rowIndex >>> 0);
+					this.mem.writeU32(nmia + 16, 0);
+					this.mem.writeU32(nmia + 20, 0x0003);
+					this.mem.writeU32(nmia + 24, oldState >>> 0);
+					this.mem.writeU32(nmia + 32, itemPt.x >>> 0);
+					this.mem.writeU32(nmia + 36, itemPt.y >>> 0);
+					this.mem.writeU32(nmia + 40, (lvWin.listViewRowParams![rowIndex] ?? 0) >>> 0);
+					await this.callbacks.onInvokeWndProc!(parent.wndProc, parent.hwnd, 0x004e /* WM_NOTIFY */, lvWin.controlId, nmia);
+					this.mem.heapFree(nmia);
+				};
+				const code = action === 'dblclick' ? 0xffff_fffd /* NM_DBLCLK */ : action === 'rclick' ? 0xffff_fffb /* NM_RCLICK */ : 0xffff_fffe /* NM_CLICK */;
+				await sendNmItemActivate(code);
+				if (action === 'dblclick') {
+					// ComCtl32 also sends LVN_ITEMACTIVATE (-114) on double-click activation.
+					await sendNmItemActivate(0xffff_ff8e /* LVN_ITEMACTIVATE (-114) */);
+				}
+			} finally {
+				this.cursorX = savedCursorX;
+				this.cursorY = savedCursorY;
 			}
 		}
 		this.emitWindowTree();
@@ -4723,7 +4948,12 @@ export class Win32HleSubsystem {
 					// shortcuts keep icon locations unexpanded (%SystemRoot%\system32\cmd.exe)
 					let full = winPath.replace(/%([^%]+)%/g, (m, name: string) => this.env.get(name.toUpperCase()) ?? m);
 					if (!/^[a-z]:|^\\/i.test(full) && !full.includes('\\')) full = `C:\\Windows\\System32\\${full}`;
-					const res = await this.kernel.NtCreateFile(full, NtAccessMask.GENERIC_READ, mapCreateFileDisposition(3), false, cwdPosix);
+					let res = await this.kernel.NtCreateFile(full, NtAccessMask.GENERIC_READ, mapCreateFileDisposition(3), false, cwdPosix);
+					// CE 1.0 shell32.exe can prepend PegEmulDir (C:\Windows) to \Windows\shell32.exe.
+					if (!ntSuccess(res.status) && /\\windows\\windows\\/i.test(full)) {
+						full = full.replace(/\\windows\\windows\\/i, '\\Windows\\');
+						res = await this.kernel.NtCreateFile(full, NtAccessMask.GENERIC_READ, mapCreateFileDisposition(3), false, cwdPosix);
+					}
 					if (!ntSuccess(res.status)) return null;
 					const posix = this.kernel.objectManager.handles.get<{ posixPath?: string }>(res.handle)?.object.posixPath;
 					this.kernel.NtClose(res.handle);
@@ -5062,7 +5292,7 @@ export class Win32HleSubsystem {
 				w.ctlColorDirty = false;
 				const parent = this.windows.get(w.parentHwnd);
 				if (!parent) continue;
-				const parentDlgProc = parent.extraBytes.get(4) ?? 0;
+				const parentDlgProc = parent.className === '#32770' ? (parent.extraBytes.get(4) ?? 0) : 0;
 				const proc = parentDlgProc !== 0 ? parentDlgProc : parent.wndProc;
 				if (proc === 0) continue;
 				// Read-only or disabled EDIT controls and STATIC controls send WM_CTLCOLORSTATIC (0x0138);
@@ -5141,7 +5371,7 @@ export class Win32HleSubsystem {
 		if (!this.callbacks.onInvokeWndProc) return;
 		const parent = this.windows.get(w.parentHwnd);
 		if (!parent) return;
-		const parentDlgProc = parent.extraBytes.get(4) ?? 0;
+		const parentDlgProc = parent.className === '#32770' ? (parent.extraBytes.get(4) ?? 0) : 0;
 		const proc = parentDlgProc !== 0 ? parentDlgProc : parent.wndProc;
 		if (proc === 0) return;
 		w.needsPaint = false;
@@ -11053,8 +11283,21 @@ export class Win32HleSubsystem {
 						}
 					}
 				} else {
+					const srcTargetPid =
+						hSource === 0xffff_ffff
+							? srcProc.pid
+							: (srcProc.openProcessHandles.get(hSource) ?? null);
 					const mapRec = srcProc.fileMappings.get(hSource);
-					if (mapRec) {
+					if (srcTargetPid !== null) {
+						hDup = (0x0009_0000 | ((srcTargetPid & 0xffff) || 1)) >>> 0;
+						while (dstProc.openProcessHandles.has(hDup) && dstProc.openProcessHandles.get(hDup) !== srcTargetPid) {
+							hDup = (hDup + 0x0001_0000) >>> 0;
+						}
+						dstProc.openProcessHandles.set(hDup, srcTargetPid);
+						if (closeSource && hSource !== 0xffff_ffff) {
+							srcProc.openProcessHandles.delete(hSource);
+						}
+					} else if (mapRec) {
 						let sharedEntry = mapRec.sharedEntry;
 						if (!sharedEntry) {
 							const synthName = `__dup_map_${srcProc.pid}_${++this.dupIpcSeq}`;
@@ -11067,6 +11310,17 @@ export class Win32HleSubsystem {
 							};
 							mapRec.sharedEntry = sharedEntry;
 							this.sharedIpc.fileMappings.set(synthName, sharedEntry);
+						}
+						// Attach any anonymous view srcProc mapped before DuplicateHandle so
+						// syncSharedMappingsOut copies existing bytes and propagates peer replies.
+						if (mapRec.sharedAddr !== undefined && !srcProc.sharedMappedViews.has(mapRec.sharedAddr)) {
+							const viewLen = Math.min(mapRec.size || sharedEntry.bytes.length, sharedEntry.bytes.length);
+							if (viewLen > 0) {
+								const view: SharedFileMappingView = { hle: srcProc, addr: mapRec.sharedAddr, offset: 0, length: viewLen };
+								sharedEntry.views.add(view);
+								srcProc.sharedMappedViews.set(mapRec.sharedAddr, { entry: sharedEntry, view });
+								srcProc.syncSharedMappingsOut();
+							}
 						}
 						hDup = dstProc.nextFileMapping;
 						dstProc.nextFileMapping += 4;
@@ -12677,6 +12931,7 @@ export class Win32HleSubsystem {
 				// so TLS handshakes and HTTP timeouts do not fire prematurely.
 				if (!this.net.hasActiveStreams()) {
 					this.virtualTimeOffsetMs += adv;
+					guestTimeline.advanceMillis(adv);
 				}
 				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 2);
@@ -12751,6 +13006,7 @@ export class Win32HleSubsystem {
 				// so TLS handshakes and HTTP timeouts do not fire prematurely.
 				if (!this.net.hasActiveStreams()) {
 					this.virtualTimeOffsetMs += adv;
+					guestTimeline.advanceMillis(adv);
 				}
 				this.audio.advanceVirtualTime(adv);
 				this.returnStdcall(cpu, 0, 1);
@@ -13550,6 +13806,7 @@ export class Win32HleSubsystem {
 
 			case 'ReleaseMutex': {
 				const hMutex = this.readArg(cpu, 0);
+				this.syncSharedMappingsOut();
 				const ok = this.threads.releaseMutex(hMutex, this.threads.getCurrentTid());
 				if (ok) this.notifySharedMutexReleased(hMutex);
 				this.returnStdcall(cpu, ok ? 1 : 0, 1);
@@ -13575,6 +13832,42 @@ export class Win32HleSubsystem {
 					return;
 				}
 				if (this.inCooperativeThread && dwMilliseconds > 0) {
+					if (this.callbackDepth > 1 && this.nestedPumpDepth < 3) {
+						// Nested cooperative waits (Explore CreateThread handshake, Run WM_INITDIALOG
+						// shell_req_done_event, and cross-process IPC) cannot unwind invokeGuestStdcall.
+						// Pump runnable peer cooperative threads and wake IPC peers between polls.
+						let nestedRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
+						const isShared = this.sharedEventNamesByHandle.has(hHandle >>> 0) || this.sharedMutexNamesByHandle.has(hHandle >>> 0);
+						const waitCap = dwMilliseconds >= 0xffff_fffe ? 15_000 : Math.min(dwMilliseconds, this.mainInfiniteWaitTimeoutMs);
+						const nestedDeadline = Date.now() + waitCap;
+						while (nestedRes === 0x0000_0102 && Date.now() < nestedDeadline && !this.exited && !this.disposed) {
+							if (isShared) {
+								this.syncSharedMappingsOut();
+								for (const peer of this.sharedIpc.instances) {
+									if (peer !== this) peer.onWake?.();
+								}
+								await new Promise<void>((resolve) => setTimeout(resolve, 1));
+								nestedRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
+								if (nestedRes !== 0x0000_0102) break;
+							}
+							if (this.callbacks.onPumpPeerThreads) {
+								this.nestedPumpDepth++;
+								try {
+									await this.callbacks.onPumpPeerThreads(curTid, 8);
+								} finally {
+									this.nestedPumpDepth--;
+								}
+							}
+							nestedRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
+							if (nestedRes === 0x0000_0102) {
+								await new Promise<void>((resolve) => setTimeout(resolve, 1));
+								nestedRes = await this.threads.waitForSingleObject(hHandle, 0, curTid);
+							}
+						}
+						if (nestedRes === 0 && isShared) this.notifySharedEventWaitAcquired(hHandle);
+						this.returnStdcall(cpu, nestedRes, argCount);
+						return;
+					}
 					const pollRes = await this.threads.waitForSingleObject(
 						hHandle,
 						0,
@@ -13738,6 +14031,7 @@ export class Win32HleSubsystem {
 										const advWait = Math.min(nextDelay, 16);
 										if (!this.net.hasActiveStreams()) {
 											this.virtualTimeOffsetMs += advWait;
+											guestTimeline.advanceMillis(advWait);
 										}
 										this.audio.advanceVirtualTime(advWait);
 										coopRound = this.threads.getRunnableCooperativeThreads(curTid, nowMs + nextDelay);
@@ -13789,6 +14083,7 @@ export class Win32HleSubsystem {
 						const adv = Math.min(dwMilliseconds, 16);
 						if (!this.net.hasActiveStreams()) {
 							this.virtualTimeOffsetMs += adv;
+							guestTimeline.advanceMillis(adv);
 						}
 						this.audio.advanceVirtualTime(adv);
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
@@ -13892,6 +14187,38 @@ export class Win32HleSubsystem {
 				};
 				let res = await pollHandles();
 				if (this.inCooperativeThread && dwMilliseconds > 0) {
+					if (res === 0x0000_0102 && this.callbackDepth > 1 && this.nestedPumpDepth < 3) {
+						const hasShared = handles.some(
+							(h) =>
+								this.sharedEventNamesByHandle.has(h >>> 0) ||
+								this.sharedMutexNamesByHandle.has(h >>> 0),
+						);
+						const waitCap = dwMilliseconds >= 0xffff_fffe ? 15_000 : Math.min(dwMilliseconds, this.mainInfiniteWaitTimeoutMs);
+						const nestedDeadline = Date.now() + waitCap;
+						while (res === 0x0000_0102 && Date.now() < nestedDeadline && !this.exited && !this.disposed) {
+							if (hasShared) {
+								this.syncSharedMappingsOut();
+								for (const peer of this.sharedIpc.instances) {
+									if (peer !== this) peer.onWake?.();
+								}
+							}
+							if (this.callbacks.onPumpPeerThreads) {
+								this.nestedPumpDepth++;
+								try {
+									await this.callbacks.onPumpPeerThreads(tid, 8);
+								} finally {
+									this.nestedPumpDepth--;
+								}
+							}
+							res = await pollHandles();
+							if (res === 0x0000_0102) {
+								await new Promise<void>((resolve) => setTimeout(resolve, 1));
+								res = await pollHandles();
+							}
+						}
+						this.returnStdcall(cpu, res, argCount);
+						return;
+					}
 					if (res === 0x0000_0102) {
 						// Match main-thread isNearInfinite (0xfffffffe is Boost's unbounded wait sentinel).
 						// Cooperative workers honor only finite guest dwMilliseconds; INFINITE waits
@@ -13985,6 +14312,7 @@ export class Win32HleSubsystem {
 										const advWait = Math.min(nextDelay, 16);
 										if (!this.net.hasActiveStreams()) {
 											this.virtualTimeOffsetMs += advWait;
+											guestTimeline.advanceMillis(advWait);
 										}
 										this.audio.advanceVirtualTime(advWait);
 										coopRound = this.threads.getRunnableCooperativeThreads(tid, nowMs + nextDelay);
@@ -14018,6 +14346,7 @@ export class Win32HleSubsystem {
 						const adv = Math.min(dwMilliseconds, 16);
 						if (!this.net.hasActiveStreams()) {
 							this.virtualTimeOffsetMs += adv;
+							guestTimeline.advanceMillis(adv);
 						}
 						this.audio.advanceVirtualTime(adv);
 						const isNearInfinite = dwMilliseconds >= 0xffff_fffe;
@@ -15847,9 +16176,13 @@ export class Win32HleSubsystem {
 		// a DLL no file, HRT pack or system stub list knows does not exist: LoadLibrary fails
 		// with ERROR_MOD_NOT_FOUND, as on Windows. ReactOS explorer probes rshell.dll and
 		// falls back to browseui's start menu and shell32's desktop only on NULL; a
-		// pseudo-module made every GetProcAddress on it a stub that returned 0
+		// pseudo-module made every GetProcAddress on it a stub that returned 0.
+		// Do not require getLoadedPeStubRegistry() to be loaded first: in headless Node
+		// (CE 1.0 probing missing ctlpanel.dll), stubs is null, and falling through to
+		// ensureModuleHandle() returned a synthetic handle whose fallback GetProcAddress
+		// caused a wild jump on call.
 		const stubs = getLoadedPeStubRegistry();
-		if (this.moduleLookup?.loadModule && stubs && wantsRealImportDll(baseName) && !stubs.getEntry(baseName)) {
+		if (this.moduleLookup?.loadModule && wantsRealImportDll(baseName) && !stubs?.getEntry(baseName)) {
 			this.mem.setLastError(126);
 			return 0;
 		}
@@ -16767,6 +17100,14 @@ export class Win32HleSubsystem {
 						win.style = next;
 						win.visible = (next & WS_VISIBLE) !== 0;
 						win.enabled = (next & 0x0800_0000) === 0;
+						if (
+							win.isStandardControl &&
+							win.wndProc === 0 &&
+							win.className.toLowerCase() === 'syslistview32' &&
+							(prev & 0x3) !== (next & 0x3)
+						) {
+							this.paintSysListView32(win, true);
+						}
 						if (prev !== next) this.emitWindowTree();
 					} else {
 						win.exStyle = next;
@@ -17199,6 +17540,9 @@ export class Win32HleSubsystem {
 					}
 					ret = 0;
 				}
+				if (win && msg === WM_PAINT && win.className.toLowerCase() === 'syslistview32') {
+					this.paintSysListView32(win, false);
+				}
 				if (win && ret === null) {
 					ret = await this.handleStandardControlMessage(win, msg, wParam, lParam, isWide);
 				}
@@ -17409,14 +17753,66 @@ export class Win32HleSubsystem {
 				if (qIdx === -1 && this.interactiveMode && (this.callbackDepth === 0 || this.inCooperativeThread)) {
 					const hasTopLevel = [...this.windows.values()].some((w) => w.parentHwnd === 0);
 					if (hasTopLevel) {
-						// Yield this frame and re-enter GetMessage on the next message/timer.
-						if (this.inCooperativeThread) {
-							this.threads.markCooperativeWaitBlocked(curTid, 16);
-							this.yieldCooperativeThread = true;
+						// Nested modal loops inside invokeGuestStdcall (such as CE 1.0 coredll
+						// TrackPopupMenu at 0x10011844) cannot unwind via yieldCooperativeThread,
+						// because invokeGuestStdcall ignores it and spins GetMessageW synchronously.
+						// Flush dirty surfaces and await queued input/paint/timers asynchronously
+						// while preserving the guest stack.
+						if (this.inCooperativeThread && this.callbackDepth > 1) {
+							const allowPaintNested =
+								(wMsgFilterMin === 0 && wMsgFilterMax === 0) ||
+								(WM_PAINT >= wMsgFilterMin && WM_PAINT <= wMsgFilterMax);
+							while (qIdx === -1 && !this.exited && !this.disposed) {
+								for (const w of this.windows.values()) {
+									if (!w.domBacked && (w.dirty || w.surface.dirty) && this.isWindowChainVisible(w)) {
+										this.emitFramebuffer(w);
+									}
+								}
+								await new Promise<void>((resolve) => {
+									const done = () => {
+										clearTimeout(t);
+										this.nestedMsgWaiters.delete(done);
+										resolve();
+									};
+									const t = setTimeout(done, 16);
+									this.nestedMsgWaiters.add(done);
+								});
+								if (this.exited || this.disposed) break;
+								this.pumpExpiredTimers();
+								await this.pumpMultimediaCallbackTimers();
+								qIdx = this.findQueuedMessageIndex(curTid, hWndFilter, wMsgFilterMin, wMsgFilterMax);
+								if (qIdx === -1 && allowPaintNested) {
+									for (const w of this.windows.values()) {
+										if (hWndFilter !== 0 && w.hwnd !== hWndFilter) continue;
+										if (!this.windowBelongsToThread(w, curTid)) continue;
+										if (this.isWindowChainVisible(w) && w.needsPaint && !w.domBacked && w.wndProc !== 0) {
+											w.needsPaint = false;
+											const paintMsg = {
+												hwnd: w.hwnd,
+												message: WM_PAINT,
+												wParam: 0,
+												lParam: 0,
+												time: (Date.now() - this.startTimeMs + this.virtualTimeOffsetMs) >>> 0,
+												ptX: this.cursorX,
+												ptY: this.cursorY,
+											};
+											this.writeMsgStruct(lpMsg, paintMsg, this.isX64Cpu(cpu));
+											this.returnStdcall(cpu, 1, 4);
+											return;
+										}
+									}
+								}
+							}
+						} else {
+							// Yield this frame and re-enter GetMessage on the next message/timer.
+							if (this.inCooperativeThread) {
+								this.threads.markCooperativeWaitBlocked(curTid, 16);
+								this.yieldCooperativeThread = true;
+								return;
+							}
+							this.waitingForMessage = true;
 							return;
 						}
-						this.waitingForMessage = true;
-						return;
 					}
 				}
 				const msg = (qIdx !== -1 ? this.messageQueue.splice(qIdx, 1)[0] : undefined) ?? {
@@ -17658,6 +18054,9 @@ export class Win32HleSubsystem {
 					res = await this.callbacks.onInvokeWndProc(win.wndProc, hwnd, message, wParam, lParam);
 				} else if (win && win.wndProc === 0 && this.findReplaceDialogs.has(hwnd)) {
 					await this.handleFindReplaceCommand(hwnd, message, wParam);
+				} else if (win && win.wndProc === 0 && win.isStandardControl && win.className.toLowerCase() === 'syslistview32' && (message === WM_LBUTTONDOWN || message === WM_LBUTTONDBLCLK)) {
+					const handled = await this.handleStandardControlMessage(win, message, wParam, lParam, fn === 'DispatchMessageW');
+					res = handled ?? 0;
 				} else if (
 					win &&
 					win.wndProc === 0 &&
@@ -22405,7 +22804,8 @@ export class Win32HleSubsystem {
 		const exStyle = tpl ? tpl.exStyle : 0;
 		const title = tpl && tpl.title ? tpl.title : (hWndParent !== 0 ? '' : 'Dialog');
 		const hMenu = tpl && tpl.menuName !== null ? this.loadMenuFromResource(hInstance, tpl.menuName) : 0;
-		const visible = tpl ? ((tpl.style & WS_VISIBLE) !== 0 || hWndParent === 0) : true;
+		// Respect WS_VISIBLE for modeless CreateDialogParamW; DialogBoxParamW sets visible = true explicitly.
+		const visible = tpl ? (tpl.style & WS_VISIBLE) !== 0 : true;
 
 		const clsName = tpl?.className || '#32770';
 		const regDlgCls = this.windowClasses.get(clsName.toLowerCase());
@@ -22556,7 +22956,7 @@ export class Win32HleSubsystem {
 	): Promise<void> {
 		if (this.lvDispInfoDepth > 0 || !win.listView || !this.callbacks.onInvokeWndProc) return;
 		const parent = this.windows.get(win.parentHwnd);
-		const parentDlgProc = parent ? (parent.extraBytes.get(4) ?? 0) : 0;
+		const parentDlgProc = parent && parent.className === '#32770' ? (parent.extraBytes.get(4) ?? 0) : 0;
 		const proc = parent ? (parentDlgProc || parent.wndProc) : 0;
 		if (!parent || proc === 0) return;
 
@@ -22569,7 +22969,7 @@ export class Win32HleSubsystem {
 		const colCount = Math.max(1, win.listView.columns.length);
 		const code = wide ? 0xffff_ff4f /* LVN_GETDISPINFOW */ : 0xffff_ff6a /* LVN_GETDISPINFOA */;
 		const nmlv = this.mem.heapAlloc(64, true);
-		const textBuf = this.mem.heapAlloc(512, true);
+		const textBuf = this.mem.heapAlloc(1024, true);
 		this.lvDispInfoDepth++;
 		try {
 			for (let r = first; r <= last; r++) {
@@ -22587,15 +22987,36 @@ export class Win32HleSubsystem {
 					this.mem.writeU32(nmlv + 24, 0);
 					this.mem.writeU32(nmlv + 28, 0);
 					this.mem.writeU32(nmlv + 32, textBuf >>> 0);
-					this.mem.writeU32(nmlv + 36, 255);
+					this.mem.writeU32(nmlv + 36, 511);
 					this.mem.writeU32(nmlv + 40, 0);
 					this.mem.writeU32(nmlv + 44, rowParam);
 					await this.callbacks.onInvokeWndProc(proc, parent.hwnd, 0x004e /* WM_NOTIFY */, win.controlId, nmlv);
 					const outPtr = this.mem.readU32(nmlv + 32);
 					if (outPtr !== 0 && outPtr !== 0xffff_ffff) {
-						row[c] = this.readStr(outPtr, wide, 255);
+						row[c] = this.readStr(outPtr, wide, 511);
 					}
 				}
+				// NMLVDISPINFOW layout: +12 mask, +16 iItem, +20 iSubItem, +24 state, +28 stateMask,
+				// +32 pszText, +36 cchTextMax, +40 iImage, +44 lParam.
+				this.mem.writeU32(nmlv + 0, win.hwnd >>> 0);
+				this.mem.writeU32(nmlv + 4, win.controlId >>> 0);
+				this.mem.writeU32(nmlv + 8, code);
+				this.mem.writeU32(nmlv + 12, 0x0002 /* LVIF_IMAGE */);
+				this.mem.writeU32(nmlv + 16, r >>> 0);
+				this.mem.writeU32(nmlv + 20, 0);
+				this.mem.writeU32(nmlv + 24, 0);
+				this.mem.writeU32(nmlv + 28, 0);
+				this.mem.writeU32(nmlv + 32, 0);
+				this.mem.writeU32(nmlv + 36, 0);
+				this.mem.writeU32(nmlv + 40, 0xffff_ffff);
+				this.mem.writeU32(nmlv + 44, rowParam);
+				await this.callbacks.onInvokeWndProc(proc, parent.hwnd, 0x004e /* WM_NOTIFY */, win.controlId, nmlv);
+				const iImg = this.mem.readI32(nmlv + 40);
+				if (!win.listViewItemImages) win.listViewItemImages = [];
+				if (iImg >= 0) win.listViewItemImages[r] = iImg;
+			}
+			if (win.isStandardControl && win.wndProc === 0) {
+				this.paintSysListView32(win, true);
 			}
 		} finally {
 			this.lvDispInfoDepth--;
@@ -23353,6 +23774,16 @@ export class Win32HleSubsystem {
 			}
 		}
 
+		// SysListView32 mouse hit-testing + double-click activation (NM_DBLCLK = -3)
+		if (cls === 'syslistview32' && (msg === 0x0201 || msg === 0x0203)) {
+			const px = (lParam << 16) >> 16;
+			const py = lParam >> 16;
+			const hit = this.hitTestSysListView32(win, px, py);
+			if (hit >= 0) {
+				await this.handleListViewAction(win.hwnd, msg === 0x0203 ? 'dblclick' : 'click', hit);
+			}
+			return 0;
+		}
 		// SysListView32 (LVM_* = 0x1000..0x10B0)
 		if (cls === 'syslistview32' || (msg >= 0x1000 && msg <= 0x10b0)) {
 			if (!win.listView) win.listView = { columns: [], rows: [], selectedIndex: -1 };
@@ -23361,6 +23792,16 @@ export class Win32HleSubsystem {
 			while (win.listViewRowParams.length < win.listView.rows.length) win.listViewRowParams.push(0);
 			while (win.listViewRowStates.length < win.listView.rows.length) win.listViewRowStates.push(0);
 			switch (msg) {
+				case 0x1002: { // LVM_GETIMAGELIST
+					const key = `${win.hwnd >>> 0}:${wParam | 0}`;
+					return (this.listViewImageLists.get(key) ?? 0) >>> 0;
+				}
+				case 0x1003: { // LVM_SETIMAGELIST
+					const key = `${win.hwnd >>> 0}:${wParam | 0}`;
+					const prev = (this.listViewImageLists.get(key) ?? 0) >>> 0;
+					this.listViewImageLists.set(key, lParam >>> 0);
+					return prev;
+				}
 				case 0x1004: // LVM_GETITEMCOUNT
 					return win.listView.rows.length;
 				case 0x1005: // LVM_GETITEMA
@@ -23419,6 +23860,16 @@ export class Win32HleSubsystem {
 					win.listView.columns.splice(idx, 0, { text, width });
 					this.emitWindowTree();
 					return idx;
+				}
+				case 0x101c: { // LVM_DELETECOLUMN
+					const idx = wParam | 0;
+					if (idx < 0 || idx >= win.listView.columns.length) return 0;
+					win.listView.columns.splice(idx, 1);
+					for (const row of win.listView.rows) {
+						if (idx < row.length) row.splice(idx, 1);
+					}
+					this.emitWindowTree();
+					return 1;
 				}
 				case 0x1007: // LVM_INSERTITEMA
 				case 0x104d: { // LVM_INSERTITEMW
@@ -23515,9 +23966,64 @@ export class Win32HleSubsystem {
 					win.listView.rows = [];
 					win.listViewRowStates = [];
 					win.listViewRowParams = [];
+					win.listViewRowPositions = [];
+					win.listViewItemImages = [];
 					win.listView.selectedIndex = -1;
+					if (win.isStandardControl && win.wndProc === 0) {
+						this.paintSysListView32(win, true);
+					}
 					this.emitWindowTree();
 					return 1;
+				case 0x100d: // LVM_FINDITEMA
+				case 0x1053: { // LVM_FINDITEMW
+					if (lParam === 0 || win.listView.rows.length === 0) return 0xffff_ffff;
+					const wide = msg === 0x1053;
+					const flags = this.mem.readU32(lParam + 0);
+					const psz = this.mem.readU32(lParam + 4);
+					const targetParam = this.mem.readU32(lParam + 8) >>> 0;
+					const needle = (flags & 0x0002) !== 0 && psz !== 0 ? this.readStr(psz, wide).toLowerCase() : '';
+					const start = Math.max(0, (wParam | 0) + 1);
+					const count = win.listView.rows.length;
+					const wrap = (flags & 0x0020) !== 0;
+					const limit = wrap ? count : Math.max(0, count - start);
+					for (let step = 0; step < limit; step++) {
+						const idx = (start + step) % count;
+						if ((flags & 0x0001) !== 0 && ((win.listViewRowParams[idx] ?? 0) >>> 0) !== targetParam) continue;
+						if ((flags & 0x0002) !== 0) {
+							const txt = (win.listView.rows[idx]?.[0] ?? '').toLowerCase();
+							const hit = (flags & 0x0008) !== 0 ? txt.startsWith(needle) : txt === needle;
+							if (!hit) continue;
+						}
+						return idx >>> 0;
+					}
+					return 0xffff_ffff;
+				}
+				case 0x100f: { // LVM_SETITEMPOSITION
+					const idx = wParam | 0;
+					if (idx < 0 || idx >= win.listView.rows.length) return 0;
+					if (!win.listViewRowPositions) win.listViewRowPositions = [];
+					const x = (lParam << 16) >> 16;
+					const y = lParam >> 16;
+					win.listViewRowPositions[idx] = { x, y };
+					return 1;
+				}
+				case 0x1010: { // LVM_GETITEMPOSITION
+					const idx = wParam | 0;
+					if (idx < 0 || idx >= win.listView.rows.length || lParam === 0) return 0;
+					const pos = win.listViewRowPositions?.[idx] ?? { x: 8, y: 8 + idx * 64 };
+					this.mem.writeU32(lParam + 0, pos.x >>> 0);
+					this.mem.writeU32(lParam + 4, pos.y >>> 0);
+					return 1;
+				}
+				case 0x1012: { // LVM_HITTEST
+					if (lParam === 0) return 0xffff_ffff;
+					const px = this.mem.readI32(lParam + 0);
+					const py = this.mem.readI32(lParam + 4);
+					const hit = this.hitTestSysListView32(win, px, py);
+					this.mem.writeU32(lParam + 8, hit >= 0 ? 0x0002 /* LVHT_ONITEMICON */ : 0x0001 /* LVHT_NOWHERE */);
+					this.mem.writeU32(lParam + 12, hit >>> 0);
+					return hit >>> 0;
+				}
 				case 0x100c: { // LVM_GETNEXTITEM
 					const startIdx = wParam | 0;
 					const flags = lParam >>> 0;
@@ -33657,7 +34163,12 @@ export class Win32HleSubsystem {
 			}
 
 			case 'ImageList_Destroy': {
-				this.imageLists.delete(this.readArg(cpu, 0));
+				const himl = this.readArg(cpu, 0);
+				const list = this.imageLists.get(himl);
+				if (list?.ownedBitmaps) {
+					for (const hb of list.ownedBitmaps) this.gdi.deleteObject(hb);
+				}
+				this.imageLists.delete(himl);
 				this.returnStdcall(cpu, 1, 1);
 				return;
 			}
@@ -33690,14 +34201,23 @@ export class Win32HleSubsystem {
 				}
 				const startIdx = list.images.length;
 				const obj = this.gdi.getObject(hbmImage);
-				const maskColor = fn === 'ImageList_AddMasked' ? maskArg >>> 0 : 0xffff_ffff;
+				let maskColor = fn === 'ImageList_AddMasked' ? maskArg >>> 0 : 0xffff_ffff;
 				let count = 1;
-				if (obj && obj.kind === 'bitmap' && list.cx > 0) {
-					count = Math.max(1, Math.floor(obj.surface.width / list.cx));
+				// Win32 apps (including CE 1.0 CommandBar/PegToolbar) routinely DeleteObject(hbmImage)
+				// immediately after ImageList_AddMasked, so keep an owned bitmap clone.
+				let ownedBmp = hbmImage;
+				if (obj && obj.kind === 'bitmap') {
+					if (list.cx > 0) count = Math.max(1, Math.floor(obj.surface.width / list.cx));
+					if (fn === 'ImageList_AddMasked' && maskColor === 0xff00_0000 && obj.surface.rgba.length >= 4) {
+						maskColor = (obj.surface.rgba[0] | (obj.surface.rgba[1] << 8) | (obj.surface.rgba[2] << 16)) >>> 0;
+					}
+					const clonedSurf = { width: obj.surface.width, height: obj.surface.height, rgba: new Uint8ClampedArray(obj.surface.rgba), dirty: true };
+					ownedBmp = this.gdi.createBitmapFromSurface(clonedSurf, 32);
+					(list.ownedBitmaps ??= []).push(ownedBmp);
 				}
 				for (let i = 0; i < count; i++) {
 					list.icons.push(0);
-					list.images.push({ hBitmap: hbmImage, srcX: i * list.cx, maskColor, hIcon: 0 });
+					list.images.push({ hBitmap: ownedBmp, srcX: i * list.cx, maskColor, hIcon: 0 });
 				}
 				this.returnStdcall(cpu, startIdx, 3);
 				return;
