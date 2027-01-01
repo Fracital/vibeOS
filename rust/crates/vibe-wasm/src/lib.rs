@@ -2678,7 +2678,8 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 	let cr3 = h.jit.state.cr3;
 	let cs_base = h.jit.state.cs_base;
 	let state_ptr = (&h.jit.state as *const jit_emit::JitState) as u32;
-	let seeds = unsafe { std::slice::from_raw_parts(seeds_ptr, seed_count.min(32) as usize) };
+	let no_bfs = skip_ptr.is_null() && skip_count == jit_emit::COMPILE_FLAG_NO_BFS;
+	let seeds = unsafe { std::slice::from_raw_parts(seeds_ptr, seed_count.min(64) as usize) };
 	let priv0 = (flags & jit_emit::MODE_PRIV) != 0;
 	let sse_ok = (flags & jit_emit::MODE_SSE_OK) != 0;
 	let iopl_ok = (flags & jit_emit::MODE_IOPL_OK) != 0;
@@ -2702,7 +2703,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 			&h.jit.smc_thrash_pages,
 		)
 	} else {
-		jit_emit::compile_batch_dedup_excluding_ex(
+		jit_emit::compile_batch_dedup_excluding_nobfs(
 			&m.board.hw.ram,
 			cr3,
 			seeds,
@@ -2719,6 +2720,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 			state_ptr,
 			shared_mem,
 			&h.jit.smc_thrash_pages,
+			no_bfs,
 		)
 	};
 	let Some(batch) = maybe_batch else {

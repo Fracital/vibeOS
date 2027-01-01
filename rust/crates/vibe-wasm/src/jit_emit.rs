@@ -39,8 +39,10 @@ pub const MODE_PM16: u32 = 1 << 7;
 pub const MODE_IOPL_OK: u32 = 1 << 8;
 pub const MODE_V86: u32 = 1 << 9;
 
-pub const MAX_BATCH_BLOCKS: usize = 64;
-pub const MAX_BATCH_EST_BYTES: usize = 49_152;
+pub const MAX_BATCH_BLOCKS: usize = 128;
+pub const MAX_BATCH_EST_BYTES: usize = 81_920;
+// Sentinel skip_count (with null skip_ptr) to disable BFS expansion on multi-seed super-batches.
+pub const COMPILE_FLAG_NO_BFS: u32 = 0x8000_0000;
 pub const MAX_BLOCK_INSNS: usize = 64;
 pub const MAX_BLOCK_BYTES: usize = 512;
 pub const SMC_THRASH_LIMIT: u32 = 4;
@@ -4238,7 +4240,7 @@ pub fn compile_batch_v86_dedup_excluding(
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, true, pae, false, false, cs_base, true, false, false, false, true, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, true, pae, false, false, cs_base, true, false, false, false, true, false, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4260,7 +4262,32 @@ pub fn compile_batch_dedup_excluding_ex(
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
 ) -> Option<CompiledBatch> {
-	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, false, state_ptr, shared_mem, excluded_phys_pages)
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, false, false, state_ptr, shared_mem, excluded_phys_pages)
+}
+
+/// Same as `compile_batch_dedup_excluding_ex`, with optional `no_bfs` hot-set mode
+/// that packs only the supplied seed blocks without BFS expansion.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_batch_dedup_excluding_nobfs(
+	ram: &Ram,
+	cr3: u32,
+	seeds: &[u32],
+	skip_eips: &[u32],
+	paging: bool,
+	pae: bool,
+	is32: bool,
+	pm16: bool,
+	cs_base: u32,
+	user: bool,
+	priv0: bool,
+	sse_ok: bool,
+	iopl_ok: bool,
+	state_ptr: u32,
+	shared_mem: bool,
+	excluded_phys_pages: &HashSet<u32>,
+	no_bfs: bool,
+) -> Option<CompiledBatch> {
+	compile_batch_dedup_inner(ram, cr3, seeds, skip_eips, paging, pae, is32, pm16, cs_base, user, priv0, sse_ok, iopl_ok, false, no_bfs, state_ptr, shared_mem, excluded_phys_pages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4279,6 +4306,7 @@ fn compile_batch_dedup_inner(
 	sse_ok: bool,
 	iopl_ok: bool,
 	v86: bool,
+	no_bfs: bool,
 	state_ptr: u32,
 	shared_mem: bool,
 	excluded_phys_pages: &HashSet<u32>,
@@ -4344,6 +4372,7 @@ fn compile_batch_dedup_inner(
 		if b.insns.len() == 1 && matches!(b.insns[0].instr, Instr::Bail { .. }) {
 			continue;
 		}
+		if !no_bfs {
 		if let Some(last) = b.insns.last() {
 			let push_target = |t: u32, q: &mut VecDeque<u32>, s: &mut HashSet<u32>| {
 				let tt = if is32 { t } else { t & 0xFFFF };
@@ -4372,6 +4401,7 @@ fn compile_batch_dedup_inner(
 				}
 				_ => {}
 			}
+		}
 		}
 		est_bytes += 64 + b.insns.len() * 48;
 		blocks.push(b);

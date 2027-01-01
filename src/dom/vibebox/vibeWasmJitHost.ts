@@ -725,8 +725,8 @@ export class VibeWasmJitHost {
 	}
 
 	// Iteratively close hot cross-batch loops into one super-batch so FN_LOOKUP_BID dispatches
-	// indirect transfers inside WASM without JS EXIT_CHAIN round-trips. Capped at 4 async
-	// compiles and 32 seeds per context; skips targets already inside the active super-batch.
+	// indirect transfers inside WASM without JS EXIT_CHAIN round-trips. Capped at 8 async
+	// compiles and 64 seeds per context; skips targets already inside the active super-batch.
 	private recordCrossBatchChain(
 		ctxKey: number,
 		modeFlags: number,
@@ -736,7 +736,7 @@ export class VibeWasmJitHost {
 	): boolean {
 		if (!this.scratchPtr || !this.skipPtr || !this.x.vibe_jit_compile_batch) return false;
 		const used = this.fuseCount.get(ctxKey) ?? 0;
-		if (used >= 4) return false;
+		if (used >= 8) return false;
 		let map = this.fuseHotTargets.get(ctxKey);
 		if (!map) {
 			map = new Map();
@@ -765,7 +765,7 @@ export class VibeWasmJitHost {
 		const superId = this.fuseSuperBatchId.get(ctxKey) ?? -1;
 		const ctxMap = this.blocksByCtx.get(ctxKey);
 		for (const [k] of hot) {
-			if (seedSet.size >= 32) break;
+			if (seedSet.size >= 64) break;
 			if (superId !== -1 && ctxMap?.get(k)?.batch.id === superId) continue;
 			seedSet.add(k >>> 0);
 		}
@@ -777,7 +777,10 @@ export class VibeWasmJitHost {
 		const outLenOff = (this.scratchPtr >>> 2) + 1;
 		for (let i = 0; i < seeds.length; i++) mem32[sOff + i] = seeds[i];
 		mem32[outLenOff] = 0;
-		const wasmPtr = this.x.vibe_jit_compile_batch(this.h, this.skipPtr, seeds.length, this.scratchPtr + 4) >>> 0;
+		// Use pure hot-set packing (COMPILE_FLAG_NO_BFS) once seed count reaches 64.
+		const wasmPtr = (seeds.length >= 64 && this.x.vibe_jit_compile_batch_dedup
+			? this.x.vibe_jit_compile_batch_dedup(this.h, this.skipPtr, seeds.length, 0, 0x80000000, this.scratchPtr + 4)
+			: this.x.vibe_jit_compile_batch(this.h, this.skipPtr, seeds.length, this.scratchPtr + 4)) >>> 0;
 		const wasmLen = this.u32()[outLenOff] >>> 0;
 		if (!wasmPtr || !wasmLen) return false;
 		const bytes = new Uint8Array(this.x.memory.buffer, wasmPtr, wasmLen).slice();
@@ -1039,7 +1042,7 @@ export class VibeWasmJitHost {
 					const next = ctxMap?.get(eip);
 					if (next) {
 						this.stats.chains++;
-						if (entry.batch.id !== next.batch.id && (this.fuseCount.get(ctxKey) ?? 0) < 4) {
+						if (entry.batch.id !== next.batch.id && (this.fuseCount.get(ctxKey) ?? 0) < 8) {
 							if (this.recordCrossBatchChain(ctxKey, modeFlags, cr3, csBase, eip)) {
 								ctxMap = this.blocksByCtx.get(ctxKey);
 								entry = ctxMap?.get(eip) ?? next;

@@ -2870,8 +2870,29 @@ impl Win32kHle {
 		let dst_fmt = if pso_dst != 0 { read_surf_info_ex(ctx, pso_dst).map(|s| s.fmt) } else { None };
 		let src_fmt = if pso_src != 0 { read_surf_info_ex(ctx, pso_src).map(|s| s.fmt) } else { None };
 		let xlate_triv = is_xlate_trivial(ctx, pxlo);
+		let xlo_hdr = if pxlo != 0 && xlate_triv == Some(false) {
+			ctx.read_fixed::<0x14>(pxlo).map(|h| {
+				format!(
+					" xlo_fl=0x{:x} xlo_src={} xlo_dst={} xlo_n={} xlo_p=0x{:08x}",
+					rd32(&h, 0x04),
+					rd16(&h, 0x08),
+					rd16(&h, 0x0a),
+					rd32(&h, 0x0c),
+					rd32(&h, 0x10),
+				)
+			}).unwrap_or_default()
+		} else {
+			String::new()
+		};
+		let br_hdr = if pbo != 0 && brush_color == Some(0xffff_ffff) {
+			ctx.read_fixed::<0x0c>(pbo).map(|b| {
+				format!(" pv_rbrush=0x{:08x} br_fl=0x{:x}", rd32(&b, 0x04), rd32(&b, 0x08))
+			}).unwrap_or_default()
+		} else {
+			String::new()
+		};
 		let msg = format!(
-			"[win32k-log] EngBitBlt decline={reason} rop4=0x{rop4:04x} mask=0x{pso_mask:08x} pbo=0x{pbo:08x} color={brush_color:?} dst_fmt={dst_fmt:?} src_fmt={src_fmt:?} pco=0x{pco:08x} pxlo=0x{pxlo:08x} xlate_triv={xlate_triv:?}"
+			"[win32k-log] EngBitBlt decline={reason} rop4=0x{rop4:04x} mask=0x{pso_mask:08x} pbo=0x{pbo:08x} color={brush_color:?}{br_hdr} dst_fmt={dst_fmt:?} src_fmt={src_fmt:?} pco=0x{pco:08x} pxlo=0x{pxlo:08x} xlate_triv={xlate_triv:?}{xlo_hdr}"
 		);
 		eprintln!("{msg}");
 		if self.log.len() < 128 {
