@@ -2058,13 +2058,22 @@ unsafe extern "C" fn bus_write(ctx: *mut c_void, addr: u64, buf: *const u8, len:
 			apic.cr8 = old_cr8;
 			return 1;
 		}
-		if !is_64 && reg == 0xB0 {
-			// Fast-path 32-bit Local APIC EOI without exiting the JIT block; run service() first
+		if reg == 0xB0 {
+			// Fast-path Local APIC EOI without exiting the JIT block; run service() first
 			// so level-triggered IOAPIC EOIs propagate before refreshing st.irq_pending.
+			// In 64-bit mode, mirror live JitState::cr8 into apic.cr8/tpr first so
+			// has_pending_interrupt() sees any earlier in-JIT MOV CR8 write.
 			let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+			let st = unsafe { &mut *c.st };
+			if is_64 {
+				let cr8 = (st.cr8 as u8) & 0xF;
+				let apic = board.hw.active_lapic_mut();
+				apic.cr8 = cr8;
+				apic.tpr = (cr8 as u32) << 4;
+			}
 			board.hw.active_lapic_write32(0xB0, v);
 			board.hw.service();
-			refresh_irq_pending(board, unsafe { &mut *c.st });
+			refresh_irq_pending(board, st);
 			return 0;
 		}
 		if reg == 0x310 {

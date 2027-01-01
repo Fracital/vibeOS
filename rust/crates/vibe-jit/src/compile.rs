@@ -1365,10 +1365,11 @@ fn decode_bb(
 		} else if opts.machine
 			&& mode == 32
 			&& st.hle_cb.is_some()
-			&& ((after_sti_shadow && ins.mnemonic() == Mnemonic::Hlt) || is_invlpg_pm_ok(&ins))
+			&& ((after_sti_shadow && matches!(ins.mnemonic(), Mnemonic::Hlt | Mnemonic::Sysexit)) || is_invlpg_pm_ok(&ins))
 			&& fault.is_none()
 		{
-			// Dedicated 32-bit `sti; hlt` idle fast-path and `invlpg [mem]` exit helper.
+			// Dedicated 32-bit `sti; hlt` idle fast-path, `sti; sysexit` return fold
+			// (ntoskrnl!KiSystemServiceExit), and `invlpg [mem]` exit helper.
 			// 64-bit INVLPG stays on the interpreter path to preserve existing unit expectations.
 			let hlt_straddle = (lin & 0xFFF) + ins.len() as u64 > 0x1000;
 			if !hlt_straddle {
@@ -5835,6 +5836,14 @@ impl Tr<'_, '_> {
 		self.b.ins().return_(&[code2]);
 
 		self.b.switch_to_block(fallback_bb);
+		if cb_id == CB_SYSEXIT_PM
+			&& self.idx > 0
+			&& self.plan.blocks[self.cur_bb].insns[self.idx - 1].ins.mnemonic() == Mnemonic::Sti
+		{
+			// Preserve the 1-instruction STI interrupt shadow if SYSEXIT falls back to the interpreter.
+			let one = self.b.ins().iconst(types::I32, 1);
+			self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
+		}
 		let bv = self.b.use_var(self.budget);
 		let bv = self.b.ins().iadd_imm_s(bv, 1);
 		self.b.ins().store(mf(), bv, self.st, OFF_BUDGET);

@@ -434,7 +434,8 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // Bumped from 26 to 27 for CB_INT1A (0x1A) RAX/RCX/RDX reload in compile.rs hle_op.
 // Bumped from 27 to 28 for inline CPUID CB_CPUID (0xF6) HELPER_HLE lowering in compile.rs and JMP_CACHE_SET_BITS 14 -> 15.
 // Bumped from 28 to 29 for JitState::irr_class gating MOV CR8, r64 exits in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 29;
+// Bumped from 29 to 30 for 32-bit sti; sysexit folding in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 30;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {
