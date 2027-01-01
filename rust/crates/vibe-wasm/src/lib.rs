@@ -588,6 +588,48 @@ pub unsafe extern "C" fn vibe_run_ms(h: *mut Host, max_insns: u32, budget_ms: f6
 	m.run_frame_for(max_insns as u64, std::time::Duration::from_secs_f64(clamped_ms / 1000.0)) as u32
 }
 
+/// Like `vibe_run_ms`, then steps up to 32 extra instructions in protected mode until a
+/// non-sequential RIP transfer (`delta <= 0 || delta > 15`). Aligns JIT warmup exits onto
+/// basic-block and loop headers (e.g. WinCE 6.00 11-insn loop `0x8024e90b..1f`, where
+/// `1024 mod 11 == 1` otherwise scatters hot counts across every instruction offset).
+///
+/// # Safety
+/// `h` from vibe_create_machine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vibe_run_ms_aligned(h: *mut Host, max_insns: u32, budget_ms: f64) -> u32 {
+	let Some(h) = (unsafe { host(h) }) else { return 0 };
+	let Some(m) = h.machine.as_mut() else { return 0 };
+	if max_insns == 0 {
+		return 0;
+	}
+	let clamped_ms = if budget_ms.is_finite() { budget_ms.clamp(0.0, 60_000.0) } else { 0.0 };
+	if clamped_ms == 0.0 {
+		return 0;
+	}
+	h.last_clock_insns = m.total_instructions;
+	let mut ran = m.run_frame_for(max_insns as u64, std::time::Duration::from_secs_f64(clamped_ms / 1000.0)) as u32;
+	if ran == max_insns && !m.cpu.sys.halted && !m.board.hw.powered_off && m.cpu.sys.protected() {
+		let mut prev_rip = m.cpu.rip;
+		for _ in 0..32u32 {
+			if m.cpu.sys.halted || m.board.hw.powered_off {
+				break;
+			}
+			let s = m.run_slice_realtime(1) as u32;
+			if s == 0 {
+				break;
+			}
+			ran = ran.wrapping_add(s);
+			let next_rip = m.cpu.rip;
+			let delta = next_rip.wrapping_sub(prev_rip) as i64;
+			if delta <= 0 || delta > 15 {
+				break;
+			}
+			prev_rip = next_rip;
+		}
+	}
+	ran
+}
+
 /// vibe_run_ms with a 12 ms budget, about three quarters of a 60 Hz frame.
 ///
 /// # Safety

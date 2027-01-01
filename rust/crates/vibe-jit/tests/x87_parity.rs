@@ -740,3 +740,87 @@ fn x87_wince700_math_ops_parity() {
 	];
 	assert_parity("x87_int_binops_m16_m32", &code_int, 32, &init_int);
 }
+
+#[test]
+fn x87_wince700_trans_ops_parity() {
+	for &(name, bytes) in &[("fscale", &[0xD9u8, 0xFD][..]), ("f2xm1", &[0xD9, 0xF0][..]), ("fyl2x", &[0xD9, 0xF1][..])] {
+		assert!(supports(bytes, 32, false), "expected 32-bit support for {name}");
+	}
+
+	// 1) FSCALE (st(0) * 2^trunc(st(1)))
+	let scale_cases: &[(u64, u16, u64, u16)] = &[
+		(0xC000_0000_0000_0000, 0x3FFF, 0xC000_0000_0000_0000, 0x4000), // 1.5, 3.0 -> 12.0
+		(0x8000_0000_0000_0000, 0x4001, 0xC000_0000_0000_0000, 0xC000), // 4.0, -3.0 -> 0.5
+		(0x8000_0000_0000_0000, 0x4000, 0xC000_0000_0000_0000, 0x3FFF), // 2.0, 1.5 -> 4.0
+		(0, 0x0000, 1u64 << 63, 0x7FFF),                                 // +0, +inf -> IE
+		(1u64 << 63, 0x7FFF, 1u64 << 63, 0xFFFF),                        // +inf, -inf -> IE
+		(0x8000_0000_0000_0000, 0x4000, 1u64 << 63, 0xFFFF),             // 2.0, -inf -> +0
+		(1u64 << 63, 0x3FFF, 1u64 << 63, 0x4020),                        // overflow -> +inf
+		(1, 0x0000, 1u64 << 63, 0x4000),                                 // denormal
+		(0x8000_0000_0000_0001, 0x7FFF, 1u64 << 63, 0x3FFF),             // SNaN
+	];
+	for (idx, &(m0, se0, m1, se1)) in scale_cases.iter().enumerate() {
+		let mut init = InitState::default();
+		init.mmx[0] = m0;
+		init.fpu_se[0] = se0;
+		init.mmx[1] = m1;
+		init.fpu_se[1] = se1;
+		init.fpu_tag = 0xFFF0;
+		assert_parity(&format!("x87_fscale_{idx}"), &[0xD9, 0xFD, 0x0F, 0x0B], 32, &init);
+	}
+	assert_parity("x87_fscale_empty", &[0xD9, 0xFD, 0x0F, 0x0B], 32, &InitState::default());
+
+	// 2) F2XM1 (2^st(0) - 1 for -1 <= x <= 1; out-of-range leaves st(0) unchanged)
+	let f2x_cases: &[(u64, u16)] = &[
+		(1u64 << 63, 0xBFFF),            // -1.0
+		(1u64 << 63, 0xBFFE),            // -0.5
+		(0, 0x8000),                     // -0.0
+		(0, 0x0000),                     // +0.0
+		(1u64 << 63, 0x3FFE),            // +0.5
+		(1u64 << 63, 0x3FFF),            // +1.0
+		(1u64 << 63, 0x4000),            // +2.0 (out of range -> unchanged)
+		(1u64 << 63, 0xFFFF),            // -inf -> -1.0
+		(1u64 << 63, 0x7FFF),            // +inf -> +inf
+		(1, 0x0000),                     // denormal
+		(0x8000_0000_0000_0001, 0x7FFF), // SNaN
+	];
+	for (idx, &(m0, se0)) in f2x_cases.iter().enumerate() {
+		let mut init = InitState::default();
+		init.mmx[0] = m0;
+		init.fpu_se[0] = se0;
+		init.fpu_tag = 0xFFFC;
+		assert_parity(&format!("x87_f2xm1_{idx}"), &[0xD9, 0xF0, 0x0F, 0x0B], 32, &init);
+	}
+	assert_parity("x87_f2xm1_empty", &[0xD9, 0xF0, 0x0F, 0x0B], 32, &InitState::default());
+
+	// 3) FYL2X (st(1) * log2(st(0)), then pop)
+	let yl2x_cases: &[(u64, u16, u64, u16)] = &[
+		(1u64 << 63, 0x4000, 1u64 << 63, 0x3FFF),            // x=2.0, y=1.0 -> 1.0
+		(1u64 << 63, 0x4002, 0xA000_0000_0000_0000, 0x4000), // x=8.0, y=2.5 -> 7.5
+		(0, 0x0000, 1u64 << 63, 0x3FFF),                     // x=0.0, y=1.0 -> -inf (ZE)
+		(0, 0x8000, 1u64 << 63, 0xBFFF),                     // x=-0.0, y=-1.0 -> +inf (ZE)
+		(0, 0x0000, 0, 0x0000),                              // x=0.0, y=0.0 -> IE
+		(1u64 << 63, 0xC000, 1u64 << 63, 0x3FFF),            // x=-2.0, y=1.0 -> IE
+		(1u64 << 63, 0x3FFF, 1u64 << 63, 0x7FFF),            // x=1.0, y=+inf -> IE
+		(1u64 << 63, 0x7FFF, 0, 0x0000),                     // x=+inf, y=0.0 -> IE
+		(0x8000_0000_0000_0001, 0x7FFF, 1u64 << 63, 0x3FFF), // SNaN
+	];
+	for (idx, &(m0, se0, m1, se1)) in yl2x_cases.iter().enumerate() {
+		let mut init = InitState::default();
+		init.mmx[0] = m0;
+		init.fpu_se[0] = se0;
+		init.mmx[1] = m1;
+		init.fpu_se[1] = se1;
+		init.fpu_tag = 0xFFF0;
+		assert_parity(&format!("x87_fyl2x_{idx}"), &[0xD9, 0xF1, 0x0F, 0x0B], 32, &init);
+	}
+	let mut init_yl_unm = InitState::default();
+	init_yl_unm.fpu_cw = 0x037E;
+	init_yl_unm.mmx[0] = 1u64 << 63;
+	init_yl_unm.fpu_se[0] = 0xC000;
+	init_yl_unm.mmx[1] = 1u64 << 63;
+	init_yl_unm.fpu_se[1] = 0x3FFF;
+	init_yl_unm.fpu_tag = 0xFFF0;
+	assert_parity("x87_fyl2x_neg_unmasked", &[0xD9, 0xF1, 0x0F, 0x0B], 32, &init_yl_unm);
+	assert_parity("x87_fyl2x_empty", &[0xD9, 0xF1, 0x0F, 0x0B], 32, &InitState::default());
+}

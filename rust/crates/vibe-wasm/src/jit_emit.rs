@@ -6393,21 +6393,40 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 			Instr::Pushad => {
 				// Save original ESP in L_TMP_B; push EAX,ECX,EDX,EBX,orig_ESP,EBP,ESI,EDI
 				em.w.lget(L_ESP); em.w.lset(L_TMP_B);
-				for i in 0..8u8 {
-					let src_loc = if i == 4 { L_TMP_B } else { WasmBuf::reg_local(i) };
-					em.w.lget(L_TMP_B); em.w.u32c(((i as u32) + 1) * 4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
-					em.emit_store_mem(4, src_loc, cur, 0);
+				if em.paging && em.is32 {
+					// Guard against page-straddling stacks (and esp < 32 wraparound) so one
+					// TLB lookup covers all 8 dwords atomically on miss or SMC.
+					// emit_exit flushes em.pending_insns on the cold bail/miss paths.
+					em.w.lget(L_TMP_B); em.w.u32c(0xFFF); em.w.u8(op::I32_AND);
+					em.w.u32c(32); em.w.u8(op::I32_LT_U);
+					em.w.u8(op::IF); em.w.u8(op::VOID);
+					em.emit_exit(cur, EXIT_BAIL, 1);
+					em.w.u8(op::END);
+					em.w.lget(L_TMP_B); em.w.u32c(32); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+					// width=1 skips the redundant >4092 cross-page check already proven above.
+					em.emit_resolve_addr(1, true, cur, 0);
+					for i in 0..8u8 {
+						let src_loc = if i == 4 { L_TMP_B } else { WasmBuf::reg_local(i) };
+						em.w.lget(L_PHYS);
+						em.w.lget(src_loc);
+						em.w.store32_u1((7 - i as u32) * 4);
+					}
+					em.w.lget(L_ADDR); em.w.lset(L_ESP);
+				} else {
+					for i in 0..8u8 {
+						let src_loc = if i == 4 { L_TMP_B } else { WasmBuf::reg_local(i) };
+						em.w.lget(L_TMP_B); em.w.u32c(((i as u32) + 1) * 4); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
+						em.emit_store_mem(4, src_loc, cur, 0);
+					}
+					em.w.lget(L_TMP_B); em.w.u32c(32); em.w.u8(op::I32_SUB); em.w.lset(L_ESP);
 				}
-				em.w.lget(L_TMP_B); em.w.u32c(32); em.w.u8(op::I32_SUB); em.w.lset(L_ESP);
 				count_acc += 1;
 			}
 			Instr::Popad => {
 				// Guard against page-straddling stacks when paging is on so a TLB miss cannot
 				// leave EDI..ECX partially overwritten before the interpreter re-executes POPAD.
+				// emit_exit flushes em.pending_insns on the cold bail/miss paths.
 				if em.paging {
-					if count_acc > 0 {
-						flush_budget(em, &mut count_acc, cur, EXIT_BAIL);
-					}
 					em.w.lget(L_ESP); em.w.u32c(0xFFF); em.w.u8(op::I32_AND);
 					em.w.u32c(0xFE0); em.w.u8(op::I32_GT_U);
 					em.w.u8(op::IF); em.w.u8(op::VOID);
@@ -6416,11 +6435,23 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				}
 				// Pop EDI,ESI,EBP,(skip ESP),EBX,EDX,ECX,EAX
 				em.w.lget(L_ESP); em.w.lset(L_TMP_B);
-				for i in (0..8u8).rev() {
-					if i == 4 { continue; }
-					em.w.lget(L_TMP_B); em.w.u32c((7 - i as u32) * 4); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
-					em.emit_load_mem(4, cur, 0);
-					em.w.lset(WasmBuf::reg_local(i));
+				if em.paging && em.is32 {
+					em.w.lget(L_TMP_B); em.w.lset(L_ADDR);
+					// width=1 skips the redundant >4092 cross-page check already proven by > 0xFE0.
+					em.emit_resolve_addr(1, false, cur, 0);
+					for i in (0..8u8).rev() {
+						if i == 4 { continue; }
+						em.w.lget(L_PHYS);
+						em.w.load32_u1((7 - i as u32) * 4);
+						em.w.lset(WasmBuf::reg_local(i));
+					}
+				} else {
+					for i in (0..8u8).rev() {
+						if i == 4 { continue; }
+						em.w.lget(L_TMP_B); em.w.u32c((7 - i as u32) * 4); em.w.u8(op::I32_ADD); em.w.lset(L_ADDR);
+						em.emit_load_mem(4, cur, 0);
+						em.w.lset(WasmBuf::reg_local(i));
+					}
 				}
 				em.w.lget(L_TMP_B); em.w.u32c(32); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
 				count_acc += 1;

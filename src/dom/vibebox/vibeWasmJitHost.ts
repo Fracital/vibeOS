@@ -10,6 +10,7 @@ export interface JitCoreExports {
 	vibe_alloc(len: number): number;
 	vibe_free(ptr: number, len: number): void;
 	vibe_run_ms(h: number, maxInsns: number, budgetMs: number): number;
+	vibe_run_ms_aligned?(h: number, maxInsns: number, budgetMs: number): number;
 	vibe_is_halted(h: number): number;
 	vibe_jit_state_ptr?(h: number): number;
 	vibe_jit_sync_in?(h: number): number;
@@ -129,6 +130,7 @@ export class VibeWasmJitHost {
 	private readonly h: number;
 	private readonly supported: boolean;
 	private readonly hasBatchFlags: boolean;
+	private readonly hasRunAligned: boolean;
 	private statePtr = 0;
 	private scratchPtr = 0;
 	private skipPtr = 0;
@@ -195,6 +197,7 @@ export class VibeWasmJitHost {
 			typeof x.vibe_jit_meta_ptr === 'function' &&
 			typeof x.vibe_jit_meta_len === 'function';
 		this.hasBatchFlags = typeof x.vibe_jit_last_batch_flags === 'function';
+		this.hasRunAligned = typeof x.vibe_run_ms_aligned === 'function';
 		this.stats.enabled = this.supported && this.enabled;
 		if (this.supported) {
 			this.statePtr = x.vibe_jit_state_ptr!(h) >>> 0;
@@ -925,8 +928,7 @@ export class VibeWasmJitHost {
 		const prevJit = this.fuseLastJitInsns.get(ctxKey) ?? 0;
 		this.fuseLastJitInsns.set(ctxKey, curJit);
 		const superIdNow = this.fuseSuperBatchId.get(ctxKey) ?? -1;
-		const seedCountNow = this.fuseSeedSet.get(ctxKey)?.size ?? 0;
-		if (superIdNow !== -1 && seedCountNow >= 64 && (curJit - prevJit) > total * 8192) {
+		if (superIdNow !== -1 && (curJit - prevJit) > total * 1024) {
 			map.clear();
 			return false;
 		}
@@ -1226,14 +1228,16 @@ export class VibeWasmJitHost {
 			}
 
 			if (!entry) {
-				const compileQueueFull = !this.canQueueCompile();
+				const isThrashOrBl = this.isThrashSeed(ctxKey, eip) || this.isBlacklisted(ctxKey, eip);
+				const isWarmup = !isThrashOrBl && !inMissCooldown && this.canQueueCompile();
 				const warmupStep = isPm16 ? INTERP_WARMUP_PM16_INSNS : INTERP_WARMUP_INSNS;
-				const step = this.isThrashSeed(ctxKey, eip)
+				const step = isThrashOrBl
 					? INTERP_THRASH_SEED_INSNS
-					: !inMissCooldown && !compileQueueFull && !this.isBlacklisted(ctxKey, eip)
-						? warmupStep
-						: INTERP_BAIL_INSNS;
-				const n = this.x.vibe_run_ms(this.h, Math.min(maxInsns - total, step), Math.min(remMs, 2)) >>> 0;
+					: inMissCooldown
+						? INTERP_WARMUP_PM16_INSNS
+						: warmupStep;
+				const runWarmup = isWarmup && this.hasRunAligned ? this.x.vibe_run_ms_aligned! : this.x.vibe_run_ms;
+				const n = runWarmup(this.h, Math.min(maxInsns - total, step), Math.min(remMs, 2)) >>> 0;
 				total += n;
 				this.stats.interpInsns += n;
 				if (n === 0) break;
@@ -1242,7 +1246,6 @@ export class VibeWasmJitHost {
 			}
 
 			// Tight JS chaining loop across compiled batches with zero sync_in/sync_out overhead.
-			const entryEip = eip;
 			let curBlockEip = eip;
 			let sliceExecuted = 0;
 			let lastReason = EXIT_BUDGET;
@@ -1306,9 +1309,10 @@ export class VibeWasmJitHost {
 					break;
 				} else if (reason === EXIT_TLB_MISS_R || reason === EXIT_TLB_MISS_W) {
 					this.stats.bails++;
-					// Track both the exiting EIP and the block entry EIP so tight MMIO/unmapped loops
-					// cool down instead of thrashing sync_in/sync_out on every iteration.
-					if (this.recordTlbMissExit(ctxKey, eip) || (entryEip !== eip && this.recordTlbMissExit(ctxKey, entryEip))) {
+					// Track only the exiting EIP so an MMIO/VGA-planar instruction inside a batch
+					// (e.g. wince211 0x10f1b8b) does not exile hot syscall/blit entry EIPs (0x8020d28f)
+					// to 64x8192-insn interpreter cooldown.
+					if (this.recordTlbMissExit(ctxKey, eip)) {
 						tlbMissTripped = true;
 					}
 					break;

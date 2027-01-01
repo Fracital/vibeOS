@@ -2019,6 +2019,19 @@ mod x87_rt {
 		(from_u64(m as u64, u.sign), inexact)
 	}
 
+	fn to_f64(u: &Unp) -> f64 {
+		match u.kind {
+			Kind::Zero => if u.sign { -0.0 } else { 0.0 },
+			Kind::Inf => if u.sign { f64::NEG_INFINITY } else { f64::INFINITY },
+			Kind::NaN => f64::from_bits(nan64(u)),
+			Kind::Fin => f64::from_bits(pack64(&round(Raw::from_unp(u), F64, RN))),
+		}
+	}
+
+	fn from_host(v: f64) -> Reg {
+		Reg::from_unp(&unpack64(v.to_bits()).0)
+	}
+
 	fn fcompare(a: &Unp, b: &Unp) -> Ordering {
 		use Kind::*;
 		let key = |u: &Unp| -> (i8, i32, u64) {
@@ -2659,7 +2672,7 @@ mod x87_rt {
 							}
 						}
 					}
-					_ => {
+					3 => {
 						if f.empty(0) {
 							if f.underflow() {
 								f.set_cc(true, true, false, true);
@@ -2677,6 +2690,120 @@ mod x87_rt {
 									Some(Ordering::Equal) => (true, false, false),
 								};
 								f.set_cc(c3, c2, false, c0);
+							}
+						}
+					}
+					4 => {
+						if f.empty(0) || f.empty(1) {
+							if f.underflow() {
+								f.set(0, INDEFINITE);
+							}
+						} else {
+							let (a, ad, abad) = f.get(0).unpack();
+							let (b, bd, bbad) = f.get(1).unpack();
+							let (r, flags, up) = if abad || bbad {
+								(INDEFINITE, IE, false)
+							} else if a.is_nan() || b.is_nan() {
+								(Reg::from_unp(&pick_nan(&a, &b)), if a.is_snan() || b.is_snan() { IE } else { 0 }, false)
+							} else {
+								let den = if ad || bd { DE } else { 0 };
+								match (a.kind, b.kind) {
+									(Kind::Inf, Kind::Inf) if b.sign => (INDEFINITE, IE, false),
+									(Kind::Zero, Kind::Inf) if !b.sign => (INDEFINITE, IE, false),
+									(Kind::Zero, _) | (Kind::Inf, _) => (f.get(0), den, false),
+									(_, Kind::Inf) => (Reg::from_unp(&if b.sign { Unp::zero(a.sign) } else { Unp::inf(a.sign) }), den, false),
+									_ => {
+										let n = match to_i64(&b, RZ, 32) {
+											(Some(n), _) => n,
+											_ => if b.sign { -(1 << 30) } else { 1 << 30 },
+										};
+										let n = n.clamp(-(1 << 30), 1 << 30) as i32;
+										let mut raw = Raw::from_unp(&a);
+										raw.exp += n;
+										let (r, fl, up) = f.round_to(raw, F80);
+										(r, fl | den, up)
+									}
+								}
+							};
+							if f.commit(flags, up) {
+								f.set(0, r);
+							}
+						}
+					}
+					5 => {
+						if f.empty(0) {
+							if f.underflow() {
+								f.set(0, INDEFINITE);
+							}
+						} else {
+							let (u, den, bad) = f.get(0).unpack();
+							if bad || u.is_nan() {
+								let q = if u.is_nan() && !bad { Reg::from_unp(&u.quiet()) } else { INDEFINITE };
+								let fl = if bad || u.is_snan() { IE } else { 0 };
+								if f.commit(fl, false) {
+									f.set(0, q);
+								}
+								f.sw &= !C2;
+							} else {
+								let v = to_f64(&u);
+								let den = if den { DE } else { 0 };
+								let exact_zero = u.kind == Kind::Zero;
+								let r0 = if u.kind == Kind::Inf {
+									if u.sign { -1.0 } else { f64::INFINITY }
+								} else {
+									(v * std::f64::consts::LN_2).exp_m1()
+								};
+								let pe = if exact_zero || u.kind == Kind::Inf { 0 } else { PE };
+								f.commit(pe | den, false);
+								f.sw &= !C2;
+								let out_of_range = u.kind == Kind::Fin && (u.exp > 0 || (u.exp == 0 && u.mant != 1 << 63));
+								let r0 = if exact_zero || out_of_range { f.get(0) } else { from_host(r0) };
+								f.set(0, r0);
+							}
+						}
+					}
+					_ => {
+						if f.empty(0) || f.empty(1) {
+							if f.underflow() {
+								f.set(1, INDEFINITE);
+								f.pop();
+							}
+						} else {
+							let (a, ad, abad) = f.get(0).unpack();
+							let (b, bd, bbad) = f.get(1).unpack();
+							if !abad && !bbad && (a.is_nan() || b.is_nan()) {
+								let fl = if a.is_snan() || b.is_snan() { IE } else { 0 };
+								f.commit(fl, false);
+								f.set(1, Reg::from_unp(&pick_nan(&a, &b)));
+								f.pop();
+							} else {
+								let den = if ad || bd { DE } else { 0 };
+								let res = if abad || bbad {
+									Err(IE)
+								} else {
+									let (va, vb) = (to_f64(&a), to_f64(&b));
+									if va < 0.0 || (va == 0.0 && vb == 0.0) || (va == 1.0 && vb.is_infinite()) || (va.is_infinite() && vb == 0.0) {
+										Err(IE)
+									} else if va == 0.0 {
+										f.raise(ZE);
+										Ok(if vb > 0.0 { f64::NEG_INFINITY } else { f64::INFINITY })
+									} else {
+										Ok(vb * va.log2())
+									}
+								};
+								match res {
+									Err(fl) => {
+										if f.commit(fl | den, false) {
+											f.set(1, INDEFINITE);
+											f.pop();
+										}
+									}
+									Ok(v) => {
+										f.commit(den | if v.is_infinite() || v == 0.0 { 0 } else { PE }, false);
+										f.set(1, from_host(v));
+										f.pop();
+									}
+								}
 							}
 						}
 					}

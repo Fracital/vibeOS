@@ -1084,7 +1084,7 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 			(0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i)))
 		}
 		Fchs | Fabs | Fldz | Fld1 | Fldl2t | Fldl2e | Fldpi | Fldlg2 | Fldln2
-		| Fxam | Ftst | Fsqrt | Frndint | Fcompp | Fucompp | Fnclex | Fclex => ins.op_count() == 0,
+		| Fxam | Ftst | Fsqrt | Frndint | Fscale | F2xm1 | Fyl2x | Fcompp | Fucompp | Fnclex | Fclex => ins.op_count() == 0,
 		Fxch => (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
 		Ffree => ins.op_count() <= 1 && (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
 		Fcom | Fcomp => {
@@ -5290,6 +5290,9 @@ impl Tr<'_, '_> {
 			Fsqrt => self.x87_misc(1),
 			Frndint => self.x87_misc(2),
 			Ftst => self.x87_misc(3),
+			Fscale => self.x87_misc(4),
+			F2xm1 => self.x87_misc(5),
+			Fyl2x => self.x87_misc(6),
 			Ffree => self.x87_ffree(),
 			Wait => self.x87_wait(),
 			Movbe => {
