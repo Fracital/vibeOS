@@ -285,6 +285,7 @@ const IMP = {
 	OUT8: 11,
 	OUT16: 12,
 	OUT32: 13,
+	CPUID: 14,
 } as const;
 
 // Offsets in shared 1-page WebAssembly.Memory CPU state block (in bytes).
@@ -310,6 +311,7 @@ const STATE_OFF = {
 	SREGS_01: 200,
 	SREGS_23: 204,
 	SREGS_45: 208,
+	CR2: 212,
 	CYCLES_LO: 216,
 	CYCLES_HI: 220,
 } as const;
@@ -2997,7 +2999,7 @@ function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
 
 	// Import section (id=2): memory + r8..out32
 	const impSec: number[] = [];
-	pushU32Leb(impSec, 15);
+	pushU32Leb(impSec, 16);
 	pushAscii(impSec, 'env');
 	pushAscii(impSec, 'memory');
 	impSec.push(0x02, memShared ? 0x03 : 0x01);
@@ -3018,6 +3020,7 @@ function getWasmBasePrefix(memPages: number, memShared: boolean): Uint8Array {
 		['out8', 1],
 		['out16', 1],
 		['out32', 1],
+		['cpuid', 1],
 	];
 	for (const [name, typeIdx] of impFns) {
 		pushAscii(impSec, 'env');
@@ -3038,12 +3041,12 @@ function getWasmSinglePrefix(memPages: number, memShared: boolean): Uint8Array {
 
 	const base = getWasmBasePrefix(memPages, memShared);
 	const tail: number[] = [];
-	// Function section (id=3): 1 function of type 2 (index 14)
+	// Function section (id=3): 1 function of type 2 (index 15)
 	pushSection(tail, 3, [1, 2]);
-	// Export section (id=7): export "run" -> func 14
+	// Export section (id=7): export "run" -> func 15
 	const expSec: number[] = [1];
 	pushAscii(expSec, 'run');
-	expSec.push(0x00, 14);
+	expSec.push(0x00, 15);
 	pushSection(tail, 7, expSec);
 
 	const bytes = new Uint8Array(base.byteLength + tail.length);
@@ -3093,7 +3096,7 @@ function buildWasmModuleBytes(
 		const hintPayload: number[] = [];
 		pushAscii(hintPayload, 'metadata.code.branch_hint');
 		pushU32Leb(hintPayload, 1); // 1 function
-		pushU32Leb(hintPayload, 14); // func_idx = 14
+		pushU32Leb(hintPayload, 15); // func_idx = 15
 		pushU32Leb(hintPayload, branchHints.length);
 		for (let i = 0; i < branchHints.length; i++) {
 			pushU32Leb(hintPayload, localsLen + branchHints[i].offset);
@@ -3182,13 +3185,13 @@ export function buildBatchedWasmModuleBytes(
 	const funcSec: number[] = [];
 	pushSection(funcSec, 3, funcSecPayload);
 
-	// Export section (id=7): export "f0" -> 14, "f1" -> 15, ...
+	// Export section (id=7): export "f0" -> 15, "f1" -> 16, ...
 	const expSecPayload: number[] = [];
 	pushU32Leb(expSecPayload, count);
 	for (let i = 0; i < count; i++) {
 		pushAscii(expSecPayload, `f${i}`);
 		expSecPayload.push(0x00);
-		pushU32Leb(expSecPayload, 14 + i);
+		pushU32Leb(expSecPayload, 15 + i);
 	}
 	const expSec: number[] = [];
 	pushSection(expSec, 7, expSecPayload);
@@ -3206,7 +3209,7 @@ export function buildBatchedWasmModuleBytes(
 		for (let i = 0; i < count; i++) {
 			const hints = blocks[i].branchHints;
 			if (hints.length === 0) continue;
-			pushU32Leb(hintPayload, 14 + i);
+			pushU32Leb(hintPayload, 15 + i);
 			pushU32Leb(hintPayload, hints.length);
 			for (let j = 0; j < hints.length; j++) {
 				pushU32Leb(hintPayload, localsLen + hints[j].offset);
@@ -3641,6 +3644,15 @@ export class DosWasmJit {
 				const prev = mem.smcVersion;
 				mem.out32(p & 0xFFFF, v >>> 0);
 				syncPortSideEffects(p & 0xFFFF, prev);
+			},
+			cpuid: (leaf: number, subleaf: number) => {
+				const res = this.cpu.queryCpuid(leaf >>> 0, subleaf >>> 0);
+				const st = this.stateU32;
+				// x86 register order in stateU32: EAX(0), ECX(1), EDX(2), EBX(3)
+				st[0] = res.eax >>> 0;
+				st[1] = res.ecx >>> 0;
+				st[2] = res.edx >>> 0;
+				st[3] = res.ebx >>> 0;
 			},
 		};
 		this.physImports = {
@@ -4333,6 +4345,7 @@ export class DosWasmJit {
 			s[50] = (sr[0] & 0xFFFF) | ((sr[1] & 0xFFFF) << 16);
 			s[51] = (sr[2] & 0xFFFF) | ((sr[3] & 0xFFFF) << 16);
 			s[52] = (sr[4] & 0xFFFF) | ((sr[5] & 0xFFFF) << 16);
+			s[53] = this.mmu.cr2 >>> 0;
 			sregsSynced = true;
 		}
 		const regs = cpu.regs;
@@ -4565,6 +4578,7 @@ export class DosWasmJit {
 						s[50] = (sr[0] & 0xFFFF) | ((sr[1] & 0xFFFF) << 16);
 						s[51] = (sr[2] & 0xFFFF) | ((sr[3] & 0xFFFF) << 16);
 						s[52] = (sr[4] & 0xFFFF) | ((sr[5] & 0xFFFF) << 16);
+						s[53] = this.mmu.cr2 >>> 0;
 						sregsSynced = true;
 					}
 				}
@@ -9697,6 +9711,32 @@ export class DosWasmJit {
 					}
 
 					if (hasLock) { cursor = instrStartCursor; body.truncate(codeMark); break; }
+
+					// MOV r32, CR2 (0F 20 /2, CPL=0): avoids exit at KiTrap0E entry (win2k 6,199 / winxp 6,146).
+					if (op2 === 0x20 && !isUser && !op16 && cursor < maxBytes) {
+						const modrmByte = codeBuf[codeBase + cursor];
+						if ((modrmByte & 0xC0) === 0xC0 && ((modrmByte >> 3) & 7) === 2) {
+							cursor++;
+							usesSregs = true;
+							body.i32LoadState(STATE_OFF.CR2);
+							body.regSet(modrmByte & 7);
+							instrCount++;
+							continue;
+						}
+					}
+
+					// CPUID (0F A2): #1 exit on winxp (13,058). Delegates to Cpu16.queryCpuid via import.
+					if (op2 === 0xA2) {
+						body.regGet(0);
+						body.regGet(1);
+						body.call(IMP.CPUID);
+						for (let r = 0; r < 4; r++) {
+							body.i32LoadState(r * 4);
+							body.regSet(r);
+						}
+						instrCount++;
+						continue;
+					}
 
 					// BSWAP r32 (0F C8..CF)
 					if (op2 >= 0xC8 && op2 <= 0xCF && !op16) {

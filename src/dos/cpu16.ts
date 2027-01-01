@@ -504,7 +504,7 @@ export class Cpu16 {
 		);
 	}
 
-	private queryCpuid(leaf: number, subleaf: number): { eax: number; ebx: number; ecx: number; edx: number } {
+	queryCpuid(leaf: number, subleaf: number): { eax: number; ebx: number; ecx: number; edx: number } {
 		const fn = leaf >>> 0;
 		const sub = subleaf >>> 0;
 		const res = this.cpuidCtrl.query(fn, sub);

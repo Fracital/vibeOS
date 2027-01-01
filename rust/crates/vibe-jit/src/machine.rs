@@ -3163,7 +3163,8 @@ impl BlockExecutor for JitExecutor {
 				return mb.clamp(16, 1024) * 1024 * 1024;
 			}
 			match cpu.mode {
-				Mode::Bits64 => 256 * 1024 * 1024,
+				// Win11 x64 ntoskrnl+win32k exceeds 256 MiB mid-boot; 512 MiB avoids flush thrash.
+				Mode::Bits64 => 512 * 1024 * 1024,
 				// The arena is shared across 16-bit and 32-bit modes; lowering it on Bits16 flushes Win95's 32-bit code.
 				Mode::Bits32 | Mode::Bits16 => 192 * 1024 * 1024,
 			}

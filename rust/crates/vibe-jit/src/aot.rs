@@ -36,10 +36,10 @@ const CODE_DEFLATE: u8 = 1;
 const MAX_HOST_CODE_BYTES: usize = 16 * 1024 * 1024;
 // Legacy shared per-ABI directory cap (used when no guests/<key> segment is present).
 const DEFAULT_MAX_CACHE_MB: u64 = 512;
-// Per-guest cap inside guests/<key>/<mode>/v<ver>/ (~180K XP records at ~1.08 KiB/rec).
-const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 192;
+// Per-guest cap inside guests/<key>/<mode>/v<ver>/ (512 MiB holds Win11 x64 boot without self-eviction).
+const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 512;
 // Cross-guest cap across guests/*/*/v<ver>/ for a single codegen version.
-const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 1024;
+const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 2048;
 const GUESTS_DIR_NAME: &str = "guests";
 
 fn env_mb(name: &str) -> Option<u64> {
