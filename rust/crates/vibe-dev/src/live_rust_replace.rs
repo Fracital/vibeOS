@@ -1242,6 +1242,23 @@ impl CallCtx<'_> {
 		r.ok()
 	}
 
+	/// Zero-allocation page chunk translation for buffers up to one 4 KiB page (at most 2 pages).
+	fn translate_chunks_2(&mut self, va: u32, len: usize, access: Access) -> Option<([(u64, usize); 2], usize)> {
+		debug_assert!(len <= 4096);
+		let mut chunks = [(0u64, 0usize); 2];
+		let mut count = 0usize;
+		let mut done = 0usize;
+		while done < len {
+			let cur = va.wrapping_add(done as u32);
+			let n = (len - done).min(0x1000 - (cur & 0xFFF) as usize);
+			let pa = self.translate_va(cur, access)?;
+			chunks[count] = (pa, n);
+			count += 1;
+			done += n;
+		}
+		Some((chunks, count))
+	}
+
 	fn translate_chunks(&mut self, va: u32, len: usize, access: Access) -> Option<Vec<(u64, usize)>> {
 		let mut chunks = Vec::with_capacity((len >> 12) + 2);
 		let mut done = 0usize;
@@ -1436,22 +1453,42 @@ fn handle_memcopy(ctx: &mut CallCtx<'_>, stdcall: bool) -> Option<u64> {
 	}
 	if len > 0 && dst != src {
 		// Pre-translate both src and dst before mutating any guest memory.
-		let src_chunks = ctx.translate_chunks(src, len, Access::Read)?;
-		let dst_chunks = ctx.translate_chunks(dst, len, Access::Write)?;
-		let mut buf = vec![0u8; len];
-		let mut off = 0usize;
-		for (pa, n) in src_chunks {
-			if !ctx.hw.read(pa, &mut buf[off..off + n]) {
-				return None;
+		if len <= 4096 {
+			let (src_chunks, src_n) = ctx.translate_chunks_2(src, len, Access::Read)?;
+			let (dst_chunks, dst_n) = ctx.translate_chunks_2(dst, len, Access::Write)?;
+			let mut stack_buf = [0u8; 4096];
+			let mut off = 0usize;
+			for &(pa, n) in &src_chunks[..src_n] {
+				if !ctx.hw.read(pa, &mut stack_buf[off..off + n]) {
+					return None;
+				}
+				off += n;
 			}
-			off += n;
-		}
-		off = 0;
-		for (pa, n) in dst_chunks {
-			if !ctx.hw.write(pa, &buf[off..off + n]) {
-				return None;
+			off = 0;
+			for &(pa, n) in &dst_chunks[..dst_n] {
+				if !ctx.hw.write(pa, &stack_buf[off..off + n]) {
+					return None;
+				}
+				off += n;
 			}
-			off += n;
+		} else {
+			let src_chunks = ctx.translate_chunks(src, len, Access::Read)?;
+			let dst_chunks = ctx.translate_chunks(dst, len, Access::Write)?;
+			let mut buf = vec![0u8; len];
+			let mut off = 0usize;
+			for (pa, n) in src_chunks {
+				if !ctx.hw.read(pa, &mut buf[off..off + n]) {
+					return None;
+				}
+				off += n;
+			}
+			off = 0;
+			for (pa, n) in dst_chunks {
+				if !ctx.hw.write(pa, &buf[off..off + n]) {
+					return None;
+				}
+				off += n;
+			}
 		}
 	}
 	if stdcall {
@@ -1493,8 +1530,17 @@ fn handle_rtl_fill(ctx: &mut CallCtx<'_>, zero: bool) -> Option<u64> {
 }
 
 fn fill_guest_memory(ctx: &mut CallCtx<'_>, dst: u32, val: u8, len: usize) -> Option<()> {
-	let dst_chunks = ctx.translate_chunks(dst, len, Access::Write)?;
 	let page_buf = [val; 4096];
+	if len <= 4096 {
+		let (dst_chunks, dst_n) = ctx.translate_chunks_2(dst, len, Access::Write)?;
+		for &(pa, n) in &dst_chunks[..dst_n] {
+			if !ctx.hw.write(pa, &page_buf[..n]) {
+				return None;
+			}
+		}
+		return Some(());
+	}
+	let dst_chunks = ctx.translate_chunks(dst, len, Access::Write)?;
 	for (pa, n) in dst_chunks {
 		if !ctx.hw.write(pa, &page_buf[..n]) {
 			return None;

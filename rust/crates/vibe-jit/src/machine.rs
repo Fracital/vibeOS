@@ -2430,6 +2430,23 @@ fn refresh_irq_pending(board: &mut Board, st: &mut JitState) {
 	}
 }
 
+#[inline]
+fn trace_port_miss(kind: &'static str, port: u16, size: u8, val: u32) {
+	static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	if !*ENABLED.get_or_init(|| std::env::var_os("VIBE_JIT_TRACE_UNSUP").is_some()) {
+		return;
+	}
+	static COUNTS: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<(&'static str, u16, u8), u64>>> = std::sync::OnceLock::new();
+	let map = COUNTS.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+	if let Ok(mut g) = map.lock() {
+		let n = g.entry((kind, port, size)).or_insert(0);
+		*n += 1;
+		if *n == 1 || *n == 100 || *n == 1_000 || *n % 10_000 == 0 {
+			eprintln!("[jit-port-miss] {kind} port=0x{port:04x} size={size} val=0x{val:x} count={n}");
+		}
+	}
+}
+
 unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
 	if !matches!(
 		port,
@@ -2441,6 +2458,7 @@ unsafe extern "C" fn out8_cb(ctx: *mut c_void, port: u16, val: u8) -> u32 {
 			| 0x0600..=0x0603 | 0x0608..=0x060B | 0x0CF8 | 0x0CFA..=0x0CFF
 			| 0xC000..=0xC00F | 0xC200..=0xC21F | 0xC500..=0xC5FF | 0xC600..=0xC63F
 	) {
+		trace_port_miss("out8", port, 1, val as u32);
 		return 0;
 	}
 	let c = unsafe { &*(ctx as *const Ctx) };
@@ -2460,6 +2478,7 @@ unsafe extern "C" fn in8_cb(ctx: *mut c_void, port: u16) -> u32 {
 			| 0x0600..=0x060B | 0x0CF8..=0x0CFF
 			| 0xC000..=0xC00F | 0xC200..=0xC21F | 0xC500..=0xC5FF | 0xC600..=0xC63F
 	) {
+		trace_port_miss("in8", port, 1, 0);
 		return 0;
 	}
 	let c = unsafe { &*(ctx as *const Ctx) };
@@ -2481,6 +2500,7 @@ unsafe extern "C" fn out_n_cb(ctx: *mut c_void, port: u16, size: u8, val: u32) -
 		0x01CE | 0x01CF | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x03B0..=0x03DF | 0x0600..=0x0603 | 0x0608 | 0x0CF8 | 0x0CFC..=0x0CFF
 			| 0xC000..=0xC00F | 0xC200..=0xC21F | 0xC500..=0xC5FF | 0xC600..=0xC63F
 	) {
+		trace_port_miss("out_n", port, size, val);
 		return 0;
 	}
 	let c = unsafe { &*(ctx as *const Ctx) };
@@ -2498,6 +2518,7 @@ unsafe extern "C" fn in_n_cb(ctx: *mut c_void, port: u16, size: u8) -> u64 {
 		0x01CE | 0x01CF | 0x0170..=0x0177 | 0x01F0..=0x01F7 | 0x03B0..=0x03DF | 0x0600..=0x0605 | 0x0608 | 0x060A | 0x0CF8 | 0x0CFC..=0x0CFF
 			| 0xC000..=0xC00F | 0xC200..=0xC21F | 0xC500..=0xC5FF | 0xC600..=0xC63F
 	) {
+		trace_port_miss("in_n", port, size, 0);
 		return 0;
 	}
 	let c = unsafe { &*(ctx as *const Ctx) };
@@ -2687,6 +2708,53 @@ fn flush_slot_nonglobal_ctx(c: &mut Ctx, slot: &mut TlbSlot) -> bool {
 	dropped
 }
 
+/// Drops all TLB entries (including PTE.G), large TLB, code_page_cache, and exec_va_bloom
+/// from `slot` using `c`'s active dirty lists, bumping `jmp_gen` and clearing dirty flags.
+fn flush_slot_all_ctx(c: &mut Ctx, slot: &mut TlbSlot) {
+	if c.tlb_r_len > TLB_DIRTY_CAP {
+		for e in slot.tlb_r.iter_mut() {
+			e.tag = u64::MAX;
+		}
+	} else {
+		for &idx in &c.tlb_r_dirty[..c.tlb_r_len] {
+			slot.tlb_r[idx as usize].tag = u64::MAX;
+		}
+	}
+	c.tlb_r_len = 0;
+	slot.tlb_r_len = 0;
+	slot.tlb_r_global.fill(0);
+	if c.tlb_w_len > TLB_DIRTY_CAP {
+		for e in slot.tlb_w.iter_mut() {
+			e.tag = u64::MAX;
+		}
+	} else {
+		for &idx in &c.tlb_w_dirty[..c.tlb_w_len] {
+			slot.tlb_w[idx as usize].tag = u64::MAX;
+		}
+	}
+	c.tlb_w_len = 0;
+	slot.tlb_w_len = 0;
+	slot.tlb_w_global.fill(0);
+	for e in slot.large_tlb.iter_mut() {
+		e.vbase = u64::MAX;
+	}
+	slot.large_tlb_next = 0;
+	slot.has_nonglobal_code = false;
+	slot.code_page_cache.fill((u64::MAX, 0));
+	slot.exec_va_bloom.fill(0);
+	slot.dirty = false;
+	slot.dirty_nonglobal = false;
+	let next_gen = slot.jmp_gen.wrapping_add(1);
+	if next_gen == 0 {
+		for e in slot.jmp_cache.iter_mut() {
+			e.epoch = 0;
+		}
+		slot.jmp_gen = 1;
+	} else {
+		slot.jmp_gen = next_gen;
+	}
+}
+
 unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let c = unsafe { &mut *(ctx as *mut Ctx) };
 	let st = unsafe { &mut *st };
@@ -2757,7 +2825,7 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	let cur_idx = c.active_slot_idx;
 	let cur = unsafe { &mut *cur_ptr };
 	let next = unsafe { &mut *target.ptr };
-	if !next.valid || next.dirty || next.jmp_gen == 0 {
+	if !next.valid || next.jmp_gen == 0 {
 		return 0;
 	}
 
@@ -2784,7 +2852,11 @@ unsafe fn hle_swap_cr3(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	c.tlb_w_len = next.tlb_w_len;
 	std::mem::swap(&mut next.tlb_w_dirty, &mut c.tlb_w_dirty);
 
-	let _ = flush_slot_nonglobal_ctx(c, next);
+	if next.dirty {
+		flush_slot_all_ctx(c, next);
+	} else {
+		let _ = flush_slot_nonglobal_ctx(c, next);
+	}
 
 	let tlb_r_ptr = next.tlb_r.as_mut_ptr();
 	let tlb_w_ptr = next.tlb_w.as_mut_ptr();
@@ -3682,47 +3754,7 @@ unsafe extern "C" fn hle_cb(ctx: *mut c_void, st: *mut JitState, id: u8) -> u32 
 		}
 		c.cpl_slots = [std::ptr::null_mut(); 4];
 		c.cpl_slot_idxs = [usize::MAX; 4];
-		c.cr3_slot_count = 0;
-		if c.tlb_r_len > TLB_DIRTY_CAP {
-			for e in cur.tlb_r.iter_mut() {
-				e.tag = u64::MAX;
-			}
-		} else {
-			for &idx in &c.tlb_r_dirty[..c.tlb_r_len] {
-				cur.tlb_r[idx as usize].tag = u64::MAX;
-			}
-		}
-		c.tlb_r_len = 0;
-		cur.tlb_r_len = 0;
-		cur.tlb_r_global.fill(0);
-		if c.tlb_w_len > TLB_DIRTY_CAP {
-			for e in cur.tlb_w.iter_mut() {
-				e.tag = u64::MAX;
-			}
-		} else {
-			for &idx in &c.tlb_w_dirty[..c.tlb_w_len] {
-				cur.tlb_w[idx as usize].tag = u64::MAX;
-			}
-		}
-		c.tlb_w_len = 0;
-		cur.tlb_w_len = 0;
-		cur.tlb_w_global.fill(0);
-		for e in cur.large_tlb.iter_mut() {
-			e.vbase = u64::MAX;
-		}
-		cur.large_tlb_next = 0;
-		cur.has_nonglobal_code = false;
-		cur.code_page_cache.fill((u64::MAX, 0));
-		cur.exec_va_bloom.fill(0);
-		let next_gen = cur.jmp_gen.wrapping_add(1);
-		if next_gen == 0 {
-			for e in cur.jmp_cache.iter_mut() {
-				e.epoch = 0;
-			}
-			cur.jmp_gen = 1;
-		} else {
-			cur.jmp_gen = next_gen;
-		}
+		flush_slot_all_ctx(c, cur);
 		c.cr3_swapped_nonglobal = true;
 		unsafe { (*c.cpu).sys.flush_tlb() };
 		st.jmp_gen = cur.jmp_gen;
@@ -4954,7 +4986,7 @@ impl BlockExecutor for JitExecutor {
 				if i != active_idx && s.valid && !s.dirty && same_vcpu {
 					push_vcpu(i);
 				}
-				if i == active_idx || !s.valid || s.dirty || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
+				if i == active_idx || !s.valid || s.jmp_gen == 0 || s.jmp_key != cur_jmp_key {
 					continue;
 				}
 				let k = self.slot_keys[i];
@@ -4993,8 +5025,10 @@ impl BlockExecutor for JitExecutor {
 					continue;
 				}
 				// Peer slots with dirty_nonglobal=true are safe to arm because
-				// swap_active_and_cpl_slot calls flush_slot_nonglobal_ctx on swap-in.
-				if kcpl < 4
+				// swap_active_and_cpl_slot calls flush_slot_nonglobal_ctx on swap-in,
+				// but full-dirty slots are only armed in chosen_cr3 (hle_swap_cr3 flushes all).
+				if !s.dirty
+					&& kcpl < 4
 					&& kcpl != active_cpl
 					&& k.0 == cur_tlb_key.0
 					&& k.2 == cur_tlb_key.2
