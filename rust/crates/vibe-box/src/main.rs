@@ -1429,16 +1429,18 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 		}
 		// Windows Vista+ VIDEOPRT.SYS / vga.sys expects a real VGABIOS Option ROM at 0xC0000
 		// (55 AA signature and x86 INT 10h code) rather than zeros behind the HRT BIOS stub.
-		let needs_vgabios = ["Vista", "Windows 7", "Windows 8", "Windows 10", "Windows 11"]
+		// Windows XP x64 (NT 5.2 AMD64) also has no V86 mode and runs INT 10h through
+		// hal!x86BiosCall, which aborts on the custom FE 38 10 HRT trap stub.
+		let needs_vgabios = ["Windows XP x64", "Vista", "Windows 7", "Windows 8", "Windows 10", "Windows 11"]
 			.iter()
 			.any(|k| o.title.contains(k))
 			|| o.vext.as_deref().is_some_and(|v| {
-				matches!(v, "vista" | "win7" | "win81" | "win10" | "win11")
-					|| ["/vista.vext", "/win7.vext", "/win81.vext", "/win10.vext", "/win11.vext"]
+				matches!(v, "winxp-x64" | "vista" | "win7" | "win81" | "win10" | "win11")
+					|| ["/winxp-x64.vext", "/vista.vext", "/win7.vext", "/win81.vext", "/win10.vext", "/win11.vext"]
 						.iter()
 						.any(|pat| v.contains(pat))
 			})
-			|| ["tinyvista", "tiny7", "tiny81", "tiny10", "tiny11"]
+			|| ["winxp-x64", "tinyvista", "tiny7", "tiny81", "tiny10", "tiny11"]
 				.iter()
 				.any(|k| o.snapshot.contains(k));
 		if needs_vgabios {
