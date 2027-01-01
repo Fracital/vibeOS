@@ -1421,7 +1421,10 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 					|| ["/vista.vext", "/win7.vext", "/win81.vext", "/win10.vext", "/win11.vext"]
 						.iter()
 						.any(|pat| v.contains(pat))
-			});
+			})
+			|| ["tinyvista", "tiny7", "tiny81", "tiny10", "tiny11"]
+				.iter()
+				.any(|k| o.snapshot.contains(k));
 		if needs_vgabios {
 			let root = repo_root();
 			// Prefer pure 16-bit bochs-vgabios.bin over SeaVGABIOS for NT/Vista x86BiosExecuteInterrupt compatibility.

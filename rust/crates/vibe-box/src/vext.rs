@@ -24,11 +24,19 @@ fn parse_max_mapped_packs() -> usize {
 		.unwrap_or(DEFAULT_MAX_MAPPED_PACKS)
 }
 
-fn parse_prefetch_ahead() -> usize {
-	std::env::var("VIBE_VEXT_PREFETCH_AHEAD")
+fn parse_prefetch_ahead(urls: &[String]) -> usize {
+	if let Some(v) = std::env::var("VIBE_VEXT_PREFETCH_AHEAD")
 		.ok()
 		.and_then(|v| v.parse::<usize>().ok())
-		.unwrap_or(PREFETCH_AHEAD)
+	{
+		return v;
+	}
+	// pages.eli.gift resets slow origin sockets after ~12-13 s; sequential pack prefetch
+	// competes with non-sequential NTFS boot reads and increases curl (18) truncations.
+	if urls.iter().any(|u| u.contains("pages.eli.gift")) {
+		return 0;
+	}
+	PREFETCH_AHEAD
 }
 
 struct Extent {
@@ -132,7 +140,7 @@ impl VextSource {
 		let trace = std::env::var_os("VIBE_DISK_TRACE").is_some_and(|v| v == "1");
 		let pack_count = urls.len();
 		let max_mapped_packs = parse_max_mapped_packs();
-		let prefetch_ahead = parse_prefetch_ahead();
+		let prefetch_ahead = parse_prefetch_ahead(&urls);
 		Ok(VextSource {
 			total_sectors,
 			sector,

@@ -2812,7 +2812,7 @@ pub unsafe extern "C" fn vibe_jit_compile_batch_dedup(
 	let cs_base = h.jit.state.cs_base;
 	let state_ptr = (&h.jit.state as *const jit_emit::JitState) as u32;
 	let no_bfs = skip_ptr.is_null() && skip_count == jit_emit::COMPILE_FLAG_NO_BFS;
-	let seeds = unsafe { std::slice::from_raw_parts(seeds_ptr, seed_count.min(64) as usize) };
+	let seeds = unsafe { std::slice::from_raw_parts(seeds_ptr, seed_count.min(jit_emit::MAX_BATCH_BLOCKS as u32) as usize) };
 	let priv0 = (flags & jit_emit::MODE_PRIV) != 0;
 	let sse_ok = (flags & jit_emit::MODE_SSE_OK) != 0;
 	let iopl_ok = (flags & jit_emit::MODE_IOPL_OK) != 0;

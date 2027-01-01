@@ -4698,8 +4698,9 @@ fn compile_batch_dedup_inner(
 		}
 	}
 
+	let est_limit = if no_bfs { MAX_BATCH_EST_BYTES * 2 } else { MAX_BATCH_EST_BYTES };
 	while let Some(eip) = queue.pop_front() {
-		if blocks.len() >= MAX_BATCH_BLOCKS || (!blocks.is_empty() && est_bytes >= MAX_BATCH_EST_BYTES) {
+		if blocks.len() >= MAX_BATCH_BLOCKS || (!blocks.is_empty() && est_bytes >= est_limit) {
 			break;
 		}
 		if !excluded_phys_pages.is_empty() {
@@ -5318,8 +5319,12 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				count_acc += 1;
 			}
 			Instr::MovzxRM { dst, m, seg, sw, dw } => {
-				em.emit_ea(m, *seg);
-				em.emit_load_mem(*sw, cur, 0);
+				if let Some(va) = em.const_disp_va(m, *seg, *sw) {
+					em.emit_load_const_mem(va, *sw, cur, 0);
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_load_mem(*sw, cur, 0);
+				}
 				em.emit_set_reg(*dst, *dw);
 				count_acc += 1;
 			}
@@ -5330,8 +5335,12 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				count_acc += 1;
 			}
 			Instr::MovsxRM { dst, m, seg, sw, dw } => {
-				em.emit_ea(m, *seg);
-				em.emit_load_mem(*sw, cur, 0);
+				if let Some(va) = em.const_disp_va(m, *seg, *sw) {
+					em.emit_load_const_mem(va, *sw, cur, 0);
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_load_mem(*sw, cur, 0);
+				}
 				em.w.u8(if *sw == 1 { op::I32_EXTEND8_S } else { op::I32_EXTEND16_S });
 				em.emit_set_reg(*dst, *dw);
 				count_acc += 1;
@@ -5513,19 +5522,29 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				count_acc += 1;
 			}
 			Instr::NegNotM { is_neg, m, seg, w } => {
-				em.emit_ea(m, *seg);
-				em.emit_load_mem(*w, cur, 0);
+				let off = if let Some(va) = em.const_disp_va(m, *seg, *w) {
+					em.emit_resolve_const_page_base(va, true, cur, 0);
+					em.w.lset(L_PHYS);
+					va & 0xFFF
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(*w, true, cur, 0);
+					0
+				};
+				em.w.lget(L_PHYS);
+				match *w { 1 => em.w.load8u(off), 2 => em.w.load16u(off), _ => em.w.load32_u1(off) }
 				if *is_neg {
 					em.w.lset(L_TMP_B);
 					em.w.i32c(0); em.w.lset(L_TMP_A);
 					em.emit_alu_core(5, *w);
-					em.emit_store_mem(*w, L_TMP_R, cur, 0);
 				} else {
 					em.w.u32c(0xFFFF_FFFF);
 					em.w.u8(op::I32_XOR);
 					em.w.lset(L_TMP_R);
-					em.emit_store_mem(*w, L_TMP_R, cur, 0);
 				}
+				em.w.lget(L_PHYS);
+				em.w.lget(L_TMP_R);
+				match *w { 1 => em.w.store8(off), 2 => em.w.store16(off), _ => em.w.store32_u1(off) }
 				count_acc += 1;
 			}
 			Instr::ShiftRI { sh, dst, imm, w } => {
@@ -5543,29 +5562,43 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				count_acc += 1;
 			}
 			Instr::ShiftMI { sh, m, seg, imm, w } => {
-				em.emit_ea(m, *seg);
-				em.emit_resolve_addr(*w, true, cur, 0);
+				let off = if let Some(va) = em.const_disp_va(m, *seg, *w) {
+					em.emit_resolve_const_page_base(va, true, cur, 0);
+					em.w.lset(L_PHYS);
+					va & 0xFFF
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(*w, true, cur, 0);
+					0
+				};
 				em.w.lget(L_PHYS);
-				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				match *w { 1 => em.w.load8u(off), 2 => em.w.load16u(off), _ => em.w.load32_u1(off) }
 				em.w.lset(L_TMP_A);
 				em.w.u32c(*imm as u32); em.w.lset(L_TMP_B);
 				em.emit_shift_core(*sh, *w, L_TMP_B);
 				em.w.lget(L_PHYS);
 				em.w.lget(L_TMP_R);
-				match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+				match *w { 1 => em.w.store8(off), 2 => em.w.store16(off), _ => em.w.store32_u1(off) }
 				count_acc += 1;
 			}
 			Instr::ShiftMC { sh, m, seg, w } => {
-				em.emit_ea(m, *seg);
-				em.emit_resolve_addr(*w, true, cur, 0);
+				let off = if let Some(va) = em.const_disp_va(m, *seg, *w) {
+					em.emit_resolve_const_page_base(va, true, cur, 0);
+					em.w.lset(L_PHYS);
+					va & 0xFFF
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(*w, true, cur, 0);
+					0
+				};
 				em.w.lget(L_PHYS);
-				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				match *w { 1 => em.w.load8u(off), 2 => em.w.load16u(off), _ => em.w.load32_u1(off) }
 				em.w.lset(L_TMP_A);
 				em.w.lget(L_ECX); em.w.lset(L_TMP_B);
 				em.emit_shift_core(*sh, *w, L_TMP_B);
 				em.w.lget(L_PHYS);
 				em.w.lget(L_TMP_R);
-				match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+				match *w { 1 => em.w.store8(off), 2 => em.w.store16(off), _ => em.w.store32_u1(off) }
 				count_acc += 1;
 			}
 			Instr::ShldShrdRI { is_right, dst, src, imm } => {
@@ -5603,17 +5636,24 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				count_acc += 1;
 			}
 			Instr::BtMI { op: bt_op, m, seg, imm, w } => {
-				em.emit_ea(m, *seg);
-				em.emit_resolve_addr(*w, *bt_op != 4, cur, 0);
+				let off = if let Some(va) = em.const_disp_va(m, *seg, *w) {
+					em.emit_resolve_const_page_base(va, *bt_op != 4, cur, 0);
+					em.w.lset(L_PHYS);
+					va & 0xFFF
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_resolve_addr(*w, *bt_op != 4, cur, 0);
+					0
+				};
 				em.w.lget(L_PHYS);
-				match *w { 1 => em.w.load8u(0), 2 => em.w.load16u(0), _ => em.w.load32_u1(0) }
+				match *w { 1 => em.w.load8u(off), 2 => em.w.load16u(off), _ => em.w.load32_u1(off) }
 				em.w.lset(L_TMP_A);
 				em.w.u32c(*imm as u32); em.w.lset(L_TMP_B);
 				em.emit_bt_core(*bt_op, *w);
 				if *bt_op != 4 {
 					em.w.lget(L_PHYS);
 					em.w.lget(L_TMP_R);
-					match *w { 1 => em.w.store8(0), 2 => em.w.store16(0), _ => em.w.store32_u1(0) }
+					match *w { 1 => em.w.store8(off), 2 => em.w.store16(off), _ => em.w.store32_u1(off) }
 				}
 				count_acc += 1;
 			}
@@ -6197,8 +6237,12 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				count_acc += 1;
 			}
 			Instr::PushM { m, seg, w } => {
-				em.emit_ea(m, *seg);
-				em.emit_load_mem(*w, cur, 0);
+				if let Some(va) = em.const_disp_va(m, *seg, *w) {
+					em.emit_load_const_mem(va, *w, cur, 0);
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_load_mem(*w, cur, 0);
+				}
 				em.w.lset(L_TMP_A);
 				if em.is32 {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_SUB); em.w.lset(L_ADDR);
@@ -6231,9 +6275,14 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 				} else {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.emit_set_reg(4, 2);
 				}
-				em.emit_ea(m, *seg);
-				em.w.lget(L_TMP_B); em.w.lset(L_ESP);
-				em.emit_store_mem(*w, L_TMP_A, cur, 0);
+				if let Some(va) = em.const_disp_va(m, *seg, *w) {
+					em.w.lget(L_TMP_B); em.w.lset(L_ESP);
+					em.emit_store_const_mem(va, *w, L_TMP_A, cur, 0);
+				} else {
+					em.emit_ea(m, *seg);
+					em.w.lget(L_TMP_B); em.w.lset(L_ESP);
+					em.emit_store_mem(*w, L_TMP_A, cur, 0);
+				}
 				if em.is32 {
 					em.w.lget(L_ESP); em.w.u32c(*w); em.w.u8(op::I32_ADD); em.w.lset(L_ESP);
 				} else {
@@ -6283,8 +6332,12 @@ fn emit_block(em: &mut Emitter, block: &Block, block_map: &HashMap<u32, u32>, hi
 			Instr::SetccM { cc, m, seg } => {
 				em.emit_cc(*cc);
 				em.w.lset(L_TMP_A);
-				em.emit_ea(m, *seg);
-				em.emit_store_mem(1, L_TMP_A, cur, 0);
+				if let Some(va) = em.const_disp_va(m, *seg, 1) {
+					em.emit_store_const_mem(va, 1, L_TMP_A, cur, 0);
+				} else {
+					em.emit_ea(m, *seg);
+					em.emit_store_mem(1, L_TMP_A, cur, 0);
+				}
 				count_acc += 1;
 			}
 			Instr::CmovccRR { cc, dst, src } => {

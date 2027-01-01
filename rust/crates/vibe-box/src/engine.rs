@@ -497,12 +497,17 @@ impl Engine for RustEngine {
 	// 3. Win16/Win9x/NT/Win2k/WinXP direct ptCursor/gptCursorAsync RAM sync (+ XP ballistics linearization)
 	// 4. Unified fallback router (PS/2 unaccelerated / Serial / InPort / INT 33h)
 	fn mouse_abs(&mut self, x: i32, y: i32, buttons: u8) {
-		if self.host_cursor_active && !self.m.host_dom_cursor_active() {
-			self.m.set_host_dom_cursor_active(true, self.windows_root.as_ref());
-		}
-		if self.host_cursor_active && self.last_cursor_poll.is_none() {
-			self.poll_guest_cursor_suppression();
-		}
+		// Gate host-cursor suppression behind an active absolute transport or located
+		// RAM cursor-sync target so relative PS/2 fallback (such as Vista while usbTablet
+		// is halted) keeps the guest cursor visible.
+		let activate_host_cursor = |this: &mut Self| {
+			if this.host_cursor_active && !this.m.host_dom_cursor_active() {
+				this.m.set_host_dom_cursor_active(true, this.windows_root.as_ref());
+			}
+			if this.host_cursor_active && this.last_cursor_poll.is_none() {
+				this.poll_guest_cursor_suppression();
+			}
+		};
 		let (sw, sh) = self.screen_dimensions();
 		let cx = x.clamp(0, (sw - 1) as i32);
 		let cy = y.clamp(0, (sh - 1) as i32);
@@ -514,6 +519,7 @@ impl Engine for RustEngine {
 
 		let transport = self.m.mouse_transport();
 		if matches!(transport, MouseTransport::Win32kHle | MouseTransport::VBoxVmmDev | MouseTransport::VmMouse | MouseTransport::UsbTablet) {
+			activate_host_cursor(self);
 			self.m.mouse_move_abs(cx as f64, cy as f64, btn);
 			return;
 		}
@@ -543,6 +549,7 @@ impl Engine for RustEngine {
 			};
 			match modern_action {
 				ModernSyncAction::VmmDevAbsolute { .. } => {
+					activate_host_cursor(self);
 					if btn_changed && self.m.board.hw.chip.aux_reporting() {
 						self.m.board.hw.chip.push_mouse(0, 0, btn);
 					}
@@ -552,6 +559,7 @@ impl Engine for RustEngine {
 					return;
 				}
 				ModernSyncAction::UsbTabletAbsolute { .. } => {
+					activate_host_cursor(self);
 					self.m.mouse_engine.router.set_last_pos(cx as f64, cy as f64);
 					self.m.board.hw.tick_usb_frame();
 					self.m.board.hw.service();
@@ -559,6 +567,7 @@ impl Engine for RustEngine {
 					return;
 				}
 				ModernSyncAction::DirectRamWithNudge { dx, dy } => {
+					activate_host_cursor(self);
 					if dx != 0 || dy != 0 || btn_changed {
 						// Send a single packet with the final button state so Win9x/WinME never drops a back-to-back button edge.
 						self.m.mouse_move_rel(dx as f64, dy as f64, btn);
@@ -576,6 +585,7 @@ impl Engine for RustEngine {
 			if !skip_legacy_sync {
 				match self.guest_mouse_sync.apply(&mut self.m.board.hw.ram, cx, cy, sw, sh) {
 					SyncAction::SyncedWithNudge { dx, dy } => {
+						activate_host_cursor(self);
 						if dx != 0 || dy != 0 || btn_changed {
 							// Send a single packet with the final button state so Win9x/WinME never drops a back-to-back button edge.
 							self.m.mouse_move_rel(dx as f64, dy as f64, btn);

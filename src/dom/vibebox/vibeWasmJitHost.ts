@@ -895,8 +895,8 @@ export class VibeWasmJitHost {
 	}
 
 	// Iteratively close hot cross-batch loops into one super-batch so FN_LOOKUP_BID dispatches
-	// indirect transfers inside WASM without JS EXIT_CHAIN round-trips. Capped at 8 async
-	// compiles and 64 seeds per context; skips targets already inside the active super-batch.
+	// indirect transfers inside WASM without JS EXIT_CHAIN round-trips. Capped at 12 async
+	// compiles and 128 seeds per context; skips targets already inside the active super-batch.
 	private recordCrossBatchChain(
 		ctxKey: number,
 		modeFlags: number,
@@ -906,7 +906,7 @@ export class VibeWasmJitHost {
 	): boolean {
 		if (!this.scratchPtr || !this.skipPtr || !this.x.vibe_jit_compile_batch) return false;
 		const used = this.fuseCount.get(ctxKey) ?? 0;
-		if (used >= 8 || this.fuseInFlight.has(ctxKey)) return false;
+		if (used >= 12 || this.fuseInFlight.has(ctxKey)) return false;
 		let map = this.fuseHotTargets.get(ctxKey);
 		if (!map) {
 			map = new Map();
@@ -945,7 +945,7 @@ export class VibeWasmJitHost {
 		const superId = this.fuseSuperBatchId.get(ctxKey) ?? -1;
 		const ctxMap = this.blocksByCtx.get(ctxKey);
 		for (const [k] of hot) {
-			if (seedSet.size >= 64) break;
+			if (seedSet.size >= 128) break;
 			if (superId !== -1 && ctxMap?.get(k)?.batch.id === superId) continue;
 			seedSet.add(k >>> 0);
 		}
@@ -990,8 +990,13 @@ export class VibeWasmJitHost {
 					this.fuseInFlight.delete(ctxKey);
 					if (this.disposed || job.cancelled || job.generation !== this.generation) return;
 					try {
+						const prevBatches = this.stats.compiledBatches;
 						const first = this.installBatch(mod, job.entries, job.pages, job.modeFlags, job.cr3, job.csBase, job.batchFlags);
-						if (first) this.fuseSuperBatchId.set(ctxKey, first.batch.id);
+						if (first) {
+							this.fuseSuperBatchId.set(ctxKey, first.batch.id);
+						} else if (this.stats.compiledBatches > prevBatches) {
+							this.fuseSuperBatchId.set(ctxKey, this.nextBatchId - 1);
+						}
 					} catch {
 						this.stats.compileErrors++;
 					}
@@ -1006,8 +1011,13 @@ export class VibeWasmJitHost {
 		}
 		try {
 			const mod = new WebAssembly.Module(bytes);
+			const prevBatches = this.stats.compiledBatches;
 			const first = this.installBatch(mod, meta.entries, meta.pages, modeFlags, cr3, csBase, batchFlags);
-			if (first) this.fuseSuperBatchId.set(ctxKey, first.batch.id);
+			if (first) {
+				this.fuseSuperBatchId.set(ctxKey, first.batch.id);
+			} else if (this.stats.compiledBatches > prevBatches) {
+				this.fuseSuperBatchId.set(ctxKey, this.nextBatchId - 1);
+			}
 			return !!first;
 		} catch {
 			this.stats.compileErrors++;
@@ -1266,7 +1276,7 @@ export class VibeWasmJitHost {
 					const next = this.resolveActiveEntry(ctxMap?.get(eip));
 					if (next) {
 						this.stats.chains++;
-						if (entry.batch.id !== next.batch.id && (this.fuseCount.get(ctxKey) ?? 0) < 8) {
+						if (entry.batch.id !== next.batch.id && (this.fuseCount.get(ctxKey) ?? 0) < 12) {
 							// When a non-super batch chains into the super-batch (e.g. post-HLT 0x8022b2fa on
 							// wince800), record the caller block so it fuses into the super-batch instead of bouncing.
 							const fuseEip = next.batch.id === (this.fuseSuperBatchId.get(ctxKey) ?? -1) ? curBlockEip : eip;
