@@ -409,9 +409,23 @@ impl Engine for RustEngine {
 		if self.needs_cursor_erase_nudge && self.host_cursor_active {
 			self.poll_guest_cursor_suppression();
 		}
-		let s = self.m.run_instructions(n);
-		self.pump_net();
-		RunStats { instructions: s.instructions, elapsed: s.elapsed, halted: s.halted }
+		const NET_PUMP_SLICE: u64 = 5_000_000;
+		let t0 = Instant::now();
+		let mut remaining = n;
+		let mut done = 0u64;
+		let mut halted = false;
+		while remaining > 0 {
+			let step = remaining.min(NET_PUMP_SLICE);
+			let s = self.m.run_instructions(step);
+			self.pump_net();
+			done = done.saturating_add(s.instructions);
+			halted = s.halted;
+			remaining = remaining.saturating_sub(step);
+			if s.instructions == 0 || self.m.board.hw.reset_requested {
+				break;
+			}
+		}
+		RunStats { instructions: done, elapsed: t0.elapsed(), halted }
 	}
 
 	fn run_until(&mut self, deadline: Instant) -> RunStats {

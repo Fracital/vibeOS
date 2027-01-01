@@ -3473,8 +3473,12 @@ impl Machine {
 		hpet.read_tick_ns = Some(crate::hpet::HPET_TICK_NS);
 		let mut acpi_pm = AcpiPm::new(0.0);
 		acpi_pm.read_tick_ns = Some(280.0);
-		let hyperv = HyperV::new(Some(cpu_count as f64), Some(cpu_count as f64), true, 0.0);
-		let hv_ref_tsc = HvRefTscPage::new(DEFAULT_HV_TSC_FREQ_HZ as f64, 0);
+		let mut hyperv = HyperV::new(Some(cpu_count as f64), Some(cpu_count as f64), true, 0.0);
+		// Match run_slice's 1 cycle / 10 ns virtual clock so cold-booted Windows guests never
+		// calibrate TSC at ~100 MHz and then run advance_all_tsc_ns() 30x fast at 3 GHz.
+		const COLD_BOOT_TSC_FREQ_HZ: u64 = 100_000_000;
+		hyperv.tsc_freq_hz = COLD_BOOT_TSC_FREQ_HZ;
+		let hv_ref_tsc = HvRefTscPage::new(COLD_BOOT_TSC_FREQ_HZ as f64, 0);
 		let serial_mouse = SerialMouse::default();
 		let inport_mouse = InPortMouse::default();
 		let vmmouse = VmMouse::new();
@@ -3587,7 +3591,7 @@ impl Machine {
 			mouse_engine: MouseEngine::default(),
 			host_worker_threads,
 			unrestricted_resources: cfg.unrestricted_resources,
-			tsc_freq_hz: DEFAULT_HV_TSC_FREQ_HZ,
+			tsc_freq_hz: COLD_BOOT_TSC_FREQ_HZ,
 			tsc_rem_ns: 0,
 		})
 	}
@@ -4907,8 +4911,11 @@ impl Machine {
 				});
 			let quantum = if any_non_interruptible {
 				if self.smp_has_pending_irq_or_ipi() { 512 } else { 2048 }
-			} else {
+			} else if self.smp_has_pending_irq_or_ipi() {
 				8192
+			} else {
+				// Larger IF=1 slice when no IRQ/IPI is pending cuts budget_tail_skip and BudgetTooBig churn on 4-vCPU x64 guests.
+				32_768
 			};
 			let slice = rem.min(quantum);
 			let base_eff_tsc = effective_tsc(&self.cpu);
