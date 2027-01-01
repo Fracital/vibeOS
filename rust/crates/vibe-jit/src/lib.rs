@@ -1979,6 +1979,46 @@ mod x87_rt {
 		}
 	}
 
+	fn fsqrt(a: Unp) -> Out {
+		match a.kind {
+			Kind::Zero => Out::Exact(a),
+			_ if a.sign => Out::Invalid,
+			Kind::Inf => Out::Exact(a),
+			_ => {
+				let mut k = a.exp - 63;
+				let mut m2 = a.mant as u128;
+				if k & 1 != 0 {
+					m2 <<= 1;
+					k -= 1;
+				}
+				let bit = |i: i32| -> u128 { if i >= 70 && i - 70 < 66 { (m2 >> (i - 70)) & 1 } else { 0 } };
+				let (mut q, mut rem) = (0u128, 0u128);
+				for j in 0..68 {
+					let hi = 135 - 2 * j;
+					rem = (rem << 2) | (bit(hi) << 1) | bit(hi - 1);
+					let t = (q << 2) | 1;
+					if rem >= t {
+						rem -= t;
+						q = (q << 1) | 1;
+					} else {
+						q <<= 1;
+					}
+				}
+				let p = 127 - q.leading_zeros() as i32;
+				let mant = (q << (127 - p)) | (rem != 0) as u128;
+				Out::Raw(Raw { sign: false, exp: p - 35 + k / 2, mant })
+			}
+		}
+	}
+
+	fn round_int(u: Unp, rc: u8) -> (Unp, bool) {
+		if u.kind != Kind::Fin || u.exp >= 63 {
+			return (u, false);
+		}
+		let (m, inexact) = to_int(&u, rc);
+		(from_u64(m as u64, u.sign), inexact)
+	}
+
 	fn fcompare(a: &Unp, b: &Unp) -> Ordering {
 		use Kind::*;
 		let key = |u: &Unp| -> (i8, i32, u64) {
@@ -2245,12 +2285,17 @@ mod x87_rt {
 	}
 
 	fn mem_fp_opnd(fmt: u32, v: u64) -> Opnd {
-		if fmt == 0 {
-			let (u, d) = unpack32(v as u32);
-			(u, d, false)
-		} else {
-			let (u, d) = unpack64(v);
-			(u, d, false)
+		match fmt {
+			0 => {
+				let (u, d) = unpack32(v as u32);
+				(u, d, false)
+			}
+			1 => {
+				let (u, d) = unpack64(v);
+				(u, d, false)
+			}
+			2 => (int_unp(v as i16 as i64), false, false),
+			_ => (int_unp(v as i32 as i64), false, false),
 		}
 	}
 
@@ -2522,8 +2567,29 @@ mod x87_rt {
 				}
 			}
 			crate::compile::X87_CONST_OVERFLOW => {
-				if f.overflow() {
-					f.push(INDEFINITE);
+				if subop == 0 {
+					if f.overflow() {
+						f.push(INDEFINITE);
+					}
+				} else {
+					let (t, e, near_up) = match subop {
+						1 => (0xD49A_784B_CD1B_8AFE, 0x4000, false),
+						2 => (0xB8AA_3B29_5C17_F0BB, 0x3FFF, true),
+						3 => (0xC90F_DAA2_2168_C234, 0x4000, true),
+						4 => (0x9A20_9A84_FBCF_F798, 0x3FFD, true),
+						_ => (0xB172_17F7_D1CF_79AB, 0x3FFE, true),
+					};
+					if !f.empty(7) && !f.overflow() {
+						f.write_back(st);
+						return 0;
+					}
+					let up = match f.rc() {
+						RN => near_up,
+						RU => true,
+						_ => false,
+					};
+					let r = if f.empty(7) { Reg { m: t + up as u64, se: e } } else { INDEFINITE };
+					f.push(r);
 				}
 				f.write_back(st);
 				0
@@ -2542,6 +2608,78 @@ mod x87_rt {
 					f.set(0, b);
 					f.set(reg0, a);
 					f.set_c1(false);
+				}
+				f.write_back(st);
+				0
+			}
+			crate::compile::X87_MISC => {
+				match subop {
+					0 => {
+						let r = f.get(0);
+						let sign = r.se & 0x8000 != 0;
+						if f.empty(0) {
+							f.set_cc(true, false, sign, true);
+						} else {
+							let (u, den, bad) = r.unpack();
+							let (c3, c2, c0) = if bad {
+								(false, false, false)
+							} else {
+								match u.kind {
+									Kind::NaN => (false, false, true),
+									Kind::Inf => (false, true, true),
+									Kind::Zero => (true, false, false),
+									Kind::Fin if den => (true, true, false),
+									Kind::Fin => (false, true, false),
+								}
+							};
+							f.set_cc(c3, c2, sign, c0);
+						}
+					}
+					1 | 2 => {
+						if f.empty(0) {
+							if f.underflow() {
+								f.set(0, INDEFINITE);
+							}
+						} else {
+							let (u, den, bad) = f.get(0).unpack();
+							let (r, flags, up) = if bad {
+								(INDEFINITE, IE, false)
+							} else if u.is_nan() {
+								(Reg::from_unp(&u.quiet()), if u.is_snan() { IE } else { 0 }, false)
+							} else if subop == 1 {
+								let (r, fl, up) = f.finish(fsqrt(u));
+								(r, fl | if den { DE } else { 0 }, up)
+							} else {
+								let (v, inexact) = round_int(u, f.rc());
+								let up = inexact && fcompare(&v, &u) == if u.sign { Ordering::Less } else { Ordering::Greater };
+								(Reg::from_unp(&v), if inexact { PE } else { 0 } | if den { DE } else { 0 }, up)
+							};
+							if f.commit(flags, up) {
+								f.set(0, r);
+							}
+						}
+					}
+					_ => {
+						if f.empty(0) {
+							if f.underflow() {
+								f.set_cc(true, true, false, true);
+							}
+						} else {
+							let a = f.get(0).unpack();
+							let b = (Unp::zero(false), false, false);
+							let (ord, flags) = compare(&a, &b, false);
+							f.raise(flags);
+							if !f.unmasked(flags & (IE | DE)) {
+								let (c3, c2, c0) = match ord {
+									None => (true, true, true),
+									Some(Ordering::Greater) => (false, false, false),
+									Some(Ordering::Less) => (false, false, true),
+									Some(Ordering::Equal) => (true, false, false),
+								};
+								f.set_cc(c3, c2, false, c0);
+							}
+						}
+					}
 				}
 				f.write_back(st);
 				0

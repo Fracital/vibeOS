@@ -29,8 +29,33 @@ pub const CB_DEFAULT_IRET: u8 = 0x3F;
 
 const BIOS_ROM_SEG: u32 = 0xF000;
 const INT10_PORT_TABLE_OFF: u32 = 0xF100;
+const VBE_OEM_STR_OFF: u32 = 0xF200;
+const VBE_MODE_LIST_OFF: u32 = 0xF220;
+const VBE_OEM_STR_BYTES: &[u8] = b"Bochs VBE\0";
 const INT74_CB_PTR_OFF: u32 = 0xEF80;
 const INT74_ROM_OFF: u32 = 0xEF40;
+
+/// Populates the HRT VBE OEM string (F000:F200) and 0xFFFF-terminated mode list (F000:F220)
+/// so INT 10h AX=4F00h never points into option-ROM machine code at C000:0100/C000:0140.
+fn ensure_vbe_rom_tables(ram: &mut [u8]) {
+	let oem_phys = ((BIOS_ROM_SEG << 4) + VBE_OEM_STR_OFF) as usize;
+	let list_phys = ((BIOS_ROM_SEG << 4) + VBE_MODE_LIST_OFF) as usize;
+	let list_len = (VBE_MODES.len() + 1) * 2;
+	if ram.len() < list_phys + list_len {
+		return;
+	}
+	if &ram[oem_phys..oem_phys + VBE_OEM_STR_BYTES.len()] != VBE_OEM_STR_BYTES {
+		ram[oem_phys..oem_phys + VBE_OEM_STR_BYTES.len()].copy_from_slice(VBE_OEM_STR_BYTES);
+	}
+	let term_phys = list_phys + VBE_MODES.len() * 2;
+	if ram[term_phys..term_phys + 2] != [0xFF, 0xFF] {
+		for (i, m) in VBE_MODES.iter().enumerate() {
+			let at = list_phys + i * 2;
+			ram[at..at + 2].copy_from_slice(&m.0.to_le_bytes());
+		}
+		ram[term_phys..term_phys + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+	}
+}
 
 const BDA_EQUIPMENT: usize = 0x410;
 const BDA_MEM_KB: usize = 0x413;
@@ -684,6 +709,7 @@ impl Bios {
 			],
 		);
 		write_rom(ram, INT10_PORT_TABLE_OFF, &[0, 0]);
+		ensure_vbe_rom_tables(ram);
 		set_ivt(ram, 0x10, BIOS_ROM_SEG as u16, INT10_ROM_OFF as u16);
 
 		install_cb(ram, 0x11, CB_INT11);
@@ -1223,15 +1249,18 @@ impl Bios {
 				let len = if vbe2 { 512 } else { 256 };
 				let mut b = [0u8; 512];
 				let b = &mut b[..len];
+				ensure_vbe_rom_tables(&mut hw.ram);
+				const VBE_OEM_PTR: u32 = (BIOS_ROM_SEG << 16) | VBE_OEM_STR_OFF;
+				const VBE_MODE_LIST_PTR: u32 = (BIOS_ROM_SEG << 16) | VBE_MODE_LIST_OFF;
 				b[0..4].copy_from_slice(b"VESA");
 				b[4..6].copy_from_slice(&0x0200u16.to_le_bytes());
-				b[6..10].copy_from_slice(&0xC000_0100u32.to_le_bytes());
-				b[14..18].copy_from_slice(&0xC000_0140u32.to_le_bytes());
+				b[6..10].copy_from_slice(&VBE_OEM_PTR.to_le_bytes());
+				b[14..18].copy_from_slice(&VBE_MODE_LIST_PTR.to_le_bytes());
 				b[18..20].copy_from_slice(&((hw.svga.vram.len() >> 16) as u16).to_le_bytes());
 				if vbe2 {
 					b[0x14..0x16].copy_from_slice(&0x0200u16.to_le_bytes());
 					for o in [0x16, 0x1A, 0x1E] {
-						b[o..o + 4].copy_from_slice(&0xC000_0100u32.to_le_bytes());
+						b[o..o + 4].copy_from_slice(&VBE_OEM_PTR.to_le_bytes());
 					}
 				}
 				cpu.write_linear(hw, buf, &b);

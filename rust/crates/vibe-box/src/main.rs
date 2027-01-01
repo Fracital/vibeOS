@@ -1360,7 +1360,8 @@ pub fn open_cold_engine(o: &RunOpts) -> Result<Box<dyn Engine>, String> {
 			});
 		if needs_vgabios {
 			let root = repo_root();
-			if let Some(vgabios_path) = ["scripts/v86/bios/vgabios.bin", "scripts/v86/bios/bochs-vgabios.bin"]
+			// Prefer pure 16-bit bochs-vgabios.bin over SeaVGABIOS for NT/Vista x86BiosExecuteInterrupt compatibility.
+			if let Some(vgabios_path) = ["scripts/v86/bios/bochs-vgabios.bin", "scripts/v86/bios/vgabios.bin"]
 				.into_iter()
 				.map(|p| root.join(p))
 				.find(|p| p.is_file())

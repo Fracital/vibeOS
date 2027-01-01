@@ -590,3 +590,153 @@ fn x87_stack_edge_cases_denormals_and_wait_parity() {
 	let (_, _, ex) = assert_parity("x87_wait_mf", &[0x9B, 0x0F, 0x0B], 32, &init_wait_mf);
 	assert_eq!(ex, Exit::Fault(16));
 }
+
+#[test]
+fn x87_wince700_math_ops_parity() {
+	let supported_cases: &[(&str, &[u8])] = &[
+		("fldl2t", &[0xD9, 0xE9]),
+		("fldl2e", &[0xD9, 0xEA]),
+		("fldpi", &[0xD9, 0xEB]),
+		("fldlg2", &[0xD9, 0xEC]),
+		("fldln2", &[0xD9, 0xED]),
+		("ftst", &[0xD9, 0xE4]),
+		("fxam", &[0xD9, 0xE5]),
+		("fsqrt", &[0xD9, 0xFA]),
+		("frndint", &[0xD9, 0xFC]),
+		("fiadd m16", &[0xDE, 0x03]),
+		("fiadd m32", &[0xDA, 0x03]),
+		("fisub m16", &[0xDE, 0x23]),
+		("fisub m32", &[0xDA, 0x23]),
+		("fisubr m16", &[0xDE, 0x2B]),
+		("fisubr m32", &[0xDA, 0x2B]),
+		("fimul m16", &[0xDE, 0x0B]),
+		("fimul m32", &[0xDA, 0x0B]),
+		("fidiv m16", &[0xDE, 0x33]),
+		("fidiv m32", &[0xDA, 0x33]),
+		("fidivr m16", &[0xDE, 0x3B]),
+		("fidivr m32", &[0xDA, 0x3B]),
+		("fidiv dword [eax+0x10]", &[0xDA, 0x70, 0x10]),
+		("fimul dword [ebp+0x8]", &[0xDA, 0x4D, 0x08]),
+	];
+	for &(name, bytes) in supported_cases {
+		assert!(supports(bytes, 32, false), "expected 32-bit support for {name}");
+	}
+
+	// 1) Extra x87 constants across all 4 rounding modes (RN, RD, RU, RZ)
+	for rc in 0u16..4 {
+		let mut init = InitState::default();
+		init.fpu_cw = 0x037F | (rc << 10);
+		assert_parity(
+			&format!("x87_consts_rc{rc}"),
+			&[0xD9, 0xE9, 0xD9, 0xEA, 0xD9, 0xEB, 0xD9, 0xEC, 0xD9, 0xED, 0x0F, 0x0B],
+			32,
+			&init,
+		);
+	}
+	let mut init_ovf = InitState::default();
+	init_ovf.fpu_tag = 0;
+	init_ovf.fpu_se = [0x3FFF; 8];
+	assert_parity("x87_fldl2e_ovf_masked", &[0xD9, 0xEA, 0x0F, 0x0B], 32, &init_ovf);
+	init_ovf.fpu_cw = 0x037E;
+	assert_parity("x87_fldl2e_ovf_unmasked", &[0xD9, 0xEA, 0x0F, 0x0B], 32, &init_ovf);
+
+	// 2) FXAM and FTST across zero, normal, inf, NaN, denormal, empty
+	let fxam_vals: &[(u64, u16)] = &[
+		(0, 0x0000),
+		(0, 0x8000),
+		(0xA000_0000_0000_0000, 0x4000),
+		(0xA000_0000_0000_0000, 0xC000),
+		(1u64 << 63, 0x7FFF),
+		(1u64 << 63, 0xFFFF),
+		(0xC000_0000_0000_0000, 0x7FFF),
+		(1, 0x0000),
+	];
+	for (idx, &(m, se)) in fxam_vals.iter().enumerate() {
+		let mut init = InitState::default();
+		init.mmx[0] = m;
+		init.fpu_se[0] = se;
+		init.fpu_tag = 0xFFFC;
+		assert_parity(&format!("x87_fxam_{idx}"), &[0xD9, 0xE5, 0xD9, 0xE4, 0x0F, 0x0B], 32, &init);
+	}
+	assert_parity("x87_fxam_ftst_empty_masked", &[0xD9, 0xE5, 0xD9, 0xE4, 0x0F, 0x0B], 32, &InitState::default());
+	let mut init_ftst_unm = InitState::default();
+	init_ftst_unm.fpu_cw = 0x037E;
+	assert_parity("x87_ftst_empty_unmasked", &[0xD9, 0xE4, 0x0F, 0x0B], 32, &init_ftst_unm);
+
+	// 3) FRNDINT across all 4 rounding modes + special values
+	let rnd_vals: &[(u64, u16)] = &[
+		(0xA000_0000_0000_0000, 0x4000), // +2.5
+		(0xE000_0000_0000_0000, 0x4000), // +3.5
+		(0xA000_0000_0000_0000, 0xC000), // -2.5
+		(0x8000_0000_0000_0000, 0xBFFD), // -0.25
+		(0, 0x8000),                     // -0.0
+		(1u64 << 63, 0x7FFF),            // +inf
+		(1, 0x0000),                     // denormal
+		(0x8000_0000_0000_0001, 0x7FFF), // SNaN
+	];
+	for rc in 0u16..4 {
+		for (idx, &(m, se)) in rnd_vals.iter().enumerate() {
+			let mut init = InitState::default();
+			init.fpu_cw = 0x037F | (rc << 10);
+			init.mmx[0] = m;
+			init.fpu_se[0] = se;
+			init.fpu_tag = 0xFFFC;
+			assert_parity(&format!("x87_frndint_rc{rc}_{idx}"), &[0xD9, 0xFC, 0x0F, 0x0B], 32, &init);
+		}
+	}
+	assert_parity("x87_frndint_empty", &[0xD9, 0xFC, 0x0F, 0x0B], 32, &InitState::default());
+
+	// 4) FSQRT across zero, positive, negative, inf, denormal, SNaN, empty
+	let sqrt_vals: &[(u64, u16)] = &[
+		(0, 0x0000),
+		(0, 0x8000),
+		(1u64 << 63, 0x4000),            // 2.0
+		(0x9000_0000_0000_0000, 0x4002), // 9.0
+		(1u64 << 63, 0xBFFF),            // -1.0
+		(1u64 << 63, 0x7FFF),            // +inf
+		(1, 0x0000),                     // denormal
+		(0x8000_0000_0000_0001, 0x7FFF), // SNaN
+	];
+	for (idx, &(m, se)) in sqrt_vals.iter().enumerate() {
+		let mut init = InitState::default();
+		init.mmx[0] = m;
+		init.fpu_se[0] = se;
+		init.fpu_tag = 0xFFFC;
+		assert_parity(&format!("x87_fsqrt_{idx}"), &[0xD9, 0xFA, 0x0F, 0x0B], 32, &init);
+	}
+	let mut init_sq_unm = InitState::default();
+	init_sq_unm.fpu_cw = 0x037E;
+	init_sq_unm.mmx[0] = 1u64 << 63;
+	init_sq_unm.fpu_se[0] = 0xBFFF;
+	init_sq_unm.fpu_tag = 0xFFFC;
+	assert_parity("x87_fsqrt_neg_unmasked", &[0xD9, 0xFA, 0x0F, 0x0B], 32, &init_sq_unm);
+
+	// 5) Integer memory binops (m16int and m32int), including wince700 encodings and div-by-zero
+	let mut init_int = InitState::default();
+	init_int.gpr[3] = 0x4000;
+	init_int.gpr[0] = 0x4010;
+	init_int.gpr[5] = 0x4020;
+	init_int.write_u16(0x4000, (-7i16) as u16);
+	init_int.write_u32(0x4004, 13u32);
+	init_int.write_u32(0x4008, 0u32);
+	init_int.write_u32(0x4020, 5u32);
+	init_int.write_u32(0x4028, (-3i32) as u32);
+	let code_int = [
+		0xD9, 0xE8, // fld1
+		0xDE, 0x03, // fiadd word [ebx] (-7 -> -6)
+		0xDA, 0x43, 0x04, // fiadd dword [ebx+4] (+13 -> 7)
+		0xDE, 0x23, // fisub word [ebx] (-(-7) -> 14)
+		0xDA, 0x63, 0x04, // fisub dword [ebx+4] (-13 -> 1)
+		0xDE, 0x2B, // fisubr word [ebx] (-7-1 -> -8)
+		0xDA, 0x6B, 0x04, // fisubr dword [ebx+4] (13-(-8) -> 21)
+		0xDE, 0x0B, // fimul word [ebx] (*-7 -> -147)
+		0xDA, 0x4D, 0x08, // fimul dword [ebp+8] (*-3 -> 441)
+		0xDE, 0x33, // fidiv word [ebx] (/-7 -> -63)
+		0xDA, 0x70, 0x10, // fidiv dword [eax+0x10] (/5 -> -12.6)
+		0xDE, 0x3B, // fidivr word [ebx] (-7/-12.6)
+		0xDA, 0x7B, 0x04, // fidivr dword [ebx+4]
+		0xDA, 0x73, 0x08, // fidiv dword [ebx+8] (/0 -> ZE)
+		0x0F, 0x0B,
+	];
+	assert_parity("x87_int_binops_m16_m32", &code_int, 32, &init_int);
+}

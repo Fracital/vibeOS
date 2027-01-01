@@ -3356,10 +3356,13 @@ impl Machine {
 		} else {
 			// HRT BIOS cold boot: install IVT, BDA, VGA mode 03h, and ROM stubs, then load MBR/El Torito.
 			bios.install(&mut ram, &mut vga, &disks);
-			if let Some(vrom) = cfg.vga_bios_rom.as_ref() {
+			let run_vga_rom_init = if let Some(vrom) = cfg.vga_bios_rom.as_ref() {
 				let vlen = vrom.len().min(0x20000);
 				ram[0xC0000..0xC0000 + vlen].copy_from_slice(&vrom[..vlen]);
-			}
+				vlen >= 6 && vrom[0] == 0x55 && vrom[1] == 0xAA
+			} else {
+				false
+			};
 
 			let requested_drive = cfg
 				.boot_drive
@@ -3405,9 +3408,37 @@ impl Machine {
 			);
 			crate::acpi::install_mp_table(&mut ram, cpu_count);
 
-			cpu.seg[CS].selector = init_cs;
-			cpu.seg[CS].base = (init_cs as u64) << 4;
-			cpu.rip = init_ip as u64;
+			// When a VGA Option ROM is staged under the HRT BIOS, run C000:0003 first
+			// via a real-mode trampoline at F000:F300 so IVT[0x10] points at real x86
+			// option-ROM code (not the FE 38 10 stub) and BDA video fields are populated.
+			if run_vga_rom_init {
+				const VGA_INIT_TRAMPOLINE_OFF: usize = 0xF300;
+				let ip_b = init_ip.to_le_bytes();
+				let cs_b = init_cs.to_le_bytes();
+				let tramp: [u8; 28] = [
+					0x52,                         // push dx (preserve boot_drive)
+					0x31, 0xC0,                   // xor ax, ax
+					0x8E, 0xD8,                   // mov ds, ax
+					0x8E, 0xC0,                   // mov es, ax
+					0xB8, 0x10, 0x00,             // mov ax, 0x0010 (PCI BDF 00:02.0)
+					0x9A, 0x03, 0x00, 0x00, 0xC0, // lcall 0xC000:0x0003
+					0x5A,                         // pop dx
+					0x31, 0xC0,                   // xor ax, ax
+					0x8E, 0xD8,                   // mov ds, ax
+					0x8E, 0xC0,                   // mov es, ax
+					0xFB,                         // sti
+					0xEA, ip_b[0], ip_b[1], cs_b[0], cs_b[1], // ljmp init_cs:init_ip
+				];
+				let at = 0xF0000 + VGA_INIT_TRAMPOLINE_OFF;
+				ram[at..at + tramp.len()].copy_from_slice(&tramp);
+				cpu.seg[CS].selector = 0xF000;
+				cpu.seg[CS].base = 0xF_0000;
+				cpu.rip = VGA_INIT_TRAMPOLINE_OFF as u64;
+			} else {
+				cpu.seg[CS].selector = init_cs;
+				cpu.seg[CS].base = (init_cs as u64) << 4;
+				cpu.rip = init_ip as u64;
+			}
 			cpu.gpr[4] = 0x7C00; // SP
 			cpu.gpr[2] = boot_drive as u64; // DL = boot drive
 			cpu.rflags = 0x0202; // IF=1

@@ -59,6 +59,7 @@ pub const X87_COMI: u32 = 8;
 pub const X87_CONST_OVERFLOW: u32 = 9;
 pub const X87_UNARY_EMPTY: u32 = 10;
 pub const X87_FXCH_SLOW: u32 = 11;
+pub const X87_MISC: u32 = 12;
 
 pub const CRYPTO_AESENC: u32 = 0;
 pub const CRYPTO_AESENCLAST: u32 = 1;
@@ -1064,6 +1065,11 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 				&& ins.op0_kind() == OpKind::Memory
 				&& matches!(ins.memory_size(), MemorySize::Int16 | MemorySize::Int32 | MemorySize::Int64)
 		}
+		Fiadd | Fisub | Fisubr | Fimul | Fidiv | Fidivr => {
+			ins.op_count() == 1
+				&& ins.op0_kind() == OpKind::Memory
+				&& matches!(ins.memory_size(), MemorySize::Int16 | MemorySize::Int32)
+		}
 		Fadd | Fsub | Fsubr | Fmul | Fdiv | Fdivr => {
 			(ins.op_count() == 1
 				&& ins.op0_kind() == OpKind::Memory
@@ -1077,7 +1083,8 @@ fn supported(ins: &Instruction, rex: u8) -> bool {
 		Faddp | Fsubp | Fsubrp | Fmulp | Fdivp | Fdivrp => {
 			(0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i)))
 		}
-		Fchs | Fabs | Fldz | Fld1 | Fcompp | Fucompp | Fnclex | Fclex => ins.op_count() == 0,
+		Fchs | Fabs | Fldz | Fld1 | Fldl2t | Fldl2e | Fldpi | Fldlg2 | Fldln2
+		| Fxam | Ftst | Fsqrt | Frndint | Fcompp | Fucompp | Fnclex | Fclex => ins.op_count() == 0,
 		Fxch => (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
 		Ffree => ins.op_count() <= 1 && (0..ins.op_count()).all(|i| ins.op_kind(i) == OpKind::Register && is_st(ins.op_register(i))),
 		Fcom | Fcomp => {
@@ -5268,7 +5275,7 @@ impl Tr<'_, '_> {
 			Fst | Fstp => self.x87_fst(m == Fstp),
 			Fild => self.x87_fild(),
 			Fist | Fistp | Fisttp => self.x87_fist(m != Fist, m == Fisttp),
-			Fadd | Faddp | Fsub | Fsubp | Fsubr | Fsubrp | Fmul | Fmulp | Fdiv | Fdivp | Fdivr | Fdivrp => self.x87_binop(m),
+			Fadd | Faddp | Fiadd | Fsub | Fsubp | Fisub | Fsubr | Fsubrp | Fisubr | Fmul | Fmulp | Fimul | Fdiv | Fdivp | Fidiv | Fdivr | Fdivrp | Fidivr => self.x87_binop(m),
 			Fchs | Fabs => self.x87_unary(m == Fabs),
 			Fxch => self.x87_fxch(),
 			Fcom | Fcomp | Fcompp | Fucom | Fucomp | Fucompp => self.x87_com(m),
@@ -5278,6 +5285,11 @@ impl Tr<'_, '_> {
 			Fldcw => self.x87_fldcw(),
 			Fnclex | Fclex => self.x87_fnclex(),
 			Fldz | Fld1 => self.x87_const(m == Fld1),
+			Fldl2t | Fldl2e | Fldpi | Fldlg2 | Fldln2 => self.x87_const_extra(m),
+			Fxam => self.x87_misc(0),
+			Fsqrt => self.x87_misc(1),
+			Frndint => self.x87_misc(2),
+			Ftst => self.x87_misc(3),
 			Ffree => self.x87_ffree(),
 			Wait => self.x87_wait(),
 			Movbe => {
@@ -11418,19 +11430,26 @@ impl Tr<'_, '_> {
 	fn x87_binop(&mut self, m: Mnemonic) {
 		use Mnemonic::*;
 		self.check_x87_enabled(true);
+		let is_int = matches!(m, Fiadd | Fisub | Fisubr | Fimul | Fidiv | Fidivr);
 		let subop = match m {
-			Fadd | Faddp => 0u32,
-			Fsub | Fsubp => 1u32,
-			Fsubr | Fsubrp => 2u32,
-			Fmul | Fmulp => 3u32,
-			Fdiv | Fdivp => 4u32,
+			Fadd | Faddp | Fiadd => 0u32,
+			Fsub | Fsubp | Fisub => 1u32,
+			Fsubr | Fsubrp | Fisubr => 2u32,
+			Fmul | Fmulp | Fimul => 3u32,
+			Fdiv | Fdivp | Fidiv => 4u32,
 			_ => 5u32,
 		};
 		let pop = matches!(m, Faddp | Fsubp | Fsubrp | Fmulp | Fdivp | Fdivrp);
 		let has_mem = self.ins.op_count() > 0 && self.ins.op0_kind() == OpKind::Memory;
 		let (dst, src, fmt, arg0) = if has_mem {
 			let n = self.ins.memory_size().size();
-			let fmt = if n == 4 { 0u32 } else { 1u32 };
+			let fmt = if is_int {
+				if n == 2 { 2u32 } else { 3u32 }
+			} else if n == 4 {
+				0u32
+			} else {
+				1u32
+			};
 			let lin = self.mem_lin(n as u64, None);
 			let v = self.mem_read(lin, n);
 			(0usize, 0usize, fmt, v)
@@ -11537,6 +11556,28 @@ impl Tr<'_, '_> {
 		self.b.ins().jump(done, &[]);
 
 		self.b.switch_to_block(done);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_const_extra(&mut self, m: Mnemonic) {
+		use Mnemonic::*;
+		self.check_x87_enabled(true);
+		let cid = match m {
+			Fldl2t => 1u32,
+			Fldl2e => 2u32,
+			Fldpi => 3u32,
+			Fldlg2 => 4u32,
+			_ => 5u32,
+		};
+		let z = self.c(0);
+		self.call_x87(X87_CONST_OVERFLOW | (cid << 4), z, z);
+		self.simd_checked &= !(4 | 16);
+	}
+
+	fn x87_misc(&mut self, subop: u32) {
+		self.check_x87_enabled(true);
+		let z = self.c(0);
+		self.call_x87(X87_MISC | (subop << 4), z, z);
 		self.simd_checked &= !(4 | 16);
 	}
 
