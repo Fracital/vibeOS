@@ -1400,10 +1400,10 @@ fn decode_bb(
 		} else if opts.machine
 			&& matches!(mode, 32 | 64)
 			&& st.hle_cb.is_some()
-			&& ((mode == 32 && after_sti_shadow && matches!(ins.mnemonic(), Mnemonic::Hlt | Mnemonic::Sysexit)) || is_invlpg_pm_ok(&ins))
+			&& ((after_sti_shadow && (ins.mnemonic() == Mnemonic::Hlt || (mode == 32 && ins.mnemonic() == Mnemonic::Sysexit))) || is_invlpg_pm_ok(&ins))
 			&& fault.is_none()
 		{
-			// Dedicated 32-bit `sti; hlt` idle fast-path, `sti; sysexit` return fold
+			// Dedicated 32/64-bit `sti; hlt` idle fast-path, 32-bit `sti; sysexit` return fold
 			// (ntoskrnl!KiSystemServiceExit), and 32/64-bit `invlpg [mem]` exit helper.
 			let hlt_straddle = (lin & 0xFFF) + ins.len() as u64 > 0x1000;
 			if !hlt_straddle {
