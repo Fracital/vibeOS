@@ -2046,6 +2046,14 @@ struct TlbCacheEntry {
 	last_size: usize,
 }
 
+struct SavedTlbState {
+	tlb_r: Vec<TlbCacheEntry>,
+	tlb_w: Vec<TlbCacheEntry>,
+	seg_cache: [Option<(Value, Value, Value)>; 6],
+	fs_base: Option<Value>,
+	gs_base: Option<Value>,
+}
+
 struct Tr<'a, 'b> {
 	b: &'a mut FunctionBuilder<'b>,
 	st: Value,
@@ -2107,6 +2115,7 @@ struct Tr<'a, 'b> {
 	slots: &'a mut Vec<Option<u64>>,
 	cl_blocks: Vec<cranelift_codegen::ir::Block>,
 	bb_entry_flags: Vec<Option<Flags>>,
+	bb_entry_tlb: Vec<Option<SavedTlbState>>,
 	/// side-exit blocks already built for the current BB: (instruction, vector, flag form, block)
 	exits: Vec<(usize, u8, (u8, [u32; 4]), cranelift_codegen::ir::Block)>,
 }
@@ -2453,6 +2462,7 @@ pub(crate) fn translate(
 		.enumerate()
 		.map(|(k, bb)| if k == 0 || bb.preds > 1 { Some(Flags::Dynamic) } else { None })
 		.collect();
+	let bb_entry_tlb: Vec<Option<SavedTlbState>> = (0..plan.blocks.len()).map(|_| None).collect();
 	b.ins().jump(cl_blocks[0], &[]);
 	let mut t = Tr {
 		b: &mut b,
@@ -2514,6 +2524,7 @@ pub(crate) fn translate(
 		slots,
 		cl_blocks,
 		bb_entry_flags,
+		bb_entry_tlb,
 		exits: Vec::new(),
 	};
 	for bi in 0..plan.blocks.len() {
@@ -2521,10 +2532,20 @@ pub(crate) fn translate(
 		t.exits.clear();
 		t.simd_checked = 0;
 		t.fpu_ensured = false;
-		t.fs_base = None;
-		t.gs_base = None;
-		t.seg_cache = [None; 6];
-		t.clear_tlb_cache();
+		// Reuse the dominating single predecessor's TLB and segment caches on forward edges
+		// (preds == 1 && dst > cur_bb), so internal if/else branches skip redundant tlb_probe.
+		if let Some(saved) = t.bb_entry_tlb[bi].take() {
+			t.tlb_cache_r = saved.tlb_r;
+			t.tlb_cache_w = saved.tlb_w;
+			t.seg_cache = saved.seg_cache;
+			t.fs_base = saved.fs_base;
+			t.gs_base = saved.gs_base;
+		} else {
+			t.fs_base = None;
+			t.gs_base = None;
+			t.seg_cache = [None; 6];
+			t.clear_tlb_cache();
+		}
 		t.flags = t.bb_entry_flags[bi].unwrap_or(Flags::Dynamic);
 		let blk = t.cl_blocks[bi];
 		t.b.switch_to_block(blk);
@@ -2844,6 +2865,10 @@ impl Tr<'_, '_> {
 	/// Same as `emit_jmp_cache_exit`, folding the block Key's CS base/limit into the hash
 	/// and tag compare when `cs_unchanged` is true (no CS reload in the terminating instruction).
 	fn emit_jmp_cache_exit_with_cs(&mut self, target: Value, static_target: Option<u64>, cs_unchanged: bool) {
+		self.emit_jmp_cache_exit_full(target, static_target, cs_unchanged, None);
+	}
+
+	fn emit_jmp_cache_exit_full(&mut self, target: Value, static_target: Option<u64>, cs_unchanged: bool, ss_bit_override: Option<Value>) {
 		const ENTRY_SZ: i64 = std::mem::size_of::<JmpEntry>() as i64;
 		const SET_SZ: i64 = ENTRY_SZ * 2;
 		const _: () = assert!(SET_SZ == 64);
@@ -2906,13 +2931,25 @@ impl Tr<'_, '_> {
 		let miss = self.b.create_block();
 		self.b.set_cold_block(miss);
 
+		// XORing elen with expected ss_big bit 31 keeps real length on match and yields >= 2^31 (> budget) on mismatch.
+		let ss_bit_val = if is64 {
+			None
+		} else if let Some(ov) = ss_bit_override {
+			Some(ov)
+		} else if self.ss_big {
+			Some(self.c(0x8000_0000u64))
+		} else {
+			None
+		};
+
 		// Way 0 (+0)
 		let erip0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_RIP);
 		let egen0 = self.b.ins().load(types::I32, MemFlagsData::trusted(), set_ptr, OFF_JMP_ENTRY_GEN);
 		let elen0 = self.b.ins().uload32(MemFlagsData::trusted(), set_ptr, OFF_JMP_LEN);
+		let cmp_len0 = if let Some(sb) = ss_bit_val { self.b.ins().bxor(elen0, sb) } else { elen0 };
 		let rip_ok0 = self.b.ins().icmp(IntCC::Equal, erip0, target);
 		let gen_ok0 = self.b.ins().icmp(IntCC::Equal, egen0, sgen);
-		let bud_ok0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen0);
+		let bud_ok0 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, cmp_len0);
 		let mut go0 = self.b.ins().band(rip_ok0, gen_ok0);
 		if let Some(cb) = cs_base {
 			let ecs0 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, OFF_JMP_CS_BASE);
@@ -2932,9 +2969,10 @@ impl Tr<'_, '_> {
 		let erip1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_RIP);
 		let egen1 = self.b.ins().load(types::I32, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_ENTRY_GEN);
 		let elen1 = self.b.ins().uload32(MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_LEN);
+		let cmp_len1 = if let Some(sb) = ss_bit_val { self.b.ins().bxor(elen1, sb) } else { elen1 };
 		let rip_ok1 = self.b.ins().icmp(IntCC::Equal, erip1, target);
 		let gen_ok1 = self.b.ins().icmp(IntCC::Equal, egen1, sgen);
-		let bud_ok1 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, elen1);
+		let bud_ok1 = self.b.ins().icmp(IntCC::SignedGreaterThanOrEqual, bv, cmp_len1);
 		let mut go1 = self.b.ins().band(rip_ok1, gen_ok1);
 		if let Some(cb) = cs_base {
 			let ecs1 = self.b.ins().load(types::I64, MemFlagsData::trusted(), set_ptr, ENTRY_SZ as i32 + OFF_JMP_CS_BASE);
@@ -2956,13 +2994,19 @@ impl Tr<'_, '_> {
 
 	/// Ends the block with the guest at `target`; a static target is linked through a slot.
 	fn exit_to(&mut self, target: Value, static_target: Option<u64>) {
-		let zero = self.b.ins().iconst(types::I32, 0);
 		if !self.opts.link {
+			let zero = self.b.ins().iconst(types::I32, 0);
 			self.store_state(target);
 			self.b.ins().return_(&[zero]);
 			return;
 		}
 		self.store_state_mode(target, false);
+		self.exit_to_stored(target, static_target);
+	}
+
+	/// Emits only the slot or `jmp_cache` transfer after `store_state_mode(_, false)` already ran.
+	fn exit_to_stored(&mut self, target: Value, static_target: Option<u64>) {
+		let zero = self.b.ins().iconst(types::I32, 0);
 		let same_page = static_target.is_some_and(|t| self.lin_page(t) == self.lin_page(self.plan.start));
 		let linkable = match static_target {
 			// machine mode links only inside the page: its blocks all share one translation
@@ -3148,6 +3192,15 @@ impl Tr<'_, '_> {
 		self.b.set_cold_block(out);
 		if dst_bb.preds == 1 {
 			self.bb_entry_flags[dst] = Some(self.flags);
+			if dst > self.cur_bb {
+				self.bb_entry_tlb[dst] = Some(SavedTlbState {
+					tlb_r: self.tlb_cache_r.clone(),
+					tlb_w: self.tlb_cache_w.clone(),
+					seg_cache: self.seg_cache,
+					fs_base: self.fs_base,
+					gs_base: self.gs_base,
+				});
+			}
 			self.b.ins().brif(more, dst_blk, &[], out, &[]);
 			self.b.switch_to_block(out);
 			let s = self.c(dst_start);
@@ -6008,11 +6061,21 @@ impl Tr<'_, '_> {
 		let after_sti = self.opts.machine
 			&& self.idx >= 1
 			&& self.plan.blocks[self.cur_bb].insns[self.idx - 1].ins.mnemonic() == Mnemonic::Sti;
+		let target_ok = if self.is64() { canonical(target) } else { target <= self.cs_limit };
+		let t_bb = if self.opts.loops { self.plan.find_bb(target) } else { None };
+		let f_bb = if self.opts.loops { self.plan.find_bb(self.next) } else { None };
+		// Hoist shared GPR and lazy-flag stores before brif when both arms exit externally
+		// so each jcc block emits one epilogue instead of duplicating it across taken and fallthrough.
+		let hoist = self.opts.link && !after_sti && target_ok && t_bb.is_none() && f_bb.is_none();
+		if hoist {
+			let dummy = self.c(0);
+			self.store_state_mode(dummy, false);
+		}
 		let tb = self.b.create_block();
 		let fb = self.b.create_block();
 		if self.opts.loops {
-			let t_back = self.plan.find_bb(target).is_some_and(|d| d <= self.cur_bb);
-			let f_back = self.plan.find_bb(self.next).is_some_and(|d| d <= self.cur_bb);
+			let t_back = t_bb.is_some_and(|d| d <= self.cur_bb);
+			let f_back = f_bb.is_some_and(|d| d <= self.cur_bb);
 			if t_back && !f_back {
 				self.b.set_cold_block(fb);
 			} else if f_back && !t_back {
@@ -6022,25 +6085,33 @@ impl Tr<'_, '_> {
 		self.b.ins().brif(take, tb, &[], fb, &[]);
 		let saved = self.flags;
 		self.b.switch_to_block(tb);
-		if after_sti && (if self.is64() { canonical(target) } else { target <= self.cs_limit }) {
+		if hoist {
 			let tv = self.c(target);
-			self.emit_sti_irq_exit(tv);
+			self.exit_to_stored(tv, Some(target));
+		} else {
+			if after_sti && target_ok {
+				let tv = self.c(target);
+				self.emit_sti_irq_exit(tv);
+			}
+			self.goto_static(target);
 		}
-		self.goto_static(target);
 		self.flags = saved;
 		self.b.switch_to_block(fb);
 		let next = self.next;
-		if after_sti {
+		if hoist {
 			let nv = self.c(next);
-			self.emit_sti_irq_exit(nv);
-		}
-		if self.opts.loops
-			&& let Some(dst) = self.plan.find_bb(next)
-		{
-			self.internal_edge(dst);
+			self.exit_to_stored(nv, Some(next));
 		} else {
-			let nv = self.c(next);
-			self.exit_to(nv, Some(next));
+			if after_sti {
+				let nv = self.c(next);
+				self.emit_sti_irq_exit(nv);
+			}
+			if let Some(dst) = f_bb {
+				self.internal_edge(dst);
+			} else {
+				let nv = self.c(next);
+				self.exit_to(nv, Some(next));
+			}
 		}
 	}
 
@@ -8124,8 +8195,10 @@ impl Tr<'_, '_> {
 				self.b.ins().iconst(types::I64, port_imm as i64)
 			};
 			let val64 = self.gget(RAX, 8);
-			let val_hi = self.b.ins().ishl_imm_s(val64, 16);
-			let packed = self.b.ins().bor(port64, val_hi);
+			let meta = self.b.ins().iconst(types::I64, 1i64 << 16);
+			let val_hi = self.b.ins().ishl_imm_s(val64, 32);
+			let packed = self.b.ins().bor(port64, meta);
+			let packed = self.b.ins().bor(packed, val_hi);
 			self.b.ins().store(mf(), packed, self.st, OFF_SCRATCH);
 			let hf = self.sym(RELOC_HELPER, HELPER_HLE);
 			let id_v = self.b.ins().iconst(types::I32, CB_IO_IOPB as i64);
@@ -8207,8 +8280,8 @@ impl Tr<'_, '_> {
 			} else {
 				self.b.ins().iconst(types::I64, port_imm as i64)
 			};
-			let is_in_bit = self.b.ins().iconst(types::I64, 1i64 << 32);
-			let packed = self.b.ins().bor(port64, is_in_bit);
+			let meta = self.b.ins().iconst(types::I64, (1i64 << 16) | (1i64 << 24));
+			let packed = self.b.ins().bor(port64, meta);
 			self.b.ins().store(mf(), packed, self.st, OFF_SCRATCH);
 			let hf = self.sym(RELOC_HELPER, HELPER_HLE);
 			let id_v = self.b.ins().iconst(types::I32, CB_IO_IOPB as i64);
@@ -8245,6 +8318,8 @@ impl Tr<'_, '_> {
 
 	fn out_n_op(&mut self, size: u8) {
 		// Fast path for real-mode and CPL==0 (or IOPL==3) 16/32-bit port OUT (whitelisted in machine.rs `out_n_cb`).
+		// When CPL > IOPL or VM86 is active (with TF==0), route through CB_IO_IOPB so TSS IOPB-permitted
+		// Ring-3/V86 ports (such as Win98 OUT DX, AX) stay inside compiled code.
 		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
 		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
 		let rf = self.b.use_var(self.rflags);
@@ -8258,7 +8333,8 @@ impl Tr<'_, '_> {
 		let cont_bb = self.b.create_block();
 		let miss_bb = self.b.create_block();
 		self.b.set_cold_block(miss_bb);
-		self.b.ins().brif(ok, fast_bb, &[], miss_bb, &[]);
+		let alt_bb = if self.opts.machine { self.b.create_block() } else { miss_bb };
+		self.b.ins().brif(ok, fast_bb, &[], alt_bb, &[]);
 
 		self.b.switch_to_block(fast_bb);
 		let f = self.sym(RELOC_HELPER, HELPER_OUT_N);
@@ -8272,6 +8348,34 @@ impl Tr<'_, '_> {
 		let res = self.b.inst_results(call)[0];
 		let handled = self.b.ins().icmp_imm_s(IntCC::NotEqual, res, 0);
 		self.b.ins().brif(handled, cont_bb, &[], miss_bb, &[]);
+
+		if self.opts.machine {
+			let iopb_bb = self.b.create_block();
+			self.b.switch_to_block(alt_bb);
+			let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+			let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+			let is_prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
+			let tf = self.b.ins().band_imm_s(rf, FLAG_TF as i64);
+			let no_tf = self.b.ins().icmp_imm_s(IntCC::Equal, tf, 0);
+			let iopb_ok = self.b.ins().band(is_prot, no_tf);
+			self.b.ins().brif(iopb_ok, iopb_bb, &[], miss_bb, &[]);
+
+			self.b.switch_to_block(iopb_bb);
+			let port64 = self.gget(RDX, 16);
+			let val64 = self.gget(RAX, if size == 2 { 16 } else { 32 });
+			let meta = self.b.ins().iconst(types::I64, (size as i64) << 16);
+			let val_hi = self.b.ins().ishl_imm_s(val64, 32);
+			let packed = self.b.ins().bor(port64, meta);
+			let packed = self.b.ins().bor(packed, val_hi);
+			self.b.ins().store(mf(), packed, self.st, OFF_SCRATCH);
+			let hf = self.sym(RELOC_HELPER, HELPER_HLE);
+			let id_v = self.b.ins().iconst(types::I32, CB_IO_IOPB as i64);
+			let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+			let hcall = self.b.ins().call_indirect(hle_sig, hf, &[self.st, id_v]);
+			let hres = self.b.inst_results(hcall)[0];
+			let hok = self.b.ins().icmp_imm_s(IntCC::NotEqual, hres, 0);
+			self.b.ins().brif(hok, cont_bb, &[], miss_bb, &[]);
+		}
 
 		let saved = self.flags;
 		self.b.switch_to_block(miss_bb);
@@ -8290,6 +8394,8 @@ impl Tr<'_, '_> {
 
 	fn in_n_op(&mut self, size: u8) {
 		// Fast path for real-mode and CPL==0 (or IOPL==3) 16/32-bit port IN (whitelisted in machine.rs `in_n_cb`).
+		// When CPL > IOPL or VM86 is active (with TF==0), route through CB_IO_IOPB so TSS IOPB-permitted
+		// Ring-3/V86 ports stay inside compiled code.
 		let cpl = self.b.ins().uload32(mf(), self.st, OFF_CPL);
 		let cpl0 = self.b.ins().icmp_imm_s(IntCC::Equal, cpl, 0);
 		let rf = self.b.use_var(self.rflags);
@@ -8301,9 +8407,11 @@ impl Tr<'_, '_> {
 		let ok = self.b.ins().band(priv_ok, no_vm_tf);
 		let fast_bb = self.b.create_block();
 		let cont_bb = self.b.create_block();
+		self.b.append_block_param(cont_bb, types::I64);
 		let miss_bb = self.b.create_block();
 		self.b.set_cold_block(miss_bb);
-		self.b.ins().brif(ok, fast_bb, &[], miss_bb, &[]);
+		let alt_bb = if self.opts.machine { self.b.create_block() } else { miss_bb };
+		self.b.ins().brif(ok, fast_bb, &[], alt_bb, &[]);
 
 		self.b.switch_to_block(fast_bb);
 		let f = self.sym(RELOC_HELPER, HELPER_IN_N);
@@ -8315,7 +8423,37 @@ impl Tr<'_, '_> {
 		let res = self.b.inst_results(call)[0];
 		let handled_flag = self.b.ins().ushr_imm_s(res, 32);
 		let handled = self.b.ins().icmp_imm_s(IntCC::NotEqual, handled_flag, 0);
-		self.b.ins().brif(handled, cont_bb, &[], miss_bb, &[]);
+		self.b.ins().brif(handled, cont_bb, &[BlockArg::Value(res)], miss_bb, &[]);
+
+		if self.opts.machine {
+			let iopb_bb = self.b.create_block();
+			let iopb_ok_bb = self.b.create_block();
+			self.b.switch_to_block(alt_bb);
+			let cr0 = self.b.ins().load(types::I64, mf(), self.st, OFF_CR0);
+			let pe = self.b.ins().band_imm_s(cr0, CR0_PE as i64);
+			let is_prot = self.b.ins().icmp_imm_s(IntCC::NotEqual, pe, 0);
+			let tf = self.b.ins().band_imm_s(rf, FLAG_TF as i64);
+			let no_tf = self.b.ins().icmp_imm_s(IntCC::Equal, tf, 0);
+			let iopb_ok = self.b.ins().band(is_prot, no_tf);
+			self.b.ins().brif(iopb_ok, iopb_bb, &[], miss_bb, &[]);
+
+			self.b.switch_to_block(iopb_bb);
+			let port64 = self.gget(RDX, 16);
+			let meta = self.b.ins().iconst(types::I64, ((size as i64) << 16) | (1i64 << 24));
+			let packed = self.b.ins().bor(port64, meta);
+			self.b.ins().store(mf(), packed, self.st, OFF_SCRATCH);
+			let hf = self.sym(RELOC_HELPER, HELPER_HLE);
+			let id_v = self.b.ins().iconst(types::I32, CB_IO_IOPB as i64);
+			let hle_sig = lazy_sig(&mut self.hle_sig, self.b, make_hle_sig);
+			let hcall = self.b.ins().call_indirect(hle_sig, hf, &[self.st, id_v]);
+			let hres = self.b.inst_results(hcall)[0];
+			let hok = self.b.ins().icmp_imm_s(IntCC::NotEqual, hres, 0);
+			self.b.ins().brif(hok, iopb_ok_bb, &[], miss_bb, &[]);
+
+			self.b.switch_to_block(iopb_ok_bb);
+			let in64 = self.b.ins().load(types::I64, mf(), self.st, OFF_SCRATCH);
+			self.b.ins().jump(cont_bb, &[BlockArg::Value(in64)]);
+		}
 
 		let saved = self.flags;
 		self.b.switch_to_block(miss_bb);
@@ -8330,6 +8468,7 @@ impl Tr<'_, '_> {
 
 		self.flags = saved;
 		self.b.switch_to_block(cont_bb);
+		let res = self.b.block_params(cont_bb)[0];
 		let bits = if size == 2 { 16 } else { 32 };
 		let val32 = self.b.ins().ireduce(types::I32, res);
 		let val64 = self.b.ins().uextend(types::I64, val32);
@@ -8406,26 +8545,69 @@ impl Tr<'_, '_> {
 			let no_irq = self.b.ins().icmp_imm_s(IntCC::Equal, has_irq, 0);
 			let new_ss_big = self.b.ins().uload32(mf(), self.st, offset_of!(JitState, ss_big) as i32);
 			let same_big = self.b.ins().icmp_imm_s(IntCC::Equal, new_ss_big, self.ss_big as i64);
-			let can_chain = self.b.ins().band(no_irq, same_big);
-			let pm_chain_bb = self.b.create_block();
-			let pm_inh_bb = self.b.create_block();
-			self.b.set_cold_block(pm_inh_bb);
-			self.b.ins().brif(can_chain, pm_chain_bb, &[], pm_inh_bb, &[]);
+			let saved_dirty = self.rflags_dirty;
+			if self.mode == 16 {
+				// In 16-bit PM, chain SS.big flips (0x10 <-> 0x60) via jmp_cache using new_ss_big
+				// in len bit 31 instead of setting OFF_INHIBIT=1 and exiting code 2 (747K exits in win2k NTLDR).
+				let pm_no_irq_bb = self.b.create_block();
+				let pm_same_bb = self.b.create_block();
+				let pm_flip_bb = self.b.create_block();
+				let pm_inh_bb = self.b.create_block();
+				self.b.set_cold_block(pm_inh_bb);
+				self.b.ins().brif(no_irq, pm_no_irq_bb, &[], pm_inh_bb, &[]);
 
-			self.flags = saved;
-			self.b.switch_to_block(pm_inh_bb);
-			let one = self.b.ins().iconst(types::I32, 1);
-			self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
-			let nv_inh = self.c(self.next);
-			self.store_state(nv_inh);
-			let two = self.b.ins().iconst(types::I32, 2);
-			self.b.ins().return_(&[two]);
+				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
+				self.b.switch_to_block(pm_inh_bb);
+				let one = self.b.ins().iconst(types::I32, 1);
+				self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
+				let nv_inh = self.c(self.next);
+				self.store_state(nv_inh);
+				let two = self.b.ins().iconst(types::I32, 2);
+				self.b.ins().return_(&[two]);
 
-			self.flags = saved;
-			self.b.switch_to_block(pm_chain_bb);
-			self.invalidate_tlb_seg(SS);
-			let nv_ch = self.c(self.next);
-			self.exit_to(nv_ch, Some(self.next));
+				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
+				self.b.switch_to_block(pm_no_irq_bb);
+				self.invalidate_tlb_seg(SS);
+				self.b.ins().brif(same_big, pm_same_bb, &[], pm_flip_bb, &[]);
+
+				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
+				self.b.switch_to_block(pm_same_bb);
+				let nv_ch = self.c(self.next);
+				self.exit_to(nv_ch, Some(self.next));
+
+				self.flags = saved;
+				self.rflags_dirty = saved_dirty;
+				self.b.switch_to_block(pm_flip_bb);
+				self.clear_ras();
+				let nv_fl = self.c(self.next);
+				self.store_state_mode(nv_fl, false);
+				let new_ss_bit = self.b.ins().ishl_imm_s(new_ss_big, 31);
+				self.emit_jmp_cache_exit_full(nv_fl, Some(self.next), true, Some(new_ss_bit));
+			} else {
+				let can_chain = self.b.ins().band(no_irq, same_big);
+				let pm_chain_bb = self.b.create_block();
+				let pm_inh_bb = self.b.create_block();
+				self.b.set_cold_block(pm_inh_bb);
+				self.b.ins().brif(can_chain, pm_chain_bb, &[], pm_inh_bb, &[]);
+
+				self.flags = saved;
+				self.b.switch_to_block(pm_inh_bb);
+				let one = self.b.ins().iconst(types::I32, 1);
+				self.b.ins().store(mf(), one, self.st, OFF_INHIBIT);
+				let nv_inh = self.c(self.next);
+				self.store_state(nv_inh);
+				let two = self.b.ins().iconst(types::I32, 2);
+				self.b.ins().return_(&[two]);
+
+				self.flags = saved;
+				self.b.switch_to_block(pm_chain_bb);
+				self.invalidate_tlb_seg(SS);
+				let nv_ch = self.c(self.next);
+				self.exit_to(nv_ch, Some(self.next));
+			}
 
 			self.flags = saved;
 			self.b.switch_to_block(pm_bail_bb);

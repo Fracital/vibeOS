@@ -468,7 +468,10 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
 // limit check, 3-insn CR4.PGE toggle fold, MSR_MCG_CAP=0x179, 64-bit MOV DR0..DR7, 16-bit
 // unpaged same-CR3 fast path, CB_IO_IOPB=0xEA, 16-bit PM INT imm8 via CB_INT_PM, and
 // NMI/IF-gated MOV SS inhibit in compile.rs.
-const AOT_CODEGEN_ABI_VERSION: u32 = 53;
+// Bumped from 53 to 54 for packing ss_big into JmpEntry.len bit 31 (!is64) and chaining
+// 16-bit PM MOV SS.big flips, hoisted branch2 store_state_mode, single-predecessor forward
+// TLB/seg cache propagation, and 16/32-bit CB_IO_IOPB=0xEA in compile.rs.
+const AOT_CODEGEN_ABI_VERSION: u32 = 54;
 
 /// The cache version: explicit codegen ABI version and the host ISA flags.
 pub fn version(isa_flags: &str, amd: bool) -> u64 {

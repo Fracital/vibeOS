@@ -4550,11 +4550,15 @@ impl Jit {
 		// Apply backpressure when background workers backlog (e.g. 105k BlockQueued exits on
 		// tiny7 Calc 42 / 36.6 s compile bursts on IE8 at warm HOT=16) so only genuinely hot
 		// blocks enter the queue until in_flight drains below 256.
+		// Ramp smoothly for warm HOT=4 (4 -> 16 -> 64 -> 256) while keeping HOT=16 unchanged
+		// (16 -> 64 -> 256) so brief 256-511 job bursts do not jump 16x from 4 to 64.
 		if hot > 1 && self.pool.is_some() {
 			if self.in_flight >= 1024 {
 				hot = hot.max(256);
-			} else if self.in_flight >= 256 {
+			} else if self.in_flight >= 512 {
 				hot = hot.max(64);
+			} else if self.in_flight >= 256 {
+				hot = hot.saturating_mul(4).max(16);
 			}
 		}
 		hot
@@ -4643,18 +4647,21 @@ impl Jit {
 				} else {
 					(st.seg_base[CS] & 0xFFFF_FFFF) | ((st.seg_limit[CS] as u64) << 32)
 				};
+				// Bit 31 of JmpEntry.len stores ss_big for !is64 so 16-bit PM MOV SS.big flips chain in place.
+				let ss_bit = if st.mode != 64 && st.ss_big != 0 { 0x8000_0000u32 } else { 0 };
 				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
 				let ent0 = unsafe { *base };
 				let gen32 = st.jmp_gen as u32;
-				let hit = if ent0.rip == st.rip && ent0.cs_base == cs_base && ent0.epoch == gen32 {
+				let hit = if ent0.rip == st.rip && ent0.cs_base == cs_base && ent0.epoch == gen32 && (ent0.len & 0x8000_0000) == ss_bit {
 					Some(ent0)
 				} else {
 					let ent1 = unsafe { *base.add(1) };
-					if ent1.rip == st.rip && ent1.cs_base == cs_base && ent1.epoch == gen32 { Some(ent1) } else { None }
+					if ent1.rip == st.rip && ent1.cs_base == cs_base && ent1.epoch == gen32 && (ent1.len & 0x8000_0000) == ss_bit { Some(ent1) } else { None }
 				};
 				if let Some(ent) = hit {
-					if ent.len as i64 > st.budget {
+					let ent_len = (ent.len & 0x7FFF_FFFF) as u64;
+					if ent_len as i64 > st.budget {
 						self.cold = false;
 						self.was_queued = false;
 						st.ic_slot = 0;
@@ -4667,7 +4674,7 @@ impl Jit {
 						unsafe {
 							(*s).len.store(u64::MAX, Ordering::Release);
 							(*s).rip.store(st.rip, Ordering::Release);
-							(*s).fill(f, ent.len as u64);
+							(*s).fill(f, ent_len);
 						}
 						st.ic_slot = 0;
 					}
@@ -4733,16 +4740,17 @@ impl Jit {
 				self.last_exit_cause = ExitCause::BudgetBlockTooBig;
 				break Exit::Budget;
 			}
-			if has_jmp_cache {
+			if has_jmp_cache && len < 0x8000_0000 {
 				let cs_base = if st.mode == 64 {
 					st.seg_base[CS]
 				} else {
 					(st.seg_base[CS] & 0xFFFF_FFFF) | ((st.seg_limit[CS] as u64) << 32)
 				};
+				let ss_bit = if st.mode != 64 && st.ss_big != 0 { 0x8000_0000u32 } else { 0 };
 				let set = ((st.rip ^ cs_base ^ (st.rip >> JMP_CACHE_SET_BITS)) & JMP_CACHE_SET_MASK) as usize;
 				let base = unsafe { st.jmp_cache.add(set * JMP_CACHE_WAYS) };
 				let gen32 = st.jmp_gen as u32;
-				let entry = JmpEntry { rip: st.rip, f: f as u64, cs_base, len: len.min(u32::MAX as u64) as u32, epoch: gen32 };
+				let entry = JmpEntry { rip: st.rip, f: f as u64, cs_base, len: (len as u32) | ss_bit, epoch: gen32 };
 				unsafe {
 					if (*base).epoch != gen32 {
 						*base = entry;

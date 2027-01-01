@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use vibe_cpu::system::Access;
@@ -492,6 +493,11 @@ pub struct JitExecutor {
 	aot_db_key: Option<(std::path::PathBuf, u64)>,
 	/// Cached `mode_bits` matching `aot_db_key` so steady-state `execute()` does zero `PathBuf` allocations.
 	aot_db_mode: Option<u32>,
+	/// Cached `Jit::aot_version()` for the active JIT/fastmem options.
+	aot_ver_cached: Option<u64>,
+	/// Mode-indexed AOT handles (`0=m16`, `1=m32`, `2=m64`) so `m16 <-> m32` switches skip
+	/// `aot_version()` string allocations, `PathBuf` joins, and `HashMap` lookups.
+	aot_mode_dbs: [Option<Option<std::sync::Arc<crate::aot::Db>>>; 3],
 	/// Cached `VIBE_JIT_AOT_MAX_RECORDS` guard (0 = unlimited).
 	aot_max_records: u64,
 	/// Cached `VIBE_JIT_AOT_MAX_SEGMENTS` guard (0 = unlimited).
@@ -500,6 +506,8 @@ pub struct JitExecutor {
 	jit_max_insns: usize,
 	/// True when the previous `execute()` call ran compiled code (skips 384 KiB `misses_fast` probe before `hot_jmp_hit`).
 	last_exec_hit_jit: bool,
+	/// True once this executor has entered paging (`CR0.PG=1`); allows skipping per-step `VcpuPending` churn in real mode.
+	ever_paged: bool,
 	/// Reusable scratch buffer for multi-page `board.hw.code_writes` drains.
 	code_writes_buf: Vec<u64>,
 	/// Last page that had a partial SMC invalidation (`u64::MAX` when none).
@@ -515,6 +523,7 @@ pub struct JitExecutor {
 	exit_reasons: HashMap<String, u64>,
 	exit_rips: HashMap<u64, u64>,
 	exit_rip_causes: HashMap<u64, HashMap<String, u64>>,
+	exit_label_buf: String,
 	exit_runs: u64,
 	exit_retired_sum: u64,
 	budget_min: u64,
@@ -833,6 +842,8 @@ impl JitExecutor {
 			aot_dbs: std::collections::HashMap::new(),
 			aot_db_key: None,
 			aot_db_mode: None,
+			aot_ver_cached: None,
+			aot_mode_dbs: [None, None, None],
 			aot_max_records: std::env::var("VIBE_JIT_AOT_MAX_RECORDS")
 				.ok()
 				.and_then(|v| v.parse::<u64>().ok())
@@ -847,6 +858,7 @@ impl JitExecutor {
 				.unwrap_or(64)
 				.clamp(16, 1024),
 			last_exec_hit_jit: false,
+			ever_paged: false,
 			code_writes_buf: Vec::new(),
 			smc_burst_page: u64::MAX,
 			smc_burst_icount: 0,
@@ -854,6 +866,7 @@ impl JitExecutor {
 			exit_reasons: HashMap::new(),
 			exit_rips: HashMap::new(),
 			exit_rip_causes: HashMap::new(),
+			exit_label_buf: String::new(),
 			exit_runs: 0,
 			exit_retired_sum: 0,
 			budget_min: u64::MAX,
@@ -1637,6 +1650,12 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 
 	#[inline(always)]
 	fn record_interp_miss(&mut self, cpu: &Cpu, apic_id: usize, action: PendingTlbAction) {
+		if !self.ever_paged && action == PendingTlbAction::None {
+			// No paged TlbSlot exists yet, so a no-op interpreter step cannot leave stale
+			// page translations behind. Avoids writing VcpuPending and checking single_step
+			// on every real-mode interpreter step (416,873 times per 20M win101 insns).
+			return;
+		}
 		if apic_id < VCPU_TRACK {
 			self.vcpu_pending[apic_id] = VcpuPending {
 				pending: true,
@@ -1666,7 +1685,13 @@ fn set_code_watch(code_watch: &mut Vec<u8>, page: u64, watched: bool) {
 		cold: bool,
 		queued: bool,
 	) {
-		let action = Self::classify_interp_tlb_action_at(cpu, board, lin, code_page);
+		// Real-mode code cannot invalidate paged TLB entries before entering paging, and
+		// CR0.PE / CR0.PG live in miss_tag so any mode switch misses misses_fast.
+		let action = if !self.ever_paged && (cpu.sys.cr0 & CR0_PE) == 0 {
+			PendingTlbAction::None
+		} else {
+			Self::classify_interp_tlb_action_at(cpu, board, lin, code_page)
+		};
 		// Never cache a resolved INVLPG target VA in MissFast because registers can change.
 		let cached_left = if matches!(action, PendingTlbAction::Invlpg(_)) { 0 } else { left };
 		self.misses_fast[miss_slot] = MissFast {
@@ -2712,7 +2737,8 @@ unsafe fn hle_swap_cpl64(ctx: *mut c_void, st: *mut JitState) -> u32 {
 		|| c_mut.cpl_slot_idxs[next_slot_cpl as usize] == c_mut.active_slot_idx
 		|| (st.rflags & (VM | TF)) != 0
 		|| st.cr3_dirty != 0
-		|| (st.irq_pending != 0 && (st.rflags & FLAG_IF) != 0)
+		// Bit 1 of st.irq_pending is NMI and must exit even when RFLAGS.IF == 0.
+		|| (st.irq_pending & 2) != 0 || ((st.irq_pending & 1) != 0 && (st.rflags & FLAG_IF) != 0)
 		|| unsafe { &*c_mut.board }.display_resize.has_active_traps()
 	{
 		return 0;
@@ -3293,7 +3319,8 @@ unsafe fn hle_pm_step(ctx: *mut c_void, st: *mut JitState, _id: u8) -> u32 {
 		|| cpu.seg[vibe_cpu::CS].big != entry_seg[vibe_cpu::CS].big
 		|| !ss_sel_ok
 		|| (!ss_64_ok && cpu.seg[SS].big != entry_seg[SS].big)
-		|| (irq_pending != 0 && (cpu.rflags & FLAG_IF) != 0);
+		// Bit 1 of irq_pending is NMI and must exit even when RFLAGS.IF == 0.
+		|| (irq_pending & 2) != 0 || ((irq_pending & 1) != 0 && (cpu.rflags & FLAG_IF) != 0);
 	// Clear RAS whenever CS or CPL changes: exit_ret matches only pred_rip == target,
 	// so same_cpl_cs_chain across Win16 code segments would otherwise return into the wrong CS.
 	let cs_changed = cpu.seg[vibe_cpu::CS].selector != saved_seg[vibe_cpu::CS].selector
@@ -4083,9 +4110,14 @@ unsafe extern "C" fn hle_io_iopb(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	if (cr0 & CR0_PE) == 0 {
 		return 0;
 	}
+	// scratch[0] layout: port[0..16] | size[16..20] | is_in[24] | val[32..64].
 	let port = raw as u16;
-	let val = (raw >> 16) as u8;
-	let is_in = (raw & (1u64 << 32)) != 0;
+	let size = ((raw >> 16) & 0xF) as u8;
+	let is_in = (raw & (1u64 << 24)) != 0;
+	let val = (raw >> 32) as u32;
+	if !matches!(size, 1 | 2 | 4) {
+		return 0;
+	}
 	// Match vibe-cpu check_io(): TSS IOPB applies to CPL > IOPL and V86 (even when IOPL == 3).
 	// Caller IR in compile.rs guarantees TF == 0 before invoking CB_IO_IOPB.
 	let ok_iopb = {
@@ -4131,7 +4163,7 @@ unsafe extern "C" fn hle_io_iopb(ctx: *mut c_void, st: *mut JitState) -> u32 {
 						false
 					} else {
 						match read_u16(cpu, board, tr.base.wrapping_add(first)) {
-							Some(bits) => (bits & (1u16 << (port & 7))) == 0,
+							Some(bits) => (bits & (((1u16 << size) - 1) << (port & 7))) == 0,
 							None => false,
 						}
 					}
@@ -4147,17 +4179,29 @@ unsafe extern "C" fn hle_io_iopb(ctx: *mut c_void, st: *mut JitState) -> u32 {
 	if !ok_iopb {
 		return 0;
 	}
-	// Re-read ctx cleanly after ending borrows above before calling out8_cb/in8_cb.
+	// Re-read ctx cleanly after ending borrows above before calling out/in callbacks.
 	if is_in {
-		let r = unsafe { in8_cb(ctx, port) };
-		if (r & 0x100) != 0 {
-			unsafe { (*st).scratch[0] = (r & 0xFF) as u64 };
-			1
+		if size == 1 {
+			let r = unsafe { in8_cb(ctx, port) };
+			if (r & 0x100) != 0 {
+				unsafe { (*st).scratch[0] = (r & 0xFF) as u64 };
+				1
+			} else {
+				0
+			}
 		} else {
-			0
+			let r = unsafe { in_n_cb(ctx, port, size) };
+			if (r >> 32) != 0 {
+				unsafe { (*st).scratch[0] = r & 0xFFFF_FFFF };
+				1
+			} else {
+				0
+			}
 		}
+	} else if size == 1 {
+		unsafe { out8_cb(ctx, port, val as u8) }
 	} else {
-		unsafe { out8_cb(ctx, port, val) }
+		unsafe { out_n_cb(ctx, port, size, val) }
 	}
 }
 
@@ -4782,9 +4826,16 @@ impl BlockExecutor for JitExecutor {
 				self.code_writes_buf = pages;
 			}
 		}
+		if !self.ever_paged && (cpu.sys.cr0 & CR0_PG) != 0 {
+			self.ever_paged = true;
+		}
 		let apic_id = cpu.sys.apic_id as usize;
+		let mut tail_skip_left = 0u8;
+		let mut tail_skip_len = 0u64;
 		if apic_id < VCPU_TRACK {
 			let vp = self.vcpu_pending[apic_id];
+			tail_skip_left = vp.tail_skip_left;
+			tail_skip_len = vp.tail_skip_len;
 			if vp.pending {
 				self.vcpu_pending[apic_id].pending = false;
 				let single_step = cpu.sys.icount == vp.last_icount.wrapping_add(1);
@@ -4897,8 +4948,8 @@ impl BlockExecutor for JitExecutor {
 			}
 			return None;
 		}
-		if apic_id < VCPU_TRACK && self.vcpu_pending[apic_id].tail_skip_left > 0 {
-			if max > 0 && max < self.vcpu_pending[apic_id].tail_skip_len {
+		if tail_skip_left > 0 {
+			if max > 0 && max < tail_skip_len {
 				let mut lin = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
 				if cpu.mode != Mode::Bits64 {
 					lin &= 0xFFFF_FFFF;
@@ -4955,34 +5006,34 @@ impl BlockExecutor for JitExecutor {
 				return None;
 			}
 		}
-		let max_arena_bytes = self.max_arena_bytes.unwrap_or_else(|| {
-			static MAX_ARENA_MB_ENV: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-			if let Some(mb) = *MAX_ARENA_MB_ENV.get_or_init(|| {
-				std::env::var("VIBE_JIT_ARENA_MB").ok().and_then(|v| v.parse::<usize>().ok())
-			}) {
-				return mb.clamp(16, 1024) * 1024 * 1024;
-			}
-			match cpu.mode {
-				// Win11 x64 ntoskrnl+win32k exceeds 256 MiB mid-boot; 512 MiB avoids flush thrash.
-				Mode::Bits64 => 512 * 1024 * 1024,
-				// Win10 x86 ntoskrnl+win32k exceeds 192 MiB mid-boot; 384 MiB avoids flush thrash.
-				// The arena is shared across 16-bit and 32-bit modes; lowering it on Bits16 flushes Win95's 32-bit code.
-				Mode::Bits32 | Mode::Bits16 => 384 * 1024 * 1024,
-			}
+		let max_arena_bytes = self.max_arena_bytes.unwrap_or(match cpu.mode {
+			// Win11 x64 ntoskrnl+win32k exceeds 256 MiB mid-boot; 512 MiB avoids flush thrash.
+			Mode::Bits64 => 512 * 1024 * 1024,
+			// Win10 x86 ntoskrnl+win32k exceeds 192 MiB mid-boot; 384 MiB avoids flush thrash.
+			// The arena is shared across 16-bit and 32-bit modes; lowering it on Bits16 flushes Win95's 32-bit code.
+			Mode::Bits32 | Mode::Bits16 => 384 * 1024 * 1024,
 		});
 		// Win10 ntoskrnl + win32k boot exceeds 200k live blocks before max_arena_bytes is full.
-		let arena_pressure = self.jit.as_ref().is_some_and(|j| {
-			j.live_blocks() >= 350_000 || j.arena_bytes() >= (max_arena_bytes / 4) * 3
-		});
-		if self.hot_auto && self.hot == DEFAULT_HOT_WARM && arena_pressure {
-			// Step warm 64-bit HOT=4 back up to HOT=16 under arena pressure to prevent
-			// mid-run flush thrash (tiny81 Wave 14o: 454K blocks flushed 512 MiB, -12.7% MIPS).
-			self.hot = DEFAULT_HOT;
-			if let Some(jit) = self.jit.as_mut() {
-				jit.set_hot(DEFAULT_HOT);
+		let (live_blocks, arena_bytes) = self.jit.as_ref().map_or((0, 0), |j| (j.live_blocks(), j.arena_bytes()));
+		let arena_pressure = live_blocks >= 350_000 || arena_bytes >= (max_arena_bytes / 4) * 3;
+		if self.hot_auto && arena_pressure {
+			if self.hot == DEFAULT_HOT_WARM {
+				// Step warm 64-bit HOT=4 back up to HOT=16 under arena pressure to prevent
+				// mid-run flush thrash (tiny81 Wave 14o: 454K blocks flushed 512 MiB, -12.7% MIPS).
+				self.hot = DEFAULT_HOT;
+				if let Some(jit) = self.jit.as_mut() {
+					jit.set_hot(DEFAULT_HOT);
+				}
+			} else if self.hot == DEFAULT_HOT && cpu.mode == Mode::Bits32 {
+				// Step warm 32-bit HOT=16 back up to HOT=64 under arena pressure so KASLR
+				// warm boots (tiny10 Wave 14p: 329K blocks, 145.8s worker) avoid flushing 384 MiB.
+				self.hot = DEFAULT_HOT_PARALLEL;
+				if let Some(jit) = self.jit.as_mut() {
+					jit.set_hot(DEFAULT_HOT_PARALLEL);
+				}
 			}
 		}
-		if self.jit.as_ref().is_some_and(|j| j.live_blocks() > 500_000 || j.arena_bytes() > max_arena_bytes) {
+		if live_blocks > 500_000 || arena_bytes > max_arena_bytes {
 			// compiled code is freed only by a full flush
 			self.jit.as_mut().unwrap().flush();
 			self.ctx.code_map.clear();
@@ -5036,6 +5087,9 @@ impl BlockExecutor for JitExecutor {
 			self.misses_fast.fill(MissFast::EMPTY);
 			self.last_exec_hit_jit = false;
 			self.aot_db_key = None;
+			self.aot_db_mode = None;
+			self.aot_ver_cached = None;
+			self.aot_mode_dbs = [None, None, None];
 		} else if self.jit.as_ref().is_some_and(|j| j.options().fastmem != use_fastmem) {
 			// Keep the background Pool threads and AOT cache alive across fastmem toggles.
 			self.jit.as_mut().unwrap().set_fastmem(use_fastmem);
@@ -5047,56 +5101,81 @@ impl BlockExecutor for JitExecutor {
 			self.last_exec_hit_jit = false;
 			self.aot_db_mode = None;
 			self.aot_db_key = None;
+			self.aot_ver_cached = None;
+			self.aot_mode_dbs = [None, None, None];
 		}
 		if self.aot_db_mode != Some(mode_bits) {
-			if let Some(dir) = self.aot_dir.clone() {
-				let part_tag = if mode_bits == 64 {
-					"m64"
-				} else if mode_bits == 16 {
-					"m16"
-				} else {
-					"m32"
+			if self.aot_dir.is_some() {
+				let mode_slot = match mode_bits {
+					64 => 2,
+					16 => 0,
+					_ => 1,
 				};
-				let ver = self.jit.as_ref().unwrap().aot_version();
-				let part_dir = crate::aot::version_subdir(&crate::aot::mode_subdir(&dir, part_tag), ver);
-				let key = (part_dir, ver);
-				if self.aot_db_key.as_ref() != Some(&key) {
-					let entry = self.aot_dbs.entry(key.clone()).or_insert_with(|| {
-						match crate::aot::Db::open_with_budget(&key.0, key.1, self.aot_max_records, self.aot_max_segments) {
-							Ok(db) => {
-								let db = std::sync::Arc::new(db);
-								STATS.aot_loaded.fetch_add(db.records as u64, Ordering::Relaxed);
-								STATS.aot_load_us.fetch_add((db.load_ms * 1e3) as u64, Ordering::Relaxed);
-								Some(db)
-							}
-							Err((recs, segs)) => {
-								eprintln!(
-									"[jit] skipping bloated AOT cache {}: >={} records across {} segments (limits: max_records={}, max_segments={}; override with VIBE_JIT_AOT_MAX_RECORDS / VIBE_JIT_AOT_MAX_SEGMENTS)",
-									key.0.display(),
-									recs,
-									segs,
-									self.aot_max_records,
-									self.aot_max_segments,
-								);
-								None
-							}
-						}
-					});
-					if let Some(db) = entry {
+				if let Some(cached) = &self.aot_mode_dbs[mode_slot] {
+					if let Some(db) = cached {
 						self.jit.as_mut().unwrap().set_aot(db.clone());
 						self.aot_db = Some(db.clone());
 					} else {
 						self.jit.as_mut().unwrap().clear_aot();
 						self.aot_db = None;
 					}
-					self.aot_db_key = Some(key);
+				} else if let Some(dir) = self.aot_dir.clone() {
+					let part_tag = if mode_bits == 64 {
+						"m64"
+					} else if mode_bits == 16 {
+						"m16"
+					} else {
+						"m32"
+					};
+					let ver = match self.aot_ver_cached {
+						Some(v) => v,
+						None => {
+							let v = self.jit.as_ref().unwrap().aot_version();
+							self.aot_ver_cached = Some(v);
+							v
+						}
+					};
+					let part_dir = crate::aot::version_subdir(&crate::aot::mode_subdir(&dir, part_tag), ver);
+					let key = (part_dir, ver);
+					if self.aot_db_key.as_ref() != Some(&key) {
+						let entry = self.aot_dbs.entry(key.clone()).or_insert_with(|| {
+							match crate::aot::Db::open_with_budget(&key.0, key.1, self.aot_max_records, self.aot_max_segments) {
+								Ok(db) => {
+									let db = std::sync::Arc::new(db);
+									STATS.aot_loaded.fetch_add(db.records as u64, Ordering::Relaxed);
+									STATS.aot_load_us.fetch_add((db.load_ms * 1e3) as u64, Ordering::Relaxed);
+									Some(db)
+								}
+								Err((recs, segs)) => {
+									eprintln!(
+										"[jit] skipping bloated AOT cache {}: >={} records across {} segments (limits: max_records={}, max_segments={}; override with VIBE_JIT_AOT_MAX_RECORDS / VIBE_JIT_AOT_MAX_SEGMENTS)",
+										key.0.display(),
+										recs,
+										segs,
+										self.aot_max_records,
+										self.aot_max_segments,
+									);
+									None
+								}
+							}
+						});
+						if let Some(db) = entry {
+							self.jit.as_mut().unwrap().set_aot(db.clone());
+							self.aot_db = Some(db.clone());
+						} else {
+							self.jit.as_mut().unwrap().clear_aot();
+							self.aot_db = None;
+						}
+						self.aot_db_key = Some(key);
+					}
+					self.aot_mode_dbs[mode_slot] = Some(self.aot_db.clone());
 				}
 			}
 			if self.hot_auto {
 				// On 32-bit guests, keep HOT=64 during cold boots so workers do not flood,
 				// and drop to HOT=16 once a warm AOT cache (>= 16K records) is loaded inside the 384 MiB arena.
-				let warm_32 = mode_bits == 32 && self.aot_db.as_ref().is_some_and(|db| db.records >= 16_384);
-				let warm_64 = mode_bits == 64 && self.aot_db.as_ref().is_some_and(|db| db.records >= 65_536);
+				let warm_32 = mode_bits == 32 && !arena_pressure && self.aot_db.as_ref().is_some_and(|db| db.records >= 16_384);
+				let warm_64 = mode_bits == 64 && !arena_pressure && self.aot_db.as_ref().is_some_and(|db| db.records >= 65_536);
 				// On warm 64-bit guests, BlockCold is 82-84% of all exits at HOT=16; HOT=4 cuts
 				// runs 3.3x-4.5x and raises JIT coverage to 99.9% (76.8 MIPS on curl, 42.0 on 40B).
 				let target_hot = if warm_64 {
@@ -5913,14 +5992,26 @@ impl BlockExecutor for JitExecutor {
 			if cpl_changed {
 				self.cpl_switches += 1;
 			}
-			let label = if cpl_changed {
-				format!("{exit:?}/{exit_cause:?}(cpl:{prev_cpl}->{})", st.cpl)
+			let mut label = std::mem::take(&mut self.exit_label_buf);
+			label.clear();
+			if cpl_changed {
+				let _ = write!(&mut label, "{exit:?}/{exit_cause:?}(cpl:{prev_cpl}->{})", st.cpl);
 			} else {
-				format!("{exit:?}/{exit_cause:?}")
-			};
-			*self.exit_reasons.entry(label.clone()).or_default() += 1;
+				let _ = write!(&mut label, "{exit:?}/{exit_cause:?}");
+			}
+			if let Some(cnt) = self.exit_reasons.get_mut(label.as_str()) {
+				*cnt += 1;
+			} else {
+				self.exit_reasons.insert(label.clone(), 1);
+			}
 			*self.exit_rips.entry(exit_rip).or_default() += 1;
-			*self.exit_rip_causes.entry(exit_rip).or_default().entry(label).or_default() += 1;
+			let causes = self.exit_rip_causes.entry(exit_rip).or_default();
+			if let Some(cnt) = causes.get_mut(label.as_str()) {
+				*cnt += 1;
+			} else {
+				causes.insert(label.clone(), 1);
+			}
+			self.exit_label_buf = label;
 			if matches!(exit, crate::Exit::Fault(6)) && self.exit_rips.get(&exit_rip).copied() == Some(1) {
 				let mut b = [0u8; 15];
 				let lin = if st.mode == 64 { st.rip } else { st.seg_base[vibe_cpu::CS].wrapping_add(st.rip) & 0xFFFF_FFFF };
@@ -5985,7 +6076,9 @@ impl BlockExecutor for JitExecutor {
 					self.misses_fast[miss_slot] = MissFast {
 						tag,
 						epoch: j.inval_generation(),
-						left: if invlpg { 0 } else { j.cold_remaining() },
+						// Cap cached cold skip window so a transient in_flight backlog
+						// rechecks hot_threshold() quickly once workers drain; skipped preserves heat.
+						left: if invlpg { 0 } else { j.cold_remaining().min(15) },
 						skipped: 0,
 						action: cached_action,
 						cold: true,
@@ -6165,16 +6258,42 @@ impl BlockExecutor for JitExecutor {
 		if let Some(va) = pending_invlpg {
 			self.invlpg_all_vcpu_slots(cpu.sys.apic_id as usize, va);
 		}
-		// Prime misses_fast after a non-empty run that exited on Exit::Cold(BlockCold) so the
-		// next execute() at the cold RIP skips translate_code_page and precheck_machine.
-		if !self.profile_misses
-			&& max > 0
-			&& matches!(exit, crate::Exit::Cold)
-			&& matches!(exit_cause, crate::ExitCause::BlockCold)
-		{
-			let cold_info = self.jit.as_ref().map(|j| (j.cold_remaining(), j.inval_generation()));
-			if let Some((cold_left, epoch)) = cold_info
-				&& cold_left > 0
+		// Prime misses_fast after a non-empty run that exited on Exit::Cold(BlockCold,
+		// BlockQueued, or BlockInterior) so the next execute() skips translate_code_page and
+		// precheck_machine until heat reaches hot or a worker finishes compiling.
+		if !self.profile_misses && max > 0 && matches!(exit, crate::Exit::Cold) {
+			if matches!(exit_cause, crate::ExitCause::BlockCold) {
+				let cold_info = self.jit.as_ref().map(|j| (j.cold_remaining(), j.inval_generation()));
+				if let Some((cold_left, epoch)) = cold_info
+					&& cold_left > 0
+				{
+					let exit_lin = {
+						let l = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
+						if cpu.mode == Mode::Bits64 { l } else { l & 0xFFFF_FFFF }
+					};
+					let tag = Self::miss_tag(cpu, exit_lin);
+					let miss_slot = Self::miss_slot_of(exit_lin);
+					let prev = self.misses_fast[miss_slot];
+					// Preserve uncollected skipped heat when prev.left == 0 so compiled fallthroughs
+					// do not reset a cold block back to left=cold_left, skipped=0 before precheck drains it.
+					if prev.tag != tag || prev.epoch != epoch || !prev.cold || (prev.left == 0 && prev.skipped == 0) {
+						let action = Self::classify_interp_tlb_action(cpu, board);
+						let invlpg = matches!(action, PendingTlbAction::Invlpg(_));
+						self.misses_fast[miss_slot] = MissFast {
+							tag,
+							epoch,
+							// Cap cached cold skip window so a transient in_flight backlog
+							// rechecks hot_threshold() quickly once workers drain; skipped preserves heat.
+							left: if invlpg { 0 } else { cold_left.min(15) },
+							skipped: 0,
+							action: CachedTlbAction::from_pending(action),
+							cold: true,
+							queued: false,
+						};
+					}
+				}
+			} else if matches!(exit_cause, crate::ExitCause::BlockQueued | crate::ExitCause::BlockInterior)
+				&& let Some(epoch) = self.jit.as_ref().map(|j| j.generation())
 			{
 				let exit_lin = {
 					let l = cpu.seg[vibe_cpu::CS].base.wrapping_add(cpu.rip);
@@ -6183,19 +6302,17 @@ impl BlockExecutor for JitExecutor {
 				let tag = Self::miss_tag(cpu, exit_lin);
 				let miss_slot = Self::miss_slot_of(exit_lin);
 				let prev = self.misses_fast[miss_slot];
-				// Preserve uncollected skipped heat when prev.left == 0 so compiled fallthroughs
-				// do not reset a cold block back to left=cold_left, skipped=0 before precheck drains it.
-				if prev.tag != tag || prev.epoch != epoch || !prev.cold || (prev.left == 0 && prev.skipped == 0) {
+				if prev.tag != tag || prev.epoch != epoch || prev.cold || !prev.queued {
 					let action = Self::classify_interp_tlb_action(cpu, board);
 					let invlpg = matches!(action, PendingTlbAction::Invlpg(_));
 					self.misses_fast[miss_slot] = MissFast {
 						tag,
 						epoch,
-						left: if invlpg { 0 } else { cold_left },
+						left: if invlpg { 0 } else { 256 },
 						skipped: 0,
 						action: CachedTlbAction::from_pending(action),
-						cold: true,
-						queued: false,
+						cold: false,
+						queued: true,
 					};
 				}
 			}
@@ -6990,6 +7107,52 @@ mod tests {
 		assert_eq!(cpu.gpr[0], 0x80);
 		assert_eq!(cpu.rflags & 0x8D5, 0);
 		assert_eq!(cpu.rip, 0x200B);
+	}
+
+	#[test]
+	fn paged_pm32_tlb_cache_propagates_across_forward_branch() {
+		let mut m = setup_paged_machine(1);
+		let write_u32 = |ram: &mut [u8], addr: usize, val: u32| {
+			ram[addr..addr + 4].copy_from_slice(&val.to_le_bytes());
+		};
+		write_u32(&mut m.board.hw.ram, 0x11_0000, 0x11_1007);
+		for i in 0..512usize {
+			write_u32(&mut m.board.hw.ram, 0x11_1000 + i * 4, ((i as u32) << 12) | 0x7);
+		}
+		write_u32(&mut m.board.hw.ram, 0x2_0000, 0x1111_2222);
+		write_u32(&mut m.board.hw.ram, 0x2_0004, 0x3333_4444);
+		write_u32(&mut m.board.hw.ram, 0x2_0008, 0x5555_6666);
+		// Forward branch: 0x2006 has preds==1 (reuses [ebx] from 0x2000); 0x2010 is a preds==2 join.
+		let code: [u8; 21] = [
+			0x8B, 0x03,                               // 0x2000: mov eax, [ebx]
+			0x85, 0xC0,                               // 0x2002: test eax, eax
+			0x74, 0x0A,                               // 0x2004: je 0x2010
+			0x8B, 0x4B, 0x04,                         // 0x2006: mov ecx, [ebx+4]
+			0x64, 0x8B, 0x15, 0x00, 0x00, 0x00, 0x00, // 0x2009: mov edx, fs:[0]
+			0x8B, 0x73, 0x08,                         // 0x2010: mov esi, [ebx+8]
+			0x0F, 0x0B,                               // 0x2013: ud2
+		];
+		m.board.hw.ram[0x2000..0x2000 + code.len()].copy_from_slice(&code);
+		let mut cpu = Cpu::new(Mode::Bits32);
+		cpu.sys.cr0 = CR0_PE | CR0_PG;
+		cpu.sys.cr3 = 0x11_0000;
+		cpu.sys.cpl = 0;
+		for s in 0..6 {
+			cpu.seg[s].base = 0;
+			cpu.seg[s].limit = 0xFFFF_FFFF;
+			cpu.seg[s].big = true;
+			cpu.sys.seg_attr[s] = if s == vibe_cpu::CS { 0xC9B } else { 0xC93 };
+		}
+		cpu.seg[vibe_cpu::FS].base = 0x2_0000;
+		cpu.seg[vibe_cpu::FS].limit = 0xFFF;
+		cpu.gpr[3] = 0x2_0000; // ebx
+		cpu.rip = 0x2000;
+		let mut ex = JitExecutor::with_config(Config { hot: 1, workers: 0, aot: None });
+		let _ = ex.execute(&mut cpu, &mut m.board, 32);
+		assert_eq!(cpu.gpr[0], 0x1111_2222);
+		assert_eq!(cpu.gpr[1], 0x3333_4444);
+		assert_eq!(cpu.gpr[2], 0x1111_2222);
+		assert_eq!(cpu.gpr[6], 0x5555_6666);
 	}
 
 	#[test]
