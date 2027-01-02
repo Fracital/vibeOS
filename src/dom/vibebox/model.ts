@@ -445,6 +445,7 @@ const STORAGE_KEY = 'vibebox.v1';
 const edgeImageUrl = (name: string): string => `https://pages.eli.gift/vibedos/images/${name}`;
 const EXTENT_CACHE_VERSION = '20261229';
 const PAGES_ELI_GIFT_EXTENTS: ReadonlySet<string> = new Set([
+	'win2',
 	'win30',
 	'win31',
 	'win95',
@@ -462,6 +463,9 @@ const PAGES_ELI_GIFT_EXTENTS: ReadonlySet<string> = new Set([
 	'win81',
 	'win10',
 	'win11',
+	'reactos',
+	'msdos',
+	'drdos9',
 ]);
 const edgeExtentUrl = (osId: string): string => {
 	if (PAGES_ELI_GIFT_EXTENTS.has(osId)) {
@@ -2392,12 +2396,16 @@ export class VibeBoxStore {
 							norm.id === 'vibedos-win2k-smp' ||
 							norm.id === 'vibedos-win95' ||
 							norm.id === 'vibedos-win98' ||
+							norm.id === 'vibedos-win203' ||
 							norm.id === 'vibedos-win30' ||
 							norm.id === 'vibedos-win31' ||
 							norm.id === 'vibedos-winme' ||
 							norm.id === 'vibedos-winnt31' ||
 							norm.id === 'vibedos-winnt35' ||
-							norm.id === 'vibedos-winnt4') &&
+							norm.id === 'vibedos-winnt4' ||
+							norm.id === 'vibedos-reactos' ||
+							norm.id === 'vibedos-msdos622' ||
+							norm.id === 'vibedos-drdos') &&
 						(norm.storage.hda.url !== def.storage.hda.url || norm.storage.hda.size !== def.storage.hda.size)
 					) {
 						norm.storage.hda = { ...def.storage.hda };

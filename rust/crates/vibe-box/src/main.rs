@@ -148,7 +148,8 @@ const VEXT_EDGE_CACHE_VERSION: &str = "20270101";
 fn is_edge_vext_spec(spec: &str) -> bool {
 	matches!(
 		spec,
-		"win30"
+		"win2"
+			| "win30"
 			| "win31"
 			| "win95"
 			| "win98"
@@ -165,6 +166,9 @@ fn is_edge_vext_spec(spec: &str) -> bool {
 			| "win81"
 			| "win10"
 			| "win11"
+			| "reactos"
+			| "msdos"
+			| "drdos9"
 	)
 }
 

@@ -2,7 +2,7 @@
 	"version": 1,
 	"sets": {
 		"vibedos-reactos": {
-			"extentMap": "https://vibedos-catalog.pages.dev/vibedos/catalogs/extents/reactos.vext.br",
+			"extentMap": "https://pages.eli.gift/vibedos/catalogs/extents/reactos.vext.br?v=20270101",
 			"manifest": {
 				"recorded": "2026-12-12",
 				"files": 275,
