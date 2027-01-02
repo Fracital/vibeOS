@@ -566,6 +566,8 @@ pub struct JitExecutor {
 	perf_calls: u64,
 	perf_early_none: u64,
 	perf_retired: u64,
+	/// Guest-thread host stall ns (AOT open, enqueue backpressure) pending drain by `Machine`.
+	host_stall_ns: u64,
 	/// direct-mapped cache of stable and cold misses before copying `JitState`
 	misses_fast: Box<[MissFast]>,
 	/// Per-context software TLB tables and indirect dispatch caches (LRU across vCPUs / CR3 / CPL).
@@ -667,7 +669,7 @@ impl JitExecutor {
 		if recs.is_empty() {
 			return;
 		}
-		let t0 = if self.perf_breakdown { Some(std::time::Instant::now()) } else { None };
+		let t0 = std::time::Instant::now();
 		let db = std::sync::Arc::clone(db);
 		if let Some(tx) = self.ensure_aot_writer() {
 			if let Err(std::sync::mpsc::SendError((db, recs))) = tx.send((db, recs)) {
@@ -676,8 +678,10 @@ impl JitExecutor {
 		} else {
 			write_aot_batch(&db, &recs);
 		}
-		if let Some(t) = t0 {
-			self.perf_aot_write_ns = self.perf_aot_write_ns.saturating_add(t.elapsed().as_nanos() as u64);
+		let el = t0.elapsed().as_nanos() as u64;
+		self.host_stall_ns = self.host_stall_ns.saturating_add(el);
+		if self.perf_breakdown {
+			self.perf_aot_write_ns = self.perf_aot_write_ns.saturating_add(el);
 		}
 	}
 
@@ -922,6 +926,7 @@ impl JitExecutor {
 			perf_calls: 0,
 			perf_early_none: 0,
 			perf_retired: 0,
+			host_stall_ns: 0,
 			misses_fast: vec![MissFast::EMPTY; MISS_SLOTS].into_boxed_slice(),
 			slot_keys: vec![(u64::MAX, u8::MAX, 0, 0, 0, false, 0, 0); slots.len()],
 			slots,
@@ -5405,7 +5410,10 @@ impl BlockExecutor for JitExecutor {
 					let part_dir = crate::aot::version_subdir(&crate::aot::mode_subdir(&dir, part_tag), ver);
 					let key = (part_dir, ver);
 					if self.aot_db_key.as_ref() != Some(&key) {
+						let t_open = std::time::Instant::now();
+						let mut opened = false;
 						let entry = self.aot_dbs.entry(key.clone()).or_insert_with(|| {
+							opened = true;
 							match crate::aot::Db::open_with_budget(&key.0, key.1, self.aot_max_records, self.aot_max_segments) {
 								Ok(db) => {
 									let db = std::sync::Arc::new(db);
@@ -5426,6 +5434,9 @@ impl BlockExecutor for JitExecutor {
 								}
 							}
 						});
+						if opened {
+							self.host_stall_ns = self.host_stall_ns.saturating_add(t_open.elapsed().as_nanos() as u64);
+						}
 						if let Some(db) = entry {
 							self.jit.as_mut().unwrap().set_aot(db.clone());
 							self.aot_db = Some(db.clone());
@@ -6732,6 +6743,18 @@ impl BlockExecutor for JitExecutor {
 
 	fn take_budget_tail_yield(&mut self) -> bool {
 		std::mem::take(&mut self.last_budget_tail)
+	}
+
+	fn take_host_stall_ns(&mut self) -> u64 {
+		let mut ns = std::mem::take(&mut self.host_stall_ns);
+		if let Some(j) = self.jit.as_mut() {
+			ns = ns.saturating_add(j.take_host_stall_ns());
+		}
+		ns
+	}
+
+	fn jit_warmup_active(&self) -> bool {
+		self.jit.as_ref().is_some_and(|j| j.in_flight() > 0)
 	}
 
 	fn flush_stats(&mut self) {

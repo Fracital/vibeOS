@@ -1219,3 +1219,18 @@ test('vibeRustWorker drainQueuedMouse waits for PS/2 aux queue to drain before b
 	assert.match(fnMatch[0], /edgeWaitSlices\+\+/);
 	assert.match(fnMatch[0], /edgeWaitSlices = 0/);
 });
+
+test('vibeDosWorkerEntry reportNtLogicalCursor records CR3 while halted in ntoskrnl and blanks located cursors', async () => {
+	const { readFileSync } = await import('node:fs');
+	const workerSrc = readFileSync(new URL('../../dos/vibeDosWorkerEntry.ts', import.meta.url), 'utf8');
+	const fnMatch = workerSrc.match(/private reportNtLogicalCursor\([\s\S]*?\n\t\}/);
+	assert.ok(fnMatch, 'reportNtLogicalCursor not found in vibeDosWorkerEntry.ts');
+	assert.match(fnMatch[0], /if \(\(machine\.cpu\.mmu\.cr0 & 0x80000000\) !== 0\)\s*\{\s*state\.noteCr3\(machine\.cpu\.mmu\.cr3\);/);
+	assert.doesNotMatch(fnMatch[0], /eip >= 0xa0000000/);
+	assert.match(fnMatch[0], /state\.isLocated\(\) && state\.blankSystemCursors\(ram, cr4\) > 0/);
+	assert.doesNotMatch(fnMatch[0], /if \(shape && this\.hostDomCursorActive/);
+	const nudgeMatch = workerSrc.match(/private maybeNudgeEraseBakedCursor\([\s\S]*?\n\t\}/);
+	assert.ok(nudgeMatch, 'maybeNudgeEraseBakedCursor not found in vibeDosWorkerEntry.ts');
+	assert.match(nudgeMatch[0], /machine\.memory\.pushPs2MousePacket\(1, 0, 0\)/);
+	assert.match(nudgeMatch[0], /!machine\.isWin32kMouseActive\(\)/);
+});

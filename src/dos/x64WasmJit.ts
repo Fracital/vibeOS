@@ -4293,7 +4293,7 @@ export class X64WasmJit {
 			const origGsHi = eng.msr.gsBaseU32[1];
 			const origKgsLo = eng.msr.kernelGsBaseU32[0];
 			const origKgsHi = eng.msr.kernelGsBaseU32[1];
-			const origCr8 = eng.cr8U32[0] & 0xF;
+			let origCr8 = eng.cr8U32[0] & 0xF;
 			const tscLo = eng.tscU32[0];
 			const tscHi = eng.tscU32[1];
 			s32[ripIdx] = entryRipLo;
@@ -4403,6 +4403,9 @@ export class X64WasmJit {
 					if (cr8Lowered && cr8After !== (eng.cr8U32[0] & 0xF)) {
 						eng.cr8U32[0] = cr8After;
 						eng.cr8U32[1] = 0;
+						// Keep origCr8 in sync so commitBurstExit still writes a later lowering
+						// back to eng.cr8 even when the final CR8 matches the burst-entry value.
+						origCr8 = cr8After;
 					}
 					this.irqUnmaskedInRun = false;
 					if (ifAfter !== 0 && (this.hasPendingIrq === null || this.hasPendingIrq())) break;

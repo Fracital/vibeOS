@@ -1615,3 +1615,43 @@ test('23. X64WasmJit system/GPR batch (MOV sreg, CR0/2/3/4, RDMSR, VERR/VERW, EN
 	assert.equal(cpuR.jit.getStats().jitInstructions, 2);
 	assert.equal(cpuR.rflags & 0x8D5n, 0x001n, 'Expected CF=1 and OF=SF=ZF=AF=PF=0 after RDSEED');
 });
+
+test('24. X64WasmJit keeps origCr8 in sync after mid-burst CR8 lowering before CLI + CR8=0 exit', () => {
+	const phys = new SimplePhysMemory(16 * 1024 * 1024);
+	const cpu = new X64Engine(phys);
+	setupIdentity4LevelPaging(phys, cpu);
+	cpu.jit.hotThreshold = 1;
+	// Disable tail-call chaining so the burst loop observes block 2 lowering CR8 0xD -> 2 with IF=1.
+	cpu.jit.funcTable = null;
+	cpu.jit.hasPendingIrq = () => false;
+
+	// Block 1 (0x10000): raise CR8 to 0xD, jump to Block 2 (0x10100)
+	phys.loadBytes(0x10000n, [
+		0xB9, 0x0D, 0x00, 0x00, 0x00,       // mov ecx, 0x0D
+		0x44, 0x0F, 0x22, 0xC1,             // mov cr8, rcx
+		0xE9, 0xF2, 0x00, 0x00, 0x00,       // jmp 0x10100 (rel = 0x10100 - 0x1000E = 0xF2)
+	]);
+	// Block 2 (0x10100): lower CR8 0xD -> 2 with IF=1, jump to Block 3 (0x10200)
+	phys.loadBytes(0x10100n, [
+		0xB9, 0x02, 0x00, 0x00, 0x00,       // mov ecx, 2
+		0x44, 0x0F, 0x22, 0xC1,             // mov cr8, rcx
+		0xE9, 0xF2, 0x00, 0x00, 0x00,       // jmp 0x10200
+	]);
+	// Block 3 (0x10200): cli (IF=0), lower CR8 2 -> 0 (matches entry origCr8=0), hlt
+	phys.loadBytes(0x10200n, [
+		0xFA,                               // cli
+		0x31, 0xC9,                         // xor ecx, ecx
+		0x44, 0x0F, 0x22, 0xC1,             // mov cr8, rcx
+		0xF4,                               // hlt
+	]);
+
+	cpu.rip = 0x10000n;
+	cpu.cr8 = 0n;
+	cpu.rflags = 0x202n; // IF=1
+	const ran = cpu.jit.tryExecuteBurst(100);
+	assert.equal(ran >= 7, true, `Expected burst to run all 3 blocks, ran=${ran}`);
+	assert.equal(cpu.rip, 0x10207n, 'Expected stop at HLT in Block 3');
+	assert.equal(cpu.rflags & 0x200n, 0n, 'Expected IF=0 after CLI');
+	assert.equal(cpu.cr8, 0n, 'Expected final eng.cr8=0 after mid-burst 0->0xD->2->0 transition');
+});
+

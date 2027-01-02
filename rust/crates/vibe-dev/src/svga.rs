@@ -1291,13 +1291,17 @@ impl Svga {
 			}
 			DISPI_INDEX_LEGACY_MODE => {
 				self.enable &= !DISPI_ENABLED;
-				self.disable_hold_frames = 0;
-				self.has_committed_mode = false;
+				if !self.is_resize_hold_active() {
+					self.disable_hold_frames = 0;
+					self.has_committed_mode = false;
+					self.invalidate_render_cache();
+				} else {
+					self.disable_hold_frames = self.disable_hold_frames.max(SVGA_DISABLE_HOLD_FRAMES);
+				}
 				self.bank = 0;
 				self.x_offset = 0;
 				self.y_offset = 0;
 				self.clear_dirty_pages();
-				self.invalidate_render_cache();
 				self.pending_legacy_mode = Some(v as u8);
 			}
 			DISPI_INDEX_CURRENT_VBE_MODE => self.current_vbe_mode = v,
@@ -3304,5 +3308,45 @@ mod tests {
 		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
 		assert_eq!(s.render(&mut out), (800, 600));
 		assert_eq!(out[200 * 800 + 100], OPAQUE_BLACK);
+	}
+
+	#[test]
+	fn legacy_mode_preserves_resize_hold_and_restride() {
+		let mut s = Svga::new(16 << 20);
+		let write_reg = |s: &mut Svga, idx: u16, val: u16| {
+			s.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			s.io_write(DISPI_DATA_PORT, 2, val as u32);
+		};
+		write_reg(&mut s, DISPI_INDEX_ENABLE, 0);
+		write_reg(&mut s, DISPI_INDEX_XRES, 800);
+		write_reg(&mut s, DISPI_INDEX_YRES, 600);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		s.lfb_write(4 * (200 * 800 + 100), &[0x98, 0x4E, 0x00, 0x00]);
+		let mut out = Vec::new();
+		assert_eq!(s.render(&mut out), (800, 600));
+		assert_eq!(out[200 * 800 + 100], rgba(0x00, 0x4E, 0x98));
+
+		// Under resize hold, DISPI_INDEX_LEGACY_MODE (emitted by XP ChangeDisplaySettings)
+		// must keep resize_hold_active and committed geometry alive so re-enable re-strides.
+		s.set_resize_hold(true);
+		write_reg(&mut s, DISPI_INDEX_LEGACY_MODE, 0x03);
+		assert_eq!(s.take_legacy_mode(), Some(0x03));
+		assert!(s.is_resize_hold_active());
+		assert!(s.is_active_for_render());
+		assert_eq!(s.active_size(), (800, 600));
+		write_reg(&mut s, DISPI_INDEX_XRES, 912);
+		write_reg(&mut s, DISPI_INDEX_YRES, 688);
+		write_reg(&mut s, DISPI_INDEX_BPP, 32);
+		write_reg(&mut s, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(s.render(&mut out), (912, 688));
+		assert_eq!(out[200 * 912 + 100], rgba(0x00, 0x4E, 0x98));
+		assert_eq!(out[200 * 800 + 100], OPAQUE_BLACK);
+
+		// Outside resize hold, DISPI_INDEX_LEGACY_MODE still drops committed mode as before.
+		s.set_resize_hold(false);
+		write_reg(&mut s, DISPI_INDEX_LEGACY_MODE, 0x03);
+		assert_eq!(s.take_legacy_mode(), Some(0x03));
+		assert!(!s.is_active_for_render());
 	}
 }

@@ -3097,6 +3097,9 @@ pub struct Stats {
 	pub aot_decode_ns: u64,
 	/// machine mode: blocks mapped from the AOT cache instead of compiled
 	pub aot_hits: u64,
+	/// Guest-thread wall-clock ns spent in JIT overhead (plan, inline codegen, finalize,
+	/// AOT decode, worker install), drained by real-time loops to avoid advancing guest clocks.
+	pub host_stall_ns: u64,
 }
 
 struct PageBlock {
@@ -3848,7 +3851,9 @@ impl Jit {
 			self.stats.unsupported += 1;
 			return None;
 		};
-		self.stats.plan_ns += t0.elapsed().as_nanos() as u64;
+		let plan_ns = t0.elapsed().as_nanos() as u64;
+		self.stats.plan_ns += plan_ns;
+		self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(plan_ns);
 		let page = if self.opts.machine { Some(page_info(st, &plan)) } else { None };
 		let inp = compile::TrInput::of(st);
 		if let Some(pool) = &self.pool {
@@ -3882,6 +3887,7 @@ impl Jit {
 			self.last_exit_cause = ExitCause::BlockQueued;
 			return None;
 		}
+		let t_cg = std::time::Instant::now();
 		let mut t = (0, 0);
 		let block = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
 			codegen(&*self.isa, &mut self.ctx, &mut self.fctx, &plan, &inp, &self.opts, &mut t)
@@ -3890,9 +3896,11 @@ impl Jit {
 			Ok(Err(e)) => panic!("vibe-jit: Cranelift rejected block at {:#x}: {e}", st.rip),
 			Err(_) => {
 				self.ctx.clear();
+				self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(t_cg.elapsed().as_nanos() as u64);
 				return None;
 			}
 		};
+		self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(t_cg.elapsed().as_nanos() as u64);
 		self.stats.translate_ns += t.0;
 		self.stats.codegen_ns += t.1;
 		self.stats.compile_ns += t0.elapsed().as_nanos() as u64;
@@ -3968,7 +3976,9 @@ impl Jit {
 			module.finalize_definitions().unwrap();
 			module.get_finalized_function(fid)
 		};
-		self.stats.finalize_ns += t.elapsed().as_nanos() as u64;
+		let fin_ns = t.elapsed().as_nanos() as u64;
+		self.stats.finalize_ns += fin_ns;
+		self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(fin_ns);
 		self.install_gen += 1;
 		self.stats.blocks += 1;
 		self.stats.guest_insns += len;
@@ -4084,6 +4094,8 @@ impl Jit {
 		if done.is_empty() {
 			return;
 		}
+		let t_fin = std::time::Instant::now();
+		let prev_finalize = self.stats.finalize_ns;
 		self.in_flight = self.in_flight.saturating_sub(done.len());
 		for d in done {
 			if d.epoch != self.epoch {
@@ -4147,6 +4159,9 @@ impl Jit {
 			self.stats.worker_compile_ns += d.codegen_ns + d.translate_ns;
 			self.install(st, d.key, &block, d.page, true);
 		}
+		let fin_total = t_fin.elapsed().as_nanos() as u64;
+		let already = self.stats.finalize_ns.saturating_sub(prev_finalize);
+		self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(fin_total.saturating_sub(already));
 	}
 
 	/// Waits for every queued block (aot-compile wants all of them).
@@ -4212,15 +4227,21 @@ impl Jit {
 			},
 		);
 		let Some(c) = c else {
-			self.stats.aot_decode_ns += t_decode.elapsed().as_nanos() as u64;
+			let d_ns = t_decode.elapsed().as_nanos() as u64;
+			self.stats.aot_decode_ns += d_ns;
+			self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(d_ns);
 			return None;
 		};
 		if p2_phys.is_some_and(|p2| self.is_volatile_page(p2)) {
-			self.stats.aot_decode_ns += t_decode.elapsed().as_nanos() as u64;
+			let d_ns = t_decode.elapsed().as_nanos() as u64;
+			self.stats.aot_decode_ns += d_ns;
+			self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(d_ns);
 			return None;
 		}
 		let code = c.decode_code();
-		self.stats.aot_decode_ns += t_decode.elapsed().as_nanos() as u64;
+		let d_ns = t_decode.elapsed().as_nanos() as u64;
+		self.stats.aot_decode_ns += d_ns;
+		self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(d_ns);
 		let code = code?;
 		self.stats.aot_hits += 1;
 		let page = PageInfo { page: st.code_page, off: c.off, code_len: c.code_len, bytes: c.bytes.to_vec(), page_2: p2_phys, bytes_2: c.bytes_2.to_vec(), no_aot: false };
@@ -4395,7 +4416,9 @@ impl Jit {
 			self.stats.unsupported += 1;
 			return true;
 		};
-		self.stats.plan_ns += t0.elapsed().as_nanos() as u64;
+		let plan_ns = t0.elapsed().as_nanos() as u64;
+		self.stats.plan_ns += plan_ns;
+		self.stats.host_stall_ns = self.stats.host_stall_ns.saturating_add(plan_ns);
 		let page = if self.opts.machine { Some(page_info(st, &plan)) } else { None };
 		let inp = compile::TrInput::of(st);
 		if let Some(pool) = &self.pool {
@@ -4431,6 +4454,16 @@ impl Jit {
 	/// Blocks compiled and not yet taken by [`Jit::take_aot_records`].
 	pub fn aot_pending(&self) -> usize {
 		self.aot_new.len()
+	}
+
+	/// Returns and clears guest-thread JIT overhead nanoseconds accumulated since the last call.
+	pub fn take_host_stall_ns(&mut self) -> u64 {
+		std::mem::take(&mut self.stats.host_stall_ns)
+	}
+
+	/// Number of jobs currently queued on background compile workers and not yet drained.
+	pub fn in_flight(&self) -> usize {
+		self.in_flight
 	}
 
 	/// Blocks compiled in this process since the last call, for writing back to the cache.

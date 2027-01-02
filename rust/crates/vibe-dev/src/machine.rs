@@ -361,10 +361,14 @@ impl Hw {
 			}
 			// Vista vga.sys/vgapnp.sys writes planar VGA memory directly to 0xA0000 while
 			// bootmgr's DISPI_LFB_ENABLED (0x41) is still set; switch rendering to VGA.
+			// Preserve an active orchestrated resize hold so XP's ChangeDisplaySettings probe
+			// write to 0xA0000 does not disarm VRAM re-striding.
 			if a < 0xB0000 && self.svga.is_lfb_enabled() {
 				self.svga.io_write(0x1CE, 2, 4);
 				self.svga.io_write(0x1CF, 2, 0);
-				self.svga.clear_mode_switch_hold();
+				if !self.svga.is_resize_hold_active() {
+					self.svga.clear_mode_switch_hold();
+				}
 				self.vga.enter_planar_640x480_preserving_regs();
 			}
 			self.vga.write_mem(&mut self.ram, a as u32, v);
@@ -1627,7 +1631,9 @@ impl Hw {
 
 	fn after_device_write(&mut self) {
 		if let Some(m) = self.svga.take_legacy_mode() {
-			self.svga.clear_mode_switch_hold();
+			if !self.svga.is_resize_hold_active() {
+				self.svga.clear_mode_switch_hold();
+			}
 			self.vga.set_mode(&mut self.ram, m);
 		}
 		for (slot, func, off, base) in std::mem::take(&mut self.pci.relocated) {
@@ -1755,10 +1761,14 @@ impl Bus for Hw {
 			}
 			// Vista vga.sys/vgapnp.sys writes planar VGA memory directly to 0xA0000 while
 			// bootmgr's DISPI_LFB_ENABLED (0x41) is still set; switch rendering to VGA.
+			// Preserve an active orchestrated resize hold so XP's ChangeDisplaySettings probe
+			// write to 0xA0000 does not disarm VRAM re-striding.
 			if a < 0xB0000 && self.svga.is_lfb_enabled() {
 				self.svga.io_write(0x1CE, 2, 4);
 				self.svga.io_write(0x1CF, 2, 0);
-				self.svga.clear_mode_switch_hold();
+				if !self.svga.is_resize_hold_active() {
+					self.svga.clear_mode_switch_hold();
+				}
 				self.vga.enter_planar_640x480_preserving_regs();
 			}
 			self.vga.write_mem_slice(&mut self.ram, a as u32, data);
@@ -2447,6 +2457,12 @@ pub struct Machine {
 	/// Monotonic instruction-count TSC advance already visible via `effective_tsc()`,
 	/// drained out of `advance_all_tsc_ns_net()` so RDTSC never double-counts icount.
 	tsc_icount_debt: u64,
+	/// Host-side JIT overhead nanoseconds drained from `executor` and deducted from
+	/// the next `advance_time` call so JIT warmup stalls do not tick guest clocks at 1:1.
+	pending_jit_stall_ns: u64,
+	/// Per-instruction cap (ns) applied in `advance_time` while JIT warmup is active
+	/// (background compile, AOT decode, or cold-block interpreter fallback storms).
+	pending_jit_warmup_cap_ns: Option<u64>,
 	/// Optional low-overhead sampling profiler and debugger (zero cost when `enabled == false`).
 	pub profiler: Profiler,
 	/// Cached VIBE_PERF_BREAKDOWN=1 accounting (zero overhead when unset).
@@ -2485,6 +2501,17 @@ pub trait BlockExecutor: Send {
 	/// compiled block did not fit in the remaining slice budget, so callers with `done > 0` can
 	/// end the slice cleanly instead of single-stepping the tail through the interpreter.
 	fn take_budget_tail_yield(&mut self) -> bool {
+		false
+	}
+
+	/// Returns and clears host-side JIT overhead nanoseconds (AOT open/decode, plan, inline
+	/// compile, finalize, worker install, AOT enqueue stall) accumulated since the last call.
+	fn take_host_stall_ns(&mut self) -> u64 {
+		0
+	}
+
+	/// Returns true while background JIT compilation has jobs in flight.
+	fn jit_warmup_active(&self) -> bool {
 		false
 	}
 
@@ -3689,6 +3716,8 @@ impl Machine {
 			tsc_freq_hz: COLD_BOOT_TSC_FREQ_HZ,
 			tsc_rem_ns: 0,
 			tsc_icount_debt: 0,
+			pending_jit_stall_ns: 0,
+			pending_jit_warmup_cap_ns: None,
 		})
 	}
 
@@ -4491,6 +4520,8 @@ impl Machine {
 			tsc_freq_hz,
 			tsc_rem_ns: 0,
 			tsc_icount_debt: 0,
+			pending_jit_stall_ns: 0,
+			pending_jit_warmup_cap_ns: None,
 		})
 	}
 
@@ -4652,17 +4683,51 @@ impl Machine {
 		}
 	}
 
+	/// Records host-side JIT overhead and warmup activity for the next `advance_time` step.
+	/// During active warmup, guest time is also capped at 10 ns/instruction (matching
+	/// `run_instructions`) so cold-block setup and interpreter fallback storms do not expire
+	/// guest watchdog/PLM timers.
+	#[inline]
+	fn record_jit_stall(&mut self, stall_ns: u64, warmup: bool, vcpu_done: u64) {
+		const JIT_WARMUP_NS_PER_INSN: u64 = 10;
+		if stall_ns > 0 {
+			self.pending_jit_stall_ns = self.pending_jit_stall_ns.saturating_add(stall_ns);
+		}
+		if warmup || stall_ns > 0 {
+			let cap = vcpu_done.saturating_mul(JIT_WARMUP_NS_PER_INSN);
+			self.pending_jit_warmup_cap_ns = Some(
+				self.pending_jit_warmup_cap_ns
+					.unwrap_or(0)
+					.saturating_add(cap),
+			);
+		} else if let Some(prev) = self.pending_jit_warmup_cap_ns {
+			let cap = vcpu_done.saturating_mul(JIT_WARMUP_NS_PER_INSN);
+			self.pending_jit_warmup_cap_ns = Some(prev.saturating_add(cap));
+		}
+	}
+
 	/// Advances the PIT, RTC, TSC, HPET, ACPI PM and local APIC timers to host time `now`.
 	/// Clamps single-step host time deltas to 100 ms so post-restore pauses or backgrounded
-	/// tabs never inject multi-second TSC or timer spikes. Returns the clamped elapsed ns.
+	/// tabs never inject multi-second TSC or timer spikes, and deducts host JIT stall time
+	/// drained from `executor`. Returns the effective elapsed ns applied to guest timers.
 	fn advance_time(&mut self, now: Instant) -> u64 {
 		let raw_dt = now.saturating_duration_since(self.pit_time);
 		if raw_dt.is_zero() {
 			return 0;
 		}
 		self.pit_time = now;
-		let dt = raw_dt.min(Duration::from_millis(100));
+		let raw_ns = raw_dt.as_nanos().min(u64::MAX as u128) as u64;
+		let stall_ns = std::mem::take(&mut self.pending_jit_stall_ns);
+		let warmup_cap_ns = self.pending_jit_warmup_cap_ns.take();
+		let mut eff_ns = raw_ns.saturating_sub(stall_ns);
+		if let Some(cap_ns) = warmup_cap_ns {
+			eff_ns = eff_ns.min(cap_ns);
+		}
+		let dt = Duration::from_nanos(eff_ns).min(Duration::from_millis(100));
 		let dt_ns = dt.as_nanos() as u64;
+		if dt_ns == 0 {
+			return 0;
+		}
 		let ticks_f = dt.as_secs_f64() * PIT_HZ + self.pit_frac;
 		let ticks = ticks_f.floor() as i64;
 		self.pit_frac = ticks_f - ticks as f64;
@@ -4977,7 +5042,7 @@ impl Machine {
 		false
 	}
 
-	fn run_ap_slice(&mut self, i: usize, n: u64, ex: &mut Option<Box<dyn BlockExecutor>>) -> u64 {
+	fn run_ap_slice(&mut self, i: usize, n: u64, ex: &mut Option<Box<dyn BlockExecutor>>, mut interp_miss: Option<&mut u64>) -> u64 {
 		let mut done = 0;
 		self.board.hw.active_cpu = i + 1;
 		while done < n {
@@ -5068,6 +5133,9 @@ impl Machine {
 				if executor.take_budget_tail_yield() && done > 0 {
 					break;
 				}
+				if let Some(cnt) = interp_miss.as_deref_mut() {
+					*cnt = cnt.saturating_add(1);
+				}
 			}
 			let is_pause = next_insn_is_pause(&mut self.ap_cpus[i], &mut self.board);
 			let mut ap_idle_resume = false;
@@ -5152,6 +5220,8 @@ impl Machine {
 		let t_slice = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		let mut ex = self.executor.take();
 		let mut total_done = 0u64;
+		let mut slice_interp = 0u64;
+		let mut slice_vcpu_done = 0u64;
 		while total_done < n {
 			if self.board.hw.powered_off
 				|| self.board.hw.reset_requested
@@ -5175,11 +5245,15 @@ impl Machine {
 				let (done, yielded_tail) = match ex.as_mut() {
 					Some(executor) => self.run_slice_with_tail(rem, |cpu, board, max| {
 						let r = executor.execute(cpu, board, max);
+						if !advance_virtual_devices && r.is_none() {
+							slice_interp = slice_interp.saturating_add(1);
+						}
 						(r, executor.take_budget_tail_yield())
 					}),
 					None => (self.run_slice_with(rem, |_, _, _| None), false),
 				};
 				total_done += done;
+				slice_vcpu_done = slice_vcpu_done.saturating_add(done);
 				let bsp_eff = effective_tsc(&self.cpu);
 				for ap in &mut self.ap_cpus {
 					set_effective_tsc(ap, bsp_eff);
@@ -5225,6 +5299,9 @@ impl Machine {
 				match ex.as_mut() {
 					Some(executor) => self.run_slice_with_tail(slice, |cpu, board, max| {
 						let r = executor.execute(cpu, board, max);
+						if !advance_virtual_devices && r.is_none() {
+							slice_interp = slice_interp.saturating_add(1);
+						}
 						(r, executor.take_budget_tail_yield())
 					}),
 					None => (self.run_slice_with(slice, |_, _, _| None), false),
@@ -5248,7 +5325,12 @@ impl Machine {
 				// (which triggers MILERR_QPC_TIME_WENT_BACKWARD 0x8898009b in Windows DWM).
 				let ap_eff = round_max_tsc.max(effective_tsc(&self.ap_cpus[i]));
 				set_effective_tsc(&mut self.ap_cpus[i], ap_eff);
-				let ap_done = self.run_ap_slice(i, slice, &mut ex);
+				let ap_done = self.run_ap_slice(
+					i,
+					slice,
+					&mut ex,
+					if advance_virtual_devices { None } else { Some(&mut slice_interp) },
+				);
 				let after_eff = effective_tsc(&self.ap_cpus[i]);
 				if after_eff > round_max_tsc {
 					round_max_tsc = after_eff;
@@ -5276,6 +5358,7 @@ impl Machine {
 			self.apply_ap_pending();
 
 			total_done += round_instrs;
+			slice_vcpu_done = slice_vcpu_done.saturating_add(max_vcpu_done);
 			let t_dev = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 			if advance_virtual_devices {
 				let time_cycles = max_vcpu_done.max(1);
@@ -5292,7 +5375,14 @@ impl Machine {
 			}
 		}
 		self.board.hw.active_cpu = 0;
+		let (slice_stall_ns, slice_warmup) = match ex.as_mut() {
+			Some(executor) => (executor.take_host_stall_ns(), executor.jit_warmup_active()),
+			None => (0, false),
+		};
 		self.executor = ex;
+		if !advance_virtual_devices && self.executor.is_some() {
+			self.record_jit_stall(slice_stall_ns, slice_warmup || slice_interp >= 64, slice_vcpu_done);
+		}
 		let t_hook = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		if self.board.win32k.enabled {
 			self.board.win32k.poll(&self.cpu, &mut self.board.hw, total_done);
@@ -5337,13 +5427,22 @@ impl Machine {
 		let prof_t0 = if self.profiler.enabled { Some(Instant::now()) } else { None };
 		let t_slice = if self.perf_breakdown.enabled { Some(Instant::now()) } else { None };
 		let tsc_before = effective_tsc(&self.cpu);
+		let mut slice_interp = 0u64;
 		let done = match self.executor.take() {
 			Some(mut ex) => {
 				let done = self.run_slice_with_impl(n, |cpu, board, max| {
 					let r = ex.execute(cpu, board, max);
+					if !advance_virtual_devices && r.is_none() {
+						slice_interp = slice_interp.saturating_add(1);
+					}
 					(r, ex.take_budget_tail_yield())
 				});
+				let stall_ns = ex.take_host_stall_ns();
+				let warmup = ex.jit_warmup_active();
 				self.executor = Some(ex);
+				if !advance_virtual_devices {
+					self.record_jit_stall(stall_ns, warmup || slice_interp >= 64, done);
+				}
 				done
 			}
 			None => self.run_slice_with(n, |_, _, _| None),
@@ -7343,7 +7442,7 @@ mod tests {
 
 		// 2. PAUSE on AP 1 yields its slice after 1 instruction instead of spinning the full quantum.
 		let mut no_ex = None;
-		let ap_done = m.run_ap_slice(0, 2048, &mut no_ex);
+		let ap_done = m.run_ap_slice(0, 2048, &mut no_ex, None);
 		assert_eq!(ap_done, 1, "PAUSE must yield AP slice immediately");
 		assert_eq!(m.ap_cpus[0].rip, 2);
 
@@ -7939,6 +8038,100 @@ mod tests {
 		let st2 = m.run_instructions(10_000);
 		assert_eq!(st2.instructions, 10_000);
 		assert_eq!(m.board.hw.now_ns - ns_before, 100_000);
+	}
+
+	#[test]
+	fn advance_time_deducts_jit_stall_and_caps_warmup_slices() {
+		struct StallExecutor {
+			stall_ns: u64,
+			warmup: bool,
+			sleep_ms: u64,
+		}
+		impl BlockExecutor for StallExecutor {
+			fn execute(&mut self, _cpu: &mut Cpu, _board: &mut Board, max: u64) -> Option<u64> {
+				if self.sleep_ms > 0 {
+					let ms = std::mem::take(&mut self.sleep_ms);
+					std::thread::sleep(Duration::from_millis(ms));
+				}
+				Some(max.min(1000))
+			}
+			fn take_host_stall_ns(&mut self) -> u64 {
+				std::mem::take(&mut self.stall_ns)
+			}
+			fn jit_warmup_active(&self) -> bool {
+				self.warmup
+			}
+		}
+
+		let ram_size = 0x20_0000usize;
+		let mut ram = vec![0u8; ram_size];
+		ram[0x7C00] = 0xFA;
+		ram[0x7C01] = 0xEB;
+		ram[0x7C02] = 0xFE;
+		let vram = vec![0u8; 4 << 20];
+		let planes = [vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536], vec![0u8; 65536]];
+		let meta = serde_json::json!({
+			"version": 1,
+			"cpu": {
+				"regs": [0, 0, 0, 0, 0x7000u32, 0, 0, 0], "eip": 0x7C00u32, "eflags": 0x002u32,
+				"mmu": { "cr0": 0x10, "cr2": 0, "cr3": 0, "cr4": 0 },
+				"gdtr": { "base": 0, "limit": 0xFFFF }, "idtr": { "base": 0, "limit": 0x3FF },
+				"ldtr": { "selector": 0, "base": 0, "limit": 0, "access": 0 },
+				"tr": { "selector": 0, "base": 0, "limit": 0, "access": 0, "type": 0 },
+				"sregs": [0, 0, 0, 0, 0, 0],
+				"segCache": [
+					{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+					{ "base": 0, "limit": 0xFFFF, "access": 0x9B },
+					{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+					{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+					{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+					{ "base": 0, "limit": 0xFFFF, "access": 0x93 },
+				],
+				"dr": [0, 0, 0, 0, 0, 0, 0, 0], "msrs": [],
+				"halted": false, "irqInhibit": false, "apicId": 0, "cpuCount": 1, "cycles": 0, "cpl": 0,
+			},
+			"memory": { "ramSize": ram_size, "a20Enabled": true },
+			"vga": {}, "svga": {}, "pci": {}, "bios": {},
+			"hpet": { "genConf": 3 },
+		});
+		let vds = snapshot::serialize(&meta, &ram, &vram, &planes).unwrap();
+		let mut m = Machine::restore(&vds, MachineConfig::default()).unwrap();
+
+		// 1. Direct advance_time deduction: 60 ms raw - 50 ms stall = 10 ms guest advance.
+		m.record_jit_stall(50_000_000, false, 0);
+		let next = m.pit_time + Duration::from_millis(60);
+		let eff = m.advance_time(next);
+		assert_eq!(eff, 0, "stall_ns > 0 caps vcpu_done=0 slice to 0 ns");
+		assert_eq!(m.board.hw.now_ns, 0);
+
+		m.record_jit_stall(50_000_000, false, 5_000_000);
+		let next2 = m.pit_time + Duration::from_millis(60);
+		let eff2 = m.advance_time(next2);
+		assert_eq!(eff2, 10_000_000);
+		assert_eq!(m.board.hw.now_ns, 10_000_000);
+
+		// Excess stall credit is dropped cleanly so future ticks resume at 1:1.
+		m.record_jit_stall(200_000_000, false, 10_000_000);
+		let next3 = m.pit_time + Duration::from_millis(10);
+		assert_eq!(m.advance_time(next3), 0);
+		let next4 = m.pit_time + Duration::from_millis(15);
+		assert_eq!(m.advance_time(next4), 15_000_000);
+		assert_eq!(m.board.hw.now_ns, 25_000_000);
+
+		// 2. Warmup slice through run_until: 20 ms host wall sleep with 1000 retired insns
+		// under active background compile only advances guest timers by <= 10 us/slice.
+		m.board.hw.now_ns = 0;
+		m.executor = Some(Box::new(StallExecutor { stall_ns: 0, warmup: true, sleep_ms: 20 }));
+		m.pit_time = Instant::now();
+		let t0 = Instant::now();
+		let st = m.run_until(t0 + Duration::from_millis(30));
+		assert!(st.instructions > 0);
+		let expected_cap = st.instructions.saturating_mul(10);
+		assert!(
+			m.board.hw.now_ns <= expected_cap,
+			"warmup now_ns={} exceeded 10 ns/insn cap {} (insns={})",
+			m.board.hw.now_ns, expected_cap, st.instructions
+		);
 	}
 
 	#[test]
@@ -9024,5 +9217,64 @@ mod tests {
 			ap_tsc >= bsp_tsc,
 			"AP RDTSC ({ap_tsc}) must never rewind below BSP RDTSC ({bsp_tsc}) within the same SMP round"
 		);
+	}
+
+	#[test]
+	fn a0000_write_and_legacy_mode_preserve_resize_hold_until_cleared() {
+		use crate::svga::{
+			DISPI_DATA_PORT, DISPI_ENABLED, DISPI_INDEX_BPP, DISPI_INDEX_ENABLE,
+			DISPI_INDEX_LEGACY_MODE, DISPI_INDEX_PORT, DISPI_INDEX_XRES, DISPI_INDEX_YRES,
+			DISPI_LFB_ENABLED,
+		};
+		let mut rom = vec![0x90u8; 0x10000];
+		rom[0xFFF0] = 0xF4;
+		let mut m = Machine::boot_cold(
+			ColdBootConfig::default()
+				.with_ram_size(4 << 20)
+				.with_bios_rom(rom),
+		)
+		.expect("cold boot");
+		let write_dispi = |hw: &mut Hw, idx: u16, val: u16| {
+			hw.svga.io_write(DISPI_INDEX_PORT, 2, idx as u32);
+			hw.svga.io_write(DISPI_DATA_PORT, 2, val as u32);
+		};
+		// Commit 800x600x32 LFB mode and paint a pixel.
+		write_dispi(&mut m.board.hw, DISPI_INDEX_ENABLE, 0);
+		write_dispi(&mut m.board.hw, DISPI_INDEX_XRES, 800);
+		write_dispi(&mut m.board.hw, DISPI_INDEX_YRES, 600);
+		write_dispi(&mut m.board.hw, DISPI_INDEX_BPP, 32);
+		write_dispi(&mut m.board.hw, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		m.board.hw.svga.lfb_write(4 * (120 * 800 + 80), &[0x98, 0x4E, 0x00, 0x00]);
+		let mut fb = Vec::new();
+		assert_eq!(m.render(&mut fb), (800, 600));
+
+		// Simulate XP ChangeDisplaySettings sequence under resize hold:
+		// 1) 4-byte write to 0xA0000 while LFB is enabled
+		// 2) DISPI_INDEX_LEGACY_MODE = 0x03 + after_device_write()
+		// 3) Re-enable 912x688x32 without DISPI_NOCLEARMEM
+		m.board.hw.svga.set_resize_hold(true);
+		m.board.hw.write(0xA0000, &[0, 0, 0, 0]);
+		assert!(m.board.hw.svga.is_resize_hold_active());
+		assert!(m.board.hw.svga.is_active_for_render());
+		assert_eq!(m.board.hw.svga.active_size(), (800, 600));
+
+		write_dispi(&mut m.board.hw, DISPI_INDEX_LEGACY_MODE, 0x03);
+		m.board.hw.after_device_write();
+		assert!(m.board.hw.svga.is_resize_hold_active());
+		assert!(m.board.hw.svga.is_active_for_render());
+
+		write_dispi(&mut m.board.hw, DISPI_INDEX_XRES, 912);
+		write_dispi(&mut m.board.hw, DISPI_INDEX_YRES, 688);
+		write_dispi(&mut m.board.hw, DISPI_INDEX_BPP, 32);
+		write_dispi(&mut m.board.hw, DISPI_INDEX_ENABLE, DISPI_ENABLED | DISPI_LFB_ENABLED);
+		assert_eq!(m.render(&mut fb), (912, 688));
+		assert_eq!(fb[120 * 912 + 80], 0xFF98_4E00);
+
+		// Outside resize hold, 0xA0000 write clears hold and hands rendering back to planar VGA
+		// (preserving Vista vga.sys/vgapnp.sys boot behavior).
+		m.board.hw.svga.set_resize_hold(false);
+		m.board.hw.write_byte(0xA0000, 0xFF);
+		assert!(!m.board.hw.svga.is_active_for_render());
+		assert_eq!(m.board.hw.vga.mode, 0x12);
 	}
 }

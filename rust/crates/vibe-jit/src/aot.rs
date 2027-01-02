@@ -37,10 +37,10 @@ const CODE_PAGE2: u8 = 0x80;
 const MAX_HOST_CODE_BYTES: usize = 16 * 1024 * 1024;
 // Legacy shared per-ABI directory cap (used when no guests/<key> segment is present).
 const DEFAULT_MAX_CACHE_MB: u64 = 512;
-// Per-guest cap inside guests/<key>/<mode>/v<ver>/ (1024 MiB holds uncompressed CODE_RAW Win10/Win11 boots without self-eviction).
-const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 1024;
+// Per-guest cap inside guests/<key>/<mode>/v<ver>/ (2048 MiB holds warm uncompressed CODE_RAW Win10/Win11 sessions without self-eviction).
+const DEFAULT_MAX_GUEST_CACHE_MB: u64 = 2048;
 // Cross-guest cap across guests/*/*/v<ver>/ for a single codegen version.
-const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 4096;
+const DEFAULT_MAX_TOTAL_CACHE_MB: u64 = 8192;
 const GUESTS_DIR_NAME: &str = "guests";
 // Cap distinct byte versions persisted per Idx in one session (prevents PatchGuard pool churn).
 const MAX_SESSION_VERSIONS_PER_IDX: u8 = 2;

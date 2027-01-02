@@ -2136,17 +2136,18 @@ export class VibeDosDedicatedWorker {
 	private reportNtLogicalCursor(machine: VibeDosMachine, kind: 'winnt4-user' | 'winnt-win32k', cursorAsyncPa: number): void {
 		const state = this.ntCursorState;
 		state.setLayout(kind === 'winnt4-user' ? NT4_LOGICAL_CURSOR_LAYOUT : WIN2K_LOGICAL_CURSOR_LAYOUT);
-		const eip = machine.cpu.eip >>> 0;
-		// win32k sits at 0xa0000000 on both
-		if ((eip >= 0xa0000000 && eip < 0xc0000000) || eip < 0x80000000) state.noteCr3(machine.cpu.mmu.cr3);
+		// Record CR3 even while halted in ntoskrnl idle loop (e.g. win2k eip 0x80069b02) so session
+		// lookups and system cursor blanking run on tick 0, matching reportXpCursorShape.
+		if ((machine.cpu.mmu.cr0 & 0x80000000) !== 0) {
+			state.noteCr3(machine.cpu.mmu.cr3);
+		}
 		const ram = machine.memory.ram;
 		const cr4 = machine.cpu.mmu.cr4;
 		const shape = state.read(ram, cr4, cursorAsyncPa);
 		// a trapped pointer (win32kHle.ts) is never drawn by the guest, and the host needs its real shape
 		const trapped = machine.guestKernelHle.isEnabled() && machine.guestKernelHle.win32k.isPointerTrapped();
-		if (shape && this.hostDomCursorActive && !trapped) {
-			const blanked = state.blankSystemCursors(ram, cr4);
-			if (blanked > 0) {
+		if (this.hostDomCursorActive && !trapped) {
+			if (state.isLocated() && state.blankSystemCursors(ram, cr4) > 0) {
 				this.cursorSprites.setSuppressedInRam(true);
 				this.maybeNudgeEraseBakedCursor(machine);
 			}
@@ -2172,6 +2173,20 @@ export class VibeDosDedicatedWorker {
 		const screen = machine.getScreenSize();
 		if (screen.width <= 0 || screen.height <= 0) return;
 		this.needsCursorEraseNudge = false;
+		// Prefer a 1px PS/2 aux nudge when the guest has i8042 aux reporting active: on Windows 2000
+		// with VGA 4bpp + UHCI tablet active, a USB tablet nudge to (319, 240) can leave the old
+		// arrow stranded at (319, 240) before WM_SETCURSOR runs, while a 1px PS/2 nudge erases it
+		// cleanly on every move without warping the cursor away from its restored position.
+		if (
+			machine.memory.isAuxEnabled() &&
+			machine.memory.isAuxReporting() &&
+			!machine.vmmouse.isAbsoluteActive() &&
+			!machine.isWin32kMouseActive()
+		) {
+			machine.memory.pushPs2MousePacket(1, 0, 0);
+			machine.cpu.halted = false;
+			return;
+		}
 		if (machine.isAbsoluteMouseActive()) {
 			const cx = Math.floor(screen.width / 2);
 			const cy = Math.floor(screen.height / 2);
